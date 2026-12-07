@@ -162,8 +162,10 @@ impl Sessao {
         match &resultado {
             Ok(r) if r.chapas.is_empty() => {
                 self.mensagem = format!("Importado: {nome_arquivo}");
+                self.sair_da_edicao_do_movel();
             }
             Ok(r) => {
+                self.sair_da_edicao_do_movel();
                 self.mensagem = format!(
                     "Importado: {nome_arquivo} ({} {})",
                     r.chapas.len(),

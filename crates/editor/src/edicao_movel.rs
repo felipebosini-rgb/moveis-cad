@@ -155,6 +155,14 @@ impl EdicaoDaElevacao {
         selecao: &mut Selecao,
     ) {
         let candidatas = Self::pecas_sob(frontal, ponto, tolerancia);
+        // O ciclo só continua se a seleção ainda é exatamente a chapa que ele escolheu (Esc, outra
+        // chapa no 3D, Ctrl/Shift: tudo isso recomeça pela da frente). Confere antes de entrar no
+        // contexto, que tira os itens de fora dele.
+        let ainda_a_do_ciclo = self.ciclo.as_ref().is_some_and(|c| {
+            selecao.contexto() == Contexto::Movel(self.movel)
+                && selecao.len() == 1
+                && selecao.contem(Item::Chapa(c.candidatas[c.indice]))
+        });
         selecao.entrar_no_movel(self.movel);
         if candidatas.is_empty() {
             self.ciclo = None;
@@ -175,7 +183,8 @@ impl EdicaoDaElevacao {
         };
         let indice = match &self.ciclo {
             Some(c)
-                if c.candidatas == candidatas
+                if ainda_a_do_ciclo
+                    && c.candidatas == candidatas
                     && (c.ponto.0 - ponto.0).hypot(c.ponto.1 - ponto.1) <= tol =>
             {
                 (c.indice + 1) % candidatas.len()
@@ -304,9 +313,10 @@ mod testes {
             escolhidas.push(e.chapas_realcadas(&sel)[0]);
         }
         assert_eq!(escolhidas, vec![porta, meio, fundo, porta]);
-        // Um clique mais longe que a tolerância recomeça pela da frente.
+        // O mesmo ponto continua o ciclo.
         e.clicar(&f, pt, 2.0, ModoSelecao::Substituir, &mut sel);
         assert_eq!(e.chapas_realcadas(&sel), vec![meio]);
+        // Um clique mais longe que a tolerância recomeça pela da frente.
         e.clicar(&f, (600.0, 400.0), 2.0, ModoSelecao::Substituir, &mut sel);
         assert_eq!(e.chapas_realcadas(&sel), vec![porta]);
         // Candidatas diferentes (ponto perto, mas outra lista) também recomeçam.
@@ -314,6 +324,32 @@ mod testes {
         assert_eq!(e.chapas_realcadas(&sel), vec![meio]);
         e.clicar(&f, (601.0, 50.0), 2.0, ModoSelecao::Substituir, &mut sel);
         assert_eq!(e.chapas_realcadas(&sel), vec![porta]);
+    }
+
+    #[test]
+    fn o_ciclo_so_avanca_se_a_selecao_ainda_e_a_que_ele_escolheu() {
+        let (f, [porta, meio, ..]) = cenario();
+        let m = Id::novo();
+        let mut e = EdicaoDaElevacao::nova(m);
+        let mut sel = Selecao::default();
+        let pt = (500.0, 400.0);
+        e.clicar(&f, pt, 2.0, ModoSelecao::Substituir, &mut sel);
+        assert_eq!(e.chapas_realcadas(&sel), vec![porta]);
+        // O primeiro tempo do Esc limpa; o mesmo lugar dá a porta de novo, e não a de trás.
+        sel.limpar();
+        e.clicar(&f, pt, 2.0, ModoSelecao::Substituir, &mut sel);
+        assert_eq!(e.chapas_realcadas(&sel), vec![porta]);
+        // Outra chapa escolhida por fora (o 3D) também recomeça.
+        sel.selecionar_chapa(m, meio);
+        e.clicar(&f, pt, 2.0, ModoSelecao::Substituir, &mut sel);
+        assert_eq!(e.chapas_realcadas(&sel), vec![porta]);
+        // Uma chapa a mais na seleção (Ctrl no 3D) também.
+        sel.combinar([Item::Chapa(meio)], ModoSelecao::Somar);
+        e.clicar(&f, pt, 2.0, ModoSelecao::Substituir, &mut sel);
+        assert_eq!(e.chapas_realcadas(&sel), vec![porta]);
+        // Intacta, a seleção deixa o ciclo seguir.
+        e.clicar(&f, pt, 2.0, ModoSelecao::Substituir, &mut sel);
+        assert_eq!(e.chapas_realcadas(&sel), vec![meio]);
     }
 
     #[test]

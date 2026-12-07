@@ -64,6 +64,11 @@ pub fn espelhar(app: &crate::Janela, sessao: &Sessao, estado: &mut EstadoDaEleva
     if estado.espelhados == r {
         return;
     }
+    if r.is_none() && estado.espelhados.is_some() {
+        // A edição fechou (botão, Esc, móvel que sumiu, inserção): solta o que era dela, qualquer
+        // que tenha sido o caminho.
+        estado.ao_fechar();
+    }
     if let Some(r) = &r {
         app.set_elevacao_trechos(slint::ModelRc::new(slint::VecModel::from(
             r.trechos
@@ -101,6 +106,9 @@ pub struct EstadoDaElevacao {
     pub suja: bool,
     /// A visão já foi enquadrada com a área do tamanho real.
     enquadrada: bool,
+    /// Pixels físicos por pixel lógico da tela (0 até a tela informar; vale 1 então). A margem e a
+    /// tolerância do clique são em pixels lógicos.
+    escala: f64,
     /// O botão do meio está arrastando; a última posição (px).
     arrasto: Option<(f64, f64)>,
     ultima: Option<Chave>,
@@ -113,6 +121,17 @@ impl EstadoDaElevacao {
     #[cfg(test)]
     pub fn visao(&self) -> &VisaoDaElevacao {
         &self.visao
+    }
+
+    /// Informa a escala da tela (pixels físicos por pixel lógico). Valor inválido é ignorado.
+    pub fn definir_escala(&mut self, escala: f64) {
+        if escala.is_finite() && escala > 0.0 {
+            self.escala = escala;
+        }
+    }
+
+    fn escala(&self) -> f64 {
+        if self.escala > 0.0 { self.escala } else { 1.0 }
     }
 
     /// Abre a edição do móvel selecionado. `true` se abriu (ou já estava aberta no mesmo móvel).
@@ -162,7 +181,7 @@ impl EstadoDaElevacao {
         match (tipo, botao_do_slint(botao)) {
             (0, Some(BotaoDoMouse::Esquerdo)) => {
                 let ponto = self.visao.px_para_mm((x, y));
-                let tolerancia = self.visao.tolerancia_do_clique_mm();
+                let tolerancia = self.visao.tolerancia_do_clique_mm_na_escala(self.escala());
                 sessao.clicar_na_elevacao(ponto, tolerancia, mods);
             }
             (0, Some(BotaoDoMouse::Meio)) => self.arrasto = Some((x, y)),
@@ -203,7 +222,7 @@ impl EstadoDaElevacao {
         self.visao
             .definir_area(f64::from(tamanho.0), f64::from(tamanho.1));
         if !self.enquadrada {
-            self.visao.enquadrar(&frontal);
+            self.visao.enquadrar_na_escala(&frontal, self.escala());
             self.enquadrada = true;
         }
         true
@@ -217,6 +236,7 @@ impl EstadoDaElevacao {
         escala_da_tela: f64,
     ) -> bool {
         sessao.sincronizar_edicao_do_movel();
+        self.definir_escala(escala_da_tela);
         let Some(chave) = chave_de(sessao, tamanho, escala_da_tela) else {
             return false;
         };
@@ -232,6 +252,7 @@ impl EstadoDaElevacao {
         escala_da_tela: f64,
     ) -> Option<(Cena2D, Janela2D)> {
         sessao.sincronizar_edicao_do_movel();
+        self.definir_escala(escala_da_tela);
         let chave = chave_de(sessao, tamanho, escala_da_tela)?;
         if !self.ajustar_a_area(sessao, tamanho) {
             return None;
@@ -326,12 +347,13 @@ mod testes {
         (s, movel)
     }
 
-    fn centro_da_primeira(s: &Sessao, e: &EstadoDaElevacao) -> ((f64, f64), Id<modelo::Chapa>) {
+    fn centro_da_primeira(s: &mut Sessao, e: &EstadoDaElevacao) -> ((f64, f64), Id<modelo::Chapa>) {
         let f = s.frontal_de_edicao().unwrap();
         let p = f.pecas.last().unwrap();
         let mm = ((p.min.0 + p.max.0) / 2.0, (p.min.1 + p.max.1) / 2.0);
         // A que o clique escolhe é a mais à frente sob o ponto (pode não ser a própria `p`).
-        let da_frente = EdicaoDaElevacao::pecas_sob(&f, mm, e.visao.tolerancia_do_clique_mm())[0];
+        let tol = e.visao.tolerancia_do_clique_mm_na_escala(e.escala());
+        let da_frente = EdicaoDaElevacao::pecas_sob(&f, mm, tol)[0];
         (e.visao.mm_para_px(mm), da_frente)
     }
 
@@ -416,7 +438,7 @@ mod testes {
         let mut e = EstadoDaElevacao::default();
         assert!(e.entrar(&mut s));
         let _ = e.preparar(&mut s, TAMANHO, 1.0).unwrap();
-        let (px, chapa) = centro_da_primeira(&s, &e);
+        let (px, chapa) = centro_da_primeira(&mut s, &e);
         let escolhidas = |s: &Sessao| s.edicao_do_movel().unwrap().chapas_realcadas(s.selecao());
         assert!(e.ponteiro(&mut s, 0, 0, px.0, px.1, sem_mods()));
         // Solta o botão: nada muda.
@@ -452,6 +474,34 @@ mod testes {
         e.ponteiro(&mut s, 0, 0, 2.0, 2.0, sem_mods());
         assert!(escolhidas(&s).is_empty());
         assert!(s.edicao_do_movel().is_some());
+    }
+
+    #[test]
+    fn em_tela_hidpi_a_tolerancia_e_a_margem_dobram_em_pixels_fisicos() {
+        let (mut s, _) = sessao_com_movel();
+        let mut e = EstadoDaElevacao::default();
+        e.definir_escala(2.0);
+        e.definir_escala(f64::NAN);
+        assert!(e.entrar(&mut s));
+        let _ = e.preparar(&mut s, (1600, 1200), 2.0).unwrap();
+        // A margem do enquadramento é de 24 px lógicos = 48 px físicos.
+        let f = s.frontal_de_edicao().unwrap();
+        let (min, max) = VisaoDaElevacao::caixa_da_frontal(&f).unwrap();
+        let sup = e.visao().mm_para_px((min.0, max.1));
+        let inf = e.visao().mm_para_px((max.0, min.1));
+        let folga = sup.0.min(sup.1).min(1600.0 - inf.0).min(1200.0 - inf.1);
+        assert!((folga - 48.0).abs() < 1e-6, "folga {folga}");
+        // Um clique a 6 px físicos (3 lógicos) da borda de uma chapa ainda a acerta com escala 2,
+        // e não com escala 1 (tolerância de 4 px).
+        let p = f.pecas.iter().find(|p| !p.frente).unwrap();
+        let mm = (p.min.0, (p.min.1 + p.max.1) / 2.0);
+        let (px, py) = e.visao().mm_para_px(mm);
+        let por_fora = (px - 6.0, py);
+        let tol1 = e.visao.tolerancia_do_clique_mm_na_escala(1.0);
+        let tol2 = e.visao.tolerancia_do_clique_mm_na_escala(e.escala());
+        let alvo = e.visao().px_para_mm(por_fora);
+        assert!(!EdicaoDaElevacao::pecas_sob(&f, alvo, tol1).contains(&p.chapa));
+        assert!(EdicaoDaElevacao::pecas_sob(&f, alvo, tol2).contains(&p.chapa));
     }
 
     #[test]
@@ -500,7 +550,7 @@ mod testes {
         assert!(rotulos(&s).unwrap().sem_frentes);
         let _ = e.preparar(&mut s, TAMANHO, 1.0).unwrap();
         // Uma chapa escolhida por fora (o clique no 3D) também.
-        let (_, chapa) = centro_da_primeira(&s, &e);
+        let (_, chapa) = centro_da_primeira(&mut s, &e);
         let movel = s.edicao_do_movel().unwrap().movel();
         s.selecionar_chapa(movel, chapa);
         assert!(e.precisa_de_quadro(&mut s, TAMANHO, 1.0));
@@ -512,7 +562,7 @@ mod testes {
         let mut e = EstadoDaElevacao::default();
         assert!(e.entrar(&mut s));
         let _ = e.preparar(&mut s, TAMANHO, 1.0).unwrap();
-        let (px, _) = centro_da_primeira(&s, &e);
+        let (px, _) = centro_da_primeira(&mut s, &e);
         e.ponteiro(&mut s, 0, 0, px.0, px.1, sem_mods());
         s.tecla_esc();
         assert!(s.edicao_do_movel().is_some(), "o 1º Esc só limpa a chapa");
@@ -549,7 +599,7 @@ mod testes {
         };
         let sem_realce = tinta(&e);
         assert!(sem_realce > 500, "a elevação tem tinta ({sem_realce} px)");
-        let (px, _) = centro_da_primeira(&s, &e);
+        let (px, _) = centro_da_primeira(&mut s, &e);
         e.ponteiro(&mut s, 0, 0, px.0, px.1, sem_mods());
         let _ = e.desenhar(&mut s, TAMANHO, 1.0).expect("segundo quadro");
         assert!(tinta(&e) > sem_realce, "a chapa escolhida ganha o realce");

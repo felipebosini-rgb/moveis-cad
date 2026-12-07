@@ -1252,6 +1252,8 @@ fn main() {
                 return;
             }
             let mods = Modificadores { shift, ctrl, alt };
+            e.elevacao
+                .definir_escala(f64::from(app.window().scale_factor()));
             if e.elevacao.ponteiro(
                 &mut e.projeto.sessao,
                 botao,
@@ -1573,12 +1575,12 @@ fn main() {
         sincronizar(&app, &mut e);
         focar_aba(&app, &e);
     }
-    // Só em compilações de teste: `AXIORDOS_TESTE_EDITAR_MOVEL=abrir|selecionar|sem_frentes`
-    // entra na edição do móvel (insere o móvel de partida, se a obra não tem um selecionável),
-    // além disso escolhe uma chapa, além disso oculta as frentes (capturas sob Xvfb).
-    if cfg!(debug_assertions)
-        && let Ok(modo) = std::env::var("AXIORDOS_TESTE_EDITAR_MOVEL")
-    {
+    // Só em compilações de teste (`debug_assertions`; fora do binário de release):
+    // `AXIORDOS_TESTE_EDITAR_MOVEL=abrir|selecionar|sem_frentes` entra na edição do móvel (o
+    // primeiro da obra com porta, ou insere o de partida), além disso escolhe uma chapa, além
+    // disso oculta as frentes (capturas sob Xvfb).
+    #[cfg(debug_assertions)]
+    if let Ok(modo) = std::env::var("AXIORDOS_TESTE_EDITAR_MOVEL") {
         let mut e = estado.borrow_mut();
         gancho_editar_movel(&mut e, &modo);
         sincronizar(&app, &mut e);
@@ -1633,6 +1635,7 @@ fn depois_da_planta(app: &Janela, e: &mut Estado) {
 
 /// O gancho de captura (só `debug_assertions`): insere o móvel de partida (balcão com portas),
 /// entra na edição e, conforme `modo`, escolhe uma chapa e oculta as frentes.
+#[cfg(debug_assertions)]
 fn gancho_editar_movel(e: &mut Estado, modo: &str) {
     // O primeiro móvel da obra que tem porta (o de exemplo tem); sem nenhum, insere o de partida.
     let com_porta = {
@@ -1956,10 +1959,8 @@ fn desenhar_elevacao(app: &Janela, e: &mut Estado) {
     sessao.sincronizar_edicao_do_movel();
     let aberta = sessao.edicao_do_movel().is_some();
     if app.get_edicao_ativa() != aberta {
-        // A edição abriu ou fechou fora dos botões (Esc, móvel removido, desfazer).
-        if !aberta {
-            e.elevacao.ao_fechar();
-        }
+        // A edição abriu ou fechou fora dos botões (Esc, móvel removido, desfazer). O espelho
+        // (dentro do `sincronizar`) é quem solta o estado da elevação ao fechar.
         sincronizar(app, e);
     }
     let tamanho = planta_ui::tamanho_da_area(app.get_elevacao_largura(), app.get_elevacao_altura());

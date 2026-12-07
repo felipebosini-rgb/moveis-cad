@@ -9,7 +9,8 @@
 //!   caminho da planta (`Exibicao` -> `Desenho` -> [`camadas_do_desenho`]), e, **atrás** dele, as
 //!   frentes (porta, frente de gaveta e fixa) com um preenchimento leve.
 //! - **Dinâmicas** (refeitas a cada quadro, poucas primitivas): o realce das chapas escolhidas,
-//!   na mesma cor da seleção da planta ([`AZUL_DA_SELECAO`]): contorno mais grosso e preenchimento
+//!   na **mesma cor do contorno de seleção do 3D** ([`COR_DO_REALCE`], laranja; a Planta segue
+//!   azul, porque nunca aparece ao lado da elevação): contorno mais grosso e preenchimento
 //!   translúcido. **Sem chapa realçada, nenhuma camada dinâmica.** Pan, zoom e seleção não
 //!   refazem as estáticas.
 //! - A [`Janela2D`]: o centro e os mm por pixel da [`VisaoDaElevacao`], sobre o papel.
@@ -23,9 +24,18 @@ use vista3d::desenho2d::{Camada2D, Cena2D, FUNDO_PAPEL, Janela2D};
 
 use super::visao::VisaoDaElevacao;
 use crate::planta::desenho2d::{
-    AZUL_DA_SELECAO, LATAO, camadas_do_desenho, largura_em_pixels, nivel_de_tolerancia,
-    proxima_geracao, tolerancia_do_nivel,
+    LATAO, camadas_do_desenho, largura_em_pixels, nivel_de_tolerancia, proxima_geracao,
+    tolerancia_do_nivel,
 };
+
+/// A cor do realce da chapa escolhida: a do contorno de seleção do 3D
+/// ([`vista3d::COR_DO_CONTORNO_DE_SELECAO`]), opaca.
+pub const COR_DO_REALCE: [u8; 4] = [
+    vista3d::COR_DO_CONTORNO_DE_SELECAO[0],
+    vista3d::COR_DO_CONTORNO_DE_SELECAO[1],
+    vista3d::COR_DO_CONTORNO_DE_SELECAO[2],
+    0xff,
+];
 
 /// Alfa do preenchimento leve das frentes.
 const ALFA_DA_FRENTE: u8 = 0x30;
@@ -35,7 +45,7 @@ const ALFA_DO_REALCE: u8 = 0x58;
 const ESPESSURA_DO_REALCE: i32 = 50;
 
 struct Chave {
-    frontal: FrontalDeEdicao,
+    frontal: Arc<FrontalDeEdicao>,
     nivel: i32,
     escala_da_tela: u64,
 }
@@ -69,7 +79,7 @@ impl ConversorDaElevacao {
     /// finita e positiva).
     pub fn converter(
         &mut self,
-        frontal: &FrontalDeEdicao,
+        frontal: &Arc<FrontalDeEdicao>,
         realcadas: &[Id<Chapa>],
         visao: &VisaoDaElevacao,
         escala_da_tela: f64,
@@ -82,14 +92,17 @@ impl ConversorDaElevacao {
         let u = visao.mm_por_pixel();
         let nivel = nivel_de_tolerancia(u);
         let igual = self.chave.as_ref().is_some_and(|c| {
-            c.nivel == nivel && c.escala_da_tela == k.to_bits() && c.frontal == *frontal
+            c.nivel == nivel
+                && c.escala_da_tela == k.to_bits()
+                // A mesma frontal guardada pela sessão (o caso comum) dispensa a comparação funda.
+                && (Arc::ptr_eq(&c.frontal, frontal) || *c.frontal == **frontal)
         });
         if !igual {
             self.camadas = Arc::new(camadas_estaticas(frontal, nivel, k));
             self.geracao = proxima_geracao();
             self.refeitas += 1;
             self.chave = Some(Chave {
-                frontal: frontal.clone(),
+                frontal: Arc::clone(frontal),
                 nivel,
                 escala_da_tela: k.to_bits(),
             });
@@ -150,15 +163,15 @@ fn realce(frontal: &FrontalDeEdicao, realcadas: &[Id<Chapa>], k: f64) -> Vec<Cam
             &mut c,
             p,
             [
-                AZUL_DA_SELECAO[0],
-                AZUL_DA_SELECAO[1],
-                AZUL_DA_SELECAO[2],
+                COR_DO_REALCE[0],
+                COR_DO_REALCE[1],
+                COR_DO_REALCE[2],
                 ALFA_DO_REALCE,
             ],
         );
         let cantos = cantos_do_retangulo(p);
         for i in 0..4 {
-            c.segmento(cantos[i], cantos[(i + 1) % 4], AZUL_DA_SELECAO, largura);
+            c.segmento(cantos[i], cantos[(i + 1) % 4], COR_DO_REALCE, largura);
         }
     }
     vec![c]

@@ -16,9 +16,11 @@
 
 use cad2d::vistas::FrontalDeEdicao;
 
-/// Margem em volta do móvel ao enquadrar, em pixels de cada lado.
+/// Margem em volta do móvel ao enquadrar, em pixels **lógicos** de cada lado (a tela, em pixels
+/// físicos, multiplica pela escala).
 pub const MARGEM_PX: f64 = 24.0;
-/// Quantos pixels vale a tolerância do clique na elevação (a chapa fina é difícil de acertar).
+/// Quantos pixels **lógicos** vale a tolerância do clique na elevação (a chapa fina é difícil de
+/// acertar); em pixels físicos, multiplica pela escala da tela.
 pub const TOLERANCIA_DO_CLIQUE_PX: f64 = 4.0;
 /// O fator de zoom de um passo da roda (1,15 = 15% por passo).
 pub const FATOR_DO_PASSO_DE_ZOOM: f64 = 1.15;
@@ -110,13 +112,22 @@ impl VisaoDaElevacao {
     }
 
     /// Enquadra a frontal inteira na área, com [`MARGEM_PX`] de cada lado (sem a margem se a
-    /// área é pequena demais para ela). Frontal sem peças: nada muda.
+    /// área é pequena demais para ela). Frontal sem peças: nada muda. Escala 1 (ver
+    /// [`enquadrar_na_escala`](Self::enquadrar_na_escala)).
     pub fn enquadrar(&mut self, frontal: &FrontalDeEdicao) {
+        self.enquadrar_na_escala(frontal, 1.0);
+    }
+
+    /// Como [`enquadrar`](Self::enquadrar), com a margem em pixels lógicos: a área está em pixels
+    /// **físicos**, então a margem vale `MARGEM_PX * escala`. Escala que não é finita e positiva
+    /// vale 1.
+    pub fn enquadrar_na_escala(&mut self, frontal: &FrontalDeEdicao, escala: f64) {
         let Some((min, max)) = Self::caixa_da_frontal(frontal) else {
             return;
         };
-        let margem = if self.area_px.0 > 4.0 * MARGEM_PX && self.area_px.1 > 4.0 * MARGEM_PX {
-            MARGEM_PX
+        let margem_cheia = MARGEM_PX * if finito_positivo(escala) { escala } else { 1.0 };
+        let margem = if self.area_px.0 > 4.0 * margem_cheia && self.area_px.1 > 4.0 * margem_cheia {
+            margem_cheia
         } else {
             0.0
         };
@@ -186,9 +197,16 @@ impl VisaoDaElevacao {
         }
     }
 
-    /// A tolerância do clique ([`TOLERANCIA_DO_CLIQUE_PX`] pixels) em mm.
+    /// A tolerância do clique ([`TOLERANCIA_DO_CLIQUE_PX`] pixels lógicos) em mm, na escala 1.
     pub fn tolerancia_do_clique_mm(&self) -> f64 {
-        self.tolerancia_mm(TOLERANCIA_DO_CLIQUE_PX)
+        self.tolerancia_do_clique_mm_na_escala(1.0)
+    }
+
+    /// A tolerância do clique em mm para uma tela de `escala` pixels físicos por pixel lógico
+    /// (o ponteiro e a área chegam em pixels físicos). Escala inválida vale 1.
+    pub fn tolerancia_do_clique_mm_na_escala(&self, escala: f64) -> f64 {
+        let k = if finito_positivo(escala) { escala } else { 1.0 };
+        self.tolerancia_mm(TOLERANCIA_DO_CLIQUE_PX * k)
     }
 }
 
@@ -332,6 +350,20 @@ mod testes {
         assert_eq!(v.tolerancia_do_clique_mm(), 2.0);
         assert_eq!(v.tolerancia_mm(-1.0), 0.0);
         assert_eq!(v.tolerancia_mm(f64::NAN), 0.0);
+    }
+
+    #[test]
+    fn tolerancia_e_margem_em_pixels_logicos_multiplicam_pela_escala() {
+        let mut v = visao();
+        // Escala 2: 4 px lógicos são 8 px físicos (mm_por_px = 2 na visão de teste).
+        assert_eq!(v.tolerancia_do_clique_mm_na_escala(2.0), 16.0);
+        assert_eq!(v.tolerancia_do_clique_mm_na_escala(f64::NAN), 8.0);
+        assert_eq!(v.tolerancia_do_clique_mm_na_escala(-1.0), 8.0);
+        v.definir_area(1600.0, 1200.0);
+        v.enquadrar_na_escala(&frontal(vec![peca((0.0, 0.0), (1000.0, 500.0))]), 2.0);
+        let (sup, inf) = (v.mm_para_px((0.0, 500.0)), v.mm_para_px((1000.0, 0.0)));
+        assert!((sup.0 - 2.0 * MARGEM_PX).abs() < 1e-9, "{sup:?}");
+        assert!((inf.0 - (1600.0 - 2.0 * MARGEM_PX)).abs() < 1e-9, "{inf:?}");
     }
 
     #[test]

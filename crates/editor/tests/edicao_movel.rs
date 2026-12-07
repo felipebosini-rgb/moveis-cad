@@ -294,9 +294,8 @@ fn sem_nada_selecionado_depois_do_esc_nao_entra() {
 
 // ---------------------------------------------------------------- 3D isolado
 
-use editor::edicao_movel::desenho::ConversorDaElevacao;
+use editor::edicao_movel::desenho::{COR_DO_REALCE, ConversorDaElevacao};
 use editor::edicao_movel::visao::VisaoDaElevacao;
-use editor::planta::desenho2d::AZUL_DA_SELECAO;
 use vista3d::ReferenciaObjeto;
 
 /// Dois móveis na sessão: devolve o primeiro e o segundo.
@@ -459,7 +458,14 @@ fn desenho_sem_selecao_nao_tem_realce_e_com_selecao_tem() {
     let c = &cena.dinamica[0];
     assert_eq!(c.segmentos.len(), 4);
     assert_eq!(c.triangulos.len(), 2);
-    assert!(c.segmentos.iter().all(|x| x.cor == AZUL_DA_SELECAO));
+    // A mesma cor do contorno de seleção do 3D (laranja), nos segmentos e no preenchimento.
+    assert_eq!(COR_DO_REALCE[..3], vista3d::COR_DO_CONTORNO_DE_SELECAO);
+    assert!(c.segmentos.iter().all(|x| x.cor == COR_DO_REALCE));
+    assert!(
+        c.triangulos
+            .iter()
+            .all(|t| t.cor[..3] == COR_DO_REALCE[..3])
+    );
     assert!(c.segmentos.iter().all(|x| x.largura_px > normal_max));
     // Chapa que não está na frontal não realça.
     let (cena, _) = conv.converter(&f, &[Id::novo()], &v, 1.0);
@@ -528,4 +534,258 @@ fn inserir_durante_a_edicao_vai_para_o_lado_da_obra_e_nao_do_movel_isolado() {
         x_de(&s, d) > x_de(&s, b),
         "o móvel novo fica depois de toda a obra"
     );
+    // A edição fecha ao inserir: a pessoa vê o que inseriu (a cena é a da obra) e o novo fica
+    // selecionado.
+    assert!(s.edicao_do_movel().is_none());
+    assert!(s.selecao().contem(Item::Movel(d)));
+    assert!(
+        s.cena()
+            .objetos
+            .iter()
+            .any(|o| matches!(o.referencia, ReferenciaObjeto::Chapa { movel, .. } if movel == d))
+    );
+}
+
+fn id_da_chapa(s: &mut Sessao, chapa: Id<modelo::Chapa>) -> u32 {
+    s.cena()
+        .objetos
+        .iter()
+        .find(|o| matches!(o.referencia, ReferenciaObjeto::Chapa { chapa: c, .. } if c == chapa))
+        .expect("a chapa está na cena isolada")
+        .id
+}
+
+const SHIFT: Modificadores = Modificadores {
+    shift: true,
+    ctrl: false,
+    alt: false,
+};
+
+#[test]
+fn entrar_reenquadra_no_proximo_tamanho_real_e_so_uma_vez() {
+    let (mut s, _, c) = com_balcao();
+    // Um móvel largo (3000 mm): numa área estreita é a largura que manda no enquadramento.
+    let largo = s
+        .inserir_movel_com_medidas(
+            &pedido(PontoDePartida::Balcao),
+            &c,
+            [Some(Medida::de_decimos(30_000)), None, None],
+        )
+        .unwrap()
+        .0;
+    // A aba 3D em tela cheia (larga); depois a tela se divide e a área fica com metade.
+    s.definir_viewport(1600.0, 700.0);
+    let m1 = largo;
+    let c1 = s.projeto().chapas_do_movel(m1).next().unwrap().0;
+    s.selecionar_chapa(m1, c1);
+    assert!(s.entrar_na_edicao_do_movel());
+    let no_tamanho_antigo = *s.camera();
+    s.definir_viewport(400.0, 700.0);
+    let no_tamanho_real = *s.camera();
+    assert_ne!(no_tamanho_antigo, no_tamanho_real, "reenquadrou");
+    // É o enquadramento do móvel na proporção nova.
+    s.enquadrar_tudo();
+    assert_eq!(*s.camera(), no_tamanho_real);
+    // Uma vez só: mudar o tamanho de novo não toma a câmera da pessoa.
+    s.definir_vista(editor::camera::VistaPronta::Frente);
+    let da_pessoa = *s.camera();
+    s.definir_viewport(700.0, 700.0);
+    assert_eq!(*s.camera(), da_pessoa);
+    // Trocar de móvel dentro da edição arma de novo.
+    let m2 = s
+        .projeto()
+        .moveis()
+        .iter()
+        .map(|(id, _)| id)
+        .find(|id| *id != largo)
+        .unwrap();
+    let c2 = s.projeto().chapas_do_movel(m2).next().unwrap().0;
+    s.selecionar_chapa(m2, c2);
+    assert!(s.entrar_na_edicao_do_movel());
+    s.definir_viewport(300.0, 700.0);
+    let depois = *s.camera();
+    s.enquadrar_tudo();
+    assert_eq!(*s.camera(), depois);
+}
+
+#[test]
+fn o_ciclo_recomeca_pela_da_frente_depois_do_esc() {
+    let (mut s, _, _) = com_balcao();
+    assert!(s.entrar_na_edicao_do_movel());
+    let f = s.frontal_de_edicao().unwrap();
+    let porta = f.pecas.iter().find(|p| p.frente).unwrap();
+    let ponto = centro(porta);
+    let candidatas = editor::edicao_movel::EdicaoDaElevacao::pecas_sob(&f, ponto, 0.0);
+    assert!(candidatas.len() > 1, "há peças atrás da porta no centro");
+    let da_frente = candidatas[0];
+    s.clicar_na_elevacao(ponto, 0.0, Modificadores::default());
+    assert_eq!(chapas_selecionadas(&s), vec![da_frente]);
+    // Esc limpa (o primeiro tempo) e o mesmo lugar dá a da frente de novo, e não a de trás.
+    s.tecla_esc();
+    assert!(s.selecao().e_vazia());
+    s.clicar_na_elevacao(ponto, 0.0, Modificadores::default());
+    assert_eq!(chapas_selecionadas(&s), vec![da_frente]);
+    // Sem nada no meio, o clique repetido passa para a de trás.
+    s.clicar_na_elevacao(ponto, 0.0, Modificadores::default());
+    assert_eq!(chapas_selecionadas(&s), vec![candidatas[1]]);
+}
+
+#[test]
+fn clique_e_duplo_clique_no_3d_nao_tiram_a_selecao_do_contexto_do_movel() {
+    let (mut s, m, _) = com_balcao();
+    assert!(s.entrar_na_edicao_do_movel());
+    let f = s.frontal_de_edicao().unwrap();
+    let (a, b) = (f.pecas[0].chapa, f.pecas.last().unwrap().chapa);
+    assert_ne!(a, b);
+    // Duplo clique no fundo: limpa as chapas e mantém o contexto.
+    s.selecionar_chapa(m, a);
+    s.duplo_clique(0);
+    assert_eq!(s.selecao().contexto(), Contexto::Movel(m));
+    assert!(s.selecao().e_vazia());
+    // O clique seguinte numa chapa seleciona a chapa (e não o móvel), e a elevação a realça.
+    let id_b = id_da_chapa(&mut s, b);
+    s.clicar(id_b, Modificadores::default());
+    assert_eq!(chapas_selecionadas(&s), vec![b]);
+    assert_eq!(s.selecao().contexto(), Contexto::Movel(m));
+    assert_eq!(
+        s.edicao_do_movel().unwrap().chapas_realcadas(s.selecao()),
+        vec![b]
+    );
+    // Duplo clique numa chapa: só ela. Clique no fundo: limpa, no contexto.
+    let id_a = id_da_chapa(&mut s, a);
+    s.duplo_clique(id_a);
+    assert_eq!(chapas_selecionadas(&s), vec![a]);
+    s.clicar(0, Modificadores::default());
+    assert!(s.selecao().e_vazia());
+    assert_eq!(s.selecao().contexto(), Contexto::Movel(m));
+    // Ctrl soma duas pelo 3D.
+    s.clicar(id_a, CTRL);
+    s.clicar(id_b, CTRL);
+    assert_eq!(chapas_selecionadas(&s).len(), 2);
+    // Esc em dois tempos continua valendo.
+    s.tecla_esc();
+    assert!(s.edicao_do_movel().is_some());
+    s.tecla_esc();
+    assert!(s.edicao_do_movel().is_none());
+}
+
+#[test]
+fn ocultar_frentes_tira_as_frentes_da_selecao_e_deixa_as_outras() {
+    let (mut s, m, _) = com_balcao();
+    assert!(s.entrar_na_edicao_do_movel());
+    let f = s.frontal_de_edicao().unwrap();
+    let frentes: Vec<_> = f
+        .pecas
+        .iter()
+        .filter(|p| p.frente)
+        .map(|p| p.chapa)
+        .collect();
+    let outra = f.pecas.iter().find(|p| !p.frente).unwrap().chapa;
+    assert!(!frentes.is_empty());
+    s.selecionar_chapa(m, frentes[0]);
+    let id_outra = id_da_chapa(&mut s, outra);
+    s.clicar(id_outra, CTRL);
+    assert_eq!(chapas_selecionadas(&s).len(), 2);
+    s.alternar_frentes_na_elevacao();
+    assert_eq!(chapas_selecionadas(&s), vec![outra]);
+    assert_eq!(s.selecao().contexto(), Contexto::Movel(m));
+    // Mostrar de novo não devolve nada.
+    s.alternar_frentes_na_elevacao();
+    assert_eq!(chapas_selecionadas(&s), vec![outra]);
+}
+
+#[test]
+fn movel_sem_chapas_nao_abre_a_edicao() {
+    use modelo::{Ambiente, Projeto, Transformacao};
+    let mut projeto = Projeto::novo("vazio");
+    let (m, _) = projeto
+        .transacao("Móvel vazio", |tx| {
+            let ambiente = tx.inserir(Ambiente {
+                codigo: 0,
+                nome: "Ambiente 1".into(),
+                pe_direito: 2700.0,
+                ordem: 0,
+                nivel: None,
+                etiquetas: vec![],
+            });
+            Ok(tx.inserir_movel(Movel {
+                proximo_numero_peca: 1,
+                ambiente,
+                nome: "Vazio".into(),
+                posicao: Transformacao::identidade(),
+                receita: None,
+                ajustes: vec![],
+                encostado_em: None,
+                etiquetas: vec![],
+                numero: 0,
+            }))
+        })
+        .unwrap();
+    let mut s = Sessao::com_projeto(projeto);
+    // No contexto do móvel (como depois de um duplo clique), sem nenhuma chapa nele.
+    s.selecionar_chapa(m, Id::novo());
+    assert!(!s.pode_entrar_na_edicao_do_movel());
+    assert!(!s.entrar_na_edicao_do_movel());
+    assert!(s.edicao_do_movel().is_none());
+}
+
+#[test]
+fn a_edicao_inteira_nao_mexe_no_modelo_nem_no_desfazer() {
+    let (mut s, m, _) = com_balcao();
+    // Entrega o que a inserção deixou na fila: o que importa é o que a edição acrescenta.
+    let _ = s.tomar_registros();
+    let projeto0 = s.projeto().clone();
+    let versao0 = s.versao_do_projeto();
+    let (desfazer0, refazer0) = (s.pode_desfazer(), s.pode_refazer());
+    assert!(desfazer0 && !refazer0);
+
+    assert!(s.entrar_na_edicao_do_movel());
+    let f = s.frontal_de_edicao().unwrap();
+    let ponto = centro(f.pecas.iter().find(|p| p.frente).unwrap());
+    let outro = centro(f.pecas.last().unwrap());
+    let ambos = Modificadores {
+        shift: true,
+        ctrl: true,
+        alt: false,
+    };
+    for mods in [
+        Modificadores::default(),
+        CTRL,
+        SHIFT,
+        ambos,
+        Modificadores::default(),
+    ] {
+        s.clicar_na_elevacao(ponto, 2.0, mods);
+        s.clicar_na_elevacao(outro, 2.0, mods);
+    }
+    // O ciclo.
+    for _ in 0..4 {
+        s.clicar_na_elevacao(ponto, 2.0, Modificadores::default());
+    }
+    // O 3D.
+    let alvo = f.pecas[0].chapa;
+    let id = id_da_chapa(&mut s, alvo);
+    s.clicar(id, Modificadores::default());
+    s.duplo_clique(id);
+    s.duplo_clique(0);
+    // Frentes, trecho, Esc e sair.
+    s.alternar_frentes_na_elevacao();
+    s.clicar_na_elevacao(ponto, 2.0, Modificadores::default());
+    assert!(s.escolher_trecho_da_elevacao(0));
+    assert!(!s.escolher_trecho_da_elevacao(1));
+    s.alternar_frentes_na_elevacao();
+    s.clicar_na_elevacao(ponto, 2.0, Modificadores::default());
+    s.tecla_esc();
+    s.tecla_esc();
+    assert!(s.edicao_do_movel().is_none());
+    // Entra de novo e sai pelo botão.
+    s.selecionar_chapa(m, alvo);
+    assert!(s.entrar_na_edicao_do_movel());
+    s.sair_da_edicao_do_movel();
+
+    assert_eq!(*s.projeto(), projeto0);
+    assert_eq!(s.versao_do_projeto(), versao0);
+    assert_eq!((s.pode_desfazer(), s.pode_refazer()), (desfazer0, refazer0));
+    assert!(!s.tem_registros_pendentes());
+    assert!(s.tomar_registros().is_empty());
 }

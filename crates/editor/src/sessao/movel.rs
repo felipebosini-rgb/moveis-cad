@@ -384,6 +384,9 @@ impl Sessao {
                         if n == 1 { "pendência" } else { "pendências" }
                     )
                 };
+                // O móvel novo fica ao lado da obra, fora do móvel isolado da edição: sai da
+                // edição para a pessoa ver o que inseriu.
+                self.sair_da_edicao_do_movel();
             }
             Err(e) => self.mensagem = format!("Não foi possível inserir o móvel: {e}"),
         }

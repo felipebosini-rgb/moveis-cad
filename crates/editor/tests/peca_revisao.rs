@@ -2,17 +2,16 @@
 //! edição do móvel que deixaria a peça fora da caixa, o desfazer conferido pelo ajuste, a linha da
 //! profundidade com deslocamento em X e Z, o aviso de espessura, o Enter com várias peças num
 //! passo só, e a propriedade das faces em todos os pontos de partida.
-#![allow(dead_code, unused_imports)]
 
 use catalogo::CatalogoDaEmpresa;
 use chapas::geometria::caixa_envolvente;
 use editor::{
-    CampoDaPeca, Comum, EdicaoDoMovel, ErroEdicao, ModoSelecao, NaturezaDeAjuste, PedidoDeInsercao,
-    PedidoDoPainel, PontoDePartida, Sessao,
+    CampoDaPeca, Comum, EdicaoDoMovel, ErroEdicao, ModoSelecao, PedidoDeInsercao, PontoDePartida,
+    Sessao,
 };
 use modelo::{
     Ajuste, Alvo, Campo, Chapa, Chave, Id, ItemFerragem, Material, Medida, Movel, Mudanca, Papel,
-    Projeto, RegraFuracao, TipoMaterial, Valor,
+    RegraFuracao, TipoMaterial,
 };
 
 fn chapa(codigo: &str, nome: &str, espessura_mm: i32, veio: bool) -> Material {
@@ -204,8 +203,6 @@ fn erro_da_peca(e: ErroEdicao) -> String {
         outro => outro.to_string(),
     }
 }
-
-use chapas::geometria::{ChapaNoEspaco, Eixo};
 
 // ============================================================ caixa que encolhe depois do recuo
 fn dimensoes(profundidade: f64) -> EdicaoDoMovel {

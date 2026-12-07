@@ -22,8 +22,11 @@
 use std::fmt;
 
 use cad2d::dxf::gravar_dxf;
-use cad2d::prancha::{
-    DestinoDoCampo, ErroDoCarimbo, OpcoesDaImportacao, PacoteDoCarimbo, importar_carimbo_dxf,
+use cad2d::prancha::{ErroDoCarimbo, OpcoesDaImportacao, importar_carimbo_dxf};
+// A tela (`app`) não depende do `cad2d`: os tipos da importação chegam por aqui.
+pub use cad2d::prancha::{
+    CampoImportado, CandidatoDeCarimbo, CarimboImportado, DestinoDoCampo, OrigemDoCandidato,
+    PacoteDoCarimbo,
 };
 use modelo::CampoAutomatico;
 use serde::{Deserialize, Serialize};
@@ -36,6 +39,28 @@ pub const VERSAO_DO_ARQUIVO: u32 = 1;
 pub const MAX_BYTES_DO_JSON: usize = 1024 * 1024;
 /// O marcador do campo "preenchido à mão" no JSON.
 const A_MAO: &str = "@mao";
+
+/// Lê o DXF que a pessoa escolheu e devolve os carimbos que ele oferece (blocos com atributos, ou o
+/// arquivo de WBLOCK), com o casamento sugerido de cada etiqueta. `nome_do_arquivo` (com ou sem
+/// pasta e extensão) dá o nome do bloco do WBLOCK. A recusa vem em português, pronta para a tela.
+///
+/// # Erros
+///
+/// Arquivo grande demais, binário, truncado ou sem nenhum carimbo aproveitável (ver
+/// [`importar_carimbo_dxf`]).
+pub fn importar_do_dxf(
+    bytes: &[u8],
+    nome_do_arquivo: Option<&str>,
+) -> Result<CarimboImportado, String> {
+    importar_carimbo_dxf(
+        bytes,
+        &OpcoesDaImportacao {
+            nome_do_arquivo: nome_do_arquivo.map(str::to_owned),
+            ..OpcoesDaImportacao::default()
+        },
+    )
+    .map_err(|e| e.to_string())
+}
 
 /// O carimbo da empresa: o pacote (já com as etiquetas reescritas) e o casamento de cada campo.
 #[derive(Clone, Debug, PartialEq)]

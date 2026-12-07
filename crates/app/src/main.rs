@@ -19,6 +19,7 @@
 
 mod abertura_gpu;
 mod arquivo_ui;
+mod carimbo_disco;
 mod catalogo_ui;
 mod configuracao_disco;
 mod edicao_movel_ui;
@@ -38,6 +39,8 @@ mod planta_simples;
 #[cfg(test)]
 mod planta_teste;
 mod planta_ui;
+#[cfg(test)]
+mod prancha_carimbo_teste;
 #[cfg(any(test, debug_assertions))]
 mod prancha_teste;
 mod prancha_ui;
@@ -1076,14 +1079,23 @@ fn main() {
         niveis: niveis_ui::EstadoDosNiveis::default(),
         planta: planta_ui::EstadoDaPlanta::default(),
         elevacao: edicao_movel_ui::EstadoDaElevacao::default(),
-        prancha: prancha_ui::EstadoDaAbaPrancha::novo(tabelas_disco::caminho_do_arquivo()),
+        prancha: prancha_ui::EstadoDaAbaPrancha::novo(
+            tabelas_disco::caminho_do_arquivo(),
+            carimbo_disco::caminho_do_arquivo(),
+        ),
     }));
     // As tabelas de penas da empresa, do disco para a sessão (o arquivo com defeito vira aviso).
     {
         let mut e = estado.borrow_mut();
         let e = &mut *e;
         let caminho = e.prancha.caminho_das_tabelas.clone();
-        let avisos = tabelas_disco::carregar(&mut e.projeto.sessao, caminho.as_deref());
+        let mut avisos = tabelas_disco::carregar(&mut e.projeto.sessao, caminho.as_deref());
+        // O carimbo da empresa, também do disco (par que não confere vira aviso e cai no padrão).
+        let caminho_do_carimbo = e.prancha.caminho_do_carimbo.clone();
+        avisos.extend(carimbo_disco::carregar(
+            &mut e.projeto.sessao,
+            caminho_do_carimbo.as_deref(),
+        ));
         if !avisos.is_empty() {
             e.faixa = avisos.join(" ");
         }

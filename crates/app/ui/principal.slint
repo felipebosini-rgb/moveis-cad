@@ -16,14 +16,15 @@ import { TelaInserir, InserirUi, CampoInserirUi } from "inserir.slint";
 import { TelaElevacao } from "edicao_movel.slint";
 import {
     PranchaUi, LinhaPranchaUi, LinhaVistaUi, CampoCarimboUi, LinhaTabelaUi, LinhaPenaUi, LinhaMarcaUi,
+    LinhaCampoImportadoUi,
     PainelEsquerdoPrancha, PainelDireitoPrancha, BarraDaPrancha, TelaNovaPrancha, TelaExportarPranchas,
-    TelaImprimirPrancha, TelaPenas,
+    TelaImprimirPrancha, TelaPenas, TelaImportarCarimbo,
 } from "prancha.slint";
 import { PainelDoMovel, MovelUi, BotaoMovelUi, LinhaMovelUi, SecaoMovelUi } from "movel.slint";
 
 // A tela de importação conversa com o Rust por esta global.
 export { InserirUi, CampoInserirUi, ImportacaoUi, LinhaImpUi, CatalogoUi, LinhaCatUi, MovelUi, BotaoMovelUi, LinhaMovelUi, SecaoMovelUi }
-export { PranchaUi, LinhaPranchaUi, LinhaVistaUi, CampoCarimboUi, LinhaTabelaUi, LinhaPenaUi, LinhaMarcaUi }
+export { PranchaUi, LinhaPranchaUi, LinhaVistaUi, CampoCarimboUi, LinhaTabelaUi, LinhaPenaUi, LinhaMarcaUi, LinhaCampoImportadoUi }
 
 export struct CampoUi {
     rotulo: string,
@@ -2028,6 +2029,7 @@ export component Janela inherits Window {
     if PranchaUi.exportar-aberta: TelaExportarPranchas { }
     if PranchaUi.imprimir-aberta: TelaImprimirPrancha { }
     if PranchaUi.penas-aberta: TelaPenas { }
+    if PranchaUi.carimbo-importar-aberta: TelaImportarCarimbo { }
 
     // ---- arquivo: travado, recuperação, salvar alterações, erros (por cima da importação)
     if root.dlg-visivel: Dialogo {

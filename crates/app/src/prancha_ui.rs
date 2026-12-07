@@ -17,21 +17,32 @@
 //! - Os **diálogos do sistema** (`rfd`): onde gravar o PDF, qual `.ctb` importar. Em compilações
 //!   de teste (`debug_assertions`) variáveis de ambiente respondem no lugar do diálogo (sob Xvfb
 //!   não há diálogo): `AXIORDOS_TESTE_PDF` (arquivo), `AXIORDOS_TESTE_PASTA_PDF` (pasta),
-//!   `AXIORDOS_TESTE_CTB` (arquivo) e `AXIORDOS_TESTE_SEM_LEITOR` (imprime sem abrir o leitor).
+//!   `AXIORDOS_TESTE_DXF` e `AXIORDOS_TESTE_PASTA_DXF` (o mesmo para o DXF),
+//!   `AXIORDOS_TESTE_CTB` (arquivo), `AXIORDOS_TESTE_CARIMBO_DXF` (o DXF do carimbo da empresa a
+//!   importar) e `AXIORDOS_TESTE_SEM_LEITOR` (imprime sem abrir o leitor).
+//! - **Exportar DXF** (etapa 6D): o mesmo diálogo do PDF (`como_dxf`). O DXF de uma prancha grande
+//!   leva segundos, então sai de uma **thread** ([`TrabalhoDoDxf`]): a tela mostra "Gerando…" e não
+//!   trava. Cada mudança no diálogo invalida o que estava sendo gerado.
+//! - **Carimbo da empresa** (etapa 6D): "Importar carimbo (DXF)…" abre [`DialogoDoCarimbo`] (bloco,
+//!   tabela etiqueta -> campo, onde aplicar, guardar como o da empresa); o carimbo da empresa mora
+//!   em [`crate::carimbo_disco`] e é o das pranchas **novas**.
 //!
 //! Tudo o que decide (sem janela e sem GPU) é função das estruturas daqui e do `editor`, e tem
 //! teste; o que toca a GPU é uma chamada só ([`EstadoDaAbaPrancha::desenhar`]).
 
 use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use editor::planta::{BotaoDoMouse, Ferramenta2D, QueMostrar, TeclaDeComando};
+use editor::prancha::carimbo_empresa::{CarimboImportado, DestinoDoCampo, importar_do_dxf};
 use editor::prancha::desenho2d::{ConversorDePrancha, OpcoesDaFolha};
 use editor::prancha::operacoes::{
-    self, janelas_da_prancha, linhas_das_pranchas, linhas_das_vistas,
+    self, EscopoDoCarimbo, janelas_da_prancha, linhas_das_pranchas, linhas_das_vistas,
 };
 use editor::prancha::saida::{
-    ComoSai, Impressao, Quais, SaidaDePdfs, SistemaDeAbrir, nome_de_arquivo_seguro,
+    ComoSai, Impressao, PedidoDeExportacao, Quais, SaidaDeDxfs, SaidaDePdfs, SistemaDeAbrir,
+    gerar_dxfs, nome_de_arquivo_seguro,
 };
 use editor::prancha::tabelas::{
     MudancaDePena, TipoDeTabela, cor_de_texto, espessura_de_texto, rgb_do_aci, texto_da_cor,
@@ -42,7 +53,7 @@ use editor::{Aba, Modificadores, Sessao};
 use modelo::{
     CAMPOS_DO_CARIMBO_PADRAO, CampoAutomatico, DefinicaoDeVista, ESCALAS_NORMALIZADAS,
     EscalaDaVista, FormatoDaPrancha, Id, ModeloDoCarimbo, Orientacao, OrigemDoCampo, Prancha,
-    SerieDePapel, valores_automaticos,
+    Projeto, SerieDePapel, valores_automaticos,
 };
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 use vista3d::desenho2d::{Cena2D, Janela2D, Renderizador2D};
@@ -54,8 +65,8 @@ use crate::planta_ui::{
 };
 use crate::teclado::Destino;
 use crate::{
-    CampoCarimboUi, Janela, LinhaMarcaUi, LinhaPenaUi, LinhaPranchaUi, LinhaTabelaUi, LinhaVistaUi,
-    PranchaUi, saida_disco, tabelas_disco,
+    CampoCarimboUi, Janela, LinhaCampoImportadoUi, LinhaMarcaUi, LinhaPenaUi, LinhaPranchaUi,
+    LinhaTabelaUi, LinhaVistaUi, PranchaUi, carimbo_disco, saida_disco, tabelas_disco,
 };
 
 /// Tempo máximo entre dois cliques esquerdos para valer como duplo clique.
@@ -157,6 +168,13 @@ pub struct Paineis {
     pub tabelas_opcoes: Vec<String>,
     pub prancha_tabela: i32,
     pub carimbo: Vec<CampoCarimboUi>,
+    /// O carimbo que a prancha usa ("Carimbo padrão Axiordos" ou o bloco importado).
+    pub carimbo_modelo: String,
+    /// A prancha usa um carimbo de bloco (importado): "Voltar ao padrão" faz sentido.
+    pub carimbo_e_bloco: bool,
+    /// O carimbo da empresa (o das pranchas novas), em texto para o painel.
+    pub carimbo_empresa: String,
+    pub tem_carimbo_da_empresa: bool,
     pub revisao: String,
     pub tem_janela: bool,
     pub janela_titulo: String,
@@ -193,6 +211,35 @@ fn info_da_vista(l: &operacoes::LinhaDaVista) -> String {
     )
 }
 
+/// As etiquetas dos atributos (ATTDEF) do bloco do carimbo da prancha que **não** são de um campo
+/// automático, sem repetir, na ordem do bloco: são os campos que a pessoa preenche à mão.
+fn etiquetas_livres_do_bloco(
+    projeto: &Projeto,
+    prancha: Id<Prancha>,
+    carimbo: &modelo::Carimbo,
+) -> Vec<String> {
+    let ModeloDoCarimbo::Bloco { nome } = &carimbo.modelo else {
+        return Vec::new();
+    };
+    let Some((_, d)) = projeto.vista().desenho_da_prancha(prancha) else {
+        return Vec::new();
+    };
+    let Some(bloco) = d.documento.bloco(nome) else {
+        return Vec::new();
+    };
+    let mut livres: Vec<String> = Vec::new();
+    for e in &bloco.entidades {
+        if let modelo::Forma2D::DefinicaoAtributo(a) = &e.forma
+            && CampoAutomatico::da_etiqueta(&a.etiqueta).is_none()
+            && !a.etiqueta.trim().is_empty()
+            && !livres.contains(&a.etiqueta)
+        {
+            livres.push(a.etiqueta.clone());
+        }
+    }
+    livres
+}
+
 /// Monta os painéis do projeto e do estado da prancha.
 pub fn calcular_paineis(sessao: &Sessao, ui: &EstadoDaAbaPrancha) -> Paineis {
     let projeto = sessao.projeto();
@@ -222,6 +269,14 @@ pub fn calcular_paineis(sessao: &Sessao, ui: &EstadoDaAbaPrancha) -> Paineis {
         },
         pode_detalhe: movel_selecionado(sessao).is_some(),
         ..Paineis::default()
+    };
+    p.tem_carimbo_da_empresa = e.carimbo_da_empresa().is_some();
+    p.carimbo_empresa = match e.carimbo_da_empresa() {
+        Some(c) => format!(
+            "Carimbo da empresa: bloco «{}». As pranchas novas nascem com ele.",
+            c.nome()
+        ),
+        None => "Sem carimbo da empresa: as pranchas novas usam o padrão Axiordos.".to_owned(),
     };
     // As vistas e a escolhida.
     let vistas = linhas_das_vistas(projeto);
@@ -299,16 +354,35 @@ pub fn calcular_paineis(sessao: &Sessao, ui: &EstadoDaAbaPrancha) -> Paineis {
                         automatico: true,
                     });
                 }
-                for (etiqueta, valor) in &x.carimbo.campos {
+                // Os campos livres do bloco (os atributos que não são automáticos) aparecem mesmo
+                // vazios, para a pessoa preencher; depois, o que já estava preenchido e o bloco
+                // não tem (sobra de outro carimbo).
+                let mut livres: Vec<String> = etiquetas_livres_do_bloco(projeto, id, &x.carimbo);
+                for etiqueta in x.carimbo.campos.keys() {
+                    if !livres.contains(etiqueta) {
+                        livres.push(etiqueta.clone());
+                    }
+                }
+                for etiqueta in livres {
+                    let valor = x.carimbo.campos.get(&etiqueta).cloned().unwrap_or_default();
                     p.carimbo.push(CampoCarimboUi {
                         etiqueta: etiqueta.as_str().into(),
                         rotulo: etiqueta.as_str().into(),
-                        valor: valor.as_str().into(),
+                        valor: valor.into(),
                         automatico: false,
                     });
                 }
             }
         }
+        p.carimbo_e_bloco = matches!(x.carimbo.modelo, ModeloDoCarimbo::Bloco { .. });
+        p.carimbo_modelo = match &x.carimbo.modelo {
+            ModeloDoCarimbo::AxiordosPadrao => {
+                "Esta prancha usa o carimbo padrão Axiordos.".to_owned()
+            }
+            ModeloDoCarimbo::Bloco { nome } => {
+                format!("Esta prancha usa o carimbo importado, bloco «{nome}».")
+            }
+        };
         // A janela selecionada.
         if let Some(j) = e.janela_selecionada()
             && let Some(i) = janelas_da_prancha(projeto, id)
@@ -393,6 +467,19 @@ pub fn escrever_paineis(app: &Janela, p: &Paineis, anterior: Option<&Paineis>) {
     );
     se_mudou!(prancha_tabela, ui.set_prancha_tabela(p.prancha_tabela));
     se_mudou!(carimbo, ui.set_carimbo(texto_do_model(p.carimbo.clone())));
+    se_mudou!(
+        carimbo_modelo,
+        ui.set_carimbo_modelo(p.carimbo_modelo.as_str().into())
+    );
+    se_mudou!(carimbo_e_bloco, ui.set_carimbo_e_bloco(p.carimbo_e_bloco));
+    se_mudou!(
+        carimbo_empresa,
+        ui.set_carimbo_empresa(p.carimbo_empresa.as_str().into())
+    );
+    se_mudou!(
+        tem_carimbo_da_empresa,
+        ui.set_tem_carimbo_da_empresa(p.tem_carimbo_da_empresa)
+    );
     se_mudou!(revisao, ui.set_revisao(p.revisao.as_str().into()));
     se_mudou!(tem_janela, ui.set_tem_janela(p.tem_janela));
     se_mudou!(
@@ -439,6 +526,10 @@ pub struct Dialogos {
     pub exportar_resumo: String,
     pub exportar_avisos: Vec<String>,
     pub exportar_mensagem: String,
+    /// O diálogo é o do DXF (e não o do PDF).
+    pub exportar_dxf: bool,
+    /// O DXF está sendo gerado numa thread.
+    pub exportar_gerando: bool,
     pub imprimir: bool,
     pub imprimir_titulo: String,
     pub imprimir_aviso: String,
@@ -457,6 +548,18 @@ pub struct Dialogos {
     pub penas_mensagem: String,
     pub penas_mensagem_e_erro: bool,
     pub penas_relatorio: Vec<String>,
+    // ---- importar carimbo
+    pub carimbo_importar: bool,
+    pub carimbo_arquivo: String,
+    pub carimbo_blocos: Vec<String>,
+    pub carimbo_bloco: i32,
+    pub carimbo_info: String,
+    pub carimbo_avisos: Vec<String>,
+    pub carimbo_campos: Vec<LinhaCampoImportadoUi>,
+    pub carimbo_todas: bool,
+    pub carimbo_guardar: bool,
+    pub carimbo_mensagem: String,
+    pub carimbo_mensagem_e_erro: bool,
 }
 
 fn escrever_dialogos(app: &Janela, d: &Dialogos, anterior: Option<&Dialogos>) {
@@ -491,6 +594,11 @@ fn escrever_dialogos(app: &Janela, d: &Dialogos, anterior: Option<&Dialogos>) {
     se_mudou!(
         exportar_mensagem,
         ui.set_exportar_mensagem(d.exportar_mensagem.as_str().into())
+    );
+    se_mudou!(exportar_dxf, ui.set_exportar_dxf(d.exportar_dxf));
+    se_mudou!(
+        exportar_gerando,
+        ui.set_exportar_gerando(d.exportar_gerando)
     );
     se_mudou!(imprimir, ui.set_imprimir_aberta(d.imprimir));
     se_mudou!(
@@ -546,6 +654,41 @@ fn escrever_dialogos(app: &Janela, d: &Dialogos, anterior: Option<&Dialogos>) {
         penas_relatorio,
         ui.set_penas_relatorio(strings(&d.penas_relatorio))
     );
+    se_mudou!(
+        carimbo_importar,
+        ui.set_carimbo_importar_aberta(d.carimbo_importar)
+    );
+    se_mudou!(
+        carimbo_arquivo,
+        ui.set_carimbo_arquivo(d.carimbo_arquivo.as_str().into())
+    );
+    se_mudou!(
+        carimbo_blocos,
+        ui.set_carimbo_blocos(strings(&d.carimbo_blocos))
+    );
+    se_mudou!(carimbo_bloco, ui.set_carimbo_bloco(d.carimbo_bloco));
+    se_mudou!(
+        carimbo_info,
+        ui.set_carimbo_info(d.carimbo_info.as_str().into())
+    );
+    se_mudou!(
+        carimbo_avisos,
+        ui.set_carimbo_avisos(strings(&d.carimbo_avisos))
+    );
+    se_mudou!(
+        carimbo_campos,
+        ui.set_carimbo_campos(texto_do_model(d.carimbo_campos.clone()))
+    );
+    se_mudou!(carimbo_todas, ui.set_carimbo_todas(d.carimbo_todas));
+    se_mudou!(carimbo_guardar, ui.set_carimbo_guardar(d.carimbo_guardar));
+    se_mudou!(
+        carimbo_mensagem,
+        ui.set_carimbo_mensagem(d.carimbo_mensagem.as_str().into())
+    );
+    se_mudou!(
+        carimbo_mensagem_e_erro,
+        ui.set_carimbo_mensagem_e_erro(d.carimbo_mensagem_e_erro)
+    );
 }
 
 // ---------------------------------------------------------------------------------------
@@ -557,8 +700,98 @@ struct DialogoDeExportar {
     aberto: bool,
     marcadas: Vec<(Id<Prancha>, bool)>,
     como_por_prancha: bool,
+    /// O diálogo é o do DXF (o mesmo do PDF, com outro formato).
+    como_dxf: bool,
+    /// O DXF está sendo gerado numa thread (ver [`TrabalhoDoDxf`]).
+    gerando: bool,
+    /// O que foi gerado. Para o DXF é a mesma forma do PDF: arquivos (`.dxf`) e avisos.
     saida: Option<SaidaDePdfs>,
     mensagem: String,
+}
+
+/// A resposta da thread do DXF: o número do pedido a que responde e o resultado.
+type RespostaDoDxf = (u64, Result<SaidaDeDxfs, String>);
+
+/// A geração do DXF que vai para uma **thread** (uma prancha grande leva segundos; a tela mostra
+/// "Gerando…" em vez de travar). Leva uma cópia do projeto: a pessoa pode seguir mexendo, e o que
+/// chegar depois de o diálogo mudar é ignorado (o número do pedido não bate).
+pub struct TrabalhoDoDxf {
+    projeto: Projeto,
+    pedido: PedidoDeExportacao,
+    sequencia: u64,
+    pronto: Arc<Mutex<Option<RespostaDoDxf>>>,
+}
+
+impl TrabalhoDoDxf {
+    /// Gera o DXF (na thread) e guarda a resposta. Um pânico na geração vira um erro em português
+    /// em vez de deixar o diálogo em "Gerando…" para sempre.
+    pub fn executar(self) {
+        let TrabalhoDoDxf {
+            projeto,
+            pedido,
+            sequencia,
+            pronto,
+        } = self;
+        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            gerar_dxfs(&projeto, &pedido)
+        }))
+        .unwrap_or_else(|_| Err("A geração do DXF falhou de forma inesperada.".to_owned()));
+        if let Ok(mut g) = pronto.lock() {
+            *g = Some((sequencia, r));
+        }
+    }
+}
+
+/// O diálogo de importar o carimbo da empresa de um DXF.
+#[derive(Default)]
+struct DialogoDoCarimbo {
+    aberto: bool,
+    /// O nome do arquivo escolhido (sem a pasta).
+    arquivo: String,
+    importado: Option<CarimboImportado>,
+    /// O carimbo (bloco) escolhido entre os que o arquivo oferece.
+    candidato: usize,
+    /// O destino de cada campo do carimbo escolhido (começa no sugerido; a pessoa troca).
+    destinos: Vec<DestinoDoCampo>,
+    /// Aplicar em todas as pranchas (senão, só na aberta).
+    todas: bool,
+    /// Guardar como o carimbo da empresa (as pranchas novas nascem com ele).
+    guardar: bool,
+    mensagem: String,
+    erro: bool,
+}
+
+/// As opções de destino de um campo, na ordem da lista: 0 = preenchido à mão, 1.. = os campos
+/// automáticos ([`CampoAutomatico::TODOS`]).
+pub fn opcoes_de_destino() -> Vec<String> {
+    std::iter::once("Preenchido à mão".to_owned())
+        .chain(
+            CampoAutomatico::TODOS
+                .iter()
+                .map(|c| format!("{} (automático)", c.rotulo())),
+        )
+        .collect()
+}
+
+fn indice_do_destino(d: DestinoDoCampo) -> i32 {
+    match d {
+        DestinoDoCampo::AMao => 0,
+        DestinoDoCampo::Automatico(c) => {
+            1 + CampoAutomatico::TODOS
+                .iter()
+                .position(|x| *x == c)
+                .unwrap_or(0) as i32
+        }
+    }
+}
+
+fn destino_do_indice(i: usize) -> Option<DestinoDoCampo> {
+    match i {
+        0 => Some(DestinoDoCampo::AMao),
+        n => CampoAutomatico::TODOS
+            .get(n - 1)
+            .map(|c| DestinoDoCampo::Automatico(*c)),
+    }
 }
 
 #[derive(Default)]
@@ -613,11 +846,20 @@ pub struct EstadoDaAbaPrancha {
     exportar: DialogoDeExportar,
     imprimir: DialogoDeImprimir,
     penas: DialogoDePenas,
+    carimbo: DialogoDoCarimbo,
     nova: bool,
+    /// O número do último pedido de DXF para a thread (um resultado de outro número é ignorado).
+    sequencia_do_dxf: u64,
+    /// Onde a thread do DXF deixa a resposta.
+    dxf_pronto: Arc<Mutex<Option<RespostaDoDxf>>>,
     /// A última mensagem de uma ação (recusa ou resultado), para o aviso sobre a folha.
     mensagem: String,
     /// O arquivo das tabelas de penas da empresa.
     pub caminho_das_tabelas: Option<PathBuf>,
+    /// O JSON do carimbo da empresa (o DXF dele fica ao lado).
+    pub caminho_do_carimbo: Option<PathBuf>,
+    /// Quando se tentou gravar o carimbo da empresa pela última vez sem conseguir.
+    pub(crate) ultima_falha_do_carimbo: Option<Instant>,
     /// Os rótulos e os painéis que a janela já mostra.
     pub rotulos_espelhados: Option<Rotulos>,
     pub paineis_espelhados: Option<Paineis>,
@@ -633,10 +875,12 @@ pub struct EstadoDaAbaPrancha {
 }
 
 impl EstadoDaAbaPrancha {
-    /// O estado de um programa que acabou de abrir, com o arquivo das tabelas de penas.
-    pub fn novo(caminho_das_tabelas: Option<PathBuf>) -> Self {
+    /// O estado de um programa que acabou de abrir, com o arquivo das tabelas de penas e o do
+    /// carimbo da empresa.
+    pub fn novo(caminho_das_tabelas: Option<PathBuf>, caminho_do_carimbo: Option<PathBuf>) -> Self {
         EstadoDaAbaPrancha {
             caminho_das_tabelas,
+            caminho_do_carimbo,
             suja: true,
             ..Self::default()
         }
@@ -649,6 +893,7 @@ impl EstadoDaAbaPrancha {
         self.exportar = DialogoDeExportar::default();
         self.imprimir = DialogoDeImprimir::default();
         self.penas = DialogoDePenas::default();
+        self.carimbo = DialogoDoCarimbo::default();
         self.nova = false;
         self.mensagem.clear();
         self.enquadrar_no_proximo = true;
@@ -667,7 +912,11 @@ impl EstadoDaAbaPrancha {
 
     /// Algum diálogo da aba está aberto (o teclado é dele).
     pub fn tem_dialogo(&self) -> bool {
-        self.nova || self.exportar.aberto || self.imprimir.aberto || self.penas.aberto
+        self.nova
+            || self.exportar.aberto
+            || self.imprimir.aberto
+            || self.penas.aberto
+            || self.carimbo.aberto
     }
 
     /// O que a exportação gerou (para os testes).
@@ -680,7 +929,9 @@ impl EstadoDaAbaPrancha {
     /// fechou algum.
     pub fn fechar_dialogo_do_topo(&mut self) -> bool {
         self.suja = true;
-        if self.penas.aberto {
+        if self.carimbo.aberto {
+            self.carimbo = DialogoDoCarimbo::default();
+        } else if self.penas.aberto {
             self.penas.aberto = false;
         } else if self.imprimir.aberto {
             self.imprimir = DialogoDeImprimir::default();
@@ -1250,30 +1501,47 @@ impl EstadoDaAbaPrancha {
     // ------------------------------------------------------------------ exportar
 
     pub fn abrir_exportar(&mut self, sessao: &Sessao) {
-        let ativa = sessao.prancha().prancha_ativa();
+        self.abrir_exportar_como(sessao, false);
+    }
+
+    /// Abre o mesmo diálogo para o DXF.
+    pub fn abrir_exportar_dxf(&mut self, sessao: &Sessao) {
+        self.abrir_exportar_como(sessao, true);
+    }
+
+    fn abrir_exportar_como(&mut self, sessao: &Sessao, dxf: bool) {
+        self.sequencia_do_dxf += 1;
         self.exportar = DialogoDeExportar {
             aberto: true,
+            como_dxf: dxf,
             marcadas: linhas_das_pranchas(sessao.projeto())
                 .into_iter()
                 .map(|l| (l.id, true))
                 .collect(),
             ..DialogoDeExportar::default()
         };
-        let _ = ativa;
         self.suja = true;
     }
 
     pub fn fechar_exportar(&mut self) {
+        self.sequencia_do_dxf += 1;
         self.exportar = DialogoDeExportar::default();
+        self.suja = true;
+    }
+
+    /// Algo do pedido mudou: o que estava gerado (ou sendo gerado) não vale mais.
+    fn exportar_mudou(&mut self) {
+        self.sequencia_do_dxf += 1;
+        self.exportar.saida = None;
+        self.exportar.gerando = false;
+        self.exportar.mensagem.clear();
         self.suja = true;
     }
 
     pub fn marcar_prancha_para_exportar(&mut self, i: usize, marcada: bool) {
         if let Some(m) = self.exportar.marcadas.get_mut(i) {
             m.1 = marcada;
-            self.exportar.saida = None;
-            self.exportar.mensagem.clear();
-            self.suja = true;
+            self.exportar_mudou();
         }
     }
 
@@ -1281,20 +1549,22 @@ impl EstadoDaAbaPrancha {
         for m in &mut self.exportar.marcadas {
             m.1 = marcada;
         }
-        self.exportar.saida = None;
-        self.exportar.mensagem.clear();
-        self.suja = true;
+        self.exportar_mudou();
     }
 
     pub fn como_sai(&mut self, por_prancha: bool) {
         self.exportar.como_por_prancha = por_prancha;
-        self.exportar.saida = None;
-        self.exportar.mensagem.clear();
-        self.suja = true;
+        self.exportar_mudou();
     }
 
-    /// Gera os PDFs na memória e guarda os avisos para a tela mostrar **antes** de gravar.
-    pub fn gerar_exportacao(&mut self, sessao: &mut Sessao) {
+    /// O diálogo é o do DXF.
+    pub fn exportar_e_dxf(&self) -> bool {
+        self.exportar.como_dxf
+    }
+
+    /// As pranchas marcadas e como sai; sem nenhuma marcada, a mensagem do diálogo diz e devolve
+    /// `None`.
+    fn pedido_marcado(&mut self) -> Option<(Quais, ComoSai)> {
         self.suja = true;
         self.exportar.mensagem.clear();
         let marcadas: Vec<Id<Prancha>> = self
@@ -1307,7 +1577,7 @@ impl EstadoDaAbaPrancha {
         if marcadas.is_empty() {
             self.exportar.saida = None;
             self.exportar.mensagem = "Marque pelo menos uma prancha.".to_owned();
-            return;
+            return None;
         }
         let todas = marcadas.len() == self.exportar.marcadas.len();
         let quais = if todas {
@@ -1320,10 +1590,28 @@ impl EstadoDaAbaPrancha {
         } else {
             ComoSai::UmPdf
         };
+        Some((quais, como))
+    }
+
+    /// Gera o PDF (ou o DXF) na memória, **na hora**, e guarda os avisos para a tela mostrar
+    /// **antes** de gravar. A janela usa [`iniciar_exportacao_dxf`](Self::iniciar_exportacao_dxf)
+    /// para o DXF (numa thread); este caminho é o do PDF e o dos testes e das capturas.
+    pub fn gerar_exportacao(&mut self, sessao: &mut Sessao) {
+        let Some((quais, como)) = self.pedido_marcado() else {
+            return;
+        };
+        let dxf = self.exportar.como_dxf;
         let hoje = data_de_hoje();
         let r = sessao.prancha_com(|e, m| {
             e.definir_hoje(&hoje);
-            e.exportar(m, quais, como)
+            if dxf {
+                e.exportar_dxf(m, quais, como).map(|s| SaidaDePdfs {
+                    arquivos: s.arquivos,
+                    avisos: s.avisos,
+                })
+            } else {
+                e.exportar(m, quais, como)
+            }
         });
         match r {
             Ok(saida) => self.exportar.saida = Some(saida),
@@ -1334,16 +1622,77 @@ impl EstadoDaAbaPrancha {
         }
     }
 
+    /// Começa a gerar o DXF **fora da thread da tela**: devolve o trabalho para rodar numa thread
+    /// ([`TrabalhoDoDxf::executar`]) e, quando ele terminar, chamar
+    /// [`concluir_exportacao_dxf`](Self::concluir_exportacao_dxf) na thread da tela. `None`: nada a
+    /// fazer (nenhuma prancha marcada, ou já está gerando).
+    pub fn iniciar_exportacao_dxf(&mut self, sessao: &Sessao) -> Option<TrabalhoDoDxf> {
+        if self.exportar.gerando {
+            return None;
+        }
+        let (quais, como) = self.pedido_marcado()?;
+        self.sequencia_do_dxf += 1;
+        self.exportar.saida = None;
+        self.exportar.gerando = true;
+        if let Ok(mut g) = self.dxf_pronto.lock() {
+            *g = None;
+        }
+        Some(TrabalhoDoDxf {
+            projeto: sessao.projeto().clone(),
+            pedido: PedidoDeExportacao {
+                quais,
+                como,
+                hoje: data_de_hoje(),
+            },
+            sequencia: self.sequencia_do_dxf,
+            pronto: Arc::clone(&self.dxf_pronto),
+        })
+    }
+
+    /// A thread do DXF não pôde ser iniciada.
+    pub fn falha_ao_gerar_dxf(&mut self, texto: String) {
+        self.exportar.gerando = false;
+        self.exportar.mensagem = texto;
+        self.suja = true;
+    }
+
+    /// A thread do DXF terminou: pega a resposta, se ainda vale (o diálogo continua aberto e nada
+    /// mudou desde o pedido).
+    pub fn concluir_exportacao_dxf(&mut self) {
+        let resposta = self.dxf_pronto.lock().ok().and_then(|mut g| g.take());
+        let Some((sequencia, resultado)) = resposta else {
+            return;
+        };
+        if !self.exportar.gerando || sequencia != self.sequencia_do_dxf {
+            return;
+        }
+        self.suja = true;
+        self.exportar.gerando = false;
+        match resultado {
+            Ok(s) => {
+                self.exportar.saida = Some(SaidaDePdfs {
+                    arquivos: s.arquivos,
+                    avisos: s.avisos,
+                });
+            }
+            Err(e) => {
+                self.exportar.saida = None;
+                self.exportar.mensagem = e;
+            }
+        }
+    }
+
     /// Grava o que foi gerado: o diálogo do sistema (arquivo ou pasta), a gravação e o resultado.
     pub fn exportacao_gravada(&mut self, resultado: Result<Vec<PathBuf>, String>) {
         self.suja = true;
+        let formato = if self.exportar.como_dxf { "DXF" } else { "PDF" };
         match resultado {
             Ok(v) if v.len() == 1 => {
-                self.exportar.mensagem = format!("PDF gravado em {}.", v[0].display());
+                self.exportar.mensagem = format!("{formato} gravado em {}.", v[0].display());
             }
             Ok(v) => {
                 self.exportar.mensagem = format!(
-                    "{} PDFs gravados em {}.",
+                    "{} {formato}s gravados em {}.",
                     v.len(),
                     v.first()
                         .and_then(|p| p.parent())
@@ -1508,12 +1857,14 @@ impl EstadoDaAbaPrancha {
         r
     }
 
-    /// Tenta gravar as tabelas da empresa que ficaram **por gravar** (uma gravação anterior falhou:
+    /// Tenta gravar as tabelas da empresa (e o carimbo da empresa, ver
+    /// [`gravar_carimbo_pendente`](Self::gravar_carimbo_pendente)) que ficaram **por gravar** (uma gravação anterior falhou:
     /// disco cheio, arquivo aberto por outro programa). Chamado a cada tique da janela, no máximo
     /// uma vez a cada [`INTERVALO_DA_NOVA_TENTATIVA`] depois de uma falha, e ao fechar o programa
     /// (`ao_fechar`: tenta já, sem esperar). Só mostra mensagem quando consegue; a falha já foi
     /// mostrada quando aconteceu.
     pub fn gravar_tabelas_pendentes(&mut self, sessao: &mut Sessao, ao_fechar: bool) {
+        self.gravar_carimbo_pendente(sessao, ao_fechar);
         if self.caminho_das_tabelas.is_none() || !sessao.prancha().tabelas().alterado() {
             return;
         }
@@ -1779,6 +2130,277 @@ impl EstadoDaAbaPrancha {
         self.resultado_das_penas(Err(texto));
     }
 
+    // ------------------------------------------------------------------ carimbo da empresa
+
+    /// Lê o DXF escolhido e abre a janela de importar o carimbo. `nome_do_arquivo` (com ou sem
+    /// pasta) dá o nome do bloco do arquivo de WBLOCK. Arquivo que não serve: a recusa (em
+    /// português) vira a mensagem sobre a folha e a janela não abre.
+    pub fn importar_carimbo(&mut self, bytes: &[u8], nome_do_arquivo: &str) {
+        self.suja = true;
+        let nome = std::path::Path::new(nome_do_arquivo)
+            .file_name()
+            .map_or_else(
+                || nome_do_arquivo.to_owned(),
+                |n| n.to_string_lossy().into_owned(),
+            );
+        match importar_do_dxf(bytes, Some(&nome)) {
+            Ok(importado) => {
+                let destinos = importado.candidatos[0].destinos_sugeridos();
+                self.mensagem.clear();
+                self.carimbo = DialogoDoCarimbo {
+                    aberto: true,
+                    arquivo: nome,
+                    importado: Some(importado),
+                    candidato: 0,
+                    destinos,
+                    ..DialogoDoCarimbo::default()
+                };
+            }
+            Err(e) => {
+                self.mensagem = format!("Não deu para importar o carimbo de «{nome}»: {e}");
+            }
+        }
+    }
+
+    /// Falha ao ler o arquivo escolhido (permissão, grande demais...).
+    pub fn falha_ao_ler_o_carimbo(&mut self, texto: String) {
+        self.suja = true;
+        self.mensagem = texto;
+    }
+
+    pub fn fechar_importar_carimbo(&mut self) {
+        self.carimbo = DialogoDoCarimbo::default();
+        self.suja = true;
+    }
+
+    /// Escolhe outro bloco entre os que o arquivo oferece (os destinos voltam aos sugeridos).
+    pub fn escolher_bloco_do_carimbo(&mut self, i: usize) {
+        let Some(imp) = &self.carimbo.importado else {
+            return;
+        };
+        let Some(c) = imp.candidatos.get(i) else {
+            return;
+        };
+        self.carimbo.destinos = c.destinos_sugeridos();
+        self.carimbo.candidato = i;
+        self.carimbo.mensagem.clear();
+        self.suja = true;
+    }
+
+    /// Troca o destino do campo `campo`: `opcao` é da lista de [`opcoes_de_destino`].
+    pub fn destino_do_campo_do_carimbo(&mut self, campo: usize, opcao: usize) {
+        let Some(novo) = destino_do_indice(opcao) else {
+            return;
+        };
+        if let Some(d) = self.carimbo.destinos.get_mut(campo) {
+            *d = novo;
+            self.carimbo.mensagem.clear();
+            self.suja = true;
+        }
+    }
+
+    pub fn escopo_do_carimbo(&mut self, todas: bool) {
+        self.carimbo.todas = todas;
+        self.suja = true;
+    }
+
+    pub fn guardar_carimbo_da_empresa(&mut self, guardar: bool) {
+        self.carimbo.guardar = guardar;
+        self.suja = true;
+    }
+
+    /// Aplica o carimbo escolhido (um passo do desfazer, na prancha aberta ou em todas) e, se a
+    /// caixa está marcada, o guarda como o da empresa (no disco). A recusa fica na janela.
+    pub fn aplicar_carimbo_importado(&mut self, sessao: &mut Sessao) {
+        self.suja = true;
+        let Some(imp) = &self.carimbo.importado else {
+            return;
+        };
+        let Some(candidato) = imp.candidatos.get(self.carimbo.candidato) else {
+            return;
+        };
+        let pacote = candidato.pacote.clone();
+        let nome = candidato.nome.clone();
+        let destinos = self.carimbo.destinos.clone();
+        let (todas, guardar) = (self.carimbo.todas, self.carimbo.guardar);
+        let escopo = if todas {
+            EscopoDoCarimbo::Todas
+        } else {
+            match self.id_da_prancha(sessao) {
+                Ok(id) => EscopoDoCarimbo::Prancha(id),
+                Err(e) => {
+                    self.carimbo.mensagem = e;
+                    self.carimbo.erro = true;
+                    return;
+                }
+            }
+        };
+        let r =
+            sessao.prancha_com(|e, m| e.aplicar_carimbo(m, escopo, &pacote, &destinos, guardar));
+        match r {
+            Err(e) => {
+                self.carimbo.mensagem = e;
+                self.carimbo.erro = true;
+            }
+            Ok(feito) => {
+                let mut texto = format!(
+                    "Carimbo «{nome}» aplicado em {} prancha(s).",
+                    feito.pranchas
+                );
+                if guardar {
+                    match self.gravar_carimbo_da_empresa(sessao) {
+                        Ok(()) => texto.push_str(" Guardado como o carimbo da empresa."),
+                        Err(e) => {
+                            texto.push(' ');
+                            texto.push_str(&e);
+                        }
+                    }
+                }
+                if !feito.avisos.is_empty() {
+                    texto.push_str(&format!(
+                        " {} aviso(s): {}",
+                        feito.avisos.len(),
+                        feito.avisos.join(" ")
+                    ));
+                }
+                self.carimbo = DialogoDoCarimbo::default();
+                self.mensagem = texto;
+                self.paineis_espelhados = None;
+            }
+        }
+    }
+
+    /// Volta ao carimbo padrão Axiordos na prancha aberta (ou em todas): um passo do desfazer.
+    pub fn voltar_ao_carimbo_padrao(&mut self, sessao: &mut Sessao, todas: bool) {
+        let escopo = if todas {
+            EscopoDoCarimbo::Todas
+        } else {
+            match self.id_da_prancha(sessao) {
+                Ok(id) => EscopoDoCarimbo::Prancha(id),
+                Err(e) => {
+                    self.mensagem = e;
+                    self.suja = true;
+                    return;
+                }
+            }
+        };
+        if let Some(n) = self.agir(sessao, |_, m| {
+            operacoes::voltar_ao_carimbo_padrao(m, escopo)
+        }) {
+            self.mensagem = format!("Carimbo padrão Axiordos de volta em {n} prancha(s).");
+            self.paineis_espelhados = None;
+        }
+    }
+
+    /// Esquece o carimbo da empresa: as pranchas novas voltam ao padrão (as que existem não mudam).
+    pub fn esquecer_carimbo_da_empresa(&mut self, sessao: &mut Sessao) {
+        self.suja = true;
+        if sessao.prancha().carimbo_da_empresa().is_none() {
+            return;
+        }
+        sessao.prancha_com(|e, _| e.definir_carimbo_da_empresa(None));
+        self.mensagem = match self.gravar_carimbo_da_empresa(sessao) {
+            Ok(()) => "As pranchas novas voltam a usar o carimbo padrão Axiordos.".to_owned(),
+            Err(e) => e,
+        };
+        self.paineis_espelhados = None;
+    }
+
+    /// Grava (ou apaga) o carimbo da empresa no disco se mudou; a falha vira mensagem.
+    fn gravar_carimbo_da_empresa(&mut self, sessao: &mut Sessao) -> Result<(), String> {
+        let r =
+            carimbo_disco::gravar_se_mudou(sessao, self.caminho_do_carimbo.as_deref()).map(|_| ());
+        self.ultima_falha_do_carimbo = r.is_err().then(Instant::now);
+        r
+    }
+
+    /// Como [`gravar_tabelas_pendentes`](Self::gravar_tabelas_pendentes), para o carimbo da
+    /// empresa: tenta de novo o que não gravou (a cada [`INTERVALO_DA_NOVA_TENTATIVA`] e ao fechar).
+    pub fn gravar_carimbo_pendente(&mut self, sessao: &mut Sessao, ao_fechar: bool) {
+        if self.caminho_do_carimbo.is_none() || !sessao.prancha().carimbo_da_empresa_alterado() {
+            return;
+        }
+        if !ao_fechar
+            && self
+                .ultima_falha_do_carimbo
+                .is_some_and(|t| t.elapsed() < INTERVALO_DA_NOVA_TENTATIVA)
+        {
+            return;
+        }
+        if self.gravar_carimbo_da_empresa(sessao).is_ok() {
+            self.mensagem = "O carimbo da empresa foi gravado.".to_owned();
+            self.suja = true;
+        }
+    }
+
+    /// O que a janela de importar o carimbo mostra.
+    fn dialogo_do_carimbo(&self, d: &mut Dialogos) {
+        let c = &self.carimbo;
+        let Some(imp) = &c.importado else {
+            return;
+        };
+        d.carimbo_importar = true;
+        d.carimbo_arquivo = c.arquivo.clone();
+        d.carimbo_blocos = imp
+            .candidatos
+            .iter()
+            .map(|k| {
+                format!(
+                    "{}  ·  {} x {} mm  ·  {} campo(s)",
+                    k.nome,
+                    crate::formato::mm(k.largura_mm),
+                    crate::formato::mm(k.altura_mm),
+                    k.campos.len()
+                )
+            })
+            .collect();
+        d.carimbo_bloco = c.candidato as i32;
+        if let Some(k) = imp.candidatos.get(c.candidato) {
+            d.carimbo_info = format!(
+                "{} x {} mm, {} campo(s) para preencher.",
+                crate::formato::mm(k.largura_mm),
+                crate::formato::mm(k.altura_mm),
+                k.campos.len()
+            );
+            d.carimbo_avisos = k.avisos.clone();
+            for a in &imp.avisos {
+                if !d.carimbo_avisos.contains(a) {
+                    d.carimbo_avisos.push(a.clone());
+                }
+            }
+            d.carimbo_campos = k
+                .campos
+                .iter()
+                .zip(&c.destinos)
+                .map(|(campo, destino)| {
+                    let nota = if campo.vazia {
+                        "etiqueta vazia"
+                    } else if campo.repetida {
+                        "etiqueta repetida"
+                    } else if campo.por_apelido {
+                        "casada pelo apelido"
+                    } else {
+                        ""
+                    };
+                    LinhaCampoImportadoUi {
+                        etiqueta: if campo.vazia {
+                            "(sem etiqueta)".into()
+                        } else {
+                            campo.etiqueta.as_str().into()
+                        },
+                        valor_padrao: campo.valor_padrao.as_str().into(),
+                        destino: indice_do_destino(*destino),
+                        nota: nota.into(),
+                    }
+                })
+                .collect();
+        }
+        d.carimbo_todas = c.todas;
+        d.carimbo_guardar = c.guardar;
+        d.carimbo_mensagem = c.mensagem.clone();
+        d.carimbo_mensagem_e_erro = c.erro;
+    }
+
     // ------------------------------------------------------------------ quadro
 
     /// Tudo o que a janela mostra dos diálogos.
@@ -1794,6 +2416,8 @@ impl EstadoDaAbaPrancha {
         if self.exportar.aberto {
             let linhas = linhas_das_pranchas(sessao.projeto());
             d.exportar = true;
+            d.exportar_dxf = self.exportar.como_dxf;
+            d.exportar_gerando = self.exportar.gerando;
             d.exportar_como = i32::from(self.exportar.como_por_prancha);
             d.exportar_pranchas = self
                 .exportar
@@ -1811,9 +2435,14 @@ impl EstadoDaAbaPrancha {
                 d.exportar_pronto = true;
                 let paginas: usize = s.arquivos.iter().map(|a| a.pranchas.len()).sum();
                 d.exportar_resumo = format!(
-                    "Pronto para gravar: {} arquivo(s), {} página(s), {} aviso(s).",
+                    "Pronto para gravar: {} arquivo(s), {} {}, {} aviso(s).",
                     s.arquivos.len(),
                     paginas,
+                    if self.exportar.como_dxf {
+                        "layout(s)"
+                    } else {
+                        "página(s)"
+                    },
                     s.avisos.len()
                 );
                 // As mensagens já dizem de que prancha são.
@@ -1832,6 +2461,7 @@ impl EstadoDaAbaPrancha {
                 d.imprimir_avisos = i.avisos.iter().map(|a| a.mensagem.clone()).collect();
             }
         }
+        self.dialogo_do_carimbo(&mut d);
         if self.penas.aberto {
             d.penas = true;
             let g = sessao.prancha().tabelas();
@@ -2095,13 +2725,18 @@ fn caminho_de_teste(variavel: &str) -> Option<PathBuf> {
     }
 }
 
-async fn escolher_destino_do_pdf(nome: &str) -> Option<PathBuf> {
-    if let Some(c) = caminho_de_teste("AXIORDOS_TESTE_PDF") {
+async fn escolher_destino(nome: &str, extensao: &'static str) -> Option<PathBuf> {
+    let (variavel, filtro) = if extensao == "dxf" {
+        ("AXIORDOS_TESTE_DXF", "DXF")
+    } else {
+        ("AXIORDOS_TESTE_PDF", "PDF")
+    };
+    if let Some(c) = caminho_de_teste(variavel) {
         return Some(c);
     }
     rfd::AsyncFileDialog::new()
-        .set_title("Gravar PDF")
-        .add_filter("PDF", &["pdf"])
+        .set_title(format!("Gravar {filtro}"))
+        .add_filter(filtro, &[extensao])
         .set_file_name(nome)
         .save_file()
         .await
@@ -2110,18 +2745,36 @@ async fn escolher_destino_do_pdf(nome: &str) -> Option<PathBuf> {
             if c.extension().is_some() {
                 c
             } else {
-                c.with_extension("pdf")
+                c.with_extension(extensao)
             }
         })
 }
 
-async fn escolher_pasta_dos_pdfs() -> Option<PathBuf> {
-    if let Some(c) = caminho_de_teste("AXIORDOS_TESTE_PASTA_PDF") {
+async fn escolher_pasta(extensao: &'static str) -> Option<PathBuf> {
+    let variavel = if extensao == "dxf" {
+        "AXIORDOS_TESTE_PASTA_DXF"
+    } else {
+        "AXIORDOS_TESTE_PASTA_PDF"
+    };
+    if let Some(c) = caminho_de_teste(variavel) {
         return Some(c);
     }
     rfd::AsyncFileDialog::new()
-        .set_title("Pasta para os PDFs")
+        .set_title(format!("Pasta para os {}s", extensao.to_uppercase()))
         .pick_folder()
+        .await
+        .map(|a| a.path().to_path_buf())
+}
+
+/// O DXF do carimbo da empresa a importar.
+async fn escolher_dxf_do_carimbo() -> Option<PathBuf> {
+    if let Some(c) = caminho_de_teste("AXIORDOS_TESTE_CARIMBO_DXF") {
+        return Some(c);
+    }
+    rfd::AsyncFileDialog::new()
+        .set_title("Importar carimbo (DXF)")
+        .add_filter("Desenho DXF", &["dxf"])
+        .pick_file()
         .await
         .map(|a| a.path().to_path_buf())
 }
@@ -2138,6 +2791,9 @@ async fn escolher_ctb() -> Option<PathBuf> {
         .map(|a| a.path().to_path_buf())
 }
 
+/// O tamanho máximo do DXF de carimbo que o programa lê do disco (o mesmo teto do importador).
+pub const MAX_BYTES_DO_DXF_DO_CARIMBO: u64 = 32 * 1024 * 1024;
+
 /// O tamanho máximo de um `.ctb` que o programa lê do disco (um `.ctb` do AutoCAD tem uns 5 KB;
 /// o leitor já é à prova de arquivo hostil, mas não vale ler gigabytes para recusá-lo).
 pub const MAX_BYTES_DO_CTB: u64 = 16 * 1024 * 1024;
@@ -2150,10 +2806,24 @@ pub const INTERVALO_DA_NOVA_TENTATIVA: Duration = Duration::from_secs(5);
 /// [`MAX_BYTES_DO_CTB`] + 1 bytes (`take`), então um arquivo que cresce entre a conferência e a
 /// leitura, ou um tamanho que o sistema não informa, não trava a tela nem enche a memória.
 pub fn ler_arquivo_do_ctb(caminho: &std::path::Path) -> Result<Vec<u8>, String> {
+    ler_arquivo_com_teto(caminho, MAX_BYTES_DO_CTB, ".ctb")
+}
+
+/// Lê o DXF do carimbo da empresa escolhido na tela, com as mesmas defesas de
+/// [`ler_arquivo_do_ctb`] e o teto [`MAX_BYTES_DO_DXF_DO_CARIMBO`].
+pub fn ler_arquivo_do_dxf_do_carimbo(caminho: &std::path::Path) -> Result<Vec<u8>, String> {
+    ler_arquivo_com_teto(caminho, MAX_BYTES_DO_DXF_DO_CARIMBO, "DXF")
+}
+
+fn ler_arquivo_com_teto(
+    caminho: &std::path::Path,
+    maximo: u64,
+    tipo: &str,
+) -> Result<Vec<u8>, String> {
     use std::io::Read;
     let nao_regular = || {
         format!(
-            "«{}» não é um arquivo comum: um .ctb é um arquivo, não uma pasta nem um dispositivo.",
+            "«{}» não é um arquivo comum: um {tipo} é um arquivo, não uma pasta nem um dispositivo.",
             caminho.display()
         )
     };
@@ -2168,13 +2838,13 @@ pub fn ler_arquivo_do_ctb(caminho: &std::path::Path) -> Result<Vec<u8>, String> 
     }
     let mut bytes = Vec::new();
     arquivo
-        .take(MAX_BYTES_DO_CTB + 1)
+        .take(maximo + 1)
         .read_to_end(&mut bytes)
         .map_err(ler)?;
-    if bytes.len() as u64 > MAX_BYTES_DO_CTB {
+    if bytes.len() as u64 > maximo {
         return Err(format!(
-            "O arquivo tem mais de {} MB: um .ctb não é tão grande, e foi recusado.",
-            MAX_BYTES_DO_CTB / (1024 * 1024)
+            "O arquivo tem mais de {} MB: um {tipo} não é tão grande, e foi recusado.",
+            maximo / (1024 * 1024)
         ));
     }
     Ok(bytes)
@@ -2194,6 +2864,7 @@ pub fn ligar(ctx: &Ctx) {
     let Some(app) = ctx.app.upgrade() else { return };
     let ui = app.global::<PranchaUi>();
     ui.set_escalas(strings(&rotulos_das_escalas()));
+    ui.set_carimbo_destinos_opcoes(strings(&opcoes_de_destino()));
     ui.set_formato_padrao(indice_do_formato(&FormatoDaPrancha::A3_PAISAGEM) as i32);
     macro_rules! ligar {
         ($metodo:ident, |$e:ident $(, $arg:ident)*| $corpo:block) => {{
@@ -2339,8 +3010,48 @@ pub fn ligar(ctx: &Ctx) {
     ligar!(on_como_sai, |e, c| {
         e.prancha.como_sai(c == 1);
     });
-    ligar!(on_gerar_exportacao, |e| {
-        e.prancha.gerar_exportacao(&mut e.projeto.sessao);
+    ligar!(on_abrir_exportar_dxf, |e| {
+        e.prancha.abrir_exportar_dxf(&e.projeto.sessao);
+    });
+    {
+        let ctx = ctx.clone();
+        ui.on_gerar_exportacao(move || gerar_exportacao(&ctx));
+    }
+    {
+        // A thread do DXF terminou (a janela chama isto pelo laço de eventos).
+        let ctx = ctx.clone();
+        ui.on_dxf_pronto(move || mudar(&ctx, |e| e.prancha.concluir_exportacao_dxf()));
+    }
+    // ---- carimbo da empresa
+    {
+        let ctx = ctx.clone();
+        ui.on_importar_carimbo(move || importar_carimbo(&ctx));
+    }
+    ligar!(on_fechar_importar_carimbo, |e| {
+        e.prancha.fechar_importar_carimbo();
+    });
+    ligar!(on_carimbo_escolher_bloco, |e, i| {
+        e.prancha.escolher_bloco_do_carimbo(i.max(0) as usize);
+    });
+    ligar!(on_carimbo_destino, |e, campo, opcao| {
+        e.prancha
+            .destino_do_campo_do_carimbo(campo.max(0) as usize, opcao.max(0) as usize);
+    });
+    ligar!(on_carimbo_escopo, |e, todas| {
+        e.prancha.escopo_do_carimbo(todas);
+    });
+    ligar!(on_alternar_carimbo_guardar, |e, guardar| {
+        e.prancha.guardar_carimbo_da_empresa(guardar);
+    });
+    ligar!(on_aplicar_carimbo, |e| {
+        e.prancha.aplicar_carimbo_importado(&mut e.projeto.sessao);
+    });
+    ligar!(on_voltar_ao_carimbo_padrao, |e, todas| {
+        e.prancha
+            .voltar_ao_carimbo_padrao(&mut e.projeto.sessao, todas);
+    });
+    ligar!(on_esquecer_carimbo_da_empresa, |e| {
+        e.prancha.esquecer_carimbo_da_empresa(&mut e.projeto.sessao);
     });
     {
         let ctx = ctx.clone();
@@ -2417,21 +3128,56 @@ pub fn ligar(ctx: &Ctx) {
     }
 }
 
-/// Grava os PDFs gerados onde a pessoa escolher, sem bloquear a janela.
+/// O botão "Conferir" do diálogo de exportar. O PDF sai na hora; o DXF vai para uma **thread** (a
+/// tela mostra "Gerando…" e continua respondendo) e, ao terminar, a thread acorda a janela pelo
+/// laço de eventos (`dxf-pronto`).
+fn gerar_exportacao(ctx: &Ctx) {
+    let mut trabalho = None;
+    mudar(ctx, |e| {
+        if e.prancha.exportar_e_dxf() {
+            trabalho = e.prancha.iniciar_exportacao_dxf(&e.projeto.sessao);
+        } else {
+            e.prancha.gerar_exportacao(&mut e.projeto.sessao);
+        }
+    });
+    let Some(trabalho) = trabalho else { return };
+    let janela = ctx.app.clone();
+    let lancada = std::thread::Builder::new()
+        .name("exportar-dxf".into())
+        .spawn(move || {
+            trabalho.executar();
+            let _ =
+                janela.upgrade_in_event_loop(|app| app.global::<PranchaUi>().invoke_dxf_pronto());
+        });
+    if lancada.is_err() {
+        mudar(ctx, |e| {
+            e.prancha
+                .falha_ao_gerar_dxf("Não deu para iniciar a geração do DXF.".to_owned());
+        });
+    }
+}
+
+/// Grava os PDFs (ou DXFs) gerados onde a pessoa escolher, sem bloquear a janela.
 fn gravar_exportacao(ctx: &Ctx) {
     if ctx.ocupado.replace(true) {
         return;
     }
-    // Pega o que gravar e o nome sugerido antes do diálogo.
-    let Some((arquivos, nome)) = ctx
+    // Pega o que gravar, o formato e o nome sugerido antes do diálogo.
+    let Some((arquivos, nome, extensao)) = ctx
         .com_estado(|e| {
+            let extensao = if e.prancha.exportar_e_dxf() {
+                "dxf"
+            } else {
+                "pdf"
+            };
             e.prancha.exportar.saida.as_ref().map(|s| {
                 (
                     s.arquivos.clone(),
                     s.arquivos
                         .first()
                         .map(|a| a.nome_sugerido.clone())
-                        .unwrap_or_else(|| "pranchas.pdf".to_owned()),
+                        .unwrap_or_else(|| format!("pranchas.{extensao}")),
+                    extensao,
                 )
             })
         })
@@ -2443,17 +3189,43 @@ fn gravar_exportacao(ctx: &Ctx) {
     let ctx2 = ctx.clone();
     let lancado = slint::spawn_local(async move {
         let resultado: Option<Result<Vec<PathBuf>, String>> = if arquivos.len() == 1 {
-            escolher_destino_do_pdf(&nome_de_arquivo_seguro(&nome))
+            escolher_destino(&nome_de_arquivo_seguro(&nome), extensao)
                 .await
                 .map(|c| saida_disco::gravar_pdf(&c, &arquivos[0].bytes).map(|()| vec![c]))
         } else {
-            escolher_pasta_dos_pdfs()
+            escolher_pasta(extensao)
                 .await
                 .map(|pasta| saida_disco::gravar_pdfs_na_pasta(&pasta, &arquivos))
         };
         ctx2.ocupado.set(false);
         let Some(resultado) = resultado else { return };
         mudar(&ctx2, |e| e.prancha.exportacao_gravada(resultado));
+    });
+    if lancado.is_err() {
+        ctx.ocupado.set(false);
+    }
+}
+
+/// "Importar carimbo (DXF)…": escolhe o arquivo, lê (com limite de tamanho) e abre a janela do
+/// casamento das etiquetas. O arquivo que não serve vira mensagem sobre a folha.
+fn importar_carimbo(ctx: &Ctx) {
+    if ctx.ocupado.replace(true) {
+        return;
+    }
+    let ctx2 = ctx.clone();
+    let lancado = slint::spawn_local(async move {
+        let escolhido = escolher_dxf_do_carimbo().await;
+        ctx2.ocupado.set(false);
+        let Some(caminho) = escolhido else { return };
+        let nome = caminho
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let lido = ler_arquivo_do_dxf_do_carimbo(&caminho);
+        mudar(&ctx2, |e| match lido {
+            Ok(bytes) => e.prancha.importar_carimbo(&bytes, &nome),
+            Err(t) => e.prancha.falha_ao_ler_o_carimbo(t),
+        });
     });
     if lancado.is_err() {
         ctx.ocupado.set(false);

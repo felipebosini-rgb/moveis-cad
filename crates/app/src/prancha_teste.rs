@@ -44,7 +44,7 @@ impl Banco {
     pub fn novo(sessao: Sessao) -> Self {
         let mut b = Banco {
             sessao,
-            ui: EstadoDaAbaPrancha::novo(None),
+            ui: EstadoDaAbaPrancha::novo(None, None),
         };
         b.sessao.abas_mut().selecionar(Aba::Prancha);
         b.ui.ao_abrir_a_aba(&mut b.sessao);

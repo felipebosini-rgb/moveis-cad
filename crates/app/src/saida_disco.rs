@@ -4,7 +4,7 @@
 //! comando que abre o leitor ([`editor::prancha::saida::comando_de_abrir`], testável, sem
 //! executar). Aqui moram as duas coisas que dependem do sistema:
 //!
-//! - **Gravar os PDFs** ([`gravar_pdf`], [`gravar_pdfs_na_pasta`]): de forma atômica, e na pasta
+//! - **Gravar os PDFs** ([`gravar_pdf`], [`gravar_pdfs_na_pasta`]; servem também aos DXF, etapa 6D): de forma atômica, e na pasta
 //!   sem sobrescrever (o nome ganha ` (2)`, ` (3)`...). O diálogo `rfd` que escolhe o destino é da
 //!   tela (parte 2), e a tela mostra os avisos da exportação **antes** de gravar.
 //! - **Imprimir** ([`imprimir`]): grava o PDF numa pasta temporária (`axiordos-impressao-<pid>-
@@ -35,15 +35,23 @@ pub fn gravar_pdf(caminho: &Path, bytes: &[u8]) -> Result<(), String> {
         .map_err(|e| format!("Não deu para gravar «{}»: {e}.", caminho.display()))
 }
 
-/// O primeiro nome livre na pasta: `nome`, depois `nome (2).pdf`, `nome (3).pdf`...
+/// O primeiro nome livre na pasta: `nome`, depois `nome (2).pdf`, `nome (3).pdf`... (a extensão é a
+/// de `nome`: `.pdf` ou `.dxf`).
 fn nome_livre(pasta: &Path, nome: &str) -> PathBuf {
     let direto = pasta.join(nome);
     if !direto.exists() {
         return direto;
     }
-    let base = nome.strip_suffix(".pdf").unwrap_or(nome);
+    let (base, extensao) = [".pdf", ".dxf"]
+        .into_iter()
+        .find_map(|e| {
+            let n = nome.len().checked_sub(e.len())?;
+            (nome.is_char_boundary(n) && nome[n..].eq_ignore_ascii_case(e))
+                .then(|| (&nome[..n], &nome[n..]))
+        })
+        .unwrap_or((nome, ""));
     (2u32..)
-        .map(|k| pasta.join(format!("{base} ({k}).pdf")))
+        .map(|k| pasta.join(format!("{base} ({k}){extensao}")))
         .find(|c| !c.exists())
         .unwrap_or(direto)
 }

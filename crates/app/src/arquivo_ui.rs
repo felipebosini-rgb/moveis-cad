@@ -360,6 +360,11 @@ pub fn substituir(
         &mut novo.sessao,
         e.prancha.caminho_das_tabelas.as_deref(),
     ));
+    // O carimbo da empresa também é do usuário.
+    textos.extend(crate::carimbo_disco::carregar(
+        &mut novo.sessao,
+        e.prancha.caminho_do_carimbo.as_deref(),
+    ));
     e.prancha.projeto_trocou();
     novo.sessao
         .definir_modo_vista(e.projeto.sessao.modo_vista());

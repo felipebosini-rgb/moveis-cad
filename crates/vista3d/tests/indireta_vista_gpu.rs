@@ -1933,6 +1933,9 @@ fn trocar_a_cena_durante_o_envio_da_bvh_nao_aceita_o_envio_da_cena_velha() {
         "a BVH da cena nova foi aceita antes do envio dela terminar ({:?}): era o envio da velha",
         inicio.elapsed()
     );
+    // O envio da cena velha ainda dormia quando a cena trocou: a thread vê que ninguém o espera e nem
+    // sobe a BVH (não há dois envios na placa); só o da cena nova foi feito.
+    assert_eq!(r.envios_da_bvh_feitos_da_indireta(), 1);
     let img = acumular_ate_o_teto(&mut r, &camera, &o);
     let mut ref_r = renderizador(a, nova(), &camera);
     esperar_a_bvh(&mut ref_r, &camera, &o);

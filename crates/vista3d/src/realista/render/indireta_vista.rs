@@ -362,8 +362,12 @@ pub(in crate::realista) struct RecursosIndireta {
     ja_somou_depois_do_reinicio: bool,
     /// O envio da BVH à placa, numa thread própria (B3 desempenho 2, P7): a BVH montada já chegou,
     /// mas subir centenas de MiB (`create_buffer` mapeado + cópia) não pode segurar o quadro. O
-    /// quadro só pergunta se acabou. Largar o receptor cancela (a thread solta os buffers).
-    envio_da_bvh: Option<mpsc::Receiver<Result<BvhNaGpu, ErroDeEnvio>>>,
+    /// quadro só pergunta se acabou. Largar o envio o cancela: a thread que ainda não começou a subir
+    /// não sobe (e solta a BVH da CPU), e a que já subiu solta os buffers ao ver o canal fechado.
+    envio_da_bvh: Option<EnvioDaBvh>,
+    /// Quantos envios da BVH a thread chegou a fazer de fato (só os testes: o cancelado não conta).
+    #[cfg(feature = "exemplos")]
+    envios_da_bvh_feitos: Arc<std::sync::atomic::AtomicU32>,
     /// A BVH (e só ela): ausente, montando (inclui o envio), pronta ou indisponível para esta cena.
     pub fase: FaseDaBvh,
     /// Pipelines que o driver recusou no G-buffer ou na composição (vale para o dispositivo todo:
@@ -478,6 +482,14 @@ struct Compilacao {
     receptor: mpsc::Receiver<PipelinesProntos>,
 }
 
+/// O envio da BVH em curso: o receptor do resultado e a marca de que ele ainda interessa. A thread
+/// guarda só um `Weak` da marca: com o envio largado (troca de cena, luz desligada), ela vê que ninguém
+/// mais espera e nem começa a subir.
+struct EnvioDaBvh {
+    receptor: mpsc::Receiver<Result<BvhNaGpu, ErroDeEnvio>>,
+    _interessa: Arc<()>,
+}
+
 impl Default for RecursosIndireta {
     fn default() -> Self {
         RecursosIndireta {
@@ -491,6 +503,8 @@ impl Default for RecursosIndireta {
             etapas_feitas: EtapaDoReinicio::TODAS.len(),
             ja_somou_depois_do_reinicio: true,
             envio_da_bvh: None,
+            #[cfg(feature = "exemplos")]
+            envios_da_bvh_feitos: Arc::new(std::sync::atomic::AtomicU32::new(0)),
             fase: FaseDaBvh::Ausente,
             falha_permanente: None,
             sem_espaco: None,
@@ -815,6 +829,14 @@ impl RenderRealista {
         self.indireta.faixas_forcadas = faixas;
     }
 
+    /// Só os testes: quantos envios da BVH a thread chegou a fazer (o cancelado a tempo não conta).
+    #[cfg(feature = "exemplos")]
+    pub fn envios_da_bvh_feitos_da_indireta(&self) -> u32 {
+        self.indireta
+            .envios_da_bvh_feitos
+            .load(std::sync::atomic::Ordering::SeqCst)
+    }
+
     /// Só os testes: a thread do envio da BVH à placa dá pânico (vale para o envio que ainda não
     /// começou).
     #[cfg(feature = "exemplos")]
@@ -996,8 +1018,8 @@ impl RenderRealista {
             return;
         }
         // Um envio em curso: só espia. O quadro não espera a placa receber a BVH.
-        if let Some(rx) = r.envio_da_bvh.as_ref() {
-            match rx.try_recv() {
+        if let Some(envio) = r.envio_da_bvh.as_ref() {
+            match envio.receptor.try_recv() {
                 Ok(resultado) => {
                     r.envio_da_bvh = None;
                     self.receber_o_envio_da_bvh(r, cena, resultado);
@@ -1013,6 +1035,10 @@ impl RenderRealista {
         let ocupado = r.reconstrutor().ocupado();
         if let Some(bvh) = r.reconstrutor().receber() {
             let (envio, receptor) = mpsc::channel();
+            let interessa = Arc::new(());
+            let ainda_interessa = Arc::downgrade(&interessa);
+            #[cfg(feature = "exemplos")]
+            let feitos = Arc::clone(&r.envios_da_bvh_feitos);
             let device = self.device.clone();
             let limites = LimitesDeEnvio::do_dispositivo(&device);
             #[cfg(feature = "exemplos")]
@@ -1028,6 +1054,12 @@ impl RenderRealista {
                 if panico {
                     panic!("pânico provocado no envio da BVH (só nos testes)");
                 }
+                // A cena trocou (ou a opção foi desligada) enquanto esta thread esperava: não sobe.
+                if ainda_interessa.upgrade().is_none() {
+                    return;
+                }
+                #[cfg(feature = "exemplos")]
+                feitos.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                 // Os escopos de erro do wgpu são por thread: `enviar` abre os seus aqui dentro.
                 let _ = envio.send(BvhNaGpu::enviar(&device, &bvh, limites));
             };
@@ -1035,7 +1067,12 @@ impl RenderRealista {
                 .name("envio-da-bvh-da-luz-indireta".into())
                 .spawn(tarefa)
             {
-                Ok(_) => r.envio_da_bvh = Some(receptor),
+                Ok(_) => {
+                    r.envio_da_bvh = Some(EnvioDaBvh {
+                        receptor,
+                        _interessa: interessa,
+                    });
+                }
                 Err(e) => {
                     r.fase =
                         FaseDaBvh::Indisponivel(format!("não foi possível enviar a BVH ({e})"));

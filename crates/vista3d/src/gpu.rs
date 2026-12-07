@@ -1526,6 +1526,15 @@ impl Renderizador {
         }
     }
 
+    /// Só para os testes: quantos envios da BVH à placa a thread chegou a fazer (o envio cancelado
+    /// antes de começar não conta).
+    #[cfg(feature = "exemplos")]
+    pub fn envios_da_bvh_feitos_da_indireta(&self) -> u32 {
+        self.realista
+            .as_ref()
+            .map_or(0, |r| r.envios_da_bvh_feitos_da_indireta())
+    }
+
     /// Só para os testes: a thread que envia a BVH à placa dá pânico (o quadro não pode ficar em
     /// "montando" para sempre). Vale para o envio que ainda não começou.
     #[cfg(feature = "exemplos")]

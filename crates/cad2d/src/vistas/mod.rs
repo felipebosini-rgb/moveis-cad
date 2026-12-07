@@ -33,6 +33,7 @@ mod avaliador;
 mod construtor;
 mod cotagem;
 mod dxf;
+mod edicao;
 mod estilo;
 mod geo;
 mod ids;
@@ -45,10 +46,15 @@ mod vertical;
 
 pub use avaliador::ProjecaoDaVista;
 pub use construtor::{ESTILO_DE_COTA, camadas};
+// As camadas `AX-*` (nome, cor ACI, tipo de linha, espessura em centésimos de mm), para o teste da
+// tabela de penas "Axiordos ABNT" conferir que elas já estão na série da NBR 8403.
+#[cfg(test)]
+pub(crate) use construtor::CAMADAS as CAMADAS_DAS_VISTAS;
 
 use modelo::{Ambiente, Documento2D, Id, IdQualquer, Nivel};
 
 pub use dxf::para_dxf;
+pub use edicao::{FrontalDeEdicao, PecaNaFrontal, gerar_frontal_de_edicao};
 pub use estilo::{desenho_da_vista_preparado, papel_para_modelo, preparar_desenho_da_vista};
 pub use parede::TOLERANCIA_DE_JUNCAO;
 pub use planta::gerar_planta;

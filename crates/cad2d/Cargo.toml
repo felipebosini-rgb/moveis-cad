@@ -10,6 +10,8 @@ publish.workspace = true
 modelo.workspace = true
 serde.workspace = true
 ttf-parser.workspace = true
+miniz_oxide.workspace = true
+pdf-writer.workspace = true
 
 [dev-dependencies]
 proptest.workspace = true

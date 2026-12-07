@@ -50,7 +50,7 @@ pub(crate) struct Construtor<'a> {
 }
 
 /// Camada: nome, cor ACI, tipo de linha e espessura em centésimos de mm.
-const CAMADAS: [(&str, i32, &str, i32); 14] = [
+pub(crate) const CAMADAS: [(&str, i32, &str, i32); 14] = [
     (camadas::PAREDE, 7, "Continuous", 50),
     (camadas::PAREDE_DEMOLIR, 2, TRACEJADO, 50),
     (camadas::PAREDE_CONSTRUIR, 1, "Continuous", 50),

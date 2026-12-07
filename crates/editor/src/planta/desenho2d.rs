@@ -143,14 +143,14 @@ pub fn nivel_de_tolerancia(unidades_por_pixel: f64) -> i32 {
     (unidades_por_pixel.log2().round() as i32).clamp(-24, 30)
 }
 
-fn tolerancia_do_nivel(nivel: i32) -> f64 {
+pub(crate) fn tolerancia_do_nivel(nivel: i32) -> f64 {
     2f64.powi(nivel) / 4.0
 }
 
 /// A próxima geração das camadas estáticas. **Única no processo**: dois conversores (ou um
 /// conversor novo) nunca dão o mesmo número, então um renderizador que recebe cenas de vários
 /// nunca confunde a cena de um com a do outro.
-fn proxima_geracao() -> u64 {
+pub(crate) fn proxima_geracao() -> u64 {
     static CONTADOR: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
     CONTADOR.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }
@@ -364,7 +364,12 @@ fn realce(d: &Desenho, k: f64, ids: &HashSet<Id<Entidade2D>>, cor: [u8; 4]) -> V
 
 /// Liga um `Desenho` em camadas: os triângulos e os segmentos normais, e as camadas esmaecidas
 /// (em outra `Camada2D`, mais transparente).
-fn camadas_do_desenho(d: &Desenho, k: f64, opacidade: f32, esmaecidas: &[String]) -> Vec<Camada2D> {
+pub(crate) fn camadas_do_desenho(
+    d: &Desenho,
+    k: f64,
+    opacidade: f32,
+    esmaecidas: &[String],
+) -> Vec<Camada2D> {
     let mut normal = Camada2D::nova();
     normal.opacidade = opacidade;
     let mut fraca = Camada2D::nova();

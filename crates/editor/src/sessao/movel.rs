@@ -479,6 +479,9 @@ impl Sessao {
                         if n == 1 { "pendência" } else { "pendências" }
                     )
                 };
+                // O móvel novo fica ao lado da obra, fora do móvel isolado da edição: sai da
+                // edição para a pessoa ver o que inseriu.
+                self.sair_da_edicao_do_movel();
             }
             Err(e) => self.mensagem = format!("Não foi possível inserir o móvel: {e}"),
         }
@@ -629,7 +632,7 @@ impl Sessao {
 
         // A posição: ao lado da obra; a altura (o piso ou a parede) vem da altura final da
         // caixa, que a pessoa pode ter mudado (ver `PontoDePartida::altura_de_instalacao`).
-        let obra = self.cena().caixa();
+        let obra = self.cena_da_obra().caixa();
         let x = if obra.e_vazia() {
             0.0
         } else {

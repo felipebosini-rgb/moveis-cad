@@ -48,6 +48,7 @@ pub enum PapelDaFita {
 /// A mudança numa frente que já existe.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AlteracaoDeFrente {
+    /// Trocar para um tipo que não é o basculante tira o pistão da frente (no mesmo passo).
     Tipo(TipoFrente),
     Sobreposicao(Sobreposicao),
     Dobradica(Option<Id<ItemFerragem>>),
@@ -750,7 +751,15 @@ fn aplicar_na_copia(
                 .find(|f| f.no == *no)
                 .ok_or(ErroEdicao::FrenteInexistente(*no))?;
             match alteracao {
-                AlteracaoDeFrente::Tipo(t) => f.tipo = *t,
+                AlteracaoDeFrente::Tipo(t) => {
+                    f.tipo = *t;
+                    // O pistão é só da frente basculante: trocar para outro tipo o tira, no
+                    // mesmo passo, para o item não ficar preso à frente (e contado como
+                    // usado) sem furar nada.
+                    if *t != TipoFrente::Basculante {
+                        f.pistao = None;
+                    }
+                }
                 AlteracaoDeFrente::Sobreposicao(s) => f.sobreposicao = *s,
                 AlteracaoDeFrente::Dobradica(d) => f.dobradica = *d,
                 AlteracaoDeFrente::Puxador(p) => f.puxador = *p,

@@ -2435,3 +2435,77 @@ fn pistao_na_frente_basculante_pela_edicao_do_movel() {
         .count();
     assert_eq!(pistoes, 2);
 }
+
+#[test]
+fn trocar_a_frente_basculante_por_outro_tipo_tira_o_pistao_no_mesmo_passo() {
+    let c = catalogo();
+    let mut s = Sessao::nova();
+    let m = s
+        .inserir_movel_de_partida(&pedido(PontoDePartida::AereoBasculante), &c)
+        .unwrap();
+    let (no, item) = {
+        let f = &s.parametros_do_movel(m).unwrap().frentes[0];
+        (f.no, f.pistao.expect("o aéreo basculante vem com pistão"))
+    };
+    let pistoes = |s: &Sessao| {
+        s.projeto()
+            .ferragens_do_movel(m)
+            .filter(|(_, f)| f.item == item)
+            .count()
+    };
+    assert_eq!(pistoes(&s), 2);
+    let passos = s.historico().passos_desfazer();
+    let antes = s.projeto().clone();
+
+    // Basculante para basculante não mexe no pistão.
+    s.editar_movel(
+        m,
+        EdicaoDoMovel::Frente {
+            no,
+            alteracao: AlteracaoDeFrente::Tipo(TipoFrente::Basculante),
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        s.parametros_do_movel(m).unwrap().frentes[0].pistao,
+        Some(item)
+    );
+
+    s.editar_movel(
+        m,
+        EdicaoDoMovel::Frente {
+            no,
+            alteracao: AlteracaoDeFrente::Tipo(TipoFrente::Porta {
+                lado: modelo::LadoPorta::Esquerda,
+            }),
+        },
+    )
+    .unwrap();
+    // O item deixa de ser usado pela frente e pelas ferragens aplicadas do móvel.
+    assert!(
+        s.parametros_do_movel(m).unwrap().frentes[0]
+            .pistao
+            .is_none()
+    );
+    assert_eq!(pistoes(&s), 0);
+    let receita = s.projeto().obter(m).unwrap().receita.as_ref().unwrap();
+    assert!(receita.frentes.iter().all(|f| f.pistao != Some(item)));
+    // (A porta de 800 mm de largura gera o aviso de porta larga, e nenhum achado de pistão.)
+    assert!(
+        chapas::verificar(s.projeto())
+            .iter()
+            .all(|a| !a.mensagem.contains("pistão"))
+    );
+    s.projeto().validar().unwrap();
+
+    // Um passo só de desfazer (a troca de tipo e o pistão saem juntos; a volta ao mesmo tipo
+    // não mudou nada e não abriu passo), e o pistão volta com ele.
+    assert_eq!(s.historico().passos_desfazer(), passos + 1);
+    s.desfazer().unwrap();
+    assert_eq!(s.projeto(), &antes);
+    assert_eq!(
+        s.parametros_do_movel(m).unwrap().frentes[0].pistao,
+        Some(item)
+    );
+    assert_eq!(pistoes(&s), 2);
+}

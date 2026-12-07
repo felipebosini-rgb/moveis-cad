@@ -45,6 +45,10 @@ mod vertical;
 
 pub use avaliador::ProjecaoDaVista;
 pub use construtor::{ESTILO_DE_COTA, camadas};
+// As camadas `AX-*` (nome, cor ACI, tipo de linha, espessura em centésimos de mm), para o teste da
+// tabela de penas "Axiordos ABNT" conferir que elas já estão na série da NBR 8403.
+#[cfg(test)]
+pub(crate) use construtor::CAMADAS as CAMADAS_DAS_VISTAS;
 
 use modelo::{Ambiente, Documento2D, Id, IdQualquer, Nivel};
 

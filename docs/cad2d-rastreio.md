@@ -3102,6 +3102,101 @@ exemplo existente foi regravado e nenhuma dependência foi acrescentada.
   quando a captura de pontos precisar.
 - Os testes `prancha_*` do `cad2d` usam `versao(n)` (identidade 1 fixa) de `comum_prancha`.
 
+## Etapa 6B, parte 1 (penas e .ctb)
+
+Módulo `cad2d::penas` (sem tela, sem PDF; o PDF é a parte 2). Código em `crates/cad2d/src/penas/`:
+`mod.rs` (tipos, validação, `aplicar`), `prontas.rs`, `resolucao.rs`, `ctb.rs`.
+
+### O que entrega
+
+- `TabelaDePenas`: 255 penas (uma por cor ACI 1 a 255). `Pena` = cor de saída (`CorDaPena`: do objeto ou
+  fixa `0xRRGGBB`), espessura (`EspessuraDaPena`: do objeto, do objeto na série ABNT, ou `Mm`) e intensidade
+  0 a 100 (retícula, mistura com o branco). `serde` e `validar()`.
+- `TabelaDePenas::aplicar(CorExibicao, espessura_em_centésimos) -> TracoDeSaida` (RGB, espessura em mm de
+  papel entre 0,05 e 25, intensidade, ACI da pena usada) e `TracoDeSaida::rgb_com_intensidade()`.
+- Três prontas: "Axiordos ABNT" (padrão), "Monocromática", "Cores do desenho".
+- `resolver_tabela(Option<&str>, &[TabelaDePenas]) -> TabelaResolvida` (nome de `Prancha::tabela_de_penas`
+  contra as prontas e as da empresa; nunca falha; nome que não existe cai na padrão com aviso em português).
+- `ler_ctb(&[u8], nome) -> Result<LeituraCtb, ErroCtb>` (Rust puro, `miniz_oxide`), com
+  `RelatorioDaLeitura` (o que foi ignorado). `.stb` é recusado (`ErroCtb::ArquivoStb`). O gravador de `.ctb`
+  existe só nos testes (ida e volta).
+- `TabelasDaEmpresa` (serializável) e `validar()` dela; nome de pronta é reservado.
+
+### Decisões
+
+1. **Mora no `cad2d`, não no `modelo`.** A prancha grava só o nome (`tabela_de_penas`, já no `.axarq` v4);
+   a tabela é configuração da empresa. **A versão do `.axarq` não mudou.**
+2. **Ponta e canto sempre redondos** (`PONTA_REDONDA`, `CANTO_REDONDO`): constantes, não campos da pena. O
+   `end_style` e o `join_style` do `.ctb` são ignorados e contados no relatório.
+3. **Espessura 0 sai com 0,05 mm** (`ESPESSURA_MINIMA_MM`); máximo de saída 25 mm. O padrão para espessura
+   negativa (só chega se alguém montar a primitiva à mão) é 0,25 mm; espessura não finita numa pena (tabela
+   que não passou na validação) também sai 0,25 mm.
+4. **ByLayer, ByBlock e padrão já vêm resolvidos** pela exibição: `Primitiva::espessura` nunca é negativa
+   (`montador::resolver`: por camada pega a da camada, por bloco a de quem insere, negativa vale 0,25 mm) e a
+   cor vem como `CorExibicao` (índice ACI de 1 a 255, ou 0 com o RGB para cor verdadeira). O `aplicar` só
+   trata o caso defensivo.
+5. **A cor 7 do objeto sai preta** (no AutoCAD é "branco ou preto conforme o fundo"; a paleta da exibição a
+   dá branca). Cor verdadeira branca e a ACI 255 saem brancas.
+6. **Cor verdadeira usa a pena do ACI mais próximo** (distância euclidiana no RGB, empate no menor índice).
+7. **"Axiordos ABNT" usa `DoObjetoNaSerieAbnt`** (espessura do objeto levada ao valor mais próximo da série
+   0,13; 0,18; 0,25; 0,35; 0,50; 0,70; 1,00; 1,40; 2,00; empate vai para o mais fino) em vez de espessura por
+   cor, porque as camadas `AX-*` repetem cor com espessuras diferentes (cor 7: parede 0,50, texto 0,18,
+   piso 0,70; cor 8: hachura 0,13, laje 0,25). As espessuras das 14 camadas `AX-*` **já estão na série**
+   (teste `camadas_ax_ja_estao_na_serie_abnt`, que lê a tabela `CAMADAS` de `vistas`, agora `pub(crate)` e
+   reexportada só em teste); a tabela só arredonda o desenho livre do usuário. Mapeamento documentado em
+   `prontas.rs`.
+8. **Tabelas da empresa**: não existe configuração da empresa gravável no projeto, então só há o tipo
+   `TabelasDaEmpresa` e `resolver_tabela`. Gravar e carregar em pasta da empresa e importar `.ctb` para ela
+   ficam para o **6C**.
+9. **Leitor de `.ctb`**: cabeçalho de 60 bytes (48 de texto `PIAFILEVERSION_2.0,CTBVER1,compress\r\npmzlibcodec`
+   mais três `u32` little-endian: Adler-32 do corpo, tamanho do texto com o NUL final, tamanho do corpo) e
+   zlib. Formato conferido na documentação do `ezdxf` (nenhum código copiado). Limites: arquivo 4 MiB, texto
+   descompactado 4 MiB (a descompressão para no limite, então bomba não ocupa memória), 50 000 linhas, 8
+   níveis, 5 000 blocos. Tamanhos e Adler-32 do cabeçalho que não batem viram **aviso** no relatório, não
+   erro (o zlib já confere o próprio Adler-32). Erros tipados (`ErroCtb`), todos em português, nenhum pânico
+   (testes: arquivo cortado em cada byte, byte mexido, corpo aleatório e texto aleatório com `proptest`,
+   bomba de 16 MiB, chaves desbalanceadas, índices fora da faixa, valores NaN, negativos e absurdos,
+   UTF-8 inválido).
+10. **Dependência nova**: `miniz_oxide 0.9` (sem features padrão, `with-alloc`); já estava no `Cargo.lock`
+    (0.9.1, pela `flate2`), o lock só ganha a linha de uso no `cad2d`. Compila para `wasm32-unknown-unknown`.
+11. Vista da prancha, `Prancha::tabela_de_penas` e o PDF **não** foram tocados: ligar `resolver_tabela` e
+    `aplicar` ao PDF é a parte 2.
+
+### O que o leitor de `.ctb` ignora (e registra no relatório)
+
+`mode_color`, números de pena física e virtual, tipo de linha da pena, padrão de linha, preenchimento,
+ponta e canto, tons de cinza, `scale_factor` e `apply_factor`, unidade de exibição das espessuras, nomes da
+`aci_table`; cor ACI fixa (convertida pela paleta padrão), cor por camada ou bloco (lida como "do objeto") e
+retícula com a retícula desligada (`color_policy` sem o bit 1: vale 100 %). Penas que faltam (menos de 255)
+ficam "do objeto" e são contadas.
+
+### [CONFERIR com .ctb real do Felipe]
+
+1. **Tudo do leitor** foi escrito pela documentação e testado com arquivos que o próprio teste grava: falta
+   abrir um `.ctb` de verdade (do AutoCAD dele) e comparar penas e relatório com a tela do AutoCAD.
+2. **Cabeçalho**: o texto tem sublinhado (`PIAFILEVERSION_2.0`), sem espaço; a ordem e a largura dos três
+   campos de 4 bytes.
+3. **Codificação do texto**: `.ctb` de AutoCAD em português pode vir em Windows-1252; hoje é recusado como
+   `TextoNaoUtf8`. Se o dele for assim, passar a decodificar Windows-1252 (mudança pequena).
+4. **`color`**: `0xC2RRGGBB` é RGB fixo, `-1` e `0xC3FFFFFF` são "cor do objeto"; `0xC3` com índice 1 a 255 é
+   lido como ACI (o `ezdxf` marca esse layout como incerto); outro tipo é recusado.
+5. **`lineweight`**: índice 0 é "espessura do objeto"; outro índice aponta a tabela `custom_lineweight_table`
+   (mm). Sem a tabela e com pena que a usa: erro (não há tabela padrão embutida).
+6. **`screen` e `color_policy`**: a retícula só vale se o bit 1 do `color_policy` está ligado (ou se o campo
+   não existe); conferir o efeito no AutoCAD dele.
+7. **Cor verdadeira numa tabela por cor** usa a pena do ACI mais próximo: conferir no AutoCAD dele.
+8. **Tabela "Axiordos ABNT"**: o mapeamento camada para espessura é do programador da 6A (a norma dá a série,
+   não a espessura de cada elemento); hachura e chapa saem pretas a 0,13 mm (sem retícula).
+
+### Pendências
+
+- **6C**: tela de configuração das tabelas da empresa (gravar `TabelasDaEmpresa` em JSON na pasta da empresa,
+  importar `.ctb`, mostrar o `RelatorioDaLeitura`), escolha da tabela na prancha (`Prancha::tabela_de_penas`) e
+  prévia com penas.
+- **Parte 2 (PDF)**: para cada traço, `resolver_tabela(prancha.tabela_de_penas.as_deref(), &da_empresa)` uma
+  vez e `tabela.aplicar(primitiva.cor, primitiva.espessura)` por traço; pontas e cantos redondos; mostrar o
+  `aviso` da resolução.
+
 ## Entidades que o leitor não lê
 
 Entram na lista de "Entidades não lidas nesta versão (tipo: quantidade)" dos avisos e não são

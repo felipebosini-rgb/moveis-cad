@@ -87,6 +87,11 @@ acadrust = { version = "=0.6.9", default-features = false }
 # tirar da própria fonte embutida (Liberation Sans) o avanço e o contorno das letras. Sem as features opcionais (layout OpenType,
 # nomes de glifos, fontes variáveis): só `std`.
 ttf-parser = { version = "0.25", default-features = false, features = ["std"] }
+# Descompressão (e, só nos testes, compressão) zlib em Rust puro (MIT/Zlib/Apache-2.0), para ler as tabelas de penas `.ctb` do
+# AutoCAD no `cad2d`. Já estava no Cargo.lock (0.9.1, pela `flate2` do ZIP; a 0.8.9 vem do `png`), então o lock não ganha
+# pacote novo. Sem as features padrão: só `with-alloc` (as funções que devolvem `Vec`), sem `simd` nem `std`; compila para
+# `wasm32-unknown-unknown`. Prevista no plano da etapa 6 aprovado pelo Felipe (leitura de .ctb aprovada por card).
+miniz_oxide = { version = "0.9", default-features = false, features = ["with-alloc"] }
 
 # A `acadrust` em debug (opt-level 0) lê um DWG 6 a 8 vezes mais devagar (um arquivo estragado de 62 KB leva 16 s em debug e
 # 2,7 s em release), o que deixaria os testes de `crates/leitor_dwg` (arquivos estragados com proptest) lentos demais no CI.

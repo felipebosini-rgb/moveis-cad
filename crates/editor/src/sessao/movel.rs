@@ -10,11 +10,12 @@ use chapas::pontos_de_partida::{
     balcao_misto, gaveteiro, nicho, torre,
 };
 use chapas::{
-    CodigoPendencia, Entrada, Geracao, IdsAleatorios, IdsSequenciais, gerar, recalcular_movel,
+    CodigoPendencia, Entrada, Geracao, IdsAleatorios, IdsSequenciais, Pendencia, gerar,
+    recalcular_movel,
 };
 use modelo::{
-    Alvo, Ambiente, Fundo, Id, ItemFerragem, Material, Medida, Movel, Papel, Receita, Registro,
-    RegraFuracao, Sentido, Tamanho, Transformacao,
+    Alvo, Ambiente, Fundo, Id, ItemFerragem, Material, Medida, Movel, Mudanca, Papel, Receita,
+    Registro, RegraFuracao, Sentido, Tamanho, Transformacao,
 };
 
 use super::Sessao;
@@ -22,6 +23,7 @@ use crate::edicao_movel::insercao::{
     FerramentaDaElevacao, ItensDoVao, VaoNaElevacao, conferir_posicao,
 };
 use crate::limites::LimitesDaCaixa;
+use crate::peca::nome_da_peca;
 use crate::movel::{
     EdicaoDoMovel, ErroEdicao, ParametrosDoMovel, PedidoDeInsercao, PontoDePartida,
     ResultadoDaEdicao, altura_dos_pes, aplicar, aplicar_nos_ajustes, frentes_do_gaveteiro,
@@ -210,6 +212,16 @@ impl Sessao {
                         self.desfazer_registro(&registro);
                         return Err(ErroEdicao::Projeto(e));
                     }
+                    // A caixa que encolhe depois de um recuo grande: o motor ignoraria a medida
+                    // (ficaria negativa) e aplicaria só o deslocamento, e a peça sairia da
+                    // caixa. Recusa, sem mudar nada.
+                    if !edicao.e_de_ajuste()
+                        && let Some(frase) =
+                            self.recuo_que_nao_cabe_mais(movel, &atual, &resumo.pendencias)
+                    {
+                        self.desfazer_registro(&registro);
+                        return Err(ErroEdicao::DaPeca(frase));
+                    }
                 }
                 Err(e) => {
                     // O recálculo não mexeu em nada ao falhar; desfaz a troca da receita.
@@ -363,6 +375,83 @@ impl Sessao {
             .then(|| self.projeto.obter(t.caixa.material_fundo))
             .flatten();
         LimitesDaCaixa::novo(caixa, fundo)
+    }
+
+    /// A frase da recusa se o recálculo de uma edição de receita **passou a ignorar** a medida de
+    /// uma chapa que também tem deslocamento (o painel da peça grava os dois: a medida "somar
+    /// -280" e o recuo; com a caixa menor a medida ficaria negativa e o motor a ignora, mas o
+    /// deslocamento vale e a peça iria parar fora da caixa). `atual` é o móvel antes da edição
+    /// (os ajustes são os mesmos depois) e `pendencias` as do recálculo. O que já era ignorado
+    /// antes da edição não conta. `None` se não há o que recusar.
+    fn recuo_que_nao_cabe_mais(
+        &self,
+        movel: Id<Movel>,
+        atual: &Movel,
+        pendencias: &[Pendencia],
+    ) -> Option<String> {
+        // As posições (em `Movel::ajustes`) de medidas que o motor ignorou, "ajuste N ignorado".
+        let ignoradas = |pendencias: &[Pendencia]| -> Vec<usize> {
+            pendencias
+                .iter()
+                .filter(|p| p.codigo == CodigoPendencia::AjusteIgnorado)
+                .filter_map(|p| {
+                    let i: usize = p
+                        .mensagem
+                        .strip_prefix("ajuste ")?
+                        .split_whitespace()
+                        .next()?
+                        .parse()
+                        .ok()?;
+                    matches!(atual.ajustes.get(i)?.mudanca, Mudanca::Medida { .. }).then_some(i)
+                })
+                .collect()
+        };
+        let agora = ignoradas(pendencias);
+        if agora.is_empty() {
+            return None;
+        }
+        let antes = self
+            .simular(movel, atual)
+            .map(|g| ignoradas(&g.pendencias))
+            .unwrap_or_default();
+        let trechos = atual.receita.as_ref().map_or(1, |r| r.trechos.len());
+        agora
+            .into_iter()
+            .filter(|i| !antes.contains(i))
+            .find_map(|i| {
+                let alvo = &atual.ajustes[i].alvo;
+                let Alvo::Chapa(chave) = alvo else {
+                    return None;
+                };
+                let dy: Vec<Medida> = atual
+                    .ajustes
+                    .iter()
+                    .filter(|a| &a.alvo == alvo)
+                    .filter_map(|a| match a.mudanca {
+                        Mudanca::Deslocar { dy, .. } if dy != Medida::ZERO => Some(dy),
+                        _ => None,
+                    })
+                    .collect();
+                let tem_deslocar = atual
+                    .ajustes
+                    .iter()
+                    .any(|a| &a.alvo == alvo && matches!(a.mudanca, Mudanca::Deslocar { .. }));
+                if !tem_deslocar {
+                    return None;
+                }
+                let nome = nome_da_peca(chave, trechos);
+                let recuo = match dy.as_slice() {
+                    [] => String::new(),
+                    soma => format!(
+                        " de {}",
+                        soma.iter().fold(Medida::ZERO, |a, d| a + *d).abs()
+                    ),
+                };
+                Some(format!(
+                    "{nome} tem um ajuste de recuo{recuo} (em relação ao calculado) que não \
+                     cabe na medida nova do móvel; mude o recuo no painel da peça antes"
+                ))
+            })
     }
 
     /// O que o motor geraria para o móvel, sem tocar no projeto (`None` se nem gerar dá).

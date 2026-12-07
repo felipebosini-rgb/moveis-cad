@@ -18,12 +18,18 @@ pub const LIMITE_BYTES_PADRAO: usize = 256 * 1024 * 1024;
 struct Passo {
     registro: Registro,
     bytes: usize,
+    /// Identidade do passo (única no histórico; desfazer e refazer não a mudam).
+    id: u64,
 }
 
 impl Passo {
-    fn novo(registro: Registro) -> Self {
+    fn novo(registro: Registro, id: u64) -> Self {
         let bytes = registro.bytes_estimados();
-        Passo { registro, bytes }
+        Passo {
+            registro,
+            bytes,
+            id,
+        }
     }
 }
 
@@ -87,6 +93,8 @@ pub struct Historico {
     descartados_por_memoria: usize,
     /// O grupo aberto, com os registros já fundidos.
     grupo: Option<Registro>,
+    /// Próxima identidade de passo (só cresce; ver [`Historico::id_do_topo`]).
+    proximo_id: u64,
 }
 
 impl Default for Historico {
@@ -114,7 +122,20 @@ impl Historico {
             bytes_refazer: 0,
             descartados_por_memoria: 0,
             grupo: None,
+            proximo_id: 0,
         }
+    }
+
+    /// A identidade do passo que `desfazer` desfaria agora, ou `None` se não há passo (ou se há
+    /// um grupo aberto que já mudou algo, que ainda não é um passo). A identidade é única no
+    /// histórico e **não muda** com desfazer e refazer: quem guarda o que um fluxo gravou (a
+    /// planta, num comando de vários passos) confere por ela se o topo ainda é seu, mesmo que
+    /// outro caminho (a barra, a vista 3D) tenha desfeito ou refeito passos no meio.
+    pub fn id_do_topo(&self) -> Option<u64> {
+        if self.limite == 0 || self.grupo.as_ref().is_some_and(|g| !g.e_vazio()) {
+            return None;
+        }
+        self.desfazer.back().map(|p| p.id)
     }
 
     /// O limite de memória da pilha de desfazer, em bytes estimados.
@@ -317,7 +338,9 @@ impl Historico {
 
     /// Põe o passo no topo de desfazer e corta pelos limites.
     fn empilhar(&mut self, registro: Registro) {
-        self.empilhar_passo(Passo::novo(registro));
+        let id = self.proximo_id;
+        self.proximo_id += 1;
+        self.empilhar_passo(Passo::novo(registro, id));
     }
 
     fn empilhar_passo(&mut self, passo: Passo) {

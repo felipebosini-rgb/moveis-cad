@@ -4,6 +4,15 @@
 //! O Slint cria o dispositivo wgpu; o `vista3d` desenha a cena numa textura e o Slint a
 //! mostra como `Image`. Tudo o que decide o que acontece (câmera, seleção, fita, abas)
 //! mora no pacote `editor`; aqui só se traduzem eventos e se espelha o estado na tela.
+//!
+//! A aba **Planta** (etapa 5D-1) segue o mesmo desenho: o `Renderizador2D` do `vista3d` pinta o
+//! `Quadro` do `editor::planta` numa textura do tamanho da área, e `planta_ui` guarda o estado da
+//! aba (renderizador, conversor, relógio do duplo clique) e traduz o ponteiro, a roda e o seletor.
+//! Na etapa 5D-2 a aba ganhou a **linha de comando** (mensagens, pedido, campo de texto, opções), o
+//! teclado (`teclado.rs`: para onde cada tecla vai, com as regras de foco), os botões da paleta e
+//! da faixa PLANTA 2D (`planta_botoes.rs`) e a barra de modos (ORTO, POLAR, CAPTURA, GRADE, SALTO,
+//! DIN). Os eventos da janela passam por `tratar_tecla` e pelos `on_planta_*`, e tudo o que muda
+//! o projeto vai para o arquivo por `depois_da_planta`.
 
 // No Windows, a versão de release é um programa de janela (sem a janela de console atrás).
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
@@ -18,7 +27,16 @@ mod importacao_ui;
 mod inserir_ui;
 mod movel_ui;
 mod niveis_ui;
+mod planta_botoes;
+#[cfg(test)]
+mod planta_interacao;
+#[cfg(test)]
+mod planta_simples;
+#[cfg(test)]
+mod planta_teste;
+mod planta_ui;
 mod projeto_aberto;
+mod teclado;
 
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
@@ -27,14 +45,16 @@ use std::time::{Duration, Instant};
 
 use crate::importacao_ui::{Pedido, TelaDeImportacao};
 use crate::projeto_aberto::ProjetoAberto;
+use crate::teclado::{AtalhoDeArquivo, Destino, EstadoDoCampo, Foco, foco_da_area, rotear};
 use editor::bandejas::{self, TipoSelecao};
-use editor::exemplo::projeto_de_exemplo;
+use editor::exemplo::projeto_de_exemplo_com_obra;
 use editor::{
     AcaoCamera, Botoes, ComoEntra, Contexto, EsquemaMouse, Ferramenta, Item, Modificadores, Sessao,
     TipoProjecao, VistaPronta,
 };
 use slint::wgpu_30::{WGPUConfiguration, WGPUSettings};
 use slint::{Color, ComponentHandle, Model, ModelRc, SharedString, VecModel};
+use vista3d::desenho2d::Renderizador2D;
 use vista3d::realista::ModoCompatibilidade;
 use vista3d::{
     FUNDO_MAQUETE, ModoVista, OpcoesDesenho, OpcoesRealista, OrigemDoSol, Renderizador,
@@ -103,6 +123,8 @@ struct Estado {
     imagem: imagem_ui::EstadoDaImagem,
     /// Níveis de detalhe das decorações pesadas, gerados fora da thread da interface.
     niveis: niveis_ui::EstadoDosNiveis,
+    /// A aba Planta (o renderizador 2D, o conversor do quadro e o relógio do duplo clique).
+    planta: planta_ui::EstadoDaPlanta,
 }
 
 type Compartilhado = Rc<RefCell<Estado>>;
@@ -982,7 +1004,8 @@ fn main() {
     // O projeto (e a recuperação dele) só nascem depois de a vista 3D ter iniciado: sair antes
     // não deixa arquivos para trás.
     let cfg_arquivo = arquivo::Configuracao::padrao();
-    let (mut projeto, aviso_inicial) = ProjetoAberto::novo(projeto_de_exemplo(), &cfg_arquivo);
+    let (mut projeto, aviso_inicial) =
+        ProjetoAberto::novo(projeto_de_exemplo_com_obra(), &cfg_arquivo);
     projeto.sessao.definir_configuracao(configuracao);
 
     let app = Janela::new().expect("Não foi possível criar a janela");
@@ -1019,6 +1042,7 @@ fn main() {
         insercao: inserir_ui::EstadoDeInsercao::default(),
         imagem: imagem_ui::EstadoDaImagem::default(),
         niveis: niveis_ui::EstadoDosNiveis::default(),
+        planta: planta_ui::EstadoDaPlanta::default(),
     }));
     let ctx = arquivo_ui::Ctx {
         estado: Rc::clone(&estado),
@@ -1044,6 +1068,8 @@ fn main() {
                         e.render = Some(Renderizador::novo(device, queue));
                         e.niveis.renderizador_novo();
                         e.render_previa = Some(Renderizador::novo(device, queue));
+                        e.planta.render = Some(Renderizador2D::novo(device, queue));
+                        e.planta.suja = true;
                         e.imagem.gpu = Some((device.clone(), queue.clone()));
                         e.versao_da_cena = 0;
                         e.versao_da_previa = 0;
@@ -1056,11 +1082,13 @@ fn main() {
                     let mut e = estado.borrow_mut();
                     desenhar_quadro(&app, &mut e);
                     desenhar_previa(&app, &mut e);
+                    desenhar_planta(&app, &mut e);
                 }
                 slint::RenderingState::RenderingTeardown => {
                     let mut e = estado.borrow_mut();
                     e.render = None;
                     e.render_previa = None;
+                    e.planta.render = None;
                     e.imagem.gpu = None;
                 }
                 _ => {}
@@ -1123,36 +1151,112 @@ fn main() {
         e.projeto.sessao.roda(passos, (f64::from(x), f64::from(y)));
         redesenhar(&app, e);
     });
+    // ---- aba Planta: o ponteiro e a roda passam pela sessão (`Sessao::planta_com`)
+    app.set_planta_opcoes(ModelRc::new(VecModel::from(
+        editor::planta::OpcaoDeVista::TODAS
+            .iter()
+            .map(|o| SharedString::from(o.rotulo()))
+            .collect::<Vec<_>>(),
+    )));
+    ligar!(on_planta_ponteiro, |app,
+                                e,
+                                botao,
+                                tipo,
+                                x,
+                                y,
+                                shift,
+                                ctrl,
+                                alt| {
+        if e.importacao.is_some() {
+            return;
+        }
+        let mods = Modificadores { shift, ctrl, alt };
+        let desenhar = e.planta.ponteiro(
+            &mut e.projeto.sessao,
+            botao,
+            tipo,
+            f64::from(x),
+            f64::from(y),
+            mods,
+            Instant::now(),
+        );
+        if desenhar {
+            depois_da_planta(&app, e);
+        }
+    });
+    ligar!(on_planta_roda, |app, e, delta, x, y| {
+        if e.importacao.is_some() {
+            return;
+        }
+        if e.planta.roda(
+            &mut e.projeto.sessao,
+            f64::from(delta),
+            f64::from(x),
+            f64::from(y),
+        ) {
+            app.window().request_redraw();
+        }
+    });
+    ligar!(on_planta_escolher_vista, |app, e, i| {
+        e.planta.escolher_vista(&mut e.projeto.sessao, i);
+        app.window().request_redraw();
+    });
+    ligar!(on_planta_enquadrar, |app, e| {
+        e.planta.enquadrar_tudo(&mut e.projeto.sessao);
+        app.window().request_redraw();
+    });
+    ligar!(on_planta_acionar, |app, e, i| {
+        if e.importacao.is_none()
+            && e.planta
+                .acionar_desenhado(&mut e.projeto.sessao, i.max(0) as usize)
+        {
+            depois_da_planta(&app, e);
+        }
+    });
+    ligar!(on_planta_acionar_extra, |app, e, i| {
+        if e.importacao.is_none()
+            && e.planta
+                .acionar_extra(&mut e.projeto.sessao, i.max(0) as usize)
+        {
+            depois_da_planta(&app, e);
+        }
+    });
+    ligar!(on_planta_alternar_modo, |app, e, i| {
+        if e.planta
+            .alternar_modo(&mut e.projeto.sessao, i.max(0) as usize)
+        {
+            depois_da_planta(&app, e);
+        }
+    });
+    ligar!(on_planta_escolher_opcao, |app, e, letra| {
+        e.planta
+            .escolher_opcao(&mut e.projeto.sessao, letra.as_str());
+        depois_da_planta(&app, e);
+    });
+    ligar!(on_planta_executar, |app, e, id| {
+        // O nome lógico do ícone (`apagar`, `selecionar-tudo`, `linha`...).
+        if let Some(f) = editor::planta::Ferramenta2D::TODAS
+            .iter()
+            .copied()
+            .find(|f| f.icone() == id.as_str())
+        {
+            e.planta.acionar(&mut e.projeto.sessao, f);
+            depois_da_planta(&app, e);
+        }
+    });
+    {
+        let ctx = ctx.clone();
+        // O teclado da linha de comando: devolve `true` se a planta tratou a tecla; `false` deixa o
+        // campo de texto receber (letras, números, edição). Ver `teclado.rs`.
+        app.on_planta_tecla(move |texto, ctrl, shift, alt| {
+            tratar_tecla(&ctx, texto.as_str(), ctrl, shift, alt, true)
+        });
+    }
     {
         let ctx = ctx.clone();
         app.on_tecla(move |texto, ctrl, shift| {
-            // Com um diálogo aberto o teclado é dele (e ele só responde ao mouse); com a tela de
-            // exportação aberta, o editor por trás não recebe teclas (nem Ctrl+N/O/Z).
-            if ctx
-                .com_estado(|e| e.dialogo.is_some() || e.importacao.is_some())
-                .unwrap_or(true)
-                || ctx
-                    .app
-                    .upgrade()
-                    .is_none_or(|app| app.global::<Exportacao>().get_visivel())
-            {
-                return;
-            }
-            match atalho_de_arquivo(texto.as_str(), ctrl, shift) {
-                Some(AtalhoDeArquivo::Novo) => arquivo_ui::pedir(&ctx, arquivo_ui::Depois::Novo),
-                Some(AtalhoDeArquivo::Abrir) => arquivo_ui::pedir_abrir(&ctx),
-                Some(AtalhoDeArquivo::Salvar) => arquivo_ui::pedir_salvar(&ctx),
-                Some(AtalhoDeArquivo::SalvarComo) => arquivo_ui::pedir_salvar_como(&ctx, None),
-                Some(AtalhoDeArquivo::Fechar) => {
-                    arquivo_ui::pedir(&ctx, arquivo_ui::Depois::Fechar)
-                }
-                None => {
-                    if let Some(app) = ctx.app.upgrade() {
-                        let mut e = ctx.estado.borrow_mut();
-                        ao_digitar(&app, &mut e, texto.as_str(), ctrl, shift);
-                    }
-                }
-            }
+            // A vista 3D tem o foco (ou a planta o tem por engano: aba da planta e o foco ficou aqui).
+            tratar_tecla(&ctx, texto.as_str(), ctrl, shift, false, false);
         });
     }
     {
@@ -1252,6 +1356,9 @@ fn main() {
             editor::Aba::Vista3d
         });
         redesenhar(&app, e);
+        // O teclado vai para quem a aba mostra (linha de comando ou vista 3D).
+        sincronizar(&app, e);
+        focar_aba(&app, e);
     });
     ligar!(on_alternar_divisao, |app, e| {
         e.projeto.sessao.abas_mut().alternar_divisao();
@@ -1285,11 +1392,21 @@ fn main() {
         });
     }
     ligar!(on_desfazer, |app, e| {
-        e.projeto.sessao.desfazer();
+        // Com a planta recebendo o teclado, o desfazer passa por ela (a seleção e a linha de
+        // comando ficam em dia); o passo é o mesmo do histórico do projeto.
+        if foco_da_janela(&app, e) == Foco::Planta {
+            e.planta.desfazer(&mut e.projeto.sessao);
+        } else {
+            e.projeto.sessao.desfazer();
+        }
         redesenhar(&app, e);
     });
     ligar!(on_refazer, |app, e| {
-        e.projeto.sessao.refazer();
+        if foco_da_janela(&app, e) == Foco::Planta {
+            e.planta.refazer(&mut e.projeto.sessao);
+        } else {
+            e.projeto.sessao.refazer();
+        }
         redesenhar(&app, e);
     });
     ligar!(on_medida_editada, |app, e, texto| {
@@ -1338,36 +1455,159 @@ fn main() {
     {
         app.window().set_size(slint::PhysicalSize::new(l, a));
     }
+    // Só em compilações de teste: `AXIORDOS_TESTE_ABA=planta|dividida|3d` abre a área de vistas
+    // na aba pedida e `AXIORDOS_TESTE_PLANTA_VISTA=<índice do seletor>` escolhe a vista da
+    // planta (para capturar a tela sob Xvfb, sem clicar).
+    if cfg!(debug_assertions) {
+        let mut e = estado.borrow_mut();
+        match std::env::var("AXIORDOS_TESTE_ABA").as_deref() {
+            Ok("planta") => e.projeto.sessao.abas_mut().selecionar(editor::Aba::Planta),
+            Ok("dividida") => {
+                e.projeto.sessao.abas_mut().selecionar(editor::Aba::Planta);
+                e.projeto.sessao.abas_mut().dividir();
+            }
+            _ => {}
+        }
+        if let Some(i) = std::env::var("AXIORDOS_TESTE_PLANTA_VISTA")
+            .ok()
+            .and_then(|v| v.parse::<i32>().ok())
+        {
+            let Estado { planta, .. } = &mut *e;
+            planta.pedir_vista_inicial(i);
+        }
+        sincronizar(&app, &mut e);
+        focar_aba(&app, &e);
+    }
     app.run().expect("Falha ao executar a janela");
     // O X da janela já encerrou o projeto; isto cobre as outras formas de a janela sumir.
     let _ = estado.borrow_mut().projeto.encerrar(false);
     drop(tique);
 }
 
-/// Atalhos do menu Arquivo.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum AtalhoDeArquivo {
-    Novo,
-    Abrir,
-    Salvar,
-    SalvarComo,
-    Fechar,
+/// Quem recebe o teclado agora (ver `teclado.rs`).
+fn foco_da_janela(app: &Janela, e: &Estado) -> Foco {
+    let abas = e.projeto.sessao.abas();
+    foco_da_area(
+        abas.ativa() == editor::Aba::Planta,
+        abas.dividida(),
+        app.get_planta_linha_com_foco(),
+    )
 }
 
-/// Ctrl+N, Ctrl+O, Ctrl+S, Ctrl+Shift+S e Ctrl+W. O Slint entrega a letra (ou o caractere de
-/// controle correspondente, conforme o sistema), com Shift a letra vem maiúscula.
-fn atalho_de_arquivo(texto: &str, ctrl: bool, shift: bool) -> Option<AtalhoDeArquivo> {
-    if !ctrl {
-        return None;
+/// Leva o teclado a quem a aba ativa mostra.
+fn focar_aba(app: &Janela, e: &Estado) {
+    let abas = e.projeto.sessao.abas();
+    if abas.dividida() {
+        return;
     }
-    Some(match texto {
-        "n" | "N" | "\u{e}" => AtalhoDeArquivo::Novo,
-        "o" | "O" | "\u{f}" => AtalhoDeArquivo::Abrir,
-        "s" | "S" | "\u{13}" if shift => AtalhoDeArquivo::SalvarComo,
-        "s" | "S" | "\u{13}" => AtalhoDeArquivo::Salvar,
-        "w" | "W" | "\u{17}" => AtalhoDeArquivo::Fechar,
-        _ => return None,
-    })
+    if abas.ativa() == editor::Aba::Planta {
+        app.invoke_focar_area();
+    } else {
+        app.invoke_focar_vista();
+    }
+}
+
+/// Depois de a planta agir (mouse, teclado, botão): o que mudou no projeto vai para o arquivo e
+/// a janela pede um quadro.
+fn depois_da_planta(app: &Janela, e: &mut Estado) {
+    if e.projeto.sessao.tem_registros_pendentes() {
+        redesenhar(app, e);
+    } else {
+        app.window().request_redraw();
+    }
+}
+
+fn executar_atalho_de_arquivo(ctx: &arquivo_ui::Ctx, atalho: AtalhoDeArquivo) {
+    match atalho {
+        AtalhoDeArquivo::Novo => arquivo_ui::pedir(ctx, arquivo_ui::Depois::Novo),
+        AtalhoDeArquivo::Abrir => arquivo_ui::pedir_abrir(ctx),
+        AtalhoDeArquivo::Salvar => arquivo_ui::pedir_salvar(ctx),
+        AtalhoDeArquivo::SalvarComo => arquivo_ui::pedir_salvar_como(ctx, None),
+        AtalhoDeArquivo::Fechar => arquivo_ui::pedir(ctx, arquivo_ui::Depois::Fechar),
+    }
+}
+
+/// Uma tecla: para onde ela vai (a decisão é [`teclado::rotear`]) e o que acontece lá. `da_linha`
+/// diz que ela veio do campo de texto da planta (a planta tem o foco). Devolve `true` se a tecla foi
+/// tratada; `false` deixa o campo de texto da linha de comando recebê-la.
+fn tratar_tecla(
+    ctx: &arquivo_ui::Ctx,
+    texto: &str,
+    ctrl: bool,
+    shift: bool,
+    alt: bool,
+    da_linha: bool,
+) -> bool {
+    // Com um diálogo aberto o teclado é dele (e ele só responde ao mouse); com a tela de
+    // exportação aberta, o editor por trás não recebe teclas (nem Ctrl+N/O/Z).
+    if ctx
+        .com_estado(|e| e.dialogo.is_some() || e.importacao.is_some())
+        .unwrap_or(true)
+        || ctx
+            .app
+            .upgrade()
+            .is_none_or(|app| app.global::<Exportacao>().get_visivel())
+    {
+        return true;
+    }
+    let Some(app) = ctx.app.upgrade() else {
+        return true;
+    };
+    let linha = app.get_planta_linha_texto().to_string();
+    let destino = {
+        let Ok(e) = ctx.estado.try_borrow() else {
+            return true;
+        };
+        let foco = if da_linha {
+            Foco::Planta
+        } else {
+            foco_da_janela(&app, &e)
+        };
+        rotear(
+            foco,
+            texto,
+            ctrl,
+            shift,
+            alt,
+            EstadoDoCampo {
+                vazio: linha.is_empty(),
+                pedindo_texto: e.projeto.sessao.planta().pedindo_texto(),
+            },
+        )
+    };
+    match destino {
+        Destino::Arquivo(a) => {
+            executar_atalho_de_arquivo(ctx, a);
+            true
+        }
+        Destino::Vista3d => {
+            let mut e = ctx.estado.borrow_mut();
+            ao_digitar(&app, &mut e, texto, ctrl, shift);
+            true
+        }
+        Destino::CampoDeTexto => {
+            if da_linha {
+                return false;
+            }
+            // A planta é a vista ativa, mas o foco ficou na vista 3D: o caractere vai para a linha
+            // de comando e o foco também.
+            if !ctrl && !alt && texto.chars().count() == 1 && !texto.chars().any(char::is_control) {
+                app.set_planta_linha_texto(format!("{linha}{texto}").into());
+                app.invoke_focar_area();
+            }
+            true
+        }
+        d @ (Destino::Planta(_) | Destino::EnviarLinha) => {
+            let mut e = ctx.estado.borrow_mut();
+            let e = &mut *e;
+            let efeito = e.planta.destino(&mut e.projeto.sessao, d, &linha);
+            if let Some(t) = efeito.texto {
+                app.set_planta_linha_texto(t.into());
+            }
+            depois_da_planta(&app, e);
+            true
+        }
+    }
 }
 
 /// Desenha um quadro da vista 3D se algo mudou (ou se a janela mudou de tamanho).
@@ -1451,6 +1691,46 @@ fn desenhar_quadro(app: &Janela, e: &mut Estado) {
         app.set_textura(imagem);
     }
     *sujo = false;
+}
+
+/// Desenha a aba Planta se ela está visível e algo mudou (mouse, roda, seletor, tamanho da área,
+/// modelo). O tamanho vem da própria área (pixels físicos); a textura 2D é a que o Slint mostra.
+fn desenhar_planta(app: &Janela, e: &mut Estado) {
+    let Some(tamanho) =
+        planta_ui::tamanho_da_area(app.get_planta_largura(), app.get_planta_altura())
+    else {
+        // Aba escondida: solta a textura 2D da GPU (e a imagem que o Slint segura).
+        if e.planta.area_escondida() {
+            app.set_planta_textura(slint::Image::default());
+        }
+        return;
+    };
+    if e.planta.render.is_none() {
+        return;
+    }
+    let trocas = e.trocas_de_projeto;
+    let versao = e.projeto.sessao.versao_do_projeto();
+    if !e.planta.precisa_de_quadro(versao, tamanho) {
+        return;
+    }
+    let escala = f64::from(app.window().scale_factor());
+    let Some((textura, rotulos)) =
+        e.planta
+            .desenhar(&mut e.projeto.sessao, trocas, tamanho, escala)
+    else {
+        return;
+    };
+    if let Ok(imagem) = slint::Image::try_from(textura) {
+        app.set_planta_textura(imagem);
+    }
+    let planta = &mut e.planta;
+    planta_ui::espelhar(
+        app,
+        &rotulos,
+        planta.espelhados.as_ref(),
+        &mut planta.versao_das_linhas,
+    );
+    planta.espelhados = Some(rotulos);
 }
 
 #[cfg(test)]

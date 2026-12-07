@@ -16,6 +16,7 @@ use std::collections::{HashMap, HashSet};
 
 use modelo::{Cota, Documento2D, Entidade2D, Forma2D, Id, LigacaoCota, Ponto2D};
 
+use crate::coordenadas::LIMITE_DE_VALOR_MM;
 use crate::edicao::alcas::cota_com_alcas;
 use crate::edicao::geometria::no_plano;
 use crate::edicao::{Recusa, ResultadoEdicao};
@@ -124,8 +125,47 @@ pub fn escalar(
     if fator <= 0.0 {
         return recusa(invalido("O fator de escala tem de ser maior que zero."));
     }
+    if let Some(m) = escala_passa_do_limite(documento, ids, base, fator) {
+        return recusa(invalido(m));
+    }
     let s = Similaridade::escalar(base, fator);
     aplicar(documento, ids, &[s], com_copia, ctx)
+}
+
+/// Escalas repetidas levavam as coordenadas a 1e300. Recusa a escala que levaria a caixa de
+/// alguma das entidades além de [`LIMITE_DE_VALOR_MM`] (o mesmo teto dos números digitados).
+/// Encolher nunca é recusado; o que estoura o `f64` segue recusado pelo caminho de sempre (número
+/// não finito). `Some` é a mensagem da recusa.
+fn escala_passa_do_limite(
+    documento: &Documento2D,
+    ids: &[Id<Entidade2D>],
+    base: Ponto2D,
+    fator: f64,
+) -> Option<String> {
+    let alvos: HashSet<Id<Entidade2D>> = ids.iter().copied().collect();
+    let maior = documento
+        .modelo
+        .iter()
+        .filter(|e| alvos.contains(&e.id))
+        .filter_map(|e| super::geo::caixa_da_forma(&e.forma))
+        .flat_map(|(a, b)| [a, b])
+        .map(|q| {
+            let (x, y) = (
+                base.x + fator * (q.x - base.x),
+                base.y + fator * (q.y - base.y),
+            );
+            x.abs().max(y.abs())
+        })
+        .fold(
+            0.0_f64,
+            |m, v| if v.is_nan() { f64::INFINITY } else { m.max(v) },
+        );
+    (maior.is_finite() && maior > LIMITE_DE_VALOR_MM).then(|| {
+        format!(
+            "A escala levaria objetos além do limite do desenho ({} mm): use um fator menor.",
+            crate::comandos::numero_em_texto(LIMITE_DE_VALOR_MM)
+        )
+    })
 }
 
 /// Escala pela **referência**: o comprimento atual e o novo; o fator é `novo / referência`.

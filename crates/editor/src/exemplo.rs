@@ -3,7 +3,10 @@
 
 use chapas::pontos_de_partida::{FerragensPartida, MateriaisPartida, aereo, balcao};
 use chapas::{IdsAleatorios, recalcular_movel};
-use modelo::{Ambiente, Id, Material, Medida, Movel, Projeto, TipoMaterial, Transformacao};
+use modelo::{
+    Abertura, Ambiente, Fase, Id, LadoPorta, LadoReferencia, Material, Medida, Movel, Parede,
+    PontoPlanta, Projeto, SentidoAbertura, TipoAbertura, TipoMaterial, Transformacao,
+};
 
 fn material_chapa(nome: &str, codigo: &str, espessura_mm: i32, cor: [u8; 3]) -> Material {
     Material {
@@ -101,6 +104,97 @@ pub fn projeto_de_exemplo() -> Projeto {
     projeto
 }
 
+/// O projeto de exemplo **com a obra**: a cozinha de [`projeto_de_exemplo`] dentro de quatro paredes
+/// (3,60 m por 3,00 m por dentro, paredes de 15 cm com a face de dentro na linha do ambiente), uma
+/// porta de 90 cm na parede do fundo, uma janela na parede da direita e outra na da frente. É o
+/// que o programa abre e o que as capturas da planta, da elevação, do corte e do detalhe mostram:
+/// paredes com hachura de corte, folha e arco da porta, móveis em contorno e cotas automáticas.
+///
+/// # Panics
+///
+/// Só se o modelo recusar a obra, o que os testes do pacote descartam.
+pub fn projeto_de_exemplo_com_obra() -> Projeto {
+    let mut projeto = projeto_de_exemplo();
+    let ambiente = projeto
+        .ambientes()
+        .iter()
+        .map(|(id, _)| id)
+        .next()
+        .expect("o exemplo tem um ambiente");
+    let parede = |de: (f64, f64), ate: (f64, f64)| Parede {
+        ambiente,
+        inicio: PontoPlanta::novo(de.0, de.1),
+        fim: PontoPlanta::novo(ate.0, ate.1),
+        espessura: 150.0,
+        altura: 2700.0,
+        // O eixo é a face esquerda e a parede cresce para a direita: no sentido anti-horário, para
+        // fora. A face de dentro fica na linha do ambiente.
+        lado_referencia: LadoReferencia::Esquerdo,
+        fase: Fase::Existente,
+        etiquetas: vec![],
+    };
+    let (largura, profundidade) = (3600.0, 3000.0);
+    let ((sul, leste, norte, _oeste), _) = projeto
+        .transacao("Paredes do exemplo", |tx| {
+            Ok((
+                tx.inserir(parede((0.0, 0.0), (largura, 0.0))),
+                tx.inserir(parede((largura, 0.0), (largura, profundidade))),
+                tx.inserir(parede((largura, profundidade), (0.0, profundidade))),
+                tx.inserir(parede((0.0, profundidade), (0.0, 0.0))),
+            ))
+        })
+        .expect("inserir as paredes do exemplo");
+    let abertura =
+        |parede: Id<Parede>, tipo, posicao, largura, altura, peitoril, sentido| Abertura {
+            parede,
+            tipo,
+            posicao,
+            largura,
+            altura,
+            peitoril,
+            sentido,
+            fase: Fase::Existente,
+            etiquetas: vec![],
+        };
+    projeto
+        .transacao("Aberturas do exemplo", |tx| {
+            // A porta na parede do fundo (norte), abrindo para dentro; as janelas no leste e no sul.
+            tx.inserir(abertura(
+                norte,
+                TipoAbertura::Porta,
+                1800.0,
+                900.0,
+                2100.0,
+                0.0,
+                Some(SentidoAbertura {
+                    dobradica: LadoPorta::Esquerda,
+                    abre_para_referencia: true,
+                }),
+            ));
+            tx.inserir(abertura(
+                leste,
+                TipoAbertura::Janela,
+                900.0,
+                1500.0,
+                1200.0,
+                900.0,
+                None,
+            ));
+            tx.inserir(abertura(
+                sul,
+                TipoAbertura::Janela,
+                2000.0,
+                1200.0,
+                1200.0,
+                900.0,
+                None,
+            ));
+            Ok(())
+        })
+        .expect("inserir as aberturas do exemplo");
+    projeto
+}
+
 #[cfg(test)]
 mod testes {
     use super::*;
@@ -110,6 +204,15 @@ mod testes {
         let p = projeto_de_exemplo();
         assert_eq!(p.moveis().len(), 2);
         assert!(p.chapas().len() >= 15, "{} chapas", p.chapas().len());
+        p.validar().unwrap();
+    }
+
+    #[test]
+    fn exemplo_com_obra_tem_paredes_e_aberturas_validas() {
+        let p = projeto_de_exemplo_com_obra();
+        assert_eq!(p.paredes().len(), 4);
+        assert_eq!(p.aberturas().len(), 3);
+        assert_eq!(p.moveis().len(), 2);
         p.validar().unwrap();
     }
 }

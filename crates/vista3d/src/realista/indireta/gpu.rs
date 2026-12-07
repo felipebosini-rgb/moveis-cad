@@ -30,8 +30,8 @@
 //! o que a BVH ocupa ([`BvhPlana::bytes`]) mais 24 bytes por pixel do acumulador.
 
 use std::num::NonZeroU64;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use bytemuck::{Pod, Zeroable, cast_slice};
@@ -134,6 +134,9 @@ pub enum ErroDeEnvio {
     NaoCabe { necessario: u64, limite: u64 },
     /// O dispositivo não tem o que o compute pede.
     SemCompute(String),
+    /// A placa recusou a criação (falta de memória, erro do compilador do backend, validação):
+    /// o motivo, em português. Nunca pânico: o chamador trata como "indisponível".
+    Recusado(String),
 }
 
 impl std::fmt::Display for ErroDeEnvio {
@@ -145,7 +148,7 @@ impl std::fmt::Display for ErroDeEnvio {
                 necessario.div_ceil(1 << 20),
                 limite >> 20
             ),
-            ErroDeEnvio::SemCompute(m) => f.write_str(m),
+            ErroDeEnvio::SemCompute(m) | ErroDeEnvio::Recusado(m) => f.write_str(m),
         }
     }
 }
@@ -161,7 +164,7 @@ fn buffer_com<T: Pod>(
     nome: &str,
     dados: &[T],
     minimo: usize,
-) -> wgpu::Buffer {
+) -> Result<wgpu::Buffer, ErroDeEnvio> {
     let tamanho = (std::mem::size_of_val(dados)).max(minimo) as u64;
     let b = device.create_buffer(&wgpu::BufferDescriptor {
         label: Some(nome),
@@ -172,15 +175,27 @@ fn buffer_com<T: Pod>(
         mapped_at_creation: true,
     });
     {
-        let mut m = b
-            .slice(..)
-            .get_mapped_range_mut()
-            .expect("buffer criado mapeado");
+        // Um buffer que a placa recusou (sem memória, grande demais) não mapeia: o erro de
+        // verdade chega pelo escopo de erro de quem chama; aqui só não dá pânico.
+        let mut m = b.slice(..).get_mapped_range_mut().map_err(|e| {
+            ErroDeEnvio::Recusado(format!("o buffer \"{nome}\" não pôde ser criado: {e}"))
+        })?;
         let bytes: &[u8] = cast_slice(dados);
         m.slice(..bytes.len()).copy_from_slice(bytes);
     }
     b.unmap();
-    b
+    Ok(b)
+}
+
+/// Roda `f` com os escopos de erro do wgpu e junta o erro capturado com o `Result` de `f`.
+fn protegido<T>(
+    device: &wgpu::Device,
+    f: impl FnOnce() -> Result<T, ErroDeEnvio>,
+) -> Result<T, ErroDeEnvio> {
+    match crate::gpu::com_escopos_de_erro(device, f) {
+        Ok(r) => r,
+        Err(m) => Err(ErroDeEnvio::Recusado(m)),
+    }
 }
 
 /// A BVH na GPU: nós, triângulos (em 1 ou 2 bindings) e materiais.
@@ -217,25 +232,30 @@ impl BvhNaGpu {
             }
         };
         let (a, b) = bvh.triangulos.split_at(n_a);
-        let nos = buffer_com(device, "indireta nos", &bvh.nos, size_of::<NoBvh>());
-        let tris_a = buffer_com(
-            device,
-            "indireta triangulos a",
-            a,
-            size_of::<TrianguloBvh>(),
-        );
-        let tris_b = buffer_com(
-            device,
-            "indireta triangulos b",
-            b,
-            size_of::<TrianguloBvh>(),
-        );
-        let materiais = buffer_com(
-            device,
-            "indireta materiais",
-            &bvh.materiais,
-            size_of::<MaterialPlano>(),
-        );
+        // Buffers de até centenas de MiB: sem memória na placa, o erro volta como `Recusado`.
+        let (nos, tris_a, tris_b, materiais) = protegido(device, || {
+            Ok((
+                buffer_com(device, "indireta nos", &bvh.nos, size_of::<NoBvh>())?,
+                buffer_com(
+                    device,
+                    "indireta triangulos a",
+                    a,
+                    size_of::<TrianguloBvh>(),
+                )?,
+                buffer_com(
+                    device,
+                    "indireta triangulos b",
+                    b,
+                    size_of::<TrianguloBvh>(),
+                )?,
+                buffer_com(
+                    device,
+                    "indireta materiais",
+                    &bvh.materiais,
+                    size_of::<MaterialPlano>(),
+                )?,
+            ))
+        })?;
         let bytes = nos.size() + tris_a.size() + tris_b.size() + materiais.size();
         Ok(BvhNaGpu {
             nos,
@@ -259,6 +279,8 @@ pub struct FontesNaGpu {
     pub largura_do_ceu: u32,
     pub altura_do_ceu: u32,
     pub n_luzes: u32,
+    /// Luzes que passaram de [`LUZES_MAXIMAS_NA_GPU`] e ficaram de fora (a CPU usa todas).
+    pub luzes_cortadas: u32,
     pub sol: Option<SolPlano>,
     pub bytes: u64,
 }
@@ -269,8 +291,9 @@ impl FontesNaGpu {
         self.buffer.size()
     }
 
-    /// Sobe as fontes (as luzes além de [`LUZES_MAXIMAS_NA_GPU`] ficam de fora).
-    pub fn enviar(device: &wgpu::Device, fontes: &FontesDeLuz) -> Self {
+    /// Sobe as fontes (as luzes além de [`LUZES_MAXIMAS_NA_GPU`] ficam de fora e entram em
+    /// [`luzes_cortadas`](Self::luzes_cortadas), para quem chama avisar).
+    pub fn enviar(device: &wgpu::Device, fontes: &FontesDeLuz) -> Result<Self, ErroDeEnvio> {
         let t = &fontes.ceu;
         let mut dados: Vec<[f32; 4]> = Vec::with_capacity(t.texels.len() + 4 * fontes.luzes.len());
         dados.extend(t.texels.iter().map(|c| [c[0], c[1], c[2], 0.0]));
@@ -278,15 +301,16 @@ impl FontesNaGpu {
         for l in &fontes.luzes[..n_luzes] {
             dados.extend_from_slice(l);
         }
-        let buffer = buffer_com(device, "indireta fontes", &dados, 16);
-        FontesNaGpu {
+        let buffer = protegido(device, || buffer_com(device, "indireta fontes", &dados, 16))?;
+        Ok(FontesNaGpu {
             bytes: buffer.size(),
             buffer,
             largura_do_ceu: t.largura as u32,
             altura_do_ceu: t.altura as u32,
             n_luzes: n_luzes as u32,
+            luzes_cortadas: (fontes.luzes.len() - n_luzes) as u32,
             sol: fontes.sol,
-        }
+        })
     }
 }
 
@@ -349,22 +373,22 @@ impl AcumuladorGpu {
                 limite: limites.maximo_por_binding(),
             });
         }
-        let acc = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("indireta acumulador"),
-            size: bytes,
-            usage: wgpu::BufferUsages::STORAGE
-                | wgpu::BufferUsages::COPY_DST
-                | wgpu::BufferUsages::COPY_SRC,
-            mapped_at_creation: false,
-        });
-        let invalidas = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("indireta invalidas"),
-            size: 4,
-            usage: wgpu::BufferUsages::STORAGE
-                | wgpu::BufferUsages::COPY_DST
-                | wgpu::BufferUsages::COPY_SRC,
-            mapped_at_creation: false,
-        });
+        let (acc, invalidas) = protegido(device, || {
+            let criar = |nome: &str, tamanho: u64| {
+                device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some(nome),
+                    size: tamanho,
+                    usage: wgpu::BufferUsages::STORAGE
+                        | wgpu::BufferUsages::COPY_DST
+                        | wgpu::BufferUsages::COPY_SRC,
+                    mapped_at_creation: false,
+                })
+            };
+            Ok((
+                criar("indireta acumulador", bytes),
+                criar("indireta invalidas", 4),
+            ))
+        })?;
         // Buffers novos já vêm zerados (o wgpu os inicializa), mas o `clear_buffer` abaixo deixa a
         // intenção explícita no reinício.
         Ok(AcumuladorGpu {
@@ -491,10 +515,9 @@ pub struct CaminhoGpu {
     queue: wgpu::Queue,
     layout: wgpu::BindGroupLayout,
     pipeline: wgpu::ComputePipeline,
-    pipeline_hash: wgpu::ComputePipeline,
-    pipeline_raios: wgpu::ComputePipeline,
-    pipeline_amostragem: wgpu::ComputePipeline,
-    pipeline_ceu: wgpu::ComputePipeline,
+    /// O módulo WGSL (as entradas de teste dele só viram pipeline sob demanda).
+    modulo: wgpu::ShaderModule,
+    pipelines_de_teste: Mutex<Vec<(&'static str, wgpu::ComputePipeline)>>,
     uniformes: wgpu::Buffer,
     /// Texturas de 1 x 1 para o modo da câmera (o layout pede as três).
     vazia_prof: wgpu::TextureView,
@@ -505,15 +528,27 @@ pub struct CaminhoGpu {
 }
 
 impl CaminhoGpu {
-    /// Cria os pipelines. `Err` se o dispositivo não tem compute ou o WGSL é recusado (nunca
-    /// pânico: o chamador desliga a luz indireta).
+    /// Cria o pipeline do caminho de luz. `Err` se o dispositivo não tem compute ou se a placa
+    /// recusa o WGSL (validação, erro **interno** do compilador do backend, que é o que o FXC/DXC
+    /// ou o GLSL devolvem, ou falta de memória): nunca pânico, o chamador desliga a luz indireta.
+    ///
+    /// Só o pipeline de produção é criado aqui; os das entradas de teste (`executar_*`) são
+    /// compilados sob demanda ([`pipeline_de_teste`](Self::pipeline_de_teste)).
     pub fn novo(device: &wgpu::Device, queue: &wgpu::Queue) -> Result<Self, ErroDeEnvio> {
         if !crate::realista::compat::limites_servem_a_indireta(&device.limits()) {
             return Err(ErroDeEnvio::SemCompute(
                 "o dispositivo foi aberto sem compute nem armazenamento suficientes".into(),
             ));
         }
-        let escopo = device.push_error_scope(wgpu::ErrorFilter::Validation);
+        protegido(device, || Ok(Self::criar(device, queue))).map_err(|e| match e {
+            ErroDeEnvio::Recusado(m) => {
+                ErroDeEnvio::Recusado(format!("o compute da luz indireta foi recusado: {m}"))
+            }
+            outro => outro,
+        })
+    }
+
+    fn criar(device: &wgpu::Device, queue: &wgpu::Queue) -> Self {
         let modulo = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("caminho de luz"),
             source: wgpu::ShaderSource::Wgsl(std::borrow::Cow::Borrowed(SHADER)),
@@ -570,26 +605,14 @@ impl CaminhoGpu {
             bind_group_layouts: &[Some(&layout)],
             immediate_size: 0,
         });
-        let compute = |nome: &str, ponto: &str, layout: Option<&wgpu::PipelineLayout>| {
-            device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-                label: Some(nome),
-                layout,
-                module: &modulo,
-                entry_point: Some(ponto),
-                compilation_options: Default::default(),
-                cache: None,
-            })
-        };
-        let pipeline = compute("caminho principal", "caminho_principal", Some(&pl));
-        let pipeline_hash = compute("hash de teste", "hash_teste", None);
-        let pipeline_raios = compute("raios de teste", "raios_teste", None);
-        let pipeline_amostragem = compute("amostragem de teste", "amostragem_teste", None);
-        let pipeline_ceu = compute("ceu de teste", "ceu_teste", None);
-        if let Some(Some(erro)) = crate::gpu::resolvido_na_hora(escopo.pop()) {
-            return Err(ErroDeEnvio::SemCompute(format!(
-                "o compute da luz indireta foi recusado: {erro}"
-            )));
-        }
+        let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label: Some("caminho principal"),
+            layout: Some(&pl),
+            module: &modulo,
+            entry_point: Some("caminho_principal"),
+            compilation_options: Default::default(),
+            cache: None,
+        });
         let uniformes = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("indireta uniformes"),
             size: PASSO_DO_UNIFORME * u64::from(PASSADAS_POR_COMANDO),
@@ -614,20 +637,52 @@ impl CaminhoGpu {
                 })
                 .create_view(&wgpu::TextureViewDescriptor::default())
         };
-        Ok(CaminhoGpu {
+        CaminhoGpu {
             device: device.clone(),
             queue: queue.clone(),
             layout,
             pipeline,
-            pipeline_hash,
-            pipeline_raios,
-            pipeline_amostragem,
-            pipeline_ceu,
+            modulo,
+            pipelines_de_teste: Mutex::new(Vec::new()),
             uniformes,
             vazia_prof: vazia(wgpu::TextureFormat::Depth32Float),
             vazia_cor: vazia(wgpu::TextureFormat::Rgba16Float),
             ultima_duracao_ns: Arc::new(AtomicU64::new(0)),
-        })
+        }
+    }
+
+    /// O pipeline de uma entrada de teste do WGSL (`hash_teste`, `raios_teste`, ...), compilado
+    /// na primeira vez que se pede (fora do caminho de produção: custo e superfície de falha só
+    /// existem nos testes e na bancada).
+    fn pipeline_de_teste(&self, ponto: &'static str) -> Result<wgpu::ComputePipeline, String> {
+        let mut guardados = self
+            .pipelines_de_teste
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if let Some((_, p)) = guardados.iter().find(|(nome, _)| *nome == ponto) {
+            return Ok(p.clone());
+        }
+        let p = crate::gpu::com_escopos_de_erro(&self.device, || {
+            self.device
+                .create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                    label: Some(ponto),
+                    layout: None,
+                    module: &self.modulo,
+                    entry_point: Some(ponto),
+                    compilation_options: Default::default(),
+                    cache: None,
+                })
+        })?;
+        guardados.push((ponto, p.clone()));
+        Ok(p)
+    }
+
+    /// Quantos pipelines de teste já foram compilados (produção: 0).
+    pub fn pipelines_de_teste_compilados(&self) -> usize {
+        self.pipelines_de_teste
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .len()
     }
 
     /// A duração (ms) da última leva de passadas, medida pela GPU (0 antes da primeira).
@@ -836,7 +891,7 @@ impl CaminhoGpu {
     // -----------------------------------------------------------------------------------------
 
     fn buffer_de_entrada<T: Pod>(&self, dados: &[T]) -> wgpu::Buffer {
-        buffer_com(&self.device, "teste entrada", dados, 16)
+        buffer_com(&self.device, "teste entrada", dados, 16).expect("buffer de teste")
     }
 
     fn buffer_de_saida(&self, bytes: u64) -> wgpu::Buffer {
@@ -883,10 +938,11 @@ impl CaminhoGpu {
     /// O `pcg4d` e o número em `[0, 1)` de cada entrada, calculados na GPU. A saída de cada entrada
     /// é `(pcg4d, bits do f32 de aleatorio(x, y, z, w))`.
     pub fn executar_hash(&self, entradas: &[[u32; 4]]) -> Result<Vec<([u32; 4], u32)>, String> {
+        let pipeline = self.pipeline_de_teste("hash_teste")?;
         let ent = self.buffer_de_entrada(entradas);
         let saida = self.buffer_de_saida(entradas.len() as u64 * 32);
         let bytes = self.rodar_de_teste(
-            &self.pipeline_hash,
+            &pipeline,
             &[
                 wgpu::BindGroupEntry {
                     binding: 11,
@@ -922,6 +978,7 @@ impl CaminhoGpu {
             dados.push([o[0], o[1], o[2], *t]);
             dados.push([d[0], d[1], d[2], if *q { 1.0 } else { 0.0 }]);
         }
+        let pipeline = self.pipeline_de_teste("raios_teste")?;
         let ent = self.buffer_de_entrada(&dados);
         let saida = self.buffer_de_saida(raios.len() as u64 * 16);
         let mut p = ParamsGpu::zeroed();
@@ -930,7 +987,7 @@ impl CaminhoGpu {
         self.queue
             .write_buffer(&self.uniformes, 0, bytemuck::bytes_of(&p));
         let bytes = self.rodar_de_teste(
-            &self.pipeline_raios,
+            &pipeline,
             &[
                 wgpu::BindGroupEntry {
                     binding: 0,
@@ -987,10 +1044,11 @@ impl CaminhoGpu {
             dados.push([n[0], n[1], n[2], 0.0]);
             dados.push([q[0], q[1], q[2], 0.0]);
         }
+        let pipeline = self.pipeline_de_teste("amostragem_teste")?;
         let ent = self.buffer_de_entrada(&dados);
         let saida = self.buffer_de_saida(entradas.len() as u64 * 64);
         let bytes = self.rodar_de_teste(
-            &self.pipeline_amostragem,
+            &pipeline,
             &[
                 wgpu::BindGroupEntry {
                     binding: 11,
@@ -1026,6 +1084,7 @@ impl CaminhoGpu {
         direcoes: &[[f32; 3]],
     ) -> Result<Vec<[f32; 3]>, String> {
         let dados: Vec<[f32; 4]> = direcoes.iter().map(|d| [d[0], d[1], d[2], 0.0]).collect();
+        let pipeline = self.pipeline_de_teste("ceu_teste")?;
         let ent = self.buffer_de_entrada(&dados);
         let saida = self.buffer_de_saida(direcoes.len() as u64 * 16);
         let mut p = ParamsGpu::zeroed();
@@ -1038,7 +1097,7 @@ impl CaminhoGpu {
         self.queue
             .write_buffer(&self.uniformes, 0, bytemuck::bytes_of(&p));
         let bytes = self.rodar_de_teste(
-            &self.pipeline_ceu,
+            &pipeline,
             &[
                 wgpu::BindGroupEntry {
                     binding: 0,

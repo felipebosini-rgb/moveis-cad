@@ -10,14 +10,14 @@
 //! Sem adaptador com compute cada teste avisa e passa; com `AXIORDOS_EXIGIR_GPU=1` a falta dele é
 //! falha.
 
-use std::sync::{Mutex, MutexGuard, OnceLock};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 
 use vista3d::abertura::{DispositivoAberto, abrir_dispositivo};
 use vista3d::exemplos::{
-    camera_da_cozinha, camera_da_sala_do_espelho, camera_do_cornell, cornell_de_teste,
-    cozinha_de_teste, opcoes_da_cozinha, opcoes_da_sala_do_espelho, opcoes_do_cornell,
-    sala_do_espelho,
+    APARENCIA_VERDE, camera_da_cozinha, camera_da_sala_do_espelho, camera_do_cornell, cornell_com,
+    cornell_de_teste, cozinha_de_teste, opcoes_da_cozinha, opcoes_da_cozinha_noite,
+    opcoes_da_sala_do_espelho, opcoes_do_cornell, sala_do_espelho,
 };
 use vista3d::realista::indireta::acumulador::{Acumulador, acumular};
 use vista3d::realista::indireta::{
@@ -72,6 +72,17 @@ fn renderizador(a: &DispositivoAberto, cena: CenaVista, camera: &CameraVista) ->
 }
 
 fn quadro(r: &mut Renderizador, camera: &CameraVista, o: &OpcoesRealista) -> ImagemCor {
+    quadro_em(r, camera, o, L, A)
+}
+
+/// Um quadro de `largura x altura` (os testes de redimensionar mudam o tamanho entre quadros).
+fn quadro_em(
+    r: &mut Renderizador,
+    camera: &CameraVista,
+    o: &OpcoesRealista,
+    largura: u32,
+    altura: u32,
+) -> ImagemCor {
     r.desenhar(
         camera,
         &OpcoesDesenho {
@@ -79,8 +90,8 @@ fn quadro(r: &mut Renderizador, camera: &CameraVista, o: &OpcoesRealista) -> Ima
             realista: Some(o),
             ..OpcoesDesenho::default()
         },
-        L,
-        A,
+        largura,
+        altura,
     );
     r.ler_imagem_cor().expect("imagem de cor")
 }
@@ -106,15 +117,39 @@ fn acumular_ate_o_teto(
     camera: &CameraVista,
     o: &OpcoesRealista,
 ) -> ImagemCor {
+    acumular_ate_o_teto_em(r, camera, o, L, A)
+}
+
+fn acumular_ate_o_teto_em(
+    r: &mut Renderizador,
+    camera: &CameraVista,
+    o: &OpcoesRealista,
+    largura: u32,
+    altura: u32,
+) -> ImagemCor {
     r.definir_camera_parada(true);
-    let mut img = quadro(r, camera, o);
+    let mut img = quadro_em(r, camera, o, largura, altura);
     for _ in 0..4000 {
         if !r.pede_novo_quadro() {
             return img;
         }
-        img = quadro(r, camera, o);
+        img = quadro_em(r, camera, o, largura, altura);
     }
     panic!("a acumulação não terminou: {:?}", r.estado_da_indireta());
+}
+
+/// O estado e as amostras do acumulador dizem a mesma coisa (nunca um quadro de atraso).
+fn confere_estado_e_amostras(r: &Renderizador) {
+    match r.estado_da_indireta() {
+        EstadoDaIndireta::Acumulando { amostras, .. } | EstadoDaIndireta::Completa { amostras } => {
+            assert_eq!(
+                amostras,
+                r.amostras_indiretas(),
+                "o estado está atrasado em relação ao acumulador"
+            );
+        }
+        _ => {}
+    }
 }
 
 fn qualidade() -> QualidadeRealista {
@@ -448,4 +483,326 @@ fn o_gbuffer_da_fase_a_da_o_mesmo_ponto_que_o_raio_da_camera() {
         "só {perto} de {} blocos com o albedo da mediana ({mediana:.3})",
         razoes.len()
     );
+}
+
+// ---------------------------------------------------------------------------------------------
+// Reinício, orçamento, identidade da cena, vista grande (achados A1, A2, A3, A6 da revisão)
+// ---------------------------------------------------------------------------------------------
+
+#[test]
+fn depois_de_completar_o_teto_mexer_a_camera_e_parar_volta_a_acumular() {
+    // A1 (sonda S4): `decidir` olhava as amostras do acumulador velho (no teto), e o quadro que
+    // reiniciava somava 1 amostra e ficava `Completa`: a vista parava em 1 amostra para sempre.
+    let (_g, a) = precisa_de_compute!();
+    let camera = camera_do_cornell();
+    let o = opcoes_cornell(true, 8);
+    let mut r = renderizador(a, cornell_de_teste(), &camera);
+    esperar_a_bvh(&mut r, &camera, &o);
+    acumular_ate_o_teto(&mut r, &camera, &o);
+    assert_eq!(
+        r.estado_da_indireta(),
+        EstadoDaIndireta::Completa { amostras: 8 }
+    );
+    // Como o app: um quadro em movimento com a câmera nova, depois parada.
+    let mut outra = camera;
+    outra.olho[0] += 40.0;
+    r.definir_camera_parada(false);
+    quadro(&mut r, &outra, &o);
+    assert_eq!(r.estado_da_indireta(), EstadoDaIndireta::EmMovimento);
+    r.definir_camera_parada(true);
+    quadro(&mut r, &outra, &o);
+    let depois = r.estado_da_indireta();
+    assert!(
+        r.pede_novo_quadro() && r.amostras_indiretas() < 8,
+        "travou: {depois:?}, {} amostras, pede_novo_quadro {}",
+        r.amostras_indiretas(),
+        r.pede_novo_quadro()
+    );
+    confere_estado_e_amostras(&r);
+    // E chega ao teto outra vez, com o estado sempre igual às amostras (M3).
+    let mut quadros = 0;
+    while r.pede_novo_quadro() && quadros < 100 {
+        quadro(&mut r, &outra, &o);
+        confere_estado_e_amostras(&r);
+        quadros += 1;
+    }
+    assert_eq!(
+        r.estado_da_indireta(),
+        EstadoDaIndireta::Completa { amostras: 8 }
+    );
+    assert_eq!(r.amostras_indiretas(), 8);
+}
+
+#[test]
+fn depois_de_completar_o_teto_redimensionar_volta_a_acumular_com_a_imagem_certa() {
+    // A1 (sonda S5): o mesmo ao redimensionar. E a imagem do tamanho novo tem de ser a de um
+    // renderizador que sempre teve esse tamanho (os caches e o G-buffer foram refeitos: sem isso a
+    // composição leria alvos vazios).
+    let (_g, a) = precisa_de_compute!();
+    let camera = camera_do_cornell();
+    let o = opcoes_cornell(true, 8);
+    let (l2, a2) = (L * 4 / 5, A * 4 / 5);
+    let mut r = renderizador(a, cornell_de_teste(), &camera);
+    esperar_a_bvh(&mut r, &camera, &o);
+    acumular_ate_o_teto(&mut r, &camera, &o);
+    quadro_em(&mut r, &camera, &o, l2, a2);
+    assert!(
+        r.pede_novo_quadro() && r.amostras_indiretas() < 8,
+        "travou depois de redimensionar: {:?}",
+        r.estado_da_indireta()
+    );
+    confere_estado_e_amostras(&r);
+    let redimensionada = acumular_ate_o_teto_em(&mut r, &camera, &o, l2, a2);
+    assert_eq!(r.amostras_indiretas(), 8);
+    let mut nova = renderizador(a, cornell_de_teste(), &camera);
+    esperar_a_bvh(&mut nova, &camera, &o);
+    let referencia = acumular_ate_o_teto_em(&mut nova, &camera, &o, l2, a2);
+    confere_quase_iguais(
+        "redimensionada contra renderizador novo do mesmo tamanho",
+        &redimensionada,
+        &referencia,
+    );
+}
+
+#[test]
+fn o_orcamento_do_quadro_cresce_no_maximo_o_dobro_e_respeita_os_30_ms() {
+    // A2 (sonda S1): o custo por passada já vinha dividido pelo lote e o plano dividia de novo; as
+    // passadas por quadro subiam de 1 a 64 (quadros de quase 1 s).
+    let (_g, a) = precisa_de_compute!();
+    let camera = camera_do_cornell();
+    let o = opcoes_cornell(true, 1024);
+    let mut r = renderizador(a, cornell_de_teste(), &camera);
+    esperar_a_bvh(&mut r, &camera, &o);
+    r.definir_camera_parada(true);
+    let mut antes = 0;
+    let mut menor_ms = f64::MAX;
+    let mut lotes = Vec::new();
+    for _ in 0..24 {
+        quadro(&mut r, &camera, &o);
+        let agora = r.amostras_indiretas();
+        lotes.push(agora - antes);
+        antes = agora;
+        if let Some(ms) = r.ultima_duracao_da_indireta_ms()
+            && ms > 0.0
+        {
+            menor_ms = menor_ms.min(ms);
+        }
+        if agora >= 1024 {
+            break;
+        }
+    }
+    eprintln!("passadas por quadro: {lotes:?}; menor custo medido por passada {menor_ms:.2} ms");
+    assert_eq!(lotes[0], 1, "o quadro que reinicia soma 1 amostra");
+    for par in lotes.windows(2) {
+        assert!(
+            par[1] <= (2 * par[0]).max(1),
+            "mais que o dobro do lote anterior: {lotes:?}"
+        );
+    }
+    // Nunca mais passadas que as que cabem em 30 ms pela MENOR medida da GPU (com 1 de folga).
+    let cabem = (30.0 / menor_ms).floor().max(1.0) as u32 + 1;
+    assert!(
+        lotes.iter().all(|&n| n <= cabem.max(2)),
+        "lotes {lotes:?} passam do que cabe em 30 ms ({menor_ms:.2} ms por passada)"
+    );
+}
+
+#[test]
+fn a_cena_velha_fica_viva_ate_a_bvh_trocar_e_a_cena_nova_aparece() {
+    // A3 (sonda S2c): a identidade da cena era o endereço do `Arc`; solta a velha, a nova podia
+    // nascer no mesmo endereço e a vista parada ficava com a cena velha. Agora o `Arc` fica
+    // guardado (e se compara com `Arc::ptr_eq`): o endereço da velha não pode ser reaproveitado.
+    let (_g, a) = precisa_de_compute!();
+    let camera = camera_do_cornell();
+    let o = opcoes_cornell(true, 16);
+    let velha = Arc::new(cornell_de_teste());
+    let viva_so_na_bvh = Arc::downgrade(&velha);
+    let mut r = Renderizador::novo(&a.dispositivo, &a.fila);
+    r.definir_cena(velha, camera.alvo);
+    esperar_a_bvh(&mut r, &camera, &o);
+    let antes = acumular_ate_o_teto(&mut r, &camera, &o);
+    // Duas trocas sem quadro no meio: a 1ª é o Cornell igual, a 2ª tem as paredes verdes.
+    r.definir_cena(Arc::new(cornell_de_teste()), camera.alvo);
+    r.definir_cena(
+        Arc::new(cornell_com(APARENCIA_VERDE, APARENCIA_VERDE)),
+        camera.alvo,
+    );
+    assert!(
+        viva_so_na_bvh.upgrade().is_some(),
+        "a cena da BVH foi solta antes de a BVH nova ser pedida: o endereço dela pode ser reusado"
+    );
+    esperar_a_bvh(&mut r, &camera, &o);
+    let depois = acumular_ate_o_teto(&mut r, &camera, &o);
+    assert!(
+        viva_so_na_bvh.upgrade().is_none(),
+        "a cena velha ficou guardada depois da BVH nova"
+    );
+    let mut nova = renderizador(a, cornell_com(APARENCIA_VERDE, APARENCIA_VERDE), &camera);
+    esperar_a_bvh(&mut nova, &camera, &o);
+    let referencia = acumular_ate_o_teto(&mut nova, &camera, &o);
+    let (d_nova, d_velha) = (
+        diferenca_media(&depois, &referencia),
+        diferenca_media(&depois, &antes),
+    );
+    eprintln!("depois da troca: {d_nova:.3} da cena nova, {d_velha:.3} da velha");
+    assert!(d_nova < 1.0, "a vista não mostra a cena nova: {d_nova}");
+    assert!(d_velha > 5.0, "a vista ficou com a cena velha: {d_velha}");
+}
+
+#[test]
+fn uma_vista_grande_demais_nao_deixa_a_indireta_indisponivel_para_sempre() {
+    // A6 (sonda S7): o acumulador que não cabia no binding marcava a BVH como indisponível;
+    // voltar a um tamanho que cabe não trazia a luz indireta de volta.
+    let (_g, a) = precisa_de_compute!();
+    let binding = a.dispositivo.limits().max_storage_buffer_binding_size;
+    let lado = ((binding / 24) as f64).sqrt() as u32 + 16;
+    if lado > 4096 {
+        eprintln!(
+            "AVISO: o binding de {} MiB é grande demais para o teste",
+            binding >> 20
+        );
+        return;
+    }
+    let camera = camera_do_cornell();
+    let o = opcoes_cornell(true, 8);
+    let mut r = renderizador(a, cornell_de_teste(), &camera);
+    esperar_a_bvh(&mut r, &camera, &o);
+    r.definir_camera_parada(true);
+    quadro(&mut r, &camera, &o);
+    let pequena = r.memoria_realista().expect("memória").indireta;
+    assert!(matches!(
+        r.estado_da_indireta(),
+        EstadoDaIndireta::Acumulando { .. }
+    ));
+    quadro_em(&mut r, &camera, &o, lado, lado);
+    assert!(
+        matches!(r.estado_da_indireta(), EstadoDaIndireta::Indisponivel(_)),
+        "{:?}",
+        r.estado_da_indireta()
+    );
+    assert!(!r.pede_novo_quadro());
+    // Os alvos (32 B/px) foram soltos: sobra só a BVH e as fontes.
+    let grande = r.memoria_realista().expect("memória").indireta;
+    assert!(
+        grande < u64::from(lado) * u64::from(lado) * 32 && grande < pequena,
+        "os alvos da vista que não coube ficaram alocados: {grande} bytes (pequena: {pequena})"
+    );
+    // De volta ao tamanho que cabe: acumula de novo, sem refazer a BVH.
+    quadro(&mut r, &camera, &o);
+    quadro(&mut r, &camera, &o);
+    assert!(
+        !matches!(r.estado_da_indireta(), EstadoDaIndireta::Indisponivel(_)),
+        "a luz indireta não voltou: {:?}",
+        r.estado_da_indireta()
+    );
+    assert!(r.amostras_indiretas() >= 1);
+    acumular_ate_o_teto(&mut r, &camera, &o);
+    assert_eq!(r.amostras_indiretas(), 8);
+}
+
+// ---------------------------------------------------------------------------------------------
+// O que reinicia a acumulação: luzes e sol (R5, N7)
+// ---------------------------------------------------------------------------------------------
+
+/// As somas dos dois acumuladores são iguais (mesmas amostras, mesma ordem de soma).
+fn acumuladores_iguais(nome: &str, x: &Renderizador, y: &Renderizador) {
+    let (lx, ly) = (
+        x.ler_acumulador_indireta().expect("acumulador x"),
+        y.ler_acumulador_indireta().expect("acumulador y"),
+    );
+    assert_eq!(lx.amostras, ly.amostras, "{nome}: amostras");
+    let soma = |v: &[f32]| v.iter().map(|c| f64::from(*c)).sum::<f64>();
+    let (sx, sy) = (soma(&lx.indireta), soma(&ly.indireta));
+    assert!(sx > 1.0, "{nome}: a imagem não tem luz ({sx})");
+    let maior = lx
+        .indireta
+        .iter()
+        .zip(&ly.indireta)
+        .map(|(p, q)| (p - q).abs())
+        .fold(0.0f32, f32::max);
+    let maximo = lx.indireta.iter().copied().fold(0.0f32, f32::max);
+    // O resultado de cada pixel só depende de (pixel, amostra): a mesma luz dá a mesma soma.
+    assert!(
+        (sx - sy).abs() <= 1e-5 * sx && maior <= 1e-4 * maximo,
+        "{nome}: soma {sx} contra {sy}, maior diferença por canal {maior} (máximo {maximo})"
+    );
+}
+
+#[test]
+fn trocar_as_luzes_parado_reinicia_e_chega_ao_mesmo_que_um_renderizador_novo() {
+    // R5: a chave do quadro tem as luzes (elas vão por textura, fora dos globais). N7: o
+    // reinício reenvia as fontes (sol, céu e luzes) ao compute.
+    let (_g, a) = precisa_de_compute!();
+    let camera = camera_da_cozinha();
+    let mut o = opcoes_da_cozinha_noite(qualidade());
+    o.luz_indireta = true;
+    o.amostras_indireta_maximas = 16;
+    assert!(o.luzes.len() >= 2, "a cozinha à noite tem luzes de teste");
+    let mut r = renderizador(a, cozinha_de_teste(), &camera);
+    esperar_a_bvh(&mut r, &camera, &o);
+    acumular_ate_o_teto(&mut r, &camera, &o);
+    assert_eq!(r.amostras_indiretas(), 16);
+    o.luzes.pop();
+    quadro(&mut r, &camera, &o);
+    assert!(
+        r.amostras_indiretas() < 16 && r.pede_novo_quadro(),
+        "trocar as luzes não reiniciou: {} amostras, {:?}",
+        r.amostras_indiretas(),
+        r.estado_da_indireta()
+    );
+    acumular_ate_o_teto(&mut r, &camera, &o);
+    let mut nova = renderizador(a, cozinha_de_teste(), &camera);
+    esperar_a_bvh(&mut nova, &camera, &o);
+    acumular_ate_o_teto(&mut nova, &camera, &o);
+    acumuladores_iguais("luzes trocadas contra renderizador novo", &r, &nova);
+}
+
+#[test]
+fn trocar_a_hora_do_sol_parado_reinicia_e_chega_ao_mesmo_que_um_renderizador_novo() {
+    let (_g, a) = precisa_de_compute!();
+    let camera = camera_da_cozinha();
+    let mut o = opcoes_da_cozinha(10.0, qualidade());
+    o.luz_indireta = true;
+    o.amostras_indireta_maximas = 16;
+    let mut r = renderizador(a, cozinha_de_teste(), &camera);
+    esperar_a_bvh(&mut r, &camera, &o);
+    acumular_ate_o_teto(&mut r, &camera, &o);
+    let manha = r.ler_acumulador_indireta().expect("acumulador");
+    let mut tarde = opcoes_da_cozinha(15.0, qualidade());
+    tarde.luz_indireta = true;
+    tarde.amostras_indireta_maximas = 16;
+    quadro(&mut r, &camera, &tarde);
+    assert!(r.amostras_indiretas() < 16, "trocar a hora não reiniciou");
+    acumular_ate_o_teto(&mut r, &camera, &tarde);
+    let depois = r.ler_acumulador_indireta().expect("acumulador");
+    assert_ne!(manha.indireta, depois.indireta, "a hora não mudou a luz");
+    let mut nova = renderizador(a, cozinha_de_teste(), &camera);
+    esperar_a_bvh(&mut nova, &camera, &tarde);
+    acumular_ate_o_teto(&mut nova, &camera, &tarde);
+    acumuladores_iguais("hora trocada contra renderizador novo", &r, &nova);
+}
+
+#[test]
+fn mais_de_1024_luzes_dao_um_aviso_uma_vez() {
+    // M4: só as 1024 mais intensas contam (na fase A e na luz indireta); a cena não pode calar.
+    let (_g, a) = precisa_de_compute!();
+    let camera = camera_do_cornell();
+    let mut o = opcoes_cornell(true, 4);
+    let luz = o.luzes[0].clone();
+    o.luzes = vec![luz; 1100];
+    let mut r = renderizador(a, cornell_de_teste(), &camera);
+    esperar_a_bvh(&mut r, &camera, &o);
+    acumular_ate_o_teto(&mut r, &camera, &o);
+    let avisos: Vec<_> = r
+        .avisos_realista()
+        .into_iter()
+        .filter(|m| m.contains("1100 luzes"))
+        .collect();
+    assert_eq!(avisos.len(), 1, "{:?}", r.avisos_realista());
+    // Com poucas luzes não há aviso.
+    let mut r2 = renderizador(a, cornell_de_teste(), &camera);
+    let o2 = opcoes_cornell(true, 4);
+    esperar_a_bvh(&mut r2, &camera, &o2);
+    acumular_ate_o_teto(&mut r2, &camera, &o2);
+    assert!(r2.avisos_realista().iter().all(|m| !m.contains("luzes;")));
 }

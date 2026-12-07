@@ -1433,6 +1433,14 @@ impl Renderizador {
             .and_then(RenderRealista::ler_acumulador_indireta)
     }
 
+    /// O que a composição da luz indireta leu e escreveu no último quadro (para testes e a
+    /// bancada; bloqueia até a GPU terminar). `None` sem composição.
+    pub fn ler_composicao_da_indireta(&self) -> Option<crate::realista::ComposicaoLida> {
+        self.realista
+            .as_ref()
+            .and_then(RenderRealista::ler_composicao_da_indireta)
+    }
+
     /// A interface deve pedir outro quadro: a BVH da luz indireta está saindo ou a acumulação
     /// continua.
     pub fn pede_novo_quadro(&self) -> bool {
@@ -1657,5 +1665,33 @@ pub(crate) fn resolvido_na_hora<F: std::future::Future>(futuro: F) -> Option<F::
     match futuro.as_mut().poll(&mut contexto) {
         std::task::Poll::Ready(v) => Some(v),
         std::task::Poll::Pending => None,
+    }
+}
+
+/// Roda `f` com os três escopos de erro do wgpu (`Validation`, `Internal` e `OutOfMemory`) e devolve
+/// o primeiro erro capturado em português, em vez de deixar o *handler* padrão do wgpu (que dá
+/// pânico) agir. Serve à criação de pipelines (o compilador do backend, FXC/DXC/Metal/GLSL, recusa
+/// como `Internal`) e de buffers e alvos grandes (falta de memória). O erro vira "indisponível" com
+/// aviso, nunca queda do programa.
+pub(crate) fn com_escopos_de_erro<T>(
+    device: &wgpu::Device,
+    f: impl FnOnce() -> T,
+) -> Result<T, String> {
+    let validacao = device.push_error_scope(wgpu::ErrorFilter::Validation);
+    let interno = device.push_error_scope(wgpu::ErrorFilter::Internal);
+    let memoria = device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
+    let resultado = f();
+    // Fecha na ordem inversa da abertura.
+    let erro_de_memoria = resolvido_na_hora(memoria.pop()).flatten();
+    let erro_interno = resolvido_na_hora(interno.pop()).flatten();
+    let erro_de_validacao = resolvido_na_hora(validacao.pop()).flatten();
+    if let Some(e) = erro_de_memoria {
+        Err(format!("falta de memória na placa: {e}"))
+    } else if let Some(e) = erro_interno {
+        Err(format!("erro interno do driver: {e}"))
+    } else if let Some(e) = erro_de_validacao {
+        Err(format!("a placa recusou: {e}"))
+    } else {
+        Ok(resultado)
     }
 }

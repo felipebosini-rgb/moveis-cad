@@ -287,7 +287,7 @@ fn o_ceu_bilinear_da_gpu_confere_com_o_da_cpu() {
         bvh.origem,
         512,
     );
-    let na_gpu = FontesNaGpu::enviar(&aberto.dispositivo, &fontes);
+    let na_gpu = FontesNaGpu::enviar(&aberto.dispositivo, &fontes).expect("fontes");
     let mut r = Lcg(5);
     let mut dirs: Vec<[f32; 3]> = vec![
         [0.0, 1.0, 0.0],
@@ -647,6 +647,103 @@ fn abaixo_do_que_cabe_em_dois_bindings_o_envio_recusa_sem_panico_nem_validacao()
     ));
 }
 
+#[test]
+fn buffers_que_a_placa_recusa_viram_erro_e_nao_panico() {
+    // A4: o handler padrão do wgpu para erro fora de escopo é `panic!`. Um acumulador maior que o
+    // `max_buffer_size` REAL do dispositivo (os `LimitesDeEnvio` aqui mentem, como se o binding
+    // negociado fosse enorme) é um erro de validação do wgpu: tem de voltar como `Recusado`.
+    let (_g, aberto, _caminho) = precisa_de_compute!();
+    let maximo = aberto.dispositivo.limits().max_buffer_size;
+    let lado = ((maximo / 24) as f64).sqrt() as u32 + 64;
+    if lado
+        > aberto
+            .dispositivo
+            .limits()
+            .max_texture_dimension_2d
+            .max(1 << 20)
+    {
+        return;
+    }
+    let mentindo = LimitesDeEnvio {
+        binding: u64::MAX / 2,
+        buffer: u64::MAX / 2,
+    };
+    match AcumuladorGpu::novo(&aberto.dispositivo, lado, lado, mentindo) {
+        Err(ErroDeEnvio::Recusado(m)) => eprintln!("recusado, como esperado: {m}"),
+        Err(e) => panic!("erro de outro tipo: {e}"),
+        Ok(_) => panic!("o buffer acima do max_buffer_size foi aceito"),
+    }
+    // A BVH num dispositivo cujo buffer máximo declarado é maior que o real: idem.
+    let cena = cozinha_de_teste();
+    let bvh = montar(&cena, None, &opcoes_bvh()).expect("monta");
+    let pequeno = vista3d::realista::indireta::gpu::LimitesDeEnvio {
+        binding: u64::MAX / 2,
+        buffer: u64::MAX / 2,
+    };
+    // Cabe de verdade: o envio funciona e o dispositivo continua usável depois da recusa acima.
+    assert!(BvhNaGpu::enviar(&aberto.dispositivo, &bvh, pequeno).is_ok());
+}
+
+#[test]
+fn os_pipelines_das_entradas_de_teste_so_sao_compilados_sob_demanda() {
+    // A4: em produção só o pipeline principal é criado (menos custo de compilação no backend e
+    // menos superfície de falha: o FXC/DXC compilava as 5 entradas a cada abertura).
+    let (_g, aberto, caminho) = precisa_de_compute!();
+    let novo = CaminhoGpu::novo(&aberto.dispositivo, &aberto.fila).expect("pipeline");
+    assert_eq!(novo.pipelines_de_teste_compilados(), 0);
+    novo.executar_hash(&[[1, 2, 3, 4]]).expect("hash");
+    assert_eq!(novo.pipelines_de_teste_compilados(), 1);
+    // Pedir a mesma entrada de novo reaproveita o pipeline.
+    novo.executar_hash(&[[5, 6, 7, 8]]).expect("hash");
+    assert_eq!(novo.pipelines_de_teste_compilados(), 1);
+    novo.executar_ceu(
+        &FontesNaGpu::enviar(
+            &aberto.dispositivo,
+            &FontesDeLuz::de_opcoes(
+                &opcoes_do_cornell(QualidadeRealista::navegacao()),
+                [0.0; 3],
+                512,
+            ),
+        )
+        .expect("fontes"),
+        &[[0.0, 0.0, 1.0]],
+    )
+    .expect("céu");
+    assert_eq!(novo.pipelines_de_teste_compilados(), 2);
+    // O contexto compartilhado dos outros testes usa as mesmas entradas.
+    let _ = caminho;
+}
+
+#[test]
+fn as_luzes_acima_do_teto_da_gpu_sao_contadas() {
+    // M4: a GPU enxerga até 1024 luzes; as outras ficam de fora e quem chama avisa.
+    let (_g, aberto, _caminho) = precisa_de_compute!();
+    let mut fontes = FontesDeLuz::de_opcoes(
+        &opcoes_do_cornell(QualidadeRealista::navegacao()),
+        [0.0; 3],
+        512,
+    );
+    let luz = fontes.luzes[0];
+    fontes.luzes = vec![luz; 1030];
+    let f = FontesNaGpu::enviar(&aberto.dispositivo, &fontes).expect("fontes");
+    assert_eq!(
+        f.n_luzes as usize,
+        vista3d::realista::indireta::gpu::LUZES_MAXIMAS_NA_GPU
+    );
+    assert_eq!(f.luzes_cortadas, 6);
+    let poucas = FontesDeLuz::de_opcoes(
+        &opcoes_do_cornell(QualidadeRealista::navegacao()),
+        [0.0; 3],
+        512,
+    );
+    assert_eq!(
+        FontesNaGpu::enviar(&aberto.dispositivo, &poucas)
+            .expect("fontes")
+            .luzes_cortadas,
+        0
+    );
+}
+
 // ---------------------------------------------------------------------------------------------
 // A imagem: GPU × CPU, estatisticamente
 // ---------------------------------------------------------------------------------------------
@@ -782,7 +879,7 @@ fn imagem_da_gpu(
 ) -> vista3d::realista::indireta::gpu::LeituraDoAcumulador {
     let limites = limites.unwrap_or_else(|| LimitesDeEnvio::do_dispositivo(&aberto.dispositivo));
     let na_gpu = BvhNaGpu::enviar(&aberto.dispositivo, bvh, limites).expect("cabe");
-    let f = FontesNaGpu::enviar(&aberto.dispositivo, fontes);
+    let f = FontesNaGpu::enviar(&aberto.dispositivo, fontes).expect("fontes");
     let mut acc = AcumuladorGpu::novo(&aberto.dispositivo, L, A, limites).expect("cabe");
     let cfg = ConfigGpu {
         largura: L,
@@ -894,7 +991,7 @@ fn a_gpu_repete_a_mesma_imagem_e_continuar_da_o_mesmo_que_fazer_de_uma_vez() {
     let fontes = FontesDeLuz::de_opcoes(&cen.opcoes, bvh.origem, 512);
     let limites = LimitesDeEnvio::do_dispositivo(&aberto.dispositivo);
     let na_gpu = BvhNaGpu::enviar(&aberto.dispositivo, &bvh, limites).expect("cabe");
-    let f = FontesNaGpu::enviar(&aberto.dispositivo, &fontes);
+    let f = FontesNaGpu::enviar(&aberto.dispositivo, &fontes).expect("fontes");
     let cfg = ConfigGpu {
         largura: L,
         altura: A,
@@ -936,7 +1033,7 @@ fn zerar_o_acumulador_recomeca_do_zero() {
     let fontes = FontesDeLuz::de_opcoes(&cen.opcoes, bvh.origem, 512);
     let limites = LimitesDeEnvio::do_dispositivo(&aberto.dispositivo);
     let na_gpu = BvhNaGpu::enviar(&aberto.dispositivo, &bvh, limites).expect("cabe");
-    let f = FontesNaGpu::enviar(&aberto.dispositivo, &fontes);
+    let f = FontesNaGpu::enviar(&aberto.dispositivo, &fontes).expect("fontes");
     let cfg = ConfigGpu {
         largura: L,
         altura: A,
@@ -983,7 +1080,7 @@ fn a_imagem_com_a_bvh_dividida_em_dois_bindings_e_identica_a_inteira() {
     // dispositivo para ele e o limite pequeno só para a BVH.
     let na_gpu = BvhNaGpu::enviar(&aberto.dispositivo, &bvh, pequeno).expect("dois bindings");
     assert!(matches!(na_gpu.plano, PlanoDeBindings::Dividido { .. }));
-    let f = FontesNaGpu::enviar(&aberto.dispositivo, &fontes);
+    let f = FontesNaGpu::enviar(&aberto.dispositivo, &fontes).expect("fontes");
     let grande = LimitesDeEnvio::do_dispositivo(&aberto.dispositivo);
     let mut acc = AcumuladorGpu::novo(&aberto.dispositivo, L, A, grande).expect("cabe");
     let cfg = ConfigGpu {

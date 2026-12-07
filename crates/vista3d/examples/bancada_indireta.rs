@@ -319,7 +319,7 @@ fn bancada_gpu(
             return;
         }
     };
-    let f = FontesNaGpu::enviar(&aberto.dispositivo, fontes);
+    let f = FontesNaGpu::enviar(&aberto.dispositivo, fontes).expect("fontes");
     println!(
         "GPU: BVH enviada em {:.2} s: {:.1} MiB ({:?}), fontes {:.2} MiB",
         t.elapsed().as_secs_f64(),

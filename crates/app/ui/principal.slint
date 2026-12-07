@@ -231,6 +231,9 @@ export component Janela inherits Window {
     in property <bool> elevacao-campos-validos: true;
     in property <string> elevacao-dica;
     in property <int> elevacao-escolhidos;
+    // Há peça com ajuste manual no móvel em edição (a legenda da marca laranja aparece).
+    in property <bool> elevacao-tem-marca;
+    in property <string> elevacao-legenda-da-marca;
     out property <int> elevacao-largura: elevacao.largura;
     out property <int> elevacao-altura: elevacao.altura;
     // Tamanho da área da planta em pixels físicos (a textura 2D é desenhada nesse tamanho).
@@ -1222,6 +1225,8 @@ export component Janela inherits Window {
                     campos-validos: root.elevacao-campos-validos;
                     dica: root.elevacao-dica;
                     escolhidos: root.elevacao-escolhidos;
+                    tem-marca: root.elevacao-tem-marca;
+                    legenda-da-marca: root.elevacao-legenda-da-marca;
                     ponteiro(botao, tipo, x, y, shift, ctrl, alt) => {
                         root.elevacao-ponteiro(botao, tipo, x, y, shift, ctrl, alt);
                     }

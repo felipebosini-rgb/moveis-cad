@@ -44,6 +44,14 @@ pub const COR_DO_REALCE: [u8; 4] = [
     0xff,
 ];
 
+/// A cor da marca de peça com ajuste manual (losango e contorno fino, laranja queimado: o
+/// laranja do realce da seleção é mais claro, então a marca continua visível sob ele).
+pub const COR_DA_MARCA: [u8; 4] = [0xd9, 0x5f, 0x0e, 0xff];
+/// Raio do losango da marca, em pixels lógicos.
+const RAIO_DA_MARCA_PX: f64 = 6.0;
+/// Espessura do contorno fino da marca, em centésimos de mm de papel (0,25 mm).
+const ESPESSURA_DA_MARCA: i32 = 25;
+
 /// A cor do vão livre sob o mouse e dos vãos escolhidos (azul-petróleo, como a paleta do app).
 pub const COR_DO_VAO: [u8; 4] = [0x2c, 0x6a, 0x77, 0xff];
 /// A cor do contorno tracejado do vão fixado como alvo (violeta): onde o Enter vai agir quando
@@ -123,6 +131,22 @@ impl ConversorDaElevacao {
         visao: &VisaoDaElevacao,
         escala_da_tela: f64,
     ) -> (Cena2D, Janela2D) {
+        self.converter_com_marcas(frontal, realcadas, &[], insercao, visao, escala_da_tela)
+    }
+
+    /// Como [`converter_com_insercao`](Self::converter_com_insercao), com a **marca de ajuste**
+    /// nas chapas `ajustadas` (as que têm ajuste manual do painel da peça): um losango e um
+    /// contorno fino em [`COR_DA_MARCA`], por baixo do realce da seleção. Sem chapa ajustada na
+    /// frontal, nenhuma camada a mais.
+    pub fn converter_com_marcas(
+        &mut self,
+        frontal: &Arc<FrontalDeEdicao>,
+        realcadas: &[Id<Chapa>],
+        ajustadas: &[Id<Chapa>],
+        insercao: &RealceDeInsercao,
+        visao: &VisaoDaElevacao,
+        escala_da_tela: f64,
+    ) -> (Cena2D, Janela2D) {
         let k = if escala_da_tela.is_finite() && escala_da_tela > 0.0 {
             escala_da_tela
         } else {
@@ -146,7 +170,8 @@ impl ConversorDaElevacao {
                 escala_da_tela: k.to_bits(),
             });
         }
-        let mut dinamica = realce(frontal, realcadas, k);
+        let mut dinamica = marca_de_ajuste(frontal, ajustadas, k, u);
+        dinamica.extend(realce(frontal, realcadas, k));
         dinamica.push(realce_da_insercao(insercao, k, u));
         dinamica.retain(|c| !c.esta_vazia());
         let (h, v) = visao.centro();
@@ -213,6 +238,47 @@ fn realce(frontal: &FrontalDeEdicao, realcadas: &[Id<Chapa>], k: f64) -> Vec<Cam
         for i in 0..4 {
             c.segmento(cantos[i], cantos[(i + 1) % 4], COR_DO_REALCE, largura);
         }
+    }
+    vec![c]
+}
+
+/// A marca das chapas com ajuste manual: contorno fino e um losango no centro, em
+/// [`COR_DA_MARCA`]. O losango tem tamanho fixo em pixels (`u` são os mm por pixel).
+fn marca_de_ajuste(
+    frontal: &FrontalDeEdicao,
+    ajustadas: &[Id<Chapa>],
+    k: f64,
+    u: f64,
+) -> Vec<Camada2D> {
+    let mut c = Camada2D::nova();
+    let fina = largura_em_pixels(ESPESSURA_DA_MARCA, k) + k as f32;
+    let raio = if u.is_finite() && u > 0.0 {
+        RAIO_DA_MARCA_PX * u
+    } else {
+        5.0
+    };
+    for p in frontal
+        .pecas
+        .iter()
+        .filter(|p| ajustadas.contains(&p.chapa))
+    {
+        let cantos_p = [p.min.0, p.min.1, p.max.0, p.max.1];
+        if !cantos_p.iter().all(|x| x.is_finite()) {
+            continue;
+        }
+        let q = cantos_do_retangulo(p);
+        for i in 0..4 {
+            c.segmento(q[i], q[(i + 1) % 4], COR_DA_MARCA, fina);
+        }
+        let (cx, cy) = ((p.min.0 + p.max.0) / 2.0, (p.min.1 + p.max.1) / 2.0);
+        let l = [
+            [cx - raio, cy],
+            [cx, cy - raio],
+            [cx + raio, cy],
+            [cx, cy + raio],
+        ];
+        c.triangulo([l[0], l[1], l[2]], COR_DA_MARCA);
+        c.triangulo([l[0], l[2], l[3]], COR_DA_MARCA);
     }
     vec![c]
 }

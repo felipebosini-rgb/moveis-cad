@@ -1634,17 +1634,42 @@ fn depois_da_planta(app: &Janela, e: &mut Estado) {
 /// O gancho de captura (só `debug_assertions`): insere o móvel de partida (balcão com portas),
 /// entra na edição e, conforme `modo`, escolhe uma chapa e oculta as frentes.
 fn gancho_editar_movel(e: &mut Estado, modo: &str) {
-    e.insercao.abrir(e.catalogo.catalogo());
-    if let Ok(pedido) = e.insercao.pedido()
-        && e.projeto
+    // O primeiro móvel da obra que tem porta (o de exemplo tem); sem nenhum, insere o de partida.
+    let com_porta = {
+        let p = e.projeto.sessao.projeto();
+        p.moveis().iter().map(|(id, _)| id).find(|m| {
+            p.chapas_do_movel(*m)
+                .any(|(_, c)| matches!(c.papel, modelo::Papel::Porta))
+        })
+    };
+    if let Some(movel) = com_porta {
+        let chapa = e
+            .projeto
             .sessao
-            .inserir_movel_de_partida(&pedido, e.catalogo.catalogo())
-            .is_ok()
-    {
-        e.insercao.fechar();
+            .projeto()
+            .chapas_do_movel(movel)
+            .map(|(id, _)| id)
+            .next();
+        if let Some(chapa) = chapa {
+            e.projeto.sessao.selecionar_chapa(movel, chapa);
+        }
+    } else {
+        e.insercao.abrir(e.catalogo.catalogo());
+        if let Ok(pedido) = e.insercao.pedido()
+            && e.projeto
+                .sessao
+                .inserir_movel_de_partida(&pedido, e.catalogo.catalogo())
+                .is_ok()
+        {
+            e.insercao.fechar();
+        }
     }
     if !e.elevacao.entrar(&mut e.projeto.sessao) {
         return;
+    }
+    if modo == "abrir" {
+        // Primeiro tempo do Esc: limpa a chapa e continua na edição.
+        e.projeto.sessao.tecla_esc();
     }
     if matches!(modo, "selecionar" | "sem_frentes")
         && let Some(edicao) = e.projeto.sessao.edicao_do_movel()

@@ -503,15 +503,13 @@ impl EstadoDaPlanta {
         } else {
             None
         };
-        let mudou_por_fora = self
-            .versao_do_ultimo
-            .is_some_and(|v| v != sessao.versao_do_projeto());
+        if !sessao.planta_em_dia() {
+            // Desfazer pela barra ou pelo 3D: tira da seleção o que não existe mais e refaz os
+            // caches. Mudança feita pela própria planta não passa por aqui (ela já os refez).
+            sessao.sincronizar_planta();
+        }
         let r = sessao.planta_com(|p, m| {
             p.definir_tamanho(f64::from(largura), f64::from(altura));
-            if mudou_por_fora {
-                // Desfazer pela barra ou pelo 3D: tira da seleção o que não existe mais.
-                p.sincronizar(m);
-            }
             let r = if inicial {
                 p.escolher_vista(m, OpcaoDeVista::Planta, movel)
                     .and_then(|()| match pedida {

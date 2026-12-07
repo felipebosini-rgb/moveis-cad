@@ -289,6 +289,7 @@ impl Planta {
         let chave: ChaveLivre = (desenho, mundo.versao, self.mudancas);
         if self.cache_livre.as_ref().is_none_or(|(c, _)| *c != chave) {
             self.cache_livre = Some((chave, montar_livre(mundo.projeto, desenho)));
+            self.reconstrucoes_do_cache += 1;
         }
         if self.que_mostrar.e_gerada() {
             let chave: ChaveGerada = (self.que_mostrar, mundo.versao, self.mudancas);
@@ -314,6 +315,12 @@ impl Planta {
              valem na Planta ou no desenho livre. Escolha uma delas no seletor.",
             self.que_mostrar.rotulo()
         ))
+    }
+
+    /// Quantas vezes o cache do desenho livre (a parte cara do quadro) foi refeito desde que a
+    /// planta nasceu. Serve para medir e testar que uma mudança do projeto o refaz **uma** vez.
+    pub fn reconstrucoes_do_cache(&self) -> u64 {
+        self.reconstrucoes_do_cache
     }
 
     /// O erro da última geração da vista (parede que sumiu, elevação paralela...).

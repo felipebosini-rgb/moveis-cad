@@ -293,6 +293,10 @@ pub struct Sessao {
     /// Sobe a cada registro aplicado; comparada com `versao_salva` diz se há alteração sem
     /// gravar.
     versao_do_projeto: u64,
+    /// A versão do projeto que a planta já viu: as mudanças feitas pela própria planta
+    /// ([`Sessao::planta_com`]) a acompanham; as de fora (desfazer pela barra ou pelo 3D) não, até
+    /// [`Sessao::sincronizar_planta`].
+    versao_vista_pela_planta: u64,
     versao_salva: u64,
     somente_leitura: bool,
     limites_de_decoracao: Option<LimitesDeDecoracao>,
@@ -329,6 +333,7 @@ impl Sessao {
             mensagem: String::new(),
             registros_aplicados: Vec::new(),
             versao_do_projeto: 0,
+            versao_vista_pela_planta: 0,
             versao_salva: 0,
             somente_leitura: false,
             limites_de_decoracao: None,
@@ -1152,6 +1157,7 @@ impl Sessao {
         &mut self,
         f: impl FnOnce(&mut crate::planta::Planta, &mut crate::planta::Mundo<'_>) -> R,
     ) -> R {
+        let em_dia = self.planta_em_dia();
         let mut planta = std::mem::take(&mut self.planta);
         if let Some(e) = self.configuracao.esquema_mouse {
             planta.definir_esquema_do_mouse(e);
@@ -1174,7 +1180,27 @@ impl Sessao {
                 Item::Decoracao(d) => projeto.malhas().contem(d),
             });
         }
+        // O que a planta mesma mudou ela já viu (e já refez os caches); só a mudança de fora, que
+        // veio antes ou no meio, fica pendente.
+        if em_dia {
+            self.versao_vista_pela_planta = self.versao_do_projeto;
+        }
         r
+    }
+
+    /// A planta já viu todas as mudanças do projeto? `false` depois de um desfazer ou refazer de
+    /// fora dela (a barra, a vista 3D): a tela chama [`Sessao::sincronizar_planta`] antes do
+    /// próximo quadro. As mudanças da própria planta **não** contam (ela já refez os caches), o que
+    /// evita refazer o cache da planta duas vezes por mudança.
+    pub fn planta_em_dia(&self) -> bool {
+        self.versao_vista_pela_planta == self.versao_do_projeto
+    }
+
+    /// Põe a planta em dia depois de o projeto mudar por fora dela
+    /// ([`Planta::sincronizar`](crate::planta::Planta::sincronizar)) e marca a versão como vista.
+    pub fn sincronizar_planta(&mut self) {
+        self.planta_com(|p, m| p.sincronizar(m));
+        self.versao_vista_pela_planta = self.versao_do_projeto;
     }
 
     /// **O único lugar** que chama `Historico::desfazer/refazer`. Devolvem

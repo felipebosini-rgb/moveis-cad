@@ -691,3 +691,63 @@ fn parede_curta_demais_ou_comprida_demais_e_recusada_e_ponto_repetido_segue_igno
     assert_eq!(s.projeto().paredes().len(), 1);
     s.projeto().validar().unwrap();
 }
+
+// ------------------------------------------------------------------------------ achado 7
+
+/// O que a tela da planta faz a cada quadro (`EstadoDaPlanta::preparar`), sem janela: põe a planta
+/// em dia se o projeto mudou por fora dela e monta o quadro.
+fn quadro_como_a_tela(s: &mut Sessao) {
+    if !s.planta_em_dia() {
+        s.sincronizar_planta();
+    }
+    let _ = s.planta_com(|p, m| p.quadro(m));
+}
+
+#[test]
+fn mudanca_da_propria_planta_refaz_o_cache_uma_vez_so() {
+    let mut s = livre();
+    quadro_como_a_tela(&mut s);
+    let antes = s.planta().reconstrucoes_do_cache();
+    s.planta_com(|p, m| {
+        for t in ["L", "0,0", "1000,0", ""] {
+            p.linha_enter(m, t);
+        }
+    });
+    assert!(
+        s.planta_em_dia(),
+        "a mudança da própria planta não é «de fora»"
+    );
+    s.planta_com(|p, m| p.mover_mouse(m, (400.0, 300.0), Default::default()));
+    quadro_como_a_tela(&mut s);
+    quadro_como_a_tela(&mut s);
+    assert_eq!(
+        s.planta().reconstrucoes_do_cache() - antes,
+        1,
+        "o cache foi refeito mais de uma vez por mudança"
+    );
+}
+
+#[test]
+fn desfazer_de_fora_ainda_sincroniza_a_planta_e_depois_ela_fica_em_dia() {
+    let mut s = livre();
+    digitar(&mut s, &["L", "0,0", "1000,0", ""]);
+    digitar(&mut s, &["L", "0,500", "1000,500", ""]);
+    s.planta_com(|p, m| p.tecla(m, TeclaDeComando::CtrlA));
+    assert!(s.planta().tem_selecao());
+    quadro_como_a_tela(&mut s);
+    assert!(s.planta_em_dia());
+    s.desfazer(); // a vista 3D (ou o menu)
+    assert!(!s.planta_em_dia(), "mudança de fora não foi notada");
+    let antes = s.planta().reconstrucoes_do_cache();
+    quadro_como_a_tela(&mut s);
+    assert!(s.planta_em_dia());
+    assert_eq!(s.planta().reconstrucoes_do_cache() - antes, 1);
+    // A linha desfeita saiu da seleção (sincronizar).
+    assert_eq!(s.planta().selecao().quantidade(), 1);
+    // Mudança de fora seguida de outra da planta antes de sincronizar: continua pendente.
+    s.desfazer();
+    digitar(&mut s, &["L", "0,100", "10,100", ""]);
+    assert!(!s.planta_em_dia());
+    quadro_como_a_tela(&mut s);
+    assert!(s.planta_em_dia());
+}

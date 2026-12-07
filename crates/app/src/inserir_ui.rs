@@ -239,6 +239,17 @@ impl EstadoDeInsercao {
             .collect()
     }
 
+    /// O rótulo do campo da altura: "Altura total (com pés)" só quando a partida escolhida tem
+    /// pés ou rodapé (a altura digitada é a do piso ao topo, decisão F7); nos outros, a caixa
+    /// toda é a altura e o rótulo é só "Altura".
+    pub fn rotulo_da_altura(&self) -> &'static str {
+        if self.partida.tem_pes() {
+            "Altura total (com pés)"
+        } else {
+            "Altura"
+        }
+    }
+
     /// O pedido para a sessão, ou a razão de ainda não dar.
     pub fn pedido(&self) -> Result<PedidoDeInsercao, String> {
         let codigo = |i: usize| -> Option<String> {
@@ -366,6 +377,7 @@ pub fn espelhar(app: &Janela, i: &EstadoDeInsercao) {
             .collect::<Vec<_>>(),
     )));
     ui.set_erro(i.erro().into());
+    ui.set_rotulo_altura(i.rotulo_da_altura().into());
     ui.set_sem_chapas(i.sem_chapas());
 }
 
@@ -869,6 +881,25 @@ mod testes {
         let e = erro(["", "99999999999999m", ""]);
         assert!(e.contains("fora do que o programa aceita"), "{e}");
         assert!(!e.contains("positiva"), "{e}");
+    }
+
+    #[test]
+    fn rotulo_da_altura_diz_com_pes_so_nas_partidas_que_tem_pes() {
+        let mut e = EstadoDeInsercao::default();
+        e.abrir(&catalogo());
+        for (i, partida) in PontoDePartida::TODOS.iter().enumerate() {
+            e.escolher_partida(i);
+            let esperado = if matches!(
+                partida,
+                PontoDePartida::Aereo | PontoDePartida::AereoBasculante | PontoDePartida::Nicho
+            ) {
+                "Altura"
+            } else {
+                "Altura total (com pés)"
+            };
+            assert_eq!(e.rotulo_da_altura(), esperado, "{partida:?}");
+            assert_eq!(partida.tem_pes(), esperado != "Altura", "{partida:?}");
+        }
     }
 
     #[test]

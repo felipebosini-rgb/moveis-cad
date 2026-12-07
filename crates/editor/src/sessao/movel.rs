@@ -51,6 +51,15 @@ fn receita_do_ponto(
     }
 }
 
+impl PontoDePartida {
+    /// O ponto de partida tem pés ou rodapé na base de fábrica: a altura que se digita (a
+    /// total) é maior que a da caixa. Aéreo, aéreo basculante, nicho e os que se apoiam no
+    /// chão não têm.
+    pub fn tem_pes(self) -> bool {
+        altura_dos_pes(&receita_de_prova(self).caixa.base) > Medida::ZERO
+    }
+}
+
 /// A receita de fábrica do ponto de partida com identificadores de mentira, só para ler o que
 /// ela define antes de tocar no projeto (a base, o fundo). Nada dela entra no projeto.
 fn receita_de_prova(partida: PontoDePartida) -> Receita {

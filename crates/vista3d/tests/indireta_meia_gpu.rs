@@ -220,6 +220,12 @@ impl Sintetico {
     }
 
     fn compor(&self, a: &DispositivoAberto, meia: bool) -> Vec<[f32; 4]> {
+        self.compor_com_fase_a(a, meia, 0.0)
+    }
+
+    /// Como `compor`, com a fase A (o `cache_a`) valendo `fase_a` em todo pixel: para distinguir o
+    /// pixel que a composição deixa à fase A do que ela cobre com luz indireta (peso 1).
+    fn compor_com_fase_a(&self, a: &DispositivoAberto, meia: bool, fase_a: f32) -> Vec<[f32; 4]> {
         let n = (self.largura * self.altura) as usize;
         let base: Vec<[f32; 4]> = self
             .espelho
@@ -227,6 +233,7 @@ impl Sintetico {
             .map(|e| [1.0, 1.0, 1.0, if *e { -1.0 } else { 0.0 }])
             .collect();
         let zeros = vec![[0.0f32; 4]; n];
+        let fase_a = vec![[fase_a, fase_a, fase_a, 1.0]; n];
         let (acc, aw, ah) = if meia {
             self.acumulador_da_meia()
         } else {
@@ -246,7 +253,7 @@ impl Sintetico {
                 profundidade: &self.profundidade,
                 normal_rugosidade: &self.normal,
                 base_metalico: &base,
-                cache_a: &zeros,
+                cache_a: &fase_a,
                 cache_b: &zeros,
                 acumulador: &acc,
                 largura_do_acumulador: aw,
@@ -512,6 +519,151 @@ fn o_ponto_do_bloco_e_escolhido_pelo_mesmo_codigo_no_compute_e_na_composicao() {
     assert_eq!(corpo(compute), corpo(compor));
 }
 
+#[test]
+fn uma_fresta_do_fundo_que_nenhum_bloco_tracou_fica_com_a_fase_a_e_nao_com_a_luz_da_frente() {
+    // Revisão do PR 55, I1 (e a mutação W5). A fresta entre duas portas: o fundo (luz 1, mais longe)
+    // aparece numa faixa de `w` pixels entre duas superfícies da frente (luz 8, de mesma normal). O
+    // ponto de cada bloco 2 x 2 é o mais próximo da câmera: com 1 pixel (em qualquer x) ou 2
+    // desalinhados com a grade, nenhum bloco traçou o fundo, e o melhor dos 4 era a luz da porta
+    // (+700 %). Agora o pixel fica com a fase A (aqui 0,25), que é o ambiente sem a luz da porta; com
+    // 2 alinhados ou 3 ou mais, um bloco o traçou e a luz é a do fundo.
+    let (_g, a) = precisa_de_compute!();
+    const FASE_A: f32 = 0.25;
+    for w in [1u32, 2, 3, 4] {
+        for x0 in 12..=15u32 {
+            let q = Sintetico::novo(32, 24, |x, _| {
+                if x >= x0 && x < x0 + w {
+                    (LONGE, PARA_A_CAMERA, 1.0)
+                } else {
+                    (PERTO, PARA_A_CAMERA, 8.0)
+                }
+            });
+            let hdr = q.compor_com_fase_a(a, true, FASE_A);
+            // Algum bloco 2 x 2 da fresta tem o fundo como ponto mais próximo?
+            let traçada = (x0..x0 + w).any(|x| {
+                let b = x / 2;
+                // o bloco inteiro (as duas colunas) está na fresta
+                2 * b >= x0 && 2 * b + 1 < x0 + w
+            });
+            for x in x0..x0 + w {
+                let v = hdr[(5 * 32 + x) as usize][0];
+                let esperado = if traçada { 1.0 } else { FASE_A };
+                assert!(
+                    (v - esperado).abs() <= 3e-3 * esperado,
+                    "fresta de {w} px em x0 = {x0}: o pixel {x} saiu {v} (esperado {esperado}; a luz \
+                     da porta é 8)"
+                );
+            }
+            // A frente continua com a luz dela.
+            for x in (0..x0).chain(x0 + w..32) {
+                let v = hdr[(5 * 32 + x) as usize][0];
+                assert!(
+                    (v - 8.0).abs() <= 3e-3 * 8.0,
+                    "fresta de {w} px em x0 = {x0}: o pixel {x} da frente saiu {v}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn um_degrau_de_poucas_pegadas_com_a_mesma_normal_nao_passa_luz() {
+    // Revisão do PR 55, menor 1 (mutação W8). A porta 4 pegadas à frente do corpo do armário (18 mm
+    // a 5 m em 1080p), as duas com a mesma normal: só a distância ao plano as separa. Com a tolerância
+    // de 6 pegadas (e peso cheio até 3) passava 350 a 525 % da luz da porta para o corpo.
+    let (_g, a) = precisa_de_compute!();
+    let pegada = SX * 2.0 / 32.0;
+    for pegadas in [4.0f64, 5.0, 8.0] {
+        let dz = (pegadas * pegada / SZ) as f32;
+        for x0 in 13..=14u32 {
+            let q = Sintetico::novo(32, 24, |x, _| {
+                if x < x0 {
+                    (0.5 - dz, PARA_A_CAMERA, 8.0)
+                } else {
+                    (0.5, PARA_A_CAMERA, 1.0)
+                }
+            });
+            let (d, onde) = q.maior_desvio(&q.compor(a, true));
+            assert!(
+                d < 3e-3,
+                "degrau de {pegadas} pegadas em x = {x0}: o pixel {onde:?} saiu {:.1} % errado",
+                d * 100.0
+            );
+        }
+    }
+}
+
+#[test]
+fn uma_borda_de_albedo_no_mesmo_plano_nao_cria_halo_de_luz_indireta() {
+    // Revisão do PR 55, B1. Xadrez preto (12) e branco (235) coplanar na parede do fundo do Cornell.
+    // O compute divide a radiância do caminho pelo albedo do representante e a composição multiplica
+    // pelo do pixel: só cancela no termo difuso. O lobo especular do 1º vértice (F0 = 0,04 num
+    // dielétrico) não depende do albedo; sem o peso de semelhança de albedo na reconstrução, o
+    // pixel claro ao lado do preto herdava o especular dividido pelo albedo do preto: 4,09 vezes a
+    // luz da cheia com rugosidade 0,15, 2,42 com 0,9. Mede a luz indireta somada (HDR menos a fase A
+    // sem ambiente) na meia contra a cheia, em quatro classes de pixel do mesmo plano.
+    let (_g, a) = precisa_de_compute!();
+    for rug in [0.15f32, 0.9] {
+        let (m, _, _) = compor_cena(a, cornell_com_xadrez(rug), ResolucaoDaIndireta::Meia, 256);
+        let (c, _, _) = compor_cena(a, cornell_com_xadrez(rug), ResolucaoDaIndireta::Cheia, 256);
+        let (l, h) = (L as i32, A as i32);
+        let normal = |x: i32, y: i32| c.normal_rugosidade[(y * l + x) as usize];
+        // (borda clara, borda escura, miolo claro, miolo escuro): (soma meia, soma cheia, pixels)
+        let mut acc = [(0.0f64, 0.0f64, 0usize); 4];
+        for y in 4..h - 4 {
+            for x in 4..l - 4 {
+                let a0 = albedo(&c, x, y);
+                let n0 = normal(x, y);
+                if n0[1].abs() < 0.99 {
+                    continue; // só a parede do fundo (normal em y)
+                }
+                let (mut borda, mut plano) = (false, true);
+                for dy in -2..=2 {
+                    for dx in -2..=2 {
+                        let n1 = normal(x + dx, y + dy);
+                        if n0[0] * n1[0] + n0[1] * n1[1] + n0[2] * n1[2] < 0.99 {
+                            plano = false;
+                        }
+                        let a1 = albedo(&c, x + dx, y + dy);
+                        if dx.abs() <= 1 && dy.abs() <= 1 && (a1 > 4.0 * a0 || a0 > 4.0 * a1) {
+                            borda = true;
+                        }
+                    }
+                }
+                if !plano {
+                    continue;
+                }
+                let k = match (borda, a0 > 0.3) {
+                    (true, true) => 0,
+                    (true, false) => 1,
+                    (false, true) => 2,
+                    (false, false) => 3,
+                };
+                let i = (y * l + x) as usize;
+                acc[k].0 += termo(&m, i);
+                acc[k].1 += termo(&c, i);
+                acc[k].2 += 1;
+            }
+        }
+        for (k, nome) in ["borda clara", "borda escura", "miolo claro", "miolo escuro"]
+            .iter()
+            .enumerate()
+        {
+            let (sm, sc, n) = acc[k];
+            assert!(
+                n >= 20,
+                "rugosidade {rug}, {nome}: só {n} pixels (a cena mudou?)"
+            );
+            let razao = sm / sc;
+            assert!(
+                (0.9..=1.1).contains(&razao),
+                "rugosidade {rug}, {nome} ({n} px): a luz indireta da meia é {razao:.3} vezes a da cheia \
+                 (esperado 1 +- 10 %)"
+            );
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------------------------
 // De ponta a ponta, no `Renderizador`
 // ---------------------------------------------------------------------------------------------
@@ -525,6 +677,57 @@ fn cena_do_cubo_claro_na_frente_da_parede_escura() -> CenaVista {
     let id = cena.adicionar_aparencia(vista3d::Aparencia::opaca("Escuro", [30, 30, 30], 0.9, 0.0));
     for o in cena.objetos.iter_mut().filter(|o| o.nome == "Fundo") {
         o.malha = std::mem::take(&mut o.malha).com_aparencia(id);
+    }
+    cena
+}
+
+fn cornell_com_xadrez(rugosidade: f32) -> CenaVista {
+    // A parede do fundo do Cornell (y = 2000 mm) refeita em 10 x 10 ladrilhos coplanares, preto
+    // (12) e branco (235): bordas de albedo (20 vezes) sem nenhuma borda de geometria.
+    let mut cena = cornell_de_teste();
+    let escuro = cena.adicionar_aparencia(vista3d::Aparencia::opaca(
+        "Escuro",
+        [12, 12, 12],
+        rugosidade,
+        0.0,
+    ));
+    let claro = cena.adicionar_aparencia(vista3d::Aparencia::opaca(
+        "Claro",
+        [235, 235, 235],
+        rugosidade,
+        0.0,
+    ));
+    let lado_total = 2000.0f64;
+    let y = lado_total - 0.5;
+    let n = 10u32;
+    let lado = lado_total / f64::from(n);
+    for o in cena.objetos.iter_mut().filter(|o| o.nome == "Fundo") {
+        let m = &mut o.malha;
+        if m.aparencias.len() < m.triangulos.len() {
+            let a0 = m.aparencias.first().copied().unwrap_or(0);
+            m.aparencias.resize(m.triangulos.len(), a0);
+        }
+        m.uvs.clear();
+        for i in 0..n {
+            for j in 0..n {
+                let (x0, z0) = (f64::from(i) * lado, f64::from(j) * lado);
+                let base = m.posicoes.len() as u32;
+                m.posicoes.push([x0, y, z0]);
+                m.posicoes.push([x0 + lado, y, z0]);
+                m.posicoes.push([x0 + lado, y, z0 + lado]);
+                m.posicoes.push([x0, y, z0 + lado]);
+                let (ap, cor) = if (i + j) % 2 == 0 {
+                    (escuro, [12, 12, 12, 255])
+                } else {
+                    (claro, [235, 235, 235, 255])
+                };
+                for t in [[base, base + 2, base + 1], [base, base + 3, base + 2]] {
+                    m.triangulos.push(t);
+                    m.cores.push(cor);
+                    m.aparencias.push(ap);
+                }
+            }
+        }
     }
     cena
 }

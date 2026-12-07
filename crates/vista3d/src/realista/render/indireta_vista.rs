@@ -62,9 +62,11 @@ use std::time::Instant;
 /// Bytes do uniforme de `compor.wgsl` (`a`, `b`, `c` e a matriz `inv_vp`).
 const TAMANHO_DO_UNIFORME_DA_COMPOSICAO: u64 = 112;
 /// Quantos pixels do alvo a distância ao plano pode valer na reconstrução guiada da meia resolução
-/// (o peso cai a zero em metade disso... ver `compor.wgsl`): perto de uma silhueta o objeto da frente
-/// e a parede do fundo estão a muitos pixels de distância, e uma superfície inclinada, a zero.
-pub(super) const TOLERANCIA_DO_PLANO_EM_PIXELS: f32 = 6.0;
+/// (o peso é **cheio** até a metade disso e **zera** na tolerância, ver `compor.wgsl`). A distância
+/// é medida contra o PLANO do pixel, que é exata para superfície plana a qualquer inclinação; a
+/// tolerância só serve a curvas, relevo e à precisão da profundidade. Com 3 (era 6, revisão do
+/// PR 55), uma porta 18 mm à frente do corpo do armário, a 5 m em 1080p (4 pegadas), não passa luz.
+pub(super) const TOLERANCIA_DO_PLANO_EM_PIXELS: f32 = 3.0;
 
 /// O pipeline da composição para o teste sintético (a vista usa o mesmo, criado na thread).
 #[cfg(feature = "exemplos")]
@@ -705,12 +707,12 @@ pub(in crate::realista) struct PlanoIndireta {
     pub linhas: u32,
 }
 
-/// A chave do quadro: tudo o que, ao mudar, reinicia a acumulação.
 /// Os rebatimentos do caminho de luz **na vista** (P2): a prévia usa menos que a referência.
 fn rebatimentos_da_vista(o: &OpcoesRealista) -> u32 {
     o.rebatimentos_da_previa.clamp(1, 8)
 }
 
+/// A chave do quadro: tudo o que, ao mudar, reinicia a acumulação.
 fn chave_do_quadro(
     g0: &GlobaisRealista,
     c: &ContextoRealista<'_>,

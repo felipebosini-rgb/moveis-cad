@@ -1319,7 +1319,8 @@ fn main() {
                 if tipo == 0 && botao == 0 {
                     // O duplo clique numa gaveta abre o painel do gaveteiro.
                     if let Some(g) = e.elevacao.gaveteiro_pedido() {
-                        e.gaveteiro.abrir(g);
+                        let da_selecao = e.projeto.sessao.gaveteiro_da_selecao();
+                        e.gaveteiro.abrir(g, da_selecao);
                     }
                     depois_da_edicao(&app, e);
                 } else {
@@ -1940,7 +1941,8 @@ fn gancho_do_gaveteiro(e: &mut Estado, modo: &str) {
     if modo == "gaveteiro_peca" {
         return;
     }
-    e.gaveteiro.abrir(g);
+    let da_selecao = e.projeto.sessao.gaveteiro_da_selecao();
+    e.gaveteiro.abrir(g, da_selecao);
     if modo == "gaveteiro_sem_frentes" {
         e.gaveteiro.alternar_frentes();
     }

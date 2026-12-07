@@ -149,7 +149,7 @@ fn painel_mostra_o_padrao_do_movel_as_medidas_das_caixas_e_a_corredica() {
     let (mut s, m, g) = com_gaveteiro();
     let p = s.painel_do_gaveteiro(g).unwrap();
     assert_eq!((p.movel, p.item, p.trecho, p.quantidade), (m, 1, 0, 3));
-    assert_eq!(p.titulo, "Gaveteiro de 3 gavetas");
+    assert_eq!(p.titulo, "Gaveteiro de 3 gavetas, vão 0");
     assert_eq!(p.campos.len(), MedidaDoGaveteiro::TODAS.len());
     for c in &p.campos {
         assert!(!c.sobrescrito, "{c:?}");
@@ -540,7 +540,7 @@ fn quantidade_de_gavetas_vira_proporcoes_iguais_num_passo_e_desfaz() {
     assert_eq!(depois.quantidade, 4);
     assert_eq!(depois.gavetas.len(), 4);
     assert!(depois.gavetas.iter().all(Option::is_some));
-    assert_eq!(depois.titulo, "Gaveteiro de 4 gavetas");
+    assert_eq!(depois.titulo, "Gaveteiro de 4 gavetas, vão 0");
     assert!(s.mensagem().starts_with("Mudar quantidade de gavetas em"));
     s.projeto().validar().unwrap();
 

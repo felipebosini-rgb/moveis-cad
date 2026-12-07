@@ -708,6 +708,10 @@ struct EstadoDaPrevia {
 #[derive(Default)]
 pub struct EstadoDoGaveteiro {
     aberto: Option<GaveteiroRef>,
+    /// O gaveteiro que a seleção dizia quando o painel abriu (ou da última mudança da seleção):
+    /// a janela só acompanha a seleção quando ela **muda** em relação a isto. Assim o botão
+    /// "Medidas…" da linha de um gaveteiro abre aquele, mesmo com peças de outro selecionadas.
+    seguindo: Option<GaveteiroRef>,
     painel: Option<PainelDoGaveteiro>,
     corredicas: Vec<OpcaoDeFerragem>,
     puxadores: Vec<OpcaoDeFerragem>,
@@ -722,8 +726,10 @@ pub struct EstadoDoGaveteiro {
 }
 
 impl EstadoDoGaveteiro {
-    /// Abre o painel deste gaveteiro (a mensagem do anterior some).
-    pub fn abrir(&mut self, g: GaveteiroRef) {
+    /// Abre o painel deste gaveteiro (a mensagem do anterior some). `da_selecao` é o que a
+    /// seleção diz agora ([`Sessao::gaveteiro_da_selecao`]).
+    pub fn abrir(&mut self, g: GaveteiroRef, da_selecao: Option<GaveteiroRef>) {
+        self.seguindo = da_selecao;
         if self.aberto != Some(g) {
             self.erro.clear();
             self.pendencias.clear();
@@ -733,9 +739,26 @@ impl EstadoDoGaveteiro {
         self.geracao += 1;
     }
 
+    /// Acompanha a seleção: se ela passou a outro gaveteiro desde a última vez, abre esse. Uma
+    /// seleção que não mudou não troca o gaveteiro aberto. Devolve o gaveteiro aberto.
+    fn acompanhar_selecao(&mut self, da_selecao: Option<GaveteiroRef>) -> Option<GaveteiroRef> {
+        // Com o painel fechado, a seleção sozinha não abre nada (quem abre é o botão).
+        self.aberto?;
+        if da_selecao != self.seguindo {
+            self.seguindo = da_selecao;
+            if let Some(outro) = da_selecao
+                && self.aberto != Some(outro)
+            {
+                self.abrir(outro, da_selecao);
+            }
+        }
+        self.aberto
+    }
+
     /// Fecha o painel e volta ao da peça ou do móvel.
     pub fn fechar(&mut self) {
         self.aberto = None;
+        self.seguindo = None;
         self.painel = None;
         self.chave = None;
         self.erro.clear();
@@ -823,22 +846,24 @@ pub fn espelhar(app: &Janela, e: &mut Estado) {
     // O botão "Medidas da gaveta…" do painel da peça.
     ui.set_pode_abrir(e.projeto.sessao.gaveteiro_da_selecao().is_some());
 
-    let Some(mut g) = e.gaveteiro.aberto else {
+    let Some(aberto) = e.gaveteiro.aberto else {
         ui.set_ativo(false);
         return;
     };
-    // A seleção saiu do móvel: fecha. Passou a outro gaveteiro do mesmo móvel: acompanha.
-    if !selecao_e_do_movel(&e.projeto.sessao, g.movel) {
+    // A seleção saiu do móvel: fecha. Passou a outro gaveteiro do mesmo móvel: acompanha (só se
+    // ela mudou desde a abertura: o botão de uma linha do painel do móvel abre aquele gaveteiro).
+    if !selecao_e_do_movel(&e.projeto.sessao, aberto.movel) {
         e.gaveteiro.fechar();
         ui.set_ativo(false);
         return;
     }
-    if let Some(outro) = e.projeto.sessao.gaveteiro_da_selecao()
-        && outro != g
-    {
-        e.gaveteiro.abrir(outro);
-        g = outro;
-    }
+    let Some(g) = e
+        .gaveteiro
+        .acompanhar_selecao(e.projeto.sessao.gaveteiro_da_selecao())
+    else {
+        ui.set_ativo(false);
+        return;
+    };
     let chave = (e.projeto.sessao.versao_do_projeto(), g, e.gaveteiro.geracao);
     if e.gaveteiro.chave == Some(chave) {
         return;
@@ -1032,7 +1057,7 @@ pub fn ligar(ctx: &Ctx) {
         ui.on_abrir_da_selecao(move || {
             ctx.com_estado_e_janela(|app, e| {
                 if let Some(g) = e.projeto.sessao.gaveteiro_da_selecao() {
-                    e.gaveteiro.abrir(g);
+                    e.gaveteiro.abrir(g, Some(g));
                     crate::redesenhar(app, e);
                 }
             });
@@ -1299,7 +1324,7 @@ mod testes {
     fn os_textos_mostram_quantidade_frentes_tabela_e_corredica() {
         let (mut s, _, g) = sessao_com_gaveteiro();
         let t = textos_de(&mut s, g);
-        assert_eq!(t.titulo, "Gaveteiro de 3 gavetas");
+        assert_eq!(t.titulo, "Gaveteiro de 3 gavetas, vão 0");
         assert_eq!(t.quantidade, "3");
         assert_eq!(t.frentes.len(), 3);
         assert_eq!(t.frentes[0].rotulo, "Altura da gaveta 1");
@@ -1640,13 +1665,13 @@ mod testes {
         let (mut s, m, g) = sessao_com_gaveteiro();
         let mut e = EstadoDoGaveteiro::default();
         assert!(!e.esta_aberto());
-        e.abrir(g);
+        e.abrir(g, None);
         assert!(e.esta_aberto());
         e.alternar_frentes();
         assert!(e.sem_frentes);
         // Abrir outro gaveteiro zera as frentes ocultas e a mensagem.
         e.registrar(Err("recusado".into()));
-        e.abrir(GaveteiroRef { movel: m, item: 99 });
+        e.abrir(GaveteiroRef { movel: m, item: 99 }, None);
         assert!(e.erro.is_empty() && !e.sem_frentes);
         e.fechar();
         assert!(!e.esta_aberto() && e.painel.is_none());
@@ -1666,5 +1691,38 @@ mod testes {
             !selecao_e_do_movel(&s, m),
             "sem seleção não há o que mostrar"
         );
+    }
+
+    /// Dois gaveteiros no mesmo móvel: a seleção está numa frente de A e a pessoa clica
+    /// "Medidas…" na linha de B. O painel fica em B enquanto a seleção não muda, e só vai para
+    /// outro gaveteiro quando a seleção passa a outro.
+    #[test]
+    fn medidas_da_linha_de_b_abre_b_mesmo_com_a_selecionado() {
+        let (mut s, m, a) = sessao_com_gaveteiro();
+        let b = GaveteiroRef { movel: m, item: 77 };
+        let frente = s
+            .projeto()
+            .chapas_do_movel(m)
+            .find(|(_, c)| c.papel == Papel::FrenteGaveta)
+            .map(|(id, _)| id)
+            .unwrap();
+        s.selecionar_chapa(m, frente);
+        assert_eq!(s.gaveteiro_da_selecao(), Some(a));
+
+        let mut e = EstadoDoGaveteiro::default();
+        // O botão da linha de B (a seleção segue em A).
+        e.abrir(b, s.gaveteiro_da_selecao());
+        for _ in 0..3 {
+            assert_eq!(e.acompanhar_selecao(s.gaveteiro_da_selecao()), Some(b));
+        }
+        // A seleção passa a outro gaveteiro: acompanha.
+        e.acompanhar_selecao(Some(GaveteiroRef { movel: m, item: 5 }));
+        assert_eq!(e.aberto, Some(GaveteiroRef { movel: m, item: 5 }));
+        // Voltar a A (mudou em relação ao último) também acompanha.
+        assert_eq!(e.acompanhar_selecao(Some(a)), Some(a));
+        // Sem gaveteiro na seleção, nada muda; fechado, a seleção não abre nada.
+        assert_eq!(e.acompanhar_selecao(None), Some(a));
+        e.fechar();
+        assert_eq!(e.acompanhar_selecao(Some(a)), None);
     }
 }

@@ -1244,7 +1244,9 @@ pub fn ligar(ctx: &Ctx) {
                     .cloned()
                     .ok_or_else(|| "Esse botão não vale mais; tente de novo.".to_owned())?;
                 if let Acao::AbrirGaveteiro { item } = acao {
-                    e.gaveteiro.abrir(editor::GaveteiroRef { movel, item });
+                    let da_selecao = e.projeto.sessao.gaveteiro_da_selecao();
+                    e.gaveteiro
+                        .abrir(editor::GaveteiroRef { movel, item }, da_selecao);
                     return Ok(Vec::new());
                 }
                 executar(&mut e.projeto.sessao, e.catalogo.catalogo(), movel, &acao)

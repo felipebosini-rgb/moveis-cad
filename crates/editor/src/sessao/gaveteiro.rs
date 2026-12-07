@@ -25,7 +25,7 @@ use chapas::geometria::caixa_envolvente;
 use chapas::{CodigoPendencia, Pendencia};
 use modelo::{
     Alvo, Chapa, Chave, ConstrucaoDoGaveteiro, Conteudo, Id, Item, ItemFerragem, Material, Medida,
-    Movel, Papel, Receita, Tamanho, TipoFerragem, Vao,
+    Movel, Papel, Receita, Tamanho, TipoFerragem, Vao, nome_do_trecho,
 };
 
 use super::Sessao;
@@ -261,13 +261,19 @@ impl Sessao {
             .unwrap_or_default();
 
         let n = a.frentes.len();
+        // Onde ele está, como o painel do móvel chama (vão N; com mais de um trecho, o trecho).
+        let onde = if receita.trechos.len() > 1 {
+            format!("trecho {}, vão {}", nome_do_trecho(a.trecho), a.vao)
+        } else {
+            format!("vão {}", a.vao)
+        };
         Some(PainelDoGaveteiro {
             movel: g.movel,
             trecho: a.trecho,
             vao: a.vao,
             item: g.item,
             titulo: format!(
-                "Gaveteiro de {n} {}",
+                "Gaveteiro de {n} {}, {onde}",
                 if n == 1 { "gaveta" } else { "gavetas" }
             ),
             quantidade: n,

@@ -244,6 +244,17 @@ pub fn gerar_vista(
     construir(projeto, id, limites, Some(opcoes)).0
 }
 
+/// A vista `id` **com os documentos de que ela é feita** (o gerado do modelo e o desenho livre
+/// religado) e os avisos da geração, sem montar as primitivas: para quem leva a vista inteira para
+/// outro lugar (o DXF da prancha). Gerada de novo a cada chamada: não passa pelo cache.
+pub fn gerar_vista_para_saida(
+    projeto: &Projeto,
+    id: Id<DefinicaoDeVista>,
+    limites: LimitesDaVista,
+) -> (VistaDaPrancha, DocumentosDaVista) {
+    construir(projeto, id, limites, None)
+}
+
 /// Os documentos da vista `id` (o gerado do modelo e o desenho livre religado), como
 /// [`gerar_vista`] os usou, para a captura de pontos. Gerados de novo a cada chamada: não ficam no
 /// cache. Vista que não existe ou está indisponível: documentos vazios.

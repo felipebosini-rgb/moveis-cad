@@ -195,6 +195,100 @@ pub fn projeto_de_exemplo_com_obra() -> Projeto {
     projeto
 }
 
+/// O bloco de um carimbo de demonstração (175 x 80 mm, com um logo aninhado) e o `Documento2D` que
+/// o leva, com as etiquetas dadas (um ATTDEF por etiqueta, de cima para baixo).
+fn documento_de_carimbo(nome: &str, etiquetas: &[&str]) -> modelo::Documento2D {
+    use modelo::{
+        Bloco, Camada, DefinicaoAtributo, Documento2D, Entidade2D, Forma2D, Insercao, Linha, Texto,
+        Vetor3D,
+    };
+    let linha = |x0: f64, y0: f64, x1: f64, y1: f64| {
+        let mut e = Entidade2D::nova(Forma2D::Linha(Linha {
+            inicio: Vetor3D::novo(x0, y0, 0.0),
+            fim: Vetor3D::novo(x1, y1, 0.0),
+        }));
+        e.comuns.camada = "CARIMBO".into();
+        e
+    };
+    let attdef = |etiqueta: &str, y: f64| {
+        let mut e = Entidade2D::nova(Forma2D::DefinicaoAtributo(DefinicaoAtributo {
+            texto: Texto {
+                posicao: Vetor3D::novo(5.0, y, 0.0),
+                ponto_alinhamento: Vetor3D::novo(5.0, y, 0.0),
+                altura: 3.5,
+                valor: "?".into(),
+                ..Texto::default()
+            },
+            etiqueta: etiqueta.to_owned(),
+            opcoes: 0,
+            pergunta: etiqueta.to_owned(),
+        }));
+        e.comuns.camada = "CARIMBO".into();
+        e
+    };
+    let mut doc = Documento2D::novo();
+    let mut camada = Camada::nova("CARIMBO");
+    camada.cor = 3;
+    doc.camadas.push(camada);
+    let mut logo = Bloco::novo("LOGO");
+    logo.entidades.push(linha(0.0, 0.0, 20.0, 10.0));
+    doc.blocos.push(logo);
+    let mut b = Bloco::novo(nome);
+    b.entidades.extend([
+        linha(0.0, 0.0, 175.0, 0.0),
+        linha(175.0, 0.0, 175.0, 80.0),
+        linha(175.0, 80.0, 0.0, 80.0),
+        linha(0.0, 80.0, 0.0, 0.0),
+        Entidade2D::nova(Forma2D::Insercao(Insercao {
+            nome_bloco: "LOGO".into(),
+            posicao: Vetor3D::novo(150.0, 60.0, 0.0),
+            ..Insercao::default()
+        })),
+    ]);
+    for (i, etiqueta) in etiquetas.iter().enumerate() {
+        b.entidades.push(attdef(etiqueta, 70.0 - 10.0 * i as f64));
+    }
+    doc.blocos.push(b);
+    doc
+}
+
+/// Um DXF de **carimbo da empresa** de demonstração (175 x 80 mm): o bloco `CARIMBO-EMPRESA`, com
+/// um logo aninhado e as etiquetas do jeito de um escritório (`OBRA`, `Proprietário`,
+/// `DESENHISTA`, `TITULO`), gravado pelo gravador de DXF do programa. Serve às capturas e aos
+/// testes da tela de importar carimbo (sem depender de arquivo no disco).
+///
+/// # Panics
+///
+/// Só se o gravador recusar o documento, o que os testes descartam.
+pub fn dxf_do_carimbo_da_empresa() -> Vec<u8> {
+    let doc = documento_de_carimbo(
+        "CARIMBO-EMPRESA",
+        &["OBRA", "Proprietário", "DESENHISTA", "TITULO"],
+    );
+    cad2d::dxf::gravar_dxf(&doc)
+        .expect("gravar o carimbo de exemplo")
+        .bytes
+}
+
+/// Um DXF com **dois** carimbos (`CARIMBO-EMPRESA` e `SEGUNDO`), para a tela escolher o bloco.
+///
+/// # Panics
+///
+/// Só se o gravador recusar o documento, o que os testes descartam.
+pub fn dxf_com_dois_carimbos() -> Vec<u8> {
+    let mut doc = documento_de_carimbo(
+        "CARIMBO-EMPRESA",
+        &["OBRA", "Proprietário", "DESENHISTA", "TITULO"],
+    );
+    let segundo = documento_de_carimbo("SEGUNDO", &["CLIENTE", "RESPONSAVEL", "NOTAS"]);
+    if let Some(b) = segundo.blocos.into_iter().find(|b| b.nome == "SEGUNDO") {
+        doc.blocos.push(b);
+    }
+    cad2d::dxf::gravar_dxf(&doc)
+        .expect("gravar os carimbos de exemplo")
+        .bytes
+}
+
 #[cfg(test)]
 mod testes {
     use super::*;

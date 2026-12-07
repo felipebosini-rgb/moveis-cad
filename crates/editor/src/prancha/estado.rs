@@ -11,21 +11,23 @@ use std::sync::Arc;
 
 use cad2d::penas::{TabelaDePenas, TabelaResolvida, resolver_tabela};
 use cad2d::prancha::{
-    CacheDeVistas, EstadoDaVista, ExibicaoDaPrancha, IdentidadeDoProjeto, OpcoesDaPrancha,
-    VersaoDoModelo, estado_e_documentos_da_vista, montar_prancha,
+    CacheDeVistas, DestinoDoCampo, EstadoDaVista, ExibicaoDaPrancha, IdentidadeDoProjeto,
+    OpcoesDaPrancha, PacoteDoCarimbo, VersaoDoModelo, estado_e_documentos_da_vista, montar_prancha,
 };
 use cad2d::vistas::LimitesDaVista;
 use modelo::{
     DefinicaoDeVista, Entidade2D, FormatoDaPrancha, Id, Movel, Ponto2D, Prancha, Projeto,
 };
 
+use super::carimbo_empresa::{ArquivosDoCarimbo, CarimboDaEmpresa};
 use super::janela::{
     Canto, Retangulo, TransformacaoDaVista, alca_em, mover as mover_retangulo,
     redimensionar as redimensionar_retangulo,
 };
 use super::operacoes::{self, InfoDaJanela, folha_aberta, lugar_da_janela};
 use super::saida::{
-    ComoSai, Impressao, PedidoDeExportacao, Quais, SaidaDePdfs, gerar_pdfs, preparar_impressao,
+    ComoSai, Impressao, PedidoDeExportacao, Quais, SaidaDeDxfs, SaidaDePdfs, gerar_dxfs,
+    gerar_pdfs, preparar_impressao,
 };
 use super::tabelas::GerenciadorDeTabelas;
 use crate::mouse::Modificadores;
@@ -151,6 +153,10 @@ pub struct EstadoDaPrancha {
     montada: Option<(ChaveDaMontada, Arc<MontadaDaPrancha>)>,
     tabelas: GerenciadorDeTabelas,
     versao_das_tabelas: u64,
+    /// O carimbo da empresa (as pranchas novas nascem com ele) e se falta gravá-lo (ou apagá-lo)
+    /// no disco.
+    carimbo_da_empresa: Option<CarimboDaEmpresa>,
+    carimbo_da_empresa_alterado: bool,
     mensagem: String,
     hoje: String,
     ultima_versao: u64,
@@ -202,6 +208,8 @@ impl EstadoDaPrancha {
             montada: None,
             tabelas: GerenciadorDeTabelas::novo(),
             versao_das_tabelas: 0,
+            carimbo_da_empresa: None,
+            carimbo_da_empresa_alterado: false,
             mensagem: String::new(),
             hoje: String::new(),
             ultima_versao: u64::MAX,
@@ -466,7 +474,8 @@ impl EstadoDaPrancha {
         Some(AlvoDaEdicao::Papel { desenho, folha })
     }
 
-    /// Cria uma prancha e a abre.
+    /// Cria uma prancha e a abre. Se há carimbo da empresa, ela já nasce com ele (no mesmo passo do
+    /// desfazer).
     pub fn criar_prancha(
         &mut self,
         mundo: &mut Mundo<'_>,
@@ -474,7 +483,12 @@ impl EstadoDaPrancha {
         formato: FormatoDaPrancha,
     ) -> Result<Id<Prancha>, String> {
         self.sincronizar(mundo);
-        let id = operacoes::criar_prancha(mundo, nome, formato)?;
+        let id = operacoes::criar_prancha_com_carimbo(
+            mundo,
+            nome,
+            formato,
+            self.carimbo_da_empresa.as_ref(),
+        )?;
         self.ativar(mundo, Some(id))?;
         Ok(id)
     }
@@ -1233,6 +1247,104 @@ impl EstadoDaPrancha {
         self.sincronizar(mundo);
     }
 
+    // ------------------------------------------------------------------ carimbo da empresa
+
+    /// O carimbo da empresa, se há (as pranchas novas nascem com ele).
+    pub fn carimbo_da_empresa(&self) -> Option<&CarimboDaEmpresa> {
+        self.carimbo_da_empresa.as_ref()
+    }
+
+    /// Aplica o carimbo importado ([`operacoes::aplicar_carimbo_importado`]: um passo do
+    /// desfazer) e, com `guardar_como_da_empresa`, o guarda também como o carimbo da empresa
+    /// (marca para gravar no disco; ver [`tomar_carimbo_da_empresa_para_gravar`]
+    /// (Self::tomar_carimbo_da_empresa_para_gravar)). Se a aplicação é recusada, nada é guardado.
+    pub fn aplicar_carimbo(
+        &mut self,
+        mundo: &mut Mundo<'_>,
+        escopo: operacoes::EscopoDoCarimbo,
+        pacote: &PacoteDoCarimbo,
+        destinos: &[DestinoDoCampo],
+        guardar_como_da_empresa: bool,
+    ) -> Result<operacoes::CarimboAplicado, String> {
+        self.sincronizar(mundo);
+        let empresa = if guardar_como_da_empresa {
+            Some(CarimboDaEmpresa::novo(pacote, destinos).map_err(|e| e.to_string())?)
+        } else {
+            None
+        };
+        let r = operacoes::aplicar_carimbo_importado(mundo, escopo, pacote, destinos)?;
+        if let Some(e) = empresa {
+            self.definir_carimbo_da_empresa(Some(e));
+        }
+        self.sincronizar(mundo);
+        Ok(r)
+    }
+
+    /// Define (ou tira, com `None`) o carimbo da empresa e marca para gravar. Não mexe nas pranchas
+    /// que já existem.
+    pub fn definir_carimbo_da_empresa(&mut self, carimbo: Option<CarimboDaEmpresa>) {
+        if self.carimbo_da_empresa != carimbo {
+            self.carimbo_da_empresa = carimbo;
+            self.carimbo_da_empresa_alterado = true;
+        }
+    }
+
+    /// Carrega o carimbo da empresa dos dois arquivos da configuração (`json` e `dxf`). **Nunca
+    /// falha**: par que não confere, JSON estragado ou DXF que o leitor recusa viram um aviso (em
+    /// português) e o carimbo padrão continua valendo. `None` nos dois: não há carimbo da empresa,
+    /// sem aviso.
+    pub fn carregar_carimbo_da_empresa(
+        &mut self,
+        json: Option<&str>,
+        dxf: Option<&[u8]>,
+    ) -> Vec<String> {
+        self.carimbo_da_empresa = None;
+        self.carimbo_da_empresa_alterado = false;
+        match (json, dxf) {
+            (None, None) => Vec::new(),
+            (Some(j), Some(d)) => match CarimboDaEmpresa::ler(j, d) {
+                Ok(c) => {
+                    self.carimbo_da_empresa = Some(c);
+                    Vec::new()
+                }
+                Err(e) => vec![format!(
+                    "Não deu para ler o carimbo da empresa: {e}. As pranchas novas usam o carimbo \
+                     padrão."
+                )],
+            },
+            _ => vec![
+                "O carimbo da empresa está incompleto (falta o DXF ou a configuração dele). As \
+                 pranchas novas usam o carimbo padrão."
+                    .to_owned(),
+            ],
+        }
+    }
+
+    /// O que falta gravar do carimbo da empresa: `Some(Some(arquivos))` para gravar, `Some(None)`
+    /// para apagar os arquivos (a empresa voltou ao padrão), `None` se nada mudou. A marca só sai
+    /// com [`confirmar_gravacao_do_carimbo_da_empresa`](Self::confirmar_gravacao_do_carimbo_da_empresa).
+    pub fn tomar_carimbo_da_empresa_para_gravar(
+        &self,
+    ) -> Option<Result<Option<ArquivosDoCarimbo>, String>> {
+        if !self.carimbo_da_empresa_alterado {
+            return None;
+        }
+        Some(match &self.carimbo_da_empresa {
+            Some(c) => c.para_gravar().map(Some).map_err(|e| e.to_string()),
+            None => Ok(None),
+        })
+    }
+
+    /// Falta gravar (ou apagar) o carimbo da empresa no disco.
+    pub fn carimbo_da_empresa_alterado(&self) -> bool {
+        self.carimbo_da_empresa_alterado
+    }
+
+    /// A gravação deu certo: tira a marca.
+    pub fn confirmar_gravacao_do_carimbo_da_empresa(&mut self) {
+        self.carimbo_da_empresa_alterado = false;
+    }
+
     // ------------------------------------------------------------------ penas, exportar, imprimir
 
     /// As tabelas de penas da empresa (só leitura).
@@ -1357,6 +1469,26 @@ impl EstadoDaPrancha {
             versao,
             &mut self.cache,
             self.tabelas.da_empresa(),
+            &PedidoDeExportacao {
+                quais,
+                como,
+                hoje: self.hoje.clone(),
+            },
+        )
+    }
+
+    /// Gera o(s) DXF(s) do pedido (um layout por prancha; a data de hoje é a de
+    /// [`definir_hoje`](Self::definir_hoje)). Os avisos vêm junto para a tela mostrar **antes de
+    /// gravar**.
+    pub fn exportar_dxf(
+        &mut self,
+        mundo: &Mundo<'_>,
+        quais: Quais,
+        como: ComoSai,
+    ) -> Result<SaidaDeDxfs, String> {
+        self.sincronizar(mundo);
+        gerar_dxfs(
+            mundo.projeto,
             &PedidoDeExportacao {
                 quais,
                 como,

@@ -1361,6 +1361,50 @@ fn a_gpu_repete_a_mesma_imagem_e_continuar_da_o_mesmo_que_fazer_de_uma_vez() {
 }
 
 #[test]
+fn mais_de_64_passadas_num_acumular_dao_a_mesma_imagem_que_em_duas_chamadas() {
+    // N5 (G2 do PR 45): acima de PASSADAS_POR_COMANDO o envio vai em vários comandos, e o número da
+    // amostra do 2º tem de continuar o do 1º (se repetisse os do 1º, a imagem seria outra).
+    let (_g, aberto, caminho) = precisa_de_compute!();
+    let cen = cozinha();
+    let bvh = montar(&cen.cena, None, &opcoes_bvh()).expect("monta");
+    let fontes = FontesDeLuz::de_opcoes(&cen.opcoes, bvh.origem, 512);
+    let limites = LimitesDeEnvio::do_dispositivo(&aberto.dispositivo);
+    let na_gpu = BvhNaGpu::enviar(&aberto.dispositivo, &bvh, limites).expect("cabe");
+    let f = FontesNaGpu::enviar(&aberto.dispositivo, &fontes).expect("fontes");
+    let cfg = ConfigGpu {
+        largura: 16,
+        altura: 12,
+        opcoes: OpcoesCaminho::default(),
+        demodular: false,
+    };
+    let rodar = |levas: &[u32]| {
+        let mut acc = AcumuladorGpu::novo(&aberto.dispositivo, 16, 12, limites).expect("cabe");
+        for n in levas {
+            caminho
+                .acumular(
+                    &na_gpu,
+                    &f,
+                    &mut acc,
+                    &cfg,
+                    &Primario::Camera(&cen.camera),
+                    *n,
+                )
+                .expect("acumula");
+        }
+        acc.ler(&aberto.dispositivo, &aberto.fila).expect("lê")
+    };
+    let total = PASSADAS_POR_COMANDO + 6;
+    let de_uma_vez = rodar(&[total]);
+    assert_eq!(de_uma_vez.amostras, total);
+    assert_eq!(
+        de_uma_vez,
+        rodar(&[PASSADAS_POR_COMANDO, 6]),
+        "{total} num acumular (2 comandos) dá o mesmo que 64 + 6 em duas chamadas"
+    );
+    assert!(de_uma_vez.indireta.iter().any(|v| *v > 0.0));
+}
+
+#[test]
 fn zerar_o_acumulador_recomeca_do_zero() {
     let (_g, aberto, caminho) = precisa_de_compute!();
     let cen = cozinha();

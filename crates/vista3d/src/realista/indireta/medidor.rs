@@ -75,6 +75,25 @@ struct Partilhado {
     descartadas: AtomicU64,
 }
 
+impl Partilhado {
+    /// Reserva um slot livre (o primeiro) e grava nele as passadas e a **ordem de envio** do comando
+    /// (N5 do PR 45: `coletar` lê em ordem de envio, e sem a ordem gravada a medida velha vale
+    /// sobre a nova). Sem GPU, para testar.
+    fn reservar(&self, passadas: u32) -> Option<usize> {
+        for (slot, e) in self.estado.iter().enumerate() {
+            if e.compare_exchange(LIVRE, GRAVADO, Ordering::AcqRel, Ordering::Acquire)
+                .is_ok()
+            {
+                self.passadas[slot].store(passadas.max(1), Ordering::Relaxed);
+                let ordem = self.proximo_envio.fetch_add(1, Ordering::Relaxed);
+                self.envio[slot].store(ordem, Ordering::Relaxed);
+                return Some(slot);
+            }
+        }
+        None
+    }
+}
+
 /// O par de buffers e o `QuerySet` das consultas de tempo.
 pub struct MedidorDeGpu {
     conjunto: wgpu::QuerySet,
@@ -145,20 +164,9 @@ impl MedidorDeGpu {
     /// Reserva um slot livre para um comando de `passadas` passadas, ou `None` se todos estão em
     /// voo (o comando segue sem medida).
     pub fn reservar(&self, passadas: u32) -> Option<Reserva> {
-        for (slot, e) in self.partilhado.estado.iter().enumerate() {
-            if e.compare_exchange(LIVRE, GRAVADO, Ordering::AcqRel, Ordering::Acquire)
-                .is_ok()
-            {
-                self.partilhado.passadas[slot].store(passadas.max(1), Ordering::Relaxed);
-                let ordem = self
-                    .partilhado
-                    .proximo_envio
-                    .fetch_add(1, Ordering::Relaxed);
-                self.partilhado.envio[slot].store(ordem, Ordering::Relaxed);
-                return Some(Reserva { slot });
-            }
-        }
-        None
+        self.partilhado
+            .reservar(passadas)
+            .map(|slot| Reserva { slot })
     }
 
     /// As bordas do passe de compute, para `ComputePassDescriptor::timestamp_writes`.
@@ -319,6 +327,40 @@ mod testes {
         assert_eq!(ns_por_passada(0, 100, 1.0, 0), None);
         // Mais de uma hora por passada: contador quebrado.
         assert_eq!(ns_por_passada(0, u64::MAX / 2, 1.0, 1), None);
+    }
+
+    #[test]
+    fn reservar_grava_as_passadas_e_a_ordem_de_envio_crescente_mesmo_reusando_slot() {
+        let p = Partilhado::default();
+        let a = p.reservar(4).expect("slot");
+        let b = p.reservar(7).expect("slot");
+        assert_eq!((a, b), (0, 1));
+        assert_eq!(p.passadas[a].load(Ordering::Relaxed), 4);
+        assert_eq!(p.passadas[b].load(Ordering::Relaxed), 7);
+        // O slot 0 é liberado (lido) e o 3º comando o ocupa: o índice é menor, a ordem é maior.
+        p.estado[a].store(LIVRE, Ordering::Release);
+        let c = p.reservar(0).expect("slot");
+        assert_eq!(c, 0);
+        assert_eq!(
+            p.passadas[c].load(Ordering::Relaxed),
+            1,
+            "zero conta como 1"
+        );
+        let (ea, eb, ec) = (
+            p.envio[a].load(Ordering::Relaxed),
+            p.envio[b].load(Ordering::Relaxed),
+            p.envio[c].load(Ordering::Relaxed),
+        );
+        assert!(
+            ec > eb,
+            "o comando novo (slot 0) é mais novo que o do slot 1: {ec} {eb} {ea}"
+        );
+        // Todos em voo: sem slot.
+        let mut ultimo = None;
+        for _ in 0..SLOTS {
+            ultimo = p.reservar(1);
+        }
+        assert_eq!(ultimo, None);
     }
 
     #[test]

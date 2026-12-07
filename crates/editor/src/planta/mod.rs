@@ -42,6 +42,7 @@
 //! - **Arrastar uma alça** aplica **uma vez**, ao soltar (um passo de desfazer); a prévia durante
 //!   o arrasto é o esboço do `cad2d`, que não toca no documento. Não é preciso grupo do histórico.
 
+pub mod alvo;
 pub mod desenho2d;
 pub mod ferramentas;
 pub mod linha;
@@ -64,11 +65,12 @@ use cad2d::comandos::MemoriaDosComandos;
 use cad2d::selecao::Selecao;
 use modelo::{Ambiente, Desenho2D, Entidade2D, Id, Ponto2D};
 
+pub use alvo::AlvoDaEdicao;
 pub use ferramentas::Ferramenta2D;
 pub use linha::{Linha, LinhaDeComando, TipoDeLinha};
 pub use maquina::{ParametrosDaAbertura, ParametrosDeConstrucao};
 pub use modos::{EntradaDinamica, MIRA_MAXIMA, MIRA_PADRAO, Modos, TeclaDeComando};
-pub use mundo::{Executado, Mundo, executar_lote};
+pub use mundo::{DestinoDoLote, Executado, Mundo, executar_lote, executar_lote_em};
 pub use quadro::{AlcaVisivel, CaixaDeSelecao, GradeVisivel, MarcadorDeCaptura, Quadro};
 pub use seletor::OpcaoDeVista;
 pub use verbos::{Analise, ModoAlternavel, Verbo, analisar};
@@ -158,6 +160,10 @@ pub struct Planta {
     reconstrucoes_do_cache: u64,
     cache_gerada: Option<(ChaveGerada, VistaGeradaPronta)>,
     erro_da_vista: Option<String>,
+    /// Onde os comandos caem (o desenho livre, o papel de uma prancha ou uma vista).
+    alvo: AlvoDaEdicao,
+    /// A caixa que `ZOOM E` enquadra no lugar do conteúdo (a folha, na prancha).
+    area_de_enquadramento: Option<(Ponto2D, Ponto2D)>,
 }
 
 impl Default for Planta {
@@ -201,10 +207,26 @@ impl Planta {
             reconstrucoes_do_cache: 0,
             cache_gerada: None,
             erro_da_vista: None,
+            alvo: AlvoDaEdicao::Livre,
+            area_de_enquadramento: None,
         };
-        p.linha
-            .info("Planta: digite um comando (L, C, PL, REC, M, CO, E...) ou use a barra.");
+        p.dizer_onde_esta("Planta");
         p
+    }
+
+    /// A linha de comando diz onde os comandos caem: `onde: digite um comando (...)`. A aba
+    /// Prancha usa "Prancha" (o papel) e "Vista «nome»" (dentro de uma janela).
+    pub fn dizer_onde_esta(&mut self, onde: &str) {
+        self.linha.info(format!(
+            "{onde}: digite um comando (L, C, PL, REC, M, CO, E...) ou use a barra."
+        ));
+    }
+
+    /// Como [`dizer_onde_esta`](Self::dizer_onde_esta), apagando antes as mensagens que já havia
+    /// (para quem acaba de criar a planta e não quer a frase da aba Planta).
+    pub fn recomecar_dizendo_onde_esta(&mut self, onde: &str) {
+        self.linha.limpar_mensagens();
+        self.dizer_onde_esta(onde);
     }
 
     // ------------------------------------------------------------------ leitura

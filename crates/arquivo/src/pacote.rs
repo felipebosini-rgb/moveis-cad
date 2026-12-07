@@ -576,6 +576,14 @@ fn conferir_limites(entradas: &[Entrada], limites: &Limites) -> Result<(), ErroP
     Ok(())
 }
 
+/// A versão do formato que o `manifesto.json` das entradas diz (antes de qualquer conversão), se
+/// o manifesto existe e tem versão. Não valida mais nada: quem lê o pacote de verdade é
+/// [`Pacote::de_entradas_lidas`].
+pub(crate) fn versao_do_manifesto(entradas: &[Entrada]) -> Option<u32> {
+    let m = entradas.iter().find(|e| e.nome == NOME_MANIFESTO)?;
+    ler_cabeca_do_manifesto(&m.bytes).ok().map(|(_, v)| v)
+}
+
 /// Lê do manifesto só o necessário para decidir se abre: o nome do formato e a versão. O
 /// resto pode ser de uma versão futura e só é lido depois das conversões.
 fn ler_cabeca_do_manifesto(bytes: &[u8]) -> Result<(Value, u32), ErroPacote> {

@@ -61,6 +61,9 @@ impl Olhar {
 }
 
 fn texto_do_titulo(c: &mut Construtor<'_>, base: modelo::Uuid, x: f64, y: f64, titulo: &str) {
+    if !c.p.titulo {
+        return;
+    }
     let altura = 3.5 * c.p.escala_valida();
     let id = c.id(base, "titulo", 0);
     c.texto(id, (x, y), altura, titulo, 0.0, (1, 0));

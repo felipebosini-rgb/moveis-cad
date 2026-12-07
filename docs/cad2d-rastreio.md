@@ -3405,6 +3405,211 @@ passam aqui; M8 só mudou texto, e o teste novo do bit trava o comportamento). *
 - **M6**: não se sabe em qual campo o AutoCAD grava o apêndice; se for só em `linepattern_size` (que o leitor já
   ignora), o impacto é nulo.
 
+## Etapa 6C, parte 1 (núcleo da aba Prancha, sem tela)
+
+Entrega o **núcleo sem Slint** da aba Prancha (briefing `cad2d-etapa6/6c/briefing-6c.md`, parte 1). A tela, os
+diálogos `rfd` e a fiação no `main.rs` são a **parte 2**. **A versão do formato `.axarq` continua a v4**; nenhuma
+dependência nova; `cad2d` continua compilando para `wasm32`.
+
+### O que entrega
+
+- **`editor::prancha`** (novo; mapa e API para a tela na doc do módulo `prancha/mod.rs`):
+  - `janela`: geometria pura da janela no papel (retângulo, alças, mover e redimensionar presos à folha, tamanho
+    inicial, conversão papel <-> vista, `centro_vista_para_ponto` do O6).
+  - `operacoes`: criar/renomear/numerar/apagar prancha, formato, tabela de penas da prancha, carimbo (campos livres,
+    revisão, data), vistas nomeadas (criar, do seletor, renomear, escala, apagar em cascata, religar cotas), janelas
+    (criar, mover, redimensionar, travar, trocar de vista, enquadrar, ajustar, apagar), listas para os painéis.
+    **Uma operação = um passo do desfazer único**; recusa = `Err(texto)` sem rastro no histórico.
+  - `tabelas`: `GerenciadorDeTabelas` (criar, duplicar, renomear, descrever, apagar, editar pena, importar `.ctb` com o
+    relatório do leitor, texto JSON de entrada e saída que **nunca falha**).
+  - `saida`: `gerar_pdfs` (todas/marcadas, um PDF ou um por prancha, data de hoje como parâmetro, avisos antes de
+    gravar), `preparar_impressao`, `nome_do_temporario`, `e_temporario_do_programa`, `comando_de_abrir` (puro).
+  - `estado`: `EstadoDaPrancha` (na `Sessao`: `prancha()` e `prancha_com()`): prancha ativa, ferramenta, janela
+    selecionada, mover/redimensionar com o mouse, zoom/100%/enquadrar, `montar()` em cache, `quadro()`, entrar e sair
+    da vista, "mostrar espessuras", tabelas, exportar e imprimir.
+- **`editor::planta::AlvoDaEdicao`** (`Livre`, `Papel`, `Vista`): os comandos da etapa 5 passam a desenhar na folha
+  da prancha (mm de papel) e dentro de uma vista (coordenadas do modelo, desenho livre dela). O lote de comandos
+  grava no desenho certo e **religa as cotas da vista no mesmo passo do desfazer** (pendência do 6A).
+- **`cad2d`**: `estado_e_documentos_da_vista` (para a captura de pontos dentro da vista); O4 corrigido.
+- **`arquivo`/`app`**: O1 (aviso de arquivo de versão anterior). **`app`**: `tabelas_disco` e `saida_disco`.
+
+### Decisões
+
+1. **Reaproveitar a `Planta` em vez de copiá-la.** `EstadoDaPrancha` tem **uma `Planta` própria** com um
+   `AlvoDaEdicao`. A visão da `Planta` é a mestra: em mm de papel no `Papel`; em unidades da vista no `Vista`
+   (`escala_vista = escala_papel * denominador`). Assim linha de comando, ortogonal, captura, seleção, alças e tudo da
+   etapa 5 valem sem duplicar. `PAREDE` e `ABERTURA` são **recusadas** fora do desenho livre (não existem no papel).
+2. **Entrar na vista** (duplo clique, como o MSPACE): só em janela com vista existente, ligada e **sem giro** (o
+   desenho na vista usaria um eixo girado em relação à tela). Esc, na ordem: arrasto, comando, seleção, ferramenta de
+   pôr vista, **sair da vista**, janela selecionada.
+3. **Altura de texto e hachura na vista**: texto padrão `2,5 mm × denominador` e escala de hachura = denominador (O5),
+   para o que se desenha na vista sair com o tamanho de papel de uma anotação normal.
+4. **Apagar vista**: continua a regra do 6A (a janela **fica** na folha, só com a borda, e a montagem avisa);
+   desfazer traz tudo de volta num passo. Entrar numa janela assim é recusado.
+5. **Janela travada** não move, não redimensiona, não troca de vista, não muda o enquadramento e não é apagada;
+   a recusa acontece antes de tocar no desenho. Destravar é um passo do desfazer.
+6. **A escala é da vista** (`mudar_escala_da_vista`): as janelas da vista ganham a `altura_vista` coerente.
+7. **Tabelas de penas são configuração da empresa, fora do desfazer.** Renomear uma tabela leva as pranchas que a
+   usavam num passo (só o das pranchas). Prancha com tabela que não existe: aviso e padrão (`resolver_tabela`), e a
+   exportação avisa também. As prontas não se editam; o nome delas é reservado (a importada ganha " (2)").
+8. **Arquivo de tabelas** (`app::tabelas_disco`): gravação atômica (temporário ao lado, `sync_all`, `rename`); arquivo
+   estragado nunca derruba nem some: as prontas valem, as tabelas boas do arquivo ficam, o aviso volta para a tela e
+   uma cópia vai para `tabelas_de_penas.estragado.json` antes da próxima gravação. Se gravar falha, a marca de alterado
+   volta (`remarcar_para_gravar`).
+9. **Imprimir pelo PDF** (decisão do Felipe): `<temp>/axiordos-impressao-<pid>-<sequência>-<nome>.pdf` criado com
+   `create_new`; antes de imprimir, apaga só os do programa com mais de 24 h (sem seguir ligação simbólica);
+   `explorer.exe` no Windows (sem `cmd`, que interpreta `&`, `^`, `%`), `open` no macOS, `xdg-open` no Linux, com
+   caminho absoluto. Aviso: "Imprima em tamanho real (100%), sem ajustar à página".
+10. **Exportar é determinístico**: a data de hoje entra como parâmetro (`definir_hoje`), nunca lida do relógio no
+    núcleo; os mesmos bytes para a mesma entrada (teste).
+11. **100% = 96 dpi** (`PIXELS_POR_MM_A_100 = 96/25,4`): a folha aparece em tamanho real num monitor de 96 dpi; a tela
+    pode escalar pelo fator do sistema.
+12. **O4 do 6A**: `area_visivel` da prancha chegava em unidades do desenho (m) e era comparada com mm; agora
+    `cruza` converte (`mm_por_unidade`). Teste que falhava antes: `area_visivel_em_mm_com_o_desenho_da_prancha_em_metros`.
+13. **O1 do 6A**: `Aviso::ArquivoDeVersaoAnterior { arquivo, programa }` ao abrir arquivo cujo manifesto tem versão
+    menor que a atual, sem mexer na `VERSAO_FORMATO`.
+14. **O6 do 6A**: `centro_vista_para_ponto` (o `centro_vista` é o ponto já girado).
+
+### Testes
+
+- `editor/tests/prancha_sessao.rs` (14): A3 com planta 1:50 e elevação 1:25 (parede de 5000 mm = 100 mm e 200 mm de
+  papel), PDF determinístico (um/vários, marcadas, data inválida, impressão), **cada operação = um passo** (desfaz e
+  refaz todos), janela travada sem rastro, mouse (mover e redimensionar, um passo cada), clique sem arrastar não gasta
+  desfazer, vista apagada com janela na folha, vista que sumiu, tabela ausente, tabelas da empresa (renomear leva as
+  pranchas), entrar na vista, janela girada, desfazer pela sessão com a prancha aberta, zoom e espessuras.
+- `editor/tests/prancha_edicao.rs` (4): comando na vista religa a cota e **um desfazer** desfaz comando e religação;
+  comando no papel; PAREDE recusada; Esc e janela travada.
+- Unitários em `editor::prancha::{janela,operacoes,tabelas,saida}` (incluindo `.ctb` mínimo, `.ctb` hostil e arquivo
+  de tabelas estragado) e em `app::{tabelas_disco,saida_disco}` (12).
+
+### Pendências (parte 2 e depois)
+
+- **Tela Slint** da aba Prancha (lista de pranchas e vistas, painel de carimbo, painel de janela, janela de penas,
+  diálogo de exportação) e a fiação no `main.rs`; chamar `tabelas_disco::carregar` ao abrir e `gravar_se_mudou` depois
+  de cada edição; remover os `#[allow(dead_code)]` de `saida_disco` e `tabelas_disco` quando a tela os usar.
+- **Renderização**: pintar `MontadaDaPrancha.exibicao` (com a tabela de penas e `espessura_na_tela_mm`) e o
+  `QuadroDaPrancha` (alças, prévia do arrasto, janelas) no renderizador 2D.
+- **[CONFERIR]** abrir o PDF impresso no Windows (`explorer.exe` abre no app padrão de PDF; não foi possível testar
+  aqui) e a impressão em tamanho real numa impressora de verdade.
+- **[CONFERIR com .ctb real do Felipe]** a importação pela janela de penas (os testes usam um `.ctb` mínimo sem
+  compressão).
+- Entrar numa janela **girada** é recusado; se o Felipe quiser desenhar em vista girada, é decisão nova.
+
+## Etapa 6C, parte 2 (tela da aba Prancha)
+
+### O que entrega
+
+- **Aba Prancha** (`app/ui/prancha.slint`, global `PranchaUi`, fiação em `app/src/prancha_ui.rs` e `main.rs`): painel
+  esquerdo (264 px) com a lista de pranchas, "+ Nova prancha" (nome e formato; o formato inicial é A3 paisagem), as vistas
+  nomeadas (criar pelo seletor da aba Planta, renomear, escala, apagar, pôr na folha) e a vista selecionada; painel
+  direito (320 px) com as abas Prancha (nome, número, formato, tabela de penas, Exportar PDF, Imprimir, Tabelas de penas,
+  apagar), Janela (vista, tamanho, escala, travar, apagar, entrar na vista) e Carimbo (campos manuais editáveis; campos
+  automáticos somente leitura).
+- **Desenho da folha** pelo renderizador 2D (`vista3d::desenho2d`): folha, moldura, carimbo, janelas com a vista recortada,
+  alças, prévia do arrasto, espessuras reais da tabela de penas com o botão "Espessuras" (desligado por padrão), 100% e
+  "Ajustar à tela".
+- **Teclado** pelo `teclado.rs` (`Foco::Prancha`, mesmas regras da Planta; `foco_da_aba`): a linha de comando vale no papel
+  e dentro da vista (nesta, em mm do modelo, pela `TransformacaoDaVista`). Esc fecha primeiro o diálogo aberto; sem diálogo, vale
+  a regra do núcleo (sai da vista, larga a ferramenta). Tudo se faz só com mouse ou só com teclado.
+- **Tabelas de penas da empresa** (`tabelas_de_penas.json` em `XDG_CONFIG_HOME/AxiordosArq`): carregadas ao abrir,
+  gravadas depois de cada edição (escrita atômica; arquivo inválido: tabelas prontas, aviso e cópia do arquivo). Janela
+  de edição: criar, duplicar, renomear, apagar, editar pena por faixa de ACI, importar `.ctb` (rfd) com os avisos do leitor.
+- **Exportar PDF**: escolher quais pranchas, um PDF só ou um por prancha, avisos conferidos antes de gravar (por exemplo, tabela
+  de penas que não existe; a prancha sai com a padrão), rfd para o destino. **Imprimir**: gera o PDF temporário, abre no leitor do sistema e avisa
+  "imprima em tamanho real (100%)".
+- `#[allow(dead_code)]` de `saida_disco` e `tabelas_disco` removidos.
+- Núcleo (`editor`): `extensao_da_vista`/`alargar_extensao` (a janela nova leva folga de 5 mm de papel em volta e 12 mm
+  embaixo, onde ficam o título da vista e a linha "ESC. 1:n"), `entrar_na_vista` cancela o arrasto pendente, `rgb_do_aci`.
+
+### Decisões
+
+- Rodapé e paleta compartilhados com a Planta (`planta-*`), para a aba parecer do mesmo programa.
+- Selecionar uma janela seleciona a vista dela na lista (e o contrário não move nada).
+- Nome em branco é recusado; **nomes de vista repetidos são aceitos** (a vista é identificada pelo id, não pelo nome).
+- Duplo clique = dois cliques em até 400 ms e 6 px (a Slint não entrega o contador de cliques). O primeiro clique de um
+  duplo clique começa um arrasto; `entrar_na_vista` o cancela (bug achado nas capturas: a janela andava ao entrar).
+- Os painéis e as mensagens espelham o estado no `BeforeRendering`; propriedade mudada ali só aparece no quadro seguinte,
+  por isso `espelhar` devolve `bool` e o `main` pede outro redesenho.
+- `.ctb` importado leva o nome do arquivo, a menos que se digite outro nome. Limite de 16 MiB por `.ctb`.
+- Ganchos só de depuração (compilados fora do release), para os testes e as capturas: `AXIORDOS_TESTE_PDF`,
+  `AXIORDOS_TESTE_PASTA_PDF`, `AXIORDOS_TESTE_CTB`, `AXIORDOS_TESTE_SEM_LEITOR`, `AXIORDOS_TESTE_ABA=prancha`,
+  `AXIORDOS_TESTE_PRANCHA=montada|janela|dentro|penas|exportar|imprimir`, `AXIORDOS_TESTE_PRANCHA_PAINEL=n`,
+  `AXIORDOS_TESTE_JANELA=LxA`.
+- Capturas reais: Xvfb + lavapipe (`SLINT_WGPU_CPU=1`, `VK_ICD_FILENAMES=/opt/lavapipe/lvp_icd.json`), com eventos
+  de mouse e teclado (xdotool, depois de `windowfocus`) e `HOME`/`XDG_CONFIG_HOME` limpos a cada rodada (sobra de
+  recuperação e de tabelas muda o resultado).
+
+### Testes
+
+- `app::prancha_teste` (25): mesa simulada de mouse e teclado, com a A3 montada (planta 1:50 e elevação sul 1:25),
+  seleção e arrasto, entrar e sair da vista, cota à mão com um desfazer, exportação (um PDF e um por prancha, sem
+  sobrescrever), impressão, importação de `.ctb`, persistência das tabelas, duplo clique com a mão tremendo.
+- `editor/tests/prancha_desenho2d.rs` ganhou a folga da janela nova e o arrasto cancelado ao entrar na vista.
+
+### Pendências
+
+- **[CONFERIR no Windows]** abrir o PDF no leitor padrão e imprimir em tamanho real numa impressora de verdade
+  (a abertura do leitor não pôde ser exercitada no sandbox; os testes usam `AXIORDOS_TESTE_SEM_LEITOR`).
+- **[CONFERIR com .ctb real do Felipe]** a importação (a captura e os testes usam um `.ctb` mínimo).
+- Não há diálogo de impressão nativo: a impressão passa pelo leitor de PDF (decisão do briefing).
+- O texto do carimbo não é cortado na célula: um título comprido ("Cozinha: planta e elevação") encosta na borda direita
+  do campo Título no PDF. Vem do carimbo da etapa 6A; resolver com ajuste de altura/largura do texto.
+- Entrar numa janela **girada** continua recusado (decisão da parte 1).
+
+## Correções da revisão do PR 6C
+
+Revisão independente: `cad2d-etapa6/6c/revisao-pr6c.md` (veredito "mesclar após correções"). Todas as correções abaixo têm
+teste; o `.axarq` continua **v4** (nada novo no arquivo, nenhuma dependência nova).
+
+| Achado | O que mudou | Teste |
+|---|---|---|
+| **I1** planta sem título nem escala | A montagem da prancha (`cad2d::prancha`, módulo `titulos`) escreve **embaixo de cada janela de vista** o nome que o usuário deu à vista (3,5 mm) e "ESC. 1:n" (2,5 mm), centrados, na faixa de 12 mm que a janela nova já reserva, camada `AX-TITULO-VISTA`. Vale para planta, elevação, corte e detalhe. Nome comprido diminui até 55% e termina em `...`; janela com menos de 12 mm de altura leva uma linha só; com menos de 5 mm, nada; janela indisponível, desligada ou fora da área visível não leva. O título genérico do gerador das verticais ("ELEVAÇÃO" / "ESC. 1:n") fica **desligado na prancha** (`ParametrosVista::titulo`, `true` por padrão, `false` em `gerar_vista`): não duplica, e fora da prancha o gerador escreve como antes | `cad2d/tests/prancha_titulos.rs` (8): nome e escala da planta e da elevação dentro da faixa e centrados, "ESC. 1:50" e "ESC. 1:25" uma vez cada com o carimbo em "Indicadas", sem "ELEVAÇÃO" na prancha e com ele fora dela, opção desligada, nome comprido, janela baixa, indisponível |
+| **I2** "File exists" ao imprimir | `gravar_temporario` tenta `-2`, `-3`... (até 1000) quando o nome existe, sempre com `create_new`; o nome continua com o prefixo e o `.pdf` do programa, então a limpeza dos antigos também apaga os numerados | `saida_disco`: duas sessões com a mesma prancha imprimem as duas, ligação simbólica no nome não é seguida |
+| **M1** trocar o formato com janela fora | `mudar_formato` traz as janelas **destravadas** para dentro da folha nova (o centro anda o mínimo, o tamanho não muda), **no mesmo passo** do desfazer, e devolve o aviso para a tela ("N janela(s) foram trazidas…"; "A(s) janela(s) travada(s) … ficaram fora"). Nenhuma janela se perde. Além disso a montagem avisa de **toda** janela que passa da borda da folha (`JanelaForaDaFolha`), cobrindo a travada | `editor/tests/prancha_revisao_6c.rs`, `cad2d/tests/prancha_titulos.rs` |
+| **M2** renomear tabela e desfazer | Em projeto **somente leitura** a renomeação é recusada antes de mexer em qualquer coisa. O desfazer/refazer do passo "Renomear tabela de penas" **leva a tabela junto**: a sessão lembra as renomeações que mudaram pranchas e, quando o estado das pranchas muda (desfazer, refazer), renomeia a tabela de volta/adiante, olhando só o estado. Assim a prancha nunca aponta para uma tabela que não existe. A tela avisa que pranchas de **outros projetos** com o nome antigo passam a usar a padrão | idem (desfazer e refazer; somente leitura) |
+| **M3** teste abria o leitor de PDF | `imprimir_com` recebe o executor (`&dyn Fn(&ComandoDeAbrir)`); o teste usa um executor falso que só guarda o comando, em pasta própria apagada no fim. O modo `AXIORDOS_TESTE_SEM_LEITOR` passou a usar o mesmo caminho (com limpeza) e um executor que não faz nada; os roteiros de captura mudam `TMPDIR` para uma pasta própria e a apagam | `saida_disco` |
+| **M4** "100%" em tela com escala do sistema | `EstadoDaPrancha::definir_fator_da_tela` (chamado a cada quadro com o `scale_factor`); `zoom_100` e o rótulo do zoom usam 96 dpi **lógicos** x fator, em pixels físicos. A 150% a folha a "100%" tem 150% de pixels físicos | `cem_por_cento_usa_pixels_logicos_vezes_o_fator_da_tela` |
+| **M5** prancha sem desenho | `Sessao::com_projeto` dá o desenho às pranchas que vieram sem, **na abertura, fora do histórico**; abrir a aba não grava passo e não marca "alterado". Em `sincronizar`, se o desenho do alvo `Papel` some (desfazer pela barra), o alvo é refeito; sem desenho, a prancha é largada com a mensagem "A prancha ficou sem desenho…" (nunca fica apontando para o que não existe). `ativar` ainda cria o desenho se faltar (rede de segurança) | idem |
+| **M6** duas instâncias apagam as tabelas | **Escolhi mesclar na gravação** em vez de gravar só o alterado e sem trava de instância única: antes de gravar relê o arquivo e junta o que **esta instância mudou** desde que leu ou gravou (tabelas novas/editadas entram no lugar da de mesmo nome; as apagadas e as renomeadas saem) com o que o arquivo tem agora; as da outra instância ficam. Depois de gravar, o resultado vale também na memória. Arquivo que não se aproveita: valem as desta instância. Se a gravação falha, nada se perde (a marca de alterado volta e a mesclagem se repete). Limite: as duas mexerem na **mesma** tabela, a última a gravar vence | `GerenciadorDeTabelas::tomar_para_gravar_mesclando`; `duas_instancias_*` (editor, `tabelas_disco`, `prancha_teste`) |
+| **M7** `.ctb` pela tela | `ler_arquivo_do_ctb`: só arquivo regular (pasta, FIFO e `/dev/zero` recusados antes de abrir, e conferido de novo com o arquivo aberto), leitura com `take(16 MiB + 1)` | `ctb_so_de_arquivo_regular_e_com_limite_de_leitura` |
+| **M8** doc trocada | `versao_do_manifesto` foi para cima da documentação de `ler_cabeca_do_manifesto`; cada função tem a sua | só comentário (sem teste) |
+| **O1** zumbi | `iniciar` guarda o `Child` numa thread pequena que faz `wait()`; `executar` usa `iniciar` | `o_processo_filho_e_recolhido_e_nao_vira_zumbi` (some do `/proc`) |
+| **O2** temporário da gravação atômica | `criar_sem_sobrescrever` (`create_new`, nome `.<pid>.<sequência>.<k>.tmp`, próximo número se existe, teto de 1000); vale também para o PDF exportado | `temporario_da_gravacao_nao_segue_ligacao_simbolica_e_tem_nome_unico`, `criar_sem_sobrescrever_tem_teto_de_tentativas` |
+| **O5** "Planta: digite um comando" | A linha de comando da aba Prancha diz "Prancha:" e, dentro de uma janela, "Vista «nome»:"; a aba Planta continua com "Planta:" | `a_linha_de_comando_da_prancha_diz_prancha_e_depois_vista_com_o_nome` |
+| **O6** gravação de tabelas que falhou | Nova tentativa a cada tique da janela (no máximo uma vez a cada 5 s depois de uma falha) e **ao fechar** o programa (tenta já); só avisa quando consegue | `gravacao_de_tabelas_que_falhou_e_tentada_de_novo_sem_nova_edicao_e_ao_fechar` |
+
+### O4: bordas das janelas no PDF (decisão pendente de confirmação do Felipe)
+
+As bordas das janelas **não saem mais no PDF nem na impressão** e continuam aparecendo na tela (como a viewport numa camada
+que não imprime, o `Defpoints` do AutoCAD). A montagem tem `OpcoesDaPrancha::bordas_das_janelas` (`true` na tela, `false`
+em `saida.rs`, que serve o PDF e a impressão) e tira as primitivas da entidade janela e do contorno que a recorta. Foi feito
+na montagem, e não por `Camada::imprime`, porque o PDF não lê esse campo da camada. **Falta o Felipe confirmar** que é
+assim que ele quer (a alternativa é "imprimir a borda" como opção por janela ou por prancha, desligada por padrão); voltar
+atrás é trocar uma linha em `saida.rs`.
+Teste: `cad2d/tests/prancha_titulos.rs` (a borda aparece na tela e some no papel, o resto fica igual) e
+`o_pdf_e_a_impressao_saem_sem_a_borda_das_janelas_e_com_o_nome_da_vista` (`editor`).
+
+### O3: `explorer.exe` e caminhos com vírgula
+
+**[CONFERIR no Windows]** O `explorer.exe` trata a vírgula como separador de opções (`/select,`); com a pasta temporária de um
+usuário "Silva, J" o PDF pode não abrir. Nada mudou no código. Testar com uma pasta temporária com espaço, vírgula e acento;
+se falhar, a alternativa sem dependência é `rundll32.exe url.dll,FileProtocolHandler <caminho>`.
+
+### Ouros
+
+Nenhum ouro mudou: `tests/ouro_pdf/prancha_ouro.pdf` é uma prancha montada à mão (não passa pelo gerador de vistas nem pela
+montagem de janelas de vista), e os testes das vistas verticais usam o gerador com `titulo: true` (o padrão). Os testes que
+medem a prancha (`prancha_aceite`, `prancha_hostil`, `saida_pdf_aceite`) continuam iguais: o título entra numa camada nova
+(`AX-TITULO-VISTA`) e fora do recorte das janelas, então as caixas das camadas que eles medem não mudam. O que mudou de
+conteúdo foi o PDF de exemplo e a captura 01 (regeneradas).
+
+### Capturas e PDF regenerados
+
+`telas/01-prancha-a3-planta-e-elevacao.png` e `pdf/prancha-a3-cozinha.pdf`, do programa de verdade (Xvfb :99, lavapipe,
+`SLINT_WGPU_CPU=1`, `HOME`, `XDG_CONFIG_HOME` e `TMPDIR` limpos). Conferido por fora (`pdftotext`, `pdftoppm`): "Planta baixa /
+ESC. 1:50" e "Elevação Sul / ESC. 1:25" embaixo das janelas, carimbo em "Indicadas", sem bordas de janela. As capturas 02 a 07
+**não** foram refeitas: ainda mostram a linha "Planta: digite um comando…" e a faixa vazia de antes.
+
 ## Entidades que o leitor não lê
 
 Entram na lista de "Entidades não lidas nesta versão (tipo: quantidade)" dos avisos e não são

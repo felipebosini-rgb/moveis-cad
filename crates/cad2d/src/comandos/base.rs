@@ -120,14 +120,16 @@ impl Regras {
         if e.comuns.invisivel {
             return Situacao::Oculta(e.comuns.camada.clone());
         }
+        let da_camada = self.mapa.get(&e.comuns.camada.to_lowercase());
+        // Camada desligada ou congelada vem antes da janela travada: o contorno numa camada
+        // desligada (prática comum) continua fora do que se seleciona, como antes da 6A.
+        if let Some(&(_, true)) = da_camada {
+            return Situacao::Oculta(e.comuns.camada.clone());
+        }
         if self.contornos_travados.contains(&e.id) {
             return Situacao::JanelaTravada;
         }
-        if self.mapa.is_empty() {
-            return Situacao::Livre;
-        }
-        match self.mapa.get(&e.comuns.camada.to_lowercase()) {
-            Some(&(_, true)) => Situacao::Oculta(e.comuns.camada.clone()),
+        match da_camada {
             Some(&(true, false)) => Situacao::Travada(e.comuns.camada.clone()),
             _ => Situacao::Livre,
         }

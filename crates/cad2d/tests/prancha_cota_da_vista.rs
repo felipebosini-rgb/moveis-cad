@@ -138,6 +138,28 @@ fn estilo_pedido_de_proposito_e_respeitado_e_recusa_nao_deixa_rastro() {
     assert_eq!(doc, antes);
 }
 
+/// "STANDARD" (maiúsculas) é o mesmo `Standard`: na vista vira o estilo da vista, na escala dela
+/// (O3 da revisão do PR 6A). Antes só o "Standard" exato era trocado, e o `estilo_cota` achava o
+/// Standard sem diferenciar maiúsculas: texto de 0,05 mm de papel a 1:50.
+#[test]
+fn standard_com_outras_maiusculas_tambem_vira_o_estilo_da_vista() {
+    let g = GanchosCotas::novo();
+    let ctx = Contexto::novo(&g).na_escala_da_vista(50);
+    for nome in ["Standard", "STANDARD", "standard"] {
+        let mut doc = Documento2D::novo();
+        assert!(cotar(&mut doc, &ctx, nome).mudou, "{nome}");
+        let Some(Forma2D::Cota(c)) = doc.modelo.last().map(|e| &e.forma) else {
+            panic!()
+        };
+        assert_eq!(c.estilo, ESTILO_DE_COTA, "{nome}");
+        assert!(
+            (altura_do_texto_da_cota(&doc) - 2.5 * 50.0).abs() < 1e-6,
+            "{nome}: {}",
+            altura_do_texto_da_cota(&doc)
+        );
+    }
+}
+
 /// No papel: o texto de toda cota (automática ou à mão) mede 2,5 mm, qualquer que seja a escala
 /// da vista, e a escala nova da vista refaz a cota à mão que foi gravada na escala velha.
 #[test]

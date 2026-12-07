@@ -159,3 +159,42 @@ fn contorno_travado_entre_outras_entidades_so_ele_fica() {
     };
     assert_eq!(q.posicao.x, 10.0);
 }
+
+/// O contorno de uma janela travada que está numa camada desligada continua fora da seleção como
+/// qualquer entidade de camada desligada: a camada vem antes da janela travada (O2 da revisão do
+/// PR 6A). A recusa é a da camada, não "janela travada".
+#[test]
+fn contorno_travado_numa_camada_desligada_e_oculto_e_nao_janela_travada() {
+    let g = GanchosCotas::novo();
+    let ctx = Contexto::novo(&g);
+    let (mut d, contorno, _) = doc(true);
+    let mut camada = modelo::Camada::nova("CONTORNOS");
+    camada.ligada = false;
+    d.camadas.push(camada);
+    for e in &mut d.folhas[0].entidades {
+        if e.id == contorno {
+            e.comuns.camada = "CONTORNOS".into();
+        }
+    }
+    let d0 = d.clone();
+    let r = mover(
+        &mut d,
+        &[contorno],
+        Ponto2D::novo(0.0, 0.0),
+        Ponto2D::novo(100.0, 0.0),
+        &ctx,
+    );
+    assert!(!r.mudou);
+    assert_ne!(r.recusa, Some(Recusa::JanelaTravada), "{:?}", r.recusa);
+    assert_eq!(d, d0);
+    // Ligada a camada, volta a valer a janela travada.
+    d.camadas.last_mut().unwrap().ligada = true;
+    let r = mover(
+        &mut d,
+        &[contorno],
+        Ponto2D::novo(0.0, 0.0),
+        Ponto2D::novo(100.0, 0.0),
+        &ctx,
+    );
+    assert_eq!(r.recusa, Some(Recusa::JanelaTravada));
+}

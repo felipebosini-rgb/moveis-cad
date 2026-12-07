@@ -541,7 +541,8 @@ fn cota_no_documento(
     let estilo = match ctx.escala_da_vista {
         Some(escala) => {
             crate::vistas::preparar_desenho_da_vista(documento, escala);
-            if estilo.is_empty() || estilo == "Standard" {
+            // "Standard" sem diferenciar maiúsculas, como `estilo_cota` o acha.
+            if estilo.is_empty() || estilo.eq_ignore_ascii_case("Standard") {
                 crate::vistas::ESTILO_DE_COTA
             } else {
                 estilo

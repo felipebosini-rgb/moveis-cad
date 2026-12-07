@@ -1,13 +1,15 @@
-//! O diálogo "Inserir móvel": o ponto de partida (balcão, aéreo, torre), o nome e os materiais e
-//! ferragens do **catálogo da empresa** que o móvel vai usar.
+//! O diálogo "Inserir móvel": o ponto de partida (os da biblioteca, de balcão a nicho), o nome, as
+//! medidas opcionais e os materiais e ferragens do **catálogo da empresa** que o móvel vai usar.
 //!
 //! Aqui se guarda só a **escolha** da pessoa e se monta o [`PedidoDeInsercao`]; quem confere o
 //! pedido contra o catálogo, copia o que falta para o projeto e gera as chapas é
 //! `Sessao::inserir_movel_de_partida`, num passo só de desfazer. Nada aqui toca no Slint.
 
 use catalogo::CatalogoDaEmpresa;
-use editor::{PedidoDeInsercao, PontoDePartida, ler_medida};
+use editor::{PedidoDeInsercao, PontoDePartida};
 use modelo::{Medida, RegraFuracao};
+
+use crate::movel_ui::medida_positiva;
 
 /// A ordem dos campos do diálogo.
 const CAIXA: usize = 0;
@@ -45,7 +47,6 @@ pub struct EstadoDeInsercao {
     pub aberta: bool,
     partida: PontoDePartida,
     nome: String,
-    dimensoes: [String; 3],
     campos: Vec<Campo>,
     erro: String,
 }
@@ -56,7 +57,6 @@ impl Default for EstadoDeInsercao {
             aberta: false,
             partida: PontoDePartida::Balcao,
             nome: String::new(),
-            dimensoes: Default::default(),
             campos: Vec::new(),
             erro: String::new(),
         }
@@ -130,7 +130,6 @@ impl EstadoDeInsercao {
         }
         self.campos = campos;
         self.nome.clear();
-        self.dimensoes = Default::default();
         self.erro.clear();
         self.aberta = true;
     }
@@ -154,27 +153,18 @@ impl EstadoDeInsercao {
         self.nome = nome.to_owned();
     }
 
-    fn definir_dimensao(&mut self, i: usize, texto: &str) {
-        if let Some(campo) = self.dimensoes.get_mut(i) {
-            *campo = texto.to_owned();
-        }
-    }
-
-    fn medidas(&self) -> Result<[Option<Medida>; 3], String> {
+    /// As medidas digitadas no diálogo (largura, altura, profundidade da caixa, em mm); campo
+    /// vazio fica com a medida de fábrica do ponto de partida (`None`). A fonte do texto é o
+    /// que o campo mostra na hora de confirmar.
+    fn medidas(textos: [&str; 3]) -> Result<[Option<Medida>; 3], String> {
         let mut medidas = [None; 3];
         for (i, rotulo) in ["Largura", "Altura", "Profundidade"]
             .into_iter()
             .enumerate()
         {
-            let texto = self.dimensoes[i].trim();
+            let texto = textos[i].trim();
             if !texto.is_empty() {
-                let mm = ler_medida(texto).map_err(|e| format!("{rotulo}: {e}"))?;
-                medidas[i] = Some(
-                    Medida::de_mm(mm)
-                        .map(Medida::arredondar_decimo)
-                        .filter(|m| *m > Medida::ZERO)
-                        .ok_or_else(|| format!("{rotulo}: informe uma medida positiva."))?,
-                );
+                medidas[i] = Some(medida_positiva(texto).map_err(|e| format!("{rotulo}: {e}"))?);
             }
         }
         Ok(medidas)
@@ -404,17 +394,7 @@ pub fn ligar(ctx: &Ctx) {
     }
     {
         let ctx = ctx.clone();
-        ui.on_dimensao_editada(move |i, texto| {
-            if let Ok(mut e) = ctx.estado.try_borrow_mut()
-                && let Ok(i) = usize::try_from(i)
-            {
-                e.insercao.definir_dimensao(i, texto.as_str());
-            }
-        });
-    }
-    {
-        let ctx = ctx.clone();
-        ui.on_confirmar(move || {
+        ui.on_confirmar(move |largura, altura, profundidade| {
             mudar(&ctx, |e| {
                 let pedido = match e.insercao.pedido() {
                     Ok(p) => p,
@@ -423,7 +403,11 @@ pub fn ligar(ctx: &Ctx) {
                         return;
                     }
                 };
-                let medidas = match e.insercao.medidas() {
+                let medidas = match EstadoDeInsercao::medidas([
+                    largura.as_str(),
+                    altura.as_str(),
+                    profundidade.as_str(),
+                ]) {
                     Ok(medidas) => medidas,
                     Err(erro) => {
                         e.insercao.definir_erro(erro);
@@ -435,9 +419,19 @@ pub fn ligar(ctx: &Ctx) {
                     e.catalogo.catalogo(),
                     medidas,
                 ) {
-                    Ok(_) => {
+                    Ok((movel, resultado)) => {
                         e.insercao.fechar();
                         e.projeto.sessao.enquadrar_selecao();
+                        // As pendências do motor vão para o painel do móvel que ficou
+                        // selecionado, como numa edição.
+                        e.painel_movel.mostrar_pendencias(
+                            movel,
+                            resultado
+                                .pendencias()
+                                .iter()
+                                .map(ToString::to_string)
+                                .collect(),
+                        );
                     }
                     // A sessão já deixou a frase na barra de status; o diálogo mostra também.
                     Err(erro) => e
@@ -606,6 +600,49 @@ mod testes {
         e.abrir(&c);
         let erro = e.pedido().unwrap_err();
         assert!(erro.contains("chapa da caixa"), "{erro}");
+    }
+
+    #[test]
+    fn medidas_digitadas_vazias_ficam_com_as_de_fabrica() {
+        assert_eq!(EstadoDeInsercao::medidas(["", "  ", ""]), Ok([None; 3]));
+    }
+
+    #[test]
+    fn medidas_digitadas_aceitam_unidades_e_arredondam_ao_decimo() {
+        let medidas = EstadoDeInsercao::medidas(["72cm", " 1200 ", "0,56m"]).unwrap();
+        assert_eq!(
+            medidas,
+            [
+                Some(Medida::de_decimos(7200)),
+                Some(Medida::de_decimos(12000)),
+                Some(Medida::de_decimos(5600)),
+            ]
+        );
+        // Só um campo preenchido: os outros ficam `None`.
+        assert_eq!(
+            EstadoDeInsercao::medidas(["", "900,04", ""]).unwrap(),
+            [None, Some(Medida::de_decimos(9000)), None]
+        );
+    }
+
+    #[test]
+    fn medidas_digitadas_invalidas_dizem_qual_campo_e_porque() {
+        let erro = |textos: [&str; 3]| EstadoDeInsercao::medidas(textos).unwrap_err();
+        // O "1.200" é ambíguo (milhar ou decimal?).
+        let e = erro(["1.200", "", ""]);
+        assert!(e.starts_with("Largura: ") && e.contains("ambígu"), "{e}");
+        assert!(erro(["", "abc", ""]).starts_with("Altura: "));
+        assert!(erro(["", "", "-5"]).starts_with("Profundidade: "));
+        // 0,04 mm arredonda para 0: não é uma medida positiva.
+        assert_eq!(
+            erro(["0,04", "", ""]),
+            "Largura: Informe uma medida positiva."
+        );
+        assert!(erro(["0", "", ""]).starts_with("Largura: "));
+        // Grande demais para o programa: a frase não é a de "positiva".
+        let e = erro(["", "99999999999999m", ""]);
+        assert!(e.contains("fora do que o programa aceita"), "{e}");
+        assert!(!e.contains("positiva"), "{e}");
     }
 
     #[test]

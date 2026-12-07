@@ -23,8 +23,7 @@ export global InserirUi {
     callback escolher-partida(int);
     callback ciclar(int, int);
     callback nome-editado(string);
-    callback dimensao-editada(int, string);
-    callback confirmar();
+    callback confirmar(string, string, string);
     callback cancelar();
 }
 
@@ -101,10 +100,10 @@ component LinhaDeCampo inherits HorizontalLayout {
 
 component EntradaDimensao inherits Rectangle {
     in property <string> rotulo;
-    in property <int> indice;
-    public function preencher(valor: string) {
-        medida.text = valor;
-        InserirUi.dimensao-editada(root.indice, valor);
+    // O que está escrito no campo: é lido na hora de confirmar, sem cópia em outro lugar.
+    in-out property <string> valor <=> medida.text;
+    public function preencher(texto: string) {
+        medida.text = texto;
     }
     horizontal-stretch: 1;
     height: 34px;
@@ -130,7 +129,6 @@ component EntradaDimensao inherits Rectangle {
         font-size: 14px;
         color: Paleta.texto;
         vertical-alignment: center;
-        edited => { InserirUi.dimensao-editada(root.indice, self.text); }
     }
 }
 
@@ -205,9 +203,9 @@ export component TelaInserir inherits Dialogo {
             RotuloGrupo { text: "MEDIDAS EM MM (OPCIONAIS)"; font-size: 11px; }
             HorizontalLayout {
                 spacing: 8px;
-                largura := EntradaDimensao { rotulo: "Largura"; indice: 0; }
-                EntradaDimensao { rotulo: "Altura"; indice: 1; }
-                EntradaDimensao { rotulo: "Profundidade"; indice: 2; }
+                largura := EntradaDimensao { rotulo: "Largura"; }
+                altura := EntradaDimensao { rotulo: "Altura"; }
+                profundidade := EntradaDimensao { rotulo: "Profundidade"; }
             }
             if InserirUi.referencia != "": Botao {
                 texto: "Usar medida da fita como largura (" + InserirUi.referencia + " mm)";
@@ -246,7 +244,7 @@ export component TelaInserir inherits Dialogo {
                     texto: "Inserir móvel";
                     ativo: true;
                     habilitado: !InserirUi.sem-chapas;
-                    clicado => { InserirUi.confirmar(); }
+                    clicado => { InserirUi.confirmar(largura.valor, altura.valor, profundidade.valor); }
                 }
             }
         }

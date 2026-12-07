@@ -20,6 +20,7 @@ use modelo::{
 
 use crate::exibicao::Matriz2D;
 use crate::exibicao::mtexto::trecho_do_texto_simples;
+use crate::saida::dxf::fusao::mesmo_conteudo;
 
 pub(crate) const CAMADA_PAPEL: &str = "AX-PAPEL";
 pub(crate) const CAMADA_MOLDURA: &str = "AX-MOLDURA";
@@ -600,12 +601,27 @@ fn carimbo_padrao_em_bloco(
 ) {
     let largura = LARGURA_DO_CARIMBO.min(x1 - x0);
     let fator = largura / LARGURA_DO_CARIMBO;
-    if b.doc.bloco(NOME_DO_BLOCO_PADRAO).is_none() {
-        b.doc.blocos.push(bloco_do_carimbo_padrao());
-    }
-    let Some(bloco) = b.doc.bloco(NOME_DO_BLOCO_PADRAO).cloned() else {
-        return;
+    // Sempre o bloco padrão do programa. Se o desenho já tem outro bloco com o nome reservado (um
+    // projeto gravado quando o importador ainda o aceitava), o padrão entra com nome único e o do
+    // desenho fica como está: "voltar ao padrão" tem de sair com o padrão também no DXF.
+    let padrao = bloco_do_carimbo_padrao();
+    let mut nome = NOME_DO_BLOCO_PADRAO.to_owned();
+    let mut k = 1usize;
+    let existe = loop {
+        match b.doc.bloco(&nome) {
+            None => break false,
+            Some(x) if mesmo_conteudo(x, &padrao) => break true,
+            Some(_) => {
+                k += 1;
+                nome = format!("{NOME_DO_BLOCO_PADRAO}_{k}");
+            }
+        }
     };
+    let mut bloco = padrao;
+    bloco.nome = nome;
+    if !existe {
+        b.doc.blocos.push(bloco.clone());
+    }
     let posicao = Vetor3D::novo(x1 - largura, y0, 0.0);
     let atributos = atributos_da_insercao(&bloco, posicao, fator, |def| {
         let valor = valor_do_campo(prancha, valores, &def.etiqueta).unwrap_or_default();

@@ -21,7 +21,7 @@ use std::collections::{HashMap, HashSet};
 
 use modelo::{
     Bloco, Camada, Documento2D, Entidade2D, EstiloCota, EstiloTexto, Forma2D, GrupoDxf, Id,
-    TipoLinha, Uuid, Vetor3D, mesmo_nome,
+    TipoLinha, Uuid, VariavelCota, Vetor3D, mesmo_nome,
 };
 
 use crate::comandos::transformacao::{Similaridade, transformar_forma};
@@ -66,6 +66,25 @@ impl Mapa {
     }
     fn estilo(&self, nome: &str) -> Option<&String> {
         self.estilos_de_cota.get(&nome.to_lowercase())
+    }
+}
+
+/// Os nomes dos blocos de seta (341 a 344) de uma lista de ajustes de cota.
+fn setas_do_ajuste(ajustes: &[VariavelCota]) -> impl Iterator<Item = String> + '_ {
+    ajustes
+        .iter()
+        .filter(|v| (341..=344).contains(&v.codigo) && !v.valor.is_empty())
+        .map(|v| v.valor.clone())
+}
+
+/// Troca os blocos de seta (341 a 344) pelos nomes novos.
+fn trocar_setas(ajustes: &mut [VariavelCota], mapa: &Mapa) {
+    for v in ajustes.iter_mut() {
+        if (341..=344).contains(&v.codigo)
+            && let Some(n) = mapa.bloco(&v.valor)
+        {
+            v.valor = n.clone();
+        }
     }
 }
 
@@ -348,14 +367,22 @@ impl Fusao {
         if cotas.contains(&original.nome.to_lowercase()) {
             return;
         }
-        let dependencias: Vec<usize> = original
-            .entidades
+        // As inserções, o `*D` das cotas que estão no bloco e as setas delas: o nome novo de cada
+        // um tem de existir antes de o bloco ser copiado (ver `preparar_entidades`).
+        let mut nomes: Vec<String> = Vec::new();
+        for e in &original.entidades {
+            match &e.forma {
+                Forma2D::Insercao(x) => nomes.push(x.nome_bloco.clone()),
+                Forma2D::Cota(c) => {
+                    nomes.push(c.nome_bloco.clone());
+                    nomes.extend(setas_do_ajuste(&c.ajustes));
+                }
+                _ => {}
+            }
+        }
+        let dependencias: Vec<usize> = nomes
             .iter()
-            .filter_map(|e| match &e.forma {
-                Forma2D::Insercao(x) => Some(x.nome_bloco.clone()),
-                _ => None,
-            })
-            .filter_map(|nome| d.blocos.iter().position(|b| mesmo_nome(&b.nome, &nome)))
+            .filter_map(|nome| d.blocos.iter().position(|b| mesmo_nome(&b.nome, nome)))
             .collect();
         for j in dependencias {
             if vivo[j] {
@@ -363,7 +390,7 @@ impl Fusao {
             }
         }
         let mut copia = original.clone();
-        self.preparar_entidades(&mut copia.entidades, mapa, ctx, false);
+        self.preparar_entidades(&mut copia.entidades, mapa, ctx, false, true);
         let anonimo = original.nome.starts_with('*');
         let nome = if anonimo {
             self.anonimo_novo(&original.nome)
@@ -398,12 +425,17 @@ impl Fusao {
 
     /// Troca nomes (bloco e estilo de cota) e o fator do tipo de linha numa lista; o deslocamento
     /// só vale para o `modelo` (`deslocar`): o conteúdo de um bloco fica nas coordenadas dele.
+    ///
+    /// `em_bloco`: a lista é o conteúdo de um bloco. A cota que está ali ainda aponta para o `*D`
+    /// do documento de origem e passa a apontar para o nome novo dele. Na lista do espaço (modelo
+    /// ou papel) isso não vale: o `*D` de cada cota já é o nome novo (ver `incorporar`).
     fn preparar_entidades(
         &mut self,
         lista: &mut [Entidade2D],
         mapa: &Mapa,
         ctx: &Contexto<'_>,
         deslocar: bool,
+        em_bloco: bool,
     ) {
         let (dx, dy) = ctx.deslocamento;
         for e in lista.iter_mut() {
@@ -423,6 +455,10 @@ impl Fusao {
                     if let Some(n) = mapa.estilo(&c.estilo) {
                         c.estilo = n.clone();
                     }
+                    if em_bloco && let Some(n) = mapa.bloco(&c.nome_bloco) {
+                        c.nome_bloco = n.clone();
+                    }
+                    trocar_setas(&mut c.ajustes, mapa);
                 }
                 Forma2D::Chamada(c) => {
                     if let Some(n) = mapa.estilo(&c.estilo) {
@@ -447,6 +483,7 @@ impl Fusao {
         self.fundir_camadas(d, ctx.rotulo);
         self.fundir_tipos_de_linha(d, ctx.rotulo);
         self.fundir_estilos_de_texto(d, ctx.rotulo);
+        let estilos_antes = self.doc.estilos_cota.len();
         self.fundir_estilos_de_cota(d, ctx, &mut mapa);
 
         let vivo = Self::alcance(d, &lista);
@@ -459,6 +496,10 @@ impl Fusao {
             })
             .collect();
         self.fundir_blocos(d, &vivo, &cotas, ctx, &mut mapa);
+        // As setas (341 a 344) dos estilos que entraram agora, com o nome novo do bloco delas.
+        for e in &mut self.doc.estilos_cota[estilos_antes..] {
+            trocar_setas(&mut e.variaveis, &mapa);
+        }
         // O desenho de cada cota, num bloco `*D` só dela, deslocado junto.
         for e in lista.iter_mut() {
             let Forma2D::Cota(c) = &mut e.forma else {
@@ -469,7 +510,7 @@ impl Fusao {
             };
             let mut copia = origem.clone();
             let mut entidades = std::mem::take(&mut copia.entidades);
-            self.preparar_entidades(&mut entidades, &mapa, ctx, true);
+            self.preparar_entidades(&mut entidades, &mapa, ctx, true, false);
             self.registrar_ids(&mut entidades);
             copia.entidades = entidades;
             copia.nome = self.anonimo_novo("*D");
@@ -477,7 +518,7 @@ impl Fusao {
             c.nome_bloco = copia.nome.clone();
             self.doc.blocos.push(copia);
         }
-        self.preparar_entidades(&mut lista, &mapa, ctx, true);
+        self.preparar_entidades(&mut lista, &mapa, ctx, true, false);
         // A cota deslocada continua com o desenho que já tinha: só os pontos andaram.
         self.registrar_ids(&mut lista);
         lista

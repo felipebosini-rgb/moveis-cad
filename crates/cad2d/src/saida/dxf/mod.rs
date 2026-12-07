@@ -293,9 +293,9 @@ fn ltscale_valido(d: &Documento2D) -> f64 {
 /// A janela, em mm, se estende no modelo da vaga até onde (a partir da caixa dela)? Soma a
 /// extensão do que ela enxerga além da caixa (esquerda e direita), em mm do modelo.
 fn estender(vaga: &mut Vaga, j: &Janela, mm_por_papel: f64) {
-    let Some([x0, _y0, x1, _y1]) = vaga.caixa else {
-        return;
-    };
+    // Vista sem nada desenhado: a vaga é o ponto `(0, 0)` (onde a colocação a põe), para a
+    // extensão da janela entrar na folga como nas outras vagas e ela não enxergar a vizinha.
+    let [x0, _y0, x1, _y1] = vaga.caixa.unwrap_or([0.0; 4]);
     let (hl, ha) = (
         j.largura / 2.0 * mm_por_papel,
         j.altura / 2.0 * mm_por_papel,

@@ -24,6 +24,7 @@ use crate::abas::AreaDeVistas;
 use crate::camera::{Camera, TipoProjecao, VistaPronta};
 use crate::configuracao::Configuracao;
 use crate::edicao_movel::EdicaoDaElevacao;
+use crate::edicao_movel::insercao::VaoNaElevacao;
 use crate::fita::{
     ContextoSnap, ErroFita, Fita, Medicao, Snap, TOLERANCIA_PADRAO_PX, TipoSnap, achar_snap,
 };
@@ -65,6 +66,7 @@ pub const PIXELS_POR_PASSO_DE_ZOOM: f64 = 40.0;
 /// largura horizontal de um vão.
 const TOLERANCIA_DO_EIXO: f64 = 0.05;
 
+mod elevacao;
 mod importar;
 mod movel;
 
@@ -337,7 +339,13 @@ pub struct Sessao {
     /// A frontal da edição já gerada, com a chave `(versão do projeto, móvel, frentes
     /// ocultas, trecho)`: gera-se uma vez por mudança, não por quadro nem por clique.
     frontal_em_cache: Option<(ChaveDaFrontal, Arc<FrontalDeEdicao>)>,
+    /// Os vãos livres do trecho mostrado, como a elevação os desenha, com a chave `(versão do
+    /// projeto, móvel, trecho)`.
+    vaos_em_cache: Option<(ChaveDosVaos, Arc<Vec<VaoNaElevacao>>)>,
 }
+
+/// O que os vãos da elevação dependem: a versão do projeto, o móvel e o trecho escolhido.
+type ChaveDosVaos = (u64, Id<modelo::Movel>, usize);
 
 /// O que a frontal de edição depende: a versão do projeto, o móvel, as frentes ocultas e o
 /// trecho escolhido.
@@ -379,6 +387,7 @@ impl Sessao {
             planta: crate::planta::Planta::nova(),
             edicao_movel: None,
             frontal_em_cache: None,
+            vaos_em_cache: None,
         };
         s.enquadrar_tudo();
         s
@@ -939,6 +948,7 @@ impl Sessao {
         self.cena = None;
         self.reenquadrar_ao_mudar_o_tamanho = false;
         self.frontal_em_cache = None;
+        self.vaos_em_cache = None;
         if let Some(camera) = self.camera_antes_da_edicao.take() {
             self.camera = camera;
         }
@@ -980,6 +990,14 @@ impl Sessao {
     pub fn clicar_na_elevacao(&mut self, ponto: (f64, f64), tolerancia: f64, mods: Modificadores) {
         self.sincronizar_edicao_do_movel();
         if self.ferramenta != Ferramenta::Selecionar {
+            return;
+        }
+        // Com uma ferramenta de inserir ativa o clique age no vão, não na chapa.
+        if self
+            .edicao_do_movel()
+            .is_some_and(|e| e.ferramenta().e_de_insercao())
+        {
+            self.clicar_com_ferramenta_da_elevacao(ponto, tolerancia, mods);
             return;
         }
         let Some(frontal) = self.frontal_de_edicao() else {
@@ -1029,14 +1047,19 @@ impl Sessao {
         }
     }
 
-    /// Esc com a edição aberta, em dois tempos: havendo chapas selecionadas no móvel, limpa a
+    /// Esc com a edição aberta, em até três tempos: com uma ferramenta de inserir ativa, volta
+    /// para Selecionar (e continua na edição); havendo chapas selecionadas no móvel, limpa a
     /// seleção (e continua na edição); sem elas, sai da edição.
     fn esc_na_edicao_do_movel(&mut self) {
         self.sincronizar_edicao_do_movel();
-        let Some(edicao) = self.edicao_movel.as_ref() else {
+        let Some(edicao) = self.edicao_movel.as_mut() else {
             self.selecao.esc();
             return;
         };
+        if edicao.largar_a_ferramenta() {
+            self.mensagem.clear();
+            return;
+        }
         if edicao.chapas_realcadas(&self.selecao).is_empty() {
             self.sair_da_edicao_do_movel();
         } else {

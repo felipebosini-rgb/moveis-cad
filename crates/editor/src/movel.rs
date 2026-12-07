@@ -114,9 +114,28 @@ pub enum EdicaoDoMovel {
         sentido: Sentido,
         partes: u8,
     },
+    /// Divide um vão livre em **duas** partes numa posição dada (a divisória feita pela
+    /// elevação): `parte_fixa` é a medida **livre** (sem contar a chapa da divisória) da parte
+    /// de baixo na divisão horizontal ou da esquerda na vertical, que vira `Tamanho::Fixo`; a
+    /// outra parte é `Tamanho::Proporcao(1)` e fica com o resto. Na vertical a fixa é a
+    /// primeira parte (esquerda); na horizontal, a última (as partes da horizontal vão de cima
+    /// para baixo). Os itens do vão ficam na primeira parte, como em [`EdicaoDoMovel::DividirVao`].
+    /// A medida é arredondada a 0,1 mm (a do motor). A sessão recusa a posição que não deixa o
+    /// mínimo ([`crate::edicao_movel::insercao::FOLGA_MINIMA`]) dos dois lados da chapa.
+    DividirVaoEm {
+        no: u32,
+        sentido: Sentido,
+        parte_fixa: Medida,
+    },
     /// Desfaz a divisão: o vão volta a ser um só e os vãos de dentro (com os itens deles)
     /// saem. As frentes que cobriam partes passam a cobrir o vão inteiro.
     JuntarVao {
+        no: u32,
+    },
+    /// Todas as partes da divisão que tem o vão `no` como parte passam a `Tamanho::Proporcao(1)`
+    /// (largura ou altura iguais). O vão que não é parte de uma divisão (o vão inteiro da
+    /// caixa) é recusado: [`ErroEdicao::SemDivisao`].
+    DistribuirIgual {
         no: u32,
     },
     /// O tamanho de uma parte (o `no` é o do vão da parte).
@@ -175,6 +194,10 @@ pub enum EdicaoDoMovel {
         no: u32,
         alteracao: AlteracaoDeFrente,
     },
+    /// Várias edições **num passo só** de desfazer, na ordem dada (a ação da elevação sobre
+    /// vários vãos escolhidos): se qualquer uma for recusada, nenhuma vale e o projeto fica
+    /// como estava. Lote vazio é recusado.
+    Lote(Vec<EdicaoDoMovel>),
     /// Não muda a receita: só recalcula as chapas e as ferragens com o motor de agora (para o
     /// móvel gerado por uma versão anterior do motor). Os ajustes manuais são preservados.
     Recalcular,
@@ -194,8 +217,14 @@ impl EdicaoDoMovel {
             EdicaoDoMovel::LateralAVista { .. } => "Mudar lateral à vista de",
             EdicaoDoMovel::Juncao(_) => "Mudar junção de",
             EdicaoDoMovel::Fundo(_) => "Mudar fundo de",
-            EdicaoDoMovel::DividirVao { .. } => "Dividir vão de",
+            EdicaoDoMovel::DividirVao { .. } | EdicaoDoMovel::DividirVaoEm { .. } => {
+                "Dividir vão de"
+            }
             EdicaoDoMovel::JuntarVao { .. } => "Juntar vão de",
+            EdicaoDoMovel::DistribuirIgual { .. } => "Distribuir partes iguais em",
+            EdicaoDoMovel::Lote(edicoes) => {
+                return format!("Mudar {} vãos de {movel}", edicoes.len());
+            }
             EdicaoDoMovel::TamanhoDaParte { .. } => "Mudar divisão de",
             EdicaoDoMovel::Prateleiras { .. } => "Mudar prateleiras de",
             EdicaoDoMovel::AdicionarGaveteiro { .. } => "Pôr gaveteiro em",
@@ -229,6 +258,9 @@ pub enum ErroEdicao {
     VaoDividido(u32),
     /// O vão não está dividido.
     VaoNaoDividido(u32),
+    /// O vão não é parte de uma divisão (é o vão inteiro da caixa): não há partes para
+    /// distribuir.
+    SemDivisao(u32),
     /// O vão tem itens e a edição pede um vão sem eles (ou o contrário).
     VaoOcupado {
         no: u32,
@@ -246,8 +278,14 @@ pub enum ErroEdicao {
     GaveteiroNaoCabe(String),
     FrenteSemVao,
     /// A medida passa do que o programa aceita para a caixa (decisão F8: no mínimo 50 mm e no
-    /// máximo o tamanho da chapa; ver [`crate::limites`]). A frase diz qual medida e o limite.
+    /// máximo o tamanho da chapa; ver [`crate::limites`]) ou, na elevação, a posição de uma
+    /// divisória ou prateleira não deixa folga para a chapa. A frase diz qual medida e o limite.
     ForaDosLimites(String),
+    /// O texto digitado num campo da elevação não é uma medida (ver [`crate::ler_medida`]).
+    MedidaDigitada(crate::ErroMedida),
+    /// A ação da elevação não tem a que se aplicar (nenhum vão escolhido, nenhuma medida). A
+    /// frase diz o que falta.
+    SemAlvo(&'static str),
     /// O pedido não bate com o catálogo da empresa (código que não existe, tipo errado).
     Catalogo(String),
     /// O recálculo das chapas falhou (nada mudou).
@@ -280,6 +318,10 @@ impl fmt::Display for ErroEdicao {
                 "o vão {n} já está dividido; escolha uma das partes ou junte o vão antes"
             ),
             ErroEdicao::VaoNaoDividido(n) => write!(f, "o vão {n} não está dividido"),
+            ErroEdicao::SemDivisao(_) => f.write_str(
+                "este vão não faz parte de uma divisão: divida o vão antes para poder \
+                 distribuir as partes por igual",
+            ),
             ErroEdicao::VaoOcupado { no, motivo } => write!(f, "o vão {no} {motivo}"),
             ErroEdicao::PartesInvalidas(n) => write!(
                 f,
@@ -299,6 +341,8 @@ impl fmt::Display for ErroEdicao {
             ErroEdicao::GaveteiroNaoCabe(m) => f.write_str(m),
             ErroEdicao::FrenteSemVao => f.write_str("a frente precisa cobrir pelo menos um vão"),
             ErroEdicao::ForaDosLimites(m) => f.write_str(m),
+            ErroEdicao::MedidaDigitada(e) => write!(f, "{e}"),
+            ErroEdicao::SemAlvo(m) => f.write_str(m),
             ErroEdicao::Catalogo(m) => write!(f, "o pedido não bate com o catálogo: {m}"),
             ErroEdicao::Recalculo(e) => write!(f, "não foi possível recalcular as chapas: {e}"),
             ErroEdicao::Projeto(e) => write!(f, "o projeto recusou a mudança: {e}"),
@@ -580,36 +624,51 @@ fn aplicar_na_copia(
             if !(2..=MAXIMO_DE_PARTES).contains(partes) {
                 return Err(ErroEdicao::PartesInvalidas(*partes));
             }
-            let nivel = nivel_do_vao_na_receita(r, *no).ok_or(ErroEdicao::VaoInexistente(*no))?;
-            if nivel + 1 > PROFUNDIDADE_MAXIMA_VAOS {
-                return Err(ErroEdicao::ProfundidadeMaxima);
+            dividir_vao(
+                r,
+                *no,
+                *sentido,
+                vec![Tamanho::Proporcao(1); usize::from(*partes)],
+            )?;
+        }
+        EdicaoDoMovel::DividirVaoEm {
+            no,
+            sentido,
+            parte_fixa,
+        } => {
+            let fixa =
+                posicao_positiva(*parte_fixa, "a parte fixa da divisão")?.arredondar_decimo();
+            // Na vertical as partes vão da esquerda para a direita (a fixa é a primeira); na
+            // horizontal, de cima para baixo (a fixa, a de baixo, é a última).
+            let tamanhos = match sentido {
+                Sentido::Vertical => vec![Tamanho::Fixo(fixa), Tamanho::Proporcao(1)],
+                Sentido::Horizontal => vec![Tamanho::Proporcao(1), Tamanho::Fixo(fixa)],
+            };
+            dividir_vao(r, *no, *sentido, tamanhos)?;
+        }
+        EdicaoDoMovel::DistribuirIgual { no } => {
+            if achar_vao_na_receita(r, *no).is_none() {
+                return Err(ErroEdicao::VaoInexistente(*no));
             }
-            // Confere antes de gastar números de nó.
-            vao_livre(r, *no)?;
-            let numeros: Vec<u32> = (0..*partes).map(|_| novo_no(r)).collect();
-            let vao = achar_vao_na_receita(r, *no).expect("conferido acima");
-            let Conteudo::Livre(itens) =
-                std::mem::replace(&mut vao.conteudo, Conteudo::Livre(vec![]))
-            else {
-                unreachable!("conferido acima");
-            };
-            let mut itens = Some(itens);
-            let partes_novas: Vec<Parte> = numeros
-                .into_iter()
-                .map(|n| {
-                    Parte::nova(
-                        Tamanho::Proporcao(1),
-                        Vao {
-                            no: n,
-                            conteudo: Conteudo::Livre(itens.take().unwrap_or_default()),
-                        },
-                    )
-                })
-                .collect();
-            vao.conteudo = Conteudo::Dividido {
-                sentido: *sentido,
-                partes: partes_novas,
-            };
+            let partes = r
+                .trechos
+                .iter_mut()
+                .find_map(|t| partes_irmas(&mut t.interior, *no))
+                .ok_or(ErroEdicao::SemDivisao(*no))?;
+            for p in partes {
+                p.tamanho = Tamanho::Proporcao(1);
+            }
+        }
+        EdicaoDoMovel::Lote(edicoes) => {
+            if edicoes.is_empty() {
+                return Err(ErroEdicao::MedidaInvalida("o lote não tem nenhuma edição"));
+            }
+            // Cada uma enxerga o que as anteriores fizeram; o erro de qualquer uma joga fora
+            // a cópia inteira (ver `aplicar`). A espessura é a de um trecho só: o lote entre
+            // trechos de caixas diferentes passa pela sessão, que a escolhe por edição.
+            for e in edicoes {
+                aplicar_na_copia(r, e, espessura_da_caixa)?;
+            }
         }
         EdicaoDoMovel::JuntarVao { no } => {
             let trecho = r.trecho_do_no(*no).ok_or(ErroEdicao::VaoInexistente(*no))?;
@@ -874,6 +933,59 @@ fn aplicar_na_copia(
 }
 
 /// Troca o tamanho da parte cujo vão é `no`. Devolve se achou.
+/// Divide o vão livre `no` em partes de `tamanhos` (da primeira à última). Confere antes de
+/// mudar qualquer coisa e de gastar números de nó. Os itens do vão ficam na primeira parte.
+fn dividir_vao(
+    r: &mut Receita,
+    no: u32,
+    sentido: Sentido,
+    tamanhos: Vec<Tamanho>,
+) -> Result<(), ErroEdicao> {
+    let nivel = nivel_do_vao_na_receita(r, no).ok_or(ErroEdicao::VaoInexistente(no))?;
+    if nivel + 1 > PROFUNDIDADE_MAXIMA_VAOS {
+        return Err(ErroEdicao::ProfundidadeMaxima);
+    }
+    // Confere antes de gastar números de nó.
+    vao_livre(r, no)?;
+    let numeros: Vec<u32> = tamanhos.iter().map(|_| novo_no(r)).collect();
+    let vao = achar_vao_na_receita(r, no).expect("conferido acima");
+    let Conteudo::Livre(itens) = std::mem::replace(&mut vao.conteudo, Conteudo::Livre(vec![]))
+    else {
+        unreachable!("conferido acima");
+    };
+    let mut itens = Some(itens);
+    let partes_novas: Vec<Parte> = numeros
+        .into_iter()
+        .zip(tamanhos)
+        .map(|(n, tamanho)| {
+            Parte::nova(
+                tamanho,
+                Vao {
+                    no: n,
+                    conteudo: Conteudo::Livre(itens.take().unwrap_or_default()),
+                },
+            )
+        })
+        .collect();
+    vao.conteudo = Conteudo::Dividido {
+        sentido,
+        partes: partes_novas,
+    };
+    Ok(())
+}
+
+/// As partes da divisão que tem o vão `no` como uma das partes (as irmãs dele, ele incluído).
+/// `None` se `no` não é parte de nenhuma divisão (a raiz, ou um número que não existe).
+fn partes_irmas(vao: &mut Vao, no: u32) -> Option<&mut Vec<Parte>> {
+    let Conteudo::Dividido { partes, .. } = &mut vao.conteudo else {
+        return None;
+    };
+    if partes.iter().any(|p| p.vao.no == no) {
+        return Some(partes);
+    }
+    partes.iter_mut().find_map(|p| partes_irmas(&mut p.vao, no))
+}
+
 fn troca_tamanho(vao: &mut Vao, no: u32, tamanho: Tamanho) -> bool {
     if let Conteudo::Dividido { partes, .. } = &mut vao.conteudo {
         for p in partes {

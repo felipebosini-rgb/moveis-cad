@@ -1,0 +1,384 @@
+// Painel "Peça selecionada" da bandeja direita, acima do painel do móvel: nome e medidas,
+// material (lista, copiar e colar), espessura (só leitura), profundidade e recuos, "Aplicar às
+// selecionadas", a lista "Ajustes nesta peça" e "Voltar ao calculado". Cada botão só devolve o
+// número da sua ação; o que ele faz (e a recusa, se houver) é decidido em `peca_ui.rs` e no
+// pacote `editor`.
+
+import { Paleta, RotuloGrupo, Secao } from "estilo.slint";
+import { BotaoPequeno } from "movel.slint";
+
+export struct OpcaoPecaUi {
+    texto: string,
+    detalhe: string,
+    ativo: bool,
+}
+
+export struct CampoPecaUi {
+    rotulo: string,
+    valor: string,
+    // O campo mostra "varia": as peças escolhidas têm valores diferentes.
+    vazio: bool,
+    // O campo não existe para a peça: some, e a dica diz por quê.
+    oculto: bool,
+}
+
+export global PecaUi {
+    in property <bool> ativo: false;
+    // Sobe a cada vez que o Rust redefine os campos (apaga o que ficou digitado).
+    in property <int> versao: 0;
+    in property <string> titulo;
+    in property <string> medidas;
+    in property <string> fora-da-receita;
+    in property <[OpcaoPecaUi]> materiais;
+    in property <string> material-atual;
+    in property <string> copiado;
+    in property <bool> pode-colar: false;
+    in property <string> espessura;
+    in property <string> texto-espessura;
+    in property <string> aviso-espessura;
+    in property <[CampoPecaUi]> campos;
+    in property <string> dica-dos-campos;
+    in property <string> nota-varias;
+    in property <string> texto-aplicar;
+    in property <bool> varias: false;
+    in property <[string]> ajustes;
+    in property <bool> tem-ajuste: false;
+    in property <string> texto-voltar;
+    in property <string> erro;
+    in property <string> aviso;
+    in property <[string]> pendencias;
+
+    // O campo digitado e ainda não aplicado (-1 nenhum) e o texto dele: o Rust zera ao refazer.
+    in-out property <int> digitado: -1;
+    in-out property <string> texto-digitado;
+
+    callback material(int);
+    callback copiar();
+    callback colar();
+    // O campo (0 profundidade, 1 recuo frontal, 2 recuo do fundo) e o texto: Enter aplica.
+    callback campo(int, string);
+    // O campo digitado e ainda não aplicado (-1 nenhum) e o texto dele.
+    callback aplicar-selecionadas(int, string);
+    callback desfazer(int);
+    callback voltar();
+}
+
+component CampoDaPeca inherits VerticalLayout {
+    in property <string> rotulo;
+    in property <string> origem;
+    in property <bool> vazio: false;
+    property <int> versao: PecaUi.versao;
+    property <bool> digitado: false;
+    callback valor-aceito(string);
+    callback editado(string);
+    horizontal-stretch: 1;
+    spacing: 3px;
+    changed origem => { entrada.text = root.origem; root.digitado = false; }
+    changed versao => { entrada.text = root.origem; root.digitado = false; }
+    Text {
+        text: root.rotulo;
+        font-family: Paleta.sans;
+        font-size: 12px;
+        color: Paleta.texto-suave;
+        overflow: elide;
+    }
+    Rectangle {
+        height: 34px;
+        border-radius: 6px;
+        border-width: 1px;
+        border-color: root.digitado ? Paleta.ambar-borda : (entrada.has-focus ? Paleta.petroleo : Paleta.borda);
+        background: Paleta.campo;
+        entrada := TextInput {
+            x: 8px;
+            width: parent.width - 16px;
+            height: parent.height;
+            text: root.origem;
+            font-family: Paleta.mono;
+            font-size: 14px;
+            font-weight: 500;
+            color: Paleta.texto;
+            horizontal-alignment: right;
+            vertical-alignment: center;
+            single-line: true;
+            edited => { root.digitado = true; root.editado(self.text); }
+            // Só o Enter aplica; o que ficou digitado ao trocar de peça é descartado.
+            accepted => { root.valor-aceito(self.text); }
+        }
+        if root.vazio && entrada.text == "" && !entrada.has-focus: Text {
+            x: 8px;
+            width: parent.width - 16px;
+            height: parent.height;
+            text: "varia";
+            font-family: Paleta.sans;
+            font-size: 12px;
+            font-italic: true;
+            color: Paleta.rotulo;
+            horizontal-alignment: right;
+            vertical-alignment: center;
+        }
+    }
+}
+
+component OpcaoDeMaterial inherits Rectangle {
+    in property <OpcaoPecaUi> opcao;
+    callback clicado();
+    height: 28px;
+    border-radius: 5px;
+    border-width: 1px;
+    border-color: root.opcao.ativo ? Paleta.petroleo : Paleta.borda;
+    background: root.opcao.ativo ? Paleta.petroleo : (area.has-hover ? Paleta.hover : Paleta.papel);
+    accessible-role: button;
+    accessible-label: root.opcao.texto;
+    HorizontalLayout {
+        padding-left: 8px;
+        padding-right: 8px;
+        spacing: 8px;
+        Text {
+            text: root.opcao.texto;
+            font-family: Paleta.sans;
+            font-size: 12px;
+            font-weight: 500;
+            color: root.opcao.ativo ? Paleta.papel : Paleta.texto;
+            vertical-alignment: center;
+            overflow: elide;
+            horizontal-stretch: 1;
+        }
+        Text {
+            text: root.opcao.detalhe;
+            font-family: Paleta.mono;
+            font-size: 11px;
+            color: root.opcao.ativo ? Paleta.sobre-petroleo : Paleta.rotulo;
+            vertical-alignment: center;
+        }
+    }
+    area := TouchArea {
+        mouse-cursor: MouseCursor.pointer;
+        clicked => { root.clicado(); }
+    }
+}
+
+component AvisoAmbar inherits Rectangle {
+    in property <string> texto;
+    border-radius: 6px;
+    border-width: 1px;
+    border-color: Paleta.ambar-borda;
+    background: Paleta.ambar-fundo;
+    height: t.preferred-height + 14px;
+    t := Text {
+        x: 10px;
+        y: 7px;
+        width: parent.width - 20px;
+        text: root.texto;
+        font-family: Paleta.sans;
+        font-size: 12px;
+        color: Paleta.ambar-texto;
+        wrap: word-wrap;
+    }
+}
+
+export component PainelDaPeca inherits Rectangle {
+    height: conteudo.preferred-height;
+    conteudo := VerticalLayout {
+        Secao {
+            espacamento: 10px;
+            RotuloGrupo { text: "PEÇA SELECIONADA"; letter-spacing: 0.96px; }
+            Text {
+                text: PecaUi.titulo;
+                font-family: Paleta.titulo;
+                font-weight: 600;
+                font-size: 18px;
+                color: Paleta.petroleo;
+                wrap: word-wrap;
+            }
+            if PecaUi.medidas != "": Text {
+                text: PecaUi.medidas;
+                font-family: Paleta.mono;
+                font-size: 12px;
+                color: Paleta.rotulo;
+                wrap: word-wrap;
+            }
+            if PecaUi.fora-da-receita != "": Text {
+                text: PecaUi.fora-da-receita;
+                font-family: Paleta.sans;
+                font-size: 11px;
+                color: Paleta.rotulo;
+                wrap: word-wrap;
+            }
+
+            // Material.
+            Text {
+                text: "Material";
+                font-family: Paleta.sans;
+                font-size: 12px;
+                color: Paleta.texto-suave;
+            }
+            VerticalLayout {
+                spacing: 4px;
+                for opcao[i] in PecaUi.materiais: OpcaoDeMaterial {
+                    opcao: opcao;
+                    clicado => { PecaUi.material(i); }
+                }
+            }
+            HorizontalLayout {
+                spacing: 6px;
+                BotaoPequeno {
+                    texto: "Copiar material";
+                    clicado => { PecaUi.copiar(); }
+                }
+                BotaoPequeno {
+                    texto: "Colar material";
+                    habilitado: PecaUi.pode-colar;
+                    clicado => { PecaUi.colar(); }
+                }
+            }
+            if PecaUi.copiado != "": Text {
+                text: "Copiado: " + PecaUi.copiado;
+                font-family: Paleta.sans;
+                font-size: 11px;
+                color: Paleta.rotulo;
+                wrap: word-wrap;
+            }
+            if PecaUi.aviso-espessura != "": AvisoAmbar { texto: PecaUi.aviso-espessura; }
+
+            // Espessura: só leitura.
+            HorizontalLayout {
+                spacing: 8px;
+                Text {
+                    text: "Espessura";
+                    font-family: Paleta.sans;
+                    font-size: 12px;
+                    color: Paleta.texto-suave;
+                    vertical-alignment: center;
+                }
+                Text {
+                    text: PecaUi.espessura;
+                    font-family: Paleta.mono;
+                    font-size: 13px;
+                    font-weight: 500;
+                    color: Paleta.texto;
+                    vertical-alignment: center;
+                }
+            }
+            Text {
+                text: PecaUi.texto-espessura;
+                font-family: Paleta.sans;
+                font-size: 11px;
+                color: Paleta.rotulo;
+                wrap: word-wrap;
+            }
+
+            // Profundidade e recuos.
+            HorizontalLayout {
+                spacing: 8px;
+                for campo[i] in PecaUi.campos: Rectangle {
+                    horizontal-stretch: 1;
+                    height: campo.oculto ? 0px : c.preferred-height;
+                    visible: !campo.oculto;
+                    c := CampoDaPeca {
+                        width: parent.width;
+                        rotulo: campo.rotulo;
+                        origem: campo.valor;
+                        vazio: campo.vazio;
+                        editado(texto) => { PecaUi.digitado = i; PecaUi.texto-digitado = texto; }
+                        valor-aceito(texto) => { PecaUi.campo(i, texto); }
+                    }
+                }
+            }
+            Text {
+                text: PecaUi.dica-dos-campos;
+                font-family: Paleta.sans;
+                font-size: 11px;
+                color: Paleta.rotulo;
+                wrap: word-wrap;
+            }
+            if PecaUi.nota-varias != "": Text {
+                text: PecaUi.nota-varias;
+                font-family: Paleta.sans;
+                font-size: 11px;
+                color: Paleta.rotulo;
+                wrap: word-wrap;
+            }
+            if PecaUi.varias: BotaoPequeno {
+                texto: PecaUi.texto-aplicar;
+                clicado => { PecaUi.aplicar-selecionadas(PecaUi.digitado, PecaUi.texto-digitado); }
+            }
+
+            if PecaUi.erro != "": Rectangle {
+                border-radius: 6px;
+                border-width: 1px;
+                border-color: #c98b7e;
+                background: #fbeeea;
+                height: erro-txt.preferred-height + 14px;
+                erro-txt := Text {
+                    x: 10px;
+                    y: 7px;
+                    width: parent.width - 20px;
+                    text: PecaUi.erro;
+                    font-family: Paleta.sans;
+                    font-size: 12px;
+                    color: #8a2d1c;
+                    wrap: word-wrap;
+                }
+            }
+            if PecaUi.aviso != "": AvisoAmbar { texto: PecaUi.aviso; }
+            if PecaUi.pendencias.length > 0: Rectangle {
+                border-radius: 6px;
+                border-width: 1px;
+                border-color: Paleta.ambar-borda;
+                background: Paleta.ambar-fundo;
+                height: pend.preferred-height;
+                pend := VerticalLayout {
+                    padding: 8px;
+                    spacing: 3px;
+                    Text {
+                        text: "O motor não conseguiu gerar tudo:";
+                        font-family: Paleta.sans;
+                        font-size: 12px;
+                        font-weight: 600;
+                        color: Paleta.ambar-texto;
+                    }
+                    for t in PecaUi.pendencias: Text {
+                        text: "• " + t;
+                        font-family: Paleta.sans;
+                        font-size: 12px;
+                        color: Paleta.ambar-texto;
+                        wrap: word-wrap;
+                    }
+                }
+            }
+        }
+        Secao {
+            espacamento: 8px;
+            RotuloGrupo { text: "AJUSTES NESTA PEÇA"; letter-spacing: 0.96px; }
+            if PecaUi.ajustes.length == 0: Text {
+                text: PecaUi.varias ? "Veja os ajustes de cada peça escolhendo-a sozinha." : "Nenhum ajuste: a peça está como a receita a calcula.";
+                font-family: Paleta.sans;
+                font-size: 12px;
+                color: Paleta.rotulo;
+                wrap: word-wrap;
+            }
+            for frase[i] in PecaUi.ajustes: VerticalLayout {
+                spacing: 4px;
+                Text {
+                    text: frase;
+                    font-family: Paleta.sans;
+                    font-size: 12px;
+                    color: Paleta.texto;
+                    wrap: word-wrap;
+                }
+                HorizontalLayout {
+                    BotaoPequeno {
+                        texto: "Desfazer este ajuste";
+                        clicado => { PecaUi.desfazer(i); }
+                    }
+                    Rectangle { horizontal-stretch: 1; }
+                }
+            }
+            BotaoPequeno {
+                texto: PecaUi.texto-voltar;
+                habilitado: PecaUi.tem-ajuste;
+                clicado => { PecaUi.voltar(); }
+            }
+        }
+    }
+}

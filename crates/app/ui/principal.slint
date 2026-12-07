@@ -19,10 +19,11 @@ import {
     PainelEsquerdoPrancha, PainelDireitoPrancha, BarraDaPrancha, TelaNovaPrancha, TelaExportarPranchas,
     TelaImprimirPrancha, TelaPenas,
 } from "prancha.slint";
+import { PainelDaPeca, PecaUi, OpcaoPecaUi, CampoPecaUi } from "peca.slint";
 import { PainelDoMovel, MovelUi, BotaoMovelUi, LinhaMovelUi, SecaoMovelUi } from "movel.slint";
 
 // A tela de importação conversa com o Rust por esta global.
-export { InserirUi, CampoInserirUi, ImportacaoUi, LinhaImpUi, CatalogoUi, LinhaCatUi, MovelUi, BotaoMovelUi, LinhaMovelUi, SecaoMovelUi }
+export { PecaUi, OpcaoPecaUi, CampoPecaUi, InserirUi, CampoInserirUi, ImportacaoUi, LinhaImpUi, CatalogoUi, LinhaCatUi, MovelUi, BotaoMovelUi, LinhaMovelUi, SecaoMovelUi }
 export { PranchaUi, LinhaPranchaUi, LinhaVistaUi, CampoCarimboUi, LinhaTabelaUi, LinhaPenaUi, LinhaMarcaUi }
 
 export struct CampoUi {
@@ -231,6 +232,9 @@ export component Janela inherits Window {
     in property <bool> elevacao-campos-validos: true;
     in property <string> elevacao-dica;
     in property <int> elevacao-escolhidos;
+    // Há peça com ajuste manual no móvel em edição (a legenda da marca laranja aparece).
+    in property <bool> elevacao-tem-marca;
+    in property <string> elevacao-legenda-da-marca;
     out property <int> elevacao-largura: elevacao.largura;
     out property <int> elevacao-altura: elevacao.altura;
     // Tamanho da área da planta em pixels físicos (a textura 2D é desenhada nesse tamanho).
@@ -1222,6 +1226,8 @@ export component Janela inherits Window {
                     campos-validos: root.elevacao-campos-validos;
                     dica: root.elevacao-dica;
                     escolhidos: root.elevacao-escolhidos;
+                    tem-marca: root.elevacao-tem-marca;
+                    legenda-da-marca: root.elevacao-legenda-da-marca;
                     ponteiro(botao, tipo, x, y, shift, ctrl, alt) => {
                         root.elevacao-ponteiro(botao, tipo, x, y, shift, ctrl, alt);
                     }
@@ -1846,6 +1852,8 @@ export component Janela inherits Window {
                                 }
                             }
                         }
+
+                        if PecaUi.ativo: PainelDaPeca { }
 
                         if MovelUi.ativo: PainelDoMovel { }
 

@@ -69,6 +69,7 @@ const TOLERANCIA_DO_EIXO: f64 = 0.05;
 mod elevacao;
 mod importar;
 mod movel;
+mod peca;
 
 /// Por que uma importação falhou.
 #[derive(Debug)]
@@ -347,7 +348,16 @@ pub struct Sessao {
     /// Por que o motor não deu os vãos da chave (o móvel não gera): a frase, para as ferramentas
     /// da elevação dizerem por que pararam. Guardada com a chave, como os vãos.
     erro_dos_vaos: Option<(ChaveDosVaos, String)>,
+    /// O móvel como a receita o gera sem ajustes (para o painel da peça), com a chave `(versão
+    /// do projeto, móvel)`.
+    calculado_em_cache: Option<(ChaveDoCalculado, Arc<crate::peca::CalculadoDoMovel>)>,
+    /// O material copiado pelo painel da peça (a área de transferência da sessão, não a do
+    /// sistema).
+    material_copiado: Option<Id<modelo::Material>>,
 }
+
+/// O que o calculado do móvel depende: a versão do projeto e o móvel.
+type ChaveDoCalculado = (u64, Id<modelo::Movel>);
 
 /// O que os vãos da elevação dependem: a versão do projeto, o móvel e o trecho escolhido.
 type ChaveDosVaos = (u64, Id<modelo::Movel>, usize);
@@ -415,6 +425,8 @@ impl Sessao {
             frontal_em_cache: None,
             vaos_em_cache: None,
             erro_dos_vaos: None,
+            calculado_em_cache: None,
+            material_copiado: None,
         };
         s.enquadrar_tudo();
         s
@@ -856,6 +868,20 @@ impl Sessao {
     /// Seleciona uma chapa por id (entra no móvel dela), sem passar pelo mouse.
     pub fn selecionar_chapa(&mut self, movel: Id<modelo::Movel>, chapa: Id<modelo::Chapa>) {
         self.selecao.selecionar_chapa(movel, chapa);
+    }
+
+    /// Entra no contexto do móvel e combina `chapas` com a seleção (`Substituir` troca o que
+    /// havia; `Somar`, `Alternar` e `Tirar` como Ctrl, Shift e Ctrl+Shift). Sem mouse: para
+    /// selecionar várias chapas por id (o painel da peça trabalha com elas).
+    pub fn selecionar_chapas(
+        &mut self,
+        movel: Id<modelo::Movel>,
+        chapas: &[Id<modelo::Chapa>],
+        modo: ModoSelecao,
+    ) {
+        self.selecao.entrar_no_movel(movel);
+        self.selecao
+            .combinar(chapas.iter().map(|c| Item::Chapa(*c)), modo);
     }
 
     /// Esc: cancela a fita ou sai do contexto/limpa a seleção.

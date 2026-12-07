@@ -30,6 +30,7 @@ mod indireta_ui;
 mod inserir_ui;
 mod movel_ui;
 mod niveis_ui;
+mod peca_ui;
 mod planta_botoes;
 #[cfg(test)]
 mod planta_interacao;
@@ -132,6 +133,7 @@ struct Estado {
     catalogo: catalogo_ui::EstadoDoCatalogo,
     /// O painel "Propriedades do móvel" da bandeja direita.
     painel_movel: movel_ui::EstadoDoPainel,
+    painel_peca: peca_ui::EstadoDaPeca,
     /// O diálogo "Inserir móvel".
     insercao: inserir_ui::EstadoDeInsercao,
     /// A exportação de imagem (o dispositivo do Slint e a thread de exportação).
@@ -432,6 +434,7 @@ fn sincronizar(app: &Janela, e: &mut Estado) {
     sincronizar_bandejas(app, e);
     edicao_movel_ui::espelhar(app, &mut e.projeto.sessao, &mut e.elevacao);
     movel_ui::espelhar(app, e);
+    peca_ui::espelhar(app, e);
     arquivo_ui::espelhar(app, e);
 }
 
@@ -1071,6 +1074,7 @@ fn main() {
             configuracao_disco::pasta_de_configuracao().as_deref(),
         ),
         painel_movel: movel_ui::EstadoDoPainel::default(),
+        painel_peca: peca_ui::EstadoDaPeca::default(),
         insercao: inserir_ui::EstadoDeInsercao::default(),
         imagem: imagem_ui::EstadoDaImagem::default(),
         niveis: niveis_ui::EstadoDosNiveis::default(),
@@ -1167,6 +1171,7 @@ fn main() {
     ligar_importacao(&app, &estado);
     catalogo_ui::ligar(&ctx);
     movel_ui::ligar(&ctx);
+    peca_ui::ligar(&ctx);
     inserir_ui::ligar(&ctx);
     imagem_ui::ligar(&ctx);
     ligar!(on_ponteiro, |app,

@@ -1530,3 +1530,89 @@ fn se_a_placa_recusa_o_timestamp_a_vista_segue_acumulando_pela_parede_sem_panico
     );
     assert!(!r.pede_novo_quadro() || r.amostras_indiretas() > antes);
 }
+
+// ---------------------------------------------------------------------------------------------
+// N1 da segunda revisão do PR 45: a política do lote (`EstadoDoLote`) tem de valer **na vista**,
+// entre quadros, e o reinício da acumulação tem de zerá-la. Os testes puros de `orcamento.rs` não
+// pegam a ligação (a vista guardar o estado e zerá-lo): as mutações "a vista não guarda
+// `estado_do_lote`" e "o reinício não o zera" sobreviviam a todos. Este teste mata as duas.
+// ---------------------------------------------------------------------------------------------
+
+/// Quadros de 48 x 36 (passadas baratas no lavapipe: o lote ideal passa de 4) e `sleep` de 120 ms
+/// como limite inferior para a parede, sem depender da máquina; roda em poucos segundos.
+#[test]
+fn o_teto_da_parede_vale_entre_quadros_na_vista_e_o_reinicio_o_solta() {
+    let (_g, a) = precisa_de_compute!();
+    let camera = camera_do_cornell();
+    let o = opcoes_cornell(true, 1024);
+    let mut r = renderizador(a, cornell_de_teste(), &camera);
+    esperar_a_bvh(&mut r, &camera, &o);
+    quadro_em(&mut r, &camera, &o, 48, 36);
+    let (lotes, _) = parados_pequeno(&mut r, &camera, &o, 16);
+    if !r.mede_a_indireta_por_timestamp() {
+        eprintln!("AVISO: sem timestamp; sonda ignorada");
+        return;
+    }
+    let ideal = *lotes.last().unwrap();
+    eprintln!("lotes ao parar: {lotes:?}");
+    if ideal < 4 {
+        eprintln!("AVISO: lote ideal {ideal}; pouco para distinguir");
+        return;
+    }
+    // Quadros espaçados de 120 ms (o `sleep` é um limite inferior): parede > 46,7 ms seguidas, a
+    // proteção corta e fixa o teto.
+    let mut lentos = Vec::new();
+    for _ in 0..8 {
+        std::thread::sleep(Duration::from_millis(120));
+        let antes = r.amostras_indiretas();
+        quadro_em(&mut r, &camera, &o, 48, 36);
+        lentos.push(r.amostras_indiretas() - antes);
+    }
+    eprintln!("quadros lentos: {lentos:?}");
+    let teto = *lentos.last().unwrap();
+    assert!(teto < ideal, "a proteção não cortou na vista: {lentos:?}");
+    // Quadros normais de novo, poucos (menos que `QUADROS_PARA_SOLTAR_O_TETO`): o teto ainda vale
+    // (sem o estado guardado entre quadros, o lote voltaria ao ideal).
+    let (depois, _) = parados_pequeno(&mut r, &camera, &o, 10);
+    eprintln!("depois, sem soluço: {depois:?}");
+    assert!(
+        depois.iter().all(|&n| n <= teto),
+        "o teto da parede não ficou entre quadros: teto {teto}, lotes {depois:?}"
+    );
+    // N2: o teto não é para sempre. Depois de 30 quadros sem excesso ele dobra e o lote sobe.
+    let (mais, _) = parados_pequeno(&mut r, &camera, &o, 45);
+    eprintln!("mais quadros normais: {mais:?}");
+    assert!(
+        mais.iter().copied().max().unwrap_or(0) > teto,
+        "o teto da parede não se recuperou: teto {teto}, lotes {mais:?}"
+    );
+    // A câmera mexe: o reinício solta o teto e o lote volta a subir.
+    let mut outra = camera;
+    outra.olho[0] += 40.0;
+    let (reinicio, _) = parados_pequeno(&mut r, &outra, &o, 16);
+    eprintln!("depois do reinício: {reinicio:?}");
+    assert!(
+        reinicio.iter().copied().max().unwrap_or(0) > teto,
+        "o teto sobreviveu ao reinício: teto {teto}, lotes {reinicio:?}"
+    );
+}
+
+/// `quadros_parados` num quadro de 48 x 36 (passadas baratas no lavapipe: lote ideal maior).
+fn parados_pequeno(
+    r: &mut Renderizador,
+    camera: &CameraVista,
+    o: &OpcoesRealista,
+    quadros: usize,
+) -> (Vec<u32>, ()) {
+    r.definir_camera_parada(true);
+    let mut lotes = Vec::new();
+    for _ in 0..quadros {
+        let antes = r.amostras_indiretas();
+        quadro_em(r, camera, o, 48, 36);
+        lotes.push(r.amostras_indiretas().saturating_sub(antes));
+        if !r.pede_novo_quadro() {
+            break;
+        }
+    }
+    (lotes, ())
+}

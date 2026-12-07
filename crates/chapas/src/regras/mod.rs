@@ -17,6 +17,7 @@
 //! | Dobradiça de caneco | [lateral, porta] | a altura da porta, desde a ponta de menor coordenada | centro do caneco até a borda da porta (22,5) |
 //! | Corrediça telescópica | [lateral da caixa, lateral da gaveta] | o comprimento da lateral da gaveta, desde a frente: primeiro furo (37) | altura da linha de furos desde a borda de baixo da lateral da gaveta (22,5, proposta) |
 //! | Suporte de prateleira | [lateral, prateleira] | a profundidade, desde a frente da lateral: a coluna de furos | não usa |
+//! | Pistão (basculante) | [lateral, frente] | a altura da frente, desde a ponta de menor coordenada: centro das duas fixações | não usa |
 //! | Puxador | \[frente\] | o lado maior da frente, desde a borda de origem: centro do puxador | posição no lado menor (meio) |
 
 mod caixa;
@@ -24,6 +25,7 @@ pub mod colisao;
 mod corredica;
 mod dobradica;
 pub mod juncao;
+mod pistao;
 mod puxador;
 mod suporte;
 
@@ -108,6 +110,7 @@ pub fn nome_do_modelo(regra: &RegraFuracao) -> &'static str {
         RegraFuracao::CorredicaTelescopica(_) => "corredica_telescopica",
         RegraFuracao::SuportePrateleira(_) => "suporte_prateleira",
         RegraFuracao::Puxador(_) => "puxador",
+        RegraFuracao::Pistao(_) => "pistao",
     }
 }
 
@@ -167,6 +170,10 @@ pub fn calcular(
         RegraFuracao::SuportePrateleira(r) => {
             let (a, b) = duas()?;
             suporte::suporte(r, a, b, posicao, faixa, origem)
+        }
+        RegraFuracao::Pistao(r) => {
+            let (a, b) = duas()?;
+            pistao::pistao(r, a, b, posicao, origem)
         }
         RegraFuracao::Puxador(r) => match pecas {
             [b] => Ok(puxador::puxador(r, b, posicao, afastamento, origem)),

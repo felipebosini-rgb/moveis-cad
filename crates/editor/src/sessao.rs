@@ -61,6 +61,10 @@ impl Ferramenta {
 /// Pixels lógicos de arrasto vertical por passo de zoom, com a ferramenta Zoom.
 pub const PIXELS_POR_PASSO_DE_ZOOM: f64 = 40.0;
 
+/// Quanto uma medida da fita pode sair do eixo X (em Y ou em Z, em mm) e ainda valer como
+/// largura horizontal de um vão.
+const TOLERANCIA_DO_EIXO: f64 = 0.05;
+
 mod importar;
 mod movel;
 
@@ -1193,11 +1197,32 @@ impl Sessao {
         }
     }
 
-    /// Largura de referência para inserção. Uma medida inclinada não representa a largura do vão.
+    /// Largura de referência para inserção: a última medida da fita, **só se for horizontal**
+    /// (desnível em Z de até 0,05 mm) **e alinhada a X ou a Y** (desvio de até 0,05 mm no outro
+    /// eixo da planta): o vão pode estar em qualquer parede. Uma medida com desnível ou na
+    /// diagonal da planta não representa a largura do vão. Devolve a medida inteira, entre as
+    /// paredes; o que vai para o móvel é [`Self::largura_de_encaixe`].
     pub fn largura_da_fita(&self) -> Option<f64> {
         let medicao = self.guias.last()?;
-        ((medicao.fim[2] - medicao.inicio[2]).abs() <= 0.05 && medicao.distancia > 0.0)
-            .then_some(medicao.distancia)
+        let desvio = |eixo: usize| (medicao.fim[eixo] - medicao.inicio[eixo]).abs();
+        let horizontal = desvio(2) <= TOLERANCIA_DO_EIXO;
+        let alinhada = desvio(0) <= TOLERANCIA_DO_EIXO || desvio(1) <= TOLERANCIA_DO_EIXO;
+        (horizontal && alinhada && medicao.distancia > 0.0).then_some(medicao.distancia)
+    }
+
+    /// A folga total, em mm, que se desconta da medida da fita entre as paredes (campo
+    /// `folga_de_encaixe` do padrão construtivo da empresa; 5 mm no padrão de fábrica).
+    pub fn folga_de_encaixe(&self) -> f64 {
+        self.padrao_da_empresa.folga_de_encaixe.mm()
+    }
+
+    /// A largura do móvel que encaixa entre as paredes medidas pela fita: a medida da fita
+    /// ([`Self::largura_da_fita`]) menos a folga de encaixe, em mm e ao décimo (2000 medidos
+    /// dão 1995). `None` se não há medida servível ou se a folga a deixaria sem largura.
+    pub fn largura_de_encaixe(&self) -> Option<f64> {
+        let util = self.largura_da_fita()? - self.folga_de_encaixe();
+        let util = (util * 10.0).round() / 10.0;
+        (util > 0.0).then_some(util)
     }
 
     pub fn limpar_guias(&mut self) {
@@ -1619,11 +1644,79 @@ mod testes_da_largura_da_fita {
         s.guias.push(medicao([0.0, 0.0, 0.0], [900.0, 0.0, 0.0]));
         assert_eq!(s.largura_da_fita(), Some(900.0));
         s.guias
+            .push(medicao([0.0, 0.0, 700.0], [1234.5, 0.0, 700.0]));
+        assert_eq!(s.largura_da_fita(), Some(1234.5));
+        // Ao longo de Y (outra parede) também vale, e a folga entra como em X.
+        s.guias
             .push(medicao([0.0, 0.0, 700.0], [0.0, 1234.5, 700.0]));
         assert_eq!(s.largura_da_fita(), Some(1234.5));
+        assert_eq!(s.largura_de_encaixe(), Some(1229.5));
         // Depois de limpar as guias, nada.
         s.limpar_guias();
         assert_eq!(s.largura_da_fita(), None);
+    }
+
+    #[test]
+    fn medida_na_diagonal_da_planta_nao_e_largura() {
+        let mut s = Sessao::nova();
+        s.guias.push(medicao([0.0, 0.0, 0.0], [900.0, 300.0, 0.0]));
+        assert_eq!(s.largura_da_fita(), None, "diagonal não é largura");
+        assert_eq!(s.largura_de_encaixe(), None);
+        // Um desvio de 1 mm no outro eixo já é diagonal.
+        s.guias.clear();
+        s.guias.push(medicao([0.0, 0.0, 0.0], [900.0, 1.0, 0.0]));
+        assert_eq!(s.largura_da_fita(), None);
+        // Dentro da tolerância de 0,05 mm vale, em X e em Y.
+        s.guias.clear();
+        s.guias.push(medicao([0.0, 0.0, 0.0], [900.0, 0.04, 0.0]));
+        assert!(s.largura_da_fita().is_some());
+        s.guias.clear();
+        s.guias.push(medicao([0.0, 0.0, 0.0], [0.04, 900.0, 0.0]));
+        assert!(s.largura_da_fita().is_some());
+        // Para um lado ou para o outro do eixo X, a medida vale.
+        s.guias.clear();
+        s.guias.push(medicao([900.0, 50.0, 0.0], [0.0, 50.0, 0.0]));
+        assert_eq!(s.largura_da_fita(), Some(900.0));
+    }
+
+    #[test]
+    fn medida_com_desnivel_em_z_nao_e_largura_mesmo_alinhada() {
+        let mut s = Sessao::nova();
+        s.guias.push(medicao([0.0, 0.0, 0.0], [0.0, 900.0, 100.0]));
+        assert_eq!(s.largura_da_fita(), None, "desnível ao longo de Y");
+        s.guias.clear();
+        s.guias.push(medicao([0.0, 0.0, 0.0], [900.0, 0.0, 0.06]));
+        assert_eq!(s.largura_da_fita(), None, "desnível de 0,06 mm");
+        s.guias.clear();
+        s.guias.push(medicao([0.0, 0.0, 0.0], [900.0, 0.0, 0.05]));
+        assert_eq!(s.largura_da_fita().map(|l| l.round()), Some(900.0));
+    }
+
+    #[test]
+    fn largura_de_encaixe_desconta_a_folga_do_padrao() {
+        let mut s = Sessao::nova();
+        assert_eq!(s.largura_de_encaixe(), None, "sem medida");
+        s.guias.push(medicao([0.0, 0.0, 0.0], [2000.0, 0.0, 0.0]));
+        assert_eq!(s.folga_de_encaixe(), 5.0, "5 mm no total, de fábrica");
+        assert_eq!(s.largura_da_fita(), Some(2000.0));
+        assert_eq!(s.largura_de_encaixe(), Some(1995.0));
+        // A folga é do padrão da empresa.
+        let mut padrao = s.padrao_da_empresa().clone();
+        padrao.folga_de_encaixe = modelo::Medida::de_decimos(80);
+        s.definir_padrao_da_empresa(padrao.clone());
+        assert_eq!(s.largura_de_encaixe(), Some(1992.0));
+        // Sem folga, a largura é a da fita; com folga maior que a medida, não há largura.
+        padrao.folga_de_encaixe = modelo::Medida::ZERO;
+        s.definir_padrao_da_empresa(padrao.clone());
+        assert_eq!(s.largura_de_encaixe(), Some(2000.0));
+        padrao.folga_de_encaixe = modelo::Medida::de_decimos(30000);
+        s.definir_padrao_da_empresa(padrao);
+        assert_eq!(s.largura_de_encaixe(), None);
+        // A medida na diagonal da planta não vira largura de encaixe.
+        s.guias.clear();
+        s.guias
+            .push(medicao([0.0, 0.0, 0.0], [1500.0, 1500.0, 0.0]));
+        assert_eq!(s.largura_de_encaixe(), None);
     }
 
     #[test]

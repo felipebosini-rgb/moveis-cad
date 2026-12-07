@@ -883,6 +883,7 @@ fn regra_inicial(modelo: &str) -> Option<RegraFuracao> {
         "corredica_telescopica" | "corredica" => RegraFuracao::corredica_telescopica(),
         "suporte_prateleira" | "suporte" => RegraFuracao::suporte_prateleira(),
         "puxador" => RegraFuracao::puxador(),
+        "pistao" => RegraFuracao::pistao(),
         _ => return None,
     })
 }
@@ -896,6 +897,7 @@ pub const MODELOS_DE_REGRA: &[&str] = &[
     "corredica_telescopica",
     "suporte_prateleira",
     "puxador",
+    "pistao",
 ];
 
 fn chave_normalizada(texto: &str) -> String {

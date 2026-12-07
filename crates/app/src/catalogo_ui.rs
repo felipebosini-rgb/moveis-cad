@@ -354,6 +354,7 @@ fn nome_do_modelo(regra: &RegraFuracao) -> &'static str {
         RegraFuracao::CorredicaTelescopica(_) => "corrediça telescópica",
         RegraFuracao::SuportePrateleira(_) => "suporte de prateleira",
         RegraFuracao::Puxador(_) => "puxador",
+        RegraFuracao::Pistao(_) => "pistão",
     }
 }
 

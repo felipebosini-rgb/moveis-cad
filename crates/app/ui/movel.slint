@@ -171,7 +171,7 @@ export component PainelDoMovel inherits Rectangle {
                     valor-aceito(texto) => { MovelUi.dimensao(0, texto); }
                 }
                 CampoDeMedida {
-                    rotulo: "Altura";
+                    rotulo: "Altura total";
                     origem: MovelUi.dimensoes[1];
                     valor-aceito(texto) => { MovelUi.dimensao(1, texto); }
                 }
@@ -182,7 +182,7 @@ export component PainelDoMovel inherits Rectangle {
                 }
             }
             Text {
-                text: "mm. Aceita 720, 72cm ou 0,72m; Enter aplica.";
+                text: "mm. Aceita 720, 72cm ou 0,72m; Enter aplica. A altura é a total, do piso ao topo, com os pés.";
                 font-family: Paleta.sans;
                 font-size: 11px;
                 color: Paleta.rotulo;

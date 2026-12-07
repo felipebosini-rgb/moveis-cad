@@ -282,7 +282,7 @@ fn o_mouse_realca_o_vao_sob_o_cursor_e_a_peca_fantasma_segue_o_cursor() {
     // Sem o mouse sobre um vão não há realce nem fantasma.
     assert!(s.realce_de_insercao().esta_vazio());
     let ponto = (v.min.0 + 100.0, v.min.1 + 300.0);
-    s.mover_na_elevacao(Some(ponto), 0.0);
+    s.mover_na_elevacao_em(Some(ponto), 0.0, 0);
     let r = s.realce_de_insercao();
     assert_eq!(r.sob_o_mouse, Some(v.retangulo()));
     let f = r.fantasma.expect("fantasma");
@@ -303,11 +303,11 @@ fn o_mouse_realca_o_vao_sob_o_cursor_e_a_peca_fantasma_segue_o_cursor() {
     assert!(c.valido);
     assert_eq!(c.digitando, None);
     // A cada passo do mouse o fantasma anda.
-    s.mover_na_elevacao(Some((ponto.0, ponto.1 + 100.0)), 0.0);
+    s.mover_na_elevacao_em(Some((ponto.0, ponto.1 + 100.0)), 0.0, 100);
     assert_eq!(s.campos_da_elevacao().unwrap().textos.0, "391");
-    // O mouse sai da elevação: o realce e o fantasma somem, os campos ficam (a medida digitada
-    // vale no último vão).
-    s.mover_na_elevacao(None, 0.0);
+    // O mouse ficou parado ali e sai da elevação: o realce e o fantasma somem, os campos ficam
+    // com o vão e a posição em que ele parou (a medida digitada vale nele).
+    s.mover_na_elevacao_em(None, 0.0, 1000);
     assert!(s.realce_de_insercao().esta_vazio());
     assert_eq!(s.campos_da_elevacao().unwrap().textos.0, "391");
     // Sobre uma chapa (fora do vão), sem vão: o alvo anterior fica, sem realce.
@@ -2164,6 +2164,226 @@ fn numero_absurdo_nos_campos_vira_frase_de_fora_do_vao() {
         assert!(
             !frase.contains("2146") && !frase.contains("2147"),
             "{frase}"
+        );
+    }
+}
+
+// ------------------------------------------------------------------ o alvo dos campos (I2)
+
+/// Um balcão com a divisória horizontal a 400 livres: o vão de baixo (a parte fixa) e o de cima,
+/// com a ferramenta de prateleira.
+fn com_vao_de_baixo_e_de_cima() -> (Sessao, Id<Movel>, VaoNaElevacao, VaoNaElevacao) {
+    let (mut s, m) = editando(FerramentaDaElevacao::Selecionar);
+    s.editar_movel(
+        m,
+        EdicaoDoMovel::DividirVaoEm {
+            no: 0,
+            sentido: Sentido::Horizontal,
+            parte_fixa: mm(400.0),
+        },
+    )
+    .unwrap();
+    assert!(s.escolher_ferramenta_da_elevacao(FerramentaDaElevacao::Prateleira));
+    let mut v = vaos(&mut s);
+    assert_eq!(v.len(), 2);
+    // No desenho o `v` cresce para cima: o de baixo é o de menor `min.1`.
+    v.sort_by(|a, b| a.min.1.total_cmp(&b.min.1));
+    let (baixo, cima) = (v.remove(0), v.remove(0));
+    (s, m, baixo, cima)
+}
+
+/// Os nós dos vãos que têm prateleira fixa, depois de uma ação.
+fn vaos_com_prateleira(s: &Sessao, m: Id<Movel>) -> Vec<u32> {
+    fn colher(v: &modelo::Vao, saida: &mut Vec<u32>) {
+        match &v.conteudo {
+            Conteudo::Livre(itens) => {
+                if itens
+                    .iter()
+                    .any(|i| matches!(i, modelo::Item::PrateleiraFixa { .. }))
+                {
+                    saida.push(v.no);
+                }
+            }
+            Conteudo::Dividido { partes, .. } => partes.iter().for_each(|p| colher(&p.vao, saida)),
+        }
+    }
+    let mut saida = Vec::new();
+    colher(&receita(s, m).trechos[0].interior, &mut saida);
+    saida
+}
+
+#[test]
+fn o_caminho_do_mouse_ate_os_campos_nao_troca_o_vao_alvo() {
+    let (mut s, m, baixo, cima) = com_vao_de_baixo_e_de_cima();
+    // A pessoa pára o mouse sobre o vão de baixo (olha o fantasma), depois sobe até os campos
+    // (que ficam acima do desenho), passando pelo vão de cima, e sai da elevação.
+    let ponto = (baixo.min.0 + 100.0, baixo.min.1 + 150.0);
+    s.mover_na_elevacao_em(Some(ponto), 0.0, 0);
+    let mut t = 600;
+    let mut y = ponto.1;
+    while y < cima.max.1 + 30.0 {
+        y += 40.0;
+        t += 8;
+        s.mover_na_elevacao_em(Some((ponto.0, y)), 0.0, t);
+    }
+    // Passou pelo vão de cima: ele esteve realçado, mas não é o alvo.
+    s.mover_na_elevacao_em(None, 0.0, t + 8);
+    assert!(s.realce_de_insercao().esta_vazio());
+    // Os campos mostram as medidas do vão de baixo, onde o mouse parou (150 do piso).
+    let campos = s.campos_da_elevacao().unwrap();
+    assert_eq!(campos.textos.0, "141", "{campos:?}");
+    // Digitar e Enter aplicam no vão de baixo, não no de cima.
+    s.digitar_na_elevacao(Lado::Primeiro, "100").unwrap();
+    s.aplicar_campo_da_elevacao(Lado::Primeiro, "100").unwrap();
+    assert_eq!(vaos_com_prateleira(&s, m), vec![baixo.no]);
+}
+
+#[test]
+fn sem_ter_parado_nem_clicado_o_enter_nao_adivinha_o_vao() {
+    let (mut s, m, baixo, cima) = com_vao_de_baixo_e_de_cima();
+    // O mouse só atravessa: entra pelo vão de baixo, passa pelo de cima e sai, tudo em 30 ms.
+    s.mover_na_elevacao_em(Some(centro(&baixo)), 0.0, 0);
+    s.mover_na_elevacao_em(Some(centro(&cima)), 0.0, 15);
+    s.mover_na_elevacao_em(None, 0.0, 30);
+    let antes = s.projeto().clone();
+    let e = s
+        .aplicar_campo_da_elevacao(Lado::Primeiro, "100")
+        .unwrap_err();
+    assert!(matches!(e, ErroEdicao::SemAlvo(_)), "{e:?}");
+    assert!(
+        s.mensagem().contains("passe o mouse sobre um vão"),
+        "{}",
+        s.mensagem()
+    );
+    assert_eq!(*s.projeto(), antes);
+    let _ = m;
+}
+
+#[test]
+fn o_clique_fixa_o_vao_mesmo_quando_a_medida_e_recusada() {
+    let (mut s, m, baixo, cima) = com_vao_de_baixo_e_de_cima();
+    // Clique no vão de baixo a 5 mm do piso: recusado (menos que 10 de folga), mas fixa o vão.
+    let ponto = (baixo.min.0 + 100.0, baixo.min.1 + 5.0);
+    s.mover_na_elevacao_em(Some(ponto), 0.0, 0);
+    s.clicar_na_elevacao(ponto, 0.0, Modificadores::default());
+    assert!(
+        s.mensagem().starts_with("Não foi possível"),
+        "{}",
+        s.mensagem()
+    );
+    // Passa rápido pelo vão de cima e sai.
+    s.mover_na_elevacao_em(Some(centro(&cima)), 0.0, 5);
+    s.mover_na_elevacao_em(None, 0.0, 10);
+    s.aplicar_campo_da_elevacao(Lado::Primeiro, "100").unwrap();
+    assert_eq!(vaos_com_prateleira(&s, m), vec![baixo.no]);
+}
+
+#[test]
+fn comecar_a_digitar_com_o_vao_realcado_fixa_ele() {
+    let (mut s, m, baixo, cima) = com_vao_de_baixo_e_de_cima();
+    // O mouse chega ao vão de baixo e a pessoa digita sem parar o mouse (campo com o foco).
+    s.mover_na_elevacao_em(Some(centro(&baixo)), 0.0, 0);
+    s.digitar_na_elevacao(Lado::Primeiro, "5").unwrap();
+    // O mouse segue para o vão de cima e sai, rápido: o alvo continua o de baixo.
+    s.mover_na_elevacao_em(Some(centro(&cima)), 0.0, 5);
+    s.mover_na_elevacao_em(None, 0.0, 10);
+    s.aplicar_campo_da_elevacao(Lado::Primeiro, "100").unwrap();
+    assert_eq!(vaos_com_prateleira(&s, m), vec![baixo.no]);
+}
+
+// ------------------------------------------------------------------ desfazer limpa a escolha (N1)
+
+#[test]
+fn desfazer_refazer_e_o_painel_esquecem_os_vaos_escolhidos_e_o_alvo() {
+    let (mut s, m, v) = com_dois_vaos(FerramentaDaElevacao::Prateleira);
+    s.mover_na_elevacao_em(Some(centro(&v[0])), 0.0, 0);
+    s.clicar_na_elevacao(centro(&v[0]), 0.0, CTRL);
+    assert_eq!(s.campos_da_elevacao().unwrap().escolhidos, 1);
+    // Desfazer a divisão: o número de nó escolhido não existe mais.
+    s.desfazer().unwrap();
+    assert_eq!(s.campos_da_elevacao().unwrap().escolhidos, 0);
+    assert!(s.realce_de_insercao().escolhidos.is_empty());
+    // Refazer (os mesmos números de nó voltam): a escolha de antes não volta com eles.
+    let unico = centro(&vaos(&mut s)[0]);
+    s.mover_na_elevacao_em(Some(unico), 0.0, 0);
+    s.clicar_na_elevacao(unico, 0.0, CTRL);
+    assert_eq!(s.campos_da_elevacao().unwrap().escolhidos, 1);
+    s.refazer().unwrap();
+    assert_eq!(s.campos_da_elevacao().unwrap().escolhidos, 0);
+    // O alvo fixado também: o Enter depois do desfazer não age num vão que mudou de dono.
+    let v = vaos(&mut s);
+    s.mover_na_elevacao_em(Some(centro(&v[0])), 0.0, 0);
+    s.clicar_na_elevacao(centro(&v[0]), 0.0, Modificadores::default());
+    s.desfazer().unwrap();
+    s.mover_na_elevacao_em(None, 0.0, 10);
+    let antes = s.projeto().clone();
+    assert!(s.aplicar_campo_da_elevacao(Lado::Primeiro, "100").is_err());
+    assert_eq!(*s.projeto(), antes);
+    // Uma edição pelo painel (a mesma versão que desfazer) também esquece.
+    let v = vaos(&mut s);
+    s.mover_na_elevacao_em(Some(centro(&v[0])), 0.0, 0);
+    s.clicar_na_elevacao(centro(&v[0]), 0.0, CTRL);
+    assert_eq!(s.campos_da_elevacao().unwrap().escolhidos, 1);
+    s.editar_movel(m, EdicaoDoMovel::Nome("Outro nome".into()))
+        .unwrap();
+    assert_eq!(s.campos_da_elevacao().unwrap().escolhidos, 0);
+}
+
+// ------------------------------------------------------------------ o motor falha (N5)
+
+#[test]
+fn se_o_motor_nao_gera_o_movel_as_ferramentas_dizem_por_que_param() {
+    let (s, m) = editando(FerramentaDaElevacao::Prateleira);
+    // A chapa da caixa passa a ter 18,05 mm (fora do múltiplo de 0,1 mm): o motor não gera nada.
+    let caixa = receita(&s, m).trechos[0].caixa.material_caixa;
+    let mut p = s.projeto().clone();
+    p.transacao("espessura fora do múltiplo", |tx| {
+        tx.alterar(caixa, |x: &mut Material| {
+            if let TipoMaterial::Chapa { espessura, .. } = &mut x.tipo {
+                *espessura = Medida::de_um(18_050);
+            }
+        })
+    })
+    .unwrap();
+    let mut s = Sessao::com_projeto(p);
+    let chapa = s.projeto().chapas_do_movel(m).next().unwrap().0;
+    s.selecionar_chapa(m, chapa);
+    s.tecla_esc();
+    assert!(s.entrar_na_edicao_do_movel());
+    assert!(s.escolher_ferramenta_da_elevacao(FerramentaDaElevacao::Prateleira));
+    assert!(s.vaos_da_elevacao().is_none());
+    let frase = s.erro_dos_vaos_da_elevacao().unwrap();
+    assert!(
+        frase.contains("não foi possível calcular os vãos"),
+        "{frase}"
+    );
+    // A faixa mostra o porquê.
+    let campos = s.campos_da_elevacao().unwrap();
+    assert!(!campos.valido);
+    assert!(
+        campos.dica.starts_with("Não foi possível calcular os vãos"),
+        "{}",
+        campos.dica
+    );
+    // O clique, o Enter e o lote dizem na mensagem em vez de não fazer nada.
+    for acao in 0..3 {
+        // Trocar de ferramenta põe a dica na mensagem: o que vier depois é da ação.
+        s.escolher_ferramenta_da_elevacao(FerramentaDaElevacao::Distribuir);
+        s.escolher_ferramenta_da_elevacao(FerramentaDaElevacao::Prateleira);
+        assert!(!s.mensagem().contains("não foi possível calcular"));
+        match acao {
+            0 => s.clicar_na_elevacao((50.0, 50.0), 5.0, Modificadores::default()),
+            1 => {
+                assert!(s.aplicar_campo_da_elevacao(Lado::Primeiro, "100").is_err());
+            }
+            _ => {
+                assert!(s.aplicar_as_selecionadas_da_elevacao().is_err());
+            }
+        }
+        assert!(
+            s.mensagem().contains("não foi possível calcular os vãos"),
+            "{acao}: {}",
+            s.mensagem()
         );
     }
 }

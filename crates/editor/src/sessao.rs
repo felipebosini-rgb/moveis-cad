@@ -342,6 +342,9 @@ pub struct Sessao {
     /// Os vãos livres do trecho mostrado, como a elevação os desenha, com a chave `(versão do
     /// projeto, móvel, trecho)`.
     vaos_em_cache: Option<(ChaveDosVaos, Arc<Vec<VaoNaElevacao>>)>,
+    /// Por que o motor não deu os vãos da chave (o móvel não gera): a frase, para as ferramentas
+    /// da elevação dizerem por que pararam. Guardada com a chave, como os vãos.
+    erro_dos_vaos: Option<(ChaveDosVaos, String)>,
 }
 
 /// O que os vãos da elevação dependem: a versão do projeto, o móvel e o trecho escolhido.
@@ -388,6 +391,7 @@ impl Sessao {
             edicao_movel: None,
             frontal_em_cache: None,
             vaos_em_cache: None,
+            erro_dos_vaos: None,
         };
         s.enquadrar_tudo();
         s
@@ -931,6 +935,10 @@ impl Sessao {
     /// Fecha a edição se o móvel sumiu do projeto (desfazer, refazer, edição de fora), sem
     /// pânico. Já é chamada depois de desfazer, refazer e das mudanças da planta; a tela pode
     /// chamar por quadro para o caso de uma mudança que a sessão não vê.
+    ///
+    /// Também esquece o que a inserção pela elevação guardava (vãos escolhidos, alvo, medida
+    /// digitada) quando o projeto mudou desde a última vez: desfazer, refazer ou editar pelo
+    /// painel pode deixar o mesmo número de nó para **outro** vão.
     pub fn sincronizar_edicao_do_movel(&mut self) {
         if self
             .edicao_movel
@@ -938,6 +946,10 @@ impl Sessao {
             .is_some_and(|e| !e.valida(&self.projeto))
         {
             self.fechar_edicao_do_movel();
+        }
+        let versao = self.versao_do_projeto;
+        if let Some(e) = self.edicao_movel.as_mut() {
+            e.esquecer_se_o_projeto_mudou(versao);
         }
     }
 
@@ -949,6 +961,7 @@ impl Sessao {
         self.reenquadrar_ao_mudar_o_tamanho = false;
         self.frontal_em_cache = None;
         self.vaos_em_cache = None;
+        self.erro_dos_vaos = None;
         if let Some(camera) = self.camera_antes_da_edicao.take() {
             self.camera = camera;
         }

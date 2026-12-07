@@ -319,8 +319,9 @@ impl EstadoDaElevacao {
         true
     }
 
-    /// O mouse saiu da área da elevação: o realce e a peça-fantasma somem, os campos ficam
-    /// (a medida digitada vale no último vão). Devolve se a tela precisa de um quadro novo.
+    /// O mouse saiu da área da elevação: o realce e a peça-fantasma somem, os campos ficam com
+    /// o vão alvo (o clicado, ou aquele em que o mouse parou; os vãos só atravessados a
+    /// caminho dos campos não contam: ver `EdicaoDaElevacao`). Devolve se a tela precisa de um quadro novo.
     pub fn mouse_saiu(&mut self, sessao: &mut Sessao) -> bool {
         if !sessao.ferramenta_da_elevacao().e_de_insercao() {
             return false;

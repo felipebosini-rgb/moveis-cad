@@ -18,6 +18,7 @@ use crate::edicao_movel::insercao::{
     CamposDaElevacao, Entrada, FerramentaDaElevacao, ItensDoVao, Lado, RealceDeInsercao,
     VaoNaElevacao, vao_sob,
 };
+use crate::edicao_movel::{agora_ms, capitalizada};
 use crate::medida::ler_medida;
 use crate::mouse::Modificadores;
 use crate::movel::{EdicaoDoMovel, ErroEdicao, ResultadoDaEdicao, itens_do_vao};
@@ -67,9 +68,13 @@ impl Sessao {
     }
 
     /// Os vãos livres do trecho mostrado, como a elevação os desenha (o motor calcula, a
-    /// frontal dá a origem). `None` sem edição aberta ou sem receita. Guardados com a chave
-    /// `(versão do projeto, móvel, trecho)`.
+    /// frontal dá a origem). `None` sem edição aberta, sem receita ou se o motor não consegue
+    /// gerar o móvel (a frase está em [`Sessao::erro_dos_vaos_da_elevacao`]). Guardados com a
+    /// chave `(versão do projeto, móvel, trecho)`.
     pub fn vaos_da_elevacao(&mut self) -> Option<Arc<Vec<VaoNaElevacao>>> {
+        // Uma edição do móvel por outro caminho (o painel) pode ter mudado o projeto: o que a
+        // inserção guardava dos vãos não vale mais.
+        self.sincronizar_edicao_do_movel();
         let frontal = self.frontal_de_edicao()?;
         let edicao = self.edicao_do_movel()?;
         let chave = (self.versao_do_projeto, edicao.movel(), edicao.trecho());
@@ -78,21 +83,81 @@ impl Sessao {
         {
             return Some(Arc::clone(v));
         }
+        if self
+            .erro_dos_vaos
+            .as_ref()
+            .is_some_and(|(c, _)| *c == chave)
+        {
+            return None;
+        }
         let receita = self.projeto.obter(chave.1)?.receita.as_ref()?;
-        let geometrias = chapas::geometria_dos_vaos(receita, &self.projeto).ok()?;
+        let geometrias = match chapas::geometria_dos_vaos(receita, &self.projeto) {
+            Ok(g) => g,
+            Err(e) => {
+                self.erro_dos_vaos = Some((chave, e.to_string()));
+                return None;
+            }
+        };
         let vaos = Arc::new(VaoNaElevacao::do_trecho(
             &geometrias,
             chave.2,
             frontal.origem,
             |no, espessura| ItensDoVao::dos_itens(itens_do_vao(receita, no), espessura),
         ));
+        self.erro_dos_vaos = None;
         self.vaos_em_cache = Some((chave, Arc::clone(&vaos)));
         Some(vaos)
     }
 
+    /// A frase de por que as ferramentas da elevação estão paradas: o motor não conseguiu gerar
+    /// o móvel e por isso não há vãos para escolher. `None` se os vãos estão em ordem (ou
+    /// ainda não foram pedidos).
+    pub fn erro_dos_vaos_da_elevacao(&self) -> Option<String> {
+        let edicao = self.edicao_do_movel()?;
+        let chave = (self.versao_do_projeto, edicao.movel(), edicao.trecho());
+        self.erro_dos_vaos
+            .as_ref()
+            .filter(|(c, _)| *c == chave)
+            .map(|(_, e)| format!("não foi possível calcular os vãos do móvel: {e}"))
+    }
+
+    /// Os vãos para uma **ação** (clique, Enter, aplicar): sem eles, a recusa vai para a
+    /// mensagem com o porquê, em vez de a ferramenta parar em silêncio. `sem_edicao` é a frase
+    /// de quando a edição nem está aberta (ou o móvel não tem receita).
+    fn vaos_para_agir(
+        &mut self,
+        sem_edicao: &'static str,
+    ) -> Result<Arc<Vec<VaoNaElevacao>>, ErroEdicao> {
+        if let Some(v) = self.vaos_da_elevacao() {
+            return Ok(v);
+        }
+        match self.erro_dos_vaos_da_elevacao() {
+            Some(frase) => {
+                self.mensagem = format!("Não foi possível mudar o móvel: {frase}");
+                Err(ErroEdicao::SemAlvo(
+                    "o motor não conseguiu calcular os vãos do móvel",
+                ))
+            }
+            None => Err(ErroEdicao::SemAlvo(sem_edicao)),
+        }
+    }
+
     /// O mouse andou sobre a elevação em `ponto` `(h, v)` (`None`: saiu dela). Com uma
-    /// ferramenta de inserir, realça o vão sob o cursor e leva a peça-fantasma para lá.
+    /// ferramenta de inserir, realça o vão sob o cursor e leva a peça-fantasma para lá; o vão em
+    /// que o mouse **para** vira o alvo dos campos (regra em
+    /// [`EdicaoDaElevacao`](crate::edicao_movel::EdicaoDaElevacao)). Usa o relógio de verdade;
+    /// os testes dão o instante em [`Sessao::mover_na_elevacao_em`].
     pub fn mover_na_elevacao(&mut self, ponto: Option<(f64, f64)>, tolerancia: f64) {
+        self.mover_na_elevacao_em(ponto, tolerancia, agora_ms());
+    }
+
+    /// O mesmo de [`Sessao::mover_na_elevacao`], com o instante do movimento em ms.
+    pub fn mover_na_elevacao_em(
+        &mut self,
+        ponto: Option<(f64, f64)>,
+        tolerancia: f64,
+        agora_ms: u64,
+    ) {
         self.sincronizar_edicao_do_movel();
         if !self
             .edicao_do_movel()
@@ -104,7 +169,7 @@ impl Sessao {
             return;
         };
         if let Some(edicao) = self.edicao_movel.as_mut() {
-            edicao.mover(&vaos, ponto, tolerancia);
+            edicao.mover_em(&vaos, ponto, tolerancia, agora_ms);
         }
     }
 
@@ -117,7 +182,7 @@ impl Sessao {
         tolerancia: f64,
         mods: Modificadores,
     ) {
-        let Some(vaos) = self.vaos_da_elevacao() else {
+        let Ok(vaos) = self.vaos_para_agir("a edição do móvel não está aberta") else {
             return;
         };
         let Some(no) = vao_sob(&vaos, ponto, tolerancia).map(|v| v.no) else {
@@ -126,8 +191,10 @@ impl Sessao {
         let Some(edicao) = self.edicao_movel.as_mut() else {
             return;
         };
-        // O clique também posiciona o cursor (tela de toque, clique sem passar pelo mouse).
+        // O clique também posiciona o cursor (tela de toque, clique sem passar pelo mouse) e
+        // **fixa o vão como alvo**, aplique a ferramenta ou não (a medida pode ser recusada).
         edicao.mover(&vaos, Some(ponto), tolerancia);
+        edicao.fixar_o_alvo();
         if mods.ctrl {
             edicao.alternar_escolhido(no);
             return;
@@ -165,7 +232,10 @@ impl Sessao {
     }
 
     /// Enter num dos campos: aplica a ferramenta com a medida digitada nos vãos escolhidos com
-    /// Ctrl+clique, se há, e senão no vão realçado (o último sob o mouse).
+    /// Ctrl+clique, se há, e senão no vão alvo: o realçado (sob o mouse) ou o fixado pelo
+    /// clique, pela pausa do mouse ou pela primeira tecla (regra em
+    /// [`EdicaoDaElevacao`](crate::edicao_movel::EdicaoDaElevacao)); o vão só atravessado a
+    /// caminho dos campos não conta. Sem alvo, recusa dizendo isso.
     pub fn aplicar_campo_da_elevacao(
         &mut self,
         lado: Lado,
@@ -183,9 +253,7 @@ impl Sessao {
                 "esta ferramenta não tem medida para digitar",
             ));
         }
-        let Some(vaos) = self.vaos_da_elevacao() else {
-            return Err(ErroEdicao::SemAlvo("o móvel não tem vãos para editar"));
-        };
+        let vaos = self.vaos_para_agir("o móvel não tem vãos para editar")?;
         let edicao = self.edicao_do_movel().expect("conferida acima");
         let mut alvos = edicao.escolhidos_em(&vaos);
         if alvos.is_empty() {
@@ -200,9 +268,7 @@ impl Sessao {
     /// Ctrl+clique, **num passo só de desfazer**. Se qualquer vão recusar, nenhum muda.
     pub fn aplicar_as_selecionadas_da_elevacao(&mut self) -> Result<ResultadoDaEdicao, ErroEdicao> {
         self.sincronizar_edicao_do_movel();
-        let Some(vaos) = self.vaos_da_elevacao() else {
-            return Err(ErroEdicao::SemAlvo("a edição do móvel não está aberta"));
-        };
+        let vaos = self.vaos_para_agir("a edição do móvel não está aberta")?;
         let edicao = self.edicao_do_movel().expect("há vãos, há edição");
         let alvos = edicao.escolhidos_em(&vaos);
         let entrada = edicao.entrada_dos_campos(&vaos);
@@ -223,9 +289,7 @@ impl Sessao {
         alvos: &[u32],
         entrada: Option<Entrada>,
     ) -> Result<ResultadoDaEdicao, ErroEdicao> {
-        let Some(vaos) = self.vaos_da_elevacao() else {
-            return Err(ErroEdicao::SemAlvo("a edição do móvel não está aberta"));
-        };
+        let vaos = self.vaos_para_agir("a edição do móvel não está aberta")?;
         let edicao = self.edicao_do_movel().expect("há vãos, há edição");
         let (movel, ferramenta) = (edicao.movel(), edicao.ferramenta());
         let ponto_do_mouse = edicao.ponto_sob_o_mouse();
@@ -294,14 +358,21 @@ impl Sessao {
         Err(erro)
     }
 
-    /// O que os campos da faixa mostram (`None` com Selecionar ou sem edição aberta).
+    /// O que os campos da faixa mostram (`None` com Selecionar ou sem edição aberta). Se o motor
+    /// não consegue calcular os vãos, a dica diz por quê (e a faixa fica inválida).
     pub fn campos_da_elevacao(&mut self) -> Option<CamposDaElevacao> {
         let vaos = self.vaos_da_elevacao();
+        let erro = self.erro_dos_vaos_da_elevacao();
         let edicao = self.edicao_do_movel()?;
-        match vaos {
+        let mut campos = match vaos {
             Some(vaos) => edicao.campos(&vaos),
             None => edicao.campos(&[]),
+        }?;
+        if let Some(frase) = erro {
+            campos.valido = false;
+            campos.dica = capitalizada(&frase);
         }
+        Some(campos)
     }
 
     /// O que a elevação desenha por cima da frontal para a inserção (vazio com Selecionar).

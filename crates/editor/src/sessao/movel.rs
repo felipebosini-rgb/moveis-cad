@@ -220,6 +220,8 @@ impl Sessao {
             Item::Chapa(c) => self.projeto.chapas().contem(c),
             Item::Decoracao(d) => self.projeto.malhas().contem(d),
         });
+        // O que a inserção pela elevação guardava (vãos escolhidos, alvo) era do projeto de antes.
+        self.sincronizar_edicao_do_movel();
         Ok(ResultadoDaEdicao { resumo })
     }
 

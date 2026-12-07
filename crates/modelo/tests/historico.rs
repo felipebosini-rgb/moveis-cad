@@ -722,3 +722,45 @@ fn registrar_no_grupo_sem_grupo_registra_passo() {
     assert_eq!(h.passos_desfazer(), 1);
     assert_eq!(h.grupo_aberto(), None);
 }
+
+#[test]
+fn id_do_topo_identifica_o_passo_e_sobrevive_a_desfazer_e_refazer() {
+    let mut p = Projeto::novo("0");
+    let mut h = Historico::default();
+    assert_eq!(h.id_do_topo(), None);
+    h.registrar(renomear(&mut p, "1"));
+    let a = h.id_do_topo().expect("há um passo");
+    h.registrar(renomear(&mut p, "2"));
+    let b = h.id_do_topo().expect("há dois passos");
+    assert_ne!(a, b, "cada passo tem a sua identidade");
+    h.desfazer(&mut p).unwrap();
+    assert_eq!(
+        h.id_do_topo(),
+        Some(a),
+        "desfeito o segundo, o topo é o primeiro"
+    );
+    h.refazer(&mut p).unwrap();
+    assert_eq!(
+        h.id_do_topo(),
+        Some(b),
+        "refeito, o topo volta a ter a mesma identidade"
+    );
+    // Um passo novo depois de desfazer não reaproveita identidade.
+    h.desfazer(&mut p).unwrap();
+    h.registrar(renomear(&mut p, "3"));
+    let c = h.id_do_topo().unwrap();
+    assert!(c != a && c != b);
+    // Grupo aberto que já mudou algo: ainda não é um passo.
+    h.iniciar_grupo("arrasto");
+    h.registrar_no_grupo(renomear(&mut p, "4")).unwrap();
+    assert_eq!(h.id_do_topo(), None);
+    h.encerrar_grupo();
+    assert!(h.id_do_topo().is_some_and(|d| d != c));
+    h.limpar();
+    assert_eq!(h.id_do_topo(), None);
+    h.registrar(renomear(&mut p, "5"));
+    assert!(
+        h.id_do_topo().is_some_and(|d| d != a && d != b && d != c),
+        "limpar não recicla"
+    );
+}

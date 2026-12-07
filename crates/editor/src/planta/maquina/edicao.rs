@@ -1209,14 +1209,17 @@ impl Maquina {
         }
     }
 
-    /// Conta uma operação gravada (a planta chama depois de cada `Executar` que mudou algo).
-    pub fn contar_gravada(&mut self) {
-        self.gravadas += 1;
+    /// Guarda o passo que uma operação gravou (a planta chama depois de cada `Executar` que
+    /// mudou algo, com `Historico::id_do_topo`; `None` não guarda nada).
+    pub fn contar_gravada(&mut self, id_do_passo: Option<u64>) {
+        if let Some(id) = id_do_passo {
+            self.gravadas.push(id);
+        }
     }
 
-    /// Uma operação deste comando foi desfeita.
+    /// A operação gravada mais recente deste comando foi desfeita.
     pub fn descontar_gravada(&mut self) {
-        self.gravadas = self.gravadas.saturating_sub(1);
+        self.gravadas.pop();
     }
 
     /// Aplica a mudança de memória que a máquina pediu (o que a [`Planta`](crate::planta::Planta)

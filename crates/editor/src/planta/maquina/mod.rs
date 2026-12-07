@@ -328,8 +328,11 @@ pub struct Maquina {
     escala_da_hachura: f64,
     rotacao_da_cota: Option<f64>,
     abertura: ParametrosDaAbertura,
-    /// Quantas operações gravou (aparar, deslocar...): a opção `Desfazer` só vale se > 0.
-    gravadas: usize,
+    /// As identidades (`Historico::id_do_topo`) dos passos que o comando gravou (aparar,
+    /// deslocar...), na ordem: a opção `Desfazer` só vale se o topo do histórico ainda é o último
+    /// deles. Assim um desfazer de fora do comando (a barra, a vista 3D) nunca faz o `U` desfazer
+    /// o que veio antes do comando.
+    gravadas: Vec<u64>,
 }
 
 impl Maquina {
@@ -366,7 +369,7 @@ impl Maquina {
             escala_da_hachura: 1.0,
             rotacao_da_cota: None,
             abertura: ctx.construcao.abertura,
-            gravadas: 0,
+            gravadas: Vec::new(),
         };
         m.preparar(ctx);
         m
@@ -383,7 +386,27 @@ impl Maquina {
 
     /// Quantas operações o comando já gravou.
     pub fn gravadas(&self) -> usize {
-        self.gravadas
+        self.gravadas.len()
+    }
+
+    /// Põe a lista do que o comando gravou de acordo com o topo de agora do histórico: passos que
+    /// saíram do topo por um desfazer de fora são esquecidos (o que sobra é só o que ainda está
+    /// no topo, numa ordem que o histórico confirma). Devolve se o topo é um passo do comando.
+    pub fn alinhar_com_o_topo(&mut self, topo: Option<u64>) -> bool {
+        let Some(topo) = topo else {
+            self.gravadas.clear();
+            return false;
+        };
+        match self.gravadas.iter().rposition(|&g| g == topo) {
+            Some(i) => {
+                self.gravadas.truncate(i + 1);
+                true
+            }
+            None => {
+                self.gravadas.clear();
+                false
+            }
+        }
     }
 
     /// O comando pede seleção no primeiro pedido (a seleção prévia pode responder por ele).

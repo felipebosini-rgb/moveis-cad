@@ -479,8 +479,9 @@ impl Planta {
                         for a in ex.avisos {
                             self.linha.aviso(a);
                         }
+                        let topo = mundo.historico.id_do_topo();
                         if let Some(m) = self.maquina.as_mut() {
-                            m.contar_gravada();
+                            m.contar_gravada(topo);
                         }
                         self.filtrar_selecao(mundo);
                     }
@@ -489,14 +490,7 @@ impl Planta {
             }
             Acao::Memoria(m) => Maquina::aplicar_memoria(m, &mut self.memoria),
             Acao::DesfazerPasso => {
-                if self.maquina.as_ref().is_some_and(|m| m.gravadas() > 0) {
-                    self.desfazer_do_projeto(mundo);
-                    if let Some(m) = self.maquina.as_mut() {
-                        m.descontar_gravada();
-                    }
-                } else {
-                    self.linha.aviso("Não há o que desfazer neste comando.");
-                }
+                self.desfazer_passo_do_comando(mundo, "Não há o que desfazer neste comando.")
             }
             Acao::Zoom(p) => self.zoom(mundo, p),
             Acao::DeslocarVista(a, b) => {
@@ -541,6 +535,28 @@ impl Planta {
     }
 
     // ------------------------------------------------------------------ desfazer e refazer
+
+    /// A opção `Desfazer` do comando e o Ctrl+Z com comando ativo: desfaz o último passo que o
+    /// comando gravou, **e só se ele ainda é o topo do histórico**. Se um desfazer de fora (a
+    /// barra, a vista 3D) já o tirou, o passo de baixo é de antes do comando e não é tocado: avisa
+    /// com `sem_passo`.
+    pub(super) fn desfazer_passo_do_comando(&mut self, mundo: &mut Mundo<'_>, sem_passo: &str) {
+        let topo = mundo.historico.id_do_topo();
+        let vale = self
+            .maquina
+            .as_mut()
+            .is_some_and(|m| m.alinhar_com_o_topo(topo));
+        if !vale {
+            self.linha.aviso(sem_passo);
+            return;
+        }
+        self.desfazer_do_projeto(mundo);
+        if mundo.historico.id_do_topo() != topo
+            && let Some(m) = self.maquina.as_mut()
+        {
+            m.descontar_gravada();
+        }
+    }
 
     /// Ctrl+Z e `U` sem comando: um passo do histórico do projeto.
     pub fn desfazer_do_projeto(&mut self, mundo: &mut Mundo<'_>) {

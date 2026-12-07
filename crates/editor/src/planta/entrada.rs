@@ -444,15 +444,10 @@ impl Planta {
 
     /// Ctrl+Z com comando ativo: desfaz o último passo gravado por ele (se gravou algum).
     fn alimentar_desfazer_passo(&mut self, mundo: &mut Mundo<'_>) {
-        if self.maquina.as_ref().is_some_and(|m| m.gravadas() > 0) {
-            self.desfazer_do_projeto(mundo);
-            if let Some(m) = self.maquina.as_mut() {
-                m.descontar_gravada();
-            }
-        } else {
-            self.linha
-                .aviso("Termine ou cancele o comando (Esc) antes de desfazer.");
-        }
+        self.desfazer_passo_do_comando(
+            mundo,
+            "Termine ou cancele o comando (Esc) antes de desfazer.",
+        );
     }
 
     fn esc(&mut self, mundo: &mut Mundo<'_>) {

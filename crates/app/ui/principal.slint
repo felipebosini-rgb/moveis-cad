@@ -19,10 +19,11 @@ import {
     PainelEsquerdoPrancha, PainelDireitoPrancha, BarraDaPrancha, TelaNovaPrancha, TelaExportarPranchas,
     TelaImprimirPrancha, TelaPenas,
 } from "prancha.slint";
+import { PainelDaPeca, PecaUi, OpcaoPecaUi, CampoPecaUi } from "peca.slint";
 import { PainelDoMovel, MovelUi, BotaoMovelUi, LinhaMovelUi, SecaoMovelUi } from "movel.slint";
 
 // A tela de importação conversa com o Rust por esta global.
-export { InserirUi, CampoInserirUi, ImportacaoUi, LinhaImpUi, CatalogoUi, LinhaCatUi, MovelUi, BotaoMovelUi, LinhaMovelUi, SecaoMovelUi }
+export { PecaUi, OpcaoPecaUi, CampoPecaUi, InserirUi, CampoInserirUi, ImportacaoUi, LinhaImpUi, CatalogoUi, LinhaCatUi, MovelUi, BotaoMovelUi, LinhaMovelUi, SecaoMovelUi }
 export { PranchaUi, LinhaPranchaUi, LinhaVistaUi, CampoCarimboUi, LinhaTabelaUi, LinhaPenaUi, LinhaMarcaUi }
 
 export struct CampoUi {
@@ -1851,6 +1852,8 @@ export component Janela inherits Window {
                                 }
                             }
                         }
+
+                        if PecaUi.ativo: PainelDaPeca { }
 
                         if MovelUi.ativo: PainelDoMovel { }
 

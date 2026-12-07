@@ -242,7 +242,7 @@ fn detalhe_da_gaveta(pedida: &Tamanho, gerada: Option<Medida>) -> String {
 
 /// A medida como se digita no campo: sem separador de milhar (o campo lê "1.000" como
 /// ambíguo) e com vírgula nos decimais.
-fn medida_em_mm(m: Medida) -> String {
+pub(crate) fn medida_em_mm(m: Medida) -> String {
     let mm = m.mm();
     if (mm - mm.round()).abs() < 1e-9 {
         format!("{}", mm.round() as i64)

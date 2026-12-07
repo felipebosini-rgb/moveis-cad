@@ -43,9 +43,10 @@ export global MovelUi {
     callback recalcular();
 }
 
-component BotaoPequeno inherits Rectangle {
+export component BotaoPequeno inherits Rectangle {
     in property <string> texto;
     in property <bool> ativo: false;
+    in property <bool> habilitado: true;
     callback clicado();
     horizontal-stretch: 1;
     min-width: 0px;
@@ -53,9 +54,11 @@ component BotaoPequeno inherits Rectangle {
     border-radius: 5px;
     border-width: 1px;
     border-color: root.ativo ? Paleta.petroleo : Paleta.borda-forte;
-    background: root.ativo ? Paleta.petroleo : (area.has-hover ? Paleta.hover : Paleta.papel);
+    background: root.ativo ? Paleta.petroleo : (area.has-hover && root.habilitado ? Paleta.hover : Paleta.papel);
     accessible-role: button;
     accessible-label: root.texto;
+    accessible-enabled: root.habilitado;
+    opacity: root.habilitado ? 1 : 0.45;
     Text {
         x: 4px;
         width: parent.width - 8px;
@@ -69,6 +72,7 @@ component BotaoPequeno inherits Rectangle {
         overflow: elide;
     }
     area := TouchArea {
+        enabled: root.habilitado;
         mouse-cursor: MouseCursor.pointer;
         clicked => { root.clicado(); }
     }

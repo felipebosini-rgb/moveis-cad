@@ -255,6 +255,7 @@ fn mudar_a_largura_regera_as_chapas_num_passo_so_e_desfaz() {
         .editar_movel(
             m,
             EdicaoDoMovel::Dimensoes {
+                trecho: 0,
                 largura: Some(Medida::de_decimos(10000)),
                 altura: None,
                 profundidade: None,
@@ -282,11 +283,13 @@ fn medida_invalida_e_recusada_sem_mudar_nada() {
     let antes = s.projeto().clone();
     for edicao in [
         EdicaoDoMovel::Dimensoes {
+            trecho: 0,
             largura: Some(Medida::ZERO),
             altura: None,
             profundidade: None,
         },
         EdicaoDoMovel::Dimensoes {
+            trecho: 0,
             largura: None,
             altura: Some(Medida::de_decimos(-5)),
             profundidade: None,
@@ -312,6 +315,7 @@ fn medida_impossivel_vira_pendencia_e_o_projeto_continua_valido() {
         .editar_movel(
             m,
             EdicaoDoMovel::Dimensoes {
+                trecho: 0,
                 largura: Some(Medida::de_decimos(100)),
                 altura: Some(Medida::de_decimos(100)),
                 profundidade: Some(Medida::de_decimos(100)),
@@ -342,6 +346,7 @@ fn trocar_o_material_da_frente_troca_o_material_das_portas() {
     s.editar_movel(
         m,
         EdicaoDoMovel::Material {
+            trecho: 0,
             papel: PapelDoMaterial::Frente,
             material: outro,
         },
@@ -363,10 +368,18 @@ fn juncao_fundo_base_e_lateral_a_vista_ficam_na_receita() {
         .unwrap();
     s.editar_movel(m, EdicaoDoMovel::Fundo(Fundo::Sobreposto))
         .unwrap();
-    s.editar_movel(m, EdicaoDoMovel::Base(Base::Chao)).unwrap();
+    s.editar_movel(
+        m,
+        EdicaoDoMovel::Base {
+            trecho: 0,
+            base: Base::Chao,
+        },
+    )
+    .unwrap();
     s.editar_movel(
         m,
         EdicaoDoMovel::LateralAVista {
+            trecho: 0,
             esquerda: true,
             direita: false,
         },
@@ -375,8 +388,8 @@ fn juncao_fundo_base_e_lateral_a_vista_ficam_na_receita() {
     let r = movel_receita(&s, m);
     assert_eq!(r.padrao.juncao, JuncaoCaixa::Cavilha);
     assert_eq!(r.padrao.fundo, Fundo::Sobreposto);
-    assert_eq!(r.caixa.base, Base::Chao);
-    assert_eq!(r.caixa.lateral_a_vista, [true, false]);
+    assert_eq!(r.trechos[0].caixa.base, Base::Chao);
+    assert_eq!(r.trechos[0].caixa.lateral_a_vista, [true, false]);
     s.projeto().validar().unwrap();
     // Quatro passos, desfeitos na ordem.
     assert_eq!(s.historico().passos_desfazer(), 5);
@@ -416,7 +429,7 @@ fn trazer_do_catalogo_reaproveita_e_nao_entra_no_desfazer() {
 fn dividir_juntar_prateleiras_gaveteiro_e_frentes() {
     let (mut s, m, c) = com_balcao();
     let chapas_antes = s.projeto().chapas_do_movel(m).count();
-    let raiz = movel_receita(&s, m).interior.no;
+    let raiz = movel_receita(&s, m).trechos[0].interior.no;
     s.editar_movel(
         m,
         EdicaoDoMovel::DividirVao {
@@ -565,10 +578,11 @@ fn dividir_juntar_prateleiras_gaveteiro_e_frentes() {
 #[test]
 fn desfazer_tudo_volta_ao_projeto_de_antes_de_cada_edicao() {
     let (mut s, m, _) = com_balcao();
-    let raiz = movel_receita(&s, m).interior.no;
+    let raiz = movel_receita(&s, m).trechos[0].interior.no;
     let mut fotos = vec![s.projeto().clone()];
     let edicoes = vec![
         EdicaoDoMovel::Dimensoes {
+            trecho: 0,
             largura: Some(Medida::de_decimos(9000)),
             altura: Some(Medida::de_decimos(7000)),
             profundidade: None,
@@ -578,7 +592,10 @@ fn desfazer_tudo_volta_ao_projeto_de_antes_de_cada_edicao() {
             sentido: Sentido::Horizontal,
             partes: 3,
         },
-        EdicaoDoMovel::Tampo(modelo::Tampo::Inteiro),
+        EdicaoDoMovel::Tampo {
+            trecho: 0,
+            tampo: modelo::Tampo::Inteiro,
+        },
         EdicaoDoMovel::Nome("Balcão da pia".into()),
         EdicaoDoMovel::Fundo(Fundo::Sobreposto),
     ];
@@ -603,7 +620,7 @@ fn desfazer_tudo_volta_ao_projeto_de_antes_de_cada_edicao() {
 #[test]
 fn partes_invalidas_e_limite_de_niveis() {
     let (mut s, m, _) = com_balcao();
-    let raiz = movel_receita(&s, m).interior.no;
+    let raiz = movel_receita(&s, m).trechos[0].interior.no;
     for n in [0, 1, MAXIMO_DE_PARTES + 1] {
         assert_eq!(
             s.editar_movel(
@@ -673,8 +690,14 @@ fn movel_livre_so_aceita_nome_e_movel_que_nao_existe_e_recusado() {
         (id, ())
     };
     assert_eq!(
-        s.editar_movel(livre, EdicaoDoMovel::Tampo(modelo::Tampo::Nenhum))
-            .unwrap_err(),
+        s.editar_movel(
+            livre,
+            EdicaoDoMovel::Tampo {
+                trecho: 0,
+                tampo: modelo::Tampo::Nenhum
+            }
+        )
+        .unwrap_err(),
         ErroEdicao::MovelLivre
     );
     assert!(s.parametros_do_movel(livre).is_none());
@@ -1308,6 +1331,7 @@ fn a_recusa_cita_a_gaveta_que_passou_a_falhar_e_nao_uma_que_ja_estava_baixa() {
     s.editar_movel(
         m,
         EdicaoDoMovel::Dimensoes {
+            trecho: 0,
             largura: None,
             altura: Some(Medida::de_decimos(4600)),
             profundidade: None,
@@ -1486,6 +1510,7 @@ fn o_painel_recebe_a_altura_gerada_da_gaveta_mesmo_quando_ela_difere_da_pedida()
     s.editar_movel(
         m,
         EdicaoDoMovel::Dimensoes {
+            trecho: 0,
             largura: None,
             altura: Some(Medida::de_decimos(8000)),
             profundidade: None,
@@ -1665,7 +1690,7 @@ fn corredica_do_movel(s: &Sessao, m: Id<Movel>) -> String {
             }
         }
     }
-    let id = procurar(&movel_receita(s, m).interior).expect("sem gaveteiro");
+    let id = procurar(&movel_receita(s, m).trechos[0].interior).expect("sem gaveteiro");
     s.projeto().obter(id).unwrap().codigo.clone()
 }
 
@@ -1717,4 +1742,227 @@ fn catalogo_sem_corredica_recusa_o_modulo_com_gavetas_e_nao_muda_nada() {
     // Os que não têm gavetas seguem entrando.
     s.inserir_movel_de_partida(&pedido(PontoDePartida::Nicho), &c)
         .unwrap();
+}
+
+// ------------------------------------------------------------------ trechos
+
+/// A sessão com um balcão de 2 trechos (A de 800 e B de 600 de largura), pelo caminho do
+/// modelo: segundo trecho copiado do primeiro, com nós novos, e chapas recalculadas.
+fn com_balcao_de_dois_trechos() -> (Sessao, Id<Movel>) {
+    let (s, m, _) = com_balcao();
+    let mut p = s.projeto().clone();
+    p.transacao("segundo trecho", |tx| {
+        tx.alterar(m, |mv| {
+            let r = mv.receita.as_mut().unwrap();
+            let base = r.proximo_no;
+            let mut t = r.trechos[0].clone();
+            t.caixa.largura = Medida::de_decimos(6000);
+            t.interior.no = base;
+            match &mut t.interior.conteudo {
+                modelo::Conteudo::Livre(itens) => match &mut itens[0] {
+                    modelo::Item::PrateleirasRegulaveis { no, .. } => *no = base + 1,
+                    outro => panic!("item inesperado {outro:?}"),
+                },
+                outro => panic!("conteúdo inesperado {outro:?}"),
+            }
+            t.frentes[0].no = base + 2;
+            t.frentes[0].cobre = vec![base];
+            r.trechos.push(t);
+            r.proximo_no = base + 3;
+        })
+    })
+    .unwrap();
+    chapas::recalcular_movel(&mut p, m, &mut chapas::IdsAleatorios).unwrap();
+    p.validar().unwrap();
+    (Sessao::com_projeto(p), m)
+}
+
+fn trecho_da_chapa(c: &modelo::Chapa) -> usize {
+    c.chave().map_or(0, |k| usize::from(k.trecho))
+}
+
+/// As chapas do trecho `t`: id, chave e a caixa envolvente.
+fn chapas_do_trecho(p: &Projeto, m: Id<Movel>, t: usize) -> Vec<(Id<modelo::Chapa>, [Medida; 6])> {
+    let mut v: Vec<_> = p
+        .chapas_do_movel(m)
+        .filter(|(_, c)| trecho_da_chapa(c) == t)
+        .map(|(id, c)| {
+            let cx = caixa_envolvente(c).unwrap();
+            (
+                id,
+                [
+                    cx.min[0], cx.min[1], cx.min[2], cx.max[0], cx.max[1], cx.max[2],
+                ],
+            )
+        })
+        .collect();
+    v.sort_by_key(|(id, _)| *id);
+    v
+}
+
+#[test]
+fn elevacao_de_dois_trechos_tem_as_abas_a_e_b_e_valida_o_indice() {
+    let (s, m) = com_balcao_de_dois_trechos();
+    let mut e = editor::edicao_movel::EdicaoDaElevacao::nova(m);
+    assert_eq!(e.trechos(s.projeto()), vec!["A".to_owned(), "B".to_owned()]);
+    assert!(e.escolher_trecho(s.projeto(), 1));
+    assert_eq!(e.trecho(), 1);
+    assert!(!e.escolher_trecho(s.projeto(), 2));
+    assert_eq!(e.trecho(), 1);
+    assert!(e.escolher_trecho(s.projeto(), 0));
+}
+
+#[test]
+fn a_frontal_mostra_so_as_pecas_do_trecho_escolhido() {
+    let (s, m) = com_balcao_de_dois_trechos();
+    let p = s.projeto();
+    let par = cad2d::vistas::ParametrosVista::default();
+    let mut e = editor::edicao_movel::EdicaoDaElevacao::nova(m);
+    for t in [0, 1] {
+        assert!(e.escolher_trecho(p, t));
+        let f = e.frontal(p, &par);
+        let esperadas: Vec<_> = chapas_do_trecho(p, m, t)
+            .into_iter()
+            .map(|(id, _)| id)
+            .collect();
+        assert!(!esperadas.is_empty());
+        let mut vistas: Vec<_> = f.pecas.iter().map(|x| x.chapa).collect();
+        vistas.sort();
+        assert_eq!(vistas, esperadas, "trecho {t}");
+        // O desenho começa no canto do trecho: nenhuma peça fora do retângulo da caixa dele.
+        assert!(f.pecas.iter().all(|x| x.min.0 >= -1e-6 && x.min.1 >= -1e-6));
+    }
+    // Tudo junto são as chapas do móvel.
+    assert_eq!(
+        chapas_do_trecho(p, m, 0).len() + chapas_do_trecho(p, m, 1).len(),
+        p.chapas_do_movel(m).count()
+    );
+}
+
+#[test]
+fn a_frontal_do_trecho_a_tem_as_pecas_manuais() {
+    let (s, m) = com_balcao_de_dois_trechos();
+    let mut p = s.projeto().clone();
+    let (id, _) = chapas_do_trecho(&p, m, 0)[0];
+    p.transacao("manual", |tx| {
+        tx.alterar(id, |c| c.origem = modelo::Origem::Manual)
+    })
+    .unwrap();
+    let par = cad2d::vistas::ParametrosVista::default();
+    let mut e = editor::edicao_movel::EdicaoDaElevacao::nova(m);
+    assert!(e.frontal(&p, &par).pecas.iter().any(|x| x.chapa == id));
+    assert!(e.escolher_trecho(&p, 1));
+    assert!(!e.frontal(&p, &par).pecas.iter().any(|x| x.chapa == id));
+}
+
+#[test]
+fn operacao_de_caixa_no_trecho_b_nao_mexe_no_a_e_e_um_passo_so() {
+    let (mut s, m) = com_balcao_de_dois_trechos();
+    let antes = s.projeto().clone();
+    let passos = s.historico().passos_desfazer();
+    let a_antes = chapas_do_trecho(&antes, m, 0);
+    let b_antes = chapas_do_trecho(&antes, m, 1);
+    s.editar_movel(
+        m,
+        EdicaoDoMovel::Dimensoes {
+            trecho: 1,
+            largura: Some(Medida::de_decimos(5000)),
+            altura: None,
+            profundidade: None,
+        },
+    )
+    .unwrap();
+    assert_eq!(s.historico().passos_desfazer(), passos + 1);
+    let r = movel_receita(&s, m);
+    assert_eq!(r.trechos[0].caixa.largura, Medida::de_decimos(8000));
+    assert_eq!(r.trechos[1].caixa.largura, Medida::de_decimos(5000));
+    assert_eq!(chapas_do_trecho(s.projeto(), m, 0), a_antes);
+    assert_ne!(chapas_do_trecho(s.projeto(), m, 1), b_antes);
+    // Tampo, base e laterais à vista também são por trecho.
+    s.editar_movel(
+        m,
+        EdicaoDoMovel::Base {
+            trecho: 1,
+            base: Base::Chao,
+        },
+    )
+    .unwrap();
+    s.editar_movel(
+        m,
+        EdicaoDoMovel::LateralAVista {
+            trecho: 1,
+            esquerda: true,
+            direita: false,
+        },
+    )
+    .unwrap();
+    let r = movel_receita(&s, m);
+    assert_eq!(r.trechos[1].caixa.base, Base::Chao);
+    assert_ne!(r.trechos[0].caixa.base, Base::Chao);
+    assert_eq!(r.trechos[1].caixa.lateral_a_vista, [true, false]);
+    assert_ne!(r.trechos[0].caixa.lateral_a_vista, [true, false]);
+    // Desfazer volta um passo por vez, até o projeto de antes.
+    for _ in 0..3 {
+        s.desfazer().unwrap();
+    }
+    assert_eq!(s.historico().passos_desfazer(), passos);
+    assert_eq!(
+        movel_receita(&s, m),
+        antes.obter(m).unwrap().receita.clone().unwrap()
+    );
+    assert_eq!(chapas_do_trecho(s.projeto(), m, 1), b_antes);
+}
+
+#[test]
+fn trecho_que_nao_existe_e_erro_e_nao_muda_nada() {
+    let (mut s, m) = com_balcao_de_dois_trechos();
+    let passos = s.historico().passos_desfazer();
+    let erro = s
+        .editar_movel(
+            m,
+            EdicaoDoMovel::Tampo {
+                trecho: 2,
+                tampo: modelo::Tampo::Inteiro,
+            },
+        )
+        .unwrap_err();
+    assert_eq!(erro, ErroEdicao::TrechoInexistente(2));
+    assert_eq!(s.historico().passos_desfazer(), passos);
+}
+
+#[test]
+fn operacao_por_no_acha_o_trecho_pelo_no() {
+    let (mut s, m) = com_balcao_de_dois_trechos();
+    let r = movel_receita(&s, m);
+    let raiz_b = r.trechos[1].interior.no;
+    let a_antes = chapas_do_trecho(s.projeto(), m, 0);
+    s.editar_movel(
+        m,
+        EdicaoDoMovel::DividirVao {
+            no: raiz_b,
+            sentido: Sentido::Horizontal,
+            partes: 2,
+        },
+    )
+    .unwrap();
+    let r = movel_receita(&s, m);
+    assert!(matches!(
+        r.trechos[1].interior.conteudo,
+        modelo::Conteudo::Dividido { .. }
+    ));
+    assert!(matches!(
+        r.trechos[0].interior.conteudo,
+        modelo::Conteudo::Livre(_)
+    ));
+    assert_eq!(chapas_do_trecho(s.projeto(), m, 0), a_antes);
+    // O painel lista os vãos dos dois trechos, com a caixa do trecho pedido.
+    let pb = editor::movel::parametros_do_trecho(s.projeto(), m, 1).unwrap();
+    assert_eq!((pb.trecho, pb.trechos), (1, 2));
+    assert_eq!(pb.largura, Medida::de_decimos(6000));
+    assert!(pb.vaos.iter().any(|v| v.no == r.trechos[0].interior.no));
+    assert!(pb.vaos.iter().any(|v| v.no == raiz_b));
+    assert_eq!(pb.frentes.len(), 2);
+    let pa = s.parametros_do_movel(m).unwrap();
+    assert_eq!((pa.trecho, pa.largura), (0, Medida::de_decimos(8000)));
+    assert!(editor::movel::parametros_do_trecho(s.projeto(), m, 2).is_none());
 }

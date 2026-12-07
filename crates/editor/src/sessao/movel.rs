@@ -20,7 +20,7 @@ use modelo::{
 use super::Sessao;
 use crate::movel::{
     EdicaoDoMovel, ErroEdicao, ParametrosDoMovel, PedidoDeInsercao, PontoDePartida,
-    ResultadoDaEdicao, aplicar, frentes_do_gaveteiro, parametros,
+    ResultadoDaEdicao, aplicar, frentes_do_gaveteiro, parametros, parametros_do_trecho,
 };
 use crate::selecao::Item;
 
@@ -37,9 +37,16 @@ enum CorredicaEscolhida<'a> {
 }
 
 impl Sessao {
-    /// O que o painel mostra do móvel (`None` se não existe ou é livre).
+    /// O que o painel mostra do móvel (`None` se não existe ou é livre). A caixa mostrada é a
+    /// do trecho escolhido na elevação, se ela está aberta neste móvel; senão, a do trecho A.
     pub fn parametros_do_movel(&self, movel: Id<Movel>) -> Option<ParametrosDoMovel> {
-        parametros(&self.projeto, movel)
+        let trecho = self
+            .edicao_movel
+            .as_ref()
+            .filter(|e| e.movel() == movel)
+            .map_or(0, |e| e.trecho());
+        parametros_do_trecho(&self.projeto, movel, trecho)
+            .or_else(|| parametros(&self.projeto, movel))
     }
 
     /// Aplica uma edição ao móvel: muda a receita, **recalcula as chapas e as ferragens** e
@@ -608,13 +615,13 @@ impl Sessao {
                     }
                 };
                 if let Some(largura) = largura {
-                    receita.caixa.largura = largura;
+                    receita.trechos[0].caixa.largura = largura;
                 }
                 if let Some(altura) = altura {
-                    receita.caixa.altura = altura;
+                    receita.trechos[0].caixa.altura = altura;
                 }
                 if let Some(profundidade) = profundidade {
-                    receita.caixa.profundidade = profundidade;
+                    receita.trechos[0].caixa.profundidade = profundidade;
                 }
                 let ambiente = match ambiente_existente {
                     Some(id) => id,

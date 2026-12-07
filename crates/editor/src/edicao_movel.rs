@@ -23,13 +23,10 @@
 pub mod desenho;
 pub mod visao;
 
-use cad2d::vistas::{FrontalDeEdicao, ParametrosVista, gerar_frontal_de_edicao};
+use cad2d::vistas::{FrontalDeEdicao, ParametrosVista, gerar_frontal_de_edicao_do_trecho};
 use modelo::{Chapa, Id, Movel, Projeto};
 
 use crate::selecao::{Contexto, Item, ModoSelecao, Selecao};
-
-/// Quantos trechos o móvel tem **hoje**: um só ("A"). A F1 traz a lista de trechos da receita.
-const NUMERO_DE_TRECHOS: usize = 1;
 
 /// O último clique (para o ciclo): onde foi, quem estava sob ele e qual foi a escolhida.
 #[derive(Clone, Debug, PartialEq)]
@@ -64,10 +61,14 @@ impl EdicaoDaElevacao {
         self.movel
     }
 
-    /// Os nomes dos trechos (as abas da elevação). Hoje sempre `["A"]`; a F1 trará aqui a lista
-    /// de trechos da receita.
-    pub fn trechos(&self, _projeto: &Projeto) -> Vec<String> {
-        vec!["A".to_owned()]
+    /// Os nomes dos trechos da receita do móvel (as abas da elevação): "A", "B", "C". Móvel sem
+    /// receita (livre) ou que não existe mais tem um trecho só: `["A"]`.
+    pub fn trechos(&self, projeto: &Projeto) -> Vec<String> {
+        let n = projeto
+            .obter(self.movel)
+            .and_then(|m| m.receita.as_ref())
+            .map_or(1, |r| r.trechos.len().max(1));
+        (0..n).map(modelo::nome_do_trecho).collect()
     }
 
     /// O índice do trecho mostrado.
@@ -75,9 +76,10 @@ impl EdicaoDaElevacao {
         self.trecho
     }
 
-    /// Escolhe o trecho `i`. Só aceita índice válido (devolve se aceitou).
-    pub fn escolher_trecho(&mut self, i: usize) -> bool {
-        if i < NUMERO_DE_TRECHOS {
+    /// Escolhe o trecho `i`. Só aceita índice válido, conferido contra o número real de trechos
+    /// do móvel no `projeto` (devolve se aceitou).
+    pub fn escolher_trecho(&mut self, projeto: &Projeto, i: usize) -> bool {
+        if i < self.trechos(projeto).len() {
             self.trecho = i;
             self.ciclo = None;
             true
@@ -102,9 +104,16 @@ impl EdicaoDaElevacao {
         projeto.obter(self.movel).is_some()
     }
 
-    /// A frontal do móvel (desenho e tabela de peças), do cad2d.
+    /// A frontal do trecho escolhido (desenho e tabela de peças), do cad2d: só as peças do
+    /// trecho (pela chave; as manuais aparecem no A).
     pub fn frontal(&self, projeto: &Projeto, parametros: &ParametrosVista) -> FrontalDeEdicao {
-        gerar_frontal_de_edicao(projeto, self.movel, parametros, self.ocultar_frentes)
+        gerar_frontal_de_edicao_do_trecho(
+            projeto,
+            self.movel,
+            parametros,
+            self.ocultar_frentes,
+            self.trecho,
+        )
     }
 
     /// As chapas cujo retângulo, ampliado pela `tolerancia` (mm), contém o `ponto` `(h, v)`, da
@@ -222,7 +231,7 @@ mod testes {
 
     /// Uma frontal sintética só com a tabela (o desenho é o de um móvel inexistente).
     fn frontal_com(pecas: Vec<PecaNaFrontal>) -> FrontalDeEdicao {
-        let mut f = gerar_frontal_de_edicao(
+        let mut f = cad2d::vistas::gerar_frontal_de_edicao(
             &Projeto::novo("t"),
             Id::novo(),
             &ParametrosVista::default(),
@@ -440,12 +449,13 @@ mod testes {
     }
 
     #[test]
-    fn trechos_hoje_so_o_a_e_so_aceita_indice_valido() {
+    fn movel_sem_receita_tem_so_o_trecho_a_e_so_aceita_indice_valido() {
         let mut e = EdicaoDaElevacao::nova(Id::novo());
-        assert_eq!(e.trechos(&Projeto::novo("t")), vec!["A".to_owned()]);
+        let p = Projeto::novo("t");
+        assert_eq!(e.trechos(&p), vec!["A".to_owned()]);
         assert_eq!(e.trecho(), 0);
-        assert!(e.escolher_trecho(0));
-        assert!(!e.escolher_trecho(1));
+        assert!(e.escolher_trecho(&p, 0));
+        assert!(!e.escolher_trecho(&p, 1));
         assert_eq!(e.trecho(), 0);
     }
 

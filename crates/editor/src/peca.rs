@@ -671,6 +671,8 @@ pub struct PecaDoPainel {
     pub espessura: Medida,
     pub material: Id<Material>,
     pub nome_do_material: String,
+    /// O material que a receita dá à peça (sem o ajuste de material).
+    pub material_calculado: Option<Id<Material>>,
     /// A profundidade e os recuos reais; `None` quando a peça não tem (ver
     /// [`PecaDoPainel::motivo_sem_profundidade`]).
     pub em_y: Option<MedidasEmY>,
@@ -686,8 +688,9 @@ pub struct PecaDoPainel {
 #[derive(Clone, Debug, PartialEq)]
 pub struct PainelDaPeca {
     pub movel: Id<Movel>,
-    /// As chapas selecionadas geradas pela receita do móvel, em ordem. A primeira é a
-    /// **principal**: a dos campos quando há uma só e a que os botões sem "selecionadas" mudam.
+    /// As chapas selecionadas geradas pela receita do móvel, em ordem de id (a seleção não
+    /// guarda a ordem de escolha). A primeira é a **principal**: a dos campos quando há uma só,
+    /// e a que dá o aviso de espessura; os botões agem em todas.
     pub pecas: Vec<PecaDoPainel>,
     /// Quantas chapas selecionadas não são geradas pela receita (manuais): o painel não as
     /// edita.
@@ -699,7 +702,7 @@ pub struct PainelDaPeca {
     pub profundidade: Comum<Medida>,
     pub recuo_frontal: Comum<Medida>,
     pub recuo_do_fundo: Comum<Medida>,
-    /// As chapas do catálogo do projeto, para a lista de materiais.
+    /// As chapas do catálogo do projeto, para a lista de materiais, em ordem de nome.
     pub materiais: Vec<MaterialDoMovel>,
     /// O material na área de transferência da sessão, se há (para o botão "Colar material").
     pub material_copiado: Option<MaterialDoMovel>,
@@ -710,7 +713,8 @@ pub struct PainelDaPeca {
 }
 
 impl PainelDaPeca {
-    /// A peça principal (a primeira).
+    /// A peça principal: a de menor id das selecionadas (não é a primeira que a pessoa
+    /// escolheu).
     pub fn principal(&self) -> &PecaDoPainel {
         &self.pecas[0]
     }

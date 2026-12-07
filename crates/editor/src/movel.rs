@@ -377,10 +377,27 @@ impl EdicaoDoMovel {
             EdicaoDoMovel::RemoverAjustesOrfaos => "Apagar ajustes órfãos de",
             EdicaoDoMovel::LoteDeAjustes(edicoes) => {
                 let n = edicoes.len();
-                return format!(
-                    "Ajustar {n} {} de {movel}",
-                    if n == 1 { "peça" } else { "peças" }
-                );
+                let pecas = if n == 1 { "peça" } else { "peças" };
+                // O nome diz o que o lote fez: voltar ao calculado, trocar material, mudar
+                // medidas; o resto, "Ajustar".
+                let so_remove = edicoes
+                    .iter()
+                    .all(|e| matches!(e, EdicaoDoMovel::RemoverAjustesDaPeca { .. }));
+                let de_ajustes = |pred: fn(&NaturezaDeAjuste) -> bool| {
+                    edicoes.iter().all(|e| {
+                        matches!(e, EdicaoDoMovel::AjustesDaPeca { naturezas, .. }
+                            if naturezas.iter().all(pred))
+                    })
+                };
+                return if so_remove {
+                    format!("Voltar {n} {pecas} ao calculado em {movel}")
+                } else if de_ajustes(|n| matches!(n, NaturezaDeAjuste::Material)) {
+                    format!("Mudar material de {n} {pecas} de {movel}")
+                } else if de_ajustes(|n| !matches!(n, NaturezaDeAjuste::Material)) {
+                    format!("Mudar medidas de {n} {pecas} de {movel}")
+                } else {
+                    format!("Ajustar {n} {pecas} de {movel}")
+                };
             }
         };
         format!("{o_que} {movel}")

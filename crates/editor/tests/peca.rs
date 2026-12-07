@@ -716,7 +716,7 @@ fn copiar_e_colar_material_usa_a_area_da_sessao() {
     assert!(r.mudou && r.aplicadas == 3);
     assert_eq!(ajustes(&s, m).len(), 3);
     // Um passo só.
-    assert_eq!(s.desfazer().unwrap(), "Ajustar 2 peças de Balcão");
+    assert_eq!(s.desfazer().unwrap(), "Mudar material de 2 peças de Balcão");
     assert_eq!(*s.projeto(), passos_antes);
 }
 
@@ -773,7 +773,7 @@ fn aplicar_as_selecionadas_pula_a_peca_sem_o_campo_e_conta_um_passo() {
         s_chapa(&antes, porta).largura
     );
     // Um passo de desfazer para tudo.
-    assert_eq!(s.desfazer().unwrap(), "Ajustar 3 peças de Balcão");
+    assert_eq!(s.desfazer().unwrap(), "Mudar medidas de 3 peças de Balcão");
     assert_eq!(*s.projeto(), antes);
     // Agora todas iguais: o campo passa a ter valor comum.
     selecionar(&mut s, m, &[lat, dir]);

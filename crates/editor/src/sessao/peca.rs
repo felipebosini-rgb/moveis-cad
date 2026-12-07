@@ -4,20 +4,25 @@
 //! # A seleção
 //!
 //! O painel vale quando a seleção está no contexto de um móvel com receita (a elevação e o 3D
-//! compartilham a seleção) e tem uma ou mais chapas **geradas pela receita** dele. A **primeira**
-//! (em ordem de seleção) é a **principal**: com uma peça só é a dos campos; com várias, os
-//! campos mostram o valor comum ([`Comum`]) e vazio onde diverge.
+//! compartilham a seleção) e tem uma ou mais chapas **geradas pela receita** dele. Com uma peça
+//! só, ela é a dos campos; com várias, os campos mostram o valor comum ([`Comum`]) e ficam
+//! vazios onde diverge. A seleção é um conjunto, **sem ordem de escolha**: a "principal"
+//! ([`PainelDaPeca::principal`]) é a de menor id (estável, mas sem relação com a ordem em que a
+//! pessoa clicou), e só o título e o aviso de espessura olham para ela.
 //!
 //! # Quem age em quem
 //!
 //! - Enter num campo ([`Sessao::aplicar_no_painel_da_peca`]), a lista de materiais
-//!   ([`Sessao::trocar_material_da_peca`]) e "Voltar ao calculado"
-//!   ([`Sessao::voltar_ao_calculado`]): na peça **principal**.
-//! - "Aplicar às selecionadas (N)" ([`Sessao::aplicar_as_selecionadas_do_painel`]) e "Colar
+//!   ([`Sessao::trocar_material_da_peca`]), "Aplicar às selecionadas (N)"
+//!   ([`Sessao::aplicar_as_selecionadas_do_painel`], que reaplica o último pedido) e "Colar
 //!   material" ([`Sessao::colar_material`], colar é pôr na seleção): em **todas** as peças da
 //!   receita selecionadas, **num passo só**. A peça a que o campo não se aplica (profundidade
 //!   numa porta) é pulada e a frase diz quantas ([`ResultadoDaPeca::aviso`]); a que recusa por
 //!   regra (a profundidade não cabe na caixa) faz o pedido todo ser recusado, sem mudar nada.
+//! - "Copiar material" ([`Sessao::copiar_material_da_peca`]) só vale quando as peças têm o mesmo
+//!   material; senão recusa.
+//! - "Voltar ao calculado" ([`Sessao::voltar_ao_calculado`]): na peça única; com várias, o das
+//!   selecionadas ([`Sessao::voltar_ao_calculado_das_selecionadas`]).
 //! - "Desfazer este ajuste" ([`Sessao::desfazer_ajuste`]), um passo.
 //!
 //! # A marca
@@ -43,7 +48,7 @@ use crate::selecao::{Contexto, Item};
 /// As chapas selecionadas do móvel em contexto.
 struct Selecionadas {
     movel: Id<Movel>,
-    /// As geradas pela receita, em ordem de seleção.
+    /// As geradas pela receita, em ordem de id (a seleção não guarda a ordem de escolha).
     pecas: Vec<(Id<Chapa>, Chave)>,
     /// As outras (manuais).
     fora: usize,
@@ -153,6 +158,7 @@ impl Sessao {
                 espessura: chapa.espessura,
                 material: chapa.material,
                 nome_do_material: nome_do_material(chapa.material),
+                material_calculado: calc.pecas.get(chave).map(|c| c.material),
                 motivo_sem_profundidade: em_y
                     .is_none()
                     .then(|| motivo_sem_profundidade(&chave.papel)),
@@ -165,13 +171,15 @@ impl Sessao {
             [so] => so.nome.clone(),
             todas => format!("{} peças", todas.len()),
         };
-        let materiais = self
+        let mut materiais: Vec<_> = self
             .projeto
             .materiais()
             .iter()
             .filter(|(_, m)| m.e_chapa())
             .filter_map(|(id, _)| material_do_movel(&self.projeto, id))
             .collect();
+        // Por nome (o mapa do projeto vem em ordem de id, que não diz nada à pessoa).
+        materiais.sort_by_cached_key(|m| (m.nome.to_lowercase(), m.id));
         let material_copiado = self
             .material_copiado
             .and_then(|id| material_do_movel(&self.projeto, id));
@@ -194,50 +202,59 @@ impl Sessao {
         })
     }
 
-    /// Enter num campo de medida do painel: grava na peça **principal** o `campo` com o texto
-    /// digitado ("72cm", "20"), como ajuste relativo ao calculado, num passo de desfazer. A peça
-    /// já assim não gera passo ([`ResultadoDaPeca::mudou`] falso). Recusa, sem mudar nada, com a
-    /// frase: texto que não é medida, profundidade zero ou abaixo de 50 mm, recuo negativo,
-    /// recuos que passam a profundidade da caixa, peça sem esse campo.
+    /// Enter num campo de medida do painel: grava em **todas** as peças da receita selecionadas o
+    /// `campo` com o texto digitado ("72cm", "20"), como ajuste relativo ao calculado, num passo
+    /// de desfazer. A peça já assim não gera passo ([`ResultadoDaPeca::mudou`] falso). Recusa,
+    /// sem mudar nada, com a frase: texto que não é medida, profundidade zero ou abaixo de
+    /// 50 mm, recuo negativo, recuos que passam a profundidade da caixa, peça sem esse campo.
     pub fn aplicar_no_painel_da_peca(
         &mut self,
         campo: CampoDaPeca,
         texto: &str,
     ) -> Result<ResultadoDaPeca, ErroEdicao> {
-        self.aplicar_pedido(&PedidoDoPainel::Campo(campo, texto.to_owned()), false)
+        self.aplicar_pedido(&PedidoDoPainel::Campo(campo, texto.to_owned()))
     }
 
-    /// Troca o material da peça **principal** (um ajuste de material; o do calculado tira o
-    /// ajuste). A espessura passa a ser a do material novo; o aviso de espessura vem em
-    /// [`ResultadoDaPeca::aviso`].
+    /// Troca o material de **todas** as peças da receita selecionadas, num passo só (um ajuste
+    /// de material; o do calculado tira o ajuste). A espessura passa a ser a do material novo; o
+    /// aviso de espessura (só se a nova não é a calculada) vem em [`ResultadoDaPeca::aviso`].
     pub fn trocar_material_da_peca(
         &mut self,
         material: Id<Material>,
     ) -> Result<ResultadoDaPeca, ErroEdicao> {
-        self.aplicar_pedido(&PedidoDoPainel::Material(material), false)
+        self.aplicar_pedido(&PedidoDoPainel::Material(material))
     }
 
-    /// "Aplicar às selecionadas (N)": o pedido (material ou campo com o texto) em **todas** as
-    /// peças da receita selecionadas, num passo só. Ver o módulo para as peças puladas e as
-    /// recusas.
+    /// "Aplicar às selecionadas (N)": reaplica o pedido (material ou campo com o texto) em
+    /// **todas** as peças da receita selecionadas, num passo só (o mesmo que Enter e a lista de
+    /// materiais fazem). Ver o módulo para as peças puladas e as recusas.
     pub fn aplicar_as_selecionadas_do_painel(
         &mut self,
         pedido: PedidoDoPainel,
     ) -> Result<ResultadoDaPeca, ErroEdicao> {
-        self.aplicar_pedido(&pedido, true)
+        self.aplicar_pedido(&pedido)
     }
 
-    /// "Copiar material": guarda o material da peça **principal** na área de transferência da
-    /// sessão (não a do sistema) e o devolve.
+    /// "Copiar material": guarda o material das peças selecionadas na área de transferência da
+    /// sessão (não a do sistema) e o devolve. Só vale quando todas têm o **mesmo** material;
+    /// senão recusa, com a frase.
     pub fn copiar_material_da_peca(&mut self) -> Result<Id<Material>, ErroEdicao> {
         let Some(sel) = self.selecionadas_do_painel() else {
             return self.recusar_peca(recusa("nenhuma peça da receita selecionada"));
         };
-        let material = self
-            .projeto
-            .obter(sel.pecas[0].0)
-            .map(|c| c.material)
-            .ok_or_else(|| recusa("a peça não existe mais"))?;
+        let mut materiais = Vec::with_capacity(sel.pecas.len());
+        for (id, _) in &sel.pecas {
+            match self.projeto.obter(*id) {
+                Some(c) => materiais.push(Some(c.material)),
+                None => return self.recusar_peca(recusa("a peça não existe mais")),
+            }
+        }
+        let Comum::Igual(material) = Comum::de(materiais) else {
+            return self.recusar_peca(recusa(
+                "as peças selecionadas têm materiais diferentes: escolha peças do mesmo \
+                 material para copiar",
+            ));
+        };
         self.material_copiado = Some(material);
         self.mensagem = format!("Material copiado: {}", self.nome_do_material(material));
         Ok(material)
@@ -257,7 +274,7 @@ impl Sessao {
                 "nenhum material copiado: use Copiar material numa peça antes de colar",
             ));
         };
-        self.aplicar_pedido(&PedidoDoPainel::Material(material), true)
+        self.aplicar_pedido(&PedidoDoPainel::Material(material))
     }
 
     /// "Desfazer este ajuste": tira da peça os ajustes de uma linha da lista, num passo só. Se a
@@ -386,23 +403,15 @@ impl Sessao {
         Err(erro)
     }
 
-    fn aplicar_pedido(
-        &mut self,
-        pedido: &PedidoDoPainel,
-        todas: bool,
-    ) -> Result<ResultadoDaPeca, ErroEdicao> {
-        match self.montar_edicoes(pedido, todas) {
+    fn aplicar_pedido(&mut self, pedido: &PedidoDoPainel) -> Result<ResultadoDaPeca, ErroEdicao> {
+        match self.montar_edicoes(pedido) {
             Ok(plano) => self.executar(plano),
             Err(e) => self.recusar_peca(e),
         }
     }
 
     /// Confere o pedido contra todas as peças e monta as edições, sem mudar nada.
-    fn montar_edicoes(
-        &mut self,
-        pedido: &PedidoDoPainel,
-        todas: bool,
-    ) -> Result<Plano, ErroEdicao> {
+    fn montar_edicoes(&mut self, pedido: &PedidoDoPainel) -> Result<Plano, ErroEdicao> {
         if self.somente_leitura {
             return Err(ErroEdicao::SomenteLeitura);
         }
@@ -421,11 +430,7 @@ impl Sessao {
             .obter(sel.movel)
             .ok_or(ErroEdicao::MovelInexistente)?;
         let trechos = movel.receita.as_ref().map_or(1, |r| r.trechos.len());
-        let alvos = if todas {
-            &sel.pecas[..]
-        } else {
-            &sel.pecas[..1]
-        };
+        let alvos = &sel.pecas[..];
         let mut plano = Plano {
             movel: sel.movel,
             total: alvos.len(),
@@ -558,6 +563,8 @@ impl Sessao {
         if existentes.len() == novos.len() && novos.iter().all(|n| existentes.contains(&n)) {
             return Ok(Efeito::SemMudanca);
         }
+        // As vizinhas seguem a espessura **calculada**: só avisa se a nova é outra (voltar ao
+        // material da receita não avisa).
         let aviso_de_espessura = match lido {
             Lido::Material(id) => {
                 papel_e_da_estrutura(&chave.papel)
@@ -565,7 +572,8 @@ impl Sessao {
                         .projeto
                         .obter(*id)
                         .and_then(Material::espessura)
-                        .is_some_and(|e| e != chapa.espessura)
+                        .zip(calc.pecas.get(chave).map(|c| c.espessura))
+                        .is_some_and(|(nova, calculada)| nova != calculada)
             }
             Lido::Medida(..) => false,
         };

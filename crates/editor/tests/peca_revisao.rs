@@ -406,3 +406,276 @@ fn desfazer_a_linha_do_dx_deixa_o_recuo_da_profundidade() {
             .any(|a| matches!(a.mudanca, Mudanca::Medida { .. }))
     );
 }
+
+// ============================================================ S1: propriedade das faces
+/// Para cada ponto de partida (e o móvel de dois trechos), cada peça com profundidade e cada
+/// campo: o que o painel grava leva a peça **exatamente** às faces que `nova_faixa` promete, a
+/// medida da outra direção não muda, há no máximo um Medida(campo Y) e um Deslocar da peça, a
+/// recusa não muda nada, e voltar aos recuos calculados tira os ajustes.
+fn conferir_movel(mut s: Sessao, m: Id<Movel>, rotulo: &str) -> usize {
+    let mut conferidas = 0;
+    let ids: Vec<Id<Chapa>> = s
+        .projeto()
+        .chapas_do_movel(m)
+        .filter(|(_, c)| c.chave().is_some())
+        .map(|(id, _)| id)
+        .collect();
+    for id in ids {
+        let Some(c0) = s.projeto().obter(id).cloned() else {
+            continue;
+        };
+        selecionar(&mut s, m, &[id]);
+        let Some(p) = s.pecas_do_painel() else {
+            continue;
+        };
+        let Some(y0) = p.principal().em_y else {
+            continue;
+        };
+        let chave = chave_da(&c0);
+        let alvo = Alvo::Chapa(chave.clone());
+        let outro = |c: &Chapa| match y0.campo {
+            Campo::Comprimento => c.largura,
+            Campo::Largura => c.comprimento,
+        };
+        let pedidos: Vec<(CampoDaPeca, Medida)> = vec![
+            (CampoDaPeca::RecuoFrontal, mm(15.0)),
+            (CampoDaPeca::RecuoDoFundo, mm(25.0)),
+            (CampoDaPeca::Profundidade, y0.profundidade() - mm(70.0)),
+            (CampoDaPeca::RecuoFrontal, Medida::ZERO),
+            (
+                CampoDaPeca::Profundidade,
+                y0.profundidade_da_caixa() + mm(10.0),
+            ),
+            (CampoDaPeca::RecuoDoFundo, y0.profundidade_da_caixa()),
+            (CampoDaPeca::Profundidade, mm(40.0)),
+        ];
+        for (campo, valor) in pedidos {
+            let y = s.pecas_do_painel().unwrap().principal().em_y.unwrap();
+            let antes = s.projeto().clone();
+            let texto = format!("{}", valor.mm());
+            let esperado = y.nova_faixa(campo, valor);
+            let r = s.aplicar_no_painel_da_peca(campo, &texto);
+            let c = s.projeto().obter(id).cloned().unwrap();
+            match (&esperado, &r) {
+                (Err(_), Err(_)) => {
+                    assert_eq!(
+                        *s.projeto(),
+                        antes,
+                        "{rotulo} {chave}: recusa mudou o projeto"
+                    );
+                }
+                (Ok((f, b)), Ok(_)) => {
+                    assert_eq!(
+                        faixa_y(&c),
+                        (*f, *b),
+                        "{rotulo} {chave} {campo:?}={valor}: faces erradas (cresce_para_o_fundo={})",
+                        y.cresce_para_o_fundo
+                    );
+                    assert_eq!(
+                        outro(&c),
+                        outro(&c0),
+                        "{rotulo} {chave}: a outra medida mudou"
+                    );
+                    let aj = ajustes(&s, m);
+                    let medidas = aj
+                        .iter()
+                        .filter(|a| a.alvo == alvo)
+                        .filter(|a| matches!(a.mudanca, Mudanca::Medida { campo, .. } if campo == y0.campo))
+                        .count();
+                    let desl = aj
+                        .iter()
+                        .filter(|a| a.alvo == alvo && matches!(a.mudanca, Mudanca::Deslocar { .. }))
+                        .count();
+                    assert!(
+                        medidas <= 1 && desl <= 1,
+                        "{rotulo} {chave}: empilhou {aj:?}"
+                    );
+                    let y2 = s.pecas_do_painel().unwrap().principal().em_y.unwrap();
+                    assert_eq!(
+                        y2.valor(campo),
+                        valor,
+                        "{rotulo} {chave}: o painel não mostra o valor"
+                    );
+                }
+                _ => {
+                    panic!("{rotulo} {chave} {campo:?}={valor}: esperado {esperado:?}, veio {r:?}")
+                }
+            }
+        }
+        // Volta aos recuos calculados (quando não negativos): os ajustes de Y somem.
+        let rf = y0.calculada.0 - y0.plano.0;
+        let rb = y0.plano.1 - y0.calculada.1;
+        if !rf.e_negativa() && !rb.e_negativa() {
+            s.aplicar_no_painel_da_peca(CampoDaPeca::RecuoFrontal, &format!("{}", rf.mm()))
+                .unwrap();
+            s.aplicar_no_painel_da_peca(CampoDaPeca::RecuoDoFundo, &format!("{}", rb.mm()))
+                .unwrap();
+            assert!(
+                ajustes(&s, m).iter().all(|a| a.alvo != alvo),
+                "{rotulo} {chave}: voltar aos recuos calculados deixou {:?}",
+                ajustes(&s, m)
+            );
+            assert_eq!(faixa_y(s.projeto().obter(id).unwrap()), faixa_y(&c0));
+        }
+        conferidas += 1;
+    }
+    conferidas
+}
+
+#[test]
+fn propriedade_das_faces_em_todos_os_pontos_de_partida() {
+    let c = catalogo();
+    let mut total = 0;
+    for partida in PontoDePartida::TODOS {
+        let mut s = Sessao::nova();
+        let m = s.inserir_movel_de_partida(&pedido(partida), &c).unwrap();
+        total += conferir_movel(s, m, &format!("{partida:?}"));
+    }
+    let (s, m) = com_dois_trechos_de_profundidades_diferentes();
+    total += conferir_movel(s, m, "dois trechos");
+    eprintln!("peças conferidas: {total}");
+    assert!(total > 20);
+}
+
+fn com_dois_trechos_de_profundidades_diferentes() -> (Sessao, Id<Movel>) {
+    let (s, m, _) = com_balcao();
+    let mut p = s.projeto().clone();
+    p.transacao("segundo trecho", |tx| {
+        tx.alterar(m, |mv| {
+            let r = mv.receita.as_mut().unwrap();
+            let base = r.proximo_no;
+            let mut t = r.trechos[0].clone();
+            t.caixa.largura = Medida::de_decimos(6000);
+            t.caixa.profundidade = Medida::de_decimos(4000);
+            t.interior.no = base;
+            match &mut t.interior.conteudo {
+                modelo::Conteudo::Livre(itens) => match &mut itens[0] {
+                    modelo::Item::PrateleirasRegulaveis { no, .. } => *no = base + 1,
+                    outro => panic!("item inesperado {outro:?}"),
+                },
+                outro => panic!("conteúdo inesperado {outro:?}"),
+            }
+            t.frentes[0].no = base + 2;
+            t.frentes[0].cobre = vec![base];
+            r.trechos.push(t);
+            r.proximo_no = base + 3;
+        })
+    })
+    .unwrap();
+    chapas::recalcular_movel(&mut p, m, &mut chapas::IdsAleatorios).unwrap();
+    (Sessao::com_projeto(p), m)
+}
+
+// ============================================================ aviso de espessura ao voltar
+/// Voltar ao material que a receita dá (a espessura calculada) não avisa que as vizinhas não
+/// acompanham; ir para outra espessura avisa.
+#[test]
+fn voltar_ao_material_calculado_nao_avisa_a_espessura() {
+    let (mut s, _m, _id) = com_a_peca_selecionada(Papel::LateralEsquerda, 0);
+    let r = s
+        .trocar_material_da_peca(material_por_nome(&s, "MDF Branco 6"))
+        .unwrap();
+    assert!(r.aviso.is_some());
+    let r = s
+        .trocar_material_da_peca(material_por_nome(&s, "MDF Branco 18"))
+        .unwrap();
+    assert!(r.mudou);
+    assert!(
+        r.aviso.is_none(),
+        "voltou à espessura calculada mas avisou: {:?}",
+        r.aviso
+    );
+}
+
+// ============================================================ várias peças: Enter num passo só
+/// Com duas laterais selecionadas, Enter num campo e a escolha do material mudam as **duas** num
+/// passo só de desfazer (a seleção não tem ordem de escolha: não há "primeira" peça).
+#[test]
+fn enter_com_duas_selecionadas_muda_as_duas_num_passo() {
+    let (mut s, m, _) = com_balcao();
+    let (e, _) = peca(&s, m, Papel::LateralEsquerda, 0);
+    let (d, _) = peca(&s, m, Papel::LateralDireita, 0);
+    selecionar(&mut s, m, &[e, d]);
+    let antes = s.projeto().clone();
+    let r = s
+        .aplicar_no_painel_da_peca(CampoDaPeca::Profundidade, "500")
+        .unwrap();
+    assert!(r.mudou && r.aplicadas == 2);
+    assert_eq!(faixa_y(&chapa_atual(&s, e)), (mm(60.0), mm(560.0)));
+    assert_eq!(faixa_y(&chapa_atual(&s, d)), (mm(60.0), mm(560.0)));
+    assert_eq!(
+        s.pecas_do_painel().unwrap().profundidade,
+        Comum::Igual(mm(500.0))
+    );
+    // Um desfazer volta tudo.
+    s.desfazer().unwrap();
+    assert_eq!(*s.projeto(), antes);
+    // O material também: as duas, num passo.
+    let r = s
+        .trocar_material_da_peca(material_por_nome(&s, "MDF Madeirado 18"))
+        .unwrap();
+    assert!(r.mudou && r.aplicadas == 2);
+    for id in [e, d] {
+        assert_eq!(
+            chapa_atual(&s, id).material,
+            material_por_nome(&s, "MDF Madeirado 18")
+        );
+    }
+    assert_eq!(s.desfazer().unwrap(), "Mudar material de 2 peças de Balcão");
+    assert_eq!(*s.projeto(), antes);
+}
+
+/// "Copiar material" com várias peças só vale quando o material é comum.
+#[test]
+fn copiar_material_so_vale_quando_o_material_e_comum() {
+    let (mut s, m, _) = com_balcao();
+    let (e, _) = peca(&s, m, Papel::LateralEsquerda, 0);
+    let (d, _) = peca(&s, m, Papel::LateralDireita, 0);
+    let madeirado = material_por_nome(&s, "MDF Madeirado 18");
+    selecionar(&mut s, m, &[e]);
+    s.trocar_material_da_peca(madeirado).unwrap();
+    selecionar(&mut s, m, &[e, d]);
+    let erro = s.copiar_material_da_peca().unwrap_err();
+    assert!(erro_da_peca(erro).contains("materiais diferentes"));
+    assert_eq!(s.material_copiado(), None);
+    // As duas com o mesmo material: copia.
+    s.trocar_material_da_peca(madeirado).unwrap();
+    assert_eq!(s.copiar_material_da_peca().unwrap(), madeirado);
+    assert_eq!(s.material_copiado(), Some(madeirado));
+}
+
+/// O desfazer do lote diz o que foi feito.
+#[test]
+fn o_lote_de_ajustes_tem_nome_conforme_o_que_fez() {
+    let (mut s, m, _) = com_balcao();
+    let (e, _) = peca(&s, m, Papel::LateralEsquerda, 0);
+    let (d, _) = peca(&s, m, Papel::LateralDireita, 0);
+    selecionar(&mut s, m, &[e, d]);
+    s.aplicar_no_painel_da_peca(CampoDaPeca::RecuoFrontal, "30")
+        .unwrap();
+    s.voltar_ao_calculado_das_selecionadas().unwrap();
+    assert_eq!(
+        s.desfazer().unwrap(),
+        "Voltar 2 peças ao calculado em Balcão"
+    );
+    assert_eq!(s.desfazer().unwrap(), "Mudar medidas de 2 peças de Balcão");
+}
+
+/// A lista de materiais vem em ordem de nome e cada peça sabe o material que a receita lhe dá.
+#[test]
+fn a_lista_de_materiais_vem_por_nome_e_traz_o_calculado() {
+    let (mut s, m, id) = com_a_peca_selecionada(Papel::LateralEsquerda, 0);
+    let p = s.pecas_do_painel().unwrap();
+    let nomes: Vec<&str> = p.materiais.iter().map(|x| x.nome.as_str()).collect();
+    let mut ordenados = nomes.clone();
+    ordenados.sort_unstable();
+    assert_eq!(nomes, ordenados);
+    let calculado = material_por_nome(&s, "MDF Branco 18");
+    assert_eq!(p.principal().material_calculado, Some(calculado));
+    s.trocar_material_da_peca(material_por_nome(&s, "MDF Madeirado 18"))
+        .unwrap();
+    let p = s.pecas_do_painel().unwrap();
+    assert_eq!(p.principal().material_calculado, Some(calculado));
+    assert_ne!(p.principal().material, calculado);
+    let _ = (m, id);
+}

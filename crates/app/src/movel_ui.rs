@@ -188,6 +188,9 @@ impl Construtor {
     }
 }
 
+/// O trecho que o painel edita por enquanto: o primeiro (a escolha na elevação ainda não chega aqui).
+const TRECHO_DO_PAINEL: usize = 0;
+
 fn nome_do_tipo(t: TipoFrente) -> &'static str {
     match t {
         TipoFrente::Porta {
@@ -322,7 +325,16 @@ pub fn montar(sessao: &Sessao, catalogo: &CatalogoDaEmpresa, movel: Id<Movel>) -
         ];
         let b = opcoes
             .into_iter()
-            .map(|(n, ativo, base)| c.botao(n, ativo, Acao::Editar(EdicaoDoMovel::Base(base))))
+            .map(|(n, ativo, base)| {
+                c.botao(
+                    n,
+                    ativo,
+                    Acao::Editar(EdicaoDoMovel::Base {
+                        trecho: TRECHO_DO_PAINEL,
+                        base,
+                    }),
+                )
+            })
             .collect();
         secoes.push(SecaoDoPainel {
             titulo: "BASE".into(),
@@ -346,7 +358,16 @@ pub fn montar(sessao: &Sessao, catalogo: &CatalogoDaEmpresa, movel: Id<Movel>) -
         ];
         let b = opcoes
             .into_iter()
-            .map(|(n, ativo, t)| c.botao(n, ativo, Acao::Editar(EdicaoDoMovel::Tampo(t))))
+            .map(|(n, ativo, t)| {
+                c.botao(
+                    n,
+                    ativo,
+                    Acao::Editar(EdicaoDoMovel::Tampo {
+                        trecho: TRECHO_DO_PAINEL,
+                        tampo: t,
+                    }),
+                )
+            })
             .collect();
         secoes.push(SecaoDoPainel {
             titulo: "TAMPO".into(),
@@ -359,6 +380,7 @@ pub fn montar(sessao: &Sessao, catalogo: &CatalogoDaEmpresa, movel: Id<Movel>) -
                 "Esquerda",
                 esq,
                 Acao::Editar(EdicaoDoMovel::LateralAVista {
+                    trecho: TRECHO_DO_PAINEL,
                     esquerda: !esq,
                     direita: dir,
                 }),
@@ -367,6 +389,7 @@ pub fn montar(sessao: &Sessao, catalogo: &CatalogoDaEmpresa, movel: Id<Movel>) -
                 "Direita",
                 dir,
                 Acao::Editar(EdicaoDoMovel::LateralAVista {
+                    trecho: TRECHO_DO_PAINEL,
                     esquerda: esq,
                     direita: !dir,
                 }),
@@ -774,6 +797,7 @@ fn executar_e_deixar_copias(
                 .trazer_material_do_catalogo(catalogo, codigo)
                 .map_err(|e| e.to_string())?;
             EdicaoDoMovel::Material {
+                trecho: TRECHO_DO_PAINEL,
                 papel: *papel,
                 material,
             }
@@ -788,6 +812,7 @@ fn executar_e_deixar_copias(
                 None => None,
             };
             EdicaoDoMovel::Fita {
+                trecho: TRECHO_DO_PAINEL,
                 papel: *papel,
                 material,
             }
@@ -866,6 +891,7 @@ pub fn mudar_dimensao(
         .editar_movel(
             movel,
             EdicaoDoMovel::Dimensoes {
+                trecho: TRECHO_DO_PAINEL,
                 largura,
                 altura,
                 profundidade,

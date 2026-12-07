@@ -10,7 +10,7 @@
           "erp": "OBRA-77",
           "marcenaria_app": "PRJ-0001"
         },
-        "versao_formato": 4,
+        "versao_formato": 5,
         "proximo_numero_movel": 5,
         "proximo_codigo_ambiente": 2
       },
@@ -21,7 +21,7 @@
           "erp": "OBRA-77",
           "marcenaria_app": "PRJ-0001"
         },
-        "versao_formato": 4,
+        "versao_formato": 5,
         "proximo_numero_movel": 5,
         "proximo_codigo_ambiente": 2
       }

@@ -180,8 +180,14 @@ em JSON legível e as texturas e malhas dentro.
 - **Versão do formato.** O número sobe a cada mudança de estrutura, e o programa converte arquivos antigos passo a
   passo ao abrir. Arquivo mais novo que o programa é recusado com mensagem clara, sem tentar abrir pela metade.
   Versões até hoje: 1 (inicial), 2 (objetos de construção), 3 (o desenho 2D troca o texto opaco pelo documento do
-  CAD 2D) e 4 (decisão F4, a opção "Sem fundo": `Fundo::SemFundo`, `{"tipo": "sem_fundo"}`; a conversão 3 → 4 só sobe
-  o número, e a versão sobe para um programa antigo recusar o arquivo novo com o aviso de versão mais nova).
+  CAD 2D), 4 (pranchas, etapa 6A do CAD 2D: as tabelas `vistas` e `pranchas`, vazias na conversão 3 → 4, e os campos
+  opcionais novos da janela, dos dados gerais e do dono do desenho) e 5 (núcleo de chapas: a opção "Sem fundo", decisão
+  F4, `Fundo::SemFundo`, `{"tipo": "sem_fundo"}`; o pistão da frente basculante, `Frente.pistao`,
+  `TipoFerragem::Pistao` e `RegraFuracao::Pistao`; e a folga de encaixe do padrão construtivo, `folga_de_encaixe`). A
+  conversão 4 → 5 (a "conversão do sem fundo, do pistão e da folga de encaixe", `de_4_para_5`) só sobe o número, porque
+  tudo o que a versão 5 acrescenta é aditivo (campo ausente vale o padrão ao ler); a versão sobe para um programa antigo
+  recusar o arquivo novo com o aviso de versão mais nova em vez de falhar no meio da leitura. O diário de recuperação de
+  versão antiga é convertido na memória pela mesma cadeia, a partir da versão 3.
 - **Leitura por outros sistemas.** O Marcenaria App, que é em Node, consegue abrir o ZIP e ler o JSON sem biblioteca
   especial. Isso abre caminho para ler o custo direto do arquivo, além do CSV.
 - **Se o tamanho pesar.** O JSON pode ser trocado por um formato binário equivalente sem mudar o modelo, só subindo a

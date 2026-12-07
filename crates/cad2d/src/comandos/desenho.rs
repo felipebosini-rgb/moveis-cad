@@ -499,6 +499,30 @@ fn cota(
     estilo: &str,
     ctx: &Contexto<'_>,
 ) -> ResultadoEdicao {
+    // Na vista o documento é preparado (estilo e escala da vista) antes de criar a cota; uma
+    // recusa deixa o documento como estava, preparo incluído.
+    let salvo = ctx
+        .escala_da_vista
+        .filter(|&e| !crate::vistas::desenho_da_vista_preparado(documento, e))
+        .map(|_| documento.clone());
+    let r = cota_no_documento(documento, a, b, linha, rotacao, estilo, ctx);
+    if !r.mudou
+        && let Some(s) = salvo
+    {
+        *documento = s;
+    }
+    r
+}
+
+fn cota_no_documento(
+    documento: &mut Documento2D,
+    a: PontoDaCota,
+    b: PontoDaCota,
+    linha: Ponto2D,
+    rotacao: Option<f64>,
+    estilo: &str,
+    ctx: &Contexto<'_>,
+) -> ResultadoEdicao {
     if nao_finito(&[a.ponto, b.ponto, linha]) || !rotacao.is_none_or(f64::is_finite) {
         return ResultadoEdicao::recusado(Recusa::NumeroNaoFinito);
     }
@@ -511,6 +535,20 @@ fn cota(
     let (comuns, aviso) = match propriedades_novas(documento) {
         Ok(x) => x,
         Err(r) => return ResultadoEdicao::recusado(r),
+    };
+    // Desenho livre de uma vista: o estilo é o da vista, na escala dela (a menos que o pedido
+    // nomeie outro estilo de propósito).
+    let estilo = match ctx.escala_da_vista {
+        Some(escala) => {
+            crate::vistas::preparar_desenho_da_vista(documento, escala);
+            // "Standard" sem diferenciar maiúsculas, como `estilo_cota` o acha.
+            if estilo.is_empty() || estilo.eq_ignore_ascii_case("Standard") {
+                crate::vistas::ESTILO_DE_COTA
+            } else {
+                estilo
+            }
+        }
+        None => estilo,
     };
     if estilo.is_empty() || documento.estilo_cota(estilo).is_none() && estilo != "Standard" {
         return recusa(invalido(format!(

@@ -1,16 +1,15 @@
-//! O exemplo da versão 4 do formato (a "conversão do sem fundo": `Fundo::SemFundo`) continua
-//! abrindo e é igual ao esperado.
+//! O exemplo da versão 4 do formato (vistas nomeadas e pranchas, CAD 2D etapa 6A) continua
+//! abrindo, agora **pela conversão 4 → 5** (a "conversão do sem fundo, do pistão e da folga de
+//! encaixe": só sobe a versão), é igual ao esperado e faz ida e volta sem perda; a versão 3 abre
+//! pela cadeia 3 → 4 → 5.
 //!
 //! O exemplo são as **entradas** do pacote, soltas em `tests/dados/v4/`, e o arquivo ZIP real
-//! `tests/dados/exemplo-v4.axarq` (gravado pela decisão F4, com um balcão de pia sem fundo, e
-//! **nunca mais regravado**: é a prova de que o que o programa gravou na versão 4 continua
-//! abrindo). Os recursos de exemplo têm o conteúdo `test` e `test2`, cujo SHA-256 é o `hash`
-//! gravado na tabela `recursos`.
+//! `tests/dados/exemplo-v4.axarq` (gravados pela etapa 6A e **nunca mais regravados**: o teste do
+//! SHA-256 acusa qualquer mudança no `.axarq`). O projeto é o [`projeto_completo_v4`]: o completo
+//! da versão 3 mais duas vistas, duas pranchas (carimbo, janelas com vista, uma solta e travada)
+//! e o desenho livre de uma vista. O exemplo da versão atual é o de `formato_v5.rs`.
 //!
-//! As entradas soltas podem ser regravadas só ao criar uma versão nova do formato, nunca para
-//! "consertar" este teste: `GRAVAR_EXEMPLO=1 cargo test -p arquivo --test formato_v4 --
-//! --ignored`. O `.axarq` nunca é sobrescrito: se já existe, o teste de gravar recusa (para
-//! uma versão nova, grave `exemplo-v5.axarq`).
+//! Os testes de gravar daqui recusam se o destino já existe.
 
 mod comum;
 
@@ -18,14 +17,15 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
 
+use arquivo::conversao::CONVERSOES;
 use arquivo::*;
 use comum::*;
+use modelo::VERSAO_FORMATO;
 
 /// SHA-256 de `exemplo-v4.axarq`. Se mudar, alguém regravou o arquivo (proibido).
 const SHA256_DO_EXEMPLO_V4: &str =
-    "352ce47031f10e25d4969875e48760592a2a295e7d99a0218770d0689d1b7a2d";
+    "9406e3a62835f5c220ef8e23314fa08acece2c40cf704f31370c254f2693aff5";
 
-/// PNG de 1×1 pixel.
 const MINIATURA: &[u8] = &[
     0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
     0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00, 0x00, 0x1f, 0x15, 0xc4,
@@ -33,28 +33,6 @@ const MINIATURA: &[u8] = &[
     0x1f, 0x00, 0x05, 0x00, 0x01, 0xff, 0x89, 0x99, 0x3d, 0x1d, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45,
     0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
 ];
-
-/// O projeto do exemplo v4: o projeto completo dos outros exemplos (que nada tem de sem fundo,
-/// para os arquivos antigos convertidos continuarem iguais a ele) mais um balcão de pia sem
-/// fundo, cópia da torre com `padrao.fundo = {"tipo": "sem_fundo"}`, e o contador de números
-/// de móvel adiantado.
-fn projeto_v4() -> modelo::Projeto {
-    let texto = fs::read_to_string(dados("projeto-completo.json")).unwrap();
-    let mut v: serde_json::Value = serde_json::from_str(&texto).unwrap();
-    let moveis = v["moveis"].as_object_mut().unwrap();
-    let torre = moveis
-        .values()
-        .find(|m| m["receita"]["padrao"]["fundo"]["tipo"] == "rasgo")
-        .expect("a torre do exemplo tem fundo em rasgo")
-        .clone();
-    let mut pia = torre;
-    pia["nome"] = "Balcão da pia".into();
-    pia["numero"] = 4.into();
-    pia["receita"]["padrao"]["fundo"] = serde_json::json!({"tipo": "sem_fundo"});
-    moveis.insert("00000000-0000-0000-0000-000000000125".into(), pia);
-    v["meta"]["proximo_numero_movel"] = 5.into();
-    serde_json::from_value(v).expect("o projeto do exemplo v4 abre")
-}
 
 fn esperado() -> Pacote {
     let mut recursos = BTreeMap::new();
@@ -68,7 +46,7 @@ fn esperado() -> Pacote {
     );
     Pacote {
         manifesto: manifesto_fixo(),
-        projeto: projeto_v4(),
+        projeto: projeto_completo_v4(),
         miniatura: Some(MINIATURA.to_vec()),
         recursos,
         recursos_corrompidos: Vec::new(),
@@ -104,15 +82,30 @@ fn ler_pasta(raiz: &Path) -> Vec<Entrada> {
 }
 
 #[test]
-fn exemplo_v4_abre_e_e_igual_ao_esperado() {
+fn exemplo_v4_abre_pela_conversao_e_e_igual_ao_esperado() {
     let entradas = ler_pasta(&dados("v4"));
+    // O arquivo é mesmo da versão 4: o manifesto e o projeto gravam 4.
+    let manifesto: serde_json::Value = serde_json::from_slice(
+        &entradas
+            .iter()
+            .find(|e| e.nome == "manifesto.json")
+            .unwrap()
+            .bytes,
+    )
+    .unwrap();
+    assert_eq!(manifesto["versao_formato"], 4);
     let lido =
         Pacote::de_entradas(entradas.clone(), &Limites::default()).expect("o exemplo v4 abre");
     assert_eq!(lido, esperado());
-    assert_eq!(lido.manifesto.versao_formato, 4);
+    // Aberto, é um arquivo da versão atual (a conversão 4 → 5 do pacote).
+    assert_eq!(lido.manifesto.versao_formato, VERSAO_FORMATO);
+    assert_eq!(lido.projeto.meta().versao_formato, VERSAO_FORMATO);
 
-    // Gravar hoje dá os mesmos bytes do exemplo (no JSON, fora a troca de fim de linha que
-    // o git pode fazer ao baixar no Windows).
+    // Gravar hoje dá os mesmos bytes do exemplo, mudados só no que a conversão muda: a versão do
+    // manifesto e do `meta` e a folga de encaixe do padrão (valor padrão ao ler, da versão 5: o
+    // projeto de hoje a grava e o JSON da época não a tem). Os desenhos e os recursos saem iguais,
+    // byte a byte (no JSON, fora a troca de fim de linha que o git pode fazer ao baixar no
+    // Windows): ida e volta sem perda.
     let mut gravado = esperado().para_entradas().unwrap();
     gravado.sort_by(|a, b| a.nome.cmp(&b.nome));
     let sem_cr = |v: Vec<Entrada>| -> Vec<Entrada> {
@@ -125,7 +118,32 @@ fn exemplo_v4_abre_e_e_igual_ao_esperado() {
             })
             .collect()
     };
-    assert_eq!(gravado, sem_cr(entradas));
+    let antigas = sem_cr(entradas);
+    assert_eq!(gravado.len(), antigas.len());
+    for (novo, velho) in gravado.iter().zip(&antigas) {
+        assert_eq!(novo.nome, velho.nome);
+        match novo.nome.as_str() {
+            "manifesto.json" => {
+                let mut m: serde_json::Value = serde_json::from_slice(&velho.bytes).unwrap();
+                m["versao_formato"] = serde_json::json!(VERSAO_FORMATO);
+                assert_eq!(
+                    serde_json::from_slice::<serde_json::Value>(&novo.bytes).unwrap(),
+                    m
+                );
+            }
+            "projeto.json" => {
+                let mut p: serde_json::Value = serde_json::from_slice(&velho.bytes).unwrap();
+                p["meta"]["versao_formato"] = serde_json::json!(VERSAO_FORMATO);
+                let mut hoje: serde_json::Value = serde_json::from_slice(&novo.bytes).unwrap();
+                assert!(
+                    sem_folga_de_encaixe(&mut hoje) > 0,
+                    "o projeto de hoje a grava"
+                );
+                assert_eq!(hoje, p);
+            }
+            _ => assert_eq!(novo.bytes, velho.bytes, "{}", novo.nome),
+        }
+    }
 }
 
 #[test]
@@ -135,7 +153,7 @@ fn exemplo_v4_abre_como_documento() {
     let caminho = pasta.caminho("exemplo.axarq");
     fs::write(&caminho, em_bytes(&ler_pasta(&dados("v4")))).unwrap();
     let a = aberto(Documento::abrir(&caminho, configuracao(&relogio)).unwrap());
-    assert_eq!(a.projeto, projeto_v4());
+    assert_eq!(a.projeto, projeto_completo_v4());
     assert_eq!(a.documento.id_projeto(), manifesto_fixo().id_projeto);
     assert_eq!(
         a.documento.id_gravacao(),
@@ -160,63 +178,6 @@ fn exemplo_v4_abre_como_documento() {
 }
 
 #[test]
-fn exemplo_v4_tem_balcao_de_pia_sem_fundo() {
-    let entradas = ler_pasta(&dados("v4"));
-    let projeto = std::str::from_utf8(
-        &entradas
-            .iter()
-            .find(|e| e.nome == "projeto.json")
-            .unwrap()
-            .bytes,
-    )
-    .unwrap()
-    .to_owned();
-    assert!(projeto.contains("\"tipo\": \"sem_fundo\""));
-    let lido = Pacote::de_entradas(entradas, &Limites::default()).expect("o exemplo v4 abre");
-    let sem_fundo: Vec<_> = lido
-        .projeto
-        .moveis()
-        .iter()
-        .filter(|(_, m)| {
-            m.receita
-                .as_ref()
-                .is_some_and(|r| r.padrao.fundo == modelo::Fundo::SemFundo)
-        })
-        .collect();
-    assert_eq!(sem_fundo.len(), 1);
-    assert_eq!(sem_fundo[0].1.nome, "Balcão da pia");
-}
-
-/// Um arquivo gravado por uma versão mais nova que a deste programa (aqui a 5) é recusado com o
-/// aviso de versão mais nova, antes de tentar ler o resto.
-#[test]
-fn versao_5_e_recusada_com_o_aviso_de_versao_mais_nova() {
-    let mut entradas = ler_pasta(&dados("v4"));
-    for e in &mut entradas {
-        if e.nome == "manifesto.json" {
-            let mut m: serde_json::Value = serde_json::from_slice(&e.bytes).unwrap();
-            m["versao_formato"] = serde_json::json!(5);
-            e.bytes = serde_json::to_vec_pretty(&m).unwrap();
-        }
-    }
-    let erro = Pacote::de_entradas(entradas, &Limites::default()).unwrap_err();
-    assert!(
-        matches!(
-            erro,
-            ErroPacote::VersaoMaisNova {
-                arquivo: 5,
-                programa: 4
-            }
-        ),
-        "{erro:?}"
-    );
-    assert!(
-        erro.to_string().contains("versão 5") && erro.to_string().contains("mais nova"),
-        "{erro}"
-    );
-}
-
-#[test]
 fn exemplo_v4_axarq_nao_foi_regravado() {
     let bytes = fs::read(dados("exemplo-v4.axarq")).expect("o exemplo da versão 4 existe");
     assert_eq!(hash_sha256(&bytes), SHA256_DO_EXEMPLO_V4);
@@ -235,7 +196,7 @@ fn exemplo_v4_axarq_e_um_zip_real_que_abre_e_e_igual_ao_esperado() {
     assert_eq!(nomes, nomes_esperados);
     let lido = Pacote::de_entradas(entradas, &Limites::default()).expect("o exemplo v4 abre");
     assert_eq!(lido, esperado());
-    assert_eq!(lido.manifesto.versao_formato, 4);
+    assert_eq!(lido.manifesto.versao_formato, VERSAO_FORMATO);
     assert_eq!(lido.miniatura.as_deref(), Some(MINIATURA));
 }
 
@@ -248,7 +209,7 @@ fn exemplo_v4_axarq_abre_como_documento_e_regrava() {
     let mut cfg = configuracao(&relogio);
     cfg.conteiner = std::sync::Arc::new(ConteinerZip);
     let a = aberto(Documento::abrir(&caminho, cfg.clone()).unwrap());
-    assert_eq!(a.projeto, projeto_v4());
+    assert_eq!(a.projeto, projeto_completo_v4());
     assert!(a.avisos.is_empty());
     assert_eq!(a.documento.id_projeto(), manifesto_fixo().id_projeto);
     assert_eq!(a.documento.recursos(), &esperado().recursos);
@@ -269,17 +230,168 @@ fn exemplo_v4_axarq_abre_como_documento_e_regrava() {
     assert_eq!(relido.miniatura, esperado().miniatura);
 }
 
+/// O exemplo v4 tem tudo o que a versão traz: vistas, pranchas, os desenhos de dono vista e
+/// prancha, o carimbo e os campos novos da janela, e o desenho da prancha vai numa entrada própria.
 #[test]
-#[ignore = "só para gravar o exemplo do ZIP ao criar uma versão nova do formato (nunca regrava um existente)"]
+fn exemplo_v4_tem_o_que_a_versao_traz() {
+    let lido = Pacote::de_entradas(ler_pasta(&dados("v4")), &Limites::default()).unwrap();
+    assert_eq!(lido.projeto.vistas().len(), 2);
+    assert_eq!(lido.projeto.pranchas().len(), 2);
+    assert_eq!(lido.projeto.desenhos().len(), 4);
+    assert_eq!(lido.manifesto.versao_formato, VERSAO_FORMATO);
+    let entradas = ler_pasta(&dados("v4"));
+    let projeto = entradas.iter().find(|e| e.nome == "projeto.json").unwrap();
+    let texto = String::from_utf8(projeto.bytes.clone()).unwrap();
+    assert!(texto.contains("\"vistas\""));
+    assert!(texto.contains("\"pranchas\""));
+    assert!(
+        !texto.contains("\"desenhos\""),
+        "os desenhos ficam em entradas próprias"
+    );
+    let janelas: String = entradas
+        .iter()
+        .filter(|e| e.nome.starts_with("desenhos/"))
+        .map(|e| String::from_utf8(e.bytes.clone()).unwrap())
+        .collect();
+    assert!(janelas.contains("\"travada\": true"));
+    assert!(janelas.contains("\"tipo\": \"prancha\""));
+    assert!(janelas.contains("\"tipo\": \"vista\""));
+}
+
+/// Um programa que só conhece até a versão 3 recusa o arquivo v4 com a versão dele e a do
+/// programa, antes de olhar o resto, sem mexer em nada: o arquivo no disco fica como está.
+#[test]
+fn programa_da_versao_3_recusa_o_arquivo_v4_sem_perda() {
+    let bytes = fs::read(dados("exemplo-v4.axarq")).unwrap();
+    let entradas = ConteinerZip
+        .ler(&mut std::io::Cursor::new(&bytes[..]), &Limites::default())
+        .unwrap();
+    // O programa de antes da versão 4 tinha esta lista de conversões (1 → 2 e 2 → 3) e destino 3.
+    let erro =
+        Pacote::de_entradas_com_conversoes(entradas, &Limites::default(), 3, &CONVERSOES[..2])
+            .unwrap_err();
+    match &erro {
+        ErroPacote::VersaoMaisNova { arquivo, programa } => {
+            assert_eq!((*arquivo, *programa), (4, 3));
+        }
+        outro => panic!("{outro:?}"),
+    }
+    let texto = erro.to_string();
+    assert!(
+        texto.contains("versão 4") && texto.contains("(3)"),
+        "{texto}"
+    );
+    assert!(texto.contains("atualize o programa"), "{texto}");
+    assert_eq!(fs::read(dados("exemplo-v4.axarq")).unwrap(), bytes);
+}
+
+/// Um arquivo da versão 3 abre como a versão atual pelo `Documento` (cadeia 3 → 4 → 5), aceita
+/// vistas e pranchas novas, e o que se grava depois reabre igual.
+#[test]
+fn arquivo_v3_abre_como_v5_recebe_prancha_e_regrava_sem_perda() {
+    let pasta = PastaTemp::nova("v3-para-v5");
+    let relogio = RelogioFalso::novo();
+    let caminho = pasta.caminho("exemplo.axarq");
+    fs::copy(dados("exemplo-v3.axarq"), &caminho).unwrap();
+    let mut cfg = configuracao(&relogio);
+    cfg.conteiner = std::sync::Arc::new(ConteinerZip);
+    let a = aberto(Documento::abrir(&caminho, cfg.clone()).unwrap());
+    assert_eq!(a.projeto, projeto_completo());
+    assert_eq!(a.projeto.meta().versao_formato, VERSAO_FORMATO);
+    let mut projeto = a.projeto;
+    let mut doc = a.documento;
+    projeto
+        .transacao("prancha", |tx| {
+            let v = tx.inserir(modelo::DefinicaoDeVista::nova(
+                "Planta",
+                modelo::EscalaDaVista::PADRAO,
+                modelo::TipoDaVista::Planta {
+                    escopo: modelo::EscopoDaVista::Nivel { nivel: None },
+                },
+            ));
+            let pr = tx.criar_prancha(modelo::Prancha::nova(
+                "P1",
+                1,
+                modelo::FormatoDaPrancha::A3_PAISAGEM,
+            ))?;
+            let d = tx.garantir_desenho_da_prancha(pr)?;
+            tx.alterar(d, |d| {
+                d.documento.folhas[0]
+                    .entidades
+                    .push(modelo::Entidade2D::nova(modelo::Forma2D::Janela(
+                        modelo::Janela {
+                            vista: Some(v),
+                            ..modelo::Janela::default()
+                        },
+                    )));
+            })?;
+            Ok(())
+        })
+        .unwrap();
+    doc.salvar(&projeto).unwrap();
+    doc.fechar().unwrap();
+    let bytes = fs::read(&caminho).unwrap();
+    let relido = Pacote::de_entradas(
+        ConteinerZip
+            .ler(&mut std::io::Cursor::new(&bytes[..]), &Limites::default())
+            .unwrap(),
+        &Limites::default(),
+    )
+    .unwrap();
+    assert_eq!(relido.manifesto.versao_formato, VERSAO_FORMATO);
+    assert_eq!(relido.projeto, projeto);
+    assert_eq!(relido.recursos, esperado().recursos);
+    // O v3 original no disco do teste de dados continua como era.
+    let v3 = fs::read(dados("exemplo-v3.axarq")).unwrap();
+    assert_eq!(
+        hash_sha256(&v3),
+        "74e5689b573ec89fea397d99212a582042ac9fece2caddd980f0a8f2f15cab91"
+    );
+}
+
+/// Escala absurda, folha gigante e nome vazio dentro do arquivo: recusados ao abrir, com o que
+/// está errado, sem pânico.
+#[test]
+fn arquivo_v4_hostil_e_recusado_ao_abrir() {
+    let boas = ler_pasta(&dados("v4"));
+    Pacote::de_entradas(boas.clone(), &Limites::default()).expect("a base abre");
+    let mutar = |f: &dyn Fn(&mut serde_json::Value)| -> String {
+        let mut entradas = boas.clone();
+        let e = entradas
+            .iter_mut()
+            .find(|e| e.nome == "projeto.json")
+            .unwrap();
+        let mut v: serde_json::Value = serde_json::from_slice(&e.bytes).unwrap();
+        f(&mut v);
+        e.bytes = serde_json::to_vec(&v).unwrap();
+        match Pacote::de_entradas(entradas, &Limites::default()) {
+            Err(ErroPacote::ProjetoInvalido { detalhe }) => detalhe,
+            outro => panic!("devia ser ProjetoInvalido: {outro:?}"),
+        }
+    };
+    let vista = "00000000-0000-0000-0000-000000000400";
+    let prancha = "00000000-0000-0000-0000-000000000411";
+    assert!(mutar(&|v| v["vistas"][vista]["escala"] = serde_json::json!(0)).contains("escala"));
+    assert!(
+        mutar(&|v| v["vistas"][vista]["escala"] = serde_json::json!(4_000_000_000_u64))
+            .contains("escala")
+    );
+    assert!(mutar(&|v| v["vistas"][vista]["nome"] = serde_json::json!("  ")).contains("vazio"));
+    assert!(
+        mutar(&|v| v["pranchas"][prancha]["formato"]["largura"] = serde_json::json!(1e9))
+            .contains("formato.largura")
+    );
+    assert!(mutar(&|v| v["pranchas"][prancha]["numero"] = serde_json::json!(1)).contains("numero"));
+}
+
+#[test]
+#[ignore = "só para gravar o exemplo do ZIP (nunca regrava um existente)"]
 fn gravar_exemplo_zip() {
     if std::env::var("GRAVAR_EXEMPLO").as_deref() != Ok("1") {
         return;
     }
     let destino = dados("exemplo-v4.axarq");
-    assert!(
-        !destino.exists(),
-        "exemplo-v4.axarq nunca é regravado; para uma versão nova, grave exemplo-v5.axarq"
-    );
+    assert!(!destino.exists(), "exemplo-v4.axarq nunca é regravado");
     let mut arquivo = fs::File::create(destino).unwrap();
     ConteinerZip
         .escrever(&esperado().para_entradas().unwrap(), &mut arquivo)
@@ -287,13 +399,16 @@ fn gravar_exemplo_zip() {
 }
 
 #[test]
-#[ignore = "só para regravar o exemplo ao criar uma versão nova do formato"]
+#[ignore = "só para gravar as entradas soltas do exemplo (nunca regrava)"]
 fn gravar_exemplo() {
     if std::env::var("GRAVAR_EXEMPLO").as_deref() != Ok("1") {
         return;
     }
     let raiz = dados("v4");
-    let _ = fs::remove_dir_all(&raiz);
+    assert!(
+        !raiz.exists(),
+        "as entradas da versão 4 nunca são regravadas"
+    );
     for e in esperado().para_entradas().unwrap() {
         let caminho = raiz.join(&e.nome);
         fs::create_dir_all(caminho.parent().unwrap()).unwrap();

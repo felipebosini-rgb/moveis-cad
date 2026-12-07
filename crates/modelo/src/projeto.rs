@@ -6,7 +6,7 @@ use serde::de::Error as _;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use crate::ambiente::{Abertura, Ambiente, Parede};
-use crate::apresentacao::{Cena, Desenho2D, Etiqueta};
+use crate::apresentacao::{Cena, Desenho2D, DonoDesenho, Etiqueta};
 use crate::aviso::AvisoAceito;
 use crate::catalogo::{ItemFerragem, Material};
 use crate::chapa::Chapa;
@@ -16,13 +16,15 @@ use crate::id::Id;
 use crate::malha::{ObjetoMalha, Recurso};
 use crate::movel::{FerragemAplicada, Movel};
 use crate::objeto::{IdQualquer, Objeto};
+use crate::prancha::Prancha;
 use crate::registro::Registro;
 use crate::tabela::Tabela;
 use crate::validacao;
+use crate::vista::DefinicaoDeVista;
 
 /// Versão do formato que este programa grava e abre. Sobe a cada mudança de estrutura; a
 /// conversão de arquivos antigos é do pacote `arquivo`, antes de chegar ao modelo.
-pub const VERSAO_FORMATO: u32 = 4;
+pub const VERSAO_FORMATO: u32 = 5;
 
 /// Dados gerais do projeto.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -52,6 +54,14 @@ pub struct Meta {
         skip_serializing_if = "contador_de_moveis_inicial"
     )]
     pub proximo_codigo_ambiente: u32,
+    /// Endereço da obra (campo `ENDERECO` do carimbo das pranchas). Ausente no JSON quando não
+    /// há, então um projeto sem endereço grava o mesmo JSON de antes da versão 4.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub endereco: Option<String>,
+    /// Responsável técnico (campo `RESPONSAVEL` do carimbo das pranchas). Ausente no JSON
+    /// quando não há.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub responsavel: Option<String>,
 }
 
 fn contador_inicial_de_moveis() -> u32 {
@@ -86,6 +96,8 @@ pub struct Dados {
     pub(crate) etiquetas: Tabela<Etiqueta>,
     pub(crate) recursos: Tabela<Recurso>,
     pub(crate) avisos_aceitos: Tabela<AvisoAceito>,
+    pub(crate) vistas: Tabela<DefinicaoDeVista>,
+    pub(crate) pranchas: Tabela<Prancha>,
 }
 
 /// O projeto: uma obra inteira, com todas as tabelas de objetos.
@@ -114,6 +126,8 @@ impl Projeto {
                     versao_formato: VERSAO_FORMATO,
                     proximo_numero_movel: contador_inicial_de_moveis(),
                     proximo_codigo_ambiente: contador_inicial_de_moveis(),
+                    endereco: None,
+                    responsavel: None,
                 },
                 niveis: Tabela::default(),
                 ambientes: Tabela::default(),
@@ -133,6 +147,8 @@ impl Projeto {
                 etiquetas: Tabela::default(),
                 recursos: Tabela::default(),
                 avisos_aceitos: Tabela::default(),
+                vistas: Tabela::default(),
+                pranchas: Tabela::default(),
             },
         }
     }
@@ -200,6 +216,12 @@ impl Projeto {
     }
     pub fn avisos_aceitos(&self) -> &Tabela<AvisoAceito> {
         &self.dados.avisos_aceitos
+    }
+    pub fn vistas(&self) -> &Tabela<DefinicaoDeVista> {
+        &self.dados.vistas
+    }
+    pub fn pranchas(&self) -> &Tabela<Prancha> {
+        &self.dados.pranchas
     }
 
     /// A tabela de um tipo, de forma genérica (`projeto.tabela::<Chapa>()`).
@@ -333,6 +355,49 @@ impl<'a> VistaProjeto<'a> {
     }
     pub fn avisos_aceitos(self) -> &'a Tabela<AvisoAceito> {
         &self.dados.avisos_aceitos
+    }
+    pub fn vistas(self) -> &'a Tabela<DefinicaoDeVista> {
+        &self.dados.vistas
+    }
+    pub fn pranchas(self) -> &'a Tabela<Prancha> {
+        &self.dados.pranchas
+    }
+
+    /// O desenho livre da vista (o de dono [`DonoDesenho::Vista`](crate::DonoDesenho::Vista)),
+    /// se já foi criado: só o que o usuário desenhou por cima da vista gerada.
+    pub fn desenho_da_vista(
+        self,
+        vista: Id<DefinicaoDeVista>,
+    ) -> Option<(Id<Desenho2D>, &'a Desenho2D)> {
+        let dono = DonoDesenho::Vista { vista };
+        self.dados.desenhos.iter().find(|(_, d)| d.dono == dono)
+    }
+
+    /// O desenho da prancha (o de dono [`DonoDesenho::Prancha`](crate::DonoDesenho::Prancha)),
+    /// com a folha e as janelas, se já foi criado.
+    pub fn desenho_da_prancha(
+        self,
+        prancha: Id<Prancha>,
+    ) -> Option<(Id<Desenho2D>, &'a Desenho2D)> {
+        let dono = DonoDesenho::Prancha { prancha };
+        self.dados.desenhos.iter().find(|(_, d)| d.dono == dono)
+    }
+
+    /// As pranchas em ordem de número (o `n` de "folha n de N").
+    pub fn pranchas_em_ordem(self) -> Vec<(Id<Prancha>, &'a Prancha)> {
+        let mut v: Vec<_> = self.dados.pranchas.iter().collect();
+        v.sort_by_key(|(id, p)| (p.numero, *id));
+        v
+    }
+
+    /// O menor número de prancha maior que o de todas as pranchas (1 se não há nenhuma).
+    pub fn proximo_numero_de_prancha(self) -> u32 {
+        self.dados
+            .pranchas
+            .iter()
+            .map(|(_, p)| p.numero)
+            .max()
+            .map_or(1, |m| m.saturating_add(1))
     }
 
     /// A tabela de um tipo, de forma genérica.

@@ -198,6 +198,183 @@ pub fn projeto_completo() -> Projeto {
     serde_json::from_str(&texto).unwrap()
 }
 
+/// O projeto de exemplo da versão 4 do formato: o [`projeto_completo`] mais vistas nomeadas,
+/// pranchas (com carimbo e janelas de vista, uma delas solta e travada) e o desenho livre de uma
+/// vista. Montado por transação, com identificadores fixos.
+pub fn projeto_completo_v4() -> Projeto {
+    use modelo::{
+        DefinicaoDeVista, DirecaoCardeal, EscalaDaVista, EscopoDaVista, FormatoDaPrancha, Id,
+        Janela, MargensDaPrancha, ModeloDoCarimbo, Prancha, TipoDaVista, Vetor3D,
+    };
+    fn fixo<T>(n: u128) -> Id<T> {
+        Id::de_uuid(Uuid::from_u128(n))
+    }
+    fn janela(n: u128, numero: i32, vista: Option<Id<DefinicaoDeVista>>) -> Entidade2D {
+        let mut e = Entidade2D::nova(Forma2D::Janela(Janela {
+            centro: Vetor3D::novo(100.0 * f64::from(numero), 150.0, 0.0),
+            largura: 120.0,
+            altura: 80.0,
+            numero,
+            altura_vista: 4000.0,
+            vista,
+            travada: numero == 4,
+            ..Janela::default()
+        }));
+        e.id = fixo(n);
+        e
+    }
+    let mut p = projeto_completo();
+    p.transacao("vistas e pranchas", |tx| {
+        tx.alterar_meta(|m| {
+            m.endereco = Some("Rua das Flores, 100".into());
+            m.responsavel = Some("Eng. Fulana".into());
+        });
+        tx.inserir_com_id(
+            fixo(0x400),
+            DefinicaoDeVista::nova(
+                "Planta baixa",
+                EscalaDaVista::PADRAO,
+                TipoDaVista::Planta {
+                    escopo: EscopoDaVista::Nivel { nivel: None },
+                },
+            ),
+        )?;
+        tx.inserir_com_id(
+            fixo(0x401),
+            DefinicaoDeVista::nova(
+                "Elevação sul",
+                EscalaDaVista::nova(25).unwrap(),
+                TipoDaVista::Elevacao {
+                    parede: fixo(0x1f),
+                    olhando_para: DirecaoCardeal::Sul,
+                },
+            ),
+        )?;
+        let mut anotacoes = Documento2D::novo();
+        let mut nota = Entidade2D::nova(Forma2D::Texto(Texto {
+            valor: "Altura 2600".into(),
+            ..Texto::default()
+        }));
+        nota.id = fixo(0x440);
+        anotacoes.modelo.push(nota);
+        tx.inserir_com_id(
+            fixo(0x420),
+            Desenho2D {
+                dono: DonoDesenho::Vista { vista: fixo(0x401) },
+                nome: "Elevação sul".into(),
+                documento: anotacoes,
+            },
+        )?;
+        let mut prancha = Prancha::nova("Cozinha", 1, FormatoDaPrancha::A3_PAISAGEM);
+        prancha.carimbo.revisao = "R01".into();
+        prancha.carimbo.data = Some("2026-12-07".into());
+        prancha
+            .carimbo
+            .campos
+            .insert("DESENHISTA".into(), "Beltrano".into());
+        prancha.tabela_de_penas = Some("padrao-axiordos".into());
+        let mut documento = prancha.documento_inicial();
+        documento.folhas[0].entidades.extend([
+            janela(0x430, 2, Some(fixo(0x400))),
+            janela(0x431, 3, Some(fixo(0x401))),
+            janela(0x432, 4, Some(fixo(0x4ff))),
+        ]);
+        tx.inserir_com_id(fixo(0x410), prancha)?;
+        tx.inserir_com_id(
+            fixo(0x421),
+            Desenho2D {
+                dono: DonoDesenho::Prancha {
+                    prancha: fixo(0x410),
+                },
+                nome: "Cozinha".into(),
+                documento,
+            },
+        )?;
+        let mut p2 = Prancha::nova(
+            "Detalhes",
+            2,
+            FormatoDaPrancha::Personalizado {
+                largura: 600.0,
+                altura: 450.5,
+            },
+        );
+        p2.margens = MargensDaPrancha {
+            esquerda: 25.0,
+            direita: 5.5,
+            superior: 5.5,
+            inferior: 12.0,
+        };
+        p2.carimbo.modelo = ModeloDoCarimbo::Bloco {
+            nome: "CARIMBO-EMPRESA".into(),
+        };
+        tx.inserir_com_id(fixo(0x411), p2)?;
+        Ok(())
+    })
+    .expect("o exemplo v4 monta");
+    p
+}
+
+/// Tira o campo `folga_de_encaixe` do padrão (acrescentado na versão 5 com valor padrão ao ler),
+/// em qualquer profundidade; devolve quantos tirou (para conferir que estavam lá). Os testes que
+/// comparam um projeto de hoje com o JSON de uma versão antiga o usam.
+pub fn sem_folga_de_encaixe(valor: &mut serde_json::Value) -> usize {
+    match valor {
+        serde_json::Value::Object(mapa) => {
+            usize::from(mapa.remove("folga_de_encaixe").is_some())
+                + mapa.values_mut().map(sem_folga_de_encaixe).sum::<usize>()
+        }
+        serde_json::Value::Array(itens) => itens.iter_mut().map(sem_folga_de_encaixe).sum(),
+        _ => 0,
+    }
+}
+
+/// O projeto de exemplo da versão 5 do formato: o [`projeto_completo_v4`] (vistas nomeadas,
+/// pranchas e o desenho livre de uma vista, da etapa 6A) mais o que a versão 5 acrescenta:
+///
+/// - um balcão de pia **sem fundo** (`padrao.fundo = {"tipo": "sem_fundo"}`), cópia da torre com
+///   o contador de números de móvel adiantado;
+/// - o **pistão** da frente basculante do aéreo: um item de ferragem com a regra de furação do
+///   pistão e a frente apontando para ele (`pistao`);
+/// - a **folga de encaixe** do padrão do aéreo fora do valor inicial (8 mm; os outros móveis
+///   gravam os 5 mm iniciais).
+///
+/// O `projeto-completo.json` (o "atual", compartilhado com os outros testes) não tem nada disso,
+/// para os arquivos antigos convertidos continuarem iguais a ele.
+pub fn projeto_completo_v5() -> Projeto {
+    let mut v = serde_json::to_value(projeto_completo_v4()).unwrap();
+    let moveis = v["moveis"].as_object_mut().unwrap();
+    let torre = moveis
+        .values()
+        .find(|m| m["receita"]["padrao"]["fundo"]["tipo"] == "rasgo" && m["nome"] == "Torre")
+        .expect("a torre do exemplo tem fundo em rasgo")
+        .clone();
+    let mut pia = torre;
+    pia["nome"] = "Balcão da pia".into();
+    pia["numero"] = 4.into();
+    pia["receita"]["padrao"]["fundo"] = serde_json::json!({"tipo": "sem_fundo"});
+    moveis.insert("00000000-0000-0000-0000-000000000125".into(), pia);
+    v["meta"]["proximo_numero_movel"] = 5.into();
+
+    // O pistão: o item (cópia do puxador, com o tipo e a regra do pistão) e a frente basculante.
+    let itens = v["itens_ferragem"].as_object_mut().unwrap();
+    let mut pistao = itens["00000000-0000-0000-0000-00000000001a"].clone();
+    pistao["nome"] = "Pistão a gás 80 N".into();
+    pistao["codigo"] = "PIS80".into();
+    pistao["tipo"] = serde_json::to_value(modelo::TipoFerragem::Pistao).unwrap();
+    pistao["regra"] = serde_json::to_value(modelo::RegraFuracao::pistao()).unwrap();
+    itens.insert("00000000-0000-0000-0000-00000000001b".into(), pistao);
+    let aereo = &mut v["moveis"]["00000000-0000-0000-0000-00000000006e"]["receita"];
+    let basculante = aereo["frentes"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|f| f["tipo"]["tipo"] == "basculante")
+        .expect("o aéreo tem frente basculante");
+    basculante["pistao"] = "00000000-0000-0000-0000-00000000001b".into();
+    aereo["padrao"]["folga_de_encaixe"] = 8.0.into();
+    serde_json::from_value(v).expect("o projeto do exemplo v5 abre")
+}
+
 /// O projeto de exemplo da versão 1 do formato, como o JSON gravado na época (não abre
 /// direto no modelo: passa pela conversão do pacote).
 pub fn projeto_completo_v1_json() -> serde_json::Value {
@@ -212,19 +389,49 @@ pub fn projeto_completo_v2_json() -> serde_json::Value {
     serde_json::from_str(&texto).unwrap()
 }
 
-/// O projeto de exemplo da versão 3 do formato, como o JSON gravado na época: o modelo de hoje
-/// o recusa pela versão (a conversão 3 → 4 só muda o número em `meta`).
+/// O projeto de exemplo da versão 4 do formato (vistas e pranchas, CAD 2D etapa 6A), como o JSON
+/// gravado na época (`projeto-completo-v4.json`, cópia do que era `projeto-completo.json` antes
+/// da versão 5): não abre direto no modelo, que só lê a versão atual.
+pub fn projeto_completo_v4_json() -> serde_json::Value {
+    let texto = std::fs::read_to_string(dados("projeto-completo-v4.json")).unwrap();
+    serde_json::from_str(&texto).unwrap()
+}
+
+/// O projeto de exemplo da versão 3 do formato (CAD 2D etapa 1), como o JSON gravado na época
+/// (`projeto-completo-v3.json`, cópia do que era `projeto-completo.json` antes da versão 4):
+/// não abre direto no modelo, que só lê a versão atual.
 pub fn projeto_completo_v3_json() -> serde_json::Value {
     let texto = std::fs::read_to_string(dados("projeto-completo-v3.json")).unwrap();
     serde_json::from_str(&texto).unwrap()
 }
 
-/// A conversão 2 → 3 (seguida da 3 → 4, que só sobe a versão) feita à mão sobre o JSON de um
-/// projeto (de propósito sem usar o código do pacote, para os testes de conversão não
-/// conferirem o código com ele mesmo): a versão do `meta` sobe para a atual e, em cada desenho, `conteudo` vira `documento` (`{}` se vazio; senão
-/// `{"legado_texto": <o texto>}`).
-pub fn projeto_v2_json_para_v3(mut v: serde_json::Value) -> Projeto {
+/// A conversão 3 → 4 → 5 feita à mão sobre o JSON de um projeto (de propósito sem usar o código
+/// do pacote): a versão do `meta` sobe para a atual e as tabelas `vistas` e `pranchas` entram
+/// vazias (a 4 → 5 só sobe a versão).
+pub fn projeto_v3_json_para_v5(mut v: serde_json::Value) -> Projeto {
+    assert_eq!(v["meta"]["versao_formato"], 3);
     v["meta"]["versao_formato"] = serde_json::json!(VERSAO_FORMATO);
+    v["vistas"] = serde_json::json!({});
+    v["pranchas"] = serde_json::json!({});
+    serde_json::from_value(v).expect("o projeto convertido à mão abre")
+}
+
+/// A conversão 4 → 5 feita à mão sobre o JSON de um projeto: só a versão do `meta` sobe.
+pub fn projeto_v4_json_para_v5(mut v: serde_json::Value) -> Projeto {
+    assert_eq!(v["meta"]["versao_formato"], 4);
+    v["meta"]["versao_formato"] = serde_json::json!(VERSAO_FORMATO);
+    serde_json::from_value(v).expect("o projeto convertido à mão abre")
+}
+
+/// As conversões 2 → 3, 3 → 4 e 4 → 5 feitas à mão sobre o JSON de um projeto (de propósito sem
+/// usar o código do pacote, para os testes de conversão não conferirem o código com ele mesmo):
+/// em cada desenho, `conteudo` vira `documento` (`{}` se vazio; senão
+/// `{"legado_texto": <o texto>}`), a versão do `meta` sobe para a atual e as tabelas `vistas` e
+/// `pranchas` entram vazias.
+pub fn projeto_v2_json_para_v5(mut v: serde_json::Value) -> Projeto {
+    v["meta"]["versao_formato"] = serde_json::json!(VERSAO_FORMATO);
+    v["vistas"] = serde_json::json!({});
+    v["pranchas"] = serde_json::json!({});
     for (_, desenho) in v["desenhos"].as_object_mut().unwrap() {
         let objeto = desenho.as_object_mut().unwrap();
         let conteudo = objeto.remove("conteudo").unwrap();

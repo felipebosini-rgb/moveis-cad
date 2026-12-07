@@ -342,7 +342,8 @@ fn ler(nome: &str) -> String {
 
 #[test]
 fn arquivo_de_antes_da_numeracao_fixa_abre_e_e_numerado_como_o_exemplo_de_hoje() {
-    let mut antigo = projeto_de_v3(&ler("projeto-v3-antes-da-numeracao-fixa.json"));
+    let mut antigo: Projeto =
+        comum::projeto_de_json_v3(&ler("projeto-v3-antes-da-numeracao-fixa.json"));
     assert!(antigo.ambientes().iter().all(|(_, a)| a.codigo == 0));
     assert!(antigo.chapas().iter().all(|(_, c)| c.numero == 0));
     assert!(
@@ -358,34 +359,22 @@ fn arquivo_de_antes_da_numeracao_fixa_abre_e_e_numerado_como_o_exemplo_de_hoje()
         .expect("numera");
     assert!(quantos > 0);
     // O exemplo de hoje deixa o balcão sem número de propósito; a migração dá o 4.
+    // O arquivo antigo (v3) não tem o que a v5 acrescentou ao exemplo (balcão de pia sem fundo,
+    // pistão do aéreo basculante, folga de encaixe: tudo aditivo).
     let mut esperado = serde_json::to_value(exemplo_completo()).unwrap();
-    esperado["meta"]["proximo_numero_movel"] = 5.into();
-    esperado["moveis"][id::<Movel>(40).to_string()]["numero"] = 4.into();
-    // O arquivo antigo (v3) não tem o balcão de pia sem fundo, acrescentado ao exemplo na v4.
-    esperado["moveis"]
-        .as_object_mut()
-        .unwrap()
-        .remove(&id::<Movel>(comum::completo::PIA).to_string());
-    // Nem o pistão do aéreo basculante (item, frente e nota de ferragem): acrescentado ao
-    // exemplo antes da v4 sair, sem mudar o número da versão (campo aditivo).
-    esperado["itens_ferragem"]
-        .as_object_mut()
-        .unwrap()
-        .remove(&id::<ItemFerragem>(comum::PISTAO).to_string());
+    comum::sem_o_que_a_v5_acrescenta(&mut esperado);
+    // O arquivo antigo abre com os 5 mm iniciais da folga de encaixe (o exemplo de hoje tem 8 mm
+    // no aéreo): o projeto aberto a grava, o JSON esperado precisa tê-la também.
     for movel in esperado["moveis"].as_object_mut().unwrap().values_mut() {
-        let frentes = movel.pointer_mut("/receita/frentes");
-        for frente in frentes.and_then(|f| f.as_array_mut()).into_iter().flatten() {
-            frente.as_object_mut().unwrap().remove("pistao");
-        }
-        if let Some(ajustes) = movel.get_mut("ajustes").and_then(|a| a.as_array_mut()) {
-            ajustes.retain(|a| a["alvo"]["valor"]["tipo"] != "pistao");
-        }
-        // A folga de encaixe (F9) também é aditiva: o arquivo antigo abre com os 5 mm iniciais,
-        // e o exemplo de hoje tem 8 mm no aéreo.
-        if let Some(folga) = movel.pointer_mut("/receita/padrao/folga_de_encaixe") {
-            *folga = 5.0.into();
+        if let Some(padrao) = movel
+            .pointer_mut("/receita/padrao")
+            .and_then(|p| p.as_object_mut())
+        {
+            padrao.insert("folga_de_encaixe".into(), 5.0.into());
         }
     }
+    esperado["meta"]["proximo_numero_movel"] = 5.into();
+    esperado["moveis"][id::<Movel>(40).to_string()]["numero"] = 4.into();
     let migrado = serde_json::to_value(&antigo).unwrap();
     let mut diferencas = Vec::new();
     diferenca_de_json("", &migrado, &esperado, &mut diferencas);

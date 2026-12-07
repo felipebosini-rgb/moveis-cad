@@ -19,7 +19,9 @@
 //! - O polígono e o retângulo do recorte são de dentro: a caixa do polígono cortada pelo
 //!   retângulo da janela.
 
-use modelo::{Entidade2D, Forma2D, Id, Janela, Ponto2D};
+use std::collections::HashSet;
+
+use modelo::{Documento2D, Entidade2D, Forma2D, Id, Janela, Ponto2D};
 
 use super::Primitiva;
 use super::TETO_DE_PONTOS_POR_ENTIDADE;
@@ -29,7 +31,12 @@ use super::geometria::{
 
 /// A matriz do modelo para a folha da janela.
 pub fn matriz_da_janela(j: &Janela) -> Matriz2D {
-    let s = j.escala();
+    matriz_da_janela_com_escala(j, j.escala())
+}
+
+/// A matriz da janela com a escala `s` (folha / modelo) dada em vez da gravada na janela. É o que
+/// a janela de **vista** usa: a escala vem da vista (`1/denominador`), e `altura_vista` não conta.
+pub fn matriz_da_janela_com_escala(j: &Janela, s: f64) -> Matriz2D {
     let (si, co) = j.giro.to_radians().sin_cos();
     Matriz2D {
         a: s * co,
@@ -176,6 +183,21 @@ pub fn dentro_do_recorte(p: &Primitiva, q: Ponto2D) -> bool {
             .is_none_or(|pol| ponto_no_poligono(q, pol))
 }
 
+/// Os contornos de recorte das janelas **travadas** das folhas do documento
+/// ([`Janela::travada`]): o contorno faz parte do enquadramento da janela, então as edições do
+/// `cad2d` (comandos, alças, apagar) o tratam como entidade travada.
+pub fn contornos_de_janelas_travadas(documento: &Documento2D) -> HashSet<Id<Entidade2D>> {
+    documento
+        .folhas
+        .iter()
+        .flat_map(|f| f.entidades.iter())
+        .filter_map(|e| match &e.forma {
+            Forma2D::Janela(j) if j.travada => j.contorno,
+            _ => None,
+        })
+        .collect()
+}
+
 /// Estado de uma janela antes do ajuste, para a edição desfazer (a edição é da etapa 3).
 #[derive(Clone, Debug, PartialEq)]
 pub struct JanelaAjustada {
@@ -219,6 +241,10 @@ pub fn ajustar_janelas_do_contorno(
             continue;
         };
         if j.contorno != Some(contorno) {
+            continue;
+        }
+        // A janela travada não muda de tamanho, de lugar nem de vista (etapa 6A).
+        if j.travada {
             continue;
         }
         if l <= 1e-9 || a <= 1e-9 || j.escala() <= 0.0 {

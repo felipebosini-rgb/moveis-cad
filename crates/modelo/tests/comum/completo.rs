@@ -239,7 +239,7 @@ pub fn torre() -> Movel {
     }
 }
 
-/// Balcão de pia: sem fundo (decisão F4, formato v4), sem tampo inteiro (travessas), pés.
+/// Balcão de pia: sem fundo (decisão F4, formato v5), sem tampo inteiro (travessas), pés.
 pub fn balcao_de_pia() -> Movel {
     let padrao = PadraoConstrutivo {
         fundo: Fundo::SemFundo,

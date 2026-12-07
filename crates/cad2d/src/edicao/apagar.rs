@@ -51,6 +51,8 @@ pub fn apagar_entidades(documento: &mut Documento2D, selecao: &Selecao) -> Resul
         .filter(|c| c.travada)
         .map(|c| c.nome.to_lowercase())
         .collect();
+    let contornos_travados = crate::exibicao::contornos_de_janelas_travadas(documento);
+    let mut contornos_que_ficam = 0usize;
     let mut apagar: Vec<Id<Entidade2D>> = Vec::new();
     let mut conjunto: HashSet<Id<Entidade2D>> = HashSet::new();
     let mut janelas = 0usize;
@@ -63,6 +65,8 @@ pub fn apagar_entidades(documento: &mut Documento2D, selecao: &Selecao) -> Resul
         };
         if matches!(e.forma, Forma2D::Janela(_)) {
             janelas += 1;
+        } else if contornos_travados.contains(&id) {
+            contornos_que_ficam += 1;
         } else if !travadas.is_empty() && travadas.contains(&e.comuns.camada.to_lowercase()) {
             travadas_que_ficam += 1;
             primeira_travada.get_or_insert_with(|| e.comuns.camada.clone());
@@ -76,6 +80,8 @@ pub fn apagar_entidades(documento: &mut Documento2D, selecao: &Selecao) -> Resul
             Recusa::JanelasNaoSeApagam
         } else if let Some(nome) = primeira_travada {
             Recusa::CamadaTravada { nome }
+        } else if contornos_que_ficam > 0 {
+            Recusa::JanelaTravada
         } else {
             Recusa::EntidadeForaDoDocumento
         });
@@ -191,6 +197,11 @@ pub fn apagar_entidades(documento: &mut Documento2D, selecao: &Selecao) -> Resul
     if travadas_que_ficam > 0 {
         r.avisar(format!(
             "{travadas_que_ficam} entidade(s) de camada travada não se apagam."
+        ));
+    }
+    if contornos_que_ficam > 0 {
+        r.avisar(format!(
+            "{contornos_que_ficam} contorno(s) de janela travada não se apagam."
         ));
     }
     let perderam = cotas_soltas + pela_posicao.len();

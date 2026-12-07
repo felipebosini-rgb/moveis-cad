@@ -227,6 +227,19 @@ pub enum Erro {
         nome: String,
         motivo: MotivoCamadaAtual,
     },
+    /// Texto de usuário que não vale (nome vazio, grande demais, com caractere de controle, data
+    /// que não existe...). `motivo` diz o que há de errado.
+    TextoInvalido {
+        objeto: IdQualquer,
+        campo: String,
+        motivo: &'static str,
+    },
+    /// Dois desenhos 2D do mesmo dono de vista ou de prancha (cada vista e cada prancha tem no
+    /// máximo um).
+    DonoComDesenhoRepetido {
+        desenho: Id<Desenho2D>,
+        igual_a: Id<Desenho2D>,
+    },
     /// Ao fundir dois registros, o "antes" do seguinte não é o "depois" do anterior.
     RegistrosDesconexos { objeto: IdQualquer },
     /// Dois nós da receita com o mesmo número.
@@ -329,6 +342,7 @@ impl Erro {
             | Erro::ForaDaFaixa { campo, .. }
             | Erro::ListaGrandeDemais { campo, .. }
             | Erro::ElementoRepetido { campo, .. }
+            | Erro::TextoInvalido { campo, .. }
             | Erro::RotacaoInvalida { campo, .. }
             | Erro::UsinagemExtraNaoManual { campo, .. }
             | Erro::UsinagemForaDaFerragem { campo, .. } => {
@@ -512,6 +526,15 @@ impl fmt::Display for Erro {
             Erro::ElementoRepetido { objeto, campo } => {
                 write!(f, "{objeto}: a lista {campo} tem um elemento repetido")
             }
+            Erro::TextoInvalido {
+                objeto,
+                campo,
+                motivo,
+            } => write!(f, "{objeto}: o texto {campo} não vale ({motivo})"),
+            Erro::DonoComDesenhoRepetido { desenho, igual_a } => write!(
+                f,
+                "desenho 2D {desenho}: a vista ou a prancha dona dele já tem o desenho {igual_a}"
+            ),
             Erro::RotacaoInvalida { objeto, campo } => write!(
                 f,
                 "{objeto}: a matriz de {campo} não é uma rotação (precisa ser ortonormal com determinante 1)"

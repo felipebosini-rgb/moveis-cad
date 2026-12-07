@@ -194,6 +194,8 @@ impl Ctx<'_> {
             grupos: Vec::new(),
             camadas_congeladas: congeladas,
             contorno: None,
+            vista: None,
+            travada: false,
         })
     }
 

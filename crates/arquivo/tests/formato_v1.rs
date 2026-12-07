@@ -1,6 +1,7 @@
 //! O exemplo da versão 1 do formato continua abrindo, agora **pela cadeia de conversões
-//! 1 → 2 → 3 → 4** (objetos de construção do Modo Arquitetura, depois o `documento` do desenho
-//! 2D, depois só a versão do sem fundo).
+//! 1 → 2 → 3 → 4 → 5** (objetos de construção do Modo Arquitetura, o `documento` do desenho 2D,
+//! as tabelas de vistas e de pranchas e, por fim, só a versão do sem fundo, do pistão e da folga
+//! de encaixe).
 //!
 //! O exemplo são as **entradas** do pacote, soltas em `tests/dados/v1/`, e o arquivo ZIP real
 //! `tests/dados/exemplo-v1.axarq` (gravado pela etapa 2 e **nunca mais regravado**: é a prova
@@ -41,8 +42,9 @@ const MINIATURA: &[u8] = &[
 ///
 /// - 1 → 2: sem nenhum objeto de construção (tabelas vazias), com as paredes e aberturas na
 ///   fase existente e os ambientes sem nível;
-/// - 2 → 3: em cada desenho, `documento` no lugar de `conteudo` (ver `projeto_v2_json_para_v3`);
-/// - 3 → 4: só a versão do `meta` (a variante nova só acrescenta), feita no mesmo ponto.
+/// - 2 → 3: em cada desenho, `documento` no lugar de `conteudo` (ver `projeto_v2_json_para_v5`);
+/// - 3 → 4: as tabelas `vistas` e `pranchas`, vazias, e 4 → 5: só a versão (feitas no mesmo
+///   ponto).
 fn projeto_convertido() -> Projeto {
     let mut v = projeto_completo_v1_json();
     for tabela in ["niveis", "comodos", "pisos", "forros"] {
@@ -56,7 +58,7 @@ fn projeto_convertido() -> Projeto {
     for o in v["ambientes"].as_object_mut().unwrap().values_mut() {
         o["nivel"] = Value::Null;
     }
-    projeto_v2_json_para_v3(v)
+    projeto_v2_json_para_v5(v)
 }
 
 /// O pacote que o exemplo da versão 1 vira ao abrir (já na versão atual).
@@ -325,9 +327,10 @@ fn dados_do_exemplo_v1() -> DadosJson {
 }
 
 /// A cadeia passo a passo sobre o JSON do exemplo: depois da 1 → 2 o desenho ainda tem
-/// `conteudo` (e já há objetos de construção); só depois da 2 → 3 ele tem `documento`.
+/// `conteudo` (e já há objetos de construção); depois da 2 → 3 ele tem `documento`; depois da
+/// 3 → 4 há as tabelas de vistas e de pranchas; a 4 → 5 só sobe a versão.
 #[test]
-fn cadeia_do_exemplo_v1_passa_pelas_versoes_2_e_3_e_chega_na_4() {
+fn cadeia_do_exemplo_v1_passa_pelas_versoes_2_3_e_4_e_chega_na_5() {
     let mut dados = dados_do_exemplo_v1();
     assert_eq!(dados.manifesto["versao_formato"], 1);
 
@@ -355,16 +358,24 @@ fn cadeia_do_exemplo_v1_passa_pelas_versoes_2_e_3_e_chega_na_4() {
     let planta = &dados.desenhos["00000000-0000-0000-0000-000000000046"];
     assert_eq!(planta["documento"], json!({}));
 
-    // A 3 → 4 (a conversão do sem fundo) só sobe a versão.
-    let antes_da_4 = dados.clone();
+    assert!(dados.projeto.get("vistas").is_none());
     converter_em_cadeia(&mut dados, 3, 4, CONVERSOES).unwrap();
     assert_eq!(dados.manifesto["versao_formato"], 4);
     assert_eq!(dados.projeto["meta"]["versao_formato"], 4);
-    assert_eq!(dados.desenhos, antes_da_4.desenhos);
+    assert_eq!(dados.projeto["vistas"], json!({}));
+    assert_eq!(dados.projeto["pranchas"], json!({}));
+
+    // A 4 → 5 (a conversão do sem fundo, do pistão e da folga de encaixe) só sobe a versão.
+    let antes_da_5 = dados.clone();
+    converter_em_cadeia(&mut dados, 4, 5, CONVERSOES).unwrap();
+    assert_eq!(dados.manifesto["versao_formato"], 5);
+    assert_eq!(dados.projeto["meta"]["versao_formato"], 5);
+    assert_eq!(dados.desenhos, antes_da_5.desenhos);
+    assert_eq!(dados.projeto["vistas"], antes_da_5.projeto["vistas"]);
 
     // De uma vez só dá o mesmo resultado.
     let mut de_uma_vez = dados_do_exemplo_v1();
-    converter_em_cadeia(&mut de_uma_vez, 1, 4, CONVERSOES).unwrap();
+    converter_em_cadeia(&mut de_uma_vez, 1, 5, CONVERSOES).unwrap();
     assert_eq!(de_uma_vez, dados);
 
     // E o que a cadeia produz é o que o modelo lê e o teste monta à mão.

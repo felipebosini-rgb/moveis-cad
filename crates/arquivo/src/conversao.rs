@@ -35,13 +35,19 @@ pub struct Conversao {
 /// - 1 → 2: objetos de construção do Modo Arquitetura ([`de_1_para_2`]);
 /// - 2 → 3: o desenho 2D troca o texto opaco `conteudo` pelo `documento` do CAD 2D
 ///   ([`de_2_para_3`]);
-/// - 3 → 4: a conversão do sem fundo, só sobe a versão ([`de_3_para_4`]).
+/// - 3 → 4: vistas nomeadas e pranchas do CAD 2D (etapa 6A): duas tabelas novas, vazias
+///   ([`de_3_para_4`]);
+/// - 4 → 5: a conversão do sem fundo, do pistão e da folga de encaixe: tudo é aditivo, só sobe a
+///   versão ([`de_4_para_5`]).
 ///
-/// Um arquivo da versão 1 passa pelas três, em cadeia.
+/// Um arquivo da versão 1 passa pelas quatro, em cadeia.
 ///
-/// O diário de recuperação não é convertido: ele guarda registros da versão em que foi
-/// escrito, e um diário de outra versão do formato é guardado ao lado, intacto, e nunca
-/// aplicado (`SituacaoRecuperacao::DeOutraVersaoDoFormato`).
+/// O diário de recuperação tem a sua própria lista, [`CONVERSOES_DE_DIARIO`]: um diário escrito
+/// por uma versão anterior do programa (a queda costuma ser o motivo da atualização) é
+/// convertido na memória e oferecido como qualquer outro, guardando o original ao lado. A
+/// conversão é em cadeia, até a versão atual (um diário v3 passa pela 3 → 4 e pela 4 → 5). Só há
+/// conversão de diário a partir da versão 3; diários mais antigos continuam sendo guardados de
+/// lado, intactos, sem aplicar (`SituacaoRecuperacao::DeOutraVersaoDoFormato`).
 pub const CONVERSOES: &[Conversao] = &[
     Conversao {
         de: 1,
@@ -55,7 +61,140 @@ pub const CONVERSOES: &[Conversao] = &[
         de: 3,
         converter: de_3_para_4,
     },
+    Conversao {
+        de: 4,
+        converter: de_4_para_5,
+    },
 ];
+
+/// Uma conversão do diário de recuperação da versão `de` para `de + 1`. O diário guarda registros
+/// de alteração (`Registro`) e, para projeto ainda sem arquivo, o projeto de partida; as duas
+/// funções levam cada um para a versão seguinte, sobre o JSON.
+#[derive(Clone, Copy, Debug)]
+pub struct ConversaoDeDiario {
+    pub de: u32,
+    /// Converte o JSON de um registro (`{"nome": ..., "alteracoes": [...]}`).
+    pub registro: fn(&mut Value) -> Result<(), String>,
+    /// Converte o JSON do projeto de partida do cabeçalho (um projeto inteiro).
+    pub base: fn(&mut Value) -> Result<(), String>,
+}
+
+/// As conversões de diário, em cadeia como [`CONVERSOES`]:
+///
+/// - 3 → 4: só as alterações dos dados gerais (`meta`) mudam de forma, porque levam dentro a
+///   versão do formato ([`de_3_para_4_registro`]); o projeto de partida ganha as tabelas novas
+///   ([`de_3_para_4_base`]);
+/// - 4 → 5: igual, só a versão dentro do `meta` muda ([`de_4_para_5_registro`]); o projeto de
+///   partida passa pela [`de_4_para_5`] ([`de_4_para_5_base`]).
+///
+/// Não há de 1 ou 2 para a frente: os registros dessas versões carregam desenhos no formato
+/// antigo (`conteudo` em vez de `documento`) e objetos sem os campos novos da versão 2, e o
+/// diário delas continua indo para o lado, intacto, sem aplicar.
+pub const CONVERSOES_DE_DIARIO: &[ConversaoDeDiario] = &[
+    ConversaoDeDiario {
+        de: 3,
+        registro: de_3_para_4_registro,
+        base: de_3_para_4_base,
+    },
+    ConversaoDeDiario {
+        de: 4,
+        registro: de_4_para_5_registro,
+        base: de_4_para_5_base,
+    },
+];
+
+/// As conversões de diário de `de` até `ate`, na ordem. `None` se `de >= ate` ou se falta
+/// alguma no meio do caminho.
+pub fn cadeia_de_diario(de: u32, ate: u32) -> Option<Vec<ConversaoDeDiario>> {
+    if de >= ate {
+        return None;
+    }
+    (de..ate)
+        .map(|v| CONVERSOES_DE_DIARIO.iter().find(|c| c.de == v).copied())
+        .collect()
+}
+
+/// 3 → 4 sobre um registro do diário: as alterações da tabela `meta` levam o `versao_formato`
+/// dentro (em `antes` e em `depois`), e ele passa de 3 para 4. As demais alterações não mudam
+/// (os campos novos da versão 4 são opcionais e ausentes quando vazios). Falha sem mexer em
+/// nada se o registro não tem a forma esperada ou se um `meta` não está na versão 3.
+pub fn de_3_para_4_registro(registro: &mut Value) -> Result<(), String> {
+    subir_versao_do_meta_no_registro(registro, 3)
+}
+
+/// 4 → 5 sobre um registro do diário: como a [`de_3_para_4_registro`], o `versao_formato` das
+/// alterações de `meta` passa de 4 para 5. Os campos novos da versão 5 (`fundo` sem fundo, o
+/// `pistao` da frente, a `folga_de_encaixe` do padrão) são aditivos e opcionais: as demais
+/// alterações não mudam. Falha sem mexer em nada se um `meta` não está na versão 4.
+pub fn de_4_para_5_registro(registro: &mut Value) -> Result<(), String> {
+    subir_versao_do_meta_no_registro(registro, 4)
+}
+
+/// O que as conversões de registro de diário têm em comum: confere que toda alteração de `meta`
+/// está na versão `de` (em `antes` e em `depois`) e passa todas para `de + 1`, sem mexer em nada
+/// se alguma não confere ou se o registro não tem a forma esperada.
+fn subir_versao_do_meta_no_registro(registro: &mut Value, de: u64) -> Result<(), String> {
+    let alteracoes = registro
+        .get("alteracoes")
+        .and_then(Value::as_array)
+        .ok_or("o registro não tem a lista \"alteracoes\"")?;
+    for a in alteracoes {
+        if a.get("tabela").and_then(Value::as_str) != Some("meta") {
+            continue;
+        }
+        for lado in ["antes", "depois"] {
+            match a
+                .get(lado)
+                .and_then(|m| m.get("versao_formato"))
+                .and_then(Value::as_u64)
+            {
+                Some(v) if v == de => {}
+                outro => {
+                    return Err(format!(
+                        "alteração de meta com versao_formato {outro:?} em \"{lado}\" (esperava {de})"
+                    ));
+                }
+            }
+        }
+    }
+    if let Some(alteracoes) = registro.get_mut("alteracoes").and_then(Value::as_array_mut) {
+        for a in alteracoes {
+            if a.get("tabela").and_then(Value::as_str) != Some("meta") {
+                continue;
+            }
+            for lado in ["antes", "depois"] {
+                a[lado]["versao_formato"] = Value::from(de + 1);
+            }
+        }
+    }
+    Ok(())
+}
+
+/// 3 → 4 sobre o projeto de partida do cabeçalho do diário: a mesma conversão do `projeto.json`
+/// ([`de_3_para_4`]). O projeto do cabeçalho leva os desenhos dentro, que a 3 → 4 não muda.
+pub fn de_3_para_4_base(projeto: &mut Value) -> Result<(), String> {
+    let mut dados = DadosJson {
+        manifesto: Value::Null,
+        projeto: std::mem::take(projeto),
+        desenhos: Map::new(),
+    };
+    let resultado = de_3_para_4(&mut dados);
+    *projeto = dados.projeto;
+    resultado
+}
+
+/// 4 → 5 sobre o projeto de partida do cabeçalho do diário: a mesma conversão do `projeto.json`
+/// ([`de_4_para_5`]).
+pub fn de_4_para_5_base(projeto: &mut Value) -> Result<(), String> {
+    let mut dados = DadosJson {
+        manifesto: Value::Null,
+        projeto: std::mem::take(projeto),
+        desenhos: Map::new(),
+    };
+    let resultado = de_4_para_5(&mut dados);
+    *projeto = dados.projeto;
+    resultado
+}
 
 /// Tabelas que a versão 2 acrescenta ao projeto (objetos de construção), vazias na conversão.
 const TABELAS_NOVAS_V2: [&str; 4] = ["niveis", "comodos", "pisos", "forros"];
@@ -205,24 +344,29 @@ pub fn de_2_para_3(dados: &mut DadosJson) -> Result<(), String> {
     Ok(())
 }
 
-/// 3 → 4: a conversão do sem fundo (decisão F4: `Fundo::SemFundo`, no JSON
-/// `{"tipo": "sem_fundo"}`).
+/// Tabelas que a versão 4 acrescenta ao projeto (vistas nomeadas e pranchas), vazias na
+/// conversão.
+const TABELAS_NOVAS_V4: [&str; 2] = ["vistas", "pranchas"];
+
+/// 3 → 4 (CAD 2D, etapa 6A), sobre o `projeto.json`:
 ///
-/// A variante nova só **acrescenta**: todo `padrao.fundo` da versão 3 (`rasgo` ou `sobreposto`)
-/// continua válido e igual na versão 4. Por isso a conversão só passa `meta.versao_formato` do
-/// projeto para 4 (o do manifesto é atualizado pela cadeia). A versão sobe mesmo assim para que
-/// um programa antigo, que não conhece `sem_fundo`, recuse o arquivo novo com o aviso claro de
-/// versão mais nova em vez de falhar no meio da leitura.
+/// - acrescenta as tabelas vazias `vistas` e `pranchas`;
+/// - passa `meta.versao_formato` do projeto para 4 (o do manifesto é atualizado pela cadeia).
 ///
-/// Exige `meta.versao_formato == 3` no projeto: se faltar ou divergir do manifesto, falha sem
-/// mexer em nada. Os desenhos não mudam. É autocontida (para renumerar com facilidade se outra
-/// mudança de formato chegar antes): o `4` aparece só aqui, na entrada de [`CONVERSOES`] e em
-/// [`modelo::VERSAO_FORMATO`].
+/// Nada mais muda: os campos novos da versão 4 (`vista` e `travada` da janela, `endereco` e
+/// `responsavel` dos dados gerais, os donos `vista` e `prancha` do desenho) são opcionais e
+/// ausentes no JSON quando vazios, então os desenhos e o resto do projeto passam intactos. Exige
+/// `meta.versao_formato == 3` e que as duas tabelas ainda não existam; se divergir, a conversão
+/// falha sem mexer em nada.
 pub fn de_3_para_4(dados: &mut DadosJson) -> Result<(), String> {
-    let meta = dados
+    // Confere tudo antes de mexer, para não deixar o JSON pela metade.
+    let projeto = dados
         .projeto
-        .get_mut("meta")
-        .and_then(Value::as_object_mut)
+        .as_object()
+        .ok_or("projeto.json: o projeto não é um objeto JSON")?;
+    let meta = projeto
+        .get("meta")
+        .and_then(Value::as_object)
         .ok_or("projeto.json: o campo \"meta\" não existe ou não é um objeto JSON")?;
     match meta.get("versao_formato").and_then(Value::as_u64) {
         Some(3) => {}
@@ -238,7 +382,61 @@ pub fn de_3_para_4(dados: &mut DadosJson) -> Result<(), String> {
             );
         }
     }
-    meta.insert("versao_formato".into(), Value::from(4));
+    for tabela in TABELAS_NOVAS_V4 {
+        if projeto.contains_key(tabela) {
+            return Err(format!(
+                "projeto.json: a tabela \"{tabela}\" já existe, mas não deveria na versão 3"
+            ));
+        }
+    }
+    let projeto = dados
+        .projeto
+        .as_object_mut()
+        .ok_or("projeto.json: o projeto não é um objeto JSON")?;
+    for tabela in TABELAS_NOVAS_V4 {
+        projeto.insert(tabela.into(), Value::Object(Map::new()));
+    }
+    if let Some(meta) = projeto.get_mut("meta").and_then(Value::as_object_mut) {
+        meta.insert("versao_formato".into(), Value::from(4));
+    }
+    Ok(())
+}
+
+/// 4 → 5: a conversão do sem fundo, do pistão e da folga de encaixe (decisões F4, do pistão da
+/// frente basculante, e F9).
+///
+/// Tudo o que a versão 5 acrescenta é **aditivo**: a variante `Fundo::SemFundo` (JSON
+/// `{"tipo": "sem_fundo"}`), o campo `pistao` da frente basculante (ausente quando vazio), o
+/// `TipoFerragem::Pistao` e a `RegraFuracao::Pistao` do catálogo, e a `folga_de_encaixe` do
+/// padrão construtivo (com valor padrão ao ler). Todo JSON da versão 4 continua válido e igual
+/// na 5, então a conversão só passa `meta.versao_formato` do projeto para 5 (o do manifesto é
+/// atualizado pela cadeia). A versão sobe mesmo assim para que um programa antigo, que não
+/// conhece esses campos, recuse o arquivo novo com o aviso claro de versão mais nova em vez de
+/// falhar no meio da leitura ou de descartar o pistão calado.
+///
+/// Exige `meta.versao_formato == 4` no projeto: se faltar ou divergir do manifesto, falha sem
+/// mexer em nada. Os desenhos não mudam.
+pub fn de_4_para_5(dados: &mut DadosJson) -> Result<(), String> {
+    let meta = dados
+        .projeto
+        .get_mut("meta")
+        .and_then(Value::as_object_mut)
+        .ok_or("projeto.json: o campo \"meta\" não existe ou não é um objeto JSON")?;
+    match meta.get("versao_formato").and_then(Value::as_u64) {
+        Some(4) => {}
+        Some(outra) => {
+            return Err(format!(
+                "manifesto e projeto discordam: o manifesto diz versão 4, mas projeto.json diz versão {outra} em meta.versao_formato"
+            ));
+        }
+        None => {
+            return Err(
+                "manifesto e projeto discordam: o manifesto diz versão 4, mas projeto.json não tem meta.versao_formato (ou não é um número inteiro)"
+                    .into(),
+            );
+        }
+    }
+    meta.insert("versao_formato".into(), Value::from(5));
     Ok(())
 }
 

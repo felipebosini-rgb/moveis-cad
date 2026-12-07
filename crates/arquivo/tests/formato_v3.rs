@@ -1,14 +1,14 @@
-//! O exemplo da versão 3 do formato continua abrindo, agora **pela conversão 3 → 4** (a
-//! "conversão do sem fundo": só sobe a versão), sem perder nenhum dado.
+//! O exemplo da versão 3 do formato continua abrindo (convertido para a versão atual, pela
+//! cadeia 3 → 4 → 5) e é igual ao esperado.
 //!
 //! O exemplo são as **entradas** do pacote, soltas em `tests/dados/v3/`, e o arquivo ZIP real
-//! `tests/dados/exemplo-v3.axarq` (gravado pela etapa 1 do CAD 2D, com o `documento` no
-//! desenho, e **nunca mais regravado**: é a prova de que o que o programa gravou na versão 3
-//! continua abrindo). Os recursos de exemplo têm o conteúdo `test` e `test2`, cujo SHA-256 é o
-//! `hash` gravado na tabela `recursos`.
+//! `tests/dados/exemplo-v3.axarq` (gravado pela etapa 1 do CAD 2D, com o `documento` no desenho, e **nunca mais regravado**: é a prova
+//! de que o que o programa gravou na versão 3 continua abrindo). Os recursos de exemplo têm o
+//! conteúdo `test` e `test2`, cujo SHA-256 é o `hash` gravado na tabela `recursos`.
 //!
-//! Nada aqui grava os arquivos da versão 3: eles são históricos (o teste do SHA-256 acusa
-//! qualquer mudança no `.axarq`). O exemplo da versão atual é o de `formato_v4.rs`.
+//! Nada daqui é regravado: as entradas soltas e o `.axarq` da versão 3 são fixos desde a versão 4
+//! (o programa de hoje grava a versão 5: ver `formato_v5.rs`, com `exemplo-v5.axarq`). Os testes
+//! de gravar recusam se o destino já existe.
 
 mod comum;
 
@@ -20,7 +20,8 @@ use arquivo::*;
 use comum::*;
 use modelo::VERSAO_FORMATO;
 
-/// SHA-256 de `exemplo-v3.axarq`. Se mudar, alguém regravou o arquivo (proibido).
+/// SHA-256 de `exemplo-v3.axarq`. Se mudar, alguém regravou o arquivo (proibido). A versão 3 é a
+/// deste PR (CAD 2D etapa 1); o exemplo ficou fixo quando o PR passou a ser revisado.
 const SHA256_DO_EXEMPLO_V3: &str =
     "74e5689b573ec89fea397d99212a582042ac9fece2caddd980f0a8f2f15cab91";
 
@@ -80,62 +81,61 @@ fn ler_pasta(raiz: &Path) -> Vec<Entrada> {
     v
 }
 
-fn entrada<'a>(entradas: &'a [Entrada], nome: &str) -> &'a Entrada {
-    entradas.iter().find(|e| e.nome == nome).unwrap()
-}
-
 #[test]
-fn exemplo_v3_abre_pela_conversao_e_e_igual_ao_esperado() {
+fn exemplo_v3_abre_como_v5_e_e_igual_ao_esperado() {
     let entradas = ler_pasta(&dados("v3"));
-    // O arquivo é mesmo da versão 3: o manifesto e o projeto gravam 3.
-    let manifesto: serde_json::Value =
-        serde_json::from_slice(&entrada(&entradas, "manifesto.json").bytes).unwrap();
-    assert_eq!(manifesto["versao_formato"], 3);
-    let projeto: serde_json::Value =
-        serde_json::from_slice(&entrada(&entradas, "projeto.json").bytes).unwrap();
-    assert_eq!(projeto["meta"]["versao_formato"], 3);
-
-    let lido = Pacote::de_entradas(entradas, &Limites::default()).expect("o exemplo v3 abre");
+    let lido =
+        Pacote::de_entradas(entradas.clone(), &Limites::default()).expect("o exemplo v3 abre");
     assert_eq!(lido, esperado());
+    // Aberto, é um arquivo da versão atual (as conversões 3 → 4 e 4 → 5 do pacote).
     assert_eq!(lido.manifesto.versao_formato, VERSAO_FORMATO);
     assert_eq!(lido.projeto.meta().versao_formato, VERSAO_FORMATO);
-}
+    assert!(lido.projeto.vistas().is_empty());
+    assert!(lido.projeto.pranchas().is_empty());
 
-/// A conversão 3 → 4 não perde nada: o projeto convertido é idêntico ao JSON gravado na época,
-/// fora o número da versão em `meta`.
-#[test]
-fn exemplo_v3_converte_sem_perder_dado() {
-    let lido = Pacote::de_entradas(ler_pasta(&dados("v3")), &Limites::default())
-        .expect("o exemplo v3 abre");
-    let mut novo = serde_json::to_value(&lido.projeto).unwrap();
-    // A folga de encaixe (F9) foi acrescentada ao padrão sem mudar a versão: o projeto de hoje a
-    // traz (com os 5 mm iniciais) e o JSON da época não.
-    assert!(sem_folga_de_encaixe(&mut novo) > 0);
-    let antigo = projeto_completo_v3_json();
-    let tabelas = antigo.as_object().unwrap();
-    assert!(tabelas.len() > 10);
-    for (tabela, conteudo_antigo) in tabelas {
-        if tabela == "meta" {
-            let mut meta = conteudo_antigo.clone();
-            meta["versao_formato"] = serde_json::json!(VERSAO_FORMATO);
-            assert_eq!(novo["meta"], meta);
-        } else {
-            assert_eq!(&novo[tabela], conteudo_antigo, "tabela {tabela}");
+    // Gravar hoje dá o `projeto.json` do exemplo v3 mudado só no que a conversão muda: a versão
+    // do `meta`, as duas tabelas novas, vazias, e a folga de encaixe do padrão (valor padrão ao
+    // ler, da versão 5: o projeto de hoje a grava e o JSON da época não a tem). Os desenhos e os recursos saem iguais, byte a
+    // byte (no JSON, fora a troca de fim de linha que o git pode fazer ao baixar no Windows).
+    let sem_cr = |v: Vec<Entrada>| -> Vec<Entrada> {
+        v.into_iter()
+            .map(|mut e| {
+                if e.nome.ends_with(".json") {
+                    e.bytes.retain(|&b| b != b'\r');
+                }
+                e
+            })
+            .collect()
+    };
+    let mut gravado = esperado().para_entradas().unwrap();
+    gravado.sort_by(|a, b| a.nome.cmp(&b.nome));
+    let antigas = sem_cr(entradas);
+    assert_eq!(gravado.len(), antigas.len());
+    for (novo, velho) in gravado.iter().zip(&antigas) {
+        assert_eq!(novo.nome, velho.nome);
+        match novo.nome.as_str() {
+            "manifesto.json" => {
+                let mut m: serde_json::Value = serde_json::from_slice(&velho.bytes).unwrap();
+                m["versao_formato"] = serde_json::json!(VERSAO_FORMATO);
+                assert_eq!(
+                    serde_json::from_slice::<serde_json::Value>(&novo.bytes).unwrap(),
+                    m
+                );
+            }
+            "projeto.json" => {
+                let mut p: serde_json::Value = serde_json::from_slice(&velho.bytes).unwrap();
+                p["meta"]["versao_formato"] = serde_json::json!(VERSAO_FORMATO);
+                p["vistas"] = serde_json::json!({});
+                p["pranchas"] = serde_json::json!({});
+                let mut hoje: serde_json::Value = serde_json::from_slice(&novo.bytes).unwrap();
+                assert!(
+                    sem_folga_de_encaixe(&mut hoje) > 0,
+                    "o projeto de hoje a grava"
+                );
+                assert_eq!(hoje, p);
+            }
+            _ => assert_eq!(novo.bytes, velho.bytes, "{}", novo.nome),
         }
-    }
-    assert_eq!(lido.miniatura.as_deref(), Some(MINIATURA));
-    assert_eq!(lido.recursos.len(), 2);
-}
-
-/// Tira o campo `folga_de_encaixe` do padrão, em qualquer profundidade; devolve quantos tirou.
-fn sem_folga_de_encaixe(valor: &mut serde_json::Value) -> usize {
-    match valor {
-        serde_json::Value::Object(mapa) => {
-            usize::from(mapa.remove("folga_de_encaixe").is_some())
-                + mapa.values_mut().map(sem_folga_de_encaixe).sum::<usize>()
-        }
-        serde_json::Value::Array(itens) => itens.iter_mut().map(sem_folga_de_encaixe).sum(),
-        _ => 0,
     }
 }
 
@@ -165,7 +165,6 @@ fn exemplo_v3_abre_como_documento() {
         &Limites::default(),
     )
     .unwrap();
-    assert_eq!(relido.manifesto.versao_formato, VERSAO_FORMATO);
     assert_eq!(relido.projeto, esperado().projeto);
     assert_eq!(relido.miniatura, esperado().miniatura);
     assert_eq!(relido.recursos, esperado().recursos);
@@ -219,8 +218,42 @@ fn exemplo_v3_axarq_abre_como_documento_e_regrava() {
         &Limites::default(),
     )
     .unwrap();
-    assert_eq!(relido.manifesto.versao_formato, VERSAO_FORMATO);
     assert_eq!(relido.projeto, esperado().projeto);
     assert_eq!(relido.recursos, esperado().recursos);
     assert_eq!(relido.miniatura, esperado().miniatura);
+}
+
+#[test]
+#[ignore = "só para gravar o exemplo do ZIP ao criar uma versão nova do formato (nunca regrava um existente)"]
+fn gravar_exemplo_zip() {
+    if std::env::var("GRAVAR_EXEMPLO").as_deref() != Ok("1") {
+        return;
+    }
+    let destino = dados("exemplo-v3.axarq");
+    assert!(
+        !destino.exists(),
+        "exemplo-v3.axarq nunca é regravado; para uma versão nova, grave exemplo-v5.axarq"
+    );
+    let mut arquivo = fs::File::create(destino).unwrap();
+    ConteinerZip
+        .escrever(&esperado().para_entradas().unwrap(), &mut arquivo)
+        .unwrap();
+}
+
+#[test]
+#[ignore = "recusa: as entradas da versão 3 nunca são regravadas"]
+fn gravar_exemplo() {
+    if std::env::var("GRAVAR_EXEMPLO").as_deref() != Ok("1") {
+        return;
+    }
+    let raiz = dados("v3");
+    assert!(
+        !raiz.exists(),
+        "as entradas da versão 3 nunca são regravadas; para a versão 5, grave v5/"
+    );
+    for e in esperado().para_entradas().unwrap() {
+        let caminho = raiz.join(&e.nome);
+        fs::create_dir_all(caminho.parent().unwrap()).unwrap();
+        fs::write(caminho, &e.bytes).unwrap();
+    }
 }

@@ -7,8 +7,10 @@
       "marcenaria_app": "PRJ-0001"
     },
     "versao_formato": 4,
-    "proximo_numero_movel": 5,
-    "proximo_codigo_ambiente": 2
+    "proximo_numero_movel": 4,
+    "proximo_codigo_ambiente": 2,
+    "endereco": "Rua das Flores, 100, ap. 101",
+    "responsavel": "Eng. Fulana de Tal, CREA 12345"
   },
   "niveis": {
     "00000000-0000-0000-0000-000000000021": {
@@ -506,8 +508,7 @@
             "folga_vao": 5.0,
             "altura_minima": 60.0,
             "fundo": "pregado_por_baixo"
-          },
-          "folga_de_encaixe": 5.0
+          }
         },
         "proximo_no": 7
       },
@@ -913,8 +914,7 @@
             },
             "sobreposicao": "total",
             "dobradica": "00000000-0000-0000-0000-000000000017",
-            "puxador": null,
-            "pistao": "00000000-0000-0000-0000-00000000001b"
+            "puxador": null
           },
           {
             "no": 9,
@@ -1007,8 +1007,7 @@
             "folga_vao": 5.0,
             "altura_minima": 60.0,
             "fundo": "pregado_por_baixo"
-          },
-          "folga_de_encaixe": 8.0
+          }
         },
         "proximo_no": 11
       },
@@ -1461,35 +1460,6 @@
         },
         {
           "alvo": {
-            "tipo": "ferragem",
-            "valor": {
-              "tipo": "pistao",
-              "chapas": {
-                "primeira": {
-                  "no": 0,
-                  "papel": {
-                    "tipo": "lateral_direita"
-                  },
-                  "indice": 0
-                },
-                "segunda": {
-                  "no": 0,
-                  "papel": {
-                    "tipo": "base"
-                  },
-                  "indice": 0
-                }
-              },
-              "indice": 1
-            }
-          },
-          "mudanca": {
-            "tipo": "nota",
-            "valor": "trocar se faltar no estoque"
-          }
-        },
-        {
-          "alvo": {
             "tipo": "chapa",
             "valor": {
               "no": 1,
@@ -1686,8 +1656,7 @@
             "folga_vao": 5.0,
             "altura_minima": 60.0,
             "fundo": "pregado_por_baixo"
-          },
-          "folga_de_encaixe": 5.0
+          }
         },
         "proximo_no": 2
       },
@@ -1697,140 +1666,6 @@
         "00000000-0000-0000-0000-000000000001"
       ],
       "numero": 2
-    },
-    "00000000-0000-0000-0000-00000000007d": {
-      "ambiente": "00000000-0000-0000-0000-00000000001e",
-      "nome": "Balcão da pia",
-      "posicao": {
-        "translacao": [
-          1200.0,
-          0.0,
-          0.0
-        ],
-        "rotacao": [
-          [
-            1.0,
-            0.0,
-            0.0
-          ],
-          [
-            0.0,
-            1.0,
-            0.0
-          ],
-          [
-            0.0,
-            0.0,
-            1.0
-          ]
-        ]
-      },
-      "receita": {
-        "motor": 1,
-        "caixa": {
-          "largura": 800.0,
-          "altura": 720.0,
-          "profundidade": 560.0,
-          "material_caixa": "00000000-0000-0000-0000-00000000000a",
-          "material_fundo": "00000000-0000-0000-0000-00000000000b",
-          "material_frente": "00000000-0000-0000-0000-00000000000e",
-          "material_fita_caixa": "00000000-0000-0000-0000-00000000000c",
-          "material_fita_frente": null,
-          "tampo": {
-            "tipo": "travessas",
-            "largura": 80.0
-          },
-          "base": {
-            "tipo": "chao"
-          },
-          "lateral_a_vista": [
-            false,
-            false
-          ]
-        },
-        "interior": {
-          "no": 0,
-          "conteudo": {
-            "tipo": "livre",
-            "valor": []
-          }
-        },
-        "frentes": [],
-        "padrao": {
-          "juncao": "minifix_cavilha",
-          "itens": {
-            "minifix": null,
-            "cavilha": null,
-            "parafuso": null,
-            "suporte_prateleira": null
-          },
-          "fundo": {
-            "tipo": "sem_fundo"
-          },
-          "montagem": "laterais_inteiras",
-          "folgas": {
-            "entre_portas": 3.0,
-            "borda_externa": 1.5,
-            "entre_gavetas": 3.0
-          },
-          "recuo_prateleira": 20.0,
-          "base": {
-            "tipo": "pes",
-            "altura": 100.0,
-            "recuo_rodape": 50.0
-          },
-          "largura_travessa": 80.0,
-          "fita": {
-            "frentes": "todas",
-            "caixa": "so_frente",
-            "lateral_a_vista": "todas_menos_traseira",
-            "rodape": "cima_e_pontas",
-            "pecas_gaveta": "so_cima",
-            "desconta_a_partir_de": 1.0
-          },
-          "limites": {
-            "distancia_minima_furo_borda": 8.0,
-            "sobra_minima_furo_borda": 3.0,
-            "vao_maximo_prateleira": [
-              {
-                "espessura": 15.0,
-                "vao_maximo": 900.0
-              },
-              {
-                "espessura": 18.0,
-                "vao_maximo": 1000.0
-              }
-            ],
-            "largura_maxima_porta": 600.0,
-            "medida_minima_peca": null,
-            "espessura_minima_chapa": 3.0,
-            "espessura_maxima_chapa": 40.0
-          },
-          "puxador": {
-            "porta": "canto_oposto_a_dobradica",
-            "gaveta": "centralizado",
-            "distancia_da_borda": 50.0,
-            "altura_maxima_porta": 1000.0
-          },
-          "prateleira": {
-            "lateral": 1.0,
-            "fundo": 0.0
-          },
-          "gaveta": {
-            "recuo_baixo": 20.0,
-            "recuo_cima": 25.0,
-            "folga_vao": 5.0,
-            "altura_minima": 60.0,
-            "fundo": "pregado_por_baixo"
-          },
-          "folga_de_encaixe": 5.0
-        },
-        "proximo_no": 1
-      },
-      "ajustes": [],
-      "encostado_em": null,
-      "etiquetas": [],
-      "numero": 4
     },
     "00000000-0000-0000-0000-000000000082": {
       "ambiente": "00000000-0000-0000-0000-00000000001e",
@@ -2692,27 +2527,6 @@
         "modelo": "puxador",
         "diametro": 5.0,
         "entre_furos": 128.0
-      }
-    },
-    "00000000-0000-0000-0000-00000000001b": {
-      "nome": "Pistão a gás 80 N",
-      "codigo": "PIS80",
-      "revisao": 2,
-      "tipo": "pistão a gás 80 n",
-      "unidade": "un",
-      "codigos_externos": {
-        "erp": "ERP-PIS80",
-        "marcenaria_app": "MA-PIS80"
-      },
-      "regra": {
-        "modelo": "pistao",
-        "diametro_furo": 3.0,
-        "profundidade_furo_lateral": 10.0,
-        "profundidade_furo_frente": 8.0,
-        "distancia_entre_furos": 32.0,
-        "distancia_lateral_frente": 100.0,
-        "distancia_frente_borda": 50.0,
-        "distancia_topo": 100.0
       }
     }
   },
@@ -4746,6 +4560,397 @@
         "tem_associacao": true,
         "versao_lida": "AC1032"
       }
+    },
+    "00000000-0000-0000-0000-000000000420": {
+      "dono": {
+        "tipo": "vista",
+        "vista": "00000000-0000-0000-0000-000000000401"
+      },
+      "nome": "Elevação parede sul",
+      "documento": {
+        "unidade": 4,
+        "escala_tipos_linha": 1.0,
+        "camadas": [
+          {
+            "nome": "0",
+            "cor": 7,
+            "cor_rgb": null,
+            "tipo_linha": "Continuous",
+            "espessura": -3,
+            "ligada": true,
+            "congelada": false,
+            "travada": false,
+            "imprime": true
+          }
+        ],
+        "tipos_linha": [
+          {
+            "nome": "Continuous",
+            "descricao": "Solid line",
+            "elementos": []
+          }
+        ],
+        "estilos_texto": [
+          {
+            "nome": "Standard",
+            "fonte": "arial.ttf",
+            "fonte_grande": "",
+            "altura": 0.0,
+            "fator_largura": 1.0,
+            "inclinacao": 0.0,
+            "geracao": 0,
+            "ultima_altura": 2.5
+          }
+        ],
+        "estilos_cota": [
+          {
+            "nome": "Standard",
+            "variaveis": [
+              {
+                "codigo": 73,
+                "valor": "0"
+              },
+              {
+                "codigo": 74,
+                "valor": "0"
+              },
+              {
+                "codigo": 77,
+                "valor": "1"
+              },
+              {
+                "codigo": 41,
+                "valor": "2.5"
+              },
+              {
+                "codigo": 42,
+                "valor": "0.625"
+              },
+              {
+                "codigo": 44,
+                "valor": "1.25"
+              },
+              {
+                "codigo": 78,
+                "valor": "8"
+              },
+              {
+                "codigo": 140,
+                "valor": "2.5"
+              },
+              {
+                "codigo": 147,
+                "valor": "0.625"
+              },
+              {
+                "codigo": 271,
+                "valor": "2"
+              },
+              {
+                "codigo": 278,
+                "valor": "46"
+              }
+            ]
+          }
+        ],
+        "blocos": [],
+        "modelo": [
+          {
+            "id": "00000000-0000-0000-0000-000000000440",
+            "comuns": {
+              "camada": "0",
+              "cor": 256,
+              "cor_rgb": null,
+              "tipo_linha": "",
+              "escala_tipo": 1.0,
+              "espessura": -1,
+              "invisivel": false,
+              "extrusao": {
+                "x": 0.0,
+                "y": 0.0,
+                "z": 1.0
+              }
+            },
+            "forma": "texto",
+            "posicao": {
+              "x": 0.0,
+              "y": 0.0,
+              "z": 0.0
+            },
+            "ponto_alinhamento": {
+              "x": 0.0,
+              "y": 0.0,
+              "z": 0.0
+            },
+            "altura": 1.0,
+            "rotacao": 0.0,
+            "fator_largura": 1.0,
+            "inclinacao": 0.0,
+            "valor": "Altura 2600",
+            "estilo": "Standard",
+            "alinhamento_h": 0,
+            "alinhamento_v": 0,
+            "espelho": 0
+          }
+        ],
+        "folhas": [],
+        "folha_ativa": null,
+        "tem_associacao": false,
+        "versao_lida": ""
+      }
+    },
+    "00000000-0000-0000-0000-000000000421": {
+      "dono": {
+        "tipo": "prancha",
+        "prancha": "00000000-0000-0000-0000-000000000410"
+      },
+      "nome": "Cozinha",
+      "documento": {
+        "unidade": 4,
+        "escala_tipos_linha": 1.0,
+        "camadas": [
+          {
+            "nome": "0",
+            "cor": 7,
+            "cor_rgb": null,
+            "tipo_linha": "Continuous",
+            "espessura": -3,
+            "ligada": true,
+            "congelada": false,
+            "travada": false,
+            "imprime": true
+          }
+        ],
+        "tipos_linha": [
+          {
+            "nome": "Continuous",
+            "descricao": "Solid line",
+            "elementos": []
+          }
+        ],
+        "estilos_texto": [
+          {
+            "nome": "Standard",
+            "fonte": "arial.ttf",
+            "fonte_grande": "",
+            "altura": 0.0,
+            "fator_largura": 1.0,
+            "inclinacao": 0.0,
+            "geracao": 0,
+            "ultima_altura": 2.5
+          }
+        ],
+        "estilos_cota": [
+          {
+            "nome": "Standard",
+            "variaveis": [
+              {
+                "codigo": 73,
+                "valor": "0"
+              },
+              {
+                "codigo": 74,
+                "valor": "0"
+              },
+              {
+                "codigo": 77,
+                "valor": "1"
+              },
+              {
+                "codigo": 41,
+                "valor": "2.5"
+              },
+              {
+                "codigo": 42,
+                "valor": "0.625"
+              },
+              {
+                "codigo": 44,
+                "valor": "1.25"
+              },
+              {
+                "codigo": 78,
+                "valor": "8"
+              },
+              {
+                "codigo": 140,
+                "valor": "2.5"
+              },
+              {
+                "codigo": 147,
+                "valor": "0.625"
+              },
+              {
+                "codigo": 271,
+                "valor": "2"
+              },
+              {
+                "codigo": 278,
+                "valor": "46"
+              }
+            ]
+          }
+        ],
+        "blocos": [],
+        "modelo": [],
+        "folhas": [
+          {
+            "nome": "Cozinha",
+            "ordem": 0,
+            "entidades": [
+              {
+                "id": "00000000-0000-0000-0000-000000000430",
+                "comuns": {
+                  "camada": "0",
+                  "cor": 256,
+                  "cor_rgb": null,
+                  "tipo_linha": "",
+                  "escala_tipo": 1.0,
+                  "espessura": -1,
+                  "invisivel": false,
+                  "extrusao": {
+                    "x": 0.0,
+                    "y": 0.0,
+                    "z": 1.0
+                  }
+                },
+                "forma": "janela",
+                "centro": {
+                  "x": 130.0,
+                  "y": 150.0,
+                  "z": 0.0
+                },
+                "largura": 200.0,
+                "altura": 200.0,
+                "estado": 1,
+                "numero": 2,
+                "centro_vista": {
+                  "x": 0.0,
+                  "y": 0.0,
+                  "z": 0.0
+                },
+                "direcao": {
+                  "x": 0.0,
+                  "y": 0.0,
+                  "z": 1.0
+                },
+                "alvo": {
+                  "x": 0.0,
+                  "y": 0.0,
+                  "z": 0.0
+                },
+                "altura_vista": 10000.0,
+                "giro": 0.0,
+                "grupos": [],
+                "camadas_congeladas": [],
+                "contorno": null,
+                "vista": "00000000-0000-0000-0000-000000000400"
+              },
+              {
+                "id": "00000000-0000-0000-0000-000000000431",
+                "comuns": {
+                  "camada": "0",
+                  "cor": 256,
+                  "cor_rgb": null,
+                  "tipo_linha": "",
+                  "escala_tipo": 1.0,
+                  "espessura": -1,
+                  "invisivel": false,
+                  "extrusao": {
+                    "x": 0.0,
+                    "y": 0.0,
+                    "z": 1.0
+                  }
+                },
+                "forma": "janela",
+                "centro": {
+                  "x": 320.0,
+                  "y": 150.0,
+                  "z": 0.0
+                },
+                "largura": 100.0,
+                "altura": 200.0,
+                "estado": 1,
+                "numero": 3,
+                "centro_vista": {
+                  "x": 0.0,
+                  "y": 0.0,
+                  "z": 0.0
+                },
+                "direcao": {
+                  "x": 0.0,
+                  "y": 0.0,
+                  "z": 1.0
+                },
+                "alvo": {
+                  "x": 0.0,
+                  "y": 0.0,
+                  "z": 0.0
+                },
+                "altura_vista": 5000.0,
+                "giro": 0.0,
+                "grupos": [],
+                "camadas_congeladas": [],
+                "contorno": null,
+                "vista": "00000000-0000-0000-0000-000000000401"
+              },
+              {
+                "id": "00000000-0000-0000-0000-000000000432",
+                "comuns": {
+                  "camada": "0",
+                  "cor": 256,
+                  "cor_rgb": null,
+                  "tipo_linha": "",
+                  "escala_tipo": 1.0,
+                  "espessura": -1,
+                  "invisivel": false,
+                  "extrusao": {
+                    "x": 0.0,
+                    "y": 0.0,
+                    "z": 1.0
+                  }
+                },
+                "forma": "janela",
+                "centro": {
+                  "x": 320.0,
+                  "y": 40.0,
+                  "z": 0.0
+                },
+                "largura": 100.0,
+                "altura": 50.0,
+                "estado": 1,
+                "numero": 4,
+                "centro_vista": {
+                  "x": 0.0,
+                  "y": 0.0,
+                  "z": 0.0
+                },
+                "direcao": {
+                  "x": 0.0,
+                  "y": 0.0,
+                  "z": 1.0
+                },
+                "alvo": {
+                  "x": 0.0,
+                  "y": 0.0,
+                  "z": 0.0
+                },
+                "altura_vista": 1000.0,
+                "giro": 0.0,
+                "grupos": [],
+                "camadas_congeladas": [],
+                "contorno": null,
+                "vista": "00000000-0000-0000-0000-0000000004ff",
+                "travada": true
+              }
+            ],
+            "grupos": []
+          }
+        ],
+        "folha_ativa": 0,
+        "tem_associacao": false,
+        "versao_lida": ""
+      }
     }
   },
   "cenas": {
@@ -4855,6 +5060,107 @@
         }
       ],
       "impressao": "7"
+    }
+  },
+  "vistas": {
+    "00000000-0000-0000-0000-000000000400": {
+      "nome": "Planta baixa",
+      "escala": 50,
+      "tipo": {
+        "tipo": "planta",
+        "escopo": {
+          "tipo": "nivel",
+          "nivel": null
+        }
+      }
+    },
+    "00000000-0000-0000-0000-000000000401": {
+      "nome": "Elevação parede sul",
+      "escala": 25,
+      "tipo": {
+        "tipo": "elevacao",
+        "parede": "00000000-0000-0000-0000-00000000001f",
+        "olhando_para": "sul"
+      }
+    },
+    "00000000-0000-0000-0000-000000000402": {
+      "nome": "Corte A-A",
+      "escala": 20,
+      "tipo": {
+        "tipo": "corte",
+        "escopo": {
+          "tipo": "ambiente",
+          "ambiente": "00000000-0000-0000-0000-00000000001e"
+        },
+        "de": {
+          "x": 0.0,
+          "y": 1500.0
+        },
+        "ate": {
+          "x": 4000.0,
+          "y": 1500.0
+        },
+        "olhar": "para_esquerda"
+      }
+    },
+    "00000000-0000-0000-0000-000000000403": {
+      "nome": "Detalhe do balcão",
+      "escala": 10,
+      "tipo": {
+        "tipo": "detalhe",
+        "movel": "00000000-0000-0000-0000-000000000028"
+      }
+    }
+  },
+  "pranchas": {
+    "00000000-0000-0000-0000-000000000410": {
+      "nome": "Cozinha",
+      "numero": 1,
+      "formato": {
+        "tipo": "normalizado",
+        "serie": "a3",
+        "orientacao": "paisagem"
+      },
+      "margens": {
+        "esquerda": 25.0,
+        "direita": 7.0,
+        "superior": 7.0,
+        "inferior": 7.0
+      },
+      "carimbo": {
+        "modelo": {
+          "tipo": "axiordos_padrao"
+        },
+        "revisao": "R01",
+        "data": "2026-12-07",
+        "campos": {
+          "DESENHISTA": "Beltrano",
+          "OBSERVACOES": "Medidas conferidas.\nVer detalhe."
+        }
+      },
+      "tabela_de_penas": "padrao-axiordos"
+    },
+    "00000000-0000-0000-0000-000000000411": {
+      "nome": "Detalhes",
+      "numero": 2,
+      "formato": {
+        "tipo": "personalizado",
+        "largura": 600.0,
+        "altura": 450.5
+      },
+      "margens": {
+        "esquerda": 25.0,
+        "direita": 5.5,
+        "superior": 5.5,
+        "inferior": 12.0
+      },
+      "carimbo": {
+        "modelo": {
+          "tipo": "bloco",
+          "nome": "CARIMBO-EMPRESA"
+        },
+        "revisao": "R00"
+      }
     }
   }
 }

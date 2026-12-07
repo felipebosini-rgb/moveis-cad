@@ -191,6 +191,17 @@ pub enum EdicaoDoMovel {
         indice: usize,
         altura: Tamanho,
     },
+    /// Troca as medidas de construção do gaveteiro de nó `item` (em qualquer vão livre do
+    /// móvel) pelas de `construcao`, **inteiras**: o que é `None` volta a seguir o padrão do
+    /// móvel. Quem monta o pedido a partir de um campo é o painel do gaveteiro
+    /// ([`crate::gaveteiro`]). A sessão recusa a medida fora da faixa (negativa, acima de
+    /// [`modelo::MEDIDA_MAXIMA_DA_CONSTRUCAO_DO_GAVETEIRO`], altura mínima zero), o material que
+    /// não é chapa e a combinação que faria uma gaveta que hoje sai deixar de sair
+    /// ([`ErroEdicao::GaveteiroNaoCabe`]).
+    ConstrucaoDoGaveteiro {
+        item: u32,
+        construcao: ConstrucaoDoGaveteiro,
+    },
     /// Tira um item (prateleiras ou gaveteiro) pelo número de nó dele.
     RemoverItem {
         no: u32,
@@ -367,6 +378,7 @@ impl EdicaoDoMovel {
             EdicaoDoMovel::AdicionarGaveteiro { .. } => "Pôr gaveteiro em",
             EdicaoDoMovel::PrateleiraFixa { .. } => "Pôr prateleira fixa em",
             EdicaoDoMovel::AlturaFrenteGaveta { .. } => "Mudar frente de gaveta em",
+            EdicaoDoMovel::ConstrucaoDoGaveteiro { .. } => "Mudar medidas da gaveta em",
             EdicaoDoMovel::RemoverItem { .. } => "Tirar item de",
             EdicaoDoMovel::AdicionarFrente { .. } => "Pôr frente em",
             EdicaoDoMovel::RemoverFrente { .. } => "Tirar frente de",
@@ -462,6 +474,9 @@ pub enum ErroEdicao {
     LoteDeAjustesSo {
         posicao: usize,
     },
+    /// As medidas de construção do gaveteiro não valem (negativa, acima do máximo, altura mínima
+    /// zero, material que não é chapa). A frase diz qual e o porquê.
+    ConstrucaoInvalida(String),
     /// O painel da peça recusou o pedido: a frase diz o porquê (peça sem profundidade, recuo
     /// que sai da caixa, material que não é chapa, ajuste que já não está lá...).
     DaPeca(String),
@@ -540,6 +555,7 @@ impl fmt::Display for ErroEdicao {
                 "um lote de ajustes só aceita ajustar ou voltar ao calculado peças; a edição \
                  {posicao} do lote é de outra coisa"
             ),
+            ErroEdicao::ConstrucaoInvalida(m) => f.write_str(m),
             ErroEdicao::DaPeca(m) => f.write_str(m),
             ErroEdicao::MedidaDigitada(e) => write!(f, "{e}"),
             ErroEdicao::SemAlvo(m) => f.write_str(m),
@@ -621,6 +637,28 @@ pub(crate) fn frentes_do_gaveteiro(receita: &mut Receita, item: u32) -> Option<&
         match &mut vao.conteudo {
             Conteudo::Livre(itens) => itens.iter_mut().find_map(|i| match i {
                 Item::Gaveteiro { no, frentes, .. } if *no == item => Some(frentes),
+                _ => None,
+            }),
+            Conteudo::Dividido { partes, .. } => {
+                partes.iter_mut().find_map(|p| procurar(&mut p.vao, item))
+            }
+        }
+    }
+    receita
+        .trechos
+        .iter_mut()
+        .find_map(|t| procurar(&mut t.interior, item))
+}
+
+/// As medidas de construção do gaveteiro de nó `item`, em qualquer vão livre da receita.
+pub(crate) fn construcao_do_gaveteiro(
+    receita: &mut Receita,
+    item: u32,
+) -> Option<&mut ConstrucaoDoGaveteiro> {
+    fn procurar(vao: &mut Vao, item: u32) -> Option<&mut ConstrucaoDoGaveteiro> {
+        match &mut vao.conteudo {
+            Conteudo::Livre(itens) => itens.iter_mut().find_map(|i| match i {
+                Item::Gaveteiro { no, construcao, .. } if *no == item => Some(construcao),
                 _ => None,
             }),
             Conteudo::Dividido { partes, .. } => {
@@ -1226,6 +1264,12 @@ fn aplicar_na_copia(
                 .get_mut(*indice)
                 .ok_or(ErroEdicao::GavetaInexistente(*indice))?;
             *frente = *altura;
+        }
+        EdicaoDoMovel::ConstrucaoDoGaveteiro { item, construcao } => {
+            crate::gaveteiro::conferir_construcao(construcao)
+                .map_err(ErroEdicao::ConstrucaoInvalida)?;
+            *construcao_do_gaveteiro(r, *item).ok_or(ErroEdicao::ItemInexistente(*item))? =
+                *construcao;
         }
         EdicaoDoMovel::RemoverItem { no } => {
             if !r

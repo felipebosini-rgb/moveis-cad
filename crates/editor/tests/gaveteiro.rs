@@ -1,0 +1,492 @@
+//! O painel do gaveteiro (PR D): as medidas de construção das gavetas gravadas na receita, um
+//! passo de desfazer por ação, e o que a sessão recusa.
+
+use catalogo::CatalogoDaEmpresa;
+use editor::{
+    EdicaoDoMovel, ErroEdicao, GaveteiroRef, MaterialDaGaveta, MedidaDoGaveteiro, ModoSelecao,
+    PedidoDeInsercao, PontoDePartida, QualSobrescrita, Sessao,
+};
+use modelo::{
+    ConstrucaoDoGaveteiro, Id, ItemFerragem, Material, Medida, Movel, Papel, RegraFuracao,
+    TipoMaterial,
+};
+
+fn chapa(codigo: &str, nome: &str, espessura_mm: i32, veio: bool) -> Material {
+    Material {
+        nome: nome.into(),
+        codigo: codigo.into(),
+        revisao: 1,
+        codigos_externos: Default::default(),
+        tipo: TipoMaterial::Chapa {
+            espessura: Medida::de_decimos(espessura_mm * 10),
+            comprimento: Medida::de_decimos(27500),
+            largura: Medida::de_decimos(18500),
+            tem_veio: veio,
+            refilo: Medida::ZERO,
+        },
+        cor: Some([200, 200, 200]),
+        textura: None,
+        aparencia: None,
+    }
+}
+
+fn fita(codigo: &str) -> Material {
+    Material {
+        nome: "Fita branca".into(),
+        codigo: codigo.into(),
+        revisao: 1,
+        codigos_externos: Default::default(),
+        tipo: TipoMaterial::Fita {
+            largura: Medida::de_decimos(220),
+            espessura: Medida::de_um(450),
+            combina_com: None,
+        },
+        cor: None,
+        textura: None,
+        aparencia: None,
+    }
+}
+
+fn item(codigo: &str, regra: RegraFuracao) -> ItemFerragem {
+    ItemFerragem {
+        nome: codigo.into(),
+        codigo: codigo.into(),
+        revisao: 1,
+        tipo: "ferragem".into(),
+        unidade: "un".into(),
+        pecas_por_unidade: 1,
+        codigos_externos: Default::default(),
+        regra,
+        conferido_em: None,
+    }
+}
+
+fn catalogo() -> CatalogoDaEmpresa {
+    CatalogoDaEmpresa {
+        materiais: vec![
+            chapa("MDF-B18", "MDF Branco 18", 18, false),
+            chapa("MDF-B06", "MDF Branco 6", 6, false),
+            chapa("MDF-M18", "MDF Madeirado 18", 18, true),
+            fita("FITA-B"),
+        ],
+        itens: vec![
+            item("MINIFIX", RegraFuracao::minifix()),
+            item("CAVILHA", RegraFuracao::cavilha()),
+            item("SUPORTE", RegraFuracao::suporte_prateleira()),
+            item("DOB-35", RegraFuracao::dobradica_caneco()),
+            item("PUX-128", RegraFuracao::puxador()),
+            item("COR-45", RegraFuracao::corredica_telescopica()),
+            item("PIS-80", RegraFuracao::pistao()),
+        ],
+        ..CatalogoDaEmpresa::default()
+    }
+}
+
+fn pedido(partida: PontoDePartida) -> PedidoDeInsercao {
+    PedidoDeInsercao {
+        partida,
+        nome: None,
+        ambiente: None,
+        material_caixa: "MDF-B18".into(),
+        material_fundo: "MDF-B06".into(),
+        material_frente: "MDF-M18".into(),
+        fita_caixa: Some("FITA-B".into()),
+        fita_frente: Some("FITA-B".into()),
+        minifix: Some("MINIFIX".into()),
+        cavilha: Some("CAVILHA".into()),
+        parafuso: None,
+        suporte_prateleira: Some("SUPORTE".into()),
+        dobradica: Some("DOB-35".into()),
+        puxador: Some("PUX-128".into()),
+        pistao: Some("PIS-80".into()),
+        corredica: Some("COR-45".into()),
+    }
+}
+
+fn mm(v: f64) -> Medida {
+    Medida::de_mm(v).unwrap()
+}
+
+/// Uma sessão com um gaveteiro de 3 gavetas (o item é o nó 1) e a referência a ele.
+fn com_gaveteiro() -> (Sessao, Id<Movel>, GaveteiroRef) {
+    let mut s = Sessao::nova();
+    let m = s
+        .inserir_movel_de_partida(&pedido(PontoDePartida::Gaveteiro), &catalogo())
+        .unwrap();
+    (s, m, GaveteiroRef { movel: m, item: 1 })
+}
+
+fn construcao(s: &Sessao, m: Id<Movel>) -> ConstrucaoDoGaveteiro {
+    let r = s.projeto().obter(m).unwrap().receita.clone().unwrap();
+    // O gaveteiro de partida fica no vão livre do trecho.
+    let modelo::Conteudo::Livre(itens) = &r.trechos[0].interior.conteudo else {
+        panic!("o vão não é livre");
+    };
+    itens
+        .iter()
+        .find_map(|i| match i {
+            modelo::Item::Gaveteiro { construcao, .. } => Some(*construcao),
+            _ => None,
+        })
+        .unwrap()
+}
+
+fn passos(s: &Sessao) -> usize {
+    s.historico().passos_desfazer()
+}
+
+fn material(s: &Sessao, nome: &str) -> Id<Material> {
+    s.projeto()
+        .materiais()
+        .iter()
+        .find(|(_, m)| m.nome == nome)
+        .map(|(id, _)| id)
+        .unwrap()
+}
+
+#[test]
+fn painel_mostra_o_padrao_do_movel_as_medidas_das_caixas_e_a_corredica() {
+    let (mut s, m, g) = com_gaveteiro();
+    let p = s.painel_do_gaveteiro(g).unwrap();
+    assert_eq!((p.movel, p.item, p.trecho, p.quantidade), (m, 1, 0, 3));
+    assert_eq!(p.titulo, "Gaveteiro de 3 gavetas");
+    assert_eq!(p.campos.len(), MedidaDoGaveteiro::TODAS.len());
+    for c in &p.campos {
+        assert!(!c.sobrescrito, "{c:?}");
+        assert_eq!(c.valor_efetivo, c.valor_do_padrao, "{c:?}");
+    }
+    assert!(!p.tem_sobrescrita);
+    assert!(p.avisos.is_empty(), "{:?}", p.avisos);
+    assert_eq!(p.gavetas.len(), 3);
+    assert!(p.gavetas.iter().all(Option::is_some));
+    assert!(p.corredica_comprimento.is_some());
+    for mat in &p.materiais_da_gaveta {
+        assert!(!mat.sobrescrito);
+        assert_eq!(mat.efetivo, mat.do_padrao);
+    }
+    // O fundo é de 6 mm e a lateral de 18, como os materiais do trecho.
+    let e = p.gavetas[0].unwrap();
+    assert_eq!(e.espessura_lateral, mm(18.0));
+    assert_eq!(e.espessura_fundo, mm(6.0));
+    // Só chapas na lista de materiais, em ordem de nome.
+    assert!(p.materiais.iter().all(|x| x.espessura_mm.is_some()));
+    assert!(p.materiais.windows(2).all(|w| w[0].nome <= w[1].nome));
+}
+
+#[test]
+fn campo_sobrescreve_muda_a_peca_desfaz_e_refaz() {
+    let (mut s, m, g) = com_gaveteiro();
+    let antes = s.painel_do_gaveteiro(g).unwrap();
+    let padrao = antes
+        .campos
+        .iter()
+        .find(|c| c.qual == MedidaDoGaveteiro::RecuoBaixo)
+        .unwrap()
+        .valor_do_padrao;
+    let n = passos(&s);
+    let novo = padrao + mm(10.0);
+    let r = s
+        .aplicar_campo_do_gaveteiro(g, MedidaDoGaveteiro::RecuoBaixo, &format!("{}", novo.mm()))
+        .unwrap();
+    assert!(r.mudou);
+    assert!(r.resultado.pendencias().is_empty());
+    assert_eq!(passos(&s), n + 1);
+    assert_eq!(construcao(&s, m).recuo_baixo, Some(novo));
+    s.projeto().validar().unwrap();
+
+    let depois = s.painel_do_gaveteiro(g).unwrap();
+    let campo = depois
+        .campos
+        .iter()
+        .find(|c| c.qual == MedidaDoGaveteiro::RecuoBaixo)
+        .unwrap();
+    assert!(campo.sobrescrito);
+    assert_eq!(campo.valor_efetivo, novo);
+    assert_eq!(campo.valor_do_padrao, padrao);
+    assert!(depois.tem_sobrescrita);
+    // A caixa da gaveta começa 10 mm mais acima: a lateral fica 10 mm mais baixa.
+    let h = |p: &editor::PainelDoGaveteiro| p.gavetas[0].unwrap().altura_lateral;
+    assert_eq!(h(&depois), h(&antes) - mm(10.0));
+    assert!(s.mensagem().starts_with("Mudar medidas da gaveta em"));
+
+    s.desfazer().unwrap();
+    assert!(construcao(&s, m).vazia());
+    assert_eq!(s.painel_do_gaveteiro(g).unwrap(), antes);
+    s.refazer().unwrap();
+    assert_eq!(construcao(&s, m).recuo_baixo, Some(novo));
+    assert_eq!(s.painel_do_gaveteiro(g).unwrap(), depois);
+}
+
+#[test]
+fn valor_igual_ao_padrao_nao_grava_e_volta_a_seguir_o_padrao() {
+    let (mut s, m, g) = com_gaveteiro();
+    let padrao = s
+        .painel_do_gaveteiro(g)
+        .unwrap()
+        .campos
+        .iter()
+        .find(|c| c.qual == MedidaDoGaveteiro::FolgaDoVao)
+        .unwrap()
+        .valor_do_padrao;
+    let texto = format!("{}", padrao.mm());
+    // Já está assim: nada gravado, nenhum passo.
+    let n = passos(&s);
+    let r = s
+        .aplicar_campo_do_gaveteiro(g, MedidaDoGaveteiro::FolgaDoVao, &texto)
+        .unwrap();
+    assert!(!r.mudou);
+    assert_eq!(passos(&s), n);
+    // Sobrescreve e volta ao valor do padrão: a sobrescrita some.
+    s.aplicar_campo_do_gaveteiro(g, MedidaDoGaveteiro::FolgaDoVao, "9")
+        .unwrap();
+    assert_eq!(construcao(&s, m).folga_vao, Some(mm(9.0)));
+    s.aplicar_campo_do_gaveteiro(g, MedidaDoGaveteiro::FolgaDoVao, &texto)
+        .unwrap();
+    assert!(construcao(&s, m).vazia());
+    assert_eq!(passos(&s), n + 2);
+}
+
+#[test]
+fn texto_que_nao_vale_e_recusado_com_frase_e_sem_mexer_no_projeto() {
+    let (mut s, m, g) = com_gaveteiro();
+    let n = passos(&s);
+    let versao = s.versao_do_projeto();
+    for (campo, texto, trecho) in [
+        (MedidaDoGaveteiro::RecuoCima, "-3", "negativo"),
+        (MedidaDoGaveteiro::AlturaMinima, "0", "maior que zero"),
+        (MedidaDoGaveteiro::RecuoFrontal, "1,5m", "passa do máximo"),
+    ] {
+        let e = s.aplicar_campo_do_gaveteiro(g, campo, texto).unwrap_err();
+        assert!(matches!(e, ErroEdicao::ConstrucaoInvalida(_)), "{e:?}");
+        assert!(e.to_string().contains(trecho), "{e}");
+        assert!(s.mensagem().contains(trecho), "{}", s.mensagem());
+    }
+    for texto in ["abc", ""] {
+        let e = s
+            .aplicar_campo_do_gaveteiro(g, MedidaDoGaveteiro::RecuoCima, texto)
+            .unwrap_err();
+        assert!(matches!(e, ErroEdicao::MedidaDigitada(_)), "{e:?}");
+    }
+    assert_eq!(passos(&s), n);
+    assert_eq!(s.versao_do_projeto(), versao);
+    assert!(construcao(&s, m).vazia());
+    // O zero vale nos recuos.
+    s.aplicar_campo_do_gaveteiro(g, MedidaDoGaveteiro::RecuoCima, "0")
+        .unwrap();
+    assert_eq!(construcao(&s, m).recuo_cima, Some(Medida::ZERO));
+}
+
+#[test]
+fn medida_que_faria_a_gaveta_deixar_de_sair_e_recusada() {
+    let (mut s, m, g) = com_gaveteiro();
+    let n = passos(&s);
+    // Nenhuma caixa de gaveta chega a 500 mm de altura.
+    let e = s
+        .aplicar_campo_do_gaveteiro(g, MedidaDoGaveteiro::AlturaMinima, "500")
+        .unwrap_err();
+    assert!(matches!(e, ErroEdicao::GaveteiroNaoCabe(_)), "{e:?}");
+    // Nem corrediça cabe com a caixa 900 mm para trás.
+    let e = s
+        .aplicar_campo_do_gaveteiro(g, MedidaDoGaveteiro::RecuoFrontal, "900")
+        .unwrap_err();
+    assert!(matches!(e, ErroEdicao::GaveteiroNaoCabe(_)), "{e:?}");
+    assert!(
+        s.mensagem().contains("Não foi possível"),
+        "{}",
+        s.mensagem()
+    );
+    assert_eq!(passos(&s), n);
+    assert!(construcao(&s, m).vazia());
+    assert!(s.painel_do_gaveteiro(g).unwrap().avisos.is_empty());
+}
+
+#[test]
+fn recuo_frontal_encurta_a_caixa() {
+    let (mut s, _m, g) = com_gaveteiro();
+    let antes = s.painel_do_gaveteiro(g).unwrap();
+    s.aplicar_campo_do_gaveteiro(g, MedidaDoGaveteiro::RecuoFrontal, "50")
+        .unwrap();
+    let depois = s.painel_do_gaveteiro(g).unwrap();
+    let comprimento = |p: &editor::PainelDoGaveteiro| p.gavetas[0].unwrap().comprimento;
+    assert!(comprimento(&depois) < comprimento(&antes));
+    assert!(depois.corredica_comprimento <= antes.corredica_comprimento);
+    assert!(depois.avisos.is_empty());
+}
+
+#[test]
+fn material_do_fundo_muda_a_espessura_e_o_do_trecho_tira_a_sobrescrita() {
+    let (mut s, m, g) = com_gaveteiro();
+    let grosso = material(&s, "MDF Branco 18");
+    let n = passos(&s);
+    s.trocar_material_da_gaveta(g, MaterialDaGaveta::Fundo, grosso)
+        .unwrap();
+    assert_eq!(passos(&s), n + 1);
+    assert_eq!(construcao(&s, m).material_fundo, Some(grosso));
+    let p = s.painel_do_gaveteiro(g).unwrap();
+    assert_eq!(p.gavetas[0].unwrap().espessura_fundo, mm(18.0));
+    let [caixa, fundo] = &p.materiais_da_gaveta;
+    assert!(!caixa.sobrescrito);
+    assert!(fundo.sobrescrito);
+    assert_eq!(fundo.efetivo.id, grosso);
+    assert_ne!(fundo.do_padrao.id, grosso);
+    // O material do trecho (o do padrão) volta a seguir o padrão.
+    s.trocar_material_da_gaveta(g, MaterialDaGaveta::Fundo, fundo.do_padrao.id)
+        .unwrap();
+    assert!(construcao(&s, m).vazia());
+    assert_eq!(
+        s.painel_do_gaveteiro(g).unwrap().gavetas[0]
+            .unwrap()
+            .espessura_fundo,
+        mm(6.0)
+    );
+}
+
+#[test]
+fn material_que_nao_e_chapa_ou_nao_existe_e_recusado() {
+    let (mut s, m, g) = com_gaveteiro();
+    let fita = material(&s, "Fita branca");
+    let n = passos(&s);
+    let e = s
+        .trocar_material_da_gaveta(g, MaterialDaGaveta::Caixa, fita)
+        .unwrap_err();
+    assert!(matches!(e, ErroEdicao::ConstrucaoInvalida(_)), "{e:?}");
+    assert!(e.to_string().contains("precisa ser uma chapa"), "{e}");
+    let e = s
+        .trocar_material_da_gaveta(g, MaterialDaGaveta::Caixa, Id::de_uuid(modelo::Uuid::nil()))
+        .unwrap_err();
+    assert!(matches!(e, ErroEdicao::ConstrucaoInvalida(_)), "{e:?}");
+    assert_eq!(passos(&s), n);
+    assert!(construcao(&s, m).vazia());
+}
+
+#[test]
+fn voltar_ao_padrao_tira_um_campo_ou_tudo_num_passo() {
+    let (mut s, m, g) = com_gaveteiro();
+    s.aplicar_campo_do_gaveteiro(g, MedidaDoGaveteiro::RecuoCima, "30")
+        .unwrap();
+    s.aplicar_campo_do_gaveteiro(g, MedidaDoGaveteiro::FolgaEntreFrentes, "5")
+        .unwrap();
+    s.trocar_material_da_gaveta(g, MaterialDaGaveta::Fundo, material(&s, "MDF Branco 18"))
+        .unwrap();
+    let n = passos(&s);
+    s.voltar_ao_padrao_do_gaveteiro(
+        g,
+        Some(QualSobrescrita::Medida(MedidaDoGaveteiro::RecuoCima)),
+    )
+    .unwrap();
+    let c = construcao(&s, m);
+    assert_eq!(c.recuo_cima, None);
+    assert_eq!(c.folga_entre_frentes, Some(mm(5.0)));
+    assert!(c.material_fundo.is_some());
+    assert_eq!(passos(&s), n + 1);
+    // Sem nada para tirar: não grava.
+    let r = s
+        .voltar_ao_padrao_do_gaveteiro(
+            g,
+            Some(QualSobrescrita::Medida(MedidaDoGaveteiro::RecuoCima)),
+        )
+        .unwrap();
+    assert!(!r.mudou);
+    assert_eq!(passos(&s), n + 1);
+    // Tudo de uma vez.
+    s.voltar_ao_padrao_do_gaveteiro(g, None).unwrap();
+    assert!(construcao(&s, m).vazia());
+    assert_eq!(passos(&s), n + 2);
+    assert!(!s.painel_do_gaveteiro(g).unwrap().tem_sobrescrita);
+    // E desfaz de uma vez também.
+    s.desfazer().unwrap();
+    assert_eq!(construcao(&s, m).folga_entre_frentes, Some(mm(5.0)));
+}
+
+#[test]
+fn gaveteiro_da_selecao_so_com_pecas_de_um_gaveteiro() {
+    let (mut s, m, g) = com_gaveteiro();
+    let de = |s: &Sessao, papel: Papel| -> Vec<Id<modelo::Chapa>> {
+        s.projeto()
+            .chapas_do_movel(m)
+            .filter(|(_, c)| c.papel == papel)
+            .map(|(id, _)| id)
+            .collect()
+    };
+    let lateral = de(&s, Papel::LateralGaveta)[0];
+    let frente = de(&s, Papel::FrenteGaveta)[0];
+    let fundo = de(&s, Papel::Fundo)[0];
+    assert_eq!(s.gaveteiro_da_chapa(lateral), Some(g));
+    assert_eq!(s.gaveteiro_da_chapa(frente), Some(g));
+    assert_eq!(s.gaveteiro_da_chapa(fundo), None);
+    s.selecionar_chapas(m, &[lateral, frente], ModoSelecao::Substituir);
+    assert_eq!(s.gaveteiro_da_selecao(), Some(g));
+    // Uma peça que não é de gaveta fecha o painel.
+    s.selecionar_chapas(m, &[lateral, fundo], ModoSelecao::Substituir);
+    assert_eq!(s.gaveteiro_da_selecao(), None);
+    s.selecionar_chapas(m, &[fundo], ModoSelecao::Substituir);
+    assert_eq!(s.gaveteiro_da_selecao(), None);
+}
+
+#[test]
+fn gaveteiro_que_sumiu_ou_movel_livre_nao_tem_painel() {
+    let (mut s, m, g) = com_gaveteiro();
+    let fora = GaveteiroRef { movel: m, item: 99 };
+    assert!(s.painel_do_gaveteiro(fora).is_none());
+    let e = s
+        .aplicar_campo_do_gaveteiro(fora, MedidaDoGaveteiro::RecuoCima, "10")
+        .unwrap_err();
+    assert_eq!(e, ErroEdicao::ItemInexistente(99));
+    s.editar_movel(m, EdicaoDoMovel::RemoverItem { no: 1 })
+        .unwrap();
+    assert!(s.painel_do_gaveteiro(g).is_none());
+}
+
+#[test]
+fn edicao_direta_confere_a_construcao_e_nao_entra_em_lote() {
+    let (mut s, m, _g) = com_gaveteiro();
+    let ruim = ConstrucaoDoGaveteiro {
+        folga_vao: Some(mm(-1.0)),
+        ..Default::default()
+    };
+    let e = s
+        .editar_movel(
+            m,
+            EdicaoDoMovel::ConstrucaoDoGaveteiro {
+                item: 1,
+                construcao: ruim,
+            },
+        )
+        .unwrap_err();
+    assert!(matches!(e, ErroEdicao::ConstrucaoInvalida(_)), "{e:?}");
+    let boa = ConstrucaoDoGaveteiro {
+        folga_vao: Some(mm(8.0)),
+        ..Default::default()
+    };
+    let e = s
+        .editar_movel(
+            m,
+            EdicaoDoMovel::Lote(vec![EdicaoDoMovel::ConstrucaoDoGaveteiro {
+                item: 1,
+                construcao: boa,
+            }]),
+        )
+        .unwrap_err();
+    assert_eq!(e, ErroEdicao::LoteSoDeVaos { posicao: 1 });
+    let e = s
+        .editar_movel(
+            m,
+            EdicaoDoMovel::ConstrucaoDoGaveteiro {
+                item: 7,
+                construcao: boa,
+            },
+        )
+        .unwrap_err();
+    assert_eq!(e, ErroEdicao::ItemInexistente(7));
+    assert!(construcao(&s, m).vazia());
+}
+
+#[test]
+fn somente_leitura_recusa() {
+    let (mut s, _m, g) = com_gaveteiro();
+    s.definir_somente_leitura(true);
+    let e = s
+        .aplicar_campo_do_gaveteiro(g, MedidaDoGaveteiro::RecuoCima, "10")
+        .unwrap_err();
+    assert_eq!(e, ErroEdicao::SomenteLeitura);
+}

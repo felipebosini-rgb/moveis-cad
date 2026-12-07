@@ -531,6 +531,11 @@ impl Sessao {
         depois: &Movel,
         edicao: &EdicaoDoMovel,
     ) -> Result<(), ErroEdicao> {
+        // As medidas de construção têm a conferência própria (qualquer pendência nova do
+        // gaveteiro, não só a de medida).
+        if let EdicaoDoMovel::ConstrucaoDoGaveteiro { item, construcao } = edicao {
+            return self.conferir_construcao_do_gaveteiro(movel, antes, depois, *item, construcao);
+        }
         let (item, quantas) = match (edicao, &antes.receita) {
             (EdicaoDoMovel::AdicionarGaveteiro { gavetas, .. }, Some(a)) => {
                 (a.proximo_no, Some(*gavetas))

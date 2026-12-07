@@ -42,6 +42,7 @@ pub mod configuracao;
 pub mod edicao_movel;
 pub mod exemplo;
 pub mod fita;
+pub mod gaveteiro;
 pub mod importacao;
 pub mod limites;
 pub mod medida;
@@ -58,6 +59,10 @@ pub use abas::{Aba, AreaDeVistas};
 pub use camera::{Camera, TipoProjecao, VistaPronta};
 pub use configuracao::Configuracao;
 pub use fita::{ErroFita, Fita, Medicao, Snap, TipoSnap};
+pub use gaveteiro::{
+    CampoDoGaveteiro, GaveteiroRef, MaterialDaGaveta, MaterialDaGavetaNoPainel, MedidaDoGaveteiro,
+    MedidasDaGaveta, PainelDoGaveteiro, QualSobrescrita, ResultadoDoGaveteiro,
+};
 pub use importacao::{
     ComoEntra, IdentidadeDaParte, Importacao, LimitesDeEspessura, LinhaDaArvore, PreviaDoModelo,
     ResultadoDaImportacao, Sugestao, UNIDADES,

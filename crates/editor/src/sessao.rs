@@ -67,6 +67,7 @@ pub const PIXELS_POR_PASSO_DE_ZOOM: f64 = 40.0;
 const TOLERANCIA_DO_EIXO: f64 = 0.05;
 
 mod elevacao;
+mod gaveteiro;
 mod importar;
 mod movel;
 mod peca;
@@ -354,7 +355,13 @@ pub struct Sessao {
     /// O material copiado pelo painel da peça (a área de transferência da sessão, não a do
     /// sistema).
     material_copiado: Option<Id<modelo::Material>>,
+    /// O painel do gaveteiro já montado, com a chave `(versão do projeto, móvel, item)`: o
+    /// motor roda uma vez por mudança, não por quadro.
+    gaveteiro_em_cache: Option<(ChaveDoGaveteiro, crate::gaveteiro::PainelDoGaveteiro)>,
 }
+
+/// O que o painel do gaveteiro depende: a versão do projeto, o móvel e o item.
+type ChaveDoGaveteiro = (u64, Id<modelo::Movel>, u32);
 
 /// O que o calculado do móvel depende: a versão do projeto e o móvel.
 type ChaveDoCalculado = (u64, Id<modelo::Movel>);
@@ -426,6 +433,7 @@ impl Sessao {
             vaos_em_cache: None,
             erro_dos_vaos: None,
             calculado_em_cache: None,
+            gaveteiro_em_cache: None,
             material_copiado: None,
         };
         s.enquadrar_tudo();

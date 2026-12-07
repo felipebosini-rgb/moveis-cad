@@ -6,22 +6,52 @@
 //! uma ação (um passo de desfazer); o Slint só devolve o número do botão. O que não toca na
 //! janela fica em funções puras, com teste; o espelho na interface está no fim do arquivo.
 //!
-//! "Aplicar às selecionadas (N)" aplica a **todas** as peças da receita selecionadas, num passo
-//! só, o que a pessoa escolheu por último: o campo digitado e ainda não aplicado (com o texto
-//! dele) ou, não havendo, o último material escolhido ou o último campo em que deu Enter. O
-//! Enter e o clique no material mudam só a primeira peça (a principal).
+//! Com várias peças selecionadas, o Enter num campo e o clique no material aplicam a **todas**
+//! as peças da receita selecionadas, num passo só (a seleção não guarda a ordem de escolha: não
+//! há "primeira" peça). "Aplicar às selecionadas (N)" **repete** o que a pessoa fez por último:
+//! o campo digitado e ainda não aplicado (com o texto dele) ou, não havendo, o último material
+//! escolhido ou o último campo em que deu Enter. Esse "último" vale só enquanto o projeto não
+//! muda por fora do painel (um desfazer, por exemplo, o esquece).
 
 use editor::{
     CampoDaPeca, Comum, ErroEdicao, Item, PainelDaPeca, PedidoDoPainel, ResultadoDaPeca, Sessao,
-    peca::TEXTO_DA_ESPESSURA,
+    movel::MaterialDoMovel, peca::TEXTO_DA_ESPESSURA,
 };
-use modelo::{Id, Movel};
+use modelo::{Id, Material, Movel};
 
 use crate::formato;
 use crate::movel_ui::medida_em_mm;
 
-/// Quantas chapas do catálogo do projeto a lista de materiais mostra.
+/// Quantas chapas do catálogo do projeto a lista de materiais mostra (além das que precisam
+/// aparecer: o material atual e o calculado das peças).
 const MAXIMO_DE_MATERIAIS: usize = 12;
+
+/// Os materiais que a lista mostra, em ordem de nome: o atual e o calculado das peças
+/// selecionadas sempre aparecem, e o resto completa até [`MAXIMO_DE_MATERIAIS`]. O índice de
+/// cada opção da tela é a posição **nesta lista** (`trocar_material` usa a mesma conta).
+pub fn materiais_mostrados(painel: &PainelDaPeca) -> Vec<&MaterialDoMovel> {
+    let obrigatorio = |id: Id<Material>| {
+        painel
+            .pecas
+            .iter()
+            .any(|p| p.material == id || p.material_calculado == Some(id))
+    };
+    let mut escolhidos: Vec<bool> = painel.materiais.iter().map(|m| obrigatorio(m.id)).collect();
+    let mut vagas = MAXIMO_DE_MATERIAIS.saturating_sub(escolhidos.iter().filter(|e| **e).count());
+    for e in escolhidos.iter_mut().filter(|e| !**e) {
+        if vagas == 0 {
+            break;
+        }
+        *e = true;
+        vagas -= 1;
+    }
+    painel
+        .materiais
+        .iter()
+        .zip(escolhidos)
+        .filter_map(|(m, e)| e.then_some(m))
+        .collect()
+}
 
 /// Os três campos de medida, na ordem da tela.
 pub const CAMPOS: [CampoDaPeca; 3] = [
@@ -143,10 +173,8 @@ pub fn textos(painel: &PainelDaPeca) -> TextosDaPeca {
                 format!("Mais {n} chapas escolhidas não vêm da receita: este painel não as edita.")
             }
         },
-        materiais: painel
-            .materiais
-            .iter()
-            .take(MAXIMO_DE_MATERIAIS)
+        materiais: materiais_mostrados(painel)
+            .into_iter()
             .map(|m| OpcaoDeMaterial {
                 texto: m.nome.clone(),
                 detalhe: m
@@ -171,9 +199,9 @@ pub fn textos(painel: &PainelDaPeca) -> TextosDaPeca {
             String::new()
         } else {
             format!(
-                "Enter e a lista de materiais mudam só a primeira peça ({}); \"Aplicar às \
-                 selecionadas\" leva o último valor ou material escolhido a todas.",
-                principal.nome
+                "Enter e a lista de materiais valem para as {} peças selecionadas, num passo \
+                 só; \"Aplicar às selecionadas\" repete o último valor ou material escolhido.",
+                painel.quantas()
             )
         },
         texto_de_aplicar: painel.texto_de_aplicar_as_selecionadas(),
@@ -223,14 +251,13 @@ fn frase(e: ErroEdicao) -> String {
     e.to_string()
 }
 
-/// Troca o material da peça principal (o `indice` é o da lista mostrada).
+/// Troca o material de todas as peças selecionadas (o `indice` é o da lista mostrada).
 pub fn trocar_material(
     sessao: &mut Sessao,
     painel: &PainelDaPeca,
     indice: usize,
 ) -> Result<(Resposta, PedidoDoPainel), String> {
-    let id = painel
-        .materiais
+    let id = materiais_mostrados(painel)
         .get(indice)
         .map(|m| m.id)
         .ok_or("Esse material não vale mais; tente de novo.")?;
@@ -241,7 +268,7 @@ pub fn trocar_material(
         .map_err(frase)
 }
 
-/// Enter num dos três campos: grava na peça principal.
+/// Enter num dos três campos: grava em todas as peças selecionadas, num passo só.
 pub fn aplicar_campo(
     sessao: &mut Sessao,
     campo: usize,
@@ -301,7 +328,7 @@ pub fn voltar_ao_calculado(sessao: &mut Sessao, varias: bool) -> Result<Resposta
     .map_err(frase)
 }
 
-/// "Copiar material": guarda o da peça principal na sessão.
+/// "Copiar material": guarda na sessão o material das peças selecionadas (só vale se é comum).
 pub fn copiar_material(sessao: &mut Sessao) -> Result<Resposta, String> {
     sessao
         .copiar_material_da_peca()
@@ -344,6 +371,9 @@ pub struct EstadoDaPeca {
     pendencias: Vec<String>,
     /// O último material ou campo aplicado, para "Aplicar às selecionadas".
     ultimo: Option<PedidoDoPainel>,
+    /// A versão do projeto logo depois da última ação do painel: se ela muda por fora (um
+    /// desfazer, outra edição), o `ultimo` não vale mais.
+    versao_do_ultimo: u64,
     /// A seleção que o painel mostrou por último.
     selecao: Vec<Item>,
 }
@@ -357,6 +387,13 @@ impl EstadoDaPeca {
             self.erro.clear();
             self.aviso.clear();
             self.pendencias.clear();
+            self.ultimo = None;
+        }
+    }
+
+    /// O `ultimo` só vale se o projeto continua como a última ação do painel o deixou.
+    fn conferir_versao(&mut self, versao: u64) {
+        if self.ultimo.is_some() && self.versao_do_ultimo != versao {
             self.ultimo = None;
         }
     }
@@ -386,6 +423,8 @@ fn lista<T: Clone + 'static>(v: Vec<T>) -> ModelRc<T> {
 pub fn espelhar(app: &Janela, e: &mut Estado) {
     let selecao: Vec<Item> = e.projeto.sessao.selecao().itens().collect();
     e.painel_peca.selecionar(selecao.clone());
+    e.painel_peca
+        .conferir_versao(e.projeto.sessao.versao_do_projeto());
     let ui = app.global::<PecaUi>();
     let chave = (
         e.projeto.sessao.versao_do_projeto(),
@@ -473,6 +512,7 @@ pub fn ligar(ctx: &Ctx) {
             };
             let resultado = f(e, &painel);
             e.painel_peca.registrar(resultado);
+            e.painel_peca.versao_do_ultimo = e.projeto.sessao.versao_do_projeto();
             crate::redesenhar(app, e);
         });
     }
@@ -778,23 +818,87 @@ mod testes {
     }
 
     #[test]
-    fn aplicar_sem_digitar_usa_o_ultimo_material_escolhido() {
+    fn material_com_duas_selecionadas_muda_as_duas_num_passo() {
         let (mut s, m) = com_balcao();
         selecionar(&mut s, m, &[Papel::LateralEsquerda, Papel::LateralDireita]);
         let painel = s.pecas_do_painel().unwrap();
-        let indice = painel
-            .materiais
+        let indice = materiais_mostrados(&painel)
+            .iter()
+            .position(|x| x.nome == "MDF Madeirado 18")
+            .unwrap();
+        trocar_material(&mut s, &painel, indice).unwrap();
+        let t = textos(&s.pecas_do_painel().unwrap());
+        assert_eq!(t.material_atual, "MDF Madeirado 18");
+        assert!(t.nota_de_varias.contains("valem para as 2 peças"));
+        // Um desfazer volta as duas.
+        s.desfazer();
+        let t = textos(&s.pecas_do_painel().unwrap());
+        assert_eq!(t.material_atual, "MDF Branco 18");
+    }
+
+    #[test]
+    fn aplicar_sem_digitar_repete_o_ultimo_material_escolhido() {
+        let (mut s, m) = com_balcao();
+        selecionar(&mut s, m, &[Papel::LateralEsquerda]);
+        let painel = s.pecas_do_painel().unwrap();
+        let indice = materiais_mostrados(&painel)
             .iter()
             .position(|x| x.nome == "MDF Madeirado 18")
             .unwrap();
         let (_, pedido) = trocar_material(&mut s, &painel, indice).unwrap();
-        // Só a primeira peça mudou.
+        // Outra seleção: o último pedido é reaplicado nas duas, num passo só.
+        selecionar(&mut s, m, &[Papel::LateralEsquerda, Papel::LateralDireita]);
         let t = textos(&s.pecas_do_painel().unwrap());
         assert_eq!(t.material_atual, "materiais diferentes");
         assert!(t.materiais.iter().all(|o| !o.ativo));
         aplicar_as_selecionadas(&mut s, -1, "", Some(&pedido)).unwrap();
         let t = textos(&s.pecas_do_painel().unwrap());
         assert_eq!(t.material_atual, "MDF Madeirado 18");
+    }
+
+    #[test]
+    fn a_lista_de_materiais_vem_por_nome_e_sempre_traz_o_atual_e_o_calculado() {
+        let (s0, m) = com_balcao();
+        // Muitas chapas no projeto: a lista passa de 12.
+        let mut p = s0.projeto().clone();
+        p.transacao("chapas", |tx| {
+            for i in 1..=15 {
+                tx.inserir(chapa(&format!("Z{i:02}"), &format!("Zeta {i:02}"), 18));
+            }
+            Ok(())
+        })
+        .unwrap();
+        let mut s = Sessao::com_projeto(p);
+        selecionar(&mut s, m, &[Papel::LateralEsquerda]);
+        // O material atual é o último por nome; o calculado é o primeiro (MDF Branco 18).
+        let ultimo = s
+            .projeto()
+            .materiais()
+            .iter()
+            .find(|(_, x)| x.nome == "Zeta 15")
+            .map(|(id, _)| id)
+            .unwrap();
+        s.trocar_material_da_peca(ultimo).unwrap();
+        let painel = s.pecas_do_painel().unwrap();
+        assert!(painel.materiais.len() > MAXIMO_DE_MATERIAIS);
+        let mostrados = materiais_mostrados(&painel);
+        assert_eq!(mostrados.len(), MAXIMO_DE_MATERIAIS);
+        let nomes: Vec<&str> = mostrados.iter().map(|x| x.nome.as_str()).collect();
+        assert!(nomes.contains(&"Zeta 15"), "{nomes:?}");
+        assert!(nomes.contains(&"MDF Branco 18"), "{nomes:?}");
+        let mut ordenados = nomes.clone();
+        ordenados.sort_unstable();
+        assert_eq!(nomes, ordenados);
+        let t = textos(&painel);
+        assert_eq!(t.materiais.len(), MAXIMO_DE_MATERIAIS);
+        assert_eq!(t.materiais.iter().filter(|o| o.ativo).count(), 1);
+        // O índice da tela é o da lista mostrada: clicar no calculado volta o material.
+        let i = nomes.iter().position(|n| *n == "MDF Branco 18").unwrap();
+        trocar_material(&mut s, &painel, i).unwrap();
+        assert_eq!(
+            textos(&s.pecas_do_painel().unwrap()).material_atual,
+            "MDF Branco 18"
+        );
     }
 
     #[test]
@@ -841,25 +945,54 @@ mod testes {
         );
     }
 
+    fn resposta_com_aviso() -> Resposta {
+        Resposta {
+            aviso: Some("2 de 5 peças".into()),
+            pendencias: vec!["dobradiça descartada".into()],
+        }
+    }
+
     #[test]
     fn o_estado_limpa_mensagem_e_pedido_ao_trocar_de_selecao() {
+        let (s, m) = com_balcao();
+        let esquerda = da_peca(&s, m, Papel::LateralEsquerda);
+        let direita = da_peca(&s, m, Papel::LateralDireita);
         let mut e = EstadoDaPeca::default();
-        e.selecionar(vec![]);
+        e.selecionar(vec![Item::Chapa(esquerda)]);
         e.registrar(Err("recusado".into()));
         e.ultimo = Some(PedidoDoPainel::Campo(CampoDaPeca::RecuoFrontal, "1".into()));
         assert_eq!(e.erro, "recusado");
-        e.registrar(Ok(Resposta {
-            aviso: Some("2 de 5 peças".into()),
-            pendencias: vec!["dobradiça descartada".into()],
-        }));
+        e.registrar(Ok(resposta_com_aviso()));
         assert!(e.erro.is_empty());
         assert_eq!((e.aviso.as_str(), e.pendencias.len()), ("2 de 5 peças", 1));
+        // A mesma seleção: nada muda.
         let g = e.geracao;
-        e.selecionar(vec![]);
-        assert_eq!(e.geracao, g, "mesma seleção: nada muda");
+        e.selecionar(vec![Item::Chapa(esquerda)]);
+        assert_eq!(e.geracao, g);
+        assert!(e.ultimo.is_some() && !e.aviso.is_empty());
+        // Outra seleção: a mensagem e o último pedido da peça anterior somem.
+        e.selecionar(vec![Item::Chapa(direita)]);
+        assert_eq!(e.geracao, g + 1);
+        assert!(e.erro.is_empty() && e.aviso.is_empty() && e.pendencias.is_empty());
+        assert!(e.ultimo.is_none());
+    }
+
+    #[test]
+    fn o_ultimo_pedido_nao_sobrevive_ao_desfazer() {
+        let (mut s, m) = com_balcao();
+        selecionar(&mut s, m, &[Papel::LateralEsquerda, Papel::LateralDireita]);
+        let mut e = EstadoDaPeca::default();
+        let (_, pedido) = aplicar_campo(&mut s, 0, "500").unwrap();
+        e.ultimo = Some(pedido);
+        e.versao_do_ultimo = s.versao_do_projeto();
+        // Nada mudou por fora: o pedido vale.
+        e.conferir_versao(s.versao_do_projeto());
         assert!(e.ultimo.is_some());
-        let m = Sessao::nova();
-        let _ = m;
+        // Um desfazer: o 500 desfeito não é reaplicado por "Aplicar às selecionadas".
+        s.desfazer();
+        e.conferir_versao(s.versao_do_projeto());
+        assert!(e.ultimo.is_none());
+        assert!(aplicar_as_selecionadas(&mut s, -1, "", e.ultimo.as_ref()).is_err());
     }
 
     #[test]

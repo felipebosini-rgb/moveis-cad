@@ -430,3 +430,92 @@ Estrutura (não só shader): **dividir a passada em faixas ou ladrilhos com orç
 - **Próximo PR (condição do M8)**: a passada de 41 ms (cozinha) e 128 ms (apartamento) na RTX não cabe nos 30 ms; ver as hipóteses de desempenho acima (pilha zerada, cópias do `percorrer`, FXC vs DXC, faixas ou meia resolução). E **compilar o pipeline fora da thread da interface** (`CaminhoGpu::novo` roda dentro do quadro e congela a janela por cerca de 8 s no DX12).
 - Investigar o custo de CPU por quadro do apartamento fora do compute (acima).
 - **Fora de escopo (B3b)**: cor média da textura no rebatimento, conservação de energia, teto de brilho para `k ≥ 2`, vidro com luz indireta, reservatório de luzes com visibilidade, M6, N3 e N5 (itens acima desta seção).
+
+# B3 desempenho: passada em faixas, pipelines fora da thread da janela e shader mais enxuto
+
+O B3 **não liga a luz indireta por padrão** (a opção continua desligada). Ataca os dois problemas que o Felipe mediu na RTX 3050 com a bancada do PR 45: a passada de 41 ms (cozinha) e 128 ms (apartamento) que não cabia nos 30 ms do quadro, e os ~8 s do FXC (DX12) dentro do quadro, que congelavam a janela.
+
+**Estado: implementado e testado no lavapipe; medida em placa real pendente (Felipe).** Os números abaixo são do lavapipe (CPU emulando GPU, 4 núcleos compartilhados com o compute) e só provam que o mecanismo funciona e que o shader não ficou pior lá; **quem decide se o shader ficou mais rápido é a GPU do Felipe**.
+
+## O que o B3 faz
+
+1. **Nunca congelar a interface: passada em faixas** (`indireta/gpu.rs`, `indireta/orcamento.rs`, `render/indireta_vista.rs`).
+   - Uma passada (1 amostra por pixel) pode ser feita em **faixas de linhas** (`acumular_linhas`), com orçamento de ~30 ms por quadro. A faixa escreve num buffer **`parcial`** (24 B por pixel, alocado só quando a primeira faixa é usada) e uma passada **`fundir`** soma o `parcial` no acumulador quando a **última linha** da amostra fecha. Logo **o acumulador só tem amostras completas**, o contador de amostras só sobe quando a amostra inteira entrou, a composição só mostra amostras completas, e o resultado de cada pixel continua dependendo só de `(pixel, amostra)`: faixas e passadas inteiras dão o **mesmo acumulador** (teste bit a bit).
+   - **Quantas faixas**: `faixas_por_passada(custo, exato, altura, pixels, atual)` (pura): passada que cabe nos 30 ms continua inteira; senão `⌈custo ÷ 7,5 ms⌉` (cerca de 4 faixas por quadro), no máximo 64 e com pelo menos 8 linhas por faixa. Sem nenhuma medida: pelo tamanho do quadro (1 faixa por 0,25 Mpx, no máximo 8), de modo que a **primeira** passada de um quadro de 1080p já sai em faixas e não trava. Só se decide no **limite entre duas amostras** (com uma em curso, as faixas ficam).
+   - **A política de lotes do PR 45** (`escolher_lote`) não mudou: a unidade do lote passa a ser a **faixa** quando 1 passada passa do orçamento (a medida de uma faixa é a da passada dividida pelas faixas; `reescalar` converte o lote anterior e o teto da parede quando a unidade muda). Com timestamp o custo é exato e decide sempre; sem ele, a parede só **liga** a divisão (diminuir por ela oscilaria).
+   - O medidor normaliza o timestamp **por passada inteira** (`ns_por_passada_de_linhas`: ns da faixa × altura ÷ linhas), então os relatórios continuam comparáveis.
+   - O diagnóstico diz "N de F faixas por passada no quadro" quando F > 1.
+2. **Compilar fora da thread da interface** (`render/indireta_vista.rs`): os três pipelines (caminho de luz, G-buffer, composição) compilam numa **thread à parte** (`std::thread` + `mpsc`, sem dependência nova), com **aquecimento**: a compilação começa assim que a luz indireta vale (logo depois de a BVH começar a montar), **mesmo com a câmera em movimento**. Enquanto compila, o estado é `CompilandoPipelines` ("Luz indireta: preparando a placa…" no botão), a vista fica na **fase A** e pede outro quadro. Os escopos de erro do wgpu são por thread, então a thread usa os próprios; um pipeline recusado vira "indisponível" sem pânico, como antes.
+3. **Shader mais rápido** (`indireta/caminho.wgsl`, `caminho.rs`):
+   - **Um único ponto de travessia**: o `caminho()` virou uma máquina de estados (escolher, achou, sol, luz, fim) com **uma** chamada de `percorrer`; antes o compilador inlinava 4 cópias (rebatimento, sombra do sol, escolha da luz e sombra da luz). As variáveis `direta` e `pendente` mantêm a **mesma ordem de operações em ponto flutuante** do código antigo.
+   - **Entrada da câmera separada da do G-buffer** (`caminho_camera` só nos testes e na bancada `--gpu`, compilada sob demanda; `caminho_gbuffer` na vista, compilada na thread). O `tri_em` não tem desvio quando há 1 binding de triângulos (override `DOIS_BINDINGS`).
+   - **Any-hit nas sombras**: o raio de sombra para no primeiro triângulo que o corta.
+   - **Pilha**: 64 níveis por invocação em `var<workgroup>` (8 × 8 = 64 invocações = 16 KiB, o mínimo exigido do adaptador), **sem zerar** (`zero_initialize_workgroup_memory = false`); antes eram 96 níveis zerados em cada invocação. Para a travessia continuar exata, a **BVH mais funda que 64 é recusada** (`ErroDeEnvio::ProfundaDemais`, `pede_uma_bvh_menor()`: a vista tenta os níveis de detalhe). A CPU mede `profundidade` (46 no apartamento de 2,8 M de triângulos, 9 no Cornell).
+   - **Leituras da BVH**: o nó atual fica numa variável (não é relido) e o filho mais próximo vai primeiro.
+   - **`peso_da_luz` uma vez por luz por ponto**: a escolha da luz é um **reservatório** (`escolher_luz`: a luz `k` troca a escolhida se `u(k) × soma < p(k)`, com a dimensão `DIM_LUZ_ESCOLHA + k`), em vez de duas passadas pelas luzes. A **referência da CPU muda igual** (a mesma função e as mesmas dimensões): os testes GPU × CPU continuam passando.
+   - **Tamanho do grupo**: 8 × 8 fica (veja a medida abaixo). `AXIORDOS_GRUPO_INDIRETA=8x4|4x8` só vale na bancada.
+   - **Meia resolução da indireta: não feita** (era opcional, "só se o resto não bastar"); ver decisões.
+4. **Bancada** (`bancada_indireta --placa-real`): o relatório traz a **versão do shader** (`VERSAO_DO_SHADER`, o grupo e a pilha), o **tempo de compilação dos pipelines na thread**, e, na primeira parada, **quantos quadros a janela esperou**: o `desenhar` mais longo e quantos quadros passaram de 100 ms (janela travada) e de 33 ms. `AXIORDOS_FAIXAS_INDIRETA=N` força as faixas (1 = passadas inteiras) para separar o custo do shader do custo da divisão. O zip do Felipe está em `render-fase-b/b3-desempenho/` (a bancada e o app).
+5. **Memória de grupo**: o dispositivo (`abertura`, `compat`) passa a **pedir e exigir 16 KiB** de `max_compute_workgroup_storage_size` (era 0); um adaptador sem isso fica "luz indireta indisponível".
+
+## Decisões técnicas e por quê
+
+| decisão | por quê |
+|---|---|
+| faixa escreve em `parcial` e `fundir` soma no fim | é o que garante "só amostras completas" no acumulador sem deixar a composição ler uma amostra pela metade; custa 24 B por pixel só quando há faixas |
+| unidade do lote = faixa, política do PR 45 intacta | a política foi revisada duas vezes e é testada em simulador; só a unidade muda |
+| faixas só mudam entre amostras | uma amostra em curso já tem linhas feitas na divisão de hoje |
+| sem medida: faixas pelo tamanho do quadro | a 1ª passada a 1080p, sem medida, travaria a janela antes de haver custo conhecido |
+| pilha de 64 em memória de grupo, BVH mais funda é recusada | 96 níveis × 64 invocações × 4 B = 24 KiB passaria do mínimo de 16 KiB do adaptador; a recusa mantém a travessia **exata** (sem estouro silencioso) |
+| `peso_da_luz` por reservatório | uma só chamada por luz; a distribuição é a mesma (testada com 120 mil sorteios) |
+| grupo 8 × 8 | 8x4 e 4x8 deram o mesmo no lavapipe (±3 %, dentro do ruído); o limite do dispositivo é 8 × 8 e a CPU do lavapipe não diz nada sobre a placa |
+| **meia resolução não feita** | só valia "se o resto não bastar", e o resto só se mede na placa do Felipe; meia resolução mexe na imagem (reconstrução, bordas), então não se faz às cegas. Se a RTX ainda passar dos 30 ms por faixa com muitas faixas, é o próximo passo |
+| `fundir` com grupo 8 × 8 e despacho 2D | o dispositivo limita o grupo a 64 invocações e 65535 grupos por dimensão |
+| compilar o pipeline do G-buffer e o da composição na thread também | a vista só sai da fase A quando os três estão prontos; deixar um deles no quadro reintroduziria o travamento |
+
+## Medidas (lavapipe, 4 núcleos; **não há placa de verdade neste ambiente**; antes = main `1fec868`, PR 45)
+
+Binários de release, alternando antes e depois na mesma máquina; o lavapipe oscila (±15 % de um quadro para outro), por isso são várias rodadas.
+
+**Shader, entrada da câmera** (`--gpu --medir-taxa`, Mamostras/s, 3 rodadas, 960 × 540 e 1920 × 1080):
+
+| cena | antes | depois |
+|---|---|---|
+| Cornell | 2,16 a 2,32 | 2,59 a 2,66 (**+16 %**) |
+| cozinha | 2,10 a 2,36 | 2,06 a 2,41 (igual, dentro do ruído) |
+| apartamento (2,8 M de triângulos, 2 rodadas) | 0,74 a 0,81 | 0,87 a 0,91 (**+15 %**) |
+
+**Shader, caminho da vista (G-buffer)**, `--placa-real --cena cozinha 320 × 180`, custo por passada (timestamp, mediana) com **passadas inteiras** (`AXIORDOS_FAIXAS_INDIRETA=1`, para tirar o efeito da divisão):
+
+| | custo por passada (mediana; mínimo) | amostras/s |
+|---|---|---|
+| antes (3 rodadas) | 25,8 / 26,2 / 26,4 ms; mínimo 21,0 a 21,3 | 25,7 a 25,9 |
+| depois, passadas inteiras (5 rodadas) | 25,9 a 28,0 ms; mínimo 21,3 a 22,0 | 24,5 a 25,2 |
+
+**Ou seja: no lavapipe o caminho da vista não ficou mais rápido** (mínimos iguais, medianas até ~5 % piores, dentro do ruído); a entrada da câmera ganhou 15 % em duas cenas. É o esperado de um CPU que **não** sofre com a pilha zerada nem com o tamanho do código (o ganho esperado do B3 era justamente na GPU e no FXC); **a medida que vale é a da RTX 3050 / UHD 620 do Felipe**.
+
+**Compilação do pipeline do caminho de luz** (`CaminhoGpu::novo`, lavapipe): **123 ms antes, 30 ms depois** (a segunda compilação: 136 → 28 ms), por ter 1 cópia da travessia em vez de 4. **No DX12 o FXC não pôde ser medido aqui** (não há FXC no Linux). O que se pôde verificar foi o HLSL que o naga gera (sonda `naga` com o mesmo módulo e os overrides): antes `uint pilha[96] = (uint[96])0;` e **4 cópias** de `percorrer` inlinadas em `caminho`; agora `groupshared uint pilha[4096]` e **1 chamada** de `percorrer`. Espera-se que o FXC caia bastante, mas é só uma expectativa.
+
+**Tamanho do grupo** (cozinha 320 × 180, passadas inteiras, 3 rodadas, mediana do custo por passada): 8 × 8 = 25,9 a 27,2 ms; 8 × 4 = 27,3 a 28,0 ms; 4 × 8 = 25,6 a 26,4 ms. Dentro do ruído; 8 × 8 fica.
+
+**Faixas no lavapipe** (cozinha 320 × 180, modo automático): quando o custo medido passa dos 30 ms a política divide a passada e a taxa cai (**18 a 22 amostras/s contra 25 a 26 com passadas inteiras**): no lavapipe o custo medido com faixas inclui o desbalanceamento do fim de cada despacho e passa dos 30 ms, então a divisão fica ligada. Numa GPU real isso é o preço de nunca passar de ~30 ms por quadro (conta, não medida: RTX 3050, cozinha 41 ms = 6 faixas, 4 por quadro; a taxa de amostras cai em torno de 15 %, mas o quadro nunca passa de ~27 ms de GPU). No **apartamento** (480 × 270, ~160 ms por passada, 17 faixas) o lavapipe fica em **1 faixa por quadro e 0,2 amostra/s contra 2,2 com passadas inteiras**, porque o quadro inteiro leva ~220 ms por motivos **que não são o compute** (ver pendências): a proteção da política pela parede o limita a 1 faixa.
+
+**Janela na primeira parada** (lavapipe, `--placa-real`): cozinha 320 × 180: 2 quadros até acumular, o mais longo 325 ms (antes 208 ms no 1º quadro parado, que antes **incluía** a compilação do caminho: 123 ms); compilação na thread: 97 ms. Apartamento 480 × 270: o quadro que **envia a BVH** (2,8 M de triângulos) leva **2,4 a 2,5 s** (antes 2,8 s) e é o único acima de 100 ms além do da fase A; a compilação na thread leva 2,0 a 3,3 s (a CPU está ocupada com a BVH). **A compilação não segura nenhum quadro**; o envio da BVH ainda segura um (pendência).
+
+## Testes (e se reprovam sem a mudança)
+
+Mutação manual, todas reprovam: a fusão que não soma, a limpeza do `parcial` ao zerar, a checagem de profundidade, o aquecimento só com a câmera parada, a espera da compilação na thread da janela, o reservatório com a condição trocada, `faixas_sem_medida` sempre 1, `FAIXAS_POR_ORCAMENTO` trocada.
+
+- **GPU** (`indireta_gpu.rs`): `as_faixas_somam_exatamente_o_mesmo_que_as_passadas_inteiras` (bit a bit, vários cortes), `a_amostra_em_curso_nao_entra_no_acumulador_ate_a_ultima_linha`, `zerar_no_meio_de_uma_amostra_descarta_as_linhas_ja_feitas` (a amostra seguinte também em faixas), `a_memoria_da_amostra_em_curso_so_existe_depois_da_primeira_faixa`, `uma_bvh_mais_funda_que_a_pilha_da_gpu_e_recusada_e_pede_uma_bvh_menor`, `a_vista_nao_compila_a_entrada_da_camera_e_o_modo_da_camera_a_compila_sob_demanda`, `o_wgsl_tem_um_unico_ponto_de_travessia_no_caminho_e_a_pilha_fica_na_memoria_de_grupo` (lê o WGSL). Os 29 testes GPU × CPU anteriores seguem passando (inclusive com `WGPU_BACKEND=gl`).
+- **Vista de ponta a ponta** (`indireta_vista_gpu.rs`): `a_compilacao_dos_pipelines_nao_trava_o_quadro_e_a_vista_fica_na_fase_a` (atraso artificial de 2,5 s na thread; nenhum quadro passa de 1,2 s e a imagem é a da fase A byte a byte), `a_compilacao_comeca_com_a_camera_em_movimento_e_ja_esta_pronta_quando_ela_para`, `desligar_a_luz_indireta_nao_compila_nada`, `em_faixas_a_imagem_so_ganha_amostras_inteiras_e_chega_ao_mesmo_acumulador`, `num_quadro_grande_sem_medida_a_primeira_passada_ja_sai_em_faixas`.
+- **Unitários**: `orcamento.rs` (faixas, plano, restantes, linhas do quadro, reescala dos lotes, política em faixas, diagnóstico), `medidor.rs` (custo por linhas), `caminho.rs` (reservatório: uma chamada de peso por luz, distribuição `p ÷ soma`, bordas), `indireta_vista.rs` (`decidir` com `CompilandoPipelines`), `abertura.rs`/`compat.rs` (memória de grupo), `gpu.rs` (versão do shader, grupo), bancada (`PrimeiraParada`, faixas forçadas), app (rótulo "preparando a placa").
+
+## Pendências
+
+- **Medida em placa real (Felipe)**, com o zip `render-fase-b/b3-desempenho/bancada-indireta-windows.zip`: DX12 e Vulkan × programa/baixo/alto. Compare com o relatório do PR 45: custo por passada (41 ms e 128 ms na RTX), "compilação dos pipelines NA THREAD" (e a do FXC no DX12), "janela na primeira parada", e, se quiser separar shader de faixas, `AXIORDOS_FAIXAS_INDIRETA=1`. **A luz indireta continua desligada por padrão.**
+- **Meia resolução da indireta**: não feita; só se a RTX ainda estourar com o shader novo.
+- **O envio da BVH ainda segura um quadro** (2,4 s no apartamento no lavapipe): subir os buffers em pedaços ao longo de vários quadros é o próximo passo do "nunca congelar".
+- **Quadro de ~200 ms fora do compute no apartamento (lavapipe)**: com o compute em 12 ms por faixa o quadro ainda leva ~220 ms, quase todos dentro de `queue.submit` (`maintain` → destruição de texture views esperando a fila). Já existia no PR 45 (~250 ms) e não foi investigado; se existir também na RTX, dividir a passada não basta e é a primeira coisa a investigar (suspeita: grupos de bind e views da cena recriados a cada quadro em `criar_grupo_cena`).
+- **Histerese da divisão em faixas**: perto de 30 ms o custo medido **com** faixas inclui o desbalanceamento do fim de cada despacho e pode manter a divisão ligada mesmo quando a passada inteira caberia; no lavapipe isso custou ~25 % das amostras/s na cozinha 320 × 180. Se a placa do Felipe mostrar o mesmo, vale uma histerese (voltar à passada inteira só abaixo de ~24 ms).
+- DX12-DXC contra FXC e a bancada de variantes do shader (pilha de 32, 2 rebatimentos): só com placa.
+- **Fora de escopo (B3b)**: cor média da textura no rebatimento, conservação de energia, teto de brilho para `k ≥ 2`, vidro com luz indireta, reservatório de luzes com visibilidade, M6, N3 e N5.

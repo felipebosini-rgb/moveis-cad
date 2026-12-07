@@ -4,11 +4,11 @@
 use std::collections::BTreeMap;
 
 use catalogo::CatalogoDaEmpresa;
+use chapas::geometria::caixa_envolvente;
 use chapas::pontos_de_partida::{
     FerragensPartida, MateriaisPartida, aereo, aereo_basculante, balcao, balcao_de_pia,
     balcao_misto, gaveteiro, nicho, torre,
 };
-use chapas::geometria::caixa_envolvente;
 use chapas::{
     CodigoPendencia, Entrada, Geracao, IdsAleatorios, IdsSequenciais, gerar, recalcular_movel,
 };
@@ -28,6 +28,13 @@ use crate::selecao::Item;
 const FOLGA_DA_INSERCAO: f64 = 100.0;
 /// Altura de instalação do aéreo, em mm (proposta do programador).
 const ALTURA_DO_AEREO: f64 = 1500.0;
+
+/// A corrediça do módulo com gavetas: a que o projeto já tem ou a do catálogo (a copiar).
+#[derive(Clone, Copy)]
+enum CorredicaEscolhida<'a> {
+    DoProjeto(Id<ItemFerragem>),
+    DoCatalogo(&'a ItemFerragem),
+}
 
 impl Sessao {
     /// O que o painel mostra do móvel (`None` se não existe ou é livre).
@@ -324,24 +331,35 @@ impl Sessao {
         catalogo: &CatalogoDaEmpresa,
     ) -> Result<Id<Movel>, ErroEdicao> {
         self.inserir_movel_com_medidas(pedido, catalogo, [None; 3])
+            .map(|(id, _)| id)
     }
 
-    /// Usa as dimensões informadas já na inserção e na primeira geração de peças.
+    /// Usa as dimensões informadas (largura, altura, profundidade da caixa; `None` fica a de
+    /// fábrica) já na inserção e na primeira geração de peças. Devolve também o resultado da
+    /// geração: as pendências do motor, que a barra de status também menciona, como na edição.
     pub fn inserir_movel_com_medidas(
         &mut self,
         pedido: &PedidoDeInsercao,
         catalogo: &CatalogoDaEmpresa,
         medidas: [Option<Medida>; 3],
-    ) -> Result<Id<Movel>, ErroEdicao> {
+    ) -> Result<(Id<Movel>, ResultadoDaEdicao), ErroEdicao> {
         let resultado = self.inserir_sem_mensagem(pedido, catalogo, medidas);
         match &resultado {
-            Ok(id) => {
+            Ok((id, r)) => {
                 let nome = self
                     .projeto
                     .obter(*id)
                     .map(|m| m.nome.clone())
                     .unwrap_or_default();
-                self.mensagem = format!("Inserido: {nome}");
+                let n = r.pendencias().len();
+                self.mensagem = if n == 0 {
+                    format!("Inserido: {nome}")
+                } else {
+                    format!(
+                        "Inserido: {nome}: {n} {} do motor, veja no painel",
+                        if n == 1 { "pendência" } else { "pendências" }
+                    )
+                };
             }
             Err(e) => self.mensagem = format!("Não foi possível inserir o móvel: {e}"),
         }
@@ -353,7 +371,7 @@ impl Sessao {
         pedido: &PedidoDeInsercao,
         catalogo: &CatalogoDaEmpresa,
         medidas: [Option<Medida>; 3],
-    ) -> Result<Id<Movel>, ErroEdicao> {
+    ) -> Result<(Id<Movel>, ResultadoDaEdicao), ErroEdicao> {
         if self.somente_leitura {
             return Err(ErroEdicao::SomenteLeitura);
         }
@@ -430,18 +448,30 @@ impl Sessao {
             matches!(r, RegraFuracao::Puxador(_))
         })?;
 
+        // A mesma regra do botão "Gaveteiro" do painel: a corrediça telescópica que o projeto já
+        // tem; na falta dela, a primeira do catálogo.
         let corredica = if pedido.partida.usa_corredica() {
-            Some(
-                catalogo
-                    .itens
-                    .iter()
-                    .find(|i| matches!(&i.regra, RegraFuracao::CorredicaTelescopica(_)))
-                    .ok_or_else(|| {
-                        ErroEdicao::Catalogo(
-                            "cadastre uma corrediça telescópica para inserir este módulo".into(),
-                        )
-                    })?,
-            )
+            let do_projeto = self
+                .projeto
+                .itens_ferragem()
+                .iter()
+                .find(|(_, i)| matches!(&i.regra, RegraFuracao::CorredicaTelescopica(_)))
+                .map(|(id, _)| id);
+            Some(match do_projeto {
+                Some(id) => CorredicaEscolhida::DoProjeto(id),
+                None => CorredicaEscolhida::DoCatalogo(
+                    catalogo
+                        .itens
+                        .iter()
+                        .find(|i| matches!(&i.regra, RegraFuracao::CorredicaTelescopica(_)))
+                        .ok_or_else(|| {
+                            ErroEdicao::Catalogo(
+                                "cadastre uma corrediça telescópica para inserir este módulo"
+                                    .into(),
+                            )
+                        })?,
+                ),
+            })
         } else {
             None
         };
@@ -532,17 +562,20 @@ impl Sessao {
                     dobradica: dobradica.as_ref().map(|i| copiar_item(tx, i)),
                     puxador: puxador.as_ref().map(|i| copiar_item(tx, i)),
                 };
-                let mut receita = match (partida, corredica) {
+                let mut corredica = |tx: &mut modelo::Tx<'_>| match corredica {
+                    Some(CorredicaEscolhida::DoProjeto(id)) => Some(id),
+                    Some(CorredicaEscolhida::DoCatalogo(i)) => Some(copiar_item(tx, i)),
+                    None => None,
+                };
+                let mut receita = match (partida, corredica(tx)) {
                     (PontoDePartida::Balcao, _) => balcao(&m, &f),
                     (PontoDePartida::Aereo, _) => aereo(&m, &f),
                     (PontoDePartida::Torre, _) => torre(&m, &f),
                     (PontoDePartida::AereoBasculante, _) => aereo_basculante(&m, &f),
                     (PontoDePartida::Nicho, _) => nicho(&m, &f),
                     (PontoDePartida::BalcaoDePia, _) => balcao_de_pia(&m, &f),
-                    (PontoDePartida::Gaveteiro, Some(i)) => gaveteiro(&m, &f, copiar_item(tx, i)),
-                    (PontoDePartida::BalcaoMisto, Some(i)) => {
-                        balcao_misto(&m, &f, copiar_item(tx, i))
-                    }
+                    (PontoDePartida::Gaveteiro, Some(i)) => gaveteiro(&m, &f, i),
+                    (PontoDePartida::BalcaoMisto, Some(i)) => balcao_misto(&m, &f, i),
                     (PontoDePartida::Gaveteiro | PontoDePartida::BalcaoMisto, None) => {
                         unreachable!("a corrediça foi conferida antes da transação")
                     }
@@ -580,22 +613,23 @@ impl Sessao {
                 }))
             })
             .map_err(ErroEdicao::Projeto)?;
-        match recalcular_movel(&mut self.projeto, movel, &mut IdsAleatorios) {
-            Ok((_, registro_chapas)) => {
+        let resumo = match recalcular_movel(&mut self.projeto, movel, &mut IdsAleatorios) {
+            Ok((resumo, registro_chapas)) => {
                 if let Err(e) = registro.fundir(registro_chapas) {
                     self.desfazer_registro(&registro);
                     return Err(ErroEdicao::Projeto(e));
                 }
+                resumo
             }
             Err(e) => {
                 self.desfazer_registro(&registro);
                 return Err(ErroEdicao::Recalculo(e));
             }
-        }
+        };
         self.registrar_aplicado(&registro);
         self.historico.registrar(registro);
         self.invalidar_cena();
         self.selecao.selecionar_so(Item::Movel(movel));
-        Ok(movel)
+        Ok((movel, ResultadoDaEdicao { resumo }))
     }
 }

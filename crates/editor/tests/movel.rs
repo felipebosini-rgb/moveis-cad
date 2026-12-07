@@ -1326,3 +1326,152 @@ fn numero_de_gavetas_alem_do_que_cabe_e_recusado_dizendo_quantas_cabem() {
         ErroEdicao::GavetasInvalidas(13)
     );
 }
+
+// ------------------------------------------------------------------ inserir com medidas
+
+#[test]
+fn inserir_com_medidas_usa_as_medidas_num_passo_so() {
+    let c = catalogo();
+    let mut s = Sessao::nova();
+    let passos = s.historico().passos_desfazer();
+    let (m, r) = s
+        .inserir_movel_com_medidas(
+            &pedido(PontoDePartida::Balcao),
+            &c,
+            [
+                Some(Medida::de_decimos(12000)),
+                None,
+                Some(Medida::de_decimos(6000)),
+            ],
+        )
+        .unwrap();
+    assert!(r.pendencias().is_empty());
+    assert_eq!(s.mensagem(), "Inserido: Balcão");
+    let p = s.parametros_do_movel(m).unwrap();
+    assert_eq!(p.largura, Medida::de_decimos(12000));
+    assert_eq!(p.altura, Medida::de_decimos(7200), "a de fábrica");
+    assert_eq!(p.profundidade, Medida::de_decimos(6000));
+    assert_eq!(s.historico().passos_desfazer(), passos + 1);
+    s.desfazer().unwrap();
+    assert!(s.projeto().moveis().is_empty());
+}
+
+#[test]
+fn inserir_com_medidas_recusa_medida_zero_ou_negativa_sem_mudar_nada() {
+    let c = catalogo();
+    let mut s = Sessao::nova();
+    let antes = s.projeto().clone();
+    for ruim in [Medida::ZERO, Medida::de_decimos(-10)] {
+        for i in 0..3 {
+            let mut medidas = [None; 3];
+            medidas[i] = Some(ruim);
+            let erro = s
+                .inserir_movel_com_medidas(&pedido(PontoDePartida::Balcao), &c, medidas)
+                .unwrap_err();
+            assert!(matches!(erro, ErroEdicao::MedidaInvalida(_)), "{erro:?}");
+        }
+    }
+    assert_eq!(*s.projeto(), antes);
+}
+
+#[test]
+fn inserir_com_medidas_que_geram_pendencia_mostra_as_pendencias() {
+    let c = catalogo();
+    let mut s = Sessao::nova();
+    // O gaveteiro com 150 mm de altura: as frentes saem baixas demais para a caixa da gaveta.
+    let (m, r) = s
+        .inserir_movel_com_medidas(
+            &pedido(PontoDePartida::Gaveteiro),
+            &c,
+            [None, Some(Medida::de_decimos(1500)), None],
+        )
+        .unwrap();
+    assert!(!r.pendencias().is_empty());
+    let n = r.pendencias().len();
+    assert_eq!(
+        s.mensagem(),
+        format!(
+            "Inserido: Balcão gaveteiro: {n} {} do motor, veja no painel",
+            if n == 1 { "pendência" } else { "pendências" }
+        )
+    );
+    // São as mesmas que um recálculo mostra.
+    assert_eq!(pendencias_do_motor(&mut s, m).len(), n);
+    s.projeto().validar().unwrap();
+
+    // `inserir_movel_de_partida` (medidas de fábrica) devolve só o id, sem aviso.
+    let mut limpo = Sessao::nova();
+    limpo
+        .inserir_movel_de_partida(&pedido(PontoDePartida::Gaveteiro), &c)
+        .unwrap();
+    assert_eq!(limpo.mensagem(), "Inserido: Balcão gaveteiro");
+}
+
+// ------------------------------------------------------------------ corrediça
+
+/// O código da corrediça do primeiro gaveteiro da receita (em qualquer vão).
+fn corredica_do_movel(s: &Sessao, m: Id<Movel>) -> String {
+    fn procurar(v: &modelo::Vao) -> Option<Id<ItemFerragem>> {
+        match &v.conteudo {
+            modelo::Conteudo::Livre(itens) => itens.iter().find_map(|i| match i {
+                modelo::Item::Gaveteiro { corredica, .. } => Some(*corredica),
+                _ => None,
+            }),
+            modelo::Conteudo::Dividido { partes, .. } => {
+                partes.iter().find_map(|p| procurar(&p.vao))
+            }
+        }
+    }
+    let id = procurar(&movel_receita(s, m).interior).expect("sem gaveteiro");
+    s.projeto().obter(id).unwrap().codigo.clone()
+}
+
+#[test]
+fn a_insercao_usa_a_corredica_que_o_projeto_ja_tem_senao_a_primeira_do_catalogo() {
+    let mut c = catalogo();
+    c.itens
+        .insert(0, item("COR-BARATA", RegraFuracao::corredica_telescopica()));
+
+    // Projeto sem corrediça: a primeira do catálogo.
+    let mut s = Sessao::nova();
+    let m = s
+        .inserir_movel_de_partida(&pedido(PontoDePartida::Gaveteiro), &c)
+        .unwrap();
+    assert_eq!(corredica_do_movel(&s, m), "COR-BARATA");
+
+    // Projeto que já usa a COR-45 (por exemplo, posta pelo botão "Gaveteiro"): a mesma regra
+    // do botão, a do projeto, sem copiar outra corrediça.
+    let mut s = Sessao::nova();
+    s.trazer_item_do_catalogo(&c, "COR-45").unwrap();
+    let m = s
+        .inserir_movel_de_partida(&pedido(PontoDePartida::BalcaoMisto), &c)
+        .unwrap();
+    assert_eq!(corredica_do_movel(&s, m), "COR-45");
+    let corredicas = s
+        .projeto()
+        .itens_ferragem()
+        .iter()
+        .filter(|(_, i)| matches!(i.regra, RegraFuracao::CorredicaTelescopica(_)))
+        .count();
+    assert_eq!(corredicas, 1);
+}
+
+#[test]
+fn catalogo_sem_corredica_recusa_o_modulo_com_gavetas_e_nao_muda_nada() {
+    let mut c = catalogo();
+    c.itens
+        .retain(|i| !matches!(i.regra, RegraFuracao::CorredicaTelescopica(_)));
+    let mut s = Sessao::nova();
+    let antes = s.projeto().clone();
+    for partida in [PontoDePartida::Gaveteiro, PontoDePartida::BalcaoMisto] {
+        let erro = s
+            .inserir_movel_de_partida(&pedido(partida), &c)
+            .unwrap_err();
+        assert!(matches!(erro, ErroEdicao::Catalogo(_)), "{erro:?}");
+        assert!(erro.to_string().contains("corrediça"), "{erro}");
+    }
+    assert_eq!(*s.projeto(), antes);
+    // Os que não têm gavetas seguem entrando.
+    s.inserir_movel_de_partida(&pedido(PontoDePartida::Nicho), &c)
+        .unwrap();
+}

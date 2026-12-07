@@ -475,6 +475,10 @@ fn bancada_da_cena(
     };
     linha!(
         s,
+        "(os quadros em que as amostras passam de 64 e de 1024 esperam a GPU de verdade, para medir o tempo até esses marcos, e saem mais longos que os outros)"
+    );
+    linha!(
+        s,
         "laço simulado a {} Hz, no máximo 2 quadros em voo, até o teto de 1024 amostras (limite {} s):",
         v(args.hz, 0),
         v(args.limite_s, 0)
@@ -629,7 +633,7 @@ pub fn executar(s: &mut Saida, args: &Args) -> Result<(), String> {
         Ok(c) => {
             linha!(
                 s,
-                "compilação do pipeline do caminho de luz: {} ms (fria; no DX12 é o FXC) | consulta de tempo no caminho: {}",
+                "compilação do pipeline do caminho de luz: {} ms (a 1ª desta execução; só é fria de verdade na primeira vez que a bancada roda nesta máquina, porque o cache de shaders em disco do driver sobrevive entre execuções; no DX12 inclui o FXC) | consulta de tempo no caminho: {}",
                 v(frio, 0),
                 sim(c.tem_timestamp())
             );
@@ -637,7 +641,7 @@ pub fn executar(s: &mut Saida, args: &Args) -> Result<(), String> {
             let segundo = CaminhoGpu::novo(&aberto.dispositivo, &aberto.fila);
             linha!(
                 s,
-                "segunda compilação (cache do driver, se houver): {} ms{}",
+                "segunda compilação do mesmo pipeline: {} ms{} (no Vulkan mostra o cache do driver; no DX12 o wgpu não guarda cache do FXC, então inclui o FXC outra vez)",
                 v(t.elapsed().as_secs_f64() * 1000.0, 0),
                 if segundo.is_err() { " (FALHOU)" } else { "" }
             );

@@ -30,6 +30,10 @@
 //!                        (backends do Slint, preferência de energia nenhuma, `WGPU_ADAPTER_NAME`);
 //!                        `baixo` é a integrada primeiro, `alto` a dedicada primeiro. O relatório
 //!                        diz qual placa o app escolheria e se a rodada mediu essa
+//!   --apartamento-em LxA o tamanho do quadro SÓ no apartamento (por exemplo `960x540`), para a placa
+//!                        integrada: uma passada de 1080p no apartamento leva de 1,5 a 2 s nela e
+//!                        encosta no TDR do Windows (2 s). O `--largura`/`--altura` valem para as
+//!                        outras cenas
 //!   --hz N               a tela simulada (padrão 60)
 //!   --limite-s N         o máximo de segundos de cada laço (padrão 90)
 //!   --relatorio ARQ      onde gravar o relatório (padrão:
@@ -90,6 +94,8 @@ struct Args {
     /// `--largura` e `--altura` como foram dados (a placa real usa 1920 x 1080 sem eles).
     largura_pedida: Option<u32>,
     altura_pedida: Option<u32>,
+    /// `--apartamento-em LxA`: o tamanho do quadro só no apartamento (N4 do PR 45).
+    apartamento_em: Option<(u32, u32)>,
 }
 
 fn ler_args() -> Args {
@@ -116,6 +122,7 @@ fn ler_args() -> Args {
         pausa: false,
         largura_pedida: None,
         altura_pedida: None,
+        apartamento_em: None,
     };
     let mut it = std::env::args().skip(1);
     while let Some(k) = it.next() {
@@ -149,6 +156,15 @@ fn ler_args() -> Args {
             "--placa-real" => a.placa_real = true,
             "--backend" => a.backend = Some(v()),
             "--adaptador" => a.adaptador = v(),
+            "--apartamento-em" => {
+                let t = v();
+                a.apartamento_em = placa::ler_tamanho(&t);
+                if a.apartamento_em.is_none() {
+                    eprintln!(
+                        "--apartamento-em: use LARGURAxALTURA (por exemplo 960x540), não {t:?}"
+                    );
+                }
+            }
             "--hz" => {
                 a.hz = v()
                     .replace(',', ".")

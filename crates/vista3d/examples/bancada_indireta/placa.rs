@@ -10,8 +10,9 @@
 //! (o caminho que o app usa: `Renderizador` com a câmera parada, não o raio da câmera):
 //!
 //! 1. o adaptador, o backend, o driver, os limites e as features que importam (`TIMESTAMP_QUERY`);
-//! 2. o **tempo de compilação** do pipeline do caminho de luz (no DX12 é o FXC; a primeira vez é a
-//!    fria, a segunda mostra o cache do driver) e o do primeiro quadro parado (G-buffer, composição,
+//! 2. o **tempo de compilação** do pipeline do caminho de luz (no DX12 é o FXC, que se repete a
+//!    cada execução do programa: o wgpu-hal só guarda o resultado em memória, por dispositivo; a
+//!    segunda compilação da bancada mostra esse cache em memória, no Vulkan o do driver) e o do primeiro quadro parado (G-buffer, composição,
 //!    envio da BVH);
 //! 3. o **custo de GPU por passada** pela consulta de tempo, se a placa tem;
 //! 4. uma **simulação do laço de 60 Hz** pelo `Renderizador`: quadros com a câmera parada, um por
@@ -633,7 +634,7 @@ pub fn executar(s: &mut Saida, args: &Args) -> Result<(), String> {
         Ok(c) => {
             linha!(
                 s,
-                "compilação do pipeline do caminho de luz: {} ms (a 1ª desta execução; só é fria de verdade na primeira vez que a bancada roda nesta máquina, porque o cache de shaders em disco do driver sobrevive entre execuções; no DX12 inclui o FXC) | consulta de tempo no caminho: {}",
+                "compilação do pipeline do caminho de luz: {} ms (a 1ª desta execução. No DX12 é o FXC (HLSL → DXBC) mais o DXBC → código da placa, e o FXC se repete a CADA execução do programa: o wgpu só guarda o resultado em memória, por dispositivo, e nada vai para o disco; o driver guarda em disco só o passo final, de modo que a 1ª vez na máquina é um pouco mais lenta que as seguintes. No Vulkan o cache de shaders do driver, em disco, sobrevive entre execuções) | consulta de tempo no caminho: {}",
                 v(frio, 0),
                 sim(c.tem_timestamp())
             );
@@ -641,7 +642,7 @@ pub fn executar(s: &mut Saida, args: &Args) -> Result<(), String> {
             let segundo = CaminhoGpu::novo(&aberto.dispositivo, &aberto.fila);
             linha!(
                 s,
-                "segunda compilação do mesmo pipeline: {} ms{} (no Vulkan mostra o cache do driver; no DX12 o wgpu não guarda cache do FXC, então inclui o FXC outra vez)",
+                "segunda compilação do mesmo pipeline: {} ms{} (no DX12 é o cache em memória do wgpu, no mesmo dispositivo: sem FXC, por isso leva poucos ms; no Vulkan mostra o cache do driver)",
                 v(t.elapsed().as_secs_f64() * 1000.0, 0),
                 if segundo.is_err() { " (FALHOU)" } else { "" }
             );
@@ -669,7 +670,16 @@ pub fn executar(s: &mut Saida, args: &Args) -> Result<(), String> {
     let mut resumo = Vec::new();
     for nome in quais {
         for c in cenarios(args, nome) {
-            resumo.extend(bancada_da_cena(s, args, &aberto, c, largura, altura));
+            let (l, a) = tamanho_da_cena(c.nome, (largura, altura), args.apartamento_em);
+            if (l, a) != (largura, altura) {
+                linha!(
+                    s,
+                    "\nAVISO: {} medido a {l}x{a} (e não a {largura}x{altura}) por --apartamento-em: um quadro com {:.0} % dos pixels. O custo por passada cai nessa proporção; multiplique para comparar com {largura}x{altura}. (Numa placa integrada, uma passada do apartamento a {largura}x{altura} chega a 2 s e encosta no TDR do Windows.)",
+                    c.nome,
+                    100.0 * f64::from(l) * f64::from(a) / (f64::from(largura) * f64::from(altura))
+                );
+            }
+            resumo.extend(bancada_da_cena(s, args, &aberto, c, l, a));
         }
     }
     linha!(s, "");
@@ -691,6 +701,51 @@ pub fn executar(s: &mut Saida, args: &Args) -> Result<(), String> {
         "Envie este arquivo ao Felipe: com ele se decide se a luz indireta passa a vir ligada por padrão."
     );
     Ok(())
+}
+
+/// O tamanho do quadro de uma cena: o do apartamento pode ser reduzido por `--apartamento-em`
+/// (N4 do PR 45: na placa integrada uma passada do apartamento a 1080p leva de 1,5 a 2 s).
+pub fn tamanho_da_cena(
+    nome: &str,
+    padrao: (u32, u32),
+    apartamento_em: Option<(u32, u32)>,
+) -> (u32, u32) {
+    match (nome, apartamento_em) {
+        ("apartamento", Some(t)) => t,
+        _ => padrao,
+    }
+}
+
+/// Lê `LARGURAxALTURA` (o `x` pode ser maiúsculo ou `×`), com os dois lados acima de zero.
+pub fn ler_tamanho(texto: &str) -> Option<(u32, u32)> {
+    let t = texto.trim().to_lowercase().replace('×', "x");
+    let (l, a) = t.split_once('x')?;
+    let (l, a) = (l.trim().parse::<u32>().ok()?, a.trim().parse::<u32>().ok()?);
+    (l > 0 && a > 0).then_some((l, a))
+}
+
+#[cfg(test)]
+mod testes {
+    use super::*;
+
+    #[test]
+    fn le_o_tamanho_do_apartamento() {
+        assert_eq!(ler_tamanho("960x540"), Some((960, 540)));
+        assert_eq!(ler_tamanho(" 960 X 540 "), Some((960, 540)));
+        assert_eq!(ler_tamanho("960×540"), Some((960, 540)));
+        assert_eq!(ler_tamanho("960"), None);
+        assert_eq!(ler_tamanho("0x540"), None);
+        assert_eq!(ler_tamanho("ax540"), None);
+    }
+
+    #[test]
+    fn so_o_apartamento_muda_de_tamanho() {
+        let padrao = (1920, 1080);
+        let reduzido = Some((960, 540));
+        assert_eq!(tamanho_da_cena("apartamento", padrao, reduzido), (960, 540));
+        assert_eq!(tamanho_da_cena("cozinha", padrao, reduzido), padrao);
+        assert_eq!(tamanho_da_cena("apartamento", padrao, None), padrao);
+    }
 }
 
 /// Grava o relatório (com BOM de UTF-8, para o Bloco de Notas antigo do Windows abrir os acentos).

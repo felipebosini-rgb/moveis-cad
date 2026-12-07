@@ -806,3 +806,24 @@ fn conversao_real_4_para_5_que_falha_vira_erro_do_pacote() {
     }
     assert_eq!(d.projeto, antes.projeto);
 }
+
+/// O registro completo da versão 4 (alterações de todas as tabelas) vira, pela conversão do
+/// diário, exatamente o registro completo atual; ele lê como `Registro`, e converter de novo
+/// falha sem mexer em nada (o `meta` já está na versão 5).
+#[test]
+fn registro_completo_v4_converte_para_o_registro_completo_atual() {
+    let texto = std::fs::read_to_string(dados("registro-completo-v4.json")).unwrap();
+    let mut v: Value = serde_json::from_str(&texto).unwrap();
+    arquivo::conversao::de_4_para_5_registro(&mut v).unwrap();
+    let atual: Value =
+        serde_json::from_str(&std::fs::read_to_string(dados("registro-completo.json")).unwrap())
+            .unwrap();
+    assert_eq!(v, atual);
+    let lido: modelo::Registro = serde_json::from_value(v.clone()).unwrap();
+    assert_eq!(lido, registro_completo());
+
+    let antes = v.clone();
+    let erro = arquivo::conversao::de_4_para_5_registro(&mut v).unwrap_err();
+    assert!(erro.contains("esperava 4"), "{erro}");
+    assert_eq!(v, antes);
+}

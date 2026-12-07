@@ -1,6 +1,6 @@
-//! O diário de recuperação escrito pela versão 4 do formato é convertido para a 5 e aplicável: a
+//! O diário de recuperação escrito pela versão 4 do formato é convertido (4 → 5 → 6) para a versão atual e aplicável: a
 //! queda costuma ser o motivo da atualização do programa, e o trabalho não salvo tem de voltar.
-//! Aqui a receita do móvel, que mudou de forma na versão 5 (`trechos`), aparece nas alterações do
+//! Aqui a receita do móvel, que mudou de forma na versão 6 (`trechos`), aparece nas alterações do
 //! diário na forma antiga e vira a nova ao abrir.
 //!
 //! O diário v4 é produzido como a versão 4 o escreveria: o diário da versão atual, de uma edição
@@ -47,14 +47,14 @@ fn movel() -> Id<Movel> {
     Id::de_uuid(Uuid::from_u128(0x78))
 }
 
-/// Da forma da versão 5 para a da 4 (o contrário de `de_4_para_5`): o único trecho volta a ser
+/// Da forma da versão 6 para a da 4 (o contrário da conversão 5 → 6 das receitas): o único trecho volta a ser
 /// `caixa`, `interior` e `frentes` soltos na receita.
 fn receita_para_v4(receita: &mut Value) {
     if receita.is_null() {
         return;
     }
     let objeto = receita.as_object_mut().unwrap();
-    let mut trechos = objeto.remove("trechos").expect("a receita v5 tem trechos");
+    let mut trechos = objeto.remove("trechos").expect("a receita v6 tem trechos");
     assert_eq!(trechos.as_array().unwrap().len(), 1);
     let trecho = trechos[0].as_object_mut().unwrap();
     for campo in ["caixa", "interior", "frentes"] {

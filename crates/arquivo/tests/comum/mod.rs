@@ -198,7 +198,8 @@ pub fn projeto_completo() -> Projeto {
     serde_json::from_str(&texto).unwrap()
 }
 
-/// O projeto de exemplo da versão 6 do formato: o [`projeto_completo_v4`] com um segundo trecho
+/// O projeto de exemplo da versão 6 do formato: o [`projeto_completo_v5`] (que já traz o balcão sem
+/// fundo, o pistão e a folga de encaixe de 8 mm) com um segundo trecho
 /// ("B", mais largo) no móvel que só tinha um, para o exemplo mostrar a lista de trechos. O B tem
 /// uma prateleira e uma porta (frente), as chapas e a dobradiça que o motor geraria para eles
 /// (chaves com `trecho` 1) e um ajuste de chapa do B (a chave com trecho dentro do alvo).
@@ -211,7 +212,7 @@ pub fn projeto_completo_v6() -> Projeto {
     fn fixo<T>(n: u128) -> Id<T> {
         Id::de_uuid(Uuid::from_u128(n))
     }
-    let mut p = projeto_completo_v4();
+    let mut p = projeto_completo_v5();
     let movel: Id<Movel> = fixo(0x78);
     let lateral = Chave::no_trecho(1, 2, Papel::LateralEsquerda, 0);
     let prateleira = Chave::no_trecho(1, 3, Papel::PrateleiraFixa, 0);

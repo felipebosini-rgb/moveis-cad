@@ -968,7 +968,7 @@ fn conversao_real_5_para_6_que_falha_vira_erro_do_pacote() {
 /// diário, exatamente o registro completo atual; ele lê como `Registro`, e converter de novo
 /// falha sem mexer em nada (o `meta` já está na versão 6).
 #[test]
-fn registro_completo_v4_converte_para_o_registro_completo_atual() {
+fn registro_completo_v5_converte_para_o_registro_completo_atual() {
     let texto = std::fs::read_to_string(dados("registro-completo-v5.json")).unwrap();
     let mut v: Value = serde_json::from_str(&texto).unwrap();
     arquivo::conversao::de_5_para_6_registro(&mut v).unwrap();
@@ -983,4 +983,21 @@ fn registro_completo_v4_converte_para_o_registro_completo_atual() {
     let erro = arquivo::conversao::de_5_para_6_registro(&mut v).unwrap_err();
     assert!(erro.contains("esperava 5"), "{erro}");
     assert_eq!(v, antes);
+}
+
+/// O diário completo da versão 4 chega ao registro completo atual pela cadeia 4 → 5 → 6: a 4 → 5
+/// só sobe a versão do `meta` (dá exatamente o `registro-completo-v5.json`) e a 5 → 6 acrescenta
+/// os `trechos` (dá exatamente o `registro-completo.json`).
+#[test]
+fn registro_completo_v4_converte_em_cadeia_para_o_registro_completo_atual() {
+    let ler = |nome: &str| -> Value {
+        serde_json::from_str(&std::fs::read_to_string(dados(nome)).unwrap()).unwrap()
+    };
+    let mut v = ler("registro-completo-v4.json");
+    arquivo::conversao::de_4_para_5_registro(&mut v).unwrap();
+    assert_eq!(v, ler("registro-completo-v5.json"));
+    arquivo::conversao::de_5_para_6_registro(&mut v).unwrap();
+    assert_eq!(v, ler("registro-completo.json"));
+    let lido: modelo::Registro = serde_json::from_value(v).unwrap();
+    assert_eq!(lido, registro_completo());
 }

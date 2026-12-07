@@ -1074,6 +1074,28 @@
       "revisao": 2,
       "tipo": "puxador 128",
       "unidade": "un"
+    },
+    "00000000-0000-0000-0000-00000000001b": {
+      "codigo": "PIS80",
+      "codigos_externos": {
+        "erp": "ERP-PX128",
+        "marcenaria_app": "MA-PX128"
+      },
+      "nome": "Pistão a gás 80 N",
+      "regra": {
+        "diametro_furo": 3.0,
+        "distancia_entre_furos": 32.0,
+        "distancia_frente_borda": 50.0,
+        "distancia_lateral_frente": 100.0,
+        "distancia_topo_frente": 100.0,
+        "distancia_topo_lateral": 100.0,
+        "modelo": "pistao",
+        "profundidade_furo_frente": 8.0,
+        "profundidade_furo_lateral": 10.0
+      },
+      "revisao": 2,
+      "tipo": "pistao",
+      "unidade": "un"
     }
   },
   "malhas": {
@@ -1298,7 +1320,7 @@
     },
     "endereco": "Rua das Flores, 100",
     "nome": "Apartamento 101",
-    "proximo_numero_movel": 4,
+    "proximo_numero_movel": 5,
     "responsavel": "Eng. Fulana",
     "versao_formato": 6
   },
@@ -2311,7 +2333,7 @@
             "pecas_gaveta": "todas",
             "rodape": "nenhuma"
           },
-          "folga_de_encaixe": 5.0,
+          "folga_de_encaixe": 8.0,
           "folgas": {
             "borda_externa": 1.5,
             "entre_gavetas": 3.0,
@@ -2422,6 +2444,7 @@
                 ],
                 "dobradica": "00000000-0000-0000-0000-000000000017",
                 "no": 8,
+                "pistao": "00000000-0000-0000-0000-00000000001b",
                 "puxador": null,
                 "sobreposicao": "total",
                 "tipo": {
@@ -2789,6 +2812,154 @@
         ]
       },
       "receita": null
+    },
+    "00000000-0000-0000-0000-000000000125": {
+      "ajustes": [],
+      "ambiente": "00000000-0000-0000-0000-00000000001e",
+      "encostado_em": null,
+      "etiquetas": [
+        "00000000-0000-0000-0000-000000000001"
+      ],
+      "nome": "Balcão da pia",
+      "numero": 4,
+      "posicao": {
+        "rotacao": [
+          [
+            -1.0,
+            -0.0,
+            0.0
+          ],
+          [
+            0.0,
+            -1.0,
+            0.0
+          ],
+          [
+            0.0,
+            0.0,
+            1.0
+          ]
+        ],
+        "translacao": [
+          3000.0,
+          600.0,
+          0.0
+        ]
+      },
+      "receita": {
+        "motor": 1,
+        "padrao": {
+          "base": {
+            "altura": 100.0,
+            "recuo_rodape": 50.0,
+            "tipo": "pes"
+          },
+          "fita": {
+            "caixa": "so_frente",
+            "desconta_a_partir_de": 1.0,
+            "frentes": "todas",
+            "lateral_a_vista": "todas_menos_traseira",
+            "pecas_gaveta": "so_cima",
+            "rodape": "cima_e_pontas"
+          },
+          "folga_de_encaixe": 5.0,
+          "folgas": {
+            "borda_externa": 1.5,
+            "entre_gavetas": 3.0,
+            "entre_portas": 3.0
+          },
+          "fundo": {
+            "tipo": "sem_fundo"
+          },
+          "gaveta": {
+            "altura_minima": 60.0,
+            "folga_vao": 5.0,
+            "fundo": "pregado_por_baixo",
+            "recuo_baixo": 20.0,
+            "recuo_cima": 25.0
+          },
+          "itens": {
+            "cavilha": null,
+            "minifix": null,
+            "parafuso": null,
+            "suporte_prateleira": null
+          },
+          "juncao": "parafuso",
+          "largura_travessa": 80.0,
+          "limites": {
+            "distancia_minima_furo_borda": 8.0,
+            "espessura_maxima_chapa": 40.0,
+            "espessura_minima_chapa": 3.0,
+            "largura_maxima_porta": 600.0,
+            "medida_minima_peca": null,
+            "sobra_minima_furo_borda": 3.0,
+            "vao_maximo_prateleira": [
+              {
+                "espessura": 15.0,
+                "vao_maximo": 900.0
+              },
+              {
+                "espessura": 18.0,
+                "vao_maximo": 1000.0
+              }
+            ]
+          },
+          "montagem": "laterais_inteiras",
+          "prateleira": {
+            "fundo": 0.0,
+            "lateral": 1.0
+          },
+          "puxador": {
+            "altura_maxima_porta": 1000.0,
+            "distancia_da_borda": 50.0,
+            "gaveta": "centralizado",
+            "porta": "canto_oposto_a_dobradica"
+          },
+          "recuo_prateleira": 20.0
+        },
+        "proximo_no": 2,
+        "trechos": [
+          {
+            "caixa": {
+              "altura": 2100.0,
+              "base": {
+                "tipo": "chao"
+              },
+              "largura": 600.0,
+              "lateral_a_vista": [
+                false,
+                false
+              ],
+              "material_caixa": "00000000-0000-0000-0000-00000000000a",
+              "material_fita_caixa": "00000000-0000-0000-0000-00000000000c",
+              "material_fita_frente": null,
+              "material_frente": "00000000-0000-0000-0000-00000000000e",
+              "material_fundo": "00000000-0000-0000-0000-00000000000b",
+              "profundidade": 580.0,
+              "tampo": {
+                "tipo": "nenhum"
+              }
+            },
+            "frentes": [],
+            "interior": {
+              "conteudo": {
+                "tipo": "livre",
+                "valor": [
+                  {
+                    "altura": {
+                      "tipo": "proporcao",
+                      "valor": 2
+                    },
+                    "no": 1,
+                    "tipo": "prateleira_fixa"
+                  }
+                ]
+              },
+              "no": 0
+            }
+          }
+        ]
+      }
     }
   },
   "niveis": {

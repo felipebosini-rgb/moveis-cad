@@ -199,7 +199,7 @@ fn exemplo_v2_converte_sem_perder_dado_de_arquitetura() {
             meta["versao_formato"] = serde_json::json!(VERSAO_FORMATO);
             assert_eq!(novo["meta"], meta);
         } else if tabela == "moveis" {
-            // As receitas ganharam `trechos` (conversão 4 → 5).
+            // As receitas ganharam `trechos` (conversão 5 → 6).
             let antigo =
                 serde_json::json!({"meta": {"versao_formato": 4}, "moveis": conteudo_antigo});
             assert_eq!(novo["moveis"], json_v4_para_v6(antigo)["moveis"]);

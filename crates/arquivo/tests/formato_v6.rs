@@ -22,7 +22,7 @@ use modelo::VERSAO_FORMATO;
 
 /// SHA-256 de `exemplo-v6.axarq`. Se mudar, alguém regravou o arquivo (proibido).
 const SHA256_DO_EXEMPLO_V6: &str =
-    "77b157ad77798bc41f177fde873946bb13455eb251da162ea0318e990354567c";
+    "3a3a7bc07a2a1f018bdf268ac141e9fc9655f2deffb233618163e1fd9a0f76c8";
 
 /// SHA-256 de `exemplo-v5.axarq` (fixo desde a versão 6).
 const SHA256_DO_EXEMPLO_V5: &str =
@@ -212,6 +212,28 @@ fn exemplo_v6_tem_o_que_a_versao_traz() {
     let receita = &json["moveis"]["00000000-0000-0000-0000-000000000078"]["receita"];
     assert_eq!(receita["trechos"].as_array().unwrap().len(), 2);
     assert!(receita.get("caixa").is_none() && receita.get("interior").is_none());
+    // O que a versão 5 acrescentou segue no v6: balcão sem fundo, pistão numa frente de trecho e
+    // a folga de encaixe de 8 mm.
+    assert!(texto.contains("\"sem_fundo\""));
+    let moveis = json["moveis"].as_object().unwrap();
+    assert!(
+        moveis
+            .values()
+            .any(|m| m["receita"]["padrao"]["fundo"]["tipo"] == "sem_fundo")
+    );
+    assert!(
+        moveis
+            .values()
+            .any(|m| m["receita"]["padrao"]["folga_de_encaixe"] == 8.0)
+    );
+    assert!(
+        moveis
+            .values()
+            .any(|m| m["receita"]["trechos"].as_array().is_some_and(|ts| ts
+                .iter()
+                .flat_map(|t| t["frentes"].as_array().unwrap())
+                .any(|f| f.get("pistao").is_some_and(|v| !v.is_null()))))
+    );
     assert!(
         !texto.contains("\"desenhos\""),
         "os desenhos ficam em entradas próprias"

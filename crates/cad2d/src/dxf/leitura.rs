@@ -5,7 +5,7 @@
 //! decide sozinha um tamanho de alocação: tudo é limitado pelo que ainda resta de pares, então
 //! um arquivo adulterado dá erro ou um documento menor, nunca pânico nem falta de memória.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use modelo::Id;
 
@@ -189,6 +189,9 @@ struct Leitor<'a> {
     avisou_recorte: bool,
     /// O arquivo trouxe o DIMSTYLE Standard.
     leu_standard: bool,
+    /// Os nomes (em minúsculas) dos blocos já lidos: a busca por nome em `doc.blocos` a cada BLOCK
+    /// é linear e, com milhares de blocos (o `*D` de cada cota), quadrática.
+    blocos_lidos: HashSet<String>,
     /// Handle do BLOCK_RECORD (maiúsculas) -> nome; montado na primeira consulta.
     nomes_de_bloco: Option<HashMap<String, String>>,
     /// Handle do STYLE (maiúsculas) -> nome; montado na primeira consulta.
@@ -242,6 +245,7 @@ pub fn ler_dxf_com(dados: &[u8], opcoes: &OpcoesLeitura) -> Result<Leitura, Erro
         avisou_ajuste_cota: false,
         avisou_recorte: false,
         leu_standard: false,
+        blocos_lidos: HashSet::new(),
         nomes_de_bloco: None,
         papel_por_bloco: HashMap::new(),
         layouts: Vec::new(),
@@ -922,7 +926,7 @@ impl<'a> Leitor<'a> {
             if espaco
                 || flags & (4 | 8 | 16) != 0
                 || nome.is_empty()
-                || self.doc.bloco(&nome).is_some()
+                || self.blocos_lidos.contains(&nome.to_lowercase())
             {
                 if !espaco && !nome.is_empty() {
                     self.avisar(format!(
@@ -939,6 +943,7 @@ impl<'a> Leitor<'a> {
                 }
                 continue;
             }
+            self.blocos_lidos.insert(nome.to_lowercase());
             self.doc.blocos.push(Bloco {
                 anonimo: flags & 1 != 0,
                 nome,

@@ -51,16 +51,36 @@ pub(super) struct Fusao {
     contador: u128,
     nomes: HashSet<String>,
     anonimos: u32,
+    /// Posição em `doc.blocos` de cada bloco do composto, pelo nome em minúsculas: a busca por
+    /// nome (`Documento2D::bloco`) é linear e a fusão a faz a cada cota (milhares por vista).
+    indice_dos_blocos: HashMap<String, usize>,
 }
 
-/// Os nomes novos de uma fonte: bloco e estilo de cota.
+/// Os nomes novos de uma fonte: bloco e estilo de cota. Leva também a posição de cada bloco da
+/// fonte pelo nome (em minúsculas; o primeiro de cada nome vale, como em `Documento2D::bloco`),
+/// porque a busca linear por nome, feita a cada cota, tornava a fusão quadrática.
 #[derive(Default)]
 struct Mapa {
     blocos: HashMap<String, String>,
     estilos_de_cota: HashMap<String, String>,
+    posicao_na_fonte: HashMap<String, usize>,
 }
 
 impl Mapa {
+    fn da_fonte(d: &Documento2D) -> Self {
+        let mut posicao_na_fonte = HashMap::with_capacity(d.blocos.len());
+        for (i, b) in d.blocos.iter().enumerate() {
+            posicao_na_fonte.entry(b.nome.to_lowercase()).or_insert(i);
+        }
+        Mapa {
+            posicao_na_fonte,
+            ..Mapa::default()
+        }
+    }
+    /// A posição do bloco `nome` em `d.blocos` (a fonte de que o mapa saiu).
+    fn posicao(&self, nome: &str) -> Option<usize> {
+        self.posicao_na_fonte.get(&nome.to_lowercase()).copied()
+    }
     fn bloco(&self, nome: &str) -> Option<&String> {
         self.blocos.get(&nome.to_lowercase())
     }
@@ -104,7 +124,22 @@ impl Fusao {
             contador: 0,
             nomes,
             anonimos: 0,
+            indice_dos_blocos: HashMap::new(),
         }
+    }
+
+    /// O bloco do composto com este nome (sem diferença de caixa).
+    fn bloco_do_composto(&self, nome: &str) -> Option<&Bloco> {
+        let i = *self.indice_dos_blocos.get(&nome.to_lowercase())?;
+        self.doc.blocos.get(i)
+    }
+
+    /// Acrescenta o bloco ao composto (e ao índice). O primeiro de cada nome vale, como na busca.
+    fn acrescentar_bloco(&mut self, bloco: Bloco) {
+        self.indice_dos_blocos
+            .entry(bloco.nome.to_lowercase())
+            .or_insert(self.doc.blocos.len());
+        self.doc.blocos.push(bloco);
     }
 
     pub(super) fn avisar(&mut self, texto: impl Into<String>) {
@@ -265,7 +300,8 @@ impl Fusao {
     }
 
     fn nome_usado(&self, nome: &str) -> bool {
-        self.doc.bloco(nome).is_some() || self.nomes.contains(&nome.to_lowercase())
+        self.nomes.contains(&nome.to_lowercase())
+            || self.indice_dos_blocos.contains_key(&nome.to_lowercase())
     }
 
     /// Um nome anônimo novo com o prefixo do original (`*U12` -> `*U<n>`).
@@ -290,7 +326,7 @@ impl Fusao {
     }
 
     /// Que blocos de `d` as entidades alcançam: por inserção, por cota e pelas setas dos estilos.
-    fn alcance(d: &Documento2D, lista: &[Entidade2D]) -> Vec<bool> {
+    fn alcance(d: &Documento2D, mapa: &Mapa, lista: &[Entidade2D]) -> Vec<bool> {
         let mut vivo = vec![false; d.blocos.len()];
         let mut pilha: Vec<String> = Vec::new();
         let citar = |forma: &Forma2D, pilha: &mut Vec<String>| match forma {
@@ -316,7 +352,7 @@ impl Fusao {
             }
         }
         while let Some(nome) = pilha.pop() {
-            let Some(i) = d.blocos.iter().position(|b| mesmo_nome(&b.nome, &nome)) else {
+            let Some(i) = mapa.posicao(&nome) else {
                 continue;
             };
             if vivo[i] {
@@ -380,10 +416,7 @@ impl Fusao {
                 _ => {}
             }
         }
-        let dependencias: Vec<usize> = nomes
-            .iter()
-            .filter_map(|nome| d.blocos.iter().position(|b| mesmo_nome(&b.nome, nome)))
-            .collect();
+        let dependencias: Vec<usize> = nomes.iter().filter_map(|nome| mapa.posicao(nome)).collect();
         for j in dependencias {
             if vivo[j] {
                 self.mapear_bloco(d, j, vivo, cotas, ctx, mapa, estado);
@@ -395,7 +428,7 @@ impl Fusao {
         let nome = if anonimo {
             self.anonimo_novo(&original.nome)
         } else {
-            match self.doc.bloco(&original.nome) {
+            match self.bloco_do_composto(&original.nome) {
                 None => original.nome.clone(),
                 Some(existente) if mesmo_conteudo(existente, &copia) => original.nome.clone(),
                 Some(_) => {
@@ -411,11 +444,11 @@ impl Fusao {
         };
         mapa.blocos
             .insert(original.nome.to_lowercase(), nome.clone());
-        if self.doc.bloco(&nome).is_none() {
+        if self.bloco_do_composto(&nome).is_none() {
             self.nomes.insert(nome.to_lowercase());
             copia.nome = nome;
             self.registrar_ids(&mut copia.entidades);
-            self.doc.blocos.push(copia);
+            self.acrescentar_bloco(copia);
         }
     }
 
@@ -479,14 +512,14 @@ impl Fusao {
         mut lista: Vec<Entidade2D>,
         ctx: &Contexto<'_>,
     ) -> Vec<Entidade2D> {
-        let mut mapa = Mapa::default();
+        let mut mapa = Mapa::da_fonte(d);
         self.fundir_camadas(d, ctx.rotulo);
         self.fundir_tipos_de_linha(d, ctx.rotulo);
         self.fundir_estilos_de_texto(d, ctx.rotulo);
         let estilos_antes = self.doc.estilos_cota.len();
         self.fundir_estilos_de_cota(d, ctx, &mut mapa);
 
-        let vivo = Self::alcance(d, &lista);
+        let vivo = Self::alcance(d, &mapa, &lista);
         // Os blocos de cota: o desenho de cada cota é dela.
         let cotas: HashSet<String> = lista
             .iter()
@@ -505,7 +538,7 @@ impl Fusao {
             let Forma2D::Cota(c) = &mut e.forma else {
                 continue;
             };
-            let Some(origem) = d.bloco(&c.nome_bloco) else {
+            let Some(origem) = mapa.posicao(&c.nome_bloco).map(|i| &d.blocos[i]) else {
                 continue;
             };
             let mut copia = origem.clone();
@@ -516,7 +549,7 @@ impl Fusao {
             copia.nome = self.anonimo_novo("*D");
             copia.anonimo = true;
             c.nome_bloco = copia.nome.clone();
-            self.doc.blocos.push(copia);
+            self.acrescentar_bloco(copia);
         }
         self.preparar_entidades(&mut lista, &mapa, ctx, true, false);
         // A cota deslocada continua com o desenho que já tinha: só os pontos andaram.

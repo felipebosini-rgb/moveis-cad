@@ -1558,6 +1558,9 @@ impl<'a> Leitor<'a> {
                 37 => j.alvo.z = self.numero(k)?,
                 45 => j.altura_vista = self.numero(k)?,
                 51 => j.giro = self.numero(k)?,
+                90 => {
+                    j.travada = self.inteiro(k)? & super::gravacao::BIT_JANELA_TRAVADA != 0;
+                }
                 331 | 341 => self.ultima_congeladas.push(maiusculas(self.pares[k].valor)),
                 340 if aparar(self.pares[k].valor) != b"0" => {
                     self.ultimo_contorno = maiusculas(self.pares[k].valor);

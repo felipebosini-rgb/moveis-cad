@@ -32,6 +32,7 @@ use modelo::{
     Projeto, TipoDaVista, Vetor3D, data_valida,
 };
 
+use super::carimbo_empresa::CarimboDaEmpresa;
 use super::janela::{Retangulo, centro_vista_para_ponto, mover, redimensionar, tamanho_inicial};
 use crate::planta::{Cardinal, Mundo, QueMostrar};
 
@@ -141,11 +142,48 @@ pub fn criar_prancha(
     nome: &str,
     formato: FormatoDaPrancha,
 ) -> Result<Id<Prancha>, String> {
+    criar_prancha_com_carimbo(mundo, nome, formato, None)
+}
+
+/// Como [`criar_prancha`], e, se há **carimbo da empresa**, a prancha nova já nasce com ele (o
+/// bloco entra na tabela de blocos do desenho dela e `carimbo.modelo` passa a `Bloco`), no **mesmo
+/// passo** do desfazer. O que o carimbo traz de aviso (conflito de nome...) não existe aqui: o
+/// desenho da prancha nova está vazio.
+pub fn criar_prancha_com_carimbo(
+    mundo: &mut Mundo<'_>,
+    nome: &str,
+    formato: FormatoDaPrancha,
+    carimbo: Option<&CarimboDaEmpresa>,
+) -> Result<Id<Prancha>, String> {
     let nome = nome.trim();
     let numero = mundo.projeto.vista().proximo_numero_de_prancha();
     mundo.transacao("Nova prancha", |tx| {
-        tx.criar_prancha(Prancha::nova(nome, numero, formato))
+        let id = tx.criar_prancha(Prancha::nova(nome, numero, formato))?;
+        if let Some(c) = carimbo {
+            incorporar_na_prancha(tx, id, c.pacote())?;
+        }
+        Ok(id)
     })
+}
+
+/// Põe o carimbo no desenho da prancha e muda o modelo do carimbo para o bloco (dentro de uma
+/// transação). Devolve os avisos da incorporação.
+fn incorporar_na_prancha(
+    tx: &mut modelo::Tx<'_>,
+    prancha: Id<Prancha>,
+    pacote: &PacoteDoCarimbo,
+) -> Result<Vec<String>, modelo::Erro> {
+    let desenho = tx.garantir_desenho_da_prancha(prancha)?;
+    let incorporado = tx.alterar(desenho, |d: &mut Desenho2D| {
+        incorporar_carimbo(&mut d.documento, pacote)
+    })?;
+    let nome_do_bloco = incorporado.nome_do_bloco;
+    tx.alterar(prancha, |p: &mut Prancha| {
+        p.carimbo.modelo = ModeloDoCarimbo::Bloco {
+            nome: nome_do_bloco,
+        }
+    })?;
+    Ok(incorporado.avisos)
 }
 
 /// Renomeia a prancha (e o desenho dela, que leva o mesmo nome).
@@ -424,23 +462,13 @@ pub fn aplicar_carimbo_importado(
     mundo.transacao("Aplicar carimbo", |tx| {
         let mut avisos: Vec<String> = Vec::new();
         for (&id, nome_da_prancha) in pranchas.iter().zip(&nomes) {
-            let desenho = tx.garantir_desenho_da_prancha(id)?;
-            let incorporado = tx.alterar(desenho, |d: &mut Desenho2D| {
-                incorporar_carimbo(&mut d.documento, &pacote)
-            })?;
-            for a in incorporado.avisos {
+            for a in incorporar_na_prancha(tx, id, &pacote)? {
                 avisos.push(if varias {
                     format!("Prancha «{nome_da_prancha}»: {a}")
                 } else {
                     a
                 });
             }
-            let nome_do_bloco = incorporado.nome_do_bloco;
-            tx.alterar(id, |p: &mut Prancha| {
-                p.carimbo.modelo = ModeloDoCarimbo::Bloco {
-                    nome: nome_do_bloco,
-                }
-            })?;
         }
         Ok(CarimboAplicado {
             pranchas: pranchas.len(),

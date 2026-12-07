@@ -48,6 +48,7 @@
 //! guardadas no desenho livre da vista; as linhas geradas ficam só de leitura e capturam. Esc ou
 //! duplo clique fora da janela sai.
 
+pub mod carimbo_empresa;
 pub mod desenho2d;
 pub mod estado;
 pub mod janela;

@@ -1,0 +1,220 @@
+//! Vista nomeada (etapa 6A do CAD 2D): o que o seletor de vista da planta monta na hora passa
+//! a ser um objeto do projeto, com nome e escala própria.
+//!
+//! A vista **gravada** é só a *definição*: de que parte do modelo se gera e em que escala. As
+//! linhas da vista (paredes, móveis, cotas automáticas) são calculadas por `cad2d::vistas` e
+//! **nunca entram no arquivo**. O que o usuário desenha por cima (anotações, cotas à mão) é um
+//! [`Desenho2D`](crate::Desenho2D) cujo dono é a vista
+//! ([`DonoDesenho::Vista`](crate::DonoDesenho::Vista)): guarda só isso e acompanha a vista em
+//! toda prancha que a mostra.
+//!
+//! # Referências a objetos do modelo são soltas
+//!
+//! A definição cita a parede, o móvel, o ambiente ou o nível de que se gera a vista, mas o
+//! modelo **não exige que eles existam**. Apagar uma parede (ou um ambiente, em cascata) não
+//! apaga nem recusa a elevação dela: a vista passa a sair vazia, com o aviso
+//! `ObjetoInexistente` de `cad2d::vistas`, e desfazer a remoção traz a vista de volta sem mais
+//! nada. O contrário (cascata) apagaria sem querer as anotações que o usuário desenhou na
+//! vista. É a mesma ideia da ligação de cota solta (rastreio, etapa 4B, D13). Ver o rastreio,
+//! "Etapa 6A".
+
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+use crate::ambiente::{Ambiente, Parede};
+use crate::construcao::Nivel;
+use crate::geometria::PontoPlanta;
+use crate::id::Id;
+use crate::movel::Movel;
+
+/// As escalas de impressão aceitas, em denominadores (1:1, 1:2, 1:5, 1:10, 1:20, 1:25, 1:50,
+/// 1:75, 1:100, 1:200, 1:500). Qualquer outro valor é recusado ao criar e ao abrir o arquivo:
+/// uma escala absurda (1:0, 1:4 bilhões) esticaria texto, setas e cotas da vista.
+pub const ESCALAS_NORMALIZADAS: [u32; 11] = [1, 2, 5, 10, 20, 25, 50, 75, 100, 200, 500];
+
+/// Escala de impressão de uma vista (`1:denominador`), uma das [`ESCALAS_NORMALIZADAS`].
+///
+/// Pertence à vista (estilo Revit): a altura de texto, o tamanho das setas e o afastamento das
+/// cotas dependem dela. No JSON é o denominador, um número inteiro (`50` = 1:50); o que não é
+/// uma escala normalizada não abre.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct EscalaDaVista(u32);
+
+impl EscalaDaVista {
+    /// 1:50, a escala padrão da planta (a de `ParametrosVista::default`).
+    pub const PADRAO: EscalaDaVista = EscalaDaVista(50);
+
+    /// A escala `1:denominador`, se for uma das [`ESCALAS_NORMALIZADAS`].
+    pub fn nova(denominador: u32) -> Option<Self> {
+        ESCALAS_NORMALIZADAS
+            .contains(&denominador)
+            .then_some(EscalaDaVista(denominador))
+    }
+
+    /// O denominador (`50` para 1:50).
+    pub const fn denominador(self) -> u32 {
+        self.0
+    }
+
+    /// O denominador como decimal, para os parâmetros de `cad2d::vistas`.
+    pub fn como_f64(self) -> f64 {
+        f64::from(self.0)
+    }
+
+    /// O texto `1:50`.
+    pub fn rotulo(self) -> String {
+        format!("1:{}", self.0)
+    }
+}
+
+impl Default for EscalaDaVista {
+    fn default() -> Self {
+        Self::PADRAO
+    }
+}
+
+impl Serialize for EscalaDaVista {
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_u32(self.0)
+    }
+}
+
+impl<'de> Deserialize<'de> for EscalaDaVista {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let denominador = u32::deserialize(d)?;
+        Self::nova(denominador).ok_or_else(|| {
+            serde::de::Error::custom(format!(
+                "escala 1:{denominador} não aceita (as escalas são 1:1, 1:2, 1:5, 1:10, 1:20, \
+                 1:25, 1:50, 1:75, 1:100, 1:200 e 1:500)"
+            ))
+        })
+    }
+}
+
+/// De que parte do modelo se gera uma planta ou um corte (espelha `cad2d::vistas::Escopo`, que
+/// o `modelo` não pode importar).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "tipo", rename_all = "snake_case")]
+pub enum EscopoDaVista {
+    /// Um ambiente: as paredes, aberturas e móveis dele.
+    Ambiente { ambiente: Id<Ambiente> },
+    /// Um nível inteiro (`None` = o nível implícito, dos ambientes sem nível).
+    Nivel { nivel: Option<Id<Nivel>> },
+}
+
+/// Uma direção da bússola da planta (Norte = +Y do desenho). Espelha o `Cardinal` do seletor
+/// de vista da aba Planta.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DirecaoCardeal {
+    Norte,
+    Sul,
+    Leste,
+    Oeste,
+}
+
+/// Para que lado da linha o observador olha (espelha `cad2d::vistas::Olhar`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LadoDoOlhar {
+    /// Para a esquerda da linha (o lado `+n`).
+    ParaEsquerda,
+    /// Para a direita da linha (o lado `-n`).
+    ParaDireita,
+}
+
+/// O que a vista mostra (os mesmos parâmetros do seletor de vista da planta e de
+/// `cad2d::vistas`).
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "tipo", rename_all = "snake_case")]
+pub enum TipoDaVista {
+    /// A planta do escopo (`gerar_planta`).
+    Planta { escopo: EscopoDaVista },
+    /// A elevação de uma parede, **olhando para** `olhando_para` (Elevação Norte = o
+    /// observador olha para o norte). O lado da parede sai da direção quando a vista é
+    /// gerada, como no seletor.
+    Elevacao {
+        parede: Id<Parede>,
+        olhando_para: DirecaoCardeal,
+    },
+    /// O corte pelo plano vertical que passa por `de` e `ate` (na planta), no escopo dado.
+    Corte {
+        escopo: EscopoDaVista,
+        de: PontoPlanta,
+        ate: PontoPlanta,
+        olhar: LadoDoOlhar,
+    },
+    /// O detalhe de um móvel (frontal, superior e lateral).
+    Detalhe { movel: Id<Movel> },
+}
+
+impl TipoDaVista {
+    /// O nome do tipo, para listas e mensagens.
+    pub fn rotulo(&self) -> &'static str {
+        match self {
+            TipoDaVista::Planta { .. } => "Planta",
+            TipoDaVista::Elevacao { .. } => "Elevação",
+            TipoDaVista::Corte { .. } => "Corte",
+            TipoDaVista::Detalhe { .. } => "Detalhe de móvel",
+        }
+    }
+}
+
+/// Vista nomeada do projeto: "Planta baixa", "Elevação parede sul"...
+///
+/// Mora na tabela `vistas`. O desenho livre dela, se houver, é o
+/// [`Desenho2D`](crate::Desenho2D) de dono [`DonoDesenho::Vista`](crate::DonoDesenho::Vista)
+/// (no máximo um). Regras de validação: nome não vazio (até [`MAX_CARACTERES_DO_NOME`]
+/// caracteres, sem caractere de controle), escala normalizada (garantida pelo tipo) e pontos do
+/// corte finitos e dentro de [`COORDENADA_MAXIMA`](crate::COORDENADA_MAXIMA).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct DefinicaoDeVista {
+    pub nome: String,
+    pub escala: EscalaDaVista,
+    pub tipo: TipoDaVista,
+}
+
+impl DefinicaoDeVista {
+    pub fn nova(nome: impl Into<String>, escala: EscalaDaVista, tipo: TipoDaVista) -> Self {
+        DefinicaoDeVista {
+            nome: nome.into(),
+            escala,
+            tipo,
+        }
+    }
+}
+
+/// Teto de caracteres do nome de uma vista, de uma prancha e de um campo do carimbo (o nome é
+/// texto de usuário: sem teto, um arquivo hostil enchia a memória e o carimbo).
+pub const MAX_CARACTERES_DO_NOME: usize = 200;
+
+/// Quantas vistas um projeto aceita. Passando disso a validação recusa (arquivo hostil).
+pub const MAX_VISTAS: usize = 5_000;
+
+#[cfg(test)]
+mod testes {
+    use super::*;
+
+    #[test]
+    fn so_as_escalas_normalizadas_existem() {
+        for d in ESCALAS_NORMALIZADAS {
+            assert_eq!(EscalaDaVista::nova(d).unwrap().denominador(), d);
+        }
+        for d in [0, 3, 4, 49, 51, 1000, u32::MAX] {
+            assert!(EscalaDaVista::nova(d).is_none(), "{d}");
+        }
+        assert_eq!(EscalaDaVista::PADRAO.rotulo(), "1:50");
+    }
+
+    #[test]
+    fn escala_grava_como_numero_e_recusa_o_que_nao_e_escala() {
+        let e = EscalaDaVista::nova(25).unwrap();
+        assert_eq!(serde_json::to_string(&e).unwrap(), "25");
+        assert_eq!(serde_json::from_str::<EscalaDaVista>("25").unwrap(), e);
+        for ruim in ["0", "3", "-50", "50.5", "\"50\"", "null", "4294967296"] {
+            assert!(
+                serde_json::from_str::<EscalaDaVista>(ruim).is_err(),
+                "{ruim}"
+            );
+        }
+    }
+}

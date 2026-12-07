@@ -1,6 +1,7 @@
 //! Editar e inserir móveis paramétricos pela sessão: um passo de desfazer por edição.
 
 use catalogo::CatalogoDaEmpresa;
+use chapas::geometria::caixa_envolvente;
 use editor::exemplo::projeto_de_exemplo;
 use editor::movel::{ConteudoDoVao, MAXIMO_DE_PARTES};
 use editor::{
@@ -8,8 +9,8 @@ use editor::{
     PontoDePartida, Sessao,
 };
 use modelo::{
-    Base, Fundo, Id, ItemFerragem, JuncaoCaixa, Material, Medida, Movel, Projeto, RegraFuracao,
-    Sentido, Sobreposicao, Tamanho, TipoFrente, TipoMaterial,
+    Base, Fundo, Id, ItemFerragem, JuncaoCaixa, Material, Medida, Movel, Papel, Projeto,
+    RegraFuracao, Sentido, Sobreposicao, Tamanho, TipoFrente, TipoMaterial,
 };
 
 fn chapa(codigo: &str, nome: &str, espessura_mm: i32, veio: bool) -> Material {
@@ -765,4 +766,955 @@ fn juntar_vao_com_uma_porta_em_cada_parte_nao_deixa_duas_frentes_no_mesmo_vao() 
     // Desfazer devolve as duas portas.
     s.desfazer().unwrap();
     assert_eq!(s.parametros_do_movel(m).unwrap().frentes.len(), 2);
+}
+
+// ------------------------------------------------------------------ módulos novos
+
+/// As pendências do motor para o móvel agora (recalcula num passo, sem mudar nada).
+fn pendencias_do_motor(s: &mut Sessao, m: Id<Movel>) -> Vec<String> {
+    s.editar_movel(m, EdicaoDoMovel::Recalcular)
+        .unwrap()
+        .pendencias()
+        .iter()
+        .map(ToString::to_string)
+        .collect()
+}
+
+/// Os achados da verificação de fabricação que citam o móvel.
+fn achados_do_movel(s: &Sessao, m: Id<Movel>) -> Vec<chapas::Achado> {
+    chapas::verificar(s.projeto())
+        .into_iter()
+        .filter(|a| a.movel == Some(m))
+        .collect()
+}
+
+fn chapas_do_papel(s: &Sessao, m: Id<Movel>, papel: Papel) -> usize {
+    s.projeto()
+        .chapas_do_movel(m)
+        .filter(|(_, c)| c.papel == papel)
+        .count()
+}
+
+fn com_gaveteiro() -> (Sessao, Id<Movel>, CatalogoDaEmpresa) {
+    let mut s = Sessao::nova();
+    let c = catalogo();
+    let m = s
+        .inserir_movel_de_partida(&pedido(PontoDePartida::Gaveteiro), &c)
+        .unwrap();
+    (s, m, c)
+}
+
+#[test]
+fn todos_os_pontos_de_partida_saem_sem_pendencia_e_sem_erro_de_fabricacao() {
+    let c = catalogo();
+    for partida in PontoDePartida::TODOS {
+        let mut s = Sessao::nova();
+        let m = s.inserir_movel_de_partida(&pedido(partida), &c).unwrap();
+        assert!(
+            pendencias_do_motor(&mut s, m).is_empty(),
+            "{partida:?} nasceu com pendência"
+        );
+        let achados = achados_do_movel(&s, m);
+        let erros: Vec<_> = achados
+            .iter()
+            .filter(|a| a.nivel == chapas::verificacao::Nivel::Erro)
+            .collect();
+        assert!(erros.is_empty(), "{partida:?}: {erros:?}");
+        // O único aviso conhecido de fábrica é o da porta larga do basculante (decisão de
+        // produto em aberto, F2 da revisão do PR 40).
+        if partida != PontoDePartida::AereoBasculante {
+            assert!(achados.is_empty(), "{partida:?}: {achados:?}");
+        }
+    }
+}
+
+#[test]
+fn balcao_misto_tem_porta_e_gavetas_lado_a_lado_sem_sobreposicao() {
+    let c = catalogo();
+    let mut s = Sessao::nova();
+    let m = s
+        .inserir_movel_de_partida(&pedido(PontoDePartida::BalcaoMisto), &c)
+        .unwrap();
+    assert_eq!(chapas_do_papel(&s, m, Papel::Porta), 1);
+    assert_eq!(chapas_do_papel(&s, m, Papel::FrenteGaveta), 3);
+    assert_eq!(chapas_do_papel(&s, m, Papel::Divisoria), 1);
+    let x = |papel: Papel| -> Vec<(Medida, Medida)> {
+        s.projeto()
+            .chapas_do_movel(m)
+            .filter(|(_, ch)| ch.papel == papel)
+            .map(|(_, ch)| {
+                let b = caixa_envolvente(ch).unwrap();
+                (b.min[0], b.max[0])
+            })
+            .collect()
+    };
+    let porta = x(Papel::Porta)[0];
+    for gaveta in x(Papel::FrenteGaveta) {
+        assert!(porta.1 <= gaveta.0, "{porta:?} encosta em {gaveta:?}");
+    }
+}
+
+// ------------------------------------------------------------------ prateleira fixa
+
+#[test]
+fn prateleira_fixa_gera_a_peca_e_desfaz_e_refaz_num_passo_so() {
+    let (mut s, m, _c) = com_balcao();
+    s.editar_movel(m, EdicaoDoMovel::RemoverItem { no: 1 })
+        .unwrap();
+    assert_eq!(chapas_do_papel(&s, m, Papel::PrateleiraFixa), 0);
+    let antes = movel_receita(&s, m);
+    let passos = s.historico().passos_desfazer();
+
+    let r = s
+        .editar_movel(
+            m,
+            EdicaoDoMovel::PrateleiraFixa {
+                no: 0,
+                altura: Medida::de_decimos(3000),
+            },
+        )
+        .unwrap();
+    assert!(r.pendencias().is_empty(), "{:?}", r.pendencias());
+    assert_eq!(s.historico().passos_desfazer(), passos + 1);
+    assert_eq!(chapas_do_papel(&s, m, Papel::PrateleiraFixa), 1);
+    assert!(achados_do_movel(&s, m).is_empty());
+    let depois = movel_receita(&s, m);
+    s.projeto().validar().unwrap();
+
+    s.desfazer().unwrap();
+    assert_eq!(movel_receita(&s, m), antes);
+    assert_eq!(chapas_do_papel(&s, m, Papel::PrateleiraFixa), 0);
+    s.refazer().unwrap();
+    assert_eq!(movel_receita(&s, m), depois);
+    assert_eq!(chapas_do_papel(&s, m, Papel::PrateleiraFixa), 1);
+
+    // Duas prateleiras fixas no mesmo vão são aceitas.
+    s.editar_movel(
+        m,
+        EdicaoDoMovel::PrateleiraFixa {
+            no: 0,
+            altura: Medida::de_decimos(5000),
+        },
+    )
+    .unwrap();
+    assert_eq!(chapas_do_papel(&s, m, Papel::PrateleiraFixa), 2);
+    assert!(achados_do_movel(&s, m).is_empty());
+}
+
+#[test]
+fn prateleira_fixa_num_vao_com_regulaveis_e_recusada_sem_deixar_erro_no_vao() {
+    // O balcão de fábrica já nasce com 1 prateleira regulável no vão 0.
+    let (mut s, m, _c) = com_balcao();
+    let antes = s.projeto().clone();
+    let erro = s
+        .editar_movel(
+            m,
+            EdicaoDoMovel::PrateleiraFixa {
+                no: 0,
+                altura: Medida::de_decimos(3000),
+            },
+        )
+        .unwrap_err();
+    assert!(
+        matches!(erro, ErroEdicao::VaoOcupado { no: 0, .. }),
+        "{erro:?}"
+    );
+    assert!(erro.to_string().contains("reguláveis"), "{erro}");
+    assert!(
+        s.mensagem().contains("Não foi possível"),
+        "{}",
+        s.mensagem()
+    );
+    assert_eq!(*s.projeto(), antes, "a recusa não muda o projeto");
+    assert!(achados_do_movel(&s, m).is_empty());
+
+    // A ordem inversa: com a fixa no vão, as reguláveis são recusadas.
+    s.editar_movel(m, EdicaoDoMovel::RemoverItem { no: 1 })
+        .unwrap();
+    s.editar_movel(
+        m,
+        EdicaoDoMovel::PrateleiraFixa {
+            no: 0,
+            altura: Medida::de_decimos(3000),
+        },
+    )
+    .unwrap();
+    let erro = s
+        .editar_movel(
+            m,
+            EdicaoDoMovel::Prateleiras {
+                no: 0,
+                quantidade: 2,
+            },
+        )
+        .unwrap_err();
+    assert!(
+        matches!(erro, ErroEdicao::VaoOcupado { no: 0, .. }),
+        "{erro:?}"
+    );
+    assert!(erro.to_string().contains("fixa"), "{erro}");
+    // Tirar (0) continua valendo.
+    s.editar_movel(
+        m,
+        EdicaoDoMovel::Prateleiras {
+            no: 0,
+            quantidade: 0,
+        },
+    )
+    .unwrap();
+    assert!(achados_do_movel(&s, m).is_empty());
+}
+
+#[test]
+fn prateleira_fixa_outras_recusas() {
+    let (mut s, m, _c) = com_balcao();
+    s.editar_movel(m, EdicaoDoMovel::RemoverItem { no: 1 })
+        .unwrap();
+    let antes = s.projeto().clone();
+    for altura in [Medida::ZERO, Medida::de_decimos(-100)] {
+        assert!(matches!(
+            s.editar_movel(m, EdicaoDoMovel::PrateleiraFixa { no: 0, altura })
+                .unwrap_err(),
+            ErroEdicao::MedidaInvalida(_)
+        ));
+    }
+    assert_eq!(
+        s.editar_movel(
+            m,
+            EdicaoDoMovel::PrateleiraFixa {
+                no: 99,
+                altura: Medida::de_decimos(3000)
+            }
+        )
+        .unwrap_err(),
+        ErroEdicao::VaoInexistente(99)
+    );
+    assert_eq!(*s.projeto(), antes);
+    // Com gaveteiro no vão.
+    let (mut g, mg, _) = com_gaveteiro();
+    assert!(matches!(
+        g.editar_movel(
+            mg,
+            EdicaoDoMovel::PrateleiraFixa {
+                no: 0,
+                altura: Medida::de_decimos(3000)
+            }
+        )
+        .unwrap_err(),
+        ErroEdicao::VaoOcupado { no: 0, .. }
+    ));
+    // Vão dividido.
+    s.editar_movel(
+        m,
+        EdicaoDoMovel::DividirVao {
+            no: 0,
+            sentido: Sentido::Vertical,
+            partes: 2,
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        s.editar_movel(
+            m,
+            EdicaoDoMovel::PrateleiraFixa {
+                no: 0,
+                altura: Medida::de_decimos(3000)
+            }
+        )
+        .unwrap_err(),
+        ErroEdicao::VaoDividido(0)
+    );
+    // Uma das partes aceita.
+    let parte = s.parametros_do_movel(m).unwrap().vaos[1].no;
+    s.editar_movel(
+        m,
+        EdicaoDoMovel::PrateleiraFixa {
+            no: parte,
+            altura: Medida::de_decimos(3000),
+        },
+    )
+    .unwrap();
+    assert_eq!(chapas_do_papel(&s, m, Papel::PrateleiraFixa), 1);
+}
+
+#[test]
+fn prateleira_fixa_acima_do_vao_vira_pendencia_e_o_painel_mostra_a_altura() {
+    let (mut s, m, _c) = com_balcao();
+    s.editar_movel(m, EdicaoDoMovel::RemoverItem { no: 1 })
+        .unwrap();
+    let r = s
+        .editar_movel(
+            m,
+            EdicaoDoMovel::PrateleiraFixa {
+                no: 0,
+                altura: Medida::de_decimos(50000),
+            },
+        )
+        .unwrap();
+    assert_eq!(r.pendencias().len(), 1, "{:?}", r.pendencias());
+    assert_eq!(chapas_do_papel(&s, m, Papel::PrateleiraFixa), 0);
+    s.projeto().validar().unwrap();
+    s.editar_movel(
+        m,
+        EdicaoDoMovel::PrateleiraFixa {
+            no: 0,
+            altura: Medida::de_decimos(3000),
+        },
+    )
+    .unwrap();
+    let vaos = s.parametros_do_movel(m).unwrap().vaos;
+    let ConteudoDoVao::Livre(itens) = &vaos[0].conteudo else {
+        panic!()
+    };
+    assert_eq!(itens[0].1, "Prateleira fixa a 5000 mm");
+    assert_eq!(itens[1].1, "Prateleira fixa a 300 mm");
+}
+
+// ------------------------------------------------------------------ gavetas
+
+/// A altura (em Z) de cada chapa do papel, em ordem de índice de chave.
+fn alturas_do_papel(s: &Sessao, m: Id<Movel>, papel: Papel) -> Vec<Medida> {
+    let mut v: Vec<(u16, Medida)> = s
+        .projeto()
+        .chapas_do_movel(m)
+        .filter(|(_, c)| c.papel == papel)
+        .map(|(_, c)| {
+            let caixa = caixa_envolvente(c).unwrap();
+            (c.chave().unwrap().indice, caixa.max[2] - caixa.min[2])
+        })
+        .collect();
+    v.sort_by_key(|(i, _)| *i);
+    v.into_iter().map(|(_, h)| h).collect()
+}
+
+fn fixa(mm: i32) -> Tamanho {
+    Tamanho::Fixo(Medida::de_decimos(mm * 10))
+}
+
+fn altura_da_gaveta(indice: usize, altura: Tamanho) -> EdicaoDoMovel {
+    EdicaoDoMovel::AlturaFrenteGaveta {
+        vao: 0,
+        item: 1,
+        indice,
+        altura,
+    }
+}
+
+#[test]
+fn altura_da_frente_de_gaveta_aplica_preserva_as_outras_e_desfaz_e_refaz() {
+    let (mut s, m, _c) = com_gaveteiro();
+    let antes = movel_receita(&s, m);
+    let passos = s.historico().passos_desfazer();
+    let r = s.editar_movel(m, altura_da_gaveta(0, fixa(160))).unwrap();
+    assert!(r.pendencias().is_empty(), "{:?}", r.pendencias());
+    assert_eq!(s.historico().passos_desfazer(), passos + 1);
+    let (item, frentes) = s.parametros_do_movel(m).unwrap().vaos[0]
+        .frentes_do_gaveteiro
+        .clone()
+        .unwrap();
+    assert_eq!(item, 1);
+    assert_eq!(
+        frentes,
+        vec![fixa(160), Tamanho::Proporcao(1), Tamanho::Proporcao(2)]
+    );
+    // O que está no campo é o que foi gerado.
+    assert_eq!(
+        alturas_do_papel(&s, m, Papel::FrenteGaveta)[0],
+        Medida::de_decimos(1600)
+    );
+    let depois = movel_receita(&s, m);
+    s.projeto().validar().unwrap();
+
+    s.desfazer().unwrap();
+    assert_eq!(movel_receita(&s, m), antes);
+    s.refazer().unwrap();
+    assert_eq!(movel_receita(&s, m), depois);
+    assert_eq!(
+        alturas_do_papel(&s, m, Papel::FrenteGaveta)[0],
+        Medida::de_decimos(1600)
+    );
+
+    // Proporção nova também.
+    s.editar_movel(m, altura_da_gaveta(1, Tamanho::Proporcao(3)))
+        .unwrap();
+    assert_eq!(
+        s.parametros_do_movel(m).unwrap().vaos[0]
+            .frentes_do_gaveteiro
+            .clone()
+            .unwrap()
+            .1[1],
+        Tamanho::Proporcao(3)
+    );
+}
+
+#[test]
+fn altura_da_frente_de_gaveta_recusas_simples() {
+    let (mut s, m, _c) = com_gaveteiro();
+    let antes = s.projeto().clone();
+    assert!(matches!(
+        s.editar_movel(m, altura_da_gaveta(0, Tamanho::Proporcao(0)))
+            .unwrap_err(),
+        ErroEdicao::MedidaInvalida(_)
+    ));
+    for h in [Medida::ZERO, Medida::de_decimos(-10)] {
+        assert!(matches!(
+            s.editar_movel(m, altura_da_gaveta(0, Tamanho::Fixo(h)))
+                .unwrap_err(),
+            ErroEdicao::MedidaInvalida(_)
+        ));
+    }
+    let erro = s
+        .editar_movel(m, altura_da_gaveta(3, fixa(100)))
+        .unwrap_err();
+    assert_eq!(erro, ErroEdicao::GavetaInexistente(3));
+    assert_eq!(erro.to_string(), "o gaveteiro não tem a gaveta 4");
+    assert_eq!(
+        s.editar_movel(
+            m,
+            EdicaoDoMovel::AlturaFrenteGaveta {
+                vao: 0,
+                item: 77,
+                indice: 0,
+                altura: fixa(100)
+            }
+        )
+        .unwrap_err(),
+        ErroEdicao::ItemInexistente(77)
+    );
+    assert_eq!(
+        s.editar_movel(
+            m,
+            EdicaoDoMovel::AlturaFrenteGaveta {
+                vao: 55,
+                item: 1,
+                indice: 0,
+                altura: fixa(100)
+            }
+        )
+        .unwrap_err(),
+        ErroEdicao::VaoInexistente(55)
+    );
+    assert_eq!(*s.projeto(), antes);
+
+    // Vão dividido: o gaveteiro é do vão de dentro.
+    let (mut b, mb, _) = com_balcao();
+    b.editar_movel(
+        mb,
+        EdicaoDoMovel::DividirVao {
+            no: 0,
+            sentido: Sentido::Vertical,
+            partes: 2,
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        b.editar_movel(mb, altura_da_gaveta(0, fixa(100)))
+            .unwrap_err(),
+        ErroEdicao::VaoDividido(0)
+    );
+}
+
+#[test]
+fn alturas_de_gaveta_que_nao_cabem_sao_recusadas_com_a_conta_do_motor() {
+    let (mut s, m, _c) = com_gaveteiro();
+    // A primeira de 300 mm cabe (sobram 405 para as outras duas)...
+    s.editar_movel(m, altura_da_gaveta(0, fixa(300))).unwrap();
+    let antes = s.projeto().clone();
+    let passos = s.historico().passos_desfazer();
+    // ...a segunda de 400 mm deixaria a terceira (proporcional) sem espaço.
+    let erro = s
+        .editar_movel(m, altura_da_gaveta(1, fixa(400)))
+        .unwrap_err();
+    assert!(matches!(erro, ErroEdicao::GaveteiroNaoCabe(_)), "{erro:?}");
+    assert!(erro.to_string().contains("não cabe"), "{erro}");
+    assert!(
+        s.mensagem().contains("Não foi possível"),
+        "{}",
+        s.mensagem()
+    );
+    assert_eq!(*s.projeto(), antes, "a recusa não muda o projeto");
+    assert_eq!(s.historico().passos_desfazer(), passos);
+    // As frentes continuam todas geradas, com as caixas das gavetas.
+    assert_eq!(chapas_do_papel(&s, m, Papel::FrenteGaveta), 3);
+    assert!(pendencias_do_motor(&mut s, m).is_empty());
+
+    // Uma frente baixa demais para a caixa da gaveta (mínimo do padrão: 60 mm).
+    let erro = s
+        .editar_movel(m, altura_da_gaveta(1, fixa(30)))
+        .unwrap_err();
+    assert!(matches!(erro, ErroEdicao::GaveteiroNaoCabe(_)), "{erro:?}");
+    assert_eq!(chapas_do_papel(&s, m, Papel::FrenteGaveta), 3);
+}
+
+#[test]
+fn altura_fixa_que_o_motor_nao_respeitaria_e_recusada_para_o_campo_nao_mentir() {
+    let (mut s, m, _c) = com_gaveteiro();
+    s.editar_movel(m, altura_da_gaveta(0, fixa(150))).unwrap();
+    s.editar_movel(m, altura_da_gaveta(1, fixa(150))).unwrap();
+    let antes = s.projeto().clone();
+    // As três em 150: a última sairia com a sobra (411 mm), não com 150.
+    let erro = s
+        .editar_movel(m, altura_da_gaveta(2, fixa(150)))
+        .unwrap_err();
+    assert!(matches!(erro, ErroEdicao::GaveteiroNaoCabe(_)), "{erro:?}");
+    let frase = erro.to_string();
+    assert!(frase.contains("gaveta 3"), "{frase}");
+    assert!(frase.contains("proporcional"), "{frase}");
+    assert_eq!(*s.projeto(), antes);
+
+    // Toda fixa mas somando o espaço exato: o campo e a peça concordam, e é aceito.
+    let ultima = alturas_do_papel(&s, m, Papel::FrenteGaveta)[2];
+    s.editar_movel(m, altura_da_gaveta(2, Tamanho::Fixo(ultima)))
+        .unwrap();
+    assert_eq!(alturas_do_papel(&s, m, Papel::FrenteGaveta)[2], ultima);
+    s.projeto().validar().unwrap();
+}
+
+#[test]
+fn a_recusa_de_gaveta_que_nao_cabe_diz_qual_gaveta_ficou_baixa() {
+    let (mut s, m, _c) = com_gaveteiro();
+    let antes = s.projeto().clone();
+    // A primeira de 400 mm deixa as outras duas com 150 mm de frente e 60 mm de caixa: quem
+    // fica baixa demais é a gaveta 2 (a primeira a sofrer), não a que a pessoa editou.
+    let erro = s
+        .editar_movel(m, altura_da_gaveta(0, fixa(400)))
+        .unwrap_err();
+    let ErroEdicao::GaveteiroNaoCabe(frase) = &erro else {
+        panic!("{erro:?}")
+    };
+    assert!(frase.starts_with("a gaveta 2 não cabe no vão: "), "{frase}");
+    assert!(frase.contains("baixa demais"), "{frase}");
+    assert_eq!(*s.projeto(), antes);
+
+    // Editando a própria gaveta que fica baixa, a frase cita essa gaveta.
+    let erro = s
+        .editar_movel(m, altura_da_gaveta(1, fixa(30)))
+        .unwrap_err();
+    assert!(
+        erro.to_string().starts_with("a gaveta 2 não cabe"),
+        "{erro}"
+    );
+}
+
+#[test]
+fn a_recusa_cita_a_gaveta_que_passou_a_falhar_e_nao_uma_que_ja_estava_baixa() {
+    let (mut s, m, _c) = com_gaveteiro();
+    s.editar_movel(m, altura_da_gaveta(0, Tamanho::Proporcao(1)))
+        .unwrap();
+    s.editar_movel(m, altura_da_gaveta(1, Tamanho::Proporcao(3)))
+        .unwrap();
+    s.editar_movel(m, altura_da_gaveta(2, fixa(250))).unwrap();
+    // O móvel baixa: a gaveta 1 (proporcional) já fica sem caber, antes de qualquer edição.
+    s.editar_movel(
+        m,
+        EdicaoDoMovel::Dimensoes {
+            largura: None,
+            altura: Some(Medida::de_decimos(4600)),
+            profundidade: None,
+        },
+    )
+    .unwrap();
+    let antes = s.projeto().clone();
+    let erro = s
+        .editar_movel(m, altura_da_gaveta(2, fixa(350)))
+        .unwrap_err();
+    let ErroEdicao::GaveteiroNaoCabe(frase) = &erro else {
+        panic!("{erro:?}")
+    };
+    assert!(frase.starts_with("a gaveta 2 não cabe no vão: "), "{frase}");
+    assert_eq!(*s.projeto(), antes);
+}
+
+/// Põe um ajuste manual de +2 mm de comprimento na frente de gaveta `indice` do gaveteiro.
+fn com_ajuste_na_frente(s: Sessao, m: Id<Movel>, indice: u16) -> Sessao {
+    use modelo::{Ajuste, Alvo, Campo, Chave, Mudanca, Valor};
+    let mut projeto = s.projeto().clone();
+    let mut movel = projeto.obter(m).unwrap().clone();
+    movel.ajustes.push(Ajuste {
+        alvo: Alvo::Chapa(Chave::nova(1, Papel::FrenteGaveta, indice)),
+        mudanca: Mudanca::Medida {
+            campo: Campo::Comprimento,
+            valor: Valor::Somar(Medida::de_decimos(20)),
+        },
+    });
+    projeto
+        .transacao("ajuste", |tx| {
+            tx.substituir(m, movel)?;
+            Ok(())
+        })
+        .unwrap();
+    Sessao::com_projeto(projeto)
+}
+
+#[test]
+fn ajuste_manual_na_frente_nao_trava_a_edicao_das_gavetas() {
+    let (mut s, m, _c) = com_gaveteiro();
+    s.editar_movel(m, altura_da_gaveta(0, fixa(150))).unwrap();
+    let mut s = com_ajuste_na_frente(s, m, 0);
+    s.editar_movel(m, EdicaoDoMovel::Recalcular).unwrap();
+    // A frente sai com 152 mm por causa do ajuste, e as outras gavetas são proporcionais.
+    assert_eq!(
+        alturas_do_papel(&s, m, Papel::FrenteGaveta)[0],
+        Medida::de_decimos(1520)
+    );
+    s.editar_movel(m, altura_da_gaveta(1, Tamanho::Proporcao(2)))
+        .unwrap();
+    s.editar_movel(m, altura_da_gaveta(2, Tamanho::Proporcao(1)))
+        .unwrap();
+    // Mudar a própria gaveta ajustada também passa.
+    s.editar_movel(m, altura_da_gaveta(0, fixa(160))).unwrap();
+}
+
+#[test]
+fn com_todas_as_alturas_fixas_o_ajuste_manual_nao_vira_a_frase_da_sobra() {
+    // Todas fixas e somando o espaço exato: aceito, com ou sem ajuste.
+    let (mut s, m, _c) = com_gaveteiro();
+    s.editar_movel(m, altura_da_gaveta(0, fixa(150))).unwrap();
+    s.editar_movel(m, altura_da_gaveta(1, fixa(150))).unwrap();
+    let ultima = alturas_do_papel(&s, m, Papel::FrenteGaveta)[2];
+    s.editar_movel(m, altura_da_gaveta(2, Tamanho::Fixo(ultima)))
+        .unwrap();
+    let mut s = com_ajuste_na_frente(s, m, 0);
+    s.editar_movel(m, altura_da_gaveta(1, fixa(150))).unwrap();
+    // E a conferência da sobra continua valendo: 150 + 150 + 150 não soma o espaço.
+    let erro = s
+        .editar_movel(m, altura_da_gaveta(2, fixa(150)))
+        .unwrap_err();
+    assert!(erro.to_string().contains("gaveta 3"), "{erro}");
+    assert!(erro.to_string().contains("proporcional"), "{erro}");
+}
+
+#[test]
+fn copias_do_catalogo_de_uma_acao_recusada_saem_e_as_de_uma_aceita_ficam() {
+    let (mut s, _m, c) = com_balcao();
+    s.tomar_registros();
+    let antes = s.projeto().clone();
+    let (alterado, passos) = (s.alterado(), s.historico().passos_desfazer());
+
+    // Falhou depois de trazer a corrediça: ela sai, sem rastro na fila nem no histórico.
+    let r: Result<(), ErroEdicao> = s.desfazendo_copias_se_falhar(|s| {
+        s.trazer_item_do_catalogo(&c, "COR-45")?;
+        s.trazer_material_do_catalogo(&c, "MDF-M18")?;
+        Err(ErroEdicao::GavetasInvalidas(13))
+    });
+    assert_eq!(r, Err(ErroEdicao::GavetasInvalidas(13)));
+    assert_eq!(*s.projeto(), antes);
+    assert!(!s.tem_registros_pendentes());
+    assert_eq!(s.alterado(), alterado);
+    assert_eq!(s.historico().passos_desfazer(), passos);
+
+    // Deu certo: as cópias ficam e vão para o arquivo.
+    let cor = s
+        .desfazendo_copias_se_falhar(|s| s.trazer_item_do_catalogo(&c, "COR-45"))
+        .unwrap();
+    assert!(s.projeto().itens_ferragem().contem(cor));
+    assert!(s.tem_registros_pendentes());
+    assert!(s.alterado());
+
+    // O que o projeto já tinha não é tirado por uma falha: só a cópia nova.
+    s.tomar_registros();
+    let com_corredica = s.projeto().clone();
+    let r: Result<(), ErroEdicao> = s.desfazendo_copias_se_falhar(|s| {
+        assert_eq!(s.trazer_item_do_catalogo(&c, "COR-45")?, cor);
+        Err(ErroEdicao::MovelInexistente)
+    });
+    assert!(r.is_err());
+    assert_eq!(*s.projeto(), com_corredica);
+    s.projeto().validar().unwrap();
+}
+
+#[test]
+fn recusa_depois_de_edicao_aceita_nao_reverte_nada_e_o_desfazer_continua_valendo() {
+    let (mut s, m, c) = com_gaveteiro();
+    s.tomar_registros();
+    // Uma edição aceita seguida de um erro dentro de `f`, e uma cópia do catálogo no meio.
+    let r: Result<(), ErroEdicao> = s.desfazendo_copias_se_falhar(|s| {
+        s.trazer_item_do_catalogo(&c, "COR-45")?;
+        s.editar_movel(m, altura_da_gaveta(0, fixa(150)))?;
+        Err(ErroEdicao::MovelInexistente)
+    });
+    assert_eq!(r, Err(ErroEdicao::MovelInexistente));
+    // A edição aceita segue no projeto e no histórico, e a cópia que ela pode usar também.
+    assert_eq!(s.historico().passos_desfazer(), 2);
+    assert_eq!(
+        pedidas_e_geradas(&s, m).0[0],
+        fixa(150),
+        "a edição aceita fica"
+    );
+    assert!(s.tem_registros_pendentes());
+    s.projeto().validar().unwrap();
+
+    // Desfazer funciona (antes ficava travado em "o registro não confere") e refazer volta.
+    assert!(s.desfazer().is_some(), "{}", s.mensagem());
+    assert_ne!(pedidas_e_geradas(&s, m).0[0], fixa(150));
+    assert!(s.refazer().is_some(), "{}", s.mensagem());
+    assert_eq!(pedidas_e_geradas(&s, m).0[0], fixa(150));
+    assert!(s.desfazer().is_some(), "{}", s.mensagem());
+    s.projeto().validar().unwrap();
+}
+
+/// As alturas das frentes de gaveta que o painel recebe (a pedida e a da peça gerada).
+fn pedidas_e_geradas(s: &Sessao, m: Id<Movel>) -> (Vec<Tamanho>, Vec<Option<Medida>>) {
+    let v = &s.parametros_do_movel(m).unwrap().vaos[0];
+    (
+        v.frentes_do_gaveteiro.clone().unwrap().1,
+        v.alturas_geradas.clone(),
+    )
+}
+
+#[test]
+fn o_painel_recebe_a_altura_gerada_da_gaveta_mesmo_quando_ela_difere_da_pedida() {
+    let (mut s, m, _c) = com_gaveteiro();
+    s.editar_movel(m, altura_da_gaveta(0, fixa(150))).unwrap();
+    s.editar_movel(m, altura_da_gaveta(1, fixa(150))).unwrap();
+    let ultima = alturas_do_papel(&s, m, Papel::FrenteGaveta)[2];
+    s.editar_movel(m, altura_da_gaveta(2, Tamanho::Fixo(ultima)))
+        .unwrap();
+    // Aceito: o campo e a peça concordam.
+    let (pedidas, geradas) = pedidas_e_geradas(&s, m);
+    assert_eq!(pedidas[2], Tamanho::Fixo(ultima));
+    assert_eq!(
+        geradas,
+        vec![
+            Some(Medida::de_decimos(1500)),
+            Some(Medida::de_decimos(1500)),
+            Some(ultima)
+        ]
+    );
+
+    // A altura do móvel sobe: a gaveta 3 continua pedida em `ultima`, mas a peça fica maior.
+    s.editar_movel(
+        m,
+        EdicaoDoMovel::Dimensoes {
+            largura: None,
+            altura: Some(Medida::de_decimos(8000)),
+            profundidade: None,
+        },
+    )
+    .unwrap();
+    let (pedidas, geradas) = pedidas_e_geradas(&s, m);
+    assert_eq!(
+        pedidas[2],
+        Tamanho::Fixo(ultima),
+        "o pedido não muda sozinho"
+    );
+    let gerada = geradas[2].unwrap();
+    assert!(gerada > ultima, "{gerada} deveria passar de {ultima}");
+    assert_eq!(alturas_do_papel(&s, m, Papel::FrenteGaveta)[2], gerada);
+    assert_eq!(geradas[0], Some(Medida::de_decimos(1500)));
+
+    // Sem gaveteiro, a lista vem vazia.
+    let (mut b, mb, _) = com_balcao();
+    b.editar_movel(mb, EdicaoDoMovel::RemoverItem { no: 1 })
+        .unwrap();
+    assert!(
+        b.parametros_do_movel(mb).unwrap().vaos[0]
+            .alturas_geradas
+            .is_empty()
+    );
+}
+
+#[test]
+fn numero_de_gavetas_alem_do_que_cabe_e_recusado_dizendo_quantas_cabem() {
+    let (mut s, m, c) = com_balcao();
+    s.editar_movel(m, EdicaoDoMovel::RemoverItem { no: 1 })
+        .unwrap();
+    s.editar_movel(m, EdicaoDoMovel::RemoverFrente { no: 2 })
+        .unwrap();
+    let cor = s.trazer_item_do_catalogo(&c, "COR-45").unwrap();
+    let pedir = |n: u8| EdicaoDoMovel::AdicionarGaveteiro {
+        no: 0,
+        gavetas: n,
+        corredica: cor,
+        puxador: None,
+    };
+    let antes = s.projeto().clone();
+    let erro = s.editar_movel(m, pedir(12)).unwrap_err();
+    let ErroEdicao::GaveteiroNaoCabe(frase) = &erro else {
+        panic!("{erro:?}")
+    };
+    assert!(frase.contains("12 gavetas não cabem"), "{frase}");
+    assert!(frase.contains("no máximo"), "{frase}");
+    assert_eq!(*s.projeto(), antes, "a recusa não muda o projeto");
+    assert_eq!(chapas_do_papel(&s, m, Papel::FrenteGaveta), 0);
+
+    // O máximo que a frase diz é o que cabe, e uma a mais não cabe.
+    let max: u8 = frase
+        .split("no máximo ")
+        .nth(1)
+        .and_then(|r| r.split_whitespace().next())
+        .and_then(|n| n.parse().ok())
+        .unwrap_or_else(|| panic!("{frase}"));
+    assert!((3..12).contains(&max), "{max}");
+    assert!(s.editar_movel(m, pedir(max + 1)).is_err());
+    let r = s.editar_movel(m, pedir(max)).unwrap();
+    assert!(r.pendencias().is_empty(), "{:?}", r.pendencias());
+    assert_eq!(
+        chapas_do_papel(&s, m, Papel::FrenteGaveta),
+        usize::from(max)
+    );
+    assert_eq!(
+        chapas_do_papel(&s, m, Papel::LateralGaveta),
+        2 * usize::from(max)
+    );
+    assert!(
+        achados_do_movel(&s, m)
+            .iter()
+            .all(|a| a.nivel != chapas::verificacao::Nivel::Erro)
+    );
+    // Fora de 1 a 12 segue sendo a recusa de sempre.
+    s.desfazer().unwrap();
+    assert_eq!(
+        s.editar_movel(m, pedir(13)).unwrap_err(),
+        ErroEdicao::GavetasInvalidas(13)
+    );
+}
+
+// ------------------------------------------------------------------ inserir com medidas
+
+#[test]
+fn inserir_com_medidas_usa_as_medidas_num_passo_so() {
+    let c = catalogo();
+    let mut s = Sessao::nova();
+    let passos = s.historico().passos_desfazer();
+    let (m, r) = s
+        .inserir_movel_com_medidas(
+            &pedido(PontoDePartida::Balcao),
+            &c,
+            [
+                Some(Medida::de_decimos(12000)),
+                None,
+                Some(Medida::de_decimos(6000)),
+            ],
+        )
+        .unwrap();
+    assert!(r.pendencias().is_empty());
+    assert_eq!(s.mensagem(), "Inserido: Balcão");
+    let p = s.parametros_do_movel(m).unwrap();
+    assert_eq!(p.largura, Medida::de_decimos(12000));
+    assert_eq!(p.altura, Medida::de_decimos(7200), "a de fábrica");
+    assert_eq!(p.profundidade, Medida::de_decimos(6000));
+    assert_eq!(s.historico().passos_desfazer(), passos + 1);
+    s.desfazer().unwrap();
+    assert!(s.projeto().moveis().is_empty());
+}
+
+#[test]
+fn inserir_com_medidas_recusa_medida_zero_ou_negativa_sem_mudar_nada() {
+    let c = catalogo();
+    let mut s = Sessao::nova();
+    let antes = s.projeto().clone();
+    for ruim in [Medida::ZERO, Medida::de_decimos(-10)] {
+        for i in 0..3 {
+            let mut medidas = [None; 3];
+            medidas[i] = Some(ruim);
+            let erro = s
+                .inserir_movel_com_medidas(&pedido(PontoDePartida::Balcao), &c, medidas)
+                .unwrap_err();
+            assert!(matches!(erro, ErroEdicao::MedidaInvalida(_)), "{erro:?}");
+        }
+    }
+    assert_eq!(*s.projeto(), antes);
+}
+
+#[test]
+fn inserir_com_medidas_que_geram_pendencia_mostra_as_pendencias() {
+    let c = catalogo();
+    let mut s = Sessao::nova();
+    // O gaveteiro com 150 mm de altura: as frentes saem baixas demais para a caixa da gaveta.
+    let (m, r) = s
+        .inserir_movel_com_medidas(
+            &pedido(PontoDePartida::Gaveteiro),
+            &c,
+            [None, Some(Medida::de_decimos(1500)), None],
+        )
+        .unwrap();
+    assert!(!r.pendencias().is_empty());
+    let n = r.pendencias().len();
+    assert_eq!(
+        s.mensagem(),
+        format!(
+            "Inserido: Balcão gaveteiro: {n} {} do motor, veja no painel",
+            if n == 1 { "pendência" } else { "pendências" }
+        )
+    );
+    // São as mesmas que um recálculo mostra.
+    assert_eq!(pendencias_do_motor(&mut s, m).len(), n);
+    s.projeto().validar().unwrap();
+
+    // `inserir_movel_de_partida` (medidas de fábrica) devolve só o id, sem aviso.
+    let mut limpo = Sessao::nova();
+    limpo
+        .inserir_movel_de_partida(&pedido(PontoDePartida::Gaveteiro), &c)
+        .unwrap();
+    assert_eq!(limpo.mensagem(), "Inserido: Balcão gaveteiro");
+}
+
+// ------------------------------------------------------------------ corrediça
+
+/// O código da corrediça do primeiro gaveteiro da receita (em qualquer vão).
+fn corredica_do_movel(s: &Sessao, m: Id<Movel>) -> String {
+    fn procurar(v: &modelo::Vao) -> Option<Id<ItemFerragem>> {
+        match &v.conteudo {
+            modelo::Conteudo::Livre(itens) => itens.iter().find_map(|i| match i {
+                modelo::Item::Gaveteiro { corredica, .. } => Some(*corredica),
+                _ => None,
+            }),
+            modelo::Conteudo::Dividido { partes, .. } => {
+                partes.iter().find_map(|p| procurar(&p.vao))
+            }
+        }
+    }
+    let id = procurar(&movel_receita(s, m).interior).expect("sem gaveteiro");
+    s.projeto().obter(id).unwrap().codigo.clone()
+}
+
+#[test]
+fn a_insercao_usa_a_corredica_que_o_projeto_ja_tem_senao_a_primeira_do_catalogo() {
+    let mut c = catalogo();
+    c.itens
+        .insert(0, item("COR-BARATA", RegraFuracao::corredica_telescopica()));
+
+    // Projeto sem corrediça: a primeira do catálogo.
+    let mut s = Sessao::nova();
+    let m = s
+        .inserir_movel_de_partida(&pedido(PontoDePartida::Gaveteiro), &c)
+        .unwrap();
+    assert_eq!(corredica_do_movel(&s, m), "COR-BARATA");
+
+    // Projeto que já usa a COR-45 (por exemplo, posta pelo botão "Gaveteiro"): a mesma regra
+    // do botão, a do projeto, sem copiar outra corrediça.
+    let mut s = Sessao::nova();
+    s.trazer_item_do_catalogo(&c, "COR-45").unwrap();
+    let m = s
+        .inserir_movel_de_partida(&pedido(PontoDePartida::BalcaoMisto), &c)
+        .unwrap();
+    assert_eq!(corredica_do_movel(&s, m), "COR-45");
+    let corredicas = s
+        .projeto()
+        .itens_ferragem()
+        .iter()
+        .filter(|(_, i)| matches!(i.regra, RegraFuracao::CorredicaTelescopica(_)))
+        .count();
+    assert_eq!(corredicas, 1);
+}
+
+#[test]
+fn catalogo_sem_corredica_recusa_o_modulo_com_gavetas_e_nao_muda_nada() {
+    let mut c = catalogo();
+    c.itens
+        .retain(|i| !matches!(i.regra, RegraFuracao::CorredicaTelescopica(_)));
+    let mut s = Sessao::nova();
+    let antes = s.projeto().clone();
+    for partida in [PontoDePartida::Gaveteiro, PontoDePartida::BalcaoMisto] {
+        let erro = s
+            .inserir_movel_de_partida(&pedido(partida), &c)
+            .unwrap_err();
+        assert!(matches!(erro, ErroEdicao::Catalogo(_)), "{erro:?}");
+        assert!(erro.to_string().contains("corrediça"), "{erro}");
+    }
+    assert_eq!(*s.projeto(), antes);
+    // Os que não têm gavetas seguem entrando.
+    s.inserir_movel_de_partida(&pedido(PontoDePartida::Nicho), &c)
+        .unwrap();
 }

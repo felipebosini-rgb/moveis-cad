@@ -2735,6 +2735,676 @@ Revisão independente (Opus, 2026-12-07, `/mnt/project-files/cad2d-etapa5/revisa
 - Não foi possível dirigir a janela de verdade (Xvfb) nesta sessão: aba escondida e troca de vista
   foram verificadas por teste sem janela e com GPU de software.
 
+## Etapa 6A: vistas nomeadas, pranchas e formato v4 (parte 1: `modelo` e `arquivo`)
+
+Plano aprovado: `/mnt/project-files/cad2d-etapa6/plano-etapa6-texto.md`, seção "PR 6A". Esta é a
+**parte 1** (dados, validação, desfazer e arquivo). A parte 2 (exibição da prancha gerando as vistas
+com cache, desenho do carimbo, cota no estilo da vista, aceite 1:50 + 1:25) não está aqui. A tela
+(`editor`, `app`) não foi tocada; `cad2d` só teve um comentário. Código: `crates/modelo/src/vista.rs`,
+`crates/modelo/src/prancha.rs`, `Tx::*_em_cascata` em `transacao.rs`, validação em `validacao.rs`,
+conversão em `crates/arquivo/src/conversao.rs` (`de_3_para_4`). Testes: `modelo/tests/prancha_vista.rs`,
+`formato_v4.rs` (nos dois pacotes) e `arquivo/tests/conversao.rs`.
+
+### Decisões (numeradas, novas)
+
+1. **Vistas e pranchas são objetos do projeto**: duas tabelas novas, `vistas` (`DefinicaoDeVista`) e
+   `pranchas` (`Prancha`), com `Id`, passando por `Tx`, `Registro`, `Historico` e a validação como as
+   demais. Nada de caminho paralelo de desfazer.
+2. **A vista gravada é só a definição** (nome, escala, tipo e os parâmetros do seletor). As linhas
+   geradas nunca entram no arquivo. O que o usuário desenha por cima é um `Desenho2D` de dono novo
+   `DonoDesenho::Vista { vista }` (no máximo um por vista, criado quando se desenha:
+   `Tx::garantir_desenho_da_vista`), em coordenadas da própria vista. Reaproveita a diferença de
+   desenho da etapa 4A (mexer numa nota não copia o desenho). Isto derruba, **no dado**, a regra
+   "elevação, corte e detalhe somente leitura" da 5; a tela só muda na parte 2.
+3. **O conteúdo do papel é um `Desenho2D` de dono `DonoDesenho::Prancha { prancha }`** (no máximo um por
+   prancha), com uma `Folha` (a aberta) que leva as janelas, textos e linhas de papel. A `Prancha`
+   guarda só nome, número, formato, margens, carimbo e penas, **nunca linhas copiadas das vistas**.
+   Vantagem: janelas usam a diferença de desenho (arrastar uma janela custa o que ela pesa), o
+   DXF da prancha (6D) sai do mesmo documento. `Tx::criar_prancha` insere prancha e desenho inicial
+   no mesmo passo.
+4. **Referência de vista a objeto do modelo é solta.** A vista cita ambiente, nível, parede ou móvel,
+   mas a validação **não exige que existam**. Apagar uma parede (inclusive em cascata, ao apagar o
+   ambiente) não apaga nem recusa a elevação: ela sai vazia com o aviso `ObjetoInexistente` de
+   `cad2d::vistas`, e desfazer a remoção da parede traz a vista inteira sem mais nada. A alternativa
+   (cascata) apagaria sem querer as anotações do usuário. Mesma ideia da ligação de cota solta (D13
+   da 4B).
+5. **Apagar vista ou prancha** (decisão pedida pelo plano): `Tx::remover_vista_em_cascata` e
+   `remover_prancha_em_cascata` levam junto o desenho de dono delas. `Tx::remover` sozinho num objeto
+   que ainda tem desenho é **recusado** (o desenho ficaria sem dono: `dono.vista`/`dono.prancha` é
+   referência validada), sem rastro. As janelas de prancha que apontavam para a vista apagada **ficam
+   como estão**, com a referência solta; não há outro estado inválido possível. Tudo num passo só de
+   desfazer.
+6. **Janela apontando para vista inexistente é permitido no dado** (`Janela::vista` solta). A exibição
+   (parte 2) mostra só a borda com aviso. Janela sem vista (`None`) continua mostrando o modelo do
+   próprio desenho, como antes.
+7. **Escala própria**: `EscalaDaVista`, um número inteiro (denominador) que só existe se for 1, 2, 5, 10,
+   20, 25, 50, 75, 100, 200 ou 500 (`ESCALAS_NORMALIZADAS`); no JSON é o próprio número (`50`).
+   Qualquer outro valor (0, 3, 4 bilhões, texto, decimal) **não abre** o arquivo e não se constrói.
+   Sem escalas de ampliação (2:1): o plano não as lista.
+8. **Tipos que espelham o seletor** (o `modelo` não importa `cad2d`): `EscopoDaVista`
+   (ambiente ou nível), `DirecaoCardeal` e `LadoDoOlhar`. A **elevação grava a direção cardeal** (o lado
+   da parede sai dela na hora de gerar, como `olhar_da_elevacao` do seletor faz) e o **corte grava o
+   lado do olhar**. As opções do `ParametrosVista` (altura de corte, hachura, eixos, nomes, cotas) **não
+   são gravadas ainda**: a vista usa o padrão. Acrescentar um campo opcional depois é compatível.
+9. **Folha e margens.** Formato `Normalizado { serie A0..A4, orientacao }` ou `Personalizado { largura,
+   altura }` com **cada lado entre 50 e 5 000 mm** (`PAPEL_LADO_MINIMO`, `PAPEL_LADO_MAXIMO`; 5 m passa
+   de qualquer plotter comum; é o limite que a validação e a abertura do arquivo aplicam: folha
+   gigante é recusada). Margens NBR 10068 por padrão (`MargensDaPrancha::nbr_10068`): **25 mm à
+   esquerda** e **10 mm** nos outros lados em A0 e A1, **7 mm** em A2, A3 e A4; personalizada 25/10.
+   As margens são gravadas (o usuário pode mudá-las): finitas, não negativas e deixando pelo menos
+   10 mm de área útil em cada eixo. Origem do papel no canto inferior esquerdo, Y para cima.
+10. **Número da prancha**: inteiro maior que zero e **único** no projeto; ordena as pranchas. "Folha n de
+    N" é a posição por número entre as pranchas (números 1, 2 e 5 dão "1 de 3", "2 de 3", "3 de 3").
+    Trocar números entre pranchas na mesma transação vale: só o fim é validado.
+11. **Carimbo**: dados no modelo, **valores automáticos nunca gravados**. `Carimbo` guarda o modelo
+    (`AxiordosPadrao` ou `Bloco { nome }`, para a empresa trocar pelo dela), a revisão (`R00`), a data de
+    emissão opcional e os campos que o usuário preenche, por etiqueta. Os campos automáticos
+    (`CampoAutomatico`): projeto, cliente, endereço, responsável, data, escala das vistas, folha n de N,
+    revisão e **título (acrescentei: é o nome da prancha)**, calculados por `valores_automaticos` só a
+    partir do projeto. Escala: `1:50` se todas as vistas mostradas têm a mesma, `Indicadas` se há mais
+    de uma, vazio se nenhuma (janela sem vista ou com vista solta não conta). Data: a do carimbo ou
+    a de hoje, **informada por quem chama** (o modelo não tem relógio). Etiqueta de campo automático não
+    entra nos campos livres. `CAMPOS_DO_CARIMBO_PADRAO` lista os 12 atributos do carimbo padrão
+    Axiordos (9 automáticos mais desenhista, fase e observações). **O desenho do bloco (geometria) é da
+    parte 2.**
+12. **`Meta::endereco` e `Meta::responsavel`** (novos, opcionais, ausentes no JSON quando vazios): o
+    endereço e o responsável do carimbo não existiam no projeto.
+13. **`Janela::vista` e `Janela::travada`**: ausentes no JSON quando vazios, então nenhum arquivo antigo
+    muda ao ser regravado. A trava é **só dado nesta parte**: os comandos do `cad2d` (mover, apagar,
+    girar) ainda não a respeitam, e o DXF não grava o bit de trava; ficam para a parte 2 e o 6D.
+14. **Penas**: `Prancha::tabela_de_penas` é `Option<String>` (nome da tabela), só o campo, ausente quando
+    vazio. O 6B decide o que é a tabela.
+15. **Tetos** (arquivo hostil): nome de vista, prancha e etiqueta até 200 caracteres, sem caractere de
+    controle e sem ficar só em espaços; 5 000 vistas; 2 000 pranchas; revisão até 16 caracteres; 64 campos
+    livres de até 2 000 caracteres (quebra de linha só no valor); data `AAAA-MM-DD` de calendário
+    real (1900 a 2999). Vale na transação e na abertura.
+16. **.axarq v4**: `VERSAO_FORMATO = 4`. Conversão 3 → 4 (`de_3_para_4`, em cadeia, igual às anteriores):
+    só acrescenta as tabelas `vistas` e `pranchas` vazias e sobe a versão do `meta`; tudo o mais da
+    versão é opcional e ausente quando vazio, então os desenhos passam intactos (provado em teste
+    byte a byte). Falha sem mexer em nada se versão ou tabelas não batem.
+17. **Arquivo v4 em programa que só conhece até a 3**: já era recusado antes de olhar o resto, com a
+    versão do arquivo e a do programa e "atualize o programa para abrir"
+    (`ErroPacote::VersaoMaisNova`); nada é escrito. Provado com o `exemplo-v4.axarq` real, a lista
+    de conversões e o destino da versão anterior.
+18. **Diário de recuperação**: depende da versão (`versao_formato` no cabeçalho). Diário da versão 3 é
+    **guardado ao lado, intacto, e nunca aplicado** (como os da 1 e 2). Não converti: os registros de
+    alteração dos dados gerais (`Alteracao::Meta`) levam a versão do formato dentro, então um registro
+    v3 não confere com o projeto convertido. Teste novo em `recuperacao.rs`. **Substituída pela correção
+    I1 da revisão** (ver "Correções da revisão do PR 6A"): o diário v3 agora é convertido.
+19. **Arquivos de ouro**: nenhum `.axarq` de ouro nem pasta `vN/` existente foi regravado
+    (`exemplo-v3.axarq` continua com o mesmo SHA-256, conferido por teste). Os testes que gravavam
+    "o exemplo atual por cima" (`gravar_exemplo` do v3 no `arquivo`, `gravar_exemplo_v3` no `modelo`)
+    agora **recusam** (senão gravariam v4 por cima do v3). Os JSON do `modelo` (`projeto-v3.json`,
+    `registro-v3*.json`) ficam como estão e os testes os leem por `projeto_de_json_v3`, que faz em
+    memória a mesma conversão. Em `arquivo/tests/dados`, `projeto-completo.json` e
+    `registro-completo.json` (que são "a versão atual" dos testes, não ouro por versão) **passaram para
+    v4 (só a versão e as duas tabelas vazias)** e as cópias da versão 3 ficam em
+    `projeto-completo-v3.json` e `registro-completo-v3.json`. Exemplos novos: `exemplo-v4.axarq` e
+    `v4/` (gerados pelo código desta branch pelo teste `GRAVAR_EXEMPLO=1 ... --ignored`, que recusa se o
+    destino existe) e `projeto-v4.json`, `registro-v4.json`, `registro-v4-edicao.json` no `modelo`.
+    Não foi preciso gerar exemplo v3 novo: o `exemplo-v3.axarq` da main já cobre a conversão.
+20. **Chave repetida no JSON de uma tabela**: o `serde_json` fica com a **última** e não avisa (vale
+    para toda tabela do projeto, é anterior a esta etapa). Fixado em teste; não mudei porque exigiria
+    um leitor próprio de mapas. Ver Pendências.
+
+### Testes (os de aceite da parte 1)
+
+- Ida e volta do v4 sem perda: JSON (`formato_v4`, `modelo`) e `.axarq` real e pastas (`formato_v4`,
+  `arquivo`); toda variante dos tipos novos vai e volta.
+- v3 abre como v4: `exemplo-v3.axarq` e `v3/` (iguais ao esperado; só mudam a versão e as tabelas novas),
+  abrir, acrescentar prancha, salvar e reabrir.
+- Desfazer e refazer de cada operação (criar, renomear, mudar escala e tipo de vista; desenhar na
+  vista; criar prancha, formato, carimbo; criar, mover, travar e trocar a vista de uma janela; apagar
+  vista e prancha), de um arrasto de janela em grupo (um passo) e de sequências aleatórias
+  (proptest), sempre voltando ao estado exato e ao mesmo JSON.
+- Hostis: escala absurda, folha gigante ou minúscula (e NaN), nome vazio ou com controle, números e
+  ids repetidos, dois desenhos para o mesmo dono, dono inexistente, tetos, e 40 mutações de JSON
+  (sem pânico, todas recusadas).
+
+### Pendências e o que fica para a parte 2
+
+- **Feito na parte 2** (seção seguinte, decisões 21 a 30): exibição da prancha com cache por vista e versão, janela
+  sem vista, vista solta e fora da área, carimbo e moldura, cota na escala da vista, `Janela::travada`
+  nos comandos, teste de aceite 1:50 + 1:25 e medida de tempo da prancha A0. Fica para o 6C a tela tratar
+  a vista como editável (anotação por vista).
+- Chave repetida no JSON (decisão 20) e o `Projeto::validar` com vistas/pranchas em projeto enorme
+  (a validação completa percorre as duas tabelas e os donos de todos os desenhos; não medi).
+
+### [CONFERIR] com o Felipe
+
+1. As **margens da NBR 10068** (25 mm à esquerda; 10 mm em A0 e A1; 7 mm em A2, A3 e A4) foram postas
+   **de memória**, sem a norma à mão: conferir com a norma ou com a prancha que ele usa.
+2. O limite de **5 m** para a folha personalizada e os tetos de 5 000 vistas e 2 000 pranchas servem?
+3. Elevação grava **direção cardeal** (Norte, Sul...), e não "olhar para a esquerda/direita da
+   parede": se ele inverte a parede, a elevação "Sul" continua mostrando a face voltada para o sul.
+
+## Etapa 6A, parte 2: a prancha montada no `cad2d` (exibição, cache, carimbo, cota na escala da vista)
+
+Código: `crates/cad2d/src/prancha/` (`mod.rs`, `vista.rs`, `cache.rs`, `carimbo.rs`),
+`exibicao::ConteudoDaVista` e `Exibicao::montar_folha_com_vistas`, `vistas/estilo.rs`,
+`Contexto::na_escala_da_vista`, `Recusa::JanelaTravada`. Testes: `cad2d/tests/prancha_aceite.rs`
+(aceite), `prancha_hostil.rs`, `prancha_carimbo.rs`, `prancha_cache.rs`, `prancha_cota_da_vista.rs`,
+`prancha_janela_travada.rs`, `prancha_tempo.rs`. Sem tela: a aba Prancha é do 6C.
+
+### Decisões (continuação da numeração da parte 1)
+
+21. **`montar_prancha(projeto, prancha, versao, cache, opcoes)`** devolve uma `Exibicao` (as mesmas
+    primitivas da aba Planta e do futuro PDF) e uma lista de `AvisoDaPrancha` tipados; **nada é
+    gravado** (nem as linhas das vistas, nem a moldura, nem o carimbo). O único erro é a prancha não
+    existir; tudo o mais (vista apagada, alvo sumido, desenho da prancha ausente, número ruim) vira aviso.
+    A montagem reaproveita o percurso de `Exibicao::montar_folha` (recorte pelo retângulo ou pelo
+    contorno, giro, camadas congeladas só na janela, janela desligada, janela 1): só o **conteúdo** da
+    janela de vista muda, e vem do mapa `VistasDasJanelas` que `montar_prancha` monta.
+22. **A escala da janela de vista é a da vista, não a da janela.** Papel/modelo = `1/denominador`
+    (mm de papel por mm do modelo; o desenho da prancha é lido em mm); a `altura_vista` gravada na
+    janela (grupo 45 do VIEWPORT) é **ignorada** e não é exigida (janela criada sem ela funciona). Janela
+    que veio de um DXF com outra escala gravada continua valendo e mostra a vista na escala da vista,
+    com o aviso `EscalaDaJanelaDiferente` ("a escala gravada nela (1:100) não é a da vista (1:50)";
+    tolerância de 1 parte em mil). `centro_vista`, `alvo` e `giro` valem como no AutoCAD (o giro é em
+    torno do alvo; `centro_vista` é o ponto, já girado, que fica no meio da janela). Medido: a parede de
+    5000 mm mede 100,00 mm na janela 1:50 e 200,00 mm na 1:25 (altura 2700 mm: 108,00 mm).
+23. **Cache por vista e por versão**, chave = `(Id<DefinicaoDeVista>, versao, definição, limites,
+    opções da exibição)`. **Não existe contador de versão no `Projeto` nem no `Historico`**: o
+    `Historico::id_do_topo` identifica o passo do topo, mas é `None` com grupo aberto e não cobre
+    mudança por fora do histórico (abrir arquivo, recuperação). A chave mais barata e correta é a
+    **versão do modelo que quem chama informa** (um `u64` que sobe a cada aplicar, desfazer, refazer e
+    abrir): a sessão do editor já tem `Sessao::versao_do_projeto`, que a planta usa para os mesmos
+    caches. Conferir também a definição da vista e as opções é barato e pega quem esquece de subir a
+    versão ao mudar a vista. O cache guarda no máximo 16 vistas (`MAX_VISTAS_NO_CACHE`, a menos usada
+    sai), os documentos gerados e **as primitivas** (em mm do modelo, com a tolerância das curvas em mm
+    de papel levada ao modelo pela escala): a janela só as posiciona (escala, giro, deslocamento, recorte,
+    camadas congeladas), pelos mesmos tetos de `Montador::por`. A mesma vista em várias janelas, e a
+    prancha remontada sem mudança, não geram nada.
+24. **Janela fora da área visível não é gerada**: `OpcoesDaPrancha::area_visivel` (retângulo do papel
+    em mm); a janela que não o cruza mostra só a borda, **sem aviso** (`SituacaoDaJanela::ForaDaArea`), e a
+    vista nem entra no cache. Janela desligada e janela 1 também não pedem vista.
+25. **Hostis.** Janela sem vista: o modelo do próprio desenho da prancha, igual a antes da 6A (teste
+    compara com `Exibicao::montar_folha`). Vista apagada: borda e `VistaInexistente` ("Janela 3: A vista
+    não existe (foi apagada)."). Alvo sumido (parede da elevação, móvel do detalhe, ambiente ou nível da
+    planta e do corte) e elevação por um lado paralelo à parede (`CodigoDeAviso::VistaInvalida`, novo):
+    borda e `VistaIndisponivel`; **o desenho livre da vista também não aparece** (ficaria solto no ar),
+    e volta com o desfazer. Janela com vista numa montagem sem mapa (`Exibicao::montar_folha` pura): só a
+    borda, com aviso. Número absurdo (extremos finitos, NaN e infinito direto na exibição): nenhuma
+    primitiva com número não finito, sem travar. Escala absurda não existe no dado (decisão 7).
+    No máximo 20 avisos por vista entram nos da prancha (o resto vira "e mais N avisos").
+26. **O desenho livre da vista é lido na convenção da vista**: mm, `$LTSCALE` = denominador e estilo de
+    cota `AX-COTA` com `DIMSCALE` = denominador (`vistas::preparar_desenho_da_vista`, idempotente); se a vista
+    mudou de escala depois de a cota ser desenhada, a exibição a refaz na escala nova (o texto continua
+    com 2,5 mm de papel). As cotas dele **ligadas a objetos** (`AlvoDaLigacao::Objeto`) são religadas
+    (`religar_cotas`, com a projeção da vista) **na exibição**: a medida gravada no projeto não muda; quem
+    edita a vista (6C) grava a religação num passo de desfazer. Gerada e livre ficam em camadas e tabelas
+    próprias (a exibição de cada uma é independente: não há fusão de tabelas).
+27. **Cota à mão na vista**: `Contexto::na_escala_da_vista(n)`. A cota nova num desenho livre de vista usa
+    o estilo `AX-COTA` da vista (criado ou ajustado no próprio documento: altura de texto, setas e
+    afastamento em mm de papel multiplicados por n, como as cotas automáticas da etapa 4). O pedido
+    `Standard` ou vazio vira o estilo da vista; um estilo nomeado de propósito é respeitado. Recusa não deixa
+    rastro nem do preparo. Só a cota muda: a altura do texto comum vem de quem chama
+    (`vistas::papel_para_modelo(n, mm)`).
+28. **Carimbo padrão Axiordos**: quadro de 175 mm de largura e 52 mm de altura no canto inferior direito
+    da área útil, em quatro linhas de células com os 12 campos de `CAMPOS_DO_CARIMBO_PADRAO` (legenda de
+    1,8 mm no alto da célula e valor embaixo, 5 mm no projeto e no título e 3,5 mm nos outros). Valor
+    maior que a célula diminui até 55% da altura e depois é cortado com `...`; quebra de linha vira espaço.
+    Área útil menor que 100 x 70 mm: o carimbo não é desenhado (`CarimboNaoCabe`); a moldura sai sempre.
+    Moldura da área útil (0,5 mm) e contorno do papel (0,13 mm). Camadas `AX-PAPEL`, `AX-MOLDURA`,
+    `AX-CARIMBO`, `AX-CARIMBO-TEXTO`. Os valores são os de `valores_automaticos` (a data de hoje vem de
+    `OpcoesDaPrancha::hoje`; vazia, o campo fica vazio). **Carimbo `Bloco { nome }`**: usa o bloco de mesmo
+    nome (sem diferença de maiúsculas) da tabela de blocos do desenho da prancha, com a base encostada no
+    canto inferior direito da área útil; cada ATTDEF recebe o valor do campo de mesma etiqueta
+    (automático ou livre), o resto fica com o padrão do bloco. Sem o bloco: aviso `CarimboSemBloco` e nada
+    desenhado; bloco sem atributos: desenhado como está, com aviso. Desenho da prancha que não está em mm
+    (unidade diferente de 0 e 4): a moldura e o carimbo não são desenhados (`UnidadeDoPapel`).
+29. **`Janela::travada`**. Os comandos do `cad2d` **já não tocam em janelas**: `resolver_alvos` tira a janela
+    de todo comando (mover, girar, escalar, apagar...), e `apagar_entidades` recusa apagar janela
+    (`JanelasNaoSeApagam`). A única edição que mexe numa janela é a do **contorno de recorte** (a janela
+    acompanha a caixa dele). Janela travada: o `ajustar_janelas_do_contorno` a pula, e o **contorno dela é
+    tratado como entidade travada** nos comandos (`Situacao::JanelaTravada`), na alça e no apagar:
+    `Recusa::JanelaTravada` ("Destrave a janela antes"), com aviso quando só parte da seleção fica. Mudar o
+    nome ou apagar uma camada continua atualizando o nome em `camadas_congeladas` da janela travada (é
+    manutenção de referência, não mudança de enquadramento). O DXF ainda não grava o bit de trava (6D).
+30. **O que ficou fora, de propósito**: a tela (`editor`, `app`) não foi tocada; a planta continua tratando
+    elevação, corte e detalhe como somente leitura até o 6C; a espessura de linha das primitivas é em mm de
+    papel e não é escalada; sem corte (cull) das primitivas fora da janela (o recorte é metadado, como na
+    janela do AutoCAD).
+
+### Tempo (medido em release, `prancha_tempo.rs`)
+
+Prancha A0 paisagem (1189 x 841 mm) com a planta de 500 paredes e 5 000 móveis a 1:200, duas janelas da
+mesma vista (a geral e um detalhe), 227 496 primitivas, sem avisos:
+
+| | tempo |
+|---|---|
+| montagem **fria** (gera a vista, monta as primitivas dela, posiciona nas duas janelas, moldura e carimbo) | 1,2 a 1,5 s (cinco execuções: 1,18, 1,50, 1,28, 1,33 e 1,24 s) |
+| só gerar a vista e montar as primitivas dela (`gerar_vista`, parte da fria) | 1,21 e 1,32 s |
+| montagem **com cache** (mesma versão) | 21 a 26 ms (21,3, 21,6, 21,3, 25,9 e 25,5 ms) |
+
+Antes de guardar as primitivas no cache, a montagem "com cache" custava 1,3 s (só a geração, 0,46 s, era
+poupada): a janela repassava os documentos pelo montador. A fria é dominada pela geração da vista (as
+11 500 cotas e os blocos `*D`) e pelas primitivas dela; mexer num móvel regera a vista inteira (o cache é
+por vista, não por objeto). Em debug o teste pequeno (10 salas) roda em 0,2 s.
+
+### Para o 6B, 6C e 6D
+
+- **6C (tela Prancha)**: a janela de vista na tela, mover e redimensionar a janela (respeitando
+  `travada`), o seletor de vista editável (o desenho livre da vista como alvo das edições em elevação,
+  corte e detalhe: hoje `Planta::desenho_livre` devolve `None` fora da planta; o `executar_lote` já aceita
+  qualquer `Id<Desenho2D>`, falta passar `Contexto::na_escala_da_vista` e as coordenadas da vista),
+  captura de pontos sobre a vista gerada (a `VistaDaPrancha` guarda os documentos), gravar a religação das
+  cotas ligadas num passo de desfazer, chamar `montar_prancha` com `Sessao::versao_do_projeto` e a área
+  visível da tela.
+- **6B**: penas e `.ctb` (a espessura de linha das primitivas já é em centésimos de mm de papel), PDF.
+- **6D**: bit de trava no DXF, carimbo da empresa por DXF (o bloco do desenho da prancha), DXF da prancha.
+
+### [CONFERIR] com o Felipe (parte 2)
+
+1. As **medidas do carimbo padrão** (175 x 52 mm, quatro linhas, a ordem e a largura das células) foram
+   postas pelo programador: conferir com o carimbo que ele usa.
+2. A **escala da janela de vista vale a da vista** e a gravada na janela é ignorada, com aviso: é o que o
+   plano pede ("a escala pertence à vista"); confirmar que não quer o contrário (janela mandar e a vista
+   seguir).
+3. Vista cujo alvo sumiu **esconde as anotações** dela (em vez de mostrá-las soltas): confirmar.
+4. O cache guarda 16 vistas; o 6C pode querer mais com projeto grande (cada vista da prancha A0 de teste
+   tem cerca de 114 mil primitivas). Depois da revisão também há teto de 128 MiB estimados (ver
+   "Correções da revisão do PR 6A").
+
+## Correções da revisão do PR 6A
+
+Revisão independente do PR 6A (`revisao-pr6a.md`): veredito "mesclar após correções", nenhum bloqueante.
+Corrigidos aqui I1, I2, I3, M1, M2, M3, M4, M6, O2 e O3, cada um com teste no repositório (as sondas S01,
+S03, S04 e S02 foram portadas). M5 e os demais O* só estão registrados abaixo. Nenhum arquivo de ouro ou
+exemplo existente foi regravado e nenhuma dependência foi acrescentada.
+
+### O que mudou
+
+- **I1, diário de recuperação v3 convertido para v4** (`arquivo::conversao::CONVERSOES_DE_DIARIO`,
+  `recuperacao::ler_com_conversao`). Quem atualiza o programa depois de uma queda reabre a obra na
+  versão 4 e o trabalho não salvo volta. A conversão de 3 para 4 é em memória: troca `versao_formato`
+  3 por 4 nas alterações de `meta` de cada registro (`de_3_para_4_registro`) e leva o projeto de partida
+  do cabeçalho (projeto ainda sem arquivo) pela mesma `de_3_para_4` do `projeto.json`
+  (`de_3_para_4_base`). É uma lista em cadeia como a do pacote (`cadeia_de_diario`), mas só há a 3 para 4.
+  - **O original fica intacto ao lado** (`<diário>.outra-versao-<data>`, cópia sincronizada com o disco)
+    antes de a recuperação ser oferecida; aplicar regrava o diário na versão 4 e descartar o move de
+    lado como sempre. Se a cópia não sai, nada é oferecido e vale o comportamento antigo (guardado de
+    lado, nunca aplicado, com o aviso), então o diário nunca se perde. Uma recuperação que o usuário não
+    resolve gera uma cópia nova a cada abertura.
+  - **Mensagens**: conversão que falha (por exemplo um `meta` que diz outra versão dentro) ou diário
+    de versão sem conversão: com arquivo, `SituacaoRecuperacao::DeOutraVersaoDoFormato` como antes
+    (guardado intacto); projeto sem arquivo, o erro diz "escrita na versão N do formato ... e a
+    conversão para a 4 falhou (motivo); o arquivo não foi alterado" ou "este programa lê a 4 (sem
+    conversão do diário dessa versão)", em vez de "cabeçalho ilegível".
+  - **Diários das versões 1 e 2 continuam sem conversão** (guardados, nunca aplicados): os registros
+    deles carregam desenhos com `conteudo` (em vez de `documento`) e objetos sem `fase` e `nivel`, o que
+    não é barato nem pequeno; o precedente das migrações 1 para 2 e 2 para 3 era o mesmo. Fica para quem
+    precisar (a lista aceita a entrada `de: 2`).
+  - Testes: `crates/arquivo/tests/recuperacao_versao_anterior.rs` (com arquivo, sem arquivo, linha
+    estragada, descartar, conversão que falha, mensagem da versão sem conversão) e o diário v3 de ouro
+    `tests/dados/diario-v3.recuperacao` (gravado uma vez, sobre o `exemplo-v3.axarq`).
+- **I3, a chave do cache identifica o projeto**: `VersaoDoModelo { projeto: IdentidadeDoProjeto, numero }`
+  no lugar do `u64`; `IdentidadeDoProjeto::nova()` dá um número por instância do projeto (uma por sessão
+  do editor, por abertura do arquivo) e `de_numero(n)` serve a quem numera por conta própria. Contrato
+  documentado: **um cache por sessão** e `limpar()` ao trocar de projeto; compartilhar é seguro mas os
+  projetos se despejam. Prova: `cache_compartilhado_nao_serve_a_vista_de_outro_projeto` (sonda S03a: B
+  mostra 160 mm, não os 100 mm de A).
+- **I2, memória do cache**: o cache tem teto de bytes estimados além da contagem
+  (`MAX_BYTES_DO_CACHE` = 128 MiB, `CacheDeVistas::com_limites`), e `VistaDaPrancha` **deixou de
+  guardar** o `Documento2D` gerado e o desenho livre (só as primitivas). Quem precisa deles (a captura
+  de pontos do 6C) chama `gerar_documentos_da_vista`, que os gera sob demanda, fora do cache.
+  `Exibicao::bytes_estimados` e `VistaDaPrancha::bytes_estimados` fazem a conta (primitivas, pontos dos
+  polígonos, textos, avisos).
+  - **O teto**: a planta da meta da etapa (500 paredes e 5 000 móveis, 1:200, 113 724 primitivas) é
+    estimada em 23,2 MB por vista; o que se mediu de memória residente a mais por vista guardada caiu de
+    cerca de 187 MB para 50 a 65 MB (a estimativa fica abaixo do real porque o alocador não devolve o
+    heap do documento gerado, descartado após a geração). Com 128 MiB estimados cabem cinco dessas
+    plantas, uns 300 a 350 MB residentes no pior caso, contra os cerca de 3 GB do teto antigo (16 vistas
+    de 187 MB). Uma vista só, maior que o teto, fica guardada sozinha. O teto de **bytes** é duro depois
+    da montagem; durante uma montagem o cache pode passar dele até as vistas da prancha (M4).
+- **M4, prancha com mais vistas que a capacidade**: `montar_prancha` chama `comecar_montagem(n)` e
+  `encerrar_montagem()`; durante a montagem nada é despejado e a capacidade em número de vistas passa
+  a ser, no mínimo, `n` (as vistas da prancha). Com 17 vistas as montagens dão `(17, 0)`, `(0, 17)`,
+  `(0, 17)` (antes `(17, 0)` sempre). O orçamento de bytes manda no resto: se as vistas da prancha
+  somam mais que o teto, acertam as que couberem (teste com meio orçamento), em vez de nenhuma.
+- **M6, `vale()` coerente com `obter()`**: recebe `versao`, `limites` e `opcoes` e usa a mesma conferência
+  (`Entrada::confere`).
+- **M1, corte com início = fim**: o **dado continua aceito na validação** (recusar faria um arquivo com
+  esse corte deixar de abrir, e nenhuma tela o cria); em vez disso a vista fica `Indisponivel` (o aviso
+  sem objeto do corte, `NumeroNaoFinito`, conta como definição que não gera), então a janela mostra a
+  borda com `VistaIndisponivel` e as anotações ficam escondidas, como na decisão 25.
+- **M2, campo ESCALA**: `modelo::vistas_da_prancha` conta só a folha aberta (`folha_ativa`, senão a
+  primeira) e nela só as janelas ligadas que não são a janela 1, a regra da montagem.
+- **M3, carimbo de bloco que não cabe**: o bloco maior que a área útil é desenhado mesmo assim
+  (encostado no canto inferior direito; é o carimbo da empresa e esconder o que o usuário pôs seria
+  pior) e a montagem avisa `CarimboNaoCabe`, com o nome do bloco e as medidas. O 6D, que traz o carimbo
+  da empresa por DXF, herda isso.
+- **O2**: `Regras::situacao` testa camada desligada ou congelada antes de janela travada (o contorno
+  numa camada desligada volta a ficar fora da seleção).
+- **O3**: o pedido "STANDARD" (qualquer caixa) vira o estilo da vista, como "Standard".
+
+### Registrado, sem mudança
+
+- **M5, `projeto-completo.json` e `registro-completo.json` agora são v4** (versão 4 e as tabelas novas),
+  e as cópias do conteúdo v3 ficaram em `projeto-completo-v3.json` e `registro-completo-v3.json`, com o
+  mesmo SHA-256 da `main`. Não foi revertido. As subidas de versão anteriores fizeram o mesmo; a
+  aprovação do Felipe foi só para os dois `resumo.txt` dos quantitativos.
+- **O1, primeira gravação de um arquivo convertido**: não há aviso na abertura de que o arquivo será
+  gravado em v4 e não abrirá mais na versão anterior, e o `.bak` guarda o v3 só até a segunda gravação.
+  Vale para as conversões 1 para 2, 2 para 3 e 3 para 4. Sugestão da revisão para o 6C: copiar
+  `obra.v3.axarq` na primeira gravação depois de uma conversão (sem sobrescrever), ou avisar na tela.
+- **O4, `area_visivel` em mm com desenho da prancha em polegadas**: `cruza()` compara coordenadas da
+  janela, na unidade do desenho, com a área em mm. Só importa no 6D (prancha de DXF em polegadas).
+- **O5, hachura e texto comum no desenho livre da vista**: só a cota é ajustada à escala (decisão 27);
+  a escala do padrão de hachura e a altura do texto ficam com quem chama (`papel_para_modelo`, 6C).
+- **O6, centro da vista com giro**: `centro_vista` é o ponto **já girado** (convenção do AutoCAD); a
+  tela do 6C que centraliza a vista tem de girar o ponto antes de gravar.
+
+### Para o 6C
+
+- Criar uma `IdentidadeDoProjeto::nova()` junto com a `Sessao` e passar `VersaoDoModelo::nova(id, versao)`
+  a `montar_prancha`; `limpar()` o cache ao trocar de projeto. Chamar `gerar_documentos_da_vista` só
+  quando a captura de pontos precisar.
+- Os testes `prancha_*` do `cad2d` usam `versao(n)` (identidade 1 fixa) de `comum_prancha`.
+
+## Etapa 6B, parte 1 (penas e .ctb)
+
+Módulo `cad2d::penas` (sem tela, sem PDF; o PDF é a parte 2). Código em `crates/cad2d/src/penas/`:
+`mod.rs` (tipos, validação, `aplicar`), `prontas.rs`, `resolucao.rs`, `ctb.rs`.
+
+### O que entrega
+
+- `TabelaDePenas`: 255 penas (uma por cor ACI 1 a 255). `Pena` = cor de saída (`CorDaPena`: do objeto ou
+  fixa `0xRRGGBB`), espessura (`EspessuraDaPena`: do objeto, do objeto na série ABNT, ou `Mm`) e intensidade
+  0 a 100 (retícula, mistura com o branco). `serde` e `validar()`.
+- `TabelaDePenas::aplicar(CorExibicao, espessura_em_centésimos) -> TracoDeSaida` (RGB, espessura em mm de
+  papel entre 0,05 e 25, intensidade, ACI da pena usada) e `TracoDeSaida::rgb_com_intensidade()`.
+- Três prontas: "Axiordos ABNT" (padrão), "Monocromática", "Cores do desenho".
+- `resolver_tabela(Option<&str>, &[TabelaDePenas]) -> TabelaResolvida` (nome de `Prancha::tabela_de_penas`
+  contra as prontas e as da empresa; nunca falha; nome que não existe cai na padrão com aviso em português).
+- `ler_ctb(&[u8], nome) -> Result<LeituraCtb, ErroCtb>` (Rust puro, `miniz_oxide`), com
+  `RelatorioDaLeitura` (o que foi ignorado). `.stb` é recusado (`ErroCtb::ArquivoStb`). O gravador de `.ctb`
+  existe só nos testes (ida e volta).
+- `TabelasDaEmpresa` (serializável) e `validar()` dela; nome de pronta é reservado.
+
+### Decisões
+
+1. **Mora no `cad2d`, não no `modelo`.** A prancha grava só o nome (`tabela_de_penas`, já no `.axarq` v4);
+   a tabela é configuração da empresa. **A versão do `.axarq` não mudou.**
+2. **Ponta e canto sempre redondos** (`PONTA_REDONDA`, `CANTO_REDONDO`): constantes, não campos da pena. O
+   `end_style` e o `join_style` do `.ctb` são ignorados e contados no relatório.
+3. **Espessura 0 sai com 0,05 mm** (`ESPESSURA_MINIMA_MM`); máximo de saída 25 mm. O padrão para espessura
+   negativa (só chega se alguém montar a primitiva à mão) é 0,25 mm; espessura não finita numa pena (tabela
+   que não passou na validação) também sai 0,25 mm.
+4. **ByLayer, ByBlock e padrão já vêm resolvidos** pela exibição: `Primitiva::espessura` nunca é negativa
+   (`montador::resolver`: por camada pega a da camada, por bloco a de quem insere, negativa vale 0,25 mm) e a
+   cor vem como `CorExibicao` (índice ACI de 1 a 255, ou 0 com o RGB para cor verdadeira). O `aplicar` só
+   trata o caso defensivo.
+5. **A cor 7 do objeto sai preta** (no AutoCAD é "branco ou preto conforme o fundo"; a paleta da exibição a
+   dá branca). Cor verdadeira branca e a ACI 255 saem brancas.
+6. **Cor verdadeira usa a pena do ACI mais próximo** (distância euclidiana no RGB, empate no menor índice).
+7. **"Axiordos ABNT" usa `DoObjetoNaSerieAbnt`** (espessura do objeto levada ao valor mais próximo da série
+   0,13; 0,18; 0,25; 0,35; 0,50; 0,70; 1,00; 1,40; 2,00; empate vai para o mais fino) em vez de espessura por
+   cor, porque as camadas `AX-*` repetem cor com espessuras diferentes (cor 7: parede 0,50, texto 0,18,
+   piso 0,70; cor 8: hachura 0,13, laje 0,25). As espessuras das 14 camadas `AX-*` **já estão na série**
+   (teste `camadas_ax_ja_estao_na_serie_abnt`, que lê a tabela `CAMADAS` de `vistas`, agora `pub(crate)` e
+   reexportada só em teste); a tabela só arredonda o desenho livre do usuário. Mapeamento documentado em
+   `prontas.rs`.
+8. **Tabelas da empresa**: não existe configuração da empresa gravável no projeto, então só há o tipo
+   `TabelasDaEmpresa` e `resolver_tabela`. Gravar e carregar em pasta da empresa e importar `.ctb` para ela
+   ficam para o **6C**.
+9. **Leitor de `.ctb`**: cabeçalho de 60 bytes (48 de texto `PIAFILEVERSION_2.0,CTBVER1,compress\r\npmzlibcodec`
+   mais três `u32` little-endian: Adler-32 do corpo, tamanho do texto com o NUL final, tamanho do corpo) e
+   zlib. Formato conferido na documentação do `ezdxf` (nenhum código copiado). Limites: arquivo 4 MiB, texto
+   descompactado 4 MiB (a descompressão para no limite, então bomba não ocupa memória), 50 000 linhas, 8
+   níveis, 5 000 blocos. Tamanhos e Adler-32 do cabeçalho que não batem viram **aviso** no relatório, não
+   erro (o zlib já confere o próprio Adler-32). Erros tipados (`ErroCtb`), todos em português, nenhum pânico
+   (testes: arquivo cortado em cada byte, byte mexido, corpo aleatório e texto aleatório com `proptest`,
+   bomba de 16 MiB, chaves desbalanceadas, índices fora da faixa, valores NaN, negativos e absurdos,
+   UTF-8 inválido; este último mudou na parte 2: texto fora do UTF-8 é lido como Windows-1252, com aviso).
+10. **Dependência nova**: `miniz_oxide 0.9` (sem features padrão, `with-alloc`); já estava no `Cargo.lock`
+    (0.9.1, pela `flate2`), o lock só ganha a linha de uso no `cad2d`. Compila para `wasm32-unknown-unknown`.
+11. Vista da prancha, `Prancha::tabela_de_penas` e o PDF **não** foram tocados: ligar `resolver_tabela` e
+    `aplicar` ao PDF é a parte 2.
+
+### O que o leitor de `.ctb` ignora (e registra no relatório)
+
+Números de pena física e virtual, tipo de linha da pena, padrão de linha, preenchimento,
+ponta e canto, tons de cinza, `scale_factor` e `apply_factor`, unidade de exibição das espessuras, nomes da
+`aci_table`; cor ACI fixa (convertida pela paleta padrão), cor por camada ou bloco (lida como "do objeto") e
+retícula com a retícula desligada (`color_policy` sem o bit 0, valor 1, o *dither*: vale 100 %). O `mode_color`
+**passou a ser lido** na revisão do PR 46 (seção abaixo). Penas que faltam (menos de 255)
+ficam "do objeto" e são contadas.
+
+### [CONFERIR com .ctb real do Felipe]
+
+1. **Tudo do leitor** foi escrito pela documentação e testado com arquivos que o próprio teste grava: falta
+   abrir um `.ctb` de verdade (do AutoCAD dele) e comparar penas e relatório com a tela do AutoCAD.
+2. **Cabeçalho**: o texto tem sublinhado (`PIAFILEVERSION_2.0`), sem espaço; a ordem e a largura dos três
+   campos de 4 bytes.
+3. **Codificação do texto**: `.ctb` de AutoCAD em português pode vir em Windows-1252. **Resolvido na parte 2**:
+   o texto é lido como UTF-8 e, se não for UTF-8 válido, como Windows-1252, com aviso no relatório (o erro
+   `TextoNaoUtf8` deixou de existir). Falta só abrir um `.ctb` real em português.
+4. **`color` e `mode_color`**: `0xC2RRGGBB` é RGB fixo, `-1` e `0xC3FFFFFF` são "cor do objeto"; `0xC3` com índice
+   1 a 255 é lido como ACI (o `ezdxf` marca esse layout como incerto). Desde a revisão do PR 46 vale o
+   `mode_color` (o RGB verdadeiro) quando o `color` vem como ACI, e tipo desconhecido não recusa mais o arquivo
+   (ver "Correções da revisão do PR 46").
+5. **`lineweight`**: índice 0 é "espessura do objeto"; outro índice aponta a tabela `custom_lineweight_table`
+   (mm). Sem a tabela e com pena que a usa: erro (não há tabela padrão embutida).
+6. **`screen` e `color_policy`**: a retícula só vale se o **bit 0** (valor 1, `DITHERING_ON` no `ezdxf`) do
+   `color_policy` está ligado (ou se o campo não existe); o bit 1 (valor 2) é `GRAYSCALE_ON`, tons de cinza; conferir o efeito no AutoCAD dele.
+7. **Cor verdadeira numa tabela por cor** usa a pena do ACI mais próximo: conferir no AutoCAD dele.
+8. **Tabela "Axiordos ABNT"**: o mapeamento camada para espessura é do programador da 6A (a norma dá a série,
+   não a espessura de cada elemento); hachura e chapa saem pretas a 0,13 mm (sem retícula).
+
+### Pendências
+
+- **6C**: tela de configuração das tabelas da empresa (gravar `TabelasDaEmpresa` em JSON na pasta da empresa,
+  importar `.ctb`, mostrar o `RelatorioDaLeitura`), escolha da tabela na prancha (`Prancha::tabela_de_penas`) e
+  prévia com penas.
+- **Parte 2 (PDF)**: para cada traço, `resolver_tabela(prancha.tabela_de_penas.as_deref(), &da_empresa)` uma
+  vez e `tabela.aplicar(primitiva.cor, primitiva.espessura)` por traço; pontas e cantos redondos; mostrar o
+  `aviso` da resolução.
+
+## Etapa 6B, parte 2 (PDF)
+
+`cad2d::saida::pdf` gera o PDF da prancha montada: vetorial, no tamanho exato da folha, com as penas da tabela
+aplicadas, as camadas do desenho como camadas do PDF e o texto buscável. Sem commit, sem PR (a revisão decide).
+
+### O que entrega
+
+- **API** (`crates/cad2d/src/saida/pdf/mod.rs`): `gerar_pdf(&[PaginaDoPdf], &OpcoesDoPdf) -> Result<SaidaDoPdf, ErroDoPdf>`
+  (um PDF, uma página por prancha), `gerar_pdfs_separados` (um PDF por prancha). `PaginaDoPdf { prancha:
+  &ExibicaoDaPrancha, tabela: &TabelaDePenas }` (a tabela é por prancha; quem chama a acha com `resolver_tabela`).
+  `SaidaDoPdf { bytes, avisos: Vec<AvisoDoPdf { pagina: Option<usize>, mensagem }> }`. `OpcoesDoPdf { comprimir,
+  metadados: MetadadosDoPdf { titulo, autor, assunto, data: Option<DataDoPdf> } }`. Erros tipados: `SemPaginas`,
+  `FolhaInvalida { pagina, .. }`. Constantes: `PONTOS_POR_MM`, `MAXIMO_DA_FOLHA_MM` (5 080), `LIMITE_DE_COORDENADA_MM`
+  (1 000 000), `ERRO_MAXIMO_DAS_CURVAS_MM` (0,01).
+- **Arquivos**: `saida/pdf/{mod,pagina,curvas,glifos,texto,camadas}.rs`, `codificacao.rs` (Windows-1252, dois sentidos),
+  extração do layout das letras em `exibicao/desenho.rs` (`disposicao_do_texto`, `pub(crate)`), `penas/ctb.rs` (item 12).
+- **Testes**: `tests/saida_pdf_{aceite,geometria,ouro,tempo,exemplos}.rs`, extrator de teste à mão em
+  `tests/comum_pdf/mod.rs`, ouro em `tests/ouro_pdf/`. `scripts/validar_pdf.sh` (ferramentas externas, opcional).
+
+### Decisões
+
+1. **`pdf-writer 0.15` (MIT/Apache-2.0)**, prevista no plano aprovado da etapa 6. A crate não tem features
+   (o `default-features = false` do workspace não muda nada). Depende de `bitflags 2.13.2`, `itoa`, `memchr` e
+   `ryu`, **todas já no `Cargo.lock`**: o lock ganha só o pacote `pdf-writer` e a linha de uso no `cad2d`.
+   Compressão: `miniz_oxide` (já dependência do `cad2d`), zlib nível 6, `FlateDecode`. Nenhuma outra dependência,
+   nem de teste (o extrator é escrito à mão).
+2. **Tamanho e escala.** `MediaBox [0 0 L A]` em pontos (`1 mm = 72/25,4 pt`, 4 casas), origem no canto inferior
+   esquerdo (como a prancha). As coordenadas das primitivas (mm de papel) viram pontos direto, **sem `cm` de
+   escala**: espessura e tamanho no arquivo são em pontos, sem escala escondida. `ViewerPreferences /PrintScaling
+   /None`. Folha acima de 5 080 mm (limite do Acrobat) sai com aviso; folha não finita ou fora de 1 mm a 1 000 000 mm é
+   erro (revisão do PR 46, M1).
+3. **Números.** Coordenadas com 0,001 pt (0,00035 mm), espessura com 0,0001 pt, matrizes com 0,00001; sempre em
+   notação decimal (nunca `1e-5`: o PDF não aceita; o `ryu` só passa para expoente abaixo de 1e-5, e os
+   arredondamentos garantem o mínimo de 1e-5). Nada não finito chega ao arquivo (testado: nenhum `nan`/`inf`).
+4. **Curvas.** Arco e círculo viram Béziers cúbicas em pedaços de **até 90°** e, se o raio pedir, mais pedaços: o
+   desvio radial de uma Bézier de 90° é cerca de 2,72e-4 do raio e cai com a sexta potência do ângulo. O projeto
+   mira 0,0075 mm (folga para o arredondamento). Medido no PDF: raios de 0,05 a 4 000 mm, desvio ≤ 0,01 mm
+   (`saida_pdf_geometria.rs`); no módulo, raios de 0,001 a 100 000 mm. Máximo de 4 096 pedaços por arco.
+5. **Recorte de janela.** A montagem entrega o recorte como **dado** (`Primitiva::recorte`: retângulo e, às vezes,
+   polígono par-ímpar), então o PDF o aplica: `q`, `re W n` e, com polígono, `m l .. h W* n`; as primitivas seguidas
+   com o mesmo recorte dividem um só `q`. O `q` fica por fora e a camada por dentro (uma janela alterna muitas
+   camadas e um só recorte). Recorte não finito, sem área ou com polígono de menos de 3 pontos: a primitiva é
+   descartada, com aviso.
+6. **Penas.** Por primitiva: `tabela.aplicar(cor, espessura)` (com cache por cor/espessura: a cor verdadeira
+   procura o ACI mais próximo nos 255), cor de saída já com a intensidade (`rgb_com_intensidade`), espessura em pt,
+   ponta e canto redondos (`1 J 1 j` no começo da página, vindos das constantes da parte 1). Pena invisível
+   (intensidade 0) não sai: nem o traço, nem o preenchimento, nem o texto invisível, nem a camada (o OCG só nasce
+   se algo da camada sai). Preenchimento usa a cor da pena.
+7. **Agrupamento.** Traços seguidos com a mesma cor e espessura viram um caminho e um `S` (ponta redonda: o
+   resultado é o mesmo de um `S` por traço; um segmento que começa onde o anterior termina continua o subcaminho;
+   o caminho fecha a cada 2 000 operadores). `RG`, `rg` e `w` só saem quando mudam, e o gerador sabe que `Q`
+   devolve o estado do `q`. A ordem de desenho é preservada (nada de agrupar por camada: mudaria quem fica por
+   cima).
+8. **Texto: duas camadas.** (a) O que se vê é o **contorno** da letra, igual à tela. (b) Por cima, uma linha em
+   `3 Tr` (invisível) em **Helvetica** (Type1 base-14, `WinAnsiEncoding`, sem embutir fonte), na linha de base do
+   texto, corpo tal que a maiúscula (0,718 do corpo) tenha a altura do texto, esticada com `Tz` até a largura da
+   tinta; girada e espelhada pela matriz do texto. Larguras das letras: AFM da Helvetica (tabela no `texto.rs`);
+   um erro nelas só mexe no `Tz`. Texto vazio ou só de espaços não deixa linha invisível. Caractere fora da
+   WinAnsi vira `?` na linha invisível (espaço em branco de controle vira espaço) e o PDF avisa **uma vez** por
+   documento, com o primeiro caractere. Verificado com o `pdftotext` e com o pdf.js: `Cozinha ção º é Ø` sai certo.
+9. **Letras como formas reaproveitadas (decisão de desempenho).** A primeira versão desenhava o contorno de cada
+   letra no conteúdo: a A0 de 500 paredes e 5 000 móveis (130 mil letras) tinha **118 MB de conteúdo, 35 MB
+   comprimidos e 7,3 s** (6,5 s só de compressão). Agora cada caractere do documento é **um Form XObject**
+   (`glifos.rs`) com o contorno exato da Liberation Sans (as curvas de segundo grau da fonte viram Béziers
+   cúbicas sem perda: não há mais flecha de ligação em retas) e cada letra é `q 1 0 0 1 dx 0 cm /Gn Do Q` dentro da
+   matriz do trecho (uma por trecho). A posição das letras é a **mesma conta da tela**: `disposicao_do_texto`,
+   extraída de `contornos_por_letra` (que a usa agora; comportamento igual, testes da exibição passando). Teste:
+   as caixas das letras no PDF coincidem com as da tela a menos de 0,02 mm, com giro e espelhamento. Resultado: 16
+   MB de conteúdo, 2,5 MB comprimidos, 0,44 s. Uma letra é preenchida por vez (`f*` dentro da forma): letras que
+   se tocam não furam umas às outras. A cor é a do preenchimento no `Do`.
+10. **Camadas como OCG.** Uma camada, um grupo de conteúdo opcional (`/OCProperties`, `/D` com `/Order`),
+    chamado no conteúdo por `/OC /OCn BDC .. EMC` (o nome interno `OCn` não depende do nome da camada). O nome
+    vai como string do PDF (o `pdf-writer` escapa parênteses e barras); o nome mostrado é limpo: controle vira
+    espaço, aparado, 120 caracteres, vazio vira `(sem nome)`, colisões ganham ` (2)`, ` (3)`. A mesma camada em
+    várias páginas é **um** OCG (ordem da primeira aparição); `gerar_pdfs_separados` só leva as camadas de cada
+    prancha. Todos começam ligados (`BaseState ON`).
+11. **Bytes estáveis.** Ids fixos (catálogo 1, páginas 2, fonte 3, informação 4, OCGs, formas, depois página e
+    conteúdo de cada prancha); `HashMap` só para busca, nunca para percorrer; sem data (a menos que
+    `MetadadosDoPdf::data` seja dada: então `CreationDate` e `ModDate` em UTC), sem `/ID`. Tabela de referência
+    cruzada comum, PDF 1.7. Escrita "bonita" do `pdf-writer` (objetos legíveis; o peso está nos fluxos).
+12. **Leitor de `.ctb`**: texto que não é UTF-8 é decodificado como Windows-1252 (`0x80..=0x9F` por tabela
+    própria, o resto Latin-1; os cinco bytes sem uso viram o controle de mesmo número) e registra aviso no
+    relatório. A tabela mora em `codificacao.rs` e a saída em PDF a usa no outro sentido (WinAnsi).
+13. Os avisos da montagem (`ExibicaoDaPrancha::avisos`) **não** são repetidos no PDF: ficam com quem montou.
+
+### Testes
+
+- **Aceite (prancha de verdade, `saida_pdf_aceite.rs`)**: A3 com planta 1:50 e elevação 1:25 montada por
+  `montar_prancha`; lida pelo extrator, a parede de 5 000 mm mede **100,00 mm** na planta e **200,00 mm** na
+  elevação (tolerância 0,05 mm; as caixas coincidem com as das primitivas a menos de 0,002 mm), a altura da parede
+  108 mm, a folha é 420 x 297 mm, cada traço tem a cor e a espessura da pena (três tabelas prontas), as camadas
+  são os OCGs, o texto invisível tem a base e o corpo certos, mesma entrada dá os mesmos bytes, metadados,
+  várias pranchas num PDF ou um PDF por prancha.
+- **Geometria e hostis (`saida_pdf_geometria.rs`, 34 testes)**: agrupamento; ponto; caminho longo; círculo e arco
+  (erro e sentido); hachura com furo; intensidade; **255 penas** (espessura e cor de cada uma conferidas no
+  arquivo); pena invisível; cor verdadeira; sequência aleatória de 600 primitivas com recorte, camada e pena (o
+  extrator confere cada uma, `q`/`Q` e `BDC`/`EMC`); camadas estranhas (`""`, parênteses, barras, controle,
+  repetidas, nome de 100 mil caracteres); texto (acentos em WinAnsi, `Tz`, girado, espelhado, vazio, fora da
+  WinAnsi, número ruim, 25 000 letras); folhas **A0 a A4, retrato e paisagem**, no tamanho exato (mm e pt); A4 =
+  595,2756 x 841,8898 pt; folha de 5 000 mm; acima de 5 080 mm; folha inválida e lista vazia; prancha vazia;
+  NaN, infinito, 1e300 e recorte ruim; números minúsculos sem expoente; compressão; PDFs separados; data inválida.
+- **Ouro**: `tests/ouro_pdf/prancha_ouro.pdf` (A4, sem compressão) e `.conteudo.txt` (o conteúdo legível, para o
+  diff). **Mudar o ouro precisa de motivo registrado aqui**; regrava com `CAD2D_REGRAVAR_OURO=1`. Ouro novo,
+  criado nesta parte (motivo: primeiro ouro do PDF; nenhum ouro existente foi tocado).
+- **Extrator de teste** (`comum_pdf`): lê pela tabela de referência cruzada e confere cada posição, o `/Length`
+  de cada fluxo e a árvore de páginas; descomprime; interpreta `q Q cm w J j RG rg G g m l c h re W W* S s f f* B
+  b n BDC BMC EMC BT ET Tr Tz Tf Tm Tj Do` (recursivo nas formas); devolve caminhos em mm de papel.
+
+### Medidas (release, 4 núcleos)
+
+PDF de uma prancha **A0 com 500 paredes e 5 000 móveis** (planta 1:200 e um detalhe; 227 496 primitivas: 148 mil
+segmentos, 46 mil polígonos de 138 mil pontos, 33 mil textos de 130 mil letras): **0,42 a 0,45 s** com compressão
+(0,14 s sem), 2,5 MB (16 MB de conteúdo). A meta era 2 s. A montagem da prancha é à parte (`prancha_tempo.rs`).
+`cargo test -p cad2d --release --test saida_pdf_tempo -- --ignored --nocapture`.
+
+### Validação externa (só ferramentas locais, fora do projeto)
+
+`qpdf` não estava instalado e o `apt` não o achou; o `pip install pikepdf` (que traz o qpdf dentro) funcionou:
+`check_pdf_syntax()` sem nenhum problema no ouro e nos três exemplos, 53 fluxos decodificados, camadas e
+`PrintScaling /None` lidos. `pdfinfo` e `pdftotext` (poppler): folha, metadados e acentos certos. **pdf.js 4**
+(`npm install pdfjs-dist`, Node 22): abre, lê as camadas e o texto (`Cozinha ção º é Ø`, `ELEVAÇÃO`). `pdftoppm`
+rende a prancha e confere o recorte, a hachura com furo, o texto girado e o arco. Nada disso entra no projeto e
+nenhum teste do cargo depende disso (`scripts/validar_pdf.sh` roda o que existir).
+
+### [CONFERIR] com o Felipe
+
+1. **Abrir os PDFs de exemplo** no leitor que ele usa (Acrobat, navegador, o do plotter/gráfica): camadas
+   ligam e desligam, imprimir "tamanho real" sai 1:1 (`PrintScaling /None`), o retângulo de seleção cai sobre as
+   letras ao buscar/copiar texto. O retângulo depende das larguras da Helvetica contra a Liberation Sans do
+   contorno; se ficar torto, ajustar `Tz`.
+2. **Pena de intensidade 0 não sai nem como texto de busca.** Se ele quiser o texto buscável mesmo com a pena
+   apagada, é uma mudança de uma linha.
+3. **`PrintScaling /None`**: alguns leitores/plotters ignoram. Conferir no plotter real.
+4. **PDF/A**, **fonte embutida** (para o texto copiado sair com a fonte da tela) e **imagens** não existem: só se
+   a gráfica ou a prefeitura pedir.
+5. **Folha acima de 5 080 mm** sai com aviso (limite do Acrobat); outros leitores podem recusar.
+6. **Cor 7 do objeto sai preta e cor verdadeira usa a pena do ACI mais próximo** (da parte 1): conferir o efeito no
+   PDF contra o AutoCAD dele.
+7. **`.ctb` em Windows-1252**: item 12; conferir com um `.ctb` real em português.
+
+### Pendências
+
+- **6C**: tela de exportação (escolher pranchas, tabela, um PDF ou vários, metadados e data de hoje do relógio
+  local: o `cad2d` não tem relógio), mostrar os `AvisoDoPdf`, gravar o arquivo.
+- **6D**: DXF/DWG da prancha e a conferência com plotter real.
+- O arquivo de exemplo da prancha do cliente (carimbo da empresa) ainda não foi gerado por este caminho.
+
+## Correções da revisão do PR 46
+
+Revisão independente do PR 46 (etapa 6B, penas, `.ctb` e PDF; `revisao-pr46.md`): veredito "mesclar após
+correções", nenhum bloqueante. Corrigidos aqui I1, I2, M1 a M8, O1, O2 e O3, cada um com teste que falhava
+antes (conferido rodando os testes novos sobre o código do `HEAD`: 8 testes de PDF e 4 de `.ctb` falham lá e
+passam aqui; M8 só mudou texto, e o teste novo do bit trava o comportamento). **O ouro do PDF não mudou**
+(`prancha_ouro.pdf` e `.conteudo.txt` iguais byte a byte: a prancha do ouro não tem arco com ângulo fora de 0 a
+360, recorte sem área, texto com espaço nas pontas nem largura zero). Nenhuma dependência nova.
+
+### O que mudou
+
+| Achado | O que foi feito | Onde | Teste |
+|---|---|---|---|
+| **I1** arco com ângulos finitos e opostos e enormes escrevia `NaN` | os ângulos entram em 0 a 360° (`rem_euclid`) antes da subtração; varredura não finita (não deve ocorrer) descarta a primitiva e conta em "descartadas". **Guarda central**: todo número do conteúdo passa por `seguro` (`coord`, `cinco_casas`, `tres_casas`, `canal`, espessura, `Tz`): o que não é finito (ou estoura o `f32`) sai como `0` e a página avisa a contagem | `saida/pdf/pagina.rs` | `arco_com_angulos_finitos_e_enormes_nao_escreve_nan` (7 pares extremos: sem `nan`/`inf`, sem aviso, desvio radial ≤ 0,01 mm), `numeros_ruins_nunca_chegam_ao_arquivo` (arco `-1e308..1e308`, ângulo `NaN` e `inf`), `o_guarda_central_troca_numero_nao_finito_por_zero_e_conta` |
+| **I2** `.ctb` ignorava `mode_color` | regra do `ezdxf`: `color` "do objeto" manda; senão vale o `mode_color` (RGB verdadeiro, `0xC2`) se for inteiro de 32 bits de tipo conhecido; senão o `color`. Quando o `mode_color` manda no lugar de um `color` diferente, ou é ilegível, o relatório avisa; `mode_color` saiu da lista de ignorados. Documentado na doc do módulo, **[CONFERIR com .ctb real do Felipe]** | `penas/ctb.rs` (`cor_da_pena`, `decodificar_cor`) | `mode_color_e_o_rgb_real_quando_o_color_vem_como_aci` (`color=0xC30000FA`, `mode_color=0xC2FF8000` dá `0xFF8000`), `mode_color_igual_ao_color_ausente_ou_ruim_nao_muda_nada` |
+| **M1** folha enorme ou minúscula gerava `MediaBox` com `inf` ou 0 | `FolhaInvalida` fora de `MINIMO_DA_FOLHA_MM` (1 mm) a `LIMITE_DE_COORDENADA_MM` (1 000 000 mm); de 5 080 mm até esse teto continua só aviso. A mensagem do erro diz a faixa | `saida/pdf/mod.rs` (`validar_folhas`) | `folha_fora_da_faixa_util_e_erro_e_nunca_vira_media_box_com_inf_ou_zero` (0,5, 0,999, 1e-9, 1e300, 2e38, `f64::MAX`, 1 000 000,5 recusadas nas duas funções; 1 mm e 1 000 000 mm saem com `MediaBox` finita) |
+| **M2** recorte com `min == max` aceito | `>=` na conferência, com o aviso "sem área" existente | `pagina.rs` (`recorte_serve`) | `recorte_com_min_igual_a_max_e_sem_area_e_descartado_com_aviso`, `recorte_com_min_igual_a_max_nao_serve` |
+| **M3** texto invisível deslocado com espaços nas pontas | os espaços das duas pontas saem antes de medir e de escrever (a tinta, e a largura que o `Tz` leva a ela, começa na primeira letra com tinta, como em `disposicao_do_texto`) | `pagina.rs`, `texto.rs` (`sem_espacos_das_pontas`) | `texto_invisivel_sem_os_espacos_das_pontas_alinha_com_a_tinta` (mesmos bytes, `Tz` e matriz de `"  com espaço  "` e `"com espaço"`), `espacos_das_pontas_saem` |
+| **M4** soma `u32` das larguras estourava | `largura_da_linha` soma em `u64`; o texto invisível para nas mesmas 10 000 letras do visível (`MAXIMO_DE_LETRAS`, agora `pub(crate)`) | `texto.rs`, `pagina.rs`, `exibicao/desenho.rs` | `texto_muito_longo_nao_estoura_a_soma_e_para_nas_10000_letras_do_visivel` (4,3 milhões de `@`), `largura_da_linha_nao_estoura_com_texto_enorme`, `so_as_primeiras_letras_entram` |
+| **M5** tipo de cor desconhecido recusava o `.ctb` | pena cai em "cor do objeto" e o relatório avisa a contagem ("tipo de cor desconhecido no color e no mode_color"); com `mode_color` de tipo conhecido, ele resolve. `color` que não é número ou não cabe em 32 bits continua erro | `ctb.rs` | `tipo_de_cor_desconhecido_nao_recusa_o_arquivo`; `valores_absurdos_sao_erro_tipado` (o caso `305419896` saiu da lista de erros) |
+| **M6** valor com "apêndice" recusava o `.ctb` | na análise do texto, valor que não começa com aspas e termina em `)` é cortado no primeiro espaço (como o `ezdxf`, issue 1069), com aviso de contagem; texto entre aspas não é tocado. [CONFERIR com .ctb real: em que campo o AutoCAD grava isso] | `ctb.rs` (`sem_apendice`, `analisar`) | `valor_com_apendice_e_lido_com_aviso` (tabela de espessuras, `screen`, `lineweight`; descrição com `)` intacta; lixo sem número continua erro) |
+| **M7** ouro do PDF sem `-text` | `crates/cad2d/tests/ouro_pdf/** -text` no `.gitattributes`, com o comentário dos outros ouros | `.gitattributes` | conferido com `git check-attr` (`text: unset`) |
+| **M8** documentação do bit do `color_policy` | o `ezdxf` diz `DITHERING_ON = 1` (bit 0) e `GRAYSCALE_ON = 2` (bit 1): o **código estava certo** (`p & 1`), o texto errado. Corrigidos a doc do módulo e este rastreio ("bit 0, valor 1, o *dither*") | `ctb.rs`, este arquivo | `so_o_bit_0_do_color_policy_liga_a_reticula` (política 0, 1, 2 e 3) |
+| **O1** texto de largura 0 gerava matriz singular | texto com largura ≤ 0 é pulado (letras e texto invisível): não há tinta para ver nem para buscar, e a tela também não desenha nada | `pagina.rs` | `texto_de_largura_zero_nao_gera_matriz_singular_nem_linha_invisivel` |
+| **O2** data de metadados aceitava 31/02 | confere o dia pelo mês e pelo ano bissexto (`dias_do_mes`) | `mod.rs` | `data_com_dia_que_nao_existe_no_mes_e_ignorada_com_aviso` (31/02, 31/04, 29/02/2026, 29/02/1900 recusadas; 29/02/2024 e 29/02/2000 aceitas) |
+| **O3** teste do `.conteudo.txt` passava calado | falta do arquivo faz o teste falhar com mensagem (só se isenta ao regravar o ouro, enquanto o arquivo ainda não existe) | `tests/saida_pdf_ouro.rs` | `o_conteudo_do_ouro_acompanha_o_pdf` |
+
+### Decisões
+
+1. **A guarda central usa um contador por thread** (`thread_local`), porque os conversores de número são funções
+   livres usadas em dezenas de pontos; zera ao começar cada página e vira aviso em `encerrar`. O caminho normal
+   nunca a aciona (os ângulos e as coordenadas são conferidos antes); ela existe para que um `NaN` nunca mais chegue
+   ao arquivo se um caso novo escapar.
+2. **I1 muda a conta dos ângulos com valores enormes**: o arco de `1e300` graus deixa de ser "curva sem sentido igual
+   à da tela" e passa a ser o arco do ângulo reduzido a 0 a 360°. Para ângulos comuns o
+   resultado é o mesmo (o ouro não mudou).
+3. **M3 tira os espaços da busca e da cópia** nas pontas do texto: quem copia `"  ab  "` do PDF recebe `ab`.
+4. **M1 usa o teto de 1 000 000 mm** (o mesmo `LIMITE_DE_COORDENADA_MM`) e não os 5 080 mm do Acrobat, para não
+   recusar quem já gerava folhas grandes com o aviso.
+
+### Registrado, sem mudança (O4 a O8 e dúvidas)
+
+- **O4** O extrator de teste acha `stream` e `endobj` por busca de bytes (`tests/comum_pdf/mod.rs`): uma camada
+  chamada `stream` ou `endobj` o desmontaria. Só afeta os testes. Sugestão: procurar `stream` depois do `>>` do
+  dicionário.
+- **O5** `color_policy` sem *dither* anula a retícula (`ctb.rs`): segue a nota do AutoCAD, mas é [CONFERIR] com um
+  `Screening 50%.ctb` de fábrica; se estiver errado, as tabelas "Screening xx%" sairiam cheias.
+- **O6** A série ABNT não é monotônica perto de zero (espessura 0 do objeto sai 0,05 mm; 0,05 mm sai 0,13 mm).
+  Conforme o plano.
+- **O7** Pena de intensidade 0 é omitida, não pintada de branco (perde o efeito de mascarar o que está por baixo).
+- **O8** A Helvetica não tem `/Widths`: válido em PDF 1.7 (base-14); PDF/A ou 2.0 vão exigir as larguras ou fonte
+  embutida.
+- **O1 (parte)** Texto de altura 1e-4 mm arredonda a matriz pelo valor absoluto (`cinco_casas`) e distorce a letra:
+  inofensivo nos leitores testados, não tratado (só a matriz singular foi).
+- **M6**: não se sabe em qual campo o AutoCAD grava o apêndice; se for só em `linepattern_size` (que o leitor já
+  ignora), o impacto é nulo.
+
 ## Entidades que o leitor não lê
 
 Entram na lista de "Entidades não lidas nesta versão (tipo: quantidade)" dos avisos e não são

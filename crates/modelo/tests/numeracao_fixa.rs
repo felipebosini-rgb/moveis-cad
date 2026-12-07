@@ -343,7 +343,7 @@ fn ler(nome: &str) -> String {
 #[test]
 fn arquivo_de_antes_da_numeracao_fixa_abre_e_e_numerado_como_o_exemplo_de_hoje() {
     let mut antigo: Projeto =
-        serde_json::from_str(&ler("projeto-v3-antes-da-numeracao-fixa.json")).expect("abre");
+        comum::projeto_de_json_v3(&ler("projeto-v3-antes-da-numeracao-fixa.json"));
     assert!(antigo.ambientes().iter().all(|(_, a)| a.codigo == 0));
     assert!(antigo.chapas().iter().all(|(_, c)| c.numero == 0));
     assert!(

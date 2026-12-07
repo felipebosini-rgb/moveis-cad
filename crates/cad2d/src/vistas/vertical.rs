@@ -84,7 +84,7 @@ fn formatar_escala(e: f64) -> String {
     }
 }
 
-fn retangulo(x0: f64, z0: f64, x1: f64, z1: f64) -> [P; 4] {
+pub(super) fn retangulo(x0: f64, z0: f64, x1: f64, z1: f64) -> [P; 4] {
     [(x0, z0), (x1, z0), (x1, z1), (x0, z1)]
 }
 
@@ -283,7 +283,7 @@ fn movel_na_elevacao(
     Some((h.0, z.0, h.1, z.1, visivel))
 }
 
-fn e_frente(p: &Papel) -> bool {
+pub(super) fn e_frente(p: &Papel) -> bool {
     matches!(p, Papel::Porta | Papel::FrenteGaveta | Papel::FrenteFixa)
 }
 

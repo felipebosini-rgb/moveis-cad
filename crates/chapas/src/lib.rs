@@ -17,7 +17,8 @@
 //! - [`aplicacao`]: o resultado aplicado ao projeto por transação ([`recalcular_movel`]) e a
 //!   simulação ([`comparar_movel`]).
 //! - [`livre`]: [`aplicar_ferragem`] no móvel livre.
-//! - [`pontos_de_partida`]: balcão, aéreo e torre.
+//! - [`pontos_de_partida`]: as receitas de partida da biblioteca (balcão, aéreo, torre, gaveteiro,
+//!   balcão misto, aéreo basculante, nicho e balcão de pia).
 //!
 //! # Geometria do móvel
 //!

@@ -13,6 +13,7 @@ export { Exportacao, LinhaExportacao, EdicaoPerfil } from "exportacao.slint";
 import { TelaImportacao, ImportacaoUi, LinhaImpUi } from "importacao.slint";
 import { TelaCatalogo, CatalogoUi, LinhaCatUi } from "catalogo.slint";
 import { TelaInserir, InserirUi, CampoInserirUi } from "inserir.slint";
+import { TelaElevacao } from "edicao_movel.slint";
 import { PainelDoMovel, MovelUi, BotaoMovelUi, LinhaMovelUi, SecaoMovelUi } from "movel.slint";
 
 // A tela de importação conversa com o Rust por esta global.
@@ -155,7 +156,7 @@ export component Janela inherits Window {
     out property <bool> planta-linha-com-foco: linha-entrada.has-focus;
     // Os botões da paleta, o menu Editar e Desenhar falam com a planta (e não com o 3D) quando
     // ela é a vista que recebe o teclado.
-    property <bool> modo-planta: root.dividida ? linha-entrada.has-focus : root.aba-ativa == 0;
+    property <bool> modo-planta: !root.edicao-ativa && (root.dividida ? linha-entrada.has-focus : root.aba-ativa == 0);
     // Quantas linhas o histórico de mensagens da planta está rolado para cima (0: no fim).
     property <int> planta-rolagem: 0;
     // Altura do rodapé da planta: mensagens (4 linhas), linha de comando e barra de modos.
@@ -194,6 +195,16 @@ export component Janela inherits Window {
     // Tamanho da vista 3D em pixels físicos (a textura é desenhada nesse tamanho).
     out property <int> vista-largura: vista.width / 1phx;
     out property <int> vista-altura: vista.height / 1phx;
+    // Edição do móvel: a elevação frontal toma a metade esquerda da área de vistas (no lugar da
+    // Planta) e o 3D, a direita. As abas Planta/3D e o Dividir ficam desabilitados.
+    in property <bool> edicao-ativa;
+    in property <bool> pode-editar-movel;
+    in property <image> elevacao-textura;
+    in property <[string]> elevacao-trechos;
+    in property <int> elevacao-trecho;
+    in property <string> elevacao-texto-frentes: "Ocultar frentes";
+    out property <int> elevacao-largura: elevacao.largura;
+    out property <int> elevacao-altura: elevacao.altura;
     // Tamanho da área da planta em pixels físicos (a textura 2D é desenhada nesse tamanho).
     out property <int> planta-largura: planta-quadro.width / 1phx;
     out property <int> planta-altura: planta-quadro.height / 1phx;
@@ -218,6 +229,13 @@ export component Janela inherits Window {
     callback planta-escolher-opcao(string);
     // Um comando da planta pelo nome lógico do ícone (menus Editar e Desenhar).
     callback planta-executar(string);
+    // Edição do móvel: entrar, concluir, aba de trecho, frentes, ponteiro e roda da elevação.
+    callback editar-movel();
+    callback concluir-edicao();
+    callback elevacao-escolher-trecho(int);
+    callback elevacao-alternar-frentes();
+    callback elevacao-ponteiro(int, int, float, float, bool, bool, bool);
+    callback elevacao-roda(float, float, float);
     callback tecla(string, bool, bool);
     callback escolher-ferramenta(string);
     callback escolher-vista(int);
@@ -249,7 +267,9 @@ export component Janela inherits Window {
     // O teclado vai para quem a aba ativa mostra: a linha de comando na Planta, a vista 3D na
     // aba 3D (na área dividida, fica com quem já o tem).
     public function focar-area() {
-        if (root.dividida) {
+        if (root.edicao-ativa) {
+            foco.focus();
+        } else if (root.dividida) {
             if (!linha-entrada.has-focus) {
                 foco.focus();
             }
@@ -484,6 +504,7 @@ export component Janela inherits Window {
                         SeparadorMenu {}
                         ItemMenu {
                             texto: root.dividida ? "Unir área de vistas" : "Dividir área de vistas";
+                            habilitado: !root.edicao-ativa;
                             ativado => { root.alternar-divisao(); }
                         }
                     }
@@ -537,6 +558,17 @@ export component Janela inherits Window {
                         titulo: "Móveis";
                         largura-menu: 260px;
                         ItemMenu { texto: "Inserir móvel…"; atalho: "I"; ativado => { InserirUi.abrir-tela(); } }
+                        ItemMenu {
+                            texto: root.edicao-ativa ? "Concluir edição do móvel" : "Editar móvel";
+                            habilitado: root.edicao-ativa || root.pode-editar-movel;
+                            ativado => {
+                                if (root.edicao-ativa) {
+                                    root.concluir-edicao();
+                                } else {
+                                    root.editar-movel();
+                                }
+                            }
+                        }
                         ItemMenu { texto: "Biblioteca de móveis"; habilitado: false; }
                         ItemMenu { texto: "Chapa avulsa"; atalho: "U"; habilitado: false; }
                         SeparadorMenu { }
@@ -555,15 +587,18 @@ export component Janela inherits Window {
                         ItemMenu {
                             texto: "Planta";
                             marcado: root.aba-ativa == 0;
+                            habilitado: !root.edicao-ativa;
                             ativado => { root.escolher-aba(0); }
                         }
                         ItemMenu {
                             texto: "3D";
                             marcado: root.aba-ativa == 1;
+                            habilitado: !root.edicao-ativa;
                             ativado => { root.escolher-aba(1); }
                         }
                         ItemMenu {
                             texto: root.dividida ? "Unir área de vistas" : "Dividir área de vistas";
+                            habilitado: !root.edicao-ativa;
                             ativado => { root.alternar-divisao(); }
                         }
                     }
@@ -688,9 +723,41 @@ export component Janela inherits Window {
                 padding-right: 16px;
                 padding-bottom: 1px;
                 spacing: 4px;
-                Aba { num: "01"; texto: "Planta"; ativa: root.aba-ativa == 0; clicado => { root.escolher-aba(0); } }
-                Aba { num: "02"; texto: "3D"; ativa: root.aba-ativa == 1; clicado => { root.escolher-aba(1); } }
+                Aba {
+                    num: "01";
+                    texto: "Planta";
+                    ativa: root.aba-ativa == 0 && !root.edicao-ativa;
+                    opacity: root.edicao-ativa ? 0.45 : 1;
+                    clicado => { if (!root.edicao-ativa) { root.escolher-aba(0); } }
+                }
+                Aba {
+                    num: "02";
+                    texto: "3D";
+                    ativa: root.aba-ativa == 1 && !root.edicao-ativa;
+                    opacity: root.edicao-ativa ? 0.45 : 1;
+                    clicado => { if (!root.edicao-ativa) { root.escolher-aba(1); } }
+                }
                 Rectangle { horizontal-stretch: 1; }
+                Rectangle {
+                    width: editar.preferred-width;
+                    Rectangle {
+                        y: (parent.height - self.height) / 2;
+                        height: 36px;
+                        editar := Botao {
+                            altura: 36px;
+                            texto: root.edicao-ativa ? "Concluir edição" : "Editar móvel";
+                            ativo: root.edicao-ativa;
+                            habilitado: root.edicao-ativa || root.pode-editar-movel;
+                            clicado => {
+                                if (root.edicao-ativa) {
+                                    root.concluir-edicao();
+                                } else {
+                                    root.editar-movel();
+                                }
+                            }
+                        }
+                    }
+                }
                 Text {
                     text: root.estado-arquivo;
                     font-family: Paleta.mono;
@@ -708,7 +775,8 @@ export component Janela inherits Window {
                             altura: 36px;
                             texto: root.dividida ? "Unir" : "Dividir";
                             ativo: root.dividida;
-                            clicado => { root.alternar-divisao(); }
+                            habilitado: !root.edicao-ativa;
+                            clicado => { if (!root.edicao-ativa) { root.alternar-divisao(); } }
                         }
                     }
                 }
@@ -1074,9 +1142,30 @@ export component Janela inherits Window {
                 clip: true;
                 background: Paleta.papel;
 
-                property <bool> mostra-planta: root.dividida || root.aba-ativa == 0;
-                property <bool> mostra-3d: root.dividida || root.aba-ativa == 1;
-                property <length> metade: root.dividida ? self.width / 2 : self.width;
+                // Com a edição do móvel a área fica dividida: elevação à esquerda, 3D à direita.
+                property <bool> partida: root.dividida || root.edicao-ativa;
+                property <bool> mostra-planta: !root.edicao-ativa && (root.dividida || root.aba-ativa == 0);
+                property <bool> mostra-3d: root.edicao-ativa || root.dividida || root.aba-ativa == 1;
+                property <length> metade: self.partida ? self.width / 2 : self.width;
+
+                elevacao := TelaElevacao {
+                    visible: root.edicao-ativa;
+                    x: 0px;
+                    y: 0px;
+                    width: root.edicao-ativa ? area-de-vistas.metade : 0px;
+                    height: parent.height;
+                    textura: root.elevacao-textura;
+                    trechos: root.elevacao-trechos;
+                    trecho: root.elevacao-trecho;
+                    texto-frentes: root.elevacao-texto-frentes;
+                    ponteiro(botao, tipo, x, y, shift, ctrl, alt) => {
+                        root.elevacao-ponteiro(botao, tipo, x, y, shift, ctrl, alt);
+                    }
+                    roda(delta, x, y) => { root.elevacao-roda(delta, x, y); }
+                    escolher-trecho(i) => { root.elevacao-escolher-trecho(i); }
+                    alternar-frentes => { root.elevacao-alternar-frentes(); }
+                    concluir => { root.concluir-edicao(); }
+                }
 
                 planta := Rectangle {
                     visible: area-de-vistas.mostra-planta;
@@ -1354,7 +1443,7 @@ export component Janela inherits Window {
 
                 vista := Rectangle {
                     visible: area-de-vistas.mostra-3d;
-                    x: root.dividida ? area-de-vistas.metade : 0px;
+                    x: area-de-vistas.partida ? area-de-vistas.metade : 0px;
                     y: 0px;
                     width: area-de-vistas.mostra-3d ? area-de-vistas.metade : 0px;
                     height: parent.height;

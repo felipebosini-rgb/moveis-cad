@@ -26,6 +26,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::id::Id;
+use crate::vista::DefinicaoDeVista;
 
 /// Cor "por bloco" (ACI 0).
 pub const COR_POR_BLOCO: i32 = 0;
@@ -1052,6 +1053,22 @@ pub struct Janela {
     /// Contorno que recorta a janela (340): polilinha ou círculo da mesma folha. `None` =
     /// recorte pelo retângulo.
     pub contorno: Option<Id<Entidade2D>>,
+    /// A vista nomeada do projeto que a janela mostra (etapa 6A). `None` (e ausente no JSON, para
+    /// os arquivos antigos não mudarem à toa): a janela mostra o modelo do próprio desenho, como
+    /// sempre. Com vista, a exibição gera a vista do modelo atual e a põe no papel na escala dela.
+    ///
+    /// **A referência é solta**: apontar para uma vista que não existe (apagada, ou nunca
+    /// existiu) é permitido no dado; a exibição mostra só a borda da janela, com um aviso.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vista: Option<Id<DefinicaoDeVista>>,
+    /// Trava contra mexer: janela travada não se move, não se redimensiona e não muda a vista nem
+    /// o enquadramento (etapa 6A). Ausente no JSON quando `false`.
+    #[serde(default, skip_serializing_if = "janela_destravada")]
+    pub travada: bool,
+}
+
+fn janela_destravada(travada: &bool) -> bool {
+    !*travada
 }
 
 impl Default for Janela {
@@ -1070,6 +1087,8 @@ impl Default for Janela {
             grupos: Vec::new(),
             camadas_congeladas: Vec::new(),
             contorno: None,
+            vista: None,
+            travada: false,
         }
     }
 }

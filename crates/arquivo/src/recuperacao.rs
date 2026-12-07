@@ -49,6 +49,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 use crate::ambiente::{Relogio, RelogioSistema};
+use crate::conversao;
 use crate::crc32::crc32;
 use crate::data::DataHora;
 use crate::disco::{self, Espera};
@@ -132,8 +133,11 @@ pub enum SituacaoRecuperacao {
         movido_para: PathBuf,
     },
     /// O arquivo de recuperação foi escrito para outra versão do formato do projeto
-    /// (`versao_formato`), e os registros dele não valem para esta. Foi renomeado para
-    /// `movido_para`, intacto.
+    /// (`versao_formato`), e os registros dele não valem para esta (mais nova que o programa, ou
+    /// antiga sem conversão de diário, ou com conversão que falhou). Foi renomeado para
+    /// `movido_para`, intacto. Diário da versão anterior **com** conversão (3 para 4) não cai
+    /// aqui: é convertido e oferecido como [`Disponivel`](Self::Disponivel), com o original
+    /// guardado ao lado.
     DeOutraVersaoDoFormato {
         versao_formato: u32,
         movido_para: PathBuf,
@@ -225,6 +229,112 @@ pub(crate) fn ler(bytes: &[u8]) -> Lida {
         cabecalho,
         registros,
         problema,
+    }
+}
+
+/// O que se leu de um arquivo de recuperação, com a conversão do diário de versões antigas do
+/// formato (ver [`conversao::CONVERSOES_DE_DIARIO`](crate::conversao::CONVERSOES_DE_DIARIO)).
+#[derive(Debug)]
+pub(crate) enum Leitura {
+    /// Diário da versão atual do formato (ou de cabeçalho ilegível: `lida.cabecalho` é `None`).
+    Atual(Lida),
+    /// Diário de versão antiga, **convertido na memória** para a atual: o cabeçalho, o projeto de
+    /// partida e os registros já estão na versão atual. O arquivo em disco continua como estava,
+    /// na versão `de`; quem oferece a recuperação guarda uma cópia dele ao lado antes de regravar.
+    Convertida { lida: Lida, de: u32 },
+    /// Diário de versão antiga que a conversão não conseguiu levar para a atual (o motivo diz o
+    /// que não confere). O arquivo não foi tocado.
+    ConversaoFalhou { de: u32, motivo: String },
+    /// Diário de outra versão do formato para a qual não há conversão (mais nova que o programa,
+    /// ou antiga demais). `lida.cabecalho` pode ser `None` mesmo com o cabeçalho legível (o
+    /// projeto de partida de outra versão não se lê como o desta).
+    SemConversao { versao_formato: u32 },
+}
+
+/// Lê um arquivo de recuperação e, se ele é de uma versão antiga do formato para a qual há
+/// conversão de diário, converte linha por linha (cabeçalho, projeto de partida e registros) e
+/// lê o resultado como se tivesse sido escrito na versão atual. Linha que a leitura já
+/// rejeitaria (soma errada, JSON inválido) e a última linha cortada ficam como estão, então os
+/// problemas aparecem como em [`ler`].
+pub(crate) fn ler_com_conversao(bytes: &[u8]) -> Leitura {
+    let lida = ler(bytes);
+    if lida
+        .cabecalho
+        .as_ref()
+        .is_some_and(|c| c.versao_formato == modelo::VERSAO_FORMATO)
+    {
+        return Leitura::Atual(lida);
+    }
+    // A primeira linha como JSON qualquer: diz a versão mesmo quando o projeto de partida não
+    // se lê como o da versão atual.
+    let (primeira, resto) = match bytes.iter().position(|&b| b == b'\n') {
+        Some(i) => (&bytes[..i], &bytes[i + 1..]),
+        None => return Leitura::Atual(lida),
+    };
+    let Some(mut cabecalho) = decodificar::<serde_json::Value>(primeira) else {
+        return Leitura::Atual(lida);
+    };
+    let formato_ok =
+        cabecalho["formato"] == FORMATO_RECUPERACAO && cabecalho["versao"] == VERSAO_RECUPERACAO;
+    let Some(de) = cabecalho["versao_formato"]
+        .as_u64()
+        .and_then(|v| u32::try_from(v).ok())
+        .filter(|_| formato_ok)
+    else {
+        return Leitura::Atual(lida);
+    };
+    if de == modelo::VERSAO_FORMATO {
+        return Leitura::Atual(lida);
+    }
+    let Some(cadeia) = conversao::cadeia_de_diario(de, modelo::VERSAO_FORMATO) else {
+        return Leitura::SemConversao { versao_formato: de };
+    };
+    let falha = |motivo: String| Leitura::ConversaoFalhou { de, motivo };
+    // Converte o cabeçalho: o projeto de partida (se há) e a versão.
+    if let Some(base) = cabecalho.get_mut("projeto_base").filter(|b| !b.is_null()) {
+        for c in &cadeia {
+            if let Err(m) = (c.base)(base) {
+                return falha(format!("projeto de partida: {m}"));
+            }
+        }
+    }
+    cabecalho["versao_formato"] = serde_json::Value::from(modelo::VERSAO_FORMATO);
+    let mut saida = Vec::with_capacity(bytes.len() + 256);
+    match codificar(&cabecalho) {
+        Ok(l) => saida.extend_from_slice(&l),
+        Err(e) => return falha(e.to_string()),
+    }
+    // Os registros: cada linha com a soma certa e `seq` esperado é convertida; a primeira que a
+    // leitura rejeitaria e tudo o que vem depois seguem como estão (a leitura para ali).
+    let mut resto = resto;
+    let mut esperado = 1u64;
+    while let Some(i) = resto.iter().position(|&b| b == b'\n') {
+        let linha = &resto[..i];
+        let Some(mut v) = decodificar::<serde_json::Value>(linha)
+            .filter(|v| v["seq"].as_u64() == Some(esperado) && v["registro"].is_object())
+        else {
+            break;
+        };
+        for c in &cadeia {
+            if let Err(m) = (c.registro)(&mut v["registro"]) {
+                return falha(format!("passo {esperado}: {m}"));
+            }
+        }
+        match codificar(&v) {
+            Ok(l) => saida.extend_from_slice(&l),
+            Err(e) => return falha(e.to_string()),
+        }
+        resto = &resto[i + 1..];
+        esperado += 1;
+    }
+    saida.extend_from_slice(resto);
+    let convertida = ler(&saida);
+    if convertida.cabecalho.is_none() {
+        return falha("o cabeçalho convertido não é lido como o da versão atual".into());
+    }
+    Leitura::Convertida {
+        lida: convertida,
+        de,
     }
 }
 
@@ -364,6 +474,40 @@ pub(crate) fn mover_de_lado(
         caminho,
         io::Error::from(io::ErrorKind::AlreadyExists),
     ))
+}
+
+/// Copia o arquivo para um nome livre `<arquivo>.<rotulo>-<data>` (com `-2`, `-3`... se já
+/// existir), sem tocar no original, e sincroniza a cópia com o disco. Os recursos ficam onde
+/// estão (a cópia só guarda o diário). Devolve o caminho da cópia.
+pub(crate) fn copiar_de_lado(caminho: &Path, rotulo: &str, agora: DataHora) -> io::Result<PathBuf> {
+    let base = format!(".{rotulo}-{}", agora.para_nome_de_arquivo());
+    for n in 1..1000 {
+        let sufixo = if n == 1 {
+            base.clone()
+        } else {
+            format!("{base}-{n}")
+        };
+        let destino = com_sufixo(caminho, &sufixo);
+        let mut saida = match OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&destino)
+        {
+            Ok(f) => f,
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e),
+        };
+        let copiado = File::open(caminho)
+            .and_then(|mut origem| io::copy(&mut origem, &mut saida))
+            .and_then(|_| saida.sync_all());
+        if let Err(e) = copiado {
+            drop(saida);
+            let _ = fs::remove_file(&destino);
+            return Err(e);
+        }
+        return Ok(destino);
+    }
+    Err(io::Error::from(io::ErrorKind::AlreadyExists))
 }
 
 /// De quem é o arquivo de recuperação que está em disco.

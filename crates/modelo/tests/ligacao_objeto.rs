@@ -97,7 +97,7 @@ fn objeto_so_aparece_no_json_quando_existe() {
     for nome in ["projeto-v3.json", "projeto-v3-antes-da-numeracao-fixa.json"] {
         let texto = ler(nome);
         assert!(!texto.contains("\"objeto\""), "{nome}");
-        let p: Projeto = serde_json::from_str(&texto).unwrap();
+        let p: Projeto = comum::projeto_de_json_v3(&texto);
         for (_, d) in p.desenhos().iter() {
             for e in d.documento.modelo.iter() {
                 if let Forma2D::Cota(c) = &e.forma {
@@ -111,7 +111,8 @@ fn objeto_so_aparece_no_json_quando_existe() {
             .unwrap()
             .contains("\"objeto\":{")
     );
-    let do_arquivo: serde_json::Value = serde_json::from_str(&ler("projeto-v3.json")).unwrap();
+    let do_arquivo: serde_json::Value =
+        comum::projeto_v3_para_v4(serde_json::from_str(&ler("projeto-v3.json")).unwrap());
     assert_eq!(
         serde_json::to_value(exemplo_completo()).unwrap(),
         do_arquivo

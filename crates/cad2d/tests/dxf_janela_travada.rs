@@ -150,3 +150,61 @@ fn o_cabecalho_diz_psltscale_1() {
         .expect("$PSLTSCALE no cabeçalho");
     assert_eq!(&linhas[i + 1..i + 3], &["70", "1"]);
 }
+
+/// Troca o valor do grupo 90 da VIEWPORT de número `numero` (linha a linha, no texto do DXF).
+fn trocar_o_90(bytes: &[u8], numero: i32, novo: &str) -> Vec<u8> {
+    let texto = String::from_utf8_lossy(bytes).into_owned();
+    let mut linhas: Vec<String> = texto.split("\r\n").map(str::to_owned).collect();
+    let mut i = 0;
+    let mut feito = false;
+    while i + 1 < linhas.len() {
+        if linhas[i].trim() == "0" && linhas[i + 1].trim() == "VIEWPORT" {
+            let mut j = i + 2;
+            let (mut p90, mut n) = (None, None);
+            while j + 1 < linhas.len() && linhas[j].trim() != "0" {
+                match linhas[j].trim() {
+                    "90" => p90 = Some(j + 1),
+                    "69" => n = linhas[j + 1].trim().parse::<i32>().ok(),
+                    _ => {}
+                }
+                j += 2;
+            }
+            if n == Some(numero)
+                && let Some(p) = p90
+            {
+                linhas[p] = novo.to_owned();
+                feito = true;
+            }
+            i = j;
+        } else {
+            i += 1;
+        }
+    }
+    assert!(feito, "VIEWPORT {numero} sem grupo 90");
+    linhas.join("\r\n").into_bytes()
+}
+
+/// O5 (revisão do PR 6D): as bandeiras do grupo 90 da VIEWPORT são de 32 bits **sem sinal** em
+/// muitos arquivos; um valor acima de `i32::MAX` não pode derrubar a leitura inteira.
+#[test]
+fn grupo_90_fora_do_i32_nao_derruba_a_leitura() {
+    let g = gravar_dxf(&documento(false, false)).expect("gravar");
+    // 0xFFFFFFFF: todos os bits ligados, inclusive o 16384 da trava.
+    let bytes = trocar_o_90(&g.bytes, 2, "4294967295");
+    let lido = ler_dxf(&bytes).expect("a leitura estrita não pode falhar por causa do grupo 90");
+    let dois = janelas(&lido.documento)
+        .into_iter()
+        .find(|j| j.numero == 2)
+        .expect("janela 2");
+    assert!(dois.travada, "o bit 16384 de 0xFFFFFFFF está ligado");
+    // Sem o bit: 0x80000000 (2147483648).
+    let bytes = trocar_o_90(&g.bytes, 2, "2147483648");
+    let lido = ler_dxf(&bytes).expect("ler");
+    let dois = janelas(&lido.documento)
+        .into_iter()
+        .find(|j| j.numero == 2)
+        .expect("janela 2");
+    assert!(!dois.travada);
+    // E o que foi lido ainda grava (o valor fora do i32 não vira erro na saída).
+    gravar_dxf(&lido.documento).expect("regravar");
+}

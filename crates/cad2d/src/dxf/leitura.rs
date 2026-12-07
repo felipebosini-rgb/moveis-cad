@@ -1559,7 +1559,15 @@ impl<'a> Leitor<'a> {
                 45 => j.altura_vista = self.numero(k)?,
                 51 => j.giro = self.numero(k)?,
                 90 => {
-                    j.travada = self.inteiro(k)? & super::gravacao::BIT_JANELA_TRAVADA != 0;
+                    // Bandeiras de 32 bits que alguns arquivos escrevem sem sinal (acima de
+                    // `i32::MAX`): lidas em 64 bits, só o bit da trava interessa; o valor que
+                    // nem número é fica como veio nos grupos guardados e a janela fica livre.
+                    let t = para_texto(aparar(self.pares[k].valor));
+                    let bandeiras = val_inteiro_ou_real(self.pares[k].valor)
+                        .map(i64::from)
+                        .or_else(|| t.parse::<i64>().ok())
+                        .unwrap_or(0);
+                    j.travada = bandeiras & i64::from(super::gravacao::BIT_JANELA_TRAVADA) != 0;
                 }
                 331 | 341 => self.ultima_congeladas.push(maiusculas(self.pares[k].valor)),
                 340 if aparar(self.pares[k].valor) != b"0" => {

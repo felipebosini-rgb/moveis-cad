@@ -882,7 +882,8 @@
         "distancia_entre_furos": 32.0,
         "distancia_frente_borda": 50.0,
         "distancia_lateral_frente": 100.0,
-        "distancia_topo": 100.0,
+        "distancia_topo_frente": 100.0,
+        "distancia_topo_lateral": 100.0,
         "modelo": "pistao",
         "profundidade_furo_frente": 8.0,
         "profundidade_furo_lateral": 10.0

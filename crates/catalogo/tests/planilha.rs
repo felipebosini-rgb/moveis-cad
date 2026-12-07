@@ -760,7 +760,7 @@ fn planilha_de_pistoes() -> Vec<u8> {
                 t("pistão"),
                 t("un"),
                 t("pistao"),
-                t("distancia_topo=120; distancia_entre_furos=40; profundidade_furo_frente=7,5"),
+                t("distancia_topo_frente=120; distancia_topo_lateral=90; distancia_entre_furos=40; profundidade_furo_frente=7,5"),
                 n("2"),
                 vazio(),
             ],
@@ -779,7 +779,8 @@ fn a_planilha_aceita_o_modelo_pistao() {
     let RegraFuracao::Pistao(p) = &c.item("PIS-120").unwrap().regra else {
         panic!("{:?}", c.item("PIS-120"))
     };
-    assert_eq!(p.distancia_topo, Medida::de_decimos(1200));
+    assert_eq!(p.distancia_topo_frente, Medida::de_decimos(1200));
+    assert_eq!(p.distancia_topo_lateral, Medida::de_decimos(900));
     assert_eq!(p.distancia_entre_furos, Medida::de_decimos(400));
     assert_eq!(p.profundidade_furo_frente, Medida::de_decimos(75));
     // O resto continua o valor inicial.
@@ -821,5 +822,6 @@ fn pistao_com_campo_que_nao_existe_diz_quais_existem() {
     );
     let e = planilha::ler(&bytes, &CatalogoDaEmpresa::default()).unwrap_err();
     let texto = format!("{e:?}");
-    assert!(texto.contains("distancia_topo"), "{texto}");
+    assert!(texto.contains("distancia_topo_lateral"), "{texto}");
+    assert!(texto.contains("distancia_topo_frente"), "{texto}");
 }

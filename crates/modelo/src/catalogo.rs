@@ -635,8 +635,12 @@ pub struct RegraPistao {
     pub distancia_lateral_frente: Medida,
     /// Frente: do centro da fixação até a borda lateral da frente.
     pub distancia_frente_borda: Medida,
-    /// Do centro das duas fixações até a borda de cima da frente (a das dobradiças).
-    pub distancia_topo: Medida,
+    /// Lateral: do centro dos dois furos da fixação até a borda de cima da frente (a das
+    /// dobradiças), medida na vertical da caixa.
+    pub distancia_topo_lateral: Medida,
+    /// Frente: do centro dos dois furos da fixação até a borda de cima da frente (a das
+    /// dobradiças).
+    pub distancia_topo_frente: Medida,
 }
 
 impl Default for RegraPistao {
@@ -644,7 +648,7 @@ impl Default for RegraPistao {
     /// Proposta do programador, a conferir com a ficha técnica do fabricante: furos de
     /// Ø 3 mm, 10 mm na lateral e 8 mm na frente, a 32 mm um do outro; fixação da lateral a
     /// 100 mm da frente, fixação da frente a 50 mm da borda lateral (dentro da lateral de
-    /// 18 mm), as duas a 100 mm da borda de cima.
+    /// 18 mm), as duas a 100 mm da borda de cima da frente (na lateral e na frente).
     fn default() -> Self {
         RegraPistao {
             diametro_furo: d(30),
@@ -653,7 +657,8 @@ impl Default for RegraPistao {
             distancia_entre_furos: d(320),
             distancia_lateral_frente: d(1000),
             distancia_frente_borda: d(500),
-            distancia_topo: d(1000),
+            distancia_topo_lateral: d(1000),
+            distancia_topo_frente: d(1000),
         }
     }
 }

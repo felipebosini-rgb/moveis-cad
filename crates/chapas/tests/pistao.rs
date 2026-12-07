@@ -5,7 +5,7 @@
 //!
 //! As medidas do pistão são proposta a conferir com a ficha técnica do fabricante; os testes
 //! fixam a proposta de hoje (Ø 3, 10 mm na lateral, 8 mm na frente, 32 mm entre os furos,
-//! lateral a 100 mm da frente, frente a 50 mm da borda, as duas a 100 mm do topo da frente).
+//! lateral a 100 mm da frente, frente a 50 mm da borda, lateral e frente a 100 mm do topo da frente).
 
 mod comum;
 
@@ -169,6 +169,51 @@ fn a_regra_fura_dois_na_lateral_e_dois_na_frente_de_cada_lado() {
 }
 
 #[test]
+fn as_distancias_do_topo_da_lateral_e_da_frente_sao_independentes() {
+    let base = furos_do_pistao(&gerar_simples(&basculante(), &[]));
+    // Lateral a 60 mm do topo da frente (40 mm mais alta que a fixação da frente, que fica
+    // onde estava, a 100 mm).
+    let regra = RegraPistao {
+        distancia_topo_lateral: mm(60.0),
+        ..RegraPistao::default()
+    };
+    let g = com_regra(&basculante(), regra);
+    assert!(g.pendencias.is_empty(), "{:?}", g.pendencias);
+    let novo = furos_do_pistao(&g);
+    let xs = |furos: &[Furo], papel| {
+        let mut v: Vec<Medida> = do_papel(furos, papel).iter().map(|f| f.x).collect();
+        v.sort();
+        v
+    };
+    assert_eq!(
+        xs(&novo, Papel::Porta),
+        xs(&base, Papel::Porta),
+        "a frente não se mexe"
+    );
+    // As laterais são espelhadas entre si; cada uma anda 40 mm, uma para cada lado do eixo
+    // da peça, e a soma das duas continua sendo a do centro.
+    for papel in [Papel::LateralEsquerda, Papel::LateralDireita] {
+        let (antes, depois) = (xs(&base, papel.clone()), xs(&novo, papel));
+        assert_eq!(depois[0].max(antes[0]) - depois[0].min(antes[0]), mm(40.0));
+        assert_eq!(depois[1] - depois[0], mm(32.0));
+    }
+    // E a frente sozinha: a distância do topo da frente move só a frente.
+    let regra = RegraPistao {
+        distancia_topo_frente: mm(140.0),
+        ..RegraPistao::default()
+    };
+    let g = com_regra(&basculante(), regra);
+    assert!(g.pendencias.is_empty(), "{:?}", g.pendencias);
+    let furos = furos_do_pistao(&g);
+    let altura_da_porta = |furos: &[Furo]| xs(furos, Papel::Porta)[0];
+    assert_eq!(altura_da_porta(&base) - altura_da_porta(&furos), mm(40.0));
+    // A lateral continua a 100 mm do topo, onde estava.
+    for papel in [Papel::LateralEsquerda, Papel::LateralDireita] {
+        assert_eq!(xs(&furos, papel.clone()), xs(&base, papel));
+    }
+}
+
+#[test]
 fn o_pistao_nao_encosta_em_outro_furo() {
     let g = gerar_simples(&basculante(), &[]);
     // Nenhum furo de nenhuma chapa se sobrepõe a outro na mesma face.
@@ -301,7 +346,8 @@ fn o_pistao_desvia_da_dobradica_quando_a_regra_manda_para_cima_dela() {
     // 22,5 mm do topo (a altura do caneco): os furos cairiam dentro do caneco de 35 mm.
     let regra = RegraPistao {
         distancia_frente_borda: mm(100.0),
-        distancia_topo: mm(22.5),
+        distancia_topo_lateral: mm(22.5),
+        distancia_topo_frente: mm(22.5),
         ..RegraPistao::default()
     };
     let g = com_regra(&basculante(), regra);

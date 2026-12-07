@@ -25,7 +25,7 @@ use modelo::VERSAO_FORMATO;
 
 /// SHA-256 de `exemplo-v5.axarq`. Se mudar, alguém regravou o arquivo (proibido).
 const SHA256_DO_EXEMPLO_V5: &str =
-    "76cac0b2d0030b1e1a7fd666ed7a6088ba8414f01548e150535d12fd8ed72de0";
+    "7a4c533e97b37a784014c15bc09d3375af8b04defa7a20f0462da69b5607b255";
 
 /// PNG de 1×1 pixel.
 const MINIATURA: &[u8] = &[

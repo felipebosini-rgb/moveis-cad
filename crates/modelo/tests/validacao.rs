@@ -1852,7 +1852,7 @@ fn regra_do_pistao_diametro_positivo_e_distancias_nao_negativas() {
     }));
     erro_de_regra(&e, PISTAO, "nao_positiva", "regra.diametro_furo");
     type Muda = fn(&mut RegraPistao);
-    let campos: [(&str, Muda); 6] = [
+    let campos: [(&str, Muda); 7] = [
         ("regra.profundidade_furo_lateral", |m| {
             m.profundidade_furo_lateral = mm(-1.0)
         }),
@@ -1868,7 +1868,12 @@ fn regra_do_pistao_diametro_positivo_e_distancias_nao_negativas() {
         ("regra.distancia_frente_borda", |m| {
             m.distancia_frente_borda = mm(-1.0)
         }),
-        ("regra.distancia_topo", |m| m.distancia_topo = mm(-1.0)),
+        ("regra.distancia_topo_lateral", |m| {
+            m.distancia_topo_lateral = mm(-1.0)
+        }),
+        ("regra.distancia_topo_frente", |m| {
+            m.distancia_topo_frente = mm(-1.0)
+        }),
     ];
     for (campo, muda) in campos {
         let e = recusa(alterar_regra(PISTAO, move |r| {

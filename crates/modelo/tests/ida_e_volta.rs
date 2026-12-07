@@ -753,5 +753,6 @@ fn regra_e_ferragem_do_pistao_ida_e_volta() {
     assert_eq!(p.distancia_entre_furos, Medida::de_decimos(320));
     assert_eq!(p.distancia_lateral_frente, Medida::de_decimos(1000));
     assert_eq!(p.distancia_frente_borda, Medida::de_decimos(500));
-    assert_eq!(p.distancia_topo, Medida::de_decimos(1000));
+    assert_eq!(p.distancia_topo_lateral, Medida::de_decimos(1000));
+    assert_eq!(p.distancia_topo_frente, Medida::de_decimos(1000));
 }

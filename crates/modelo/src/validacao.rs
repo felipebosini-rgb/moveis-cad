@@ -752,7 +752,8 @@ fn regra(o: IdQualquer, r: &RegraFuracao) -> R {
                 m.distancia_lateral_frente,
             )?;
             nao_negativa(o, &c("distancia_frente_borda"), m.distancia_frente_borda)?;
-            nao_negativa(o, &c("distancia_topo"), m.distancia_topo)
+            nao_negativa(o, &c("distancia_topo_lateral"), m.distancia_topo_lateral)?;
+            nao_negativa(o, &c("distancia_topo_frente"), m.distancia_topo_frente)
         }
     }
 }

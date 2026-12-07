@@ -612,7 +612,9 @@ impl<'a> Planejador<'a> {
         let altura = gb.caixa().extensao(u);
         let chave = chave_ferragem(TipoFerragem::Pistao, frente, Some(lateral), 0);
         let plano = self.plano(chave, id, vec![lateral.clone(), frente.clone()]);
-        let p0 = altura - r.distancia_topo;
+        // A busca de posição é da fixação da frente; a da lateral a acompanha, na diferença
+        // entre as duas distâncias do topo (ver `regras::pistao`).
+        let p0 = altura - r.distancia_topo_frente;
         self.colocar(plano, &regra, candidatos_ao_meio(p0, altura));
     }
 

@@ -928,17 +928,17 @@ impl Sessao {
         }
     }
 
-    /// Largura de referência para inserção: a última medida da fita, **só se for horizontal e ao
-    /// longo da largura do móvel** (eixo X da cena): uma medida com desnível (Z), de
-    /// profundidade (Y) ou na diagonal da planta não representa a largura do vão. Devolve a
-    /// medida inteira, entre as paredes; o que vai para o móvel é [`Self::largura_de_encaixe`].
+    /// Largura de referência para inserção: a última medida da fita, **só se for horizontal**
+    /// (desnível em Z de até 0,05 mm) **e alinhada a X ou a Y** (desvio de até 0,05 mm no outro
+    /// eixo da planta): o vão pode estar em qualquer parede. Uma medida com desnível ou na
+    /// diagonal da planta não representa a largura do vão. Devolve a medida inteira, entre as
+    /// paredes; o que vai para o móvel é [`Self::largura_de_encaixe`].
     pub fn largura_da_fita(&self) -> Option<f64> {
         let medicao = self.guias.last()?;
         let desvio = |eixo: usize| (medicao.fim[eixo] - medicao.inicio[eixo]).abs();
-        (desvio(1) <= TOLERANCIA_DO_EIXO
-            && desvio(2) <= TOLERANCIA_DO_EIXO
-            && medicao.distancia > 0.0)
-            .then_some(medicao.distancia)
+        let horizontal = desvio(2) <= TOLERANCIA_DO_EIXO;
+        let alinhada = desvio(0) <= TOLERANCIA_DO_EIXO || desvio(1) <= TOLERANCIA_DO_EIXO;
+        (horizontal && alinhada && medicao.distancia > 0.0).then_some(medicao.distancia)
     }
 
     /// A folga total, em mm, que se desconta da medida da fita entre as paredes (campo
@@ -1375,26 +1375,50 @@ mod testes_da_largura_da_fita {
         s.guias
             .push(medicao([0.0, 0.0, 700.0], [1234.5, 0.0, 700.0]));
         assert_eq!(s.largura_da_fita(), Some(1234.5));
+        // Ao longo de Y (outra parede) também vale, e a folga entra como em X.
+        s.guias
+            .push(medicao([0.0, 0.0, 700.0], [0.0, 1234.5, 700.0]));
+        assert_eq!(s.largura_da_fita(), Some(1234.5));
+        assert_eq!(s.largura_de_encaixe(), Some(1229.5));
         // Depois de limpar as guias, nada.
         s.limpar_guias();
         assert_eq!(s.largura_da_fita(), None);
     }
 
     #[test]
-    fn medida_de_profundidade_ou_na_diagonal_da_planta_nao_e_largura() {
+    fn medida_na_diagonal_da_planta_nao_e_largura() {
         let mut s = Sessao::nova();
-        // Ao longo de Y (profundidade).
-        s.guias
-            .push(medicao([0.0, 0.0, 700.0], [0.0, 1234.5, 700.0]));
-        assert_eq!(s.largura_da_fita(), None, "profundidade não é largura");
-        // Na diagonal da planta.
-        s.guias.clear();
         s.guias.push(medicao([0.0, 0.0, 0.0], [900.0, 300.0, 0.0]));
         assert_eq!(s.largura_da_fita(), None, "diagonal não é largura");
+        assert_eq!(s.largura_de_encaixe(), None);
+        // Um desvio de 1 mm no outro eixo já é diagonal.
+        s.guias.clear();
+        s.guias.push(medicao([0.0, 0.0, 0.0], [900.0, 1.0, 0.0]));
+        assert_eq!(s.largura_da_fita(), None);
+        // Dentro da tolerância de 0,05 mm vale, em X e em Y.
+        s.guias.clear();
+        s.guias.push(medicao([0.0, 0.0, 0.0], [900.0, 0.04, 0.0]));
+        assert!(s.largura_da_fita().is_some());
+        s.guias.clear();
+        s.guias.push(medicao([0.0, 0.0, 0.0], [0.04, 900.0, 0.0]));
+        assert!(s.largura_da_fita().is_some());
         // Para um lado ou para o outro do eixo X, a medida vale.
         s.guias.clear();
         s.guias.push(medicao([900.0, 50.0, 0.0], [0.0, 50.0, 0.0]));
         assert_eq!(s.largura_da_fita(), Some(900.0));
+    }
+
+    #[test]
+    fn medida_com_desnivel_em_z_nao_e_largura_mesmo_alinhada() {
+        let mut s = Sessao::nova();
+        s.guias.push(medicao([0.0, 0.0, 0.0], [0.0, 900.0, 100.0]));
+        assert_eq!(s.largura_da_fita(), None, "desnível ao longo de Y");
+        s.guias.clear();
+        s.guias.push(medicao([0.0, 0.0, 0.0], [900.0, 0.0, 0.06]));
+        assert_eq!(s.largura_da_fita(), None, "desnível de 0,06 mm");
+        s.guias.clear();
+        s.guias.push(medicao([0.0, 0.0, 0.0], [900.0, 0.0, 0.05]));
+        assert_eq!(s.largura_da_fita().map(|l| l.round()), Some(900.0));
     }
 
     #[test]
@@ -1417,9 +1441,9 @@ mod testes_da_largura_da_fita {
         padrao.folga_de_encaixe = modelo::Medida::de_decimos(30000);
         s.definir_padrao_da_empresa(padrao);
         assert_eq!(s.largura_de_encaixe(), None);
-        // A medida de profundidade não vira largura de encaixe.
+        // A medida na diagonal da planta não vira largura de encaixe.
         s.guias.clear();
-        s.guias.push(medicao([0.0, 0.0, 0.0], [0.0, 2000.0, 0.0]));
+        s.guias.push(medicao([0.0, 0.0, 0.0], [1500.0, 1500.0, 0.0]));
         assert_eq!(s.largura_de_encaixe(), None);
     }
 

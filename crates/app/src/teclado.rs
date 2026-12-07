@@ -17,7 +17,13 @@
 //!    menu Arquivo continua fechando o projeto.
 //! 4. **Com o foco na vista 3D** nada muda: os atalhos do arquivo e depois `ao_digitar` (as
 //!    ferramentas O, H, Z, E..., Esc, Ctrl+Z, Ctrl+Y).
+//! 5. **Na aba Prancha** (etapa 6C) o teclado é o da Planta, tecla por tecla: a mesma linha de
+//!    comando vale **no papel** (mm de papel) e **dentro da vista** (coordenadas do modelo); só quem
+//!    recebe a tecla muda (o estado da prancha, não o da planta). Esc cancela o arrasto, o comando,
+//!    a seleção, a ferramenta de pôr vista, a janela e, por fim, sai da vista; Delete apaga a
+//!    janela selecionada.
 
+use editor::Aba;
 use editor::planta::TeclaDeComando;
 use slint::platform::Key;
 
@@ -52,6 +58,9 @@ pub fn atalho_de_arquivo(texto: &str, ctrl: bool, shift: bool) -> Option<AtalhoD
 pub enum Foco {
     Vista3d,
     Planta,
+    /// A aba Prancha (sempre uma aba grande só): o teclado é o da Planta, mas a sessão que o
+    /// recebe é a da prancha.
+    Prancha,
 }
 
 /// O que a janela faz com o foco, vendo a aba ativa, a área dividida e quem o tinha por último
@@ -67,6 +76,16 @@ pub fn foco_da_area(planta_ativa: bool, dividida: bool, linha_com_foco: bool) ->
         Foco::Planta
     } else {
         Foco::Vista3d
+    }
+}
+
+/// O foco com a Prancha na conta: a aba Prancha, que nunca é dividida, tem o foco dela; as outras
+/// seguem [`foco_da_area`].
+pub fn foco_da_aba(aba: Aba, dividida: bool, linha_com_foco: bool) -> Foco {
+    if aba == Aba::Prancha && !dividida {
+        Foco::Prancha
+    } else {
+        foco_da_area(aba == Aba::Planta, dividida, linha_com_foco)
     }
 }
 
@@ -205,7 +224,7 @@ pub fn rotear(
             Some(a) => Destino::Arquivo(a),
             None => Destino::Vista3d,
         },
-        Foco::Planta => rotear_na_planta(tecla, texto, ctrl, shift, campo),
+        Foco::Planta | Foco::Prancha => rotear_na_planta(tecla, texto, ctrl, shift, campo),
     }
 }
 
@@ -490,7 +509,7 @@ mod testes {
 
     #[test]
     fn os_atalhos_do_arquivo_valem_nas_duas_vistas_e_ctrl_w_muda_de_dono() {
-        for foco in [Foco::Planta, Foco::Vista3d] {
+        for foco in [Foco::Planta, Foco::Vista3d, Foco::Prancha] {
             let r = |t, shift| rotear(foco, t, true, shift, false, VAZIO);
             assert_eq!(r("n", false), Destino::Arquivo(AtalhoDeArquivo::Novo));
             assert_eq!(r("o", false), Destino::Arquivo(AtalhoDeArquivo::Abrir));
@@ -539,5 +558,54 @@ mod testes {
         assert_eq!(foco_da_area(true, true, true), Foco::Planta);
         assert_eq!(foco_da_area(true, true, false), Foco::Vista3d);
         assert_eq!(foco_da_area(false, true, true), Foco::Planta);
+    }
+
+    #[test]
+    fn na_prancha_o_teclado_e_o_da_planta_com_a_mesma_linha_de_comando() {
+        // O foco da aba Prancha (grande só) é dela; dividida, a Prancha nem aparece.
+        assert_eq!(foco_da_aba(Aba::Prancha, false, false), Foco::Prancha);
+        assert_eq!(foco_da_aba(Aba::Planta, false, false), Foco::Planta);
+        assert_eq!(foco_da_aba(Aba::Vista3d, false, true), Foco::Vista3d);
+        assert_eq!(foco_da_aba(Aba::Planta, true, false), Foco::Vista3d);
+        // Todas as teclas da planta vão aos mesmos destinos, no papel e dentro da vista.
+        let teclas: [(&str, bool, bool, EstadoDoCampo); 12] = [
+            ("\u{1b}", false, false, VAZIO),
+            ("\n", false, false, VAZIO),
+            ("\n", false, false, COM_TEXTO),
+            (" ", false, false, VAZIO),
+            (" ", false, false, EM_TEXTO),
+            ("\u{7f}", false, false, VAZIO),
+            ("\u{7f}", false, false, COM_TEXTO),
+            ("z", true, false, VAZIO),
+            ("z", true, true, VAZIO),
+            ("a", true, false, VAZIO),
+            ("l", false, false, VAZIO),
+            ("n", true, false, VAZIO),
+        ];
+        for (t, ctrl, shift, campo) in teclas {
+            assert_eq!(
+                rotear(Foco::Prancha, t, ctrl, shift, false, campo),
+                rotear(Foco::Planta, t, ctrl, shift, false, campo),
+                "{t:?}"
+            );
+        }
+        // Esc e Delete (com a linha vazia) chegam ao estado da prancha como teclas de comando.
+        assert_eq!(
+            rotear(Foco::Prancha, "\u{1b}", false, false, false, VAZIO),
+            Destino::Planta(T::Esc)
+        );
+        assert_eq!(
+            rotear(Foco::Prancha, &k(Key::Delete), false, false, false, VAZIO),
+            Destino::Planta(T::Delete)
+        );
+        // Digitar um comando: a letra vai para o campo, e Enter com texto envia a linha.
+        assert_eq!(
+            rotear(Foco::Prancha, "l", false, false, false, VAZIO),
+            Destino::CampoDeTexto
+        );
+        assert_eq!(
+            rotear(Foco::Prancha, "\n", false, false, false, COM_TEXTO),
+            Destino::EnviarLinha
+        );
     }
 }

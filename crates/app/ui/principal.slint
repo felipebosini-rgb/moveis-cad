@@ -14,10 +14,16 @@ import { TelaImportacao, ImportacaoUi, LinhaImpUi } from "importacao.slint";
 import { TelaCatalogo, CatalogoUi, LinhaCatUi } from "catalogo.slint";
 import { TelaInserir, InserirUi, CampoInserirUi } from "inserir.slint";
 import { TelaElevacao } from "edicao_movel.slint";
+import {
+    PranchaUi, LinhaPranchaUi, LinhaVistaUi, CampoCarimboUi, LinhaTabelaUi, LinhaPenaUi, LinhaMarcaUi,
+    PainelEsquerdoPrancha, PainelDireitoPrancha, BarraDaPrancha, TelaNovaPrancha, TelaExportarPranchas,
+    TelaImprimirPrancha, TelaPenas,
+} from "prancha.slint";
 import { PainelDoMovel, MovelUi, BotaoMovelUi, LinhaMovelUi, SecaoMovelUi } from "movel.slint";
 
 // A tela de importação conversa com o Rust por esta global.
 export { InserirUi, CampoInserirUi, ImportacaoUi, LinhaImpUi, CatalogoUi, LinhaCatUi, MovelUi, BotaoMovelUi, LinhaMovelUi, SecaoMovelUi }
+export { PranchaUi, LinhaPranchaUi, LinhaVistaUi, CampoCarimboUi, LinhaTabelaUi, LinhaPenaUi, LinhaMarcaUi }
 
 export struct CampoUi {
     rotulo: string,
@@ -128,6 +134,10 @@ export component Janela inherits Window {
     // Aba Planta (CAD 2D): a textura desenhada pelo renderizador 2D, o seletor de vista e os
     // rótulos da barra de baixo.
     in property <image> planta-textura;
+    // Aba Prancha (CAD 2D, etapa 6C): a folha desenhada pelo renderizador 2D. A linha de comando, os
+    // modos e a paleta são os mesmos da Planta (as propriedades `planta-*`); quem os preenche é a
+    // aba ativa.
+    in property <image> prancha-textura;
     in property <[string]> planta-opcoes;
     in property <int> planta-vista;
     in property <string> planta-escala;
@@ -153,7 +163,12 @@ export component Janela inherits Window {
     out property <bool> planta-linha-com-foco: linha-entrada.has-focus;
     // Os botões da paleta, o menu Editar e Desenhar falam com a planta (e não com o 3D) quando
     // ela é a vista que recebe o teclado.
-    property <bool> modo-planta: !root.edicao-ativa && (root.dividida ? linha-entrada.has-focus : root.aba-ativa == 0);
+    property <bool> modo-planta: !root.edicao-ativa && (root.dividida ? linha-entrada.has-focus : (root.aba-ativa == 0 || root.aba-ativa == 2));
+    // A aba Prancha está aberta (nunca com a área dividida).
+    property <bool> modo-prancha: !root.edicao-ativa && !root.dividida && root.aba-ativa == 2;
+    // Larguras dos painéis da aba Prancha: pranchas e vistas à esquerda, o painel à direita no
+    // lugar das bandejas.
+    property <length> prancha-esquerda: 264px;
     // Quantas linhas o histórico de mensagens da planta está rolado para cima (0: no fim).
     property <int> planta-rolagem: 0;
     // Altura do rodapé da planta: mensagens (4 linhas), linha de comando e barra de modos.
@@ -270,7 +285,7 @@ export component Janela inherits Window {
             if (!linha-entrada.has-focus) {
                 foco.focus();
             }
-        } else if (root.aba-ativa == 0) {
+        } else if (root.aba-ativa == 0 || root.aba-ativa == 2) {
             linha-entrada.focus();
         } else {
             foco.focus();
@@ -734,7 +749,26 @@ export component Janela inherits Window {
                     opacity: root.edicao-ativa ? 0.45 : 1;
                     clicado => { if (!root.edicao-ativa) { root.escolher-aba(1); } }
                 }
+                Aba {
+                    num: "03";
+                    texto: "Prancha";
+                    ativa: root.aba-ativa == 2 && !root.edicao-ativa;
+                    opacity: root.edicao-ativa ? 0.45 : 1;
+                    clicado => { if (!root.edicao-ativa) { root.escolher-aba(2); } }
+                }
                 Rectangle { horizontal-stretch: 1; }
+                if root.modo-prancha: Rectangle {
+                    width: voltar-ao-modelo.preferred-width;
+                    Rectangle {
+                        y: (parent.height - self.height) / 2;
+                        height: 36px;
+                        voltar-ao-modelo := Botao {
+                            altura: 36px;
+                            texto: "Voltar ao modelo";
+                            clicado => { PranchaUi.voltar-ao-modelo(); }
+                        }
+                    }
+                }
                 Rectangle {
                     width: editar.preferred-width;
                     Rectangle {
@@ -1164,11 +1198,20 @@ export component Janela inherits Window {
                     concluir => { root.concluir-edicao(); }
                 }
 
-                planta := Rectangle {
-                    visible: area-de-vistas.mostra-planta;
+                // A aba Prancha: a lista de pranchas e de vistas à esquerda; a folha, a barra e a linha
+                // de comando ficam no retângulo `planta` logo abaixo (o mesmo rodapé da Planta).
+                if root.modo-prancha: PainelEsquerdoPrancha {
                     x: 0px;
                     y: 0px;
-                    width: area-de-vistas.mostra-planta ? area-de-vistas.metade : 0px;
+                    width: root.prancha-esquerda;
+                    height: parent.height;
+                }
+
+                planta := Rectangle {
+                    visible: area-de-vistas.mostra-planta || root.modo-prancha;
+                    x: root.modo-prancha ? root.prancha-esquerda : 0px;
+                    y: 0px;
+                    width: root.modo-prancha ? area-de-vistas.width - root.prancha-esquerda : (area-de-vistas.mostra-planta ? area-de-vistas.metade : 0px);
                     height: parent.height;
                     clip: true;
                     // O papel do desenho: o mesmo `#fffdf8` do fundo que o renderizador 2D pinta.
@@ -1178,13 +1221,13 @@ export component Janela inherits Window {
                     // exatamente nesse tamanho, em pixels físicos).
                     planta-quadro := Rectangle {
                         x: 0px;
-                        y: 0px;
+                        y: root.modo-prancha ? 44px : 0px;
                         width: parent.width;
-                        height: parent.height - root.planta-rodape;
+                        height: parent.height - root.planta-rodape - (root.modo-prancha ? 44px : 0px);
                         clip: true;
 
                         Image {
-                            source: root.planta-textura;
+                            source: root.modo-prancha ? root.prancha-textura : root.planta-textura;
                             image-fit: fill;
                             width: parent.width;
                             height: parent.height;
@@ -1242,8 +1285,15 @@ export component Janela inherits Window {
                         }
                     }
 
+                    // A barra da folha (aba Prancha).
+                    if root.modo-prancha: BarraDaPrancha {
+                        x: 0px;
+                        y: 0px;
+                        width: parent.width;
+                    }
+
                     // Seletor de vista (planta, elevações, corte, detalhe) e "Enquadrar tudo".
-                    HorizontalLayout {
+                    if !root.modo-prancha: HorizontalLayout {
                         x: 12px;
                         y: 12px;
                         height: 36px;
@@ -1265,7 +1315,7 @@ export component Janela inherits Window {
                     // O que a vista gerada avisou ou o motivo de a opção não valer.
                     if root.planta-aviso != "": Rectangle {
                         x: 12px;
-                        y: 56px;
+                        y: root.modo-prancha ? 56px : 56px;
                         width: min(parent.width - 24px, aviso-planta.preferred-width + 20px);
                         height: 26px;
                         border-radius: 13px;
@@ -1621,9 +1671,15 @@ export component Janela inherits Window {
                 }
             }
 
+            // O painel da direita da aba Prancha (no lugar das bandejas).
+            if root.modo-prancha: PainelDireitoPrancha {
+                width: 320px;
+            }
+
             // Bandejas.
             Rectangle {
-                width: 320px;
+                visible: !root.modo-prancha;
+                width: root.modo-prancha ? 0px : 320px;
                 background: Paleta.papel;
                 Rectangle {
                     x: 0px;
@@ -1870,13 +1926,13 @@ export component Janela inherits Window {
                 padding-bottom: 6px;
                 spacing: 16px;
                 Text {
-                    text: root.ferramenta-nome;
+                    text: root.modo-prancha ? (PranchaUi.colocando != "" ? "Pôr vista" : (PranchaUi.dentro-da-vista != "" ? "Dentro da vista" : "Prancha")) : root.ferramenta-nome;
                     font-weight: 600;
                     color: Paleta.petroleo;
                     vertical-alignment: center;
                 }
                 Text {
-                    text: root.ferramenta-dica;
+                    text: root.modo-prancha ? (PranchaUi.colocando != "" ? "Clique na folha para pôr «" + PranchaUi.colocando + "». Esc cancela." : (PranchaUi.dentro-da-vista != "" ? "Desenhando em «" + PranchaUi.dentro-da-vista + "»: os comandos usam as medidas do modelo. Esc sai." : "Clique numa janela para selecioná-la. Arraste para mover; os cantos redimensionam. Duplo clique entra na vista.")) : root.ferramenta-dica;
                     font-size: 14px;
                     color: Paleta.texto-suave;
                     vertical-alignment: center;
@@ -1953,6 +2009,12 @@ export component Janela inherits Window {
     if ImportacaoUi.aberta: TelaImportacao { }
     if CatalogoUi.aberta: TelaCatalogo { }
     if InserirUi.aberta: TelaInserir { }
+
+    // ---- diálogos da aba Prancha (nova prancha, exportar PDF, imprimir, tabelas de penas)
+    if PranchaUi.nova-aberta: TelaNovaPrancha { }
+    if PranchaUi.exportar-aberta: TelaExportarPranchas { }
+    if PranchaUi.imprimir-aberta: TelaImprimirPrancha { }
+    if PranchaUi.penas-aberta: TelaPenas { }
 
     // ---- arquivo: travado, recuperação, salvar alterações, erros (por cima da importação)
     if root.dlg-visivel: Dialogo {

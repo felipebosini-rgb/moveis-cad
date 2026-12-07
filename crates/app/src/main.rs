@@ -38,11 +38,11 @@ mod planta_simples;
 #[cfg(test)]
 mod planta_teste;
 mod planta_ui;
+#[cfg(any(test, debug_assertions))]
+mod prancha_teste;
+mod prancha_ui;
 mod projeto_aberto;
-// A tela da prancha (etapa 6C, parte 2) usa estes dois; por ora só os testes os chamam.
-#[allow(dead_code)]
 mod saida_disco;
-#[allow(dead_code)]
 mod tabelas_disco;
 mod teclado;
 
@@ -53,7 +53,7 @@ use std::time::{Duration, Instant};
 
 use crate::importacao_ui::{Pedido, TelaDeImportacao};
 use crate::projeto_aberto::ProjetoAberto;
-use crate::teclado::{AtalhoDeArquivo, Destino, EstadoDoCampo, Foco, foco_da_area, rotear};
+use crate::teclado::{AtalhoDeArquivo, Destino, EstadoDoCampo, Foco, foco_da_aba, rotear};
 use editor::bandejas::{self, TipoSelecao};
 use editor::exemplo::projeto_de_exemplo_com_obra;
 use editor::{
@@ -140,6 +140,8 @@ struct Estado {
     planta: planta_ui::EstadoDaPlanta,
     /// A elevação da edição do móvel (metade esquerda da área de vistas).
     elevacao: edicao_movel_ui::EstadoDaElevacao,
+    /// A aba Prancha (o renderizador 2D da folha, os painéis, os diálogos e as tabelas de penas).
+    prancha: prancha_ui::EstadoDaAbaPrancha,
 }
 
 type Compartilhado = Rc<RefCell<Estado>>;
@@ -414,6 +416,7 @@ fn sincronizar(app: &Janela, e: &mut Estado) {
     app.set_aba_ativa(match s.abas().ativa() {
         editor::Aba::Planta => 0,
         editor::Aba::Vista3d => 1,
+        editor::Aba::Prancha => 2,
     });
     app.set_dividida(s.abas().dividida());
     app.set_pode_desfazer(s.pode_desfazer());
@@ -1070,13 +1073,25 @@ fn main() {
         niveis: niveis_ui::EstadoDosNiveis::default(),
         planta: planta_ui::EstadoDaPlanta::default(),
         elevacao: edicao_movel_ui::EstadoDaElevacao::default(),
+        prancha: prancha_ui::EstadoDaAbaPrancha::novo(tabelas_disco::caminho_do_arquivo()),
     }));
+    // As tabelas de penas da empresa, do disco para a sessão (o arquivo com defeito vira aviso).
+    {
+        let mut e = estado.borrow_mut();
+        let e = &mut *e;
+        let caminho = e.prancha.caminho_das_tabelas.clone();
+        let avisos = tabelas_disco::carregar(&mut e.projeto.sessao, caminho.as_deref());
+        if !avisos.is_empty() {
+            e.faixa = avisos.join(" ");
+        }
+    }
     let ctx = arquivo_ui::Ctx {
         estado: Rc::clone(&estado),
         app: app.as_weak(),
         ocupado: Rc::new(Cell::new(false)),
     };
 
+    prancha_ui::ligar(&ctx);
     app.set_mostrar_escolha(primeira_abertura);
     app.set_resumo_esquema_1(EsquemaMouse::SketchUp.resumo().into());
     app.set_resumo_esquema_2(EsquemaMouse::Promob.resumo().into());
@@ -1099,6 +1114,8 @@ fn main() {
                         e.planta.suja = true;
                         e.elevacao.render = Some(Renderizador2D::novo(device, queue));
                         e.elevacao.suja = true;
+                        e.prancha.render = Some(Renderizador2D::novo(device, queue));
+                        e.prancha.suja = true;
                         e.imagem.gpu = Some((device.clone(), queue.clone()));
                         e.versao_da_cena = 0;
                         e.versao_da_previa = 0;
@@ -1112,6 +1129,7 @@ fn main() {
                     desenhar_quadro(&app, &mut e);
                     desenhar_previa(&app, &mut e);
                     desenhar_planta(&app, &mut e);
+                    desenhar_prancha(&app, &mut e);
                     desenhar_elevacao(&app, &mut e);
                 }
                 slint::RenderingState::RenderingTeardown => {
@@ -1120,6 +1138,7 @@ fn main() {
                     e.render_previa = None;
                     e.planta.render = None;
                     e.elevacao.render = None;
+                    e.prancha.render = None;
                     e.imagem.gpu = None;
                 }
                 _ => {}
@@ -1202,15 +1221,27 @@ fn main() {
             return;
         }
         let mods = Modificadores { shift, ctrl, alt };
-        let desenhar = e.planta.ponteiro(
-            &mut e.projeto.sessao,
-            botao,
-            tipo,
-            f64::from(x),
-            f64::from(y),
-            mods,
-            Instant::now(),
-        );
+        let desenhar = if na_prancha(e) {
+            e.prancha.ponteiro(
+                &mut e.projeto.sessao,
+                botao,
+                tipo,
+                f64::from(x),
+                f64::from(y),
+                mods,
+                Instant::now(),
+            )
+        } else {
+            e.planta.ponteiro(
+                &mut e.projeto.sessao,
+                botao,
+                tipo,
+                f64::from(x),
+                f64::from(y),
+                mods,
+                Instant::now(),
+            )
+        };
         if desenhar {
             depois_da_planta(&app, e);
         }
@@ -1219,12 +1250,13 @@ fn main() {
         if e.importacao.is_some() {
             return;
         }
-        if e.planta.roda(
-            &mut e.projeto.sessao,
-            f64::from(delta),
-            f64::from(x),
-            f64::from(y),
-        ) {
+        let (delta, x, y) = (f64::from(delta), f64::from(x), f64::from(y));
+        let mexeu = if na_prancha(e) {
+            e.prancha.roda(&mut e.projeto.sessao, delta, x, y)
+        } else {
+            e.planta.roda(&mut e.projeto.sessao, delta, x, y)
+        };
+        if mexeu {
             app.window().request_redraw();
         }
     });
@@ -1285,39 +1317,62 @@ fn main() {
         }
     });
     ligar!(on_planta_escolher_vista, |app, e, i| {
+        if na_prancha(e) {
+            return;
+        }
         e.planta.escolher_vista(&mut e.projeto.sessao, i);
         app.window().request_redraw();
     });
     ligar!(on_planta_enquadrar, |app, e| {
-        e.planta.enquadrar_tudo(&mut e.projeto.sessao);
+        if na_prancha(e) {
+            e.prancha.ajustar_a_tela(&mut e.projeto.sessao);
+        } else {
+            e.planta.enquadrar_tudo(&mut e.projeto.sessao);
+        }
         app.window().request_redraw();
     });
     ligar!(on_planta_acionar, |app, e, i| {
-        if e.importacao.is_none()
-            && e.planta
-                .acionar_desenhado(&mut e.projeto.sessao, i.max(0) as usize)
-        {
+        let i = i.max(0) as usize;
+        let agiu = e.importacao.is_none()
+            && if na_prancha(e) {
+                e.prancha.acionar_desenhado(&mut e.projeto.sessao, i)
+            } else {
+                e.planta.acionar_desenhado(&mut e.projeto.sessao, i)
+            };
+        if agiu {
             depois_da_planta(&app, e);
         }
     });
     ligar!(on_planta_acionar_extra, |app, e, i| {
-        if e.importacao.is_none()
-            && e.planta
-                .acionar_extra(&mut e.projeto.sessao, i.max(0) as usize)
-        {
+        let i = i.max(0) as usize;
+        let agiu = e.importacao.is_none()
+            && if na_prancha(e) {
+                e.prancha.acionar_extra(&mut e.projeto.sessao, i)
+            } else {
+                e.planta.acionar_extra(&mut e.projeto.sessao, i)
+            };
+        if agiu {
             depois_da_planta(&app, e);
         }
     });
     ligar!(on_planta_alternar_modo, |app, e, i| {
-        if e.planta
-            .alternar_modo(&mut e.projeto.sessao, i.max(0) as usize)
-        {
+        let i = i.max(0) as usize;
+        let agiu = if na_prancha(e) {
+            e.prancha.alternar_modo(&mut e.projeto.sessao, i)
+        } else {
+            e.planta.alternar_modo(&mut e.projeto.sessao, i)
+        };
+        if agiu {
             depois_da_planta(&app, e);
         }
     });
     ligar!(on_planta_escolher_opcao, |app, e, letra| {
-        e.planta
-            .escolher_opcao(&mut e.projeto.sessao, letra.as_str());
+        if na_prancha(e) {
+            e.prancha.linha_enter(&mut e.projeto.sessao, letra.as_str());
+        } else {
+            e.planta
+                .escolher_opcao(&mut e.projeto.sessao, letra.as_str());
+        }
         depois_da_planta(&app, e);
     });
     ligar!(on_planta_executar, |app, e, id| {
@@ -1327,7 +1382,11 @@ fn main() {
             .copied()
             .find(|f| f.icone() == id.as_str())
         {
-            e.planta.acionar(&mut e.projeto.sessao, f);
+            if na_prancha(e) {
+                e.prancha.acionar(&mut e.projeto.sessao, f);
+            } else {
+                e.planta.acionar(&mut e.projeto.sessao, f);
+            }
             depois_da_planta(&app, e);
         }
     });
@@ -1452,15 +1511,15 @@ fn main() {
         redesenhar(&app, e);
     });
     ligar!(on_escolher_aba, |app, e, i| {
-        e.projeto.sessao.abas_mut().selecionar(if i == 0 {
-            editor::Aba::Planta
-        } else {
-            editor::Aba::Vista3d
-        });
-        redesenhar(&app, e);
-        // O teclado vai para quem a aba mostra (linha de comando ou vista 3D).
-        sincronizar(&app, e);
-        focar_aba(&app, e);
+        trocar_de_aba(
+            &app,
+            e,
+            match i {
+                0 => editor::Aba::Planta,
+                2 => editor::Aba::Prancha,
+                _ => editor::Aba::Vista3d,
+            },
+        );
     });
     ligar!(on_alternar_divisao, |app, e| {
         e.projeto.sessao.abas_mut().alternar_divisao();
@@ -1496,7 +1555,10 @@ fn main() {
     ligar!(on_desfazer, |app, e| {
         // Com a planta recebendo o teclado, o desfazer passa por ela (a seleção e a linha de
         // comando ficam em dia); o passo é o mesmo do histórico do projeto.
-        if foco_da_janela(&app, e) == Foco::Planta {
+        let foco = foco_da_janela(&app, e);
+        if foco == Foco::Prancha {
+            e.prancha.desfazer(&mut e.projeto.sessao);
+        } else if foco == Foco::Planta {
             e.planta.desfazer(&mut e.projeto.sessao);
         } else {
             e.projeto.sessao.desfazer();
@@ -1504,7 +1566,10 @@ fn main() {
         redesenhar(&app, e);
     });
     ligar!(on_refazer, |app, e| {
-        if foco_da_janela(&app, e) == Foco::Planta {
+        let foco = foco_da_janela(&app, e);
+        if foco == Foco::Prancha {
+            e.prancha.refazer(&mut e.projeto.sessao);
+        } else if foco == Foco::Planta {
             e.planta.refazer(&mut e.projeto.sessao);
         } else {
             e.projeto.sessao.refazer();
@@ -1564,11 +1629,32 @@ fn main() {
         let mut e = estado.borrow_mut();
         match std::env::var("AXIORDOS_TESTE_ABA").as_deref() {
             Ok("planta") => e.projeto.sessao.abas_mut().selecionar(editor::Aba::Planta),
+            Ok("prancha") => {
+                e.projeto.sessao.abas_mut().selecionar(editor::Aba::Prancha);
+                let Estado {
+                    projeto, prancha, ..
+                } = &mut *e;
+                prancha.ao_abrir_a_aba(&mut projeto.sessao);
+            }
             Ok("dividida") => {
                 e.projeto.sessao.abas_mut().selecionar(editor::Aba::Planta);
                 e.projeto.sessao.abas_mut().dividir();
             }
             _ => {}
+        }
+        // `AXIORDOS_TESTE_PRANCHA=montada|janela|dentro|penas|exportar|imprimir`: abre a aba Prancha
+        // e monta a prancha do cenário pelos eventos da mesa de testes (no primeiro quadro, quando
+        // o tamanho da área já é conhecido).
+        #[cfg(debug_assertions)]
+        if let Ok(nome) = std::env::var("AXIORDOS_TESTE_PRANCHA")
+            && !nome.is_empty()
+        {
+            e.projeto.sessao.abas_mut().selecionar(editor::Aba::Prancha);
+            let Estado {
+                projeto, prancha, ..
+            } = &mut *e;
+            prancha.ao_abrir_a_aba(&mut projeto.sessao);
+            prancha.cenario = Some(nome);
         }
         if let Some(i) = std::env::var("AXIORDOS_TESTE_PLANTA_VISTA")
             .ok()
@@ -1604,11 +1690,30 @@ fn foco_da_janela(app: &Janela, e: &Estado) -> Foco {
     if e.projeto.sessao.edicao_do_movel().is_some() {
         return Foco::Vista3d;
     }
-    foco_da_area(
-        abas.ativa() == editor::Aba::Planta,
+    foco_da_aba(
+        abas.ativa(),
         abas.dividida(),
         app.get_planta_linha_com_foco(),
     )
+}
+
+/// A aba Prancha é a que está aberta (ela nunca divide a área com o 3D).
+fn na_prancha(e: &Estado) -> bool {
+    e.projeto.sessao.abas().ativa() == editor::Aba::Prancha
+}
+
+/// Troca a aba ativa e leva o teclado a quem ela mostra.
+fn trocar_de_aba(app: &Janela, e: &mut Estado, aba: editor::Aba) {
+    e.projeto.sessao.abas_mut().selecionar(aba);
+    if aba == editor::Aba::Prancha {
+        e.prancha.ao_abrir_a_aba(&mut e.projeto.sessao);
+    }
+    e.prancha.esquecer_o_que_a_janela_mostra();
+    e.planta.espelhados = None;
+    redesenhar(app, e);
+    // O teclado vai para quem a aba mostra (linha de comando ou vista 3D).
+    sincronizar(app, e);
+    focar_aba(app, e);
 }
 
 /// Leva o teclado a quem a aba ativa mostra.
@@ -1621,7 +1726,7 @@ fn focar_aba(app: &Janela, e: &Estado) {
     if abas.dividida() {
         return;
     }
-    if abas.ativa() == editor::Aba::Planta {
+    if matches!(abas.ativa(), editor::Aba::Planta | editor::Aba::Prancha) {
         app.invoke_focar_area();
     } else {
         app.invoke_focar_vista();
@@ -1759,12 +1864,28 @@ fn tratar_tecla(
     let Some(app) = ctx.app.upgrade() else {
         return true;
     };
+    // Com um diálogo da prancha aberto o teclado é dele: Esc o fecha; o resto fica com o diálogo.
+    if let Ok(mut e) = ctx.estado.try_borrow_mut()
+        && na_prancha(&e)
+        && e.prancha.tem_dialogo()
+    {
+        if texto == "\u{1b}" && e.prancha.fechar_dialogo_do_topo() {
+            redesenhar(&app, &mut e);
+            drop(e);
+            if let Ok(e) = ctx.estado.try_borrow() {
+                focar_aba(&app, &e);
+            }
+        }
+        return da_linha;
+    }
     let linha = app.get_planta_linha_texto().to_string();
     let destino = {
         let Ok(e) = ctx.estado.try_borrow() else {
             return true;
         };
-        let foco = if da_linha {
+        let foco = if da_linha && na_prancha(&e) {
+            Foco::Prancha
+        } else if da_linha {
             Foco::Planta
         } else {
             foco_da_janela(&app, &e)
@@ -1777,7 +1898,11 @@ fn tratar_tecla(
             alt,
             EstadoDoCampo {
                 vazio: linha.is_empty(),
-                pedindo_texto: e.projeto.sessao.planta().pedindo_texto(),
+                pedindo_texto: if na_prancha(&e) {
+                    e.projeto.sessao.prancha().planta().pedindo_texto()
+                } else {
+                    e.projeto.sessao.planta().pedindo_texto()
+                },
             },
         )
     };
@@ -1806,8 +1931,12 @@ fn tratar_tecla(
         d @ (Destino::Planta(_) | Destino::EnviarLinha) => {
             let mut e = ctx.estado.borrow_mut();
             let e = &mut *e;
-            let efeito = e.planta.destino(&mut e.projeto.sessao, d, &linha);
-            if let Some(t) = efeito.texto {
+            let texto = if na_prancha(e) {
+                e.prancha.destino(&mut e.projeto.sessao, d, &linha)
+            } else {
+                e.planta.destino(&mut e.projeto.sessao, d, &linha).texto
+            };
+            if let Some(t) = texto {
                 app.set_planta_linha_texto(t.into());
             }
             depois_da_planta(&app, e);
@@ -1930,9 +2059,12 @@ fn desenhar_quadro(app: &Janela, e: &mut Estado) {
 /// Desenha a aba Planta se ela está visível e algo mudou (mouse, roda, seletor, tamanho da área,
 /// modelo). O tamanho vem da própria área (pixels físicos); a textura 2D é a que o Slint mostra.
 fn desenhar_planta(app: &Janela, e: &mut Estado) {
-    let Some(tamanho) =
+    let tamanho = if na_prancha(e) {
+        None
+    } else {
         planta_ui::tamanho_da_area(app.get_planta_largura(), app.get_planta_altura())
-    else {
+    };
+    let Some(tamanho) = tamanho else {
         // Aba escondida: solta a textura 2D da GPU (e a imagem que o Slint segura).
         if e.planta.area_escondida() {
             app.set_planta_textura(slint::Image::default());
@@ -1965,6 +2097,62 @@ fn desenhar_planta(app: &Janela, e: &mut Estado) {
         &mut planta.versao_das_linhas,
     );
     planta.espelhados = Some(rotulos);
+}
+
+/// Desenha a aba Prancha se ela está aberta e algo mudou (mouse, roda, ação de um painel, tamanho
+/// da área, modelo). A folha ocupa o mesmo retângulo da Planta (menos a barra de cima); os
+/// painéis, os diálogos e a linha de comando são espelhados junto, pelo que mudou.
+fn desenhar_prancha(app: &Janela, e: &mut Estado) {
+    let tamanho = if na_prancha(e) {
+        planta_ui::tamanho_da_area(app.get_planta_largura(), app.get_planta_altura())
+    } else {
+        None
+    };
+    let Some(tamanho) = tamanho else {
+        if e.prancha.area_escondida() {
+            app.set_prancha_textura(slint::Image::default());
+        }
+        return;
+    };
+    if e.prancha.render.is_none() {
+        return;
+    }
+    #[cfg(debug_assertions)]
+    if let Some(nome) = e.prancha.cenario.take() {
+        let Estado {
+            projeto, prancha, ..
+        } = &mut *e;
+        let mut mesa = prancha_teste::Mesa::nova(&mut projeto.sessao, prancha);
+        mesa.tamanho = tamanho;
+        if let Err(erro) = prancha_teste::cenario(&nome, &mut mesa) {
+            eprintln!("AXIORDOS_TESTE_PRANCHA: {erro}");
+        }
+        e.prancha.suja = true;
+        if let Some(i) = std::env::var("AXIORDOS_TESTE_PRANCHA_PAINEL")
+            .ok()
+            .and_then(|v| v.parse::<i32>().ok())
+        {
+            app.global::<PranchaUi>().set_painel(i);
+        }
+        redesenhar(app, e);
+    }
+    let versao = e.projeto.sessao.versao_do_projeto();
+    if !e.prancha.precisa_de_quadro(versao, tamanho) {
+        return;
+    }
+    let escala = f64::from(app.window().scale_factor());
+    let Some((textura, preparado)) = e.prancha.desenhar(&mut e.projeto.sessao, tamanho, escala)
+    else {
+        return;
+    };
+    if let Ok(imagem) = slint::Image::try_from(textura) {
+        app.set_prancha_textura(imagem);
+    }
+    // O que a janela acabou de receber só aparece no quadro seguinte: pede mais um (se nada mais
+    // mudar, ele não redesenha e a cadeia acaba).
+    if e.prancha.espelhar(app, preparado) {
+        app.window().request_redraw();
+    }
 }
 
 /// Desenha a elevação da edição do móvel se ela está aberta e algo mudou. O tamanho vem da

@@ -349,6 +349,13 @@ pub fn substituir(
 ) {
     novo.sessao
         .definir_configuracao(e.projeto.sessao.configuracao().clone());
+    // As tabelas de penas da empresa são do usuário, não do projeto: vêm do disco para a sessão
+    // nova (cada edição delas já foi gravada na hora).
+    textos.extend(crate::tabelas_disco::carregar(
+        &mut novo.sessao,
+        e.prancha.caminho_das_tabelas.as_deref(),
+    ));
+    e.prancha.projeto_trocou();
     novo.sessao
         .definir_modo_vista(e.projeto.sessao.modo_vista());
     // Uma perda de trava guardada era do projeto que está saindo.

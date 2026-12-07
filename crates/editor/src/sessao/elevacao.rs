@@ -181,6 +181,7 @@ impl Sessao {
         ponto: (f64, f64),
         tolerancia: f64,
         mods: Modificadores,
+        agora_ms: u64,
     ) {
         let Ok(vaos) = self.vaos_para_agir("a edição do móvel não está aberta") else {
             return;
@@ -193,7 +194,7 @@ impl Sessao {
         };
         // O clique também posiciona o cursor (tela de toque, clique sem passar pelo mouse) e
         // **fixa o vão como alvo**, aplique a ferramenta ou não (a medida pode ser recusada).
-        edicao.mover(&vaos, Some(ponto), tolerancia);
+        edicao.mover_em(&vaos, Some(ponto), tolerancia, agora_ms);
         edicao.fixar_o_alvo();
         if mods.ctrl {
             edicao.alternar_escolhido(no);
@@ -293,6 +294,7 @@ impl Sessao {
         let edicao = self.edicao_do_movel().expect("há vãos, há edição");
         let (movel, ferramenta) = (edicao.movel(), edicao.ferramenta());
         let ponto_do_mouse = edicao.ponto_sob_o_mouse();
+        let alvo_fixado = edicao.alvo_fixado();
         let mut edicoes = Vec::with_capacity(alvos.len());
         for (i, no) in alvos.iter().enumerate() {
             let Some(vao) = vaos.iter().find(|v| v.no == *no) else {
@@ -309,7 +311,7 @@ impl Sessao {
                 _ => {
                     let Some(entrada) = entrada else {
                         return self.recusar_na_elevacao(ErroEdicao::SemAlvo(
-                            "digite uma medida ou passe o mouse sobre um vão",
+                            "digite uma medida, ou clique num vão ou pare o mouse sobre ele antes de digitar",
                         ));
                     };
                     let primeira = vao.primeira_da_entrada(ferramenta, entrada);
@@ -334,19 +336,29 @@ impl Sessao {
         let edicao = match edicoes.len() {
             0 => {
                 return self.recusar_na_elevacao(ErroEdicao::SemAlvo(
-                    "nenhum vão escolhido: passe o mouse sobre um vão ou use Ctrl+clique",
+                    "nenhum vão escolhido: clique num vão ou pare o mouse sobre ele antes de digitar, ou \
+                     use Ctrl+clique",
                 ));
             }
             1 => edicoes.remove(0),
             _ => EdicaoDoMovel::Lote(edicoes),
         };
         let resultado = self.editar_movel(movel, edicao)?;
-        if let Some(edicao) = self.edicao_movel.as_mut() {
+        // O projeto mudou, e o que a inserção guardava foi esquecido (o `editar_movel` o faz
+        // para qualquer edição). A própria ação, porém, **não esquece o alvo fixado**: dois
+        // Enter seguidos no mesmo vão funcionam. Só o vão que deixou de existir (o que a
+        // divisão dividiu) fica sem alvo. A medida digitada e os vãos escolhidos, estes sim,
+        // são da ação que acabou.
+        if let Some(vaos) = self.vaos_da_elevacao()
+            && let Some(edicao) = self.edicao_movel.as_mut()
+        {
             edicao.encerrar_a_acao();
-        }
-        // O mouse continua onde estava: o vão de agora sob ele (a divisão feita) fica realçado.
-        if let Some(ponto) = ponto_do_mouse {
-            self.mover_na_elevacao(Some(ponto), 0.0);
+            edicao.refixar_o_alvo(alvo_fixado, &vaos);
+            // O mouse continua onde estava: o vão de agora sob ele (a divisão feita) fica
+            // realçado. Sem registrar tempo: não conta como movimento.
+            if let Some(ponto) = ponto_do_mouse {
+                edicao.realcar_sem_relogio(&vaos, ponto, 0.0);
+            }
         }
         Ok(resultado)
     }

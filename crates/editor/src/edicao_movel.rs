@@ -92,6 +92,24 @@ pub fn agora_ms() -> u64 {
 /// Os vãos que o mouse só atravessa a caminho dos campos (que ficam fora do desenho) não são
 /// fixados: o realce e a peça-fantasma os seguem, mas o alvo continua sendo o vão em que o mouse
 /// estava parado antes. Sem nenhum vão fixado nem realçado, o Enter não tem alvo e diz isso.
+///
+/// O vão fixado **aparece no desenho** (contorno tracejado, [`RealceDeInsercao::alvo_fixado`])
+/// quando não é o realçado e não há vãos escolhidos (que o Enter usa no lugar dele): a pessoa vê
+/// onde o Enter vai agir antes de digitar.
+///
+/// **A própria ação não esquece o alvo**: dois Enter seguidos no mesmo vão funcionam. Só
+/// desfazer, refazer, uma edição pelo painel, a troca de trecho ou de ferramenta o esquecem
+/// (o número de nó pode ser de outro vão) e, depois da ação, o alvo que **deixou de existir**
+/// (o vão que a divisória dividiu).
+///
+/// # Limitação: o instante é o do tratamento do evento
+///
+/// A pausa de [`PAUSA_PARA_FIXAR_O_ALVO_MS`] é medida pelo relógio monotônico no momento em que
+/// o app **trata** o movimento, porque o `PointerEvent` do Slint não traz o instante em que o
+/// evento aconteceu. Se o laço da interface ficar parado 250 ms ou mais enquanto o mouse
+/// atravessa um vão (quadro lento, sistema ocupado), o primeiro movimento depois da parada
+/// fixa o vão atravessado. O contorno tracejado do alvo fixado mostra o que aconteceu antes de
+/// a pessoa digitar; o clique fixa sem depender do tempo.
 #[derive(Clone, Debug, PartialEq)]
 pub struct EdicaoDaElevacao {
     movel: Id<Movel>,
@@ -240,6 +258,26 @@ impl EdicaoDaElevacao {
         self.alvo_de_agora().map(|a| a.no)
     }
 
+    /// O vão fixado como alvo (número de nó e último ponto do mouse nele), se há; o realçado
+    /// não conta. Para a sessão o devolver depois de uma ação
+    /// ([`EdicaoDaElevacao::refixar_o_alvo`]).
+    pub(crate) fn alvo_fixado(&self) -> Option<(u32, (f64, f64))> {
+        self.alvo.map(|a| (a.no, a.ponto))
+    }
+
+    /// Depois de uma ação que mudou o projeto: fixa de novo o alvo de antes, **se o vão ainda
+    /// existe** (livre) em `vaos`; senão fica sem alvo. A ação esquece o alvo (o projeto
+    /// mudou), mas a própria ação não deve esquecê-lo.
+    pub(crate) fn refixar_o_alvo(
+        &mut self,
+        alvo: Option<(u32, (f64, f64))>,
+        vaos: &[VaoNaElevacao],
+    ) {
+        self.alvo = alvo
+            .filter(|(no, _)| vaos.iter().any(|v| v.no == *no))
+            .map(|(no, ponto)| Alvo { no, ponto });
+    }
+
     /// Fixa como alvo o vão que está realçado (o clique, ou a primeira tecla digitada).
     pub fn fixar_o_alvo(&mut self) {
         if let Some(vivo) = self.ao_vivo {
@@ -320,6 +358,22 @@ impl EdicaoDaElevacao {
         };
         self.digitado = None;
         self.ultimo_movimento_ms = Some(agora_ms);
+        self.ao_vivo = vao_sob(vaos, ponto, tolerancia).map(|v| Alvo { no: v.no, ponto });
+    }
+
+    /// Realça o vão sob `ponto` sem contar tempo: o que a sessão faz depois de uma ação, com o
+    /// mouse onde estava (a divisão feita fica realçada). Não registra o instante do movimento,
+    /// então não fabrica uma pausa para o movimento seguinte.
+    pub(crate) fn realcar_sem_relogio(
+        &mut self,
+        vaos: &[VaoNaElevacao],
+        ponto: (f64, f64),
+        tolerancia: f64,
+    ) {
+        if !self.ferramenta.e_de_insercao() {
+            return;
+        }
+        self.ultimo_movimento_ms = None;
         self.ao_vivo = vao_sob(vaos, ponto, tolerancia).map(|v| Alvo { no: v.no, ponto });
     }
 
@@ -411,9 +465,20 @@ impl EdicaoDaElevacao {
         } else {
             None
         };
+        // Onde o Enter vai agir, quando não é o que já está realçado: o fixado, se não há
+        // vãos escolhidos (esses têm a precedência).
+        let alvo_fixado = self
+            .alvo
+            .filter(|a| self.escolhidos.is_empty() && self.ao_vivo.is_none_or(|v| v.no != a.no))
+            .and_then(|a| {
+                vaos.iter()
+                    .find(|v| v.no == a.no)
+                    .map(VaoNaElevacao::retangulo)
+            });
         RealceDeInsercao {
             sob_o_mouse,
             escolhidos,
+            alvo_fixado,
             fantasma,
         }
     }

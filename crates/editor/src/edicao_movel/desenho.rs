@@ -17,7 +17,9 @@
 //! - Com uma ferramenta de inserir ativa ([`RealceDeInsercao`]), também dinâmicas: o vão sob o
 //!   mouse ([`COR_DO_VAO`], azul-petróleo, translúcido e com contorno), os vãos escolhidos com
 //!   Ctrl+clique (mais forte) e a peça-fantasma ([`COR_DO_FANTASMA`] se a posição vale,
-//!   [`COR_DO_FANTASMA_RECUSADO`] se não), sempre **por cima** do realce das chapas.
+//!   [`COR_DO_FANTASMA_RECUSADO`] se não), sempre **por cima** do realce das chapas. O vão
+//!   **fixado como alvo** dos campos, quando não é o realçado, leva um contorno tracejado em
+//!   [`COR_DO_ALVO_FIXADO`] (traços de uns 8 pixels).
 
 use std::sync::Arc;
 
@@ -44,6 +46,9 @@ pub const COR_DO_REALCE: [u8; 4] = [
 
 /// A cor do vão livre sob o mouse e dos vãos escolhidos (azul-petróleo, como a paleta do app).
 pub const COR_DO_VAO: [u8; 4] = [0x2c, 0x6a, 0x77, 0xff];
+/// A cor do contorno tracejado do vão fixado como alvo (violeta): onde o Enter vai agir quando
+/// ele não é o vão realçado.
+pub const COR_DO_ALVO_FIXADO: [u8; 4] = [0x6a, 0x3d, 0x9a, 0xff];
 /// A cor da peça-fantasma quando a posição respeita os limites.
 pub const COR_DO_FANTASMA: [u8; 4] = [0x1f, 0x8a, 0x4c, 0xff];
 /// A cor da peça-fantasma quando a posição seria recusada (sem folga para a chapa).
@@ -142,7 +147,7 @@ impl ConversorDaElevacao {
             });
         }
         let mut dinamica = realce(frontal, realcadas, k);
-        dinamica.push(realce_da_insercao(insercao, k));
+        dinamica.push(realce_da_insercao(insercao, k, u));
         dinamica.retain(|c| !c.esta_vazia());
         let (h, v) = visao.centro();
         (
@@ -252,14 +257,67 @@ fn retangulo_realcado(c: &mut Camada2D, r: Retangulo, cor: [u8; 4], alfa: u8, la
     }
 }
 
-/// O que a inserção desenha: o vão sob o mouse (contorno fino), os escolhidos (contorno
-/// grosso) e a peça-fantasma, nessa ordem (a última fica por cima).
-fn realce_da_insercao(insercao: &RealceDeInsercao, k: f64) -> Camada2D {
+/// Um segmento tracejado de `a` a `b`: traços de `traco` e vãos de `vazio` (mesma unidade das
+/// coordenadas, mm do desenho), começando e terminando em traço.
+fn segmento_tracejado(
+    c: &mut Camada2D,
+    a: [f64; 2],
+    b: [f64; 2],
+    cor: [u8; 4],
+    largura: f32,
+    (traco, vazio): (f64, f64),
+) {
+    let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
+    let comprimento = dx.hypot(dy);
+    if !comprimento.is_finite() || comprimento <= 0.0 {
+        return;
+    }
+    // No máximo uns 400 traços por lado, para um zoom absurdo não gerar milhares de primitivas.
+    let passo = (traco + vazio).max(comprimento / 400.0);
+    let (traco, ux, uy) = (traco.min(passo), dx / comprimento, dy / comprimento);
+    let ponto = |t: f64| [a[0] + ux * t, a[1] + uy * t];
+    let mut inicio = 0.0;
+    while inicio < comprimento {
+        let fim = (inicio + traco).min(comprimento);
+        c.segmento(ponto(inicio), ponto(fim), cor, largura);
+        inicio += passo;
+    }
+}
+
+/// O contorno tracejado de um retângulo, com traços de `8 · u` mm (`u` são os mm por pixel).
+fn retangulo_tracejado(
+    c: &mut Camada2D,
+    (min, max): Retangulo,
+    cor: [u8; 4],
+    largura: f32,
+    u: f64,
+) {
+    if ![min.0, min.1, max.0, max.1].iter().all(|x| x.is_finite()) {
+        return;
+    }
+    let traco = if u.is_finite() && u > 0.0 {
+        8.0 * u
+    } else {
+        10.0
+    };
+    let q = cantos(min, max);
+    for i in 0..4 {
+        segmento_tracejado(c, q[i], q[(i + 1) % 4], cor, largura, (traco, traco * 0.6));
+    }
+}
+
+/// O que a inserção desenha: o vão sob o mouse (contorno fino), o vão fixado (tracejado), os
+/// escolhidos (contorno grosso) e a peça-fantasma, nessa ordem (a última fica por cima). `u` são
+/// os mm por pixel da visão.
+fn realce_da_insercao(insercao: &RealceDeInsercao, k: f64, u: f64) -> Camada2D {
     let mut c = Camada2D::nova();
     let fino = largura_em_pixels(ESPESSURA_DO_REALCE / 2, k);
     let grosso = largura_em_pixels(ESPESSURA_DO_REALCE, k) + (2.0 * k) as f32;
     if let Some(r) = insercao.sob_o_mouse {
         retangulo_realcado(&mut c, r, COR_DO_VAO, ALFA_DO_VAO, fino);
+    }
+    if let Some(r) = insercao.alvo_fixado {
+        retangulo_tracejado(&mut c, r, COR_DO_ALVO_FIXADO, grosso, u);
     }
     for r in &insercao.escolhidos {
         retangulo_realcado(&mut c, *r, COR_DO_VAO, ALFA_DO_ESCOLHIDO, grosso);

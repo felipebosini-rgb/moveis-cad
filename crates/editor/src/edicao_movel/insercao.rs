@@ -670,18 +670,24 @@ pub struct Fantasma {
 }
 
 /// O que a elevação desenha por cima da frontal para a inserção: o vão sob o mouse, os vãos
-/// escolhidos com Ctrl+clique e a peça-fantasma.
+/// escolhidos com Ctrl+clique, o vão fixado como alvo e a peça-fantasma.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct RealceDeInsercao {
     pub sob_o_mouse: Option<Retangulo>,
     pub escolhidos: Vec<Retangulo>,
+    /// O vão fixado como alvo dos campos, quando não é o realçado nem há vãos escolhidos: o
+    /// desenho o contorna tracejado, para a pessoa ver onde o Enter vai agir.
+    pub alvo_fixado: Option<Retangulo>,
     pub fantasma: Option<Fantasma>,
 }
 
 impl RealceDeInsercao {
     /// Não há nada a desenhar.
     pub fn esta_vazio(&self) -> bool {
-        self.sob_o_mouse.is_none() && self.escolhidos.is_empty() && self.fantasma.is_none()
+        self.sob_o_mouse.is_none()
+            && self.escolhidos.is_empty()
+            && self.alvo_fixado.is_none()
+            && self.fantasma.is_none()
     }
 }
 

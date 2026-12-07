@@ -306,9 +306,12 @@ fn o_mouse_realca_o_vao_sob_o_cursor_e_a_peca_fantasma_segue_o_cursor() {
     s.mover_na_elevacao_em(Some((ponto.0, ponto.1 + 100.0)), 0.0, 100);
     assert_eq!(s.campos_da_elevacao().unwrap().textos.0, "391");
     // O mouse ficou parado ali e sai da elevação: o realce e o fantasma somem, os campos ficam
-    // com o vão e a posição em que ele parou (a medida digitada vale nele).
+    // com o vão e a posição em que ele parou (a medida digitada vale nele) e o desenho
+    // contorna, tracejado, o vão fixado.
     s.mover_na_elevacao_em(None, 0.0, 1000);
-    assert!(s.realce_de_insercao().esta_vazio());
+    let r = s.realce_de_insercao();
+    assert!(r.sob_o_mouse.is_none() && r.fantasma.is_none() && r.escolhidos.is_empty());
+    assert_eq!(r.alvo_fixado, Some(v.retangulo()));
     assert_eq!(s.campos_da_elevacao().unwrap().textos.0, "391");
     // Sobre uma chapa (fora do vão), sem vão: o alvo anterior fica, sem realce.
     s.mover_na_elevacao(Some((v.min.0 - 500.0, v.min.1)), 0.0);
@@ -2240,7 +2243,10 @@ fn o_caminho_do_mouse_ate_os_campos_nao_troca_o_vao_alvo() {
     }
     // Passou pelo vão de cima: ele esteve realçado, mas não é o alvo.
     s.mover_na_elevacao_em(None, 0.0, t + 8);
-    assert!(s.realce_de_insercao().esta_vazio());
+    let r = s.realce_de_insercao();
+    assert!(r.sob_o_mouse.is_none() && r.fantasma.is_none());
+    // Só o vão de baixo (o fixado) está contornado, não o de cima que o mouse atravessou.
+    assert_eq!(r.alvo_fixado, Some(baixo.retangulo()));
     // Os campos mostram as medidas do vão de baixo, onde o mouse parou (150 do piso).
     let campos = s.campos_da_elevacao().unwrap();
     assert_eq!(campos.textos.0, "141", "{campos:?}");
@@ -2262,11 +2268,14 @@ fn sem_ter_parado_nem_clicado_o_enter_nao_adivinha_o_vao() {
         .aplicar_campo_da_elevacao(Lado::Primeiro, "100")
         .unwrap_err();
     assert!(matches!(e, ErroEdicao::SemAlvo(_)), "{e:?}");
+    // A frase diz a regra real: clicar, ou parar o mouse antes de digitar (passar não basta).
     assert!(
-        s.mensagem().contains("passe o mouse sobre um vão"),
+        s.mensagem()
+            .contains("clique num vão ou pare o mouse sobre ele antes de digitar"),
         "{}",
         s.mensagem()
     );
+    assert!(!s.mensagem().contains("passe o mouse"), "{}", s.mensagem());
     assert_eq!(*s.projeto(), antes);
     let _ = m;
 }
@@ -2721,4 +2730,190 @@ fn medida_que_arredonda_a_zero_e_recusada_pela_api_tambem() {
     .unwrap_err();
     assert!(matches!(e, ErroEdicao::MedidaInvalida(_)), "{e:?}");
     assert_eq!(r, receita(&s, m));
+}
+
+// ------------------------------------------------------------------ a ação não esquece o alvo (I5)
+
+#[test]
+fn dois_enter_seguidos_no_mesmo_vao_funcionam_sem_tocar_no_mouse() {
+    let (mut s, m, baixo, cima) = com_vao_de_baixo_e_de_cima();
+    // O mouse pára sobre o vão de baixo, passa pelo de cima e sai (rumo aos campos).
+    let ponto = (baixo.min.0 + 100.0, baixo.min.1 + 150.0);
+    s.mover_na_elevacao_em(Some(ponto), 0.0, 0);
+    s.mover_na_elevacao_em(Some(centro(&cima)), 0.0, 400);
+    s.mover_na_elevacao_em(None, 0.0, 410);
+    let n = passos(&s);
+    s.aplicar_campo_da_elevacao(Lado::Primeiro, "100").unwrap();
+    assert_eq!(passos(&s), n + 1);
+    // Segundo Enter, sem mouse: o alvo continua o mesmo vão.
+    s.aplicar_campo_da_elevacao(Lado::Primeiro, "200").unwrap();
+    assert_eq!(passos(&s), n + 2);
+    assert_eq!(vaos_com_prateleira(&s, m), vec![baixo.no]);
+    assert_eq!(
+        caixas(&s, m, Papel::PrateleiraFixa, 0).len(),
+        2,
+        "as duas prateleiras no mesmo vão"
+    );
+    // Um terceiro, também.
+    s.aplicar_campo_da_elevacao(Lado::Primeiro, "300").unwrap();
+    assert_eq!(caixas(&s, m, Papel::PrateleiraFixa, 0).len(), 3);
+}
+
+#[test]
+fn depois_do_clique_que_aplica_o_enter_seguinte_age_no_mesmo_vao() {
+    let (mut s, m, baixo, cima) = com_vao_de_baixo_e_de_cima();
+    let ponto = (baixo.min.0 + 100.0, baixo.min.1 + 100.0);
+    s.mover_na_elevacao_em(Some(ponto), 0.0, 0);
+    s.clicar_na_elevacao_em(ponto, 0.0, Modificadores::default(), 1);
+    assert_eq!(caixas(&s, m, Papel::PrateleiraFixa, 0).len(), 1);
+    // Vai aos campos sem pausa, pelo vão de cima.
+    s.mover_na_elevacao_em(Some(centro(&cima)), 0.0, 5);
+    s.mover_na_elevacao_em(None, 0.0, 10);
+    s.aplicar_campo_da_elevacao(Lado::Primeiro, "250").unwrap();
+    assert_eq!(vaos_com_prateleira(&s, m), vec![baixo.no]);
+    assert_eq!(caixas(&s, m, Papel::PrateleiraFixa, 0).len(), 2);
+}
+
+#[test]
+fn se_a_acao_divide_o_vao_alvo_ele_deixa_de_existir_e_o_alvo_e_esquecido() {
+    let (mut s, m) = editando(FerramentaDaElevacao::Horizontal);
+    let v = vaos(&mut s).remove(0);
+    s.mover_na_elevacao_em(Some(centro(&v)), 0.0, 0);
+    s.mover_na_elevacao_em(Some(centro(&v)), 0.0, 400);
+    s.mover_na_elevacao_em(None, 0.0, 410);
+    s.aplicar_campo_da_elevacao(Lado::Primeiro, "300").unwrap();
+    // O nó 0 virou dividido: não há mais vão alvo, e o Enter seguinte diz isso, sem agir.
+    assert_eq!(s.campos_da_elevacao().unwrap().textos.0, "");
+    let antes = s.projeto().clone();
+    let e = s
+        .aplicar_campo_da_elevacao(Lado::Primeiro, "100")
+        .unwrap_err();
+    assert!(matches!(e, ErroEdicao::SemAlvo(_)), "{e:?}");
+    assert_eq!(*s.projeto(), antes);
+    let _ = m;
+}
+
+#[test]
+fn o_lote_depois_de_aplicar_mantem_o_alvo_fixado_que_ainda_existe() {
+    let (mut s, m, baixo, cima) = com_vao_de_baixo_e_de_cima();
+    // Fixa o de baixo (clique recusado: 5 mm do piso) e escolhe o de cima com Ctrl+clique.
+    let ponto = (baixo.min.0 + 100.0, baixo.min.1 + 5.0);
+    s.mover_na_elevacao_em(Some(ponto), 0.0, 0);
+    s.clicar_na_elevacao_em(ponto, 0.0, Modificadores::default(), 1);
+    s.clicar_na_elevacao_em(centro(&cima), 0.0, CTRL, 2);
+    // O Ctrl+clique fixou o de cima; o lote de 1 vão (o escolhido) o mantém como alvo.
+    s.aplicar_campo_da_elevacao(Lado::Primeiro, "100").unwrap();
+    s.mover_na_elevacao_em(None, 0.0, 10);
+    s.aplicar_campo_da_elevacao(Lado::Primeiro, "200").unwrap();
+    assert_eq!(vaos_com_prateleira(&s, m), vec![cima.no]);
+    assert_eq!(caixas(&s, m, Papel::PrateleiraFixa, 0).len(), 2);
+}
+
+// ------------------------------------------------------------------ o alvo fixado aparece no desenho (I6)
+
+#[test]
+fn o_realce_mostra_o_vao_fixado_quando_nao_e_o_que_esta_sob_o_mouse() {
+    let (mut s, _, baixo, cima) = com_vao_de_baixo_e_de_cima();
+    // Sem alvo nem mouse, nada.
+    assert!(s.realce_de_insercao().alvo_fixado.is_none());
+    // O mouse pára no de baixo: ele é o fixado e o realçado, e o contorno do fixado não aparece
+    // (o realce já o mostra).
+    s.mover_na_elevacao_em(Some(centro(&baixo)), 0.0, 0);
+    s.mover_na_elevacao_em(Some(centro(&baixo)), 0.0, 400);
+    let r = s.realce_de_insercao();
+    assert_eq!(r.sob_o_mouse, Some(baixo.retangulo()));
+    assert_eq!(r.alvo_fixado, None);
+    // O mouse passa para o de cima: o de baixo continua o alvo e aparece como fixado.
+    s.mover_na_elevacao_em(Some(centro(&cima)), 0.0, 410);
+    let r = s.realce_de_insercao();
+    assert_eq!(r.sob_o_mouse, Some(cima.retangulo()));
+    assert_eq!(r.alvo_fixado, Some(baixo.retangulo()));
+    assert!(!r.esta_vazio());
+    // O mouse sai: só o fixado.
+    s.mover_na_elevacao_em(None, 0.0, 420);
+    let r = s.realce_de_insercao();
+    assert_eq!(r.sob_o_mouse, None);
+    assert_eq!(r.alvo_fixado, Some(baixo.retangulo()));
+    assert!(!r.esta_vazio());
+    // Com vãos escolhidos o Enter age neles, e o fixado deixa de ser mostrado.
+    s.clicar_na_elevacao_em(centro(&cima), 0.0, CTRL, 430);
+    s.mover_na_elevacao_em(None, 0.0, 440);
+    // (o Ctrl+clique fixou o de cima, que é o escolhido)
+    assert_eq!(s.realce_de_insercao().alvo_fixado, None);
+    // Trocar de ferramenta esquece o alvo, e o contorno some.
+    s.escolher_ferramenta_da_elevacao(FerramentaDaElevacao::Horizontal);
+    assert!(s.realce_de_insercao().esta_vazio());
+}
+
+#[test]
+fn o_desenho_traceja_o_vao_fixado_em_cor_propria() {
+    use editor::edicao_movel::desenho::{COR_DO_ALVO_FIXADO, COR_DO_VAO, ConversorDaElevacao};
+    use editor::edicao_movel::visao::VisaoDaElevacao;
+    let (mut s, _, baixo, cima) = com_vao_de_baixo_e_de_cima();
+    let f = s.frontal_de_edicao().unwrap();
+    let mut visao = VisaoDaElevacao::nova();
+    visao.definir_area(800.0, 600.0);
+    visao.enquadrar(&f);
+    let mut conv = ConversorDaElevacao::novo();
+    s.mover_na_elevacao_em(Some(centro(&baixo)), 0.0, 0);
+    s.mover_na_elevacao_em(Some(centro(&baixo)), 0.0, 400);
+    s.mover_na_elevacao_em(Some(centro(&cima)), 0.0, 410);
+    let (cena, _) = conv.converter_com_insercao(&f, &[], &s.realce_de_insercao(), &visao, 1.0);
+    let c = &cena.dinamica[0];
+    let tracos: Vec<_> = c
+        .segmentos
+        .iter()
+        .filter(|x| x.cor == COR_DO_ALVO_FIXADO)
+        .collect();
+    // Tracejado: bem mais que os 4 lados, e nenhum traço passa dos limites do vão fixado.
+    assert!(tracos.len() > 8, "{}", tracos.len());
+    let ((h0, v0), (h1, v1)) = baixo.retangulo();
+    for t in &tracos {
+        for p in [t.a, t.b] {
+            assert!(
+                p[0] >= h0 - 1e-6 && p[0] <= h1 + 1e-6 && p[1] >= v0 - 1e-6 && p[1] <= v1 + 1e-6,
+                "{p:?}"
+            );
+        }
+    }
+    // O realce do vão sob o mouse (o de cima) segue contínuo, em outra cor.
+    assert_eq!(
+        c.segmentos.iter().filter(|x| x.cor == COR_DO_VAO).count(),
+        4
+    );
+    // Sem alvo fixado diferente do realçado, nada tracejado.
+    s.mover_na_elevacao_em(Some(centro(&baixo)), 0.0, 420);
+    s.escolher_ferramenta_da_elevacao(FerramentaDaElevacao::Horizontal);
+    s.mover_na_elevacao_em(Some(centro(&baixo)), 0.0, 500);
+    let (cena, _) = conv.converter_com_insercao(&f, &[], &s.realce_de_insercao(), &visao, 1.0);
+    assert!(
+        cena.dinamica
+            .iter()
+            .flat_map(|c| &c.segmentos)
+            .all(|x| x.cor != COR_DO_ALVO_FIXADO)
+    );
+}
+
+// ------------------------------------------------------------------ o relógio dos testes (N-A)
+
+#[test]
+fn o_clique_e_a_acao_usam_so_o_instante_passado_e_nao_o_relogio_de_verdade() {
+    let (mut s, m, baixo, cima) = com_vao_de_baixo_e_de_cima();
+    // Instantes falsos grandes, só deles: nada aqui lê o relógio de verdade (que dependeria do
+    // tempo desde o início do processo e dos testes em paralelo).
+    let ponto = (baixo.min.0 + 100.0, baixo.min.1 + 100.0);
+    s.mover_na_elevacao_em(Some(ponto), 0.0, 1_000_000);
+    s.clicar_na_elevacao_em(ponto, 0.0, Modificadores::default(), 1_000_010);
+    // 100 ms depois (menos que a pausa): o mouse só atravessa o de cima e sai.
+    s.mover_na_elevacao_em(Some(centro(&cima)), 0.0, 1_000_110);
+    s.mover_na_elevacao_em(None, 0.0, 1_000_120);
+    // O alvo é o do clique (de baixo), não o de cima que foi só atravessado.
+    s.aplicar_campo_da_elevacao(Lado::Primeiro, "250").unwrap();
+    assert_eq!(vaos_com_prateleira(&s, m), vec![baixo.no]);
+    // Depois da ação, o realce do mouse que ficou parado não registrou instante nenhum: o
+    // próximo movimento (qualquer instante) não conta uma pausa fantasma sobre o vão de cima.
+    s.mover_na_elevacao_em(Some(centro(&cima)), 0.0, 5);
+    s.mover_na_elevacao_em(None, 0.0, 10);
+    s.aplicar_campo_da_elevacao(Lado::Primeiro, "350").unwrap();
+    assert_eq!(vaos_com_prateleira(&s, m), vec![baixo.no]);
 }

@@ -1001,6 +1001,19 @@ impl Sessao {
     /// chapa da frente e o clique repetido cicla). Só com a ferramenta de seleção, como o
     /// clique no 3D. A seleção é a mesma do 3D.
     pub fn clicar_na_elevacao(&mut self, ponto: (f64, f64), tolerancia: f64, mods: Modificadores) {
+        self.clicar_na_elevacao_em(ponto, tolerancia, mods, crate::edicao_movel::agora_ms());
+    }
+
+    /// O mesmo de [`Sessao::clicar_na_elevacao`], com o instante do clique em ms (o relógio
+    /// dos movimentos do mouse, [`Sessao::mover_na_elevacao_em`]): os testes não misturam
+    /// relógio falso com o de verdade.
+    pub fn clicar_na_elevacao_em(
+        &mut self,
+        ponto: (f64, f64),
+        tolerancia: f64,
+        mods: Modificadores,
+        agora_ms: u64,
+    ) {
         self.sincronizar_edicao_do_movel();
         if self.ferramenta != Ferramenta::Selecionar {
             return;
@@ -1010,7 +1023,7 @@ impl Sessao {
             .edicao_do_movel()
             .is_some_and(|e| e.ferramenta().e_de_insercao())
         {
-            self.clicar_com_ferramenta_da_elevacao(ponto, tolerancia, mods);
+            self.clicar_com_ferramenta_da_elevacao(ponto, tolerancia, mods, agora_ms);
             return;
         }
         let Some(frontal) = self.frontal_de_edicao() else {

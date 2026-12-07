@@ -294,6 +294,9 @@ pub fn pecas_do_projeto(projeto: &Projeto, perfil: &Perfil) -> Vec<PecaFabricaca
         });
         let limite = limite_de_desconto(perfil, movel.receita.as_ref().map(|r| &r.padrao));
         let (sobra, modo) = (perfil.medidas.sobra_esquadrejar, perfil.medidas.sobra_em);
+        // Com mais de um trecho, o nome da peça leva a letra do trecho (só as peças da receita,
+        // que têm chave); com um trecho o nome fica como sempre foi.
+        let varios_trechos = movel.receita.as_ref().is_some_and(|r| r.trechos.len() > 1);
         for (id_chapa, chapa) in chapas {
             let fitas = fitas_da_chapa(projeto, &chapa.fitas, limite);
             let (dl1, dc1) = (fitas.descontada(Borda::L1), fitas.descontada(Borda::C1));
@@ -310,7 +313,14 @@ pub fn pecas_do_projeto(projeto: &Projeto, perfil: &Perfil) -> Vec<PecaFabricaca
                 numero_na_peca: chapa.numero,
                 nome_ambiente: ambiente.nome.clone(),
                 nome_movel: movel.nome.clone(),
-                nome: chapa.nome_exibido().to_owned(),
+                nome: match chapa.chave() {
+                    Some(chave) if varios_trechos => format!(
+                        "{} {}",
+                        chapa.nome_exibido(),
+                        modelo::nome_do_trecho(usize::from(chave.trecho))
+                    ),
+                    _ => chapa.nome_exibido().to_owned(),
+                },
                 chave: chapa.chave().cloned(),
                 material: chapa.material,
                 espessura: chapa.espessura,
@@ -572,6 +582,46 @@ mod testes {
             ..Fitas::default()
         };
         assert_eq!(medidas(c2_fina, so_fita), (mm(700.0), mm(502.0)));
+    }
+
+    /// Com mais de um trecho o nome da peça leva a letra do trecho; com um, nada muda.
+    #[test]
+    fn nome_da_peca_leva_a_letra_do_trecho_so_com_varios_trechos() {
+        let mut c = cena();
+        let a = c.inserir(c.chapa(1, 300.0, 200.0, 18.0, Fitas::default()));
+        let mut do_b = c.chapa(2, 300.0, 200.0, 18.0, Fitas::default());
+        do_b.origem = Origem::Gerada {
+            chave: Chave::no_trecho(1, 1, modelo::Papel::Base, 2),
+        };
+        let b = c.inserir(do_b);
+        let mut manual = c.chapa(3, 300.0, 200.0, 18.0, Fitas::default());
+        manual.origem = Origem::Manual;
+        let m = c.inserir(manual);
+        let nome_de = |c: &Cena, id| {
+            pecas_do_projeto(&c.projeto, &perfil())
+                .into_iter()
+                .find(|p| p.chapa == id)
+                .map(|p| p.nome)
+                .unwrap()
+        };
+        assert_eq!(nome_de(&c, a), "Peça 1");
+        assert_eq!(nome_de(&c, b), "Peça 2");
+
+        let movel = c.movel;
+        c.projeto
+            .transacao("dois trechos", |tx| {
+                tx.alterar(movel, |m: &mut Movel| {
+                    let r = m.receita.as_mut().unwrap();
+                    let mut segundo = r.trechos[0].clone();
+                    segundo.interior.no = 5;
+                    r.trechos.push(segundo);
+                    r.proximo_no = 6;
+                })
+            })
+            .unwrap();
+        assert_eq!(nome_de(&c, a), "Peça 1 A");
+        assert_eq!(nome_de(&c, b), "Peça 2 B");
+        assert_eq!(nome_de(&c, m), "Peça 3");
     }
 
     /// O número impresso na etiqueta é fixo: acrescentar chapa (mesmo com chave que viria antes),

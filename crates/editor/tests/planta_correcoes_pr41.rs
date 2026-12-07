@@ -394,3 +394,156 @@ fn desfazer_refazer_e_zoom_seguem_valendo_nas_vistas_somente_leitura() {
     digitar(&mut s, &["REDO"]);
     assert_eq!(linhas(&s), 1);
 }
+
+// ------------------------------------------------------------------------------ achados 4 e 6
+
+fn obra_de_dois_niveis(ordem_terreo: u32, ordem_superior: u32) -> (Projeto, Id<Nivel>, Id<Nivel>) {
+    let mut p = Projeto::novo("dois níveis");
+    let ((n1, n2), _) = p
+        .transacao("obra", |tx| {
+            let nivel = |nome: &str, elevacao, ordem| Nivel {
+                nome: nome.into(),
+                elevacao,
+                pe_direito: 2800.0,
+                ordem,
+                etiquetas: vec![],
+            };
+            let n1 = tx.inserir(nivel("Térreo", 0.0, 0));
+            let n2 = tx.inserir(nivel("Superior", 3000.0, 1));
+            let ambiente = |nome: &str, ordem, nivel| Ambiente {
+                nome: nome.into(),
+                pe_direito: 2700.0,
+                ordem,
+                nivel: Some(nivel),
+                etiquetas: vec![],
+                codigo: 0,
+            };
+            let a1 = tx.inserir(ambiente("Sala", ordem_terreo, n1));
+            let a2 = tx.inserir(ambiente("Quarto", ordem_superior, n2));
+            let parede = |ambiente| Parede {
+                ambiente,
+                inicio: PontoPlanta::novo(0.0, 0.0),
+                fim: PontoPlanta::novo(4000.0, 0.0),
+                espessura: 150.0,
+                altura: 2700.0,
+                lado_referencia: LadoReferencia::Centro,
+                fase: Fase::Existente,
+                etiquetas: vec![],
+            };
+            // A do andar de cima foi lançada primeiro (ordem da tabela), no mesmo eixo.
+            tx.inserir(parede(a2));
+            tx.inserir(parede(a1));
+            Ok((n1, n2))
+        })
+        .unwrap();
+    (p, n1, n2)
+}
+
+fn mostrar_nivel(s: &mut Sessao, nivel: Id<Nivel>) {
+    s.planta_com(|p, m| {
+        p.definir_tamanho(1000.0, 700.0);
+        p.escolher_vista(m, OpcaoDeVista::Planta, None).unwrap();
+        p.mostrar(editor::planta::QueMostrar::Planta(
+            cad2d::vistas::Escopo::Nivel(Some(nivel)),
+        ));
+        p.enquadrar_tudo(m);
+    });
+}
+
+fn nome_do_ambiente_da_parede(s: &Sessao, parede: Id<Parede>) -> String {
+    let pr = s.projeto();
+    let w = pr.paredes().obter(parede).unwrap();
+    pr.ambientes().obter(w.ambiente).unwrap().nome.clone()
+}
+
+#[test]
+fn abertura_so_escolhe_parede_do_nivel_mostrado() {
+    for (mostrar_terreo, esperado) in [(true, "Sala"), (false, "Quarto")] {
+        let (p, n1, n2) = obra_de_dois_niveis(0, 1);
+        let mut s = Sessao::com_projeto(p);
+        mostrar_nivel(&mut s, if mostrar_terreo { n1 } else { n2 });
+        digitar(&mut s, &["ABR", "2000,0"]);
+        s.planta_com(|p, m| p.tecla(m, TeclaDeComando::Enter));
+        let pr = s.projeto();
+        assert_eq!(
+            pr.aberturas().len(),
+            1,
+            "{:?}",
+            s.planta().linha_de_comando().ultimas(3)
+        );
+        let (_, ab) = pr.aberturas().iter().next().unwrap();
+        assert_eq!(
+            nome_do_ambiente_da_parede(&s, ab.parede),
+            esperado,
+            "a porta entrou na parede de outro nível"
+        );
+    }
+}
+
+#[test]
+fn abertura_recusa_clique_em_parede_de_outro_nivel() {
+    // O térreo só tem a parede da Sala; o clique cai onde só há parede do andar de cima.
+    let (mut p, n1, _n2) = obra_de_dois_niveis(0, 1);
+    p.transacao("sem a parede da sala", |tx| {
+        let sala: Vec<_> = tx
+            .projeto()
+            .paredes()
+            .iter()
+            .filter(|(_, w)| tx.projeto().ambientes().obter(w.ambiente).unwrap().nome == "Sala")
+            .map(|(i, _)| i)
+            .collect();
+        for i in sala {
+            tx.remover(i)?;
+        }
+        Ok(())
+    })
+    .unwrap();
+    let mut s = Sessao::com_projeto(p);
+    mostrar_nivel(&mut s, n1);
+    digitar(&mut s, &["ABR", "2000,0"]);
+    s.planta_com(|p, m| p.tecla(m, TeclaDeComando::Enter));
+    assert_eq!(s.projeto().aberturas().len(), 0);
+}
+
+#[test]
+fn parede_vai_para_o_primeiro_ambiente_do_nivel_mostrado() {
+    // O Quarto (andar de cima) vem primeiro por ordem; a planta mostrada é a do térreo.
+    let (p, n1, n2) = obra_de_dois_niveis(1, 0);
+    for (nivel, esperado) in [(n1, "Sala"), (n2, "Quarto")] {
+        let mut s = Sessao::com_projeto(p.clone());
+        mostrar_nivel(&mut s, nivel);
+        let antes: Vec<_> = s.projeto().paredes().iter().map(|(i, _)| i).collect();
+        digitar(&mut s, &["PAR", "0,3000", "@4000,0", ""]);
+        let nova = s
+            .projeto()
+            .paredes()
+            .iter()
+            .map(|(i, _)| i)
+            .find(|i| !antes.contains(i))
+            .expect("parede nova");
+        assert_eq!(nome_do_ambiente_da_parede(&s, nova), esperado);
+    }
+}
+
+#[test]
+fn parede_num_nivel_sem_ambiente_recusa() {
+    let (mut p, n1, _) = obra_de_dois_niveis(0, 1);
+    let outro = p
+        .transacao("nível vazio", |tx| {
+            Ok(tx.inserir(Nivel {
+                nome: "Sótão".into(),
+                elevacao: 6000.0,
+                pe_direito: 2400.0,
+                ordem: 2,
+                etiquetas: vec![],
+            }))
+        })
+        .unwrap()
+        .0;
+    let _ = n1;
+    let mut s = Sessao::com_projeto(p);
+    mostrar_nivel(&mut s, outro);
+    let paredes = s.projeto().paredes().len();
+    digitar(&mut s, &["PAR", "0,0", "@1000,0", ""]);
+    assert_eq!(s.projeto().paredes().len(), paredes);
+}

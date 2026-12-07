@@ -5,23 +5,26 @@
 //! # Onde entram
 //!
 //! A parede pertence a um ambiente ([`Planta::definir_ambiente_de_construcao`]); sem escolha, vale
-//! o ambiente do escopo da planta gerada e, sem ele, o primeiro por ordem. Sem nenhum ambiente a
-//! ferramenta recusa e diz para criar um (a planta não inventa ambiente).
+//! o ambiente do escopo da planta gerada (com o escopo de um nível, o primeiro ambiente por ordem
+//! **desse nível**) e, com o desenho livre na tela, o primeiro por ordem. Sem ambiente onde cair
+//! a ferramenta recusa e diz para criar um (a planta não inventa ambiente).
 //!
 //! # A abertura
 //!
-//! O clique escolhe a parede mais perto (até metade da espessura mais a mira). A abertura fica
+//! O clique escolhe a parede mais perto (até metade da espessura mais a mira) **entre as da planta
+//! na tela** (o nível ou o ambiente dela; com o desenho livre, todas). A abertura fica
 //! **centrada** na projeção do clique no eixo, empurrada para dentro da parede se passaria da
 //! ponta. Recusa quando é maior que a parede ou cai sobre outra abertura. Só a **porta** leva
 //! sentido (`SentidoAbertura`): o segundo clique diz de que lado ela abre; sem ele, abre para o lado de
 //! referência. Janela e vão ficam sem sentido (`None`).
 
 use modelo::{
-    Abertura, Ambiente, Id, LadoReferencia, Parede, Ponto2D, PontoPlanta, SentidoAbertura,
+    Abertura, Ambiente, Id, LadoReferencia, Nivel, Parede, Ponto2D, PontoPlanta, SentidoAbertura,
     TipoAbertura,
 };
 
 use super::maquina::{MudancaDeParametro, PedidoDeAbertura, PedidoDeParede};
+use super::seletor::paredes_do_escopo;
 use super::vista::QueMostrar;
 use super::{Mundo, Planta};
 use cad2d::vistas::Escopo;
@@ -35,20 +38,39 @@ impl Planta {
         }
     }
 
-    fn ambiente_alvo(&self, mundo: &Mundo<'_>) -> Option<Id<Ambiente>> {
+    /// O nível da planta gerada na tela (`None`: não há planta gerada, o desenho livre vale).
+    fn escopo_da_tela(&self) -> Option<Escopo> {
+        match self.que_mostrar {
+            QueMostrar::Planta(escopo) => Some(escopo),
+            _ => None,
+        }
+    }
+
+    /// O ambiente onde a parede nova entra: o escolhido; senão o da planta na tela (o do escopo
+    /// ambiente, ou o primeiro por ordem **do nível** mostrado); sem planta gerada, o primeiro
+    /// por ordem. `Err` é o motivo de não haver (em português).
+    fn ambiente_alvo(&self, mundo: &Mundo<'_>) -> Result<Id<Ambiente>, String> {
         let ambientes = mundo.projeto.ambientes();
-        self.ambiente
-            .filter(|a| ambientes.contem(*a))
-            .or_else(|| match self.que_mostrar {
-                QueMostrar::Planta(Escopo::Ambiente(a)) if ambientes.contem(a) => Some(a),
-                _ => None,
-            })
-            .or_else(|| {
-                ambientes
-                    .iter()
-                    .min_by_key(|(_, a)| a.ordem)
-                    .map(|(id, _)| id)
-            })
+        if let Some(a) = self.ambiente.filter(|a| ambientes.contem(*a)) {
+            return Ok(a);
+        }
+        let primeiro = |nivel: Option<Option<Id<Nivel>>>| {
+            ambientes
+                .iter()
+                .filter(|(_, a)| nivel.is_none_or(|n| a.nivel == n))
+                .min_by_key(|(_, a)| (a.ordem, a.codigo))
+                .map(|(id, _)| id)
+        };
+        match self.escopo_da_tela() {
+            Some(Escopo::Ambiente(a)) if ambientes.contem(a) => Ok(a),
+            Some(Escopo::Nivel(n)) => primeiro(Some(n)).ok_or_else(|| {
+                "Não há ambiente neste nível: crie um ambiente nele antes de desenhar paredes."
+                    .to_owned()
+            }),
+            _ => primeiro(None).ok_or_else(|| {
+                "Não há ambiente: crie um ambiente antes de desenhar paredes.".to_owned()
+            }),
+        }
     }
 
     /// Cria as paredes dos pontos (uma por segmento) numa transação só.
@@ -60,9 +82,7 @@ impl Planta {
         if let Some(recusa) = self.recusa_de_edicao_fora_da_planta() {
             return Err(recusa);
         }
-        let ambiente = self
-            .ambiente_alvo(mundo)
-            .ok_or("Não há ambiente: crie um ambiente antes de desenhar paredes.")?;
+        let ambiente = self.ambiente_alvo(mundo)?;
         let mut segmentos: Vec<(Ponto2D, Ponto2D)> =
             p.pontos.windows(2).map(|w| (w[0], w[1])).collect();
         if p.fechar
@@ -108,7 +128,13 @@ impl Planta {
         let tol_clique = self.visao.em_unidades(self.modos.mira_em_pixels() + 10.0);
         // A parede mais perto (distância do clique ao eixo, descontada a meia espessura).
         let mut melhor: Option<(Id<Parede>, f64)> = None;
-        for (id, w) in mundo.projeto.paredes().iter() {
+        // Só as paredes da planta na tela (o nível ou o ambiente dela): paredes empilhadas de outros
+        // andares, no mesmo eixo, não entram na disputa. Com o desenho livre na tela, valem todas.
+        let candidatas: Vec<(Id<Parede>, &Parede)> = match self.escopo_da_tela() {
+            Some(escopo) => paredes_do_escopo(mundo.projeto, escopo),
+            None => mundo.projeto.paredes().iter().collect(),
+        };
+        for (id, w) in candidatas {
             let (ax, ay) = (w.inicio.x, w.inicio.y);
             let (dx, dy) = (w.fim.x - ax, w.fim.y - ay);
             let c2 = dx * dx + dy * dy;

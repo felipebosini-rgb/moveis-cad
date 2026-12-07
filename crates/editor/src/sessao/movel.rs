@@ -8,15 +8,19 @@ use chapas::pontos_de_partida::{
     FerragensPartida, MateriaisPartida, aereo, aereo_basculante, balcao, balcao_de_pia,
     balcao_misto, gaveteiro, nicho, torre,
 };
-use chapas::{IdsAleatorios, recalcular_movel};
+use chapas::geometria::caixa_envolvente;
+use chapas::{
+    CodigoPendencia, Entrada, Geracao, IdsAleatorios, IdsSequenciais, gerar, recalcular_movel,
+};
 use modelo::{
-    Ambiente, Id, ItemFerragem, Material, Medida, Movel, Registro, RegraFuracao, Transformacao,
+    Alvo, Ambiente, Id, ItemFerragem, Material, Medida, Movel, Papel, Registro, RegraFuracao,
+    Tamanho, Transformacao,
 };
 
 use super::Sessao;
 use crate::movel::{
     EdicaoDoMovel, ErroEdicao, ParametrosDoMovel, PedidoDeInsercao, PontoDePartida,
-    ResultadoDaEdicao, aplicar, parametros,
+    ResultadoDaEdicao, aplicar, frentes_do_gaveteiro, parametros,
 };
 use crate::selecao::Item;
 
@@ -90,6 +94,7 @@ impl Sessao {
             aplicar(receita, edicao)?;
         }
         let tem_receita = novo.receita.is_some();
+        self.conferir_gaveteiro(movel, &atual, &novo, edicao)?;
         let nome_do_passo = edicao.nome_do_passo(&atual.nome);
 
         let (_, mut registro) = self
@@ -125,6 +130,128 @@ impl Sessao {
             Item::Decoracao(d) => self.projeto.malhas().contem(d),
         });
         Ok(ResultadoDaEdicao { resumo })
+    }
+
+    /// O que o motor geraria para o móvel, sem tocar no projeto (`None` se nem gerar dá).
+    fn simular(&self, movel: Id<Movel>, m: &Movel) -> Option<Geracao> {
+        let receita = m.receita.as_ref()?;
+        gerar(
+            &Entrada {
+                movel,
+                receita,
+                ajustes: &m.ajustes,
+                catalogo: &self.projeto,
+                chapas_existentes: &BTreeMap::new(),
+                ferragens_existentes: &BTreeMap::new(),
+            },
+            &mut IdsSequenciais::novo(1),
+        )
+        .ok()
+    }
+
+    /// Recusa a edição de gaveteiro que deixaria as gavetas sem sair: frentes que não cabem no
+    /// vão, gavetas baixas demais para a caixa (a altura mínima do padrão do móvel) ou uma
+    /// altura fixa que o motor não respeitaria (sem parte proporcional, a última recebe a
+    /// diferença). O resto que o motor não gera segue o caminho de sempre: pendência no painel.
+    /// `antes` e `depois` são o móvel antes e depois da edição; o projeto não muda.
+    fn conferir_gaveteiro(
+        &self,
+        movel: Id<Movel>,
+        antes: &Movel,
+        depois: &Movel,
+        edicao: &EdicaoDoMovel,
+    ) -> Result<(), ErroEdicao> {
+        let (item, quantas) = match (edicao, &antes.receita) {
+            (EdicaoDoMovel::AdicionarGaveteiro { gavetas, .. }, Some(a)) => {
+                (a.proximo_no, Some(*gavetas))
+            }
+            (EdicaoDoMovel::AlturaFrenteGaveta { item, .. }, _) => (*item, None),
+            _ => return Ok(()),
+        };
+        let Some(receita) = &depois.receita else {
+            return Ok(());
+        };
+        // As pendências de medida das peças deste gaveteiro.
+        let sem_caber = |g: &Geracao| -> Vec<String> {
+            g.pendencias
+                .iter()
+                .filter(|p| {
+                    p.codigo == CodigoPendencia::MedidaImpossivel
+                        && matches!(&p.alvo, Some(Alvo::Chapa(k)) if k.no == item)
+                })
+                .map(|p| p.mensagem.clone())
+                .collect()
+        };
+        let Some(gerado) = self.simular(movel, depois) else {
+            return Ok(());
+        };
+        let problemas = sem_caber(&gerado);
+        let ja_tinha = self
+            .simular(movel, antes)
+            .map_or(0, |g| sem_caber(&g).len());
+        if problemas.len() > ja_tinha {
+            let motivo = problemas.first().map_or("", String::as_str);
+            let Some(pedidas) = quantas else {
+                return Err(ErroEdicao::GaveteiroNaoCabe(format!(
+                    "essa altura de gaveta não cabe no vão: {motivo}"
+                )));
+            };
+            // Quantas gavetas iguais cabem neste vão (a conta é do motor, não daqui).
+            let cabem = (1..pedidas)
+                .rev()
+                .find(|n| {
+                    let mut teste = depois.clone();
+                    if let Some(r) = &mut teste.receita
+                        && let Some(frentes) = frentes_do_gaveteiro(r, item)
+                    {
+                        frentes.truncate(usize::from(*n));
+                    }
+                    self.simular(movel, &teste)
+                        .is_some_and(|g| sem_caber(&g).is_empty())
+                })
+                .unwrap_or(0);
+            let minima = receita.padrao.gaveta.altura_minima;
+            return Err(ErroEdicao::GaveteiroNaoCabe(if cabem == 0 {
+                format!("este vão não comporta gavetas: {motivo}")
+            } else {
+                format!(
+                    "{pedidas} gavetas não cabem neste vão: cabem no máximo {cabem} \
+                     (cada caixa de gaveta precisa de pelo menos {minima} de altura, fora as \
+                     folgas)"
+                )
+            }));
+        }
+        // Altura fixa pedida × altura gerada: o campo não pode mostrar uma medida e a peça ter
+        // outra (acontece quando todas as frentes são fixas e não somam o espaço).
+        let mut receita = receita.clone();
+        let Some(frentes) = frentes_do_gaveteiro(&mut receita, item).map(|f| f.clone()) else {
+            return Ok(());
+        };
+        for (i, altura) in frentes.iter().enumerate() {
+            let Tamanho::Fixo(pedida) = altura else {
+                continue;
+            };
+            let Some(chapa) = gerado.chapas.iter().find(|c| {
+                c.chapa.chave().is_some_and(|k| {
+                    k.no == item && k.papel == Papel::FrenteGaveta && usize::from(k.indice) == i
+                })
+            }) else {
+                continue;
+            };
+            let Ok(caixa) = caixa_envolvente(&chapa.chapa) else {
+                continue;
+            };
+            let saiu = caixa.max[2] - caixa.min[2];
+            if (i64::from(saiu.um()) - i64::from(pedida.um())).abs() > 50 {
+                return Err(ErroEdicao::GaveteiroNaoCabe(format!(
+                    "a gaveta {} sairia com {saiu} em vez de {pedida}: com todas as alturas \
+                     fixas a última recebe a diferença; deixe uma gaveta proporcional (ex. 1x) \
+                     ou faça as medidas somarem o espaço",
+                    i + 1
+                )));
+            }
+        }
+        Ok(())
     }
 
     /// Traz um material do catálogo da empresa para o projeto (a cópia com a revisão) e

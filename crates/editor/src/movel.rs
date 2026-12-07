@@ -309,6 +309,22 @@ fn vao_livre(receita: &mut Receita, no: u32) -> Result<&mut Vec<Item>, ErroEdica
     }
 }
 
+/// As alturas das frentes do gaveteiro de nó `item`, em qualquer vão livre da receita.
+pub(crate) fn frentes_do_gaveteiro(receita: &mut Receita, item: u32) -> Option<&mut Vec<Tamanho>> {
+    fn procurar(vao: &mut Vao, item: u32) -> Option<&mut Vec<Tamanho>> {
+        match &mut vao.conteudo {
+            Conteudo::Livre(itens) => itens.iter_mut().find_map(|i| match i {
+                Item::Gaveteiro { no, frentes, .. } if *no == item => Some(frentes),
+                _ => None,
+            }),
+            Conteudo::Dividido { partes, .. } => {
+                partes.iter_mut().find_map(|p| procurar(&mut p.vao, item))
+            }
+        }
+    }
+    procurar(&mut receita.interior, item)
+}
+
 fn novo_no(receita: &mut Receita) -> u32 {
     let n = receita.proximo_no;
     receita.proximo_no = receita.proximo_no.saturating_add(1);

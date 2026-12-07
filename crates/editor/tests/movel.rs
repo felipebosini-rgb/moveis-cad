@@ -1069,3 +1069,260 @@ fn prateleira_fixa_acima_do_vao_vira_pendencia_e_o_painel_mostra_a_altura() {
     assert_eq!(itens[0].1, "Prateleira fixa a 5000 mm");
     assert_eq!(itens[1].1, "Prateleira fixa a 300 mm");
 }
+
+// ------------------------------------------------------------------ gavetas
+
+/// A altura (em Z) de cada chapa do papel, em ordem de índice de chave.
+fn alturas_do_papel(s: &Sessao, m: Id<Movel>, papel: Papel) -> Vec<Medida> {
+    let mut v: Vec<(u16, Medida)> = s
+        .projeto()
+        .chapas_do_movel(m)
+        .filter(|(_, c)| c.papel == papel)
+        .map(|(_, c)| {
+            let caixa = caixa_envolvente(c).unwrap();
+            (c.chave().unwrap().indice, caixa.max[2] - caixa.min[2])
+        })
+        .collect();
+    v.sort_by_key(|(i, _)| *i);
+    v.into_iter().map(|(_, h)| h).collect()
+}
+
+fn fixa(mm: i32) -> Tamanho {
+    Tamanho::Fixo(Medida::de_decimos(mm * 10))
+}
+
+fn altura_da_gaveta(indice: usize, altura: Tamanho) -> EdicaoDoMovel {
+    EdicaoDoMovel::AlturaFrenteGaveta {
+        vao: 0,
+        item: 1,
+        indice,
+        altura,
+    }
+}
+
+
+#[test]
+fn altura_da_frente_de_gaveta_aplica_preserva_as_outras_e_desfaz_e_refaz() {
+    let (mut s, m, _c) = com_gaveteiro();
+    let antes = movel_receita(&s, m);
+    let passos = s.historico().passos_desfazer();
+    let r = s.editar_movel(m, altura_da_gaveta(0, fixa(160))).unwrap();
+    assert!(r.pendencias().is_empty(), "{:?}", r.pendencias());
+    assert_eq!(s.historico().passos_desfazer(), passos + 1);
+    let (item, frentes) = s.parametros_do_movel(m).unwrap().vaos[0]
+        .frentes_do_gaveteiro
+        .clone()
+        .unwrap();
+    assert_eq!(item, 1);
+    assert_eq!(
+        frentes,
+        vec![fixa(160), Tamanho::Proporcao(1), Tamanho::Proporcao(2)]
+    );
+    // O que está no campo é o que foi gerado.
+    assert_eq!(
+        alturas_do_papel(&s, m, Papel::FrenteGaveta)[0],
+        Medida::de_decimos(1600)
+    );
+    let depois = movel_receita(&s, m);
+    s.projeto().validar().unwrap();
+
+    s.desfazer().unwrap();
+    assert_eq!(movel_receita(&s, m), antes);
+    s.refazer().unwrap();
+    assert_eq!(movel_receita(&s, m), depois);
+    assert_eq!(
+        alturas_do_papel(&s, m, Papel::FrenteGaveta)[0],
+        Medida::de_decimos(1600)
+    );
+
+    // Proporção nova também.
+    s.editar_movel(m, altura_da_gaveta(1, Tamanho::Proporcao(3)))
+        .unwrap();
+    assert_eq!(
+        s.parametros_do_movel(m).unwrap().vaos[0]
+            .frentes_do_gaveteiro
+            .clone()
+            .unwrap()
+            .1[1],
+        Tamanho::Proporcao(3)
+    );
+}
+
+#[test]
+fn altura_da_frente_de_gaveta_recusas_simples() {
+    let (mut s, m, _c) = com_gaveteiro();
+    let antes = s.projeto().clone();
+    assert!(matches!(
+        s.editar_movel(m, altura_da_gaveta(0, Tamanho::Proporcao(0)))
+            .unwrap_err(),
+        ErroEdicao::MedidaInvalida(_)
+    ));
+    for h in [Medida::ZERO, Medida::de_decimos(-10)] {
+        assert!(matches!(
+            s.editar_movel(m, altura_da_gaveta(0, Tamanho::Fixo(h)))
+                .unwrap_err(),
+            ErroEdicao::MedidaInvalida(_)
+        ));
+    }
+    let erro = s
+        .editar_movel(m, altura_da_gaveta(3, fixa(100)))
+        .unwrap_err();
+    assert_eq!(erro, ErroEdicao::GavetaInexistente(3));
+    assert_eq!(erro.to_string(), "o gaveteiro não tem a gaveta 4");
+    assert_eq!(
+        s.editar_movel(
+            m,
+            EdicaoDoMovel::AlturaFrenteGaveta {
+                vao: 0,
+                item: 77,
+                indice: 0,
+                altura: fixa(100)
+            }
+        )
+        .unwrap_err(),
+        ErroEdicao::ItemInexistente(77)
+    );
+    assert_eq!(
+        s.editar_movel(
+            m,
+            EdicaoDoMovel::AlturaFrenteGaveta {
+                vao: 55,
+                item: 1,
+                indice: 0,
+                altura: fixa(100)
+            }
+        )
+        .unwrap_err(),
+        ErroEdicao::VaoInexistente(55)
+    );
+    assert_eq!(*s.projeto(), antes);
+
+    // Vão dividido: o gaveteiro é do vão de dentro.
+    let (mut b, mb, _) = com_balcao();
+    b.editar_movel(
+        mb,
+        EdicaoDoMovel::DividirVao {
+            no: 0,
+            sentido: Sentido::Vertical,
+            partes: 2,
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        b.editar_movel(mb, altura_da_gaveta(0, fixa(100)))
+            .unwrap_err(),
+        ErroEdicao::VaoDividido(0)
+    );
+}
+
+#[test]
+fn alturas_de_gaveta_que_nao_cabem_sao_recusadas_com_a_conta_do_motor() {
+    let (mut s, m, _c) = com_gaveteiro();
+    // A primeira de 300 mm cabe (sobram 405 para as outras duas)...
+    s.editar_movel(m, altura_da_gaveta(0, fixa(300))).unwrap();
+    let antes = s.projeto().clone();
+    let passos = s.historico().passos_desfazer();
+    // ...a segunda de 400 mm deixaria a terceira (proporcional) sem espaço.
+    let erro = s
+        .editar_movel(m, altura_da_gaveta(1, fixa(400)))
+        .unwrap_err();
+    assert!(matches!(erro, ErroEdicao::GaveteiroNaoCabe(_)), "{erro:?}");
+    assert!(erro.to_string().contains("não cabe"), "{erro}");
+    assert!(
+        s.mensagem().contains("Não foi possível"),
+        "{}",
+        s.mensagem()
+    );
+    assert_eq!(*s.projeto(), antes, "a recusa não muda o projeto");
+    assert_eq!(s.historico().passos_desfazer(), passos);
+    // As frentes continuam todas geradas, com as caixas das gavetas.
+    assert_eq!(chapas_do_papel(&s, m, Papel::FrenteGaveta), 3);
+    assert!(pendencias_do_motor(&mut s, m).is_empty());
+
+    // Uma frente baixa demais para a caixa da gaveta (mínimo do padrão: 60 mm).
+    let erro = s
+        .editar_movel(m, altura_da_gaveta(1, fixa(30)))
+        .unwrap_err();
+    assert!(matches!(erro, ErroEdicao::GaveteiroNaoCabe(_)), "{erro:?}");
+    assert_eq!(chapas_do_papel(&s, m, Papel::FrenteGaveta), 3);
+}
+
+#[test]
+fn altura_fixa_que_o_motor_nao_respeitaria_e_recusada_para_o_campo_nao_mentir() {
+    let (mut s, m, _c) = com_gaveteiro();
+    s.editar_movel(m, altura_da_gaveta(0, fixa(150))).unwrap();
+    s.editar_movel(m, altura_da_gaveta(1, fixa(150))).unwrap();
+    let antes = s.projeto().clone();
+    // As três em 150: a última sairia com a sobra (411 mm), não com 150.
+    let erro = s
+        .editar_movel(m, altura_da_gaveta(2, fixa(150)))
+        .unwrap_err();
+    assert!(matches!(erro, ErroEdicao::GaveteiroNaoCabe(_)), "{erro:?}");
+    let frase = erro.to_string();
+    assert!(frase.contains("gaveta 3"), "{frase}");
+    assert!(frase.contains("proporcional"), "{frase}");
+    assert_eq!(*s.projeto(), antes);
+
+    // Toda fixa mas somando o espaço exato: o campo e a peça concordam, e é aceito.
+    let ultima = alturas_do_papel(&s, m, Papel::FrenteGaveta)[2];
+    s.editar_movel(m, altura_da_gaveta(2, Tamanho::Fixo(ultima)))
+        .unwrap();
+    assert_eq!(alturas_do_papel(&s, m, Papel::FrenteGaveta)[2], ultima);
+    s.projeto().validar().unwrap();
+}
+
+#[test]
+fn numero_de_gavetas_alem_do_que_cabe_e_recusado_dizendo_quantas_cabem() {
+    let (mut s, m, c) = com_balcao();
+    s.editar_movel(m, EdicaoDoMovel::RemoverItem { no: 1 })
+        .unwrap();
+    s.editar_movel(m, EdicaoDoMovel::RemoverFrente { no: 2 })
+        .unwrap();
+    let cor = s.trazer_item_do_catalogo(&c, "COR-45").unwrap();
+    let pedir = |n: u8| EdicaoDoMovel::AdicionarGaveteiro {
+        no: 0,
+        gavetas: n,
+        corredica: cor,
+        puxador: None,
+    };
+    let antes = s.projeto().clone();
+    let erro = s.editar_movel(m, pedir(12)).unwrap_err();
+    let ErroEdicao::GaveteiroNaoCabe(frase) = &erro else {
+        panic!("{erro:?}")
+    };
+    assert!(frase.contains("12 gavetas não cabem"), "{frase}");
+    assert!(frase.contains("no máximo"), "{frase}");
+    assert_eq!(*s.projeto(), antes, "a recusa não muda o projeto");
+    assert_eq!(chapas_do_papel(&s, m, Papel::FrenteGaveta), 0);
+
+    // O máximo que a frase diz é o que cabe, e uma a mais não cabe.
+    let max: u8 = frase
+        .split("no máximo ")
+        .nth(1)
+        .and_then(|r| r.split_whitespace().next())
+        .and_then(|n| n.parse().ok())
+        .unwrap_or_else(|| panic!("{frase}"));
+    assert!((3..12).contains(&max), "{max}");
+    assert!(s.editar_movel(m, pedir(max + 1)).is_err());
+    let r = s.editar_movel(m, pedir(max)).unwrap();
+    assert!(r.pendencias().is_empty(), "{:?}", r.pendencias());
+    assert_eq!(
+        chapas_do_papel(&s, m, Papel::FrenteGaveta),
+        usize::from(max)
+    );
+    assert_eq!(
+        chapas_do_papel(&s, m, Papel::LateralGaveta),
+        2 * usize::from(max)
+    );
+    assert!(
+        achados_do_movel(&s, m)
+            .iter()
+            .all(|a| a.nivel != chapas::verificacao::Nivel::Erro)
+    );
+    // Fora de 1 a 12 segue sendo a recusa de sempre.
+    s.desfazer().unwrap();
+    assert_eq!(
+        s.editar_movel(m, pedir(13)).unwrap_err(),
+        ErroEdicao::GavetasInvalidas(13)
+    );
+}

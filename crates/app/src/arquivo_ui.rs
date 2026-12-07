@@ -354,11 +354,21 @@ pub fn substituir(
 ) {
     novo.sessao
         .definir_configuracao(e.projeto.sessao.configuracao().clone());
+    // O que da empresa ficou por gravar (uma gravação anterior falhou) tenta de novo agora, antes
+    // de a sessão do projeto que sai deixar de existir: ler o disco descartaria a alteração.
+    e.prancha
+        .gravar_tabelas_pendentes(&mut e.projeto.sessao, true);
     // As tabelas de penas da empresa são do usuário, não do projeto: vêm do disco para a sessão
     // nova (cada edição delas já foi gravada na hora).
     textos.extend(crate::tabelas_disco::carregar(
         &mut novo.sessao,
         e.prancha.caminho_das_tabelas.as_deref(),
+    ));
+    // O carimbo da empresa também é do usuário.
+    textos.extend(crate::carimbo_disco::carregar_na_troca(
+        &e.projeto.sessao,
+        &mut novo.sessao,
+        e.prancha.caminho_do_carimbo.as_deref(),
     ));
     e.prancha.projeto_trocou();
     novo.sessao

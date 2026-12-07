@@ -1,6 +1,6 @@
 // A aba Prancha (CAD 2D, etapa 6C): a lista de pranchas e de vistas, a barra da folha, o painel da
-// direita (prancha, janela, carimbo, saída) e os diálogos (nova prancha, exportar PDF, imprimir,
-// tabelas de penas). A folha em si é a textura que o renderizador 2D desenha (o `principal.slint`
+// direita (prancha, janela, carimbo, saída) e os diálogos (nova prancha, exportar PDF e DXF,
+// imprimir, tabelas de penas, importar carimbo da empresa). A folha em si é a textura que o renderizador 2D desenha (o `principal.slint`
 // a põe no lugar da planta). A lógica mora no pacote `editor` (e em `prancha_ui.rs`); aqui só se
 // desenha e se repassa o clique.
 
@@ -47,6 +47,15 @@ export struct LinhaMarcaUi {
     marcada: bool,
 }
 
+// Um campo (ATTDEF) do carimbo importado e para onde o valor dele vai: `destino` é a posição em
+// `carimbo-destinos-opcoes` (0 = preenchido à mão, 1.. = campo automático).
+export struct LinhaCampoImportadoUi {
+    etiqueta: string,
+    valor-padrao: string,
+    destino: int,
+    nota: string,
+}
+
 export global PranchaUi {
     // ---- a prancha aberta e as listas
     in property <bool> tem-prancha;
@@ -69,6 +78,11 @@ export global PranchaUi {
     in property <int> prancha-tabela;
     in property <[CampoCarimboUi]> carimbo;
     in property <string> revisao;
+    // O carimbo que a prancha usa e o da empresa (o das pranchas novas).
+    in property <string> carimbo-modelo;
+    in property <bool> carimbo-e-bloco;
+    in property <string> carimbo-empresa;
+    in property <bool> tem-carimbo-da-empresa;
     // ---- a janela selecionada
     in property <bool> tem-janela;
     in property <string> janela-titulo;
@@ -96,6 +110,9 @@ export global PranchaUi {
     in property <string> exportar-resumo;
     in property <[string]> exportar-avisos;
     in property <string> exportar-mensagem;
+    // O diálogo de exportar é o do DXF (senão, o do PDF); o DXF está sendo gerado.
+    in property <bool> exportar-dxf;
+    in property <bool> exportar-gerando;
     in property <bool> imprimir-aberta;
     in property <string> imprimir-titulo;
     in property <string> imprimir-aviso;
@@ -114,6 +131,19 @@ export global PranchaUi {
     in property <string> penas-mensagem;
     in property <bool> penas-mensagem-e-erro;
     in property <[string]> penas-relatorio;
+    // ---- importar carimbo da empresa (DXF)
+    in property <bool> carimbo-importar-aberta;
+    in property <string> carimbo-arquivo;
+    in property <[string]> carimbo-blocos;
+    in property <int> carimbo-bloco;
+    in property <string> carimbo-info;
+    in property <[string]> carimbo-avisos;
+    in property <[LinhaCampoImportadoUi]> carimbo-campos;
+    in property <[string]> carimbo-destinos-opcoes;
+    in property <bool> carimbo-todas;
+    in property <bool> carimbo-guardar;
+    in property <string> carimbo-mensagem;
+    in property <bool> carimbo-mensagem-e-erro;
 
     // ---- chamadas para o Rust
     callback abrir-prancha(int);
@@ -147,6 +177,18 @@ export global PranchaUi {
     callback acionar-cota();
     callback acionar-texto();
     callback abrir-exportar();
+    callback abrir-exportar-dxf();
+    // A thread que gerou o DXF terminou (o Rust a chama pelo laço de eventos).
+    callback dxf-pronto();
+    callback importar-carimbo();
+    callback fechar-importar-carimbo();
+    callback carimbo-escolher-bloco(int);
+    callback carimbo-destino(int, int);
+    callback carimbo-escopo(bool);
+    callback alternar-carimbo-guardar(bool);
+    callback aplicar-carimbo();
+    callback voltar-ao-carimbo-padrao(bool);
+    callback esquecer-carimbo-da-empresa();
     callback marcar-prancha(int, bool);
     callback marcar-todas(bool);
     callback como-sai(int);
@@ -715,6 +757,11 @@ export component PainelDireitoPrancha inherits Rectangle {
                     }
                     Botao {
                         altura: 36px;
+                        texto: "Exportar DXF…";
+                        clicado => { PranchaUi.abrir-exportar-dxf(); }
+                    }
+                    Botao {
+                        altura: 36px;
                         texto: "Imprimir…";
                         clicado => { PranchaUi.abrir-imprimir(); }
                     }
@@ -800,6 +847,39 @@ export component PainelDireitoPrancha inherits Rectangle {
                 }
                 if PranchaUi.painel == 2 && PranchaUi.tem-prancha: VerticalLayout {
                     spacing: 6px;
+                    RotuloGrupo { text: "CARIMBO DA EMPRESA"; font-size: 11px; height: 18px; }
+                    Text {
+                        text: PranchaUi.carimbo-modelo;
+                        font-size: 12px;
+                        color: Paleta.texto;
+                        wrap: word-wrap;
+                    }
+                    Text {
+                        text: PranchaUi.carimbo-empresa;
+                        font-size: 12px;
+                        color: Paleta.rotulo;
+                        wrap: word-wrap;
+                    }
+                    Botao {
+                        altura: 36px;
+                        texto: "Importar carimbo (DXF)…";
+                        clicado => { PranchaUi.importar-carimbo(); }
+                    }
+                    BotaoLista {
+                        texto: "Voltar ao carimbo padrão (esta prancha)";
+                        habilitado: PranchaUi.carimbo-e-bloco;
+                        clicado => { PranchaUi.voltar-ao-carimbo-padrao(false); }
+                    }
+                    BotaoLista {
+                        texto: "Voltar ao carimbo padrão (todas as pranchas)";
+                        clicado => { PranchaUi.voltar-ao-carimbo-padrao(true); }
+                    }
+                    if PranchaUi.tem-carimbo-da-empresa: BotaoLista {
+                        texto: "Esquecer o carimbo da empresa";
+                        clicado => { PranchaUi.esquecer-carimbo-da-empresa(); }
+                    }
+                    Rectangle { height: 4px; }
+                    RotuloGrupo { text: "CAMPOS DO CARIMBO"; font-size: 11px; height: 18px; }
                     RotuloDeCampo { text: "Revisão"; }
                     CampoTexto {
                         valor: PranchaUi.revisao;
@@ -911,14 +991,14 @@ export component TelaExportarPranchas inherits Dialogo {
         VerticalLayout {
             spacing: 10px;
             Text {
-                text: "Exportar PDF";
+                text: PranchaUi.exportar-dxf ? "Exportar DXF" : "Exportar PDF";
                 font-family: Paleta.titulo;
                 font-size: 22px;
                 font-weight: 600;
                 color: Paleta.petroleo;
             }
             Text {
-                text: "O PDF sai vetorial, no tamanho da folha, com a tabela de penas de cada prancha. A data de hoje entra no carimbo que não tem data de emissão.";
+                text: PranchaUi.exportar-dxf ? "Cada prancha vira uma folha (layout) do DXF, no tamanho do papel; as vistas ficam lado a lado no espaço do modelo e as janelas apontam para elas, na escala de cada vista. O carimbo sai como bloco com atributos (ATTEDIT). As penas não entram: no AutoCAD valem as do plotter. A data de hoje entra no carimbo que não tem data de emissão." : "O PDF sai vetorial, no tamanho da folha, com a tabela de penas de cada prancha. A data de hoje entra no carimbo que não tem data de emissão.";
                 font-size: 12px;
                 color: Paleta.rotulo;
                 wrap: word-wrap;
@@ -980,20 +1060,27 @@ export component TelaExportarPranchas inherits Dialogo {
                 spacing: 8px;
                 Botao {
                     altura: 34px;
-                    texto: "Um PDF só (uma página por prancha)";
+                    texto: PranchaUi.exportar-dxf ? "Um DXF só (uma folha por prancha)" : "Um PDF só (uma página por prancha)";
                     ativo: PranchaUi.exportar-como == 0;
                     clicado => { PranchaUi.como-sai(0); }
                 }
                 Botao {
                     altura: 34px;
-                    texto: "Um PDF por prancha";
+                    texto: PranchaUi.exportar-dxf ? "Um DXF por prancha" : "Um PDF por prancha";
                     ativo: PranchaUi.exportar-como == 1;
                     clicado => { PranchaUi.como-sai(1); }
                 }
             }
             Rectangle { height: 1px; background: Paleta.borda; }
-            if !PranchaUi.exportar-pronto: Text {
-                text: "Clique em «Conferir» para gerar o PDF na memória e ver os avisos antes de gravar.";
+            if PranchaUi.exportar-gerando: Text {
+                text: "Gerando o DXF… (uma prancha grande leva alguns segundos)";
+                font-size: 13px;
+                font-weight: 600;
+                color: Paleta.petroleo;
+                wrap: word-wrap;
+            }
+            if !PranchaUi.exportar-pronto && !PranchaUi.exportar-gerando: Text {
+                text: PranchaUi.exportar-dxf ? "Clique em «Conferir» para gerar o DXF na memória e ver os avisos antes de gravar." : "Clique em «Conferir» para gerar o PDF na memória e ver os avisos antes de gravar.";
                 font-size: 13px;
                 color: Paleta.texto-suave;
                 wrap: word-wrap;
@@ -1034,7 +1121,11 @@ export component TelaExportarPranchas inherits Dialogo {
                 spacing: 10px;
                 alignment: end;
                 Botao { texto: "Fechar"; clicado => { PranchaUi.fechar-exportar(); } }
-                Botao { texto: "Conferir"; clicado => { PranchaUi.gerar-exportacao(); } }
+                Botao {
+                    texto: "Conferir";
+                    habilitado: !PranchaUi.exportar-gerando;
+                    clicado => { PranchaUi.gerar-exportacao(); }
+                }
                 Botao {
                     texto: "Gravar…";
                     ativo: true;
@@ -1375,6 +1466,215 @@ export component TelaPenas inherits Dialogo {
                             }
                         }
                     }
+                }
+            }
+        }
+    }
+}
+
+// ---- importar o carimbo da empresa de um DXF
+
+// Caixa de marcar com texto (a mesma da lista de pranchas do exportar).
+component CaixaDeMarcar inherits Rectangle {
+    in property <string> texto;
+    in property <bool> marcada;
+    callback alternou(bool);
+    height: 30px;
+    accessible-role: checkbox;
+    accessible-label: root.texto;
+    accessible-checked: root.marcada;
+    HorizontalLayout {
+        spacing: 10px;
+        padding-left: 4px;
+        Rectangle {
+            width: 18px;
+            height: 18px;
+            y: (parent.height - self.height) / 2;
+            border-radius: 3px;
+            border-width: 1.5px;
+            border-color: root.marcada ? Paleta.petroleo : Paleta.borda-forte;
+            background: root.marcada ? Paleta.petroleo : Paleta.papel;
+            Text {
+                visible: root.marcada;
+                text: "✓";
+                color: Paleta.papel;
+                font-size: 12px;
+                font-weight: 700;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+        }
+        Text {
+            text: root.texto;
+            font-size: 14px;
+            color: Paleta.texto;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+    }
+    TouchArea {
+        mouse-cursor: MouseCursor.pointer;
+        clicked => { root.alternou(!root.marcada); }
+    }
+}
+
+export component TelaImportarCarimbo inherits Dialogo {
+    largura: 760px;
+    altura: 790px;
+    FocusScope {
+        height: root.altura-util;
+        init => { self.focus(); }
+        key-pressed(ev) => {
+            if (ev.text == Key.Escape) {
+                PranchaUi.fechar-importar-carimbo();
+                return accept;
+            }
+            reject
+        }
+        VerticalLayout {
+            spacing: 8px;
+            Text {
+                text: "Importar carimbo (DXF)";
+                font-family: Paleta.titulo;
+                font-size: 22px;
+                font-weight: 600;
+                color: Paleta.petroleo;
+            }
+            Text {
+                text: "Arquivo: " + PranchaUi.carimbo-arquivo;
+                font-size: 12px;
+                color: Paleta.rotulo;
+                overflow: elide;
+            }
+            if PranchaUi.carimbo-blocos.length > 1: VerticalLayout {
+                spacing: 4px;
+                RotuloDeCampo { text: "O arquivo tem mais de um carimbo. Escolha o bloco:"; }
+                Seletor {
+                    opcoes: PranchaUi.carimbo-blocos;
+                    atual: PranchaUi.carimbo-bloco;
+                    largura-lista: 640px;
+                    escolhida(i) => { PranchaUi.carimbo-escolher-bloco(i); }
+                }
+            }
+            if PranchaUi.carimbo-blocos.length == 1: Text {
+                text: "Bloco: " + PranchaUi.carimbo-blocos[0];
+                font-size: 13px;
+                font-weight: 600;
+                color: Paleta.texto;
+                overflow: elide;
+            }
+            if PranchaUi.carimbo-blocos.length > 1: Text {
+                text: PranchaUi.carimbo-info;
+                font-size: 12px;
+                color: Paleta.rotulo;
+            }
+            if PranchaUi.carimbo-avisos.length > 0: Flickable {
+                height: min(70px, PranchaUi.carimbo-avisos.length * 36px);
+                content-height: avisos-carimbo.preferred-height;
+                avisos-carimbo := VerticalLayout {
+                    alignment: start;
+                    for a in PranchaUi.carimbo-avisos: Text {
+                        text: "• " + a;
+                        font-size: 12px;
+                        color: Paleta.ambar-texto;
+                        wrap: word-wrap;
+                    }
+                }
+            }
+            RotuloGrupo { text: "PARA ONDE VAI CADA CAMPO"; font-size: 11px; height: 18px; }
+            Text {
+                text: "Os campos automáticos saem do projeto (a etiqueta do bloco é reescrita para a do campo). Os «preenchidos à mão» ficam com a etiqueta do arquivo e você os digita no painel do carimbo.";
+                font-size: 12px;
+                color: Paleta.rotulo;
+                wrap: word-wrap;
+            }
+            HorizontalLayout {
+                spacing: 10px;
+                padding-left: 4px;
+                Text { text: "Etiqueta no arquivo"; width: 200px; font-size: 11px; font-weight: 600; color: Paleta.rotulo; }
+                Text { text: "Valor padrão"; width: 140px; font-size: 11px; font-weight: 600; color: Paleta.rotulo; }
+                Text { text: "Vai para"; font-size: 11px; font-weight: 600; color: Paleta.rotulo; }
+            }
+            Flickable {
+                height: min(400px, max(44px, PranchaUi.carimbo-campos.length * 38px));
+                content-height: linhas-carimbo.preferred-height;
+                linhas-carimbo := VerticalLayout {
+                    alignment: start;
+                    spacing: 6px;
+                    for c[i] in PranchaUi.carimbo-campos: HorizontalLayout {
+                        spacing: 10px;
+                        padding-left: 4px;
+                        height: 32px;
+                        VerticalLayout {
+                            width: 200px;
+                            alignment: center;
+                            Text {
+                                text: c.etiqueta;
+                                font-family: Paleta.mono;
+                                font-size: 13px;
+                                color: Paleta.texto;
+                                overflow: elide;
+                            }
+                            if c.nota != "": Text {
+                                text: c.nota;
+                                font-size: 10px;
+                                color: Paleta.ambar-texto;
+                                overflow: elide;
+                            }
+                        }
+                        Text {
+                            width: 140px;
+                            text: c.valor-padrao;
+                            font-size: 12px;
+                            color: Paleta.rotulo;
+                            vertical-alignment: center;
+                            overflow: elide;
+                        }
+                        Seletor {
+                            opcoes: PranchaUi.carimbo-destinos-opcoes;
+                            atual: c.destino;
+                            largura-lista: 230px;
+                            escolhida(k) => { PranchaUi.carimbo-destino(i, k); }
+                        }
+                    }
+                }
+            }
+            RotuloGrupo { text: "ONDE APLICAR"; font-size: 11px; height: 18px; }
+            HorizontalLayout {
+                spacing: 8px;
+                Botao {
+                    altura: 34px;
+                    texto: "Só esta prancha";
+                    ativo: !PranchaUi.carimbo-todas;
+                    clicado => { PranchaUi.carimbo-escopo(false); }
+                }
+                Botao {
+                    altura: 34px;
+                    texto: "Todas as pranchas";
+                    ativo: PranchaUi.carimbo-todas;
+                    clicado => { PranchaUi.carimbo-escopo(true); }
+                }
+            }
+            CaixaDeMarcar {
+                texto: "Guardar como carimbo da empresa (as pranchas novas nascem com ele)";
+                marcada: PranchaUi.carimbo-guardar;
+                alternou(m) => { PranchaUi.alternar-carimbo-guardar(m); }
+            }
+            if PranchaUi.carimbo-mensagem != "": Text {
+                text: PranchaUi.carimbo-mensagem;
+                font-size: 13px;
+                color: PranchaUi.carimbo-mensagem-e-erro ? #b3261e : Paleta.texto;
+                wrap: word-wrap;
+            }
+            Rectangle { vertical-stretch: 1; }
+            HorizontalLayout {
+                spacing: 10px;
+                alignment: end;
+                Botao { texto: "Cancelar"; clicado => { PranchaUi.fechar-importar-carimbo(); } }
+                Botao {
+                    texto: "Aplicar carimbo";
+                    ativo: true;
+                    clicado => { PranchaUi.aplicar-carimbo(); }
                 }
             }
         }

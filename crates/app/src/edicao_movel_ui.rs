@@ -101,6 +101,14 @@ pub fn espelhar(app: &crate::Janela, sessao: &mut Sessao, estado: &mut EstadoDaE
     app.set_pode_editar_movel(sessao.pode_entrar_na_edicao_do_movel());
     let r = rotulos(sessao);
     app.set_edicao_ativa(r.is_some());
+    // A legenda da marca de ajuste: só aparece quando há peça marcada no móvel em edição.
+    let tem_marca = sessao
+        .edicao_do_movel()
+        .is_some_and(|e| !sessao.chapas_ajustadas(e.movel()).is_empty());
+    if app.get_elevacao_tem_marca() != tem_marca {
+        app.set_elevacao_tem_marca(tem_marca);
+        app.set_elevacao_legenda_da_marca(editor::peca::LEGENDA_DA_MARCA.into());
+    }
     espelhar_a_faixa(app, sessao, estado);
     if estado.espelhados == r {
         return;
@@ -392,9 +400,14 @@ impl EstadoDaElevacao {
             .map(|e| e.chapas_realcadas(sessao.selecao()))
             .unwrap_or_default();
         let insercao = sessao.realce_de_insercao();
-        let quadro = self.conversor.converter_com_insercao(
+        let ajustadas = sessao
+            .edicao_do_movel()
+            .map(|e| sessao.chapas_ajustadas(e.movel()))
+            .unwrap_or_default();
+        let quadro = self.conversor.converter_com_marcas(
             &frontal,
             &realcadas,
+            &ajustadas,
             &insercao,
             &self.visao,
             escala_da_tela,

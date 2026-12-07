@@ -242,7 +242,7 @@ fn detalhe_da_gaveta(pedida: &Tamanho, gerada: Option<Medida>) -> String {
 
 /// A medida como se digita no campo: sem separador de milhar (o campo lê "1.000" como
 /// ambíguo) e com vírgula nos decimais.
-fn medida_em_mm(m: Medida) -> String {
+pub(crate) fn medida_em_mm(m: Medida) -> String {
     let mm = m.mm();
     if (mm - mm.round()).abs() < 1e-9 {
         format!("{}", mm.round() as i64)
@@ -1099,6 +1099,16 @@ fn movel_selecionado(sessao: &Sessao) -> Option<Id<Movel>> {
     dono
 }
 
+/// A linha do painel do móvel sobre os ajustes manuais cujo alvo o motor não gera mais ("" sem
+/// nenhum).
+fn texto_dos_orfaos(n: usize) -> String {
+    match n {
+        0 => String::new(),
+        1 => "1 ajuste órfão".to_owned(),
+        n => format!("{n} ajustes órfãos"),
+    }
+}
+
 /// Copia o painel do móvel selecionado para a janela (só refaz o que mudou).
 pub fn espelhar(app: &Janela, e: &mut Estado) {
     let movel = movel_selecionado(&e.projeto.sessao);
@@ -1171,6 +1181,14 @@ pub fn espelhar(app: &Janela, e: &mut Estado) {
     ui.set_secoes(ModelRc::new(VecModel::from(secoes)));
     ui.set_cabecalho(painel.cabecalho.as_str().into());
     ui.set_motor_defasado(painel.motor_defasado);
+    let orfaos = e.projeto.sessao.ajustes_orfaos_do_movel(movel);
+    ui.set_orfaos_texto(texto_dos_orfaos(orfaos.len()).into());
+    ui.set_orfaos(ModelRc::new(VecModel::from(
+        orfaos
+            .iter()
+            .map(|o| SharedString::from(o.frase.as_str()))
+            .collect::<Vec<_>>(),
+    )));
     ui.set_erro(e.painel_movel.erro.as_str().into());
     ui.set_pendencias(ModelRc::new(VecModel::from(
         e.painel_movel
@@ -1244,6 +1262,14 @@ pub fn ligar(ctx: &Ctx) {
                     .filter(|i| *i < 3)
                     .ok_or("campo desconhecido")?;
                 mudar_dimensao(&mut e.projeto.sessao, movel, indice, texto.as_str())
+            });
+        });
+    }
+    {
+        let ctx = ctx.clone();
+        ui.on_apagar_orfaos(move || {
+            rodar(&ctx, |e, movel| {
+                crate::peca_ui::apagar_orfaos(&mut e.projeto.sessao, movel)
             });
         });
     }

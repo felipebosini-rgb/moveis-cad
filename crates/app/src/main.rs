@@ -19,6 +19,7 @@
 
 mod abertura_gpu;
 mod arquivo_ui;
+mod carimbo_disco;
 mod catalogo_ui;
 mod configuracao_disco;
 mod edicao_movel_ui;
@@ -30,6 +31,7 @@ mod indireta_ui;
 mod inserir_ui;
 mod movel_ui;
 mod niveis_ui;
+mod peca_ui;
 mod planta_botoes;
 #[cfg(test)]
 mod planta_interacao;
@@ -38,6 +40,8 @@ mod planta_simples;
 #[cfg(test)]
 mod planta_teste;
 mod planta_ui;
+#[cfg(test)]
+mod prancha_carimbo_teste;
 #[cfg(any(test, debug_assertions))]
 mod prancha_teste;
 mod prancha_ui;
@@ -132,6 +136,7 @@ struct Estado {
     catalogo: catalogo_ui::EstadoDoCatalogo,
     /// O painel "Propriedades do móvel" da bandeja direita.
     painel_movel: movel_ui::EstadoDoPainel,
+    painel_peca: peca_ui::EstadoDaPeca,
     /// O diálogo "Inserir móvel".
     insercao: inserir_ui::EstadoDeInsercao,
     /// A exportação de imagem (o dispositivo do Slint e a thread de exportação).
@@ -432,6 +437,7 @@ fn sincronizar(app: &Janela, e: &mut Estado) {
     sincronizar_bandejas(app, e);
     edicao_movel_ui::espelhar(app, &mut e.projeto.sessao, &mut e.elevacao);
     movel_ui::espelhar(app, e);
+    peca_ui::espelhar(app, e);
     arquivo_ui::espelhar(app, e);
 }
 
@@ -1071,19 +1077,29 @@ fn main() {
             configuracao_disco::pasta_de_configuracao().as_deref(),
         ),
         painel_movel: movel_ui::EstadoDoPainel::default(),
+        painel_peca: peca_ui::EstadoDaPeca::default(),
         insercao: inserir_ui::EstadoDeInsercao::default(),
         imagem: imagem_ui::EstadoDaImagem::default(),
         niveis: niveis_ui::EstadoDosNiveis::default(),
         planta: planta_ui::EstadoDaPlanta::default(),
         elevacao: edicao_movel_ui::EstadoDaElevacao::default(),
-        prancha: prancha_ui::EstadoDaAbaPrancha::novo(tabelas_disco::caminho_do_arquivo()),
+        prancha: prancha_ui::EstadoDaAbaPrancha::novo(
+            tabelas_disco::caminho_do_arquivo(),
+            carimbo_disco::caminho_do_arquivo(),
+        ),
     }));
     // As tabelas de penas da empresa, do disco para a sessão (o arquivo com defeito vira aviso).
     {
         let mut e = estado.borrow_mut();
         let e = &mut *e;
         let caminho = e.prancha.caminho_das_tabelas.clone();
-        let avisos = tabelas_disco::carregar(&mut e.projeto.sessao, caminho.as_deref());
+        let mut avisos = tabelas_disco::carregar(&mut e.projeto.sessao, caminho.as_deref());
+        // O carimbo da empresa, também do disco (par que não confere vira aviso e cai no padrão).
+        let caminho_do_carimbo = e.prancha.caminho_do_carimbo.clone();
+        avisos.extend(carimbo_disco::carregar(
+            &mut e.projeto.sessao,
+            caminho_do_carimbo.as_deref(),
+        ));
         if !avisos.is_empty() {
             e.faixa = avisos.join(" ");
         }
@@ -1167,6 +1183,7 @@ fn main() {
     ligar_importacao(&app, &estado);
     catalogo_ui::ligar(&ctx);
     movel_ui::ligar(&ctx);
+    peca_ui::ligar(&ctx);
     inserir_ui::ligar(&ctx);
     imagem_ui::ligar(&ctx);
     ligar!(on_ponteiro, |app,
@@ -1689,7 +1706,8 @@ fn main() {
             }
             _ => {}
         }
-        // `AXIORDOS_TESTE_PRANCHA=montada|janela|dentro|penas|exportar|imprimir`: abre a aba Prancha
+        // `AXIORDOS_TESTE_PRANCHA=montada|janela|dentro|penas|exportar|imprimir|exportar-dxf|
+        // carimbo-importar|carimbo-empresa|carimbo-empresa-zoom`: abre a aba Prancha
         // e monta a prancha do cenário pelos eventos da mesa de testes (no primeiro quadro, quando
         // o tamanho da área já é conhecido).
         #[cfg(debug_assertions)]

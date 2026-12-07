@@ -188,6 +188,9 @@ struct Gravador<'a> {
     reatores_de: HashMap<Id<Entidade2D>, String>,
 }
 
+/// Bit do grupo 90 da VIEWPORT que o AutoCAD usa para "janela travada" (display locked).
+pub(super) const BIT_JANELA_TRAVADA: i32 = 16384;
+
 /// Grupos da janela que o R2000 tem (os outros, de versões novas, ficam de fora).
 fn grupo_da_janela_r2000(c: i32) -> bool {
     matches!(
@@ -555,6 +558,10 @@ impl<'a> Gravador<'a> {
         self.gp2(10, Vetor3D::novo(420.0, 297.0, 0.0));
         self.g(9, "$LTSCALE");
         self.gr(40, d.escala_tipos_linha);
+        // O tracejado dos objetos do modelo vistos por uma janela vale em mm de papel (o padrão do
+        // AutoCAD): o DXF da prancha (6D) depende disso.
+        self.g(9, "$PSLTSCALE");
+        self.gi(70, 1);
         self.g(9, "$CLAYER");
         let atual = nome_da_camada_atual_gravada(d).to_owned();
         self.gt(8, &atual);
@@ -636,8 +643,8 @@ impl<'a> Gravador<'a> {
         for (c, v) in [(10, 0.0), (20, 0.0), (11, 1.0), (21, 1.0)] {
             self.gr(c, v);
         }
-        self.gr(12, (min.x + max.x) / 2.0);
-        self.gr(22, (min.y + max.y) / 2.0);
+        self.gr(12, ao_nanometro((min.x + max.x) / 2.0));
+        self.gr(22, ao_nanometro((min.y + max.y) / 2.0));
         for (c, v) in [
             (13, 0.0),
             (23, 0.0),
@@ -654,7 +661,7 @@ impl<'a> Gravador<'a> {
         ] {
             self.gr(c, v);
         }
-        self.gr(40, altura);
+        self.gr(40, ao_nanometro(altura));
         for (c, v) in [
             (41, 1.6),
             (42, 50.0),
@@ -1610,7 +1617,7 @@ impl<'a> Gravador<'a> {
             (Some(f), Some(id)) => contorno_valido(&d.folhas[f].entidades, id),
             _ => false,
         };
-        let grupos: Vec<GrupoDxf> = if j.grupos.is_empty() {
+        let mut grupos: Vec<GrupoDxf> = if j.grupos.is_empty() {
             COD_PADRAO
                 .iter()
                 .zip(VAL_PADRAO)
@@ -1619,6 +1626,15 @@ impl<'a> Gravador<'a> {
         } else {
             j.grupos.clone()
         };
+        // Janela travada sem o grupo 90 guardado: ele entra (com os bits do padrão) para levar a
+        // trava; sem a trava, a falta do 90 continua como estava.
+        if j.travada && !grupos.iter().any(|g| g.codigo == 90) {
+            let onde = grupos
+                .iter()
+                .position(|g| g.codigo == 72)
+                .map_or(grupos.len(), |k| k + 1);
+            grupos.insert(onde, GrupoDxf::novo(90, "819808"));
+        }
         self.g(100, "AcDbViewport");
         for gr in &grupos {
             if !grupo_da_janela_r2000(gr.codigo) {
@@ -1654,6 +1670,12 @@ impl<'a> Gravador<'a> {
                         lido | 65536
                     } else {
                         lido & !65536
+                    };
+                    // Bit 16384: janela travada (display locked), a trava do AutoCAD (6D).
+                    let flags = if j.travada {
+                        flags | BIT_JANELA_TRAVADA
+                    } else {
+                        flags & !BIT_JANELA_TRAVADA
                     };
                     // Valor igual ao lido: grava o texto original (mantém o alinhamento do AutoCAD).
                     if flags == lido {
@@ -2134,6 +2156,15 @@ fn flags_da_camada(c: &Camada, atual: &str) -> i32 {
     flags
 }
 
+/// O valor arredondado a 1e-6 (um nanômetro, se a unidade é o mm): a vista inicial (VPORT `*Active`) vem de uma
+/// conta sobre os limites do desenho, e a mesma conta sobre o que foi **relido** (15 algarismos)
+/// muda o último algarismo. Arredondado, os dois dão o mesmo texto e o ponto fixo fecha em uma
+/// releitura. Fora do que cabe na conta (valor enorme), fica como veio.
+fn ao_nanometro(v: f64) -> f64 {
+    let r = (v * 1e6).round() / 1e6;
+    if r.is_finite() { r } else { v }
+}
+
 /// O texto como número real (valor de ajuste de cota); `None` se não é número.
 fn valor_numerico(texto: &str) -> Option<f64> {
     let t = texto.trim();
@@ -2151,6 +2182,42 @@ fn valor_numerico(texto: &str) -> Option<f64> {
 mod testes {
     use super::*;
     use crate::documento::GanchosPadrao;
+
+    /// Revisão do PR 6D (O1): a vista inicial (VPORT `*Active`) vem dos limites do desenho, e a conta
+    /// sobre o que foi relido mudava o último algarismo do centro e da altura: o ponto fixo levava
+    /// uma releitura e uma regravação a mais em todo DXF. Com o arredondamento a 1e-6 mm, uma
+    /// releitura basta (a regravação dá os mesmos bytes), em desenhos de coordenadas "quebradas".
+    #[test]
+    fn o_ponto_fixo_fecha_numa_releitura_em_desenho_de_coordenadas_quebradas() {
+        use modelo::{Entidade2D, Forma2D, Linha};
+        let mut semente = 0x9E37_79B9_7F4A_7C15_u64;
+        let mut proximo = || {
+            semente = semente
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            ((semente >> 11) as f64 / (1_u64 << 53) as f64) * 60_000.0 - 20_000.0
+        };
+        let mut mais_de_uma = 0;
+        for _ in 0..200 {
+            let mut d = Documento2D::novo();
+            for _ in 0..6 {
+                d.modelo.push(Entidade2D::nova(Forma2D::Linha(Linha {
+                    inicio: Vetor3D::novo(proximo(), proximo(), 0.0),
+                    fim: Vetor3D::novo(proximo(), proximo(), 0.0),
+                })));
+            }
+            let releituras = std::cell::Cell::new(0);
+            ponto_fixo(&d, &GanchosPadrao, |b| {
+                releituras.set(releituras.get() + 1);
+                crate::dxf::ler_dxf(b)
+            })
+            .unwrap();
+            if releituras.get() > 1 {
+                mais_de_uma += 1;
+            }
+        }
+        assert_eq!(mais_de_uma, 0, "desenhos que pediram mais de uma releitura");
+    }
 
     #[test]
     fn avisos_da_releitura_sao_propagados_e_a_falha_vira_aviso() {

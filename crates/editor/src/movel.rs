@@ -24,9 +24,9 @@ use crate::edicao_movel::insercao::{
     ItensDoVao, conferir_contra_as_prateleiras, conferir_o_destino_dos_itens,
 };
 use modelo::{
-    Base, Caixa, Conteudo, Frente, Fundo, Id, Item, ItemFerragem, JuncaoCaixa, Material, Medida,
-    Movel, PROFUNDIDADE_MAXIMA_VAOS, Parte, Projeto, Receita, Sentido, Sobreposicao, Tamanho,
-    Tampo, TipoFrente, Trecho, Vao,
+    Ajuste, Alvo, Base, Caixa, Campo, Chave, Conteudo, Frente, Fundo, Id, Item, ItemFerragem,
+    JuncaoCaixa, Material, Medida, Movel, Mudanca, PROFUNDIDADE_MAXIMA_VAOS, Parte, Projeto,
+    Receita, Sentido, Sobreposicao, Tamanho, Tampo, TipoFrente, Trecho, Vao,
 };
 
 /// Quantas partes uma divisão de vão pode ter (de 2 até este número).
@@ -216,6 +216,60 @@ pub enum EdicaoDoMovel {
     /// Não muda a receita: só recalcula as chapas e as ferragens com o motor de agora (para o
     /// móvel gerado por uma versão anterior do motor). Os ajustes manuais são preservados.
     Recalcular,
+    /// **Painel da peça.** Troca, nos ajustes do móvel, os da chapa `alvo` cuja
+    /// [`NaturezaDeAjuste`] está em `naturezas` pelos `novos` (nunca empilha: um material, um
+    /// por campo de medida, um deslocamento). `novos` vazio só tira. Os ajustes de outra
+    /// natureza (fita, nota, usinagem, veio, medida no outro campo) ficam como estão. Cada
+    /// mudança nova precisa ser de uma natureza listada, e no máximo uma por natureza; o
+    /// material precisa ser uma chapa do projeto. Não muda a receita.
+    AjustesDaPeca {
+        alvo: Chave,
+        naturezas: Vec<NaturezaDeAjuste>,
+        novos: Vec<Mudanca>,
+    },
+    /// Tira ajustes da chapa `alvo` pela posição deles em `Movel::ajustes`, cada uma com o
+    /// ajuste que a pessoa viu nela (`esperados`). Se a posição já não tem **exatamente** esse
+    /// ajuste (a lista mudou), recusa sem mudar nada. `deixar`, se há, é um deslocamento
+    /// gravado no lugar do primeiro ajuste tirado (o que a linha desfeita não descrevia); só
+    /// aceita `Mudanca::Deslocar`, qualquer outra mudança é recusada.
+    RemoverAjustes {
+        alvo: Chave,
+        esperados: Vec<(usize, Ajuste)>,
+        deixar: Option<Mudanca>,
+    },
+    /// "Voltar ao calculado": tira **todos** os ajustes da chapa `alvo`.
+    RemoverAjustesDaPeca {
+        alvo: Chave,
+    },
+    /// Apaga os ajustes cujo alvo o motor não gera mais (órfãos). Sem órfãos, recusa.
+    RemoverAjustesOrfaos,
+    /// Várias edições de ajuste **num passo só** de desfazer (aplicar às selecionadas): só
+    /// [`EdicaoDoMovel::AjustesDaPeca`] e [`EdicaoDoMovel::RemoverAjustesDaPeca`] (as que não
+    /// dependem de posição na lista), tudo ou nada. É o análogo do [`EdicaoDoMovel::Lote`] para
+    /// ajustes: os dois não se misturam.
+    LoteDeAjustes(Vec<EdicaoDoMovel>),
+}
+
+/// A natureza de um ajuste que o painel da peça gerencia: o que o painel troca em vez de
+/// empilhar.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum NaturezaDeAjuste {
+    Material,
+    /// A medida de um dos campos (um `Mudanca::Medida`, `Somar` ou `Fixar`).
+    Medida(Campo),
+    Deslocar,
+}
+
+impl NaturezaDeAjuste {
+    /// A natureza da mudança, se for uma das que o painel gerencia.
+    pub fn da_mudanca(m: &Mudanca) -> Option<Self> {
+        match m {
+            Mudanca::Material(_) => Some(NaturezaDeAjuste::Material),
+            Mudanca::Medida { campo, .. } => Some(NaturezaDeAjuste::Medida(*campo)),
+            Mudanca::Deslocar { .. } => Some(NaturezaDeAjuste::Deslocar),
+            _ => None,
+        }
+    }
 }
 
 impl EdicaoDoMovel {
@@ -250,6 +304,37 @@ impl EdicaoDoMovel {
         } else {
             ErroEdicao::LoteSoDeVaos { posicao }
         })
+    }
+
+    /// É uma edição dos ajustes manuais do móvel (painel da peça)? Não toca na receita.
+    pub fn e_de_ajuste(&self) -> bool {
+        matches!(
+            self,
+            EdicaoDoMovel::AjustesDaPeca { .. }
+                | EdicaoDoMovel::RemoverAjustes { .. }
+                | EdicaoDoMovel::RemoverAjustesDaPeca { .. }
+                | EdicaoDoMovel::RemoverAjustesOrfaos
+                | EdicaoDoMovel::LoteDeAjustes(_)
+        )
+    }
+
+    /// Por que o [`EdicaoDoMovel::LoteDeAjustes`] não é aceito (a primeira edição dele que não
+    /// é `AjustesDaPeca` nem `RemoverAjustesDaPeca`). `None` se não é lote de ajustes ou se
+    /// todas servem.
+    pub fn recusa_do_lote_de_ajustes(&self) -> Option<ErroEdicao> {
+        let EdicaoDoMovel::LoteDeAjustes(edicoes) = self else {
+            return None;
+        };
+        edicoes
+            .iter()
+            .position(|e| {
+                !matches!(
+                    e,
+                    EdicaoDoMovel::AjustesDaPeca { .. }
+                        | EdicaoDoMovel::RemoverAjustesDaPeca { .. }
+                )
+            })
+            .map(|i| ErroEdicao::LoteDeAjustesSo { posicao: i + 1 })
     }
 
     /// Nome do passo no desfazer ("Mudar largura de Balcão").
@@ -287,6 +372,34 @@ impl EdicaoDoMovel {
             EdicaoDoMovel::RemoverFrente { .. } => "Tirar frente de",
             EdicaoDoMovel::Frente { .. } => "Mudar frente de",
             EdicaoDoMovel::Recalcular => "Recalcular",
+            EdicaoDoMovel::AjustesDaPeca { .. } => "Ajustar peça de",
+            EdicaoDoMovel::RemoverAjustes { .. } => "Desfazer ajuste de",
+            EdicaoDoMovel::RemoverAjustesDaPeca { .. } => "Voltar peça ao calculado em",
+            EdicaoDoMovel::RemoverAjustesOrfaos => "Apagar ajustes órfãos de",
+            EdicaoDoMovel::LoteDeAjustes(edicoes) => {
+                let n = edicoes.len();
+                let pecas = if n == 1 { "peça" } else { "peças" };
+                // O nome diz o que o lote fez: voltar ao calculado, trocar material, mudar
+                // medidas; o resto, "Ajustar".
+                let so_remove = edicoes
+                    .iter()
+                    .all(|e| matches!(e, EdicaoDoMovel::RemoverAjustesDaPeca { .. }));
+                let de_ajustes = |pred: fn(&NaturezaDeAjuste) -> bool| {
+                    edicoes.iter().all(|e| {
+                        matches!(e, EdicaoDoMovel::AjustesDaPeca { naturezas, .. }
+                            if naturezas.iter().all(pred))
+                    })
+                };
+                return if so_remove {
+                    format!("Voltar {n} {pecas} ao calculado em {movel}")
+                } else if de_ajustes(|n| matches!(n, NaturezaDeAjuste::Material)) {
+                    format!("Mudar material de {n} {pecas} de {movel}")
+                } else if de_ajustes(|n| !matches!(n, NaturezaDeAjuste::Material)) {
+                    format!("Mudar medidas de {n} {pecas} de {movel}")
+                } else {
+                    format!("Ajustar {n} {pecas} de {movel}")
+                };
+            }
         };
         format!("{o_que} {movel}")
     }
@@ -344,6 +457,14 @@ pub enum ErroEdicao {
     LoteDentroDeLote {
         posicao: usize,
     },
+    /// O lote de ajustes só aceita edições de ajuste de peça (`AjustesDaPeca` e
+    /// `RemoverAjustesDaPeca`); a de posição `posicao` (a partir de 1) é de outra coisa.
+    LoteDeAjustesSo {
+        posicao: usize,
+    },
+    /// O painel da peça recusou o pedido: a frase diz o porquê (peça sem profundidade, recuo
+    /// que sai da caixa, material que não é chapa, ajuste que já não está lá...).
+    DaPeca(String),
     /// O texto digitado num campo da elevação não é uma medida (ver [`crate::ler_medida`]).
     MedidaDigitada(crate::ErroMedida),
     /// A ação da elevação não tem a que se aplicar (nenhum vão escolhido, nenhuma medida). A
@@ -414,6 +535,12 @@ impl fmt::Display for ErroEdicao {
                 "a edição {posicao} do lote é um lote dentro de outro; um lote só aceita \
                  edições de vão, uma por vez"
             ),
+            ErroEdicao::LoteDeAjustesSo { posicao } => write!(
+                f,
+                "um lote de ajustes só aceita ajustar ou voltar ao calculado peças; a edição \
+                 {posicao} do lote é de outra coisa"
+            ),
+            ErroEdicao::DaPeca(m) => f.write_str(m),
             ErroEdicao::MedidaDigitada(e) => write!(f, "{e}"),
             ErroEdicao::SemAlvo(m) => f.write_str(m),
             ErroEdicao::Catalogo(m) => write!(f, "o pedido não bate com o catálogo: {m}"),
@@ -612,6 +739,152 @@ pub fn aplicar(
     Ok(())
 }
 
+/// Aplica uma edição de ajuste (ver [`EdicaoDoMovel::e_de_ajuste`]) à lista de ajustes do
+/// móvel. Se devolve erro, a lista **não** foi tocada. `orfaos` são as posições dos ajustes que
+/// o motor não gera mais (só a remoção de órfãos usa) e `e_chapa` diz se o material é uma chapa
+/// do projeto (só o ajuste de material usa).
+pub fn aplicar_nos_ajustes(
+    ajustes: &mut Vec<Ajuste>,
+    edicao: &EdicaoDoMovel,
+    orfaos: &[usize],
+    e_chapa: &dyn Fn(Id<Material>) -> bool,
+) -> Result<(), ErroEdicao> {
+    let mut copia = ajustes.clone();
+    aplicar_nos_ajustes_na_copia(&mut copia, edicao, orfaos, e_chapa)?;
+    *ajustes = copia;
+    Ok(())
+}
+
+fn aplicar_nos_ajustes_na_copia(
+    ajustes: &mut Vec<Ajuste>,
+    edicao: &EdicaoDoMovel,
+    orfaos: &[usize],
+    e_chapa: &dyn Fn(Id<Material>) -> bool,
+) -> Result<(), ErroEdicao> {
+    match edicao {
+        EdicaoDoMovel::AjustesDaPeca {
+            alvo,
+            naturezas,
+            novos,
+        } => {
+            let mut vistas: Vec<NaturezaDeAjuste> = Vec::new();
+            for m in novos {
+                let natureza = NaturezaDeAjuste::da_mudanca(m).filter(|n| naturezas.contains(n));
+                let Some(natureza) = natureza else {
+                    return Err(ErroEdicao::DaPeca(
+                        "o painel da peça só troca material, medida e deslocamento, e cada \
+                         mudança nova precisa ser de uma natureza que ele está trocando"
+                            .into(),
+                    ));
+                };
+                if vistas.contains(&natureza) {
+                    return Err(ErroEdicao::DaPeca(
+                        "o painel da peça guarda um ajuste só de cada natureza por peça".into(),
+                    ));
+                }
+                vistas.push(natureza);
+                if let Mudanca::Material(id) = m
+                    && !e_chapa(*id)
+                {
+                    return Err(ErroEdicao::DaPeca(
+                        "o material escolhido não é uma chapa do projeto".into(),
+                    ));
+                }
+            }
+            let a = Alvo::Chapa(alvo.clone());
+            ajustes.retain(|x| {
+                !(x.alvo == a
+                    && NaturezaDeAjuste::da_mudanca(&x.mudanca)
+                        .is_some_and(|n| naturezas.contains(&n)))
+            });
+            ajustes.extend(novos.iter().map(|m| Ajuste {
+                alvo: a.clone(),
+                mudanca: m.clone(),
+            }));
+        }
+        EdicaoDoMovel::RemoverAjustes {
+            alvo,
+            esperados,
+            deixar,
+        } => {
+            if esperados.is_empty() {
+                return Err(ErroEdicao::DaPeca("nenhum ajuste para desfazer".into()));
+            }
+            // O que fica no lugar é só o que sobra de um deslocamento (a linha desfeita não o
+            // descrevia): qualquer outra mudança (suprimir, material...) não é do desfazer.
+            if deixar
+                .as_ref()
+                .is_some_and(|m| !matches!(m, Mudanca::Deslocar { .. }))
+            {
+                return Err(ErroEdicao::DaPeca(
+                    "só um deslocamento pode ficar no lugar do ajuste desfeito".into(),
+                ));
+            }
+            let a = Alvo::Chapa(alvo.clone());
+            let mut ordem: Vec<&(usize, Ajuste)> = esperados.iter().collect();
+            ordem.sort_by_key(|(i, _)| *i);
+            ordem.dedup_by_key(|(i, _)| *i);
+            if ordem
+                .iter()
+                .any(|(i, esperado)| esperado.alvo != a || ajustes.get(*i) != Some(esperado))
+            {
+                return Err(ErroEdicao::DaPeca(
+                    "a lista de ajustes mudou: esse ajuste já não é o que estava na lista; \
+                     veja a lista de novo"
+                        .into(),
+                ));
+            }
+            let primeiro = ordem[0].0;
+            for (i, _) in ordem.into_iter().rev() {
+                ajustes.remove(*i);
+            }
+            if let Some(m) = deixar {
+                ajustes.insert(
+                    primeiro.min(ajustes.len()),
+                    Ajuste {
+                        alvo: a,
+                        mudanca: m.clone(),
+                    },
+                );
+            }
+        }
+        EdicaoDoMovel::RemoverAjustesDaPeca { alvo } => {
+            let a = Alvo::Chapa(alvo.clone());
+            ajustes.retain(|x| x.alvo != a);
+        }
+        EdicaoDoMovel::RemoverAjustesOrfaos => {
+            if orfaos.is_empty() {
+                return Err(ErroEdicao::DaPeca("o móvel não tem ajustes órfãos".into()));
+            }
+            let mut ordem: Vec<usize> = orfaos.to_vec();
+            ordem.sort_unstable();
+            ordem.dedup();
+            for i in ordem.into_iter().rev() {
+                if i < ajustes.len() {
+                    ajustes.remove(i);
+                }
+            }
+        }
+        EdicaoDoMovel::LoteDeAjustes(edicoes) => {
+            if edicoes.is_empty() {
+                return Err(ErroEdicao::MedidaInvalida("o lote não tem nenhuma edição"));
+            }
+            if let Some(erro) = edicao.recusa_do_lote_de_ajustes() {
+                return Err(erro);
+            }
+            for e in edicoes {
+                aplicar_nos_ajustes_na_copia(ajustes, e, orfaos, e_chapa)?;
+            }
+        }
+        _ => {
+            return Err(ErroEdicao::DaPeca(
+                "esta edição não é de ajuste de peça".into(),
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// O vão livre embaixo de uma prateleira fixa guardada com a face de cima a `face_de_cima` do
 /// piso do vão, numa caixa de chapa de espessura `espessura`: a conta que desfaz a da edição
 /// (`PrateleiraFixa`) para o painel mostrar de volta o que a pessoa digitou.
@@ -625,7 +898,14 @@ fn aplicar_na_copia(
     espessura_da_caixa: Medida,
 ) -> Result<(), ErroEdicao> {
     match edicao {
-        EdicaoDoMovel::Nome(_) | EdicaoDoMovel::Recalcular => {}
+        // Os ajustes moram no móvel, não na receita: quem os muda é a sessão.
+        EdicaoDoMovel::Nome(_)
+        | EdicaoDoMovel::Recalcular
+        | EdicaoDoMovel::AjustesDaPeca { .. }
+        | EdicaoDoMovel::RemoverAjustes { .. }
+        | EdicaoDoMovel::RemoverAjustesDaPeca { .. }
+        | EdicaoDoMovel::RemoverAjustesOrfaos
+        | EdicaoDoMovel::LoteDeAjustes(_) => {}
         EdicaoDoMovel::Dimensoes {
             trecho,
             largura,
@@ -1301,7 +1581,7 @@ pub struct ParametrosDoMovel {
     pub ajustes_manuais: usize,
 }
 
-fn material_do_movel(projeto: &Projeto, id: Id<Material>) -> Option<MaterialDoMovel> {
+pub(crate) fn material_do_movel(projeto: &Projeto, id: Id<Material>) -> Option<MaterialDoMovel> {
     let m = projeto.obter(id)?;
     Some(MaterialDoMovel {
         id,

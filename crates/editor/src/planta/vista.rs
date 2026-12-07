@@ -28,6 +28,7 @@ use cad2d::vistas::{
 };
 use modelo::{Desenho2D, Id, Movel, Parede, Ponto2D, PontoPlanta, Projeto};
 
+use super::alvo::{AlvoDaEdicao, gerada_da_vista, montar_do_alvo};
 use super::{Mundo, Planta};
 
 /// Uma direção da bússola da planta (Norte = +Y do desenho).
@@ -241,6 +242,15 @@ impl Planta {
     /// livre só, em coordenadas da planta, e ele só aparece (e só se edita) com o desenho livre
     /// ou a planta na tela.
     pub fn desenho_livre(&self, projeto: &Projeto) -> Option<Id<Desenho2D>> {
+        match self.alvo {
+            AlvoDaEdicao::Livre => {}
+            AlvoDaEdicao::Papel { desenho, .. } => {
+                return projeto.desenhos().contem(desenho).then_some(desenho);
+            }
+            AlvoDaEdicao::Vista { vista, .. } => {
+                return projeto.vista().desenho_da_vista(vista).map(|(id, _)| id);
+            }
+        }
         if !self.que_mostrar.permite_edicao() {
             return None;
         }
@@ -288,10 +298,18 @@ impl Planta {
         let desenho = self.desenho_livre(mundo.projeto);
         let chave: ChaveLivre = (desenho, mundo.versao, self.mudancas);
         if self.cache_livre.as_ref().is_none_or(|(c, _)| *c != chave) {
-            self.cache_livre = Some((chave, montar_livre(mundo.projeto, desenho)));
+            self.cache_livre = Some((chave, montar_do_alvo(mundo.projeto, self.alvo, desenho)));
             self.reconstrucoes_do_cache += 1;
         }
-        if self.que_mostrar.e_gerada() {
+        if let AlvoDaEdicao::Vista { vista, .. } = self.alvo {
+            // Editando uma vista: o gerado dela é o fundo (e captura pontos).
+            let chave: ChaveGerada = (self.que_mostrar, mundo.versao, self.mudancas);
+            if self.cache_gerada.as_ref().is_none_or(|(c, _)| *c != chave) {
+                let v = gerada_da_vista(mundo.projeto, vista);
+                self.erro_da_vista = v.as_ref().err().cloned();
+                self.cache_gerada = v.ok().map(|v| (chave, v));
+            }
+        } else if self.que_mostrar.e_gerada() && self.alvo.e_livre() {
             let chave: ChaveGerada = (self.que_mostrar, mundo.versao, self.mudancas);
             if self.cache_gerada.as_ref().is_none_or(|(c, _)| *c != chave) {
                 let v = gerar(mundo.projeto, self.que_mostrar);
@@ -304,10 +322,24 @@ impl Planta {
         }
     }
 
+    /// A recusa (em português) de **construir** (PAREDE, ABERTURA): só vale com o alvo livre e a
+    /// planta (ou o desenho livre) na tela. No papel e numa vista, as paredes não se criam.
+    pub(super) fn recusa_de_construcao(&self) -> Option<String> {
+        if !self.alvo.e_livre() {
+            return Some(
+                "PAREDE e ABERTURA só valem na aba Planta: aqui se desenha e se anota (linhas, \
+                 textos, cotas)."
+                    .to_owned(),
+            );
+        }
+        self.recusa_de_edicao_fora_da_planta()
+    }
+
     /// A recusa (em português) de desenhar, editar ou construir quando a vista na tela é a
     /// elevação, o corte ou o detalhe: somente leitura. `None` com o desenho livre ou a planta.
     pub(super) fn recusa_de_edicao_fora_da_planta(&self) -> Option<String> {
-        if self.que_mostrar.permite_edicao() {
+        // No papel e numa vista o alvo é outro desenho: o seletor não manda (etapa 6C).
+        if self.que_mostrar.permite_edicao() || !self.alvo.e_livre() {
             return None;
         }
         Some(format!(

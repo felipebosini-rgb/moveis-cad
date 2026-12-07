@@ -945,6 +945,12 @@ pub fn texto_do_aviso(aviso: &Aviso) -> String {
             "O arquivo {} tinha sido apagado ou movido; foi criado de novo.",
             caminho.display()
         ),
+        Aviso::ArquivoDeVersaoAnterior { arquivo, programa } => format!(
+            "Este arquivo foi gravado na versão {arquivo} do formato. Ao salvar, ele passa para a \
+             versão {programa} e deixa de abrir nas versões antigas do programa; a cópia .bak guarda \
+             o arquivo antigo só até a segunda gravação. Se precisar dele nas versões antigas, \
+             faça uma cópia antes de salvar."
+        ),
         outro => format!("Aviso do arquivo: {outro:?}"),
     }
 }

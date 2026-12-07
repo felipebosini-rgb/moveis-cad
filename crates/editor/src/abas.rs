@@ -1,11 +1,13 @@
-//! Abas da área de vistas: Planta e 3D. Uma é grande por vez; também há o estado "dividido
-//! lado a lado", com as duas visíveis.
+//! Abas da área de vistas: Planta, 3D e Prancha. Uma é grande por vez; também há o estado
+//! "dividido lado a lado", com a Planta e o 3D visíveis (a Prancha é sempre uma aba grande só).
 
 /// Uma aba da área de vistas.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Aba {
     Planta,
     Vista3d,
+    /// As pranchas do CAD 2D (etapa 6C): a folha, as janelas de vista e o carimbo.
+    Prancha,
 }
 
 impl Aba {
@@ -13,6 +15,7 @@ impl Aba {
         match self {
             Aba::Planta => "Planta",
             Aba::Vista3d => "3D",
+            Aba::Prancha => "Prancha",
         }
     }
 
@@ -49,13 +52,21 @@ impl AreaDeVistas {
         self.dividida
     }
 
-    /// Escolhe a aba ativa. Com a área dividida, as duas continuam visíveis.
+    /// Escolhe a aba ativa. Com a área dividida, a Planta e o 3D continuam visíveis; a Prancha é
+    /// uma aba grande só e desfaz a divisão.
     pub fn selecionar(&mut self, aba: Aba) {
         self.ativa = aba;
+        if aba == Aba::Prancha {
+            self.dividida = false;
+        }
     }
 
+    /// Divide a área (Planta e 3D lado a lado). Com a Prancha ativa, a Planta passa a ser a ativa.
     pub fn dividir(&mut self) {
         self.dividida = true;
+        if self.ativa == Aba::Prancha {
+            self.ativa = Aba::Planta;
+        }
     }
 
     /// Volta a uma aba grande só (a ativa).
@@ -64,7 +75,11 @@ impl AreaDeVistas {
     }
 
     pub fn alternar_divisao(&mut self) {
-        self.dividida = !self.dividida;
+        if self.dividida {
+            self.unir();
+        } else {
+            self.dividir();
+        }
     }
 
     /// As abas visíveis, da esquerda para a direita: Planta e 3D se dividida, senão só a
@@ -78,7 +93,11 @@ impl AreaDeVistas {
     }
 
     pub fn esta_visivel(&self, aba: Aba) -> bool {
-        self.dividida || self.ativa == aba
+        if self.dividida {
+            aba != Aba::Prancha
+        } else {
+            self.ativa == aba
+        }
     }
 }
 
@@ -138,5 +157,28 @@ mod testes {
         assert_eq!(Aba::Vista3d.texto_vazio(), None);
         assert_eq!(Aba::Planta.titulo(), "Planta");
         assert_eq!(Aba::Vista3d.titulo(), "3D");
+        assert_eq!(Aba::Prancha.texto_vazio(), None);
+        assert_eq!(Aba::Prancha.titulo(), "Prancha");
+    }
+
+    #[test]
+    fn a_prancha_e_sempre_uma_aba_grande_so() {
+        let mut a = AreaDeVistas::default();
+        a.dividir();
+        a.selecionar(Aba::Prancha);
+        assert!(!a.dividida(), "escolher a Prancha desfaz a divisão");
+        assert_eq!(a.visiveis(), vec![Aba::Prancha]);
+        assert!(a.esta_visivel(Aba::Prancha));
+        assert!(!a.esta_visivel(Aba::Planta) && !a.esta_visivel(Aba::Vista3d));
+        // Dividir com a Prancha ativa leva a Planta para a frente.
+        a.dividir();
+        assert_eq!(a.ativa(), Aba::Planta);
+        assert_eq!(a.visiveis(), vec![Aba::Planta, Aba::Vista3d]);
+        assert!(!a.esta_visivel(Aba::Prancha));
+        a.alternar_divisao();
+        assert!(!a.dividida());
+        a.selecionar(Aba::Prancha);
+        a.alternar_divisao();
+        assert!(a.dividida() && a.ativa() == Aba::Planta);
     }
 }

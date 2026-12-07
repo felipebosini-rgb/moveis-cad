@@ -314,7 +314,15 @@ fn exemplo_v5_axarq_abre_como_documento_e_regrava() {
     cfg.conteiner = std::sync::Arc::new(ConteinerZip);
     let a = aberto(Documento::abrir(&caminho, cfg.clone()).unwrap());
     assert_eq!(a.projeto, projeto_completo_v5());
-    assert!(a.avisos.is_empty());
+    // Versão anterior à atual: o único aviso é o de que a primeira gravação a passa para a atual.
+    assert!(
+        matches!(
+            a.avisos.as_slice(),
+            [Aviso::ArquivoDeVersaoAnterior { arquivo: 5, .. }]
+        ),
+        "{:?}",
+        a.avisos
+    );
     assert_eq!(a.documento.id_projeto(), manifesto_fixo().id_projeto);
     assert_eq!(a.documento.recursos(), &esperado().recursos);
     // Regravado pelo programa de hoje, ainda é o mesmo projeto, com os mesmos recursos.

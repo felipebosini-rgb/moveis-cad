@@ -1,0 +1,1382 @@
+// A aba Prancha (CAD 2D, etapa 6C): a lista de pranchas e de vistas, a barra da folha, o painel da
+// direita (prancha, janela, carimbo, saída) e os diálogos (nova prancha, exportar PDF, imprimir,
+// tabelas de penas). A folha em si é a textura que o renderizador 2D desenha (o `principal.slint`
+// a põe no lugar da planta). A lógica mora no pacote `editor` (e em `prancha_ui.rs`); aqui só se
+// desenha e se repassa o clique.
+
+import { Paleta, Botao, BotaoLista, ItemMenu, RotuloGrupo, Dialogo, Selo } from "estilo.slint";
+
+export struct LinhaPranchaUi {
+    numero: string,
+    nome: string,
+    info: string,
+    ativa: bool,
+}
+
+export struct LinhaVistaUi {
+    nome: string,
+    info: string,
+    selecionada: bool,
+}
+
+export struct CampoCarimboUi {
+    etiqueta: string,
+    rotulo: string,
+    valor: string,
+    automatico: bool,
+}
+
+export struct LinhaTabelaUi {
+    nome: string,
+    descricao: string,
+    pronta: bool,
+    selecionada: bool,
+}
+
+export struct LinhaPenaUi {
+    aci: string,
+    aci-cor: color,
+    cor: string,
+    espessura: string,
+    intensidade: string,
+    selecionada: bool,
+}
+
+export struct LinhaMarcaUi {
+    texto: string,
+    marcada: bool,
+}
+
+export global PranchaUi {
+    // ---- a prancha aberta e as listas
+    in property <bool> tem-prancha;
+    in property <[LinhaPranchaUi]> pranchas;
+    in property <[LinhaVistaUi]> vistas;
+    in property <bool> tem-vista;
+    in property <string> vista-nome;
+    in property <string> vista-info;
+    in property <int> vista-escala;
+    in property <[string]> escalas;
+    in property <string> do-seletor;
+    in property <bool> pode-criar-vista;
+    in property <string> prancha-nome;
+    in property <string> prancha-numero;
+    in property <int> prancha-formato;
+    in property <[string]> formatos;
+    // A posição do A3 paisagem em `formatos` (o formato de uma prancha nova).
+    in property <int> formato-padrao;
+    in property <[string]> tabelas-opcoes;
+    in property <int> prancha-tabela;
+    in property <[CampoCarimboUi]> carimbo;
+    in property <string> revisao;
+    // ---- a janela selecionada
+    in property <bool> tem-janela;
+    in property <string> janela-titulo;
+    in property <string> janela-vista;
+    in property <int> janela-escala;
+    in property <bool> janela-travada;
+    in property <string> janela-medidas;
+    in property <bool> janela-com-vista;
+    // ---- a barra
+    in property <string> dentro-da-vista;
+    in property <string> colocando;
+    in property <bool> espessuras;
+    in property <string> zoom;
+    in property <bool> pode-detalhe;
+    // Qual aba do painel da direita: 0 prancha, 1 janela, 2 carimbo.
+    in-out property <int> painel: 0;
+
+    // ---- diálogos
+    in property <bool> nova-aberta;
+    in property <string> nova-sugestao;
+    in property <bool> exportar-aberta;
+    in property <[LinhaMarcaUi]> exportar-pranchas;
+    in property <int> exportar-como;
+    in property <bool> exportar-pronto;
+    in property <string> exportar-resumo;
+    in property <[string]> exportar-avisos;
+    in property <string> exportar-mensagem;
+    in property <bool> imprimir-aberta;
+    in property <string> imprimir-titulo;
+    in property <string> imprimir-aviso;
+    in property <[string]> imprimir-avisos;
+    in property <string> imprimir-mensagem;
+    in property <bool> penas-aberta;
+    in property <[LinhaTabelaUi]> tabelas;
+    in property <bool> tabela-editavel;
+    in property <string> tabela-nome;
+    in property <string> tabela-descricao;
+    in property <[LinhaPenaUi]> penas;
+    in property <int> pena-aci;
+    in property <string> pena-cor;
+    in property <string> pena-espessura;
+    in property <string> pena-intensidade;
+    in property <string> penas-mensagem;
+    in property <bool> penas-mensagem-e-erro;
+    in property <[string]> penas-relatorio;
+
+    // ---- chamadas para o Rust
+    callback abrir-prancha(int);
+    callback abrir-nova();
+    callback fechar-nova();
+    callback nova-prancha(string, int);
+    callback apagar-prancha();
+    callback renomear-prancha(string);
+    callback numerar-prancha(string);
+    callback formato-da-prancha(int);
+    callback tabela-da-prancha(int);
+    callback criar-vista-do-seletor();
+    callback escolher-vista(int);
+    callback renomear-vista(string);
+    callback escala-da-vista(int);
+    callback apagar-vista();
+    callback por-na-folha();
+    callback por-vista-na-folha(int);
+    callback detalhe-do-movel();
+    callback escala-da-janela(int);
+    callback travar-janela(bool);
+    callback apagar-janela();
+    callback entrar-na-vista();
+    callback sair-da-vista();
+    callback campo-do-carimbo(string, string);
+    callback revisao-editada(string);
+    callback zoom-100();
+    callback ajustar-a-tela();
+    callback alternar-espessuras();
+    callback voltar-ao-modelo();
+    callback acionar-cota();
+    callback acionar-texto();
+    callback abrir-exportar();
+    callback marcar-prancha(int, bool);
+    callback marcar-todas(bool);
+    callback como-sai(int);
+    callback gerar-exportacao();
+    callback gravar-exportacao();
+    callback fechar-exportar();
+    callback abrir-imprimir();
+    callback confirmar-imprimir();
+    callback fechar-imprimir();
+    callback abrir-penas();
+    callback fechar-penas();
+    callback escolher-tabela(int);
+    callback tabela-nova(string);
+    callback tabela-duplicar(string);
+    callback tabela-renomear(string);
+    callback tabela-descrever(string);
+    callback tabela-apagar();
+    callback importar-ctb(string);
+    callback escolher-pena(int);
+    callback editar-penas(string, string, string, string, string);
+    callback focar-folha();
+}
+
+// ---- peças pequenas
+
+// Campo de texto de uma linha: confirma com Enter ou ao sair do campo. `valor` é o que o Rust
+// mostra (muda quando o valor de fora muda); `texto` é o que está digitado agora.
+component CampoTexto inherits Rectangle {
+    in property <string> valor;
+    in property <string> dica;
+    in property <bool> somente-leitura: false;
+    in property <bool> mono: false;
+    out property <string> texto: entrada.text;
+    out property <bool> com-foco: entrada.has-focus;
+    callback aceito(string);
+    height: 32px;
+    border-radius: 5px;
+    border-width: 1px;
+    border-color: entrada.has-focus ? Paleta.petroleo : Paleta.borda;
+    background: root.somente-leitura ? Paleta.campo : Paleta.papel;
+    public function focar() { entrada.focus(); }
+    init => { entrada.text = root.valor; }
+    changed valor => { entrada.text = root.valor; }
+    entrada := TextInput {
+        x: 8px;
+        width: parent.width - 16px;
+        height: parent.height;
+        read-only: root.somente-leitura;
+        font-family: root.mono ? Paleta.mono : Paleta.sans;
+        font-size: 13px;
+        color: Paleta.texto;
+        vertical-alignment: center;
+        single-line: true;
+        accepted => { root.aceito(self.text); }
+    }
+    Text {
+        visible: entrada.text == "" && root.dica != "";
+        x: 8px;
+        width: parent.width - 16px;
+        text: root.dica;
+        font-size: 12px;
+        color: Paleta.rotulo;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+    // Sair do campo também confirma (o Rust ignora se nada mudou).
+    changed com-foco => {
+        if (!root.com-foco && !root.somente-leitura) {
+            root.aceito(entrada.text);
+        }
+    }
+}
+
+// Lista suspensa simples: mostra a opção de agora e abre a lista.
+component Seletor inherits Rectangle {
+    in property <[string]> opcoes;
+    in property <int> atual;
+    in property <string> texto-fixo;
+    in property <bool> habilitado: true;
+    in property <length> largura-lista: 200px;
+    callback escolhida(int);
+    height: 32px;
+    border-radius: 5px;
+    border-width: 1px;
+    border-color: Paleta.borda-forte;
+    background: area.has-hover && root.habilitado ? Paleta.hover : Paleta.papel;
+    opacity: root.habilitado ? 1 : 0.5;
+    accessible-role: combobox;
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 8px;
+        spacing: 6px;
+        Text {
+            text: root.texto-fixo != "" ? root.texto-fixo : (root.atual >= 0 && root.atual < root.opcoes.length ? root.opcoes[root.atual] : "");
+            font-size: 13px;
+            font-weight: 500;
+            color: Paleta.texto;
+            vertical-alignment: center;
+            overflow: elide;
+            horizontal-stretch: 1;
+        }
+        Text {
+            text: "▾";
+            font-size: 11px;
+            color: Paleta.texto-suave;
+            vertical-alignment: center;
+        }
+    }
+    area := TouchArea {
+        enabled: root.habilitado;
+        mouse-cursor: MouseCursor.pointer;
+        clicked => { popup.show(); }
+    }
+    popup := PopupWindow {
+        x: 0px;
+        y: root.height + 2px;
+        width: max(root.width, root.largura-lista);
+        Rectangle {
+            background: Paleta.papel;
+            border-radius: 8px;
+            border-width: 1px;
+            border-color: Paleta.borda;
+            VerticalLayout {
+                padding: 6px;
+                for opcao[i] in root.opcoes: ItemMenu {
+                    texto: opcao;
+                    marcado: i == root.atual;
+                    ativado => { root.escolhida(i); }
+                }
+            }
+        }
+    }
+}
+
+// Botão de texto da barra da folha: 32 px, aceso quando ligado.
+component BotaoDaBarra inherits Rectangle {
+    in property <string> texto;
+    in property <bool> ativo: false;
+    in property <bool> habilitado: true;
+    callback clicado();
+    preferred-width: rotulo.preferred-width + 24px;
+    min-width: self.preferred-width;
+    height: 32px;
+    border-radius: 5px;
+    border-width: 1px;
+    border-color: root.ativo ? Paleta.petroleo : Paleta.borda-forte;
+    background: root.ativo ? Paleta.petroleo : (area.has-hover && root.habilitado ? Paleta.hover : Paleta.papel);
+    accessible-role: button;
+    accessible-label: root.texto;
+    accessible-enabled: root.habilitado;
+    rotulo := Text {
+        text: root.texto;
+        font-size: 13px;
+        font-weight: 500;
+        color: root.ativo ? Paleta.papel : Paleta.texto;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        opacity: root.habilitado ? 1 : 0.45;
+    }
+    area := TouchArea {
+        enabled: root.habilitado;
+        mouse-cursor: MouseCursor.pointer;
+        clicked => { root.clicado(); }
+    }
+}
+
+// Rótulo e valor só de leitura, em duas colunas.
+component LinhaDeLeitura inherits HorizontalLayout {
+    in property <string> rotulo;
+    in property <string> valor;
+    spacing: 8px;
+    height: 20px;
+    Text {
+        width: 96px;
+        text: root.rotulo;
+        font-size: 12px;
+        color: Paleta.rotulo;
+        vertical-alignment: center;
+    }
+    Text {
+        text: root.valor;
+        font-family: Paleta.mono;
+        font-size: 12px;
+        color: Paleta.texto;
+        vertical-alignment: center;
+        overflow: elide;
+        horizontal-stretch: 1;
+    }
+}
+
+component LinhaDePrancha inherits Rectangle {
+    in property <LinhaPranchaUi> linha;
+    callback clicado();
+    height: 50px;
+    border-radius: 6px;
+    border-width: 1px;
+    border-color: root.linha.ativa ? Paleta.petroleo-traco : transparent;
+    background: root.linha.ativa ? Paleta.hover : (area.has-hover ? Paleta.campo : transparent);
+    accessible-role: button;
+    accessible-label: "Prancha " + root.linha.numero + ", " + root.linha.nome;
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 8px;
+        spacing: 10px;
+        Text {
+            text: root.linha.numero;
+            font-family: Paleta.mono;
+            font-size: 14px;
+            font-weight: 500;
+            color: Paleta.petroleo;
+            vertical-alignment: center;
+            width: 24px;
+        }
+        VerticalLayout {
+            alignment: center;
+            spacing: 2px;
+            horizontal-stretch: 1;
+            Text {
+                text: root.linha.nome;
+                font-size: 14px;
+                font-weight: 600;
+                color: Paleta.texto;
+                overflow: elide;
+            }
+            Text {
+                text: root.linha.info;
+                font-family: Paleta.mono;
+                font-size: 11px;
+                color: Paleta.rotulo;
+                overflow: elide;
+            }
+        }
+    }
+    area := TouchArea {
+        mouse-cursor: MouseCursor.pointer;
+        clicked => { root.clicado(); }
+    }
+}
+
+component LinhaDeVista inherits Rectangle {
+    in property <LinhaVistaUi> linha;
+    callback clicado();
+    callback duplo();
+    height: 40px;
+    border-radius: 6px;
+    border-width: 1px;
+    border-color: root.linha.selecionada ? Paleta.petroleo-traco : transparent;
+    background: root.linha.selecionada ? Paleta.hover : (area.has-hover ? Paleta.campo : transparent);
+    accessible-role: button;
+    accessible-label: "Vista " + root.linha.nome;
+    VerticalLayout {
+        padding-left: 10px;
+        padding-right: 8px;
+        alignment: center;
+        spacing: 1px;
+        Text {
+            text: root.linha.nome;
+            font-size: 13px;
+            font-weight: 600;
+            color: Paleta.texto;
+            overflow: elide;
+        }
+        Text {
+            text: root.linha.info;
+            font-family: Paleta.mono;
+            font-size: 11px;
+            color: Paleta.rotulo;
+            overflow: elide;
+        }
+    }
+    area := TouchArea {
+        mouse-cursor: MouseCursor.pointer;
+        clicked => { root.clicado(); }
+        double-clicked => { root.duplo(); }
+    }
+}
+
+// ---- painel da esquerda: pranchas e vistas do modelo
+
+export component PainelEsquerdoPrancha inherits Rectangle {
+    background: Paleta.papel;
+    Rectangle {
+        x: parent.width - self.width;
+        width: 1px;
+        background: Paleta.borda;
+    }
+    VerticalLayout {
+        padding: 12px;
+        spacing: 6px;
+        RotuloGrupo { text: "PRANCHAS DO PROJETO"; font-size: 11px; height: 18px; }
+        Flickable {
+            height: min(root.height * 0.30, max(52px, PranchaUi.pranchas.length * 52px));
+            content-height: lista-pranchas.preferred-height;
+            lista-pranchas := VerticalLayout {
+                spacing: 2px;
+                alignment: start;
+                for l[i] in PranchaUi.pranchas: LinhaDePrancha {
+                    linha: l;
+                    clicado => { PranchaUi.abrir-prancha(i); }
+                }
+            }
+        }
+        if PranchaUi.pranchas.length == 0: Text {
+            text: "Nenhuma prancha ainda. Crie a primeira.";
+            font-size: 12px;
+            color: Paleta.rotulo;
+            wrap: word-wrap;
+        }
+        Botao {
+            altura: 34px;
+            texto: "+ Nova prancha";
+            clicado => { PranchaUi.abrir-nova(); }
+        }
+        Rectangle { height: 6px; }
+        RotuloGrupo { text: "VISTAS DO MODELO"; font-size: 11px; height: 18px; }
+        Flickable {
+            height: min(root.height * 0.26, max(44px, PranchaUi.vistas.length * 42px));
+            content-height: lista-vistas.preferred-height;
+            lista-vistas := VerticalLayout {
+                spacing: 2px;
+                alignment: start;
+                for l[i] in PranchaUi.vistas: LinhaDeVista {
+                    linha: l;
+                    clicado => { PranchaUi.escolher-vista(i); }
+                    duplo => { PranchaUi.por-vista-na-folha(i); }
+                }
+            }
+        }
+        if PranchaUi.vistas.length == 0: Text {
+            text: "Nenhuma vista nomeada. Escolha uma vista na aba Planta e crie-a daqui.";
+            font-size: 12px;
+            color: Paleta.rotulo;
+            wrap: word-wrap;
+        }
+        BotaoLista {
+            texto: "Criar vista do seletor da Planta";
+            habilitado: PranchaUi.pode-criar-vista;
+            clicado => { PranchaUi.criar-vista-do-seletor(); }
+        }
+        Text {
+            text: PranchaUi.do-seletor;
+            font-size: 11px;
+            color: Paleta.rotulo;
+            wrap: word-wrap;
+        }
+        if PranchaUi.tem-vista: VerticalLayout {
+            spacing: 6px;
+            Rectangle { height: 1px; background: Paleta.borda; }
+            RotuloGrupo { text: "VISTA SELECIONADA"; font-size: 11px; height: 18px; }
+            nome-da-vista := CampoTexto {
+                valor: PranchaUi.vista-nome;
+                dica: "Nome da vista";
+                aceito(t) => { PranchaUi.renomear-vista(t); }
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                Text {
+                    text: "Escala";
+                    font-size: 12px;
+                    color: Paleta.rotulo;
+                    vertical-alignment: center;
+                }
+                Seletor {
+                    opcoes: PranchaUi.escalas;
+                    atual: PranchaUi.vista-escala;
+                    largura-lista: 110px;
+                    escolhida(i) => { PranchaUi.escala-da-vista(i); }
+                }
+            }
+            Text {
+                text: PranchaUi.vista-info;
+                font-family: Paleta.mono;
+                font-size: 11px;
+                color: Paleta.rotulo;
+                wrap: word-wrap;
+            }
+            HorizontalLayout {
+                spacing: 6px;
+                BotaoLista {
+                    texto: "Pôr na folha";
+                    habilitado: PranchaUi.tem-prancha;
+                    clicado => { PranchaUi.por-na-folha(); }
+                }
+                BotaoLista {
+                    texto: "Apagar vista";
+                    clicado => { PranchaUi.apagar-vista(); }
+                }
+            }
+        }
+        Rectangle { vertical-stretch: 1; }
+        Rectangle {
+            height: nota.preferred-height + 20px;
+            border-radius: 6px;
+            background: #e8f5ec;
+            nota := Text {
+                x: 10px;
+                y: 10px;
+                width: parent.width - 20px;
+                text: "As pranchas acompanham o modelo. Mudou uma medida no 3D, a cota muda aqui.";
+                font-size: 12px;
+                color: #1e6b3a;
+                wrap: word-wrap;
+            }
+        }
+    }
+}
+
+// ---- a barra da folha
+
+export component BarraDaPrancha inherits Rectangle {
+    height: 44px;
+    HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 12px;
+        padding-top: 6px;
+        padding-bottom: 6px;
+        spacing: 6px;
+        BotaoDaBarra { texto: "Cota"; habilitado: PranchaUi.tem-prancha; clicado => { PranchaUi.acionar-cota(); } }
+        BotaoDaBarra { texto: "Texto"; habilitado: PranchaUi.tem-prancha; clicado => { PranchaUi.acionar-texto(); } }
+        Rectangle { width: 1px; background: Paleta.borda; }
+        vista-do-modelo := BotaoDaBarra {
+            texto: PranchaUi.colocando != "" ? "Pondo: " + PranchaUi.colocando : "Vista do modelo ▾";
+            ativo: PranchaUi.colocando != "";
+            habilitado: PranchaUi.tem-prancha && PranchaUi.vistas.length > 0 && PranchaUi.dentro-da-vista == "";
+            clicado => { popup-vistas.show(); }
+            popup-vistas := PopupWindow {
+                x: 0px;
+                y: parent.height + 2px;
+                width: 260px;
+                Rectangle {
+                    background: Paleta.papel;
+                    border-radius: 8px;
+                    border-width: 1px;
+                    border-color: Paleta.borda;
+                    VerticalLayout {
+                        padding: 6px;
+                        for l[i] in PranchaUi.vistas: ItemMenu {
+                            texto: l.nome;
+                            atalho: "";
+                            ativado => { PranchaUi.por-vista-na-folha(i); }
+                        }
+                    }
+                }
+            }
+        }
+        BotaoDaBarra {
+            texto: "Detalhe do móvel";
+            habilitado: PranchaUi.tem-prancha && PranchaUi.pode-detalhe && PranchaUi.dentro-da-vista == "";
+            clicado => { PranchaUi.detalhe-do-movel(); }
+        }
+        Rectangle { width: 1px; background: Paleta.borda; }
+        BotaoDaBarra { texto: "100%"; habilitado: PranchaUi.tem-prancha; clicado => { PranchaUi.zoom-100(); } }
+        BotaoDaBarra { texto: "Ajustar à tela"; habilitado: PranchaUi.tem-prancha; clicado => { PranchaUi.ajustar-a-tela(); } }
+        BotaoDaBarra {
+            texto: "Espessuras";
+            ativo: PranchaUi.espessuras;
+            habilitado: PranchaUi.tem-prancha;
+            clicado => { PranchaUi.alternar-espessuras(); }
+        }
+        Rectangle { horizontal-stretch: 1; }
+    }
+    Rectangle {
+        y: parent.height - self.height;
+        height: 1px;
+        background: Paleta.borda;
+    }
+}
+
+// ---- painel da direita: prancha, janela, carimbo e saída
+
+component RotuloDeCampo inherits Text {
+    font-size: 12px;
+    color: Paleta.rotulo;
+    vertical-alignment: center;
+}
+
+component AbaDoPainel inherits Rectangle {
+    in property <string> texto;
+    in property <bool> ativa;
+    callback clicado();
+    height: 34px;
+    background: root.ativa ? Paleta.papel : (area.has-hover ? Paleta.campo : transparent);
+    accessible-role: tab;
+    accessible-label: root.texto;
+    Text {
+        text: root.texto;
+        font-size: 13px;
+        font-weight: root.ativa ? 600 : 500;
+        color: root.ativa ? Paleta.petroleo : Paleta.rotulo;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+    Rectangle {
+        y: parent.height - self.height;
+        height: 2px;
+        background: root.ativa ? Paleta.petroleo : transparent;
+    }
+    area := TouchArea {
+        mouse-cursor: MouseCursor.pointer;
+        clicked => { root.clicado(); }
+    }
+}
+
+export component PainelDireitoPrancha inherits Rectangle {
+    background: Paleta.papel;
+    Rectangle {
+        x: 0px;
+        width: 1px;
+        background: Paleta.borda;
+    }
+    VerticalLayout {
+        HorizontalLayout {
+            height: 36px;
+            AbaDoPainel { texto: "Prancha"; ativa: PranchaUi.painel == 0; clicado => { PranchaUi.painel = 0; } }
+            AbaDoPainel { texto: "Janela"; ativa: PranchaUi.painel == 1; clicado => { PranchaUi.painel = 1; } }
+            AbaDoPainel { texto: "Carimbo"; ativa: PranchaUi.painel == 2; clicado => { PranchaUi.painel = 2; } }
+        }
+        Rectangle { height: 1px; background: Paleta.borda; }
+        Flickable {
+            content-height: corpo.preferred-height;
+            corpo := VerticalLayout {
+                padding: 16px;
+                spacing: 10px;
+                alignment: start;
+
+                // ---- prancha
+                if PranchaUi.painel == 0 && !PranchaUi.tem-prancha: Text {
+                    text: "Abra ou crie uma prancha na lista da esquerda.";
+                    font-size: 13px;
+                    color: Paleta.rotulo;
+                    wrap: word-wrap;
+                }
+                if PranchaUi.painel == 0 && PranchaUi.tem-prancha: VerticalLayout {
+                    spacing: 8px;
+                    RotuloDeCampo { text: "Nome da prancha"; }
+                    CampoTexto {
+                        valor: PranchaUi.prancha-nome;
+                        aceito(t) => { PranchaUi.renomear-prancha(t); }
+                    }
+                    RotuloDeCampo { text: "Número"; }
+                    CampoTexto {
+                        valor: PranchaUi.prancha-numero;
+                        mono: true;
+                        aceito(t) => { PranchaUi.numerar-prancha(t); }
+                    }
+                    RotuloDeCampo { text: "Formato do papel"; }
+                    Seletor {
+                        opcoes: PranchaUi.formatos;
+                        atual: PranchaUi.prancha-formato;
+                        largura-lista: 220px;
+                        escolhida(i) => { PranchaUi.formato-da-prancha(i); }
+                    }
+                    RotuloDeCampo { text: "Tabela de penas (estilo de impressão)"; }
+                    Seletor {
+                        opcoes: PranchaUi.tabelas-opcoes;
+                        atual: PranchaUi.prancha-tabela;
+                        largura-lista: 260px;
+                        escolhida(i) => { PranchaUi.tabela-da-prancha(i); }
+                    }
+                    Rectangle { height: 4px; }
+                    RotuloGrupo { text: "SAÍDA"; font-size: 11px; height: 18px; }
+                    Botao {
+                        altura: 36px;
+                        texto: "Exportar PDF…";
+                        clicado => { PranchaUi.abrir-exportar(); }
+                    }
+                    Botao {
+                        altura: 36px;
+                        texto: "Imprimir…";
+                        clicado => { PranchaUi.abrir-imprimir(); }
+                    }
+                    Botao {
+                        altura: 36px;
+                        texto: "Tabelas de penas…";
+                        clicado => { PranchaUi.abrir-penas(); }
+                    }
+                    Rectangle { height: 4px; }
+                    BotaoLista {
+                        texto: "Apagar esta prancha";
+                        clicado => { PranchaUi.apagar-prancha(); }
+                    }
+                }
+
+                // ---- janela
+                if PranchaUi.painel == 1 && !PranchaUi.tem-janela: Text {
+                    text: "Clique numa janela de vista da folha para ver e mudar as propriedades dela. Duplo clique entra na vista para desenhar nela; Esc ou duplo clique fora sai.";
+                    font-size: 13px;
+                    color: Paleta.rotulo;
+                    wrap: word-wrap;
+                }
+                if PranchaUi.painel == 1 && PranchaUi.tem-janela: VerticalLayout {
+                    spacing: 8px;
+                    Text {
+                        text: PranchaUi.janela-titulo;
+                        font-family: Paleta.titulo;
+                        font-size: 18px;
+                        font-weight: 600;
+                        color: Paleta.petroleo;
+                        wrap: word-wrap;
+                    }
+                    LinhaDeLeitura { rotulo: "Vista"; valor: PranchaUi.janela-vista; }
+                    LinhaDeLeitura { rotulo: "Tamanho"; valor: PranchaUi.janela-medidas; }
+                    RotuloDeCampo { text: "Escala (da vista: vale em todas as janelas dela)"; }
+                    Seletor {
+                        opcoes: PranchaUi.escalas;
+                        atual: PranchaUi.janela-escala;
+                        habilitado: PranchaUi.janela-com-vista;
+                        largura-lista: 110px;
+                        escolhida(i) => { PranchaUi.escala-da-janela(i); }
+                    }
+                    HorizontalLayout {
+                        spacing: 6px;
+                        BotaoDaBarra {
+                            texto: PranchaUi.janela-travada ? "Destravar" : "Travar";
+                            ativo: PranchaUi.janela-travada;
+                            clicado => { PranchaUi.travar-janela(!PranchaUi.janela-travada); }
+                        }
+                        BotaoDaBarra {
+                            texto: "Apagar janela";
+                            clicado => { PranchaUi.apagar-janela(); }
+                        }
+                    }
+                    Text {
+                        visible: PranchaUi.janela-travada;
+                        height: self.visible ? self.preferred-height : 0px;
+                        text: "Janela travada: não move, não muda de tamanho nem de escala. Destrave para mexer.";
+                        font-size: 12px;
+                        color: Paleta.ambar-texto;
+                        wrap: word-wrap;
+                    }
+                    BotaoDaBarra {
+                        texto: PranchaUi.dentro-da-vista != "" ? "Sair da vista" : "Entrar na vista";
+                        ativo: PranchaUi.dentro-da-vista != "";
+                        habilitado: PranchaUi.janela-com-vista;
+                        clicado => {
+                            if (PranchaUi.dentro-da-vista != "") {
+                                PranchaUi.sair-da-vista();
+                            } else {
+                                PranchaUi.entrar-na-vista();
+                            }
+                        }
+                    }
+                }
+
+                // ---- carimbo
+                if PranchaUi.painel == 2 && !PranchaUi.tem-prancha: Text {
+                    text: "Abra uma prancha para ver o carimbo.";
+                    font-size: 13px;
+                    color: Paleta.rotulo;
+                    wrap: word-wrap;
+                }
+                if PranchaUi.painel == 2 && PranchaUi.tem-prancha: VerticalLayout {
+                    spacing: 6px;
+                    RotuloDeCampo { text: "Revisão"; }
+                    CampoTexto {
+                        valor: PranchaUi.revisao;
+                        mono: true;
+                        aceito(t) => { PranchaUi.revisao-editada(t); }
+                    }
+                    for c in PranchaUi.carimbo: VerticalLayout {
+                        spacing: 3px;
+                        RotuloDeCampo {
+                            text: c.automatico ? c.rotulo + " (automático)" : c.rotulo;
+                        }
+                        CampoTexto {
+                            valor: c.valor;
+                            somente-leitura: c.automatico;
+                            aceito(t) => { PranchaUi.campo-do-carimbo(c.etiqueta, t); }
+                        }
+                    }
+                    Text {
+                        text: "Os campos automáticos saem do projeto e da prancha; os outros você preenche.";
+                        font-size: 11px;
+                        color: Paleta.rotulo;
+                        wrap: word-wrap;
+                    }
+                }
+            }
+        }
+    }
+}
+
+// ---- diálogos
+
+export component TelaNovaPrancha inherits Dialogo {
+    largura: 480px;
+    altura: 330px;
+    property <int> formato: PranchaUi.formato-padrao;
+    FocusScope {
+        height: root.altura-util;
+        init => { nome.focar(); }
+        key-pressed(ev) => {
+            if (ev.text == Key.Escape) {
+                PranchaUi.fechar-nova();
+                PranchaUi.focar-folha();
+                return accept;
+            }
+            reject
+        }
+        VerticalLayout {
+            spacing: 10px;
+            Text {
+                text: "Nova prancha";
+                font-family: Paleta.titulo;
+                font-size: 22px;
+                font-weight: 600;
+                color: Paleta.petroleo;
+            }
+            RotuloDeCampo { text: "Nome"; }
+            nome := CampoTexto {
+                valor: PranchaUi.nova-sugestao;
+                dica: "Planta e elevação";
+                aceito(t) => { }
+            }
+            RotuloDeCampo { text: "Formato do papel"; }
+            Seletor {
+                opcoes: PranchaUi.formatos;
+                atual: root.formato;
+                largura-lista: 240px;
+                escolhida(i) => { root.formato = i; }
+            }
+            Text {
+                text: "O padrão é A3 paisagem. As margens seguem a NBR 10068.";
+                font-size: 12px;
+                color: Paleta.rotulo;
+                wrap: word-wrap;
+            }
+            Rectangle { vertical-stretch: 1; }
+            HorizontalLayout {
+                spacing: 10px;
+                alignment: end;
+                Botao {
+                    texto: "Cancelar";
+                    clicado => {
+                        PranchaUi.fechar-nova();
+                        PranchaUi.focar-folha();
+                    }
+                }
+                Botao {
+                    texto: "Criar prancha";
+                    ativo: true;
+                    clicado => { PranchaUi.nova-prancha(nome.texto, root.formato); }
+                }
+            }
+        }
+    }
+}
+
+export component TelaExportarPranchas inherits Dialogo {
+    largura: 640px;
+    altura: 600px;
+    FocusScope {
+        height: root.altura-util;
+        init => { self.focus(); }
+        key-pressed(ev) => {
+            if (ev.text == Key.Escape) {
+                PranchaUi.fechar-exportar();
+                return accept;
+            }
+            reject
+        }
+        VerticalLayout {
+            spacing: 10px;
+            Text {
+                text: "Exportar PDF";
+                font-family: Paleta.titulo;
+                font-size: 22px;
+                font-weight: 600;
+                color: Paleta.petroleo;
+            }
+            Text {
+                text: "O PDF sai vetorial, no tamanho da folha, com a tabela de penas de cada prancha. A data de hoje entra no carimbo que não tem data de emissão.";
+                font-size: 12px;
+                color: Paleta.rotulo;
+                wrap: word-wrap;
+            }
+            RotuloGrupo { text: "QUAIS PRANCHAS"; font-size: 11px; height: 18px; }
+            HorizontalLayout {
+                spacing: 6px;
+                BotaoLista { texto: "Marcar todas"; clicado => { PranchaUi.marcar-todas(true); } }
+                BotaoLista { texto: "Desmarcar todas"; clicado => { PranchaUi.marcar-todas(false); } }
+                Rectangle { horizontal-stretch: 1; }
+            }
+            Flickable {
+                height: min(150px, max(40px, PranchaUi.exportar-pranchas.length * 32px));
+                content-height: lista-exportar.preferred-height;
+                lista-exportar := VerticalLayout {
+                    alignment: start;
+                    for l[i] in PranchaUi.exportar-pranchas: Rectangle {
+                        height: 30px;
+                        accessible-role: checkbox;
+                        accessible-label: l.texto;
+                        HorizontalLayout {
+                            spacing: 10px;
+                            padding-left: 4px;
+                            Rectangle {
+                                width: 18px;
+                                height: 18px;
+                                y: (parent.height - self.height) / 2;
+                                border-radius: 3px;
+                                border-width: 1.5px;
+                                border-color: l.marcada ? Paleta.petroleo : Paleta.borda-forte;
+                                background: l.marcada ? Paleta.petroleo : Paleta.papel;
+                                Text {
+                                    visible: l.marcada;
+                                    text: "✓";
+                                    color: Paleta.papel;
+                                    font-size: 12px;
+                                    font-weight: 700;
+                                    horizontal-alignment: center;
+                                    vertical-alignment: center;
+                                }
+                            }
+                            Text {
+                                text: l.texto;
+                                font-size: 14px;
+                                color: Paleta.texto;
+                                vertical-alignment: center;
+                                overflow: elide;
+                            }
+                        }
+                        TouchArea {
+                            mouse-cursor: MouseCursor.pointer;
+                            clicked => { PranchaUi.marcar-prancha(i, !l.marcada); }
+                        }
+                    }
+                }
+            }
+            RotuloGrupo { text: "COMO SAI"; font-size: 11px; height: 18px; }
+            HorizontalLayout {
+                spacing: 8px;
+                Botao {
+                    altura: 34px;
+                    texto: "Um PDF só (uma página por prancha)";
+                    ativo: PranchaUi.exportar-como == 0;
+                    clicado => { PranchaUi.como-sai(0); }
+                }
+                Botao {
+                    altura: 34px;
+                    texto: "Um PDF por prancha";
+                    ativo: PranchaUi.exportar-como == 1;
+                    clicado => { PranchaUi.como-sai(1); }
+                }
+            }
+            Rectangle { height: 1px; background: Paleta.borda; }
+            if !PranchaUi.exportar-pronto: Text {
+                text: "Clique em «Conferir» para gerar o PDF na memória e ver os avisos antes de gravar.";
+                font-size: 13px;
+                color: Paleta.texto-suave;
+                wrap: word-wrap;
+            }
+            if PranchaUi.exportar-pronto: VerticalLayout {
+                spacing: 4px;
+                alignment: start;
+                vertical-stretch: 0;
+                Text {
+                    text: PranchaUi.exportar-resumo;
+                    font-size: 13px;
+                    font-weight: 600;
+                    color: Paleta.petroleo;
+                    wrap: word-wrap;
+                }
+                Flickable {
+                    height: min(150px, max(40px, PranchaUi.exportar-avisos.length * 38px));
+                    content-height: avisos-exportar.preferred-height;
+                    avisos-exportar := VerticalLayout {
+                        alignment: start;
+                        for a in PranchaUi.exportar-avisos: Text {
+                            text: "• " + a;
+                            font-size: 12px;
+                            color: Paleta.ambar-texto;
+                            wrap: word-wrap;
+                        }
+                    }
+                }
+            }
+            if PranchaUi.exportar-mensagem != "": Text {
+                text: PranchaUi.exportar-mensagem;
+                font-size: 13px;
+                color: Paleta.texto;
+                wrap: word-wrap;
+            }
+            Rectangle { vertical-stretch: 1; }
+            HorizontalLayout {
+                spacing: 10px;
+                alignment: end;
+                Botao { texto: "Fechar"; clicado => { PranchaUi.fechar-exportar(); } }
+                Botao { texto: "Conferir"; clicado => { PranchaUi.gerar-exportacao(); } }
+                Botao {
+                    texto: "Gravar…";
+                    ativo: true;
+                    habilitado: PranchaUi.exportar-pronto;
+                    clicado => { PranchaUi.gravar-exportacao(); }
+                }
+            }
+        }
+    }
+}
+
+export component TelaImprimirPrancha inherits Dialogo {
+    largura: 600px;
+    altura: 380px;
+    FocusScope {
+        height: root.altura-util;
+        init => { self.focus(); }
+        key-pressed(ev) => {
+            if (ev.text == Key.Escape) {
+                PranchaUi.fechar-imprimir();
+                return accept;
+            }
+            reject
+        }
+        VerticalLayout {
+            spacing: 10px;
+            Text {
+                text: "Imprimir";
+                font-family: Paleta.titulo;
+                font-size: 22px;
+                font-weight: 600;
+                color: Paleta.petroleo;
+            }
+            Text {
+                text: PranchaUi.imprimir-titulo;
+                font-size: 14px;
+                font-weight: 600;
+                color: Paleta.texto;
+                wrap: word-wrap;
+            }
+            Text {
+                text: "O programa gera o PDF da prancha e o abre no leitor de PDF do sistema, já no tamanho da folha. A impressão sai de lá.";
+                font-size: 13px;
+                color: Paleta.texto-suave;
+                wrap: word-wrap;
+            }
+            Rectangle {
+                height: aviso-real.preferred-height + 20px;
+                border-radius: 6px;
+                background: Paleta.ambar-fundo;
+                border-width: 1px;
+                border-color: Paleta.ambar-borda;
+                aviso-real := Text {
+                    x: 10px;
+                    y: 10px;
+                    width: parent.width - 20px;
+                    text: PranchaUi.imprimir-aviso;
+                    font-size: 14px;
+                    font-weight: 600;
+                    color: Paleta.ambar-texto;
+                    wrap: word-wrap;
+                }
+            }
+            if PranchaUi.imprimir-avisos.length > 0: Flickable {
+                height: min(110px, PranchaUi.imprimir-avisos.length * 38px);
+                content-height: avisos-imprimir.preferred-height;
+                avisos-imprimir := VerticalLayout {
+                    alignment: start;
+                    for a in PranchaUi.imprimir-avisos: Text {
+                        text: "• " + a;
+                        font-size: 12px;
+                        color: Paleta.ambar-texto;
+                        wrap: word-wrap;
+                    }
+                }
+            }
+            if PranchaUi.imprimir-mensagem != "": Text {
+                text: PranchaUi.imprimir-mensagem;
+                font-size: 13px;
+                color: Paleta.texto;
+                wrap: word-wrap;
+            }
+            Rectangle { vertical-stretch: 1; }
+            HorizontalLayout {
+                spacing: 10px;
+                alignment: end;
+                Botao { texto: "Cancelar"; clicado => { PranchaUi.fechar-imprimir(); } }
+                Botao {
+                    texto: "Abrir no leitor de PDF";
+                    ativo: true;
+                    clicado => { PranchaUi.confirmar-imprimir(); }
+                }
+            }
+        }
+    }
+}
+
+component LinhaDeTabela inherits Rectangle {
+    in property <LinhaTabelaUi> linha;
+    callback clicado();
+    height: 40px;
+    border-radius: 5px;
+    border-width: 1px;
+    border-color: root.linha.selecionada ? Paleta.petroleo-traco : transparent;
+    background: root.linha.selecionada ? Paleta.hover : (area.has-hover ? Paleta.campo : transparent);
+    accessible-role: button;
+    accessible-label: "Tabela " + root.linha.nome;
+    VerticalLayout {
+        padding-left: 10px;
+        padding-right: 8px;
+        alignment: center;
+        spacing: 1px;
+        Text {
+            text: root.linha.nome + (root.linha.pronta ? "  (pronta)" : "");
+            font-size: 13px;
+            font-weight: 600;
+            color: Paleta.texto;
+            overflow: elide;
+        }
+        Text {
+            text: root.linha.descricao;
+            font-size: 11px;
+            color: Paleta.rotulo;
+            overflow: elide;
+        }
+    }
+    area := TouchArea {
+        mouse-cursor: MouseCursor.pointer;
+        clicked => { root.clicado(); }
+    }
+}
+
+component LinhaDePena inherits Rectangle {
+    in property <LinhaPenaUi> linha;
+    callback clicado();
+    height: 24px;
+    background: root.linha.selecionada ? Paleta.hover : (area.has-hover ? Paleta.campo : transparent);
+    HorizontalLayout {
+        padding-left: 8px;
+        spacing: 10px;
+        Rectangle {
+            width: 14px;
+            height: 14px;
+            y: (parent.height - self.height) / 2;
+            border-radius: 2px;
+            border-width: 1px;
+            border-color: Paleta.borda-forte;
+            background: root.linha.aci-cor;
+        }
+        Text { width: 40px; text: root.linha.aci; font-family: Paleta.mono; font-size: 12px; color: Paleta.texto; vertical-alignment: center; }
+        Text { width: 110px; text: root.linha.cor; font-family: Paleta.mono; font-size: 12px; color: Paleta.texto; vertical-alignment: center; overflow: elide; }
+        Text { width: 100px; text: root.linha.espessura; font-family: Paleta.mono; font-size: 12px; color: Paleta.texto; vertical-alignment: center; overflow: elide; }
+        Text { text: root.linha.intensidade; font-family: Paleta.mono; font-size: 12px; color: Paleta.texto; vertical-alignment: center; horizontal-stretch: 1; }
+    }
+    area := TouchArea {
+        mouse-cursor: MouseCursor.pointer;
+        clicked => { root.clicado(); }
+    }
+}
+
+export component TelaPenas inherits Dialogo {
+    largura: 1040px;
+    altura: 700px;
+    FocusScope {
+        height: root.altura-util;
+        init => { self.focus(); }
+        key-pressed(ev) => {
+            if (ev.text == Key.Escape) {
+                PranchaUi.fechar-penas();
+                return accept;
+            }
+            reject
+        }
+        VerticalLayout {
+            spacing: 10px;
+            HorizontalLayout {
+                spacing: 12px;
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    spacing: 2px;
+                    Text {
+                        text: "Tabelas de penas";
+                        font-family: Paleta.titulo;
+                        font-size: 22px;
+                        font-weight: 600;
+                        color: Paleta.petroleo;
+                    }
+                    Text {
+                        text: "Uma pena por cor ACI: a cor, a espessura e a intensidade com que o traço sai no papel. As tabelas prontas não se editam: duplique para mudar.";
+                        font-size: 12px;
+                        color: Paleta.rotulo;
+                        wrap: word-wrap;
+                    }
+                }
+                Botao { altura: 34px; texto: "Fechar"; clicado => { PranchaUi.fechar-penas(); } }
+            }
+            HorizontalLayout {
+                spacing: 16px;
+                vertical-stretch: 1;
+                // ---- a lista de tabelas e o que se faz com elas
+                VerticalLayout {
+                    width: 320px;
+                    spacing: 6px;
+                    RotuloGrupo { text: "TABELAS"; font-size: 11px; height: 18px; }
+                    Flickable {
+                        height: 190px;
+                        content-height: lista-tabelas.preferred-height;
+                        lista-tabelas := VerticalLayout {
+                            alignment: start;
+                            spacing: 2px;
+                            for t[i] in PranchaUi.tabelas: LinhaDeTabela {
+                                linha: t;
+                                clicado => { PranchaUi.escolher-tabela(i); }
+                            }
+                        }
+                    }
+                    RotuloDeCampo { text: "Nome (para nova, duplicar, renomear ou importar)"; }
+                    nome-da-tabela := CampoTexto {
+                        valor: PranchaUi.tabela-nome;
+                        dica: "Nome da tabela";
+                    }
+                    HorizontalLayout {
+                        spacing: 6px;
+                        BotaoLista { texto: "Nova"; clicado => { PranchaUi.tabela-nova(nome-da-tabela.texto); } }
+                        BotaoLista { texto: "Duplicar"; clicado => { PranchaUi.tabela-duplicar(nome-da-tabela.texto); } }
+                        BotaoLista { texto: "Renomear"; habilitado: PranchaUi.tabela-editavel; clicado => { PranchaUi.tabela-renomear(nome-da-tabela.texto); } }
+                    }
+                    HorizontalLayout {
+                        spacing: 6px;
+                        BotaoLista { texto: "Importar .ctb…"; clicado => { PranchaUi.importar-ctb(nome-da-tabela.texto); } }
+                        BotaoLista { texto: "Apagar"; habilitado: PranchaUi.tabela-editavel; clicado => { PranchaUi.tabela-apagar(); } }
+                    }
+                    RotuloDeCampo { text: "Descrição"; }
+                    CampoTexto {
+                        valor: PranchaUi.tabela-descricao;
+                        somente-leitura: !PranchaUi.tabela-editavel;
+                        dica: "Para que serve esta tabela";
+                        aceito(t) => { PranchaUi.tabela-descrever(t); }
+                    }
+                    if PranchaUi.penas-mensagem != "": Text {
+                        text: PranchaUi.penas-mensagem;
+                        font-size: 12px;
+                        color: PranchaUi.penas-mensagem-e-erro ? #b3261e : #1e6b3a;
+                        wrap: word-wrap;
+                    }
+                    if PranchaUi.penas-relatorio.length > 0: Flickable {
+                        height: 120px;
+                        content-height: relatorio.preferred-height;
+                        relatorio := VerticalLayout {
+                            alignment: start;
+                            for l in PranchaUi.penas-relatorio: Text {
+                                text: l;
+                                font-size: 11px;
+                                color: Paleta.ambar-texto;
+                                wrap: word-wrap;
+                            }
+                        }
+                    }
+                    Rectangle { vertical-stretch: 1; }
+                }
+                // ---- as 255 penas e o editor
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    spacing: 6px;
+                    RotuloGrupo { text: "PENAS DE " + PranchaUi.tabela-nome.to-uppercase(); font-size: 11px; height: 18px; }
+                    HorizontalLayout {
+                        padding-left: 8px;
+                        spacing: 10px;
+                        height: 18px;
+                        Rectangle { width: 14px; }
+                        Text { width: 40px; text: "ACI"; font-size: 11px; color: Paleta.rotulo; }
+                        Text { width: 110px; text: "Cor de saída"; font-size: 11px; color: Paleta.rotulo; }
+                        Text { width: 100px; text: "Espessura"; font-size: 11px; color: Paleta.rotulo; }
+                        Text { text: "Intensidade"; font-size: 11px; color: Paleta.rotulo; horizontal-stretch: 1; }
+                    }
+                    Rectangle {
+                        vertical-stretch: 1;
+                        border-width: 1px;
+                        border-color: Paleta.borda;
+                        border-radius: 6px;
+                        clip: true;
+                        Flickable {
+                            content-height: lista-penas.preferred-height;
+                            lista-penas := VerticalLayout {
+                                alignment: start;
+                                for p[i] in PranchaUi.penas: LinhaDePena {
+                                    linha: p;
+                                    clicado => { PranchaUi.escolher-pena(i); }
+                                }
+                            }
+                        }
+                    }
+                    if PranchaUi.tabela-editavel: VerticalLayout {
+                        spacing: 6px;
+                        RotuloGrupo { text: "EDITAR PENA (campo em branco não muda)"; font-size: 11px; height: 18px; }
+                        HorizontalLayout {
+                            spacing: 8px;
+                            VerticalLayout {
+                                width: 70px;
+                                spacing: 2px;
+                                RotuloDeCampo { text: "ACI de"; }
+                                aci-de := CampoTexto { valor: PranchaUi.pena-aci > 0 ? "\{PranchaUi.pena-aci}" : ""; mono: true; }
+                            }
+                            VerticalLayout {
+                                width: 70px;
+                                spacing: 2px;
+                                RotuloDeCampo { text: "até"; }
+                                aci-ate := CampoTexto { valor: PranchaUi.pena-aci > 0 ? "\{PranchaUi.pena-aci}" : ""; mono: true; }
+                            }
+                            VerticalLayout {
+                                horizontal-stretch: 1;
+                                spacing: 2px;
+                                RotuloDeCampo { text: "Cor (#RRGGBB, preto, do objeto)"; }
+                                cor-da-pena := CampoTexto { valor: PranchaUi.pena-cor; mono: true; }
+                            }
+                            VerticalLayout {
+                                horizontal-stretch: 1;
+                                spacing: 2px;
+                                RotuloDeCampo { text: "Espessura (0,35 mm, ABNT, do objeto)"; }
+                                espessura-da-pena := CampoTexto { valor: PranchaUi.pena-espessura; mono: true; }
+                            }
+                            VerticalLayout {
+                                width: 90px;
+                                spacing: 2px;
+                                RotuloDeCampo { text: "Intensidade %"; }
+                                intensidade-da-pena := CampoTexto { valor: PranchaUi.pena-intensidade; mono: true; }
+                            }
+                        }
+                        HorizontalLayout {
+                            alignment: end;
+                            Botao {
+                                altura: 34px;
+                                texto: "Aplicar às cores";
+                                ativo: true;
+                                clicado => {
+                                    PranchaUi.editar-penas(aci-de.texto, aci-ate.texto, cor-da-pena.texto, espessura-da-pena.texto, intensidade-da-pena.texto);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

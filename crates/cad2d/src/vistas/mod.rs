@@ -132,6 +132,10 @@ pub struct ParametrosVista {
     pub nomes_dos_moveis: bool,
     /// Gera as cotas automáticas (camada `AX-COTA`, ligadas aos objetos do projeto).
     pub cotas: bool,
+    /// Escreve o título ("ELEVAÇÃO" e "ESC. 1:n") dentro do desenho das vistas verticais. A
+    /// prancha desliga: ela escreve o nome da vista e a escala embaixo de cada janela, para
+    /// qualquer tipo de vista (a planta também), e o título do gerador duplicaria.
+    pub titulo: bool,
     pub limites: LimitesDaVista,
 }
 
@@ -144,6 +148,7 @@ impl Default for ParametrosVista {
             eixos: false,
             nomes_dos_moveis: true,
             cotas: true,
+            titulo: true,
             limites: LimitesDaVista::default(),
         }
     }

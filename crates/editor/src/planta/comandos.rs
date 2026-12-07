@@ -12,7 +12,7 @@ use super::maquina::{
     Acao, ContextoDaMaquina, Evento, Fim, Maquina, ModoDePedido, PedidoDeZoom, Saida,
 };
 use super::verbos::{Analise, MAXIMO_DA_LINHA, ModoAlternavel, Verbo, analisar, normalizar};
-use super::{Mundo, OpcaoDoPedido, Planta, executar_lote};
+use super::{AlvoDaEdicao, DestinoDoLote, Mundo, OpcaoDoPedido, Planta, executar_lote_em};
 
 /// O contexto da máquina, montado direto dos campos (assim o `&mut` da máquina e os `&` da memória
 /// convivem).
@@ -23,6 +23,7 @@ macro_rules! contexto {
             ultimo_ponto: $s.ultimo_ponto,
             estilo_de_cota: "Standard",
             construcao: &$s.construcao,
+            escala_da_vista: $s.denominador_do_alvo(),
         }
     };
 }
@@ -132,7 +133,11 @@ impl Planta {
             return;
         }
         if verbo.modifica()
-            && let Some(recusa) = self.recusa_de_edicao_fora_da_planta()
+            && let Some(recusa) = if matches!(verbo, Verbo::Parede | Verbo::Abertura) {
+                self.recusa_de_construcao()
+            } else {
+                self.recusa_de_edicao_fora_da_planta()
+            }
         {
             self.linha.erro(recusa);
             self.linha.pedir("Comando:");
@@ -405,6 +410,7 @@ impl Planta {
 
     /// Um evento para a máquina do comando ativo.
     pub(super) fn alimentar(&mut self, mundo: &mut Mundo<'_>, ev: Evento) {
+        let escala_da_vista = self.denominador_do_alvo();
         let Some(maq) = self.maquina.as_mut() else {
             return;
         };
@@ -414,6 +420,7 @@ impl Planta {
                 ultimo_ponto: self.ultimo_ponto,
                 estilo_de_cota: "Standard",
                 construcao: &self.construcao,
+                escala_da_vista,
             };
             maq.avancar(ev, &ctx)
         };
@@ -481,11 +488,21 @@ impl Planta {
                 }
             }
             Acao::Executar { nome, comandos } => {
-                let desenho = self.desenho_livre(mundo.projeto);
-                match executar_lote(mundo, desenho, nome, &comandos, &mut self.memoria) {
+                let destino = match self.alvo {
+                    AlvoDaEdicao::Livre => DestinoDoLote::Livre(self.desenho_livre(mundo.projeto)),
+                    AlvoDaEdicao::Papel { desenho, folha } => {
+                        DestinoDoLote::Papel { desenho, folha }
+                    }
+                    AlvoDaEdicao::Vista { vista, denominador } => {
+                        DestinoDoLote::Vista { vista, denominador }
+                    }
+                };
+                match executar_lote_em(mundo, destino, nome, &comandos, &mut self.memoria) {
                     Ok(ex) => {
                         self.mudancas += 1;
-                        self.desenho_escolhido = Some(ex.desenho);
+                        if self.alvo.e_livre() {
+                            self.desenho_escolhido = Some(ex.desenho);
+                        }
                         if !ex.ids_afetados.is_empty() {
                             self.ultimo_criado = ex.ids_afetados;
                         }
@@ -687,6 +704,9 @@ impl Planta {
                 .as_ref()
                 .and_then(|(_, v)| v.exibicao.limites()),
         );
+        if let Some(area) = self.area_de_enquadramento {
+            caixa = Some(area);
+        }
         match caixa {
             Some(c) => {
                 if guardar {

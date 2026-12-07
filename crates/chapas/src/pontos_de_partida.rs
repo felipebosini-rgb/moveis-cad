@@ -1,18 +1,27 @@
-//! Os três pontos de partida do MVP: a mesma receita com valores diferentes.
+//! Pontos de partida do catálogo: receitas originais para o mesmo motor de caixa.
 //!
 //! | Ponto de partida | Tampo | Base | L × A × P (mm) | Interior e frentes (proposta do programador) |
 //! | --- | --- | --- | --- | --- |
 //! | Balcão | travessas (largura do padrão) | pés com rodapé de encaixe (do padrão) | 800 × 720 × 560 | 1 prateleira regulável, par de portas |
 //! | Aéreo | inteiro | suspenso | 800 × 700 × 350 | 1 prateleira regulável, par de portas |
 //! | Torre | inteiro | pés (do padrão) | 600 × 2100 × 560 | 4 prateleiras reguláveis, 1 porta com dobradiças à esquerda |
+//! | Balcão gaveteiro | travessas | pés com rodapé | 600 × 720 × 560 | gaveteiro de 3 gavetas (1 : 1 : 2, gavetão embaixo), sem outra frente |
+//! | Balcão misto | travessas | pés com rodapé | 1000 × 720 × 560 | vão dividido em duas partes iguais: à esquerda 1 prateleira regulável e 1 porta; à direita gaveteiro de 3 gavetas |
+//! | Aéreo basculante | inteiro | suspenso | 800 × 350 × 350 | sem prateleira, 1 frente basculante (dobradiças de caneco em cima; o motor não tem pistão) |
+//! | Nicho aberto | inteiro | direto no chão | 600 × 350 × 350 | sem prateleira e sem frente |
+//! | Balcão de pia | travessas | pés com rodapé | 800 × 720 × 560 | sem prateleira, par de portas |
 //!
 //! Todas com o padrão construtivo de fábrica ([`PadraoConstrutivo::default`]), os itens de
-//! ferragem dados, sobreposição total e laterais sem fita de lateral à vista. Nós: 0 = vão da
-//! caixa, 1 = prateleiras, 2 = frente.
+//! ferragem dados, sobreposição total e laterais sem fita de lateral à vista. Os números de nó
+//! da receita-base são 0 = vão da caixa, 1 = prateleiras e 2 = frente. O gaveteiro usa o nó 1
+//! para o gaveteiro e não tem frente; o balcão misto acrescenta 3 e 4 (as duas partes do vão) e
+//! 5 (o gaveteiro) e termina com `proximo_no` 6. As receitas com gavetas pedem o item de
+//! corrediça, que o chamador escolhe.
 
 use modelo::{
     Base, Caixa, Conteudo, Frente, Id, Item, ItemFerragem, ItensPadrao, LadoPorta, Material,
-    Medida, PadraoConstrutivo, Receita, Sobreposicao, Tampo, TipoFrente, Vao,
+    Medida, PadraoConstrutivo, Parte, Receita, Sentido, Sobreposicao, Tamanho, Tampo, TipoFrente,
+    Vao,
 };
 
 use crate::VERSAO_MOTOR;
@@ -149,4 +158,95 @@ pub fn torre(m: &MateriaisPartida, f: &FerragensPartida) -> Receita {
             },
         },
     )
+}
+
+/// Balcão com três gavetas de alturas proporcionais, com gavetão inferior.
+pub fn gaveteiro(
+    m: &MateriaisPartida,
+    f: &FerragensPartida,
+    corredica: Id<ItemFerragem>,
+) -> Receita {
+    let mut r = balcao(m, f);
+    r.caixa.largura = mm(600);
+    r.interior.conteudo = Conteudo::Livre(vec![gavetas(1, corredica, f.puxador)]);
+    r.frentes.clear();
+    r
+}
+
+fn gavetas(no: u32, corredica: Id<ItemFerragem>, puxador: Option<Id<ItemFerragem>>) -> Item {
+    Item::Gaveteiro {
+        no,
+        frentes: vec![
+            Tamanho::Proporcao(1),
+            Tamanho::Proporcao(1),
+            Tamanho::Proporcao(2),
+        ],
+        corredica,
+        puxador,
+    }
+}
+
+/// Balcão com porta e prateleira à esquerda e gavetas à direita.
+pub fn balcao_misto(
+    m: &MateriaisPartida,
+    f: &FerragensPartida,
+    corredica: Id<ItemFerragem>,
+) -> Receita {
+    let mut r = balcao(m, f);
+    r.caixa.largura = mm(1000);
+    let prateleiras = std::mem::replace(&mut r.interior.conteudo, Conteudo::Livre(Vec::new()));
+    r.interior.conteudo = Conteudo::Dividido {
+        sentido: Sentido::Vertical,
+        partes: vec![
+            Parte::nova(
+                Tamanho::Proporcao(1),
+                Vao {
+                    no: 3,
+                    conteudo: prateleiras,
+                },
+            ),
+            Parte::nova(
+                Tamanho::Proporcao(1),
+                Vao {
+                    no: 4,
+                    conteudo: Conteudo::Livre(vec![gavetas(5, corredica, f.puxador)]),
+                },
+            ),
+        ],
+    };
+    r.frentes[0].cobre = vec![3];
+    r.frentes[0].tipo = TipoFrente::Porta {
+        lado: LadoPorta::Esquerda,
+    };
+    r.proximo_no = 6;
+    r
+}
+
+/// Aéreo com frente basculante; a ferragem segue o catálogo selecionado.
+pub fn aereo_basculante(m: &MateriaisPartida, f: &FerragensPartida) -> Receita {
+    let mut r = aereo(m, f);
+    r.caixa.altura = mm(350);
+    r.interior.conteudo = Conteudo::Livre(Vec::new());
+    r.frentes[0].tipo = TipoFrente::Basculante;
+    r
+}
+
+/// Nicho aberto com caixa completa para uso apoiado.
+pub fn nicho(m: &MateriaisPartida, f: &FerragensPartida) -> Receita {
+    let mut r = aereo(m, f);
+    r.caixa.largura = mm(600);
+    r.caixa.altura = mm(350);
+    r.caixa.base = Base::Chao;
+    r.interior.conteudo = Conteudo::Livre(Vec::new());
+    r.frentes.clear();
+    r
+}
+
+/// Balcão para pia com interior livre (sem prateleira). Como os outros pontos de partida, usa o
+/// padrão construtivo de fábrica: o fundo inteiro, a travessa traseira e a base do balcão
+/// comum. O padrão da empresa não entra aqui.
+pub fn balcao_de_pia(m: &MateriaisPartida, f: &FerragensPartida) -> Receita {
+    let mut r = balcao(m, f);
+    r.interior.conteudo = Conteudo::Livre(Vec::new());
+    r
 }

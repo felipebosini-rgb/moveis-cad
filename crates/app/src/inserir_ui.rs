@@ -1,5 +1,5 @@
-//! O diálogo "Inserir móvel": o ponto de partida (balcão, aéreo, torre), o nome e os materiais e
-//! ferragens do **catálogo da empresa** que o móvel vai usar.
+//! O diálogo "Inserir móvel": o ponto de partida (os da biblioteca, de balcão a nicho), o nome, as
+//! medidas opcionais e os materiais e ferragens do **catálogo da empresa** que o móvel vai usar.
 //!
 //! Aqui se guarda só a **escolha** da pessoa e se monta o [`PedidoDeInsercao`]; quem confere o
 //! pedido contra o catálogo, copia o que falta para o projeto e gera as chapas é
@@ -7,7 +7,9 @@
 
 use catalogo::CatalogoDaEmpresa;
 use editor::{PedidoDeInsercao, PontoDePartida};
-use modelo::RegraFuracao;
+use modelo::{Medida, RegraFuracao};
+
+use crate::movel_ui::medida_positiva;
 
 /// A ordem dos campos do diálogo.
 const CAIXA: usize = 0;
@@ -149,6 +151,23 @@ impl EstadoDeInsercao {
 
     pub fn definir_nome(&mut self, nome: &str) {
         self.nome = nome.to_owned();
+    }
+
+    /// As medidas digitadas no diálogo (largura, altura, profundidade da caixa, em mm); campo
+    /// vazio fica com a medida de fábrica do ponto de partida (`None`). A fonte do texto é o
+    /// que o campo mostra na hora de confirmar.
+    fn medidas(textos: [&str; 3]) -> Result<[Option<Medida>; 3], String> {
+        let mut medidas = [None; 3];
+        for (i, rotulo) in ["Largura", "Altura", "Profundidade"]
+            .into_iter()
+            .enumerate()
+        {
+            let texto = textos[i].trim();
+            if !texto.is_empty() {
+                medidas[i] = Some(medida_positiva(texto).map_err(|e| format!("{rotulo}: {e}"))?);
+            }
+        }
+        Ok(medidas)
     }
 
     pub fn erro(&self) -> &str {
@@ -335,7 +354,17 @@ pub fn ligar(ctx: &Ctx) {
     {
         let ctx = ctx.clone();
         ui.on_abrir_tela(move || {
-            mudar(&ctx, |e| e.insercao.abrir(e.catalogo.catalogo()));
+            ctx.com_estado_e_janela(|app, e| {
+                e.insercao.abrir(e.catalogo.catalogo());
+                let referencia = e
+                    .projeto
+                    .sessao
+                    .largura_da_fita()
+                    .map_or_else(String::new, |mm| format!("{mm:.1}").replace('.', ","));
+                app.global::<InserirUi>().set_referencia(referencia.into());
+                espelhar(app, &e.insercao);
+                crate::redesenhar(app, e);
+            });
         });
     }
     {
@@ -365,7 +394,7 @@ pub fn ligar(ctx: &Ctx) {
     }
     {
         let ctx = ctx.clone();
-        ui.on_confirmar(move || {
+        ui.on_confirmar(move |largura, altura, profundidade| {
             mudar(&ctx, |e| {
                 let pedido = match e.insercao.pedido() {
                     Ok(p) => p,
@@ -374,14 +403,35 @@ pub fn ligar(ctx: &Ctx) {
                         return;
                     }
                 };
-                match e
-                    .projeto
-                    .sessao
-                    .inserir_movel_de_partida(&pedido, e.catalogo.catalogo())
-                {
-                    Ok(_) => {
+                let medidas = match EstadoDeInsercao::medidas([
+                    largura.as_str(),
+                    altura.as_str(),
+                    profundidade.as_str(),
+                ]) {
+                    Ok(medidas) => medidas,
+                    Err(erro) => {
+                        e.insercao.definir_erro(erro);
+                        return;
+                    }
+                };
+                match e.projeto.sessao.inserir_movel_com_medidas(
+                    &pedido,
+                    e.catalogo.catalogo(),
+                    medidas,
+                ) {
+                    Ok((movel, resultado)) => {
                         e.insercao.fechar();
                         e.projeto.sessao.enquadrar_selecao();
+                        // As pendências do motor vão para o painel do móvel que ficou
+                        // selecionado, como numa edição.
+                        e.painel_movel.mostrar_pendencias(
+                            movel,
+                            resultado
+                                .pendencias()
+                                .iter()
+                                .map(ToString::to_string)
+                                .collect(),
+                        );
                     }
                     // A sessão já deixou a frase na barra de status; o diálogo mostra também.
                     Err(erro) => e
@@ -550,6 +600,49 @@ mod testes {
         e.abrir(&c);
         let erro = e.pedido().unwrap_err();
         assert!(erro.contains("chapa da caixa"), "{erro}");
+    }
+
+    #[test]
+    fn medidas_digitadas_vazias_ficam_com_as_de_fabrica() {
+        assert_eq!(EstadoDeInsercao::medidas(["", "  ", ""]), Ok([None; 3]));
+    }
+
+    #[test]
+    fn medidas_digitadas_aceitam_unidades_e_arredondam_ao_decimo() {
+        let medidas = EstadoDeInsercao::medidas(["72cm", " 1200 ", "0,56m"]).unwrap();
+        assert_eq!(
+            medidas,
+            [
+                Some(Medida::de_decimos(7200)),
+                Some(Medida::de_decimos(12000)),
+                Some(Medida::de_decimos(5600)),
+            ]
+        );
+        // Só um campo preenchido: os outros ficam `None`.
+        assert_eq!(
+            EstadoDeInsercao::medidas(["", "900,04", ""]).unwrap(),
+            [None, Some(Medida::de_decimos(9000)), None]
+        );
+    }
+
+    #[test]
+    fn medidas_digitadas_invalidas_dizem_qual_campo_e_porque() {
+        let erro = |textos: [&str; 3]| EstadoDeInsercao::medidas(textos).unwrap_err();
+        // O "1.200" é ambíguo (milhar ou decimal?).
+        let e = erro(["1.200", "", ""]);
+        assert!(e.starts_with("Largura: ") && e.contains("ambígu"), "{e}");
+        assert!(erro(["", "abc", ""]).starts_with("Altura: "));
+        assert!(erro(["", "", "-5"]).starts_with("Profundidade: "));
+        // 0,04 mm arredonda para 0: não é uma medida positiva.
+        assert_eq!(
+            erro(["0,04", "", ""]),
+            "Largura: Informe uma medida positiva."
+        );
+        assert!(erro(["0", "", ""]).starts_with("Largura: "));
+        // Grande demais para o programa: a frase não é a de "positiva".
+        let e = erro(["", "99999999999999m", ""]);
+        assert!(e.contains("fora do que o programa aceita"), "{e}");
+        assert!(!e.contains("positiva"), "{e}");
     }
 
     #[test]

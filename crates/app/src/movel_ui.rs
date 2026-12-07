@@ -46,6 +46,17 @@ pub enum Acao {
         no: u32,
         gavetas: u8,
     },
+    QuantidadeGavetas {
+        no: u32,
+    },
+    PrateleiraFixa {
+        no: u32,
+    },
+    AlturaFrenteGaveta {
+        vao: u32,
+        item: u32,
+        indice: usize,
+    },
     /// Frente nova sobre um vão, com a dobradiça do catálogo ou do projeto.
     PortaNoVao {
         no: u32,
@@ -75,6 +86,7 @@ pub struct LinhaDoPainel {
     pub botoes: Vec<BotaoTela>,
     /// Quantos botões cabem na linha (a linha com menos deixa o resto vazio, sem esticar).
     pub por_linha: i32,
+    pub campo: Option<(usize, String)>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -111,6 +123,26 @@ impl Construtor {
         }
     }
 
+    fn campo(
+        &mut self,
+        titulo: &str,
+        detalhe: &str,
+        nivel: i32,
+        valor: String,
+        acao: Acao,
+    ) -> LinhaDoPainel {
+        let campo = Some((self.acoes.len(), valor));
+        self.acoes.push(acao);
+        LinhaDoPainel {
+            titulo: titulo.into(),
+            detalhe: detalhe.into(),
+            nivel,
+            botoes: Vec::new(),
+            por_linha: BOTOES_POR_LINHA as i32,
+            campo,
+        }
+    }
+
     fn linhas(
         titulo: &str,
         detalhe: &str,
@@ -134,6 +166,7 @@ impl Construtor {
                 nivel,
                 botoes,
                 por_linha: por_linha as i32,
+                campo: None,
             }];
         }
         botoes
@@ -149,6 +182,7 @@ impl Construtor {
                 nivel,
                 botoes: b.to_vec(),
                 por_linha: por_linha as i32,
+                campo: None,
             })
             .collect()
     }
@@ -182,6 +216,19 @@ fn tamanho_em_texto(t: Option<Tamanho>) -> String {
         None => String::new(),
         Some(Tamanho::Fixo(m)) => format!("{} mm", formato::mm(m.mm())),
         Some(Tamanho::Proporcao(p)) => format!("proporção {p}"),
+    }
+}
+
+/// O texto ao lado do campo da gaveta. Quando a medida fixa pedida não é a da peça gerada
+/// (a altura do móvel mudou depois, ou há ajuste manual na peça), diz a que saiu: o campo
+/// mostra o que foi pedido, e a pessoa vê que a peça tem outra medida.
+fn detalhe_da_gaveta(pedida: &Tamanho, gerada: Option<Medida>) -> String {
+    const PADRAO: &str = "mm ou proporção (ex. 2x)";
+    match (pedida, gerada) {
+        (Tamanho::Fixo(p), Some(g)) if (g.um() - p.um()).abs() > 50 => {
+            format!("a peça saiu com {} mm; {PADRAO}", medida_em_mm(g))
+        }
+        _ => PADRAO.to_owned(),
     }
 }
 
@@ -425,6 +472,7 @@ pub fn montar(sessao: &Sessao, catalogo: &CatalogoDaEmpresa, movel: Id<Movel>) -
                 nivel: 0,
                 botoes: Vec::new(),
                 por_linha: BOTOES_POR_LINHA as i32,
+                campo: None,
             });
         }
         secoes.push(SecaoDoPainel {
@@ -504,7 +552,7 @@ fn linhas_do_vao(c: &mut Construtor, v: &LinhaDeVao, coberto: bool) -> Vec<Linha
                     }),
                 )
             };
-            let tem_gaveteiro = itens.iter().any(|(_, t)| t.starts_with("Gaveteiro"));
+            let tem_gaveteiro = v.frentes_do_gaveteiro.is_some();
             let mut b = vec![
                 dividir(c, "Dividir ┃ 2", Sentido::Vertical, 2),
                 dividir(c, "Dividir ┃ 3", Sentido::Vertical, 3),
@@ -544,6 +592,44 @@ fn linhas_do_vao(c: &mut Construtor, v: &LinhaDeVao, coberto: bool) -> Vec<Linha
                     Acao::Editar(EdicaoDoMovel::RemoverItem { no: *no }),
                 )];
                 linhas.extend(Construtor::linhas(texto, "", nivel + 1, b));
+            }
+            if !tem_gaveteiro {
+                linhas.push(c.campo(
+                    "Prateleira fixa",
+                    "altura interna em mm",
+                    nivel + 1,
+                    String::new(),
+                    Acao::PrateleiraFixa { no: v.no },
+                ));
+            }
+            if itens.is_empty() && !coberto {
+                linhas.push(c.campo(
+                    "Número de gavetas",
+                    "1 a 12",
+                    nivel + 1,
+                    String::new(),
+                    Acao::QuantidadeGavetas { no: v.no },
+                ));
+            }
+            if let Some((item, frentes)) = &v.frentes_do_gaveteiro {
+                for (indice, altura) in frentes.iter().enumerate() {
+                    let valor = match altura {
+                        Tamanho::Fixo(m) => medida_em_mm(*m),
+                        Tamanho::Proporcao(p) => format!("{p}x"),
+                    };
+                    let gerada = v.alturas_geradas.get(indice).copied().flatten();
+                    linhas.push(c.campo(
+                        &format!("Gaveta {}", indice + 1),
+                        &detalhe_da_gaveta(altura, gerada),
+                        nivel + 1,
+                        valor,
+                        Acao::AlturaFrenteGaveta {
+                            vao: v.no,
+                            item: *item,
+                            indice,
+                        },
+                    ));
+                }
             }
             linhas
         }
@@ -663,7 +749,19 @@ fn e_puxador(r: &RegraFuracao) -> bool {
 
 /// Faz o que o botão pede. Devolve as pendências do motor (frases) ou a recusa em texto; a
 /// sessão deixa a mensagem da barra de status.
+///
+/// As ferragens e materiais trazidos do catálogo para a ação só ficam no projeto se a edição
+/// passar: numa recusa, as cópias saem de novo (elas não entram no histórico).
 pub fn executar(
+    sessao: &mut Sessao,
+    catalogo: &CatalogoDaEmpresa,
+    movel: Id<Movel>,
+    acao: &Acao,
+) -> Result<Vec<String>, String> {
+    sessao.desfazendo_copias_se_falhar(|s| executar_e_deixar_copias(s, catalogo, movel, acao))
+}
+
+fn executar_e_deixar_copias(
     sessao: &mut Sessao,
     catalogo: &CatalogoDaEmpresa,
     movel: Id<Movel>,
@@ -704,6 +802,9 @@ pub fn executar(
                 puxador,
             }
         }
+        Acao::QuantidadeGavetas { .. }
+        | Acao::PrateleiraFixa { .. }
+        | Acao::AlturaFrenteGaveta { .. } => return Err("Informe o valor no campo.".into()),
         Acao::PortaNoVao { no } => {
             let dobradica = ferragem(sessao, catalogo, "dobradiça", e_dobradica).ok();
             let puxador = ferragem(sessao, catalogo, "puxador", e_puxador).ok();
@@ -774,6 +875,75 @@ pub fn mudar_dimensao(
         .map_err(|e| e.to_string())
 }
 
+/// A medida digitada ("720", "72cm", "0,72m") como medida positiva em décimos de mm, ou a frase
+/// que diz o que há de errado com o texto.
+pub fn medida_positiva(texto: &str) -> Result<Medida, String> {
+    let mm = ler_medida(texto).map_err(|e| e.to_string())?;
+    let medida = Medida::de_mm(mm)
+        .map(Medida::arredondar_decimo)
+        .ok_or("Medida fora do que o programa aceita.")?;
+    if medida > Medida::ZERO {
+        Ok(medida)
+    } else {
+        Err("Informe uma medida positiva.".into())
+    }
+}
+
+fn executar_campo(
+    sessao: &mut Sessao,
+    catalogo: &CatalogoDaEmpresa,
+    movel: Id<Movel>,
+    acao: &Acao,
+    texto: &str,
+) -> Result<Vec<String>, String> {
+    let medida = medida_positiva;
+    let edicao = match acao {
+        Acao::QuantidadeGavetas { no } => {
+            let gavetas = texto
+                .trim()
+                .parse::<u8>()
+                .ok()
+                .filter(|n| (1..=12).contains(n))
+                .ok_or("Informe um número inteiro de 1 a 12.")?;
+            return executar(
+                sessao,
+                catalogo,
+                movel,
+                &Acao::Gaveteiro { no: *no, gavetas },
+            );
+        }
+        Acao::PrateleiraFixa { no } => EdicaoDoMovel::PrateleiraFixa {
+            no: *no,
+            altura: medida(texto)?,
+        },
+        Acao::AlturaFrenteGaveta { vao, item, indice } => {
+            let minusculo = texto.trim().to_lowercase();
+            let altura = if let Some(peso) = minusculo.strip_suffix('x') {
+                let peso = peso
+                    .trim()
+                    .parse::<u16>()
+                    .ok()
+                    .filter(|p| *p > 0)
+                    .ok_or("Informe uma proporção positiva, ex. 2x.")?;
+                Tamanho::Proporcao(peso)
+            } else {
+                Tamanho::Fixo(medida(texto)?)
+            };
+            EdicaoDoMovel::AlturaFrenteGaveta {
+                vao: *vao,
+                item: *item,
+                indice: *indice,
+                altura,
+            }
+        }
+        _ => return Err("Campo desconhecido.".into()),
+    };
+    sessao
+        .editar_movel(movel, edicao)
+        .map(|r| r.pendencias().iter().map(ToString::to_string).collect())
+        .map_err(|e| e.to_string())
+}
+
 /// Recalcula o móvel com o motor de agora.
 pub fn recalcular(sessao: &mut Sessao, movel: Id<Movel>) -> Result<Vec<String>, String> {
     sessao
@@ -822,6 +992,12 @@ impl EstadoDoPainel {
             self.erro.clear();
             self.pendencias.clear();
         }
+    }
+
+    /// Mostra no painel do `movel` as pendências que o motor deixou ao gerá-lo (a inserção).
+    pub fn mostrar_pendencias(&mut self, movel: Id<Movel>, pendencias: Vec<String>) {
+        self.selecionar(Some(movel));
+        self.registrar(Ok(pendencias));
     }
 
     fn registrar(&mut self, resultado: Result<Vec<String>, String>) {
@@ -906,6 +1082,12 @@ pub fn espelhar(app: &Janela, e: &mut Estado) {
                         detalhe: l.detalhe.as_str().into(),
                         nivel: l.nivel,
                         por_linha: l.por_linha,
+                        campo_acao: l.campo.as_ref().map_or(-1, |(acao, _)| *acao as i32),
+                        campo_valor: l
+                            .campo
+                            .as_ref()
+                            .map_or("", |(_, valor)| valor.as_str())
+                            .into(),
                         botoes: ModelRc::new(VecModel::from(
                             l.botoes
                                 .iter()
@@ -963,6 +1145,27 @@ pub fn ligar(ctx: &Ctx) {
                     .cloned()
                     .ok_or_else(|| "Esse botão não vale mais; tente de novo.".to_owned())?;
                 executar(&mut e.projeto.sessao, e.catalogo.catalogo(), movel, &acao)
+            });
+        });
+    }
+    {
+        let ctx = ctx.clone();
+        ui.on_valor_campo(move |i, texto| {
+            rodar(&ctx, |e, movel| {
+                let acao = e
+                    .painel_movel
+                    .painel
+                    .as_ref()
+                    .and_then(|p| p.acoes.get(usize::try_from(i).ok()?))
+                    .cloned()
+                    .ok_or("Esse campo não vale mais; tente de novo.")?;
+                executar_campo(
+                    &mut e.projeto.sessao,
+                    e.catalogo.catalogo(),
+                    movel,
+                    &acao,
+                    texto.as_str(),
+                )
             });
         });
     }
@@ -1242,6 +1445,265 @@ mod testes {
         );
         assert!(s.parametros_do_movel(m).unwrap().fita_frente.is_none());
         s.projeto().validar().unwrap();
+    }
+
+    #[test]
+    fn modulos_novos_geram_pecas_e_respeitam_largura_na_insercao() {
+        let c = catalogo();
+        let largura = Medida::de_decimos(11000);
+        for partida in PontoDePartida::TODOS {
+            let mut s = Sessao::nova();
+            let mut p = pedido();
+            p.partida = partida;
+            let (m, resultado) = s
+                .inserir_movel_com_medidas(&p, &c, [Some(largura), None, None])
+                .unwrap();
+            assert!(resultado.pendencias().is_empty(), "{partida:?}");
+            let params = s.parametros_do_movel(m).unwrap();
+            assert_eq!(params.largura, largura, "{partida:?}");
+            assert!(
+                s.projeto()
+                    .chapas()
+                    .iter()
+                    .any(|(_, chapa)| chapa.movel == m)
+            );
+            let tem_gavetas = params.vaos.iter().any(|v| v.frentes_do_gaveteiro.is_some());
+            assert_eq!(tem_gavetas, partida.usa_corredica(), "{partida:?}");
+            s.projeto().validar().unwrap();
+        }
+    }
+
+    #[test]
+    fn editar_altura_da_frente_preserva_gaveteiro() {
+        let c = catalogo();
+        let mut s = Sessao::nova();
+        let mut p = pedido();
+        p.partida = PontoDePartida::Gaveteiro;
+        let m = s.inserir_movel_de_partida(&p, &c).unwrap();
+        let painel = montar(&s, &c, m).unwrap();
+        let (acao, _) = painel
+            .secoes
+            .iter()
+            .flat_map(|s| &s.linhas)
+            .find(|l| l.titulo == "Gaveta 1")
+            .and_then(|l| l.campo.as_ref())
+            .unwrap();
+        executar_campo(&mut s, &c, m, &painel.acoes[*acao], "160").unwrap();
+        let params = s.parametros_do_movel(m).unwrap();
+        let (item, alturas) = params.vaos[0].frentes_do_gaveteiro.as_ref().unwrap();
+        assert_eq!(*item, 1);
+        assert_eq!(alturas[0], Tamanho::Fixo(Medida::de_decimos(1600)));
+        assert_eq!(alturas[2], Tamanho::Proporcao(2));
+        s.projeto().validar().unwrap();
+    }
+
+    /// A ação do campo de medida da linha de título `titulo` (no painel de agora).
+    fn acao_do_campo(
+        s: &Sessao,
+        c: &CatalogoDaEmpresa,
+        m: Id<Movel>,
+        titulo: &str,
+    ) -> Option<Acao> {
+        let p = montar(s, c, m).unwrap();
+        let (acao, _) = p
+            .secoes
+            .iter()
+            .flat_map(|s| &s.linhas)
+            .find(|l| l.titulo == titulo)
+            .and_then(|l| l.campo.as_ref())?;
+        Some(p.acoes[*acao].clone())
+    }
+
+    #[test]
+    fn campo_de_altura_da_gaveta_aceita_proporcao_com_x_maiusculo_ou_minusculo() {
+        let c = catalogo();
+        let mut s = Sessao::nova();
+        let mut p = pedido();
+        p.partida = PontoDePartida::Gaveteiro;
+        let m = s.inserir_movel_de_partida(&p, &c).unwrap();
+        let frentes = |s: &Sessao| {
+            s.parametros_do_movel(m).unwrap().vaos[0]
+                .frentes_do_gaveteiro
+                .clone()
+                .unwrap()
+                .1
+        };
+        let acao = acao_do_campo(&s, &c, m, "Gaveta 2").unwrap();
+        executar_campo(&mut s, &c, m, &acao, "3x").unwrap();
+        assert_eq!(frentes(&s)[1], Tamanho::Proporcao(3));
+        executar_campo(&mut s, &c, m, &acao, "2X").unwrap();
+        assert_eq!(frentes(&s)[1], Tamanho::Proporcao(2));
+        executar_campo(&mut s, &c, m, &acao, " 1 x ").unwrap();
+        assert_eq!(frentes(&s)[1], Tamanho::Proporcao(1));
+        for ruim in ["0x", "x", "-1x", "abc", "", "0"] {
+            let antes = s.projeto().clone();
+            assert!(
+                executar_campo(&mut s, &c, m, &acao, ruim).is_err(),
+                "{ruim:?}"
+            );
+            assert_eq!(*s.projeto(), antes, "{ruim:?}");
+        }
+        // A altura que não cabe vem como frase, sem mudar nada.
+        let antes = s.projeto().clone();
+        let erro = executar_campo(&mut s, &c, m, &acao, "5m").unwrap_err();
+        assert!(erro.contains("não cabe"), "{erro}");
+        assert_eq!(*s.projeto(), antes);
+    }
+
+    #[test]
+    fn campo_da_gaveta_diz_a_altura_que_a_peca_tem_quando_difere_da_pedida() {
+        let c = catalogo();
+        let mut s = Sessao::nova();
+        let mut p = pedido();
+        p.partida = PontoDePartida::Gaveteiro;
+        let m = s.inserir_movel_de_partida(&p, &c).unwrap();
+        let detalhe = |s: &Sessao, titulo: &str| {
+            montar(s, &c, m)
+                .unwrap()
+                .secoes
+                .iter()
+                .flat_map(|sec| &sec.linhas)
+                .find(|l| l.titulo == titulo)
+                .map(|l| l.detalhe.clone())
+                .unwrap()
+        };
+        let (g1, g2, g3) = (
+            acao_do_campo(&s, &c, m, "Gaveta 1").unwrap(),
+            acao_do_campo(&s, &c, m, "Gaveta 2").unwrap(),
+            acao_do_campo(&s, &c, m, "Gaveta 3").unwrap(),
+        );
+        executar_campo(&mut s, &c, m, &g1, "150").unwrap();
+        executar_campo(&mut s, &c, m, &g2, "150").unwrap();
+        // As três fixas, a última com o espaço que sobra: o campo e a peça concordam.
+        let sobra = s.parametros_do_movel(m).unwrap().vaos[0].alturas_geradas[2].unwrap();
+        executar_campo(&mut s, &c, m, &g3, &medida_em_mm(sobra)).unwrap();
+        for g in ["Gaveta 1", "Gaveta 2", "Gaveta 3"] {
+            assert_eq!(detalhe(&s, g), "mm ou proporção (ex. 2x)", "{g}");
+        }
+        // A altura do móvel muda: a gaveta 3 continua pedida em `sobra`, e o painel diz a
+        // altura da peça, que é outra.
+        mudar_dimensao(&mut s, m, 1, "800").unwrap();
+        let gerada = s.parametros_do_movel(m).unwrap().vaos[0].alturas_geradas[2].unwrap();
+        assert_ne!(gerada, sobra);
+        assert_eq!(
+            detalhe(&s, "Gaveta 3"),
+            format!(
+                "a peça saiu com {} mm; mm ou proporção (ex. 2x)",
+                medida_em_mm(gerada)
+            )
+        );
+        assert_eq!(detalhe(&s, "Gaveta 1"), "mm ou proporção (ex. 2x)");
+        // Proporcional nunca diverge.
+        executar_campo(&mut s, &c, m, &g3, "1x").unwrap();
+        assert_eq!(detalhe(&s, "Gaveta 3"), "mm ou proporção (ex. 2x)");
+    }
+
+    #[test]
+    fn campo_numero_de_gavetas_valida_o_numero_e_o_que_cabe_no_vao() {
+        let (mut s, m, c) = com_balcao();
+        s.editar_movel(m, EdicaoDoMovel::RemoverFrente { no: 2 })
+            .unwrap();
+        s.editar_movel(m, EdicaoDoMovel::RemoverItem { no: 1 })
+            .unwrap();
+        let acao = acao_do_campo(&s, &c, m, "Número de gavetas").unwrap();
+        for ruim in ["0", "13", "-1", "abc", "", "2,5"] {
+            let antes = s.projeto().clone();
+            let erro = executar_campo(&mut s, &c, m, &acao, ruim).unwrap_err();
+            assert!(erro.contains("1 a 12"), "{ruim:?}: {erro}");
+            assert_eq!(*s.projeto(), antes);
+        }
+        // 12 gavetas num balcão de 720 não cabem: a frase diz até quantas cabem. O projeto
+        // não tem corrediça: a que a ação traz do catálogo não pode ficar depois da recusa.
+        let tem_corredica = |s: &Sessao| {
+            s.projeto()
+                .itens_ferragem()
+                .iter()
+                .any(|(_, i)| i.codigo == "COR-45")
+        };
+        assert!(!tem_corredica(&s));
+        s.tomar_registros();
+        let (alterado, passos) = (s.alterado(), s.historico().passos_desfazer());
+        let antes = s.projeto().clone();
+        let erro = executar_campo(&mut s, &c, m, &acao, "12").unwrap_err();
+        assert!(erro.contains("no máximo"), "{erro}");
+        assert_eq!(
+            *s.projeto(),
+            antes,
+            "a recusa não deixa a corrediça copiada"
+        );
+        assert!(!tem_corredica(&s));
+        assert!(!s.tem_registros_pendentes(), "nada a gravar no arquivo");
+        assert_eq!(s.alterado(), alterado);
+        assert_eq!(s.historico().passos_desfazer(), passos);
+        // 4 cabem, sem pendência.
+        let pendencias = executar_campo(&mut s, &c, m, &acao, " 4 ").unwrap();
+        assert!(pendencias.is_empty(), "{pendencias:?}");
+        assert!(tem_corredica(&s), "com a edição aceita, a corrediça fica");
+        let vaos = s.parametros_do_movel(m).unwrap().vaos;
+        assert_eq!(vaos[0].frentes_do_gaveteiro.as_ref().unwrap().1.len(), 4);
+        // O painel nomeia as gavetas como gavetas.
+        let p = montar(&s, &c, m).unwrap();
+        let titulos: Vec<_> = p
+            .secoes
+            .iter()
+            .flat_map(|s| &s.linhas)
+            .filter(|l| l.campo.is_some())
+            .map(|l| l.titulo.as_str())
+            .collect();
+        assert!(titulos.contains(&"Gaveta 1") && titulos.contains(&"Gaveta 4"));
+        assert!(!titulos.iter().any(|t| t.starts_with("Frente")));
+    }
+
+    #[test]
+    fn campo_prateleira_fixa_aplica_e_recusa_com_a_frase_do_editor() {
+        let (mut s, m, c) = com_balcao();
+        // O balcão de fábrica tem 1 prateleira regulável: a fixa é recusada, com a frase.
+        let acao = acao_do_campo(&s, &c, m, "Prateleira fixa").unwrap();
+        let antes = s.projeto().clone();
+        let erro = executar_campo(&mut s, &c, m, &acao, "300").unwrap_err();
+        assert!(erro.contains("reguláveis"), "{erro}");
+        assert_eq!(*s.projeto(), antes);
+
+        s.editar_movel(m, EdicaoDoMovel::RemoverItem { no: 1 })
+            .unwrap();
+        for ruim in ["", "0", "abc", "-5", "1.200"] {
+            assert!(
+                executar_campo(&mut s, &c, m, &acao, ruim).is_err(),
+                "{ruim:?}"
+            );
+        }
+        let pendencias = executar_campo(&mut s, &c, m, &acao, "30cm").unwrap();
+        assert!(pendencias.is_empty(), "{pendencias:?}");
+        assert!(
+            s.projeto()
+                .chapas()
+                .iter()
+                .any(|(_, ch)| ch.movel == m && ch.papel == modelo::Papel::PrateleiraFixa)
+        );
+        // A altura aparece na lista de itens do vão.
+        let vaos = s.parametros_do_movel(m).unwrap().vaos;
+        let editor::movel::ConteudoDoVao::Livre(itens) = &vaos[0].conteudo else {
+            panic!()
+        };
+        assert_eq!(itens[0].1, "Prateleira fixa a 300 mm");
+        // Um clique no "campo" sem valor não faz nada de errado.
+        assert!(executar(&mut s, &c, m, &acao).is_err());
+    }
+
+    #[test]
+    fn medida_positiva_diz_o_que_ha_de_errado_com_o_texto() {
+        assert_eq!(medida_positiva("72cm"), Ok(Medida::de_decimos(7200)));
+        assert_eq!(medida_positiva("0,5m"), Ok(Medida::de_decimos(5000)));
+        assert!(medida_positiva("1.200").unwrap_err().contains("ambígu"));
+        assert!(medida_positiva("abc").is_err());
+        // Arredonda para zero: não é "positiva".
+        assert_eq!(
+            medida_positiva("0,04"),
+            Err("Informe uma medida positiva.".into())
+        );
+        // Grande demais para o programa: não é "informe uma medida positiva".
+        let erro = medida_positiva("99999999999999m").unwrap_err();
+        assert!(erro.contains("fora do que o programa aceita"), "{erro}");
     }
 
     #[test]

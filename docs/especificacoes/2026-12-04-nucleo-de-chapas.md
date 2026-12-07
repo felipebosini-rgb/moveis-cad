@@ -45,13 +45,18 @@ A receita descreve o armário em três partes: a caixa, o interior e as frentes.
 - **Interior.** O vão interno é uma árvore. Cada vão fica livre ou é dividido na vertical ou na horizontal, e cada parte tem tamanho fixo em milímetros ou uma proporção da sobra. Um vão livre recebe prateleiras fixas, prateleiras reguláveis ou um gaveteiro.
 - **Frentes.** Cada frente cobre um ou mais vãos: porta de abrir à esquerda ou à direita, par de portas, basculante, frente fixa ou vão aberto. As frentes de gaveta vêm do gaveteiro.
 
-Os três pontos de partida do MVP são a mesma receita com valores diferentes:
+Os pontos de partida são receitas prontas, quase todas a mesma receita-base com valores diferentes (os três primeiros do MVP; o gaveteiro, o balcão misto, o aéreo basculante, o nicho e o balcão de pia vieram depois, com as proporções e medidas ainda por confirmar com a marcenaria):
 
 | Ponto de partida | Tampo | Base | Medidas iniciais (L × A × P, mm) |
 | --- | --- | --- | --- |
 | Balcão | Travessas, porque recebe tampo de pedra ou de MDF por cima | Pés com rodapé de encaixe | 800 × 720 × 560 |
 | Aéreo | Inteiro | Sem base, preso na parede | 800 × 700 × 350 |
 | Torre | Inteiro | Pés com rodapé de encaixe | 600 × 2100 × 560 |
+| Balcão gaveteiro | Travessas | Pés com rodapé de encaixe | 600 × 720 × 560 |
+| Balcão misto | Travessas | Pés com rodapé de encaixe | 1000 × 720 × 560 |
+| Aéreo basculante | Inteiro | Sem base, preso na parede | 800 × 350 × 350 |
+| Nicho aberto | Inteiro | Direto no chão | 600 × 350 × 350 |
+| Balcão de pia | Travessas | Pés com rodapé de encaixe | 800 × 720 × 560 |
 
 Exemplo de um balcão de 1200 mm com gaveteiro de 400 mm à esquerda e duas portas à direita:
 

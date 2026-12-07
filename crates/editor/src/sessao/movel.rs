@@ -4,14 +4,23 @@
 use std::collections::BTreeMap;
 
 use catalogo::CatalogoDaEmpresa;
-use chapas::pontos_de_partida::{FerragensPartida, MateriaisPartida, aereo, balcao, torre};
-use chapas::{IdsAleatorios, recalcular_movel};
-use modelo::{Ambiente, Id, ItemFerragem, Material, Movel, Registro, RegraFuracao, Transformacao};
+use chapas::geometria::caixa_envolvente;
+use chapas::pontos_de_partida::{
+    FerragensPartida, MateriaisPartida, aereo, aereo_basculante, balcao, balcao_de_pia,
+    balcao_misto, gaveteiro, nicho, torre,
+};
+use chapas::{
+    CodigoPendencia, Entrada, Geracao, IdsAleatorios, IdsSequenciais, gerar, recalcular_movel,
+};
+use modelo::{
+    Alvo, Ambiente, Id, ItemFerragem, Material, Medida, Movel, Papel, Registro, RegraFuracao,
+    Tamanho, Transformacao,
+};
 
 use super::Sessao;
 use crate::movel::{
     EdicaoDoMovel, ErroEdicao, ParametrosDoMovel, PedidoDeInsercao, PontoDePartida,
-    ResultadoDaEdicao, aplicar, parametros,
+    ResultadoDaEdicao, aplicar, frentes_do_gaveteiro, parametros,
 };
 use crate::selecao::Item;
 
@@ -19,6 +28,13 @@ use crate::selecao::Item;
 const FOLGA_DA_INSERCAO: f64 = 100.0;
 /// Altura de instalação do aéreo, em mm (proposta do programador).
 const ALTURA_DO_AEREO: f64 = 1500.0;
+
+/// A corrediça do módulo com gavetas: a que o projeto já tem ou a do catálogo (a copiar).
+#[derive(Clone, Copy)]
+enum CorredicaEscolhida<'a> {
+    DoProjeto(Id<ItemFerragem>),
+    DoCatalogo(&'a ItemFerragem),
+}
 
 impl Sessao {
     /// O que o painel mostra do móvel (`None` se não existe ou é livre).
@@ -85,6 +101,7 @@ impl Sessao {
             aplicar(receita, edicao)?;
         }
         let tem_receita = novo.receita.is_some();
+        self.conferir_gaveteiro(movel, &atual, &novo, edicao)?;
         let nome_do_passo = edicao.nome_do_passo(&atual.nome);
 
         let (_, mut registro) = self
@@ -120,6 +137,152 @@ impl Sessao {
             Item::Decoracao(d) => self.projeto.malhas().contem(d),
         });
         Ok(ResultadoDaEdicao { resumo })
+    }
+
+    /// O que o motor geraria para o móvel, sem tocar no projeto (`None` se nem gerar dá).
+    fn simular(&self, movel: Id<Movel>, m: &Movel) -> Option<Geracao> {
+        let receita = m.receita.as_ref()?;
+        gerar(
+            &Entrada {
+                movel,
+                receita,
+                ajustes: &m.ajustes,
+                catalogo: &self.projeto,
+                chapas_existentes: &BTreeMap::new(),
+                ferragens_existentes: &BTreeMap::new(),
+            },
+            &mut IdsSequenciais::novo(1),
+        )
+        .ok()
+    }
+
+    /// Recusa a edição de gaveteiro que deixaria as gavetas sem sair: frentes que não cabem no
+    /// vão, gavetas baixas demais para a caixa (a altura mínima do padrão do móvel) ou uma
+    /// altura fixa que o motor não respeitaria (sem parte proporcional, a última recebe a
+    /// diferença). O resto que o motor não gera segue o caminho de sempre: pendência no painel.
+    /// `antes` e `depois` são o móvel antes e depois da edição; o projeto não muda.
+    fn conferir_gaveteiro(
+        &self,
+        movel: Id<Movel>,
+        antes: &Movel,
+        depois: &Movel,
+        edicao: &EdicaoDoMovel,
+    ) -> Result<(), ErroEdicao> {
+        let (item, quantas) = match (edicao, &antes.receita) {
+            (EdicaoDoMovel::AdicionarGaveteiro { gavetas, .. }, Some(a)) => {
+                (a.proximo_no, Some(*gavetas))
+            }
+            (EdicaoDoMovel::AlturaFrenteGaveta { item, .. }, _) => (*item, None),
+            _ => return Ok(()),
+        };
+        let Some(receita) = &depois.receita else {
+            return Ok(());
+        };
+        // As pendências de medida das peças deste gaveteiro: (gaveta, frase do motor). A gaveta
+        // (de 0) vem do alvo da pendência, quando ele aponta para a frente de uma gaveta.
+        let sem_caber = |g: &Geracao| -> Vec<(Option<u16>, String)> {
+            g.pendencias
+                .iter()
+                .filter(|p| p.codigo == CodigoPendencia::MedidaImpossivel)
+                .filter_map(|p| match &p.alvo {
+                    Some(Alvo::Chapa(k)) if k.no == item => Some((
+                        (k.papel == Papel::FrenteGaveta).then_some(k.indice),
+                        p.mensagem.clone(),
+                    )),
+                    _ => None,
+                })
+                .collect()
+        };
+        let Some(gerado) = self.simular(movel, depois) else {
+            return Ok(());
+        };
+        let problemas = sem_caber(&gerado);
+        let ja_tinha = self
+            .simular(movel, antes)
+            .map(|g| sem_caber(&g))
+            .unwrap_or_default();
+        if problemas.len() > ja_tinha.len() {
+            // A gaveta citada é a que passou a falhar com a edição (pendência nova), não uma
+            // que já estava sem caber antes; sem nenhuma nova identificável, a primeira.
+            let (gaveta, motivo) = problemas
+                .iter()
+                .find(|(g, _)| !ja_tinha.iter().any(|(a, _)| a == g))
+                .or_else(|| problemas.first())
+                .map_or((None, ""), |(g, m)| (*g, m.as_str()));
+            let Some(pedidas) = quantas else {
+                // Diz qual gaveta ficou sem espaço: nem sempre é a que a pessoa acabou de editar.
+                return Err(ErroEdicao::GaveteiroNaoCabe(match gaveta {
+                    Some(g) => format!("a gaveta {} não cabe no vão: {motivo}", g + 1),
+                    None => format!("essa altura de gaveta não cabe no vão: {motivo}"),
+                }));
+            };
+            // Quantas gavetas iguais cabem neste vão (a conta é do motor, não daqui).
+            let cabem = (1..pedidas)
+                .rev()
+                .find(|n| {
+                    let mut teste = depois.clone();
+                    if let Some(r) = &mut teste.receita
+                        && let Some(frentes) = frentes_do_gaveteiro(r, item)
+                    {
+                        frentes.truncate(usize::from(*n));
+                    }
+                    self.simular(movel, &teste)
+                        .is_some_and(|g| sem_caber(&g).is_empty())
+                })
+                .unwrap_or(0);
+            let minima = receita.padrao.gaveta.altura_minima;
+            return Err(ErroEdicao::GaveteiroNaoCabe(if cabem == 0 {
+                format!("este vão não comporta gavetas: {motivo}")
+            } else {
+                format!(
+                    "{pedidas} gavetas não cabem neste vão: cabem no máximo {cabem} \
+                     (cada caixa de gaveta precisa de pelo menos {minima} de altura, fora as \
+                     folgas)"
+                )
+            }));
+        }
+        // Altura fixa pedida × altura gerada: o campo não pode mostrar uma medida e a peça ter
+        // outra. Só acontece quando todas as frentes são fixas e não somam o espaço (com uma
+        // proporcional, ela absorve a diferença). Compara com o que o motor gera sem os
+        // ajustes manuais: um ajuste que mexe na frente é decisão da pessoa, não desvio do
+        // motor.
+        let mut receita = receita.clone();
+        let Some(frentes) = frentes_do_gaveteiro(&mut receita, item).map(|f| f.clone()) else {
+            return Ok(());
+        };
+        if !frentes.iter().all(|f| matches!(f, Tamanho::Fixo(_))) {
+            return Ok(());
+        }
+        let mut sem_ajustes = depois.clone();
+        sem_ajustes.ajustes.clear();
+        let Some(gerado) = self.simular(movel, &sem_ajustes) else {
+            return Ok(());
+        };
+        for (i, altura) in frentes.iter().enumerate() {
+            let Tamanho::Fixo(pedida) = altura else {
+                continue;
+            };
+            let Some(chapa) = gerado.chapas.iter().find(|c| {
+                c.chapa.chave().is_some_and(|k| {
+                    k.no == item && k.papel == Papel::FrenteGaveta && usize::from(k.indice) == i
+                })
+            }) else {
+                continue;
+            };
+            let Ok(caixa) = caixa_envolvente(&chapa.chapa) else {
+                continue;
+            };
+            let saiu = caixa.max[2] - caixa.min[2];
+            if (i64::from(saiu.um()) - i64::from(pedida.um())).abs() > 50 {
+                return Err(ErroEdicao::GaveteiroNaoCabe(format!(
+                    "a gaveta {} sairia com {saiu} em vez de {pedida}: com todas as alturas \
+                     fixas a última recebe a diferença; deixe uma gaveta proporcional (ex. 1x) \
+                     ou faça as medidas somarem o espaço",
+                    i + 1
+                )));
+            }
+        }
+        Ok(())
     }
 
     /// Traz um material do catálogo da empresa para o projeto (a cópia com a revisão) e
@@ -191,15 +354,36 @@ impl Sessao {
         pedido: &PedidoDeInsercao,
         catalogo: &CatalogoDaEmpresa,
     ) -> Result<Id<Movel>, ErroEdicao> {
-        let resultado = self.inserir_sem_mensagem(pedido, catalogo);
+        self.inserir_movel_com_medidas(pedido, catalogo, [None; 3])
+            .map(|(id, _)| id)
+    }
+
+    /// Usa as dimensões informadas (largura, altura, profundidade da caixa; `None` fica a de
+    /// fábrica) já na inserção e na primeira geração de peças. Devolve também o resultado da
+    /// geração: as pendências do motor, que a barra de status também menciona, como na edição.
+    pub fn inserir_movel_com_medidas(
+        &mut self,
+        pedido: &PedidoDeInsercao,
+        catalogo: &CatalogoDaEmpresa,
+        medidas: [Option<Medida>; 3],
+    ) -> Result<(Id<Movel>, ResultadoDaEdicao), ErroEdicao> {
+        let resultado = self.inserir_sem_mensagem(pedido, catalogo, medidas);
         match &resultado {
-            Ok(id) => {
+            Ok((id, r)) => {
                 let nome = self
                     .projeto
                     .obter(*id)
                     .map(|m| m.nome.clone())
                     .unwrap_or_default();
-                self.mensagem = format!("Inserido: {nome}");
+                let n = r.pendencias().len();
+                self.mensagem = if n == 0 {
+                    format!("Inserido: {nome}")
+                } else {
+                    format!(
+                        "Inserido: {nome}: {n} {} do motor, veja no painel",
+                        if n == 1 { "pendência" } else { "pendências" }
+                    )
+                };
             }
             Err(e) => self.mensagem = format!("Não foi possível inserir o móvel: {e}"),
         }
@@ -210,10 +394,15 @@ impl Sessao {
         &mut self,
         pedido: &PedidoDeInsercao,
         catalogo: &CatalogoDaEmpresa,
-    ) -> Result<Id<Movel>, ErroEdicao> {
+        medidas: [Option<Medida>; 3],
+    ) -> Result<(Id<Movel>, ResultadoDaEdicao), ErroEdicao> {
         if self.somente_leitura {
             return Err(ErroEdicao::SomenteLeitura);
         }
+        if medidas.iter().flatten().any(|m| *m <= Medida::ZERO) {
+            return Err(ErroEdicao::MedidaInvalida("dimensões da caixa"));
+        }
+        let [largura, altura, profundidade] = medidas;
         // Confere o pedido contra o catálogo antes de tocar no projeto.
         let chapa = |codigo: &str, para: &'static str| -> Result<Material, ErroEdicao> {
             let m = catalogo.material(codigo).ok_or_else(|| {
@@ -283,9 +472,37 @@ impl Sessao {
             matches!(r, RegraFuracao::Puxador(_))
         })?;
 
+        // A mesma regra do botão "Gaveteiro" do painel: a corrediça telescópica que o projeto já
+        // tem; na falta dela, a primeira do catálogo.
+        let corredica = if pedido.partida.usa_corredica() {
+            let do_projeto = self
+                .projeto
+                .itens_ferragem()
+                .iter()
+                .find(|(_, i)| matches!(&i.regra, RegraFuracao::CorredicaTelescopica(_)))
+                .map(|(id, _)| id);
+            Some(match do_projeto {
+                Some(id) => CorredicaEscolhida::DoProjeto(id),
+                None => CorredicaEscolhida::DoCatalogo(
+                    catalogo
+                        .itens
+                        .iter()
+                        .find(|i| matches!(&i.regra, RegraFuracao::CorredicaTelescopica(_)))
+                        .ok_or_else(|| {
+                            ErroEdicao::Catalogo(
+                                "cadastre uma corrediça telescópica para inserir este módulo"
+                                    .into(),
+                            )
+                        })?,
+                ),
+            })
+        } else {
+            None
+        };
+
         // A posição: ao lado da obra, assentado no chão (ou na altura do aéreo).
         let obra = self.cena().caixa();
-        let z = if pedido.partida == PontoDePartida::Aereo {
+        let z = if pedido.partida.suspenso() {
             ALTURA_DO_AEREO
         } else {
             0.0
@@ -369,11 +586,33 @@ impl Sessao {
                     dobradica: dobradica.as_ref().map(|i| copiar_item(tx, i)),
                     puxador: puxador.as_ref().map(|i| copiar_item(tx, i)),
                 };
-                let receita = match partida {
-                    PontoDePartida::Balcao => balcao(&m, &f),
-                    PontoDePartida::Aereo => aereo(&m, &f),
-                    PontoDePartida::Torre => torre(&m, &f),
+                let mut corredica = |tx: &mut modelo::Tx<'_>| match corredica {
+                    Some(CorredicaEscolhida::DoProjeto(id)) => Some(id),
+                    Some(CorredicaEscolhida::DoCatalogo(i)) => Some(copiar_item(tx, i)),
+                    None => None,
                 };
+                let mut receita = match (partida, corredica(tx)) {
+                    (PontoDePartida::Balcao, _) => balcao(&m, &f),
+                    (PontoDePartida::Aereo, _) => aereo(&m, &f),
+                    (PontoDePartida::Torre, _) => torre(&m, &f),
+                    (PontoDePartida::AereoBasculante, _) => aereo_basculante(&m, &f),
+                    (PontoDePartida::Nicho, _) => nicho(&m, &f),
+                    (PontoDePartida::BalcaoDePia, _) => balcao_de_pia(&m, &f),
+                    (PontoDePartida::Gaveteiro, Some(i)) => gaveteiro(&m, &f, i),
+                    (PontoDePartida::BalcaoMisto, Some(i)) => balcao_misto(&m, &f, i),
+                    (PontoDePartida::Gaveteiro | PontoDePartida::BalcaoMisto, None) => {
+                        unreachable!("a corrediça foi conferida antes da transação")
+                    }
+                };
+                if let Some(largura) = largura {
+                    receita.caixa.largura = largura;
+                }
+                if let Some(altura) = altura {
+                    receita.caixa.altura = altura;
+                }
+                if let Some(profundidade) = profundidade {
+                    receita.caixa.profundidade = profundidade;
+                }
                 let ambiente = match ambiente_existente {
                     Some(id) => id,
                     None => tx.inserir(Ambiente {
@@ -398,22 +637,23 @@ impl Sessao {
                 }))
             })
             .map_err(ErroEdicao::Projeto)?;
-        match recalcular_movel(&mut self.projeto, movel, &mut IdsAleatorios) {
-            Ok((_, registro_chapas)) => {
+        let resumo = match recalcular_movel(&mut self.projeto, movel, &mut IdsAleatorios) {
+            Ok((resumo, registro_chapas)) => {
                 if let Err(e) = registro.fundir(registro_chapas) {
                     self.desfazer_registro(&registro);
                     return Err(ErroEdicao::Projeto(e));
                 }
+                resumo
             }
             Err(e) => {
                 self.desfazer_registro(&registro);
                 return Err(ErroEdicao::Recalculo(e));
             }
-        }
+        };
         self.registrar_aplicado(&registro);
         self.historico.registrar(registro);
         self.invalidar_cena();
         self.selecao.selecionar_so(Item::Movel(movel));
-        Ok(movel)
+        Ok((movel, ResultadoDaEdicao { resumo }))
     }
 }

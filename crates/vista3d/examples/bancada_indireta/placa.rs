@@ -1,5 +1,11 @@
 //! A bancada da luz indireta para a **placa real** (B3a, N1): `bancada_indireta --placa-real`.
 //!
+//! **Qual placa.** `--adaptador programa` (o padrão) escolhe a placa como o **app** escolhe: os
+//! mesmos backends do modo automático do Slint (`backends_do_slint`, sem o GL), a preferência de
+//! energia `None` (ou `WGPU_POWER_PREF`) e `WGPU_ADAPTER_NAME` primeiro. `baixo` (a integrada) e
+//! `alto` (a dedicada) medem a outra placa de um notebook híbrido. O relatório diz, em qualquer
+//! modo, qual placa o app escolheria e se a rodada mediu essa mesma.
+//!
 //! Mede, em 1080p (ou no tamanho pedido), na cozinha e no apartamento, **com o G-buffer da vista**
 //! (o caminho que o app usa: `Renderizador` com a câmera parada, não o raio da câmera):
 //!
@@ -9,7 +15,10 @@
 //!    envio da BVH);
 //! 3. o **custo de GPU por passada** pela consulta de tempo, se a placa tem;
 //! 4. uma **simulação do laço de 60 Hz** pelo `Renderizador`: quadros com a câmera parada, um por
-//!    intervalo da tela, no máximo dois em voo (como a fila de apresentação do Slint). Para cada
+//!    intervalo da tela, no máximo dois comandos em voo (parecido com a fila do Slint, que pede
+//!    latência 2, mas **sem** Fifo de verdade: os intervalos só espaçam o começo dos quadros, não a
+//!    exibição). Os números **com** timestamp não dependem disso; os **sem** timestamp mostram a
+//!    política de parede numa fila parecida, não idêntica, à do app. Para cada
 //!    quadro: o tempo de parede, o lote escolhido, as amostras acumuladas e a origem da medida; no
 //!    fim, as amostras por segundo e quantos ms leva para chegar a 64 e a 1024 amostras. Roda duas
 //!    vezes: com a consulta de tempo e **sem ela** (a política de parede, que é a que vale numa
@@ -24,7 +33,10 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use vista3d::abertura::{DispositivoAberto, abrir_dispositivo};
+use vista3d::abertura::{
+    DispositivoAberto, Identidade, RelacaoComOPrograma, abrir_dispositivo, backends_do_slint,
+    escolher_adaptador, preferencia_de_energia, preferencia_do_programa, relacao_com_o_programa,
+};
 use vista3d::realista::OrigemDaMedida;
 use vista3d::realista::indireta::gpu::CaminhoGpu;
 use vista3d::realista::indireta::orcamento::{ORCAMENTO_MS, mediana, percentil};
@@ -62,6 +74,8 @@ fn v(x: f64, casas: usize) -> String {
 
 fn instancia(backend: Option<&str>) -> Result<wgpu::Instance, String> {
     let mut d = wgpu::InstanceDescriptor::new_without_display_handle_from_env();
+    // Sem `--backend`, os mesmos backends do modo automático do Slint (sem o GL).
+    d.backends = backends_do_slint(d.backends);
     if let Some(b) = backend {
         d.backends = match b.to_lowercase().as_str() {
             "dx12" | "d3d12" => wgpu::Backends::DX12,
@@ -76,6 +90,43 @@ fn instancia(backend: Option<&str>) -> Result<wgpu::Instance, String> {
         };
     }
     Ok(wgpu::Instance::new(d))
+}
+
+/// A placa que o programa escolheria nesta máquina (os backends do Slint, a preferência
+/// `WGPU_POWER_PREF` ou nenhuma, `WGPU_ADAPTER_NAME`), independente do `--backend` da rodada.
+struct DoPrograma {
+    info: wgpu::AdapterInfo,
+    backends: wgpu::Backends,
+    preferencia: wgpu::PowerPreference,
+}
+
+fn adaptador_do_programa() -> Option<DoPrograma> {
+    let mut d = wgpu::InstanceDescriptor::new_without_display_handle_from_env();
+    d.backends = backends_do_slint(d.backends);
+    let backends = d.backends;
+    let inst = wgpu::Instance::new(d);
+    let preferencia = preferencia_do_programa();
+    let adaptador = escolher_adaptador(&inst, preferencia).ok()?;
+    Some(DoPrograma {
+        info: adaptador.get_info(),
+        backends,
+        preferencia,
+    })
+}
+
+/// Os backends de verdade de uma máscara, por extenso (sem o `NOOP` e o `BROWSER_WEBGPU`).
+fn nomes_dos_backends(b: wgpu::Backends) -> String {
+    [
+        (wgpu::Backends::VULKAN, "Vulkan"),
+        (wgpu::Backends::DX12, "DX12"),
+        (wgpu::Backends::METAL, "Metal"),
+        (wgpu::Backends::GL, "GL"),
+    ]
+    .iter()
+    .filter(|(m, _)| b.contains(*m))
+    .map(|(_, n)| *n)
+    .collect::<Vec<_>>()
+    .join(" + ")
 }
 
 /// O que cada quadro da simulação registrou.
@@ -117,7 +168,8 @@ fn esperar_ate(alvo: Instant) {
     }
 }
 
-/// O laço do app com a câmera parada: um quadro por intervalo da tela, no máximo 2 em voo.
+/// O laço do app com a câmera parada: um quadro por intervalo da tela, no máximo 2 comandos em voo
+/// (o quadro `k` só começa com o `k - 2` terminado, como na latência 2 do Slint, mas sem Fifo).
 #[allow(clippy::too_many_arguments)]
 fn laco(
     r: &mut Renderizador,
@@ -163,7 +215,9 @@ fn laco(
             }
         }
         em_voo.push_back(marca);
-        if em_voo.len() > 2
+        // Com o quadro `k` enviado, o `k - 1` ainda pode estar na GPU e o `k - 2` já terminou: a CPU
+        // fica no máximo 2 quadros à frente (era 3, o que exagerava a oscilação da política).
+        if em_voo.len() > 1
             && let Some(velho) = em_voo.pop_front()
         {
             let _ = aberto.dispositivo.poll(wgpu::PollType::Wait {
@@ -450,15 +504,23 @@ pub fn executar(s: &mut Saida, args: &Args) -> Result<(), String> {
         std::thread::available_parallelism().map_or(0, std::num::NonZero::get),
         env!("CARGO_PKG_VERSION")
     );
+    let preferencia = preferencia_de_energia(&args.adaptador)?;
     linha!(
         s,
-        "Criando o dispositivo de GPU (sem janela), como o programa o abre ..."
+        "Modo do adaptador: {} ({:?}){}",
+        args.adaptador,
+        preferencia,
+        if args.adaptador == "programa" {
+            " = a preferência com que o programa abre a placa"
+        } else {
+            " = NÃO é a escolha do programa: mede a placa que esta opção pede"
+        }
+    );
+    linha!(
+        s,
+        "Criando o dispositivo de GPU (sem janela), com a máscara de backends do Slint ..."
     );
     let inst = instancia(args.backend.as_deref())?;
-    let preferencia = match args.adaptador.as_str() {
-        "baixo" => wgpu::PowerPreference::LowPower,
-        _ => wgpu::PowerPreference::HighPerformance,
-    };
     let todos: Vec<String> = pollster::block_on(inst.enumerate_adapters(wgpu::Backends::all()))
         .iter()
         .map(|a| {
@@ -468,6 +530,7 @@ pub fn executar(s: &mut Saida, args: &Args) -> Result<(), String> {
         .collect();
     let aberto = abrir_dispositivo(inst, preferencia).map_err(|e| e.to_string())?;
     let info = aberto.adaptador.get_info();
+    let do_programa = adaptador_do_programa();
     linha!(s, "");
     linha!(
         s,
@@ -485,6 +548,44 @@ pub fn executar(s: &mut Saida, args: &Args) -> Result<(), String> {
         info.device
     );
     linha!(s, "Adaptadores vistos: {}", todos.join("; "));
+    let programa_escolheria = match &do_programa {
+        Some(p) => {
+            let id = Identidade::from(&info);
+            let relacao = match relacao_com_o_programa(&id, &Identidade::from(&p.info)) {
+                RelacaoComOPrograma::Igual => {
+                    "esta rodada mede a MESMA placa e o MESMO backend: vale como o programa roda"
+                }
+                RelacaoComOPrograma::OutroBackend => {
+                    "esta rodada mede a mesma placa em OUTRO backend (o programa usa um só; ver o outro relatório)"
+                }
+                RelacaoComOPrograma::OutraPlaca => {
+                    "esta rodada mede OUTRA placa: NÃO diz como o programa roda nesta máquina (veja a rodada `programa`)"
+                }
+            };
+            linha!(
+                s,
+                "O PROGRAMA ESCOLHERIA: {} | tipo {:?} | backend {:?} (backends do Slint: {}, preferência de energia {:?}, WGPU_ADAPTER_NAME {})",
+                p.info.name,
+                p.info.device_type,
+                p.info.backend,
+                nomes_dos_backends(p.backends),
+                p.preferencia,
+                std::env::var("WGPU_ADAPTER_NAME").unwrap_or_else(|_| "não definido".into())
+            );
+            linha!(s, "  {relacao}");
+            format!(
+                "o programa escolheria {} ({:?})",
+                p.info.name, p.info.backend
+            )
+        }
+        None => {
+            linha!(
+                s,
+                "O PROGRAMA ESCOLHERIA: não foi possível abrir uma instância nos backends do Slint para simular a escolha"
+            );
+            "não foi possível simular a escolha do programa".to_string()
+        }
+    };
     let lim = aberto.dispositivo.limits();
     linha!(
         s,
@@ -571,9 +672,10 @@ pub fn executar(s: &mut Saida, args: &Args) -> Result<(), String> {
     linha!(s, "== RESUMO ==");
     linha!(
         s,
-        "{} | {:?} | orçamento por quadro {} ms de GPU",
+        "{} | {:?} | modo do adaptador {} | {programa_escolheria} | orçamento por quadro {} ms de GPU",
         info.name,
         info.backend,
+        args.adaptador,
         v(ORCAMENTO_MS, 0)
     );
     for l in &resumo {
@@ -590,10 +692,11 @@ pub fn executar(s: &mut Saida, args: &Args) -> Result<(), String> {
 /// Grava o relatório (com BOM de UTF-8, para o Bloco de Notas antigo do Windows abrir os acentos).
 pub fn gravar(args: &Args, texto: &str) {
     let nome = format!(
-        "relatorio-bancada-indireta{}.txt",
+        "relatorio-bancada-indireta{}-{}.txt",
         args.backend
             .as_deref()
-            .map_or(String::new(), |b| format!("-{}", b.to_lowercase()))
+            .map_or(String::new(), |b| format!("-{}", b.to_lowercase())),
+        args.adaptador.trim().to_lowercase()
     );
     let destino = args.relatorio.clone().unwrap_or_else(|| {
         std::env::current_exe()

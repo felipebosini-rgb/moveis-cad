@@ -26,11 +26,14 @@
 //!                        medidas (BVH da CPU, taxa da CPU, PNG)
 //!   --backend B          dx12, vulkan, gl ou metal (só a bancada da placa real; equivale a
 //!                        `WGPU_BACKEND`, mas dá erro se o nome for desconhecido)
-//!   --adaptador A        alto (padrão) ou baixo: a preferência de energia (ou `WGPU_ADAPTER_NAME`)
+//!   --adaptador A        programa (padrão), baixo ou alto. `programa` abre a placa como o app abre
+//!                        (backends do Slint, preferência de energia nenhuma, `WGPU_ADAPTER_NAME`);
+//!                        `baixo` é a integrada primeiro, `alto` a dedicada primeiro. O relatório
+//!                        diz qual placa o app escolheria e se a rodada mediu essa
 //!   --hz N               a tela simulada (padrão 60)
 //!   --limite-s N         o máximo de segundos de cada laço (padrão 90)
-//!   --relatorio ARQ      onde gravar o relatório (padrão: `relatorio-bancada-indireta[-backend].txt`
-//!                        ao lado do executável)
+//!   --relatorio ARQ      onde gravar o relatório (padrão:
+//!                        `relatorio-bancada-indireta[-backend]-adaptador.txt` ao lado do executável)
 //!   --pausa              espera Enter no fim (duplo clique no Windows)
 //!   --gpu                faz o mesmo no compute da GPU (a que o programa abriria: `WGPU_ADAPTER_NAME`
 //!                        escolhe; sem placa, o lavapipe): amostras/s, memória e, com `--salvar`, os PNG
@@ -106,7 +109,7 @@ fn ler_args() -> Args {
         gpu: false,
         placa_real: false,
         backend: None,
-        adaptador: "alto".into(),
+        adaptador: "programa".into(),
         hz: 60.0,
         limite_s: 90.0,
         relatorio: None,
@@ -240,10 +243,10 @@ fn cenarios(args: &Args, quais: &str) -> Vec<Cenario> {
 
 /// Abre o dispositivo como o programa abre (com compute) e diz qual placa é.
 fn abrir_a_gpu() -> Option<DispositivoAberto> {
-    let instancia = vista3d::wgpu::Instance::new(
-        vista3d::wgpu::InstanceDescriptor::new_without_display_handle_from_env(),
-    );
-    match abrir_dispositivo(instancia, vista3d::wgpu::PowerPreference::HighPerformance) {
+    let mut d = vista3d::wgpu::InstanceDescriptor::new_without_display_handle_from_env();
+    d.backends = vista3d::abertura::backends_do_slint(d.backends);
+    let instancia = vista3d::wgpu::Instance::new(d);
+    match abrir_dispositivo(instancia, vista3d::abertura::preferencia_do_programa()) {
         Ok(a) if a.decisao.indireta_disponivel() => {
             let i = a.adaptador.get_info();
             println!("GPU: {} ({:?}, {:?})", i.name, i.device_type, i.backend);

@@ -113,13 +113,14 @@
 //! O manifesto guarda a versão ([`modelo::VERSAO_FORMATO`] ao gravar). Versões antigas são
 //! convertidas ao abrir ([`conversao::CONVERSOES`]); versão mais nova que a do programa é
 //! recusada ([`ErroPacote::VersaoMaisNova`]). Um arquivo real de cada versão fica guardado em
-//! `tests/dados/` (`exemplo-v1.axarq`, `exemplo-v2.axarq`, `exemplo-v3.axarq`, `exemplo-v4.axarq`) e nunca é
-//! regravado (o da versão 4 é `exemplo-v4.axarq`). A conversão 1 → 2 acrescenta os objetos de
-//! construção do Modo Arquitetura; a 2 → 3 troca o `conteudo` (texto opaco) do desenho 2D pelo
-//! `documento` do CAD 2D, guardando o texto antigo, se havia, em `legado_texto`; a 3 → 4
-//! acrescenta as tabelas de vistas nomeadas e de pranchas (vazias). Um arquivo da versão 1 passa
-//! pelas três. Um arquivo da versão 4 aberto por programa que só conhece até a 3 é recusado com
-//! esse aviso, sem tocar no arquivo.
+//! `tests/dados/` (`exemplo-v1.axarq` até `exemplo-v5.axarq`) e nunca é regravado. A conversão
+//! 1 → 2 acrescenta os objetos de construção do Modo Arquitetura; a 2 → 3 troca o `conteudo`
+//! (texto opaco) do desenho 2D pelo `documento` do CAD 2D, guardando o texto antigo, se havia,
+//! em `legado_texto`; a 3 → 4 acrescenta as tabelas de vistas nomeadas e de pranchas (vazias);
+//! a 4 → 5 põe a lista `trechos` nas receitas dos móveis (a caixa, o interior e as frentes de
+//! antes viram o trecho A), no projeto e nas alterações do diário (`meta` e `moveis`). Um
+//! arquivo da versão 1 passa por todas elas. Um arquivo da versão 5 aberto por programa que só
+//! conhece até a 4 é recusado com esse aviso, sem tocar no arquivo.
 //!
 //! # Recursos
 //!

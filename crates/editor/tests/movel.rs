@@ -1966,3 +1966,55 @@ fn operacao_por_no_acha_o_trecho_pelo_no() {
     assert_eq!((pa.trecho, pa.largura), (0, Medida::de_decimos(8000)));
     assert!(editor::movel::parametros_do_trecho(s.projeto(), m, 2).is_none());
 }
+
+#[test]
+fn com_a_elevacao_no_b_o_painel_mostra_e_edita_o_b_e_o_a_fica_igual() {
+    let (mut s, m) = com_balcao_de_dois_trechos();
+    let chapa_b = chapas_do_trecho(s.projeto(), m, 1)[0].0;
+    s.selecionar_chapa(m, chapa_b);
+    assert!(s.entrar_na_edicao_do_movel());
+    assert!(s.escolher_trecho_da_elevacao(1));
+    // O que o painel mostra é o B, e o `p.trecho` que ele manda nas ações é o mesmo.
+    let p = s.parametros_do_movel(m).unwrap();
+    assert_eq!((p.trecho, p.largura), (1, Medida::de_decimos(6000)));
+    let a_antes = movel_receita(&s, m).trechos[0].clone();
+    let chapas_a_antes = chapas_do_trecho(s.projeto(), m, 0);
+
+    // Largura nova.
+    s.editar_movel(
+        m,
+        EdicaoDoMovel::Dimensoes {
+            trecho: p.trecho,
+            largura: Some(Medida::de_decimos(5000)),
+            altura: None,
+            profundidade: None,
+        },
+    )
+    .unwrap();
+    let r = movel_receita(&s, m);
+    assert_eq!(r.trechos[1].caixa.largura, Medida::de_decimos(5000));
+    assert_eq!(r.trechos[0], a_antes);
+    assert_eq!(chapas_do_trecho(s.projeto(), m, 0), chapas_a_antes);
+
+    // Lateral à vista: o par é montado com os valores do B e grava no B.
+    let [esq, dir] = p.lateral_a_vista;
+    s.editar_movel(
+        m,
+        EdicaoDoMovel::LateralAVista {
+            trecho: p.trecho,
+            esquerda: !esq,
+            direita: dir,
+        },
+    )
+    .unwrap();
+    let r = movel_receita(&s, m);
+    assert_eq!(r.trechos[0], a_antes);
+    assert_eq!(
+        s.parametros_do_movel(m).unwrap().lateral_a_vista,
+        [!esq, dir]
+    );
+    // Na elevação do A, o painel volta a mostrar o A (800), sem a lateral mudada.
+    assert!(s.escolher_trecho_da_elevacao(0));
+    let pa = s.parametros_do_movel(m).unwrap();
+    assert_eq!((pa.trecho, pa.largura), (0, Medida::de_decimos(8000)));
+}

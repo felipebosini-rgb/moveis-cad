@@ -44,6 +44,7 @@ use crate::realista::indireta::gpu::{
 use crate::realista::indireta::{
     FontesDeLuz, LARGURA_DO_CEU, OpcoesBvh, OpcoesCaminho, ReconstrutorDaBvh,
 };
+use crate::realista::opcoes::ResolucaoDaIndireta;
 use crate::simplificacao::NiveisDaCena;
 
 pub use crate::realista::indireta::orcamento::{
@@ -57,6 +58,67 @@ use crate::realista::indireta::orcamento::{
 };
 use std::sync::mpsc;
 use std::time::Instant;
+
+/// Bytes do uniforme de `compor.wgsl` (`a`, `b`, `c` e a matriz `inv_vp`).
+const TAMANHO_DO_UNIFORME_DA_COMPOSICAO: u64 = 112;
+/// Quantos pixels do alvo a distância ao plano pode valer na reconstrução guiada da meia resolução
+/// (o peso é **cheio** até a metade disso e **zera** na tolerância, ver `compor.wgsl`). A distância
+/// é medida contra o PLANO do pixel, que é exata para superfície plana a qualquer inclinação; a
+/// tolerância só serve a curvas, relevo e à precisão da profundidade. Com 3 (era 6, revisão do
+/// PR 55), uma porta 18 mm à frente do corpo do armário, a 5 m em 1080p (4 pegadas), não passa luz.
+pub(super) const TOLERANCIA_DO_PLANO_EM_PIXELS: f32 = 3.0;
+
+/// O pipeline da composição para o teste sintético (a vista usa o mesmo, criado na thread).
+#[cfg(feature = "exemplos")]
+pub(super) fn pipeline_de_compor(
+    device: &wgpu::Device,
+    formato_hdr: wgpu::TextureFormat,
+) -> PipelineCompor {
+    RenderRealista::pipeline_de_compor(device, formato_hdr)
+}
+
+/// Escreve o uniforme da composição (o mesmo para a vista e para o teste sintético).
+#[allow(clippy::too_many_arguments)]
+pub(super) fn escrever_parametros_da_composicao(
+    queue: &wgpu::Queue,
+    uniformes: &wgpu::Buffer,
+    alvo: (u32, u32),
+    acumulador: (u32, u32),
+    meia: bool,
+    exposicao: f32,
+    peso: f32,
+    amostras: u32,
+    tolerancia: f32,
+    recorte_para_o_mundo: &crate::matematica::Mat4,
+) {
+    let mut params = [0f32; 28];
+    params[..12].copy_from_slice(&[
+        alvo.0 as f32,
+        alvo.1 as f32,
+        exposicao,
+        peso,
+        1.0 / amostras.max(1) as f32,
+        1.0,
+        0.0,
+        0.0,
+        f32::from(u8::from(meia)),
+        acumulador.0 as f32,
+        acumulador.1 as f32,
+        tolerancia,
+    ]);
+    params[12..].copy_from_slice(&crate::matematica::para_f32(recorte_para_o_mundo));
+    queue.write_buffer(uniformes, 0, bytemuck::cast_slice(&params));
+}
+
+/// A inversa da `vp` da fase A, relativa à origem da vista (o que o G-buffer e a reconstrução
+/// precisam para achar a posição de um pixel a partir da profundidade).
+fn recorte_para_o_mundo(c: &ContextoRealista<'_>) -> crate::matematica::Mat4 {
+    let vp = c.na_janela(
+        &c.camera
+            .matriz_visao_projecao_relativa(c.origem, c.aspecto()),
+    );
+    inversa(&vp).unwrap_or(crate::matematica::IDENTIDADE)
+}
 
 /// Formato do G-buffer.
 // A tabela de luzes da GPU guarda tudo o que `preparar_com_limiar` deixa (o aviso de luzes cortadas
@@ -208,10 +270,10 @@ pub(in crate::realista) struct AlvosIndireta {
     pub gb_b: wgpu::Texture,
 }
 
-struct PipelineCompor {
-    layout: wgpu::BindGroupLayout,
-    pipeline: wgpu::RenderPipeline,
-    uniformes: wgpu::Buffer,
+pub(super) struct PipelineCompor {
+    pub(super) layout: wgpu::BindGroupLayout,
+    pub(super) pipeline: wgpu::RenderPipeline,
+    pub(super) uniformes: wgpu::Buffer,
 }
 
 /// O que a composição usou no último quadro.
@@ -225,7 +287,7 @@ struct UltimaComposicao {
 }
 
 /// Convertida de `f16` (IEEE 754 meia precisão) para `f32`.
-fn meia_para_f32(bits: u16) -> f32 {
+pub(super) fn meia_para_f32(bits: u16) -> f32 {
     let sinal = if bits & 0x8000 != 0 { -1.0f32 } else { 1.0 };
     let expoente = i32::from((bits >> 10) & 0x1f);
     let mantissa = f32::from(bits & 0x3ff);
@@ -264,6 +326,17 @@ pub struct ComposicaoLida {
     pub hdr: Vec<[f32; 4]>,
 }
 
+/// A composição que está nos alvos da vista (o HDR depois do vidro e a curva de tom): o que
+/// valeu para ela. Um quadro com tudo igual (a mesma chave, as mesmas amostras completas, o mesmo
+/// peso da mistura e a mesma exposição) dá a mesma imagem, e a vista a **reaproveita** em vez de
+/// refazer a composição, o vidro e o tom (P3 do B3 desempenho 2).
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct ComposicaoPronta {
+    chave: u64,
+    amostras: u32,
+    peso: f32,
+}
+
 /// Tudo da luz indireta que o renderizador guarda entre quadros.
 pub(in crate::realista) struct RecursosIndireta {
     /// Criado só quando a luz indireta é usada (o renderizador tira e devolve esta estrutura a
@@ -279,7 +352,23 @@ pub(in crate::realista) struct RecursosIndireta {
     com_niveis: bool,
     pub niveis: Option<Arc<NiveisDaCena>>,
     bvh: Option<BvhNaGpu>,
-    /// A BVH (e só ela): ausente, montando, pronta ou indisponível para esta cena.
+    /// Quantas etapas do reinício já foram feitas (0 = nenhuma; `EtapaDoReinicio::TODAS.len()` =
+    /// o reinício acabou). Zerado quando a chave do quadro muda.
+    etapas_feitas: usize,
+    /// O primeiro quadro que soma amostras depois do reinício já passou? Ele paga o que só se paga
+    /// uma vez (compilar o compute no driver, alocar o `parcial`): o intervalo até o quadro
+    /// seguinte não diz o custo de uma passada, e a vista não o conta como medida de parede (antes
+    /// do P7 esse era o próprio quadro do reinício, que também não contava).
+    ja_somou_depois_do_reinicio: bool,
+    /// O envio da BVH à placa, numa thread própria (B3 desempenho 2, P7): a BVH montada já chegou,
+    /// mas subir centenas de MiB (`create_buffer` mapeado + cópia) não pode segurar o quadro. O
+    /// quadro só pergunta se acabou. Largar o envio o cancela: a thread que ainda não começou a subir
+    /// não sobe (e solta a BVH da CPU), e a que já subiu solta os buffers ao ver o canal fechado.
+    envio_da_bvh: Option<EnvioDaBvh>,
+    /// Quantos envios da BVH a thread chegou a fazer de fato (só os testes: o cancelado não conta).
+    #[cfg(feature = "exemplos")]
+    envios_da_bvh_feitos: Arc<std::sync::atomic::AtomicU32>,
+    /// A BVH (e só ela): ausente, montando (inclui o envio), pronta ou indisponível para esta cena.
     pub fase: FaseDaBvh,
     /// Pipelines que o driver recusou no G-buffer ou na composição (vale para o dispositivo todo:
     /// só a opção desligada e ligada de novo, via [`liberar`](Self::liberar), tenta outra vez).
@@ -305,6 +394,8 @@ pub(in crate::realista) struct RecursosIndireta {
     estado_do_lote: EstadoDoLote,
     /// O teto de amostras do último quadro planejado.
     maximo: u32,
+    /// A resolução com que o acumulador atual foi criado (a composição precisa saber).
+    resolucao: ResolucaoDaIndireta,
     /// Quando a acumulação atual recomeçou (o reinício mais recente): a mistura com a fase A (M2)
     /// conta o tempo daqui.
     inicio_da_acumulacao: Option<Instant>,
@@ -327,6 +418,11 @@ pub(in crate::realista) struct RecursosIndireta {
     usar_timestamp: bool,
     /// Os parâmetros da última composição (para os testes).
     ultima_composicao: Option<UltimaComposicao>,
+    /// A composição que os alvos guardam agora, se ainda vale (ver [`ComposicaoPronta`]). Qualquer
+    /// quadro que não compõe (a câmera em movimento, a opção desligada) a invalida.
+    composicao_pronta: Option<ComposicaoPronta>,
+    /// Quantas vezes a composição foi refeita (compor, vidro e tom): para os testes e a bancada.
+    composicoes: u64,
     pub camera_parada: bool,
     pub estado: EstadoDaIndireta,
     /// Aviso já dado (não repete a cada quadro).
@@ -353,10 +449,23 @@ pub(in crate::realista) struct RecursosIndireta {
     /// espera por ela.
     #[cfg(feature = "exemplos")]
     atraso_da_compilacao_ms: u64,
+    /// Atraso artificial do envio da BVH (ms), só nos testes: prova que o quadro não espera por ele.
+    #[cfg(feature = "exemplos")]
+    atraso_do_envio_da_bvh_ms: u64,
     /// Força as faixas por passada (1 = passadas inteiras), só nos testes: compara o que as faixas
     /// somam com o que as passadas inteiras somam.
     #[cfg(feature = "exemplos")]
     faixas_forcadas: Option<u32>,
+    /// Fixa o tempo de parede entre quadros e a duração do callback (ms), só nos testes: sem a
+    /// consulta de tempo a política mede o custo pela parede, e a parede do lavapipe depende da
+    /// velocidade e da carga da máquina (I3 da revisão do PR 55). Os quadros que não valem como
+    /// medida (o primeiro, o que reiniciou) continuam sem parede.
+    #[cfg(feature = "exemplos")]
+    medidas_fixas_ms: Option<(f64, f64)>,
+    /// A thread do envio da BVH dá pânico, só nos testes: a vista não pode ficar em "montando" para
+    /// sempre (R10 da revisão do PR 55).
+    #[cfg(feature = "exemplos")]
+    panico_no_envio_da_bvh: bool,
 }
 
 /// O resultado da thread de compilação dos pipelines.
@@ -373,6 +482,14 @@ struct Compilacao {
     receptor: mpsc::Receiver<PipelinesProntos>,
 }
 
+/// O envio da BVH em curso: o receptor do resultado e a marca de que ele ainda interessa. A thread
+/// guarda só um `Weak` da marca: com o envio largado (troca de cena, luz desligada), ela vê que ninguém
+/// mais espera e nem começa a subir.
+struct EnvioDaBvh {
+    receptor: mpsc::Receiver<Result<BvhNaGpu, ErroDeEnvio>>,
+    _interessa: Arc<()>,
+}
+
 impl Default for RecursosIndireta {
     fn default() -> Self {
         RecursosIndireta {
@@ -383,6 +500,11 @@ impl Default for RecursosIndireta {
             com_niveis: false,
             niveis: None,
             bvh: None,
+            etapas_feitas: EtapaDoReinicio::TODAS.len(),
+            ja_somou_depois_do_reinicio: true,
+            envio_da_bvh: None,
+            #[cfg(feature = "exemplos")]
+            envios_da_bvh_feitos: Arc::new(std::sync::atomic::AtomicU32::new(0)),
             fase: FaseDaBvh::Ausente,
             falha_permanente: None,
             sem_espaco: None,
@@ -396,6 +518,7 @@ impl Default for RecursosIndireta {
             lotes_recentes: HistoricoDeLotes::default(),
             estado_do_lote: EstadoDoLote::default(),
             maximo: 0,
+            resolucao: ResolucaoDaIndireta::PADRAO,
             inicio_da_acumulacao: None,
             instante_do_quadro: None,
             inicio_do_quadro_anterior: None,
@@ -405,6 +528,8 @@ impl Default for RecursosIndireta {
             ms_da_mistura_fixos: None,
             usar_timestamp: true,
             ultima_composicao: None,
+            composicao_pronta: None,
+            composicoes: 0,
             camera_parada: false,
             estado: EstadoDaIndireta::Desligada,
             aviso_dado: None,
@@ -417,7 +542,13 @@ impl Default for RecursosIndireta {
             #[cfg(feature = "exemplos")]
             atraso_da_compilacao_ms: 0,
             #[cfg(feature = "exemplos")]
+            atraso_do_envio_da_bvh_ms: 0,
+            #[cfg(feature = "exemplos")]
             faixas_forcadas: None,
+            #[cfg(feature = "exemplos")]
+            medidas_fixas_ms: None,
+            #[cfg(feature = "exemplos")]
+            panico_no_envio_da_bvh: false,
         }
     }
 }
@@ -431,6 +562,7 @@ impl RecursosIndireta {
         self.cena_da_bvh = None;
         self.com_niveis = false;
         self.bvh = None;
+        self.envio_da_bvh = None;
         self.fase = FaseDaBvh::Ausente;
         self.faixas = 1;
         self.falha_permanente = None;
@@ -440,6 +572,7 @@ impl RecursosIndireta {
         self.acc = None;
         self.alvos = None;
         self.chave = None;
+        self.composicao_pronta = None;
         self.estado = EstadoDaIndireta::Desligada;
         self.aviso_dado = None;
         self.aviso_de_luzes = None;
@@ -496,6 +629,7 @@ impl RecursosIndireta {
         self.niveis = None;
         self.com_niveis = false;
         self.bvh = None;
+        self.envio_da_bvh = None;
         self.fase = FaseDaBvh::Ausente;
         self.fontes = None;
         self.soltar_alvos();
@@ -506,6 +640,7 @@ impl RecursosIndireta {
         self.alvos = None;
         self.acc = None;
         self.chave = None;
+        self.composicao_pronta = None;
         self.zerar_a_medida();
     }
 
@@ -535,18 +670,74 @@ impl RecursosIndireta {
     pub fn amostras(&self) -> u32 {
         self.acc.as_ref().map_or(0, |a| a.amostras)
     }
+
+    /// A imagem composta que os alvos guardam serve a este quadro? Sim se nada que entra nela mudou
+    /// desde a última composição: a mesma chave do quadro (câmera,
+    /// luzes, cena, tamanho, opções, e nela a exposição), as mesmas amostras **completas** (uma faixa
+    /// que não fecha amostra não muda a composição) e o mesmo peso da mistura com a fase A.
+    pub(super) fn a_composicao_serve(&self) -> bool {
+        let (Some(p), Some(chave)) = (self.composicao_pronta, self.chave) else {
+            return false;
+        };
+        let amostras = self.amostras();
+        let peso = peso_da_mistura(amostras, self.ms_da_mistura());
+        p.chave == chave && p.amostras == amostras && p.peso.to_bits() == peso.to_bits()
+    }
+
+    /// O quadro não pôde seguir o reinício (a luz indireta não valeu neste quadro): o que as
+    /// etapas feitas deixaram nos alvos (a profundidade, em especial) pode ter sido sobrescrito pela
+    /// fase A. O próximo quadro recomeça do zero.
+    pub(super) fn abandonar_o_reinicio_em_curso(&mut self) {
+        if self.etapas_feitas < EtapaDoReinicio::TODAS.len() {
+            self.chave = None;
+        }
+    }
+
+    /// Esquece a composição guardada: o quadro não compôs (a câmera em movimento, a opção
+    /// desligada...) e o HDR dos alvos já não é a imagem composta.
+    pub(super) fn esquecer_a_composicao(&mut self) {
+        self.composicao_pronta = None;
+    }
+}
+
+/// As três redesenhos da cena que o reinício pede, na ordem em que acontecem.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::realista) enum EtapaDoReinicio {
+    /// A fase A com o ambiente, antes do vidro; refaz também as sombras e o GTAO.
+    CacheA,
+    /// A fase A sem os dois termos de ambiente.
+    CacheB,
+    /// Normal, rugosidade, albedo e metálico do que a fase A desenhou.
+    GBuffer,
+}
+
+impl EtapaDoReinicio {
+    /// As etapas do reinício, em ordem.
+    pub(in crate::realista) const TODAS: [EtapaDoReinicio; 3] = [
+        EtapaDoReinicio::CacheA,
+        EtapaDoReinicio::CacheB,
+        EtapaDoReinicio::GBuffer,
+    ];
 }
 
 /// O que o desenho do quadro faz com a luz indireta.
 pub(in crate::realista) struct PlanoIndireta {
-    /// Refaz os caches, o G-buffer e zera o acumulador.
-    pub reiniciar: bool,
+    /// A etapa do reinício que este quadro faz (B3 desempenho 2, P7): o reinício redesenha a cena
+    /// três vezes (cache A, cache B, G-buffer) e, num quadro só, a parede passava de 2 s em
+    /// software; cada quadro faz uma etapa, e o quadro que a faz não soma amostras. `None` = quadro
+    /// de acumulação comum.
+    pub etapa: Option<EtapaDoReinicio>,
     /// O lote do quadro: passadas inteiras, ou **faixas** quando uma passada não cabe no orçamento
     /// (ver `faixas_por_passada`).
     pub passadas: u32,
     /// As linhas de amostra que o quadro soma (`passadas` × linhas de cada unidade, sem passar do
     /// que falta até o teto).
     pub linhas: u32,
+}
+
+/// Os rebatimentos do caminho de luz **na vista** (P2): a prévia usa menos que a referência.
+fn rebatimentos_da_vista(o: &OpcoesRealista) -> u32 {
+    o.rebatimentos_da_previa.clamp(1, 8)
 }
 
 /// A chave do quadro: tudo o que, ao mudar, reinicia a acumulação.
@@ -564,6 +755,9 @@ fn chave_do_quadro(
     // As luzes não estão nos globais (vão por textura).
     format!("{:?}", c.opcoes.luzes).hash(&mut h);
     c.opcoes.luz_indireta.hash(&mut h);
+    // O que muda o acumulado: a resolução e os rebatimentos (B3 desempenho 2).
+    c.opcoes.resolucao_da_indireta.hash(&mut h);
+    rebatimentos_da_vista(c.opcoes).hash(&mut h);
     h.finish()
 }
 
@@ -622,11 +816,39 @@ impl RenderRealista {
         self.indireta.atraso_da_compilacao_ms = ms;
     }
 
+    /// Só os testes: atraso artificial do envio da BVH à placa (thread própria).
+    #[cfg(feature = "exemplos")]
+    pub fn definir_atraso_do_envio_da_bvh_da_indireta(&mut self, ms: u64) {
+        self.indireta.atraso_do_envio_da_bvh_ms = ms;
+    }
+
     /// Só os testes: força as faixas por passada (`Some(1)` = passadas inteiras; `None` volta ao
     /// automático). Vale para a próxima amostra.
     #[cfg(feature = "exemplos")]
     pub fn forcar_as_faixas_da_indireta(&mut self, faixas: Option<u32>) {
         self.indireta.faixas_forcadas = faixas;
+    }
+
+    /// Só os testes: quantos envios da BVH a thread chegou a fazer (o cancelado a tempo não conta).
+    #[cfg(feature = "exemplos")]
+    pub fn envios_da_bvh_feitos_da_indireta(&self) -> u32 {
+        self.indireta
+            .envios_da_bvh_feitos
+            .load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// Só os testes: a thread do envio da BVH à placa dá pânico (vale para o envio que ainda não
+    /// começou).
+    #[cfg(feature = "exemplos")]
+    pub fn provocar_panico_no_envio_da_bvh_da_indireta(&mut self, provocar: bool) {
+        self.indireta.panico_no_envio_da_bvh = provocar;
+    }
+
+    /// Só os testes: fixa o tempo de parede entre quadros e a duração do callback (ms) que a política
+    /// do lote e das faixas lê (`None` volta ao relógio).
+    #[cfg(feature = "exemplos")]
+    pub fn fixar_as_medidas_de_parede_da_indireta(&mut self, medidas_ms: Option<(f64, f64)>) {
+        self.indireta.medidas_fixas_ms = medidas_ms;
     }
 
     /// Quanto a thread dos pipelines levou (ms), quando já terminou.
@@ -749,6 +971,14 @@ impl RenderRealista {
             .ok()
     }
 
+    /// Quantas vezes a vista refez a composição da luz indireta (compor, vidro e tom). Um quadro
+    /// parado que não ganha amostra completa nova reaproveita a imagem e não conta (P3). Para os
+    /// testes e a bancada.
+    #[cfg(feature = "exemplos")]
+    pub fn composicoes_da_indireta(&self) -> u64 {
+        self.indireta.composicoes
+    }
+
     pub(super) fn bytes_da_indireta(&self) -> u64 {
         self.indireta.bytes()
     }
@@ -776,6 +1006,8 @@ impl RenderRealista {
             r.versao_da_cena += 1;
             r.com_niveis = false;
             r.bvh = None;
+            // O envio da cena velha não vale mais (o receptor largado faz a thread soltar os buffers).
+            r.envio_da_bvh = None;
             r.chave = None;
             r.fase = FaseDaBvh::Montando;
             r.reconstrutor()
@@ -785,35 +1017,102 @@ impl RenderRealista {
         if r.fase != FaseDaBvh::Montando {
             return;
         }
+        // Um envio em curso: só espia. O quadro não espera a placa receber a BVH.
+        if let Some(envio) = r.envio_da_bvh.as_ref() {
+            match envio.receptor.try_recv() {
+                Ok(resultado) => {
+                    r.envio_da_bvh = None;
+                    self.receber_o_envio_da_bvh(r, cena, resultado);
+                }
+                Err(mpsc::TryRecvError::Empty) => {}
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    r.envio_da_bvh = None;
+                    r.fase = FaseDaBvh::Indisponivel("o envio da BVH à placa falhou".into());
+                }
+            }
+            return;
+        }
         let ocupado = r.reconstrutor().ocupado();
         if let Some(bvh) = r.reconstrutor().receber() {
-            let limites = LimitesDeEnvio::do_dispositivo(&self.device);
-            match BvhNaGpu::enviar(&self.device, &bvh, limites) {
-                Ok(g) => {
-                    r.bvh = Some(g);
-                    r.fase = FaseDaBvh::Pronta;
-                    r.chave = None;
+            let (envio, receptor) = mpsc::channel();
+            let interessa = Arc::new(());
+            let ainda_interessa = Arc::downgrade(&interessa);
+            #[cfg(feature = "exemplos")]
+            let feitos = Arc::clone(&r.envios_da_bvh_feitos);
+            let device = self.device.clone();
+            let limites = LimitesDeEnvio::do_dispositivo(&device);
+            #[cfg(feature = "exemplos")]
+            let atraso = r.atraso_do_envio_da_bvh_ms;
+            #[cfg(feature = "exemplos")]
+            let panico = r.panico_no_envio_da_bvh;
+            let tarefa = move || {
+                #[cfg(feature = "exemplos")]
+                if atraso > 0 {
+                    std::thread::sleep(std::time::Duration::from_millis(atraso));
                 }
-                Err(e) if e.pede_uma_bvh_menor() => {
-                    match se_nao_couber(r.niveis.is_some(), r.com_niveis) {
-                        SeNaoCouber::RefazerComNiveis => {
-                            r.com_niveis = true;
-                            let niveis = r.niveis.clone();
-                            r.reconstrutor().pedir(cena, niveis, OpcoesBvh::default());
-                        }
-                        SeNaoCouber::Desistir => {
-                            r.fase = FaseDaBvh::Indisponivel(if e.e_falta_de_memoria() {
-                                e.to_string()
-                            } else {
-                                format!("a cena não cabe na memória da placa ({e})")
-                            });
-                        }
-                    }
+                #[cfg(feature = "exemplos")]
+                if panico {
+                    panic!("pânico provocado no envio da BVH (só nos testes)");
                 }
-                Err(e) => r.fase = FaseDaBvh::Indisponivel(e.to_string()),
+                // A cena trocou (ou a opção foi desligada) enquanto esta thread esperava: não sobe.
+                if ainda_interessa.upgrade().is_none() {
+                    return;
+                }
+                #[cfg(feature = "exemplos")]
+                feitos.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                // Os escopos de erro do wgpu são por thread: `enviar` abre os seus aqui dentro.
+                let _ = envio.send(BvhNaGpu::enviar(&device, &bvh, limites));
+            };
+            match std::thread::Builder::new()
+                .name("envio-da-bvh-da-luz-indireta".into())
+                .spawn(tarefa)
+            {
+                Ok(_) => {
+                    r.envio_da_bvh = Some(EnvioDaBvh {
+                        receptor,
+                        _interessa: interessa,
+                    });
+                }
+                Err(e) => {
+                    r.fase =
+                        FaseDaBvh::Indisponivel(format!("não foi possível enviar a BVH ({e})"));
+                }
             }
         } else if !ocupado {
             r.fase = FaseDaBvh::Indisponivel("a BVH da cena não pôde ser montada".into());
+        }
+    }
+
+    /// O envio da BVH terminou: pronta, ou (se não coube) refaz com os níveis, ou desiste.
+    fn receber_o_envio_da_bvh(
+        &mut self,
+        r: &mut RecursosIndireta,
+        cena: Arc<CenaVista>,
+        resultado: Result<BvhNaGpu, ErroDeEnvio>,
+    ) {
+        match resultado {
+            Ok(g) => {
+                r.bvh = Some(g);
+                r.fase = FaseDaBvh::Pronta;
+                r.chave = None;
+            }
+            Err(e) if e.pede_uma_bvh_menor() => {
+                match se_nao_couber(r.niveis.is_some(), r.com_niveis) {
+                    SeNaoCouber::RefazerComNiveis => {
+                        r.com_niveis = true;
+                        let niveis = r.niveis.clone();
+                        r.reconstrutor().pedir(cena, niveis, OpcoesBvh::default());
+                    }
+                    SeNaoCouber::Desistir => {
+                        r.fase = FaseDaBvh::Indisponivel(if e.e_falta_de_memoria() {
+                            e.to_string()
+                        } else {
+                            format!("a cena não cabe na memória da placa ({e})")
+                        });
+                    }
+                }
+            }
+            Err(e) => r.fase = FaseDaBvh::Indisponivel(e.to_string()),
         }
     }
 
@@ -936,11 +1235,23 @@ impl RenderRealista {
         {
             r.soltar_alvos();
         }
+        // O acumulador: um pixel por pixel do quadro (`Cheia`) ou por bloco 2 x 2 (`Meia`). Trocar a
+        // resolução entre quadros o refaz (a chave também muda e zera a acumulação).
+        let resolucao = c.opcoes.resolucao_da_indireta;
+        let (aw, ah) = resolucao.tamanho_do_acumulador(c.largura, c.altura);
+        if r.acc
+            .as_ref()
+            .is_some_and(|a| (a.largura, a.altura) != (aw, ah))
+        {
+            r.acc = None;
+            r.chave = None;
+        }
+        r.resolucao = resolucao;
         if r.alvos.is_none() {
             let limites = LimitesDeEnvio::do_dispositivo(&self.device);
-            if AcumuladorGpu::bytes_de(c.largura, c.altura) > limites.maximo_por_binding() {
+            if AcumuladorGpu::bytes_de(aw, ah) > limites.maximo_por_binding() {
                 let e = ErroDeEnvio::NaoCabe {
-                    necessario: AcumuladorGpu::bytes_de(c.largura, c.altura),
+                    necessario: AcumuladorGpu::bytes_de(aw, ah),
                     limite: limites.maximo_por_binding(),
                 };
                 return self.sem_espaco_neste_tamanho(
@@ -962,7 +1273,7 @@ impl RenderRealista {
         }
         if r.acc.is_none() {
             let limites = LimitesDeEnvio::do_dispositivo(&self.device);
-            match AcumuladorGpu::novo(&self.device, c.largura, c.altura, limites) {
+            match AcumuladorGpu::novo(&self.device, aw, ah, limites) {
                 Ok(a) => {
                     r.acc = Some(a);
                     r.sem_memoria_para_faixas = false;
@@ -984,6 +1295,8 @@ impl RenderRealista {
         let chave = chave_do_quadro(g0, c, r.versao_da_cena, maximo);
         let reiniciar = r.chave != Some(chave);
         if reiniciar {
+            r.etapas_feitas = 0;
+            r.ja_somou_depois_do_reinicio = false;
             // Mais luzes válidas que a tabela da fase A (e a da GPU) guardam: só as mais intensas
             // contam, na fase A e na luz indireta. Conta as que entram na tabela (as inválidas
             // saem antes, em `preparar_com_limiar`). Avisa uma vez por quantidade.
@@ -1025,27 +1338,42 @@ impl RenderRealista {
             r.inicio_do_quadro_anterior = None;
             r.taxa = None;
         }
+        // Cada quadro do reinício faz uma etapa e não soma amostras (P7): ver `EtapaDoReinicio`.
+        let etapa = EtapaDoReinicio::TODAS.get(r.etapas_feitas).copied();
+        if etapa.is_some() {
+            r.etapas_feitas += 1;
+        }
+        let em_reinicio = etapa.is_some();
         // O intervalo entre este quadro e o anterior que acumulou (com o lote anterior no meio).
         let ms_desde_o_anterior = r
             .inicio_do_quadro_anterior
             .map(|i| agora.saturating_duration_since(i).as_secs_f64() * 1000.0);
-        r.inicio_do_quadro_anterior = (!reiniciar).then_some(agora);
+        r.inicio_do_quadro_anterior = (!em_reinicio).then_some(agora);
+        #[cfg(feature = "exemplos")]
+        let ms_desde_o_anterior = match (r.medidas_fixas_ms, ms_desde_o_anterior) {
+            (Some((parede, _)), Some(_)) => Some(parede),
+            _ => ms_desde_o_anterior,
+        };
         // Só agora o acumulador tem as amostras que valem para este quadro.
         entrada.amostras = r.amostras();
         entrada.mistura_completa = r.mistura_completa();
         r.estado = decidir(&entrada);
         let amostras = r.amostras();
         let usar_timestamp = r.usar_timestamp;
-        let altura = c.altura;
-        let pixels = u64::from(c.largura) * u64::from(c.altura);
+        // As faixas e o orçamento contam em linhas e pixels do **acumulador** (os da meia, se for o caso).
+        let altura = ah;
+        let pixels = u64::from(aw) * u64::from(ah);
         let linhas_feitas = r.acc.as_ref().map_or(0, |a| a.linhas_feitas);
         // As medidas, em **passadas inteiras** (o custo de uma passada).
         let (medidas, gpu_exato) = match r.caminho.as_ref() {
             Some(Ok(cam)) => {
                 cam.definir_uso_do_timestamp(usar_timestamp);
                 let gpu = cam.ms_por_passada_da_gpu();
+                let callback = cam.ultima_duracao_ms();
+                #[cfg(feature = "exemplos")]
+                let callback = r.medidas_fixas_ms.map_or(callback, |m| m.1);
                 (
-                    montar_medidas(reiniciar, gpu, cam.ultima_duracao_ms(), ms_desde_o_anterior),
+                    montar_medidas(em_reinicio, gpu, callback, ms_desde_o_anterior),
                     gpu,
                 )
             }
@@ -1121,7 +1449,7 @@ impl RenderRealista {
         };
         let plano_f = plano_de_faixas(altura, faixas_pedidas);
         // A unidade do lote mudou: os dois lotes e o teto da parede valem na unidade nova.
-        if plano_f.faixas != faixas_antes && !reiniciar {
+        if plano_f.faixas != faixas_antes && !em_reinicio {
             r.lotes_recentes.reescalar(faixas_antes, plano_f.faixas);
             r.estado_do_lote = r.estado_do_lote.reescalar(faixas_antes, plano_f.faixas);
         }
@@ -1138,7 +1466,7 @@ impl RenderRealista {
         // A parede de agora mostra o lote de dois quadros atrás (fila do Slint): é por ele que se
         // divide o diagnóstico (N6).
         let na_parede = r.lotes_recentes.na_parede();
-        let (passadas, origem) = if restantes == 0 {
+        let (passadas, origem) = if restantes == 0 || em_reinicio {
             (0, r.diagnostico.origem)
         } else {
             let l = escolher_lote(&por_faixa, restantes, anterior, r.estado_do_lote);
@@ -1153,13 +1481,17 @@ impl RenderRealista {
             linhas_feitas,
             altura,
         );
+        if linhas > 0 && !r.ja_somou_depois_do_reinicio {
+            r.ja_somou_depois_do_reinicio = true;
+            r.inicio_do_quadro_anterior = None;
+        }
         // As amostras por segundo do lote anterior, no intervalo que ele ocupou.
         if let Some(taxa) =
             parede.and_then(|w| amostras_por_segundo_em_faixas(na_parede, plano_f.faixas, w))
         {
             r.taxa = Some(suavizar(r.taxa, taxa));
         }
-        if restantes == 0 {
+        if restantes == 0 || em_reinicio {
             r.taxa = None;
         }
         r.diagnostico = DiagnosticoDaIndireta {
@@ -1173,7 +1505,7 @@ impl RenderRealista {
             faixas_por_passada: plano_f.faixas,
         };
         Some(PlanoIndireta {
-            reiniciar,
+            etapa,
             passadas,
             linhas,
         })
@@ -1411,6 +1743,7 @@ impl RenderRealista {
                 tex(2),
                 tex(3),
                 tex(4),
+                tex(6),
                 wgpu::BindGroupLayoutEntry {
                     binding: 5,
                     visibility: wgpu::ShaderStages::FRAGMENT,
@@ -1455,7 +1788,7 @@ impl RenderRealista {
         });
         let uniformes = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("realista compor uniformes"),
-            size: 32,
+            size: TAMANHO_DO_UNIFORME_DA_COMPOSICAO,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
@@ -1496,16 +1829,11 @@ impl RenderRealista {
         let v_b = alvos
             .gb_b
             .create_view(&wgpu::TextureViewDescriptor::default());
-        let identidade = crate::matematica::IDENTIDADE;
-        let vp = c.na_janela(
-            &c.camera
-                .matriz_visao_projecao_relativa(c.origem, c.aspecto()),
-        );
         let g = GBufferGpu {
             profundidade: v_prof,
             normal_rugosidade: &v_a,
             base_metalico: &v_b,
-            recorte_para_o_mundo: inversa(&vp).unwrap_or(identidade),
+            recorte_para_o_mundo: recorte_para_o_mundo(c),
             origem_da_vista: c.origem,
             olho: [
                 f64::from(g0.olho[0]),
@@ -1518,11 +1846,17 @@ impl RenderRealista {
                 f64::from(g0.para_olho[1]),
                 f64::from(g0.para_olho[2]),
             ],
-        };
-        let cfg = ConfigGpu {
             largura: c.largura,
             altura: c.altura,
-            opcoes: OpcoesCaminho::default(),
+            fator: r.resolucao.fator(),
+        };
+        let cfg = ConfigGpu {
+            largura: acc.largura,
+            altura: acc.altura,
+            opcoes: OpcoesCaminho {
+                rebatimentos: rebatimentos_da_vista(c.opcoes),
+                ..OpcoesCaminho::default()
+            },
             demodular: true,
         };
         if let Err(e) =
@@ -1548,6 +1882,7 @@ impl RenderRealista {
     pub(super) fn compor_indireta(
         &self,
         r: &mut RecursosIndireta,
+        c: &ContextoRealista<'_>,
         enc: &mut wgpu::CommandEncoder,
         destino: &wgpu::TextureView,
         v_prof: &wgpu::TextureView,
@@ -1569,23 +1904,24 @@ impl RenderRealista {
         else {
             return;
         };
-        let params: [f32; 8] = [
-            alvos.largura as f32,
-            alvos.altura as f32,
+        escrever_parametros_da_composicao(
+            &self.queue,
+            &pc.uniformes,
+            (alvos.largura, alvos.altura),
+            (acc.largura, acc.altura),
+            r.resolucao == ResolucaoDaIndireta::Meia,
             exposicao,
             peso,
-            1.0 / amostras.max(1) as f32,
-            1.0,
-            0.0,
-            0.0,
-        ];
-        self.queue
-            .write_buffer(&pc.uniformes, 0, bytemuck::cast_slice(&params));
+            amostras,
+            TOLERANCIA_DO_PLANO_EM_PIXELS,
+            &recorte_para_o_mundo(c),
+        );
         let vista = |t: &wgpu::Texture| t.create_view(&wgpu::TextureViewDescriptor::default());
-        let (va, vb, vgb) = (
+        let (va, vb, vgb, vga) = (
             vista(&alvos.cache_a),
             vista(&alvos.cache_b),
             vista(&alvos.gb_b),
+            vista(&alvos.gb_a),
         );
         let grupo = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("realista compor"),
@@ -1615,6 +1951,10 @@ impl RenderRealista {
                     binding: 5,
                     resource: acc.acc.as_entire_binding(),
                 },
+                wgpu::BindGroupEntry {
+                    binding: 6,
+                    resource: wgpu::BindingResource::TextureView(&vga),
+                },
             ],
         });
         let mut p = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -1636,6 +1976,13 @@ impl RenderRealista {
         p.set_pipeline(&pc.pipeline);
         p.set_bind_group(0, &grupo, &[]);
         p.draw(0..3, 0..1);
+        drop(p);
+        r.composicoes += 1;
+        r.composicao_pronta = r.chave.map(|chave| ComposicaoPronta {
+            chave,
+            amostras,
+            peso,
+        });
     }
 }
 

@@ -59,3 +59,9 @@ required-features = ["exemplos"]
 [[test]]
 name = "indireta_vista_gpu"
 required-features = ["exemplos"]
+
+# A meia resolução da indireta (de ponta a ponta e a composição sintética) usa o Cornell de teste e
+# `compor_sintetico`, que só existem com `exemplos`.
+[[test]]
+name = "indireta_meia_gpu"
+required-features = ["exemplos"]

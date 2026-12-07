@@ -415,6 +415,9 @@ struct Preparada {
     segundos: f64,
     /// O quadro parado em que a luz indireta passou a poder acumular (ms).
     primeiro_parado_ms: f64,
+    /// Os `desenhar` do reinício (P7: uma etapa por quadro, sem amostra) até o primeiro quadro que
+    /// soma amostra, o primeiro dele incluído (ms).
+    reinicio_ms: Vec<f64>,
     /// A fase A fria: o primeiro quadro, com a câmera em movimento (ms).
     fase_a_ms: f64,
 }
@@ -461,6 +464,7 @@ fn preparar(
     };
     r.definir_camera_parada(true);
     let mut primeira_parada = PrimeiraParada::default();
+    let mut reinicio_ms = Vec::new();
     let primeiro_parado_ms = loop {
         let t_quadro = Instant::now();
         r.desenhar(camera, &opts, largura, altura);
@@ -473,7 +477,13 @@ fn preparar(
             vista3d::realista::EstadoDaIndireta::Indisponivel(m) => {
                 return Err(format!("A luz indireta está INDISPONÍVEL nesta cena: {m}"));
             }
-            _ => break t_quadro.elapsed().as_secs_f64() * 1000.0,
+            _ => {
+                // O reinício leva uma etapa por quadro: segue até o primeiro quadro que soma.
+                reinicio_ms.push(desenho_ms);
+                if r.amostras_indiretas() >= 1 || reinicio_ms.len() >= 12 {
+                    break reinicio_ms[0];
+                }
+            }
         }
         if Instant::now() > limite_bvh {
             return Err("A BVH não saiu em 300 s.".into());
@@ -485,6 +495,7 @@ fn preparar(
         primeira_parada,
         segundos: t.elapsed().as_secs_f64(),
         primeiro_parado_ms,
+        reinicio_ms,
         fase_a_ms,
     })
 }
@@ -515,6 +526,30 @@ fn bancada_da_cena(
     let mut opcoes = c.opcoes.clone();
     opcoes.luz_indireta = true;
     opcoes.amostras_indireta_maximas = 1024;
+    // As opções do app (a meia resolução e 2 rebatimentos) valem, a menos que a linha de comando
+    // peça outras: o relatório diz o que rodou.
+    if let Some(res) = args.resolucao_indireta {
+        opcoes.resolucao_da_indireta = res;
+    }
+    if let Some(n) = args.rebatimentos {
+        opcoes.rebatimentos_da_previa = n;
+    }
+    linha!(
+        s,
+        "luz indireta na vista: resolução {} ({}), rebatimentos da prévia {}{}",
+        opcoes.resolucao_da_indireta.nome(),
+        match opcoes.resolucao_da_indireta {
+            vista3d::realista::ResolucaoDaIndireta::Cheia => "1 caminho por pixel",
+            vista3d::realista::ResolucaoDaIndireta::Meia =>
+                "1 caminho por bloco de 2x2 pixels, reconstruído na composição com o G-buffer",
+        },
+        opcoes.rebatimentos_da_previa,
+        if args.resolucao_indireta.is_some() || args.rebatimentos.is_some() {
+            " (pedidos na linha de comando)"
+        } else {
+            " (o padrão do app)"
+        }
+    );
     let cena = Arc::new(c.cena);
     // `AXIORDOS_FAIXAS_INDIRETA=N` força N faixas por passada (1 = passadas inteiras, como antes do
     // B3): serve para separar o custo do shader do custo de dividir a passada.
@@ -583,8 +618,18 @@ fn bancada_da_cena(
     linha!(s, "{}", prep.primeira_parada.texto());
     linha!(
         s,
-        "primeiro quadro parado depois disso (reinício: G-buffer, composição, envio da BVH e a 1ª faixa ou passada): {} ms",
+        "primeiro quadro parado depois disso (1ª etapa do reinício, o cache A): {} ms",
         v(prep.primeiro_parado_ms, 0)
+    );
+    linha!(
+        s,
+        "reinício em etapas (um redesenho da cena por quadro; o último quadro já soma amostra): {} quadros, `desenhar` de cada um: {} ms",
+        prep.reinicio_ms.len(),
+        prep.reinicio_ms
+            .iter()
+            .map(|m| v(*m, 0))
+            .collect::<Vec<_>>()
+            .join(" | ")
     );
     if let Some(m) = prep.r.memoria_realista() {
         linha!(

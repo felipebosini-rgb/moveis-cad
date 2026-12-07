@@ -461,7 +461,10 @@ impl Prancha {
 // ---------------------------------------------------------------------------------------
 
 /// As vistas que a prancha mostra, pela primeira vez em que cada uma aparece nas janelas
-/// (com a escala delas). Janela sem vista, ou com vista que não existe, não conta.
+/// (com a escala delas). Conta o que a montagem da prancha desenha: só a **folha aberta** do
+/// desenho (a `folha_ativa`, ou a primeira), e nela só as janelas **ligadas** que não são a
+/// janela 1 (a da própria folha). Janela sem vista, desligada, de outra folha, ou com vista que
+/// não existe, não conta.
 pub fn vistas_da_prancha(
     projeto: VistaProjeto<'_>,
     prancha: Id<Prancha>,
@@ -470,18 +473,27 @@ pub fn vistas_da_prancha(
     let Some((_, desenho)) = projeto.desenho_da_prancha(prancha) else {
         return vistas;
     };
-    for folha in &desenho.documento.folhas {
-        for entidade in &folha.entidades {
-            let Forma2D::Janela(janela) = &entidade.forma else {
-                continue;
-            };
-            let Some(id) = janela.vista else { continue };
-            let Some(vista) = projeto.obter(id) else {
-                continue;
-            };
-            if !vistas.iter().any(|(v, _)| *v == id) {
-                vistas.push((id, vista.escala));
-            }
+    let documento = &desenho.documento;
+    let Some(folha) = documento
+        .folha_ativa
+        .and_then(|i| documento.folhas.get(i))
+        .or_else(|| documento.folhas.first())
+    else {
+        return vistas;
+    };
+    for entidade in &folha.entidades {
+        let Forma2D::Janela(janela) = &entidade.forma else {
+            continue;
+        };
+        if janela.numero == 1 || janela.estado == 0 {
+            continue;
+        }
+        let Some(id) = janela.vista else { continue };
+        let Some(vista) = projeto.obter(id) else {
+            continue;
+        };
+        if !vistas.iter().any(|(v, _)| *v == id) {
+            vistas.push((id, vista.escala));
         }
     }
     vistas

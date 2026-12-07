@@ -238,7 +238,14 @@ pub(super) fn desenhar(
             }
         }
         ModeloDoCarimbo::Bloco { nome } => {
-            carimbo_de_bloco(&mut b, prancha, &valores, nome, x1, y0, &mut avisos);
+            carimbo_de_bloco(
+                &mut b,
+                prancha,
+                &valores,
+                nome,
+                [x0, y0, x1, y1],
+                &mut avisos,
+            );
         }
     }
     Moldura {
@@ -332,10 +339,10 @@ fn carimbo_de_bloco(
     prancha: &Prancha,
     valores: &[(CampoAutomatico, String)],
     nome: &str,
-    x1: f64,
-    y0: f64,
+    area_util: [f64; 4],
     avisos: &mut Vec<(super::CodigoDoAvisoDaPrancha, String)>,
 ) {
+    let [x0, y0, x1, y1] = area_util;
     let Some(bloco) = b.doc.bloco(nome).cloned() else {
         avisos.push((
             super::CodigoDoAvisoDaPrancha::CarimboSemBloco,
@@ -365,6 +372,21 @@ fn carimbo_de_bloco(
         ));
         return;
     };
+    // O bloco não encolhe como o carimbo padrão: se é maior que a área útil, sai das margens
+    // (e talvez do papel). É desenhado mesmo assim (é o carimbo da empresa, e esconder o que o
+    // usuário pôs seria pior), com o aviso.
+    let (largura, altura) = (caixa.max.x - caixa.min.x, caixa.max.y - caixa.min.y);
+    let (lu, au) = (x1 - x0, y1 - y0);
+    if largura > lu + 1e-6 || altura > au + 1e-6 {
+        avisos.push((
+            super::CodigoDoAvisoDaPrancha::CarimboNaoCabe,
+            format!(
+                "O bloco «{nome}» do carimbo ({largura:.0} x {altura:.0} mm) é maior que a área \
+                 útil ({lu:.0} x {au:.0} mm): foi desenhado encostado no canto inferior direito e \
+                 sai das margens."
+            ),
+        ));
+    }
     let posicao = Vetor3D::novo(x1 - caixa.max.x, y0 - caixa.min.y, 0.0);
     let m = Matriz2D::da_insercao(bloco.ponto_base, posicao, Vetor3D::novo(1.0, 1.0, 1.0), 0.0);
     let mut insercao = Insercao {

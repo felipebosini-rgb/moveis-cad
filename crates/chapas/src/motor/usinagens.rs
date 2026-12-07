@@ -19,7 +19,13 @@ pub(crate) fn rasgos(
 ) -> BTreeMap<Chave, Vec<Usinagem>> {
     let mut saida = BTreeMap::new();
     for (i, trecho) in receita.trechos.iter().enumerate() {
-        rasgos_do_trecho(receita, trecho, u8::try_from(i).unwrap_or(u8::MAX), geos, &mut saida);
+        rasgos_do_trecho(
+            receita,
+            trecho,
+            u8::try_from(i).unwrap_or(u8::MAX),
+            geos,
+            &mut saida,
+        );
     }
     saida
 }

@@ -346,8 +346,8 @@ fn desvio_de_colisao() {
     // em 216,5, o pino em 213,5 e o furo mais baixo em 117,5, onde está o calço da dobradiça
     // de baixo (porta de 1,5 a 446,5: 101,5 ± 16).
     let mut r = chapas::pontos_de_partida::aereo(&materiais_partida(), &ferragens_partida());
-    r.caixa.altura = mm(448.0);
-    r.caixa.base = Base::Chao;
+    r.trechos[0].caixa.altura = mm(448.0);
+    r.trechos[0].caixa.base = Base::Chao;
     let g = gerar_simples(&r, &[]);
     assert!(g.pendencias.is_empty(), "{:?}", g.pendencias);
     let suporte_frente = |lado: Papel| {
@@ -365,7 +365,7 @@ fn desvio_de_colisao() {
     assert_eq!(suporte_frente(Papel::LateralDireita), mm(69.0));
     // Sem a dobradiça, fica em 37.
     let mut sem = r.clone();
-    sem.frentes[0].dobradica = None;
+    sem.trechos[0].frentes[0].dobradica = None;
     let g2 = gerar_simples(&sem, &[]);
     let pos: Vec<Medida> = g2
         .ferragens
@@ -421,7 +421,7 @@ fn juncao_curta_leva_so_o_que_cabe() {
 fn juncao_curta_demais_vira_pendencia() {
     use chapas::CodigoPendencia;
     let mut r = comum::exemplo_especificacao();
-    r.caixa.tampo = Tampo::Travessas { largura: mm(30.0) };
+    r.trechos[0].caixa.tampo = Tampo::Travessas { largura: mm(30.0) };
     let g = comum::gerar_simples(&r, &[]);
     let p: Vec<_> = g
         .pendencias

@@ -442,8 +442,15 @@ mod testes {
         };
         let receita = balcao(&materiais, &FerragensPartida::default());
         let movel = Id::<Movel>::de_uuid(Uuid::from_u128(2));
-        let mut c = construir_trecho(movel, &receita, &receita.trechos[0], 0, Medida::ZERO, &catalogo)
-            .expect("construção");
+        let mut c = construir_trecho(
+            movel,
+            &receita,
+            &receita.trechos[0],
+            0,
+            Medida::ZERO,
+            &catalogo,
+        )
+        .expect("construção");
         c.pecas.clear();
         c.pendencias.clear();
 

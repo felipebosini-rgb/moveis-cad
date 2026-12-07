@@ -116,7 +116,11 @@ fn percorrer(v: &Vao, arvore: &mut Arvore, conflitos: &mut Vec<Conflito>) -> BTr
 /// Os conflitos da receita: os de cada trecho, na ordem dos trechos (ver
 /// [`conflitos_do_trecho`]). Receita sem conflito: vazio.
 pub fn conflitos(receita: &Receita) -> Vec<Conflito> {
-    receita.trechos.iter().flat_map(conflitos_do_trecho).collect()
+    receita
+        .trechos
+        .iter()
+        .flat_map(conflitos_do_trecho)
+        .collect()
 }
 
 /// Os conflitos de um trecho, na ordem: itens (na ordem da árvore), depois frentes (na ordem

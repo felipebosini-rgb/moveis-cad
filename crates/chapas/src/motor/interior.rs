@@ -372,7 +372,12 @@ impl Construcao<'_> {
         if espacos.iter().any(|s| *s <= mm(0)) {
             self.pendencia(
                 CodigoPendencia::MedidaImpossivel,
-                Some(Chave::no_trecho(self.indice, no, Papel::PrateleiraRegulavel, 0)),
+                Some(Chave::no_trecho(
+                    self.indice,
+                    no,
+                    Papel::PrateleiraRegulavel,
+                    0,
+                )),
                 format!("{quantidade} prateleiras não cabem no vão do nó {}", g.no),
             );
             return;
@@ -392,7 +397,12 @@ impl Construcao<'_> {
         if x.1 <= x.0 {
             self.pendencia(
                 CodigoPendencia::MedidaImpossivel,
-                Some(Chave::no_trecho(self.indice, no, Papel::PrateleiraRegulavel, 0)),
+                Some(Chave::no_trecho(
+                    self.indice,
+                    no,
+                    Papel::PrateleiraRegulavel,
+                    0,
+                )),
                 format!(
                     "o vão do nó {} é estreito demais para prateleira regulável",
                     g.no
@@ -408,7 +418,12 @@ impl Construcao<'_> {
         if y.1 <= y.0 {
             self.pendencia(
                 CodigoPendencia::MedidaImpossivel,
-                Some(Chave::no_trecho(self.indice, no, Papel::PrateleiraRegulavel, 0)),
+                Some(Chave::no_trecho(
+                    self.indice,
+                    no,
+                    Papel::PrateleiraRegulavel,
+                    0,
+                )),
                 format!(
                     "o vão do nó {} é raso demais para a prateleira regulável com recuo de {}",
                     g.no, recuo

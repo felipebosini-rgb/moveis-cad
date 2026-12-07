@@ -817,7 +817,7 @@ fn ch007_dobradica_de_outra_sobreposicao_dispara() {
 #[test]
 fn ch007_a_porta_pede_outra_sobreposicao() {
     let mut c = Cenario::armario();
-    c.receita().frentes[0].sobreposicao = Sobreposicao::Embutida;
+    c.receita().trechos[0].frentes[0].sobreposicao = Sobreposicao::Embutida;
     dispara(
         &c.verificar(),
         Codigo::DobradicaNaoServeASobreposicao,
@@ -854,7 +854,7 @@ fn ch008_corredica_mais_comprida_que_a_profundidade_dispara() {
             &[LATERAL_ESQ, LATERAL_DIR],
             Chave::nova(6, Papel::LateralGaveta, 0),
         );
-        c.receita().caixa.profundidade = mm(profundidade);
+        c.receita().trechos[0].caixa.profundidade = mm(profundidade);
         c.verificar()
     };
     let achados = monta(273.9);
@@ -909,12 +909,12 @@ fn ch008_fundo_sobreposto_so_desconta_a_espessura() {
         Chave::nova(6, Papel::LateralGaveta, 0),
     );
     c.receita().padrao.fundo = Fundo::Sobreposto;
-    c.receita().caixa.profundidade = mm(256.0);
+    c.receita().trechos[0].caixa.profundidade = mm(256.0);
     nao_dispara(
         &c.verificar(),
         Codigo::CorredicaMaisCompridaQueAProfundidade,
     );
-    c.receita().caixa.profundidade = mm(255.9);
+    c.receita().trechos[0].caixa.profundidade = mm(255.9);
     dispara(
         &c.verificar(),
         Codigo::CorredicaMaisCompridaQueAProfundidade,

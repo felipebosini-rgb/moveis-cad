@@ -152,14 +152,15 @@ fn mudar(p: &mut Projeto, qual: u8, valor: u16) {
         0 => tx
             .alterar(id::<Movel>(MOVEL), |m| {
                 if let Some(r) = m.receita.as_mut() {
-                    r.caixa.largura = (r.caixa.largura + delta).max(mm(300.0));
+                    r.trechos[0].caixa.largura =
+                        (r.trechos[0].caixa.largura + delta).max(mm(300.0));
                 }
             })
             .map(drop),
         1 => tx
             .alterar(id::<Movel>(MOVEL), |m| {
                 if let Some(r) = m.receita.as_mut() {
-                    r.caixa.altura = (r.caixa.altura + delta).max(mm(300.0));
+                    r.trechos[0].caixa.altura = (r.trechos[0].caixa.altura + delta).max(mm(300.0));
                 }
             })
             .map(drop),

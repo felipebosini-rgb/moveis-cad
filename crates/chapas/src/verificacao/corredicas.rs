@@ -73,7 +73,10 @@ fn atras_de_embutida(trecho: &Trecho, item: u32) -> bool {
     }
     // As mesmas frentes que o motor usa: vão aberto não tem frente, e a frente recusada por
     // conflito (CH024) não é gerada.
-    let ignoradas: Vec<Ignorado> = conflitos_do_trecho(trecho).into_iter().map(|c| c.ignorado).collect();
+    let ignoradas: Vec<Ignorado> = conflitos_do_trecho(trecho)
+        .into_iter()
+        .map(|c| c.ignorado)
+        .collect();
     trecho.frentes.iter().any(|f| {
         f.sobreposicao == Sobreposicao::Embutida
             && f.tipo != TipoFrente::Aberto

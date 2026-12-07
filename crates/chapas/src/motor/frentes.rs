@@ -157,7 +157,10 @@ impl Construcao<'_> {
                         self.trecho.caixa.material_frente,
                         cf.faixas(),
                         ori::FRENTE,
-                        Fita::Regra(r.padrao.fita.frentes, self.trecho.caixa.material_fita_frente),
+                        Fita::Regra(
+                            r.padrao.fita.frentes,
+                            self.trecho.caixa.material_fita_frente,
+                        ),
                         Eixo::Z,
                     );
                 }
@@ -219,7 +222,10 @@ impl Construcao<'_> {
             self.trecho.caixa.material_frente,
             cf.faixas(),
             ori::FRENTE,
-            Fita::Regra(r.padrao.fita.frentes, self.trecho.caixa.material_fita_frente),
+            Fita::Regra(
+                r.padrao.fita.frentes,
+                self.trecho.caixa.material_fita_frente,
+            ),
             Eixo::Z,
         );
         if !ok {

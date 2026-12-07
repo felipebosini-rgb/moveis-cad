@@ -170,8 +170,8 @@ pub fn ferragens_partida() -> FerragensPartida {
 /// frentes 140, 140 e sobra), 1 prateleira regulável e par de portas à direita.
 pub fn exemplo_especificacao() -> Receita {
     let mut r = chapas::pontos_de_partida::balcao(&materiais_partida(), &ferragens_partida());
-    r.caixa.largura = mm(1200.0);
-    r.interior = Vao {
+    r.trechos[0].caixa.largura = mm(1200.0);
+    r.trechos[0].interior = Vao {
         no: 0,
         conteudo: Conteudo::Dividido {
             sentido: Sentido::Vertical,
@@ -206,7 +206,7 @@ pub fn exemplo_especificacao() -> Receita {
             ],
         },
     };
-    r.frentes = vec![Frente {
+    r.trechos[0].frentes = vec![Frente {
         no: 5,
         cobre: vec![2],
         tipo: TipoFrente::ParDePortas,

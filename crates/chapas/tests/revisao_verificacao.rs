@@ -147,9 +147,9 @@ fn ch021_porta_sem_dobradica() {
 #[test]
 fn ch024_duas_frentes_no_mesmo_vao() {
     let mut c = Cenario::armario();
-    let mut outra = c.receita().frentes[0].clone();
+    let mut outra = c.receita().trechos[0].frentes[0].clone();
     outra.no = 2;
-    c.receita().frentes.push(outra);
+    c.receita().trechos[0].frentes.push(outra);
     c.receita().proximo_no = 3;
     dispara(&c.verificar(), Codigo::ReceitaComConflito, &[movel()]);
 }

@@ -43,7 +43,10 @@ impl Construcao<'_> {
         g: &VaoGeo,
     ) {
         let r = self.receita;
-        let emprestada = self.emprestimos.get(&g.no).and_then(|i| self.trecho.frentes.get(*i));
+        let emprestada = self
+            .emprestimos
+            .get(&g.no)
+            .and_then(|i| self.trecho.frentes.get(*i));
         let sob = emprestada.map_or(Sobreposicao::Total, |f| f.sobreposicao);
         // O puxador do gaveteiro; sem ele, o da frente que cobre exatamente este vão.
         let puxador = puxador.or_else(|| emprestada.and_then(|f| f.puxador));
@@ -145,7 +148,10 @@ impl Construcao<'_> {
                 self.trecho.caixa.material_frente,
                 (cf.x, cf.y, fz),
                 ori::FRENTE,
-                Fita::Regra(r.padrao.fita.frentes, self.trecho.caixa.material_fita_frente),
+                Fita::Regra(
+                    r.padrao.fita.frentes,
+                    self.trecho.caixa.material_fita_frente,
+                ),
                 Eixo::Z,
             );
             if ok && let Some(item) = puxador {
@@ -194,7 +200,12 @@ impl Construcao<'_> {
         if z1 - z0 < altura_minima || z1 - z0 <= ef {
             self.pendencia(
                 CodigoPendencia::MedidaImpossivel,
-                Some(Chave::no_trecho(self.indice, no, Papel::FrenteGaveta, indice(i))),
+                Some(Chave::no_trecho(
+                    self.indice,
+                    no,
+                    Papel::FrenteGaveta,
+                    indice(i),
+                )),
                 format!(
                     "a frente é baixa demais para a caixa da gaveta (sobram {}; precisa de mais \
                      que {}, a espessura do fundo, e de no mínimo {})",
@@ -208,7 +219,12 @@ impl Construcao<'_> {
         if x.1 - x.0 <= e * 2 {
             self.pendencia(
                 CodigoPendencia::MedidaImpossivel,
-                Some(Chave::no_trecho(self.indice, no, Papel::FrenteGaveta, indice(i))),
+                Some(Chave::no_trecho(
+                    self.indice,
+                    no,
+                    Papel::FrenteGaveta,
+                    indice(i),
+                )),
                 format!(
                     "o vão é estreito demais para a caixa da gaveta ({} de largura externa)",
                     x.1 - x.0
@@ -217,7 +233,10 @@ impl Construcao<'_> {
             return;
         }
         let mat = self.trecho.caixa.material_caixa;
-        let fita = Fita::Painel(r.padrao.fita.pecas_gaveta, self.trecho.caixa.material_fita_caixa);
+        let fita = Fita::Painel(
+            r.padrao.fita.pecas_gaveta,
+            self.trecho.caixa.material_fita_caixa,
+        );
         self.nova_peca(
             Chave::no_trecho(self.indice, no, Papel::FundoGaveta, indice(i)),
             self.trecho.caixa.material_fundo,

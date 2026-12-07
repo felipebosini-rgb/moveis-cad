@@ -194,7 +194,10 @@ pub fn balcao_misto(
 ) -> Receita {
     let mut r = balcao(m, f);
     r.trechos[0].caixa.largura = mm(1000);
-    let prateleiras = std::mem::replace(&mut r.trechos[0].interior.conteudo, Conteudo::Livre(Vec::new()));
+    let prateleiras = std::mem::replace(
+        &mut r.trechos[0].interior.conteudo,
+        Conteudo::Livre(Vec::new()),
+    );
     r.trechos[0].interior.conteudo = Conteudo::Dividido {
         sentido: Sentido::Vertical,
         partes: vec![

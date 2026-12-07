@@ -23,7 +23,7 @@ use vista3d::{CameraVista, CenaVista, ChaveCena, Linha3d, ModoVista, ReferenciaO
 use crate::abas::AreaDeVistas;
 use crate::camera::{Camera, TipoProjecao, VistaPronta};
 use crate::configuracao::Configuracao;
-use crate::edicao_movel::EdicaoDoMovel;
+use crate::edicao_movel::EdicaoDaElevacao;
 use crate::fita::{
     ContextoSnap, ErroFita, Fita, Medicao, Snap, TOLERANCIA_PADRAO_PX, TipoSnap, achar_snap,
 };
@@ -296,8 +296,13 @@ pub struct Sessao {
     /// A câmera inicial foi enquadrada com o tamanho padrão da vista (1000 × 700); no primeiro
     /// tamanho real, enquadra de novo.
     enquadrar_no_primeiro_tamanho: bool,
+    /// A cena **da vista** (a isolada do móvel, com a edição aberta; senão, a do projeto).
     cena: Option<Arc<CenaVista>>,
+    /// A cena do projeto inteiro (para o que não é vista: lugar de inserir, por exemplo).
+    cena_completa: Option<Arc<CenaVista>>,
     versao_cena: u64,
+    /// A câmera de antes de abrir a edição do móvel, para devolver ao sair.
+    camera_antes_da_edicao: Option<Camera>,
     mensagem: String,
     /// Registros aplicados ao projeto (transações, desfazer, refazer) que o programa ainda não
     /// entregou ao arquivo.
@@ -320,7 +325,7 @@ pub struct Sessao {
     /// A tela Planta do CAD 2D (etapa 5C): estado e lógica, sem janela.
     planta: crate::planta::Planta,
     /// A edição do móvel (elevação frontal 2D com seleção ligada ao 3D), se aberta.
-    edicao_movel: Option<EdicaoDoMovel>,
+    edicao_movel: Option<EdicaoDaElevacao>,
 }
 
 impl Sessao {
@@ -343,7 +348,9 @@ impl Sessao {
             escala: 1.0,
             enquadrar_no_primeiro_tamanho: true,
             cena: None,
+            cena_completa: None,
             versao_cena: 0,
+            camera_antes_da_edicao: None,
             mensagem: String::new(),
             registros_aplicados: Vec::new(),
             versao_do_projeto: 0,
@@ -563,13 +570,33 @@ impl Sessao {
         &self.arquivos
     }
 
-    /// A cena para desenhar e para os cliques (refeita só quando o projeto muda).
+    /// A cena **da vista**, para desenhar e para os cliques (refeita só quando o projeto muda).
+    ///
+    /// Com a edição do móvel aberta é a cena **isolada** daquele móvel
+    /// ([`CenaVista::so_do_movel`]): a vista 3D, o clique, a caixa de seleção, o enquadramento, a
+    /// imagem e o render mostram só ele. Quem precisa do projeto inteiro (lugar de inserir uma
+    /// peça nova, por exemplo) usa [`cena_da_obra`](Self::cena_da_obra). Exportação para
+    /// fabricação e o arquivo nunca usam cena: saem do modelo.
     pub fn cena(&mut self) -> Arc<CenaVista> {
         if self.cena.is_none() {
-            self.cena = Some(Arc::new(CenaVista::montar(&self.projeto, &self.importadas)));
+            self.sincronizar_edicao_do_movel();
+            let completa = self.cena_da_obra();
+            let da_vista = match self.edicao_movel.as_ref().map(EdicaoDaElevacao::movel) {
+                Some(movel) => Arc::new(completa.so_do_movel(movel)),
+                None => completa,
+            };
+            self.cena = Some(da_vista);
             self.versao_cena += 1;
         }
         Arc::clone(self.cena.as_ref().expect("cena montada acima"))
+    }
+
+    /// A cena do projeto **inteiro**, mesmo com a edição do móvel aberta (nunca isolada).
+    pub fn cena_da_obra(&mut self) -> Arc<CenaVista> {
+        if self.cena_completa.is_none() {
+            self.cena_completa = Some(Arc::new(CenaVista::montar(&self.projeto, &self.importadas)));
+        }
+        Arc::clone(self.cena_completa.as_ref().expect("cena montada acima"))
     }
 
     /// Sobe a cada vez que a cena é refeita: a tela compara para saber se precisa enviar a
@@ -581,6 +608,7 @@ impl Sessao {
 
     fn invalidar_cena(&mut self) {
         self.cena = None;
+        self.cena_completa = None;
     }
 
     pub fn definir_viewport(&mut self, largura: f64, altura: f64) {
@@ -798,8 +826,16 @@ impl Sessao {
             return false;
         };
         self.selecao.entrar_no_movel(movel);
-        if self.edicao_movel.as_ref().map(EdicaoDoMovel::movel) != Some(movel) {
-            self.edicao_movel = Some(EdicaoDoMovel::nova(movel));
+        if self.edicao_movel.as_ref().map(EdicaoDaElevacao::movel) != Some(movel) {
+            // Só a primeira entrada guarda a câmera (trocar de móvel não sobrescreve a original).
+            if self.edicao_movel.is_none() {
+                self.camera_antes_da_edicao = Some(self.camera);
+            }
+            self.edicao_movel = Some(EdicaoDaElevacao::nova(movel));
+            // A cena da vista passa a ser a do móvel: refaz (a versão sobe e a GPU recebe) e
+            // enquadra o móvel.
+            self.cena = None;
+            self.enquadrar_tudo();
         }
         true
     }
@@ -807,7 +843,7 @@ impl Sessao {
     /// Fecha a edição do móvel e volta ao contexto raiz com o móvel selecionado (como o Esc
     /// do 3D). Sem edição aberta não faz nada.
     pub fn sair_da_edicao_do_movel(&mut self) {
-        let Some(edicao) = self.edicao_movel.take() else {
+        let Some(edicao) = self.fechar_edicao_do_movel() else {
             return;
         };
         if self.selecao.contexto() == Contexto::Movel(edicao.movel()) {
@@ -816,7 +852,7 @@ impl Sessao {
     }
 
     /// A edição do móvel aberta, se houver (e o móvel existir).
-    pub fn edicao_do_movel(&self) -> Option<&EdicaoDoMovel> {
+    pub fn edicao_do_movel(&self) -> Option<&EdicaoDaElevacao> {
         self.edicao_movel
             .as_ref()
             .filter(|e| e.valida(&self.projeto))
@@ -831,8 +867,19 @@ impl Sessao {
             .as_ref()
             .is_some_and(|e| !e.valida(&self.projeto))
         {
-            self.edicao_movel = None;
+            self.fechar_edicao_do_movel();
         }
+    }
+
+    /// Tira a edição do estado: a cena da vista volta a ser a do projeto e a câmera, a de antes
+    /// de entrar.
+    fn fechar_edicao_do_movel(&mut self) -> Option<EdicaoDaElevacao> {
+        let edicao = self.edicao_movel.take()?;
+        self.cena = None;
+        if let Some(camera) = self.camera_antes_da_edicao.take() {
+            self.camera = camera;
+        }
+        Some(edicao)
     }
 
     /// A frontal do móvel em edição (o desenho e a tabela de peças). `None` sem edição aberta.

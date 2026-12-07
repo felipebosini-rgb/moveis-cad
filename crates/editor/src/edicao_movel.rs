@@ -1,7 +1,7 @@
 //! A **edição do móvel**: a elevação frontal 2D do móvel selecionado, em que o clique escolhe
 //! uma chapa. Só seleção e realce: nada aqui muda o projeto, o motor, o `.axarq` ou o
 //! desfazer. A seleção é a **mesma** do 3D ([`Selecao`], com o contexto do móvel): escolher na
-//! elevação realça no 3D e escolher no 3D realça na elevação ([`EdicaoDoMovel::chapas_realcadas`]).
+//! elevação realça no 3D e escolher no 3D realça na elevação ([`EdicaoDaElevacao::chapas_realcadas`]).
 //!
 //! # Escolher no desenho
 //!
@@ -15,7 +15,13 @@
 //! desenho e a tolerância em mm.
 //!
 //! Atenção ao nome: [`crate::movel::EdicaoDoMovel`] é outra coisa (a edição das medidas pelos
-//! painéis); esta é a da elevação.
+//! painéis); esta é a da elevação, por isso se chama [`EdicaoDaElevacao`].
+//!
+//! - [`visao`]: o enquadramento (pan e zoom) da elevação na tela, em pixels e mm.
+//! - [`desenho`]: a conversão da frontal e do realce para o renderizador 2D.
+
+pub mod desenho;
+pub mod visao;
 
 use cad2d::vistas::{FrontalDeEdicao, ParametrosVista, gerar_frontal_de_edicao};
 use modelo::{Chapa, Id, Movel, Projeto};
@@ -36,17 +42,17 @@ struct Ciclo {
 /// A edição do móvel aberta: qual móvel, qual trecho, se as frentes estão ocultas e o ciclo
 /// do último clique.
 #[derive(Clone, Debug, PartialEq)]
-pub struct EdicaoDoMovel {
+pub struct EdicaoDaElevacao {
     movel: Id<Movel>,
     trecho: usize,
     ocultar_frentes: bool,
     ciclo: Option<Ciclo>,
 }
 
-impl EdicaoDoMovel {
+impl EdicaoDaElevacao {
     /// Abre a edição do móvel, no primeiro trecho e com as frentes à mostra.
     pub fn nova(movel: Id<Movel>) -> Self {
-        EdicaoDoMovel {
+        EdicaoDaElevacao {
             movel,
             trecho: 0,
             ocultar_frentes: false,
@@ -247,25 +253,25 @@ mod testes {
     fn pecas_sob_dentro_fora_tolerancia_e_nao_finito() {
         let (f, [porta, meio, fundo, lateral]) = cenario();
         assert_eq!(
-            EdicaoDoMovel::pecas_sob(&f, (500.0, 400.0), 0.0),
+            EdicaoDaElevacao::pecas_sob(&f, (500.0, 400.0), 0.0),
             vec![porta, meio, fundo]
         );
         // Perto da borda esquerda: a lateral entra.
         assert_eq!(
-            EdicaoDoMovel::pecas_sob(&f, (10.0, 400.0), 0.0),
+            EdicaoDaElevacao::pecas_sob(&f, (10.0, 400.0), 0.0),
             vec![porta, lateral, fundo]
         );
         // Fora de tudo.
-        assert!(EdicaoDoMovel::pecas_sob(&f, (1100.0, 400.0), 0.0).is_empty());
+        assert!(EdicaoDaElevacao::pecas_sob(&f, (1100.0, 400.0), 0.0).is_empty());
         // A tolerância amplia o retângulo.
-        assert!(EdicaoDoMovel::pecas_sob(&f, (1005.0, 400.0), 0.0).is_empty());
+        assert!(EdicaoDaElevacao::pecas_sob(&f, (1005.0, 400.0), 0.0).is_empty());
         assert_eq!(
-            EdicaoDoMovel::pecas_sob(&f, (1005.0, 400.0), 10.0),
+            EdicaoDaElevacao::pecas_sob(&f, (1005.0, 400.0), 10.0),
             vec![porta, fundo]
         );
         // Na borda conta como dentro.
         assert_eq!(
-            EdicaoDoMovel::pecas_sob(&f, (1000.0, 800.0), 0.0),
+            EdicaoDaElevacao::pecas_sob(&f, (1000.0, 800.0), 0.0),
             vec![porta, fundo]
         );
         // Não finito (ponto) e tolerância hostil.
@@ -274,20 +280,20 @@ mod testes {
             (1.0, f64::INFINITY),
             (f64::NEG_INFINITY, f64::NAN),
         ] {
-            assert!(EdicaoDoMovel::pecas_sob(&f, p, 5.0).is_empty());
+            assert!(EdicaoDaElevacao::pecas_sob(&f, p, 5.0).is_empty());
         }
         assert_eq!(
-            EdicaoDoMovel::pecas_sob(&f, (500.0, 400.0), f64::NAN).len(),
+            EdicaoDaElevacao::pecas_sob(&f, (500.0, 400.0), f64::NAN).len(),
             3
         );
-        assert!(EdicaoDoMovel::pecas_sob(&f, (1005.0, 400.0), -50.0).is_empty());
+        assert!(EdicaoDaElevacao::pecas_sob(&f, (1005.0, 400.0), -50.0).is_empty());
     }
 
     #[test]
     fn clique_pega_a_da_frente_e_repetir_cicla_e_volta_ao_inicio() {
         let (f, [porta, meio, fundo, _]) = cenario();
         let m = Id::novo();
-        let mut e = EdicaoDoMovel::nova(m);
+        let mut e = EdicaoDaElevacao::nova(m);
         let mut sel = Selecao::default();
         let pt = (500.0, 400.0);
         let mut escolhidas = Vec::new();
@@ -313,7 +319,7 @@ mod testes {
     #[test]
     fn ocultar_frentes_zera_o_ciclo() {
         let (f, [porta, ..]) = cenario();
-        let mut e = EdicaoDoMovel::nova(Id::novo());
+        let mut e = EdicaoDaElevacao::nova(Id::novo());
         let mut sel = Selecao::default();
         e.clicar(&f, (500.0, 400.0), 1.0, ModoSelecao::Substituir, &mut sel);
         assert_eq!(e.chapas_realcadas(&sel), vec![porta]);
@@ -331,7 +337,7 @@ mod testes {
     fn modificadores_somam_alternam_e_tiram_sem_ciclo() {
         let (f, [porta, _, _, lateral]) = cenario();
         let m = Id::novo();
-        let mut e = EdicaoDoMovel::nova(m);
+        let mut e = EdicaoDaElevacao::nova(m);
         let mut sel = Selecao::default();
         e.clicar(&f, (500.0, 400.0), 1.0, ModoSelecao::Substituir, &mut sel);
         // Ctrl soma a da frente de outro ponto.
@@ -375,7 +381,7 @@ mod testes {
     fn clicar_no_vazio_limpa_mas_mantem_o_contexto() {
         let (f, _) = cenario();
         let m = Id::novo();
-        let mut e = EdicaoDoMovel::nova(m);
+        let mut e = EdicaoDaElevacao::nova(m);
         let mut sel = Selecao::default();
         e.clicar(&f, (500.0, 400.0), 1.0, ModoSelecao::Substituir, &mut sel);
         assert_eq!(sel.len(), 1);
@@ -388,7 +394,7 @@ mod testes {
     fn realce_so_vale_no_contexto_do_movel() {
         let (_, [porta, ..]) = cenario();
         let m = Id::novo();
-        let e = EdicaoDoMovel::nova(m);
+        let e = EdicaoDaElevacao::nova(m);
         let mut sel = Selecao::default();
         assert!(e.chapas_realcadas(&sel).is_empty());
         sel.selecionar_chapa(m, porta);
@@ -399,7 +405,7 @@ mod testes {
 
     #[test]
     fn trechos_hoje_so_o_a_e_so_aceita_indice_valido() {
-        let mut e = EdicaoDoMovel::nova(Id::novo());
+        let mut e = EdicaoDaElevacao::nova(Id::novo());
         assert_eq!(e.trechos(&Projeto::novo("t")), vec!["A".to_owned()]);
         assert_eq!(e.trecho(), 0);
         assert!(e.escolher_trecho(0));
@@ -409,7 +415,7 @@ mod testes {
 
     #[test]
     fn valida_diz_se_o_movel_existe() {
-        let e = EdicaoDoMovel::nova(Id::novo());
+        let e = EdicaoDaElevacao::nova(Id::novo());
         assert!(!e.valida(&Projeto::novo("t")));
     }
 }

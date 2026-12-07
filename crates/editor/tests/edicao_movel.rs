@@ -182,7 +182,7 @@ fn clicar_na_elevacao_seleciona_a_chapa_da_frente_e_o_3d_enxerga() {
 
 /// A chapa da frente no centro dela mesma (para o teste somar uma segunda).
 fn cad2d_sob_unica(f: &cad2d::vistas::FrontalDeEdicao, p: &cad2d::vistas::PecaNaFrontal) -> bool {
-    editor::edicao_movel::EdicaoDoMovel::pecas_sob(f, centro(p), 0.0).first() == Some(&p.chapa)
+    editor::edicao_movel::EdicaoDaElevacao::pecas_sob(f, centro(p), 0.0).first() == Some(&p.chapa)
 }
 
 #[test]
@@ -290,4 +290,217 @@ fn sem_nada_selecionado_depois_do_esc_nao_entra() {
     assert!(s.selecao().e_vazia());
     assert!(!s.entrar_na_edicao_do_movel());
     assert!(s.edicao_do_movel().is_none());
+}
+
+// ---------------------------------------------------------------- 3D isolado
+
+use editor::edicao_movel::desenho::ConversorDaElevacao;
+use editor::edicao_movel::visao::VisaoDaElevacao;
+use editor::planta::desenho2d::AZUL_DA_SELECAO;
+use vista3d::ReferenciaObjeto;
+
+/// Dois móveis na sessão: devolve o primeiro e o segundo.
+fn com_dois_moveis() -> (Sessao, Id<Movel>, Id<Movel>) {
+    let (mut s, m1, c) = com_balcao();
+    let m2 = s
+        .inserir_movel_de_partida(&pedido(PontoDePartida::Balcao), &c)
+        .unwrap();
+    assert_ne!(m1, m2);
+    (s, m1, m2)
+}
+
+fn chapas_do_movel(s: &Sessao, m: Id<Movel>) -> usize {
+    s.projeto().chapas_do_movel(m).count()
+}
+
+fn so_do_movel(cena: &vista3d::CenaVista, m: Id<Movel>) -> bool {
+    cena.objetos
+        .iter()
+        .all(|o| matches!(o.referencia, ReferenciaObjeto::Chapa { movel, .. } if movel == m))
+}
+
+#[test]
+fn com_a_edicao_aberta_a_cena_da_vista_so_tem_o_movel_e_a_da_obra_tem_tudo() {
+    let (mut s, m1, m2) = com_dois_moveis();
+    let (n1, n2) = (chapas_do_movel(&s, m1), chapas_do_movel(&s, m2));
+    assert_eq!(s.cena().objetos.len(), n1 + n2);
+    let v0 = s.versao_da_cena();
+    let chapa = s.projeto().chapas_do_movel(m2).next().unwrap().0;
+    s.selecionar_chapa(m2, chapa);
+    assert!(s.entrar_na_edicao_do_movel());
+    let cena = s.cena();
+    assert_eq!(cena.objetos.len(), n2);
+    assert!(so_do_movel(&cena, m2));
+    // Ids renumerados: o id é a posição mais um, e o objeto(id) devolve o próprio.
+    for (i, o) in cena.objetos.iter().enumerate() {
+        assert_eq!(o.id, i as u32 + 1);
+        assert_eq!(cena.objeto(o.id).unwrap().referencia, o.referencia);
+    }
+    // Nenhum grupo de outro móvel sobra.
+    assert_eq!(cena.dimensoes_dos_grupos.len(), 1);
+    // A caixa é a do móvel (menor que a da obra) e a versão subiu para a GPU receber.
+    let obra = s.cena_da_obra();
+    assert_eq!(obra.objetos.len(), n1 + n2);
+    assert!(cena.caixa().max[0] - cena.caixa().min[0] < obra.caixa().max[0] - obra.caixa().min[0]);
+    assert!(s.versao_da_cena() > v0);
+    // O clique no 3D só acha chapa do móvel: o id vira referência dele.
+    for o in &cena.objetos {
+        assert!(matches!(
+            s.objeto_do_id(o.id),
+            Some(ReferenciaObjeto::Chapa { movel, .. }) if movel == m2
+        ));
+    }
+    // Sair devolve a cena inteira e sobe a versão de novo.
+    let v1 = s.versao_da_cena();
+    s.sair_da_edicao_do_movel();
+    assert_eq!(s.cena().objetos.len(), n1 + n2);
+    assert!(s.versao_da_cena() > v1);
+}
+
+#[test]
+fn ids_destacados_seguem_certos_na_cena_isolada() {
+    let (mut s, _, m2) = com_dois_moveis();
+    let chapa = s.projeto().chapas_do_movel(m2).next().unwrap().0;
+    s.selecionar_chapa(m2, chapa);
+    assert!(s.entrar_na_edicao_do_movel());
+    let ids = s.ids_destacados();
+    assert_eq!(ids.len(), 1);
+    let cena = s.cena();
+    assert!(matches!(
+        cena.objeto(ids[0]).unwrap().referencia,
+        ReferenciaObjeto::Chapa { chapa: c, movel } if c == chapa && movel == m2
+    ));
+    // A seleção feita na elevação também aparece no 3D isolado.
+    let f = s.frontal_de_edicao().unwrap();
+    s.clicar_na_elevacao(centro(&f.pecas[0]), 0.0, Modificadores::default());
+    let ids = s.ids_destacados();
+    assert_eq!(ids.len(), 1);
+    assert!(
+        matches!(cena.objeto(ids[0]).unwrap().referencia, ReferenciaObjeto::Chapa { chapa: c, .. } if c == f.pecas[0].chapa)
+    );
+}
+
+#[test]
+fn entrar_enquadra_o_movel_e_sair_devolve_a_camera() {
+    let (mut s, _, m2) = com_dois_moveis();
+    s.definir_viewport(800.0, 600.0);
+    s.enquadrar_tudo();
+    let antes = *s.camera();
+    let chapa = s.projeto().chapas_do_movel(m2).next().unwrap().0;
+    s.selecionar_chapa(m2, chapa);
+    assert!(s.entrar_na_edicao_do_movel());
+    let dentro = *s.camera();
+    assert_ne!(dentro, antes);
+    let caixa = s.cena().caixa();
+    assert!((dentro.alvo[0] - caixa.centro()[0]).abs() < 1.0);
+    // Abrir de novo (idempotente) não reenquadra nem perde a câmera guardada.
+    assert!(s.entrar_na_edicao_do_movel());
+    assert_eq!(*s.camera(), dentro);
+    s.sair_da_edicao_do_movel();
+    assert_eq!(*s.camera(), antes);
+}
+
+#[test]
+fn trocar_de_movel_refaz_a_cena_e_desfazer_que_remove_o_movel_volta_a_inteira() {
+    let (mut s, m1, m2) = com_dois_moveis();
+    s.definir_viewport(800.0, 600.0);
+    s.enquadrar_tudo();
+    let antes = *s.camera();
+    let c1 = s.projeto().chapas_do_movel(m1).next().unwrap().0;
+    s.selecionar_chapa(m1, c1);
+    assert!(s.entrar_na_edicao_do_movel());
+    assert!(so_do_movel(&s.cena(), m1));
+    let v = s.versao_da_cena();
+    let c2 = s.projeto().chapas_do_movel(m2).next().unwrap().0;
+    s.selecionar_chapa(m2, c2);
+    assert!(s.entrar_na_edicao_do_movel());
+    assert!(so_do_movel(&s.cena(), m2));
+    assert!(s.versao_da_cena() > v);
+    // Desfazer a inserção do segundo móvel fecha a edição e devolve a câmera original.
+    assert!(s.desfazer().is_some());
+    assert!(s.edicao_do_movel().is_none());
+    assert_eq!(s.cena().objetos.len(), chapas_do_movel(&s, m1));
+    assert_eq!(*s.camera(), antes);
+}
+
+// ---------------------------------------------------------------- desenho da elevação
+
+fn visao_para(f: &cad2d::vistas::FrontalDeEdicao) -> VisaoDaElevacao {
+    let mut v = VisaoDaElevacao::nova();
+    v.definir_area(800.0, 600.0);
+    v.enquadrar(f);
+    v
+}
+
+#[test]
+fn desenho_sem_selecao_nao_tem_realce_e_com_selecao_tem() {
+    let (mut s, _, _) = com_balcao();
+    assert!(s.entrar_na_edicao_do_movel());
+    let f = s.frontal_de_edicao().unwrap();
+    let v = visao_para(&f);
+    let mut conv = ConversorDaElevacao::novo();
+    let (cena, janela) = conv.converter(&f, &[], &v, 1.0);
+    assert!(cena.dinamica.is_empty(), "sem seleção, sem realce");
+    assert!(!cena.estatica.is_empty());
+    assert_eq!(janela.centro, [v.centro().0, v.centro().1]);
+    assert_eq!(janela.unidades_por_pixel, v.mm_por_pixel());
+    // As frentes têm o preenchimento leve, atrás do desenho.
+    assert!(!cena.estatica[0].triangulos.is_empty());
+    let normal_max = cena
+        .estatica
+        .iter()
+        .flat_map(|c| &c.segmentos)
+        .map(|x| x.largura_px)
+        .fold(0.0f32, f32::max);
+
+    let alvo = f.pecas.last().unwrap();
+    let (cena, _) = conv.converter(&f, &[alvo.chapa], &v, 1.0);
+    assert_eq!(cena.dinamica.len(), 1);
+    let c = &cena.dinamica[0];
+    assert_eq!(c.segmentos.len(), 4);
+    assert_eq!(c.triangulos.len(), 2);
+    assert!(c.segmentos.iter().all(|x| x.cor == AZUL_DA_SELECAO));
+    assert!(c.segmentos.iter().all(|x| x.largura_px > normal_max));
+    // Chapa que não está na frontal não realça.
+    let (cena, _) = conv.converter(&f, &[Id::novo()], &v, 1.0);
+    assert!(cena.dinamica.is_empty());
+}
+
+#[test]
+fn seleção_pan_e_zoom_nao_refazem_as_estaticas_mas_ocultar_frentes_sim() {
+    let (mut s, _, _) = com_balcao();
+    assert!(s.entrar_na_edicao_do_movel());
+    let f = s.frontal_de_edicao().unwrap();
+    let mut v = visao_para(&f);
+    let mut conv = ConversorDaElevacao::novo();
+    let (c0, _) = conv.converter(&f, &[], &v, 1.0);
+    let g0 = c0.geracao;
+    let (c1, _) = conv.converter(&f, &[f.pecas[0].chapa], &v, 1.0);
+    v.deslocar(10.0, 5.0);
+    let (c2, _) = conv.converter(&f, &[f.pecas[0].chapa], &v, 1.0);
+    assert_eq!((c1.geracao, c2.geracao), (g0, g0));
+    assert_eq!(conv.estaticas_refeitas(), 1);
+    s.alternar_frentes_na_elevacao();
+    let sem = s.frontal_de_edicao().unwrap();
+    let (c3, _) = conv.converter(&sem, &[], &v, 1.0);
+    assert_ne!(c3.geracao, g0);
+    assert_eq!(conv.estaticas_refeitas(), 2);
+    // Sem frentes não há preenchimento delas: a primeira camada já é o desenho.
+    assert!(c3.estatica.iter().all(|c| c.triangulos.is_empty()));
+}
+
+#[test]
+fn clicar_no_pixel_da_visao_escolhe_a_chapa() {
+    let (mut s, _, _) = com_balcao();
+    assert!(s.entrar_na_edicao_do_movel());
+    let f = s.frontal_de_edicao().unwrap();
+    let v = visao_para(&f);
+    let p = &f.pecas[0];
+    let px = v.mm_para_px(centro(p));
+    s.clicar_na_elevacao(
+        v.px_para_mm(px),
+        v.tolerancia_do_clique_mm(),
+        Modificadores::default(),
+    );
+    assert_eq!(chapas_selecionadas(&s), vec![p.chapa]);
 }

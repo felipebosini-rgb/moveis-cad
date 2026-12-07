@@ -212,7 +212,7 @@ impl Sessao {
 
         // Assentada no piso (z mínimo do modelo = 0) e ao lado da obra existente, pela caixa
         // do próprio modelo (um glTF centrado na origem não invade a obra nem afunda no piso).
-        let obra = self.cena().caixa();
+        let obra = self.cena_da_obra().caixa();
         let modelo_caixa = importacao.caixa_do_modelo();
         let posicao = if modelo_caixa.e_vazia() {
             Transformacao::identidade()

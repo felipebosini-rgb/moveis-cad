@@ -33,13 +33,31 @@
 //! [`abrir_dispositivo`] tenta primeiro com os limites maiores; se o driver recusa, tenta de novo
 //! com os de hoje (o programa **nunca** deixa de abrir por causa da luz indireta).
 //!
-//! # Limite conhecido: o adaptador é escolhido sem a janela
+//! # Mesmos backends e mesma preferência que o modo automático do Slint
 //!
-//! O modo automático do Slint escolhe o adaptador **compatível com a superfície da janela**; aqui a
-//! janela ainda não existe, então a escolha é a mesma sem esse filtro (`WGPU_ADAPTER_NAME` do
-//! ambiente primeiro; senão a preferência de potência do `WGPUSettings`). Numa máquina com mais de
-//! uma placa em que a escolhida não consiga apresentar na janela, o Slint avisa na criação da
-//! superfície; a variável `WGPU_ADAPTER_NAME` escolhe outra.
+//! O modo automático do Slint 1.19.1 (`i-slint-core`, `graphics/wgpu_30.rs`) cria a instância com
+//! os backends do ambiente **menos** os que ele evita ([`backends_a_evitar`]: o GL em toda parte, o
+//! Metal fora da Apple, o DX12 fora do Windows), e só mantém o pedido inteiro se a máscara o
+//! esvaziaria (um `WGPU_BACKEND=gl` explícito). A instância manual faz o mesmo
+//! ([`backends_do_slint`]); sem isso o GL entraria na disputa e, com a preferência de potência
+//! `None` (o padrão), o primeiro adaptador enumerado venceria, mesmo um lavapipe (CPU).
+//!
+//! O Slint ainda recusa abrir sem **um adaptador que não seja de CPU** (`SLINT_WGPU_CPU=1` libera).
+//! [`escolher_adaptador`] respeita isso: entre os adaptadores da instância prefere os que não são
+//! `DeviceType::Cpu`, na ordem de [`ordem_de_preferencia`] (a do wgpu para a preferência de
+//! potência), e só cai num adaptador de CPU se não houver outro.
+//!
+//! # Limite conhecido: o adaptador é escolhido sem a janela (risco aceito)
+//!
+//! O modo automático escolhe o adaptador **compatível com a superfície da janela**; aqui a janela
+//! ainda não existe, então a escolha é a mesma sem esse filtro (`WGPU_ADAPTER_NAME` do ambiente
+//! primeiro). **O Slint não avisa** se a placa escolhida não apresenta na janela: o renderizador
+//! femtovg-wgpu faz `surface.get_default_config(&adapter, ..).unwrap()` e o programa cai ao abrir
+//! a janela. O risco existe em máquinas com mais de um adaptador em que o primeiro não é o da tela
+//! (híbridas, Xvfb/VNC); a variável `WGPU_ADAPTER_NAME` escolhe outra. A alternativa
+//! (`WGPUConfiguration::Automatic` com os limites calculados por [`decidir_limites`]) tem o risco
+//! menor de a criação ser recusada dentro do Slint, sem segunda tentativa. Decisão do Felipe: ver a
+//! seção B2 da especificação da luz indireta.
 
 use wgpu::{DownlevelCapabilities, DownlevelFlags, Limits};
 
@@ -191,27 +209,105 @@ impl std::fmt::Display for ErroDeAbertura {
 
 impl std::error::Error for ErroDeAbertura {}
 
-/// Escolhe o adaptador como o Slint (`WGPU_ADAPTER_NAME` do ambiente, senão a preferência de
-/// potência), só que sem o filtro de compatibilidade com a janela (ver o [módulo](self)).
+/// Os backends que o modo automático do Slint 1.19.1 não usa nesta plataforma (cópia de
+/// `default_backends_to_avoid` do `i-slint-core`): o GL em toda parte, o Metal fora da Apple e o
+/// DX12 fora do Windows.
+pub fn backends_a_evitar() -> wgpu::Backends {
+    backends_a_evitar_em(
+        cfg!(target_vendor = "apple"),
+        cfg!(target_family = "windows"),
+    )
+}
+
+/// [`backends_a_evitar`] para uma plataforma dada (os testes cobrem as três).
+pub fn backends_a_evitar_em(apple: bool, windows: bool) -> wgpu::Backends {
+    let mut evitar = wgpu::Backends::GL;
+    if !apple {
+        evitar.insert(wgpu::Backends::METAL);
+    }
+    if !windows {
+        evitar.insert(wgpu::Backends::DX12);
+    }
+    evitar
+}
+
+/// `pedido` menos `a_evitar`; se isso o esvaziaria, vale o `pedido` (uma escolha explícita como
+/// `WGPU_BACKEND=gl`). Cópia de `mask_backends` do `i-slint-core`.
+pub fn mascarar_backends(pedido: wgpu::Backends, a_evitar: wgpu::Backends) -> wgpu::Backends {
+    let restante = pedido & !a_evitar;
+    if restante.is_empty() {
+        pedido
+    } else {
+        restante
+    }
+}
+
+/// Os backends da instância manual: os mesmos que o modo automático do Slint usaria para o
+/// `pedido` (`WGPUSettings::backends`, do ambiente).
+pub fn backends_do_slint(pedido: wgpu::Backends) -> wgpu::Backends {
+    mascarar_backends(pedido, backends_a_evitar())
+}
+
+/// A ordem de preferência de um tipo de adaptador (menor = melhor): a do wgpu para a preferência
+/// de potência, mas com o adaptador de **CPU sempre por último** (também com `PowerPreference::None`,
+/// em que o wgpu deixaria valer a ordem de enumeração e um lavapipe poderia ganhar da placa).
+pub fn ordem_de_preferencia(tipo: wgpu::DeviceType, preferencia: wgpu::PowerPreference) -> u8 {
+    let integrada_primeiro = preferencia == wgpu::PowerPreference::LowPower;
+    let sem_preferencia = preferencia == wgpu::PowerPreference::None;
+    match tipo {
+        wgpu::DeviceType::DiscreteGpu | wgpu::DeviceType::IntegratedGpu if sem_preferencia => 0,
+        wgpu::DeviceType::DiscreteGpu if integrada_primeiro => 2,
+        wgpu::DeviceType::IntegratedGpu if integrada_primeiro => 1,
+        wgpu::DeviceType::DiscreteGpu => 1,
+        wgpu::DeviceType::IntegratedGpu => 2,
+        // "Other" pode ser um adaptador sem tipo conhecido (GL): depois das placas de verdade.
+        wgpu::DeviceType::Other => 3,
+        wgpu::DeviceType::VirtualGpu => 4,
+        wgpu::DeviceType::Cpu => 5,
+    }
+}
+
+/// O índice do melhor adaptador entre `tipos` (empate: o primeiro enumerado), ou `None` se a lista
+/// é vazia. Função pura: os testes cobrem placa + CPU, só CPU e as preferências.
+pub fn indice_do_melhor_adaptador(
+    tipos: &[wgpu::DeviceType],
+    preferencia: wgpu::PowerPreference,
+) -> Option<usize> {
+    tipos
+        .iter()
+        .enumerate()
+        .min_by_key(|(i, t)| (ordem_de_preferencia(**t, preferencia), *i))
+        .map(|(i, _)| i)
+}
+
+/// Escolhe o adaptador: `WGPU_ADAPTER_NAME` do ambiente primeiro; senão o melhor entre os da
+/// instância por [`indice_do_melhor_adaptador`] (CPU só se não houver outro). Sem o filtro de
+/// compatibilidade com a janela, que ainda não existe (ver o [módulo](self)).
 pub fn escolher_adaptador(
     instancia: &wgpu::Instance,
     preferencia: wgpu::PowerPreference,
 ) -> Result<wgpu::Adapter, ErroDeAbertura> {
-    let futuro = async {
-        match wgpu::util::initialize_adapter_from_env(instancia, None).await {
-            Ok(a) => Ok(a),
-            Err(_) => {
-                instancia
-                    .request_adapter(&wgpu::RequestAdapterOptions {
-                        power_preference: preferencia,
-                        force_fallback_adapter: false,
-                        compatible_surface: None,
-                        apply_limit_buckets: false,
-                    })
-                    .await
-            }
+    let do_ambiente =
+        crate::gpu::resolvido_na_hora(wgpu::util::initialize_adapter_from_env(instancia, None))
+            .and_then(Result::ok);
+    if let Some(a) = do_ambiente {
+        return Ok(a);
+    }
+    if let Some(mut todos) =
+        crate::gpu::resolvido_na_hora(instancia.enumerate_adapters(wgpu::Backends::all()))
+    {
+        let tipos: Vec<_> = todos.iter().map(|a| a.get_info().device_type).collect();
+        if let Some(i) = indice_do_melhor_adaptador(&tipos, preferencia) {
+            return Ok(todos.swap_remove(i));
         }
-    };
+    }
+    // A enumeração não respondeu na hora: o caminho do wgpu (preferência de potência).
+    let futuro = instancia.request_adapter(&wgpu::RequestAdapterOptions {
+        power_preference: preferencia,
+        force_fallback_adapter: false,
+        compatible_surface: None,
+        apply_limit_buckets: false,
+    });
     crate::gpu::resolvido_na_hora(futuro)
         .ok_or_else(|| ErroDeAbertura("o adaptador não respondeu na hora".into()))?
         .map_err(|e| ErroDeAbertura(format!("nenhum adaptador de vídeo apropriado: {e}")))
@@ -288,6 +384,73 @@ pub fn abrir_dispositivo(
 #[cfg(test)]
 mod testes {
     use super::*;
+    use wgpu::{Backends, DeviceType, PowerPreference};
+
+    #[test]
+    fn a_mascara_de_backends_e_a_do_slint() {
+        // Linux: tira o GL, o Metal e o DX12; fica o Vulkan.
+        let linux = backends_a_evitar_em(false, false);
+        assert_eq!(linux, Backends::GL | Backends::METAL | Backends::DX12);
+        assert_eq!(
+            mascarar_backends(Backends::all(), linux) & Backends::GL,
+            Backends::empty(),
+            "o GL fica fora no modo automático"
+        );
+        assert!(mascarar_backends(Backends::all(), linux).contains(Backends::VULKAN));
+        // Windows mantém o DX12; Apple, o Metal.
+        assert!(!backends_a_evitar_em(false, true).contains(Backends::DX12));
+        assert!(backends_a_evitar_em(false, true).contains(Backends::METAL));
+        assert!(!backends_a_evitar_em(true, false).contains(Backends::METAL));
+        assert!(backends_a_evitar_em(true, false).contains(Backends::GL));
+        // Uma escolha explícita que a máscara esvaziaria vale (WGPU_BACKEND=gl).
+        assert_eq!(mascarar_backends(Backends::GL, linux), Backends::GL);
+        assert_eq!(mascarar_backends(Backends::VULKAN, linux), Backends::VULKAN);
+        assert_eq!(
+            mascarar_backends(Backends::empty(), linux),
+            Backends::empty()
+        );
+    }
+
+    #[test]
+    fn a_cpu_so_ganha_se_nao_ha_outro_adaptador() {
+        use DeviceType::{Cpu, DiscreteGpu, IntegratedGpu, Other, VirtualGpu};
+        for pref in [
+            PowerPreference::None,
+            PowerPreference::LowPower,
+            PowerPreference::HighPerformance,
+        ] {
+            // O lavapipe enumerado primeiro não ganha da placa, nem sem preferência.
+            assert_eq!(
+                indice_do_melhor_adaptador(&[Cpu, IntegratedGpu], pref),
+                Some(1),
+                "{pref:?}"
+            );
+            assert_eq!(
+                indice_do_melhor_adaptador(&[Cpu, Other, VirtualGpu], pref),
+                Some(1),
+                "{pref:?}"
+            );
+            // Só CPU: usa a CPU (o Slint é que pede SLINT_WGPU_CPU).
+            assert_eq!(indice_do_melhor_adaptador(&[Cpu], pref), Some(0));
+            assert_eq!(indice_do_melhor_adaptador(&[], pref), None);
+        }
+        // Sem preferência: vale a ordem de enumeração entre as placas.
+        assert_eq!(
+            indice_do_melhor_adaptador(&[IntegratedGpu, DiscreteGpu], PowerPreference::None),
+            Some(0)
+        );
+        assert_eq!(
+            indice_do_melhor_adaptador(
+                &[IntegratedGpu, DiscreteGpu],
+                PowerPreference::HighPerformance
+            ),
+            Some(1)
+        );
+        assert_eq!(
+            indice_do_melhor_adaptador(&[DiscreteGpu, IntegratedGpu], PowerPreference::LowPower),
+            Some(1)
+        );
+    }
 
     /// Um adaptador "bom": compute, muito armazenamento, binding de 2 GiB.
     fn adaptador_bom() -> Limits {

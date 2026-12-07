@@ -5,6 +5,11 @@
 //! placa oferece; por isso o programa abre o dispositivo (`vista3d::abertura`, com a decisão dos
 //! limites e os testes) e o entrega ao Slint. Se a abertura falha por qualquer motivo, volta ao
 //! modo automático de sempre: o programa nunca deixa de abrir por causa disso.
+//!
+//! A instância usa os **mesmos backends** que o modo automático (`vista3d::abertura::backends_do_slint`)
+//! e o adaptador é o melhor que não seja de CPU (`vista3d::abertura::escolher_adaptador`). O Slint
+//! **não avisa** se a placa escolhida não apresenta na janela (o renderizador dele dá `unwrap` ao
+//! configurar a superfície): ver o risco aceito em `vista3d::abertura`.
 
 use slint::wgpu_30::{WGPUConfiguration, WGPUSettings};
 use vista3d::abertura::{DispositivoAberto, ErroDeAbertura, abrir_dispositivo};
@@ -49,7 +54,8 @@ pub fn configuracao_de(
 pub fn abrir() -> Abertura {
     let ajustes = WGPUSettings::default();
     let instancia = slint::wgpu_30::wgpu::Instance::new(slint::wgpu_30::wgpu::InstanceDescriptor {
-        backends: ajustes.backends,
+        // A mesma máscara de backends do modo automático do Slint (sem o GL, etc.).
+        backends: vista3d::abertura::backends_do_slint(ajustes.backends),
         flags: ajustes.instance_flags,
         backend_options: ajustes.backend_options.clone(),
         memory_budget_thresholds: ajustes.instance_memory_budget_thresholds,

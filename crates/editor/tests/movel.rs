@@ -1296,6 +1296,35 @@ fn a_recusa_de_gaveta_que_nao_cabe_diz_qual_gaveta_ficou_baixa() {
     );
 }
 
+#[test]
+fn a_recusa_cita_a_gaveta_que_passou_a_falhar_e_nao_uma_que_ja_estava_baixa() {
+    let (mut s, m, _c) = com_gaveteiro();
+    s.editar_movel(m, altura_da_gaveta(0, Tamanho::Proporcao(1)))
+        .unwrap();
+    s.editar_movel(m, altura_da_gaveta(1, Tamanho::Proporcao(3)))
+        .unwrap();
+    s.editar_movel(m, altura_da_gaveta(2, fixa(250))).unwrap();
+    // O móvel baixa: a gaveta 1 (proporcional) já fica sem caber, antes de qualquer edição.
+    s.editar_movel(
+        m,
+        EdicaoDoMovel::Dimensoes {
+            largura: None,
+            altura: Some(Medida::de_decimos(4600)),
+            profundidade: None,
+        },
+    )
+    .unwrap();
+    let antes = s.projeto().clone();
+    let erro = s
+        .editar_movel(m, altura_da_gaveta(2, fixa(350)))
+        .unwrap_err();
+    let ErroEdicao::GaveteiroNaoCabe(frase) = &erro else {
+        panic!("{erro:?}")
+    };
+    assert!(frase.starts_with("a gaveta 2 não cabe no vão: "), "{frase}");
+    assert_eq!(*s.projeto(), antes);
+}
+
 /// Põe um ajuste manual de +2 mm de comprimento na frente de gaveta `indice` do gaveteiro.
 fn com_ajuste_na_frente(s: Sessao, m: Id<Movel>, indice: u16) -> Sessao {
     use modelo::{Ajuste, Alvo, Campo, Chave, Mudanca, Valor};

@@ -199,10 +199,15 @@ impl Sessao {
         let problemas = sem_caber(&gerado);
         let ja_tinha = self
             .simular(movel, antes)
-            .map_or(0, |g| sem_caber(&g).len());
-        if problemas.len() > ja_tinha {
+            .map(|g| sem_caber(&g))
+            .unwrap_or_default();
+        if problemas.len() > ja_tinha.len() {
+            // A gaveta citada é a que passou a falhar com a edição (pendência nova), não uma
+            // que já estava sem caber antes; sem nenhuma nova identificável, a primeira.
             let (gaveta, motivo) = problemas
-                .first()
+                .iter()
+                .find(|(g, _)| !ja_tinha.iter().any(|(a, _)| a == g))
+                .or_else(|| problemas.first())
                 .map_or((None, ""), |(g, m)| (*g, m.as_str()));
             let Some(pedidas) = quantas else {
                 // Diz qual gaveta ficou sem espaço: nem sempre é a que a pessoa acabou de editar.

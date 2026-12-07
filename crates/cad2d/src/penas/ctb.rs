@@ -46,10 +46,14 @@
 //! em português. Limites: arquivo de até [`MAX_BYTES_DO_ARQUIVO`] (4 MiB), texto descompactado de
 //! até [`MAX_TEXTO_DESCOMPRIMIDO`] (4 MiB; a descompressão para ao chegar nele, então uma "bomba"
 //! não enche a memória), 50 000 linhas, 8 níveis de blocos e 5 000 blocos. O arquivo `.stb` (por
-//! nome de estilo, não por cor) é recusado. O texto precisa ser UTF-8 válido.
-//! [CONFERIR: `.ctb` de AutoCAD em português com acentos pode vir em ANSI (Windows-1252), não em
-//! UTF-8; hoje isso é recusado com [`ErroCtb::TextoNaoUtf8`]. Se o arquivo do Felipe for assim,
-//! decodificar Windows-1252 é uma mudança pequena.]
+//! nome de estilo, não por cor) é recusado. O texto é lido como UTF-8; se não for UTF-8 válido
+//! (o AutoCAD em português pode gravar em ANSI, Windows-1252), é decodificado como Windows-1252
+//! (todo byte vira um caractere: `0x80..=0x9F` pela tabela própria, o resto como Latin-1) e a
+//! leitura registra um **aviso** no relatório. Por isso o erro `TextoNaoUtf8` deixou de existir.
+//! [CONFERIR com um `.ctb` real em português: um UTF-8 que por azar também seria válido como
+//! Windows-1252 nunca é confundido (a leitura tenta UTF-8 primeiro), mas um arquivo em ANSI cujos
+//! acentos formem, por acaso, uma sequência UTF-8 válida seria lido como UTF-8; é raro demais
+//! para tratar.]
 //!
 //! Os tamanhos e o Adler-32 do cabeçalho só geram **aviso** no relatório quando não batem com o
 //! corpo (o ezdxf também não os confere; o zlib já tem o seu próprio Adler-32, esse sim conferido).
@@ -58,6 +62,8 @@
 
 use std::collections::BTreeMap;
 use std::fmt;
+
+use crate::codificacao::decodificar_windows_1252;
 
 use miniz_oxide::inflate::{TINFLStatus, decompress_to_vec_zlib_with_limit};
 
@@ -95,8 +101,6 @@ pub enum ErroCtb {
     ZlibCorrompido { detalhe: String },
     /// O texto descompactado passa do limite (ou o cabeçalho declara que passa).
     TextoGrande { maximo: usize },
-    /// O texto não é UTF-8 válido.
-    TextoNaoUtf8,
     /// Linha que não é `chave=valor`, nem abre nem fecha bloco (número da linha, de 1).
     LinhaInvalida { linha: usize },
     /// `{` sem `}` ou `}` sem `{`.
@@ -158,7 +162,6 @@ impl fmt::Display for ErroCtb {
                 f,
                 "o conteúdo do .ctb descompactado passa de {maximo} bytes; arquivo recusado"
             ),
-            Self::TextoNaoUtf8 => write!(f, "o texto do .ctb não é UTF-8 válido"),
             Self::LinhaInvalida { linha } => write!(f, "linha {linha} do .ctb não é reconhecida"),
             Self::ChavesDesbalanceadas { linha } => {
                 write!(
@@ -333,7 +336,15 @@ fn descompactar(bytes: &[u8], relatorio: &mut RelatorioDaLeitura) -> Result<Stri
     while dados.last() == Some(&0) {
         dados.pop();
     }
-    String::from_utf8(dados).map_err(|_| ErroCtb::TextoNaoUtf8)
+    match String::from_utf8(dados) {
+        Ok(texto) => Ok(texto),
+        Err(e) => {
+            relatorio.avisos.push(
+                "o texto do .ctb não é UTF-8; foi lido como Windows-1252 (ANSI do Windows)".into(),
+            );
+            Ok(decodificar_windows_1252(e.as_bytes()))
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------------------
@@ -1174,13 +1185,54 @@ mod testes {
     }
 
     #[test]
-    fn utf8_invalido() {
-        let mut texto = texto_com(&[(0, pena_txt("-1", "0", "100"))], &["0.0"]).into_bytes();
-        texto.extend_from_slice(b"description=\"caf\xE9\n"); // Windows-1252
-        assert_eq!(
-            ler_ctb(&empacotar_com(PREFIXO_CTB, &texto), "T").unwrap_err(),
-            ErroCtb::TextoNaoUtf8
+    fn texto_em_windows_1252_e_lido_com_aviso() {
+        // A descrição "Tabela do escritório – ção" gravada em Windows-1252 (ANSI do Windows).
+        let base = texto_com(&[(0, pena_txt("-1", "0", "100"))], &["0.0"]);
+        let ansi = base.replacen(
+            "description=\"Teste",
+            "description=\"Tabela do escrit\u{f3}rio \u{2013} \u{e7}\u{e3}o",
+            1,
         );
+        // Troca cada caractere não ASCII pelo byte do Windows-1252.
+        let mut bytes = Vec::new();
+        for c in ansi.chars() {
+            bytes.push(match c {
+                '\u{2013}' => 0x96,
+                c if (c as u32) < 0x100 => c as u8,
+                c => panic!("fora do teste: {c}"),
+            });
+        }
+        assert!(String::from_utf8(bytes.clone()).is_err());
+        let l = ler_ctb(&empacotar_com(PREFIXO_CTB, &bytes), "T").expect("lê como Windows-1252");
+        assert_eq!(l.tabela.descricao, "Tabela do escritório – ção");
+        assert_eq!(l.relatorio.avisos.len(), 1, "{:?}", l.relatorio.avisos);
+        assert!(l.relatorio.avisos[0].contains("Windows-1252"));
+    }
+
+    #[test]
+    fn texto_utf8_valido_nao_gera_aviso_de_codificacao() {
+        let t = texto_com(&[(0, pena_txt("-1", "0", "100"))], &["0.0"]).replacen(
+            "Teste",
+            "Escritório ção",
+            1,
+        );
+        let l = ler_ctb(&empacotar(&t), "T").unwrap();
+        assert_eq!(l.tabela.descricao, "Escritório ção");
+        assert!(l.relatorio.avisos.is_empty(), "{:?}", l.relatorio.avisos);
+    }
+
+    #[test]
+    fn texto_com_bytes_soltos_nunca_e_recusado_por_codificacao() {
+        // Todos os bytes de 0x80 a 0xFF numa descrição: nenhum erro de codificação.
+        let mut bytes = texto_com(&[(0, pena_txt("-1", "0", "100"))], &["0.0"]).into_bytes();
+        bytes.extend((0x80u8..=0xFF).collect::<Vec<_>>());
+        let l = ler_ctb(&empacotar_com(PREFIXO_CTB, &bytes), "T");
+        if let Err(e) = l {
+            assert!(
+                !e.to_string().contains("UTF-8"),
+                "o erro não pode ser de codificação: {e}"
+            );
+        }
     }
 
     #[test]

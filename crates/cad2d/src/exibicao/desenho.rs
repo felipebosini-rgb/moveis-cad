@@ -234,19 +234,38 @@ pub fn contornos_do_texto(t: &TextoDesenhado, tolerancia: f64) -> Vec<Vec<Ponto2
         .collect()
 }
 
-/// Como [`contornos_do_texto`], mas separado por letra (cada letra tem os anéis dela), e dizendo
-/// se o trecho foi cortado por passar do teto de letras ou de pontos.
-fn contornos_por_letra(t: &TextoDesenhado, tolerancia: f64) -> (Vec<Vec<Vec<Ponto2D>>>, bool) {
-    let mut saida: Vec<Vec<Vec<Ponto2D>>> = Vec::new();
-    let mut cortado = false;
+/// Onde cada letra de um trecho de texto vai, em múltiplos da altura do texto: o que a tela
+/// ([`contornos_por_letra`]) e o PDF (letras como formas reaproveitadas) compartilham, para as
+/// letras saírem no mesmo lugar nos dois.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct DisposicaoDoTexto {
+    /// A escala horizontal da letra: a tinta do trecho é esticada até a largura do trecho (`1` se
+    /// a tinta é nula). A letra tem `altura` de altura e `altura * sx` de escala em x.
+    pub sx: f64,
+    /// Cada letra do trecho (até [`MAXIMO_DE_LETRAS`]) e a posição `x` da origem dela em
+    /// múltiplos da altura, **antes** do `sx`, contada do começo da tinta (a primeira letra com
+    /// tinta começa em `x_min`, não em 0). Letras sem contorno (espaço) também estão, para a conta
+    /// dos avanços fechar.
+    pub letras: Vec<(char, f64)>,
+    /// O trecho passou de [`MAXIMO_DE_LETRAS`] letras.
+    pub cortado: bool,
+}
+
+/// A disposição das letras do trecho. Vazia (sem letras) se a altura não é um número positivo, a
+/// largura não é finita, o texto é vazio ou nenhuma letra tem tinta.
+pub(crate) fn disposicao_do_texto(t: &TextoDesenhado) -> DisposicaoDoTexto {
+    let mut saida = DisposicaoDoTexto {
+        sx: 1.0,
+        ..DisposicaoDoTexto::default()
+    };
     let fonte = Fonte::padrao();
     let modo = ModoDeMedida::default();
     if !(t.altura.is_finite() && t.largura.is_finite() && t.altura > 0.0) || t.texto.is_empty() {
-        return (saida, cortado);
+        return saida;
     }
     // Medidas naturais (altura 1): a origem da primeira letra, o avanço de cada uma e a tinta.
     let letras: Vec<char> = t.texto.chars().take(MAXIMO_DE_LETRAS).collect();
-    cortado |= t.texto.chars().nth(MAXIMO_DE_LETRAS).is_some();
+    saida.cortado = t.texto.chars().nth(MAXIMO_DE_LETRAS).is_some();
     let medidas: Vec<_> = letras
         .iter()
         .map(|&c| fonte.medidas_no_modo(c, modo))
@@ -262,14 +281,33 @@ fn contornos_por_letra(t: &TextoDesenhado, tolerancia: f64) -> (Vec<Vec<Vec<Pont
         pena += m.avanco;
     }
     if !inicio_da_tinta.is_finite() {
-        return (saida, cortado);
+        return saida;
     }
     let tinta = fim_da_tinta - inicio_da_tinta;
-    let sx = if tinta > 0.0 {
+    saida.sx = if tinta > 0.0 {
         t.largura / (tinta * t.altura)
     } else {
         1.0
     };
+    let mut pena = 0.0;
+    for (c, m) in letras.iter().zip(&medidas) {
+        saida.letras.push((*c, pena - inicio_da_tinta));
+        pena += m.avanco;
+    }
+    saida
+}
+
+/// Como [`contornos_do_texto`], mas separado por letra (cada letra tem os anéis dela), e dizendo
+/// se o trecho foi cortado por passar do teto de letras ou de pontos.
+fn contornos_por_letra(t: &TextoDesenhado, tolerancia: f64) -> (Vec<Vec<Vec<Ponto2D>>>, bool) {
+    let mut saida: Vec<Vec<Vec<Ponto2D>>> = Vec::new();
+    let disposicao = disposicao_do_texto(t);
+    let mut cortado = disposicao.cortado;
+    if disposicao.letras.is_empty() {
+        return (saida, cortado);
+    }
+    let fonte = Fonte::padrao();
+    let sx = disposicao.sx;
     let (si, co) = t.rotacao.to_radians().sin_cos();
     let cima = if t.espelhado { -1.0 } else { 1.0 };
     // Curvas: a flecha de cada curva da letra (em múltiplos da altura) é a tolerância dividida
@@ -278,13 +316,9 @@ fn contornos_por_letra(t: &TextoDesenhado, tolerancia: f64) -> (Vec<Vec<Vec<Pont
     // curva forte e 1 por curva quase reta (antes, 16 em todas, e cerca de 600 triângulos por
     // letra).
     let flecha = tolerancia / (t.altura * sx.max(1.0));
-    let mut pena = 0.0;
     let mut pontos = 0usize;
-    for (c, m) in letras.iter().zip(&medidas) {
-        let largura_da_pena = m.avanco;
-        if let Some(ct) = fonte.contorno(*c) {
-            // Posição da origem da letra em x (altura 1), a partir do começo da tinta.
-            let dx = pena - inicio_da_tinta;
+    for &(c, dx) in &disposicao.letras {
+        if let Some(ct) = fonte.contorno(c) {
             let mut aneis_da_letra: Vec<Vec<Ponto2D>> = Vec::new();
             for pol in ct.poligonos_com_flecha(flecha, 1.0, 0.0, 0.0) {
                 let anel: Vec<Ponto2D> = pol
@@ -305,10 +339,10 @@ fn contornos_por_letra(t: &TextoDesenhado, tolerancia: f64) -> (Vec<Vec<Vec<Pont
             }
             if pontos > TETO_DE_PONTOS_DE_TEXTO {
                 // A letra que passou do teto fica; as seguintes não.
-                return (saida, true);
+                cortado = true;
+                return (saida, cortado);
             }
         }
-        pena += largura_da_pena;
     }
     (saida, cortado)
 }

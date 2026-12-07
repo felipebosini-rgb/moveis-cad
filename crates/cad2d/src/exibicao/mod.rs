@@ -109,6 +109,7 @@ pub mod tracejado;
 use std::sync::Arc;
 
 pub use cores::{CorExibicao, rgb_do_aci};
+pub(crate) use desenho::disposicao_do_texto;
 pub use desenho::{
     Desenho, SegmentoDesenhado, TETO_DE_PONTOS_DE_TEXTO, TETO_DE_SAIDA, TrianguloDesenhado,
     contornos_do_texto,

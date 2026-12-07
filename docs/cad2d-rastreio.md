@@ -3156,7 +3156,7 @@ Módulo `cad2d::penas` (sem tela, sem PDF; o PDF é a parte 2). Código em `crat
    erro (o zlib já confere o próprio Adler-32). Erros tipados (`ErroCtb`), todos em português, nenhum pânico
    (testes: arquivo cortado em cada byte, byte mexido, corpo aleatório e texto aleatório com `proptest`,
    bomba de 16 MiB, chaves desbalanceadas, índices fora da faixa, valores NaN, negativos e absurdos,
-   UTF-8 inválido).
+   UTF-8 inválido; este último mudou na parte 2: texto fora do UTF-8 é lido como Windows-1252, com aviso).
 10. **Dependência nova**: `miniz_oxide 0.9` (sem features padrão, `with-alloc`); já estava no `Cargo.lock`
     (0.9.1, pela `flate2`), o lock só ganha a linha de uso no `cad2d`. Compila para `wasm32-unknown-unknown`.
 11. Vista da prancha, `Prancha::tabela_de_penas` e o PDF **não** foram tocados: ligar `resolver_tabela` e
@@ -3176,8 +3176,9 @@ ficam "do objeto" e são contadas.
    abrir um `.ctb` de verdade (do AutoCAD dele) e comparar penas e relatório com a tela do AutoCAD.
 2. **Cabeçalho**: o texto tem sublinhado (`PIAFILEVERSION_2.0`), sem espaço; a ordem e a largura dos três
    campos de 4 bytes.
-3. **Codificação do texto**: `.ctb` de AutoCAD em português pode vir em Windows-1252; hoje é recusado como
-   `TextoNaoUtf8`. Se o dele for assim, passar a decodificar Windows-1252 (mudança pequena).
+3. **Codificação do texto**: `.ctb` de AutoCAD em português pode vir em Windows-1252. **Resolvido na parte 2**:
+   o texto é lido como UTF-8 e, se não for UTF-8 válido, como Windows-1252, com aviso no relatório (o erro
+   `TextoNaoUtf8` deixou de existir). Falta só abrir um `.ctb` real em português.
 4. **`color`**: `0xC2RRGGBB` é RGB fixo, `-1` e `0xC3FFFFFF` são "cor do objeto"; `0xC3` com índice 1 a 255 é
    lido como ACI (o `ezdxf` marca esse layout como incerto); outro tipo é recusado.
 5. **`lineweight`**: índice 0 é "espessura do objeto"; outro índice aponta a tabela `custom_lineweight_table`
@@ -3196,6 +3197,152 @@ ficam "do objeto" e são contadas.
 - **Parte 2 (PDF)**: para cada traço, `resolver_tabela(prancha.tabela_de_penas.as_deref(), &da_empresa)` uma
   vez e `tabela.aplicar(primitiva.cor, primitiva.espessura)` por traço; pontas e cantos redondos; mostrar o
   `aviso` da resolução.
+
+## Etapa 6B, parte 2 (PDF)
+
+`cad2d::saida::pdf` gera o PDF da prancha montada: vetorial, no tamanho exato da folha, com as penas da tabela
+aplicadas, as camadas do desenho como camadas do PDF e o texto buscável. Sem commit, sem PR (a revisão decide).
+
+### O que entrega
+
+- **API** (`crates/cad2d/src/saida/pdf/mod.rs`): `gerar_pdf(&[PaginaDoPdf], &OpcoesDoPdf) -> Result<SaidaDoPdf, ErroDoPdf>`
+  (um PDF, uma página por prancha), `gerar_pdfs_separados` (um PDF por prancha). `PaginaDoPdf { prancha:
+  &ExibicaoDaPrancha, tabela: &TabelaDePenas }` (a tabela é por prancha; quem chama a acha com `resolver_tabela`).
+  `SaidaDoPdf { bytes, avisos: Vec<AvisoDoPdf { pagina: Option<usize>, mensagem }> }`. `OpcoesDoPdf { comprimir,
+  metadados: MetadadosDoPdf { titulo, autor, assunto, data: Option<DataDoPdf> } }`. Erros tipados: `SemPaginas`,
+  `FolhaInvalida { pagina, .. }`. Constantes: `PONTOS_POR_MM`, `MAXIMO_DA_FOLHA_MM` (5 080), `LIMITE_DE_COORDENADA_MM`
+  (1 000 000), `ERRO_MAXIMO_DAS_CURVAS_MM` (0,01).
+- **Arquivos**: `saida/pdf/{mod,pagina,curvas,glifos,texto,camadas}.rs`, `codificacao.rs` (Windows-1252, dois sentidos),
+  extração do layout das letras em `exibicao/desenho.rs` (`disposicao_do_texto`, `pub(crate)`), `penas/ctb.rs` (item 12).
+- **Testes**: `tests/saida_pdf_{aceite,geometria,ouro,tempo,exemplos}.rs`, extrator de teste à mão em
+  `tests/comum_pdf/mod.rs`, ouro em `tests/ouro_pdf/`. `scripts/validar_pdf.sh` (ferramentas externas, opcional).
+
+### Decisões
+
+1. **`pdf-writer 0.15` (MIT/Apache-2.0)**, prevista no plano aprovado da etapa 6. A crate não tem features
+   (o `default-features = false` do workspace não muda nada). Depende de `bitflags 2.13.2`, `itoa`, `memchr` e
+   `ryu`, **todas já no `Cargo.lock`**: o lock ganha só o pacote `pdf-writer` e a linha de uso no `cad2d`.
+   Compressão: `miniz_oxide` (já dependência do `cad2d`), zlib nível 6, `FlateDecode`. Nenhuma outra dependência,
+   nem de teste (o extrator é escrito à mão).
+2. **Tamanho e escala.** `MediaBox [0 0 L A]` em pontos (`1 mm = 72/25,4 pt`, 4 casas), origem no canto inferior
+   esquerdo (como a prancha). As coordenadas das primitivas (mm de papel) viram pontos direto, **sem `cm` de
+   escala**: espessura e tamanho no arquivo são em pontos, sem escala escondida. `ViewerPreferences /PrintScaling
+   /None`. Folha acima de 5 080 mm (limite do Acrobat) sai com aviso; folha não finita ou ≤ 0 é erro.
+3. **Números.** Coordenadas com 0,001 pt (0,00035 mm), espessura com 0,0001 pt, matrizes com 0,00001; sempre em
+   notação decimal (nunca `1e-5`: o PDF não aceita; o `ryu` só passa para expoente abaixo de 1e-5, e os
+   arredondamentos garantem o mínimo de 1e-5). Nada não finito chega ao arquivo (testado: nenhum `nan`/`inf`).
+4. **Curvas.** Arco e círculo viram Béziers cúbicas em pedaços de **até 90°** e, se o raio pedir, mais pedaços: o
+   desvio radial de uma Bézier de 90° é cerca de 2,72e-4 do raio e cai com a sexta potência do ângulo. O projeto
+   mira 0,0075 mm (folga para o arredondamento). Medido no PDF: raios de 0,05 a 4 000 mm, desvio ≤ 0,01 mm
+   (`saida_pdf_geometria.rs`); no módulo, raios de 0,001 a 100 000 mm. Máximo de 4 096 pedaços por arco.
+5. **Recorte de janela.** A montagem entrega o recorte como **dado** (`Primitiva::recorte`: retângulo e, às vezes,
+   polígono par-ímpar), então o PDF o aplica: `q`, `re W n` e, com polígono, `m l .. h W* n`; as primitivas seguidas
+   com o mesmo recorte dividem um só `q`. O `q` fica por fora e a camada por dentro (uma janela alterna muitas
+   camadas e um só recorte). Recorte não finito, sem área ou com polígono de menos de 3 pontos: a primitiva é
+   descartada, com aviso.
+6. **Penas.** Por primitiva: `tabela.aplicar(cor, espessura)` (com cache por cor/espessura: a cor verdadeira
+   procura o ACI mais próximo nos 255), cor de saída já com a intensidade (`rgb_com_intensidade`), espessura em pt,
+   ponta e canto redondos (`1 J 1 j` no começo da página, vindos das constantes da parte 1). Pena invisível
+   (intensidade 0) não sai: nem o traço, nem o preenchimento, nem o texto invisível, nem a camada (o OCG só nasce
+   se algo da camada sai). Preenchimento usa a cor da pena.
+7. **Agrupamento.** Traços seguidos com a mesma cor e espessura viram um caminho e um `S` (ponta redonda: o
+   resultado é o mesmo de um `S` por traço; um segmento que começa onde o anterior termina continua o subcaminho;
+   o caminho fecha a cada 2 000 operadores). `RG`, `rg` e `w` só saem quando mudam, e o gerador sabe que `Q`
+   devolve o estado do `q`. A ordem de desenho é preservada (nada de agrupar por camada: mudaria quem fica por
+   cima).
+8. **Texto: duas camadas.** (a) O que se vê é o **contorno** da letra, igual à tela. (b) Por cima, uma linha em
+   `3 Tr` (invisível) em **Helvetica** (Type1 base-14, `WinAnsiEncoding`, sem embutir fonte), na linha de base do
+   texto, corpo tal que a maiúscula (0,718 do corpo) tenha a altura do texto, esticada com `Tz` até a largura da
+   tinta; girada e espelhada pela matriz do texto. Larguras das letras: AFM da Helvetica (tabela no `texto.rs`);
+   um erro nelas só mexe no `Tz`. Texto vazio ou só de espaços não deixa linha invisível. Caractere fora da
+   WinAnsi vira `?` na linha invisível (espaço em branco de controle vira espaço) e o PDF avisa **uma vez** por
+   documento, com o primeiro caractere. Verificado com o `pdftotext` e com o pdf.js: `Cozinha ção º é Ø` sai certo.
+9. **Letras como formas reaproveitadas (decisão de desempenho).** A primeira versão desenhava o contorno de cada
+   letra no conteúdo: a A0 de 500 paredes e 5 000 móveis (130 mil letras) tinha **118 MB de conteúdo, 35 MB
+   comprimidos e 7,3 s** (6,5 s só de compressão). Agora cada caractere do documento é **um Form XObject**
+   (`glifos.rs`) com o contorno exato da Liberation Sans (as curvas de segundo grau da fonte viram Béziers
+   cúbicas sem perda: não há mais flecha de ligação em retas) e cada letra é `q 1 0 0 1 dx 0 cm /Gn Do Q` dentro da
+   matriz do trecho (uma por trecho). A posição das letras é a **mesma conta da tela**: `disposicao_do_texto`,
+   extraída de `contornos_por_letra` (que a usa agora; comportamento igual, testes da exibição passando). Teste:
+   as caixas das letras no PDF coincidem com as da tela a menos de 0,02 mm, com giro e espelhamento. Resultado: 16
+   MB de conteúdo, 2,5 MB comprimidos, 0,44 s. Uma letra é preenchida por vez (`f*` dentro da forma): letras que
+   se tocam não furam umas às outras. A cor é a do preenchimento no `Do`.
+10. **Camadas como OCG.** Uma camada, um grupo de conteúdo opcional (`/OCProperties`, `/D` com `/Order`),
+    chamado no conteúdo por `/OC /OCn BDC .. EMC` (o nome interno `OCn` não depende do nome da camada). O nome
+    vai como string do PDF (o `pdf-writer` escapa parênteses e barras); o nome mostrado é limpo: controle vira
+    espaço, aparado, 120 caracteres, vazio vira `(sem nome)`, colisões ganham ` (2)`, ` (3)`. A mesma camada em
+    várias páginas é **um** OCG (ordem da primeira aparição); `gerar_pdfs_separados` só leva as camadas de cada
+    prancha. Todos começam ligados (`BaseState ON`).
+11. **Bytes estáveis.** Ids fixos (catálogo 1, páginas 2, fonte 3, informação 4, OCGs, formas, depois página e
+    conteúdo de cada prancha); `HashMap` só para busca, nunca para percorrer; sem data (a menos que
+    `MetadadosDoPdf::data` seja dada: então `CreationDate` e `ModDate` em UTC), sem `/ID`. Tabela de referência
+    cruzada comum, PDF 1.7. Escrita "bonita" do `pdf-writer` (objetos legíveis; o peso está nos fluxos).
+12. **Leitor de `.ctb`**: texto que não é UTF-8 é decodificado como Windows-1252 (`0x80..=0x9F` por tabela
+    própria, o resto Latin-1; os cinco bytes sem uso viram o controle de mesmo número) e registra aviso no
+    relatório. A tabela mora em `codificacao.rs` e a saída em PDF a usa no outro sentido (WinAnsi).
+13. Os avisos da montagem (`ExibicaoDaPrancha::avisos`) **não** são repetidos no PDF: ficam com quem montou.
+
+### Testes
+
+- **Aceite (prancha de verdade, `saida_pdf_aceite.rs`)**: A3 com planta 1:50 e elevação 1:25 montada por
+  `montar_prancha`; lida pelo extrator, a parede de 5 000 mm mede **100,00 mm** na planta e **200,00 mm** na
+  elevação (tolerância 0,05 mm; as caixas coincidem com as das primitivas a menos de 0,002 mm), a altura da parede
+  108 mm, a folha é 420 x 297 mm, cada traço tem a cor e a espessura da pena (três tabelas prontas), as camadas
+  são os OCGs, o texto invisível tem a base e o corpo certos, mesma entrada dá os mesmos bytes, metadados,
+  várias pranchas num PDF ou um PDF por prancha.
+- **Geometria e hostis (`saida_pdf_geometria.rs`, 34 testes)**: agrupamento; ponto; caminho longo; círculo e arco
+  (erro e sentido); hachura com furo; intensidade; **255 penas** (espessura e cor de cada uma conferidas no
+  arquivo); pena invisível; cor verdadeira; sequência aleatória de 600 primitivas com recorte, camada e pena (o
+  extrator confere cada uma, `q`/`Q` e `BDC`/`EMC`); camadas estranhas (`""`, parênteses, barras, controle,
+  repetidas, nome de 100 mil caracteres); texto (acentos em WinAnsi, `Tz`, girado, espelhado, vazio, fora da
+  WinAnsi, número ruim, 25 000 letras); folhas **A0 a A4, retrato e paisagem**, no tamanho exato (mm e pt); A4 =
+  595,2756 x 841,8898 pt; folha de 5 000 mm; acima de 5 080 mm; folha inválida e lista vazia; prancha vazia;
+  NaN, infinito, 1e300 e recorte ruim; números minúsculos sem expoente; compressão; PDFs separados; data inválida.
+- **Ouro**: `tests/ouro_pdf/prancha_ouro.pdf` (A4, sem compressão) e `.conteudo.txt` (o conteúdo legível, para o
+  diff). **Mudar o ouro precisa de motivo registrado aqui**; regrava com `CAD2D_REGRAVAR_OURO=1`. Ouro novo,
+  criado nesta parte (motivo: primeiro ouro do PDF; nenhum ouro existente foi tocado).
+- **Extrator de teste** (`comum_pdf`): lê pela tabela de referência cruzada e confere cada posição, o `/Length`
+  de cada fluxo e a árvore de páginas; descomprime; interpreta `q Q cm w J j RG rg G g m l c h re W W* S s f f* B
+  b n BDC BMC EMC BT ET Tr Tz Tf Tm Tj Do` (recursivo nas formas); devolve caminhos em mm de papel.
+
+### Medidas (release, 4 núcleos)
+
+PDF de uma prancha **A0 com 500 paredes e 5 000 móveis** (planta 1:200 e um detalhe; 227 496 primitivas: 148 mil
+segmentos, 46 mil polígonos de 138 mil pontos, 33 mil textos de 130 mil letras): **0,42 a 0,45 s** com compressão
+(0,14 s sem), 2,5 MB (16 MB de conteúdo). A meta era 2 s. A montagem da prancha é à parte (`prancha_tempo.rs`).
+`cargo test -p cad2d --release --test saida_pdf_tempo -- --ignored --nocapture`.
+
+### Validação externa (só ferramentas locais, fora do projeto)
+
+`qpdf` não estava instalado e o `apt` não o achou; o `pip install pikepdf` (que traz o qpdf dentro) funcionou:
+`check_pdf_syntax()` sem nenhum problema no ouro e nos três exemplos, 53 fluxos decodificados, camadas e
+`PrintScaling /None` lidos. `pdfinfo` e `pdftotext` (poppler): folha, metadados e acentos certos. **pdf.js 4**
+(`npm install pdfjs-dist`, Node 22): abre, lê as camadas e o texto (`Cozinha ção º é Ø`, `ELEVAÇÃO`). `pdftoppm`
+rende a prancha e confere o recorte, a hachura com furo, o texto girado e o arco. Nada disso entra no projeto e
+nenhum teste do cargo depende disso (`scripts/validar_pdf.sh` roda o que existir).
+
+### [CONFERIR] com o Felipe
+
+1. **Abrir os PDFs de exemplo** no leitor que ele usa (Acrobat, navegador, o do plotter/gráfica): camadas
+   ligam e desligam, imprimir "tamanho real" sai 1:1 (`PrintScaling /None`), o retângulo de seleção cai sobre as
+   letras ao buscar/copiar texto. O retângulo depende das larguras da Helvetica contra a Liberation Sans do
+   contorno; se ficar torto, ajustar `Tz`.
+2. **Pena de intensidade 0 não sai nem como texto de busca.** Se ele quiser o texto buscável mesmo com a pena
+   apagada, é uma mudança de uma linha.
+3. **`PrintScaling /None`**: alguns leitores/plotters ignoram. Conferir no plotter real.
+4. **PDF/A**, **fonte embutida** (para o texto copiado sair com a fonte da tela) e **imagens** não existem: só se
+   a gráfica ou a prefeitura pedir.
+5. **Folha acima de 5 080 mm** sai com aviso (limite do Acrobat); outros leitores podem recusar.
+6. **Cor 7 do objeto sai preta e cor verdadeira usa a pena do ACI mais próximo** (da parte 1): conferir o efeito no
+   PDF contra o AutoCAD dele.
+7. **`.ctb` em Windows-1252**: item 12; conferir com um `.ctb` real em português.
+
+### Pendências
+
+- **6C**: tela de exportação (escolher pranchas, tabela, um PDF ou vários, metadados e data de hoje do relógio
+  local: o `cad2d` não tem relógio), mostrar os `AvisoDoPdf`, gravar o arquivo.
+- **6D**: DXF/DWG da prancha e a conferência com plotter real.
+- O arquivo de exemplo da prancha do cliente (carimbo da empresa) ainda não foi gerado por este caminho.
 
 ## Entidades que o leitor não lê
 

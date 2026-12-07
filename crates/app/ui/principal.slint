@@ -203,6 +203,19 @@ export component Janela inherits Window {
     in property <[string]> elevacao-trechos;
     in property <int> elevacao-trecho;
     in property <string> elevacao-texto-frentes: "Ocultar frentes";
+    // A faixa de ferramentas e os campos da elevação (ver `edicao_movel.slint`).
+    in property <[string]> elevacao-ferramentas;
+    in property <int> elevacao-ferramenta;
+    in property <bool> elevacao-pode-inserir;
+    in property <bool> elevacao-tem-campos;
+    in property <string> elevacao-rotulo-1;
+    in property <string> elevacao-rotulo-2;
+    in property <string> elevacao-texto-1;
+    in property <string> elevacao-texto-2;
+    in property <int> elevacao-versao-campos;
+    in property <bool> elevacao-campos-validos: true;
+    in property <string> elevacao-dica;
+    in property <int> elevacao-escolhidos;
     out property <int> elevacao-largura: elevacao.largura;
     out property <int> elevacao-altura: elevacao.altura;
     // Tamanho da área da planta em pixels físicos (a textura 2D é desenhada nesse tamanho).
@@ -236,6 +249,11 @@ export component Janela inherits Window {
     callback elevacao-alternar-frentes();
     callback elevacao-ponteiro(int, int, float, float, bool, bool, bool);
     callback elevacao-roda(float, float, float);
+    callback elevacao-escolher-ferramenta(int);
+    callback elevacao-campo-editado(int, string);
+    callback elevacao-campo-aceito(int, string);
+    callback elevacao-aplicar-selecionadas();
+    callback elevacao-mouse-saiu();
     callback tecla(string, bool, bool);
     callback escolher-ferramenta(string);
     callback escolher-vista(int);
@@ -1158,6 +1176,18 @@ export component Janela inherits Window {
                     trechos: root.elevacao-trechos;
                     trecho: root.elevacao-trecho;
                     texto-frentes: root.elevacao-texto-frentes;
+                    ferramentas: root.elevacao-ferramentas;
+                    ferramenta: root.elevacao-ferramenta;
+                    pode-inserir: root.elevacao-pode-inserir;
+                    tem-campos: root.elevacao-tem-campos;
+                    rotulo-1: root.elevacao-rotulo-1;
+                    rotulo-2: root.elevacao-rotulo-2;
+                    texto-1: root.elevacao-texto-1;
+                    texto-2: root.elevacao-texto-2;
+                    versao-campos: root.elevacao-versao-campos;
+                    campos-validos: root.elevacao-campos-validos;
+                    dica: root.elevacao-dica;
+                    escolhidos: root.elevacao-escolhidos;
                     ponteiro(botao, tipo, x, y, shift, ctrl, alt) => {
                         root.elevacao-ponteiro(botao, tipo, x, y, shift, ctrl, alt);
                     }
@@ -1165,6 +1195,12 @@ export component Janela inherits Window {
                     escolher-trecho(i) => { root.elevacao-escolher-trecho(i); }
                     alternar-frentes => { root.elevacao-alternar-frentes(); }
                     concluir => { root.concluir-edicao(); }
+                    escolher-ferramenta(i) => { root.elevacao-escolher-ferramenta(i); }
+                    campo-editado(lado, t) => { root.elevacao-campo-editado(lado, t); }
+                    campo-aceito(lado, t) => { root.elevacao-campo-aceito(lado, t); }
+                    aplicar-selecionadas => { root.elevacao-aplicar-selecionadas(); }
+                    mouse-saiu => { root.elevacao-mouse-saiu(); }
+                    esc => { root.tecla(Key.Escape, false, false); root.focar-vista(); }
                 }
 
                 planta := Rectangle {

@@ -422,7 +422,7 @@ fn sincronizar(app: &Janela, e: &mut Estado) {
         app.set_medida_texto("".into());
     }
     sincronizar_bandejas(app, e);
-    edicao_movel_ui::espelhar(app, &e.projeto.sessao, &mut e.elevacao);
+    edicao_movel_ui::espelhar(app, &mut e.projeto.sessao, &mut e.elevacao);
     movel_ui::espelhar(app, e);
     arquivo_ui::espelhar(app, e);
 }
@@ -1269,11 +1269,55 @@ fn main() {
                 if tipo == 0 && botao == 0 {
                     depois_da_edicao(&app, e);
                 } else {
+                    // O mouse andando com uma ferramenta de inserir muda os campos (a medida
+                    // do cursor), não só o desenho.
+                    edicao_movel_ui::espelhar(&app, &mut e.projeto.sessao, &mut e.elevacao);
                     app.window().request_redraw();
                 }
             }
         }
     );
+    ligar!(on_elevacao_escolher_ferramenta, |app, e, i| {
+        if let Some(f) =
+            editor::edicao_movel::insercao::FerramentaDaElevacao::do_indice(i.max(0) as usize)
+            && e.projeto.sessao.escolher_ferramenta_da_elevacao(f)
+        {
+            e.elevacao.suja = true;
+            depois_da_edicao(&app, e);
+        }
+    });
+    // Cada tecla num campo: a medida digitada vale no vão realçado e o outro campo se ajusta
+    // (sem aplicar; só o Enter aplica).
+    ligar!(on_elevacao_campo_editado, |app, e, campo, texto| {
+        if let Some(lado) = edicao_movel_ui::lado_do_campo(campo) {
+            // O texto que ainda não é medida deixa tudo como estava (a pessoa está digitando).
+            let _ = e.projeto.sessao.digitar_na_elevacao(lado, texto.as_str());
+            e.elevacao.suja = true;
+            depois_da_edicao(&app, e);
+        }
+    });
+    ligar!(on_elevacao_campo_aceito, |app, e, campo, texto| {
+        if let Some(lado) = edicao_movel_ui::lado_do_campo(campo) {
+            // A recusa (limite, vão ocupado) fica na mensagem do rodapé e na dica da faixa.
+            let _ = e
+                .projeto
+                .sessao
+                .aplicar_campo_da_elevacao(lado, texto.as_str());
+            e.elevacao.suja = true;
+            depois_da_edicao(&app, e);
+        }
+    });
+    ligar!(on_elevacao_aplicar_selecionadas, |app, e| {
+        let _ = e.projeto.sessao.aplicar_as_selecionadas_da_elevacao();
+        e.elevacao.suja = true;
+        depois_da_edicao(&app, e);
+    });
+    ligar!(on_elevacao_mouse_saiu, |app, e| {
+        if e.elevacao.mouse_saiu(&mut e.projeto.sessao) {
+            edicao_movel_ui::espelhar(&app, &mut e.projeto.sessao, &mut e.elevacao);
+            app.window().request_redraw();
+        }
+    });
     ligar!(on_elevacao_roda, |app, e, delta, x, y| {
         if e.importacao.is_none()
             && e.elevacao

@@ -483,8 +483,11 @@ fn vertical_divide_o_vao_com_a_esquerda_fixa_na_medida_livre_digitada() {
     assert_eq!(g1.x.1 - g1.x.0, mm(250.0));
     s.desfazer().unwrap();
     assert!(caixas(&s, m, Papel::Divisoria, 0).is_empty());
+    // Os vãos da elevação acompanham o desfazer e o refazer.
+    assert_eq!(vaos(&mut s).len(), 1);
     s.refazer().unwrap();
     assert_eq!(caixas(&s, m, Papel::Divisoria, 0).len(), 1);
+    assert_eq!(vaos(&mut s).len(), 2);
 }
 
 #[test]

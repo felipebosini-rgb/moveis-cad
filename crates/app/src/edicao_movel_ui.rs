@@ -1,5 +1,8 @@
 //! A **edição do móvel** na janela principal: a elevação frontal 2D à esquerda e o 3D do móvel
-//! isolado à direita (a divisão da área de vistas é do `principal.slint`). Só seleção e realce.
+//! isolado à direita (a divisão da área de vistas é do `principal.slint`). Seleção e realce das
+//! chapas e, com a faixa de ferramentas (PR B), inserir pela elevação: o mouse realça o vão, o
+//! clique aplica, os campos aceitam a medida digitada. **A conta é toda do `editor`**: aqui o
+//! mouse (pixels) e o texto dos campos viram chamadas da [`Sessao`].
 //!
 //! O que mora aqui:
 //!
@@ -9,7 +12,10 @@
 //! - A **entrada**: ponteiro e roda chegam em pixels físicos. Clique esquerdo escolhe a chapa
 //!   (Ctrl soma, Shift alterna, Ctrl+Shift tira; clique repetido cicla), botão do meio desloca,
 //!   roda dá zoom fixando o cursor. A escolha vai para a [`Sessao`], que é dona da seleção (a
-//!   mesma do 3D).
+//!   mesma do 3D). Com uma ferramenta de inserir, o mouse que anda realça o vão e o clique age
+//!   nele (Ctrl+clique junta vãos).
+//! - A **faixa** ([`Faixa`]): a ferramenta escolhida e os campos Abaixo/Acima, espelhados na
+//!   janela só quando mudam.
 //! - Os **rótulos** das abas de trecho e dos botões ([`rotulos`]).
 //!
 //! Tudo o que decide é função das estruturas daqui e do `editor`, sem janela e com teste; o que
@@ -17,6 +23,9 @@
 
 use editor::edicao_movel::EdicaoDaElevacao;
 use editor::edicao_movel::desenho::ConversorDaElevacao;
+use editor::edicao_movel::insercao::{
+    CamposDaElevacao, FerramentaDaElevacao, Lado, RealceDeInsercao,
+};
 use editor::edicao_movel::visao::VisaoDaElevacao;
 use editor::{Contexto, Item, Modificadores, Sessao};
 use modelo::{Id, Movel};
@@ -55,12 +64,44 @@ pub fn texto_do_botao_de_frentes(sem_frentes: bool) -> &'static str {
     }
 }
 
-/// Leva à janela o que a edição mostra (o estado dos botões, as abas e o texto das frentes). Só
-/// escreve nas propriedades do Slint o que mudou desde a última vez.
-pub fn espelhar(app: &crate::Janela, sessao: &Sessao, estado: &mut EstadoDaElevacao) {
+/// A faixa de ferramentas e os campos, como a janela os mostra.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Faixa {
+    /// A ferramenta escolhida (a posição na faixa).
+    pub ferramenta: usize,
+    /// O móvel tem receita: as ferramentas de inserir estão disponíveis.
+    pub pode_inserir: bool,
+    /// Os campos, com uma ferramenta de inserir.
+    pub campos: Option<CamposDaElevacao>,
+}
+
+/// A faixa de agora, ou `None` sem edição aberta.
+pub fn faixa(sessao: &mut Sessao) -> Option<Faixa> {
+    sessao.edicao_do_movel()?;
+    Some(Faixa {
+        ferramenta: sessao.ferramenta_da_elevacao().indice(),
+        pode_inserir: sessao.pode_inserir_pela_elevacao(),
+        campos: sessao.campos_da_elevacao(),
+    })
+}
+
+/// O número do campo no Slint (0 o primeiro, 1 o segundo) como [`Lado`].
+pub fn lado_do_campo(campo: i32) -> Option<Lado> {
+    match campo {
+        0 => Some(Lado::Primeiro),
+        1 => Some(Lado::Segundo),
+        _ => None,
+    }
+}
+
+/// Leva à janela o que a edição mostra (o estado dos botões, as abas, o texto das frentes, a faixa
+/// de ferramentas e os campos). Só escreve nas propriedades do Slint o que mudou desde a última
+/// vez.
+pub fn espelhar(app: &crate::Janela, sessao: &mut Sessao, estado: &mut EstadoDaElevacao) {
     app.set_pode_editar_movel(sessao.pode_entrar_na_edicao_do_movel());
     let r = rotulos(sessao);
     app.set_edicao_ativa(r.is_some());
+    espelhar_a_faixa(app, sessao, estado);
     if estado.espelhados == r {
         return;
     }
@@ -82,6 +123,68 @@ pub fn espelhar(app: &crate::Janela, sessao: &Sessao, estado: &mut EstadoDaEleva
     estado.espelhados = r;
 }
 
+/// A faixa e os campos na janela. O campo que a pessoa está digitando **não** é reescrito (o
+/// cursor não pode pular); quando ela deixa de digitar (o mouse voltou a mandar, ou a ação
+/// foi aplicada), a `versao` sobe e os dois campos passam a mostrar o que o editor diz.
+fn espelhar_a_faixa(app: &crate::Janela, sessao: &mut Sessao, estado: &mut EstadoDaElevacao) {
+    let f = faixa(sessao);
+    if estado.faixa_espelhada == f {
+        return;
+    }
+    if f.is_none() {
+        estado.faixa_espelhada = None;
+        estado.textos_enviados = (String::new(), String::new());
+        return;
+    }
+    let anterior = estado.faixa_espelhada.take();
+    if anterior.is_none() {
+        app.set_elevacao_ferramentas(slint::ModelRc::new(slint::VecModel::from(
+            FerramentaDaElevacao::TODAS
+                .iter()
+                .map(|f| slint::SharedString::from(f.nome()))
+                .collect::<Vec<_>>(),
+        )));
+    }
+    if let Some(f) = &f {
+        app.set_elevacao_ferramenta(f.ferramenta as i32);
+        app.set_elevacao_pode_inserir(f.pode_inserir);
+        let c = f.campos.as_ref();
+        app.set_elevacao_tem_campos(c.is_some_and(|c| c.rotulos.is_some()));
+        app.set_elevacao_rotulo_1(c.and_then(|c| c.rotulos).map_or("", |r| r.0).into());
+        app.set_elevacao_rotulo_2(c.and_then(|c| c.rotulos).map_or("", |r| r.1).into());
+        let digitando = c.and_then(|c| c.digitando);
+        let (novo_1, novo_2) = c.map_or((String::new(), String::new()), |c| c.textos.clone());
+        let (enviado_1, enviado_2) = estado.textos_enviados.clone();
+        let (texto_1, texto_2) = (
+            if digitando == Some(Lado::Primeiro) {
+                enviado_1
+            } else {
+                novo_1
+            },
+            if digitando == Some(Lado::Segundo) {
+                enviado_2
+            } else {
+                novo_2
+            },
+        );
+        let deixou_de_digitar = anterior
+            .as_ref()
+            .and_then(|a| a.campos.as_ref())
+            .is_some_and(|a| a.digitando.is_some())
+            && digitando.is_none();
+        app.set_elevacao_texto_1(texto_1.as_str().into());
+        app.set_elevacao_texto_2(texto_2.as_str().into());
+        if deixou_de_digitar {
+            app.set_elevacao_versao_campos(app.get_elevacao_versao_campos().wrapping_add(1));
+        }
+        estado.textos_enviados = (texto_1, texto_2);
+        app.set_elevacao_campos_validos(c.is_none_or(|c| c.valido));
+        app.set_elevacao_dica(c.map_or("", |c| c.dica.as_str()).into());
+        app.set_elevacao_escolhidos(c.map_or(0, |c| c.escolhidos) as i32);
+    }
+    estado.faixa_espelhada = f;
+}
+
 /// Tudo o que, mudando, pede um quadro novo da elevação.
 #[derive(Clone, Debug, PartialEq)]
 struct Chave {
@@ -91,6 +194,8 @@ struct Chave {
     selecao: Vec<Item>,
     sem_frentes: bool,
     trecho: usize,
+    /// O que a inserção desenha por cima (vão sob o mouse, escolhidos, peça-fantasma).
+    insercao: RealceDeInsercao,
     tamanho: (u32, u32),
     escala_da_tela: u64,
 }
@@ -114,6 +219,10 @@ pub struct EstadoDaElevacao {
     ultima: Option<Chave>,
     /// O que a janela já mostra dos rótulos (para só atualizar o que mudou).
     espelhados: Option<Rotulos>,
+    /// O que a janela já mostra da faixa de ferramentas e dos campos.
+    faixa_espelhada: Option<Faixa>,
+    /// O texto que a janela tem em cada campo (o do campo digitado fica como a pessoa pôs).
+    textos_enviados: (String, String),
 }
 
 impl EstadoDaElevacao {
@@ -162,6 +271,8 @@ impl EstadoDaElevacao {
         self.enquadrada = false;
         self.arrasto = None;
         self.ultima = None;
+        self.faixa_espelhada = None;
+        self.textos_enviados = (String::new(), String::new());
     }
 
     /// Um evento do ponteiro (`tipo`: 0 apertou, 1 soltou, 2 moveu; outro: cancelado), em pixels
@@ -187,17 +298,34 @@ impl EstadoDaElevacao {
             (0, Some(BotaoDoMouse::Meio)) => self.arrasto = Some((x, y)),
             (1, Some(BotaoDoMouse::Meio)) => self.arrasto = None,
             (2, _) => {
-                let Some((x0, y0)) = self.arrasto else {
+                if let Some((x0, y0)) = self.arrasto {
+                    self.visao.deslocar(x - x0, y - y0);
+                    self.arrasto = Some((x, y));
+                } else if sessao.ferramenta_da_elevacao().e_de_insercao() {
+                    // O mouse sem botão: o vão sob o cursor é realçado e a peça-fantasma o segue.
+                    let ponto = self.visao.px_para_mm((x, y));
+                    let tolerancia = self.visao.tolerancia_do_clique_mm_na_escala(self.escala());
+                    sessao.mover_na_elevacao(Some(ponto), tolerancia);
+                } else {
                     return false;
-                };
-                self.visao.deslocar(x - x0, y - y0);
-                self.arrasto = Some((x, y));
+                }
             }
             (0 | 1, _) => return false,
             // Cancelado: solta o arrasto.
             (t, _) if t != 2 => self.arrasto = None,
             _ => return false,
         }
+        self.suja = true;
+        true
+    }
+
+    /// O mouse saiu da área da elevação: o realce e a peça-fantasma somem, os campos ficam
+    /// (a medida digitada vale no último vão). Devolve se a tela precisa de um quadro novo.
+    pub fn mouse_saiu(&mut self, sessao: &mut Sessao) -> bool {
+        if !sessao.ferramenta_da_elevacao().e_de_insercao() {
+            return false;
+        }
+        sessao.mover_na_elevacao(None, 0.0);
         self.suja = true;
         true
     }
@@ -262,9 +390,14 @@ impl EstadoDaElevacao {
             .edicao_do_movel()
             .map(|e| e.chapas_realcadas(sessao.selecao()))
             .unwrap_or_default();
-        let quadro = self
-            .conversor
-            .converter(&frontal, &realcadas, &self.visao, escala_da_tela);
+        let insercao = sessao.realce_de_insercao();
+        let quadro = self.conversor.converter_com_insercao(
+            &frontal,
+            &realcadas,
+            &insercao,
+            &self.visao,
+            escala_da_tela,
+        );
         self.suja = false;
         self.ultima = Some(chave);
         Some(quadro)
@@ -299,7 +432,9 @@ impl EstadoDaElevacao {
     }
 }
 
-fn chave_de(sessao: &Sessao, tamanho: (u32, u32), escala_da_tela: f64) -> Option<Chave> {
+fn chave_de(sessao: &mut Sessao, tamanho: (u32, u32), escala_da_tela: f64) -> Option<Chave> {
+    sessao.edicao_do_movel()?;
+    let insercao = sessao.realce_de_insercao();
     let edicao = sessao.edicao_do_movel()?;
     Some(Chave {
         versao_do_projeto: sessao.versao_do_projeto(),
@@ -308,6 +443,7 @@ fn chave_de(sessao: &Sessao, tamanho: (u32, u32), escala_da_tela: f64) -> Option
         selecao: sessao.selecao().itens().collect(),
         sem_frentes: edicao.ocultar_frentes(),
         trecho: edicao.trecho(),
+        insercao,
         tamanho,
         escala_da_tela: escala_da_tela.to_bits(),
     })
@@ -605,5 +741,127 @@ mod testes {
         assert!(tinta(&e) > sem_realce, "a chapa escolhida ganha o realce");
         // A área some: solta a memória.
         assert!(e.area_escondida());
+    }
+
+    // ------------------------------------------------- inserir pela elevação
+
+    /// A edição aberta, o primeiro quadro preparado e a ferramenta escolhida.
+    fn com_ferramenta(f: FerramentaDaElevacao) -> (Sessao, EstadoDaElevacao) {
+        let (mut s, _) = sessao_com_movel();
+        let mut e = EstadoDaElevacao::default();
+        assert!(e.entrar(&mut s));
+        let _ = e.preparar(&mut s, TAMANHO, 1.0).unwrap();
+        assert!(s.pode_inserir_pela_elevacao());
+        assert!(s.escolher_ferramenta_da_elevacao(f));
+        (s, e)
+    }
+
+    /// O pixel físico do centro do primeiro vão livre e o vão.
+    fn centro_do_primeiro_vao(
+        s: &mut Sessao,
+        e: &EstadoDaElevacao,
+    ) -> ((f64, f64), editor::edicao_movel::insercao::VaoNaElevacao) {
+        let v = s.vaos_da_elevacao().unwrap()[0].clone();
+        let mm = ((v.min.0 + v.max.0) / 2.0, (v.min.1 + v.max.1) / 2.0);
+        (e.visao.mm_para_px(mm), v)
+    }
+
+    #[test]
+    fn o_lado_do_campo_do_slint_e_o_lado_do_editor() {
+        assert_eq!(lado_do_campo(0), Some(Lado::Primeiro));
+        assert_eq!(lado_do_campo(1), Some(Lado::Segundo));
+        assert_eq!(lado_do_campo(2), None);
+        assert_eq!(lado_do_campo(-1), None);
+    }
+
+    #[test]
+    fn a_faixa_so_existe_com_a_edicao_e_traz_a_ferramenta_e_os_campos() {
+        let (mut s, _) = sessao_com_movel();
+        assert!(faixa(&mut s).is_none());
+        let mut e = EstadoDaElevacao::default();
+        assert!(e.entrar(&mut s));
+        let f = faixa(&mut s).unwrap();
+        assert_eq!(f.ferramenta, 0);
+        assert!(f.pode_inserir);
+        assert!(f.campos.is_none(), "Selecionar não tem campos");
+        assert!(s.escolher_ferramenta_da_elevacao(FerramentaDaElevacao::Horizontal));
+        let f = faixa(&mut s).unwrap();
+        assert_eq!(f.ferramenta, 2);
+        let c = f.campos.unwrap();
+        assert_eq!(c.rotulos, Some(("Abaixo", "Acima")));
+        assert_eq!(c.textos, (String::new(), String::new()));
+    }
+
+    #[test]
+    fn o_mouse_andando_com_a_ferramenta_realca_o_vao_e_pede_quadro_novo() {
+        let (mut s, mut e) = com_ferramenta(FerramentaDaElevacao::Vertical);
+        let (px, vao) = centro_do_primeiro_vao(&mut s, &e);
+        assert!(!e.precisa_de_quadro(&mut s, TAMANHO, 1.0));
+        // Mover sem botão com a ferramenta de inserir é um evento que conta.
+        assert!(e.ponteiro(&mut s, 3, 2, px.0, px.1, sem_mods()));
+        assert!(e.precisa_de_quadro(&mut s, TAMANHO, 1.0));
+        let r = s.realce_de_insercao();
+        assert_eq!(r.sob_o_mouse, Some(vao.retangulo()));
+        assert!(r.fantasma.is_some());
+        let (cena, _) = e.preparar(&mut s, TAMANHO, 1.0).unwrap();
+        assert_eq!(
+            cena.dinamica.len(),
+            1,
+            "só o realce do vão e a peça-fantasma"
+        );
+        assert!(!e.precisa_de_quadro(&mut s, TAMANHO, 1.0));
+        // Os campos acompanham o cursor.
+        let c = faixa(&mut s).unwrap().campos.unwrap();
+        assert_eq!(c.rotulos, Some(("Esquerda", "Direita")));
+        assert!(!c.textos.0.is_empty() && !c.textos.1.is_empty());
+        // O mouse que sai tira o realce e a peça-fantasma (e pede quadro novo).
+        assert!(e.mouse_saiu(&mut s));
+        assert!(s.realce_de_insercao().esta_vazio());
+        let (cena, _) = e.preparar(&mut s, TAMANHO, 1.0).unwrap();
+        assert!(cena.dinamica.is_empty());
+        // Com Selecionar nada disso acontece.
+        assert!(s.escolher_ferramenta_da_elevacao(FerramentaDaElevacao::Selecionar));
+        assert!(!e.mouse_saiu(&mut s));
+        assert!(!e.ponteiro(&mut s, 3, 2, px.0, px.1, sem_mods()));
+    }
+
+    #[test]
+    fn o_clique_com_a_ferramenta_divide_o_vao_num_passo_e_o_ctrl_so_escolhe() {
+        let (mut s, mut e) = com_ferramenta(FerramentaDaElevacao::Vertical);
+        let (px, _) = centro_do_primeiro_vao(&mut s, &e);
+        let passos = s.historico().passos_desfazer();
+        let ctrl = Modificadores {
+            ctrl: true,
+            ..sem_mods()
+        };
+        // Ctrl+clique: escolhe o vão, não muda o móvel.
+        e.ponteiro(&mut s, 0, 2, px.0, px.1, sem_mods());
+        assert!(e.ponteiro(&mut s, 0, 0, px.0, px.1, ctrl));
+        assert_eq!(s.historico().passos_desfazer(), passos);
+        assert_eq!(faixa(&mut s).unwrap().campos.unwrap().escolhidos, 1);
+        // Clique sem Ctrl: divide o vão na posição do cursor.
+        let (_, vao) = centro_do_primeiro_vao(&mut s, &e);
+        assert!(e.ponteiro(&mut s, 0, 0, px.0, px.1, sem_mods()));
+        assert_eq!(s.historico().passos_desfazer(), passos + 1);
+        let novos = s.vaos_da_elevacao().unwrap();
+        assert_eq!(novos.len(), 2, "o vão virou dois");
+        assert!(novos.iter().all(|v| v.no != vao.no));
+        // O clique não escolheu chapa nenhuma.
+        assert!(
+            s.edicao_do_movel()
+                .unwrap()
+                .chapas_realcadas(s.selecao())
+                .is_empty()
+        );
+        // Digitar e Enter pelo caminho dos campos (o que o Slint faz).
+        let (px, _) = centro_do_primeiro_vao(&mut s, &e);
+        e.ponteiro(&mut s, 0, 2, px.0, px.1, sem_mods());
+        s.digitar_na_elevacao(lado_do_campo(1).unwrap(), "50")
+            .unwrap();
+        let c = faixa(&mut s).unwrap().campos.unwrap();
+        assert_eq!(c.digitando, Some(Lado::Segundo));
+        assert_eq!(c.textos.1, "50");
+        s.aplicar_campo_da_elevacao(Lado::Segundo, "50").unwrap();
+        assert_eq!(s.historico().passos_desfazer(), passos + 2);
     }
 }

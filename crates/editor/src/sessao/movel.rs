@@ -5,8 +5,8 @@ use std::collections::BTreeMap;
 
 use catalogo::CatalogoDaEmpresa;
 use chapas::pontos_de_partida::{
-    FerragensPartida, MateriaisPartida, aereo, aereo_basculante, balcao, balcao_de_pia, balcao_misto,
-    gaveteiro, nicho, torre,
+    FerragensPartida, MateriaisPartida, aereo, aereo_basculante, balcao, balcao_de_pia,
+    balcao_misto, gaveteiro, nicho, torre,
 };
 use chapas::{IdsAleatorios, recalcular_movel};
 use modelo::{

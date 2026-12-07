@@ -871,7 +871,12 @@ fn executar_campo(
                 .ok()
                 .filter(|n| (1..=12).contains(n))
                 .ok_or("Informe um número inteiro de 1 a 12.")?;
-            return executar(sessao, catalogo, movel, &Acao::Gaveteiro { no: *no, gavetas });
+            return executar(
+                sessao,
+                catalogo,
+                movel,
+                &Acao::Gaveteiro { no: *no, gavetas },
+            );
         }
         Acao::PrateleiraFixa { no } => EdicaoDoMovel::PrateleiraFixa {
             no: *no,
@@ -1420,10 +1425,7 @@ mod testes {
                     .iter()
                     .any(|(_, chapa)| chapa.movel == m)
             );
-            let tem_gavetas = params
-                .vaos
-                .iter()
-                .any(|v| v.frentes_do_gaveteiro.is_some());
+            let tem_gavetas = params.vaos.iter().any(|v| v.frentes_do_gaveteiro.is_some());
             assert_eq!(tem_gavetas, partida.usa_corredica(), "{partida:?}");
             s.projeto().validar().unwrap();
         }

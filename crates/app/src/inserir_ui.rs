@@ -162,7 +162,10 @@ impl EstadoDeInsercao {
 
     fn medidas(&self) -> Result<[Option<Medida>; 3], String> {
         let mut medidas = [None; 3];
-        for (i, rotulo) in ["Largura", "Altura", "Profundidade"].into_iter().enumerate() {
+        for (i, rotulo) in ["Largura", "Altura", "Profundidade"]
+            .into_iter()
+            .enumerate()
+        {
             let texto = self.dimensoes[i].trim();
             if !texto.is_empty() {
                 let mm = ler_medida(texto).map_err(|e| format!("{rotulo}: {e}"))?;
@@ -363,10 +366,11 @@ pub fn ligar(ctx: &Ctx) {
         ui.on_abrir_tela(move || {
             ctx.com_estado_e_janela(|app, e| {
                 e.insercao.abrir(e.catalogo.catalogo());
-                let referencia = e.projeto.sessao.largura_da_fita().map_or_else(
-                    String::new,
-                    |mm| format!("{mm:.1}").replace('.', ","),
-                );
+                let referencia = e
+                    .projeto
+                    .sessao
+                    .largura_da_fita()
+                    .map_or_else(String::new, |mm| format!("{mm:.1}").replace('.', ","));
                 app.global::<InserirUi>().set_referencia(referencia.into());
                 espelhar(app, &e.insercao);
                 crate::redesenhar(app, e);

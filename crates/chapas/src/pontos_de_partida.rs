@@ -11,8 +11,9 @@
 //! caixa, 1 = prateleiras, 2 = frente.
 
 use modelo::{
-    Base, Caixa, Conteudo, Frente, Id, Item, ItemFerragem, ItensPadrao, LadoPorta, Material, Medida,
-    PadraoConstrutivo, Parte, Receita, Sentido, Sobreposicao, Tamanho, Tampo, TipoFrente, Vao,
+    Base, Caixa, Conteudo, Frente, Id, Item, ItemFerragem, ItensPadrao, LadoPorta, Material,
+    Medida, PadraoConstrutivo, Parte, Receita, Sentido, Sobreposicao, Tamanho, Tampo, TipoFrente,
+    Vao,
 };
 
 use crate::VERSAO_MOTOR;
@@ -152,7 +153,11 @@ pub fn torre(m: &MateriaisPartida, f: &FerragensPartida) -> Receita {
 }
 
 /// Balcão com três gavetas de alturas proporcionais, com gavetão inferior.
-pub fn gaveteiro(m: &MateriaisPartida, f: &FerragensPartida, corredica: Id<ItemFerragem>) -> Receita {
+pub fn gaveteiro(
+    m: &MateriaisPartida,
+    f: &FerragensPartida,
+    corredica: Id<ItemFerragem>,
+) -> Receita {
     let mut r = balcao(m, f);
     r.caixa.largura = mm(600);
     r.interior.conteudo = Conteudo::Livre(vec![gavetas(1, corredica, f.puxador)]);
@@ -174,7 +179,11 @@ fn gavetas(no: u32, corredica: Id<ItemFerragem>, puxador: Option<Id<ItemFerragem
 }
 
 /// Balcão com porta e prateleira à esquerda e gavetas à direita.
-pub fn balcao_misto(m: &MateriaisPartida, f: &FerragensPartida, corredica: Id<ItemFerragem>) -> Receita {
+pub fn balcao_misto(
+    m: &MateriaisPartida,
+    f: &FerragensPartida,
+    corredica: Id<ItemFerragem>,
+) -> Receita {
     let mut r = balcao(m, f);
     r.caixa.largura = mm(1000);
     let prateleiras = std::mem::replace(&mut r.interior.conteudo, Conteudo::Livre(Vec::new()));

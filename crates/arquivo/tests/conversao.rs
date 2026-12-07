@@ -555,3 +555,93 @@ fn pacote_v2_com_projeto_de_outra_versao_e_recusado() {
         outro => panic!("esperava ConversaoFalhou, veio {outro:?}"),
     }
 }
+
+// ---- A conversão real 3 → 4 ---------------------------------------------------------------
+
+use arquivo::conversao::de_3_para_4 as real_3_para_4;
+
+fn dados_v3() -> DadosJson {
+    DadosJson {
+        manifesto: json!({"formato": NOME_FORMATO, "versao_formato": 3}),
+        projeto: json!({"meta": {"nome": "x", "versao_formato": 3}, "paredes": {}}),
+        desenhos: json!({"a": {"dono": {"tipo": "projeto"}, "nome": "d", "documento": {}}})
+            .as_object()
+            .unwrap()
+            .clone(),
+    }
+}
+
+#[test]
+fn conversao_real_3_para_4_acrescenta_as_tabelas_e_so_isso() {
+    let original = dados_v3();
+    let mut d = original.clone();
+    converter_em_cadeia(&mut d, 3, 4, CONVERSOES).unwrap();
+    assert_eq!(d.manifesto["versao_formato"], json!(4));
+    assert_eq!(d.projeto["meta"]["versao_formato"], json!(4));
+    assert_eq!(d.projeto["vistas"], json!({}));
+    assert_eq!(d.projeto["pranchas"], json!({}));
+    // O resto fica como estava: desenhos, tabelas, campos do meta.
+    assert_eq!(d.desenhos, original.desenhos);
+    assert_eq!(d.projeto["paredes"], original.projeto["paredes"]);
+    assert_eq!(d.projeto["meta"]["nome"], json!("x"));
+    // Depois da conversão, não há mais o que converter: 4 → 4 não faz nada.
+    let antes = d.clone();
+    converter_em_cadeia(&mut d, 4, 4, CONVERSOES).unwrap();
+    assert_eq!(d, antes);
+}
+
+#[test]
+fn conversao_real_3_para_4_falha_sem_mexer_em_nada() {
+    let casos: Vec<(&str, Box<dyn Fn(&mut DadosJson)>, &str)> = vec![
+        (
+            "sem meta",
+            Box::new(|d| {
+                d.projeto.as_object_mut().unwrap().remove("meta");
+            }),
+            "meta",
+        ),
+        (
+            "projeto que não é objeto",
+            Box::new(|d| d.projeto = json!([1, 2])),
+            "não é um objeto",
+        ),
+        (
+            "versão do projeto diferente",
+            Box::new(|d| d.projeto["meta"]["versao_formato"] = json!(2)),
+            "discordam",
+        ),
+        (
+            "versão do projeto em texto",
+            Box::new(|d| d.projeto["meta"]["versao_formato"] = json!("3")),
+            "meta.versao_formato",
+        ),
+        (
+            "tabela de vistas que já existe",
+            Box::new(|d| d.projeto["vistas"] = json!({})),
+            "\"vistas\" já existe",
+        ),
+        (
+            "tabela de pranchas que já existe",
+            Box::new(|d| d.projeto["pranchas"] = json!({})),
+            "\"pranchas\" já existe",
+        ),
+    ];
+    for (nome, estraga, trecho) in casos {
+        let mut d = dados_v3();
+        estraga(&mut d);
+        let antes = d.clone();
+        let erro = real_3_para_4(&mut d).unwrap_err();
+        assert!(erro.contains(trecho), "{nome}: {erro}");
+        assert_eq!(d, antes, "{nome}: não pode deixar o JSON pela metade");
+    }
+}
+
+#[test]
+fn conversao_real_3_para_4_que_falha_vira_erro_do_pacote() {
+    let mut d = dados_v3();
+    d.projeto["meta"]["versao_formato"] = json!(9);
+    match converter_em_cadeia(&mut d, 3, 4, CONVERSOES) {
+        Err(ErroPacote::ConversaoFalhou { de: 3, motivo }) => assert!(motivo.contains("discordam")),
+        outro => panic!("{outro:?}"),
+    }
+}

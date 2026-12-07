@@ -3,8 +3,9 @@
 //! **A vista é calculada, não gravada.** Cada função daqui lê o [`Projeto`] (paredes, aberturas,
 //! móveis e chapas, o mesmo modelo que o 3D mostra: nada de conversão de ida e volta) e devolve
 //! um [`Documento2D`] novo com camadas nomeadas (`AX-PAREDE`, `AX-ABERTURA`, `AX-MOVEL`,
-//! `AX-COTA`, `AX-TEXTO`...). Mudar o modelo e gerar de novo dá a vista nova; as vistas nunca
-//! entram no `.axarq` (o formato continua v3). Todas as medidas são em mm e o documento sai em
+//! `AX-COTA`, `AX-TEXTO`...). Mudar o modelo e gerar de novo dá a vista nova; as linhas geradas
+//! nunca entram no `.axarq`. Desde o formato v4 o que se grava é só a *definição* da vista
+//! (`modelo::DefinicaoDeVista`: tipo, escala, nome) e o que o usuário desenha por cima dela. Todas as medidas são em mm e o documento sai em
 //! mm (`$INSUNITS` 4).
 //!
 //! # Garantias

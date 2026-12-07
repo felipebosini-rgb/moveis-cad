@@ -19,7 +19,7 @@
 //!     ..OpcoesDoDxf::default()
 //! };
 //! let saida = gerar_dxf_das_pranchas(&projeto, &[id], &opcoes).unwrap();
-//! assert!(saida.bytes.starts_with(b"  0\nSECTION"));
+//! assert!(saida.bytes.starts_with(b"  0\r\nSECTION"));
 //! assert_eq!(saida.layouts[0].nome, "1 - Planta");
 //! ```
 //!

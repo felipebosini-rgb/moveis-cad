@@ -3610,6 +3610,181 @@ conteúdo foi o PDF de exemplo e a captura 01 (regeneradas).
 ESC. 1:50" e "Elevação Sul / ESC. 1:25" embaixo das janelas, carimbo em "Indicadas", sem bordas de janela. As capturas 02 a 07
 **não** foram refeitas: ainda mostram a linha "Planta: digite um comando…" e a faixa vazia de antes.
 
+## Etapa 6D, parte 1 (DXF da prancha e carimbo da empresa por DXF, sem tela)
+
+Briefing: `/mnt/project-files/cad2d-etapa6/6d/briefing-6d.md`. A parte 2 (tela) não entra aqui. Sem push, sem PR, sem
+dependência nova no Cargo (o `ezdxf` é só ferramenta de teste fora do Cargo) e **sem subir a versão do `.axarq`** (continua a 6).
+
+### O que entrega
+
+- **`cad2d::saida::dxf`** (`mod.rs`, `fusao.rs`, `folha.rs`): `gerar_dxf_das_pranchas(projeto, pranchas, opcoes)` devolve os
+  bytes, os layouts e os avisos; `montar_documento_das_pranchas` devolve o `Documento2D` composto (o gravador de DXF que já
+  existe o grava). Sem `std::fs`: compila para `wasm32`. Cada prancha é um layout; cada vista distinta entra **uma vez** no
+  espaço do modelo, numa vaga própria (lado a lado, na ordem das pranchas e das janelas); a janela (VIEWPORT) aponta para a vaga.
+- **Bit de trava da janela** (pendência do 6A): o grupo 90 do VIEWPORT, bit 16384, é gravado e lido (`Janela::travada`); o
+  arquivo que já tinha janela travada no AutoCAD volta travado, byte a byte.
+- **Carimbo em bloco no DXF**: `AX-CARIMBO-PADRAO` (ATTDEF por campo, da mesma geometria do carimbo do PDF) e o INSERT com os
+  ATTRIB preenchidos (data de hoje por parâmetro); o carimbo de bloco da empresa sai como INSERT do bloco dela, com as
+  dependências.
+- **`cad2d::prancha::importar`** (B1 a B4 e B6): `importar_carimbo_dxf(bytes, opcoes) -> Result<CarimboImportado, ErroDoCarimbo>`:
+  blocos nomeados com ATTDEF, arquivo de WBLOCK (modelo = bloco, base = `$INSBASE`, nome do arquivo), unidades, dependências
+  (blocos aninhados, camadas, tipos de linha, estilos de texto), casamento das etiquetas, hostis.
+- **`cad2d::prancha::incorporar`**: `incorporar_carimbo(documento, pacote)` põe o bloco e as dependências na tabela de blocos do
+  desenho (renomeando em conflito) e as tabelas que faltam.
+- **`editor::prancha`** (B5): `aplicar_carimbo_importado` (uma prancha ou todas, **um passo do desfazer**),
+  `voltar_ao_carimbo_padrao`, `gerar_dxfs` (mesmo pedido do PDF: quais, um arquivo ou um por prancha, data de hoje) e
+  `EstadoDaPrancha::exportar_dxf`; `OrigemDoAviso::Dxf`.
+- **DXF de exemplo** em `/mnt/project-files/cad2d-etapa6/6d/dxf/` (gerados por `saida_dxf_carimbo::gravar_amostras`, auditados com
+  o `ezdxf` sem erro): `a3-planta-elevacao-carimbo-padrao.dxf`, `a3-planta-elevacao-carimbo-importado.dxf`,
+  `carimbo-empresa-bloco-mm.dxf`, `carimbo-empresa-wblock-polegadas.dxf`.
+
+### Decisões
+
+**A. DXF da prancha**
+
+- **Documento composto + gravador existente** (em vez de um gravador novo): o que já era lido e gravado (blocos, cotas,
+  VIEWPORT, ATTDEF/ATTRIB) continua valendo, e o byte a byte é o do gravador. O `Folha.grupos` só emite os grupos que a lista
+  tem; por isso o layout leva a lista completa (papel, unidades, escala de plotagem 1:1) e o gravador não cai no layout padrão 420x297.
+- **Vaga**: folga entre vagas = `max(2000 mm, 20% da maior largura)`, e cresce até a janela de uma vista **não enxergar a vizinha**
+  (teto de 1 000 000 mm, com aviso). Sem esse crescimento uma janela maior que a vista mostrava um pedaço da vista do lado
+  (teste `a_janela_maior_que_a_vista_nao_enxerga_a_vizinha_no_modelo`). A mesma vista em duas pranchas é uma cópia no modelo.
+- **Transformação da janela** (a medida no AutoCAD, cad17): `papel = centro + s·(R(giro)·(P − alvo) − centro_vista)`, com `s = 1/denominador`
+  da **vista** (a `altura_vista` da janela é ignorada, como na exibição). A vaga entra como `centro_vista' = centro_vista + R(giro)·o` e
+  `altura_vista' = altura da janela x denominador`. O teste do aceite mede 100 mm (1:50) e 200 mm (1:25) numa parede de 5000 mm, pelo
+  nosso leitor (reexibindo) **e** pelo ezdxf (`razao` = `view_height / height` = denominador).
+- **Estilo de cota por escala** (`AX-COTA-1-50`, `AX-COTA-1-25`) e **um `*D` por cota** (o bloco do desenho da cota tem coordenada
+  absoluta; é copiado para cada cota e deslocado junto com ela). `Id` de entidade repetido entre vistas do mesmo tipo é trocado (o
+  gravador usa o `Id` como identidade do handle) e as referências por `Id` acompanham.
+- **Tracejado**: composto com `$LTSCALE` = 1 e `$PSLTSCALE` = 1 (o gravador agora escreve `$PSLTSCALE 1` em **todo** DXF; o
+  padrão do AutoCAD já é 1). Cada vista tinha `LTSCALE` = denominador (os tipos de linha vêm em mm de papel): com PSLTSCALE 1 o
+  traço mede os mesmos mm de papel do PDF. Para o desenho da prancha em modelo (janela sem vista) a escala de tipo de cada
+  entidade leva `LTSCALE x escala da janela`.
+- **Layout**: nome `número - nome` sem `<>/\":;?*|=,` e crase, único (sem diferença de caixa) e até 255; papel em mm; nome do papel e
+  impressora vazios (o AutoCAD pede o dispositivo ao plotar).
+- **Janelas** na camada `AX-JANELA`, que **não imprime** (como a borda no PDF). Vista apagada ou indisponível: janela **desligada**
+  mais aviso. A janela 1 do layout, como o gravador já fazia.
+- **Carimbo padrão**: o texto que encolhe ou é cortado com "..." no PDF sai **assim** no atributo (o valor do ATTRIB já é o
+  cortado). Em área mais estreita que 175 mm o bloco entra com escala uniforme `largura/175` (o PDF também reduz).
+- **Desenho da prancha que não está em mm não é exportado** (aviso): o papel do layout é em mm e converter o desenho livre é
+  outra decisão. Pendência.
+- **Determinismo**: mesmos bytes para a mesma entrada, duas vezes e em processos diferentes (ouro `tests/ouro_dxf/prancha_ouro.dxf`,
+  A4 paisagem, uma vista 1:50 com **uma** parede: os `Id` dos objetos do projeto são sorteados a cada execução, e com mais de uma
+  entidade a ordem em que a vista as gera pode mudar de uma execução para outra; o ouro não pode depender disso). Regrave com
+  `CAD2D_REGRAVAR_OURO=1 cargo test -p cad2d --test saida_dxf_ouro` e registre o motivo aqui.
+- **Mesmo pedido do PDF** em `gerar_dxfs` (`Quais`, `ComoSai`, `PedidoDeExportacao`): `ComoSai::UmPdf` quer dizer "um arquivo só".
+  O DXF não usa tabela de penas.
+
+**B. Carimbo da empresa por DXF**
+
+- **Candidatos**: bloco nomeado (não anônimo, não vazio, não `*Model_Space`/`*Paper_Space`; XREF o leitor já descarta) com ATTDEF. Se o
+  espaço do modelo tem ATTDEF é o arquivo de WBLOCK: um candidato com o nome do arquivo (limpo), base = `$INSBASE`. Sem ATTDEF em
+  lugar nenhum o arquivo é aceito com o aviso "carimbo sem campos" (o modelo, se tem desenho, e os blocos nomeados, até 50).
+- **Unidade**: lida do cabeçalho do bytes (o documento lido não diferencia "sem `$INSUNITS`" de mm): pol 25,4; pé 304,8; cm 10; m 1000;
+  jarda 914,4; dm 100. Sem unidade ou unidade sem sentido para carimbo (km, mícron...): mm **com aviso**. A conversão escala a
+  geometria, a base, os ATTDEF (posição e altura), as larguras de polilinha, os padrões dos tipos de linha e a altura dos estilos de
+  texto; a escala da inserção não muda (o bloco que ela insere também foi escalado). Cota e janela dentro do carimbo, e as entidades
+  "guardadas" (ELLIPSE, SPLINE...) quando a unidade não é mm, ficam de fora com aviso.
+- **Dependências**: blocos aninhados com **teto de 8 níveis** e corte do INSERT que fecha ciclo (aviso); bloco que não existe: a
+  inserção sai com aviso. Dependências vêm primeiro na lista (cada bloco depois dos que ele insere). Camadas, tipos de linha e
+  estilos de texto **usados** vêm do arquivo (a camada `0` e o estilo `Standard` já existem no desenho).
+- **Etiquetas**: chave = maiúsculas, sem acento, só letras e números (`NOME_PROJETO`, `Nome do Projeto` e `nome-projeto` dão a mesma).
+  Casa com `CampoAutomatico::etiqueta` e com a lista curta `APELIDOS_DAS_ETIQUETAS` (OBRA, NOME_PROJETO, NOME_DA_OBRA ->
+  PROJETO; PROPRIETARIO, CONTRATANTE, NOME_CLIENTE -> CLIENTE; LOCAL, LOCALIZACAO, ENDERECO_OBRA -> ENDERECO; RESP_TECNICO,
+  RESPONSAVEL_TECNICO, AUTOR -> RESPONSAVEL; DT, DATA_EMISSAO, EMISSAO -> DATA; ESC, ESCALAS -> ESCALA; PRANCHA, FOLHAS -> FOLHA;
+  REV -> REVISAO; CONTEUDO, ASSUNTO -> TITULO). **Ambíguas ficam à mão** de propósito (DESCRICAO, DESENHO, PROJETISTA, RT, FASE).
+  Um teste garante que a lista não repete chave nem colide com a etiqueta de outro campo.
+- **Sem mudar o formato**: ao aplicar, `PacoteDoCarimbo::com_destinos` **reescreve** a etiqueta do ATTDEF para a do campo automático
+  escolhido; as livres ficam com a etiqueta de origem (vazia vira `CAMPO_n`; a que coincidiria com a de um automático ganha
+  `_A_MAO`, senão receberia o valor do automático; cortada em 64 caracteres). Duas etiquetas para o mesmo automático: as duas
+  recebem o valor. O casamento é **por definição** (posição no bloco), não por nome: etiqueta repetida pode ir para destinos diferentes.
+- **Aplicar** = uma transação do `Mundo` (um passo, nome "Aplicar carimbo"): `garantir_desenho_da_prancha`, `incorporar_carimbo`,
+  `carimbo.modelo = Bloco { nome }`. Para "todas as pranchas" é **um** passo; cada desenho ganha `Id` de entidade próprios. Recusa
+  (prancha sumida, destinos que não conferem) não deixa rastro. **Em conflito**: bloco de mesmo nome e **mesmo conteúdo** é
+  reaproveitado (aplicar duas vezes não duplica); de conteúdo diferente, o novo ganha `NOME_2` e as inserções dele apontam para os
+  nomes novos; camada, tipo de linha e estilo de texto de mesmo nome: vale o do desenho, com aviso se a definição difere.
+- **Voltar ao padrão** é um passo, só nas pranchas que usam bloco (sem nada a fazer: recusa, sem passo vazio no histórico). O bloco
+  **fica** na tabela do desenho (ver pendências).
+- **`.axarq`**: nada novo. `ModeloDoCarimbo::Bloco { nome }` e os blocos do desenho já existiam na v6 (`VERSAO_FORMATO` = 6, teste em
+  `arquivo/tests/carimbo_de_bloco.rs` com um bloco montado à mão, pelas entradas do pacote e pelo arquivo).
+- **Hostis (B6)**: binário, vazio, truncado, lixo: erro em português (`ErroDoCarimbo::Dxf`); arquivo acima de 32 MiB ou de 400 mil
+  entidades; carimbo (com os blocos) acima de 50 mil entidades; **aninhamento que multiplica** (30 x 30 x 30 x 30 inserções) passa de
+  200 mil entidades expandidas e o candidato é recusado; número que o leitor recusa (`1e999`): a entidade é pulada (modo de recuperação)
+  com aviso; número que fica infinito depois da conversão ou medida acima de 10 000 m: candidato recusado; carimbo de 100 m: aceito com
+  aviso "não cabe nem numa folha A0"; mais de 200 ATTDEF: recusado; texto em Windows-1252 chega certo (etiqueta `ENDEREÇO` casa
+  com `ENDERECO`).
+
+### Medida: A0 com 500 paredes e 5 000 móveis (release, esta máquina)
+
+`cargo test -p cad2d --release --test saida_dxf_tempo -- --ignored --nocapture` (125 salas, planta 1:200, duas janelas da mesma vista):
+
+| Etapa | Tempo |
+| --- | --- |
+| Gerar o DXF inteiro (montar o composto + gravar) | **8,0 a 10,7 s** (três rodadas) |
+| dessas, montar o documento composto (gera a vista, funde, desloca) | 2,7 a 3,9 s |
+| Ler de volta com o nosso leitor | 1,0 a 1,6 s |
+| Tamanho | 39 MiB (28 001 entidades no modelo; **11 500 cotas**, cada uma com o `*D` próprio: ~20 MiB só de `BLOCKS`) |
+| Para comparar: PDF da mesma prancha, montagem fria | 1,4 s |
+
+O custo é da gravação das 11 500 cotas (um bloco por cota, como o AutoCAD faz). Não é gargalo para uma exportação, mas a tela deve
+mostrar "gerando" e não travar (parte 2). O teste pequeno (10 salas) roda sempre; o grande é `--ignored` (teto folgado de 120 s).
+
+### Testes
+
+Verificação final (`cargo test --workspace --no-fail-fast`, com Xvfb e lavapipe para o `app`): **4 703 testes passam, 0 falham,
+48 ignorados** (os `--ignored` pesados, entre eles o A0 do DXF e `gravar_amostras`; contam com os testes de documentação). Os novos desta
+parte são **64 testes** mais 2 `--ignored`:
+
+| Arquivo | Testes | O que confere |
+| --- | --- | --- |
+| `cad2d/tests/dxf_janela_travada.rs` | 4 | bit 16384 gravado e lido, destravar, ida e volta byte a byte, `$PSLTSCALE` |
+| `cad2d/tests/saida_dxf_aceite.rs` | 4 | A3 com planta 1:50 e elevação 1:25: nosso leitor (layout, janelas, escala; 100 mm e 200 mm), determinismo, **ezdxf** (audit sem erro, `view_height/height` = denominador, segmento de 5 000 mm = 100/200 mm no papel, atributos do carimbo) |
+| `cad2d/tests/saida_dxf_casos.rs` | 14 | mesma vista em duas pranchas = uma cópia, ordem pedida, vista/alvo apagado, trava, janela sem vista, folga entre vagas, estilo de cota por escala, nomes de layout, desenho sem mm, folha gigante |
+| `cad2d/tests/saida_dxf_ouro.rs` | 1 | ouro byte a byte (`tests/ouro_dxf/prancha_ouro.dxf`) |
+| `cad2d/tests/saida_dxf_tempo.rs` | 1 (+1 `--ignored`) | A0 pequeno sempre; o de 500 paredes e 5 000 móveis em release |
+| `cad2d/tests/carimbo_importar.rs` | 25 | blocos e WBLOCK, pol/cm/m/pé, sem unidade, dependências, ciclo, aninhamento que multiplica, casamento das etiquetas e apelidos, reescrita, hostis (binário, vazio, truncado, lixo, gigante, número infinito, unidade absurda, 100 m, Windows-1252), incorporar em conflito |
+| `cad2d/tests/saida_dxf_carimbo.rs` | 3 (+1 `--ignored`) | carimbo importado (bloco em mm e WBLOCK em polegadas) aplicado e **exportado de volta**: nosso leitor e ezdxf |
+| `editor/tests/prancha_carimbo_importado.rs` | 8 | aplicar, desfazer/refazer, todas as pranchas num passo, voltar ao padrão, recusa sem rastro, escolha do usuário, `gerar_dxfs` |
+| `arquivo/tests/carimbo_de_bloco.rs` | 4 | `.axarq` v6 ida e volta com carimbo de bloco, sem subir a versão |
+
+`cargo fmt --all`, `cargo clippy --workspace --all-targets -- -D warnings` e `cargo build -p cad2d --target wasm32-unknown-unknown`
+passam. O ezdxf 1.4.5 roda os testes do DXF se o `python3` o tem (sem ele, os testes avisam e pulam só essa parte).
+
+### Pendências
+
+- **Parte 2 (tela)**: botão "Exportar DXF", janela de importar carimbo (bloco, tabela tag -> campo, escopo, "guardar como carimbo da
+  empresa"), carimbo da empresa na configuração (`<config>/AxiordosArq/`, gravação atômica; o `PacoteDoCarimbo::em_documento` mais o
+  gravador de DXF já dão o arquivo, e `importar_carimbo_dxf` o lê de volta com as etiquetas certas, testado), capturas.
+- **Blocos soltos**: "voltar ao padrão" deixa o bloco da empresa (e as dependências) na tabela de blocos do desenho; o próximo
+  "aplicar" o reaproveita. Não existe ainda limpeza de blocos sem uso.
+- **Desenho da prancha que não está em mm** não sai no DXF (aviso).
+- **Nossa exibição não implementa `$PSLTSCALE`** (o AutoCAD sim): lendo de volta o DXF da prancha com o nosso leitor, o tracejado das
+  linhas do modelo aparece na escala da janela. A conta do tracejado foi verificada na geração; ver o [CONFERIR] 5.
+- **Atributos**: o leitor lê o ATTDEF como texto de **uma linha**; o atributo de várias linhas (AutoCAD 2007 em diante) **não foi
+  exercitado** (nenhum arquivo de exemplo o tem). ATTDEF dentro de bloco aninhado não vira campo do carimbo (só os do bloco escolhido).
+  Os bits "invisível" e "constante" do ATTDEF são mantidos mas não tratados à parte: um ATTDEF constante com etiqueta casada
+  recebe o valor automático.
+- **Camada e estilo com o mesmo nome do desenho** valem o do desenho (aviso). Um carimbo que dependa de outra fonte para o estilo
+  `Standard` (que não é importado) sai com a fonte do desenho.
+- Ambiente: foi preciso `rustup target add wasm32-unknown-unknown` na máquina (toolchain, não é dependência do Cargo).
+
+### [CONFERIR no AutoCAD] (para o Felipe)
+
+1. Abrir `a3-planta-elevacao-carimbo-padrao.dxf` e `...-carimbo-importado.dxf`: sem pedido de reparo (`AUDIT` sem erro), a aba
+   "1 - Planta e elevação" com o papel A3 certo, as duas janelas mostrando planta e elevação, e a parede de 5000 mm medindo **100 mm**
+   (planta) e **200 mm** (elevação) com a régua no papel.
+2. As **janelas não imprimem** (camada `AX-JANELA`, plot off) e o PDF plotado do layout confere com o PDF do programa (traço, cotas e texto).
+3. **Tracejado**: um tipo de linha tracejado do modelo sai com o mesmo comprimento de traço, em mm de papel, nas duas escalas (`PSLTSCALE` 1).
+4. **Cotas**: medem o valor certo em 1:50 e em 1:25 (estilos `AX-COTA-1-50` e `AX-COTA-1-25`), sem "desassociar" ao abrir.
+5. `ATTEDIT` no carimbo: mostra as etiquetas (PROJETO, CLIENTE, DATA, FOLHA...) com os valores; o valor que o programa **encolheu ou cortou
+   com "..."** aparece cortado (o texto do atributo é o cortado).
+6. **Janela travada** (bit 16384): depois de `MSPACE`, `ZOOM` e `PAN` na janela travada não mudam a vista.
+7. Janela de **vista apagada** sai desligada, sem erro.
+8. Carimbo da empresa (`carimbo-empresa-*.dxf`): abrir direto (o bloco `CARIMBO-EMPRESA` e o `LOGO`), e o INSERT do carimbo importado no
+   layout com `ATTEDIT` listando as etiquetas reescritas (`PROJETO`, `CLIENTE`, `RESPONSAVEL`, `TITULO`, `FOLHA`...) e `DESENHISTA` (à mão).
+9. **Nome e papel do layout**: o AutoCAD pede o dispositivo de plotagem (nome do papel e impressora vazios no arquivo).
+10. **Carimbo em área estreita** (escala uniforme `largura/175`): conferir que fica legível.
+11. **Acentos** (ANSI_1252): `Elevação`, `Responsável`, `Endereço` nos nomes de layout, atributos e textos.
+
 ## Entidades que o leitor não lê
 
 Entram na lista de "Entidades não lidas nesta versão (tipo: quantidade)" dos avisos e não são

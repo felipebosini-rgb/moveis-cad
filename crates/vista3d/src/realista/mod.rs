@@ -49,6 +49,7 @@ pub use memoria::{
 };
 pub use opcoes::{
     AMOSTRAS_INDIRETA_MAXIMAS, ModoCompatibilidade, OpcoesRealista, QualidadeRealista,
+    REBATIMENTOS_DA_PREVIA, ResolucaoDaIndireta,
 };
 pub use render::indireta_vista::{ComposicaoLida, EstadoDaIndireta};
 pub use sol::{Data, LocalEHora, OpcoesSol, OrigemDoSol};

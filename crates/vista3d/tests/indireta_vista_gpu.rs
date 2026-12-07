@@ -23,7 +23,9 @@ use vista3d::realista::indireta::acumulador::{Acumulador, acumular};
 use vista3d::realista::indireta::{
     ContextoDoCaminho, FontesDeLuz, OpcoesBvh, OpcoesCaminho, montar,
 };
-use vista3d::realista::{EstadoDaIndireta, ModoCompatibilidade, OpcoesRealista, QualidadeRealista};
+use vista3d::realista::{
+    EstadoDaIndireta, ModoCompatibilidade, OpcoesRealista, QualidadeRealista, ResolucaoDaIndireta,
+};
 use vista3d::wgpu as wgpu_;
 use vista3d::{CameraVista, CenaVista, ImagemCor, ModoVista, OpcoesDesenho, Renderizador};
 
@@ -162,9 +164,18 @@ fn qualidade() -> QualidadeRealista {
 
 fn opcoes_cornell(luz_indireta: bool, teto: u32) -> OpcoesRealista {
     let mut o = opcoes_do_cornell(qualidade());
+    o.resolucao_da_indireta = ResolucaoDaIndireta::Cheia;
     o.luz_indireta = luz_indireta;
     o.amostras_indireta_maximas = teto;
     o
+}
+
+/// O caminho de luz da CPU com os rebatimentos que a vista usa (a prévia: `rebatimentos_da_previa`).
+fn caminho_da_vista(o: &OpcoesRealista) -> OpcoesCaminho {
+    OpcoesCaminho {
+        rebatimentos: o.rebatimentos_da_previa,
+        ..OpcoesCaminho::default()
+    }
 }
 
 fn diferenca_media(a: &ImagemCor, b: &ImagemCor) -> f64 {
@@ -343,6 +354,7 @@ fn o_espelho_planar_fica_como_na_fase_a() {
     let camera = camera_da_sala_do_espelho();
     let teto = 16;
     let mut o = opcoes_da_sala_do_espelho(qualidade());
+    o.resolucao_da_indireta = ResolucaoDaIndireta::Cheia;
     o.amostras_indireta_maximas = teto;
     let mut fase_a_o = o.clone();
     fase_a_o.luz_indireta = false;
@@ -385,6 +397,7 @@ fn a_cozinha_parada_nao_escurece_nem_estoura_em_relacao_a_fase_a() {
     let (_g, a) = precisa_de_compute!();
     let camera = camera_da_cozinha();
     let mut o = opcoes_da_cozinha(10.0, qualidade());
+    o.resolucao_da_indireta = ResolucaoDaIndireta::Cheia;
     o.amostras_indireta_maximas = 64;
     let mut fase_a_o = o.clone();
     fase_a_o.luz_indireta = false;
@@ -446,7 +459,7 @@ fn o_gbuffer_da_fase_a_da_o_mesmo_ponto_que_o_raio_da_camera() {
     )
     .expect("monta");
     let fontes = FontesDeLuz::de_opcoes(&o, bvh.origem, 512);
-    let ctx = ContextoDoCaminho::novo(&bvh, &fontes, &camera, L, A, OpcoesCaminho::default())
+    let ctx = ContextoDoCaminho::novo(&bvh, &fontes, &camera, L, A, caminho_da_vista(&o))
         .expect("câmera");
     let mut acc = Acumulador::novo(L, A, false);
     acumular(&ctx, &mut acc, N, 0, &|| false);
@@ -836,6 +849,7 @@ fn trocar_as_luzes_parado_reinicia_e_chega_ao_mesmo_que_um_renderizador_novo() {
     let (_g, a) = precisa_de_compute!();
     let camera = camera_da_cozinha();
     let mut o = opcoes_da_cozinha_noite(qualidade());
+    o.resolucao_da_indireta = ResolucaoDaIndireta::Cheia;
     o.luz_indireta = true;
     o.amostras_indireta_maximas = 16;
     assert!(o.luzes.len() >= 2, "a cozinha à noite tem luzes de teste");
@@ -876,6 +890,7 @@ fn trocar_a_hora_do_sol_parado_reinicia_e_chega_ao_mesmo_que_um_renderizador_nov
     let (_g, a) = precisa_de_compute!();
     let camera = camera_da_cozinha();
     let mut o = opcoes_da_cozinha(10.0, qualidade());
+    o.resolucao_da_indireta = ResolucaoDaIndireta::Cheia;
     o.luz_indireta = true;
     o.amostras_indireta_maximas = 16;
     let mut r = renderizador(a, cozinha_de_teste(), &camera);
@@ -883,6 +898,7 @@ fn trocar_a_hora_do_sol_parado_reinicia_e_chega_ao_mesmo_que_um_renderizador_nov
     acumular_ate_o_teto(&mut r, &camera, &o);
     let manha = r.ler_acumulador_indireta().expect("acumulador");
     let mut tarde = opcoes_da_cozinha(15.0, qualidade());
+    tarde.resolucao_da_indireta = ResolucaoDaIndireta::Cheia;
     tarde.luz_indireta = true;
     tarde.amostras_indireta_maximas = 16;
     quadro(&mut r, &camera, &tarde);
@@ -1039,6 +1055,7 @@ fn a_composicao_confere_pixel_a_pixel_com_a_referencia_da_cpu() {
     let (_g, a) = precisa_de_compute!();
     let camera = camera_da_cozinha();
     let mut o = opcoes_da_cozinha(10.0, qualidade());
+    o.resolucao_da_indireta = ResolucaoDaIndireta::Cheia;
     o.luz_indireta = true;
     o.amostras_indireta_maximas = 16;
     let mut sem_vidro = cozinha_de_teste();
@@ -1197,7 +1214,7 @@ fn o_gbuffer_com_a_origem_da_vista_longe_da_origem_da_bvh_confere_com_a_cpu() {
         "a origem da vista está perto da origem da BVH: {desloc:?}"
     );
     let fontes = FontesDeLuz::de_opcoes(&o, bvh.origem, 512);
-    let ctx = ContextoDoCaminho::novo(&bvh, &fontes, &camera, L, A, OpcoesCaminho::default())
+    let ctx = ContextoDoCaminho::novo(&bvh, &fontes, &camera, L, A, caminho_da_vista(&o))
         .expect("câmera");
     let mut acc = Acumulador::novo(L, A, false);
     acumular(&ctx, &mut acc, N, 0, &|| false);
@@ -2089,4 +2106,207 @@ fn o_diagnostico_em_faixas_mostra_o_custo_da_passada_inteira_e_a_taxa_certa() {
         (0.4..=2.5).contains(&(taxa / medida)),
         "a vista diz {taxa:.2} amostras/s e o relógio mediu {medida:.2}"
     );
+}
+
+// ---------------------------------------------------------------------------------------------
+// B3 desempenho 2, P2: os rebatimentos da prévia
+// ---------------------------------------------------------------------------------------------
+
+#[test]
+fn a_previa_usa_2_rebatimentos_e_a_referencia_da_cpu_continua_com_3() {
+    assert_eq!(OpcoesRealista::default().rebatimentos_da_previa, 2);
+    assert_eq!(OpcoesCaminho::default().rebatimentos, 3);
+}
+
+/// A luminância média da imagem parada da cozinha (160 x 120, `teto` amostras) com `k`
+/// rebatimentos na vista, e a média (linear, antes da curva de tom) do que a luz indireta soma ao
+/// HDR (a composição menos a fase A sem ambiente).
+fn luminancia_da_cozinha_com(a: &DispositivoAberto, k: u32, teto: u32) -> (f64, f64) {
+    let camera = camera_da_cozinha();
+    let mut o = opcoes_da_cozinha(10.0, qualidade());
+    o.resolucao_da_indireta = ResolucaoDaIndireta::Cheia;
+    o.luz_indireta = true;
+    o.amostras_indireta_maximas = teto;
+    o.rebatimentos_da_previa = k;
+    let mut r = renderizador(a, cozinha_de_teste(), &camera);
+    esperar_a_bvh(&mut r, &camera, &o);
+    let imagem = luminancia_media(&acumular_ate_o_teto(&mut r, &camera, &o));
+    let c = r.ler_composicao_da_indireta().expect("composição");
+    let termo: f64 = c
+        .hdr
+        .iter()
+        .zip(&c.cache_b)
+        .map(|(h, b)| f64::from(h[0] + h[1] + h[2] - b[0] - b[1] - b[2]))
+        .sum::<f64>()
+        / (3 * c.hdr.len()) as f64;
+    (imagem, termo)
+}
+
+#[test]
+fn cada_rebatimento_a_mais_clareia_a_cozinha_e_o_terceiro_pesa_pouco() {
+    // O número vai para a especificação (diferença de luminância contra 4 rebatimentos); aqui o que
+    // não pode mudar: a vista obedece a opção (mais rebatimentos, mais luz) e o 3º e o 4º
+    // rebatimentos pesam pouco contra o 2º (é por isso que a prévia usa 2).
+    let (_g, a) = precisa_de_compute!();
+    let medidas: Vec<(f64, f64)> = (1..=4)
+        .map(|k| luminancia_da_cozinha_com(a, k, 64))
+        .collect();
+    let l: Vec<f64> = medidas.iter().map(|m| m.0).collect();
+    let t: Vec<f64> = medidas.iter().map(|m| m.1).collect();
+    eprintln!(
+        "cozinha, com 1 a 4 rebatimentos: luminância da imagem {l:.4?} (2 contra 4: {:.1} %, 3 contra 4: {:.1} %); \
+         termo indireto linear {t:.5?} (2 contra 4: {:.1} %, 3 contra 4: {:.1} %)",
+        (l[1] / l[3] - 1.0) * 100.0,
+        (l[2] / l[3] - 1.0) * 100.0,
+        (t[1] / t[3] - 1.0) * 100.0,
+        (t[2] / t[3] - 1.0) * 100.0
+    );
+    assert!(l[0] < l[1] && l[1] < l[2] && l[2] < l[3], "{l:?}");
+    assert!(t[0] < t[1] && t[1] < t[2] && t[2] < t[3], "{t:?}");
+    assert!(
+        l[1] > 0.92 * l[3],
+        "2 rebatimentos perdem mais de 8 % do brilho de 4: {l:?}"
+    );
+}
+
+#[test]
+fn mudar_os_rebatimentos_da_previa_com_a_camera_parada_reinicia_a_acumulacao() {
+    let (_g, a) = precisa_de_compute!();
+    let camera = camera_do_cornell();
+    let mut o = opcoes_cornell(true, 16);
+    o.rebatimentos_da_previa = 2;
+    let mut r = renderizador(a, cornell_de_teste(), &camera);
+    esperar_a_bvh(&mut r, &camera, &o);
+    acumular_ate_o_teto(&mut r, &camera, &o);
+    assert_eq!(r.amostras_indiretas(), 16);
+    o.rebatimentos_da_previa = 3;
+    quadro(&mut r, &camera, &o);
+    assert!(
+        r.amostras_indiretas() < 16,
+        "a acumulação com 2 rebatimentos não pode continuar com 3: {} amostras",
+        r.amostras_indiretas()
+    );
+}
+
+// ---------------------------------------------------------------------------------------------
+// B3 desempenho 2, P3: não compor quando não há amostra nova
+// ---------------------------------------------------------------------------------------------
+
+#[test]
+fn parada_no_teto_a_vista_reaproveita_a_imagem_composta_e_nao_recompoe() {
+    let (_g, a) = precisa_de_compute!();
+    let camera = camera_do_cornell();
+    let o = opcoes_cornell(true, 8);
+    let mut r = renderizador(a, cornell_de_teste(), &camera);
+    esperar_a_bvh(&mut r, &camera, &o);
+    // O tempo da mistura fora da conta: o peso depende só das amostras.
+    r.fixar_o_tempo_da_mistura_da_indireta(Some(1.0e6));
+    let img = acumular_ate_o_teto(&mut r, &camera, &o);
+    assert_eq!(r.amostras_indiretas(), 8);
+    let composicoes = r.composicoes_da_indireta();
+    assert!(
+        composicoes >= 2,
+        "durante a acumulação cada amostra nova compõe"
+    );
+    for _ in 0..4 {
+        let mais = quadro(&mut r, &camera, &o);
+        confere_iguais("quadro parado no teto", &mais, &img);
+    }
+    assert_eq!(
+        r.composicoes_da_indireta(),
+        composicoes,
+        "quadros parados sem amostra nova recompuseram a imagem"
+    );
+}
+
+#[test]
+fn depois_de_um_quadro_em_movimento_a_imagem_composta_nao_e_reaproveitada() {
+    // A câmera se mexe (a vista é a fase A, que escreve nos mesmos alvos) e volta ao mesmo ponto:
+    // a chave do quadro é a mesma e a acumulação continua, mas o HDR dos alvos já não é a imagem
+    // composta. O quadro que para de novo a refaz, e a imagem é a de antes.
+    let (_g, a) = precisa_de_compute!();
+    let camera = camera_do_cornell();
+    let o = opcoes_cornell(true, 8);
+    let mut r = renderizador(a, cornell_de_teste(), &camera);
+    esperar_a_bvh(&mut r, &camera, &o);
+    r.fixar_o_tempo_da_mistura_da_indireta(Some(1.0e6));
+    let img = acumular_ate_o_teto(&mut r, &camera, &o);
+    let composicoes = r.composicoes_da_indireta();
+    r.definir_camera_parada(false);
+    let movimento = quadro(&mut r, &camera, &o);
+    assert_ne!(
+        movimento.dados, img.dados,
+        "em movimento a vista é a fase A"
+    );
+    assert_eq!(r.composicoes_da_indireta(), composicoes);
+    r.definir_camera_parada(true);
+    let de_novo = quadro(&mut r, &camera, &o);
+    assert_eq!(r.composicoes_da_indireta(), composicoes + 1);
+    confere_iguais("parada de novo no mesmo ponto", &de_novo, &img);
+}
+
+#[test]
+fn em_faixas_so_a_amostra_que_fecha_recompoe_e_a_imagem_nao_muda_entre_elas() {
+    // Um quadro grande para o lavapipe (cada amostra leva vários quadros, em faixas).
+    let (_g, a) = precisa_de_compute!();
+    let camera = camera_do_cornell();
+    let (l, h) = (480, 360);
+    // Passando das 8 amostras da mistura o peso é 1: só a contagem de amostras diz que a imagem mudou.
+    let o = opcoes_cornell(true, 10);
+    let mut r = renderizador(a, cornell_de_teste(), &camera);
+    esperar_a_bvh(&mut r, &camera, &o);
+    r.fixar_o_tempo_da_mistura_da_indireta(Some(1.0e6));
+    r.forcar_as_faixas_da_indireta(Some(8));
+    r.definir_camera_parada(true);
+    let mut anterior = quadro_em(&mut r, &camera, &o, l, h);
+    let (mut amostras, mut composicoes) = (r.amostras_indiretas(), r.composicoes_da_indireta());
+    let mut sem_amostra_nova = 0;
+    for _ in 0..200 {
+        if !r.pede_novo_quadro() {
+            break;
+        }
+        let img = quadro_em(&mut r, &camera, &o, l, h);
+        let (a1, c1) = (r.amostras_indiretas(), r.composicoes_da_indireta());
+        if a1 == amostras {
+            sem_amostra_nova += 1;
+            assert_eq!(c1, composicoes, "uma faixa que não fechou amostra recompôs");
+            confere_iguais("entre amostras", &img, &anterior);
+        } else {
+            assert_eq!(c1, composicoes + 1, "a amostra nova tem de recompor");
+        }
+        (amostras, composicoes, anterior) = (a1, c1, img);
+    }
+    assert_eq!(r.amostras_indiretas(), 10);
+    assert!(
+        sem_amostra_nova >= 3,
+        "com 8 faixas por passada deveria haver quadros sem amostra nova ({sem_amostra_nova})"
+    );
+}
+
+#[test]
+fn a_imagem_composta_so_e_reaproveitada_com_o_mesmo_peso_da_mistura() {
+    // Mesmas amostras, mas a mistura com a fase A anda com o tempo (`min(amostras / 8, ms / 300)`):
+    // o peso mudou, a imagem mudou, e a composição tem de ser refeita.
+    let (_g, a) = precisa_de_compute!();
+    let camera = camera_do_cornell();
+    let o = opcoes_cornell(true, 8);
+    let mut r = renderizador(a, cornell_de_teste(), &camera);
+    esperar_a_bvh(&mut r, &camera, &o);
+    r.fixar_o_tempo_da_mistura_da_indireta(Some(1.0e6));
+    let completa = acumular_ate_o_teto(&mut r, &camera, &o);
+    let c0 = r.composicoes_da_indireta();
+    // O tempo da mistura volta a 150 ms (peso 0,5): outra imagem.
+    r.fixar_o_tempo_da_mistura_da_indireta(Some(150.0));
+    let meio = quadro(&mut r, &camera, &o);
+    assert_eq!(r.composicoes_da_indireta(), c0 + 1);
+    assert_ne!(meio.dados, completa.dados, "o peso mudou e a imagem não");
+    // O mesmo peso no quadro seguinte: reaproveita.
+    let igual = quadro(&mut r, &camera, &o);
+    assert_eq!(r.composicoes_da_indireta(), c0 + 1);
+    confere_iguais("mesmo peso", &igual, &meio);
+    // E de volta ao peso 1: compõe de novo e a imagem é a completa.
+    r.fixar_o_tempo_da_mistura_da_indireta(Some(1.0e6));
+    let volta = quadro(&mut r, &camera, &o);
+    assert_eq!(r.composicoes_da_indireta(), c0 + 2);
+    confere_iguais("peso 1 de novo", &volta, &completa);
 }

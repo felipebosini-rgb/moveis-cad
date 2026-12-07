@@ -1451,6 +1451,15 @@ impl Renderizador {
             .map_or(0, RenderRealista::amostras_indiretas)
     }
 
+    /// Quantas vezes a vista refez a composição da luz indireta (compor, vidro e tom): um quadro
+    /// parado sem amostra completa nova reaproveita a imagem e não conta.
+    #[cfg(feature = "exemplos")]
+    pub fn composicoes_da_indireta(&self) -> u64 {
+        self.realista
+            .as_ref()
+            .map_or(0, RenderRealista::composicoes_da_indireta)
+    }
+
     /// O que a acumulação da luz indireta mostra: de onde veio a medida do custo (timestamp, parede
     /// ou callback), os ms por passada, as passadas do último quadro e as amostras por segundo.
     pub fn diagnostico_da_indireta(&self) -> crate::realista::DiagnosticoDaIndireta {

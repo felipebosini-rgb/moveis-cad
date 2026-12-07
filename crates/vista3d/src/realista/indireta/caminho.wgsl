@@ -131,6 +131,9 @@ struct Params {
     // Uma faixa de linhas da passada: x: primeira linha; y: fim (exclusivo); z: invocações por linha
     // de grupos da fusão.
     faixa: vec4<u32>,
+    // Meia resolução (B3 desempenho 2): x: largura e y: altura do G-buffer CHEIO; z: o lado do bloco
+    // de pixels cheios de cada pixel do acumulador (1 = um caminho por pixel, 2 = por bloco 2 x 2).
+    meia: vec4<u32>,
 };
 
 @group(0) @binding(0) var<uniform> P: Params;
@@ -1011,7 +1014,37 @@ fn caminho_camera(
     gravar(pixel, caminho(s, -d, pixel, amostra, P.desloc.w), vec3<f32>(1.0));
 }
 
-// Modo (b): o ponto primário vem do G-buffer da fase A (profundidade, normal, albedo).
+fn dims_cheias() -> vec2<i32> {
+    return vec2<i32>(i32(P.meia.x), i32(P.meia.y));
+}
+
+fn profundidade_em(q: vec2<i32>) -> f32 {
+    return textureLoad(gb_prof, q, 0).x;
+}
+
+// ESTA FUNÇÃO É IGUAL, LETRA A LETRA, À DE `compor.wgsl` (um teste confere): o ponto do bloco 2 x 2
+// `b` que o compute traça é o mais próximo da câmera (o primeiro, na ordem de leitura, em caso de
+// empate). A composição acha o mesmo ponto para reconstruir a luz de cada pixel cheio.
+fn representante(b: vec2<i32>) -> vec2<i32> {
+    let d = dims_cheias();
+    var melhor = vec2<i32>(2 * b.x, 2 * b.y);
+    var z = 2.0;
+    for (var k = 0; k < 4; k = k + 1) {
+        let q = vec2<i32>(2 * b.x + (k & 1), 2 * b.y + (k >> 1));
+        if (q.x < d.x && q.y < d.y) {
+            let zq = profundidade_em(q);
+            if (zq < z) {
+                z = zq;
+                melhor = q;
+            }
+        }
+    }
+    return melhor;
+}
+
+// Modo (b): o ponto primário vem do G-buffer da fase A (profundidade, normal, albedo). Com a meia
+// resolução (`meia.z = 2`) cada invocação traça o ponto mais próximo do bloco 2 x 2 do G-buffer
+// cheio, e o hash é o do pixel do acumulador (`pixel`, o da meia).
 @compute @workgroup_size(LADO_X, LADO_Y, 1)
 fn caminho_gbuffer(
     @builtin(global_invocation_id) gid: vec3<u32>,
@@ -1019,14 +1052,16 @@ fn caminho_gbuffer(
 ) {
     coluna = indice;
     let largura = P.dims.x;
-    let altura = P.dims.y;
     let y = gid.y + P.faixa.x;
     if (gid.x >= largura || y >= P.faixa.y) {
         return;
     }
     let pixel = y * largura + gid.x;
     let amostra = P.dims.z;
-    let px = vec2<i32>(i32(gid.x), i32(y));
+    var px = vec2<i32>(i32(gid.x), i32(y));
+    if (P.meia.z > 1u) {
+        px = representante(px);
+    }
     let prof = textureLoad(gb_prof, px, 0).x;
     if (prof >= 1.0) {
         return;
@@ -1038,8 +1073,8 @@ fn caminho_gbuffer(
         return;
     }
     let ndc = vec2<f32>(
-        (f32(gid.x) + 0.5) / f32(largura) * 2.0 - 1.0,
-        1.0 - (f32(y) + 0.5) / f32(altura) * 2.0,
+        (f32(px.x) + 0.5) / f32(P.meia.x) * 2.0 - 1.0,
+        1.0 - (f32(px.y) + 0.5) / f32(P.meia.y) * 2.0,
     );
     let h = P.inv_vp_vista * vec4<f32>(ndc, prof, 1.0);
     let p = h.xyz / h.w + P.desloc.xyz;

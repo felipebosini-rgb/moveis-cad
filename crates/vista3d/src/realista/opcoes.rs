@@ -216,10 +216,75 @@ pub struct OpcoesRealista {
     pub luz_indireta: bool,
     /// Teto de amostras por pixel da luz indireta (1 a 1024; o acúmulo para aí).
     pub amostras_indireta_maximas: u32,
+    /// Em que resolução a luz indireta é traçada (B3 desempenho 2, P1): `Meia` traça um caminho por
+    /// bloco 2 x 2 e reconstrói com um filtro guiado pela profundidade e pela normal do G-buffer
+    /// cheio; `Cheia` é o de antes (um caminho por pixel).
+    pub resolucao_da_indireta: ResolucaoDaIndireta,
+    /// Rebatimentos do caminho de luz **na vista** (1 a 8; B3 desempenho 2, P2). Menos que os 3 da
+    /// referência: a vista é uma prévia e o terceiro rebatimento pesa pouco num interior iluminado
+    /// (a diferença de luminância medida está na especificação). A referência da CPU, a bancada
+    /// `--gpu` e os testes GPU × CPU continuam com [`OpcoesCaminho::default`](super::indireta::OpcoesCaminho).
+    pub rebatimentos_da_previa: u32,
 }
 
 /// Teto das amostras por pixel da luz indireta.
 pub const AMOSTRAS_INDIRETA_MAXIMAS: u32 = 1024;
+
+/// Rebatimentos da luz indireta na vista (a prévia). Uma linha: é a decisão do Felipe.
+pub const REBATIMENTOS_DA_PREVIA: u32 = 2;
+
+/// Resolução em que a luz indireta é traçada.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ResolucaoDaIndireta {
+    /// Um caminho por pixel.
+    Cheia,
+    /// Um caminho por bloco 2 x 2 (um quarto do trabalho e do acumulador), com reconstrução
+    /// guiada na composição.
+    Meia,
+}
+
+impl ResolucaoDaIndireta {
+    /// O padrão da vista. **Trocar o padrão é esta linha** (a recomendação da revisão do PR 51 é
+    /// `Meia`; a decisão é do Felipe).
+    pub const PADRAO: Self = ResolucaoDaIndireta::Meia;
+
+    /// O lado de um bloco em pixels cheios (1 ou 2).
+    pub const fn fator(self) -> u32 {
+        match self {
+            ResolucaoDaIndireta::Cheia => 1,
+            ResolucaoDaIndireta::Meia => 2,
+        }
+    }
+
+    /// O tamanho do acumulador para um quadro de `largura x altura` (arredondado para cima).
+    pub const fn tamanho_do_acumulador(self, largura: u32, altura: u32) -> (u32, u32) {
+        let f = self.fator();
+        (largura.div_ceil(f), altura.div_ceil(f))
+    }
+
+    /// O nome nos relatórios e nas opções da bancada.
+    pub const fn nome(self) -> &'static str {
+        match self {
+            ResolucaoDaIndireta::Cheia => "cheia",
+            ResolucaoDaIndireta::Meia => "meia",
+        }
+    }
+
+    /// Lê `cheia` ou `meia` (qualquer caixa).
+    pub fn do_texto(t: &str) -> Option<Self> {
+        match t.trim().to_lowercase().as_str() {
+            "cheia" => Some(ResolucaoDaIndireta::Cheia),
+            "meia" => Some(ResolucaoDaIndireta::Meia),
+            _ => None,
+        }
+    }
+}
+
+impl Default for ResolucaoDaIndireta {
+    fn default() -> Self {
+        Self::PADRAO
+    }
+}
 
 /// Escolha do modo de compatibilidade (ver [`super::compat`]).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -250,6 +315,8 @@ impl Default for OpcoesRealista {
             compatibilidade: ModoCompatibilidade::Automatico,
             luz_indireta: false,
             amostras_indireta_maximas: AMOSTRAS_INDIRETA_MAXIMAS,
+            resolucao_da_indireta: ResolucaoDaIndireta::PADRAO,
+            rebatimentos_da_previa: REBATIMENTOS_DA_PREVIA,
         }
     }
 }

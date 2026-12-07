@@ -62,6 +62,8 @@ use super::texturas::gpu::{
 };
 use super::texturas::{self, CacheImagens, FonteTextura};
 
+#[cfg(feature = "exemplos")]
+pub mod compor_sintetico;
 pub mod indireta_vista;
 pub mod passes;
 
@@ -2386,6 +2388,10 @@ impl RenderRealista {
         );
         // Luz indireta: o plano do quadro (e a preparação da BVH, do acumulador e dos alvos).
         let plano_ind = self.planejar_indireta(ind, c, &q, resolvido.compativel, n_amostras, &g0);
+        // Um quadro que não compõe a luz indireta deixa o HDR dos alvos com outra imagem.
+        if plano_ind.is_none() || ind.alvos.is_none() {
+            ind.esquecer_a_composicao();
+        }
         let (Some(alvos), Some(sombra)) = (self.alvos.as_ref(), self.sombra.as_ref()) else {
             return;
         };
@@ -2891,22 +2897,27 @@ impl RenderRealista {
             }
             // Soma as amostras deste quadro.
             self.somar_amostras_indiretas(ind, c, &g0, &v_prof, plano);
-            // Compõe, desenha o vidro, a curva de tom e o passe final.
+            // Compõe, desenha o vidro, a curva de tom e o passe final. Parado e sem amostra completa
+            // nova (uma faixa que não fechou a amostra, ou o teto já atingido) a imagem composta é a
+            // mesma do quadro anterior: reaproveita o HDR e o resultado do tom e só refaz o passe
+            // final (que escreve no destino, onde o contorno da seleção e as anotações vão por cima).
             let mut enc_c = self
                 .device
                 .create_command_encoder(&wgpu::CommandEncoderDescriptor {
                     label: Some("realista indireta"),
                 });
-            self.compor_indireta(ind, &mut enc_c, &v_hdr, &v_prof, g0.p0[0]);
-            passe_vidro(&mut enc_c);
-            passe_tela(
-                &mut enc_c,
-                "tom",
-                &v_acum,
-                limpa,
-                &self.pipeline_tom,
-                &g_tom,
-            );
+            if plano.reiniciar || !ind.a_composicao_serve() {
+                self.compor_indireta(ind, c, &mut enc_c, &v_hdr, &v_prof, g0.p0[0]);
+                passe_vidro(&mut enc_c);
+                passe_tela(
+                    &mut enc_c,
+                    "tom",
+                    &v_acum,
+                    limpa,
+                    &self.pipeline_tom,
+                    &g_tom,
+                );
+            }
             passe_tela(
                 &mut enc_c,
                 "final",

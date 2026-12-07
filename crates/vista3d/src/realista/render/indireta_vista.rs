@@ -44,6 +44,7 @@ use crate::realista::indireta::gpu::{
 use crate::realista::indireta::{
     FontesDeLuz, LARGURA_DO_CEU, OpcoesBvh, OpcoesCaminho, ReconstrutorDaBvh,
 };
+use crate::realista::opcoes::ResolucaoDaIndireta;
 use crate::simplificacao::NiveisDaCena;
 
 pub use crate::realista::indireta::orcamento::{
@@ -57,6 +58,63 @@ use crate::realista::indireta::orcamento::{
 };
 use std::sync::mpsc;
 use std::time::Instant;
+
+/// Bytes do uniforme de `compor.wgsl` (`a`, `b`, `c` e a matriz `inv_vp`).
+const TAMANHO_DO_UNIFORME_DA_COMPOSICAO: u64 = 112;
+/// Quantos pixels do alvo a distância ao plano pode valer na reconstrução guiada da meia resolução
+/// (o peso cai a zero em metade disso... ver `compor.wgsl`): perto de uma silhueta o objeto da frente
+/// e a parede do fundo estão a muitos pixels de distância, e uma superfície inclinada, a zero.
+pub(super) const TOLERANCIA_DO_PLANO_EM_PIXELS: f32 = 6.0;
+
+pub(super) fn pipeline_de_compor(
+    device: &wgpu::Device,
+    formato_hdr: wgpu::TextureFormat,
+) -> PipelineCompor {
+    RenderRealista::pipeline_de_compor(device, formato_hdr)
+}
+
+/// Escreve o uniforme da composição (o mesmo para a vista e para o teste sintético).
+#[allow(clippy::too_many_arguments)]
+pub(super) fn escrever_parametros_da_composicao(
+    queue: &wgpu::Queue,
+    uniformes: &wgpu::Buffer,
+    alvo: (u32, u32),
+    acumulador: (u32, u32),
+    meia: bool,
+    exposicao: f32,
+    peso: f32,
+    amostras: u32,
+    tolerancia: f32,
+    recorte_para_o_mundo: &crate::matematica::Mat4,
+) {
+    let mut params = [0f32; 28];
+    params[..12].copy_from_slice(&[
+        alvo.0 as f32,
+        alvo.1 as f32,
+        exposicao,
+        peso,
+        1.0 / amostras.max(1) as f32,
+        1.0,
+        0.0,
+        0.0,
+        f32::from(u8::from(meia)),
+        acumulador.0 as f32,
+        acumulador.1 as f32,
+        tolerancia,
+    ]);
+    params[12..].copy_from_slice(&crate::matematica::para_f32(recorte_para_o_mundo));
+    queue.write_buffer(uniformes, 0, bytemuck::cast_slice(&params));
+}
+
+/// A inversa da `vp` da fase A, relativa à origem da vista (o que o G-buffer e a reconstrução
+/// precisam para achar a posição de um pixel a partir da profundidade).
+fn recorte_para_o_mundo(c: &ContextoRealista<'_>) -> crate::matematica::Mat4 {
+    let vp = c.na_janela(
+        &c.camera
+            .matriz_visao_projecao_relativa(c.origem, c.aspecto()),
+    );
+    inversa(&vp).unwrap_or(crate::matematica::IDENTIDADE)
+}
 
 /// Formato do G-buffer.
 // A tabela de luzes da GPU guarda tudo o que `preparar_com_limiar` deixa (o aviso de luzes cortadas
@@ -208,10 +266,10 @@ pub(in crate::realista) struct AlvosIndireta {
     pub gb_b: wgpu::Texture,
 }
 
-struct PipelineCompor {
-    layout: wgpu::BindGroupLayout,
-    pipeline: wgpu::RenderPipeline,
-    uniformes: wgpu::Buffer,
+pub(super) struct PipelineCompor {
+    pub(super) layout: wgpu::BindGroupLayout,
+    pub(super) pipeline: wgpu::RenderPipeline,
+    pub(super) uniformes: wgpu::Buffer,
 }
 
 /// O que a composição usou no último quadro.
@@ -225,7 +283,7 @@ struct UltimaComposicao {
 }
 
 /// Convertida de `f16` (IEEE 754 meia precisão) para `f32`.
-fn meia_para_f32(bits: u16) -> f32 {
+pub(super) fn meia_para_f32(bits: u16) -> f32 {
     let sinal = if bits & 0x8000 != 0 { -1.0f32 } else { 1.0 };
     let expoente = i32::from((bits >> 10) & 0x1f);
     let mantissa = f32::from(bits & 0x3ff);
@@ -262,6 +320,17 @@ pub struct ComposicaoLida {
     pub base_metalico: Vec<[f32; 4]>,
     /// O HDR depois da composição e do vidro, antes da curva de tom.
     pub hdr: Vec<[f32; 4]>,
+}
+
+/// A composição que está nos alvos da vista (o HDR depois do vidro e a curva de tom): o que
+/// valeu para ela. Um quadro com tudo igual (a mesma chave, as mesmas amostras completas, o mesmo
+/// peso da mistura e a mesma exposição) dá a mesma imagem, e a vista a **reaproveita** em vez de
+/// refazer a composição, o vidro e o tom (P3 do B3 desempenho 2).
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct ComposicaoPronta {
+    chave: u64,
+    amostras: u32,
+    peso: f32,
 }
 
 /// Tudo da luz indireta que o renderizador guarda entre quadros.
@@ -305,6 +374,8 @@ pub(in crate::realista) struct RecursosIndireta {
     estado_do_lote: EstadoDoLote,
     /// O teto de amostras do último quadro planejado.
     maximo: u32,
+    /// A resolução com que o acumulador atual foi criado (a composição precisa saber).
+    resolucao: ResolucaoDaIndireta,
     /// Quando a acumulação atual recomeçou (o reinício mais recente): a mistura com a fase A (M2)
     /// conta o tempo daqui.
     inicio_da_acumulacao: Option<Instant>,
@@ -327,6 +398,11 @@ pub(in crate::realista) struct RecursosIndireta {
     usar_timestamp: bool,
     /// Os parâmetros da última composição (para os testes).
     ultima_composicao: Option<UltimaComposicao>,
+    /// A composição que os alvos guardam agora, se ainda vale (ver [`ComposicaoPronta`]). Qualquer
+    /// quadro que não compõe (a câmera em movimento, a opção desligada) a invalida.
+    composicao_pronta: Option<ComposicaoPronta>,
+    /// Quantas vezes a composição foi refeita (compor, vidro e tom): para os testes e a bancada.
+    composicoes: u64,
     pub camera_parada: bool,
     pub estado: EstadoDaIndireta,
     /// Aviso já dado (não repete a cada quadro).
@@ -396,6 +472,7 @@ impl Default for RecursosIndireta {
             lotes_recentes: HistoricoDeLotes::default(),
             estado_do_lote: EstadoDoLote::default(),
             maximo: 0,
+            resolucao: ResolucaoDaIndireta::PADRAO,
             inicio_da_acumulacao: None,
             instante_do_quadro: None,
             inicio_do_quadro_anterior: None,
@@ -405,6 +482,8 @@ impl Default for RecursosIndireta {
             ms_da_mistura_fixos: None,
             usar_timestamp: true,
             ultima_composicao: None,
+            composicao_pronta: None,
+            composicoes: 0,
             camera_parada: false,
             estado: EstadoDaIndireta::Desligada,
             aviso_dado: None,
@@ -440,6 +519,7 @@ impl RecursosIndireta {
         self.acc = None;
         self.alvos = None;
         self.chave = None;
+        self.composicao_pronta = None;
         self.estado = EstadoDaIndireta::Desligada;
         self.aviso_dado = None;
         self.aviso_de_luzes = None;
@@ -506,6 +586,7 @@ impl RecursosIndireta {
         self.alvos = None;
         self.acc = None;
         self.chave = None;
+        self.composicao_pronta = None;
         self.zerar_a_medida();
     }
 
@@ -535,6 +616,25 @@ impl RecursosIndireta {
     pub fn amostras(&self) -> u32 {
         self.acc.as_ref().map_or(0, |a| a.amostras)
     }
+
+    /// A imagem composta que os alvos guardam serve a este quadro? Sim se nada que entra nela mudou
+    /// desde a última composição: a mesma chave do quadro (câmera,
+    /// luzes, cena, tamanho, opções, e nela a exposição), as mesmas amostras **completas** (uma faixa
+    /// que não fecha amostra não muda a composição) e o mesmo peso da mistura com a fase A.
+    pub(super) fn a_composicao_serve(&self) -> bool {
+        let (Some(p), Some(chave)) = (self.composicao_pronta, self.chave) else {
+            return false;
+        };
+        let amostras = self.amostras();
+        let peso = peso_da_mistura(amostras, self.ms_da_mistura());
+        p.chave == chave && p.amostras == amostras && p.peso.to_bits() == peso.to_bits()
+    }
+
+    /// Esquece a composição guardada: o quadro não compôs (a câmera em movimento, a opção
+    /// desligada...) e o HDR dos alvos já não é a imagem composta.
+    pub(super) fn esquecer_a_composicao(&mut self) {
+        self.composicao_pronta = None;
+    }
 }
 
 /// O que o desenho do quadro faz com a luz indireta.
@@ -550,6 +650,11 @@ pub(in crate::realista) struct PlanoIndireta {
 }
 
 /// A chave do quadro: tudo o que, ao mudar, reinicia a acumulação.
+/// Os rebatimentos do caminho de luz **na vista** (P2): a prévia usa menos que a referência.
+fn rebatimentos_da_vista(o: &OpcoesRealista) -> u32 {
+    o.rebatimentos_da_previa.clamp(1, 8)
+}
+
 fn chave_do_quadro(
     g0: &GlobaisRealista,
     c: &ContextoRealista<'_>,
@@ -564,6 +669,9 @@ fn chave_do_quadro(
     // As luzes não estão nos globais (vão por textura).
     format!("{:?}", c.opcoes.luzes).hash(&mut h);
     c.opcoes.luz_indireta.hash(&mut h);
+    // O que muda o acumulado: a resolução e os rebatimentos (B3 desempenho 2).
+    c.opcoes.resolucao_da_indireta.hash(&mut h);
+    rebatimentos_da_vista(c.opcoes).hash(&mut h);
     h.finish()
 }
 
@@ -747,6 +855,14 @@ impl RenderRealista {
             .as_ref()?
             .ler(&self.device, &self.queue)
             .ok()
+    }
+
+    /// Quantas vezes a vista refez a composição da luz indireta (compor, vidro e tom). Um quadro
+    /// parado que não ganha amostra completa nova reaproveita a imagem e não conta (P3). Para os
+    /// testes e a bancada.
+    #[cfg(feature = "exemplos")]
+    pub fn composicoes_da_indireta(&self) -> u64 {
+        self.indireta.composicoes
     }
 
     pub(super) fn bytes_da_indireta(&self) -> u64 {
@@ -936,11 +1052,23 @@ impl RenderRealista {
         {
             r.soltar_alvos();
         }
+        // O acumulador: um pixel por pixel do quadro (`Cheia`) ou por bloco 2 x 2 (`Meia`). Trocar a
+        // resolução entre quadros o refaz (a chave também muda e zera a acumulação).
+        let resolucao = c.opcoes.resolucao_da_indireta;
+        let (aw, ah) = resolucao.tamanho_do_acumulador(c.largura, c.altura);
+        if r.acc
+            .as_ref()
+            .is_some_and(|a| (a.largura, a.altura) != (aw, ah))
+        {
+            r.acc = None;
+            r.chave = None;
+        }
+        r.resolucao = resolucao;
         if r.alvos.is_none() {
             let limites = LimitesDeEnvio::do_dispositivo(&self.device);
-            if AcumuladorGpu::bytes_de(c.largura, c.altura) > limites.maximo_por_binding() {
+            if AcumuladorGpu::bytes_de(aw, ah) > limites.maximo_por_binding() {
                 let e = ErroDeEnvio::NaoCabe {
-                    necessario: AcumuladorGpu::bytes_de(c.largura, c.altura),
+                    necessario: AcumuladorGpu::bytes_de(aw, ah),
                     limite: limites.maximo_por_binding(),
                 };
                 return self.sem_espaco_neste_tamanho(
@@ -962,7 +1090,7 @@ impl RenderRealista {
         }
         if r.acc.is_none() {
             let limites = LimitesDeEnvio::do_dispositivo(&self.device);
-            match AcumuladorGpu::novo(&self.device, c.largura, c.altura, limites) {
+            match AcumuladorGpu::novo(&self.device, aw, ah, limites) {
                 Ok(a) => {
                     r.acc = Some(a);
                     r.sem_memoria_para_faixas = false;
@@ -1036,8 +1164,9 @@ impl RenderRealista {
         r.estado = decidir(&entrada);
         let amostras = r.amostras();
         let usar_timestamp = r.usar_timestamp;
-        let altura = c.altura;
-        let pixels = u64::from(c.largura) * u64::from(c.altura);
+        // As faixas e o orçamento contam em linhas e pixels do **acumulador** (os da meia, se for o caso).
+        let altura = ah;
+        let pixels = u64::from(aw) * u64::from(ah);
         let linhas_feitas = r.acc.as_ref().map_or(0, |a| a.linhas_feitas);
         // As medidas, em **passadas inteiras** (o custo de uma passada).
         let (medidas, gpu_exato) = match r.caminho.as_ref() {
@@ -1411,6 +1540,7 @@ impl RenderRealista {
                 tex(2),
                 tex(3),
                 tex(4),
+                tex(6),
                 wgpu::BindGroupLayoutEntry {
                     binding: 5,
                     visibility: wgpu::ShaderStages::FRAGMENT,
@@ -1455,7 +1585,7 @@ impl RenderRealista {
         });
         let uniformes = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("realista compor uniformes"),
-            size: 32,
+            size: TAMANHO_DO_UNIFORME_DA_COMPOSICAO,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
@@ -1496,16 +1626,11 @@ impl RenderRealista {
         let v_b = alvos
             .gb_b
             .create_view(&wgpu::TextureViewDescriptor::default());
-        let identidade = crate::matematica::IDENTIDADE;
-        let vp = c.na_janela(
-            &c.camera
-                .matriz_visao_projecao_relativa(c.origem, c.aspecto()),
-        );
         let g = GBufferGpu {
             profundidade: v_prof,
             normal_rugosidade: &v_a,
             base_metalico: &v_b,
-            recorte_para_o_mundo: inversa(&vp).unwrap_or(identidade),
+            recorte_para_o_mundo: recorte_para_o_mundo(c),
             origem_da_vista: c.origem,
             olho: [
                 f64::from(g0.olho[0]),
@@ -1518,11 +1643,17 @@ impl RenderRealista {
                 f64::from(g0.para_olho[1]),
                 f64::from(g0.para_olho[2]),
             ],
-        };
-        let cfg = ConfigGpu {
             largura: c.largura,
             altura: c.altura,
-            opcoes: OpcoesCaminho::default(),
+            fator: r.resolucao.fator(),
+        };
+        let cfg = ConfigGpu {
+            largura: acc.largura,
+            altura: acc.altura,
+            opcoes: OpcoesCaminho {
+                rebatimentos: rebatimentos_da_vista(c.opcoes),
+                ..OpcoesCaminho::default()
+            },
             demodular: true,
         };
         if let Err(e) =
@@ -1548,6 +1679,7 @@ impl RenderRealista {
     pub(super) fn compor_indireta(
         &self,
         r: &mut RecursosIndireta,
+        c: &ContextoRealista<'_>,
         enc: &mut wgpu::CommandEncoder,
         destino: &wgpu::TextureView,
         v_prof: &wgpu::TextureView,
@@ -1569,23 +1701,24 @@ impl RenderRealista {
         else {
             return;
         };
-        let params: [f32; 8] = [
-            alvos.largura as f32,
-            alvos.altura as f32,
+        escrever_parametros_da_composicao(
+            &self.queue,
+            &pc.uniformes,
+            (alvos.largura, alvos.altura),
+            (acc.largura, acc.altura),
+            r.resolucao == ResolucaoDaIndireta::Meia,
             exposicao,
             peso,
-            1.0 / amostras.max(1) as f32,
-            1.0,
-            0.0,
-            0.0,
-        ];
-        self.queue
-            .write_buffer(&pc.uniformes, 0, bytemuck::cast_slice(&params));
+            amostras,
+            TOLERANCIA_DO_PLANO_EM_PIXELS,
+            &recorte_para_o_mundo(c),
+        );
         let vista = |t: &wgpu::Texture| t.create_view(&wgpu::TextureViewDescriptor::default());
-        let (va, vb, vgb) = (
+        let (va, vb, vgb, vga) = (
             vista(&alvos.cache_a),
             vista(&alvos.cache_b),
             vista(&alvos.gb_b),
+            vista(&alvos.gb_a),
         );
         let grupo = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("realista compor"),
@@ -1615,6 +1748,10 @@ impl RenderRealista {
                     binding: 5,
                     resource: acc.acc.as_entire_binding(),
                 },
+                wgpu::BindGroupEntry {
+                    binding: 6,
+                    resource: wgpu::BindingResource::TextureView(&vga),
+                },
             ],
         });
         let mut p = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -1636,6 +1773,13 @@ impl RenderRealista {
         p.set_pipeline(&pc.pipeline);
         p.set_bind_group(0, &grupo, &[]);
         p.draw(0..3, 0..1);
+        drop(p);
+        r.composicoes += 1;
+        r.composicao_pronta = r.chave.map(|chave| ComposicaoPronta {
+            chave,
+            amostras,
+            peso,
+        });
     }
 }
 

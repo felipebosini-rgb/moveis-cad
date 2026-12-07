@@ -503,6 +503,7 @@ fn frente_sobre_o_gaveteiro(
             Sobreposicao::Embutida => Some(id(DOBRADICA_EMBUTIDA)),
         },
         puxador: puxador.then(|| id(PUXADOR)),
+        pistao: None,
     });
     r.proximo_no += 1;
 }
@@ -855,6 +856,7 @@ fn ch008_desconta_a_frente_embutida() {
         sobreposicao: Sobreposicao::Embutida,
         dobradica: None,
         puxador: None,
+        pistao: None,
     });
     r.proximo_no += 1;
     let (mut p, pend, _) = gerar_proj(r, vec![]);
@@ -906,6 +908,7 @@ fn ch008_frente_embutida_muda_a_corredica() {
                 sobreposicao: Sobreposicao::Embutida,
                 dobradica: None,
                 puxador: None,
+                pistao: None,
             });
             r.proximo_no += 1;
         }
@@ -1109,6 +1112,49 @@ fn prateleiras_fixas_que_se_cruzam_sao_pendencia() {
         .filter(|c| c.chapa.papel == Papel::PrateleiraFixa)
         .count();
     assert_eq!(fixas, 1);
+}
+
+/// As mensagens da prateleira fixa falam do número que a pessoa digita: o vão livre embaixo
+/// (face de cima menos a espessura da própria prateleira menos o piso do vão), e não a face
+/// de cima.
+#[test]
+fn mensagens_da_prateleira_fixa_falam_do_vao_livre_embaixo() {
+    let mensagens = |altura_a: f64, altura_b: f64| {
+        let mut r = balcao();
+        r.trechos[0].interior.conteudo = Conteudo::Livre(vec![
+            Item::PrateleiraFixa {
+                no: 1,
+                altura: Tamanho::Fixo(mm(altura_a)),
+            },
+            Item::PrateleiraFixa {
+                no: 3,
+                altura: Tamanho::Fixo(mm(altura_b)),
+            },
+        ]);
+        r.proximo_no = r.proximo_no.max(4);
+        let g = gerar_simples(&r, &[]);
+        g.pendencias
+            .iter()
+            .map(|p| p.mensagem.clone())
+            .collect::<Vec<_>>()
+    };
+    // Faces de cima a 300 e a 310 do piso: com a espessura de 15 mm, os vãos livres embaixo
+    // são 285 e 295; a segunda cruza a primeira.
+    let cruza = mensagens(300.0, 310.0);
+    assert_eq!(cruza.len(), 1, "{cruza:?}");
+    assert!(
+        cruza[0].contains("vão livre de 295 mm embaixo"),
+        "{}",
+        cruza[0]
+    );
+    // Acima do topo do vão: o número também é o vão livre embaixo.
+    let longe = mensagens(300.0, 100_000.0);
+    assert_eq!(longe.len(), 1, "{longe:?}");
+    assert!(
+        longe[0].contains("vão livre de 99985 mm embaixo"),
+        "{}",
+        longe[0]
+    );
 }
 
 /// Semente `451087a2…` de `propriedades.proptest-regressions`: largura de 440,1 mm com caixa

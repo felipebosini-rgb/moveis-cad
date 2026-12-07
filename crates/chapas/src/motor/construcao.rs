@@ -124,6 +124,8 @@ impl Medidas {
                 (p, arredondar(centro - metade(ef)))
             }
             Fundo::Sobreposto => (p - ef, p - ef),
+            // Sem chapa atrás: o vão interno vai até a traseira da caixa.
+            Fundo::SemFundo => (p, p),
         };
         Ok(Medidas {
             l: arredondar(cx.largura),

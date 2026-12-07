@@ -1,9 +1,10 @@
-//! O exemplo da versão 4 do formato (CAD 2D, etapa 6A): o [`exemplo_completo`] mais vistas
-//! nomeadas, pranchas, carimbo, janelas com vista (uma solta e uma travada) e o desenho livre de
-//! uma vista. É o que fica gravado em `tests/dados/projeto-v4.json`.
+//! O exemplo da versão 5 do formato: o [`exemplo_completo`] (que já cobre o balcão sem fundo, o
+//! pistão da frente basculante e a folga de encaixe, da v5) mais o que a v4 trouxe (CAD 2D, etapa
+//! 6A): vistas nomeadas, pranchas, carimbo, janelas com vista (uma solta e uma travada) e o
+//! desenho livre de uma vista. É o que fica gravado em `tests/dados/projeto-v5.json`.
 //!
-//! O exemplo nasce de **um registro** ([`registro_v4`]): o que criar tudo isso faz, aplicado ao
-//! [`exemplo_completo`]. O segundo registro ([`registro_v4_edicao`]) edita o exemplo (renomeia
+//! O exemplo nasce de **um registro** ([`registro_v5`]): o que criar tudo isso faz, aplicado ao
+//! [`exemplo_completo`]. O segundo registro ([`registro_v5_edicao`]) edita o exemplo (renomeia
 //! e troca a escala de uma vista, mexe e trava uma janela, muda o carimbo e apaga uma vista em
 //! cascata).
 
@@ -48,13 +49,13 @@ fn janela(
     e
 }
 
-/// O registro que leva o [`exemplo_completo`] ao exemplo da versão 4.
-pub fn registro_v4() -> Registro {
+/// O registro que leva o [`exemplo_completo`] ao exemplo da versão 5.
+pub fn registro_v5() -> Registro {
     exemplo_e_registro().1
 }
 
-/// O exemplo da versão 4.
-pub fn exemplo_v4() -> Projeto {
+/// O exemplo da versão 5.
+pub fn exemplo_v5() -> Projeto {
     exemplo_e_registro().0
 }
 
@@ -205,13 +206,13 @@ fn exemplo_e_registro() -> (Projeto, Registro) {
             tx.inserir_com_id(id(PRANCHA_PERSONALIZADA), p2)?;
             Ok(())
         })
-        .expect("o exemplo v4 monta");
+        .expect("o exemplo v5 monta");
     (p, r)
 }
 
-/// Um segundo registro, sobre o [`exemplo_v4`]: edita e apaga.
-pub fn registro_v4_edicao() -> Registro {
-    let mut p = exemplo_v4();
+/// Um segundo registro, sobre o [`exemplo_v5`]: edita e apaga.
+pub fn registro_v5_edicao() -> Registro {
+    let mut p = exemplo_v5();
     let ((), r) = p
         .transacao("editar vistas e pranchas", |tx| {
             tx.alterar(id::<DefinicaoDeVista>(VISTA_PLANTA), |v| {
@@ -247,6 +248,6 @@ pub fn registro_v4_edicao() -> Registro {
             tx.remover_prancha_em_cascata(id(PRANCHA_PERSONALIZADA))?;
             Ok(())
         })
-        .expect("a edição do exemplo v4 funciona");
+        .expect("a edição do exemplo v5 funciona");
     r
 }

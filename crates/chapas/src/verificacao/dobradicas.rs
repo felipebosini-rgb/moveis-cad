@@ -38,7 +38,7 @@ pub(super) fn conferir(conf: &Conferencia<'_>, vista: &Vista<'_>, saida: &mut Sa
 }
 
 /// A frente da receita a que a chapa de porta pertence.
-fn frente_da_chapa<'a>(vista: &Vista<'a>, chapa: &Chapa) -> Option<&'a Frente> {
+pub(super) fn frente_da_chapa<'a>(vista: &Vista<'a>, chapa: &Chapa) -> Option<&'a Frente> {
     let chave = chapa.chave()?;
     vista
         .receita?

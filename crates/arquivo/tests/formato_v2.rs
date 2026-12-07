@@ -1,5 +1,6 @@
-//! O exemplo da versão 2 do formato (Modo Arquitetura) continua abrindo, agora **pela
-//! conversão 2 → 3** (o desenho 2D troca o texto opaco `conteudo` pelo `documento`), sem perder
+//! O exemplo da versão 2 do formato (Modo Arquitetura) continua abrindo, agora **pela cadeia de
+//! conversões 2 → 3 → 4 → 5** (o desenho 2D troca o texto opaco `conteudo` pelo `documento`; as
+//! tabelas de vistas e de pranchas entram vazias; a versão sobe), sem perder
 //! nenhum dado, inclusive os de arquitetura (níveis, cômodos, pisos, forros, fases).
 //!
 //! O exemplo são as **entradas** do pacote, soltas em `tests/dados/v2/`, e o arquivo ZIP real
@@ -9,7 +10,7 @@
 //! tabela `recursos`.
 //!
 //! Nada aqui grava os arquivos da versão 2: eles são históricos (o teste do SHA-256 acusa
-//! qualquer mudança no `.axarq`). O exemplo da versão atual é o de `formato_v3.rs`.
+//! qualquer mudança no `.axarq`). O exemplo da versão atual é o de `formato_v5.rs`.
 //!
 //! Exceção já feita: campos **acrescentados** à versão 2 com valor padrão ao ler (hoje os
 //! limites de espessura de chapa em `padrao.limites`) não estão nos arquivos de exemplo, que
@@ -29,9 +30,15 @@ use modelo::VERSAO_FORMATO;
 
 /// Campos acrescentados à versão 2 depois dos arquivos de exemplo, sempre com valor padrão ao
 /// ler (por isso o exemplo antigo continua abrindo, igual ao esperado). Hoje: os limites de
-/// espessura de chapa na importação, em `padrao.limites`. O que se grava hoje os traz; o arquivo
-/// antigo não. Não é mudança de formato (a versão continua 2).
-const CAMPOS_ACRESCENTADOS_DEPOIS: [&str; 2] = ["espessura_minima_chapa", "espessura_maxima_chapa"];
+/// espessura de chapa na importação, em `padrao.limites`, e a folga de encaixe do móvel entre
+/// paredes (F9), em `padrao`. O que se grava hoje os traz; o arquivo antigo não. Não é preciso
+/// converter nada para eles (valor padrão ao ler): a folga é da versão 5 do formato, e a
+/// conversão 4 → 5 só sobe a versão.
+const CAMPOS_ACRESCENTADOS_DEPOIS: [&str; 3] = [
+    "espessura_minima_chapa",
+    "espessura_maxima_chapa",
+    "folga_de_encaixe",
+];
 
 /// Tira de um JSON os [`CAMPOS_ACRESCENTADOS_DEPOIS`], em qualquer profundidade, e devolve
 /// quantos tirou (para conferir que estavam lá).
@@ -80,7 +87,7 @@ fn esperado() -> Pacote {
     );
     Pacote {
         manifesto: manifesto_fixo(),
-        projeto: projeto_v2_json_para_v5(projeto_completo_v2_json()),
+        projeto: projeto_v2_json_para_v6(projeto_completo_v2_json()),
         miniatura: Some(MINIATURA.to_vec()),
         recursos,
         recursos_corrompidos: Vec::new(),
@@ -195,7 +202,7 @@ fn exemplo_v2_converte_sem_perder_dado_de_arquitetura() {
             // As receitas ganharam `trechos` (conversão 4 → 5).
             let antigo =
                 serde_json::json!({"meta": {"versao_formato": 4}, "moveis": conteudo_antigo});
-            assert_eq!(novo["moveis"], json_v4_para_v5(antigo)["moveis"]);
+            assert_eq!(novo["moveis"], json_v4_para_v6(antigo)["moveis"]);
         } else {
             assert_eq!(&novo[tabela], conteudo_antigo, "tabela {tabela}");
         }

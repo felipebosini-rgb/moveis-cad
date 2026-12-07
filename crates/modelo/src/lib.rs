@@ -89,8 +89,8 @@ pub use aviso::{AvisoAceito, RefObjeto};
 pub use catalogo::{
     AparenciaMaterial, Conferencia, FaixaQuantidade, ItemFerragem, Material, PadraoMaterial,
     ProfundidadeTambor, RegraCavilha, RegraCorredicaTelescopica, RegraDobradicaCaneco,
-    RegraFuracao, RegraMinifix, RegraParafusoMontagem, RegraPuxador, RegraSuportePrateleira,
-    TabelaQuantidade, TipoMaterial,
+    RegraFuracao, RegraMinifix, RegraParafusoMontagem, RegraPistao, RegraPuxador,
+    RegraSuportePrateleira, TabelaQuantidade, TipoMaterial,
 };
 pub use chapa::{Chapa, Fitas, Veio};
 pub use chave::{ChapasDaFerragem, Chave, ChaveFerragem, Origem, Papel, TipoFerragem};

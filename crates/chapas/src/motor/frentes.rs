@@ -251,6 +251,16 @@ impl Construcao<'_> {
                 ),
             }
         }
+        if let (LadoDobradica::Cima, Some(item)) = (lado, f.pistao) {
+            // Um pistão em cada lateral. Sem lateral no lado, a falta já aparece na dobradiça.
+            for lateral in [lim.esq.first(), lim.dir.first()].into_iter().flatten() {
+                self.intencoes.push(Intencao::Pistao {
+                    lateral: lateral.clone(),
+                    frente: chave.clone(),
+                    item,
+                });
+            }
+        }
         if let Some(item) = f.puxador {
             self.intencoes.push(Intencao::Puxador {
                 frente: chave,

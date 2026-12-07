@@ -1,15 +1,16 @@
-//! O exemplo da versão 4 do formato (vistas nomeadas e pranchas, CAD 2D etapa 6A) continua abrindo
-//! (convertido para a versão 5) e é igual ao esperado.
+//! O exemplo da versão 4 do formato (vistas nomeadas e pranchas, CAD 2D etapa 6A) continua
+//! abrindo, agora **pela cadeia 4 → 5 → 6** (a 4 → 5 é a "conversão do sem fundo, do pistão e da
+//! folga de encaixe", que só sobe a versão; a 5 → 6 põe as receitas em `trechos`), é igual ao
+//! esperado e faz ida e volta sem perda; a versão 3 abre pela cadeia 3 → 4 → 5 → 6.
 //!
 //! O exemplo são as **entradas** do pacote, soltas em `tests/dados/v4/`, e o arquivo ZIP real
-//! `tests/dados/exemplo-v4.axarq` (gravado pelo programa de hoje e **nunca mais regravado**). O
-//! projeto, já na forma da versão 5, é o [`projeto_completo_v4`]: o completo da versão 3 mais duas
-//! vistas, duas pranchas (carimbo, janelas com vista, uma solta e travada) e o desenho livre de
-//! uma vista.
+//! `tests/dados/exemplo-v4.axarq` (gravados pela etapa 6A e **nunca mais regravados**: o teste do
+//! SHA-256 acusa qualquer mudança no `.axarq`). O projeto, já na forma da versão atual (receitas
+//! com `trechos`), é o [`projeto_completo_v4`]: o completo da versão 3 mais duas vistas, duas
+//! pranchas (carimbo, janelas com vista, uma solta e travada) e o desenho livre de uma vista. O
+//! exemplo da versão atual é o de `formato_v6.rs`.
 //!
-//! Nada daqui é regravado: as entradas soltas e o `.axarq` da versão 4 são fixos desde a versão 5
-//! (o programa de hoje grava a versão 5: ver `formato_v5.rs`). Os testes de gravar recusam se o
-//! destino já existe.
+//! Os testes de gravar daqui recusam se o destino já existe.
 
 mod comum;
 
@@ -82,19 +83,30 @@ fn ler_pasta(raiz: &Path) -> Vec<Entrada> {
 }
 
 #[test]
-fn exemplo_v4_abre_como_v5_e_e_igual_ao_esperado() {
+fn exemplo_v4_abre_pela_conversao_e_e_igual_ao_esperado() {
     let entradas = ler_pasta(&dados("v4"));
+    // O arquivo é mesmo da versão 4: o manifesto e o projeto gravam 4.
+    let manifesto: serde_json::Value = serde_json::from_slice(
+        &entradas
+            .iter()
+            .find(|e| e.nome == "manifesto.json")
+            .unwrap()
+            .bytes,
+    )
+    .unwrap();
+    assert_eq!(manifesto["versao_formato"], 4);
     let lido =
         Pacote::de_entradas(entradas.clone(), &Limites::default()).expect("o exemplo v4 abre");
     assert_eq!(lido, esperado());
-    // Aberto, é um arquivo da versão atual (a conversão 4 → 5 do pacote).
-    assert_eq!(lido.manifesto.versao_formato, 5);
-    assert_eq!(lido.projeto.meta().versao_formato, 5);
+    // Aberto, é um arquivo da versão atual (a cadeia 4 → 5 → 6 do pacote).
+    assert_eq!(lido.manifesto.versao_formato, VERSAO_FORMATO);
+    assert_eq!(lido.projeto.meta().versao_formato, VERSAO_FORMATO);
 
-    // Gravar hoje dá os arquivos do exemplo v4 mudados só no que a conversão muda: a versão do
-    // manifesto e do `meta`, e as receitas com `trechos`. Os desenhos e os recursos saem iguais,
-    // byte a byte (no JSON, fora a troca de fim de linha que o git pode fazer ao baixar no
-    // Windows).
+    // Gravar hoje dá os mesmos bytes do exemplo, mudados só no que a cadeia muda: a versão do
+    // manifesto e do `meta`, as receitas com `trechos` e a folga de encaixe do padrão (valor
+    // padrão ao ler, da versão 5: o projeto de hoje a grava e o JSON da época não a tem). Os
+    // desenhos e os recursos saem iguais, byte a byte (no JSON, fora a troca de fim de linha que
+    // o git pode fazer ao baixar no Windows): ida e volta sem perda.
     let mut gravado = esperado().para_entradas().unwrap();
     gravado.sort_by(|a, b| a.nome.cmp(&b.nome));
     let sem_cr = |v: Vec<Entrada>| -> Vec<Entrada> {
@@ -111,18 +123,23 @@ fn exemplo_v4_abre_como_v5_e_e_igual_ao_esperado() {
     assert_eq!(gravado.len(), antigas.len());
     for (novo, velho) in gravado.iter().zip(&antigas) {
         assert_eq!(novo.nome, velho.nome);
-        let como_json = |bytes: &[u8]| serde_json::from_slice::<serde_json::Value>(bytes).unwrap();
         match novo.nome.as_str() {
             "manifesto.json" => {
-                let mut m = como_json(&velho.bytes);
-                m["versao_formato"] = serde_json::json!(5);
-                assert_eq!(como_json(&novo.bytes), m);
+                let mut m: serde_json::Value = serde_json::from_slice(&velho.bytes).unwrap();
+                m["versao_formato"] = serde_json::json!(VERSAO_FORMATO);
+                assert_eq!(
+                    serde_json::from_slice::<serde_json::Value>(&novo.bytes).unwrap(),
+                    m
+                );
             }
             "projeto.json" => {
-                assert_eq!(
-                    como_json(&novo.bytes),
-                    json_v4_para_v5(como_json(&velho.bytes))
+                let p: serde_json::Value = serde_json::from_slice(&velho.bytes).unwrap();
+                let mut hoje: serde_json::Value = serde_json::from_slice(&novo.bytes).unwrap();
+                assert!(
+                    sem_folga_de_encaixe(&mut hoje) > 0,
+                    "o projeto de hoje a grava"
                 );
+                assert_eq!(hoje, json_v4_para_v6(p));
             }
             _ => assert_eq!(novo.bytes, velho.bytes, "{}", novo.nome),
         }
@@ -179,7 +196,7 @@ fn exemplo_v4_axarq_e_um_zip_real_que_abre_e_e_igual_ao_esperado() {
     assert_eq!(nomes, nomes_esperados);
     let lido = Pacote::de_entradas(entradas, &Limites::default()).expect("o exemplo v4 abre");
     assert_eq!(lido, esperado());
-    assert_eq!(lido.manifesto.versao_formato, 5);
+    assert_eq!(lido.manifesto.versao_formato, VERSAO_FORMATO);
     assert_eq!(lido.miniatura.as_deref(), Some(MINIATURA));
 }
 
@@ -221,7 +238,7 @@ fn exemplo_v4_tem_o_que_a_versao_traz() {
     assert_eq!(lido.projeto.vistas().len(), 2);
     assert_eq!(lido.projeto.pranchas().len(), 2);
     assert_eq!(lido.projeto.desenhos().len(), 4);
-    assert_eq!(lido.manifesto.versao_formato, 5);
+    assert_eq!(lido.manifesto.versao_formato, VERSAO_FORMATO);
     let entradas = ler_pasta(&dados("v4"));
     let projeto = entradas.iter().find(|e| e.nome == "projeto.json").unwrap();
     let texto = String::from_utf8(projeto.bytes.clone()).unwrap();
@@ -268,11 +285,11 @@ fn programa_da_versao_3_recusa_o_arquivo_v4_sem_perda() {
     assert_eq!(fs::read(dados("exemplo-v4.axarq")).unwrap(), bytes);
 }
 
-/// Um arquivo da versão 3 abre como versão 4 pelo `Documento`, aceita vistas e pranchas novas, e
-/// o que se grava depois reabre igual.
+/// Um arquivo da versão 3 abre como a versão atual pelo `Documento` (cadeia 3 → 4 → 5 → 6), aceita
+/// vistas e pranchas novas, e o que se grava depois reabre igual.
 #[test]
-fn arquivo_v3_abre_como_v4_recebe_prancha_e_regrava_sem_perda() {
-    let pasta = PastaTemp::nova("v3-para-v4");
+fn arquivo_v3_abre_como_v5_recebe_prancha_e_regrava_sem_perda() {
+    let pasta = PastaTemp::nova("v3-para-v6");
     let relogio = RelogioFalso::novo();
     let caminho = pasta.caminho("exemplo.axarq");
     fs::copy(dados("exemplo-v3.axarq"), &caminho).unwrap();
@@ -280,7 +297,7 @@ fn arquivo_v3_abre_como_v4_recebe_prancha_e_regrava_sem_perda() {
     cfg.conteiner = std::sync::Arc::new(ConteinerZip);
     let a = aberto(Documento::abrir(&caminho, cfg.clone()).unwrap());
     assert_eq!(a.projeto, projeto_completo());
-    assert_eq!(a.projeto.meta().versao_formato, 5);
+    assert_eq!(a.projeto.meta().versao_formato, VERSAO_FORMATO);
     let mut projeto = a.projeto;
     let mut doc = a.documento;
     projeto
@@ -376,7 +393,7 @@ fn gravar_exemplo_zip() {
     let destino = dados("exemplo-v4.axarq");
     assert!(
         !destino.exists(),
-        "exemplo-v4.axarq nunca é regravado; para uma versão nova, grave exemplo-v5.axarq"
+        "exemplo-v4.axarq nunca é regravado; para uma versão nova, grave exemplo-v6.axarq"
     );
     let mut arquivo = fs::File::create(destino).unwrap();
     ConteinerZip
@@ -393,7 +410,7 @@ fn gravar_exemplo() {
     let raiz = dados("v4");
     assert!(
         !raiz.exists(),
-        "as entradas da versão 4 nunca são regravadas; para a versão 5, grave v5/"
+        "as entradas da versão 4 nunca são regravadas; para a versão 6, grave v6/"
     );
     for e in esperado().para_entradas().unwrap() {
         let caminho = raiz.join(&e.nome);

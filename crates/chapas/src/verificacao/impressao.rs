@@ -45,11 +45,11 @@ impl Fnv {
     }
 }
 
-/// A receita como a versão 4 do arquivo a gravava (`caixa`, `interior` e `frentes` direto, sem
+/// A receita como a versão 5 do arquivo a gravava (`caixa`, `interior` e `frentes` direto, sem
 /// lista de trechos). Com 1 trecho a impressão usa esta forma, para que os avisos aceitos antes
-/// da conversão 4 → 5 continuem aceitos. A ordem dos campos **não pode mudar**.
+/// da conversão 5 → 6 continuem aceitos. A ordem dos campos **não pode mudar**.
 #[derive(Serialize)]
-struct ReceitaDaVersao4<'a> {
+struct ReceitaDaVersao5<'a> {
     motor: u32,
     caixa: &'a Caixa,
     interior: &'a Vao,
@@ -58,7 +58,7 @@ struct ReceitaDaVersao4<'a> {
     proximo_no: u32,
 }
 
-/// O JSON do móvel (receita e ajustes) que entra na impressão: a forma da versão 4 com 1 trecho,
+/// O JSON do móvel (receita e ajustes) que entra na impressão: a forma da versão 5 com 1 trecho,
 /// a da receita (com `trechos`) com 2 ou mais.
 fn json_do_movel(
     receita: &Option<Receita>,
@@ -67,7 +67,7 @@ fn json_do_movel(
     match receita {
         Some(r) if r.trechos.len() == 1 => {
             let t = &r.trechos[0];
-            let antiga = ReceitaDaVersao4 {
+            let antiga = ReceitaDaVersao5 {
                 motor: r.motor,
                 caixa: &t.caixa,
                 interior: &t.interior,
@@ -84,7 +84,7 @@ fn json_do_movel(
 /// O conteúdo de uma peça, serializado em JSON, na forma que entra na impressão.
 ///
 /// - Chapa e ferragem: o objeto inteiro.
-/// - Móvel: só a receita (com 1 trecho, na forma da versão 4) e os ajustes. A posição do móvel no ambiente, o nome e as etiquetas
+/// - Móvel: só a receita (com 1 trecho, na forma da versão 5) e os ajustes. A posição do móvel no ambiente, o nome e as etiquetas
 ///   ficam de fora, para que arrastar o armário pela planta não traga de volta os avisos já
 ///   aceitos.
 ///

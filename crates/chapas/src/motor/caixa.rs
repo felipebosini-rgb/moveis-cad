@@ -147,6 +147,9 @@ impl Construcao<'_> {
 
     fn fundo(&mut self, z0: Medida, z1: Medida) {
         let r = self.receita;
+        if matches!(r.padrao.fundo, Fundo::SemFundo) {
+            return;
+        }
         let m = self.m;
         let chave = Chave::no_trecho(self.indice, self.trecho.interior.no, Papel::Fundo, 0);
         let mat = self.trecho.caixa.material_fundo;
@@ -181,6 +184,7 @@ impl Construcao<'_> {
                 ((e - entra, l - e + entra), y, (z0 + e - entra, topo))
             }
             Fundo::Sobreposto => ((mm(0), l), (m.p - m.ef, m.p), (z0, z1)),
+            Fundo::SemFundo => return,
         };
         if m.yf <= mm(0) {
             self.pendencia(

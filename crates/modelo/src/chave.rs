@@ -124,7 +124,7 @@ impl std::fmt::Display for Chave {
 /// Tipo de uma ferragem gerada pelo motor de caixa.
 ///
 /// No JSON: `"minifix"`, `"cavilha"`, `"parafuso"`, `"dobradica"`, `"corredica"`,
-/// `"suporte"`, `"puxador"`.
+/// `"suporte"`, `"puxador"`, `"pistao"`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TipoFerragem {
@@ -137,6 +137,8 @@ pub enum TipoFerragem {
     /// Suporte de prateleira.
     Suporte,
     Puxador,
+    /// Pistão a gás (articulador) da frente basculante.
+    Pistao,
 }
 
 impl TipoFerragem {
@@ -150,6 +152,7 @@ impl TipoFerragem {
             TipoFerragem::Corredica => "corredica",
             TipoFerragem::Suporte => "suporte",
             TipoFerragem::Puxador => "puxador",
+            TipoFerragem::Pistao => "pistao",
         }
     }
 
@@ -163,6 +166,7 @@ impl TipoFerragem {
             TipoFerragem::Corredica => "corrediça",
             TipoFerragem::Suporte => "suporte de prateleira",
             TipoFerragem::Puxador => "puxador",
+            TipoFerragem::Pistao => "pistão",
         }
     }
 }

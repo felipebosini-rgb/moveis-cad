@@ -32,6 +32,7 @@ pub const SUPORTE: u128 = 25;
 pub const PUXADOR: u128 = 26;
 pub const DOBRADICA_EMBUTIDA: u128 = 27;
 pub const DOBRADICA_MEIA: u128 = 28;
+pub const PISTAO: u128 = 29;
 pub const AMBIENTE: u128 = 30;
 pub const MOVEL: u128 = 40;
 /// Primeiro UUID da fonte determinística de teste.
@@ -135,6 +136,7 @@ pub fn itens() -> Vec<(Id<ItemFerragem>, ItemFerragem)> {
             item("suporte", RegraFuracao::suporte_prateleira()),
         ),
         (id(PUXADOR), item("puxador", RegraFuracao::puxador())),
+        (id(PISTAO), item("pistao", RegraFuracao::pistao())),
     ]
 }
 
@@ -163,6 +165,7 @@ pub fn ferragens_partida() -> FerragensPartida {
         suporte_prateleira: Some(id(SUPORTE)),
         dobradica: Some(id(DOBRADICA)),
         puxador: Some(id(PUXADOR)),
+        pistao: Some(id(PISTAO)),
     }
 }
 
@@ -213,6 +216,7 @@ pub fn exemplo_especificacao() -> Receita {
         sobreposicao: Sobreposicao::Total,
         dobradica: Some(id(DOBRADICA)),
         puxador: Some(id(PUXADOR)),
+        pistao: None,
     }];
     r.proximo_no = 6;
     r

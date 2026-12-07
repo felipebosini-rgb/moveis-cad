@@ -53,6 +53,7 @@ pub(super) fn itens_usados(
             for frente in &trecho.frentes {
                 usados.extend(frente.dobradica);
                 usados.extend(frente.puxador);
+                usados.extend(frente.pistao);
             }
             itens_do_vao(&trecho.interior, &mut usados);
         }

@@ -38,6 +38,16 @@ pub struct PadraoConstrutivo {
     pub prateleira: FolgasPrateleira,
     /// Como a caixa da gaveta é construída dentro do vão.
     pub gaveta: ConstrucaoGaveta,
+    /// Folga **total** que se desconta da medida entre duas paredes (a fita métrica) para
+    /// chegar à largura do móvel que vai encaixado entre elas (decisão F9 do dono do produto:
+    /// 5 mm no total). Um arquivo anterior a este campo não o tem e abre com o valor inicial.
+    #[serde(default = "folga_de_encaixe_inicial")]
+    pub folga_de_encaixe: Medida,
+}
+
+/// O valor inicial da folga de encaixe: 5 mm no total.
+fn folga_de_encaixe_inicial() -> Medida {
+    Medida::de_decimos(50)
 }
 
 impl Default for PadraoConstrutivo {
@@ -64,6 +74,7 @@ impl Default for PadraoConstrutivo {
             puxador: PosicaoPuxador::default(),
             prateleira: FolgasPrateleira::default(),
             gaveta: ConstrucaoGaveta::default(),
+            folga_de_encaixe: folga_de_encaixe_inicial(),
         }
     }
 }
@@ -103,6 +114,10 @@ pub enum Fundo {
     },
     /// Pregado ou parafusado por trás.
     Sobreposto,
+    /// Sem fundo (decisão F4 do dono do produto): a caixa fica aberta atrás. O motor não gera a
+    /// chapa de fundo nem o rasgo nas outras peças, e o vão interno vai até a traseira da caixa
+    /// (balcão de pia, por exemplo, que fica aberto para a tubulação).
+    SemFundo,
 }
 
 /// Como a caixa é montada.

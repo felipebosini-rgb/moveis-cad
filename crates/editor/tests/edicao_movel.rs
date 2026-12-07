@@ -70,6 +70,7 @@ fn catalogo() -> CatalogoDaEmpresa {
             item("SUPORTE", RegraFuracao::suporte_prateleira()),
             item("DOB-35", RegraFuracao::dobradica_caneco()),
             item("PUX-128", RegraFuracao::puxador()),
+            item("PIS-80", RegraFuracao::pistao()),
             item("COR-45", RegraFuracao::corredica_telescopica()),
         ],
         ..CatalogoDaEmpresa::default()
@@ -92,6 +93,8 @@ fn pedido(partida: PontoDePartida) -> PedidoDeInsercao {
         suporte_prateleira: Some("SUPORTE".into()),
         dobradica: Some("DOB-35".into()),
         puxador: Some("PUX-128".into()),
+        pistao: Some("PIS-80".into()),
+        corredica: Some("COR-45".into()),
     }
 }
 
@@ -564,12 +567,12 @@ const SHIFT: Modificadores = Modificadores {
 #[test]
 fn entrar_reenquadra_no_proximo_tamanho_real_e_so_uma_vez() {
     let (mut s, _, c) = com_balcao();
-    // Um móvel largo (3000 mm): numa área estreita é a largura que manda no enquadramento.
+    // Um móvel largo (2700 mm, abaixo do limite da chapa): numa área estreita é a largura que manda no enquadramento.
     let largo = s
         .inserir_movel_com_medidas(
             &pedido(PontoDePartida::Balcao),
             &c,
-            [Some(Medida::de_decimos(30_000)), None, None],
+            [Some(Medida::de_decimos(27_000)), None, None],
         )
         .unwrap()
         .0;

@@ -348,6 +348,7 @@ impl Cenario {
                     sobreposicao: Sobreposicao::Total,
                     dobradica: Some(id(DOBRADICA)),
                     puxador: None,
+                    pistao: None,
                 }],
             }],
             padrao: PadraoConstrutivo::default(),

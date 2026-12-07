@@ -17,7 +17,11 @@ export global InserirUi {
     in property <[CampoInserirUi]> campos;
     in property <string> erro;
     in property <bool> sem-chapas: false;
+    // "Altura total (com pés)" só nas partidas que têm pés; nas outras, "Altura".
+    in property <string> rotulo-altura: "Altura";
+    // A largura sugerida pela fita (já sem a folga de encaixe) e a folga descontada, em mm.
     in property <string> referencia;
+    in property <string> referencia-folga;
 
     callback abrir-tela();
     callback escolher-partida(int);
@@ -204,11 +208,11 @@ export component TelaInserir inherits Dialogo {
             HorizontalLayout {
                 spacing: 8px;
                 largura := EntradaDimensao { rotulo: "Largura"; }
-                altura := EntradaDimensao { rotulo: "Altura"; }
+                altura := EntradaDimensao { rotulo: InserirUi.rotulo-altura; }
                 profundidade := EntradaDimensao { rotulo: "Profundidade"; }
             }
             if InserirUi.referencia != "": Botao {
-                texto: "Usar medida da fita como largura (" + InserirUi.referencia + " mm)";
+                texto: "Usar a fita menos " + InserirUi.referencia-folga + " mm de folga: largura " + InserirUi.referencia + " mm";
                 altura: 32px;
                 clicado => { largura.preencher(InserirUi.referencia); }
             }

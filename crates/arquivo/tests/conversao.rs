@@ -1,6 +1,7 @@
 //! Conversão entre versões do formato em cadeia (N → N+1), testada com versões de mentira
 //! (1000, 1001 e 1002, bem acima das reais, para não colidir com as conversões reais 1 → 2 e
-//! 2 → 3, que têm testes próprios no fim deste arquivo e em `formato_v1.rs` e `formato_v2.rs`).
+//! 2 → 3, 3 → 4 e 4 → 5, que têm testes próprios no fim deste arquivo e em `formato_v1.rs`,
+//! `formato_v2.rs`, `formato_v3.rs` e `formato_v4.rs`).
 
 mod comum;
 
@@ -100,13 +101,14 @@ const CADEIA: &[Conversao] = &[
 ];
 
 #[test]
-fn lista_real_tem_as_conversoes_1_para_2_2_para_3_3_para_4_e_4_para_5() {
-    assert_eq!(VERSAO_FORMATO, 5);
-    assert_eq!(CONVERSOES.len(), 4);
+fn lista_real_tem_as_conversoes_1_para_2_2_para_3_3_para_4_4_para_5_e_5_para_6() {
+    assert_eq!(VERSAO_FORMATO, 6);
+    assert_eq!(CONVERSOES.len(), 5);
     assert_eq!(CONVERSOES[0].de, 1);
     assert_eq!(CONVERSOES[1].de, 2);
     assert_eq!(CONVERSOES[2].de, 3);
     assert_eq!(CONVERSOES[3].de, 4);
+    assert_eq!(CONVERSOES[4].de, 5);
     // Uma conversão para cada versão antiga, sem buraco até a atual.
     for versao in 1..VERSAO_FORMATO {
         assert!(
@@ -648,11 +650,165 @@ fn conversao_real_3_para_4_que_falha_vira_erro_do_pacote() {
     }
 }
 
-// ---- A conversão real 4 → 5 ---------------------------------------------------------------
+// ---- Cadeia e conversão real 4 → 5 (só sobe a versão) -----------------------------------
+
+/// A cadeia inteira, de uma versão 1 até a atual, passa pela 5 → 6 por último.
+#[test]
+fn cadeia_real_1_ate_a_atual_termina_na_versao_6() {
+    let mut d = dados_v1(projeto_v1_minimo());
+    converter_em_cadeia(&mut d, 1, VERSAO_FORMATO, CONVERSOES).unwrap();
+    assert_eq!(d.manifesto["versao_formato"], json!(6));
+    assert_eq!(d.projeto["meta"]["versao_formato"], json!(6));
+    // Do 3 ao 6, passo a passo e de uma vez, dá o mesmo.
+    let mut a = dados_v3();
+    let mut b = a.clone();
+    converter_em_cadeia(&mut a, 3, 6, CONVERSOES).unwrap();
+    converter_em_cadeia(&mut b, 3, 4, CONVERSOES).unwrap();
+    converter_em_cadeia(&mut b, 4, 5, CONVERSOES).unwrap();
+    converter_em_cadeia(&mut b, 5, 6, CONVERSOES).unwrap();
+    assert_eq!(a, b);
+    assert_eq!(a.projeto["vistas"], json!({}));
+    assert_eq!(a.projeto["meta"]["versao_formato"], json!(6));
+}
+
+// ---- A conversão real 4 → 5 (a conversão do sem fundo, do pistão e da folga de encaixe) ----
 
 use arquivo::conversao::de_4_para_5 as real_4_para_5;
 
-fn receita_v4() -> Value {
+fn dados_v4(projeto: Value) -> DadosJson {
+    DadosJson {
+        manifesto: json!({"formato": NOME_FORMATO, "versao_formato": 4}),
+        projeto,
+        desenhos: serde_json::Map::new(),
+    }
+}
+
+/// A conversão só sobe a versão: tudo o mais, inclusive um `padrao.fundo` de cada variante da
+/// versão 4 e as tabelas de vistas e de pranchas, fica como estava (o sem fundo, o pistão e a
+/// folga de encaixe só acrescentam).
+#[test]
+fn conversao_real_4_para_5_so_sobe_a_versao() {
+    let mut projeto = projeto_completo_v4_json();
+    assert_eq!(projeto["meta"]["versao_formato"], json!(4));
+    // Os dois fundos da versão 4 estão no exemplo, e as tabelas da versão 4 existem.
+    let texto = projeto.to_string();
+    assert!(texto.contains(r#""tipo":"rasgo""#));
+    assert!(texto.contains(r#""tipo":"sobreposto""#));
+    assert_eq!(projeto["vistas"], json!({}));
+    let mut d = dados_v4(projeto.clone());
+    d.desenhos.insert("a".into(), json!({"nome": "d"}));
+    converter_em_cadeia(&mut d, 4, 5, CONVERSOES).unwrap();
+    assert_eq!(d.manifesto["versao_formato"], json!(5));
+    assert_eq!(d.projeto["meta"]["versao_formato"], json!(5));
+    projeto["meta"]["versao_formato"] = json!(5);
+    assert_eq!(d.projeto, projeto);
+    assert_eq!(d.desenhos["a"], json!({"nome": "d"}));
+    // Pela 5 → 6 as receitas ganham `trechos` e o projeto convertido abre no modelo de hoje.
+    converter_em_cadeia(&mut d, 5, 6, CONVERSOES).unwrap();
+    let aberto: modelo::Projeto = serde_json::from_value(d.projeto).unwrap();
+    assert_eq!(aberto.meta().versao_formato, VERSAO_FORMATO);
+}
+
+#[test]
+fn conversao_real_4_para_5_falha_sem_mexer_em_nada() {
+    let casos: Vec<(Value, &str)> = vec![
+        (
+            json!({"meta": {"versao_formato": 1}}),
+            "projeto.json diz versão 1",
+        ),
+        (
+            json!({"meta": {"versao_formato": 3}}),
+            "projeto.json diz versão 3",
+        ),
+        (
+            json!({"meta": {"versao_formato": 5}}),
+            "projeto.json diz versão 5",
+        ),
+        (
+            json!({"meta": {"versao_formato": "4"}}),
+            "não tem meta.versao_formato",
+        ),
+        (
+            json!({"meta": {"nome": "x"}}),
+            "não tem meta.versao_formato",
+        ),
+        (json!({}), "\"meta\""),
+        (json!({"meta": 7}), "\"meta\""),
+    ];
+    for (projeto, trecho) in casos {
+        let mut d = dados_v4(projeto);
+        let antes = d.clone();
+        let erro = real_4_para_5(&mut d).unwrap_err();
+        assert!(erro.contains(trecho), "esperava {trecho:?} em {erro:?}");
+        assert_eq!(d, antes, "a conversão que falha não mexe em nada");
+    }
+}
+
+/// Um pacote que o manifesto diz ser da versão 4 mas cujo projeto diz outra é recusado pela
+/// conversão 4 → 5.
+#[test]
+fn pacote_v4_com_projeto_de_outra_versao_e_recusado() {
+    let mut entradas = Pacote {
+        manifesto: manifesto_fixo(),
+        projeto: projeto_completo(),
+        miniatura: None,
+        recursos: BTreeMap::new(),
+        recursos_corrompidos: Vec::new(),
+    }
+    .para_entradas()
+    .unwrap();
+    let mut manifesto: Value = serde_json::from_slice(&entradas[0].bytes).unwrap();
+    manifesto["versao_formato"] = json!(4);
+    entradas[0].bytes = serde_json::to_vec(&manifesto).unwrap();
+    // O projeto continua dizendo a versão atual em `meta.versao_formato`.
+    match Pacote::de_entradas(entradas, &Limites::default()) {
+        Err(ErroPacote::ConversaoFalhou { de: 4, motivo }) => {
+            assert!(motivo.contains("manifesto e projeto discordam"), "{motivo}");
+        }
+        outro => panic!("esperava ConversaoFalhou, veio {outro:?}"),
+    }
+}
+
+/// As conversões de diário 4 → 5 (registro e projeto de partida): só a versão dentro de `meta`
+/// muda; um registro que não está na versão 4 falha sem mexer em nada.
+#[test]
+fn conversao_de_diario_4_para_5_so_sobe_a_versao() {
+    use arquivo::conversao::{de_4_para_5_base, de_4_para_5_registro};
+    let meta = |v: u32| json!({"nome": "x", "versao_formato": v});
+    let registro = |antes: u32, depois: u32| {
+        json!({"nome": "r", "alteracoes": [
+            {"tabela": "meta", "antes": meta(antes), "depois": meta(depois)},
+            {"tabela": "paredes", "id": "a", "antes": null, "depois": {"altura": 1.0}},
+        ]})
+    };
+    let mut r = registro(4, 4);
+    de_4_para_5_registro(&mut r).unwrap();
+    assert_eq!(r, registro(5, 5));
+
+    for (antes, depois) in [(3, 4), (4, 5), (5, 5)] {
+        let mut ruim = registro(antes, depois);
+        let intacto = ruim.clone();
+        let erro = de_4_para_5_registro(&mut ruim).unwrap_err();
+        assert!(erro.contains("esperava 4"), "{erro}");
+        assert_eq!(ruim, intacto, "{antes} {depois}: não pode mexer em nada");
+    }
+    let mut sem_lista = json!({"nome": "r"});
+    assert!(de_4_para_5_registro(&mut sem_lista).is_err());
+
+    let mut base = json!({"meta": meta(4), "vistas": {}, "pranchas": {}});
+    de_4_para_5_base(&mut base).unwrap();
+    assert_eq!(base, json!({"meta": meta(5), "vistas": {}, "pranchas": {}}));
+    let mut base_ruim = json!({"meta": meta(3)});
+    let intacta = base_ruim.clone();
+    assert!(de_4_para_5_base(&mut base_ruim).is_err());
+    assert_eq!(base_ruim, intacta);
+}
+
+// ---- A conversão real 5 → 6 ---------------------------------------------------------------
+
+use arquivo::conversao::de_5_para_6 as real_5_para_6;
+
+fn receita_v5() -> Value {
     json!({
         "motor": 1,
         "caixa": {"largura": 6000},
@@ -663,13 +819,13 @@ fn receita_v4() -> Value {
     })
 }
 
-fn dados_v4() -> DadosJson {
+fn dados_v5() -> DadosJson {
     DadosJson {
-        manifesto: json!({"formato": NOME_FORMATO, "versao_formato": 4}),
+        manifesto: json!({"formato": NOME_FORMATO, "versao_formato": 5}),
         projeto: json!({
-            "meta": {"nome": "x", "versao_formato": 4},
+            "meta": {"nome": "x", "versao_formato": 5},
             "moveis": {
-                "m1": {"nome": "com receita", "receita": receita_v4()},
+                "m1": {"nome": "com receita", "receita": receita_v5()},
                 "m2": {"nome": "sem receita", "receita": null}
             },
             "paredes": {}
@@ -682,12 +838,12 @@ fn dados_v4() -> DadosJson {
 }
 
 #[test]
-fn conversao_real_4_para_5_poe_caixa_interior_e_frentes_em_um_trecho() {
-    let original = dados_v4();
+fn conversao_real_5_para_6_poe_caixa_interior_e_frentes_em_um_trecho() {
+    let original = dados_v5();
     let mut d = original.clone();
-    converter_em_cadeia(&mut d, 4, 5, CONVERSOES).unwrap();
-    assert_eq!(d.manifesto["versao_formato"], json!(5));
-    assert_eq!(d.projeto["meta"]["versao_formato"], json!(5));
+    converter_em_cadeia(&mut d, 5, 6, CONVERSOES).unwrap();
+    assert_eq!(d.manifesto["versao_formato"], json!(6));
+    assert_eq!(d.projeto["meta"]["versao_formato"], json!(6));
     let receita = &d.projeto["moveis"]["m1"]["receita"];
     assert_eq!(
         receita["trechos"],
@@ -709,12 +865,12 @@ fn conversao_real_4_para_5_poe_caixa_interior_e_frentes_em_um_trecho() {
     assert_eq!(d.projeto["paredes"], original.projeto["paredes"]);
     // Depois da conversão, não há mais o que converter.
     let antes = d.clone();
-    converter_em_cadeia(&mut d, 5, 5, CONVERSOES).unwrap();
+    converter_em_cadeia(&mut d, 6, 6, CONVERSOES).unwrap();
     assert_eq!(d, antes);
 }
 
 #[test]
-fn conversao_real_4_para_5_falha_sem_mexer_em_nada() {
+fn conversao_real_5_para_6_falha_sem_mexer_em_nada() {
     type Estraga = Box<dyn Fn(&mut DadosJson)>;
     let casos: Vec<(&str, Estraga, &str)> = vec![
         (
@@ -778,25 +934,25 @@ fn conversao_real_4_para_5_falha_sem_mexer_em_nada() {
         ),
     ];
     for (nome, estraga, trecho) in casos {
-        let mut d = dados_v4();
+        let mut d = dados_v5();
         estraga(&mut d);
         let antes = d.clone();
-        let erro = real_4_para_5(&mut d).unwrap_err();
+        let erro = real_5_para_6(&mut d).unwrap_err();
         assert!(erro.contains(trecho), "{nome}: {erro}");
         assert_eq!(d, antes, "{nome}: não pode deixar o JSON pela metade");
     }
 }
 
 #[test]
-fn conversao_real_4_para_5_que_falha_vira_erro_do_pacote() {
-    let mut d = dados_v4();
+fn conversao_real_5_para_6_que_falha_vira_erro_do_pacote() {
+    let mut d = dados_v5();
     d.projeto["moveis"]["m1"]["receita"]
         .as_object_mut()
         .unwrap()
         .remove("interior");
     let antes = d.clone();
-    match converter_em_cadeia(&mut d, 4, 5, CONVERSOES) {
-        Err(ErroPacote::ConversaoFalhou { de: 4, motivo }) => {
+    match converter_em_cadeia(&mut d, 5, 6, CONVERSOES) {
+        Err(ErroPacote::ConversaoFalhou { de: 5, motivo }) => {
             assert!(
                 motivo.contains("m1") && motivo.contains("interior"),
                 "{motivo}"
@@ -807,14 +963,14 @@ fn conversao_real_4_para_5_que_falha_vira_erro_do_pacote() {
     assert_eq!(d.projeto, antes.projeto);
 }
 
-/// O registro completo da versão 4 (alterações de todas as tabelas) vira, pela conversão do
+/// O registro completo da versão 5 (alterações de todas as tabelas) vira, pela conversão do
 /// diário, exatamente o registro completo atual; ele lê como `Registro`, e converter de novo
-/// falha sem mexer em nada (o `meta` já está na versão 5).
+/// falha sem mexer em nada (o `meta` já está na versão 6).
 #[test]
 fn registro_completo_v4_converte_para_o_registro_completo_atual() {
-    let texto = std::fs::read_to_string(dados("registro-completo-v4.json")).unwrap();
+    let texto = std::fs::read_to_string(dados("registro-completo-v5.json")).unwrap();
     let mut v: Value = serde_json::from_str(&texto).unwrap();
-    arquivo::conversao::de_4_para_5_registro(&mut v).unwrap();
+    arquivo::conversao::de_5_para_6_registro(&mut v).unwrap();
     let atual: Value =
         serde_json::from_str(&std::fs::read_to_string(dados("registro-completo.json")).unwrap())
             .unwrap();
@@ -823,7 +979,7 @@ fn registro_completo_v4_converte_para_o_registro_completo_atual() {
     assert_eq!(lido, registro_completo());
 
     let antes = v.clone();
-    let erro = arquivo::conversao::de_4_para_5_registro(&mut v).unwrap_err();
-    assert!(erro.contains("esperava 4"), "{erro}");
+    let erro = arquivo::conversao::de_5_para_6_registro(&mut v).unwrap_err();
+    assert!(erro.contains("esperava 5"), "{erro}");
     assert_eq!(v, antes);
 }

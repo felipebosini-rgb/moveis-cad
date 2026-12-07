@@ -113,6 +113,7 @@ pub use desenho::{
     Desenho, SegmentoDesenhado, TETO_DE_PONTOS_DE_TEXTO, TETO_DE_SAIDA, TrianguloDesenhado,
     contornos_do_texto,
 };
+pub(crate) use desenho::{MAXIMO_DE_LETRAS, disposicao_do_texto};
 pub use geometria::{LADOS_MINIMOS_POR_VOLTA, MAXIMO_DE_LADOS};
 pub use geometria::{Matriz2D, mm_por_unidade, normalizar, ponto_no_poligono};
 pub use hachura::{

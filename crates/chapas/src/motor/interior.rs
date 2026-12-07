@@ -301,9 +301,9 @@ impl Construcao<'_> {
                             CodigoPendencia::MedidaImpossivel,
                             Some(Chave::no_trecho(self.indice, *no, Papel::PrateleiraFixa, 0)),
                             format!(
-                                "a prateleira fixa a {} do fundo do vão cruza a prateleira fixa \
-                                 do nó {outra}; mude a altura de uma delas",
-                                topo - g.z.0
+                                "a prateleira fixa com vão livre de {} embaixo cruza a prateleira \
+                                 fixa do nó {outra}; mude a altura de uma delas",
+                                topo - e - g.z.0
                             ),
                         );
                         continue;
@@ -337,8 +337,8 @@ impl Construcao<'_> {
                 CodigoPendencia::MedidaImpossivel,
                 Some(chave),
                 format!(
-                    "a prateleira fixa a {} do fundo do vão não cabe nele",
-                    topo - g.z.0
+                    "a prateleira fixa com vão livre de {} embaixo não cabe no vão",
+                    topo - self.m.e - g.z.0
                 ),
             );
             return false;

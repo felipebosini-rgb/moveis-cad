@@ -37,14 +37,17 @@ pub struct Conversao {
 ///   ([`de_2_para_3`]);
 /// - 3 → 4: vistas nomeadas e pranchas do CAD 2D (etapa 6A): duas tabelas novas, vazias
 ///   ([`de_3_para_4`]);
-/// - 4 → 5: a receita do móvel passa a ter uma lista de trechos, e a caixa, o interior e as
-///   frentes vão para o primeiro ([`de_4_para_5`]).
+/// - 4 → 5: a conversão do sem fundo, do pistão e da folga de encaixe: tudo é aditivo, só sobe a
+///   versão ([`de_4_para_5`]);
+/// - 5 → 6: a receita do móvel passa a ter uma lista de trechos, e a caixa, o interior e as
+///   frentes vão para o primeiro ([`de_5_para_6`]).
 ///
 /// Um arquivo da versão 1 passa por todas, em cadeia.
 ///
 /// O diário de recuperação tem a sua própria lista, [`CONVERSOES_DE_DIARIO`]: um diário escrito
 /// por uma versão anterior do programa (a queda costuma ser o motivo da atualização) é
-/// convertido na memória e oferecido como qualquer outro, guardando o original ao lado. Só há
+/// convertido na memória e oferecido como qualquer outro, guardando o original ao lado. A
+/// conversão é em cadeia, até a versão atual (um diário v3 passa pela 3 → 4, pela 4 → 5 e pela 5 → 6). Só há
 /// conversão de diário a partir da versão 3; diários mais antigos continuam sendo guardados de
 /// lado, intactos, sem aplicar (`SituacaoRecuperacao::DeOutraVersaoDoFormato`).
 pub const CONVERSOES: &[Conversao] = &[
@@ -63,6 +66,10 @@ pub const CONVERSOES: &[Conversao] = &[
     Conversao {
         de: 4,
         converter: de_4_para_5,
+    },
+    Conversao {
+        de: 5,
+        converter: de_5_para_6,
     },
 ];
 
@@ -83,8 +90,10 @@ pub struct ConversaoDeDiario {
 /// - 3 → 4: só as alterações dos dados gerais (`meta`) mudam de forma, porque levam dentro a
 ///   versão do formato ([`de_3_para_4_registro`]); o projeto de partida ganha as tabelas novas
 ///   ([`de_3_para_4_base`]);
-/// - 4 → 5: as receitas dos móveis (e a versão do `meta`) dentro das alterações
-///   ([`de_4_para_5_registro`]), e as do projeto de partida ([`de_4_para_5_base`]).
+/// - 4 → 5: igual, só a versão dentro do `meta` muda ([`de_4_para_5_registro`]); o projeto de
+///   partida passa pela [`de_4_para_5`] ([`de_4_para_5_base`]);
+/// - 5 → 6: as receitas dos móveis (e a versão do `meta`) dentro das alterações
+///   ([`de_5_para_6_registro`]), e as do projeto de partida ([`de_5_para_6_base`]).
 ///
 /// Não há de 1 ou 2 para a frente: os registros dessas versões carregam desenhos no formato
 /// antigo (`conteudo` em vez de `documento`) e objetos sem os campos novos da versão 2, e o
@@ -99,6 +108,11 @@ pub const CONVERSOES_DE_DIARIO: &[ConversaoDeDiario] = &[
         de: 4,
         registro: de_4_para_5_registro,
         base: de_4_para_5_base,
+    },
+    ConversaoDeDiario {
+        de: 5,
+        registro: de_5_para_6_registro,
+        base: de_5_para_6_base,
     },
 ];
 
@@ -118,6 +132,21 @@ pub fn cadeia_de_diario(de: u32, ate: u32) -> Option<Vec<ConversaoDeDiario>> {
 /// (os campos novos da versão 4 são opcionais e ausentes quando vazios). Falha sem mexer em
 /// nada se o registro não tem a forma esperada ou se um `meta` não está na versão 3.
 pub fn de_3_para_4_registro(registro: &mut Value) -> Result<(), String> {
+    subir_versao_do_meta_no_registro(registro, 3)
+}
+
+/// 4 → 5 sobre um registro do diário: como a [`de_3_para_4_registro`], o `versao_formato` das
+/// alterações de `meta` passa de 4 para 5. Os campos novos da versão 5 (`fundo` sem fundo, o
+/// `pistao` da frente, a `folga_de_encaixe` do padrão) são aditivos e opcionais: as demais
+/// alterações não mudam. Falha sem mexer em nada se um `meta` não está na versão 4.
+pub fn de_4_para_5_registro(registro: &mut Value) -> Result<(), String> {
+    subir_versao_do_meta_no_registro(registro, 4)
+}
+
+/// O que as conversões de registro de diário têm em comum: confere que toda alteração de `meta`
+/// está na versão `de` (em `antes` e em `depois`) e passa todas para `de + 1`, sem mexer em nada
+/// se alguma não confere ou se o registro não tem a forma esperada.
+fn subir_versao_do_meta_no_registro(registro: &mut Value, de: u64) -> Result<(), String> {
     let alteracoes = registro
         .get("alteracoes")
         .and_then(Value::as_array)
@@ -132,10 +161,10 @@ pub fn de_3_para_4_registro(registro: &mut Value) -> Result<(), String> {
                 .and_then(|m| m.get("versao_formato"))
                 .and_then(Value::as_u64)
             {
-                Some(3) => {}
+                Some(v) if v == de => {}
                 outro => {
                     return Err(format!(
-                        "alteração de meta com versao_formato {outro:?} em \"{lado}\" (esperava 3)"
+                        "alteração de meta com versao_formato {outro:?} em \"{lado}\" (esperava {de})"
                     ));
                 }
             }
@@ -147,7 +176,7 @@ pub fn de_3_para_4_registro(registro: &mut Value) -> Result<(), String> {
                 continue;
             }
             for lado in ["antes", "depois"] {
-                a[lado]["versao_formato"] = Value::from(4);
+                a[lado]["versao_formato"] = Value::from(de + 1);
             }
         }
     }
@@ -163,6 +192,19 @@ pub fn de_3_para_4_base(projeto: &mut Value) -> Result<(), String> {
         desenhos: Map::new(),
     };
     let resultado = de_3_para_4(&mut dados);
+    *projeto = dados.projeto;
+    resultado
+}
+
+/// 4 → 5 sobre o projeto de partida do cabeçalho do diário: a mesma conversão do `projeto.json`
+/// ([`de_4_para_5`]).
+pub fn de_4_para_5_base(projeto: &mut Value) -> Result<(), String> {
+    let mut dados = DadosJson {
+        manifesto: Value::Null,
+        projeto: std::mem::take(projeto),
+        desenhos: Map::new(),
+    };
+    let resultado = de_4_para_5(&mut dados);
     *projeto = dados.projeto;
     resultado
 }
@@ -373,10 +415,48 @@ pub fn de_3_para_4(dados: &mut DadosJson) -> Result<(), String> {
     Ok(())
 }
 
-/// Move `caixa`, `interior` e `frentes` de uma receita da versão 4 para `trechos`, com um
-/// trecho só. Confere a forma antes de mexer (ver [`conferir_receita_v4`]).
-fn receita_de_4_para_5(receita: &mut Value) -> Result<(), String> {
-    conferir_receita_v4(receita)?;
+/// 4 → 5: a conversão do sem fundo, do pistão e da folga de encaixe (decisões F4, do pistão da
+/// frente basculante, e F9).
+///
+/// Tudo o que a versão 5 acrescenta é **aditivo**: a variante `Fundo::SemFundo` (JSON
+/// `{"tipo": "sem_fundo"}`), o campo `pistao` da frente basculante (ausente quando vazio), o
+/// `TipoFerragem::Pistao` e a `RegraFuracao::Pistao` do catálogo, e a `folga_de_encaixe` do
+/// padrão construtivo (com valor padrão ao ler). Todo JSON da versão 4 continua válido e igual
+/// na 5, então a conversão só passa `meta.versao_formato` do projeto para 5 (o do manifesto é
+/// atualizado pela cadeia). A versão sobe mesmo assim para que um programa antigo, que não
+/// conhece esses campos, recuse o arquivo novo com o aviso claro de versão mais nova em vez de
+/// falhar no meio da leitura ou de descartar o pistão calado.
+///
+/// Exige `meta.versao_formato == 4` no projeto: se faltar ou divergir do manifesto, falha sem
+/// mexer em nada. Os desenhos não mudam.
+pub fn de_4_para_5(dados: &mut DadosJson) -> Result<(), String> {
+    let meta = dados
+        .projeto
+        .get_mut("meta")
+        .and_then(Value::as_object_mut)
+        .ok_or("projeto.json: o campo \"meta\" não existe ou não é um objeto JSON")?;
+    match meta.get("versao_formato").and_then(Value::as_u64) {
+        Some(4) => {}
+        Some(outra) => {
+            return Err(format!(
+                "manifesto e projeto discordam: o manifesto diz versão 4, mas projeto.json diz versão {outra} em meta.versao_formato"
+            ));
+        }
+        None => {
+            return Err(
+                "manifesto e projeto discordam: o manifesto diz versão 4, mas projeto.json não tem meta.versao_formato (ou não é um número inteiro)"
+                    .into(),
+            );
+        }
+    }
+    meta.insert("versao_formato".into(), Value::from(5));
+    Ok(())
+}
+
+/// Move `caixa`, `interior` e `frentes` de uma receita da versão 5 para `trechos`, com um
+/// trecho só. Confere a forma antes de mexer (ver [`conferir_receita_v5`]).
+fn receita_de_5_para_6(receita: &mut Value) -> Result<(), String> {
+    conferir_receita_v5(receita)?;
     let Some(objeto) = receita.as_object_mut() else {
         return Ok(());
     };
@@ -391,14 +471,14 @@ fn receita_de_4_para_5(receita: &mut Value) -> Result<(), String> {
     Ok(())
 }
 
-/// Confere que a receita tem a forma da versão 4: objeto com `caixa` e `interior` (objetos),
+/// Confere que a receita tem a forma da versão 5: objeto com `caixa` e `interior` (objetos),
 /// `frentes` (lista) e sem `trechos`.
-fn conferir_receita_v4(receita: &Value) -> Result<(), String> {
+fn conferir_receita_v5(receita: &Value) -> Result<(), String> {
     let objeto = receita
         .as_object()
         .ok_or("a receita não é um objeto JSON")?;
     if objeto.contains_key("trechos") {
-        return Err("a receita já tem \"trechos\", mas não deveria na versão 4".into());
+        return Err("a receita já tem \"trechos\", mas não deveria na versão 5".into());
     }
     for campo in ["caixa", "interior"] {
         if !objeto.get(campo).is_some_and(Value::is_object) {
@@ -418,16 +498,16 @@ fn receita_do_movel(movel: &mut Value) -> Option<&mut Value> {
     movel.get_mut("receita").filter(|r| !r.is_null())
 }
 
-/// 4 → 5 (receita com trechos), sobre o `projeto.json`:
+/// 5 → 6 (receita com trechos), sobre o `projeto.json`:
 ///
 /// - em todo móvel com `receita` não nula, `caixa`, `interior` e `frentes` vão para
 ///   `trechos: [{caixa, interior, frentes}]`;
-/// - passa `meta.versao_formato` do projeto para 5 (o do manifesto é atualizado pela cadeia).
+/// - passa `meta.versao_formato` do projeto para 6 (o do manifesto é atualizado pela cadeia).
 ///
 /// As chaves das chapas e das ferragens não mudam: o trecho 0 (o "A") não aparece no JSON da
-/// chave. Exige `meta.versao_formato == 4` e a tabela `moveis`; se uma receita não tem a forma
+/// chave. Exige `meta.versao_formato == 5` e a tabela `moveis`; se uma receita não tem a forma
 /// esperada, a conversão falha, com texto que diz qual móvel, sem mexer em nada.
-pub fn de_4_para_5(dados: &mut DadosJson) -> Result<(), String> {
+pub fn de_5_para_6(dados: &mut DadosJson) -> Result<(), String> {
     // Confere tudo antes de mexer, para não deixar o JSON pela metade.
     let projeto = dados
         .projeto
@@ -438,15 +518,15 @@ pub fn de_4_para_5(dados: &mut DadosJson) -> Result<(), String> {
         .and_then(Value::as_object)
         .ok_or("projeto.json: o campo \"meta\" não existe ou não é um objeto JSON")?;
     match meta.get("versao_formato").and_then(Value::as_u64) {
-        Some(4) => {}
+        Some(5) => {}
         Some(outra) => {
             return Err(format!(
-                "manifesto e projeto discordam: o manifesto diz versão 4, mas projeto.json diz versão {outra} em meta.versao_formato"
+                "manifesto e projeto discordam: o manifesto diz versão 5, mas projeto.json diz versão {outra} em meta.versao_formato"
             ));
         }
         None => {
             return Err(
-                "manifesto e projeto discordam: o manifesto diz versão 4, mas projeto.json não tem meta.versao_formato (ou não é um número inteiro)"
+                "manifesto e projeto discordam: o manifesto diz versão 5, mas projeto.json não tem meta.versao_formato (ou não é um número inteiro)"
                     .into(),
             );
         }
@@ -460,7 +540,7 @@ pub fn de_4_para_5(dados: &mut DadosJson) -> Result<(), String> {
             return Err(format!("projeto.json: o móvel {id} não é um objeto JSON"));
         }
         if let Some(receita) = movel.get("receita").filter(|r| !r.is_null()) {
-            conferir_receita_v4(receita)
+            conferir_receita_v5(receita)
                 .map_err(|motivo| format!("projeto.json: móvel {id}: {motivo}"))?;
         }
     }
@@ -471,22 +551,22 @@ pub fn de_4_para_5(dados: &mut DadosJson) -> Result<(), String> {
     if let Some(moveis) = projeto.get_mut("moveis").and_then(Value::as_object_mut) {
         for movel in moveis.values_mut() {
             if let Some(receita) = receita_do_movel(movel) {
-                receita_de_4_para_5(receita)?;
+                receita_de_5_para_6(receita)?;
             }
         }
     }
     if let Some(meta) = projeto.get_mut("meta").and_then(Value::as_object_mut) {
-        meta.insert("versao_formato".into(), Value::from(5));
+        meta.insert("versao_formato".into(), Value::from(6));
     }
     Ok(())
 }
 
-/// 4 → 5 sobre um registro do diário: nas alterações da tabela `meta`, `versao_formato` passa de
-/// 4 para 5 (em `antes` e em `depois`); nas da tabela `moveis`, a receita de cada lado (`antes` e
-/// `depois`, quando o lado existe e a receita não é nula) ganha `trechos`, como em [`de_4_para_5`].
+/// 5 → 6 sobre um registro do diário: nas alterações da tabela `meta`, `versao_formato` passa de
+/// 5 para 6 (em `antes` e em `depois`); nas da tabela `moveis`, a receita de cada lado (`antes` e
+/// `depois`, quando o lado existe e a receita não é nula) ganha `trechos`, como em [`de_5_para_6`].
 /// As demais alterações não mudam. Falha sem mexer em nada se o registro não tem a forma
-/// esperada, se um `meta` não está na versão 4 ou se uma receita não tem a forma da versão 4.
-pub fn de_4_para_5_registro(registro: &mut Value) -> Result<(), String> {
+/// esperada, se um `meta` não está na versão 5 ou se uma receita não tem a forma da versão 5.
+pub fn de_5_para_6_registro(registro: &mut Value) -> Result<(), String> {
     let alteracoes = registro
         .get("alteracoes")
         .and_then(Value::as_array)
@@ -500,10 +580,10 @@ pub fn de_4_para_5_registro(registro: &mut Value) -> Result<(), String> {
                         .and_then(|m| m.get("versao_formato"))
                         .and_then(Value::as_u64)
                     {
-                        Some(4) => {}
+                        Some(5) => {}
                         outro => {
                             return Err(format!(
-                                "alteração de meta com versao_formato {outro:?} em \"{lado}\" (esperava 4)"
+                                "alteração de meta com versao_formato {outro:?} em \"{lado}\" (esperava 5)"
                             ));
                         }
                     }
@@ -516,7 +596,7 @@ pub fn de_4_para_5_registro(registro: &mut Value) -> Result<(), String> {
                         .and_then(|m| m.get("receita"))
                         .filter(|r| !r.is_null())
                     {
-                        conferir_receita_v4(receita).map_err(|motivo| {
+                        conferir_receita_v5(receita).map_err(|motivo| {
                             format!("alteração de móvel, \"{lado}\": {motivo}")
                         })?;
                     }
@@ -530,13 +610,13 @@ pub fn de_4_para_5_registro(registro: &mut Value) -> Result<(), String> {
             match a.get("tabela").and_then(Value::as_str) {
                 Some("meta") => {
                     for lado in ["antes", "depois"] {
-                        a[lado]["versao_formato"] = Value::from(5);
+                        a[lado]["versao_formato"] = Value::from(6);
                     }
                 }
                 Some("moveis") => {
                     for lado in ["antes", "depois"] {
                         if let Some(receita) = a.get_mut(lado).and_then(receita_do_movel) {
-                            receita_de_4_para_5(receita)?;
+                            receita_de_5_para_6(receita)?;
                         }
                     }
                 }
@@ -547,15 +627,15 @@ pub fn de_4_para_5_registro(registro: &mut Value) -> Result<(), String> {
     Ok(())
 }
 
-/// 4 → 5 sobre o projeto de partida do cabeçalho do diário: a mesma conversão do `projeto.json`
-/// ([`de_4_para_5`]).
-pub fn de_4_para_5_base(projeto: &mut Value) -> Result<(), String> {
+/// 5 → 6 sobre o projeto de partida do cabeçalho do diário: a mesma conversão do `projeto.json`
+/// ([`de_5_para_6`]).
+pub fn de_5_para_6_base(projeto: &mut Value) -> Result<(), String> {
     let mut dados = DadosJson {
         manifesto: Value::Null,
         projeto: std::mem::take(projeto),
         desenhos: Map::new(),
     };
-    let resultado = de_4_para_5(&mut dados);
+    let resultado = de_5_para_6(&mut dados);
     *projeto = dados.projeto;
     resultado
 }

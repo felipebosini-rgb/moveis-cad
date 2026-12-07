@@ -45,6 +45,7 @@ fn embutida_recua_o_interior() {
         sobreposicao: Sobreposicao::Embutida,
         dobradica: Some(id(DOBRADICA_EMBUTIDA)),
         puxador: Some(id(PUXADOR)),
+        pistao: None,
     }];
     r.proximo_no = 5;
     let g = gerar_simples(&r, &[]);

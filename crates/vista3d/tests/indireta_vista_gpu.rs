@@ -16,8 +16,8 @@ use std::time::{Duration, Instant};
 use vista3d::abertura::{DispositivoAberto, abrir_dispositivo};
 use vista3d::exemplos::{
     APARENCIA_VERDE, camera_da_cozinha, camera_da_sala_do_espelho, camera_do_cornell, cornell_com,
-    cornell_de_teste, cozinha_de_teste, opcoes_da_cozinha, opcoes_da_cozinha_noite,
-    opcoes_da_sala_do_espelho, opcoes_do_cornell, sala_do_espelho,
+    cornell_com_cubo_de_vidro, cornell_de_teste, cozinha_de_teste, opcoes_da_cozinha,
+    opcoes_da_cozinha_noite, opcoes_da_sala_do_espelho, opcoes_do_cornell, sala_do_espelho,
 };
 use vista3d::realista::indireta::acumulador::{Acumulador, acumular};
 use vista3d::realista::indireta::{
@@ -805,4 +805,321 @@ fn mais_de_1024_luzes_dao_um_aviso_uma_vez() {
     esperar_a_bvh(&mut r2, &camera, &o2);
     acumular_ate_o_teto(&mut r2, &camera, &o2);
     assert!(r2.avisos_realista().iter().all(|m| !m.contains("luzes;")));
+}
+
+// ---------------------------------------------------------------------------------------------
+// A composição, pixel a pixel (A7: C2, C3, C6)
+// ---------------------------------------------------------------------------------------------
+
+/// Confere a composição do último quadro contra uma referência montada na CPU com os mesmos
+/// canais: `mistura(A, B + exposição · (ceu_visivel + indireta) · albedo, peso)`, lendo os caches A
+/// e B, o albedo do G-buffer e o acumulador. A exposição e o peso vêm **das opções e das amostras**
+/// (não do que o renderizador diz ter usado, que só é conferido contra eles). Devolve quantos
+/// pixels mudam de verdade por causa de cada termo, para o teste provar que cada um pesa.
+struct SensibilidadeDaComposicao {
+    conferidos: usize,
+    total: usize,
+    com_ceu: usize,
+    com_albedo: usize,
+    com_mistura: usize,
+}
+
+fn confere_a_composicao(r: &Renderizador, o: &OpcoesRealista) -> SensibilidadeDaComposicao {
+    let c = r.ler_composicao_da_indireta().expect("composição");
+    let acc = r.ler_acumulador_indireta().expect("acumulador");
+    assert_eq!((c.largura, c.altura), (acc.largura, acc.altura));
+    assert_eq!(c.amostras, acc.amostras);
+    let peso = (acc.amostras as f32 / 8.0).min(1.0);
+    let exposicao = vista3d::realista::tom::fator_de_exposicao(o.exposicao_ev);
+    assert!(
+        (c.peso - peso).abs() < 1e-6,
+        "peso {} contra {peso}",
+        c.peso
+    );
+    assert!(
+        (c.exposicao - exposicao).abs() <= 1e-6 * exposicao,
+        "exposição {} contra {exposicao}",
+        c.exposicao
+    );
+    let k = 1.0 / acc.amostras as f32;
+    let (mut conferidos, mut diferentes) = (0usize, 0usize);
+    let (mut com_ceu, mut com_albedo, mut com_mistura) = (0usize, 0usize, 0usize);
+    let n = (c.largura * c.altura) as usize;
+    for px in 0..n {
+        let gb = c.base_metalico[px];
+        // Céu e vazio (G-buffer limpo) e espelho planar ficam com a fase A.
+        if gb[3] < -0.5 || gb[0] + gb[1] + gb[2] <= 0.0 {
+            continue;
+        }
+        let (a, b, h) = (c.cache_a[px], c.cache_b[px], c.hdr[px]);
+        let canal = |i: usize| -> (f32, f32) {
+            let ind = acc.indireta[3 * px + i] * k;
+            let ceu = acc.ceu_visivel[3 * px + i] * k;
+            let albedo = gb[i].max(1e-3);
+            let termo = ((ind + ceu) * albedo * exposicao).min(1000.0);
+            let composto = b[i] + termo;
+            (a[i] + (composto - a[i]) * peso, termo)
+        };
+        let mut ok = true;
+        for i in 0..3 {
+            let (esperado, _) = canal(i);
+            if (h[i] - esperado).abs() > 0.004 * esperado.abs() + 2e-3 {
+                ok = false;
+            }
+        }
+        conferidos += 1;
+        if !ok {
+            diferentes += 1;
+        }
+        // Quanto cada termo pesa neste pixel (para o teste não passar com um termo irrelevante).
+        let (cheio, _) = canal(0);
+        let sem_ceu = {
+            let ind = acc.indireta[3 * px] * k;
+            let albedo = gb[0].max(1e-3);
+            let composto = b[0] + ((ind) * albedo * exposicao).min(1000.0);
+            a[0] + (composto - a[0]) * peso
+        };
+        let sem_albedo = {
+            let ind = acc.indireta[3 * px] * k;
+            let ceu = acc.ceu_visivel[3 * px] * k;
+            let composto = b[0] + ((ind + ceu) * exposicao).min(1000.0);
+            a[0] + (composto - a[0]) * peso
+        };
+        let sem_mistura = {
+            let ind = acc.indireta[3 * px] * k;
+            let ceu = acc.ceu_visivel[3 * px] * k;
+            b[0] + (((ind + ceu) * gb[0].max(1e-3)) * exposicao).min(1000.0)
+        };
+        let pesa = |outro: f32| (outro - cheio).abs() > 0.02 * cheio.abs() + 4e-3;
+        com_ceu += usize::from(pesa(sem_ceu));
+        com_albedo += usize::from(pesa(sem_albedo));
+        com_mistura += usize::from(pesa(sem_mistura));
+    }
+    // Vidro (o forno da cozinha) é desenhado por cima e muda o HDR depois da composição: uma
+    // folga de 1,5 % dos pixels conferidos; um termo faltando muda a imagem toda.
+    assert!(
+        conferidos > n / 2,
+        "só {conferidos} de {n} pixels conferidos"
+    );
+    assert!(
+        diferentes * 1000 <= conferidos * 15,
+        "{diferentes} de {conferidos} pixels não batem com a composição esperada \
+         (peso {peso}, exposição {exposicao})"
+    );
+    SensibilidadeDaComposicao {
+        conferidos,
+        total: n,
+        com_ceu,
+        com_albedo,
+        com_mistura,
+    }
+}
+
+#[test]
+fn a_composicao_confere_pixel_a_pixel_com_a_referencia_da_cpu() {
+    // C2 (albedo), C3 (mistura no tempo) e C6 (céu visível): uma faixa de brilho não vê um canal
+    // inteiro faltando; a referência por pixel, sim. A cozinha tem a janela (céu visível) e
+    // albedos bem diferentes de 1.
+    let (_g, a) = precisa_de_compute!();
+    let camera = camera_da_cozinha();
+    let mut o = opcoes_da_cozinha(10.0, qualidade());
+    o.luz_indireta = true;
+    o.amostras_indireta_maximas = 16;
+    let mut sem_vidro = cozinha_de_teste();
+    for ap in &mut sem_vidro.aparencias {
+        ap.transparencia = 0.0;
+    }
+    let mut r = renderizador(a, sem_vidro, &camera);
+    esperar_a_bvh(&mut r, &camera, &o);
+    r.definir_camera_parada(true);
+    // O quadro que reinicia soma 1 amostra: peso 1/8 (mistura com a fase A).
+    quadro(&mut r, &camera, &o);
+    assert_eq!(r.amostras_indiretas(), 1);
+    let s1 = confere_a_composicao(&r, &o);
+    // O teto: peso 1.
+    acumular_ate_o_teto(&mut r, &camera, &o);
+    assert_eq!(r.amostras_indiretas(), 16);
+    let s16 = confere_a_composicao(&r, &o);
+    eprintln!(
+        "composição: {} de {} pixels conferidos; pesam o céu {} / o albedo {} / a mistura {} (1 amostra: {} / {} / {})",
+        s16.conferidos,
+        s16.total,
+        s16.com_ceu,
+        s16.com_albedo,
+        s16.com_mistura,
+        s1.com_ceu,
+        s1.com_albedo,
+        s1.com_mistura
+    );
+    // Cada termo pesa em boa parte da imagem: sem isso, o teste passaria com ele faltando.
+    let pesa = |n: usize| n * 10 >= s16.conferidos;
+    assert!(
+        pesa(s16.com_ceu),
+        "o céu visível pesa em {} pixels",
+        s16.com_ceu
+    );
+    assert!(
+        pesa(s16.com_albedo),
+        "o albedo pesa em {} pixels",
+        s16.com_albedo
+    );
+    // A mistura só existe com menos de 8 amostras.
+    assert!(
+        s1.com_mistura * 10 >= s1.conferidos,
+        "a mistura no tempo pesa em {} pixels",
+        s1.com_mistura
+    );
+    assert_eq!(
+        s16.com_mistura, 0,
+        "com 16 amostras o peso é 1: sem mistura"
+    );
+}
+
+#[test]
+fn o_vidro_e_redesenhado_por_cima_da_imagem_composta() {
+    // N1: a composição sai antes do vidro, que é desenhado depois (como na fase A). Sem esse passe
+    // um cubo de vidro some da imagem parada: o fundo aparece sem a cor e o reflexo dele.
+    let (_g, a) = precisa_de_compute!();
+    let camera = camera_do_cornell();
+    let o = opcoes_cornell(true, 16);
+    let com_vidro = cornell_com_cubo_de_vidro();
+    let mut sem_cubo = com_vidro.clone();
+    sem_cubo.objetos.retain(|obj| obj.nome != "Cubo");
+    // A fase A (em movimento) das duas cenas: onde o vidro muda a imagem.
+    let em_movimento = |cena: CenaVista| {
+        let mut r = renderizador(a, cena, &camera);
+        esperar_a_bvh(&mut r, &camera, &o);
+        r.definir_camera_parada(false);
+        quadro(&mut r, &camera, &o)
+    };
+    let a_vidro = em_movimento(com_vidro.clone());
+    let a_sem = em_movimento(sem_cubo.clone());
+    let parada_de = |cena: CenaVista| {
+        let mut r = renderizador(a, cena, &camera);
+        esperar_a_bvh(&mut r, &camera, &o);
+        acumular_ate_o_teto(&mut r, &camera, &o)
+    };
+    let parada = parada_de(com_vidro.clone());
+    let parada_sem = parada_de(sem_cubo);
+    // Onde o vidro aparece na fase A, o quanto a imagem é azulada, (B - R) / (R + G + B): o vidro
+    // é azul-claro e tinge o que está atrás; sem o passe do vidro a imagem parada fica sem a cor.
+    let mascara: Vec<bool> = a_vidro
+        .dados
+        .chunks_exact(4)
+        .zip(a_sem.dados.chunks_exact(4))
+        .map(|(pv, ps)| (0..3).any(|i| pv[i].abs_diff(ps[i]) > 12))
+        .collect();
+    let n = mascara.iter().filter(|m| **m).count();
+    assert!(n > 200, "o vidro aparece em só {n} pixels");
+    let azulado = |img: &ImagemCor| {
+        let (mut soma, mut k) = (0.0f64, 0usize);
+        for (p, m) in img.dados.chunks_exact(4).zip(&mascara) {
+            if *m {
+                let (r, g, b) = (f64::from(p[0]), f64::from(p[1]), f64::from(p[2]));
+                soma += (b - r) / (r + g + b + 1.0);
+                k += 1;
+            }
+        }
+        soma / k as f64
+    };
+    let (fase_a, com, sem) = (azulado(&a_vidro), azulado(&parada), azulado(&parada_sem));
+    eprintln!(
+        "vidro em {n} pixels; azulado: fase A com vidro {fase_a:.3}, parada com vidro {com:.3}, parada sem o cubo {sem:.3}"
+    );
+    assert!(
+        com - sem > 0.5 * (fase_a - azulado(&a_sem)),
+        "o vidro sumiu da imagem parada: azulado {com:.3} com o cubo de vidro contra {sem:.3} sem o cubo"
+    );
+}
+
+#[test]
+fn o_gbuffer_com_a_origem_da_vista_longe_da_origem_da_bvh_confere_com_a_cpu() {
+    // W24, W25: o ponto do G-buffer vem da profundidade e da origem da VISTA; a BVH tem a origem
+    // dela (`desloc` = a diferença). Com a origem da vista no centro da cena o `desloc` é quase
+    // nulo e esquecê-lo passa; aqui a origem fica a metros de distância. A indireta demodulada da
+    // GPU vezes o albedo do G-buffer tem de bater, bloco a bloco, com a da CPU (raio da câmera na
+    // BVH, sem demodular).
+    let (_g, a) = precisa_de_compute!();
+    let camera = camera_do_cornell();
+    const N: u32 = 64;
+    let o = opcoes_cornell(true, N);
+    let longe = [
+        camera.alvo[0] + 3500.0,
+        camera.alvo[1] - 2500.0,
+        camera.alvo[2] + 1800.0,
+    ];
+    let mut r = Renderizador::novo(&a.dispositivo, &a.fila);
+    r.definir_cena(Arc::new(cornell_de_teste()), longe);
+    esperar_a_bvh(&mut r, &camera, &o);
+    acumular_ate_o_teto(&mut r, &camera, &o);
+    let gpu = r.ler_acumulador_indireta().expect("acumulador");
+    let composicao = r.ler_composicao_da_indireta().expect("composição");
+    assert_eq!(gpu.amostras, N);
+    assert_eq!(gpu.invalidas, 0);
+    let m = gpu.media_indireta();
+
+    let cena = cornell_de_teste();
+    let bvh = montar(
+        &cena,
+        None,
+        &OpcoesBvh {
+            tolerancia_de_nivel_mm: None,
+            ..OpcoesBvh::default()
+        },
+    )
+    .expect("monta");
+    // A origem da BVH não é a da vista: o `desloc` do compute é grande.
+    let desloc = [
+        longe[0] - bvh.origem[0],
+        longe[1] - bvh.origem[1],
+        longe[2] - bvh.origem[2],
+    ];
+    assert!(
+        desloc.iter().map(|d| d * d).sum::<f64>().sqrt() > 2000.0,
+        "a origem da vista está perto da origem da BVH: {desloc:?}"
+    );
+    let fontes = FontesDeLuz::de_opcoes(&o, bvh.origem, 512);
+    let ctx = ContextoDoCaminho::novo(&bvh, &fontes, &camera, L, A, OpcoesCaminho::default())
+        .expect("câmera");
+    let mut acc = Acumulador::novo(L, A, false);
+    acumular(&ctx, &mut acc, N, 0, &|| false);
+    let cpu = acc.imagem_indireta();
+
+    let lado = 8;
+    let (mut blocos, mut bons) = (0usize, 0usize);
+    let (mut soma_gpu, mut soma_cpu) = (0.0f64, 0.0f64);
+    let mut pior = 0.0f64;
+    for by in (A / 6 / lado)..(5 * A / 6 / lado) {
+        for bx in (L / 6 / lado)..(5 * L / 6 / lado) {
+            let (mut g, mut c) = (0.0f64, 0.0f64);
+            for y in by * lado..(by + 1) * lado {
+                for x in bx * lado..(bx + 1) * lado {
+                    let i = (y * L + x) as usize;
+                    let albedo = composicao.base_metalico[i];
+                    for k in 0..3 {
+                        g += f64::from(m[3 * i + k] * albedo[k].max(1e-3));
+                        c += f64::from(cpu[i][k]);
+                    }
+                }
+            }
+            blocos += 1;
+            soma_gpu += g;
+            soma_cpu += c;
+            let rel = (g - c).abs() / c.abs().max(1e-3);
+            pior = pior.max(rel);
+            if rel < 0.10 {
+                bons += 1;
+            }
+        }
+    }
+    let media = (soma_gpu - soma_cpu).abs() / soma_cpu;
+    eprintln!(
+        "G-buffer com origem longe: {bons} de {blocos} blocos a menos de 10 %, pior {pior:.3}, média da região {media:.4}"
+    );
+    assert!(soma_cpu > 1.0, "a CPU não tem luz nessa região");
+    assert!(media < 0.03, "a média da região difere {media:.4}");
+    assert!(
+        bons * 100 >= blocos * 90,
+        "só {bons} de {blocos} blocos a menos de 10 % (pior {pior:.3})"
+    );
 }

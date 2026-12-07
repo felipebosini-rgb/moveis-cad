@@ -84,6 +84,35 @@ pub fn cornell_de_teste() -> CenaVista {
     cornell_com(APARENCIA_VERMELHA, APARENCIA_VERDE)
 }
 
+/// Troca a aparência do cubo da caixa (e acrescenta `aparencia` à tabela da cena). Serve às
+/// variantes de teste: cubo que emite luz, cubo de vidro.
+fn com_aparencia_no_cubo(mut cena: CenaVista, aparencia: Aparencia) -> CenaVista {
+    let id = cena.adicionar_aparencia(aparencia);
+    for objeto in cena.objetos.iter_mut().filter(|o| o.nome == "Cubo") {
+        objeto.malha = std::mem::take(&mut objeto.malha).com_aparencia(id);
+    }
+    cena
+}
+
+/// A caixa de Cornell de teste com o **cubo emissivo** (cor quente, `luminancia_nits` em cd/m²):
+/// a cena que tem emissão de verdade (a emissão da superfície atingida entra no caminho de luz).
+/// Com `f32::INFINITY` a emissão não é finita: toda amostra que bate no cubo é inválida (o contador
+/// de amostras inválidas precisa vê-las).
+pub fn cornell_com_cubo_emissivo(luminancia_nits: f32) -> CenaVista {
+    let mut emissivo = Aparencia::opaca("Emissivo", COR_BRANCA, 0.9, 0.0);
+    emissivo.emissao = [1.0, 0.85, 0.6];
+    emissivo.intensidade_emissao = luminancia_nits;
+    com_aparencia_no_cubo(cornell_de_teste(), emissivo)
+}
+
+/// A caixa de Cornell de teste com o cubo de **vidro** (transparente, azulado): a fase A o desenha
+/// no passe transparente, depois do sombreamento.
+pub fn cornell_com_cubo_de_vidro() -> CenaVista {
+    let mut vidro = Aparencia::opaca("Vidro", [150, 200, 255], 0.05, 0.0);
+    vidro.transparencia = 0.85;
+    com_aparencia_no_cubo(cornell_de_teste(), vidro)
+}
+
 /// A luz da caixa: uma lâmpada pontual de 3000 lm (4000 K) perto do teto, ao centro.
 pub fn luzes_do_cornell() -> Vec<Luz> {
     vec![Luz::pontual([1000.0, 1000.0, 1850.0], 3000.0, 4000.0)]

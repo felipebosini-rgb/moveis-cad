@@ -17,8 +17,8 @@ use std::sync::{Mutex, MutexGuard, OnceLock};
 
 use vista3d::abertura::{DispositivoAberto, abrir_dispositivo};
 use vista3d::exemplos::{
-    camera_da_cozinha, camera_do_cornell, cornell_de_teste, cozinha_de_teste, opcoes_da_cozinha,
-    opcoes_da_cozinha_noite, opcoes_do_cornell,
+    camera_da_cozinha, camera_do_cornell, cornell_com_cubo_emissivo, cornell_de_teste,
+    cozinha_de_teste, opcoes_da_cozinha, opcoes_da_cozinha_noite, opcoes_do_cornell,
 };
 use vista3d::realista::QualidadeRealista;
 use vista3d::realista::indireta::acumulador::{Acumulador, acumular};
@@ -977,6 +977,311 @@ fn a_imagem_da_gpu_confere_estatisticamente_com_a_da_cpu_na_cozinha_so_com_as_lu
 #[test]
 fn a_imagem_da_gpu_confere_estatisticamente_com_a_da_cpu_no_cornell() {
     estatistica(&cornell());
+}
+
+/// O Cornell com o cubo que **emite** luz e sem nenhuma outra fonte: toda a luz da cena vem da
+/// emissão da superfície atingida pelo caminho.
+fn cornell_emissivo() -> Cenario {
+    let mut opcoes = opcoes_do_cornell(QualidadeRealista::navegacao());
+    opcoes.luzes.clear();
+    Cenario {
+        nome: "cornell com cubo emissivo",
+        cena: cornell_com_cubo_emissivo(2000.0),
+        camera: camera_do_cornell(),
+        opcoes,
+    }
+}
+
+#[test]
+fn a_imagem_da_gpu_confere_estatisticamente_com_a_da_cpu_com_uma_superficie_emissiva() {
+    // W6: a emissão da superfície atingida entra no caminho (`y.emissao`). Nenhuma outra cena de
+    // teste emite: sem ela a GPU daria zero onde a CPU dá centenas de cd/m².
+    estatistica(&cornell_emissivo());
+}
+
+#[test]
+fn amostras_nao_finitas_sao_contadas_pela_gpu_como_pela_cpu() {
+    // W15: uma emissão infinita faz toda amostra que bate no cubo ser inválida; o contador
+    // atômico da GPU conta, como o da CPU, em vez de esconder.
+    let (_g, aberto, caminho) = precisa_de_compute!();
+    let mut cen = cornell_emissivo();
+    cen.cena = cornell_com_cubo_emissivo(f32::INFINITY);
+    let bvh = montar(&cen.cena, None, &opcoes_bvh()).expect("monta");
+    let fontes = FontesDeLuz::de_opcoes(&cen.opcoes, bvh.origem, 512);
+    let ctx = ContextoDoCaminho::novo(&bvh, &fontes, &cen.camera, L, A, OpcoesCaminho::default())
+        .expect("câmera");
+    const N: u32 = 32;
+    let mut acc = Acumulador::novo(L, A, false);
+    acumular(&ctx, &mut acc, N, 0, &|| false);
+    let da_cpu = acc.amostras_invalidas();
+    let gpu = imagem_da_gpu(caminho, aberto, &bvh, &fontes, &cen.camera, N, None);
+    eprintln!("amostras inválidas: CPU {da_cpu}, GPU {}", gpu.invalidas);
+    assert!(da_cpu > 100, "a CPU não viu amostras inválidas: {da_cpu}");
+    assert!(
+        gpu.invalidas > 100,
+        "a GPU não contou as amostras inválidas: {}",
+        gpu.invalidas
+    );
+    let (g, c) = (f64::from(gpu.invalidas), da_cpu as f64);
+    assert!(
+        (g - c).abs() <= 0.1 * c,
+        "contagens diferentes: GPU {g}, CPU {c}"
+    );
+    // O que é inválido não entra na soma: nada infinito no acumulador.
+    assert!(gpu.indireta.iter().all(|v| v.is_finite()));
+}
+
+// ---------------------------------------------------------------------------------------------
+// G-buffer sintético: origem da vista, albedo e a normal virada para o olho
+// ---------------------------------------------------------------------------------------------
+
+/// Meia precisão (IEEE) dos números que o teste usa (1, 0,5, 0,8, 0 e os negativos).
+fn meia(x: f32) -> u16 {
+    match x {
+        v if v == 0.0 => 0,
+        v if v == 1.0 => 0x3C00,
+        v if v == -1.0 => 0xBC00,
+        v if v == 0.5 => 0x3800,
+        v if v == 0.8 => 0x3A66,
+        _ => panic!("sem meia precisão para {x}"),
+    }
+}
+
+/// Os alvos de um G-buffer de um plano horizontal: profundidade constante, a normal `(0, 0, nz)`
+/// em todo pixel, albedo 0,8 e rugosidade 0,5.
+fn gbuffer_do_plano(
+    aberto: &DispositivoAberto,
+    profundidade: f32,
+    nz: f32,
+) -> (wgpu_::TextureView, wgpu_::TextureView, wgpu_::TextureView) {
+    let criar = |formato, uso| {
+        aberto
+            .dispositivo
+            .create_texture(&wgpu_::TextureDescriptor {
+                label: Some("gbuffer sintético"),
+                size: wgpu_::Extent3d {
+                    width: L,
+                    height: A,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu_::TextureDimension::D2,
+                format: formato,
+                usage: wgpu_::TextureUsages::TEXTURE_BINDING | uso,
+                view_formats: &[],
+            })
+    };
+    let prof = criar(
+        wgpu_::TextureFormat::Depth32Float,
+        wgpu_::TextureUsages::RENDER_ATTACHMENT,
+    );
+    let normal = criar(
+        wgpu_::TextureFormat::Rgba16Float,
+        wgpu_::TextureUsages::COPY_DST,
+    );
+    let base = criar(
+        wgpu_::TextureFormat::Rgba16Float,
+        wgpu_::TextureUsages::COPY_DST,
+    );
+    let vista = |t: &wgpu_::Texture| t.create_view(&wgpu_::TextureViewDescriptor::default());
+    // Profundidade: um passe só com o anexo de profundidade limpo no valor.
+    let v_prof = vista(&prof);
+    let mut enc = aberto
+        .dispositivo
+        .create_command_encoder(&wgpu_::CommandEncoderDescriptor { label: None });
+    drop(enc.begin_render_pass(&wgpu_::RenderPassDescriptor {
+        label: Some("profundidade sintética"),
+        color_attachments: &[],
+        depth_stencil_attachment: Some(wgpu_::RenderPassDepthStencilAttachment {
+            view: &v_prof,
+            depth_ops: Some(wgpu_::Operations {
+                load: wgpu_::LoadOp::Clear(profundidade),
+                store: wgpu_::StoreOp::Store,
+            }),
+            stencil_ops: None,
+        }),
+        timestamp_writes: None,
+        occlusion_query_set: None,
+        multiview_mask: None,
+    }));
+    aberto.fila.submit(Some(enc.finish()));
+    let escrever = |t: &wgpu_::Texture, texel: [u16; 4]| {
+        let dados: Vec<u8> = (0..L * A)
+            .flat_map(|_| texel.iter().flat_map(|c| c.to_le_bytes()))
+            .collect();
+        aberto.fila.write_texture(
+            t.as_image_copy(),
+            &dados,
+            wgpu_::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(L * 8),
+                rows_per_image: Some(A),
+            },
+            wgpu_::Extent3d {
+                width: L,
+                height: A,
+                depth_or_array_layers: 1,
+            },
+        );
+    };
+    escrever(&normal, [0, 0, meia(nz), meia(0.5)]);
+    escrever(&base, [meia(0.8), meia(0.8), meia(0.8), 0]);
+    (v_prof, vista(&normal), vista(&base))
+}
+
+#[test]
+fn o_gbuffer_sintetico_confere_com_a_cpu_com_a_origem_da_vista_longe_e_a_normal_de_costas() {
+    // W24: o ponto vem da profundidade e da origem da vista; a BVH tem a origem dela e o compute
+    // soma o `desloc` (a diferença). W25: o albedo é o do G-buffer. N4: a normal que a fase A
+    // grava pode ficar de costas para o olho (relevo, ângulo rasante): o compute a vira.
+    // O plano horizontal a 800 mm de altura dentro do Cornell tem o resultado calculado pela CPU
+    // em cada bloco (`amostrar_ponto`, o mesmo ponto, a mesma normal virada para cima).
+    let (_g, aberto, caminho) = precisa_de_compute!();
+    let cena = cornell_de_teste();
+    let o = opcoes_do_cornell(QualidadeRealista::navegacao());
+    let bvh = montar(&cena, None, &opcoes_bvh()).expect("monta");
+    let fontes = FontesDeLuz::de_opcoes(&o, bvh.origem, 512);
+    let limites = LimitesDeEnvio::do_dispositivo(&aberto.dispositivo);
+    let na_gpu = BvhNaGpu::enviar(&aberto.dispositivo, &bvh, limites).expect("cabe");
+    let f = FontesNaGpu::enviar(&aberto.dispositivo, &fontes).expect("fontes");
+    // Mundo = origem da vista + (800 x_ndc, 800 y_ndc, 1000 prof): um plano z = 800 mm.
+    let origem_da_vista = [1000.0, 1000.0, 300.0];
+    let desloc = [
+        origem_da_vista[0] - bvh.origem[0],
+        origem_da_vista[1] - bvh.origem[1],
+        origem_da_vista[2] - bvh.origem[2],
+    ];
+    assert!(
+        desloc.iter().map(|d| d * d).sum::<f64>().sqrt() > 300.0,
+        "a origem da vista está perto da origem da BVH: {desloc:?}"
+    );
+    #[rustfmt::skip]
+    let recorte_para_o_mundo = [
+        800.0, 0.0, 0.0, 0.0,
+        0.0, 800.0, 0.0, 0.0,
+        0.0, 0.0, 1000.0, 0.0,
+        0.0, 0.0, 0.0, 1.0,
+    ];
+    let ctx = ContextoDoCaminho::novo(
+        &bvh,
+        &fontes,
+        &camera_do_cornell(),
+        L,
+        A,
+        OpcoesCaminho::default(),
+    )
+    .expect("câmera");
+    const N: u32 = 256;
+    let lado = 8;
+    let (bx, by) = (L / lado, A / lado);
+    // A referência da CPU em cada bloco: a média de 3 x 3 pontos (centros de pixel) dele, porque a
+    // luz varia dentro do bloco perto das paredes.
+    let mut esperado = Vec::new();
+    for b in 0..bx * by {
+        let (x0, y0) = ((b % bx) * lado, (b / bx) * lado);
+        let mut soma = [0.0f32; 3];
+        for iy in 0..3 {
+            for ix in 0..3 {
+                let (px, py) = (x0 + 1 + 3 * ix, y0 + 1 + 3 * iy);
+                let ndc = (
+                    (f64::from(px) + 0.5) / f64::from(L) * 2.0 - 1.0,
+                    1.0 - (f64::from(py) + 0.5) / f64::from(A) * 2.0,
+                );
+                let p = [
+                    origem_da_vista[0] + 800.0 * ndc.0,
+                    origem_da_vista[1] + 800.0 * ndc.1,
+                    origem_da_vista[2] + 1000.0 * 0.5,
+                ];
+                let c = ctx.amostrar_ponto(
+                    p,
+                    [0.0, 0.0, 1.0],
+                    [0.0, 0.0, 1.0],
+                    [0.8, 0.8, 0.8],
+                    0.5,
+                    0.0,
+                    1024,
+                );
+                assert!(!c.invalida);
+                for k in 0..3 {
+                    soma[k] += c.indireta[k] / 9.0;
+                }
+            }
+        }
+        esperado.push(soma);
+    }
+    let media_esperada: f64 = esperado
+        .iter()
+        .map(|c| f64::from(c[0] + c[1] + c[2]))
+        .sum::<f64>()
+        / esperado.len() as f64;
+    assert!(
+        media_esperada > 1.0,
+        "a CPU não tem luz no plano: {media_esperada}"
+    );
+    for (nome, nz) in [("normal para cima", 1.0f32), ("normal de costas", -1.0f32)] {
+        let (prof, normal, base) = gbuffer_do_plano(aberto, 0.5, nz);
+        let g = vista3d::realista::indireta::gpu::GBufferGpu {
+            profundidade: &prof,
+            normal_rugosidade: &normal,
+            base_metalico: &base,
+            recorte_para_o_mundo,
+            origem_da_vista,
+            olho: [0.0; 3],
+            perspectiva: false,
+            para_o_olho: [0.0, 0.0, 1.0],
+        };
+        let mut acc = AcumuladorGpu::novo(&aberto.dispositivo, L, A, limites).expect("cabe");
+        let cfg = ConfigGpu {
+            largura: L,
+            altura: A,
+            opcoes: OpcoesCaminho::default(),
+            demodular: false,
+        };
+        caminho
+            .acumular(&na_gpu, &f, &mut acc, &cfg, &Primario::GBuffer(&g), N)
+            .expect("acumula");
+        let lido = acc.ler(&aberto.dispositivo, &aberto.fila).expect("lê");
+        assert_eq!(lido.invalidas, 0, "{nome}");
+        let m = lido.media_indireta();
+        let (mut pior, mut soma_gpu, mut soma_cpu) = (0.0f64, 0.0f64, 0.0f64);
+        for (b, esp) in esperado.iter().enumerate() {
+            let (x0, y0) = (b as u32 % bx * lado, b as u32 / bx * lado);
+            let mut gpu_do_bloco = 0.0f64;
+            for y in y0..y0 + lado {
+                for x in x0..x0 + lado {
+                    let i = (y * L + x) as usize;
+                    gpu_do_bloco += f64::from(m[3 * i] + m[3 * i + 1] + m[3 * i + 2]);
+                }
+            }
+            gpu_do_bloco /= f64::from(lado * lado);
+            let cpu = f64::from(esp[0] + esp[1] + esp[2]);
+            let rel = (gpu_do_bloco - cpu).abs() / cpu.abs().max(1e-3);
+            pior = pior.max(rel);
+            soma_gpu += gpu_do_bloco;
+            soma_cpu += cpu;
+            // O ruído de um bloco é grande (a lâmpada a 1 m do teto dá picos de 1/d²); um erro de
+            // lugar, de albedo ou de lado da normal muda o bloco por um fator, não por uma fração.
+            assert!(
+                rel < 0.40,
+                "{nome}: bloco {b}: gpu {gpu_do_bloco:.3} contra cpu {cpu:.3} ({:.1} %)",
+                rel * 100.0
+            );
+        }
+        // A média dos 48 blocos tira o ruído (~1,5 %): 5 % separa o certo dos erros que mudam a luz
+        // por um fator.
+        let global = (soma_gpu - soma_cpu).abs() / soma_cpu;
+        eprintln!(
+            "{nome}: pior bloco a {:.1} % da CPU, média dos blocos a {:.2} %",
+            pior * 100.0,
+            global * 100.0
+        );
+        assert!(
+            global < 0.05,
+            "{nome}: a média difere {:.2} %",
+            global * 100.0
+        );
+    }
 }
 
 // ---------------------------------------------------------------------------------------------

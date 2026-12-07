@@ -283,12 +283,15 @@ impl Primitiva {
 /// ([`crate::prancha`]) gera as vistas, põe aqui o que cada uma é e a montagem só desenha.
 #[derive(Clone, Debug)]
 pub enum ConteudoDaVista<'a> {
-    /// A vista está pronta: os documentos em coordenadas dela, em mm do modelo, na ordem de
-    /// desenho (o gerado do modelo, depois o desenho livre do usuário), e o denominador da escala
-    /// (50 = 1:50). O papel/modelo da janela é `1/denominador` mm de papel por mm do modelo,
-    /// qualquer que seja a escala gravada na janela.
+    /// A vista está pronta: as primitivas dela em coordenadas dela (mm do modelo), na ordem de
+    /// desenho (o gerado do modelo, depois o desenho livre do usuário), já com camada, cor e
+    /// espessura resolvidas; e o denominador da escala (50 = 1:50). A montagem só **posiciona**
+    /// essas primitivas na janela (escala, giro, deslocamento, recorte, camadas congeladas): não
+    /// percorre o desenho de novo, e é por isso que a vista em cache custa pouco. O papel/modelo
+    /// da janela é `1/denominador` mm de papel por mm do modelo, qualquer que seja a escala
+    /// gravada na janela. As espessuras de linha são em mm de papel e não mudam.
     Pronto {
-        documentos: Vec<&'a Documento2D>,
+        exibicoes: Vec<&'a Exibicao>,
         denominador: u32,
     },
     /// A janela está fora da área visível: não foi gerada, só a borda aparece (sem aviso).

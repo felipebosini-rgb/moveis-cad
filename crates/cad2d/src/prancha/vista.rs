@@ -6,6 +6,7 @@ use modelo::{
     PontoPlanta, Projeto, TipoDaVista,
 };
 
+use crate::exibicao::{Exibicao, OpcoesExibicao};
 use crate::vistas::{
     AvisoDaVista, CodigoDeAviso, Escopo, LimitesDaVista, Olhar, ParametrosVista, ProjecaoDaVista,
     Vista, gerar_corte, gerar_detalhe_do_movel, gerar_elevacao, gerar_planta,
@@ -37,6 +38,10 @@ pub struct VistaDaPrancha {
     pub livre: Option<Documento2D>,
     /// Avisos da geração e da religação das cotas.
     pub avisos: Vec<AvisoDaVista>,
+    /// As primitivas da vista (o gerado e, por cima, o desenho livre), em mm do modelo, prontas
+    /// para a janela só posicionar. A tolerância das curvas é a das opções em mm **de papel**
+    /// levada ao modelo pela escala. Vazia se a vista está indisponível.
+    pub exibicao: Exibicao,
     pub paredes: usize,
     pub aberturas: usize,
     pub moveis: usize,
@@ -51,20 +56,12 @@ impl VistaDaPrancha {
             gerada: Documento2D::novo(),
             livre: None,
             avisos: Vec::new(),
+            exibicao: Exibicao::nova(),
             paredes: 0,
             aberturas: 0,
             moveis: 0,
             cotas: 0,
         }
-    }
-
-    /// Os documentos a desenhar, na ordem: o gerado, depois o desenho livre.
-    pub fn documentos(&self) -> Vec<&Documento2D> {
-        let mut v = vec![&self.gerada];
-        if let Some(l) = &self.livre {
-            v.push(l);
-        }
-        v
     }
 }
 
@@ -210,6 +207,7 @@ pub fn gerar_vista(
     projeto: &Projeto,
     id: Id<DefinicaoDeVista>,
     limites: LimitesDaVista,
+    opcoes: &OpcoesExibicao,
 ) -> VistaDaPrancha {
     let Some(definicao) = projeto.obter(id) else {
         return VistaDaPrancha::indisponivel(None, "A vista não existe (foi apagada).");
@@ -250,6 +248,20 @@ pub fn gerar_vista(
         crate::cotas::atualizar_cotas(&mut documento);
         livre = Some(documento);
     }
+    // As primitivas, em mm do modelo: a tolerância das opções (mm de papel) vira mm do modelo.
+    let mut para_o_modelo = opcoes.clone();
+    para_o_modelo.tolerancia_mm *= f64::from(denominador);
+    let mut exibicao = Exibicao::montar(&vista.documento, &para_o_modelo);
+    if let Some(l) = &livre {
+        let x = Exibicao::montar(l, &para_o_modelo);
+        exibicao.primitivas.extend(x.primitivas);
+        for a in x.avisos {
+            exibicao.avisar(a);
+        }
+    }
+    if motivo.is_some() {
+        exibicao = Exibicao::nova();
+    }
     VistaDaPrancha {
         definicao: Some(definicao.clone()),
         estado: match motivo {
@@ -259,6 +271,7 @@ pub fn gerar_vista(
         gerada: vista.documento,
         livre,
         avisos,
+        exibicao,
         paredes: vista.paredes,
         aberturas: vista.aberturas,
         moveis: vista.moveis,

@@ -1376,14 +1376,14 @@ impl<'d, 'x> Montador<'d, 'x> {
         }
         // De onde vem o conteúdo: o modelo do próprio desenho (janela comum) ou os documentos da
         // vista (gerado + desenho livre), na escala da vista.
-        let mut docs_da_vista: Option<(Vec<&'d Documento2D>, u32)> = None;
+        let mut da_vista: Option<(Vec<&'d Exibicao>, f64)> = None;
         let v = match de_vista {
             None => matriz_da_janela(j),
             Some(id) => {
                 let conteudo = self.vistas.and_then(|mapa| mapa.get(&id));
                 match conteudo {
                     Some(ConteudoDaVista::Pronto {
-                        documentos,
+                        exibicoes,
                         denominador,
                     }) => {
                         let mm = mm_por_unidade(self.doc.unidade);
@@ -1391,7 +1391,7 @@ impl<'d, 'x> Montador<'d, 'x> {
                         if !(s.is_finite() && s > 0.0) {
                             return;
                         }
-                        docs_da_vista = Some((documentos.clone(), *denominador));
+                        da_vista = Some((exibicoes.clone(), s));
                         matriz_da_janela_com_escala(j, s)
                     }
                     // Só a borda: não gerada (fora da área visível), indisponível (o motivo está
@@ -1445,14 +1445,21 @@ impl<'d, 'x> Montador<'d, 'x> {
             tipo_pai: None,
             nivel: ctx.nivel + 1,
         };
-        match docs_da_vista {
+        match da_vista {
             None => {
                 let doc = self.doc;
                 self.lista(&doc.modelo, &filho);
             }
-            Some((docs, denominador)) => {
-                for doc in docs {
-                    self.lista_da_vista(doc, denominador, &filho);
+            Some((exibicoes, escala)) => {
+                let giro = j.giro;
+                let m = filho.m;
+                for x in exibicoes {
+                    for p in &x.primitivas {
+                        if self.cheio {
+                            break;
+                        }
+                        self.primitiva_da_vista(p, &m, escala, giro);
+                    }
                 }
             }
         }
@@ -1460,42 +1467,57 @@ impl<'d, 'x> Montador<'d, 'x> {
         self.congeladas_da_janela = antes_congeladas;
     }
 
-    /// O modelo de um documento de vista (o gerado, o desenho livre) dentro da janela atual: um
-    /// montador à parte, com as tabelas (camadas, blocos, estilos) do próprio documento, que
-    /// escreve na mesma [`Exibicao`], com o mesmo recorte e as mesmas camadas congeladas. A
-    /// tolerância das curvas é a das opções em mm **de papel**, levada ao modelo pela escala.
-    fn lista_da_vista(&mut self, doc: &'d Documento2D, denominador: u32, filho: &Ctx<'d>) {
-        if self.cheio {
+    /// Uma primitiva de uma vista (em mm do modelo, já resolvida: camada, cor, espessura) posta no
+    /// papel pela matriz `m` da janela (semelhança: escala `escala` e giro `giro`, sem espelho),
+    /// com o recorte e as camadas congeladas da janela. Passa pelos mesmos tetos e conferências de
+    /// [`Montador::por`].
+    fn primitiva_da_vista(&mut self, p: &Primitiva, m: &Matriz2D, escala: f64, giro: f64) {
+        if self
+            .congeladas_da_janela
+            .as_ref()
+            .is_some_and(|l| l.iter().any(|n| mesmo_nome(n, &p.camada)))
+        {
             return;
         }
-        let mm = mm_por_unidade(doc.unidade);
-        let tol = self.opcoes.tolerancia_mm * f64::from(denominador) / mm;
-        let recorte = self.recorte.clone();
-        let congeladas = self.congeladas_da_janela.clone();
-        let opcoes = self.opcoes;
-        let (visitas, texto, trabalho) = (self.visitas, self.texto_lido, self.trabalho_de_hachura);
-        let ctx = Ctx {
-            m: filho.m,
-            nivel: filho.nivel,
-            ..Ctx::raiz()
+        let forma = match &p.forma {
+            FormaPrimitiva::Segmento { a, b } => FormaPrimitiva::Segmento {
+                a: m.aplicar(*a),
+                b: m.aplicar(*b),
+            },
+            FormaPrimitiva::Arco {
+                centro,
+                raio,
+                angulo_inicio,
+                angulo_fim,
+                circulo,
+            } => FormaPrimitiva::Arco {
+                centro: m.aplicar(*centro),
+                raio: raio * escala,
+                angulo_inicio: normalizar(angulo_inicio + giro),
+                angulo_fim: normalizar(angulo_fim + giro),
+                circulo: *circulo,
+            },
+            FormaPrimitiva::Poligono {
+                pontos,
+                inicio_aneis,
+            } => FormaPrimitiva::Poligono {
+                pontos: pontos.iter().map(|q| m.aplicar(*q)).collect(),
+                inicio_aneis: inicio_aneis.clone(),
+            },
+            FormaPrimitiva::Texto(t) => FormaPrimitiva::Texto(TextoDesenhado {
+                texto: t.texto.clone(),
+                base: m.aplicar(t.base),
+                altura: t.altura * escala,
+                largura: t.largura * escala,
+                rotacao: t.rotacao + giro,
+                espelhado: t.espelhado,
+            }),
         };
-        let mut sub = Montador::novo(doc, opcoes, &mut *self.x);
-        sub.tol = tol;
-        sub.recorte = recorte;
-        sub.congeladas_da_janela = congeladas;
-        sub.visitas = visitas;
-        sub.texto_lido = texto;
-        sub.trabalho_de_hachura = trabalho;
-        sub.lista(&doc.modelo, &ctx);
-        let (cheio, visitas, texto, trabalho) = (
-            sub.cheio,
-            sub.visitas,
-            sub.texto_lido,
-            sub.trabalho_de_hachura,
-        );
-        self.cheio |= cheio;
-        self.visitas = visitas;
-        self.texto_lido = texto;
-        self.trabalho_de_hachura = trabalho;
+        let base = Base {
+            camada: p.camada.clone(),
+            cor: p.cor,
+            espessura: p.espessura,
+        };
+        self.por(&base, forma);
     }
 }

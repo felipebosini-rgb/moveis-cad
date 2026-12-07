@@ -6,6 +6,7 @@ use std::sync::Arc;
 use modelo::{DefinicaoDeVista, Id, Projeto};
 
 use super::vista::{VistaDaPrancha, gerar_vista};
+use crate::exibicao::OpcoesExibicao;
 use crate::vistas::LimitesDaVista;
 
 /// Quantas vistas o cache guarda por padrão.
@@ -15,6 +16,7 @@ struct Entrada {
     versao: u64,
     definicao: Option<DefinicaoDeVista>,
     limites: LimitesDaVista,
+    opcoes: OpcoesExibicao,
     vista: Arc<VistaDaPrancha>,
     uso: u64,
 }
@@ -28,8 +30,8 @@ struct Entrada {
 /// que quem chama informa**: um número que sobe a cada mudança do projeto (aplicar, desfazer,
 /// refazer, abrir). A sessão do editor já mantém esse número (`Sessao::versao_do_projeto`) e o
 /// usa nos caches da planta. A entrada vale se a versão é a mesma, **a definição da vista é a
-/// mesma** e os limites da geração são os mesmos (essas duas conferências são baratas e
-/// pegam quem esqueceu de subir a versão ao mudar a vista). Vista **e** versão iguais: o
+/// mesma** e os limites da geração e as opções da exibição são os mesmos (essas conferências são
+/// baratas e pegam quem esqueceu de subir a versão ao mudar a vista). Vista **e** versão iguais: o
 /// documento gerado e o desenho livre religado são reaproveitados, sem tocar no projeto.
 ///
 /// A mesma vista em várias janelas (da mesma prancha ou de outras) é gerada uma vez. O cache
@@ -112,12 +114,14 @@ impl CacheDeVistas {
         id: Id<DefinicaoDeVista>,
         versao: u64,
         limites: LimitesDaVista,
+        opcoes: &OpcoesExibicao,
     ) -> Arc<VistaDaPrancha> {
         self.relogio += 1;
         let definicao = projeto.obter(id);
         if let Some(e) = self.entradas.get_mut(&id)
             && e.versao == versao
             && e.limites == limites
+            && e.opcoes == *opcoes
             && e.definicao.as_ref() == definicao
         {
             e.uso = self.relogio;
@@ -125,13 +129,14 @@ impl CacheDeVistas {
             return e.vista.clone();
         }
         self.geradas += 1;
-        let vista = Arc::new(gerar_vista(projeto, id, limites));
+        let vista = Arc::new(gerar_vista(projeto, id, limites, opcoes));
         self.entradas.insert(
             id,
             Entrada {
                 versao,
                 definicao: definicao.cloned(),
                 limites,
+                opcoes: opcoes.clone(),
                 vista: vista.clone(),
                 uso: self.relogio,
             },

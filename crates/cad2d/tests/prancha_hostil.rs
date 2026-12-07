@@ -372,12 +372,12 @@ fn numeros_absurdos_na_janela_nao_travam_nem_dao_numero_nao_finito() {
 fn nan_e_infinito_na_janela_direto_na_exibicao_nao_viram_primitiva() {
     use cad2d::exibicao::{ConteudoDaVista, OpcoesExibicao, VistasDasJanelas};
     let b = base();
-    let vista = gerar_vista(&b.p, b.planta, Default::default());
+    let vista = gerar_vista(&b.p, b.planta, Default::default(), &Default::default());
     let mut mapa: VistasDasJanelas<'_> = std::collections::HashMap::new();
     mapa.insert(
         b.planta,
         ConteudoDaVista::Pronto {
-            documentos: vista.documentos(),
+            exibicoes: vec![&vista.exibicao],
             denominador: 50,
         },
     );
@@ -545,4 +545,69 @@ fn giro_da_janela_troca_largura_e_altura() {
     // A parede tem 5000 x 150 mm: girada 90 graus, 3 mm de largura e 100 de altura.
     assert!((c.2 - c.0 - 3.0).abs() < 0.05, "{c:?}");
     assert!((c.3 - c.1 - 100.0).abs() < 0.05, "{c:?}");
+}
+
+#[test]
+fn arco_e_texto_giram_com_a_janela_e_mudam_de_tamanho_com_a_escala() {
+    use modelo::{LadoPorta, TipoAbertura};
+    let mut b = base();
+    // Uma porta na parede dá o arco da folha (camada AX-ABERTURA; o giro tracejado é de segmentos).
+    abertura(
+        &mut b.p,
+        b.parede,
+        TipoAbertura::Porta,
+        1500.0,
+        900.0,
+        sentido(LadoPorta::Esquerda, true),
+    );
+    let arcos = |r: &ExibicaoDaPrancha| -> Vec<(f64, f64, f64, f64, f64)> {
+        r.exibicao
+            .primitivas
+            .iter()
+            .filter(|p| &*p.camada == "AX-ABERTURA")
+            .filter(|p| p.recorte.as_ref().is_some_and(|c| c.min.x == 30.0))
+            .filter_map(|p| match &p.forma {
+                FormaPrimitiva::Arco {
+                    centro,
+                    raio,
+                    angulo_inicio,
+                    angulo_fim,
+                    ..
+                } => Some((centro.x, centro.y, *raio, *angulo_inicio, *angulo_fim)),
+                _ => None,
+            })
+            .collect()
+    };
+    let sem_giro = arcos(&montar(&b, 1));
+    assert_eq!(sem_giro.len(), 1, "{sem_giro:?}");
+    // O raio do arco da porta de 900 mm a 1:50: 18 mm.
+    assert!((sem_giro[0].2 - 18.0).abs() < 0.05, "{sem_giro:?}");
+    b.p.transacao("girar", |tx| {
+        tx.alterar(b.desenho, |d: &mut Desenho2D| {
+            for e in &mut d.documento.folhas[0].entidades {
+                if let Forma2D::Janela(j) = &mut e.forma
+                    && j.numero == 2
+                {
+                    j.giro = 90.0;
+                }
+            }
+        })
+    })
+    .unwrap();
+    let com_giro = arcos(&montar(&b, 2));
+    assert_eq!(com_giro.len(), 1);
+    let (a, g) = (sem_giro[0], com_giro[0]);
+    assert!((a.2 - g.2).abs() < 1e-9, "o raio não muda com o giro");
+    let soma = |x: f64| ((x % 360.0) + 360.0) % 360.0;
+    assert!((soma(a.3 + 90.0) - soma(g.3)).abs() < 1e-6, "{a:?} {g:?}");
+    assert!((soma(a.4 + 90.0) - soma(g.4)).abs() < 1e-6, "{a:?} {g:?}");
+    // O giro é em torno do alvo (a origem do modelo); `centro_vista` é o ponto do modelo já
+    // girado que fica no meio da janela: papel = centro + (R(p) - centro_vista) / 50.
+    let (px, py) = (2500.0 + (a.0 - 95.0) * 50.0, 1500.0 + (a.1 - 160.0) * 50.0);
+    let (rx, ry) = (-py, px);
+    let esperado = (95.0 + (rx - 2500.0) / 50.0, 160.0 + (ry - 1500.0) / 50.0);
+    assert!(
+        (g.0 - esperado.0).abs() < 1e-6 && (g.1 - esperado.1).abs() < 1e-6,
+        "{g:?} {esperado:?}"
+    );
 }

@@ -37,8 +37,9 @@
 //!
 //! Cada vista é gerada uma vez por versão do modelo e guardada no [`CacheDeVistas`]; ver a
 //! chave lá. A mesma vista em várias janelas, e uma prancha remontada sem mudança no modelo, não
-//! geram nada de novo. O que **não** fica em cache é a montagem das primitivas (percorrer os
-//! documentos e posicionar no papel); o custo medido está no rastreio.
+//! geram nada de novo; o cache guarda também as **primitivas** da vista (em mm do modelo, a
+//! tolerância das curvas já na escala dela), e a janela só as posiciona no papel (escala, giro,
+//! deslocamento, recorte, camadas congeladas). O custo medido está no rastreio.
 //!
 //! # O desenho livre da vista
 //!
@@ -282,7 +283,13 @@ pub fn montar_prancha(
         .map(|&v| {
             (
                 v,
-                cache.obter(projeto, v, versao, opcoes.limites_das_vistas),
+                cache.obter(
+                    projeto,
+                    v,
+                    versao,
+                    opcoes.limites_das_vistas,
+                    &opcoes.exibicao,
+                ),
             )
         })
         .collect();
@@ -294,7 +301,7 @@ pub fn montar_prancha(
     for (id, v) in &prontas {
         let conteudo = match (&v.estado, &v.definicao) {
             (EstadoDaVista::Pronta, Some(d)) => ConteudoDaVista::Pronto {
-                documentos: v.documentos(),
+                exibicoes: vec![&v.exibicao],
                 denominador: d.escala.denominador(),
             },
             (EstadoDaVista::Indisponivel(m), _) => ConteudoDaVista::Indisponivel(m.clone()),

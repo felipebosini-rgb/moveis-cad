@@ -269,7 +269,13 @@ fn mudar_a_parede_pelo_historico_muda_as_duas_janelas_e_as_cotas_e_desfazer_volt
     // exibição, que religou. Gerar as cotas de novo dá a mesma conta.
     let livre = c
         .cache
-        .obter(&c.p, c.planta, c.versao, Default::default())
+        .obter(
+            &c.p,
+            c.planta,
+            c.versao,
+            Default::default(),
+            &Default::default(),
+        )
         .livre
         .clone()
         .expect("a planta tem desenho livre");

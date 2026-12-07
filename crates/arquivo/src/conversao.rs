@@ -40,11 +40,11 @@ pub struct Conversao {
 ///
 /// Um arquivo da versão 1 passa pelas três, em cadeia.
 ///
-/// O diário de recuperação não é convertido: ele guarda registros da versão em que foi
-/// escrito, e um diário de outra versão do formato é guardado ao lado, intacto, e nunca
-/// aplicado (`SituacaoRecuperacao::DeOutraVersaoDoFormato`). Isso vale também para o diário da
-/// versão 3: os registros de alteração dos dados gerais (`meta`) levam dentro a versão do
-/// formato, então um registro da versão 3 não confere com o projeto já convertido para a 4.
+/// O diário de recuperação tem a sua própria lista, [`CONVERSOES_DE_DIARIO`]: um diário escrito
+/// por uma versão anterior do programa (a queda costuma ser o motivo da atualização) é
+/// convertido na memória e oferecido como qualquer outro, guardando o original ao lado. Só há
+/// conversão de diário a partir da versão 3; diários mais antigos continuam sendo guardados de
+/// lado, intactos, sem aplicar (`SituacaoRecuperacao::DeOutraVersaoDoFormato`).
 pub const CONVERSOES: &[Conversao] = &[
     Conversao {
         de: 1,
@@ -59,6 +59,98 @@ pub const CONVERSOES: &[Conversao] = &[
         converter: de_3_para_4,
     },
 ];
+
+/// Uma conversão do diário de recuperação da versão `de` para `de + 1`. O diário guarda registros
+/// de alteração (`Registro`) e, para projeto ainda sem arquivo, o projeto de partida; as duas
+/// funções levam cada um para a versão seguinte, sobre o JSON.
+#[derive(Clone, Copy, Debug)]
+pub struct ConversaoDeDiario {
+    pub de: u32,
+    /// Converte o JSON de um registro (`{"nome": ..., "alteracoes": [...]}`).
+    pub registro: fn(&mut Value) -> Result<(), String>,
+    /// Converte o JSON do projeto de partida do cabeçalho (um projeto inteiro).
+    pub base: fn(&mut Value) -> Result<(), String>,
+}
+
+/// As conversões de diário, em cadeia como [`CONVERSOES`]:
+///
+/// - 3 → 4: só as alterações dos dados gerais (`meta`) mudam de forma, porque levam dentro a
+///   versão do formato ([`de_3_para_4_registro`]); o projeto de partida ganha as tabelas novas
+///   ([`de_3_para_4_base`]).
+///
+/// Não há de 1 ou 2 para a frente: os registros dessas versões carregam desenhos no formato
+/// antigo (`conteudo` em vez de `documento`) e objetos sem os campos novos da versão 2, e o
+/// diário delas continua indo para o lado, intacto, sem aplicar.
+pub const CONVERSOES_DE_DIARIO: &[ConversaoDeDiario] = &[ConversaoDeDiario {
+    de: 3,
+    registro: de_3_para_4_registro,
+    base: de_3_para_4_base,
+}];
+
+/// As conversões de diário de `de` até `ate`, na ordem. `None` se `de >= ate` ou se falta
+/// alguma no meio do caminho.
+pub fn cadeia_de_diario(de: u32, ate: u32) -> Option<Vec<ConversaoDeDiario>> {
+    if de >= ate {
+        return None;
+    }
+    (de..ate)
+        .map(|v| CONVERSOES_DE_DIARIO.iter().find(|c| c.de == v).copied())
+        .collect()
+}
+
+/// 3 → 4 sobre um registro do diário: as alterações da tabela `meta` levam o `versao_formato`
+/// dentro (em `antes` e em `depois`), e ele passa de 3 para 4. As demais alterações não mudam
+/// (os campos novos da versão 4 são opcionais e ausentes quando vazios). Falha sem mexer em
+/// nada se o registro não tem a forma esperada ou se um `meta` não está na versão 3.
+pub fn de_3_para_4_registro(registro: &mut Value) -> Result<(), String> {
+    let alteracoes = registro
+        .get("alteracoes")
+        .and_then(Value::as_array)
+        .ok_or("o registro não tem a lista \"alteracoes\"")?;
+    for a in alteracoes {
+        if a.get("tabela").and_then(Value::as_str) != Some("meta") {
+            continue;
+        }
+        for lado in ["antes", "depois"] {
+            match a
+                .get(lado)
+                .and_then(|m| m.get("versao_formato"))
+                .and_then(Value::as_u64)
+            {
+                Some(3) => {}
+                outro => {
+                    return Err(format!(
+                        "alteração de meta com versao_formato {outro:?} em \"{lado}\" (esperava 3)"
+                    ));
+                }
+            }
+        }
+    }
+    if let Some(alteracoes) = registro.get_mut("alteracoes").and_then(Value::as_array_mut) {
+        for a in alteracoes {
+            if a.get("tabela").and_then(Value::as_str) != Some("meta") {
+                continue;
+            }
+            for lado in ["antes", "depois"] {
+                a[lado]["versao_formato"] = Value::from(4);
+            }
+        }
+    }
+    Ok(())
+}
+
+/// 3 → 4 sobre o projeto de partida do cabeçalho do diário: a mesma conversão do `projeto.json`
+/// ([`de_3_para_4`]). O projeto do cabeçalho leva os desenhos dentro, que a 3 → 4 não muda.
+pub fn de_3_para_4_base(projeto: &mut Value) -> Result<(), String> {
+    let mut dados = DadosJson {
+        manifesto: Value::Null,
+        projeto: std::mem::take(projeto),
+        desenhos: Map::new(),
+    };
+    let resultado = de_3_para_4(&mut dados);
+    *projeto = dados.projeto;
+    resultado
+}
 
 /// Tabelas que a versão 2 acrescenta ao projeto (objetos de construção), vazias na conversão.
 const TABELAS_NOVAS_V2: [&str; 4] = ["niveis", "comodos", "pisos", "forros"];

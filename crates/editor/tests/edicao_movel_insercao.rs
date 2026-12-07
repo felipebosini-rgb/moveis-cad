@@ -67,6 +67,8 @@ fn catalogo() -> CatalogoDaEmpresa {
     CatalogoDaEmpresa {
         materiais: vec![
             chapa("MDF-B18", "MDF Branco 18", 18, false),
+            chapa("MDF-B15", "MDF Branco 15", 15, false),
+            chapa("MDF-B25", "MDF Branco 25", 25, false),
             chapa("MDF-B06", "MDF Branco 6", 6, false),
             chapa("MDF-M18", "MDF Madeirado 18", 18, true),
             fita("FITA-B"),
@@ -107,11 +109,16 @@ fn pedido(partida: PontoDePartida) -> PedidoDeInsercao {
 
 /// Uma sessão vazia com um balcão inserido.
 fn com_balcao() -> (Sessao, Id<Movel>, CatalogoDaEmpresa) {
+    com_balcao_de("MDF-B18")
+}
+
+/// O mesmo, com a chapa da caixa do código dado (a espessura é a do material).
+fn com_balcao_de(caixa: &str) -> (Sessao, Id<Movel>, CatalogoDaEmpresa) {
     let mut s = Sessao::nova();
     let c = catalogo();
-    let m = s
-        .inserir_movel_de_partida(&pedido(PontoDePartida::Balcao), &c)
-        .unwrap();
+    let mut p = pedido(PontoDePartida::Balcao);
+    p.material_caixa = caixa.into();
+    let m = s.inserir_movel_de_partida(&p, &c).unwrap();
     (s, m, c)
 }
 
@@ -552,7 +559,8 @@ fn horizontal_divide_o_vao_com_a_parte_de_baixo_fixa() {
 }
 
 #[test]
-fn dividir_um_vao_com_itens_deixa_os_itens_na_primeira_parte() {
+fn dividir_um_vao_com_itens_vertical_deixa_na_esquerda_e_horizontal_leva_as_reguláveis_para_baixo()
+{
     // O balcão de fábrica tem a prateleira regulável (nó 1) no vão.
     let (mut s, m, _) = com_balcao();
     assert!(s.entrar_na_edicao_do_movel());
@@ -573,8 +581,16 @@ fn dividir_um_vao_com_itens_deixa_os_itens_na_primeira_parte() {
         panic!()
     };
     assert!(direita.is_empty());
-    // Horizontal: o item vai para a primeira parte (a de cima).
+    // Horizontal: as prateleiras reguláveis (mesma quantidade) vão para a parte de baixo, a
+    // última, que é a fixa.
     let (mut s, m, _) = com_balcao();
+    let quantas = match &receita(&s, m).trechos[0].interior.conteudo {
+        Conteudo::Livre(itens) => match &itens[0] {
+            modelo::Item::PrateleirasRegulaveis { quantidade, .. } => *quantidade,
+            outro => panic!("{outro:?}"),
+        },
+        outro => panic!("{outro:?}"),
+    };
     s.entrar_na_edicao_do_movel();
     s.escolher_ferramenta_da_elevacao(FerramentaDaElevacao::Horizontal);
     let v = vaos(&mut s).remove(0);
@@ -585,7 +601,37 @@ fn dividir_um_vao_com_itens_deixa_os_itens_na_primeira_parte() {
     let Conteudo::Livre(em_cima) = &parte(&r, partes[0].1).vao.conteudo else {
         panic!()
     };
-    assert_eq!(em_cima.len(), 1);
+    assert!(
+        em_cima.is_empty(),
+        "nada fica na parte de cima: {em_cima:?}"
+    );
+    let Conteudo::Livre(embaixo) = &parte(&r, partes[1].1).vao.conteudo else {
+        panic!()
+    };
+    assert!(
+        matches!(
+            embaixo[..],
+            [modelo::Item::PrateleirasRegulaveis { quantidade, .. }] if quantidade == quantas
+        ),
+        "{embaixo:?}"
+    );
+    // O DividirVao do painel segue como era: tudo na primeira parte (a de cima).
+    let (mut s, m, _) = com_balcao();
+    s.editar_movel(
+        m,
+        EdicaoDoMovel::DividirVao {
+            no: 0,
+            sentido: Sentido::Horizontal,
+            partes: 2,
+        },
+    )
+    .unwrap();
+    let r = receita(&s, m);
+    let (_, partes) = divisao(&r);
+    let Conteudo::Livre(primeira) = &parte(&r, partes[0].1).vao.conteudo else {
+        panic!()
+    };
+    assert_eq!(primeira.len(), 1);
 }
 
 // ------------------------------------------------------------------ limites
@@ -1147,6 +1193,9 @@ fn lote_direto_vazio_ou_com_erro_nao_muda_nada_e_o_nome_do_passo_diz_quantos() {
     );
     assert_eq!(*s.projeto(), antes);
     let n = passos(&s);
+    // A divisão cria os nós `proximo` (esquerda) e `proximo + 1` (direita): a segunda edição
+    // divide a da direita, que só existe depois da primeira.
+    let proximo = receita(&s, m).proximo_no;
     s.editar_movel(
         m,
         EdicaoDoMovel::Lote(vec![
@@ -1155,7 +1204,11 @@ fn lote_direto_vazio_ou_com_erro_nao_muda_nada_e_o_nome_do_passo_diz_quantos() {
                 sentido: Sentido::Vertical,
                 parte_fixa: mm(300.0),
             },
-            EdicaoDoMovel::Nome("não conta".into()),
+            EdicaoDoMovel::DividirVaoEm {
+                no: proximo + 1,
+                sentido: Sentido::Horizontal,
+                parte_fixa: mm(300.0),
+            },
         ]),
     )
     .unwrap();
@@ -1387,4 +1440,791 @@ fn o_desenho_poe_o_vao_os_escolhidos_e_o_fantasma_por_cima_sem_refazer_as_estati
             .iter()
             .all(|x| x.cor != COR_DO_REALCE)
     );
+}
+
+// ------------------------------------------------------------------ dividir vão com itens (O1)
+
+/// Todas as chapas do móvel do papel dado, em qualquer trecho, em mm absolutos (no sistema do
+/// móvel): é o que o motor gerou, e o que a divisão não pode mexer.
+fn todas_as_caixas(s: &Sessao, m: Id<Movel>, papel: Papel) -> Vec<([f64; 3], [f64; 3])> {
+    let mut v = caixas(s, m, papel.clone(), 0);
+    v.extend(caixas(s, m, papel, 1));
+    v
+}
+
+/// O balcão de `caixa` sem as reguláveis e com duas prateleiras fixas no vão 0, com 200 e 500
+/// livres embaixo.
+fn com_duas_prateleiras_fixas(caixa: &str) -> (Sessao, Id<Movel>) {
+    let (mut s, m, _) = com_balcao_de(caixa);
+    s.editar_movel(m, EdicaoDoMovel::RemoverItem { no: 1 })
+        .unwrap();
+    for livre in [200.0, 500.0] {
+        s.editar_movel(
+            m,
+            EdicaoDoMovel::PrateleiraFixa {
+                no: 0,
+                altura: mm(livre),
+            },
+        )
+        .unwrap();
+    }
+    (s, m)
+}
+
+#[test]
+fn horizontal_leva_cada_prateleira_fixa_para_a_parte_onde_ela_esta_na_mesma_posicao_absoluta() {
+    // Espessuras de 15, 18 e 25 mm: a conta da altura refeita usa a da chapa da caixa.
+    for (caixa, e) in [("MDF-B15", 15.0), ("MDF-B18", 18.0), ("MDF-B25", 25.0)] {
+        let (mut s, m) = com_duas_prateleiras_fixas(caixa);
+        let antes = todas_as_caixas(&s, m, Papel::PrateleiraFixa);
+        assert_eq!(antes.len(), 2);
+        let piso = geo(&s, m, 0).z.0.mm();
+        assert_eq!(antes[0].0[2], piso + 200.0, "{caixa}");
+        assert_eq!(antes[1].0[2], piso + 500.0, "{caixa}");
+        let n = passos(&s);
+        // Divisória com 350 livres embaixo: uma prateleira abaixo dela, outra acima.
+        let r = s
+            .editar_movel(
+                m,
+                EdicaoDoMovel::DividirVaoEm {
+                    no: 0,
+                    sentido: Sentido::Horizontal,
+                    parte_fixa: mm(350.0),
+                },
+            )
+            .unwrap();
+        assert!(r.pendencias().is_empty(), "{caixa}: {:?}", r.pendencias());
+        assert_eq!(passos(&s), n + 1);
+        // As duas prateleiras estão exatamente onde estavam, em coordenadas absolutas.
+        assert_eq!(
+            todas_as_caixas(&s, m, Papel::PrateleiraFixa),
+            antes,
+            "{caixa}: a prateleira mudou de lugar"
+        );
+        // A divisória está onde se pediu.
+        let (dmin, dmax) = caixas(&s, m, Papel::Divisoria, 0)[0];
+        assert_eq!(
+            (dmin[2], dmax[2]),
+            (piso + 350.0, piso + 350.0 + e),
+            "{caixa}"
+        );
+        // Na receita: a de baixo (200) na parte de baixo com a mesma altura; a de cima com a
+        // altura refeita a partir do piso novo (500 + e - (350 + e) = 150 livres... mais e).
+        let rc = receita(&s, m);
+        let (_, partes) = divisao(&rc);
+        let Conteudo::Livre(em_cima) = &parte(&rc, partes[0].1).vao.conteudo else {
+            panic!()
+        };
+        let Conteudo::Livre(embaixo) = &parte(&rc, partes[1].1).vao.conteudo else {
+            panic!()
+        };
+        let alturas = |itens: &[modelo::Item]| -> Vec<Tamanho> {
+            itens
+                .iter()
+                .map(|i| match i {
+                    modelo::Item::PrateleiraFixa { altura, .. } => *altura,
+                    outro => panic!("{outro:?}"),
+                })
+                .collect()
+        };
+        assert_eq!(
+            alturas(embaixo),
+            vec![Tamanho::Fixo(mm(200.0 + e))],
+            "{caixa}"
+        );
+        assert_eq!(
+            alturas(em_cima),
+            vec![Tamanho::Fixo(mm(500.0 + e - (350.0 + e)))],
+            "{caixa}"
+        );
+        // O desfazer volta tudo ao que era, e o refazer também.
+        s.desfazer().unwrap();
+        assert_eq!(todas_as_caixas(&s, m, Papel::PrateleiraFixa), antes);
+        s.refazer().unwrap();
+        assert_eq!(todas_as_caixas(&s, m, Papel::PrateleiraFixa), antes);
+    }
+}
+
+#[test]
+fn horizontal_no_trecho_b_com_espessura_diferente_da_do_a_mantem_as_prateleiras() {
+    let (mut s, m) = com_dois_trechos();
+    // O trecho B com chapa de 25 mm (o A segue com 18).
+    let c = catalogo();
+    let mat = s.trazer_material_do_catalogo(&c, "MDF-B25").unwrap();
+    s.editar_movel(
+        m,
+        EdicaoDoMovel::Material {
+            trecho: 1,
+            papel: editor::PapelDoMaterial::Caixa,
+            material: mat,
+        },
+    )
+    .unwrap();
+    let no_b = receita(&s, m).trechos[1].interior.no;
+    for livre in [150.0, 450.0] {
+        s.editar_movel(
+            m,
+            EdicaoDoMovel::PrateleiraFixa {
+                no: no_b,
+                altura: mm(livre),
+            },
+        )
+        .unwrap();
+    }
+    let antes_b = caixas(&s, m, Papel::PrateleiraFixa, 1);
+    assert_eq!(antes_b.len(), 2);
+    let divisorias_a = caixas(&s, m, Papel::Divisoria, 0);
+    let piso = geo(&s, m, no_b).z.0.mm();
+    assert_eq!(antes_b[0].1[2] - antes_b[0].0[2], 25.0, "chapa de 25 mm");
+    s.editar_movel(
+        m,
+        EdicaoDoMovel::DividirVaoEm {
+            no: no_b,
+            sentido: Sentido::Horizontal,
+            parte_fixa: mm(300.0),
+        },
+    )
+    .unwrap();
+    assert_eq!(caixas(&s, m, Papel::PrateleiraFixa, 1), antes_b);
+    let (dmin, dmax) = caixas(&s, m, Papel::Divisoria, 1)[0];
+    assert_eq!((dmin[2], dmax[2]), (piso + 300.0, piso + 325.0));
+    assert_eq!(
+        caixas(&s, m, Papel::Divisoria, 0),
+        divisorias_a,
+        "o A não mudou"
+    );
+}
+
+#[test]
+fn horizontal_recusa_a_divisoria_que_corta_ou_encosta_numa_prateleira_fixa() {
+    for (caixa, e) in [("MDF-B15", 15.0), ("MDF-B18", 18.0), ("MDF-B25", 25.0)] {
+        let (mut s, m) = com_duas_prateleiras_fixas(caixa);
+        // Prateleira de baixo: de 200 a 200 + e; a de cima de 500 a 500 + e.
+        let antes = s.projeto().clone();
+        let n = passos(&s);
+        for fixa in [
+            // Cruza a de baixo, em cima dela, quase encostada (9 mm) por cima e por baixo.
+            200.0,
+            200.0 + e / 2.0,
+            200.0 + e + 9.0,
+            200.0 - e - 9.0,
+            // E a de cima.
+            500.0,
+            500.0 - e - 9.0,
+            500.0 + e + 9.0,
+        ] {
+            let e = s
+                .editar_movel(
+                    m,
+                    EdicaoDoMovel::DividirVaoEm {
+                        no: 0,
+                        sentido: Sentido::Horizontal,
+                        parte_fixa: mm(fixa),
+                    },
+                )
+                .unwrap_err();
+            assert!(
+                matches!(e, ErroEdicao::ForaDosLimites(_)),
+                "{caixa} {fixa}: {e:?}"
+            );
+            assert!(e.to_string().contains("prateleira fixa do nó"), "{e}");
+            assert_eq!(
+                *s.projeto(),
+                antes,
+                "{caixa} {fixa}: a recusa não muda nada"
+            );
+            assert_eq!(passos(&s), n);
+        }
+        // Com 10 mm de folga exatos, passa (por baixo da de baixo e entre as duas).
+        for fixa in [200.0 - e - 10.0, 200.0 + e + 10.0] {
+            let (mut s, m) = com_duas_prateleiras_fixas(caixa);
+            let antes = todas_as_caixas(&s, m, Papel::PrateleiraFixa);
+            s.editar_movel(
+                m,
+                EdicaoDoMovel::DividirVaoEm {
+                    no: 0,
+                    sentido: Sentido::Horizontal,
+                    parte_fixa: mm(fixa),
+                },
+            )
+            .unwrap();
+            assert_eq!(
+                todas_as_caixas(&s, m, Papel::PrateleiraFixa),
+                antes,
+                "{caixa} {fixa}"
+            );
+        }
+    }
+}
+
+#[test]
+fn vertical_deixa_as_prateleiras_fixas_na_esquerda_na_mesma_altura() {
+    let (mut s, m) = com_duas_prateleiras_fixas("MDF-B25");
+    let antes = todas_as_caixas(&s, m, Papel::PrateleiraFixa);
+    s.editar_movel(
+        m,
+        EdicaoDoMovel::DividirVaoEm {
+            no: 0,
+            sentido: Sentido::Vertical,
+            parte_fixa: mm(300.0),
+        },
+    )
+    .unwrap();
+    let depois = todas_as_caixas(&s, m, Papel::PrateleiraFixa);
+    assert_eq!(depois.len(), 2);
+    for (a, d) in antes.iter().zip(&depois) {
+        // A altura (z) e a profundidade (y) são as mesmas; a prateleira só encolheu na largura.
+        assert_eq!(
+            (a.0[1], a.0[2], a.1[1], a.1[2]),
+            (d.0[1], d.0[2], d.1[1], d.1[2])
+        );
+        assert_eq!(a.0[0], d.0[0], "continua colada na lateral esquerda");
+        assert!(d.1[0] < a.1[0]);
+    }
+    let rc = receita(&s, m);
+    let (_, partes) = divisao(&rc);
+    let Conteudo::Livre(esquerda) = &parte(&rc, partes[0].1).vao.conteudo else {
+        panic!()
+    };
+    assert_eq!(esquerda.len(), 2);
+    let Conteudo::Livre(direita) = &parte(&rc, partes[1].1).vao.conteudo else {
+        panic!()
+    };
+    assert!(direita.is_empty());
+}
+
+#[test]
+fn vao_com_gaveteiro_recusa_vertical_e_horizontal_sem_mudar_nada_e_o_fantasma_fica_vermelho() {
+    let mut s = Sessao::nova();
+    let c = catalogo();
+    let m = s
+        .inserir_movel_de_partida(&pedido(PontoDePartida::Gaveteiro), &c)
+        .unwrap();
+    let antes = s.projeto().clone();
+    let n = passos(&s);
+    for sentido in [Sentido::Vertical, Sentido::Horizontal] {
+        let e = s
+            .editar_movel(
+                m,
+                EdicaoDoMovel::DividirVaoEm {
+                    no: 0,
+                    sentido,
+                    parte_fixa: mm(200.0),
+                },
+            )
+            .unwrap_err();
+        assert!(matches!(e, ErroEdicao::VaoOcupado { no: 0, .. }), "{e:?}");
+        assert!(
+            e.to_string()
+                .contains("tem gaveteiro; tire-o antes de dividir"),
+            "{e}"
+        );
+        assert!(
+            s.mensagem().contains("tire-o antes de dividir"),
+            "{}",
+            s.mensagem()
+        );
+        assert_eq!(*s.projeto(), antes);
+        assert_eq!(passos(&s), n);
+    }
+    // Pela elevação: o fantasma fica vermelho e o clique e o Enter recusam.
+    assert!(s.entrar_na_edicao_do_movel());
+    for f in [
+        FerramentaDaElevacao::Vertical,
+        FerramentaDaElevacao::Horizontal,
+    ] {
+        assert!(s.escolher_ferramenta_da_elevacao(f));
+        let v = vaos(&mut s).remove(0);
+        s.mover_na_elevacao(Some(centro(&v)), 0.0);
+        let fantasma = s.realce_de_insercao().fantasma.unwrap();
+        assert!(!fantasma.valido, "{f:?}");
+        let campos = s.campos_da_elevacao().unwrap();
+        assert!(
+            !campos.valido && campos.dica.contains("gaveteiro"),
+            "{}",
+            campos.dica
+        );
+        s.clicar_na_elevacao(centro(&v), 0.0, Modificadores::default());
+        assert_eq!(*s.projeto(), antes, "{f:?}");
+        assert!(s.aplicar_campo_da_elevacao(Lado::Primeiro, "200").is_err());
+        assert_eq!(passos(&s), n);
+    }
+}
+
+#[test]
+fn horizontal_recusa_prateleira_fixa_proporcional_pois_a_posicao_nao_se_confere() {
+    let (s, m) = com_duas_prateleiras_fixas("MDF-B18");
+    let mut p = s.projeto().clone();
+    p.transacao("proporcional", |tx| {
+        tx.alterar(m, |mv: &mut Movel| {
+            let r = mv.receita.as_mut().unwrap();
+            if let Conteudo::Livre(itens) = &mut r.trechos[0].interior.conteudo {
+                itens.clear();
+                itens.push(modelo::Item::PrateleiraFixa {
+                    no: 3,
+                    altura: Tamanho::Proporcao(1),
+                });
+            }
+        })
+    })
+    .unwrap();
+    let mut s = Sessao::com_projeto(p);
+    let antes = s.projeto().clone();
+    let e = s
+        .editar_movel(
+            m,
+            EdicaoDoMovel::DividirVaoEm {
+                no: 0,
+                sentido: Sentido::Horizontal,
+                parte_fixa: mm(300.0),
+            },
+        )
+        .unwrap_err();
+    assert!(matches!(e, ErroEdicao::VaoOcupado { no: 0, .. }), "{e:?}");
+    assert!(e.to_string().contains("proporcional"), "{e}");
+    assert_eq!(*s.projeto(), antes);
+}
+
+// ------------------------------------------------------------------ o lote só de vãos (I1)
+
+#[test]
+fn o_lote_recusa_edicao_que_nao_e_de_vao_sem_pular_as_conferencias() {
+    let (mut s, m, _) = com_balcao();
+    // Fora do lote, a largura de 10 mm e a altura de 99999 mm são recusadas pelos limites.
+    for e in [
+        EdicaoDoMovel::Dimensoes {
+            trecho: 0,
+            largura: Some(mm(10.0)),
+            altura: None,
+            profundidade: None,
+        },
+        EdicaoDoMovel::AlturaTotal {
+            trecho: 0,
+            altura: mm(99999.0),
+        },
+    ] {
+        assert!(matches!(
+            s.editar_movel(m, e).unwrap_err(),
+            ErroEdicao::ForaDosLimites(_)
+        ));
+    }
+    let antes = s.projeto().clone();
+    let n = passos(&s);
+    let divide = || EdicaoDoMovel::DividirVaoEm {
+        no: 0,
+        sentido: Sentido::Vertical,
+        parte_fixa: mm(300.0),
+    };
+    // Dentro do lote, qualquer uma que não seja de vão é recusada, antes de mudar qualquer
+    // coisa, e a frase diz qual (a posição, de 1).
+    let intrusas = [
+        EdicaoDoMovel::Dimensoes {
+            trecho: 0,
+            largura: Some(mm(10.0)),
+            altura: None,
+            profundidade: None,
+        },
+        EdicaoDoMovel::AlturaTotal {
+            trecho: 0,
+            altura: mm(99999.0),
+        },
+        EdicaoDoMovel::Nome("outro".into()),
+        EdicaoDoMovel::Recalcular,
+        EdicaoDoMovel::Lote(vec![divide()]),
+        EdicaoDoMovel::Lote(vec![]),
+    ];
+    for intrusa in intrusas {
+        for (lote, posicao) in [
+            (vec![divide(), intrusa.clone()], 2),
+            (vec![intrusa.clone(), divide()], 1),
+        ] {
+            let e = s.editar_movel(m, EdicaoDoMovel::Lote(lote)).unwrap_err();
+            assert_eq!(e, ErroEdicao::LoteSoDeVaos { posicao }, "{intrusa:?}");
+            assert!(e.to_string().contains("só aceita edições de vão"), "{e}");
+            assert_eq!(*s.projeto(), antes, "{intrusa:?}");
+            assert_eq!(passos(&s), n);
+        }
+    }
+    // O lote só de vãos segue valendo, num passo só.
+    s.editar_movel(m, EdicaoDoMovel::Lote(vec![divide()]))
+        .unwrap();
+    assert_eq!(passos(&s), n + 1);
+    // Uma edição só no lote: "Mudar 1 vão", no singular.
+    assert!(s.mensagem().contains("Mudar 1 vão de"), "{}", s.mensagem());
+    assert!(!s.mensagem().contains("1 vãos"), "{}", s.mensagem());
+}
+
+#[test]
+fn o_lote_confere_cada_posicao_contra_o_que_as_edicoes_anteriores_fizeram() {
+    // Horizontal com 200 livres embaixo: a parte de baixo é fixa (200). Distribuir igual a
+    // deixa com a metade do vão; a prateleira a 250 livres só cabe no vão que o
+    // DistribuirIgual do mesmo lote produz.
+    let (mut s, m) = editando(FerramentaDaElevacao::Selecionar);
+    s.editar_movel(
+        m,
+        EdicaoDoMovel::DividirVaoEm {
+            no: 0,
+            sentido: Sentido::Horizontal,
+            parte_fixa: mm(200.0),
+        },
+    )
+    .unwrap();
+    let (_, partes) = divisao(&receita(&s, m));
+    let embaixo = partes[1].1;
+    let n = passos(&s);
+    // Sozinha, a 250 livres, não cabe no vão de 200.
+    assert!(matches!(
+        s.editar_movel(
+            m,
+            EdicaoDoMovel::Lote(vec![EdicaoDoMovel::PrateleiraFixa {
+                no: embaixo,
+                altura: mm(250.0)
+            }])
+        )
+        .unwrap_err(),
+        ErroEdicao::ForaDosLimites(_)
+    ));
+    assert_eq!(passos(&s), n);
+    s.editar_movel(
+        m,
+        EdicaoDoMovel::Lote(vec![
+            EdicaoDoMovel::DistribuirIgual { no: embaixo },
+            EdicaoDoMovel::PrateleiraFixa {
+                no: embaixo,
+                altura: mm(250.0),
+            },
+        ]),
+    )
+    .unwrap();
+    assert_eq!(passos(&s), n + 1);
+    assert_eq!(caixas(&s, m, Papel::PrateleiraFixa, 0).len(), 1);
+    // E ao contrário: a segunda é recusada contra o vão que a primeira deixou (sem espaço para
+    // 100 livres a mais), sem mudar nada.
+    let antes = s.projeto().clone();
+    let (_, partes) = divisao(&receita(&s, m));
+    let e = s
+        .editar_movel(
+            m,
+            EdicaoDoMovel::Lote(vec![
+                EdicaoDoMovel::TamanhoDaParte {
+                    no: partes[1].1,
+                    tamanho: Tamanho::Fixo(mm(100.0)),
+                },
+                EdicaoDoMovel::PrateleiraFixa {
+                    no: partes[1].1,
+                    altura: mm(250.0),
+                },
+            ]),
+        )
+        .unwrap_err();
+    assert!(matches!(e, ErroEdicao::ForaDosLimites(_)), "{e:?}");
+    assert_eq!(*s.projeto(), antes);
+}
+
+// ------------------------------------------------------------------ prateleira sobre prateleira (I3)
+
+#[test]
+fn prateleira_sobre_outra_fixa_e_recusada_e_o_fantasma_fica_vermelho() {
+    let (mut s, m) = editando(FerramentaDaElevacao::Prateleira);
+    let v = vaos(&mut s).remove(0);
+    s.mover_na_elevacao(Some(centro(&v)), 0.0);
+    s.aplicar_campo_da_elevacao(Lado::Primeiro, "300").unwrap();
+    let n = passos(&s);
+    let antes = s.projeto().clone();
+    assert_eq!(caixas(&s, m, Papel::PrateleiraFixa, 0).len(), 1);
+    // A prateleira existente ocupa de 300 a 318 (a chapa de 18).
+    let v = vaos(&mut s).remove(0);
+    for (livre, vermelho) in [
+        (300.0, true),
+        (305.0, true),
+        (290.0, true),
+        (318.0, true),
+        (327.0, true),  // folga de 9 mm por cima
+        (273.0, true),  // folga de 9 mm por baixo
+        (328.0, false), // 10 mm: vale
+        (272.0, false),
+    ] {
+        // O cursor no meio da chapa: livre + 9.
+        s.mover_na_elevacao(Some((v.min.0 + 100.0, v.min.1 + livre + 9.0)), 0.0);
+        let fantasma = s.realce_de_insercao().fantasma.unwrap();
+        assert_eq!(fantasma.valido, !vermelho, "{livre}");
+        let campos = s.campos_da_elevacao().unwrap();
+        assert_eq!(campos.valido, !vermelho, "{livre}");
+        if vermelho {
+            assert!(
+                campos.dica.contains("prateleira fixa do nó"),
+                "{}",
+                campos.dica
+            );
+            // O clique é recusado com a mesma frase e nada muda.
+            s.clicar_na_elevacao(
+                (v.min.0 + 100.0, v.min.1 + livre + 9.0),
+                0.0,
+                Modificadores::default(),
+            );
+            assert!(
+                s.mensagem().contains("prateleira fixa do nó"),
+                "{}",
+                s.mensagem()
+            );
+            assert_eq!(*s.projeto(), antes, "{livre}");
+            assert_eq!(passos(&s), n);
+        }
+    }
+    // O campo digitado também: 305 livres cruza; 400 vale.
+    s.mover_na_elevacao(Some(centro(&v)), 0.0);
+    let e = s
+        .aplicar_campo_da_elevacao(Lado::Primeiro, "305")
+        .unwrap_err();
+    assert!(matches!(e, ErroEdicao::ForaDosLimites(_)), "{e:?}");
+    assert_eq!(*s.projeto(), antes);
+    s.aplicar_campo_da_elevacao(Lado::Primeiro, "400").unwrap();
+    assert_eq!(caixas(&s, m, Papel::PrateleiraFixa, 0).len(), 2);
+}
+
+#[test]
+fn prateleira_sobre_outra_dentro_de_um_lote_recusa_o_lote_inteiro() {
+    let (mut s, m, v) = com_dois_vaos(FerramentaDaElevacao::Prateleira);
+    // Uma prateleira fixa no vão da esquerda, a 300 livres.
+    s.editar_movel(
+        m,
+        EdicaoDoMovel::PrateleiraFixa {
+            no: v[0].no,
+            altura: mm(300.0),
+        },
+    )
+    .unwrap();
+    let v = vaos(&mut s);
+    for x in &v {
+        s.mover_na_elevacao(Some(centro(x)), 0.0);
+        s.clicar_na_elevacao(centro(x), 0.0, CTRL);
+    }
+    s.digitar_na_elevacao(Lado::Primeiro, "305").unwrap();
+    let antes = s.projeto().clone();
+    let n = passos(&s);
+    let e = s.aplicar_as_selecionadas_da_elevacao().unwrap_err();
+    assert!(matches!(e, ErroEdicao::ForaDosLimites(_)), "{e:?}");
+    assert!(e.to_string().contains("vão escolhido 1 de 2"), "{e}");
+    assert!(e.to_string().contains("prateleira fixa do nó"), "{e}");
+    assert_eq!(*s.projeto(), antes, "nem no vão que aceitaria");
+    assert_eq!(passos(&s), n);
+    // Direto, sem passar pela elevação: o lote também confere.
+    let e = s
+        .editar_movel(
+            m,
+            EdicaoDoMovel::Lote(vec![EdicaoDoMovel::PrateleiraFixa {
+                no: v[0].no,
+                altura: mm(305.0),
+            }]),
+        )
+        .unwrap_err();
+    assert!(matches!(e, ErroEdicao::ForaDosLimites(_)), "{e:?}");
+}
+
+// ------------------------------------------------------------------ o outro eixo (I4)
+
+#[test]
+fn vao_estreito_ou_baixo_demais_recusa_a_chapa_no_outro_eixo() {
+    let (mut s, m) = editando(FerramentaDaElevacao::Selecionar);
+    // Um vão de 20 mm de largura (a esquerda da divisória vertical).
+    s.editar_movel(
+        m,
+        EdicaoDoMovel::DividirVaoEm {
+            no: 0,
+            sentido: Sentido::Vertical,
+            parte_fixa: mm(20.0),
+        },
+    )
+    .unwrap();
+    let (_, partes) = divisao(&receita(&s, m));
+    let estreito = partes[0].1;
+    let antes = s.projeto().clone();
+    let n = passos(&s);
+    assert_eq!(
+        geo(&s, m, estreito).x.1 - geo(&s, m, estreito).x.0,
+        mm(20.0)
+    );
+    // Prateleira e horizontal: a chapa teria 20 mm de comprimento. Pela edição direta, em lote
+    // e pela elevação.
+    let diretas = [
+        EdicaoDoMovel::DividirVaoEm {
+            no: estreito,
+            sentido: Sentido::Horizontal,
+            parte_fixa: mm(300.0),
+        },
+        EdicaoDoMovel::Lote(vec![EdicaoDoMovel::PrateleiraFixa {
+            no: estreito,
+            altura: mm(300.0),
+        }]),
+        EdicaoDoMovel::Lote(vec![EdicaoDoMovel::DividirVaoEm {
+            no: estreito,
+            sentido: Sentido::Horizontal,
+            parte_fixa: mm(300.0),
+        }]),
+    ];
+    for e in diretas {
+        let erro = s.editar_movel(m, e.clone()).unwrap_err();
+        assert!(
+            matches!(erro, ErroEdicao::ForaDosLimites(_)),
+            "{e:?}: {erro:?}"
+        );
+        let frase = erro.to_string();
+        assert!(
+            frase.contains("20 mm de largura") && frase.contains("50 mm"),
+            "{frase}"
+        );
+        assert_eq!(*s.projeto(), antes);
+        assert_eq!(passos(&s), n);
+    }
+    for f in [
+        FerramentaDaElevacao::Prateleira,
+        FerramentaDaElevacao::Horizontal,
+    ] {
+        assert!(s.escolher_ferramenta_da_elevacao(f));
+        let v = vaos(&mut s).into_iter().find(|x| x.no == estreito).unwrap();
+        s.mover_na_elevacao(Some(centro(&v)), 0.0);
+        assert!(!s.realce_de_insercao().fantasma.unwrap().valido, "{f:?}");
+        s.clicar_na_elevacao(centro(&v), 0.0, Modificadores::default());
+        assert!(
+            s.mensagem().contains("20 mm de largura"),
+            "{}",
+            s.mensagem()
+        );
+        assert_eq!(*s.projeto(), antes);
+    }
+    // Vão baixo demais para a divisória vertical: 30 mm de altura.
+    let (mut s, m, _) = com_balcao();
+    s.editar_movel(
+        m,
+        EdicaoDoMovel::DividirVaoEm {
+            no: 0,
+            sentido: Sentido::Horizontal,
+            parte_fixa: mm(30.0),
+        },
+    )
+    .unwrap();
+    let (_, partes) = divisao(&receita(&s, m));
+    let antes = s.projeto().clone();
+    let erro = s
+        .editar_movel(
+            m,
+            EdicaoDoMovel::DividirVaoEm {
+                no: partes[1].1,
+                sentido: Sentido::Vertical,
+                parte_fixa: mm(200.0),
+            },
+        )
+        .unwrap_err();
+    assert!(erro.to_string().contains("30 mm de altura"), "{erro}");
+    assert_eq!(*s.projeto(), antes);
+}
+
+// ------------------------------------------------------------------ medida arredondada e frases (N4)
+
+#[test]
+fn a_posicao_e_conferida_depois_de_arredondar_a_0_1_mm() {
+    // 9,96 mm arredonda a 10 mm (o limite) e vale; 9,94 arredonda a 9,9 e não.
+    let (mut s, m, _) = com_balcao();
+    let antes = s.projeto().clone();
+    let e = s
+        .editar_movel(
+            m,
+            EdicaoDoMovel::DividirVaoEm {
+                no: 0,
+                sentido: Sentido::Vertical,
+                parte_fixa: mm(9.94),
+            },
+        )
+        .unwrap_err();
+    assert!(matches!(e, ErroEdicao::ForaDosLimites(_)), "{e:?}");
+    assert!(e.to_string().contains("9,9 mm"), "{e}");
+    assert_eq!(*s.projeto(), antes);
+    s.editar_movel(
+        m,
+        EdicaoDoMovel::DividirVaoEm {
+            no: 0,
+            sentido: Sentido::Vertical,
+            parte_fixa: mm(9.96),
+        },
+    )
+    .unwrap();
+    let (_, partes) = divisao(&receita(&s, m));
+    assert_eq!(partes[0].0, Tamanho::Fixo(mm(10.0)));
+}
+
+#[test]
+fn numero_absurdo_nos_campos_vira_frase_de_fora_do_vao() {
+    let (mut s, _) = editando(FerramentaDaElevacao::Prateleira);
+    let v = vaos(&mut s).remove(0);
+    s.mover_na_elevacao(Some(centro(&v)), 0.0);
+    for lado in [Lado::Primeiro, Lado::Segundo] {
+        let e = s.aplicar_campo_da_elevacao(lado, "2147483").unwrap_err();
+        let frase = e.to_string();
+        assert!(frase.contains("fora do vão"), "{frase}");
+        assert!(
+            !frase.contains("2146") && !frase.contains("2147"),
+            "{frase}"
+        );
+    }
+}
+
+// ------------------------------------------------------------------ lote: onde ficam as divisórias (N6)
+
+#[test]
+fn o_lote_poe_cada_divisoria_na_posicao_pedida_com_chapas_de_15_18_e_25() {
+    for (caixa, e) in [("MDF-B15", 15.0), ("MDF-B18", 18.0), ("MDF-B25", 25.0)] {
+        for ferramenta in [
+            FerramentaDaElevacao::Horizontal,
+            FerramentaDaElevacao::Vertical,
+        ] {
+            // O balcão dividido em dois vãos lado a lado, cada um com 150 livres na medida.
+            let (mut s, m, _) = com_balcao_de(caixa);
+            s.editar_movel(m, EdicaoDoMovel::RemoverItem { no: 1 })
+                .unwrap();
+            s.editar_movel(
+                m,
+                EdicaoDoMovel::DividirVao {
+                    no: 0,
+                    sentido: Sentido::Vertical,
+                    partes: 2,
+                },
+            )
+            .unwrap();
+            assert!(s.entrar_na_edicao_do_movel());
+            assert!(s.escolher_ferramenta_da_elevacao(ferramenta));
+            let v = vaos(&mut s);
+            assert_eq!(v.len(), 2);
+            let geos: Vec<_> = v.iter().map(|x| geo(&s, m, x.no)).collect();
+            let divisorias_antes = caixas(&s, m, Papel::Divisoria, 0).len();
+            let n = passos(&s);
+            for x in &v {
+                s.mover_na_elevacao(Some(centro(x)), 0.0);
+                s.clicar_na_elevacao(centro(x), 0.0, CTRL);
+            }
+            s.digitar_na_elevacao(Lado::Primeiro, "150").unwrap();
+            let r = s.aplicar_as_selecionadas_da_elevacao().unwrap();
+            assert!(r.pendencias().is_empty(), "{caixa}: {:?}", r.pendencias());
+            assert_eq!(passos(&s), n + 1, "{caixa} {ferramenta:?}");
+            // As novas divisórias (todas menos a que já havia) estão onde o campo disse, a
+            // partir do piso (ou da lateral) de cada vão, com a espessura da chapa.
+            let todas = caixas(&s, m, Papel::Divisoria, 0);
+            assert_eq!(todas.len(), divisorias_antes + 2, "{caixa} {ferramenta:?}");
+            for g in &geos {
+                let (inicio, eixo) = if ferramenta == FerramentaDaElevacao::Vertical {
+                    (g.x.0.mm() + 150.0, 0)
+                } else {
+                    (g.z.0.mm() + 150.0, 2)
+                };
+                let achada = todas
+                    .iter()
+                    .find(|(min, _)| {
+                        min[eixo] == inicio && min[0] >= g.x.0.mm() - 0.01 && min[0] <= g.x.1.mm()
+                    })
+                    .unwrap_or_else(|| {
+                        panic!("{caixa} {ferramenta:?}: sem divisória em {inicio}: {todas:?}")
+                    });
+                assert_eq!(achada.1[eixo], inicio + e, "{caixa} {ferramenta:?}");
+            }
+        }
+    }
 }

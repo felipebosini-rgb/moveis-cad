@@ -726,6 +726,7 @@ mod testes {
             largura: m(x.1 - x.0),
             altura: m(z.1 - z.0),
             espessura: m(18.0),
+            itens: Default::default(),
         }
     }
 

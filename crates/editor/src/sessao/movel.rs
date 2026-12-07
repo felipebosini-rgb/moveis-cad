@@ -18,11 +18,13 @@ use modelo::{
 };
 
 use super::Sessao;
-use crate::edicao_movel::insercao::{FerramentaDaElevacao, conferir_posicao};
+use crate::edicao_movel::insercao::{
+    FerramentaDaElevacao, ItensDoVao, VaoNaElevacao, conferir_posicao,
+};
 use crate::limites::LimitesDaCaixa;
 use crate::movel::{
     EdicaoDoMovel, ErroEdicao, ParametrosDoMovel, PedidoDeInsercao, PontoDePartida,
-    ResultadoDaEdicao, altura_dos_pes, aplicar, frentes_do_gaveteiro, parametros,
+    ResultadoDaEdicao, altura_dos_pes, aplicar, frentes_do_gaveteiro, itens_do_vao, parametros,
     parametros_do_trecho, trecho_do_vao,
 };
 use crate::selecao::Item;
@@ -150,12 +152,10 @@ impl Sessao {
             novo.nome = nome.trim().to_owned();
         } else {
             let receita = novo.receita.as_mut().ok_or(ErroEdicao::MovelLivre)?;
+            // Dentro dela, a posição das divisórias e das prateleiras da elevação é conferida
+            // contra os vãos que o motor calcula **antes de cada edição** (a de um lote vê o que
+            // as anteriores fizeram).
             self.aplicar_na_receita(receita, edicao)?;
-            // A posição das divisórias e das prateleiras da elevação, contra os vãos que o
-            // motor calcula **antes** da edição.
-            if let Some(antes) = &atual.receita {
-                self.conferir_posicoes_dos_vaos(antes, edicao)?;
-            }
             // As medidas digitadas respeitam o mínimo e a chapa (F8); só o que a edição muda.
             let digitadas = match edicao {
                 EdicaoDoMovel::Dimensoes {
@@ -223,9 +223,10 @@ impl Sessao {
         Ok(ResultadoDaEdicao { resumo })
     }
 
-    /// Aplica a edição à receita. O lote vai edição por edição numa cópia, cada uma com a
-    /// espessura da chapa da caixa do **trecho do vão dela** (a que só a prateleira fixa usa),
-    /// e o erro de qualquer uma joga a cópia fora: a receita fica como estava.
+    /// Aplica a edição à receita. O lote (só de edições de vão, [`EdicaoDoMovel::e_de_vao`]) vai
+    /// edição por edição numa cópia, cada uma com a espessura da chapa da caixa do **trecho do
+    /// vão dela** (a que a prateleira fixa e a divisória usam), e o erro de qualquer uma joga a
+    /// cópia fora: a receita fica como estava.
     fn aplicar_na_receita(
         &self,
         receita: &mut Receita,
@@ -235,57 +236,77 @@ impl Sessao {
             if edicoes.is_empty() {
                 return Err(ErroEdicao::MedidaInvalida("o lote não tem nenhuma edição"));
             }
+            // Antes de tocar em qualquer coisa: as conferências de cada tipo de edição olham
+            // só a edição de cima, então o lote não pode ser um caminho para pulá-las.
+            if let Some(posicao) = edicao.primeira_fora_do_lote() {
+                return Err(ErroEdicao::LoteSoDeVaos { posicao });
+            }
             let mut copia = receita.clone();
             for e in edicoes {
-                self.aplicar_na_receita(&mut copia, e)?;
+                self.aplicar_uma_edicao(&mut copia, e, true)?;
             }
             *receita = copia;
             return Ok(());
         }
-        // A espessura que só a prateleira fixa usa: a da chapa da caixa do trecho do vão.
-        let trecho_da_prateleira = match edicao {
-            EdicaoDoMovel::PrateleiraFixa { no, .. } => trecho_do_vao(receita, *no),
+        self.aplicar_uma_edicao(receita, edicao, false)
+    }
+
+    /// Uma edição que não é lote. `em_lote`: ela vem de dentro de um lote (a prateleira fixa
+    /// avulsa mantém o que sempre fez, o painel do móvel confia na pendência do motor; a da
+    /// elevação é conferida antes de pedir a edição e, em lote, aqui).
+    fn aplicar_uma_edicao(
+        &self,
+        receita: &mut Receita,
+        edicao: &EdicaoDoMovel,
+        em_lote: bool,
+    ) -> Result<(), ErroEdicao> {
+        // A espessura que a prateleira fixa e a divisória usam: a da chapa da caixa do trecho
+        // do vão.
+        let trecho_do_vao_da_edicao = match edicao {
+            EdicaoDoMovel::PrateleiraFixa { no, .. } | EdicaoDoMovel::DividirVaoEm { no, .. } => {
+                trecho_do_vao(receita, *no)
+            }
             _ => None,
         };
         let espessura = receita
-            .trecho(trecho_da_prateleira.unwrap_or(0))
+            .trecho(trecho_do_vao_da_edicao.unwrap_or(0))
             .and_then(|t| self.projeto.obter(t.caixa.material_caixa))
             .and_then(Material::espessura)
             .unwrap_or(Medida::ZERO);
-        aplicar(receita, edicao, espessura)
+        // A posição é conferida contra os vãos de **antes** da edição.
+        let posicao = posicao_da_edicao(edicao, em_lote);
+        let antes = posicao.is_some().then(|| receita.clone());
+        aplicar(receita, edicao, espessura)?;
+        if let (Some(antes), Some((no, ferramenta, primeira))) = (antes, posicao) {
+            self.conferir_a_posicao(&antes, no, ferramenta, primeira)?;
+        }
+        Ok(())
     }
 
-    /// A posição de cada divisória em posição dada ([`EdicaoDoMovel::DividirVaoEm`]) e de cada
-    /// prateleira fixa **dentro de um lote** respeita os limites do vão onde cai? Os vãos são os
-    /// que o motor calcula para a receita de `antes` (a edição ainda não aplicada). O vão que o
-    /// motor não posiciona (ou que só nasce no meio do lote) fica sem conferir aqui: a
-    /// existência dele já foi conferida ao aplicar, e o resto o motor relata como pendência. A
-    /// prateleira fixa **avulsa** mantém o que sempre fez (o painel do móvel confia na
-    /// pendência); a elevação confere a dela antes de pedir a edição.
-    fn conferir_posicoes_dos_vaos(
+    /// A posição da divisória ou da prateleira respeita os limites do vão `no` onde cai? O vão
+    /// é o que o motor calcula para a receita de `antes` (a edição ainda não aplicada); o que o
+    /// motor não posiciona (ou só nasce no meio do lote) fica sem conferir aqui: a existência
+    /// dele já foi conferida ao aplicar, e o resto o motor relata como pendência.
+    fn conferir_a_posicao(
         &self,
         antes: &Receita,
-        edicao: &EdicaoDoMovel,
+        no: u32,
+        ferramenta: FerramentaDaElevacao,
+        primeira: Medida,
     ) -> Result<(), ErroEdicao> {
-        let mut posicoes = Vec::new();
-        colher_posicoes(edicao, false, &mut posicoes);
-        if posicoes.is_empty() {
-            return Ok(());
-        }
         let Ok(geometrias) = chapas::geometria_dos_vaos(antes, &self.projeto) else {
             return Ok(());
         };
-        for (no, ferramenta, primeira) in posicoes {
-            let Some(g) = geometrias.iter().find(|g| g.no == no && g.livre) else {
-                continue;
-            };
-            let extensao = match ferramenta {
-                FerramentaDaElevacao::Vertical => g.x.1 - g.x.0,
-                _ => g.z.1 - g.z.0,
-            };
-            conferir_posicao(ferramenta, extensao, g.espessura, primeira)?;
-        }
-        Ok(())
+        let Some(g) = geometrias.iter().find(|g| g.no == no && g.livre) else {
+            return Ok(());
+        };
+        let itens = ItensDoVao::dos_itens(itens_do_vao(antes, no), g.espessura);
+        let Some(vao) = VaoNaElevacao::da_geometria(g, (0.0, 0.0), itens) else {
+            return Err(ErroEdicao::ForaDosLimites(format!(
+                "o vão {no} não tem espaço livre para uma chapa"
+            )));
+        };
+        conferir_posicao(ferramenta, &vao, primeira)
     }
 
     /// A corrediça telescópica que o projeto já tem (a que o botão "Gaveteiro" do painel usa):
@@ -857,38 +878,41 @@ impl Sessao {
 /// que o topo fica apoiada nele (como na inserção, `PontoDePartida::altura_de_instalacao`).
 /// Vale na mesma troca da receita, então o desfazer é um passo só. Móvel que não é assim, ou
 /// que está inclinado, não muda de lugar.
-/// As posições que a edição pede e os limites conferem: `(vão, ferramenta, medida livre abaixo
-/// ou à esquerda)`. A prateleira fixa só entra se está num lote.
-fn colher_posicoes(
+/// A posição que a edição pede e os limites conferem: `(vão, ferramenta, medida livre abaixo ou
+/// à esquerda)`, **arredondada a 0,1 mm** (o que o motor gera, e a que se confere). Só a divisória
+/// em posição dada e a prateleira fixa **dentro de um lote** entram.
+fn posicao_da_edicao(
     edicao: &EdicaoDoMovel,
     em_lote: bool,
-    saida: &mut Vec<(u32, FerramentaDaElevacao, Medida)>,
-) {
+) -> Option<(u32, FerramentaDaElevacao, Medida)> {
     match edicao {
         EdicaoDoMovel::DividirVaoEm {
             no,
             sentido,
             parte_fixa,
-        } => saida.push((
+        } => Some((
             *no,
             match sentido {
                 Sentido::Vertical => FerramentaDaElevacao::Vertical,
                 Sentido::Horizontal => FerramentaDaElevacao::Horizontal,
             },
-            *parte_fixa,
+            parte_fixa.arredondar_decimo(),
         )),
-        EdicaoDoMovel::PrateleiraFixa { no, altura } if em_lote => {
-            saida.push((*no, FerramentaDaElevacao::Prateleira, *altura));
-        }
-        EdicaoDoMovel::Lote(edicoes) => {
-            for e in edicoes {
-                colher_posicoes(e, true, saida);
-            }
-        }
-        _ => {}
+        EdicaoDoMovel::PrateleiraFixa { no, altura } if em_lote => Some((
+            *no,
+            FerramentaDaElevacao::Prateleira,
+            altura.arredondar_decimo(),
+        )),
+        _ => None,
     }
 }
 
+/// O aéreo basculante (suspenso, com frente basculante) fica preso na parede pelo topo: ao
+/// mudar a altura da caixa, o topo fica onde estava e a base desce ou sobe (350 → 400 a
+/// topo de 2200: a base vai de 1850 para 1800). A base nunca passa do piso: uma caixa mais alta
+/// que o topo fica apoiada nele (como na inserção, `PontoDePartida::altura_de_instalacao`).
+/// Vale na mesma troca da receita, então o desfazer é um passo só. Móvel que não é assim, ou
+/// que está inclinado, não muda de lugar.
 fn manter_o_topo_do_aereo_basculante(atual: &Movel, novo: &mut Movel) {
     let (Some(antes), Some(depois)) = (&atual.receita, &novo.receita) else {
         return;

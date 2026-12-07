@@ -15,11 +15,12 @@ use modelo::Medida;
 
 use super::Sessao;
 use crate::edicao_movel::insercao::{
-    CamposDaElevacao, Entrada, FerramentaDaElevacao, Lado, RealceDeInsercao, VaoNaElevacao, vao_sob,
+    CamposDaElevacao, Entrada, FerramentaDaElevacao, ItensDoVao, Lado, RealceDeInsercao,
+    VaoNaElevacao, vao_sob,
 };
 use crate::medida::ler_medida;
 use crate::mouse::Modificadores;
-use crate::movel::{EdicaoDoMovel, ErroEdicao, ResultadoDaEdicao};
+use crate::movel::{EdicaoDoMovel, ErroEdicao, ResultadoDaEdicao, itens_do_vao};
 
 /// O texto digitado num campo como medida: mm arredondados a 0,1 mm (a do motor), para o campo
 /// mostrar o mesmo que a peça vai ter.
@@ -83,6 +84,7 @@ impl Sessao {
             &geometrias,
             chave.2,
             frontal.origem,
+            |no, espessura| ItensDoVao::dos_itens(itens_do_vao(receita, no), espessura),
         ));
         self.vaos_em_cache = Some((chave, Arc::clone(&vaos)));
         Some(vaos)

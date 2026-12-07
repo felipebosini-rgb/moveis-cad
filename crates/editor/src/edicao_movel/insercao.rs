@@ -15,15 +15,29 @@
 //! **à direita**) é o que sobra: `extensão - espessura - primeira`. O cursor fica no **meio** da
 //! chapa-fantasma, e a medida do clique é arredondada a 1 mm.
 //!
+//! # Limitação conhecida: ajustes manuais e motor defasado
+//!
+//! Os vãos são os que o motor calcula **da receita** (passo 1 do cálculo, em
+//! [`chapas::geometria_dos_vaos`]): os ajustes manuais do móvel (deslocar uma chapa, trocar o
+//! material de uma peça) e o móvel gerado por uma versão antiga do motor não entram na conta.
+//! Se a pessoa deslocou à mão uma chapa que fecha o vão, o vão desenhado e a medida "Abaixo"
+//! são os do motor, não os da chapa ajustada; a peça nova sai onde o campo diz **em relação ao
+//! vão do motor**, que é por onde o motor posiciona a peça. Corrigir pede aplicar os ajustes à
+//! geometria dos vãos (e decidir o que fazer com a chapa que o ajuste tirou do lugar), o que é
+//! mais que um ajuste pontual: fica como pendência conhecida.
+//!
 //! # Limites
 //!
 //! Cada lado da chapa precisa de pelo menos [`FOLGA_MINIMA`] livres, e o vão precisa caber os
-//! dois lados e a chapa. Fora disso a ação é recusada com uma frase que diz a medida, o
+//! dois lados e a chapa; no outro eixo o vão precisa de [`MEDIDA_MINIMA`]; a chapa não cruza
+//! nem chega a menos de [`FOLGA_MINIMA`] de uma prateleira fixa do vão, e a divisória não
+//! divide vão com gaveteiro. Fora disso a ação é recusada com uma frase que diz a medida, o
 //! limite e a faixa que vale ([`conferir_posicao`]), sem mudar nada.
 
 use chapas::GeometriaDoVao;
-use modelo::{Medida, Sentido};
+use modelo::{Item, Medida, Sentido, Tamanho};
 
+use crate::limites::MEDIDA_MINIMA;
 use crate::movel::ErroEdicao;
 
 /// A folga mínima, livre, de cada lado de uma divisória ou prateleira nova: 10 mm. (Decisão de
@@ -167,24 +181,159 @@ pub fn texto_da_medida(m: Medida) -> String {
     t.replace('.', ",")
 }
 
-/// A posição de uma peça nova é válida? `extensao` é a largura (vertical) ou a altura
-/// (horizontal e prateleira) do vão livre, `espessura` a da chapa da caixa e `primeira` a
-/// medida livre abaixo ou à esquerda. A recusa é [`ErroEdicao::ForaDosLimites`], com a frase.
-/// As outras ferramentas não têm posição e passam.
+/// Uma prateleira fixa do vão: o número de nó e a faixa de altura que ela ocupa, medida do piso
+/// do vão (`base` é a face de baixo e `topo` a de cima).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PrateleiraNoVao {
+    pub no: u32,
+    pub base: Medida,
+    pub topo: Medida,
+}
+
+/// O que o vão tem dentro e importa para pôr uma chapa nele: as prateleiras fixas (onde estão),
+/// uma fixa **proporcional** (cuja posição depende das outras e só o motor sabe) e o gaveteiro
+/// (que ocupa o vão inteiro).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ItensDoVao {
+    pub prateleiras_fixas: Vec<PrateleiraNoVao>,
+    /// O nó de uma prateleira fixa de altura proporcional, se há.
+    pub fixa_proporcional: Option<u32>,
+    pub gaveteiro: bool,
+}
+
+impl ItensDoVao {
+    /// Lê os itens de um vão livre, para uma caixa de chapa de `espessura`. A altura das
+    /// prateleiras é arredondada a 0,1 mm, como o motor faz.
+    pub fn dos_itens(itens: &[Item], espessura: Medida) -> Self {
+        let mut r = ItensDoVao::default();
+        for i in itens {
+            match i {
+                Item::PrateleiraFixa {
+                    no,
+                    altura: Tamanho::Fixo(h),
+                } => {
+                    let topo = h.arredondar_decimo();
+                    r.prateleiras_fixas.push(PrateleiraNoVao {
+                        no: *no,
+                        base: topo - espessura,
+                        topo,
+                    });
+                }
+                Item::PrateleiraFixa {
+                    no,
+                    altura: Tamanho::Proporcao(_),
+                } => {
+                    r.fixa_proporcional.get_or_insert(*no);
+                }
+                Item::Gaveteiro { .. } => r.gaveteiro = true,
+                Item::PrateleirasRegulaveis { .. } => {}
+            }
+        }
+        r
+    }
+}
+
+/// Quanto a chapa passaria do vão, para uma frase: número absurdo (digitado sem querer) vira
+/// "mais de 99999 mm" em vez de uma conta de sete dígitos.
+fn excesso_para_frase(excesso: Medida) -> String {
+    if excesso.mm() > 99_999.0 {
+        "mais de 99999 mm".to_owned()
+    } else {
+        excesso.to_string()
+    }
+}
+
+/// A chapa nova (de `espessura`, com a face de baixo a `primeira` do piso do vão `no`) deixa
+/// pelo menos [`FOLGA_MINIMA`] de cada prateleira fixa do vão? Sobreposição ou folga menor é
+/// recusada com a frase. `peca` é "a divisória" ou "a prateleira". Uma prateleira fixa
+/// proporcional também recusa: a posição dela só o motor sabe, e a conta não se confere. É a
+/// mesma conferência que a divisória horizontal faz ao distribuir as prateleiras do vão pelas
+/// duas partes (ver [`crate::movel::aplicar`]) e que a peça-fantasma usa para ficar vermelha.
+pub(crate) fn conferir_contra_as_prateleiras(
+    no: u32,
+    peca: &str,
+    primeira: Medida,
+    espessura: Medida,
+    itens: &ItensDoVao,
+) -> Result<(), ErroEdicao> {
+    if itens.fixa_proporcional.is_some() {
+        return Err(ErroEdicao::VaoOcupado {
+            no,
+            motivo: "tem prateleira fixa de altura proporcional, que não dá para conferir; \
+                     dê uma altura fixa a ela antes",
+        });
+    }
+    let (base, topo) = (primeira, primeira + espessura);
+    for p in &itens.prateleiras_fixas {
+        // Folga entre as duas faixas: positiva com espaço entre elas, negativa se se cruzam.
+        let folga = if topo <= p.base {
+            p.base - topo
+        } else if p.topo <= base {
+            base - p.topo
+        } else {
+            let sobra = topo.min(p.topo) - base.max(p.base);
+            Medida::ZERO - sobra
+        };
+        if folga < FOLGA_MINIMA {
+            let livre = p.base;
+            return Err(ErroEdicao::ForaDosLimites(if folga <= Medida::ZERO {
+                format!(
+                    "{peca} nessa posição cortaria a prateleira fixa do nó {} (vão livre de \
+                     {livre} embaixo dela); mude a posição ou a altura da prateleira",
+                    p.no
+                )
+            } else {
+                format!(
+                    "{peca} nessa posição ficaria a só {folga} da prateleira fixa do nó {} \
+                     (vão livre de {livre} embaixo dela): o mínimo é {FOLGA_MINIMA}; mude a \
+                     posição ou a altura da prateleira",
+                    p.no
+                )
+            }));
+        }
+    }
+    Ok(())
+}
+
+/// A posição de uma peça nova é válida neste vão? A medida é a `primeira` livre abaixo ou à
+/// esquerda (ver o início do módulo). A recusa é um [`ErroEdicao`] com a frase, e confere:
+///
+/// - o **gaveteiro** (a divisória não divide um vão que o gaveteiro ocupa inteiro);
+/// - o **eixo da medida**: a extensão do vão (largura na vertical, altura nas outras) precisa
+///   caber a chapa e as duas folgas, e cada lado fica com [`FOLGA_MINIMA`] pelo menos;
+/// - o **outro eixo**: a chapa tem o comprimento do vão no outro sentido, que precisa ser pelo
+///   menos [`MEDIDA_MINIMA`] (os 50 mm do limite da caixa), senão a ferragem não cabe;
+/// - as **prateleiras fixas** do vão (divisória horizontal e prateleira): a chapa nova não as
+///   corta nem fica a menos de [`FOLGA_MINIMA`] delas.
+///
+/// As ferramentas sem posição (Selecionar, Distribuir) passam.
 pub fn conferir_posicao(
     ferramenta: FerramentaDaElevacao,
-    extensao: Medida,
-    espessura: Medida,
+    vao: &VaoNaElevacao,
     primeira: Medida,
 ) -> Result<(), ErroEdicao> {
     let Some((rotulo_1, rotulo_2)) = ferramenta.rotulos() else {
         return Ok(());
     };
-    let (dimensao, peca, item) = match ferramenta {
-        FerramentaDaElevacao::Vertical => ("de largura", "a divisória", "divisória"),
-        FerramentaDaElevacao::Prateleira => ("de altura", "a prateleira", "prateleira"),
-        _ => ("de altura", "a divisória", "divisória"),
+    let (dimensao, outra_dimensao, peca, item) = match ferramenta {
+        FerramentaDaElevacao::Vertical => ("de largura", "de altura", "a divisória", "divisória"),
+        FerramentaDaElevacao::Prateleira => {
+            ("de altura", "de largura", "a prateleira", "prateleira")
+        }
+        _ => ("de altura", "de largura", "a divisória", "divisória"),
     };
+    let (extensao, outro_eixo) = if ferramenta == FerramentaDaElevacao::Vertical {
+        (vao.largura, vao.altura)
+    } else {
+        (vao.altura, vao.largura)
+    };
+    let espessura = vao.espessura;
+    if ferramenta.sentido().is_some() && vao.itens.gaveteiro {
+        return Err(ErroEdicao::VaoOcupado {
+            no: vao.no,
+            motivo: "tem gaveteiro; tire-o antes de dividir",
+        });
+    }
     let menor_vao = FOLGA_MINIMA + FOLGA_MINIMA + espessura;
     if extensao < menor_vao {
         return Err(ErroEdicao::ForaDosLimites(format!(
@@ -192,8 +341,28 @@ pub fn conferir_posicao(
              {espessura} (precisa de pelo menos {menor_vao})"
         )));
     }
+    if outro_eixo < MEDIDA_MINIMA {
+        return Err(ErroEdicao::ForaDosLimites(format!(
+            "o vão tem só {outro_eixo} {outra_dimensao}: pequeno demais para uma {item} (a \
+             medida mínima é {MEDIDA_MINIMA})"
+        )));
+    }
     let segunda = extensao - espessura - primeira;
     let maximo = extensao - espessura - FOLGA_MINIMA;
+    if primeira < Medida::ZERO || segunda < Medida::ZERO {
+        // Fora do vão: o lado que ficou negativo é o que a frase cita, com o quanto passa (a
+        // conta dos dois lados não diz nada útil, e pode ser um número absurdo).
+        let (rotulo, valor) = if primeira < Medida::ZERO {
+            (rotulo_1, primeira)
+        } else {
+            (rotulo_2, segunda)
+        };
+        return Err(ErroEdicao::ForaDosLimites(format!(
+            "{peca} ficaria fora do vão (passaria {} em \"{rotulo}\"); neste vão o campo \
+             \"{rotulo_1}\" vai de {FOLGA_MINIMA} a {maximo}",
+            excesso_para_frase(Medida::ZERO - valor)
+        )));
+    }
     if primeira < FOLGA_MINIMA {
         return Err(ErroEdicao::ForaDosLimites(format!(
             "{peca} deixaria só {primeira} em \"{rotulo_1}\": o mínimo é {FOLGA_MINIMA}; neste vão \
@@ -206,6 +375,9 @@ pub fn conferir_posicao(
              \"{rotulo_2}\": o mínimo é {FOLGA_MINIMA}; neste vão o campo \"{rotulo_1}\" vai de \
              {FOLGA_MINIMA} a {maximo}"
         )));
+    }
+    if ferramenta != FerramentaDaElevacao::Vertical {
+        conferir_contra_as_prateleiras(vao.no, peca, primeira, espessura, &vao.itens)?;
     }
     Ok(())
 }
@@ -227,42 +399,56 @@ pub struct VaoNaElevacao {
     pub altura: Medida,
     /// A espessura da chapa da caixa (a da divisória e a da prateleira).
     pub espessura: Medida,
+    /// O que o vão tem dentro (prateleiras fixas, gaveteiro), para a posição não pôr a chapa
+    /// em cima delas.
+    pub itens: ItensDoVao,
 }
 
 impl VaoNaElevacao {
     /// Os vãos **livres** do trecho `trecho`, com extensão positiva, levados ao desenho pela
     /// `origem` da frontal ([`cad2d::vistas::FrontalDeEdicao::origem`]). Os vãos divididos não
-    /// entram: a elevação só deixa escolher a folha da árvore.
+    /// entram: a elevação só deixa escolher a folha da árvore. `itens_do_vao` diz o que cada
+    /// vão tem dentro (a conta é de quem tem a receita).
     pub fn do_trecho(
         geometrias: &[GeometriaDoVao],
         trecho: usize,
         origem: (f64, f64),
+        itens_do_vao: impl Fn(u32, Medida) -> ItensDoVao,
     ) -> Vec<VaoNaElevacao> {
         geometrias
             .iter()
             .filter(|g| g.livre && g.trecho == trecho)
-            .filter_map(|g| {
-                let largura = g.x.1 - g.x.0;
-                let altura = g.z.1 - g.z.0;
-                if largura <= Medida::ZERO || altura <= Medida::ZERO {
-                    return None;
-                }
-                let min = (g.x.0.mm() - origem.0, g.z.0.mm() - origem.1);
-                let max = (g.x.1.mm() - origem.0, g.z.1.mm() - origem.1);
-                [min.0, min.1, max.0, max.1]
-                    .iter()
-                    .all(|v| v.is_finite())
-                    .then_some(VaoNaElevacao {
-                        no: g.no,
-                        trecho: g.trecho,
-                        min,
-                        max,
-                        largura,
-                        altura,
-                        espessura: g.espessura,
-                    })
-            })
+            .filter_map(|g| Self::da_geometria(g, origem, itens_do_vao(g.no, g.espessura)))
             .collect()
+    }
+
+    /// O vão da geometria do motor, levado ao desenho; `None` se não tem extensão positiva ou
+    /// não cabe em números finitos.
+    pub fn da_geometria(
+        g: &GeometriaDoVao,
+        origem: (f64, f64),
+        itens: ItensDoVao,
+    ) -> Option<VaoNaElevacao> {
+        let largura = g.x.1 - g.x.0;
+        let altura = g.z.1 - g.z.0;
+        if largura <= Medida::ZERO || altura <= Medida::ZERO {
+            return None;
+        }
+        let min = (g.x.0.mm() - origem.0, g.z.0.mm() - origem.1);
+        let max = (g.x.1.mm() - origem.0, g.z.1.mm() - origem.1);
+        [min.0, min.1, max.0, max.1]
+            .iter()
+            .all(|v| v.is_finite())
+            .then_some(VaoNaElevacao {
+                no: g.no,
+                trecho: g.trecho,
+                min,
+                max,
+                largura,
+                altura,
+                espessura: g.espessura,
+                itens,
+            })
     }
 
     /// O retângulo do vão no desenho.
@@ -326,12 +512,7 @@ impl VaoNaElevacao {
         ferramenta: FerramentaDaElevacao,
         primeira: Medida,
     ) -> Result<(), ErroEdicao> {
-        conferir_posicao(
-            ferramenta,
-            self.extensao(ferramenta),
-            self.espessura,
-            primeira,
-        )
+        conferir_posicao(ferramenta, self, primeira)
     }
 
     /// O retângulo da chapa-fantasma no desenho, com `primeira` livres abaixo ou à esquerda.
@@ -433,6 +614,24 @@ mod testes {
         Medida::de_mm(v).unwrap()
     }
 
+    fn sem_itens(_: u32, _: Medida) -> ItensDoVao {
+        ItensDoVao::default()
+    }
+
+    /// Um vão de `largura` x `altura` com a chapa de `e`, para conferir posições.
+    fn espaco(largura: f64, altura: f64, e: f64, itens: ItensDoVao) -> VaoNaElevacao {
+        let g = GeometriaDoVao {
+            no: 7,
+            trecho: 0,
+            livre: true,
+            x: (mm(0.0), mm(largura)),
+            y: (mm(0.0), mm(500.0)),
+            z: (mm(0.0), mm(altura)),
+            espessura: mm(e),
+        };
+        VaoNaElevacao::da_geometria(&g, (0.0, 0.0), itens).unwrap()
+    }
+
     fn geo(no: u32, trecho: usize, livre: bool, x: (f64, f64), z: (f64, f64)) -> GeometriaDoVao {
         GeometriaDoVao {
             no,
@@ -448,7 +647,7 @@ mod testes {
     /// Um vão de 600 x 700 mm com o canto no desenho em (18, 100).
     fn vao() -> VaoNaElevacao {
         let g = [geo(7, 0, true, (118.0, 718.0), (200.0, 900.0))];
-        VaoNaElevacao::do_trecho(&g, 0, (100.0, 100.0)).remove(0)
+        VaoNaElevacao::do_trecho(&g, 0, (100.0, 100.0), sem_itens).remove(0)
     }
 
     #[test]
@@ -460,9 +659,9 @@ mod testes {
             geo(3, 0, true, (0.0, 0.0), (0.0, 800.0)),
             geo(4, 0, true, (0.0, 10.0), (500.0, 400.0)),
         ];
-        let a = VaoNaElevacao::do_trecho(&g, 0, (0.0, 0.0));
+        let a = VaoNaElevacao::do_trecho(&g, 0, (0.0, 0.0), sem_itens);
         assert_eq!(a.iter().map(|v| v.no).collect::<Vec<_>>(), vec![1]);
-        let b = VaoNaElevacao::do_trecho(&g, 1, (400.0, 0.0));
+        let b = VaoNaElevacao::do_trecho(&g, 1, (400.0, 0.0), sem_itens);
         assert_eq!(b.len(), 1);
         assert_eq!(b[0].min, (0.0, 0.0));
         assert_eq!(b[0].max, (600.0, 800.0));
@@ -478,7 +677,7 @@ mod testes {
             geo(1, 0, true, (0.0, 400.0), (0.0, 800.0)),
             geo(2, 0, true, (418.0, 1000.0), (0.0, 800.0)),
         ];
-        let vaos = VaoNaElevacao::do_trecho(&g, 0, (0.0, 0.0));
+        let vaos = VaoNaElevacao::do_trecho(&g, 0, (0.0, 0.0), sem_itens);
         assert_eq!(vao_sob(&vaos, (200.0, 400.0), 0.0).map(|v| v.no), Some(1));
         assert_eq!(vao_sob(&vaos, (700.0, 400.0), 0.0).map(|v| v.no), Some(2));
         // Borda incluída.
@@ -544,20 +743,22 @@ mod testes {
 
     #[test]
     fn limites_dizem_a_medida_o_minimo_e_a_faixa() {
-        let (e, h) = (mm(18.0), mm(700.0));
+        let e = 18.0;
+        // Um vão de 600 de largura e 700 de altura, vazio.
+        let vao = espaco(600.0, 700.0, e, ItensDoVao::default());
         let p = FerramentaDaElevacao::Prateleira;
-        assert!(conferir_posicao(p, h, e, mm(300.0)).is_ok());
+        assert!(conferir_posicao(p, &vao, mm(300.0)).is_ok());
         // Nos extremos que valem: 10 embaixo e 10 em cima (700 - 18 - 10 = 672).
-        assert!(conferir_posicao(p, h, e, mm(10.0)).is_ok());
-        assert!(conferir_posicao(p, h, e, mm(672.0)).is_ok());
-        let embaixo = conferir_posicao(p, h, e, mm(9.0)).unwrap_err().to_string();
+        assert!(conferir_posicao(p, &vao, mm(10.0)).is_ok());
+        assert!(conferir_posicao(p, &vao, mm(672.0)).is_ok());
+        let embaixo = conferir_posicao(p, &vao, mm(9.0)).unwrap_err().to_string();
         assert!(
             embaixo.contains("9 mm") && embaixo.contains("\"Abaixo\""),
             "{embaixo}"
         );
         assert!(embaixo.contains("10 mm a 672 mm"), "{embaixo}");
         // A chapa não cabe em cima: sobrariam 8 mm.
-        let em_cima = conferir_posicao(p, h, e, mm(674.0))
+        let em_cima = conferir_posicao(p, &vao, mm(674.0))
             .unwrap_err()
             .to_string();
         assert!(
@@ -566,26 +767,172 @@ mod testes {
         );
         assert!(em_cima.contains("18 mm"), "{em_cima}");
         // Posição negativa ou além do vão.
-        assert!(conferir_posicao(p, h, e, mm(-5.0)).is_err());
-        assert!(conferir_posicao(p, h, e, mm(5000.0)).is_err());
+        assert!(conferir_posicao(p, &vao, mm(-5.0)).is_err());
+        assert!(conferir_posicao(p, &vao, mm(5000.0)).is_err());
         // Vão pequeno demais para a chapa e as duas folgas (10 + 18 + 10 = 38).
-        let pequeno = conferir_posicao(p, mm(37.0), e, mm(10.0))
+        let pequeno_demais = |altura| espaco(600.0, altura, e, ItensDoVao::default());
+        let pequeno = conferir_posicao(p, &pequeno_demais(37.0), mm(10.0))
             .unwrap_err()
             .to_string();
         assert!(pequeno.contains("só 37 mm de altura"), "{pequeno}");
         assert!(pequeno.contains("38 mm"), "{pequeno}");
-        assert!(conferir_posicao(p, mm(38.0), e, mm(10.0)).is_ok());
+        assert!(conferir_posicao(p, &pequeno_demais(38.0), mm(10.0)).is_ok());
         // Na vertical os rótulos e a dimensão mudam.
-        let v = conferir_posicao(FerramentaDaElevacao::Vertical, mm(30.0), e, mm(10.0))
+        let vert = FerramentaDaElevacao::Vertical;
+        let estreito = espaco(30.0, 700.0, e, ItensDoVao::default());
+        let v = conferir_posicao(vert, &estreito, mm(10.0))
             .unwrap_err()
             .to_string();
         assert!(v.contains("de largura") && v.contains("divisória"), "{v}");
-        let v = conferir_posicao(FerramentaDaElevacao::Vertical, h, e, mm(2.0))
+        let v = conferir_posicao(vert, &vao, mm(2.0))
             .unwrap_err()
             .to_string();
         assert!(v.contains("\"Esquerda\""), "{v}");
         // Sem medida (Selecionar, Distribuir) nada a conferir.
-        assert!(conferir_posicao(FerramentaDaElevacao::Distribuir, mm(1.0), e, mm(-1.0)).is_ok());
+        assert!(conferir_posicao(FerramentaDaElevacao::Distribuir, &vao, mm(-1.0)).is_ok());
+    }
+
+    #[test]
+    fn o_outro_eixo_tambem_e_conferido_com_o_minimo_de_50_mm() {
+        let e = 18.0;
+        // Vão de 20 mm de largura e 700 de altura: a prateleira e a horizontal teriam 20 mm
+        // de comprimento.
+        let estreito = espaco(20.0, 700.0, e, ItensDoVao::default());
+        for f in [
+            FerramentaDaElevacao::Prateleira,
+            FerramentaDaElevacao::Horizontal,
+        ] {
+            let frase = conferir_posicao(f, &estreito, mm(300.0))
+                .unwrap_err()
+                .to_string();
+            assert!(
+                frase.contains("só 20 mm de largura") && frase.contains("50 mm"),
+                "{frase}"
+            );
+        }
+        // Vão baixo (30 mm de altura): a vertical teria 30 mm de comprimento.
+        let baixo = espaco(600.0, 30.0, e, ItensDoVao::default());
+        let frase = conferir_posicao(FerramentaDaElevacao::Vertical, &baixo, mm(300.0))
+            .unwrap_err()
+            .to_string();
+        assert!(
+            frase.contains("só 30 mm de altura") && frase.contains("50 mm"),
+            "{frase}"
+        );
+        // No limite de 50 mm vale.
+        let justo = espaco(50.0, 700.0, e, ItensDoVao::default());
+        assert!(conferir_posicao(FerramentaDaElevacao::Prateleira, &justo, mm(300.0)).is_ok());
+        let quase = espaco(49.9, 700.0, e, ItensDoVao::default());
+        assert!(conferir_posicao(FerramentaDaElevacao::Prateleira, &quase, mm(300.0)).is_err());
+    }
+
+    #[test]
+    fn a_chapa_nova_nao_cruza_nem_encosta_numa_prateleira_fixa() {
+        // Uma prateleira fixa com 300 livres embaixo: ocupa de 300 a 318.
+        let itens = ItensDoVao {
+            prateleiras_fixas: vec![PrateleiraNoVao {
+                no: 3,
+                base: mm(300.0),
+                topo: mm(318.0),
+            }],
+            ..ItensDoVao::default()
+        };
+        let vao = espaco(600.0, 700.0, 18.0, itens);
+        for f in [
+            FerramentaDaElevacao::Prateleira,
+            FerramentaDaElevacao::Horizontal,
+        ] {
+            // 100 embaixo: sobram 182 de folga até a prateleira.
+            assert!(conferir_posicao(f, &vao, mm(100.0)).is_ok(), "{f:?}");
+            // Em cima dela, a mais de 10 mm.
+            assert!(conferir_posicao(f, &vao, mm(328.0)).is_ok(), "{f:?}");
+            // Folga justa de 10 mm dos dois lados vale.
+            assert!(conferir_posicao(f, &vao, mm(272.0)).is_ok(), "{f:?}");
+            // Em cima da prateleira ou cruzando: recusa e cita o nó e o vão livre dela.
+            for primeira in [300.0, 305.0, 290.0, 318.0] {
+                let frase = conferir_posicao(f, &vao, mm(primeira))
+                    .unwrap_err()
+                    .to_string();
+                assert!(
+                    frase.contains("prateleira fixa do nó 3") && frase.contains("300 mm"),
+                    "{f:?} {primeira}: {frase}"
+                );
+            }
+            // Folga de 9 mm: recusada com a folga na frase.
+            let frase = conferir_posicao(f, &vao, mm(273.0))
+                .unwrap_err()
+                .to_string();
+            assert!(frase.contains("a só 9 mm"), "{frase}");
+            let frase = conferir_posicao(f, &vao, mm(326.0))
+                .unwrap_err()
+                .to_string();
+            assert!(
+                frase.contains("a só 8 mm") && frase.contains("10 mm"),
+                "{frase}"
+            );
+        }
+        // A vertical divide o vão por inteiro e deixa a prateleira (vai para a esquerda).
+        assert!(conferir_posicao(FerramentaDaElevacao::Vertical, &vao, mm(300.0)).is_ok());
+    }
+
+    #[test]
+    fn prateleira_proporcional_e_gaveteiro_recusam_com_frase_de_vao_ocupado() {
+        let proporcional = ItensDoVao {
+            fixa_proporcional: Some(4),
+            ..ItensDoVao::default()
+        };
+        let vao = espaco(600.0, 700.0, 18.0, proporcional);
+        for f in [
+            FerramentaDaElevacao::Prateleira,
+            FerramentaDaElevacao::Horizontal,
+        ] {
+            let e = conferir_posicao(f, &vao, mm(300.0)).unwrap_err();
+            assert!(matches!(e, ErroEdicao::VaoOcupado { no: 7, .. }), "{e:?}");
+        }
+        let gaveteiro = ItensDoVao {
+            gaveteiro: true,
+            ..ItensDoVao::default()
+        };
+        let vao = espaco(600.0, 700.0, 18.0, gaveteiro);
+        for f in [
+            FerramentaDaElevacao::Vertical,
+            FerramentaDaElevacao::Horizontal,
+        ] {
+            let frase = conferir_posicao(f, &vao, mm(300.0))
+                .unwrap_err()
+                .to_string();
+            assert!(
+                frase.contains("tem gaveteiro; tire-o antes de dividir"),
+                "{frase}"
+            );
+        }
+    }
+
+    #[test]
+    fn numero_absurdo_vira_frase_de_fora_do_vao_sem_conta_de_sete_digitos() {
+        let vao = espaco(600.0, 700.0, 18.0, ItensDoVao::default());
+        let p = FerramentaDaElevacao::Prateleira;
+        let enorme = Medida::de_um(i32::MAX - 5);
+        let frase = conferir_posicao(p, &vao, enorme).unwrap_err().to_string();
+        assert!(
+            frase.contains("fora do vão") && frase.contains("passaria mais de 99999 mm"),
+            "{frase}"
+        );
+        assert!(!frase.contains("2147"), "{frase}");
+        // O que o campo Acima enorme vira: Abaixo = 700 - 18 - 2147483 negativo.
+        let primeira = vao.primeira_da_entrada(
+            p,
+            Entrada {
+                lado: Lado::Segundo,
+                medida: mm(2_147_483.0),
+            },
+        );
+        let frase = conferir_posicao(p, &vao, primeira).unwrap_err().to_string();
+        assert!(
+            frase.contains("fora do vão") && frase.contains("passaria mais de 99999 mm"),
+            "{frase}"
+        );
+        assert!(!frase.contains("-2146"), "{frase}");
     }
 
     #[test]

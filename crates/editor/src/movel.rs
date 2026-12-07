@@ -19,6 +19,8 @@
 use std::fmt;
 
 use chapas::{ErroAplicacao, Pendencia, ResumoGeracao};
+
+use crate::edicao_movel::insercao::{ItensDoVao, conferir_contra_as_prateleiras};
 use modelo::{
     Base, Caixa, Conteudo, Frente, Fundo, Id, Item, ItemFerragem, JuncaoCaixa, Material, Medida,
     Movel, PROFUNDIDADE_MAXIMA_VAOS, Parte, Projeto, Receita, Sentido, Sobreposicao, Tamanho,
@@ -119,9 +121,16 @@ pub enum EdicaoDoMovel {
     /// de baixo na divisão horizontal ou da esquerda na vertical, que vira `Tamanho::Fixo`; a
     /// outra parte é `Tamanho::Proporcao(1)` e fica com o resto. Na vertical a fixa é a
     /// primeira parte (esquerda); na horizontal, a última (as partes da horizontal vão de cima
-    /// para baixo). Os itens do vão ficam na primeira parte, como em [`EdicaoDoMovel::DividirVao`].
-    /// A medida é arredondada a 0,1 mm (a do motor). A sessão recusa a posição que não deixa o
-    /// mínimo ([`crate::edicao_movel::insercao::FOLGA_MINIMA`]) dos dois lados da chapa.
+    /// para baixo). A medida é arredondada a 0,1 mm (a do motor). A sessão recusa a posição que
+    /// não deixa o mínimo ([`crate::edicao_movel::insercao::FOLGA_MINIMA`]) dos dois lados da
+    /// chapa.
+    ///
+    /// **Os itens do vão não mudam de lugar sem aviso** (diferente de
+    /// [`EdicaoDoMovel::DividirVao`], que põe tudo na primeira parte): vão com gaveteiro é
+    /// recusado; na vertical os itens ficam na parte da esquerda, na mesma altura; na
+    /// horizontal cada prateleira fixa vai para a parte onde está, com a altura refeita para
+    /// continuar na mesma posição absoluta (e a divisória que a cortaria ou chegaria a menos de
+    /// 10 mm dela é recusada), e as reguláveis vão para a parte de baixo.
     DividirVaoEm {
         no: u32,
         sentido: Sentido,
@@ -204,6 +213,33 @@ pub enum EdicaoDoMovel {
 }
 
 impl EdicaoDoMovel {
+    /// É uma edição de vão, das que o [`EdicaoDoMovel::Lote`] aceita? As outras (a caixa, o
+    /// nome, os materiais, as frentes, o gaveteiro, outro lote) têm conferências que olham só
+    /// a edição de cima (os limites da caixa, o gaveteiro que não cabe); dentro de um lote elas
+    /// seriam puladas, então o lote as recusa ([`ErroEdicao::LoteSoDeVaos`]).
+    pub fn e_de_vao(&self) -> bool {
+        matches!(
+            self,
+            EdicaoDoMovel::DividirVao { .. }
+                | EdicaoDoMovel::DividirVaoEm { .. }
+                | EdicaoDoMovel::JuntarVao { .. }
+                | EdicaoDoMovel::DistribuirIgual { .. }
+                | EdicaoDoMovel::TamanhoDaParte { .. }
+                | EdicaoDoMovel::Prateleiras { .. }
+                | EdicaoDoMovel::PrateleiraFixa { .. }
+                | EdicaoDoMovel::RemoverItem { .. }
+        )
+    }
+
+    /// A posição (a partir de 1) da primeira edição do lote que não é de vão, se há. Vale
+    /// para as edições que não são lote: `None`.
+    pub fn primeira_fora_do_lote(&self) -> Option<usize> {
+        let EdicaoDoMovel::Lote(edicoes) = self else {
+            return None;
+        };
+        edicoes.iter().position(|e| !e.e_de_vao()).map(|i| i + 1)
+    }
+
     /// Nome do passo no desfazer ("Mudar largura de Balcão").
     pub fn nome_do_passo(&self, movel: &str) -> String {
         let o_que = match self {
@@ -223,7 +259,11 @@ impl EdicaoDoMovel {
             EdicaoDoMovel::JuntarVao { .. } => "Juntar vão de",
             EdicaoDoMovel::DistribuirIgual { .. } => "Distribuir partes iguais em",
             EdicaoDoMovel::Lote(edicoes) => {
-                return format!("Mudar {} vãos de {movel}", edicoes.len());
+                let n = edicoes.len();
+                return format!(
+                    "Mudar {n} {} de {movel}",
+                    if n == 1 { "vão" } else { "vãos" }
+                );
             }
             EdicaoDoMovel::TamanhoDaParte { .. } => "Mudar divisão de",
             EdicaoDoMovel::Prateleiras { .. } => "Mudar prateleiras de",
@@ -281,6 +321,13 @@ pub enum ErroEdicao {
     /// máximo o tamanho da chapa; ver [`crate::limites`]) ou, na elevação, a posição de uma
     /// divisória ou prateleira não deixa folga para a chapa. A frase diz qual medida e o limite.
     ForaDosLimites(String),
+    /// O lote só aceita edições de vão (dividir, distribuir, prateleira fixa...); a de posição
+    /// `posicao` (a partir de 1) é de outra coisa (a caixa, o nome, um lote dentro de outro).
+    /// As conferências de cada tipo de edição (limites da caixa, gaveteiro) só olham a edição
+    /// de cima, então o lote não é um caminho para pulá-las.
+    LoteSoDeVaos {
+        posicao: usize,
+    },
     /// O texto digitado num campo da elevação não é uma medida (ver [`crate::ler_medida`]).
     MedidaDigitada(crate::ErroMedida),
     /// A ação da elevação não tem a que se aplicar (nenhum vão escolhido, nenhuma medida). A
@@ -341,6 +388,11 @@ impl fmt::Display for ErroEdicao {
             ErroEdicao::GaveteiroNaoCabe(m) => f.write_str(m),
             ErroEdicao::FrenteSemVao => f.write_str("a frente precisa cobrir pelo menos um vão"),
             ErroEdicao::ForaDosLimites(m) => f.write_str(m),
+            ErroEdicao::LoteSoDeVaos { posicao } => write!(
+                f,
+                "um lote só aceita edições de vão (dividir, juntar, distribuir igual, \
+                 prateleiras); a edição {posicao} do lote é de outra coisa"
+            ),
             ErroEdicao::MedidaDigitada(e) => write!(f, "{e}"),
             ErroEdicao::SemAlvo(m) => f.write_str(m),
             ErroEdicao::Catalogo(m) => write!(f, "o pedido não bate com o catálogo: {m}"),
@@ -446,6 +498,30 @@ pub fn trecho_do_vao(receita: &Receita, no: u32) -> Option<usize> {
         .trechos
         .iter()
         .position(|t| nivel_do_vao(&t.interior, no, 1).is_some())
+}
+
+/// Os itens do vão livre `no` (vazio se o vão não existe ou está dividido), só para ler.
+pub fn itens_do_vao(receita: &Receita, no: u32) -> &[Item] {
+    fn procurar(vao: &Vao, no: u32) -> Option<&Vao> {
+        if vao.no == no {
+            return Some(vao);
+        }
+        match &vao.conteudo {
+            Conteudo::Livre(_) => None,
+            Conteudo::Dividido { partes, .. } => partes.iter().find_map(|p| procurar(&p.vao, no)),
+        }
+    }
+    match receita
+        .trechos
+        .iter()
+        .find_map(|t| procurar(&t.interior, no))
+    {
+        Some(Vao {
+            conteudo: Conteudo::Livre(itens),
+            ..
+        }) => itens,
+        _ => &[],
+    }
 }
 
 /// Quantos níveis há do vão da raiz do trecho que tem o vão `no` até ele (a raiz é 1).
@@ -638,13 +714,7 @@ fn aplicar_na_copia(
         } => {
             let fixa =
                 posicao_positiva(*parte_fixa, "a parte fixa da divisão")?.arredondar_decimo();
-            // Na vertical as partes vão da esquerda para a direita (a fixa é a primeira); na
-            // horizontal, de cima para baixo (a fixa, a de baixo, é a última).
-            let tamanhos = match sentido {
-                Sentido::Vertical => vec![Tamanho::Fixo(fixa), Tamanho::Proporcao(1)],
-                Sentido::Horizontal => vec![Tamanho::Proporcao(1), Tamanho::Fixo(fixa)],
-            };
-            dividir_vao(r, *no, *sentido, tamanhos)?;
+            dividir_vao_em(r, *no, *sentido, fixa, espessura_da_caixa)?;
         }
         EdicaoDoMovel::DistribuirIgual { no } => {
             if achar_vao_na_receita(r, *no).is_none() {
@@ -662,6 +732,9 @@ fn aplicar_na_copia(
         EdicaoDoMovel::Lote(edicoes) => {
             if edicoes.is_empty() {
                 return Err(ErroEdicao::MedidaInvalida("o lote não tem nenhuma edição"));
+            }
+            if let Some(posicao) = edicao.primeira_fora_do_lote() {
+                return Err(ErroEdicao::LoteSoDeVaos { posicao });
             }
             // Cada uma enxerga o que as anteriores fizeram; o erro de qualquer uma joga fora
             // a cópia inteira (ver `aplicar`). A espessura é a de um trecho só: o lote entre
@@ -932,37 +1005,132 @@ fn aplicar_na_copia(
     Ok(())
 }
 
-/// Troca o tamanho da parte cujo vão é `no`. Devolve se achou.
 /// Divide o vão livre `no` em partes de `tamanhos` (da primeira à última). Confere antes de
-/// mudar qualquer coisa e de gastar números de nó. Os itens do vão ficam na primeira parte.
+/// mudar qualquer coisa e de gastar números de nó. Os itens do vão ficam na primeira parte
+/// (na horizontal, a de cima): é o comportamento do painel, que não pede a posição da divisória.
 fn dividir_vao(
     r: &mut Receita,
     no: u32,
     sentido: Sentido,
     tamanhos: Vec<Tamanho>,
 ) -> Result<(), ErroEdicao> {
+    let partes = tamanhos.len();
+    dividir_vao_distribuindo(r, no, sentido, tamanhos, |itens| {
+        let mut por_parte = vec![Vec::new(); partes];
+        por_parte[0] = itens;
+        Ok(por_parte)
+    })
+}
+
+/// A divisão **em posição dada** (a da elevação, [`EdicaoDoMovel::DividirVaoEm`]). A pessoa vê
+/// o vão e escolhe a posição exata da chapa, então **nenhuma peça que já está nele muda de
+/// lugar sem aviso**:
+///
+/// - vão com **gaveteiro** (ocupa o vão inteiro, com as frentes): recusado nos dois sentidos
+///   ("tire-o antes de dividir");
+/// - **vertical**: os itens ficam na parte da esquerda, na mesma altura;
+/// - **horizontal** (as partes vão de cima para baixo: a de cima proporcional, a de baixo
+///   fixa): cada **prateleira fixa** vai para a parte onde ela está fisicamente. A altura dela é
+///   medida do piso da parte, então a que fica embaixo mantém a altura (o piso é o mesmo) e a
+///   que fica em cima perde `fixa + espessura` (o piso subiu), e as duas continuam
+///   **exatamente na mesma posição absoluta**. A chapa nova que cortaria uma prateleira, ou
+///   ficaria a menos de [`FOLGA_MINIMA`] dela, é recusada, e a prateleira de altura
+///   proporcional também (a posição dela depende das outras). As **prateleiras reguláveis**
+///   (que se distribuem por igual no vão) vão para a parte de baixo, na mesma quantidade.
+///
+/// `espessura` é a da chapa da caixa do trecho (a da divisória). O `DividirVao` do painel
+/// (`dividir_vao`) não passa por aqui e segue como era: itens na primeira parte.
+fn dividir_vao_em(
+    r: &mut Receita,
+    no: u32,
+    sentido: Sentido,
+    fixa: Medida,
+    espessura: Medida,
+) -> Result<(), ErroEdicao> {
+    if let Ok(itens) = vao_livre(r, no)
+        && itens.iter().any(|i| matches!(i, Item::Gaveteiro { .. }))
+    {
+        return Err(ErroEdicao::VaoOcupado {
+            no,
+            motivo: "tem gaveteiro; tire-o antes de dividir",
+        });
+    }
+    match sentido {
+        Sentido::Vertical => dividir_vao(
+            r,
+            no,
+            sentido,
+            vec![Tamanho::Fixo(fixa), Tamanho::Proporcao(1)],
+        ),
+        Sentido::Horizontal => dividir_vao_distribuindo(
+            r,
+            no,
+            sentido,
+            vec![Tamanho::Proporcao(1), Tamanho::Fixo(fixa)],
+            |itens| {
+                let lidos = ItensDoVao::dos_itens(&itens, espessura);
+                conferir_contra_as_prateleiras(no, "a divisória", fixa, espessura, &lidos)?;
+                let (mut em_cima, mut embaixo) = (Vec::new(), Vec::new());
+                for item in itens {
+                    match item {
+                        Item::PrateleiraFixa {
+                            no: n,
+                            altura: Tamanho::Fixo(h),
+                        } => {
+                            let topo = h.arredondar_decimo();
+                            if topo - espessura >= fixa + espessura {
+                                // Acima da divisória: o piso da parte de cima é a face de cima
+                                // dela.
+                                em_cima.push(Item::PrateleiraFixa {
+                                    no: n,
+                                    altura: Tamanho::Fixo(topo - (fixa + espessura)),
+                                });
+                            } else {
+                                embaixo.push(Item::PrateleiraFixa {
+                                    no: n,
+                                    altura: Tamanho::Fixo(topo),
+                                });
+                            }
+                        }
+                        outro => embaixo.push(outro),
+                    }
+                }
+                Ok(vec![em_cima, embaixo])
+            },
+        ),
+    }
+}
+
+/// Divide o vão livre `no` em partes de `tamanhos`, entregando os itens do vão a
+/// `distribuir`, que devolve os itens de cada parte (na ordem das partes) ou recusa. Nada muda
+/// (nem os números de nó) se qualquer conferência falhar.
+fn dividir_vao_distribuindo(
+    r: &mut Receita,
+    no: u32,
+    sentido: Sentido,
+    tamanhos: Vec<Tamanho>,
+    distribuir: impl FnOnce(Vec<Item>) -> Result<Vec<Vec<Item>>, ErroEdicao>,
+) -> Result<(), ErroEdicao> {
     let nivel = nivel_do_vao_na_receita(r, no).ok_or(ErroEdicao::VaoInexistente(no))?;
     if nivel + 1 > PROFUNDIDADE_MAXIMA_VAOS {
         return Err(ErroEdicao::ProfundidadeMaxima);
     }
     // Confere antes de gastar números de nó.
-    vao_livre(r, no)?;
+    let itens = vao_livre(r, no)?.clone();
+    let por_parte = distribuir(itens)?;
+    debug_assert_eq!(por_parte.len(), tamanhos.len());
     let numeros: Vec<u32> = tamanhos.iter().map(|_| novo_no(r)).collect();
     let vao = achar_vao_na_receita(r, no).expect("conferido acima");
-    let Conteudo::Livre(itens) = std::mem::replace(&mut vao.conteudo, Conteudo::Livre(vec![]))
-    else {
-        unreachable!("conferido acima");
-    };
-    let mut itens = Some(itens);
     let partes_novas: Vec<Parte> = numeros
         .into_iter()
         .zip(tamanhos)
-        .map(|(n, tamanho)| {
+        .zip(por_parte)
+        .map(|((n, tamanho), itens)| {
             Parte::nova(
                 tamanho,
                 Vao {
                     no: n,
-                    conteudo: Conteudo::Livre(itens.take().unwrap_or_default()),
+                    conteudo: Conteudo::Livre(itens),
                 },
             )
         })
@@ -986,6 +1154,7 @@ fn partes_irmas(vao: &mut Vao, no: u32) -> Option<&mut Vec<Parte>> {
     partes.iter_mut().find_map(|p| partes_irmas(&mut p.vao, no))
 }
 
+/// Troca o tamanho da parte cujo vão é `no`. Devolve se achou.
 fn troca_tamanho(vao: &mut Vao, no: u32, tamanho: Tamanho) -> bool {
     if let Conteudo::Dividido { partes, .. } = &mut vao.conteudo {
         for p in partes {

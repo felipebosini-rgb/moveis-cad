@@ -1487,6 +1487,7 @@
             "pecas_gaveta": "so_cima",
             "rodape": "cima_e_pontas"
           },
+          "folga_de_encaixe": 5.0,
           "folgas": {
             "borda_externa": 1.5,
             "entre_gavetas": 3.0,
@@ -2259,6 +2260,7 @@
             "pecas_gaveta": "todas",
             "rodape": "nenhuma"
           },
+          "folga_de_encaixe": 5.0,
           "folgas": {
             "borda_externa": 1.5,
             "entre_gavetas": 3.0,
@@ -2402,6 +2404,7 @@
             "pecas_gaveta": "so_cima",
             "rodape": "cima_e_pontas"
           },
+          "folga_de_encaixe": 5.0,
           "folgas": {
             "borda_externa": 1.5,
             "entre_gavetas": 3.0,
@@ -2888,6 +2891,7 @@
             "pecas_gaveta": "so_cima",
             "rodape": "cima_e_pontas"
           },
+          "folga_de_encaixe": 5.0,
           "folgas": {
             "borda_externa": 1.5,
             "entre_gavetas": 3.0,

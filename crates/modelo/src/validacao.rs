@@ -637,6 +637,7 @@ fn padrao(o: IdQualquer, p: &PadraoConstrutivo) -> R {
     nao_negativa(o, &c("recuo_prateleira"), p.recuo_prateleira)?;
     base(o, &c("base"), &p.base)?;
     nao_negativa(o, &c("largura_travessa"), p.largura_travessa)?;
+    nao_negativa(o, &c("folga_de_encaixe"), p.folga_de_encaixe)?;
     opcional_nao_negativa(
         o,
         &c("fita.desconta_a_partir_de"),

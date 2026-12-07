@@ -37,6 +37,33 @@ fn exemplo_v4_abre_e_e_igual_ao_esperado() {
     assert_eq!(gravado_hoje, do_arquivo);
 }
 
+/// A folga de encaixe (F9) entrou na v4 sem subir a versão: o arquivo que não a tem abre com o
+/// valor inicial de 5 mm, e o exemplo de hoje a grava.
+#[test]
+fn padrao_sem_a_folga_de_encaixe_abre_com_5_mm() {
+    fn tirar(v: &mut serde_json::Value) -> usize {
+        match v {
+            serde_json::Value::Object(o) => {
+                let aqui = usize::from(o.remove("folga_de_encaixe").is_some());
+                aqui + o.values_mut().map(tirar).sum::<usize>()
+            }
+            serde_json::Value::Array(a) => a.iter_mut().map(tirar).sum(),
+            _ => 0,
+        }
+    }
+    let mut json: serde_json::Value = serde_json::from_str(&ler("projeto-v4.json")).unwrap();
+    assert!(tirar(&mut json) > 0, "o exemplo grava a folga de encaixe");
+    let lido: Projeto = serde_json::from_value(json).expect("abre sem o campo");
+    let padroes: Vec<_> = lido
+        .moveis()
+        .iter()
+        .filter_map(|(_, m)| m.receita.as_ref().map(|r| r.padrao.folga_de_encaixe))
+        .collect();
+    assert!(!padroes.is_empty());
+    assert!(padroes.iter().all(|f| *f == Medida::de_decimos(50)));
+    assert_eq!(PadraoConstrutivo::default().folga_de_encaixe.mm(), 5.0);
+}
+
 #[test]
 fn registro_v4_abre_e_e_igual_ao_esperado() {
     let texto = ler("registro-v4.json");

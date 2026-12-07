@@ -6,7 +6,7 @@
 //! `Sessao::inserir_movel_de_partida`, num passo só de desfazer. Nada aqui toca no Slint.
 
 use catalogo::CatalogoDaEmpresa;
-use editor::{PedidoDeInsercao, PontoDePartida};
+use editor::{PedidoDeInsercao, PontoDePartida, Sessao};
 use modelo::{Medida, RegraFuracao};
 
 use crate::movel_ui::medida_positiva;
@@ -290,6 +290,17 @@ use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 use crate::arquivo_ui::Ctx;
 use crate::{CampoInserirUi, Estado, InserirUi, Janela};
 
+/// A largura que a última medida da fita sugere para o móvel e a folga descontada dela, ambas
+/// em mm e como texto de campo ("1995,0" e "5,0"); a largura vem vazia se não há medida servível
+/// (ver [`Sessao::largura_de_encaixe`]).
+fn referencia_da_fita(sessao: &Sessao) -> (String, String) {
+    let texto = |mm: f64| format!("{mm:.1}").replace('.', ",");
+    match sessao.largura_de_encaixe() {
+        Some(largura) => (texto(largura), texto(sessao.folga_de_encaixe())),
+        None => (String::new(), String::new()),
+    }
+}
+
 /// Copia o estado do diálogo para a janela.
 pub fn espelhar(app: &Janela, i: &EstadoDeInsercao) {
     let ui = app.global::<InserirUi>();
@@ -362,12 +373,10 @@ pub fn ligar(ctx: &Ctx) {
         ui.on_abrir_tela(move || {
             ctx.com_estado_e_janela(|app, e| {
                 e.insercao.abrir(e.catalogo.catalogo());
-                let referencia = e
-                    .projeto
-                    .sessao
-                    .largura_da_fita()
-                    .map_or_else(String::new, |mm| format!("{mm:.1}").replace('.', ","));
-                app.global::<InserirUi>().set_referencia(referencia.into());
+                let (referencia, folga) = referencia_da_fita(&e.projeto.sessao);
+                let ui = app.global::<InserirUi>();
+                ui.set_referencia(referencia.into());
+                ui.set_referencia_folga(folga.into());
                 espelhar(app, &e.insercao);
                 crate::redesenhar(app, e);
             });
@@ -452,7 +461,6 @@ pub fn ligar(ctx: &Ctx) {
 #[cfg(test)]
 mod testes {
     use super::*;
-    use editor::Sessao;
     use modelo::{ItemFerragem, Material, Medida, TipoMaterial};
 
     fn chapa(codigo: &str, esp: i32) -> Material {
@@ -704,6 +712,14 @@ mod testes {
         let e = erro(["", "99999999999999m", ""]);
         assert!(e.contains("fora do que o programa aceita"), "{e}");
         assert!(!e.contains("positiva"), "{e}");
+    }
+
+    #[test]
+    fn sem_medida_da_fita_nao_ha_largura_sugerida() {
+        assert_eq!(
+            referencia_da_fita(&Sessao::nova()),
+            (String::new(), String::new())
+        );
     }
 
     #[test]

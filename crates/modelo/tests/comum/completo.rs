@@ -64,6 +64,7 @@ pub fn aereo() -> Movel {
             altura: mm(80.0),
             recuo: mm(40.0),
         },
+        folga_de_encaixe: mm(8.0),
         ..PadraoConstrutivo::default()
     };
     padrao.fita.caixa = BordasComFita::Nenhuma;

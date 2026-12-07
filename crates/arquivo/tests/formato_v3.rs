@@ -107,7 +107,10 @@ fn exemplo_v3_abre_pela_conversao_e_e_igual_ao_esperado() {
 fn exemplo_v3_converte_sem_perder_dado() {
     let lido = Pacote::de_entradas(ler_pasta(&dados("v3")), &Limites::default())
         .expect("o exemplo v3 abre");
-    let novo = serde_json::to_value(&lido.projeto).unwrap();
+    let mut novo = serde_json::to_value(&lido.projeto).unwrap();
+    // A folga de encaixe (F9) foi acrescentada ao padrão sem mudar a versão: o projeto de hoje a
+    // traz (com os 5 mm iniciais) e o JSON da época não.
+    assert!(sem_folga_de_encaixe(&mut novo) > 0);
     let antigo = projeto_completo_v3_json();
     let tabelas = antigo.as_object().unwrap();
     assert!(tabelas.len() > 10);
@@ -122,6 +125,18 @@ fn exemplo_v3_converte_sem_perder_dado() {
     }
     assert_eq!(lido.miniatura.as_deref(), Some(MINIATURA));
     assert_eq!(lido.recursos.len(), 2);
+}
+
+/// Tira o campo `folga_de_encaixe` do padrão, em qualquer profundidade; devolve quantos tirou.
+fn sem_folga_de_encaixe(valor: &mut serde_json::Value) -> usize {
+    match valor {
+        serde_json::Value::Object(mapa) => {
+            usize::from(mapa.remove("folga_de_encaixe").is_some())
+                + mapa.values_mut().map(sem_folga_de_encaixe).sum::<usize>()
+        }
+        serde_json::Value::Array(itens) => itens.iter_mut().map(sem_folga_de_encaixe).sum(),
+        _ => 0,
+    }
 }
 
 #[test]

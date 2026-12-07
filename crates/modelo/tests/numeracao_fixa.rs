@@ -380,6 +380,11 @@ fn arquivo_de_antes_da_numeracao_fixa_abre_e_e_numerado_como_o_exemplo_de_hoje()
         if let Some(ajustes) = movel.get_mut("ajustes").and_then(|a| a.as_array_mut()) {
             ajustes.retain(|a| a["alvo"]["valor"]["tipo"] != "pistao");
         }
+        // A folga de encaixe (F9) também é aditiva: o arquivo antigo abre com os 5 mm iniciais,
+        // e o exemplo de hoje tem 8 mm no aéreo.
+        if let Some(folga) = movel.pointer_mut("/receita/padrao/folga_de_encaixe") {
+            *folga = 5.0.into();
+        }
     }
     let migrado = serde_json::to_value(&antigo).unwrap();
     let mut diferencas = Vec::new();

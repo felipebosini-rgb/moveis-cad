@@ -391,7 +391,8 @@
               "folga_vao": 5.0,
               "altura_minima": 60.0,
               "fundo": "pregado_por_baixo"
-            }
+            },
+            "folga_de_encaixe": 5.0
           },
           "proximo_no": 2
         },
@@ -538,7 +539,8 @@
               "folga_vao": 5.0,
               "altura_minima": 60.0,
               "fundo": "pregado_por_baixo"
-            }
+            },
+            "folga_de_encaixe": 5.0
           },
           "proximo_no": 2
         },

@@ -1322,7 +1322,7 @@ fn comprimentos_da_corredica_coerentes() {
 #[test]
 fn padrao_construtivo_sem_medida_negativa() {
     type Mudar = fn(&mut PadraoConstrutivo);
-    let casos: [(&str, Mudar); 18] = [
+    let casos: [(&str, Mudar); 19] = [
         ("folgas.entre_portas", |p| p.folgas.entre_portas = mm(-3.0)),
         ("folgas.borda_externa", |p| {
             p.folgas.borda_externa = mm(-1.5)
@@ -1332,6 +1332,7 @@ fn padrao_construtivo_sem_medida_negativa() {
         }),
         ("recuo_prateleira", |p| p.recuo_prateleira = mm(-20.0)),
         ("largura_travessa", |p| p.largura_travessa = mm(-80.0)),
+        ("folga_de_encaixe", |p| p.folga_de_encaixe = mm(-5.0)),
         ("fundo.recuo", |p| {
             p.fundo = Fundo::Rasgo {
                 recuo: mm(-18.0),

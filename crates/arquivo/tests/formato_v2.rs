@@ -29,9 +29,14 @@ use modelo::VERSAO_FORMATO;
 
 /// Campos acrescentados à versão 2 depois dos arquivos de exemplo, sempre com valor padrão ao
 /// ler (por isso o exemplo antigo continua abrindo, igual ao esperado). Hoje: os limites de
-/// espessura de chapa na importação, em `padrao.limites`. O que se grava hoje os traz; o arquivo
-/// antigo não. Não é mudança de formato (a versão continua 2).
-const CAMPOS_ACRESCENTADOS_DEPOIS: [&str; 2] = ["espessura_minima_chapa", "espessura_maxima_chapa"];
+/// espessura de chapa na importação, em `padrao.limites`, e a folga de encaixe do móvel entre
+/// paredes (F9), em `padrao`. O que se grava hoje os traz; o arquivo antigo não. Não é mudança
+/// de formato (a versão continua a do exemplo).
+const CAMPOS_ACRESCENTADOS_DEPOIS: [&str; 3] = [
+    "espessura_minima_chapa",
+    "espessura_maxima_chapa",
+    "folga_de_encaixe",
+];
 
 /// Tira de um JSON os [`CAMPOS_ACRESCENTADOS_DEPOIS`], em qualquer profundidade, e devolve
 /// quantos tirou (para conferir que estavam lá).

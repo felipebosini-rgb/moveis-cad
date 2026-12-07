@@ -108,6 +108,14 @@ impl QueMostrar {
     pub fn e_gerada(&self) -> bool {
         !matches!(self, QueMostrar::Desenho)
     }
+
+    /// A vista aceita edição (desenhar, editar, construir)? Só o desenho livre e a planta: o
+    /// desenho livre e o modelo usam as coordenadas da **planta**, e a elevação, o corte e o
+    /// detalhe usam outras (x ao longo da parede, y = altura...). Nelas a planta é somente
+    /// leitura e o desenho livre não aparece.
+    pub fn permite_edicao(&self) -> bool {
+        matches!(self, QueMostrar::Desenho | QueMostrar::Planta(_))
+    }
 }
 
 /// Qual `Olhar` dá a elevação "olhando para" `para`: o observador olha para o lado esquerdo do
@@ -228,8 +236,14 @@ pub(super) fn montar_livre(projeto: &Projeto, desenho: Option<Id<Desenho2D>>) ->
 
 impl Planta {
     /// O desenho livre que se edita: o escolhido, ou o primeiro desenho do projeto (dono projeto)
-    /// por `Id`. `None` se o projeto não tem desenho (o primeiro comando de criação cria um).
+    /// por `Id`. `None` se o projeto não tem desenho (o primeiro comando de criação cria um) ou
+    /// se a vista na tela não aceita edição ([`QueMostrar::permite_edicao`]): há **um** desenho
+    /// livre só, em coordenadas da planta, e ele só aparece (e só se edita) com o desenho livre
+    /// ou a planta na tela.
     pub fn desenho_livre(&self, projeto: &Projeto) -> Option<Id<Desenho2D>> {
+        if !self.que_mostrar.permite_edicao() {
+            return None;
+        }
         if let Some(id) = self
             .desenho_escolhido
             .filter(|id| projeto.desenhos().contem(*id))
@@ -287,6 +301,19 @@ impl Planta {
             self.cache_gerada = None;
             self.erro_da_vista = None;
         }
+    }
+
+    /// A recusa (em português) de desenhar, editar ou construir quando a vista na tela é a
+    /// elevação, o corte ou o detalhe: somente leitura. `None` com o desenho livre ou a planta.
+    pub(super) fn recusa_de_edicao_fora_da_planta(&self) -> Option<String> {
+        if self.que_mostrar.permite_edicao() {
+            return None;
+        }
+        Some(format!(
+            "A vista «{}» é somente leitura: desenhar, editar e construir (PAREDE, ABERTURA) só \
+             valem na Planta ou no desenho livre. Escolha uma delas no seletor.",
+            self.que_mostrar.rotulo()
+        ))
     }
 
     /// O erro da última geração da vista (parede que sumiu, elevação paralela...).

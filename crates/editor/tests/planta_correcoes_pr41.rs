@@ -191,7 +191,7 @@ fn parede_e_abertura_so_valem_na_planta_ou_no_desenho_livre() {
         s.planta_com(|p, m| p.linha_enter(m, "PAR"));
         let msgs = ultimas_mensagens(&s, 4).join(" | ");
         assert!(
-            msgs.contains("só valem na Planta"),
+            msgs.contains("somente leitura"),
             "{vista:?}: sem a recusa clara: {msgs}"
         );
         assert!(
@@ -279,7 +279,118 @@ fn os_botoes_de_parede_e_abertura_ficam_desabilitados_fora_da_planta() {
     assert!(!s.planta().habilitada(Ferramenta2D::Parede, false));
     assert!(!s.planta().habilitada(Ferramenta2D::Abertura, false));
     assert!(
-        s.planta().habilitada(Ferramenta2D::Linha, false),
-        "o desenho livre segue"
+        !s.planta().habilitada(Ferramenta2D::Linha, false),
+        "vista somente leitura"
     );
+    assert!(
+        s.planta().habilitada(Ferramenta2D::Zoom, false),
+        "olhar sempre pode"
+    );
+}
+
+// ------------------------------------------------------------------------------ achado 3
+
+fn desenhos_livres(s: &Sessao) -> usize {
+    s.projeto().desenhos().iter().count()
+}
+
+#[test]
+fn nada_se_desenha_na_elevacao_nem_vai_parar_na_planta() {
+    for vista in [
+        OpcaoDeVista::Elevacao(Cardinal::Sul),
+        OpcaoDeVista::Corte,
+        OpcaoDeVista::DetalheDoMovel,
+    ] {
+        let mut s = Sessao::com_projeto(projeto_de_exemplo_com_obra());
+        s.planta_com(|p, _| p.definir_tamanho(1000.0, 700.0));
+        s.planta_com(|p, m| p.escolher_vista(m, vista, None))
+            .unwrap();
+        let (versao, desenhos) = (s.versao_do_projeto(), desenhos_livres(&s));
+        for comando in [
+            ["L", "0,1000", "3000,1000", ""],
+            ["C", "0,0", "500", ""],
+            ["DIMLINEAR", "0,0", "1000,0", ""],
+        ] {
+            s.planta_com(|p, m| p.linha_enter(m, comando[0]));
+            let msgs = ultimas_mensagens(&s, 4).join(" | ");
+            assert!(
+                msgs.contains("somente leitura"),
+                "{vista:?} {}: {msgs}",
+                comando[0]
+            );
+            assert!(s.planta().comando_ativo().is_none(), "{vista:?}");
+            s.planta_com(|p, m| {
+                for t in &comando[1..] {
+                    p.linha_enter(m, t);
+                }
+            });
+        }
+        assert_eq!(s.versao_do_projeto(), versao, "{vista:?}: o projeto mudou");
+        assert_eq!(desenhos_livres(&s), desenhos, "{vista:?}: criou desenho");
+        // Voltando à planta, nada do que foi digitado aparece por cima dela.
+        s.planta_com(|p, m| p.escolher_vista(m, OpcaoDeVista::Planta, None).unwrap());
+        let q = s.planta_com(|p, m| p.quadro(m));
+        assert_eq!(q.desenho.primitivas.len(), 0, "{vista:?}");
+    }
+}
+
+#[test]
+fn o_desenho_livre_da_planta_nao_aparece_na_elevacao_e_volta_na_planta() {
+    let mut s = Sessao::com_projeto(projeto_de_exemplo_com_obra());
+    s.planta_com(|p, _| p.definir_tamanho(1000.0, 700.0));
+    s.planta_com(|p, m| p.escolher_vista(m, OpcaoDeVista::Planta, None).unwrap());
+    digitar(&mut s, &["L", "0,0", "3000,3000", ""]);
+    let na_planta = s.planta_com(|p, m| p.quadro(m)).desenho.primitivas.len();
+    assert_eq!(na_planta, 1);
+    s.planta_com(|p, m| {
+        p.escolher_vista(m, OpcaoDeVista::Elevacao(Cardinal::Sul), None)
+            .unwrap();
+    });
+    let q = s.planta_com(|p, m| p.quadro(m));
+    assert_eq!(
+        q.desenho.primitivas.len(),
+        0,
+        "o desenho da planta apareceu na elevação"
+    );
+    // Selecionar tudo (Ctrl+A / SELECT ALL) na elevação não pega o desenho da planta.
+    digitar(&mut s, &["SELECT", "ALL"]);
+    assert!(!s.planta().tem_selecao());
+    s.planta_com(|p, m| p.escolher_vista(m, OpcaoDeVista::Planta, None).unwrap());
+    assert_eq!(
+        s.planta_com(|p, m| p.quadro(m)).desenho.primitivas.len(),
+        na_planta
+    );
+}
+
+#[test]
+fn comando_em_andamento_com_a_vista_trocada_para_a_elevacao_nao_grava() {
+    let mut s = Sessao::com_projeto(projeto_de_exemplo_com_obra());
+    s.planta_com(|p, _| p.definir_tamanho(1000.0, 700.0));
+    s.planta_com(|p, m| p.escolher_vista(m, OpcaoDeVista::Planta, None).unwrap());
+    digitar(&mut s, &["L", "0,0"]);
+    s.planta_com(|p, m| {
+        p.escolher_vista(m, OpcaoDeVista::Elevacao(Cardinal::Sul), None)
+            .unwrap();
+    });
+    let (versao, desenhos) = (s.versao_do_projeto(), desenhos_livres(&s));
+    digitar(&mut s, &["3000,3000", ""]);
+    assert_eq!(s.versao_do_projeto(), versao);
+    assert_eq!(desenhos_livres(&s), desenhos);
+}
+
+#[test]
+fn desfazer_refazer_e_zoom_seguem_valendo_nas_vistas_somente_leitura() {
+    let mut s = Sessao::com_projeto(projeto_de_exemplo_com_obra());
+    s.planta_com(|p, _| p.definir_tamanho(1000.0, 700.0));
+    s.planta_com(|p, m| p.escolher_vista(m, OpcaoDeVista::Planta, None).unwrap());
+    digitar(&mut s, &["L", "0,0", "3000,3000", ""]);
+    s.planta_com(|p, m| {
+        p.escolher_vista(m, OpcaoDeVista::Elevacao(Cardinal::Sul), None)
+            .unwrap();
+    });
+    digitar(&mut s, &["ZOOM", "E"]);
+    digitar(&mut s, &["U"]);
+    assert_eq!(linhas(&s), 0, "U desfaz a linha feita na planta");
+    digitar(&mut s, &["REDO"]);
+    assert_eq!(linhas(&s), 1);
 }

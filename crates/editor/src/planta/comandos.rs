@@ -131,8 +131,8 @@ impl Planta {
             self.linha.pedir("Comando:");
             return;
         }
-        if matches!(verbo, Verbo::Parede | Verbo::Abertura)
-            && let Some(recusa) = self.recusa_de_construcao_fora_da_planta()
+        if verbo.modifica()
+            && let Some(recusa) = self.recusa_de_edicao_fora_da_planta()
         {
             self.linha.erro(recusa);
             self.linha.pedir("Comando:");
@@ -474,6 +474,12 @@ impl Planta {
 
     fn aplicar_acao(&mut self, mundo: &mut Mundo<'_>, acao: Acao) {
         match acao {
+            Acao::Executar { .. } if self.recusa_de_edicao_fora_da_planta().is_some() => {
+                // A vista mudou no meio do comando: o que foi pedido usa outras coordenadas.
+                if let Some(recusa) = self.recusa_de_edicao_fora_da_planta() {
+                    self.linha.erro(recusa);
+                }
+            }
             Acao::Executar { nome, comandos } => {
                 let desenho = self.desenho_livre(mundo.projeto);
                 match executar_lote(mundo, desenho, nome, &comandos, &mut self.memoria) {

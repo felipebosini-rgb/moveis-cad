@@ -2,8 +2,11 @@
 //! da revisão (`sondas-pr41/tests/s0N_*.rs`) que falhava antes da correção.
 
 use editor::Sessao;
-use editor::planta::TeclaDeComando;
-use modelo::{Forma2D, Ponto2D, Projeto};
+use editor::exemplo::projeto_de_exemplo_com_obra;
+use editor::planta::{Cardinal, OpcaoDeVista, TeclaDeComando};
+use modelo::{
+    Ambiente, Fase, Forma2D, Id, LadoReferencia, Nivel, Parede, Ponto2D, PontoPlanta, Projeto,
+};
 
 fn linhas(s: &Sessao) -> usize {
     s.projeto()
@@ -116,7 +119,11 @@ fn ctrl_z_do_comando_depois_do_desfazer_de_fora_nao_passa_do_que_o_comando_gravo
     s.planta_com(|p, m| p.desfazer_do_projeto(m));
     assert_eq!(linhas(&s), 2);
     s.planta_com(|p, m| p.tecla(m, TeclaDeComando::CtrlZ));
-    assert_eq!(linhas(&s), 2, "o Ctrl+Z do OFFSET desfez a linha de antes do comando");
+    assert_eq!(
+        linhas(&s),
+        2,
+        "o Ctrl+Z do OFFSET desfez a linha de antes do comando"
+    );
     assert!(s.planta().comando_ativo().is_some(), "o comando continua");
 }
 
@@ -140,7 +147,139 @@ fn desfazer_do_comando_continua_valendo_para_os_passos_dele_e_refazer_de_fora_o_
     s.planta_com(|p, m| p.refazer_do_projeto(m));
     assert_eq!(linhas(&s), 3);
     digitar(&mut s, &["U"]);
-    assert_eq!(linhas(&s), 2, "o passo do comando refeito por fora volta a valer");
+    assert_eq!(
+        linhas(&s),
+        2,
+        "o passo do comando refeito por fora volta a valer"
+    );
     digitar(&mut s, &["U"]);
-    assert_eq!(linhas(&s), 2, "o passo seguinte é de antes do comando: não é tocado");
+    assert_eq!(
+        linhas(&s),
+        2,
+        "o passo seguinte é de antes do comando: não é tocado"
+    );
+}
+
+fn ultimas_mensagens(s: &Sessao, n: usize) -> Vec<String> {
+    s.planta()
+        .linha_de_comando()
+        .ultimas(n)
+        .into_iter()
+        .map(str::to_owned)
+        .collect()
+}
+
+// ------------------------------------------------------------------------------ achado 2
+
+#[test]
+fn parede_e_abertura_so_valem_na_planta_ou_no_desenho_livre() {
+    let vistas = [
+        OpcaoDeVista::Elevacao(Cardinal::Sul),
+        OpcaoDeVista::DetalheDoMovel,
+        OpcaoDeVista::Corte,
+    ];
+    for vista in vistas {
+        let mut s = Sessao::com_projeto(projeto_de_exemplo_com_obra());
+        s.planta_com(|p, _| p.definir_tamanho(1000.0, 700.0));
+        if s.planta_com(|p, m| p.escolher_vista(m, vista, None))
+            .is_err()
+        {
+            continue; // o exemplo não tem essa vista
+        }
+        let (paredes, aberturas) = (s.projeto().paredes().len(), s.projeto().aberturas().len());
+        let versao = s.versao_do_projeto();
+        s.planta_com(|p, m| p.linha_enter(m, "PAR"));
+        let msgs = ultimas_mensagens(&s, 4).join(" | ");
+        assert!(
+            msgs.contains("só valem na Planta"),
+            "{vista:?}: sem a recusa clara: {msgs}"
+        );
+        assert!(
+            s.planta().comando_ativo().is_none(),
+            "{vista:?}: PAR ficou ativo"
+        );
+        s.planta_com(|p, m| {
+            for t in ["500,2000", "@1000,0", ""] {
+                p.linha_enter(m, t);
+            }
+        });
+        assert_eq!(
+            s.projeto().paredes().len(),
+            paredes,
+            "{vista:?}: PAR criou parede"
+        );
+        for (x, y) in [(1000.0, 1000.0), (1000.0, 50.0)] {
+            s.planta_com(|p, m| {
+                for t in ["ABR", "T", "Janela"] {
+                    p.linha_enter(m, t);
+                }
+                p.linha_enter(m, &format!("{x},{y}"));
+            });
+        }
+        assert_eq!(
+            s.projeto().aberturas().len(),
+            aberturas,
+            "{vista:?}: ABR criou abertura"
+        );
+        assert_eq!(s.versao_do_projeto(), versao, "{vista:?}: o projeto mudou");
+    }
+}
+
+#[test]
+fn parede_iniciada_na_planta_nao_e_gravada_se_a_vista_muda_no_meio() {
+    let mut s = Sessao::com_projeto(projeto_de_exemplo_com_obra());
+    s.planta_com(|p, m| {
+        p.definir_tamanho(1000.0, 700.0);
+        p.escolher_vista(m, OpcaoDeVista::Planta, None).unwrap();
+    });
+    let paredes = s.projeto().paredes().len();
+    s.planta_com(|p, m| {
+        p.linha_enter(m, "PAR");
+        p.linha_enter(m, "500,2000");
+    });
+    s.planta_com(|p, m| {
+        p.escolher_vista(m, OpcaoDeVista::Elevacao(Cardinal::Sul), None)
+            .unwrap();
+        for t in ["@1000,0", ""] {
+            p.linha_enter(m, t);
+        }
+    });
+    assert_eq!(s.projeto().paredes().len(), paredes);
+}
+
+#[test]
+fn parede_e_abertura_continuam_valendo_na_planta_e_no_desenho_livre() {
+    for vista in [OpcaoDeVista::Planta, OpcaoDeVista::DesenhoLivre] {
+        let mut s = Sessao::com_projeto(projeto_de_exemplo_com_obra());
+        s.planta_com(|p, m| {
+            p.definir_tamanho(1000.0, 700.0);
+            p.escolher_vista(m, vista, None).unwrap();
+        });
+        let paredes = s.projeto().paredes().len();
+        s.planta_com(|p, m| {
+            for t in ["PAR", "500,2000", "@1000,0", ""] {
+                p.linha_enter(m, t);
+            }
+        });
+        assert_eq!(s.projeto().paredes().len(), paredes + 1, "{vista:?}");
+    }
+}
+
+#[test]
+fn os_botoes_de_parede_e_abertura_ficam_desabilitados_fora_da_planta() {
+    use editor::planta::Ferramenta2D;
+    let mut s = Sessao::com_projeto(projeto_de_exemplo_com_obra());
+    s.planta_com(|p, m| p.escolher_vista(m, OpcaoDeVista::Planta, None).unwrap());
+    assert!(s.planta().habilitada(Ferramenta2D::Parede, false));
+    assert!(s.planta().habilitada(Ferramenta2D::Abertura, false));
+    s.planta_com(|p, m| {
+        p.escolher_vista(m, OpcaoDeVista::Elevacao(Cardinal::Sul), None)
+            .unwrap();
+    });
+    assert!(!s.planta().habilitada(Ferramenta2D::Parede, false));
+    assert!(!s.planta().habilitada(Ferramenta2D::Abertura, false));
+    assert!(
+        s.planta().habilitada(Ferramenta2D::Linha, false),
+        "o desenho livre segue"
+    );
 }

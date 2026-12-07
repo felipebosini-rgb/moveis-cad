@@ -35,6 +35,21 @@ impl Planta {
         }
     }
 
+    /// `PAREDE` e `ABERTURA` criam objetos do **modelo**, em coordenadas da planta. Só valem com
+    /// o desenho livre ou a planta gerada na tela: a elevação, o corte e o detalhe usam outras
+    /// coordenadas (x ao longo da parede, y = altura...), que não são as da planta. `Some` é a
+    /// recusa, já em português.
+    pub(super) fn recusa_de_construcao_fora_da_planta(&self) -> Option<String> {
+        match self.que_mostrar {
+            QueMostrar::Desenho | QueMostrar::Planta(_) => None,
+            outra => Some(format!(
+                "PAREDE e ABERTURA só valem na Planta (ou no desenho livre): a vista «{}» usa \
+                 outras coordenadas. Escolha «Planta» no seletor.",
+                outra.rotulo()
+            )),
+        }
+    }
+
     fn ambiente_alvo(&self, mundo: &Mundo<'_>) -> Option<Id<Ambiente>> {
         let ambientes = mundo.projeto.ambientes();
         self.ambiente
@@ -57,6 +72,9 @@ impl Planta {
         mundo: &mut Mundo<'_>,
         p: &PedidoDeParede,
     ) -> Result<String, String> {
+        if let Some(recusa) = self.recusa_de_construcao_fora_da_planta() {
+            return Err(recusa);
+        }
         let ambiente = self
             .ambiente_alvo(mundo)
             .ok_or("Não há ambiente: crie um ambiente antes de desenhar paredes.")?;
@@ -99,6 +117,9 @@ impl Planta {
         mundo: &mut Mundo<'_>,
         p: &PedidoDeAbertura,
     ) -> Result<String, String> {
+        if let Some(recusa) = self.recusa_de_construcao_fora_da_planta() {
+            return Err(recusa);
+        }
         let tol_clique = self.visao.em_unidades(self.modos.mira_em_pixels() + 10.0);
         // A parede mais perto (distância do clique ao eixo, descontada a meia espessura).
         let mut melhor: Option<(Id<Parede>, f64)> = None;

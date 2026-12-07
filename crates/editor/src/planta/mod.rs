@@ -299,6 +299,11 @@ impl Planta {
         if so_leitura && f.verbo().modifica() {
             return false;
         }
+        if matches!(f.verbo(), Verbo::Parede | Verbo::Abertura)
+            && self.recusa_de_construcao_fora_da_planta().is_some()
+        {
+            return false;
+        }
         !(f.precisa_de_selecao() && self.selecao.esta_vazia() && self.maquina.is_none())
     }
 }

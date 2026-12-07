@@ -131,6 +131,13 @@ impl Planta {
             self.linha.pedir("Comando:");
             return;
         }
+        if matches!(verbo, Verbo::Parede | Verbo::Abertura)
+            && let Some(recusa) = self.recusa_de_construcao_fora_da_planta()
+        {
+            self.linha.erro(recusa);
+            self.linha.pedir("Comando:");
+            return;
+        }
         if !matches!(verbo, Verbo::NaoFeito(_)) {
             self.ultimo_verbo = Some(verbo);
         }

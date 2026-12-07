@@ -69,8 +69,8 @@ pub use cache::{
 };
 pub use carimbo::{AREA_MINIMA_DO_CARIMBO, LARGURA_DO_CARIMBO, altura_do_carimbo};
 pub use vista::{
-    DocumentosDaVista, EstadoDaVista, VistaDaPrancha, gerar_documentos_da_vista, gerar_vista,
-    olhar_da_elevacao,
+    DocumentosDaVista, EstadoDaVista, VistaDaPrancha, estado_e_documentos_da_vista,
+    gerar_documentos_da_vista, gerar_vista, olhar_da_elevacao,
 };
 
 use crate::exibicao::{ConteudoDaVista, Exibicao, OpcoesExibicao, VistasDasJanelas};
@@ -213,14 +213,16 @@ fn janelas_da_folha(folha: &Folha) -> impl Iterator<Item = (Id<Entidade2D>, &Jan
     })
 }
 
-/// O retângulo da janela cruza a área visível? (`false` se o retângulo não é finito.)
-fn cruza(j: &Janela, area: [f64; 4]) -> bool {
+/// O retângulo da janela cruza a área visível? A janela está na unidade do desenho da prancha
+/// (`mm_por_unidade` mm por unidade) e a área é em **mm** (O4 da revisão do 6A: um desenho em
+/// polegadas comparava polegadas com mm). `false` se o retângulo não é finito.
+fn cruza(j: &Janela, area: [f64; 4], mm_por_unidade: f64) -> bool {
     let (hl, ha) = (j.largura / 2.0, j.altura / 2.0);
     let (x0, y0, x1, y1) = (
-        j.centro.x - hl,
-        j.centro.y - ha,
-        j.centro.x + hl,
-        j.centro.y + ha,
+        (j.centro.x - hl) * mm_por_unidade,
+        (j.centro.y - ha) * mm_por_unidade,
+        (j.centro.x + hl) * mm_por_unidade,
+        (j.centro.y + ha) * mm_por_unidade,
     );
     if !(x0.is_finite() && y0.is_finite() && x1.is_finite() && y1.is_finite()) {
         return false;
@@ -276,13 +278,14 @@ pub fn montar_prancha(
     };
 
     // Que vistas as janelas pedem: as visíveis, sem repetir.
+    let mm_do_papel = crate::exibicao::mm_por_unidade(desenho.unidade);
     let mut pedidas: Vec<Id<DefinicaoDeVista>> = Vec::new();
     for (_, j) in janelas_da_folha(folha) {
         let Some(v) = j.vista else { continue };
         if j.numero == 1 || j.estado == 0 || pedidas.contains(&v) {
             continue;
         }
-        if opcoes.area_visivel.is_none_or(|a| cruza(j, a)) {
+        if opcoes.area_visivel.is_none_or(|a| cruza(j, a, mm_do_papel)) {
             pedidas.push(v);
         }
     }

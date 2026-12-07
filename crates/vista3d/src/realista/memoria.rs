@@ -115,6 +115,9 @@ pub struct MemoriaRealista {
     /// Espelhos planares: o reflexo (2 camadas HDR) e a profundidade da passada, só com espelho
     /// visível, mais a camada vazia de 1 texel.
     pub espelhos: u64,
+    /// Luz indireta: a BVH, as fontes e o acumulador na GPU, os caches da composição e o G-buffer
+    /// (zero com a opção desligada).
+    pub indireta: u64,
 }
 
 impl MemoriaRealista {
@@ -130,6 +133,7 @@ impl MemoriaRealista {
             + self.uniformes
             + self.luzes
             + self.espelhos
+            + self.indireta
     }
 
     pub fn total_mib(&self) -> f64 {
@@ -292,6 +296,8 @@ pub fn memoria_estimada_completa(
                 q.tamanho_sombra_spot,
             )
         },
+        // A estimativa é da vista sem luz indireta (a exportação não a usa).
+        indireta: 0,
     }
 }
 

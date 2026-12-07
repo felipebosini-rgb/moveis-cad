@@ -17,6 +17,7 @@
 // No Windows, a versão de release é um programa de janela (sem a janela de console atrás).
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
+mod abertura_gpu;
 mod arquivo_ui;
 mod catalogo_ui;
 mod configuracao_disco;
@@ -24,6 +25,7 @@ mod exportacao_ui;
 mod formato;
 mod imagem_ui;
 mod importacao_ui;
+mod indireta_ui;
 mod inserir_ui;
 mod movel_ui;
 mod niveis_ui;
@@ -52,7 +54,6 @@ use editor::{
     AcaoCamera, Botoes, ComoEntra, Contexto, EsquemaMouse, Ferramenta, Item, Modificadores, Sessao,
     TipoProjecao, VistaPronta,
 };
-use slint::wgpu_30::{WGPUConfiguration, WGPUSettings};
 use slint::{Color, ComponentHandle, Model, ModelRc, SharedString, VecModel};
 use vista3d::desenho2d::Renderizador2D;
 use vista3d::realista::ModoCompatibilidade;
@@ -78,6 +79,12 @@ struct Estado {
     /// descarta a conferência quando este número muda.
     trocas_de_projeto: u64,
     sujo: bool,
+    /// Luz indireta do Realista: a placa a permite e o relógio da câmera parada (ver
+    /// `indireta_ui`).
+    indireta_disponivel: bool,
+    relogio: indireta_ui::RelogioDaParada,
+    /// Avisos do Realista que já foram para o terminal (cada um sai uma vez).
+    avisos_impressos: Vec<String>,
     botoes: Botoes,
     cursor: (f64, f64),
     pressionado_em: (f64, f64),
@@ -395,6 +402,7 @@ fn sincronizar(app: &Janela, e: &mut Estado) {
     app.set_realista_hora(hora_em_texto(&e.realista).into());
     app.set_realista_norte(format!("{}°", e.realista.sol.norte_graus.round() as i32).into());
     app.set_realista_compat(compatibilidade_em_texto(e.realista.compatibilidade).into());
+    indireta_ui::atualizar_texto(app, e);
     app.set_aba_ativa(match s.abas().ativa() {
         editor::Aba::Planta => 0,
         editor::Aba::Vista3d => 1,
@@ -993,8 +1001,14 @@ fn main() {
     let configuracao_arquivo = configuracao_disco::caminho_do_arquivo();
     let configuracao = configuracao_disco::carregar(configuracao_arquivo.as_deref());
     let primeira_abertura = configuracao.e_primeira_abertura();
+    // O dispositivo é aberto aqui (e não pelo Slint) para pedir compute e armazenamento à placa que
+    // os tem: a luz indireta do Realista precisa. Sem eles, abre como sempre e o aviso fica discreto.
+    let abertura = abertura_gpu::abrir();
+    if let Some(aviso) = &abertura.aviso {
+        eprintln!("{aviso}");
+    }
     slint::BackendSelector::new()
-        .require_wgpu_30(WGPUConfiguration::Automatic(WGPUSettings::default()))
+        .require_wgpu_30(abertura.configuracao)
         .select()
         .unwrap_or_else(|erro| {
             eprintln!("Não foi possível iniciar a vista 3D (wgpu): {erro}");
@@ -1015,6 +1029,9 @@ fn main() {
         versao_da_cena: 0,
         trocas_de_projeto: 0,
         sujo: true,
+        indireta_disponivel: abertura.indireta_disponivel,
+        relogio: indireta_ui::RelogioDaParada::novo(Instant::now()),
+        avisos_impressos: Vec::new(),
         botoes: Botoes::NENHUM,
         cursor: (0.0, 0.0),
         pressionado_em: (0.0, 0.0),
@@ -1306,6 +1323,14 @@ fn main() {
             ctx.com_estado_e_janela(arquivo_ui::tique);
         });
     }
+    // A luz indireta: dá a câmera por parada e pede os quadros que acumulam.
+    let tique_da_indireta = slint::Timer::default();
+    {
+        let ctx = ctx.clone();
+        tique_da_indireta.start(slint::TimerMode::Repeated, indireta_ui::TIQUE, move || {
+            ctx.com_estado_e_janela(indireta_ui::tique);
+        });
+    }
     ligar!(on_escolher_ferramenta, |app, e, id| {
         // As ferramentas que ainda não existem aparecem desabilitadas e não chegam aqui.
         if let Some(f) = formato::ferramenta_do_id(id.as_str()) {
@@ -1337,16 +1362,23 @@ fn main() {
         if let OrigemDoSol::Geografica(l) = &mut e.realista.sol.origem {
             l.hora_local = (l.hora_local + f64::from(delta)).rem_euclid(24.0);
         }
+        indireta_ui::marcar_movimento(e);
+        redesenhar(&app, e);
+    });
+    ligar!(on_alternar_indireta, |app, e| {
+        indireta_ui::alternar(&app, e);
         redesenhar(&app, e);
     });
     ligar!(on_alternar_compatibilidade, |app, e| {
         e.realista.compatibilidade = proxima_compatibilidade(e.realista.compatibilidade);
         app.set_realista_compat(compatibilidade_em_texto(e.realista.compatibilidade).into());
+        indireta_ui::marcar_movimento(e);
         redesenhar(&app, e);
     });
     ligar!(on_ajustar_norte, |app, e, delta| {
         e.realista.sol.norte_graus =
             (e.realista.sol.norte_graus + f64::from(delta)).rem_euclid(360.0);
+        indireta_ui::marcar_movimento(e);
         redesenhar(&app, e);
     });
     ligar!(on_escolher_aba, |app, e, i| {
@@ -1626,6 +1658,8 @@ fn desenhar_quadro(app: &Janela, e: &mut Estado) {
         sujo,
         realista,
         niveis,
+        relogio,
+        avisos_impressos,
         ..
     } = e;
     let sessao = &mut projeto.sessao;
@@ -1637,13 +1671,26 @@ fn desenhar_quadro(app: &Janela, e: &mut Estado) {
         render.definir_niveis(prontos);
         *sujo = true;
     }
-    if !*sujo && render.tamanho() == Some((largura, altura)) {
+    let mudou = *sujo || render.tamanho() != Some((largura, altura));
+    // A luz indireta: sem mudança, só desenha de novo para acumular (ou no quadro da parada).
+    if !mudou && !relogio.quadro_extra() && !render.pede_novo_quadro() {
         return;
     }
     sessao.definir_escala(f64::from(app.window().scale_factor()));
     sessao.definir_viewport(f64::from(largura), f64::from(altura));
     let camera = sessao.camera_vista();
     let versao = sessao.versao_da_cena();
+    // Só uma vista diferente da do quadro anterior (câmera, tamanho, cena) tira a câmera da parada:
+    // um redesenho qualquer (selecionar, trocar de ferramenta) mantém a imagem composta.
+    let parada = relogio.ao_desenhar(
+        indireta_ui::VistaDoQuadro {
+            camera,
+            tamanho: (largura, altura),
+            versao_da_cena: versao,
+        },
+        Instant::now(),
+    );
+    render.definir_camera_parada(parada);
     if versao != *versao_da_cena {
         let cena = sessao.cena();
         render.definir_cena(cena, camera.alvo);
@@ -1691,6 +1738,19 @@ fn desenhar_quadro(app: &Janela, e: &mut Estado) {
         app.set_textura(imagem);
     }
     *sujo = false;
+    relogio.quadro_desenhado();
+    // Os avisos do Realista (a luz indireta indisponível e por quê, luzes cortadas, texturas
+    // reduzidas) vão para o terminal, cada um uma vez.
+    for aviso in indireta_ui::avisos_novos(&render.avisos_realista(), avisos_impressos) {
+        eprintln!("Aviso: {aviso}");
+    }
+    // Acumulando: o próximo quadro já (a montagem da BVH é acompanhada pelo relógio).
+    if matches!(
+        render.estado_da_indireta(),
+        vista3d::realista::EstadoDaIndireta::Acumulando { .. }
+    ) {
+        app.window().request_redraw();
+    }
 }
 
 /// Desenha a aba Planta se ela está visível e algo mudou (mouse, roda, seletor, tamanho da área,

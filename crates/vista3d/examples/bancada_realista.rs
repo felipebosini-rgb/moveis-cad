@@ -284,6 +284,9 @@ fn novo_renderizador(args: &Args, d: &Dispositivo) -> Renderizador {
             vista3d::realista::Capacidades {
                 hdr_renderizavel: false,
                 ao_renderizavel: false,
+                compute: false,
+                limite_de_binding: 0,
+                limite_de_buffer: 0,
                 nome: "simulada (--sem-float)".into(),
             },
         )

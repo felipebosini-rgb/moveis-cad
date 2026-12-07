@@ -53,7 +53,8 @@ struct GR {
     p6: vec4<f32>,
     // Plano (normal, d) de cada espelho planar do quadro (mundo relativo).
     espelho_plano: array<vec4<f32>, 2>,
-    // x: quantos espelhos planares ha neste quadro (0 na passada que desenha o reflexo).
+    // x: quantos espelhos planares ha neste quadro (0 na passada que desenha o reflexo);
+    // y: 1 = sem os dois termos de ambiente (luz indireta: o cache "B" da composicao).
     p7: vec4<f32>,
     // Direcoes da imagem (para a direita e para cima), no mundo relativo (passes da IA).
     cam_direita: vec4<f32>,
@@ -660,7 +661,7 @@ fn fs_principal(s: SaidaMalha) -> @location(0) vec4<f32> {
     if (g.p3.w > 0.5) {
         ao = textureLoad(oclusao, vec2<i32>(s.posicao.xy), 0).r;
     }
-    let ceu = g.p0.y;
+    let ceu = select(g.p0.y, 0.0, g.p7.y > 0.5);
     luz = luz + difusa * irradiancia_sh(n) * ceu * ao_multibounce(ao, difusa);
     let r = reflect(-v, n);
     let pref = textureSampleLevel(cubo, amostrador, r, rug * g.p0.w).rgb * ESCALA_AMBIENTE;
@@ -674,6 +675,62 @@ fn fs_principal(s: SaidaMalha) -> @location(0) vec4<f32> {
         return vec4<f32>(agx(select(vec3<f32>(0.0), saida, saida == saida)), 1.0);
     }
     return vec4<f32>(saida, 1.0);
+}
+
+// ---- G-buffer da luz indireta ----
+//
+// O que o compute precisa do ponto visivel, com o MESMO material do `fs_principal` (cor com
+// textura, rugosidade, metalico e normal com relevo): (normal, rugosidade) e (base, metalico).
+// Espelho com reflexo planar neste quadro sai com metalico -1 (a fase A fica com o pixel).
+struct SaidaGBuffer {
+    @location(0) normal_rugosidade: vec4<f32>,
+    @location(1) base_metalico: vec4<f32>,
+};
+
+@fragment
+fn fs_gbuffer(s: SaidaMalha) -> SaidaGBuffer {
+    var gu: GradUv;
+    gu.uv = s.uv;
+    gu.dx = dpdx(s.uv);
+    gu.dy = dpdy(s.uv);
+    let dp1 = dpdx(s.rel);
+    let dp2 = dpdy(s.rel);
+    let mat = carrega_material(s.aparencia, s.cor.rgb, gu);
+    var n = normalize(s.normal);
+    var v = g.para_olho.xyz;
+    if (g.olho.w > 0.5) {
+        v = normalize(g.olho.xyz - s.rel);
+    }
+    if (dot(n, v) < 0.0) {
+        n = -n;
+    }
+    if (mat.tem_normal) {
+        n = perturba_normal(n, dp1, dp2, mat.duv1, mat.duv2, mat.normal_tex);
+    }
+    var planar = false;
+    if (mat.reflexo > 0.5) {
+        let ns = normalize(s.normal);
+        let n_espelhos = i32(g.p7.x + 0.5);
+        for (var i = 0; i < 2; i = i + 1) {
+            let plano = g.espelho_plano[i];
+            if (i < n_espelhos && abs(dot(plano.xyz, s.rel) + plano.w) < 1.5 && abs(dot(ns, plano.xyz)) > 0.99) {
+                planar = true;
+            }
+        }
+    }
+    var metalico = mat.metalico;
+    var rugosidade = mat.rugosidade;
+    if (mat.reflexo > 0.5) {
+        metalico = 1.0;
+        rugosidade = min(rugosidade, 0.08);
+    }
+    if (planar) {
+        metalico = -1.0;
+    }
+    var o: SaidaGBuffer;
+    o.normal_rugosidade = vec4<f32>(n, clamp(rugosidade, 0.045, 1.0));
+    o.base_metalico = vec4<f32>(mat.base, metalico);
+    return o;
 }
 
 // ---- Vidro (passe transparente, sem refracao) ----

@@ -504,6 +504,7 @@ fn alocado_pelo_driver(device: &wgpu_::Device) -> Option<vista3d::realista::Memo
         texturas_guardadas: 0,
         luzes: soma(grupos[8]),
         espelhos: soma(grupos[9]),
+        indireta: 0,
     })
 }
 

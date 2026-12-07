@@ -1,0 +1,1439 @@
+//! Os testes de GPU da luz indireta (B2): o compute WGSL contra a CPU de referência do B1.
+//!
+//! - o **hash** é igual **bit a bit**;
+//! - a **travessia** acha o mesmo triângulo (e o mesmo `t`, a poucos ulp) que a da CPU, nos raios
+//!   hostis do B1 (origem nos planos das caixas, direções alinhadas aos eixos com `±0`, mirando
+//!   vértices) e em raios aleatórios; dividida em dois bindings dá **exatamente** o mesmo;
+//! - a **imagem** (modo do raio da câmera) bate com a da CPU **estatisticamente** (média por região
+//!   dentro de uma tolerância derivada da variância, não pixel a pixel: `sin`, `cos`, `pow` e a
+//!   contração em FMA diferem), com 0 amostras inválidas;
+//! - o limite de binding baixo divide a BVH, e abaixo disso o envio devolve um erro (sem pânico e
+//!   sem erro de validação).
+//!
+//! Sem adaptador cada teste avisa e passa; com `AXIORDOS_EXIGIR_GPU=1` a falta dele é falha. O
+//! dispositivo é aberto como o programa o abre (`vista3d::abertura`), com compute.
+
+use std::sync::{Mutex, MutexGuard, OnceLock};
+
+use vista3d::abertura::{DispositivoAberto, abrir_dispositivo};
+use vista3d::exemplos::{
+    camera_da_cozinha, camera_do_cornell, cornell_com_cubo_do_avesso, cornell_com_cubo_emissivo,
+    cornell_de_teste, cornell_so_com_cores, cozinha_de_teste, opcoes_da_cozinha,
+    opcoes_da_cozinha_noite, opcoes_do_cornell,
+};
+use vista3d::realista::QualidadeRealista;
+use vista3d::realista::indireta::acumulador::{Acumulador, acumular};
+use vista3d::realista::indireta::amostragem::{
+    aleatorio, cosseno_no_hemisferio, hash, meio_vetor_ggx, pcg4d,
+};
+use vista3d::realista::indireta::gpu::{
+    AcumuladorGpu, BvhNaGpu, CaminhoGpu, ConfigGpu, ErroDeEnvio, FontesNaGpu, LimitesDeEnvio,
+    PlanoDeBindings, Primario,
+};
+use vista3d::realista::indireta::{
+    Acerto, BvhPlana, ContextoDoCaminho, FontesDeLuz, OpcoesBvh, OpcoesCaminho, montar,
+};
+use vista3d::wgpu as wgpu_;
+use vista3d::{CameraVista, CenaVista};
+
+struct Contexto {
+    aberto: DispositivoAberto,
+    caminho: Option<CaminhoGpu>,
+}
+
+fn exigir_gpu() -> bool {
+    std::env::var("AXIORDOS_EXIGIR_GPU").is_ok_and(|v| !v.is_empty() && v != "0")
+}
+
+fn contexto_unico() -> &'static Option<Contexto> {
+    static C: OnceLock<Option<Contexto>> = OnceLock::new();
+    C.get_or_init(|| {
+        let instancia =
+            wgpu_::Instance::new(wgpu_::InstanceDescriptor::new_without_display_handle_from_env());
+        let aberto = abrir_dispositivo(instancia, wgpu_::PowerPreference::LowPower).ok()?;
+        let caminho = if aberto.decisao.indireta_disponivel() {
+            match CaminhoGpu::novo(&aberto.dispositivo, &aberto.fila) {
+                Ok(c) => Some(c),
+                Err(e) => {
+                    eprintln!("ERRO ao criar o caminho de luz na GPU: {e}");
+                    None
+                }
+            }
+        } else {
+            eprintln!("sem indireta: {:?}", aberto.decisao.sem_indireta);
+            None
+        };
+        Some(Contexto { aberto, caminho })
+    })
+}
+
+fn trava() -> MutexGuard<'static, ()> {
+    static T: Mutex<()> = Mutex::new(());
+    T.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// O contexto de GPU com compute, ou `None` (o teste avisa e passa; com `AXIORDOS_EXIGIR_GPU=1`,
+/// falha).
+macro_rules! precisa_de_compute {
+    () => {{
+        let guarda = trava();
+        match contexto_unico() {
+            Some(Contexto {
+                aberto,
+                caminho: Some(caminho),
+            }) => (guarda, aberto, caminho),
+            _ => {
+                if exigir_gpu() {
+                    panic!("sem GPU com compute, e AXIORDOS_EXIGIR_GPU=1 pede uma");
+                }
+                eprintln!("AVISO: sem adaptador com compute; teste de GPU ignorado");
+                return;
+            }
+        }
+    }};
+}
+
+struct Lcg(u64);
+
+impl Lcg {
+    fn proximo(&mut self) -> f64 {
+        self.0 = self
+            .0
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        ((self.0 >> 11) as f64) / ((1u64 << 53) as f64)
+    }
+
+    fn entre(&mut self, a: f64, b: f64) -> f64 {
+        a + (b - a) * self.proximo()
+    }
+
+    fn u32(&mut self) -> u32 {
+        (self.proximo() * 4_294_967_296.0) as u32
+    }
+}
+
+fn opcoes_bvh() -> OpcoesBvh {
+    OpcoesBvh {
+        tolerancia_de_nivel_mm: None,
+        ..OpcoesBvh::default()
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Hash, amostragem e céu
+// ---------------------------------------------------------------------------------------------
+
+#[test]
+fn o_hash_da_gpu_e_igual_ao_da_cpu_bit_a_bit() {
+    let (_g, _aberto, caminho) = precisa_de_compute!();
+    let mut entradas: Vec<[u32; 4]> = vec![
+        [0, 0, 0, 0],
+        [1, 2, 3, 4],
+        [1, 0, 0, 0],
+        [0, 1, 0, 0],
+        [1919 + 1080 * 1920, 63, 3, 10],
+        [u32::MAX, u32::MAX, u32::MAX, u32::MAX],
+        [0x8000_0000, 0x7fff_ffff, 1, 0xffff_0000],
+    ];
+    let mut r = Lcg(7);
+    // Os pixels do 1080p, as amostras, os rebatimentos e as dimensões que o caminho usa.
+    for _ in 0..50_000 {
+        entradas.push([
+            r.u32() % (1920 * 1080),
+            r.u32() % 2048,
+            r.u32() % 10,
+            r.u32() % 11,
+        ]);
+    }
+    // E entradas inteiras aleatórias de 32 bits.
+    for _ in 0..50_000 {
+        entradas.push([r.u32(), r.u32(), r.u32(), r.u32()]);
+    }
+    let gpu = caminho.executar_hash(&entradas).expect("hash na GPU");
+    assert_eq!(gpu.len(), entradas.len());
+    let mut diferentes = 0;
+    for (e, (h, bits)) in entradas.iter().zip(&gpu) {
+        let cpu = pcg4d(*e);
+        let u = aleatorio(e[0], e[1], e[2], e[3]);
+        if cpu != *h || u.to_bits() != *bits || hash(e[0], e[1], e[2], e[3]) != h[0] {
+            diferentes += 1;
+            if diferentes <= 3 {
+                eprintln!(
+                    "entrada {e:?}: cpu {cpu:x?} gpu {h:x?} ({:x} contra {:x})",
+                    u.to_bits(),
+                    bits
+                );
+            }
+        }
+    }
+    assert_eq!(diferentes, 0, "o hash da GPU tem de ser idêntico ao da CPU");
+    // Os valores fixados em `amostragem.rs`.
+    assert_eq!(
+        gpu[0].0,
+        [0x0f02_f829, 0x2d56_8769, 0x32b0_c43b, 0xd325_48ea]
+    );
+    assert_eq!(
+        gpu[1].0,
+        [0x3622_cd16, 0xf114_71d8, 0xe110_9b3f, 0x02b9_4c2f]
+    );
+}
+
+/// Um `t` de origem sobre o plano do triângulo é a diferença de números grandes (coordenadas de
+/// milhares de mm): o erro absoluto de `f32` chega a ~1e-4 mm, mesmo com poucos ulps relativos.
+const TOLERANCIA_ABSOLUTA_DE_T: f32 = 3e-4;
+
+/// O acerto está a menos de 2e-5 de uma aresta (coordenadas baricêntricas): para o raio mirado
+/// num vértice ou numa aresta, `f32` e a contração em FMA decidem de que lado ele cai.
+fn na_borda(u: f32, v: f32) -> bool {
+    u.min(v).min(1.0 - u - v) <= 2e-5
+}
+
+fn ulp_de(x: f32) -> f32 {
+    x.abs().next_up() - x.abs()
+}
+
+fn proximo_ulp(a: f32, b: f32, ulps: u32) -> bool {
+    if a == b {
+        return true;
+    }
+    let (x, y) = (a.to_bits() as i64, b.to_bits() as i64);
+    (a.is_sign_negative() == b.is_sign_negative()) && (x - y).unsigned_abs() <= u64::from(ulps)
+}
+
+#[test]
+fn a_base_ortonormal_e_as_direcoes_sorteadas_conferem_com_a_cpu() {
+    let (_g, _aberto, caminho) = precisa_de_compute!();
+    // Normais em todos os octantes, nos eixos, com -0.0 (a parede vertical, conforme o enrolamento
+    // do triângulo) e z negativo.
+    let mut normais: Vec<[f32; 3]> = vec![
+        [0.0, 0.0, 1.0],
+        [0.0, 0.0, -1.0],
+        [1.0, -0.0, -0.0],
+        [-1.0, 0.0, 0.0],
+        [0.0, -1.0, -0.0],
+        [-0.0, 1.0, 0.0],
+        [0.6, 0.0, -0.8],
+        [0.0, 0.6, 0.8],
+    ];
+    let mut r = Lcg(11);
+    for _ in 0..2000 {
+        let v = [
+            r.entre(-1.0, 1.0) as f32,
+            r.entre(-1.0, 1.0) as f32,
+            r.entre(-1.0, 1.0) as f32,
+        ];
+        let c = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt().max(1e-6);
+        normais.push([v[0] / c, v[1] / c, v[2] / c]);
+    }
+    let entradas: Vec<([f32; 3], [f32; 3])> = normais
+        .iter()
+        .map(|n| {
+            (
+                *n,
+                [
+                    r.proximo() as f32,
+                    r.proximo() as f32,
+                    [0.002f32, 0.05, 0.25, 0.8][r.u32() as usize % 4],
+                ],
+            )
+        })
+        .collect();
+    let gpu = caminho.executar_amostragem(&entradas).expect("GPU");
+    let mut pior = 0.0f32;
+    for ((n, q), g) in entradas.iter().zip(&gpu) {
+        // O resultado completo do sorteio usa a base inteira (os dois eixos e a normal).
+        let cpu_cos = cpu_no_espaco_tangente(cosseno_no_hemisferio(q[0], q[1]), *n);
+        let cpu_ggx = meio_vetor_ggx(*n, q[2], q[0], q[1]);
+        for e in 0..3 {
+            pior = pior
+                .max((g[2][e] - cpu_cos[e]).abs())
+                .max((g[3][e] - cpu_ggx[e]).abs());
+        }
+        // A base da GPU é ortonormal.
+        let (t, b) = (g[0], g[1]);
+        let d = |a: [f32; 3], c: [f32; 3]| a[0] * c[0] + a[1] * c[1] + a[2] * c[2];
+        assert!(
+            (d(t, t) - 1.0).abs() < 1e-4 && (d(b, b) - 1.0).abs() < 1e-4,
+            "{n:?}"
+        );
+        assert!(d(t, b).abs() < 1e-4 && d(t, *n).abs() < 1e-4 && d(b, *n).abs() < 1e-4);
+    }
+    // A mesma base (mesmo ramo do `n.z >= 0`): as direções coincidem a poucos ulps do `sin`/`cos`.
+    assert!(pior < 2e-4, "a direção sorteada difere da CPU em {pior}");
+}
+
+/// A base ortonormal da CPU (a mesma conta de `vetor::base_ortonormal`, que não é pública) aplicada
+/// a `v`. Reescrita aqui só para a comparação; o teste de `-0.0` está nas entradas.
+fn cpu_no_espaco_tangente(v: [f32; 3], n: [f32; 3]) -> [f32; 3] {
+    let sinal = if n[2] >= 0.0 { 1.0f32 } else { -1.0 };
+    let a = -1.0 / (sinal + n[2]);
+    let b = n[0] * n[1] * a;
+    let t = [1.0 + sinal * n[0] * n[0] * a, sinal * b, -sinal * n[0]];
+    let bb = [b, sinal + n[1] * n[1] * a, -n[1]];
+    [
+        t[0] * v[0] + bb[0] * v[1] + n[0] * v[2],
+        t[1] * v[0] + bb[1] * v[1] + n[1] * v[2],
+        t[2] * v[0] + bb[2] * v[1] + n[2] * v[2],
+    ]
+}
+
+#[test]
+fn o_ceu_bilinear_da_gpu_confere_com_o_da_cpu() {
+    let (_g, aberto, caminho) = precisa_de_compute!();
+    let cena = cozinha_de_teste();
+    let bvh = montar(&cena, None, &opcoes_bvh()).expect("monta");
+    let fontes = FontesDeLuz::de_opcoes(
+        &opcoes_da_cozinha(10.0, QualidadeRealista::navegacao()),
+        bvh.origem,
+        512,
+    );
+    let na_gpu = FontesNaGpu::enviar(&aberto.dispositivo, &fontes).expect("fontes");
+    let mut r = Lcg(5);
+    let mut dirs: Vec<[f32; 3]> = vec![
+        [0.0, 1.0, 0.0],
+        [0.0, -1.0, 0.0],
+        [0.0, 0.0, 1.0],
+        [0.0, 0.0, -1.0],
+        [1.0, 0.0, 0.0],
+        [-1.0, 1e-7, 0.0],
+    ];
+    for _ in 0..4000 {
+        let v = [
+            r.entre(-1.0, 1.0) as f32,
+            r.entre(-1.0, 1.0) as f32,
+            r.entre(-1.0, 1.0) as f32,
+        ];
+        let c = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt().max(1e-6);
+        dirs.push([v[0] / c, v[1] / c, v[2] / c]);
+    }
+    let gpu = caminho.executar_ceu(&na_gpu, &dirs).expect("GPU");
+    let mut erros: Vec<f32> = Vec::new();
+    for (d, g) in dirs.iter().zip(&gpu) {
+        let c = fontes.ceu.amostrar(*d);
+        let mut pior = 0.0f32;
+        for e in 0..3 {
+            pior = pior.max((g[e] - c[e]).abs() / c[e].abs().max(1.0));
+        }
+        erros.push(pior);
+    }
+    erros.sort_by(f32::total_cmp);
+    let (p50, p99, maximo) = (
+        erros[erros.len() / 2],
+        erros[erros.len() * 99 / 100],
+        erros[erros.len() - 1],
+    );
+    eprintln!("céu GPU contra CPU: mediana {p50:.2e}, p99 {p99:.2e}, máximo {maximo:.2e}");
+    // `atan2` e `asin` de 32 bits (a CPU os faz em `f64`) deslocam `u, v` de ~1e-6 de um texel; só
+    // perto do disco do sol, onde a tabela muda por um fator de dezenas de um texel ao vizinho,
+    // isso vira um erro de percentuais.
+    assert!(
+        p50 < 1e-4 && p99 < 5e-3 && maximo < 5e-2,
+        "o céu da GPU difere da CPU"
+    );
+}
+
+// ---------------------------------------------------------------------------------------------
+// Travessia
+// ---------------------------------------------------------------------------------------------
+
+/// Um acerto que a geometria exata em `f64` não confirma (ver `tests/indireta.rs`).
+fn na_folga(bvh: &BvhPlana, tri: u32, o: [f32; 3], d: [f32; 3], t_max: f32) -> bool {
+    let v = |x: [f32; 3]| x.map(f64::from);
+    let sub = |a: [f64; 3], b: [f64; 3]| [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+    let cruz = |a: [f64; 3], b: [f64; 3]| {
+        [
+            a[1] * b[2] - a[2] * b[1],
+            a[2] * b[0] - a[0] * b[2],
+            a[0] * b[1] - a[1] * b[0],
+        ]
+    };
+    let ponto = |a: [f64; 3], b: [f64; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    let t = &bvh.triangulos[tri as usize];
+    let (v0, e1, e2) = (v(t.v0), v(t.e1), v(t.e2));
+    let (o, d) = (v(o), v(d));
+    let p = cruz(d, e2);
+    let det = ponto(e1, p);
+    if det == 0.0 {
+        return true;
+    }
+    let s = sub(o, v0);
+    let u = ponto(s, p) / det;
+    let q = cruz(s, e1);
+    let w = ponto(d, q) / det;
+    let tt = ponto(e2, q) / det;
+    if u < 0.0 || w < 0.0 || u + w > 1.0 {
+        return true;
+    }
+    let n = cruz(e1, e2);
+    let cos = (ponto(d, n) / ponto(n, n).sqrt()).abs() / ponto(d, d).sqrt();
+    let t_max = f64::from(t_max);
+    tt > t_max && tt - t_max <= 1e-6 * tt / cos.max(1e-9)
+}
+
+struct Raio {
+    o: [f32; 3],
+    d: [f32; 3],
+    t_max: f32,
+    qualquer: bool,
+}
+
+/// Compara a travessia da GPU com a da CPU (e a da força bruta, para saber quem erra em `f64`).
+/// Devolve as divergências reais.
+fn conferir_travessia(
+    caminho: &CaminhoGpu,
+    na_gpu: &BvhNaGpu,
+    bvh: &BvhPlana,
+    raios: &[Raio],
+) -> (Vec<String>, usize) {
+    let entrada: Vec<_> = raios
+        .iter()
+        .map(|r| (r.o, r.d, r.t_max, r.qualquer))
+        .collect();
+    let gpu = caminho.executar_raios(na_gpu, &entrada).expect("GPU");
+    let mut ruins = Vec::new();
+    let mut acertos = 0;
+    for (r, g) in raios.iter().zip(&gpu) {
+        let cpu: Option<Acerto> = bvh.interseccao(r.o, r.d, r.t_max);
+        if r.qualquer {
+            let cpu_oc = bvh.ocluido(r.o, r.d, r.t_max);
+            let gpu_oc = g.triangulo.is_some();
+            if cpu_oc != gpu_oc {
+                let colado = |t: f32| {
+                    (t - r.t_max).abs() <= 8.0 * ulp_de(r.t_max) + TOLERANCIA_ABSOLUTA_DE_T
+                };
+                let fora = match (cpu, g.triangulo) {
+                    (Some(a), _) if colado(a.t) || na_borda(a.u, a.v) => true,
+                    (_, Some(_)) if colado(g.t) || na_borda(g.u, g.v) => true,
+                    (Some(a), _) => na_folga(bvh, a.triangulo, r.o, r.d, r.t_max),
+                    (None, Some(t)) => na_folga(bvh, t, r.o, r.d, r.t_max),
+                    _ => false,
+                };
+                if !fora {
+                    ruins.push(format!(
+                        "sombra o={:?} d={:?} t_max={}: cpu {cpu_oc} gpu {gpu_oc}",
+                        r.o, r.d, r.t_max
+                    ));
+                }
+            }
+            continue;
+        }
+        // Com `t_max` a poucos ulps do acerto, o `t` de uma e de outra (divisões e FMA) cai de lados
+        // diferentes: não é defeito da travessia.
+        let colado =
+            |t: f32| (t - r.t_max).abs() <= 8.0 * ulp_de(r.t_max) + TOLERANCIA_ABSOLUTA_DE_T;
+        let ok = match (cpu, g.triangulo) {
+            (Some(a), _) if colado(a.t) || na_borda(a.u, a.v) => true,
+            (_, Some(_)) if colado(g.t) || na_borda(g.u, g.v) => true,
+            (None, None) => true,
+            (Some(a), Some(t)) => {
+                a.triangulo == t && proximo_ulp(a.t, g.t, 8)
+                    // Outro triângulo à mesma distância (aresta compartilhada).
+                    || ((a.t - g.t).abs() <= 1e-5 * a.t.max(1.0))
+                    || na_folga(bvh, a.triangulo, r.o, r.d, r.t_max)
+                    || na_folga(bvh, t, r.o, r.d, r.t_max)
+            }
+            (Some(a), None) => na_folga(bvh, a.triangulo, r.o, r.d, r.t_max),
+            (None, Some(t)) => na_folga(bvh, t, r.o, r.d, r.t_max),
+        };
+        if cpu.is_some() {
+            acertos += 1;
+        }
+        if !ok {
+            ruins.push(format!(
+                "o={:?} d={:?} t_max={}: cpu {cpu:?} gpu {g:?}",
+                r.o, r.d, r.t_max
+            ));
+        }
+    }
+    (ruins, acertos)
+}
+
+/// Os raios hostis do B1 (origem nos planos das caixas, direções alinhadas aos eixos com `±0`,
+/// mirando vértices) mais `t_max` no acerto, 1 ulp acima e 1e-5 acima.
+fn raios_hostis(bvh: &BvhPlana, quantidade: usize, semente: u64) -> Vec<Raio> {
+    let eixos: [[f32; 3]; 12] = [
+        [1.0, 0.0, 0.0],
+        [-1.0, 0.0, 0.0],
+        [0.0, 1.0, 0.0],
+        [0.0, -1.0, 0.0],
+        [0.0, 0.0, 1.0],
+        [0.0, 0.0, -1.0],
+        [1.0, -0.0, -0.0],
+        [-0.0, -1.0, 0.0],
+        [-0.0, -0.0, -1.0],
+        [1e-20, 0.0, 1.0],
+        [-1e-38, 1.0, -1e-30],
+        [0.707_106_77, 0.707_106_77, 0.0],
+    ];
+    let vertices: Vec<[f32; 3]> = (0..bvh.triangulos.len() as u32)
+        .flat_map(|i| bvh.vertices(i))
+        .collect();
+    let (mn, mx) = (bvh.para_a_bvh(bvh.caixa.min), bvh.para_a_bvh(bvh.caixa.max));
+    let mut r = Lcg(semente);
+    let dentro = |r: &mut Lcg| -> [f32; 3] {
+        std::array::from_fn(|e| r.entre(f64::from(mn[e]), f64::from(mx[e])) as f32)
+    };
+    let sorteio_de = |r: &mut Lcg, n: usize| ((r.proximo() * n as f64) as usize).min(n - 1);
+    let mut raios = Vec::new();
+    for _ in 0..quantidade {
+        let tipo = sorteio_de(&mut r, 5);
+        let mut o = dentro(&mut r);
+        let d: [f32; 3];
+        match tipo {
+            0 => {
+                let v = vertices[sorteio_de(&mut r, vertices.len())];
+                let w = [v[0] - o[0], v[1] - o[1], v[2] - o[2]];
+                let c = (w[0] * w[0] + w[1] * w[1] + w[2] * w[2]).sqrt();
+                if c < 1e-3 {
+                    continue;
+                }
+                d = [w[0] / c, w[1] / c, w[2] / c];
+            }
+            1 | 2 => {
+                let p = vertices[sorteio_de(&mut r, vertices.len())];
+                let e = sorteio_de(&mut r, 3);
+                o[e] = p[e];
+                if tipo == 2 {
+                    let e2 = (e + 1 + sorteio_de(&mut r, 2)) % 3;
+                    o[e2] = p[e2];
+                }
+                d = eixos[sorteio_de(&mut r, eixos.len())];
+            }
+            3 => {
+                o = vertices[sorteio_de(&mut r, vertices.len())];
+                let v = [
+                    r.entre(-1.0, 1.0) as f32,
+                    r.entre(-1.0, 1.0) as f32,
+                    r.entre(-1.0, 1.0) as f32,
+                ];
+                let c = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt().max(1e-6);
+                d = [v[0] / c, v[1] / c, v[2] / c];
+            }
+            _ => d = eixos[sorteio_de(&mut r, eixos.len())],
+        }
+        raios.push(Raio {
+            o,
+            d,
+            t_max: 1e30,
+            qualquer: false,
+        });
+        if let Some(b) = bvh.forca_bruta(o, d, 1e30) {
+            for t_max in [b.t, b.t.next_up(), b.t * (1.0 + 1e-5)] {
+                raios.push(Raio {
+                    o,
+                    d,
+                    t_max,
+                    qualquer: false,
+                });
+                raios.push(Raio {
+                    o,
+                    d,
+                    t_max,
+                    qualquer: true,
+                });
+            }
+        }
+    }
+    raios
+}
+
+fn travessia_de(cena: &CenaVista, nome: &str, limites: Option<LimitesDeEnvio>) {
+    let (_g, aberto, caminho) = precisa_de_compute!();
+    let bvh = montar(cena, None, &opcoes_bvh()).expect("monta");
+    let limites = limites.unwrap_or_else(|| LimitesDeEnvio::do_dispositivo(&aberto.dispositivo));
+    let na_gpu = BvhNaGpu::enviar(&aberto.dispositivo, &bvh, limites).expect("cabe");
+    let raios = raios_hostis(&bvh, 6000, 42);
+    let (ruins, acertos) = conferir_travessia(caminho, &na_gpu, &bvh, &raios);
+    assert!(
+        ruins.is_empty(),
+        "{nome} ({:?}): {} divergências em {} raios, por exemplo\n{}",
+        na_gpu.plano,
+        ruins.len(),
+        raios.len(),
+        ruins.iter().take(4).cloned().collect::<Vec<_>>().join("\n")
+    );
+    assert!(acertos > 1500, "{nome}: só {acertos} acertos");
+}
+
+#[test]
+fn a_travessia_da_gpu_confere_com_a_cpu_nos_raios_hostis_da_cozinha() {
+    travessia_de(&cozinha_de_teste(), "cozinha", None);
+}
+
+#[test]
+fn a_travessia_da_gpu_confere_com_a_cpu_nos_raios_hostis_do_cornell() {
+    travessia_de(&cornell_de_teste(), "cornell", None);
+}
+
+#[test]
+fn a_travessia_dividida_em_dois_bindings_da_o_mesmo_que_a_inteira() {
+    let (_g, aberto, caminho) = precisa_de_compute!();
+    let cena = cozinha_de_teste();
+    let bvh = montar(&cena, None, &opcoes_bvh()).expect("monta");
+    let inteira = BvhNaGpu::enviar(
+        &aberto.dispositivo,
+        &bvh,
+        LimitesDeEnvio::do_dispositivo(&aberto.dispositivo),
+    )
+    .expect("cabe");
+    assert_eq!(inteira.plano, PlanoDeBindings::Inteiro);
+    // 800 triângulos por binding (38 400 bytes): os 1488 da cozinha ficam em dois, e os 983 nós
+    // (31 456 bytes) ainda cabem.
+    let pequeno = LimitesDeEnvio {
+        binding: 800 * 48,
+        buffer: 1 << 30,
+    };
+    let dividida = BvhNaGpu::enviar(&aberto.dispositivo, &bvh, pequeno).expect("cabe em dois");
+    assert_eq!(dividida.plano, PlanoDeBindings::Dividido { n_a: 800 });
+    assert_eq!(dividida.n_a, 800);
+    let raios = raios_hostis(&bvh, 3000, 9);
+    let entrada: Vec<_> = raios
+        .iter()
+        .map(|r| (r.o, r.d, r.t_max, r.qualquer))
+        .collect();
+    let a = caminho.executar_raios(&inteira, &entrada).expect("GPU");
+    let b = caminho.executar_raios(&dividida, &entrada).expect("GPU");
+    assert_eq!(
+        a, b,
+        "dividir os triângulos em dois bindings não muda nenhum acerto"
+    );
+    assert!(a.iter().filter(|r| r.triangulo.is_some()).count() > 1000);
+    // Os acertos nos dois lados da divisão existem (o segundo binding é de fato lido).
+    assert!(
+        a.iter()
+            .any(|r| r.triangulo.is_some_and(|t| t >= dividida.n_a))
+    );
+}
+
+#[test]
+fn abaixo_do_que_cabe_em_dois_bindings_o_envio_recusa_sem_panico_nem_validacao() {
+    let (_g, aberto, _caminho) = precisa_de_compute!();
+    let cena = cozinha_de_teste();
+    let bvh = montar(&cena, None, &opcoes_bvh()).expect("monta");
+    // 500 triângulos por binding: 1488 não cabem em dois, e os nós (31 456 B) passam de 24 000 B.
+    let minusculo = LimitesDeEnvio {
+        binding: 500 * 48,
+        buffer: 1 << 30,
+    };
+    match BvhNaGpu::enviar(&aberto.dispositivo, &bvh, minusculo) {
+        Err(ErroDeEnvio::NaoCabe { necessario, limite }) => {
+            assert_eq!(limite, 500 * 48);
+            assert!(necessario > limite);
+        }
+        Ok(_) => panic!("não deveria caber"),
+        Err(e) => panic!("erro inesperado: {e}"),
+    }
+    // Só os triângulos passam de dois bindings (os nós cabem): também recusa.
+    let so_triangulos = LimitesDeEnvio {
+        binding: 1000 * 32,
+        buffer: 1 << 30,
+    };
+    assert!(matches!(
+        BvhNaGpu::enviar(&aberto.dispositivo, &bvh, so_triangulos),
+        Err(ErroDeEnvio::NaoCabe { .. })
+    ));
+    // O acumulador grande demais para o binding também recusa.
+    assert!(matches!(
+        AcumuladorGpu::novo(
+            &aberto.dispositivo,
+            256,
+            256,
+            LimitesDeEnvio {
+                binding: 1 << 20,
+                buffer: 1 << 30
+            }
+        ),
+        Err(ErroDeEnvio::NaoCabe { .. })
+    ));
+}
+
+#[test]
+fn buffers_que_a_placa_recusa_viram_erro_e_nao_panico() {
+    // A4: o handler padrão do wgpu para erro fora de escopo é `panic!`. Um acumulador maior que o
+    // `max_buffer_size` REAL do dispositivo (os `LimitesDeEnvio` aqui mentem, como se o binding
+    // negociado fosse enorme) é um erro de validação do wgpu: tem de voltar como `Recusado`.
+    let (_g, aberto, _caminho) = precisa_de_compute!();
+    let maximo = aberto.dispositivo.limits().max_buffer_size;
+    let lado = ((maximo / 24) as f64).sqrt() as u32 + 64;
+    if lado
+        > aberto
+            .dispositivo
+            .limits()
+            .max_texture_dimension_2d
+            .max(1 << 20)
+    {
+        return;
+    }
+    let mentindo = LimitesDeEnvio {
+        binding: u64::MAX / 2,
+        buffer: u64::MAX / 2,
+    };
+    match AcumuladorGpu::novo(&aberto.dispositivo, lado, lado, mentindo) {
+        Err(ErroDeEnvio::Recusado(m)) => eprintln!("recusado, como esperado: {m}"),
+        Err(e) => panic!("erro de outro tipo: {e}"),
+        Ok(_) => panic!("o buffer acima do max_buffer_size foi aceito"),
+    }
+    // A BVH num dispositivo cujo buffer máximo declarado é maior que o real: idem.
+    let cena = cozinha_de_teste();
+    let bvh = montar(&cena, None, &opcoes_bvh()).expect("monta");
+    let pequeno = vista3d::realista::indireta::gpu::LimitesDeEnvio {
+        binding: u64::MAX / 2,
+        buffer: u64::MAX / 2,
+    };
+    // Cabe de verdade: o envio funciona e o dispositivo continua usável depois da recusa acima.
+    assert!(BvhNaGpu::enviar(&aberto.dispositivo, &bvh, pequeno).is_ok());
+}
+
+#[test]
+fn os_pipelines_das_entradas_de_teste_so_sao_compilados_sob_demanda() {
+    // A4: em produção só o pipeline principal é criado (menos custo de compilação no backend e
+    // menos superfície de falha: o FXC/DXC compilava as 5 entradas a cada abertura).
+    let (_g, aberto, caminho) = precisa_de_compute!();
+    let novo = CaminhoGpu::novo(&aberto.dispositivo, &aberto.fila).expect("pipeline");
+    assert_eq!(novo.pipelines_de_teste_compilados(), 0);
+    novo.executar_hash(&[[1, 2, 3, 4]]).expect("hash");
+    assert_eq!(novo.pipelines_de_teste_compilados(), 1);
+    // Pedir a mesma entrada de novo reaproveita o pipeline.
+    novo.executar_hash(&[[5, 6, 7, 8]]).expect("hash");
+    assert_eq!(novo.pipelines_de_teste_compilados(), 1);
+    novo.executar_ceu(
+        &FontesNaGpu::enviar(
+            &aberto.dispositivo,
+            &FontesDeLuz::de_opcoes(
+                &opcoes_do_cornell(QualidadeRealista::navegacao()),
+                [0.0; 3],
+                512,
+            ),
+        )
+        .expect("fontes"),
+        &[[0.0, 0.0, 1.0]],
+    )
+    .expect("céu");
+    assert_eq!(novo.pipelines_de_teste_compilados(), 2);
+    // O contexto compartilhado dos outros testes usa as mesmas entradas.
+    let _ = caminho;
+}
+
+#[test]
+fn as_luzes_acima_do_teto_da_gpu_sao_contadas() {
+    // M4: a GPU enxerga até 1024 luzes; as outras ficam de fora e quem chama avisa.
+    let (_g, aberto, _caminho) = precisa_de_compute!();
+    let mut fontes = FontesDeLuz::de_opcoes(
+        &opcoes_do_cornell(QualidadeRealista::navegacao()),
+        [0.0; 3],
+        512,
+    );
+    let luz = fontes.luzes[0];
+    fontes.luzes = vec![luz; 1030];
+    let f = FontesNaGpu::enviar(&aberto.dispositivo, &fontes).expect("fontes");
+    assert_eq!(
+        f.n_luzes as usize,
+        vista3d::realista::indireta::gpu::LUZES_MAXIMAS_NA_GPU
+    );
+    assert_eq!(f.luzes_cortadas, 6);
+    let poucas = FontesDeLuz::de_opcoes(
+        &opcoes_do_cornell(QualidadeRealista::navegacao()),
+        [0.0; 3],
+        512,
+    );
+    assert_eq!(
+        FontesNaGpu::enviar(&aberto.dispositivo, &poucas)
+            .expect("fontes")
+            .luzes_cortadas,
+        0
+    );
+}
+
+// ---------------------------------------------------------------------------------------------
+// A imagem: GPU × CPU, estatisticamente
+// ---------------------------------------------------------------------------------------------
+
+struct Cenario {
+    nome: &'static str,
+    cena: CenaVista,
+    camera: CameraVista,
+    opcoes: vista3d::OpcoesRealista,
+}
+
+fn cozinha() -> Cenario {
+    Cenario {
+        nome: "cozinha",
+        cena: cozinha_de_teste(),
+        camera: camera_da_cozinha(),
+        opcoes: opcoes_da_cozinha(10.0, QualidadeRealista::navegacao()),
+    }
+}
+
+/// A cozinha à noite: sem sol, só as três luzes artificiais (fita e spots), o caso em que a escolha
+/// da luz (as duas passadas e o `1/p`) é o que carrega a imagem.
+fn cozinha_noite() -> Cenario {
+    Cenario {
+        nome: "cozinha à noite",
+        cena: cozinha_de_teste(),
+        camera: camera_da_cozinha(),
+        opcoes: opcoes_da_cozinha_noite(QualidadeRealista::navegacao()),
+    }
+}
+
+fn cornell() -> Cenario {
+    Cenario {
+        nome: "cornell",
+        cena: cornell_de_teste(),
+        camera: camera_do_cornell(),
+        opcoes: opcoes_do_cornell(QualidadeRealista::navegacao()),
+    }
+}
+
+const L: u32 = 64;
+const A: u32 = 48;
+
+/// A média da CPU por pixel (RGB) para as amostras `[inicio, inicio + n)`: roda `inicio + n`
+/// amostras e tira a soma das primeiras (a CPU soma pixel a pixel na mesma ordem das amostras).
+struct ImagensCpu {
+    indireta: Vec<[f32; 3]>,
+    ceu: Vec<[f32; 3]>,
+}
+
+fn cpu_amostras(ctx: &ContextoDoCaminho<'_>, n: u32) -> ImagensCpu {
+    let mut acc = Acumulador::novo(L, A, false);
+    acumular(ctx, &mut acc, n, 0, &|| false);
+    assert_eq!(acc.amostras_invalidas(), 0);
+    ImagensCpu {
+        indireta: acc.imagem_indireta(),
+        ceu: acc.imagem_ceu_visivel(),
+    }
+}
+
+/// Compara duas médias de imagem (GPU contra CPU) com o ruído medido: `ruido` é a diferença entre
+/// duas execuções **independentes** da CPU (sorteios diferentes), cujo desvio dá o erro padrão da
+/// diferença de duas médias. `k` desvios por bloco; o conjunto inteiro tem tolerância bem menor.
+fn comparar_estatisticamente(
+    nome: &str,
+    gpu: &[[f32; 3]],
+    cpu: &[[f32; 3]],
+    ruido: &[[f32; 3]],
+    lado: u32,
+) {
+    let (bx, by) = (L / lado, A / lado);
+    let n = (lado * lado) as usize;
+    let mut maior = 0.0f64;
+    let mut soma_gpu = [0.0f64; 3];
+    let mut soma_cpu = [0.0f64; 3];
+    for b in 0..(bx * by) {
+        let (x0, y0) = ((b % bx) * lado, (b / bx) * lado);
+        let mut dif = [0.0f64; 3];
+        let mut var = [0.0f64; 3];
+        let mut cpu_do_bloco = [0.0f64; 3];
+        for y in y0..y0 + lado {
+            for x in x0..x0 + lado {
+                let i = (y * L + x) as usize;
+                for c in 0..3 {
+                    dif[c] += f64::from(gpu[i][c]) - f64::from(cpu[i][c]);
+                    // Var(gpu - cpu) ≈ Var(cpu_a - cpu_b) = d²: o quadrado da diferença das duas
+                    // execuções independentes é a estimativa (ruidosa) da variância dela.
+                    var[c] += f64::from(ruido[i][c]).powi(2);
+                    cpu_do_bloco[c] += f64::from(cpu[i][c]);
+                    soma_gpu[c] += f64::from(gpu[i][c]);
+                    soma_cpu[c] += f64::from(cpu[i][c]);
+                }
+            }
+        }
+        for c in 0..3 {
+            // Erro padrão da média do bloco: sqrt(Σ var) / n.
+            let ep = var[c].sqrt() / n as f64;
+            // Piso: 0,3 % do brilho do bloco (o ruído estimado de um bloco quase escuro é ~0).
+            let piso = 1e-3 + 0.003 * (cpu_do_bloco[c] / n as f64).abs();
+            let limite = 5.0 * ep + piso;
+            let d = (dif[c] / n as f64).abs();
+            maior = maior.max(d / limite.max(1e-12));
+            assert!(
+                d <= limite,
+                "{nome}: bloco {b} canal {c}: |gpu - cpu| = {d} > {limite} (erro padrão {ep})"
+            );
+        }
+    }
+    // A imagem inteira: tolerância de 2 % (acima do que o ruído deixa) e abaixo de qualquer erro de
+    // fator ou de termo que falte.
+    let total = f64::from(L * A);
+    for c in 0..3 {
+        let m_gpu = soma_gpu[c] / total;
+        let m_cpu = soma_cpu[c] / total;
+        let rel = (m_gpu - m_cpu).abs() / m_cpu.abs().max(1e-3);
+        assert!(
+            rel < 0.02,
+            "{nome}: média da imagem, canal {c}: gpu {m_gpu} contra cpu {m_cpu} ({:.2} %)",
+            rel * 100.0
+        );
+    }
+    eprintln!("{nome}: maior desvio por bloco = {maior:.2} do limite");
+}
+
+fn imagem_da_gpu(
+    caminho: &CaminhoGpu,
+    aberto: &DispositivoAberto,
+    bvh: &BvhPlana,
+    fontes: &FontesDeLuz,
+    camera: &CameraVista,
+    amostras: u32,
+    limites: Option<LimitesDeEnvio>,
+) -> vista3d::realista::indireta::gpu::LeituraDoAcumulador {
+    let limites = limites.unwrap_or_else(|| LimitesDeEnvio::do_dispositivo(&aberto.dispositivo));
+    let na_gpu = BvhNaGpu::enviar(&aberto.dispositivo, bvh, limites).expect("cabe");
+    let f = FontesNaGpu::enviar(&aberto.dispositivo, fontes).expect("fontes");
+    let mut acc = AcumuladorGpu::novo(&aberto.dispositivo, L, A, limites).expect("cabe");
+    let cfg = ConfigGpu {
+        largura: L,
+        altura: A,
+        opcoes: OpcoesCaminho::default(),
+        demodular: false,
+    };
+    caminho
+        .acumular(
+            &na_gpu,
+            &f,
+            &mut acc,
+            &cfg,
+            &Primario::Camera(camera),
+            amostras,
+        )
+        .expect("acumula");
+    acc.ler(&aberto.dispositivo, &aberto.fila).expect("lê")
+}
+
+fn estatistica(cen: &Cenario) {
+    let (_g, aberto, caminho) = precisa_de_compute!();
+    let bvh = montar(&cen.cena, None, &opcoes_bvh()).expect("monta");
+    let fontes = FontesDeLuz::de_opcoes(&cen.opcoes, bvh.origem, 512);
+    let ctx = ContextoDoCaminho::novo(&bvh, &fontes, &cen.camera, L, A, OpcoesCaminho::default())
+        .expect("câmera");
+    const N: u32 = 96;
+    let cpu_a = cpu_amostras(&ctx, N);
+    // Uma segunda execução independente da CPU: as amostras N..2N (mesmos pixels, outros sorteios).
+    let cpu_ab = cpu_amostras(&ctx, 2 * N);
+    let gpu = imagem_da_gpu(caminho, aberto, &bvh, &fontes, &cen.camera, N, None);
+    assert_eq!(gpu.invalidas, 0, "{}: amostras inválidas", cen.nome);
+    // cpu_ab = (a + b) / 2  =>  b = 2 · ab - a ; ruído = a - b.
+    let b_ind: Vec<[f32; 3]> = cpu_ab
+        .indireta
+        .iter()
+        .zip(&cpu_a.indireta)
+        .map(|(ab, a)| std::array::from_fn(|c| 2.0 * ab[c] - a[c]))
+        .collect();
+    let b_ceu: Vec<[f32; 3]> = cpu_ab
+        .ceu
+        .iter()
+        .zip(&cpu_a.ceu)
+        .map(|(ab, a)| std::array::from_fn(|c| 2.0 * ab[c] - a[c]))
+        .collect();
+    let ruido = |a: &[[f32; 3]], b: &[[f32; 3]]| -> Vec<[f32; 3]> {
+        a.iter()
+            .zip(b)
+            .map(|(x, y)| std::array::from_fn(|c| x[c] - y[c]))
+            .collect()
+    };
+    let m_ind = gpu.media_indireta();
+    let m_ceu = gpu.media_ceu_visivel();
+    let como_rgb =
+        |v: &[f32]| -> Vec<[f32; 3]> { v.chunks(3).map(|c| [c[0], c[1], c[2]]).collect() };
+    // Blocos de 8 x 8 pixels.
+    let lado = 8;
+    let (gi, gc) = (como_rgb(&m_ind), como_rgb(&m_ceu));
+    comparar_estatisticamente(
+        &format!("{} indireta", cen.nome),
+        &gi,
+        &cpu_a.indireta,
+        &ruido(&cpu_a.indireta, &b_ind),
+        lado,
+    );
+    comparar_estatisticamente(
+        &format!("{} ceu_visivel", cen.nome),
+        &gc,
+        &cpu_a.ceu,
+        &ruido(&cpu_a.ceu, &b_ceu),
+        lado,
+    );
+    // A imagem tem luz de verdade (o teste não passa por estar tudo zero).
+    let media = |v: &[[f32; 3]]| {
+        v.iter().map(|p| f64::from(p[0] + p[1] + p[2])).sum::<f64>() / v.len() as f64
+    };
+    assert!(
+        media(&gi) > 1.0,
+        "{}: a indireta da GPU é {}",
+        cen.nome,
+        media(&gi)
+    );
+}
+
+#[test]
+fn a_imagem_da_gpu_confere_estatisticamente_com_a_da_cpu_na_cozinha() {
+    estatistica(&cozinha());
+}
+
+#[test]
+fn a_imagem_da_gpu_confere_estatisticamente_com_a_da_cpu_na_cozinha_so_com_as_luzes() {
+    estatistica(&cozinha_noite());
+}
+
+#[test]
+fn a_imagem_da_gpu_confere_estatisticamente_com_a_da_cpu_no_cornell() {
+    estatistica(&cornell());
+}
+
+/// O Cornell com o cubo que **emite** luz e sem nenhuma outra fonte: toda a luz da cena vem da
+/// emissão da superfície atingida pelo caminho.
+fn cornell_emissivo() -> Cenario {
+    let mut opcoes = opcoes_do_cornell(QualidadeRealista::navegacao());
+    opcoes.luzes.clear();
+    Cenario {
+        nome: "cornell com cubo emissivo",
+        cena: cornell_com_cubo_emissivo(2000.0),
+        camera: camera_do_cornell(),
+        opcoes,
+    }
+}
+
+#[test]
+fn a_imagem_da_gpu_confere_estatisticamente_com_a_da_cpu_com_uma_superficie_emissiva() {
+    // W6: a emissão da superfície atingida entra no caminho (`y.emissao`). Nenhuma outra cena de
+    // teste emite: sem ela a GPU daria zero onde a CPU dá centenas de cd/m².
+    estatistica(&cornell_emissivo());
+}
+
+#[test]
+fn a_imagem_da_gpu_confere_estatisticamente_com_a_da_cpu_com_o_cubo_do_avesso() {
+    // W10: a normal da superfície atingida vira para quem chega (`dot(n, d) > 0`). No Cornell todo
+    // acerto é de frente; com o cubo do avesso os acertos nele são de costas.
+    let mut cen = cornell();
+    cen.nome = "cornell com cubo do avesso";
+    cen.cena = cornell_com_cubo_do_avesso();
+    estatistica(&cen);
+}
+
+#[test]
+fn a_imagem_da_gpu_confere_estatisticamente_com_a_da_cpu_com_triangulos_so_de_cor() {
+    // W11: sem aparência o albedo vem da cor do triângulo (sRGB para linear no WGSL). Com paredes
+    // cinza-escuras (60) a curva sRGB e a "gama 2,2" diferem em 10 % do albedo.
+    let mut cen = cornell();
+    cen.nome = "cornell só com cores";
+    cen.cena = cornell_so_com_cores();
+    // A lâmpada dez vezes mais forte: o albedo baixo deixa pouca luz indireta para medir.
+    cen.opcoes.luzes = vec![vista3d::realista::Luz::pontual(
+        [1000.0, 1000.0, 1850.0],
+        30_000.0,
+        4000.0,
+    )];
+    estatistica(&cen);
+}
+
+#[test]
+fn amostras_nao_finitas_sao_contadas_pela_gpu_como_pela_cpu() {
+    // W15: uma emissão infinita faz toda amostra que bate no cubo ser inválida; o contador
+    // atômico da GPU conta, como o da CPU, em vez de esconder.
+    let (_g, aberto, caminho) = precisa_de_compute!();
+    let mut cen = cornell_emissivo();
+    cen.cena = cornell_com_cubo_emissivo(f32::INFINITY);
+    let bvh = montar(&cen.cena, None, &opcoes_bvh()).expect("monta");
+    let fontes = FontesDeLuz::de_opcoes(&cen.opcoes, bvh.origem, 512);
+    let ctx = ContextoDoCaminho::novo(&bvh, &fontes, &cen.camera, L, A, OpcoesCaminho::default())
+        .expect("câmera");
+    const N: u32 = 32;
+    let mut acc = Acumulador::novo(L, A, false);
+    acumular(&ctx, &mut acc, N, 0, &|| false);
+    let da_cpu = acc.amostras_invalidas();
+    let gpu = imagem_da_gpu(caminho, aberto, &bvh, &fontes, &cen.camera, N, None);
+    eprintln!("amostras inválidas: CPU {da_cpu}, GPU {}", gpu.invalidas);
+    assert!(da_cpu > 100, "a CPU não viu amostras inválidas: {da_cpu}");
+    assert!(
+        gpu.invalidas > 100,
+        "a GPU não contou as amostras inválidas: {}",
+        gpu.invalidas
+    );
+    let (g, c) = (f64::from(gpu.invalidas), da_cpu as f64);
+    assert!(
+        (g - c).abs() <= 0.1 * c,
+        "contagens diferentes: GPU {g}, CPU {c}"
+    );
+    // O que é inválido não entra na soma: nada infinito no acumulador.
+    assert!(gpu.indireta.iter().all(|v| v.is_finite()));
+}
+
+// ---------------------------------------------------------------------------------------------
+// G-buffer sintético: origem da vista, albedo e a normal virada para o olho
+// ---------------------------------------------------------------------------------------------
+
+/// Meia precisão (IEEE) dos números que o teste usa (1, 0,5, 0,8, 0 e os negativos).
+fn meia(x: f32) -> u16 {
+    [
+        (0.0, 0),
+        (1.0, 0x3C00),
+        (-1.0, 0xBC00),
+        (0.5, 0x3800),
+        (0.8, 0x3A66),
+    ]
+    .into_iter()
+    .find(|(v, _)| *v == x)
+    .map(|(_, bits)| bits)
+    .unwrap_or_else(|| panic!("sem meia precisão para {x}"))
+}
+
+/// Os alvos de um G-buffer de um plano horizontal: profundidade constante, a normal `(0, 0, nz)`
+/// em todo pixel, albedo 0,8 e rugosidade 0,5.
+fn gbuffer_do_plano(
+    aberto: &DispositivoAberto,
+    profundidade: f32,
+    nz: f32,
+) -> (wgpu_::TextureView, wgpu_::TextureView, wgpu_::TextureView) {
+    let criar = |formato, uso| {
+        aberto
+            .dispositivo
+            .create_texture(&wgpu_::TextureDescriptor {
+                label: Some("gbuffer sintético"),
+                size: wgpu_::Extent3d {
+                    width: L,
+                    height: A,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu_::TextureDimension::D2,
+                format: formato,
+                usage: wgpu_::TextureUsages::TEXTURE_BINDING | uso,
+                view_formats: &[],
+            })
+    };
+    let prof = criar(
+        wgpu_::TextureFormat::Depth32Float,
+        wgpu_::TextureUsages::RENDER_ATTACHMENT,
+    );
+    let normal = criar(
+        wgpu_::TextureFormat::Rgba16Float,
+        wgpu_::TextureUsages::COPY_DST,
+    );
+    let base = criar(
+        wgpu_::TextureFormat::Rgba16Float,
+        wgpu_::TextureUsages::COPY_DST,
+    );
+    let vista = |t: &wgpu_::Texture| t.create_view(&wgpu_::TextureViewDescriptor::default());
+    // Profundidade: um passe só com o anexo de profundidade limpo no valor.
+    let v_prof = vista(&prof);
+    let mut enc = aberto
+        .dispositivo
+        .create_command_encoder(&wgpu_::CommandEncoderDescriptor { label: None });
+    drop(enc.begin_render_pass(&wgpu_::RenderPassDescriptor {
+        label: Some("profundidade sintética"),
+        color_attachments: &[],
+        depth_stencil_attachment: Some(wgpu_::RenderPassDepthStencilAttachment {
+            view: &v_prof,
+            depth_ops: Some(wgpu_::Operations {
+                load: wgpu_::LoadOp::Clear(profundidade),
+                store: wgpu_::StoreOp::Store,
+            }),
+            stencil_ops: None,
+        }),
+        timestamp_writes: None,
+        occlusion_query_set: None,
+        multiview_mask: None,
+    }));
+    aberto.fila.submit(Some(enc.finish()));
+    let escrever = |t: &wgpu_::Texture, texel: [u16; 4]| {
+        let dados: Vec<u8> = (0..L * A)
+            .flat_map(|_| texel.iter().flat_map(|c| c.to_le_bytes()))
+            .collect();
+        aberto.fila.write_texture(
+            t.as_image_copy(),
+            &dados,
+            wgpu_::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(L * 8),
+                rows_per_image: Some(A),
+            },
+            wgpu_::Extent3d {
+                width: L,
+                height: A,
+                depth_or_array_layers: 1,
+            },
+        );
+    };
+    escrever(&normal, [0, 0, meia(nz), meia(0.5)]);
+    escrever(&base, [meia(0.8), meia(0.8), meia(0.8), 0]);
+    (v_prof, vista(&normal), vista(&base))
+}
+
+#[test]
+fn o_gbuffer_sintetico_confere_com_a_cpu_com_a_origem_da_vista_longe_e_a_normal_de_costas() {
+    // W24: o ponto vem da profundidade e da origem da vista; a BVH tem a origem dela e o compute
+    // soma o `desloc` (a diferença). W25: o albedo é o do G-buffer. N4: a normal que a fase A
+    // grava pode ficar de costas para o olho (relevo, ângulo rasante): o compute a vira.
+    // O plano horizontal a 800 mm de altura dentro do Cornell tem o resultado calculado pela CPU
+    // em cada bloco (`amostrar_ponto`, o mesmo ponto, a mesma normal virada para cima).
+    let (_g, aberto, caminho) = precisa_de_compute!();
+    let cena = cornell_de_teste();
+    let o = opcoes_do_cornell(QualidadeRealista::navegacao());
+    let bvh = montar(&cena, None, &opcoes_bvh()).expect("monta");
+    let fontes = FontesDeLuz::de_opcoes(&o, bvh.origem, 512);
+    let limites = LimitesDeEnvio::do_dispositivo(&aberto.dispositivo);
+    let na_gpu = BvhNaGpu::enviar(&aberto.dispositivo, &bvh, limites).expect("cabe");
+    let f = FontesNaGpu::enviar(&aberto.dispositivo, &fontes).expect("fontes");
+    // Mundo = origem da vista + (800 x_ndc, 800 y_ndc, 1000 prof): um plano z = 800 mm.
+    let origem_da_vista = [1000.0, 1000.0, 300.0];
+    let desloc = [
+        origem_da_vista[0] - bvh.origem[0],
+        origem_da_vista[1] - bvh.origem[1],
+        origem_da_vista[2] - bvh.origem[2],
+    ];
+    assert!(
+        desloc.iter().map(|d| d * d).sum::<f64>().sqrt() > 300.0,
+        "a origem da vista está perto da origem da BVH: {desloc:?}"
+    );
+    #[rustfmt::skip]
+    let recorte_para_o_mundo = [
+        800.0, 0.0, 0.0, 0.0,
+        0.0, 800.0, 0.0, 0.0,
+        0.0, 0.0, 1000.0, 0.0,
+        0.0, 0.0, 0.0, 1.0,
+    ];
+    let ctx = ContextoDoCaminho::novo(
+        &bvh,
+        &fontes,
+        &camera_do_cornell(),
+        L,
+        A,
+        OpcoesCaminho::default(),
+    )
+    .expect("câmera");
+    const N: u32 = 256;
+    let lado = 8;
+    let (bx, by) = (L / lado, A / lado);
+    // A referência da CPU em cada bloco: a média de 3 x 3 pontos (centros de pixel) dele, porque a
+    // luz varia dentro do bloco perto das paredes.
+    let mut esperado = Vec::new();
+    for b in 0..bx * by {
+        let (x0, y0) = ((b % bx) * lado, (b / bx) * lado);
+        let mut soma = [0.0f32; 3];
+        for iy in 0..3 {
+            for ix in 0..3 {
+                let (px, py) = (x0 + 1 + 3 * ix, y0 + 1 + 3 * iy);
+                let ndc = (
+                    (f64::from(px) + 0.5) / f64::from(L) * 2.0 - 1.0,
+                    1.0 - (f64::from(py) + 0.5) / f64::from(A) * 2.0,
+                );
+                let p = [
+                    origem_da_vista[0] + 800.0 * ndc.0,
+                    origem_da_vista[1] + 800.0 * ndc.1,
+                    origem_da_vista[2] + 1000.0 * 0.5,
+                ];
+                let c = ctx.amostrar_ponto(
+                    p,
+                    [0.0, 0.0, 1.0],
+                    [0.0, 0.0, 1.0],
+                    [0.8, 0.8, 0.8],
+                    0.5,
+                    0.0,
+                    1024,
+                );
+                assert!(!c.invalida);
+                for (s, v) in soma.iter_mut().zip(c.indireta) {
+                    *s += v / 9.0;
+                }
+            }
+        }
+        esperado.push(soma);
+    }
+    let media_esperada: f64 = esperado
+        .iter()
+        .map(|c| f64::from(c[0] + c[1] + c[2]))
+        .sum::<f64>()
+        / esperado.len() as f64;
+    assert!(
+        media_esperada > 1.0,
+        "a CPU não tem luz no plano: {media_esperada}"
+    );
+    for (nome, nz) in [("normal para cima", 1.0f32), ("normal de costas", -1.0f32)] {
+        let (prof, normal, base) = gbuffer_do_plano(aberto, 0.5, nz);
+        let g = vista3d::realista::indireta::gpu::GBufferGpu {
+            profundidade: &prof,
+            normal_rugosidade: &normal,
+            base_metalico: &base,
+            recorte_para_o_mundo,
+            origem_da_vista,
+            olho: [0.0; 3],
+            perspectiva: false,
+            para_o_olho: [0.0, 0.0, 1.0],
+        };
+        let mut acc = AcumuladorGpu::novo(&aberto.dispositivo, L, A, limites).expect("cabe");
+        let cfg = ConfigGpu {
+            largura: L,
+            altura: A,
+            opcoes: OpcoesCaminho::default(),
+            demodular: false,
+        };
+        caminho
+            .acumular(&na_gpu, &f, &mut acc, &cfg, &Primario::GBuffer(&g), N)
+            .expect("acumula");
+        let lido = acc.ler(&aberto.dispositivo, &aberto.fila).expect("lê");
+        assert_eq!(lido.invalidas, 0, "{nome}");
+        let m = lido.media_indireta();
+        let (mut pior, mut soma_gpu, mut soma_cpu) = (0.0f64, 0.0f64, 0.0f64);
+        for (b, esp) in esperado.iter().enumerate() {
+            let (x0, y0) = (b as u32 % bx * lado, b as u32 / bx * lado);
+            let mut gpu_do_bloco = 0.0f64;
+            for y in y0..y0 + lado {
+                for x in x0..x0 + lado {
+                    let i = (y * L + x) as usize;
+                    gpu_do_bloco += f64::from(m[3 * i] + m[3 * i + 1] + m[3 * i + 2]);
+                }
+            }
+            gpu_do_bloco /= f64::from(lado * lado);
+            let cpu = f64::from(esp[0] + esp[1] + esp[2]);
+            let rel = (gpu_do_bloco - cpu).abs() / cpu.abs().max(1e-3);
+            pior = pior.max(rel);
+            soma_gpu += gpu_do_bloco;
+            soma_cpu += cpu;
+            // O ruído de um bloco é grande (a lâmpada a 1 m do teto dá picos de 1/d²); um erro de
+            // lugar, de albedo ou de lado da normal muda o bloco por um fator, não por uma fração.
+            assert!(
+                rel < 0.40,
+                "{nome}: bloco {b}: gpu {gpu_do_bloco:.3} contra cpu {cpu:.3} ({:.1} %)",
+                rel * 100.0
+            );
+        }
+        // A média dos 48 blocos tira o ruído (~1,5 %): 5 % separa o certo dos erros que mudam a luz
+        // por um fator.
+        let global = (soma_gpu - soma_cpu).abs() / soma_cpu;
+        eprintln!(
+            "{nome}: pior bloco a {:.1} % da CPU, média dos blocos a {:.2} %",
+            pior * 100.0,
+            global * 100.0
+        );
+        assert!(
+            global < 0.05,
+            "{nome}: a média difere {:.2} %",
+            global * 100.0
+        );
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Determinismo, reinício e divisão em dois bindings na imagem
+// ---------------------------------------------------------------------------------------------
+
+#[test]
+fn a_gpu_repete_a_mesma_imagem_e_continuar_da_o_mesmo_que_fazer_de_uma_vez() {
+    let (_g, aberto, caminho) = precisa_de_compute!();
+    let cen = cozinha();
+    let bvh = montar(&cen.cena, None, &opcoes_bvh()).expect("monta");
+    let fontes = FontesDeLuz::de_opcoes(&cen.opcoes, bvh.origem, 512);
+    let limites = LimitesDeEnvio::do_dispositivo(&aberto.dispositivo);
+    let na_gpu = BvhNaGpu::enviar(&aberto.dispositivo, &bvh, limites).expect("cabe");
+    let f = FontesNaGpu::enviar(&aberto.dispositivo, &fontes).expect("fontes");
+    let cfg = ConfigGpu {
+        largura: L,
+        altura: A,
+        opcoes: OpcoesCaminho::default(),
+        demodular: false,
+    };
+    let rodar = |levas: &[u32]| {
+        let mut acc = AcumuladorGpu::novo(&aberto.dispositivo, L, A, limites).expect("cabe");
+        for n in levas {
+            caminho
+                .acumular(
+                    &na_gpu,
+                    &f,
+                    &mut acc,
+                    &cfg,
+                    &Primario::Camera(&cen.camera),
+                    *n,
+                )
+                .expect("acumula");
+        }
+        acc.ler(&aberto.dispositivo, &aberto.fila).expect("lê")
+    };
+    let de_uma_vez = rodar(&[6]);
+    assert_eq!(de_uma_vez.amostras, 6);
+    assert_eq!(de_uma_vez, rodar(&[6]), "repetir dá a mesma imagem");
+    assert_eq!(
+        de_uma_vez,
+        rodar(&[2, 3, 1]),
+        "continuar (2 + 3 + 1) dá o mesmo que 6 de uma vez"
+    );
+    assert!(de_uma_vez.indireta.iter().any(|v| *v > 0.0));
+}
+
+#[test]
+fn zerar_o_acumulador_recomeca_do_zero() {
+    let (_g, aberto, caminho) = precisa_de_compute!();
+    let cen = cozinha();
+    let bvh = montar(&cen.cena, None, &opcoes_bvh()).expect("monta");
+    let fontes = FontesDeLuz::de_opcoes(&cen.opcoes, bvh.origem, 512);
+    let limites = LimitesDeEnvio::do_dispositivo(&aberto.dispositivo);
+    let na_gpu = BvhNaGpu::enviar(&aberto.dispositivo, &bvh, limites).expect("cabe");
+    let f = FontesNaGpu::enviar(&aberto.dispositivo, &fontes).expect("fontes");
+    let cfg = ConfigGpu {
+        largura: L,
+        altura: A,
+        opcoes: OpcoesCaminho::default(),
+        demodular: false,
+    };
+    let mut acc = AcumuladorGpu::novo(&aberto.dispositivo, L, A, limites).expect("cabe");
+    let primario = Primario::Camera(&cen.camera);
+    caminho
+        .acumular(&na_gpu, &f, &mut acc, &cfg, &primario, 4)
+        .expect("acumula");
+    let quatro = acc.ler(&aberto.dispositivo, &aberto.fila).expect("lê");
+    acc.zerar(&aberto.dispositivo, &aberto.fila);
+    let zerado = acc.ler(&aberto.dispositivo, &aberto.fila).expect("lê");
+    assert_eq!(zerado.amostras, 0);
+    assert!(
+        zerado
+            .indireta
+            .iter()
+            .chain(&zerado.ceu_visivel)
+            .all(|v| *v == 0.0)
+    );
+    caminho
+        .acumular(&na_gpu, &f, &mut acc, &cfg, &primario, 4)
+        .expect("acumula");
+    assert_eq!(
+        acc.ler(&aberto.dispositivo, &aberto.fila).expect("lê"),
+        quatro
+    );
+}
+
+#[test]
+fn a_imagem_com_a_bvh_dividida_em_dois_bindings_e_identica_a_inteira() {
+    let (_g, aberto, caminho) = precisa_de_compute!();
+    let cen = cozinha();
+    let bvh = montar(&cen.cena, None, &opcoes_bvh()).expect("monta");
+    let fontes = FontesDeLuz::de_opcoes(&cen.opcoes, bvh.origem, 512);
+    let inteira = imagem_da_gpu(caminho, aberto, &bvh, &fontes, &cen.camera, 4, None);
+    let pequeno = LimitesDeEnvio {
+        binding: 800 * 48,
+        buffer: 1 << 30,
+    };
+    // O acumulador (64 x 48 x 24 B = 73 kB) passa do binding pequeno: o teste usa os limites do
+    // dispositivo para ele e o limite pequeno só para a BVH.
+    let na_gpu = BvhNaGpu::enviar(&aberto.dispositivo, &bvh, pequeno).expect("dois bindings");
+    assert!(matches!(na_gpu.plano, PlanoDeBindings::Dividido { .. }));
+    let f = FontesNaGpu::enviar(&aberto.dispositivo, &fontes).expect("fontes");
+    let grande = LimitesDeEnvio::do_dispositivo(&aberto.dispositivo);
+    let mut acc = AcumuladorGpu::novo(&aberto.dispositivo, L, A, grande).expect("cabe");
+    let cfg = ConfigGpu {
+        largura: L,
+        altura: A,
+        opcoes: OpcoesCaminho::default(),
+        demodular: false,
+    };
+    caminho
+        .acumular(
+            &na_gpu,
+            &f,
+            &mut acc,
+            &cfg,
+            &Primario::Camera(&cen.camera),
+            4,
+        )
+        .expect("acumula");
+    let dividida = acc.ler(&aberto.dispositivo, &aberto.fila).expect("lê");
+    assert_eq!(inteira, dividida);
+}

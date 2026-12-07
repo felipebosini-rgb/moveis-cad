@@ -17,6 +17,9 @@
 //!   --triangulos-total N apartamento: triângulos da cena toda (padrão 2 790 000)
 //!   --imagem-apartamento também renderiza o apartamento (sem níveis de detalhe: a BVH de 2,8 M)
 //!   --medir-taxa         mede as amostras por segundo a 1080p e a 540p em cada cena
+//!   --gpu                faz o mesmo no compute da GPU (a que o programa abriria: `WGPU_ADAPTER_NAME`
+//!                        escolhe; sem placa, o lavapipe): amostras/s, memória e, com `--salvar`, os PNG
+//!                        `*-gpu-indireta.png` e `*-gpu-ceu-visivel.png`
 //! ```
 //!
 //! Imprime, por cena: o tempo de montagem da BVH (conversão e árvore), a memória dos buffers planos
@@ -26,11 +29,15 @@
 use std::path::PathBuf;
 use std::time::Instant;
 
+use vista3d::abertura::{DispositivoAberto, abrir_dispositivo};
 use vista3d::exemplos::{
     apartamento_com, camera_da_cozinha, camera_do_apartamento, camera_do_cornell, cornell_de_teste,
     cozinha_de_teste, opcoes_da_cozinha, opcoes_do_apartamento, opcoes_do_cornell,
 };
 use vista3d::realista::indireta::acumulador::{Acumulador, acumular, gravar_png};
+use vista3d::realista::indireta::gpu::{
+    AcumuladorGpu, BvhNaGpu, CaminhoGpu, ConfigGpu, FontesNaGpu, LimitesDeEnvio, Primario,
+};
 use vista3d::realista::indireta::{
     BvhPlana, ContextoDoCaminho, FontesDeLuz, LARGURA_DO_CEU, OpcoesBvh, OpcoesCaminho,
     QualidadeBvh, montar,
@@ -50,6 +57,7 @@ struct Args {
     triangulos_total: usize,
     imagem_apartamento: bool,
     medir_taxa: bool,
+    gpu: bool,
 }
 
 fn ler_args() -> Args {
@@ -66,6 +74,7 @@ fn ler_args() -> Args {
         triangulos_total: 2_790_000,
         imagem_apartamento: false,
         medir_taxa: false,
+        gpu: false,
     };
     let mut it = std::env::args().skip(1);
     while let Some(k) = it.next() {
@@ -89,6 +98,7 @@ fn ler_args() -> Args {
             "--triangulos-total" => a.triangulos_total = v().parse().unwrap_or(2_790_000),
             "--imagem-apartamento" => a.imagem_apartamento = true,
             "--medir-taxa" => a.medir_taxa = true,
+            "--gpu" => a.gpu = true,
             outro => eprintln!("opção desconhecida: {outro}"),
         }
     }
@@ -163,6 +173,28 @@ fn cenarios(args: &Args) -> Vec<Cenario> {
         });
     }
     v
+}
+
+/// Abre o dispositivo como o programa abre (com compute) e diz qual placa é.
+fn abrir_a_gpu() -> Option<DispositivoAberto> {
+    let instancia = vista3d::wgpu::Instance::new(
+        vista3d::wgpu::InstanceDescriptor::new_without_display_handle_from_env(),
+    );
+    match abrir_dispositivo(instancia, vista3d::wgpu::PowerPreference::HighPerformance) {
+        Ok(a) if a.decisao.indireta_disponivel() => {
+            let i = a.adaptador.get_info();
+            println!("GPU: {} ({:?}, {:?})", i.name, i.device_type, i.backend);
+            Some(a)
+        }
+        Ok(a) => {
+            println!("GPU: sem compute utilizável ({:?})", a.decisao.sem_indireta);
+            None
+        }
+        Err(e) => {
+            println!("GPU: não abriu ({e})");
+            None
+        }
+    }
 }
 
 fn medir_bvh(args: &Args, c: &Cenario) -> Result<BvhPlana, String> {
@@ -260,6 +292,108 @@ fn taxa(
     );
 }
 
+/// O mesmo caminho de luz no compute da GPU: envio da BVH, taxa a 540p e a 1080p, e os PNG.
+fn bancada_gpu(
+    args: &Args,
+    aberto: &DispositivoAberto,
+    c: &Cenario,
+    bvh: &BvhPlana,
+    fontes: &FontesDeLuz,
+) {
+    let limites = LimitesDeEnvio::do_dispositivo(&aberto.dispositivo);
+    let caminho = match CaminhoGpu::novo(&aberto.dispositivo, &aberto.fila) {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("GPU: sem o caminho de luz ({e})");
+            return;
+        }
+    };
+    let t = Instant::now();
+    let na_gpu = match BvhNaGpu::enviar(&aberto.dispositivo, bvh, limites) {
+        Ok(b) => b,
+        Err(e) => {
+            println!(
+                "GPU: a BVH de {} não cabe ({e}); a luz indireta cai para a fase A",
+                c.nome
+            );
+            return;
+        }
+    };
+    let f = FontesNaGpu::enviar(&aberto.dispositivo, fontes).expect("fontes");
+    println!(
+        "GPU: BVH enviada em {:.2} s: {:.1} MiB ({:?}), fontes {:.2} MiB",
+        t.elapsed().as_secs_f64(),
+        mib(na_gpu.bytes as usize),
+        na_gpu.plano,
+        mib(f.bytes() as usize)
+    );
+    let esperar = || {
+        let _ = aberto
+            .dispositivo
+            .poll(vista3d::wgpu::PollType::wait_indefinitely());
+    };
+    let rodar = |largura: u32, altura: u32, amostras: u32| -> Option<AcumuladorGpu> {
+        let mut acc = AcumuladorGpu::novo(&aberto.dispositivo, largura, altura, limites).ok()?;
+        let cfg = ConfigGpu {
+            largura,
+            altura,
+            opcoes: OpcoesCaminho::default(),
+            demodular: false,
+        };
+        let primario = Primario::Camera(&c.camera);
+        caminho
+            .acumular(&na_gpu, &f, &mut acc, &cfg, &primario, 1)
+            .ok()?;
+        esperar();
+        acc.zerar(&aberto.dispositivo, &aberto.fila);
+        let t = Instant::now();
+        caminho
+            .acumular(&na_gpu, &f, &mut acc, &cfg, &primario, amostras)
+            .ok()?;
+        esperar();
+        let s = t.elapsed().as_secs_f64();
+        println!(
+            "  GPU {largura}x{altura}: {amostras} amostras por pixel em {s:.2} s = {:.2} Mamostras/s ({:.2} amostras por pixel por segundo; {:.1} MiB de acumulador)",
+            f64::from(largura) * f64::from(altura) * f64::from(amostras) / s / 1e6,
+            f64::from(amostras) / s,
+            mib(acc.bytes() as usize)
+        );
+        Some(acc)
+    };
+    println!("taxa do caminho de luz da GPU:");
+    rodar(960, 540, 4);
+    rodar(1920, 1080, 2);
+    if let Some(pasta) = &args.salvar {
+        let (l, a) = (args.largura, args.altura);
+        let Some(acc) = rodar(l, a, args.amostras) else {
+            return;
+        };
+        let Ok(leitura) = acc.ler(&aberto.dispositivo, &aberto.fila) else {
+            return;
+        };
+        println!("  amostras inválidas: {}", leitura.invalidas);
+        std::fs::create_dir_all(pasta).expect("cria a pasta");
+        let ev = args.ev.unwrap_or(c.opcoes.exposicao_ev);
+        let como_rgb =
+            |v: &[f32]| -> Vec<[f32; 3]> { v.chunks(3).map(|p| [p[0], p[1], p[2]]).collect() };
+        let (ind, ceu) = (
+            como_rgb(&leitura.media_indireta()),
+            como_rgb(&leitura.media_ceu_visivel()),
+        );
+        for (sufixo, imagem, ev) in [
+            ("gpu-ceu-visivel", &ceu, ev),
+            ("gpu-indireta", &ind, ev),
+            ("gpu-indireta-mais-2ev", &ind, ev - 2.0),
+        ] {
+            let arquivo = pasta.join(format!("{}-{sufixo}.png", c.nome));
+            match gravar_png(&arquivo, l, a, imagem, ev) {
+                Ok(()) => println!("PNG: {}", arquivo.display()),
+                Err(e) => eprintln!("não gravou {}: {e}", arquivo.display()),
+            }
+        }
+    }
+}
+
 fn renderizar(args: &Args, c: &Cenario, bvh: &BvhPlana, fontes: &FontesDeLuz) {
     let (l, a) = (args.largura, args.altura);
     let ctx = ContextoDoCaminho::novo(
@@ -309,6 +443,7 @@ fn renderizar(args: &Args, c: &Cenario, bvh: &BvhPlana, fontes: &FontesDeLuz) {
 
 fn main() {
     let args = ler_args();
+    let aberto = args.gpu.then(abrir_a_gpu).flatten();
     for c in cenarios(&args) {
         let bvh = match medir_bvh(&args, &c) {
             Ok(b) => b,
@@ -329,6 +464,9 @@ fn main() {
             );
             taxa(&c, &bvh, &fontes, 960, 540, args.fios, 4);
             taxa(&c, &bvh, &fontes, 1920, 1080, args.fios, 2);
+        }
+        if let Some(aberto) = &aberto {
+            bancada_gpu(&args, aberto, &c, &bvh, &fontes);
         }
         if c.nome != "apartamento" || args.imagem_apartamento {
             renderizar(&args, &c, &bvh, &fontes);

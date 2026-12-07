@@ -18,6 +18,7 @@
 //!   vira do ambiente da fase A (decisão tomada pelo Felipe: sai com a câmera parada).
 //! - [`acumulador`]: a acumulação progressiva em várias threads, com cancelamento, e a gravação de
 //!   PNG.
+//! - [`gpu`]: o mesmo caminho de luz em **compute WGSL** (B2): envio da BVH, acumulador e passadas.
 
 pub mod acumulador;
 pub mod ambiente;
@@ -25,6 +26,7 @@ pub mod amostragem;
 pub mod bvh;
 pub mod caminho;
 pub mod composicao;
+pub mod gpu;
 mod vetor;
 
 #[cfg(test)]

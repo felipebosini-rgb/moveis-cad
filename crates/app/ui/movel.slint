@@ -139,6 +139,7 @@ component LinhaDoPainel inherits VerticalLayout {
         }
     }
     if root.linha.campo-acao >= 0: CampoDeMedida {
+        padding-left: root.linha.nivel * 12px;
         origem: root.linha.campo-valor;
         valor-aceito(texto) => { MovelUi.valor-campo(root.linha.campo-acao, texto); }
     }

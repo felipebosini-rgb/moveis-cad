@@ -4,6 +4,7 @@
 use std::time::{Duration, Instant};
 
 use slint::ComponentHandle;
+use vista3d::CameraVista;
 use vista3d::realista::EstadoDaIndireta;
 
 use crate::{Estado, Janela};
@@ -36,10 +37,85 @@ pub fn texto_do_botao(ligada: bool, disponivel: bool, estado: &EstadoDaIndireta)
     }
 }
 
+/// O que, na vista, conta como "mexeu": a câmera, o tamanho do quadro e a cena. Um redesenho que
+/// não muda nada disso (clicar para selecionar, trocar de ferramenta, abrir um painel) **não** tira
+/// a vista da imagem composta: sem isso cada clique a levava de volta à fase A por 300 ms (um
+/// "pisca" de ~10 % de brilho) e a composta voltava sem a mistura do P2.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct VistaDoQuadro {
+    pub camera: CameraVista,
+    pub tamanho: (u32, u32),
+    pub versao_da_cena: u64,
+}
+
+/// O relógio da câmera parada: a luz indireta só acumula com a câmera parada há [`PARADA_APOS`].
+/// O tempo entra como parâmetro (os testes avançam o relógio sem esperar).
+#[derive(Debug)]
+pub struct RelogioDaParada {
+    parada: bool,
+    ultimo_movimento: Instant,
+    quadro_extra: bool,
+    ultima_vista: Option<VistaDoQuadro>,
+}
+
+impl RelogioDaParada {
+    pub fn novo(agora: Instant) -> Self {
+        RelogioDaParada {
+            parada: false,
+            ultimo_movimento: agora,
+            quadro_extra: false,
+            ultima_vista: None,
+        }
+    }
+
+    /// A câmera vale como parada (o que o renderizador recebe).
+    pub fn parada(&self) -> bool {
+        self.parada
+    }
+
+    /// O tique pediu um quadro a mais (o da parada) que ainda não foi desenhado.
+    pub fn quadro_extra(&self) -> bool {
+        self.quadro_extra
+    }
+
+    /// Algo que muda a imagem mexeu (as opções do sol, a compatibilidade, o botão): a câmera deixa
+    /// de valer como parada e o relógio recomeça.
+    pub fn marcar_movimento(&mut self, agora: Instant) {
+        self.parada = false;
+        self.ultimo_movimento = agora;
+    }
+
+    /// Chamado a cada quadro que vai ser desenhado, com a vista dele. Só uma vista diferente da do
+    /// quadro anterior conta como movimento. Devolve se a câmera vale como parada **neste** quadro.
+    pub fn ao_desenhar(&mut self, vista: VistaDoQuadro, agora: Instant) -> bool {
+        if self.ultima_vista != Some(vista) {
+            self.marcar_movimento(agora);
+        }
+        self.ultima_vista = Some(vista);
+        self.parada
+    }
+
+    /// O quadro foi desenhado: o pedido de quadro extra da parada foi atendido.
+    pub fn quadro_desenhado(&mut self) {
+        self.quadro_extra = false;
+    }
+
+    /// O relógio da interface: dá a câmera por parada depois de [`PARADA_APOS`] sem mexer e pede o
+    /// quadro que começa a acumular. Devolve `true` no tique em que a câmera parou.
+    pub fn tique(&mut self, agora: Instant) -> bool {
+        let parou =
+            !self.parada && agora.saturating_duration_since(self.ultimo_movimento) >= PARADA_APOS;
+        if parou {
+            self.parada = true;
+            self.quadro_extra = true;
+        }
+        parou
+    }
+}
+
 /// O que mexeu na vista: a câmera deixa de valer como parada e o relógio recomeça.
 pub fn marcar_movimento(e: &mut Estado) {
-    e.camera_parada = false;
-    e.ultimo_movimento = Instant::now();
+    e.relogio.marcar_movimento(Instant::now());
 }
 
 /// O botão: liga e desliga (sem efeito onde a placa não tem compute).
@@ -70,11 +146,7 @@ pub fn tique(app: &Janela, e: &mut Estado) {
         return;
     }
     let pede = e.render.as_ref().is_some_and(|r| r.pede_novo_quadro());
-    let parou = !e.camera_parada && e.ultimo_movimento.elapsed() >= PARADA_APOS;
-    if parou {
-        e.camera_parada = true;
-        e.quadro_extra = true;
-    }
+    let parou = e.relogio.tique(Instant::now());
     atualizar_texto(app, e);
     if parou || pede {
         app.window().request_redraw();
@@ -84,6 +156,102 @@ pub fn tique(app: &Janela, e: &mut Estado) {
 #[cfg(test)]
 mod testes {
     use super::*;
+
+    fn vista(x: f64) -> VistaDoQuadro {
+        VistaDoQuadro {
+            camera: CameraVista {
+                olho: [x, 0.0, 1000.0],
+                alvo: [0.0, 1000.0, 1000.0],
+                cima: [0.0, 0.0, 1.0],
+                projecao: vista3d::Projecao::Perspectiva {
+                    campo_de_visao: 60.0,
+                },
+                perto: 50.0,
+                longe: 10_000.0,
+            },
+            tamanho: (800, 600),
+            versao_da_cena: 1,
+        }
+    }
+
+    const MS: fn(u64) -> Duration = Duration::from_millis;
+
+    #[test]
+    fn a_camera_so_para_depois_de_300_ms_sem_mexer() {
+        let t0 = Instant::now();
+        let mut r = RelogioDaParada::novo(t0);
+        // O primeiro quadro é movimento (não há vista anterior).
+        assert!(!r.ao_desenhar(vista(0.0), t0));
+        assert!(!r.tique(t0 + MS(299)));
+        assert!(!r.parada() && !r.quadro_extra());
+        assert!(r.tique(t0 + MS(300)), "parou no tique dos 300 ms");
+        assert!(r.parada() && r.quadro_extra());
+        // Só o tique da parada devolve `true`; o seguinte não repete.
+        assert!(!r.tique(t0 + MS(400)));
+        // O quadro extra some quando é desenhado.
+        r.quadro_desenhado();
+        assert!(!r.quadro_extra());
+    }
+
+    #[test]
+    fn mexer_a_camera_o_tamanho_ou_a_cena_volta_a_fase_a_e_recomeca_o_relogio() {
+        let t0 = Instant::now();
+        let mut r = RelogioDaParada::novo(t0);
+        r.ao_desenhar(vista(0.0), t0);
+        assert!(r.tique(t0 + MS(300)));
+        assert!(
+            r.ao_desenhar(vista(0.0), t0 + MS(310)),
+            "mesma vista: continua parada"
+        );
+        // Câmera: sai da parada neste quadro e só volta 300 ms depois do último movimento.
+        assert!(!r.ao_desenhar(vista(50.0), t0 + MS(400)));
+        assert!(!r.tique(t0 + MS(600)));
+        assert!(r.tique(t0 + MS(700)));
+        // Tamanho.
+        let mut v = vista(50.0);
+        v.tamanho = (801, 600);
+        assert!(!r.ao_desenhar(v, t0 + MS(800)));
+        assert!(r.tique(t0 + MS(1100)));
+        // Cena.
+        v.versao_da_cena = 2;
+        assert!(!r.ao_desenhar(v, t0 + MS(1200)));
+        assert!(r.tique(t0 + MS(1500)));
+    }
+
+    #[test]
+    fn um_redesenho_sem_mudar_a_vista_nao_derruba_a_camera_parada() {
+        // M1: clicar para selecionar, trocar de ferramenta ou abrir um painel redesenham sem mexer
+        // na vista; a imagem composta fica (sem voltar 300 ms à fase A).
+        let t0 = Instant::now();
+        let mut r = RelogioDaParada::novo(t0);
+        r.ao_desenhar(vista(0.0), t0);
+        assert!(r.tique(t0 + MS(300)));
+        r.quadro_desenhado();
+        for i in 1..=5 {
+            assert!(
+                r.ao_desenhar(vista(0.0), t0 + MS(300 + 20 * i)),
+                "redesenho {i}"
+            );
+            assert!(r.parada());
+        }
+        // E não pede quadro extra de novo: já estava parada.
+        assert!(!r.tique(t0 + MS(500)));
+        assert!(!r.quadro_extra());
+    }
+
+    #[test]
+    fn mudar_as_opcoes_marca_movimento_mesmo_com_a_mesma_vista() {
+        // O botão, a hora do sol, o norte e a compatibilidade mudam a imagem sem mexer na vista.
+        let t0 = Instant::now();
+        let mut r = RelogioDaParada::novo(t0);
+        r.ao_desenhar(vista(0.0), t0);
+        assert!(r.tique(t0 + MS(300)));
+        r.marcar_movimento(t0 + MS(350));
+        assert!(!r.parada());
+        assert!(!r.ao_desenhar(vista(0.0), t0 + MS(360)));
+        assert!(!r.tique(t0 + MS(600)));
+        assert!(r.tique(t0 + MS(650)));
+    }
 
     #[test]
     fn o_texto_do_botao_acompanha_o_estado() {

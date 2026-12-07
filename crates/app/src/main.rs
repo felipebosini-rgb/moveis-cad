@@ -59,12 +59,10 @@ struct Estado {
     /// descarta a conferência quando este número muda.
     trocas_de_projeto: u64,
     sujo: bool,
-    /// Luz indireta do Realista: a placa a permite, a câmera já parou, o último movimento e um
-    /// quadro a mais pedido pela parada (ver `indireta_ui`).
+    /// Luz indireta do Realista: a placa a permite e o relógio da câmera parada (ver
+    /// `indireta_ui`).
     indireta_disponivel: bool,
-    camera_parada: bool,
-    ultimo_movimento: Instant,
-    quadro_extra: bool,
+    relogio: indireta_ui::RelogioDaParada,
     botoes: Botoes,
     cursor: (f64, f64),
     pressionado_em: (f64, f64),
@@ -1007,9 +1005,7 @@ fn main() {
         trocas_de_projeto: 0,
         sujo: true,
         indireta_disponivel: abertura.indireta_disponivel,
-        camera_parada: false,
-        ultimo_movimento: Instant::now(),
-        quadro_extra: false,
+        relogio: indireta_ui::RelogioDaParada::novo(Instant::now()),
         botoes: Botoes::NENHUM,
         cursor: (0.0, 0.0),
         pressionado_em: (0.0, 0.0),
@@ -1259,6 +1255,7 @@ fn main() {
         if let OrigemDoSol::Geografica(l) = &mut e.realista.sol.origem {
             l.hora_local = (l.hora_local + f64::from(delta)).rem_euclid(24.0);
         }
+        indireta_ui::marcar_movimento(e);
         redesenhar(&app, e);
     });
     ligar!(on_alternar_indireta, |app, e| {
@@ -1268,11 +1265,13 @@ fn main() {
     ligar!(on_alternar_compatibilidade, |app, e| {
         e.realista.compatibilidade = proxima_compatibilidade(e.realista.compatibilidade);
         app.set_realista_compat(compatibilidade_em_texto(e.realista.compatibilidade).into());
+        indireta_ui::marcar_movimento(e);
         redesenhar(&app, e);
     });
     ligar!(on_ajustar_norte, |app, e, delta| {
         e.realista.sol.norte_graus =
             (e.realista.sol.norte_graus + f64::from(delta)).rem_euclid(360.0);
+        indireta_ui::marcar_movimento(e);
         redesenhar(&app, e);
     });
     ligar!(on_escolher_aba, |app, e, i| {
@@ -1416,9 +1415,7 @@ fn desenhar_quadro(app: &Janela, e: &mut Estado) {
         sujo,
         realista,
         niveis,
-        camera_parada,
-        ultimo_movimento,
-        quadro_extra,
+        relogio,
         ..
     } = e;
     let sessao = &mut projeto.sessao;
@@ -1432,18 +1429,24 @@ fn desenhar_quadro(app: &Janela, e: &mut Estado) {
     }
     let mudou = *sujo || render.tamanho() != Some((largura, altura));
     // A luz indireta: sem mudança, só desenha de novo para acumular (ou no quadro da parada).
-    if !mudou && !*quadro_extra && !render.pede_novo_quadro() {
+    if !mudou && !relogio.quadro_extra() && !render.pede_novo_quadro() {
         return;
     }
-    if mudou {
-        *camera_parada = false;
-        *ultimo_movimento = Instant::now();
-    }
-    render.definir_camera_parada(*camera_parada);
     sessao.definir_escala(f64::from(app.window().scale_factor()));
     sessao.definir_viewport(f64::from(largura), f64::from(altura));
     let camera = sessao.camera_vista();
     let versao = sessao.versao_da_cena();
+    // Só uma vista diferente da do quadro anterior (câmera, tamanho, cena) tira a câmera da parada:
+    // um redesenho qualquer (selecionar, trocar de ferramenta) mantém a imagem composta.
+    let parada = relogio.ao_desenhar(
+        indireta_ui::VistaDoQuadro {
+            camera,
+            tamanho: (largura, altura),
+            versao_da_cena: versao,
+        },
+        Instant::now(),
+    );
+    render.definir_camera_parada(parada);
     if versao != *versao_da_cena {
         let cena = sessao.cena();
         render.definir_cena(cena, camera.alvo);
@@ -1491,7 +1494,7 @@ fn desenhar_quadro(app: &Janela, e: &mut Estado) {
         app.set_textura(imagem);
     }
     *sujo = false;
-    *quadro_extra = false;
+    relogio.quadro_desenhado();
     // Acumulando: o próximo quadro já (a montagem da BVH é acompanhada pelo relógio).
     if matches!(
         render.estado_da_indireta(),

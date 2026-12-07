@@ -229,6 +229,9 @@ pub enum ErroEdicao {
     /// uma medida diferente da pedida. A frase diz o porquê.
     GaveteiroNaoCabe(String),
     FrenteSemVao,
+    /// A medida passa do que o programa aceita para a caixa (decisão F8: no mínimo 50 mm e no
+    /// máximo o tamanho da chapa; ver [`crate::limites`]). A frase diz qual medida e o limite.
+    ForaDosLimites(String),
     /// O pedido não bate com o catálogo da empresa (código que não existe, tipo errado).
     Catalogo(String),
     /// O recálculo das chapas falhou (nada mudou).
@@ -271,6 +274,7 @@ impl fmt::Display for ErroEdicao {
             }
             ErroEdicao::GaveteiroNaoCabe(m) => f.write_str(m),
             ErroEdicao::FrenteSemVao => f.write_str("a frente precisa cobrir pelo menos um vão"),
+            ErroEdicao::ForaDosLimites(m) => f.write_str(m),
             ErroEdicao::Catalogo(m) => write!(f, "o pedido não bate com o catálogo: {m}"),
             ErroEdicao::Recalculo(e) => write!(f, "não foi possível recalcular as chapas: {e}"),
             ErroEdicao::Projeto(e) => write!(f, "o projeto recusou a mudança: {e}"),

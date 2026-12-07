@@ -2069,6 +2069,25 @@ mod testes {
     }
 
     #[test]
+    fn dimensao_fora_dos_limites_diz_o_limite_e_nao_muda_o_movel() {
+        let (mut s, m, _) = com_balcao();
+        let antes = s.projeto().clone();
+        let e = mudar_dimensao(&mut s, m, 0, "3000").unwrap_err();
+        assert_eq!(
+            e,
+            "A largura de 3000 mm passa do tamanho da chapa (2750 × 1850 mm)."
+        );
+        let e = mudar_dimensao(&mut s, m, 2, "4cm").unwrap_err();
+        assert!(e.contains("a medida mínima é 50 mm"), "{e}");
+        // A altura total conta os pés: 2900 − 100 = 2800 de caixa.
+        let e = mudar_dimensao(&mut s, m, 1, "2900").unwrap_err();
+        assert!(e.contains("caixa com 2800 mm"), "{e}");
+        assert_eq!(s.projeto(), &antes);
+        mudar_dimensao(&mut s, m, 1, "2850").unwrap();
+        assert_eq!(s.parametros_do_movel(m).unwrap().altura.mm(), 2750.0);
+    }
+
+    #[test]
     fn trocar_de_movel_sobe_a_geracao_e_limpa_erro_e_pendencias() {
         let (_, m, _) = com_balcao();
         let outro: Id<Movel> = Id::novo();

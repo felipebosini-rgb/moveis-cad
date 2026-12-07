@@ -13,11 +13,12 @@ use chapas::{
     CodigoPendencia, Entrada, Geracao, IdsAleatorios, IdsSequenciais, gerar, recalcular_movel,
 };
 use modelo::{
-    Alvo, Ambiente, Id, ItemFerragem, Material, Medida, Movel, Papel, Receita, Registro,
+    Alvo, Ambiente, Fundo, Id, ItemFerragem, Material, Medida, Movel, Papel, Receita, Registro,
     RegraFuracao, Tamanho, Transformacao,
 };
 
 use super::Sessao;
+use crate::limites::LimitesDaCaixa;
 use crate::movel::{
     EdicaoDoMovel, ErroEdicao, ParametrosDoMovel, PedidoDeInsercao, PontoDePartida,
     ResultadoDaEdicao, altura_dos_pes, aplicar, frentes_do_gaveteiro, parametros,
@@ -144,6 +145,28 @@ impl Sessao {
                 .and_then(Material::espessura)
                 .unwrap_or(Medida::ZERO);
             aplicar(receita, edicao, espessura)?;
+            // As medidas digitadas respeitam o mínimo e a chapa (F8); só o que a edição muda.
+            let digitadas = match edicao {
+                EdicaoDoMovel::Dimensoes {
+                    largura,
+                    altura,
+                    profundidade,
+                } => Some((*largura, *altura, *profundidade, Medida::ZERO)),
+                EdicaoDoMovel::AlturaTotal { altura } => Some((
+                    None,
+                    Some(*altura),
+                    None,
+                    altura_dos_pes(&receita.caixa.base),
+                )),
+                _ => None,
+            };
+            if let Some((largura, altura, profundidade, pes)) = digitadas
+                && let Some(limites) = self.limites_da_caixa(receita)
+            {
+                limites
+                    .conferir_medidas(largura, altura, profundidade, pes)
+                    .map_err(ErroEdicao::ForaDosLimites)?;
+            }
         }
         let tem_receita = novo.receita.is_some();
         self.conferir_gaveteiro(movel, &atual, &novo, edicao)?;
@@ -182,6 +205,16 @@ impl Sessao {
             Item::Decoracao(d) => self.projeto.malhas().contem(d),
         });
         Ok(ResultadoDaEdicao { resumo })
+    }
+
+    /// Os limites das medidas da caixa da receita (as chapas dela, no projeto): `None` se o
+    /// material da caixa não está no projeto ou não é chapa.
+    fn limites_da_caixa(&self, receita: &Receita) -> Option<LimitesDaCaixa> {
+        let caixa = self.projeto.obter(receita.caixa.material_caixa)?;
+        let fundo = (receita.padrao.fundo != Fundo::SemFundo)
+            .then(|| self.projeto.obter(receita.caixa.material_fundo))
+            .flatten();
+        LimitesDaCaixa::novo(caixa, fundo)
     }
 
     /// O que o motor geraria para o móvel, sem tocar no projeto (`None` se nem gerar dá).
@@ -452,21 +485,17 @@ impl Sessao {
             return Err(ErroEdicao::MedidaInvalida("dimensões da caixa"));
         }
         let [largura, altura_total, profundidade] = medidas;
+        // O que o ponto de partida define antes de existir no projeto: a base (os pés) e o fundo.
+        let prova = receita_de_prova(pedido.partida);
         // A altura digitada é a **total**, com os pés ou o rodapé da base do ponto de partida
         // (decisão F7); a caixa fica com o que sobra. O suspenso e o do chão não têm pés.
-        let altura_da_caixa = match altura_total {
-            Some(total) => {
-                let pes = altura_dos_pes(&receita_de_prova(pedido.partida).caixa.base);
-                let caixa = total - pes;
-                if caixa <= Medida::ZERO {
-                    return Err(ErroEdicao::MedidaInvalida(
-                        "a altura total precisa passar da altura dos pés",
-                    ));
-                }
-                Some(caixa)
-            }
-            None => None,
-        };
+        let pes = altura_dos_pes(&prova.caixa.base);
+        let altura_da_caixa = altura_total.map(|total| total - pes);
+        if altura_da_caixa.is_some_and(|caixa| caixa <= Medida::ZERO) {
+            return Err(ErroEdicao::MedidaInvalida(
+                "a altura total precisa passar da altura dos pés",
+            ));
+        }
         // Confere o pedido contra o catálogo antes de tocar no projeto.
         let chapa = |codigo: &str, para: &'static str| -> Result<Material, ErroEdicao> {
             let m = catalogo.material(codigo).ok_or_else(|| {
@@ -515,6 +544,13 @@ impl Sessao {
         let caixa = chapa(&pedido.material_caixa, "material da caixa")?;
         let fundo = chapa(&pedido.material_fundo, "material do fundo")?;
         let frente = chapa(&pedido.material_frente, "material da frente")?;
+        // O mínimo e o tamanho da chapa (F8), só para o que a pessoa digitou.
+        let com_fundo = prova.padrao.fundo != Fundo::SemFundo;
+        if let Some(limites) = LimitesDaCaixa::novo(&caixa, com_fundo.then_some(&fundo)) {
+            limites
+                .conferir_medidas(largura, altura_total, profundidade, pes)
+                .map_err(ErroEdicao::ForaDosLimites)?;
+        }
         let fita_caixa = fita(&pedido.fita_caixa, "fita da caixa")?;
         let fita_frente = fita(&pedido.fita_frente, "fita da frente")?;
         let minifix = ferragem(&pedido.minifix, "minifix", |r| {

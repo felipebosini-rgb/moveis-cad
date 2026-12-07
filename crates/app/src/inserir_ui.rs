@@ -715,6 +715,37 @@ mod testes {
     }
 
     #[test]
+    fn medida_fora_dos_limites_volta_com_a_frase_e_nao_insere() {
+        let mut e = EstadoDeInsercao::default();
+        e.abrir(&catalogo());
+        let pedido = e.pedido().unwrap();
+        let mut s = Sessao::nova();
+        let medidas = EstadoDeInsercao::medidas(["3000", "", ""]).unwrap();
+        let erro = s
+            .inserir_movel_com_medidas(&pedido, &catalogo(), medidas)
+            .unwrap_err();
+        assert_eq!(
+            erro.to_string(),
+            "A largura de 3000 mm passa do tamanho da chapa (2750 × 1850 mm)."
+        );
+        let medidas = EstadoDeInsercao::medidas(["", "", "3cm"]).unwrap();
+        let erro = s
+            .inserir_movel_com_medidas(&pedido, &catalogo(), medidas)
+            .unwrap_err();
+        assert!(
+            erro.to_string().contains("a medida mínima é 50 mm"),
+            "{erro}"
+        );
+        assert!(s.projeto().moveis().is_empty());
+        // A altura é a total, com os pés: 870 → caixa de 770.
+        let medidas = EstadoDeInsercao::medidas(["", "870", ""]).unwrap();
+        let (m, _) = s
+            .inserir_movel_com_medidas(&pedido, &catalogo(), medidas)
+            .unwrap();
+        assert_eq!(s.parametros_do_movel(m).unwrap().altura.mm(), 770.0);
+    }
+
+    #[test]
     fn sem_medida_da_fita_nao_ha_largura_sugerida() {
         assert_eq!(
             referencia_da_fita(&Sessao::nova()),

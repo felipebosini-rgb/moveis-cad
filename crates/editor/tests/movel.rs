@@ -314,9 +314,10 @@ fn medida_impossivel_vira_pendencia_e_o_projeto_continua_valido() {
         .editar_movel(
             m,
             EdicaoDoMovel::Dimensoes {
-                largura: Some(Medida::de_decimos(100)),
-                altura: Some(Medida::de_decimos(100)),
-                profundidade: Some(Medida::de_decimos(100)),
+                // O mínimo de 50 mm (F8) passa, mas a caixa não comporta as peças.
+                largura: Some(Medida::de_decimos(500)),
+                altura: Some(Medida::de_decimos(500)),
+                profundidade: Some(Medida::de_decimos(500)),
             },
         )
         .unwrap();
@@ -1773,6 +1774,201 @@ fn altura_digitada_ao_inserir_e_a_total_com_os_pes() {
         assert!(matches!(erro, ErroEdicao::MedidaInvalida(_)), "{erro:?}");
     }
     assert_eq!(*s.projeto(), antes);
+}
+
+// ------------------------------------------------------------------ limites das medidas (F8)
+
+/// O catálogo de teste com uma chapa de fundo menor que a da caixa (2440 × 1220).
+fn catalogo_com_fundo_pequeno() -> CatalogoDaEmpresa {
+    let mut c = catalogo();
+    let mut fundo = chapa("MDF-F", "Fundo 2440", 6, false);
+    if let TipoMaterial::Chapa {
+        comprimento,
+        largura,
+        ..
+    } = &mut fundo.tipo
+    {
+        *comprimento = Medida::de_decimos(24400);
+        *largura = Medida::de_decimos(12200);
+    }
+    c.materiais.push(fundo);
+    c
+}
+
+#[test]
+fn inserir_recusa_medida_abaixo_de_50_mm_ou_maior_que_a_chapa_sem_mudar_nada() {
+    let c = catalogo();
+    let mut s = Sessao::nova();
+    let antes = s.projeto().clone();
+    let tentar = |s: &mut Sessao, medidas: [Option<Medida>; 3]| {
+        s.inserir_movel_com_medidas(&pedido(PontoDePartida::Balcao), &c, medidas)
+            .unwrap_err()
+    };
+    let mm = |v: i32| Some(Medida::de_decimos(v * 10));
+
+    let e = tentar(&mut s, [mm(3000), None, None]);
+    assert_eq!(
+        e,
+        ErroEdicao::ForaDosLimites(
+            "A largura de 3000 mm passa do tamanho da chapa (2750 × 1850 mm).".into()
+        )
+    );
+    assert!(e.to_string().contains("A largura de 3000 mm"));
+    assert!(
+        s.mensagem().contains("passa do tamanho da chapa"),
+        "{}",
+        s.mensagem()
+    );
+    // A profundidade tem o mesmo teto, e a altura vale pela caixa (a total menos os pés).
+    let e = tentar(&mut s, [None, None, mm(2800)]).to_string();
+    assert!(e.starts_with("A profundidade de 2800 mm"), "{e}");
+    let e = tentar(&mut s, [None, mm(2900), None]).to_string();
+    assert!(
+        e.starts_with("A altura total de 2900 mm, que deixa a caixa com 2800 mm"),
+        "{e}"
+    );
+    // O mínimo.
+    for (medidas, nome) in [
+        ([mm(20), None, None], "A largura de 20 mm"),
+        ([None, None, mm(49)], "A profundidade de 49 mm"),
+    ] {
+        let e = tentar(&mut s, medidas).to_string();
+        assert!(
+            e.starts_with(nome) && e.contains("a medida mínima é 50 mm"),
+            "{e}"
+        );
+    }
+    // 0,1 mm: positivo, mas abaixo do mínimo.
+    let e = tentar(&mut s, [Some(Medida::de_decimos(1)), None, None]).to_string();
+    assert!(e.contains("a medida mínima é 50 mm"), "{e}");
+    // A altura total 120 com pés de 100 deixa 20 mm de caixa.
+    let e = tentar(&mut s, [None, mm(120), None]).to_string();
+    assert!(e.contains("caixa com 20 mm"), "{e}");
+    assert_eq!(*s.projeto(), antes, "nenhuma recusa muda o projeto");
+
+    // Os limites em si passam: 50 mm e o maior lado da chapa.
+    let (m, _) = s
+        .inserir_movel_com_medidas(
+            &pedido(PontoDePartida::Balcao),
+            &c,
+            [mm(2750), mm(150), mm(50)],
+        )
+        .unwrap();
+    let p = s.parametros_do_movel(m).unwrap();
+    assert_eq!(
+        (p.largura.mm(), p.altura.mm(), p.profundidade.mm()),
+        (2750.0, 50.0, 50.0)
+    );
+}
+
+#[test]
+fn a_chapa_do_fundo_limita_a_largura_e_a_altura_so_quando_ha_fundo() {
+    let c = catalogo_com_fundo_pequeno();
+    let mut com_fundo = pedido(PontoDePartida::Balcao);
+    com_fundo.material_fundo = "MDF-F".into();
+    let mm = |v: i32| Some(Medida::de_decimos(v * 10));
+    let mut s = Sessao::nova();
+    let e = s
+        .inserir_movel_com_medidas(&com_fundo, &c, [mm(2500), None, None])
+        .unwrap_err();
+    assert_eq!(
+        e,
+        ErroEdicao::ForaDosLimites(
+            "A largura de 2500 mm passa do tamanho da chapa do fundo (2440 × 1220 mm).".into()
+        )
+    );
+    // A profundidade não é lado do fundo.
+    s.inserir_movel_com_medidas(&com_fundo, &c, [None, None, mm(2500)])
+        .unwrap();
+    // O balcão de pia não tem fundo: só a chapa da caixa limita.
+    let mut pia = pedido(PontoDePartida::BalcaoDePia);
+    pia.material_fundo = "MDF-F".into();
+    let (m, _) = s
+        .inserir_movel_com_medidas(&pia, &c, [mm(2500), None, None])
+        .unwrap();
+    assert_eq!(s.parametros_do_movel(m).unwrap().largura.mm(), 2500.0);
+}
+
+#[test]
+fn painel_recusa_medida_fora_dos_limites_e_nao_muda_o_movel() {
+    let (mut s, m, _) = com_balcao();
+    let antes = s.projeto().clone();
+    let passos = s.historico().passos_desfazer();
+    let dimensoes = |l, a, p| EdicaoDoMovel::Dimensoes {
+        largura: l,
+        altura: a,
+        profundidade: p,
+    };
+    let mm = |v: i32| Some(Medida::de_decimos(v * 10));
+    for (edicao, parte) in [
+        (
+            dimensoes(mm(3000), None, None),
+            "A largura de 3000 mm passa",
+        ),
+        (dimensoes(None, mm(2751), None), "A altura de 2751 mm passa"),
+        (
+            dimensoes(None, None, mm(30)),
+            "A profundidade de 30 mm é pequena demais",
+        ),
+        (
+            EdicaoDoMovel::AlturaTotal {
+                altura: Medida::de_decimos(29000),
+            },
+            "A altura total de 2900 mm, que deixa a caixa com 2800 mm (fora os 100 mm dos pés)",
+        ),
+        (
+            EdicaoDoMovel::AlturaTotal {
+                altura: Medida::de_decimos(1200),
+            },
+            "caixa com 20 mm",
+        ),
+    ] {
+        let e = s.editar_movel(m, edicao).unwrap_err();
+        assert!(matches!(e, ErroEdicao::ForaDosLimites(_)), "{e:?}");
+        assert!(e.to_string().contains(parte), "{e}");
+    }
+    assert_eq!(*s.projeto(), antes);
+    assert_eq!(s.historico().passos_desfazer(), passos);
+
+    // No limite passa: 2750 de caixa (2850 total) e 50 de largura.
+    s.editar_movel(
+        m,
+        EdicaoDoMovel::AlturaTotal {
+            altura: Medida::de_decimos(28500),
+        },
+    )
+    .unwrap();
+    s.editar_movel(m, dimensoes(mm(50), None, None)).unwrap();
+    let p = s.parametros_do_movel(m).unwrap();
+    assert_eq!((p.largura.mm(), p.altura.mm()), (50.0, 2750.0));
+
+    // Só o que a edição muda é conferido: um móvel que já passa do limite (chapa trocada por
+    // uma menor depois) ainda pode mudar a largura para um valor que cabe.
+    let (mut s, m, c) = com_balcao();
+    let mut pequena = chapa("MDF-P", "MDF pequeno", 18, false);
+    if let TipoMaterial::Chapa { comprimento, .. } = &mut pequena.tipo {
+        *comprimento = Medida::de_decimos(6000);
+    }
+    let mut c = c;
+    c.materiais.push(pequena);
+    let id = s.trazer_material_do_catalogo(&c, "MDF-P").unwrap();
+    s.editar_movel(
+        m,
+        EdicaoDoMovel::Material {
+            papel: PapelDoMaterial::Caixa,
+            material: id,
+        },
+    )
+    .unwrap();
+    // A chapa de 600 × 1850: a altura de 720 já passa de 600... mas o maior lado é 1850.
+    let e = s
+        .editar_movel(m, dimensoes(mm(1900), None, None))
+        .unwrap_err();
+    assert!(
+        e.to_string().contains("(600 × 1850 mm)"),
+        "o limite é o da chapa de agora: {e}"
+    );
+    s.editar_movel(m, dimensoes(mm(1800), None, None)).unwrap();
 }
 
 #[test]

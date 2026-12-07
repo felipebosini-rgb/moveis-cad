@@ -708,4 +708,122 @@ mod testes {
         assert!(cor_de_texto("#12345").is_err());
         assert!(cor_de_texto("#GGGGGG").is_err());
     }
+
+    // ---- .ctb: um arquivo mínimo (zlib sem compressão) e arquivos hostis ----
+
+    fn adler32(d: &[u8]) -> u32 {
+        let (mut a, mut b) = (1u32, 0u32);
+        for &x in d {
+            a = (a + u32::from(x)) % 65_521;
+            b = (b + a) % 65_521;
+        }
+        (b << 16) | a
+    }
+
+    /// Um `.ctb` com o texto dado, num fluxo zlib de blocos "armazenados" (sem compressão).
+    fn ctb_de(texto: &str) -> Vec<u8> {
+        let mut dados = texto.as_bytes().to_vec();
+        dados.push(0);
+        let mut corpo = vec![0x78, 0x01];
+        let blocos: Vec<&[u8]> = dados.chunks(60_000).collect();
+        for (i, b) in blocos.iter().enumerate() {
+            corpo.push(u8::from(i + 1 == blocos.len()));
+            corpo.extend_from_slice(&(b.len() as u16).to_le_bytes());
+            corpo.extend_from_slice(&(!(b.len() as u16)).to_le_bytes());
+            corpo.extend_from_slice(b);
+        }
+        corpo.extend_from_slice(&adler32(&dados).to_be_bytes());
+        let mut s = b"PIAFILEVERSION_2.0,CTBVER1,compress\r\npmzlibcodec".to_vec();
+        s.extend_from_slice(&adler32(&corpo).to_le_bytes());
+        s.extend_from_slice(&(dados.len() as u32).to_le_bytes());
+        s.extend_from_slice(&(corpo.len() as u32).to_le_bytes());
+        s.extend_from_slice(&corpo);
+        s
+    }
+
+    fn texto_de_ctb(penas: usize) -> String {
+        let mut t = String::from(
+            "description=\"Da obra\naci_table_available=TRUE\nscale_factor=1.000000\napply_factor=FALSE\ncustom_lineweight_display_units=0\nplot_style{\n",
+        );
+        for i in 0..penas {
+            t.push_str(&format!(
+                "{i}{{\nname=\"Color_{i}\nlocalized_name=\"Color_{i}\ndescription=\"\ncolor=-1006632961\nmode_color=-1006632961\ncolor_policy=1\nphysical_pen_number=0\nvirtual_pen_number=0\nscreen=100\nlinepattern_size=0.500000\nlinetype=31\nadaptive_linetype=TRUE\nlineweight=1\nfill_style=73\nend_style=4\njoin_style=5\n}}\n"
+            ));
+        }
+        t.push_str("}\ncustom_lineweight_table{\n0=0.000000\n1=0.350000\n}\n");
+        t
+    }
+
+    #[test]
+    fn importa_um_ctb_e_a_tabela_entra_editavel_com_o_nome_pedido() {
+        let mut g = GerenciadorDeTabelas::novo();
+        let r = g
+            .importar_ctb(&ctb_de(&texto_de_ctb(255)), "Da obra")
+            .expect("importa");
+        assert_eq!(r.nome, "Da obra");
+        assert_eq!(r.penas_lidas, 255);
+        assert!(g.alterado());
+        let t = g.obter("Da obra").expect("entrou");
+        assert_eq!(t.penas[3].espessura, EspessuraDaPena::Mm(0.35));
+        assert!(
+            g.linhas()
+                .iter()
+                .any(|l| l.nome == "Da obra" && l.editavel())
+        );
+        // Nome repetido ganha número.
+        let r2 = g
+            .importar_ctb(&ctb_de(&texto_de_ctb(255)), "da obra")
+            .unwrap();
+        assert_eq!(r2.nome, "da obra (2)");
+    }
+
+    #[test]
+    fn ctb_com_penas_faltando_importa_e_avisa() {
+        let mut g = GerenciadorDeTabelas::novo();
+        let r = g.importar_ctb(&ctb_de(&texto_de_ctb(10)), "Curta").unwrap();
+        assert_eq!(r.penas_lidas, 10);
+        assert_eq!(r.penas_ausentes, 245);
+        assert!(
+            r.linhas().iter().any(|l| l.contains("245")),
+            "{:?}",
+            r.linhas()
+        );
+    }
+
+    #[test]
+    fn ctb_hostil_e_recusado_sem_panico_e_sem_mudar_nada() {
+        let mut g = GerenciadorDeTabelas::novo();
+        let mut gigante_declarado = ctb_de(&texto_de_ctb(2));
+        gigante_declarado[52..56].copy_from_slice(&u32::MAX.to_le_bytes());
+        let mut truncado = ctb_de(&texto_de_ctb(2));
+        truncado.truncate(70);
+        let mut adler_errado = ctb_de(&texto_de_ctb(2));
+        adler_errado[48] ^= 0xFF;
+        let aninhado = ctb_de(&format!("{}{}", "a{\n".repeat(500), "}\n".repeat(500)));
+        let casos: Vec<(&str, Vec<u8>)> = vec![
+            ("vazio", Vec::new()),
+            ("lixo", (0..=255u8).cycle().take(5000).collect()),
+            ("só o início", b"PIAFILE".to_vec()),
+            ("tamanho declarado gigante", gigante_declarado),
+            ("truncado", truncado),
+            ("aninhado demais", aninhado),
+            ("grande demais", vec![b'P'; 40 * 1024 * 1024]),
+        ];
+        for (nome, bytes) in casos {
+            let r = g.importar_ctb(&bytes, "Hostil");
+            assert!(r.is_err(), "{nome}: deveria recusar");
+            assert!(!g.alterado(), "{nome}: não pode mudar nada");
+            assert!(g.da_empresa().is_empty(), "{nome}");
+        }
+        // A soma de verificação errada não impede a leitura, mas vira aviso.
+        let r = g.importar_ctb(&adler_errado, "Soma errada").unwrap();
+        assert!(!r.avisos.is_empty(), "{r:?}");
+        // Nome ruim também recusa antes de ler.
+        assert!(g.importar_ctb(&ctb_de(&texto_de_ctb(2)), "  ").is_err());
+        // O nome de uma tabela pronta é reservado: a importada ganha " (2)".
+        let r = g
+            .importar_ctb(&ctb_de(&texto_de_ctb(2)), NOME_ABNT)
+            .unwrap();
+        assert_eq!(r.nome, format!("{NOME_ABNT} (2)"));
+    }
 }

@@ -1,0 +1,330 @@
+//! O que a planta mostra: o **desenho livre** (o que se edita) ou uma **vista gerada** do modelo
+//! (planta, elevação, corte, detalhe de móvel), escolhida num seletor.
+//!
+//! # A vista gerada é de leitura, o desenho livre é de edição
+//!
+//! A vista gerada vem de `cad2d::vistas` e **nunca é gravada** no projeto: é recalculada quando o
+//! modelo muda e desenhada **atrás** do desenho livre. Ela é **somente leitura**: não se seleciona,
+//! não se apaga, não se arrasta uma alça dela (editar um objeto gerado seria editar o modelo, que
+//! se faz pelas ferramentas de construção, `PAREDE` e `ABERTURA`, e pelo painel). O que se desenha
+//! com `LINE`, `CIRCLE`, `DIM`... cai no desenho livre, **por cima** da vista gerada, e **captura**
+//! pontos nela (ponta de parede, meio de abertura...), de modo que se cota e se anota sobre o
+//! gerado. As cotas automáticas da vista gerada já vêm dela.
+//!
+//! # Cache
+//!
+//! A exibição, a fonte de captura e o índice de cada lado ficam em cache, refeitos só quando o
+//! `Mundo::versao`, o contador de mudanças da própria planta ou o seletor mudam. Mover o mouse,
+//! dar zoom e arrastar não refazem nada disso.
+
+use std::sync::Arc;
+
+use cad2d::captura::FonteDeCaptura;
+use cad2d::exibicao::{Exibicao, OpcoesExibicao, mm_por_unidade};
+use cad2d::indice::IndiceEntidades;
+use cad2d::vistas::{
+    Escopo, Olhar, ParametrosVista, gerar_corte, gerar_detalhe_do_movel, gerar_elevacao,
+    gerar_planta,
+};
+use modelo::{Desenho2D, Id, Movel, Parede, Ponto2D, PontoPlanta, Projeto};
+
+use super::{Mundo, Planta};
+
+/// Uma direção da bússola da planta (Norte = +Y do desenho).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Cardinal {
+    Norte,
+    Sul,
+    Leste,
+    Oeste,
+}
+
+impl Cardinal {
+    pub const TODOS: [Cardinal; 4] = [
+        Cardinal::Norte,
+        Cardinal::Sul,
+        Cardinal::Leste,
+        Cardinal::Oeste,
+    ];
+
+    /// O vetor da direção no desenho.
+    pub fn vetor(self) -> (f64, f64) {
+        match self {
+            Cardinal::Norte => (0.0, 1.0),
+            Cardinal::Sul => (0.0, -1.0),
+            Cardinal::Leste => (1.0, 0.0),
+            Cardinal::Oeste => (-1.0, 0.0),
+        }
+    }
+
+    pub fn nome(self) -> &'static str {
+        match self {
+            Cardinal::Norte => "Norte",
+            Cardinal::Sul => "Sul",
+            Cardinal::Leste => "Leste",
+            Cardinal::Oeste => "Oeste",
+        }
+    }
+}
+
+/// O que o seletor da planta mostra além do desenho livre.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum QueMostrar {
+    /// Só o desenho livre.
+    Desenho,
+    /// A planta gerada do escopo, com o desenho livre por cima.
+    Planta(Escopo),
+    /// A elevação de uma parede, **olhando para** `olhando_para` (Elevação Norte = o observador
+    /// olha para o norte; vê a face da parede que está virada para o sul).
+    Elevacao {
+        parede: Id<Parede>,
+        olhando_para: Cardinal,
+    },
+    /// O corte pelo plano que passa por `de` e `ate`.
+    Corte {
+        escopo: Escopo,
+        de: Ponto2D,
+        ate: Ponto2D,
+        olhar: Olhar,
+    },
+    /// O detalhe de um móvel (frontal, superior e lateral).
+    Detalhe(Id<Movel>),
+}
+
+impl QueMostrar {
+    /// O texto do seletor.
+    pub fn rotulo(&self) -> String {
+        match self {
+            QueMostrar::Desenho => "Desenho livre".to_owned(),
+            QueMostrar::Planta(_) => "Planta".to_owned(),
+            QueMostrar::Elevacao { olhando_para, .. } => {
+                format!("Elevação {}", olhando_para.nome())
+            }
+            QueMostrar::Corte { .. } => "Corte".to_owned(),
+            QueMostrar::Detalhe(_) => "Detalhe do móvel".to_owned(),
+        }
+    }
+
+    pub fn e_gerada(&self) -> bool {
+        !matches!(self, QueMostrar::Desenho)
+    }
+
+    /// A vista aceita edição (desenhar, editar, construir)? Só o desenho livre e a planta: o
+    /// desenho livre e o modelo usam as coordenadas da **planta**, e a elevação, o corte e o
+    /// detalhe usam outras (x ao longo da parede, y = altura...). Nelas a planta é somente
+    /// leitura e o desenho livre não aparece.
+    pub fn permite_edicao(&self) -> bool {
+        matches!(self, QueMostrar::Desenho | QueMostrar::Planta(_))
+    }
+}
+
+/// Qual `Olhar` dá a elevação "olhando para" `para`: o observador olha para o lado esquerdo do
+/// eixo da parede (`+n`, a normal à esquerda) ou para o direito. `None` se a parede é paralela à
+/// direção (a elevação por esse lado não existe: o observador olharia ao longo da parede).
+pub fn olhar_da_elevacao(inicio: PontoPlanta, fim: PontoPlanta, para: Cardinal) -> Option<Olhar> {
+    let (dx, dy) = (fim.x - inicio.x, fim.y - inicio.y);
+    let c = dx.hypot(dy);
+    if !(c.is_finite() && c > 0.0) {
+        return None;
+    }
+    let (nx, ny) = (-dy / c, dx / c);
+    let (vx, vy) = para.vetor();
+    let d = nx * vx + ny * vy;
+    if d.abs() < 1e-6 {
+        None
+    } else if d > 0.0 {
+        Some(Olhar::ParaEsquerda)
+    } else {
+        Some(Olhar::ParaDireita)
+    }
+}
+
+/// A vista gerada, pronta para desenhar e capturar.
+#[derive(Clone, Debug)]
+pub(super) struct VistaGeradaPronta {
+    pub exibicao: Arc<Exibicao>,
+    pub fonte: Arc<FonteDeCaptura>,
+    pub avisos: Vec<String>,
+}
+
+/// O desenho livre em cache.
+#[derive(Clone, Debug)]
+pub(super) struct DesenhoEmCache {
+    pub exibicao: Arc<Exibicao>,
+    pub fonte: Arc<FonteDeCaptura>,
+    pub indice: Arc<IndiceEntidades>,
+    pub mm_por_unidade: f64,
+}
+
+pub(super) type ChaveLivre = (Option<Id<Desenho2D>>, u64, u64);
+pub(super) type ChaveGerada = (QueMostrar, u64, u64);
+
+/// Gera a vista do que o seletor pede. `Err` é o motivo (em português) de não haver vista.
+pub(super) fn gerar(projeto: &Projeto, que: QueMostrar) -> Result<VistaGeradaPronta, String> {
+    let parametros = ParametrosVista::default();
+    let vista = match que {
+        QueMostrar::Desenho => return Err("O seletor está em desenho livre.".to_owned()),
+        QueMostrar::Planta(escopo) => gerar_planta(projeto, escopo, &parametros),
+        QueMostrar::Elevacao {
+            parede,
+            olhando_para,
+        } => {
+            let p = projeto
+                .obter(parede)
+                .ok_or_else(|| "A parede da elevação não existe mais.".to_owned())?;
+            let olhar = olhar_da_elevacao(p.inicio, p.fim, olhando_para).ok_or_else(|| {
+                format!(
+                    "A parede é paralela à direção {}: olhe por outro lado.",
+                    olhando_para.nome()
+                )
+            })?;
+            gerar_elevacao(projeto, parede, olhar, &parametros)
+        }
+        QueMostrar::Corte {
+            escopo,
+            de,
+            ate,
+            olhar,
+        } => gerar_corte(
+            projeto,
+            escopo,
+            PontoPlanta { x: de.x, y: de.y },
+            PontoPlanta { x: ate.x, y: ate.y },
+            olhar,
+            &parametros,
+        ),
+        QueMostrar::Detalhe(movel) => gerar_detalhe_do_movel(projeto, movel, &parametros),
+    };
+    let opcoes = OpcoesExibicao::default();
+    let exibicao = Exibicao::montar(&vista.documento, &opcoes);
+    let fonte = FonteDeCaptura::do_modelo(&vista.documento);
+    let mut avisos: Vec<String> = vista.avisos.iter().map(|a| a.mensagem.clone()).collect();
+    avisos.extend(exibicao.avisos.iter().cloned());
+    Ok(VistaGeradaPronta {
+        exibicao: Arc::new(exibicao),
+        fonte: Arc::new(fonte),
+        avisos,
+    })
+}
+
+/// Monta o cache do desenho livre.
+pub(super) fn montar_livre(projeto: &Projeto, desenho: Option<Id<Desenho2D>>) -> DesenhoEmCache {
+    let doc = desenho
+        .and_then(|id| projeto.desenhos().obter(id))
+        .map(|d| &d.documento);
+    match doc {
+        Some(doc) => {
+            let exibicao = Exibicao::montar(doc, &OpcoesExibicao::default());
+            DesenhoEmCache {
+                exibicao: Arc::new(exibicao),
+                fonte: Arc::new(FonteDeCaptura::do_modelo(doc)),
+                indice: Arc::new(IndiceEntidades::novo(doc)),
+                mm_por_unidade: mm_por_unidade(doc.unidade),
+            }
+        }
+        None => {
+            let vazio = modelo::Documento2D::novo();
+            DesenhoEmCache {
+                exibicao: Arc::new(Exibicao::nova()),
+                fonte: Arc::new(FonteDeCaptura::do_modelo(&vazio)),
+                indice: Arc::new(IndiceEntidades::novo(&vazio)),
+                mm_por_unidade: 1.0,
+            }
+        }
+    }
+}
+
+impl Planta {
+    /// O desenho livre que se edita: o escolhido, ou o primeiro desenho do projeto (dono projeto)
+    /// por `Id`. `None` se o projeto não tem desenho (o primeiro comando de criação cria um) ou
+    /// se a vista na tela não aceita edição ([`QueMostrar::permite_edicao`]): há **um** desenho
+    /// livre só, em coordenadas da planta, e ele só aparece (e só se edita) com o desenho livre
+    /// ou a planta na tela.
+    pub fn desenho_livre(&self, projeto: &Projeto) -> Option<Id<Desenho2D>> {
+        if !self.que_mostrar.permite_edicao() {
+            return None;
+        }
+        if let Some(id) = self
+            .desenho_escolhido
+            .filter(|id| projeto.desenhos().contem(*id))
+        {
+            return Some(id);
+        }
+        projeto
+            .desenhos()
+            .iter()
+            .find(|(_, d)| matches!(d.dono, modelo::DonoDesenho::Projeto))
+            .map(|(id, _)| id)
+    }
+
+    /// Escolhe outro desenho livre para editar.
+    pub fn escolher_desenho(&mut self, desenho: Option<Id<Desenho2D>>) {
+        self.desenho_escolhido = desenho;
+        self.invalidar();
+    }
+
+    /// O que o seletor mostra.
+    pub fn que_mostrar(&self) -> QueMostrar {
+        self.que_mostrar
+    }
+
+    /// Muda o que o seletor mostra. Não enquadra sozinho: [`Planta::enquadrar_tudo`].
+    pub fn mostrar(&mut self, que: QueMostrar) {
+        if self.que_mostrar != que {
+            self.que_mostrar = que;
+            self.cache_gerada = None;
+        }
+    }
+
+    /// Joga fora os caches (use depois de mudar o projeto por fora da planta e sem subir
+    /// `Mundo::versao`).
+    pub fn invalidar(&mut self) {
+        self.cache_livre = None;
+        self.cache_gerada = None;
+    }
+
+    /// Refaz os caches que perderam a validade. Devolve o aviso da vista gerada, se ela falhou.
+    pub(super) fn garantir_caches(&mut self, mundo: &Mundo<'_>) {
+        let desenho = self.desenho_livre(mundo.projeto);
+        let chave: ChaveLivre = (desenho, mundo.versao, self.mudancas);
+        if self.cache_livre.as_ref().is_none_or(|(c, _)| *c != chave) {
+            self.cache_livre = Some((chave, montar_livre(mundo.projeto, desenho)));
+            self.reconstrucoes_do_cache += 1;
+        }
+        if self.que_mostrar.e_gerada() {
+            let chave: ChaveGerada = (self.que_mostrar, mundo.versao, self.mudancas);
+            if self.cache_gerada.as_ref().is_none_or(|(c, _)| *c != chave) {
+                let v = gerar(mundo.projeto, self.que_mostrar);
+                self.erro_da_vista = v.as_ref().err().cloned();
+                self.cache_gerada = v.ok().map(|v| (chave, v));
+            }
+        } else {
+            self.cache_gerada = None;
+            self.erro_da_vista = None;
+        }
+    }
+
+    /// A recusa (em português) de desenhar, editar ou construir quando a vista na tela é a
+    /// elevação, o corte ou o detalhe: somente leitura. `None` com o desenho livre ou a planta.
+    pub(super) fn recusa_de_edicao_fora_da_planta(&self) -> Option<String> {
+        if self.que_mostrar.permite_edicao() {
+            return None;
+        }
+        Some(format!(
+            "A vista «{}» é somente leitura: desenhar, editar e construir (PAREDE, ABERTURA) só \
+             valem na Planta ou no desenho livre. Escolha uma delas no seletor.",
+            self.que_mostrar.rotulo()
+        ))
+    }
+
+    /// Quantas vezes o cache do desenho livre (a parte cara do quadro) foi refeito desde que a
+    /// planta nasceu. Serve para medir e testar que uma mudança do projeto o refaz **uma** vez.
+    pub fn reconstrucoes_do_cache(&self) -> u64 {
+        self.reconstrucoes_do_cache
+    }
+
+    /// O erro da última geração da vista (parede que sumiu, elevação paralela...).
+    pub fn erro_da_vista(&self) -> Option<&str> {
+        self.erro_da_vista.as_deref()
+    }
+}

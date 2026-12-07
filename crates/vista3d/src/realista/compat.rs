@@ -62,8 +62,28 @@ pub struct Capacidades {
     pub hdr_renderizavel: bool,
     /// `R16Float` pode ser alvo de desenho (GTAO).
     pub ao_renderizavel: bool,
+    /// O dispositivo tem compute e armazenamento suficientes para a luz indireta (ver
+    /// [`crate::abertura`]): o que ele **negociou**, não o que o adaptador poderia dar.
+    pub compute: bool,
+    /// O maior `storage buffer` que um shader pode ligar (`max_storage_buffer_binding_size` do
+    /// dispositivo). Zero sem compute.
+    pub limite_de_binding: u64,
+    /// O maior buffer que o dispositivo cria (`max_buffer_size`).
+    pub limite_de_buffer: u64,
     /// Nome do adaptador (para mostrar; não decide nada).
     pub nome: String,
+}
+
+/// O dispositivo com estes limites tem o que o compute da luz indireta pede?
+pub fn limites_servem_a_indireta(l: &wgpu::Limits) -> bool {
+    l.max_storage_buffers_per_shader_stage >= crate::abertura::BUFFERS_DE_ARMAZENAMENTO_NECESSARIOS
+        && l.max_storage_buffer_binding_size >= crate::abertura::BINDING_MINIMO_UTIL
+        && l.max_compute_invocations_per_workgroup
+            >= crate::abertura::LADO_DO_GRUPO * crate::abertura::LADO_DO_GRUPO
+        && l.max_compute_workgroup_size_x >= crate::abertura::LADO_DO_GRUPO
+        && l.max_compute_workgroup_size_y >= crate::abertura::LADO_DO_GRUPO
+        && l.max_compute_workgroup_size_z >= 1
+        && l.max_compute_workgroups_per_dimension >= crate::abertura::GRUPOS_POR_DIMENSAO
 }
 
 impl Capacidades {
@@ -72,12 +92,18 @@ impl Capacidades {
         Capacidades {
             hdr_renderizavel: true,
             ao_renderizavel: true,
+            compute: true,
+            limite_de_binding: 128 << 20,
+            limite_de_buffer: 256 << 20,
             nome: String::new(),
         }
     }
 
     /// Consulta o adaptador: `get_texture_format_features(f).allowed_usages` tem
     /// `RENDER_ATTACHMENT`?
+    ///
+    /// `compute` e os limites vêm do **adaptador**: use [`com_limites_do`](Self::com_limites_do) com o
+    /// dispositivo aberto para o que foi de fato negociado.
     pub fn do_adaptador(adaptador: &wgpu::Adapter) -> Self {
         let renderizavel = |f| {
             adaptador
@@ -88,8 +114,25 @@ impl Capacidades {
         Capacidades {
             hdr_renderizavel: renderizavel(wgpu::TextureFormat::Rgba16Float),
             ao_renderizavel: renderizavel(wgpu::TextureFormat::R16Float),
+            compute: adaptador
+                .get_downlevel_capabilities()
+                .flags
+                .contains(wgpu::DownlevelFlags::COMPUTE_SHADERS)
+                && limites_servem_a_indireta(&adaptador.limits()),
+            limite_de_binding: adaptador.limits().max_storage_buffer_binding_size,
+            limite_de_buffer: adaptador.limits().max_buffer_size,
             nome: adaptador.get_info().name,
         }
+    }
+
+    /// Troca o que vale para a luz indireta pelos limites do **dispositivo** (o negociado na
+    /// abertura: com a abertura automática do Slint, sem compute e sem armazenamento).
+    pub fn com_limites_do(mut self, dispositivo: &wgpu::Device) -> Self {
+        let l = dispositivo.limits();
+        self.compute = self.compute && limites_servem_a_indireta(&l);
+        self.limite_de_binding = l.max_storage_buffer_binding_size;
+        self.limite_de_buffer = l.max_buffer_size;
+        self
     }
 
     /// Só com o dispositivo: cria uma textura de 1 x 1 de cada formato sob um escopo de erro de
@@ -119,8 +162,12 @@ impl Capacidades {
         Capacidades {
             hdr_renderizavel: renderizavel(wgpu::TextureFormat::Rgba16Float),
             ao_renderizavel: renderizavel(wgpu::TextureFormat::R16Float),
+            compute: true,
+            limite_de_binding: 0,
+            limite_de_buffer: 0,
             nome: dispositivo.adapter_info().name,
         }
+        .com_limites_do(dispositivo)
     }
 
     /// Falta alguma coisa que o modo normal precisa.

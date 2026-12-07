@@ -46,5 +46,8 @@ pub use memoria::{
     ConteudoDaCena, MemoriaRealista, memoria_estimada, memoria_estimada_com_texturas,
     memoria_estimada_completa,
 };
-pub use opcoes::{ModoCompatibilidade, OpcoesRealista, QualidadeRealista};
+pub use opcoes::{
+    AMOSTRAS_INDIRETA_MAXIMAS, ModoCompatibilidade, OpcoesRealista, QualidadeRealista,
+};
+pub use render::indireta_vista::{ComposicaoLida, EstadoDaIndireta};
 pub use sol::{Data, LocalEHora, OpcoesSol, OrigemDoSol};

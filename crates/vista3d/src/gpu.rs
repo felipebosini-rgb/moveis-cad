@@ -224,6 +224,8 @@ pub struct Renderizador {
     alvos: Option<Alvos>,
     /// O modo Realista: criado na primeira vez que ele é usado (os outros modos não pagam nada).
     realista: Option<RenderRealista>,
+    /// A câmera está parada (a luz indireta do Realista só acumula assim).
+    camera_parada: bool,
     /// A janela do último quadro desenhado (`None` = o quadro era a imagem inteira).
     ultima_janela: Option<JanelaImagem>,
 }
@@ -524,6 +526,7 @@ impl Renderizador {
             origem: [0.0; 3],
             alvos: None,
             realista: None,
+            camera_parada: false,
             ultima_janela: None,
         }
     }
@@ -1079,6 +1082,10 @@ impl Renderizador {
                     })
                 });
             if let Some(r) = self.realista.as_mut() {
+                r.definir_camera_parada(self.camera_parada);
+                if let Some(n) = &self.niveis {
+                    r.definir_niveis_da_bvh(Arc::clone(n));
+                }
                 r.desenhar(&ContextoRealista {
                     camera,
                     largura,
@@ -1388,6 +1395,60 @@ impl Renderizador {
         self.realista = None;
     }
 
+    /// A câmera parou (`true`) ou está em movimento. Com a luz indireta ligada, o Realista só
+    /// acumula amostras com a câmera parada (ver [`crate::realista::EstadoDaIndireta`]).
+    pub fn definir_camera_parada(&mut self, parada: bool) {
+        self.camera_parada = parada;
+    }
+
+    /// O estado da luz indireta do Realista (`Desligada` se o modo nunca foi usado).
+    pub fn estado_da_indireta(&self) -> crate::realista::EstadoDaIndireta {
+        self.realista
+            .as_ref()
+            .map_or(crate::realista::EstadoDaIndireta::Desligada, |r| {
+                r.estado_da_indireta().clone()
+            })
+    }
+
+    /// Amostras por pixel que a luz indireta já acumulou (0 sem ela).
+    pub fn amostras_indiretas(&self) -> u32 {
+        self.realista
+            .as_ref()
+            .map_or(0, RenderRealista::amostras_indiretas)
+    }
+
+    /// Tempo de GPU, em ms, da última leva de amostras da luz indireta.
+    pub fn ultima_duracao_da_indireta_ms(&self) -> Option<f64> {
+        self.realista
+            .as_ref()
+            .and_then(RenderRealista::ultima_duracao_da_indireta_ms)
+    }
+
+    /// A soma do acumulador da luz indireta (para testes e a bancada; bloqueia até a GPU terminar).
+    pub fn ler_acumulador_indireta(
+        &self,
+    ) -> Option<crate::realista::indireta::gpu::LeituraDoAcumulador> {
+        self.realista
+            .as_ref()
+            .and_then(RenderRealista::ler_acumulador_indireta)
+    }
+
+    /// O que a composição da luz indireta leu e escreveu no último quadro (para testes e a
+    /// bancada; bloqueia até a GPU terminar). `None` sem composição.
+    pub fn ler_composicao_da_indireta(&self) -> Option<crate::realista::ComposicaoLida> {
+        self.realista
+            .as_ref()
+            .and_then(RenderRealista::ler_composicao_da_indireta)
+    }
+
+    /// A interface deve pedir outro quadro: a BVH da luz indireta está saindo ou a acumulação
+    /// continua.
+    pub fn pede_novo_quadro(&self) -> bool {
+        self.realista
+            .as_ref()
+            .is_some_and(RenderRealista::pede_novo_quadro)
+    }
+
     /// A memória de GPU que os recursos do modo Realista ocupam agora (`None` se o modo nunca
     /// foi usado). Soma texturas e buffers criados; ver [`crate::realista::memoria`].
     pub fn memoria_realista(&self) -> Option<MemoriaRealista> {
@@ -1604,5 +1665,35 @@ pub(crate) fn resolvido_na_hora<F: std::future::Future>(futuro: F) -> Option<F::
     match futuro.as_mut().poll(&mut contexto) {
         std::task::Poll::Ready(v) => Some(v),
         std::task::Poll::Pending => None,
+    }
+}
+
+/// Roda `f` com os três escopos de erro do wgpu (`Validation`, `Internal` e `OutOfMemory`) e devolve
+/// o primeiro erro capturado em português, em vez de deixar o *handler* padrão do wgpu (que dá
+/// pânico) agir. Serve à criação de pipelines (o compilador do backend, FXC/DXC/Metal/GLSL, recusa
+/// como `Internal`) e de buffers e alvos grandes (falta de memória). O erro vira "indisponível" com
+/// aviso, nunca queda do programa.
+pub(crate) const PREFIXO_FALTA_DE_MEMORIA: &str = "falta de memória na placa";
+
+pub(crate) fn com_escopos_de_erro<T>(
+    device: &wgpu::Device,
+    f: impl FnOnce() -> T,
+) -> Result<T, String> {
+    let validacao = device.push_error_scope(wgpu::ErrorFilter::Validation);
+    let interno = device.push_error_scope(wgpu::ErrorFilter::Internal);
+    let memoria = device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
+    let resultado = f();
+    // Fecha na ordem inversa da abertura.
+    let erro_de_memoria = resolvido_na_hora(memoria.pop()).flatten();
+    let erro_interno = resolvido_na_hora(interno.pop()).flatten();
+    let erro_de_validacao = resolvido_na_hora(validacao.pop()).flatten();
+    if let Some(e) = erro_de_memoria {
+        Err(format!("{PREFIXO_FALTA_DE_MEMORIA}: {e}"))
+    } else if let Some(e) = erro_interno {
+        Err(format!("erro interno do driver: {e}"))
+    } else if let Some(e) = erro_de_validacao {
+        Err(format!("a placa recusou: {e}"))
+    } else {
+        Ok(resultado)
     }
 }

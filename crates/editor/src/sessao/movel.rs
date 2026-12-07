@@ -501,7 +501,7 @@ impl Sessao {
         };
 
         // A posição: ao lado da obra, assentado no chão (ou na altura do aéreo).
-        let obra = self.cena().caixa();
+        let obra = self.cena_da_obra().caixa();
         let z = if pedido.partida.suspenso() {
             ALTURA_DO_AEREO
         } else {

@@ -504,3 +504,28 @@ fn clicar_no_pixel_da_visao_escolhe_a_chapa() {
     );
     assert_eq!(chapas_selecionadas(&s), vec![p.chapa]);
 }
+
+#[test]
+fn inserir_durante_a_edicao_vai_para_o_lado_da_obra_e_nao_do_movel_isolado() {
+    let (mut s, a, c) = com_balcao();
+    assert!(s.entrar_na_edicao_do_movel());
+    let chapa_de_a = s.frontal_de_edicao().unwrap().pecas[0].chapa;
+    s.sair_da_edicao_do_movel();
+    // Um segundo móvel, à direita do primeiro.
+    let b = s
+        .inserir_movel_de_partida(&pedido(PontoDePartida::Balcao), &c)
+        .unwrap();
+    let x_de = |s: &Sessao, m: Id<Movel>| s.projeto().obter(m).unwrap().posicao.translacao[0];
+    // Edita o primeiro (o da esquerda) e insere um terceiro: tem de ir para a direita da obra
+    // inteira (depois do segundo), e não do móvel isolado (que o poria sobre o segundo).
+    s.selecionar_chapa(a, chapa_de_a);
+    assert!(s.entrar_na_edicao_do_movel());
+    assert_eq!(s.edicao_do_movel().unwrap().movel(), a);
+    let d = s
+        .inserir_movel_de_partida(&pedido(PontoDePartida::Balcao), &c)
+        .unwrap();
+    assert!(
+        x_de(&s, d) > x_de(&s, b),
+        "o móvel novo fica depois de toda a obra"
+    );
+}

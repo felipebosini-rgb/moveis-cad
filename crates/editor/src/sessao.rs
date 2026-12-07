@@ -812,17 +812,7 @@ impl Sessao {
     /// (nada selecionado, uma chapa só sem contexto, várias coisas, decoração) ou se ele não
     /// existe mais; nesse caso nada muda. Abrir a do mesmo móvel de novo não zera o estado.
     pub fn entrar_na_edicao_do_movel(&mut self) -> bool {
-        let movel = match self.selecao.contexto() {
-            Contexto::Movel(m) => Some(m),
-            Contexto::Raiz => {
-                let mut itens = self.selecao.itens();
-                match (itens.next(), itens.next()) {
-                    (Some(Item::Movel(m)), None) => Some(m),
-                    _ => None,
-                }
-            }
-        };
-        let Some(movel) = movel.filter(|m| self.projeto.moveis().contem(*m)) else {
+        let Some(movel) = self.movel_para_editar() else {
             return false;
         };
         self.selecao.entrar_no_movel(movel);
@@ -838,6 +828,34 @@ impl Sessao {
             self.enquadrar_tudo();
         }
         true
+    }
+
+    /// O móvel que a edição abriria agora: o único item da seleção, ou o do contexto.
+    fn movel_para_editar(&self) -> Option<Id<modelo::Movel>> {
+        let movel = match self.selecao.contexto() {
+            Contexto::Movel(m) => Some(m),
+            Contexto::Raiz => {
+                let mut itens = self.selecao.itens();
+                match (itens.next(), itens.next()) {
+                    (Some(Item::Movel(m)), None) => Some(m),
+                    _ => None,
+                }
+            }
+        };
+        movel.filter(|m| self.projeto.moveis().contem(*m))
+    }
+
+    /// A seleção de agora permite abrir a edição do móvel? (Para habilitar o botão e o menu.)
+    pub fn pode_entrar_na_edicao_do_movel(&self) -> bool {
+        self.movel_para_editar().is_some()
+    }
+
+    /// Escolhe o trecho `i` da elevação (a aba). Só aceita índice válido; devolve se aceitou.
+    pub fn escolher_trecho_da_elevacao(&mut self, i: usize) -> bool {
+        self.sincronizar_edicao_do_movel();
+        self.edicao_movel
+            .as_mut()
+            .is_some_and(|e| e.escolher_trecho(i))
     }
 
     /// Fecha a edição do móvel e volta ao contexto raiz com o móvel selecionado (como o Esc

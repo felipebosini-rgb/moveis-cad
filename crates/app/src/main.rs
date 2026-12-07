@@ -21,6 +21,7 @@ mod abertura_gpu;
 mod arquivo_ui;
 mod catalogo_ui;
 mod configuracao_disco;
+mod edicao_movel_ui;
 mod exportacao_ui;
 mod formato;
 mod imagem_ui;
@@ -132,6 +133,8 @@ struct Estado {
     niveis: niveis_ui::EstadoDosNiveis,
     /// A aba Planta (o renderizador 2D, o conversor do quadro e o relógio do duplo clique).
     planta: planta_ui::EstadoDaPlanta,
+    /// A elevação da edição do móvel (metade esquerda da área de vistas).
+    elevacao: edicao_movel_ui::EstadoDaElevacao,
 }
 
 type Compartilhado = Rc<RefCell<Estado>>;
@@ -417,6 +420,7 @@ fn sincronizar(app: &Janela, e: &mut Estado) {
         app.set_medida_texto("".into());
     }
     sincronizar_bandejas(app, e);
+    edicao_movel_ui::espelhar(app, &e.projeto.sessao, &mut e.elevacao);
     movel_ui::espelhar(app, e);
     arquivo_ui::espelhar(app, e);
 }
@@ -1060,6 +1064,7 @@ fn main() {
         imagem: imagem_ui::EstadoDaImagem::default(),
         niveis: niveis_ui::EstadoDosNiveis::default(),
         planta: planta_ui::EstadoDaPlanta::default(),
+        elevacao: edicao_movel_ui::EstadoDaElevacao::default(),
     }));
     let ctx = arquivo_ui::Ctx {
         estado: Rc::clone(&estado),
@@ -1087,6 +1092,8 @@ fn main() {
                         e.render_previa = Some(Renderizador::novo(device, queue));
                         e.planta.render = Some(Renderizador2D::novo(device, queue));
                         e.planta.suja = true;
+                        e.elevacao.render = Some(Renderizador2D::novo(device, queue));
+                        e.elevacao.suja = true;
                         e.imagem.gpu = Some((device.clone(), queue.clone()));
                         e.versao_da_cena = 0;
                         e.versao_da_previa = 0;
@@ -1100,12 +1107,14 @@ fn main() {
                     desenhar_quadro(&app, &mut e);
                     desenhar_previa(&app, &mut e);
                     desenhar_planta(&app, &mut e);
+                    desenhar_elevacao(&app, &mut e);
                 }
                 slint::RenderingState::RenderingTeardown => {
                     let mut e = estado.borrow_mut();
                     e.render = None;
                     e.render_previa = None;
                     e.planta.render = None;
+                    e.elevacao.render = None;
                     e.imagem.gpu = None;
                 }
                 _ => {}
@@ -1211,6 +1220,60 @@ fn main() {
             f64::from(x),
             f64::from(y),
         ) {
+            app.window().request_redraw();
+        }
+    });
+    // ---- edição do móvel: a elevação à esquerda e o 3D isolado à direita
+    ligar!(on_editar_movel, |app, e| {
+        entrar_na_edicao(&app, e);
+    });
+    ligar!(on_concluir_edicao, |app, e| {
+        e.elevacao.sair(&mut e.projeto.sessao);
+        depois_da_edicao(&app, e);
+    });
+    ligar!(on_elevacao_escolher_trecho, |app, e, i| {
+        if e.projeto
+            .sessao
+            .escolher_trecho_da_elevacao(i.max(0) as usize)
+        {
+            e.elevacao.suja = true;
+            depois_da_edicao(&app, e);
+        }
+    });
+    ligar!(on_elevacao_alternar_frentes, |app, e| {
+        e.projeto.sessao.alternar_frentes_na_elevacao();
+        e.elevacao.suja = true;
+        depois_da_edicao(&app, e);
+    });
+    ligar!(
+        on_elevacao_ponteiro,
+        |app, e, botao, tipo, x, y, shift, ctrl, alt| {
+            if e.importacao.is_some() {
+                return;
+            }
+            let mods = Modificadores { shift, ctrl, alt };
+            if e.elevacao.ponteiro(
+                &mut e.projeto.sessao,
+                botao,
+                tipo,
+                f64::from(x),
+                f64::from(y),
+                mods,
+            ) {
+                // O clique muda a seleção (e o 3D acompanha); deslocar só refaz a elevação.
+                if tipo == 0 && botao == 0 {
+                    depois_da_edicao(&app, e);
+                } else {
+                    app.window().request_redraw();
+                }
+            }
+        }
+    );
+    ligar!(on_elevacao_roda, |app, e, delta, x, y| {
+        if e.importacao.is_none()
+            && e.elevacao
+                .roda(f64::from(delta), f64::from(x), f64::from(y))
+        {
             app.window().request_redraw();
         }
     });
@@ -1510,6 +1573,17 @@ fn main() {
         sincronizar(&app, &mut e);
         focar_aba(&app, &e);
     }
+    // Só em compilações de teste: `AXIORDOS_TESTE_EDITAR_MOVEL=abrir|selecionar|sem_frentes`
+    // entra na edição do móvel (insere o móvel de partida, se a obra não tem um selecionável),
+    // além disso escolhe uma chapa, além disso oculta as frentes (capturas sob Xvfb).
+    if cfg!(debug_assertions)
+        && let Ok(modo) = std::env::var("AXIORDOS_TESTE_EDITAR_MOVEL")
+    {
+        let mut e = estado.borrow_mut();
+        gancho_editar_movel(&mut e, &modo);
+        sincronizar(&app, &mut e);
+        focar_aba(&app, &e);
+    }
     app.run().expect("Falha ao executar a janela");
     // O X da janela já encerrou o projeto; isto cobre as outras formas de a janela sumir.
     let _ = estado.borrow_mut().projeto.encerrar(false);
@@ -1519,6 +1593,10 @@ fn main() {
 /// Quem recebe o teclado agora (ver `teclado.rs`).
 fn foco_da_janela(app: &Janela, e: &Estado) -> Foco {
     let abas = e.projeto.sessao.abas();
+    // Com a edição do móvel o teclado é do 3D (a Planta está escondida).
+    if e.projeto.sessao.edicao_do_movel().is_some() {
+        return Foco::Vista3d;
+    }
     foco_da_area(
         abas.ativa() == editor::Aba::Planta,
         abas.dividida(),
@@ -1529,6 +1607,10 @@ fn foco_da_janela(app: &Janela, e: &Estado) -> Foco {
 /// Leva o teclado a quem a aba ativa mostra.
 fn focar_aba(app: &Janela, e: &Estado) {
     let abas = e.projeto.sessao.abas();
+    if e.projeto.sessao.edicao_do_movel().is_some() {
+        app.invoke_focar_vista();
+        return;
+    }
     if abas.dividida() {
         return;
     }
@@ -1547,6 +1629,55 @@ fn depois_da_planta(app: &Janela, e: &mut Estado) {
     } else {
         app.window().request_redraw();
     }
+}
+
+/// O gancho de captura (só `debug_assertions`): insere o móvel de partida (balcão com portas),
+/// entra na edição e, conforme `modo`, escolhe uma chapa e oculta as frentes.
+fn gancho_editar_movel(e: &mut Estado, modo: &str) {
+    e.insercao.abrir(e.catalogo.catalogo());
+    if let Ok(pedido) = e.insercao.pedido()
+        && e.projeto
+            .sessao
+            .inserir_movel_de_partida(&pedido, e.catalogo.catalogo())
+            .is_ok()
+    {
+        e.insercao.fechar();
+    }
+    if !e.elevacao.entrar(&mut e.projeto.sessao) {
+        return;
+    }
+    if matches!(modo, "selecionar" | "sem_frentes")
+        && let Some(edicao) = e.projeto.sessao.edicao_do_movel()
+    {
+        let movel = edicao.movel();
+        let chapa = e
+            .projeto
+            .sessao
+            .projeto()
+            .chapas_do_movel(movel)
+            .map(|(id, _)| id)
+            .next();
+        if let Some(chapa) = chapa {
+            e.projeto.sessao.selecionar_chapa(movel, chapa);
+        }
+    }
+    if modo == "sem_frentes" {
+        e.projeto.sessao.alternar_frentes_na_elevacao();
+    }
+    e.elevacao.suja = true;
+}
+
+/// Abre a edição do móvel selecionado (botão, menu Móveis). Sem móvel selecionável nada muda.
+fn entrar_na_edicao(app: &Janela, e: &mut Estado) {
+    if e.elevacao.entrar(&mut e.projeto.sessao) {
+        depois_da_edicao(app, e);
+        app.invoke_focar_vista();
+    }
+}
+
+/// Depois de a elevação agir (clique, aba, frentes, concluir): a seleção mudou no 3D também.
+fn depois_da_edicao(app: &Janela, e: &mut Estado) {
+    redesenhar(app, e);
 }
 
 fn executar_atalho_de_arquivo(ctx: &arquivo_ui::Ctx, atalho: AtalhoDeArquivo) {
@@ -1791,6 +1922,44 @@ fn desenhar_planta(app: &Janela, e: &mut Estado) {
         &mut planta.versao_das_linhas,
     );
     planta.espelhados = Some(rotulos);
+}
+
+/// Desenha a elevação da edição do móvel se ela está aberta e algo mudou. O tamanho vem da
+/// própria área (pixels físicos); a textura 2D é a que o Slint mostra.
+fn desenhar_elevacao(app: &Janela, e: &mut Estado) {
+    let sessao = &mut e.projeto.sessao;
+    sessao.sincronizar_edicao_do_movel();
+    let aberta = sessao.edicao_do_movel().is_some();
+    if app.get_edicao_ativa() != aberta {
+        // A edição abriu ou fechou fora dos botões (Esc, móvel removido, desfazer).
+        if !aberta {
+            e.elevacao.ao_fechar();
+        }
+        sincronizar(app, e);
+    }
+    let tamanho = planta_ui::tamanho_da_area(app.get_elevacao_largura(), app.get_elevacao_altura());
+    let Some(tamanho) = tamanho.filter(|_| aberta) else {
+        if e.elevacao.area_escondida() {
+            app.set_elevacao_textura(slint::Image::default());
+        }
+        return;
+    };
+    if e.elevacao.render.is_none() {
+        return;
+    }
+    let escala = f64::from(app.window().scale_factor());
+    if !e
+        .elevacao
+        .precisa_de_quadro(&mut e.projeto.sessao, tamanho, escala)
+    {
+        return;
+    }
+    let Some(textura) = e.elevacao.desenhar(&mut e.projeto.sessao, tamanho, escala) else {
+        return;
+    };
+    if let Ok(imagem) = slint::Image::try_from(textura) {
+        app.set_elevacao_textura(imagem);
+    }
 }
 
 #[cfg(test)]

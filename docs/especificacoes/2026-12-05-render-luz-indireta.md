@@ -641,6 +641,10 @@ Parecer: `render-fase-b/revisao-pr55.md` (Opus, esforço alto: "não fazer o mer
 | **Menor 8** | R14 (sombras e GTAO refeitos nas etapas B e G) sobrevive: só desempenho | **documentado, não feito**: a imagem é a mesma; um contador de passes de sombra, como `composicoes_da_indireta`, fecharia | nenhum |
 | **Menor 9** | na troca de cena durante o envio a thread velha não é cancelada: com edições rápidas numa cena grande, dois envios coexistem (na UHD, de memória compartilhada, pico de ~2 x 180 MB no apartamento) | a thread guarda um `Weak` da marca que o envio em curso carrega: largado o envio, a que **ainda não começou a subir não sobe** (e solta a BVH da CPU); a que já subia termina (a chamada é uma só) e solta os buffers ao ver o canal fechado. Dois envios só coexistem se a troca for durante a subida | `trocar_a_cena_durante_o_envio_da_bvh_...` (só 1 envio feito; sem a checagem, 2) |
 
+### Testes rodados (lavapipe, Vulkan e GL, `AXIORDOS_EXIGIR_GPU=1`, `--test-threads=1`)
+
+`cargo test -p vista3d -p app`: 975 passam, 0 falham (app 328; vista3d 647, com `indireta_meia_gpu` 16, `indireta_vista_gpu` 51 e `indireta_gpu` 40). `WGPU_BACKEND=gl` em `indireta_gpu`, `indireta_vista_gpu` e `indireta_meia_gpu`: 107 passam. Workspace inteiro (sem `leitor_dwg`, depois de `touch` nos fontes do vista3d): 4 887 passam, 0 falham, 42 ignorados (~14 min). `cargo fmt --all --check` e `cargo clippy --workspace --all-targets --locked -- -D warnings` limpos.
+
 ### Mutações do parecer depois das correções
 
 Das lacunas do parecer: **W5** (sem candidato → zero) e **W8** (tolerância × 10) agora reprovam (fresta e degrau); **R9** e **R10** reprovam (verificadas à mão). Continuam sobrevivendo, como no parecer, as equivalentes ou redundantes (W4, W11, W13, R1, R6, R8) e **R14** (só desempenho).

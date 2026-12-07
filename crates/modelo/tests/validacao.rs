@@ -1839,3 +1839,47 @@ fn partes_ocultas_tem_teto_e_nao_repetem() {
         "{e}"
     );
 }
+
+#[test]
+fn regra_do_pistao_diametro_positivo_e_distancias_nao_negativas() {
+    // Os valores iniciais do pistão passam (e o exemplo já traz um item de pistão).
+    exemplo().validar().unwrap();
+    let e = recusa(alterar_regra(PISTAO, |r| {
+        if let RegraFuracao::Pistao(m) = r {
+            m.diametro_furo = mm(0.0);
+        }
+    }));
+    erro_de_regra(&e, PISTAO, "nao_positiva", "regra.diametro_furo");
+    let campos: [(&str, fn(&mut RegraPistao)); 6] = [
+        ("regra.profundidade_furo_lateral", |m| {
+            m.profundidade_furo_lateral = mm(-1.0)
+        }),
+        ("regra.profundidade_furo_frente", |m| {
+            m.profundidade_furo_frente = mm(-1.0)
+        }),
+        ("regra.distancia_entre_furos", |m| {
+            m.distancia_entre_furos = mm(-1.0)
+        }),
+        ("regra.distancia_lateral_frente", |m| {
+            m.distancia_lateral_frente = mm(-1.0)
+        }),
+        ("regra.distancia_frente_borda", |m| {
+            m.distancia_frente_borda = mm(-1.0)
+        }),
+        ("regra.distancia_topo", |m| m.distancia_topo = mm(-1.0)),
+    ];
+    for (campo, muda) in campos {
+        let e = recusa(alterar_regra(PISTAO, move |r| {
+            if let RegraFuracao::Pistao(m) = r {
+                muda(m);
+            }
+        }));
+        erro_de_regra(&e, PISTAO, "negativa", campo);
+    }
+}
+
+#[test]
+fn frente_com_pistao_que_nao_existe_e_recusada() {
+    let e = recusa(|tx| alterar_receita(tx, |r| r.frentes[0].pistao = Some(id(FALTA))));
+    referencia_inexistente(&e, "receita.frentes[0].pistao");
+}

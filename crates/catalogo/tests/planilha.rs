@@ -735,3 +735,91 @@ fn o_catalogo_entra_num_projeto() {
     assert_eq!(projeto.materiais().len(), 3);
     assert_eq!(projeto.itens_ferragem().len(), 2);
 }
+
+// ------------------------------------------------------------------ pistão
+
+fn planilha_de_pistoes() -> Vec<u8> {
+    planilha_de(
+        vec![cab_chapas()],
+        vec![cab_fitas()],
+        vec![
+            cab_ferragens(),
+            vec![
+                t("PIS-80"),
+                t("Pistão a gás 80 N"),
+                t("pistão"),
+                t("un"),
+                t("pistao"),
+                vazio(),
+                vazio(),
+                vazio(),
+            ],
+            vec![
+                t("PIS-120"),
+                t("Pistão a gás 120 N"),
+                t("pistão"),
+                t("un"),
+                t("pistao"),
+                t("distancia_topo=120; distancia_entre_furos=40; profundidade_furo_frente=7,5"),
+                n("2"),
+                vazio(),
+            ],
+        ],
+    )
+}
+
+#[test]
+fn a_planilha_aceita_o_modelo_pistao() {
+    let r = planilha::ler(&planilha_de_pistoes(), &CatalogoDaEmpresa::default()).unwrap();
+    assert!(r.avisos.is_empty(), "{:?}", r.avisos);
+    let c = r.catalogo;
+    // Sem medidas, o valor inicial do modelo.
+    assert_eq!(c.item("PIS-80").unwrap().regra, RegraFuracao::pistao());
+    // Com medidas, o valor inicial com elas por cima.
+    let RegraFuracao::Pistao(p) = &c.item("PIS-120").unwrap().regra else {
+        panic!("{:?}", c.item("PIS-120"))
+    };
+    assert_eq!(p.distancia_topo, Medida::de_decimos(1200));
+    assert_eq!(p.distancia_entre_furos, Medida::de_decimos(400));
+    assert_eq!(p.profundidade_furo_frente, Medida::de_decimos(75));
+    // O resto continua o valor inicial.
+    let RegraFuracao::Pistao(inicial) = RegraFuracao::pistao() else {
+        unreachable!()
+    };
+    assert_eq!(p.diametro_furo, inicial.diametro_furo);
+    assert_eq!(p.distancia_lateral_frente, inicial.distancia_lateral_frente);
+    assert_eq!(c.item("PIS-120").unwrap().pecas_por_unidade, 2);
+    c.validar().unwrap();
+}
+
+#[test]
+fn pistao_ida_e_volta_pela_exportacao() {
+    let c = lido(&planilha_de_pistoes(), &CatalogoDaEmpresa::default());
+    let (bytes, avisos) = exportar(&c);
+    assert!(avisos.is_empty(), "{avisos:?}");
+    assert_eq!(lido(&bytes, &c), c);
+}
+
+#[test]
+fn pistao_com_campo_que_nao_existe_diz_quais_existem() {
+    let bytes = planilha_de(
+        vec![cab_chapas()],
+        vec![cab_fitas()],
+        vec![
+            cab_ferragens(),
+            vec![
+                t("PIS-80"),
+                t("Pistão"),
+                t("pistão"),
+                t("un"),
+                t("pistao"),
+                t("entre_furos=32"),
+                vazio(),
+                vazio(),
+            ],
+        ],
+    );
+    let e = planilha::ler(&bytes, &CatalogoDaEmpresa::default()).unwrap_err();
+    let texto = format!("{e:?}");
+    assert!(texto.contains("distancia_topo"), "{texto}");
+}

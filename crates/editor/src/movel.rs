@@ -1008,7 +1008,8 @@ impl PontoDePartida {
     pub fn altura_de_instalacao(self, altura_da_caixa: f64) -> f64 {
         match self {
             Self::Aereo | Self::Nicho => ALTURA_DA_BASE_DO_AEREO,
-            Self::AereoBasculante => TOPO_DOS_AEREOS - altura_da_caixa,
+            // Uma caixa mais alta que 2200 mm não afunda no piso: fica apoiada nele.
+            Self::AereoBasculante => (TOPO_DOS_AEREOS - altura_da_caixa).max(0.0),
             _ => 0.0,
         }
     }

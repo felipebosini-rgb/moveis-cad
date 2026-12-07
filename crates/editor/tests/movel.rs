@@ -1720,3 +1720,197 @@ fn catalogo_sem_corredica_recusa_o_modulo_com_gavetas_e_nao_muda_nada() {
     s.inserir_movel_de_partida(&pedido(PontoDePartida::Nicho), &c)
         .unwrap();
 }
+
+// ------------------------------------------------------------------ pistão e altura de instalação
+
+/// A altura (z) da base do móvel no espaço da obra.
+fn altura_da_base(s: &Sessao, m: Id<Movel>) -> f64 {
+    s.projeto()
+        .obter(m)
+        .unwrap()
+        .posicao
+        .aplicar([0.0, 0.0, 0.0])[2]
+}
+
+#[test]
+fn altura_de_instalacao_do_aereo_e_do_nicho_e_1500() {
+    let c = catalogo();
+    for partida in [PontoDePartida::Aereo, PontoDePartida::Nicho] {
+        let mut s = Sessao::nova();
+        let m = s.inserir_movel_de_partida(&pedido(partida), &c).unwrap();
+        assert_eq!(altura_da_base(&s, m), 1500.0, "{partida:?}");
+        s.projeto().validar().unwrap();
+    }
+    // O balcão e os outros ficam no piso.
+    for partida in [
+        PontoDePartida::Balcao,
+        PontoDePartida::Torre,
+        PontoDePartida::BalcaoDePia,
+    ] {
+        let mut s = Sessao::nova();
+        let m = s.inserir_movel_de_partida(&pedido(partida), &c).unwrap();
+        assert_eq!(altura_da_base(&s, m), 0.0, "{partida:?}");
+    }
+}
+
+#[test]
+fn nicho_nasce_suspenso() {
+    let mut s = Sessao::nova();
+    let m = s
+        .inserir_movel_de_partida(&pedido(PontoDePartida::Nicho), &catalogo())
+        .unwrap();
+    let r = s.projeto().obter(m).unwrap().receita.clone().unwrap();
+    assert_eq!(r.caixa.base, modelo::Base::Suspenso);
+    assert!(PontoDePartida::Nicho.suspenso());
+}
+
+#[test]
+fn basculante_entra_com_o_topo_a_2200_com_a_altura_de_fabrica_e_com_a_digitada() {
+    let c = catalogo();
+    let mut s = Sessao::nova();
+    let m = s
+        .inserir_movel_de_partida(&pedido(PontoDePartida::AereoBasculante), &c)
+        .unwrap();
+    let altura = s.parametros_do_movel(m).unwrap().altura.mm();
+    assert_eq!(altura, 350.0);
+    assert_eq!(altura_da_base(&s, m), 1850.0);
+    assert_eq!(altura_da_base(&s, m) + altura, 2200.0);
+
+    // Com a altura digitada na inserção, o topo continua a 2200.
+    let mut s = Sessao::nova();
+    let (m, _) = s
+        .inserir_movel_com_medidas(
+            &pedido(PontoDePartida::AereoBasculante),
+            &c,
+            [None, Some(Medida::de_decimos(4000)), None],
+        )
+        .unwrap();
+    assert_eq!(s.parametros_do_movel(m).unwrap().altura.mm(), 400.0);
+    assert_eq!(altura_da_base(&s, m), 1800.0);
+
+    // O aéreo comum com a altura digitada mantém a base a 1500 (muda o topo).
+    let (m, _) = s
+        .inserir_movel_com_medidas(
+            &pedido(PontoDePartida::Aereo),
+            &c,
+            [None, Some(Medida::de_decimos(9000)), None],
+        )
+        .unwrap();
+    assert_eq!(altura_da_base(&s, m), 1500.0);
+}
+
+#[test]
+fn altura_de_instalacao_do_basculante_nunca_fica_abaixo_do_piso() {
+    assert_eq!(
+        PontoDePartida::AereoBasculante.altura_de_instalacao(350.0),
+        1850.0
+    );
+    assert_eq!(
+        PontoDePartida::AereoBasculante.altura_de_instalacao(2200.0),
+        0.0
+    );
+    assert_eq!(
+        PontoDePartida::AereoBasculante.altura_de_instalacao(2500.0),
+        0.0
+    );
+    assert_eq!(PontoDePartida::Aereo.altura_de_instalacao(2500.0), 1500.0);
+    assert_eq!(PontoDePartida::Nicho.altura_de_instalacao(100.0), 1500.0);
+    assert_eq!(PontoDePartida::Balcao.altura_de_instalacao(720.0), 0.0);
+}
+
+#[test]
+fn aereo_basculante_inserido_tem_pistao_sem_pendencia_nem_achado() {
+    let c = catalogo();
+    let mut s = Sessao::nova();
+    let m = s
+        .inserir_movel_de_partida(&pedido(PontoDePartida::AereoBasculante), &c)
+        .unwrap();
+    let p = s.projeto();
+    p.validar().unwrap();
+    // Dois pistões (um por lateral) e a cópia do item no projeto.
+    let pistoes = p
+        .ferragens_do_movel(m)
+        .filter(|(_, f)| {
+            f.chave()
+                .is_some_and(|k| k.tipo == modelo::TipoFerragem::Pistao)
+        })
+        .count();
+    assert_eq!(pistoes, 2);
+    assert_eq!(p.itens_ferragem().len(), 6);
+    let achados = chapas::verificar(p);
+    assert!(achados.is_empty(), "{achados:#?}");
+    let parametros = s.parametros_do_movel(m).unwrap();
+    assert!(parametros.frentes[0].pistao.is_some());
+}
+
+#[test]
+fn pistao_do_pedido_so_e_copiado_para_o_movel_que_o_usa() {
+    let c = catalogo();
+    let mut s = Sessao::nova();
+    let m = s
+        .inserir_movel_de_partida(&pedido(PontoDePartida::Aereo), &c)
+        .unwrap();
+    assert_eq!(s.projeto().itens_ferragem().len(), 5);
+    assert!(
+        s.parametros_do_movel(m)
+            .unwrap()
+            .frentes
+            .iter()
+            .all(|f| f.pistao.is_none())
+    );
+    // Sem item de pistão no pedido, o basculante entra sem pistão e sem pendência.
+    let mut sem = pedido(PontoDePartida::AereoBasculante);
+    sem.pistao = None;
+    let mut s = Sessao::nova();
+    let m = s.inserir_movel_de_partida(&sem, &c).unwrap();
+    assert_eq!(s.projeto().itens_ferragem().len(), 5);
+    assert!(
+        s.parametros_do_movel(m).unwrap().frentes[0]
+            .pistao
+            .is_none()
+    );
+    assert!(chapas::verificar(s.projeto()).is_empty());
+}
+
+#[test]
+fn pistao_com_regra_de_outro_modelo_no_pedido_e_recusado() {
+    let mut p = pedido(PontoDePartida::AereoBasculante);
+    p.pistao = Some("PUX-128".into());
+    let mut s = Sessao::nova();
+    let antes = s.projeto().clone();
+    let e = s.inserir_movel_de_partida(&p, &catalogo()).unwrap_err();
+    assert!(matches!(e, ErroEdicao::Catalogo(_)), "{e:?}");
+    assert_eq!(s.projeto(), &antes);
+}
+
+#[test]
+fn pistao_na_frente_basculante_pela_edicao_do_movel() {
+    let c = catalogo();
+    let mut sem = pedido(PontoDePartida::AereoBasculante);
+    sem.pistao = None;
+    let mut s = Sessao::nova();
+    let m = s.inserir_movel_de_partida(&sem, &c).unwrap();
+    let no = s.parametros_do_movel(m).unwrap().frentes[0].no;
+    let id_item = s.trazer_item_do_catalogo(&c, "PIS-80").unwrap();
+    s.editar_movel(
+        m,
+        EdicaoDoMovel::Frente {
+            no,
+            alteracao: AlteracaoDeFrente::Pistao(Some(id_item)),
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        s.parametros_do_movel(m).unwrap().frentes[0].pistao,
+        Some(id_item)
+    );
+    let pistoes = s
+        .projeto()
+        .ferragens_do_movel(m)
+        .filter(|(_, f)| {
+            f.chave()
+                .is_some_and(|k| k.tipo == modelo::TipoFerragem::Pistao)
+        })
+        .count();
+    assert_eq!(pistoes, 2);
+}

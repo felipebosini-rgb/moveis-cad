@@ -520,6 +520,7 @@ mod testes {
                 item("DOB", RegraFuracao::dobradica_caneco()),
                 item("PUX", RegraFuracao::puxador()),
                 item("COR", RegraFuracao::corredica_telescopica()),
+                item("PIS", RegraFuracao::pistao()),
             ],
             ..CatalogoDaEmpresa::default()
         }
@@ -548,6 +549,60 @@ mod testes {
         let mut s = Sessao::nova();
         let id = s.inserir_movel_de_partida(&p, &catalogo()).unwrap();
         assert!(s.parametros_do_movel(id).is_some());
+    }
+
+    #[test]
+    fn o_dialogo_tem_o_campo_do_pistao_e_o_pedido_o_leva() {
+        let mut e = EstadoDeInsercao::default();
+        e.abrir(&catalogo());
+        let campo = &e.campos()[PISTAO];
+        assert_eq!(campo.rotulo, "Pistão (basculante)");
+        assert_eq!(campo.valor, "PIS");
+        assert_eq!(e.pedido().unwrap().pistao.as_deref(), Some("PIS"));
+        // Opcional: PIS → nenhum → PIS.
+        e.ciclar(PISTAO, 1);
+        assert_eq!(e.campos()[PISTAO].valor, "(nenhum)");
+        assert_eq!(e.pedido().unwrap().pistao, None);
+        e.ciclar(PISTAO, 1);
+        assert_eq!(e.pedido().unwrap().pistao.as_deref(), Some("PIS"));
+
+        // Com o pedido, o aéreo basculante entra com os dois pistões e o item copiado.
+        e.escolher_partida(
+            PontoDePartida::TODOS
+                .iter()
+                .position(|p| *p == PontoDePartida::AereoBasculante)
+                .unwrap(),
+        );
+        let pedido = e.pedido().unwrap();
+        let mut s = Sessao::nova();
+        let m = s.inserir_movel_de_partida(&pedido, &catalogo()).unwrap();
+        assert!(
+            s.parametros_do_movel(m).unwrap().frentes[0]
+                .pistao
+                .is_some()
+        );
+        let pistoes = s
+            .projeto()
+            .ferragens_do_movel(m)
+            .filter(|(_, f)| {
+                f.chave()
+                    .is_some_and(|k| k.tipo == modelo::TipoFerragem::Pistao)
+            })
+            .count();
+        assert_eq!(pistoes, 2);
+
+        // Catálogo sem pistão: o campo mostra que não há opção e o pedido segue sem ele.
+        let sem = CatalogoDaEmpresa {
+            itens: catalogo()
+                .itens
+                .into_iter()
+                .filter(|i| i.codigo != "PIS")
+                .collect(),
+            ..catalogo()
+        };
+        let mut e = EstadoDeInsercao::default();
+        e.abrir(&sem);
+        assert_eq!(e.pedido().unwrap().pistao, None);
     }
 
     #[test]

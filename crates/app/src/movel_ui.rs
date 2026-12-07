@@ -1911,6 +1911,95 @@ mod testes {
         );
     }
 
+    fn botoes_da_frente(p: &Painel) -> Vec<String> {
+        let f = p.secoes.iter().find(|s| s.titulo == "FRENTES").unwrap();
+        f.linhas
+            .iter()
+            .flat_map(|l| &l.botoes)
+            .map(|b| b.texto.clone())
+            .collect()
+    }
+
+    fn pistoes_do_movel(s: &Sessao, m: Id<Movel>) -> usize {
+        s.projeto()
+            .ferragens_do_movel(m)
+            .filter(|(_, f)| {
+                f.chave()
+                    .is_some_and(|k| k.tipo == modelo::TipoFerragem::Pistao)
+            })
+            .count()
+    }
+
+    #[test]
+    fn frente_basculante_sem_pistao_oferece_poe_lo_do_catalogo() {
+        let mut s = Sessao::nova();
+        let c = catalogo();
+        let mut pedido = pedido();
+        pedido.partida = PontoDePartida::AereoBasculante;
+        pedido.pistao = None;
+        let m = s.inserir_movel_de_partida(&pedido, &c).unwrap();
+        assert!(
+            s.parametros_do_movel(m).unwrap().frentes[0]
+                .pistao
+                .is_none()
+        );
+        assert_eq!(pistoes_do_movel(&s, m), 0);
+        let p = montar(&s, &c, m).unwrap();
+        assert!(botoes_da_frente(&p).contains(&"Pôr pistão".to_owned()));
+
+        let passos = s.historico().passos_desfazer();
+        clicar(
+            &mut s,
+            &c,
+            m,
+            &p,
+            botao(&p, "FRENTES", "Sobreposição", "Pôr pistão"),
+        );
+        assert!(
+            s.parametros_do_movel(m).unwrap().frentes[0]
+                .pistao
+                .is_some()
+        );
+        // Um pistão por lateral, e um passo só de desfazer (a cópia do item vem junto, ou antes).
+        assert_eq!(pistoes_do_movel(&s, m), 2);
+        assert!(s.historico().passos_desfazer() <= passos + 2);
+        s.projeto().validar().unwrap();
+
+        // Com o pistão posto, o botão some.
+        let p = montar(&s, &c, m).unwrap();
+        assert!(!botoes_da_frente(&p).contains(&"Pôr pistão".to_owned()));
+    }
+
+    #[test]
+    fn so_a_frente_basculante_oferece_o_botao_do_pistao() {
+        // O balcão (par de portas) não oferece.
+        let (s, m, c) = com_balcao();
+        let p = montar(&s, &c, m).unwrap();
+        assert!(!botoes_da_frente(&p).contains(&"Pôr pistão".to_owned()));
+        // O aéreo basculante de fábrica já vem com pistão: também não.
+        let mut s = Sessao::nova();
+        let mut pedido = pedido();
+        pedido.partida = PontoDePartida::AereoBasculante;
+        let m = s.inserir_movel_de_partida(&pedido, &c).unwrap();
+        let p = montar(&s, &c, m).unwrap();
+        assert!(!botoes_da_frente(&p).contains(&"Pôr pistão".to_owned()));
+        assert_eq!(pistoes_do_movel(&s, m), 2);
+    }
+
+    #[test]
+    fn pistao_sem_item_no_catalogo_recusa_explicando() {
+        let mut s = Sessao::nova();
+        let c = catalogo();
+        let mut pedido = pedido();
+        pedido.partida = PontoDePartida::AereoBasculante;
+        pedido.pistao = None;
+        let m = s.inserir_movel_de_partida(&pedido, &c).unwrap();
+        let vazio = CatalogoDaEmpresa::default();
+        let e = executar(&mut s, &vazio, m, &Acao::PistaoNaFrente { no: 2 }).unwrap_err();
+        assert!(e.contains("pistão") && e.contains("catálogo"), "{e}");
+        assert_eq!(pistoes_do_movel(&s, m), 0);
+    }
+
     #[test]
     fn sem_catalogo_o_painel_avisa_e_as_acoes_que_precisam_dele_recusam() {
         let (mut s, m, _) = com_balcao();

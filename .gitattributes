@@ -10,3 +10,6 @@ crates/modelo/tests/dados/** -text
 crates/fabricacao/tests/dados/** -text
 # Arquivos de ouro dos quantitativos (CSV com CRLF e BOM, resumo): comparados byte a byte.
 crates/quantitativos/tests/dados/** -text
+# O ouro do PDF (conteúdo sem compressão: entradas da xref com CRLF misturadas com LF) é comparado
+# byte a byte: no Windows o Git não pode trocar o fim de linha dele.
+crates/cad2d/tests/ouro_pdf/** -text

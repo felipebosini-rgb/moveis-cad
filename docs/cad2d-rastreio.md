@@ -3164,10 +3164,11 @@ Módulo `cad2d::penas` (sem tela, sem PDF; o PDF é a parte 2). Código em `crat
 
 ### O que o leitor de `.ctb` ignora (e registra no relatório)
 
-`mode_color`, números de pena física e virtual, tipo de linha da pena, padrão de linha, preenchimento,
+Números de pena física e virtual, tipo de linha da pena, padrão de linha, preenchimento,
 ponta e canto, tons de cinza, `scale_factor` e `apply_factor`, unidade de exibição das espessuras, nomes da
 `aci_table`; cor ACI fixa (convertida pela paleta padrão), cor por camada ou bloco (lida como "do objeto") e
-retícula com a retícula desligada (`color_policy` sem o bit 1: vale 100 %). Penas que faltam (menos de 255)
+retícula com a retícula desligada (`color_policy` sem o bit 0, valor 1, o *dither*: vale 100 %). O `mode_color`
+**passou a ser lido** na revisão do PR 46 (seção abaixo). Penas que faltam (menos de 255)
 ficam "do objeto" e são contadas.
 
 ### [CONFERIR com .ctb real do Felipe]
@@ -3179,12 +3180,14 @@ ficam "do objeto" e são contadas.
 3. **Codificação do texto**: `.ctb` de AutoCAD em português pode vir em Windows-1252. **Resolvido na parte 2**:
    o texto é lido como UTF-8 e, se não for UTF-8 válido, como Windows-1252, com aviso no relatório (o erro
    `TextoNaoUtf8` deixou de existir). Falta só abrir um `.ctb` real em português.
-4. **`color`**: `0xC2RRGGBB` é RGB fixo, `-1` e `0xC3FFFFFF` são "cor do objeto"; `0xC3` com índice 1 a 255 é
-   lido como ACI (o `ezdxf` marca esse layout como incerto); outro tipo é recusado.
+4. **`color` e `mode_color`**: `0xC2RRGGBB` é RGB fixo, `-1` e `0xC3FFFFFF` são "cor do objeto"; `0xC3` com índice
+   1 a 255 é lido como ACI (o `ezdxf` marca esse layout como incerto). Desde a revisão do PR 46 vale o
+   `mode_color` (o RGB verdadeiro) quando o `color` vem como ACI, e tipo desconhecido não recusa mais o arquivo
+   (ver "Correções da revisão do PR 46").
 5. **`lineweight`**: índice 0 é "espessura do objeto"; outro índice aponta a tabela `custom_lineweight_table`
    (mm). Sem a tabela e com pena que a usa: erro (não há tabela padrão embutida).
-6. **`screen` e `color_policy`**: a retícula só vale se o bit 1 do `color_policy` está ligado (ou se o campo
-   não existe); conferir o efeito no AutoCAD dele.
+6. **`screen` e `color_policy`**: a retícula só vale se o **bit 0** (valor 1, `DITHERING_ON` no `ezdxf`) do
+   `color_policy` está ligado (ou se o campo não existe); o bit 1 (valor 2) é `GRAYSCALE_ON`, tons de cinza; conferir o efeito no AutoCAD dele.
 7. **Cor verdadeira numa tabela por cor** usa a pena do ACI mais próximo: conferir no AutoCAD dele.
 8. **Tabela "Axiordos ABNT"**: o mapeamento camada para espessura é do programador da 6A (a norma dá a série,
    não a espessura de cada elemento); hachura e chapa saem pretas a 0,13 mm (sem retícula).
@@ -3227,7 +3230,8 @@ aplicadas, as camadas do desenho como camadas do PDF e o texto buscável. Sem co
 2. **Tamanho e escala.** `MediaBox [0 0 L A]` em pontos (`1 mm = 72/25,4 pt`, 4 casas), origem no canto inferior
    esquerdo (como a prancha). As coordenadas das primitivas (mm de papel) viram pontos direto, **sem `cm` de
    escala**: espessura e tamanho no arquivo são em pontos, sem escala escondida. `ViewerPreferences /PrintScaling
-   /None`. Folha acima de 5 080 mm (limite do Acrobat) sai com aviso; folha não finita ou ≤ 0 é erro.
+   /None`. Folha acima de 5 080 mm (limite do Acrobat) sai com aviso; folha não finita ou fora de 1 mm a 1 000 000 mm é
+   erro (revisão do PR 46, M1).
 3. **Números.** Coordenadas com 0,001 pt (0,00035 mm), espessura com 0,0001 pt, matrizes com 0,00001; sempre em
    notação decimal (nunca `1e-5`: o PDF não aceita; o `ryu` só passa para expoente abaixo de 1e-5, e os
    arredondamentos garantem o mínimo de 1e-5). Nada não finito chega ao arquivo (testado: nenhum `nan`/`inf`).
@@ -3343,6 +3347,63 @@ nenhum teste do cargo depende disso (`scripts/validar_pdf.sh` roda o que existir
   local: o `cad2d` não tem relógio), mostrar os `AvisoDoPdf`, gravar o arquivo.
 - **6D**: DXF/DWG da prancha e a conferência com plotter real.
 - O arquivo de exemplo da prancha do cliente (carimbo da empresa) ainda não foi gerado por este caminho.
+
+## Correções da revisão do PR 46
+
+Revisão independente do PR 46 (etapa 6B, penas, `.ctb` e PDF; `revisao-pr46.md`): veredito "mesclar após
+correções", nenhum bloqueante. Corrigidos aqui I1, I2, M1 a M8, O1, O2 e O3, cada um com teste que falhava
+antes (conferido rodando os testes novos sobre o código do `HEAD`: 8 testes de PDF e 4 de `.ctb` falham lá e
+passam aqui; M8 só mudou texto, e o teste novo do bit trava o comportamento). **O ouro do PDF não mudou**
+(`prancha_ouro.pdf` e `.conteudo.txt` iguais byte a byte: a prancha do ouro não tem arco com ângulo fora de 0 a
+360, recorte sem área, texto com espaço nas pontas nem largura zero). Nenhuma dependência nova.
+
+### O que mudou
+
+| Achado | O que foi feito | Onde | Teste |
+|---|---|---|---|
+| **I1** arco com ângulos finitos e opostos e enormes escrevia `NaN` | os ângulos entram em 0 a 360° (`rem_euclid`) antes da subtração; varredura não finita (não deve ocorrer) descarta a primitiva e conta em "descartadas". **Guarda central**: todo número do conteúdo passa por `seguro` (`coord`, `cinco_casas`, `tres_casas`, `canal`, espessura, `Tz`): o que não é finito (ou estoura o `f32`) sai como `0` e a página avisa a contagem | `saida/pdf/pagina.rs` | `arco_com_angulos_finitos_e_enormes_nao_escreve_nan` (7 pares extremos: sem `nan`/`inf`, sem aviso, desvio radial ≤ 0,01 mm), `numeros_ruins_nunca_chegam_ao_arquivo` (arco `-1e308..1e308`, ângulo `NaN` e `inf`), `o_guarda_central_troca_numero_nao_finito_por_zero_e_conta` |
+| **I2** `.ctb` ignorava `mode_color` | regra do `ezdxf`: `color` "do objeto" manda; senão vale o `mode_color` (RGB verdadeiro, `0xC2`) se for inteiro de 32 bits de tipo conhecido; senão o `color`. Quando o `mode_color` manda no lugar de um `color` diferente, ou é ilegível, o relatório avisa; `mode_color` saiu da lista de ignorados. Documentado na doc do módulo, **[CONFERIR com .ctb real do Felipe]** | `penas/ctb.rs` (`cor_da_pena`, `decodificar_cor`) | `mode_color_e_o_rgb_real_quando_o_color_vem_como_aci` (`color=0xC30000FA`, `mode_color=0xC2FF8000` dá `0xFF8000`), `mode_color_igual_ao_color_ausente_ou_ruim_nao_muda_nada` |
+| **M1** folha enorme ou minúscula gerava `MediaBox` com `inf` ou 0 | `FolhaInvalida` fora de `MINIMO_DA_FOLHA_MM` (1 mm) a `LIMITE_DE_COORDENADA_MM` (1 000 000 mm); de 5 080 mm até esse teto continua só aviso. A mensagem do erro diz a faixa | `saida/pdf/mod.rs` (`validar_folhas`) | `folha_fora_da_faixa_util_e_erro_e_nunca_vira_media_box_com_inf_ou_zero` (0,5, 0,999, 1e-9, 1e300, 2e38, `f64::MAX`, 1 000 000,5 recusadas nas duas funções; 1 mm e 1 000 000 mm saem com `MediaBox` finita) |
+| **M2** recorte com `min == max` aceito | `>=` na conferência, com o aviso "sem área" existente | `pagina.rs` (`recorte_serve`) | `recorte_com_min_igual_a_max_e_sem_area_e_descartado_com_aviso`, `recorte_com_min_igual_a_max_nao_serve` |
+| **M3** texto invisível deslocado com espaços nas pontas | os espaços das duas pontas saem antes de medir e de escrever (a tinta, e a largura que o `Tz` leva a ela, começa na primeira letra com tinta, como em `disposicao_do_texto`) | `pagina.rs`, `texto.rs` (`sem_espacos_das_pontas`) | `texto_invisivel_sem_os_espacos_das_pontas_alinha_com_a_tinta` (mesmos bytes, `Tz` e matriz de `"  com espaço  "` e `"com espaço"`), `espacos_das_pontas_saem` |
+| **M4** soma `u32` das larguras estourava | `largura_da_linha` soma em `u64`; o texto invisível para nas mesmas 10 000 letras do visível (`MAXIMO_DE_LETRAS`, agora `pub(crate)`) | `texto.rs`, `pagina.rs`, `exibicao/desenho.rs` | `texto_muito_longo_nao_estoura_a_soma_e_para_nas_10000_letras_do_visivel` (4,3 milhões de `@`), `largura_da_linha_nao_estoura_com_texto_enorme`, `so_as_primeiras_letras_entram` |
+| **M5** tipo de cor desconhecido recusava o `.ctb` | pena cai em "cor do objeto" e o relatório avisa a contagem ("tipo de cor desconhecido no color e no mode_color"); com `mode_color` de tipo conhecido, ele resolve. `color` que não é número ou não cabe em 32 bits continua erro | `ctb.rs` | `tipo_de_cor_desconhecido_nao_recusa_o_arquivo`; `valores_absurdos_sao_erro_tipado` (o caso `305419896` saiu da lista de erros) |
+| **M6** valor com "apêndice" recusava o `.ctb` | na análise do texto, valor que não começa com aspas e termina em `)` é cortado no primeiro espaço (como o `ezdxf`, issue 1069), com aviso de contagem; texto entre aspas não é tocado. [CONFERIR com .ctb real: em que campo o AutoCAD grava isso] | `ctb.rs` (`sem_apendice`, `analisar`) | `valor_com_apendice_e_lido_com_aviso` (tabela de espessuras, `screen`, `lineweight`; descrição com `)` intacta; lixo sem número continua erro) |
+| **M7** ouro do PDF sem `-text` | `crates/cad2d/tests/ouro_pdf/** -text` no `.gitattributes`, com o comentário dos outros ouros | `.gitattributes` | conferido com `git check-attr` (`text: unset`) |
+| **M8** documentação do bit do `color_policy` | o `ezdxf` diz `DITHERING_ON = 1` (bit 0) e `GRAYSCALE_ON = 2` (bit 1): o **código estava certo** (`p & 1`), o texto errado. Corrigidos a doc do módulo e este rastreio ("bit 0, valor 1, o *dither*") | `ctb.rs`, este arquivo | `so_o_bit_0_do_color_policy_liga_a_reticula` (política 0, 1, 2 e 3) |
+| **O1** texto de largura 0 gerava matriz singular | texto com largura ≤ 0 é pulado (letras e texto invisível): não há tinta para ver nem para buscar, e a tela também não desenha nada | `pagina.rs` | `texto_de_largura_zero_nao_gera_matriz_singular_nem_linha_invisivel` |
+| **O2** data de metadados aceitava 31/02 | confere o dia pelo mês e pelo ano bissexto (`dias_do_mes`) | `mod.rs` | `data_com_dia_que_nao_existe_no_mes_e_ignorada_com_aviso` (31/02, 31/04, 29/02/2026, 29/02/1900 recusadas; 29/02/2024 e 29/02/2000 aceitas) |
+| **O3** teste do `.conteudo.txt` passava calado | falta do arquivo faz o teste falhar com mensagem (só se isenta ao regravar o ouro, enquanto o arquivo ainda não existe) | `tests/saida_pdf_ouro.rs` | `o_conteudo_do_ouro_acompanha_o_pdf` |
+
+### Decisões
+
+1. **A guarda central usa um contador por thread** (`thread_local`), porque os conversores de número são funções
+   livres usadas em dezenas de pontos; zera ao começar cada página e vira aviso em `encerrar`. O caminho normal
+   nunca a aciona (os ângulos e as coordenadas são conferidos antes); ela existe para que um `NaN` nunca mais chegue
+   ao arquivo se um caso novo escapar.
+2. **I1 muda a conta dos ângulos com valores enormes**: o arco de `1e300` graus deixa de ser "curva sem sentido igual
+   à da tela" e passa a ser o arco do ângulo reduzido a 0 a 360°. Para ângulos comuns o
+   resultado é o mesmo (o ouro não mudou).
+3. **M3 tira os espaços da busca e da cópia** nas pontas do texto: quem copia `"  ab  "` do PDF recebe `ab`.
+4. **M1 usa o teto de 1 000 000 mm** (o mesmo `LIMITE_DE_COORDENADA_MM`) e não os 5 080 mm do Acrobat, para não
+   recusar quem já gerava folhas grandes com o aviso.
+
+### Registrado, sem mudança (O4 a O8 e dúvidas)
+
+- **O4** O extrator de teste acha `stream` e `endobj` por busca de bytes (`tests/comum_pdf/mod.rs`): uma camada
+  chamada `stream` ou `endobj` o desmontaria. Só afeta os testes. Sugestão: procurar `stream` depois do `>>` do
+  dicionário.
+- **O5** `color_policy` sem *dither* anula a retícula (`ctb.rs`): segue a nota do AutoCAD, mas é [CONFERIR] com um
+  `Screening 50%.ctb` de fábrica; se estiver errado, as tabelas "Screening xx%" sairiam cheias.
+- **O6** A série ABNT não é monotônica perto de zero (espessura 0 do objeto sai 0,05 mm; 0,05 mm sai 0,13 mm).
+  Conforme o plano.
+- **O7** Pena de intensidade 0 é omitida, não pintada de branco (perde o efeito de mascarar o que está por baixo).
+- **O8** A Helvetica não tem `/Widths`: válido em PDF 1.7 (base-14); PDF/A ou 2.0 vão exigir as larguras ou fonte
+  embutida.
+- **O1 (parte)** Texto de altura 1e-4 mm arredonda a matriz pelo valor absoluto (`cinco_casas`) e distorce a letra:
+  inofensivo nos leitores testados, não tratado (só a matriz singular foi).
+- **M6**: não se sabe em qual campo o AutoCAD grava o apêndice; se for só em `linepattern_size` (que o leitor já
+  ignora), o impacto é nulo.
 
 ## Entidades que o leitor não lê
 

@@ -103,6 +103,10 @@ pub const PONTOS_POR_MM: f64 = 72.0 / 25.4;
 /// A maior folha que o Acrobat abre (200 polegadas = 5 080 mm). Acima disso o PDF sai, com aviso.
 pub const MAXIMO_DA_FOLHA_MM: f64 = 5080.0;
 
+/// A menor medida de folha aceita (1 mm, cerca de 3 pt: o mínimo que o Acrobat abre). Abaixo disso
+/// a `MediaBox` sairia com 0 ou quase 0 e os leitores a recusam.
+pub const MINIMO_DA_FOLHA_MM: f64 = 1.0;
+
 /// O valor absoluto máximo de uma coordenada, em mm de papel; passando disso a primitiva é
 /// descartada, com aviso.
 pub const LIMITE_DE_COORDENADA_MM: f64 = 1_000_000.0;
@@ -138,10 +142,20 @@ impl DataDoPdf {
     fn valida(&self) -> bool {
         (1..=9999).contains(&self.ano)
             && (1..=12).contains(&self.mes)
-            && (1..=31).contains(&self.dia)
+            && (1..=dias_do_mes(self.ano, self.mes)).contains(&self.dia)
             && self.hora < 24
             && self.minuto < 60
             && self.segundo < 60
+    }
+}
+
+/// Quantos dias tem o mês (`mes` de 1 a 12), com o ano bissexto do calendário gregoriano.
+fn dias_do_mes(ano: u16, mes: u8) -> u8 {
+    match mes {
+        2 if (ano.is_multiple_of(4) && !ano.is_multiple_of(100)) || ano.is_multiple_of(400) => 29,
+        2 => 28,
+        4 | 6 | 9 | 11 => 30,
+        _ => 31,
     }
 }
 
@@ -200,7 +214,8 @@ pub struct SaidaDoPdf {
 pub enum ErroDoPdf {
     /// Nenhuma prancha para pôr no PDF.
     SemPaginas,
-    /// A folha da prancha (posição na lista, de 0) não tem tamanho (não finito, zero ou negativo).
+    /// A folha da prancha (posição na lista, de 0) não tem tamanho útil: não finito, ou uma medida
+    /// fora de [`MINIMO_DA_FOLHA_MM`] a [`LIMITE_DE_COORDENADA_MM`].
     FolhaInvalida {
         pagina: usize,
         largura: f64,
@@ -218,7 +233,8 @@ impl fmt::Display for ErroDoPdf {
                 altura,
             } => write!(
                 f,
-                "A prancha {} tem folha de tamanho inválido ({largura} x {altura} mm).",
+                "A prancha {} tem folha de tamanho inválido ({largura} x {altura} mm): cada medida \
+                 precisa estar entre {MINIMO_DA_FOLHA_MM} e {LIMITE_DE_COORDENADA_MM} mm.",
                 pagina + 1
             ),
         }
@@ -232,8 +248,10 @@ impl std::error::Error for ErroDoPdf {}
 /// # Erros
 ///
 /// [`ErroDoPdf::SemPaginas`] se a lista é vazia e [`ErroDoPdf::FolhaInvalida`] se o tamanho da
-/// folha de alguma prancha não é finito e positivo. O resto (primitiva ruim, texto fora da
-/// `WinAnsiEncoding`, folha enorme) é aviso.
+/// folha de alguma prancha tem medida não finita ou fora de [`MINIMO_DA_FOLHA_MM`] (1 mm) a
+/// [`LIMITE_DE_COORDENADA_MM`] (1 000 000 mm): a `MediaBox` sairia com `inf` ou 0. O resto
+/// (primitiva ruim, texto fora da `WinAnsiEncoding`, folha acima de [`MAXIMO_DA_FOLHA_MM`]) é
+/// aviso.
 pub fn gerar_pdf(
     paginas: &[PaginaDoPdf<'_>],
     opcoes: &OpcoesDoPdf,
@@ -271,7 +289,8 @@ pub fn gerar_pdfs_separados(
 fn validar_folhas(paginas: &[PaginaDoPdf<'_>]) -> Result<(), ErroDoPdf> {
     for (pagina, p) in paginas.iter().enumerate() {
         let (largura, altura) = p.prancha.papel;
-        let boa = |x: f64| x.is_finite() && x > 0.0;
+        let boa =
+            |x: f64| x.is_finite() && (MINIMO_DA_FOLHA_MM..=LIMITE_DE_COORDENADA_MM).contains(&x);
         if !(boa(largura) && boa(altura)) {
             return Err(ErroDoPdf::FolhaInvalida {
                 pagina,

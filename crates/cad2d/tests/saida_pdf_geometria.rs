@@ -863,6 +863,61 @@ fn folha_gigante_de_5000_mm_mede_certo_e_acima_de_5080_avisa() {
 }
 
 #[test]
+fn folha_fora_da_faixa_util_e_erro_e_nunca_vira_media_box_com_inf_ou_zero() {
+    // [M1] Antes: 2e38 e 1e300 mm saíam `/MediaBox [0 0 inf ...]` e 1e-9 mm saía `[0 0 0 0]`.
+    let tabela = tabela_abnt();
+    for papel in [
+        (0.5, 297.0),
+        (297.0, 0.999),
+        (1e-9, 1e-9),
+        (1e300, 297.0),
+        (297.0, 2e38),
+        (f64::MAX, f64::MAX),
+        (1_000_000.5, 100.0),
+    ] {
+        let p = prancha_de(papel, vec![]);
+        let pagina = PaginaDoPdf {
+            prancha: &p,
+            tabela: &tabela,
+        };
+        let r = gerar_pdf(&[pagina], &OpcoesDoPdf::default());
+        assert!(
+            matches!(r, Err(ErroDoPdf::FolhaInvalida { pagina: 0, .. })),
+            "{papel:?}: {r:?}"
+        );
+        let r = gerar_pdfs_separados(&[pagina], &OpcoesDoPdf::default());
+        assert!(
+            matches!(r, Err(ErroDoPdf::FolhaInvalida { pagina: 0, .. })),
+            "{papel:?}: {r:?}"
+        );
+    }
+    let msg = ErroDoPdf::FolhaInvalida {
+        pagina: 0,
+        largura: 0.5,
+        altura: 297.0,
+    }
+    .to_string();
+    assert!(msg.contains('1') && msg.contains("1000000"), "{msg}");
+    // Os extremos da faixa saem, com a `MediaBox` finita.
+    for papel in [(1.0, 1.0), (1_000_000.0, 1_000_000.0)] {
+        let p = prancha_de(papel, vec![]);
+        let s = pdf_de(&p, &tabela);
+        let d = ler(&s);
+        let m = d.paginas[0].media_box_pt;
+        assert!(
+            m.iter().all(|v| v.is_finite()) && m[2] > 0.0 && m[3] > 0.0,
+            "{m:?}"
+        );
+        assert!(
+            (d.paginas[0].largura_mm - papel.0).abs() < 0.001
+                || (d.paginas[0].largura_mm - papel.0).abs() / papel.0 < 1e-6,
+            "{papel:?} {m:?} {}",
+            d.paginas[0].largura_mm
+        );
+    }
+}
+
+#[test]
 fn folha_invalida_e_lista_vazia_sao_erros_tipados() {
     let tabela = tabela_abnt();
     for papel in [
@@ -917,6 +972,121 @@ fn folha_invalida_e_lista_vazia_sao_erros_tipados() {
 // ---------------------------------------------------------------------------------------
 
 #[test]
+fn recorte_com_min_igual_a_max_e_sem_area_e_descartado_com_aviso() {
+    // [M2] `min == max` em um eixo (ou nos dois) não tem área: a primitiva da janela não sai.
+    let mut a = segmento("A", 7, 25, (1.0, 1.0), (2.0, 2.0));
+    a.recorte = Some(Recorte {
+        min: p2(10.0, 10.0),
+        max: p2(10.0, 50.0),
+        poligono: None,
+    });
+    let mut b = segmento("A", 7, 25, (1.0, 1.0), (2.0, 2.0));
+    b.recorte = Some(Recorte {
+        min: p2(10.0, 20.0),
+        max: p2(50.0, 20.0),
+        poligono: None,
+    });
+    let mut c = segmento("A", 7, 25, (1.0, 1.0), (2.0, 2.0));
+    c.recorte = Some(Recorte {
+        min: p2(5.0, 5.0),
+        max: p2(5.0, 5.0),
+        poligono: None,
+    });
+    let boa = segmento("A", 7, 25, (10.0, 10.0), (20.0, 20.0));
+    let s = pdf_de(
+        &prancha_de((100.0, 100.0), vec![a, b, c, boa]),
+        &tabela_abnt(),
+    );
+    let d = ler(&s);
+    assert_eq!(d.paginas[0].desenhos.len(), 1, "só a primitiva sem janela");
+    assert!(d.paginas[0].desenhos[0].recortes.is_empty());
+    assert_eq!(s.avisos.len(), 1, "{:?}", s.avisos);
+    assert!(
+        s.avisos[0].mensagem.starts_with("3 primitiva"),
+        "{:?}",
+        s.avisos
+    );
+    assert!(s.avisos[0].mensagem.contains("sem área"));
+}
+
+#[test]
+fn texto_invisivel_sem_os_espacos_das_pontas_alinha_com_a_tinta() {
+    // [M3] A tinta do trecho vai de `base` a `base + largura`: os espaços das pontas não têm
+    // tinta. Antes eles entravam na linha invisível (e na conta do `Tz`) e a seleção ficava
+    // deslocada (4 mm no exemplo da revisão).
+    let (altura, largura) = (4.0, 50.0);
+    let com = prancha_de(
+        (200.0, 100.0),
+        vec![texto(
+            "T",
+            7,
+            "  com espaço  ",
+            (20.0, 50.0),
+            altura,
+            largura,
+        )],
+    );
+    let sem = prancha_de(
+        (200.0, 100.0),
+        vec![texto("T", 7, "com espaço", (20.0, 50.0), altura, largura)],
+    );
+    let a = ler(&pdf_de(&com, &tabela_abnt()));
+    let b = ler(&pdf_de(&sem, &tabela_abnt()));
+    let (ta, tb) = (&a.paginas[0].textos[0], &b.paginas[0].textos[0]);
+    assert_eq!(ta.bytes, b"com espa\xE7o".to_vec());
+    assert_eq!(ta.bytes, tb.bytes);
+    assert!(
+        (ta.tz - tb.tz).abs() < 1e-9,
+        "Tz {} contra {}",
+        ta.tz,
+        tb.tz
+    );
+    assert_eq!(ta.matriz, tb.matriz, "começa na base, na primeira letra");
+}
+
+#[test]
+fn texto_muito_longo_nao_estoura_a_soma_e_para_nas_10000_letras_do_visivel() {
+    // [M4] 4,3 milhões de `@` (1015 milésimos cada): a soma em `u32` estourava (pânico em debug;
+    // em release saía `1 Tz` com uma string de 4,3 MB). O texto invisível para nas mesmas
+    // 10 000 letras do visível.
+    let longo = "@".repeat(4_300_000);
+    let p = prancha_de(
+        (300.0, 100.0),
+        vec![texto("T", 7, &longo, (10.0, 50.0), 3.0, 40_000.0)],
+    );
+    let d = ler(&pdf_de(&p, &tabela_abnt()));
+    let t = &d.paginas[0].textos[0];
+    assert_eq!(t.bytes.len(), 10_000);
+    let natural = 10_000.0 * 1.015 * (3.0 / 0.718);
+    let esperado = 40_000.0 / natural * 100.0;
+    assert!(
+        t.tz >= 1.0 && (t.tz - esperado).abs() < 0.02,
+        "Tz {} contra {esperado}",
+        t.tz
+    );
+}
+
+#[test]
+fn texto_de_largura_zero_nao_gera_matriz_singular_nem_linha_invisivel() {
+    // [O1] Largura 0 dava `0 0 0 8.5 x y cm` (matriz singular) e uma linha invisível a 100 %.
+    let p = prancha_de(
+        (100.0, 100.0),
+        vec![
+            texto("T", 7, "sem largura", (10.0, 10.0), 3.0, 0.0),
+            texto("T", 7, "negativa", (10.0, 20.0), 3.0, -5.0),
+            texto("T", 7, "ok", (10.0, 30.0), 3.0, 10.0),
+        ],
+    );
+    let s = pdf_de(&p, &tabela_abnt());
+    let d = ler(&s);
+    assert_eq!(d.paginas[0].textos.len(), 1);
+    assert_eq!(d.paginas[0].textos[0].bytes, b"ok".to_vec());
+    assert!(s.avisos.is_empty(), "{:?}", s.avisos);
+    // Só o texto "ok" desenha letras: um `cm` do trecho e um por letra (2).
+    assert_eq!(operadores_do(&d.paginas[0], "cm"), 3);
+}
+
+#[test]
 fn prancha_vazia_gera_pdf_valido_sem_camadas() {
     let d = ler(&pdf_de(&prancha_de((297.0, 420.0), vec![]), &tabela_abnt()));
     assert_eq!(d.paginas.len(), 1);
@@ -924,6 +1094,54 @@ fn prancha_vazia_gera_pdf_valido_sem_camadas() {
     assert!(d.ocgs.is_empty());
     assert!(d.catalogo.pega("OCProperties").is_none());
     assert_eq!(d.paginas[0].operadores, vec!["J", "j"]);
+}
+
+fn arco_de(camada: &str, c: (f64, f64), raio: f64, ini: f64, fim: f64) -> Primitiva {
+    primitiva(
+        camada,
+        7,
+        25,
+        FormaPrimitiva::Arco {
+            centro: p2(c.0, c.1),
+            raio,
+            angulo_inicio: ini,
+            angulo_fim: fim,
+            circulo: false,
+        },
+    )
+}
+
+#[test]
+fn arco_com_angulos_finitos_e_enormes_nao_escreve_nan() {
+    // [I1] Todos estouram a diferença de ângulos ou a conta de módulo; nenhum pode escrever
+    // `NaN` ou `inf`, e cada arco sai como curva finita sobre o círculo do raio dele.
+    let (c, r) = ((100.0, 100.0), 20.0);
+    let angulos = [
+        (-1e308, 1e308),
+        (1e308, -1e308),
+        (-1e300, 1e300),
+        (f64::MIN, f64::MAX),
+        (f64::MAX, f64::MIN),
+        (1e300, 0.0),
+        (0.0, -1e308),
+    ];
+    for (ini, fim) in angulos {
+        let p = prancha_de((300.0, 300.0), vec![arco_de("A", c, r, ini, fim)]);
+        let s = pdf_de(&p, &tabela_abnt());
+        let d = ler(&s);
+        let texto = String::from_utf8_lossy(&d.paginas[0].conteudo).to_lowercase();
+        assert!(
+            !texto.contains("nan") && !texto.contains("inf"),
+            "{ini} {fim}: {texto}"
+        );
+        assert!(s.avisos.is_empty(), "{ini} {fim}: {:?}", s.avisos);
+        let t = &d.paginas[0].desenhos[0];
+        assert!(t.caminho.n_segmentos() >= 1, "{ini} {fim}");
+        assert!(
+            desvio_radial(&t.caminho.amostrar(50), c, r) <= 0.01,
+            "{ini} {fim}: fora do círculo"
+        );
+    }
 }
 
 #[test]
@@ -947,7 +1165,12 @@ fn numeros_ruins_nunca_chegam_ao_arquivo() {
         ),
         circulo("A", 7, (nan, 5.0), 5.0),
         texto("A", 7, "texto", (nan, 5.0), 3.0, 10.0),
+        arco_de("A", (50.0, 50.0), 5.0, nan, 90.0),
+        arco_de("A", (50.0, 50.0), 5.0, 0.0, inf),
         segmento("A", 7, 25, (10.0, 10.0), (20.0, 20.0)), // a única boa
+        // [I1 da revisão do PR 46] Ângulos finitos e opostos: a diferença estoura para `inf` e
+        // virava `NaN` no conteúdo. Agora os ângulos são levados a 0..360 e o arco sai inteiro.
+        arco_de("A", (60.0, 60.0), 5.0, -1e308, 1e308),
     ];
     // Janela com recorte ruim.
     let mut com_recorte_ruim = segmento("A", 7, 25, (1.0, 1.0), (2.0, 2.0));
@@ -971,11 +1194,16 @@ fn numeros_ruins_nunca_chegam_ao_arquivo() {
     prim.extend([com_recorte_ruim, sem_area, poligono_ruim]);
     let s = pdf_de(&prancha_de((100.0, 100.0), prim), &tabela_abnt());
     let d = ler(&s);
-    assert_eq!(d.paginas[0].desenhos.len(), 1, "só a primitiva boa");
+    assert_eq!(
+        d.paginas[0].desenhos.len(),
+        1,
+        "a primitiva boa e o arco de ângulos enormes (mesma pena: um traço só)"
+    );
+    assert_eq!(d.paginas[0].desenhos[0].caminho.subs.len(), 2);
     assert!(d.paginas[0].textos.is_empty());
     assert_eq!(s.avisos.len(), 2, "{:?}", s.avisos);
     assert!(
-        s.avisos[0].mensagem.starts_with("8 primitiva"),
+        s.avisos[0].mensagem.starts_with("10 primitiva"),
         "{:?}",
         s.avisos
     );
@@ -1068,6 +1296,60 @@ fn pdfs_separados_levam_so_as_camadas_da_propria_prancha() {
     assert_eq!(ler(&junto).ocgs, vec!["SO-NA-A", "SO-NA-B"]);
     // Cada página só enxerga as camadas que usa.
     assert_eq!(ler(&junto).paginas[1].camadas_dos_recursos, vec!["SO-NA-B"]);
+}
+
+#[test]
+fn data_com_dia_que_nao_existe_no_mes_e_ignorada_com_aviso() {
+    // [O2] 31/02 passava na conferência (só olhava 1 a 31). Bissexto: 29/02/2024 e 2000 existem;
+    // 1900 e 2026 não.
+    let p = prancha_de((100.0, 100.0), vec![]);
+    let tabela = tabela_abnt();
+    let gera = |ano: u16, mes: u8, dia: u8| {
+        gerar_pdf(
+            &[PaginaDoPdf {
+                prancha: &p,
+                tabela: &tabela,
+            }],
+            &OpcoesDoPdf {
+                metadados: MetadadosDoPdf {
+                    data: Some(DataDoPdf {
+                        ano,
+                        mes,
+                        dia,
+                        hora: 12,
+                        minuto: 0,
+                        segundo: 0,
+                    }),
+                    ..MetadadosDoPdf::default()
+                },
+                ..OpcoesDoPdf::default()
+            },
+        )
+        .unwrap()
+    };
+    for (ano, mes, dia) in [
+        (2026, 2, 31),
+        (2026, 4, 31),
+        (2026, 2, 29),
+        (1900, 2, 29),
+        (2026, 11, 31),
+        (2026, 6, 0),
+    ] {
+        let s = gera(ano, mes, dia);
+        assert_eq!(s.avisos.len(), 1, "{dia}/{mes}/{ano}: {:?}", s.avisos);
+        assert!(ler(&s).informacao.unwrap().pega("CreationDate").is_none());
+    }
+    for (ano, mes, dia) in [
+        (2024, 2, 29),
+        (2000, 2, 29),
+        (2026, 2, 28),
+        (2026, 4, 30),
+        (2026, 12, 31),
+    ] {
+        let s = gera(ano, mes, dia);
+        assert!(s.avisos.is_empty(), "{dia}/{mes}/{ano}: {:?}", s.avisos);
+        assert!(ler(&s).informacao.unwrap().pega("CreationDate").is_some());
+    }
 }
 
 #[test]

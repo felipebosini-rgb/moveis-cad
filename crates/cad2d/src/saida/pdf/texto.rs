@@ -58,11 +58,13 @@ pub(super) fn largura_do_byte(b: u8) -> u32 {
 
 /// O texto em bytes da `WinAnsiEncoding`. Espaço em branco de controle (tabulação, quebra de
 /// linha) vira espaço; o que a codificação não tem vira `?`. O `bool` diz se algum caractere
-/// **de verdade** (não espaço de controle) foi trocado por `?`, com o primeiro deles.
-pub(super) fn para_win_ansi(texto: &str) -> (Vec<u8>, Option<char>) {
-    let mut bytes = Vec::with_capacity(texto.len());
+/// **de verdade** (não espaço de controle) foi trocado por `?`, com o primeiro deles. Só as
+/// primeiras `maximo` letras entram (o mesmo teto do texto visível, para o texto invisível não
+/// passar do que se desenha).
+pub(super) fn para_win_ansi(texto: &str, maximo: usize) -> (Vec<u8>, Option<char>) {
+    let mut bytes = Vec::with_capacity(texto.len().min(maximo));
     let mut trocado = None;
-    for c in texto.chars() {
+    for c in texto.chars().take(maximo) {
         if let Some(b) = byte_win_ansi(c) {
             bytes.push(b);
         } else if matches!(c, '\t' | '\n' | '\r' | '\u{0B}' | '\u{0C}') {
@@ -75,9 +77,22 @@ pub(super) fn para_win_ansi(texto: &str) -> (Vec<u8>, Option<char>) {
     (bytes, trocado)
 }
 
-/// A largura natural da linha (milésimos do corpo).
-pub(super) fn largura_da_linha(bytes: &[u8]) -> u32 {
-    bytes.iter().map(|&b| largura_do_byte(b)).sum()
+/// A largura natural da linha (milésimos do corpo). A soma é em `u64`: um texto de milhões de
+/// letras não estoura.
+pub(super) fn largura_da_linha(bytes: &[u8]) -> u64 {
+    bytes.iter().map(|&b| u64::from(largura_do_byte(b))).sum()
+}
+
+/// O texto sem os espaços das duas pontas. A tinta do trecho (e a largura que o `Tz` leva a ela)
+/// começa na primeira letra com tinta e termina na última: os espaços das pontas não têm tinta,
+/// e deixá-los na linha invisível deslocaria a seleção.
+pub(super) fn sem_espacos_das_pontas(bytes: &[u8]) -> &[u8] {
+    let inicio = bytes.iter().position(|&b| b != b' ').unwrap_or(bytes.len());
+    let fim = bytes
+        .iter()
+        .rposition(|&b| b != b' ')
+        .map_or(inicio, |i| i + 1);
+    &bytes[inicio..fim]
 }
 
 #[cfg(test)]
@@ -109,7 +124,7 @@ mod testes {
 
     #[test]
     fn acentos_viram_bytes_da_win_ansi() {
-        let (b, t) = para_win_ansi("Coração ºé Ø 5±1°");
+        let (b, t) = para_win_ansi("Coração ºé Ø 5±1°", 100);
         assert_eq!(t, None);
         assert_eq!(
             b,
@@ -120,10 +135,10 @@ mod testes {
 
     #[test]
     fn o_que_nao_existe_vira_interrogacao_e_informa() {
-        let (b, t) = para_win_ansi("a→b\tc\n");
+        let (b, t) = para_win_ansi("a→b\tc\n", 100);
         assert_eq!(b, b"a?b c ".to_vec());
         assert_eq!(t, Some('→'));
-        let (b, t) = para_win_ansi("a\tb");
+        let (b, t) = para_win_ansi("a\tb", 100);
         assert_eq!((b, t), (b"a b".to_vec(), None));
     }
 
@@ -131,5 +146,28 @@ mod testes {
     fn largura_da_linha_soma() {
         assert_eq!(largura_da_linha(b"Aim"), 667 + 222 + 833);
         assert_eq!(largura_da_linha(b""), 0);
+    }
+
+    #[test]
+    fn largura_da_linha_nao_estoura_com_texto_enorme() {
+        // 4,3 milhões de `@` (1015 cada) passam de `u32::MAX` milésimos.
+        let bytes = vec![b'@'; 4_300_000];
+        assert_eq!(largura_da_linha(&bytes), 4_300_000 * 1015);
+        assert!(largura_da_linha(&bytes) > u64::from(u32::MAX));
+    }
+
+    #[test]
+    fn so_as_primeiras_letras_entram() {
+        let (b, _) = para_win_ansi("abcdef", 3);
+        assert_eq!(b, b"abc");
+    }
+
+    #[test]
+    fn espacos_das_pontas_saem() {
+        assert_eq!(sem_espacos_das_pontas(b"  com espaco  "), b"com espaco");
+        assert_eq!(sem_espacos_das_pontas(b"ab"), b"ab");
+        assert_eq!(sem_espacos_das_pontas(b"   "), b"");
+        assert_eq!(sem_espacos_das_pontas(b""), b"");
+        assert_eq!(sem_espacos_das_pontas(b" a b "), b"a b");
     }
 }

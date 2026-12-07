@@ -211,9 +211,18 @@ fn bytes_do_pdf_iguais_ao_ouro() {
 
 #[test]
 fn o_conteudo_do_ouro_acompanha_o_pdf() {
-    let esperado = std::fs::read(caminho_do_ouro("prancha_ouro.conteudo.txt"));
-    if let Ok(esperado) = esperado {
-        let d = Documento::ler(&gerar());
-        assert_eq!(d.paginas[0].conteudo, esperado);
+    // Falta do arquivo é falha (como no teste dos bytes), não teste que passa calado. Ao regravar
+    // o ouro, o outro teste cria este arquivo; rode os dois juntos.
+    let caminho = caminho_do_ouro("prancha_ouro.conteudo.txt");
+    if std::env::var_os("CAD2D_REGRAVAR_OURO").is_some() && !caminho.exists() {
+        return;
     }
+    let esperado = std::fs::read(&caminho).unwrap_or_else(|e| {
+        panic!(
+            "falta o conteúdo do ouro {}: {e}. Gere com CAD2D_REGRAVAR_OURO=1",
+            caminho.display()
+        )
+    });
+    let d = Documento::ler(&gerar());
+    assert_eq!(d.paginas[0].conteudo, esperado);
 }

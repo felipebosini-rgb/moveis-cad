@@ -23,16 +23,28 @@
 //!
 //! # O que vira o quê
 //!
-//! - `color`: `-1` ou `0xC3FFFFFF` (cor do objeto) vira [`CorDaPena::DoObjeto`]; `0xC2RRGGBB` (RGB)
-//!   vira [`CorDaPena::Fixa`]; `0xC3` com índice 1 a 255 vira a cor da paleta ACI (a mesma
-//!   [`rgb_do_aci`]); `0xC0` e `0xC1` (por camada, por bloco) viram "do objeto". Outro tipo é erro.
+//! - `color` e `mode_color`: o ezdxf (que o AutoCAD segue) diz que, numa cor de usuário, o
+//!   **`mode_color` guarda o RGB verdadeiro** (tipo `0xC2`), enquanto o `color` pode vir como
+//!   índice ACI (tipo `0xC3`, com um valor que **não** é o RGB). Por isso a regra é: `color` igual
+//!   a `-1` ou `0xC3FFFFFF` é "cor do objeto" (e o `mode_color` nem é olhado, como no ezdxf);
+//!   senão vale o `mode_color` se ele existe, é um inteiro de 32 bits e tem tipo conhecido, e só
+//!   sem ele vale o `color`. Cada valor é lido assim: `0xC2RRGGBB` (RGB) vira
+//!   [`CorDaPena::Fixa`]; `0xC3` com índice 1 a 255 vira a cor da paleta ACI (a mesma
+//!   [`rgb_do_aci`]); `0xC3FFFFFF` e `-1` viram "do objeto"; `0xC0` e `0xC1` (por camada, por
+//!   bloco) viram "do objeto". **Tipo desconhecido não recusa o arquivo**: se nenhum dos dois
+//!   valores tem tipo conhecido, a pena fica "do objeto" e o relatório avisa a contagem. Quando
+//!   o `mode_color` manda no lugar do `color` (os dois divergem), o relatório também avisa. Um
+//!   `color` que nem cabe em 32 bits ou não é número continua sendo erro. [CONFERIR com .ctb
+//!   real do Felipe: se o AutoCAD dele grava `color` em `0xC3` e `mode_color` em `0xC2`, e se a
+//!   regra acima acerta a cor da pena.]
 //! - `lineweight`: índice 0 é "espessura do objeto" ([`EspessuraDaPena::DoObjeto`]); outro índice
 //!   é o valor (mm) da tabela `custom_lineweight_table`, vira [`EspessuraDaPena::Mm`]. Índice fora
 //!   da tabela, ou tabela ausente quando alguma pena precisa dela, é erro.
-//! - `screen`: de 0 a 100 vira a intensidade. Com `color_policy` sem o bit 1 (retícula desligada,
-//!   "dithering" no AutoCAD) a retícula é ignorada e a intensidade fica 100, e isso entra no
-//!   relatório. [CONFERIR: o bit do `color_policy` e o efeito; sem `color_policy` vale a retícula.]
-//! - O que **não** é lido, e vai para [`RelatorioDaLeitura::ignorados`]: `mode_color`, números de
+//! - `screen`: de 0 a 100 vira a intensidade. Com `color_policy` sem o **bit 0** (valor 1,
+//!   `DITHERING_ON` no ezdxf; o bit 1, valor 2, é `GRAYSCALE_ON`, tons de cinza) a retícula é
+//!   ignorada, porque no AutoCAD ela depende do *dithering*, e a intensidade fica 100; isso entra
+//!   no relatório. [CONFERIR: o efeito no AutoCAD; sem `color_policy` vale a retícula.]
+//! - O que **não** é lido, e vai para [`RelatorioDaLeitura::ignorados`]: números de
 //!   pena física e virtual, tipo de linha da pena, padrão de linha, preenchimento, **ponta e canto**
 //!   (a saída é sempre redonda, [`super::PONTA_REDONDA`]), tons de cinza, `scale_factor`,
 //!   `apply_factor`, a unidade de exibição das espessuras e os nomes da `aci_table`. As espessuras
@@ -54,6 +66,11 @@
 //! Windows-1252 nunca é confundido (a leitura tenta UTF-8 primeiro), mas um arquivo em ANSI cujos
 //! acentos formem, por acaso, uma sequência UTF-8 válida seria lido como UTF-8; é raro demais
 //! para tratar.]
+//!
+//! Valores com **apêndice** (`0.0076200000000 (+7.Z+"8V?S_LC )`: um número, um espaço e lixo
+//! entre parênteses, visto em arquivos reais; ezdxf, issue 1069) são lidos pelo que vem antes do
+//! primeiro espaço, com aviso no relatório. Vale para qualquer valor que não começa com aspas e
+//! termina em `)`. [CONFERIR com .ctb real: em que campo o AutoCAD grava isso.]
 //!
 //! Os tamanhos e o Adler-32 do cabeçalho só geram **aviso** no relatório quando não batem com o
 //! corpo (o ezdxf também não os confere; o zlib já tem o seu próprio Adler-32, esse sim conferido).
@@ -239,7 +256,7 @@ pub struct LeituraCtb {
 pub fn ler_ctb(bytes: &[u8], nome: &str) -> Result<LeituraCtb, ErroCtb> {
     let mut relatorio = RelatorioDaLeitura::default();
     let texto = descompactar(bytes, &mut relatorio)?;
-    let raiz = analisar(&texto)?;
+    let raiz = analisar(&texto, &mut relatorio)?;
     converter(&raiz, nome, relatorio)
 }
 
@@ -378,7 +395,18 @@ fn sem_aspas(v: &str) -> &str {
     v.trim().trim_start_matches('"').trim_end_matches('"')
 }
 
-fn analisar(texto: &str) -> Result<No, ErroCtb> {
+/// Um valor no padrão `<número> (<lixo>)`: devolve só o que vem antes do primeiro espaço. Só vale
+/// para valor que não é texto (não começa com aspas) e termina em `)`.
+fn sem_apendice(valor: &str) -> Option<&str> {
+    let v = valor.trim();
+    if v.starts_with('"') || !v.ends_with(')') {
+        return None;
+    }
+    v.find(' ').map(|i| &v[..i])
+}
+
+fn analisar(texto: &str, relatorio: &mut RelatorioDaLeitura) -> Result<No, ErroCtb> {
+    let mut apendices = 0usize;
     let mut pilha: Vec<No> = vec![No::default()];
     let mut blocos = 0usize;
     let mut linhas = 0usize;
@@ -409,9 +437,15 @@ fn analisar(texto: &str) -> Result<No, ErroCtb> {
                 return Err(ErroCtb::LinhaInvalida { linha: numero });
             }
             if let Some(atual) = pilha.last_mut() {
-                atual
-                    .pares
-                    .push((chave.to_owned(), linha[pos + 1..].to_owned()));
+                let valor = &linha[pos + 1..];
+                let valor = match sem_apendice(valor) {
+                    Some(limpo) => {
+                        apendices += 1;
+                        limpo
+                    }
+                    None => valor,
+                };
+                atual.pares.push((chave.to_owned(), valor.to_owned()));
             }
         } else if let Some(nome) = linha.strip_suffix('{') {
             let nome = nome.trim();
@@ -442,6 +476,12 @@ fn analisar(texto: &str) -> Result<No, ErroCtb> {
         return Err(ErroCtb::ChavesDesbalanceadas {
             linha: texto.lines().count(),
         });
+    }
+    if apendices > 0 {
+        relatorio.avisos.push(format!(
+            "{apendices} valor(es) com apêndice entre parênteses (padrão visto em arquivos do \
+             AutoCAD): lidos só pelo que vem antes do primeiro espaço"
+        ));
     }
     Ok(pilha.pop().unwrap_or_default())
 }
@@ -475,40 +515,88 @@ fn inteiro_ignorado(no: &No, campo: &str) -> Option<i64> {
     no.valor(campo).and_then(|v| sem_aspas(v).parse().ok())
 }
 
+/// O que um valor de cor de 32 bits diz (`color` ou `mode_color`), antes de virar [`CorDaPena`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum CorLida {
+    Objeto,
+    Rgb(u32),
+    Aci(u32),
+    PorCamadaOuBloco,
+    TipoDesconhecido,
+}
+
+/// Lê o valor de 32 bits (com ou sem sinal) de um campo de cor. `None`: não cabe em 32 bits.
+fn decodificar_cor(v: i64) -> Option<CorLida> {
+    // O arquivo grava 32 bits com sinal; aceita também o valor sem sinal.
+    if !(i64::from(i32::MIN)..=i64::from(u32::MAX)).contains(&v) {
+        return None;
+    }
+    let u = (v & 0xFFFF_FFFF) as u32;
+    let baixo = u & 0xFF_FFFF;
+    Some(match u >> 24 {
+        0xC2 => CorLida::Rgb(baixo),
+        0xC3 if baixo == 0xFF_FFFF => CorLida::Objeto,
+        0xC3 if (1..=255).contains(&baixo) => CorLida::Aci(baixo),
+        0xC3 => CorLida::Objeto,
+        0xC0 | 0xC1 => CorLida::PorCamadaOuBloco,
+        // -1 (0xFFFFFFFF) também é "cor do objeto".
+        0xFF if baixo == 0xFF_FFFF => CorLida::Objeto,
+        _ => CorLida::TipoDesconhecido,
+    })
+}
+
+/// A cor da pena, pela regra do `ezdxf` (ver a doc do módulo): `color` "do objeto" manda; senão
+/// vale o `mode_color` (o RGB verdadeiro, quando o `color` vem como ACI `0xC3`) se ele é um
+/// inteiro de 32 bits de tipo conhecido; senão, o `color`. Tipo desconhecido nos dois deixa a pena
+/// "do objeto", com aviso (não recusa o arquivo).
 fn cor_da_pena(no: &No, aci: usize, contagem: &mut Contagem) -> Result<CorDaPena, ErroCtb> {
     let Some(v) = inteiro(no, aci, "color")? else {
         return Ok(CorDaPena::DoObjeto);
     };
-    // O arquivo grava 32 bits com sinal; aceita também o valor sem sinal.
-    if !(i64::from(i32::MIN)..=i64::from(u32::MAX)).contains(&v) {
+    let Some(da_cor) = decodificar_cor(v) else {
         return Err(ErroCtb::ValorInvalido {
             aci,
             campo: "color",
             valor: v.to_string(),
         });
-    }
-    let u = (v & 0xFFFF_FFFF) as u32;
-    let baixo = u & 0xFF_FFFF;
-    match u >> 24 {
-        0xC2 => Ok(CorDaPena::Fixa(baixo)),
-        0xC3 if baixo == 0xFF_FFFF => Ok(CorDaPena::DoObjeto),
-        0xC3 if (1..=255).contains(&baixo) => {
+    };
+    // "Cor do objeto" no `color`: o ezdxf nem lê o `mode_color`.
+    let escolhida = if da_cor == CorLida::Objeto {
+        da_cor
+    } else {
+        let do_modo = no.valor("mode_color").map(|m| {
+            let lido = sem_aspas(m).parse::<i64>().ok().and_then(decodificar_cor);
+            if lido.is_none() {
+                contagem.modo_ilegivel += 1;
+            }
+            lido
+        });
+        match do_modo.flatten() {
+            Some(m) if m != CorLida::TipoDesconhecido => {
+                if m != da_cor {
+                    contagem.modo_no_lugar_do_color += 1;
+                }
+                m
+            }
+            _ => da_cor,
+        }
+    };
+    Ok(match escolhida {
+        CorLida::Objeto => CorDaPena::DoObjeto,
+        CorLida::Rgb(rgb) => CorDaPena::Fixa(rgb),
+        CorLida::Aci(i) => {
             contagem.cor_aci_fixa += 1;
-            Ok(CorDaPena::Fixa(rgb_do_aci(baixo as i32)))
+            CorDaPena::Fixa(rgb_do_aci(i as i32))
         }
-        0xC3 => Ok(CorDaPena::DoObjeto),
-        0xC0 | 0xC1 => {
+        CorLida::PorCamadaOuBloco => {
             contagem.cor_por_camada_ou_bloco += 1;
-            Ok(CorDaPena::DoObjeto)
+            CorDaPena::DoObjeto
         }
-        // -1 (0xFFFFFFFF) também é "cor do objeto".
-        0xFF if baixo == 0xFF_FFFF => Ok(CorDaPena::DoObjeto),
-        _ => Err(ErroCtb::ValorInvalido {
-            aci,
-            campo: "color",
-            valor: format!("{u:#010X}"),
-        }),
-    }
+        CorLida::TipoDesconhecido => {
+            contagem.cor_de_tipo_desconhecido += 1;
+            CorDaPena::DoObjeto
+        }
+    })
 }
 
 #[derive(Default)]
@@ -520,7 +608,9 @@ struct Contagem {
     tipo_de_linha: usize,
     preenchimento: usize,
     cinza: usize,
-    cor_do_modo: usize,
+    modo_no_lugar_do_color: usize,
+    modo_ilegivel: usize,
+    cor_de_tipo_desconhecido: usize,
     penas_fisicas: usize,
 }
 
@@ -642,9 +732,6 @@ fn converter(raiz: &No, nome: &str, mut rel: RelatorioDaLeitura) -> Result<Leitu
         if inteiro_ignorado(estilo, "fill_style").is_some_and(|v| v != 73) {
             c.preenchimento += 1;
         }
-        if estilo.valor("mode_color").is_some() {
-            c.cor_do_modo += 1;
-        }
         if inteiro_ignorado(estilo, "physical_pen_number").is_some_and(|v| v != 0)
             || inteiro_ignorado(estilo, "virtual_pen_number").is_some_and(|v| v != 0)
         {
@@ -693,7 +780,6 @@ fn registrar_ignorados(raiz: &No, c: &Contagem, rel: &mut RelatorioDaLeitura) {
     ign(c.tipo_de_linha, "tipo de linha da pena");
     ign(c.preenchimento, "estilo de preenchimento");
     ign(c.cinza, "tons de cinza");
-    ign(c.cor_do_modo, "mode_color");
     ign(c.penas_fisicas, "número de pena física ou virtual");
     ign(
         c.reticula_desligada,
@@ -706,6 +792,23 @@ fn registrar_ignorados(raiz: &No, c: &Contagem, rel: &mut RelatorioDaLeitura) {
     ign(
         c.cor_por_camada_ou_bloco,
         "cor por camada ou por bloco, lida como cor do objeto",
+    );
+    let mut aviso = |n: usize, texto: &str| {
+        if n > 0 {
+            rel.avisos.push(format!("{n} penas: {texto}"));
+        }
+    };
+    aviso(
+        c.modo_no_lugar_do_color,
+        "o mode_color (RGB verdadeiro) valeu no lugar do color, que diverge dele",
+    );
+    aviso(
+        c.modo_ilegivel,
+        "mode_color ilegível (não é número de 32 bits): valeu o color",
+    );
+    aviso(
+        c.cor_de_tipo_desconhecido,
+        "tipo de cor desconhecido no color e no mode_color: a pena ficou com a cor do objeto",
     );
     for chave in ["scale_factor", "apply_factor"] {
         if let Some(v) = raiz.valor(chave) {
@@ -896,6 +999,143 @@ mod testes {
         let l = ler_ctb(&empacotar(&texto_com(&[(0, corpo)], &["0.0"])), "T").unwrap();
         assert_eq!(l.tabela.penas[0].intensidade, 100);
         assert!(l.relatorio.ignorados.iter().any(|s| s.contains("retícula")));
+    }
+
+    /// Uma pena (índice 0) com `color`, `mode_color` (ou nenhum) e `color_policy` dados.
+    fn pena_com_modo(color: &str, mode_color: Option<&str>, politica: &str) -> String {
+        let base = pena_txt(color, "0", "100")
+            .replace("color_policy=1", &format!("color_policy={politica}"));
+        match mode_color {
+            Some(m) => base.replace(&format!("mode_color={color}"), &format!("mode_color={m}")),
+            None => base.replace(&format!("mode_color={color}\n"), ""),
+        }
+    }
+
+    fn ler_pena(color: &str, mode_color: Option<&str>) -> LeituraCtb {
+        let t = texto_com(&[(0, pena_com_modo(color, mode_color, "1"))], &["0.0"]);
+        ler_ctb(&empacotar(&t), "T").unwrap()
+    }
+
+    #[test]
+    fn mode_color_e_o_rgb_real_quando_o_color_vem_como_aci() {
+        // [I2 da revisão do PR 46] `color` 0xC30000FA (ACI 250, não é RGB) e `mode_color` 0xC2FF8000:
+        // a cor é a laranja do `mode_color`, e o relatório avisa que ele mandou.
+        let color = i64::from(0xC300_00FAu32 as i32).to_string();
+        let modo = i64::from(0xC2FF_8000u32 as i32).to_string();
+        let l = ler_pena(&color, Some(&modo));
+        assert_eq!(l.tabela.penas[0].cor, CorDaPena::Fixa(0xFF8000));
+        let avisos = l.relatorio.avisos.join("\n");
+        assert!(
+            avisos.contains("mode_color") && avisos.contains("no lugar do color"),
+            "{avisos}"
+        );
+        assert!(
+            !l.relatorio
+                .ignorados
+                .iter()
+                .any(|i| i.contains("mode_color"))
+        );
+        // O ACI fixo do `color` não foi usado: não entra na contagem de "ACI convertido".
+        assert!(!l.relatorio.ignorados.iter().any(|i| i.contains("ACI")));
+    }
+
+    #[test]
+    fn mode_color_igual_ao_color_ausente_ou_ruim_nao_muda_nada() {
+        let c2 = i64::from(0xC2FF_8000u32 as i32).to_string();
+        // Iguais: sem aviso.
+        let l = ler_pena(&c2, Some(&c2));
+        assert_eq!(l.tabela.penas[0].cor, CorDaPena::Fixa(0xFF8000));
+        assert!(l.relatorio.avisos.is_empty(), "{:?}", l.relatorio);
+        // Sem `mode_color`: vale o `color`.
+        let l = ler_pena(&c2, None);
+        assert_eq!(l.tabela.penas[0].cor, CorDaPena::Fixa(0xFF8000));
+        assert!(l.relatorio.avisos.is_empty());
+        // `mode_color` ilegível (texto, fora de 32 bits) ou de tipo desconhecido: vale o `color`.
+        for ruim in ["abc", "99999999999", "305419896"] {
+            let l = ler_pena(&c2, Some(ruim));
+            assert_eq!(l.tabela.penas[0].cor, CorDaPena::Fixa(0xFF8000), "{ruim}");
+        }
+        let l = ler_pena(&c2, Some("abc"));
+        assert!(l.relatorio.avisos.join("\n").contains("ilegível"));
+        // `color` "do objeto": o `mode_color` nem é olhado.
+        let l = ler_pena("-1006632961", Some(&c2));
+        assert_eq!(l.tabela.penas[0].cor, CorDaPena::DoObjeto);
+        assert!(l.relatorio.avisos.is_empty());
+    }
+
+    #[test]
+    fn tipo_de_cor_desconhecido_nao_recusa_o_arquivo() {
+        // [M5] 0xFF000000 e 0x12345678: a pena cai em "cor do objeto" e o relatório avisa; as outras
+        // penas do arquivo são lidas.
+        let linhas = vec![
+            (0, pena_txt("-16777216", "0", "100")),
+            (1, pena_txt("305419896", "0", "100")),
+            (
+                2,
+                pena_txt(&i64::from(0xC2FF_8000u32 as i32).to_string(), "0", "100"),
+            ),
+        ];
+        let l = ler_ctb(&empacotar(&texto_com(&linhas, &["0.0"])), "T").expect("lê");
+        assert_eq!(l.tabela.penas[0].cor, CorDaPena::DoObjeto);
+        assert_eq!(l.tabela.penas[1].cor, CorDaPena::DoObjeto);
+        assert_eq!(l.tabela.penas[2].cor, CorDaPena::Fixa(0xFF8000));
+        let avisos = l.relatorio.avisos.join("\n");
+        assert!(
+            avisos.contains("2 penas") && avisos.contains("tipo de cor desconhecido"),
+            "{avisos}"
+        );
+        // Com o `mode_color` de tipo conhecido, ele resolve a pena.
+        let modo = i64::from(0xC2FF_8000u32 as i32).to_string();
+        let l = ler_pena("-16777216", Some(&modo));
+        assert_eq!(l.tabela.penas[0].cor, CorDaPena::Fixa(0xFF8000));
+    }
+
+    #[test]
+    fn valor_com_apendice_e_lido_com_aviso() {
+        // [M6] `0.0076200000000 (+7.Z+"8V?S_LC )` (ezdxf, issue 1069) na tabela de espessuras e em
+        // campos inteiros.
+        let apendice = "(+7.Z+\"8V?S_LC )";
+        let corpo = pena_txt("-1", "1", "50")
+            .replace("screen=50", &format!("screen=50 {apendice}"))
+            .replace("lineweight=1", &format!("lineweight=1 {apendice}"));
+        let t = texto_com(
+            &[(0, corpo)],
+            &["0.0", &format!("0.0076200000000 {apendice}")],
+        );
+        let l = ler_ctb(&empacotar(&t), "T").expect("lê");
+        assert_eq!(l.tabela.penas[0].espessura, EspessuraDaPena::Mm(0.00762));
+        assert_eq!(l.tabela.penas[0].intensidade, 50);
+        let avisos = l.relatorio.avisos.join("\n");
+        assert!(avisos.contains("3 valor(es) com apêndice"), "{avisos}");
+        // Texto entre aspas que termina em `)` não é apêndice.
+        let t = texto_com(&[(0, pena_txt("-1", "0", "100"))], &["0.0"]).replace(
+            "description=\"Teste",
+            "description=\"Teste (com parênteses)",
+        );
+        let l = ler_ctb(&empacotar(&t), "T").unwrap();
+        assert_eq!(l.tabela.descricao, "Teste (com parênteses)");
+        assert!(l.relatorio.avisos.is_empty());
+        // Lixo que continua não sendo número depois do corte continua sendo erro.
+        let t = texto_com(&[(0, pena_txt("-1", "0", "100"))], &["0.0", "abc (x)"]);
+        assert!(matches!(
+            ler_ctb(&empacotar(&t), "T").unwrap_err(),
+            ErroCtb::EspessuraInvalida { indice: 1, .. }
+        ));
+    }
+
+    #[test]
+    fn so_o_bit_0_do_color_policy_liga_a_reticula() {
+        // `DITHERING_ON` = 1 (bit 0); `GRAYSCALE_ON` = 2 (bit 1) não tem a ver com a retícula.
+        for (politica, vale) in [("0", false), ("1", true), ("2", false), ("3", true)] {
+            let corpo =
+                pena_com_modo("-1006632961", None, politica).replace("screen=100", "screen=40");
+            let l = ler_ctb(&empacotar(&texto_com(&[(0, corpo)], &["0.0"])), "T").unwrap();
+            let esperado = if vale { 40 } else { 100 };
+            assert_eq!(
+                l.tabela.penas[0].intensidade, esperado,
+                "color_policy={politica}"
+            );
+        }
     }
 
     #[test]
@@ -1121,7 +1361,7 @@ mod testes {
                 "{s}"
             );
         }
-        for c in ["abc", "NaN", "4294967296", "-2147483649", "305419896"] {
+        for c in ["abc", "NaN", "4294967296", "-2147483649"] {
             assert!(
                 matches!(
                     ruim(c, "0", "100", &["0.0"]),

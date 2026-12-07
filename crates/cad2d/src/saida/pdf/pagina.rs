@@ -39,10 +39,15 @@
 //!
 //! Nada que não seja número finito chega ao arquivo. Primitiva com coordenada não finita ou
 //! além de ±1 000 000 mm (1 km no papel), arco de raio zero ou recorte inválido (não finito, ou
-//! sem área) é descartada, e a página avisa **uma vez** com a contagem. Os números saem com
+//! sem área: `min >= max` em algum eixo) é descartada, e a página avisa **uma vez** com a
+//! contagem. Os ângulos de um arco são levados a 0..360° antes da conta (ângulos finitos e
+//! enormes, como `-1e308` e `1e308`, não viram `NaN`). Por defesa, **todo** número que vai ao
+//! conteúdo passa por [`seguro`]: o que ainda assim não fosse finito sai como `0` e a página
+//! avisa a contagem (nunca `NaN` nem `inf` no arquivo). Os números saem com
 //! 0,001 pt (0,00035 mm) de resolução nas coordenadas, 0,0001 pt na espessura e 0,00001 nos
 //! elementos das matrizes de texto, sempre em notação decimal (nunca `1e-5`).
 
+use std::cell::Cell;
 use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 
@@ -53,10 +58,11 @@ use pdf_writer::{Content, Name, Str};
 use super::camadas::Camadas;
 use super::curvas::{bezieres_do_arco, pedacos_do_arco};
 use super::glifos::Glifos;
-use super::texto::{ALTURA_DA_MAIUSCULA, largura_da_linha, para_win_ansi};
+use super::texto::{ALTURA_DA_MAIUSCULA, largura_da_linha, para_win_ansi, sem_espacos_das_pontas};
 use super::{LIMITE_DE_COORDENADA_MM, NOME_DA_FONTE, PONTOS_POR_MM};
 use crate::exibicao::{
-    CorExibicao, FormaPrimitiva, Primitiva, Recorte, TextoDesenhado, disposicao_do_texto,
+    CorExibicao, FormaPrimitiva, MAXIMO_DE_LETRAS, Primitiva, Recorte, TextoDesenhado,
+    disposicao_do_texto,
 };
 use crate::penas::{CANTO_REDONDO, PONTA_REDONDA, TabelaDePenas, TracoDeSaida};
 use crate::prancha::ExibicaoDaPrancha;
@@ -85,6 +91,7 @@ pub(super) fn gerar(
     camadas: &mut Camadas,
     glifos: &mut Glifos,
 ) -> PaginaGerada {
+    NUMEROS_TROCADOS.with(|c| c.set(0));
     let mut g = Gerador {
         c: Content::new(),
         tabela,
@@ -168,23 +175,41 @@ struct Gerador<'a> {
 // Números
 // ---------------------------------------------------------------------------------------
 
+thread_local! {
+    /// Quantos números não finitos [`seguro`] trocou por 0 na página que está sendo gerada.
+    static NUMEROS_TROCADOS: Cell<usize> = const { Cell::new(0) };
+}
+
+/// O guarda central dos números do conteúdo: todo número que chega ao arquivo passa por aqui.
+/// Um valor que não é finito (ou que estoura o `f32`) sai como `0` e entra na contagem que a
+/// página avisa (o `pdf-writer` gravaria `NaN` ou `inf` literalmente, e o PDF ficaria inválido).
+fn seguro(x: f64) -> f32 {
+    let v = x as f32;
+    if v.is_finite() {
+        v
+    } else {
+        NUMEROS_TROCADOS.with(|c| c.set(c.get() + 1));
+        0.0
+    }
+}
+
 /// mm de papel em pontos, com 0,001 pt de resolução.
 fn coord(mm: f64) -> f32 {
-    ((mm * PONTOS_POR_MM * 1000.0).round() / 1000.0) as f32
+    seguro((mm * PONTOS_POR_MM * 1000.0).round() / 1000.0)
 }
 
 /// Um elemento de matriz (de -1 a 1) com 5 casas.
 fn cinco_casas(x: f64) -> f32 {
-    ((x * 1e5).round() / 1e5) as f32
+    seguro((x * 1e5).round() / 1e5)
 }
 
 fn tres_casas(x: f64) -> f32 {
-    ((x * 1e3).round() / 1e3) as f32
+    seguro((x * 1e3).round() / 1e3)
 }
 
 /// Um canal de cor (0 a 255) em 0 a 1, com 3 casas (erro menor que 0,13 de um nível).
 fn canal(c: u32) -> f32 {
-    ((f64::from(c) / 255.0 * 1000.0).round() / 1000.0) as f32
+    seguro((f64::from(c) / 255.0 * 1000.0).round() / 1000.0)
 }
 
 fn finito_no_limite(x: f64) -> bool {
@@ -201,7 +226,7 @@ fn par(p: Ponto2D) -> (f32, f32) {
 
 /// O recorte pode ser aplicado? (Números finitos, com área.)
 fn recorte_serve(r: &Recorte) -> bool {
-    if !(ponto_ok(r.min) && ponto_ok(r.max)) || r.min.x > r.max.x || r.min.y > r.max.y {
+    if !(ponto_ok(r.min) && ponto_ok(r.max)) || r.min.x >= r.max.x || r.min.y >= r.max.y {
         return false;
     }
     match &r.poligono {
@@ -280,20 +305,25 @@ impl Gerador<'_> {
             return;
         }
         // O mesmo percurso do `Desenho`: do início ao fim no sentido anti-horário; início igual
-        // ao fim é a volta inteira.
+        // ao fim é a volta inteira. Os ângulos entram em 0..360° antes da subtração: com
+        // `-1e308` e `1e308` a diferença estouraria para `inf` e a conta viraria `NaN`.
+        let inicio_graus = angulo_inicio.rem_euclid(360.0);
         let varre_graus = if circulo {
             360.0
         } else {
-            let v = angulo_fim - angulo_inicio;
-            let v = v - 360.0 * (v / 360.0).floor();
+            let v = (angulo_fim.rem_euclid(360.0) - inicio_graus).rem_euclid(360.0);
             if v == 0.0 { 360.0 } else { v }
         };
+        if !(inicio_graus.is_finite() && varre_graus.is_finite()) {
+            self.invalidas += 1;
+            return;
+        }
         let varre = varre_graus.to_radians();
         let n = pedacos_do_arco(raio, varre);
         let (inicio, curvas) = bezieres_do_arco(
             (centro.x, centro.y),
             raio,
-            angulo_inicio.to_radians(),
+            inicio_graus.to_radians(),
             varre,
             n,
         );
@@ -342,6 +372,11 @@ impl Gerador<'_> {
             && t.rotacao.is_finite())
         {
             self.invalidas += 1;
+            return;
+        }
+        // Largura zero (ou negativa): a matriz do trecho seria singular e não há tinta para ver
+        // nem para buscar; a tela também não desenha nada.
+        if t.largura <= 0.0 {
             return;
         }
         let Some(traco) = self.abrir(p) else { return };
@@ -401,18 +436,20 @@ impl Gerador<'_> {
     /// A linha de texto invisível por cima das letras (ver [`super::texto`]).
     #[allow(clippy::neg_cmp_op_on_partial_ord)] // `!(x >= y)` vale também para NaN, de propósito
     fn texto_invisivel(&mut self, t: &TextoDesenhado) {
-        let (bytes, trocado) = para_win_ansi(&t.texto);
+        let (bytes, trocado) = para_win_ansi(&t.texto, MAXIMO_DE_LETRAS);
         if let Some(c) = trocado {
             self.caractere_trocado.get_or_insert(c);
         }
-        if bytes.iter().all(|&b| b == b' ') {
+        // Sem os espaços das pontas: a tinta (e o `Tz`) começa na primeira letra com tinta.
+        let bytes = sem_espacos_das_pontas(&bytes);
+        if bytes.is_empty() {
             return;
         }
         let tamanho = t.altura * PONTOS_POR_MM / ALTURA_DA_MAIUSCULA;
         if !(tamanho >= 0.01) {
             return;
         }
-        let natural = f64::from(largura_da_linha(&bytes)) * tamanho / 1000.0;
+        let natural = largura_da_linha(bytes) as f64 * tamanho / 1000.0;
         let alvo = t.largura * PONTOS_POR_MM;
         let tz = if natural > 0.0 && alvo > 0.0 {
             (alvo / natural * 100.0).clamp(1.0, 20_000.0)
@@ -426,7 +463,7 @@ impl Gerador<'_> {
         self.c.set_text_rendering_mode(TextRenderingMode::Invisible);
         self.c.set_font(Name(NOME_DA_FONTE), tres_casas(tamanho));
         self.c
-            .set_horizontal_scaling(((tz * 100.0).round() / 100.0) as f32);
+            .set_horizontal_scaling(seguro((tz * 100.0).round() / 100.0));
         self.c.set_text_matrix([
             cinco_casas(co),
             cinco_casas(si),
@@ -435,7 +472,7 @@ impl Gerador<'_> {
             x,
             y,
         ]);
-        self.c.show(Str(&bytes));
+        self.c.show(Str(bytes));
         self.c.end_text();
     }
 
@@ -591,7 +628,7 @@ impl Gerador<'_> {
                 self.estado.traco = Some(rgb);
             }
             if self.estado.largura != Some(largura) {
-                self.c.set_line_width((largura as f64 / 10_000.0) as f32);
+                self.c.set_line_width(seguro(largura as f64 / 10_000.0));
                 self.estado.largura = Some(largura);
             }
             self.lote = Some(Lote {
@@ -641,6 +678,13 @@ impl Gerador<'_> {
                 self.recortes_invalidos
             ));
         }
+        let trocados = NUMEROS_TROCADOS.with(Cell::take);
+        if trocados > 0 {
+            avisos.push(format!(
+                "{trocados} número(s) não finito(s) trocado(s) por 0 no conteúdo da página \
+                 (defesa; a geometria dessa parte pode estar errada)."
+            ));
+        }
         PaginaGerada {
             conteudo: self.c.finish().to_vec(),
             camadas: self.usadas,
@@ -663,4 +707,37 @@ fn separar_aneis<'a>(pontos: &'a [Ponto2D], inicio: &[usize]) -> Vec<&'a [Ponto2
         }
     }
     r
+}
+
+#[cfg(test)]
+mod testes {
+    use super::*;
+
+    #[test]
+    fn o_guarda_central_troca_numero_nao_finito_por_zero_e_conta() {
+        NUMEROS_TROCADOS.with(|c| c.set(0));
+        assert_eq!(coord(f64::NAN), 0.0);
+        assert_eq!(coord(f64::INFINITY), 0.0);
+        assert_eq!(cinco_casas(f64::NEG_INFINITY), 0.0);
+        assert_eq!(tres_casas(f64::NAN), 0.0);
+        // Estoura o `f32` sem ser `inf` em `f64`.
+        assert_eq!(seguro(1e300), 0.0);
+        assert_eq!(NUMEROS_TROCADOS.with(Cell::take), 5);
+        // Número comum passa, sem contar.
+        assert_eq!(coord(10.0), 28.346);
+        assert_eq!(NUMEROS_TROCADOS.with(Cell::take), 0);
+    }
+
+    #[test]
+    fn recorte_com_min_igual_a_max_nao_serve() {
+        let r = |a: (f64, f64), b: (f64, f64)| Recorte {
+            min: Ponto2D::novo(a.0, a.1),
+            max: Ponto2D::novo(b.0, b.1),
+            poligono: None,
+        };
+        assert!(recorte_serve(&r((0.0, 0.0), (1.0, 1.0))));
+        assert!(!recorte_serve(&r((1.0, 0.0), (1.0, 1.0))));
+        assert!(!recorte_serve(&r((0.0, 1.0), (1.0, 1.0))));
+        assert!(!recorte_serve(&r((2.0, 0.0), (1.0, 1.0))));
+    }
 }

@@ -31,7 +31,7 @@ pub const TETO_DE_SAIDA: usize = 1_000_000;
 /// não são desenhadas, com aviso.
 pub const TETO_DE_PONTOS_DE_TEXTO: usize = 200_000;
 /// Máximo de letras de um trecho de texto.
-const MAXIMO_DE_LETRAS: usize = 10_000;
+pub(crate) const MAXIMO_DE_LETRAS: usize = 10_000;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct SegmentoDesenhado {

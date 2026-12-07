@@ -592,7 +592,8 @@ fn conversao_real_3_para_4_acrescenta_as_tabelas_e_so_isso() {
 
 #[test]
 fn conversao_real_3_para_4_falha_sem_mexer_em_nada() {
-    let casos: Vec<(&str, Box<dyn Fn(&mut DadosJson)>, &str)> = vec![
+    type Estraga = Box<dyn Fn(&mut DadosJson)>;
+    let casos: Vec<(&str, Estraga, &str)> = vec![
         (
             "sem meta",
             Box::new(|d| {

@@ -104,9 +104,11 @@ fn campos_novos_so_aparecem_quando_usados() {
     let j = serde_json::to_value(Janela::default()).unwrap();
     assert!(j.get("vista").is_none());
     assert!(j.get("travada").is_none());
-    let mut com = Janela::default();
-    com.vista = Some(id(1));
-    com.travada = true;
+    let com = Janela {
+        vista: Some(id(1)),
+        travada: true,
+        ..Janela::default()
+    };
     let j = serde_json::to_value(&com).unwrap();
     assert!(j["vista"].is_string());
     assert_eq!(j["travada"], true);

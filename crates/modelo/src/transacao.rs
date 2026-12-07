@@ -383,7 +383,7 @@ impl Tx<'_> {
     pub fn alterar_meta<R>(&mut self, f: impl FnOnce(&mut Meta) -> R) -> R {
         let chave = (crate::objeto::NomeTabela::Meta, uuid::Uuid::nil());
         if self.tocados.insert(chave) {
-            let meta = self.projeto.dados.meta.clone();
+            let meta = Box::new(self.projeto.dados.meta.clone());
             self.diario.push(Alteracao::Meta {
                 antes: meta.clone(),
                 depois: meta,

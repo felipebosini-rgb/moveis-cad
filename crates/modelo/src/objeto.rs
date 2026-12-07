@@ -113,7 +113,10 @@ macro_rules! tabelas {
         #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
         #[serde(tag = "tabela", rename_all = "snake_case")]
         pub enum Alteracao {
-            Meta { antes: Meta, depois: Meta },
+            Meta {
+                antes: Box<Meta>,
+                depois: Box<Meta>,
+            },
             /// O que mudou num desenho 2D que continua existindo.
             DiferencaDesenho(Box<AlteracaoDesenho>),
             $( $variante(Box<Entrada<$tipo>>), )*
@@ -211,7 +214,7 @@ macro_rules! tabelas {
             /// Volta o objeto ao "antes" nos dados.
             pub(crate) fn restaurar_antes(&self, d: &mut Dados) {
                 match self {
-                    Alteracao::Meta { antes, .. } => d.meta = antes.clone(),
+                    Alteracao::Meta { antes, .. } => d.meta = (**antes).clone(),
                     Alteracao::DiferencaDesenho(a) => {
                         if let Some(desenho) = d.desenhos.obter_mut(a.id) {
                             a.aplicar(desenho, false);
@@ -224,7 +227,7 @@ macro_rules! tabelas {
             /// Copia o estado atual do objeto para o "depois".
             pub(crate) fn preencher_depois(&mut self, d: &Dados) {
                 match self {
-                    Alteracao::Meta { depois, .. } => *depois = d.meta.clone(),
+                    Alteracao::Meta { depois, .. } => *depois = Box::new(d.meta.clone()),
                     // A diferença já nasce completa (ver `Tx`).
                     Alteracao::DiferencaDesenho(_) => {}
                     $( Alteracao::$variante(e) => e.preencher_depois(d), )*
@@ -235,12 +238,12 @@ macro_rules! tabelas {
             pub(crate) fn aplicar(&self, tx: &mut Tx<'_>) -> Result<(), Erro> {
                 match self {
                     Alteracao::Meta { antes, depois } => {
-                        if tx.projeto().meta() != antes {
+                        if tx.projeto().meta() != &**antes {
                             return Err(Erro::RegistroNaoConfere {
                                 objeto: IdQualquer::meta(),
                             });
                         }
-                        let depois = depois.clone();
+                        let depois = (**depois).clone();
                         tx.alterar_meta(|m| *m = depois);
                         Ok(())
                     }

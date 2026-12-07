@@ -1010,7 +1010,8 @@ fn json_hostil_e_recusado_sem_panico() {
     let corte = format!("{}", id::<DefinicaoDeVista>(VISTA_CORTE));
     abrir(base_json()).expect("a base abre");
 
-    let mutacoes: Vec<(&str, Box<dyn Fn(&mut serde_json::Value)>)> = vec![
+    type Muda = Box<dyn Fn(&mut serde_json::Value)>;
+    let mutacoes: Vec<(&str, Muda)> = vec![
         (
             "escala zero",
             Box::new({

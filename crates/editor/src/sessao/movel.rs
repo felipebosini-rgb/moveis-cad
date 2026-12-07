@@ -28,13 +28,6 @@ use crate::selecao::Item;
 /// Folga entre a obra existente e o móvel inserido, em mm.
 const FOLGA_DA_INSERCAO: f64 = 100.0;
 
-/// A corrediça do módulo com gavetas: a que o projeto já tem ou a do catálogo (a copiar).
-#[derive(Clone, Copy)]
-enum CorredicaEscolhida<'a> {
-    DoProjeto(Id<ItemFerragem>),
-    DoCatalogo(&'a ItemFerragem),
-}
-
 /// A receita de fábrica do ponto de partida. `corredica` é obrigatória nos pontos de partida com
 /// gavetas (`PontoDePartida::usa_corredica`).
 fn receita_do_ponto(
@@ -205,6 +198,16 @@ impl Sessao {
             Item::Decoracao(d) => self.projeto.malhas().contem(d),
         });
         Ok(ResultadoDaEdicao { resumo })
+    }
+
+    /// A corrediça telescópica que o projeto já tem (a que o botão "Gaveteiro" do painel usa):
+    /// o diálogo de inserir a deixa marcada. `None` se o projeto ainda não copiou nenhuma.
+    pub fn corredica_do_projeto(&self) -> Option<&ItemFerragem> {
+        self.projeto
+            .itens_ferragem()
+            .iter()
+            .map(|(_, i)| i)
+            .find(|i| matches!(&i.regra, RegraFuracao::CorredicaTelescopica(_)))
     }
 
     /// Os limites das medidas da caixa da receita (as chapas dela, no projeto): `None` se o
@@ -579,30 +582,21 @@ impl Sessao {
         })?
         .filter(|_| pedido.partida == PontoDePartida::AereoBasculante);
 
-        // A mesma regra do botão "Gaveteiro" do painel: a corrediça telescópica que o projeto já
-        // tem; na falta dela, a primeira do catálogo.
+        // A corrediça das gavetas é escolhida no diálogo (decisão F1) e é obrigatória nos
+        // módulos com gaveteiro; nos outros o campo é ignorado (não copia item sem uso).
         let corredica = if pedido.partida.usa_corredica() {
-            let do_projeto = self
-                .projeto
-                .itens_ferragem()
-                .iter()
-                .find(|(_, i)| matches!(&i.regra, RegraFuracao::CorredicaTelescopica(_)))
-                .map(|(id, _)| id);
-            Some(match do_projeto {
-                Some(id) => CorredicaEscolhida::DoProjeto(id),
-                None => CorredicaEscolhida::DoCatalogo(
-                    catalogo
-                        .itens
-                        .iter()
-                        .find(|i| matches!(&i.regra, RegraFuracao::CorredicaTelescopica(_)))
-                        .ok_or_else(|| {
-                            ErroEdicao::Catalogo(
-                                "cadastre uma corrediça telescópica para inserir este módulo"
-                                    .into(),
-                            )
-                        })?,
-                ),
-            })
+            Some(
+                ferragem(&pedido.corredica, "corrediça", |r| {
+                    matches!(r, RegraFuracao::CorredicaTelescopica(_))
+                })?
+                .ok_or_else(|| {
+                    ErroEdicao::Catalogo(
+                        "escolha uma corrediça telescópica para inserir este módulo; cadastre \
+                         uma no catálogo se não há"
+                            .into(),
+                    )
+                })?,
+            )
         } else {
             None
         };
@@ -690,12 +684,9 @@ impl Sessao {
                     puxador: puxador.as_ref().map(|i| copiar_item(tx, i)),
                     pistao: pistao.as_ref().map(|i| copiar_item(tx, i)),
                 };
-                let mut corredica = |tx: &mut modelo::Tx<'_>| match corredica {
-                    Some(CorredicaEscolhida::DoProjeto(id)) => Some(id),
-                    Some(CorredicaEscolhida::DoCatalogo(i)) => Some(copiar_item(tx, i)),
-                    None => None,
-                };
-                let mut receita = receita_do_ponto(partida, &m, &f, corredica(tx));
+                // O item que o projeto já copiou é reaproveitado, não duplicado.
+                let corredica = corredica.as_ref().map(|i| copiar_item(tx, i));
+                let mut receita = receita_do_ponto(partida, &m, &f, corredica);
                 if let Some(largura) = largura {
                     receita.caixa.largura = largura;
                 }

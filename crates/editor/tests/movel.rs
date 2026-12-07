@@ -101,6 +101,7 @@ fn pedido(partida: PontoDePartida) -> PedidoDeInsercao {
         dobradica: Some("DOB-35".into()),
         puxador: Some("PUX-128".into()),
         pistao: Some("PIS-80".into()),
+        corredica: Some("COR-45".into()),
     }
 }
 
@@ -2095,34 +2096,130 @@ fn corredica_do_movel(s: &Sessao, m: Id<Movel>) -> String {
     s.projeto().obter(id).unwrap().codigo.clone()
 }
 
+/// Quantos itens de corrediça telescópica o projeto tem copiados.
+fn corredicas_no_projeto(s: &Sessao) -> usize {
+    s.projeto()
+        .itens_ferragem()
+        .iter()
+        .filter(|(_, i)| matches!(i.regra, RegraFuracao::CorredicaTelescopica(_)))
+        .count()
+}
+
 #[test]
-fn a_insercao_usa_a_corredica_que_o_projeto_ja_tem_senao_a_primeira_do_catalogo() {
+fn a_insercao_usa_a_corredica_escolhida_no_pedido() {
     let mut c = catalogo();
     c.itens
         .insert(0, item("COR-BARATA", RegraFuracao::corredica_telescopica()));
 
-    // Projeto sem corrediça: a primeira do catálogo.
-    let mut s = Sessao::nova();
-    let m = s
-        .inserir_movel_de_partida(&pedido(PontoDePartida::Gaveteiro), &c)
-        .unwrap();
-    assert_eq!(corredica_do_movel(&s, m), "COR-BARATA");
+    // A escolhida vale, seja a primeira do catálogo ou não, nos dois módulos com gavetas.
+    for partida in [PontoDePartida::Gaveteiro, PontoDePartida::BalcaoMisto] {
+        for codigo in ["COR-BARATA", "COR-45"] {
+            let mut s = Sessao::nova();
+            let mut p = pedido(partida);
+            p.corredica = Some(codigo.into());
+            let m = s.inserir_movel_de_partida(&p, &c).unwrap();
+            assert_eq!(corredica_do_movel(&s, m), codigo, "{partida:?}");
+            assert_eq!(corredicas_no_projeto(&s), 1);
+            s.projeto().validar().unwrap();
+        }
+    }
+}
 
-    // Projeto que já usa a COR-45 (por exemplo, posta pelo botão "Gaveteiro"): a mesma regra
-    // do botão, a do projeto, sem copiar outra corrediça.
+#[test]
+fn a_corredica_do_projeto_e_a_que_o_dialogo_oferece_e_nao_se_duplica() {
+    let mut c = catalogo();
+    c.itens
+        .insert(0, item("COR-BARATA", RegraFuracao::corredica_telescopica()));
+
+    // Projeto sem corrediça: nada a oferecer.
     let mut s = Sessao::nova();
+    assert!(s.corredica_do_projeto().is_none());
+
+    // Projeto que já usa a COR-45 (copiada antes, por exemplo, por outro gaveteiro).
     s.trazer_item_do_catalogo(&c, "COR-45").unwrap();
+    assert_eq!(s.corredica_do_projeto().unwrap().codigo, "COR-45");
     let m = s
         .inserir_movel_de_partida(&pedido(PontoDePartida::BalcaoMisto), &c)
         .unwrap();
     assert_eq!(corredica_do_movel(&s, m), "COR-45");
-    let corredicas = s
-        .projeto()
-        .itens_ferragem()
-        .iter()
-        .filter(|(_, i)| matches!(i.regra, RegraFuracao::CorredicaTelescopica(_)))
-        .count();
-    assert_eq!(corredicas, 1);
+    assert_eq!(
+        corredicas_no_projeto(&s),
+        1,
+        "reaproveita a cópia, não duplica"
+    );
+    // E um segundo móvel com a mesma corrediça também não copia de novo.
+    s.inserir_movel_de_partida(&pedido(PontoDePartida::Gaveteiro), &c)
+        .unwrap();
+    assert_eq!(corredicas_no_projeto(&s), 1);
+
+    // Outra corrediça escolhida (COR-BARATA) entra como cópia nova e vale só para o móvel dele.
+    let mut p = pedido(PontoDePartida::Gaveteiro);
+    p.corredica = Some("COR-BARATA".into());
+    let outro = s.inserir_movel_de_partida(&p, &c).unwrap();
+    assert_eq!(corredica_do_movel(&s, outro), "COR-BARATA");
+    assert_eq!(corredica_do_movel(&s, m), "COR-45");
+    assert_eq!(corredicas_no_projeto(&s), 2);
+}
+
+#[test]
+fn a_insercao_com_corredica_e_um_passo_so_e_desfaz_a_copia_junto() {
+    let c = catalogo();
+    let mut s = Sessao::nova();
+    let passos = s.historico().passos_desfazer();
+    let m = s
+        .inserir_movel_de_partida(&pedido(PontoDePartida::Gaveteiro), &c)
+        .unwrap();
+    assert_eq!(s.historico().passos_desfazer(), passos + 1);
+    assert_eq!(corredicas_no_projeto(&s), 1);
+    s.desfazer().unwrap();
+    assert!(s.projeto().obter(m).is_none());
+    assert_eq!(
+        corredicas_no_projeto(&s),
+        0,
+        "a cópia da corrediça sai junto"
+    );
+    s.refazer().unwrap();
+    assert_eq!(corredica_do_movel(&s, m), "COR-45");
+}
+
+#[test]
+fn modulo_com_gavetas_exige_a_corredica_no_pedido_e_nao_muda_nada() {
+    let c = catalogo();
+    let mut s = Sessao::nova();
+    let antes = s.projeto().clone();
+    for partida in [PontoDePartida::Gaveteiro, PontoDePartida::BalcaoMisto] {
+        assert!(partida.usa_corredica());
+        // Sem corrediça no pedido: recusa, mesmo com corrediça no catálogo e no projeto.
+        let mut p = pedido(partida);
+        p.corredica = None;
+        let erro = s.inserir_movel_de_partida(&p, &c).unwrap_err();
+        assert!(matches!(erro, ErroEdicao::Catalogo(_)), "{erro:?}");
+        assert!(erro.to_string().contains("escolha uma corrediça"), "{erro}");
+        // Código que não está no catálogo.
+        p.corredica = Some("NAO-EXISTE".into());
+        let erro = s.inserir_movel_de_partida(&p, &c).unwrap_err();
+        assert!(erro.to_string().contains("não está no catálogo"), "{erro}");
+        // Item de outro modelo de regra (uma dobradiça não é corrediça).
+        p.corredica = Some("DOB-35".into());
+        let erro = s.inserir_movel_de_partida(&p, &c).unwrap_err();
+        assert!(
+            erro.to_string()
+                .contains("regra de furação de outro modelo"),
+            "{erro}"
+        );
+    }
+    assert_eq!(*s.projeto(), antes);
+
+    // Os módulos sem gavetas seguem entrando sem corrediça, e se o pedido traz uma ela é
+    // ignorada: não copia item sem uso para o projeto.
+    for partida in [PontoDePartida::Balcao, PontoDePartida::Nicho] {
+        let mut p = pedido(partida);
+        p.corredica = None;
+        s.inserir_movel_de_partida(&p, &c).unwrap();
+    }
+    s.inserir_movel_de_partida(&pedido(PontoDePartida::Aereo), &c)
+        .unwrap();
+    assert_eq!(corredicas_no_projeto(&s), 0);
 }
 
 #[test]

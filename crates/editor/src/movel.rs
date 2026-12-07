@@ -1137,4 +1137,10 @@ pub struct PedidoDeInsercao {
     pub puxador: Option<String>,
     /// O pistão da frente basculante (`None` = o motor não coloca o pistão).
     pub pistao: Option<String>,
+    /// A corrediça telescópica das gavetas (decisão F1): **obrigatória** nos pontos de
+    /// partida com gaveteiro ([`PontoDePartida::usa_corredica`]) e ignorada nos outros. Quem
+    /// monta o pedido a marca com a corrediça que o projeto já usa
+    /// ([`Sessao::corredica_do_projeto`](crate::Sessao::corredica_do_projeto)) ou, na falta,
+    /// a primeira telescópica do catálogo.
+    pub corredica: Option<String>,
 }

@@ -23,7 +23,8 @@ const PARAFUSO: usize = 7;
 const SUPORTE: usize = 8;
 const DOBRADICA: usize = 9;
 const PUXADOR: usize = 10;
-const PISTAO: usize = 11;
+const CORREDICA: usize = 11;
+const PISTAO: usize = 12;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Campo {
@@ -75,7 +76,8 @@ fn texto_do(codigo: &str, nome: &str) -> String {
 impl EstadoDeInsercao {
     /// Abre o diálogo com a escolha de partida: a primeira chapa para caixa e frente, a mais
     /// fina para o fundo, a primeira fita e a primeira ferragem de cada tipo (menos o parafuso
-    /// de montagem, que a junção padrão não usa).
+    /// de montagem, que a junção padrão não usa). A corrediça das gavetas também começa na
+    /// primeira telescópica; [`Self::preferir_corredica`] a troca pela que o projeto já usa.
     pub fn abrir(&mut self, catalogo: &CatalogoDaEmpresa) {
         let chapas: Vec<_> = catalogo.chapas().collect();
         let opcoes_de_chapa: Vec<(String, String)> = chapas
@@ -124,6 +126,7 @@ impl EstadoDeInsercao {
             ("Suporte de prateleira", e_suporte, true),
             ("Dobradiça", e_dobradica, true),
             ("Puxador", e_puxador, true),
+            ("Corrediça (gavetas)", e_corredica, true),
             ("Pistão (basculante)", e_pistao, true),
         ] {
             let o = ferragens(serve);
@@ -134,6 +137,16 @@ impl EstadoDeInsercao {
         self.nome.clear();
         self.erro.clear();
         self.aberta = true;
+    }
+
+    /// Marca no campo da corrediça a de código `codigo`, se o catálogo a tem (a que o projeto
+    /// já usa vem marcada, decisão F1); senão deixa a que estava (a primeira telescópica).
+    pub fn preferir_corredica(&mut self, codigo: &str) {
+        if let Some(c) = self.campos.get_mut(CORREDICA)
+            && let Some(i) = c.opcoes.iter().position(|(cod, _)| cod == codigo)
+        {
+            c.atual = Some(i);
+        }
     }
 
     pub fn fechar(&mut self) {
@@ -235,6 +248,15 @@ impl EstadoDeInsercao {
             return Err("O catálogo da empresa está vazio. Importe a planilha primeiro.".into());
         }
         let nome = self.nome.trim();
+        // Gaveteiro e balcão misto não saem sem corrediça (decisão F1).
+        let corredica = codigo(CORREDICA);
+        if self.partida.usa_corredica() && corredica.is_none() {
+            return Err(format!(
+                "Escolha a corrediça das gavetas para inserir o {}. Importe o catálogo da \
+                 empresa se não há corrediça telescópica nele.",
+                self.partida.nome().to_lowercase()
+            ));
+        }
         Ok(PedidoDeInsercao {
             partida: self.partida,
             nome: if nome.is_empty() {
@@ -255,6 +277,7 @@ impl EstadoDeInsercao {
             dobradica: codigo(DOBRADICA),
             puxador: codigo(PUXADOR),
             pistao: codigo(PISTAO),
+            corredica,
         })
     }
 }
@@ -276,6 +299,9 @@ fn e_dobradica(r: &RegraFuracao) -> bool {
 }
 fn e_puxador(r: &RegraFuracao) -> bool {
     matches!(r, RegraFuracao::Puxador(_))
+}
+fn e_corredica(r: &RegraFuracao) -> bool {
+    matches!(r, RegraFuracao::CorredicaTelescopica(_))
 }
 fn e_pistao(r: &RegraFuracao) -> bool {
     matches!(r, RegraFuracao::Pistao(_))
@@ -355,6 +381,9 @@ pub fn ligar(ctx: &Ctx) {
         let confirmar = modo == "inserir";
         mudar(ctx, |e| {
             e.insercao.abrir(e.catalogo.catalogo());
+            if let Some(corredica) = e.projeto.sessao.corredica_do_projeto() {
+                e.insercao.preferir_corredica(&corredica.codigo);
+            }
             if confirmar
                 && let Ok(p) = e.insercao.pedido()
                 && e.projeto
@@ -373,6 +402,10 @@ pub fn ligar(ctx: &Ctx) {
         ui.on_abrir_tela(move || {
             ctx.com_estado_e_janela(|app, e| {
                 e.insercao.abrir(e.catalogo.catalogo());
+                // A corrediça que o projeto já usa vem marcada no campo.
+                if let Some(corredica) = e.projeto.sessao.corredica_do_projeto() {
+                    e.insercao.preferir_corredica(&corredica.codigo);
+                }
                 let (referencia, folga) = referencia_da_fita(&e.projeto.sessao);
                 let ui = app.global::<InserirUi>();
                 ui.set_referencia(referencia.into());
@@ -611,6 +644,85 @@ mod testes {
         let mut e = EstadoDeInsercao::default();
         e.abrir(&sem);
         assert_eq!(e.pedido().unwrap().pistao, None);
+    }
+
+    #[test]
+    fn o_dialogo_tem_o_campo_da_corredica_e_ela_e_obrigatoria_nos_modulos_com_gavetas() {
+        let mut e = EstadoDeInsercao::default();
+        e.abrir(&catalogo());
+        let campo = &e.campos()[CORREDICA];
+        assert_eq!(campo.rotulo, "Corrediça (gavetas)");
+        assert_eq!(campo.valor, "COR", "vem a primeira telescópica do catálogo");
+        assert_eq!(e.pedido().unwrap().corredica.as_deref(), Some("COR"));
+
+        // Tirando a corrediça (campo opcional na troca: COR → nenhum), o balcão segue, mas o
+        // gaveteiro e o balcão misto não.
+        e.ciclar(CORREDICA, 1);
+        assert_eq!(e.campos()[CORREDICA].valor, "(nenhum)");
+        assert_eq!(e.pedido().unwrap().corredica, None);
+        for partida in [PontoDePartida::Gaveteiro, PontoDePartida::BalcaoMisto] {
+            let i = PontoDePartida::TODOS
+                .iter()
+                .position(|p| *p == partida)
+                .unwrap();
+            e.escolher_partida(i);
+            let erro = e.pedido().unwrap_err();
+            assert!(
+                erro.starts_with("Escolha a corrediça das gavetas"),
+                "{erro}"
+            );
+            assert!(erro.contains(&partida.nome().to_lowercase()), "{erro}");
+        }
+        e.ciclar(CORREDICA, 1);
+        assert_eq!(e.pedido().unwrap().corredica.as_deref(), Some("COR"));
+
+        // Catálogo sem corrediça: o campo diz que não há opção, e só os módulos com gavetas
+        // ficam sem pedido.
+        let sem = CatalogoDaEmpresa {
+            itens: catalogo()
+                .itens
+                .into_iter()
+                .filter(|i| i.codigo != "COR")
+                .collect(),
+            ..catalogo()
+        };
+        let mut e = EstadoDeInsercao::default();
+        e.abrir(&sem);
+        assert_eq!(e.campos()[CORREDICA].valor, "(o catálogo não tem opções)");
+        assert!(e.pedido().is_ok());
+        e.escolher_partida(3); // Balcão gaveteiro
+        assert!(e.pedido().is_err());
+    }
+
+    #[test]
+    fn a_corredica_do_projeto_vem_marcada_e_o_pedido_gera_um_gaveteiro_com_ela() {
+        let mut c = catalogo();
+        c.itens
+            .insert(0, item("COR-BARATA", RegraFuracao::corredica_telescopica()));
+        let mut s = Sessao::nova();
+        s.trazer_item_do_catalogo(&c, "COR").unwrap();
+        let mut e = EstadoDeInsercao::default();
+        e.abrir(&c);
+        // Sem a preferência, a primeira do catálogo.
+        assert_eq!(e.campos()[CORREDICA].valor, "COR-BARATA");
+        // Com a do projeto, a dela.
+        e.preferir_corredica(&s.corredica_do_projeto().unwrap().codigo);
+        assert_eq!(e.campos()[CORREDICA].valor, "COR");
+        // Código que o catálogo não tem: fica como estava.
+        e.preferir_corredica("NAO-EXISTE");
+        assert_eq!(e.campos()[CORREDICA].valor, "COR");
+        e.escolher_partida(3);
+        let m = s
+            .inserir_movel_de_partida(&e.pedido().unwrap(), &c)
+            .unwrap();
+        assert!(s.parametros_do_movel(m).is_some());
+        let corredicas = s
+            .projeto()
+            .itens_ferragem()
+            .iter()
+            .filter(|(_, i)| matches!(i.regra, RegraFuracao::CorredicaTelescopica(_)))
+            .count();
+        assert_eq!(corredicas, 1, "reaproveitou a cópia do projeto");
     }
 
     #[test]

@@ -29,11 +29,11 @@ fn exemplo_v3_abre_e_e_igual_ao_esperado() {
     let texto = ler("projeto-v3.json");
     let lido: Projeto = projeto_de_json_v3(&texto);
     assert_eq!(lido, exemplo_completo());
-    assert_eq!(lido.meta().versao_formato, 4);
+    assert_eq!(lido.meta().versao_formato, 5);
 
     // A estrutura gravada hoje é a mesma do arquivo (independente de espaços).
     let gravado_hoje = serde_json::to_value(exemplo_completo()).unwrap();
-    let do_arquivo: serde_json::Value = projeto_v3_para_v4(serde_json::from_str(&texto).unwrap());
+    let do_arquivo: serde_json::Value = projeto_v3_para_v5(serde_json::from_str(&texto).unwrap());
     assert_eq!(gravado_hoje, do_arquivo);
 }
 
@@ -43,7 +43,7 @@ fn registro_v3_abre_e_e_igual_ao_esperado() {
     let lido: Registro = registro_de_json_v3(&texto);
     assert_eq!(lido, registro_completo());
     let gravado_hoje = serde_json::to_value(registro_completo()).unwrap();
-    let do_arquivo: serde_json::Value = registro_v3_para_v4(serde_json::from_str(&texto).unwrap());
+    let do_arquivo: serde_json::Value = registro_v3_para_v5(serde_json::from_str(&texto).unwrap());
     assert_eq!(gravado_hoje, do_arquivo);
 
     // O registro lido se aplica ao exemplo e o inverso volta.
@@ -63,7 +63,7 @@ fn registro_v3_por_diferenca_abre_e_e_igual_ao_esperado() {
     let lido: Registro = registro_de_json_v3(&texto);
     assert_eq!(lido, registro_completo_com_diferenca());
     let gravado_hoje = serde_json::to_value(registro_completo_com_diferenca()).unwrap();
-    let do_arquivo: serde_json::Value = registro_v3_para_v4(serde_json::from_str(&texto).unwrap());
+    let do_arquivo: serde_json::Value = registro_v3_para_v5(serde_json::from_str(&texto).unwrap());
     assert_eq!(gravado_hoje, do_arquivo);
     assert!(
         texto.contains("\"tabela\": \"diferenca_desenho\""),
@@ -84,13 +84,13 @@ fn registro_v3_por_diferenca_abre_e_e_igual_ao_esperado() {
 #[test]
 fn versao_diferente_e_recusada() {
     let mut v: serde_json::Value =
-        projeto_v3_para_v4(serde_json::from_str(&ler("projeto-v3.json")).unwrap());
-    v["meta"]["versao_formato"] = serde_json::json!(5);
+        projeto_v3_para_v5(serde_json::from_str(&ler("projeto-v3.json")).unwrap());
+    v["meta"]["versao_formato"] = serde_json::json!(6);
     let erro = serde_json::from_value::<Projeto>(v)
         .unwrap_err()
         .to_string();
     assert!(
-        erro.starts_with("versão do formato 5 diferente da que este programa abre (4)"),
+        erro.starts_with("versão do formato 6 diferente da que este programa abre (5)"),
         "{erro}"
     );
     // O JSON da versão 3, sem a conversão do pacote `arquivo`, é recusado pelo modelo.
@@ -121,7 +121,7 @@ fn exemplos_v1_e_v2_antigos_sao_recusados_pelo_modelo() {
 #[test]
 fn arquivo_invalido_e_recusado_ao_abrir() {
     let mut v: serde_json::Value =
-        projeto_v3_para_v4(serde_json::from_str(&ler("projeto-v3.json")).unwrap());
+        projeto_v3_para_v5(serde_json::from_str(&ler("projeto-v3.json")).unwrap());
     // A janela passa a apontar para uma parede que não existe.
     v["aberturas"]["00000000-0000-0000-0000-000000000020"]["parede"] =
         serde_json::json!("00000000-0000-0000-0000-0000000000ff");
@@ -344,7 +344,7 @@ fn camada_atual_so_aparece_no_json_quando_existe() {
 #[test]
 fn exemplo_v3_tem_todas_as_variantes() {
     let projeto: serde_json::Value =
-        projeto_v3_para_v4(serde_json::from_str(&ler("projeto-v3.json")).unwrap());
+        projeto_v3_para_v5(serde_json::from_str(&ler("projeto-v3.json")).unwrap());
     let a = assinaturas(&projeto);
     let m = Medida::ZERO;
     let ch = || Chave::nova(0, Papel::Base, 0);
@@ -882,7 +882,7 @@ fn exemplo_v3_tem_todas_as_variantes() {
 
     // O registro de exemplo: uma alteração de cada tabela e dos dados gerais.
     let registro: serde_json::Value =
-        registro_v3_para_v4(serde_json::from_str(&ler("registro-v3.json")).unwrap());
+        registro_v3_para_v5(serde_json::from_str(&ler("registro-v3.json")).unwrap());
     let r = assinaturas(&registro);
     conferir(
         &r,

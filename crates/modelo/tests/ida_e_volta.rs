@@ -134,9 +134,10 @@ fn objetos_de_construcao_no_json() {
 fn receita_e_partes() {
     let r = receita();
     ida_e_volta(&r);
-    ida_e_volta(&r.caixa);
-    ida_e_volta(&r.interior);
-    ida_e_volta(&r.frentes);
+    ida_e_volta(&r.trechos);
+    ida_e_volta(&r.trechos[0].caixa);
+    ida_e_volta(&r.trechos[0].interior);
+    ida_e_volta(&r.trechos[0].frentes);
     ida_e_volta(&r.padrao);
     ida_e_volta(&PadraoConstrutivo::default());
     for a in ajustes() {
@@ -415,7 +416,7 @@ fn formato_do_json_legivel() {
 
     let v = serde_json::to_value(exemplo()).unwrap();
     assert!(v["chapas"]["00000000-0000-0000-0000-00000000002a"].is_object());
-    assert_eq!(v["meta"]["versao_formato"], 4);
+    assert_eq!(v["meta"]["versao_formato"], 5);
     assert_eq!(
         v["meta"]["codigos_externos"],
         serde_json::json!({"marcenaria_app": "PRJ-0001"})
@@ -423,12 +424,41 @@ fn formato_do_json_legivel() {
 
     // Parte do vão dividido: objeto com nome, não par.
     let v = serde_json::to_value(receita()).unwrap();
-    let parte = &v["interior"]["conteudo"]["valor"]["partes"][0];
+    let parte = &v["trechos"][0]["interior"]["conteudo"]["valor"]["partes"][0];
     assert_eq!(
         parte["tamanho"],
         serde_json::json!({"tipo": "fixo", "valor": 400.0})
     );
     assert_eq!(parte["vao"]["no"], 1);
+    assert!(v["caixa"].is_null());
+}
+
+#[test]
+fn chave_do_trecho_a_nao_grava_trecho_e_a_dos_outros_grava() {
+    let a = Chave::nova(3, Papel::Porta, 1);
+    let v = serde_json::to_value(&a).unwrap();
+    assert!(v.get("trecho").is_none());
+    assert_eq!(serde_json::from_value::<Chave>(v).unwrap(), a);
+    // Chave de arquivo antigo (sem `trecho`) abre no trecho A.
+    let antiga: Chave =
+        serde_json::from_str(r#"{"no": 3, "papel": {"tipo": "porta"}, "indice": 1}"#).unwrap();
+    assert_eq!(antiga, a);
+
+    let b = Chave::no_trecho(1, 3, Papel::Porta, 1);
+    let v = serde_json::to_value(&b).unwrap();
+    assert_eq!(v["trecho"], 1);
+    assert_eq!(serde_json::from_value::<Chave>(v).unwrap(), b);
+    assert!(a < b);
+    assert!(Chave::no_trecho(1, 0, Papel::Porta, 0) > Chave::no_trecho(0, 9, Papel::Porta, 0));
+    assert_eq!(a.to_string(), "nó 3 / porta / 1");
+    assert_eq!(b.to_string(), "trecho B / nó 3 / porta / 1");
+}
+
+#[test]
+fn nomes_dos_trechos() {
+    assert_eq!(nome_do_trecho(0), "A");
+    assert_eq!(nome_do_trecho(1), "B");
+    assert_eq!(nome_do_trecho(2), "C");
 }
 
 #[test]

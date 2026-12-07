@@ -112,7 +112,7 @@ fn objeto_so_aparece_no_json_quando_existe() {
             .contains("\"objeto\":{")
     );
     let do_arquivo: serde_json::Value =
-        comum::projeto_v3_para_v4(serde_json::from_str(&ler("projeto-v3.json")).unwrap());
+        comum::projeto_v3_para_v5(serde_json::from_str(&ler("projeto-v3.json")).unwrap());
     assert_eq!(
         serde_json::to_value(exemplo_completo()).unwrap(),
         do_arquivo

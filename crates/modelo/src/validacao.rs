@@ -49,7 +49,8 @@ use crate::prancha::{
 };
 use crate::projeto::{Dados, VERSAO_FORMATO, VistaProjeto};
 use crate::receita::{
-    Base, Conteudo, Item, PROFUNDIDADE_MAXIMA_VAOS, Receita, Tamanho, Tampo, Vao,
+    Base, Caixa, Conteudo, Item, PROFUNDIDADE_MAXIMA_VAOS, Receita, TRECHOS_MAXIMOS, Tamanho,
+    Tampo, Vao,
 };
 use crate::usinagem::{OrigemUsinagem, Usinagem};
 use crate::vista::{MAX_CARACTERES_DO_NOME, MAX_VISTAS, TipoDaVista};
@@ -1023,7 +1024,97 @@ impl Validador<'_> {
     fn receita(&self, movel: Id<Movel>, r: &Receita) -> R {
         let d = self.d;
         let o = IdQualquer::de(movel);
-        let c = &r.caixa;
+        if r.trechos.is_empty() {
+            return Err(Erro::SemTrechos { movel });
+        }
+        if r.trechos.len() > TRECHOS_MAXIMOS {
+            return Err(Erro::TrechosDemais {
+                movel,
+                quantidade: r.trechos.len(),
+                maximo: TRECHOS_MAXIMOS,
+            });
+        }
+        for (i, t) in r.trechos.iter().enumerate() {
+            self.caixa(o, &t.caixa)
+                .map_err(|e| e.prefixar_campo(&format!("trechos[{i}]")))?;
+        }
+
+        // Profundidade antes de qualquer outra descida pela árvore.
+        if r.trechos.iter().any(|t| vaos_fundos_demais(&t.interior, 1)) {
+            return Err(Erro::VaosProfundosDemais {
+                movel,
+                maximo: PROFUNDIDADE_MAXIMA_VAOS,
+            });
+        }
+
+        // Nós: únicos no móvel inteiro e menores que o contador.
+        let mut vistos = HashSet::new();
+        for no in r.nos() {
+            if !vistos.insert(no) {
+                return Err(Erro::NoRepetido { movel, no });
+            }
+            if no >= r.proximo_no {
+                return Err(Erro::NoForaDoContador {
+                    movel,
+                    no,
+                    proximo_no: r.proximo_no,
+                });
+            }
+        }
+        let todos_os_vaos: BTreeSet<u32> = r.nos_de_vao().into_iter().collect();
+        for (t, trecho) in r.trechos.iter().enumerate() {
+            let prefixo = format!("trechos[{t}]");
+            self.vao(o, &trecho.interior)
+                .map_err(|e| e.prefixar_campo(&format!("{prefixo}.interior")))?;
+
+            let vaos: BTreeSet<u32> = trecho.nos_de_vao().into_iter().collect();
+            for (i, f) in trecho.frentes.iter().enumerate() {
+                if let Some(no) = f.cobre.iter().find(|n| !vaos.contains(n)) {
+                    return Err(if todos_os_vaos.contains(no) {
+                        Erro::FrenteCobreVaoDeOutroTrecho {
+                            movel,
+                            frente: f.no,
+                            no: *no,
+                            trecho: t,
+                        }
+                    } else {
+                        Erro::NoDeVaoInexistente {
+                            movel,
+                            frente: f.no,
+                            no: *no,
+                        }
+                    });
+                }
+                let campo = |nome: &str| format!("{prefixo}.frentes[{i}].{nome}");
+                if let Some(item) = f.dobradica {
+                    referencia(d, o, &campo("dobradica"), item)?;
+                }
+                if let Some(item) = f.puxador {
+                    referencia(d, o, &campo("puxador"), item)?;
+                }
+            }
+        }
+
+        let p = &r.padrao;
+        for (nome, item) in [
+            ("padrao.itens.minifix", p.itens.minifix),
+            ("padrao.itens.cavilha", p.itens.cavilha),
+            ("padrao.itens.parafuso", p.itens.parafuso),
+            (
+                "padrao.itens.suporte_prateleira",
+                p.itens.suporte_prateleira,
+            ),
+        ] {
+            if let Some(item) = item {
+                referencia(d, o, nome, item)?;
+            }
+        }
+        padrao(o, p)
+    }
+
+    /// Medidas e materiais da caixa de um trecho (os campos saem como `caixa.largura` etc.).
+    fn caixa(&self, o: IdQualquer, c: &Caixa) -> R {
+        let d = self.d;
         nao_negativa(o, "caixa.largura", c.largura)?;
         nao_negativa(o, "caixa.altura", c.altura)?;
         nao_negativa(o, "caixa.profundidade", c.profundidade)?;
@@ -1053,66 +1144,7 @@ impl Validador<'_> {
         if let Tampo::Travessas { largura } = c.tampo {
             nao_negativa(o, "caixa.tampo.largura", largura)?;
         }
-        base(o, "caixa.base", &c.base)?;
-
-        // Profundidade antes de qualquer outra descida pela árvore.
-        if vaos_fundos_demais(&r.interior, 1) {
-            return Err(Erro::VaosProfundosDemais {
-                movel,
-                maximo: PROFUNDIDADE_MAXIMA_VAOS,
-            });
-        }
-
-        // Nós: únicos e menores que o contador.
-        let mut vistos = HashSet::new();
-        for no in r.nos() {
-            if !vistos.insert(no) {
-                return Err(Erro::NoRepetido { movel, no });
-            }
-            if no >= r.proximo_no {
-                return Err(Erro::NoForaDoContador {
-                    movel,
-                    no,
-                    proximo_no: r.proximo_no,
-                });
-            }
-        }
-        self.vao(o, &r.interior)
-            .map_err(|e| e.prefixar_campo("interior"))?;
-
-        let vaos: BTreeSet<u32> = r.nos_de_vao().into_iter().collect();
-        for (i, f) in r.frentes.iter().enumerate() {
-            if let Some(no) = f.cobre.iter().find(|n| !vaos.contains(n)) {
-                return Err(Erro::NoDeVaoInexistente {
-                    movel,
-                    frente: f.no,
-                    no: *no,
-                });
-            }
-            let campo = |nome: &str| format!("frentes[{i}].{nome}");
-            if let Some(item) = f.dobradica {
-                referencia(d, o, &campo("dobradica"), item)?;
-            }
-            if let Some(item) = f.puxador {
-                referencia(d, o, &campo("puxador"), item)?;
-            }
-        }
-
-        let p = &r.padrao;
-        for (nome, item) in [
-            ("padrao.itens.minifix", p.itens.minifix),
-            ("padrao.itens.cavilha", p.itens.cavilha),
-            ("padrao.itens.parafuso", p.itens.parafuso),
-            (
-                "padrao.itens.suporte_prateleira",
-                p.itens.suporte_prateleira,
-            ),
-        ] {
-            if let Some(item) = item {
-                referencia(d, o, nome, item)?;
-            }
-        }
-        padrao(o, p)
+        base(o, "caixa.base", &c.base)
     }
 
     fn vao(&self, o: IdQualquer, v: &Vao) -> R {

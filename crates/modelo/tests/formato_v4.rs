@@ -26,14 +26,14 @@ fn ler(nome: &str) -> String {
 #[test]
 fn exemplo_v4_abre_e_e_igual_ao_esperado() {
     let texto = ler("projeto-v4.json");
-    let lido: Projeto = serde_json::from_str(&texto).expect("o exemplo v4 abre");
+    let lido: Projeto = projeto_de_json_v4(&texto);
     assert_eq!(lido, exemplo_v4());
-    assert_eq!(lido.meta().versao_formato, 4);
+    assert_eq!(lido.meta().versao_formato, 5);
     assert_eq!(lido.vistas().len(), 4);
     assert_eq!(lido.pranchas().len(), 2);
     // A estrutura gravada hoje é a mesma do arquivo (independente de espaços).
     let gravado_hoje = serde_json::to_value(exemplo_v4()).unwrap();
-    let do_arquivo: serde_json::Value = serde_json::from_str(&texto).unwrap();
+    let do_arquivo: serde_json::Value = projeto_v4_para_v5(serde_json::from_str(&texto).unwrap());
     assert_eq!(gravado_hoje, do_arquivo);
 }
 
@@ -118,9 +118,9 @@ fn campos_novos_so_aparecem_quando_usados() {
 #[test]
 fn registro_v4_abre_aplica_e_desfaz() {
     let texto = ler("registro-v4.json");
-    let lido: Registro = serde_json::from_str(&texto).expect("o registro v4 abre");
+    let lido: Registro = registro_de_json_v4(&texto);
     assert_eq!(lido, registro_v4());
-    let do_arquivo: serde_json::Value = serde_json::from_str(&texto).unwrap();
+    let do_arquivo: serde_json::Value = registro_v4_para_v5(serde_json::from_str(&texto).unwrap());
     assert_eq!(serde_json::to_value(registro_v4()).unwrap(), do_arquivo);
 
     let mut p = exemplo_completo();
@@ -133,9 +133,9 @@ fn registro_v4_abre_aplica_e_desfaz() {
 #[test]
 fn registro_v4_de_edicao_abre_aplica_e_desfaz() {
     let texto = ler("registro-v4-edicao.json");
-    let lido: Registro = serde_json::from_str(&texto).expect("o registro de edição abre");
+    let lido: Registro = registro_de_json_v4(&texto);
     assert_eq!(lido, registro_v4_edicao());
-    let do_arquivo: serde_json::Value = serde_json::from_str(&texto).unwrap();
+    let do_arquivo: serde_json::Value = registro_v4_para_v5(serde_json::from_str(&texto).unwrap());
     assert_eq!(
         serde_json::to_value(registro_v4_edicao()).unwrap(),
         do_arquivo

@@ -106,3 +106,48 @@ fn se_o_driver_recusa_os_limites_maiores_o_dispositivo_abre_com_os_de_hoje() {
             .compute
     );
 }
+
+/// O resultado de um futuro que o wgpu nativo já deixa pronto.
+fn na_hora<F: std::future::Future>(futuro: F) -> F::Output {
+    let mut futuro = std::pin::pin!(futuro);
+    let mut contexto = std::task::Context::from_waker(std::task::Waker::noop());
+    match futuro.as_mut().poll(&mut contexto) {
+        std::task::Poll::Ready(v) => v,
+        std::task::Poll::Pending => panic!("o futuro não resolveu na hora"),
+    }
+}
+
+#[test]
+fn a_instancia_com_a_mascara_do_slint_nao_enumera_o_gl_e_a_escolha_nao_prefere_a_cpu() {
+    // A5: com os backends do modo automático do Slint o GL fica fora (um lavapipe-GL ao lado do
+    // Vulkan não entra na disputa), e o adaptador escolhido só é de CPU se não houver outro.
+    let backends = vista3d::abertura::backends_do_slint(wgpu_::Backends::all());
+    assert!(!backends.contains(wgpu_::Backends::GL));
+    let instancia = wgpu_::Instance::new(wgpu_::InstanceDescriptor {
+        backends,
+        ..wgpu_::InstanceDescriptor::new_without_display_handle_from_env()
+    });
+    let todos: Vec<_> = na_hora(instancia.enumerate_adapters(wgpu_::Backends::all()))
+        .iter()
+        .map(wgpu_::Adapter::get_info)
+        .collect();
+    assert!(
+        todos.iter().all(|i| i.backend != wgpu_::Backend::Gl),
+        "o GL entrou na instância: {todos:?}"
+    );
+    if todos.is_empty() {
+        eprintln!("AVISO: sem adaptador; teste ignorado");
+        return;
+    }
+    let escolhido = vista3d::abertura::escolher_adaptador(&instancia, wgpu_::PowerPreference::None)
+        .expect("adaptador")
+        .get_info();
+    let ha_outro_que_nao_cpu = todos
+        .iter()
+        .any(|i| i.device_type != wgpu_::DeviceType::Cpu);
+    assert!(
+        !(ha_outro_que_nao_cpu && escolhido.device_type == wgpu_::DeviceType::Cpu),
+        "escolheu a CPU ({}) havendo outro adaptador: {todos:?}",
+        escolhido.name
+    );
+}

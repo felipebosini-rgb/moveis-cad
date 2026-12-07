@@ -37,9 +37,12 @@
 //!
 //! Cada vista é gerada uma vez por versão do modelo e guardada no [`CacheDeVistas`]; ver a
 //! chave lá. A mesma vista em várias janelas, e uma prancha remontada sem mudança no modelo, não
-//! geram nada de novo; o cache guarda também as **primitivas** da vista (em mm do modelo, a
+//! geram nada de novo; o cache guarda **só as primitivas** da vista (em mm do modelo, a
 //! tolerância das curvas já na escala dela), e a janela só as posiciona no papel (escala, giro,
-//! deslocamento, recorte, camadas congeladas). O custo medido está no rastreio.
+//! deslocamento, recorte, camadas congeladas). O documento gerado e o desenho livre não ficam no
+//! cache ([`gerar_documentos_da_vista`] os dá sob demanda). O cache tem teto de vistas e de
+//! bytes estimados ([`MAX_VISTAS_NO_CACHE`], [`MAX_BYTES_DO_CACHE`]) e a chave inclui a
+//! identidade do projeto ([`IdentidadeDoProjeto`]). O custo medido está no rastreio.
 //!
 //! # O desenho livre da vista
 //!
@@ -61,9 +64,14 @@ use modelo::{
     DefinicaoDeVista, Documento2D, Entidade2D, Folha, Forma2D, Id, Janela, Prancha, Projeto,
 };
 
-pub use cache::{CacheDeVistas, MAX_VISTAS_NO_CACHE};
+pub use cache::{
+    CacheDeVistas, IdentidadeDoProjeto, MAX_BYTES_DO_CACHE, MAX_VISTAS_NO_CACHE, VersaoDoModelo,
+};
 pub use carimbo::{AREA_MINIMA_DO_CARIMBO, LARGURA_DO_CARIMBO, altura_do_carimbo};
-pub use vista::{EstadoDaVista, VistaDaPrancha, gerar_vista, olhar_da_elevacao};
+pub use vista::{
+    DocumentosDaVista, EstadoDaVista, VistaDaPrancha, gerar_documentos_da_vista, gerar_vista,
+    olhar_da_elevacao,
+};
 
 use crate::exibicao::{ConteudoDaVista, Exibicao, OpcoesExibicao, VistasDasJanelas};
 use crate::vistas::LimitesDaVista;
@@ -121,7 +129,8 @@ pub enum CodigoDoAvisoDaPrancha {
     EscalaDaJanelaDiferente,
     /// O desenho da prancha não está em mm: a moldura e o carimbo não foram desenhados.
     UnidadeDoPapel,
-    /// O carimbo não cabe na área útil.
+    /// O carimbo não cabe na área útil: o padrão não foi desenhado, ou o bloco da empresa é maior
+    /// que ela e foi desenhado saindo das margens.
     CarimboNaoCabe,
     /// O bloco do carimbo não existe, está vazio ou não tem atributos.
     CarimboSemBloco,
@@ -219,8 +228,8 @@ fn cruza(j: &Janela, area: [f64; 4]) -> bool {
     x1 >= area[0] && x0 <= area[2] && y1 >= area[1] && y0 <= area[3]
 }
 
-/// Monta a prancha `prancha_id` do projeto para a `versao` dele (o número que sobe a cada mudança
-/// do projeto; ver [`CacheDeVistas`]).
+/// Monta a prancha `prancha_id` do projeto para a `versao` dele (a identidade da instância do
+/// projeto e o número que sobe a cada mudança dele; ver [`CacheDeVistas`]).
 ///
 /// # Erros
 ///
@@ -229,7 +238,7 @@ fn cruza(j: &Janela, area: [f64; 4]) -> bool {
 pub fn montar_prancha(
     projeto: &Projeto,
     prancha_id: Id<Prancha>,
-    versao: u64,
+    versao: VersaoDoModelo,
     cache: &mut CacheDeVistas,
     opcoes: &OpcoesDaPrancha,
 ) -> Result<ExibicaoDaPrancha, ErroDaPrancha> {
@@ -278,6 +287,7 @@ pub fn montar_prancha(
         }
     }
     let (geradas_antes, acertos_antes) = (cache.geradas(), cache.acertos());
+    cache.comecar_montagem(pedidas.len());
     let prontas: Vec<(Id<DefinicaoDeVista>, Arc<VistaDaPrancha>)> = pedidas
         .iter()
         .map(|&v| {
@@ -293,6 +303,7 @@ pub fn montar_prancha(
             )
         })
         .collect();
+    cache.encerrar_montagem();
     let vistas_geradas = usize::try_from(cache.geradas() - geradas_antes).unwrap_or(usize::MAX);
     let vistas_do_cache = usize::try_from(cache.acertos() - acertos_antes).unwrap_or(usize::MAX);
 

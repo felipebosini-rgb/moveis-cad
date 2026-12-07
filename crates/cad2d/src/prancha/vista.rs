@@ -30,16 +30,12 @@ pub struct VistaDaPrancha {
     /// A definição de que saiu (o cache confere com a atual).
     pub definicao: Option<DefinicaoDeVista>,
     pub estado: EstadoDaVista,
-    /// As linhas geradas do modelo (nunca gravadas). Vazio se a vista está indisponível.
-    pub gerada: Documento2D,
-    /// O desenho livre da vista, já na convenção da escala dela e com as cotas ligadas a
-    /// objetos levadas para onde os objetos estão **agora**. `None` se a vista não tem desenho
-    /// livre ou está indisponível (sem a vista as anotações ficariam soltas no ar).
-    pub livre: Option<Documento2D>,
     /// Avisos da geração e da religação das cotas.
     pub avisos: Vec<AvisoDaVista>,
     /// As primitivas da vista (o gerado e, por cima, o desenho livre), em mm do modelo, prontas
-    /// para a janela só posicionar. A tolerância das curvas é a das opções em mm **de papel**
+    /// para a janela só posicionar. O documento gerado e o desenho livre de que elas saíram
+    /// **não ficam aqui** (pesam muito mais que as primitivas e só a captura de pontos os usa):
+    /// [`gerar_documentos_da_vista`] os gera sob demanda. A tolerância das curvas é a das opções em mm **de papel**
     /// levada ao modelo pela escala. Vazia se a vista está indisponível.
     pub exibicao: Exibicao,
     pub paredes: usize,
@@ -48,13 +44,46 @@ pub struct VistaDaPrancha {
     pub cotas: usize,
 }
 
+/// Os documentos de que uma vista da prancha é feita, para quem precisa deles (a captura de
+/// pontos da futura tela da prancha): gerados sob demanda, **fora do cache**.
+#[derive(Clone, Debug)]
+pub struct DocumentosDaVista {
+    /// As linhas geradas do modelo (nunca gravadas). Vazio se a vista está indisponível.
+    pub gerada: Documento2D,
+    /// O desenho livre da vista, já na convenção da escala dela e com as cotas ligadas a objetos
+    /// levadas para onde os objetos estão **agora**. `None` se a vista não tem desenho livre ou
+    /// está indisponível (sem a vista as anotações ficariam soltas no ar).
+    pub livre: Option<Documento2D>,
+}
+
 impl VistaDaPrancha {
+    /// Estimativa, em bytes, da memória que a vista ocupa no cache: as primitivas (de longe o
+    /// maior), os avisos e a definição. É a conta do limite por bytes do [`CacheDeVistas`]
+    /// (`crate::prancha::CacheDeVistas`); ver [`Exibicao::bytes_estimados`] para o que ela deixa
+    /// de fora.
+    pub fn bytes_estimados(&self) -> usize {
+        use std::mem::size_of;
+        let estado = match &self.estado {
+            EstadoDaVista::Pronta => 0,
+            EstadoDaVista::Indisponivel(m) => m.capacity(),
+        };
+        let avisos = self.avisos.capacity() * size_of::<AvisoDaVista>()
+            + self
+                .avisos
+                .iter()
+                .map(|a| a.mensagem.capacity())
+                .sum::<usize>();
+        size_of::<Self>()
+            + estado
+            + avisos
+            + self.exibicao.bytes_estimados()
+            + self.definicao.as_ref().map_or(0, |d| d.nome.capacity())
+    }
+
     fn indisponivel(definicao: Option<DefinicaoDeVista>, motivo: impl Into<String>) -> Self {
         VistaDaPrancha {
             definicao,
             estado: EstadoDaVista::Indisponivel(motivo.into()),
-            gerada: Documento2D::novo(),
-            livre: None,
             avisos: Vec::new(),
             exibicao: Exibicao::nova(),
             paredes: 0,
@@ -200,17 +229,47 @@ fn elevacao(
     }
 }
 
-/// Gera a vista `id` do projeto atual: o documento gerado na escala dela, o desenho livre na
-/// convenção da escala e com as cotas ligadas a objetos religadas. Nunca entra em pânico: vista
-/// que não existe, alvo que sumiu e definição que não gera dão [`EstadoDaVista::Indisponivel`].
+/// Gera a vista `id` do projeto atual: as primitivas dela na escala dela (o gerado do modelo e,
+/// por cima, o desenho livre na convenção da escala e com as cotas ligadas a objetos
+/// religadas). Nunca entra em pânico: vista que não existe, alvo que sumiu, plano de corte que
+/// não existe e definição que não gera dão [`EstadoDaVista::Indisponivel`].
+///
+/// Os documentos de que as primitivas saem não são guardados: [`gerar_documentos_da_vista`].
 pub fn gerar_vista(
     projeto: &Projeto,
     id: Id<DefinicaoDeVista>,
     limites: LimitesDaVista,
     opcoes: &OpcoesExibicao,
 ) -> VistaDaPrancha {
+    construir(projeto, id, limites, Some(opcoes)).0
+}
+
+/// Os documentos da vista `id` (o gerado do modelo e o desenho livre religado), como
+/// [`gerar_vista`] os usou, para a captura de pontos. Gerados de novo a cada chamada: não ficam no
+/// cache. Vista que não existe ou está indisponível: documentos vazios.
+pub fn gerar_documentos_da_vista(
+    projeto: &Projeto,
+    id: Id<DefinicaoDeVista>,
+    limites: LimitesDaVista,
+) -> DocumentosDaVista {
+    construir(projeto, id, limites, None).1
+}
+
+/// A geração: `opcoes` `None` pula as primitivas (só os documentos interessam).
+fn construir(
+    projeto: &Projeto,
+    id: Id<DefinicaoDeVista>,
+    limites: LimitesDaVista,
+    opcoes: Option<&OpcoesExibicao>,
+) -> (VistaDaPrancha, DocumentosDaVista) {
     let Some(definicao) = projeto.obter(id) else {
-        return VistaDaPrancha::indisponivel(None, "A vista não existe (foi apagada).");
+        return (
+            VistaDaPrancha::indisponivel(None, "A vista não existe (foi apagada)."),
+            DocumentosDaVista {
+                gerada: Documento2D::novo(),
+                livre: None,
+            },
+        );
     };
     let denominador = definicao.escala.denominador();
     let parametros = ParametrosVista {
@@ -220,6 +279,7 @@ pub fn gerar_vista(
     };
     let (vista, projecao) = gerar(projeto, definicao, &parametros);
     // O alvo sumiu (ou a definição não gera): sem a vista, o desenho livre ficaria solto no ar.
+    let e_corte = matches!(definicao.tipo, TipoDaVista::Corte { .. });
     let motivo = vista
         .avisos
         .iter()
@@ -227,6 +287,10 @@ pub fn gerar_vista(
             matches!(
                 a.codigo,
                 CodigoDeAviso::ObjetoInexistente | CodigoDeAviso::VistaInvalida
+            ) || (
+                // O plano de corte que não existe (dois pontos iguais, ou fora do limite): o
+                // aviso sem objeto do corte. Sem a vista, as anotações ficariam soltas.
+                e_corte && a.codigo == CodigoDeAviso::NumeroNaoFinito && a.objeto.is_none()
             )
         })
         .map(|a| a.mensagem.clone());
@@ -249,32 +313,39 @@ pub fn gerar_vista(
         livre = Some(documento);
     }
     // As primitivas, em mm do modelo: a tolerância das opções (mm de papel) vira mm do modelo.
-    let mut para_o_modelo = opcoes.clone();
-    para_o_modelo.tolerancia_mm *= f64::from(denominador);
-    let mut exibicao = Exibicao::montar(&vista.documento, &para_o_modelo);
-    if let Some(l) = &livre {
-        let x = Exibicao::montar(l, &para_o_modelo);
-        exibicao.primitivas.extend(x.primitivas);
-        for a in x.avisos {
-            exibicao.avisar(a);
+    let mut exibicao = Exibicao::nova();
+    if let Some(opcoes) = opcoes
+        && motivo.is_none()
+    {
+        let mut para_o_modelo = opcoes.clone();
+        para_o_modelo.tolerancia_mm *= f64::from(denominador);
+        exibicao = Exibicao::montar(&vista.documento, &para_o_modelo);
+        if let Some(l) = &livre {
+            let x = Exibicao::montar(l, &para_o_modelo);
+            exibicao.primitivas.extend(x.primitivas);
+            for a in x.avisos {
+                exibicao.avisar(a);
+            }
         }
     }
-    if motivo.is_some() {
-        exibicao = Exibicao::nova();
-    }
-    VistaDaPrancha {
+    let pronta = VistaDaPrancha {
         definicao: Some(definicao.clone()),
         estado: match motivo {
             None => EstadoDaVista::Pronta,
             Some(m) => EstadoDaVista::Indisponivel(m),
         },
-        gerada: vista.documento,
-        livre,
         avisos,
         exibicao,
         paredes: vista.paredes,
         aberturas: vista.aberturas,
         moveis: vista.moveis,
         cotas: vista.cotas,
-    }
+    };
+    (
+        pronta,
+        DocumentosDaVista {
+            gerada: vista.documento,
+            livre,
+        },
+    )
 }

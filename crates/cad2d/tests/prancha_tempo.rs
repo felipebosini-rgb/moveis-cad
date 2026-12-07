@@ -82,7 +82,7 @@ fn medir(
     let mut cache = CacheDeVistas::novo();
     let opcoes = OpcoesDaPrancha::default();
     let t0 = Instant::now();
-    let fria = montar_prancha(&p, pr, 1, &mut cache, &opcoes).unwrap();
+    let fria = montar_prancha(&p, pr, versao(1), &mut cache, &opcoes).unwrap();
     let t_fria = t0.elapsed();
     assert_eq!(
         (fria.vistas_geradas, fria.vistas_do_cache),
@@ -90,7 +90,7 @@ fn medir(
         "duas janelas, uma vista"
     );
     let t1 = Instant::now();
-    let quente = montar_prancha(&p, pr, 1, &mut cache, &opcoes).unwrap();
+    let quente = montar_prancha(&p, pr, versao(1), &mut cache, &opcoes).unwrap();
     let t_cache = t1.elapsed();
     assert_eq!((quente.vistas_geradas, quente.vistas_do_cache), (0, 1));
     assert_eq!(

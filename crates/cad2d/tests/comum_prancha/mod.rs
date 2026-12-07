@@ -2,6 +2,7 @@
 #![allow(dead_code)]
 
 use cad2d::exibicao::{Exibicao, FormaPrimitiva, Primitiva};
+use cad2d::prancha::{IdentidadeDoProjeto, VersaoDoModelo};
 use cad2d::vistas::ESTILO_DE_COTA;
 use modelo::{
     DefinicaoDeVista, Desenho2D, Entidade2D, EscalaDaVista, Forma2D, FormatoDaPrancha, Id, Janela,
@@ -121,3 +122,8 @@ pub fn textos(x: &Exibicao) -> Vec<String> {
 }
 
 pub const ESTILO: &str = ESTILO_DE_COTA;
+
+/// A versão `n` do projeto único (identidade 1) dos testes que só têm um projeto.
+pub fn versao(n: u64) -> VersaoDoModelo {
+    VersaoDoModelo::nova(IdentidadeDoProjeto::de_numero(1), n)
+}

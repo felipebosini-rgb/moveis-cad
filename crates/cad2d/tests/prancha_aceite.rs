@@ -148,7 +148,7 @@ impl Cenario {
         montar_prancha(
             &self.p,
             self.prancha,
-            self.versao,
+            versao(self.versao),
             &mut self.cache,
             &OpcoesDaPrancha::default(),
         )
@@ -267,17 +267,8 @@ fn mudar_a_parede_pelo_historico_muda_as_duas_janelas_e_as_cotas_e_desfazer_volt
     assert_eq!(quantos(&depois.exibicao, "6000"), 5);
     // A cota à mão está **no desenho da vista** (gravado) com a medida velha: quem acompanha é a
     // exibição, que religou. Gerar as cotas de novo dá a mesma conta.
-    let livre = c
-        .cache
-        .obter(
-            &c.p,
-            c.planta,
-            c.versao,
-            Default::default(),
-            &Default::default(),
-        )
+    let livre = gerar_documentos_da_vista(&c.p, c.planta, Default::default())
         .livre
-        .clone()
         .expect("a planta tem desenho livre");
     let medida_na_exibicao = livre
         .modelo
@@ -365,11 +356,23 @@ fn janela_fora_da_area_visivel_nao_e_gerada() {
         area_visivel: Some([0.0, 0.0, 165.0, 297.0]),
         ..OpcoesDaPrancha::default()
     };
-    let r = montar_prancha(&c.p, c.prancha, 1, &mut c.cache, &opcoes).unwrap();
+    let r = montar_prancha(&c.p, c.prancha, versao(1), &mut c.cache, &opcoes).unwrap();
     assert_eq!(r.vistas_geradas, 1);
-    assert!(c.cache.vale(&c.p, c.planta, 1));
+    assert!(c.cache.vale(
+        &c.p,
+        c.planta,
+        versao(1),
+        Default::default(),
+        &Default::default()
+    ));
     assert!(
-        !c.cache.vale(&c.p, c.elevacao, 1),
+        !c.cache.vale(
+            &c.p,
+            c.elevacao,
+            versao(1),
+            Default::default(),
+            &Default::default()
+        ),
         "a elevação nem entrou no cache"
     );
     assert!(caixa_da_camada(&r.exibicao, "AX-PAREDE", PLANTA).is_some());
@@ -392,7 +395,7 @@ fn janela_fora_da_area_visivel_nao_e_gerada() {
     let tudo = montar_prancha(
         &c.p,
         c.prancha,
-        1,
+        versao(1),
         &mut c.cache,
         &OpcoesDaPrancha::default(),
     )

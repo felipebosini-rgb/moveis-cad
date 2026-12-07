@@ -395,6 +395,37 @@ impl Exibicao {
         self.primitivas.iter().filter(|p| p.tipo() == tipo).count()
     }
 
+    /// Estimativa, em bytes, da memória que a exibição ocupa: as primitivas (o tamanho de cada
+    /// uma, mais os pontos dos polígonos e o texto dos trechos), as cadeias dos avisos e as
+    /// folgas dos vetores. O que o alocador gasta a mais e o que as camadas (`Arc<str>`)
+    /// compartilham ficam de fora, então o valor real é um pouco maior; serve para limitar o
+    /// cache das vistas da prancha, não para medir.
+    pub fn bytes_estimados(&self) -> usize {
+        use std::mem::size_of;
+        let mut total = size_of::<Self>() + self.primitivas.capacity() * size_of::<Primitiva>();
+        for p in &self.primitivas {
+            total += match &p.forma {
+                FormaPrimitiva::Poligono {
+                    pontos,
+                    inicio_aneis,
+                } => {
+                    pontos.capacity() * size_of::<Ponto2D>()
+                        + inicio_aneis.capacity() * size_of::<usize>()
+                }
+                FormaPrimitiva::Texto(t) => t.texto.capacity(),
+                FormaPrimitiva::Segmento { .. } | FormaPrimitiva::Arco { .. } => 0,
+            };
+            if let Some(r) = &p.recorte
+                && let Some(poligono) = &r.poligono
+            {
+                total += poligono.capacity() * size_of::<Ponto2D>();
+            }
+        }
+        total
+            + self.avisos.capacity() * size_of::<String>()
+            + self.avisos.iter().map(String::capacity).sum::<usize>()
+    }
+
     pub(crate) fn avisar(&mut self, texto: String) {
         if !self.avisos.contains(&texto) {
             self.avisos.push(texto);

@@ -84,7 +84,7 @@ fn montar(p: &Projeto, pr: Id<Prancha>, hoje: &str) -> ExibicaoDaPrancha {
         hoje: hoje.to_owned(),
         ..OpcoesDaPrancha::default()
     };
-    montar_prancha(p, pr, 1, &mut CacheDeVistas::novo(), &opcoes).unwrap()
+    montar_prancha(p, pr, versao(1), &mut CacheDeVistas::novo(), &opcoes).unwrap()
 }
 
 #[test]

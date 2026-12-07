@@ -182,11 +182,11 @@ fn no_papel_o_texto_da_cota_mede_2_5_mm_e_acompanha_a_mudanca_de_escala_da_vista
             (2500.0, 1500.0),
         ),
     );
-    let alturas = |p: &modelo::Projeto, versao: u64| -> Vec<f64> {
+    let alturas = |p: &modelo::Projeto, n: u64| -> Vec<f64> {
         let r = montar_prancha(
             p,
             pr,
-            versao,
+            versao(n),
             &mut CacheDeVistas::novo(),
             &OpcoesDaPrancha {
                 moldura_e_carimbo: false,

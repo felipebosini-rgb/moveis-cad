@@ -85,11 +85,11 @@ fn base() -> Base {
     }
 }
 
-fn montar(b: &Base, versao: u64) -> ExibicaoDaPrancha {
+fn montar(b: &Base, n: u64) -> ExibicaoDaPrancha {
     montar_prancha(
         &b.p,
         b.prancha,
-        versao,
+        versao(n),
         &mut CacheDeVistas::novo(),
         &OpcoesDaPrancha::default(),
     )
@@ -142,7 +142,14 @@ fn janela_sem_vista_mostra_o_desenho_da_prancha_como_antes_da_6a() {
         moldura_e_carimbo: false,
         ..OpcoesDaPrancha::default()
     };
-    let r = montar_prancha(&b.p, b.prancha, 1, &mut CacheDeVistas::novo(), &opcoes).unwrap();
+    let r = montar_prancha(
+        &b.p,
+        b.prancha,
+        versao(1),
+        &mut CacheDeVistas::novo(),
+        &opcoes,
+    )
+    .unwrap();
     let (_, d) = b.p.vista().desenho_da_prancha(b.prancha).unwrap();
     // O que a exibição de folha de sempre dá para a janela sem vista.
     let antigo = Exibicao::montar_folha(&d.documento, &d.documento.folhas[0], &Default::default());
@@ -440,7 +447,7 @@ fn prancha_inexistente_e_prancha_sem_desenho() {
     let opcoes = OpcoesDaPrancha::default();
     let estranha = Id::<Prancha>::novo();
     assert_eq!(
-        montar_prancha(&b.p, estranha, 1, &mut cache, &opcoes).unwrap_err(),
+        montar_prancha(&b.p, estranha, versao(1), &mut cache, &opcoes).unwrap_err(),
         ErroDaPrancha::PranchaInexistente
     );
     // Uma prancha inserida sem o desenho (só o dado, como um arquivo hostil poderia ter).
@@ -453,7 +460,7 @@ fn prancha_inexistente_e_prancha_sem_desenho() {
             )))
         })
         .unwrap();
-    let r = montar_prancha(&b.p, sem_desenho, 1, &mut cache, &opcoes).unwrap();
+    let r = montar_prancha(&b.p, sem_desenho, versao(1), &mut cache, &opcoes).unwrap();
     assert_eq!(codigos(&r)[0], CodigoDoAvisoDaPrancha::SemDesenho);
     // Mesmo assim a moldura e o carimbo (valores do projeto) saem.
     assert!(textos(&r.exibicao).contains(&"Sem desenho".to_owned()));
@@ -482,11 +489,24 @@ fn janela_desligada_e_janela_1_mostram_so_a_borda() {
     })
     .unwrap();
     let mut cache = CacheDeVistas::novo();
-    let r = montar_prancha(&b.p, b.prancha, 1, &mut cache, &OpcoesDaPrancha::default()).unwrap();
+    let r = montar_prancha(
+        &b.p,
+        b.prancha,
+        versao(1),
+        &mut cache,
+        &OpcoesDaPrancha::default(),
+    )
+    .unwrap();
     assert_eq!(conteudo(&r.exibicao, ELEVACAO), 0);
     // A elevação desligada nem foi gerada; a janela 1 não pede vista.
     assert_eq!(r.vistas_geradas, 1);
-    assert!(!cache.vale(&b.p, b.elevacao, 1));
+    assert!(!cache.vale(
+        &b.p,
+        b.elevacao,
+        versao(1),
+        Default::default(),
+        &Default::default()
+    ));
 }
 
 #[test]

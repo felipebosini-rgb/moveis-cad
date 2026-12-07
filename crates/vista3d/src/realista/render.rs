@@ -67,7 +67,7 @@ pub mod compor_sintetico;
 pub mod indireta_vista;
 pub mod passes;
 
-use indireta_vista::RecursosIndireta;
+use indireta_vista::{EtapaDoReinicio, RecursosIndireta};
 pub use passes::{
     BYTES_POR_PIXEL_DOS_PASSES, FORMATO_PASSES, LINHAS_POR_FAIXA, PassesBrutosDoBloco,
 };
@@ -2391,6 +2391,7 @@ impl RenderRealista {
         // Um quadro que não compõe a luz indireta deixa o HDR dos alvos com outra imagem.
         if plano_ind.is_none() || ind.alvos.is_none() {
             ind.esquecer_a_composicao();
+            ind.abandonar_o_reinicio_em_curso();
         }
         let (Some(alvos), Some(sombra)) = (self.alvos.as_ref(), self.sombra.as_ref()) else {
             return;
@@ -2766,7 +2767,9 @@ impl RenderRealista {
                 label: Some("realista 1"),
             });
         // Luz indireta com o quadro igual ao anterior: as sombras e o GTAO já estão prontos.
-        let reaproveitar = plano_ind.as_ref().is_some_and(|p| !p.reiniciar);
+        let reaproveitar = plano_ind
+            .as_ref()
+            .is_some_and(|p| p.etapa != Some(EtapaDoReinicio::CacheA));
         if com_sombra && !reaproveitar {
             for (i, vista) in sombra.vistas.iter().enumerate().take(cascatas.len()) {
                 passe_profundidade(
@@ -2830,7 +2833,10 @@ impl RenderRealista {
             // --- Luz indireta (câmera parada): ver `render::indireta_vista`.
             let vista_ind =
                 |t: &wgpu::Texture| t.create_view(&wgpu::TextureViewDescriptor::default());
-            if plano.reiniciar {
+            // Uma etapa do reinício por quadro (P7): o quadro não passa de uma redesenho da cena.
+            // O que as etapas anteriores deixaram (sombras, GTAO, profundidade, caches) segue valendo:
+            // a câmera e as luzes não mudaram (a chave é a mesma).
+            if plano.etapa == Some(EtapaDoReinicio::CacheA) {
                 // Cache A: a fase A com o ambiente, antes do vidro.
                 amostra(
                     &mut enc,
@@ -2838,6 +2844,9 @@ impl RenderRealista {
                     !c.opcoes.oclusao_ambiente,
                     Some(&alv_ind.cache_a),
                 );
+                self.queue.submit(Some(enc.finish()));
+            } else if plano.etapa == Some(EtapaDoReinicio::CacheB) {
+                // Nada foi gravado em `enc` neste quadro (as sombras e o GTAO ficam do quadro da etapa A).
                 self.queue.submit(Some(enc.finish()));
                 // Cache B: sem os dois termos de ambiente.
                 let mut gb = g0;
@@ -2852,6 +2861,8 @@ impl RenderRealista {
                         });
                 amostra(&mut enc_b, true, false, Some(&alv_ind.cache_b));
                 self.queue.submit(Some(enc_b.finish()));
+            } else if plano.etapa == Some(EtapaDoReinicio::GBuffer) {
+                self.queue.submit(Some(enc.finish()));
                 // G-buffer: normal, rugosidade, albedo e metálico do que a fase A desenhou.
                 self.queue
                     .write_buffer(&self.globais, 0, bytemuck::bytes_of(&g0));
@@ -2906,7 +2917,7 @@ impl RenderRealista {
                 .create_command_encoder(&wgpu::CommandEncoderDescriptor {
                     label: Some("realista indireta"),
                 });
-            if plano.reiniciar || !ind.a_composicao_serve() {
+            if plano.etapa == Some(EtapaDoReinicio::CacheA) || !ind.a_composicao_serve() {
                 self.compor_indireta(ind, c, &mut enc_c, &v_hdr, &v_prof, g0.p0[0]);
                 passe_vidro(&mut enc_c);
                 passe_tela(

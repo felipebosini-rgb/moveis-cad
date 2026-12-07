@@ -142,6 +142,23 @@ fn acumular_ate_o_teto_em(
     panic!("a acumulação não terminou: {:?}", r.estado_da_indireta());
 }
 
+/// O reinício da luz indireta (caches A e B, G-buffer) leva uma etapa por quadro (P7): três quadros
+/// sem amostra, com a imagem da fase A, antes de o primeiro somar.
+const QUADROS_DO_REINICIO: usize = 3;
+
+/// Faz os quadros do reinício (a câmera já parada) e confere que nenhum soma amostra.
+fn fazer_o_reinicio(r: &mut Renderizador, camera: &CameraVista, o: &OpcoesRealista) {
+    for i in 0..QUADROS_DO_REINICIO {
+        quadro(r, camera, o);
+        assert_eq!(
+            r.amostras_indiretas(),
+            0,
+            "o quadro {i} do reinício somou amostra"
+        );
+        assert!(r.pede_novo_quadro(), "o reinício pede outro quadro");
+    }
+}
+
 /// O estado e as amostras do acumulador dizem a mesma coisa (nunca um quadro de atraso).
 fn confere_estado_e_amostras(r: &Renderizador) {
     match r.estado_da_indireta() {
@@ -296,6 +313,7 @@ fn mexer_na_camera_reinicia_e_sem_mexer_continua() {
     let mut r = renderizador(a, cornell_de_teste(), &camera);
     esperar_a_bvh(&mut r, &camera, &o);
     r.definir_camera_parada(true);
+    fazer_o_reinicio(&mut r, &camera, &o);
     quadro(&mut r, &camera, &o);
     let primeira = r.amostras_indiretas();
     assert!(primeira >= 1);
@@ -589,6 +607,7 @@ fn o_orcamento_do_quadro_cresce_no_maximo_o_dobro_e_respeita_os_30_ms() {
     let mut r = renderizador(a, cornell_de_teste(), &camera);
     esperar_a_bvh(&mut r, &camera, &o);
     r.definir_camera_parada(true);
+    fazer_o_reinicio(&mut r, &camera, &o);
     let mut antes = 0;
     let mut menor_ms = f64::MAX;
     let mut lotes = Vec::new();
@@ -607,7 +626,10 @@ fn o_orcamento_do_quadro_cresce_no_maximo_o_dobro_e_respeita_os_30_ms() {
         }
     }
     eprintln!("passadas por quadro: {lotes:?}; menor custo medido por passada {menor_ms:.2} ms");
-    assert_eq!(lotes[0], 1, "o quadro que reinicia soma 1 amostra");
+    assert_eq!(
+        lotes[0], 1,
+        "o primeiro quadro depois do reinício soma 1 amostra"
+    );
     for par in lotes.windows(2) {
         assert!(
             par[1] <= (2 * par[0]).max(1),
@@ -702,9 +724,10 @@ fn uma_vista_grande_demais_nao_deixa_a_indireta_indisponivel_para_sempre() {
         grande < u64::from(lado) * u64::from(lado) * 32 && grande < pequena,
         "os alvos da vista que não coube ficaram alocados: {grande} bytes (pequena: {pequena})"
     );
-    // De volta ao tamanho que cabe: acumula de novo, sem refazer a BVH.
-    quadro(&mut r, &camera, &o);
-    quadro(&mut r, &camera, &o);
+    // De volta ao tamanho que cabe: reinicia (3 quadros) e acumula de novo, sem refazer a BVH.
+    for _ in 0..=QUADROS_DO_REINICIO {
+        quadro(&mut r, &camera, &o);
+    }
     assert!(
         !matches!(r.estado_da_indireta(), EstadoDaIndireta::Indisponivel(_)),
         "a luz indireta não voltou: {:?}",
@@ -1067,7 +1090,8 @@ fn a_composicao_confere_pixel_a_pixel_com_a_referencia_da_cpu() {
     r.definir_camera_parada(true);
     // O tempo da mistura fica fora da conta (muito tempo já passou): o peso é o das amostras.
     r.fixar_o_tempo_da_mistura_da_indireta(Some(1.0e6));
-    // O quadro que reinicia soma 1 amostra: peso 1/8 (mistura com a fase A).
+    // O primeiro quadro depois do reinício soma 1 amostra: peso 1/8 (mistura com a fase A).
+    fazer_o_reinicio(&mut r, &camera, &o);
     quadro(&mut r, &camera, &o);
     assert_eq!(r.amostras_indiretas(), 1);
     let s1 = confere_a_composicao(&r, &o);
@@ -1274,6 +1298,10 @@ fn quadros_parados(
     quadros: usize,
 ) -> (Vec<u32>, Vec<vista3d::realista::DiagnosticoDaIndireta>) {
     r.definir_camera_parada(true);
+    // Uma segunda chamada continua a acumulação da primeira: só a que começa do zero reinicia.
+    if r.amostras_indiretas() == 0 {
+        fazer_o_reinicio(r, camera, o);
+    }
     let (mut lotes, mut diagnosticos) = (Vec::new(), Vec::new());
     let mut antes = 0;
     for _ in 0..quadros {
@@ -1355,8 +1383,9 @@ fn sem_timestamp_a_vista_se_guia_pelo_tempo_de_parede_e_cresce_no_maximo_o_dobro
         diag.iter().all(|d| d.origem != OrigemDaMedida::Timestamp),
         "usou o timestamp com ele desligado"
     );
-    // O quadro que reinicia soma 1 e não tem parede (inclui o desenho da fase A); o seguinte também
-    // não (o intervalo dele inclui o reinício); a parede só vale do terceiro em diante.
+    // O primeiro quadro depois do reinício soma 1 e não tem parede; o seguinte também não (o
+    // intervalo dele inclui o custo de uma vez só do primeiro compute); a parede só vale do
+    // terceiro em diante.
     assert_eq!(lotes[0], 1);
     assert!(diag[0].parede_ms.is_none() && diag[1].parede_ms.is_none());
     let com_parede = diag
@@ -1722,6 +1751,119 @@ fn a_compilacao_dos_pipelines_nao_trava_o_quadro_e_a_vista_fica_na_fase_a() {
 }
 
 #[test]
+fn o_reinicio_faz_uma_etapa_por_quadro_e_a_vista_fica_na_fase_a_ate_acabar() {
+    // P7: o reinício redesenha a cena três vezes (cache A, cache B, G-buffer). Num quadro só, o
+    // quadro do reinício passava de 2 s em software a 480 x 270; agora cada quadro faz uma etapa,
+    // não soma amostras e mostra a imagem da fase A (o peso da mistura é 0).
+    let (_g, a) = precisa_de_compute!();
+    let camera = camera_do_cornell();
+    let o = opcoes_cornell(true, 16);
+    let mut r = renderizador(a, cornell_de_teste(), &camera);
+    esperar_a_bvh(&mut r, &camera, &o);
+    let mut ref_r = renderizador(a, cornell_de_teste(), &camera);
+    let fase_a = quadro(&mut ref_r, &camera, &opcoes_cornell(false, 16));
+    r.definir_camera_parada(true);
+    for i in 0..QUADROS_DO_REINICIO {
+        let img = quadro(&mut r, &camera, &o);
+        assert_eq!(r.amostras_indiretas(), 0, "etapa {i}");
+        assert_eq!(
+            r.diagnostico_da_indireta().passadas_no_quadro,
+            0,
+            "etapa {i}"
+        );
+        assert!(r.pede_novo_quadro(), "etapa {i}");
+        confere_iguais(&format!("etapa {i} do reinício"), &img, &fase_a);
+    }
+    // O quadro seguinte já soma, e a imagem passa a ter a luz indireta.
+    let img = quadro(&mut r, &camera, &o);
+    assert!(r.amostras_indiretas() >= 1, "{}", r.amostras_indiretas());
+    let img = if r.amostras_indiretas() >= 16 {
+        img
+    } else {
+        acumular_ate_o_teto(&mut r, &camera, &o)
+    };
+    assert_eq!(r.amostras_indiretas(), 16);
+    assert!(diferenca_media(&img, &fase_a) > 0.5);
+}
+
+#[test]
+fn um_quadro_sem_luz_indireta_no_meio_do_reinicio_recomeca_o_reinicio() {
+    // As etapas já feitas confiam na profundidade e nos caches que o quadro anterior deixou. Se a
+    // fase A desenhou no meio, nada disso vale: o reinício recomeça do cache A.
+    let (_g, a) = precisa_de_compute!();
+    let camera = camera_do_cornell();
+    let o = opcoes_cornell(true, 16);
+    let mut r = renderizador(a, cornell_de_teste(), &camera);
+    esperar_a_bvh(&mut r, &camera, &o);
+    r.definir_camera_parada(true);
+    quadro(&mut r, &camera, &o);
+    quadro(&mut r, &camera, &o);
+    assert_eq!(r.amostras_indiretas(), 0);
+    // A câmera "se mexe" por um quadro (a vista não compõe a indireta) e para de novo.
+    r.definir_camera_parada(false);
+    quadro(&mut r, &camera, &o);
+    assert_ne!(
+        r.estado_da_indireta(),
+        EstadoDaIndireta::Completa { amostras: 16 }
+    );
+    r.definir_camera_parada(true);
+    fazer_o_reinicio(&mut r, &camera, &o);
+    quadro(&mut r, &camera, &o);
+    assert!(r.amostras_indiretas() >= 1);
+}
+
+#[test]
+fn o_envio_da_bvh_a_placa_nao_trava_o_quadro_e_a_vista_fica_na_fase_a() {
+    let (_g, a) = precisa_de_compute!();
+    let camera = camera_do_cornell();
+    let o = opcoes_cornell(true, 16);
+    let mut r = renderizador(a, cornell_de_teste(), &camera);
+    // O envio leva 2,5 s (a thread dorme): se o quadro o esperasse, passaria disso (P7).
+    r.definir_atraso_do_envio_da_bvh_da_indireta(2500);
+    r.definir_camera_parada(true);
+    let mut ref_r = renderizador(a, cornell_de_teste(), &camera);
+    let fase_a = quadro(&mut ref_r, &camera, &opcoes_cornell(false, 16));
+    let inicio = Instant::now();
+    let mut maior = 0.0f64;
+    let mut quadros_montando = 0;
+    loop {
+        let t = Instant::now();
+        let img = quadro(&mut r, &camera, &o);
+        maior = maior.max(t.elapsed().as_secs_f64() * 1000.0);
+        if r.estado_da_indireta() != EstadoDaIndireta::MontandoBvh {
+            break;
+        }
+        quadros_montando += 1;
+        assert!(
+            r.pede_novo_quadro(),
+            "montando a BVH tem de pedir outro quadro"
+        );
+        assert_eq!(r.amostras_indiretas(), 0);
+        confere_iguais("enviando a BVH", &img, &fase_a);
+        assert!(
+            inicio.elapsed() < Duration::from_secs(60),
+            "o envio não acabou"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    // Se o atraso não tivesse valido, o teste não provaria nada.
+    assert!(
+        inicio.elapsed() >= Duration::from_millis(2400),
+        "o envio acabou cedo demais: {:?}",
+        inicio.elapsed()
+    );
+    assert!(quadros_montando >= 3, "{quadros_montando} quadros");
+    assert!(
+        maior < 1200.0,
+        "um quadro esperou o envio da BVH: {maior:.0} ms (o envio leva 2500 ms)"
+    );
+    // Depois do envio: acumula normalmente e a imagem sai da fase A.
+    let img = acumular_ate_o_teto(&mut r, &camera, &o);
+    assert_eq!(r.amostras_indiretas(), 16);
+    assert!(diferenca_media(&img, &fase_a) > 0.5);
+}
+
+#[test]
 fn a_compilacao_comeca_com_a_camera_em_movimento_e_ja_esta_pronta_quando_ela_para() {
     let (_g, a) = precisa_de_compute!();
     let camera = camera_do_cornell();
@@ -1745,6 +1887,7 @@ fn a_compilacao_comeca_com_a_camera_em_movimento_e_ja_esta_pronta_quando_ela_par
     assert!(r.tempo_da_compilacao_da_indireta_ms().is_some());
     // Ao parar, o primeiro quadro já acumula (não passa por `CompilandoPipelines`).
     r.definir_camera_parada(true);
+    fazer_o_reinicio(&mut r, &camera, &o);
     quadro(&mut r, &camera, &o);
     assert!(
         matches!(

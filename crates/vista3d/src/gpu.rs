@@ -240,6 +240,8 @@ pub struct Renderizador {
     /// Só os testes: atraso artificial da thread de compilação dos pipelines da luz indireta.
     #[cfg(feature = "exemplos")]
     atraso_da_compilacao_da_indireta_ms: u64,
+    #[cfg(feature = "exemplos")]
+    atraso_do_envio_da_bvh_ms: u64,
     /// Só os testes: faixas por passada forçadas na luz indireta.
     #[cfg(feature = "exemplos")]
     faixas_forcadas_da_indireta: Option<u32>,
@@ -550,6 +552,8 @@ impl Renderizador {
             tempo_da_mistura_fixo: None,
             #[cfg(feature = "exemplos")]
             atraso_da_compilacao_da_indireta_ms: 0,
+            #[cfg(feature = "exemplos")]
+            atraso_do_envio_da_bvh_ms: 0,
             #[cfg(feature = "exemplos")]
             faixas_forcadas_da_indireta: None,
             ultima_janela: None,
@@ -1115,6 +1119,7 @@ impl Renderizador {
                     r.definir_atraso_da_compilacao_da_indireta(
                         self.atraso_da_compilacao_da_indireta_ms,
                     );
+                    r.definir_atraso_do_envio_da_bvh_da_indireta(self.atraso_do_envio_da_bvh_ms);
                     r.forcar_as_faixas_da_indireta(self.faixas_forcadas_da_indireta);
                 }
                 if let Some(n) = &self.niveis {
@@ -1486,6 +1491,16 @@ impl Renderizador {
         self.atraso_da_compilacao_da_indireta_ms = ms;
         if let Some(r) = self.realista.as_mut() {
             r.definir_atraso_da_compilacao_da_indireta(ms);
+        }
+    }
+
+    /// Só para os testes: atraso artificial (ms) do envio da BVH à placa (thread própria), para
+    /// provar que o quadro não espera por ele. Vale para o envio que ainda não começou.
+    #[cfg(feature = "exemplos")]
+    pub fn definir_atraso_do_envio_da_bvh_da_indireta(&mut self, ms: u64) {
+        self.atraso_do_envio_da_bvh_ms = ms;
+        if let Some(r) = self.realista.as_mut() {
+            r.definir_atraso_do_envio_da_bvh_da_indireta(ms);
         }
     }
 

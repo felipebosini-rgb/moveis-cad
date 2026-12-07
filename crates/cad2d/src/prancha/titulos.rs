@@ -23,7 +23,7 @@ use modelo::{
 use super::carimbo::ajustar_texto;
 
 /// A camada do título das vistas (imprime).
-pub(super) const CAMADA_TITULO_DA_VISTA: &str = "AX-TITULO-VISTA";
+pub(crate) const CAMADA_TITULO_DA_VISTA: &str = "AX-TITULO-VISTA";
 
 const ALTURA_DO_NOME: f64 = 3.5;
 const ALTURA_DA_ESCALA: f64 = 2.5;
@@ -33,7 +33,7 @@ const ALTURA_PARA_DUAS_LINHAS: f64 = 12.0;
 const ALTURA_MINIMA: f64 = 5.0;
 
 /// Uma janela que leva título, em mm de papel.
-pub(super) struct TituloDeJanela {
+pub(crate) struct TituloDeJanela {
     pub centro_x: f64,
     pub y_baixo: f64,
     pub largura: f64,
@@ -43,7 +43,7 @@ pub(super) struct TituloDeJanela {
 }
 
 /// Os textos dos títulos, num documento em mm (o que a moldura também usa).
-pub(super) fn desenhar(itens: &[TituloDeJanela], do_desenho: &Documento2D) -> Documento2D {
+pub(crate) fn desenhar(itens: &[TituloDeJanela], do_desenho: &Documento2D) -> Documento2D {
     let mut doc = Documento2D::novo();
     doc.camadas = do_desenho.camadas.clone();
     doc.estilos_texto = do_desenho.estilos_texto.clone();

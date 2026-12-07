@@ -13,18 +13,18 @@
 //! não tem valor fica com o padrão do bloco. Sem o bloco, nada é desenhado e sai um aviso.
 
 use modelo::{
-    CAMPOS_DO_CARIMBO_PADRAO, COR_POR_CAMADA, Camada, CampoAutomatico, Documento2D,
-    ESPESSURA_POR_CAMADA, Entidade2D, Forma2D, Id, Insercao, Linha, ModeloDoCarimbo, OrigemDoCampo,
-    Polilinha, Prancha, Projeto, Propriedades, Texto, Uuid, Vetor3D,
+    Bloco, CAMPOS_DO_CARIMBO_PADRAO, COR_POR_CAMADA, Camada, CampoAutomatico, DefinicaoAtributo,
+    Documento2D, ESPESSURA_POR_CAMADA, Entidade2D, Forma2D, Id, Insercao, Linha, ModeloDoCarimbo,
+    OrigemDoCampo, Polilinha, Prancha, Projeto, Propriedades, Texto, Uuid, Vetor3D,
 };
 
 use crate::exibicao::Matriz2D;
 use crate::exibicao::mtexto::trecho_do_texto_simples;
 
-pub(super) const CAMADA_PAPEL: &str = "AX-PAPEL";
-pub(super) const CAMADA_MOLDURA: &str = "AX-MOLDURA";
-pub(super) const CAMADA_CARIMBO: &str = "AX-CARIMBO";
-pub(super) const CAMADA_CARIMBO_TEXTO: &str = "AX-CARIMBO-TEXTO";
+pub(crate) const CAMADA_PAPEL: &str = "AX-PAPEL";
+pub(crate) const CAMADA_MOLDURA: &str = "AX-MOLDURA";
+pub(crate) const CAMADA_CARIMBO: &str = "AX-CARIMBO";
+pub(crate) const CAMADA_CARIMBO_TEXTO: &str = "AX-CARIMBO-TEXTO";
 
 /// Largura do carimbo padrão, em mm.
 pub const LARGURA_DO_CARIMBO: f64 = 175.0;
@@ -66,7 +66,7 @@ pub fn altura_do_carimbo() -> f64 {
 }
 
 /// O que se desenhou e o que sobrou de aviso.
-pub(super) struct Moldura {
+pub(crate) struct Moldura {
     pub documento: Documento2D,
     pub avisos: Vec<(super::CodigoDoAvisoDaPrancha, String)>,
 }
@@ -154,7 +154,7 @@ fn largura_unitaria(texto: &str) -> f64 {
 
 /// O texto e a altura com que `valor` cabe em `largura` mm: a altura diminui até 55% da `altura`
 /// pedida; se ainda não cabe, o texto é cortado e termina em `...`. Quebra de linha vira espaço.
-pub(super) fn ajustar_texto(valor: &str, altura: f64, largura: f64) -> (String, f64) {
+pub(crate) fn ajustar_texto(valor: &str, altura: f64, largura: f64) -> (String, f64) {
     let limpo: String = valor
         .chars()
         .map(|c| if c.is_control() { ' ' } else { c })
@@ -196,6 +196,32 @@ pub(super) fn desenhar(
     do_desenho: &Documento2D,
     hoje: &str,
 ) -> Moldura {
+    desenhar_em(projeto, prancha_id, prancha, do_desenho, hoje, false)
+}
+
+/// Como [`desenhar`], mas para o **DXF** (6D): o carimbo padrão vai como bloco
+/// [`NOME_DO_BLOCO_PADRAO`] com ATTDEFs e uma inserção com os atributos preenchidos (o usuário
+/// edita no AutoCAD com ATTEDIT), em vez de linhas e textos soltos. O carimbo de bloco da empresa
+/// é o mesmo da tela (a inserção com atributos). Os valores que encolhem ou são cortados com `...`
+/// saem **como no PDF**: o atributo grava o texto já ajustado.
+pub(crate) fn desenhar_para_dxf(
+    projeto: &Projeto,
+    prancha_id: Id<Prancha>,
+    prancha: &Prancha,
+    do_desenho: &Documento2D,
+    hoje: &str,
+) -> Moldura {
+    desenhar_em(projeto, prancha_id, prancha, do_desenho, hoje, true)
+}
+
+fn desenhar_em(
+    projeto: &Projeto,
+    prancha_id: Id<Prancha>,
+    prancha: &Prancha,
+    do_desenho: &Documento2D,
+    hoje: &str,
+    para_dxf: bool,
+) -> Moldura {
     let mut doc = Documento2D::novo();
     // As tabelas do desenho da prancha (o bloco do carimbo da empresa precisa delas).
     doc.camadas = do_desenho.camadas.clone();
@@ -233,6 +259,8 @@ pub(super) fn desenhar(
                         AREA_MINIMA_DO_CARIMBO.0, AREA_MINIMA_DO_CARIMBO.1
                     ),
                 ));
+            } else if para_dxf {
+                carimbo_padrao_em_bloco(&mut b, prancha, &valores, x0, y0, x1);
             } else {
                 carimbo_padrao(&mut b, prancha, &valores, x0, y0, x1, y1);
             }
@@ -388,21 +416,56 @@ fn carimbo_de_bloco(
         ));
     }
     let posicao = Vetor3D::novo(x1 - caixa.max.x, y0 - caixa.min.y, 0.0);
-    let m = Matriz2D::da_insercao(bloco.ponto_base, posicao, Vetor3D::novo(1.0, 1.0, 1.0), 0.0);
+    let atributos = atributos_da_insercao(&bloco, posicao, 1.0, |def| {
+        valor_do_campo(prancha, valores, &def.etiqueta).map(|v| (v, None))
+    });
     let mut insercao = Insercao {
         nome_bloco: bloco.nome.clone(),
         posicao,
         ..Insercao::default()
     };
-    let mut atributos = 0usize;
+    let atributos_no_bloco = atributos.len();
+    insercao.atributos = atributos;
+    if atributos_no_bloco == 0 {
+        avisos.push((
+            super::CodigoDoAvisoDaPrancha::CarimboSemBloco,
+            format!(
+                "O bloco «{nome}» do carimbo não tem atributos: foi desenhado como está, sem \
+                 os campos do projeto."
+            ),
+        ));
+    }
+    b.empurrar(CAMADA_CARIMBO, Forma2D::Insercao(insercao));
+}
+
+/// Os atributos (ATTRIB) da inserção de `bloco` em `posicao` com escala uniforme `escala` e
+/// rotação 0: um por ATTDEF do bloco, na ordem dele, com a posição já nas coordenadas de quem
+/// insere. `valor` dá, para cada definição, o valor do atributo e, se quiser, a altura do texto (em
+/// mm de papel); `None` deixa o valor e a altura do bloco (a altura vale vezes `escala`).
+fn atributos_da_insercao(
+    bloco: &Bloco,
+    posicao: Vetor3D,
+    escala: f64,
+    mut valor: impl FnMut(&DefinicaoAtributo) -> Option<(String, Option<f64>)>,
+) -> Vec<modelo::Atributo> {
+    let m = Matriz2D::da_insercao(
+        bloco.ponto_base,
+        posicao,
+        Vetor3D::novo(escala, escala, 1.0),
+        0.0,
+    );
+    let mut atributos = Vec::new();
     for e in &bloco.entidades {
         let Forma2D::DefinicaoAtributo(def) = &e.forma else {
             continue;
         };
-        atributos += 1;
         let mut texto = def.texto.clone();
-        if let Some(v) = valor_do_campo(prancha, valores, &def.etiqueta) {
+        texto.altura *= escala;
+        if let Some((v, altura)) = valor(def) {
             texto.valor = v;
+            if let Some(a) = altura {
+                texto.altura = a;
+            }
         }
         // Os atributos ficam nas coordenadas de quem insere.
         let p = m.aplicar(modelo::Ponto2D::novo(texto.posicao.x, texto.posicao.y));
@@ -412,21 +475,154 @@ fn carimbo_de_bloco(
             texto.ponto_alinhamento.y,
         ));
         texto.ponto_alinhamento = Vetor3D::novo(a.x, a.y, texto.ponto_alinhamento.z);
-        insercao.atributos.push(modelo::Atributo {
+        atributos.push(modelo::Atributo {
             comuns: e.comuns.clone(),
             texto,
             etiqueta: def.etiqueta.clone(),
             opcoes: def.opcoes,
         });
     }
-    if atributos == 0 {
-        avisos.push((
-            super::CodigoDoAvisoDaPrancha::CarimboSemBloco,
-            format!(
-                "O bloco «{nome}» do carimbo não tem atributos: foi desenhado como está, sem \
-                 os campos do projeto."
-            ),
-        ));
+    atributos
+}
+
+/// O nome do bloco do carimbo padrão Axiordos no DXF.
+pub const NOME_DO_BLOCO_PADRAO: &str = "AX-CARIMBO-PADRAO";
+
+/// O carimbo padrão como **bloco com atributos** (o do DXF): a mesma geometria de
+/// [`carimbo_padrao`] com o canto inferior esquerdo na origem e a largura cheia
+/// ([`LARGURA_DO_CARIMBO`]): o quadro, as divisões e as legendas, e um ATTDEF por campo de
+/// [`CAMPOS_DO_CARIMBO_PADRAO`] (a etiqueta é a do campo, a pergunta é a legenda), no lugar e com a
+/// altura em que o PDF escreve o valor.
+pub fn bloco_do_carimbo_padrao() -> Bloco {
+    let mut bloco = Bloco::novo(NOME_DO_BLOCO_PADRAO);
+    bloco.descricao = "Carimbo padrão Axiordos (campos como atributos)".to_owned();
+    let mut n: u128 = 0;
+    let mut nova = |forma: Forma2D, camada: &str| {
+        n += 1;
+        Entidade2D {
+            id: Id::de_uuid(Uuid::from_u128(
+                0xA712_0000_0000_0000_0000_0000_0000_0000 + n,
+            )),
+            comuns: Propriedades {
+                camada: camada.to_owned(),
+                cor: COR_POR_CAMADA,
+                espessura: ESPESSURA_POR_CAMADA,
+                ..Propriedades::default()
+            },
+            forma,
+        }
+    };
+    let altura = altura_do_carimbo();
+    let mut quadro = Polilinha {
+        fechada: true,
+        ..Polilinha::default()
+    };
+    for (x, y) in [
+        (0.0, 0.0),
+        (LARGURA_DO_CARIMBO, 0.0),
+        (LARGURA_DO_CARIMBO, altura),
+        (0.0, altura),
+    ] {
+        quadro.acrescentar(x, y, 0.0);
     }
+    let e = nova(Forma2D::Polilinha(quadro), CAMADA_CARIMBO);
+    bloco.entidades.push(e);
+    let linha = |a: (f64, f64), b: (f64, f64)| {
+        Forma2D::Linha(Linha {
+            inicio: Vetor3D::novo(a.0, a.1, 0.0),
+            fim: Vetor3D::novo(b.0, b.1, 0.0),
+        })
+    };
+    let mut topo = altura;
+    for (h, altura_do_valor, celulas) in LINHAS {
+        let base = topo - h;
+        if base > 1e-9 {
+            let e = nova(
+                linha((0.0, base), (LARGURA_DO_CARIMBO, base)),
+                CAMADA_CARIMBO,
+            );
+            bloco.entidades.push(e);
+        }
+        let mut x = 0.0;
+        for (k, (etiqueta, w)) in celulas.iter().enumerate() {
+            if k > 0 {
+                let e = nova(linha((x, base), (x, topo)), CAMADA_CARIMBO);
+                bloco.entidades.push(e);
+            }
+            if let Some(campo) = CAMPOS_DO_CARIMBO_PADRAO
+                .iter()
+                .find(|c| c.etiqueta == *etiqueta)
+            {
+                let p = Vetor3D::novo(x + 1.0, topo - 1.0 - ALTURA_DA_LEGENDA, 0.0);
+                let legenda = Texto {
+                    posicao: p,
+                    ponto_alinhamento: p,
+                    altura: ALTURA_DA_LEGENDA,
+                    valor: campo.rotulo.to_owned(),
+                    ..Texto::default()
+                };
+                let e = nova(Forma2D::Texto(legenda), CAMADA_CARIMBO_TEXTO);
+                bloco.entidades.push(e);
+                let p = Vetor3D::novo(x + 1.0, base + 2.0, 0.0);
+                let definicao = DefinicaoAtributo {
+                    texto: Texto {
+                        posicao: p,
+                        ponto_alinhamento: p,
+                        altura: altura_do_valor,
+                        valor: String::new(),
+                        ..Texto::default()
+                    },
+                    etiqueta: campo.etiqueta.to_owned(),
+                    opcoes: 0,
+                    pergunta: campo.rotulo.to_owned(),
+                };
+                let e = nova(Forma2D::DefinicaoAtributo(definicao), CAMADA_CARIMBO_TEXTO);
+                bloco.entidades.push(e);
+            }
+            x += w;
+        }
+        topo = base;
+    }
+    bloco
+}
+
+/// O carimbo padrão do DXF: o bloco [`NOME_DO_BLOCO_PADRAO`] (entra na tabela de blocos do
+/// documento da moldura) e uma inserção com os atributos preenchidos, com o canto inferior direito
+/// na área útil. Em área útil mais estreita que [`LARGURA_DO_CARIMBO`] a inserção usa escala
+/// uniforme (`largura / 175`), o que reduz também a altura (o PDF só estreita as células).
+fn carimbo_padrao_em_bloco(
+    b: &mut Construtor,
+    prancha: &Prancha,
+    valores: &[(CampoAutomatico, String)],
+    x0: f64,
+    y0: f64,
+    x1: f64,
+) {
+    let largura = LARGURA_DO_CARIMBO.min(x1 - x0);
+    let fator = largura / LARGURA_DO_CARIMBO;
+    if b.doc.bloco(NOME_DO_BLOCO_PADRAO).is_none() {
+        b.doc.blocos.push(bloco_do_carimbo_padrao());
+    }
+    let Some(bloco) = b.doc.bloco(NOME_DO_BLOCO_PADRAO).cloned() else {
+        return;
+    };
+    let posicao = Vetor3D::novo(x1 - largura, y0, 0.0);
+    let atributos = atributos_da_insercao(&bloco, posicao, fator, |def| {
+        let valor = valor_do_campo(prancha, valores, &def.etiqueta).unwrap_or_default();
+        let celula = LINHAS
+            .iter()
+            .flat_map(|(_, alt, celulas)| celulas.iter().map(move |(e, w)| (*e, *w, *alt)))
+            .find(|(e, _, _)| *e == def.etiqueta);
+        let (_, w, altura_do_valor) = celula?;
+        let (texto, altura) = ajustar_texto(&valor, altura_do_valor * fator, w * fator - 2.0);
+        Some((texto, Some(altura)))
+    });
+    let insercao = Insercao {
+        nome_bloco: bloco.nome,
+        posicao,
+        escala: Vetor3D::novo(fator, fator, 1.0),
+        rotacao: 0.0,
+        atributos,
+    };
     b.empurrar(CAMADA_CARIMBO, Forma2D::Insercao(insercao));
 }

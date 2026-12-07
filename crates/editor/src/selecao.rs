@@ -110,6 +110,15 @@ impl Selecao {
         self.itens.insert(item);
     }
 
+    /// Entra no contexto do móvel sem selecionar nada novo. Se já está nele, não muda nada (as
+    /// chapas selecionadas ficam); se vem de fora, os itens de antes (de outro nível) saem.
+    pub fn entrar_no_movel(&mut self, movel: Id<Movel>) {
+        if self.contexto != Contexto::Movel(movel) {
+            self.contexto = Contexto::Movel(movel);
+            self.itens.clear();
+        }
+    }
+
     /// O item que um clique no objeto seleciona, no contexto atual.
     fn item_do_clique(&self, alvo: ReferenciaObjeto) -> Item {
         match (self.contexto, alvo) {

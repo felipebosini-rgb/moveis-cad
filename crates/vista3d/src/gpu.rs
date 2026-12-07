@@ -50,6 +50,10 @@ use crate::simplificacao::NiveisDaCena;
 /// grava os valores já codificados em sRGB, e o Slint mostra a textura sem converter (com
 /// `UnormSrgb` a imagem aparecia escura demais na tela).
 pub const FORMATO_COR: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
+
+/// A cor (RGB) do contorno de seleção do 3D (laranja). A elevação da edição do móvel usa a mesma,
+/// para a chapa escolhida ter a mesma cor nos dois desenhos.
+pub const COR_DO_CONTORNO_DE_SELECAO: [u8; 3] = [255, 138, 0];
 /// Formato da imagem de id: um `u32` por pixel.
 pub const FORMATO_ID: wgpu::TextureFormat = wgpu::TextureFormat::R32Uint;
 /// Largura da textura de marcas (precisa ser igual ao 1024 do shader).
@@ -895,7 +899,7 @@ impl Renderizador {
             para_olho: [-frente[0] as f32, -frente[1] as f32, -frente[2] as f32, 0.0],
             luz: [luz[0] as f32, luz[1] as f32, luz[2] as f32, 0.0],
             fundo: cor(opcoes.fundo),
-            cor_contorno: cor([255, 138, 0]),
+            cor_contorno: cor(COR_DO_CONTORNO_DE_SELECAO),
             modo: [opcoes.modo.codigo(), 0, 0, 0],
             maquete: [
                 paleta.raio_dentro * escala_silhueta,

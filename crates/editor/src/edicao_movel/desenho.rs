@@ -1,0 +1,199 @@
+//! A elevação em primitivas do renderizador 2D (`vista3d::desenho2d`), sem GPU e sem janela: da
+//! [`FrontalDeEdicao`], das chapas realçadas e da [`VisaoDaElevacao`] sai o par
+//! `(Cena2D, Janela2D)` que o [`Renderizador2D`](vista3d::desenho2d::Renderizador2D) desenha.
+//!
+//! # O que sai
+//!
+//! - **Estáticas** (refeitas só quando muda a frontal, o nível de tolerância das curvas ou a
+//!   escala da tela; a [`Cena2D::geracao`] muda então): o desenho da frontal ligado pelo mesmo
+//!   caminho da planta (`Exibicao` -> `Desenho` -> [`camadas_do_desenho`]), e, **atrás** dele, as
+//!   frentes (porta, frente de gaveta e fixa) com um preenchimento leve.
+//! - **Dinâmicas** (refeitas a cada quadro, poucas primitivas): o realce das chapas escolhidas,
+//!   na **mesma cor do contorno de seleção do 3D** ([`COR_DO_REALCE`], laranja; a Planta segue
+//!   azul, porque nunca aparece ao lado da elevação): contorno mais grosso e preenchimento
+//!   translúcido. **Sem chapa realçada, nenhuma camada dinâmica.** Pan, zoom e seleção não
+//!   refazem as estáticas.
+//! - A [`Janela2D`]: o centro e os mm por pixel da [`VisaoDaElevacao`], sobre o papel.
+
+use std::sync::Arc;
+
+use cad2d::exibicao::{Desenho, Exibicao, OpcoesExibicao};
+use cad2d::vistas::{FrontalDeEdicao, PecaNaFrontal};
+use modelo::{Chapa, Id};
+use vista3d::desenho2d::{Camada2D, Cena2D, FUNDO_PAPEL, Janela2D};
+
+use super::visao::VisaoDaElevacao;
+use crate::planta::desenho2d::{
+    LATAO, camadas_do_desenho, largura_em_pixels, nivel_de_tolerancia, proxima_geracao,
+    tolerancia_do_nivel,
+};
+
+/// A cor do realce da chapa escolhida: a do contorno de seleção do 3D
+/// ([`vista3d::COR_DO_CONTORNO_DE_SELECAO`]), opaca.
+pub const COR_DO_REALCE: [u8; 4] = [
+    vista3d::COR_DO_CONTORNO_DE_SELECAO[0],
+    vista3d::COR_DO_CONTORNO_DE_SELECAO[1],
+    vista3d::COR_DO_CONTORNO_DE_SELECAO[2],
+    0xff,
+];
+
+/// Alfa do preenchimento leve das frentes.
+const ALFA_DA_FRENTE: u8 = 0x30;
+/// Alfa do preenchimento do realce.
+const ALFA_DO_REALCE: u8 = 0x58;
+/// Espessura do contorno do realce, em centésimos de mm de papel (0,5 mm), mais 2 px.
+const ESPESSURA_DO_REALCE: i32 = 50;
+
+struct Chave {
+    frontal: Arc<FrontalDeEdicao>,
+    nivel: i32,
+    escala_da_tela: u64,
+}
+
+/// Converte a elevação em cenas, guardando o que não precisa ser refeito.
+#[derive(Default)]
+pub struct ConversorDaElevacao {
+    geracao: u64,
+    chave: Option<Chave>,
+    camadas: Arc<Vec<Camada2D>>,
+    refeitas: u64,
+}
+
+impl ConversorDaElevacao {
+    pub fn novo() -> Self {
+        Self::default()
+    }
+
+    /// Quantas vezes as camadas estáticas foram refeitas.
+    pub fn estaticas_refeitas(&self) -> u64 {
+        self.refeitas
+    }
+
+    /// A geração das camadas estáticas de agora.
+    pub fn geracao(&self) -> u64 {
+        self.geracao
+    }
+
+    /// Converte a frontal, o realce de `realcadas` e a `visao` na cena e na janela do
+    /// renderizador. `escala_da_tela` são os pixels físicos por pixel lógico (vale 1 se não é
+    /// finita e positiva).
+    pub fn converter(
+        &mut self,
+        frontal: &Arc<FrontalDeEdicao>,
+        realcadas: &[Id<Chapa>],
+        visao: &VisaoDaElevacao,
+        escala_da_tela: f64,
+    ) -> (Cena2D, Janela2D) {
+        let k = if escala_da_tela.is_finite() && escala_da_tela > 0.0 {
+            escala_da_tela
+        } else {
+            1.0
+        };
+        let u = visao.mm_por_pixel();
+        let nivel = nivel_de_tolerancia(u);
+        let igual = self.chave.as_ref().is_some_and(|c| {
+            c.nivel == nivel
+                && c.escala_da_tela == k.to_bits()
+                // A mesma frontal guardada pela sessão (o caso comum) dispensa a comparação funda.
+                && (Arc::ptr_eq(&c.frontal, frontal) || *c.frontal == **frontal)
+        });
+        if !igual {
+            self.camadas = Arc::new(camadas_estaticas(frontal, nivel, k));
+            self.geracao = proxima_geracao();
+            self.refeitas += 1;
+            self.chave = Some(Chave {
+                frontal: Arc::clone(frontal),
+                nivel,
+                escala_da_tela: k.to_bits(),
+            });
+        }
+        let mut dinamica = realce(frontal, realcadas, k);
+        dinamica.retain(|c| !c.esta_vazia());
+        let (h, v) = visao.centro();
+        (
+            Cena2D {
+                geracao: self.geracao,
+                estatica: Arc::clone(&self.camadas),
+                dinamica,
+            },
+            Janela2D {
+                centro: [h, v],
+                unidades_por_pixel: u,
+                fundo: FUNDO_PAPEL,
+            },
+        )
+    }
+}
+
+fn camadas_estaticas(frontal: &FrontalDeEdicao, nivel: i32, k: f64) -> Vec<Camada2D> {
+    let mut camadas = Vec::new();
+    // As frentes, atrás do desenho, com o preenchimento leve.
+    let mut frentes = Camada2D::nova();
+    for p in frontal.pecas.iter().filter(|p| p.frente) {
+        preencher(
+            &mut frentes,
+            p,
+            [LATAO[0], LATAO[1], LATAO[2], ALFA_DA_FRENTE],
+        );
+    }
+    if !frentes.esta_vazia() {
+        camadas.push(frentes);
+    }
+    let exibicao = Exibicao::montar(&frontal.vista.documento, &OpcoesExibicao::default());
+    let desenho = Desenho::montar(&exibicao, tolerancia_do_nivel(nivel));
+    camadas.extend(camadas_do_desenho(&desenho, k, 1.0, &[]));
+    camadas
+}
+
+/// O realce das chapas escolhidas: o preenchimento translúcido e o contorno grosso. Chapa que
+/// não está na tabela da frontal (ou que a frontal oculta) não leva realce.
+fn realce(frontal: &FrontalDeEdicao, realcadas: &[Id<Chapa>], k: f64) -> Vec<Camada2D> {
+    let mut c = Camada2D::nova();
+    let largura = largura_em_pixels(ESPESSURA_DO_REALCE, k) + (2.0 * k) as f32;
+    for p in frontal
+        .pecas
+        .iter()
+        .filter(|p| realcadas.contains(&p.chapa))
+    {
+        let cantos = [p.min.0, p.min.1, p.max.0, p.max.1];
+        if !cantos.iter().all(|x| x.is_finite()) {
+            continue;
+        }
+        preencher(
+            &mut c,
+            p,
+            [
+                COR_DO_REALCE[0],
+                COR_DO_REALCE[1],
+                COR_DO_REALCE[2],
+                ALFA_DO_REALCE,
+            ],
+        );
+        let cantos = cantos_do_retangulo(p);
+        for i in 0..4 {
+            c.segmento(cantos[i], cantos[(i + 1) % 4], COR_DO_REALCE, largura);
+        }
+    }
+    vec![c]
+}
+
+fn cantos_do_retangulo(p: &PecaNaFrontal) -> [[f64; 2]; 4] {
+    [
+        [p.min.0, p.min.1],
+        [p.max.0, p.min.1],
+        [p.max.0, p.max.1],
+        [p.min.0, p.max.1],
+    ]
+}
+
+fn preencher(c: &mut Camada2D, p: &PecaNaFrontal, cor: [u8; 4]) {
+    if ![p.min.0, p.min.1, p.max.0, p.max.1]
+        .iter()
+        .all(|x| x.is_finite())
+    {
+        return;
+    }
+    let q = cantos_do_retangulo(p);
+    c.triangulo([q[0], q[1], q[2]], cor);
+    c.triangulo([q[0], q[2], q[3]], cor);
+}

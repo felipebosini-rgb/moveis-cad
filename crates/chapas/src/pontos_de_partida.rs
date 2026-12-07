@@ -1,6 +1,6 @@
 //! Pontos de partida do catálogo: receitas originais para o mesmo motor de caixa.
 //!
-//! | Ponto de partida | Tampo | Base | L × A × P (mm) | Interior e frentes (proposta do programador) |
+//! | Ponto de partida | Tampo | Base | L × A × P (mm) | Interior e frentes (confirmado pelo dono do produto em 2026-12-07) |
 //! | --- | --- | --- | --- | --- |
 //! | Balcão | travessas (largura do padrão) | pés com rodapé de encaixe (do padrão) | 800 × 720 × 560 | 1 prateleira regulável, par de portas |
 //! | Aéreo | inteiro | suspenso | 800 × 700 × 350 | 1 prateleira regulável, par de portas |

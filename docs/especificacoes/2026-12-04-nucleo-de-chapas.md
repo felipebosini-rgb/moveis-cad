@@ -50,7 +50,7 @@ A receita descreve o armário em três partes: a caixa, o interior e as frentes.
 - **Interior.** O vão interno é uma árvore. Cada vão fica livre ou é dividido na vertical ou na horizontal, e cada parte tem tamanho fixo em milímetros ou uma proporção da sobra. Um vão livre recebe prateleiras fixas, prateleiras reguláveis ou um gaveteiro.
 - **Frentes.** Cada frente cobre um ou mais vãos: porta de abrir à esquerda ou à direita, par de portas, basculante (dobradiças em cima, com um pistão por lateral quando a frente aponta um item de pistão), frente fixa ou vão aberto. As frentes de gaveta vêm do gaveteiro.
 
-Os pontos de partida são receitas prontas, quase todas a mesma receita-base com valores diferentes (os três primeiros do MVP; o gaveteiro, o balcão misto, o aéreo basculante, o nicho e o balcão de pia vieram depois, com as proporções e medidas ainda por confirmar com a marcenaria):
+Os pontos de partida são receitas prontas, quase todas a mesma receita-base com valores diferentes (os três primeiros do MVP; o gaveteiro, o balcão misto, o aéreo basculante, o nicho e o balcão de pia vieram depois). **As medidas e proporções de fábrica foram confirmadas pelo dono do produto em 2026-12-07 (decisão F5):** gaveteiro de 600 mm de largura, com as gavetas na proporção 1 : 1 : 2 (gavetão embaixo), e balcão misto de 1000 mm, metade porta e metade gavetas (50/50):
 
 | Ponto de partida | Tampo | Base | Medidas iniciais (L × A × P, mm) |
 | --- | --- | --- | --- |

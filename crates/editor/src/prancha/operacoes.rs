@@ -954,19 +954,29 @@ pub fn extensao_da_vista(
         LimitesDaVista::default(),
         &OpcoesExibicao::default(),
     );
-    // Uma folga de [`FOLGA_DA_JANELA_MM`] de papel em volta: os limites contam só o ponto de inserção
-    // dos textos, e o título da vista ("ELEVAÇÃO" e "ESC. 1:25") sairia cortado na borda da janela.
-    let folga = FOLGA_DA_JANELA_MM * f64::from(den_da_vista.unwrap_or(1).max(1));
     match v.estado {
-        EstadoDaVista::Pronta => v.exibicao.limites().map(|(mn, mx)| {
-            (
-                Ponto2D::novo(mn.x - folga, mn.y - folga),
-                Ponto2D::novo(mx.x + folga, mx.y + folga),
-            )
-        }),
+        EstadoDaVista::Pronta => v
+            .exibicao
+            .limites()
+            .map(|(mn, mx)| alargar_extensao((mn, mx), den_da_vista.unwrap_or(1))),
         EstadoDaVista::Indisponivel(_) => None,
     }
 }
 
+/// Alarga a caixa do que a vista desenha com a folga da janela nova. Os limites contam só o ponto
+/// de inserção dos textos, e o título da vista ("ELEVAÇÃO" e, abaixo dele, "ESC. 1:25") sairia
+/// cortado na borda da janela: a folga de baixo é maior para caber as duas linhas.
+pub fn alargar_extensao((mn, mx): (Ponto2D, Ponto2D), denominador: u32) -> (Ponto2D, Ponto2D) {
+    let d = f64::from(denominador.max(1));
+    let (lado, baixo) = (FOLGA_DA_JANELA_MM * d, FOLGA_INFERIOR_DA_JANELA_MM * d);
+    (
+        Ponto2D::novo(mn.x - lado, mn.y - baixo),
+        Ponto2D::novo(mx.x + lado, mx.y + lado),
+    )
+}
+
 /// A folga, em mm de papel, que a janela nova deixa em volta do desenho da vista.
 pub const FOLGA_DA_JANELA_MM: f64 = 5.0;
+
+/// A folga de baixo, em mm de papel: cabe o título da vista e a linha da escala logo abaixo dele.
+pub const FOLGA_INFERIOR_DA_JANELA_MM: f64 = 12.0;

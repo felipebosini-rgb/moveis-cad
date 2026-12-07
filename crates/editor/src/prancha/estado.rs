@@ -681,8 +681,12 @@ impl EstadoDaPrancha {
             LimitesDaVista::default(),
             &cad2d::exibicao::OpcoesExibicao::default(),
         );
+        let den = mundo.projeto.obter(vista).map(|d| d.escala.denominador());
         match v.estado {
-            EstadoDaVista::Pronta => v.exibicao.limites(),
+            EstadoDaVista::Pronta => v
+                .exibicao
+                .limites()
+                .map(|l| operacoes::alargar_extensao(l, den.unwrap_or(1))),
             EstadoDaVista::Indisponivel(_) => None,
         }
     }

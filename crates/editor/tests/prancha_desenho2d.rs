@@ -326,8 +326,9 @@ fn a_janela_nova_deixa_folga_em_volta_do_desenho_para_o_titulo_da_vista() {
     let (mn, mx) = v.exibicao.limites().expect("a vista tem desenho");
     let (pmn, pmx) = operacoes::extensao_da_vista(projeto, vista).expect("extensão");
     let folga = operacoes::FOLGA_DA_JANELA_MM * 25.0;
+    let baixo = operacoes::FOLGA_INFERIOR_DA_JANELA_MM * 25.0;
     assert!((mn.x - pmn.x - folga).abs() < 1e-6 && (pmx.x - mx.x - folga).abs() < 1e-6);
-    assert!((mn.y - pmn.y - folga).abs() < 1e-6 && (pmx.y - mx.y - folga).abs() < 1e-6);
+    assert!((mn.y - pmn.y - baixo).abs() < 1e-6 && (pmx.y - mx.y - folga).abs() < 1e-6);
 }
 
 #[test]

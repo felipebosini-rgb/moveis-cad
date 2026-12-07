@@ -19,7 +19,11 @@ Decisões técnicas da direção do projeto (o Felipe pode reverter):
 
 - **Regra de furação é dado, não código.** Cada ferragem do catálogo aponta para um modelo de regra e traz as medidas dela. Trocar de marca é trocar números na planilha.
 - **Padrão construtivo da empresa.** Folgas, recuos, junção e tipo de fundo ficam num cadastro único. O projeto guarda uma cópia, como já faz com materiais.
-- **Opção "Sem fundo" (decisão F4, do dono do produto).** O tipo de fundo ganha a variante `SemFundo` (`Fundo::SemFundo`; no arquivo, `{"tipo": "sem_fundo"}`), ao lado de "Encaixado em rasgo" e "Sobreposto". O motor não gera a chapa de fundo nem os rasgos de fundo nas outras peças, e o vão interno vai até a traseira da caixa. O balcão de pia nasce sem fundo (fica aberto atrás para a tubulação); os outros pontos de partida seguem com o fundo em rasgo, e o botão "Sem fundo" da seção FUNDO do painel do móvel vale para qualquer móvel. Como muda o que o arquivo pode conter, a **versão do formato `.axarq` sobe de 3 para 4**: a conversão 3 → 4 do pacote `arquivo` ("conversão do sem fundo", `de_3_para_4`) só sobe o número (a variante nova só acrescenta), para que um programa antigo recuse o arquivo novo com o aviso de versão mais nova. A `VERSAO_MOTOR` não sobe: o motor trata as receitas já gravadas (rasgo e sobreposto) como antes.
+- **Opção "Sem fundo" (decisão F4, do dono do produto).** O tipo de fundo ganha a variante `SemFundo` (`Fundo::SemFundo`; no arquivo, `{"tipo": "sem_fundo"}`), ao lado de "Encaixado em rasgo" e "Sobreposto". O motor não gera a chapa de fundo nem os rasgos de fundo nas outras peças, e o vão interno vai até a traseira da caixa. O balcão de pia nasce sem fundo (fica aberto atrás para a tubulação); os outros pontos de partida seguem com o fundo em rasgo, e o botão "Sem fundo" da seção FUNDO do painel do móvel vale para qualquer móvel. Como muda o que o arquivo pode conter, a **versão do formato `.axarq` sobe de 3 para 4**: a conversão 3 → 4 do pacote `arquivo` ("conversão do sem fundo", `de_3_para_4`) só sobe o número (a variante nova só acrescenta), para que um programa antigo recuse o arquivo novo com o aviso de versão mais nova. A `VERSAO_MOTOR` não subiu por causa do fundo: o motor trata as receitas já gravadas (rasgo e sobreposto) como antes. (Ela sobe para 3 pelo pistão, abaixo.)
+- **Pistão da frente basculante (decisão F2, do dono do produto).** A frente basculante, presa por dobradiças em cima, ganha o pistão a gás (articulador): um por lateral. Modelo de regra novo `pistao` (`RegraFuracao::Pistao`; `TipoFerragem::Pistao`), campo novo `pistao` na frente (`Frente::pistao`, opcional: ausente no arquivo vale "sem pistão" e o motor não coloca nem reclama) e uma intenção nova no motor, de prioridade logo abaixo da dobradiça. O ponto de partida "Aéreo basculante" já nasce com pistão, o diálogo de inserir ganha o campo "Pistão (basculante)" e o painel do móvel o botão "Pôr pistão". **As medidas do pistão são proposta do programador, a conferir com a ficha técnica do fabricante** (ver a seção Regras de furação). A `VERSAO_MOTOR` sobe de 2 para 3, porque o aéreo basculante de fábrica passa a gerar furos que antes não gerava; nada recalcula sozinho (o móvel de versão anterior mostra a informação de versão defasada).
+- **Formato do arquivo continua na v4.** O campo `pistao` da frente, o tipo de ferragem `pistao` e o modelo de regra `pistao` só acrescentam: um arquivo sem eles abre como antes, e eles só aparecem no arquivo de quem usa o pistão. Como a v4 ainda não saiu da `main` (nasceu com o "Sem fundo", F4), não há versão 5; o arquivo de exemplo da v4 do pacote `modelo` ganhou o pistão para a cobertura de todas as variantes.
+- **Altura de instalação (decisões F2 e F3, do dono do produto).** A receita não guarda a altura em que o móvel fica na obra: quem insere o móvel o põe na posição. O aéreo e o nicho entram com a **base a 1500 mm** do piso. O aéreo basculante entra com o **topo a 2200 mm**, como o topo do aéreo comum (1500 + 700): a base fica a 2200 − altura (1850 mm com os 350 de fábrica, e a conta usa a altura digitada na inserção; nunca abaixo do piso). O nicho aberto deixou de ser "direto no chão": nasce suspenso (`Base::Suspenso`), como o aéreo.
+- **Frente basculante não leva o aviso de porta larga.** O limite de 600 mm (padrão construtivo) é para porta de abrir, com dobradiças no lado vertical. A basculante é larga por natureza e o aéreo basculante de fábrica (800 mm) nasce sem aviso. A porta de abrir larga, o aéreo comum e o móvel livre (sem frente conhecida) continuam com o aviso.
 - **Medida de chapa em número inteiro.** As medidas de chapa e de usinagem são inteiros em micrômetros. Posição e rotação no espaço continuam decimais.
 - **Arredondamento na geração.** A receita já gera cada medida em múltiplo de 0,1 mm e joga a sobra da divisão num vão definido. Isto muda um ponto da especificação aprovada, que arredondava só na saída. O motivo está na seção Medidas.
 - **Verificação em três níveis.** Erro impede a exportação para o corte, aviso pede confirmação, informação só aparece na lista.
@@ -44,19 +48,19 @@ A receita descreve o armário em três partes: a caixa, o interior e as frentes.
 
 - **Caixa.** Largura, altura, profundidade, materiais, tipo de tampo (inteiro, travessas ou sem tampo), tipo de base (pés, rodapé recuado ou direto no chão) e quais laterais ficam à vista.
 - **Interior.** O vão interno é uma árvore. Cada vão fica livre ou é dividido na vertical ou na horizontal, e cada parte tem tamanho fixo em milímetros ou uma proporção da sobra. Um vão livre recebe prateleiras fixas, prateleiras reguláveis ou um gaveteiro.
-- **Frentes.** Cada frente cobre um ou mais vãos: porta de abrir à esquerda ou à direita, par de portas, basculante, frente fixa ou vão aberto. As frentes de gaveta vêm do gaveteiro.
+- **Frentes.** Cada frente cobre um ou mais vãos: porta de abrir à esquerda ou à direita, par de portas, basculante (dobradiças em cima, com um pistão por lateral quando a frente aponta um item de pistão), frente fixa ou vão aberto. As frentes de gaveta vêm do gaveteiro.
 
 Os pontos de partida são receitas prontas, quase todas a mesma receita-base com valores diferentes (os três primeiros do MVP; o gaveteiro, o balcão misto, o aéreo basculante, o nicho e o balcão de pia vieram depois, com as proporções e medidas ainda por confirmar com a marcenaria):
 
 | Ponto de partida | Tampo | Base | Medidas iniciais (L × A × P, mm) |
 | --- | --- | --- | --- |
 | Balcão | Travessas, porque recebe tampo de pedra ou de MDF por cima | Pés com rodapé de encaixe | 800 × 720 × 560 |
-| Aéreo | Inteiro | Sem base, preso na parede | 800 × 700 × 350 |
+| Aéreo | Inteiro | Sem base, preso na parede, base a 1500 mm do piso | 800 × 700 × 350 |
 | Torre | Inteiro | Pés com rodapé de encaixe | 600 × 2100 × 560 |
 | Balcão gaveteiro | Travessas | Pés com rodapé de encaixe | 600 × 720 × 560 |
 | Balcão misto | Travessas | Pés com rodapé de encaixe | 1000 × 720 × 560 |
-| Aéreo basculante | Inteiro | Sem base, preso na parede | 800 × 350 × 350 |
-| Nicho aberto | Inteiro | Direto no chão | 600 × 350 × 350 |
+| Aéreo basculante | Inteiro | Sem base, preso na parede, com o topo a 2200 mm do piso | 800 × 350 × 350 |
+| Nicho aberto | Inteiro | Sem base, preso na parede, base a 1500 mm do piso | 600 × 350 × 350 |
 | Balcão de pia | Travessas | Pés com rodapé de encaixe | 800 × 720 × 560, sem fundo (decisão F4) |
 
 Exemplo de um balcão de 1200 mm com gaveteiro de 400 mm à esquerda e duas portas à direita:
@@ -74,7 +78,7 @@ Frentes:
 
 1. A receita gera as chapas da caixa, do interior e das frentes, cada uma com sua chave estável.
 2. Os ajustes manuais de chapa são reaplicados (material, medida, fita, chapa suprimida).
-3. As ferragens são colocadas pelas regras: junções da caixa, dobradiças, corrediças, suportes de prateleira.
+3. As ferragens são colocadas pelas regras: junções da caixa, dobradiças, pistões, corrediças, suportes de prateleira, puxadores.
 4. Os ajustes manuais de ferragem são reaplicados (posição, troca de item, remoção).
 5. Cada ferragem gera as suas usinagens nas chapas que une.
 6. As usinagens manuais do usuário são acrescentadas.
@@ -135,6 +139,7 @@ pub struct Frente {
     pub sobreposicao: Sobreposicao,  // Total | Meia | Embutida
     pub dobradica: Option<Id<ItemFerragem>>,
     pub puxador: Option<Id<ItemFerragem>>,
+    pub pistao: Option<Id<ItemFerragem>>,   // só a basculante usa; ausente no arquivo = sem pistão
 }
 
 /// Chave estável de uma chapa ou ferragem gerada.
@@ -174,7 +179,7 @@ pub enum Papel {
 
 ## Regras de furação
 
-Cada ferragem do catálogo aponta para um modelo de regra e traz as medidas que variam por marca. O programa traz oito modelos de regra no MVP, todos apoiados no Sistema 32 (linha de furos a 37 mm da borda, passo de 32 mm).
+Cada ferragem do catálogo aponta para um modelo de regra e traz as medidas que variam por marca. O programa traz nove modelos de regra (oito no MVP e o pistão, acrescentado depois), quase todos apoiados no Sistema 32 (linha de furos a 37 mm da borda, passo de 32 mm).
 
 Os valores iniciais abaixo são os de uso corrente no mercado, escritos de memória nesta thread. Cada um precisa ser conferido com a ficha técnica do fabricante no cadastro da ferragem, antes do primeiro corte real.
 
@@ -186,14 +191,15 @@ Os valores iniciais abaixo são os de uso corrente no mercado, escritos de memó
 | Dobradiça de caneco 35 | Caneco na face interna da porta. Calço na lateral | Caneco Ø35 × 12,5, centro a 22,5 da borda da porta. Calço em 2 furos Ø5 × 12 a 37 da borda da lateral, separados por 32 | 2 até 900 de altura da porta, 3 até 1600, 4 até 2000, 5 acima. Extremas a 100 das pontas, as demais distribuídas por igual |
 | Corrediça telescópica | Lateral da caixa e lateral da gaveta | Folga de 12,7 por lado. Furos Ø5 × 12 na linha de 37 da frente, no passo de 32 | Comprimento nominal: o maior de 250 a 600 (de 50 em 50) que cabe na profundidade interna menos 10 |
 | Suporte de prateleira | Duas linhas de furos em cada lateral do vão | Ø5 × 10, a 37 da frente e a 37 do fundo, passo 32 | 3 furos acima e 3 abaixo da posição de cada prateleira |
+| Pistão (frente basculante) | Dois furos de parafuso na face interna de cada lateral e dois na face interna da frente (um pistão por lateral) | **Proposta, a conferir com a ficha técnica do fabricante:** furos Ø3, 10 de profundidade na lateral e 8 na frente, dois furos a 32 um do outro na vertical. Fixação da lateral a 100 da face interna da frente, para dentro da caixa. Fixação da frente a 50 da borda lateral da frente. As duas fixações a 100 da borda de cima da frente (a das dobradiças) | 1 por lateral, na mesma altura nas duas peças |
 | Puxador | Passante na porta ou na frente de gaveta | Ø5, entre-furos do cadastro (96, 128, 160, 192) | Posição pelo padrão construtivo: centralizado na gaveta, canto oposto à dobradiça na porta |
 | Rasgo de fundo | Laterais, base e tampo | Largura do fundo mais 0,5. Profundidade 8. Recuo de 18 da traseira | Contínuo. Gerado pela receita, sem ferragem |
 
 - **A regra enxerga a junção, não a peça.** Ela recebe as duas chapas, a área de contato e o padrão construtivo, e devolve as usinagens de cada uma. A mesma regra serve ao armário de receita e ao móvel livre.
-- **Desvio de colisão.** Quando duas ferragens caem no mesmo lugar, a regra de menor prioridade desliza pelo passo de 32 mm. Ordem de prioridade: junção da caixa, dobradiça, corrediça, suporte de prateleira. O que não tiver solução vira erro de verificação.
+- **Desvio de colisão.** Quando duas ferragens caem no mesmo lugar, a regra de menor prioridade desliza pelo passo de 32 mm. Ordem de prioridade: junção da caixa, dobradiça, pistão, corrediça, suporte de prateleira, puxador. O que não tiver solução vira erro de verificação. O pistão desliza na altura (as quatro furações juntas, no passo de 32 mm, para o meio da frente) quando cairia em cima de uma dobradiça ou sairia da peça; numa frente baixa demais ou numa caixa rasa demais para a fixação da lateral, ele não é colocado e o erro CH026 diz qual.
 - **Dobradiça conforme a sobreposição.** Porta de sobreposição total, meia ou embutida muda o calço e a posição dele. O cadastro da dobradiça diz para qual sobreposição ela serve, e a verificação acusa a troca errada.
 - **Furo de ferragem não se edita solto.** O usuário move ou troca a ferragem, e os furos acompanham. Isso já estava na especificação do modelo.
-- **Regra nova sem versão nova do programa** só quando ela couber num dos modelos. Um modelo novo (por exemplo, corrediça oculta ou pistão) é programação, e a lista de modelos cresce depois do MVP.
+- **Regra nova sem versão nova do programa** só quando ela couber num dos modelos. Um modelo novo (por exemplo, corrediça oculta; o pistão foi o primeiro depois do MVP) é programação, e a lista de modelos cresce depois do MVP.
 
 ## Padrão construtivo e cadastro de materiais
 
@@ -245,7 +251,7 @@ O programa confere o projeto a cada alteração e mostra os achados numa lista q
 | Furo a menos de 8 mm da borda da peça | Aviso |
 | Prateleira com vão livre acima do limite do material (proposta: 900 mm em 15 mm, 1000 mm em 18 mm) | Aviso |
 | Porta com menos dobradiças que a tabela pede para a altura | Aviso |
-| Porta mais larga que 600 mm | Aviso |
+| Porta de abrir mais larga que 600 mm (a frente basculante não conta) | Aviso |
 | Frentes vizinhas com veio em sentidos diferentes | Aviso |
 | Borda à vista sem fita | Aviso |
 | Chapas do mesmo móvel que se atravessam | Aviso |
@@ -274,7 +280,7 @@ A medida de chapa e de usinagem é um número inteiro em micrômetros (milésimo
 ## Fica para as próximas etapas
 
 - **Fabricação e orçamento:** lista de corte no formato OpenCutList, etiquetas, DXF por peça com camadas de furação e plano de corte simples, tudo a partir das chapas definidas aqui.
-- **Depois do MVP:** editor de receitas sobre o mesmo motor, corrediça oculta, pistão, porta de correr, canto em L, peças curvas e mais modelos de regra.
+- **Depois do MVP:** editor de receitas sobre o mesmo motor, corrediça oculta, porta de correr, canto em L, peças curvas e mais modelos de regra.
 - **Vista 3D e interface:** como o usuário divide o vão, arrasta a dobradiça e vê a lista de verificações.
 - **Conferir com ficha técnica:** as medidas das regras de furação, no cadastro de cada ferragem.
 - **Pendências do Felipe:** quais marcas de ferragem usa, o tamanho mínimo de peça e o formato que o fornecedor de corte aceita, e o nome do produto.

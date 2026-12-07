@@ -59,7 +59,6 @@ pub use verificacao::{Achado, verificar, verificar_moveis};
 /// chapas, ferragens ou usinagens geradas para uma mesma receita. É gravada em
 /// `Receita::motor`; nada é recalculado sozinho quando ela muda.
 ///
-/// - 1: primeira versão.
-/// - 2: opção "Sem fundo" não existia ainda; ver o histórico do git para as mudanças de 1 a 2.
+/// - 1 e 2: versões anteriores ao pistão (ver o histórico do git).
 /// - 3: pistão (articulador) da frente basculante (`RegraFuracao::Pistao`, `Frente::pistao`).
 pub const VERSAO_MOTOR: u32 = 3;

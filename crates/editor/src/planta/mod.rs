@@ -42,6 +42,7 @@
 //! - **Arrastar uma alça** aplica **uma vez**, ao soltar (um passo de desfazer); a prévia durante
 //!   o arrasto é o esboço do `cad2d`, que não toca no documento. Não é preciso grupo do histórico.
 
+pub mod alvo;
 pub mod desenho2d;
 pub mod ferramentas;
 pub mod linha;
@@ -64,11 +65,12 @@ use cad2d::comandos::MemoriaDosComandos;
 use cad2d::selecao::Selecao;
 use modelo::{Ambiente, Desenho2D, Entidade2D, Id, Ponto2D};
 
+pub use alvo::AlvoDaEdicao;
 pub use ferramentas::Ferramenta2D;
 pub use linha::{Linha, LinhaDeComando, TipoDeLinha};
 pub use maquina::{ParametrosDaAbertura, ParametrosDeConstrucao};
 pub use modos::{EntradaDinamica, MIRA_MAXIMA, MIRA_PADRAO, Modos, TeclaDeComando};
-pub use mundo::{Executado, Mundo, executar_lote};
+pub use mundo::{DestinoDoLote, Executado, Mundo, executar_lote, executar_lote_em};
 pub use quadro::{AlcaVisivel, CaixaDeSelecao, GradeVisivel, MarcadorDeCaptura, Quadro};
 pub use seletor::OpcaoDeVista;
 pub use verbos::{Analise, ModoAlternavel, Verbo, analisar};
@@ -158,6 +160,10 @@ pub struct Planta {
     reconstrucoes_do_cache: u64,
     cache_gerada: Option<(ChaveGerada, VistaGeradaPronta)>,
     erro_da_vista: Option<String>,
+    /// Onde os comandos caem (o desenho livre, o papel de uma prancha ou uma vista).
+    alvo: AlvoDaEdicao,
+    /// A caixa que `ZOOM E` enquadra no lugar do conteúdo (a folha, na prancha).
+    area_de_enquadramento: Option<(Ponto2D, Ponto2D)>,
 }
 
 impl Default for Planta {
@@ -201,6 +207,8 @@ impl Planta {
             reconstrucoes_do_cache: 0,
             cache_gerada: None,
             erro_da_vista: None,
+            alvo: AlvoDaEdicao::Livre,
+            area_de_enquadramento: None,
         };
         p.linha
             .info("Planta: digite um comando (L, C, PL, REC, M, CO, E...) ou use a barra.");

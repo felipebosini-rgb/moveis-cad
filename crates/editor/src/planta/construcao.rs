@@ -79,7 +79,7 @@ impl Planta {
         mundo: &mut Mundo<'_>,
         p: &PedidoDeParede,
     ) -> Result<String, String> {
-        if let Some(recusa) = self.recusa_de_edicao_fora_da_planta() {
+        if let Some(recusa) = self.recusa_de_construcao() {
             return Err(recusa);
         }
         let ambiente = self.ambiente_alvo(mundo)?;
@@ -146,7 +146,7 @@ impl Planta {
         mundo: &mut Mundo<'_>,
         p: &PedidoDeAbertura,
     ) -> Result<String, String> {
-        if let Some(recusa) = self.recusa_de_edicao_fora_da_planta() {
+        if let Some(recusa) = self.recusa_de_construcao() {
             return Err(recusa);
         }
         let tol_clique = self.visao.em_unidades(self.modos.mira_em_pixels() + 10.0);

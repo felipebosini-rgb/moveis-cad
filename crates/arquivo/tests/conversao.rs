@@ -100,11 +100,12 @@ const CADEIA: &[Conversao] = &[
 ];
 
 #[test]
-fn lista_real_tem_a_conversao_1_para_2_e_a_2_para_3() {
-    assert_eq!(VERSAO_FORMATO, 3);
-    assert_eq!(CONVERSOES.len(), 2);
+fn lista_real_tem_as_conversoes_1_para_2_2_para_3_e_3_para_4() {
+    assert_eq!(VERSAO_FORMATO, 4);
+    assert_eq!(CONVERSOES.len(), 3);
     assert_eq!(CONVERSOES[0].de, 1);
     assert_eq!(CONVERSOES[1].de, 2);
+    assert_eq!(CONVERSOES[2].de, 3);
     // Uma conversão para cada versão antiga, sem buraco até a atual.
     for versao in 1..VERSAO_FORMATO {
         assert!(

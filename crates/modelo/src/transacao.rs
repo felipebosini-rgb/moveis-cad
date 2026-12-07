@@ -7,15 +7,18 @@ use crate::apresentacao::{Desenho2D, DonoDesenho};
 use crate::aviso::RefObjeto;
 use crate::catalogo::ItemFerragem;
 use crate::chapa::Chapa;
+use crate::desenho2d::Documento2D;
 use crate::diferenca::AlteracaoDesenho;
 use crate::erro::Erro;
 use crate::id::Id;
 use crate::movel::{FerragemAplicada, Movel};
 use crate::objeto::{Alteracao, IdQualquer, NomeTabela, Objeto};
+use crate::prancha::Prancha;
 use crate::projeto::{Meta, Projeto, VistaProjeto};
 use crate::registro::{ChaveObjeto, Entrada, Registro, chave_de};
 use crate::usinagem::OrigemUsinagem;
 use crate::validacao::{self, DesenhoTocado};
+use crate::vista::DefinicaoDeVista;
 
 impl Projeto {
     /// Executa `f` como uma transação.
@@ -542,6 +545,77 @@ impl Tx<'_> {
             self.alterar(id, |c| c.ambiente = None)?;
         }
         self.remover(ambiente)?;
+        Ok(())
+    }
+
+    /// O desenho livre da vista; cria um desenho vazio (documento novo) se a vista ainda não
+    /// tem. Devolve o identificador. A vista precisa existir.
+    pub fn garantir_desenho_da_vista(
+        &mut self,
+        vista: Id<DefinicaoDeVista>,
+    ) -> Result<Id<Desenho2D>, Erro> {
+        let nome = self.existente(vista)?.nome.clone();
+        if let Some((id, _)) = self.projeto().desenho_da_vista(vista) {
+            return Ok(id);
+        }
+        Ok(self.inserir(Desenho2D {
+            dono: DonoDesenho::Vista { vista },
+            nome,
+            documento: Documento2D::novo(),
+        }))
+    }
+
+    /// O desenho da prancha (a folha com as janelas); cria o inicial
+    /// ([`Prancha::documento_inicial`]) se a prancha ainda não tem. A prancha precisa existir.
+    pub fn garantir_desenho_da_prancha(
+        &mut self,
+        prancha: Id<Prancha>,
+    ) -> Result<Id<Desenho2D>, Erro> {
+        let p = self.existente(prancha)?.clone();
+        if let Some((id, _)) = self.projeto().desenho_da_prancha(prancha) {
+            return Ok(id);
+        }
+        Ok(self.inserir(Desenho2D {
+            dono: DonoDesenho::Prancha { prancha },
+            nome: p.nome.clone(),
+            documento: p.documento_inicial(),
+        }))
+    }
+
+    /// Insere a prancha e o desenho inicial dela (uma folha vazia), no mesmo passo.
+    pub fn criar_prancha(&mut self, prancha: Prancha) -> Result<Id<Prancha>, Erro> {
+        let id = self.inserir(prancha);
+        self.garantir_desenho_da_prancha(id)?;
+        Ok(id)
+    }
+
+    /// Remove a vista e o desenho livre dela (as anotações do usuário vão junto; desfazer traz
+    /// tudo de volta). As janelas de prancha que mostravam a vista **ficam como estão**, com a
+    /// referência solta: a exibição mostra a borda da janela com um aviso. Remover só a vista, com
+    /// [`Tx::remover`], deixaria o desenho dela sem dono e a transação seria recusada.
+    pub fn remover_vista_em_cascata(&mut self, vista: Id<DefinicaoDeVista>) -> Result<(), Erro> {
+        self.existente(vista)?;
+        let desenhos = ids_onde(self.projeto.desenhos().iter(), |d| {
+            d.dono == DonoDesenho::Vista { vista }
+        });
+        for id in desenhos {
+            self.remover(id)?;
+        }
+        self.remover(vista)?;
+        Ok(())
+    }
+
+    /// Remove a prancha e o desenho dela (a folha, as janelas e o que se desenhou no papel).
+    /// As vistas que as janelas mostravam não mudam.
+    pub fn remover_prancha_em_cascata(&mut self, prancha: Id<Prancha>) -> Result<(), Erro> {
+        self.existente(prancha)?;
+        let desenhos = ids_onde(self.projeto.desenhos().iter(), |d| {
+            d.dono == DonoDesenho::Prancha { prancha }
+        });
+        for id in desenhos {
+            self.remover(id)?;
+        }
+        self.remover(prancha)?;
         Ok(())
     }
 

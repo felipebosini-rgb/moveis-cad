@@ -17,10 +17,12 @@ use crate::erro::Erro;
 use crate::id::Id;
 use crate::malha::{ObjetoMalha, Recurso};
 use crate::movel::{FerragemAplicada, Movel};
+use crate::prancha::Prancha;
 use crate::projeto::{Dados, Meta};
 use crate::registro::Entrada;
 use crate::tabela::Tabela;
 use crate::transacao::Tx;
+use crate::vista::DefinicaoDeVista;
 
 /// Referência a um objeto de qualquer tabela (para mensagens de erro e registros).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -279,4 +281,6 @@ tabelas! {
     Etiquetas, etiquetas, Etiqueta, "etiqueta";
     Recursos, recursos, Recurso, "recurso";
     AvisosAceitos, avisos_aceitos, AvisoAceito, "aviso aceito";
+    Vistas, vistas, DefinicaoDeVista, "vista";
+    Pranchas, pranchas, Prancha, "prancha";
 }

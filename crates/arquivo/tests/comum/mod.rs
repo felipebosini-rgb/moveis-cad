@@ -212,12 +212,32 @@ pub fn projeto_completo_v2_json() -> serde_json::Value {
     serde_json::from_str(&texto).unwrap()
 }
 
-/// A conversão 2 → 3 feita à mão sobre o JSON de um projeto (de propósito sem usar o código
-/// do pacote, para os testes de conversão não conferirem o código com ele mesmo): a versão do
-/// `meta` sobe para 3 e, em cada desenho, `conteudo` vira `documento` (`{}` se vazio; senão
-/// `{"legado_texto": <o texto>}`).
-pub fn projeto_v2_json_para_v3(mut v: serde_json::Value) -> Projeto {
-    v["meta"]["versao_formato"] = serde_json::json!(3);
+/// O projeto de exemplo da versão 3 do formato (CAD 2D etapa 1), como o JSON gravado na época
+/// (`projeto-completo-v3.json`, cópia do que era `projeto-completo.json` antes da versão 4):
+/// não abre direto no modelo, que só lê a versão atual.
+pub fn projeto_completo_v3_json() -> serde_json::Value {
+    let texto = std::fs::read_to_string(dados("projeto-completo-v3.json")).unwrap();
+    serde_json::from_str(&texto).unwrap()
+}
+
+/// A conversão 3 → 4 feita à mão sobre o JSON de um projeto (de propósito sem usar o código do
+/// pacote): a versão do `meta` sobe para 4 e as tabelas `vistas` e `pranchas` entram vazias.
+pub fn projeto_v3_json_para_v4(mut v: serde_json::Value) -> Projeto {
+    assert_eq!(v["meta"]["versao_formato"], 3);
+    v["meta"]["versao_formato"] = serde_json::json!(4);
+    v["vistas"] = serde_json::json!({});
+    v["pranchas"] = serde_json::json!({});
+    serde_json::from_value(v).expect("o projeto convertido à mão abre")
+}
+
+/// As conversões 2 → 3 e 3 → 4 feitas à mão sobre o JSON de um projeto (de propósito sem usar o
+/// código do pacote, para os testes de conversão não conferirem o código com ele mesmo): em cada
+/// desenho, `conteudo` vira `documento` (`{}` se vazio; senão `{"legado_texto": <o texto>}`), a
+/// versão do `meta` sobe para 4 e as tabelas `vistas` e `pranchas` entram vazias.
+pub fn projeto_v2_json_para_v4(mut v: serde_json::Value) -> Projeto {
+    v["meta"]["versao_formato"] = serde_json::json!(4);
+    v["vistas"] = serde_json::json!({});
+    v["pranchas"] = serde_json::json!({});
     for (_, desenho) in v["desenhos"].as_object_mut().unwrap() {
         let objeto = desenho.as_object_mut().unwrap();
         let conteudo = objeto.remove("conteudo").unwrap();

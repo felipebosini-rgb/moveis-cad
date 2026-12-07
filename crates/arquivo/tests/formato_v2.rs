@@ -80,7 +80,7 @@ fn esperado() -> Pacote {
     );
     Pacote {
         manifesto: manifesto_fixo(),
-        projeto: projeto_v2_json_para_v3(projeto_completo_v2_json()),
+        projeto: projeto_v2_json_para_v4(projeto_completo_v2_json()),
         miniatura: Some(MINIATURA.to_vec()),
         recursos,
         recursos_corrompidos: Vec::new(),

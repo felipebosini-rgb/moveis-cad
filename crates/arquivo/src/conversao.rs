@@ -34,13 +34,17 @@ pub struct Conversao {
 ///
 /// - 1 → 2: objetos de construção do Modo Arquitetura ([`de_1_para_2`]);
 /// - 2 → 3: o desenho 2D troca o texto opaco `conteudo` pelo `documento` do CAD 2D
-///   ([`de_2_para_3`]).
+///   ([`de_2_para_3`]);
+/// - 3 → 4: vistas nomeadas e pranchas do CAD 2D (etapa 6A): duas tabelas novas, vazias
+///   ([`de_3_para_4`]).
 ///
-/// Um arquivo da versão 1 passa pelas duas, em cadeia.
+/// Um arquivo da versão 1 passa pelas três, em cadeia.
 ///
 /// O diário de recuperação não é convertido: ele guarda registros da versão em que foi
 /// escrito, e um diário de outra versão do formato é guardado ao lado, intacto, e nunca
-/// aplicado (`SituacaoRecuperacao::DeOutraVersaoDoFormato`).
+/// aplicado (`SituacaoRecuperacao::DeOutraVersaoDoFormato`). Isso vale também para o diário da
+/// versão 3: os registros de alteração dos dados gerais (`meta`) levam dentro a versão do
+/// formato, então um registro da versão 3 não confere com o projeto já convertido para a 4.
 pub const CONVERSOES: &[Conversao] = &[
     Conversao {
         de: 1,
@@ -49,6 +53,10 @@ pub const CONVERSOES: &[Conversao] = &[
     Conversao {
         de: 2,
         converter: de_2_para_3,
+    },
+    Conversao {
+        de: 3,
+        converter: de_3_para_4,
     },
 ];
 
@@ -196,6 +204,64 @@ pub fn de_2_para_3(dados: &mut DadosJson) -> Result<(), String> {
     }
     if let Some(meta) = dados.projeto.get_mut("meta").and_then(Value::as_object_mut) {
         meta.insert("versao_formato".into(), Value::from(3));
+    }
+    Ok(())
+}
+
+/// Tabelas que a versão 4 acrescenta ao projeto (vistas nomeadas e pranchas), vazias na
+/// conversão.
+const TABELAS_NOVAS_V4: [&str; 2] = ["vistas", "pranchas"];
+
+/// 3 → 4 (CAD 2D, etapa 6A), sobre o `projeto.json`:
+///
+/// - acrescenta as tabelas vazias `vistas` e `pranchas`;
+/// - passa `meta.versao_formato` do projeto para 4 (o do manifesto é atualizado pela cadeia).
+///
+/// Nada mais muda: os campos novos da versão 4 (`vista` e `travada` da janela, `endereco` e
+/// `responsavel` dos dados gerais, os donos `vista` e `prancha` do desenho) são opcionais e
+/// ausentes no JSON quando vazios, então os desenhos e o resto do projeto passam intactos. Exige
+/// `meta.versao_formato == 3` e que as duas tabelas ainda não existam; se divergir, a conversão
+/// falha sem mexer em nada.
+pub fn de_3_para_4(dados: &mut DadosJson) -> Result<(), String> {
+    // Confere tudo antes de mexer, para não deixar o JSON pela metade.
+    let projeto = dados
+        .projeto
+        .as_object()
+        .ok_or("projeto.json: o projeto não é um objeto JSON")?;
+    let meta = projeto
+        .get("meta")
+        .and_then(Value::as_object)
+        .ok_or("projeto.json: o campo \"meta\" não existe ou não é um objeto JSON")?;
+    match meta.get("versao_formato").and_then(Value::as_u64) {
+        Some(3) => {}
+        Some(outra) => {
+            return Err(format!(
+                "manifesto e projeto discordam: o manifesto diz versão 3, mas projeto.json diz versão {outra} em meta.versao_formato"
+            ));
+        }
+        None => {
+            return Err(
+                "manifesto e projeto discordam: o manifesto diz versão 3, mas projeto.json não tem meta.versao_formato (ou não é um número inteiro)"
+                    .into(),
+            );
+        }
+    }
+    for tabela in TABELAS_NOVAS_V4 {
+        if projeto.contains_key(tabela) {
+            return Err(format!(
+                "projeto.json: a tabela \"{tabela}\" já existe, mas não deveria na versão 3"
+            ));
+        }
+    }
+    let projeto = dados
+        .projeto
+        .as_object_mut()
+        .ok_or("projeto.json: o projeto não é um objeto JSON")?;
+    for tabela in TABELAS_NOVAS_V4 {
+        projeto.insert(tabela.into(), Value::Object(Map::new()));
+    }
+    if let Some(meta) = projeto.get_mut("meta").and_then(Value::as_object_mut) {
+        meta.insert("versao_formato".into(), Value::from(4));
     }
     Ok(())
 }

@@ -2,6 +2,7 @@
 #![allow(dead_code)]
 
 pub mod completo;
+pub mod v4;
 
 use std::collections::BTreeMap;
 
@@ -10,6 +11,44 @@ use modelo::*;
 /// Códigos externos de exemplo: um sistema só.
 pub fn codigos(sistema: &str, codigo: &str) -> BTreeMap<String, String> {
     [(sistema.to_owned(), codigo.to_owned())].into()
+}
+
+/// Leva o JSON de um projeto da versão 3 do formato para a 4, como a conversão do pacote
+/// `arquivo` faz: versão 4 em `meta` e as tabelas novas (`vistas` e `pranchas`) vazias. Os
+/// arquivos de ouro da versão 3 não são regravados; os testes os leem por aqui.
+pub fn projeto_v3_para_v4(mut v: serde_json::Value) -> serde_json::Value {
+    assert_eq!(v["meta"]["versao_formato"], 3, "não é um projeto v3");
+    v["meta"]["versao_formato"] = serde_json::json!(4);
+    let objeto = v.as_object_mut().expect("projeto");
+    objeto.insert("vistas".into(), serde_json::json!({}));
+    objeto.insert("pranchas".into(), serde_json::json!({}));
+    v
+}
+
+/// O projeto do arquivo de ouro v3 (texto), aberto como v4.
+pub fn projeto_de_json_v3(texto: &str) -> Projeto {
+    let v: serde_json::Value = serde_json::from_str(texto).expect("json v3");
+    serde_json::from_value(projeto_v3_para_v4(v)).expect("projeto v3 abre como v4")
+}
+
+/// Leva o JSON de um registro da versão 3 para a 4: as alterações dos dados gerais (`meta`)
+/// levam a versão do formato dentro, e ela passa de 3 para 4.
+pub fn registro_v3_para_v4(mut v: serde_json::Value) -> serde_json::Value {
+    for alteracao in v["alteracoes"].as_array_mut().expect("alteracoes") {
+        if alteracao["tabela"] == "meta" {
+            for lado in ["antes", "depois"] {
+                assert_eq!(alteracao[lado]["versao_formato"], 3);
+                alteracao[lado]["versao_formato"] = serde_json::json!(4);
+            }
+        }
+    }
+    v
+}
+
+/// O registro do arquivo de ouro v3 (texto), lido como v4.
+pub fn registro_de_json_v3(texto: &str) -> Registro {
+    let v: serde_json::Value = serde_json::from_str(texto).expect("json v3");
+    serde_json::from_value(registro_v3_para_v4(v)).expect("registro v3 abre como v4")
 }
 
 /// Identificador determinístico.

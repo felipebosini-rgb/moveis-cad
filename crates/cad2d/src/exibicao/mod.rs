@@ -119,11 +119,12 @@ pub use hachura::{
     LimitesHachura, TETO_DE_TRABALHO_DA_MONTAGEM, TETO_DE_TRABALHO_DE_HACHURA, TETO_LINHAS_HACHURA,
 };
 pub use janelas::{
-    ajustar_janelas_do_contorno, caixa_do_contorno, dentro_do_recorte, poligono_do_contorno,
+    ajustar_janelas_do_contorno, caixa_do_contorno, contornos_de_janelas_travadas,
+    dentro_do_recorte, matriz_da_janela_com_escala, poligono_do_contorno,
 };
 pub use mtexto::{TextoDesenhado, trocar_porcentos};
 
-use modelo::{Entidade2D, Id, Ponto2D};
+use modelo::{DefinicaoDeVista, Entidade2D, Id, Ponto2D};
 
 use crate::cotas::GanchosCotas;
 use crate::documento::{Documento2D, Folha, Ganchos, atualizar_cotas};
@@ -278,6 +279,32 @@ impl Primitiva {
     }
 }
 
+/// O que uma janela de vista da prancha mostra (etapa 6A), por vista. Quem monta o mapa
+/// ([`crate::prancha`]) gera as vistas, põe aqui o que cada uma é e a montagem só desenha.
+#[derive(Clone, Debug)]
+pub enum ConteudoDaVista<'a> {
+    /// A vista está pronta: as primitivas dela em coordenadas dela (mm do modelo), na ordem de
+    /// desenho (o gerado do modelo, depois o desenho livre do usuário), já com camada, cor e
+    /// espessura resolvidas; e o denominador da escala (50 = 1:50). A montagem só **posiciona**
+    /// essas primitivas na janela (escala, giro, deslocamento, recorte, camadas congeladas): não
+    /// percorre o desenho de novo, e é por isso que a vista em cache custa pouco. O papel/modelo
+    /// da janela é `1/denominador` mm de papel por mm do modelo, qualquer que seja a escala
+    /// gravada na janela. As espessuras de linha são em mm de papel e não mudam.
+    Pronto {
+        exibicoes: Vec<&'a Exibicao>,
+        denominador: u32,
+    },
+    /// A janela está fora da área visível: não foi gerada, só a borda aparece (sem aviso).
+    Adiada,
+    /// A vista não pôde ser gerada (apagada, ou o alvo sumiu): só a borda aparece. O motivo vai
+    /// nos avisos de quem montou o mapa.
+    Indisponivel(String),
+}
+
+/// O que cada vista mostra, para a montagem de uma folha de prancha.
+pub type VistasDasJanelas<'a> =
+    std::collections::HashMap<Id<DefinicaoDeVista>, ConteudoDaVista<'a>>;
+
 /// A lista do que a tela desenha.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Exibicao {
@@ -305,6 +332,19 @@ impl Exibicao {
     /// janela, recortado pelo retângulo (ou pelo contorno) dela.
     pub fn montar_folha(doc: &Documento2D, folha: &Folha, opcoes: &OpcoesExibicao) -> Self {
         montador::montar_folha(doc, folha, opcoes)
+    }
+
+    /// Como [`Exibicao::montar_folha`], mas as janelas que apontam para uma vista
+    /// ([`modelo::Janela::vista`]) mostram o que o mapa `vistas` diz, **na escala da vista** (ver
+    /// [`ConteudoDaVista`]); as janelas sem vista mostram o modelo do `doc`, como sempre. Janela de
+    /// vista que não está no mapa mostra só a borda, com aviso.
+    pub fn montar_folha_com_vistas<'d>(
+        doc: &'d Documento2D,
+        folha: &'d Folha,
+        vistas: &'d VistasDasJanelas<'d>,
+        opcoes: &'d OpcoesExibicao,
+    ) -> Self {
+        montador::montar_folha_com_vistas(doc, folha, vistas, opcoes)
     }
 
     /// Como [`Exibicao::montar`], mas antes refaz as cotas marcadas como desatualizadas com os
@@ -353,6 +393,37 @@ impl Exibicao {
     /// Quantas primitivas do tipo.
     pub fn quantos(&self, tipo: TipoPrimitiva) -> usize {
         self.primitivas.iter().filter(|p| p.tipo() == tipo).count()
+    }
+
+    /// Estimativa, em bytes, da memória que a exibição ocupa: as primitivas (o tamanho de cada
+    /// uma, mais os pontos dos polígonos e o texto dos trechos), as cadeias dos avisos e as
+    /// folgas dos vetores. O que o alocador gasta a mais e o que as camadas (`Arc<str>`)
+    /// compartilham ficam de fora, então o valor real é um pouco maior; serve para limitar o
+    /// cache das vistas da prancha, não para medir.
+    pub fn bytes_estimados(&self) -> usize {
+        use std::mem::size_of;
+        let mut total = size_of::<Self>() + self.primitivas.capacity() * size_of::<Primitiva>();
+        for p in &self.primitivas {
+            total += match &p.forma {
+                FormaPrimitiva::Poligono {
+                    pontos,
+                    inicio_aneis,
+                } => {
+                    pontos.capacity() * size_of::<Ponto2D>()
+                        + inicio_aneis.capacity() * size_of::<usize>()
+                }
+                FormaPrimitiva::Texto(t) => t.texto.capacity(),
+                FormaPrimitiva::Segmento { .. } | FormaPrimitiva::Arco { .. } => 0,
+            };
+            if let Some(r) = &p.recorte
+                && let Some(poligono) = &r.poligono
+            {
+                total += poligono.capacity() * size_of::<Ponto2D>();
+            }
+        }
+        total
+            + self.avisos.capacity() * size_of::<String>()
+            + self.avisos.iter().map(String::capacity).sum::<usize>()
     }
 
     pub(crate) fn avisar(&mut self, texto: String) {

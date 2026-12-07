@@ -40,10 +40,10 @@ use crate::disco::{self, Espera};
 use crate::erro::{Erro, ErroPacote, Operacao, PassoGravacao};
 use crate::pacote::{Conteiner, Limites, Manifesto, NOME_FORMATO, Pacote, montar_entradas};
 use crate::recuperacao::{
-    self, Ajustes, Cabecalho, Criacao, Decisao, Diario, DonoDoDiario, Motivo, ProblemaRecuperacao,
-    SituacaoRecuperacao, caminho_da_recuperacao, caminho_da_recuperacao_sem_arquivo,
-    caminho_da_vida_sem_arquivo, guardar_recurso, ler_recurso_guardado, mover_de_lado,
-    pasta_dos_recursos, remover_diario,
+    self, Ajustes, Cabecalho, Criacao, Decisao, Diario, DonoDoDiario, Leitura, Motivo,
+    ProblemaRecuperacao, SituacaoRecuperacao, caminho_da_recuperacao,
+    caminho_da_recuperacao_sem_arquivo, caminho_da_vida_sem_arquivo, copiar_de_lado,
+    guardar_recurso, ler_recurso_guardado, mover_de_lado, pasta_dos_recursos, remover_diario,
 };
 use crate::recursos::{conferir_linha, hash_sha256, nome_do_recurso, recurso_de_bytes};
 use crate::trava::{
@@ -744,13 +744,27 @@ impl Documento {
         let abrir = || -> Result<RecuperacaoPendente, Erro> {
             let bytes = fs::read(arquivo_recuperacao)
                 .map_err(|e| Erro::io(Operacao::Ler, arquivo_recuperacao, e))?;
-            let lida = recuperacao::ler(&bytes);
+            let (lida, convertido) = match recuperacao::ler_com_conversao(&bytes) {
+                Leitura::Atual(lida) => (lida, false),
+                Leitura::Convertida { lida, .. } => (lida, true),
+                Leitura::ConversaoFalhou { de, motivo } => {
+                    return Err(invalida(&format!(
+                        "escrita na versão {de} do formato do projeto, e a conversão para a {} \
+                         falhou ({motivo}); o arquivo não foi alterado",
+                        modelo::VERSAO_FORMATO
+                    )));
+                }
+                Leitura::SemConversao { versao_formato } => {
+                    return Err(invalida(&format!(
+                        "escrita na versão {versao_formato} do formato do projeto, e este \
+                         programa lê a {} (sem conversão do diário dessa versão)",
+                        modelo::VERSAO_FORMATO
+                    )));
+                }
+            };
             let cabecalho = lida
                 .cabecalho
                 .ok_or_else(|| invalida("cabeçalho ilegível"))?;
-            if cabecalho.versao_formato != modelo::VERSAO_FORMATO {
-                return Err(invalida("escrita para outra versão do formato do projeto"));
-            }
             let (None, Some(base)) = (cabecalho.id_gravacao, cabecalho.projeto_base) else {
                 return Err(invalida("não é de projeto sem arquivo"));
             };
@@ -761,6 +775,13 @@ impl Documento {
                 != arquivo_recuperacao
             {
                 return Err(invalida("o nome não confere com o projeto"));
+            }
+            if convertido {
+                // O original, de versão anterior, fica intacto ao lado antes de a recuperação
+                // ser aplicada (ela regrava o diário na versão atual). Sem a cópia, não se
+                // oferece nada: o arquivo continua como está.
+                copiar_de_lado(arquivo_recuperacao, "outra-versao", cfg.agora())
+                    .map_err(|e| invalida(&format!("a cópia do original não saiu: {e}")))?;
             }
             let mut doc = Documento::vazio(cfg, cabecalho.id_projeto, cabecalho.criado_em);
             doc.sem_arquivo = Some(SemArquivo {
@@ -858,7 +879,22 @@ impl Documento {
             self.apagar_ou_avisar(&caminho);
             return Ok(Achado::Nenhuma);
         }
-        let lida = recuperacao::ler(&bytes);
+        // O diário de uma versão anterior do formato (a queda costuma ser o motivo da
+        // atualização do programa) é convertido na memória e oferecido como qualquer outro.
+        let (lida, convertido_de) = match recuperacao::ler_com_conversao(&bytes) {
+            Leitura::Atual(lida) => (lida, None),
+            Leitura::Convertida { lida, de } => (lida, Some(de)),
+            Leitura::ConversaoFalhou { de, .. } | Leitura::SemConversao { versao_formato: de } => {
+                // Guardado de lado, intacto, sem aplicar: o aviso da abertura diz a versão.
+                let movido = self.guardar_ou_avisar(&caminho, "outra-versao");
+                return Ok(guardada(movido.map(|movido_para| {
+                    SituacaoRecuperacao::DeOutraVersaoDoFormato {
+                        versao_formato: de,
+                        movido_para,
+                    }
+                })));
+            }
+        };
         let Some(cabecalho) = lida.cabecalho else {
             let movido = self.guardar_ou_avisar(&caminho, "antiga");
             return Ok(guardada(movido.map(|movido_para| {
@@ -869,15 +905,6 @@ impl Documento {
                 }
             })));
         };
-        if cabecalho.versao_formato != modelo::VERSAO_FORMATO {
-            let movido = self.guardar_ou_avisar(&caminho, "outra-versao");
-            return Ok(guardada(movido.map(|movido_para| {
-                SituacaoRecuperacao::DeOutraVersaoDoFormato {
-                    versao_formato: cabecalho.versao_formato,
-                    movido_para,
-                }
-            })));
-        }
         if cabecalho.id_projeto != self.id_projeto || cabecalho.id_gravacao != self.id_gravacao {
             let movido = self.guardar_ou_avisar(&caminho, "antiga");
             return Ok(guardada(movido.map(|movido_para| {
@@ -897,11 +924,40 @@ impl Documento {
             self.apagar_ou_avisar(&caminho);
             return Ok(Achado::Nenhuma);
         }
+        if let Some(de) = convertido_de {
+            // O original, da versão `de`, fica intacto ao lado antes de a recuperação ser
+            // aplicada (ela regrava o diário na versão atual). Se a cópia não sai, nada é
+            // oferecido: o original vai de lado, como num diário sem conversão.
+            if let Err(motivo) = self.copiar_de_lado(&caminho, "outra-versao") {
+                self.avisos.push(Aviso::RecuperacaoAntigaNaoGuardada {
+                    caminho: caminho.clone(),
+                    motivo,
+                });
+                let movido = self.guardar_ou_avisar(&caminho, "outra-versao");
+                return Ok(guardada(movido.map(|movido_para| {
+                    SituacaoRecuperacao::DeOutraVersaoDoFormato {
+                        versao_formato: de,
+                        movido_para,
+                    }
+                })));
+            }
+        }
         Ok(Achado::Pendente(Pendente {
             registros: lida.registros,
             problema: lida.problema,
             sessao_origem: cabecalho.id_sessao,
         }))
+    }
+
+    /// Copia o arquivo de recuperação para um nome livre ao lado (`<arquivo>.<rotulo>-<data>`),
+    /// sem mexer no original. Só com direito sobre ele (trava ainda desta sessão).
+    fn copiar_de_lado(&mut self, caminho: &Path, rotulo: &str) -> Result<PathBuf, String> {
+        match self.tem_direito() {
+            Ok(true) => {}
+            Ok(false) => return Err("a trava do projeto passou para outra sessão".to_owned()),
+            Err(e) => return Err(format!("não foi possível conferir a trava do projeto: {e}")),
+        }
+        copiar_de_lado(caminho, rotulo, self.cfg.agora()).map_err(|e| e.to_string())
     }
 
     /// Apaga o que uma queda largou (mais de um dia de idade): temporários de gravação, de

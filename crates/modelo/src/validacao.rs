@@ -33,18 +33,26 @@ use crate::chave::{Chave, ChaveFerragem};
 use crate::desenho2d::{Documento2D, Entidade2D, Forma2D, mesmo_nome};
 use crate::diferenca::{AlteracaoDesenho, DiferencaDocumento, DiferencaLista};
 use crate::erro::{Erro, MotivoCamadaAtual, TipoEsperado};
-use crate::geometria::{DefeitoPoligono, PontoPlanta, Transformacao, poligono_simples};
+use crate::geometria::{
+    COORDENADA_MAXIMA, DefeitoPoligono, PontoPlanta, Transformacao, poligono_simples,
+};
 use crate::id::Id;
 use crate::malha::{MAX_PARTES_OCULTAS, MM_POR_UNIDADE_MAXIMO, MM_POR_UNIDADE_MINIMO, ObjetoMalha};
 use crate::medida::Medida;
 use crate::movel::Movel;
 use crate::objeto::{IdQualquer, Objeto};
 use crate::padrao::{Fundo, PadraoConstrutivo};
+use crate::prancha::{
+    AREA_UTIL_MINIMA, CampoAutomatico, Carimbo, FormatoDaPrancha, MAX_CAMPOS_LIVRES,
+    MAX_CARACTERES_DA_REVISAO, MAX_CARACTERES_DO_CAMPO, MAX_PRANCHAS, ModeloDoCarimbo,
+    PAPEL_LADO_MAXIMO, PAPEL_LADO_MINIMO, Prancha, data_valida,
+};
 use crate::projeto::{Dados, VERSAO_FORMATO, VistaProjeto};
 use crate::receita::{
     Base, Conteudo, Item, PROFUNDIDADE_MAXIMA_VAOS, Receita, Tamanho, Tampo, Vao,
 };
 use crate::usinagem::{OrigemUsinagem, Usinagem};
+use crate::vista::{MAX_CARACTERES_DO_NOME, MAX_VISTAS, TipoDaVista};
 
 type R = Result<(), Erro>;
 
@@ -91,6 +99,8 @@ fn validar_com(d: &Dados, tocados: Option<&[DesenhoTocado<'_>]>) -> R {
     v.materiais()?;
     v.itens_ferragem()?;
     v.recursos()?;
+    v.vistas()?;
+    v.pranchas()?;
     v.desenhos()?;
     v.cenas()?;
     v.avisos()?;
@@ -178,6 +188,137 @@ fn finito(objeto: IdQualquer, campo: &str, valor: f64) -> R {
             campo: campo.to_owned(),
         })
     }
+}
+
+/// Texto de usuário: `obrigatorio` recusa o vazio (só espaços conta como vazio), `maximo` limita
+/// os caracteres, e caractere de controle é recusado (o `\n` só quando `quebra`).
+fn texto(
+    objeto: IdQualquer,
+    campo: &str,
+    valor: &str,
+    maximo: usize,
+    obrigatorio: bool,
+    quebra: bool,
+) -> R {
+    let erro = |motivo: &'static str| Erro::TextoInvalido {
+        objeto,
+        campo: campo.to_owned(),
+        motivo,
+    };
+    if obrigatorio && valor.trim().is_empty() {
+        return Err(erro("está vazio"));
+    }
+    if valor.chars().nth(maximo).is_some() {
+        return Err(erro("passa do máximo de caracteres"));
+    }
+    if valor
+        .chars()
+        .any(|c| c.is_control() && !(quebra && c == '\n'))
+    {
+        return Err(erro("tem caractere de controle"));
+    }
+    Ok(())
+}
+
+fn formato_da_prancha(objeto: IdQualquer, formato: &FormatoDaPrancha) -> R {
+    if let FormatoDaPrancha::Personalizado { largura, altura } = *formato {
+        for (campo, lado) in [("formato.largura", largura), ("formato.altura", altura)] {
+            finito(objeto, campo, lado)?;
+            if !(PAPEL_LADO_MINIMO..=PAPEL_LADO_MAXIMO).contains(&lado) {
+                return Err(Erro::ForaDaFaixa {
+                    objeto,
+                    campo: campo.to_owned(),
+                    minimo: PAPEL_LADO_MINIMO,
+                    maximo: PAPEL_LADO_MAXIMO,
+                });
+            }
+        }
+    }
+    Ok(())
+}
+
+fn margens_da_prancha(objeto: IdQualquer, p: &Prancha) -> R {
+    let m = &p.margens;
+    for (campo, v) in [
+        ("margens.esquerda", m.esquerda),
+        ("margens.direita", m.direita),
+        ("margens.superior", m.superior),
+        ("margens.inferior", m.inferior),
+    ] {
+        obra(objeto, campo, v)?;
+    }
+    let (largura, altura) = p.formato.dimensoes();
+    for (campo, soma, lado) in [
+        ("margens.esquerda", m.esquerda + m.direita, largura),
+        ("margens.superior", m.superior + m.inferior, altura),
+    ] {
+        if soma > lado - AREA_UTIL_MINIMA {
+            return Err(Erro::ForaDaFaixa {
+                objeto,
+                campo: campo.to_owned(),
+                minimo: 0.0,
+                maximo: lado - AREA_UTIL_MINIMA,
+            });
+        }
+    }
+    Ok(())
+}
+
+fn carimbo(objeto: IdQualquer, c: &Carimbo) -> R {
+    texto(
+        objeto,
+        "carimbo.revisao",
+        &c.revisao,
+        MAX_CARACTERES_DA_REVISAO,
+        true,
+        false,
+    )?;
+    if let Some(data) = &c.data
+        && !data_valida(data)
+    {
+        return Err(Erro::TextoInvalido {
+            objeto,
+            campo: "carimbo.data".to_owned(),
+            motivo: "não é uma data AAAA-MM-DD",
+        });
+    }
+    if let ModeloDoCarimbo::Bloco { nome } = &c.modelo {
+        texto(
+            objeto,
+            "carimbo.modelo.nome",
+            nome,
+            MAX_CARACTERES_DO_NOME,
+            true,
+            false,
+        )?;
+    }
+    if c.campos.len() > MAX_CAMPOS_LIVRES {
+        return Err(Erro::ListaGrandeDemais {
+            objeto,
+            campo: "carimbo.campos".to_owned(),
+            maximo: MAX_CAMPOS_LIVRES,
+        });
+    }
+    for (etiqueta, valor) in &c.campos {
+        let campo = format!("carimbo.campos.{etiqueta}");
+        texto(
+            objeto,
+            &campo,
+            etiqueta,
+            MAX_CARACTERES_DO_NOME,
+            true,
+            false,
+        )?;
+        if CampoAutomatico::da_etiqueta(etiqueta).is_some() {
+            return Err(Erro::TextoInvalido {
+                objeto,
+                campo,
+                motivo: "é a etiqueta de um campo automático",
+            });
+        }
+        texto(objeto, &campo, valor, MAX_CARACTERES_DO_CAMPO, false, true)?;
+    }
+    Ok(())
 }
 
 /// Medida de obra (`f64`, mm): finita e não negativa.
@@ -1244,11 +1385,108 @@ impl Validador<'_> {
         Ok(())
     }
 
+    /// Vistas nomeadas (etapa 6A). As referências a parede, móvel, ambiente e nível **não** são
+    /// conferidas de propósito: a vista cuja parede foi apagada sai vazia, com aviso, e volta a
+    /// sair inteira se a parede voltar (desfazer). Ver o módulo `vista`.
+    fn vistas(&self) -> R {
+        let d = self.d;
+        if d.vistas.len() > MAX_VISTAS {
+            return Err(Erro::ListaGrandeDemais {
+                objeto: IdQualquer::meta(),
+                campo: "vistas".to_owned(),
+                maximo: MAX_VISTAS,
+            });
+        }
+        for (id, v) in d.vistas.iter() {
+            let o = IdQualquer::de(id);
+            texto(o, "nome", &v.nome, MAX_CARACTERES_DO_NOME, true, false)?;
+            if let TipoDaVista::Corte { de, ate, .. } = &v.tipo {
+                for (campo, p) in [("tipo.de", de), ("tipo.ate", ate)] {
+                    finitos(o, campo, &[p.x, p.y])?;
+                    if p.x.abs() > COORDENADA_MAXIMA || p.y.abs() > COORDENADA_MAXIMA {
+                        return Err(Erro::CoordenadaForaDoLimite {
+                            objeto: o,
+                            campo: campo.to_owned(),
+                        });
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Pranchas (etapa 6A): nome, número único, formato, margens, carimbo.
+    fn pranchas(&self) -> R {
+        let d = self.d;
+        if d.pranchas.len() > MAX_PRANCHAS {
+            return Err(Erro::ListaGrandeDemais {
+                objeto: IdQualquer::meta(),
+                campo: "pranchas".to_owned(),
+                maximo: MAX_PRANCHAS,
+            });
+        }
+        let mut numeros: HashSet<u32> = HashSet::new();
+        for (id, p) in d.pranchas.iter() {
+            let o = IdQualquer::de(id);
+            texto(o, "nome", &p.nome, MAX_CARACTERES_DO_NOME, true, false)?;
+            if p.numero == 0 {
+                return Err(Erro::ForaDaFaixa {
+                    objeto: o,
+                    campo: "numero".to_owned(),
+                    minimo: 1.0,
+                    maximo: f64::from(u32::MAX),
+                });
+            }
+            if !numeros.insert(p.numero) {
+                return Err(Erro::ElementoRepetido {
+                    objeto: o,
+                    campo: "numero".to_owned(),
+                });
+            }
+            formato_da_prancha(o, &p.formato)?;
+            margens_da_prancha(o, p)?;
+            carimbo(o, &p.carimbo)?;
+            if let Some(penas) = &p.tabela_de_penas {
+                texto(
+                    o,
+                    "tabela_de_penas",
+                    penas,
+                    MAX_CARACTERES_DO_NOME,
+                    true,
+                    false,
+                )?;
+            }
+        }
+        Ok(())
+    }
+
     fn desenhos(&self) -> R {
         let d = self.d;
+        let mut donos: HashMap<crate::apresentacao::DonoDesenho, Id<Desenho2D>> = HashMap::new();
         for (id, desenho) in d.desenhos.iter() {
-            if let crate::apresentacao::DonoDesenho::Ambiente { ambiente } = desenho.dono {
-                referencia(d, IdQualquer::de(id), "dono.ambiente", ambiente)?;
+            match desenho.dono {
+                crate::apresentacao::DonoDesenho::Projeto => {}
+                crate::apresentacao::DonoDesenho::Ambiente { ambiente } => {
+                    referencia(d, IdQualquer::de(id), "dono.ambiente", ambiente)?;
+                }
+                crate::apresentacao::DonoDesenho::Vista { vista } => {
+                    referencia(d, IdQualquer::de(id), "dono.vista", vista)?;
+                    if let Some(primeiro) = donos.insert(desenho.dono, id) {
+                        return Err(Erro::DonoComDesenhoRepetido {
+                            desenho: id,
+                            igual_a: primeiro,
+                        });
+                    }
+                }
+                crate::apresentacao::DonoDesenho::Prancha { prancha } => {
+                    referencia(d, IdQualquer::de(id), "dono.prancha", prancha)?;
+                    if let Some(primeiro) = donos.insert(desenho.dono, id) {
+                        return Err(Erro::DonoComDesenhoRepetido {
+                            desenho: id,
+                            igual_a: primeiro,
+                        });
+                    }
+                }
             }
             match &self.tocados {
                 None => documento_2d(id, &desenho.documento)?,

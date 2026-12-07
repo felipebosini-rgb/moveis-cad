@@ -23,7 +23,7 @@ use super::uso::{itens_usados, materiais_usados};
 ///   móvel presa à porta muda o `CH012` da porta).
 /// - **Aviso aceito** inserido, alterado ou removido: os móveis das peças que ele cita.
 /// - Nível, ambiente, parede, abertura, cômodo, piso, forro, malha, desenho, cena, etiqueta,
-///   recurso e dados gerais não entram nas verificações e não afetam móvel nenhum.
+///   recurso, vista, prancha e dados gerais não entram nas verificações e não afetam móvel nenhum.
 ///
 /// Móvel que o registro removeu não aparece (não existe mais); o móvel que perdeu uma chapa
 /// aparece pela chapa removida.
@@ -89,7 +89,9 @@ pub fn moveis_afetados(projeto_depois: &Projeto, registro: &Registro) -> BTreeSe
             | Alteracao::DiferencaDesenho(_)
             | Alteracao::Cenas(_)
             | Alteracao::Etiquetas(_)
-            | Alteracao::Recursos(_) => {}
+            | Alteracao::Recursos(_)
+            | Alteracao::Vistas(_)
+            | Alteracao::Pranchas(_) => {}
         }
     }
     afetados.retain(|id| projeto_depois.moveis().contem(*id));

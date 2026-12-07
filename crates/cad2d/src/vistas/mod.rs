@@ -3,8 +3,9 @@
 //! **A vista é calculada, não gravada.** Cada função daqui lê o [`Projeto`] (paredes, aberturas,
 //! móveis e chapas, o mesmo modelo que o 3D mostra: nada de conversão de ida e volta) e devolve
 //! um [`Documento2D`] novo com camadas nomeadas (`AX-PAREDE`, `AX-ABERTURA`, `AX-MOVEL`,
-//! `AX-COTA`, `AX-TEXTO`...). Mudar o modelo e gerar de novo dá a vista nova; as vistas nunca
-//! entram no `.axarq` (o formato continua v3). Todas as medidas são em mm e o documento sai em
+//! `AX-COTA`, `AX-TEXTO`...). Mudar o modelo e gerar de novo dá a vista nova; as linhas geradas
+//! nunca entram no `.axarq`. Desde o formato v4 o que se grava é só a *definição* da vista
+//! (`modelo::DefinicaoDeVista`: tipo, escala, nome) e o que o usuário desenha por cima dela. Todas as medidas são em mm e o documento sai em
 //! mm (`$INSUNITS` 4).
 //!
 //! # Garantias
@@ -32,6 +33,7 @@ mod avaliador;
 mod construtor;
 mod cotagem;
 mod dxf;
+mod estilo;
 mod geo;
 mod ids;
 mod movel;
@@ -47,6 +49,7 @@ pub use construtor::{ESTILO_DE_COTA, camadas};
 use modelo::{Ambiente, Documento2D, Id, IdQualquer, Nivel};
 
 pub use dxf::para_dxf;
+pub use estilo::{desenho_da_vista_preparado, papel_para_modelo, preparar_desenho_da_vista};
 pub use parede::TOLERANCIA_DE_JUNCAO;
 pub use planta::gerar_planta;
 pub use religar::religar_cotas;
@@ -182,6 +185,9 @@ pub enum CodigoDeAviso {
     LigacaoNaoAvaliavel,
     /// Cota que não pôde ser gerada.
     CotaNaoGerada,
+    /// A definição da vista não pode ser gerada (a elevação de uma parede paralela à direção
+    /// pedida, por exemplo); a vista sai vazia.
+    VistaInvalida,
 }
 
 /// Um aviso estruturado da geração de uma vista.

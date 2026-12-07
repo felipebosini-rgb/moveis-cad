@@ -5,6 +5,8 @@ use serde::{Deserialize, Serialize};
 use crate::ambiente::Ambiente;
 use crate::desenho2d::Documento2D;
 use crate::id::Id;
+use crate::prancha::Prancha;
+use crate::vista::DefinicaoDeVista;
 
 /// Etiqueta (camada). Qualquer objeto que tem o campo `etiquetas` pode levar várias.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -50,7 +52,19 @@ pub struct Cena {
 #[serde(tag = "tipo", rename_all = "snake_case")]
 pub enum DonoDesenho {
     Projeto,
-    Ambiente { ambiente: Id<Ambiente> },
+    Ambiente {
+        ambiente: Id<Ambiente>,
+    },
+    /// O desenho livre de uma vista nomeada (etapa 6A): só o que o usuário desenha por cima da
+    /// vista gerada. No máximo um por vista.
+    Vista {
+        vista: Id<DefinicaoDeVista>,
+    },
+    /// O conteúdo do papel de uma prancha (etapa 6A): a folha com as janelas de vista, textos e
+    /// linhas de papel. No máximo um por prancha.
+    Prancha {
+        prancha: Id<Prancha>,
+    },
 }
 
 /// Desenho 2D no estilo DXF (camadas, entidades, cotas, folhas).

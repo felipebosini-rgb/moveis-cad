@@ -62,8 +62,8 @@ pub use importacao::{
 pub use medida::{ErroMedida, ler_medida};
 pub use mouse::{AcaoCamera, Botoes, EsquemaMouse, Modificadores};
 pub use movel::{
-    AlteracaoDeFrente, EdicaoDoMovel, ErroEdicao, PapelDaFita, PapelDoMaterial, ParametrosDoMovel,
-    PedidoDeInsercao, PontoDePartida, ResultadoDaEdicao,
+    AlteracaoDeFrente, EdicaoDoMovel, ErroEdicao, NaturezaDeAjuste, PapelDaFita, PapelDoMaterial,
+    ParametrosDoMovel, PedidoDeInsercao, PontoDePartida, ResultadoDaEdicao,
 };
 pub use selecao::{Contexto, Item, ModoSelecao, Retangulo, Selecao};
 pub use sessao::{

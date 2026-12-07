@@ -24,8 +24,8 @@ use crate::edicao_movel::insercao::{
 use crate::limites::LimitesDaCaixa;
 use crate::movel::{
     EdicaoDoMovel, ErroEdicao, ParametrosDoMovel, PedidoDeInsercao, PontoDePartida,
-    ResultadoDaEdicao, altura_dos_pes, aplicar, frentes_do_gaveteiro, itens_do_vao, parametros,
-    parametros_do_trecho, trecho_do_vao,
+    ResultadoDaEdicao, altura_dos_pes, aplicar, aplicar_nos_ajustes, frentes_do_gaveteiro,
+    itens_do_vao, parametros, parametros_do_trecho, trecho_do_vao,
 };
 use crate::selecao::Item;
 
@@ -150,6 +150,12 @@ impl Sessao {
                 ));
             }
             novo.nome = nome.trim().to_owned();
+        } else if edicao.e_de_ajuste() {
+            // Os ajustes moram no móvel; a receita não muda (o recálculo logo abaixo reaplica).
+            if novo.receita.is_none() {
+                return Err(ErroEdicao::MovelLivre);
+            }
+            self.aplicar_nos_ajustes_do_movel(movel, &atual, &mut novo.ajustes, edicao)?;
         } else {
             let receita = novo.receita.as_mut().ok_or(ErroEdicao::MovelLivre)?;
             // Dentro dela, a posição das divisórias e das prateleiras da elevação é conferida
@@ -223,6 +229,33 @@ impl Sessao {
         // O que a inserção pela elevação guardava (vãos escolhidos, alvo) era do projeto de antes.
         self.sincronizar_edicao_do_movel();
         Ok(ResultadoDaEdicao { resumo })
+    }
+
+    /// Aplica uma edição de ajuste (ver [`EdicaoDoMovel::e_de_ajuste`]) à lista de ajustes do
+    /// móvel. O que depende do projeto é conferido aqui: o material precisa ser uma chapa, e os
+    /// órfãos são os que o motor não gera para o móvel de agora.
+    fn aplicar_nos_ajustes_do_movel(
+        &self,
+        movel: Id<Movel>,
+        atual: &Movel,
+        ajustes: &mut Vec<modelo::Ajuste>,
+        edicao: &EdicaoDoMovel,
+    ) -> Result<(), ErroEdicao> {
+        let orfaos = if matches!(edicao, EdicaoDoMovel::RemoverAjustesOrfaos) {
+            self.simular(movel, atual)
+                .ok_or_else(|| {
+                    ErroEdicao::DaPeca(
+                        "o motor não consegue gerar o móvel agora; não dá para saber quais \
+                         ajustes são órfãos"
+                            .into(),
+                    )
+                })?
+                .ajustes_orfaos
+        } else {
+            Vec::new()
+        };
+        let e_chapa = |id: Id<Material>| self.projeto.obter(id).is_some_and(Material::e_chapa);
+        aplicar_nos_ajustes(ajustes, edicao, &orfaos, &e_chapa)
     }
 
     /// Aplica a edição à receita. O lote (só de edições de vão, [`EdicaoDoMovel::e_de_vao`]) vai
@@ -333,7 +366,7 @@ impl Sessao {
     }
 
     /// O que o motor geraria para o móvel, sem tocar no projeto (`None` se nem gerar dá).
-    fn simular(&self, movel: Id<Movel>, m: &Movel) -> Option<Geracao> {
+    pub(super) fn simular(&self, movel: Id<Movel>, m: &Movel) -> Option<Geracao> {
         let receita = m.receita.as_ref()?;
         gerar(
             &Entrada {

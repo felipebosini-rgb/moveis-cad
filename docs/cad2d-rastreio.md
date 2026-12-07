@@ -3751,7 +3751,7 @@ passam. O ezdxf 1.4.5 roda os testes do DXF se o `python3` o tem (sem ele, os te
 
 ### Pendências
 
-- **Parte 2 (tela)**: botão "Exportar DXF", janela de importar carimbo (bloco, tabela tag -> campo, escopo, "guardar como carimbo da
+- **Parte 2 (tela)** (feita, ver "Etapa 6D, parte 2"): botão "Exportar DXF", janela de importar carimbo (bloco, tabela tag -> campo, escopo, "guardar como carimbo da
   empresa"), carimbo da empresa na configuração (`<config>/AxiordosArq/`, gravação atômica; o `PacoteDoCarimbo::em_documento` mais o
   gravador de DXF já dão o arquivo, e `importar_carimbo_dxf` o lê de volta com as etiquetas certas, testado), capturas.
 - **Blocos soltos**: "voltar ao padrão" deixa o bloco da empresa (e as dependências) na tabela de blocos do desenho; o próximo
@@ -3784,6 +3784,103 @@ passam. O ezdxf 1.4.5 roda os testes do DXF se o `python3` o tem (sem ele, os te
 9. **Nome e papel do layout**: o AutoCAD pede o dispositivo de plotagem (nome do papel e impressora vazios no arquivo).
 10. **Carimbo em área estreita** (escala uniforme `largura/175`): conferir que fica legível.
 11. **Acentos** (ANSI_1252): `Elevação`, `Responsável`, `Endereço` nos nomes de layout, atributos e textos.
+
+## Etapa 6D, parte 2 (tela: Exportar DXF, importar carimbo e carimbo da empresa)
+
+Briefing: seção C de `/mnt/project-files/cad2d-etapa6/6d/briefing-6d.md`. Continua sem push, sem PR, sem dependência nova no Cargo
+(o `app` **não** passou a depender do `cad2d`: os tipos da importação chegam pelo `editor`) e **sem subir a versão do `.axarq`**.
+
+### O que entrega
+
+- **Botão "Exportar DXF…"** na aba Prancha (ao lado de "Exportar PDF…"): o **mesmo diálogo** do PDF (todas ou marcadas, um arquivo
+  ou um por prancha, avisos **antes** de gravar, `rfd`), com os textos do DXF ("uma folha por prancha", "layout(s)") e `Gravar…` em
+  `.dxf`. A gravação reaproveita `saida_disco` (atômica; na pasta, sem sobrescrever: `nome (2).dxf`).
+- **Janela "Importar carimbo (DXF)"** (painel Carimbo, botão "Importar carimbo (DXF)…"): escolha do arquivo, **bloco** (lista, se o
+  arquivo tem mais de um), tabela **etiqueta no arquivo / valor padrão / "vai para"** (campo automático ou "Preenchido à mão"; cada
+  linha mostra a nota "casada pelo apelido", "etiqueta vazia" ou "etiqueta repetida"), avisos do importador, **onde aplicar** (só esta
+  prancha / todas) e a caixa **"Guardar como carimbo da empresa"**. Aplicar é um passo do desfazer (`aplicar_carimbo_importado`).
+- **Painel do carimbo**: no topo, o carimbo que a prancha usa e o da empresa, "Importar carimbo (DXF)…", "Voltar ao carimbo padrão"
+  (esta prancha / todas as pranchas; um passo) e "Esquecer o carimbo da empresa". Com carimbo de bloco, o painel mostra os campos
+  automáticos **que o bloco tem** e os **campos livres do bloco** (os ATTDEF que não são automáticos, como `DESENHISTA`), vazios e
+  editáveis (antes só aparecia o campo que já tinha valor).
+- **Carimbo da empresa** (`editor::prancha::carimbo_empresa` + `app/src/carimbo_disco.rs`): DXF + JSON em `<config>/AxiordosArq/`
+  (`carimbo_da_empresa.dxf` e `.json`), lido ao abrir o programa e ao trocar de projeto, usado por toda **prancha nova** (a prancha
+  nasce com o bloco, num passo só do desfazer). O que já existe não muda.
+- **Capturas reais** (Xvfb + lavapipe) em `/mnt/project-files/cad2d-etapa6/6d/telas/`, com os carimbos de exemplo do Felipe
+  (`carimbo-empresa-bloco-mm.dxf` e `carimbo-empresa-wblock-polegadas.dxf`): ver a lista no fim.
+
+### Decisões
+
+- **Carimbo da empresa = dois arquivos** (`.dxf` + `.json`), não um: o DXF é ANSI_1252 e o JSON, UTF-8; juntar pediria base 64 sem ganho.
+  O JSON leva o nome do bloco, o **casamento de cada etiqueta** (`@mao` ou a etiqueta do campo automático), o tamanho e o **SHA-256 do
+  DXF**. Gravação: DXF primeiro, JSON por último (cada um atômico, `gravar_atomico`); uma gravação que parou entre os dois deixa um par
+  que a leitura **recusa** (o hash não bate), nunca um carimbo pela metade. Tirar o carimbo apaga o JSON e depois o DXF.
+  O casamento vai no JSON (e não só nas etiquetas reescritas do DXF) porque um campo deixado "à mão" cuja etiqueta é apelido (`OBRA`)
+  voltaria a casar sozinho com PROJETO se só o DXF fosse lido (teste `campo_a_mao_com_etiqueta_de_apelido...`).
+- **Estragado vira aviso e cai no padrão** (como as tabelas): JSON que não é JSON, de outra versão, grande demais, DXF que não confere,
+  só um dos dois arquivos, bloco que sumiu, número de campos diferente, DXF que o leitor recusa, arquivo que é pasta ou passa de 32 MiB:
+  aviso em português na faixa e **cópia** (`carimbo_da_empresa.estragado.json` e `.dxf`) ao lado antes de a próxima gravação substituir.
+  As pranchas novas usam o padrão Axiordos. A leitura nunca falha nem dá pânico.
+- **Duas instâncias do programa**: vale a última gravação (o carimbo é **um** por usuário; não há lista para juntar como nas tabelas).
+- **Falha ao gravar**: o carimbo **é aplicado** mesmo assim, a mensagem diz que não gravou, a marca de "por gravar" fica e o tique do
+  programa tenta de novo (a cada 5 s e ao fechar), como as tabelas.
+- **Guardar só vale se a aplicação deu certo** (recusa não deixa carimbo da empresa nem passo no histórico). "Guardar" guarda o carimbo
+  **como aplicado** (etiquetas reescritas conforme a tabela da janela), então a prancha nova nasce igual à que a pessoa conferiu.
+- **Prancha nova com carimbo da empresa** (`criar_prancha_com_carimbo`): a prancha, o desenho dela e o bloco entram na **mesma
+  transação** ("Nova prancha"); desfazer tira tudo. Sem carimbo da empresa, nada muda.
+- **Exportar DXF numa thread**: o DXF de uma prancha grande leva segundos (parte 1: 8 a 10 s no A0 de 500 paredes e 5 mil móveis, em
+  release). O botão "Conferir" do DXF copia o projeto, gera numa thread (`TrabalhoDoDxf`) e a thread acorda a janela pelo laço de
+  eventos (`dxf-pronto`); a tela mostra "Gerando o DXF…" e "Conferir" fica desligado. O PDF continua síncrono (1,4 s no mesmo caso).
+  **Cada mudança no diálogo** (marcar, "como sai", fechar, abrir outro) muda o número do pedido: a resposta de um pedido velho é
+  **ignorada**. Pânico na thread vira erro em português (`catch_unwind`), então o diálogo nunca fica em "Gerando…" para sempre.
+- **Sem prévia gráfica do carimbo** na janela de importar: a janela mostra tamanho, quantidade de campos, avisos e a tabela. Prévia
+  exigiria desenhar um bloco fora de uma prancha (renderizador 2D por janela); fica como pendência.
+- **"Voltar ao carimbo padrão"** age na prancha aberta ou em todas (dois botões); o bloco fica na tabela de blocos do desenho
+  (parte 1). O botão da prancha aberta fica desligado se ela já usa o padrão; "todas" sem nada a fazer recusa com mensagem, sem passo.
+- **Etiqueta que o painel mostra**: dos 9 campos automáticos só os que o bloco tem (um ATTDEF com a etiqueta deles); os livres vêm do
+  bloco, na ordem dele, sem repetir; depois, o que já estava preenchido e o bloco não tem (sobra de outro carimbo).
+- **Ganchos só de depuração** novos: `AXIORDOS_TESTE_DXF`, `AXIORDOS_TESTE_PASTA_DXF`, `AXIORDOS_TESTE_CARIMBO_DXF`, e os cenários
+  `AXIORDOS_TESTE_PRANCHA=exportar-dxf|carimbo-importar|carimbo-empresa|carimbo-empresa-zoom`.
+- **Ambiente** (não é dependência do Cargo): as capturas pediram o pacote do sistema `libxkbcommon-x11-0` nesta máquina (`apt-get install`).
+
+### Testes
+
+`cargo test --workspace --no-fail-fast` (Xvfb + lavapipe), **depois da última mudança de código**: **4 734 testes passam, 0 falham,
+48 ignorados** (4 703 antes desta parte: **+31**).
+
+| Arquivo | Testes | O que confere |
+| --- | --- | --- |
+| `editor/tests/prancha_carimbo_empresa.rs` | 10 | ida e volta DXF + JSON; campo à mão com etiqueta de apelido; par que não confere (JSON estragado, vazio, de outra versão, gigante; DXF com um byte a mais, trocado, truncado, vazio; destino ruim; bloco que sumiu; campos a mais); `carregar` nunca falha; prancha nova nasce com o carimbo num passo (desfazer/refazer); sem carimbo, padrão; "guardar" só se a aplicação deu certo e a marca de gravar |
+| `app/src/carimbo_disco.rs` | 6 | grava e lê de volta, só grava se mudou; tirar apaga os dois arquivos; JSON estragado: aviso, cópia ao lado, padrão; DXF de outro dia, só um dos arquivos, binário, "arquivo" que é pasta; falha de gravação deixa a marca e tenta de novo; teto de leitura |
+| `app/src/prancha_carimbo_teste.rs` | 15 | Exportar DXF (mesmo diálogo, layouts e janelas, um por prancha, nome livre `.dxf`, thread igual ao síncrono, resposta velha ignorada, falha ao iniciar a thread); importar (casamento sugerido e troca pelo usuário, vários blocos, hostis viram mensagem sem abrir a janela); aplicar (uma prancha, todas num passo, desfazer/refazer, painel com o campo livre, DXF exportado com o bloco e as etiquetas reescritas); guardar no disco e prancha nova; falha ao guardar; esquecer; arquivo estragado na abertura; Esc |
+
+`cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings` e `cargo build -p cad2d --target wasm32-unknown-unknown`
+passam. Na janela real (Xvfb), o programa gravou `carimbo_da_empresa.dxf` e `.json` na pasta de configuração ao aplicar com a caixa
+marcada (conferido na captura).
+
+### Capturas (`/mnt/project-files/cad2d-etapa6/6d/telas/`)
+
+1. `01-importar-carimbo-bloco-mapeamento-das-etiquetas.png`: `carimbo-empresa-bloco-mm.dxf`, 10 campos, casamento sugerido.
+2. `02-importar-carimbo-wblock-em-polegadas.png`: `carimbo-empresa-wblock-polegadas.dxf` (WBLOCK, bloco com o nome do arquivo, aviso de conversão x 25,4).
+3. `03-prancha-a3-com-carimbo-da-empresa.png`: A3 com planta e elevação e o carimbo da empresa; painel Carimbo.
+4. `04-carimbo-da-empresa-ampliado.png`: o mesmo carimbo aproximado (valores do projeto e `DESENHISTA` à mão).
+5. `05-exportar-dxf.png`: o diálogo Exportar DXF, conferido.
+
+(O arquivo na montagem de rede ganha metadados de proveniência; os pixels são idênticos aos gerados.)
+
+### Pendências
+
+- **Prévia gráfica** do carimbo na janela de importar (ver decisões).
+- **Atributo de várias linhas** (AutoCAD 2007+) e "invisível/constante" do ATTDEF seguem como na parte 1.
+- **Limpeza de blocos soltos** na tabela de blocos do desenho (voltar ao padrão deixa o bloco).
+- **Carimbo da empresa por obra/cliente**: hoje é um só por usuário.
+- **Teclado na janela de importar**: Esc fecha; Enter não aplica (de propósito, aplicar mexe em todas as pranchas).
+- **Progresso real** do DXF: a tela só diz "Gerando…" (sem barra), e não dá para cancelar a geração em andamento (fechar o diálogo
+  descarta a resposta).
+- **[CONFERIR no AutoCAD]** além da lista da parte 1: abrir um DXF exportado de uma prancha que usa o carimbo da empresa guardado e
+  conferir o `ATTEDIT` (etiquetas `PROJETO`, `CLIENTE`, `RESPONSAVEL`..., e o campo à mão com a etiqueta de origem).
+- **[CONFERIR com o carimbo real do escritório]** a janela de importar foi exercitada só com os carimbos de exemplo (`bloco-mm` e
+  `wblock-polegadas`) e com os gerados pelos testes.
 
 ## Entidades que o leitor não lê
 

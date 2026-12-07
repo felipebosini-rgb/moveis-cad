@@ -488,7 +488,7 @@ impl Fusao {
 // Comparações
 // ---------------------------------------------------------------------------------------
 
-fn mesma_camada(a: &Camada, b: &Camada) -> bool {
+pub(crate) fn mesma_camada(a: &Camada, b: &Camada) -> bool {
     a.cor == b.cor
         && a.cor_rgb == b.cor_rgb
         && mesmo_nome(&a.tipo_linha, &b.tipo_linha)
@@ -499,7 +499,7 @@ fn mesma_camada(a: &Camada, b: &Camada) -> bool {
         && a.imprime == b.imprime
 }
 
-fn mesmo_tipo(a: &TipoLinha, b: &TipoLinha) -> bool {
+pub(crate) fn mesmo_tipo(a: &TipoLinha, b: &TipoLinha) -> bool {
     a.elementos.len() == b.elementos.len()
         && a.elementos
             .iter()
@@ -507,7 +507,7 @@ fn mesmo_tipo(a: &TipoLinha, b: &TipoLinha) -> bool {
             .all(|(x, y)| (x - y).abs() < 1e-9)
 }
 
-fn mesmo_estilo_de_texto(a: &EstiloTexto, b: &EstiloTexto) -> bool {
+pub(crate) fn mesmo_estilo_de_texto(a: &EstiloTexto, b: &EstiloTexto) -> bool {
     mesmo_nome(&a.fonte, &b.fonte)
         && mesmo_nome(&a.fonte_grande, &b.fonte_grande)
         && (a.altura - b.altura).abs() < 1e-9
@@ -530,7 +530,7 @@ fn mesmo_estilo_de_cota(a: &EstiloCota, b: &EstiloCota) -> bool {
 }
 
 /// Os dois blocos têm o mesmo conteúdo (sem olhar o nome nem os `Id` das entidades)?
-fn mesmo_conteudo(a: &Bloco, b: &Bloco) -> bool {
+pub(crate) fn mesmo_conteudo(a: &Bloco, b: &Bloco) -> bool {
     a.ponto_base == b.ponto_base
         && a.anonimo == b.anonimo
         && a.entidades.len() == b.entidades.len()

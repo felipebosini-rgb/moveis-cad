@@ -676,3 +676,86 @@ fn a_lista_de_materiais_vem_por_nome_e_traz_o_calculado() {
     assert_ne!(p.principal().material, calculado);
     let _ = (m, id);
 }
+
+// ============================================================ medida em Y abaixo do mínimo (M1)
+/// Prateleira com recuo frontal 300 e a caixa passando a 330 de fundo: a medida não zera (o motor
+/// não a ignora), mas a prateleira ficaria com uns 6 mm de profundidade, abaixo dos 50 mm que o
+/// painel exige. A edição é recusada, sem mudar nada, com a frase da peça (sem número de recuo).
+#[test]
+fn caixa_que_deixa_a_peca_com_poucos_milimetros_e_recusada() {
+    let (mut s, m, id) = com_a_peca_selecionada(Papel::PrateleiraRegulavel, 0);
+    s.aplicar_no_painel_da_peca(CampoDaPeca::RecuoFrontal, "300")
+        .unwrap();
+    let antes = s.projeto().clone();
+    let passos = s.pode_desfazer();
+    let frase = erro_da_peca(s.editar_movel(m, dimensoes(330.0)).unwrap_err());
+    assert!(frase.contains("Prateleira regulável"), "{frase}");
+    assert!(frase.contains("profundidade/recuo"), "{frase}");
+    assert!(frase.contains("painel da peça"), "{frase}");
+    assert!(!frase.contains(" mm"), "sem número enganoso: {frase}");
+    assert_eq!(*s.projeto(), antes, "a recusa não muda nada");
+    assert_eq!(s.pode_desfazer(), passos);
+    // Com folga (acima de 50 mm) a mesma peça passa.
+    s.editar_movel(m, dimensoes(400.0)).unwrap();
+    let f = faixa_y(&chapa_atual(&s, id));
+    assert!(f.1 - f.0 >= mm(50.0), "{f:?}");
+}
+
+/// A frase da recusa de medida ignorada também fala da peça, sem o "recuo de N mm" calculado
+/// (o recuo digitado era 400, não o dy da peça).
+#[test]
+fn a_frase_da_recusa_nao_traz_numero_de_recuo() {
+    let (mut s, m, _) = com_a_peca_selecionada(Papel::LateralEsquerda, 0);
+    s.aplicar_no_painel_da_peca(CampoDaPeca::RecuoFrontal, "400")
+        .unwrap();
+    let frase = erro_da_peca(s.editar_movel(m, dimensoes(350.0)).unwrap_err());
+    assert!(frase.contains("Lateral esquerda"), "{frase}");
+    assert!(frase.contains("profundidade/recuo"), "{frase}");
+    assert!(
+        !frase.contains(" mm") && !frase.chars().any(|c| c.is_ascii_digit()),
+        "{frase}"
+    );
+}
+
+// ============================================================ `deixar` só aceita Deslocar (M3)
+/// A linha da profundidade com `deixar: Suprimir` (ou qualquer outra mudança) é recusada: o
+/// "desfazer" de baixo nível não pode gravar outra coisa no lugar do ajuste.
+#[test]
+fn remover_ajustes_so_deixa_um_deslocamento() {
+    let (mut s, m, id) = com_a_peca_selecionada(Papel::LateralEsquerda, 0);
+    s.aplicar_no_painel_da_peca(CampoDaPeca::Profundidade, "500")
+        .unwrap();
+    let linha = s
+        .pecas_do_painel()
+        .unwrap()
+        .ajustes()
+        .iter()
+        .find(|l| l.frase.starts_with("Recuada") || l.frase.starts_with("Avançada"))
+        .unwrap()
+        .clone();
+    let antes = s.projeto().clone();
+    let passos = s.pode_desfazer();
+    for deixar in [
+        Mudanca::Suprimir,
+        Mudanca::Nota("x".into()),
+        Mudanca::Material(material_por_nome(&s, "MDF Madeirado 18")),
+    ] {
+        let mut ruim = linha.clone();
+        ruim.deixar = Some(deixar);
+        let erro = s.editar_movel(m, ruim.edicao_de_desfazer()).unwrap_err();
+        assert!(erro_da_peca(erro).contains("deslocamento"));
+        assert_eq!(*s.projeto(), antes, "a recusa não muda nada");
+        assert_eq!(s.pode_desfazer(), passos);
+    }
+    assert_eq!(ajustes(&s, m).len(), 2);
+    // Um `Deslocar` continua valendo.
+    let mut boa = linha.clone();
+    boa.deixar = Some(Mudanca::Deslocar {
+        dx: mm(5.0),
+        dy: Medida::ZERO,
+        dz: Medida::ZERO,
+    });
+    s.editar_movel(m, boa.edicao_de_desfazer()).unwrap();
+    assert_eq!(ajustes(&s, m).len(), 1);
+    assert_eq!(faixa_y(&chapa_atual(&s, id)).0, mm(0.0));
+}

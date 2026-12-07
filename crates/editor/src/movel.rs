@@ -230,7 +230,8 @@ pub enum EdicaoDoMovel {
     /// Tira ajustes da chapa `alvo` pela posição deles em `Movel::ajustes`, cada uma com o
     /// ajuste que a pessoa viu nela (`esperados`). Se a posição já não tem **exatamente** esse
     /// ajuste (a lista mudou), recusa sem mudar nada. `deixar`, se há, é um deslocamento
-    /// gravado no lugar do primeiro ajuste tirado (o que a linha desfeita não descrevia).
+    /// gravado no lugar do primeiro ajuste tirado (o que a linha desfeita não descrevia); só
+    /// aceita `Mudanca::Deslocar`, qualquer outra mudança é recusada.
     RemoverAjustes {
         alvo: Chave,
         esperados: Vec<(usize, Ajuste)>,
@@ -808,6 +809,16 @@ fn aplicar_nos_ajustes_na_copia(
         } => {
             if esperados.is_empty() {
                 return Err(ErroEdicao::DaPeca("nenhum ajuste para desfazer".into()));
+            }
+            // O que fica no lugar é só o que sobra de um deslocamento (a linha desfeita não o
+            // descrevia): qualquer outra mudança (suprimir, material...) não é do desfazer.
+            if deixar
+                .as_ref()
+                .is_some_and(|m| !matches!(m, Mudanca::Deslocar { .. }))
+            {
+                return Err(ErroEdicao::DaPeca(
+                    "só um deslocamento pode ficar no lugar do ajuste desfeito".into(),
+                ));
             }
             let a = Alvo::Chapa(alvo.clone());
             let mut ordem: Vec<&(usize, Ajuste)> = esperados.iter().collect();

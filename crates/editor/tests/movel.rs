@@ -1271,6 +1271,91 @@ fn altura_fixa_que_o_motor_nao_respeitaria_e_recusada_para_o_campo_nao_mentir() 
 }
 
 #[test]
+fn a_recusa_de_gaveta_que_nao_cabe_diz_qual_gaveta_ficou_baixa() {
+    let (mut s, m, _c) = com_gaveteiro();
+    let antes = s.projeto().clone();
+    // A primeira de 400 mm deixa as outras duas com 150 mm de frente e 60 mm de caixa: quem
+    // fica baixa demais é a gaveta 2 (a primeira a sofrer), não a que a pessoa editou.
+    let erro = s
+        .editar_movel(m, altura_da_gaveta(0, fixa(400)))
+        .unwrap_err();
+    let ErroEdicao::GaveteiroNaoCabe(frase) = &erro else {
+        panic!("{erro:?}")
+    };
+    assert!(frase.starts_with("a gaveta 2 não cabe no vão: "), "{frase}");
+    assert!(frase.contains("baixa demais"), "{frase}");
+    assert_eq!(*s.projeto(), antes);
+
+    // Editando a própria gaveta que fica baixa, a frase cita essa gaveta.
+    let erro = s
+        .editar_movel(m, altura_da_gaveta(1, fixa(30)))
+        .unwrap_err();
+    assert!(
+        erro.to_string().starts_with("a gaveta 2 não cabe"),
+        "{erro}"
+    );
+}
+
+/// Põe um ajuste manual de +2 mm de comprimento na frente de gaveta `indice` do gaveteiro.
+fn com_ajuste_na_frente(s: Sessao, m: Id<Movel>, indice: u16) -> Sessao {
+    use modelo::{Ajuste, Alvo, Campo, Chave, Mudanca, Valor};
+    let mut projeto = s.projeto().clone();
+    let mut movel = projeto.obter(m).unwrap().clone();
+    movel.ajustes.push(Ajuste {
+        alvo: Alvo::Chapa(Chave::nova(1, Papel::FrenteGaveta, indice)),
+        mudanca: Mudanca::Medida {
+            campo: Campo::Comprimento,
+            valor: Valor::Somar(Medida::de_decimos(20)),
+        },
+    });
+    projeto
+        .transacao("ajuste", |tx| {
+            tx.substituir(m, movel)?;
+            Ok(())
+        })
+        .unwrap();
+    Sessao::com_projeto(projeto)
+}
+
+#[test]
+fn ajuste_manual_na_frente_nao_trava_a_edicao_das_gavetas() {
+    let (mut s, m, _c) = com_gaveteiro();
+    s.editar_movel(m, altura_da_gaveta(0, fixa(150))).unwrap();
+    let mut s = com_ajuste_na_frente(s, m, 0);
+    s.editar_movel(m, EdicaoDoMovel::Recalcular).unwrap();
+    // A frente sai com 152 mm por causa do ajuste, e as outras gavetas são proporcionais.
+    assert_eq!(
+        alturas_do_papel(&s, m, Papel::FrenteGaveta)[0],
+        Medida::de_decimos(1520)
+    );
+    s.editar_movel(m, altura_da_gaveta(1, Tamanho::Proporcao(2)))
+        .unwrap();
+    s.editar_movel(m, altura_da_gaveta(2, Tamanho::Proporcao(1)))
+        .unwrap();
+    // Mudar a própria gaveta ajustada também passa.
+    s.editar_movel(m, altura_da_gaveta(0, fixa(160))).unwrap();
+}
+
+#[test]
+fn com_todas_as_alturas_fixas_o_ajuste_manual_nao_vira_a_frase_da_sobra() {
+    // Todas fixas e somando o espaço exato: aceito, com ou sem ajuste.
+    let (mut s, m, _c) = com_gaveteiro();
+    s.editar_movel(m, altura_da_gaveta(0, fixa(150))).unwrap();
+    s.editar_movel(m, altura_da_gaveta(1, fixa(150))).unwrap();
+    let ultima = alturas_do_papel(&s, m, Papel::FrenteGaveta)[2];
+    s.editar_movel(m, altura_da_gaveta(2, Tamanho::Fixo(ultima)))
+        .unwrap();
+    let mut s = com_ajuste_na_frente(s, m, 0);
+    s.editar_movel(m, altura_da_gaveta(1, fixa(150))).unwrap();
+    // E a conferência da sobra continua valendo: 150 + 150 + 150 não soma o espaço.
+    let erro = s
+        .editar_movel(m, altura_da_gaveta(2, fixa(150)))
+        .unwrap_err();
+    assert!(erro.to_string().contains("gaveta 3"), "{erro}");
+    assert!(erro.to_string().contains("proporcional"), "{erro}");
+}
+
+#[test]
 fn numero_de_gavetas_alem_do_que_cabe_e_recusado_dizendo_quantas_cabem() {
     let (mut s, m, c) = com_balcao();
     s.editar_movel(m, EdicaoDoMovel::RemoverItem { no: 1 })

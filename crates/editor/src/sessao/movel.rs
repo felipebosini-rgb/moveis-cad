@@ -178,15 +178,19 @@ impl Sessao {
         let Some(receita) = &depois.receita else {
             return Ok(());
         };
-        // As pendências de medida das peças deste gaveteiro.
-        let sem_caber = |g: &Geracao| -> Vec<String> {
+        // As pendências de medida das peças deste gaveteiro: (gaveta, frase do motor). A gaveta
+        // (de 0) vem do alvo da pendência, quando ele aponta para a frente de uma gaveta.
+        let sem_caber = |g: &Geracao| -> Vec<(Option<u16>, String)> {
             g.pendencias
                 .iter()
-                .filter(|p| {
-                    p.codigo == CodigoPendencia::MedidaImpossivel
-                        && matches!(&p.alvo, Some(Alvo::Chapa(k)) if k.no == item)
+                .filter(|p| p.codigo == CodigoPendencia::MedidaImpossivel)
+                .filter_map(|p| match &p.alvo {
+                    Some(Alvo::Chapa(k)) if k.no == item => Some((
+                        (k.papel == Papel::FrenteGaveta).then_some(k.indice),
+                        p.mensagem.clone(),
+                    )),
+                    _ => None,
                 })
-                .map(|p| p.mensagem.clone())
                 .collect()
         };
         let Some(gerado) = self.simular(movel, depois) else {
@@ -197,11 +201,15 @@ impl Sessao {
             .simular(movel, antes)
             .map_or(0, |g| sem_caber(&g).len());
         if problemas.len() > ja_tinha {
-            let motivo = problemas.first().map_or("", String::as_str);
+            let (gaveta, motivo) = problemas
+                .first()
+                .map_or((None, ""), |(g, m)| (*g, m.as_str()));
             let Some(pedidas) = quantas else {
-                return Err(ErroEdicao::GaveteiroNaoCabe(format!(
-                    "essa altura de gaveta não cabe no vão: {motivo}"
-                )));
+                // Diz qual gaveta ficou sem espaço: nem sempre é a que a pessoa acabou de editar.
+                return Err(ErroEdicao::GaveteiroNaoCabe(match gaveta {
+                    Some(g) => format!("a gaveta {} não cabe no vão: {motivo}", g + 1),
+                    None => format!("essa altura de gaveta não cabe no vão: {motivo}"),
+                }));
             };
             // Quantas gavetas iguais cabem neste vão (a conta é do motor, não daqui).
             let cabem = (1..pedidas)
@@ -229,9 +237,20 @@ impl Sessao {
             }));
         }
         // Altura fixa pedida × altura gerada: o campo não pode mostrar uma medida e a peça ter
-        // outra (acontece quando todas as frentes são fixas e não somam o espaço).
+        // outra. Só acontece quando todas as frentes são fixas e não somam o espaço (com uma
+        // proporcional, ela absorve a diferença). Compara com o que o motor gera sem os
+        // ajustes manuais: um ajuste que mexe na frente é decisão da pessoa, não desvio do
+        // motor.
         let mut receita = receita.clone();
         let Some(frentes) = frentes_do_gaveteiro(&mut receita, item).map(|f| f.clone()) else {
+            return Ok(());
+        };
+        if !frentes.iter().all(|f| matches!(f, Tamanho::Fixo(_))) {
+            return Ok(());
+        }
+        let mut sem_ajustes = depois.clone();
+        sem_ajustes.ajustes.clear();
+        let Some(gerado) = self.simular(movel, &sem_ajustes) else {
             return Ok(());
         };
         for (i, altura) in frentes.iter().enumerate() {

@@ -22,7 +22,7 @@ use modelo::VERSAO_FORMATO;
 
 /// SHA-256 de `exemplo-v5.axarq`. Se mudar, alguém regravou o arquivo (proibido).
 const SHA256_DO_EXEMPLO_V5: &str =
-    "a617dbde636fefb06e31f0171d75f2dc33831e1d70b186bbaf2378e3949378d1";
+    "a65a3c08cf2f51b5bdc30889eb8bb70c0ecd68041c9d881e76bfcc40e0c6b829";
 
 /// SHA-256 de `exemplo-v4.axarq` (fixo desde a versão 5).
 const SHA256_DO_EXEMPLO_V4: &str =

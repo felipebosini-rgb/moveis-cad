@@ -505,6 +505,174 @@
         }
       ],
       "veio": "comprimento"
+    },
+    "00000000-0000-0000-0000-000000000500": {
+      "comprimento": 2100.0,
+      "espessura": 15.0,
+      "etiquetas": [],
+      "fitas": {
+        "c1": null,
+        "c2": null,
+        "l1": null,
+        "l2": null
+      },
+      "largura": 560.0,
+      "material": "00000000-0000-0000-0000-00000000000a",
+      "movel": "00000000-0000-0000-0000-000000000078",
+      "nome": null,
+      "numero": 1,
+      "origem": {
+        "chave": {
+          "indice": 0,
+          "no": 2,
+          "papel": {
+            "tipo": "lateral_esquerda"
+          },
+          "trecho": 1
+        },
+        "tipo": "gerada"
+      },
+      "papel": {
+        "tipo": "lateral_esquerda"
+      },
+      "posicao": {
+        "rotacao": [
+          [
+            1.0,
+            0.0,
+            0.0
+          ],
+          [
+            0.0,
+            1.0,
+            0.0
+          ],
+          [
+            0.0,
+            0.0,
+            1.0
+          ]
+        ],
+        "translacao": [
+          0.0,
+          0.0,
+          0.0
+        ]
+      },
+      "usinagens": [],
+      "veio": "indiferente"
+    },
+    "00000000-0000-0000-0000-000000000501": {
+      "comprimento": 870.0,
+      "espessura": 15.0,
+      "etiquetas": [],
+      "fitas": {
+        "c1": null,
+        "c2": null,
+        "l1": null,
+        "l2": null
+      },
+      "largura": 540.0,
+      "material": "00000000-0000-0000-0000-00000000000a",
+      "movel": "00000000-0000-0000-0000-000000000078",
+      "nome": null,
+      "numero": 2,
+      "origem": {
+        "chave": {
+          "indice": 0,
+          "no": 3,
+          "papel": {
+            "tipo": "prateleira_fixa"
+          },
+          "trecho": 1
+        },
+        "tipo": "gerada"
+      },
+      "papel": {
+        "tipo": "prateleira_fixa"
+      },
+      "posicao": {
+        "rotacao": [
+          [
+            1.0,
+            0.0,
+            0.0
+          ],
+          [
+            0.0,
+            1.0,
+            0.0
+          ],
+          [
+            0.0,
+            0.0,
+            1.0
+          ]
+        ],
+        "translacao": [
+          0.0,
+          0.0,
+          0.0
+        ]
+      },
+      "usinagens": [],
+      "veio": "indiferente"
+    },
+    "00000000-0000-0000-0000-000000000502": {
+      "comprimento": 2070.0,
+      "espessura": 18.0,
+      "etiquetas": [],
+      "fitas": {
+        "c1": null,
+        "c2": null,
+        "l1": null,
+        "l2": null
+      },
+      "largura": 897.0,
+      "material": "00000000-0000-0000-0000-00000000000e",
+      "movel": "00000000-0000-0000-0000-000000000078",
+      "nome": null,
+      "numero": 3,
+      "origem": {
+        "chave": {
+          "indice": 0,
+          "no": 4,
+          "papel": {
+            "tipo": "porta"
+          },
+          "trecho": 1
+        },
+        "tipo": "gerada"
+      },
+      "papel": {
+        "tipo": "porta"
+      },
+      "posicao": {
+        "rotacao": [
+          [
+            1.0,
+            0.0,
+            0.0
+          ],
+          [
+            0.0,
+            1.0,
+            0.0
+          ],
+          [
+            0.0,
+            0.0,
+            1.0
+          ]
+        ],
+        "translacao": [
+          0.0,
+          0.0,
+          0.0
+        ]
+      },
+      "usinagens": [],
+      "veio": "indiferente"
     }
   },
   "comodos": {
@@ -631,6 +799,43 @@
         "tipo": "manual"
       },
       "posicao": 300.0
+    },
+    "00000000-0000-0000-0000-000000000503": {
+      "afastamento": 22.5,
+      "chapas": [
+        "00000000-0000-0000-0000-000000000500",
+        "00000000-0000-0000-0000-000000000502"
+      ],
+      "comprimento_nominal": null,
+      "etiquetas": [],
+      "item": "00000000-0000-0000-0000-000000000017",
+      "movel": "00000000-0000-0000-0000-000000000078",
+      "origem": {
+        "chave": {
+          "chapas": {
+            "primeira": {
+              "indice": 0,
+              "no": 2,
+              "papel": {
+                "tipo": "lateral_esquerda"
+              },
+              "trecho": 1
+            },
+            "segunda": {
+              "indice": 0,
+              "no": 4,
+              "papel": {
+                "tipo": "porta"
+              },
+              "trecho": 1
+            }
+          },
+          "indice": 0,
+          "tipo": "dobradica"
+        },
+        "tipo": "gerada"
+      },
+      "posicao": 100.0
     }
   },
   "forros": {
@@ -2327,7 +2532,25 @@
       }
     },
     "00000000-0000-0000-0000-000000000078": {
-      "ajustes": [],
+      "ajustes": [
+        {
+          "alvo": {
+            "tipo": "chapa",
+            "valor": {
+              "indice": 0,
+              "no": 4,
+              "papel": {
+                "tipo": "porta"
+              },
+              "trecho": 1
+            }
+          },
+          "mudanca": {
+            "tipo": "nota",
+            "valor": "porta do trecho B"
+          }
+        }
+      ],
       "ambiente": "00000000-0000-0000-0000-00000000001e",
       "encostado_em": null,
       "etiquetas": [
@@ -2359,6 +2582,7 @@
           0.0
         ]
       },
+      "proximo_numero_peca": 4,
       "receita": {
         "motor": 1,
         "padrao": {
@@ -2433,7 +2657,7 @@
           },
           "recuo_prateleira": 20.0
         },
-        "proximo_no": 3,
+        "proximo_no": 5,
         "trechos": [
           {
             "caixa": {
@@ -2495,11 +2719,34 @@
                 "tipo": "nenhum"
               }
             },
-            "frentes": [],
+            "frentes": [
+              {
+                "cobre": [
+                  2
+                ],
+                "dobradica": null,
+                "no": 4,
+                "puxador": null,
+                "sobreposicao": "total",
+                "tipo": {
+                  "lado": "esquerda",
+                  "tipo": "porta"
+                }
+              }
+            ],
             "interior": {
               "conteudo": {
                 "tipo": "livre",
-                "valor": []
+                "valor": [
+                  {
+                    "altura": {
+                      "tipo": "proporcao",
+                      "valor": 1
+                    },
+                    "no": 3,
+                    "tipo": "prateleira_fixa"
+                  }
+                ]
               },
               "no": 2
             }

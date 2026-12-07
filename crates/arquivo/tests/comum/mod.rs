@@ -199,27 +199,106 @@ pub fn projeto_completo() -> Projeto {
 }
 
 /// O projeto de exemplo da versão 5 do formato: o [`projeto_completo_v4`] com um segundo trecho
-/// ("B", mais largo) no móvel que só tinha um, para o exemplo mostrar a lista de trechos.
+/// ("B", mais largo) no móvel que só tinha um, para o exemplo mostrar a lista de trechos. O B tem
+/// uma prateleira e uma porta (frente), as chapas e a dobradiça que o motor geraria para eles
+/// (chaves com `trecho` 1) e um ajuste de chapa do B (a chave com trecho dentro do alvo).
 pub fn projeto_completo_v5() -> Projeto {
-    use modelo::{Conteudo, Id, Movel, Vao};
+    use modelo::{
+        Ajuste, Alvo, Chapa, Chave, ChaveFerragem, Conteudo, FerragemAplicada, Fitas, Frente, Id,
+        Item, LadoPorta, Medida, Movel, Mudanca, Origem, Papel, Sobreposicao, Tamanho,
+        TipoFerragem, TipoFrente, Transformacao, Vao, Veio,
+    };
+    fn fixo<T>(n: u128) -> Id<T> {
+        Id::de_uuid(Uuid::from_u128(n))
+    }
     let mut p = projeto_completo_v4();
-    let movel: Id<Movel> = Id::de_uuid(Uuid::from_u128(0x78));
+    let movel: Id<Movel> = fixo(0x78);
+    let lateral = Chave::no_trecho(1, 2, Papel::LateralEsquerda, 0);
+    let prateleira = Chave::no_trecho(1, 3, Papel::PrateleiraFixa, 0);
+    let porta = Chave::no_trecho(1, 4, Papel::Porta, 0);
     p.transacao("segundo trecho", |tx| {
         tx.alterar(movel, |m| {
             let r = m.receita.as_mut().expect("o móvel 0x78 tem receita");
             let mut caixa = r.trechos[0].caixa.clone();
-            caixa.largura = modelo::Medida::de_decimos(9000);
-            let no = r.proximo_no;
-            r.proximo_no += 1;
+            caixa.largura = Medida::de_decimos(9000);
+            // Nós do B: 2 (vão), 3 (prateleira) e 4 (frente).
+            r.proximo_no = 5;
             r.trechos.push(modelo::Trecho {
                 caixa,
                 interior: Vao {
-                    no,
-                    conteudo: Conteudo::Livre(Vec::new()),
+                    no: 2,
+                    conteudo: Conteudo::Livre(vec![Item::PrateleiraFixa {
+                        no: 3,
+                        altura: Tamanho::Proporcao(1),
+                    }]),
                 },
-                frentes: Vec::new(),
+                frentes: vec![Frente {
+                    no: 4,
+                    cobre: vec![2],
+                    tipo: TipoFrente::Porta {
+                        lado: LadoPorta::Esquerda,
+                    },
+                    sobreposicao: Sobreposicao::Total,
+                    dobradica: None,
+                    puxador: None,
+                }],
             });
-        })
+            m.ajustes.push(Ajuste {
+                alvo: Alvo::Chapa(porta.clone()),
+                mudanca: Mudanca::Nota("porta do trecho B".into()),
+            });
+        })?;
+        let chapa = |chave: &Chave, papel: Papel, c: i32, l: i32, e: i32, material: u128| Chapa {
+            movel,
+            nome: None,
+            origem: Origem::Gerada {
+                chave: chave.clone(),
+            },
+            papel,
+            comprimento: Medida::de_decimos(c),
+            largura: Medida::de_decimos(l),
+            espessura: Medida::de_decimos(e),
+            material: fixo(material),
+            veio: Veio::Indiferente,
+            fitas: Fitas::default(),
+            usinagens: Vec::new(),
+            posicao: Transformacao::identidade(),
+            etiquetas: Vec::new(),
+            numero: 0,
+        };
+        tx.inserir_com_id(
+            fixo(0x500),
+            chapa(&lateral, Papel::LateralEsquerda, 21000, 5600, 150, 0x0a),
+        )?;
+        tx.inserir_com_id(
+            fixo(0x501),
+            chapa(&prateleira, Papel::PrateleiraFixa, 8700, 5400, 150, 0x0a),
+        )?;
+        tx.inserir_com_id(
+            fixo(0x502),
+            chapa(&porta, Papel::Porta, 20700, 8970, 180, 0x0e),
+        )?;
+        tx.inserir_com_id(
+            fixo(0x503),
+            FerragemAplicada {
+                movel,
+                item: fixo(0x17),
+                origem: Origem::Gerada {
+                    chave: ChaveFerragem::juncao(
+                        TipoFerragem::Dobradica,
+                        lateral.clone(),
+                        porta.clone(),
+                        0,
+                    ),
+                },
+                chapas: vec![fixo(0x500), fixo(0x502)],
+                posicao: Medida::de_decimos(1000),
+                afastamento: Some(Medida::de_decimos(225)),
+                comprimento_nominal: None,
+                etiquetas: Vec::new(),
+            },
+        )?;
+        Ok(())
     })
     .expect("o exemplo v5 monta");
     p

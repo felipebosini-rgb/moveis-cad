@@ -28,6 +28,7 @@ const DIARIO_V3: &str = concat!(
     "/tests/dados/diario-v3.recuperacao"
 );
 const EXEMPLO_V4: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/dados/exemplo-v4.axarq");
+const EXEMPLO_V5: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/dados/exemplo-v5.axarq");
 const DIARIO_V4: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/tests/dados/diario-v4.recuperacao"
@@ -72,6 +73,47 @@ fn reescrever(caminho: &Path, trocas: &[(&str, &str)]) -> usize {
             n += novo.matches(de).count();
             novo = novo.replace(de, para);
         }
+        let soma = crc32(format!("{novo}}}").as_bytes());
+        saida.push_str(&format!("{novo},\"crc\":\"{soma:08x}\"}}\n"));
+    }
+    fs::write(caminho, saida).unwrap();
+    n
+}
+
+/// Reescreve o diário como o programa da versão 5 (ou da 4) o escreveria no que toca a receita:
+/// em cada receita com `trechos` de um trecho só, `caixa`, `interior` e `frentes` voltam para a
+/// receita e `trechos` some, e a soma de verificação é refeita. Devolve quantas receitas mudaram.
+fn receitas_sem_trechos(caminho: &Path) -> usize {
+    fn achatar(v: &mut serde_json::Value) -> usize {
+        match v {
+            serde_json::Value::Object(mapa) => {
+                let mut n = 0;
+                let um_trecho = matches!(mapa.get("trechos"), Some(serde_json::Value::Array(t)) if t.len() == 1);
+                if um_trecho {
+                    let Some(serde_json::Value::Array(mut t)) = mapa.remove("trechos") else {
+                        unreachable!()
+                    };
+                    let serde_json::Value::Object(trecho) = t.remove(0) else {
+                        panic!("trecho que não é objeto")
+                    };
+                    mapa.extend(trecho);
+                    n += 1;
+                }
+                n + mapa.values_mut().map(achatar).sum::<usize>()
+            }
+            serde_json::Value::Array(itens) => itens.iter_mut().map(achatar).sum(),
+            _ => 0,
+        }
+    }
+    let texto = fs::read_to_string(caminho).unwrap();
+    let mut saida = String::new();
+    let mut n = 0;
+    for linha in texto.lines() {
+        let (sem, _) = linha.rsplit_once(",\"crc\":").expect("linha com crc");
+        let mut v: serde_json::Value = serde_json::from_str(&format!("{sem}}}")).unwrap();
+        n += achatar(&mut v);
+        let compacto = serde_json::to_string(&v).unwrap();
+        let novo = compacto.strip_suffix('}').unwrap();
         let soma = crc32(format!("{novo}}}").as_bytes());
         saida.push_str(&format!("{novo},\"crc\":\"{soma:08x}\"}}\n"));
     }
@@ -562,8 +604,9 @@ fn diario_v4_de_edicao_de_movel(pasta: &Pasta) -> (PathBuf, PathBuf) {
         .transacao("editar o aéreo", |tx| {
             tx.alterar(movel, |m| {
                 m.nome = "Aéreo da copa".into();
-                m.receita.as_mut().expect("receita").trechos[0].caixa.largura =
-                    modelo::Medida::de_decimos(9000);
+                m.receita.as_mut().expect("receita").trechos[0]
+                    .caixa
+                    .largura = modelo::Medida::de_decimos(9000);
             })
             .map(drop)
         })
@@ -572,6 +615,12 @@ fn diario_v4_de_edicao_de_movel(pasta: &Pasta) -> (PathBuf, PathBuf) {
     drop(a); // queda: nada salvo
     let rec = pasta.0.join("obra.axarq.recuperacao");
     assert!(rec.exists());
+    // A receita do v4 não tinha trechos: o programa de hoje a grava com um, que volta para a receita.
+    assert_eq!(
+        receitas_sem_trechos(&rec),
+        2,
+        "a receita do móvel, antes e depois"
+    );
     let atual = format!("\"versao_formato\":{}", modelo::VERSAO_FORMATO);
     // Cabeçalho (1); o registro do móvel não leva a versão (só o `meta` leva).
     assert_eq!(reescrever(&rec, &[(&atual, "\"versao_formato\":4")]), 1);
@@ -641,7 +690,7 @@ fn diario_v4_com_edicao_de_movel_e_convertido_e_aplicado() {
 #[test]
 fn cadeia_de_diario_vai_da_3_ate_a_atual() {
     use arquivo::conversao::{CONVERSOES_DE_DIARIO, cadeia_de_diario};
-    assert_eq!(CONVERSOES_DE_DIARIO.len(), 2);
+    assert_eq!(CONVERSOES_DE_DIARIO.len(), 3);
     for de in 3..modelo::VERSAO_FORMATO {
         let cadeia = cadeia_de_diario(de, modelo::VERSAO_FORMATO).expect("há cadeia");
         assert_eq!(cadeia.len() as u32, modelo::VERSAO_FORMATO - de);
@@ -666,4 +715,95 @@ fn gravar_diario_v4() {
     let pasta = Pasta::nova("gravar-v4");
     let (_, rec, _) = diario_v4_de_queda(&pasta);
     fs::copy(&rec, DIARIO_V4).unwrap();
+}
+
+// ---- O diário da versão 5, convertido pela 5 → 6 (receita com trechos) --------------------
+
+/// Simula o programa v5 editando um **móvel**: abre o `exemplo-v5.axarq`, muda a largura da
+/// caixa e o nome do aéreo (que tem frente basculante com pistão), cai sem salvar, e o diário
+/// fica escrito como a versão 5 o escreveria: a receita sem `trechos` (com `caixa`, `interior` e
+/// `frentes` direto nela) e a versão 5 no cabeçalho.
+#[test]
+fn diario_v5_com_edicao_de_movel_e_convertido_e_aplicado() {
+    let pasta = Pasta::nova("v5-movel");
+    let obra = pasta.0.join("obra.axarq");
+    fs::copy(EXEMPLO_V5, &obra).unwrap();
+    let Abertura::Aberto(mut a) = Documento::abrir(&obra, cfg()).unwrap() else {
+        panic!("o exemplo v5 abre sem recuperação")
+    };
+    let movel = aereo_v4();
+    let mut p = a.projeto.clone();
+    let pistao_antes = p.obter(movel).unwrap().receita.as_ref().unwrap().trechos[0]
+        .frentes
+        .iter()
+        .map(|f| f.pistao)
+        .collect::<Vec<_>>();
+    assert!(
+        pistao_antes.iter().any(Option::is_some),
+        "o aéreo v5 tem pistão"
+    );
+    let (_, registro) = p
+        .transacao("editar o aéreo", |tx| {
+            tx.alterar(movel, |m| {
+                m.nome = "Aéreo da copa".into();
+                m.receita.as_mut().expect("receita").trechos[0]
+                    .caixa
+                    .largura = modelo::Medida::de_decimos(9000);
+            })
+            .map(drop)
+        })
+        .unwrap();
+    a.documento.registrar(&registro).unwrap();
+    drop(a); // queda: nada salvo
+    let rec = pasta.0.join("obra.axarq.recuperacao");
+    assert!(rec.exists());
+    assert_eq!(
+        receitas_sem_trechos(&rec),
+        2,
+        "a receita do móvel, antes e depois"
+    );
+    let atual = format!("\"versao_formato\":{}", modelo::VERSAO_FORMATO);
+    assert_eq!(reescrever(&rec, &[(&atual, "\"versao_formato\":5")]), 1);
+    let texto_v5 = fs::read_to_string(&rec).unwrap();
+    assert!(!texto_v5.contains("\"trechos\""));
+    assert!(texto_v5.contains("folga_de_encaixe") && texto_v5.contains("\"pistao\""));
+    let bytes_v5 = fs::read(&rec).unwrap();
+
+    let Abertura::Recuperacao(pendente) = Documento::abrir(&obra, cfg()).unwrap() else {
+        panic!("esperava a recuperação oferecida")
+    };
+    assert_eq!(
+        pendente.situacao(),
+        SituacaoRecuperacao::Disponivel {
+            passos: 1,
+            problema: None
+        }
+    );
+    // O original (v5) ficou intacto ao lado, antes de qualquer regravação.
+    let copias = copias_de(&rec);
+    assert_eq!(copias.len(), 1, "{copias:?}");
+    assert_eq!(fs::read(&copias[0]).unwrap(), bytes_v5);
+
+    let b = pendente.aplicar().unwrap();
+    assert_eq!(b.projeto.meta().versao_formato, modelo::VERSAO_FORMATO);
+    let m = b.projeto.obter(movel).unwrap();
+    assert_eq!(m.nome, "Aéreo da copa");
+    let r = m.receita.as_ref().expect("receita");
+    assert_eq!(r.trechos.len(), 1, "a receita v5 vira um trecho só");
+    assert_eq!(r.trechos[0].caixa.largura, modelo::Medida::de_decimos(9000));
+    let pistao_depois = r.trechos[0]
+        .frentes
+        .iter()
+        .map(|f| f.pistao)
+        .collect::<Vec<_>>();
+    assert_eq!(pistao_depois, pistao_antes, "o pistão da v5 continua");
+    assert_eq!(
+        r.padrao.folga_de_encaixe.mm(), 8.0,
+        "a folga do aéreo do exemplo v5 continua"
+    );
+    b.projeto.validar().unwrap();
+    let atual_texto = fs::read_to_string(&rec).unwrap();
+    assert!(atual_texto.lines().next().unwrap().contains(&atual));
+    assert!(atual_texto.contains("\"trechos\""));
+    assert_eq!(fs::read(&copias[0]).unwrap(), bytes_v5);
 }

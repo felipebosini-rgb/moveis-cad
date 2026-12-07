@@ -238,7 +238,8 @@ fn projeto_v1_minimo() -> Value {
         "ambientes": {"a1": {"nome": "Sala", "pe_direito": 2600.0, "ordem": 0, "etiquetas": []}},
         "paredes": {"p1": {"ambiente": "a1", "espessura": 100.0}, "p2": {"ambiente": "a1"}},
         "aberturas": {"b1": {"parede": "p1", "posicao": 10.0}},
-        "chapas": {}
+        "chapas": {},
+        "moveis": {}
     })
 }
 
@@ -566,7 +567,7 @@ use arquivo::conversao::de_3_para_4 as real_3_para_4;
 fn dados_v3() -> DadosJson {
     DadosJson {
         manifesto: json!({"formato": NOME_FORMATO, "versao_formato": 3}),
-        projeto: json!({"meta": {"nome": "x", "versao_formato": 3}, "paredes": {}}),
+        projeto: json!({"meta": {"nome": "x", "versao_formato": 3}, "paredes": {}, "moveis": {}}),
         desenhos: json!({"a": {"dono": {"tipo": "projeto"}, "nome": "d", "documento": {}}})
             .as_object()
             .unwrap()

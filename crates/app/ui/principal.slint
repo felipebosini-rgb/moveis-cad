@@ -92,6 +92,9 @@ export component Janela inherits Window {
     in property <string> realista-compat: "Compat.: auto";
     // Realista: a luz indireta ("Luz indireta: desligada", "...: 128/1024", ...).
     in property <string> realista-indireta: "Luz indireta: desligada";
+    // Diagnóstico discreto da acumulação (de onde veio a medida do custo, ms por passada, amostras
+    // por segundo); vazio fora da acumulação.
+    in property <string> realista-diagnostico: "";
     // Exportar imagem (Realista): o diálogo de tamanho, o resumo e a faixa de andamento.
     in-out property <bool> imagem-dialogo;
     in-out property <int> imagem-tamanho: 1;
@@ -1527,6 +1530,16 @@ export component Janela inherits Window {
                         text: "Unidade: mm · Z para cima";
                         font-family: Paleta.mono;
                         font-size: 12px;
+                        color: Paleta.texto-suave;
+                    }
+                    // Diagnóstico da luz indireta (só enquanto acumula).
+                    Text {
+                        x: parent.width - self.width - 12px;
+                        y: parent.height - self.height - 12px;
+                        visible: root.em-realista && root.realista-diagnostico != "";
+                        text: root.realista-diagnostico;
+                        font-family: Paleta.mono;
+                        font-size: 11px;
                         color: Paleta.texto-suave;
                     }
                 }

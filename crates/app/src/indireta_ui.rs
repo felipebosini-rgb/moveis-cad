@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 
 use slint::ComponentHandle;
 use vista3d::CameraVista;
-use vista3d::realista::EstadoDaIndireta;
+use vista3d::realista::{DiagnosticoDaIndireta, EstadoDaIndireta, OrigemDaMedida};
 
 use crate::{Estado, Janela};
 
@@ -41,6 +41,78 @@ pub fn texto_do_botao(ligada: bool, disponivel: bool, estado: &EstadoDaIndireta)
                 "Luz indireta: indisponível".into()
             }
         }
+    }
+}
+
+/// O rótulo discreto de diagnóstico (canto da vista, em letra pequena): de onde veio a medida do
+/// custo, os ms por passada, as passadas do último quadro e as amostras por segundo. Só aparece com
+/// a luz indireta acumulando e depois de a primeira medida existir; vazio nos outros casos.
+pub fn texto_do_diagnostico(
+    ligada: bool,
+    disponivel: bool,
+    estado: &EstadoDaIndireta,
+    d: &DiagnosticoDaIndireta,
+) -> String {
+    if !ligada || !disponivel {
+        return String::new();
+    }
+    match estado {
+        EstadoDaIndireta::Acumulando { .. } if d.origem != OrigemDaMedida::Nenhuma => d.texto(),
+        _ => String::new(),
+    }
+}
+
+/// De quanto em quanto tempo o diagnóstico vai para o terminal (se a variável de ambiente pede).
+pub const INTERVALO_DO_DIAGNOSTICO: Duration = Duration::from_secs(1);
+/// A variável de ambiente que liga o diagnóstico no terminal.
+pub const VARIAVEL_DO_DIAGNOSTICO: &str = "AXIORDOS_DIAGNOSTICO_INDIRETA";
+
+/// Se o valor da variável de ambiente liga o diagnóstico no terminal: qualquer valor que não seja
+/// vazio, `0`, `nao`, `não` ou `false`.
+pub fn diagnostico_ligado_por(valor: Option<&str>) -> bool {
+    match valor.map(str::trim) {
+        None => false,
+        Some(v) => !matches!(
+            v.to_lowercase().as_str(),
+            "" | "0" | "nao" | "não" | "false" | "off"
+        ),
+    }
+}
+
+/// Quando imprimir o diagnóstico no terminal: no máximo uma vez por [`INTERVALO_DO_DIAGNOSTICO`].
+#[derive(Debug)]
+pub struct DiagnosticoNoTerminal {
+    ligado: bool,
+    ultima: Option<Instant>,
+}
+
+impl DiagnosticoNoTerminal {
+    pub fn novo(ligado: bool) -> Self {
+        DiagnosticoNoTerminal {
+            ligado,
+            ultima: None,
+        }
+    }
+
+    /// Liga pela variável de ambiente `AXIORDOS_DIAGNOSTICO_INDIRETA`.
+    pub fn do_ambiente() -> Self {
+        Self::novo(diagnostico_ligado_por(
+            std::env::var(VARIAVEL_DO_DIAGNOSTICO).ok().as_deref(),
+        ))
+    }
+
+    /// É hora de imprimir (e registra que imprimiu).
+    pub fn deve_imprimir(&mut self, agora: Instant) -> bool {
+        if !self.ligado {
+            return false;
+        }
+        let vez = self
+            .ultima
+            .is_none_or(|u| agora.saturating_duration_since(u) >= INTERVALO_DO_DIAGNOSTICO);
+        if vez {
+            self.ultima = Some(agora);
+        }
+        vez
     }
 }
 
@@ -161,6 +233,21 @@ pub fn atualizar_texto(app: &Janela, e: &Estado) {
     app.set_realista_indireta(
         texto_do_botao(e.realista.luz_indireta, e.indireta_disponivel, &estado).into(),
     );
+    let diagnostico = e
+        .render
+        .as_ref()
+        .map_or_else(DiagnosticoDaIndireta::default, |r| {
+            r.diagnostico_da_indireta()
+        });
+    app.set_realista_diagnostico(
+        texto_do_diagnostico(
+            e.realista.luz_indireta,
+            e.indireta_disponivel,
+            &estado,
+            &diagnostico,
+        )
+        .into(),
+    );
 }
 
 /// O relógio: dá a câmera por parada depois de [`PARADA_APOS`] sem mexer, pede o quadro que
@@ -170,8 +257,23 @@ pub fn tique(app: &Janela, e: &mut Estado) {
         return;
     }
     let pede = e.render.as_ref().is_some_and(|r| r.pede_novo_quadro());
-    let parou = e.relogio.tique(Instant::now());
+    let agora = Instant::now();
+    let parou = e.relogio.tique(agora);
     atualizar_texto(app, e);
+    // No terminal, com `AXIORDOS_DIAGNOSTICO_INDIRETA=1`, uma linha por segundo enquanto acumula.
+    if e.diagnostico_no_terminal.deve_imprimir(agora)
+        && let Some(r) = e.render.as_ref()
+    {
+        let texto = texto_do_diagnostico(
+            e.realista.luz_indireta,
+            e.indireta_disponivel,
+            &r.estado_da_indireta(),
+            &r.diagnostico_da_indireta(),
+        );
+        if !texto.is_empty() {
+            eprintln!("Luz indireta: {texto}");
+        }
+    }
     if parou || pede {
         app.window().request_redraw();
     }
@@ -326,6 +428,74 @@ mod testes {
             ),
             "Luz indireta: indisponível"
         );
+    }
+
+    #[test]
+    fn o_rotulo_de_diagnostico_so_aparece_acumulando_e_com_medida() {
+        let medido = DiagnosticoDaIndireta {
+            origem: OrigemDaMedida::Timestamp,
+            ms_por_passada: Some(3.25),
+            passadas_no_quadro: 8,
+            amostras_por_segundo: Some(480.0),
+            parede_ms: Some(16.7),
+        };
+        let acumulando = EstadoDaIndireta::Acumulando {
+            amostras: 128,
+            maximo: 1024,
+        };
+        assert_eq!(
+            texto_do_diagnostico(true, true, &acumulando, &medido),
+            "GPU 3,25 ms por passada (timestamp), 8 passadas no quadro, 480 amostras/s"
+        );
+        // Sem medida ainda, desligada, indisponível na placa, ou fora da acumulação: vazio.
+        let sem_medida = DiagnosticoDaIndireta::default();
+        assert_eq!(
+            texto_do_diagnostico(true, true, &acumulando, &sem_medida),
+            ""
+        );
+        assert_eq!(texto_do_diagnostico(false, true, &acumulando, &medido), "");
+        assert_eq!(texto_do_diagnostico(true, false, &acumulando, &medido), "");
+        for estado in [
+            EstadoDaIndireta::Completa { amostras: 1024 },
+            EstadoDaIndireta::EmMovimento,
+            EstadoDaIndireta::MontandoBvh,
+            EstadoDaIndireta::Desligada,
+        ] {
+            assert_eq!(texto_do_diagnostico(true, true, &estado, &medido), "");
+        }
+        // Sem timestamp o texto diz que é um limite.
+        let parede = DiagnosticoDaIndireta {
+            origem: OrigemDaMedida::Parede,
+            ms_por_passada: Some(5.0),
+            passadas_no_quadro: 6,
+            amostras_por_segundo: Some(180.0),
+            parede_ms: Some(33.0),
+        };
+        assert_eq!(
+            texto_do_diagnostico(true, true, &acumulando, &parede),
+            "até 5,0 ms por passada (parede), 6 passadas no quadro, 180 amostras/s"
+        );
+    }
+
+    #[test]
+    fn o_diagnostico_no_terminal_so_liga_pela_variavel_e_sai_uma_vez_por_segundo() {
+        assert!(!diagnostico_ligado_por(None));
+        for v in ["", "0", " 0 ", "nao", "Não", "false", "OFF"] {
+            assert!(!diagnostico_ligado_por(Some(v)), "{v:?}");
+        }
+        for v in ["1", "sim", "true", "x"] {
+            assert!(diagnostico_ligado_por(Some(v)), "{v:?}");
+        }
+        let t0 = Instant::now();
+        let mut desligado = DiagnosticoNoTerminal::novo(false);
+        assert!(!desligado.deve_imprimir(t0));
+        let mut d = DiagnosticoNoTerminal::novo(true);
+        assert!(d.deve_imprimir(t0), "a primeira vez imprime");
+        assert!(!d.deve_imprimir(t0 + MS(100)));
+        assert!(!d.deve_imprimir(t0 + MS(999)));
+        assert!(d.deve_imprimir(t0 + MS(1000)));
+        assert!(!d.deve_imprimir(t0 + MS(1500)));
+        assert!(d.deve_imprimir(t0 + MS(2000)));
     }
 
     #[test]

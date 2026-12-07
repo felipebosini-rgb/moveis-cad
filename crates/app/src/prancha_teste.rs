@@ -357,8 +357,68 @@ pub fn cenario(nome: &str, mesa: &mut Mesa<'_>) -> Result<(), String> {
             mesa.ui.abrir_imprimir(mesa.sessao);
             Ok(())
         }
+        // Etapa 6D (parte 2). O DXF do carimbo vem de `AXIORDOS_TESTE_CARIMBO_DXF` (o de exemplo
+        // do briefing); sem a variável, o carimbo de demonstração do `editor`.
+        "exportar-dxf" => {
+            a3_montada(mesa)?;
+            mesa.ui.abrir_exportar_dxf(mesa.sessao);
+            mesa.ui.gerar_exportacao(mesa.sessao);
+            Ok(())
+        }
+        "carimbo-importar" => {
+            a3_montada(mesa)?;
+            importar_carimbo_do_ambiente(mesa)
+        }
+        "carimbo-empresa" | "carimbo-empresa-zoom" => {
+            a3_montada(mesa)?;
+            importar_carimbo_do_ambiente(mesa)?;
+            mesa.ui.guardar_carimbo_da_empresa(true);
+            mesa.ui.aplicar_carimbo_importado(mesa.sessao);
+            mesa.ui
+                .campo_do_carimbo(mesa.sessao, "DESENHISTA", "Marcelo Souza");
+            if nome == "carimbo-empresa-zoom" {
+                // Aproxima do carimbo (canto de baixo, à direita da folha) com a roda do mouse e o
+                // põe no meio da área (o deslocamento é o do botão do meio).
+                let meio_do_carimbo = ponto(325.0, 46.0);
+                let (x, y) = mesa.px(meio_do_carimbo);
+                mesa.roda(600.0, x, y);
+                let (x, y) = mesa.px(meio_do_carimbo);
+                let (l, a) = mesa.tamanho;
+                mesa.sessao.prancha_com(|e, _| {
+                    e.deslocar_px(f64::from(l) / 2.0 - x, f64::from(a) / 2.0 - y);
+                });
+            }
+            Ok(())
+        }
         outro => Err(format!("cenário desconhecido: {outro}")),
     }
+}
+
+/// Abre a janela de importar carimbo com o DXF de `AXIORDOS_TESTE_CARIMBO_DXF` (ou o de
+/// demonstração do `editor`).
+fn importar_carimbo_do_ambiente(mesa: &mut Mesa<'_>) -> Result<(), String> {
+    let (bytes, nome) =
+        match std::env::var_os("AXIORDOS_TESTE_CARIMBO_DXF").filter(|v| !v.is_empty()) {
+            Some(c) => {
+                let caminho = std::path::PathBuf::from(c);
+                let nome = caminho
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                let bytes = std::fs::read(&caminho)
+                    .map_err(|e| format!("não li {}: {e}", caminho.display()))?;
+                (bytes, nome)
+            }
+            None => (
+                editor::exemplo::dxf_do_carimbo_da_empresa(),
+                "carimbo-da-empresa.dxf".to_owned(),
+            ),
+        };
+    mesa.ui.importar_carimbo(&bytes, &nome);
+    if !mesa.ui.tem_dialogo() {
+        return Err("o carimbo não foi importado".to_owned());
+    }
+    Ok(())
 }
 
 /// A prancha A3 da planta (1:50) e da elevação (1:25), montada como a pessoa a monta na tela.

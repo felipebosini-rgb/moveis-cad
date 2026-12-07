@@ -847,30 +847,6 @@ export component PainelDireitoPrancha inherits Rectangle {
                 }
                 if PranchaUi.painel == 2 && PranchaUi.tem-prancha: VerticalLayout {
                     spacing: 6px;
-                    RotuloDeCampo { text: "Revisão"; }
-                    CampoTexto {
-                        valor: PranchaUi.revisao;
-                        mono: true;
-                        aceito(t) => { PranchaUi.revisao-editada(t); }
-                    }
-                    for c in PranchaUi.carimbo: VerticalLayout {
-                        spacing: 3px;
-                        RotuloDeCampo {
-                            text: c.automatico ? c.rotulo + " (automático)" : c.rotulo;
-                        }
-                        CampoTexto {
-                            valor: c.valor;
-                            somente-leitura: c.automatico;
-                            aceito(t) => { PranchaUi.campo-do-carimbo(c.etiqueta, t); }
-                        }
-                    }
-                    Text {
-                        text: "Os campos automáticos saem do projeto e da prancha; os outros você preenche.";
-                        font-size: 11px;
-                        color: Paleta.rotulo;
-                        wrap: word-wrap;
-                    }
-                    Rectangle { height: 6px; }
                     RotuloGrupo { text: "CARIMBO DA EMPRESA"; font-size: 11px; height: 18px; }
                     Text {
                         text: PranchaUi.carimbo-modelo;
@@ -901,6 +877,31 @@ export component PainelDireitoPrancha inherits Rectangle {
                     if PranchaUi.tem-carimbo-da-empresa: BotaoLista {
                         texto: "Esquecer o carimbo da empresa";
                         clicado => { PranchaUi.esquecer-carimbo-da-empresa(); }
+                    }
+                    Rectangle { height: 4px; }
+                    RotuloGrupo { text: "CAMPOS DO CARIMBO"; font-size: 11px; height: 18px; }
+                    RotuloDeCampo { text: "Revisão"; }
+                    CampoTexto {
+                        valor: PranchaUi.revisao;
+                        mono: true;
+                        aceito(t) => { PranchaUi.revisao-editada(t); }
+                    }
+                    for c in PranchaUi.carimbo: VerticalLayout {
+                        spacing: 3px;
+                        RotuloDeCampo {
+                            text: c.automatico ? c.rotulo + " (automático)" : c.rotulo;
+                        }
+                        CampoTexto {
+                            valor: c.valor;
+                            somente-leitura: c.automatico;
+                            aceito(t) => { PranchaUi.campo-do-carimbo(c.etiqueta, t); }
+                        }
+                    }
+                    Text {
+                        text: "Os campos automáticos saem do projeto e da prancha; os outros você preenche.";
+                        font-size: 11px;
+                        color: Paleta.rotulo;
+                        wrap: word-wrap;
                     }
                 }
             }
@@ -1519,7 +1520,7 @@ component CaixaDeMarcar inherits Rectangle {
 
 export component TelaImportarCarimbo inherits Dialogo {
     largura: 760px;
-    altura: 700px;
+    altura: 790px;
     FocusScope {
         height: root.altura-util;
         init => { self.focus(); }
@@ -1562,7 +1563,7 @@ export component TelaImportarCarimbo inherits Dialogo {
                 color: Paleta.texto;
                 overflow: elide;
             }
-            Text {
+            if PranchaUi.carimbo-blocos.length > 1: Text {
                 text: PranchaUi.carimbo-info;
                 font-size: 12px;
                 color: Paleta.rotulo;
@@ -1595,7 +1596,7 @@ export component TelaImportarCarimbo inherits Dialogo {
                 Text { text: "Vai para"; font-size: 11px; font-weight: 600; color: Paleta.rotulo; }
             }
             Flickable {
-                height: min(220px, max(44px, PranchaUi.carimbo-campos.length * 38px));
+                height: min(400px, max(44px, PranchaUi.carimbo-campos.length * 38px));
                 content-height: linhas-carimbo.preferred-height;
                 linhas-carimbo := VerticalLayout {
                     alignment: start;

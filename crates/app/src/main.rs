@@ -1657,7 +1657,8 @@ fn main() {
             }
             _ => {}
         }
-        // `AXIORDOS_TESTE_PRANCHA=montada|janela|dentro|penas|exportar|imprimir`: abre a aba Prancha
+        // `AXIORDOS_TESTE_PRANCHA=montada|janela|dentro|penas|exportar|imprimir|exportar-dxf|
+        // carimbo-importar|carimbo-empresa|carimbo-empresa-zoom`: abre a aba Prancha
         // e monta a prancha do cenário pelos eventos da mesa de testes (no primeiro quadro, quando
         // o tamanho da área já é conhecido).
         #[cfg(debug_assertions)]

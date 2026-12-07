@@ -195,28 +195,6 @@ pub fn projeto_de_exemplo_com_obra() -> Projeto {
     projeto
 }
 
-#[cfg(test)]
-mod testes {
-    use super::*;
-
-    #[test]
-    fn exemplo_tem_moveis_e_chapas() {
-        let p = projeto_de_exemplo();
-        assert_eq!(p.moveis().len(), 2);
-        assert!(p.chapas().len() >= 15, "{} chapas", p.chapas().len());
-        p.validar().unwrap();
-    }
-
-    #[test]
-    fn exemplo_com_obra_tem_paredes_e_aberturas_validas() {
-        let p = projeto_de_exemplo_com_obra();
-        assert_eq!(p.paredes().len(), 4);
-        assert_eq!(p.aberturas().len(), 3);
-        assert_eq!(p.moveis().len(), 2);
-        p.validar().unwrap();
-    }
-}
-
 /// O bloco de um carimbo de demonstração (175 x 80 mm, com um logo aninhado) e o `Documento2D` que
 /// o leva, com as etiquetas dadas (um ATTDEF por etiqueta, de cima para baixo).
 fn documento_de_carimbo(nome: &str, etiquetas: &[&str]) -> modelo::Documento2D {
@@ -309,4 +287,26 @@ pub fn dxf_com_dois_carimbos() -> Vec<u8> {
     cad2d::dxf::gravar_dxf(&doc)
         .expect("gravar os carimbos de exemplo")
         .bytes
+}
+
+#[cfg(test)]
+mod testes {
+    use super::*;
+
+    #[test]
+    fn exemplo_tem_moveis_e_chapas() {
+        let p = projeto_de_exemplo();
+        assert_eq!(p.moveis().len(), 2);
+        assert!(p.chapas().len() >= 15, "{} chapas", p.chapas().len());
+        p.validar().unwrap();
+    }
+
+    #[test]
+    fn exemplo_com_obra_tem_paredes_e_aberturas_validas() {
+        let p = projeto_de_exemplo_com_obra();
+        assert_eq!(p.paredes().len(), 4);
+        assert_eq!(p.aberturas().len(), 3);
+        assert_eq!(p.moveis().len(), 2);
+        p.validar().unwrap();
+    }
 }

@@ -211,8 +211,27 @@ fn info_da_vista(l: &operacoes::LinhaDaVista) -> String {
     )
 }
 
-/// As etiquetas dos atributos (ATTDEF) do bloco do carimbo da prancha que **não** são de um campo
-/// automático, sem repetir, na ordem do bloco: são os campos que a pessoa preenche à mão.
+/// As etiquetas dos atributos (ATTDEF) do bloco `nome` do desenho da prancha, na ordem do bloco
+/// (vazio se o bloco ou o desenho não existe).
+fn etiquetas_do_bloco(projeto: &Projeto, prancha: Id<Prancha>, nome: &str) -> Vec<String> {
+    let Some((_, d)) = projeto.vista().desenho_da_prancha(prancha) else {
+        return Vec::new();
+    };
+    let Some(bloco) = d.documento.bloco(nome) else {
+        return Vec::new();
+    };
+    bloco
+        .entidades
+        .iter()
+        .filter_map(|e| match &e.forma {
+            modelo::Forma2D::DefinicaoAtributo(a) => Some(a.etiqueta.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// As etiquetas do bloco do carimbo da prancha que **não** são de um campo automático, sem repetir
+/// nem vazias, na ordem do bloco: são os campos que a pessoa preenche à mão.
 fn etiquetas_livres_do_bloco(
     projeto: &Projeto,
     prancha: Id<Prancha>,
@@ -221,20 +240,13 @@ fn etiquetas_livres_do_bloco(
     let ModeloDoCarimbo::Bloco { nome } = &carimbo.modelo else {
         return Vec::new();
     };
-    let Some((_, d)) = projeto.vista().desenho_da_prancha(prancha) else {
-        return Vec::new();
-    };
-    let Some(bloco) = d.documento.bloco(nome) else {
-        return Vec::new();
-    };
     let mut livres: Vec<String> = Vec::new();
-    for e in &bloco.entidades {
-        if let modelo::Forma2D::DefinicaoAtributo(a) = &e.forma
-            && CampoAutomatico::da_etiqueta(&a.etiqueta).is_none()
-            && !a.etiqueta.trim().is_empty()
-            && !livres.contains(&a.etiqueta)
+    for etiqueta in etiquetas_do_bloco(projeto, prancha, nome) {
+        if CampoAutomatico::da_etiqueta(&etiqueta).is_none()
+            && !etiqueta.trim().is_empty()
+            && !livres.contains(&etiqueta)
         {
-            livres.push(a.etiqueta.clone());
+            livres.push(etiqueta);
         }
     }
     livres
@@ -345,8 +357,13 @@ pub fn calcular_paineis(sessao: &Sessao, ui: &EstadoDaAbaPrancha) -> Paineis {
                     });
                 }
             }
-            ModeloDoCarimbo::Bloco { .. } => {
-                for c in CampoAutomatico::TODOS {
+            ModeloDoCarimbo::Bloco { nome } => {
+                // Dos campos automáticos, os que o bloco tem (um atributo com a etiqueta deles).
+                let etiquetas_do_bloco = etiquetas_do_bloco(projeto, id, nome);
+                for c in CampoAutomatico::TODOS
+                    .into_iter()
+                    .filter(|c| etiquetas_do_bloco.iter().any(|e| e == c.etiqueta()))
+                {
                     p.carimbo.push(CampoCarimboUi {
                         etiqueta: c.etiqueta().into(),
                         rotulo: c.rotulo().into(),
@@ -3027,9 +3044,13 @@ pub fn ligar(ctx: &Ctx) {
         let ctx = ctx.clone();
         ui.on_importar_carimbo(move || importar_carimbo(&ctx));
     }
-    ligar!(on_fechar_importar_carimbo, |e| {
-        e.prancha.fechar_importar_carimbo();
-    });
+    {
+        let ctx = ctx.clone();
+        ui.on_fechar_importar_carimbo(move || {
+            mudar(&ctx, |e| e.prancha.fechar_importar_carimbo());
+            ctx.com_estado_e_janela(|app, e| crate::focar_aba(app, e));
+        });
+    }
     ligar!(on_carimbo_escolher_bloco, |e, i| {
         e.prancha.escolher_bloco_do_carimbo(i.max(0) as usize);
     });
@@ -3043,9 +3064,20 @@ pub fn ligar(ctx: &Ctx) {
     ligar!(on_alternar_carimbo_guardar, |e, guardar| {
         e.prancha.guardar_carimbo_da_empresa(guardar);
     });
-    ligar!(on_aplicar_carimbo, |e| {
-        e.prancha.aplicar_carimbo_importado(&mut e.projeto.sessao);
-    });
+    {
+        let ctx = ctx.clone();
+        ui.on_aplicar_carimbo(move || {
+            mudar(&ctx, |e| {
+                e.prancha.aplicar_carimbo_importado(&mut e.projeto.sessao);
+            });
+            // A janela fechou se deu certo: o teclado volta para a folha.
+            ctx.com_estado_e_janela(|app, e| {
+                if !e.prancha.tem_dialogo() {
+                    crate::focar_aba(app, e);
+                }
+            });
+        });
+    }
     ligar!(on_voltar_ao_carimbo_padrao, |e, todas| {
         e.prancha
             .voltar_ao_carimbo_padrao(&mut e.projeto.sessao, todas);

@@ -320,6 +320,9 @@ fn aplicar_poe_o_carimbo_na_prancha_aberta_o_painel_mostra_o_campo_livre_e_desfa
         "{}",
         p.carimbo_empresa
     );
+    // Só os campos automáticos que o bloco tem (PROJETO, CLIENTE, TITULO), mais o livre.
+    let etiquetas: Vec<String> = p.carimbo.iter().map(|c| c.etiqueta.to_string()).collect();
+    assert_eq!(etiquetas, ["PROJETO", "CLIENTE", "TITULO", "DESENHISTA"]);
     let livre = p
         .carimbo
         .iter()

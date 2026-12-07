@@ -288,3 +288,66 @@ O lavapipe é a própria CPU emulando a GPU, então a taxa serve só para ver qu
 - **Reinício custa 3 passadas de desenho** (fase A, fase A sem ambiente, G-buffer) no quadro em que a câmera para; sombras e GTAO são feitos uma vez. Não há reuso entre reinícios próximos.
 - **A BVH é pedida com a cena inteira** e só cai para os níveis se não couber; não há teste de GPU com limite pequeno **no renderizador** (a recusa é testada em `planejar_bindings` e em `BvhNaGpu::enviar`, e a decisão em `decidir` e `se_nao_couber`).
 - **Fragmentos de storage na composição**: a composição lê o acumulador em um fragment shader (1 buffer de armazenamento no estágio de fragmento); `limites_servem_a_indireta` já exige isso.
+
+# B3a: o orçamento da luz indireta medido de verdade (N1), a bancada para a placa real, a mistura no tempo (M2) e a memória da exportação (M5)
+
+O B3a **não liga a luz indireta por padrão** (a opção continua desligada) e não mexe na imagem acumulada: muda **como o lote de passadas por quadro é escolhido**, como isso é medido e diagnosticado, e entrega a ferramenta para medir numa placa de verdade. O que ficou para o B3b (cor média das texturas, conservação de energia, teto de brilho, vidro com luz indireta, reservatório de luzes, M6, N3/N5) **não foi tocado**.
+
+**Estado do N1: implementado; medida em placa real pendente (Felipe).** Nenhum número de placa de verdade existe ainda: os de baixo são do lavapipe (CPU emulando GPU) e só provam que o mecanismo funciona.
+
+## O que o B3a faz
+
+- **N1, medida de custo de verdade** (`indireta/medidor.rs`, `indireta/orcamento.rs`): com `TIMESTAMP_QUERY` o passe de compute escreve o começo e o fim num `QuerySet` (`timestamp_writes`, só as bordas do passe, sem `INSIDE_PASSES`); o resultado é resolvido (`resolve_query_set`), copiado a um buffer `MAP_READ` e lido por `map_async` **sem `poll(Wait)` no caminho da vista**: o callback só marca o espaço (4 espaços em anel, passo de 256 bytes por causa de `QUERY_RESOLVE_BUFFER_ALIGNMENT`) e um `coletar()` posterior, sem bloquear, converte com `get_timestamp_period`. O custo por passada é o da GPU dividido pelas passadas do comando (divisão inteira, nunca zera uma medida válida). Os dispositivos já nascem com tudo o que o adaptador oferece (`features_do_slint`), então não foi preciso mexer na abertura.
+- **Sem a feature** (ou com o medidor fora de uso): o callback de `on_submitted_work_done` vale só como **limite superior** (é latência, ver N1 acima) e a política passa a olhar o **tempo de parede entre quadros** (`parede_do_quadro`).
+- **Política do lote** (`escolher_lote`, função pura): com timestamp, `lote = min(30 ms ÷ custo, 2 × lote anterior, teto, 64)`. Sem timestamp: regra **proporcional** à parede (orçamento de parede de 33,3 ms; abaixo de 18 ms de intervalo não há informação, o lote só cresce até o dobro; acima, corta na proporção do excesso), com o callback como **piso seguro**. Mínimo 1, máximo 64.
+- **Origem da medida registrada** (`OrigemDaMedida`: timestamp, parede, callback, sem medida) e **diagnóstico discreto** (`DiagnosticoDaIndireta`): ms de GPU por passada (exato com timestamp; com as outras origens vale como "até"), passadas do último quadro e amostras por segundo (média móvel). No app, um rótulo pequeno na vista Realista (`realista-diagnostico`) e, no terminal, a variável `AXIORDOS_DIAGNOSTICO_INDIRETA=1` imprime a linha uma vez por segundo.
+- **Nunca entra em pânico**: o comando com `timestamp_writes` roda dentro de escopos de erro (validação, interno, memória); se a placa recusar, o comando vira `Err`, o medidor sai de uso **de vez** (`timestamp_recusado`) e a vista segue acumulando pela parede. Falha ao criar o `QuerySet` ou os buffers: o medidor não existe e o caminho cai no callback.
+- **M2, mistura no tempo**: o peso da fase A para a luz indireta é `min(amostras ÷ 8, tempo ÷ 300 ms)` (`peso_da_mistura`, pura): a transição dura **o que for mais longo, as 8 amostras ou ~0,3 s**. Com a câmera parando e o lote crescendo (6 passadas por quadro), as 8 amostras viravam 2 quadros e o salto de brilho (+10 % na cozinha) aparecia de uma vez. O estado só vira `Completa` quando `mistura_terminou` (as amostras e o tempo, **ou** o teto, se ele for menor que 8).
+- **M5**: a exportação de imagem desconta a memória que a luz indireta **da vista** segura (`ConteudoDaCena.indireta_da_vista`), pois as duas vivem na mesma GPU.
+- **Bancada para a placa real** (`examples/bancada_indireta.rs --placa-real`, código em `examples/bancada_indireta/placa.rs`): abre o dispositivo como o programa abre (sem janela), registra adaptador, backend, driver, limites e features, mede a **compilação do pipeline** (fria e a segunda vez; no DX12 é o FXC) e roda **cozinha** e **apartamento** a **1920 × 1080** com o G-buffer da vista, por um laço de 60 Hz simulado no próprio `Renderizador` (no máximo 2 quadros em voo): tempo de parede por quadro, lote, amostras por segundo, ms até 64 e até 1024 amostras, **com e sem** a consulta de tempo. Argumentos: `--backend dx12|vulkan`, `--adaptador`, `--hz`, `--limite-s`, `--relatorio`, `--largura`/`--altura`, `--cena`, `--pausa`. Grava um `.txt` para colar, no formato do relatório da bancada da Intel UHD (`relatorio-bancada-intel-uhd-2026-12-05.txt`).
+
+## Decisões técnicas e por quê
+
+| decisão | por quê |
+|---|---|
+| a medida por timestamp **manda** sempre que existe | é o único valor que é custo de GPU e não latência; callback e parede só valem sem ele |
+| lote ≤ 2 × o anterior | uma medida errada (ou o primeiro quadro, sem medida) não pode estourar um quadro inteiro |
+| regra **proporcional** à parede, não "+1 / metade" | a regra de +1 e metade oscila e nunca assenta; a proporcional converge sozinha (a 60 Hz e a 144 Hz, nos testes) |
+| parede só vale como o intervalo do quadro **seguinte** | o intervalo medido é do quadro anterior; o lote do quadro atual já foi decidido |
+| `PAREDE_VELHA_MS` = 2000 | com 500 ms a bancada descartava quadros lentos legítimos (a origem caía para "callback") |
+| `mistura_terminou` aceita `amostras ≥ teto` | com teto < 8 o peso nunca chegaria a 1 e o laço de redesenho não terminava (`mais_de_1024_luzes_dao_um_aviso_uma_vez` travou assim) |
+| estado do timestamp e do tempo fixo da mistura guardados no `Renderizador` e reaplicados a cada quadro | os ganchos de teste eram ignorados antes do primeiro quadro Realista |
+| recusa da consulta de tempo é permanente | repetir um comando que a placa já recusou só repetiria o erro; a parede basta |
+
+## Medidas (lavapipe, 4 núcleos; **não há placa de verdade neste ambiente**)
+
+**Reprodução do cenário do revisor** (60 Hz, passadas reais de 5, 10 e 14 ms, modelo de callback do `simula_orcamento.py` portado a Rust em `orcamento.rs`): a política antiga fica **presa em 1** (`a_60_hz_sem_a_parede_o_lote_fica_preso_em_1_como_na_revisao`); a nova converge a **6, 3 e 2** (`a_60_hz_com_a_parede_o_lote_chega_a_6_3_e_2`), e também a 144 Hz com passadas baratas.
+
+**Bancada, lavapipe/Vulkan** (`bancada_indireta --placa-real`, 4 núcleos, a CPU compartilhada entre o compute e o desenho: **só mostra que o mecanismo funciona**, não é a velocidade de uma placa):
+
+| cena e quadro | custo por passada (timestamp, mediana) | lote (regime) | amostras/s | até 64 | até 1024 |
+|---|---|---|---|---|---|
+| cozinha 160 × 90 | 8,1 ms | 3 (com timestamp); 2 (só parede) | 87 (com); 69 (só parede) | 0,84 s; 1,0 s | 11,8 s; 14,9 s |
+| cozinha 320 × 180 | 25,8 ms | 1 (os dois) | 26; 27 | 2,3 s; 2,6 s | 39,4 s; 37,8 s |
+| cozinha 1920 × 1080 | 820 ms | 1 (os dois) | 1,1 | não chegou (40 s) | não chegou |
+| apartamento 480 × 270 | 162 ms | 1 (os dois) | 2,3 | 28,6 s | não chegou (45 s) |
+
+- A **compilação do pipeline** do caminho de luz foi de 110 a 160 ms no lavapipe (a segunda vez igual: sem cache de driver). No DX12 o FXC pode demorar muito mais; é um dos números que a bancada pede ao Felipe.
+- Com timestamp, a medida é o custo de verdade da passada (o relatório mostra o timestamp coerente com o callback e a parede, ex.: 8 ms por passada a 160 × 90 e lote 3). Sem timestamp o lote chega perto (2 a 3) pela parede, sem passar do orçamento.
+- No apartamento (lavapipe) o tempo de CPU de cada quadro (~415 ms) é bem maior que o do compute (~162 ms): ~250 ms por quadro ficam em outra parte do desenho que não foi investigada. **Provavelmente é o lavapipe** (rasterizador em CPU para os 2,8 M de triângulos), mas não está provado; numa placa de verdade a bancada mostrará se há outro custo por quadro além do compute.
+
+## Testes
+
+- **Unitários** (`orcamento.rs`, `medidor.rs`, `indireta_vista.rs`): `escolher_lote` com timestamp, só com callback e só com parede; medida sem sentido não conta; o timestamp manda sobre parede e callback; o teto; **o cenário do revisor a 60 Hz (preso em 1 sem a parede; 6/3/2 com ela)** e a 144 Hz; o lote cresce no máximo o dobro; `peso_da_mistura` e `mistura_terminou` (inclusive teto < 8); `mediana` e `percentil`; o diagnóstico diz a origem; a conversão dos carimbos em ns por passada (inclusive carimbos sem sentido).
+- **GPU** (`indireta_gpu.rs`): o timestamp mede o custo de **uma** passada e não o do lote; a medida só chega depois e sem bloquear, e comandos demais ficam sem medida; desligado o timestamp não há medida e o callback segue valendo; **a placa recusa o timestamp: o comando vira erro, o medidor sai de uso e nada entra em pânico**; dispositivo sem `TIMESTAMP_QUERY`: só o callback.
+- **Vista de ponta a ponta** (`indireta_vista_gpu.rs`): a vista mede por timestamp e diz a origem (lote igual a `min(cabem, 2 × anterior)` quadro a quadro); sem timestamp se guia pela parede e cresce no máximo o dobro; a mistura com a fase A só termina com as amostras **e** o tempo (tempo fixado no teste); recusa na vista: segue acumulando pela parede.
+- **M5**: `o_resumo_da_exportacao_desconta_a_indireta_que_a_vista_segura` e `a_exportacao_desconta_a_memoria_que_a_indireta_da_vista_segura`.
+- **App**: `o_rotulo_de_diagnostico_so_aparece_acumulando_e_com_medida` e `o_diagnostico_no_terminal_so_liga_pela_variavel_e_sai_uma_vez_por_segundo`.
+- Números finais e comandos: ver o relatório do PR (fmt, clippy `-D warnings`, `vista3d` com `AXIORDOS_EXIGIR_GPU=1`, workspace sem `leitor_dwg`).
+
+## Pendências
+
+- **Medida em placa real (Felipe)**: rodar `rodar-bancada-indireta.bat` (DX12 e Vulkan) na Intel UHD 620 e numa dedicada e mandar os `.txt`. Com eles se decide o M8 (ligar a luz indireta por padrão) e se o orçamento de 30 ms de GPU / 33,3 ms de parede serve. **A luz indireta continua desligada por padrão.**
+- Verificar se o timestamp funciona no **DX12** (o `get_timestamp_period` e o `resolve_query_set` no D3D12 são código do wgpu, não testados aqui) e quanto custa o FXC no pipeline do caminho de luz.
+- Investigar o custo de CPU por quadro do apartamento fora do compute (acima).
+- **Fora de escopo (B3b)**: cor média da textura no rebatimento, conservação de energia, teto de brilho para `k ≥ 2`, vidro com luz indireta, reservatório de luzes com visibilidade, M6, N3 e N5 (itens acima desta seção).

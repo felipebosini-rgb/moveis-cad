@@ -1261,6 +1261,14 @@ impl Validador<'_> {
 
     /// O item de trilho ou de roldanas de uma frente de correr tem a regra de furação que o
     /// serviço dele pede (a referência já foi conferida).
+    ///
+    /// **Decisão (segunda revisão do PR E, N-c):** diferente da dobradiça, da corrediça, do
+    /// puxador e do pistão de regra errada (que o motor só relata como pendência `RegraErrada`),
+    /// o trilho e as roldanas de regra errada são recusados aqui, e como a desserialização do
+    /// projeto valida, um arquivo assim **não abre** em vez de mostrar a pendência. O risco é
+    /// baixo: nenhuma tela muda a regra de um item que o projeto já tem (`trazer_item_do_catalogo`
+    /// só insere). Alinhar a dobradiça e as demais a este caminho (ou o contrário) fica para
+    /// outro PR, para não misturar com esta correção.
     fn regra_do_item_de_correr(
         &self,
         movel: Id<Movel>,

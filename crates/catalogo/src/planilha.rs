@@ -884,6 +884,8 @@ fn regra_inicial(modelo: &str) -> Option<RegraFuracao> {
         "suporte_prateleira" | "suporte" => RegraFuracao::suporte_prateleira(),
         "puxador" => RegraFuracao::puxador(),
         "pistao" => RegraFuracao::pistao(),
+        "trilho" => RegraFuracao::trilho(),
+        "sem_usinagem" => RegraFuracao::sem_usinagem(),
         _ => return None,
     })
 }
@@ -898,6 +900,8 @@ pub const MODELOS_DE_REGRA: &[&str] = &[
     "suporte_prateleira",
     "puxador",
     "pistao",
+    "trilho",
+    "sem_usinagem",
 ];
 
 fn chave_normalizada(texto: &str) -> String {
@@ -935,7 +939,7 @@ fn regra_da_planilha(modelo: &str, medidas: Option<&str>) -> Result<RegraFuracao
         let editaveis = || {
             objeto
                 .iter()
-                .filter(|(k, v)| k.as_str() != "modelo" && !v.is_array())
+                .filter(|(k, v)| k.as_str() != "modelo" && !v.is_array() && !v.is_object())
                 .map(|(k, _)| k.as_str())
                 .collect::<Vec<_>>()
                 .join(", ")

@@ -378,6 +378,25 @@ fn correr_da_selecao_so_com_folhas_de_uma_frente() {
 }
 
 #[test]
+fn selecionar_as_folhas_da_frente_abre_o_painel_sem_mudar_o_projeto() {
+    let (mut s, m, c) = com_roupeiro();
+    let antes = s.projeto().clone();
+    assert_eq!(s.correr_da_selecao(), None);
+    assert!(s.selecionar_folhas_da_correr(c));
+    assert_eq!(s.correr_da_selecao(), Some(c));
+    assert_eq!(*s.projeto(), antes, "selecionar não é edição");
+    // As duas folhas ficam selecionadas (a seleção substitui o que havia).
+    assert_eq!(s.selecao().itens().count(), 2);
+    // Frente que não existe: nada muda.
+    let inexistente = CorrerRef {
+        movel: m,
+        frente: 99,
+    };
+    assert!(!s.selecionar_folhas_da_correr(inexistente));
+    assert_eq!(s.correr_da_selecao(), Some(c));
+}
+
+#[test]
 fn trocar_o_tipo_para_correr_completa_trilho_e_roldanas_do_projeto() {
     let mut s = Sessao::nova();
     let mut p = pedido();

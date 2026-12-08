@@ -127,3 +127,43 @@ fn a_origem_diz_onde_o_desenho_comeca_no_sistema_do_movel() {
     let vazia = gerar_frontal_de_edicao(&p, modelo::Id::novo(), &par, false);
     assert_eq!(vazia.origem, (0.0, 0.0));
 }
+
+#[test]
+fn as_folhas_de_correr_sao_frentes_a_de_tras_so_contorno_e_somem_ao_ocultar_as_frentes() {
+    // Decisão do PR E: as folhas se sobrepõem de verdade na elevação e cada uma é só contorno
+    // fino (como as demais frentes); a de frente é a primeira da tabela do clique.
+    let (mut p, m) = projeto_com_movel();
+    let mat = material(&mut p);
+    for (indice, y) in [(0, -40.0), (1, -62.0)] {
+        // Folhas de 600 mm de largura deitadas como a porta (comprimento em X, largura em Z).
+        inserir(
+            &mut p,
+            chapa(
+                m,
+                mat,
+                Papel::PortaCorrer,
+                600.0,
+                780.0,
+                rot(
+                    [[1.0, 0.0, 0.0], [0.0, 0.0, -1.0], [0.0, 1.0, 0.0]],
+                    [200.0 * f64::from(indice), y + 18.0, 10.0],
+                ),
+            ),
+        );
+    }
+    let par = ParametrosVista::default();
+    let com = gerar_frontal_de_edicao(&p, m, &par, false);
+    let sem = gerar_frontal_de_edicao(&p, m, &par, true);
+    let folhas: Vec<_> = com
+        .pecas
+        .iter()
+        .filter(|x| p.obter(x.chapa).unwrap().papel == Papel::PortaCorrer)
+        .collect();
+    assert_eq!(folhas.len(), 2);
+    assert!(folhas.iter().all(|x| x.frente));
+    // A folha mais à frente (y menor) vem antes na tabela do clique.
+    assert!(folhas[0].profundidade < folhas[1].profundidade);
+    // Ocultar as frentes tira as duas folhas (e a porta) do desenho e da tabela.
+    assert!(sem.pecas.iter().all(|x| !x.frente));
+    assert_eq!(sem.pecas.len(), com.pecas.len() - 3);
+}

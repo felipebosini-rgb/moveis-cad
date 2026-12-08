@@ -135,6 +135,29 @@ impl Sessao {
         achado
     }
 
+    /// Seleciona as folhas geradas da frente de correr (substitui a seleção): é o que o botão
+    /// "Portas…" do painel do móvel faz, já que o painel das portas de correr aparece quando a
+    /// seleção são folhas. `false` (nada muda) se a frente não existe ou não gerou folhas.
+    pub fn selecionar_folhas_da_correr(&mut self, c: CorrerRef) -> bool {
+        if self.correr_da_frente(c.movel, c.frente).is_none() {
+            return false;
+        }
+        let folhas: Vec<Id<Chapa>> = self
+            .projeto
+            .chapas_do_movel(c.movel)
+            .filter(|(_, ch)| {
+                ch.chave()
+                    .is_some_and(|k| k.no == c.frente && k.papel == Papel::PortaCorrer)
+            })
+            .map(|(id, _)| id)
+            .collect();
+        if folhas.is_empty() {
+            return false;
+        }
+        self.selecionar_chapas(c.movel, &folhas, crate::selecao::ModoSelecao::Substituir);
+        true
+    }
+
     /// O que o painel das portas de correr mostra (`None` se o móvel ou a frente não existem
     /// mais, ou o móvel é livre). Lê o motor uma vez por mudança do projeto.
     pub fn painel_das_portas_de_correr(&mut self, c: CorrerRef) -> Option<PainelDasPortasDeCorrer> {

@@ -287,10 +287,15 @@ fn movel_na_elevacao(
 }
 
 pub(super) fn e_frente(p: &Papel) -> bool {
-    matches!(p, Papel::Porta | Papel::FrenteGaveta | Papel::FrenteFixa)
+    matches!(
+        p,
+        Papel::Porta | Papel::PortaCorrer | Papel::FrenteGaveta | Papel::FrenteFixa
+    )
 }
 
-/// As frentes (porta, frente de gaveta e frente fixa) do móvel na elevação, em contorno fino.
+/// As frentes (porta, folha de correr, frente de gaveta e frente fixa) do móvel na elevação, em
+/// contorno fino. As folhas de correr se sobrepõem de verdade; cada uma é desenhada com a sua
+/// largura (decisão: sem tratar a sobreposição à parte).
 fn frentes_na_elevacao(
     c: &mut Construtor<'_>,
     projeto: &Projeto,

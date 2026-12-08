@@ -1375,31 +1375,3 @@ fn prateleiras_de_canto_saem_com_recorte_e_o_que_para_tem_o_reforco() {
     assert_eq!(prateleiras_com_recorte(&s, m, 1).len(), 8);
     assert_eq!(trechos_com_reforco(&s, m), vec![0, 2]);
 }
-
-/// Regrava o projeto do roupeiro em L que o teste de fabricação lê
-/// (`crates/fabricacao/tests/dados/roupeiro-em-l-canto-aberto.json`). Só age com `REGRAVAR_FIXTURE=1`:
-/// `REGRAVAR_FIXTURE=1 cargo test -p editor --test cantos regravar_fixture_da_fabricacao`.
-#[test]
-fn regravar_fixture_da_fabricacao_roupeiro_em_l() {
-    if std::env::var("REGRAVAR_FIXTURE").as_deref() != Ok("1") {
-        return;
-    }
-    // As ferragens conferidas com a ficha técnica (a exportação de fabricação bloqueia a regra
-    // de furação que não foi conferida): só neste gerador do fixture.
-    let mut c = catalogo();
-    for item in &mut c.itens {
-        item.conferido_em = Some(modelo::Conferencia {
-            data: "2026-01-02".into(),
-            por: "Teste".into(),
-        });
-    }
-    let mut s = Sessao::nova();
-    s.inserir_movel_de_partida(&pedido(PontoDePartida::RoupeiroEmL), &c)
-        .unwrap();
-    let texto = serde_json::to_string(s.projeto()).unwrap();
-    let caminho = concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../fabricacao/tests/dados/roupeiro-em-l-canto-aberto.json"
-    );
-    std::fs::write(caminho, format!("{texto}\n")).unwrap();
-}

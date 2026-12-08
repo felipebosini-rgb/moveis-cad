@@ -358,6 +358,102 @@ impl MalhaMundo {
         m
     }
 
+    /// Malha de uma chapa **com recortes**: uma caixa por parte retangular de `partes` (`[x0, x1,
+    /// y0, y1]` em mm, no sistema local da chapa, como [`modelo::Chapa::partes_retangulares`]).
+    /// A caixa de cada parte é a chapa levada por `t` e deslocada por `(x0, y0, 0)`, com o tamanho
+    /// `(x1 − x0, y1 − y0, e)`. Vértices de mesma posição local são soldados.
+    ///
+    /// O UV sai no sistema **da chapa inteira** (`c × l × e`), não no da parte: o veio segue por
+    /// todas as partes, como na chapa sem recorte. As arestas são o **contorno** do conjunto das
+    /// partes (ver [`arestas_do_contorno`]): a junção entre duas partes não é aresta.
+    pub fn caixa_de_partes_veio(
+        t: &Transformacao,
+        c: f64,
+        l: f64,
+        e: f64,
+        partes: &[[f64; 4]],
+        cor: [u8; 4],
+        veio: EixoLocal,
+    ) -> Self {
+        // Os mesmos 12 triângulos de `caixa_orientada`, por caixa (a face de cada par é a do
+        // índice `i / 2`: z, z, y, y, x, x).
+        const TRIANGULOS: [[usize; 3]; 12] = [
+            [0, 2, 1],
+            [0, 3, 2],
+            [4, 5, 6],
+            [4, 6, 7],
+            [0, 1, 5],
+            [0, 5, 4],
+            [3, 7, 6],
+            [3, 6, 2],
+            [0, 4, 7],
+            [0, 7, 3],
+            [1, 2, 6],
+            [1, 6, 5],
+        ];
+        const NORMAL_DO_PAR: [usize; 6] = [2, 2, 1, 1, 0, 0];
+        let mut posicoes: Vec<V3> = Vec::new();
+        let mut indice: HashMap<[u64; 3], u32> = HashMap::new();
+        let mut triangulos: Vec<[u32; 3]> = Vec::new();
+        let mut uvs: Vec<[[f32; 2]; 3]> = Vec::new();
+        for [x0, x1, y0, y1] in partes.iter().copied() {
+            let locais: [V3; 8] = [
+                [x0, y0, 0.0],
+                [x1, y0, 0.0],
+                [x1, y1, 0.0],
+                [x0, y1, 0.0],
+                [x0, y0, e],
+                [x1, y0, e],
+                [x1, y1, e],
+                [x0, y1, e],
+            ];
+            let ids = locais.map(|p| vertice(&mut indice, &mut posicoes, t, p));
+            for (k, tri) in TRIANGULOS.iter().enumerate() {
+                let n = NORMAL_DO_PAR[k / 2];
+                let uv = |j: usize| uv_da_face(locais[tri[j]], n, [c, l, e], veio);
+                triangulos.push([ids[tri[0]], ids[tri[1]], ids[tri[2]]]);
+                uvs.push([uv(0), uv(1), uv(2)]);
+            }
+        }
+        let arestas = arestas_do_contorno(partes, c, l, e, |p| {
+            vertice(&mut indice, &mut posicoes, t, p)
+        });
+        MalhaMundo {
+            cores: vec![cor; triangulos.len()],
+            aparencias: Vec::new(),
+            uvs,
+            posicoes,
+            triangulos,
+            arestas,
+        }
+    }
+
+    /// Os triângulos (índices em [`triangulos`](Self::triangulos)) das faces de uma malha de
+    /// [`caixa_de_partes_veio`](Self::caixa_de_partes_veio) que ficam **sobre a borda** `borda` da
+    /// chapa: para cada parte que encosta nessa borda, o par de triângulos da face dela. As faces
+    /// de recorte não entram.
+    fn triangulos_da_borda_nas_partes(
+        partes: &[[f64; 4]],
+        c: f64,
+        l: f64,
+        borda: modelo::usinagem::Borda,
+    ) -> Vec<usize> {
+        use modelo::usinagem::Borda;
+        let mut r = Vec::new();
+        for (j, [x0, x1, y0, y1]) in partes.iter().copied().enumerate() {
+            // Primeiro triângulo do par da face da parte (ver `caixa_de_partes_veio`).
+            let par = match borda {
+                Borda::C1 if y0 == 0.0 => 4,
+                Borda::C2 if y1 == l => 6,
+                Borda::L1 if x0 == 0.0 => 8,
+                Borda::L2 if x1 == c => 10,
+                _ => continue,
+            };
+            r.extend([12 * j + par, 12 * j + par + 1]);
+        }
+        r
+    }
+
     /// Índice do par de triângulos de uma caixa de [`caixa_orientada`](Self::caixa_orientada)
     /// que forma a face da borda `borda` (`C1`: y = 0, `C2`: y = l, `L1`: x = 0, `L2`: x = c).
     pub const fn triangulos_da_borda(borda: modelo::usinagem::Borda) -> [usize; 2] {
@@ -478,6 +574,121 @@ impl MalhaMundo {
         let v = self.vertices_do_triangulo(i);
         normalizar(cruz(subtrair(v[1], v[0]), subtrair(v[2], v[0])))
     }
+}
+
+/// O índice do vértice de posição local `local` (no sistema da chapa) em `posicoes`, criando-o
+/// com `t` se ainda não existe. Vértices de mesma posição local são o mesmo vértice.
+fn vertice(
+    indice: &mut HashMap<[u64; 3], u32>,
+    posicoes: &mut Vec<V3>,
+    t: &Transformacao,
+    local: V3,
+) -> u32 {
+    // `+ 0.0` troca -0.0 por 0.0, para que a chave seja a mesma.
+    let chave = local.map(|v| (v + 0.0).to_bits());
+    if let Some(i) = indice.get(&chave) {
+        return *i;
+    }
+    posicoes.push(t.aplicar(local));
+    let i = (posicoes.len() - 1) as u32;
+    indice.insert(chave, i);
+    i
+}
+
+/// As arestas do contorno do conjunto de `partes` (retângulos `[x0, x1, y0, y1]` no plano da
+/// chapa `c × l`, de espessura `e`): cada trecho da borda do conjunto nas faces de cima e de baixo
+/// (z = 0 e z = e) e as arestas verticais das quinas. Uma linha de grade só conta se uma célula
+/// de um dos lados está coberta e a do outro não; a junção entre duas partes não é aresta. `ponto`
+/// dá o índice do vértice de uma posição local.
+fn arestas_do_contorno(
+    partes: &[[f64; 4]],
+    c: f64,
+    l: f64,
+    e: f64,
+    mut ponto: impl FnMut(V3) -> u32,
+) -> Vec<[u32; 2]> {
+    // A grade: as bordas da chapa e de cada parte. Célula (i, j) = [xs[i], xs[i+1]] ×
+    // [ys[j], ys[j+1]].
+    let mut xs = vec![0.0, c];
+    let mut ys = vec![0.0, l];
+    for [x0, x1, y0, y1] in partes.iter().copied() {
+        xs.extend([x0, x1]);
+        ys.extend([y0, y1]);
+    }
+    xs.sort_by(f64::total_cmp);
+    xs.dedup();
+    ys.sort_by(f64::total_cmp);
+    ys.dedup();
+    if xs.len() < 2 || ys.len() < 2 {
+        return Vec::new();
+    }
+    let (nx, ny) = (xs.len() - 1, ys.len() - 1);
+    let posicao = |v: &[f64], x: f64| v.iter().position(|w| *w == x).unwrap_or(0);
+    let mut coberta = vec![vec![false; ny]; nx];
+    for [x0, x1, y0, y1] in partes.iter().copied() {
+        let (i0, i1) = (posicao(&xs, x0), posicao(&xs, x1));
+        let (j0, j1) = (posicao(&ys, y0), posicao(&ys, y1));
+        for coluna in &mut coberta[i0..i1] {
+            for celula in &mut coluna[j0..j1] {
+                *celula = true;
+            }
+        }
+    }
+    // Célula fora da grade ou não coberta = false.
+    let celula = |i: usize, j: usize| {
+        coberta
+            .get(i)
+            .and_then(|col| col.get(j))
+            .copied()
+            .unwrap_or(false)
+    };
+    // Trecho horizontal i da linha j (y = ys[j], de xs[i] a xs[i+1]) e vertical j da linha i.
+    let horizontal = |i: usize, j: usize| (j > 0 && celula(i, j - 1)) != celula(i, j);
+    let vertical = |i: usize, j: usize| (i > 0 && celula(i - 1, j)) != celula(i, j);
+
+    let mut ponto_em_z = |x: f64, y: f64| (ponto([x, y, 0.0]), ponto([x, y, e]));
+    let mut arestas: Vec<[u32; 2]> = Vec::new();
+    for (j, &y) in ys.iter().enumerate() {
+        for (i, trecho) in xs.windows(2).enumerate() {
+            if horizontal(i, j) {
+                let (a0, a1) = ponto_em_z(trecho[0], y);
+                let (b0, b1) = ponto_em_z(trecho[1], y);
+                arestas.push([a0, b0]);
+                arestas.push([a1, b1]);
+            }
+        }
+    }
+    for (i, &x) in xs.iter().enumerate() {
+        for (j, trecho) in ys.windows(2).enumerate() {
+            if vertical(i, j) {
+                let (a0, a1) = ponto_em_z(x, trecho[0]);
+                let (b0, b1) = ponto_em_z(x, trecho[1]);
+                arestas.push([a0, b0]);
+                arestas.push([a1, b1]);
+            }
+        }
+    }
+    // Aresta vertical nas quinas: o ponto da grade com trecho de contorno que não é reto (uma
+    // quina, ou um ponto de dois trechos que se tocam em diagonal). Ponto reto não tem aresta.
+    for (i, &x) in xs.iter().enumerate() {
+        for (j, &y) in ys.iter().enumerate() {
+            let esquerda = i > 0 && horizontal(i - 1, j);
+            let direita = i < nx && horizontal(i, j);
+            let abaixo = j > 0 && vertical(i, j - 1);
+            let acima = j < ny && vertical(i, j);
+            let trechos = [esquerda, direita, abaixo, acima]
+                .iter()
+                .filter(|b| **b)
+                .count();
+            let reto = (esquerda && direita && !abaixo && !acima)
+                || (abaixo && acima && !esquerda && !direita);
+            if trechos > 0 && !(trechos == 2 && reto) {
+                let (a, b) = ponto_em_z(x, y);
+                arestas.push([a, b]);
+            }
+        }
+    }
+    arestas
 }
 
 fn arestas_de(triangulos: &[[u32; 3]], normais: &[V3]) -> Vec<[u32; 2]> {
@@ -741,21 +952,38 @@ impl CenaVista {
                     })
             };
             let aparencia = aparencia_de(&mut cena, chapa.material);
-            let mut malha = MalhaMundo::caixa_orientada_veio(
-                &t,
+            let (c, l, e) = (
                 chapa.comprimento.mm(),
                 chapa.largura.mm(),
                 chapa.espessura.mm(),
-                cor,
-                EixoLocal::do_veio(chapa.veio),
-            )
+            );
+            // Sem recorte, a chapa inteira (uma caixa). Com recortes, uma caixa por parte
+            // retangular (`partes_retangulares`) no mesmo objeto; a fita só nas faces que estão
+            // sobre a borda.
+            let partes: Vec<[f64; 4]> = chapa
+                .partes_retangulares()
+                .iter()
+                .map(|p| p.map(|m| m.mm()))
+                .collect();
+            let com_recortes = !partes.is_empty() && partes != [[0.0, c, 0.0, l]];
+            let eixo_do_veio = EixoLocal::do_veio(chapa.veio);
+            let mut malha = if com_recortes {
+                MalhaMundo::caixa_de_partes_veio(&t, c, l, e, &partes, cor, eixo_do_veio)
+            } else {
+                MalhaMundo::caixa_orientada_veio(&t, c, l, e, cor, eixo_do_veio)
+            }
             .com_aparencia(aparencia);
             for (borda, fita) in chapa.fitas.iter() {
                 let Some(fita) = fita.filter(|f| projeto.obter(*f).is_some()) else {
                     continue;
                 };
                 let da_fita = aparencia_de(&mut cena, fita);
-                for i in MalhaMundo::triangulos_da_borda(borda) {
+                let faces = if com_recortes {
+                    MalhaMundo::triangulos_da_borda_nas_partes(&partes, c, l, borda)
+                } else {
+                    MalhaMundo::triangulos_da_borda(borda).to_vec()
+                };
+                for i in faces {
                     malha.aparencias[i] = da_fita;
                 }
             }
@@ -768,12 +996,8 @@ impl CenaVista {
                 malha,
             );
             // Para os passes da IA: a peça pertence ao grupo do móvel (rótulo único), com as
-            // medidas reais dela e a caixa do móvel no sistema do próprio móvel.
-            let (c, l, e) = (
-                chapa.comprimento.mm(),
-                chapa.largura.mm(),
-                chapa.espessura.mm(),
-            );
+            // medidas reais dela e a caixa do móvel no sistema do próprio móvel (a chapa inteira,
+            // também com recortes).
             let rotulo = rotulos_dos_moveis
                 .entry(chapa.movel)
                 .or_insert_with(|| rotulo_unico(&movel.nome, "Móvel", &mut rotulos_usados))
@@ -2199,6 +2423,232 @@ f 9 11 10\nf 9 12 11\nf 13 14 15\nf 13 15 16\nf 9 10 14\nf 9 14 13\nf 12 15 11\n
         let m = MalhaMundo::caixa_orientada(&Transformacao::identidade(), 10.0, 10.0, 10.0, [1; 4]);
         assert!(m.uvs.is_empty());
         assert_eq!(m.uv_do_triangulo(2, [0.0; 3]).len(), 3);
+    }
+
+    /// A chapa de [`projeto_de_uma_chapa`] (800 × 500 × 18, identidade) com os recortes retangulares
+    /// `[x0, y0, x1, y1]` (mm, sistema da chapa) na face principal.
+    fn projeto_com_recortes(recortes: &[[f64; 4]], fita: Option<&str>) -> Projeto {
+        use modelo::{Medida, OrigemUsinagem, Ponto2, Usinagem};
+        let (mut projeto, _) = projeto_de_uma_chapa(Veio::Comprimento, "MDF", None, false, fita);
+        let id = projeto
+            .chapas()
+            .iter()
+            .next()
+            .map(|(id, _)| id)
+            .expect("uma chapa");
+        let mm = |v: f64| Medida::de_mm(v).expect("medida");
+        let usinagens: Vec<Usinagem> = recortes
+            .iter()
+            .map(|&[x0, y0, x1, y1]| Usinagem::Recorte {
+                contorno: vec![
+                    Ponto2::novo(mm(x0), mm(y0)),
+                    Ponto2::novo(mm(x1), mm(y0)),
+                    Ponto2::novo(mm(x1), mm(y1)),
+                    Ponto2::novo(mm(x0), mm(y1)),
+                ],
+                origem: OrigemUsinagem::Receita,
+            })
+            .collect();
+        projeto
+            .transacao("recortes", |tx| {
+                tx.alterar(id, move |c| c.usinagens = usinagens)?;
+                Ok(())
+            })
+            .expect("recortes");
+        projeto
+    }
+
+    /// Nenhum vértice da malha está **dentro** (estritamente) de um dos recortes.
+    fn sem_vertice_dentro(m: &MalhaMundo, recortes: &[[f64; 4]]) -> bool {
+        m.posicoes.iter().all(|p| {
+            recortes
+                .iter()
+                .all(|&[x0, y0, x1, y1]| !(x0 < p[0] && p[0] < x1 && y0 < p[1] && p[1] < y1))
+        })
+    }
+
+    /// Uma aresta com as duas pontas no mesmo par de vértices, em qualquer ordem.
+    fn chaves_das_arestas(arestas: &[[u32; 2]]) -> Vec<[u32; 2]> {
+        let mut r: Vec<[u32; 2]> = arestas
+            .iter()
+            .map(|a| [a[0].min(a[1]), a[0].max(a[1])])
+            .collect();
+        r.sort_unstable();
+        r
+    }
+
+    #[test]
+    fn caixa_de_partes_com_uma_parte_inteira_e_a_caixa_de_sempre() {
+        let t = Transformacao::rotacao_z(30.0).com_translacao(1000.0, -500.0, 200.0);
+        let inteira =
+            MalhaMundo::caixa_orientada_veio(&t, 800.0, 500.0, 18.0, [1; 4], EixoLocal::Y);
+        let partes = MalhaMundo::caixa_de_partes_veio(
+            &t,
+            800.0,
+            500.0,
+            18.0,
+            &[[0.0, 800.0, 0.0, 500.0]],
+            [1; 4],
+            EixoLocal::Y,
+        );
+        assert_eq!(partes.posicoes, inteira.posicoes);
+        assert_eq!(partes.triangulos, inteira.triangulos);
+        assert_eq!(partes.uvs, inteira.uvs);
+        assert_eq!(partes.cores, inteira.cores);
+        assert_eq!(
+            chaves_das_arestas(&partes.arestas),
+            chaves_das_arestas(&inteira.arestas)
+        );
+    }
+
+    #[test]
+    fn prateleira_de_canto_tem_uma_caixa_por_parte_sem_vertice_no_recorte() {
+        let recorte = [600.0, 300.0, 800.0, 500.0];
+        let projeto = projeto_com_recortes(&[recorte], None);
+        let cena = CenaVista::montar(&projeto, &CenasImportadas::new());
+        // Um objeto só (a chapa), com duas caixas: 24 triângulos.
+        assert_eq!(cena.objetos.len(), 1);
+        let m = &cena.objetos[0].malha;
+        assert_eq!(m.triangulos.len(), 24);
+        assert!(sem_vertice_dentro(m, &[recorte]));
+        assert!(centros_fora_dos_recortes(m, &[recorte]));
+        // O L tem 8 trechos de contorno (cada um em z = 0 e z = 18) e 6 quinas verticais. A
+        // junção das duas partes (y = 300, de x = 0 a 600) não é aresta.
+        assert_eq!(m.arestas.len(), 22);
+        // Um trecho horizontal (x diferente nas pontas) sobre y = 300 com x até 600 é a junção.
+        let junta = m.arestas.iter().any(|a| {
+            let (p, q) = (m.posicoes[a[0] as usize], m.posicoes[a[1] as usize]);
+            (p[1] - 300.0).abs() < 1e-9
+                && (q[1] - 300.0).abs() < 1e-9
+                && (p[0] - q[0]).abs() > 1e-9
+                && p[0].max(q[0]) <= 600.0 + 1e-9
+        });
+        assert!(!junta, "a junção entre as partes não é aresta");
+        // A caixa inteira da chapa não muda: as dimensões são as da chapa (800 × 500 × 18).
+        assert_eq!(cena.objetos[0].dimensoes_mm, Some([800.0, 500.0, 18.0]));
+    }
+
+    #[test]
+    fn dois_recortes_dao_as_partes_de_partes_retangulares_e_nenhum_vertice_dentro() {
+        let recortes = [[600.0, 300.0, 800.0, 500.0], [0.0, 0.0, 100.0, 100.0]];
+        let projeto = projeto_com_recortes(&recortes, None);
+        let chapa = projeto
+            .chapas()
+            .iter()
+            .next()
+            .map(|(_, c)| c.clone())
+            .expect("chapa");
+        let partes = chapa.partes_retangulares();
+        // As partes cobrem a chapa menos os recortes: 800 × 500 − 200 × 200 − 100 × 100.
+        let area: f64 = partes
+            .iter()
+            .map(|p| (p[1].mm() - p[0].mm()) * (p[3].mm() - p[2].mm()))
+            .sum();
+        assert_eq!(area, 800.0 * 500.0 - 200.0 * 200.0 - 100.0 * 100.0);
+        let cena = CenaVista::montar(&projeto, &CenasImportadas::new());
+        assert_eq!(cena.objetos.len(), 1);
+        let m = &cena.objetos[0].malha;
+        // Dois recortes (um de canto e um no canto oposto) deixam 3 partes: 700 × 100, 800 × 200 e
+        // 600 × 200 mm. Uma caixa por parte: 36 triângulos.
+        assert_eq!(partes.len(), 3);
+        assert_eq!(m.triangulos.len(), 36);
+        assert!(sem_vertice_dentro(m, &recortes));
+        assert!(centros_fora_dos_recortes(m, &recortes));
+    }
+
+    /// O centro de cada triângulo da malha está fora (estritamente) de todo recorte: a malha não
+    /// cobre um recorte, nem por uma face nem por uma caixa.
+    fn centros_fora_dos_recortes(m: &MalhaMundo, recortes: &[[f64; 4]]) -> bool {
+        (0..m.triangulos.len()).all(|i| {
+            let v = m.vertices_do_triangulo(i);
+            let centro = [0, 1, 2].map(|k| (v[0][k] + v[1][k] + v[2][k]) / 3.0);
+            recortes.iter().all(|&[x0, y0, x1, y1]| {
+                !(x0 < centro[0] && centro[0] < x1 && y0 < centro[1] && centro[1] < y1)
+            })
+        })
+    }
+
+    #[test]
+    fn chapa_sem_recorte_e_a_malha_de_antes() {
+        // Sem recorte, `montar` não passa pela malha por partes: a malha do objeto é, ponto por
+        // ponto, a de `caixa_orientada_veio` com a transformação do móvel levada à chapa.
+        let projeto = projeto_de_uma_chapa(Veio::Comprimento, "MDF", None, false, None).0;
+        let chapa = projeto
+            .chapas()
+            .iter()
+            .next()
+            .map(|(_, c)| c.clone())
+            .expect("chapa");
+        let movel = projeto.obter(chapa.movel).expect("móvel");
+        let t = movel.posicao.compor(&chapa.posicao);
+        let antiga = MalhaMundo::caixa_orientada_veio(
+            &t,
+            chapa.comprimento.mm(),
+            chapa.largura.mm(),
+            chapa.espessura.mm(),
+            cor_da_chapa(&projeto, &chapa),
+            EixoLocal::do_veio(chapa.veio),
+        );
+        let cena = CenaVista::montar(&projeto, &CenasImportadas::new());
+        assert_eq!(cena.objetos.len(), 1);
+        let m = &cena.objetos[0].malha;
+        assert_eq!(m.posicoes, antiga.posicoes);
+        assert_eq!(m.triangulos, antiga.triangulos);
+        assert_eq!(m.uvs, antiga.uvs);
+        assert_eq!(m.cores, antiga.cores);
+        assert_eq!(m.arestas, antiga.arestas);
+        assert_eq!(m.triangulos.len(), 12);
+    }
+
+    #[test]
+    fn fita_so_nas_faces_que_estao_sobre_a_borda_da_chapa() {
+        let recorte = [600.0, 300.0, 800.0, 500.0];
+        let projeto = projeto_com_recortes(&[recorte], Some("Fita preta"));
+        let cena = CenaVista::montar(&projeto, &CenasImportadas::new());
+        let m = &cena.objetos[0].malha;
+        assert_eq!(cena.aparencias[1].nome, "Fita preta");
+        // Triângulo cujos três vértices estão numa mesma borda da chapa (x = 0, x = 800, y = 0 ou
+        // y = 500): a face está sobre a borda. Uma face de corte ou a junção não estão.
+        let sobre_a_borda = |i: usize| {
+            let v = m.vertices_do_triangulo(i);
+            [(0, 0.0), (0, 800.0), (1, 0.0), (1, 500.0)]
+                .iter()
+                .any(|&(eixo, valor)| v.iter().all(|p| (p[eixo] - valor).abs() < 1e-9))
+        };
+        let com_fita: Vec<usize> = (0..m.triangulos.len())
+            .filter(|&i| m.aparencia_do_triangulo(i) == 2)
+            .collect();
+        let na_borda: Vec<usize> = (0..m.triangulos.len())
+            .filter(|&i| sobre_a_borda(i))
+            .collect();
+        // A parte de baixo (y 0 a 300) tem C1, L1 e L2 (6 triângulos); a de cima (y 300 a 500), L1 e
+        // C2 (4). O corte e a junção ficam com o MDF.
+        assert_eq!(na_borda.len(), 10);
+        assert_eq!(com_fita, na_borda);
+    }
+
+    #[test]
+    fn o_veio_continua_pelas_partes_no_uv_da_face_de_cima() {
+        let recorte = [600.0, 300.0, 800.0, 500.0];
+        let projeto = projeto_com_recortes(&[recorte], None);
+        let cena = CenaVista::montar(&projeto, &CenasImportadas::new());
+        let m = &cena.objetos[0].malha;
+        // Veio ao longo do comprimento: na face de cima (z = 18) o UV é (x, y) da chapa, também na
+        // parte de cima (x de 0 a 600, y de 300 a 500) e na de baixo.
+        let mut conferidos = 0;
+        for i in 0..m.triangulos.len() {
+            let v = m.vertices_do_triangulo(i);
+            if v.iter().all(|p| (p[2] - 18.0).abs() < 1e-9) {
+                for (j, p) in v.iter().enumerate() {
+                    let uv = m.uvs[i][j];
+                    assert!(
+                        (uv[0] - p[0] as f32).abs() < 1e-3 && (uv[1] - p[1] as f32).abs() < 1e-3
+                    );
+                    conferidos += 1;
+                }
+            }
+        }
+        assert_eq!(conferidos, 12);
     }
 
     #[test]

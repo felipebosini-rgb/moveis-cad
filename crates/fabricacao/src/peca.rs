@@ -593,6 +593,12 @@ mod testes {
         do_b.origem = Origem::Gerada {
             chave: Chave::no_trecho(1, 1, modelo::Papel::Base, 2),
         };
+        // O trecho B de um L é girado 90° no móvel (como o motor faz): a peça tem que sair da
+        // própria medida, com nome e DXF iguais aos de um trecho reto.
+        do_b.posicao = modelo::Transformacao {
+            translacao: [800.0, -200.0, 0.0],
+            rotacao: [[0.0, 1.0, 0.0], [-1.0, 0.0, 0.0], [0.0, 0.0, 1.0]],
+        };
         let b = c.inserir(do_b);
         let mut manual = c.chapa(3, 300.0, 200.0, 18.0, Fitas::default());
         manual.origem = Origem::Manual;
@@ -615,6 +621,12 @@ mod testes {
                     let mut segundo = r.trechos[0].clone();
                     segundo.interior.no = 5;
                     r.trechos.push(segundo);
+                    r.cantos.push(modelo::Canto {
+                        virada: modelo::Lado::Direita,
+                        passa: modelo::Passa::Primeiro,
+                        tipo: modelo::TipoDeCanto::Cego,
+                        regua: modelo::Medida::ZERO,
+                    });
                     r.proximo_no = 6;
                 })
             })
@@ -622,6 +634,17 @@ mod testes {
         assert_eq!(nome_de(&c, a), "Peça 1 A");
         assert_eq!(nome_de(&c, b), "Peça 2 B");
         assert_eq!(nome_de(&c, m), "Peça 3");
+        for id in [a, b, m] {
+            let peca = pecas_do_projeto(&c.projeto, &perfil())
+                .into_iter()
+                .find(|p| p.chapa == id)
+                .unwrap();
+            assert_eq!(
+                (peca.comprimento_final, peca.largura_final),
+                (mm(300.0), mm(200.0))
+            );
+            assert!(crate::dxf::dxf_da_peca(&perfil(), &peca).is_ok());
+        }
     }
 
     /// O número impresso na etiqueta é fixo: acrescentar chapa (mesmo com chave que viria antes),

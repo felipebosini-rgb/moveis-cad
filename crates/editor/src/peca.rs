@@ -36,7 +36,8 @@ use std::collections::BTreeMap;
 use chapas::Geracao;
 use chapas::geometria::{Aabb, ChapaNoEspaco, Eixo, Orientacao, caixa_envolvente};
 use modelo::{
-    Ajuste, Alvo, Campo, Chapa, Chave, Id, Material, Medida, Movel, Mudanca, Papel, Valor,
+    Ajuste, Alvo, Campo, Chapa, Chave, Id, Material, Medida, Movel, Mudanca, Papel, Receita,
+    Transformacao, Valor,
 };
 
 use crate::limites::MEDIDA_MINIMA;
@@ -412,24 +413,40 @@ pub(crate) struct PecaCalculada {
 
 /// O que o painel da peça precisa do motor, por móvel: as peças como a receita as gera (sem
 /// ajustes), os planos da frente e do fundo por trecho, e as posições dos ajustes órfãos.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct CalculadoDoMovel {
     pub pecas: BTreeMap<Chave, PecaCalculada>,
     /// Por trecho: `(plano da frente, plano do fundo)`, das laterais.
     pub planos: BTreeMap<u8, (Medida, Medida)>,
+    /// Por trecho: a transformação que leva o sistema reto dele ao móvel (ver
+    /// [`chapa_no_sistema_do_trecho`]).
+    pub transformacoes: BTreeMap<u8, Transformacao>,
     pub orfaos: Vec<usize>,
 }
 
 impl CalculadoDoMovel {
     /// `pura` é a geração **sem ajustes**; `orfaos` vêm da geração com os ajustes do móvel.
-    pub fn novo(pura: &Geracao, orfaos: Vec<usize>) -> Self {
+    pub fn novo(pura: &Geracao, orfaos: Vec<usize>, receita: &Receita) -> Self {
+        // Tudo aqui (caixas, planos, orientação) é medido no sistema RETO de cada trecho: é o do
+        // painel, e os ajustes (Deslocar, Medida) são nesse sistema também.
+        let transformacoes: BTreeMap<u8, Transformacao> = (0..receita.trechos.len())
+            .filter_map(|i| {
+                let k = u8::try_from(i).ok()?;
+                Some((k, receita.transformacao_do_trecho(i)))
+            })
+            .collect();
         let mut pecas = BTreeMap::new();
         let mut planos: BTreeMap<u8, (Medida, Medida)> = BTreeMap::new();
         for g in &pura.chapas {
             let Some(chave) = g.chapa.chave() else {
                 continue;
             };
-            let Ok(no_espaco) = ChapaNoEspaco::de_chapa(&g.chapa) else {
+            let do_trecho = transformacoes
+                .get(&chave.trecho)
+                .copied()
+                .unwrap_or_else(Transformacao::identidade);
+            let reta = chapa_no_sistema_do_trecho(&g.chapa, &do_trecho);
+            let Ok(no_espaco) = ChapaNoEspaco::de_chapa(&reta) else {
                 continue;
             };
             let caixa = no_espaco.caixa();
@@ -453,6 +470,7 @@ impl CalculadoDoMovel {
         CalculadoDoMovel {
             pecas,
             planos,
+            transformacoes,
             orfaos,
         }
     }
@@ -460,7 +478,12 @@ impl CalculadoDoMovel {
     /// As medidas em Y da chapa `chapa` do projeto, se ela as tem.
     pub fn medidas_em_y(&self, chave: &Chave, chapa: &Chapa) -> Option<MedidasEmY> {
         let calculada = self.pecas.get(chave)?;
-        let real = caixa_envolvente(chapa).ok()?;
+        let do_trecho = self
+            .transformacoes
+            .get(&chave.trecho)
+            .copied()
+            .unwrap_or_else(Transformacao::identidade);
+        let real = caixa_envolvente(&chapa_no_sistema_do_trecho(chapa, &do_trecho)).ok()?;
         MedidasEmY::da_peca(
             &chave.papel,
             calculada,
@@ -468,6 +491,17 @@ impl CalculadoDoMovel {
             self.planos.get(&chave.trecho).copied(),
         )
     }
+}
+
+/// A chapa no sistema RETO do trecho dela: é nele que o painel mede a peça e que estão os planos
+/// das laterais. Um trecho girado no móvel (o B de um L) só mede a profundidade certa assim. Sem
+/// giro (a identidade) a chapa sai como está.
+pub(crate) fn chapa_no_sistema_do_trecho(chapa: &Chapa, do_trecho: &Transformacao) -> Chapa {
+    let mut reta = chapa.clone();
+    if *do_trecho != Transformacao::identidade() {
+        reta.posicao = do_trecho.inversa().compor(&chapa.posicao);
+    }
+    reta
 }
 
 // ------------------------------------------------------------------ frases

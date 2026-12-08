@@ -152,6 +152,20 @@ fn faixa_y(c: &Chapa) -> (Medida, Medida) {
     (caixa.min[1], caixa.max[1])
 }
 
+/// A chapa no sistema RETO do seu trecho, onde o painel mede a peça (o trecho B de um L é girado
+/// no móvel; o mundo não é esse sistema).
+fn no_sistema_do_trecho(s: &Sessao, m: Id<Movel>, c: &Chapa) -> Chapa {
+    let r = s
+        .projeto()
+        .obter(m)
+        .and_then(|mv| mv.receita.as_ref())
+        .expect("móvel de receita");
+    let t = usize::from(c.chave().map_or(0, |k| k.trecho));
+    let mut reta = c.clone();
+    reta.posicao = r.transformacao_do_trecho(t).inversa().compor(&c.posicao);
+    reta
+}
+
 fn ajustes(s: &Sessao, m: Id<Movel>) -> Vec<Ajuste> {
     s.projeto().obter(m).unwrap().ajustes.clone()
 }
@@ -951,6 +965,12 @@ fn com_dois_trechos_de_profundidades_diferentes() -> (Sessao, Id<Movel>) {
             t.frentes[0].no = base + 2;
             t.frentes[0].cobre = vec![base];
             r.trechos.push(t);
+            r.cantos.push(modelo::Canto {
+                virada: modelo::Lado::Direita,
+                passa: modelo::Passa::Primeiro,
+                tipo: modelo::TipoDeCanto::Cego,
+                regua: modelo::Medida::ZERO,
+            });
             r.proximo_no = base + 3;
         })
     })
@@ -964,14 +984,20 @@ fn trecho_b_usa_os_planos_da_caixa_dele() {
     let (mut s, m) = com_dois_trechos_de_profundidades_diferentes();
     let (la, _) = peca_do_trecho(&s, m, 0, Papel::LateralEsquerda, 0);
     let (lb, lateral_b) = peca_do_trecho(&s, m, 1, Papel::LateralEsquerda, 0);
-    assert_eq!(faixa_y(&lateral_b), (Medida::ZERO, mm(400.0)));
+    assert_eq!(
+        faixa_y(&no_sistema_do_trecho(&s, m, &lateral_b)),
+        (Medida::ZERO, mm(400.0))
+    );
     selecionar(&mut s, m, &[lb]);
     let p = s.pecas_do_painel().unwrap();
     assert_eq!(p.titulo, "Lateral esquerda — trecho B");
     assert_eq!(p.profundidade, Comum::Igual(mm(400.0)));
     s.aplicar_no_painel_da_peca(CampoDaPeca::RecuoDoFundo, "30")
         .unwrap();
-    assert_eq!(faixa_y(&chapa_atual(&s, lb)), (Medida::ZERO, mm(370.0)));
+    assert_eq!(
+        faixa_y(&no_sistema_do_trecho(&s, m, &chapa_atual(&s, lb))),
+        (Medida::ZERO, mm(370.0))
+    );
     // O ajuste é do B: a lateral do A segue inteira.
     assert_eq!(faixa_y(&chapa_atual(&s, la)), (Medida::ZERO, mm(560.0)));
     let k = ajustes(&s, m)[0].alvo.clone();
@@ -991,7 +1017,10 @@ fn trecho_b_usa_os_planos_da_caixa_dele() {
         .unwrap();
     assert_eq!(r.aplicadas, 2);
     assert_eq!(faixa_y(&chapa_atual(&s, la)).0, mm(10.0));
-    assert_eq!(faixa_y(&chapa_atual(&s, lb)), (mm(10.0), mm(370.0)));
+    assert_eq!(
+        faixa_y(&no_sistema_do_trecho(&s, m, &chapa_atual(&s, lb))),
+        (mm(10.0), mm(370.0))
+    );
 }
 
 // ------------------------------------------------------------------ gravar e abrir

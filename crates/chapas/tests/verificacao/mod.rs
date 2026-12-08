@@ -320,6 +320,7 @@ impl Cenario {
         );
 
         let receita = Receita {
+            cantos: Vec::new(),
             motor: chapas::VERSAO_MOTOR,
             trechos: vec![Trecho {
                 caixa: Caixa {

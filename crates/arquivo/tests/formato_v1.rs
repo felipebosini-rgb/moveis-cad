@@ -408,10 +408,15 @@ fn cadeia_do_exemplo_v1_passa_pelas_versoes_2_3_e_4_e_chega_na_8() {
             .values()
             .all(|m| m["receita"].is_null() || m["receita"].get("trechos").is_some())
     );
+    // A 8 → 9 (os cantos entre trechos) sobe a versão e acrescenta o canto padrão dos móveis de
+    // mais de um trecho.
+    converter_em_cadeia(&mut dados, 8, 9, CONVERSOES).unwrap();
+    assert_eq!(dados.manifesto["versao_formato"], 9);
+    assert_eq!(dados.projeto["meta"]["versao_formato"], 9);
 
     // De uma vez só dá o mesmo resultado.
     let mut de_uma_vez = dados_do_exemplo_v1();
-    converter_em_cadeia(&mut de_uma_vez, 1, 8, CONVERSOES).unwrap();
+    converter_em_cadeia(&mut de_uma_vez, 1, VERSAO_FORMATO, CONVERSOES).unwrap();
     assert_eq!(de_uma_vez, dados);
 
     // E o que a cadeia produz é o que o modelo lê e o teste monta à mão.

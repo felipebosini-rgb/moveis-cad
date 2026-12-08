@@ -230,7 +230,7 @@ impl<'a> Construcao<'a> {
         fita: Fita,
         eixo_veio: Eixo,
     ) -> bool {
-        // As faixas vêm no sistema do trecho; a peça fica no do móvel (trecho deslocado em X).
+        // As faixas vêm no sistema do trecho (desde o F2a o trecho sai reto, sem deslocamento).
         let caixa = Aabb {
             min: [x.0 + self.deslocamento_x, y.0, z.0],
             max: [x.1 + self.deslocamento_x, y.1, z.1],
@@ -318,8 +318,8 @@ pub(crate) fn coletar_gaveteiros(
     }
 }
 
-/// Passo 1: monta as peças e as intenções de ferragem a partir da receita, trecho a trecho
-/// (cada um deslocado em X pela soma das larguras dos anteriores).
+/// Passo 1: monta as peças e as intenções de ferragem a partir da receita, trecho a trecho. Cada
+/// trecho sai reto, na origem dele; o canto é que o posiciona depois (ver `motor::canto`).
 pub(crate) fn construir(
     movel: Id<Movel>,
     receita: &Receita,
@@ -327,7 +327,8 @@ pub(crate) fn construir(
 ) -> Result<Montagem, ErroGeracao> {
     let mut base = Montagem::default();
     for (i, trecho) in receita.trechos.iter().enumerate() {
-        let deslocamento_x = receita.inicio_do_trecho(i);
+        // Cada trecho sai reto, na origem (F2a): o canto o gira e o posiciona no fim.
+        let deslocamento_x = Medida::ZERO;
         let c = construir_trecho(movel, receita, trecho, i, deslocamento_x, catalogo)?;
         base.vaos
             .extend(c.vaos.iter().map(|(no, g)| GeometriaDoVao {

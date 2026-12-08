@@ -28,7 +28,7 @@ use crate::movel::{
     ResultadoDaEdicao, altura_dos_pes, aplicar, aplicar_nos_ajustes, frentes_do_gaveteiro,
     itens_do_vao, parametros, parametros_do_trecho, trecho_do_vao,
 };
-use crate::peca::nome_da_peca;
+use crate::peca::{chapa_no_sistema_do_trecho, nome_da_peca};
 use crate::selecao::Item;
 
 /// Folga entre a obra existente e o móvel inserido, em mm.
@@ -497,8 +497,16 @@ impl Sessao {
         antes: Option<&Geracao>,
     ) -> Option<Chave> {
         let antes = antes?;
-        let em_y = |c: &Chapa| {
-            caixa_envolvente(c)
+        // A profundidade em Y é a do sistema reto do trecho (o trecho girado no móvel não é).
+        // `antes` foi simulado com o móvel de antes (a receita de `atual`); `agora`, com a receita
+        // nova do projeto. Cada uma mede no próprio sistema reto.
+        let receita_agora = self.projeto.obter(movel).and_then(|m| m.receita.as_ref());
+        let receita_antes = atual.receita.as_ref();
+        let em_y = |c: &Chapa, receita: Option<&Receita>| {
+            let do_trecho = receita.map_or_else(Transformacao::identidade, |r| {
+                r.transformacao_do_trecho(usize::from(c.chave().map_or(0, |k| k.trecho)))
+            });
+            caixa_envolvente(&chapa_no_sistema_do_trecho(c, &do_trecho))
                 .ok()
                 .map(|caixa| caixa.max[1] - caixa.min[1])
         };
@@ -523,7 +531,7 @@ impl Sessao {
                 .projeto
                 .chapas_do_movel(movel)
                 .find(|(_, c)| c.chave() == Some(chave))
-                .and_then(|(_, c)| em_y(c))
+                .and_then(|(_, c)| em_y(c, receita_agora))
             else {
                 continue;
             };
@@ -531,7 +539,7 @@ impl Sessao {
                 .chapas
                 .iter()
                 .find(|g| g.chapa.chave() == Some(chave))
-                .and_then(|g| em_y(&g.chapa));
+                .and_then(|g| em_y(&g.chapa, receita_antes));
             if agora < MEDIDA_MINIMA && antes.is_some_and(|a| a >= MEDIDA_MINIMA) {
                 return Some(chave.clone());
             }

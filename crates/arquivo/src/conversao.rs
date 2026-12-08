@@ -83,6 +83,10 @@ pub const CONVERSOES: &[Conversao] = &[
         de: 7,
         converter: de_7_para_8,
     },
+    Conversao {
+        de: 8,
+        converter: de_8_para_9,
+    },
 ];
 
 /// Uma conversão do diário de recuperação da versão `de` para `de + 1`. O diário guarda registros
@@ -109,7 +113,9 @@ pub struct ConversaoDeDiario {
 /// - 6 → 7: igual à 4 → 5, só a versão dentro do `meta` muda ([`de_6_para_7_registro`]); o
 ///   projeto de partida passa pela [`de_6_para_7`] ([`de_6_para_7_base`]);
 /// - 7 → 8: igual, só a versão dentro do `meta` muda ([`de_7_para_8_registro`]); o projeto de
-///   partida passa pela [`de_7_para_8`] ([`de_7_para_8_base`]).
+///   partida passa pela [`de_7_para_8`] ([`de_7_para_8_base`]);
+/// - 8 → 9: acrescenta o canto padrão às receitas de mais de um trecho, dentro das alterações
+///   ([`de_8_para_9_registro`]) e no projeto de partida ([`de_8_para_9_base`]).
 ///
 /// Não há de 1 ou 2 para a frente: os registros dessas versões carregam desenhos no formato
 /// antigo (`conteudo` em vez de `documento`) e objetos sem os campos novos da versão 2, e o
@@ -139,6 +145,11 @@ pub const CONVERSOES_DE_DIARIO: &[ConversaoDeDiario] = &[
         de: 7,
         registro: de_7_para_8_registro,
         base: de_7_para_8_base,
+    },
+    ConversaoDeDiario {
+        de: 8,
+        registro: de_8_para_9_registro,
+        base: de_8_para_9_base,
     },
 ];
 
@@ -807,6 +818,137 @@ pub fn de_7_para_8_base(projeto: &mut Value) -> Result<(), String> {
         desenhos: Map::new(),
     };
     let resultado = de_7_para_8(&mut dados);
+    *projeto = dados.projeto;
+    resultado
+}
+
+/// Os cantos que uma receita de vários trechos da versão 8 ganha ao subir para a 9: em F1 os
+/// trechos ficavam lado a lado (sem canto, e nenhum arquivo real tem isso fora dos testes), e a
+/// versão 9 só monta L (2 trechos) e U (3 trechos). Um L ganha o canto à direita com o trecho A
+/// passando; um U ganha o do meio passando nos dois, com lados opostos. Régua zero, tipo cego.
+/// `None` se a receita tem outro número de trechos (a validação do modelo recusaria mesmo).
+pub fn cantos_padrao_v9(trechos: usize) -> Option<Value> {
+    let canto = |virada: &str, passa: &str| serde_json::json!({"virada": virada, "passa": passa, "tipo": "cego", "regua": 0.0});
+    match trechos {
+        2 => Some(Value::Array(vec![canto("direita", "primeiro")])),
+        3 => Some(Value::Array(vec![
+            canto("esquerda", "segundo"),
+            canto("direita", "primeiro"),
+        ])),
+        _ => None,
+    }
+}
+
+/// 8 → 9 (cantos entre trechos, F2a), sobre o `projeto.json`: passa `meta.versao_formato` de 8
+/// para 9. O campo `cantos` é novo e opcional; uma receita de 2 ou 3 trechos que não tem `cantos`
+/// ganha o canto padrão de [`cantos_padrao_v9`] (um L ou um U). Exige `meta.versao_formato == 8`;
+/// falha sem mexer em nada se uma receita tem mais de 3 trechos ou não tem a forma esperada.
+pub fn de_8_para_9(dados: &mut DadosJson) -> Result<(), String> {
+    let projeto = dados
+        .projeto
+        .as_object()
+        .ok_or("projeto.json: o projeto não é um objeto JSON")?;
+    let meta = projeto
+        .get("meta")
+        .and_then(Value::as_object)
+        .ok_or("projeto.json: o campo \"meta\" não existe ou não é um objeto JSON")?;
+    match meta.get("versao_formato").and_then(Value::as_u64) {
+        Some(8) => {}
+        Some(outra) => {
+            return Err(format!(
+                "manifesto e projeto discordam: o manifesto diz versão 8, mas projeto.json diz versão {outra} em meta.versao_formato"
+            ));
+        }
+        None => {
+            return Err(
+                "manifesto e projeto discordam: o manifesto diz versão 8, mas projeto.json não tem meta.versao_formato (ou não é um número inteiro)"
+                    .into(),
+            );
+        }
+    }
+    // Confere tudo antes de mexer.
+    if let Some(moveis) = projeto.get("moveis").and_then(Value::as_object) {
+        for (id, movel) in moveis {
+            let Some(receita) = movel.get("receita").filter(|r| !r.is_null()) else {
+                continue;
+            };
+            let trechos = receita
+                .get("trechos")
+                .and_then(Value::as_array)
+                .map_or(0, Vec::len);
+            if trechos > 1 && receita.get("cantos").is_none() && cantos_padrao_v9(trechos).is_none()
+            {
+                return Err(format!(
+                    "projeto.json: móvel {id}: receita com {trechos} trechos; a versão 9 só monta L e U"
+                ));
+            }
+        }
+    }
+    let projeto = dados
+        .projeto
+        .as_object_mut()
+        .ok_or("projeto.json: o projeto não é um objeto JSON")?;
+    if let Some(moveis) = projeto.get_mut("moveis").and_then(Value::as_object_mut) {
+        for movel in moveis.values_mut() {
+            let Some(receita) = movel.get_mut("receita").filter(|r| !r.is_null()) else {
+                continue;
+            };
+            acrescentar_cantos_padrao(receita);
+        }
+    }
+    if let Some(meta) = projeto.get_mut("meta").and_then(Value::as_object_mut) {
+        meta.insert("versao_formato".into(), Value::from(9));
+    }
+    Ok(())
+}
+
+/// 8 → 9 sobre um registro do diário: como a [`de_7_para_8_registro`], o `versao_formato` das
+/// alterações de `meta` passa de 8 para 9. As receitas dos registros ganham os cantos só por
+/// serem aditivos; as demais alterações não mudam.
+pub fn de_8_para_9_registro(registro: &mut Value) -> Result<(), String> {
+    subir_versao_do_meta_no_registro(registro, 8)?;
+    if let Some(alteracoes) = registro.get_mut("alteracoes").and_then(Value::as_array_mut) {
+        for alteracao in alteracoes {
+            if alteracao.get("tabela").and_then(Value::as_str) != Some("moveis") {
+                continue;
+            }
+            for lado in ["antes", "depois"] {
+                if let Some(receita) = alteracao
+                    .get_mut(lado)
+                    .and_then(|m| m.get_mut("receita"))
+                    .filter(|r| !r.is_null())
+                {
+                    acrescentar_cantos_padrao(receita);
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Põe o canto padrão ([`cantos_padrao_v9`]) numa receita de vários trechos que não tem `cantos`.
+fn acrescentar_cantos_padrao(receita: &mut Value) {
+    let trechos = receita
+        .get("trechos")
+        .and_then(Value::as_array)
+        .map_or(0, Vec::len);
+    if trechos > 1
+        && receita.get("cantos").is_none()
+        && let (Some(r), Some(cantos)) = (receita.as_object_mut(), cantos_padrao_v9(trechos))
+    {
+        r.insert("cantos".into(), cantos);
+    }
+}
+
+/// 8 → 9 sobre o projeto de partida do cabeçalho do diário: a mesma conversão do
+/// `projeto.json` ([`de_8_para_9`]).
+pub fn de_8_para_9_base(projeto: &mut Value) -> Result<(), String> {
+    let mut dados = DadosJson {
+        manifesto: Value::Null,
+        projeto: std::mem::take(projeto),
+        desenhos: Map::new(),
+    };
+    let resultado = de_8_para_9(&mut dados);
     *projeto = dados.projeto;
     resultado
 }

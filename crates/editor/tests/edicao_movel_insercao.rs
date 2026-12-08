@@ -170,6 +170,31 @@ fn geo(s: &Sessao, m: Id<Movel>, no: u32) -> GeometriaDoVao {
         .unwrap_or_else(|| panic!("sem o vão {no}"))
 }
 
+/// Como [`caixas`], mas no sistema RETO do trecho (é onde estão os vãos da geometria).
+fn caixas_no_trecho_reto(
+    s: &Sessao,
+    m: Id<Movel>,
+    papel: Papel,
+    trecho: usize,
+) -> Vec<([f64; 3], [f64; 3])> {
+    let inversa = receita(s, m).transformacao_do_trecho(trecho).inversa();
+    s.projeto()
+        .chapas_do_movel(m)
+        .filter(|(_, c)| {
+            c.papel == papel && c.chave().is_some_and(|k| usize::from(k.trecho) == trecho)
+        })
+        .map(|(_, c)| {
+            let mut reta = c.clone();
+            reta.posicao = inversa.compor(&reta.posicao);
+            let b = caixa_envolvente(&reta).unwrap();
+            (
+                [b.min[0].mm(), b.min[1].mm(), b.min[2].mm()],
+                [b.max[0].mm(), b.max[1].mm(), b.max[2].mm()],
+            )
+        })
+        .collect()
+}
+
 /// A caixa envolvente (min, max) das chapas do papel, em mm, no sistema do móvel; só as do
 /// trecho dado.
 fn caixas(s: &Sessao, m: Id<Movel>, papel: Papel, trecho: usize) -> Vec<([f64; 3], [f64; 3])> {
@@ -1238,6 +1263,12 @@ fn com_dois_trechos() -> (Sessao, Id<Movel>) {
             t.frentes[0].no = base + 1;
             t.frentes[0].cobre = vec![base];
             r.trechos.push(t);
+            r.cantos.push(modelo::Canto {
+                virada: modelo::Lado::Direita,
+                passa: modelo::Passa::Primeiro,
+                tipo: modelo::TipoDeCanto::Cego,
+                regua: modelo::Medida::ZERO,
+            });
             r.proximo_no = base + 2;
             // O A também sem prateleira regulável, para aceitar a fixa.
             r.trechos[0].interior.conteudo = Conteudo::Livre(vec![]);
@@ -1289,8 +1320,14 @@ fn no_trecho_b_so_os_vaos_do_b_e_a_acao_vale_no_b_sem_mexer_no_a() {
     assert_eq!(g.trecho, 1);
     assert_eq!(no_b[0].0[2], g.z.0.mm() + 291.0);
     // A prateleira está dentro do B (x entre as laterais dele).
-    assert!(no_b[0].0[0] >= g.x.0.mm() - 0.01 && no_b[0].1[0] <= g.x.1.mm() + 0.01);
-    assert!(no_b[0].0[0] >= 800.0, "o B começa depois do A (800 mm)");
+    let no_b_reto = caixas_no_trecho_reto(&s, m, Papel::PrateleiraFixa, 1);
+    assert!(no_b_reto[0].0[0] >= g.x.0.mm() - 0.01 && no_b_reto[0].1[0] <= g.x.1.mm() + 0.01);
+    // No L o B fica na frente do A (Y negativo), não ao lado: a prateleira está no lado de fora
+    // da caixa do A, na frente dele.
+    assert!(
+        no_b[0].1[1] <= 0.01,
+        "a prateleira do B fica na frente do A"
+    );
     assert_eq!(caixas(&s, m, Papel::LateralEsquerda, 0), a_antes);
     assert_eq!(caixas(&s, m, Papel::Divisoria, 0), divisorias_a);
     let projeto_a_depois: Vec<_> = s
@@ -1311,9 +1348,10 @@ fn no_trecho_b_so_os_vaos_do_b_e_a_acao_vale_no_b_sem_mexer_no_a() {
     let v = vaos(&mut s).remove(0);
     s.mover_na_elevacao(Some(centro(&v)), 0.0);
     s.aplicar_campo_da_elevacao(Lado::Primeiro, "200").unwrap();
-    let div = caixas(&s, m, Papel::Divisoria, 1);
+    // No sistema reto do B: a lateral dele tem 18 mm, e os 200 livres saem daí.
+    let div = caixas_no_trecho_reto(&s, m, Papel::Divisoria, 1);
     assert_eq!(div.len(), 1);
-    assert_eq!(div[0].0[0], 800.0 + 18.0 + 200.0);
+    assert_eq!(div[0].0[0], 18.0 + 200.0);
     assert!(caixas(&s, m, Papel::Divisoria, 0).is_empty());
     let r = receita(&s, m);
     assert!(

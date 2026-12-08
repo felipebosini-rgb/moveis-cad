@@ -6,7 +6,8 @@
 //!
 //! # Sistemas de coordenadas e posição
 //!
-//! Os vãos vêm do motor (`chapas::geometria_dos_vaos`, no sistema do móvel) e são levados para
+//! Os vãos vêm do motor (`chapas::geometria_dos_vaos`, no sistema RETO de cada trecho: a frente em
+//! Y = 0, como na elevação do trecho; só as chapas é que o canto gira) e são levados para
 //! o desenho `(h, v)` da frontal pela origem dela (`h = x - origem.0`, `v = z - origem.1`).
 //!
 //! A posição de uma peça nova dentro do vão é a medida **livre** da primeira parte:

@@ -1925,6 +1925,328 @@ fn larguras_das_folhas_em_multiplos_de_decimo_e_a_ultima_termina_na_folga() {
     }
 }
 
+// ---------- segunda revisão: várias frentes de correr no mesmo trecho ----------
+
+/// Um gaveteiro de 3 gavetas (o item `no`).
+fn gaveteiro_livre(no: u32) -> Conteudo {
+    Conteudo::Livre(vec![Item::Gaveteiro {
+        no,
+        frentes: vec![Tamanho::Proporcao(1); 3],
+        corredica: id(CORREDICA),
+        puxador: Some(id(PUXADOR)),
+        construcao: Default::default(),
+    }])
+}
+
+/// Põe um gaveteiro no vão da parte `parte` (0: esquerda, vão 3; 1: direita, vão 4) do roupeiro.
+fn com_gaveteiro_na_parte(mut r: Receita, parte: usize) -> Receita {
+    if let Conteudo::Dividido { partes, .. } = &mut r.trechos[0].interior.conteudo {
+        partes[parte].vao.conteudo = gaveteiro_livre(if parte == 0 { 1 } else { 5 });
+    }
+    r
+}
+
+/// O roupeiro com duas frentes de correr lado a lado: a do nó 2 no vão 3 e a do nó 6 no vão 4,
+/// cada uma com a montagem pedida.
+fn duas_frentes_de_correr(esquerda: MontagemCorrer, direita: MontagemCorrer) -> Receita {
+    let mut r = roupeiro();
+    let f = &mut r.trechos[0].frentes[0];
+    f.cobre = vec![3];
+    f.correr.as_mut().unwrap().montagem = esquerda;
+    let mut f2 = f.clone();
+    f2.no = 6;
+    f2.cobre = vec![4];
+    f2.correr.as_mut().unwrap().montagem = direita;
+    r.trechos[0].frentes.push(f2);
+    r.proximo_no = 7;
+    r
+}
+
+fn folhas_geradas(g: &Geracao, no: u32) -> usize {
+    g.chapas
+        .iter()
+        .filter(|c| {
+            c.chapa
+                .chave()
+                .is_some_and(|k| k.no == no && k.papel == Papel::PortaCorrer)
+        })
+        .count()
+}
+
+/// I1-novo (sonda R2): duas frentes por fora lado a lado e um gaveteiro no vão de uma delas: as
+/// frentes de gaveta ficam embutidas pela frente do vão delas (de 0 a 18) e não batem no tampo
+/// e na base avançados que a outra frente também pede. Vale para o gaveteiro em qualquer coluna.
+#[test]
+fn duas_por_fora_com_gaveteiro_no_vao_de_uma_nao_batem() {
+    for parte in [0, 1] {
+        let r = com_gaveteiro_na_parte(
+            duas_frentes_de_correr(MontagemCorrer::Externa, MontagemCorrer::Externa),
+            parte,
+        );
+        let g = gerar_com_catalogo(&r, |_| {});
+        let ctx = format!("gaveteiro na parte {parte}");
+        assert!(
+            g.pendencias.is_empty(),
+            "{ctx}: {}",
+            texto_das_pendencias(&g)
+        );
+        assert_eq!(folhas_geradas(&g, 2), 2, "{ctx}");
+        assert_eq!(folhas_geradas(&g, 6), 2, "{ctx}");
+        let no = if parte == 0 { 1 } else { 5 };
+        for i in 0..3 {
+            assert_faixa(
+                caixa(chapa(&g, 0, no, Papel::FrenteGaveta, i))[1],
+                (0.0, 18.0),
+                &format!("{ctx}: frente de gaveta embutida"),
+            );
+        }
+        assert_faixa(
+            caixa(chapa(&g, 0, 0, Papel::Tampo, 0))[1],
+            (-45.0, 560.0),
+            "o tampo avança",
+        );
+        sem_erro_nem_colisao(&achados_de(r));
+    }
+}
+
+/// I1-novo (sonda R3): uma frente por fora e outra por dentro, com o gaveteiro no vão de cada
+/// uma. No vão da que corre por dentro as frentes de gaveta ficam recuadas atrás do trilho (y de
+/// 50 a 68); no da que corre por fora, de 0 a 18. Nenhuma das duas combinações é recusada.
+#[test]
+fn por_fora_e_por_dentro_com_gaveteiro_em_qualquer_vao_nao_batem() {
+    use MontagemCorrer::{Externa, Interna};
+    for (esquerda, direita) in [(Externa, Interna), (Interna, Externa)] {
+        for parte in [0, 1] {
+            let r = com_gaveteiro_na_parte(duas_frentes_de_correr(esquerda, direita), parte);
+            let g = gerar_com_catalogo(&r, |_| {});
+            let ctx = format!("{esquerda:?} e {direita:?}, gaveteiro na parte {parte}");
+            assert!(
+                g.pendencias.is_empty(),
+                "{ctx}: {}",
+                texto_das_pendencias(&g)
+            );
+            assert_eq!(folhas_geradas(&g, 2), 2, "{ctx}");
+            assert_eq!(folhas_geradas(&g, 6), 2, "{ctx}");
+            let da_frente = if parte == 0 { esquerda } else { direita };
+            let no = if parte == 0 { 1 } else { 5 };
+            let esperado = if da_frente == Externa {
+                (0.0, 18.0)
+            } else {
+                (50.0, 68.0)
+            };
+            for i in 0..3 {
+                assert_faixa(
+                    caixa(chapa(&g, 0, no, Papel::FrenteGaveta, i))[1],
+                    esperado,
+                    &ctx,
+                );
+            }
+            gaveteiro_nao_cruza_folha(&g, &ctx);
+            sem_erro_nem_colisao(&achados_de(r));
+        }
+    }
+}
+
+/// O gaveteiro (qualquer peça dele) não cruza nenhuma folha de correr.
+fn gaveteiro_nao_cruza_folha(g: &Geracao, ctx: &str) {
+    let folhas: Vec<_> = g
+        .chapas
+        .iter()
+        .filter(|c| c.chapa.papel == Papel::PortaCorrer)
+        .map(|c| caixa(&c.chapa))
+        .collect();
+    for c in &g.chapas {
+        if matches!(
+            c.chapa.papel,
+            Papel::FrenteGaveta | Papel::LateralGaveta | Papel::FundoGaveta
+        ) {
+            for f in &folhas {
+                assert!(
+                    !sobrepoe(&caixa(&c.chapa), f),
+                    "{ctx}: {:?} bate numa folha",
+                    c.chapa.papel
+                );
+            }
+        }
+    }
+}
+
+/// O roupeiro por fora só no vão 3, com a coluna da direita dividida em cima (vão 7) e embaixo
+/// (vão 8) e uma porta de abrir `Total` em cada (nós 6 e 9): o tampo e a base avançados batem
+/// nas duas.
+fn por_fora_com_duas_portas_vizinhas() -> Receita {
+    let mut r = roupeiro_por_fora();
+    r.trechos[0].frentes[0].cobre = vec![3];
+    if let Conteudo::Dividido { partes, .. } = &mut r.trechos[0].interior.conteudo {
+        partes[1].vao.conteudo = Conteudo::Dividido {
+            sentido: Sentido::Horizontal,
+            partes: vec![
+                Parte::nova(
+                    Tamanho::Proporcao(1),
+                    Vao {
+                        no: 7,
+                        conteudo: Conteudo::Livre(vec![]),
+                    },
+                ),
+                Parte::nova(
+                    Tamanho::Proporcao(1),
+                    Vao {
+                        no: 8,
+                        conteudo: Conteudo::Livre(vec![]),
+                    },
+                ),
+            ],
+        };
+    }
+    r.trechos[0]
+        .frentes
+        .push(porta_de_abrir(6, vec![7], Sobreposicao::Total));
+    r.trechos[0]
+        .frentes
+        .push(porta_de_abrir(9, vec![8], Sobreposicao::Total));
+    r.proximo_no = 10;
+    r
+}
+
+/// As pendências de colisão (`FrenteInvalida` com "bate") da geração.
+fn pendencias_de_colisao(g: &Geracao) -> Vec<String> {
+    g.pendencias
+        .iter()
+        .filter(|p| p.codigo == CodigoPendencia::FrenteInvalida && p.mensagem.contains("bate"))
+        .map(|p| p.mensagem.clone())
+        .collect()
+}
+
+/// I2-novo e N-a (sondas E3 e E6, no motor): duas frentes batem no tampo avançado: uma pendência
+/// para cada uma, com a concordância certa. Corrigir uma (embutir) ou tirar uma deixa a outra
+/// frase igual, de modo que o editor conte como melhora (ver `crates/editor/tests/correr.rs`).
+#[test]
+fn uma_pendencia_por_frente_que_bate_no_tampo_avancado() {
+    let r = por_fora_com_duas_portas_vizinhas();
+    let g = gerar_com_catalogo(&r, |_| {});
+    let batem = pendencias_de_colisao(&g);
+    assert_eq!(batem.len(), 2, "{}", texto_das_pendencias(&g));
+    assert!(
+        batem
+            .iter()
+            .any(|m| m.contains("a frente do nó 6 bate neles")),
+        "{batem:?}"
+    );
+    assert!(
+        batem
+            .iter()
+            .any(|m| m.contains("a frente do nó 9 bate neles")),
+        "{batem:?}"
+    );
+    assert!(
+        batem.iter().all(|m| !m.contains("bate neles,")),
+        "{batem:?}"
+    );
+    assert!(!tem(&g, 0, 2, Papel::PortaCorrer, 0));
+    nao_avancou(&g);
+
+    // A frase de cada uma não depende da outra (só do nó, que o editor ignora): embutir uma ou
+    // tirar uma deixa a outra com a mesma frase e uma ocorrência a menos.
+    let mut embutida = r.clone();
+    embutida.trechos[0].frentes[2].sobreposicao = Sobreposicao::Embutida;
+    embutida.trechos[0].frentes[2].dobradica = Some(id(DOBRADICA_EMBUTIDA));
+    let mut tirada = r.clone();
+    tirada.trechos[0].frentes.remove(2);
+    for (nome, r2) in [("embutida", embutida), ("tirada", tirada)] {
+        let g2 = gerar_com_catalogo(&r2, |_| {});
+        let b2 = pendencias_de_colisao(&g2);
+        assert_eq!(b2.len(), 1, "{nome}: {b2:?}");
+        assert!(
+            b2[0].contains("a frente do nó 6 bate neles"),
+            "{nome}: {b2:?}"
+        );
+    }
+    // Sem nenhuma, a frente de correr sai com as duas folhas e o tampo avança.
+    let mut livre = r;
+    livre.trechos[0].frentes.truncate(1);
+    let g3 = gerar_com_catalogo(&livre, |_| {});
+    assert!(g3.pendencias.is_empty(), "{}", texto_das_pendencias(&g3));
+    assert!(tem(&g3, 0, 2, Papel::PortaCorrer, 1));
+}
+
+/// N2 (sonda R5): duas frentes por dentro, uma que não sai (folha de 23,5 mm) e outra que sai: o
+/// recuo da que sai continua (a prateleira do vão dela, em y 50) e o da que não sai volta ao
+/// recuo próprio da prateleira (y 20).
+#[test]
+fn duas_frentes_uma_sem_folhas_so_a_que_sai_recua_o_interior() {
+    let mut r = duas_frentes_de_correr(MontagemCorrer::Interna, MontagemCorrer::Interna);
+    r.trechos[0].frentes[1].correr.as_mut().unwrap().larguras =
+        vec![Tamanho::Fixo(mm(870.0)), Tamanho::Proporcao(1)];
+    let g = gerar_com_catalogo(&r, |_| {});
+    assert_eq!(folhas_geradas(&g, 2), 2);
+    assert_eq!(folhas_geradas(&g, 6), 0);
+    assert!(
+        codigos(&g).contains(&CodigoPendencia::MedidaImpossivel),
+        "{}",
+        texto_das_pendencias(&g)
+    );
+    assert!(
+        perto(
+            caixa(chapa(&g, 0, 1, Papel::PrateleiraRegulavel, 0))[1].0,
+            50.0
+        ),
+        "a prateleira do vão que saiu continua recuada: {:?}",
+        caixa(chapa(&g, 0, 1, Papel::PrateleiraRegulavel, 0))
+    );
+    assert!(
+        perto(
+            caixa(chapa(&g, 0, 5, Papel::PrateleiraRegulavel, 0))[1].0,
+            20.0
+        ),
+        "a prateleira do vão que não saiu volta ao recuo próprio: {:?}",
+        caixa(chapa(&g, 0, 5, Papel::PrateleiraRegulavel, 0))
+    );
+}
+
+/// Por fora com gaveteiro no vão e uma folha estreita demais (as folhas não saem): a única
+/// pendência é a da folha. A frente desligada não avança nada, então o gaveteiro dela não "bate" em
+/// ninguém (era uma recusa a mais, mascarando a pendência da folha).
+#[test]
+fn por_fora_sem_folhas_e_com_gaveteiro_so_tem_a_pendencia_da_folha() {
+    let mut r = com_gaveteiro_na_parte(roupeiro_por_fora(), 1);
+    com_folhas(
+        &mut r,
+        vec![Tamanho::Fixo(mm(1750.0)), Tamanho::Proporcao(1)],
+    );
+    let g = gerar_com_catalogo(&r, |_| {});
+    assert_eq!(g.pendencias.len(), 1, "{}", texto_das_pendencias(&g));
+    assert_eq!(g.pendencias[0].codigo, CodigoPendencia::MedidaImpossivel);
+    assert!(pendencias_de_colisao(&g).is_empty());
+    nao_avancou(&g);
+}
+
+/// N-e (sonda R6): por fora sem trilho, com gaveteiro no vão: as folhas saem na faixa dos valores
+/// iniciais e as frentes de gaveta ficam embutidas (0 a 18), sem cruzá-las (nada de `CH016`). O
+/// único erro é o do trilho ausente, que já bloqueia a exportação.
+#[test]
+fn por_fora_sem_trilho_com_gaveteiro_embute_as_frentes_de_gaveta() {
+    let mut r = com_gaveteiro_na_parte(roupeiro_por_fora(), 1);
+    r.trechos[0].frentes[0].correr.as_mut().unwrap().trilho = None;
+    let g = gerar_com_catalogo(&r, |_| {});
+    assert!(codigos(&g).contains(&CodigoPendencia::ItemAusente));
+    assert_eq!(folhas_geradas(&g, 2), 2);
+    nao_avancou(&g);
+    for i in 0..3 {
+        assert_faixa(
+            caixa(chapa(&g, 0, 5, Papel::FrenteGaveta, i))[1],
+            (0.0, 18.0),
+            "frente de gaveta embutida",
+        );
+    }
+    gaveteiro_nao_cruza_folha(&g, "sem trilho");
+    let achados = achados_de(r);
+    assert!(
+        !achados.iter().any(|a| a.codigo.to_string() == "CH016"),
+        "{}",
+        texto(&achados)
+    );
+}
+
 // ---------- propriedade: portas de correr sem pendência não dão erro nem colisão (N10) ----------
 
 mod propriedade {
@@ -1937,9 +2259,12 @@ mod propriedade {
         /// O gerador do conjunto (`sem_pendencia_sem_erro`) não gera frentes de correr; este sim,
         /// por dentro e por fora, com 2 a 6 folhas, 2 a 4 planos, medidas de trilho variadas
         /// (inclusive as que não cabem), frente de correr só na esquerda com uma frente vizinha
-        /// de cada tipo e sobreposição, e gaveteiro. Se o motor não relata pendência, a
+        /// de cada tipo e sobreposição (a coluna da direita inteira ou dividida na horizontal),
+        /// **ou duas frentes de correr lado a lado, cada uma com a montagem e as folhas
+        /// próprias**, e um gaveteiro em qualquer coluna. Se o motor não relata pendência, a
         /// verificação não acha **nenhum erro nem colisão** (`CH016`): é o que teria achado a
-        /// colisão do tampo avançado e a folha fora da faixa do trilho.
+        /// colisão do tampo avançado, a folha fora da faixa do trilho e o gaveteiro no vão de
+        /// outra frente de correr.
         #[test]
         fn correr_sem_pendencia_nao_da_erro_nem_colisao(
             externa in any::<bool>(),
@@ -1951,28 +2276,82 @@ mod propriedade {
             desconto in 0u32..40,
             so_na_esquerda in any::<bool>(),
             vizinha in 0u8..5,
-            gaveteiro in any::<bool>(),
+            gaveteiro in 0u8..3,
+            duas in any::<bool>(),
+            externa2 in any::<bool>(),
+            folhas2 in 2usize..=6,
+            divide in any::<bool>(),
+            alvo in 0u8..3,
         ) {
             let mut r = if externa { roupeiro_por_fora() } else { roupeiro() };
             com_folhas(&mut r, vec![Tamanho::Proporcao(1); folhas]);
-            if gaveteiro {
-                r.trechos[0].interior = roupeiro_com_gaveteiro().trechos[0].interior.clone();
+            // A coluna da direita dividida em cima (vão 7) e embaixo (vão 8).
+            let dividida = so_na_esquerda && !duas && divide;
+            if dividida
+                && let Conteudo::Dividido { partes, .. } = &mut r.trechos[0].interior.conteudo
+            {
+                partes[1].vao.conteudo = Conteudo::Dividido {
+                    sentido: Sentido::Horizontal,
+                    partes: vec![
+                        Parte::nova(
+                            Tamanho::Proporcao(1),
+                            Vao { no: 7, conteudo: Conteudo::Livre(vec![]) },
+                        ),
+                        Parte::nova(
+                            Tamanho::Proporcao(1),
+                            Vao { no: 8, conteudo: Conteudo::Livre(vec![]) },
+                        ),
+                    ],
+                };
+                r.proximo_no = 9;
+            }
+            // O gaveteiro: 1 na coluna da esquerda (item 1), 2 na da direita (item 5, e no vão
+            // de baixo se ela estiver dividida).
+            if gaveteiro > 0
+                && let Conteudo::Dividido { partes, .. } = &mut r.trechos[0].interior.conteudo
+            {
+                let vao = &mut partes[usize::from(gaveteiro) - 1].vao;
+                let item = gaveteiro_livre(if gaveteiro == 1 { 1 } else { 5 });
+                match &mut vao.conteudo {
+                    Conteudo::Dividido { partes: p2, .. } => p2[1].vao.conteudo = item,
+                    c => *c = item,
+                }
             }
             if so_na_esquerda {
                 r.trechos[0].frentes[0].cobre = vec![3];
-                let sob = [Sobreposicao::Total, Sobreposicao::Meia, Sobreposicao::Embutida];
-                let vizinha = match vizinha {
-                    0 => None,
-                    1..=3 => Some(porta_de_abrir(6, vec![4], sob[usize::from(vizinha) - 1])),
-                    _ => Some(Frente {
-                        tipo: TipoFrente::Fixa,
-                        dobradica: None,
-                        ..porta_de_abrir(6, vec![4], Sobreposicao::Total)
-                    }),
-                };
-                if let Some(f) = vizinha {
-                    r.trechos[0].frentes.push(f);
-                    r.proximo_no = 7;
+                if duas {
+                    let mut f2 = r.trechos[0].frentes[0].clone();
+                    f2.no = 6;
+                    f2.cobre = vec![4];
+                    let c2 = f2.correr.as_mut().unwrap();
+                    c2.larguras = vec![Tamanho::Proporcao(1); folhas2];
+                    c2.montagem = if externa2 {
+                        MontagemCorrer::Externa
+                    } else {
+                        MontagemCorrer::Interna
+                    };
+                    r.trechos[0].frentes.push(f2);
+                    r.proximo_no = r.proximo_no.max(7);
+                } else {
+                    let sob = [Sobreposicao::Total, Sobreposicao::Meia, Sobreposicao::Embutida];
+                    let cobre = if dividida {
+                        vec![[4, 7, 8][usize::from(alvo)]]
+                    } else {
+                        vec![4]
+                    };
+                    let vizinha = match vizinha {
+                        0 => None,
+                        1..=3 => Some(porta_de_abrir(6, cobre, sob[usize::from(vizinha) - 1])),
+                        _ => Some(Frente {
+                            tipo: TipoFrente::Fixa,
+                            dobradica: None,
+                            ..porta_de_abrir(6, cobre, Sobreposicao::Total)
+                        }),
+                    };
+                    if let Some(f) = vizinha {
+                        r.trechos[0].frentes.push(f);
+                        r.proximo_no = r.proximo_no.max(10);
+                    }
                 }
             }
             let mut p = projeto_com(Some(r));
@@ -1988,6 +2367,16 @@ mod propriedade {
             let (res, _) =
                 recalcular_movel(&mut p, id(MOVEL), &mut IdsSequenciais::novo(INICIO_IDS))
                     .expect("recalcular");
+            // Só frentes de correr e um gaveteiro (as frentes de gaveta ficam sempre embutidas
+            // pela frente do vão delas): uma recusa só por colisão seria recusa indevida (I1-novo).
+            if so_na_esquerda && duas {
+                prop_assert!(
+                    res.pendencias.is_empty()
+                        || res.pendencias.iter().any(|p| !p.mensagem.contains("bate")),
+                    "recusa indevida por colisão: {:?}",
+                    res.pendencias
+                );
+            }
             if res.pendencias.is_empty() {
                 let achados = verificar(&p);
                 prop_assert!(

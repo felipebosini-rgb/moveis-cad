@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 65628d8875eea9dccb08bebcdabe217b9b964c0d6ad31ed58fede34c7c0b3911 # shrinks to externa = true, folhas = 2, planos = 2, distancia = 180, extra = 180, recuo = 0, desconto = 0, so_na_esquerda = true, vizinha = 0, gaveteiro = 1, duas = true, externa2 = true, folhas2 = 2, divide = false, alvo = 0

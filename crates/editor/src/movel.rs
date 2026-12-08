@@ -533,6 +533,9 @@ pub enum ErroEdicao {
     /// aceita, régua fora da faixa, tipo que não é o cego, móvel de um trecho). A frase diz o
     /// porquê.
     Canto(String),
+    /// O encaixe no canto de parede não vale (o ambiente não tem canto, o encaixe pedido não
+    /// existe). A frase diz o porquê.
+    Encaixe(String),
     /// O painel da peça recusou o pedido: a frase diz o porquê (peça sem profundidade, recuo
     /// que sai da caixa, material que não é chapa, ajuste que já não está lá...).
     DaPeca(String),
@@ -613,6 +616,7 @@ impl fmt::Display for ErroEdicao {
             ),
             ErroEdicao::ConstrucaoInvalida(m) => f.write_str(m),
             ErroEdicao::Canto(m) => f.write_str(m),
+            ErroEdicao::Encaixe(m) => f.write_str(m),
             ErroEdicao::DaPeca(m) => f.write_str(m),
             ErroEdicao::MedidaDigitada(e) => write!(f, "{e}"),
             ErroEdicao::SemAlvo(m) => f.write_str(m),
@@ -771,6 +775,37 @@ fn novo_no(receita: &mut Receita) -> u32 {
     let n = receita.proximo_no;
     receita.proximo_no = receita.proximo_no.saturating_add(1);
     n
+}
+
+/// Trocar a virada de um canto espelha o interior do trecho que passa nele (F2b-2, §1.1): a
+/// ordem das partes da divisão vertical da raiz do interior se inverte, para a parte cega ficar do
+/// lado em que o outro trecho chega. Nós, frentes e itens vão com as partes; nada se cria nem se
+/// perde. Um trecho que passa nos dois cantos (o do meio do U) é espelhado uma vez só. Trocar
+/// só quem passa não mexe no interior (a verificação mostra o que ficou errado).
+fn espelhar_os_trechos_que_passam(r: &mut Receita, novos: &[Canto]) {
+    let mut passam: Vec<usize> = Vec::new();
+    for (i, (atual, novo)) in r.cantos.iter().zip(novos).enumerate() {
+        if atual.virada != novo.virada {
+            passam.push(match novo.passa {
+                Passa::Primeiro => i,
+                Passa::Segundo => i + 1,
+            });
+        }
+    }
+    passam.sort_unstable();
+    passam.dedup();
+    for t in passam {
+        let Some(trecho) = r.trechos.get_mut(t) else {
+            continue;
+        };
+        if let Conteudo::Dividido {
+            sentido: Sentido::Vertical,
+            partes,
+        } = &mut trecho.interior.conteudo
+        {
+            partes.reverse();
+        }
+    }
 }
 
 /// O trecho (0 = "A") cujo interior tem o vão `no`.
@@ -1142,6 +1177,7 @@ fn aplicar_na_copia(
                     "só existe o canto cego; o canto aberto vem numa versão futura".into(),
                 ));
             }
+            espelhar_os_trechos_que_passam(r, cantos);
             r.cantos.clone_from(cantos);
         }
         EdicaoDoMovel::DividirVao {
@@ -2121,6 +2157,15 @@ impl PontoDePartida {
         PontoDePartida::RoupeiroEmU,
     ];
 
+    /// Quantos trechos o ponto de partida monta: 1 para os retos, 2 para o L e 3 para o U (F2b).
+    pub fn trechos(self) -> usize {
+        match self {
+            Self::BalcaoEmL | Self::RoupeiroEmL => 2,
+            Self::RoupeiroEmU => 3,
+            _ => 1,
+        }
+    }
+
     /// Fica pendurado na parede, em vez de apoiado no piso.
     pub fn suspenso(self) -> bool {
         matches!(self, Self::Aereo | Self::AereoBasculante | Self::Nicho)
@@ -2203,4 +2248,9 @@ pub struct PedidoDeInsercao {
     /// ([`Sessao::corredica_do_projeto`](crate::Sessao::corredica_do_projeto)) ou, na falta,
     /// a primeira telescópica do catálogo.
     pub corredica: Option<String>,
+    /// A largura de cada trecho, na ordem (A, B e C), em mm; `None` = a de fábrica do ponto de
+    /// partida. Só vale nos trechos que o ponto tem ([`PontoDePartida::trechos`]). O trecho A
+    /// também pode vir pela `medidas` da inserção (o diálogo passa a largura por lá): o que vier
+    /// digitado ali prevalece sobre `larguras[0]`.
+    pub larguras: [Option<Medida>; 3],
 }

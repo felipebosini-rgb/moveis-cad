@@ -761,6 +761,12 @@ impl Sessao {
         self.camera.definir_vista(vista);
     }
 
+    /// Gira a câmera para o azimute dado (graus), sem mexer na elevação. Só o gancho de captura
+    /// (`AXIORDOS_TESTE_CANTO`, sob `debug_assertions`) usa, para ver as duas frentes de um canto.
+    pub fn definir_azimute_da_camera(&mut self, graus: f64) {
+        self.camera.definir_azimute(graus);
+    }
+
     pub fn alternar_projecao(&mut self) {
         self.camera.alternar_projecao();
     }

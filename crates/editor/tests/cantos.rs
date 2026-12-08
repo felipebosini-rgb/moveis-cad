@@ -147,6 +147,7 @@ fn pedido(partida: PontoDePartida) -> PedidoDeInsercao {
         corredica: Some("COR-45".into()),
         trilho: Some("TRILHO-2".into()),
         roldanas: Some("ROLDANA".into()),
+        larguras: [None; 3],
     }
 }
 
@@ -504,4 +505,287 @@ fn ajuste_manual_na_peca_do_trecho_b_sobrevive_a_troca_de_virada_e_de_passa() {
         madeirado,
         "e depois da troca de quem passa"
     );
+}
+
+// ------------------------------------------------------------------ espelho e larguras (F2b-2)
+
+/// A receita do móvel (cópia), para comparar antes e depois.
+fn receita_de(s: &Sessao, m: Id<Movel>) -> modelo::Receita {
+    s.projeto().obter(m).unwrap().receita.clone().unwrap()
+}
+
+/// As chapas do móvel com o id, para comparar bit a bit.
+fn chapas_de(s: &Sessao, m: Id<Movel>) -> Vec<(Id<modelo::Chapa>, modelo::Chapa)> {
+    s.projeto()
+        .chapas_do_movel(m)
+        .map(|(id, c)| (id, c.clone()))
+        .collect()
+}
+
+/// Os achados da verificação de fabricação que citam o móvel.
+fn achados_de(s: &Sessao, m: Id<Movel>) -> Vec<chapas::Achado> {
+    chapas::verificar(s.projeto())
+        .into_iter()
+        .filter(|a| a.movel == Some(m))
+        .collect()
+}
+
+/// As partes da divisão vertical da raiz do interior do trecho (a ordem que o espelho mexe).
+fn partes_do_interior(r: &modelo::Receita, trecho: usize) -> Vec<u32> {
+    match &r.trechos[trecho].interior.conteudo {
+        modelo::Conteudo::Dividido { partes, .. } => partes.iter().map(|p| p.vao.no).collect(),
+        modelo::Conteudo::Livre(_) => Vec::new(),
+    }
+}
+
+/// Os cantos da receita com a virada trocada (e o resto igual).
+fn com_viradas_trocadas(cantos: &[Canto]) -> Vec<Canto> {
+    cantos
+        .iter()
+        .map(|c| Canto {
+            virada: match c.virada {
+                Lado::Esquerda => Lado::Direita,
+                Lado::Direita => Lado::Esquerda,
+            },
+            ..*c
+        })
+        .collect()
+}
+
+#[test]
+fn trocar_a_virada_do_l_espelha_o_interior_do_trecho_que_passa() {
+    let (mut s, m, _c) = l_inserido();
+    let original = receita_de(&s, m);
+    let chapas_antes = chapas_de(&s, m);
+    let ordem_antes = partes_do_interior(&original, 0);
+    assert!(
+        ordem_antes.len() >= 2,
+        "o A tem a parte cega e o meio: {ordem_antes:?}"
+    );
+
+    let troca = com_viradas_trocadas(&cantos_de(&s, m));
+    let r = s
+        .editar_movel(m, EdicaoDoMovel::Cantos(troca.clone()))
+        .unwrap();
+    assert!(r.pendencias().is_empty(), "{:?}", r.pendencias());
+    assert!(achados_de(&s, m).is_empty(), "{:?}", achados_de(&s, m));
+    // A ordem das partes do A saiu invertida; nada se criou nem se perdeu.
+    let depois = partes_do_interior(&receita_de(&s, m), 0);
+    let mut invertida = ordem_antes.clone();
+    invertida.reverse();
+    assert_eq!(depois, invertida);
+
+    // Trocar de volta: a receita volta a ser a original.
+    let volta = com_viradas_trocadas(&cantos_de(&s, m));
+    s.editar_movel(m, EdicaoDoMovel::Cantos(volta)).unwrap();
+    assert_eq!(receita_de(&s, m), original);
+
+    // Desfazer (a troca de volta e a de ida): as chapas voltam bit a bit.
+    s.desfazer();
+    s.desfazer();
+    assert_eq!(chapas_de(&s, m), chapas_antes);
+}
+
+#[test]
+fn trocar_o_u_inverter_lados_espelha_o_trecho_do_meio_uma_vez_so() {
+    let (mut s, m, _c) = u_inserido();
+    let original = receita_de(&s, m);
+    let ordem_antes = partes_do_interior(&original, 1);
+    let troca = com_viradas_trocadas(&cantos_de(&s, m));
+    let r = s.editar_movel(m, EdicaoDoMovel::Cantos(troca)).unwrap();
+    assert!(r.pendencias().is_empty(), "{:?}", r.pendencias());
+    assert!(achados_de(&s, m).is_empty(), "{:?}", achados_de(&s, m));
+    let mut invertida = ordem_antes.clone();
+    invertida.reverse();
+    assert_eq!(
+        partes_do_interior(&receita_de(&s, m), 1),
+        invertida,
+        "espelhado uma vez só"
+    );
+    // Inverter de novo devolve a receita original (o meio volta a ser espelhado só uma vez).
+    let volta = com_viradas_trocadas(&cantos_de(&s, m));
+    s.editar_movel(m, EdicaoDoMovel::Cantos(volta)).unwrap();
+    assert_eq!(receita_de(&s, m), original);
+}
+
+#[test]
+fn trocar_so_quem_passa_nao_mexe_no_interior() {
+    let (mut s, m, _c) = l_inserido();
+    let antes = receita_de(&s, m);
+    let mudado: Vec<Canto> = cantos_de(&s, m)
+        .into_iter()
+        .map(|c| Canto {
+            passa: Passa::Segundo,
+            ..c
+        })
+        .collect();
+    s.editar_movel(m, EdicaoDoMovel::Cantos(mudado)).unwrap();
+    let depois = receita_de(&s, m);
+    assert_eq!(depois.trechos, antes.trechos, "o interior fica como estava");
+    assert_eq!(depois.cantos[0].passa, Passa::Segundo);
+}
+
+#[test]
+fn balcao_em_l_com_a_de_1194_tem_par_de_portas_sem_porta_larga() {
+    // A de 1194 com a parte cega de 560 e a divisória de 18: o vão real do meio é 580 mm, mas a
+    // porta única que o motor gera tem 604 (as sobreposições somam uns 24 mm). Decide a porta que
+    // sai, não o vão: passa de 600, então sai par de portas (M3 da revisão do F2b-2).
+    let c = catalogo();
+    let mut s = Sessao::nova();
+    let mut p = pedido(PontoDePartida::BalcaoEmL);
+    p.larguras = [Some(Medida::de_mm(1194.0).unwrap()), None, None];
+    let m = s.inserir_movel_de_partida(&p, &c).unwrap();
+    let frentes_a: Vec<_> = s
+        .parametros_do_movel(m)
+        .unwrap()
+        .frentes
+        .into_iter()
+        .filter(|f| f.trecho == 0)
+        .collect();
+    assert_eq!(frentes_a.len(), 1, "{frentes_a:?}");
+    assert_eq!(frentes_a[0].tipo, modelo::TipoFrente::ParDePortas);
+    // Sem `PortaLarga`: nenhuma porta do móvel passa do limite de 600 mm.
+    let achados = achados_de(&s, m);
+    assert!(
+        !achados
+            .iter()
+            .any(|a| a.codigo == chapas::verificacao::Codigo::PortaLarga),
+        "{achados:?}"
+    );
+}
+
+#[test]
+fn balcao_em_l_com_a_de_1180_segue_porta_unica_que_cabe() {
+    // Com 1180, a porta única sai com 590: cabe, e a porta continua única.
+    let c = catalogo();
+    let mut s = Sessao::nova();
+    let mut p = pedido(PontoDePartida::BalcaoEmL);
+    p.larguras = [Some(Medida::de_mm(1180.0).unwrap()), None, None];
+    let m = s.inserir_movel_de_partida(&p, &c).unwrap();
+    let tipo = s
+        .parametros_do_movel(m)
+        .unwrap()
+        .frentes
+        .into_iter()
+        .find(|f| f.trecho == 0)
+        .unwrap()
+        .tipo;
+    assert!(matches!(tipo, modelo::TipoFrente::Porta { .. }), "{tipo:?}");
+}
+
+#[test]
+fn balcao_em_l_com_larguras_digitadas_sai_sem_pendencia_e_sem_achado() {
+    let c = catalogo();
+    let mut s = Sessao::nova();
+    let mut p = pedido(PontoDePartida::BalcaoEmL);
+    p.larguras = [
+        Some(Medida::de_mm(1800.0).unwrap()),
+        Some(Medida::de_mm(1200.0).unwrap()),
+        None,
+    ];
+    let m = s.inserir_movel_de_partida(&p, &c).unwrap();
+    let r = s.parametros_do_movel(m).unwrap();
+    assert_eq!(r.trechos, 2);
+    let pendencias = pendencias_do_motor(&mut s, m);
+    assert!(pendencias.is_empty(), "{pendencias:?}");
+    // Sem erro e sem colisão. Sobram só os avisos de vão e de porta que as larguras pedem (o vão
+    // da prateleira do meio do A é 1184 mm, acima de 1000; a porta do par passa de 600 mm): a
+    // verificação os mostra e não os esconde. Qualquer outro código seria regressão.
+    let achados = achados_de(&s, m);
+    assert!(
+        achados
+            .iter()
+            .all(|a| a.nivel == chapas::verificacao::Nivel::Aviso),
+        "{achados:?}"
+    );
+    assert!(
+        achados.iter().all(|a| matches!(
+            a.codigo,
+            chapas::verificacao::Codigo::PrateleiraComVaoGrande
+                | chapas::verificacao::Codigo::PortaLarga
+        )),
+        "{achados:?}"
+    );
+    // As larguras digitadas entram na receita: A 1800 e B 1200.
+    let rec = receita_de(&s, m);
+    assert_eq!(rec.trechos[0].caixa.largura, Medida::de_mm(1800.0).unwrap());
+    assert_eq!(rec.trechos[1].caixa.largura, Medida::de_mm(1200.0).unwrap());
+}
+
+#[test]
+fn roupeiro_em_u_com_larguras_digitadas_sai_sem_pendencia_e_sem_achado() {
+    // Larguras que não são as de fábrica (1000/1800/1000): 900, 1600 e 800.
+    let c = catalogo();
+    let mut s = Sessao::nova();
+    let mut p = pedido(PontoDePartida::RoupeiroEmU);
+    p.larguras = [
+        Some(Medida::de_mm(900.0).unwrap()),
+        Some(Medida::de_mm(1600.0).unwrap()),
+        Some(Medida::de_mm(800.0).unwrap()),
+    ];
+    let m = s.inserir_movel_de_partida(&p, &c).unwrap();
+    let rec = receita_de(&s, m);
+    assert_eq!(rec.trechos[0].caixa.largura, Medida::de_mm(900.0).unwrap());
+    assert_eq!(rec.trechos[1].caixa.largura, Medida::de_mm(1600.0).unwrap());
+    assert_eq!(rec.trechos[2].caixa.largura, Medida::de_mm(800.0).unwrap());
+    let pendencias = pendencias_do_motor(&mut s, m);
+    assert!(pendencias.is_empty(), "{pendencias:?}");
+    assert!(achados_de(&s, m).is_empty(), "{:?}", achados_de(&s, m));
+}
+
+#[test]
+fn roupeiro_em_l_com_larguras_digitadas_sai_sem_pendencia_e_sem_achado() {
+    let c = catalogo();
+    let mut s = Sessao::nova();
+    let mut p = pedido(PontoDePartida::RoupeiroEmL);
+    p.larguras = [
+        Some(Medida::de_mm(1400.0).unwrap()),
+        Some(Medida::de_mm(900.0).unwrap()),
+        None,
+    ];
+    let m = s.inserir_movel_de_partida(&p, &c).unwrap();
+    let rec = receita_de(&s, m);
+    assert_eq!(rec.trechos[0].caixa.largura, Medida::de_mm(1400.0).unwrap());
+    assert_eq!(rec.trechos[1].caixa.largura, Medida::de_mm(900.0).unwrap());
+    let pendencias = pendencias_do_motor(&mut s, m);
+    assert!(pendencias.is_empty(), "{pendencias:?}");
+    assert!(achados_de(&s, m).is_empty(), "{:?}", achados_de(&s, m));
+}
+
+#[test]
+fn trocar_a_virada_do_roupeiro_em_l_espelha_o_trecho_que_passa_e_volta() {
+    // Roupeiro em L 1400 + 900: a troca de virada não deixa pendência nem achado (a mesma regra
+    // do Balcão em L), e trocar de volta devolve a receita original.
+    let c = catalogo();
+    let mut s = Sessao::nova();
+    let mut p = pedido(PontoDePartida::RoupeiroEmL);
+    p.larguras = [
+        Some(Medida::de_mm(1400.0).unwrap()),
+        Some(Medida::de_mm(900.0).unwrap()),
+        None,
+    ];
+    let m = s.inserir_movel_de_partida(&p, &c).unwrap();
+    let original = receita_de(&s, m);
+    assert_eq!(cantos_de(&s, m)[0].passa, Passa::Primeiro);
+    let ordem_antes = partes_do_interior(&original, 0);
+    let troca = com_viradas_trocadas(&cantos_de(&s, m));
+    let r = s.editar_movel(m, EdicaoDoMovel::Cantos(troca)).unwrap();
+    assert!(r.pendencias().is_empty(), "{:?}", r.pendencias());
+    assert!(achados_de(&s, m).is_empty(), "{:?}", achados_de(&s, m));
+    let mut invertida = ordem_antes.clone();
+    invertida.reverse();
+    assert_eq!(partes_do_interior(&receita_de(&s, m), 0), invertida);
+    let volta = com_viradas_trocadas(&cantos_de(&s, m));
+    s.editar_movel(m, EdicaoDoMovel::Cantos(volta)).unwrap();
+    assert_eq!(receita_de(&s, m), original);
+}
+
+/// Pendências do motor (recalculando o móvel), como os outros testes deste arquivo.
+fn pendencias_do_motor(s: &mut Sessao, m: Id<Movel>) -> Vec<String> {
+    s.editar_movel(m, EdicaoDoMovel::Recalcular)
+        .unwrap()
+        .pendencias()
+        .iter()
+        .map(ToString::to_string)
+        .collect()
 }

@@ -10,15 +10,18 @@
 //! lista do painel, então o Slint nunca monta uma edição.
 
 use catalogo::CatalogoDaEmpresa;
-use editor::movel::{ConteudoDoVao, LinhaDeFrente, LinhaDeVao, prefixo_do_trecho};
+use editor::encaixe::Encaixe;
+use editor::movel::{
+    ConteudoDoVao, LinhaDeFrente, LinhaDeVao, ParametrosDoCanto, prefixo_do_trecho,
+};
 use editor::{
     AlteracaoDeFrente, EdicaoDoMovel, PapelDaFita, PapelDoMaterial, ParametrosDoMovel, Sessao,
     ler_medida,
 };
 use modelo::{
-    Base, Fundo, Id, ItemFerragem, JuncaoCaixa, LadoPorta, Material, Medida, Movel,
-    PadraoConstrutivo, RegraFuracao, Sentido, Sobreposicao, Tamanho, Tampo, TipoFrente,
-    nome_do_trecho,
+    Base, Canto, Fundo, Id, ItemFerragem, JuncaoCaixa, Lado, LadoPorta, Material, Medida, Movel,
+    PadraoConstrutivo, Parede, Passa, RegraFuracao, Sentido, Sobreposicao, Tamanho, Tampo,
+    TipoDeCanto, TipoFrente, Transformacao, nome_do_trecho,
 };
 
 use crate::formato;
@@ -84,12 +87,26 @@ pub enum Acao {
     AbrirCorrer {
         no: u32,
     },
+    /// A régua do canto `indice` (campo em mm): troca só ela, num passo (F2b-2, §1).
+    ReguaDoCanto {
+        indice: usize,
+    },
+    /// O canto aberto ainda não existe (F2c): o botão só explica.
+    CantoAberto,
+    /// Encaixa o móvel no canto que é a identidade do encaixe: a parede do fundo e a do lado
+    /// (não um índice, que muda com a posição do móvel).
+    EncaixarNoCanto {
+        fundo: Id<Parede>,
+        lado: Id<Parede>,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BotaoTela {
     pub texto: String,
     pub ativo: bool,
+    /// Falso = o botão aparece desativado (o clique não faz nada).
+    pub habilitado: bool,
     pub acao: usize,
 }
 
@@ -133,10 +150,26 @@ struct Construtor {
 
 impl Construtor {
     fn botao(&mut self, texto: impl Into<String>, ativo: bool, acao: Acao) -> BotaoTela {
+        self.botao_com(texto, ativo, true, acao)
+    }
+
+    /// Um botão desativado: aparece apagado e o clique não faz nada.
+    fn botao_inativo(&mut self, texto: impl Into<String>, acao: Acao) -> BotaoTela {
+        self.botao_com(texto, false, false, acao)
+    }
+
+    fn botao_com(
+        &mut self,
+        texto: impl Into<String>,
+        ativo: bool,
+        habilitado: bool,
+        acao: Acao,
+    ) -> BotaoTela {
         self.acoes.push(acao);
         BotaoTela {
             texto: texto.into(),
             ativo,
+            habilitado,
             acao: self.acoes.len() - 1,
         }
     }
@@ -273,6 +306,75 @@ pub fn montar(sessao: &Sessao, catalogo: &CatalogoDaEmpresa, movel: Id<Movel>) -
     let padrao = PadraoConstrutivo::default();
     let mut c = Construtor { acoes: Vec::new() };
     let mut secoes: Vec<SecaoDoPainel> = Vec::new();
+
+    // ---- canto (só com mais de um trecho; logo depois das medidas)
+    if !p.cantos.is_empty() {
+        let mut linhas = Vec::new();
+        for k in 0..p.cantos.len() {
+            linhas.extend(linhas_do_canto(&mut c, &p, k));
+        }
+        secoes.push(SecaoDoPainel {
+            titulo: "CANTO".into(),
+            linhas,
+        });
+    }
+
+    // ---- posição: o encaixe no canto das paredes (F2b-2, §3.3)
+    {
+        let encaixes = sessao.encaixes_no_canto(movel);
+        let atual = projeto.obter(movel).map(|m| m.posicao);
+        // "Encaixar no canto" vai ao mais perto (o primeiro da lista). "Próximo canto" anda pela
+        // ordem fixa dos cantos, que não depende de onde o móvel está: o seguinte ao encaixe em que
+        // ele já está (o último volta ao primeiro), e o primeiro quando ele não está em nenhum.
+        let mut em_ordem: Vec<&Encaixe> = encaixes.iter().collect();
+        em_ordem.sort_by_key(|e| e.ordem);
+        // Dois encaixes podem dar a mesma posição (móvel do tamanho do nicho: o canto esquerdo e o
+        // direito da mesma parede do fundo). Fica o de menor ordem, que é o primeiro da lista, para
+        // o "Próximo" não parar no repetido.
+        let mut vistas: Vec<&Encaixe> = Vec::new();
+        for e in em_ordem {
+            if !vistas.iter().any(|v| mesma_posicao(&v.posicao, &e.posicao)) {
+                vistas.push(e);
+            }
+        }
+        let em_ordem = vistas;
+        let proximo = atual
+            .and_then(|a| em_ordem.iter().position(|e| mesma_posicao(&e.posicao, &a)))
+            .map_or(0, |k| (k + 1) % em_ordem.len().max(1));
+        let (detalhe, existe) = if encaixes.is_empty() {
+            ("o ambiente não tem cantos de parede".to_owned(), false)
+        } else {
+            (
+                format!(
+                    "{} encaixes possíveis; o primeiro é o mais perto",
+                    encaixes.len()
+                ),
+                true,
+            )
+        };
+        // Sem canto, os dois botões ficam desativados e a ação é uma que nunca roda.
+        let (mais_perto, seguinte) = match (encaixes.first(), em_ordem.get(proximo)) {
+            (Some(m), Some(s)) => (
+                Acao::EncaixarNoCanto {
+                    fundo: m.parede_do_fundo,
+                    lado: m.parede_do_lado,
+                },
+                Acao::EncaixarNoCanto {
+                    fundo: s.parede_do_fundo,
+                    lado: s.parede_do_lado,
+                },
+            ),
+            _ => (Acao::CantoAberto, Acao::CantoAberto),
+        };
+        let b = vec![
+            c.botao_com("Encaixar no canto", false, existe, mais_perto),
+            c.botao_com("Próximo canto", false, existe, seguinte),
+        ];
+        secoes.push(SecaoDoPainel {
+            titulo: "POSIÇÃO".into(),
+            linhas: Construtor::linhas_de("Canto de parede", &detalhe, 0, b, 2),
+        });
+    }
 
     // ---- junção
     {
@@ -546,6 +648,129 @@ pub fn montar(sessao: &Sessao, catalogo: &CatalogoDaEmpresa, movel: Id<Movel>) -
         acoes: c.acoes,
         motor_defasado: p.motor_defasado,
     })
+}
+
+/// As linhas de um canto da seção CANTO (F2b-2, §1): o título com o estado, a virada, quem passa,
+/// o tipo e a régua. No L, a virada e quem passa são botões. No U, a virada é um "Inverter lados"
+/// no primeiro canto (troca as duas juntas), e quem passa é o trecho do meio, dito no detalhe.
+fn linhas_do_canto(c: &mut Construtor, p: &ParametrosDoMovel, k: usize) -> Vec<LinhaDoPainel> {
+    let canto = &p.cantos[k];
+    let (a, b) = (canto.trechos.0.as_str(), canto.trechos.1.as_str());
+    let virada = match canto.virada {
+        Lado::Esquerda => "esquerda",
+        Lado::Direita => "direita",
+    };
+    let nome_do_que_passa = match canto.passa {
+        Passa::Primeiro => a,
+        Passa::Segundo => b,
+    };
+    let quem_passa = if canto.passa_editavel {
+        format!("passa {nome_do_que_passa}")
+    } else {
+        format!("passa {nome_do_que_passa}, o do meio")
+    };
+    let detalhe = format!(
+        "cego · {quem_passa} · vira à {virada} · régua {} mm",
+        medida_em_mm(canto.regua)
+    );
+    let mut linhas = vec![LinhaDoPainel {
+        titulo: format!("Canto {a}–{b}"),
+        detalhe,
+        nivel: 0,
+        botoes: Vec::new(),
+        por_linha: BOTOES_POR_LINHA as i32,
+        campo: None,
+    }];
+    // Cada botão troca o canto `k` (ou as viradas, no U) e manda a receita inteira num passo.
+    let todos = canto_de_cada(p);
+    if canto.virada_editavel_sozinha {
+        let mut botoes = Vec::new();
+        for (lado, texto) in [(Lado::Esquerda, "Esquerda"), (Lado::Direita, "Direita")] {
+            let mut novo = todos.clone();
+            novo[k].virada = lado;
+            botoes.push(c.botao(
+                texto,
+                canto.virada == lado,
+                Acao::Editar(EdicaoDoMovel::Cantos(novo)),
+            ));
+        }
+        linhas.extend(Construtor::linhas("Virada", "", 1, botoes));
+    } else if k == 0 {
+        let mut novo = todos.clone();
+        for x in &mut novo {
+            x.virada = match x.virada {
+                Lado::Esquerda => Lado::Direita,
+                Lado::Direita => Lado::Esquerda,
+            };
+        }
+        let botoes = vec![c.botao(
+            "Inverter lados",
+            false,
+            Acao::Editar(EdicaoDoMovel::Cantos(novo)),
+        )];
+        linhas.extend(Construtor::linhas("Virada", "as duas juntas", 1, botoes));
+    }
+    if canto.passa_editavel {
+        let mut botoes = Vec::new();
+        for (passa, nome) in [(Passa::Primeiro, a), (Passa::Segundo, b)] {
+            let mut novo = todos.clone();
+            novo[k].passa = passa;
+            botoes.push(c.botao(
+                format!("Passa {nome}"),
+                canto.passa == passa,
+                Acao::Editar(EdicaoDoMovel::Cantos(novo)),
+            ));
+        }
+        linhas.extend(Construtor::linhas("Quem passa", "", 1, botoes));
+    }
+    let tipo = vec![
+        c.botao(
+            "Cego",
+            canto.tipo == TipoDeCanto::Cego,
+            Acao::Editar(EdicaoDoMovel::Cantos(todos.clone())),
+        ),
+        c.botao_inativo("Aberto", Acao::CantoAberto),
+    ];
+    linhas.extend(Construtor::linhas(
+        "Tipo",
+        "canto aberto vem no próximo passo",
+        1,
+        tipo,
+    ));
+    linhas.push(c.campo(
+        "Régua",
+        "mm, de 0 a 300 (0 = sem régua)",
+        1,
+        medida_em_mm(canto.regua),
+        Acao::ReguaDoCanto { indice: k },
+    ));
+    linhas
+}
+
+/// Os cantos da receita como a edição os recebe (a ordem é a da receita).
+fn canto_de_cada(p: &ParametrosDoMovel) -> Vec<Canto> {
+    p.cantos
+        .iter()
+        .map(|c: &ParametrosDoCanto| Canto {
+            virada: c.virada,
+            passa: c.passa,
+            tipo: c.tipo,
+            regua: c.regua,
+        })
+        .collect()
+}
+
+/// Se as duas posições são a mesma (translação e rotação, com a tolerância de 1e-6).
+fn mesma_posicao(a: &Transformacao, b: &Transformacao) -> bool {
+    a.translacao
+        .iter()
+        .zip(b.translacao)
+        .all(|(x, y)| (x - y).abs() < 1e-6)
+        && a.rotacao
+            .iter()
+            .flatten()
+            .zip(b.rotacao.iter().flatten())
+            .all(|(x, y)| (x - y).abs() < 1e-6)
 }
 
 /// Os vãos que já têm frente (de verdade, não "aberto") neles ou num vão acima: pôr porta ou
@@ -867,6 +1092,15 @@ fn executar_e_deixar_copias(
     movel: Id<Movel>,
     acao: &Acao,
 ) -> Result<Vec<String>, String> {
+    // Um botão de canto que já está no valor pedido (o "Cego" ativo, a virada ou o passa atuais)
+    // não faz passo de desfazer vazio.
+    if let Acao::Editar(EdicaoDoMovel::Cantos(novo)) = acao
+        && sessao
+            .parametros_do_movel(movel)
+            .is_some_and(|p| canto_de_cada(&p) == *novo)
+    {
+        return Ok(Vec::new());
+    }
     // O trecho que o painel mostra é o que recebe a edição.
     let trecho = sessao.parametros_do_movel(movel).map_or(0, |p| p.trecho);
     let edicao = match acao {
@@ -908,7 +1142,17 @@ fn executar_e_deixar_copias(
         }
         Acao::QuantidadeGavetas { .. }
         | Acao::PrateleiraFixa { .. }
-        | Acao::AlturaFrenteGaveta { .. } => return Err("Informe o valor no campo.".into()),
+        | Acao::AlturaFrenteGaveta { .. }
+        | Acao::ReguaDoCanto { .. } => return Err("Informe o valor no campo.".into()),
+        Acao::CantoAberto => {
+            return Err("O canto aberto vem no próximo passo.".into());
+        }
+        Acao::EncaixarNoCanto { fundo, lado } => {
+            return sessao
+                .encaixar_no_canto(movel, *fundo, *lado)
+                .map(|e| e.avisos)
+                .map_err(|e| e.to_string());
+        }
         // Abrir o painel não muda o projeto: quem trata é o `ligar` (precisa do estado da janela).
         Acao::AbrirGaveteiro { .. } | Acao::AbrirCorrer { .. } => return Ok(Vec::new()),
         Acao::PortaNoVao { no } => {
@@ -1012,6 +1256,27 @@ pub fn medida_positiva(texto: &str) -> Result<Medida, String> {
     }
 }
 
+/// A régua do canto digitada em mm. Zero vale (é "sem régua"); a faixa de 0 a 300 é a da sessão,
+/// que recusa com a frase dela.
+fn medida_de_regua(texto: &str) -> Result<Medida, String> {
+    // O `ler_medida` só aceita o positivo; o zero (sem régua) é lido antes dele.
+    let sem_unidade = texto
+        .trim()
+        .to_lowercase()
+        .trim_end_matches("mm")
+        .trim_end_matches("cm")
+        .trim_end_matches('m')
+        .trim()
+        .replace(',', ".");
+    if sem_unidade.parse::<f64>() == Ok(0.0) {
+        return Ok(Medida::ZERO);
+    }
+    let mm = ler_medida(texto).map_err(|e| e.to_string())?;
+    Medida::de_mm(mm)
+        .map(Medida::arredondar_decimo)
+        .ok_or_else(|| "Régua: medida fora do que o programa aceita.".to_owned())
+}
+
 pub(crate) fn executar_campo(
     sessao: &mut Sessao,
     catalogo: &CatalogoDaEmpresa,
@@ -1039,6 +1304,18 @@ pub(crate) fn executar_campo(
             no: *no,
             altura: medida(texto)?,
         },
+        Acao::ReguaDoCanto { indice } => {
+            let regua = medida_de_regua(texto)?;
+            let atual = sessao
+                .parametros_do_movel(movel)
+                .ok_or("o móvel não tem caixa para editar")?;
+            let mut cantos = canto_de_cada(&atual);
+            cantos
+                .get_mut(*indice)
+                .ok_or("Esse canto não existe mais; tente de novo.")?
+                .regua = regua;
+            EdicaoDoMovel::Cantos(cantos)
+        }
         Acao::AlturaFrenteGaveta { vao, item, indice } => {
             let minusculo = texto.trim().to_lowercase();
             let altura = if let Some(peso) = minusculo.strip_suffix('x') {
@@ -1227,6 +1504,7 @@ pub fn espelhar(app: &Janela, e: &mut Estado) {
                                 .map(|b| BotaoMovelUi {
                                     texto: b.texto.as_str().into(),
                                     ativo: b.ativo,
+                                    habilitado: b.habilitado,
                                     acao: b.acao as i32,
                                 })
                                 .collect::<Vec<_>>(),
@@ -1358,7 +1636,7 @@ pub fn ligar(ctx: &Ctx) {
 }
 
 #[cfg(test)]
-mod testes {
+pub(crate) mod testes {
     use super::*;
     use editor::{PedidoDeInsercao, PontoDePartida};
     use modelo::TipoMaterial;
@@ -1413,7 +1691,7 @@ mod testes {
         }
     }
 
-    fn catalogo() -> CatalogoDaEmpresa {
+    pub(crate) fn catalogo() -> CatalogoDaEmpresa {
         CatalogoDaEmpresa {
             materiais: vec![
                 chapa("MDF-B18", "MDF Branco 18", 18),
@@ -1436,7 +1714,7 @@ mod testes {
         }
     }
 
-    fn pedido() -> PedidoDeInsercao {
+    pub(crate) fn pedido() -> PedidoDeInsercao {
         PedidoDeInsercao {
             partida: PontoDePartida::Balcao,
             nome: None,
@@ -1456,6 +1734,7 @@ mod testes {
             corredica: Some("COR-45".into()),
             trilho: Some("TRILHO".into()),
             roldanas: Some("ROLDANA".into()),
+            larguras: [None; 3],
         }
     }
 
@@ -1505,6 +1784,8 @@ mod testes {
         assert_eq!(
             titulos,
             [
+                // A POSIÇÃO vem sempre (F2b-2 §3); sem paredes, diz que o ambiente não tem cantos.
+                "POSIÇÃO",
                 "JUNÇÃO DA CAIXA",
                 "FUNDO",
                 "BASE",
@@ -1638,9 +1919,8 @@ mod testes {
             let mut s = Sessao::nova();
             let mut p = pedido();
             p.partida = partida;
-            let (m, resultado) = s
-                .inserir_movel_com_medidas(&p, &c, [Some(largura), None, None])
-                .unwrap();
+            p.larguras[0] = Some(largura);
+            let (m, resultado) = s.inserir_movel_com_medidas(&p, &c, [None, None]).unwrap();
             assert!(resultado.pendencias().is_empty(), "{partida:?}");
             let params = s.parametros_do_movel(m).unwrap();
             assert_eq!(params.largura, largura, "{partida:?}");
@@ -2440,5 +2720,423 @@ mod testes {
     fn movel_livre_ou_inexistente_nao_tem_painel() {
         let (s, _, c) = com_balcao();
         assert!(montar(&s, &c, Id::novo()).is_none());
+    }
+
+    // ---------------------------------------------------------------- canto e posição (F2b-2)
+
+    /// Uma sala 3000 × 2500 com paredes de 150 (eixos na face de dentro), num ambiente só.
+    fn sala() -> Sessao {
+        use modelo::{Ambiente, Fase, LadoReferencia, Parede, PontoPlanta, Projeto};
+        let mut p = Projeto::novo("Sala");
+        p.transacao("Sala", |tx| {
+            let ambiente = tx.inserir(Ambiente {
+                codigo: 0,
+                nome: "Cozinha".into(),
+                pe_direito: 2700.0,
+                ordem: 0,
+                nivel: None,
+                etiquetas: vec![],
+            });
+            let trechos = [
+                ((0.0, 0.0), (3000.0, 0.0), LadoReferencia::Esquerdo),
+                ((3000.0, 0.0), (3000.0, 2500.0), LadoReferencia::Esquerdo),
+                ((3000.0, 2500.0), (0.0, 2500.0), LadoReferencia::Esquerdo),
+                ((0.0, 0.0), (0.0, 2500.0), LadoReferencia::Direito),
+            ];
+            for (a, b, lado) in trechos {
+                tx.inserir(Parede {
+                    ambiente,
+                    inicio: PontoPlanta::novo(a.0, a.1),
+                    fim: PontoPlanta::novo(b.0, b.1),
+                    espessura: 150.0,
+                    altura: 2700.0,
+                    lado_referencia: lado,
+                    fase: Fase::Existente,
+                    etiquetas: vec![],
+                });
+            }
+            Ok(())
+        })
+        .unwrap();
+        Sessao::com_projeto(p)
+    }
+
+    /// O botão pelo texto dentro da seção CANTO (o primeiro que tiver o texto).
+    fn botao_do_canto<'a>(p: &'a Painel, texto: &str) -> &'a BotaoTela {
+        let secao = p
+            .secoes
+            .iter()
+            .find(|s| s.titulo == "CANTO")
+            .expect("sem CANTO");
+        secao
+            .linhas
+            .iter()
+            .flat_map(|l| l.botoes.iter())
+            .find(|b| b.texto == texto)
+            .unwrap_or_else(|| panic!("sem botão {texto:?} no CANTO"))
+    }
+
+    #[test]
+    fn o_canto_so_aparece_com_mais_de_um_trecho_e_vem_antes_da_juncao() {
+        let (s, m, c) = com_balcao();
+        let p = montar(&s, &c, m).unwrap();
+        assert!(p.secoes.iter().all(|s| s.titulo != "CANTO"));
+        let (s, m, c) = {
+            let mut s = Sessao::nova();
+            let c = catalogo();
+            let m = s
+                .inserir_movel_de_partida(&pedido_de(PontoDePartida::BalcaoEmL), &c)
+                .unwrap();
+            (s, m, c)
+        };
+        let p = montar(&s, &c, m).unwrap();
+        let ordem: Vec<&str> = p.secoes.iter().map(|s| s.titulo.as_str()).collect();
+        let canto = ordem.iter().position(|t| *t == "CANTO").expect("sem CANTO");
+        assert_eq!(ordem[canto + 1], "POSIÇÃO", "{ordem:?}");
+        assert!(canto < ordem.iter().position(|t| *t == "JUNÇÃO DA CAIXA").unwrap());
+    }
+
+    #[test]
+    fn no_l_a_virada_e_quem_passa_sao_botoes_e_o_detalhe_diz_o_estado() {
+        let mut s = Sessao::nova();
+        let c = catalogo();
+        let m = s
+            .inserir_movel_de_partida(&pedido_de(PontoDePartida::BalcaoEmL), &c)
+            .unwrap();
+        let p = montar(&s, &c, m).unwrap();
+        let secao = p.secoes.iter().find(|s| s.titulo == "CANTO").unwrap();
+        let titulo = &secao.linhas[0];
+        assert_eq!(titulo.titulo, "Canto A–B");
+        assert_eq!(
+            titulo.detalhe,
+            "cego · passa A · vira à direita · régua 50 mm"
+        );
+        assert!(botao_do_canto(&p, "Direita").ativo);
+        assert!(!botao_do_canto(&p, "Esquerda").ativo);
+        assert!(botao_do_canto(&p, "Passa A").ativo);
+        assert!(!botao_do_canto(&p, "Passa B").ativo);
+        // Trocar a virada pelo botão: um passo, e o detalhe passa a dizer a esquerda.
+        let b = botao_do_canto(&p, "Esquerda").clone();
+        clicar(&mut s, &c, m, &p, &b);
+        let p = montar(&s, &c, m).unwrap();
+        let secao = p.secoes.iter().find(|s| s.titulo == "CANTO").unwrap();
+        assert!(secao.linhas[0].detalhe.contains("vira à esquerda"));
+        assert!(botao_do_canto(&p, "Esquerda").ativo);
+    }
+
+    #[test]
+    fn no_u_ha_inverter_lados_e_o_meio_passa_sem_botao_de_quem_passa() {
+        let mut s = Sessao::nova();
+        let c = catalogo();
+        let m = s
+            .inserir_movel_de_partida(&pedido_de(PontoDePartida::RoupeiroEmU), &c)
+            .unwrap();
+        let p = montar(&s, &c, m).unwrap();
+        let secao = p.secoes.iter().find(|s| s.titulo == "CANTO").unwrap();
+        let textos: Vec<&str> = secao
+            .linhas
+            .iter()
+            .flat_map(|l| l.botoes.iter())
+            .map(|b| b.texto.as_str())
+            .collect();
+        assert_eq!(
+            textos.iter().filter(|t| **t == "Inverter lados").count(),
+            1,
+            "{textos:?}"
+        );
+        assert!(
+            !textos.iter().any(|t| t.starts_with("Passa ")),
+            "{textos:?}"
+        );
+        assert!(
+            !textos.contains(&"Esquerda") && !textos.contains(&"Direita"),
+            "{textos:?}"
+        );
+        assert!(secao.linhas[0].detalhe.contains("passa B, o do meio"));
+        // Inverter os lados troca as duas viradas, e o meio é espelhado sem pendência.
+        let b = botao_do_canto(&p, "Inverter lados").clone();
+        clicar(&mut s, &c, m, &p, &b);
+        let cantos = s
+            .projeto()
+            .obter(m)
+            .unwrap()
+            .receita
+            .as_ref()
+            .unwrap()
+            .cantos
+            .clone();
+        assert_eq!(cantos[0].virada, modelo::Lado::Direita);
+        assert_eq!(cantos[1].virada, modelo::Lado::Esquerda);
+    }
+
+    #[test]
+    fn o_aberto_fica_desativado_e_o_clique_so_explica() {
+        let (mut s, m, c) = com_balcao_em_l();
+        let p = montar(&s, &c, m).unwrap();
+        let aberto = botao_do_canto(&p, "Aberto");
+        assert!(!aberto.habilitado);
+        let erro = executar(&mut s, &c, m, &p.acoes[aberto.acao]).unwrap_err();
+        assert_eq!(erro, "O canto aberto vem no próximo passo.");
+    }
+
+    #[test]
+    fn a_regua_pelo_campo_troca_so_a_regua_e_recusa_fora_da_faixa() {
+        let (mut s, m, c) = com_balcao_em_l();
+        let p = montar(&s, &c, m).unwrap();
+        let campo = p.secoes[0]
+            .linhas
+            .iter()
+            .find_map(|l| l.campo.as_ref())
+            .expect("campo da régua");
+        assert_eq!(campo.1, "50");
+        let acao = p.acoes[campo.0].clone();
+        executar_campo(&mut s, &c, m, &acao, "80").unwrap();
+        let r = s
+            .projeto()
+            .obter(m)
+            .unwrap()
+            .receita
+            .as_ref()
+            .unwrap()
+            .clone();
+        assert_eq!(r.cantos[0].regua, Medida::de_mm(80.0).unwrap());
+        assert_eq!(
+            r.cantos[0].virada,
+            modelo::Lado::Direita,
+            "a virada não muda"
+        );
+        // Zero vale (sem régua); 301 é recusado pela sessão, com a faixa na frase.
+        executar_campo(&mut s, &c, m, &acao, "0").unwrap();
+        let erro = executar_campo(&mut s, &c, m, &acao, "301").unwrap_err();
+        assert!(erro.contains("300"), "{erro}");
+    }
+
+    #[test]
+    fn a_posicao_sem_paredes_deixa_os_botoes_desativados_e_com_a_frase() {
+        let (s, m, c) = com_balcao_em_l();
+        let p = montar(&s, &c, m).unwrap();
+        let secao = p.secoes.iter().find(|s| s.titulo == "POSIÇÃO").unwrap();
+        assert_eq!(
+            secao.linhas[0].detalhe,
+            "o ambiente não tem cantos de parede"
+        );
+        for texto in ["Encaixar no canto", "Próximo canto"] {
+            let b = secao
+                .linhas
+                .iter()
+                .flat_map(|l| l.botoes.iter())
+                .find(|b| b.texto == texto)
+                .unwrap();
+            assert!(!b.habilitado, "{texto}");
+        }
+    }
+
+    #[test]
+    fn encaixar_no_canto_move_o_movel_e_o_proximo_anda_pelos_encaixes() {
+        let mut s = sala();
+        let c = catalogo();
+        let m = s
+            .inserir_movel_de_partida(&pedido_de(PontoDePartida::Balcao), &c)
+            .unwrap();
+        let p = montar(&s, &c, m).unwrap();
+        let secao = p.secoes.iter().find(|s| s.titulo == "POSIÇÃO").unwrap();
+        let encaixar = secao
+            .linhas
+            .iter()
+            .flat_map(|l| l.botoes.iter())
+            .find(|b| b.texto == "Encaixar no canto")
+            .unwrap();
+        assert!(encaixar.habilitado);
+        let antes = s.projeto().obter(m).unwrap().posicao;
+        clicar(&mut s, &c, m, &p, encaixar);
+        assert_ne!(s.projeto().obter(m).unwrap().posicao, antes);
+        // Depois de encaixar, "Próximo canto" leva para o seguinte na ordem fixa dos cantos.
+        let p = montar(&s, &c, m).unwrap();
+        let lista = s.encaixes_no_canto(m);
+        let mut em_ordem = lista.clone();
+        em_ordem.sort_by_key(|e| e.ordem);
+        let atual = em_ordem
+            .iter()
+            .position(|e| mesma_posicao(&e.posicao, &s.projeto().obter(m).unwrap().posicao))
+            .unwrap();
+        let seguinte = &em_ordem[(atual + 1) % em_ordem.len()];
+        let no_proximo =
+            p.acoes[botao(&p, "POSIÇÃO", "Canto de parede", "Próximo canto").acao].clone();
+        assert_eq!(
+            no_proximo,
+            Acao::EncaixarNoCanto {
+                fundo: seguinte.parede_do_fundo,
+                lado: seguinte.parede_do_lado
+            }
+        );
+    }
+
+    /// Apertar "Próximo canto" 2·n vezes (n = encaixes) visita os n encaixes, sempre na mesma
+    /// ordem: a volta fecha em n. Antes, a lista se reordenava pela posição e o móvel ia e vinha
+    /// entre dois cantos.
+    #[test]
+    fn proximo_canto_visita_todos_os_encaixes_na_mesma_ordem() {
+        for partida in [
+            PontoDePartida::Balcao,
+            PontoDePartida::BalcaoEmL,
+            PontoDePartida::RoupeiroEmU,
+        ] {
+            let mut s = sala();
+            let c = catalogo();
+            let m = s.inserir_movel_de_partida(&pedido_de(partida), &c).unwrap();
+            // O painel aperta o botão pela ação dele: os avisos do encaixe não são pendências.
+            let tocar = |s: &mut Sessao, texto: &str| {
+                let p = montar(s, &c, m).unwrap();
+                let acao = p.acoes[botao(&p, "POSIÇÃO", "Canto de parede", texto).acao].clone();
+                executar(s, &c, m, &acao).unwrap();
+            };
+            tocar(&mut s, "Encaixar no canto");
+            let n = s.encaixes_no_canto(m).len();
+            assert!(n >= 2, "{partida:?}: {n} encaixes");
+            let mut visitados = Vec::new();
+            for _ in 0..2 * n {
+                tocar(&mut s, "Próximo canto");
+                visitados.push(s.projeto().obter(m).unwrap().posicao);
+            }
+            let mut distintos: Vec<_> = Vec::new();
+            for pos in &visitados[..n] {
+                if !distintos.iter().any(|d| mesma_posicao(d, pos)) {
+                    distintos.push(*pos);
+                }
+            }
+            assert_eq!(
+                distintos.len(),
+                n,
+                "{partida:?} não visitou os {n} encaixes"
+            );
+            for i in 0..n {
+                assert!(
+                    mesma_posicao(&visitados[i], &visitados[i + n]),
+                    "{partida:?}: a volta não fecha no passo {i}"
+                );
+            }
+        }
+    }
+
+    /// No nicho exato (o móvel tem a largura do vão entre as duas paredes laterais), o canto
+    /// esquerdo e o direito dão a mesma posição. O "Próximo" tem de visitar todas as posições
+    /// distintas e dar a volta (B1 da segunda revisão).
+    #[test]
+    fn proximo_no_nicho_exato_visita_todas_as_posicoes_e_da_a_volta() {
+        for (partida, largura) in [
+            (PontoDePartida::RoupeiroEmU, 1800.0),
+            (PontoDePartida::Balcao, 800.0),
+        ] {
+            let mut s = nicho(largura);
+            let c = catalogo();
+            let m = s.inserir_movel_de_partida(&pedido_de(partida), &c).unwrap();
+            let tocar = |s: &mut Sessao, texto: &str| {
+                let p = montar(s, &c, m).unwrap();
+                let acao = p.acoes[botao(&p, "POSIÇÃO", "Canto de parede", texto).acao].clone();
+                let pendencias = executar(s, &c, m, &acao).unwrap();
+                assert!(pendencias.is_empty(), "{partida:?}: {pendencias:?}");
+            };
+            tocar(&mut s, "Encaixar no canto");
+            let n = s.encaixes_no_canto(m).len();
+            let mut distintas: Vec<Transformacao> = Vec::new();
+            for e in s.encaixes_no_canto(m) {
+                if !distintas.iter().any(|d| mesma_posicao(d, &e.posicao)) {
+                    distintas.push(e.posicao);
+                }
+            }
+            let d = distintas.len();
+            assert!(d >= 2 && d < n, "{partida:?}: {n} encaixes, {d} posições");
+            let mut visitados = Vec::new();
+            for _ in 0..2 * d {
+                tocar(&mut s, "Próximo canto");
+                visitados.push(s.projeto().obter(m).unwrap().posicao);
+            }
+            for pos in &visitados[..d] {
+                assert!(
+                    distintas.iter().any(|x| mesma_posicao(x, pos)),
+                    "{partida:?}: posição fora dos encaixes"
+                );
+            }
+            for i in 0..d {
+                assert!(
+                    distintas.iter().any(|x| mesma_posicao(x, &visitados[i])),
+                    "{partida:?}: passo {i}"
+                );
+                assert!(
+                    !visitados[..d]
+                        .iter()
+                        .enumerate()
+                        .any(|(j, v)| j != i && mesma_posicao(v, &visitados[i])),
+                    "{partida:?} repete a posição no passo {i}"
+                );
+                assert!(
+                    mesma_posicao(&visitados[i], &visitados[i + d]),
+                    "{partida:?}: a volta não fecha no passo {i}"
+                );
+            }
+        }
+    }
+
+    /// Uma sala de nicho: três paredes (fundo em y = 0 e as laterais em x = 0 e x = `largura`),
+    /// com os eixos na face de dentro, como em [`sala`].
+    fn nicho(largura: f64) -> Sessao {
+        use modelo::{Ambiente, Fase, LadoReferencia, Parede, PontoPlanta, Projeto};
+        let mut p = Projeto::novo("Nicho");
+        p.transacao("Nicho", |tx| {
+            let ambiente = tx.inserir(Ambiente {
+                codigo: 0,
+                nome: "Cozinha".into(),
+                pe_direito: 2700.0,
+                ordem: 0,
+                nivel: None,
+                etiquetas: vec![],
+            });
+            let trechos = [
+                ((0.0, 0.0), (largura, 0.0), LadoReferencia::Esquerdo),
+                ((0.0, 0.0), (0.0, 2500.0), LadoReferencia::Direito),
+                ((largura, 0.0), (largura, 2500.0), LadoReferencia::Esquerdo),
+            ];
+            for (a, b, lado) in trechos {
+                tx.inserir(Parede {
+                    ambiente,
+                    inicio: PontoPlanta::novo(a.0, a.1),
+                    fim: PontoPlanta::novo(b.0, b.1),
+                    espessura: 150.0,
+                    altura: 2700.0,
+                    lado_referencia: lado,
+                    fase: Fase::Existente,
+                    etiquetas: vec![],
+                });
+            }
+            Ok(())
+        })
+        .unwrap();
+        Sessao::com_projeto(p)
+    }
+
+    /// "Cego" já ativo não faz passo de desfazer vazio (menor 2 da revisão).
+    #[test]
+    fn botao_de_canto_ja_no_valor_nao_faz_passo_vazio() {
+        let (mut s, m, c) = com_balcao_em_l();
+        let passos = s.historico().passos_desfazer();
+        let p = montar(&s, &c, m).unwrap();
+        clicar(&mut s, &c, m, &p, botao_do_canto(&p, "Cego"));
+        assert_eq!(s.historico().passos_desfazer(), passos);
+    }
+
+    /// Um balcão em L no ambiente com as paredes da sala (o encaixe está disponível).
+    fn com_balcao_em_l() -> (Sessao, Id<Movel>, CatalogoDaEmpresa) {
+        let mut s = Sessao::nova();
+        let c = catalogo();
+        let m = s
+            .inserir_movel_de_partida(&pedido_de(PontoDePartida::BalcaoEmL), &c)
+            .unwrap();
+        (s, m, c)
+    }
+
+    fn pedido_de(partida: PontoDePartida) -> PedidoDeInsercao {
+        let mut p = pedido();
+        p.partida = partida;
+        p
     }
 }

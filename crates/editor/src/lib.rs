@@ -41,6 +41,7 @@ pub mod camera;
 pub mod configuracao;
 pub mod correr;
 pub mod edicao_movel;
+pub mod encaixe;
 pub mod exemplo;
 pub mod fita;
 pub mod gaveteiro;

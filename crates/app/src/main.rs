@@ -19,6 +19,8 @@
 
 mod abertura_gpu;
 mod arquivo_ui;
+#[cfg(test)]
+mod capturas_canto_teste;
 mod carimbo_disco;
 mod catalogo_ui;
 mod configuracao_disco;
@@ -1773,10 +1775,79 @@ fn main() {
         sincronizar(&app, &mut e);
         focar_aba(&app, &e);
     }
+    // Só em compilações de teste: `AXIORDOS_TESTE_CANTO=l|u` põe o balcão em L (ou o roupeiro em U)
+    // encaixado no canto de cima à esquerda da obra, com o móvel selecionado e o painel aberto.
+    #[cfg(debug_assertions)]
+    if let Ok(modo) = std::env::var("AXIORDOS_TESTE_CANTO") {
+        let mut e = estado.borrow_mut();
+        gancho_canto(&mut e, &modo);
+        sincronizar(&app, &mut e);
+        focar_aba(&app, &e);
+    }
     app.run().expect("Falha ao executar a janela");
     // O X da janela já encerrou o projeto; isto cobre as outras formas de a janela sumir.
     let _ = estado.borrow_mut().projeto.encerrar(false);
     drop(tique);
+}
+
+/// Só em compilações de teste: `gancho_canto(e, "l")` põe um balcão em L e `"u"` um roupeiro em U
+/// no canto de cima à direita da obra (NE, o de maior `x + y`), e a câmera da vista 3D gira para o
+/// azimute 315 (olho em −x, −y), para ver as duas frentes do móvel. Fica encaixado e selecionado
+/// (o painel dele abre à direita). O canto NE é o que não tem a porta da cozinha na frente.
+#[cfg(debug_assertions)]
+fn gancho_canto(e: &mut Estado, modo: &str) {
+    let partida = match modo {
+        "l" => editor::PontoDePartida::BalcaoEmL,
+        "u" => editor::PontoDePartida::RoupeiroEmU,
+        _ => return,
+    };
+    let Some(i) = editor::PontoDePartida::TODOS
+        .iter()
+        .position(|p| *p == partida)
+    else {
+        return;
+    };
+    e.insercao.abrir(e.catalogo.catalogo());
+    e.insercao.escolher_partida(i);
+    let Ok(pedido) = e.insercao.pedido() else {
+        return;
+    };
+    let Ok(movel) = e
+        .projeto
+        .sessao
+        .inserir_movel_de_partida(&pedido, e.catalogo.catalogo())
+    else {
+        return;
+    };
+    e.insercao.fechar();
+    let canto = e
+        .projeto
+        .sessao
+        .encaixes_no_canto(movel)
+        .into_iter()
+        .max_by(|a, b| (a.ponto[0] + a.ponto[1]).total_cmp(&(b.ponto[0] + b.ponto[1])));
+    if let Some(c) = canto {
+        let _ = e
+            .projeto
+            .sessao
+            .encaixar_no_canto(movel, c.parede_do_fundo, c.parede_do_lado);
+    }
+    // Olho em −x, −y: as frentes (que olham para −y e −x neste canto) viram para a câmera.
+    e.projeto.sessao.definir_azimute_da_camera(315.0);
+    let porta = e
+        .projeto
+        .sessao
+        .projeto()
+        .chapas_do_movel(movel)
+        .find(|(_, c)| c.papel == modelo::Papel::Porta)
+        .map(|(id, _)| id);
+    // O móvel fica selecionado (não a porta): selecionar a porta e dar Esc sai da chapa e deixa o
+    // móvel, e o painel do móvel abre à direita (CANTO e POSIÇÃO). Não se entra na elevação, para a
+    // planta e a vista 3D ficarem à vista na captura.
+    if let Some(porta) = porta {
+        e.projeto.sessao.selecionar_chapa(movel, porta);
+        e.projeto.sessao.tecla_esc();
+    }
 }
 
 /// Quem recebe o teclado agora (ver `teclado.rs`).

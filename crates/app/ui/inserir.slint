@@ -22,12 +22,19 @@ export global InserirUi {
     // A largura sugerida pela fita (já sem a folga de encaixe) e a folga descontada, em mm.
     in property <string> referencia;
     in property <string> referencia-folga;
+    // "Largura A" nos pontos em L e U; nos retos, só "Largura".
+    in property <string> rotulo-largura: "Largura";
+    // Quantos trechos o ponto tem: com mais de um aparecem as larguras B (e a C, no U).
+    in property <int> trechos: 1;
+    // Os textos dos trechos B e C: no global, para o botão lê-los mesmo com o campo fora da linha.
+    in-out property <string> largura-b-texto;
+    in-out property <string> largura-c-texto;
 
     callback abrir-tela();
     callback escolher-partida(int);
     callback ciclar(int, int);
     callback nome-editado(string);
-    callback confirmar(string, string, string);
+    callback confirmar(string, string, string, string, string);
     callback cancelar();
 }
 
@@ -166,7 +173,9 @@ export component TelaInserir inherits Dialogo {
                 wrap: word-wrap;
             }
             RotuloGrupo { text: "PONTO DE PARTIDA"; font-size: 11px; }
-            for linha in 2: HorizontalLayout {
+            // 3 linhas de 4 = os 12 pontos de `PontoDePartida::TODOS` (com 2 linhas, os 4 últimos,
+            // entre eles o L e o U, ficavam fora da tela).
+            for linha in 3: HorizontalLayout {
                 spacing: 8px;
                 for coluna in 4: Botao {
                     property <int> indice: linha * 4 + coluna;
@@ -207,9 +216,17 @@ export component TelaInserir inherits Dialogo {
             RotuloGrupo { text: "MEDIDAS EM MM (OPCIONAIS)"; font-size: 11px; }
             HorizontalLayout {
                 spacing: 8px;
-                largura := EntradaDimensao { rotulo: "Largura"; }
+                largura := EntradaDimensao { rotulo: InserirUi.rotulo-largura; }
                 altura := EntradaDimensao { rotulo: InserirUi.rotulo-altura; }
                 profundidade := EntradaDimensao { rotulo: "Profundidade"; }
+            }
+            // As larguras dos trechos B e C: só nos pontos em L e U. Com `if` o campo sai da
+            // linha (um `visible: false` ainda ocuparia o lugar); no L, o espaço do C fica vazio.
+            if InserirUi.trechos > 1 : HorizontalLayout {
+                spacing: 8px;
+                EntradaDimensao { rotulo: "Largura B"; valor <=> InserirUi.largura-b-texto; }
+                if InserirUi.trechos > 2 : EntradaDimensao { rotulo: "Largura C"; valor <=> InserirUi.largura-c-texto; }
+                if InserirUi.trechos == 2 : Rectangle { horizontal-stretch: 2; }
             }
             if InserirUi.referencia != "": Botao {
                 texto: "Usar a fita menos " + InserirUi.referencia-folga + " mm de folga: largura " + InserirUi.referencia + " mm";
@@ -248,7 +265,7 @@ export component TelaInserir inherits Dialogo {
                     texto: "Inserir móvel";
                     ativo: true;
                     habilitado: !InserirUi.sem-chapas;
-                    clicado => { InserirUi.confirmar(largura.valor, altura.valor, profundidade.valor); }
+                    clicado => { InserirUi.confirmar(largura.valor, altura.valor, profundidade.valor, InserirUi.largura-b-texto, InserirUi.largura-c-texto); }
                 }
             }
         }

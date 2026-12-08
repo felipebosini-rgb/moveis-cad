@@ -2094,3 +2094,18 @@ fn regua_de_canto_do_padrao_fora_de_0_a_300_e_recusada() {
         );
     }
 }
+
+#[test]
+fn reforco_de_canto_do_padrao_fora_de_0_a_300_e_recusada() {
+    // O reforço do padrão tem a mesma faixa da régua do canto (0 a 300 mm); os limites passam.
+    for valor in [-5.0, 350.0] {
+        let e = recusa(|tx| alterar_receita(tx, |r| r.padrao.reforco_de_canto = mm(valor)));
+        assert!(
+            matches!(&e, Erro::ForaDaFaixa { campo, .. } if campo == "receita.padrao.reforco_de_canto"),
+            "{e}"
+        );
+    }
+    for valor in [0.0, 300.0] {
+        let _ = aceita(|tx| alterar_receita(tx, |r| r.padrao.reforco_de_canto = mm(valor)));
+    }
+}

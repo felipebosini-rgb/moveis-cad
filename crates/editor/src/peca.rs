@@ -340,6 +340,7 @@ pub fn papel_e_da_estrutura(p: &Papel) -> bool {
         p,
         Papel::LateralEsquerda
             | Papel::LateralDireita
+            | Papel::ReforcoDeCanto
             | Papel::Divisoria
             | Papel::Base
             | Papel::Tampo
@@ -356,6 +357,7 @@ pub fn nome_da_peca(chave: &Chave, trechos: usize) -> String {
         chave.papel,
         Papel::LateralEsquerda
             | Papel::LateralDireita
+            | Papel::ReforcoDeCanto
             | Papel::Base
             | Papel::Tampo
             | Papel::TravessaFrontal
@@ -454,7 +456,10 @@ impl CalculadoDoMovel {
                 continue;
             };
             let caixa = no_espaco.caixa();
-            if matches!(chave.papel, Papel::LateralEsquerda | Papel::LateralDireita) {
+            if matches!(
+                chave.papel,
+                Papel::LateralEsquerda | Papel::LateralDireita | Papel::ReforcoDeCanto
+            ) {
                 let (frente, fundo) = caixa.faixa(Eixo::Y);
                 planos
                     .entry(chave.trecho)

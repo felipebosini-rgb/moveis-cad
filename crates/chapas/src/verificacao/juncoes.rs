@@ -55,6 +55,7 @@ fn e_estrutural(papel: &Papel) -> bool {
         papel,
         Papel::LateralEsquerda
             | Papel::LateralDireita
+            | Papel::ReforcoDeCanto
             | Papel::Base
             | Papel::Tampo
             | Papel::TravessaFrontal

@@ -98,7 +98,8 @@ fn exigencia(trecho: &Trecho, regra: &RegraFita, papel: &Papel) -> Option<Bordas
         | Papel::TravessaTraseira
         | Papel::Divisoria
         | Papel::PrateleiraFixa
-        | Papel::PrateleiraRegulavel => Some(regra.caixa),
+        | Papel::PrateleiraRegulavel
+        | Papel::ReforcoDeCanto => Some(regra.caixa),
         _ => None,
     }
 }

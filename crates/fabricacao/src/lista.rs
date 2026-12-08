@@ -204,6 +204,10 @@ pub(crate) fn agrupar(pecas: &[PecaFabricacao], agrupar: bool) -> Vec<Grupo<'_>>
             }
         }
     }
+    // Os trechos do grupo em ordem (S6b), qualquer que seja a peça que abriu o grupo.
+    for g in &mut grupos {
+        g.trechos.sort_unstable();
+    }
     grupos
 }
 
@@ -321,27 +325,23 @@ fn trecho_da_peca(p: &PecaFabricacao) -> Option<u8> {
 }
 
 /// O nome da linha de um grupo (S6). Com peças de um trecho só, ou de nome dado pelo usuário, é o
-/// nome da primeira peça, como sempre. Com peças de trechos diferentes, o nome sem a letra do
-/// trecho seguido das letras de todos os trechos do grupo, em ordem e sem repetir ("Prateleira
-/// regulável A, B").
+/// nome da primeira peça, como sempre. Com peças de trechos diferentes e sem nome dado, é o nome
+/// do papel seguido das letras de todos os trechos do grupo, em ordem e sem repetir ("Prateleira
+/// regulável A, B"). O nome do papel vem da chave, e não de cortar a letra de `nome`.
 fn nome_do_grupo(g: &Grupo<'_>) -> String {
     let p = g.primeira;
-    let Some(sufixo) =
-        trecho_da_peca(p).map(|t| format!(" {}", modelo::nome_do_trecho(usize::from(t))))
-    else {
+    let Some(chave) = p.chave.as_ref() else {
         return p.nome.clone();
     };
-    match p.nome.strip_suffix(&sufixo) {
-        Some(base) if g.trechos.len() > 1 => {
-            let letras: Vec<String> = g
-                .trechos
-                .iter()
-                .map(|t| modelo::nome_do_trecho(usize::from(*t)))
-                .collect();
-            format!("{base} {}", letras.join(", "))
-        }
-        _ => p.nome.clone(),
+    if g.trechos.len() <= 1 || p.nome_do_usuario {
+        return p.nome.clone();
     }
+    let letras: Vec<String> = g
+        .trechos
+        .iter()
+        .map(|t| modelo::nome_do_trecho(usize::from(*t)))
+        .collect();
+    format!("{} {}", chave.papel.descricao(), letras.join(", "))
 }
 
 fn celula_de_peca(
@@ -559,21 +559,29 @@ mod testes {
         assert_eq!(formatar_medida(Medida::ZERO, fixo(1, ',', false)), "0,0");
     }
 
-    /// S6b: um grupo de peças iguais de trechos diferentes leva as letras de todos os trechos,
-    /// em ordem; um grupo de um trecho só segue como antes.
-    #[test]
-    fn grupo_de_trechos_diferentes_leva_as_letras_de_todos() {
+    /// As peças de dois trechos (um de cada), iguais e do `papel` dado. `ordem` diz de que trecho
+    /// é cada uma, na ordem em que entram no projeto (e, portanto, na lista); `nome_da_primeira` é
+    /// o nome dado pela pessoa à primeira, se houver.
+    fn pecas_de_dois_trechos(
+        papel: modelo::Papel,
+        ordem: [u8; 2],
+        nome_da_primeira: Option<&str>,
+    ) -> Vec<PecaFabricacao> {
         use crate::peca::pecas_do_projeto;
         use crate::perfil::perfis_de_fabrica;
         use crate::testes_comuns::cena;
 
         let mut c = cena();
-        for (trecho, indice) in [(0u8, 1u16), (1, 2)] {
+        for (k, (trecho, indice)) in ordem.into_iter().zip([1u16, 2]).enumerate() {
             let mut p = c.chapa(indice, 300.0, 200.0, 18.0, modelo::Fitas::default());
-            p.nome = None;
-            p.papel = modelo::Papel::Base;
+            p.nome = if k == 0 {
+                nome_da_primeira.map(str::to_owned)
+            } else {
+                None
+            };
+            p.papel = papel.clone();
             p.origem = modelo::Origem::Gerada {
-                chave: modelo::Chave::no_trecho(trecho, 1, modelo::Papel::Base, indice),
+                chave: modelo::Chave::no_trecho(trecho, 1, papel.clone(), indice),
             };
             c.inserir(p);
         }
@@ -596,13 +604,54 @@ mod testes {
                 })
             })
             .unwrap();
-        let pecas = pecas_do_projeto(&c.projeto, &perfis_de_fabrica().remove(2));
+        pecas_do_projeto(&c.projeto, &perfis_de_fabrica().remove(2))
+    }
+
+    /// Nome do grupo de duas bases iguais, uma de cada trecho (ver `pecas_de_dois_trechos`).
+    fn nome_do_grupo_de_duas_bases(ordem: [u8; 2], nome_da_primeira: Option<&str>) -> String {
+        let pecas = pecas_de_dois_trechos(modelo::Papel::Base, ordem, nome_da_primeira);
         let grupos = agrupar(&pecas, true);
         let grupo = grupos
             .iter()
             .find(|g| g.quantidade == 2)
             .expect("as duas bases fazem um grupo");
-        assert_eq!(nome_do_grupo(grupo), "Base A, B");
+        nome_do_grupo(grupo)
+    }
+
+    /// S6b: um grupo de peças iguais de trechos diferentes leva as letras de todos os trechos,
+    /// em ordem; um grupo de um trecho só segue como antes.
+    #[test]
+    fn grupo_de_trechos_diferentes_leva_as_letras_de_todos() {
+        assert_eq!(nome_do_grupo_de_duas_bases([0, 1], None), "Base A, B");
+    }
+
+    /// S6b: a letra vem em ordem mesmo quando a peça do trecho B abre o grupo.
+    #[test]
+    fn letras_do_grupo_saem_em_ordem_mesmo_com_o_b_primeiro() {
+        assert_eq!(nome_do_grupo_de_duas_bases([1, 0], None), "Base A, B");
+    }
+
+    /// S6b: nome dado pela pessoa não ganha letra e não é cortado, mesmo que termine como uma
+    /// letra de trecho ("Base A").
+    #[test]
+    fn nome_dado_pelo_usuario_nao_e_cortado_nem_ganha_letra() {
+        assert_eq!(
+            nome_do_grupo_de_duas_bases([0, 1], Some("Base A")),
+            "Base A"
+        );
+        assert_eq!(
+            nome_do_grupo_de_duas_bases([1, 0], Some("Prateleira B")),
+            "Prateleira B"
+        );
+    }
+
+    /// A régua de cada trecho que para leva a letra dele na lista de corte: "Régua de ajuste B".
+    #[test]
+    fn regua_de_ajuste_leva_a_letra_do_trecho_na_lista() {
+        let pecas = pecas_de_dois_trechos(modelo::Papel::Regua, [1, 0], None);
+        let mut nomes: Vec<&str> = pecas.iter().map(|p| p.nome.as_str()).collect();
+        nomes.sort_unstable();
+        assert_eq!(nomes, ["Régua de ajuste A", "Régua de ajuste B"]);
     }
 
     #[test]

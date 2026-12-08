@@ -61,6 +61,7 @@ fn peca(numero: &str, nome: &str) -> PecaFabricacao {
         nome_ambiente: "Cozinha".into(),
         nome_movel: "Balcão".into(),
         nome: nome.into(),
+        nome_do_usuario: false,
         chave: None,
         material: id(4),
         espessura: mm(18.0),

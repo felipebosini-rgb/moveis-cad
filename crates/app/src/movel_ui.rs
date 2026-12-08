@@ -10,7 +10,7 @@
 //! lista do painel, então o Slint nunca monta uma edição.
 
 use catalogo::CatalogoDaEmpresa;
-use editor::movel::{ConteudoDoVao, LinhaDeFrente, LinhaDeVao};
+use editor::movel::{ConteudoDoVao, LinhaDeFrente, LinhaDeVao, prefixo_do_trecho};
 use editor::{
     AlteracaoDeFrente, EdicaoDoMovel, PapelDaFita, PapelDoMaterial, ParametrosDoMovel, Sessao,
     ler_medida,
@@ -495,7 +495,12 @@ pub fn montar(sessao: &Sessao, catalogo: &CatalogoDaEmpresa, movel: Id<Movel>) -
         let mut linhas = Vec::new();
         let cobertos = vaos_cobertos(&p);
         for v in &p.vaos {
-            linhas.extend(linhas_do_vao(&mut c, v, cobertos.contains(&v.no)));
+            linhas.extend(linhas_do_vao(
+                &mut c,
+                v,
+                cobertos.contains(&v.no),
+                p.trechos,
+            ));
         }
         secoes.push(SecaoDoPainel {
             titulo: "VÃOS".into(),
@@ -507,7 +512,7 @@ pub fn montar(sessao: &Sessao, catalogo: &CatalogoDaEmpresa, movel: Id<Movel>) -
     {
         let mut linhas = Vec::new();
         for f in &p.frentes {
-            linhas.extend(linhas_da_frente(&mut c, f));
+            linhas.extend(linhas_da_frente(&mut c, f, p.trechos));
         }
         if linhas.is_empty() {
             linhas.push(LinhaDoPainel {
@@ -568,12 +573,19 @@ fn vaos_cobertos(p: &ParametrosDoMovel) -> std::collections::HashSet<u32> {
     cobertos
 }
 
-fn linhas_do_vao(c: &mut Construtor, v: &LinhaDeVao, coberto: bool) -> Vec<LinhaDoPainel> {
+/// As linhas de um vão. Com mais de um trecho, o título começa pela letra do trecho ("B · Vão 3").
+fn linhas_do_vao(
+    c: &mut Construtor,
+    v: &LinhaDeVao,
+    coberto: bool,
+    trechos: usize,
+) -> Vec<LinhaDoPainel> {
     let nivel = v.nivel as i32;
+    let prefixo = prefixo_do_trecho(v.trecho, trechos);
     let titulo = if v.nivel == 0 {
-        format!("Vão {} (inteiro)", v.no)
+        format!("{prefixo}Vão {} (inteiro)", v.no)
     } else {
-        format!("Vão {}", v.no)
+        format!("{prefixo}Vão {}", v.no)
     };
     match &v.conteudo {
         ConteudoDoVao::Dividido { sentido, partes } => {
@@ -693,10 +705,12 @@ fn linhas_do_vao(c: &mut Construtor, v: &LinhaDeVao, coberto: bool) -> Vec<Linha
     }
 }
 
-fn linhas_da_frente(c: &mut Construtor, f: &LinhaDeFrente) -> Vec<LinhaDoPainel> {
+/// As linhas de uma frente. Com mais de um trecho, o título começa pela letra do trecho.
+fn linhas_da_frente(c: &mut Construtor, f: &LinhaDeFrente, trechos: usize) -> Vec<LinhaDoPainel> {
+    let prefixo = prefixo_do_trecho(f.trecho, trechos);
     let titulo = match f.folhas {
         Some(n) => format!(
-            "Frente {}: {}, {n} folhas",
+            "{prefixo}Frente {}: {}, {n} folhas",
             f.no,
             if f.por_fora {
                 "Correr por fora"
@@ -704,7 +718,7 @@ fn linhas_da_frente(c: &mut Construtor, f: &LinhaDeFrente) -> Vec<LinhaDoPainel>
                 "Correr"
             }
         ),
-        None => format!("Frente {}: {}", f.no, nome_do_tipo(f.tipo)),
+        None => format!("{prefixo}Frente {}: {}", f.no, nome_do_tipo(f.tipo)),
     };
     let vaos = f
         .cobre
@@ -2010,6 +2024,39 @@ mod testes {
                 .flat_map(|s| &s.linhas)
                 .any(|l| l.botoes.iter().any(|b| b.texto == "Portas…"))
         );
+    }
+
+    #[test]
+    fn titulo_de_vao_e_de_frente_comeca_pela_letra_do_trecho_so_com_mais_de_um() {
+        fn titulos(p: &Painel, secao: &str) -> Vec<String> {
+            p.secoes
+                .iter()
+                .filter(|s| s.titulo == secao)
+                .flat_map(|s| s.linhas.iter().map(|l| l.titulo.clone()))
+                .collect()
+        }
+        let c = catalogo();
+        let mut s = Sessao::nova();
+        let mut ped = pedido();
+        ped.partida = PontoDePartida::BalcaoEmL;
+        let m = s.inserir_movel_de_partida(&ped, &c).unwrap();
+        let p = montar(&s, &c, m).unwrap();
+        let vaos = titulos(&p, "VÃOS");
+        assert!(vaos.iter().any(|t| t.starts_with("A · Vão ")), "{vaos:?}");
+        assert!(vaos.iter().any(|t| t.starts_with("B · Vão ")), "{vaos:?}");
+        let frentes = titulos(&p, "FRENTES");
+        assert!(
+            frentes.iter().any(|t| t.starts_with("B · Frente ")),
+            "{frentes:?}"
+        );
+
+        // Com um trecho só, os títulos são os de sempre.
+        let mut s = Sessao::nova();
+        let m = s.inserir_movel_de_partida(&pedido(), &c).unwrap();
+        let p = montar(&s, &c, m).unwrap();
+        for t in titulos(&p, "VÃOS").iter().chain(&titulos(&p, "FRENTES")) {
+            assert!(!t.contains(" · "), "{t}");
+        }
     }
 
     #[test]

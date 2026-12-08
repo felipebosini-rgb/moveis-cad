@@ -46,13 +46,14 @@ pub struct PadraoConstrutivo {
     /// Régua de ajuste dos cantos em L e U (F2b): a folga entre a frente do trecho que passa e o
     /// trecho que para. Os pontos de partida em L e U a põem em [`Canto::regua`](crate::Canto),
     /// e os cantos já gravados não mudam. Proposta de 50 mm, a conferir pelo Felipe. Um arquivo
-    /// anterior a este campo abre com o valor inicial.
+    /// anterior a este campo abre com [`REGUA_DE_CANTO_SEM_CAMPO`], que é congelada e não é o
+    /// valor de fábrica (esse muda sem mudar o que o arquivo antigo lê).
     ///
-    /// Não se grava enquanto for o inicial: a impressão dos avisos aceitos serializa o padrão
-    /// do móvel, e o arquivo de quem não usa L ou U tem de sair como antes.
+    /// Não se grava enquanto for [`REGUA_DE_CANTO_SEM_CAMPO`]: a impressão dos avisos aceitos
+    /// serializa o padrão do móvel, e o arquivo de quem não usa L ou U tem de sair como antes.
     #[serde(
-        default = "regua_de_canto_inicial",
-        skip_serializing_if = "regua_de_canto_e_inicial"
+        default = "regua_de_canto_sem_campo",
+        skip_serializing_if = "regua_de_canto_e_sem_campo"
     )]
     pub regua_de_canto: Medida,
     /// Folgas das portas de correr (folhas e interior recuado). Ausente no JSON, ou igual aos
@@ -66,15 +67,27 @@ fn folga_de_encaixe_inicial() -> Medida {
     Medida::de_decimos(50)
 }
 
-/// O valor inicial da régua de canto: 50 mm (proposta, a conferir pelo Felipe).
+/// O valor de quem não gravou o campo `regua_de_canto` (arquivo anterior à régua): 50 mm.
+/// **Congelado: nunca mudar.** Um arquivo sem o campo tem de continuar abrindo com 50 mm, mesmo
+/// quando o valor de fábrica da empresa ([`regua_de_canto_inicial`]) mudar. Também é o valor
+/// que não se grava.
+const REGUA_DE_CANTO_SEM_CAMPO: Medida = Medida::de_decimos(500);
+
+/// O valor de fábrica da régua de canto, o do `Default`: 50 mm (proposta, a conferir pelo
+/// Felipe). Pode mudar; quem não gravou o campo continua com [`REGUA_DE_CANTO_SEM_CAMPO`].
 fn regua_de_canto_inicial() -> Medida {
     Medida::de_decimos(500)
 }
 
+/// O valor lido quando o JSON não tem o campo.
+fn regua_de_canto_sem_campo() -> Medida {
+    REGUA_DE_CANTO_SEM_CAMPO
+}
+
 // O serde pede `&T`.
 #[allow(clippy::trivially_copy_pass_by_ref)]
-fn regua_de_canto_e_inicial(regua: &Medida) -> bool {
-    *regua == regua_de_canto_inicial()
+fn regua_de_canto_e_sem_campo(regua: &Medida) -> bool {
+    *regua == REGUA_DE_CANTO_SEM_CAMPO
 }
 
 impl Default for PadraoConstrutivo {
@@ -451,6 +464,17 @@ impl Default for ConstrucaoGaveta {
 #[cfg(test)]
 mod testes {
     use super::*;
+
+    #[test]
+    fn regua_sem_campo_e_congelada_em_50_mm_e_separada_do_valor_de_fabrica() {
+        assert_eq!(REGUA_DE_CANTO_SEM_CAMPO, Medida::de_mm(50.0).unwrap());
+        assert_eq!(regua_de_canto_sem_campo(), Medida::de_mm(50.0).unwrap());
+        // O `Default` usa o de fábrica (que pode mudar), e o campo ausente lê a constante.
+        assert_eq!(
+            PadraoConstrutivo::default().regua_de_canto,
+            regua_de_canto_inicial()
+        );
+    }
 
     #[test]
     fn limites_de_espessura_tem_padrao_de_3_a_40_mm() {

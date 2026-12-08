@@ -14,8 +14,8 @@ use chapas::{
     recalcular_movel,
 };
 use modelo::{
-    Alvo, Ambiente, BordasComFita, Canto, Chapa, Chave, Conteudo, Frente, Fundo, Id, ItemFerragem,
-    Lado, LadoPorta, Material, Medida, Movel, Mudanca, Papel, Parte, Passa, Receita, Registro,
+    Alvo, Ambiente, Canto, Chapa, Chave, Conteudo, Frente, Fundo, Id, ItemFerragem, Lado,
+    LadoPorta, Material, Medida, Movel, Mudanca, Papel, Parte, Passa, Receita, Registro,
     RegraFuracao, Sentido, Sobreposicao, Tamanho, TipoDeCanto, TipoFrente, Transformacao, Trecho,
     Vao,
 };
@@ -216,16 +216,20 @@ impl Montagem<'_> {
     }
 }
 
-/// As larguras das partes cegas (`d_S + e_fr_S`) de cada lado do trecho `indice`: quando um canto
-/// que o trecho passa encosta de um lado, a parte cega desse lado tem a profundidade do trecho
-/// que para mais a espessura da frente dele, em mm livres.
+/// As larguras livres das partes cegas de cada lado do trecho `indice`: quando um canto que o
+/// trecho passa encosta de um lado, a parte cega desse lado cobre a profundidade do trecho que
+/// para mais a espessura da frente dele (`d_S + e_fr_S`, medida até a face da divisória que a
+/// fecha). A divisória tira a espessura da caixa desse total, e fica rente à linha das portas
+/// do trecho que para (F2b-1 §2.1, M1): sem o vão de 18 mm entre a régua e a porta. A conta é a
+/// mesma com régua 0: a porta do trecho que para também ocupa a faixa `e_fr` diante do trecho
+/// que passa, então a parte cega é a mesma (não há móvel gravado com estes pontos de partida).
 fn cegas_do_trecho(
     cantos: &[Canto],
     indice: usize,
     profundidade: Medida,
     espessura_frente: Medida,
+    espessura_caixa: Medida,
 ) -> (Option<Medida>, Option<Medida>) {
-    let largura = profundidade + espessura_frente;
     let (mut esq, mut dir) = (None, None);
     for (i, c) in cantos.iter().enumerate() {
         let passa = match c.passa {
@@ -235,9 +239,10 @@ fn cegas_do_trecho(
         if passa != indice {
             continue;
         }
+        let livre = profundidade + espessura_frente - espessura_caixa;
         match c.virada {
-            Lado::Esquerda => esq = Some(largura),
-            Lado::Direita => dir = Some(largura),
+            Lado::Esquerda => esq = Some(livre),
+            Lado::Direita => dir = Some(livre),
         }
     }
     (esq, dir)
@@ -255,10 +260,6 @@ fn receita_de_canto(
 ) -> Receita {
     let mut padrao = molde.padrao.clone();
     padrao.regua_de_canto = d.regua;
-    // Com a regra da frente só, a base de um trecho girado (o B de um L) tem a borda de frente em
-    // outra direção que a do móvel, e a verificação acusa a fita que falta. Todas as bordas da
-    // caixa levam fita nos pontos em L e U (ajuste da receita, F2b-1 §4; a verificação fica).
-    padrao.fita.caixa = BordasComFita::Todas;
     let mut montagem = Montagem {
         molde,
         f,
@@ -270,7 +271,13 @@ fn receita_de_canto(
     };
     let mut trechos = Vec::new();
     for (i, largura) in dims.larguras.iter().enumerate() {
-        let (esq, dir) = cegas_do_trecho(&cantos, i, dims.profundidade, d.espessura_frente);
+        let (esq, dir) = cegas_do_trecho(
+            &cantos,
+            i,
+            dims.profundidade,
+            d.espessura_frente,
+            d.espessura_caixa,
+        );
         trechos.push(montagem.trecho(*largura, esq, dir));
     }
     Receita {
@@ -300,7 +307,7 @@ fn balcao_em_l(m: &MateriaisPartida, f: &FerragensPartida, d: &DadosDoPonto) -> 
     )
 }
 
-/// Roupeiro em L (F2b, proposta): A 1800 passa, B 1200 para do lado direito de A; 4 prateleiras e
+/// Roupeiro em L (F2b, proposta): A 1600 passa, B 1000 para do lado direito de A; 4 prateleiras e
 /// par de portas em cada parte. Tampo inteiro e pés, como a torre.
 fn roupeiro_em_l(m: &MateriaisPartida, f: &FerragensPartida, d: &DadosDoPonto) -> Receita {
     let [largura_a, altura, profundidade] = d.medidas;
@@ -308,8 +315,10 @@ fn roupeiro_em_l(m: &MateriaisPartida, f: &FerragensPartida, d: &DadosDoPonto) -
         &torre(m, f),
         &Dimensoes {
             // A é 1600 e não 1800 do spec: com 1800 o vão livre da prateleira do meio (1126 mm)
-            // passa do máximo de 1000 mm para chapa de 18 mm (aviso PrateleiraComVaoGrande).
-            larguras: vec![largura_a.unwrap_or(mm(1600.0)), mm(1200.0)],
+            // passa do máximo de 1000 mm para chapa de 18 mm (aviso PrateleiraComVaoGrande). B é
+            // 1000 e não 1200: a prateleira do B (girado) tem o vão de 1200 - 38 mm (1162 mm),
+            // acima do máximo, e a verificação (CH011) mede esse vão no eixo do trecho.
+            larguras: vec![largura_a.unwrap_or(mm(1600.0)), mm(1000.0)],
             altura: altura.unwrap_or(mm(2200.0)),
             profundidade: profundidade.unwrap_or(mm(600.0)),
         },
@@ -320,7 +329,7 @@ fn roupeiro_em_l(m: &MateriaisPartida, f: &FerragensPartida, d: &DadosDoPonto) -
     )
 }
 
-/// Roupeiro em U (F2b, proposta): A 1200 para na ponta esquerda de B, C 1200 na direita; B 2000
+/// Roupeiro em U (F2b, proposta): A 1000 para na ponta esquerda de B, C 1000 na direita; B 1800
 /// passa nos dois cantos, com uma parte cega em cada ponta e o meio com as portas.
 fn roupeiro_em_u(m: &MateriaisPartida, f: &FerragensPartida, d: &DadosDoPonto) -> Receita {
     let [largura_a, altura, profundidade] = d.medidas;
@@ -329,7 +338,9 @@ fn roupeiro_em_u(m: &MateriaisPartida, f: &FerragensPartida, d: &DadosDoPonto) -
         &Dimensoes {
             // B é 1800 e não 2000 do spec: o fundo do B (1778 mm) cabe na chapa de 1850 mm; com
             // 2000 o fundo (1978 mm) não cabe e o motor acusa pendência (F2b-1 §4 pede sem pendência).
-            larguras: vec![largura_a.unwrap_or(mm(1200.0)), mm(1800.0), mm(1200.0)],
+            // A e C são 1000 e não 1200: a prateleira deles (1200 - 38 mm) passa do máximo de
+            // 1000 mm para chapa de 18 mm (CH011, no eixo de cada trecho).
+            larguras: vec![largura_a.unwrap_or(mm(1000.0)), mm(1800.0), mm(1000.0)],
             altura: altura.unwrap_or(mm(2200.0)),
             profundidade: profundidade.unwrap_or(mm(600.0)),
         },

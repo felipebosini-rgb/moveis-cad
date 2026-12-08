@@ -272,6 +272,10 @@ fn cruzamento(a: P, b: P, c: P, d: P) -> Option<f64> {
 /// É exato para retângulos alinhados: divide o plano pelas coordenadas dos cantos e marca as
 /// células cobertas; o contorno são as arestas entre célula coberta e não coberta. Os retângulos
 /// que só se encostam (como o trecho que passa e o que para) formam uma só figura.
+///
+/// Limite: duas células que se tocam só por um canto têm duas arestas saindo do mesmo vértice, e
+/// o mapa de arestas guarda só uma delas. Os L e os U não têm esse caso (o recorte deles é por
+/// lado), mas quem usar com outras formas tem de cuidar disso antes.
 pub(crate) fn contorno_da_uniao_retangular(retangulos: &[[f64; 4]]) -> Vec<Vec<P>> {
     let mut xs: Vec<f64> = retangulos.iter().flat_map(|r| [r[0], r[2]]).collect();
     let mut ys: Vec<f64> = retangulos.iter().flat_map(|r| [r[1], r[3]]).collect();
@@ -510,6 +514,72 @@ mod testes {
 
     fn quadrado(x: f64, y: f64, l: f64) -> Poligono {
         Poligono::novo(vec![(x, y), (x + l, y), (x + l, y + l), (x, y + l)]).unwrap()
+    }
+
+    #[test]
+    fn contorno_de_um_retangulo_sao_seus_quatro_cantos_anti_horarios() {
+        assert_eq!(
+            contorno_da_uniao_retangular(&[[0.0, 0.0, 2.0, 1.0]]),
+            vec![vec![(0.0, 0.0), (2.0, 0.0), (2.0, 1.0), (0.0, 1.0)]]
+        );
+        assert!(contorno_da_uniao_retangular(&[]).is_empty());
+    }
+
+    #[test]
+    fn contorno_junta_retangulos_que_se_encostam_e_tira_os_colineares() {
+        // Lado a lado: a aresta comum some e o retângulo sai com 4 vértices.
+        assert_eq!(
+            contorno_da_uniao_retangular(&[[0.0, 0.0, 1.0, 1.0], [1.0, 0.0, 2.0, 1.0]]),
+            vec![vec![(0.0, 0.0), (2.0, 0.0), (2.0, 1.0), (0.0, 1.0)]]
+        );
+        // Um em cima do outro, com o mesmo X: também um retângulo só.
+        assert_eq!(
+            contorno_da_uniao_retangular(&[[0.0, 0.0, 1.0, 1.0], [0.0, 1.0, 1.0, 2.0]]),
+            vec![vec![(0.0, 0.0), (1.0, 0.0), (1.0, 2.0), (0.0, 2.0)]]
+        );
+    }
+
+    #[test]
+    fn contorno_de_um_l_tem_seis_vertices_em_ordem() {
+        assert_eq!(
+            contorno_da_uniao_retangular(&[[0.0, 0.0, 2.0, 1.0], [0.0, 1.0, 1.0, 3.0]]),
+            vec![vec![
+                (0.0, 0.0),
+                (2.0, 0.0),
+                (2.0, 1.0),
+                (1.0, 1.0),
+                (1.0, 3.0),
+                (0.0, 3.0),
+            ]]
+        );
+    }
+
+    #[test]
+    fn contorno_de_retangulos_sobrepostos_corta_o_que_fica_dentro() {
+        assert_eq!(
+            contorno_da_uniao_retangular(&[[0.0, 0.0, 2.0, 2.0], [1.0, 1.0, 3.0, 3.0]]),
+            vec![vec![
+                (0.0, 0.0),
+                (2.0, 0.0),
+                (2.0, 1.0),
+                (3.0, 1.0),
+                (3.0, 3.0),
+                (1.0, 3.0),
+                (1.0, 2.0),
+                (0.0, 2.0),
+            ]]
+        );
+    }
+
+    #[test]
+    fn contorno_de_retangulos_separados_sao_dois_laços() {
+        assert_eq!(
+            contorno_da_uniao_retangular(&[[2.0, 2.0, 3.0, 3.0], [0.0, 0.0, 1.0, 1.0]]),
+            vec![
+                vec![(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)],
+                vec![(2.0, 2.0), (3.0, 2.0), (3.0, 3.0), (2.0, 3.0)],
+            ]
+        );
     }
 
     #[test]

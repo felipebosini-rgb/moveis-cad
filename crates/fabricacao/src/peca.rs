@@ -133,6 +133,9 @@ pub struct PecaFabricacao {
     pub nome_ambiente: String,
     pub nome_movel: String,
     pub nome: String,
+    /// Se o nome é o que a pessoa deu à peça (`Chapa::nome`). Quem não deu leva a letra do
+    /// trecho, e a lista de corte monta o nome do grupo a partir do papel (não de `nome`).
+    pub nome_do_usuario: bool,
     pub chave: Option<Chave>,
     pub material: Id<Material>,
     pub espessura: Medida,
@@ -314,6 +317,7 @@ pub fn pecas_do_projeto(projeto: &Projeto, perfil: &Perfil) -> Vec<PecaFabricaca
                 numero_na_peca: chapa.numero,
                 nome_ambiente: ambiente.nome.clone(),
                 nome_movel: movel.nome.clone(),
+                nome_do_usuario: chapa.nome.is_some(),
                 nome: match chapa.chave() {
                     Some(chave) if varios_trechos && chapa.nome.is_none() => format!(
                         "{} {}",

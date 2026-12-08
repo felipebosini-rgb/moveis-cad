@@ -343,6 +343,114 @@ fn planta_do_l_e_do_u_tem_o_contorno_de_6_e_8_vertices_e_o_de_um_trecho_segue_ig
     }
 }
 
+/// O contorno da planta do móvel (camada do móvel), como vértices (x, y) em mm, na ordem da
+/// polilinha. Um só laço por móvel nestes pontos.
+fn contorno_na_planta(partida: PontoDePartida) -> Vec<(f64, f64)> {
+    use cad2d::vistas::{Escopo, ParametrosVista, camadas, gerar_planta};
+    use modelo::Forma2D;
+    let mut s = Sessao::nova();
+    let c = catalogo();
+    let m = s.inserir_movel_de_partida(&pedido(partida), &c).unwrap();
+    let amb = s.projeto().obter(m).unwrap().ambiente;
+    let v = gerar_planta(
+        s.projeto(),
+        Escopo::Ambiente(amb),
+        &ParametrosVista::default(),
+    );
+    let mut laços: Vec<Vec<(f64, f64)>> = v
+        .documento
+        .modelo
+        .iter()
+        .filter(|e| e.comuns.camada == camadas::MOVEL)
+        .filter_map(|e| match &e.forma {
+            Forma2D::Polilinha(pl) => Some(pl.vertices.iter().map(|p| (p.x, p.y)).collect()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(laços.len(), 1, "{partida:?}: um laço só");
+    laços.remove(0)
+}
+
+#[test]
+fn planta_do_l_e_do_u_tem_os_vertices_do_contorno() {
+    // L: A (1500) passa por cima e B (1000) para à direita dele, com a frente de cada um em
+    // Y = −18 (a frente de A) e em X = 922 (a de B, que começa na régua).
+    assert_eq!(
+        contorno_na_planta(PontoDePartida::BalcaoEmL),
+        vec![
+            (0.0, -18.0),
+            (922.0, -18.0),
+            (922.0, -1050.0),
+            (1500.0, -1050.0),
+            (1500.0, 560.0),
+            (0.0, 560.0),
+        ]
+    );
+    // U: B (1800) passa; A e C (1000 cada) saem para −Y nas duas pontas, e o recorte entre eles
+    // vai de X = 618 a X = 1182 (a frente de A em 618, a de C em 1182).
+    assert_eq!(
+        contorno_na_planta(PontoDePartida::RoupeiroEmU),
+        vec![
+            (0.0, -1050.0),
+            (618.0, -1050.0),
+            (618.0, -18.0),
+            (1182.0, -18.0),
+            (1182.0, -1050.0),
+            (1800.0, -1050.0),
+            (1800.0, 600.0),
+            (0.0, 600.0),
+        ]
+    );
+}
+
+#[test]
+fn desfazer_da_troca_de_canto_devolve_as_chapas_bit_a_bit_no_l_e_no_u() {
+    // As chapas com o id de cada uma: o desfazer tem de devolver exatamente estas.
+    fn chapas_com_id(s: &Sessao, m: Id<Movel>) -> Vec<(Id<modelo::Chapa>, modelo::Chapa)> {
+        s.projeto()
+            .chapas_do_movel(m)
+            .map(|(id, c)| (id, c.clone()))
+            .collect()
+    }
+    let casos = [
+        (
+            "L",
+            l_inserido(),
+            vec![canto(Lado::Esquerda, Passa::Primeiro, 50.0)],
+        ),
+        (
+            "U",
+            u_inserido(),
+            vec![
+                canto(Lado::Direita, Passa::Segundo, 50.0),
+                canto(Lado::Esquerda, Passa::Primeiro, 50.0),
+            ],
+        ),
+    ];
+    for (nome, (mut s, m, _c), novo) in casos {
+        let antes = chapas_com_id(&s, m);
+        s.editar_movel(m, EdicaoDoMovel::Cantos(novo)).unwrap();
+        assert_ne!(
+            chapas_com_id(&s, m),
+            antes,
+            "{nome}: a troca mexe nas chapas"
+        );
+        assert!(s.desfazer().is_some());
+        assert_eq!(
+            chapas_com_id(&s, m),
+            antes,
+            "{nome}: o desfazer devolve as chapas"
+        );
+        assert!(s.refazer().is_some());
+        assert!(s.desfazer().is_some());
+        assert_eq!(
+            chapas_com_id(&s, m),
+            antes,
+            "{nome}: e de novo, depois de refazer"
+        );
+    }
+}
+
 /// A prateleira regulável do trecho `trecho` (pela chave), com o id da chapa.
 fn prateleira_do_trecho(s: &Sessao, m: Id<Movel>, trecho: u8) -> Id<modelo::Chapa> {
     s.projeto()

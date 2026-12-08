@@ -3110,6 +3110,24 @@ fn roupeiro_em_u_divisorias_do_b_ficam_rente_as_reguas_de_a_e_c() {
     let m = s
         .inserir_movel_de_partida(&pedido(PontoDePartida::RoupeiroEmU), &c)
         .unwrap();
+    // O roupeiro em U nasce aberto (F2c-1), e aberto não tem régua. Este teste é do canto cego
+    // com régua 50: troca os cantos para cego antes de conferir.
+    let cego: Vec<modelo::Canto> = s
+        .projeto()
+        .obter(m)
+        .unwrap()
+        .receita
+        .as_ref()
+        .unwrap()
+        .cantos
+        .iter()
+        .map(|c| modelo::Canto {
+            tipo: modelo::TipoDeCanto::Cego,
+            ..*c
+        })
+        .collect();
+    s.editar_movel(m, editor::EdicaoDoMovel::Cantos(cego))
+        .unwrap();
     // Divisórias do B nas duas pontas, cada uma rente à régua do trecho de fora (A à esquerda,
     // C à direita): nenhuma fresta de 18 mm entre elas.
     let mut divisorias = faixas_em_x(&s, m, Papel::Divisoria, 1);

@@ -4,8 +4,8 @@
 use catalogo::CatalogoDaEmpresa;
 use editor::{EdicaoDoMovel, ErroEdicao, ModoSelecao, PedidoDeInsercao, PontoDePartida, Sessao};
 use modelo::{
-    Canto, Id, ItemFerragem, Lado, Material, Medida, Movel, Passa, RegraFuracao, TipoDeCanto,
-    TipoMaterial,
+    Base, Canto, Id, Item, ItemFerragem, Lado, Material, Medida, Movel, Parte, Passa, Projeto,
+    Receita, RegraFuracao, Sentido, Tamanho, Tampo, TipoDeCanto, TipoMaterial, Trecho, Vao,
 };
 
 fn canto(virada: Lado, passa: Passa, regua_mm: f64) -> Canto {
@@ -258,22 +258,29 @@ fn reguas_do_movel(s: &Sessao, m: Id<Movel>) -> Vec<modelo::Chapa> {
 #[test]
 fn ponto_em_l_e_u_leva_a_regua_do_padrao_da_empresa_e_a_peca() {
     // A régua de canto que o ponto põe é a do padrão da empresa (50 mm de fábrica): é o valor
-    // gravado em cada canto, e há uma peça de régua por canto (a do trecho que para).
-    for partida in [PontoDePartida::BalcaoEmL, PontoDePartida::RoupeiroEmU] {
+    // gravado em cada canto. No canto cego há uma peça de régua por canto (a do trecho que para);
+    // no canto aberto a régua vale 0 (F2c-1), não há peça, mas o valor 50 fica gravado. O balcão
+    // em L é cego e o roupeiro em U é aberto (F2c-1, seção 6).
+    for (partida, tipo) in [
+        (PontoDePartida::BalcaoEmL, TipoDeCanto::Cego),
+        (PontoDePartida::RoupeiroEmU, TipoDeCanto::Aberto),
+    ] {
         let mut s = Sessao::nova();
         let c = catalogo();
         let m = s.inserir_movel_de_partida(&pedido(partida), &c).unwrap();
         let cantos = cantos_de(&s, m);
         assert!(!cantos.is_empty(), "{partida:?}");
         for canto in &cantos {
+            assert_eq!(canto.tipo, tipo, "{partida:?}");
             assert_eq!(canto.regua, Medida::de_mm(50.0).unwrap(), "{partida:?}");
         }
         let reguas = reguas_do_movel(&s, m);
-        assert_eq!(
-            reguas.len(),
-            cantos.len(),
-            "{partida:?}: uma peça por canto"
-        );
+        let esperadas = if tipo == TipoDeCanto::Cego {
+            cantos.len()
+        } else {
+            0
+        };
+        assert_eq!(reguas.len(), esperadas, "{partida:?}: peças de régua");
         assert!(reguas.iter().all(|r| r.nome_exibido() == "Régua de ajuste"));
     }
 }
@@ -347,11 +354,16 @@ fn planta_do_l_e_do_u_tem_o_contorno_de_6_e_8_vertices_e_o_de_um_trecho_segue_ig
 /// O contorno da planta do móvel (camada do móvel), como vértices (x, y) em mm, na ordem da
 /// polilinha. Um só laço por móvel nestes pontos.
 fn contorno_na_planta(partida: PontoDePartida) -> Vec<(f64, f64)> {
-    use cad2d::vistas::{Escopo, ParametrosVista, camadas, gerar_planta};
-    use modelo::Forma2D;
     let mut s = Sessao::nova();
     let c = catalogo();
     let m = s.inserir_movel_de_partida(&pedido(partida), &c).unwrap();
+    contorno_do_movel(&s, m)
+}
+
+/// O contorno da planta de um móvel já inserido na sessão (ver `contorno_na_planta`).
+fn contorno_do_movel(s: &Sessao, m: Id<Movel>) -> Vec<(f64, f64)> {
+    use cad2d::vistas::{Escopo, ParametrosVista, camadas, gerar_planta};
+    use modelo::Forma2D;
     let amb = s.projeto().obter(m).unwrap().ambiente;
     let v = gerar_planta(
         s.projeto(),
@@ -368,7 +380,7 @@ fn contorno_na_planta(partida: PontoDePartida) -> Vec<(f64, f64)> {
             _ => None,
         })
         .collect();
-    assert_eq!(laços.len(), 1, "{partida:?}: um laço só");
+    assert_eq!(laços.len(), 1, "{m:?}: um laço só");
     laços.remove(0)
 }
 
@@ -387,21 +399,41 @@ fn planta_do_l_e_do_u_tem_os_vertices_do_contorno() {
             (0.0, 560.0),
         ]
     );
-    // U: B (1800) passa; A e C (1000 cada) saem para −Y nas duas pontas, e o recorte entre eles
+    // U aberto (F2c-1: régua 0, o recorte vai até −1000; com régua 50, como no cego de antes, iria a
+    // −1050): B (1800) passa; A e C (1000 cada) saem para −Y nas duas pontas, e o recorte entre eles
     // vai de X = 618 a X = 1182 (a frente de A em 618, a de C em 1182).
+    let aberto = contorno_na_planta(PontoDePartida::RoupeiroEmU);
     assert_eq!(
-        contorno_na_planta(PontoDePartida::RoupeiroEmU),
+        aberto,
         vec![
-            (0.0, -1050.0),
-            (618.0, -1050.0),
+            (0.0, -1000.0),
+            (618.0, -1000.0),
             (618.0, -18.0),
             (1182.0, -18.0),
-            (1182.0, -1050.0),
-            (1800.0, -1050.0),
+            (1182.0, -1000.0),
+            (1800.0, -1000.0),
             (1800.0, 600.0),
             (0.0, 600.0),
         ]
     );
+    // Seção 5 do F2c-1: o mesmo contorno que o cego com régua 0.
+    let mut s = Sessao::nova();
+    let c = catalogo();
+    let mut padrao = s.padrao_da_empresa().clone();
+    padrao.regua_de_canto = Medida::ZERO;
+    s.definir_padrao_da_empresa(padrao);
+    let m = s
+        .inserir_movel_de_partida(&pedido(PontoDePartida::RoupeiroEmU), &c)
+        .unwrap();
+    let cego: Vec<Canto> = cantos_de(&s, m)
+        .into_iter()
+        .map(|c| Canto {
+            tipo: TipoDeCanto::Cego,
+            ..c
+        })
+        .collect();
+    s.editar_movel(m, EdicaoDoMovel::Cantos(cego)).unwrap();
+    assert_eq!(contorno_do_movel(&s, m), aberto, "cego com régua 0");
 }
 
 #[test]
@@ -788,4 +820,558 @@ fn pendencias_do_motor(s: &mut Sessao, m: Id<Movel>) -> Vec<String> {
         .iter()
         .map(ToString::to_string)
         .collect()
+}
+
+// ---------- canto aberto (F2c-1, seções 4 e 5): planta e faixa de trecho sem as prateleiras ----------
+
+fn mm_medida(v: f64) -> Medida {
+    Medida::de_mm(v).unwrap()
+}
+
+fn livre(no: u32, itens: Vec<Item>) -> Vao {
+    Vao {
+        no,
+        conteudo: modelo::Conteudo::Livre(itens),
+    }
+}
+
+fn dividido(no: u32, partes: Vec<(Tamanho, Vao)>) -> Vao {
+    Vao {
+        no,
+        conteudo: modelo::Conteudo::Dividido {
+            sentido: Sentido::Vertical,
+            partes: partes
+                .into_iter()
+                .map(|(tamanho, vao)| Parte::nova(tamanho, vao))
+                .collect(),
+        },
+    }
+}
+
+fn prateleiras(no: u32, quantidade: u8) -> Item {
+    Item::PrateleirasRegulaveis {
+        no,
+        quantidade,
+        recuo: mm_medida(20.0),
+    }
+}
+
+/// Um trecho do exemplo: a caixa e a raiz de vãos, sobre o trecho do balcão em L da partida (o
+/// padrão e as peças dele), sem frentes.
+fn trecho_do_exemplo(
+    molde: &Trecho,
+    largura: f64,
+    altura: f64,
+    profundidade: f64,
+    raiz: Vao,
+) -> Trecho {
+    let mut t = molde.clone();
+    t.caixa.largura = mm_medida(largura);
+    t.caixa.altura = mm_medida(altura);
+    t.caixa.profundidade = mm_medida(profundidade);
+    t.caixa.base = Base::Chao;
+    t.caixa.tampo = Tampo::Inteiro;
+    t.interior = raiz;
+    t.frentes = Vec::new();
+    t
+}
+
+fn canto_aberto(virada: Lado, passa: Passa) -> Canto {
+    Canto {
+        virada,
+        passa,
+        tipo: TipoDeCanto::Aberto,
+        regua: Medida::ZERO,
+    }
+}
+
+fn canto_cego_sem_regua(virada: Lado, passa: Passa) -> Canto {
+    Canto {
+        tipo: TipoDeCanto::Cego,
+        ..canto_aberto(virada, passa)
+    }
+}
+
+/// O L do exemplo 3.4 (A passa com 600 livres e 4 prateleiras; B para com 400 livres no canto e 4
+/// prateleiras na outra parte), com o canto dado.
+fn l_do_exemplo(molde: &Receita, canto: Canto) -> Receita {
+    let t = &molde.trechos[0];
+    let a = trecho_do_exemplo(
+        t,
+        1600.0,
+        2200.0,
+        600.0,
+        dividido(
+            10,
+            vec![
+                (Tamanho::Proporcao(1), livre(11, vec![])),
+                (
+                    Tamanho::Fixo(mm_medida(600.0)),
+                    livre(12, vec![prateleiras(13, 4)]),
+                ),
+            ],
+        ),
+    );
+    let b = trecho_do_exemplo(
+        t,
+        1000.0,
+        2200.0,
+        600.0,
+        dividido(
+            20,
+            vec![
+                (Tamanho::Fixo(mm_medida(400.0)), livre(21, vec![])),
+                (Tamanho::Proporcao(1), livre(22, vec![prateleiras(23, 4)])),
+            ],
+        ),
+    );
+    Receita {
+        trechos: vec![a, b],
+        cantos: vec![canto],
+        proximo_no: 1000,
+        ..molde.clone()
+    }
+}
+
+/// O U do exemplo 3.5 (B passa com as prateleiras nas duas pontas e o vão do meio livre; A e C
+/// param), com os dois cantos dados.
+fn u_do_exemplo(molde: &Receita, c0: Canto, c1: Canto) -> Receita {
+    let t = &molde.trechos[0];
+    let a = trecho_do_exemplo(
+        t,
+        1000.0,
+        2200.0,
+        600.0,
+        dividido(
+            30,
+            vec![
+                (Tamanho::Proporcao(1), livre(31, vec![])),
+                (Tamanho::Fixo(mm_medida(400.0)), livre(32, vec![])),
+            ],
+        ),
+    );
+    let b = trecho_do_exemplo(
+        t,
+        1800.0,
+        2200.0,
+        600.0,
+        dividido(
+            40,
+            vec![
+                (
+                    Tamanho::Fixo(mm_medida(600.0)),
+                    livre(41, vec![prateleiras(42, 4)]),
+                ),
+                (Tamanho::Proporcao(1), livre(43, vec![])),
+                (
+                    Tamanho::Fixo(mm_medida(600.0)),
+                    livre(44, vec![prateleiras(45, 4)]),
+                ),
+            ],
+        ),
+    );
+    let c = trecho_do_exemplo(
+        t,
+        1000.0,
+        2200.0,
+        600.0,
+        dividido(
+            50,
+            vec![
+                (Tamanho::Fixo(mm_medida(400.0)), livre(51, vec![])),
+                (Tamanho::Proporcao(1), livre(52, vec![])),
+            ],
+        ),
+    );
+    Receita {
+        trechos: vec![a, b, c],
+        cantos: vec![c0, c1],
+        proximo_no: 1000,
+        ..molde.clone()
+    }
+}
+
+/// O projeto com um móvel de receita dada (a receita monta-se sobre o balcão em L da partida),
+/// com as chapas geradas pelo motor. Devolve o projeto e o móvel.
+fn projeto_com_receita(monta: impl FnOnce(&Receita) -> Receita) -> (Projeto, Id<Movel>) {
+    let mut s = Sessao::nova();
+    let c = catalogo();
+    let m = s
+        .inserir_movel_de_partida(&pedido(PontoDePartida::BalcaoEmL), &c)
+        .unwrap();
+    let molde = receita_de(&s, m);
+    let nova = monta(&molde);
+    let mut p: Projeto = s.projeto().clone();
+    p.transacao("receita do exemplo", |tx| {
+        tx.alterar(m, |mv: &mut Movel| mv.receita = Some(nova.clone()))
+            .map(drop)
+    })
+    .unwrap();
+    let mut ids = chapas::IdsSequenciais::novo(0x7000_0000);
+    chapas::recalcular_movel(&mut p, m, &mut ids).unwrap();
+    (p, m)
+}
+
+/// O contorno da planta do móvel (camada do móvel), em micrômetros inteiros, na ordem da polilinha.
+/// Um só laço por móvel.
+fn contorno_do_projeto(p: &Projeto, m: Id<Movel>) -> Vec<(i64, i64)> {
+    use cad2d::vistas::{Escopo, ParametrosVista, camadas, gerar_planta};
+    use modelo::Forma2D;
+    let amb = p.obter(m).unwrap().ambiente;
+    let v = gerar_planta(p, Escopo::Ambiente(amb), &ParametrosVista::default());
+    let mut laços: Vec<Vec<(i64, i64)>> = v
+        .documento
+        .modelo
+        .iter()
+        .filter(|e| e.comuns.camada == camadas::MOVEL)
+        .filter_map(|e| match &e.forma {
+            Forma2D::Polilinha(pl) => Some(
+                pl.vertices
+                    .iter()
+                    .map(|q| ((q.x * 1000.0).round() as i64, (q.y * 1000.0).round() as i64))
+                    .collect(),
+            ),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(laços.len(), 1, "um laço só");
+    laços.remove(0)
+}
+
+#[test]
+fn planta_do_l_aberto_tem_seis_vertices_e_o_do_l_cego_com_regua_zero_segue_igual() {
+    let (aberto, m) =
+        projeto_com_receita(|r| l_do_exemplo(r, canto_aberto(Lado::Direita, Passa::Primeiro)));
+    let (cego, m_cego) = projeto_com_receita(|r| {
+        l_do_exemplo(r, canto_cego_sem_regua(Lado::Direita, Passa::Primeiro))
+    });
+    let contorno = contorno_do_projeto(&aberto, m);
+    assert_eq!(contorno.len(), 6, "{contorno:?}");
+    assert_eq!(contorno, contorno_do_projeto(&cego, m_cego));
+}
+
+#[test]
+fn planta_do_u_aberto_tem_oito_vertices_e_o_do_u_cego_com_regua_zero_segue_igual() {
+    let (aberto, m) = projeto_com_receita(|r| {
+        u_do_exemplo(
+            r,
+            canto_aberto(Lado::Esquerda, Passa::Segundo),
+            canto_aberto(Lado::Direita, Passa::Primeiro),
+        )
+    });
+    let (cego, m_cego) = projeto_com_receita(|r| {
+        u_do_exemplo(
+            r,
+            canto_cego_sem_regua(Lado::Esquerda, Passa::Segundo),
+            canto_cego_sem_regua(Lado::Direita, Passa::Primeiro),
+        )
+    });
+    let contorno = contorno_do_projeto(&aberto, m);
+    assert_eq!(contorno.len(), 8, "{contorno:?}");
+    assert_eq!(contorno, contorno_do_projeto(&cego, m_cego));
+}
+
+#[test]
+fn faixa_do_trecho_que_passa_no_l_aberto_e_a_mesma_do_l_cego() {
+    // A prateleira de canto (peça de A) entra no vão de B e sai da faixa de A: a faixa de A no
+    // encaixe é a do cego, sem o avanço de 417 mm para a frente.
+    let faixas = |canto: Canto| {
+        let (p, m) = projeto_com_receita(|r| l_do_exemplo(r, canto));
+        let s = Sessao::com_projeto(p);
+        let caixa = s.caixa_do_encaixe(m).expect("caixa do encaixe");
+        let trecho = |letra: &str| {
+            let t = caixa
+                .trechos
+                .iter()
+                .find(|t| t.letra == letra)
+                .unwrap_or_else(|| panic!("sem o trecho {letra}"));
+            (t.x, t.y)
+        };
+        (trecho("A"), trecho("B"))
+    };
+    let aberto = faixas(canto_aberto(Lado::Direita, Passa::Primeiro));
+    let cego = faixas(canto_cego_sem_regua(Lado::Direita, Passa::Primeiro));
+    assert_eq!(aberto.0, cego.0, "faixa de A (o que passa)");
+    assert_eq!(aberto.1, cego.1, "faixa de B (o que para)");
+    // E A tem o tamanho dela: 1600 × 600, sem a prateleira de canto.
+    assert_eq!(aberto.0.0, (0.0, 1600.0));
+    assert_eq!(aberto.0.1, (0.0, 600.0));
+}
+
+// ------------------------------------------ canto aberto nos pontos e na sessão (F2c-1, seção 6)
+
+/// Os cantos da receita com o tipo dado (o resto igual).
+fn com_tipo(cantos: &[Canto], tipo: TipoDeCanto) -> Vec<Canto> {
+    cantos.iter().map(|c| Canto { tipo, ..*c }).collect()
+}
+
+/// Põe o tipo de todos os cantos do móvel, como uma edição só (um passo de desfazer).
+fn pousar_canto(s: &mut Sessao, m: Id<Movel>, tipo: TipoDeCanto) {
+    let novos = com_tipo(&cantos_de(s, m), tipo);
+    s.editar_movel(m, EdicaoDoMovel::Cantos(novos)).unwrap();
+}
+
+fn roupeiro_em_l_inserido() -> (Sessao, Id<Movel>, CatalogoDaEmpresa) {
+    let mut s = Sessao::nova();
+    let c = catalogo();
+    let m = s
+        .inserir_movel_de_partida(&pedido(PontoDePartida::RoupeiroEmL), &c)
+        .unwrap();
+    (s, m, c)
+}
+
+/// As prateleiras (regulável ou fixa) do trecho com recorte: as que o canto aberto virou de
+/// prateleira de canto (seção 3.3 do motor).
+fn prateleiras_com_recorte(s: &Sessao, m: Id<Movel>, trecho: u8) -> Vec<Id<modelo::Chapa>> {
+    s.projeto()
+        .chapas_do_movel(m)
+        .filter(|(_, c)| {
+            c.chave().is_some_and(|k| k.trecho == trecho)
+                && matches!(
+                    c.papel,
+                    modelo::Papel::PrateleiraRegulavel | modelo::Papel::PrateleiraFixa
+                )
+                && c.usinagens
+                    .iter()
+                    .any(|u| matches!(u, modelo::Usinagem::Recorte { .. }))
+        })
+        .map(|(id, _)| id)
+        .collect()
+}
+
+/// Os trechos que têm reforço de canto (a peça do trecho que para).
+fn trechos_com_reforco(s: &Sessao, m: Id<Movel>) -> Vec<u8> {
+    let mut v: Vec<u8> = s
+        .projeto()
+        .chapas_do_movel(m)
+        .filter(|(_, c)| c.papel == modelo::Papel::ReforcoDeCanto)
+        .filter_map(|(_, c)| c.chave().map(|k| k.trecho))
+        .collect();
+    v.sort_unstable();
+    v
+}
+
+/// Tira os `Id(...)` de um texto de depuração: a geração dá id novo às ferragens aplicadas e às
+/// chapas que voltam, e isso não é conteúdo.
+fn sem_ids(texto: &str) -> String {
+    let mut out = String::new();
+    let mut resto = texto;
+    while let Some(i) = resto.find("Id(") {
+        out.push_str(&resto[..i]);
+        resto = match resto[i..].find(')') {
+            Some(f) => &resto[i + f + 1..],
+            None => "",
+        };
+        out.push_str("Id");
+    }
+    out.push_str(resto);
+    out
+}
+
+/// As chapas do móvel por chave, com o conteúdo sem id e sem número. O número da peça não é
+/// reaproveitado (ver `Chapa::numero`): a lateral que o canto aberto tira e o cego devolve sai com
+/// número novo, e isso é a regra, não um efeito do canto.
+fn chapas_por_chave(s: &Sessao, m: Id<Movel>) -> Vec<(String, String)> {
+    let mut v: Vec<(String, String)> = s
+        .projeto()
+        .chapas_do_movel(m)
+        .map(|(_, c)| {
+            let c = modelo::Chapa {
+                numero: 0,
+                ..c.clone()
+            };
+            (format!("{:?}", c.chave()), sem_ids(&format!("{c:?}")))
+        })
+        .collect();
+    v.sort();
+    v
+}
+
+#[test]
+fn cego_aberto_cego_no_l_e_no_u_e_o_desfazer_volta_as_chapas_bit_a_bit() {
+    for (nome, (mut s, m, _c)) in [("L", roupeiro_em_l_inserido()), ("U", u_inserido())] {
+        // Os roupeiros nascem abertos: a foto de fábrica é a de antes do primeiro passo.
+        let fabrica = chapas_de(&s, m);
+        pousar_canto(&mut s, m, TipoDeCanto::Cego);
+        let cego = chapas_de(&s, m);
+        let cego_por_chave = chapas_por_chave(&s, m);
+        pousar_canto(&mut s, m, TipoDeCanto::Aberto);
+        let aberto = chapas_de(&s, m);
+        assert_ne!(aberto, cego, "{nome}: o aberto muda as chapas");
+        pousar_canto(&mut s, m, TipoDeCanto::Cego);
+        assert_eq!(
+            chapas_por_chave(&s, m),
+            cego_por_chave,
+            "{nome}: cego → aberto → cego"
+        );
+        // Desfazer, três passos: volta ao aberto, depois ao cego, depois à fábrica. Aqui vale o
+        // bit a bit, com ids e números.
+        assert!(s.desfazer().is_some());
+        assert_eq!(chapas_de(&s, m), aberto, "{nome}: desfazer 1");
+        assert!(s.desfazer().is_some());
+        assert_eq!(chapas_de(&s, m), cego, "{nome}: desfazer 2");
+        assert!(s.desfazer().is_some());
+        assert_eq!(chapas_de(&s, m), fabrica, "{nome}: desfazer 3");
+    }
+}
+
+#[test]
+fn balcao_em_l_cego_para_aberto_sai_fechado_com_pendencia_e_sem_erro() {
+    // O balcão continua cego de fábrica, mas o painel pode pôr o canto aberto. O tampo dele são
+    // travessas, e com elas o canto aberto não vale (a travessa de trás ficaria solta no canto):
+    // o motor pede o canto fechado, com a pendência, e a verificação não acusa erro (antes, dava
+    // CH020 e travava a exportação; F2c-1, revisão D1).
+    let (mut s, m, _c) = l_inserido();
+    pousar_canto(&mut s, m, TipoDeCanto::Aberto);
+    let pendencias = pendencias_do_motor(&mut s, m);
+    assert!(
+        pendencias
+            .iter()
+            .any(|p| p
+                .contains("canto aberto entre A e B: o trecho B tem travessas no lugar do tampo")),
+        "{pendencias:?}"
+    );
+    let erros: Vec<_> = achados_de(&s, m)
+        .into_iter()
+        .filter(|a| a.nivel == chapas::verificacao::Nivel::Erro)
+        .collect();
+    assert!(erros.is_empty(), "{erros:#?}");
+    // Cego de volta: sem pendência do canto.
+    pousar_canto(&mut s, m, TipoDeCanto::Cego);
+    let pendencias = pendencias_do_motor(&mut s, m);
+    assert!(pendencias.is_empty(), "{pendencias:?}");
+}
+
+#[test]
+fn ajuste_manual_na_prateleira_de_canto_do_trecho_que_passa_sobrevive_a_troca() {
+    let (mut s, m, _c) = roupeiro_em_l_inserido();
+    // A prateleira de canto de A (o que passa): a chave dela é a que o ajuste segue.
+    let id = prateleiras_com_recorte(&s, m, 0)[0];
+    let chave = s.projeto().obter(id).unwrap().chave().cloned().unwrap();
+    let madeirado = s
+        .projeto()
+        .materiais()
+        .iter()
+        .find(|(_, x)| x.nome == "MDF Madeirado 18")
+        .map(|(mid, _)| mid)
+        .unwrap();
+    s.selecionar_chapas(m, &[id], ModoSelecao::Substituir);
+    s.trocar_material_da_peca(madeirado).unwrap();
+    let material_da_chave = |s: &Sessao| {
+        s.projeto()
+            .chapas_do_movel(m)
+            .find(|(_, c)| c.chave() == Some(&chave))
+            .map(|(_, c)| c.material)
+    };
+    assert_eq!(material_da_chave(&s), Some(madeirado));
+    pousar_canto(&mut s, m, TipoDeCanto::Cego);
+    assert_eq!(material_da_chave(&s), Some(madeirado), "no cego");
+    pousar_canto(&mut s, m, TipoDeCanto::Aberto);
+    assert_eq!(material_da_chave(&s), Some(madeirado), "de volta ao aberto");
+    assert_eq!(prateleiras_com_recorte(&s, m, 0).len(), 4);
+}
+
+#[test]
+fn roupeiros_em_l_e_em_u_de_fabrica_nao_tem_pendencia_nem_achado() {
+    for (nome, (mut s, m, _c)) in [("L", roupeiro_em_l_inserido()), ("U", u_inserido())] {
+        let pendencias = pendencias_do_motor(&mut s, m);
+        assert!(pendencias.is_empty(), "{nome}: {pendencias:?}");
+        // A verificação inteira (o projeto só tem este móvel).
+        let achados: Vec<String> = chapas::verificar(s.projeto())
+            .iter()
+            .map(|a| format!("{:?} {:?}: {}", a.nivel, a.codigo, a.mensagem))
+            .collect();
+        assert!(achados.is_empty(), "{nome}: {achados:?}");
+    }
+}
+
+/// As medidas dos exemplos 1 e 2 da seção 3.4 e 3.5 do F2c-1 (o motor sai com elas): a prateleira
+/// de canto (comprimento, largura = yf + 417, posição), os recortes no sistema local e o reforço.
+#[test]
+fn prateleira_de_canto_e_reforco_saem_com_as_medidas_dos_exemplos_1_e_2() {
+    // Exemplo 1 (L, A 1600 passa, B 1000 para): a prateleira de canto de A em X 983, Y −417, com
+    // 598 de comprimento e 992,8 de largura (yf de A ≈ 575,8, mais 417 do vão do canto de B).
+    let (s, m, _c) = roupeiro_em_l_inserido();
+    for id in prateleiras_com_recorte(&s, m, 0) {
+        let c = s.projeto().obter(id).unwrap();
+        assert_mm(c.comprimento.mm(), 598.0, "L: comprimento");
+        assert_mm(c.largura.mm(), 992.8, "L: largura");
+        assert_mm(c.posicao.translacao[0], 983.0, "L: X");
+        assert_mm(c.posicao.translacao[1], -417.0, "L: Y");
+        let recortes = recortes_locais(c);
+        assert_eq!(recortes.len(), 2, "L: dois recortes");
+        assert_eq!(
+            recortes[0],
+            [(0.0, 0.0), (118.0, 0.0), (118.0, 437.0), (0.0, 437.0)]
+        );
+        assert_eq!(
+            recortes[1],
+            [(592.8, 0.0), (598.0, 0.0), (598.0, 437.0), (592.8, 437.0)]
+        );
+    }
+    let reforco = s
+        .projeto()
+        .chapas_do_movel(m)
+        .find(|(_, c)| c.papel == modelo::Papel::ReforcoDeCanto)
+        .map(|(_, c)| c.posicao.translacao)
+        .unwrap();
+    assert_mm(reforco[0], 1000.0, "L: reforço, X");
+    // Exemplo 2 (U, B 1800 passa; A 1000 para à esquerda): a prateleira de canto em X 19, com os
+    // recortes x ∈ [0, 5,2] e x ∈ [480, 598] (y de 0 a 437).
+    let (s, m, _c) = u_inserido();
+    let prateleira = prateleiras_com_recorte(&s, m, 1)
+        .into_iter()
+        .find(|id| {
+            s.projeto()
+                .obter(*id)
+                .is_some_and(|c| (c.posicao.translacao[0] - 19.0).abs() < 0.05)
+        })
+        .expect("a prateleira de canto de B na ponta esquerda");
+    let c = s.projeto().obter(prateleira).unwrap();
+    assert_mm(c.comprimento.mm(), 598.0, "U: comprimento");
+    assert_mm(c.posicao.translacao[1], -417.0, "U: Y");
+    let recortes = recortes_locais(c);
+    assert_eq!(recortes.len(), 2, "U: dois recortes");
+    assert_eq!(
+        recortes[0],
+        [(0.0, 0.0), (5.2, 0.0), (5.2, 437.0), (0.0, 437.0)]
+    );
+    assert_eq!(
+        recortes[1],
+        [(480.0, 0.0), (598.0, 0.0), (598.0, 437.0), (480.0, 437.0)]
+    );
+}
+
+/// Os contornos dos recortes da chapa, no sistema local (x, y) em mm, na ordem do contorno.
+fn recortes_locais(c: &modelo::Chapa) -> Vec<[(f64, f64); 4]> {
+    c.usinagens
+        .iter()
+        .filter_map(|u| match u {
+            modelo::Usinagem::Recorte { contorno, .. } => {
+                let v: Vec<(f64, f64)> = contorno.iter().map(|p| (p.x.mm(), p.y.mm())).collect();
+                <[(f64, f64); 4]>::try_from(v).ok()
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+fn assert_mm(obtido: f64, esperado: f64, qual: &str) {
+    assert!(
+        (obtido - esperado).abs() < 0.05,
+        "{qual}: obtido {obtido} mm, esperado {esperado} mm"
+    );
+}
+
+#[test]
+fn prateleiras_de_canto_saem_com_recorte_e_o_que_para_tem_o_reforco() {
+    // L: A (o que passa) tem as 4 prateleiras do canto com recorte; B (o que para) tem o reforço.
+    let (s, m, _c) = roupeiro_em_l_inserido();
+    assert_eq!(prateleiras_com_recorte(&s, m, 0).len(), 4);
+    assert_eq!(prateleiras_com_recorte(&s, m, 1).len(), 0);
+    assert_eq!(trechos_com_reforco(&s, m), vec![1]);
+    // U: B (o que passa) tem as prateleiras das duas partes de canto com recorte; A e C, o reforço.
+    let (s, m, _c) = u_inserido();
+    assert_eq!(prateleiras_com_recorte(&s, m, 1).len(), 8);
+    assert_eq!(trechos_com_reforco(&s, m), vec![0, 2]);
 }

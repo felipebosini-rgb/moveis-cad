@@ -36,6 +36,10 @@ pub enum Papel {
     /// Régua de ajuste: a chapa vertical que ocupa a folga de um canto cego (F2b). Fica depois
     /// de `PortaCorrer` e antes de `Outro` para não mudar a ordem (`Ord`) das chaves existentes.
     Regua,
+    /// Reforço de canto do trecho que para, no canto aberto (F2c): a peça que ocupa o lugar da
+    /// lateral da ponta de canto. É peça da caixa, como uma lateral. Fica depois de `Regua` e
+    /// antes de `Outro` para não mudar a ordem (`Ord`) das chaves existentes.
+    ReforcoDeCanto,
     /// Chapa manual com nome dado pelo usuário.
     Outro(String),
 }
@@ -66,6 +70,7 @@ impl Papel {
             Papel::Fechamento => "Fechamento",
             Papel::PortaCorrer => "Porta de correr",
             Papel::Regua => "Régua de ajuste",
+            Papel::ReforcoDeCanto => "Reforço de canto",
             Papel::Outro(nome) => nome,
         }
     }

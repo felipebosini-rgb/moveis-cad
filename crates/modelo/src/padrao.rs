@@ -56,6 +56,16 @@ pub struct PadraoConstrutivo {
         skip_serializing_if = "regua_de_canto_e_sem_campo"
     )]
     pub regua_de_canto: Medida,
+    /// Largura do reforço de canto (F2c): a peça que substitui a lateral da ponta de canto do
+    /// trecho que para, no canto aberto. Segue o mesmo padrão de [`regua_de_canto`](Self::regua_de_canto):
+    /// um arquivo anterior a este campo abre com [`REFORCO_DE_CANTO_SEM_CAMPO`] (congelada, não é
+    /// o valor de fábrica), e não se grava enquanto for esse valor. Valor de fábrica de 100 mm,
+    /// proposta a conferir pelo Felipe. Zero = sem reforço.
+    #[serde(
+        default = "reforco_de_canto_sem_campo",
+        skip_serializing_if = "reforco_de_canto_e_sem_campo"
+    )]
+    pub reforco_de_canto: Medida,
     /// Folgas das portas de correr (folhas e interior recuado). Ausente no JSON, ou igual aos
     /// valores iniciais, não é gravado: o arquivo de um móvel sem porta de correr é o de antes.
     #[serde(default, skip_serializing_if = "PadraoCorrer::e_inicial")]
@@ -82,6 +92,27 @@ fn regua_de_canto_inicial() -> Medida {
 /// O valor lido quando o JSON não tem o campo.
 fn regua_de_canto_sem_campo() -> Medida {
     REGUA_DE_CANTO_SEM_CAMPO
+}
+
+/// O valor de quem não gravou o campo `reforco_de_canto` (arquivo anterior ao F2c): 100 mm.
+/// **Congelado: nunca mudar.** Também é o valor que não se grava.
+const REFORCO_DE_CANTO_SEM_CAMPO: Medida = Medida::de_decimos(1000);
+
+/// O valor de fábrica do reforço de canto: 100 mm (proposta, a conferir pelo Felipe). Pode mudar;
+/// quem não gravou o campo continua com [`REFORCO_DE_CANTO_SEM_CAMPO`].
+fn reforco_de_canto_inicial() -> Medida {
+    Medida::de_decimos(1000)
+}
+
+/// O valor lido quando o JSON não tem o campo.
+fn reforco_de_canto_sem_campo() -> Medida {
+    REFORCO_DE_CANTO_SEM_CAMPO
+}
+
+// O serde pede `&T`.
+#[allow(clippy::trivially_copy_pass_by_ref)]
+fn reforco_de_canto_e_sem_campo(reforco: &Medida) -> bool {
+    *reforco == REFORCO_DE_CANTO_SEM_CAMPO
 }
 
 // O serde pede `&T`.
@@ -116,6 +147,7 @@ impl Default for PadraoConstrutivo {
             gaveta: ConstrucaoGaveta::default(),
             folga_de_encaixe: folga_de_encaixe_inicial(),
             regua_de_canto: regua_de_canto_inicial(),
+            reforco_de_canto: reforco_de_canto_inicial(),
             correr: PadraoCorrer::default(),
         }
     }

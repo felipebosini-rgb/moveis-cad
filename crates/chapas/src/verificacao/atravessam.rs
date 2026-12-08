@@ -2,11 +2,14 @@
 //!
 //! # Leituras escolhidas
 //!
-//! - Cada chapa vira a caixa envolvente alinhada aos eixos no espaço do móvel. Isso é exato
-//!   para rotações de 90°; **chapa girada em outro ângulo fica de fora** (a caixa envolvente
-//!   acusaria à toa).
-//! - Duas chapas se atravessam se a sobreposição passa de **0,05 mm nos três eixos**. Encostar
-//!   (sobreposição zero) ou sobrepor até 0,05 mm não é achado.
+//! - Cada chapa vira uma caixa alinhada aos eixos no espaço do móvel **por parte retangular**
+//!   (a chapa menos os recortes retangulares, ver `Chapa::partes_retangulares`). Assim a
+//!   prateleira de canto em L, com o recorte do vão do canto, não acusa a porta nem o reforço
+//!   de S, que ficam no recorte. Isso é exato para rotações de 90°; **chapa girada em outro
+//!   ângulo fica de fora** (a caixa envolvente acusaria à toa).
+//! - Duas chapas se atravessam se alguma caixa de uma atravessa alguma caixa da outra.
+//!   Sobreposição de **0,05 mm nos três eixos** ou menos (encostar, ou sobrepor até 0,05 mm)
+//!   não é achado.
 //! - **Fundo no rasgo é esperado.** Entre uma chapa de papel `Fundo` ou `FundoGaveta` e uma
 //!   chapa que tem rasgo da receita, a sobreposição não é achado quando a caixa comum às duas
 //!   cabe (com 0,05 mm de tolerância) no sólido de um rasgo dessa chapa de origem `Receita`
@@ -18,7 +21,7 @@
 use modelo::{Chapa, Id, OrigemUsinagem, Papel, RefObjeto, Usinagem};
 
 use super::achado::Codigo;
-use super::espaco::{CaixaNoMovel, TOLERANCIA_MM, caixa_da_chapa, um_de_mm};
+use super::espaco::{CaixaNoMovel, TOLERANCIA_MM, caixas_da_chapa, um_de_mm};
 use super::saida::{Ocorrencias, Saida};
 use super::sobreposicao::caixa_local;
 use super::texto::{mm_um, rotulo};
@@ -27,7 +30,8 @@ use super::vista::{Conferencia, Vista, chapa_com_medidas_validas};
 struct Peca<'a> {
     id: Id<Chapa>,
     chapa: &'a Chapa,
-    caixa: CaixaNoMovel,
+    /// Uma caixa por parte retangular da chapa (todas alinhadas, ou a chapa não entra).
+    caixas: Vec<CaixaNoMovel>,
     /// Os rasgos da receita ou manuais da chapa, como caixas no espaço do móvel (mm).
     rasgos: Vec<([f64; 3], [f64; 3])>,
 }
@@ -69,8 +73,8 @@ pub(super) fn conferir(_conf: &Conferencia<'_>, vista: &Vista<'_>, saida: &mut S
         .iter()
         .filter(|(_, c)| chapa_com_medidas_validas(c))
         .filter_map(|&(id, chapa)| {
-            let caixa = caixa_da_chapa(chapa)?;
-            if !caixa.alinhada {
+            let caixas = caixas_da_chapa(chapa)?;
+            if !caixas.iter().all(|c| c.alinhada) {
                 return None;
             }
             let rasgos = chapa
@@ -81,7 +85,7 @@ pub(super) fn conferir(_conf: &Conferencia<'_>, vista: &Vista<'_>, saida: &mut S
             Some(Peca {
                 id,
                 chapa,
-                caixa,
+                caixas,
                 rasgos,
             })
         })
@@ -90,14 +94,25 @@ pub(super) fn conferir(_conf: &Conferencia<'_>, vista: &Vista<'_>, saida: &mut S
     let mut ocorrencias = Ocorrencias::default();
     for (i, a) in pecas.iter().enumerate() {
         for b in pecas.iter().skip(i + 1) {
-            let Some((min, max, extensao)) = sobreposicao(a, b) else {
+            // A menor penetração entre as caixas que se atravessam (fora a regra do fundo no
+            // rasgo, que vale para o par de caixas).
+            let mut menor: Option<f64> = None;
+            for ca in &a.caixas {
+                for cb in &b.caixas {
+                    let Some((min, max, extensao)) = sobreposicao(ca, cb) else {
+                        continue;
+                    };
+                    let comum = (min, max);
+                    if fundo_no_rasgo(a, b, &comum) || fundo_no_rasgo(b, a, &comum) {
+                        continue;
+                    }
+                    let penetracao = extensao.iter().copied().fold(f64::INFINITY, f64::min);
+                    menor = Some(menor.map_or(penetracao, |m| m.min(penetracao)));
+                }
+            }
+            let Some(menor) = menor else {
                 continue;
             };
-            let comum = (min, max);
-            if fundo_no_rasgo(a, b, &comum) || fundo_no_rasgo(b, a, &comum) {
-                continue;
-            }
-            let menor = extensao.iter().copied().fold(f64::INFINITY, f64::min);
             ocorrencias.adicionar(
                 vec![RefObjeto::Chapa(a.id), RefObjeto::Chapa(b.id)],
                 format!(
@@ -117,15 +132,15 @@ pub(super) fn conferir(_conf: &Conferencia<'_>, vista: &Vista<'_>, saida: &mut S
     );
 }
 
-/// A sobreposição nos três eixos, se passa da tolerância em todos: a caixa comum (mínimo e
-/// máximo) e a extensão dela em cada eixo.
-fn sobreposicao(a: &Peca<'_>, b: &Peca<'_>) -> Option<([f64; 3], [f64; 3], [f64; 3])> {
+/// A sobreposição de duas caixas nos três eixos, se passa da tolerância em todos: a caixa
+/// comum (mínimo e máximo) e a extensão dela em cada eixo.
+fn sobreposicao(a: &CaixaNoMovel, b: &CaixaNoMovel) -> Option<([f64; 3], [f64; 3], [f64; 3])> {
     let mut min = [0.0; 3];
     let mut max = [0.0; 3];
     let mut s = [0.0; 3];
     for i in 0..3 {
-        let (a0, a1) = (*a.caixa.min.get(i)?, *a.caixa.max.get(i)?);
-        let (b0, b1) = (*b.caixa.min.get(i)?, *b.caixa.max.get(i)?);
+        let (a0, a1) = (*a.min.get(i)?, *a.max.get(i)?);
+        let (b0, b1) = (*b.min.get(i)?, *b.max.get(i)?);
         min[i] = a0.max(b0);
         max[i] = a1.min(b1);
         s[i] = max[i] - min[i];

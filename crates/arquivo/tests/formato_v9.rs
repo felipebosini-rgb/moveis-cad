@@ -1,6 +1,6 @@
 //! O exemplo da versão 9 do formato (cantos entre trechos: o U do móvel `0x78`, com o canto de
 //! cada trecho) é histórico: abre pelas conversões até a atual (9 → 10 por último) e avisa da
-//! primeira gravação. Um programa da versão 10 recusa um arquivo de versão 11.
+//! primeira gravação. Um programa da versão 11 recusa um arquivo de versão 12.
 //!
 //! O exemplo são as **entradas** do pacote, soltas em `tests/dados/v9/`, e o arquivo ZIP real
 //! `tests/dados/exemplo-v9.axarq` (gravado pelo programa de hoje e **nunca mais regravado**). O
@@ -87,7 +87,7 @@ fn exemplo_v9_abre_e_e_igual_ao_esperado() {
     assert_eq!(lido, esperado());
     assert_eq!(lido.manifesto.versao_formato, VERSAO_FORMATO);
 
-    // Regravar hoje (com a versão 10) é conferido no `formato_v10`: este exemplo nunca é regravado.
+    // Regravar hoje (com a versão 11) é conferido no `formato_v11`: este exemplo nunca é regravado.
 }
 
 #[test]
@@ -242,12 +242,12 @@ fn exemplo_v9_tem_o_que_a_versao_traz() {
 }
 
 #[test]
-fn versao_11_e_recusada_com_o_aviso_de_versao_mais_nova() {
+fn versao_12_e_recusada_com_o_aviso_de_versao_mais_nova() {
     let mut entradas = ler_pasta(&dados("v9"));
     for e in &mut entradas {
         if e.nome == "manifesto.json" {
             let mut m: serde_json::Value = serde_json::from_slice(&e.bytes).unwrap();
-            m["versao_formato"] = serde_json::json!(11);
+            m["versao_formato"] = serde_json::json!(12);
             e.bytes = serde_json::to_vec_pretty(&m).unwrap();
         }
     }
@@ -256,14 +256,14 @@ fn versao_11_e_recusada_com_o_aviso_de_versao_mais_nova() {
         matches!(
             erro,
             ErroPacote::VersaoMaisNova {
-                arquivo: 11,
-                programa: 10
+                arquivo: 12,
+                programa: 11
             }
         ),
         "{erro:?}"
     );
     assert!(
-        erro.to_string().contains("versão 11") && erro.to_string().contains("mais nova"),
+        erro.to_string().contains("versão 12") && erro.to_string().contains("mais nova"),
         "{erro}"
     );
 }

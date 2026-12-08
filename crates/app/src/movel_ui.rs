@@ -91,7 +91,7 @@ pub enum Acao {
     ReguaDoCanto {
         indice: usize,
     },
-    /// O canto aberto ainda não existe (F2c): o botão só explica.
+    /// Sem canto de parede para encaixar: o botão fica apagado e o clique só explica.
     CantoAberto,
     /// Encaixa o móvel no canto que é a identidade do encaixe: a parede do fundo e a do lado
     /// (não um índice, que muda com a posição do móvel).
@@ -151,11 +151,6 @@ struct Construtor {
 impl Construtor {
     fn botao(&mut self, texto: impl Into<String>, ativo: bool, acao: Acao) -> BotaoTela {
         self.botao_com(texto, ativo, true, acao)
-    }
-
-    /// Um botão desativado: aparece apagado e o clique não faz nada.
-    fn botao_inativo(&mut self, texto: impl Into<String>, acao: Acao) -> BotaoTela {
-        self.botao_com(texto, false, false, acao)
     }
 
     fn botao_com(
@@ -669,10 +664,12 @@ fn linhas_do_canto(c: &mut Construtor, p: &ParametrosDoMovel, k: usize) -> Vec<L
     } else {
         format!("passa {nome_do_que_passa}, o do meio")
     };
-    let detalhe = format!(
-        "cego · {quem_passa} · vira à {virada} · régua {} mm",
-        medida_em_mm(canto.regua)
-    );
+    // O detalhe diz o tipo de verdade. A régua só vale no cego: no aberto não aparece aqui.
+    let (tipo_do_canto, regua_do_canto) = match canto.tipo {
+        TipoDeCanto::Cego => ("cego", format!(" · régua {} mm", medida_em_mm(canto.regua))),
+        TipoDeCanto::Aberto => ("aberto", String::new()),
+    };
+    let detalhe = format!("{tipo_do_canto} · {quem_passa} · vira à {virada}{regua_do_canto}");
     let mut linhas = vec![LinhaDoPainel {
         titulo: format!("Canto {a}–{b}"),
         detalhe,
@@ -723,23 +720,25 @@ fn linhas_do_canto(c: &mut Construtor, p: &ParametrosDoMovel, k: usize) -> Vec<L
         }
         linhas.extend(Construtor::linhas("Quem passa", "", 1, botoes));
     }
-    let tipo = vec![
-        c.botao(
-            "Cego",
-            canto.tipo == TipoDeCanto::Cego,
-            Acao::Editar(EdicaoDoMovel::Cantos(todos.clone())),
-        ),
-        c.botao_inativo("Aberto", Acao::CantoAberto),
-    ];
-    linhas.extend(Construtor::linhas(
-        "Tipo",
-        "canto aberto vem no próximo passo",
-        1,
-        tipo,
-    ));
+    // Cada botão troca o tipo só deste canto (como a virada e quem passa).
+    let mut tipo = Vec::new();
+    for (tipo_novo, texto) in [(TipoDeCanto::Cego, "Cego"), (TipoDeCanto::Aberto, "Aberto")] {
+        let mut novo = todos.clone();
+        novo[k].tipo = tipo_novo;
+        tipo.push(c.botao(
+            texto,
+            canto.tipo == tipo_novo,
+            Acao::Editar(EdicaoDoMovel::Cantos(novo)),
+        ));
+    }
+    linhas.extend(Construtor::linhas("Tipo", "", 1, tipo));
+    let detalhe_da_regua = match canto.tipo {
+        TipoDeCanto::Cego => "mm, de 0 a 300 (0 = sem régua)",
+        TipoDeCanto::Aberto => "mm, de 0 a 300; no canto aberto não vale (volta com o cego)",
+    };
     linhas.push(c.campo(
         "Régua",
-        "mm, de 0 a 300 (0 = sem régua)",
+        detalhe_da_regua,
         1,
         medida_em_mm(canto.regua),
         Acao::ReguaDoCanto { indice: k },
@@ -1145,7 +1144,7 @@ fn executar_e_deixar_copias(
         | Acao::AlturaFrenteGaveta { .. }
         | Acao::ReguaDoCanto { .. } => return Err("Informe o valor no campo.".into()),
         Acao::CantoAberto => {
-            return Err("O canto aberto vem no próximo passo.".into());
+            return Err("Não há canto de parede para encaixar.".into());
         }
         Acao::EncaixarNoCanto { fundo, lado } => {
             return sessao
@@ -2825,6 +2824,29 @@ pub(crate) mod testes {
     }
 
     #[test]
+    fn no_u_o_tipo_de_um_canto_nao_mexe_no_outro() {
+        // Os dois cantos do roupeiro em U nascem abertos. "Cego" no primeiro troca só o primeiro.
+        let mut s = Sessao::nova();
+        let c = catalogo();
+        let m = s
+            .inserir_movel_de_partida(&pedido_de(PontoDePartida::RoupeiroEmU), &c)
+            .unwrap();
+        let p = montar(&s, &c, m).unwrap();
+        let b = botao_do_canto(&p, "Cego").clone();
+        clicar(&mut s, &c, m, &p, &b);
+        let cantos = &s
+            .projeto()
+            .obter(m)
+            .unwrap()
+            .receita
+            .as_ref()
+            .unwrap()
+            .cantos;
+        assert_eq!(cantos[0].tipo, TipoDeCanto::Cego);
+        assert_eq!(cantos[1].tipo, TipoDeCanto::Aberto);
+    }
+
+    #[test]
     fn no_u_ha_inverter_lados_e_o_meio_passa_sem_botao_de_quem_passa() {
         let mut s = Sessao::nova();
         let c = catalogo();
@@ -2870,13 +2892,49 @@ pub(crate) mod testes {
     }
 
     #[test]
-    fn o_aberto_fica_desativado_e_o_clique_so_explica() {
-        let (mut s, m, c) = com_balcao_em_l();
+    fn o_aberto_e_o_cego_trocam_o_tipo_do_canto_e_o_detalhe_diz_o_tipo() {
+        // O roupeiro em L nasce aberto (tampo inteiro, sem pendência nos dois tipos).
+        let mut s = Sessao::nova();
+        let c = catalogo();
+        let m = s
+            .inserir_movel_de_partida(&pedido_de(PontoDePartida::RoupeiroEmL), &c)
+            .unwrap();
+        let detalhe = |p: &Painel| {
+            let secao = p.secoes.iter().find(|s| s.titulo == "CANTO").unwrap();
+            secao.linhas[0].detalhe.clone()
+        };
         let p = montar(&s, &c, m).unwrap();
+        assert_eq!(detalhe(&p), "aberto · passa A · vira à direita");
         let aberto = botao_do_canto(&p, "Aberto");
-        assert!(!aberto.habilitado);
-        let erro = executar(&mut s, &c, m, &p.acoes[aberto.acao]).unwrap_err();
-        assert_eq!(erro, "O canto aberto vem no próximo passo.");
+        assert!(aberto.habilitado && aberto.ativo);
+        assert!(!botao_do_canto(&p, "Cego").ativo);
+        // Cego: o detalhe volta a mostrar a régua.
+        let b = botao_do_canto(&p, "Cego").clone();
+        clicar(&mut s, &c, m, &p, &b);
+        let p = montar(&s, &c, m).unwrap();
+        assert!(
+            detalhe(&p).starts_with("cego · passa A · vira à direita · régua "),
+            "{}",
+            detalhe(&p)
+        );
+        assert!(botao_do_canto(&p, "Cego").ativo);
+        // De volta ao aberto, pelo botão "Aberto" (que antes vinha apagado). No aberto o campo da
+        // régua diz que ela não vale.
+        let b = botao_do_canto(&p, "Aberto").clone();
+        clicar(&mut s, &c, m, &p, &b);
+        let p = montar(&s, &c, m).unwrap();
+        assert_eq!(detalhe(&p), "aberto · passa A · vira à direita");
+        let secao = p.secoes.iter().find(|s| s.titulo == "CANTO").unwrap();
+        let regua = secao
+            .linhas
+            .iter()
+            .find(|l| l.titulo == "Régua")
+            .expect("campo da régua");
+        assert!(
+            regua.detalhe.contains("no canto aberto não vale"),
+            "{}",
+            regua.detalhe
+        );
     }
 
     #[test]

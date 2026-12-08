@@ -111,7 +111,7 @@ fn exemplo_v6_abre_e_e_igual_ao_esperado() {
     // A estrutura gravada hoje é a mesma do arquivo (independente de espaços).
     let gravado_hoje = serde_json::to_value(exemplo_v6()).unwrap();
     let do_arquivo: serde_json::Value = serde_json::from_str(&texto).unwrap();
-    assert_eq!(gravado_hoje, projeto_v6_para_v10(do_arquivo));
+    assert_eq!(gravado_hoje, projeto_v6_para_v11(do_arquivo));
 
     // O que a versão traz: um móvel com dois trechos e a chave com `trecho` 1.
     assert!(
@@ -140,7 +140,7 @@ fn registro_v6_abre_e_e_igual_ao_esperado() {
     let do_arquivo: serde_json::Value = serde_json::from_str(&texto).unwrap();
     // O registro v6 tem alterações de `meta` só se mexer na versão; a conversão sobe a versão
     // dentro delas, se houver.
-    assert_eq!(gravado_hoje, registro_v6_para_v10(do_arquivo));
+    assert_eq!(gravado_hoje, registro_v6_para_v11(do_arquivo));
 
     // Aplica ao exemplo v5 e dá o exemplo v6; o inverso volta.
     let mut p = exemplo_v5();

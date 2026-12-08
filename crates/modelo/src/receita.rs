@@ -138,7 +138,7 @@ impl Receita {
             self.trechos[ancora].caixa.largura.arredondar_decimo(),
             self.trechos[indice].caixa.largura.arredondar_decimo(),
             self.trechos[indice].caixa.profundidade.arredondar_decimo(),
-            canto.regua.arredondar_decimo(),
+            canto.regua_efetiva().arredondar_decimo(),
         )
     }
 
@@ -210,12 +210,15 @@ pub enum Passa {
     Segundo,
 }
 
-/// Tipo de canto. Em F2a só existe o canto cego: o trecho que para fica encostado na frente do
-/// que passa e a parte do canto atrás dele não tem acesso.
+/// Tipo de canto. No canto cego o trecho que para fica encostado na frente do que passa e a parte
+/// do canto atrás dele não tem acesso (régua em [`Canto::regua`]). No canto aberto (F2c) o trecho
+/// que PARA não tem lateral no canto: o vão do canto é um só, recebe a prateleira de canto em L
+/// e o reforço de canto, e a régua é zero ([`Canto::regua_efetiva`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TipoDeCanto {
     Cego,
+    Aberto,
 }
 
 /// Maior folga de régua de um canto, em mm (ver [`Canto::regua`]).
@@ -224,7 +227,8 @@ pub const REGUA_MAXIMA_MM: f64 = 300.0;
 /// Por que a lista de cantos não serve para um móvel de `trechos` trechos, ou `None` se serve.
 /// É a regra que a validação do projeto usa e que a edição do canto (sessão) confere antes de
 /// mudar a receita: um canto por par de trechos vizinhos, em U o do meio passa nos dois e os
-/// lados são diferentes, e a régua fica entre 0 e [`REGUA_MAXIMA_MM`]. Só o canto cego existe.
+/// lados são diferentes, e a régua fica entre 0 e [`REGUA_MAXIMA_MM`]. O canto cego e o aberto
+/// são aceitos com as mesmas regras; a compatibilidade dos trechos de um canto aberto é do motor.
 pub fn motivo_de_canto_invalido(trechos: usize, cantos: &[Canto]) -> Option<&'static str> {
     if cantos.len() != trechos.saturating_sub(1) {
         return Some(if trechos == 1 {
@@ -266,8 +270,20 @@ pub struct Canto {
     /// Tipo do canto.
     pub tipo: TipoDeCanto,
     /// Folga entre a frente do que passa e o que para (0 = encostado). Entre 0 e
-    /// [`REGUA_MAXIMA_MM`].
+    /// [`REGUA_MAXIMA_MM`]. Fica gravada também no canto aberto (voltar a cego recupera o valor),
+    /// mas no aberto a folga efetiva é zero ([`Canto::regua_efetiva`]).
     pub regua: Medida,
+}
+
+impl Canto {
+    /// A folga que vale na geometria: `regua` no canto cego, zero no aberto.
+    #[must_use]
+    pub fn regua_efetiva(&self) -> Medida {
+        match self.tipo {
+            TipoDeCanto::Cego => self.regua,
+            TipoDeCanto::Aberto => Medida::ZERO,
+        }
+    }
 }
 
 /// A caixa do móvel. A espessura de cada chapa vem do material.

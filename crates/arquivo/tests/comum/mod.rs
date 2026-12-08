@@ -553,6 +553,22 @@ pub fn projeto_completo_v10() -> Projeto {
     p
 }
 
+/// O completo da versão 11: o da 10 com o reforço de canto do móvel `0x78` fora do valor de
+/// fábrica (80 mm), para que o exemplo v11 leve o campo novo do padrão gravado no arquivo.
+pub fn projeto_completo_v11() -> Projeto {
+    use modelo::{Id, Medida, Movel};
+    let mut p = projeto_completo_v10();
+    let movel: Id<Movel> = Id::de_uuid(Uuid::from_u128(0x78));
+    p.transacao("reforço do canto", |tx| {
+        tx.alterar(movel, |m| {
+            let r = m.receita.as_mut().expect("o móvel 0x78 tem receita");
+            r.padrao.reforco_de_canto = Medida::de_decimos(800);
+        })
+    })
+    .expect("o reforço do canto entra no móvel 0x78");
+    p
+}
+
 /// O projeto de exemplo da versão 4 do formato, já na forma da versão atual (receitas com
 /// `trechos`): o [`projeto_completo`] mais vistas nomeadas, pranchas (com carimbo e janelas de
 /// vista, uma delas solta e travada) e o desenho livre de uma vista. Montado por transação, com

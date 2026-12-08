@@ -75,13 +75,22 @@ fn mm(v: f64) -> Medida {
     Medida::de_mm(v).unwrap_or(Medida::ZERO)
 }
 
-/// Canto cego de um ponto de partida em L ou U.
+/// Canto cego de um ponto de partida em L ou U (o balcão em L).
 fn canto(virada: Lado, passa: Passa, regua: Medida) -> Canto {
     Canto {
         virada,
         passa,
         tipo: TipoDeCanto::Cego,
         regua,
+    }
+}
+
+/// Canto aberto de um ponto de partida (os roupeiros em L e em U, F2c-1 seção 6): o trecho que
+/// para ganha a parte de canto, vazia e com a própria porta, na ponta do canto.
+fn canto_aberto(virada: Lado, passa: Passa, regua: Medida) -> Canto {
+    Canto {
+        tipo: TipoDeCanto::Aberto,
+        ..canto(virada, passa, regua)
     }
 }
 
@@ -128,13 +137,17 @@ impl Montagem<'_> {
     /// Quem põe o par é a largura da porta que o motor gera, não o vão livre (F2b-2, M3): ver
     /// `frentes_com_porta_larga`.
     fn frente(&mut self, cobre: Vec<u32>) -> Frente {
+        self.frente_com(cobre, LadoPorta::Esquerda)
+    }
+
+    /// Como `frente`, com a porta única de dobradiças do `lado` dado (a parte de canto do trecho
+    /// que para leva as dobradiças do lado oposto ao canto).
+    fn frente_com(&mut self, cobre: Vec<u32>, lado: LadoPorta) -> Frente {
         let no = self.no();
         let tipo = if self.d.pares.contains(&no) {
             TipoFrente::ParDePortas
         } else {
-            TipoFrente::Porta {
-                lado: LadoPorta::Esquerda,
-            }
+            TipoFrente::Porta { lado }
         };
         Frente {
             no,
@@ -162,22 +175,24 @@ impl Montagem<'_> {
     }
 
     /// Um trecho de `largura`. `cega_esq` e `cega_dir` são as larguras livres das partes cegas
-    /// de cada lado (`None` = sem parte cega ali). Sem nenhuma, o trecho é o de um ponto reto: um
-    /// vão com prateleiras e a frente sobre ele. Com alguma, o vão da caixa é dividido na
-    /// vertical: a parte cega (sem frente) na ponta do canto, e a do meio com as prateleiras e a
-    /// frente.
+    /// de cada lado (`None` = sem parte cega ali; é o trecho que passa). `canto_de_s` é a virada
+    /// do canto aberto em que o trecho para (`None` = não para em canto aberto): a parte de canto
+    /// (vão livre de `VAO_DO_CANTO_DO_QUE_PARA`, vazio, com a porta própria de dobradiças do lado
+    /// oposto ao canto) fica na ponta do canto, e a do meio tem as prateleiras e a frente.
+    /// Sem nada disso, o trecho é o de um ponto reto: um vão com prateleiras e a frente sobre ele.
     fn trecho(
         &mut self,
         largura: Medida,
         cega_esq: Option<Medida>,
         cega_dir: Option<Medida>,
+        canto_de_s: Option<Lado>,
     ) -> Trecho {
         let mut caixa = self.molde.trechos[0].caixa.clone();
         caixa.largura = largura;
         caixa.altura = self.altura;
         caixa.profundidade = self.profundidade;
         let raiz = self.no();
-        if cega_esq.is_none() && cega_dir.is_none() {
+        if cega_esq.is_none() && cega_dir.is_none() && canto_de_s.is_none() {
             let item = self.prateleiras();
             let frente = self.frente(vec![raiz]);
             return Trecho {
@@ -206,6 +221,28 @@ impl Montagem<'_> {
         if let Some(w) = cega_dir {
             partes.push(self.parte_cega(w));
         }
+        let mut frentes = vec![frente];
+        if let Some(virada) = canto_de_s {
+            // O trecho que para não é o que passa: não tem parte cega, e a parte de canto entra
+            // na ponta do canto (`Direita`: a primeira; `Esquerda`: a última), como o motor a acha.
+            let no_canto = self.no();
+            let lado = match virada {
+                Lado::Direita => LadoPorta::Direita,
+                Lado::Esquerda => LadoPorta::Esquerda,
+            };
+            frentes.push(self.frente_com(vec![no_canto], lado));
+            let parte = Parte::nova(
+                Tamanho::Fixo(VAO_DO_CANTO_DO_QUE_PARA),
+                Vao {
+                    no: no_canto,
+                    conteudo: Conteudo::Livre(Vec::new()),
+                },
+            );
+            match virada {
+                Lado::Direita => partes.insert(0, parte),
+                Lado::Esquerda => partes.push(parte),
+            }
+        }
         Trecho {
             caixa,
             interior: Vao {
@@ -215,9 +252,25 @@ impl Montagem<'_> {
                     partes,
                 },
             },
-            frentes: vec![frente],
+            frentes,
         }
     }
+}
+
+/// A virada do canto aberto em que o trecho `indice` para (o S dele), se houver. O trecho que para
+/// num canto aberto recebe a parte de canto (F2c-1, seção 6).
+fn canto_aberto_do_que_para(cantos: &[Canto], indice: usize) -> Option<Lado> {
+    cantos.iter().enumerate().find_map(|(k, c)| {
+        if c.tipo != TipoDeCanto::Aberto {
+            return None;
+        }
+        let passa = match c.passa {
+            Passa::Primeiro => k,
+            Passa::Segundo => k + 1,
+        };
+        let para = if passa == k { k + 1 } else { k };
+        (para == indice).then_some(c.virada)
+    })
 }
 
 /// As larguras livres das partes cegas de cada lado do trecho `indice`: quando um canto que o
@@ -282,7 +335,8 @@ fn receita_de_canto(
             d.espessura_frente,
             d.espessura_caixa,
         );
-        trechos.push(montagem.trecho(*largura, esq, dir));
+        let canto_de_s = canto_aberto_do_que_para(&cantos, i);
+        trechos.push(montagem.trecho(*largura, esq, dir, canto_de_s));
     }
     Receita {
         motor: chapas::VERSAO_MOTOR,
@@ -314,8 +368,10 @@ fn balcao_em_l(m: &MateriaisPartida, f: &FerragensPartida, d: &DadosDoPonto) -> 
     )
 }
 
-/// Roupeiro em L (F2b, proposta): A 1600 passa, B 1000 para do lado direito de A; 4 prateleiras e
-/// par de portas em cada parte. Tampo inteiro e pés, como a torre.
+/// Roupeiro em L (F2b, proposta; canto aberto desde o F2c-1): A 1600 passa, B 1000 para do lado
+/// direito de A. A tem 4 prateleiras, par de portas e a parte cega do canto; B tem a parte de canto
+/// vazia (400 mm, porta própria) e a outra parte com 4 prateleiras e a frente. Tampo inteiro e pés,
+/// como a torre.
 fn roupeiro_em_l(m: &MateriaisPartida, f: &FerragensPartida, d: &DadosDoPonto) -> Receita {
     let [largura_a, largura_b, _] = d.larguras;
     receita_de_canto(
@@ -333,14 +389,15 @@ fn roupeiro_em_l(m: &MateriaisPartida, f: &FerragensPartida, d: &DadosDoPonto) -
             profundidade: d.profundidade.unwrap_or(mm(600.0)),
         },
         4,
-        vec![canto(Lado::Direita, Passa::Primeiro, d.regua)],
+        vec![canto_aberto(Lado::Direita, Passa::Primeiro, d.regua)],
         f,
         d,
     )
 }
 
-/// Roupeiro em U (F2b, proposta): A 1000 para na ponta esquerda de B, C 1000 na direita; B 1800
-/// passa nos dois cantos, com uma parte cega em cada ponta e o meio com as portas.
+/// Roupeiro em U (F2b, proposta; canto aberto desde o F2c-1): A 1000 para na ponta esquerda de B,
+/// C 1000 na direita; B 1800 passa nos dois cantos, com uma parte cega em cada ponta e o meio com
+/// as portas. A e C têm a parte de canto vazia na ponta do canto (ver `trecho`).
 fn roupeiro_em_u(m: &MateriaisPartida, f: &FerragensPartida, d: &DadosDoPonto) -> Receita {
     let [largura_a, largura_b, largura_c] = d.larguras;
     receita_de_canto(
@@ -360,8 +417,8 @@ fn roupeiro_em_u(m: &MateriaisPartida, f: &FerragensPartida, d: &DadosDoPonto) -
         },
         4,
         vec![
-            canto(Lado::Esquerda, Passa::Segundo, d.regua),
-            canto(Lado::Direita, Passa::Primeiro, d.regua),
+            canto_aberto(Lado::Esquerda, Passa::Segundo, d.regua),
+            canto_aberto(Lado::Direita, Passa::Primeiro, d.regua),
         ],
         f,
         d,
@@ -450,6 +507,11 @@ fn receita_com_dados(partida: PontoDePartida, dados: &DadosDoPonto) -> Receita {
 /// gera sem pendência a partir de 28,5 mm de vão no A do L e de 37,5 mm no B do U; 40 mm dá folga.
 const VAO_MINIMO_PORTA: Medida = Medida::de_decimos(400);
 
+/// O vão do canto do trecho que para num canto aberto (F2c-1, seção 6): 400 mm livres, vazio, com
+/// a própria porta. A prateleira de canto do trecho que passa entra nesse vão (seção 3.3 do
+/// motor), que tem de estar vazio para ela caber.
+const VAO_DO_CANTO_DO_QUE_PARA: Medida = Medida::de_decimos(4000);
+
 /// A largura mínima do trecho que para no canto (sem parte cega, com a porta inteira). Medido com
 /// as ferragens do padrão, o motor gera sem pendência a partir de 119 mm (B do L) e de 77,5 mm (A
 /// do U); 120 mm dá folga.
@@ -471,8 +533,10 @@ fn trecho_que_para(cantos: &[Canto], indice: usize) -> bool {
 /// As larguras de canto (M5). Um trecho que passa tem uma parte cega em cada lado de canto que
 /// encosta: a largura dele precisa passar do que elas ocupam, com as divisórias e as laterais
 /// (`2·e` + cada parte cega e cada divisória), mais o vão mínimo da porta (`VAO_MINIMO_PORTA`).
-/// O trecho que para no canto, sem parte cega, precisa de `LARGURA_MINIMA_DO_TRECHO_QUE_PARA`.
-/// O reto não tem canto e não entra. Recusa com a frase de qual trecho e de quanto.
+/// O trecho que para num canto aberto precisa caber a parte de canto (`VAO_DO_CANTO_DO_QUE_PARA`)
+/// com a divisória, a porta do resto e as laterais. O trecho que para num canto cego, sem parte
+/// cega, precisa de `LARGURA_MINIMA_DO_TRECHO_QUE_PARA`. O reto não tem canto e não entra. Recusa
+/// com a frase de qual trecho e de quanto.
 fn conferir_larguras_do_canto(receita: &Receita, d: &DadosDoPonto) -> Result<(), ErroEdicao> {
     let e = d.espessura_caixa;
     for (i, trecho) in receita.trechos.iter().enumerate() {
@@ -483,7 +547,11 @@ fn conferir_larguras_do_canto(receita: &Receita, d: &DadosDoPonto) -> Result<(),
             d.espessura_frente,
             d.espessura_caixa,
         );
-        let (minimo, para_caber) = if esq.is_none() && dir.is_none() {
+        let (minimo, para_caber) = if canto_aberto_do_que_para(&receita.cantos, i).is_some() {
+            // Laterais (2·e), a divisória (e) e a parte de canto, mais o vão mínimo da porta.
+            let minimo = e + e + e + VAO_DO_CANTO_DO_QUE_PARA + VAO_MINIMO_PORTA;
+            (minimo, "o canto aberto")
+        } else if esq.is_none() && dir.is_none() {
             if !trecho_que_para(&receita.cantos, i) {
                 continue;
             }
@@ -1712,26 +1780,11 @@ fn manter_o_topo_do_aereo_basculante(atual: &Movel, novo: &mut Movel) {
 // ------------------------------------------------------------------ encaixe no canto (F2b-2, §3)
 
 impl Sessao {
-    /// Os encaixes do móvel nos cantos de parede (F2b-2, §3.3), em ordem de distância do centro
-    /// atual do móvel ao ponto do canto. As paredes são as do ambiente do móvel; se ele não tem
-    /// nenhuma, todas do projeto. Vazio se não há canto, se o móvel não existe ou não tem chapas.
-    /// Vale também para móvel livre (usa a caixa das chapas).
-    pub fn encaixes_no_canto(&self, movel: Id<Movel>) -> Vec<crate::encaixe::Encaixe> {
-        let Some(m) = self.projeto.obter(movel) else {
-            return Vec::new();
-        };
-        let todas: Vec<(Id<modelo::Parede>, &modelo::Parede)> =
-            self.projeto.paredes().iter().collect();
-        let do_ambiente: Vec<_> = todas
-            .iter()
-            .filter(|(_, p)| p.ambiente == m.ambiente)
-            .copied()
-            .collect();
-        let paredes = if do_ambiente.is_empty() {
-            todas
-        } else {
-            do_ambiente
-        };
+    /// A caixa do móvel para o encaixe no canto (F2b-2, §3): a união das chapas em X, Y e Z, e a
+    /// faixa em X e em Y de cada trecho. As prateleiras ficam fora da faixa de cada trecho (F2c-1,
+    /// seção 5). `None` se o móvel não existe ou não tem chapa com corpo.
+    pub fn caixa_do_encaixe(&self, movel: Id<Movel>) -> Option<crate::encaixe::CaixaDoMovel> {
+        let movel_do_encaixe = self.projeto.obter(movel)?;
         // A caixa das chapas no sistema do móvel, e a faixa em X e em Y de cada trecho.
         type Faixa = (f64, f64);
         let mut x = (f64::INFINITY, f64::NEG_INFINITY);
@@ -1747,6 +1800,11 @@ impl Sessao {
             x = (x.0.min(x0), x.1.max(x1));
             y = (y.0.min(y0), y.1.max(y1));
             z = (z.0.min(c.min[2].mm()), z.1.max(c.max[2].mm()));
+            // As prateleiras (a de canto, com a aba, fica dentro do vão do trecho que para) não
+            // dão a faixa de trecho; a união do móvel, acima, conta todas.
+            if chapa.e_prateleira() {
+                continue;
+            }
             let trecho = chapa.chave().map_or(0, |k| k.trecho);
             por_trecho
                 .entry(trecho)
@@ -1759,11 +1817,11 @@ impl Sessao {
                 .or_insert(((x0, x1), (y0, y1)));
         }
         if por_trecho.is_empty() {
-            return Vec::new();
+            return None;
         }
         // Os trechos que param no canto são os que não passam: de cada canto da receita, o outro
         // lado (o que passa é o `Passa`).
-        let parados: Vec<u8> = m
+        let parados: Vec<u8> = movel_do_encaixe
             .receita
             .as_ref()
             .map(|r| {
@@ -1790,18 +1848,43 @@ impl Sessao {
             })
             .collect();
         // No L, a virada do canto diz de que lado o móvel encosta (F2b-2, §3.2).
-        let virada_do_l = m
+        let virada_do_l = movel_do_encaixe
             .receita
             .as_ref()
             .filter(|r| r.trechos.len() == 2)
             .and_then(|r| r.cantos.first())
             .map(|c| c.virada);
-        let caixa = crate::encaixe::CaixaDoMovel {
+        Some(crate::encaixe::CaixaDoMovel {
             x,
             y,
             trechos,
             virada_do_l,
             z,
+        })
+    }
+
+    /// Os encaixes do móvel nos cantos de parede (F2b-2, §3.3), em ordem de distância do centro
+    /// atual do móvel ao ponto do canto. As paredes são as do ambiente do móvel; se ele não tem
+    /// nenhuma, todas do projeto. Vazio se não há canto, se o móvel não existe ou não tem chapas.
+    /// Vale também para móvel livre (usa a caixa das chapas).
+    pub fn encaixes_no_canto(&self, movel: Id<Movel>) -> Vec<crate::encaixe::Encaixe> {
+        let Some(m) = self.projeto.obter(movel) else {
+            return Vec::new();
+        };
+        let todas: Vec<(Id<modelo::Parede>, &modelo::Parede)> =
+            self.projeto.paredes().iter().collect();
+        let do_ambiente: Vec<_> = todas
+            .iter()
+            .filter(|(_, p)| p.ambiente == m.ambiente)
+            .copied()
+            .collect();
+        let paredes = if do_ambiente.is_empty() {
+            todas
+        } else {
+            do_ambiente
+        };
+        let Some(caixa) = self.caixa_do_encaixe(movel) else {
+            return Vec::new();
         };
         // As portas e janelas que ficam (a demolida some da obra e não conta).
         let aberturas: Vec<&modelo::Abertura> = self

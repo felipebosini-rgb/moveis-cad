@@ -57,6 +57,9 @@ use crate::receita::{
 use crate::usinagem::{OrigemUsinagem, Usinagem};
 use crate::vista::{MAX_CARACTERES_DO_NOME, MAX_VISTAS, TipoDaVista};
 
+/// Maior largura do reforço de canto, em mm (a mesma faixa da régua de canto: 0 a 300 mm).
+const REFORCO_DE_CANTO_MAXIMO_MM: f64 = 300.0;
+
 type R = Result<(), Erro>;
 
 /// Um desenho 2D que a transação tocou: `mudanca` é a diferença para o estado anterior; `None`
@@ -831,6 +834,14 @@ fn padrao(o: IdQualquer, p: &PadraoConstrutivo) -> R {
             campo: c("regua_de_canto"),
             minimo: 0.0,
             maximo: REGUA_MAXIMA_MM,
+        });
+    }
+    if !(0.0..=REFORCO_DE_CANTO_MAXIMO_MM).contains(&p.reforco_de_canto.mm()) {
+        return Err(Erro::ForaDaFaixa {
+            objeto: o,
+            campo: c("reforco_de_canto"),
+            minimo: 0.0,
+            maximo: REFORCO_DE_CANTO_MAXIMO_MM,
         });
     }
     nao_negativa(

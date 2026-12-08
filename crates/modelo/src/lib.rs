@@ -140,7 +140,7 @@ pub use receita::{
     FOLHAS_MINIMAS, FolhasDeCorrer, Frente, Item, Lado, LadoPorta,
     MEDIDA_MAXIMA_DA_CONSTRUCAO_DO_GAVETEIRO, MontagemCorrer, PROFUNDIDADE_MAXIMA_VAOS, Parte,
     Passa, REGUA_MAXIMA_MM, Receita, Sentido, Sobreposicao, TRECHOS_MAXIMOS, Tamanho, Tampo,
-    TipoDeCanto, TipoFrente, Trecho, Vao, nome_do_trecho,
+    TipoDeCanto, TipoFrente, Trecho, Vao, motivo_de_canto_invalido, nome_do_trecho,
 };
 pub use registro::{Entrada, Registro};
 pub use tabela::Tabela;

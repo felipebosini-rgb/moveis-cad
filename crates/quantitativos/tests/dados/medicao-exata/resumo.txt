@@ -2,7 +2,7 @@ Resumo dos quantitativos
 Obra: Casa Silva (reforma)
 Perfil: Medição exata (formato versão 1)
 SHA-256 do perfil: 7063a3cb20ffe57d71a9f934ea7bee795285a30510a6afd60a32b07813ad350d
-Formato do projeto: versão 9
+Formato do projeto: versão 10
 
 Contagens
 Níveis: 2

@@ -357,15 +357,15 @@ fn programa_da_versao_6_recusa_o_arquivo_v7_sem_perda() {
     assert_eq!(hash_sha256(&v6), SHA256_DO_EXEMPLO_V6);
 }
 
-/// Um arquivo gravado por uma versão mais nova que a deste programa (aqui a 9) é recusado com o
+/// Um arquivo gravado por uma versão mais nova que a deste programa (aqui a 10) é recusado com o
 /// aviso de versão mais nova, antes de tentar ler o resto.
 #[test]
-fn versao_10_e_recusada_com_o_aviso_de_versao_mais_nova() {
+fn versao_11_e_recusada_com_o_aviso_de_versao_mais_nova() {
     let mut entradas = ler_pasta(&dados("v7"));
     for e in &mut entradas {
         if e.nome == "manifesto.json" {
             let mut m: serde_json::Value = serde_json::from_slice(&e.bytes).unwrap();
-            m["versao_formato"] = serde_json::json!(10);
+            m["versao_formato"] = serde_json::json!(11);
             e.bytes = serde_json::to_vec_pretty(&m).unwrap();
         }
     }
@@ -374,14 +374,14 @@ fn versao_10_e_recusada_com_o_aviso_de_versao_mais_nova() {
         matches!(
             erro,
             ErroPacote::VersaoMaisNova {
-                arquivo: 10,
-                programa: 9
+                arquivo: 11,
+                programa: 10
             }
         ),
         "{erro:?}"
     );
     assert!(
-        erro.to_string().contains("versão 10") && erro.to_string().contains("mais nova"),
+        erro.to_string().contains("versão 11") && erro.to_string().contains("mais nova"),
         "{erro}"
     );
 }

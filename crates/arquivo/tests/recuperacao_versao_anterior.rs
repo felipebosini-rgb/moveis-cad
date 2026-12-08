@@ -691,7 +691,7 @@ fn diario_v4_com_edicao_de_movel_e_convertido_e_aplicado() {
 #[test]
 fn cadeia_de_diario_vai_da_3_ate_a_atual() {
     use arquivo::conversao::{CONVERSOES_DE_DIARIO, cadeia_de_diario};
-    assert_eq!(CONVERSOES_DE_DIARIO.len(), 6);
+    assert_eq!(CONVERSOES_DE_DIARIO.len(), 7);
     for de in 3..modelo::VERSAO_FORMATO {
         let cadeia = cadeia_de_diario(de, modelo::VERSAO_FORMATO).expect("há cadeia");
         assert_eq!(cadeia.len() as u32, modelo::VERSAO_FORMATO - de);

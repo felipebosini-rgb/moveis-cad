@@ -33,6 +33,9 @@ pub enum Papel {
     /// Folha de uma porta de correr. Fica depois de `Fechamento` e antes de `Outro` para não
     /// mudar a ordem (`Ord`) das chaves que já existem.
     PortaCorrer,
+    /// Régua de ajuste: a chapa vertical que ocupa a folga de um canto cego (F2b). Fica depois
+    /// de `PortaCorrer` e antes de `Outro` para não mudar a ordem (`Ord`) das chaves existentes.
+    Regua,
     /// Chapa manual com nome dado pelo usuário.
     Outro(String),
 }
@@ -62,6 +65,7 @@ impl Papel {
             Papel::Tamponamento => "Tamponamento",
             Papel::Fechamento => "Fechamento",
             Papel::PortaCorrer => "Porta de correr",
+            Papel::Regua => "Régua de ajuste",
             Papel::Outro(nome) => nome,
         }
     }

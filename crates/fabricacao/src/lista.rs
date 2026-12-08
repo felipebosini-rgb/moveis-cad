@@ -107,6 +107,8 @@ pub(crate) struct Grupo<'a> {
     pub quantidade: u32,
     /// Número de cada peça do grupo, na ordem das peças.
     pub numeros: Vec<&'a str>,
+    /// Os trechos das peças do grupo (posição na receita), em ordem e sem repetir (S6).
+    pub trechos: Vec<u8>,
 }
 
 type ChaveFita = Option<(Id<Material>, Medida)>;
@@ -175,6 +177,7 @@ pub(crate) fn agrupar(pecas: &[PecaFabricacao], agrupar: bool) -> Vec<Grupo<'_>>
                 primeira,
                 quantidade: 1,
                 numeros: vec![primeira.numero.as_str()],
+                trechos: trecho_da_peca(primeira).into_iter().collect(),
             })
             .collect();
     }
@@ -186,6 +189,9 @@ pub(crate) fn agrupar(pecas: &[PecaFabricacao], agrupar: bool) -> Vec<Grupo<'_>>
                 let g = &mut grupos[*e.get()];
                 g.quantidade += 1;
                 g.numeros.push(p.numero.as_str());
+                if let Some(t) = trecho_da_peca(p).filter(|t| !g.trechos.contains(t)) {
+                    g.trechos.push(t);
+                }
             }
             std::collections::hash_map::Entry::Vacant(e) => {
                 e.insert(grupos.len());
@@ -193,6 +199,7 @@ pub(crate) fn agrupar(pecas: &[PecaFabricacao], agrupar: bool) -> Vec<Grupo<'_>>
                     primeira: p,
                     quantidade: 1,
                     numeros: vec![p.numero.as_str()],
+                    trechos: trecho_da_peca(p).into_iter().collect(),
                 });
             }
         }
@@ -308,6 +315,35 @@ fn tipo_do_material(projeto: &Projeto, id: Id<Material>, estilo: &Estilo<'_>) ->
     }
 }
 
+/// O trecho da peça (posição na receita), se ela é da receita.
+fn trecho_da_peca(p: &PecaFabricacao) -> Option<u8> {
+    p.chave.as_ref().map(|c| c.trecho)
+}
+
+/// O nome da linha de um grupo (S6). Com peças de um trecho só, ou de nome dado pelo usuário, é o
+/// nome da primeira peça, como sempre. Com peças de trechos diferentes, o nome sem a letra do
+/// trecho seguido das letras de todos os trechos do grupo, em ordem e sem repetir ("Prateleira
+/// regulável A, B").
+fn nome_do_grupo(g: &Grupo<'_>) -> String {
+    let p = g.primeira;
+    let Some(sufixo) =
+        trecho_da_peca(p).map(|t| format!(" {}", modelo::nome_do_trecho(usize::from(t))))
+    else {
+        return p.nome.clone();
+    };
+    match p.nome.strip_suffix(&sufixo) {
+        Some(base) if g.trechos.len() > 1 => {
+            let letras: Vec<String> = g
+                .trechos
+                .iter()
+                .map(|t| modelo::nome_do_trecho(usize::from(*t)))
+                .collect();
+            format!("{base} {}", letras.join(", "))
+        }
+        _ => p.nome.clone(),
+    }
+}
+
 fn celula_de_peca(
     projeto: &Projeto,
     campo: CampoColuna,
@@ -325,7 +361,7 @@ fn celula_de_peca(
             NumeroDoGrupo::Todos => g.numeros.join(" "),
             NumeroDoGrupo::Primeiro => g.numeros.first().copied().unwrap_or("").to_owned(),
         },
-        CampoColuna::Nome => p.nome.clone(),
+        CampoColuna::Nome => nome_do_grupo(g),
         CampoColuna::Quantidade => g.quantidade.to_string(),
         CampoColuna::ComprimentoCorte => med(p.comprimento_corte),
         CampoColuna::LarguraCorte => med(p.largura_corte),
@@ -521,6 +557,52 @@ mod testes {
             "-1.25"
         );
         assert_eq!(formatar_medida(Medida::ZERO, fixo(1, ',', false)), "0,0");
+    }
+
+    /// S6b: um grupo de peças iguais de trechos diferentes leva as letras de todos os trechos,
+    /// em ordem; um grupo de um trecho só segue como antes.
+    #[test]
+    fn grupo_de_trechos_diferentes_leva_as_letras_de_todos() {
+        use crate::peca::pecas_do_projeto;
+        use crate::perfil::perfis_de_fabrica;
+        use crate::testes_comuns::cena;
+
+        let mut c = cena();
+        for (trecho, indice) in [(0u8, 1u16), (1, 2)] {
+            let mut p = c.chapa(indice, 300.0, 200.0, 18.0, modelo::Fitas::default());
+            p.nome = None;
+            p.papel = modelo::Papel::Base;
+            p.origem = modelo::Origem::Gerada {
+                chave: modelo::Chave::no_trecho(trecho, 1, modelo::Papel::Base, indice),
+            };
+            c.inserir(p);
+        }
+        // Um trecho B a mais, com o mesmo conteúdo, faz o móvel ter mais de um trecho.
+        let movel = c.movel;
+        c.projeto
+            .transacao("dois trechos", |tx| {
+                tx.alterar(movel, |m: &mut modelo::Movel| {
+                    let r = m.receita.as_mut().unwrap();
+                    let mut segundo = r.trechos[0].clone();
+                    segundo.interior.no = 5;
+                    r.trechos.push(segundo);
+                    r.cantos.push(modelo::Canto {
+                        virada: modelo::Lado::Direita,
+                        passa: modelo::Passa::Primeiro,
+                        tipo: modelo::TipoDeCanto::Cego,
+                        regua: modelo::Medida::ZERO,
+                    });
+                    r.proximo_no = 6;
+                })
+            })
+            .unwrap();
+        let pecas = pecas_do_projeto(&c.projeto, &perfis_de_fabrica().remove(2));
+        let grupos = agrupar(&pecas, true);
+        let grupo = grupos
+            .iter()
+            .find(|g| g.quantidade == 2)
+            .expect("as duas bases fazem um grupo");
+        assert_eq!(nome_do_grupo(grupo), "Base A, B");
     }
 
     #[test]

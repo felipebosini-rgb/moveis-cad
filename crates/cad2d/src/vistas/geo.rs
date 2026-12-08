@@ -265,6 +265,90 @@ fn cruzamento(a: P, b: P, c: P, d: P) -> Option<f64> {
     (t > et && t < 1.0 - et && u > -eu && u < 1.0 + eu).then_some(t)
 }
 
+/// Contorno da união de retângulos alinhados aos eixos (as caixas dos trechos de um móvel L ou U,
+/// no sistema do móvel), em laços de vértices anti-horários, um por componente conexo. Os
+/// vértices colineares saem (um L tem 6, um U tem 8). Cada retângulo é `[x0, y0, x1, y1]`.
+///
+/// É exato para retângulos alinhados: divide o plano pelas coordenadas dos cantos e marca as
+/// células cobertas; o contorno são as arestas entre célula coberta e não coberta. Os retângulos
+/// que só se encostam (como o trecho que passa e o que para) formam uma só figura.
+pub(crate) fn contorno_da_uniao_retangular(retangulos: &[[f64; 4]]) -> Vec<Vec<P>> {
+    let mut xs: Vec<f64> = retangulos.iter().flat_map(|r| [r[0], r[2]]).collect();
+    let mut ys: Vec<f64> = retangulos.iter().flat_map(|r| [r[1], r[3]]).collect();
+    xs.sort_by(f64::total_cmp);
+    xs.dedup();
+    ys.sort_by(f64::total_cmp);
+    ys.dedup();
+    if xs.len() < 2 || ys.len() < 2 {
+        return Vec::new();
+    }
+    let (nx, ny) = (xs.len() - 1, ys.len() - 1);
+    // Célula (i, j) coberta se algum retângulo a cobre por inteiro (as células são as da grade).
+    let coberta = |i: usize, j: usize| {
+        retangulos
+            .iter()
+            .any(|r| r[0] <= xs[i] && xs[i + 1] <= r[2] && r[1] <= ys[j] && ys[j + 1] <= r[3])
+    };
+    let mut grade = vec![vec![false; ny]; nx];
+    for (i, linha) in grade.iter_mut().enumerate() {
+        for (j, c) in linha.iter_mut().enumerate() {
+            *c = coberta(i, j);
+        }
+    }
+    let dentro = |i: isize, j: isize| {
+        i >= 0 && j >= 0 && (i as usize) < nx && (j as usize) < ny && grade[i as usize][j as usize]
+    };
+    // Arestas dirigidas no sentido anti-horário (a região fica à esquerda), por vértice de origem.
+    // Vértice = índice (i, j) nas coordenadas `xs`, `ys`.
+    let mut saida: HashMap<(usize, usize), (usize, usize)> = HashMap::new();
+    for (i, linha) in grade.iter().enumerate() {
+        for (j, &coberta) in linha.iter().enumerate() {
+            if !coberta {
+                continue;
+            }
+            let (ii, jj) = (i as isize, j as isize);
+            if !dentro(ii, jj - 1) {
+                saida.insert((i, j), (i + 1, j));
+            }
+            if !dentro(ii + 1, jj) {
+                saida.insert((i + 1, j), (i + 1, j + 1));
+            }
+            if !dentro(ii, jj + 1) {
+                saida.insert((i + 1, j + 1), (i, j + 1));
+            }
+            if !dentro(ii - 1, jj) {
+                saida.insert((i, j + 1), (i, j));
+            }
+        }
+    }
+    let mut laços = Vec::new();
+    while let Some(&inicio) = saida.keys().min() {
+        let mut vertices = Vec::new();
+        let mut atual = inicio;
+        while let Some(proximo) = saida.remove(&atual) {
+            vertices.push(atual);
+            atual = proximo;
+            if atual == inicio {
+                break;
+            }
+        }
+        // Sai o que é colinear com os vizinhos (o vértice do meio de três no mesmo eixo).
+        let n = vertices.len();
+        let pontos: Vec<P> = vertices.iter().map(|&(i, j)| (xs[i], ys[j])).collect();
+        let mut contorno = Vec::new();
+        for k in 0..n {
+            let (a, b, c) = (pontos[(k + n - 1) % n], pontos[k], pontos[(k + 1) % n]);
+            let reta = (a.0 - b.0).abs() < TOL && (b.0 - c.0).abs() < TOL
+                || (a.1 - b.1).abs() < TOL && (b.1 - c.1).abs() < TOL;
+            if !reta {
+                contorno.push(b);
+            }
+        }
+        laços.push(contorno);
+    }
+    laços
+}
+
 /// O contorno da união dos polígonos: cada aresta é cortada nos pontos onde outro polígono a
 /// toca ou cruza, e ficam os pedaços que não estão dentro de outro polígono. Pedaço sobre uma
 /// aresta de outro polígono: com sentidos opostos (as duas paredes se encostam de frente) é

@@ -43,6 +43,18 @@ pub struct PadraoConstrutivo {
     /// 5 mm no total). Um arquivo anterior a este campo não o tem e abre com o valor inicial.
     #[serde(default = "folga_de_encaixe_inicial")]
     pub folga_de_encaixe: Medida,
+    /// Régua de ajuste dos cantos em L e U (F2b): a folga entre a frente do trecho que passa e o
+    /// trecho que para. Os pontos de partida em L e U a põem em [`Canto::regua`](crate::Canto),
+    /// e os cantos já gravados não mudam. Proposta de 50 mm, a conferir pelo Felipe. Um arquivo
+    /// anterior a este campo abre com o valor inicial.
+    ///
+    /// Não se grava enquanto for o inicial: a impressão dos avisos aceitos serializa o padrão
+    /// do móvel, e o arquivo de quem não usa L ou U tem de sair como antes.
+    #[serde(
+        default = "regua_de_canto_inicial",
+        skip_serializing_if = "regua_de_canto_e_inicial"
+    )]
+    pub regua_de_canto: Medida,
     /// Folgas das portas de correr (folhas e interior recuado). Ausente no JSON, ou igual aos
     /// valores iniciais, não é gravado: o arquivo de um móvel sem porta de correr é o de antes.
     #[serde(default, skip_serializing_if = "PadraoCorrer::e_inicial")]
@@ -52,6 +64,17 @@ pub struct PadraoConstrutivo {
 /// O valor inicial da folga de encaixe: 5 mm no total.
 fn folga_de_encaixe_inicial() -> Medida {
     Medida::de_decimos(50)
+}
+
+/// O valor inicial da régua de canto: 50 mm (proposta, a conferir pelo Felipe).
+fn regua_de_canto_inicial() -> Medida {
+    Medida::de_decimos(500)
+}
+
+// O serde pede `&T`.
+#[allow(clippy::trivially_copy_pass_by_ref)]
+fn regua_de_canto_e_inicial(regua: &Medida) -> bool {
+    *regua == regua_de_canto_inicial()
 }
 
 impl Default for PadraoConstrutivo {
@@ -79,6 +102,7 @@ impl Default for PadraoConstrutivo {
             prateleira: FolgasPrateleira::default(),
             gaveta: ConstrucaoGaveta::default(),
             folga_de_encaixe: folga_de_encaixe_inicial(),
+            regua_de_canto: regua_de_canto_inicial(),
             correr: PadraoCorrer::default(),
         }
     }

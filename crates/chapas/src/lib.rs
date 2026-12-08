@@ -64,4 +64,7 @@ pub use verificacao::{Achado, verificar, verificar_moveis};
 /// - 4: portas de correr com trilho (`TipoFrente::Correr`, `RegraFuracao::Trilho`, `Papel::PortaCorrer`,
 ///   recuo do interior; montagem por dentro e por fora, esta com o tampo e a base avançando
 ///   para a frente). As receitas sem frente de correr geram o mesmo de antes.
-pub const VERSAO_MOTOR: u32 = 5;
+/// - 5: cantos entre trechos (L e U, F2a).
+/// - 6: régua de ajuste do canto como chapa ([`Papel::Regua`](modelo::Papel), F2b). Com régua
+///   zero (e nos móveis de um trecho) as chapas são as de antes.
+pub const VERSAO_MOTOR: u32 = 6;

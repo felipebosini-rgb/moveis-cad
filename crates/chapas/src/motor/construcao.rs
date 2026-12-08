@@ -329,7 +329,8 @@ pub(crate) fn construir(
     for (i, trecho) in receita.trechos.iter().enumerate() {
         // Cada trecho sai reto, na origem (F2a): o canto o gira e o posiciona no fim.
         let deslocamento_x = Medida::ZERO;
-        let c = construir_trecho(movel, receita, trecho, i, deslocamento_x, catalogo)?;
+        let c = construir_trecho(movel, receita, trecho, i, deslocamento_x, catalogo)
+            .map_err(|erro| erro_do_trecho(receita, i, erro))?;
         base.vaos
             .extend(c.vaos.iter().map(|(no, g)| GeometriaDoVao {
                 no: *no,
@@ -352,6 +353,19 @@ pub(crate) fn construir(
         }
     }
     Ok(base)
+}
+
+/// Com mais de um trecho, o erro diz qual trecho falhou ([`ErroGeracao::NoTrecho`]); com um, é o
+/// de sempre.
+fn erro_do_trecho(receita: &Receita, indice: usize, erro: ErroGeracao) -> ErroGeracao {
+    if receita.trechos.len() > 1 {
+        ErroGeracao::NoTrecho {
+            trecho: indice,
+            erro: Box::new(erro),
+        }
+    } else {
+        erro
+    }
 }
 
 /// O vão de número `no` na árvore de vãos, se ela o tem.
@@ -487,6 +501,7 @@ fn construir_trecho_sem<'a>(
     if let Some(g) = raiz {
         c.vao(&trecho.interior, g);
     }
+    c.regua();
     c.frentes();
     Ok(c)
 }

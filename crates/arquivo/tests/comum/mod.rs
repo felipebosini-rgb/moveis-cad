@@ -537,6 +537,22 @@ pub fn projeto_completo_v8() -> Projeto {
     p
 }
 
+/// O completo da versão 10: o da 8 com a régua do canto do móvel `0x78` fora do valor de fábrica
+/// (30 mm), para que o exemplo v10 leve o campo novo do padrão gravado no arquivo.
+pub fn projeto_completo_v10() -> Projeto {
+    use modelo::{Id, Medida, Movel};
+    let mut p = projeto_completo_v8();
+    let movel: Id<Movel> = Id::de_uuid(Uuid::from_u128(0x78));
+    p.transacao("régua do canto", |tx| {
+        tx.alterar(movel, |m| {
+            let r = m.receita.as_mut().expect("o móvel 0x78 tem receita");
+            r.padrao.regua_de_canto = Medida::de_decimos(300);
+        })
+    })
+    .expect("a régua do canto entra no móvel 0x78");
+    p
+}
+
 /// O projeto de exemplo da versão 4 do formato, já na forma da versão atual (receitas com
 /// `trechos`): o [`projeto_completo`] mais vistas nomeadas, pranchas (com carimbo e janelas de
 /// vista, uma delas solta e travada) e o desenho livre de uma vista. Montado por transação, com

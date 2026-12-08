@@ -289,7 +289,7 @@ fn movel_na_elevacao(
 pub(super) fn e_frente(p: &Papel) -> bool {
     matches!(
         p,
-        Papel::Porta | Papel::PortaCorrer | Papel::FrenteGaveta | Papel::FrenteFixa
+        Papel::Porta | Papel::PortaCorrer | Papel::FrenteGaveta | Papel::FrenteFixa | Papel::Regua
     )
 }
 

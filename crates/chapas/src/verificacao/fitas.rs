@@ -5,7 +5,7 @@
 //! - Só avalia móvel **com receita**: a regra de fita (`RegraFita`) é a do padrão da receita.
 //!   Em móvel livre não avalia.
 //! - Qual regra vale para cada papel:
-//!   - `Porta`, `PortaCorrer`, `FrenteGaveta`, `FrenteFixa`: `fita.frentes`;
+//!   - `Porta`, `PortaCorrer`, `FrenteGaveta`, `FrenteFixa`, `Regua`: `fita.frentes`;
 //!   - `LateralEsquerda` e `LateralDireita`: `fita.lateral_a_vista` se a lateral está marcada à
 //!     vista em `caixa.lateral_a_vista` (esquerda = posição 0, direita = posição 1), senão
 //!     `fita.caixa`;
@@ -73,9 +73,11 @@ pub(super) fn conferir(_conf: &Conferencia<'_>, vista: &Vista<'_>, saida: &mut S
 
 fn exigencia(trecho: &Trecho, regra: &RegraFita, papel: &Papel) -> Option<BordasComFita> {
     match papel {
-        Papel::Porta | Papel::PortaCorrer | Papel::FrenteGaveta | Papel::FrenteFixa => {
-            Some(regra.frentes)
-        }
+        Papel::Porta
+        | Papel::PortaCorrer
+        | Papel::FrenteGaveta
+        | Papel::FrenteFixa
+        | Papel::Regua => Some(regra.frentes),
         Papel::LateralEsquerda => Some(if trecho.caixa.lateral_a_vista[0] {
             regra.lateral_a_vista
         } else {

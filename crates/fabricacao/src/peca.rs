@@ -295,7 +295,8 @@ pub fn pecas_do_projeto(projeto: &Projeto, perfil: &Perfil) -> Vec<PecaFabricaca
         let limite = limite_de_desconto(perfil, movel.receita.as_ref().map(|r| &r.padrao));
         let (sobra, modo) = (perfil.medidas.sobra_esquadrejar, perfil.medidas.sobra_em);
         // Com mais de um trecho, o nome da peça leva a letra do trecho (só as peças da receita,
-        // que têm chave); com um trecho o nome fica como sempre foi.
+        // que têm chave, e só as de nome não dado pelo usuário); com um trecho o nome fica como
+        // sempre foi.
         let varios_trechos = movel.receita.as_ref().is_some_and(|r| r.trechos.len() > 1);
         for (id_chapa, chapa) in chapas {
             let fitas = fitas_da_chapa(projeto, &chapa.fitas, limite);
@@ -314,7 +315,7 @@ pub fn pecas_do_projeto(projeto: &Projeto, perfil: &Perfil) -> Vec<PecaFabricaca
                 nome_ambiente: ambiente.nome.clone(),
                 nome_movel: movel.nome.clone(),
                 nome: match chapa.chave() {
-                    Some(chave) if varios_trechos => format!(
+                    Some(chave) if varios_trechos && chapa.nome.is_none() => format!(
                         "{} {}",
                         chapa.nome_exibido(),
                         modelo::nome_do_trecho(usize::from(chave.trecho))
@@ -588,8 +589,15 @@ mod testes {
     #[test]
     fn nome_da_peca_leva_a_letra_do_trecho_so_com_varios_trechos() {
         let mut c = cena();
-        let a = c.inserir(c.chapa(1, 300.0, 200.0, 18.0, Fitas::default()));
+        let mut do_a = c.chapa(1, 300.0, 200.0, 18.0, Fitas::default());
+        // Sem nome dado pelo usuário (`nome` = None): é o caso em que a letra entra.
+        do_a.nome = None;
+        do_a.origem = Origem::Gerada {
+            chave: Chave::no_trecho(0, 1, modelo::Papel::Base, 1),
+        };
+        let a = c.inserir(do_a);
         let mut do_b = c.chapa(2, 300.0, 200.0, 18.0, Fitas::default());
+        do_b.nome = None;
         do_b.origem = Origem::Gerada {
             chave: Chave::no_trecho(1, 1, modelo::Papel::Base, 2),
         };
@@ -601,7 +609,10 @@ mod testes {
         };
         let b = c.inserir(do_b);
         let mut manual = c.chapa(3, 300.0, 200.0, 18.0, Fitas::default());
-        manual.origem = Origem::Manual;
+        // Com chave, mas com o nome dado pelo usuário ("Peça 3"): o nome fica como está.
+        manual.origem = Origem::Gerada {
+            chave: Chave::no_trecho(0, 2, modelo::Papel::Base, 3),
+        };
         let m = c.inserir(manual);
         let nome_de = |c: &Cena, id| {
             pecas_do_projeto(&c.projeto, &perfil())
@@ -610,8 +621,8 @@ mod testes {
                 .map(|p| p.nome)
                 .unwrap()
         };
-        assert_eq!(nome_de(&c, a), "Peça 1");
-        assert_eq!(nome_de(&c, b), "Peça 2");
+        assert_eq!(nome_de(&c, a), "Base");
+        assert_eq!(nome_de(&c, b), "Base");
 
         let movel = c.movel;
         c.projeto
@@ -631,8 +642,8 @@ mod testes {
                 })
             })
             .unwrap();
-        assert_eq!(nome_de(&c, a), "Peça 1 A");
-        assert_eq!(nome_de(&c, b), "Peça 2 B");
+        assert_eq!(nome_de(&c, a), "Base A");
+        assert_eq!(nome_de(&c, b), "Base B");
         assert_eq!(nome_de(&c, m), "Peça 3");
         for id in [a, b, m] {
             let peca = pecas_do_projeto(&c.projeto, &perfil())

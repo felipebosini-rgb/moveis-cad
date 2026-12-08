@@ -247,8 +247,15 @@ impl Construcao<'_> {
         match espessura(self.catalogo, campo, material) {
             Ok(e) => Some(e),
             Err(erro) => {
-                let codigo = match erro {
-                    ErroGeracao::MaterialAusente { .. } => CodigoPendencia::ItemAusente,
+                // `espessura` não devolve `NoTrecho`; se viesse, vale o erro de dentro.
+                let mut de_dentro = &erro;
+                while let ErroGeracao::NoTrecho { erro: interno, .. } = de_dentro {
+                    de_dentro = interno;
+                }
+                let codigo = match de_dentro {
+                    ErroGeracao::MaterialAusente { .. } | ErroGeracao::NoTrecho { .. } => {
+                        CodigoPendencia::ItemAusente
+                    }
                     ErroGeracao::MaterialNaoEChapa { .. } => CodigoPendencia::RegraErrada,
                     ErroGeracao::EspessuraInvalida { .. } => CodigoPendencia::MedidaImpossivel,
                 };

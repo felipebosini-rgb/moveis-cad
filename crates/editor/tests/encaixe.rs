@@ -538,11 +538,11 @@ fn roupeiro_em_u_encosta_nas_duas_pontas_do_canto_e_avisa_a_asa_oposta() {
     let encaixe = encaixar_na_lista(&mut s, m, no_canto(baixo)).unwrap();
     confere_encostado_no_canto(&s, m, encaixe.ponto);
     let (x0, x1, y0, y1) = caixa_no_mundo(&s, m);
-    // U: B de 1800 com 600 de profundidade, e as asas de 1000 com a régua de 50 (600 + 50 + 1000 =
-    // 1650 no sentido das asas): 1800 × 1650.
+    // U aberto (F2c-1: régua 0): B de 1800 com 600 de profundidade, e as asas de 1000 (600 + 1000 =
+    // 1600 no sentido das asas): 1800 × 1600.
     assert!(
-        perto(x1 - x0, 1800.0) && perto(y1 - y0, 1650.0)
-            || perto(x1 - x0, 1650.0) && perto(y1 - y0, 1800.0),
+        perto(x1 - x0, 1800.0) && perto(y1 - y0, 1600.0)
+            || perto(x1 - x0, 1600.0) && perto(y1 - y0, 1800.0),
         "{}",
         bbox((x0, x1, y0, y1))
     );
@@ -773,6 +773,18 @@ fn larguras_que_nao_cabem_as_partes_cegas_recusam_antes_de_inserir() {
         outro => panic!("devia recusar: {outro:?}"),
     }
     assert_eq!(*s.projeto(), antes);
+    // O trecho que para num canto aberto (A do U) precisa caber a parte de canto de 400 mm, a
+    // divisória, as laterais e a porta: passa de 494 mm (F2c-1, seção 6).
+    let mut aberto = pedido(PontoDePartida::RoupeiroEmU);
+    aberto.larguras[0] = Some(Medida::de_decimos(4940));
+    match s.inserir_movel_de_partida(&aberto, &c) {
+        Err(ErroEdicao::Canto(frase)) => assert_eq!(
+            frase,
+            "a largura A precisa passar de 494 mm para caber o canto aberto"
+        ),
+        outro => panic!("devia recusar: {outro:?}"),
+    }
+    assert_eq!(*s.projeto(), antes);
 }
 
 /// Gera o móvel com a largura `largura` no trecho `trecho` e devolve as pendências do motor e os
@@ -791,14 +803,15 @@ fn gerar_com_largura(partida: PontoDePartida, trecho: usize, largura: Medida) ->
 }
 
 /// O primeiro valor aceito logo acima de cada limite (M5) gera sem pendência e sem Erro. Vale
-/// para o trecho que passa (A do L, B do U) e para o que para (B do L, A do U).
+/// para o trecho que passa (A do L, B do U) e para o que para (B do L, no canto cego; A do U, no
+/// canto aberto, que tem a parte de canto de 400 mm: 494 mm, F2c-1 §6).
 #[test]
 fn logo_acima_do_minimo_do_canto_gera_sem_pendencia_e_sem_erro() {
     let casos = [
         (PontoDePartida::BalcaoEmL, 0, 6541),
         (PontoDePartida::RoupeiroEmU, 1, 13121),
         (PontoDePartida::BalcaoEmL, 1, 1201),
-        (PontoDePartida::RoupeiroEmU, 0, 1201),
+        (PontoDePartida::RoupeiroEmU, 0, 4941),
     ];
     for (partida, trecho, decimos) in casos {
         let (pendencias, erros) = gerar_com_largura(partida, trecho, Medida::de_decimos(decimos));

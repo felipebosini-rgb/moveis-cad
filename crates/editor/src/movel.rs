@@ -25,8 +25,8 @@ use crate::edicao_movel::insercao::{
 };
 use modelo::{
     Ajuste, Alvo, Base, Caixa, Campo, Canto, Chave, ConstrucaoDoGaveteiro, Conteudo,
-    FolhasDeCorrer, Frente, Fundo, Id, Item, ItemFerragem, JuncaoCaixa, Lado, Material, Medida,
-    Movel, Mudanca, PROFUNDIDADE_MAXIMA_VAOS, Parte, Passa, Projeto, Receita, Sentido,
+    FolhasDeCorrer, Frente, Fundo, Id, Item, ItemFerragem, JuncaoCaixa, Lado, LadoPorta, Material,
+    Medida, Movel, Mudanca, PROFUNDIDADE_MAXIMA_VAOS, Parte, Passa, Projeto, Receita, Sentido,
     Sobreposicao, Tamanho, Tampo, TipoDeCanto, TipoFrente, Trecho, Vao, motivo_de_canto_invalido,
 };
 
@@ -120,8 +120,9 @@ pub enum EdicaoDoMovel {
     /// Troca **todos** os cantos da receita de uma vez (F2b): a virada, quem passa e a régua. Um
     /// passo só de desfazer ("Mudar canto de ..."), para o U trocar as duas viradas juntas sem
     /// passar por um estado inválido. Recusa, sem mudar nada, o que
-    /// [`modelo::motivo_de_canto_invalido`] recusa, o canto que não é cego e o móvel de um
-    /// trecho (ver [`ErroEdicao::Canto`]).
+    /// [`modelo::motivo_de_canto_invalido`] recusa e o móvel de um trecho (ver
+    /// [`ErroEdicao::Canto`]). Cego e aberto são aceitos (F2c-1); trocar um pelo outro é um passo
+    /// só de desfazer.
     Cantos(Vec<Canto>),
     /// Divide um vão livre em `partes` partes iguais. Os itens do vão ficam na primeira parte.
     DividirVao {
@@ -530,8 +531,7 @@ pub enum ErroEdicao {
     /// zero, material que não é chapa). A frase diz qual e o porquê.
     ConstrucaoInvalida(String),
     /// A edição do canto não vale (quantidade de cantos, passa ou virada que a receita não
-    /// aceita, régua fora da faixa, tipo que não é o cego, móvel de um trecho). A frase diz o
-    /// porquê.
+    /// aceita, régua fora da faixa, móvel de um trecho). A frase diz o porquê.
     Canto(String),
     /// O encaixe no canto de parede não vale (o ambiente não tem canto, o encaixe pedido não
     /// existe). A frase diz o porquê.
@@ -777,19 +777,26 @@ fn novo_no(receita: &mut Receita) -> u32 {
     n
 }
 
-/// Trocar a virada de um canto espelha o interior do trecho que passa nele (F2b-2, §1.1): a
-/// ordem das partes da divisão vertical da raiz do interior se inverte, para a parte cega ficar do
+/// Trocar a virada de um canto espelha o interior dos trechos desse canto (F2b-2, §1.1; F2c-1,
+/// seção 6): a ordem das partes da divisão vertical da raiz se inverte, para a parte cega ficar do
 /// lado em que o outro trecho chega. Nós, frentes e itens vão com as partes; nada se cria nem se
-/// perde. Um trecho que passa nos dois cantos (o do meio do U) é espelhado uma vez só. Trocar
-/// só quem passa não mexe no interior (a verificação mostra o que ficou errado).
-fn espelhar_os_trechos_que_passam(r: &mut Receita, novos: &[Canto]) {
+/// perde. Um trecho que passa nos dois cantos (o do meio do U) é espelhado uma vez só. O que passa
+/// (P) é espelhado sempre. O que para (S) é espelhado só no canto aberto (antes ou depois da
+/// troca): a parte de canto dele vai para a ponta nova do canto e leva a dobradiça do lado da
+/// virada nova. No cego, o S não muda.
+fn espelhar_os_trechos_do_canto(r: &mut Receita, novos: &[Canto]) {
     let mut passam: Vec<usize> = Vec::new();
+    let mut param: Vec<(usize, Lado)> = Vec::new();
     for (i, (atual, novo)) in r.cantos.iter().zip(novos).enumerate() {
         if atual.virada != novo.virada {
-            passam.push(match novo.passa {
-                Passa::Primeiro => i,
-                Passa::Segundo => i + 1,
-            });
+            let (passa, para) = match novo.passa {
+                Passa::Primeiro => (i, i + 1),
+                Passa::Segundo => (i + 1, i),
+            };
+            passam.push(passa);
+            if atual.tipo == TipoDeCanto::Aberto || novo.tipo == TipoDeCanto::Aberto {
+                param.push((para, novo.virada));
+            }
         }
     }
     passam.sort_unstable();
@@ -804,6 +811,39 @@ fn espelhar_os_trechos_que_passam(r: &mut Receita, novos: &[Canto]) {
         } = &mut trecho.interior.conteudo
         {
             partes.reverse();
+        }
+    }
+    for (t, virada) in param {
+        let Some(trecho) = r.trechos.get_mut(t) else {
+            continue;
+        };
+        let Conteudo::Dividido {
+            sentido: Sentido::Vertical,
+            partes,
+        } = &mut trecho.interior.conteudo
+        else {
+            continue;
+        };
+        partes.reverse();
+        let ponta = match virada {
+            Lado::Direita => partes.first(),
+            Lado::Esquerda => partes.last(),
+        };
+        let Some(no_canto) = ponta.map(|p| p.vao.no) else {
+            continue;
+        };
+        let lado = match virada {
+            Lado::Direita => LadoPorta::Direita,
+            Lado::Esquerda => LadoPorta::Esquerda,
+        };
+        for frente in trecho
+            .frentes
+            .iter_mut()
+            .filter(|f| f.cobre.contains(&no_canto))
+        {
+            if let TipoFrente::Porta { lado: l } = &mut frente.tipo {
+                *l = lado;
+            }
         }
     }
 }
@@ -1163,7 +1203,7 @@ fn aplicar_na_copia(
         EdicaoDoMovel::Fundo(f) => r.padrao.fundo = *f,
         EdicaoDoMovel::Cantos(cantos) => {
             // A regra é a do modelo (a validação do projeto usa a mesma função); aqui só o que é
-            // da edição: o móvel de um trecho e o tipo, que nesta versão é só o cego.
+            // da edição: o móvel de um trecho. Cego e aberto são ambos aceitos (F2c-1).
             if r.trechos.len() == 1 {
                 return Err(ErroEdicao::Canto(
                     "este móvel tem um trecho só e não tem canto para mudar".into(),
@@ -1172,12 +1212,7 @@ fn aplicar_na_copia(
             if let Some(motivo) = motivo_de_canto_invalido(r.trechos.len(), cantos) {
                 return Err(ErroEdicao::Canto(format!("canto recusado: {motivo}")));
             }
-            if cantos.iter().any(|c| c.tipo != TipoDeCanto::Cego) {
-                return Err(ErroEdicao::Canto(
-                    "só existe o canto cego; o canto aberto vem numa versão futura".into(),
-                ));
-            }
-            espelhar_os_trechos_que_passam(r, cantos);
+            espelhar_os_trechos_do_canto(r, cantos);
             r.cantos.clone_from(cantos);
         }
         EdicaoDoMovel::DividirVao {

@@ -26,8 +26,8 @@ use std::sync::Arc;
 
 use importador::Cena as CenaImportada;
 use modelo::{
-    Chapa, Id, ImpressaoDaParte, Material, Movel, ObjetoMalha, PadraoMaterial, ParteDaMalha,
-    Projeto, Recurso, TipoMaterial, Transformacao, Veio,
+    Chapa, Id, ImpressaoDaParte, Material, Medida, Movel, ObjetoMalha, PadraoMaterial,
+    ParteDaMalha, Projeto, Recurso, TipoMaterial, Transformacao, Usinagem, Veio,
 };
 
 use crate::realista::texturas::TexturaCena;
@@ -358,14 +358,18 @@ impl MalhaMundo {
         m
     }
 
-    /// Malha de uma chapa **com recortes**: uma caixa por parte retangular de `partes` (`[x0, x1,
-    /// y0, y1]` em mm, no sistema local da chapa, como [`modelo::Chapa::partes_retangulares`]).
-    /// A caixa de cada parte é a chapa levada por `t` e deslocada por `(x0, y0, 0)`, com o tamanho
-    /// `(x1 − x0, y1 − y0, e)`. Vértices de mesma posição local são soldados.
+    /// Malha de uma chapa **com recortes**, por partes retangulares `partes` (`[x0, x1, y0, y1]` em
+    /// mm, no sistema local da chapa, como [`modelo::Chapa::partes_retangulares`]).
+    ///
+    /// Cada parte dá só as faces de **cima** e de **baixo** (z = e e z = 0). As faces **laterais**
+    /// são as do contorno do conjunto das partes ([`lados_de_partes`]): um quad por lado inteiro, de
+    /// z = 0 a z = e, com a normal para fora da matéria. Assim a junção entre duas partes não tem
+    /// face interna, e a face de um recorte fica só na beira dele.
     ///
     /// O UV sai no sistema **da chapa inteira** (`c × l × e`), não no da parte: o veio segue por
-    /// todas as partes, como na chapa sem recorte. As arestas são o **contorno** do conjunto das
-    /// partes (ver [`arestas_do_contorno`]): a junção entre duas partes não é aresta.
+    /// todas as partes, como na chapa sem recorte. As arestas são o contorno: cada lado inteiro em
+    /// cima e em baixo, e uma vertical em cada quina. A junção entre duas partes não é aresta. Com
+    /// uma parte só, a malha é a de [`caixa_orientada_veio`](Self::caixa_orientada_veio).
     pub fn caixa_de_partes_veio(
         t: &Transformacao,
         c: f64,
@@ -375,28 +379,16 @@ impl MalhaMundo {
         cor: [u8; 4],
         veio: EixoLocal,
     ) -> Self {
-        // Os mesmos 12 triângulos de `caixa_orientada`, por caixa (a face de cada par é a do
-        // índice `i / 2`: z, z, y, y, x, x).
-        const TRIANGULOS: [[usize; 3]; 12] = [
-            [0, 2, 1],
-            [0, 3, 2],
-            [4, 5, 6],
-            [4, 6, 7],
-            [0, 1, 5],
-            [0, 5, 4],
-            [3, 7, 6],
-            [3, 6, 2],
-            [0, 4, 7],
-            [0, 7, 3],
-            [1, 2, 6],
-            [1, 6, 5],
-        ];
-        const NORMAL_DO_PAR: [usize; 6] = [2, 2, 1, 1, 0, 0];
+        // Os quatro triângulos de cima e de baixo da caixa (`caixa_orientada`: pares z = 0 e z = e).
+        const DE_CIMA_E_DE_BAIXO: [[usize; 3]; 4] = [[0, 2, 1], [0, 3, 2], [4, 5, 6], [4, 6, 7]];
+        let partes_um = partes_em_um(partes);
+        let lados = lados_de_partes(&partes_um, um_de_mm(c), um_de_mm(l));
         let mut posicoes: Vec<V3> = Vec::new();
         let mut indice: HashMap<[u64; 3], u32> = HashMap::new();
-        let mut triangulos: Vec<[u32; 3]> = Vec::new();
-        let mut uvs: Vec<[[f32; 2]; 3]> = Vec::new();
-        for [x0, x1, y0, y1] in partes.iter().copied() {
+        // Faces a triangular: (três pontos locais, eixo da normal). Os oito cantos de cada parte
+        // entram na ordem da caixa, para uma parte só sair igual a `caixa_orientada`.
+        let mut faces: Vec<([V3; 3], usize)> = Vec::new();
+        for [x0, x1, y0, y1] in partes_um.iter().map(|p| p.map(mm_de_um)) {
             let locais: [V3; 8] = [
                 [x0, y0, 0.0],
                 [x1, y0, 0.0],
@@ -407,17 +399,56 @@ impl MalhaMundo {
                 [x1, y1, e],
                 [x0, y1, e],
             ];
-            let ids = locais.map(|p| vertice(&mut indice, &mut posicoes, t, p));
-            for (k, tri) in TRIANGULOS.iter().enumerate() {
-                let n = NORMAL_DO_PAR[k / 2];
-                let uv = |j: usize| uv_da_face(locais[tri[j]], n, [c, l, e], veio);
-                triangulos.push([ids[tri[0]], ids[tri[1]], ids[tri[2]]]);
-                uvs.push([uv(0), uv(1), uv(2)]);
+            for p in locais {
+                vertice(&mut indice, &mut posicoes, t, p);
+            }
+            for tri in DE_CIMA_E_DE_BAIXO {
+                faces.push(([locais[tri[0]], locais[tri[1]], locais[tri[2]]], 2));
             }
         }
-        let arestas = arestas_do_contorno(partes, c, l, e, |p| {
-            vertice(&mut indice, &mut posicoes, t, p)
-        });
+        // Cada lado do contorno: dois triângulos no quad de z = 0 a z = e, virados para fora (o par
+        // sai invertido se o enrolamento natural aponta para dentro).
+        for lado in &lados {
+            let [a, b] = [lado.a, lado.b].map(|p| p.map(mm_de_um));
+            let eixo = if lado.fora[0] != 0 { 0 } else { 1 };
+            let (a0, b0) = ([a[0], a[1], 0.0], [b[0], b[1], 0.0]);
+            let (a1, b1) = ([a[0], a[1], e], [b[0], b[1], e]);
+            let fora = [lado.fora[0] as f64, lado.fora[1] as f64, 0.0];
+            if dot(cruz(subtrair(b0, a0), subtrair(b1, a0)), fora) > 0.0 {
+                faces.push(([a0, b0, b1], eixo));
+                faces.push(([a0, b1, a1], eixo));
+            } else {
+                faces.push(([a0, a1, b1], eixo));
+                faces.push(([a0, b1, b0], eixo));
+            }
+        }
+        let mut triangulos: Vec<[u32; 3]> = Vec::with_capacity(faces.len());
+        let mut uvs: Vec<[[f32; 2]; 3]> = Vec::with_capacity(faces.len());
+        for (locais, eixo) in faces {
+            triangulos.push(locais.map(|p| vertice(&mut indice, &mut posicoes, t, p)));
+            uvs.push(locais.map(|p| uv_da_face(p, eixo, [c, l, e], veio)));
+        }
+        // Arestas: cada lado inteiro em cima e em baixo, e uma vertical em cada ponta de lado.
+        let mut no = |p: [i64; 2], z: f64| {
+            vertice(
+                &mut indice,
+                &mut posicoes,
+                t,
+                [mm_de_um(p[0]), mm_de_um(p[1]), z],
+            )
+        };
+        let mut arestas: Vec<[u32; 2]> = Vec::new();
+        let mut quinas: Vec<[i64; 2]> = Vec::new();
+        for lado in &lados {
+            arestas.push([no(lado.a, 0.0), no(lado.b, 0.0)]);
+            arestas.push([no(lado.a, e), no(lado.b, e)]);
+            quinas.extend([lado.a, lado.b]);
+        }
+        quinas.sort_unstable();
+        quinas.dedup();
+        for q in quinas {
+            arestas.push([no(q, 0.0), no(q, e)]);
+        }
         MalhaMundo {
             cores: vec![cor; triangulos.len()],
             aparencias: Vec::new(),
@@ -430,28 +461,23 @@ impl MalhaMundo {
 
     /// Os triângulos (índices em [`triangulos`](Self::triangulos)) das faces de uma malha de
     /// [`caixa_de_partes_veio`](Self::caixa_de_partes_veio) que ficam **sobre a borda** `borda` da
-    /// chapa: para cada parte que encosta nessa borda, o par de triângulos da face dela. As faces
-    /// de recorte não entram.
+    /// chapa: os dois triângulos de cada lado do contorno que está sobre essa borda. As faces de
+    /// recorte e as de cima e de baixo não entram.
     fn triangulos_da_borda_nas_partes(
         partes: &[[f64; 4]],
         c: f64,
         l: f64,
         borda: modelo::usinagem::Borda,
     ) -> Vec<usize> {
-        use modelo::usinagem::Borda;
-        let mut r = Vec::new();
-        for (j, [x0, x1, y0, y1]) in partes.iter().copied().enumerate() {
-            // Primeiro triângulo do par da face da parte (ver `caixa_de_partes_veio`).
-            let par = match borda {
-                Borda::C1 if y0 == 0.0 => 4,
-                Borda::C2 if y1 == l => 6,
-                Borda::L1 if x0 == 0.0 => 8,
-                Borda::L2 if x1 == c => 10,
-                _ => continue,
-            };
-            r.extend([12 * j + par, 12 * j + par + 1]);
-        }
-        r
+        let lados = lados_de_partes(&partes_em_um(partes), um_de_mm(c), um_de_mm(l));
+        // Os quatro triângulos de cada parte vêm antes; cada lado do contorno tem dois.
+        let base = 4 * partes.len();
+        lados
+            .iter()
+            .enumerate()
+            .filter(|(_, lado)| lado.borda == Some(borda))
+            .flat_map(|(k, _)| [base + 2 * k, base + 2 * k + 1])
+            .collect()
     }
 
     /// Índice do par de triângulos de uma caixa de [`caixa_orientada`](Self::caixa_orientada)
@@ -595,35 +621,76 @@ fn vertice(
     i
 }
 
-/// As arestas do contorno do conjunto de `partes` (retângulos `[x0, x1, y0, y1]` no plano da
-/// chapa `c × l`, de espessura `e`): cada trecho da borda do conjunto nas faces de cima e de baixo
-/// (z = 0 e z = e) e as arestas verticais das quinas. Uma linha de grade só conta se uma célula
-/// de um dos lados está coberta e a do outro não; a junção entre duas partes não é aresta. `ponto`
-/// dá o índice do vértice de uma posição local.
-fn arestas_do_contorno(
-    partes: &[[f64; 4]],
-    c: f64,
-    l: f64,
-    e: f64,
-    mut ponto: impl FnMut(V3) -> u32,
-) -> Vec<[u32; 2]> {
-    // A grade: as bordas da chapa e de cada parte. Célula (i, j) = [xs[i], xs[i+1]] ×
-    // [ys[j], ys[j+1]].
-    let mut xs = vec![0.0, c];
-    let mut ys = vec![0.0, l];
+/// Micrômetros inteiros de uma medida em mm. As posições das partes e da chapa são comparadas
+/// nesta unidade inteira, nunca em `f64`.
+fn um_de_mm(v: f64) -> i64 {
+    (v * f64::from(modelo::UM_POR_MM)).round() as i64
+}
+
+/// Volta de micrômetros para mm (a mesma conta de `Medida::mm`).
+fn mm_de_um(v: i64) -> f64 {
+    v as f64 / f64::from(modelo::UM_POR_MM)
+}
+
+/// As partes em micrômetros inteiros.
+fn partes_em_um(partes: &[[f64; 4]]) -> Vec<[i64; 4]> {
+    partes.iter().map(|p| p.map(um_de_mm)).collect()
+}
+
+/// Um lado inteiro do contorno do conjunto de partes: um segmento reto, em µm no plano da chapa,
+/// com a matéria de um só lado.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct LadoDoContorno {
+    /// As pontas: `a` antes de `b` no eixo do lado (x ou y crescente).
+    a: [i64; 2],
+    b: [i64; 2],
+    /// A normal para fora da matéria, no plano: `[±1, 0]` ou `[0, ±1]`.
+    fora: [i64; 2],
+    /// A borda da chapa em que o lado está (y = 0, y = l, x = 0 ou x = c), se está.
+    borda: Option<modelo::usinagem::Borda>,
+}
+
+/// O índice de `x` em `v` (ordenado e sem repetição; `x` está sempre lá).
+fn posicao(v: &[i64], x: i64) -> usize {
+    v.binary_search(&x).unwrap_or(0)
+}
+
+/// Os trechos `[i0, i1)` de `0..n` em que `de` dá `Some(v)`, com o mesmo `v` seguido: cada sequência
+/// é um lado só (dois trechos seguidos com a matéria do mesmo lado, na mesma linha, são um lado).
+fn sequencias(n: usize, de: impl Fn(usize) -> Option<bool>) -> Vec<(usize, usize, bool)> {
+    let mut r: Vec<(usize, usize, bool)> = Vec::new();
+    for i in 0..n {
+        let Some(v) = de(i) else {
+            continue;
+        };
+        match r.last_mut() {
+            Some(ultimo) if ultimo.1 == i && ultimo.2 == v => ultimo.1 = i + 1,
+            _ => r.push((i, i + 1, v)),
+        }
+    }
+    r
+}
+
+/// Os lados inteiros do contorno do conjunto de `partes` (em µm; a chapa é `c × l`). A grade tem
+/// as bordas da chapa e de cada parte: célula (i, j) = `[xs[i], xs[i+1]] × [ys[j], ys[j+1]]`. Um
+/// trecho de grade é contorno se uma das células a seu lado está coberta e a outra não; trechos
+/// seguidos da mesma linha, com a matéria do mesmo lado, viram um lado só. A junção entre duas
+/// partes não é lado.
+fn lados_de_partes(partes: &[[i64; 4]], c: i64, l: i64) -> Vec<LadoDoContorno> {
+    let mut xs = vec![0, c];
+    let mut ys = vec![0, l];
     for [x0, x1, y0, y1] in partes.iter().copied() {
         xs.extend([x0, x1]);
         ys.extend([y0, y1]);
     }
-    xs.sort_by(f64::total_cmp);
+    xs.sort_unstable();
     xs.dedup();
-    ys.sort_by(f64::total_cmp);
+    ys.sort_unstable();
     ys.dedup();
     if xs.len() < 2 || ys.len() < 2 {
         return Vec::new();
     }
     let (nx, ny) = (xs.len() - 1, ys.len() - 1);
-    let posicao = |v: &[f64], x: f64| v.iter().position(|w| *w == x).unwrap_or(0);
     let mut coberta = vec![vec![false; ny]; nx];
     for [x0, x1, y0, y1] in partes.iter().copied() {
         let (i0, i1) = (posicao(&xs, x0), posicao(&xs, x1));
@@ -642,53 +709,48 @@ fn arestas_do_contorno(
             .copied()
             .unwrap_or(false)
     };
-    // Trecho horizontal i da linha j (y = ys[j], de xs[i] a xs[i+1]) e vertical j da linha i.
+    // Trecho horizontal i da linha j (y = ys[j], de xs[i] a xs[i+1]); vertical i da coluna j.
     let horizontal = |i: usize, j: usize| (j > 0 && celula(i, j - 1)) != celula(i, j);
     let vertical = |i: usize, j: usize| (i > 0 && celula(i - 1, j)) != celula(i, j);
 
-    let mut ponto_em_z = |x: f64, y: f64| (ponto([x, y, 0.0]), ponto([x, y, e]));
-    let mut arestas: Vec<[u32; 2]> = Vec::new();
+    let mut lados = Vec::new();
     for (j, &y) in ys.iter().enumerate() {
-        for (i, trecho) in xs.windows(2).enumerate() {
-            if horizontal(i, j) {
-                let (a0, a1) = ponto_em_z(trecho[0], y);
-                let (b0, b1) = ponto_em_z(trecho[1], y);
-                arestas.push([a0, b0]);
-                arestas.push([a1, b1]);
-            }
+        // `de_cima`: a matéria está acima da linha (a normal aponta para baixo).
+        for (i0, i1, de_cima) in sequencias(nx, |i| horizontal(i, j).then(|| celula(i, j))) {
+            let borda = if y == 0 {
+                Some(modelo::usinagem::Borda::C1)
+            } else if y == l {
+                Some(modelo::usinagem::Borda::C2)
+            } else {
+                None
+            };
+            lados.push(LadoDoContorno {
+                a: [xs[i0], y],
+                b: [xs[i1], y],
+                fora: [0, if de_cima { -1 } else { 1 }],
+                borda,
+            });
         }
     }
     for (i, &x) in xs.iter().enumerate() {
-        for (j, trecho) in ys.windows(2).enumerate() {
-            if vertical(i, j) {
-                let (a0, a1) = ponto_em_z(x, trecho[0]);
-                let (b0, b1) = ponto_em_z(x, trecho[1]);
-                arestas.push([a0, b0]);
-                arestas.push([a1, b1]);
-            }
+        // `da_direita`: a matéria está à direita da coluna (a normal aponta para a esquerda).
+        for (j0, j1, da_direita) in sequencias(ny, |j| vertical(i, j).then(|| celula(i, j))) {
+            let borda = if x == 0 {
+                Some(modelo::usinagem::Borda::L1)
+            } else if x == c {
+                Some(modelo::usinagem::Borda::L2)
+            } else {
+                None
+            };
+            lados.push(LadoDoContorno {
+                a: [x, ys[j0]],
+                b: [x, ys[j1]],
+                fora: [if da_direita { -1 } else { 1 }, 0],
+                borda,
+            });
         }
     }
-    // Aresta vertical nas quinas: o ponto da grade com trecho de contorno que não é reto (uma
-    // quina, ou um ponto de dois trechos que se tocam em diagonal). Ponto reto não tem aresta.
-    for (i, &x) in xs.iter().enumerate() {
-        for (j, &y) in ys.iter().enumerate() {
-            let esquerda = i > 0 && horizontal(i - 1, j);
-            let direita = i < nx && horizontal(i, j);
-            let abaixo = j > 0 && vertical(i, j - 1);
-            let acima = j < ny && vertical(i, j);
-            let trechos = [esquerda, direita, abaixo, acima]
-                .iter()
-                .filter(|b| **b)
-                .count();
-            let reto = (esquerda && direita && !abaixo && !acima)
-                || (abaixo && acima && !esquerda && !direita);
-            if trechos > 0 && !(trechos == 2 && reto) {
-                let (a, b) = ponto_em_z(x, y);
-                arestas.push([a, b]);
-            }
-        }
-    }
-    arestas
+    lados
 }
 
 fn arestas_de(triangulos: &[[u32; 3]], normais: &[V3]) -> Vec<[u32; 2]> {
@@ -957,15 +1019,21 @@ impl CenaVista {
                 chapa.largura.mm(),
                 chapa.espessura.mm(),
             );
-            // Sem recorte, a chapa inteira (uma caixa). Com recortes, uma caixa por parte
-            // retangular (`partes_retangulares`) no mesmo objeto; a fita só nas faces que estão
-            // sobre a borda.
-            let partes: Vec<[f64; 4]> = chapa
-                .partes_retangulares()
+            // Sem recorte, a chapa inteira (uma caixa), sem passar pelas partes. Com recortes, as
+            // partes retangulares (`partes_retangulares`) no mesmo objeto; a fita só nas faces que
+            // estão sobre a borda. A comparação com a chapa inteira é em medidas inteiras (µm).
+            let tem_recorte = chapa
+                .usinagens
                 .iter()
-                .map(|p| p.map(|m| m.mm()))
-                .collect();
-            let com_recortes = !partes.is_empty() && partes != [[0.0, c, 0.0, l]];
+                .any(|u| matches!(u, Usinagem::Recorte { .. }));
+            let partes_medidas = if tem_recorte {
+                chapa.partes_retangulares()
+            } else {
+                Vec::new()
+            };
+            let inteira = [Medida::ZERO, chapa.comprimento, Medida::ZERO, chapa.largura];
+            let com_recortes = !partes_medidas.is_empty() && partes_medidas != [inteira];
+            let partes: Vec<[f64; 4]> = partes_medidas.iter().map(|p| p.map(|m| m.mm())).collect();
             let eixo_do_veio = EixoLocal::do_veio(chapa.veio);
             let mut malha = if com_recortes {
                 MalhaMundo::caixa_de_partes_veio(&t, c, l, e, &partes, cor, eixo_do_veio)
@@ -2506,15 +2574,17 @@ f 9 11 10\nf 9 12 11\nf 13 14 15\nf 13 15 16\nf 9 10 14\nf 9 14 13\nf 12 15 11\n
         let recorte = [600.0, 300.0, 800.0, 500.0];
         let projeto = projeto_com_recortes(&[recorte], None);
         let cena = CenaVista::montar(&projeto, &CenasImportadas::new());
-        // Um objeto só (a chapa), com duas caixas: 24 triângulos.
+        // Um objeto só. Duas partes dão 4 triângulos de cima e de baixo cada (8); o contorno tem 6
+        // lados inteiros, 2 triângulos cada (12): 20. Nenhuma face interna.
         assert_eq!(cena.objetos.len(), 1);
         let m = &cena.objetos[0].malha;
-        assert_eq!(m.triangulos.len(), 24);
+        assert_eq!(m.triangulos.len(), 20);
         assert!(sem_vertice_dentro(m, &[recorte]));
         assert!(centros_fora_dos_recortes(m, &[recorte]));
-        // O L tem 8 trechos de contorno (cada um em z = 0 e z = 18) e 6 quinas verticais. A
+        assert!(todo_vertice_usado(m));
+        // O L tem 6 lados inteiros: 6 em cima, 6 em baixo e 6 verticais (uma por quina) = 18. A
         // junção das duas partes (y = 300, de x = 0 a 600) não é aresta.
-        assert_eq!(m.arestas.len(), 22);
+        assert_eq!(m.arestas.len(), 18);
         // Um trecho horizontal (x diferente nas pontas) sobre y = 300 com x até 600 é a junção.
         let junta = m.arestas.iter().any(|a| {
             let (p, q) = (m.posicoes[a[0] as usize], m.posicoes[a[1] as usize]);
@@ -2549,9 +2619,13 @@ f 9 11 10\nf 9 12 11\nf 13 14 15\nf 13 15 16\nf 9 10 14\nf 9 14 13\nf 12 15 11\n
         assert_eq!(cena.objetos.len(), 1);
         let m = &cena.objetos[0].malha;
         // Dois recortes (um de canto e um no canto oposto) deixam 3 partes: 700 × 100, 800 × 200 e
-        // 600 × 200 mm. Uma caixa por parte: 36 triângulos.
+        // 600 × 200 mm. Cada parte, 4 triângulos de cima e de baixo (12); o contorno tem 8 lados
+        // inteiros, 2 triângulos cada (16): 28. O contorno tem 8 lados, então 8 em cima, 8 em
+        // baixo e 8 verticais: 24 arestas.
         assert_eq!(partes.len(), 3);
-        assert_eq!(m.triangulos.len(), 36);
+        assert_eq!(m.triangulos.len(), 28);
+        assert_eq!(m.arestas.len(), 24);
+        assert!(todo_vertice_usado(m));
         assert!(sem_vertice_dentro(m, &recortes));
         assert!(centros_fora_dos_recortes(m, &recortes));
     }
@@ -2566,6 +2640,135 @@ f 9 11 10\nf 9 12 11\nf 13 14 15\nf 13 15 16\nf 9 10 14\nf 9 14 13\nf 12 15 11\n
                 !(x0 < centro[0] && centro[0] < x1 && y0 < centro[1] && centro[1] < y1)
             })
         })
+    }
+
+    /// Os recortes do L (um canto cortado) e do L de dois recortes (cantos opostos), e as partes de
+    /// cada um (`[x0, x1, y0, y1]` em mm, a região da chapa menos os recortes).
+    const L_UM_RECORTE: [[f64; 4]; 1] = [[600.0, 300.0, 800.0, 500.0]];
+    const L_DOIS_RECORTES: [[f64; 4]; 2] = [[600.0, 300.0, 800.0, 500.0], [0.0, 0.0, 100.0, 100.0]];
+    const PARTES_DO_L: [[f64; 4]; 2] = [[0.0, 800.0, 0.0, 300.0], [0.0, 600.0, 300.0, 500.0]];
+    const PARTES_DO_L_DOIS: [[f64; 4]; 3] = [
+        [100.0, 800.0, 0.0, 100.0],
+        [0.0, 800.0, 100.0, 300.0],
+        [0.0, 600.0, 300.0, 500.0],
+    ];
+
+    /// A malha da chapa de [`projeto_com_recortes`] com os recortes dados (sem fita).
+    fn malha_com_recortes(recortes: &[[f64; 4]]) -> MalhaMundo {
+        let projeto = projeto_com_recortes(recortes, None);
+        let mut cena = CenaVista::montar(&projeto, &CenasImportadas::new());
+        cena.objetos.remove(0).malha
+    }
+
+    /// Todo vértice de `posicoes` é usado por algum triângulo.
+    fn todo_vertice_usado(m: &MalhaMundo) -> bool {
+        let mut usado = vec![false; m.posicoes.len()];
+        for tri in &m.triangulos {
+            for &i in tri {
+                usado[i as usize] = true;
+            }
+        }
+        usado.iter().all(|&u| u)
+    }
+
+    /// Interseção da reta `origem + t·dir`, com `t > 0`, com o triângulo `tri` (Möller–Trumbore).
+    fn reta_acerta(tri: [V3; 3], origem: V3, dir: V3) -> bool {
+        let (e1, e2) = (subtrair(tri[1], tri[0]), subtrair(tri[2], tri[0]));
+        let p = cruz(dir, e2);
+        let det = dot(e1, p);
+        if det.abs() < 1e-12 {
+            return false;
+        }
+        let s = subtrair(origem, tri[0]);
+        let u = dot(s, p) / det;
+        let q = cruz(s, e1);
+        let v = dot(dir, q) / det;
+        let t = dot(e2, q) / det;
+        (0.0..=1.0).contains(&u) && v >= 0.0 && u + v <= 1.0 && t > 1e-9
+    }
+
+    /// `p` está dentro (estritamente) de alguma parte, entre z = 0 e z = `e`.
+    fn dentro_da_chapa(p: V3, partes: &[[f64; 4]], e: f64) -> bool {
+        partes.iter().any(|&[x0, x1, y0, y1]| {
+            x0 < p[0] && p[0] < x1 && y0 < p[1] && p[1] < y1 && 0.0 < p[2] && p[2] < e
+        })
+    }
+
+    #[test]
+    fn nenhuma_face_interna_na_juncao_das_partes() {
+        // De um ponto dentro da chapa, cada reta sai por uma face só. Uma face interna na junção
+        // das partes (y = 300 no L) daria uma saída a mais para as retas que a cruzam.
+        let pontos = [
+            [301.3, 297.7, 9.1],
+            [301.3, 250.2, 9.1],
+            [100.4, 400.6, 4.3],
+            [650.2, 150.7, 13.9],
+        ];
+        let direcoes = [
+            [1.0, 0.0, 0.0],
+            [-1.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [0.0, -1.0, 0.0],
+            [0.0, 0.0, 1.0],
+            [0.0, 0.0, -1.0],
+        ];
+        for recortes in [&L_UM_RECORTE[..], &L_DOIS_RECORTES[..]] {
+            let m = malha_com_recortes(recortes);
+            for p in pontos {
+                for d in direcoes {
+                    let saidas = (0..m.triangulos.len())
+                        .filter(|&i| reta_acerta(m.vertices_do_triangulo(i), p, d))
+                        .count();
+                    assert_eq!(saidas, 1, "reta de {p:?} na direção {d:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn faces_apontam_para_fora_e_o_volume_e_a_area_das_partes() {
+        const E: f64 = 18.0;
+        for (recortes, partes) in [
+            (&L_UM_RECORTE[..], &PARTES_DO_L[..]),
+            (&L_DOIS_RECORTES[..], &PARTES_DO_L_DOIS[..]),
+        ] {
+            let m = malha_com_recortes(recortes);
+            // Com os triângulos virados para fora, o volume com sinal é a área das partes × e.
+            let area: f64 = partes
+                .iter()
+                .map(|&[x0, x1, y0, y1]| (x1 - x0) * (y1 - y0))
+                .sum();
+            let volume: f64 = (0..m.triangulos.len())
+                .map(|i| {
+                    let [a, b, c] = m.vertices_do_triangulo(i);
+                    dot(a, cruz(b, c)) / 6.0
+                })
+                .sum();
+            assert!(
+                (volume - area * E).abs() < 1e-6 * area * E,
+                "volume {volume}"
+            );
+            // Logo à frente de cada face, na normal, já não há matéria da chapa.
+            for i in 0..m.triangulos.len() {
+                let v = m.vertices_do_triangulo(i);
+                let centro = [0, 1, 2].map(|k| (v[0][k] + v[1][k] + v[2][k]) / 3.0);
+                let n = m.normal_do_triangulo(i);
+                let logo_a_frente = [0, 1, 2].map(|k| centro[k] + 1e-3 * n[k]);
+                assert!(
+                    !dentro_da_chapa(logo_a_frente, partes, E),
+                    "triângulo {i} aponta para dentro"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn todo_vertice_e_usado_por_algum_triangulo() {
+        // Antes, as arestas partidas no contorno criavam vértices que nenhum triângulo usava.
+        for recortes in [&L_UM_RECORTE[..], &L_DOIS_RECORTES[..]] {
+            let m = malha_com_recortes(recortes);
+            assert!(todo_vertice_usado(&m));
+        }
     }
 
     #[test]
@@ -2621,9 +2824,9 @@ f 9 11 10\nf 9 12 11\nf 13 14 15\nf 13 15 16\nf 9 10 14\nf 9 14 13\nf 12 15 11\n
         let na_borda: Vec<usize> = (0..m.triangulos.len())
             .filter(|&i| sobre_a_borda(i))
             .collect();
-        // A parte de baixo (y 0 a 300) tem C1, L1 e L2 (6 triângulos); a de cima (y 300 a 500), L1 e
-        // C2 (4). O corte e a junção ficam com o MDF.
-        assert_eq!(na_borda.len(), 10);
+        // O contorno do L tem quatro lados sobre a borda da chapa: C1 (y = 0), L2 (x = 800), C2
+        // (y = 500) e L1 (x = 0), com 2 triângulos cada (8). O corte e a junção ficam com o MDF.
+        assert_eq!(na_borda.len(), 8);
         assert_eq!(com_fita, na_borda);
     }
 

@@ -319,15 +319,15 @@ fn programa_da_versao_5_recusa_o_arquivo_v6_sem_perda() {
     assert_eq!(fs::read(dados("exemplo-v6.axarq")).unwrap(), bytes);
 }
 
-/// Um arquivo gravado por uma versão mais nova que a deste programa (aqui a 8) é recusado com o
+/// Um arquivo gravado por uma versão mais nova que a deste programa (aqui a 9) é recusado com o
 /// aviso de versão mais nova, antes de tentar ler o resto.
 #[test]
-fn versao_8_e_recusada_com_o_aviso_de_versao_mais_nova() {
+fn versao_9_e_recusada_com_o_aviso_de_versao_mais_nova() {
     let mut entradas = ler_pasta(&dados("v6"));
     for e in &mut entradas {
         if e.nome == "manifesto.json" {
             let mut m: serde_json::Value = serde_json::from_slice(&e.bytes).unwrap();
-            m["versao_formato"] = serde_json::json!(8);
+            m["versao_formato"] = serde_json::json!(9);
             e.bytes = serde_json::to_vec_pretty(&m).unwrap();
         }
     }
@@ -336,22 +336,22 @@ fn versao_8_e_recusada_com_o_aviso_de_versao_mais_nova() {
         matches!(
             erro,
             ErroPacote::VersaoMaisNova {
-                arquivo: 8,
-                programa: 7
+                arquivo: 9,
+                programa: 8
             }
         ),
         "{erro:?}"
     );
     assert!(
-        erro.to_string().contains("versão 8") && erro.to_string().contains("mais nova"),
+        erro.to_string().contains("versão 9") && erro.to_string().contains("mais nova"),
         "{erro}"
     );
 }
 
-/// A cadeia inteira, de cada versão antiga real até a atual: o arquivo abre como versão 7 pelo
-/// `Documento`, regrava como versão 7 e reabre igual.
+/// A cadeia inteira, de cada versão antiga real até a atual: o arquivo abre como versão 8 pelo
+/// `Documento`, regrava como versão 8 e reabre igual.
 #[test]
-fn cada_versao_antiga_abre_e_regrava_como_v7() {
+fn cada_versao_antiga_abre_e_regrava_como_v8() {
     for versao in 1..VERSAO_FORMATO {
         let pasta = PastaTemp::nova(&format!("cadeia-v{versao}"));
         let relogio = RelogioFalso::novo();

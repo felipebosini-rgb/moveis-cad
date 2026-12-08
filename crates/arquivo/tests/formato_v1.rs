@@ -339,7 +339,7 @@ fn dados_do_exemplo_v1() -> DadosJson {
 /// 3 → 4 há as tabelas de vistas e de pranchas; a 4 → 5 só sobe a versão; depois da 5 → 6 as
 /// receitas têm `trechos`.
 #[test]
-fn cadeia_do_exemplo_v1_passa_pelas_versoes_2_3_e_4_e_chega_na_6() {
+fn cadeia_do_exemplo_v1_passa_pelas_versoes_2_3_e_4_e_chega_na_8() {
     let mut dados = dados_do_exemplo_v1();
     assert_eq!(dados.manifesto["versao_formato"], 1);
 
@@ -397,6 +397,10 @@ fn cadeia_do_exemplo_v1_passa_pelas_versoes_2_3_e_4_e_chega_na_6() {
     converter_em_cadeia(&mut dados, 6, 7, CONVERSOES).unwrap();
     assert_eq!(dados.manifesto["versao_formato"], 7);
     assert_eq!(dados.projeto["meta"]["versao_formato"], 7);
+    // A 7 → 8 (a porta de correr com trilho) também só sobe a versão.
+    converter_em_cadeia(&mut dados, 7, 8, CONVERSOES).unwrap();
+    assert_eq!(dados.manifesto["versao_formato"], 8);
+    assert_eq!(dados.projeto["meta"]["versao_formato"], 8);
     assert!(
         dados.projeto["moveis"]
             .as_object()
@@ -407,7 +411,7 @@ fn cadeia_do_exemplo_v1_passa_pelas_versoes_2_3_e_4_e_chega_na_6() {
 
     // De uma vez só dá o mesmo resultado.
     let mut de_uma_vez = dados_do_exemplo_v1();
-    converter_em_cadeia(&mut de_uma_vez, 1, 7, CONVERSOES).unwrap();
+    converter_em_cadeia(&mut de_uma_vez, 1, 8, CONVERSOES).unwrap();
     assert_eq!(de_uma_vez, dados);
 
     // E o que a cadeia produz é o que o modelo lê e o teste monta à mão.

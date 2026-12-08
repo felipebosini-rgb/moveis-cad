@@ -815,8 +815,14 @@ mod testes {
         let mut b = encaixes_no_canto(&p, &c, &perto_do_canto);
         a.sort_by_key(|e| e.ordem);
         b.sort_by_key(|e| e.ordem);
-        let ordens_a: Vec<_> = a.iter().map(|e| (e.parede_do_fundo, e.parede_do_lado)).collect();
-        let ordens_b: Vec<_> = b.iter().map(|e| (e.parede_do_fundo, e.parede_do_lado)).collect();
+        let ordens_a: Vec<_> = a
+            .iter()
+            .map(|e| (e.parede_do_fundo, e.parede_do_lado))
+            .collect();
+        let ordens_b: Vec<_> = b
+            .iter()
+            .map(|e| (e.parede_do_fundo, e.parede_do_lado))
+            .collect();
         assert_eq!(ordens_a, ordens_b);
         assert_eq!(a.iter().map(|e| e.ordem).collect::<Vec<_>>(), vec![0, 1]);
     }

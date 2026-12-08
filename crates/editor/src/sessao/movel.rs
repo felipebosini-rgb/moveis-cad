@@ -447,7 +447,8 @@ fn receita_com_dados(partida: PontoDePartida, dados: &DadosDoPonto) -> Receita {
 
 /// As larguras de canto (M5): um trecho que passa tem uma parte cega em cada lado de canto que
 /// encosta, e a largura dele precisa passar do que elas ocupam, com as divisórias e as laterais
-/// (`2·e` + cada parte cega e cada divisória). Recusa com a frase de qual trecho e de quanto.
+/// (`2·e` + cada parte cega e cada divisória). Só os trechos com parte cega entram: o reto e o
+/// trecho que para não têm o que conferir aqui. Recusa com a frase de qual trecho e de quanto.
 fn conferir_larguras_do_canto(receita: &Receita, d: &DadosDoPonto) -> Result<(), ErroEdicao> {
     let e = d.espessura_caixa;
     for (i, trecho) in receita.trechos.iter().enumerate() {
@@ -458,6 +459,9 @@ fn conferir_larguras_do_canto(receita: &Receita, d: &DadosDoPonto) -> Result<(),
             d.espessura_frente,
             d.espessura_caixa,
         );
+        if esq.is_none() && dir.is_none() {
+            continue;
+        }
         let mut minimo = e + e;
         for w in [esq, dir].into_iter().flatten() {
             minimo = minimo + w + e;
@@ -493,8 +497,8 @@ fn frentes_com_porta_larga(projeto: &mut Projeto, movel: Id<Movel>) -> Vec<u32> 
         .filter_map(|(_, c)| {
             let no = c.chave()?.no;
             let caixa = caixa_envolvente(c).ok()?;
-            let largura = (caixa.max[0].mm() - caixa.min[0].mm())
-                .max(caixa.max[1].mm() - caixa.min[1].mm());
+            let largura =
+                (caixa.max[0].mm() - caixa.min[0].mm()).max(caixa.max[1].mm() - caixa.min[1].mm());
             (largura > limite + 1e-6).then_some(no)
         })
         .collect();
@@ -1696,10 +1700,11 @@ impl Sessao {
         } else {
             do_ambiente
         };
-        // A caixa das chapas no sistema do móvel, e a extensão em X de cada trecho.
+        // A caixa das chapas no sistema do móvel, e a faixa em X e em Y de cada trecho.
+        type Faixa = (f64, f64);
         let mut x = (f64::INFINITY, f64::NEG_INFINITY);
         let mut y = (f64::INFINITY, f64::NEG_INFINITY);
-        let mut por_trecho: BTreeMap<u8, ((f64, f64), (f64, f64))> = BTreeMap::new();
+        let mut por_trecho: BTreeMap<u8, (Faixa, Faixa)> = BTreeMap::new();
         for (_, chapa) in self.projeto.chapas_do_movel(movel) {
             let Ok(c) = caixa_envolvente(chapa) else {
                 continue;

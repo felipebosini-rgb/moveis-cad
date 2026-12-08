@@ -649,7 +649,10 @@ fn entrar_reenquadra_no_proximo_tamanho_real_e_so_uma_vez() {
     // Um móvel largo (2700 mm, abaixo do limite da chapa): numa área estreita é a largura que manda no enquadramento.
     let mut de_2700 = pedido(PontoDePartida::Balcao);
     de_2700.larguras[0] = Some(Medida::de_decimos(27_000));
-    let largo = s.inserir_movel_com_medidas(&de_2700, &c, [None, None]).unwrap().0;
+    let largo = s
+        .inserir_movel_com_medidas(&de_2700, &c, [None, None])
+        .unwrap()
+        .0;
     // A aba 3D em tela cheia (larga); depois a tela se divide e a área fica com metade.
     s.definir_viewport(1600.0, 700.0);
     let m1 = largo;

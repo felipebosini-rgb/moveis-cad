@@ -10,18 +10,18 @@
 //! lista do painel, então o Slint nunca monta uma edição.
 
 use catalogo::CatalogoDaEmpresa;
+use editor::encaixe::Encaixe;
 use editor::movel::{
     ConteudoDoVao, LinhaDeFrente, LinhaDeVao, ParametrosDoCanto, prefixo_do_trecho,
 };
-use editor::encaixe::Encaixe;
 use editor::{
     AlteracaoDeFrente, EdicaoDoMovel, PapelDaFita, PapelDoMaterial, ParametrosDoMovel, Sessao,
     ler_medida,
 };
 use modelo::{
     Base, Canto, Fundo, Id, ItemFerragem, JuncaoCaixa, Lado, LadoPorta, Material, Medida, Movel,
-    PadraoConstrutivo, Parede, Passa, RegraFuracao, Sentido, Sobreposicao, Tamanho, Tampo, TipoDeCanto,
-    TipoFrente, Transformacao, nome_do_trecho,
+    PadraoConstrutivo, Parede, Passa, RegraFuracao, Sentido, Sobreposicao, Tamanho, Tampo,
+    TipoDeCanto, TipoFrente, Transformacao, nome_do_trecho,
 };
 
 use crate::formato;
@@ -2950,8 +2950,8 @@ pub(crate) mod testes {
             .position(|e| mesma_posicao(&e.posicao, &s.projeto().obter(m).unwrap().posicao))
             .unwrap();
         let seguinte = &em_ordem[(atual + 1) % em_ordem.len()];
-        let no_proximo = p.acoes[botao(&p, "POSIÇÃO", "Canto de parede", "Próximo canto").acao]
-            .clone();
+        let no_proximo =
+            p.acoes[botao(&p, "POSIÇÃO", "Canto de parede", "Próximo canto").acao].clone();
         assert_eq!(
             no_proximo,
             Acao::EncaixarNoCanto {
@@ -2973,9 +2973,7 @@ pub(crate) mod testes {
         ] {
             let mut s = sala();
             let c = catalogo();
-            let m = s
-                .inserir_movel_de_partida(&pedido_de(partida), &c)
-                .unwrap();
+            let m = s.inserir_movel_de_partida(&pedido_de(partida), &c).unwrap();
             // O painel aperta o botão pela ação dele: os avisos do encaixe não são pendências.
             let tocar = |s: &mut Sessao, texto: &str| {
                 let p = montar(s, &c, m).unwrap();
@@ -2996,7 +2994,11 @@ pub(crate) mod testes {
                     distintos.push(*pos);
                 }
             }
-            assert_eq!(distintos.len(), n, "{partida:?} não visitou os {n} encaixes");
+            assert_eq!(
+                distintos.len(),
+                n,
+                "{partida:?} não visitou os {n} encaixes"
+            );
             for i in 0..n {
                 assert!(
                     mesma_posicao(&visitados[i], &visitados[i + n]),

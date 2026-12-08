@@ -573,7 +573,9 @@ fn encaixe_com_paredes_de_outro_ambiente_nao_grava_o_encosto() {
     let mut s = Sessao::com_projeto(p);
     let mut pedido_vazio = pedido(PontoDePartida::Balcao);
     pedido_vazio.ambiente = Some(vazio);
-    let m = s.inserir_movel_de_partida(&pedido_vazio, &catalogo()).unwrap();
+    let m = s
+        .inserir_movel_de_partida(&pedido_vazio, &catalogo())
+        .unwrap();
     let lista = s.encaixes_no_canto(m);
     assert!(!lista.is_empty(), "as paredes da sala ao lado valem");
     let encaixe = encaixar_na_lista(&mut s, m, 0).unwrap();

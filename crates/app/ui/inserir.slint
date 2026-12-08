@@ -173,7 +173,9 @@ export component TelaInserir inherits Dialogo {
                 wrap: word-wrap;
             }
             RotuloGrupo { text: "PONTO DE PARTIDA"; font-size: 11px; }
-            for linha in 2: HorizontalLayout {
+            // 3 linhas de 4 = os 12 pontos de `PontoDePartida::TODOS` (com 2 linhas, os 4 últimos,
+            // entre eles o L e o U, ficavam fora da tela).
+            for linha in 3: HorizontalLayout {
                 spacing: 8px;
                 for coluna in 4: Botao {
                     property <int> indice: linha * 4 + coluna;

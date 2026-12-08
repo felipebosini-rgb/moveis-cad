@@ -1792,8 +1792,8 @@ fn main() {
 
 /// Só em compilações de teste: `gancho_canto(e, "l")` põe um balcão em L e `"u"` um roupeiro em U
 /// no canto de cima à esquerda da obra: o encaixe de menor `x − y` (as normais para dentro são +x
-/// e −y, então a frente do móvel vira para a câmera da vista 3D). Fica encaixado, com a porta
-/// selecionada, e o painel dele abre (como `AXIORDOS_TESTE_EDITAR_MOVEL=abrir`).
+/// e −y, então a frente do móvel vira para a câmera da vista 3D). Fica encaixado e selecionado (o
+/// painel dele abre à direita).
 #[cfg(debug_assertions)]
 fn gancho_canto(e: &mut Estado, modo: &str) {
     let partida = match modo {
@@ -1839,10 +1839,11 @@ fn gancho_canto(e: &mut Estado, modo: &str) {
         .chapas_do_movel(movel)
         .find(|(_, c)| c.papel == modelo::Papel::Porta)
         .map(|(id, _)| id);
+    // O móvel fica selecionado (não a porta): selecionar a porta e dar Esc sai da chapa e deixa o
+    // móvel, e o painel do móvel abre à direita (CANTO e POSIÇÃO). Não se entra na elevação, para a
+    // planta e a vista 3D ficarem à vista na captura.
     if let Some(porta) = porta {
         e.projeto.sessao.selecionar_chapa(movel, porta);
-    }
-    if e.elevacao.entrar(&mut e.projeto.sessao) {
         e.projeto.sessao.tecla_esc();
     }
 }

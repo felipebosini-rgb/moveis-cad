@@ -714,18 +714,70 @@ fn balcao_em_l_com_larguras_digitadas_sai_sem_pendencia_e_sem_achado() {
 
 #[test]
 fn roupeiro_em_u_com_larguras_digitadas_sai_sem_pendencia_e_sem_achado() {
+    // Larguras que não são as de fábrica (1000/1800/1000): 900, 1600 e 800.
     let c = catalogo();
     let mut s = Sessao::nova();
     let mut p = pedido(PontoDePartida::RoupeiroEmU);
     p.larguras = [
-        Some(Medida::de_mm(1000.0).unwrap()),
-        Some(Medida::de_mm(1800.0).unwrap()),
-        Some(Medida::de_mm(1000.0).unwrap()),
+        Some(Medida::de_mm(900.0).unwrap()),
+        Some(Medida::de_mm(1600.0).unwrap()),
+        Some(Medida::de_mm(800.0).unwrap()),
     ];
     let m = s.inserir_movel_de_partida(&p, &c).unwrap();
+    let rec = receita_de(&s, m);
+    assert_eq!(rec.trechos[0].caixa.largura, Medida::de_mm(900.0).unwrap());
+    assert_eq!(rec.trechos[1].caixa.largura, Medida::de_mm(1600.0).unwrap());
+    assert_eq!(rec.trechos[2].caixa.largura, Medida::de_mm(800.0).unwrap());
     let pendencias = pendencias_do_motor(&mut s, m);
     assert!(pendencias.is_empty(), "{pendencias:?}");
     assert!(achados_de(&s, m).is_empty(), "{:?}", achados_de(&s, m));
+}
+
+#[test]
+fn roupeiro_em_l_com_larguras_digitadas_sai_sem_pendencia_e_sem_achado() {
+    let c = catalogo();
+    let mut s = Sessao::nova();
+    let mut p = pedido(PontoDePartida::RoupeiroEmL);
+    p.larguras = [
+        Some(Medida::de_mm(1400.0).unwrap()),
+        Some(Medida::de_mm(900.0).unwrap()),
+        None,
+    ];
+    let m = s.inserir_movel_de_partida(&p, &c).unwrap();
+    let rec = receita_de(&s, m);
+    assert_eq!(rec.trechos[0].caixa.largura, Medida::de_mm(1400.0).unwrap());
+    assert_eq!(rec.trechos[1].caixa.largura, Medida::de_mm(900.0).unwrap());
+    let pendencias = pendencias_do_motor(&mut s, m);
+    assert!(pendencias.is_empty(), "{pendencias:?}");
+    assert!(achados_de(&s, m).is_empty(), "{:?}", achados_de(&s, m));
+}
+
+#[test]
+fn trocar_a_virada_do_roupeiro_em_l_espelha_o_trecho_que_passa_e_volta() {
+    // Roupeiro em L 1400 + 900: a troca de virada não deixa pendência nem achado (a mesma regra
+    // do Balcão em L), e trocar de volta devolve a receita original.
+    let c = catalogo();
+    let mut s = Sessao::nova();
+    let mut p = pedido(PontoDePartida::RoupeiroEmL);
+    p.larguras = [
+        Some(Medida::de_mm(1400.0).unwrap()),
+        Some(Medida::de_mm(900.0).unwrap()),
+        None,
+    ];
+    let m = s.inserir_movel_de_partida(&p, &c).unwrap();
+    let original = receita_de(&s, m);
+    assert_eq!(cantos_de(&s, m)[0].passa, Passa::Primeiro);
+    let ordem_antes = partes_do_interior(&original, 0);
+    let troca = com_viradas_trocadas(&cantos_de(&s, m));
+    let r = s.editar_movel(m, EdicaoDoMovel::Cantos(troca)).unwrap();
+    assert!(r.pendencias().is_empty(), "{:?}", r.pendencias());
+    assert!(achados_de(&s, m).is_empty(), "{:?}", achados_de(&s, m));
+    let mut invertida = ordem_antes.clone();
+    invertida.reverse();
+    assert_eq!(partes_do_interior(&receita_de(&s, m), 0), invertida);
+    let volta = com_viradas_trocadas(&cantos_de(&s, m));
+    s.editar_movel(m, EdicaoDoMovel::Cantos(volta)).unwrap();
+    assert_eq!(receita_de(&s, m), original);
 }
 
 /// Pendências do motor (recalculando o móvel), como os outros testes deste arquivo.

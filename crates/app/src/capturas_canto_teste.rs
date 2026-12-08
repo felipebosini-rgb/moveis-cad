@@ -7,10 +7,12 @@
 use std::path::{Path, PathBuf};
 
 use editor::{PedidoDeInsercao, PontoDePartida, Sessao};
-use modelo::{Ambiente, Fase, Id, LadoReferencia, Movel, Papel, Parede, PontoPlanta, Projeto, Projecao};
+use modelo::{
+    Ambiente, Fase, Id, LadoReferencia, Movel, Papel, Parede, PontoPlanta, Projecao, Projeto,
+};
 use vista3d::exportacao::png::{FormatoPng, codificar_png, textos_padrao};
 use vista3d::{
-    CameraVista, CenaVista, ImagemCor, ModoVista, OpcoesDesenho, Renderizador, ReferenciaObjeto, V3,
+    CameraVista, CenaVista, ImagemCor, ModoVista, OpcoesDesenho, ReferenciaObjeto, Renderizador, V3,
 };
 
 use crate::gaveteiro_ui::camera_da_previa;

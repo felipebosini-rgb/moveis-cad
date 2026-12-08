@@ -552,16 +552,14 @@ pub fn ligar(ctx: &Ctx) {
                                 return;
                             }
                         };
-                    let medidas = match EstadoDeInsercao::medidas([
-                        altura.as_str(),
-                        profundidade.as_str(),
-                    ]) {
-                        Ok(medidas) => medidas,
-                        Err(erro) => {
-                            e.insercao.definir_erro(erro);
-                            return;
-                        }
-                    };
+                    let medidas =
+                        match EstadoDeInsercao::medidas([altura.as_str(), profundidade.as_str()]) {
+                            Ok(medidas) => medidas,
+                            Err(erro) => {
+                                e.insercao.definir_erro(erro);
+                                return;
+                            }
+                        };
                     match e.projeto.sessao.inserir_movel_com_medidas(
                         &pedido,
                         e.catalogo.catalogo(),
@@ -952,10 +950,7 @@ mod testes {
         assert!(erro(["abc", ""]).starts_with("Altura: "));
         assert!(erro(["", "-5"]).starts_with("Profundidade: "));
         // 0,04 mm arredonda para 0: não é uma medida positiva.
-        assert_eq!(
-            erro(["0,04", ""]),
-            "Altura: Informe uma medida positiva."
-        );
+        assert_eq!(erro(["0,04", ""]), "Altura: Informe uma medida positiva.");
         assert!(erro(["0", ""]).starts_with("Altura: "));
         // Grande demais para o programa: a frase não é a de "positiva".
         let e = erro(["99999999999999m", ""]);
@@ -1038,13 +1033,39 @@ mod testes {
         let pos = |p: PontoDePartida| PontoDePartida::TODOS.iter().position(|q| *q == p).unwrap();
         // No reto o campo é "Largura", e o erro também (não "Largura A").
         e.escolher_partida(pos(PontoDePartida::Balcao));
-        assert!(e.larguras(["0", "", ""]).unwrap_err().starts_with("Largura: "));
+        assert!(
+            e.larguras(["0", "", ""])
+                .unwrap_err()
+                .starts_with("Largura: ")
+        );
         e.escolher_partida(pos(PontoDePartida::BalcaoEmL));
-        assert!(e.larguras(["0", "", ""]).unwrap_err().starts_with("Largura A: "));
-        assert!(e.larguras(["1200", "0", ""]).unwrap_err().starts_with("Largura B: "));
+        assert!(
+            e.larguras(["0", "", ""])
+                .unwrap_err()
+                .starts_with("Largura A: ")
+        );
+        assert!(
+            e.larguras(["1200", "0", ""])
+                .unwrap_err()
+                .starts_with("Largura B: ")
+        );
         e.escolher_partida(pos(PontoDePartida::RoupeiroEmU));
-        assert!(e.larguras(["", "", "0"]).unwrap_err().starts_with("Largura C: "));
+        assert!(
+            e.larguras(["", "", "0"])
+                .unwrap_err()
+                .starts_with("Largura C: ")
+        );
         assert_eq!(e.rotulo_da_largura(), "Largura A");
+    }
+
+    /// O seletor de `inserir.slint` tem 3 linhas de 4 botões: cada ponto de partida tem um botão.
+    #[test]
+    fn o_seletor_do_diálogo_mostra_todos_os_pontos_de_partida() {
+        assert_eq!(
+            PontoDePartida::TODOS.len(),
+            12,
+            "o seletor de inserir.slint é de 3 × 4: ajuste as linhas se a lista mudar"
+        );
     }
 
     #[test]

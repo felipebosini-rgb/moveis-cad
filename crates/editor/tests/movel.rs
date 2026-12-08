@@ -1694,16 +1694,17 @@ fn inserir_com_medidas_usa_as_medidas_num_passo_so() {
     let c = catalogo();
     let mut s = Sessao::nova();
     let passos = s.historico().passos_desfazer();
-    let (m, r) = inserir_com_tres(&mut s, 
-            &pedido(PontoDePartida::Balcao),
-            &c,
-            [
-                Some(Medida::de_decimos(12000)),
-                None,
-                Some(Medida::de_decimos(6000)),
-            ],
-        )
-        .unwrap();
+    let (m, r) = inserir_com_tres(
+        &mut s,
+        &pedido(PontoDePartida::Balcao),
+        &c,
+        [
+            Some(Medida::de_decimos(12000)),
+            None,
+            Some(Medida::de_decimos(6000)),
+        ],
+    )
+    .unwrap();
     assert!(r.pendencias().is_empty());
     assert_eq!(s.mensagem(), "Inserido: Balcão");
     let p = s.parametros_do_movel(m).unwrap();
@@ -1731,12 +1732,13 @@ fn altura_digitada_ao_inserir_e_a_total_com_os_pes() {
     let c = catalogo();
     // Balcão (pés de 100 mm): 870 total → caixa de 770 e o topo a 870 do piso.
     let mut s = Sessao::nova();
-    let (m, r) = inserir_com_tres(&mut s, 
-            &pedido(PontoDePartida::Balcao),
-            &c,
-            [None, Some(Medida::de_decimos(8700)), None],
-        )
-        .unwrap();
+    let (m, r) = inserir_com_tres(
+        &mut s,
+        &pedido(PontoDePartida::Balcao),
+        &c,
+        [None, Some(Medida::de_decimos(8700)), None],
+    )
+    .unwrap();
     assert!(r.pendencias().is_empty());
     let p = s.parametros_do_movel(m).unwrap();
     assert_eq!(p.altura, Medida::de_decimos(7700), "a caixa");
@@ -1765,12 +1767,13 @@ fn altura_digitada_ao_inserir_e_a_total_com_os_pes() {
         (PontoDePartida::AereoBasculante, 1800.0),
     ] {
         let mut s = Sessao::nova();
-        let (m, _) = inserir_com_tres(&mut s, 
-                &pedido(partida),
-                &c,
-                [None, Some(Medida::de_decimos(4000)), None],
-            )
-            .unwrap();
+        let (m, _) = inserir_com_tres(
+            &mut s,
+            &pedido(partida),
+            &c,
+            [None, Some(Medida::de_decimos(4000)), None],
+        )
+        .unwrap();
         let p = s.parametros_do_movel(m).unwrap();
         assert_eq!(
             (p.altura.mm(), p.altura_total.mm()),
@@ -1781,34 +1784,37 @@ fn altura_digitada_ao_inserir_e_a_total_com_os_pes() {
     }
     // O topo do basculante continua a 2200 com qualquer altura digitada.
     let mut s = Sessao::nova();
-    let (m, _) = inserir_com_tres(&mut s, 
-            &pedido(PontoDePartida::AereoBasculante),
-            &c,
-            [None, Some(Medida::de_decimos(4000)), None],
-        )
-        .unwrap();
+    let (m, _) = inserir_com_tres(
+        &mut s,
+        &pedido(PontoDePartida::AereoBasculante),
+        &c,
+        [None, Some(Medida::de_decimos(4000)), None],
+    )
+    .unwrap();
     assert_eq!(topo_do_movel(&s, m), 2200.0);
 
     // A torre (pés): 2000 total → caixa de 1900.
     let mut s = Sessao::nova();
-    let (m, _) = inserir_com_tres(&mut s, 
-            &pedido(PontoDePartida::Torre),
-            &c,
-            [None, Some(Medida::de_decimos(20000)), None],
-        )
-        .unwrap();
+    let (m, _) = inserir_com_tres(
+        &mut s,
+        &pedido(PontoDePartida::Torre),
+        &c,
+        [None, Some(Medida::de_decimos(20000)), None],
+    )
+    .unwrap();
     assert_eq!(s.parametros_do_movel(m).unwrap().altura.mm(), 1900.0);
 
     // Altura total que não passa dos pés não deixa caixa: recusada sem mudar nada.
     let mut s = Sessao::nova();
     let antes = s.projeto().clone();
     for total in [1000, 500] {
-        let erro = inserir_com_tres(&mut s, 
-                &pedido(PontoDePartida::Balcao),
-                &c,
-                [None, Some(Medida::de_decimos(total)), None],
-            )
-            .unwrap_err();
+        let erro = inserir_com_tres(
+            &mut s,
+            &pedido(PontoDePartida::Balcao),
+            &c,
+            [None, Some(Medida::de_decimos(total)), None],
+        )
+        .unwrap_err();
         assert!(matches!(erro, ErroEdicao::MedidaInvalida(_)), "{erro:?}");
     }
     assert_eq!(*s.projeto(), antes);
@@ -1839,8 +1845,7 @@ fn inserir_recusa_medida_abaixo_de_50_mm_ou_maior_que_a_chapa_sem_mudar_nada() {
     let mut s = Sessao::nova();
     let antes = s.projeto().clone();
     let tentar = |s: &mut Sessao, medidas: [Option<Medida>; 3]| {
-        inserir_com_tres(s, &pedido(PontoDePartida::Balcao), &c, medidas)
-            .unwrap_err()
+        inserir_com_tres(s, &pedido(PontoDePartida::Balcao), &c, medidas).unwrap_err()
     };
     let mm = |v: i32| Some(Medida::de_decimos(v * 10));
 
@@ -1885,12 +1890,13 @@ fn inserir_recusa_medida_abaixo_de_50_mm_ou_maior_que_a_chapa_sem_mudar_nada() {
     assert_eq!(*s.projeto(), antes, "nenhuma recusa muda o projeto");
 
     // Os limites em si passam: 50 mm e o maior lado da chapa.
-    let (m, _) = inserir_com_tres(&mut s, 
-            &pedido(PontoDePartida::Balcao),
-            &c,
-            [mm(2750), mm(150), mm(50)],
-        )
-        .unwrap();
+    let (m, _) = inserir_com_tres(
+        &mut s,
+        &pedido(PontoDePartida::Balcao),
+        &c,
+        [mm(2750), mm(150), mm(50)],
+    )
+    .unwrap();
     let p = s.parametros_do_movel(m).unwrap();
     assert_eq!(
         (p.largura.mm(), p.altura.mm(), p.profundidade.mm()),
@@ -1905,8 +1911,7 @@ fn a_chapa_do_fundo_limita_a_largura_e_a_altura_so_quando_ha_fundo() {
     com_fundo.material_fundo = "MDF-F".into();
     let mm = |v: i32| Some(Medida::de_decimos(v * 10));
     let mut s = Sessao::nova();
-    let e = inserir_com_tres(&mut s, &com_fundo, &c, [mm(2500), None, None])
-        .unwrap_err();
+    let e = inserir_com_tres(&mut s, &com_fundo, &c, [mm(2500), None, None]).unwrap_err();
     assert_eq!(
         e,
         ErroEdicao::ForaDosLimites(
@@ -1914,13 +1919,11 @@ fn a_chapa_do_fundo_limita_a_largura_e_a_altura_so_quando_ha_fundo() {
         )
     );
     // A profundidade não é lado do fundo.
-    inserir_com_tres(&mut s, &com_fundo, &c, [None, None, mm(2500)])
-        .unwrap();
+    inserir_com_tres(&mut s, &com_fundo, &c, [None, None, mm(2500)]).unwrap();
     // O balcão de pia não tem fundo: só a chapa da caixa limita.
     let mut pia = pedido(PontoDePartida::BalcaoDePia);
     pia.material_fundo = "MDF-F".into();
-    let (m, _) = inserir_com_tres(&mut s, &pia, &c, [mm(2500), None, None])
-        .unwrap();
+    let (m, _) = inserir_com_tres(&mut s, &pia, &c, [mm(2500), None, None]).unwrap();
     assert_eq!(s.parametros_do_movel(m).unwrap().largura.mm(), 2500.0);
 }
 
@@ -2089,8 +2092,8 @@ fn inserir_com_medidas_recusa_medida_zero_ou_negativa_sem_mudar_nada() {
         for i in 0..3 {
             let mut medidas = [None; 3];
             medidas[i] = Some(ruim);
-            let erro = inserir_com_tres(&mut s, &pedido(PontoDePartida::Balcao), &c, medidas)
-                .unwrap_err();
+            let erro =
+                inserir_com_tres(&mut s, &pedido(PontoDePartida::Balcao), &c, medidas).unwrap_err();
             assert!(matches!(erro, ErroEdicao::MedidaInvalida(_)), "{erro:?}");
         }
     }
@@ -2102,12 +2105,13 @@ fn inserir_com_medidas_que_geram_pendencia_mostra_as_pendencias() {
     let c = catalogo();
     let mut s = Sessao::nova();
     // O gaveteiro com 150 mm de altura: as frentes saem baixas demais para a caixa da gaveta.
-    let (m, r) = inserir_com_tres(&mut s, 
-            &pedido(PontoDePartida::Gaveteiro),
-            &c,
-            [None, Some(Medida::de_decimos(1500)), None],
-        )
-        .unwrap();
+    let (m, r) = inserir_com_tres(
+        &mut s,
+        &pedido(PontoDePartida::Gaveteiro),
+        &c,
+        [None, Some(Medida::de_decimos(1500)), None],
+    )
+    .unwrap();
     assert!(!r.pendencias().is_empty());
     let n = r.pendencias().len();
     assert_eq!(
@@ -2716,22 +2720,24 @@ fn basculante_entra_com_o_topo_a_2200_com_a_altura_de_fabrica_e_com_a_digitada()
 
     // Com a altura digitada na inserção, o topo continua a 2200.
     let mut s = Sessao::nova();
-    let (m, _) = inserir_com_tres(&mut s, 
-            &pedido(PontoDePartida::AereoBasculante),
-            &c,
-            [None, Some(Medida::de_decimos(4000)), None],
-        )
-        .unwrap();
+    let (m, _) = inserir_com_tres(
+        &mut s,
+        &pedido(PontoDePartida::AereoBasculante),
+        &c,
+        [None, Some(Medida::de_decimos(4000)), None],
+    )
+    .unwrap();
     assert_eq!(s.parametros_do_movel(m).unwrap().altura.mm(), 400.0);
     assert_eq!(altura_da_base(&s, m), 1800.0);
 
     // O aéreo comum com a altura digitada mantém a base a 1500 (muda o topo).
-    let (m, _) = inserir_com_tres(&mut s, 
-            &pedido(PontoDePartida::Aereo),
-            &c,
-            [None, Some(Medida::de_decimos(9000)), None],
-        )
-        .unwrap();
+    let (m, _) = inserir_com_tres(
+        &mut s,
+        &pedido(PontoDePartida::Aereo),
+        &c,
+        [None, Some(Medida::de_decimos(9000)), None],
+    )
+    .unwrap();
     assert_eq!(altura_da_base(&s, m), 1500.0);
 }
 

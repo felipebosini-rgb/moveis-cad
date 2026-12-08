@@ -12,6 +12,7 @@ use crate::catalogo::{Catalogo, dados_chapa};
 use crate::geometria::{Aabb, ChapaNoEspaco, Direcao, Eixo, Faixas, Orientacao};
 use crate::medidas::{arredondar, metade};
 use crate::motor::ErroGeracao;
+use crate::motor::canto;
 use crate::motor::conflitos::{self, Ignorado};
 use crate::motor::correr::PlanoDeCorrer;
 use crate::motor::intencao::Intencao;
@@ -117,6 +118,15 @@ pub(crate) fn espessura(
     Ok(e)
 }
 
+/// Altura da base (pés ou rodapé), onde a caixa começa: zero em chão e suspenso. É também a
+/// base de comparação do canto aberto (ver [`canto`](crate::motor::canto)).
+pub(crate) fn altura_da_base(base: &Base) -> Medida {
+    match base {
+        Base::Pes { altura, .. } | Base::Rodape { altura, .. } => arredondar(*altura),
+        Base::Chao | Base::Suspenso => Medida::ZERO,
+    }
+}
+
 impl Medidas {
     fn de(r: &Receita, t: &Trecho, c: &dyn Catalogo) -> Result<Self, ErroGeracao> {
         let cx = &t.caixa;
@@ -124,10 +134,7 @@ impl Medidas {
         let ef = espessura(c, "caixa.material_fundo", cx.material_fundo)?;
         let efr = espessura(c, "caixa.material_frente", cx.material_frente)?;
         let p = arredondar(cx.profundidade);
-        let zb = match cx.base {
-            Base::Pes { altura, .. } | Base::Rodape { altura, .. } => arredondar(altura),
-            Base::Chao | Base::Suspenso => Medida::ZERO,
-        };
+        let zb = altura_da_base(&cx.base);
         let (pc, yf) = match r.padrao.fundo {
             Fundo::Rasgo {
                 recuo,
@@ -320,23 +327,35 @@ pub(crate) fn coletar_gaveteiros(
 
 /// Passo 1: monta as peças e as intenções de ferragem a partir da receita, trecho a trecho. Cada
 /// trecho sai reto, na origem dele; o canto é que o posiciona depois (ver `motor::canto`).
+///
+/// Depois de construir todos os trechos e antes de juntar as peças, o canto aberto ajusta as
+/// prateleiras do trecho que passa (a prateleira de canto, F2c; ver
+/// [`canto::prateleiras_de_canto`]).
 pub(crate) fn construir(
     movel: Id<Movel>,
     receita: &Receita,
     catalogo: &dyn Catalogo,
 ) -> Result<Montagem, ErroGeracao> {
-    let mut base = Montagem::default();
+    let mut construcoes = Vec::with_capacity(receita.trechos.len());
     for (i, trecho) in receita.trechos.iter().enumerate() {
         // Cada trecho sai reto, na origem (F2a): o canto o gira e o posiciona no fim.
         let deslocamento_x = Medida::ZERO;
         let c = construir_trecho(movel, receita, trecho, i, deslocamento_x, catalogo)
             .map_err(|erro| erro_do_trecho(receita, i, erro))?;
+        construcoes.push(c);
+    }
+    canto::prateleiras_de_canto(&mut construcoes, receita);
+
+    let mut base = Montagem::default();
+    for (i, c) in construcoes.into_iter().enumerate() {
+        // Cada trecho sai reto, na origem (F2a): o deslocamento em X é zero.
+        let deslocamento_x = Medida::ZERO;
         base.vaos
             .extend(c.vaos.iter().map(|(no, g)| GeometriaDoVao {
                 no: *no,
                 trecho: i,
                 livre: matches!(
-                    achar_vao(&trecho.interior, *no).map(|v| &v.conteudo),
+                    achar_vao(&c.trecho.interior, *no).map(|v| &v.conteudo),
                     Some(Conteudo::Livre(_))
                 ),
                 x: (g.x.0 + deslocamento_x, g.x.1 + deslocamento_x),

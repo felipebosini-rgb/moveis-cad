@@ -15,13 +15,28 @@
 //! vertical, [`Papel::Regua`], na folga entre a frente do que passa e a ponta de S. Ela nasce no
 //! sistema reto de S, como as outras peças, e segue a transformação de S. Ver
 //! [`Construcao::regua`] e os exemplos da seção 2.1 da especificação do F2b.
+//!
+//! **Canto aberto (F2c, motor 7).** O trecho que para não tem lateral na ponta de canto: a
+//! lateral sai e, no lugar, entra o reforço de canto ([`Construcao::reforco_de_canto`]). O vão
+//! do canto de S recebe a prateleira de canto de P: [`prateleiras_de_canto`] roda depois de
+//! construir todos os trechos e antes de juntar as peças, e mexe só nas prateleiras de P que
+//! estão no vão do canto (no sistema de P, que é o do móvel). Só vale com P e S de mesma altura
+//! de caixa e mesma altura de base ([`aberto_compativel`]); caso contrário a lateral fica e a
+//! receita é adaptada (pendência). Ver a especificação do F2c-1, seções 3.1 a 3.5.
 
-use modelo::{Canto, Chave, Lado, Medida, Papel, Passa, Receita, Transformacao};
+use std::collections::BTreeSet;
 
-use crate::geometria::Eixo;
+use modelo::{
+    Canto, Chave, Conteudo, Item, Lado, Medida, OrigemUsinagem, Papel, Passa, Ponto2, Receita,
+    Sentido, TipoDeCanto, Transformacao, Usinagem, Vao,
+};
+
+use crate::geometria::{Aabb, Eixo, caixa_envolvente};
 use crate::medidas::arredondar;
-use crate::motor::construcao::{Construcao, Fita};
+use crate::motor::construcao::{Construcao, Fita, altura_da_base};
+use crate::motor::interior::VaoGeo;
 use crate::motor::orientacoes as ori;
+use crate::pendencia::CodigoPendencia;
 
 /// Transformação de cada trecho da receita, na ordem dos trechos (ver
 /// [`Receita::transformacao_do_trecho`]).
@@ -41,23 +56,65 @@ pub(crate) fn posicionar(do_trecho: &Transformacao, da_peca: &Transformacao) -> 
     }
 }
 
-/// O canto em que o trecho de posição `indice` é o que **para** (S), se há um. Em L é o único
-/// canto, quando o outro trecho é o que passa. Em U, o trecho do meio passa nos dois, então o
-/// trecho A para no canto 0 e o C no canto 1.
-pub(crate) fn canto_que_para(receita: &Receita, indice: usize) -> Option<&Canto> {
+/// Os dois trechos de um canto, `(passa, para)`: o canto `i` liga os trechos `i` e `i + 1`.
+fn par_do_canto(canto: &Canto, i: usize) -> (usize, usize) {
+    match canto.passa {
+        Passa::Primeiro => (i, i + 1),
+        Passa::Segundo => (i + 1, i),
+    }
+}
+
+/// Índice do canto (em `cantos`) em que o trecho `indice` é o que **para** (S), se há um. Em L
+/// é o único canto, quando o outro trecho é o que passa. Em U, o trecho do meio passa nos dois,
+/// então o trecho A para no canto 0 e o C no canto 1.
+pub(crate) fn indice_do_canto_que_para(receita: &Receita, indice: usize) -> Option<usize> {
     receita.cantos.iter().enumerate().find_map(|(i, c)| {
-        let para = match c.passa {
-            Passa::Primeiro => i + 1,
-            Passa::Segundo => i,
-        };
-        (para == indice).then_some(c)
+        let (_, para) = par_do_canto(c, i);
+        (para == indice).then_some(i)
     })
+}
+
+/// O canto em que o trecho de posição `indice` é o que **para** (S), se há um.
+pub(crate) fn canto_que_para(receita: &Receita, indice: usize) -> Option<&Canto> {
+    indice_do_canto_que_para(receita, indice).and_then(|i| receita.cantos.get(i))
+}
+
+/// Se o canto aberto `indice_do_canto` vale (F2c, 3.1): os dois trechos (P e S) têm a mesma
+/// altura de caixa (arredondada) e a mesma altura de base.
+pub(crate) fn aberto_compativel(receita: &Receita, indice_do_canto: usize) -> bool {
+    let Some(canto) = receita.cantos.get(indice_do_canto) else {
+        return false;
+    };
+    let (passa, para) = par_do_canto(canto, indice_do_canto);
+    let (Some(p), Some(s)) = (receita.trecho(passa), receita.trecho(para)) else {
+        return false;
+    };
+    arredondar(p.caixa.altura) == arredondar(s.caixa.altura)
+        && altura_da_base(&p.caixa.base) == altura_da_base(&s.caixa.base)
+}
+
+/// O canto aberto que o trecho `indice` para (S), se o canto é aberto: o índice do canto, a
+/// `virada` e se ele vale (ver [`aberto_compativel`]). `None` no canto cego ou sem canto.
+pub(crate) fn aberto_que_para(receita: &Receita, indice: usize) -> Option<(usize, Lado, bool)> {
+    let i = indice_do_canto_que_para(receita, indice)?;
+    let canto = receita.cantos.get(i)?;
+    (canto.tipo == TipoDeCanto::Aberto).then(|| (i, canto.virada, aberto_compativel(receita, i)))
+}
+
+/// A lateral da ponta de canto do trecho que para: com `virada = Direita` é a de x = 0 (a
+/// `LateralEsquerda`), com `Esquerda` a de x = largura (a `LateralDireita`).
+pub(crate) fn lateral_da_ponta(virada: Lado) -> Papel {
+    match virada {
+        Lado::Direita => Papel::LateralEsquerda,
+        Lado::Esquerda => Papel::LateralDireita,
+    }
 }
 
 impl Construcao<'_> {
     /// A régua de ajuste (F2b): a chapa vertical que ocupa a folga `regua` entre a frente do que
     /// passa e a ponta do trecho que para (S). Só existe se o canto que S para tem régua maior
-    /// que zero; com régua zero (o canto de antes) não sai peça nenhuma.
+    /// que zero (a régua efetiva: zero no canto aberto, ver [`Canto::regua_efetiva`]); com régua
+    /// zero não sai peça nenhuma.
     ///
     /// No sistema reto de S (a frente em Y = 0, o corpo em Y positivo), a régua fica na ponta
     /// que encosta na folga: `x ∈ [w_S, w_S + R]` se `virada = Esquerda` (a ponta de X = w_S),
@@ -73,7 +130,7 @@ impl Construcao<'_> {
         let Some(canto) = canto_que_para(self.receita, usize::from(self.indice)) else {
             return;
         };
-        let regua = arredondar(canto.regua);
+        let regua = arredondar(canto.regua_efetiva());
         if regua <= Medida::ZERO {
             return;
         }
@@ -85,13 +142,376 @@ impl Construcao<'_> {
         let cx = &self.trecho.caixa;
         let chave = Chave::no_trecho(self.indice, self.trecho.interior.no, Papel::Regua, 0);
         let fita = Fita::Regra(self.receita.padrao.fita.frentes, cx.material_fita_frente);
+        let material = cx.material_frente;
         self.nova_peca(
             chave,
-            cx.material_frente,
+            material,
             (x, (-m.efr, Medida::ZERO), (m.zb, m.zb + m.a)),
             ori::FRENTE,
             fita,
             Eixo::Z,
         );
+    }
+
+    /// O reforço de canto (F2c, 3.2): a peça que entra no lugar da lateral da ponta de canto
+    /// `lateral` (a faixa `x` dela), no canto aberto compatível. Sai só com
+    /// `padrao.reforco_de_canto > 0`; a profundidade é `min(reforco, pc)`. Devolve a chave se a
+    /// peça saiu.
+    pub(crate) fn reforco_de_canto(
+        &mut self,
+        lateral: Papel,
+        x: (Medida, Medida),
+    ) -> Option<Chave> {
+        let largura = arredondar(self.receita.padrao.reforco_de_canto);
+        if largura <= Medida::ZERO {
+            return None;
+        }
+        let profundidade = largura.min(self.m.pc);
+        let chave = Chave::no_trecho(
+            self.indice,
+            self.trecho.interior.no,
+            Papel::ReforcoDeCanto,
+            0,
+        );
+        let orientacao = if lateral == Papel::LateralEsquerda {
+            ori::LATERAL_ESQUERDA
+        } else {
+            ori::LATERAL_DIREITA
+        };
+        let material = self.trecho.caixa.material_caixa;
+        let fita = Fita::Regra(
+            self.receita.padrao.fita.caixa,
+            self.trecho.caixa.material_fita_caixa,
+        );
+        let (z0, z1) = (self.m.zb, self.m.zb + self.m.a);
+        let ok = self.nova_peca(
+            chave.clone(),
+            material,
+            (x, (Medida::ZERO, profundidade), (z0, z1)),
+            orientacao,
+            fita,
+            Eixo::Z,
+        );
+        ok.then_some(chave)
+    }
+
+    /// Canto aberto incompatível (F2c, 3.1): S fica com a lateral da ponta de canto e a receita é
+    /// adaptada. A pendência leva a chave dessa lateral e as letras dos dois trechos do canto.
+    pub(crate) fn canto_aberto_fechado(&mut self, canto: usize, virada: Lado) {
+        let a = modelo::nome_do_trecho(canto);
+        let b = modelo::nome_do_trecho(canto + 1);
+        let s = modelo::nome_do_trecho(usize::from(self.indice));
+        let chave = Chave::no_trecho(
+            self.indice,
+            self.trecho.interior.no,
+            lateral_da_ponta(virada),
+            0,
+        );
+        self.pendencia(
+            CodigoPendencia::ReceitaAdaptada,
+            Some(chave),
+            format!(
+                "canto aberto entre {a} e {b}: os dois trechos precisam ter a mesma altura e a \
+                 mesma base; o canto saiu fechado, com a lateral de {s}"
+            ),
+        );
+    }
+}
+
+/// Um canto aberto compatível a ajustar: a `virada`, P (o trecho que passa) e S (o que para).
+#[derive(Clone, Copy)]
+struct CantoAberto {
+    virada: Lado,
+    passa: usize,
+    para: usize,
+}
+
+/// O passo da prateleira de canto (F2c, 3.3): para cada canto aberto compatível, muda só as
+/// prateleiras do trecho que passa (P) que estão no vão do canto, e o vão do canto de S (o que
+/// para) tem que estar vazio. Roda depois de construir todos os trechos (`construcoes[i]` é o
+/// trecho `i`) e antes de juntar as peças.
+pub(crate) fn prateleiras_de_canto(construcoes: &mut [Construcao<'_>], receita: &Receita) {
+    // Chave de cada prateleira já transformada: um vão de P que serve aos dois cantos (um
+    // trecho sem divisão) não é transformado duas vezes.
+    let mut feitas = BTreeSet::new();
+    for (i, canto) in receita.cantos.iter().enumerate() {
+        if canto.tipo != TipoDeCanto::Aberto || !aberto_compativel(receita, i) {
+            continue;
+        }
+        let (passa, para) = par_do_canto(canto, i);
+        let canto = CantoAberto {
+            virada: canto.virada,
+            passa,
+            para,
+        };
+        prateleira_de_canto(construcoes, receita, canto, &mut feitas);
+    }
+}
+
+/// Os passos do canto (3.3, a e b) e a transformação de cada prateleira de P no vão do canto.
+fn prateleira_de_canto(
+    construcoes: &mut [Construcao<'_>],
+    receita: &Receita,
+    canto: CantoAberto,
+    feitas: &mut BTreeSet<Chave>,
+) {
+    let nome_p = modelo::nome_do_trecho(canto.passa);
+    let nome_s = modelo::nome_do_trecho(canto.para);
+    // a) O vão do canto de S.
+    let g_s = match vao_do_canto_de_s(&construcoes[canto.para], canto.virada, (&nome_p, &nome_s)) {
+        Ok(Some(g)) => g,
+        Ok(None) => return,
+        Err(msg) => {
+            construcoes[canto.passa].pendencia(CodigoPendencia::ReceitaAdaptada, None, msg);
+            return;
+        }
+    };
+    // b) As prateleiras de P nesse vão (as que estão na faixa Z de S).
+    let mut vaos_de_p = Vec::new();
+    vaos_do_canto_de_p(
+        &receita.trechos[canto.passa].interior,
+        canto.virada,
+        &mut vaos_de_p,
+    );
+    let i_p = construcoes[canto.passa].indice;
+    let mut chaves = Vec::new();
+    for vao in vaos_de_p {
+        let Conteudo::Livre(itens) = &vao.conteudo else {
+            continue;
+        };
+        for item in itens {
+            match item {
+                Item::PrateleiraFixa { no, .. } => {
+                    chaves.push(Chave::no_trecho(i_p, *no, Papel::PrateleiraFixa, 0));
+                }
+                Item::PrateleirasRegulaveis { no, quantidade, .. } => {
+                    chaves.extend((0..*quantidade).map(|i| {
+                        Chave::no_trecho(i_p, *no, Papel::PrateleiraRegulavel, u16::from(i))
+                    }));
+                }
+                Item::Gaveteiro { .. } => {}
+            }
+        }
+    }
+    for chave in chaves {
+        if feitas.contains(&chave) {
+            continue;
+        }
+        let caixa = match construcoes[canto.passa]
+            .pecas
+            .get(&chave)
+            .map(|peca| caixa_envolvente(&peca.chapa))
+        {
+            Some(Ok(caixa)) => caixa,
+            Some(Err(erro)) => {
+                construcoes[canto.passa].pendencia(
+                    CodigoPendencia::RegraNaoServe,
+                    Some(chave.clone()),
+                    erro.to_string(),
+                );
+                continue;
+            }
+            // A prateleira não saiu (item em conflito ou não gerado): nada a fazer.
+            None => continue,
+        };
+        let (z0, z1) = caixa.faixa(Eixo::Z);
+        if z0 < g_s.z.0 || z1 > g_s.z.1 {
+            continue;
+        }
+        prateleira_de_canto_em(construcoes, receita, canto, &g_s, chave, caixa, feitas);
+    }
+}
+
+/// Transforma uma prateleira de P (a `caixa` dela, no sistema de P) na prateleira de canto, com
+/// a aba que entra no vão do canto de S (3.3, c). Sem aba que caiba, a prateleira fica como
+/// está e a pendência diz que ela não cabe.
+fn prateleira_de_canto_em(
+    construcoes: &mut [Construcao<'_>],
+    receita: &Receita,
+    canto: CantoAberto,
+    g_s: &VaoGeo,
+    chave: Chave,
+    caixa: Aabb,
+    feitas: &mut BTreeSet<Chave>,
+) {
+    let pd = &receita.padrao;
+    let f = arredondar(pd.prateleira.lateral);
+    let l_r = arredondar(pd.reforco_de_canto);
+    let (x0, x1) = caixa.faixa(Eixo::X);
+    let (y0, y1) = caixa.faixa(Eixo::Y);
+    let (z0, z1) = caixa.faixa(Eixo::Z);
+    let w_s = construcoes[canto.para].m.l;
+    // A aba em S, no sistema de S: em profundidade, atrás do reforço até a face do fundo de S;
+    // no comprimento, da ponta de canto até o fim do vão do canto menos a folga.
+    let y_s = (g_s.y.0.max(l_r) + f, g_s.y.1);
+    let x_s = match canto.virada {
+        Lado::Direita => (Medida::ZERO, g_s.x.1 - f),
+        Lado::Esquerda => (g_s.x.0 + f, w_s),
+    };
+    if x_s.1 <= x_s.0 || y_s.1 <= y_s.0 {
+        nao_cabe(construcoes, canto, &chave);
+        return;
+    }
+    // Os quatro cantos da aba, levados ao móvel pela transformação de S: a caixa alinhada dela.
+    let t_s = receita.transformacao_do_trecho(canto.para);
+    let cantos = [
+        (x_s.0, y_s.0),
+        (x_s.1, y_s.0),
+        (x_s.1, y_s.1),
+        (x_s.0, y_s.1),
+    ];
+    let Some(no_movel) = cantos
+        .into_iter()
+        .map(|(x, y)| ponto_no_movel(&t_s, x, y))
+        .collect::<Option<Vec<_>>>()
+    else {
+        construcoes[canto.passa].pendencia(
+            CodigoPendencia::RegraNaoServe,
+            Some(chave.clone()),
+            "a transformação do trecho não leva a aba ao móvel".into(),
+        );
+        return;
+    };
+    let ax0 = no_movel.iter().map(|p| p.0).min().unwrap_or(Medida::ZERO);
+    let ax1 = no_movel.iter().map(|p| p.0).max().unwrap_or(Medida::ZERO);
+    let ay0 = no_movel.iter().map(|p| p.1).min().unwrap_or(Medida::ZERO);
+    // Aba final: X de max(ax0, x0) a min(ax1, x1) e Y de ay0 até a frente da prateleira (y0).
+    let aba_x = (ax0.max(x0), ax1.min(x1));
+    if aba_x.1 <= aba_x.0 || ay0 >= y0 {
+        nao_cabe(construcoes, canto, &chave);
+        return;
+    }
+    // A prateleira nova: a caixa de P com a aba (X de x0 a x1, Y de ay0 a y1). As sobras dela que
+    // não são prateleira nem aba viram recorte, no sistema local da peça deitada (x = X − x0,
+    // y = Y − ay0; a face principal é a de cima, com os eixos x e y do móvel).
+    let frente_p = y0 - ay0;
+    let mut contornos = Vec::new();
+    if aba_x.0 > x0 {
+        contornos.push(retangulo(Medida::ZERO, aba_x.0 - x0, frente_p));
+    }
+    if aba_x.1 < x1 {
+        contornos.push(retangulo(aba_x.1 - x0, x1 - x0, frente_p));
+    }
+    let trecho_p = construcoes[canto.passa].trecho;
+    let material = trecho_p.caixa.material_caixa;
+    let fita = Fita::Regra(pd.fita.caixa, trecho_p.caixa.material_fita_caixa);
+    let saiu = construcoes[canto.passa].nova_peca(
+        chave.clone(),
+        material,
+        ((x0, x1), (ay0, y1), (z0, z1)),
+        ori::DEITADA,
+        fita,
+        Eixo::X,
+    );
+    if saiu && let Some(peca) = construcoes[canto.passa].pecas.get_mut(&chave) {
+        peca.chapa
+            .usinagens
+            .extend(contornos.into_iter().map(|contorno| Usinagem::Recorte {
+                contorno,
+                origem: OrigemUsinagem::Receita,
+            }));
+    }
+    feitas.insert(chave);
+}
+
+/// A pendência de prateleira de canto que não cabe no vão de S.
+fn nao_cabe(construcoes: &mut [Construcao<'_>], canto: CantoAberto, chave: &Chave) {
+    let s = modelo::nome_do_trecho(canto.para);
+    construcoes[canto.passa].pendencia(
+        CodigoPendencia::ReceitaAdaptada,
+        Some(chave.clone()),
+        format!("a prateleira de canto não cabe no vão de {s}"),
+    );
+}
+
+/// Um retângulo `[x0, x1] × [0, y1]` do sistema local da peça, em pontos anti-horários.
+fn retangulo(x0: Medida, x1: Medida, y1: Medida) -> Vec<Ponto2> {
+    vec![
+        Ponto2::novo(x0, Medida::ZERO),
+        Ponto2::novo(x1, Medida::ZERO),
+        Ponto2::novo(x1, y1),
+        Ponto2::novo(x0, y1),
+    ]
+}
+
+/// Leva um ponto `(x, y)` do sistema reto de S ao do móvel, pela transformação do trecho.
+fn ponto_no_movel(t: &Transformacao, x: Medida, y: Medida) -> Option<(Medida, Medida)> {
+    let [mx, my, _] = t.aplicar([x.mm(), y.mm(), 0.0]);
+    Some((Medida::de_mm(mx)?, Medida::de_mm(my)?))
+}
+
+/// O vão do canto de S (3.3, a): desce a árvore de S pela parte da ponta de canto (`virada =
+/// Direita`: a primeira; `Esquerda`: a última) até um vão livre. `Ok(None)` quando o motor não
+/// posicionou esse vão (nenhuma peça muda, sem pendência); `Err` com a pendência do caso em que
+/// o vão não serve (dividido na horizontal, ou com itens).
+fn vao_do_canto_de_s(
+    s: &Construcao<'_>,
+    virada: Lado,
+    (a, b): (&str, &str),
+) -> Result<Option<VaoGeo>, String> {
+    let mut vao: &Vao = &s.trecho.interior;
+    loop {
+        match &vao.conteudo {
+            Conteudo::Livre(itens) => {
+                if !itens.is_empty() {
+                    return Err(format!(
+                        "o vão de {b} junto do canto aberto tem itens; deixe-o vazio para a \
+                         prateleira de canto de {a} entrar nele"
+                    ));
+                }
+                return Ok(s.vaos.get(&vao.no).cloned());
+            }
+            Conteudo::Dividido {
+                sentido: Sentido::Horizontal,
+                ..
+            } => {
+                return Err(format!(
+                    "o vão de {b} junto do canto aberto está dividido na horizontal; a prateleira \
+                     de canto de {a} não entra nele"
+                ));
+            }
+            Conteudo::Dividido {
+                sentido: Sentido::Vertical,
+                partes,
+            } => {
+                let parte = match virada {
+                    Lado::Direita => partes.first(),
+                    Lado::Esquerda => partes.last(),
+                };
+                match parte {
+                    Some(p) => vao = &p.vao,
+                    None => return Ok(None),
+                }
+            }
+        }
+    }
+}
+
+/// Os vãos livres do canto de P (3.3, b): desce a árvore de P. Vertical: a parte da ponta de
+/// canto (`virada = Direita`: a última; `Esquerda`: a primeira). Horizontal: todas as partes.
+/// Livre: é um vão do canto.
+fn vaos_do_canto_de_p<'v>(vao: &'v Vao, virada: Lado, saida: &mut Vec<&'v Vao>) {
+    match &vao.conteudo {
+        Conteudo::Livre(_) => saida.push(vao),
+        Conteudo::Dividido {
+            sentido: Sentido::Horizontal,
+            partes,
+        } => {
+            for p in partes {
+                vaos_do_canto_de_p(&p.vao, virada, saida);
+            }
+        }
+        Conteudo::Dividido {
+            sentido: Sentido::Vertical,
+            partes,
+        } => {
+            let parte = match virada {
+                Lado::Direita => partes.last(),
+                Lado::Esquerda => partes.first(),
+            };
+            if let Some(p) = parte {
+                vaos_do_canto_de_p(&p.vao, virada, saida);
+            }
+        }
     }
 }

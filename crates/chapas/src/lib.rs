@@ -67,4 +67,8 @@ pub use verificacao::{Achado, verificar, verificar_moveis};
 /// - 5: cantos entre trechos (L e U, F2a).
 /// - 6: régua de ajuste do canto como chapa ([`Papel::Regua`](modelo::Papel), F2b). Com régua
 ///   zero (e nos móveis de um trecho) as chapas são as de antes.
-pub const VERSAO_MOTOR: u32 = 6;
+/// - 7: canto aberto (F2c). No canto aberto compatível a lateral da ponta de canto do trecho que
+///   para sai, entra o reforço de canto ([`Papel::ReforcoDeCanto`](modelo::Papel)) e a prateleira
+///   do trecho que passa vira prateleira de canto (com recorte). Cego, régua e móveis de um
+///   trecho geram as mesmas chapas de antes.
+pub const VERSAO_MOTOR: u32 = 7;

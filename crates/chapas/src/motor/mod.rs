@@ -3,7 +3,10 @@
 //! # Ordem do cálculo (fixa)
 //!
 //! 1. A receita gera as chapas da caixa, do interior e das frentes, cada uma com sua chave
-//!    estável ([`construcao`], [`caixa`], [`interior`], [`frentes`], [`gaveteiro`]).
+//!    estável ([`construcao`], [`caixa`], [`interior`], [`frentes`], [`gaveteiro`]). Com canto
+//!    aberto compatível (F2c), entre a construção de todos os trechos e a junção das peças, a
+//!    prateleira do trecho que passa vira prateleira de canto e o trecho que para tem reforço no
+//!    lugar da lateral da ponta ([`canto`]).
 //! 2. Os ajustes manuais de chapa são reaplicados ([`ajustes`]).
 //! 3. As ferragens são colocadas pelas regras, com desvio de colisão: junções da caixa,
 //!    dobradiças, pistões, corrediças, suportes de prateleira, trilhos e roldanas das portas de

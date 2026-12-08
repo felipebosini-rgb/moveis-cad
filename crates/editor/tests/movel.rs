@@ -2363,6 +2363,12 @@ fn com_balcao_de_dois_trechos() -> (Sessao, Id<Movel>) {
             t.frentes[0].no = base + 2;
             t.frentes[0].cobre = vec![base];
             r.trechos.push(t);
+            r.cantos.push(modelo::Canto {
+                virada: modelo::Lado::Direita,
+                passa: modelo::Passa::Primeiro,
+                tipo: modelo::TipoDeCanto::Cego,
+                regua: modelo::Medida::ZERO,
+            });
             r.proximo_no = base + 3;
         })
     })
@@ -2628,6 +2634,12 @@ fn frente_que_pede_vaos_de_dois_trechos_e_recusada() {
     let vao_b = b.interior.no;
     r.proximo_no += 1;
     r.trechos.push(b);
+    r.cantos.push(modelo::Canto {
+        virada: modelo::Lado::Direita,
+        passa: modelo::Passa::Primeiro,
+        tipo: modelo::TipoDeCanto::Cego,
+        regua: modelo::Medida::ZERO,
+    });
     let antes = r.clone();
     let erro = editor::movel::aplicar(
         &mut r,

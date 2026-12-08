@@ -136,11 +136,11 @@ pub use prancha::{
 };
 pub use projeto::{Meta, Projeto, VERSAO_FORMATO, VistaProjeto};
 pub use receita::{
-    Base, Caixa, ConstrucaoDoGaveteiro, ConstrucaoEfetiva, Conteudo, FOLHAS_MAXIMAS,
-    FOLHAS_MINIMAS, FolhasDeCorrer, Frente, Item, LadoPorta,
+    Base, Caixa, Canto, ConstrucaoDoGaveteiro, ConstrucaoEfetiva, Conteudo, FOLHAS_MAXIMAS,
+    FOLHAS_MINIMAS, FolhasDeCorrer, Frente, Item, Lado, LadoPorta,
     MEDIDA_MAXIMA_DA_CONSTRUCAO_DO_GAVETEIRO, MontagemCorrer, PROFUNDIDADE_MAXIMA_VAOS, Parte,
-    Receita, Sentido, Sobreposicao, TRECHOS_MAXIMOS, Tamanho, Tampo, TipoFrente, Trecho, Vao,
-    nome_do_trecho,
+    Passa, REGUA_MAXIMA_MM, Receita, Sentido, Sobreposicao, TRECHOS_MAXIMOS, Tamanho, Tampo,
+    TipoDeCanto, TipoFrente, Trecho, Vao, nome_do_trecho,
 };
 pub use registro::{Entrada, Registro};
 pub use tabela::Tabela;

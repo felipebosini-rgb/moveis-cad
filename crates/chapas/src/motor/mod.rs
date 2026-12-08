@@ -27,6 +27,7 @@
 pub mod ajustes;
 pub mod arranjo;
 pub mod caixa;
+pub mod canto;
 pub mod chaves;
 pub mod conflitos;
 pub mod construcao;
@@ -44,7 +45,7 @@ use std::fmt;
 
 use modelo::{
     Ajuste, Alvo, Chapa, Chave, ChaveFerragem, FerragemAplicada, Id, Material, Medida, Movel,
-    Origem, OrigemUsinagem, Receita, Uuid,
+    Origem, OrigemUsinagem, Receita, Transformacao, Uuid,
 };
 use serde::{Deserialize, Serialize};
 
@@ -528,6 +529,16 @@ pub(crate) fn gerar_com_previsao(
                 ),
             ));
         }
+    }
+
+    // Cada trecho saiu reto: o canto gira e posiciona as peças dele no fim (F2a).
+    let transformacoes = canto::transformacoes(entrada.receita);
+    for (k, p) in &mut pecas {
+        let do_trecho = transformacoes
+            .get(usize::from(k.trecho))
+            .copied()
+            .unwrap_or_else(Transformacao::identidade);
+        p.chapa.posicao = canto::posicionar(&do_trecho, &p.chapa.posicao);
     }
 
     let chapas = pecas

@@ -122,7 +122,7 @@ fn divisao_horizontal_a_de_baixo_fixa() {
 /// O trecho B é deslocado em X pela largura do A, como as chapas dele; cada um tem a espessura
 /// da própria caixa e o número do trecho.
 #[test]
-fn o_trecho_b_vem_deslocado_e_com_o_proprio_trecho() {
+fn o_trecho_b_vem_na_origem_do_proprio_trecho() {
     let mut r = balcao();
     let mut b = balcao().trechos.remove(0);
     b.caixa.largura = mm(600.0);
@@ -137,8 +137,13 @@ fn o_trecho_b_vem_deslocado_e_com_o_proprio_trecho() {
     b.frentes.clear();
     r.trechos[0].frentes.clear();
     r.trechos.push(b);
+    r.cantos.push(modelo::Canto {
+        virada: modelo::Lado::Direita,
+        passa: modelo::Passa::Primeiro,
+        tipo: modelo::TipoDeCanto::Cego,
+        regua: modelo::Medida::ZERO,
+    });
     r.proximo_no = 13;
-    let largura_a = r.trechos[0].caixa.largura;
     let vaos = geometria_dos_vaos(&r, &catalogo()).unwrap();
     let a = vao_de(&vaos, 0);
     assert_eq!(a.trecho, 0);
@@ -149,8 +154,8 @@ fn o_trecho_b_vem_deslocado_e_com_o_proprio_trecho() {
     let esq = vao_de(&vaos, 11);
     assert_eq!(esq.trecho, 1);
     assert_eq!(esq.x.1 - esq.x.0, mm(200.0));
-    // O B começa onde o A termina: a face de dentro da lateral esquerda dele.
-    assert_eq!(raiz_b.x.0, largura_a + a.espessura);
+    // Os vãos saem no sistema do próprio trecho (o canto é que os posiciona): o B começa na
+    // origem dele, com a face de dentro da lateral esquerda a 15 mm.
     let g = gerar_simples(&r, &[]);
     let lateral_b = g
         .chapas
@@ -160,7 +165,13 @@ fn o_trecho_b_vem_deslocado_e_com_o_proprio_trecho() {
                 && c.chapa.chave().is_some_and(|k| k.trecho == 1)
         })
         .expect("lateral do B");
-    let lateral_b = caixa_envolvente(&lateral_b.chapa).unwrap();
+    // A lateral também no sistema reto do B (o vão está nele): a transformação do trecho sai.
+    let mut lateral_reta = lateral_b.chapa.clone();
+    lateral_reta.posicao = r
+        .transformacao_do_trecho(1)
+        .inversa()
+        .compor(&lateral_reta.posicao);
+    let lateral_b = caixa_envolvente(&lateral_reta).unwrap();
     assert_eq!(raiz_b.x.0, lateral_b.max[0]);
     assert_eq!(esq.x.0, raiz_b.x.0);
 }

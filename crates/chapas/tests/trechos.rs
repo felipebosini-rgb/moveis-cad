@@ -8,6 +8,7 @@ use std::collections::BTreeSet;
 use chapas::verificacao::{Nivel, verificar};
 use chapas::{IdsSequenciais, recalcular_movel};
 use comum::*;
+use modelo::Papel;
 use modelo::*;
 
 fn balcao() -> Receita {
@@ -44,12 +45,30 @@ fn receita_de(medidas: &[(f64, f64)]) -> Receita {
     r
 }
 
-fn dois() -> Receita {
-    receita_de(&[(800.0, 560.0), (600.0, 450.0)])
+fn canto(virada: Lado, passa: Passa) -> Canto {
+    Canto {
+        virada,
+        passa,
+        tipo: TipoDeCanto::Cego,
+        regua: Medida::ZERO,
+    }
 }
 
+/// Um L: o A (800 × 560) passa e o B (600 × 450) para à direita dele.
+fn dois() -> Receita {
+    let mut r = receita_de(&[(800.0, 560.0), (600.0, 450.0)]);
+    r.cantos = vec![canto(Lado::Direita, Passa::Primeiro)];
+    r
+}
+
+/// Um U: o B (600 × 450) é o fundo, passa nos dois cantos; A e C são as asas.
 fn tres() -> Receita {
-    receita_de(&[(800.0, 560.0), (600.0, 450.0), (850.0, 350.0)])
+    let mut r = receita_de(&[(800.0, 560.0), (600.0, 450.0), (850.0, 350.0)]);
+    r.cantos = vec![
+        canto(Lado::Esquerda, Passa::Segundo),
+        canto(Lado::Direita, Passa::Primeiro),
+    ];
+    r
 }
 
 fn aj(alvo: Alvo, mudanca: Mudanca) -> Ajuste {
@@ -106,21 +125,6 @@ fn faixa_x(c: &Chapa) -> (Medida, Medida) {
     caixa.faixa(chapas::geometria::Eixo::X)
 }
 
-/// Faixa em X ocupada por todas as chapas de um trecho.
-fn faixa_do_trecho(g: &chapas::Geracao, trecho: u8) -> (Medida, Medida) {
-    let faixas: Vec<_> = g
-        .chapas
-        .iter()
-        .filter(|c| c.chapa.chave().is_some_and(|k| k.trecho == trecho))
-        .map(|c| faixa_x(&c.chapa))
-        .collect();
-    assert!(!faixas.is_empty(), "trecho {trecho} sem chapas");
-    (
-        faixas.iter().map(|f| f.0).min().unwrap(),
-        faixas.iter().map(|f| f.1).max().unwrap(),
-    )
-}
-
 #[test]
 fn dois_e_tres_trechos_geram_sem_pendencia_e_com_o_trecho_certo() {
     for (r, n) in [(dois(), 2u8), (tres(), 3u8)] {
@@ -155,27 +159,19 @@ fn dois_e_tres_trechos_geram_sem_pendencia_e_com_o_trecho_certo() {
 
 #[test]
 fn larguras_e_profundidades_de_cada_trecho_valem() {
+    // Cada trecho sai com a sua largura (ao longo do canto) e a sua profundidade (para a frente).
     let g = gerar_simples(&tres(), &[]);
-    let lateral = |t: u8| {
-        da_chave(
-            &g,
-            &Chave::no_trecho(t, 3 * u32::from(t), Papel::LateralEsquerda, 0),
-        )
-        .clone()
-    };
-    // Lateral esquerda: comprimento = profundidade do trecho (ou a altura, conforme o eixo);
-    // basta que as três sejam coerentes com a caixa e que a profundidade difira.
-    let dim = |c: &Chapa| (c.comprimento, c.largura);
-    assert_ne!(dim(&lateral(0)), dim(&lateral(1)));
-    assert_ne!(dim(&lateral(1)), dim(&lateral(2)));
-    let (a0, a1) = faixa_do_trecho(&g, 0);
-    let (b0, b1) = faixa_do_trecho(&g, 1);
-    let (c0, c1) = faixa_do_trecho(&g, 2);
-    assert_eq!(b1 - b0, mm(600.0));
-    assert_eq!(c1 - c0, mm(850.0));
-    assert_eq!(a1 - a0, mm(800.0));
+    let (_, y_b) = envelope_do_corpo(&g, 1);
+    let (_, y_a) = envelope_do_corpo(&g, 0);
+    let (_, y_c) = envelope_do_corpo(&g, 2);
+    assert_eq!(y_b.1 - y_b.0, 450.0, "profundidade do B");
+    assert_eq!(y_a.1 - y_a.0, 800.0, "largura do A ao longo da frente do B");
+    assert_eq!(y_c.1 - y_c.0, 850.0, "largura do C ao longo da frente do B");
+    assert_eq!(
+        envelope_do_corpo(&g, 0).0.1 - envelope_do_corpo(&g, 0).0.0,
+        560.0
+    );
 }
-
 #[test]
 fn nenhuma_chave_repetida() {
     for r in [dois(), tres()] {
@@ -199,20 +195,41 @@ fn nenhuma_chave_repetida() {
     }
 }
 
-#[test]
-fn trechos_comecam_na_largura_dos_anteriores() {
-    let g = gerar_simples(&tres(), &[]);
-    let (a0, a1) = faixa_do_trecho(&g, 0);
-    let (b0, b1) = faixa_do_trecho(&g, 1);
-    let (c0, c1) = faixa_do_trecho(&g, 2);
-    assert_eq!(a0, mm(0.0));
-    assert_eq!(a1, mm(800.0));
-    assert_eq!(b0, mm(800.0));
-    assert_eq!(b1, mm(1400.0));
-    assert_eq!(c0, mm(1400.0));
-    assert_eq!(c1, mm(2250.0));
+/// Envelope (X, Y) das peças de corpo do trecho (sem frentes), em mm.
+fn envelope_do_corpo(g: &chapas::Geracao, trecho: u8) -> ((f64, f64), (f64, f64)) {
+    let mut x = (f64::MAX, f64::MIN);
+    let mut y = (f64::MAX, f64::MIN);
+    for c in &g.chapas {
+        let Some(k) = c.chapa.chave() else { continue };
+        let corpo = matches!(
+            k.papel,
+            Papel::LateralEsquerda
+                | Papel::LateralDireita
+                | Papel::Base
+                | Papel::Tampo
+                | Papel::Fundo
+                | Papel::Rodape
+        );
+        if k.trecho != trecho || !corpo {
+            continue;
+        }
+        let caixa = chapas::geometria::caixa_envolvente(&c.chapa).expect("geometria");
+        let (x0, x1) = caixa.faixa(chapas::geometria::Eixo::X);
+        let (y0, y1) = caixa.faixa(chapas::geometria::Eixo::Y);
+        x = (x.0.min(x0.mm()), x.1.max(x1.mm()));
+        y = (y.0.min(y0.mm()), y.1.max(y1.mm()));
+    }
+    (x, y)
 }
 
+#[test]
+fn trechos_saem_retos_e_o_canto_os_posiciona() {
+    // U (tres()): B 600 × 450 é o fundo; A 800 × 560 à esquerda; C 850 × 350 à direita.
+    let g = gerar_simples(&tres(), &[]);
+    assert_eq!(envelope_do_corpo(&g, 1), ((0.0, 600.0), (0.0, 450.0)));
+    assert_eq!(envelope_do_corpo(&g, 0), ((0.0, 560.0), (-800.0, 0.0)));
+    assert_eq!(envelope_do_corpo(&g, 2), ((250.0, 600.0), (-850.0, 0.0)));
+}
 #[test]
 fn ajuste_no_trecho_b_nao_atinge_o_a_e_sobrevive_ao_recalculo() {
     // A prateleira regulável do trecho B (nó 4) e a do A (nó 1) têm a mesma posição.
@@ -346,6 +363,9 @@ fn divisao_no_trecho_a_nao_muda_as_chaves_do_b() {
 
 #[test]
 fn verificacoes_nao_acusam_conflito_entre_trechos_vizinhos() {
+    // O balcão sozinho não acusa nada. L e U, com a frente do trecho que passa cobrindo a
+    // largura toda, batem na caixa que para: o aviso de atravessamento tem que aparecer
+    // (é a verificação de canto), e nenhum erro.
     let achados_de = |r: Receita| {
         let mut p = projeto_com(Some(r));
         let mut ids = IdsSequenciais::novo(INICIO_IDS);
@@ -356,20 +376,22 @@ fn verificacoes_nao_acusam_conflito_entre_trechos_vizinhos() {
             .collect::<Vec<_>>()
     };
     let um = achados_de(balcao());
-    let erros_um: Vec<_> = um.iter().filter(|a| a.0 == Nivel::Erro).collect();
     assert!(
-        erros_um.is_empty(),
-        "o balcão sozinho já acusa: {erros_um:#?}"
+        um.iter().all(|a| a.0 != Nivel::Erro),
+        "o balcão sozinho já acusa: {um:#?}"
     );
     for r in [dois(), tres()] {
         let achados = achados_de(r);
         let erros: Vec<_> = achados.iter().filter(|a| a.0 == Nivel::Erro).collect();
         assert!(erros.is_empty(), "{erros:#?}");
-        // Nada além do que o trecho sozinho já acusa (o balcão sozinho não acusa nada).
-        assert_eq!(achados.len(), um.len(), "{achados:#?}");
+        assert!(
+            achados.iter().any(|a| a.1 == "CH016"
+                && a.2.contains("trecho B")
+                && a.2.contains("se atravessam")),
+            "a frente do canto tem que bater na caixa que para: {achados:#?}"
+        );
     }
 }
-
 #[test]
 fn um_trecho_gera_o_mesmo_que_a_receita_equivalente() {
     // Receita de 1 trecho montada por `um_trecho` a partir das mesmas partes.
@@ -424,18 +446,6 @@ fn chave_do_trecho_a_grava_o_mesmo_json_de_antes() {
     assert!(!json.contains("trecho"), "{json}");
     let b = serde_json::to_string(&Chave::no_trecho(1, 1, Papel::Base, 0)).expect("json");
     assert!(b.contains("trecho"), "{b}");
-}
-
-#[test]
-fn atalhos_da_receita_concordam_com_o_motor_mesmo_com_largura_fora_do_decimo() {
-    // 800,05 mm: o motor arredonda ao décimo (800,1) e põe o B ali; os atalhos dizem o mesmo.
-    let r = receita_de(&[(800.05, 560.0), (600.0, 450.0)]);
-    let g = gerar_simples(&r, &[]);
-    assert_eq!(faixa_do_trecho(&g, 1).0, mm(800.1));
-    assert_eq!(r.inicio_do_trecho(0), mm(0.0));
-    assert_eq!(r.inicio_do_trecho(1), faixa_do_trecho(&g, 1).0);
-    assert_eq!(r.largura_total(), mm(1400.1));
-    assert_eq!(r.inicio_do_trecho(2), r.largura_total());
 }
 
 #[test]

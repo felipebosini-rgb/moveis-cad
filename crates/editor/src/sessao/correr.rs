@@ -217,7 +217,11 @@ impl Sessao {
                 let k = ch.chave()?;
                 (k.no == c.frente && k.trecho == trecho_u8 && k.papel == Papel::PortaCorrer)
                     .then_some(())?;
-                let caixa = caixa_envolvente(ch).ok()?;
+                // A largura da folha é a do sistema reto do trecho (o trecho B de um L é girado).
+                let do_trecho = receita.transformacao_do_trecho(trecho);
+                let caixa =
+                    caixa_envolvente(&crate::peca::chapa_no_sistema_do_trecho(ch, &do_trecho))
+                        .ok()?;
                 Some((k.indice, caixa.max[0] - caixa.min[0]))
             })
             .collect();

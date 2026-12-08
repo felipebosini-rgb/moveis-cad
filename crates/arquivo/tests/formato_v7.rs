@@ -135,8 +135,7 @@ fn exemplo_v7_abre_pela_conversao_e_e_igual_ao_esperado() {
                 );
             }
             "projeto.json" => {
-                let mut p: serde_json::Value = serde_json::from_slice(&velho.bytes).unwrap();
-                p["meta"]["versao_formato"] = serde_json::json!(VERSAO_FORMATO);
+                let p = projeto_ate_a_atual(7, serde_json::from_slice(&velho.bytes).unwrap());
                 let hoje: serde_json::Value = serde_json::from_slice(&novo.bytes).unwrap();
                 assert_eq!(hoje, p);
             }
@@ -323,8 +322,7 @@ fn gaveteiro_sem_sobrescritas_grava_igual_ao_v6_exceto_a_versao() {
             .iter()
             .all(|g| g.get("construcao").is_none())
     );
-    let mut esperado = projeto_v6;
-    esperado["meta"]["versao_formato"] = serde_json::json!(VERSAO_FORMATO);
+    let esperado = projeto_ate_a_atual(6, projeto_v6);
     assert_eq!(hoje, esperado);
 }
 
@@ -362,12 +360,12 @@ fn programa_da_versao_6_recusa_o_arquivo_v7_sem_perda() {
 /// Um arquivo gravado por uma versão mais nova que a deste programa (aqui a 9) é recusado com o
 /// aviso de versão mais nova, antes de tentar ler o resto.
 #[test]
-fn versao_9_e_recusada_com_o_aviso_de_versao_mais_nova() {
+fn versao_10_e_recusada_com_o_aviso_de_versao_mais_nova() {
     let mut entradas = ler_pasta(&dados("v7"));
     for e in &mut entradas {
         if e.nome == "manifesto.json" {
             let mut m: serde_json::Value = serde_json::from_slice(&e.bytes).unwrap();
-            m["versao_formato"] = serde_json::json!(9);
+            m["versao_formato"] = serde_json::json!(10);
             e.bytes = serde_json::to_vec_pretty(&m).unwrap();
         }
     }
@@ -376,14 +374,14 @@ fn versao_9_e_recusada_com_o_aviso_de_versao_mais_nova() {
         matches!(
             erro,
             ErroPacote::VersaoMaisNova {
-                arquivo: 9,
-                programa: 8
+                arquivo: 10,
+                programa: 9
             }
         ),
         "{erro:?}"
     );
     assert!(
-        erro.to_string().contains("versão 9") && erro.to_string().contains("mais nova"),
+        erro.to_string().contains("versão 10") && erro.to_string().contains("mais nova"),
         "{erro}"
     );
 }

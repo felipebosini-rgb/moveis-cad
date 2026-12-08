@@ -191,6 +191,13 @@ pub enum Erro {
     VaosProfundosDemais { movel: Id<Movel>, maximo: usize },
     /// Receita sem nenhum trecho (o mínimo é 1).
     SemTrechos { movel: Id<Movel> },
+    /// Cantos da receita que não formam um L (2 trechos, 1 canto) ou um U (3 trechos, 2
+    /// cantos, o do meio passa nos dois e os lados são diferentes), ou um canto com régua
+    /// fora da faixa. `motivo` diz qual.
+    CantoInvalido {
+        movel: Id<Movel>,
+        motivo: &'static str,
+    },
     /// Receita com mais trechos que [`TRECHOS_MAXIMOS`](crate::TRECHOS_MAXIMOS).
     TrechosDemais {
         movel: Id<Movel>,
@@ -593,6 +600,9 @@ impl fmt::Display for Erro {
                 f,
                 "móvel {movel}: a receita não tem nenhum trecho (o mínimo é 1)"
             ),
+            Erro::CantoInvalido { movel, motivo } => {
+                write!(f, "móvel {movel}: canto inválido: {motivo}")
+            }
             Erro::TrechosDemais {
                 movel,
                 quantidade,

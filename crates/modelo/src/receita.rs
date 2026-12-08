@@ -3,6 +3,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::catalogo::{ItemFerragem, Material};
+use crate::geometria::Transformacao;
 use crate::id::Id;
 use crate::medida::Medida;
 use crate::padrao::PadraoConstrutivo;
@@ -43,6 +44,10 @@ pub struct Receita {
     pub motor: u32,
     /// De 1 a [`TRECHOS_MAXIMOS`] trechos, na ordem (o primeiro é o "A").
     pub trechos: Vec<Trecho>,
+    /// Cantos entre trechos vizinhos: `cantos[i]` liga `trechos[i]` e `trechos[i + 1]`. Vazio
+    /// para móvel de um trecho (ver [`Canto`]).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cantos: Vec<Canto>,
     /// Cópia do padrão da empresa no momento da criação.
     pub padrao: PadraoConstrutivo,
     /// Próximo número de nó livre.
@@ -66,6 +71,7 @@ impl Receita {
                 interior,
                 frentes,
             }],
+            cantos: Vec::new(),
             padrao,
             proximo_no,
         }
@@ -92,15 +98,48 @@ impl Receita {
         self.inicio_do_trecho(self.trechos.len())
     }
 
-    /// Onde o trecho `indice` começa em X: a soma das larguras dos anteriores, cada uma
-    /// arredondada ao décimo de milímetro, como o motor de chapas desloca os trechos
-    /// (provisório, ver [`Trecho`]).
+    /// Onde o trecho `indice` começa em X quando os trechos ficam lado a lado, sem canto: a soma
+    /// das larguras dos anteriores, cada uma arredondada ao décimo de milímetro. Com cantos o
+    /// motor não usa esta conta: cada trecho sai reto e é posicionado por
+    /// [`Receita::transformacao_do_trecho`].
     pub fn inicio_do_trecho(&self, indice: usize) -> Medida {
         self.trechos
             .iter()
             .take(indice)
             .map(|t| t.caixa.largura.arredondar_decimo())
             .sum()
+    }
+
+    /// Transformação do trecho `indice` no móvel (F2a). Cada trecho sai do motor RETO, com a
+    /// origem no canto frontal-esquerdo dele (X = 0, Y = 0; a frente em Y = 0, o corpo em Y
+    /// positivo). Esta transformação (rotação de 90° e translação) leva esse sistema ao lugar no
+    /// móvel. O trecho que passa pelo canto (o ancora: o único de um L que `passa`, o do meio de
+    /// um U) fica na identidade, e um móvel de um trecho também. A receita tem que estar
+    /// validada: sem canto que a case, o trecho fica na identidade.
+    pub fn transformacao_do_trecho(&self, indice: usize) -> Transformacao {
+        let n = self.trechos.len();
+        let ancora = match (n, self.cantos.first()) {
+            (2, Some(c)) if c.passa == Passa::Segundo => 1,
+            (3, _) => 1,
+            _ => 0,
+        };
+        if indice == ancora || indice >= n {
+            return Transformacao::identidade();
+        }
+        // O canto que liga este trecho ao ancora: `cantos[indice]` se o trecho vem antes dele,
+        // `cantos[ancora]` se vem depois.
+        let indice_do_canto = if indice < ancora { indice } else { ancora };
+        let Some(canto) = self.cantos.get(indice_do_canto) else {
+            return Transformacao::identidade();
+        };
+        // Cada medida entra arredondada ao décimo de milímetro, como o motor monta o trecho.
+        junta(
+            canto.virada,
+            self.trechos[ancora].caixa.largura.arredondar_decimo(),
+            self.trechos[indice].caixa.largura.arredondar_decimo(),
+            self.trechos[indice].caixa.profundidade.arredondar_decimo(),
+            canto.regua.arredondar_decimo(),
+        )
     }
 
     /// Todos os números de nó usados (vãos, itens e frentes) em todos os trechos, na ordem em
@@ -118,9 +157,9 @@ impl Receita {
 /// Um trecho reto do móvel: a caixa, o interior e as frentes. Um móvel reto tem um trecho; o
 /// em L e o em U têm dois e três (até [`TRECHOS_MAXIMOS`]).
 ///
-/// **Posição (provisória).** Por enquanto não há posição nem ângulo: os trechos ficam lado a
-/// lado em X, na ordem da lista, e o trecho `i` começa na soma das larguras dos anteriores.
-/// Isto vale até o canto de verdade (L e U com ângulo), que ainda não existe.
+/// **Posição.** Sem canto, os trechos ficam lado a lado em X, na ordem da lista. Com canto (ver
+/// [`Canto`]), cada trecho sai reto e é girado 90° e posicionado por
+/// [`Receita::transformacao_do_trecho`].
 ///
 /// Cada frente só pode cobrir vãos do próprio trecho.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -150,6 +189,56 @@ impl Trecho {
     pub fn tem_no(&self, no: u32) -> bool {
         self.nos().contains(&no)
     }
+}
+
+/// De que lado um trecho encosta no outro, visto de frente para o trecho que passa.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Lado {
+    /// Na extremidade de X = 0 do trecho que passa (à esquerda de quem está de frente).
+    Esquerda,
+    /// Na extremidade de X = largura do trecho que passa (à direita de quem está de frente).
+    Direita,
+}
+
+/// Qual dos dois trechos de um canto chega até a parede (passa pelo canto) e qual para na
+/// frente dele. "Primeiro" é o trecho de índice `i`; "Segundo" é o de índice `i + 1`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Passa {
+    Primeiro,
+    Segundo,
+}
+
+/// Tipo de canto. Em F2a só existe o canto cego: o trecho que para fica encostado na frente do
+/// que passa e a parte do canto atrás dele não tem acesso.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TipoDeCanto {
+    Cego,
+}
+
+/// Maior folga de régua de um canto, em mm (ver [`Canto::regua`]).
+pub const REGUA_MAXIMA_MM: f64 = 300.0;
+
+/// Canto entre dois trechos vizinhos de uma receita em L ou U.
+///
+/// **Geometria (F2a).** Cada trecho é calculado reto, com a origem no canto frontal-esquerdo
+/// do próprio trecho (X = 0, Y = 0, Z = 0; a frente em Y = 0). O trecho que passa fica na
+/// origem. O que para fica na frente dele (Y negativo), com as costas na parede do lado de
+/// `virada`, e o motor o gira 90° e o posiciona no fim. A folga de `regua` (mm) separa a frente
+/// do que passa da ponta do que para: sem peça, fica aberta (ver a especificação do F2a).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct Canto {
+    /// De que lado o trecho que para encosta no que passa.
+    pub virada: Lado,
+    /// Qual dos dois trechos passa pelo canto.
+    pub passa: Passa,
+    /// Tipo do canto.
+    pub tipo: TipoDeCanto,
+    /// Folga entre a frente do que passa e o que para (0 = encostado). Entre 0 e
+    /// [`REGUA_MAXIMA_MM`].
+    pub regua: Medida,
 }
 
 /// A caixa do móvel. A espessura de cada chapa vem do material.
@@ -519,4 +608,36 @@ pub enum Sobreposicao {
     Total,
     Meia,
     Embutida,
+}
+
+/// A transformação de um trecho que para (S), encostado na frente do ancora (P) com a folga
+/// `regua` entre as duas. Em P, a frente fica em Y = 0 e o corpo em Y positivo; S fica em
+/// Y negativo, com as costas na parede do lado de `virada` (X = 0 ou X = largura de P) e a
+/// frente de S apontando para dentro do móvel. Os eixos de S são 90° de P (determinante +1);
+/// a altura (Z) não muda. Ver a especificação do F2a e os testes de `crates/chapas/tests/canto.rs`.
+fn junta(
+    virada: Lado,
+    largura_p: Medida,
+    largura_s: Medida,
+    profundidade_s: Medida,
+    regua: Medida,
+) -> Transformacao {
+    let (wp, ws, ds, r) = (
+        largura_p.mm(),
+        largura_s.mm(),
+        profundidade_s.mm(),
+        regua.mm(),
+    );
+    match virada {
+        // Costas de S na parede X = 0; a frente de S aponta para X positivo.
+        Lado::Esquerda => Transformacao {
+            translacao: [ds, -r - ws, 0.0],
+            rotacao: [[0.0, -1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]],
+        },
+        // Costas de S na parede X = largura de P; a frente de S aponta para X negativo.
+        Lado::Direita => Transformacao {
+            translacao: [wp - ds, -r, 0.0],
+            rotacao: [[0.0, 1.0, 0.0], [-1.0, 0.0, 0.0], [0.0, 0.0, 1.0]],
+        },
+    }
 }

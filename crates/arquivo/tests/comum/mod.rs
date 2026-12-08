@@ -224,6 +224,12 @@ pub fn projeto_completo_v6() -> Projeto {
             caixa.largura = Medida::de_decimos(9000);
             // Nós do B: 2 (vão), 3 (prateleira) e 4 (frente).
             r.proximo_no = 5;
+            r.cantos = vec![modelo::Canto {
+                virada: modelo::Lado::Direita,
+                passa: modelo::Passa::Primeiro,
+                tipo: modelo::TipoDeCanto::Cego,
+                regua: Medida::ZERO,
+            }];
             r.trechos.push(modelo::Trecho {
                 caixa,
                 interior: Vao {
@@ -413,6 +419,20 @@ pub fn projeto_completo_v8() -> Projeto {
             caixa.largura = Medida::de_decimos(12000);
             // Nós do C: 5 (vão) e 6 (frente).
             r.proximo_no = 7;
+            r.cantos = vec![
+                modelo::Canto {
+                    virada: modelo::Lado::Esquerda,
+                    passa: modelo::Passa::Segundo,
+                    tipo: modelo::TipoDeCanto::Cego,
+                    regua: Medida::ZERO,
+                },
+                modelo::Canto {
+                    virada: modelo::Lado::Direita,
+                    passa: modelo::Passa::Primeiro,
+                    tipo: modelo::TipoDeCanto::Cego,
+                    regua: Medida::ZERO,
+                },
+            ];
             r.trechos.push(modelo::Trecho {
                 caixa,
                 interior: Vao {
@@ -924,4 +944,23 @@ pub fn queda(a: Aberto) {
 /// Igual a [`queda`], para um documento sem o projeto.
 pub fn queda_documento(d: Documento) {
     drop(d);
+}
+
+/// O `projeto.json` de uma versão antiga como o programa de hoje o grava: a cadeia de conversões
+/// até a atual. Sobe a versão e, desde a 9, acrescenta o canto padrão aos móveis de mais de um
+/// trecho (ver `conversao::de_8_para_9`).
+pub fn projeto_ate_a_atual(de: u32, projeto: serde_json::Value) -> serde_json::Value {
+    let mut d = arquivo::conversao::DadosJson {
+        manifesto: serde_json::json!({ "versao_formato": de }),
+        projeto,
+        desenhos: serde_json::Map::new(),
+    };
+    arquivo::conversao::converter_em_cadeia(
+        &mut d,
+        de,
+        VERSAO_FORMATO,
+        arquivo::conversao::CONVERSOES,
+    )
+    .unwrap();
+    d.projeto
 }

@@ -51,8 +51,8 @@ use crate::prancha::{
 use crate::projeto::{Dados, VERSAO_FORMATO, VistaProjeto};
 use crate::receita::{
     Base, Caixa, ConstrucaoDoGaveteiro, Conteudo, FOLHAS_MAXIMAS, FOLHAS_MINIMAS, Item,
-    MEDIDA_MAXIMA_DA_CONSTRUCAO_DO_GAVETEIRO, PROFUNDIDADE_MAXIMA_VAOS, Receita, TRECHOS_MAXIMOS,
-    Tamanho, Tampo, TipoFrente, Vao,
+    MEDIDA_MAXIMA_DA_CONSTRUCAO_DO_GAVETEIRO, PROFUNDIDADE_MAXIMA_VAOS, Passa, REGUA_MAXIMA_MM,
+    Receita, TRECHOS_MAXIMOS, Tamanho, Tampo, TipoFrente, Vao,
 };
 use crate::usinagem::{OrigemUsinagem, Usinagem};
 use crate::vista::{MAX_CARACTERES_DO_NOME, MAX_VISTAS, TipoDaVista};
@@ -1103,6 +1103,37 @@ impl Validador<'_> {
         Ok(())
     }
 
+    /// Os cantos da receita: um por par de trechos vizinhos; em U, o do meio passa nos dois e
+    /// os lados são diferentes (F2a); a régua fica entre 0 e [`REGUA_MAXIMA_MM`].
+    fn cantos(&self, movel: Id<Movel>, r: &Receita) -> R {
+        let invalido = |motivo: &'static str| -> R { Err(Erro::CantoInvalido { movel, motivo }) };
+        let n = r.trechos.len();
+        if r.cantos.len() != n.saturating_sub(1) {
+            return invalido(if n == 1 {
+                "um móvel de um trecho não leva canto"
+            } else {
+                "cada par de trechos vizinhos precisa de um canto"
+            });
+        }
+        if n == 3 {
+            let (a, b) = (r.cantos[0], r.cantos[1]);
+            if a.passa != Passa::Segundo || b.passa != Passa::Primeiro {
+                return invalido("em U, o trecho do meio tem que passar nos dois cantos");
+            }
+            if a.virada == b.virada {
+                return invalido("em U, os dois cantos têm que ser de lados diferentes");
+            }
+        }
+        let maxima = Medida::de_mm(REGUA_MAXIMA_MM).unwrap_or(Medida::ZERO);
+        if r.cantos
+            .iter()
+            .any(|c| c.regua < Medida::ZERO || c.regua > maxima)
+        {
+            return invalido("a régua do canto fica entre 0 e 300 mm");
+        }
+        Ok(())
+    }
+
     fn receita(&self, movel: Id<Movel>, r: &Receita) -> R {
         let d = self.d;
         let o = IdQualquer::de(movel);
@@ -1120,6 +1151,7 @@ impl Validador<'_> {
             self.caixa(o, &t.caixa)
                 .map_err(|e| e.prefixar_campo(&format!("trechos[{i}]")))?;
         }
+        self.cantos(movel, r)?;
 
         // Profundidade antes de qualquer outra descida pela árvore.
         if r.trechos.iter().any(|t| vaos_fundos_demais(&t.interior, 1)) {

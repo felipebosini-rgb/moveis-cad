@@ -149,9 +149,9 @@ fn furos_da_ferragem(g: &Geracao, papel: Papel, tipo: TipoFerragem) -> Vec<(f64,
 // ---------- versão e receitas sem correr ----------
 
 #[test]
-fn versao_do_motor_e_4() {
-    assert_eq!(chapas::VERSAO_MOTOR, 4);
-    assert_eq!(roupeiro().motor, 4);
+fn versao_do_motor_e_5() {
+    assert_eq!(chapas::VERSAO_MOTOR, 5);
+    assert_eq!(roupeiro().motor, 5);
 }
 
 #[test]
@@ -914,6 +914,12 @@ fn dois_trechos() -> Receita {
     b.frentes[0].no += 10;
     b.frentes[0].cobre = vec![10];
     r.trechos.push(b);
+    r.cantos.push(modelo::Canto {
+        virada: modelo::Lado::Direita,
+        passa: modelo::Passa::Segundo,
+        tipo: modelo::TipoDeCanto::Cego,
+        regua: modelo::Medida::ZERO,
+    });
     r.proximo_no = 20;
     r
 }
@@ -922,13 +928,13 @@ fn dois_trechos() -> Receita {
 fn trecho_b_com_correr_trilho_so_do_trecho_b() {
     let g = gerar_com_catalogo(&dois_trechos(), |_| {});
     assert!(g.pendencias.is_empty(), "{}", texto_das_pendencias(&g));
-    // O trecho A (800 mm) não tem folhas; o B começa em x = 800.
+    // O trecho A (800 mm) não tem folhas; o B é o trecho que passa e começa na origem.
     assert!(!tem(&g, 0, 2, Papel::PortaCorrer, 0));
     let f0 = caixa(chapa(&g, 1, 12, Papel::PortaCorrer, 0));
     let f1 = caixa(chapa(&g, 1, 12, Papel::PortaCorrer, 1));
-    // Vão do trecho B: 800 + 15 a 800 + 1185; folga 2 → 817 a 1983; sobreposição de 20.
-    assert!(perto(f0[0].0, 817.0), "{f0:?}");
-    assert!(perto(f1[0].1, 1983.0), "{f1:?}");
+    // Vão do trecho B: 15 a 1185; folga 2 → 17 a 1183; sobreposição de 20.
+    assert!(perto(f0[0].0, 17.0), "{f0:?}");
+    assert!(perto(f1[0].1, 1183.0), "{f1:?}");
     let trilhos = do_tipo(&g, TipoFerragem::Trilho);
     assert_eq!(trilhos.len(), 2);
     for t in trilhos {
@@ -937,11 +943,6 @@ fn trecho_b_com_correr_trilho_so_do_trecho_b() {
         assert_eq!(t.ferragem.comprimento_nominal, Some(mm(1170.0)));
     }
     assert_eq!(do_tipo(&g, TipoFerragem::Roldana).len(), 2);
-    // O interior do trecho A não recuou: a prateleira do balcão fica no recuo próprio.
-    assert!(perto(
-        caixa(chapa(&g, 0, 1, Papel::PrateleiraRegulavel, 0))[1].0,
-        20.0
-    ));
     // O furo do trilho no tampo do trecho B está dentro dele (x local do tampo, não do móvel).
     let furos = furos_da_ferragem(&g, Papel::Tampo, TipoFerragem::Trilho);
     assert_eq!(furos.len(), 4, "1170 mm: 3 intervalos, 4 furos");
@@ -1360,16 +1361,16 @@ fn por_fora_no_trecho_b_o_tampo_avanca_so_no_trecho_b() {
     r.trechos[1].frentes[0].correr.as_mut().unwrap().montagem = MontagemCorrer::Externa;
     let g = gerar_com_catalogo(&r, |_| {});
     assert!(g.pendencias.is_empty(), "{}", texto_das_pendencias(&g));
-    // A base do trecho A fica como sempre; o tampo do B avança 45.
+    // O B é o trecho que passa (origem do móvel): o A fica na frente dele, e o tampo do B avança 45.
     let base_a = caixa(chapa(&g, 0, 0, Papel::Base, 0))[1];
-    assert!(perto(base_a.0, 0.0), "base A: {base_a:?}");
+    assert!(perto(base_a.1, -15.0), "base A: {base_a:?}");
     let tampo_b = chapa(&g, 1, 10, Papel::Tampo, 0);
     assert_faixa(caixa(tampo_b)[1], (-45.0, 560.0), "tampo B");
-    // As folhas do B: de 800 a 2000 (faces de fora) menos 2 de cada lado.
+    // As folhas do B: de 0 a 1200 (faces de fora, o B é a origem do móvel) menos 2 de cada lado.
     let f0 = caixa(chapa(&g, 1, 12, Papel::PortaCorrer, 0));
     let f1 = caixa(chapa(&g, 1, 12, Papel::PortaCorrer, 1));
     assert!(
-        perto(f0[0].0, 802.0) && perto(f1[0].1, 1998.0),
+        perto(f0[0].0, 2.0) && perto(f1[0].1, 1198.0),
         "{f0:?} {f1:?}"
     );
     for t in do_tipo(&g, TipoFerragem::Trilho) {

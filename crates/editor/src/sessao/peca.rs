@@ -94,7 +94,7 @@ impl Sessao {
         sem_ajustes.ajustes.clear();
         let pura = self.simular(movel, &sem_ajustes)?;
         let orfaos = self.simular(movel, &m)?.ajustes_orfaos;
-        let calculado = Arc::new(CalculadoDoMovel::novo(&pura, orfaos));
+        let calculado = Arc::new(CalculadoDoMovel::novo(&pura, orfaos, m.receita.as_ref()?));
         self.calculado_em_cache = Some((chave, Arc::clone(&calculado)));
         Some(calculado)
     }

@@ -353,6 +353,12 @@ fn sobrescrita_vale_so_no_gaveteiro_dela() {
         }
     }
     r.trechos.push(b);
+    r.cantos.push(modelo::Canto {
+        virada: modelo::Lado::Direita,
+        passa: modelo::Passa::Primeiro,
+        tipo: modelo::TipoDeCanto::Cego,
+        regua: modelo::Medida::ZERO,
+    });
     let g = gerar_simples(&r, &[]);
     let laterais: Vec<_> = g
         .chapas

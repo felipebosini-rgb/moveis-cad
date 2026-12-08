@@ -20,6 +20,12 @@ pub(crate) struct CaixaDoMovel {
 
 /// Os oito cantos da caixa da chapa no sistema do móvel.
 pub(crate) fn cantos_da_chapa(c: &Chapa) -> [[f64; 3]; 8] {
+    cantos_da_chapa_na(c, &c.posicao)
+}
+
+/// Os oito cantos da caixa da chapa levada pela posição `posicao` (a da chapa ou outra, como a
+/// do trecho reto em [`caixa_das_chapas_na`]).
+pub(crate) fn cantos_da_chapa_na(c: &Chapa, posicao: &Transformacao) -> [[f64; 3]; 8] {
     let (a, b, e) = (c.comprimento.mm(), c.largura.mm(), c.espessura.mm());
     let mut r = [[0.0; 3]; 8];
     for (k, canto) in r.iter_mut().enumerate() {
@@ -28,7 +34,7 @@ pub(crate) fn cantos_da_chapa(c: &Chapa) -> [[f64; 3]; 8] {
             if k & 2 != 0 { b } else { 0.0 },
             if k & 4 != 0 { e } else { 0.0 },
         ];
-        *canto = c.posicao.aplicar(local);
+        *canto = posicao.aplicar(local);
     }
     r
 }
@@ -45,12 +51,24 @@ pub(crate) fn caixa_das_chapas(
     movel: Id<Movel>,
     filtro: impl Fn(&modelo::Chapa) -> bool,
 ) -> Option<CaixaDoMovel> {
+    caixa_das_chapas_na(projeto, movel, filtro, |c| c.posicao)
+}
+
+/// Como [`caixa_das_chapas`], mas cada chapa é levada pela posição que `posicao` der a ela
+/// (a elevação de um trecho usa a posição no trecho reto).
+pub(crate) fn caixa_das_chapas_na(
+    projeto: &Projeto,
+    movel: Id<Movel>,
+    filtro: impl Fn(&modelo::Chapa) -> bool,
+    posicao: impl Fn(&modelo::Chapa) -> Transformacao,
+) -> Option<CaixaDoMovel> {
     let mut caixa: Option<CaixaDoMovel> = None;
     for (_, c) in projeto.chapas_do_movel(movel).filter(|(_, c)| filtro(c)) {
-        if !c.posicao.e_finita() {
+        let pos = posicao(c);
+        if !pos.e_finita() {
             return None;
         }
-        for canto in cantos_da_chapa(c) {
+        for canto in cantos_da_chapa_na(c, &pos) {
             if !canto.iter().all(|v| v.is_finite()) {
                 return None;
             }

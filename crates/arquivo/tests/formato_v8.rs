@@ -87,28 +87,39 @@ fn ler_pasta(raiz: &Path) -> Vec<Entrada> {
 }
 
 #[test]
-fn exemplo_v8_abre_e_e_igual_ao_esperado() {
+fn exemplo_v8_abre_pela_conversao_e_e_igual_ao_esperado() {
     let entradas = ler_pasta(&dados("v8"));
     let lido =
         Pacote::de_entradas(entradas.clone(), &Limites::default()).expect("o exemplo v8 abre");
     assert_eq!(lido, esperado());
-    assert_eq!(lido.manifesto.versao_formato, 8);
+    assert_eq!(lido.manifesto.versao_formato, VERSAO_FORMATO);
 
-    // Gravar hoje dá os mesmos bytes do exemplo (no JSON, fora a troca de fim de linha que o git
-    // pode fazer ao baixar no Windows): ida e volta sem perda.
+    // Gravar hoje dá as mesmas entradas do exemplo, exceto a versão e o canto padrão que a
+    // conversão 8 → 9 acrescenta aos móveis de mais de um trecho (o JSON, sem o fim de linha
+    // que o git pode trocar no Windows).
     let mut gravado = esperado().para_entradas().unwrap();
     gravado.sort_by(|a, b| a.nome.cmp(&b.nome));
-    let sem_cr = |v: Vec<Entrada>| -> Vec<Entrada> {
-        v.into_iter()
-            .map(|mut e| {
-                if e.nome.ends_with(".json") {
-                    e.bytes.retain(|&b| b != b'\r');
-                }
-                e
-            })
-            .collect()
-    };
-    assert_eq!(gravado, sem_cr(entradas));
+    let antigas = entradas;
+    assert_eq!(gravado.len(), antigas.len());
+    for (novo, velho) in gravado.iter().zip(&antigas) {
+        assert_eq!(novo.nome, velho.nome);
+        match novo.nome.as_str() {
+            "manifesto.json" => {
+                let mut m: serde_json::Value = serde_json::from_slice(&velho.bytes).unwrap();
+                m["versao_formato"] = serde_json::json!(VERSAO_FORMATO);
+                assert_eq!(
+                    serde_json::from_slice::<serde_json::Value>(&novo.bytes).unwrap(),
+                    m
+                );
+            }
+            "projeto.json" => {
+                let p = projeto_ate_a_atual(8, serde_json::from_slice(&velho.bytes).unwrap());
+                let hoje: serde_json::Value = serde_json::from_slice(&novo.bytes).unwrap();
+                assert_eq!(hoje, p);
+            }
+            _ => assert_eq!(novo.bytes, velho.bytes, "{}", novo.nome),
+        }
+    }
 }
 
 #[test]
@@ -119,7 +130,14 @@ fn exemplo_v8_abre_como_documento() {
     fs::write(&caminho, em_bytes(&ler_pasta(&dados("v8")))).unwrap();
     let a = aberto(Documento::abrir(&caminho, configuracao(&relogio)).unwrap());
     assert_eq!(a.projeto, projeto_completo_v8());
-    assert!(a.avisos.is_empty(), "{:?}", a.avisos);
+    assert!(
+        matches!(
+            a.avisos.as_slice(),
+            [Aviso::ArquivoDeVersaoAnterior { arquivo: 8, .. }]
+        ),
+        "{:?}",
+        a.avisos
+    );
     assert_eq!(a.documento.id_projeto(), manifesto_fixo().id_projeto);
     assert_eq!(a.documento.miniatura(), Some(MINIATURA));
     assert_eq!(a.documento.recursos(), &esperado().recursos);
@@ -158,7 +176,7 @@ fn exemplo_v8_axarq_e_um_zip_real_que_abre_e_e_igual_ao_esperado() {
     assert_eq!(nomes, nomes_esperados);
     let lido = Pacote::de_entradas(entradas, &Limites::default()).expect("o exemplo v8 abre");
     assert_eq!(lido, esperado());
-    assert_eq!(lido.manifesto.versao_formato, 8);
+    assert_eq!(lido.manifesto.versao_formato, VERSAO_FORMATO);
     assert_eq!(lido.miniatura.as_deref(), Some(MINIATURA));
 }
 
@@ -172,7 +190,14 @@ fn exemplo_v8_axarq_abre_como_documento_e_regrava() {
     cfg.conteiner = std::sync::Arc::new(ConteinerZip);
     let a = aberto(Documento::abrir(&caminho, cfg.clone()).unwrap());
     assert_eq!(a.projeto, projeto_completo_v8());
-    assert!(a.avisos.is_empty(), "{:?}", a.avisos);
+    assert!(
+        matches!(
+            a.avisos.as_slice(),
+            [Aviso::ArquivoDeVersaoAnterior { arquivo: 8, .. }]
+        ),
+        "{:?}",
+        a.avisos
+    );
     // Regravado pelo programa de hoje, ainda é o mesmo projeto, com a mesma porta de correr.
     let mut doc = a.documento;
     doc.salvar(&a.projeto).unwrap();
@@ -274,8 +299,7 @@ fn projeto_sem_porta_de_correr_grava_igual_ao_v7_exceto_a_versao() {
     )
     .unwrap();
     assert!(frentes(&hoje).iter().all(|f| f.get("correr").is_none()));
-    let mut esperado = projeto_v7;
-    esperado["meta"]["versao_formato"] = serde_json::json!(VERSAO_FORMATO);
+    let esperado = projeto_ate_a_atual(7, projeto_v7);
     assert_eq!(hoje, esperado);
 }
 
@@ -313,12 +337,12 @@ fn programa_da_versao_7_recusa_o_arquivo_v8_sem_perda() {
 /// Um arquivo gravado por uma versão mais nova que a deste programa (aqui a 9) é recusado com o
 /// aviso de versão mais nova, antes de tentar ler o resto.
 #[test]
-fn versao_9_e_recusada_com_o_aviso_de_versao_mais_nova() {
+fn versao_10_e_recusada_com_o_aviso_de_versao_mais_nova() {
     let mut entradas = ler_pasta(&dados("v8"));
     for e in &mut entradas {
         if e.nome == "manifesto.json" {
             let mut m: serde_json::Value = serde_json::from_slice(&e.bytes).unwrap();
-            m["versao_formato"] = serde_json::json!(9);
+            m["versao_formato"] = serde_json::json!(10);
             e.bytes = serde_json::to_vec_pretty(&m).unwrap();
         }
     }
@@ -327,14 +351,14 @@ fn versao_9_e_recusada_com_o_aviso_de_versao_mais_nova() {
         matches!(
             erro,
             ErroPacote::VersaoMaisNova {
-                arquivo: 9,
-                programa: 8
+                arquivo: 10,
+                programa: 9
             }
         ),
         "{erro:?}"
     );
     assert!(
-        erro.to_string().contains("versão 9") && erro.to_string().contains("mais nova"),
+        erro.to_string().contains("versão 10") && erro.to_string().contains("mais nova"),
         "{erro}"
     );
 }

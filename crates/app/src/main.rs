@@ -19,6 +19,8 @@
 
 mod abertura_gpu;
 mod arquivo_ui;
+#[cfg(test)]
+mod capturas_canto_teste;
 mod carimbo_disco;
 mod catalogo_ui;
 mod configuracao_disco;

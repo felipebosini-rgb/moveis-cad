@@ -104,6 +104,7 @@ fn pedido() -> PedidoDeInsercao {
         trilho: Some("TRILHO-2".into()),
         roldanas: Some("ROLDANA".into()),
         corredica: None,
+        larguras: [None; 3],
     }
 }
 

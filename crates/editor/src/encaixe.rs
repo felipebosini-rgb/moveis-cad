@@ -1,0 +1,661 @@
+//! O encaixe do móvel no canto das paredes (F2b-2, §3.1 e §3.2). Função **pura**, sem `Projeto`:
+//! quem chama põe as paredes do ambiente e a caixa das chapas do móvel em números, e aqui se acha
+//! o canto, a posição do móvel encostado nele e os avisos. A sessão ([`crate::Sessao`]) só junta
+//! os dados e grava o resultado.
+//!
+//! # Convenção
+//!
+//! Cada parede tem o eixo do início ao fim, a direção unitária `d` e a normal à esquerda
+//! `n = (-d.y, d.x)`. O lado de referência diz onde fica a espessura em relação ao eixo, em
+//! offsets ao longo de `n`: `Esquerdo` `[-e, 0]`, `Centro` `[-e/2, e/2]`, `Direito` `[0, e]`.
+//!
+//! Num canto, `u` é a direção da parede **a partir do canto** e `n` é a normal **para dentro**: o
+//! lado da parede que fica no ângulo de 90° entre as duas (o cômodo), não o de 270°.
+//!
+//! # Móvel no canto
+//!
+//! No móvel, X é a largura, Y a profundidade (frente em Y mínimo, fundo em Y máximo) e Z sobe.
+//! Na atribuição em que a parede `F` é "do fundo", a frente do móvel (`-Y`) aponta para a normal
+//! para dentro de `F`, e X completa o sistema destro (X × Y = Z). O lado que encosta na outra
+//! parede (`S`, "do lado") é `xmin` quando `u` de `F` é `+X` do móvel; senão `xmax`.
+
+use modelo::{Id, Lado, LadoReferencia, Parede, Transformacao};
+
+/// Distância, em mm, até a qual duas pontas de eixo são o mesmo ponto.
+pub const TOLERANCIA_DE_PONTA_MM: f64 = 1.0;
+/// Quanto o ângulo entre as duas paredes pode fugir de 90°, em graus.
+pub const TOLERANCIA_DE_ANGULO_GRAUS: f64 = 0.5;
+/// Folga, em mm, que os avisos de medida toleram antes de falar.
+const TOLERANCIA_DE_AVISO_MM: f64 = 0.5;
+
+type P = [f64; 2];
+
+/// A caixa das chapas do móvel em planta, no sistema do móvel (`x` = largura, `y` = profundidade),
+/// e os trechos com a extensão de cada um em X.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CaixaDoMovel {
+    /// `(xmin, xmax)` da união das chapas, em mm.
+    pub x: (f64, f64),
+    /// `(ymin, ymax)` da união das chapas, em mm.
+    pub y: (f64, f64),
+    /// Cada trecho: a letra (`"A"`) e a extensão em X do trecho no sistema do móvel.
+    pub trechos: Vec<(String, f64)>,
+    /// Num L, a virada do canto: `Esquerda` só encosta em `xmin`, `Direita` só em `xmax`. Reto e
+    /// U: `None` (encostam nos dois lados).
+    pub virada_do_l: Option<Lado>,
+}
+
+/// Lado do móvel que encosta na parede do lado.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LadoDoMovel {
+    XMin,
+    XMax,
+}
+
+/// Um encaixe possível: o móvel numa atribuição de canto, com a posição e os avisos.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Encaixe {
+    /// Índice do canto na lista de [`cantos_de_parede`].
+    pub canto: usize,
+    pub parede_do_fundo: Id<Parede>,
+    pub parede_do_lado: Id<Parede>,
+    pub lado: LadoDoMovel,
+    /// O ponto do canto (interseção das faces de dentro das duas paredes).
+    pub ponto: P,
+    /// A posição nova do móvel (`Movel::posicao`): rotação só em Z, translação com a altura de
+    /// antes.
+    pub posicao: Transformacao,
+    /// Distância, em mm, do centro atual do móvel (em planta) ao ponto do canto.
+    pub distancia: f64,
+    /// Avisos que não impedem o encaixe (trecho mais comprido que a parede, asa que não encosta
+    /// na parede oposta).
+    pub avisos: Vec<String>,
+}
+
+/// Um lado de canto: a parede, a direção dela a partir do canto (`u`) e a normal para dentro (`n`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct LadoDoCanto {
+    pub parede: Id<Parede>,
+    /// A posição da parede na lista que deu o canto (a ordem do projeto).
+    pub ordem: usize,
+    pub u: P,
+    pub n: P,
+    /// O comprimento do eixo da parede, em mm.
+    pub comprimento: f64,
+}
+
+/// Um canto de parede: o ponto (as faces de dentro se cruzam aqui) e as duas paredes.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CantoDeParede {
+    pub ponto: P,
+    pub lados: [LadoDoCanto; 2],
+}
+
+/// Eixo de uma parede no plano: início, fim, direção, normal à esquerda, comprimento e faces
+/// (offsets ao longo da normal à esquerda).
+struct Eixo {
+    inicio: P,
+    fim: P,
+    d: P,
+    n: P,
+    comprimento: f64,
+    faces: [f64; 2],
+}
+
+fn eixo(p: &Parede) -> Option<Eixo> {
+    let (dx, dy) = (p.fim.x - p.inicio.x, p.fim.y - p.inicio.y);
+    let c = (dx * dx + dy * dy).sqrt();
+    if !c.is_finite() || c <= 1e-9 {
+        return None;
+    }
+    let d = [dx / c, dy / c];
+    let e = p.espessura;
+    let faces = match p.lado_referencia {
+        LadoReferencia::Centro => [-e / 2.0, e / 2.0],
+        LadoReferencia::Esquerdo => [-e, 0.0],
+        LadoReferencia::Direito => [0.0, e],
+    };
+    Some(Eixo {
+        inicio: [p.inicio.x, p.inicio.y],
+        fim: [p.fim.x, p.fim.y],
+        d,
+        n: [-d[1], d[0]],
+        comprimento: c,
+        faces,
+    })
+}
+
+fn produto(a: P, b: P) -> f64 {
+    a[0] * b[0] + a[1] * b[1]
+}
+
+fn distancia(a: P, b: P) -> f64 {
+    ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2)).sqrt()
+}
+
+/// Quanto o produto escalar de duas direções unitárias pode valer e ainda ser "perpendicular".
+fn limite_de_perpendicular() -> f64 {
+    TOLERANCIA_DE_ANGULO_GRAUS.to_radians().sin()
+}
+
+/// Os cantos de 90° entre as paredes: duas paredes com uma ponta de eixo em comum (a
+/// [`TOLERANCIA_DE_PONTA_MM`]) e um ângulo reto (a [`TOLERANCIA_DE_ANGULO_GRAUS`]). A ordem é a
+/// dos pares `(i, j)` com `i < j` na lista de paredes.
+pub fn cantos_de_parede(paredes: &[(Id<Parede>, &Parede)]) -> Vec<CantoDeParede> {
+    let eixos: Vec<Option<Eixo>> = paredes.iter().map(|(_, p)| eixo(p)).collect();
+    let mut saida = Vec::new();
+    for i in 0..paredes.len() {
+        for j in i + 1..paredes.len() {
+            let (Some(a), Some(b)) = (&eixos[i], &eixos[j]) else {
+                continue;
+            };
+            let Some((ka, kb)) = ponta_comum(a, b) else {
+                continue;
+            };
+            // A partir do canto: a ponta do início segue `d`; a do fim, `-d`.
+            let u_a = if ka == 0 { a.d } else { [-a.d[0], -a.d[1]] };
+            let u_b = if kb == 0 { b.d } else { [-b.d[0], -b.d[1]] };
+            if produto(u_a, u_b).abs() > limite_de_perpendicular() {
+                continue;
+            }
+            let (sinal_a, face_a) = lado_de_dentro(a, u_b);
+            let (sinal_b, face_b) = lado_de_dentro(b, u_a);
+            saida.push(CantoDeParede {
+                ponto: intersecao(a, face_a, b, face_b),
+                lados: [
+                    LadoDoCanto {
+                        parede: paredes[i].0,
+                        ordem: i,
+                        u: u_a,
+                        n: [sinal_a * a.n[0], sinal_a * a.n[1]],
+                        comprimento: a.comprimento,
+                    },
+                    LadoDoCanto {
+                        parede: paredes[j].0,
+                        ordem: j,
+                        u: u_b,
+                        n: [sinal_b * b.n[0], sinal_b * b.n[1]],
+                        comprimento: b.comprimento,
+                    },
+                ],
+            });
+        }
+    }
+    saida
+}
+
+/// As pontas (0 = início, 1 = fim) de `a` e `b` que coincidem, se houver.
+fn ponta_comum(a: &Eixo, b: &Eixo) -> Option<(usize, usize)> {
+    for (ka, pa) in [a.inicio, a.fim].into_iter().enumerate() {
+        for (kb, pb) in [b.inicio, b.fim].into_iter().enumerate() {
+            if distancia(pa, pb) <= TOLERANCIA_DE_PONTA_MM {
+                return Some((ka, kb));
+            }
+        }
+    }
+    None
+}
+
+/// O sinal da normal (+1 ou -1) que aponta para o lado da parede onde está `outra` (o cômodo), e
+/// a face de dentro: o offset, ao longo da normal à esquerda, que fica desse lado.
+fn lado_de_dentro(parede: &Eixo, direcao_da_outra: P) -> (f64, f64) {
+    if produto(parede.n, direcao_da_outra) >= 0.0 {
+        (1.0, parede.faces[1])
+    } else {
+        (-1.0, parede.faces[0])
+    }
+}
+
+/// O cruzamento das duas faces de dentro: `n_a · p = α` e `n_b · p = β`, pela regra de Cramer.
+/// Exato mesmo que as normais não sejam perfeitamente perpendiculares.
+fn intersecao(a: &Eixo, face_a: f64, b: &Eixo, face_b: f64) -> P {
+    let alfa = produto(a.n, a.inicio) + face_a;
+    let beta = produto(b.n, b.inicio) + face_b;
+    let det = a.n[0] * b.n[1] - a.n[1] * b.n[0];
+    [
+        (alfa * b.n[1] - beta * a.n[1]) / det,
+        (a.n[0] * beta - b.n[0] * alfa) / det,
+    ]
+}
+
+/// Todos os encaixes possíveis do móvel nos cantos de `paredes`, em ordem de distância do centro
+/// atual do móvel ao ponto do canto (empate: a ordem das paredes na lista).
+///
+/// `posicao_atual` é a posição do móvel agora: o centro de planta sai dela, e a altura (Z) do
+/// encaixe é a dela.
+pub fn encaixes_no_canto(
+    paredes: &[(Id<Parede>, &Parede)],
+    caixa: &CaixaDoMovel,
+    posicao_atual: &Transformacao,
+) -> Vec<Encaixe> {
+    let eixos: Vec<Option<Eixo>> = paredes.iter().map(|(_, p)| eixo(p)).collect();
+    let meio = posicao_atual.aplicar([
+        (caixa.x.0 + caixa.x.1) / 2.0,
+        (caixa.y.0 + caixa.y.1) / 2.0,
+        0.0,
+    ]);
+    let centro = [meio[0], meio[1]];
+    // Chave de ordenação: distância (em nm), ordem da parede do fundo, canto e atribuição.
+    let mut saida: Vec<((i64, usize, usize, usize), Encaixe)> = Vec::new();
+    for (indice, canto) in cantos_de_parede(paredes).iter().enumerate() {
+        for fundo in 0..2 {
+            let do_fundo = &canto.lados[fundo];
+            let do_lado = &canto.lados[1 - fundo];
+            // Eixos do móvel no mundo: Y aponta contra a normal do fundo (para fora da sala); X
+            // fecha o sistema destro com Z.
+            let yw = [-do_fundo.n[0], -do_fundo.n[1]];
+            let xw = [yw[1], -yw[0]];
+            let lado = if produto(xw, do_fundo.u) > 0.0 {
+                LadoDoMovel::XMin
+            } else {
+                LadoDoMovel::XMax
+            };
+            let so_este = match caixa.virada_do_l {
+                Some(Lado::Esquerda) => Some(LadoDoMovel::XMin),
+                Some(Lado::Direita) => Some(LadoDoMovel::XMax),
+                None => None,
+            };
+            if so_este.is_some_and(|s| s != lado) {
+                continue;
+            }
+            // O canto da caixa (lado do encosto, ymax, o fundo) vai ao ponto do canto.
+            let xl = match lado {
+                LadoDoMovel::XMin => caixa.x.0,
+                LadoDoMovel::XMax => caixa.x.1,
+            };
+            let yl = caixa.y.1;
+            let rx = xw[0] * xl + yw[0] * yl;
+            let ry = xw[1] * xl + yw[1] * yl;
+            let posicao = Transformacao {
+                translacao: [
+                    canto.ponto[0] - rx,
+                    canto.ponto[1] - ry,
+                    posicao_atual.translacao[2],
+                ],
+                rotacao: [[xw[0], yw[0], 0.0], [xw[1], yw[1], 0.0], [0.0, 0.0, 1.0]],
+            };
+            let distancia_ao_centro = distancia(centro, canto.ponto);
+            let avisos = avisos_do_encaixe(paredes, &eixos, caixa, canto, fundo);
+            saida.push((
+                (
+                    (distancia_ao_centro * 1e6).round() as i64,
+                    do_fundo.ordem,
+                    indice,
+                    fundo,
+                ),
+                Encaixe {
+                    canto: indice,
+                    parede_do_fundo: do_fundo.parede,
+                    parede_do_lado: do_lado.parede,
+                    lado,
+                    ponto: canto.ponto,
+                    posicao,
+                    distancia: distancia_ao_centro,
+                    avisos,
+                },
+            ));
+        }
+    }
+    saida.sort_by_key(|(chave, _)| *chave);
+    saida.into_iter().map(|(_, e)| e).collect()
+}
+
+/// Os avisos de um encaixe (sem impedi-lo): um trecho mais comprido que a parede em que encosta e,
+/// no U, a asa do outro lado que não encosta na parede oposta (sobra ou falta, em mm).
+fn avisos_do_encaixe(
+    paredes: &[(Id<Parede>, &Parede)],
+    eixos: &[Option<Eixo>],
+    caixa: &CaixaDoMovel,
+    canto: &CantoDeParede,
+    fundo: usize,
+) -> Vec<String> {
+    let mut avisos = Vec::new();
+    let comprimento = canto.lados[fundo].comprimento;
+    for (letra, extensao) in &caixa.trechos {
+        if *extensao > comprimento + TOLERANCIA_DE_AVISO_MM {
+            avisos.push(format!(
+                "trecho {letra} ({} mm) é mais comprido que a parede em que encosta ({} mm)",
+                arredondado(*extensao),
+                arredondado(comprimento)
+            ));
+        }
+    }
+    if caixa.trechos.len() == 3
+        && let Some(sobra) = asa_da_oposta(paredes, eixos, caixa, canto, fundo)
+    {
+        let frase = if sobra >= 0.0 {
+            format!("sobra de {} mm", arredondado(sobra))
+        } else {
+            format!("falta de {} mm", arredondado(-sobra))
+        };
+        if sobra.abs() > TOLERANCIA_DE_AVISO_MM {
+            avisos.push(format!("a outra asa não encosta na parede oposta: {frase}"));
+        }
+    }
+    avisos
+}
+
+/// No U: a folga entre a asa do outro lado (a ponta de `X` oposta ao canto) e a parede paralela
+/// ao lado do encosto que a fecha. `None` se não há parede paralela do outro lado. Positiva é
+/// sobra, negativa é falta.
+fn asa_da_oposta(
+    paredes: &[(Id<Parede>, &Parede)],
+    eixos: &[Option<Eixo>],
+    caixa: &CaixaDoMovel,
+    canto: &CantoDeParede,
+    fundo: usize,
+) -> Option<f64> {
+    let do_fundo = &canto.lados[fundo];
+    let do_lado = &canto.lados[1 - fundo];
+    let uf = do_fundo.u;
+    let us = do_lado.u;
+    let p = canto.ponto;
+    // A asa termina a `largura` do móvel do canto, ao longo de `uf`.
+    let largura = caixa.x.1 - caixa.x.0;
+    // O corpo do móvel vai de 0 a `profundidade` ao longo de `us` (a normal do fundo, para dentro).
+    let profundidade = caixa.y.1 - caixa.y.0;
+    let mut melhor: Option<f64> = None;
+    for (indice, (id, _)) in paredes.iter().enumerate() {
+        if *id == do_fundo.parede || *id == do_lado.parede {
+            continue;
+        }
+        let Some(e) = eixos[indice].as_ref() else {
+            continue;
+        };
+        // Paralela ao lado do encosto (a mesma direção, ou a oposta).
+        if (e.d[0] * us[1] - e.d[1] * us[0]).abs() > limite_de_perpendicular() {
+            continue;
+        }
+        // Só conta a parede que a profundidade do móvel alcança.
+        let c0 = produto([e.inicio[0] - p[0], e.inicio[1] - p[1]], us);
+        let c1 = produto([e.fim[0] - p[0], e.fim[1] - p[1]], us);
+        let (lo, hi) = (c0.min(c1), c0.max(c1));
+        if hi.min(profundidade) - lo.max(0.0) <= 0.0 {
+            continue;
+        }
+        // A face dela mais perto do canto, ao longo de `uf`: é a que encara o móvel.
+        let perto = e
+            .faces
+            .map(|f| {
+                let ponto = [e.inicio[0] + e.n[0] * f, e.inicio[1] + e.n[1] * f];
+                produto([ponto[0] - p[0], ponto[1] - p[1]], uf)
+            })
+            .into_iter()
+            .fold(f64::INFINITY, f64::min);
+        if perto > 0.0 && melhor.is_none_or(|m| perto < m) {
+            melhor = Some(perto);
+        }
+    }
+    melhor.map(|perto| perto - largura)
+}
+
+fn arredondado(v: f64) -> i64 {
+    v.round() as i64
+}
+
+#[cfg(test)]
+mod testes {
+    use super::*;
+    use modelo::{Fase, PontoPlanta};
+
+    fn parede(a: (f64, f64), b: (f64, f64), lado: LadoReferencia) -> (Id<Parede>, Parede) {
+        (
+            Id::novo(),
+            Parede {
+                ambiente: Id::novo(),
+                inicio: PontoPlanta::novo(a.0, a.1),
+                fim: PontoPlanta::novo(b.0, b.1),
+                espessura: 150.0,
+                altura: 2700.0,
+                lado_referencia: lado,
+                fase: Fase::default(),
+                etiquetas: vec![],
+            },
+        )
+    }
+
+    fn refs(v: &[(Id<Parede>, Parede)]) -> Vec<(Id<Parede>, &Parede)> {
+        v.iter().map(|(id, p)| (*id, p)).collect()
+    }
+
+    fn perto(a: f64, b: f64) -> bool {
+        (a - b).abs() < 1e-6
+    }
+
+    fn caixa(x: (f64, f64), y: (f64, f64)) -> CaixaDoMovel {
+        CaixaDoMovel {
+            x,
+            y,
+            trechos: vec![("A".into(), x.1 - x.0)],
+            virada_do_l: None,
+        }
+    }
+
+    /// Os quatro cantos interiores do cômodo 3000 × 2500 (x em [0, 3000], y em [0, 2500]).
+    fn quinas() -> [P; 4] {
+        [[0.0, 0.0], [3000.0, 0.0], [3000.0, 2500.0], [0.0, 2500.0]]
+    }
+
+    fn e_uma_quina(p: P) -> bool {
+        quinas()
+            .iter()
+            .any(|q| perto(q[0], p[0]) && perto(q[1], p[1]))
+    }
+
+    #[test]
+    fn faces_de_cada_lado_de_referencia() {
+        assert_eq!(
+            eixo(&parede((0.0, 0.0), (1000.0, 0.0), LadoReferencia::Esquerdo).1)
+                .unwrap()
+                .faces,
+            [-150.0, 0.0]
+        );
+        assert_eq!(
+            eixo(&parede((0.0, 0.0), (1000.0, 0.0), LadoReferencia::Centro).1)
+                .unwrap()
+                .faces,
+            [-75.0, 75.0]
+        );
+        assert_eq!(
+            eixo(&parede((0.0, 0.0), (1000.0, 0.0), LadoReferencia::Direito).1)
+                .unwrap()
+                .faces,
+            [0.0, 150.0]
+        );
+    }
+
+    #[test]
+    fn cantos_do_comodo_com_os_tres_lados_de_referencia() {
+        // Eixos na face de dentro (Esquerdo na parede de baixo e na da direita e de cima; Direito na
+        // da esquerda): a sala é x em [0, 3000], y em [0, 2500].
+        let baixo = parede((0.0, 0.0), (3000.0, 0.0), LadoReferencia::Esquerdo);
+        let direita = parede((3000.0, 0.0), (3000.0, 2500.0), LadoReferencia::Esquerdo);
+        let cima = parede((3000.0, 2500.0), (0.0, 2500.0), LadoReferencia::Esquerdo);
+        let esquerda = parede((0.0, 0.0), (0.0, 2500.0), LadoReferencia::Direito);
+        let v = [baixo, direita, cima, esquerda];
+        let cantos = cantos_de_parede(&refs(&v));
+        assert_eq!(cantos.len(), 4, "um canto por quina do cômodo");
+        for c in &cantos {
+            assert!(e_uma_quina(c.ponto), "{:?} não é quina do cômodo", c.ponto);
+            apontam_para_dentro(c);
+        }
+        // O canto (0,0): a de baixo aponta para cima (+y) e a da esquerda para a direita (+x).
+        let c = cantos
+            .iter()
+            .find(|c| perto(c.ponto[0], 0.0) && perto(c.ponto[1], 0.0))
+            .unwrap();
+        let normais: Vec<P> = c.lados.iter().map(|l| l.n).collect();
+        assert!(
+            normais.iter().any(|n| perto(n[0], 0.0) && perto(n[1], 1.0)),
+            "{normais:?}"
+        );
+        assert!(
+            normais.iter().any(|n| perto(n[0], 1.0) && perto(n[1], 0.0)),
+            "{normais:?}"
+        );
+    }
+
+    #[test]
+    fn cantos_com_centro_e_eixos_fora_da_sala() {
+        // Todas Centro: eixos a 75 mm da face de dentro. A sala continua em [0,3000]×[0,2500].
+        let v = [
+            parede((-75.0, -75.0), (3075.0, -75.0), LadoReferencia::Centro),
+            parede((3075.0, -75.0), (3075.0, 2575.0), LadoReferencia::Centro),
+            parede((3075.0, 2575.0), (-75.0, 2575.0), LadoReferencia::Centro),
+            parede((-75.0, 2575.0), (-75.0, -75.0), LadoReferencia::Centro),
+        ];
+        let cantos = cantos_de_parede(&refs(&v));
+        assert_eq!(cantos.len(), 4);
+        for c in &cantos {
+            assert!(e_uma_quina(c.ponto), "{:?}", c.ponto);
+            apontam_para_dentro(c);
+        }
+    }
+
+    /// As normais para dentro apontam para o centro da sala (1500, 1250), a partir do canto.
+    fn apontam_para_dentro(c: &CantoDeParede) {
+        for lado in &c.lados {
+            let para_o_centro = [1500.0 - c.ponto[0], 1250.0 - c.ponto[1]];
+            assert!(
+                produto(lado.n, para_o_centro) > 0.0,
+                "normal {:?} no canto {:?}",
+                lado.n,
+                c.ponto
+            );
+        }
+    }
+
+    #[test]
+    fn parede_que_nao_forma_canto_nao_conta() {
+        // Duas paredes retas (180°) e uma que não toca em nenhuma ponta.
+        let v = [
+            parede((0.0, 0.0), (1000.0, 0.0), LadoReferencia::Centro),
+            parede((1000.0, 0.0), (2000.0, 0.0), LadoReferencia::Centro),
+            parede((5000.0, 5000.0), (5000.0, 6000.0), LadoReferencia::Centro),
+        ];
+        assert!(cantos_de_parede(&refs(&v)).is_empty());
+    }
+
+    #[test]
+    fn canto_com_ponta_a_dois_mm_nao_conta() {
+        let v = [
+            parede((0.0, 0.0), (1000.0, 0.0), LadoReferencia::Centro),
+            parede((2.0, 0.0), (2.0, 1000.0), LadoReferencia::Centro),
+        ];
+        assert!(cantos_de_parede(&refs(&v)).is_empty());
+    }
+
+    #[test]
+    fn um_movel_de_um_trecho_encaixa_nos_dois_lados_do_canto() {
+        // Sala 3000 × 2500 com os eixos na face de dentro. Móvel 800 × 560 (um trecho).
+        let v = [
+            parede((0.0, 0.0), (3000.0, 0.0), LadoReferencia::Esquerdo),
+            parede((0.0, 0.0), (0.0, 2500.0), LadoReferencia::Direito),
+        ];
+        let p = refs(&v);
+        let atual = Transformacao::translacao(1500.0, 1200.0, 100.0);
+        let e = encaixes_no_canto(&p, &caixa((0.0, 800.0), (0.0, 560.0)), &atual);
+        assert_eq!(e.len(), 2, "uma atribuição por parede do canto");
+        for encaixe in &e {
+            assert!(perto(encaixe.ponto[0], 0.0) && perto(encaixe.ponto[1], 0.0));
+            assert!(
+                perto(encaixe.posicao.translacao[2], 100.0),
+                "a altura não muda"
+            );
+        }
+        // Atribuição A (fundo = parede de baixo): rotação de 180°, o canto (800, 560) do móvel vai
+        // a (0,0) e a caixa fica em x em [0, 800], y em [0, 560].
+        let de_baixo = e.iter().find(|x| x.parede_do_fundo == p[0].0).unwrap();
+        assert_eq!(de_baixo.lado, LadoDoMovel::XMax);
+        let r = de_baixo.posicao.rotacao;
+        assert!(perto(r[0][0], -1.0) && perto(r[1][1], -1.0) && perto(r[0][1], 0.0));
+        assert!(perto(de_baixo.posicao.translacao[0], 800.0));
+        assert!(perto(de_baixo.posicao.translacao[1], 560.0));
+        // Atribuição B (fundo = parede da esquerda): rotação de +90°.
+        let da_esquerda = e.iter().find(|x| x.parede_do_fundo == p[1].0).unwrap();
+        assert_eq!(da_esquerda.lado, LadoDoMovel::XMin);
+        let r = da_esquerda.posicao.rotacao;
+        assert!(perto(r[0][0], 0.0) && perto(r[1][0], 1.0) && perto(r[0][1], -1.0));
+        assert!(perto(da_esquerda.posicao.translacao[0], 560.0));
+        assert!(perto(da_esquerda.posicao.translacao[1], 0.0));
+        // A mais perto do centro (1500, 1200) vem primeiro? Os dois cantos são o mesmo: a ordem é
+        // a das paredes (a de baixo é a primeira).
+        assert_eq!(e[0].parede_do_fundo, p[0].0);
+    }
+
+    #[test]
+    fn virada_do_l_so_deixa_encostar_no_lado_certo() {
+        let v = [
+            parede((0.0, 0.0), (3000.0, 0.0), LadoReferencia::Esquerdo),
+            parede((0.0, 0.0), (0.0, 2500.0), LadoReferencia::Direito),
+        ];
+        let p = refs(&v);
+        let atual = Transformacao::identidade();
+        let mut c = caixa((0.0, 1500.0), (0.0, 600.0));
+        c.trechos = vec![("A".into(), 1500.0), ("B".into(), 1000.0)];
+        c.virada_do_l = Some(Lado::Esquerda);
+        let e = encaixes_no_canto(&p, &c, &atual);
+        assert!(
+            !e.is_empty() && e.iter().all(|x| x.lado == LadoDoMovel::XMin),
+            "{e:?}"
+        );
+        c.virada_do_l = Some(Lado::Direita);
+        let e = encaixes_no_canto(&p, &c, &atual);
+        assert!(
+            !e.is_empty() && e.iter().all(|x| x.lado == LadoDoMovel::XMax),
+            "{e:?}"
+        );
+    }
+
+    #[test]
+    fn trecho_mais_comprido_que_a_parede_gera_aviso_so_na_parede_curta() {
+        // Parede de baixo com 1200 mm de eixo; a da esquerda, 2500 mm.
+        let v = [
+            parede((0.0, 0.0), (1200.0, 0.0), LadoReferencia::Esquerdo),
+            parede((0.0, 0.0), (0.0, 2500.0), LadoReferencia::Direito),
+        ];
+        let p = refs(&v);
+        let mut c = caixa((0.0, 1500.0), (0.0, 560.0));
+        c.trechos = vec![("A".into(), 1500.0)];
+        let e = encaixes_no_canto(&p, &c, &Transformacao::identidade());
+        let de_baixo = e.iter().find(|x| x.parede_do_fundo == p[0].0).unwrap();
+        assert_eq!(de_baixo.avisos.len(), 1, "{:?}", de_baixo.avisos);
+        assert!(
+            de_baixo.avisos[0].contains("trecho A (1500 mm)"),
+            "{:?}",
+            de_baixo.avisos
+        );
+        let da_esquerda = e.iter().find(|x| x.parede_do_fundo == p[1].0).unwrap();
+        assert!(da_esquerda.avisos.is_empty(), "{:?}", da_esquerda.avisos);
+    }
+
+    #[test]
+    fn u_avisa_a_sobra_da_asa_na_parede_oposta() {
+        // Sala 3000 de largura. U de 1800 (3 trechos), B no fundo (parede de baixo) e as asas nas
+        // paredes da esquerda e da direita. A parede da direita (x = 3000) é a oposta à asa da
+        // esquerda: sobra 3000 − 1800 = 1200 mm.
+        let v = [
+            parede((0.0, 0.0), (3000.0, 0.0), LadoReferencia::Esquerdo),
+            parede((0.0, 0.0), (0.0, 2500.0), LadoReferencia::Direito),
+            parede((3000.0, 0.0), (3000.0, 2500.0), LadoReferencia::Esquerdo),
+        ];
+        let p = refs(&v);
+        let mut c = caixa((0.0, 1800.0), (0.0, 600.0));
+        c.trechos = vec![
+            ("A".into(), 1000.0),
+            ("B".into(), 1800.0),
+            ("C".into(), 1000.0),
+        ];
+        let e = encaixes_no_canto(&p, &c, &Transformacao::identidade());
+        let no_canto_da_origem = e
+            .iter()
+            .find(|x| x.parede_do_fundo == p[0].0 && perto(x.ponto[0], 0.0))
+            .unwrap();
+        let frase = no_canto_da_origem
+            .avisos
+            .iter()
+            .find(|a| a.contains("asa"))
+            .unwrap();
+        assert!(frase.contains("sobra de 1200 mm"), "{frase}");
+    }
+}

@@ -183,6 +183,31 @@ impl EstadoDeInsercao {
         self.nome = nome.to_owned();
     }
 
+    /// As larguras digitadas dos trechos A, B e C (em mm), na ordem; campo vazio = a de fábrica
+    /// (`None`). Os trechos que o ponto não tem chegam vazios e a sessão os ignora.
+    pub fn larguras(textos: [&str; 3]) -> Result<[Option<Medida>; 3], String> {
+        let mut larguras = [None; 3];
+        for (i, rotulo) in ["Largura A", "Largura B", "Largura C"]
+            .into_iter()
+            .enumerate()
+        {
+            let texto = textos[i].trim();
+            if !texto.is_empty() {
+                larguras[i] = Some(medida_positiva(texto).map_err(|e| format!("{rotulo}: {e}"))?);
+            }
+        }
+        Ok(larguras)
+    }
+
+    /// O rótulo do campo da largura: "Largura A" nos pontos com mais de um trecho.
+    pub fn rotulo_da_largura(&self) -> &'static str {
+        if self.partida.trechos() > 1 {
+            "Largura A"
+        } else {
+            "Largura"
+        }
+    }
+
     /// As medidas digitadas no diálogo (largura, altura, profundidade da caixa, em mm); campo
     /// vazio fica com a medida de fábrica do ponto de partida (`None`). A fonte do texto é o
     /// que o campo mostra na hora de confirmar.
@@ -315,6 +340,7 @@ impl EstadoDeInsercao {
             trilho,
             roldanas: codigo(ROLDANAS),
             corredica,
+            larguras: [None; 3],
         })
     }
 }
@@ -401,6 +427,8 @@ pub fn espelhar(app: &Janela, i: &EstadoDeInsercao) {
     )));
     ui.set_erro(i.erro().into());
     ui.set_rotulo_altura(i.rotulo_da_altura().into());
+    ui.set_rotulo_largura(i.rotulo_da_largura().into());
+    ui.set_trechos(i.partida().trechos() as i32);
     ui.set_sem_chapas(i.sem_chapas());
 }
 
@@ -488,52 +516,69 @@ pub fn ligar(ctx: &Ctx) {
     }
     {
         let ctx = ctx.clone();
-        ui.on_confirmar(move |largura, altura, profundidade| {
-            mudar(&ctx, |e| {
-                let pedido = match e.insercao.pedido() {
-                    Ok(p) => p,
-                    Err(erro) => {
-                        e.insercao.definir_erro(erro);
-                        return;
+        ui.on_confirmar(
+            move |largura_a, altura, profundidade, largura_b, largura_c| {
+                mudar(&ctx, |e| {
+                    let mut pedido = match e.insercao.pedido() {
+                        Ok(p) => p,
+                        Err(erro) => {
+                            e.insercao.definir_erro(erro);
+                            return;
+                        }
+                    };
+                    // As larguras dos trechos vão no pedido; a altura e a profundidade, nas medidas (a
+                    // largura do trecho A fica só no pedido, e a sessão a lê de lá).
+                    // Só contam os trechos do ponto escolhido: um B digitado num L, depois trocado por
+                    // um ponto reto, não barra a inserção.
+                    let trechos = e.insercao.partida().trechos();
+                    let texto_b = if trechos > 1 { largura_b.as_str() } else { "" };
+                    let texto_c = if trechos > 2 { largura_c.as_str() } else { "" };
+                    pedido.larguras =
+                        match EstadoDeInsercao::larguras([largura_a.as_str(), texto_b, texto_c]) {
+                            Ok(larguras) => larguras,
+                            Err(erro) => {
+                                e.insercao.definir_erro(erro);
+                                return;
+                            }
+                        };
+                    let medidas = match EstadoDeInsercao::medidas([
+                        "",
+                        altura.as_str(),
+                        profundidade.as_str(),
+                    ]) {
+                        Ok(medidas) => medidas,
+                        Err(erro) => {
+                            e.insercao.definir_erro(erro);
+                            return;
+                        }
+                    };
+                    match e.projeto.sessao.inserir_movel_com_medidas(
+                        &pedido,
+                        e.catalogo.catalogo(),
+                        medidas,
+                    ) {
+                        Ok((movel, resultado)) => {
+                            e.insercao.fechar();
+                            e.projeto.sessao.enquadrar_selecao();
+                            // As pendências do motor vão para o painel do móvel que ficou
+                            // selecionado, como numa edição.
+                            e.painel_movel.mostrar_pendencias(
+                                movel,
+                                resultado
+                                    .pendencias()
+                                    .iter()
+                                    .map(ToString::to_string)
+                                    .collect(),
+                            );
+                        }
+                        // A sessão já deixou a frase na barra de status; o diálogo mostra também.
+                        Err(erro) => e
+                            .insercao
+                            .definir_erro(format!("Não foi possível inserir: {erro}")),
                     }
-                };
-                let medidas = match EstadoDeInsercao::medidas([
-                    largura.as_str(),
-                    altura.as_str(),
-                    profundidade.as_str(),
-                ]) {
-                    Ok(medidas) => medidas,
-                    Err(erro) => {
-                        e.insercao.definir_erro(erro);
-                        return;
-                    }
-                };
-                match e.projeto.sessao.inserir_movel_com_medidas(
-                    &pedido,
-                    e.catalogo.catalogo(),
-                    medidas,
-                ) {
-                    Ok((movel, resultado)) => {
-                        e.insercao.fechar();
-                        e.projeto.sessao.enquadrar_selecao();
-                        // As pendências do motor vão para o painel do móvel que ficou
-                        // selecionado, como numa edição.
-                        e.painel_movel.mostrar_pendencias(
-                            movel,
-                            resultado
-                                .pendencias()
-                                .iter()
-                                .map(ToString::to_string)
-                                .collect(),
-                        );
-                    }
-                    // A sessão já deixou a frase na barra de status; o diálogo mostra também.
-                    Err(erro) => e
-                        .insercao
-                        .definir_erro(format!("Não foi possível inserir: {erro}")),
-                }
-            });
-        });
+                });
+            },
+        );
     }
 }
 

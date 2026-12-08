@@ -45,8 +45,11 @@ struct DadosDoPonto {
     regua: Medida,
     espessura_frente: Medida,
     espessura_caixa: Medida,
-    /// Largura do trecho A, altura da caixa e profundidade (de todos os trechos).
-    medidas: [Option<Medida>; 3],
+    /// A largura de cada trecho (A, B e C), `None` = a de fábrica do ponto.
+    larguras: [Option<Medida>; 3],
+    /// A altura da caixa e a profundidade (valem para todos os trechos).
+    altura: Option<Medida>,
+    profundidade: Option<Medida>,
 }
 
 impl DadosDoPonto {
@@ -56,7 +59,9 @@ impl DadosDoPonto {
             regua: modelo::PadraoConstrutivo::default().regua_de_canto,
             espessura_frente: mm(18.0),
             espessura_caixa: mm(18.0),
-            medidas: [None; 3],
+            larguras: [None; 3],
+            altura: None,
+            profundidade: None,
         }
     }
 }
@@ -180,8 +185,11 @@ impl Montagem<'_> {
             };
         }
         // Cada divisória (uma por parte cega) tira a espessura da caixa do que sobra.
+        // A sobra é o vão livre do meio: sem as duas laterais (`2·e`), sem cada parte cega (`w`) e
+        // sem cada divisória (`e`). Com ela, a escolha entre porta e par de portas vale para o vão
+        // de verdade (F2b-2, §2).
         let e = self.d.espessura_caixa;
-        let mut sobra = largura;
+        let mut sobra = largura - e - e;
         for w in [cega_esq, cega_dir].into_iter().flatten() {
             sobra = sobra - w - e;
         }
@@ -292,13 +300,16 @@ fn receita_de_canto(
 /// Balcão em L (F2b): A 1500 passa, B 1000 para do lado direito de A, com a régua do padrão.
 /// Cada trecho tem o interior do balcão reto (1 prateleira e par de portas).
 fn balcao_em_l(m: &MateriaisPartida, f: &FerragensPartida, d: &DadosDoPonto) -> Receita {
-    let [largura_a, altura, profundidade] = d.medidas;
+    let [largura_a, largura_b, _] = d.larguras;
     receita_de_canto(
         &balcao(m, f),
         &Dimensoes {
-            larguras: vec![largura_a.unwrap_or(mm(1500.0)), mm(1000.0)],
-            altura: altura.unwrap_or(mm(720.0)),
-            profundidade: profundidade.unwrap_or(mm(560.0)),
+            larguras: vec![
+                largura_a.unwrap_or(mm(1500.0)),
+                largura_b.unwrap_or(mm(1000.0)),
+            ],
+            altura: d.altura.unwrap_or(mm(720.0)),
+            profundidade: d.profundidade.unwrap_or(mm(560.0)),
         },
         1,
         vec![canto(Lado::Direita, Passa::Primeiro, d.regua)],
@@ -310,7 +321,7 @@ fn balcao_em_l(m: &MateriaisPartida, f: &FerragensPartida, d: &DadosDoPonto) -> 
 /// Roupeiro em L (F2b, proposta): A 1600 passa, B 1000 para do lado direito de A; 4 prateleiras e
 /// par de portas em cada parte. Tampo inteiro e pés, como a torre.
 fn roupeiro_em_l(m: &MateriaisPartida, f: &FerragensPartida, d: &DadosDoPonto) -> Receita {
-    let [largura_a, altura, profundidade] = d.medidas;
+    let [largura_a, largura_b, _] = d.larguras;
     receita_de_canto(
         &torre(m, f),
         &Dimensoes {
@@ -318,9 +329,12 @@ fn roupeiro_em_l(m: &MateriaisPartida, f: &FerragensPartida, d: &DadosDoPonto) -
             // passa do máximo de 1000 mm para chapa de 18 mm (aviso PrateleiraComVaoGrande). B é
             // 1000 e não 1200: a prateleira do B (girado) tem o vão de 1200 - 38 mm (1162 mm),
             // acima do máximo, e a verificação (CH011) mede esse vão no eixo do trecho.
-            larguras: vec![largura_a.unwrap_or(mm(1600.0)), mm(1000.0)],
-            altura: altura.unwrap_or(mm(2200.0)),
-            profundidade: profundidade.unwrap_or(mm(600.0)),
+            larguras: vec![
+                largura_a.unwrap_or(mm(1600.0)),
+                largura_b.unwrap_or(mm(1000.0)),
+            ],
+            altura: d.altura.unwrap_or(mm(2200.0)),
+            profundidade: d.profundidade.unwrap_or(mm(600.0)),
         },
         4,
         vec![canto(Lado::Direita, Passa::Primeiro, d.regua)],
@@ -332,7 +346,7 @@ fn roupeiro_em_l(m: &MateriaisPartida, f: &FerragensPartida, d: &DadosDoPonto) -
 /// Roupeiro em U (F2b, proposta): A 1000 para na ponta esquerda de B, C 1000 na direita; B 1800
 /// passa nos dois cantos, com uma parte cega em cada ponta e o meio com as portas.
 fn roupeiro_em_u(m: &MateriaisPartida, f: &FerragensPartida, d: &DadosDoPonto) -> Receita {
-    let [largura_a, altura, profundidade] = d.medidas;
+    let [largura_a, largura_b, largura_c] = d.larguras;
     receita_de_canto(
         &torre(m, f),
         &Dimensoes {
@@ -340,9 +354,13 @@ fn roupeiro_em_u(m: &MateriaisPartida, f: &FerragensPartida, d: &DadosDoPonto) -
             // 2000 o fundo (1978 mm) não cabe e o motor acusa pendência (F2b-1 §4 pede sem pendência).
             // A e C são 1000 e não 1200: a prateleira deles (1200 - 38 mm) passa do máximo de
             // 1000 mm para chapa de 18 mm (CH011, no eixo de cada trecho).
-            larguras: vec![largura_a.unwrap_or(mm(1000.0)), mm(1800.0), mm(1000.0)],
-            altura: altura.unwrap_or(mm(2200.0)),
-            profundidade: profundidade.unwrap_or(mm(600.0)),
+            larguras: vec![
+                largura_a.unwrap_or(mm(1000.0)),
+                largura_b.unwrap_or(mm(1800.0)),
+                largura_c.unwrap_or(mm(1000.0)),
+            ],
+            altura: d.altura.unwrap_or(mm(2200.0)),
+            profundidade: d.profundidade.unwrap_or(mm(600.0)),
         },
         4,
         vec![
@@ -1186,10 +1204,25 @@ impl Sessao {
         if self.somente_leitura {
             return Err(ErroEdicao::SomenteLeitura);
         }
-        if medidas.iter().flatten().any(|m| *m <= Medida::ZERO) {
+        // A largura do trecho A pode vir pela `medidas` (o diálogo a passa assim desde a F2a) ou
+        // pelo campo `larguras` do pedido; o que vier digitado prevalece. Os trechos que o ponto
+        // não tem não recebem medida.
+        let [largura_pedida, altura_total, profundidade] = medidas;
+        let mut larguras = pedido.larguras;
+        larguras[0] = largura_pedida.or(larguras[0]);
+        for (i, largura) in larguras.iter_mut().enumerate() {
+            if i >= pedido.partida.trechos() {
+                *largura = None;
+            }
+        }
+        if larguras
+            .iter()
+            .chain(&[altura_total, profundidade])
+            .flatten()
+            .any(|m| *m <= Medida::ZERO)
+        {
             return Err(ErroEdicao::MedidaInvalida("dimensões da caixa"));
         }
-        let [largura, altura_total, profundidade] = medidas;
         // O que o ponto de partida define antes de existir no projeto: a base (os pés) e o fundo.
         let prova = receita_de_prova(pedido.partida);
         // A altura digitada é a **total**, com os pés ou o rodapé da base do ponto de partida
@@ -1252,9 +1285,11 @@ impl Sessao {
         // O mínimo e o tamanho da chapa (F8), só para o que a pessoa digitou.
         let com_fundo = prova.padrao.fundo != Fundo::SemFundo;
         if let Some(limites) = LimitesDaCaixa::novo(&caixa, com_fundo.then_some(&fundo)) {
-            limites
-                .conferir_medidas(largura, altura_total, profundidade, pes)
-                .map_err(ErroEdicao::ForaDosLimites)?;
+            for largura in larguras {
+                limites
+                    .conferir_medidas(largura, altura_total, profundidade, pes)
+                    .map_err(ErroEdicao::ForaDosLimites)?;
+            }
         }
         let fita_caixa = fita(&pedido.fita_caixa, "fita da caixa")?;
         let fita_frente = fita(&pedido.fita_frente, "fita da frente")?;
@@ -1422,10 +1457,12 @@ impl Sessao {
                     regua: regua_da_empresa,
                     espessura_frente: frente.espessura().unwrap_or(Medida::ZERO),
                     espessura_caixa: caixa.espessura().unwrap_or(Medida::ZERO),
-                    medidas: [largura, altura_da_caixa, profundidade],
+                    larguras,
+                    altura: altura_da_caixa,
+                    profundidade,
                 };
                 let mut receita = receita_do_ponto(partida, &m, &f, corredica, &dados);
-                if let Some(largura) = largura {
+                if let Some(largura) = larguras[0] {
                     receita.trechos[0].caixa.largura = largura;
                 }
                 if let Some(altura) = altura_da_caixa {
@@ -1541,4 +1578,110 @@ fn manter_o_topo_do_aereo_basculante(atual: &Movel, novo: &mut Movel) {
     }
     let (a, d) = (antes.caixa.altura.mm(), depois.caixa.altura.mm());
     novo.posicao.translacao[2] = (novo.posicao.translacao[2] + a - d).max(0.0);
+}
+
+// ------------------------------------------------------------------ encaixe no canto (F2b-2, §3)
+
+impl Sessao {
+    /// Os encaixes do móvel nos cantos de parede (F2b-2, §3.3), em ordem de distância do centro
+    /// atual do móvel ao ponto do canto. As paredes são as do ambiente do móvel; se ele não tem
+    /// nenhuma, todas do projeto. Vazio se não há canto, se o móvel não existe ou não tem chapas.
+    /// Vale também para móvel livre (usa a caixa das chapas).
+    pub fn encaixes_no_canto(&self, movel: Id<Movel>) -> Vec<crate::encaixe::Encaixe> {
+        let Some(m) = self.projeto.obter(movel) else {
+            return Vec::new();
+        };
+        let todas: Vec<(Id<modelo::Parede>, &modelo::Parede)> =
+            self.projeto.paredes().iter().collect();
+        let do_ambiente: Vec<_> = todas
+            .iter()
+            .filter(|(_, p)| p.ambiente == m.ambiente)
+            .copied()
+            .collect();
+        let paredes = if do_ambiente.is_empty() {
+            todas
+        } else {
+            do_ambiente
+        };
+        // A caixa das chapas no sistema do móvel, e a extensão em X de cada trecho.
+        let mut x = (f64::INFINITY, f64::NEG_INFINITY);
+        let mut y = (f64::INFINITY, f64::NEG_INFINITY);
+        let mut por_trecho: BTreeMap<u8, (f64, f64)> = BTreeMap::new();
+        for (_, chapa) in self.projeto.chapas_do_movel(movel) {
+            let Ok(c) = caixa_envolvente(chapa) else {
+                continue;
+            };
+            let (x0, x1) = (c.min[0].mm(), c.max[0].mm());
+            x = (x.0.min(x0), x.1.max(x1));
+            y = (y.0.min(c.min[1].mm()), y.1.max(c.max[1].mm()));
+            let trecho = chapa.chave().map_or(0, |k| k.trecho);
+            por_trecho
+                .entry(trecho)
+                .and_modify(|e| *e = (e.0.min(x0), e.1.max(x1)))
+                .or_insert((x0, x1));
+        }
+        if por_trecho.is_empty() {
+            return Vec::new();
+        }
+        let trechos = por_trecho
+            .iter()
+            .map(|(t, (a, b))| (modelo::nome_do_trecho(usize::from(*t)), b - a))
+            .collect();
+        // No L, a virada do canto diz de que lado o móvel encosta (F2b-2, §3.2).
+        let virada_do_l = m
+            .receita
+            .as_ref()
+            .filter(|r| r.trechos.len() == 2)
+            .and_then(|r| r.cantos.first())
+            .map(|c| c.virada);
+        let caixa = crate::encaixe::CaixaDoMovel {
+            x,
+            y,
+            trechos,
+            virada_do_l,
+        };
+        crate::encaixe::encaixes_no_canto(&paredes, &caixa, &m.posicao)
+    }
+
+    /// Encaixa o móvel no canto de número `indice` da lista de [`Sessao::encaixes_no_canto`]
+    /// (0 = o mais perto), trocando `Movel::posicao` num passo só de desfazer, "Encaixar <móvel>
+    /// no canto". Devolve o encaixe feito, com os avisos (que não impedem o encaixe).
+    pub fn encaixar_no_canto(
+        &mut self,
+        movel: Id<Movel>,
+        indice: usize,
+    ) -> Result<crate::encaixe::Encaixe, ErroEdicao> {
+        if self.somente_leitura {
+            return Err(ErroEdicao::SomenteLeitura);
+        }
+        let atual = self
+            .projeto
+            .obter(movel)
+            .cloned()
+            .ok_or(ErroEdicao::MovelInexistente)?;
+        let lista = self.encaixes_no_canto(movel);
+        if lista.is_empty() {
+            return Err(ErroEdicao::Encaixe(
+                "o ambiente não tem cantos de parede".into(),
+            ));
+        }
+        let encaixe = lista.get(indice).cloned().ok_or_else(|| {
+            ErroEdicao::Encaixe(format!("não há o canto de número {}", indice + 1))
+        })?;
+        let nome_do_passo = format!("Encaixar {} no canto", atual.nome);
+        let mut novo = atual;
+        novo.posicao = encaixe.posicao;
+        let (_, registro) = self
+            .projeto
+            .transacao(&nome_do_passo, |tx| {
+                tx.substituir(movel, novo)?;
+                Ok(())
+            })
+            .map_err(ErroEdicao::Projeto)?;
+        self.registrar_aplicado(&registro);
+        self.historico.registrar(registro);
+        self.invalidar_cena();
+        self.mensagem = nome_do_passo;
+        Ok(encaixe)
+    }
 }

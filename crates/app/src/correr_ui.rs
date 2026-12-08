@@ -556,6 +556,7 @@ mod testes {
             trilho: Some("TRILHO".into()),
             roldanas: Some("ROLDANA".into()),
             corredica: None,
+            larguras: [None; 3],
         }
     }
 

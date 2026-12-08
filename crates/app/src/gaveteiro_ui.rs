@@ -1298,6 +1298,7 @@ pub(crate) mod fixtura {
                     corredica: Some("COR-45".into()),
                     trilho: None,
                     roldanas: None,
+                    larguras: [None; 3],
                 },
                 &catalogo(),
             )

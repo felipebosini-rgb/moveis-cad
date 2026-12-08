@@ -7,7 +7,7 @@ use catalogo::CatalogoDaEmpresa;
 use chapas::geometria::caixa_envolvente;
 use chapas::pontos_de_partida::{
     FerragensPartida, MateriaisPartida, aereo, aereo_basculante, balcao, balcao_de_pia,
-    balcao_misto, gaveteiro, nicho, torre,
+    balcao_misto, gaveteiro, nicho, roupeiro_de_correr, torre,
 };
 use chapas::{
     CodigoPendencia, Entrada, Geracao, IdsAleatorios, IdsSequenciais, Pendencia, gerar,
@@ -49,6 +49,7 @@ fn receita_do_ponto(
         (PontoDePartida::AereoBasculante, _) => aereo_basculante(m, f),
         (PontoDePartida::Nicho, _) => nicho(m, f),
         (PontoDePartida::BalcaoDePia, _) => balcao_de_pia(m, f),
+        (PontoDePartida::RoupeiroDeCorrer, _) => roupeiro_de_correr(m, f),
         (PontoDePartida::Gaveteiro, Some(i)) => gaveteiro(m, f, i),
         (PontoDePartida::BalcaoMisto, Some(i)) => balcao_misto(m, f, i),
         (PontoDePartida::Gaveteiro | PontoDePartida::BalcaoMisto, None) => {
@@ -194,6 +195,12 @@ impl Sessao {
         manter_o_topo_do_aereo_basculante(&atual, &mut novo);
         let tem_receita = novo.receita.is_some();
         self.conferir_gaveteiro(movel, &atual, &novo, edicao)?;
+        // Qualquer edição da receita: a frente de correr não pode ganhar pendência nova (as
+        // folhas, o trilho, a montagem, mas também uma porta de abrir ou um gaveteiro que bata
+        // no tampo e na base avançados).
+        if !matches!(edicao, EdicaoDoMovel::Nome(_)) && !edicao.e_de_ajuste() {
+            self.conferir_pendencia_nova_do_correr(movel, &atual, &novo)?;
+        }
         let nome_do_passo = edicao.nome_do_passo(&atual.nome);
 
         let (_, mut registro) = self
@@ -323,7 +330,37 @@ impl Sessao {
         // A posição é conferida contra os vãos de **antes** da edição.
         let posicao = posicao_da_edicao(edicao, em_lote);
         let antes = posicao.is_some().then(|| receita.clone());
+        // A frente de correr que nasce (troca de tipo ou frente nova) leva o trilho e as roldanas
+        // do projeto; a edição das folhas confere os itens que a pessoa escolheu.
+        let era_correr = |r: &Receita, no: u32| {
+            r.trechos
+                .iter()
+                .flat_map(|t| t.frentes.iter())
+                .any(|f| f.no == no && f.tipo == modelo::TipoFrente::Correr)
+        };
+        let ja_era = match edicao {
+            EdicaoDoMovel::Frente { no, .. } => era_correr(receita, *no),
+            _ => false,
+        };
+        let proximo_no = receita.proximo_no;
+        if let EdicaoDoMovel::FolhasDeCorrer { folhas, .. } = edicao {
+            self.conferir_itens_das_folhas(folhas)?;
+        }
         aplicar(receita, edicao, espessura)?;
+        let nasceu = match edicao {
+            EdicaoDoMovel::Frente {
+                no,
+                alteracao: crate::movel::AlteracaoDeFrente::Tipo(modelo::TipoFrente::Correr),
+            } if !ja_era => Some(*no),
+            EdicaoDoMovel::AdicionarFrente {
+                tipo: modelo::TipoFrente::Correr,
+                ..
+            } => Some(proximo_no),
+            _ => None,
+        };
+        if let Some(no) = nasceu {
+            self.completar_folhas_novas(receita, no);
+        }
         if let (Some(antes), Some((no, ferramenta, primeira))) = (antes, posicao) {
             self.conferir_a_posicao(&antes, no, ferramenta, primeira)?;
         }
@@ -913,6 +950,15 @@ impl Sessao {
             matches!(r, RegraFuracao::Pistao(_))
         })?
         .filter(|_| pedido.partida == PontoDePartida::AereoBasculante);
+        // O trilho e as roldanas, do mesmo jeito: só entram com o roupeiro de correr.
+        let trilho = ferragem(&pedido.trilho, "trilho", |r| {
+            matches!(r, RegraFuracao::Trilho(_))
+        })?
+        .filter(|_| pedido.partida.usa_correr());
+        let roldanas = ferragem(&pedido.roldanas, "roldanas", |r| {
+            matches!(r, RegraFuracao::SemUsinagem)
+        })?
+        .filter(|_| pedido.partida.usa_correr());
 
         // A corrediça das gavetas é escolhida no diálogo (decisão F1) e é obrigatória nos
         // módulos com gaveteiro; nos outros o campo é ignorado (não copia item sem uso). Se o
@@ -1031,6 +1077,8 @@ impl Sessao {
                     dobradica: dobradica.as_ref().map(|i| copiar_item(tx, i)),
                     puxador: puxador.as_ref().map(|i| copiar_item(tx, i)),
                     pistao: pistao.as_ref().map(|i| copiar_item(tx, i)),
+                    trilho: trilho.as_ref().map(|i| copiar_item(tx, i)),
+                    roldanas: roldanas.as_ref().map(|i| copiar_item(tx, i)),
                 };
                 // O item que o projeto já copiou é reaproveitado, não duplicado.
                 let corredica =

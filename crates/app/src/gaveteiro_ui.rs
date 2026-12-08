@@ -508,7 +508,7 @@ pub fn escolher_material(
 }
 
 /// O item de ferragem da opção, trazendo-o do catálogo se for de lá.
-fn ferragem_da_opcao(
+pub(crate) fn ferragem_da_opcao(
     sessao: &mut Sessao,
     catalogo: &CatalogoDaEmpresa,
     origem: &OrigemDaFerragem,
@@ -1266,6 +1266,9 @@ pub(crate) mod fixtura {
                     RegraFuracao::CorredicaTelescopica(longa),
                 ),
                 item("PIS-80", "Pistão 80", RegraFuracao::pistao()),
+                item("TRILHO", "Trilho", RegraFuracao::trilho()),
+                item("TRILHO-B", "Trilho B", RegraFuracao::trilho()),
+                item("ROLDANA", "Roldanas", RegraFuracao::sem_usinagem()),
             ],
             ..CatalogoDaEmpresa::default()
         }
@@ -1293,6 +1296,8 @@ pub(crate) mod fixtura {
                     puxador: Some("PUX-128".into()),
                     pistao: Some("PIS-80".into()),
                     corredica: Some("COR-45".into()),
+                    trilho: None,
+                    roldanas: None,
                 },
                 &catalogo(),
             )

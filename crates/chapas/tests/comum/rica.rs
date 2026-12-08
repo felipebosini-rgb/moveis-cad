@@ -314,6 +314,7 @@ pub fn montar_rica(g: &ReceitaRica) -> Receita {
                 })),
                 puxador: f.puxador.then(|| id(PUXADOR)),
                 pistao: None,
+                correr: None,
             })
         })
         .collect();

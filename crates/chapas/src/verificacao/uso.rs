@@ -74,6 +74,10 @@ pub(super) fn itens_usados(
                 usados.extend(frente.dobradica);
                 usados.extend(frente.puxador);
                 usados.extend(frente.pistao);
+                if let Some(correr) = &frente.correr {
+                    usados.extend(correr.trilho);
+                    usados.extend(correr.roldanas);
+                }
             }
             itens_do_vao(&trecho.interior, &mut usados);
         }

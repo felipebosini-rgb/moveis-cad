@@ -22,9 +22,11 @@ import {
 } from "prancha.slint";
 import { PainelDaPeca, PecaUi, OpcaoPecaUi, CampoPecaUi } from "peca.slint";
 import { PainelDoMovel, MovelUi, BotaoMovelUi, LinhaMovelUi, SecaoMovelUi } from "movel.slint";
+import { PainelDasPortasDeCorrer, CorrerUi, OpcaoCorrerUi, FolhaCorrerUi } from "correr.slint";
 import { PainelDoGaveteiro, GaveteiroUi, OpcaoGaveteiroUi, CampoGaveteiroUi, FrenteGaveteiroUi, MaterialGaveteiroUi, LinhaMedidasGaveteiroUi } from "gaveteiro.slint";
 
 // A tela de importação conversa com o Rust por esta global.
+export { CorrerUi, OpcaoCorrerUi, FolhaCorrerUi }
 export { GaveteiroUi, OpcaoGaveteiroUi, CampoGaveteiroUi, FrenteGaveteiroUi, MaterialGaveteiroUi, LinhaMedidasGaveteiroUi }
 export { PecaUi, OpcaoPecaUi, CampoPecaUi, InserirUi, CampoInserirUi, ImportacaoUi, LinhaImpUi, CatalogoUi, LinhaCatUi, MovelUi, BotaoMovelUi, LinhaMovelUi, SecaoMovelUi }
 export { PranchaUi, LinhaPranchaUi, LinhaVistaUi, CampoCarimboUi, LinhaTabelaUi, LinhaPenaUi, LinhaMarcaUi, LinhaCampoImportadoUi }
@@ -1859,6 +1861,10 @@ export component Janela inherits Window {
                         // O painel do gaveteiro toma o lugar dos da peça e do móvel enquanto
                         // está aberto (Esc ou "Fechar" volta a eles).
                         if GaveteiroUi.ativo: PainelDoGaveteiro { }
+
+                        // O painel das portas de correr fica acima do da peça: a seleção são
+                        // folhas de uma frente de correr.
+                        if CorrerUi.ativo && !GaveteiroUi.ativo: PainelDasPortasDeCorrer { }
 
                         if PecaUi.ativo && !GaveteiroUi.ativo: PainelDaPeca { }
 

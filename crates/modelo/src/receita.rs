@@ -436,6 +436,54 @@ pub struct Frente {
     /// basculante usa; ausente no JSON vale `None`, e `None` não é gravado.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pistao: Option<Id<ItemFerragem>>,
+    /// As folhas da porta de correr. Só a frente [`TipoFrente::Correr`] usa (e precisa dele); a
+    /// validação recusa o contrário. Ausente no JSON vale `None`, e `None` não é gravado.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub correr: Option<FolhasDeCorrer>,
+}
+
+/// Menor número de folhas de uma frente de correr.
+pub const FOLHAS_MINIMAS: usize = 2;
+/// Maior número de folhas de uma frente de correr (limite do programador: seis folhas já são
+/// mais do que um vão de móvel comporta; o limite barra o erro de digitação).
+pub const FOLHAS_MAXIMAS: usize = 6;
+
+/// Onde o trilho e as folhas da porta de correr ficam em relação à caixa.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MontagemCorrer {
+    /// **Por dentro da caixa**: o trilho vai entre o tampo e a base, as folhas entre as
+    /// laterais, e o interior do vão recua para dar lugar a ele.
+    #[default]
+    Interna,
+    /// **Por fora da caixa**: as folhas correm na frente das laterais (em Y negativo, como a
+    /// porta de abrir sobreposta) e o trilho fica na parte do tampo e da base que **avança**
+    /// para a frente da caixa; o interior não muda. Só vale para um vão que vai da base ao
+    /// tampo.
+    Externa,
+}
+
+impl MontagemCorrer {
+    /// Se é a montagem por dentro (a inicial).
+    pub const fn e_interna(&self) -> bool {
+        matches!(self, MontagemCorrer::Interna)
+    }
+}
+
+/// As folhas de uma frente de correr e o trilho e as roldanas que a movem.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct FolhasDeCorrer {
+    pub montagem: MontagemCorrer,
+    /// Uma entrada por folha, da esquerda para a direita (de [`FOLHAS_MINIMAS`] a
+    /// [`FOLHAS_MAXIMAS`]). [`Tamanho::Fixo`] é a largura da folha; [`Tamanho::Proporcao`]
+    /// divide o que sobra entre as folhas proporcionais.
+    pub larguras: Vec<Tamanho>,
+    /// O trilho (item com regra [`RegraFuracao::Trilho`](crate::RegraFuracao::Trilho)). `None`
+    /// = o motor gera as folhas e relata a pendência da falta do trilho.
+    pub trilho: Option<Id<ItemFerragem>>,
+    /// O kit de roldanas, um por folha (item de regra sem furação). `None` = folhas sem
+    /// roldanas.
+    pub roldanas: Option<Id<ItemFerragem>>,
 }
 
 /// Lado de uma porta, definido pelo lado das dobradiças (visto de frente).
@@ -459,6 +507,9 @@ pub enum TipoFrente {
     Fixa,
     /// Vão aberto, sem frente.
     Aberto,
+    /// Portas de correr (duas ou mais folhas num trilho): os dados ficam em
+    /// [`Frente::correr`].
+    Correr,
 }
 
 /// Como a frente fica em relação à caixa.

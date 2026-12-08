@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use crate::catalogo::ItemFerragem;
 use crate::id::Id;
 use crate::medida::Medida;
-use crate::receita::Base;
+use crate::receita::{Base, MontagemCorrer};
 
 /// Padrão construtivo da empresa. A receita guarda uma cópia: mudar o padrão da empresa não
 /// altera móvel antigo, e cada valor pode ser trocado num móvel só.
@@ -43,6 +43,10 @@ pub struct PadraoConstrutivo {
     /// 5 mm no total). Um arquivo anterior a este campo não o tem e abre com o valor inicial.
     #[serde(default = "folga_de_encaixe_inicial")]
     pub folga_de_encaixe: Medida,
+    /// Folgas das portas de correr (folhas e interior recuado). Ausente no JSON, ou igual aos
+    /// valores iniciais, não é gravado: o arquivo de um móvel sem porta de correr é o de antes.
+    #[serde(default, skip_serializing_if = "PadraoCorrer::e_inicial")]
+    pub correr: PadraoCorrer,
 }
 
 /// O valor inicial da folga de encaixe: 5 mm no total.
@@ -75,7 +79,49 @@ impl Default for PadraoConstrutivo {
             prateleira: FolgasPrateleira::default(),
             gaveta: ConstrucaoGaveta::default(),
             folga_de_encaixe: folga_de_encaixe_inicial(),
+            correr: PadraoCorrer::default(),
         }
+    }
+}
+
+/// Folgas da porta de correr, do **jeito de montar da empresa** (as medidas do fabricante
+/// ficam no item de trilho do catálogo, em [`RegraTrilho`](crate::RegraTrilho)). Todas são
+/// **proposta do programador, a conferir com a ficha técnica e com a marcenaria**.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct PadraoCorrer {
+    /// Quanto uma folha passa sobre a vizinha (proposta: 20 mm).
+    pub sobreposicao_folhas: Medida,
+    /// Folga entre a folha e a face do vão, em cada lado (proposta: 2 mm).
+    pub folga_lateral: Medida,
+    /// Espaço entre o trilho e as peças internas recuadas (proposta: 5 mm).
+    pub folga_interior: Medida,
+    /// Quantas folhas a frente de correr nasce com (proposta: 2).
+    pub folhas_padrao: u8,
+    /// Como a frente de correr nasce: por dentro ou por fora da caixa (proposta: por dentro).
+    /// Ausente no JSON vale por dentro, e por dentro não é gravado (o arquivo de antes continua
+    /// igual).
+    #[serde(default, skip_serializing_if = "MontagemCorrer::e_interna")]
+    pub montagem_padrao: MontagemCorrer,
+}
+
+impl Default for PadraoCorrer {
+    /// Proposta do programador, a conferir com a ficha técnica e com a marcenaria: folhas
+    /// sobrepostas 20 mm, folga lateral de 2 mm, folga do interior de 5 mm e duas folhas.
+    fn default() -> Self {
+        PadraoCorrer {
+            sobreposicao_folhas: Medida::de_decimos(200),
+            folga_lateral: Medida::de_decimos(20),
+            folga_interior: Medida::de_decimos(50),
+            folhas_padrao: 2,
+            montagem_padrao: MontagemCorrer::Interna,
+        }
+    }
+}
+
+impl PadraoCorrer {
+    /// Se tem os valores iniciais (então não é gravado no arquivo).
+    pub fn e_inicial(&self) -> bool {
+        *self == PadraoCorrer::default()
     }
 }
 

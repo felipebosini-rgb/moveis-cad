@@ -25,6 +25,8 @@ const DOBRADICA: usize = 9;
 const PUXADOR: usize = 10;
 const CORREDICA: usize = 11;
 const PISTAO: usize = 12;
+const TRILHO: usize = 13;
+const ROLDANAS: usize = 14;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Campo {
@@ -128,6 +130,8 @@ impl EstadoDeInsercao {
             ("Puxador", e_puxador, true),
             ("Corrediça (gavetas)", e_corredica, true),
             ("Pistão (basculante)", e_pistao, true),
+            ("Trilho (portas de correr)", e_trilho, true),
+            ("Roldanas (portas de correr)", e_roldanas, true),
         ] {
             let o = ferragens(serve);
             let atual = if padrao { primeira(&o) } else { None };
@@ -279,6 +283,15 @@ impl EstadoDeInsercao {
                 self.partida.nome().to_lowercase()
             ));
         }
+        // O roupeiro de correr não sai sem trilho (o motor avisaria "item ausente").
+        let trilho = codigo(TRILHO);
+        if self.partida.usa_correr() && trilho.is_none() {
+            return Err(format!(
+                "Escolha o trilho das portas de correr para inserir o {}. Importe o catálogo \
+                 da empresa se não há item com a regra \"trilho\" nele.",
+                self.partida.nome().to_lowercase()
+            ));
+        }
         Ok(PedidoDeInsercao {
             partida: self.partida,
             nome: if nome.is_empty() {
@@ -299,6 +312,8 @@ impl EstadoDeInsercao {
             dobradica: codigo(DOBRADICA),
             puxador: codigo(PUXADOR),
             pistao: codigo(PISTAO),
+            trilho,
+            roldanas: codigo(ROLDANAS),
             corredica,
         })
     }
@@ -327,6 +342,12 @@ fn e_corredica(r: &RegraFuracao) -> bool {
 }
 fn e_pistao(r: &RegraFuracao) -> bool {
     matches!(r, RegraFuracao::Pistao(_))
+}
+fn e_trilho(r: &RegraFuracao) -> bool {
+    matches!(r, RegraFuracao::Trilho(_))
+}
+fn e_roldanas(r: &RegraFuracao) -> bool {
+    matches!(r, RegraFuracao::SemUsinagem)
 }
 
 // ------------------------------------------------------------------------------------------

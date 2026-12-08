@@ -15,6 +15,9 @@
 //!   cobre **exatamente** o vão do gaveteiro: ela não vira porta, empresta a sobreposição (e o
 //!   puxador, se o gaveteiro não tiver um) às frentes de gaveta. Frente `Aberto` não empresta
 //!   nada (ver o último item).
+//! - A frente `Correr` não conflita com o gaveteiro de dentro do vão dela: o gaveteiro recua para
+//!   trás do trilho e mantém as próprias frentes (ver [`correr`](crate::motor::correr)); ela também
+//!   não empresta nada a ele.
 //! - **Duas frentes sobre o mesmo vão.** Cada frente cobre os vãos citados e todos os vãos de
 //!   dentro deles; duas frentes cujos conjuntos se cruzam ficariam uma por cima da outra. A
 //!   primeira da lista fica; a seguinte é o conflito.
@@ -146,7 +149,12 @@ pub fn conflitos_do_trecho(trecho: &Trecho) -> Vec<Conflito> {
             })
             .collect();
         let emprestimo = matches!(f.cobre.as_slice(), [n] if arvore.com_gaveteiro.contains(n));
-        if !emprestimo && let Some(g) = cobertos.iter().find(|n| arvore.com_gaveteiro.contains(n)) {
+        // A porta de correr corre por dentro do vão, na frente do gaveteiro (que recua para
+        // trás do trilho): não cai por cima das frentes de gaveta.
+        if !emprestimo
+            && f.tipo != TipoFrente::Correr
+            && let Some(g) = cobertos.iter().find(|n| arvore.com_gaveteiro.contains(n))
+        {
             saida.push(Conflito {
                 ignorado: Ignorado::Frente(f.no),
                 mensagem: format!(

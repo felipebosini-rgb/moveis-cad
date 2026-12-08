@@ -12,6 +12,8 @@
 //! - Rodapé: com pés, rodapé de encaixe a `recuo_rodape` (dos pés) da frente; com rodapé
 //!   recuado, no recuo da receita. Largura da caixa, altura da base, material das frentes,
 //!   fita das frentes nas bordas de `padrao.fita.rodape`.
+//! - Com porta de correr por fora ([`correr`](crate::motor::correr)), a base e o tampo inteiro
+//!   avançam para a frente (Y negativo) o que o trilho pede; as travessas não avançam.
 //! - Lateral à vista muda só a fita (regra `lateral_a_vista`). O tamponamento como peça extra
 //!   fica fora do MVP e não é gerado.
 
@@ -98,11 +100,15 @@ impl Construcao<'_> {
             }
             ok.then_some(chave)
         };
-        let base = deitada(self, Papel::Base, y_caixa, (z0, z0 + e));
+        // Portas de correr por fora: o tampo (inteiro) e a base avançam para a frente (Y
+        // negativo) para receber o trilho; o fundo e as laterais ficam onde estão, e as junções
+        // são medidas pelo contato com as laterais (de 0 a `pc`), que não muda.
+        let y_avanco = (-self.avanco_frontal, pc);
+        let base = deitada(self, Papel::Base, y_avanco, (z0, z0 + e));
         let mut cima = Vec::new();
         let topo_interno = match cx.tampo {
             Tampo::Inteiro => {
-                cima.extend(deitada(self, Papel::Tampo, y_caixa, (z1 - e, z1)));
+                cima.extend(deitada(self, Papel::Tampo, y_avanco, (z1 - e, z1)));
                 z1 - e
             }
             Tampo::Travessas { largura } => {
@@ -142,6 +148,7 @@ impl Construcao<'_> {
             dir: externo(lateral(ld, Papel::LateralDireita), l),
             baixo: externo(base.into_iter().collect(), z0),
             cima: externo(cima, z1),
+            recuado: false,
         })
     }
 

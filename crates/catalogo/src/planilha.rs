@@ -722,6 +722,17 @@ pub fn ler(bytes: &[u8], atual: &CatalogoDaEmpresa) -> Result<PlanilhaLida, Erro
         if l.com_erro {
             continue;
         }
+        // O trilho do motor é um conjunto de duas metades (a de cima e a de baixo, uma ferragem
+        // gerada cada): com outra quantidade de peças por unidade a lista de compras sairia
+        // errada (2 conjuntos por frente com o valor 1).
+        if matches!(regra, Some(RegraFuracao::Trilho(_))) && pecas_por_unidade != Some(2) {
+            avisos.push(format!(
+                "Aba {ABA_FERRAGENS}, linha {numero}: o trilho de correr é comprado como um \
+                 conjunto de 2 peças (a de cima e a de baixo): confira se \"Peças por unidade\" \
+                 devia ser 2 (está {})",
+                pecas_por_unidade.unwrap_or(1)
+            ));
+        }
         itens.push((
             numero,
             ItemFerragem {
@@ -884,6 +895,8 @@ fn regra_inicial(modelo: &str) -> Option<RegraFuracao> {
         "suporte_prateleira" | "suporte" => RegraFuracao::suporte_prateleira(),
         "puxador" => RegraFuracao::puxador(),
         "pistao" => RegraFuracao::pistao(),
+        "trilho" => RegraFuracao::trilho(),
+        "sem_usinagem" => RegraFuracao::sem_usinagem(),
         _ => return None,
     })
 }
@@ -898,6 +911,8 @@ pub const MODELOS_DE_REGRA: &[&str] = &[
     "suporte_prateleira",
     "puxador",
     "pistao",
+    "trilho",
+    "sem_usinagem",
 ];
 
 fn chave_normalizada(texto: &str) -> String {
@@ -935,7 +950,7 @@ fn regra_da_planilha(modelo: &str, medidas: Option<&str>) -> Result<RegraFuracao
         let editaveis = || {
             objeto
                 .iter()
-                .filter(|(k, v)| k.as_str() != "modelo" && !v.is_array())
+                .filter(|(k, v)| k.as_str() != "modelo" && !v.is_array() && !v.is_object())
                 .map(|(k, _)| k.as_str())
                 .collect::<Vec<_>>()
                 .join(", ")

@@ -66,6 +66,7 @@ pub const PIXELS_POR_PASSO_DE_ZOOM: f64 = 40.0;
 /// largura horizontal de um vão.
 const TOLERANCIA_DO_EIXO: f64 = 0.05;
 
+mod correr;
 mod elevacao;
 mod gaveteiro;
 mod importar;
@@ -358,6 +359,9 @@ pub struct Sessao {
     /// O painel do gaveteiro já montado, com a chave `(versão do projeto, móvel, item)`: o
     /// motor roda uma vez por mudança, não por quadro.
     gaveteiro_em_cache: Option<(ChaveDoGaveteiro, crate::gaveteiro::PainelDoGaveteiro)>,
+    /// O painel das portas de correr já montado, com a chave `(versão do projeto, móvel,
+    /// frente)`.
+    correr_em_cache: Option<(ChaveDoGaveteiro, crate::correr::PainelDasPortasDeCorrer)>,
 }
 
 /// O que o painel do gaveteiro depende: a versão do projeto, o móvel e o item.
@@ -434,6 +438,7 @@ impl Sessao {
             erro_dos_vaos: None,
             calculado_em_cache: None,
             gaveteiro_em_cache: None,
+            correr_em_cache: None,
             material_copiado: None,
         };
         s.enquadrar_tudo();

@@ -6,7 +6,8 @@
 //!    estável ([`construcao`], [`caixa`], [`interior`], [`frentes`], [`gaveteiro`]).
 //! 2. Os ajustes manuais de chapa são reaplicados ([`ajustes`]).
 //! 3. As ferragens são colocadas pelas regras, com desvio de colisão: junções da caixa,
-//!    dobradiças, corrediças, suportes de prateleira, puxadores ([`ferragens`]).
+//!    dobradiças, pistões, corrediças, suportes de prateleira, trilhos e roldanas das portas de
+//!    correr, puxadores ([`ferragens`]).
 //! 4. Os ajustes manuais de ferragem são reaplicados.
 //! 5. Cada ferragem gera as suas usinagens nas chapas que une (origem `Ferragem(id)`); o
 //!    rasgo do fundo vem da receita (origem `Receita`, [`usinagens`]).
@@ -29,6 +30,7 @@ pub mod caixa;
 pub mod chaves;
 pub mod conflitos;
 pub mod construcao;
+pub mod correr;
 pub mod ferragens;
 pub mod frentes;
 pub mod gaveteiro;

@@ -39,6 +39,7 @@ pub mod abas;
 pub mod bandejas;
 pub mod camera;
 pub mod configuracao;
+pub mod correr;
 pub mod edicao_movel;
 pub mod exemplo;
 pub mod fita;
@@ -58,6 +59,10 @@ pub mod sessao;
 pub use abas::{Aba, AreaDeVistas};
 pub use camera::{Camera, TipoProjecao, VistaPronta};
 pub use configuracao::Configuracao;
+pub use correr::{
+    CorrerRef, FolhaNoPainel, ItemDoPainel, PainelDasPortasDeCorrer, ResultadoDoCorrer,
+    ler_largura_da_folha,
+};
 pub use fita::{ErroFita, Fita, Medicao, Snap, TipoSnap};
 pub use gaveteiro::{
     CampoDoGaveteiro, GaveteiroRef, MaterialDaGaveta, MaterialDaGavetaNoPainel, MedidaDoGaveteiro,

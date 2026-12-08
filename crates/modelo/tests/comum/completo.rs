@@ -90,6 +90,7 @@ pub fn aereo() -> Movel {
         dobradica: Some(id(DOBRADICA)),
         puxador: None,
         pistao: None,
+        correr: None,
     };
     // A frente basculante leva o pistão (articulador); as outras não.
     let com_pistao = |mut f: Frente| {

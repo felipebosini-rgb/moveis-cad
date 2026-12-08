@@ -682,6 +682,8 @@ mod testes {
                     puxador: Some("PUX-128".into()),
                     pistao: Some("PIS-80".into()),
                     corredica: Some("COR-45".into()),
+                    trilho: None,
+                    roldanas: None,
                 },
                 &catalogo(),
             )

@@ -13,6 +13,7 @@ use crate::geometria::{Aabb, ChapaNoEspaco, Direcao, Eixo, Faixas, Orientacao};
 use crate::medidas::{arredondar, metade};
 use crate::motor::ErroGeracao;
 use crate::motor::conflitos::{self, Ignorado};
+use crate::motor::correr::PlanoDeCorrer;
 use crate::motor::intencao::Intencao;
 use crate::motor::interior::{GeometriaDoVao, VaoGeo};
 use crate::pendencia::{CodigoPendencia, Pendencia};
@@ -76,6 +77,20 @@ pub(crate) struct Construcao<'a> {
     /// Itens e frentes que não são gerados por conflito na receita (ver
     /// [`conflitos`](crate::motor::conflitos)).
     pub ignorados: BTreeSet<Ignorado>,
+    /// Frentes de correr aceitas (pelo nó da frente): o vão das portas e a regra do trilho
+    /// (ver [`correr`](crate::motor::correr)).
+    pub correr: BTreeMap<u32, PlanoDeCorrer>,
+    /// Vão das portas de correr → onde o interior dele começa em Y (o trilho e a folga).
+    pub recuos: BTreeMap<u32, Medida>,
+    /// Quanto o tampo (inteiro) e a base do trecho avançam para a frente (Y negativo) para
+    /// receber o trilho das portas de correr por fora (zero sem elas).
+    pub avanco_frontal: Medida,
+    /// Frentes de correr cujo recuo do interior e avanço do tampo e da base **não valem**
+    /// (a segunda passada de [`construir_trecho`], porque as folhas não saíram na primeira).
+    pub sem_efeito: BTreeSet<u32>,
+    /// Frentes de correr aceitas cujas folhas não foram geradas (folha estreita demais, altura
+    /// que não cabe).
+    pub correr_sem_folhas: BTreeSet<u32>,
 }
 
 pub(crate) fn espessura(
@@ -282,7 +297,11 @@ impl<'a> Construcao<'a> {
     }
 }
 
-fn coletar_gaveteiros(v: &Vao, ignorados: &BTreeSet<Ignorado>, saida: &mut BTreeSet<u32>) {
+pub(crate) fn coletar_gaveteiros(
+    v: &Vao,
+    ignorados: &BTreeSet<Ignorado>,
+    saida: &mut BTreeSet<u32>,
+) {
     match &v.conteudo {
         Conteudo::Livre(itens) => {
             if itens.iter().any(|i| {
@@ -354,6 +373,10 @@ pub(crate) struct Montagem {
     pub pendencias: Vec<Pendencia>,
 }
 
+/// Constrói o trecho. Frente de correr cujas folhas não saem (largura ou altura que não cabe)
+/// não pode deixar rastro: o recuo do interior e o avanço do tampo e da base só se sabem
+/// desnecessários depois de calculados os vãos, então, nesse caso, o trecho é construído de
+/// novo com esse recuo e esse avanço desligados (as pendências saem as da segunda construção).
 fn construir_trecho<'a>(
     movel: Id<Movel>,
     receita: &'a Receita,
@@ -361,6 +384,39 @@ fn construir_trecho<'a>(
     indice: usize,
     deslocamento_x: Medida,
     catalogo: &'a dyn Catalogo,
+) -> Result<Construcao<'a>, ErroGeracao> {
+    let primeira = construir_trecho_sem(
+        movel,
+        receita,
+        trecho,
+        indice,
+        deslocamento_x,
+        catalogo,
+        BTreeSet::new(),
+    )?;
+    if primeira.correr_sem_folhas.is_empty() {
+        return Ok(primeira);
+    }
+    let sem_efeito = primeira.correr_sem_folhas.clone();
+    construir_trecho_sem(
+        movel,
+        receita,
+        trecho,
+        indice,
+        deslocamento_x,
+        catalogo,
+        sem_efeito,
+    )
+}
+
+fn construir_trecho_sem<'a>(
+    movel: Id<Movel>,
+    receita: &'a Receita,
+    trecho: &'a Trecho,
+    indice: usize,
+    deslocamento_x: Medida,
+    catalogo: &'a dyn Catalogo,
+    sem_efeito: BTreeSet<u32>,
 ) -> Result<Construcao<'a>, ErroGeracao> {
     let m = Medidas::de(receita, trecho, catalogo)?;
     let lista_conflitos = conflitos::conflitos_do_trecho(trecho);
@@ -378,8 +434,10 @@ fn construir_trecho<'a>(
     // `conflitos`): quem empresta é a primeira frente que não seja `Aberto`.
     let mut emprestimos = BTreeMap::new();
     for (i, f) in frentes_validas() {
-        if f.tipo != modelo::TipoFrente::Aberto
-            && let [no] = f.cobre.as_slice()
+        if !matches!(
+            f.tipo,
+            modelo::TipoFrente::Aberto | modelo::TipoFrente::Correr
+        ) && let [no] = f.cobre.as_slice()
             && com_gaveteiro.contains(no)
         {
             emprestimos.entry(*no).or_insert(i);
@@ -387,7 +445,11 @@ fn construir_trecho<'a>(
     }
     let embutidas = frentes_validas()
         .filter(|(_, f)| {
-            f.sobreposicao == modelo::Sobreposicao::Embutida && f.tipo != modelo::TipoFrente::Aberto
+            f.sobreposicao == modelo::Sobreposicao::Embutida
+                && !matches!(
+                    f.tipo,
+                    modelo::TipoFrente::Aberto | modelo::TipoFrente::Correr
+                )
         })
         .flat_map(|(_, f)| f.cobre.iter().copied())
         .collect();
@@ -406,6 +468,11 @@ fn construir_trecho<'a>(
         emprestimos,
         embutidas,
         ignorados,
+        correr: BTreeMap::new(),
+        recuos: BTreeMap::new(),
+        avanco_frontal: Medida::ZERO,
+        sem_efeito,
+        correr_sem_folhas: BTreeSet::new(),
     };
     for conflito in lista_conflitos {
         c.pendencia(
@@ -414,6 +481,7 @@ fn construir_trecho<'a>(
             format!("{}; não foi gerado", conflito.mensagem),
         );
     }
+    c.preparar_correr();
     let raiz = c.caixa();
     if let Some(g) = raiz {
         c.vao(&trecho.interior, g);

@@ -300,6 +300,11 @@ pub enum RegraFuracao {
     SuportePrateleira(RegraSuportePrateleira),
     Puxador(RegraPuxador),
     Pistao(RegraPistao),
+    /// Trilho (superior e inferior) da porta de correr: ver [`RegraTrilho`].
+    Trilho(RegraTrilho),
+    /// Ferragem que não fura nem rasga peça nenhuma (o kit de roldanas da porta de correr, por
+    /// exemplo): entra na lista de compras e na ficha da peça, mas não gera usinagem.
+    SemUsinagem,
 }
 
 /// Aviso repetido em todos os construtores de valores iniciais.
@@ -345,6 +350,15 @@ impl RegraFuracao {
     /// As medidas do pistão são **proposta, a conferir com a ficha técnica do fabricante**.
     pub fn pistao() -> Self {
         RegraFuracao::Pistao(RegraPistao::default())
+    }
+    #[doc = doc_valores_iniciais!()]
+    /// As medidas do trilho são **proposta, a conferir com a ficha técnica do fabricante**.
+    pub fn trilho() -> Self {
+        RegraFuracao::Trilho(RegraTrilho::default())
+    }
+    /// Regra sem furação (o kit de roldanas): não há medida a conferir.
+    pub fn sem_usinagem() -> Self {
+        RegraFuracao::SemUsinagem
     }
 }
 
@@ -660,6 +674,130 @@ impl Default for RegraPistao {
             distancia_topo_lateral: d(1000),
             distancia_topo_frente: d(1000),
         }
+    }
+}
+
+/// Trilho da porta de correr: o **conjunto** do trilho superior e do inferior de um sistema
+/// (um item do catálogo = um sistema), com as medidas do fabricante. O motor coloca duas
+/// ferragens por frente de correr, uma na peça de cima do vão e outra na de baixo, e cadastre o
+/// item com `pecas_por_unidade = 2` para que a lista de compras conte um conjunto por frente e
+/// não um por metade.
+///
+/// Os planos de correr ficam centrados na largura do trilho, a `distancia_entre_planos` um do
+/// outro (eixo a eixo). A folha `i` corre no plano `i % planos` e a folha 0 corre no plano de
+/// **trás** (decisão do programador: a primeira folha, a da esquerda, fica atrás para que a
+/// folha da frente, de quem abre, seja a de índice 1).
+///
+/// Todas as medidas são **proposta, a conferir com a ficha técnica do fabricante**: cada marca
+/// e cada sistema de trilho pedem outras. Nada disto está fixo no motor.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct RegraTrilho {
+    /// Quantos planos de correr o trilho tem (2 a [`PLANOS_MAXIMOS_DO_TRILHO`]).
+    pub planos: u8,
+    /// Distância entre os planos, de eixo a eixo (proposta: 22 mm).
+    pub distancia_entre_planos: Medida,
+    /// Profundidade total que o trilho ocupa, na direção da frente para o fundo da caixa
+    /// (proposta: 45 mm para 2 planos). Precisa caber os planos: `(planos − 1) · distância`.
+    pub largura: Medida,
+    /// Da frente da caixa até o começo do trilho (proposta: zero).
+    pub recuo_frontal: Medida,
+    /// A altura da folha é a altura livre entre as faces de baixo e de cima do vão menos este
+    /// desconto (roldanas e guias; proposta: 40 mm).
+    pub desconto_altura: Medida,
+    /// Como o trilho se prende à peça de cima e à de baixo.
+    pub fixacao: FixacaoTrilho,
+    /// O comprimento do trilho é a largura livre do vão menos este desconto (proposta: zero).
+    pub comprimento_desconto: Medida,
+}
+
+/// Menor número de planos de correr de um trilho.
+pub const PLANOS_MINIMOS_DO_TRILHO: u8 = 2;
+/// Maior número de planos de correr de um trilho.
+pub const PLANOS_MAXIMOS_DO_TRILHO: u8 = 4;
+
+/// Como o trilho se prende: por parafusos ou encaixado em canal. No JSON a variante vai no
+/// campo `tipo`: `{"tipo": "parafusos", ...}`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(tag = "tipo", rename_all = "snake_case")]
+pub enum FixacaoTrilho {
+    /// Furos de face (um passo de parafusos) na peça de cima e na de baixo, ao longo do eixo do
+    /// trilho (o meio da largura dele). A quantidade é os dois das pontas mais os
+    /// intermediários necessários para que o passo não passe de `espacamento_maximo`.
+    Parafusos {
+        diametro: Medida,
+        profundidade: Medida,
+        /// Do centro do furo da ponta à ponta do trilho.
+        distancia_pontas: Medida,
+        espacamento_maximo: Medida,
+    },
+    /// Um rasgo por plano na face interna da peça de cima e da de baixo, no eixo de cada plano,
+    /// ao longo do trilho.
+    Canal {
+        largura: Medida,
+        profundidade: Medida,
+    },
+}
+
+impl Default for RegraTrilho {
+    #[doc = doc_valores_iniciais!()]
+    /// **Proposta do programador, a conferir com a ficha técnica do fabricante**: 2 planos a
+    /// 22 mm, 45 mm de largura, sem recuo frontal, desconto de altura de 40 mm, parafusos de
+    /// Ø 3 mm e 10 mm de profundidade a 50 mm das pontas e no máximo a cada 400 mm, e
+    /// comprimento igual à largura livre do vão.
+    fn default() -> Self {
+        RegraTrilho {
+            planos: 2,
+            distancia_entre_planos: d(220),
+            largura: d(450),
+            recuo_frontal: Medida::ZERO,
+            desconto_altura: d(400),
+            fixacao: FixacaoTrilho::default(),
+            comprimento_desconto: Medida::ZERO,
+        }
+    }
+}
+
+impl Default for FixacaoTrilho {
+    #[doc = doc_valores_iniciais!()]
+    /// Proposta do programador, a conferir com a ficha técnica do fabricante: parafusos de
+    /// Ø 3 mm e 10 mm de profundidade, a 50 mm das pontas e no máximo a cada 400 mm.
+    fn default() -> Self {
+        FixacaoTrilho::Parafusos {
+            diametro: d(30),
+            profundidade: d(100),
+            distancia_pontas: d(500),
+            espacamento_maximo: d(4000),
+        }
+    }
+}
+
+impl FixacaoTrilho {
+    /// Canal de valores iniciais (proposta do programador, a conferir com a ficha técnica):
+    /// 6 mm de largura e 8 mm de profundidade.
+    pub fn canal_inicial() -> Self {
+        FixacaoTrilho::Canal {
+            largura: d(60),
+            profundidade: d(80),
+        }
+    }
+}
+
+impl RegraTrilho {
+    /// Posição do eixo de cada plano de correr, em Y a partir da frente da caixa, **do plano 0
+    /// (o de trás) ao último (o da frente)**: centrados na largura do trilho, a
+    /// `distancia_entre_planos` um do outro.
+    pub fn eixos_dos_planos(&self) -> Vec<Medida> {
+        let n = i32::from(self.planos);
+        let meio = self.recuo_frontal + Medida::de_um(self.largura.um() / 2);
+        let metade_do_conjunto = Medida::de_um(self.distancia_entre_planos.um() * (n - 1) / 2);
+        (0..n)
+            .map(|p| meio + metade_do_conjunto - self.distancia_entre_planos * p)
+            .collect()
+    }
+
+    /// O plano em que a folha `i` corre (`i % planos`; o 0 é o de trás).
+    pub fn plano_da_folha(&self, i: usize) -> usize {
+        i % usize::from(self.planos.max(1))
     }
 }
 

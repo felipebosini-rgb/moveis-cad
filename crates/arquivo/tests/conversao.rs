@@ -101,15 +101,16 @@ const CADEIA: &[Conversao] = &[
 ];
 
 #[test]
-fn lista_real_tem_as_conversoes_de_1_para_2_ate_6_para_7() {
-    assert_eq!(VERSAO_FORMATO, 7);
-    assert_eq!(CONVERSOES.len(), 6);
+fn lista_real_tem_as_conversoes_de_1_para_2_ate_7_para_8() {
+    assert_eq!(VERSAO_FORMATO, 8);
+    assert_eq!(CONVERSOES.len(), 7);
     assert_eq!(CONVERSOES[0].de, 1);
     assert_eq!(CONVERSOES[1].de, 2);
     assert_eq!(CONVERSOES[2].de, 3);
     assert_eq!(CONVERSOES[3].de, 4);
     assert_eq!(CONVERSOES[4].de, 5);
     assert_eq!(CONVERSOES[5].de, 6);
+    assert_eq!(CONVERSOES[6].de, 7);
     // Uma conversão para cada versão antiga, sem buraco até a atual.
     for versao in 1..VERSAO_FORMATO {
         assert!(
@@ -654,24 +655,25 @@ fn conversao_real_3_para_4_que_falha_vira_erro_do_pacote() {
 
 // ---- Cadeia e conversão real 4 → 5 (só sobe a versão) -----------------------------------
 
-/// A cadeia inteira, de uma versão 1 até a atual, passa pela 6 → 7 por último.
+/// A cadeia inteira, de uma versão 1 até a atual, passa pela 7 → 8 por último.
 #[test]
-fn cadeia_real_1_ate_a_atual_termina_na_versao_7() {
+fn cadeia_real_1_ate_a_atual_termina_na_versao_8() {
     let mut d = dados_v1(projeto_v1_minimo());
     converter_em_cadeia(&mut d, 1, VERSAO_FORMATO, CONVERSOES).unwrap();
-    assert_eq!(d.manifesto["versao_formato"], json!(7));
-    assert_eq!(d.projeto["meta"]["versao_formato"], json!(7));
-    // Do 3 ao 7, passo a passo e de uma vez, dá o mesmo.
+    assert_eq!(d.manifesto["versao_formato"], json!(8));
+    assert_eq!(d.projeto["meta"]["versao_formato"], json!(8));
+    // Do 3 ao 8, passo a passo e de uma vez, dá o mesmo.
     let mut a = dados_v3();
     let mut b = a.clone();
-    converter_em_cadeia(&mut a, 3, 7, CONVERSOES).unwrap();
+    converter_em_cadeia(&mut a, 3, 8, CONVERSOES).unwrap();
     converter_em_cadeia(&mut b, 3, 4, CONVERSOES).unwrap();
     converter_em_cadeia(&mut b, 4, 5, CONVERSOES).unwrap();
     converter_em_cadeia(&mut b, 5, 6, CONVERSOES).unwrap();
     converter_em_cadeia(&mut b, 6, 7, CONVERSOES).unwrap();
+    converter_em_cadeia(&mut b, 7, 8, CONVERSOES).unwrap();
     assert_eq!(a, b);
     assert_eq!(a.projeto["vistas"], json!({}));
-    assert_eq!(a.projeto["meta"]["versao_formato"], json!(7));
+    assert_eq!(a.projeto["meta"]["versao_formato"], json!(8));
 }
 
 // ---- A conversão real 4 → 5 (a conversão do sem fundo, do pistão e da folga de encaixe) ----
@@ -967,9 +969,9 @@ fn conversao_real_5_para_6_que_falha_vira_erro_do_pacote() {
 }
 
 /// O registro completo da versão 5 (alterações de todas as tabelas) vira, pela conversão do
-/// diário, o registro completo da versão 6 e, pela 6 → 7, exatamente o registro completo atual;
-/// ele lê como `Registro`, e converter de novo falha sem mexer em nada (o `meta` já está na
-/// versão 6, depois na 7).
+/// diário, o registro completo da versão 6 e, pelas 6 → 7 e 7 → 8, exatamente o registro
+/// completo atual; ele lê como `Registro`, e converter de novo falha sem mexer em nada (o `meta`
+/// já está na versão 6, depois na 7, depois na 8).
 #[test]
 fn registro_completo_v5_converte_para_o_registro_completo_atual() {
     let texto = std::fs::read_to_string(dados("registro-completo-v5.json")).unwrap();
@@ -984,6 +986,11 @@ fn registro_completo_v5_converte_para_o_registro_completo_atual() {
     assert!(erro.contains("esperava 5"), "{erro}");
     assert_eq!(v, antes_da_7);
     arquivo::conversao::de_6_para_7_registro(&mut v).unwrap();
+    let v7: Value =
+        serde_json::from_str(&std::fs::read_to_string(dados("registro-completo-v7.json")).unwrap())
+            .unwrap();
+    assert_eq!(v, v7);
+    arquivo::conversao::de_7_para_8_registro(&mut v).unwrap();
     let atual: Value =
         serde_json::from_str(&std::fs::read_to_string(dados("registro-completo.json")).unwrap())
             .unwrap();
@@ -992,15 +999,15 @@ fn registro_completo_v5_converte_para_o_registro_completo_atual() {
     assert_eq!(lido, registro_completo());
 
     let antes = v.clone();
-    let erro = arquivo::conversao::de_6_para_7_registro(&mut v).unwrap_err();
-    assert!(erro.contains("esperava 6"), "{erro}");
+    let erro = arquivo::conversao::de_7_para_8_registro(&mut v).unwrap_err();
+    assert!(erro.contains("esperava 7"), "{erro}");
     assert_eq!(v, antes);
 }
 
-/// O diário completo da versão 4 chega ao registro completo atual pela cadeia 4 → 5 → 6 → 7: a
+/// O diário completo da versão 4 chega ao registro completo atual pela cadeia 4 → 5 → 6 → 7 → 8: a
 /// 4 → 5 só sobe a versão do `meta` (dá exatamente o `registro-completo-v5.json`), a 5 → 6
-/// acrescenta os `trechos` (dá o `registro-completo-v6.json`) e a 6 → 7 só sobe a versão de novo
-/// (dá exatamente o `registro-completo.json`).
+/// acrescenta os `trechos` (dá o `registro-completo-v6.json`) e a 6 → 7 e a 7 → 8 só sobem a
+/// versão de novo (dão o `registro-completo-v7.json` e o `registro-completo.json`).
 #[test]
 fn registro_completo_v4_converte_em_cadeia_para_o_registro_completo_atual() {
     let ler = |nome: &str| -> Value {
@@ -1012,6 +1019,8 @@ fn registro_completo_v4_converte_em_cadeia_para_o_registro_completo_atual() {
     arquivo::conversao::de_5_para_6_registro(&mut v).unwrap();
     assert_eq!(v, ler("registro-completo-v6.json"));
     arquivo::conversao::de_6_para_7_registro(&mut v).unwrap();
+    assert_eq!(v, ler("registro-completo-v7.json"));
+    arquivo::conversao::de_7_para_8_registro(&mut v).unwrap();
     assert_eq!(v, ler("registro-completo.json"));
     let lido: modelo::Registro = serde_json::from_value(v).unwrap();
     assert_eq!(lido, registro_completo());

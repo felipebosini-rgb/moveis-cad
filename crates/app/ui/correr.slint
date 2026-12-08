@@ -28,6 +28,7 @@ export global CorrerUi {
     in property <string> titulo;
     in property <string> quantidade;
     in property <[FolhaCorrerUi]> folhas;
+    in property <[OpcaoCorrerUi]> montagens;
     in property <[OpcaoCorrerUi]> trilhos;
     in property <[OpcaoCorrerUi]> roldanas;
     in property <[OpcaoCorrerUi]> puxadores;
@@ -40,6 +41,7 @@ export global CorrerUi {
     callback quantidade-aceita(string);
     callback largura-aceita(int, string);
     callback largura-solta(int);
+    callback montagem-escolhida(int);
     callback trilho-escolhido(int);
     callback roldanas-escolhidas(int);
     callback puxador-escolhido(int);
@@ -215,6 +217,18 @@ export component PainelDasPortasDeCorrer inherits VerticalLayout {
                 }
             }
             Nota { text: folha.detalhe; }
+        }
+    }
+
+    Secao {
+        espacamento: 6px;
+        RotuloGrupo { text: "MONTAGEM"; letter-spacing: 0.96px; }
+        VerticalLayout {
+            spacing: 4px;
+            for opcao[i] in CorrerUi.montagens: OpcaoDaLista {
+                opcao: opcao;
+                clicado => { CorrerUi.montagem-escolhida(i); }
+            }
         }
     }
 

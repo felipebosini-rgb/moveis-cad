@@ -1751,6 +1751,8 @@ pub struct LinhaDeFrente {
     pub pistao: Option<Id<ItemFerragem>>,
     /// Quantas folhas a frente de correr tem (`None` nas outras frentes).
     pub folhas: Option<usize>,
+    /// A frente de correr é montada **por fora** da caixa (falso por dentro e nas outras frentes).
+    pub por_fora: bool,
 }
 
 /// Tudo o que o painel "Propriedades do móvel" mostra de um móvel paramétrico.
@@ -1958,6 +1960,10 @@ pub fn parametros_do_trecho(
                 puxador: f.puxador,
                 pistao: f.pistao,
                 folhas: f.correr.as_ref().map(|c| c.larguras.len()),
+                por_fora: f
+                    .correr
+                    .as_ref()
+                    .is_some_and(|c| c.montagem == modelo::MontagemCorrer::Externa),
             })
             .collect(),
         motor_defasado: r.motor != chapas::VERSAO_MOTOR,

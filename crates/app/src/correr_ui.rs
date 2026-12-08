@@ -20,7 +20,7 @@
 
 use catalogo::CatalogoDaEmpresa;
 use editor::{CorrerRef, PainelDasPortasDeCorrer, ResultadoDoCorrer, Sessao};
-use modelo::{Medida, RegraFuracao, Tamanho};
+use modelo::{Medida, MontagemCorrer, RegraFuracao, Tamanho};
 
 use crate::gaveteiro_ui::{OpcaoDeFerragem, ferragem_da_opcao, opcoes_de_ferragem};
 
@@ -92,15 +92,26 @@ pub fn textos(painel: &PainelDasPortasDeCorrer) -> TextosDoCorrer {
             }
         })
         .collect();
+    // Por dentro o trilho tira espaço do interior; por fora o tampo e a base avançam.
+    let (ocupa, ocuparia) = match painel.montagem {
+        MontagemCorrer::Interna => (
+            "ocupa {} mm da frente da caixa",
+            "ocuparia {} mm da frente da caixa",
+        ),
+        MontagemCorrer::Externa => (
+            "o tampo e a base avançam {} mm para a frente",
+            "o tampo e a base avançariam {} mm para a frente",
+        ),
+    };
     let resumo = match (painel.comprimento_trilho, painel.espaco_do_trilho) {
         (Some(c), Some(e)) => format!(
-            "Trilho de {} mm; ocupa {} mm da frente da caixa.",
+            "Trilho de {} mm; {}.",
             mm_do_campo(c),
-            mm_do_campo(e)
+            ocupa.replace("{}", &mm_do_campo(e))
         ),
         (None, Some(e)) => format!(
-            "Trilho não gerado; ocuparia {} mm da frente da caixa.",
-            mm_do_campo(e)
+            "Trilho não gerado; {}.",
+            ocuparia.replace("{}", &mm_do_campo(e))
         ),
         _ => "Sem trilho: escolha um para as folhas correrem.".to_owned(),
     };
@@ -111,6 +122,39 @@ pub fn textos(painel: &PainelDasPortasDeCorrer) -> TextosDoCorrer {
         folhas,
         avisos: painel.avisos.clone(),
     }
+}
+
+/// Uma opção de montagem do painel.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OpcaoDeMontagem {
+    pub montagem: MontagemCorrer,
+    pub texto: String,
+    pub detalhe: String,
+    pub ativo: bool,
+}
+
+/// As duas montagens, com a de agora marcada.
+pub fn montagens(painel: &PainelDasPortasDeCorrer) -> Vec<OpcaoDeMontagem> {
+    [
+        (
+            MontagemCorrer::Interna,
+            "Por dentro",
+            "entre as laterais; o interior recua para o trilho",
+        ),
+        (
+            MontagemCorrer::Externa,
+            "Por fora",
+            "na frente da caixa; o tampo e a base avançam para o trilho",
+        ),
+    ]
+    .into_iter()
+    .map(|(montagem, texto, detalhe)| OpcaoDeMontagem {
+        montagem,
+        texto: texto.into(),
+        detalhe: detalhe.into(),
+        ativo: painel.montagem == montagem,
+    })
+    .collect()
 }
 
 /// As opções das três listas do painel.
@@ -189,6 +233,18 @@ pub fn soltar_largura(
 ) -> Result<Vec<String>, String> {
     sessao
         .soltar_largura(c, indice)
+        .map(pendencias)
+        .map_err(|e| e.to_string())
+}
+
+/// Escolhe a montagem (por dentro ou por fora da caixa).
+pub fn escolher_montagem(
+    sessao: &mut Sessao,
+    c: CorrerRef,
+    montagem: MontagemCorrer,
+) -> Result<Vec<String>, String> {
+    sessao
+        .trocar_montagem(c, montagem)
         .map(pendencias)
         .map_err(|e| e.to_string())
 }
@@ -347,6 +403,16 @@ pub fn espelhar(app: &Janela, e: &mut Estado) {
             })
             .collect(),
     ));
+    ui.set_montagens(lista(
+        montagens(&painel)
+            .iter()
+            .map(|o| OpcaoCorrerUi {
+                texto: o.texto.as_str().into(),
+                detalhe: o.detalhe.as_str().into(),
+                ativo: o.ativo,
+            })
+            .collect(),
+    ));
     ui.set_trilhos(opcoes_da_tela(&opcoes.trilhos));
     ui.set_roldanas(opcoes_da_tela(&opcoes.roldanas));
     ui.set_puxadores(opcoes_da_tela(&opcoes.puxadores));
@@ -400,6 +466,20 @@ pub fn ligar(ctx: &Ctx) {
         ui.on_largura_solta(move |i| {
             rodar(&ctx, |e, c| {
                 soltar_largura(&mut e.projeto.sessao, c, indice(i, "Folha")?)
+            });
+        });
+    }
+    {
+        let ctx = ctx.clone();
+        ui.on_montagem_escolhida(move |i| {
+            rodar(&ctx, |e, c| {
+                let opcao = e
+                    .correr
+                    .painel
+                    .as_ref()
+                    .and_then(|p| montagens(p).into_iter().nth(indice(i, "Opção").ok()?))
+                    .ok_or("Essa montagem não vale mais; tente de novo.")?;
+                escolher_montagem(&mut e.projeto.sessao, c, opcao.montagem)
             });
         });
     }
@@ -543,6 +623,30 @@ mod testes {
         // Desfazer volta uma ação por vez.
         s.desfazer();
         assert!(textos(&s.painel_das_portas_de_correr(c).unwrap()).folhas[0].fixa);
+    }
+
+    #[test]
+    fn montagem_por_dentro_e_por_fora_pelo_painel() {
+        let (mut s, c, _) = sessao();
+        let p = s.painel_das_portas_de_correr(c).unwrap();
+        let m = montagens(&p);
+        assert_eq!(m.len(), 2);
+        assert!(m[0].ativo && !m[1].ativo, "{m:?}");
+        assert_eq!(m[1].texto, "Por fora");
+        assert!(textos(&p).resumo.contains("ocupa 50 mm da frente da caixa"));
+        // Por fora: o resumo fala do avanço do tampo e da base, e a lista marca "Por fora".
+        escolher_montagem(&mut s, c, MontagemCorrer::Externa).unwrap();
+        let p = s.painel_das_portas_de_correr(c).unwrap();
+        let m = montagens(&p);
+        assert!(!m[0].ativo && m[1].ativo, "{m:?}");
+        let resumo = textos(&p).resumo;
+        assert!(
+            resumo.contains("o tampo e a base avançam 45 mm para a frente"),
+            "{resumo}"
+        );
+        // Desfaz como uma ação.
+        s.desfazer();
+        assert!(montagens(&s.painel_das_portas_de_correr(c).unwrap())[0].ativo);
     }
 
     #[test]

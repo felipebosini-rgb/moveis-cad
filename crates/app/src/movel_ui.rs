@@ -695,7 +695,15 @@ fn linhas_do_vao(c: &mut Construtor, v: &LinhaDeVao, coberto: bool) -> Vec<Linha
 
 fn linhas_da_frente(c: &mut Construtor, f: &LinhaDeFrente) -> Vec<LinhaDoPainel> {
     let titulo = match f.folhas {
-        Some(n) => format!("Frente {}: Correr, {n} folhas", f.no),
+        Some(n) => format!(
+            "Frente {}: {}, {n} folhas",
+            f.no,
+            if f.por_fora {
+                "Correr por fora"
+            } else {
+                "Correr"
+            }
+        ),
         None => format!("Frente {}: {}", f.no, nome_do_tipo(f.tipo)),
     };
     let vaos = f
@@ -2002,6 +2010,24 @@ mod testes {
                 .flat_map(|s| &s.linhas)
                 .any(|l| l.botoes.iter().any(|b| b.texto == "Portas…"))
         );
+    }
+
+    #[test]
+    fn a_linha_da_frente_diz_se_o_correr_e_por_fora() {
+        let c = catalogo();
+        let mut s = Sessao::nova();
+        let mut pedido = pedido();
+        pedido.partida = PontoDePartida::RoupeiroDeCorrer;
+        let m = s.inserir_movel_de_partida(&pedido, &c).unwrap();
+        let no = s.parametros_do_movel(m).unwrap().frentes[0].no;
+        assert!(!s.parametros_do_movel(m).unwrap().frentes[0].por_fora);
+        let ref_ = s.correr_da_frente(m, no).expect("a frente de correr");
+        s.trocar_montagem(ref_, modelo::MontagemCorrer::Externa)
+            .unwrap();
+        assert!(s.parametros_do_movel(m).unwrap().frentes[0].por_fora);
+        let p = montar(&s, &c, m).unwrap();
+        let titulo = format!("Frente {no}: Correr por fora, 2 folhas");
+        assert!(botao(&p, "FRENTES", &titulo, "Correr").ativo);
     }
 
     #[test]

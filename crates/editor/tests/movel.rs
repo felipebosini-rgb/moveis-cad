@@ -79,6 +79,8 @@ fn catalogo() -> CatalogoDaEmpresa {
             item("PUX-128", RegraFuracao::puxador()),
             item("COR-45", RegraFuracao::corredica_telescopica()),
             item("PIS-80", RegraFuracao::pistao()),
+            item("TRILHO-2", RegraFuracao::trilho()),
+            item("ROLDANA", RegraFuracao::sem_usinagem()),
         ],
         ..CatalogoDaEmpresa::default()
     }
@@ -102,6 +104,8 @@ fn pedido(partida: PontoDePartida) -> PedidoDeInsercao {
         puxador: Some("PUX-128".into()),
         pistao: Some("PIS-80".into()),
         corredica: Some("COR-45".into()),
+        trilho: Some("TRILHO-2".into()),
+        roldanas: Some("ROLDANA".into()),
     }
 }
 

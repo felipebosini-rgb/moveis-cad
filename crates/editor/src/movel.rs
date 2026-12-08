@@ -24,9 +24,10 @@ use crate::edicao_movel::insercao::{
     ItensDoVao, conferir_contra_as_prateleiras, conferir_o_destino_dos_itens,
 };
 use modelo::{
-    Ajuste, Alvo, Base, Caixa, Campo, Chave, ConstrucaoDoGaveteiro, Conteudo, Frente, Fundo, Id,
-    Item, ItemFerragem, JuncaoCaixa, Material, Medida, Movel, Mudanca, PROFUNDIDADE_MAXIMA_VAOS,
-    Parte, Projeto, Receita, Sentido, Sobreposicao, Tamanho, Tampo, TipoFrente, Trecho, Vao,
+    Ajuste, Alvo, Base, Caixa, Campo, Chave, ConstrucaoDoGaveteiro, Conteudo, FolhasDeCorrer,
+    Frente, Fundo, Id, Item, ItemFerragem, JuncaoCaixa, Material, Medida, Movel, Mudanca,
+    PROFUNDIDADE_MAXIMA_VAOS, Parte, Projeto, Receita, Sentido, Sobreposicao, Tamanho, Tampo,
+    TipoFrente, Trecho, Vao,
 };
 
 /// Quantas partes uma divisão de vão pode ter (de 2 até este número).
@@ -53,6 +54,10 @@ pub enum PapelDaFita {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AlteracaoDeFrente {
     /// Trocar para um tipo que não é o basculante tira o pistão da frente (no mesmo passo).
+    /// Trocar **para** `Correr` cria as folhas (`padrao.correr.folhas_padrao`, proporcionais) e
+    /// tira a dobradiça e o pistão; a sessão acrescenta o trilho e as roldanas (os primeiros do
+    /// catálogo do projeto com a regra certa). Trocar **de** `Correr` para outro tipo tira as
+    /// folhas.
     Tipo(TipoFrente),
     Sobreposicao(Sobreposicao),
     Dobradica(Option<Id<ItemFerragem>>),
@@ -223,6 +228,16 @@ pub enum EdicaoDoMovel {
     PuxadorDoGaveteiro {
         item: u32,
         puxador: Option<Id<ItemFerragem>>,
+    },
+    /// Troca as folhas da frente de correr de nó `frente` (a quantidade, as larguras, o trilho e
+    /// as roldanas) pelas de `folhas`, **inteiras**, num passo só. A sessão recusa, sem mudar
+    /// nada, a frente que não é de correr, de 2 a 6 folhas, o item de trilho que não existe ou
+    /// não tem regra de trilho, o de roldanas que não existe ou não é sem usinagem, e a
+    /// combinação que faz surgir uma pendência nova dessa frente (folha estreita demais, largura
+    /// fixa que não cabe...; [`ErroEdicao::PortasDeCorrer`]).
+    FolhasDeCorrer {
+        frente: u32,
+        folhas: FolhasDeCorrer,
     },
     /// Tira um item (prateleiras ou gaveteiro) pelo número de nó dele.
     RemoverItem {
@@ -404,6 +419,7 @@ impl EdicaoDoMovel {
             EdicaoDoMovel::QuantidadeDeGavetas { .. } => "Mudar quantidade de gavetas em",
             EdicaoDoMovel::CorredicaDoGaveteiro { .. } => "Trocar corrediça da gaveta em",
             EdicaoDoMovel::PuxadorDoGaveteiro { .. } => "Trocar puxador da gaveta em",
+            EdicaoDoMovel::FolhasDeCorrer { .. } => "Mudar portas de correr de",
             EdicaoDoMovel::RemoverItem { .. } => "Tirar item de",
             EdicaoDoMovel::AdicionarFrente { .. } => "Pôr frente em",
             EdicaoDoMovel::RemoverFrente { .. } => "Tirar frente de",
@@ -478,6 +494,10 @@ pub enum ErroEdicao {
     /// A edição deixaria o gaveteiro sem gerar as frentes ou as caixas das gavetas, ou com
     /// uma medida diferente da pedida. A frase diz o porquê.
     GaveteiroNaoCabe(String),
+    /// A edição das portas de correr não vale (a frente não é de correr, quantidade de folhas
+    /// fora do limite, trilho ou roldanas que não servem) ou faria a frente sair pior (folha
+    /// estreita demais, largura fixa que não cabe). A frase diz o porquê.
+    PortasDeCorrer(String),
     FrenteSemVao,
     /// A medida passa do que o programa aceita para a caixa (decisão F8: no mínimo 50 mm e no
     /// máximo o tamanho da chapa; ver [`crate::limites`]) ou, na elevação, a posição de uma
@@ -562,7 +582,7 @@ impl fmt::Display for ErroEdicao {
             ErroEdicao::GavetaInexistente(i) => {
                 write!(f, "o gaveteiro não tem a gaveta {}", i.saturating_add(1))
             }
-            ErroEdicao::GaveteiroNaoCabe(m) => f.write_str(m),
+            ErroEdicao::GaveteiroNaoCabe(m) | ErroEdicao::PortasDeCorrer(m) => f.write_str(m),
             ErroEdicao::FrenteSemVao => f.write_str("a frente precisa cobrir pelo menos um vão"),
             ErroEdicao::ForaDosLimites(m) => f.write_str(m),
             ErroEdicao::LoteSoDeVaos { posicao } => write!(
@@ -1349,6 +1369,39 @@ fn aplicar_na_copia(
         EdicaoDoMovel::PuxadorDoGaveteiro { item, puxador } => {
             *puxador_do_gaveteiro(r, *item).ok_or(ErroEdicao::ItemInexistente(*item))? = *puxador;
         }
+        EdicaoDoMovel::FolhasDeCorrer { frente, folhas } => {
+            if !(modelo::FOLHAS_MINIMAS..=modelo::FOLHAS_MAXIMAS).contains(&folhas.larguras.len()) {
+                return Err(ErroEdicao::PortasDeCorrer(format!(
+                    "a porta de correr precisa de {} a {} folhas, e o pedido tem {}",
+                    modelo::FOLHAS_MINIMAS,
+                    modelo::FOLHAS_MAXIMAS,
+                    folhas.larguras.len()
+                )));
+            }
+            for t in &folhas.larguras {
+                match t {
+                    Tamanho::Fixo(m) => {
+                        posicao_positiva(*m, "largura da folha de correr")?;
+                    }
+                    Tamanho::Proporcao(0) => {
+                        return Err(ErroEdicao::MedidaInvalida("proporção da folha de correr"));
+                    }
+                    Tamanho::Proporcao(_) => {}
+                }
+            }
+            let f = r
+                .trechos
+                .iter_mut()
+                .flat_map(|t| t.frentes.iter_mut())
+                .find(|f| f.no == *frente)
+                .ok_or(ErroEdicao::FrenteInexistente(*frente))?;
+            if f.tipo != TipoFrente::Correr {
+                return Err(ErroEdicao::PortasDeCorrer(format!(
+                    "a frente {frente} não é de correr"
+                )));
+            }
+            f.correr = Some(folhas.clone());
+        }
         EdicaoDoMovel::RemoverItem { no } => {
             if !r
                 .trechos
@@ -1381,14 +1434,17 @@ fn aplicar_na_copia(
                 return Err(ErroEdicao::FrenteDeVariosTrechos);
             }
             let no = novo_no(r);
+            let correr = (*tipo == TipoFrente::Correr).then(|| folhas_iniciais(&r.padrao));
             r.trechos[trecho].frentes.push(Frente {
                 no,
                 cobre: cobre.clone(),
                 tipo: *tipo,
                 sobreposicao: Sobreposicao::Total,
-                dobradica: *dobradica,
+                // A porta de correr não tem dobradiça (a validação a recusaria).
+                dobradica: if correr.is_some() { None } else { *dobradica },
                 puxador: *puxador,
                 pistao: None,
+                correr,
             });
         }
         EdicaoDoMovel::RemoverFrente { no } => {
@@ -1403,6 +1459,7 @@ fn aplicar_na_copia(
             }
         }
         EdicaoDoMovel::Frente { no, alteracao } => {
+            let padrao = r.padrao.clone();
             let f = r
                 .trechos
                 .iter_mut()
@@ -1418,6 +1475,17 @@ fn aplicar_na_copia(
                     if *t != TipoFrente::Basculante {
                         f.pistao = None;
                     }
+                    // As folhas são só da frente de correr: nascem ao trocar para ela (sem
+                    // dobradiça nem pistão) e somem ao trocar para outro tipo. Quem já era de
+                    // correr e continua mantém as dela.
+                    if *t == TipoFrente::Correr {
+                        f.dobradica = None;
+                        if f.correr.is_none() {
+                            f.correr = Some(folhas_iniciais(&padrao));
+                        }
+                    } else {
+                        f.correr = None;
+                    }
                 }
                 AlteracaoDeFrente::Sobreposicao(s) => f.sobreposicao = *s,
                 AlteracaoDeFrente::Dobradica(d) => f.dobradica = *d,
@@ -1427,6 +1495,20 @@ fn aplicar_na_copia(
         }
     }
     Ok(())
+}
+
+/// As folhas de uma frente de correr que acaba de nascer: `padrao.correr.folhas_padrao` folhas
+/// proporcionais (de 2 a 6), por dentro da caixa, sem trilho nem roldanas (a sessão põe os do
+/// catálogo do projeto, se houver).
+pub(crate) fn folhas_iniciais(padrao: &modelo::PadraoConstrutivo) -> FolhasDeCorrer {
+    let n = usize::from(padrao.correr.folhas_padrao)
+        .clamp(modelo::FOLHAS_MINIMAS, modelo::FOLHAS_MAXIMAS);
+    FolhasDeCorrer {
+        montagem: modelo::MontagemCorrer::Interna,
+        larguras: vec![Tamanho::Proporcao(1); n],
+        trilho: None,
+        roldanas: None,
+    }
 }
 
 /// Divide o vão livre `no` em partes de `tamanhos` (da primeira à última). Confere antes de
@@ -1667,6 +1749,8 @@ pub struct LinhaDeFrente {
     pub dobradica: Option<Id<ItemFerragem>>,
     pub puxador: Option<Id<ItemFerragem>>,
     pub pistao: Option<Id<ItemFerragem>>,
+    /// Quantas folhas a frente de correr tem (`None` nas outras frentes).
+    pub folhas: Option<usize>,
 }
 
 /// Tudo o que o painel "Propriedades do móvel" mostra de um móvel paramétrico.
@@ -1873,6 +1957,7 @@ pub fn parametros_do_trecho(
                 dobradica: f.dobradica,
                 puxador: f.puxador,
                 pistao: f.pistao,
+                folhas: f.correr.as_ref().map(|c| c.larguras.len()),
             })
             .collect(),
         motor_defasado: r.motor != chapas::VERSAO_MOTOR,
@@ -1909,10 +1994,13 @@ pub enum PontoDePartida {
     Nicho,
     /// 800 × 720 × 560, o balcão sem prateleira, com par de portas.
     BalcaoDePia,
+    /// 1800 × 2400 × 560 (proposta), tampo inteiro e pés, duas folhas de correr com trilho e
+    /// roldanas do catálogo (montagem por dentro, o interior recua para o trilho).
+    RoupeiroDeCorrer,
 }
 
 impl PontoDePartida {
-    pub const TODOS: [PontoDePartida; 8] = [
+    pub const TODOS: [PontoDePartida; 9] = [
         PontoDePartida::Balcao,
         PontoDePartida::Aereo,
         PontoDePartida::Torre,
@@ -1921,6 +2009,7 @@ impl PontoDePartida {
         PontoDePartida::AereoBasculante,
         PontoDePartida::Nicho,
         PontoDePartida::BalcaoDePia,
+        PontoDePartida::RoupeiroDeCorrer,
     ];
 
     /// Fica pendurado na parede, em vez de apoiado no piso.
@@ -1941,6 +2030,11 @@ impl PontoDePartida {
         }
     }
 
+    /// Leva portas de correr, e por isso usa o trilho e as roldanas do catálogo.
+    pub fn usa_correr(self) -> bool {
+        matches!(self, Self::RoupeiroDeCorrer)
+    }
+
     /// Leva gaveteiro, e por isso precisa de uma corrediça telescópica.
     pub fn usa_corredica(self) -> bool {
         matches!(self, Self::Gaveteiro | Self::BalcaoMisto)
@@ -1956,6 +2050,7 @@ impl PontoDePartida {
             PontoDePartida::AereoBasculante => "Aéreo basculante",
             PontoDePartida::Nicho => "Nicho aberto",
             PontoDePartida::BalcaoDePia => "Balcão de pia",
+            PontoDePartida::RoupeiroDeCorrer => "Roupeiro de correr",
         }
     }
 }
@@ -1983,6 +2078,13 @@ pub struct PedidoDeInsercao {
     pub puxador: Option<String>,
     /// O pistão da frente basculante (`None` = o motor não coloca o pistão).
     pub pistao: Option<String>,
+    /// O trilho da porta de correr (regra de trilho). Só vale no roupeiro de correr
+    /// ([`PontoDePartida::usa_correr`]); sem ele a inserção sai com a pendência "porta de correr
+    /// sem trilho".
+    pub trilho: Option<String>,
+    /// As roldanas da porta de correr (item sem usinagem), um kit por folha. Só no roupeiro de
+    /// correr.
+    pub roldanas: Option<String>,
     /// A corrediça telescópica das gavetas (decisão F1): **obrigatória** nos pontos de
     /// partida com gaveteiro ([`PontoDePartida::usa_corredica`]) e ignorada nos outros. Quem
     /// monta o pedido a marca com a corrediça que o projeto já usa

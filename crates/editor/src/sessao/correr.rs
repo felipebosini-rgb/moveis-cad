@@ -1,0 +1,505 @@
+//! O painel das portas de correr na sessão (PR E): o que ele mostra e as ações dele, cada uma
+//! **um passo de desfazer** por [`Sessao::editar_movel`]
+//! (`EdicaoDoMovel::FolhasDeCorrer`). Os tipos e as contas puras estão em [`crate::correr`].
+//!
+//! # Qual frente
+//!
+//! O painel abre quando a seleção tem peças de **uma** frente de correr
+//! ([`Sessao::correr_da_selecao`]): as folhas. Quem tem a chapa em mãos usa
+//! [`Sessao::correr_da_chapa`] (ou [`Sessao::correr_da_chave`], com a chave da peça).
+//!
+//! # As ações
+//!
+//! - [`Sessao::quantidade_de_folhas`]: de 2 a 6, as larguras voltam a ser todas proporcionais.
+//! - [`Sessao::largura_da_folha`]: a largura fixa de uma folha (a medida digitada); as
+//!   proporcionais redistribuem o resto. [`Sessao::soltar_largura`] a volta a proporcional.
+//! - [`Sessao::trocar_trilho`], [`Sessao::trocar_roldanas`] e
+//!   [`Sessao::trocar_puxador_das_folhas`].
+//!
+//! O pedido que faria surgir uma pendência nova da frente (folha estreita demais, largura fixa
+//! que não cabe, item que não serve) é recusado com a frase do motor e **nada muda**.
+
+use std::collections::BTreeSet;
+
+use chapas::geometria::caixa_envolvente;
+use chapas::{CodigoPendencia, Pendencia};
+use modelo::{
+    Alvo, Chapa, Chave, FolhasDeCorrer, Frente, Id, ItemFerragem, Medida, Movel, Papel, Receita,
+    RegraFuracao, RegraTrilho, Tamanho, TipoFerragem, TipoFrente, nome_do_trecho,
+};
+
+use super::Sessao;
+use crate::correr::{
+    CorrerRef, FolhaNoPainel, ItemDoPainel, PainelDasPortasDeCorrer, ResultadoDoCorrer,
+    larguras_iguais, ler_largura_da_folha,
+};
+use crate::movel::{AlteracaoDeFrente, EdicaoDoMovel, ErroEdicao};
+use crate::selecao::{Contexto, Item as ItemSelecionado};
+
+/// A frente de correr de nó `no` na receita: o trecho e a frente.
+pub(crate) fn localizar(receita: &Receita, no: u32) -> Option<(usize, &Frente)> {
+    receita.trechos.iter().enumerate().find_map(|(i, t)| {
+        t.frentes
+            .iter()
+            .find(|f| f.no == no && f.tipo == TipoFrente::Correr)
+            .map(|f| (i, f))
+    })
+}
+
+/// Os códigos de pendência que dizem que a frente de correr não saiu como pedida.
+fn e_impedimento(c: CodigoPendencia) -> bool {
+    matches!(
+        c,
+        CodigoPendencia::MedidaImpossivel
+            | CodigoPendencia::DivisaoInvalida
+            | CodigoPendencia::FrenteInvalida
+            | CodigoPendencia::ItemAusente
+            | CodigoPendencia::RegraErrada
+            | CodigoPendencia::NaoImplementado
+    )
+}
+
+/// A pendência é da frente de correr de nó `frente`? Pelo alvo (a folha ou o trilho dela) ou,
+/// no caso das larguras que só são fixas (sem alvo), pela frase "porta de correr do nó N".
+fn e_da_frente(p: &Pendencia, frente: u32) -> bool {
+    match &p.alvo {
+        Some(Alvo::Chapa(k)) => k.no == frente && k.papel == Papel::PortaCorrer,
+        Some(Alvo::Ferragem(k)) => {
+            k.chapas.primeira.no == frente
+                || k.chapas.segunda.as_ref().is_some_and(|s| s.no == frente)
+        }
+        None => p
+            .mensagem
+            .contains(&format!("porta de correr do nó {frente} ")),
+    }
+}
+
+/// O que identifica uma pendência da frente para saber se é nova: o código, a folha e se tem
+/// alvo (a mensagem muda com os números e não conta).
+fn identidade(p: &Pendencia) -> (CodigoPendencia, Option<u16>) {
+    let folha = match &p.alvo {
+        Some(Alvo::Chapa(k)) => Some(k.indice),
+        _ => None,
+    };
+    (p.codigo, folha)
+}
+
+impl Sessao {
+    /// A frente de correr a que a chapa pertence (uma folha), se ela é gerada pela receita de
+    /// um móvel que ainda tem essa frente.
+    pub fn correr_da_chapa(&self, chapa: Id<Chapa>) -> Option<CorrerRef> {
+        let c = self.projeto.obter(chapa)?;
+        self.correr_da_chave(c.movel, c.chave()?)
+    }
+
+    /// O mesmo, pela chave da peça.
+    pub fn correr_da_chave(&self, movel: Id<Movel>, chave: &Chave) -> Option<CorrerRef> {
+        if chave.papel != Papel::PortaCorrer {
+            return None;
+        }
+        let receita = self.projeto.obter(movel)?.receita.as_ref()?;
+        localizar(receita, chave.no)?;
+        Some(CorrerRef {
+            movel,
+            frente: chave.no,
+        })
+    }
+
+    /// A frente de correr de nó `frente` do móvel, se ela existe e é de correr.
+    pub fn correr_da_frente(&self, movel: Id<Movel>, frente: u32) -> Option<CorrerRef> {
+        let receita = self.projeto.obter(movel)?.receita.as_ref()?;
+        localizar(receita, frente)?;
+        Some(CorrerRef { movel, frente })
+    }
+
+    /// A frente de correr das peças selecionadas, se todas as selecionadas **geradas pela
+    /// receita** do móvel em contexto são folhas e da mesma frente (o painel fica fechado se a
+    /// seleção mistura frentes ou tem uma peça que não é folha).
+    pub fn correr_da_selecao(&self) -> Option<CorrerRef> {
+        let Contexto::Movel(movel) = self.selecao.contexto() else {
+            return None;
+        };
+        let mut achado: Option<CorrerRef> = None;
+        for item in self.selecao.itens() {
+            let ItemSelecionado::Chapa(id) = item else {
+                continue;
+            };
+            let c = self.projeto.obter(id).filter(|c| c.movel == movel)?;
+            let Some(chave) = c.chave() else { continue };
+            let r = self.correr_da_chave(movel, chave)?;
+            if achado.is_some_and(|a| a != r) {
+                return None;
+            }
+            achado = Some(r);
+        }
+        achado
+    }
+
+    /// O que o painel das portas de correr mostra (`None` se o móvel ou a frente não existem
+    /// mais, ou o móvel é livre). Lê o motor uma vez por mudança do projeto.
+    pub fn painel_das_portas_de_correr(&mut self, c: CorrerRef) -> Option<PainelDasPortasDeCorrer> {
+        let chave = (self.versao_do_projeto, c.movel, c.frente);
+        if let Some((k, painel)) = &self.correr_em_cache
+            && *k == chave
+        {
+            return Some(painel.clone());
+        }
+        let painel = self.montar_painel_das_portas(c)?;
+        self.correr_em_cache = Some((chave, painel.clone()));
+        Some(painel)
+    }
+
+    fn itens_do_projeto(&self, serve: fn(&RegraFuracao) -> bool) -> Vec<ItemDoPainel> {
+        let mut v: Vec<ItemDoPainel> = self
+            .projeto
+            .itens_ferragem()
+            .iter()
+            .filter(|(_, i)| serve(&i.regra))
+            .map(|(id, i)| ItemDoPainel {
+                id,
+                nome: i.nome.clone(),
+            })
+            .collect();
+        v.sort_by_cached_key(|i| (i.nome.to_lowercase(), i.id));
+        v
+    }
+
+    fn regra_do_trilho(&self, item: Option<Id<ItemFerragem>>) -> Option<RegraTrilho> {
+        match &self.projeto.obter(item?)?.regra {
+            RegraFuracao::Trilho(r) => Some(*r),
+            _ => None,
+        }
+    }
+
+    fn montar_painel_das_portas(&self, c: CorrerRef) -> Option<PainelDasPortasDeCorrer> {
+        let movel = self.projeto.obter(c.movel)?;
+        let receita = movel.receita.as_ref()?;
+        let (trecho, frente) = localizar(receita, c.frente)?;
+        let cor = frente.correr.as_ref()?;
+        let trecho_u8 = u8::try_from(trecho).ok()?;
+        let regra = self.regra_do_trilho(cor.trilho);
+
+        // As larguras vêm das folhas que estão no projeto (com os ajustes manuais, se houver).
+        let larguras: Vec<(u16, Medida)> = self
+            .projeto
+            .chapas_do_movel(c.movel)
+            .filter_map(|(_, ch)| {
+                let k = ch.chave()?;
+                (k.no == c.frente && k.trecho == trecho_u8 && k.papel == Papel::PortaCorrer)
+                    .then_some(())?;
+                let caixa = caixa_envolvente(ch).ok()?;
+                Some((k.indice, caixa.max[0] - caixa.min[0]))
+            })
+            .collect();
+        let planos = regra.unwrap_or_default();
+        let folhas = cor
+            .larguras
+            .iter()
+            .enumerate()
+            .map(|(i, t)| FolhaNoPainel {
+                indice: i,
+                tamanho: *t,
+                largura_efetiva: u16::try_from(i)
+                    .ok()
+                    .and_then(|i| larguras.iter().find(|(k, _)| *k == i).map(|(_, w)| *w)),
+                plano: planos.plano_da_folha(i),
+            })
+            .collect();
+        let comprimento_trilho = self.projeto.ferragens_do_movel(c.movel).find_map(|(_, f)| {
+            let k = f.chave()?;
+            let e_deste = k.tipo == TipoFerragem::Trilho
+                && k.chapas.segunda.as_ref().is_some_and(|s| s.no == c.frente);
+            e_deste.then_some(f.comprimento_nominal).flatten()
+        });
+        let espaco_do_trilho = regra.map(|r| {
+            (r.recuo_frontal + r.largura + receita.padrao.correr.folga_interior).arredondar_decimo()
+        });
+        let avisos = self
+            .simular(c.movel, movel)
+            .map(|g| {
+                g.pendencias
+                    .iter()
+                    .filter(|p| e_da_frente(p, c.frente))
+                    .map(|p| p.mensagem.clone())
+                    .collect()
+            })
+            .unwrap_or_default();
+        let n = cor.larguras.len();
+        let onde = if receita.trechos.len() > 1 {
+            format!(", trecho {}", nome_do_trecho(trecho))
+        } else {
+            String::new()
+        };
+        Some(PainelDasPortasDeCorrer {
+            movel: c.movel,
+            trecho,
+            frente: c.frente,
+            titulo: format!("Portas de correr, {n} folhas{onde}"),
+            montagem: cor.montagem,
+            folhas,
+            trilho: cor.trilho,
+            roldanas: cor.roldanas,
+            puxador: frente.puxador,
+            trilhos_do_projeto: self.itens_do_projeto(|r| matches!(r, RegraFuracao::Trilho(_))),
+            roldanas_do_projeto: self.itens_do_projeto(|r| matches!(r, RegraFuracao::SemUsinagem)),
+            puxadores_do_projeto: self.itens_do_projeto(|r| matches!(r, RegraFuracao::Puxador(_))),
+            comprimento_trilho,
+            espaco_do_trilho,
+            avisos,
+        })
+    }
+
+    /// As folhas de agora da frente (para editar), ou o porquê de não dar.
+    fn folhas_para_editar(&self, c: CorrerRef) -> Result<FolhasDeCorrer, ErroEdicao> {
+        if self.somente_leitura {
+            return Err(ErroEdicao::SomenteLeitura);
+        }
+        let movel = self
+            .projeto
+            .obter(c.movel)
+            .ok_or(ErroEdicao::MovelInexistente)?;
+        let receita = movel.receita.as_ref().ok_or(ErroEdicao::MovelLivre)?;
+        let (_, f) = localizar(receita, c.frente).ok_or(ErroEdicao::FrenteInexistente(c.frente))?;
+        f.correr
+            .clone()
+            .ok_or(ErroEdicao::FrenteInexistente(c.frente))
+    }
+
+    /// Grava as folhas `novas` (um passo de desfazer); sem mudança, não grava nada.
+    fn gravar_folhas(
+        &mut self,
+        c: CorrerRef,
+        atuais: &FolhasDeCorrer,
+        novas: FolhasDeCorrer,
+    ) -> Result<ResultadoDoCorrer, ErroEdicao> {
+        if &novas == atuais {
+            return Ok(ResultadoDoCorrer::default());
+        }
+        let resultado = self.editar_movel(
+            c.movel,
+            EdicaoDoMovel::FolhasDeCorrer {
+                frente: c.frente,
+                folhas: novas,
+            },
+        )?;
+        Ok(ResultadoDoCorrer {
+            resultado,
+            mudou: true,
+        })
+    }
+
+    /// Muda a quantidade de folhas (de 2 a 6): as larguras viram proporções iguais (as larguras
+    /// fixas que a pessoa tinha pedido se perdem); o trilho e as roldanas ficam. A mesma
+    /// quantidade não grava nada, mesmo com larguras fixas (elas ficam como estão). Recusado
+    /// (nada muda): fora de 2 a 6 e a quantidade cujas folhas não cabem no vão.
+    pub fn quantidade_de_folhas(
+        &mut self,
+        c: CorrerRef,
+        folhas: usize,
+    ) -> Result<ResultadoDoCorrer, ErroEdicao> {
+        let atuais = self.folhas_para_editar(c)?;
+        if atuais.larguras.len() == folhas {
+            return Ok(ResultadoDoCorrer::default());
+        }
+        let mut novas = atuais.clone();
+        novas.larguras = larguras_iguais(folhas);
+        self.gravar_folhas(c, &atuais, novas)
+    }
+
+    /// Enter no campo de largura da folha `indice` (de 0): lê o texto ("72cm", "0,72m", "720")
+    /// e a deixa **fixa** nessa largura; as folhas proporcionais dividem o resto. Recusado
+    /// (nada muda): texto que não é medida, medida que não é positiva, folha que não existe e
+    /// a largura que deixaria uma folha estreita demais ou não caberia no vão.
+    pub fn largura_da_folha(
+        &mut self,
+        c: CorrerRef,
+        indice: usize,
+        texto: &str,
+    ) -> Result<ResultadoDoCorrer, ErroEdicao> {
+        let atuais = self.folhas_para_editar(c)?;
+        let largura = match ler_largura_da_folha(texto) {
+            Ok(l) => l,
+            Err(e) => {
+                self.mensagem = format!("Não foi possível mudar as portas de correr: {e}");
+                return Err(e);
+            }
+        };
+        let mut novas = atuais.clone();
+        let t = novas.larguras.get_mut(indice).ok_or_else(|| {
+            ErroEdicao::PortasDeCorrer(format!("a folha {} não existe", indice + 1))
+        })?;
+        *t = Tamanho::Fixo(largura);
+        self.gravar_folhas(c, &atuais, novas)
+    }
+
+    /// Solta a largura da folha `indice`: ela volta a ser proporcional (divide o resto com as
+    /// outras proporcionais).
+    pub fn soltar_largura(
+        &mut self,
+        c: CorrerRef,
+        indice: usize,
+    ) -> Result<ResultadoDoCorrer, ErroEdicao> {
+        let atuais = self.folhas_para_editar(c)?;
+        let mut novas = atuais.clone();
+        let t = novas.larguras.get_mut(indice).ok_or_else(|| {
+            ErroEdicao::PortasDeCorrer(format!("a folha {} não existe", indice + 1))
+        })?;
+        *t = Tamanho::Proporcao(1);
+        self.gravar_folhas(c, &atuais, novas)
+    }
+
+    /// Troca o trilho por outro do projeto. Recusado (nada muda): item que não existe ou que não
+    /// tem regra de trilho.
+    pub fn trocar_trilho(
+        &mut self,
+        c: CorrerRef,
+        trilho: Id<ItemFerragem>,
+    ) -> Result<ResultadoDoCorrer, ErroEdicao> {
+        let atuais = self.folhas_para_editar(c)?;
+        let mut novas = atuais.clone();
+        novas.trilho = Some(trilho);
+        self.gravar_folhas(c, &atuais, novas)
+    }
+
+    /// Troca as roldanas por outro kit do projeto (`None` = folhas sem roldanas). Recusado (nada
+    /// muda): item que não existe ou que não é sem usinagem.
+    pub fn trocar_roldanas(
+        &mut self,
+        c: CorrerRef,
+        roldanas: Option<Id<ItemFerragem>>,
+    ) -> Result<ResultadoDoCorrer, ErroEdicao> {
+        let atuais = self.folhas_para_editar(c)?;
+        let mut novas = atuais.clone();
+        novas.roldanas = roldanas;
+        self.gravar_folhas(c, &atuais, novas)
+    }
+
+    /// Troca o puxador das folhas (`None` = sem puxador): vale para cada folha. Recusado (nada
+    /// muda): item que não existe ou que não é puxador.
+    pub fn trocar_puxador_das_folhas(
+        &mut self,
+        c: CorrerRef,
+        puxador: Option<Id<ItemFerragem>>,
+    ) -> Result<ResultadoDoCorrer, ErroEdicao> {
+        let atuais = self.folhas_para_editar(c)?;
+        let _ = atuais;
+        if let Some(id) = puxador {
+            self.conferir_regra_do_item(id, "o puxador", |r| {
+                matches!(r, RegraFuracao::Puxador(_))
+            })?;
+        }
+        let ja_esta = self
+            .projeto
+            .obter(c.movel)
+            .and_then(|m| m.receita.as_ref())
+            .and_then(|r| localizar(r, c.frente))
+            .is_some_and(|(_, f)| f.puxador == puxador);
+        if ja_esta {
+            return Ok(ResultadoDoCorrer::default());
+        }
+        let resultado = self.editar_movel(
+            c.movel,
+            EdicaoDoMovel::Frente {
+                no: c.frente,
+                alteracao: AlteracaoDeFrente::Puxador(puxador),
+            },
+        )?;
+        Ok(ResultadoDoCorrer {
+            resultado,
+            mudou: true,
+        })
+    }
+
+    /// O item existe no projeto e a regra dele serve ao que se pede.
+    pub(super) fn conferir_regra_do_item(
+        &self,
+        item: Id<ItemFerragem>,
+        para: &str,
+        serve: fn(&RegraFuracao) -> bool,
+    ) -> Result<(), ErroEdicao> {
+        match self.projeto.obter(item) {
+            None => Err(ErroEdicao::PortasDeCorrer(format!(
+                "{para} não existe no projeto"
+            ))),
+            Some(i) if !serve(&i.regra) => Err(ErroEdicao::PortasDeCorrer(format!(
+                "\"{}\" não serve como {para}: a regra de furação dele é de outro modelo",
+                i.nome
+            ))),
+            Some(_) => Ok(()),
+        }
+    }
+
+    /// A conferência das folhas de uma edição `FolhasDeCorrer` que depende do projeto: o trilho
+    /// tem regra de trilho, e as roldanas, de item sem usinagem.
+    pub(super) fn conferir_itens_das_folhas(
+        &self,
+        folhas: &FolhasDeCorrer,
+    ) -> Result<(), ErroEdicao> {
+        if let Some(t) = folhas.trilho {
+            self.conferir_regra_do_item(t, "o trilho", |r| matches!(r, RegraFuracao::Trilho(_)))?;
+        }
+        if let Some(r) = folhas.roldanas {
+            self.conferir_regra_do_item(r, "as roldanas", |r| {
+                matches!(r, RegraFuracao::SemUsinagem)
+            })?;
+        }
+        Ok(())
+    }
+
+    /// A frente de correr que **nasce** com a edição (a troca do tipo para `Correr` ou a frente
+    /// nova do tipo `Correr`) leva o primeiro trilho e o primeiro kit de roldanas do projeto.
+    /// `receita` já tem a edição aplicada; `nasceu` é o nó da frente que nasceu como correr.
+    pub(super) fn completar_folhas_novas(&self, receita: &mut Receita, nasceu: u32) {
+        let primeiro = |serve: fn(&RegraFuracao) -> bool| {
+            self.projeto
+                .itens_ferragem()
+                .iter()
+                .find(|(_, i)| serve(&i.regra))
+                .map(|(id, _)| id)
+        };
+        let trilho = primeiro(|r| matches!(r, RegraFuracao::Trilho(_)));
+        let roldanas = primeiro(|r| matches!(r, RegraFuracao::SemUsinagem));
+        for t in &mut receita.trechos {
+            for f in &mut t.frentes {
+                if f.no == nasceu
+                    && let Some(c) = f.correr.as_mut()
+                {
+                    c.trilho = c.trilho.or(trilho);
+                    c.roldanas = c.roldanas.or(roldanas);
+                }
+            }
+        }
+    }
+
+    /// Recusa a edição das folhas que faria surgir uma pendência nova da frente de correr: o
+    /// código e a folha (a frase muda com os números e não conta). O que já estava errado antes
+    /// continua só como aviso no painel. `antes` e `depois` são o móvel antes e depois; o
+    /// projeto não muda.
+    pub(super) fn conferir_pendencia_nova_do_correr(
+        &self,
+        movel: Id<Movel>,
+        antes: &Movel,
+        depois: &Movel,
+        frente: u32,
+    ) -> Result<(), ErroEdicao> {
+        let impedimentos = |m: &Movel| -> Vec<((CodigoPendencia, Option<u16>), String)> {
+            self.simular(movel, m)
+                .map(|g| {
+                    g.pendencias
+                        .iter()
+                        .filter(|p| e_impedimento(p.codigo) && e_da_frente(p, frente))
+                        .map(|p| (identidade(p), p.mensagem.clone()))
+                        .collect()
+                })
+                .unwrap_or_default()
+        };
+        let tinha: BTreeSet<_> = impedimentos(antes).into_iter().map(|(i, _)| i).collect();
+        let agora = impedimentos(depois);
+        if let Some((_, motivo)) = agora.iter().find(|(i, _)| !tinha.contains(i)) {
+            return Err(ErroEdicao::PortasDeCorrer(format!(
+                "essa edição deixaria as portas de correr sem sair direito: {motivo}"
+            )));
+        }
+        Ok(())
+    }
+}

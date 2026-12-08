@@ -36,10 +36,26 @@
 //! - Y: a folha `i` corre no plano `i % planos` (o 0 é o de **trás**), centrada no eixo do plano
 //!   ([`RegraTrilho::eixos_dos_planos`]), com a espessura do material das frentes. Sem trilho
 //!   utilizável as folhas usam os planos do trilho de valores iniciais (só para ter onde ficar).
+//!   Os planos precisam **comportar a espessura das folhas**: `distancia_entre_planos` não pode
+//!   ser menor que a espessura (folhas de planos vizinhos se cruzariam) e as folhas dos planos
+//!   usados precisam caber na faixa do trilho (`recuo_frontal` a `recuo_frontal + largura`, o
+//!   que dá `(planos − 1) · distância + espessura ≤ largura`); senão há pendência
+//!   `MedidaImpossivel` e a frente não é gerada. A validação do catálogo só pede
+//!   `largura ≥ (planos − 1) · distância` e não sabe a espessura da frente, por isso a
+//!   conferência é do motor.
+//! - Frente sem folhas (folha estreita demais, altura que não cobre o desconto): nada muda no
+//!   resto do móvel. O recuo do interior e o avanço do tampo e da base só se sabem
+//!   desnecessários depois de calculados os vãos, então o trecho é construído de novo com eles
+//!   desligados (ver `construir_trecho`).
 //! - Peça: [`Papel::PortaCorrer`], chave `(trecho, nó da frente, PortaCorrer, i)`, fita e veio
 //!   como as portas.
 //! - Puxador (um por folha, o da frente): no canto de fora, que não se sobrepõe à vizinha: as
-//!   folhas da metade esquerda no canto esquerdo e as outras no direito.
+//!   folhas da metade esquerda no canto esquerdo e as outras no direito. **Decisão (a conferir
+//!   com a marcenaria):** vale para todas as folhas, também as dos planos de trás, como a
+//!   especificação pede ("um por folha"). Com os planos a 22 mm e folhas de 18 mm sobram 4 mm
+//!   entre eles: um puxador de sobrepor na folha de trás impediria a da frente de passar por
+//!   cima; o puxador das folhas de trás deve ser embutido ou cava (o cadastro do puxador não
+//!   diz qual é, então o motor não avisa).
 //! - Roldanas: uma ferragem sem usinagem por folha. Trilho: duas ferragens (superior na peça de
 //!   cima do vão e inferior na de baixo), cada uma com o comprimento da largura livre do vão
 //!   menos o `comprimento_desconto` e a regra de fixação do catálogo.
@@ -47,7 +63,8 @@
 //! # Pendências
 //!
 //! Frente de correr sem dados; vão que a frente não cobre direito; montagem externa em vão que
-//! não vai da base ao tampo; trilho ausente, de outra regra ou sem peça de cima ou de baixo para recebê-lo
+//! não vai da base ao tampo ou com outra frente do trecho que bateria no tampo e na base
+//! avançados; planos do trilho que não comportam a espessura das folhas; trilho ausente, de outra regra ou sem peça de cima ou de baixo para recebê-lo
 //! (travessas no lugar do tampo também não servem); folha estreita demais (menos de
 //! [`LARGURA_MINIMA_DA_FOLHA`]) ou largura fixa que não cabe; vão raso depois do trilho (menos de
 //! [`PROFUNDIDADE_MINIMA_DEPOIS_DO_TRILHO`] de profundidade para o interior). O motor não
@@ -61,7 +78,10 @@
 //!   trecho, ou um vão de divisórias verticais: nenhum vão acima dele pode estar dividido
 //!   horizontalmente). Senão: pendência [`FrenteInvalida`](CodigoPendencia) ("precisa ir da base
 //!   ao tampo") e a frente não é gerada.
-//! - **Interior.** Não recua: nada muda dentro da caixa. O que muda é o tampo (inteiro) e a
+//! - **Interior.** Não recua: nada muda dentro da caixa, salvo as frentes de gaveta de um
+//!   gaveteiro **dentro do vão das portas**, que ficam **embutidas** (de 0 a +espessura, atrás
+//!   da faixa do trilho, o mesmo caminho do recuo por dentro com recuo 0) para não bater no
+//!   tampo e na base avançados nem na folha do plano de trás. O que muda é o tampo (inteiro) e a
 //!   base da caixa, que **avançam** para a frente (Y negativo) `recuo_frontal + largura` do
 //!   trilho (o maior, se houver mais de uma frente por fora no trecho): a profundidade dessas
 //!   duas chapas cresce e o fundo fica onde está (ver `caixa`). Tampo em travessas ou ausente:
@@ -83,10 +103,22 @@
 //!   (faces de fora das laterais, ou o meio da divisória) menos `comprimento_desconto`, **mas
 //!   nunca além da peça que o recebe**: o tampo e a base ficam *entre* as laterais, então o
 //!   trilho vai de uma face de dentro à outra (descontado), e não de uma face de fora à outra.
-//! - **Colisão.** Com gaveteiro no vão, as frentes de gaveta continuam de −espessura a 0, e a
-//!   folha do plano de trás pode bater nelas se `recuo_frontal` for menor que a espessura da
-//!   frente: pendência de aviso (a verificação de colisão também acusa). O trilho, como na
-//!   montagem por dentro, não desvia de colisão.
+//! - **Colisão.** O tampo e a base avançados atravessariam qualquer outra frente sobreposta
+//!   (`Total` ou `Meia`, de −espessura a 0) do trecho que encoste neles: porta de abrir,
+//!   basculante, frente fixa e um gaveteiro **fora** do vão das portas (sem frente que o
+//!   cubra: as frentes de gaveta saem sobrepostas). Isso é pendência
+//!   [`FrenteInvalida`](CodigoPendencia) ("avança o tampo e a base ... bate neles"), que a
+//!   verificação dá como erro (`CH026`, exportação bloqueada) e o editor recusa (a edição que
+//!   cria ou deixa a pendência); a frente de correr não é gerada e nada avança. Passam: frente
+//!   `Embutida` (de 0 a +espessura), `Aberto`, e vão que não encosta no tampo nem na base (a
+//!   parte do meio de uma divisão horizontal). O trilho, como na montagem por dentro, não
+//!   desvia de colisão.
+//! - **Comprimento do trilho (decisão, a conferir com o Felipe).** A especificação diz "entre as
+//!   faces de fora das laterais"; como o tampo e a base ficam entre as laterais, o trilho vai de
+//!   uma face de dentro à outra (1770 mm no roupeiro, igual à montagem por dentro): um trilho de
+//!   1800 mm penduraria 15 mm de cada lado e o rasgo do canal sairia da peça. O desconto
+//!   (`comprimento_desconto`) sai metade de cada lado, e o resto de um desconto ímpar em décimos
+//!   vai para a direita: o comprimento é sempre `largura − desconto`.
 
 use std::collections::BTreeSet;
 
@@ -164,6 +196,27 @@ fn vai_da_base_ao_tampo(v: &Vao, no: u32) -> Option<bool> {
             .find_map(|p| vai_da_base_ao_tampo(&p.vao, no))
             .map(|ok| ok && *sentido == Sentido::Vertical),
     }
+}
+
+/// Se o vão `no` encosta na base (primeiro valor) e no tampo (segundo) da caixa: o vão da raiz
+/// encosta nos dois; dentro de uma divisão horizontal (as partes vão de cima para baixo) só a
+/// primeira parte encosta no tampo e só a última, na base; a divisão vertical não muda nada.
+/// `None` se o vão não existe.
+fn encosta_no_tampo_ou_na_base(v: &Vao, no: u32) -> Option<(bool, bool)> {
+    fn descer(v: &Vao, no: u32, base: bool, tampo: bool) -> Option<(bool, bool)> {
+        if v.no == no {
+            return Some((base, tampo));
+        }
+        let Conteudo::Dividido { sentido, partes } = &v.conteudo else {
+            return None;
+        };
+        let n = partes.len();
+        partes.iter().enumerate().find_map(|(i, p)| match sentido {
+            Sentido::Vertical => descer(&p.vao, no, base, tampo),
+            Sentido::Horizontal => descer(&p.vao, no, base && i + 1 == n, tampo && i == 0),
+        })
+    }
+    descer(v, no, true, true)
 }
 
 /// O vão das portas da frente que cobre `cobre` (ver o [módulo](self)), ou o motivo de não
@@ -258,18 +311,49 @@ impl Construcao<'_> {
                     CodigoPendencia::FrenteInvalida,
                     Some(chave),
                     format!(
-                        "a porta de correr por fora precisa ir da base ao tampo, e o vão das                          portas (o do nó {vao}) está dentro de uma divisão horizontal; faça a                          frente cobrir um vão que vá da base ao tampo, ou use a montagem por                          dentro; a porta de correr não foi gerada"
+                        "a porta de correr por fora precisa ir da base ao tampo, e o vão das \
+                         portas (o do nó {vao}) está dentro de uma divisão horizontal; faça a \
+                         frente cobrir um vão que vá da base ao tampo, ou use a montagem por \
+                         dentro; a porta de correr não foi gerada"
                     ),
                 );
                 continue;
             }
             let regra = self.regra_do_trilho(f, &chave);
-            if let Some(r) = &regra {
+            if let Some(r) = &regra
+                && !self.planos_cabem(r, cor.larguras.len(), &chave)
+            {
+                continue;
+            }
+            if externa && let Some(r) = &regra {
+                let batem = self.frentes_que_batem_no_tampo_e_na_base(f.no, vao);
+                if !batem.is_empty() {
+                    self.pendencia(
+                        CodigoPendencia::FrenteInvalida,
+                        Some(chave),
+                        format!(
+                            "a porta de correr por fora avança o tampo e a base {} para a frente \
+                             da caixa, e {} bate neles; deixe essa frente embutida ou mude o vão \
+                             que ela cobre, ou use a montagem por dentro; a porta de correr não \
+                             foi gerada",
+                            arredondar(r.recuo_frontal) + arredondar(r.largura),
+                            batem.join(", ")
+                        ),
+                    );
+                    continue;
+                }
+            }
+            // Se as folhas não saírem (ver `construir_trecho`), a construção é refeita sem o
+            // recuo do interior nem o avanço do tampo e da base.
+            if let Some(r) = &regra
+                && !self.sem_efeito.contains(&f.no)
+            {
                 if externa {
-                    // O interior não recua: o tampo e a base avançam para a frente.
+                    // O interior não recua (as frentes de gaveta do vão ficam embutidas, atrás
+                    // da faixa do trilho); o tampo e a base avançam para a frente.
                     let avanco = arredondar(r.recuo_frontal) + arredondar(r.largura);
                     self.avanco_frontal = self.avanco_frontal.max(avanco);
-                    self.avisar_gaveteiro_atras_da_folha(vao, r, &chave);
+                    self.recuos.entry(vao).or_insert(mm(0));
                 } else {
                     let espaco = arredondar(r.recuo_frontal)
                         + arredondar(r.largura)
@@ -289,27 +373,96 @@ impl Construcao<'_> {
         }
     }
 
-    /// Montagem por fora: as frentes de gaveta do vão das portas ficam de −espessura a 0 (o
-    /// interior não muda), e a folha do plano de trás começa em −`recuo_frontal`: se esse recuo
-    /// é menor que a espessura da frente, a folha bate nelas. Só avisa (o trilho não desvia).
-    fn avisar_gaveteiro_atras_da_folha(&mut self, vao: u32, r: &RegraTrilho, chave: &Chave) {
-        let Some(v) = achar(&self.trecho.interior, vao) else {
-            return;
-        };
-        let mut com_gaveteiro = BTreeSet::new();
-        coletar_gaveteiros(v, &self.ignorados, &mut com_gaveteiro);
-        if com_gaveteiro.is_empty() || arredondar(r.recuo_frontal) >= self.m.efr {
-            return;
+    /// Os planos do trilho comportam as folhas (a espessura das frentes)? Folhas de planos
+    /// vizinhos não podem se cruzar (`distancia_entre_planos` menor que a espessura) nem sair
+    /// da faixa do trilho (`recuo_frontal` a `recuo_frontal + largura`). Se não comportam:
+    /// pendência e `false` (as folhas não são geradas).
+    fn planos_cabem(&mut self, r: &RegraTrilho, folhas: usize, chave: &Chave) -> bool {
+        let efr = self.m.efr;
+        let usados = folhas.min(usize::from(r.planos));
+        let faixa = (r.recuo_frontal, r.recuo_frontal + r.largura);
+        let sai = r
+            .eixos_dos_planos()
+            .iter()
+            .take(usados)
+            .any(|e| *e - metade(efr) < faixa.0 || *e + metade(efr) > faixa.1);
+        let cruza = r.distancia_entre_planos < efr && usados > 1;
+        if !cruza && !sai {
+            return true;
         }
+        let motivo = if cruza {
+            format!(
+                "as folhas de planos vizinhos se cruzam (as frentes têm {efr} de espessura e os \
+                 planos do trilho ficam a {} um do outro)",
+                arredondar(r.distancia_entre_planos)
+            )
+        } else {
+            format!(
+                "as folhas saem da faixa do trilho (os {usados} planos a {} um do outro e as \
+                 frentes de {efr} pedem {} de largura, e o trilho tem {})",
+                arredondar(r.distancia_entre_planos),
+                arredondar(r.distancia_entre_planos)
+                    * i32::try_from(usados.saturating_sub(1)).unwrap_or(0)
+                    + efr,
+                arredondar(r.largura)
+            )
+        };
         self.pendencia(
             CodigoPendencia::MedidaImpossivel,
             Some(chave.clone()),
             format!(
-                "a porta de correr por fora fica a {} da frente da caixa, e as frentes de gaveta                  do vão têm {} de espessura: a folha de trás bate nelas; aumente o recuo frontal                  do trilho ou use a montagem por dentro",
-                arredondar(r.recuo_frontal),
-                self.m.efr
+                "o trilho da porta de correr não comporta as folhas: {motivo}; escolha outro \
+                 trilho ou outra espessura de frente; a porta de correr não foi gerada"
             ),
         );
+        false
+    }
+
+    /// Montagem por fora: o tampo e a base avançam para a frente, e as frentes sobrepostas
+    /// (`Total` ou `Meia`) que encostam neles bateriam no trecho avançado. Devolve a descrição
+    /// de cada uma: as outras frentes do trecho (menos as `Aberto`, as de correr e as
+    /// embutidas) cujo vão encosta na base ou no tampo, e os gaveteiros de fora do vão das
+    /// portas sem frente que os cubra (as frentes de gaveta saem sobrepostas) nas mesmas
+    /// condições. As frentes de gaveta **dentro** do vão das portas ficam embutidas, atrás da
+    /// folha, e não batem.
+    fn frentes_que_batem_no_tampo_e_na_base(
+        &self,
+        frente: u32,
+        vao_das_portas: u32,
+    ) -> Vec<String> {
+        let raiz = &self.trecho.interior;
+        let encosta = |no: u32| encosta_no_tampo_ou_na_base(raiz, no).unwrap_or((false, false));
+        let encosta_algum = |no: u32| {
+            let (b, t) = encosta(no);
+            b || t
+        };
+        let mut saida = Vec::new();
+        for f in &self.trecho.frentes {
+            if f.no == frente
+                || matches!(
+                    f.tipo,
+                    modelo::TipoFrente::Aberto | modelo::TipoFrente::Correr
+                )
+                || f.sobreposicao == Sobreposicao::Embutida
+                || self
+                    .ignorados
+                    .contains(&crate::motor::conflitos::Ignorado::Frente(f.no))
+            {
+                continue;
+            }
+            if f.cobre.iter().any(|n| encosta_algum(*n)) {
+                saida.push(format!("a frente do nó {}", f.no));
+            }
+        }
+        let mut gaveteiros = BTreeSet::new();
+        coletar_gaveteiros(raiz, &self.ignorados, &mut gaveteiros);
+        let dentro = achar(raiz, vao_das_portas).map(folhas).unwrap_or_default();
+        for v in gaveteiros {
+            if !dentro.contains(&v) && !self.emprestimos.contains_key(&v) && encosta_algum(v) {
+                saida.push(format!("as frentes de gaveta do vão do nó {v}"));
+            }
+        }
+        saida
     }
 
     /// A regra do trilho da frente; sem item, com item fora do catálogo ou de outra regra:
@@ -353,6 +506,7 @@ impl Construcao<'_> {
             return;
         };
         let Some(g) = self.vaos.get(&plano.vao).cloned() else {
+            self.correr_sem_folhas.insert(f.no);
             return;
         };
         let r = self.receita;
@@ -403,6 +557,7 @@ impl Construcao<'_> {
                     x1 - x0
                 ),
             );
+            self.correr_sem_folhas.insert(f.no);
             return;
         }
 
@@ -419,6 +574,7 @@ impl Construcao<'_> {
                     arredondar(regra.desconto_altura)
                 ),
             );
+            self.correr_sem_folhas.insert(f.no);
             return;
         }
         let z0 = g.z.0 + arredondar(metade(livre - altura));
@@ -510,7 +666,11 @@ impl Construcao<'_> {
         if plano.regra.is_none() {
             return;
         }
-        let desconto = arredondar(metade(regra.comprimento_desconto));
+        // O desconto do comprimento sai metade de cada lado; se o total é ímpar em décimos, o
+        // resto vai para o lado direito (o comprimento é sempre `largura − desconto`).
+        let desconto = arredondar(regra.comprimento_desconto);
+        let desconto_esq = arredondar(metade(desconto));
+        let desconto_dir = desconto - desconto_esq;
         // Por dentro, a largura livre do vão; por fora, a largura coberta (faces de fora das
         // laterais, ou o meio da divisória), sem passar da peça que recebe o trilho (o tampo e a
         // base ficam entre as laterais).
@@ -523,8 +683,8 @@ impl Construcao<'_> {
             g.x
         };
         let faixa = (
-            de + self.deslocamento_x + desconto,
-            ate + self.deslocamento_x - desconto,
+            de + self.deslocamento_x + desconto_esq,
+            ate + self.deslocamento_x - desconto_dir,
         );
         for (idx, (lado, nome)) in [(&g.cima, "de cima"), (&g.baixo, "de baixo")]
             .into_iter()

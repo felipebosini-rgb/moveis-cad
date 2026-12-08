@@ -99,6 +99,19 @@ fn texto(achados: &[Achado]) -> String {
         .collect()
 }
 
+/// Sem achado de erro **e sem colisão** (`CH016`, que é só aviso: a colisão das folhas com o
+/// tampo e a base avançados, ou das frentes de gaveta com as folhas, passava despercebida quando
+/// os testes só olhavam o nível de erro).
+fn sem_erro_nem_colisao(achados: &[Achado]) {
+    assert!(
+        !achados
+            .iter()
+            .any(|a| a.nivel == Nivel::Erro || a.codigo.to_string() == "CH016"),
+        "{}",
+        texto(achados)
+    );
+}
+
 fn perto(a: f64, b: f64) -> bool {
     (a - b).abs() < 0.0001
 }
@@ -160,11 +173,7 @@ fn roupeiro_de_fabrica_gera_sem_pendencia_nem_achado() {
         .expect("recalcular");
     assert!(res.pendencias.is_empty(), "{:?}", res.pendencias);
     let achados = verificar(&p);
-    assert!(
-        !achados.iter().any(|a| a.nivel == Nivel::Erro),
-        "{}",
-        texto(&achados)
-    );
+    sem_erro_nem_colisao(&achados);
 }
 
 #[test]
@@ -320,7 +329,7 @@ fn tres_folhas_com_tres_planos() {
     let g = gerar_com_catalogo(&r, |c| {
         com_trilho(c, |t| {
             t.planos = 3;
-            t.largura = mm(60.0);
+            t.largura = mm(62.0);
         });
     });
     assert!(g.pendencias.is_empty(), "{}", texto_das_pendencias(&g));
@@ -329,13 +338,14 @@ fn tres_folhas_com_tres_planos() {
     assert_faixa(f[0][0], (17.0, 619.0), "folha 0");
     assert_faixa(f[1][0], (599.0, 1201.0), "folha 1");
     assert_faixa(f[2][0], (1181.0, 1783.0), "folha 2");
-    // Planos a 22 mm, centrados nos 60 mm do trilho: eixos em 30 + 22, 30 e 30 − 22.
-    assert_faixa(f[0][1], (43.0, 61.0), "plano 0 (trás)");
-    assert_faixa(f[1][1], (21.0, 39.0), "plano 1");
-    assert_faixa(f[2][1], (-1.0, 17.0), "plano 2 (frente)");
-    // O interior recua 60 + 5 = 65.
+    // Planos a 22 mm, centrados nos 62 mm do trilho (os 3 planos pedem 2 · 22 + 18 = 62: nem um
+    // milímetro de sobra): eixos em 31 + 22, 31 e 31 − 22; as folhas ocupam de 0 a 62.
+    assert_faixa(f[0][1], (44.0, 62.0), "plano 0 (trás)");
+    assert_faixa(f[1][1], (22.0, 40.0), "plano 1");
+    assert_faixa(f[2][1], (0.0, 18.0), "plano 2 (frente)");
+    // O interior recua 62 + 5 = 67.
     let prat = chapa(&g, 0, 1, Papel::PrateleiraRegulavel, 0);
-    assert!(perto(caixa(prat)[1].0, 65.0), "{:?}", caixa(prat));
+    assert!(perto(caixa(prat)[1].0, 67.0), "{:?}", caixa(prat));
 }
 
 #[test]
@@ -534,11 +544,7 @@ fn gaveteiro_dentro_do_correr_nao_da_conflito_nem_achado_de_erro() {
         .expect("recalcular");
     assert!(res.pendencias.is_empty(), "{:?}", res.pendencias);
     let achados = verificar(&p);
-    assert!(
-        !achados.iter().any(|a| a.nivel == Nivel::Erro),
-        "{}",
-        texto(&achados)
-    );
+    sem_erro_nem_colisao(&achados);
 }
 
 #[test]
@@ -950,11 +956,7 @@ fn trecho_b_com_correr_passa_na_verificacao() {
     let mut p = projeto_com(Some(dois_trechos()));
     recalcular_movel(&mut p, id(MOVEL), &mut IdsSequenciais::novo(INICIO_IDS)).expect("recalcular");
     let achados = verificar(&p);
-    assert!(
-        !achados.iter().any(|a| a.nivel == Nivel::Erro),
-        "{}",
-        texto(&achados)
-    );
+    sem_erro_nem_colisao(&achados);
 }
 
 // ---------- montagem por fora (Externa) ----------
@@ -1342,28 +1344,6 @@ fn por_fora_sem_trilho_as_folhas_saem_e_nada_avanca() {
 }
 
 #[test]
-fn por_fora_gaveteiro_mantem_as_frentes_e_avisa_se_o_recuo_nao_da_folga() {
-    let mut r = roupeiro_com_gaveteiro();
-    r.trechos[0].frentes[0].correr.as_mut().unwrap().montagem = MontagemCorrer::Externa;
-    // Recuo frontal zero (padrão do trilho de teste): a folha de trás (−20,5 a −2,5) bate nas
-    // frentes de gaveta (−18 a 0): aviso.
-    let g = gerar_com_catalogo(&r, |_| {});
-    assert_faixa(
-        caixa(chapa(&g, 0, 5, Papel::FrenteGaveta, 0))[1],
-        (-18.0, 0.0),
-        "frente de gaveta não recua",
-    );
-    assert!(
-        texto_das_pendencias(&g).contains("bate nelas"),
-        "{}",
-        texto_das_pendencias(&g)
-    );
-    // Com recuo de 20 mm no trilho (folha de trás de −40,5 a −22,5): sem aviso.
-    let g = gerar_com_catalogo(&r, |c| com_trilho(c, |t| t.recuo_frontal = mm(20.0)));
-    assert!(g.pendencias.is_empty(), "{}", texto_das_pendencias(&g));
-}
-
-#[test]
 fn por_fora_passa_na_verificacao_sem_falso_erro() {
     // Folha x tampo avançado, folha x lateral, trilho x furos de junção: nada acusa erro.
     let mut p = projeto_com(Some(roupeiro_por_fora()));
@@ -1371,11 +1351,7 @@ fn por_fora_passa_na_verificacao_sem_falso_erro() {
         .expect("recalcular");
     assert!(res.pendencias.is_empty(), "{:?}", res.pendencias);
     let achados = verificar(&p);
-    assert!(
-        !achados.iter().any(|a| a.nivel == Nivel::Erro),
-        "{}",
-        texto(&achados)
-    );
+    sem_erro_nem_colisao(&achados);
 }
 
 #[test]
@@ -1399,5 +1375,629 @@ fn por_fora_no_trecho_b_o_tampo_avanca_so_no_trecho_b() {
     for t in do_tipo(&g, TipoFerragem::Trilho) {
         assert_eq!(t.ferragem.chave().unwrap().chapas.primeira.trecho, 1);
         assert_eq!(t.ferragem.comprimento_nominal, Some(mm(1170.0)));
+    }
+}
+
+// ---------- correções da revisão do PR E (B1, I1, I3, N1, N2) ----------
+
+/// Os achados da verificação do móvel recalculado.
+fn achados_de(r: Receita) -> Vec<Achado> {
+    let mut p = projeto_com(Some(r));
+    recalcular_movel(&mut p, id(MOVEL), &mut IdsSequenciais::novo(INICIO_IDS)).expect("recalcular");
+    verificar(&p)
+}
+
+fn colisoes(achados: &[Achado]) -> Vec<&Achado> {
+    achados
+        .iter()
+        .filter(|a| a.codigo.to_string() == "CH016")
+        .collect()
+}
+
+fn porta_de_abrir(no: u32, cobre: Vec<u32>, sobreposicao: Sobreposicao) -> Frente {
+    Frente {
+        no,
+        cobre,
+        tipo: TipoFrente::Porta {
+            lado: LadoPorta::Esquerda,
+        },
+        sobreposicao,
+        dobradica: Some(id(match sobreposicao {
+            Sobreposicao::Total => DOBRADICA,
+            Sobreposicao::Meia => DOBRADICA_MEIA,
+            Sobreposicao::Embutida => DOBRADICA_EMBUTIDA,
+        })),
+        puxador: Some(id(PUXADOR)),
+        pistao: None,
+        correr: None,
+    }
+}
+
+/// O roupeiro por fora com a frente de correr só na parte esquerda (vão 3) e uma porta de abrir
+/// na direita (vão 4).
+fn por_fora_com_porta_vizinha(sobreposicao: Sobreposicao) -> Receita {
+    let mut r = roupeiro_por_fora();
+    r.trechos[0].frentes[0].cobre = vec![3];
+    r.trechos[0]
+        .frentes
+        .push(porta_de_abrir(6, vec![4], sobreposicao));
+    r.proximo_no = 7;
+    r
+}
+
+fn nao_avancou(g: &Geracao) {
+    for papel in [Papel::Tampo, Papel::Base] {
+        assert_faixa(
+            caixa(chapa(g, 0, 0, papel.clone(), 0))[1],
+            (0.0, 560.0),
+            &format!("{papel:?} não avança"),
+        );
+    }
+}
+
+/// B1 (sonda S1): por fora, uma porta de abrir sobreposta num vão vizinho bateria no tampo e na
+/// base avançados (13,5 mm, sem pendência nem recusa): agora é pendência que impede a
+/// exportação, a frente de correr não é gerada e nada avança.
+#[test]
+fn por_fora_porta_de_abrir_no_vao_vizinho_e_pendencia_e_nada_avanca() {
+    for sobreposicao in [Sobreposicao::Total, Sobreposicao::Meia] {
+        let r = por_fora_com_porta_vizinha(sobreposicao);
+        let g = gerar_com_catalogo(&r, |_| {});
+        let texto_p = texto_das_pendencias(&g);
+        assert!(
+            codigos(&g).contains(&CodigoPendencia::FrenteInvalida),
+            "{texto_p}"
+        );
+        assert!(
+            texto_p.contains("avança o tampo e a base") && texto_p.contains("a frente do nó 6"),
+            "{texto_p}"
+        );
+        assert!(
+            !tem(&g, 0, 2, Papel::PortaCorrer, 0),
+            "a frente de correr não é gerada"
+        );
+        assert!(do_tipo(&g, TipoFerragem::Trilho).is_empty());
+        nao_avancou(&g);
+        // A porta de abrir sai como sempre (de −18 a 0).
+        assert_faixa(
+            caixa(chapa(&g, 0, 6, Papel::Porta, 0))[1],
+            (-18.0, 0.0),
+            "porta de abrir",
+        );
+        // A pendência é erro na verificação (CH026): a exportação fica bloqueada. E, como nada
+        // avançou, não há colisão (CH016) escondida atrás de aviso.
+        let achados = achados_de(r);
+        assert!(
+            achados
+                .iter()
+                .any(|a| a.codigo.to_string() == "CH026" && a.nivel == Nivel::Erro),
+            "{}",
+            texto(&achados)
+        );
+        assert!(colisoes(&achados).is_empty(), "{}", texto(&achados));
+    }
+}
+
+/// B1: a mesma porta, mas embutida (de 0 a +18, dentro da caixa), não bate no tampo nem na
+/// base avançados.
+#[test]
+fn por_fora_porta_embutida_no_vao_vizinho_passa_sem_colisao() {
+    let r = por_fora_com_porta_vizinha(Sobreposicao::Embutida);
+    let g = gerar_com_catalogo(&r, |_| {});
+    assert!(g.pendencias.is_empty(), "{}", texto_das_pendencias(&g));
+    assert!(tem(&g, 0, 2, Papel::PortaCorrer, 0));
+    assert_faixa(
+        caixa(chapa(&g, 0, 0, Papel::Tampo, 0))[1],
+        (-45.0, 560.0),
+        "o tampo avança",
+    );
+    sem_erro_nem_colisao(&achados_de(r));
+}
+
+/// B1: a porta de abrir num vão vizinho que **não** encosta no tampo nem na base (a parte do
+/// meio de uma divisão horizontal) não atrapalha.
+#[test]
+fn por_fora_porta_de_abrir_no_meio_de_uma_divisao_horizontal_passa() {
+    let mut r = roupeiro_por_fora();
+    r.trechos[0].frentes[0].cobre = vec![3];
+    if let Conteudo::Dividido { partes, .. } = &mut r.trechos[0].interior.conteudo {
+        partes[1].vao.conteudo = Conteudo::Dividido {
+            sentido: Sentido::Horizontal,
+            partes: [7, 8, 9]
+                .map(|no| {
+                    Parte::nova(
+                        Tamanho::Proporcao(1),
+                        Vao {
+                            no,
+                            conteudo: Conteudo::Livre(vec![]),
+                        },
+                    )
+                })
+                .to_vec(),
+        };
+    }
+    r.trechos[0]
+        .frentes
+        .push(porta_de_abrir(10, vec![8], Sobreposicao::Total));
+    r.proximo_no = 11;
+    let g = gerar_com_catalogo(&r, |_| {});
+    assert!(g.pendencias.is_empty(), "{}", texto_das_pendencias(&g));
+    assert!(tem(&g, 0, 2, Papel::PortaCorrer, 0));
+    // A de cima do mesmo vão encosta no tampo: aí sim.
+    r.trechos[0].frentes[1].cobre = vec![7];
+    let g = gerar_com_catalogo(&r, |_| {});
+    assert!(codigos(&g).contains(&CodigoPendencia::FrenteInvalida));
+    assert!(!tem(&g, 0, 2, Papel::PortaCorrer, 0));
+}
+
+/// B1: por dentro, a porta de abrir ao lado não tem nada com o trilho.
+#[test]
+fn por_dentro_porta_de_abrir_no_vao_vizinho_passa_sem_colisao() {
+    let mut r = roupeiro();
+    r.trechos[0].frentes[0].cobre = vec![3];
+    r.trechos[0]
+        .frentes
+        .push(porta_de_abrir(6, vec![4], Sobreposicao::Total));
+    r.proximo_no = 7;
+    let g = gerar_com_catalogo(&r, |_| {});
+    assert!(g.pendencias.is_empty(), "{}", texto_das_pendencias(&g));
+    nao_avancou(&g);
+    sem_erro_nem_colisao(&achados_de(r));
+}
+
+/// B1 (sondas S10 e S11): por fora, as frentes de gaveta do vão das portas ficam **embutidas**
+/// (de 0 a 18, dentro da caixa, atrás da folha), com recuo frontal do trilho de 0 ou de 20 mm: o
+/// interior do gaveteiro anda a espessura da frente, nada bate no tampo e na base avançados nem
+/// na folha, e a verificação não acusa nem aviso de colisão.
+#[test]
+fn por_fora_gaveteiro_no_vao_das_portas_fica_embutido_e_nao_bate_em_nada() {
+    let mut r = roupeiro_com_gaveteiro();
+    r.trechos[0].frentes[0].correr.as_mut().unwrap().montagem = MontagemCorrer::Externa;
+    for recuo in [0.0, 20.0] {
+        let g = gerar_com_catalogo(&r, |c| com_trilho(c, |t| t.recuo_frontal = mm(recuo)));
+        assert!(g.pendencias.is_empty(), "{}", texto_das_pendencias(&g));
+        for i in 0..3 {
+            assert_faixa(
+                caixa(chapa(&g, 0, 5, Papel::FrenteGaveta, i))[1],
+                (0.0, 18.0),
+                "frente de gaveta embutida",
+            );
+        }
+        // A caixa da gaveta começa atrás da frente embutida; o interior (prateleiras) não recua.
+        assert!(perto(
+            caixa(chapa(&g, 0, 5, Papel::LateralGaveta, 0))[1].0,
+            18.0
+        ));
+        assert_faixa(
+            caixa(chapa(&g, 0, 0, Papel::Tampo, 0))[1],
+            (-(recuo + 45.0), 560.0),
+            "o tampo avança",
+        );
+        // Nada do gaveteiro cruza a folha mais próxima (a de trás, em y < 0).
+        let folha0 = folha(&g, 0);
+        for c in &g.chapas {
+            if matches!(c.chapa.papel, Papel::FrenteGaveta | Papel::LateralGaveta) {
+                assert!(
+                    !sobrepoe(&caixa(&c.chapa), &folha0),
+                    "{:?} bate na folha",
+                    c.chapa.papel
+                );
+            }
+        }
+        let achados = achados_de_com(r.clone(), |c| {
+            com_trilho_do_projeto(c, |t| t.recuo_frontal = mm(recuo));
+        });
+        sem_erro_nem_colisao(&achados);
+    }
+}
+
+fn sobrepoe(a: &[(f64, f64); 3], b: &[(f64, f64); 3]) -> bool {
+    (0..3).all(|i| a[i].0 < b[i].1 - 1e-6 && b[i].0 < a[i].1 - 1e-6)
+}
+
+fn com_trilho_do_projeto(p: &mut Projeto, mudar: impl FnOnce(&mut RegraTrilho)) {
+    p.transacao("trilho", |tx| {
+        tx.alterar(id::<ItemFerragem>(TRILHO), |i| {
+            if let RegraFuracao::Trilho(t) = &mut i.regra {
+                mudar(t);
+            }
+        })
+        .map(drop)
+    })
+    .expect("alterar o trilho");
+}
+
+fn achados_de_com(r: Receita, mudar: impl FnOnce(&mut Projeto)) -> Vec<Achado> {
+    let mut p = projeto_com(Some(r));
+    mudar(&mut p);
+    recalcular_movel(&mut p, id(MOVEL), &mut IdsSequenciais::novo(INICIO_IDS)).expect("recalcular");
+    verificar(&p)
+}
+
+/// B1: gaveteiro **fora** do vão das portas, sem frente que o cubra: as frentes de gaveta saem
+/// sobrepostas (de −18 a 0) e bateriam no tampo e na base avançados; com uma porta embutida
+/// cobrindo exatamente o vão dele (ela empresta a sobreposição), passa.
+#[test]
+fn por_fora_gaveteiro_fora_do_vao_das_portas_so_passa_com_frente_embutida() {
+    let mut r = roupeiro_com_gaveteiro();
+    {
+        let f = &mut r.trechos[0].frentes[0];
+        f.correr.as_mut().unwrap().montagem = MontagemCorrer::Externa;
+        f.cobre = vec![3];
+    }
+    let g = gerar_com_catalogo(&r, |_| {});
+    let t = texto_das_pendencias(&g);
+    assert!(
+        codigos(&g).contains(&CodigoPendencia::FrenteInvalida),
+        "{t}"
+    );
+    assert!(t.contains("as frentes de gaveta do vão do nó 4"), "{t}");
+    assert!(!tem(&g, 0, 2, Papel::PortaCorrer, 0));
+    nao_avancou(&g);
+    let colidiram = colisoes(&achados_de(r.clone())).len();
+    assert_eq!(colidiram, 0);
+
+    r.trechos[0]
+        .frentes
+        .push(porta_de_abrir(6, vec![4], Sobreposicao::Embutida));
+    r.proximo_no = 7;
+    let g = gerar_com_catalogo(&r, |_| {});
+    assert!(g.pendencias.is_empty(), "{}", texto_das_pendencias(&g));
+    assert_faixa(
+        caixa(chapa(&g, 0, 5, Papel::FrenteGaveta, 0))[1],
+        (0.0, 18.0),
+        "frente de gaveta embutida (emprestada)",
+    );
+    sem_erro_nem_colisao(&achados_de(r));
+}
+
+/// I1 (sondas S4 e S11): trilho cujos planos não comportam a espessura das folhas (a faixa do
+/// trilho menor que `(planos − 1) · distância + espessura`, ou planos mais juntos que a
+/// espessura): pendência `MedidaImpossivel`, folhas não geradas e nada muda (sem recuo do
+/// interior, sem avanço), por dentro e por fora.
+#[test]
+fn trilho_que_nao_comporta_a_espessura_das_folhas_nao_gera_nada() {
+    type Muda = fn(&mut RegraTrilho);
+    let casos: [(&str, Muda, usize); 3] = [
+        // O mínimo que a validação do catálogo aceita (largura = (planos − 1) · distância).
+        (
+            "trilho de 22 mm",
+            |t| t.largura = t.distancia_entre_planos,
+            2,
+        ),
+        (
+            "3 planos a 22 mm em 60 mm",
+            |t| {
+                t.planos = 3;
+                t.largura = mm(60.0);
+            },
+            3,
+        ),
+        (
+            "planos a 10 mm com folhas de 18",
+            |t| t.distancia_entre_planos = mm(10.0),
+            2,
+        ),
+    ];
+    for externa in [false, true] {
+        for (nome, muda, folhas) in casos {
+            let mut r = if externa {
+                roupeiro_por_fora()
+            } else {
+                roupeiro()
+            };
+            com_folhas(&mut r, vec![Tamanho::Proporcao(1); folhas]);
+            let g = gerar_com_catalogo(&r, |c| com_trilho(c, muda));
+            let t = texto_das_pendencias(&g);
+            let ctx = format!("{nome}, por fora = {externa}: {t}");
+            assert!(
+                codigos(&g).contains(&CodigoPendencia::MedidaImpossivel),
+                "{ctx}"
+            );
+            assert!(t.contains("não comporta as folhas"), "{ctx}");
+            assert!(!tem(&g, 0, 2, Papel::PortaCorrer, 0), "{ctx}");
+            assert!(do_tipo(&g, TipoFerragem::Trilho).is_empty(), "{ctx}");
+            nao_avancou(&g);
+            // O interior não recua (a prateleira fica no recuo próprio dela, de 20 mm).
+            let prat = chapa(&g, 0, 1, Papel::PrateleiraRegulavel, 0);
+            assert!(perto(caixa(prat)[1].0, 20.0), "{ctx}: {:?}", caixa(prat));
+        }
+    }
+    // O limite exato passa: 2 planos a 22 mm em 40 mm de trilho (22 + 18), por dentro e por fora.
+    for externa in [false, true] {
+        let r = if externa {
+            roupeiro_por_fora()
+        } else {
+            roupeiro()
+        };
+        let g = gerar_com_catalogo(&r, |c| com_trilho(c, |t| t.largura = mm(40.0)));
+        assert!(g.pendencias.is_empty(), "{}", texto_das_pendencias(&g));
+        assert!(tem(&g, 0, 2, Papel::PortaCorrer, 1));
+    }
+}
+
+/// I3: nenhuma frase de pendência (nem de achado da verificação) tem espaços repetidos (a quebra
+/// de linha do código-fonte virava dezenas de espaços no meio da frase).
+#[test]
+fn as_frases_das_pendencias_do_correr_nao_tem_espacos_repetidos() {
+    type Muda = Option<fn(&mut RegraTrilho)>;
+    let mut cenarios: Vec<(&str, Receita, Muda)> = Vec::new();
+    cenarios.push((
+        "porta de abrir vizinha",
+        por_fora_com_porta_vizinha(Sobreposicao::Total),
+        None,
+    ));
+    let mut gav = roupeiro_com_gaveteiro();
+    gav.trechos[0].frentes[0].correr.as_mut().unwrap().montagem = MontagemCorrer::Externa;
+    gav.trechos[0].frentes[0].cobre = vec![3];
+    cenarios.push(("gaveteiro fora do vão", gav, None));
+    cenarios.push((
+        "trilho estreito",
+        roupeiro(),
+        Some(|t| t.largura = mm(22.0)),
+    ));
+    cenarios.push((
+        "trilho estreito por fora",
+        roupeiro_por_fora(),
+        Some(|t| t.distancia_entre_planos = mm(10.0)),
+    ));
+    let mut raso = roupeiro();
+    raso.trechos[0].caixa.profundidade = mm(140.0);
+    cenarios.push(("vão raso", raso, None));
+    let mut baixo = roupeiro_por_fora();
+    baixo.trechos[0].interior.conteudo = Conteudo::Dividido {
+        sentido: Sentido::Horizontal,
+        partes: vec![
+            Parte::nova(
+                Tamanho::Proporcao(1),
+                Vao {
+                    no: 3,
+                    conteudo: Conteudo::Livre(vec![]),
+                },
+            ),
+            Parte::nova(
+                Tamanho::Proporcao(1),
+                Vao {
+                    no: 4,
+                    conteudo: Conteudo::Livre(vec![]),
+                },
+            ),
+        ],
+    };
+    baixo.trechos[0].frentes[0].cobre = vec![3];
+    cenarios.push(("fora do tampo à base", baixo, None));
+    let mut estreita = roupeiro();
+    com_folhas(
+        &mut estreita,
+        vec![Tamanho::Fixo(mm(1750.0)), Tamanho::Proporcao(1)],
+    );
+    cenarios.push(("folha estreita", estreita, None));
+    for (nome, r, muda) in cenarios {
+        let g = gerar_com_catalogo(&r, |c| {
+            if let Some(m) = muda {
+                com_trilho(c, m);
+            }
+        });
+        assert!(!g.pendencias.is_empty(), "{nome}: sem pendência");
+        for p in &g.pendencias {
+            assert!(!p.mensagem.contains("  "), "{nome}: {:?}", p.mensagem);
+        }
+        for a in achados_de(r) {
+            assert!(
+                !a.mensagem.contains("  "),
+                "{nome}: {} {}",
+                a.codigo,
+                a.mensagem
+            );
+        }
+    }
+}
+
+/// N1 (sonda S3): o desconto do comprimento em décimos ímpares sai inteiro (metade de cada lado,
+/// o resto à direita): o comprimento é sempre `largura − desconto`.
+#[test]
+fn comprimento_do_trilho_com_desconto_impar_em_decimos() {
+    for externa in [false, true] {
+        for desconto in [0.1, 0.3, 0.5, 2.0] {
+            let r = if externa {
+                roupeiro_por_fora()
+            } else {
+                roupeiro()
+            };
+            let g = gerar_com_catalogo(&r, |c| {
+                com_trilho(c, |t| t.comprimento_desconto = mm(desconto))
+            });
+            let trilhos = do_tipo(&g, TipoFerragem::Trilho);
+            assert_eq!(trilhos.len(), 2);
+            for t in trilhos {
+                let c = t.ferragem.comprimento_nominal.expect("comprimento").mm();
+                assert!(
+                    perto(c, 1770.0 - desconto),
+                    "externa = {externa}, desconto {desconto}: {c}"
+                );
+            }
+        }
+    }
+}
+
+/// N2 (sonda S5): sem folhas geradas (largura fixa que deixa a outra folha estreita demais, ou
+/// altura que não cobre o desconto do trilho), o resto não muda: por fora o tampo e a base não
+/// avançam e, por dentro, o interior não recua; o móvel sai igual ao da mesma receita sem a
+/// frente, com a pendência.
+#[test]
+fn sem_folhas_geradas_o_tampo_a_base_e_o_interior_ficam_como_sem_a_frente() {
+    let sem = {
+        let mut r = roupeiro();
+        r.trechos[0].frentes.clear();
+        gerar_com_catalogo(&r, |_| {})
+    };
+    for externa in [false, true] {
+        let mut estreita = if externa {
+            roupeiro_por_fora()
+        } else {
+            roupeiro()
+        };
+        com_folhas(
+            &mut estreita,
+            vec![Tamanho::Fixo(mm(1750.0)), Tamanho::Proporcao(1)],
+        );
+        let baixa = if externa {
+            roupeiro_por_fora()
+        } else {
+            roupeiro()
+        };
+        for (nome, r, muda) in [
+            ("folha estreita", estreita, None),
+            (
+                "altura que não cabe",
+                baixa,
+                Some(
+                    (|t: &mut RegraTrilho| t.desconto_altura = mm(3000.0)) as fn(&mut RegraTrilho),
+                ),
+            ),
+        ] {
+            let g = gerar_mantendo_ids(&r, &sem);
+            let g = match muda {
+                None => g,
+                Some(m) => {
+                    let mut cat = catalogo();
+                    let item = cat.itens.get_mut(&id(TRILHO)).unwrap();
+                    if let RegraFuracao::Trilho(t) = &mut item.regra {
+                        m(t);
+                    }
+                    gerar_com_catalogo(&r, |c| *c = cat)
+                }
+            };
+            let ctx = format!("{nome}, por fora = {externa}");
+            assert!(!tem(&g, 0, 2, Papel::PortaCorrer, 0), "{ctx}");
+            assert!(
+                codigos(&g).contains(&CodigoPendencia::MedidaImpossivel),
+                "{ctx}: {}",
+                texto_das_pendencias(&g)
+            );
+            nao_avancou(&g);
+            // Toda chapa e toda ferragem são as de uma receita sem a frente (com os mesmos
+            // identificadores onde a chave existe, as usinagens incluídas).
+            for c in &sem.chapas {
+                let depois = g
+                    .chapas
+                    .iter()
+                    .find(|d| d.chapa.chave() == c.chapa.chave())
+                    .unwrap_or_else(|| panic!("{ctx}: sumiu {:?}", c.chapa.chave()));
+                assert_eq!(c.chapa.usinagens, depois.chapa.usinagens, "{ctx}");
+                assert_eq!(caixa(&c.chapa), caixa(&depois.chapa), "{ctx}");
+            }
+            assert_eq!(sem.chapas.len(), g.chapas.len(), "{ctx}");
+            assert_eq!(sem.ferragens.len(), g.ferragens.len(), "{ctx}");
+        }
+    }
+}
+
+/// Sonda S2 da revisão: com largura ímpar em décimos e 3 folhas, as larguras e os começos são
+/// múltiplos de 0,1 mm, a sobreposição é exatamente a do padrão e a última folha termina na
+/// folga, por dentro e por fora.
+#[test]
+fn larguras_das_folhas_em_multiplos_de_decimo_e_a_ultima_termina_na_folga() {
+    for externa in [false, true] {
+        let mut r = if externa {
+            roupeiro_por_fora()
+        } else {
+            roupeiro()
+        };
+        r.trechos[0].caixa.largura = mm(1801.3);
+        com_folhas(&mut r, vec![Tamanho::Proporcao(1); 3]);
+        let g = gerar_com_catalogo(&r, |_| {});
+        let f: Vec<_> = (0..3).map(|i| folha(&g, i)).collect();
+        for c in &f {
+            for v in [c[0].1 - c[0].0, c[0].0] {
+                assert!(((v * 10.0).round() - v * 10.0).abs() < 1e-6, "{v}");
+            }
+        }
+        for i in 1..3 {
+            assert!(perto(f[i - 1][0].1 - f[i][0].0, 20.0), "sobreposição");
+        }
+        let fim = if externa {
+            1801.3 - 2.0
+        } else {
+            1801.3 - 15.0 - 2.0
+        };
+        assert!(perto(f[2][0].1, fim), "fim {}", f[2][0].1);
+    }
+}
+
+// ---------- propriedade: portas de correr sem pendência não dão erro nem colisão (N10) ----------
+
+mod propriedade {
+    use super::*;
+    use proptest::prelude::*;
+
+    proptest! {
+        #![proptest_config(ProptestConfig { cases: 400, ..ProptestConfig::default() })]
+
+        /// O gerador do conjunto (`sem_pendencia_sem_erro`) não gera frentes de correr; este sim,
+        /// por dentro e por fora, com 2 a 6 folhas, 2 a 4 planos, medidas de trilho variadas
+        /// (inclusive as que não cabem), frente de correr só na esquerda com uma frente vizinha
+        /// de cada tipo e sobreposição, e gaveteiro. Se o motor não relata pendência, a
+        /// verificação não acha **nenhum erro nem colisão** (`CH016`): é o que teria achado a
+        /// colisão do tampo avançado e a folha fora da faixa do trilho.
+        #[test]
+        fn correr_sem_pendencia_nao_da_erro_nem_colisao(
+            externa in any::<bool>(),
+            folhas in 2usize..=6,
+            planos in 2u8..=4,
+            distancia in 150u32..300,
+            extra in 0u32..400,
+            recuo in 0u32..300,
+            desconto in 0u32..40,
+            so_na_esquerda in any::<bool>(),
+            vizinha in 0u8..5,
+            gaveteiro in any::<bool>(),
+        ) {
+            let mut r = if externa { roupeiro_por_fora() } else { roupeiro() };
+            com_folhas(&mut r, vec![Tamanho::Proporcao(1); folhas]);
+            if gaveteiro {
+                r.trechos[0].interior = roupeiro_com_gaveteiro().trechos[0].interior.clone();
+            }
+            if so_na_esquerda {
+                r.trechos[0].frentes[0].cobre = vec![3];
+                let sob = [Sobreposicao::Total, Sobreposicao::Meia, Sobreposicao::Embutida];
+                let vizinha = match vizinha {
+                    0 => None,
+                    1..=3 => Some(porta_de_abrir(6, vec![4], sob[usize::from(vizinha) - 1])),
+                    _ => Some(Frente {
+                        tipo: TipoFrente::Fixa,
+                        dobradica: None,
+                        ..porta_de_abrir(6, vec![4], Sobreposicao::Total)
+                    }),
+                };
+                if let Some(f) = vizinha {
+                    r.trechos[0].frentes.push(f);
+                    r.proximo_no = 7;
+                }
+            }
+            let mut p = projeto_com(Some(r));
+            com_trilho_do_projeto(&mut p, |t| {
+                t.planos = planos;
+                t.distancia_entre_planos = Medida::de_decimos(i32::try_from(distancia).unwrap());
+                t.largura = Medida::de_decimos(
+                    i32::try_from(distancia * (u32::from(planos) - 1) + extra).unwrap(),
+                );
+                t.recuo_frontal = Medida::de_decimos(i32::try_from(recuo).unwrap());
+                t.comprimento_desconto = Medida::de_decimos(i32::try_from(desconto).unwrap());
+            });
+            let (res, _) =
+                recalcular_movel(&mut p, id(MOVEL), &mut IdsSequenciais::novo(INICIO_IDS))
+                    .expect("recalcular");
+            if res.pendencias.is_empty() {
+                let achados = verificar(&p);
+                prop_assert!(
+                    !achados
+                        .iter()
+                        .any(|a| a.nivel == Nivel::Erro || a.codigo.to_string() == "CH016"),
+                    "{}",
+                    texto(&achados)
+                );
+            }
+        }
     }
 }

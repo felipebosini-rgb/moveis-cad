@@ -85,6 +85,12 @@ pub(crate) struct Construcao<'a> {
     /// Quanto o tampo (inteiro) e a base do trecho avançam para a frente (Y negativo) para
     /// receber o trilho das portas de correr por fora (zero sem elas).
     pub avanco_frontal: Medida,
+    /// Frentes de correr cujo recuo do interior e avanço do tampo e da base **não valem**
+    /// (a segunda passada de [`construir_trecho`], porque as folhas não saíram na primeira).
+    pub sem_efeito: BTreeSet<u32>,
+    /// Frentes de correr aceitas cujas folhas não foram geradas (folha estreita demais, altura
+    /// que não cabe).
+    pub correr_sem_folhas: BTreeSet<u32>,
 }
 
 pub(crate) fn espessura(
@@ -367,6 +373,10 @@ pub(crate) struct Montagem {
     pub pendencias: Vec<Pendencia>,
 }
 
+/// Constrói o trecho. Frente de correr cujas folhas não saem (largura ou altura que não cabe)
+/// não pode deixar rastro: o recuo do interior e o avanço do tampo e da base só se sabem
+/// desnecessários depois de calculados os vãos, então, nesse caso, o trecho é construído de
+/// novo com esse recuo e esse avanço desligados (as pendências saem as da segunda construção).
 fn construir_trecho<'a>(
     movel: Id<Movel>,
     receita: &'a Receita,
@@ -374,6 +384,39 @@ fn construir_trecho<'a>(
     indice: usize,
     deslocamento_x: Medida,
     catalogo: &'a dyn Catalogo,
+) -> Result<Construcao<'a>, ErroGeracao> {
+    let primeira = construir_trecho_sem(
+        movel,
+        receita,
+        trecho,
+        indice,
+        deslocamento_x,
+        catalogo,
+        BTreeSet::new(),
+    )?;
+    if primeira.correr_sem_folhas.is_empty() {
+        return Ok(primeira);
+    }
+    let sem_efeito = primeira.correr_sem_folhas.clone();
+    construir_trecho_sem(
+        movel,
+        receita,
+        trecho,
+        indice,
+        deslocamento_x,
+        catalogo,
+        sem_efeito,
+    )
+}
+
+fn construir_trecho_sem<'a>(
+    movel: Id<Movel>,
+    receita: &'a Receita,
+    trecho: &'a Trecho,
+    indice: usize,
+    deslocamento_x: Medida,
+    catalogo: &'a dyn Catalogo,
+    sem_efeito: BTreeSet<u32>,
 ) -> Result<Construcao<'a>, ErroGeracao> {
     let m = Medidas::de(receita, trecho, catalogo)?;
     let lista_conflitos = conflitos::conflitos_do_trecho(trecho);
@@ -428,6 +471,8 @@ fn construir_trecho<'a>(
         correr: BTreeMap::new(),
         recuos: BTreeMap::new(),
         avanco_frontal: Medida::ZERO,
+        sem_efeito,
+        correr_sem_folhas: BTreeSet::new(),
     };
     for conflito in lista_conflitos {
         c.pendencia(

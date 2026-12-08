@@ -649,7 +649,9 @@ impl Sessao {
         &self.arquivos
     }
 
-    /// A cena **da vista**, para desenhar e para os cliques (refeita só quando o projeto muda).
+    /// A cena **da vista**, para desenhar e para os cliques (refeita quando o projeto muda ou
+    /// quando muda o estado de vista das portas de correr). A imagem e o render também saem dela,
+    /// como a vista está.
     ///
     /// Com a edição do móvel aberta é a cena **isolada** daquele móvel
     /// ([`CenaVista::so_do_movel`]): a vista 3D, o clique, a caixa de seleção, o enquadramento, a

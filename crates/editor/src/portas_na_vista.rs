@@ -34,7 +34,7 @@ pub struct FolhaNaVista {
     /// Os extremos em X.
     pub min_x: f64,
     pub max_x: f64,
-    /// O plano em que ela corre, em décimos de mm no Y mínimo (folhas do mesmo plano têm a
+    /// O plano em que ela corre: o Y mínimo arredondado para o mm (folhas do mesmo plano têm a
     /// mesma chave).
     pub plano: i64,
 }
@@ -126,7 +126,8 @@ pub fn aplicar(
                 grupo,
                 min_x: o.caixa.min[0],
                 max_x: o.caixa.max[0],
-                plano: (o.caixa.min[1] * 10.0).round() as i64,
+                // Planos distam pelo menos a espessura da folha (mm inteiros bastam).
+                plano: o.caixa.min[1].round() as i64,
             })
         })
         .collect();

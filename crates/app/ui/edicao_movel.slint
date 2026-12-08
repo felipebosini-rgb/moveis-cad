@@ -146,15 +146,13 @@ export component TelaElevacao inherits Rectangle {
                 texto: root.texto-frentes;
                 clicado => { root.alternar-frentes(); }
             }
-            Botao {
+            if root.tem-correr: Botao {
                 altura: 36px;
-                visible: root.tem-correr;
                 texto: root.texto-correr;
                 clicado => { root.alternar-correr(); }
             }
-            Botao {
+            if root.tem-correr: Botao {
                 altura: 36px;
-                visible: root.tem-correr;
                 texto: root.texto-ocultar-correr;
                 clicado => { root.alternar-ocultar-correr(); }
             }

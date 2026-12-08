@@ -22,6 +22,7 @@ mod arquivo_ui;
 mod carimbo_disco;
 mod catalogo_ui;
 mod configuracao_disco;
+mod correr_ui;
 mod edicao_movel_ui;
 mod exportacao_ui;
 mod formato;
@@ -140,6 +141,7 @@ struct Estado {
     painel_peca: peca_ui::EstadoDaPeca,
     /// O painel "Gaveteiro" (medidas de construção das gavetas e a prévia 3D).
     gaveteiro: gaveteiro_ui::EstadoDoGaveteiro,
+    correr: correr_ui::EstadoDoCorrer,
     /// O diálogo "Inserir móvel".
     insercao: inserir_ui::EstadoDeInsercao,
     /// A exportação de imagem (o dispositivo do Slint e a thread de exportação).
@@ -442,6 +444,7 @@ fn sincronizar(app: &Janela, e: &mut Estado) {
     movel_ui::espelhar(app, e);
     peca_ui::espelhar(app, e);
     gaveteiro_ui::espelhar(app, e);
+    correr_ui::espelhar(app, e);
     arquivo_ui::espelhar(app, e);
 }
 
@@ -1083,6 +1086,7 @@ fn main() {
         painel_movel: movel_ui::EstadoDoPainel::default(),
         painel_peca: peca_ui::EstadoDaPeca::default(),
         gaveteiro: gaveteiro_ui::EstadoDoGaveteiro::default(),
+        correr: correr_ui::EstadoDoCorrer::default(),
         insercao: inserir_ui::EstadoDeInsercao::default(),
         imagem: imagem_ui::EstadoDaImagem::default(),
         niveis: niveis_ui::EstadoDosNiveis::default(),
@@ -1192,6 +1196,7 @@ fn main() {
     movel_ui::ligar(&ctx);
     peca_ui::ligar(&ctx);
     gaveteiro_ui::ligar(&ctx);
+    correr_ui::ligar(&ctx);
     inserir_ui::ligar(&ctx);
     imagem_ui::ligar(&ctx);
     ligar!(on_ponteiro, |app,
@@ -1749,7 +1754,8 @@ fn main() {
     // primeiro da obra com porta, ou insere o de partida), além disso escolhe uma chapa, além
     // disso oculta as frentes (capturas sob Xvfb). `gaveteiro`, `gaveteiro_ajustado`,
     // `gaveteiro_sem_frentes` e `gaveteiro_peca` entram na edição do móvel com gaveteiro (ou inserem um balcão
-    // gaveteiro) e abrem o painel do gaveteiro.
+    // gaveteiro) e abrem o painel do gaveteiro. `correr` entra na edição do móvel com porta de
+    // correr (ou insere o roupeiro de correr) e seleciona as folhas: abre o painel das portas.
     #[cfg(debug_assertions)]
     if let Ok(modo) = std::env::var("AXIORDOS_TESTE_EDITAR_MOVEL") {
         let mut e = estado.borrow_mut();
@@ -1829,8 +1835,12 @@ fn depois_da_planta(app: &Janela, e: &mut Estado) {
 fn gancho_editar_movel(e: &mut Estado, modo: &str) {
     // Os modos `gaveteiro*` procuram o móvel com gaveteiro (frente de gaveta) em vez do com porta.
     let de_gaveteiro = modo.starts_with("gaveteiro");
+    // O modo `correr` procura o móvel com folha de correr (ou insere o roupeiro de correr).
+    let de_correr = modo == "correr";
     let papel_procurado = |p: &modelo::Papel| {
-        if de_gaveteiro {
+        if de_correr {
+            matches!(p, modelo::Papel::PortaCorrer)
+        } else if de_gaveteiro {
             matches!(p, modelo::Papel::FrenteGaveta)
         } else {
             matches!(p, modelo::Papel::Porta)
@@ -1857,10 +1867,17 @@ fn gancho_editar_movel(e: &mut Estado, modo: &str) {
         }
     } else {
         e.insercao.abrir(e.catalogo.catalogo());
-        if de_gaveteiro
+        let partida = if de_correr {
+            Some(editor::PontoDePartida::RoupeiroDeCorrer)
+        } else if de_gaveteiro {
+            Some(editor::PontoDePartida::Gaveteiro)
+        } else {
+            None
+        };
+        if let Some(partida) = partida
             && let Some(i) = editor::PontoDePartida::TODOS
                 .iter()
-                .position(|p| *p == editor::PontoDePartida::Gaveteiro)
+                .position(|p| *p == partida)
         {
             e.insercao.escolher_partida(i);
         }
@@ -1882,6 +1899,20 @@ fn gancho_editar_movel(e: &mut Estado, modo: &str) {
     }
     if de_gaveteiro {
         gancho_do_gaveteiro(e, modo);
+    }
+    if de_correr && let Some(edicao) = e.projeto.sessao.edicao_do_movel() {
+        // As folhas da primeira frente de correr ficam selecionadas: abre o painel das portas.
+        let movel = edicao.movel();
+        let frente = e
+            .projeto
+            .sessao
+            .projeto()
+            .chapas_do_movel(movel)
+            .find_map(|(_, c)| c.chave().filter(|k| k.papel == modelo::Papel::PortaCorrer))
+            .map(|k| k.no);
+        if let Some(c) = frente.and_then(|f| e.projeto.sessao.correr_da_frente(movel, f)) {
+            e.projeto.sessao.selecionar_folhas_da_correr(c);
+        }
     }
     if matches!(modo, "selecionar" | "sem_frentes")
         && let Some(edicao) = e.projeto.sessao.edicao_do_movel()

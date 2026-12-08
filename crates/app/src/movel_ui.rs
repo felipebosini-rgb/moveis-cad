@@ -79,6 +79,11 @@ pub enum Acao {
     AbrirGaveteiro {
         item: u32,
     },
+    /// Abre o painel "Portas de correr" da frente de nó `no`: seleciona as folhas dela (o painel
+    /// aparece quando a seleção são folhas; o botão não muda o projeto).
+    AbrirCorrer {
+        no: u32,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -211,6 +216,7 @@ fn nome_do_tipo(t: TipoFrente) -> &'static str {
         } => "Porta dir.",
         TipoFrente::ParDePortas => "Par de portas",
         TipoFrente::Basculante => "Basculante",
+        TipoFrente::Correr => "Correr",
         TipoFrente::Fixa => "Fixa",
         TipoFrente::Aberto => "Aberto",
     }
@@ -688,14 +694,21 @@ fn linhas_do_vao(c: &mut Construtor, v: &LinhaDeVao, coberto: bool) -> Vec<Linha
 }
 
 fn linhas_da_frente(c: &mut Construtor, f: &LinhaDeFrente) -> Vec<LinhaDoPainel> {
-    let titulo = format!("Frente {}: {}", f.no, nome_do_tipo(f.tipo));
+    let titulo = match f.folhas {
+        Some(n) => format!("Frente {}: Correr, {n} folhas", f.no),
+        None => format!("Frente {}: {}", f.no, nome_do_tipo(f.tipo)),
+    };
     let vaos = f
         .cobre
         .iter()
         .map(u32::to_string)
         .collect::<Vec<_>>()
         .join(", ");
-    let detalhe = format!("cobre o vão {vaos}");
+    let detalhe = if f.folhas.is_some() {
+        format!("cobre o vão {vaos}; \"Portas…\" ou um clique numa folha abre o painel das portas")
+    } else {
+        format!("cobre o vão {vaos}")
+    };
     let tipos = [
         TipoFrente::Porta {
             lado: LadoPorta::Esquerda,
@@ -705,6 +718,7 @@ fn linhas_da_frente(c: &mut Construtor, f: &LinhaDeFrente) -> Vec<LinhaDoPainel>
         },
         TipoFrente::ParDePortas,
         TipoFrente::Basculante,
+        TipoFrente::Correr,
         TipoFrente::Fixa,
         TipoFrente::Aberto,
     ];
@@ -722,25 +736,32 @@ fn linhas_da_frente(c: &mut Construtor, f: &LinhaDeFrente) -> Vec<LinhaDoPainel>
         })
         .collect();
     let mut linhas = Construtor::linhas(&titulo, &detalhe, 0, b);
-    let b: Vec<BotaoTela> = [
-        Sobreposicao::Total,
-        Sobreposicao::Meia,
-        Sobreposicao::Embutida,
-    ]
-    .into_iter()
-    .map(|s| {
-        c.botao(
-            nome_da_sobreposicao(s),
-            s == f.sobreposicao,
-            Acao::Editar(EdicaoDoMovel::Frente {
-                no: f.no,
-                alteracao: AlteracaoDeFrente::Sobreposicao(s),
-            }),
-        )
-    })
-    .collect();
-    linhas.extend(Construtor::linhas("Sobreposição", "", 0, b));
+    // A folha de correr não tem sobreposição sobre a caixa (a das folhas entre si vem do padrão
+    // construtivo): a linha só vale para as outras frentes.
+    if f.tipo != TipoFrente::Correr {
+        let b: Vec<BotaoTela> = [
+            Sobreposicao::Total,
+            Sobreposicao::Meia,
+            Sobreposicao::Embutida,
+        ]
+        .into_iter()
+        .map(|s| {
+            c.botao(
+                nome_da_sobreposicao(s),
+                s == f.sobreposicao,
+                Acao::Editar(EdicaoDoMovel::Frente {
+                    no: f.no,
+                    alteracao: AlteracaoDeFrente::Sobreposicao(s),
+                }),
+            )
+        })
+        .collect();
+        linhas.extend(Construtor::linhas("Sobreposição", "", 0, b));
+    }
     let mut b = Vec::new();
+    if f.folhas.is_some() {
+        b.push(c.botao("Portas…", false, Acao::AbrirCorrer { no: f.no }));
+    }
     if eh_porta(f.tipo) && f.dobradica.is_none() {
         b.push(c.botao("Pôr dobradiça", false, Acao::DobradicaNaFrente { no: f.no }));
     }
@@ -867,7 +888,7 @@ fn executar_e_deixar_copias(
         | Acao::PrateleiraFixa { .. }
         | Acao::AlturaFrenteGaveta { .. } => return Err("Informe o valor no campo.".into()),
         // Abrir o painel não muda o projeto: quem trata é o `ligar` (precisa do estado da janela).
-        Acao::AbrirGaveteiro { .. } => return Ok(Vec::new()),
+        Acao::AbrirGaveteiro { .. } | Acao::AbrirCorrer { .. } => return Ok(Vec::new()),
         Acao::PortaNoVao { no } => {
             let dobradica = ferragem(sessao, catalogo, "dobradiça", e_dobradica).ok();
             let puxador = ferragem(sessao, catalogo, "puxador", e_puxador).ok();
@@ -1249,6 +1270,18 @@ pub fn ligar(ctx: &Ctx) {
                         .abrir(editor::GaveteiroRef { movel, item }, da_selecao);
                     return Ok(Vec::new());
                 }
+                if let Acao::AbrirCorrer { no } = acao {
+                    let aberto = e
+                        .projeto
+                        .sessao
+                        .correr_da_frente(movel, no)
+                        .is_some_and(|c| e.projeto.sessao.selecionar_folhas_da_correr(c));
+                    return if aberto {
+                        Ok(Vec::new())
+                    } else {
+                        Err("Essa frente não gerou folhas para abrir o painel.".to_owned())
+                    };
+                }
                 executar(&mut e.projeto.sessao, e.catalogo.catalogo(), movel, &acao)
             });
         });
@@ -1374,6 +1407,8 @@ mod testes {
                 item("PUX-128", RegraFuracao::puxador()),
                 item("COR-45", RegraFuracao::corredica_telescopica()),
                 item("PIS-80", RegraFuracao::pistao()),
+                item("TRILHO", RegraFuracao::trilho()),
+                item("ROLDANA", RegraFuracao::sem_usinagem()),
             ],
             ..CatalogoDaEmpresa::default()
         }
@@ -1397,8 +1432,8 @@ mod testes {
             puxador: Some("PUX-128".into()),
             pistao: Some("PIS-80".into()),
             corredica: Some("COR-45".into()),
-            trilho: None,
-            roldanas: None,
+            trilho: Some("TRILHO".into()),
+            roldanas: Some("ROLDANA".into()),
         }
     }
 
@@ -1941,6 +1976,60 @@ mod testes {
         clicar(&mut s, &c, m, &p, botao(&p, "VÃOS", &titulo, "Juntar"));
         assert_eq!(s.parametros_do_movel(m).unwrap().vaos.len(), 1);
         s.projeto().validar().unwrap();
+    }
+
+    #[test]
+    fn roupeiro_de_correr_mostra_a_frente_de_correr_e_o_botao_troca_o_tipo() {
+        let c = catalogo();
+        let mut s = Sessao::nova();
+        let mut pedido = pedido();
+        pedido.partida = PontoDePartida::RoupeiroDeCorrer;
+        let m = s.inserir_movel_de_partida(&pedido, &c).unwrap();
+        let no = s.parametros_do_movel(m).unwrap().frentes[0].no;
+        let p = montar(&s, &c, m).unwrap();
+        let titulo = format!("Frente {no}: Correr, 2 folhas");
+        assert!(botao(&p, "FRENTES", &titulo, "Correr").ativo);
+        assert!(!botao(&p, "FRENTES", &titulo, "Fixa").ativo);
+        // Trocar para fixa tira as folhas; voltar a Correr põe as iniciais (2 folhas).
+        clicar(&mut s, &c, m, &p, botao(&p, "FRENTES", &titulo, "Fixa"));
+        let p = montar(&s, &c, m).unwrap();
+        let sem = format!("Frente {no}: Fixa");
+        assert!(!botao(&p, "FRENTES", &sem, "Correr").ativo);
+        // Sem folhas, nada de "Portas…" nem de sobreposição sobre a caixa só para o correr.
+        assert!(
+            !p.secoes
+                .iter()
+                .flat_map(|s| &s.linhas)
+                .any(|l| l.botoes.iter().any(|b| b.texto == "Portas…"))
+        );
+    }
+
+    #[test]
+    fn a_frente_de_correr_tem_o_botao_que_abre_o_painel_das_portas() {
+        let c = catalogo();
+        let mut s = Sessao::nova();
+        let mut pedido = pedido();
+        pedido.partida = PontoDePartida::RoupeiroDeCorrer;
+        let m = s.inserir_movel_de_partida(&pedido, &c).unwrap();
+        let no = s.parametros_do_movel(m).unwrap().frentes[0].no;
+        let p = montar(&s, &c, m).unwrap();
+        let titulo = format!("Frente {no}: Correr, 2 folhas");
+        let b = botao(&p, "FRENTES", &titulo, "Portas…");
+        assert_eq!(p.acoes[b.acao], Acao::AbrirCorrer { no });
+        // A sobreposição sobre a caixa não vale para a folha de correr.
+        assert!(
+            !p.secoes
+                .iter()
+                .flat_map(|s| &s.linhas)
+                .any(|l| l.titulo == "Sobreposição")
+        );
+        // Abrir não muda o projeto: executar não faz nada, a janela seleciona as folhas.
+        let antes = s.projeto().clone();
+        assert_eq!(executar(&mut s, &c, m, &p.acoes[b.acao]), Ok(Vec::new()));
+        assert_eq!(*s.projeto(), antes);
+        let c = s.correr_da_frente(m, no).expect("a frente de correr");
+        assert!(s.selecionar_folhas_da_correr(c));
+        assert_eq!(s.correr_da_selecao(), Some(c));
     }
 
     #[test]

@@ -3,11 +3,13 @@
 
 use catalogo::CatalogoDaEmpresa;
 use editor::{
-    CorrerRef, EdicaoDoMovel, ErroEdicao, ModoSelecao, PedidoDeInsercao, PontoDePartida, Sessao,
+    AlteracaoDeFrente, CorrerRef, EdicaoDoMovel, ErroEdicao, ModoSelecao, PedidoDeInsercao,
+    PontoDePartida, Sessao,
 };
 use modelo::{
-    Chave, FolhasDeCorrer, Id, ItemFerragem, Material, Medida, MontagemCorrer, Movel, Papel,
-    RegraFuracao, Tamanho, TipoFrente, TipoMaterial,
+    Chave, Conteudo, FolhasDeCorrer, Frente, Id, ItemFerragem, LadoPorta, Material, Medida,
+    MontagemCorrer, Movel, Papel, Parte, RegraFuracao, Sentido, Sobreposicao, Tamanho, TipoFrente,
+    TipoMaterial, Vao,
 };
 
 fn chapa(codigo: &str, nome: &str, espessura_mm: i32) -> Material {
@@ -689,4 +691,208 @@ fn trocar_a_montagem_exige_a_frente() {
         s.trocar_montagem(fantasma, MontagemCorrer::Externa),
         Err(ErroEdicao::FrenteInexistente(99))
     ));
+}
+
+/// Uma porta de abrir `Total` com a dobradiça dada.
+fn porta_total(no: u32, cobre: Vec<u32>, dobradica: Id<ItemFerragem>) -> Frente {
+    Frente {
+        no,
+        cobre,
+        tipo: TipoFrente::Porta {
+            lado: LadoPorta::Esquerda,
+        },
+        sobreposicao: Sobreposicao::Total,
+        dobradica: Some(dobradica),
+        puxador: None,
+        pistao: None,
+        correr: None,
+    }
+}
+
+/// A coluna da direita (vão 4) dividida em cima (vão 7) e embaixo (vão 8).
+fn dividir_a_direita(movel: &mut Movel) {
+    let r = movel.receita.as_mut().unwrap();
+    let vazio = |no| Vao {
+        no,
+        conteudo: Conteudo::Livre(vec![]),
+    };
+    if let Conteudo::Dividido { partes, .. } = &mut r.trechos[0].interior.conteudo {
+        partes[1].vao.conteudo = Conteudo::Dividido {
+            sentido: Sentido::Horizontal,
+            partes: vec![
+                Parte::nova(Tamanho::Proporcao(1), vazio(7)),
+                Parte::nova(Tamanho::Proporcao(1), vazio(8)),
+            ],
+        };
+    }
+}
+
+/// Sessão com a frente de correr por fora só na coluna da esquerda (vão 3) e uma porta de abrir
+/// `Total` em cada metade da coluna da direita (nós 6 e 9): o estado em que a pendência "bate
+/// neles" lista duas frentes (o editor não leva até ele por edições, só um arquivo ou o padrão do
+/// móvel; ver `trocar_o_tipo_com_montagem_padrao_por_fora_deixa_duas_portas_batendo`).
+fn por_fora_com_duas_portas_batendo() -> (Sessao, Id<Movel>, CorrerRef) {
+    let mut s = Sessao::nova();
+    let m = s.inserir_movel_de_partida(&pedido(), &catalogo()).unwrap();
+    let dobradica = catalogo_item(&mut s, "DOB-35");
+    let mut p = s.projeto().clone();
+    p.transacao("duas portas", |tx| {
+        tx.alterar(m, |mv: &mut Movel| {
+            dividir_a_direita(mv);
+            let r = mv.receita.as_mut().unwrap();
+            let t = &mut r.trechos[0];
+            t.frentes[0].cobre = vec![3];
+            t.frentes[0].correr.as_mut().unwrap().montagem = MontagemCorrer::Externa;
+            t.frentes.push(porta_total(6, vec![7], dobradica));
+            t.frentes.push(porta_total(9, vec![8], dobradica));
+            r.proximo_no = 10;
+        })
+        .map(drop)
+    })
+    .unwrap();
+    (
+        Sessao::com_projeto(p),
+        m,
+        CorrerRef {
+            movel: m,
+            frente: 2,
+        },
+    )
+}
+
+fn avisos(s: &mut Sessao, c: CorrerRef) -> Vec<String> {
+    s.painel_das_portas_de_correr(c).unwrap().avisos
+}
+
+/// I2-novo (sondas E3 e E6): com duas portas batendo no tampo avançado, deixar uma delas embutida
+/// ou tirá-la é melhora, e não pendência nova: a edição é aceita e sobra só a pendência da outra;
+/// corrigir as duas deixa as folhas saírem.
+#[test]
+fn consertar_uma_de_duas_portas_que_batem_no_tampo_avancado_e_aceito() {
+    let (mut s, _, c) = por_fora_com_duas_portas_batendo();
+    let a = avisos(&mut s, c);
+    assert_eq!(a.len(), 2, "{a:?}");
+    assert!(a.iter().any(|x| x.contains("a frente do nó 6 bate neles")));
+    assert!(a.iter().any(|x| x.contains("a frente do nó 9 bate neles")));
+
+    // Deixar a frente 9 embutida, depois a 6.
+    let (mut s, m, c) = por_fora_com_duas_portas_batendo();
+    s.editar_movel(
+        m,
+        EdicaoDoMovel::Frente {
+            no: 9,
+            alteracao: AlteracaoDeFrente::Sobreposicao(Sobreposicao::Embutida),
+        },
+    )
+    .expect("embutir uma das duas conserta metade");
+    let a = avisos(&mut s, c);
+    assert_eq!(a.len(), 1, "{a:?}");
+    assert!(a[0].contains("a frente do nó 6 bate neles"), "{a:?}");
+    assert_eq!(folhas_geradas(&s, m), 0);
+    s.editar_movel(
+        m,
+        EdicaoDoMovel::Frente {
+            no: 6,
+            alteracao: AlteracaoDeFrente::Sobreposicao(Sobreposicao::Embutida),
+        },
+    )
+    .expect("embutir a outra");
+    assert!(avisos(&mut s, c).is_empty());
+    assert_eq!(folhas_geradas(&s, m), 2);
+    assert_eq!(y_da_peca(&s, m, Papel::Tampo), (-45.0, 560.0));
+
+    // Tirar a frente 9.
+    let (mut s, m, c) = por_fora_com_duas_portas_batendo();
+    s.editar_movel(m, EdicaoDoMovel::RemoverFrente { no: 9 })
+        .expect("tirar uma das duas conserta metade");
+    let a = avisos(&mut s, c);
+    assert_eq!(a.len(), 1, "{a:?}");
+    assert!(a[0].contains("a frente do nó 6 bate neles"), "{a:?}");
+}
+
+/// I2-novo (sonda E6): o estado das duas portas batendo nasce pela tela: o padrão do móvel
+/// com montagem por fora, a porta da coluna 3 trocada para correr (o aviso fica, porque a frente
+/// nasceu com a edição). Depois, embutir uma das portas é aceito, e trocar para por dentro
+/// resolve de vez.
+#[test]
+fn trocar_o_tipo_com_montagem_padrao_por_fora_deixa_duas_portas_batendo() {
+    let mut s = Sessao::nova();
+    let m = s.inserir_movel_de_partida(&pedido(), &catalogo()).unwrap();
+    let dobradica = catalogo_item(&mut s, "DOB-35");
+    let mut p = s.projeto().clone();
+    p.transacao("estado", |tx| {
+        tx.alterar(m, |mv: &mut Movel| {
+            dividir_a_direita(mv);
+            let r = mv.receita.as_mut().unwrap();
+            r.padrao.correr.montagem_padrao = MontagemCorrer::Externa;
+            let t = &mut r.trechos[0];
+            t.frentes.clear();
+            t.frentes.push(porta_total(2, vec![3], dobradica));
+            t.frentes.push(porta_total(6, vec![7], dobradica));
+            t.frentes.push(porta_total(9, vec![8], dobradica));
+            r.proximo_no = 10;
+        })
+        .map(drop)
+    })
+    .unwrap();
+    let mut s = Sessao::com_projeto(p);
+    s.editar_movel(
+        m,
+        EdicaoDoMovel::Frente {
+            no: 2,
+            alteracao: AlteracaoDeFrente::Tipo(TipoFrente::Correr),
+        },
+    )
+    .expect("a frente que nasce de correr fica só com aviso");
+    let c = CorrerRef {
+        movel: m,
+        frente: 2,
+    };
+    assert_eq!(avisos(&mut s, c).len(), 2, "{:?}", avisos(&mut s, c));
+    s.editar_movel(
+        m,
+        EdicaoDoMovel::Frente {
+            no: 9,
+            alteracao: AlteracaoDeFrente::Sobreposicao(Sobreposicao::Embutida),
+        },
+    )
+    .expect("embutir uma das duas");
+    assert_eq!(avisos(&mut s, c).len(), 1);
+    let r = s.trocar_montagem(c, MontagemCorrer::Interna).unwrap();
+    assert!(r.mudou);
+    assert!(avisos(&mut s, c).is_empty());
+    assert_eq!(folhas_geradas(&s, m), 2);
+}
+
+/// I1-novo (sonda E5): com as duas frentes de correr por fora, lado a lado, o gaveteiro no vão de
+/// uma delas é aceito (as frentes de gaveta ficam embutidas pela frente dele) e nada fica com aviso.
+#[test]
+fn gaveteiro_no_vao_de_uma_de_duas_portas_por_fora_e_aceito() {
+    let mut s = Sessao::nova();
+    let m = s.inserir_movel_de_partida(&pedido(), &catalogo()).unwrap();
+    let mut p = s.projeto().clone();
+    p.transacao("duas por fora", |tx| {
+        tx.alterar(m, |mv: &mut Movel| {
+            let r = mv.receita.as_mut().unwrap();
+            let t = &mut r.trechos[0];
+            t.frentes[0].cobre = vec![3];
+            t.frentes[0].correr.as_mut().unwrap().montagem = MontagemCorrer::Externa;
+            let mut f2 = t.frentes[0].clone();
+            f2.no = 6;
+            f2.cobre = vec![4];
+            t.frentes.push(f2);
+            r.proximo_no = 7;
+        })
+        .map(drop)
+    })
+    .unwrap();
+    let mut s = Sessao::com_projeto(p);
+    gaveteiro_no_vao_4(&mut s, m).expect("o gaveteiro no vão da frente 6");
+    assert_eq!(folhas_geradas(&s, m), 4);
+    assert_eq!(y_da_peca(&s, m, Papel::FrenteGaveta), (0.0, 18.0));
+    assert_eq!(y_da_peca(&s, m, Papel::Tampo), (-45.0, 560.0));
+    for frente in [2, 6] {
+        let a = avisos(&mut s, CorrerRef { movel: m, frente });
+        assert!(a.is_empty(), "frente {frente}: {a:?}");
+    }
 }

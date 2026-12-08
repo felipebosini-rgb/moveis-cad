@@ -1216,18 +1216,26 @@ fn cego_aberto_cego_no_l_e_no_u_e_o_desfazer_volta_as_chapas_bit_a_bit() {
 }
 
 #[test]
-fn balcao_em_l_cego_para_aberto_pede_o_vao_do_canto_vazio() {
-    // O balcão continua cego de fábrica, mas o painel pode pôr o canto aberto: o vão de B junto
-    // do canto tem itens, então o motor pede que se esvazie (seção 3.3 a do motor).
+fn balcao_em_l_cego_para_aberto_sai_fechado_com_pendencia_e_sem_erro() {
+    // O balcão continua cego de fábrica, mas o painel pode pôr o canto aberto. O tampo dele são
+    // travessas, e com elas o canto aberto não vale (a travessa de trás ficaria solta no canto):
+    // o motor pede o canto fechado, com a pendência, e a verificação não acusa erro (antes, dava
+    // CH020 e travava a exportação; F2c-1, revisão D1).
     let (mut s, m, _c) = l_inserido();
     pousar_canto(&mut s, m, TipoDeCanto::Aberto);
     let pendencias = pendencias_do_motor(&mut s, m);
     assert!(
         pendencias
             .iter()
-            .any(|p| p.contains("o vão de B junto do canto aberto tem itens")),
+            .any(|p| p
+                .contains("canto aberto entre A e B: o trecho B tem travessas no lugar do tampo")),
         "{pendencias:?}"
     );
+    let erros: Vec<_> = achados_de(&s, m)
+        .into_iter()
+        .filter(|a| a.nivel == chapas::verificacao::Nivel::Erro)
+        .collect();
+    assert!(erros.is_empty(), "{erros:#?}");
     // Cego de volta: sem pendência do canto.
     pousar_canto(&mut s, m, TipoDeCanto::Cego);
     let pendencias = pendencias_do_motor(&mut s, m);

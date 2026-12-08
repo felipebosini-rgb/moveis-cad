@@ -106,10 +106,15 @@ fn receita_com(trechos: Vec<Trecho>, cantos: Vec<Canto>) -> Receita {
 /// A (P): parte de canto à direita com 600 livres e 4 prateleiras (nós 12 e 13); a outra parte
 /// livre, sem nada.
 fn a_l() -> Trecho {
+    a_l_de(600.0)
+}
+
+/// O mesmo A (P) com a profundidade dada.
+fn a_l_de(profundidade: f64) -> Trecho {
     trecho(
         1600.0,
         2200.0,
-        600.0,
+        profundidade,
         Base::Chao,
         dividido(
             10,
@@ -1000,4 +1005,110 @@ fn u_com_b_dividido_nao_acusa_a_prateleira_nos_dois_cantos() {
         "{:#?}",
         g.pendencias
     );
+}
+
+// ---------- revisão do F2c-1 (D1 e D3): travessas no trecho que para, e reforço na caixa rasa ----------
+
+/// S com travessas no lugar do tampo (a largura do padrão, 80 mm).
+fn com_travessas(mut t: Trecho) -> Trecho {
+    t.caixa.tampo = Tampo::Travessas { largura: mm(80.0) };
+    t
+}
+
+#[test]
+fn canto_aberto_com_travessas_em_s_sai_fechado_e_sem_ch020() {
+    let b = || com_travessas(b_l(2200.0, Base::Chao, 600.0, livre(21, vec![])));
+    let fechada = l_com(aberto(Lado::Direita, Passa::Primeiro), b());
+    let g = gerar_simples(&fechada, &[]);
+
+    // Sai fechado: a lateral de B fica, sem reforço. A prateleira de canto de A não entra: ela
+    // sai igual à do canto cego.
+    let lateral_b = Chave::no_trecho(1, 20, Papel::LateralEsquerda, 0);
+    assert!(existe(&g, &lateral_b), "a lateral de B tem que ficar");
+    assert!(!existe(
+        &g,
+        &Chave::no_trecho(1, 20, Papel::ReforcoDeCanto, 0)
+    ));
+    let cega = gerar_simples(&l_com(cego(Lado::Direita, Passa::Primeiro), b()), &[]);
+    for i in 0..4 {
+        let (de_aberto, de_cego) = (
+            peca(&g, &chave_pr(0, 13, i)),
+            peca(&cega, &chave_pr(0, 13, i)),
+        );
+        assert_eq!(mundo(de_aberto), mundo(de_cego), "prateleira {i} de A");
+        assert_eq!(
+            recortes(de_aberto),
+            recortes(de_cego),
+            "recortes da prateleira {i} de A"
+        );
+    }
+
+    // A pendência leva a chave da lateral de B e diz o motivo (as travessas).
+    let texto = "canto aberto entre A e B: o trecho B tem travessas no lugar do tampo, e a \
+                 travessa de trás ficaria solta no canto; o canto saiu fechado, com a lateral de B";
+    assert!(
+        g.pendencias
+            .iter()
+            .any(|p| p.codigo == CodigoPendencia::ReceitaAdaptada
+                && p.alvo == Some(Alvo::Chapa(lateral_b.clone()))
+                && p.mensagem == texto),
+        "pendências: {:#?}",
+        g.pendencias
+    );
+
+    // Na verificação inteira: sem CH020 e sem nenhum erro.
+    let (projeto, _) = projeto_gerado(fechada);
+    let achados = verificar(&projeto);
+    assert!(
+        !achados
+            .iter()
+            .any(|a| a.codigo == Codigo::JuncaoSemFerragem),
+        "{achados:#?}"
+    );
+    assert!(
+        !achados
+            .iter()
+            .any(|a| a.nivel == chapas::verificacao::Nivel::Erro),
+        "{achados:#?}"
+    );
+
+    // Com tampo inteiro em B, o mesmo canto continua aberto (com reforço).
+    let inteiro = gerar_simples(
+        &l_com(
+            aberto(Lado::Direita, Passa::Primeiro),
+            b_l(2200.0, Base::Chao, 600.0, livre(21, vec![])),
+        ),
+        &[],
+    );
+    assert!(existe(
+        &inteiro,
+        &Chave::no_trecho(1, 20, Papel::ReforcoDeCanto, 0)
+    ));
+}
+
+#[test]
+fn reforco_mais_fundo_que_a_caixa_nao_atravessa_o_fundo() {
+    // Caixa de 250 mm: a face do fundo (yf) fica 24,2 mm antes da traseira, em 225,8 mm; o
+    // reforço de 300 mm tem que parar nela, e não atravessar o fundo.
+    let mut r = receita_com(
+        vec![
+            a_l_de(250.0),
+            b_l(2200.0, Base::Chao, 250.0, livre(21, vec![])),
+        ],
+        vec![aberto(Lado::Direita, Passa::Primeiro)],
+    );
+    r.padrao.reforco_de_canto = mm(300.0);
+
+    let g = gerar_simples(&r, &[]);
+    let reforco = peca(&g, &Chave::no_trecho(1, 20, Papel::ReforcoDeCanto, 0));
+    let yf_caixa = 250.0 - (600.0 - YF);
+    assert!(
+        (reforco.largura.mm() - yf_caixa).abs() < TOL,
+        "profundidade do reforço {} (esperada {yf_caixa:.1})",
+        reforco.largura
+    );
+
+    let (projeto, _) = projeto_gerado(r);
+    let achados = verificar(&projeto);
+    assert!(!tem_achado_de_ch016(&achados), "{achados:#?}");
 }

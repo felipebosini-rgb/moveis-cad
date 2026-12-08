@@ -28,7 +28,7 @@ use std::collections::BTreeMap;
 
 use modelo::{
     Canto, Chave, Conteudo, Item, Lado, Medida, OrigemUsinagem, Papel, Passa, Ponto2, Receita,
-    Sentido, TipoDeCanto, Transformacao, Usinagem, Vao,
+    Sentido, Tampo, TipoDeCanto, Transformacao, Usinagem, Vao,
 };
 
 use crate::geometria::{Aabb, Eixo, caixa_envolvente};
@@ -79,9 +79,16 @@ pub(crate) fn canto_que_para(receita: &Receita, indice: usize) -> Option<&Canto>
     indice_do_canto_que_para(receita, indice).and_then(|i| receita.cantos.get(i))
 }
 
-/// Se o canto aberto `indice_do_canto` vale (F2c, 3.1): os dois trechos (P e S) têm a mesma
-/// altura de caixa (arredondada) e a mesma altura de base.
+/// Se o canto aberto `indice_do_canto` vale (F2c, 3.1 e D1): os dois trechos (P e S) têm a mesma
+/// altura de caixa (arredondada) e a mesma altura de base, e S não tem travessas no lugar do
+/// tampo (a travessa de trás ficaria solta no canto; ver [`mesma_altura_e_base`]).
 pub(crate) fn aberto_compativel(receita: &Receita, indice_do_canto: usize) -> bool {
+    mesma_altura_e_base(receita, indice_do_canto) && !tem_travessas_de_s(receita, indice_do_canto)
+}
+
+/// Os dois trechos do canto aberto `indice_do_canto` têm a mesma altura de caixa e a mesma altura
+/// de base (o primeiro critério de [`aberto_compativel`]).
+fn mesma_altura_e_base(receita: &Receita, indice_do_canto: usize) -> bool {
     let Some(canto) = receita.cantos.get(indice_do_canto) else {
         return false;
     };
@@ -91,6 +98,19 @@ pub(crate) fn aberto_compativel(receita: &Receita, indice_do_canto: usize) -> bo
     };
     arredondar(p.caixa.altura) == arredondar(s.caixa.altura)
         && altura_da_base(&p.caixa.base) == altura_da_base(&s.caixa.base)
+}
+
+/// O trecho que para (S) do canto tem travessas no lugar do tampo. No canto aberto a travessa de
+/// trás fica no canto sem apoio (a lateral saiu e o reforço não a alcança), então o canto vira
+/// incompatível (F2c-1, D1).
+fn tem_travessas_de_s(receita: &Receita, indice_do_canto: usize) -> bool {
+    let Some(canto) = receita.cantos.get(indice_do_canto) else {
+        return false;
+    };
+    let (_, para) = par_do_canto(canto, indice_do_canto);
+    receita
+        .trecho(para)
+        .is_some_and(|s| matches!(s.caixa.tampo, Tampo::Travessas { .. }))
 }
 
 /// O canto aberto que o trecho `indice` para (S), se o canto é aberto: o índice do canto, a
@@ -155,8 +175,8 @@ impl Construcao<'_> {
 
     /// O reforço de canto (F2c, 3.2): a peça que entra no lugar da lateral da ponta de canto
     /// `lateral` (a faixa `x` dela), no canto aberto compatível. Sai só com
-    /// `padrao.reforco_de_canto > 0`; a profundidade é `min(reforco, pc)`. Devolve a chave se a
-    /// peça saiu.
+    /// `padrao.reforco_de_canto > 0`; a profundidade é a de [`Construcao::profundidade_do_reforco`].
+    /// Devolve a chave se a peça saiu.
     pub(crate) fn reforco_de_canto(
         &mut self,
         lateral: Papel,
@@ -166,7 +186,7 @@ impl Construcao<'_> {
         if largura <= Medida::ZERO {
             return None;
         }
-        let profundidade = largura.min(self.m.pc);
+        let profundidade = self.profundidade_do_reforco();
         let chave = Chave::no_trecho(
             self.indice,
             self.trecho.interior.no,
@@ -195,8 +215,9 @@ impl Construcao<'_> {
         ok.then_some(chave)
     }
 
-    /// Canto aberto incompatível (F2c, 3.1): S fica com a lateral da ponta de canto e a receita é
-    /// adaptada. A pendência leva a chave dessa lateral e as letras dos dois trechos do canto.
+    /// Canto aberto incompatível (F2c, 3.1 e D1): S fica com a lateral da ponta de canto e a
+    /// receita é adaptada. A pendência leva a chave dessa lateral e as letras dos dois trechos do
+    /// canto; o motivo é a altura ou a base diferentes, ou as travessas de S.
     pub(crate) fn canto_aberto_fechado(&mut self, canto: usize, virada: Lado) {
         let a = modelo::nome_do_trecho(canto);
         let b = modelo::nome_do_trecho(canto + 1);
@@ -207,14 +228,27 @@ impl Construcao<'_> {
             lateral_da_ponta(virada),
             0,
         );
+        let motivo = if mesma_altura_e_base(self.receita, canto) {
+            format!(
+                "o trecho {s} tem travessas no lugar do tampo, e a travessa de trás ficaria solta \
+                 no canto"
+            )
+        } else {
+            "os dois trechos precisam ter a mesma altura e a mesma base".to_string()
+        };
         self.pendencia(
             CodigoPendencia::ReceitaAdaptada,
             Some(chave),
             format!(
-                "canto aberto entre {a} e {b}: os dois trechos precisam ter a mesma altura e a \
-                 mesma base; o canto saiu fechado, com a lateral de {s}"
+                "canto aberto entre {a} e {b}: {motivo}; o canto saiu fechado, com a lateral de {s}"
             ),
         );
+    }
+
+    /// A profundidade do reforço de canto (F2c-1, D3): `reforco_de_canto`, limitada à face do
+    /// fundo de S (`yf`), para o reforço não atravessar o fundo.
+    pub(crate) fn profundidade_do_reforco(&self) -> Medida {
+        arredondar(self.receita.padrao.reforco_de_canto).min(self.m.yf)
     }
 }
 

@@ -111,7 +111,16 @@ impl Construcao<'_> {
                 Eixo::X,
             );
             if ok {
+                // O reforço de canto (faixa Y de 0 à profundidade dele) só recebe a junção com a
+                // peça que cruza essa faixa (F2c-1, D1): a travessa de trás do tampo não chega a
+                // ele, e uma junção sem contato dá CH020.
+                let faixa_reforco = (mm(0), s.profundidade_do_reforco());
                 for a in &laterais {
+                    if a.papel == Papel::ReforcoDeCanto
+                        && !(y.0 < faixa_reforco.1 && faixa_reforco.0 < y.1)
+                    {
+                        continue;
+                    }
                     s.intencoes.push(Intencao::Juncao {
                         a: a.clone(),
                         b: chave.clone(),

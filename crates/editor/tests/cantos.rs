@@ -626,9 +626,10 @@ fn trocar_so_quem_passa_nao_mexe_no_interior() {
 }
 
 #[test]
-fn balcao_em_l_com_a_de_1194_tem_porta_unica_no_vao_de_580() {
-    // A de 1194 com a parte cega de 560 e a divisória de 18: o vão real do meio é 580 mm. Com a
-    // conta antiga (sem as laterais) ele daria 616 e sairia par de portas; agora sai porta única.
+fn balcao_em_l_com_a_de_1194_tem_par_de_portas_sem_porta_larga() {
+    // A de 1194 com a parte cega de 560 e a divisória de 18: o vão real do meio é 580 mm, mas a
+    // porta única que o motor gera tem 604 (as sobreposições somam uns 24 mm). Decide a porta que
+    // sai, não o vão: passa de 600, então sai par de portas (M3 da revisão do F2b-2).
     let c = catalogo();
     let mut s = Sessao::nova();
     let mut p = pedido(PontoDePartida::BalcaoEmL);
@@ -642,11 +643,34 @@ fn balcao_em_l_com_a_de_1194_tem_porta_unica_no_vao_de_580() {
         .filter(|f| f.trecho == 0)
         .collect();
     assert_eq!(frentes_a.len(), 1, "{frentes_a:?}");
+    assert_eq!(frentes_a[0].tipo, modelo::TipoFrente::ParDePortas);
+    // Sem `PortaLarga`: nenhuma porta do móvel passa do limite de 600 mm.
+    let achados = achados_de(&s, m);
     assert!(
-        matches!(frentes_a[0].tipo, modelo::TipoFrente::Porta { .. }),
-        "{:?}",
-        frentes_a[0].tipo
+        !achados
+            .iter()
+            .any(|a| a.codigo == chapas::verificacao::Codigo::PortaLarga),
+        "{achados:?}"
     );
+}
+
+#[test]
+fn balcao_em_l_com_a_de_1180_segue_porta_unica_que_cabe() {
+    // Com 1180, a porta única sai com 590: cabe, e a porta continua única.
+    let c = catalogo();
+    let mut s = Sessao::nova();
+    let mut p = pedido(PontoDePartida::BalcaoEmL);
+    p.larguras = [Some(Medida::de_mm(1180.0).unwrap()), None, None];
+    let m = s.inserir_movel_de_partida(&p, &c).unwrap();
+    let tipo = s
+        .parametros_do_movel(m)
+        .unwrap()
+        .frentes
+        .into_iter()
+        .find(|f| f.trecho == 0)
+        .unwrap()
+        .tipo;
+    assert!(matches!(tipo, modelo::TipoFrente::Porta { .. }), "{tipo:?}");
 }
 
 #[test]

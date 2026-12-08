@@ -184,13 +184,12 @@ impl EstadoDeInsercao {
     }
 
     /// As larguras digitadas dos trechos A, B e C (em mm), na ordem; campo vazio = a de fábrica
-    /// (`None`). Os trechos que o ponto não tem chegam vazios e a sessão os ignora.
-    pub fn larguras(textos: [&str; 3]) -> Result<[Option<Medida>; 3], String> {
+    /// (`None`). Os trechos que o ponto não tem chegam vazios e a sessão os ignora. O rótulo do
+    /// erro é o do campo que o ponto mostra (o A é "Largura" no reto).
+    pub fn larguras(&self, textos: [&str; 3]) -> Result<[Option<Medida>; 3], String> {
+        let rotulos = [self.rotulo_da_largura(), "Largura B", "Largura C"];
         let mut larguras = [None; 3];
-        for (i, rotulo) in ["Largura A", "Largura B", "Largura C"]
-            .into_iter()
-            .enumerate()
-        {
+        for (i, rotulo) in rotulos.into_iter().enumerate() {
             let texto = textos[i].trim();
             if !texto.is_empty() {
                 larguras[i] = Some(medida_positiva(texto).map_err(|e| format!("{rotulo}: {e}"))?);
@@ -208,15 +207,12 @@ impl EstadoDeInsercao {
         }
     }
 
-    /// As medidas digitadas no diálogo (largura, altura, profundidade da caixa, em mm); campo
-    /// vazio fica com a medida de fábrica do ponto de partida (`None`). A fonte do texto é o
-    /// que o campo mostra na hora de confirmar.
-    fn medidas(textos: [&str; 3]) -> Result<[Option<Medida>; 3], String> {
-        let mut medidas = [None; 3];
-        for (i, rotulo) in ["Largura", "Altura", "Profundidade"]
-            .into_iter()
-            .enumerate()
-        {
+    /// As medidas digitadas no diálogo (altura e profundidade da caixa, em mm); campo vazio fica
+    /// com a medida de fábrica do ponto de partida (`None`). A largura de cada trecho não passa
+    /// por aqui: vai no pedido. A fonte do texto é o que o campo mostra na hora de confirmar.
+    fn medidas(textos: [&str; 2]) -> Result<[Option<Medida>; 2], String> {
+        let mut medidas = [None; 2];
+        for (i, rotulo) in ["Altura", "Profundidade"].into_iter().enumerate() {
             let texto = textos[i].trim();
             if !texto.is_empty() {
                 medidas[i] = Some(medida_positiva(texto).map_err(|e| format!("{rotulo}: {e}"))?);
@@ -446,13 +442,25 @@ pub fn ligar(ctx: &Ctx) {
     }
 
     // Só em compilações de teste (capturas de tela sob Xvfb, onde ninguém clica):
-    // `AXIORDOS_TESTE_INSERIR=abrir` abre o diálogo; `=inserir` insere o móvel de partida.
+    // `AXIORDOS_TESTE_INSERIR=abrir` abre o diálogo; `=inserir` insere o móvel de partida;
+    // `=abrir_l` abre o diálogo já no balcão em L (a captura do diálogo com "Largura A/B").
     if cfg!(debug_assertions)
         && let Some(modo) = std::env::var_os("AXIORDOS_TESTE_INSERIR")
     {
         let confirmar = modo == "inserir";
+        let em_l = modo == "abrir_l";
+        // As larguras B e C ficam no global do Slint: limpa-as como a janela de verdade faz ao abrir.
+        ui.set_largura_b_texto("".into());
+        ui.set_largura_c_texto("".into());
         mudar(ctx, |e| {
             e.insercao.abrir(e.catalogo.catalogo());
+            if em_l
+                && let Some(i) = PontoDePartida::TODOS
+                    .iter()
+                    .position(|p| *p == PontoDePartida::BalcaoEmL)
+            {
+                e.insercao.escolher_partida(i);
+            }
             if let Some(corredica) = e.projeto.sessao.corredica_do_projeto() {
                 e.insercao
                     .preferir_corredica(&corredica.codigo, &corredica.nome);
@@ -475,13 +483,17 @@ pub fn ligar(ctx: &Ctx) {
         ui.on_abrir_tela(move || {
             ctx.com_estado_e_janela(|app, e| {
                 e.insercao.abrir(e.catalogo.catalogo());
+                // As larguras B e C são do global do Slint, não do estado: abrir o diálogo as
+                // limpa (senão uma B de inserção anterior reaparece, M4 da revisão do F2b-2).
+                let ui = app.global::<InserirUi>();
+                ui.set_largura_b_texto("".into());
+                ui.set_largura_c_texto("".into());
                 // A corrediça que o projeto já usa vem marcada no campo.
                 if let Some(corredica) = e.projeto.sessao.corredica_do_projeto() {
                     e.insercao
                         .preferir_corredica(&corredica.codigo, &corredica.nome);
                 }
                 let (referencia, folga) = referencia_da_fita(&e.projeto.sessao);
-                let ui = app.global::<InserirUi>();
                 ui.set_referencia(referencia.into());
                 ui.set_referencia_folga(folga.into());
                 espelhar(app, &e.insercao);
@@ -526,15 +538,14 @@ pub fn ligar(ctx: &Ctx) {
                             return;
                         }
                     };
-                    // As larguras dos trechos vão no pedido; a altura e a profundidade, nas medidas (a
-                    // largura do trecho A fica só no pedido, e a sessão a lê de lá).
+                    // As larguras dos trechos vão no pedido; a altura e a profundidade, nas medidas.
                     // Só contam os trechos do ponto escolhido: um B digitado num L, depois trocado por
                     // um ponto reto, não barra a inserção.
                     let trechos = e.insercao.partida().trechos();
                     let texto_b = if trechos > 1 { largura_b.as_str() } else { "" };
                     let texto_c = if trechos > 2 { largura_c.as_str() } else { "" };
                     pedido.larguras =
-                        match EstadoDeInsercao::larguras([largura_a.as_str(), texto_b, texto_c]) {
+                        match e.insercao.larguras([largura_a.as_str(), texto_b, texto_c]) {
                             Ok(larguras) => larguras,
                             Err(erro) => {
                                 e.insercao.definir_erro(erro);
@@ -542,7 +553,6 @@ pub fn ligar(ctx: &Ctx) {
                             }
                         };
                     let medidas = match EstadoDeInsercao::medidas([
-                        "",
                         altura.as_str(),
                         profundidade.as_str(),
                     ]) {
@@ -913,43 +923,42 @@ mod testes {
 
     #[test]
     fn medidas_digitadas_vazias_ficam_com_as_de_fabrica() {
-        assert_eq!(EstadoDeInsercao::medidas(["", "  ", ""]), Ok([None; 3]));
+        assert_eq!(EstadoDeInsercao::medidas(["", "  "]), Ok([None; 2]));
     }
 
     #[test]
     fn medidas_digitadas_aceitam_unidades_e_arredondam_ao_decimo() {
-        let medidas = EstadoDeInsercao::medidas(["72cm", " 1200 ", "0,56m"]).unwrap();
+        let medidas = EstadoDeInsercao::medidas(["1200", "0,56m"]).unwrap();
         assert_eq!(
             medidas,
             [
-                Some(Medida::de_decimos(7200)),
                 Some(Medida::de_decimos(12000)),
                 Some(Medida::de_decimos(5600)),
             ]
         );
-        // Só um campo preenchido: os outros ficam `None`.
+        // Só um campo preenchido: o outro fica `None`.
         assert_eq!(
-            EstadoDeInsercao::medidas(["", "900,04", ""]).unwrap(),
-            [None, Some(Medida::de_decimos(9000)), None]
+            EstadoDeInsercao::medidas(["900,04", ""]).unwrap(),
+            [Some(Medida::de_decimos(9000)), None]
         );
     }
 
     #[test]
     fn medidas_digitadas_invalidas_dizem_qual_campo_e_porque() {
-        let erro = |textos: [&str; 3]| EstadoDeInsercao::medidas(textos).unwrap_err();
+        let erro = |textos: [&str; 2]| EstadoDeInsercao::medidas(textos).unwrap_err();
         // O "1.200" é ambíguo (milhar ou decimal?).
-        let e = erro(["1.200", "", ""]);
-        assert!(e.starts_with("Largura: ") && e.contains("ambígu"), "{e}");
-        assert!(erro(["", "abc", ""]).starts_with("Altura: "));
-        assert!(erro(["", "", "-5"]).starts_with("Profundidade: "));
+        let e = erro(["1.200", ""]);
+        assert!(e.starts_with("Altura: ") && e.contains("ambígu"), "{e}");
+        assert!(erro(["abc", ""]).starts_with("Altura: "));
+        assert!(erro(["", "-5"]).starts_with("Profundidade: "));
         // 0,04 mm arredonda para 0: não é uma medida positiva.
         assert_eq!(
-            erro(["0,04", "", ""]),
-            "Largura: Informe uma medida positiva."
+            erro(["0,04", ""]),
+            "Altura: Informe uma medida positiva."
         );
-        assert!(erro(["0", "", ""]).starts_with("Largura: "));
+        assert!(erro(["0", ""]).starts_with("Altura: "));
         // Grande demais para o programa: a frase não é a de "positiva".
-        let e = erro(["", "99999999999999m", ""]);
+        let e = erro(["99999999999999m", ""]);
         assert!(e.contains("fora do que o programa aceita"), "{e}");
         assert!(!e.contains("positiva"), "{e}");
     }
@@ -979,15 +988,16 @@ mod testes {
         e.abrir(&catalogo());
         let pedido = e.pedido().unwrap();
         let mut s = Sessao::nova();
-        let medidas = EstadoDeInsercao::medidas(["3000", "", ""]).unwrap();
+        let mut largo = pedido.clone();
+        largo.larguras[0] = Some(medida_positiva("3000").unwrap());
         let erro = s
-            .inserir_movel_com_medidas(&pedido, &catalogo(), medidas)
+            .inserir_movel_com_medidas(&largo, &catalogo(), [None, None])
             .unwrap_err();
         assert_eq!(
             erro.to_string(),
             "A largura de 3000 mm passa do tamanho da chapa (2750 × 1850 mm)."
         );
-        let medidas = EstadoDeInsercao::medidas(["", "", "3cm"]).unwrap();
+        let medidas = EstadoDeInsercao::medidas(["", "3cm"]).unwrap();
         let erro = s
             .inserir_movel_com_medidas(&pedido, &catalogo(), medidas)
             .unwrap_err();
@@ -997,7 +1007,7 @@ mod testes {
         );
         assert!(s.projeto().moveis().is_empty());
         // A altura é a total, com os pés: 870 → caixa de 770.
-        let medidas = EstadoDeInsercao::medidas(["", "870", ""]).unwrap();
+        let medidas = EstadoDeInsercao::medidas(["870", ""]).unwrap();
         let (m, _) = s
             .inserir_movel_com_medidas(&pedido, &catalogo(), medidas)
             .unwrap();
@@ -1019,5 +1029,36 @@ mod testes {
         e.definir_erro("não deu");
         e.fechar();
         assert!(!e.aberta && e.erro().is_empty());
+    }
+
+    #[test]
+    fn o_erro_da_largura_usa_o_rotulo_do_campo_do_ponto() {
+        let mut e = EstadoDeInsercao::default();
+        e.abrir(&catalogo());
+        let pos = |p: PontoDePartida| PontoDePartida::TODOS.iter().position(|q| *q == p).unwrap();
+        // No reto o campo é "Largura", e o erro também (não "Largura A").
+        e.escolher_partida(pos(PontoDePartida::Balcao));
+        assert!(e.larguras(["0", "", ""]).unwrap_err().starts_with("Largura: "));
+        e.escolher_partida(pos(PontoDePartida::BalcaoEmL));
+        assert!(e.larguras(["0", "", ""]).unwrap_err().starts_with("Largura A: "));
+        assert!(e.larguras(["1200", "0", ""]).unwrap_err().starts_with("Largura B: "));
+        e.escolher_partida(pos(PontoDePartida::RoupeiroEmU));
+        assert!(e.larguras(["", "", "0"]).unwrap_err().starts_with("Largura C: "));
+        assert_eq!(e.rotulo_da_largura(), "Largura A");
+    }
+
+    #[test]
+    fn os_trechos_de_cada_ponto_batem_com_a_receita_que_o_motor_monta() {
+        let c = crate::movel_ui::testes::catalogo();
+        for partida in PontoDePartida::TODOS {
+            let mut s = Sessao::nova();
+            let p = PedidoDeInsercao {
+                partida,
+                ..crate::movel_ui::testes::pedido()
+            };
+            let m = s.inserir_movel_de_partida(&p, &c).unwrap();
+            let trechos = s.parametros_do_movel(m).unwrap().trechos;
+            assert_eq!(trechos, partida.trechos(), "{partida:?}");
+        }
     }
 }

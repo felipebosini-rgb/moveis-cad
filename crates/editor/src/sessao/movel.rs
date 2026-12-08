@@ -15,7 +15,7 @@ use chapas::{
 };
 use modelo::{
     Alvo, Ambiente, Canto, Chapa, Chave, Conteudo, Frente, Fundo, Id, ItemFerragem, Lado,
-    LadoPorta, Material, Medida, Movel, Mudanca, Papel, Parte, Passa, Receita, Registro,
+    LadoPorta, Material, Medida, Movel, Mudanca, Papel, Parte, Passa, Projeto, Receita, Registro,
     RegraFuracao, Sentido, Sobreposicao, Tamanho, TipoDeCanto, TipoFrente, Transformacao, Trecho,
     Vao,
 };
@@ -40,7 +40,7 @@ const FOLGA_DA_INSERCAO: f64 = 100.0;
 /// a régua do padrão da empresa, as espessuras da frente e da caixa (a parte cega do trecho que
 /// passa tem `d_S + e_fr` livres, e a divisória dela fica do lado de quem tem frente) e as
 /// medidas que a pessoa digitou (`None` = as de fábrica).
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 struct DadosDoPonto {
     regua: Medida,
     espessura_frente: Medida,
@@ -50,6 +50,9 @@ struct DadosDoPonto {
     /// A altura da caixa e a profundidade (valem para todos os trechos).
     altura: Option<Medida>,
     profundidade: Option<Medida>,
+    /// Os nós das frentes que levam par de portas: a porta única que o motor geraria passa do
+    /// limite da porta do padrão (ver `frentes_com_porta_larga`).
+    pares: Vec<u32>,
 }
 
 impl DadosDoPonto {
@@ -62,6 +65,7 @@ impl DadosDoPonto {
             larguras: [None; 3],
             altura: None,
             profundidade: None,
+            pares: Vec::new(),
         }
     }
 }
@@ -120,11 +124,12 @@ impl Montagem<'_> {
         }
     }
 
-    /// A frente de um vão de `largura_livre`: par de portas se passa da largura máxima da porta
-    /// do padrão, porta única (dobradiças à esquerda) se cabe.
-    fn frente(&mut self, cobre: Vec<u32>, largura_livre: Medida) -> Frente {
+    /// A frente de um vão: porta única (dobradiças à esquerda), salvo as que estão em `pares`.
+    /// Quem põe o par é a largura da porta que o motor gera, não o vão livre (F2b-2, M3): ver
+    /// `frentes_com_porta_larga`.
+    fn frente(&mut self, cobre: Vec<u32>) -> Frente {
         let no = self.no();
-        let tipo = if largura_livre > self.molde.padrao.limites.largura_maxima_porta {
+        let tipo = if self.d.pares.contains(&no) {
             TipoFrente::ParDePortas
         } else {
             TipoFrente::Porta {
@@ -174,7 +179,7 @@ impl Montagem<'_> {
         let raiz = self.no();
         if cega_esq.is_none() && cega_dir.is_none() {
             let item = self.prateleiras();
-            let frente = self.frente(vec![raiz], largura);
+            let frente = self.frente(vec![raiz]);
             return Trecho {
                 caixa,
                 interior: Vao {
@@ -184,22 +189,13 @@ impl Montagem<'_> {
                 frentes: vec![frente],
             };
         }
-        // Cada divisória (uma por parte cega) tira a espessura da caixa do que sobra.
-        // A sobra é o vão livre do meio: sem as duas laterais (`2·e`), sem cada parte cega (`w`) e
-        // sem cada divisória (`e`). Com ela, a escolha entre porta e par de portas vale para o vão
-        // de verdade (F2b-2, §2).
-        let e = self.d.espessura_caixa;
-        let mut sobra = largura - e - e;
-        for w in [cega_esq, cega_dir].into_iter().flatten() {
-            sobra = sobra - w - e;
-        }
         let mut partes = Vec::new();
         if let Some(w) = cega_esq {
             partes.push(self.parte_cega(w));
         }
         let meio = self.no();
         let item = self.prateleiras();
-        let frente = self.frente(vec![meio], sobra);
+        let frente = self.frente(vec![meio]);
         partes.push(Parte::nova(
             Tamanho::Proporcao(1),
             Vao {
@@ -427,6 +423,84 @@ fn receita_de_prova(partida: PontoDePartida) -> Receita {
         partida.usa_corredica().then(Id::novo),
         &DadosDoPonto::de_fabrica(),
     )
+}
+
+/// A receita do ponto com as medidas dadas, sem tocar no projeto (ids de mentira, como em
+/// `receita_de_prova`): é o que o motor vai montar, para conferir antes de inserir.
+fn receita_com_dados(partida: PontoDePartida, dados: &DadosDoPonto) -> Receita {
+    let material = Id::<Material>::novo();
+    let m = MateriaisPartida {
+        caixa: material,
+        fundo: material,
+        frente: material,
+        fita_caixa: None,
+        fita_frente: None,
+    };
+    receita_do_ponto(
+        partida,
+        &m,
+        &FerragensPartida::default(),
+        partida.usa_corredica().then(Id::novo),
+        dados,
+    )
+}
+
+/// As larguras de canto (M5): um trecho que passa tem uma parte cega em cada lado de canto que
+/// encosta, e a largura dele precisa passar do que elas ocupam, com as divisórias e as laterais
+/// (`2·e` + cada parte cega e cada divisória). Recusa com a frase de qual trecho e de quanto.
+fn conferir_larguras_do_canto(receita: &Receita, d: &DadosDoPonto) -> Result<(), ErroEdicao> {
+    let e = d.espessura_caixa;
+    for (i, trecho) in receita.trechos.iter().enumerate() {
+        let (esq, dir) = cegas_do_trecho(
+            &receita.cantos,
+            i,
+            trecho.caixa.profundidade,
+            d.espessura_frente,
+            d.espessura_caixa,
+        );
+        let mut minimo = e + e;
+        for w in [esq, dir].into_iter().flatten() {
+            minimo = minimo + w + e;
+        }
+        if trecho.caixa.largura <= minimo {
+            return Err(ErroEdicao::Canto(format!(
+                "a largura {} precisa passar de {} mm para caber o canto",
+                modelo::nome_do_trecho(i),
+                minimo.mm().round() as i64
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// Os nós das frentes cuja porta única o motor geraria mais larga que o limite do padrão: esses
+/// levam par de portas. Confere-se a porta que sai na geração do projeto de tentativa, com a regra
+/// da verificação (`PortaLarga`), e não o vão livre (F2b-2, M3).
+fn frentes_com_porta_larga(projeto: &mut Projeto, movel: Id<Movel>) -> Vec<u32> {
+    if recalcular_movel(projeto, movel, &mut IdsAleatorios).is_err() {
+        return Vec::new();
+    }
+    let Some(limite) = projeto
+        .obter(movel)
+        .and_then(|m| m.receita.as_ref())
+        .map(|r| r.padrao.limites.largura_maxima_porta.mm())
+    else {
+        return Vec::new();
+    };
+    let mut nos: Vec<u32> = projeto
+        .chapas_do_movel(movel)
+        .filter(|(_, c)| c.papel == Papel::Porta)
+        .filter_map(|(_, c)| {
+            let no = c.chave()?.no;
+            let caixa = caixa_envolvente(c).ok()?;
+            let largura = (caixa.max[0].mm() - caixa.min[0].mm())
+                .max(caixa.max[1].mm() - caixa.min[1].mm());
+            (largura > limite + 1e-6).then_some(no)
+        })
+        .collect();
+    nos.sort_unstable();
+    nos.dedup();
+    nos
 }
 
 impl Sessao {
@@ -1152,12 +1226,13 @@ impl Sessao {
         pedido: &PedidoDeInsercao,
         catalogo: &CatalogoDaEmpresa,
     ) -> Result<Id<Movel>, ErroEdicao> {
-        self.inserir_movel_com_medidas(pedido, catalogo, [None; 3])
+        self.inserir_movel_com_medidas(pedido, catalogo, [None; 2])
             .map(|(id, _)| id)
     }
 
-    /// Usa as medidas informadas (largura, **altura total** e profundidade; `None` fica a de
-    /// fábrica) já na inserção e na primeira geração de peças. A altura é a do piso ao topo, com
+    /// Usa as medidas informadas (**altura total** e profundidade; `None` fica a de fábrica) já
+    /// na inserção e na primeira geração de peças. A largura de cada trecho vem só do pedido
+    /// (`PedidoDeInsercao::larguras`), por um caminho único. A altura é a do piso ao topo, com
     /// os pés ou o rodapé da base do ponto de partida (decisão F7): o balcão de 870 com pés de
     /// 100 tem a caixa de 770 e o topo a 870. O que não tem pés (aéreo, nicho, aéreo
     /// basculante) fica com a altura inteira na caixa, e a altura de instalação segue a da
@@ -1167,7 +1242,7 @@ impl Sessao {
         &mut self,
         pedido: &PedidoDeInsercao,
         catalogo: &CatalogoDaEmpresa,
-        medidas: [Option<Medida>; 3],
+        medidas: [Option<Medida>; 2],
     ) -> Result<(Id<Movel>, ResultadoDaEdicao), ErroEdicao> {
         let resultado = self.inserir_sem_mensagem(pedido, catalogo, medidas);
         match &resultado {
@@ -1199,17 +1274,15 @@ impl Sessao {
         &mut self,
         pedido: &PedidoDeInsercao,
         catalogo: &CatalogoDaEmpresa,
-        medidas: [Option<Medida>; 3],
+        medidas: [Option<Medida>; 2],
     ) -> Result<(Id<Movel>, ResultadoDaEdicao), ErroEdicao> {
         if self.somente_leitura {
             return Err(ErroEdicao::SomenteLeitura);
         }
-        // A largura do trecho A pode vir pela `medidas` (o diálogo a passa assim desde a F2a) ou
-        // pelo campo `larguras` do pedido; o que vier digitado prevalece. Os trechos que o ponto
-        // não tem não recebem medida.
-        let [largura_pedida, altura_total, profundidade] = medidas;
+        // A largura de cada trecho vem só de `pedido.larguras`. Os trechos que o ponto não tem não
+        // recebem medida.
+        let [altura_total, profundidade] = medidas;
         let mut larguras = pedido.larguras;
-        larguras[0] = largura_pedida.or(larguras[0]);
         for (i, largura) in larguras.iter_mut().enumerate() {
             if i >= pedido.partida.trechos() {
                 *largura = None;
@@ -1397,9 +1470,22 @@ impl Sessao {
 
         // A régua de canto do padrão da empresa (a receita de um L ou U a põe em cada canto).
         let regua_da_empresa = self.padrao_da_empresa().regua_de_canto;
-        let (movel, mut registro) = self
-            .projeto
-            .transacao(&nome_do_passo, |tx| {
+        // As medidas dos trechos, sem os nós das frentes em par (esses entram abaixo).
+        let dados = DadosDoPonto {
+            regua: regua_da_empresa,
+            espessura_frente: frente.espessura().unwrap_or(Medida::ZERO),
+            espessura_caixa: caixa.espessura().unwrap_or(Medida::ZERO),
+            larguras,
+            altura: altura_da_caixa,
+            profundidade,
+            pares: Vec::new(),
+        };
+        // Antes de tocar no projeto: cada largura de canto tem de caber as partes cegas (M5).
+        conferir_larguras_do_canto(&receita_com_dados(partida, &dados), &dados)?;
+        // O que vai no projeto: os materiais e as ferragens copiados do catálogo, e o móvel com a
+        // receita. `pares` são os nós das frentes que levam par de portas.
+        let inserir_no = |projeto: &mut Projeto, pares: &[u32]| {
+            projeto.transacao(&nome_do_passo, |tx| {
                 let mut materiais: BTreeMap<String, Id<Material>> = BTreeMap::new();
                 let mut copiar_material = |tx: &mut modelo::Tx<'_>, m: &Material| -> Id<Material> {
                     if let Some(&id) = materiais.get(&m.codigo) {
@@ -1454,12 +1540,8 @@ impl Sessao {
                 let corredica =
                     corredica_do_projeto.or_else(|| corredica.as_ref().map(|i| copiar_item(tx, i)));
                 let dados = DadosDoPonto {
-                    regua: regua_da_empresa,
-                    espessura_frente: frente.espessura().unwrap_or(Medida::ZERO),
-                    espessura_caixa: caixa.espessura().unwrap_or(Medida::ZERO),
-                    larguras,
-                    altura: altura_da_caixa,
-                    profundidade,
+                    pares: pares.to_vec(),
+                    ..dados.clone()
                 };
                 let mut receita = receita_do_ponto(partida, &m, &f, corredica, &dados);
                 if let Some(largura) = larguras[0] {
@@ -1495,7 +1577,18 @@ impl Sessao {
                     numero: 0,
                 }))
             })
-            .map_err(ErroEdicao::Projeto)?;
+        };
+        // Porta única ou par: a que o motor gera mais larga que o limite vira par. A conta roda num
+        // projeto de tentativa, com a porta única em todas as frentes; o real recebe só os pares.
+        let pares = {
+            let mut tentativa = self.projeto.clone();
+            match inserir_no(&mut tentativa, &[]) {
+                Ok((movel_t, _)) => frentes_com_porta_larga(&mut tentativa, movel_t),
+                Err(_) => Vec::new(),
+            }
+        };
+        let (movel, mut registro) =
+            inserir_no(&mut self.projeto, &pares).map_err(ErroEdicao::Projeto)?;
         let resumo = match recalcular_movel(&mut self.projeto, movel, &mut IdsAleatorios) {
             Ok((resumo, registro_chapas)) => {
                 if let Err(e) = registro.fundir(registro_chapas) {
@@ -1606,26 +1699,56 @@ impl Sessao {
         // A caixa das chapas no sistema do móvel, e a extensão em X de cada trecho.
         let mut x = (f64::INFINITY, f64::NEG_INFINITY);
         let mut y = (f64::INFINITY, f64::NEG_INFINITY);
-        let mut por_trecho: BTreeMap<u8, (f64, f64)> = BTreeMap::new();
+        let mut por_trecho: BTreeMap<u8, ((f64, f64), (f64, f64))> = BTreeMap::new();
         for (_, chapa) in self.projeto.chapas_do_movel(movel) {
             let Ok(c) = caixa_envolvente(chapa) else {
                 continue;
             };
             let (x0, x1) = (c.min[0].mm(), c.max[0].mm());
+            let (y0, y1) = (c.min[1].mm(), c.max[1].mm());
             x = (x.0.min(x0), x.1.max(x1));
-            y = (y.0.min(c.min[1].mm()), y.1.max(c.max[1].mm()));
+            y = (y.0.min(y0), y.1.max(y1));
             let trecho = chapa.chave().map_or(0, |k| k.trecho);
             por_trecho
                 .entry(trecho)
-                .and_modify(|e| *e = (e.0.min(x0), e.1.max(x1)))
-                .or_insert((x0, x1));
+                .and_modify(|((ax, bx), (ay, by))| {
+                    *ax = ax.min(x0);
+                    *bx = bx.max(x1);
+                    *ay = ay.min(y0);
+                    *by = by.max(y1);
+                })
+                .or_insert(((x0, x1), (y0, y1)));
         }
         if por_trecho.is_empty() {
             return Vec::new();
         }
+        // Os trechos que param no canto são os que não passam: de cada canto da receita, o outro
+        // lado (o que passa é o `Passa`).
+        let parados: Vec<u8> = m
+            .receita
+            .as_ref()
+            .map(|r| {
+                r.cantos
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(i, c)| {
+                        let parado = match c.passa {
+                            Passa::Primeiro => i + 1,
+                            Passa::Segundo => i,
+                        };
+                        u8::try_from(parado).ok()
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
         let trechos = por_trecho
             .iter()
-            .map(|(t, (a, b))| (modelo::nome_do_trecho(usize::from(*t)), b - a))
+            .map(|(t, ((x0, x1), (y0, y1)))| crate::encaixe::TrechoDoMovel {
+                letra: modelo::nome_do_trecho(usize::from(*t)),
+                x: (*x0, *x1),
+                y: (*y0, *y1),
+                para_no_canto: parados.contains(t),
+            })
             .collect();
         // No L, a virada do canto diz de que lado o móvel encosta (F2b-2, §3.2).
         let virada_do_l = m
@@ -1643,13 +1766,17 @@ impl Sessao {
         crate::encaixe::encaixes_no_canto(&paredes, &caixa, &m.posicao)
     }
 
-    /// Encaixa o móvel no canto de número `indice` da lista de [`Sessao::encaixes_no_canto`]
-    /// (0 = o mais perto), trocando `Movel::posicao` num passo só de desfazer, "Encaixar <móvel>
-    /// no canto". Devolve o encaixe feito, com os avisos (que não impedem o encaixe).
+    /// Encaixa o móvel no canto de paredes dado por `fundo` (a parede que ele encosta pela traseira)
+    /// e `lado` (a que encosta pela ponta), que são a identidade do encaixe na lista de
+    /// [`Sessao::encaixes_no_canto`]. Troca `Movel::posicao` e grava `Movel::encostado_em` (a
+    /// parede do fundo, se é do ambiente do móvel; `None` se o encaixe usou outro ambiente), num
+    /// passo só de desfazer, "Encaixar <móvel> no canto". Devolve o encaixe feito, com os avisos
+    /// (que não impedem o encaixe).
     pub fn encaixar_no_canto(
         &mut self,
         movel: Id<Movel>,
-        indice: usize,
+        fundo: Id<modelo::Parede>,
+        lado: Id<modelo::Parede>,
     ) -> Result<crate::encaixe::Encaixe, ErroEdicao> {
         if self.somente_leitura {
             return Err(ErroEdicao::SomenteLeitura);
@@ -1665,12 +1792,22 @@ impl Sessao {
                 "o ambiente não tem cantos de parede".into(),
             ));
         }
-        let encaixe = lista.get(indice).cloned().ok_or_else(|| {
-            ErroEdicao::Encaixe(format!("não há o canto de número {}", indice + 1))
-        })?;
+        let encaixe = lista
+            .into_iter()
+            .find(|e| e.parede_do_fundo == fundo && e.parede_do_lado == lado)
+            .ok_or_else(|| {
+                ErroEdicao::Encaixe("não há esse canto para o móvel (as paredes mudaram)".into())
+            })?;
         let nome_do_passo = format!("Encaixar {} no canto", atual.nome);
+        let encostado = self
+            .projeto
+            .paredes()
+            .iter()
+            .any(|(id, p)| id == fundo && p.ambiente == atual.ambiente)
+            .then_some(fundo);
         let mut novo = atual;
         novo.posicao = encaixe.posicao;
+        novo.encostado_em = encostado;
         let (_, registro) = self
             .projeto
             .transacao(&nome_do_passo, |tx| {

@@ -222,6 +222,20 @@ fn parede_entre(s: &Sessao, inicio: (f64, f64), fim: (f64, f64)) -> Id<Parede> {
         .expect("parede do canto")
 }
 
+/// Encaixa no canto que está na posição `i` da lista (0 = o mais perto), pela identidade dele.
+fn encaixar_na_lista(
+    s: &mut Sessao,
+    m: Id<Movel>,
+    i: usize,
+) -> Result<editor::encaixe::Encaixe, ErroEdicao> {
+    let e = s
+        .encaixes_no_canto(m)
+        .into_iter()
+        .nth(i)
+        .expect("há o canto na lista");
+    s.encaixar_no_canto(m, e.parede_do_fundo, e.parede_do_lado)
+}
+
 fn bbox(c: (f64, f64, f64, f64)) -> String {
     format!("[{:.1}, {:.1}] × [{:.1}, {:.1}]", c.0, c.1, c.2, c.3)
 }
@@ -252,7 +266,7 @@ fn balcao_de_um_trecho_encaixa_no_canto_e_desfaz_a_posicao_anterior() {
         .inserir_movel_de_partida(&pedido(PontoDePartida::Balcao), &catalogo())
         .unwrap();
     let antes = s.projeto().obter(m).unwrap().posicao;
-    let encaixe = s.encaixar_no_canto(m, 0).unwrap();
+    let encaixe = encaixar_na_lista(&mut s, m, 0).unwrap();
     let (x0, x1, y0, y1) = confere_encostado_no_canto(&s, m, encaixe.ponto);
     // Balcão 800 × 560 com a frente de 18 mm à frente do corpo: 800 × 578 no mundo, com uma das
     // duas atribuições (o lado da frente sai para a sala).
@@ -293,7 +307,7 @@ fn balcao_em_l_direita_encosta_o_fundo_do_trecho_que_para_na_parede_do_lado() {
             .all(|e| e.lado == editor::encaixe::LadoDoMovel::XMax),
         "{lista:?}"
     );
-    let encaixe = s.encaixar_no_canto(m, 0).unwrap();
+    let encaixe = encaixar_na_lista(&mut s, m, 0).unwrap();
     let (x0, x1, y0, y1) = confere_encostado_no_canto(&s, m, encaixe.ponto);
     // O L: A 1500 de comprimento e 560 de fundo, e B 1000 em frente de A com a régua de 50 mm
     // entre os dois (560 + 50 + 1000 = 1610 no sentido de B). No canto (0,0): 1500 × 1610, com o
@@ -331,7 +345,7 @@ fn balcao_em_l_esquerda_so_encosta_pelo_xmin() {
             .all(|e| e.lado == editor::encaixe::LadoDoMovel::XMin),
         "{lista:?}"
     );
-    let encaixe = s.encaixar_no_canto(m, 0).unwrap();
+    let encaixe = encaixar_na_lista(&mut s, m, 0).unwrap();
     confere_encostado_no_canto(&s, m, encaixe.ponto);
 }
 
@@ -373,7 +387,7 @@ fn roupeiro_em_u_encosta_nas_duas_pontas_do_canto_e_avisa_a_asa_oposta() {
         "{:?}",
         da_esquerda.avisos
     );
-    let encaixe = s.encaixar_no_canto(m, no_canto(baixo)).unwrap();
+    let encaixe = encaixar_na_lista(&mut s, m, no_canto(baixo)).unwrap();
     confere_encostado_no_canto(&s, m, encaixe.ponto);
     let (x0, x1, y0, y1) = caixa_no_mundo(&s, m);
     // U: B de 1800 com 600 de profundidade, e as asas de 1000 com a régua de 50 (600 + 50 + 1000 =
@@ -393,7 +407,7 @@ fn a_sala_centro_eixos_fora_da_face_encaixa_na_face_de_dentro() {
         .inserir_movel_de_partida(&pedido(PontoDePartida::Balcao), &catalogo())
         .unwrap();
     assert_eq!(s.encaixes_no_canto(m).len(), 8);
-    let encaixe = s.encaixar_no_canto(m, 0).unwrap();
+    let encaixe = encaixar_na_lista(&mut s, m, 0).unwrap();
     // As quinas do cômodo (interior) são os cantos: o ponto do canto é uma delas.
     let quinas = [[0.0, 0.0], [3000.0, 0.0], [3000.0, 2500.0], [0.0, 2500.0]];
     assert!(
@@ -413,22 +427,202 @@ fn ambiente_sem_paredes_nao_tem_canto_e_recusa() {
         .inserir_movel_de_partida(&pedido(PontoDePartida::Balcao), &catalogo())
         .unwrap();
     assert!(s.encaixes_no_canto(m).is_empty());
-    match s.encaixar_no_canto(m, 0) {
+    match s.encaixar_no_canto(m, Id::novo(), Id::novo()) {
         Err(ErroEdicao::Encaixe(frase)) => assert_eq!(frase, "o ambiente não tem cantos de parede"),
         outro => panic!("devia recusar: {outro:?}"),
     }
 }
 
 #[test]
-fn indice_fora_da_lista_recusa_sem_mudar_o_movel() {
+fn canto_que_nao_e_da_lista_recusa_sem_mudar_o_movel() {
     let mut s = sala_mista();
     let m = s
         .inserir_movel_de_partida(&pedido(PontoDePartida::Balcao), &catalogo())
         .unwrap();
-    let antes = s.projeto().obter(m).unwrap().posicao;
+    let antes = s.projeto().obter(m).unwrap().clone();
     assert!(matches!(
-        s.encaixar_no_canto(m, 99),
+        s.encaixar_no_canto(m, Id::novo(), Id::novo()),
         Err(ErroEdicao::Encaixe(_))
     ));
-    assert_eq!(s.projeto().obter(m).unwrap().posicao, antes);
+    assert_eq!(*s.projeto().obter(m).unwrap(), antes);
+}
+
+/// Duas paredes só: o fundo de 3000 (embaixo) e a do lado de 900 (à esquerda), com o canto (0, 0).
+fn sala_com_lado_de_900() -> Sessao {
+    use LadoReferencia::{Direito, Esquerdo};
+    sala(&[
+        ((0.0, 0.0), (3000.0, 0.0), Esquerdo),
+        ((0.0, 0.0), (0.0, 900.0), Direito),
+    ])
+}
+
+#[test]
+fn o_trecho_que_para_e_conferido_contra_a_parede_do_lado_e_nao_a_do_fundo() {
+    // O L de 1610 mm de comprimento (A 1500 passa ao longo do fundo; B 1000 para e segue 560 + 50
+    // a partir do canto): com a parede do lado de 900, B não cabe. Com a de 2500, cabe.
+    let c = catalogo();
+    let mut curta = sala_com_lado_de_900();
+    let m = curta
+        .inserir_movel_de_partida(&pedido(PontoDePartida::BalcaoEmL), &c)
+        .unwrap();
+    let baixo = parede_entre(&curta, (0.0, 0.0), (3000.0, 0.0));
+    let lado = parede_entre(&curta, (0.0, 0.0), (0.0, 900.0));
+    let no_canto = curta
+        .encaixes_no_canto(m)
+        .into_iter()
+        .find(|e| e.parede_do_fundo == baixo && e.parede_do_lado == lado)
+        .expect("o canto de baixo com a parede do lado");
+    assert_eq!(
+        no_canto.avisos,
+        vec!["trecho B (1610 mm) é mais comprido que a parede em que encosta (900 mm)".to_owned()],
+        "{:?}",
+        no_canto.avisos
+    );
+    let mut longa = sala_mista();
+    let m = longa
+        .inserir_movel_de_partida(&pedido(PontoDePartida::BalcaoEmL), &c)
+        .unwrap();
+    assert!(
+        longa
+            .encaixes_no_canto(m)
+            .iter()
+            .all(|e| e.avisos.is_empty()),
+        "{:?}",
+        longa.encaixes_no_canto(m)
+    );
+}
+
+#[test]
+fn encaixar_grava_o_encosto_na_parede_do_fundo_e_o_movel_aparece_na_elevacao() {
+    use cad2d::vistas::{Olhar, ParametrosVista, gerar_elevacao};
+    let mut s = sala_mista();
+    let m = s
+        .inserir_movel_de_partida(&pedido(PontoDePartida::Balcao), &catalogo())
+        .unwrap();
+    let baixo = parede_entre(&s, (0.0, 0.0), (3000.0, 0.0));
+    let par = ParametrosVista::default();
+    // Quantos móveis a elevação da parede mostra, de qualquer lado (só o lado da sala mostra).
+    let vistos = |s: &Sessao, parede: Id<Parede>| {
+        [Olhar::ParaDireita, Olhar::ParaEsquerda]
+            .into_iter()
+            .map(|o| gerar_elevacao(s.projeto(), parede, o, &par).moveis)
+            .sum::<usize>()
+    };
+    assert_eq!(s.projeto().obter(m).unwrap().encostado_em, None);
+    assert_eq!(vistos(&s, baixo), 0);
+    let encaixe = encaixar_na_lista(&mut s, m, 0).unwrap();
+    assert_eq!(
+        s.projeto().obter(m).unwrap().encostado_em,
+        Some(encaixe.parede_do_fundo)
+    );
+    // A elevação da parede do fundo mostra o móvel encostado nela.
+    let baixo = encaixe.parede_do_fundo;
+    assert_eq!(vistos(&s, baixo), 1);
+    // O desfazer volta o campo e a elevação.
+    assert_eq!(s.desfazer().as_deref(), Some("Encaixar Balcão no canto"));
+    assert_eq!(s.projeto().obter(m).unwrap().encostado_em, None);
+    assert_eq!(vistos(&s, baixo), 0);
+}
+
+#[test]
+fn encaixe_com_paredes_de_outro_ambiente_nao_grava_o_encosto() {
+    // O ambiente do móvel não tem paredes: o encaixe usa as da sala ao lado, e o móvel continua
+    // no ambiente dele, sem `encostado_em` (a validação recusaria uma parede de outro ambiente).
+    let mut p = Projeto::novo("Reserva");
+    let (vazio, sala_com_paredes) = {
+        let mut ids = (None, None);
+        p.transacao("Ambientes", |tx| {
+            let vazio = tx.inserir(Ambiente {
+                codigo: 0,
+                nome: "Depósito".into(),
+                pe_direito: 2700.0,
+                ordem: 1,
+                nivel: None,
+                etiquetas: vec![],
+            });
+            let sala = tx.inserir(Ambiente {
+                codigo: 0,
+                nome: "Cozinha".into(),
+                pe_direito: 2700.0,
+                ordem: 0,
+                nivel: None,
+                etiquetas: vec![],
+            });
+            for (a, b, lado) in [
+                ((0.0, 0.0), (3000.0, 0.0), LadoReferencia::Esquerdo),
+                ((0.0, 0.0), (0.0, 2500.0), LadoReferencia::Direito),
+            ] {
+                tx.inserir(Parede {
+                    ambiente: sala,
+                    inicio: PontoPlanta::novo(a.0, a.1),
+                    fim: PontoPlanta::novo(b.0, b.1),
+                    espessura: 150.0,
+                    altura: 2700.0,
+                    lado_referencia: lado,
+                    fase: Fase::Existente,
+                    etiquetas: vec![],
+                });
+            }
+            ids = (Some(vazio), Some(sala));
+            Ok(())
+        })
+        .unwrap();
+        (ids.0.unwrap(), ids.1.unwrap())
+    };
+    let _ = sala_com_paredes;
+    let mut s = Sessao::com_projeto(p);
+    let mut pedido_vazio = pedido(PontoDePartida::Balcao);
+    pedido_vazio.ambiente = Some(vazio);
+    let m = s.inserir_movel_de_partida(&pedido_vazio, &catalogo()).unwrap();
+    let lista = s.encaixes_no_canto(m);
+    assert!(!lista.is_empty(), "as paredes da sala ao lado valem");
+    let encaixe = encaixar_na_lista(&mut s, m, 0).unwrap();
+    assert_eq!(s.projeto().obter(m).unwrap().encostado_em, None);
+    assert_eq!(s.projeto().obter(m).unwrap().ambiente, vazio);
+    confere_encostado_no_canto(&s, m, encaixe.ponto);
+}
+
+#[test]
+fn larguras_que_nao_cabem_as_partes_cegas_recusam_antes_de_inserir() {
+    // Balcão em L: o trecho A passa e tem a parte cega de 560 mm (a profundidade) do lado do
+    // canto, com uma divisória (18) e as laterais (2 × 18): precisa passar de 614 mm.
+    let c = catalogo();
+    let mut s = sala_mista();
+    let antes = s.projeto().clone();
+    let mut pouco = pedido(PontoDePartida::BalcaoEmL);
+    pouco.larguras[0] = Some(Medida::de_decimos(5000));
+    match s.inserir_movel_de_partida(&pouco, &c) {
+        Err(ErroEdicao::Canto(frase)) => assert_eq!(
+            frase,
+            "a largura A precisa passar de 614 mm para caber o canto"
+        ),
+        outro => panic!("devia recusar: {outro:?}"),
+    }
+    assert_eq!(*s.projeto(), antes, "a recusa não muda o projeto");
+    // O U: a asa B passa nos dois cantos, com duas partes cegas de 600 mm (profundidade) e as
+    // divisórias e laterais: precisa passar de 1272 mm.
+    let mut u = pedido(PontoDePartida::RoupeiroEmU);
+    u.larguras[1] = Some(Medida::de_decimos(12000));
+    match s.inserir_movel_de_partida(&u, &c) {
+        Err(ErroEdicao::Canto(frase)) => assert_eq!(
+            frase,
+            "a largura B precisa passar de 1272 mm para caber o canto"
+        ),
+        outro => panic!("devia recusar: {outro:?}"),
+    }
+    assert_eq!(*s.projeto(), antes);
+    // Um pouco acima do mínimo, cabe.
+    let mut cabe = pedido(PontoDePartida::BalcaoEmL);
+    cabe.larguras[0] = Some(Medida::de_decimos(6200));
+    assert!(s.inserir_movel_de_partida(&cabe, &c).is_ok());
+}
+
+#[test]
+fn a_largura_do_trecho_a_vem_so_do_pedido() {
+    let c = catalogo();
+    let mut s = Sessao::nova();
+    let mut p = pedido(PontoDePartida::Balcao);
+    p.larguras[0] = Some(Medida::de_decimos(12000));
+    let m = s.inserir_movel_de_partida(&p, &c).unwrap();
+    assert_eq!(s.parametros_do_movel(m).unwrap().largura.mm(), 1200.0);
 }

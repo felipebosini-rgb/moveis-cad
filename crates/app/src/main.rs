@@ -1775,10 +1775,76 @@ fn main() {
         sincronizar(&app, &mut e);
         focar_aba(&app, &e);
     }
+    // Só em compilações de teste: `AXIORDOS_TESTE_CANTO=l|u` põe o balcão em L (ou o roupeiro em U)
+    // encaixado no canto de cima à esquerda da obra, com o móvel selecionado e o painel aberto.
+    #[cfg(debug_assertions)]
+    if let Ok(modo) = std::env::var("AXIORDOS_TESTE_CANTO") {
+        let mut e = estado.borrow_mut();
+        gancho_canto(&mut e, &modo);
+        sincronizar(&app, &mut e);
+        focar_aba(&app, &e);
+    }
     app.run().expect("Falha ao executar a janela");
     // O X da janela já encerrou o projeto; isto cobre as outras formas de a janela sumir.
     let _ = estado.borrow_mut().projeto.encerrar(false);
     drop(tique);
+}
+
+/// Só em compilações de teste: `gancho_canto(e, "l")` põe um balcão em L e `"u"` um roupeiro em U
+/// no canto de cima à esquerda da obra: o encaixe de menor `x − y` (as normais para dentro são +x
+/// e −y, então a frente do móvel vira para a câmera da vista 3D). Fica encaixado, com a porta
+/// selecionada, e o painel dele abre (como `AXIORDOS_TESTE_EDITAR_MOVEL=abrir`).
+#[cfg(debug_assertions)]
+fn gancho_canto(e: &mut Estado, modo: &str) {
+    let partida = match modo {
+        "l" => editor::PontoDePartida::BalcaoEmL,
+        "u" => editor::PontoDePartida::RoupeiroEmU,
+        _ => return,
+    };
+    let Some(i) = editor::PontoDePartida::TODOS
+        .iter()
+        .position(|p| *p == partida)
+    else {
+        return;
+    };
+    e.insercao.abrir(e.catalogo.catalogo());
+    e.insercao.escolher_partida(i);
+    let Ok(pedido) = e.insercao.pedido() else {
+        return;
+    };
+    let Ok(movel) = e
+        .projeto
+        .sessao
+        .inserir_movel_de_partida(&pedido, e.catalogo.catalogo())
+    else {
+        return;
+    };
+    e.insercao.fechar();
+    let canto = e
+        .projeto
+        .sessao
+        .encaixes_no_canto(movel)
+        .into_iter()
+        .min_by(|a, b| (a.ponto[0] - a.ponto[1]).total_cmp(&(b.ponto[0] - b.ponto[1])));
+    if let Some(c) = canto {
+        let _ = e
+            .projeto
+            .sessao
+            .encaixar_no_canto(movel, c.parede_do_fundo, c.parede_do_lado);
+    }
+    let porta = e
+        .projeto
+        .sessao
+        .projeto()
+        .chapas_do_movel(movel)
+        .find(|(_, c)| c.papel == modelo::Papel::Porta)
+        .map(|(id, _)| id);
+    if let Some(porta) = porta {
+        e.projeto.sessao.selecionar_chapa(movel, porta);
+    }
+    if e.elevacao.entrar(&mut e.projeto.sessao) {
+        e.projeto.sessao.tecla_esc();
+    }
 }
 
 /// Quem recebe o teclado agora (ver `teclado.rs`).

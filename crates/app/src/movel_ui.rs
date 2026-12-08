@@ -13,13 +13,14 @@ use catalogo::CatalogoDaEmpresa;
 use editor::movel::{
     ConteudoDoVao, LinhaDeFrente, LinhaDeVao, ParametrosDoCanto, prefixo_do_trecho,
 };
+use editor::encaixe::Encaixe;
 use editor::{
     AlteracaoDeFrente, EdicaoDoMovel, PapelDaFita, PapelDoMaterial, ParametrosDoMovel, Sessao,
     ler_medida,
 };
 use modelo::{
     Base, Canto, Fundo, Id, ItemFerragem, JuncaoCaixa, Lado, LadoPorta, Material, Medida, Movel,
-    PadraoConstrutivo, Passa, RegraFuracao, Sentido, Sobreposicao, Tamanho, Tampo, TipoDeCanto,
+    PadraoConstrutivo, Parede, Passa, RegraFuracao, Sentido, Sobreposicao, Tamanho, Tampo, TipoDeCanto,
     TipoFrente, Transformacao, nome_do_trecho,
 };
 
@@ -92,9 +93,11 @@ pub enum Acao {
     },
     /// O canto aberto ainda não existe (F2c): o botão só explica.
     CantoAberto,
-    /// Encaixa o móvel no canto de número `indice` dos encaixes do ambiente (0 = o mais perto).
+    /// Encaixa o móvel no canto que é a identidade do encaixe: a parede do fundo e a do lado
+    /// (não um índice, que muda com a posição do móvel).
     EncaixarNoCanto {
-        indice: usize,
+        fundo: Id<Parede>,
+        lado: Id<Parede>,
     },
 }
 
@@ -320,9 +323,14 @@ pub fn montar(sessao: &Sessao, catalogo: &CatalogoDaEmpresa, movel: Id<Movel>) -
     {
         let encaixes = sessao.encaixes_no_canto(movel);
         let atual = projeto.obter(movel).map(|m| m.posicao);
+        // "Encaixar no canto" vai ao mais perto (o primeiro da lista). "Próximo canto" anda pela
+        // ordem fixa dos cantos, que não depende de onde o móvel está: o seguinte ao encaixe em que
+        // ele já está (o último volta ao primeiro), e o primeiro quando ele não está em nenhum.
+        let mut em_ordem: Vec<&Encaixe> = encaixes.iter().collect();
+        em_ordem.sort_by_key(|e| e.ordem);
         let proximo = atual
-            .and_then(|a| encaixes.iter().position(|e| mesma_posicao(&e.posicao, &a)))
-            .map_or(0, |k| (k + 1) % encaixes.len().max(1));
+            .and_then(|a| em_ordem.iter().position(|e| mesma_posicao(&e.posicao, &a)))
+            .map_or(0, |k| (k + 1) % em_ordem.len().max(1));
         let (detalhe, existe) = if encaixes.is_empty() {
             ("o ambiente não tem cantos de parede".to_owned(), false)
         } else {
@@ -334,19 +342,23 @@ pub fn montar(sessao: &Sessao, catalogo: &CatalogoDaEmpresa, movel: Id<Movel>) -
                 true,
             )
         };
+        // Sem canto, os dois botões ficam desativados e a ação é uma que nunca roda.
+        let (mais_perto, seguinte) = match (encaixes.first(), em_ordem.get(proximo)) {
+            (Some(m), Some(s)) => (
+                Acao::EncaixarNoCanto {
+                    fundo: m.parede_do_fundo,
+                    lado: m.parede_do_lado,
+                },
+                Acao::EncaixarNoCanto {
+                    fundo: s.parede_do_fundo,
+                    lado: s.parede_do_lado,
+                },
+            ),
+            _ => (Acao::CantoAberto, Acao::CantoAberto),
+        };
         let b = vec![
-            c.botao_com(
-                "Encaixar no canto",
-                false,
-                existe,
-                Acao::EncaixarNoCanto { indice: 0 },
-            ),
-            c.botao_com(
-                "Próximo canto",
-                false,
-                existe,
-                Acao::EncaixarNoCanto { indice: proximo },
-            ),
+            c.botao_com("Encaixar no canto", false, existe, mais_perto),
+            c.botao_com("Próximo canto", false, existe, seguinte),
         ];
         secoes.push(SecaoDoPainel {
             titulo: "POSIÇÃO".into(),
@@ -1070,6 +1082,15 @@ fn executar_e_deixar_copias(
     movel: Id<Movel>,
     acao: &Acao,
 ) -> Result<Vec<String>, String> {
+    // Um botão de canto que já está no valor pedido (o "Cego" ativo, a virada ou o passa atuais)
+    // não faz passo de desfazer vazio.
+    if let Acao::Editar(EdicaoDoMovel::Cantos(novo)) = acao
+        && sessao
+            .parametros_do_movel(movel)
+            .is_some_and(|p| canto_de_cada(&p) == *novo)
+    {
+        return Ok(Vec::new());
+    }
     // O trecho que o painel mostra é o que recebe a edição.
     let trecho = sessao.parametros_do_movel(movel).map_or(0, |p| p.trecho);
     let edicao = match acao {
@@ -1116,9 +1137,9 @@ fn executar_e_deixar_copias(
         Acao::CantoAberto => {
             return Err("O canto aberto vem no próximo passo.".into());
         }
-        Acao::EncaixarNoCanto { indice } => {
+        Acao::EncaixarNoCanto { fundo, lado } => {
             return sessao
-                .encaixar_no_canto(movel, *indice)
+                .encaixar_no_canto(movel, *fundo, *lado)
                 .map(|e| e.avisos)
                 .map_err(|e| e.to_string());
         }
@@ -1888,9 +1909,8 @@ pub(crate) mod testes {
             let mut s = Sessao::nova();
             let mut p = pedido();
             p.partida = partida;
-            let (m, resultado) = s
-                .inserir_movel_com_medidas(&p, &c, [Some(largura), None, None])
-                .unwrap();
+            p.larguras[0] = Some(largura);
+            let (m, resultado) = s.inserir_movel_com_medidas(&p, &c, [None, None]).unwrap();
             assert!(resultado.pendencias().is_empty(), "{partida:?}");
             let params = s.parametros_do_movel(m).unwrap();
             assert_eq!(params.largura, largura, "{partida:?}");
@@ -2920,17 +2940,80 @@ pub(crate) mod testes {
         let antes = s.projeto().obter(m).unwrap().posicao;
         clicar(&mut s, &c, m, &p, encaixar);
         assert_ne!(s.projeto().obter(m).unwrap().posicao, antes);
-        // Depois de encaixar, "Próximo canto" leva para o encaixe seguinte da lista.
+        // Depois de encaixar, "Próximo canto" leva para o seguinte na ordem fixa dos cantos.
         let p = montar(&s, &c, m).unwrap();
-        let secao = p.secoes.iter().find(|s| s.titulo == "POSIÇÃO").unwrap();
-        let proximo = secao
-            .linhas
+        let lista = s.encaixes_no_canto(m);
+        let mut em_ordem = lista.clone();
+        em_ordem.sort_by_key(|e| e.ordem);
+        let atual = em_ordem
             .iter()
-            .flat_map(|l| l.botoes.iter())
-            .find(|b| b.texto == "Próximo canto")
+            .position(|e| mesma_posicao(&e.posicao, &s.projeto().obter(m).unwrap().posicao))
             .unwrap();
-        let no_proximo = p.acoes[proximo.acao].clone();
-        assert_eq!(no_proximo, Acao::EncaixarNoCanto { indice: 1 });
+        let seguinte = &em_ordem[(atual + 1) % em_ordem.len()];
+        let no_proximo = p.acoes[botao(&p, "POSIÇÃO", "Canto de parede", "Próximo canto").acao]
+            .clone();
+        assert_eq!(
+            no_proximo,
+            Acao::EncaixarNoCanto {
+                fundo: seguinte.parede_do_fundo,
+                lado: seguinte.parede_do_lado
+            }
+        );
+    }
+
+    /// Apertar "Próximo canto" 2·n vezes (n = encaixes) visita os n encaixes, sempre na mesma
+    /// ordem: a volta fecha em n. Antes, a lista se reordenava pela posição e o móvel ia e vinha
+    /// entre dois cantos.
+    #[test]
+    fn proximo_canto_visita_todos_os_encaixes_na_mesma_ordem() {
+        for partida in [
+            PontoDePartida::Balcao,
+            PontoDePartida::BalcaoEmL,
+            PontoDePartida::RoupeiroEmU,
+        ] {
+            let mut s = sala();
+            let c = catalogo();
+            let m = s
+                .inserir_movel_de_partida(&pedido_de(partida), &c)
+                .unwrap();
+            // O painel aperta o botão pela ação dele: os avisos do encaixe não são pendências.
+            let tocar = |s: &mut Sessao, texto: &str| {
+                let p = montar(s, &c, m).unwrap();
+                let acao = p.acoes[botao(&p, "POSIÇÃO", "Canto de parede", texto).acao].clone();
+                executar(s, &c, m, &acao).unwrap();
+            };
+            tocar(&mut s, "Encaixar no canto");
+            let n = s.encaixes_no_canto(m).len();
+            assert!(n >= 2, "{partida:?}: {n} encaixes");
+            let mut visitados = Vec::new();
+            for _ in 0..2 * n {
+                tocar(&mut s, "Próximo canto");
+                visitados.push(s.projeto().obter(m).unwrap().posicao);
+            }
+            let mut distintos: Vec<_> = Vec::new();
+            for pos in &visitados[..n] {
+                if !distintos.iter().any(|d| mesma_posicao(d, pos)) {
+                    distintos.push(*pos);
+                }
+            }
+            assert_eq!(distintos.len(), n, "{partida:?} não visitou os {n} encaixes");
+            for i in 0..n {
+                assert!(
+                    mesma_posicao(&visitados[i], &visitados[i + n]),
+                    "{partida:?}: a volta não fecha no passo {i}"
+                );
+            }
+        }
+    }
+
+    /// "Cego" já ativo não faz passo de desfazer vazio (menor 2 da revisão).
+    #[test]
+    fn botao_de_canto_ja_no_valor_nao_faz_passo_vazio() {
+        let (mut s, m, c) = com_balcao_em_l();
+        let passos = s.historico().passos_desfazer();
+        let p = montar(&s, &c, m).unwrap();
+        clicar(&mut s, &c, m, &p, botao_do_canto(&p, "Cego"));
+        assert_eq!(s.historico().passos_desfazer(), passos);
     }
 
     /// Um balcão em L no ambiente com as paredes da sala (o encaixe está disponível).

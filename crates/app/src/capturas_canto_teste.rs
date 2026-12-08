@@ -1,20 +1,21 @@
-//! Capturas da tela do canto (F2b-2 §4): a vista 3D e a planta renderizadas na GPU (de software,
-//! sob Xvfb + lavapipe) e gravadas em PNG. Só roda com `AXIORDOS_CAPTURAS=<pasta>` e um adaptador
-//! wgpu; sem a variável o teste não faz nada, como as demais capturas do app.
+//! Capturas offscreen do canto (F2b-2 §4, plano das capturas da revisão): a vista 3D renderizada
+//! na GPU (de software, sob Xvfb + lavapipe) e gravada em PNG. A 02 (roupeiro em U) e a 05 (a
+//! régua de perto) saem daqui; a 01, a 03 e a 04 são do programa de verdade (ver `main.rs` e
+//! `AXIORDOS_TESTE_CANTO`). Só roda com `AXIORDOS_CAPTURAS=<pasta>` e um adaptador wgpu; sem a
+//! variável o teste não faz nada, como as demais capturas do app.
 
 use std::path::{Path, PathBuf};
 
 use editor::{PedidoDeInsercao, PontoDePartida, Sessao};
-use modelo::{Ambiente, Fase, Id, LadoReferencia, Movel, Parede, PontoPlanta, Projeto};
+use modelo::{Ambiente, Fase, Id, LadoReferencia, Movel, Papel, Parede, PontoPlanta, Projeto, Projecao};
 use vista3d::exportacao::png::{FormatoPng, codificar_png, textos_padrao};
 use vista3d::{
-    CameraVista, CenaVista, ImagemCor, ModoVista, OpcoesDesenho, Renderizador, V3,
-    camera_isometrica_para,
+    CameraVista, CenaVista, ImagemCor, ModoVista, OpcoesDesenho, Renderizador, ReferenciaObjeto, V3,
 };
 
 use crate::gaveteiro_ui::camera_da_previa;
 use crate::movel_ui::testes::{catalogo, pedido};
-use crate::planta_teste::{Mesa, dispositivo_ou_aviso};
+use crate::planta_teste::dispositivo_ou_aviso;
 
 /// A sala 3000 × 2500 (eixos na face de dentro), como nos testes de encaixe.
 fn sala() -> Sessao {
@@ -53,8 +54,9 @@ fn sala() -> Sessao {
     Sessao::com_projeto(p)
 }
 
-/// Um móvel de partida encaixado no canto mais perto (o primeiro da lista). Devolve o ponto do
-/// canto, em planta, para o close-up.
+/// Um móvel de partida encaixado no canto de cima à esquerda da sala: o de menor `x − y` entre os
+/// encaixes. Ali as normais para dentro são +x e −y, então a frente do móvel vira para a câmera da
+/// vista 3D (+x, −y, +z). O canto é escolhido pelo ponto, não pelo índice da lista.
 fn movel_no_canto(partida: PontoDePartida) -> (Sessao, Id<Movel>, [f64; 2]) {
     let mut s = sala();
     let c = catalogo();
@@ -63,8 +65,47 @@ fn movel_no_canto(partida: PontoDePartida) -> (Sessao, Id<Movel>, [f64; 2]) {
         ..pedido()
     };
     let m = s.inserir_movel_de_partida(&p, &c).expect("inserir o móvel");
-    let encaixe = s.encaixar_no_canto(m, 0).expect("encaixar no canto");
+    let escolhido = s
+        .encaixes_no_canto(m)
+        .into_iter()
+        .min_by(|a, b| (a.ponto[0] - a.ponto[1]).total_cmp(&(b.ponto[0] - b.ponto[1])))
+        .expect("a sala tem cantos");
+    let encaixe = s
+        .encaixar_no_canto(m, escolhido.parede_do_fundo, escolhido.parede_do_lado)
+        .expect("encaixar no canto");
     (s, m, encaixe.ponto)
+}
+
+/// O centro, no mundo, da chapa da régua do canto do móvel (`Papel::Regua`): a caixa dela na cena.
+fn centro_da_regua(cena: &CenaVista, s: &Sessao, m: Id<Movel>) -> V3 {
+    let (regua, _) = s
+        .projeto()
+        .chapas_do_movel(m)
+        .find(|(_, c)| c.papel == Papel::Regua)
+        .expect("o balcão em L tem a régua do canto");
+    let objeto = cena
+        .objetos
+        .iter()
+        .find(|o| matches!(o.referencia, ReferenciaObjeto::Chapa { chapa, .. } if chapa == regua))
+        .expect("a régua está na cena");
+    let (lo, hi) = (objeto.caixa.min, objeto.caixa.max);
+    [0, 1, 2].map(|k| (lo[k] + hi[k]) / 2.0)
+}
+
+/// Perspectiva de perto, a 1300 mm da régua pela bissetriz do canto (para dentro da sala, em +x e
+/// −y) e 500 mm acima dela.
+fn camera_da_regua(alvo: V3) -> CameraVista {
+    let d = std::f64::consts::FRAC_1_SQRT_2;
+    CameraVista {
+        olho: [alvo[0] + 1300.0 * d, alvo[1] - 1300.0 * d, alvo[2] + 500.0],
+        alvo,
+        cima: [0.0, 0.0, 1.0],
+        projecao: Projecao::Perspectiva {
+            campo_de_visao: 40.0,
+        },
+        perto: 10.0,
+        longe: 100_000.0,
+    }
 }
 
 /// Renderiza a cena inteira (ou só o que está perto do canto) e lê a imagem de volta.
@@ -90,17 +131,6 @@ fn vista_3d(
         tamanho.1,
     );
     r.ler_imagem_cor().expect("imagem da vista 3D")
-}
-
-/// Câmera isométrica que enquadra só os pontos a menos de `raio` mm do canto (planta).
-fn camera_de_perto(cena: &CenaVista, canto: [f64; 2], raio: f64, aspecto: f64) -> CameraVista {
-    camera_isometrica_para(
-        cena.objetos
-            .iter()
-            .flat_map(|o| o.malha.posicoes.iter().copied())
-            .filter(|p: &V3| (p[0] - canto[0]).hypot(p[1] - canto[1]) < raio),
-        aspecto,
-    )
 }
 
 fn gravar(img: &ImagemCor, pasta: &Path, nome: &str) {
@@ -129,38 +159,18 @@ fn com_gpu_capturas_da_tela_do_canto() {
     let tamanho = (1200, 800);
     let aspecto = f64::from(tamanho.0) / f64::from(tamanho.1);
 
-    // 01 e 05: o balcão em L no canto (a vista inteira e a régua de perto).
-    let (mut s, _, canto) = movel_no_canto(PontoDePartida::BalcaoEmL);
-    let cena = s.cena();
-    let inteira = camera_da_previa(&cena, aspecto);
-    let img = vista_3d(&mut s, &device, &queue, &inteira, tamanho);
-    gravar(&img, &pasta, "01-balcao-em-l-3d.png");
-    let perto = camera_de_perto(&cena, canto, 1100.0, aspecto);
-    let img = vista_3d(&mut s, &device, &queue, &perto, tamanho);
-    gravar(&img, &pasta, "05-regua-de-perto.png");
-
-    // 02: o roupeiro em U no canto.
+    // 02: o roupeiro em U no canto de cima à esquerda, pela frente (a câmera da prévia é +x, −y, +z).
     let (mut s, _, _) = movel_no_canto(PontoDePartida::RoupeiroEmU);
     let cena = s.cena();
     let camera = camera_da_previa(&cena, aspecto);
     let img = vista_3d(&mut s, &device, &queue, &camera, tamanho);
     gravar(&img, &pasta, "02-roupeiro-em-u.png");
 
-    // 03: a planta com o contorno em L e as paredes (a mesma planta que a janela desenha).
-    let (s, _, _) = movel_no_canto(PontoDePartida::BalcaoEmL);
-    let mut mesa = Mesa::com_sessao(s);
-    mesa.planta.render = Some(vista3d::desenho2d::Renderizador2D::novo(&device, &queue));
-    mesa.planta.enquadrar_tudo(&mut mesa.sessao);
-    let _ = mesa
-        .planta
-        .desenhar(&mut mesa.sessao, 0, (1100, 800), 1.0)
-        .expect("textura da planta");
-    let img = mesa
-        .planta
-        .render
-        .as_ref()
-        .expect("renderizador da planta")
-        .ler_imagem_cor()
-        .expect("imagem da planta");
-    gravar(&img, &pasta, "03-planta-em-l.png");
+    // 05: a régua do balcão em L de perto, em perspectiva.
+    let (mut s, m, _) = movel_no_canto(PontoDePartida::BalcaoEmL);
+    let cena = s.cena();
+    let alvo = centro_da_regua(&cena, &s, m);
+    let camera = camera_da_regua(alvo);
+    let img = vista_3d(&mut s, &device, &queue, &camera, tamanho);
+    gravar(&img, &pasta, "05-regua-de-perto.png");
 }

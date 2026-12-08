@@ -647,14 +647,9 @@ const SHIFT: Modificadores = Modificadores {
 fn entrar_reenquadra_no_proximo_tamanho_real_e_so_uma_vez() {
     let (mut s, _, c) = com_balcao();
     // Um móvel largo (2700 mm, abaixo do limite da chapa): numa área estreita é a largura que manda no enquadramento.
-    let largo = s
-        .inserir_movel_com_medidas(
-            &pedido(PontoDePartida::Balcao),
-            &c,
-            [Some(Medida::de_decimos(27_000)), None, None],
-        )
-        .unwrap()
-        .0;
+    let mut de_2700 = pedido(PontoDePartida::Balcao);
+    de_2700.larguras[0] = Some(Medida::de_decimos(27_000));
+    let largo = s.inserir_movel_com_medidas(&de_2700, &c, [None, None]).unwrap().0;
     // A aba 3D em tela cheia (larga); depois a tela se divide e a área fica com metade.
     s.definir_viewport(1600.0, 700.0);
     let m1 = largo;

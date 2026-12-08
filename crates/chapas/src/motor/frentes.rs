@@ -51,7 +51,7 @@ impl Construcao<'_> {
     /// (ou da esquerda) da vizinha é esse mesmo valor mais a folga inteira. Com folga de
     /// 2,5 mm e divisória no meio em 407,5: 406,3 e 408,8 (a meia folga de 1,25 não entra
     /// solta em nenhuma medida).
-    fn borda_frente(
+    pub(crate) fn borda_frente(
         &self,
         face_vao: Medida,
         lim: &Limite,

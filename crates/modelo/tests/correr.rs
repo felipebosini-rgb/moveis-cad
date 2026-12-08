@@ -136,6 +136,32 @@ fn valores_iniciais_do_trilho_e_eixos_dos_planos() {
 }
 
 #[test]
+fn montagem_padrao_por_fora_e_gravada_e_por_dentro_nao() {
+    // Arquivo anterior ao campo: o `correr` do padrão sem `montagem_padrao` abre por dentro.
+    let mut p = PadraoConstrutivo::default();
+    p.correr.sobreposicao_folhas = mm(25.0);
+    let texto = serde_json::to_string(&p).unwrap();
+    assert!(!texto.contains("montagem_padrao"), "{texto}");
+    assert_eq!(
+        serde_json::from_str::<PadraoConstrutivo>(&texto)
+            .unwrap()
+            .correr
+            .montagem_padrao,
+        MontagemCorrer::Interna
+    );
+    // Por fora, mesmo com o resto inicial, é diferente do inicial: é gravada e volta.
+    let mut f = PadraoConstrutivo::default();
+    f.correr.montagem_padrao = MontagemCorrer::Externa;
+    assert!(!f.correr.e_inicial());
+    let texto = serde_json::to_string(&f).unwrap();
+    assert!(texto.contains("\"montagem_padrao\":\"externa\""), "{texto}");
+    assert_eq!(
+        serde_json::from_str::<PadraoConstrutivo>(&texto).unwrap(),
+        f
+    );
+}
+
+#[test]
 fn padrao_de_correr_ausente_do_json_vale_o_inicial_e_o_inicial_nao_e_gravado() {
     let texto = serde_json::to_string(&PadraoConstrutivo::default()).unwrap();
     assert!(!texto.contains("correr"), "{texto}");
@@ -146,6 +172,7 @@ fn padrao_de_correr_ausente_do_json_vale_o_inicial_e_o_inicial_nao_e_gravado() {
     assert_eq!(c.folga_lateral, mm(2.0));
     assert_eq!(c.folga_interior, mm(5.0));
     assert_eq!(c.folhas_padrao, 2);
+    assert_eq!(c.montagem_padrao, MontagemCorrer::Interna);
     // Mudado, é gravado e volta.
     let mut p = PadraoConstrutivo::default();
     p.correr.sobreposicao_folhas = mm(25.0);

@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use crate::catalogo::ItemFerragem;
 use crate::id::Id;
 use crate::medida::Medida;
-use crate::receita::Base;
+use crate::receita::{Base, MontagemCorrer};
 
 /// Padrão construtivo da empresa. A receita guarda uma cópia: mudar o padrão da empresa não
 /// altera móvel antigo, e cada valor pode ser trocado num móvel só.
@@ -97,6 +97,11 @@ pub struct PadraoCorrer {
     pub folga_interior: Medida,
     /// Quantas folhas a frente de correr nasce com (proposta: 2).
     pub folhas_padrao: u8,
+    /// Como a frente de correr nasce: por dentro ou por fora da caixa (proposta: por dentro).
+    /// Ausente no JSON vale por dentro, e por dentro não é gravado (o arquivo de antes continua
+    /// igual).
+    #[serde(default, skip_serializing_if = "MontagemCorrer::e_interna")]
+    pub montagem_padrao: MontagemCorrer,
 }
 
 impl Default for PadraoCorrer {
@@ -108,6 +113,7 @@ impl Default for PadraoCorrer {
             folga_lateral: Medida::de_decimos(20),
             folga_interior: Medida::de_decimos(50),
             folhas_padrao: 2,
+            montagem_padrao: MontagemCorrer::Interna,
         }
     }
 }

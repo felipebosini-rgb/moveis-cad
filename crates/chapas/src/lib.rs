@@ -62,5 +62,6 @@ pub use verificacao::{Achado, verificar, verificar_moveis};
 /// - 1 e 2: versões anteriores ao pistão (ver o histórico do git).
 /// - 3: pistão (articulador) da frente basculante (`RegraFuracao::Pistao`, `Frente::pistao`).
 /// - 4: portas de correr com trilho (`TipoFrente::Correr`, `RegraFuracao::Trilho`, `Papel::PortaCorrer`,
-///   recuo do interior). As receitas sem frente de correr geram o mesmo de antes.
+///   recuo do interior; montagem por dentro e por fora, esta com o tampo e a base avançando
+///   para a frente). As receitas sem frente de correr geram o mesmo de antes.
 pub const VERSAO_MOTOR: u32 = 4;

@@ -449,16 +449,25 @@ pub const FOLHAS_MINIMAS: usize = 2;
 pub const FOLHAS_MAXIMAS: usize = 6;
 
 /// Onde o trilho e as folhas da porta de correr ficam em relação à caixa.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum MontagemCorrer {
     /// **Por dentro da caixa**: o trilho vai entre o tampo e a base, as folhas entre as
     /// laterais, e o interior do vão recua para dar lugar a ele.
+    #[default]
     Interna,
-    /// Por fora da caixa (folhas na frente das laterais). **Ainda não disponível**: o campo
-    /// existe para que o formato do arquivo não mude quando ela entrar; o motor a recusa com
-    /// uma pendência.
+    /// **Por fora da caixa**: as folhas correm na frente das laterais (em Y negativo, como a
+    /// porta de abrir sobreposta) e o trilho fica na parte do tampo e da base que **avança**
+    /// para a frente da caixa; o interior não muda. Só vale para um vão que vai da base ao
+    /// tampo.
     Externa,
+}
+
+impl MontagemCorrer {
+    /// Se é a montagem por dentro (a inicial).
+    pub const fn e_interna(&self) -> bool {
+        matches!(self, MontagemCorrer::Interna)
+    }
 }
 
 /// As folhas de uma frente de correr e o trilho e as roldanas que a movem.

@@ -82,6 +82,9 @@ pub(crate) struct Construcao<'a> {
     pub correr: BTreeMap<u32, PlanoDeCorrer>,
     /// Vão das portas de correr → onde o interior dele começa em Y (o trilho e a folga).
     pub recuos: BTreeMap<u32, Medida>,
+    /// Quanto o tampo (inteiro) e a base do trecho avançam para a frente (Y negativo) para
+    /// receber o trilho das portas de correr por fora (zero sem elas).
+    pub avanco_frontal: Medida,
 }
 
 pub(crate) fn espessura(
@@ -288,7 +291,11 @@ impl<'a> Construcao<'a> {
     }
 }
 
-fn coletar_gaveteiros(v: &Vao, ignorados: &BTreeSet<Ignorado>, saida: &mut BTreeSet<u32>) {
+pub(crate) fn coletar_gaveteiros(
+    v: &Vao,
+    ignorados: &BTreeSet<Ignorado>,
+    saida: &mut BTreeSet<u32>,
+) {
     match &v.conteudo {
         Conteudo::Livre(itens) => {
             if itens.iter().any(|i| {
@@ -420,6 +427,7 @@ fn construir_trecho<'a>(
         ignorados,
         correr: BTreeMap::new(),
         recuos: BTreeMap::new(),
+        avanco_frontal: Medida::ZERO,
     };
     for conflito in lista_conflitos {
         c.pendencia(

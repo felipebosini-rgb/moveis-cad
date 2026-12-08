@@ -769,9 +769,11 @@ struct ParamsGpu {
     limites: [f32; 4],
     /// Primeira linha, fim (exclusivo) e invocações por linha de grupos da fusão.
     faixa: [u32; 4],
+    /// Largura e altura do G-buffer cheio e o lado do bloco de cada pixel do acumulador (1 ou 2).
+    meia: [u32; 4],
 }
 
-const _: () = assert!(size_of::<ParamsGpu>() == 288);
+const _: () = assert!(size_of::<ParamsGpu>() == 304);
 
 /// O G-buffer da fase A que o compute lê (modo [`Primario::GBuffer`]).
 pub struct GBufferGpu<'a> {
@@ -791,6 +793,13 @@ pub struct GBufferGpu<'a> {
     pub perspectiva: bool,
     /// Direção do ponto para o olho (projeção paralela).
     pub para_o_olho: V3,
+    /// Tamanho do G-buffer (os pixels cheios).
+    pub largura: u32,
+    pub altura: u32,
+    /// O lado do bloco de pixels cheios que cada pixel do acumulador traça: 1 = um caminho por
+    /// pixel; 2 = **meia resolução** (o acumulador tem `⌈largura / 2⌉ × ⌈altura / 2⌉` pixels e cada
+    /// um traça o ponto mais próximo da câmera do seu bloco 2 x 2; a composição reconstrói).
+    pub fator: u32,
 }
 
 /// De onde vem o ponto visível de cada pixel.
@@ -1235,6 +1244,10 @@ impl CaminhoGpu {
             p.sol_lux = [s.lux[0], s.lux[1], s.lux[2], s.cos_raio];
         }
         p.dims = [cfg.largura, cfg.altura, 0, fontes.n_luzes];
+        p.meia = match primario {
+            Primario::GBuffer(g) => [g.largura, g.altura, g.fator.clamp(1, 2), 0],
+            Primario::Camera(_) => [cfg.largura, cfg.altura, 1, 0],
+        };
         p.cfg = [
             o.rebatimentos.clamp(1, 8),
             o.roleta_a_partir_de.max(1),
@@ -1354,6 +1367,14 @@ impl CaminhoGpu {
     ) -> Result<(), String> {
         if (cfg.largura, cfg.altura) != (acc.largura, acc.altura) {
             return Err("o acumulador tem outro tamanho".into());
+        }
+        if let Primario::GBuffer(g) = primario {
+            let f = g.fator.clamp(1, 2);
+            if (g.largura.div_ceil(f), g.altura.div_ceil(f)) != (acc.largura, acc.altura) {
+                return Err(
+                    "o acumulador não tem o tamanho do G-buffer na resolução pedida".into(),
+                );
+            }
         }
         self.confere_a_pilha(bvh)?;
         if linhas == 0 {
@@ -2136,6 +2157,6 @@ mod testes {
 
     #[test]
     fn o_uniforme_tem_o_tamanho_do_wgsl() {
-        assert_eq!(size_of::<ParamsGpu>(), 288);
+        assert_eq!(size_of::<ParamsGpu>(), 304);
     }
 }

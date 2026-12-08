@@ -559,3 +559,107 @@ Parecer: `render-fase-b/revisao-pr51.md` (Opus, esforço alto: "pode entrar com 
 - **Histerese da divisão em faixas**: **feita na revisão do PR 51** (I1: entra acima de 30 ms, volta abaixo de 24 ms, custo em passada inteira).
 - DX12-DXC contra FXC: só com placa. A bancada de variantes da pilha (`--ab-pilha`) foi feita na revisão do PR 51 (I4); 2 rebatimentos: só com placa.
 - **Fora de escopo (B3b)**: cor média da textura no rebatimento, conservação de energia, teto de brilho para `k ≥ 2`, vidro com luz indireta, reservatório de luzes com visibilidade, M6, N3 e N5.
+
+# B3 desempenho 2: meia resolução da indireta, 2 rebatimentos na prévia, composição só com amostra nova, envio da BVH em thread e reinício em etapas
+
+A luz indireta **continua desligada por padrão**. Este PR ataca o que o relatório do B3 deixou: o custo por passada na RTX 3050 (a vista ainda gastava 41 ms na cozinha e 128 ms no apartamento), a recomposição a cada quadro e o quadro longo da primeira parada.
+
+**Estado: implementado e testado no lavapipe; medida em placa real pendente (Felipe).** Os números são do lavapipe (CPU de 4 núcleos emulando a GPU): provam o mecanismo e a ordem de grandeza da redução de trabalho, não o tempo na placa.
+
+## O que o PR faz
+
+### P1: meia resolução da indireta (`ResolucaoDaIndireta`)
+
+- `OpcoesRealista::resolucao_da_indireta`: `Cheia` ou `Meia`. **O padrão é `Meia` e muda numa linha** (`ResolucaoDaIndireta::PADRAO` em `opcoes.rs`); a decisão de manter a meia como padrão é do Felipe depois de ver a imagem e a medida na placa dele.
+- **Acumulador**: com `Meia` ele tem **um pixel por bloco de 2 x 2** (`⌈L/2⌉ x ⌈A/2⌉`, então tamanhos ímpares arredondam para cima); a memória do acumulador cai a um quarto. O compute traça, para cada pixel do acumulador, **o pixel do bloco mais perto da câmera** (`representante`: lê a profundidade do **G-buffer cheio**, o primeiro vence o empate; **não há G-buffer reduzido**). O texto da função `representante` é o mesmo em `caminho.wgsl` e em `compor.wgsl`, e um teste confere que são idênticos (se divergissem, a composição leria um bloco que o compute não traçou naquele ponto).
+- **Reconstrução na composição** (`compor.wgsl`, `reconstruir`): cada pixel cheio é reconstruído por **filtro bilateral conjunto** sobre os **4 blocos mais próximos**, com peso = bilinear × distância ao plano × `cos(normais)^16` × semelhança de albedo (esta última entrou na revisão do PR 55, B1):
+  - a distância ao plano usa a profundidade e a normal do G-buffer cheio: o ponto do pixel é comparado com o plano do representante do bloco; a tolerância é de **3 "pegadas" de pixel** (`TOLERANCIA_DO_PLANO_EM_PIXELS`, o tamanho de um pixel no mundo àquela profundidade; eram 6 até a revisão do PR 55), com queda `clamp(2 - 2d/tol, 0, 1)` (peso cheio até 1,5 pegada, zero a partir de 3): como a distância é contra o **plano**, uma superfície plana inclinada (rampa) passa a qualquer inclinação, e a tolerância só serve a curvas, relevo e à precisão da profundidade; a parede de trás de uma silhueta e uma porta 4 pegadas à frente do corpo não passam;
+  - `cos^16` (a normal do pixel contra a do representante) corta a quina: a 90° o peso é 0; a 45° ele é 0,004 (`cos(45°)^16 = 2^-8`);
+  - representantes de **espelho** e de **céu** (o G-buffer marca) saem da média; sem nenhum candidato parecido (semelhança < 1e-3 nos 4 blocos) o pixel fica com a **fase A** (revisão do PR 55, I1); se só um bloco se parece e o peso bilinear dele some, o pixel usa esse bloco;
+  - o **albedo** continua vindo do G-buffer cheio (a demodulação pelo albedo é por pixel cheio) e entra também **no peso** (`clamp(2 - |log2(lum_pixel / lum_representante)|, 0, 1)`: cheio até a razão de luminância 2, zero a partir de 4). Sem esse peso, a afirmação "textura e cor de material não borram" valia só para o termo difuso (ver o B1 da revisão do PR 55).
+- **Determinismo**: o acumulador de cada pixel ainda depende só de `(pixel do acumulador, amostra)`; a chave do quadro inclui a resolução (trocar de resolução reinicia a acumulação).
+- **`Cheia`** segue o mesmo caminho do B3: o ramo `p.c.x = 0` de `fs_compor` tem o mesmo texto de antes, e um teste confere que a composição reproduz a luz do próprio pixel com tolerância de 2e-3 sobre a saída f16 (**não é uma prova bit a bit**; a afirmação anterior era só por leitura do código).
+- Tolerâncias medidas (testes `indireta_meia_gpu`): em regiões planas da Cornell (14 356 px em 161 blocos) a meia dá **razão geral 1,003**, diferença por bloco **mediana 2,8 % e p90 9,4 %** contra a cheia (ruído de amostragem de 1 caminho por 4 pixels; os testes limitam a 5 % / 12 % / 2 %); numa borda cubo claro × parede escura os dois lados saem a **1,005 e 1,012** vezes a cheia (limite 0,9 a 1,1: sem vazamento).
+
+### P2: `rebatimentos_da_previa` (padrão 2)
+
+- Na **vista** o caminho usa `OpcoesRealista::rebatimentos_da_previa` (padrão 2, `REBATIMENTOS_DA_PREVIA`); **a referência da CPU e a bancada `--gpu` seguem com `OpcoesCaminho::default().rebatimentos = 3`**. A opção entra na chave do quadro (mudá-la com a câmera parada reinicia).
+- **Diferença de luminância medida na cozinha (160 x 120, lavapipe, imagem final linear antes da curva de tom)**, 1 a 4 rebatimentos: `[0,4317; 0,4718; 0,4911; 0,5020]`. **2 contra 4: −6,0 %; 3 contra 4: −2,2 %.** Só o termo indireto (linear): `[0,1658; 0,1995; 0,2187; 0,2304]`, **2 contra 4: −13,4 %; 3 contra 4: −5,1 %**. Ou seja, a prévia fica cerca de 6 % mais escura na imagem que com 4 rebatimentos (13 % só na parcela indireta). É um custo de brilho, não de ruído. **Decisão do Felipe**: se 6 % de escuro incomodar, `REBATIMENTOS_DA_PREVIA = 3` é uma linha.
+
+### P3: não compor sem amostra nova
+
+- A vista guarda `ComposicaoPronta { chave, amostras, peso }`. Parada e sem mudança em nenhum dos três (uma faixa que não fechou amostra, ou o teto já atingido, em que o peso da mistura com a fase A também parou), **pula compor, vidro e tom e refaz só o passe final** (o destino também recebe contorno de seleção e anotações por cima, então o final é sempre refeito). Um quadro que não compõe (câmera em movimento, opção desligada) esquece a composição. O contador `composicoes_da_indireta` (só testes) prova.
+
+### P7: envio da BVH sem segurar o quadro, e reinício em etapas
+
+- **O que a medida mostrou** (diferente do que a seção "Pendências" do B3 dizia): `BvhNaGpu::enviar` custa **~100 ms** no apartamento (2,78 M de triângulos, lavapipe), não 2,4 s. O quadro de 2,37 s da primeira parada era o **reinício**: ele redesenhava a cena **três vezes** (cache A, cache B, G-buffer; 1,3 a 1,45 s no lavapipe a 480 x 270) e ainda fazia a 1ª passada (0,3 a 0,5 s) e o planejamento (0,11 a 0,15 s). Numa placa de verdade esses três desenhos custam milissegundos; o número é do rasterizador em software.
+- **Envio em thread**: o `enviar` roda numa thread (`envio-da-bvh-da-luz-indireta`) e o quadro só espia um canal (`try_recv`); trocar de cena ou liberar largam o receptor (a thread solta os buffers e o resultado velho nunca vale). Os escopos de erro do wgpu são por thread, e o `enviar` abre os dele lá dentro.
+- **Reinício em etapas** (`EtapaDoReinicio`: cache A, cache B, G-buffer): **um redesenho da cena por quadro**. Os quadros da etapa não somam amostra, mostram a imagem da fase A (peso 0 da mistura) e pedem outro quadro; só o quarto quadro soma. As sombras e o GTAO são refeitos na etapa A e reaproveitados nas outras (a câmera e as luzes são as mesmas: é a chave). **Um quadro sem luz indireta no meio** (a fase A desenhou, a profundidade pode ter mudado) **recomeça o reinício** (`abandonar_o_reinicio_em_curso`). O primeiro quadro que soma não conta como medida de parede (paga o que só se paga uma vez, como o quadro do reinício antes).
+- **Medida (apartamento, 480 x 270, lavapipe, `bancada_indireta --placa-real --cena apartamento`)**: o `desenhar` mais longo da primeira parada era **2 373 ms**; agora é **1 165 a 1 451 ms** (as etapas do reinício: 1 165 | 501 | 467 | 232 ms; o quadro longo é a etapa A, que refaz sombras, GTAO e um desenho com sombreamento: **o mesmo custo de um quadro da fase A parada, que no lavapipe passa de 1 s nesse tamanho**). Abaixo disso só reduzindo a própria fase A, o que não é deste PR. Na cozinha o maior quadro da janela é de 41 a 56 ms.
+- **Honestidade**: tirar o envio do quadro economiza só ~0,1 s; o ganho vem do reinício em etapas. O envio em thread vale em placa de verdade (centenas de MiB pelo barramento).
+
+## Bancada
+
+- `--resolucao-indireta cheia|meia` e `--rebatimentos N` (só `--placa-real`); o relatório diz a resolução e os rebatimentos de cada cena e se vieram do padrão do app, e traz os `desenhar` de cada quadro do reinício. O `rodar-bancada-indireta-rapido.bat` roda **Meia e Cheia** (DX12 e Vulkan) e, depois da revisão do PR 55, uma quinta e uma sexta rodada com **Meia e 3 rebatimentos** (para o Felipe decidir o P2 na placa dele): 6 relatórios.
+- Zips: `render-fase-b/b3-desempenho2/bancada-indireta-windows.zip` e `app-windows.zip` (cross-compilados, não testados em Windows).
+
+## Medidas (lavapipe, 4 núcleos compartilhados com o compute; **não há placa de verdade neste ambiente**)
+
+Custo de GPU por passada (timestamp do lavapipe, mediana), `bancada_indireta --placa-real`, 480 x 270:
+
+| cena | Cheia, 3 rebatimentos (o do B3) | Cheia, 2 rebatimentos | **Meia, 2 rebatimentos (padrão novo)** |
+|---|---|---|---|
+| cozinha | 60,0 ms | 51,3 ms | **13,6 ms** (4,4 x menos) |
+| apartamento | 199,2 ms | 163,2 ms | **40,0 ms** (5,0 x menos) |
+
+Amostras por segundo (laço de 60 Hz): cozinha 11,2 (Cheia/3) → 12,5 (Cheia/2) → **30,8 (Meia/2)**; a Meia chega a 64 amostras em 2,0 s e a 1024 em 33 s, a Cheia/3 em 6,0 s e **não chega a 1024 em 40 s**. Apartamento: 0,2 → 0,2 → **1,1** amostras/s. Lembrando: **quem decide é a RTX do Felipe**.
+
+## Testes (e se reprovam sem a mudança)
+
+- `tests/indireta_meia_gpu.rs` (13 testes, novos; 16 depois da revisão do PR 55): memória do acumulador a um quarto; tamanho ímpar; Cheia igual ao de sempre; equivalência estatística em regiões planas; cubo claro na frente de parede escura sem vazamento; quina de 90° e de 45°; espelho rente à parede; feição de 1 pixel; rampa sem degraus; `representante` idêntico no compute e na composição; determinismo e chave. O harness sintético `compor_sintetico` (feature `exemplos`) usa o **pipeline e o uniforme de produção** da composição.
+- `tests/indireta_vista_gpu.rs` : P2 (padrão 2, a CPU com 3, a luminância, mudar reinicia), P3 (reaproveita parada no teto; não reaproveita depois de quadro em movimento; só com o mesmo peso; faixas), P7 (envio com atraso de 2,5 s não trava o quadro e a vista fica na fase A; reinício em 3 quadros sem amostra e com a imagem da fase A; quadro sem indireta no meio recomeça). Os testes antigos fixam `Cheia` onde esperavam o acumulador cheio, e fazem o reinício (`fazer_o_reinicio`) antes do primeiro quadro que soma. Depois da revisão do PR 55, espelho, vidro, redimensionar, troca de hora e de luzes, reinício em etapas e os quatro de P3 rodam **nas duas resoluções**.
+- **Mutações que o conjunto mata** (rodadas à mão; o fonte foi tocado de novo depois): expoente do cosseno 16 → 4 (quina de 45°); o teste de espelho/céu fora da média; `amostras` e `peso` fora da condição do reaproveitamento (P3); a vista esperando o envio da BVH (`sleep` no `Empty`); `abandonar_o_reinicio_em_curso` sem efeito; o reinício fazendo as três etapas num quadro só.
+- **Teste instável que já existia**: `sem_a_consulta_de_tempo_as_faixas_voltam_a_passada_inteira_quando_ela_cabe` dependia da velocidade e da carga da máquina: sem timestamp a política mede o custo pela parede, e a parede do lavapipe inclui o custo fixo do quadro e a CPU que outro processo rouba. **Com a máquina ocupada ele reprovava sempre, também na base `2825d18`** (o "1 de 5 isolada" que esta seção dizia vale só para a máquina livre). Corrigido na revisão do PR 55 (I3): o teste **fixa a parede e o callback** (12 e 6 ms) com um gancho só dos testes; a política não mudou.
+
+## Correções da revisão do PR 55
+
+Parecer: `render-fase-b/revisao-pr55.md` (Opus, esforço alto: "não fazer o merge ainda; 1 correção bloqueante, pequena e já testada (B1), e de preferência I1 e I2"). Sondas e o experimento do peso de albedo: `render-fase-b/sondas-pr55/`. Commits locais sobre `4523ccb` (mais a fusão com a main `bbbf8d9`).
+
+| achado | o que era | o que foi feito | teste |
+|---|---|---|---|
+| **B1** | a reconstrução da meia não olhava o albedo; o compute divide a radiância pelo albedo do representante e a composição multiplica pelo do pixel, o que só cancela no termo difuso. O especular do 1º vértice (F0 = 0,04 num dielétrico) não é proporcional ao albedo: borda de cor no mesmo plano ganhava halos de **4,09 x** (rugosidade 0,15) e **2,42 x** (0,9) | peso de semelhança de albedo na reconstrução (`w_alb = clamp(2 − |log2(lum_pixel/lum_rep)|, 0, 1)`, o diff testado do parecer); custo: 1 `log2` e 1 `dot` por candidato | `uma_borda_de_albedo_no_mesmo_plano_nao_cria_halo_de_luz_indireta`: xadrez preto/branco coplanar na parede do fundo do Cornell, meia contra cheia a 256 amostras, rugosidade 0,15 e 0,9, borda clara, borda escura e miolos, limite 1 ± 10 %. Sem a correção: 4,092 na borda clara |
+| **I1** | fresta do fundo de 1 px (sempre) ou 2 px desalinhada com a grade 2 x 2: nenhum bloco a traça e o "melhor dos 4" era a luz da porta da frente (+700 %); mutação W5 sobrevivia | quando nenhum dos 4 blocos tem semelhança ≥ 1e-3, `fs_compor` devolve a **fase A** daquele pixel (como já faz com céu e espelho): a fresta fica com o ambiente da fase A, que é escuro. **Não é a passada esparsa completa** (traçar na resolução cheia os pixels sem representante): fica como melhoria | `uma_fresta_do_fundo_que_nenhum_bloco_tracou_fica_com_a_fase_a_e_nao_com_a_luz_da_frente` (fresta de 1 a 4 px em 4 alinhamentos: fase A onde nenhum bloco a traçou, luz do fundo onde algum traçou, frente intacta; a fase A do teste vale 0,25 para distinguir de "zero" e de "luz da porta") |
+| **I2** | os testes de ponta a ponta fixavam `Cheia`: o padrão (`Meia`) não tinha cobertura de espelho, vidro, P3, redimensionar, reinício; R9 e R10 sobreviviam | 11 testes passam a rodar nas duas resoluções (espelho, vidro, redimensionar, trocar hora, trocar luzes, reinício em etapas, quadro sem indireta no meio do reinício e os 4 de P3); testes novos de R9 e R10 | `trocar_a_cena_durante_o_envio_da_bvh_nao_aceita_o_envio_da_cena_velha` (R9: sem largar o receptor na troca, o envio velho era aceito em 2,45 s e a cena nova era traçada contra a BVH da velha; a imagem final tem de igualar a de um renderizador novo); `se_a_thread_do_envio_da_bvh_morre_a_vista_nao_fica_montando_para_sempre` (R10: tarefa que dá pânico, gancho só dos testes; sem tratar o canal fechado a vista ficava em "montando" por 60 s). **O código já estava certo nos dois casos**: só faltava o teste. Verificadas à mão: sem a linha `envio_da_bvh = None` e com `Disconnected` tratado como `Empty`, os dois testes reprovam |
+| **I3** | `sem_a_consulta_de_tempo_as_faixas_voltam...` reprovava 5 de 5 com a máquina ocupada, **também na base** `2825d18`; a spec dizia "1 de 5" | o teste fixa a parede e o callback (`fixar_as_medidas_de_parede_da_indireta`, só `exemplos`); a política **não mudou**. A spec corrigida (seção Testes e Pendências) | o próprio teste: passou 3 de 3 com a máquina livre e 2 de 2 com o **dobro de processos que núcleos** |
+| **Menor 1** | tolerância do plano em 6 pegadas passava luz de um degrau de até 5 pegadas (350 a 525 %); W8 sobrevivia | tolerância **3** (peso cheio até 1,5, zero a partir de 3; contra o plano, a rampa não depende dela) | `um_degrau_de_poucas_pegadas_com_a_mesma_normal_nao_passa_luz` (4, 5 e 8 pegadas; com 6 falha com 466 %) |
+| **Menor 2** | comentário da tolerância dizia "cai a zero em metade disso" | texto: peso cheio até a metade, zero na tolerância | nenhum (texto) |
+| **Menor 3** | a doc "A chave do quadro..." ficou em cima de `rebatimentos_da_vista` | doc de volta em `chave_do_quadro` | nenhum (texto) |
+| **Menor 4** | `tests/indireta_meia_gpu.rs` sem `required-features = ["exemplos"]` | `[[test]]` acrescentado ao `Cargo.toml` do vista3d. (`cargo check -p vista3d --no-default-features --tests` ainda reprova por `pr4_gpu`, **que já era assim** e não é deste PR) | nenhum (configuração) |
+| **Menor 5** | o timestamp da bancada não vê a composição (reconstrução em resolução cheia: ~32 texels e 24 `f32` por pixel, estimativa de 3 a 7 ms a 1080p na UHD, uma vez por amostra graças ao P3); o `representante` é recalculado 4 vezes por pixel cheio | **documentado, não feito**: o "4,4 x menos" é do compute; o número a olhar é o de amostras por segundo da bancada, que já inclui a composição. Otimização possível (o compute gravar o índice do representante: ~2 a 4 ms por amostra) e medir a composição com timestamp ficam para depois da medida na placa | nenhum |
+| **Menor 6** | o `.bat` rápido rodava só Meia/2 e Cheia/2 | rodadas 5 e 6: Meia com `--rebatimentos 3` (DX12 e Vulkan); LEIAME atualizado | nenhum (script) |
+| **Menor 7** | a spec dizia "bit a bit" e o teste confere com tolerância de 2e-3 | texto corrigido (seção P1) | nenhum (texto) |
+| **Menor 8** | R14 (sombras e GTAO refeitos nas etapas B e G) sobrevive: só desempenho | **documentado, não feito**: a imagem é a mesma; um contador de passes de sombra, como `composicoes_da_indireta`, fecharia | nenhum |
+| **Menor 9** | na troca de cena durante o envio a thread velha não é cancelada: com edições rápidas numa cena grande, dois envios coexistem (na UHD, de memória compartilhada, pico de ~2 x 180 MB no apartamento) | a thread guarda um `Weak` da marca que o envio em curso carrega: largado o envio, a que **ainda não começou a subir não sobe** (e solta a BVH da CPU); a que já subia termina (a chamada é uma só) e solta os buffers ao ver o canal fechado. Dois envios só coexistem se a troca for durante a subida | `trocar_a_cena_durante_o_envio_da_bvh_...` (só 1 envio feito; sem a checagem, 2) |
+
+### Testes rodados (lavapipe, Vulkan e GL, `AXIORDOS_EXIGIR_GPU=1`, `--test-threads=1`)
+
+`cargo test -p vista3d -p app`: 975 passam, 0 falham (app 328; vista3d 647, com `indireta_meia_gpu` 16, `indireta_vista_gpu` 51 e `indireta_gpu` 40). `WGPU_BACKEND=gl` em `indireta_gpu`, `indireta_vista_gpu` e `indireta_meia_gpu`: 107 passam. Workspace inteiro (sem `leitor_dwg`, depois de `touch` nos fontes do vista3d): 4 887 passam, 0 falham, 42 ignorados (~14 min). `cargo fmt --all --check` e `cargo clippy --workspace --all-targets --locked -- -D warnings` limpos.
+
+### Mutações do parecer depois das correções
+
+Das lacunas do parecer: **W5** (sem candidato → zero) e **W8** (tolerância × 10) agora reprovam (fresta e degrau); **R9** e **R10** reprovam (verificadas à mão). Continuam sobrevivendo, como no parecer, as equivalentes ou redundantes (W4, W11, W13, R1, R6, R8) e **R14** (só desempenho).
+
+### O que não foi corrigido
+
+- **A passada esparsa na resolução cheia** para os pixels sem representante (I1, "completa"): a fase A naquele pixel é o que o parecer sugeriu como correção barata; a fresta sai com o ambiente da fase A (GTAO) em vez de luz indireta.
+- **Menores 5 e 8** (cachear o representante, timestamp na composição, contador de passes de sombra): ver a tabela.
+- **Especular do 1º vértice em canal à parte** (alternativa "mais fiel, porém mais cara" do B1: o acumulador passaria de 24 para 36 B por pixel): não feito; o peso de albedo elimina o halo medido (1,00 / 0,97 / 1,01 / 0,99 com rugosidade 0,15; 1,00 / 1,04 / 1,01 / 1,02 com 0,9). Um pixel sem vizinho de albedo parecido (filete escuro de 1 px num painel claro que não é o representante de nenhum bloco) agora fica com a fase A.
+- **Placa real**: nada disto foi medido na RTX 3050 nem na UHD do Felipe.
+
+## Pendências
+
+- **Medida em placa real (Felipe)** com `render-fase-b/b3-desempenho2/`: o custo por passada com Meia × Cheia (o rápido faz as duas), a imagem da meia (bordas, vidro, espelho) e o tempo até 64 amostras. **A luz indireta continua desligada por padrão.**
+- **Padrão `Meia` e 2 rebatimentos**: decisões do Felipe (uma linha cada).
+- **P5/P6 (nó largo da BVH com `vec4`; `pcg4d` com 4 canais): não feitos.** Só valem com medida A/B em placa de verdade (no lavapipe a CPU não diz nada sobre a largura de leitura), e mexem no formato da BVH que a CPU e a GPU compartilham: risco desproporcional ao que se pode provar aqui.
+- **Faixas sem timestamp e a carga da máquina**: o laço da parede é auto-consistente (o lote escolhido enche os 30 ms e a parede mede esses 30 ms), e com a CPU disputada ele pode manter mais faixas que o necessário. O teste ficou estável fixando o relógio (I3 do PR 55); a política continua como estava, e uma histerese na parede fica para depois da medida na placa.
+- **A fase A parada leva mais de 1 s por quadro no lavapipe a 480 x 270 no apartamento** (sombras, GTAO e o acúmulo de AA): é o piso do quadro longo agora. Numa placa de verdade não existe.

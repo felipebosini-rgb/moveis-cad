@@ -41,6 +41,11 @@
 //!                        As mesmas variantes valem fora da rodada pelas variáveis
 //!                        `AXIORDOS_PILHA_INDIRETA` (grupo, privada, grupo32) e
 //!                        `AXIORDOS_GRUPO_INDIRETA` (8x8, 8x4, 4x8)
+//!   --resolucao-indireta cheia|meia   (com --placa-real) a resolução da luz indireta na vista:
+//!                        `meia` (padrão do app) traça 1 pixel por bloco 2x2 e reconstrói na
+//!                        composição com o G-buffer; `cheia` traça um por pixel. O relatório diz qual
+//!   --rebatimentos N     (com --placa-real) os rebatimentos do caminho de luz da prévia (padrão do
+//!                        app: 2). A referência da CPU e o `--gpu` seguem com o padrão do caminho (3)
 //!   --hz N               a tela simulada (padrão 60)
 //!   --limite-s N         o máximo de segundos de cada laço (padrão 90)
 //!   --relatorio ARQ      onde gravar o relatório (padrão:
@@ -105,6 +110,10 @@ struct Args {
     apartamento_em: Option<(u32, u32)>,
     /// `--ab-pilha`: a rodada A/B das variantes do shader (I4 do PR 51).
     ab_pilha: bool,
+    /// `--resolucao-indireta`: `None` = a do app (`ResolucaoDaIndireta::PADRAO`).
+    resolucao_indireta: Option<vista3d::realista::ResolucaoDaIndireta>,
+    /// `--rebatimentos`: `None` = o da prévia do app.
+    rebatimentos: Option<u32>,
 }
 
 fn ler_args() -> Args {
@@ -133,6 +142,8 @@ fn ler_args() -> Args {
         altura_pedida: None,
         apartamento_em: None,
         ab_pilha: false,
+        resolucao_indireta: None,
+        rebatimentos: None,
     };
     let mut it = std::env::args().skip(1);
     while let Some(k) = it.next() {
@@ -165,6 +176,20 @@ fn ler_args() -> Args {
             "--gpu" => a.gpu = true,
             "--placa-real" => a.placa_real = true,
             "--ab-pilha" => a.ab_pilha = true,
+            "--resolucao-indireta" => {
+                let t = v();
+                a.resolucao_indireta = vista3d::realista::ResolucaoDaIndireta::do_texto(&t);
+                if a.resolucao_indireta.is_none() {
+                    eprintln!("--resolucao-indireta: use cheia ou meia, não {t:?}");
+                }
+            }
+            "--rebatimentos" => {
+                let t = v();
+                a.rebatimentos = t.trim().parse::<u32>().ok().filter(|n| (1..=8).contains(n));
+                if a.rebatimentos.is_none() {
+                    eprintln!("--rebatimentos: use um número de 1 a 8, não {t:?}");
+                }
+            }
             "--backend" => a.backend = Some(v()),
             "--adaptador" => a.adaptador = v(),
             "--apartamento-em" => {

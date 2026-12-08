@@ -1260,6 +1260,9 @@ fn o_gbuffer_sintetico_confere_com_a_cpu_com_a_origem_da_vista_longe_e_a_normal_
             olho: [0.0; 3],
             perspectiva: false,
             para_o_olho: [0.0, 0.0, 1.0],
+            largura: L,
+            altura: A,
+            fator: 1,
         };
         let mut acc = AcumuladorGpu::novo(&aberto.dispositivo, L, A, limites).expect("cabe");
         let cfg = ConfigGpu {

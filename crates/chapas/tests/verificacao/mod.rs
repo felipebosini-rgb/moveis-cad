@@ -349,6 +349,7 @@ impl Cenario {
                     dobradica: Some(id(DOBRADICA)),
                     puxador: None,
                     pistao: None,
+                    correr: None,
                 }],
             }],
             padrao: PadraoConstrutivo::default(),

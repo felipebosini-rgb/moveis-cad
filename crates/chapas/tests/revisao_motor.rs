@@ -505,6 +505,7 @@ fn frente_sobre_o_gaveteiro(
         },
         puxador: puxador.then(|| id(PUXADOR)),
         pistao: None,
+        correr: None,
     });
     r.proximo_no += 1;
 }
@@ -858,6 +859,7 @@ fn ch008_desconta_a_frente_embutida() {
         dobradica: None,
         puxador: None,
         pistao: None,
+        correr: None,
     });
     r.proximo_no += 1;
     let (mut p, pend, _) = gerar_proj(r, vec![]);
@@ -910,6 +912,7 @@ fn ch008_frente_embutida_muda_a_corredica() {
                 dobradica: None,
                 puxador: None,
                 pistao: None,
+                correr: None,
             });
             r.proximo_no += 1;
         }

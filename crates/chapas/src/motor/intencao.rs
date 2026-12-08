@@ -67,11 +67,26 @@ pub(crate) enum Intencao {
         item: Id<ItemFerragem>,
         alvo: AlvoPuxador,
     },
+    /// Uma metade do trilho da porta de correr: a que fica na `peca` (a de cima do vão, ou a
+    /// de baixo), com o eixo de referência na `folha` 0. `x` é o trecho de X que o trilho
+    /// ocupa; `indice` 0 = superior, 1 = inferior (compõe a chave da ferragem).
+    Trilho {
+        peca: Chave,
+        folha: Chave,
+        item: Id<ItemFerragem>,
+        x: (Medida, Medida),
+        indice: u16,
+    },
+    /// As roldanas de uma folha da porta de correr (sem usinagem).
+    Roldana {
+        folha: Chave,
+        item: Id<ItemFerragem>,
+    },
 }
 
 impl Intencao {
     /// Prioridade no desvio de colisão (menor = mais forte): junção da caixa, dobradiça,
-    /// pistão, corrediça, suporte de prateleira, puxador.
+    /// pistão, corrediça, suporte de prateleira, trilho, roldanas, puxador.
     pub(crate) const fn prioridade(&self) -> u8 {
         match self {
             Intencao::Juncao { .. } => 0,
@@ -79,7 +94,9 @@ impl Intencao {
             Intencao::Pistao { .. } => 2,
             Intencao::Corredica { .. } => 3,
             Intencao::Suporte { .. } => 4,
-            Intencao::Puxador { .. } => 5,
+            Intencao::Trilho { .. } => 5,
+            Intencao::Roldana { .. } => 6,
+            Intencao::Puxador { .. } => 7,
         }
     }
 }

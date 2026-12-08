@@ -64,7 +64,13 @@ impl Construcao<'_> {
             .emprestimos
             .get(&g.no)
             .and_then(|i| self.trecho.frentes.get(*i));
-        let sob = emprestada.map_or(Sobreposicao::Total, |f| f.sobreposicao);
+        // Dentro do vão das portas de correr, as frentes de gaveta ficam atrás do trilho: como
+        // uma frente embutida, a partir do começo do interior recuado.
+        let sob = if g.recuado {
+            Sobreposicao::Embutida
+        } else {
+            emprestada.map_or(Sobreposicao::Total, |f| f.sobreposicao)
+        };
         // O puxador do gaveteiro; sem ele, o da frente que cobre exatamente este vão.
         let puxador = puxador.or_else(|| emprestada.and_then(|f| f.puxador));
         let chave0 = Chave::no_trecho(self.indice, no, Papel::FrenteGaveta, 0);
@@ -77,9 +83,12 @@ impl Construcao<'_> {
             );
             return;
         }
-        let Some(cf) = self.caixa_da_frente(&[g], sob) else {
+        let Some(mut cf) = self.caixa_da_frente(&[g], sob) else {
             return;
         };
+        if g.recuado {
+            cf.y = (g.y.0, g.y.0 + self.m.efr);
+        }
         // Como a `porta`: vão menor que as folgas (sobretudo com sobreposição embutida, que
         // recua das duas faces) dá faixa invertida; sem frentes, caixas, puxadores nem
         // corrediças, para nenhuma peça de gaveta atravessar a vizinha.
@@ -135,7 +144,9 @@ impl Construcao<'_> {
         };
         // A caixa da gaveta e a corrediça começam atrás da frente embutida (se houver) e do
         // `recuo_frontal` do gaveteiro (zero sem sobrescrita).
-        let y0 = if sob == Sobreposicao::Embutida {
+        let y0 = if g.recuado {
+            g.y.0 + self.m.efr
+        } else if sob == Sobreposicao::Embutida {
             self.m.efr
         } else {
             mm(0)

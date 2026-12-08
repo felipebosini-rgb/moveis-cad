@@ -19,6 +19,8 @@
 //! | Suporte de prateleira | [lateral, prateleira] | a profundidade, desde a frente da lateral: a coluna de furos | não usa |
 //! | Pistão (basculante) | [lateral, frente] | a altura da frente, desde a ponta de menor coordenada: centro das duas fixações | não usa |
 //! | Puxador | \[frente\] | o lado maior da frente, desde a borda de origem: centro do puxador | posição no lado menor (meio) |
+//! | Trilho (porta de correr) | [peça de cima ou de baixo, folha 0] | não usa (a `faixa` é o trecho de X do trilho) | não usa |
+//! | Sem usinagem (roldanas) | \[folha\] | não usa | não usa |
 
 mod caixa;
 pub mod colisao;
@@ -28,6 +30,7 @@ pub mod juncao;
 mod pistao;
 mod puxador;
 mod suporte;
+mod trilho;
 
 use std::fmt;
 
@@ -111,13 +114,15 @@ pub fn nome_do_modelo(regra: &RegraFuracao) -> &'static str {
         RegraFuracao::SuportePrateleira(_) => "suporte_prateleira",
         RegraFuracao::Puxador(_) => "puxador",
         RegraFuracao::Pistao(_) => "pistao",
+        RegraFuracao::Trilho(_) => "trilho",
+        RegraFuracao::SemUsinagem => "sem_usinagem",
     }
 }
 
 /// Quantas chapas o modelo de regra une.
 pub const fn chapas_do_modelo(regra: &RegraFuracao) -> usize {
     match regra {
-        RegraFuracao::Puxador(_) => 1,
+        RegraFuracao::Puxador(_) | RegraFuracao::SemUsinagem => 1,
         _ => 2,
     }
 }
@@ -175,6 +180,14 @@ pub fn calcular(
             let (a, b) = duas()?;
             pistao::pistao(r, a, b, posicao, origem)
         }
+        RegraFuracao::Trilho(r) => {
+            let (a, b) = duas()?;
+            trilho::trilho(r, a, b, faixa, origem)
+        }
+        RegraFuracao::SemUsinagem => Ok(Calculo {
+            usinagens: Vec::new(),
+            eixo: Eixo::X,
+        }),
         RegraFuracao::Puxador(r) => match pecas {
             [b] => Ok(puxador::puxador(r, b, posicao, afastamento, origem)),
             _ => Err(ErroRegra::QuantidadeDeChapas {
@@ -186,3 +199,4 @@ pub fn calcular(
 }
 
 pub use corredica::{comprimento_nominal, comprimento_oferecido};
+pub use trilho::quantidade_de_parafusos;

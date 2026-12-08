@@ -18,7 +18,7 @@
 //!   simulação ([`comparar_movel`]).
 //! - [`livre`]: [`aplicar_ferragem`] no móvel livre.
 //! - [`pontos_de_partida`]: as receitas de partida da biblioteca (balcão, aéreo, torre, gaveteiro,
-//!   balcão misto, aéreo basculante, nicho e balcão de pia).
+//!   balcão misto, aéreo basculante, nicho, balcão de pia e roupeiro de correr).
 //!
 //! # Geometria do móvel
 //!
@@ -61,4 +61,6 @@ pub use verificacao::{Achado, verificar, verificar_moveis};
 ///
 /// - 1 e 2: versões anteriores ao pistão (ver o histórico do git).
 /// - 3: pistão (articulador) da frente basculante (`RegraFuracao::Pistao`, `Frente::pistao`).
-pub const VERSAO_MOTOR: u32 = 3;
+/// - 4: portas de correr com trilho (`TipoFrente::Correr`, `RegraFuracao::Trilho`, `Papel::PortaCorrer`,
+///   recuo do interior). As receitas sem frente de correr geram o mesmo de antes.
+pub const VERSAO_MOTOR: u32 = 4;

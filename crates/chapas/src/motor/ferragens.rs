@@ -198,6 +198,14 @@ impl<'a> Planejador<'a> {
                     faixa,
                 } => self.suporte(lateral, prateleira, *item, *fundo, *faixa),
                 Intencao::Puxador { frente, item, alvo } => self.puxador(frente, *item, *alvo),
+                Intencao::Trilho {
+                    peca,
+                    folha,
+                    item,
+                    x,
+                    indice,
+                } => self.trilho(peca, folha, *item, *x, *indice),
+                Intencao::Roldana { folha, item } => self.roldana(folha, *item),
             }
         }
     }
@@ -616,6 +624,90 @@ impl<'a> Planejador<'a> {
         // entre as duas distâncias do topo (ver `regras::pistao`).
         let p0 = altura - r.distancia_topo_frente;
         self.colocar(plano, &regra, candidatos_ao_meio(p0, altura));
+    }
+
+    /// Uma metade do trilho da porta de correr: uma ferragem de duas chapas (a peça que a
+    /// recebe e a folha 0), com o comprimento do trilho. **Sem desvio de colisão** (decisão do
+    /// programador, a levar ao dono do produto): o trilho fica onde a regra manda e os furos
+    /// que colidirem com outros aparecem na verificação (`CH003`); a posição não desliza
+    /// porque o trilho tem comprimento e eixo fixos.
+    fn trilho(
+        &mut self,
+        peca: &Chave,
+        folha: &Chave,
+        item: Id<ItemFerragem>,
+        x: (Medida, Medida),
+        indice: u16,
+    ) {
+        let Some((id, regra)) = self.regra_do_item(
+            Some(item),
+            "trilho",
+            |r| matches!(r, RegraFuracao::Trilho(_)),
+            Some(folha),
+        ) else {
+            return;
+        };
+        let (Some(_), Some(_)) = (self.geos.get(peca), self.geos.get(folha)) else {
+            // A peça (tampo, base...) ou a folha 0 saiu por ajuste: o trilho não é colocado.
+            for (falta, fica) in [(peca, folha), (folha, peca)] {
+                if !self.geos.contains_key(falta) && self.geos.contains_key(fica) {
+                    self.pendencia(
+                        CodigoPendencia::SuprimidaLevouFerragem,
+                        Some(fica.clone()),
+                        format!(
+                            "{falta} não está no projeto (suprimida por ajuste); o trilho de \
+                             {fica} não foi colocado"
+                        ),
+                    );
+                }
+            }
+            return;
+        };
+        let chave = chave_ferragem(TipoFerragem::Trilho, folha, Some(peca), indice);
+        let mut plano = self.plano(chave, id, vec![peca.clone(), folha.clone()]);
+        plano.faixa = Some(x);
+        plano.comprimento_nominal = Some(x.1 - x.0);
+        let Some(pecas) = self.pecas(&plano.chapas) else {
+            return;
+        };
+        if let Ok(calc) = regras::calcular(
+            &regra,
+            &pecas,
+            Medida::ZERO,
+            None,
+            plano.faixa,
+            OrigemUsinagem::Manual,
+        ) {
+            // O trilho não tem eixo de ajuste: "deslocar" não vale para ele.
+            for (i, u) in &calc.usinagens {
+                if let Some(chave) = plano.chapas.get(*i) {
+                    self.ocupacao
+                        .entry(chave.clone())
+                        .or_default()
+                        .push(u.clone());
+                }
+            }
+        }
+        // Se a regra não pôde ser calculada, o passo 5 relata o motivo.
+        self.planos.push(plano);
+    }
+
+    /// As roldanas de uma folha: uma ferragem de uma chapa só, sem usinagem.
+    fn roldana(&mut self, folha: &Chave, item: Id<ItemFerragem>) {
+        let Some((id, _)) = self.regra_do_item(
+            Some(item),
+            "roldanas",
+            |r| matches!(r, RegraFuracao::SemUsinagem),
+            Some(folha),
+        ) else {
+            return;
+        };
+        if !self.geos.contains_key(folha) {
+            return;
+        }
+        let chave = chave_ferragem(TipoFerragem::Roldana, folha, None, 0);
+        let plano = self.plano(chave, id, vec![folha.clone()]);
+        self.planos.push(plano);
     }
 
     fn corredica(

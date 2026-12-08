@@ -389,6 +389,7 @@ fn movel_aleatorio() -> BoxedStrategy<Movel> {
                             dobradica: Some(id(DOBRADICA)),
                             puxador: None,
                             pistao: None,
+                            correr: None,
                         }],
                     }],
                     padrao,

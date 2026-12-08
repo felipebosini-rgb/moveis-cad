@@ -56,6 +56,9 @@ pub(crate) struct VaoGeo {
     pub dir: Limite,
     pub baixo: Limite,
     pub cima: Limite,
+    /// O vão está dentro do vão das portas de uma frente de correr: o interior dele já recuou
+    /// para o trilho (`y.0`) e as frentes de gaveta dele ficam atrás do trilho.
+    pub recuado: bool,
 }
 
 /// Onde um vão da receita fica no móvel, como o motor o calculou: a mesma conta que posiciona as
@@ -86,6 +89,11 @@ impl Construcao<'_> {
     pub(crate) fn vao(&mut self, v: &Vao, mut g: VaoGeo) {
         if self.embutidas.contains(&v.no) {
             g.y.0 = g.y.0.max(self.m.efr);
+        }
+        // Vão das portas de correr: o interior dele recua para o trilho (a subárvore herda).
+        if let Some(recuo) = self.recuos.get(&v.no) {
+            g.y.0 = g.y.0.max(*recuo);
+            g.recuado = true;
         }
         self.vaos.insert(v.no, g.clone());
         if g.x.1 <= g.x.0 || g.y.1 <= g.y.0 || g.z.1 <= g.z.0 {

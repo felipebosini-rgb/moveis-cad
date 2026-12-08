@@ -131,6 +131,10 @@ impl Construcao<'_> {
                 );
                 continue;
             };
+            if f.tipo == TipoFrente::Correr {
+                self.correr(f);
+                continue;
+            }
             let refs: Vec<&VaoGeo> = vaos.iter().collect();
             let Some(cf) = self.caixa_da_frente(&refs, f.sobreposicao) else {
                 continue;
@@ -150,7 +154,8 @@ impl Construcao<'_> {
             }
             let lim = LimitesFrente::de(&refs);
             match f.tipo {
-                TipoFrente::Aberto => {}
+                // Tratada antes (a caixa dela é a do vão das portas, não a de uma frente comum).
+                TipoFrente::Aberto | TipoFrente::Correr => {}
                 TipoFrente::Fixa => {
                     self.nova_peca(
                         Chave::no_trecho(self.indice, f.no, Papel::FrenteFixa, 0),

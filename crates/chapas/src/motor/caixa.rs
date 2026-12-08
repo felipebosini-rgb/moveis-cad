@@ -142,6 +142,7 @@ impl Construcao<'_> {
             dir: externo(lateral(ld, Papel::LateralDireita), l),
             baixo: externo(base.into_iter().collect(), z0),
             cima: externo(cima, z1),
+            recuado: false,
         })
     }
 

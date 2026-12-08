@@ -13,6 +13,7 @@ use crate::geometria::{Aabb, ChapaNoEspaco, Direcao, Eixo, Faixas, Orientacao};
 use crate::medidas::{arredondar, metade};
 use crate::motor::ErroGeracao;
 use crate::motor::conflitos::{self, Ignorado};
+use crate::motor::correr::PlanoDeCorrer;
 use crate::motor::intencao::Intencao;
 use crate::motor::interior::{GeometriaDoVao, VaoGeo};
 use crate::pendencia::{CodigoPendencia, Pendencia};
@@ -76,6 +77,11 @@ pub(crate) struct Construcao<'a> {
     /// Itens e frentes que não são gerados por conflito na receita (ver
     /// [`conflitos`](crate::motor::conflitos)).
     pub ignorados: BTreeSet<Ignorado>,
+    /// Frentes de correr aceitas (pelo nó da frente): o vão das portas e a regra do trilho
+    /// (ver [`correr`](crate::motor::correr)).
+    pub correr: BTreeMap<u32, PlanoDeCorrer>,
+    /// Vão das portas de correr → onde o interior dele começa em Y (o trilho e a folga).
+    pub recuos: BTreeMap<u32, Medida>,
 }
 
 pub(crate) fn espessura(
@@ -378,8 +384,10 @@ fn construir_trecho<'a>(
     // `conflitos`): quem empresta é a primeira frente que não seja `Aberto`.
     let mut emprestimos = BTreeMap::new();
     for (i, f) in frentes_validas() {
-        if f.tipo != modelo::TipoFrente::Aberto
-            && let [no] = f.cobre.as_slice()
+        if !matches!(
+            f.tipo,
+            modelo::TipoFrente::Aberto | modelo::TipoFrente::Correr
+        ) && let [no] = f.cobre.as_slice()
             && com_gaveteiro.contains(no)
         {
             emprestimos.entry(*no).or_insert(i);
@@ -387,7 +395,11 @@ fn construir_trecho<'a>(
     }
     let embutidas = frentes_validas()
         .filter(|(_, f)| {
-            f.sobreposicao == modelo::Sobreposicao::Embutida && f.tipo != modelo::TipoFrente::Aberto
+            f.sobreposicao == modelo::Sobreposicao::Embutida
+                && !matches!(
+                    f.tipo,
+                    modelo::TipoFrente::Aberto | modelo::TipoFrente::Correr
+                )
         })
         .flat_map(|(_, f)| f.cobre.iter().copied())
         .collect();
@@ -406,6 +418,8 @@ fn construir_trecho<'a>(
         emprestimos,
         embutidas,
         ignorados,
+        correr: BTreeMap::new(),
+        recuos: BTreeMap::new(),
     };
     for conflito in lista_conflitos {
         c.pendencia(
@@ -414,6 +428,7 @@ fn construir_trecho<'a>(
             format!("{}; não foi gerado", conflito.mensagem),
         );
     }
+    c.preparar_correr();
     let raiz = c.caixa();
     if let Some(g) = raiz {
         c.vao(&trecho.interior, g);

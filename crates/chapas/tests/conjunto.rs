@@ -481,6 +481,19 @@ fn impressao_do_aviso_do_movel_de_um_trecho_e_a_da_versao_5() {
             mudanca: Mudanca::Nota("sumiu".into()),
         }],
     );
+    // O número do motor entra na impressão (a receita da versão 5 do arquivo o trazia) e o
+    // recálculo grava o de hoje (4): o valor abaixo é o da receita do motor 3, a do PR 48, que
+    // é o que os arquivos já gravados trazem. Só o número do motor mudou na conta.
+    let mut p = p;
+    p.transacao("motor 3", |tx| {
+        tx.alterar(id::<Movel>(MOVEL), |m| {
+            if let Some(r) = m.receita.as_mut() {
+                r.motor = 3;
+            }
+        })
+        .map(drop)
+    })
+    .expect("motor 3");
     let achados = verificar(&p);
     let orfaos = do_codigo(&achados, Codigo::AjusteOrfao);
     assert_eq!(orfaos.len(), 1, "{}", texto(&achados));

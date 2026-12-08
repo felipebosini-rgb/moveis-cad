@@ -218,6 +218,7 @@ pub fn montar(g: &ReceitaGen) -> Receita {
             dobradica: Some(dobradica),
             puxador: Some(id(PUXADOR)),
             pistao: None,
+            correr: None,
         })
     };
     r.trechos[0].frentes = match (&g.divisao, &g.por_parte) {

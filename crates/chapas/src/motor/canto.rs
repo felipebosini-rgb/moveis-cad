@@ -24,7 +24,7 @@
 //! de caixa e mesma altura de base ([`aberto_compativel`]); caso contrário a lateral fica e a
 //! receita é adaptada (pendência). Ver a especificação do F2c-1, seções 3.1 a 3.5.
 
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
 
 use modelo::{
     Canto, Chave, Conteudo, Item, Lado, Medida, OrigemUsinagem, Papel, Passa, Ponto2, Receita,
@@ -231,9 +231,10 @@ struct CantoAberto {
 /// para) tem que estar vazio. Roda depois de construir todos os trechos (`construcoes[i]` é o
 /// trecho `i`) e antes de juntar as peças.
 pub(crate) fn prateleiras_de_canto(construcoes: &mut [Construcao<'_>], receita: &Receita) {
-    // Chave de cada prateleira já transformada: um vão de P que serve aos dois cantos (um
-    // trecho sem divisão) não é transformado duas vezes.
-    let mut feitas = BTreeSet::new();
+    // Chave de cada prateleira já transformada, com o trecho S (o que para) do canto que a
+    // recebeu. Um vão de P que serve aos dois cantos (um trecho sem divisão) não é transformado
+    // duas vezes: o segundo canto acusa a pendência, em vez de ignorar a prateleira em silêncio.
+    let mut feitas = BTreeMap::new();
     for (i, canto) in receita.cantos.iter().enumerate() {
         if canto.tipo != TipoDeCanto::Aberto || !aberto_compativel(receita, i) {
             continue;
@@ -253,7 +254,7 @@ fn prateleira_de_canto(
     construcoes: &mut [Construcao<'_>],
     receita: &Receita,
     canto: CantoAberto,
-    feitas: &mut BTreeSet<Chave>,
+    feitas: &mut BTreeMap<Chave, usize>,
 ) {
     let nome_p = modelo::nome_do_trecho(canto.passa);
     let nome_s = modelo::nome_do_trecho(canto.para);
@@ -294,9 +295,6 @@ fn prateleira_de_canto(
         }
     }
     for chave in chaves {
-        if feitas.contains(&chave) {
-            continue;
-        }
         let caixa = match construcoes[canto.passa]
             .pecas
             .get(&chave)
@@ -318,6 +316,23 @@ fn prateleira_de_canto(
         if z0 < g_s.z.0 || z1 > g_s.z.1 {
             continue;
         }
+        // Já é a prateleira de canto de outro canto (o trecho P sem divisão serve aos dois): ela
+        // não pode ficar nos dois cantos, e o aviso diz qual canto ficou com ela.
+        if let Some(&ja_com) = feitas.get(&chave) {
+            let (p, a) = (
+                modelo::nome_do_trecho(canto.passa),
+                modelo::nome_do_trecho(ja_com),
+            );
+            construcoes[canto.passa].pendencia(
+                CodigoPendencia::ReceitaAdaptada,
+                Some(chave.clone()),
+                format!(
+                    "a prateleira de {p} fica nos dois cantos abertos; só o canto com {a} recebeu \
+                     a prateleira de canto: divida o vão de {p} para ter uma parte em cada canto"
+                ),
+            );
+            continue;
+        }
         prateleira_de_canto_em(construcoes, receita, canto, &g_s, chave, caixa, feitas);
     }
 }
@@ -332,7 +347,7 @@ fn prateleira_de_canto_em(
     g_s: &VaoGeo,
     chave: Chave,
     caixa: Aabb,
-    feitas: &mut BTreeSet<Chave>,
+    feitas: &mut BTreeMap<Chave, usize>,
 ) {
     let pd = &receita.padrao;
     let f = arredondar(pd.prateleira.lateral);
@@ -411,7 +426,7 @@ fn prateleira_de_canto_em(
                 origem: OrigemUsinagem::Receita,
             }));
     }
-    feitas.insert(chave);
+    feitas.insert(chave, canto.para);
 }
 
 /// A pendência de prateleira de canto que não cabe no vão de S.

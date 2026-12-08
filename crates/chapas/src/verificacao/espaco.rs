@@ -11,7 +11,7 @@
 //! (o móvel livre pode ter uma); a geometria inteira do motor ([`crate::geometria`]) só
 //! aceita múltiplos de 90°. Por isso as duas convivem; o critério de "a 90°" é um só.
 
-use modelo::{Borda, Chapa, Transformacao};
+use modelo::{Borda, Chapa, Medida, Transformacao};
 
 use crate::geometria::Orientacao;
 
@@ -45,21 +45,35 @@ impl CaixaNoMovel {
     }
 }
 
-/// A caixa envolvente da chapa no espaço do móvel, ou `None` se algum número não é finito.
+/// A caixa envolvente da chapa inteira no espaço do móvel, ou `None` se algum número não é
+/// finito. Para as contas de choque, que usam as partes, ver [`caixas_da_chapa`].
 pub(super) fn caixa_da_chapa(chapa: &Chapa) -> Option<CaixaNoMovel> {
-    let dim = [
-        chapa.comprimento.mm(),
-        chapa.largura.mm(),
-        chapa.espessura.mm(),
-    ];
+    caixa_da_parte(
+        chapa,
+        [Medida::ZERO, chapa.comprimento, Medida::ZERO, chapa.largura],
+    )
+}
+
+/// Uma caixa no espaço do móvel por parte retangular da chapa ([`Chapa::partes_retangulares`]),
+/// cada uma com a espessura inteira. `None` se algum número não é finito. Chapa sem recorte
+/// dá a mesma caixa que [`caixa_da_chapa`].
+pub(super) fn caixas_da_chapa(chapa: &Chapa) -> Option<Vec<CaixaNoMovel>> {
+    chapa
+        .partes_retangulares()
+        .into_iter()
+        .map(|parte| caixa_da_parte(chapa, parte))
+        .collect()
+}
+
+/// A caixa envolvente de uma parte `[x0, x1, y0, y1]` da chapa (no sistema local dela, com a
+/// espessura toda) no espaço do móvel.
+fn caixa_da_parte(chapa: &Chapa, [x0, x1, y0, y1]: [Medida; 4]) -> Option<CaixaNoMovel> {
+    let lo = [x0.mm(), y0.mm(), 0.0];
+    let hi = [x1.mm(), y1.mm(), chapa.espessura.mm()];
     let mut min = [f64::INFINITY; 3];
     let mut max = [f64::NEG_INFINITY; 3];
     for canto in 0..8_u8 {
-        let local = [
-            if canto & 1 == 0 { 0.0 } else { dim[0] },
-            if canto & 2 == 0 { 0.0 } else { dim[1] },
-            if canto & 4 == 0 { 0.0 } else { dim[2] },
-        ];
+        let local = [0, 1, 2].map(|i| if canto & (1 << i) == 0 { lo[i] } else { hi[i] });
         let p = chapa.posicao.aplicar(local);
         for i in 0..3 {
             let v = *p.get(i)?;

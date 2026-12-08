@@ -12,7 +12,8 @@ mod comum;
 
 use chapas::geometria::{Eixo, caixa_envolvente};
 use chapas::pontos_de_partida::MateriaisPartida;
-use chapas::{CodigoPendencia, motor::Geracao};
+use chapas::verificacao::Codigo;
+use chapas::{CodigoPendencia, IdsSequenciais, motor::Geracao, recalcular_movel, verificar};
 use comum::*;
 use modelo::*;
 
@@ -814,4 +815,189 @@ fn reforco_tem_ferragem_de_juncao_com_base_e_tampo() {
             assert!(achou, "sem {tipo:?} entre o reforço e {papel:?} de B");
         }
     }
+}
+
+// ---------- verificação (seção 4): CH016 com recorte, e o achado da chapa posta na aba ----------
+
+/// O projeto do móvel com a receita, com as chapas geradas pelo motor (e as pendências dele).
+fn projeto_gerado(receita: Receita) -> (Projeto, Vec<chapas::Pendencia>) {
+    let mut p = projeto_com(Some(receita));
+    let mut ids = IdsSequenciais::novo(INICIO_IDS);
+    let (resumo, _) = recalcular_movel(&mut p, id(MOVEL), &mut ids).expect("recalcular");
+    (p, resumo.pendencias)
+}
+
+/// O trecho com um par de portas na frente, cobrindo o trecho inteiro (a raiz de vãos). Nó 2,
+/// como o balcão de fábrica. Par (e não porta única) porque o trecho tem quase 1 m de largura,
+/// acima do limite de uma porta de abrir (CH013).
+fn com_porta(mut t: Trecho) -> Trecho {
+    let f = ferragens_partida();
+    t.frentes = vec![Frente {
+        no: 2,
+        cobre: vec![t.interior.no],
+        tipo: TipoFrente::ParDePortas,
+        sobreposicao: Sobreposicao::Total,
+        dobradica: f.dobradica,
+        puxador: f.puxador,
+        pistao: None,
+        correr: None,
+    }];
+    t
+}
+
+fn tem_achado_de_ch016(achados: &[chapas::Achado]) -> bool {
+    achados
+        .iter()
+        .any(|a| a.codigo == Codigo::ChapasSeAtravessam)
+}
+
+#[test]
+fn exemplo_3_4_ch016_prateleira_em_l_contra_a_porta_e_reforco_sem_achado() {
+    let r = l_com(
+        aberto(Lado::Direita, Passa::Primeiro),
+        com_porta(b_l(2200.0, Base::Chao, 600.0, livre(21, vec![]))),
+    );
+    let (p, pendencias) = projeto_gerado(r);
+    assert!(pendencias.is_empty(), "pendências: {pendencias:?}");
+    // As portas de B estão lá (senão o teste não diz nada sobre a porta).
+    let portas = p
+        .chapas_do_movel(id(MOVEL))
+        .filter(|(_, c)| c.papel == Papel::Porta && c.chave().is_some_and(|k| k.trecho == 1))
+        .count();
+    assert!(portas >= 1, "sem a porta de B");
+    let achados = verificar(&p);
+    assert!(!tem_achado_de_ch016(&achados), "{achados:#?}");
+}
+
+#[test]
+fn exemplo_3_5_u_aberto_sem_achado_de_ch016() {
+    let (p, pendencias) = projeto_gerado(u_com(
+        aberto(Lado::Esquerda, Passa::Segundo),
+        aberto(Lado::Direita, Passa::Primeiro),
+    ));
+    assert!(pendencias.is_empty(), "pendências: {pendencias:?}");
+    let achados = verificar(&p);
+    assert!(!tem_achado_de_ch016(&achados), "{achados:#?}");
+}
+
+/// Uma chapa manual de `dim` (X, Y, Z) com o canto de menor coordenada em `min`, sem rotação.
+fn chapa_manual(min: [f64; 3], dim: [f64; 3], material: Id<Material>) -> Chapa {
+    Chapa {
+        movel: id(MOVEL),
+        nome: Some("Teste CH016".into()),
+        origem: Origem::Manual,
+        papel: Papel::Outro("Teste CH016".into()),
+        comprimento: mm(dim[0]),
+        largura: mm(dim[1]),
+        espessura: mm(dim[2]),
+        material,
+        veio: Veio::Indiferente,
+        fitas: Fitas::default(),
+        usinagens: vec![],
+        posicao: Transformacao {
+            translacao: min,
+            rotacao: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+        },
+        etiquetas: vec![],
+        numero: 0,
+    }
+}
+
+#[test]
+fn chapa_manual_posta_dentro_da_aba_acusa_ch016() {
+    let (mut p, _) = projeto_gerado(l_com(
+        aberto(Lado::Direita, Passa::Primeiro),
+        com_porta(b_l(2200.0, Base::Chao, 600.0, livre(21, vec![]))),
+    ));
+    // A prateleira de canto de A (a aba entra no vão de B): a chapa manual fica dentro da aba
+    // (X de 1200 a 1300, Y de −300 a −200, na faixa Z da prateleira), e o recorte não a tira.
+    let prateleira = p
+        .chapas_do_movel(id(MOVEL))
+        .find(|(_, c)| c.chave() == Some(&chave_pr(0, 13, 0)))
+        .map(|(_, c)| c.clone())
+        .expect("prateleira de canto de A");
+    let z0 = caixa_envolvente(&prateleira)
+        .expect("geometria")
+        .faixa(Eixo::Z)
+        .0
+        .mm();
+    let manual = id(9_001);
+    let chapa = chapa_manual(
+        [1200.0, -300.0, z0],
+        [100.0, 100.0, 18.0],
+        materiais_f2c().caixa,
+    );
+    p.transacao("chapa manual", |tx| {
+        tx.inserir_com_id(manual, chapa).map(drop)
+    })
+    .expect("chapa manual");
+    let achados = verificar(&p);
+    assert!(
+        achados
+            .iter()
+            .any(|a| a.codigo == Codigo::ChapasSeAtravessam
+                && a.objetos.contains(&RefObjeto::Chapa(manual))),
+        "esperava CH016 com a chapa manual: {achados:#?}"
+    );
+}
+
+// ---------- item 3 do motor: a prateleira do trecho do meio (U) nos dois cantos ----------
+
+/// Texto da pendência de prateleira nos dois cantos, para A e B (o trecho do meio é B).
+const NOS_DOIS_CANTOS: &str = "a prateleira de B fica nos dois cantos abertos; só o canto com A \
+     recebeu a prateleira de canto: divida o vão de B para ter uma parte em cada canto";
+
+#[test]
+fn u_com_b_sem_divisao_acusa_a_prateleira_nos_dois_cantos() {
+    // B tem um vão só (sem divisão): o canto de A e o de C veem o mesmo vão.
+    let b = trecho(
+        1800.0,
+        2200.0,
+        600.0,
+        Base::Chao,
+        livre(40, vec![prateleiras(42, 4)]),
+    );
+    let g = gerar_simples(
+        &receita_com(
+            vec![a_u(), b, c_u()],
+            vec![
+                aberto(Lado::Esquerda, Passa::Segundo),
+                aberto(Lado::Direita, Passa::Primeiro),
+            ],
+        ),
+        &[],
+    );
+    for i in 0..4 {
+        let k = chave_pr(1, 42, i);
+        assert!(
+            g.pendencias
+                .iter()
+                .any(|p| p.codigo == CodigoPendencia::ReceitaAdaptada
+                    && p.mensagem == NOS_DOIS_CANTOS
+                    && p.alvo == Some(Alvo::Chapa(k.clone()))),
+            "sem a pendência da prateleira {i}: {:#?}",
+            g.pendencias
+        );
+    }
+}
+
+#[test]
+fn u_com_b_dividido_nao_acusa_a_prateleira_nos_dois_cantos() {
+    // B dividido: cada canto tem a sua parte, e nenhuma prateleira serve aos dois.
+    let g = gerar_simples(
+        &u_com(
+            aberto(Lado::Esquerda, Passa::Segundo),
+            aberto(Lado::Direita, Passa::Primeiro),
+        ),
+        &[],
+    );
+    assert!(
+        !tem_pendencia(
+            &g,
+            CodigoPendencia::ReceitaAdaptada,
+            "nos dois cantos abertos"
+        ),
+        "{:#?}",
+        g.pendencias
+    );
 }

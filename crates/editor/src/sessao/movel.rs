@@ -195,8 +195,11 @@ impl Sessao {
         manter_o_topo_do_aereo_basculante(&atual, &mut novo);
         let tem_receita = novo.receita.is_some();
         self.conferir_gaveteiro(movel, &atual, &novo, edicao)?;
-        if let EdicaoDoMovel::FolhasDeCorrer { frente, .. } = edicao {
-            self.conferir_pendencia_nova_do_correr(movel, &atual, &novo, *frente)?;
+        // Qualquer edição da receita: a frente de correr não pode ganhar pendência nova (as
+        // folhas, o trilho, a montagem, mas também uma porta de abrir ou um gaveteiro que bata
+        // no tampo e na base avançados).
+        if !matches!(edicao, EdicaoDoMovel::Nome(_)) && !edicao.e_de_ajuste() {
+            self.conferir_pendencia_nova_do_correr(movel, &atual, &novo)?;
         }
         let nome_do_passo = edicao.nome_do_passo(&atual.nome);
 

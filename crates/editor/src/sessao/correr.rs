@@ -20,7 +20,7 @@
 //! O pedido que faria surgir uma pendência nova da frente (folha estreita demais, largura fixa
 //! que não cabe, item que não serve) é recusado com a frase do motor e **nada muda**.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use chapas::geometria::caixa_envolvente;
 use chapas::{CodigoPendencia, Pendencia};
@@ -75,14 +75,20 @@ fn e_da_frente(p: &Pendencia, frente: u32) -> bool {
     }
 }
 
-/// O que identifica uma pendência da frente para saber se é nova: o código, a folha e se tem
-/// alvo (a mensagem muda com os números e não conta).
-fn identidade(p: &Pendencia) -> (CodigoPendencia, Option<u16>) {
+/// O que identifica uma pendência da frente para saber se é nova: o código, a folha e a frase
+/// sem os números (a frase muda com as medidas e não conta, mas duas pendências do mesmo código
+/// na mesma folha com frases diferentes são duas).
+fn identidade(p: &Pendencia) -> (CodigoPendencia, Option<u16>, String) {
     let folha = match &p.alvo {
         Some(Alvo::Chapa(k)) => Some(k.indice),
         _ => None,
     };
-    (p.codigo, folha)
+    let frase = p
+        .mensagem
+        .chars()
+        .filter(|c| !c.is_ascii_digit() && !matches!(c, ',' | '.'))
+        .collect();
+    (p.codigo, folha, frase)
 }
 
 impl Sessao {
@@ -393,7 +399,8 @@ impl Sessao {
     /// Troca a montagem: por dentro (o trilho entre o tampo e a base, o interior recua) ou por
     /// fora (as folhas na frente da caixa, o tampo e a base avançam). Um passo de desfazer, que
     /// leva junto o avanço (ou o recuo) do que a montagem muda. Recusado (nada muda): a montagem
-    /// por fora num vão que não vai da base ao tampo, ou que faria a folha bater nas gavetas, e
+    /// por fora num vão que não vai da base ao tampo, ou com outra frente do trecho (porta de
+    /// abrir, gaveteiro sem frente que o cubra) que bateria no tampo e na base avançados, e
     /// qualquer outra pendência nova da frente.
     pub fn trocar_montagem(
         &mut self,
@@ -516,35 +523,86 @@ impl Sessao {
         }
     }
 
-    /// Recusa a edição das folhas que faria surgir uma pendência nova da frente de correr: o
-    /// código e a folha (a frase muda com os números e não conta). O que já estava errado antes
-    /// continua só como aviso no painel. `antes` e `depois` são o móvel antes e depois; o
-    /// projeto não muda.
+    /// Recusa a edição que faria surgir uma pendência nova em alguma frente de correr do móvel
+    /// (as folhas, o trilho, a montagem, mas também uma frente de abrir ou um gaveteiro que
+    /// passa a bater no tampo e na base avançados): compara as pendências de antes e de depois
+    /// pelo código, pela folha e pela frase sem os números (cada uma conta; a frase muda com as
+    /// medidas e não conta), e recusa também a edição depois da qual uma frente gera menos
+    /// folhas do que antes (as folhas somem). O que já estava errado antes continua só como
+    /// aviso no painel. `antes` e `depois` são o móvel antes e depois; o projeto não muda.
     pub(super) fn conferir_pendencia_nova_do_correr(
         &self,
         movel: Id<Movel>,
         antes: &Movel,
         depois: &Movel,
-        frente: u32,
     ) -> Result<(), ErroEdicao> {
-        let impedimentos = |m: &Movel| -> Vec<((CodigoPendencia, Option<u16>), String)> {
-            self.simular(movel, m)
-                .map(|g| {
-                    g.pendencias
-                        .iter()
-                        .filter(|p| e_impedimento(p.codigo) && e_da_frente(p, frente))
-                        .map(|p| (identidade(p), p.mensagem.clone()))
-                        .collect()
-                })
-                .unwrap_or_default()
+        // As frentes de correr que já eram de correr: a que nasce com a edição (troca do tipo,
+        // frente nova) leva as pendências dela como aviso no painel, como sempre.
+        let eram: BTreeSet<u32> = correr_de(antes).map(|f| f.no).collect();
+        let frentes: Vec<(u32, usize)> = correr_de(depois)
+            .filter(|f| eram.contains(&f.no))
+            .map(|f| (f.no, f.correr.as_ref().map_or(0, |c| c.larguras.len())))
+            .collect();
+        if frentes.is_empty() {
+            return Ok(());
+        }
+        let (Some(g_antes), Some(g_depois)) =
+            (self.simular(movel, antes), self.simular(movel, depois))
+        else {
+            return Ok(());
         };
-        let tinha: BTreeSet<_> = impedimentos(antes).into_iter().map(|(i, _)| i).collect();
-        let agora = impedimentos(depois);
-        if let Some((_, motivo)) = agora.iter().find(|(i, _)| !tinha.contains(i)) {
-            return Err(ErroEdicao::PortasDeCorrer(format!(
-                "essa edição deixaria as portas de correr sem sair direito: {motivo}"
-            )));
+        let folhas_de = |g: &chapas::motor::Geracao, frente: u32| {
+            g.chapas
+                .iter()
+                .filter(|c| {
+                    c.chapa
+                        .chave()
+                        .is_some_and(|k| k.no == frente && k.papel == Papel::PortaCorrer)
+                })
+                .count()
+        };
+        for (frente, n) in frentes {
+            let impedimentos = |g: &chapas::motor::Geracao| -> Vec<(Identidade, String)> {
+                g.pendencias
+                    .iter()
+                    .filter(|p| e_impedimento(p.codigo) && e_da_frente(p, frente))
+                    .map(|p| (identidade(p), p.mensagem.clone()))
+                    .collect()
+            };
+            let mut tinha: BTreeMap<Identidade, usize> = BTreeMap::new();
+            for (i, _) in impedimentos(&g_antes) {
+                *tinha.entry(i).or_default() += 1;
+            }
+            let mut agora: BTreeMap<Identidade, usize> = BTreeMap::new();
+            for (i, motivo) in impedimentos(&g_depois) {
+                let vistas = agora.entry(i.clone()).or_default();
+                *vistas += 1;
+                if *vistas > tinha.get(&i).copied().unwrap_or(0) {
+                    return Err(ErroEdicao::PortasDeCorrer(format!(
+                        "essa edição deixaria as portas de correr sem sair direito: {motivo}"
+                    )));
+                }
+            }
+            let (f_antes, f_depois) = (folhas_de(&g_antes, frente), folhas_de(&g_depois, frente));
+            if f_depois < n && f_depois < f_antes {
+                return Err(ErroEdicao::PortasDeCorrer(format!(
+                    "essa edição faria as portas de correr do nó {frente} saírem com \
+                     {f_depois} folha(s) em vez de {n}: as folhas não seriam geradas"
+                )));
+            }
         }
         Ok(())
     }
 }
+
+/// As frentes de correr do móvel.
+fn correr_de(m: &Movel) -> impl Iterator<Item = &Frente> {
+    m.receita
+        .iter()
+        .flat_map(|r| r.trechos.iter())
+        .flat_map(|t| t.frentes.iter())
+        .filter(|f| f.tipo == TipoFrente::Correr)
+}
+
+/// O que identifica uma pendência (ver [`identidade`]).
+type Identidade = (CodigoPendencia, Option<u16>, String);

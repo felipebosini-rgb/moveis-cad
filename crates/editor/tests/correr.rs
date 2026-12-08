@@ -497,19 +497,16 @@ fn trocar_a_montagem_e_um_passo_que_desfaz_e_refaz() {
     assert!(de >= 0.0, "as folhas voltam para dentro da caixa: {de}");
 }
 
-#[test]
-fn por_fora_com_gaveteiro_atras_da_folha_e_recusado_sem_mudar_nada() {
-    let (mut s, m, c) = com_roupeiro();
-    // A parte da direita (nó 4) vira um gaveteiro de 3 gavetas.
-    let corredica = catalogo_item(&mut s, "COR-45");
+/// Troca a parte da direita (nó 4) por um gaveteiro de 3 gavetas.
+fn gaveteiro_no_vao_4(s: &mut Sessao, m: Id<Movel>) -> Result<(), ErroEdicao> {
+    let corredica = catalogo_item(s, "COR-45");
     s.editar_movel(
         m,
         EdicaoDoMovel::Prateleiras {
             no: 4,
             quantidade: 0,
         },
-    )
-    .unwrap();
+    )?;
     s.editar_movel(
         m,
         EdicaoDoMovel::AdicionarGaveteiro {
@@ -519,22 +516,170 @@ fn por_fora_com_gaveteiro_atras_da_folha_e_recusado_sem_mudar_nada() {
             puxador: None,
         },
     )
+    .map(drop)
+}
+
+/// B1 da revisão: por fora, o gaveteiro dentro do vão das portas tem as frentes de gaveta
+/// embutidas (de 0 a 18, atrás da folha), então a troca para por fora **passa** (e a ordem
+/// inversa também), sem pendência nem colisão com o tampo e a base avançados.
+#[test]
+fn por_fora_com_gaveteiro_no_vao_das_portas_e_aceito_com_as_gavetas_embutidas() {
+    // Primeiro o gaveteiro, depois a troca para por fora.
+    let (mut s, m, c) = com_roupeiro();
+    gaveteiro_no_vao_4(&mut s, m).unwrap();
+    s.trocar_montagem(c, MontagemCorrer::Externa).unwrap();
+    assert_eq!(folhas_geradas(&s, m), 2);
+    assert_eq!(y_da_peca(&s, m, Papel::FrenteGaveta), (0.0, 18.0));
+    assert_eq!(y_da_peca(&s, m, Papel::Tampo), (-45.0, 560.0));
+    assert!(s.painel_das_portas_de_correr(c).unwrap().avisos.is_empty());
+    // A ordem inversa: com a porta já por fora, o gaveteiro entra.
+    let (mut s, m, c) = com_roupeiro();
+    s.trocar_montagem(c, MontagemCorrer::Externa).unwrap();
+    gaveteiro_no_vao_4(&mut s, m).unwrap();
+    assert_eq!(folhas_geradas(&s, m), 2);
+    assert_eq!(y_da_peca(&s, m, Papel::FrenteGaveta), (0.0, 18.0));
+    assert!(s.painel_das_portas_de_correr(c).unwrap().avisos.is_empty());
+}
+
+/// I2 da revisão (sonda E1): a edição que faz as folhas sumirem é recusada mesmo quando já havia
+/// outra pendência de medida na folha 0 (aqui, o aviso de vão raso de um trilho largo demais): a
+/// pendência nova tem o mesmo código e a mesma folha, mas é outra frase.
+#[test]
+fn edicao_que_faz_as_folhas_sumirem_e_recusada_mesmo_com_outra_pendencia_na_folha_0() {
+    // O catálogo muda por fora da sessão (um trilho largo demais): o móvel já nasce com o aviso.
+    let (s, m, c) = com_roupeiro();
+    let mut p = s.projeto().clone();
+    let trilho = folhas(&s, m).trilho.unwrap();
+    p.transacao("trilho largo", |tx| {
+        tx.alterar(trilho, |i| {
+            if let RegraFuracao::Trilho(t) = &mut i.regra {
+                t.largura = mm(500.0);
+                t.distancia_entre_planos = mm(22.0);
+            }
+        })
+        .map(drop)
+    })
     .unwrap();
+    chapas::recalcular_movel(&mut p, m, &mut chapas::IdsAleatorios).unwrap();
+    let mut s = Sessao::com_projeto(p);
+    let avisos = s.painel_das_portas_de_correr(c).unwrap().avisos;
+    assert!(
+        avisos.iter().any(|a| a.contains("raso")),
+        "o aviso que já existia: {avisos:?}"
+    );
+    assert_eq!(folhas_geradas(&s, m), 2);
     let antes = s.projeto().clone();
     let passos_antes = passos(&s);
-    // Recuo frontal zero: a folha de trás bateria nas frentes das gavetas.
+    // Uma largura fixa que deixa a outra folha estreita demais.
+    let e = s.largura_da_folha(c, 0, "1750").unwrap_err();
+    assert!(matches!(&e, ErroEdicao::PortasDeCorrer(_)), "{e}");
+    assert_eq!(s.projeto(), &antes);
+    assert_eq!(passos(&s), passos_antes);
+    assert_eq!(folhas_geradas(&s, m), 2);
+}
+
+/// A mesma recusa por fora com o gaveteiro (sem nenhuma pendência de antes).
+#[test]
+fn largura_que_faz_as_folhas_sumirem_e_recusada_por_fora_com_gaveteiro() {
+    let (mut s, m, c) = com_roupeiro();
+    s.trocar_montagem(c, MontagemCorrer::Externa).unwrap();
+    gaveteiro_no_vao_4(&mut s, m).unwrap();
+    let antes = s.projeto().clone();
+    assert!(s.largura_da_folha(c, 0, "1750").is_err());
+    assert_eq!(s.projeto(), &antes);
+    assert_eq!(folhas_geradas(&s, m), 2);
+}
+
+/// O roupeiro com a frente de correr só na parte esquerda (vão 3), em lugar da que cobria tudo.
+/// Devolve a frente de correr nova.
+fn correr_so_na_esquerda(s: &mut Sessao, m: Id<Movel>) -> CorrerRef {
+    s.editar_movel(m, EdicaoDoMovel::RemoverFrente { no: 2 })
+        .unwrap();
+    s.editar_movel(
+        m,
+        EdicaoDoMovel::AdicionarFrente {
+            cobre: vec![3],
+            tipo: TipoFrente::Correr,
+            dobradica: None,
+            puxador: None,
+        },
+    )
+    .unwrap();
+    let no = s
+        .projeto()
+        .obter(m)
+        .unwrap()
+        .receita
+        .as_ref()
+        .unwrap()
+        .trechos
+        .iter()
+        .flat_map(|t| t.frentes.iter())
+        .find(|f| f.tipo == TipoFrente::Correr)
+        .map(|f| f.no)
+        .expect("a frente de correr nova");
+    CorrerRef {
+        movel: m,
+        frente: no,
+    }
+}
+
+fn porta_de_abrir_no_vao_4(s: &mut Sessao, m: Id<Movel>) -> Result<(), ErroEdicao> {
+    let dobradica = catalogo_item(s, "DOB-35");
+    s.editar_movel(
+        m,
+        EdicaoDoMovel::AdicionarFrente {
+            cobre: vec![4],
+            tipo: TipoFrente::Porta {
+                lado: modelo::LadoPorta::Esquerda,
+            },
+            dobradica: Some(dobradica),
+            puxador: None,
+        },
+    )
+    .map(drop)
+}
+
+/// B1 da revisão: por fora, uma porta de abrir sobreposta num vão vizinho bateria no tampo e na
+/// base avançados. A troca para por fora é recusada com a frase, e nada muda.
+#[test]
+fn trocar_para_por_fora_com_porta_de_abrir_no_vao_vizinho_e_recusado() {
+    let (mut s, m, _) = com_roupeiro();
+    let c = correr_so_na_esquerda(&mut s, m);
+    porta_de_abrir_no_vao_4(&mut s, m).unwrap();
+    assert_eq!(folhas_geradas(&s, m), 2);
+    let antes = s.projeto().clone();
+    let passos_antes = passos(&s);
     let e = s.trocar_montagem(c, MontagemCorrer::Externa).unwrap_err();
     assert!(
-        matches!(&e, ErroEdicao::PortasDeCorrer(t) if t.contains("bate nelas")),
+        matches!(&e, ErroEdicao::PortasDeCorrer(t) if t.contains("avança o tampo e a base")),
         "{e}"
     );
     assert_eq!(s.projeto(), &antes);
     assert_eq!(passos(&s), passos_antes);
-    assert_eq!(folhas(&s, m).montagem, MontagemCorrer::Interna);
+}
+
+/// B1 da revisão, na ordem inversa: com a porta já por fora, a porta de abrir no vão vizinho é
+/// recusada (antes era aceita, e o tampo atravessava a porta).
+#[test]
+fn pondo_porta_de_abrir_no_vao_vizinho_de_uma_porta_por_fora_e_recusado() {
+    let (mut s, m, _) = com_roupeiro();
+    let c = correr_so_na_esquerda(&mut s, m);
+    s.trocar_montagem(c, MontagemCorrer::Externa).unwrap();
+    let antes = s.projeto().clone();
+    let passos_antes = passos(&s);
+    let e = porta_de_abrir_no_vao_4(&mut s, m).unwrap_err();
+    assert!(
+        matches!(&e, ErroEdicao::PortasDeCorrer(t) if t.contains("avança o tampo e a base")),
+        "{e}"
+    );
+    assert_eq!(s.projeto(), &antes);
+    assert_eq!(passos(&s), passos_antes);
+    assert_eq!(folhas_geradas(&s, m), 2);
 }
 
 #[test]
-fn trocar_a_montagem_exige_a_frente_e_respeita_somente_leitura() {
+fn trocar_a_montagem_exige_a_frente() {
     let (mut s, _, c) = com_roupeiro();
     let fantasma = CorrerRef {
         movel: c.movel,

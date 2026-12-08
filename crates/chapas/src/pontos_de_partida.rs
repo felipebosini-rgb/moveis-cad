@@ -27,8 +27,8 @@
 
 use modelo::{
     Base, Caixa, Conteudo, FOLHAS_MAXIMAS, FOLHAS_MINIMAS, FolhasDeCorrer, Frente, Fundo, Id, Item,
-    ItemFerragem, ItensPadrao, LadoPorta, Material, Medida, MontagemCorrer, PadraoConstrutivo,
-    Parte, Receita, Sentido, Sobreposicao, Tamanho, Tampo, TipoFrente, Vao,
+    ItemFerragem, ItensPadrao, LadoPorta, Material, Medida, PadraoConstrutivo, Parte, Receita,
+    Sentido, Sobreposicao, Tamanho, Tampo, TipoFrente, Vao,
 };
 
 use crate::VERSAO_MOTOR;
@@ -277,7 +277,9 @@ pub fn balcao_de_pia(m: &MateriaisPartida, f: &FerragensPartida) -> Receita {
 /// dividido ao meio com duas prateleiras reguláveis em cada parte e **uma frente de correr de
 /// duas folhas** (as do padrão: `padrao.correr.folhas_padrao`, proporcionais) sobre o vão
 /// inteiro, com o trilho e as roldanas de `f` (`None` = pendência de porta de correr sem
-/// trilho). O trilho superior vai no tampo e o inferior na base, por isso o tampo é inteiro.
+/// trilho). O trilho superior vai no tampo e o inferior na base, por isso o tampo é inteiro. A
+/// montagem (por dentro ou por fora) é a do padrão construtivo (`padrao.correr.montagem_padrao`,
+/// por dentro de fábrica).
 pub fn roupeiro_de_correr(m: &MateriaisPartida, f: &FerragensPartida) -> Receita {
     let mut r = receita(
         m,
@@ -323,7 +325,7 @@ pub fn roupeiro_de_correr(m: &MateriaisPartida, f: &FerragensPartida) -> Receita
     let frente = &mut r.trechos[0].frentes[0];
     frente.dobradica = None;
     frente.correr = Some(FolhasDeCorrer {
-        montagem: MontagemCorrer::Interna,
+        montagem: r.padrao.correr.montagem_padrao,
         larguras: vec![Tamanho::Proporcao(1); folhas],
         trilho: f.trilho,
         roldanas: f.roldanas,

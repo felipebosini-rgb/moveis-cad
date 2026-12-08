@@ -11,8 +11,10 @@
 //!   o de trás).
 //! - O trilho, as roldanas e o puxador escolhidos, e as listas do projeto de onde escolher
 //!   (filtradas pela regra certa).
-//! - O comprimento do trilho (lido da ferragem gerada) e o espaço que ele tira do interior
-//!   (`recuo_frontal + largura + folga do interior`).
+//! - A montagem (por dentro ou por fora da caixa; [`Sessao::trocar_montagem`](crate::Sessao)).
+//! - O comprimento do trilho (lido da ferragem gerada) e o espaço que ele ocupa: por dentro, o
+//!   que tira do interior (`recuo_frontal + largura + folga do interior`); por fora, o quanto o
+//!   tampo e a base avançam (`recuo_frontal + largura`).
 //! - Os avisos: as pendências do motor sobre esta frente.
 //!
 //! # Como grava
@@ -86,7 +88,9 @@ pub struct PainelDasPortasDeCorrer {
     pub puxadores_do_projeto: Vec<ItemDoPainel>,
     /// O comprimento do trilho gerado (`None` sem trilho ou se o motor não o colocou).
     pub comprimento_trilho: Option<Medida>,
-    /// O espaço que o trilho tira da frente da caixa para o interior (`None` sem trilho).
+    /// O espaço que o trilho ocupa na frente da caixa (`None` sem trilho): por dentro, o que
+    /// ele tira do interior (`recuo_frontal + largura + folga do interior`); por fora, o que o
+    /// tampo e a base avançam para a frente (`recuo_frontal + largura`; o interior não muda).
     pub espaco_do_trilho: Option<Medida>,
     /// As pendências do motor sobre esta frente, em frases.
     pub avisos: Vec<String>,
@@ -160,6 +164,20 @@ mod testes {
         assert!(e.to_string().contains("maior que zero"), "{e}");
         assert!(ler_largura_da_folha("abc").is_err());
         assert!(ler_largura_da_folha("").is_err());
+    }
+
+    #[test]
+    fn folhas_iniciais_seguem_a_montagem_e_as_folhas_do_padrao() {
+        let mut padrao = modelo::PadraoConstrutivo::default();
+        let f = crate::movel::folhas_iniciais(&padrao);
+        assert_eq!(f.montagem, MontagemCorrer::Interna);
+        assert_eq!(f.larguras, larguras_iguais(2));
+        padrao.correr.montagem_padrao = MontagemCorrer::Externa;
+        padrao.correr.folhas_padrao = 3;
+        let f = crate::movel::folhas_iniciais(&padrao);
+        assert_eq!(f.montagem, MontagemCorrer::Externa);
+        assert_eq!(f.larguras, larguras_iguais(3));
+        assert!(f.trilho.is_none() && f.roldanas.is_none());
     }
 
     #[test]

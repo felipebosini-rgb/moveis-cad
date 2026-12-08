@@ -1498,13 +1498,13 @@ fn aplicar_na_copia(
 }
 
 /// As folhas de uma frente de correr que acaba de nascer: `padrao.correr.folhas_padrao` folhas
-/// proporcionais (de 2 a 6), por dentro da caixa, sem trilho nem roldanas (a sessão põe os do
-/// catálogo do projeto, se houver).
+/// proporcionais (de 2 a 6), na montagem do padrão (`padrao.correr.montagem_padrao`, por dentro
+/// de fábrica), sem trilho nem roldanas (a sessão põe os do catálogo do projeto, se houver).
 pub(crate) fn folhas_iniciais(padrao: &modelo::PadraoConstrutivo) -> FolhasDeCorrer {
     let n = usize::from(padrao.correr.folhas_padrao)
         .clamp(modelo::FOLHAS_MINIMAS, modelo::FOLHAS_MAXIMAS);
     FolhasDeCorrer {
-        montagem: modelo::MontagemCorrer::Interna,
+        montagem: padrao.correr.montagem_padrao,
         larguras: vec![Tamanho::Proporcao(1); n],
         trilho: None,
         roldanas: None,
@@ -1995,7 +1995,8 @@ pub enum PontoDePartida {
     /// 800 × 720 × 560, o balcão sem prateleira, com par de portas.
     BalcaoDePia,
     /// 1800 × 2400 × 560 (proposta), tampo inteiro e pés, duas folhas de correr com trilho e
-    /// roldanas do catálogo (montagem por dentro, o interior recua para o trilho).
+    /// roldanas do catálogo (a montagem é a do padrão: por dentro de fábrica, com o interior
+    /// recuado para o trilho).
     RoupeiroDeCorrer,
 }
 

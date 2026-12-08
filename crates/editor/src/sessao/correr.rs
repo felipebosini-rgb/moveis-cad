@@ -15,6 +15,7 @@
 //!   proporcionais redistribuem o resto. [`Sessao::soltar_largura`] a volta a proporcional.
 //! - [`Sessao::trocar_trilho`], [`Sessao::trocar_roldanas`] e
 //!   [`Sessao::trocar_puxador_das_folhas`].
+//! - [`Sessao::trocar_montagem`]: por dentro ou por fora da caixa.
 //!
 //! O pedido que faria surgir uma pendência nova da frente (folha estreita demais, largura fixa
 //! que não cabe, item que não serve) é recusado com a frase do motor e **nada muda**.
@@ -24,8 +25,8 @@ use std::collections::BTreeSet;
 use chapas::geometria::caixa_envolvente;
 use chapas::{CodigoPendencia, Pendencia};
 use modelo::{
-    Alvo, Chapa, Chave, FolhasDeCorrer, Frente, Id, ItemFerragem, Medida, Movel, Papel, Receita,
-    RegraFuracao, RegraTrilho, Tamanho, TipoFerragem, TipoFrente, nome_do_trecho,
+    Alvo, Chapa, Chave, FolhasDeCorrer, Frente, Id, ItemFerragem, Medida, MontagemCorrer, Movel,
+    Papel, Receita, RegraFuracao, RegraTrilho, Tamanho, TipoFerragem, TipoFrente, nome_do_trecho,
 };
 
 use super::Sessao;
@@ -235,7 +236,12 @@ impl Sessao {
             e_deste.then_some(f.comprimento_nominal).flatten()
         });
         let espaco_do_trilho = regra.map(|r| {
-            (r.recuo_frontal + r.largura + receita.padrao.correr.folga_interior).arredondar_decimo()
+            let folga = match cor.montagem {
+                MontagemCorrer::Interna => receita.padrao.correr.folga_interior,
+                // Por fora o interior não recua: o espaço é o avanço do tampo e da base.
+                MontagemCorrer::Externa => Medida::ZERO,
+            };
+            (r.recuo_frontal + r.largura + folga).arredondar_decimo()
         });
         let avisos = self
             .simular(c.movel, movel)
@@ -381,6 +387,22 @@ impl Sessao {
         let atuais = self.folhas_para_editar(c)?;
         let mut novas = atuais.clone();
         novas.trilho = Some(trilho);
+        self.gravar_folhas(c, &atuais, novas)
+    }
+
+    /// Troca a montagem: por dentro (o trilho entre o tampo e a base, o interior recua) ou por
+    /// fora (as folhas na frente da caixa, o tampo e a base avançam). Um passo de desfazer, que
+    /// leva junto o avanço (ou o recuo) do que a montagem muda. Recusado (nada muda): a montagem
+    /// por fora num vão que não vai da base ao tampo, ou que faria a folha bater nas gavetas, e
+    /// qualquer outra pendência nova da frente.
+    pub fn trocar_montagem(
+        &mut self,
+        c: CorrerRef,
+        montagem: MontagemCorrer,
+    ) -> Result<ResultadoDoCorrer, ErroEdicao> {
+        let atuais = self.folhas_para_editar(c)?;
+        let mut novas = atuais.clone();
+        novas.montagem = montagem;
         self.gravar_folhas(c, &atuais, novas)
     }
 

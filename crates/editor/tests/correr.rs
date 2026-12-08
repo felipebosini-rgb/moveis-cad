@@ -6,8 +6,8 @@ use editor::{
     CorrerRef, EdicaoDoMovel, ErroEdicao, ModoSelecao, PedidoDeInsercao, PontoDePartida, Sessao,
 };
 use modelo::{
-    Chave, FolhasDeCorrer, Id, ItemFerragem, Material, Medida, Movel, Papel, RegraFuracao, Tamanho,
-    TipoFrente, TipoMaterial,
+    Chave, FolhasDeCorrer, Id, ItemFerragem, Material, Medida, MontagemCorrer, Movel, Papel,
+    RegraFuracao, Tamanho, TipoFrente, TipoMaterial,
 };
 
 fn chapa(codigo: &str, nome: &str, espessura_mm: i32) -> Material {
@@ -76,6 +76,7 @@ fn catalogo() -> CatalogoDaEmpresa {
             item("TRILHO-2", RegraFuracao::trilho()),
             item("TRILHO-B", RegraFuracao::trilho()),
             item("ROLDANA", RegraFuracao::sem_usinagem()),
+            item("COR-45", RegraFuracao::corredica_telescopica()),
         ],
         ..CatalogoDaEmpresa::default()
     }
@@ -434,4 +435,113 @@ fn trocar_o_tipo_para_correr_completa_trilho_e_roldanas_do_projeto() {
         assert_eq!(cor.roldanas, Some(roldana));
         assert!(f.dobradica.is_none());
     }
+}
+
+// ---------- montagem por dentro e por fora ----------
+
+/// A faixa de Y (de, até), em mm, da peça de papel `papel` do móvel.
+fn y_da_peca(s: &Sessao, m: Id<Movel>, papel: Papel) -> (f64, f64) {
+    let (_, c) = s
+        .projeto()
+        .chapas_do_movel(m)
+        .find(|(_, c)| c.chave().is_some_and(|k: &Chave| k.papel == papel))
+        .expect("a peça");
+    let b = chapas::geometria::caixa_envolvente(c).expect("caixa");
+    (b.min[1].mm(), b.max[1].mm())
+}
+
+#[test]
+fn trocar_a_montagem_e_um_passo_que_desfaz_e_refaz() {
+    let (mut s, m, c) = com_roupeiro();
+    assert_eq!(folhas(&s, m).montagem, MontagemCorrer::Interna);
+    let p = s.painel_das_portas_de_correr(c).unwrap();
+    assert_eq!(p.montagem, MontagemCorrer::Interna);
+    // Por dentro o espaço é o que sai do interior: 45 do trilho e 5 de folga.
+    assert_eq!(p.espaco_do_trilho, Some(mm(50.0)));
+    assert_eq!(y_da_peca(&s, m, Papel::Tampo), (0.0, 560.0));
+
+    let antes = passos(&s);
+    let r = s.trocar_montagem(c, MontagemCorrer::Externa).unwrap();
+    assert!(r.mudou);
+    assert_eq!(passos(&s), antes + 1);
+    assert_eq!(folhas(&s, m).montagem, MontagemCorrer::Externa);
+    assert_eq!(folhas_geradas(&s, m), 2);
+    // O tampo e a base avançaram 45 e as folhas ficaram na frente da caixa.
+    assert_eq!(y_da_peca(&s, m, Papel::Tampo), (-45.0, 560.0));
+    assert_eq!(y_da_peca(&s, m, Papel::Base), (-45.0, 560.0));
+    let (de, ate) = y_da_peca(&s, m, Papel::PortaCorrer);
+    assert!(ate <= 0.0 && de >= -45.0, "{de} {ate}");
+    // Por fora o espaço é só o avanço, e não há aviso.
+    let p = s.painel_das_portas_de_correr(c).unwrap();
+    assert_eq!(p.montagem, MontagemCorrer::Externa);
+    assert_eq!(p.espaco_do_trilho, Some(mm(45.0)));
+    assert!(p.avisos.is_empty(), "{:?}", p.avisos);
+    assert!(p.comprimento_trilho.is_some());
+
+    // A mesma montagem não grava.
+    let r = s.trocar_montagem(c, MontagemCorrer::Externa).unwrap();
+    assert!(!r.mudou);
+    assert_eq!(passos(&s), antes + 1);
+
+    // Desfazer volta por dentro, com o tampo no lugar de antes; refazer volta por fora.
+    s.desfazer();
+    assert_eq!(folhas(&s, m).montagem, MontagemCorrer::Interna);
+    assert_eq!(y_da_peca(&s, m, Papel::Tampo), (0.0, 560.0));
+    s.refazer();
+    assert_eq!(folhas(&s, m).montagem, MontagemCorrer::Externa);
+    assert_eq!(y_da_peca(&s, m, Papel::Tampo), (-45.0, 560.0));
+    // E de volta por dentro como uma ação.
+    s.trocar_montagem(c, MontagemCorrer::Interna).unwrap();
+    assert_eq!(y_da_peca(&s, m, Papel::Base), (0.0, 560.0));
+    let (de, _) = y_da_peca(&s, m, Papel::PortaCorrer);
+    assert!(de >= 0.0, "as folhas voltam para dentro da caixa: {de}");
+}
+
+#[test]
+fn por_fora_com_gaveteiro_atras_da_folha_e_recusado_sem_mudar_nada() {
+    let (mut s, m, c) = com_roupeiro();
+    // A parte da direita (nó 4) vira um gaveteiro de 3 gavetas.
+    let corredica = catalogo_item(&mut s, "COR-45");
+    s.editar_movel(
+        m,
+        EdicaoDoMovel::Prateleiras {
+            no: 4,
+            quantidade: 0,
+        },
+    )
+    .unwrap();
+    s.editar_movel(
+        m,
+        EdicaoDoMovel::AdicionarGaveteiro {
+            no: 4,
+            gavetas: 3,
+            corredica,
+            puxador: None,
+        },
+    )
+    .unwrap();
+    let antes = s.projeto().clone();
+    let passos_antes = passos(&s);
+    // Recuo frontal zero: a folha de trás bateria nas frentes das gavetas.
+    let e = s.trocar_montagem(c, MontagemCorrer::Externa).unwrap_err();
+    assert!(
+        matches!(&e, ErroEdicao::PortasDeCorrer(t) if t.contains("bate nelas")),
+        "{e}"
+    );
+    assert_eq!(s.projeto(), &antes);
+    assert_eq!(passos(&s), passos_antes);
+    assert_eq!(folhas(&s, m).montagem, MontagemCorrer::Interna);
+}
+
+#[test]
+fn trocar_a_montagem_exige_a_frente_e_respeita_somente_leitura() {
+    let (mut s, _, c) = com_roupeiro();
+    let fantasma = CorrerRef {
+        movel: c.movel,
+        frente: 99,
+    };
+    assert!(matches!(
+        s.trocar_montagem(fantasma, MontagemCorrer::Externa),
+        Err(ErroEdicao::FrenteInexistente(99))
+    ));
 }

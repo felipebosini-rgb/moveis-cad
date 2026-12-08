@@ -4,8 +4,8 @@
 use catalogo::CatalogoDaEmpresa;
 use editor::{EdicaoDoMovel, ErroEdicao, ModoSelecao, PedidoDeInsercao, PontoDePartida, Sessao};
 use modelo::{
-    Canto, Id, ItemFerragem, Lado, Material, Medida, Movel, Passa, RegraFuracao, TipoDeCanto,
-    TipoMaterial,
+    Base, Canto, Id, Item, ItemFerragem, Lado, Material, Medida, Movel, Parte, Passa, Projeto,
+    Receita, RegraFuracao, Sentido, Tamanho, Tampo, TipoDeCanto, TipoMaterial, Trecho, Vao,
 };
 
 fn canto(virada: Lado, passa: Passa, regua_mm: f64) -> Canto {
@@ -788,4 +788,280 @@ fn pendencias_do_motor(s: &mut Sessao, m: Id<Movel>) -> Vec<String> {
         .iter()
         .map(ToString::to_string)
         .collect()
+}
+
+// ---------- canto aberto (F2c-1, seções 4 e 5): planta e faixa de trecho sem as prateleiras ----------
+
+fn mm_medida(v: f64) -> Medida {
+    Medida::de_mm(v).unwrap()
+}
+
+fn livre(no: u32, itens: Vec<Item>) -> Vao {
+    Vao {
+        no,
+        conteudo: modelo::Conteudo::Livre(itens),
+    }
+}
+
+fn dividido(no: u32, partes: Vec<(Tamanho, Vao)>) -> Vao {
+    Vao {
+        no,
+        conteudo: modelo::Conteudo::Dividido {
+            sentido: Sentido::Vertical,
+            partes: partes
+                .into_iter()
+                .map(|(tamanho, vao)| Parte::nova(tamanho, vao))
+                .collect(),
+        },
+    }
+}
+
+fn prateleiras(no: u32, quantidade: u8) -> Item {
+    Item::PrateleirasRegulaveis {
+        no,
+        quantidade,
+        recuo: mm_medida(20.0),
+    }
+}
+
+/// Um trecho do exemplo: a caixa e a raiz de vãos, sobre o trecho do balcão em L da partida (o
+/// padrão e as peças dele), sem frentes.
+fn trecho_do_exemplo(
+    molde: &Trecho,
+    largura: f64,
+    altura: f64,
+    profundidade: f64,
+    raiz: Vao,
+) -> Trecho {
+    let mut t = molde.clone();
+    t.caixa.largura = mm_medida(largura);
+    t.caixa.altura = mm_medida(altura);
+    t.caixa.profundidade = mm_medida(profundidade);
+    t.caixa.base = Base::Chao;
+    t.caixa.tampo = Tampo::Inteiro;
+    t.interior = raiz;
+    t.frentes = Vec::new();
+    t
+}
+
+fn canto_aberto(virada: Lado, passa: Passa) -> Canto {
+    Canto {
+        virada,
+        passa,
+        tipo: TipoDeCanto::Aberto,
+        regua: Medida::ZERO,
+    }
+}
+
+fn canto_cego_sem_regua(virada: Lado, passa: Passa) -> Canto {
+    Canto {
+        tipo: TipoDeCanto::Cego,
+        ..canto_aberto(virada, passa)
+    }
+}
+
+/// O L do exemplo 3.4 (A passa com 600 livres e 4 prateleiras; B para com 400 livres no canto e 4
+/// prateleiras na outra parte), com o canto dado.
+fn l_do_exemplo(molde: &Receita, canto: Canto) -> Receita {
+    let t = &molde.trechos[0];
+    let a = trecho_do_exemplo(
+        t,
+        1600.0,
+        2200.0,
+        600.0,
+        dividido(
+            10,
+            vec![
+                (Tamanho::Proporcao(1), livre(11, vec![])),
+                (
+                    Tamanho::Fixo(mm_medida(600.0)),
+                    livre(12, vec![prateleiras(13, 4)]),
+                ),
+            ],
+        ),
+    );
+    let b = trecho_do_exemplo(
+        t,
+        1000.0,
+        2200.0,
+        600.0,
+        dividido(
+            20,
+            vec![
+                (Tamanho::Fixo(mm_medida(400.0)), livre(21, vec![])),
+                (Tamanho::Proporcao(1), livre(22, vec![prateleiras(23, 4)])),
+            ],
+        ),
+    );
+    Receita {
+        trechos: vec![a, b],
+        cantos: vec![canto],
+        proximo_no: 1000,
+        ..molde.clone()
+    }
+}
+
+/// O U do exemplo 3.5 (B passa com as prateleiras nas duas pontas e o vão do meio livre; A e C
+/// param), com os dois cantos dados.
+fn u_do_exemplo(molde: &Receita, c0: Canto, c1: Canto) -> Receita {
+    let t = &molde.trechos[0];
+    let a = trecho_do_exemplo(
+        t,
+        1000.0,
+        2200.0,
+        600.0,
+        dividido(
+            30,
+            vec![
+                (Tamanho::Proporcao(1), livre(31, vec![])),
+                (Tamanho::Fixo(mm_medida(400.0)), livre(32, vec![])),
+            ],
+        ),
+    );
+    let b = trecho_do_exemplo(
+        t,
+        1800.0,
+        2200.0,
+        600.0,
+        dividido(
+            40,
+            vec![
+                (
+                    Tamanho::Fixo(mm_medida(600.0)),
+                    livre(41, vec![prateleiras(42, 4)]),
+                ),
+                (Tamanho::Proporcao(1), livre(43, vec![])),
+                (
+                    Tamanho::Fixo(mm_medida(600.0)),
+                    livre(44, vec![prateleiras(45, 4)]),
+                ),
+            ],
+        ),
+    );
+    let c = trecho_do_exemplo(
+        t,
+        1000.0,
+        2200.0,
+        600.0,
+        dividido(
+            50,
+            vec![
+                (Tamanho::Fixo(mm_medida(400.0)), livre(51, vec![])),
+                (Tamanho::Proporcao(1), livre(52, vec![])),
+            ],
+        ),
+    );
+    Receita {
+        trechos: vec![a, b, c],
+        cantos: vec![c0, c1],
+        proximo_no: 1000,
+        ..molde.clone()
+    }
+}
+
+/// O projeto com um móvel de receita dada (a receita monta-se sobre o balcão em L da partida),
+/// com as chapas geradas pelo motor. Devolve o projeto e o móvel.
+fn projeto_com_receita(monta: impl FnOnce(&Receita) -> Receita) -> (Projeto, Id<Movel>) {
+    let mut s = Sessao::nova();
+    let c = catalogo();
+    let m = s
+        .inserir_movel_de_partida(&pedido(PontoDePartida::BalcaoEmL), &c)
+        .unwrap();
+    let molde = receita_de(&s, m);
+    let nova = monta(&molde);
+    let mut p: Projeto = s.projeto().clone();
+    p.transacao("receita do exemplo", |tx| {
+        tx.alterar(m, |mv: &mut Movel| mv.receita = Some(nova.clone()))
+            .map(drop)
+    })
+    .unwrap();
+    let mut ids = chapas::IdsSequenciais::novo(0x7000_0000);
+    chapas::recalcular_movel(&mut p, m, &mut ids).unwrap();
+    (p, m)
+}
+
+/// O contorno da planta do móvel (camada do móvel), em micrômetros inteiros, na ordem da polilinha.
+/// Um só laço por móvel.
+fn contorno_do_projeto(p: &Projeto, m: Id<Movel>) -> Vec<(i64, i64)> {
+    use cad2d::vistas::{Escopo, ParametrosVista, camadas, gerar_planta};
+    use modelo::Forma2D;
+    let amb = p.obter(m).unwrap().ambiente;
+    let v = gerar_planta(p, Escopo::Ambiente(amb), &ParametrosVista::default());
+    let mut laços: Vec<Vec<(i64, i64)>> = v
+        .documento
+        .modelo
+        .iter()
+        .filter(|e| e.comuns.camada == camadas::MOVEL)
+        .filter_map(|e| match &e.forma {
+            Forma2D::Polilinha(pl) => Some(
+                pl.vertices
+                    .iter()
+                    .map(|q| ((q.x * 1000.0).round() as i64, (q.y * 1000.0).round() as i64))
+                    .collect(),
+            ),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(laços.len(), 1, "um laço só");
+    laços.remove(0)
+}
+
+#[test]
+fn planta_do_l_aberto_tem_seis_vertices_e_o_do_l_cego_com_regua_zero_segue_igual() {
+    let (aberto, m) =
+        projeto_com_receita(|r| l_do_exemplo(r, canto_aberto(Lado::Direita, Passa::Primeiro)));
+    let (cego, m_cego) = projeto_com_receita(|r| {
+        l_do_exemplo(r, canto_cego_sem_regua(Lado::Direita, Passa::Primeiro))
+    });
+    let contorno = contorno_do_projeto(&aberto, m);
+    assert_eq!(contorno.len(), 6, "{contorno:?}");
+    assert_eq!(contorno, contorno_do_projeto(&cego, m_cego));
+}
+
+#[test]
+fn planta_do_u_aberto_tem_oito_vertices_e_o_do_u_cego_com_regua_zero_segue_igual() {
+    let (aberto, m) = projeto_com_receita(|r| {
+        u_do_exemplo(
+            r,
+            canto_aberto(Lado::Esquerda, Passa::Segundo),
+            canto_aberto(Lado::Direita, Passa::Primeiro),
+        )
+    });
+    let (cego, m_cego) = projeto_com_receita(|r| {
+        u_do_exemplo(
+            r,
+            canto_cego_sem_regua(Lado::Esquerda, Passa::Segundo),
+            canto_cego_sem_regua(Lado::Direita, Passa::Primeiro),
+        )
+    });
+    let contorno = contorno_do_projeto(&aberto, m);
+    assert_eq!(contorno.len(), 8, "{contorno:?}");
+    assert_eq!(contorno, contorno_do_projeto(&cego, m_cego));
+}
+
+#[test]
+fn faixa_do_trecho_que_passa_no_l_aberto_e_a_mesma_do_l_cego() {
+    // A prateleira de canto (peça de A) entra no vão de B e sai da faixa de A: a faixa de A no
+    // encaixe é a do cego, sem o avanço de 417 mm para a frente.
+    let faixas = |canto: Canto| {
+        let (p, m) = projeto_com_receita(|r| l_do_exemplo(r, canto));
+        let s = Sessao::com_projeto(p);
+        let caixa = s.caixa_do_encaixe(m).expect("caixa do encaixe");
+        let trecho = |letra: &str| {
+            let t = caixa
+                .trechos
+                .iter()
+                .find(|t| t.letra == letra)
+                .unwrap_or_else(|| panic!("sem o trecho {letra}"));
+            (t.x, t.y)
+        };
+        (trecho("A"), trecho("B"))
+    };
+    let aberto = faixas(canto_aberto(Lado::Direita, Passa::Primeiro));
+    let cego = faixas(canto_cego_sem_regua(Lado::Direita, Passa::Primeiro));
+    assert_eq!(aberto.0, cego.0, "faixa de A (o que passa)");
+    assert_eq!(aberto.1, cego.1, "faixa de B (o que para)");
+    // E A tem o tamanho dela: 1600 × 600, sem a prateleira de canto.
+    assert_eq!(aberto.0.0, (0.0, 1600.0));
+    assert_eq!(aberto.0.1, (0.0, 600.0));
 }

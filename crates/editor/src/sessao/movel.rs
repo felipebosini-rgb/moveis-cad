@@ -1712,26 +1712,11 @@ fn manter_o_topo_do_aereo_basculante(atual: &Movel, novo: &mut Movel) {
 // ------------------------------------------------------------------ encaixe no canto (F2b-2, §3)
 
 impl Sessao {
-    /// Os encaixes do móvel nos cantos de parede (F2b-2, §3.3), em ordem de distância do centro
-    /// atual do móvel ao ponto do canto. As paredes são as do ambiente do móvel; se ele não tem
-    /// nenhuma, todas do projeto. Vazio se não há canto, se o móvel não existe ou não tem chapas.
-    /// Vale também para móvel livre (usa a caixa das chapas).
-    pub fn encaixes_no_canto(&self, movel: Id<Movel>) -> Vec<crate::encaixe::Encaixe> {
-        let Some(m) = self.projeto.obter(movel) else {
-            return Vec::new();
-        };
-        let todas: Vec<(Id<modelo::Parede>, &modelo::Parede)> =
-            self.projeto.paredes().iter().collect();
-        let do_ambiente: Vec<_> = todas
-            .iter()
-            .filter(|(_, p)| p.ambiente == m.ambiente)
-            .copied()
-            .collect();
-        let paredes = if do_ambiente.is_empty() {
-            todas
-        } else {
-            do_ambiente
-        };
+    /// A caixa do móvel para o encaixe no canto (F2b-2, §3): a união das chapas em X, Y e Z, e a
+    /// faixa em X e em Y de cada trecho. As prateleiras ficam fora da faixa de cada trecho (F2c-1,
+    /// seção 5). `None` se o móvel não existe ou não tem chapa com corpo.
+    pub fn caixa_do_encaixe(&self, movel: Id<Movel>) -> Option<crate::encaixe::CaixaDoMovel> {
+        let movel_do_encaixe = self.projeto.obter(movel)?;
         // A caixa das chapas no sistema do móvel, e a faixa em X e em Y de cada trecho.
         type Faixa = (f64, f64);
         let mut x = (f64::INFINITY, f64::NEG_INFINITY);
@@ -1747,6 +1732,11 @@ impl Sessao {
             x = (x.0.min(x0), x.1.max(x1));
             y = (y.0.min(y0), y.1.max(y1));
             z = (z.0.min(c.min[2].mm()), z.1.max(c.max[2].mm()));
+            // As prateleiras (a de canto, com a aba, fica dentro do vão do trecho que para) não
+            // dão a faixa de trecho; a união do móvel, acima, conta todas.
+            if chapa.e_prateleira() {
+                continue;
+            }
             let trecho = chapa.chave().map_or(0, |k| k.trecho);
             por_trecho
                 .entry(trecho)
@@ -1759,11 +1749,11 @@ impl Sessao {
                 .or_insert(((x0, x1), (y0, y1)));
         }
         if por_trecho.is_empty() {
-            return Vec::new();
+            return None;
         }
         // Os trechos que param no canto são os que não passam: de cada canto da receita, o outro
         // lado (o que passa é o `Passa`).
-        let parados: Vec<u8> = m
+        let parados: Vec<u8> = movel_do_encaixe
             .receita
             .as_ref()
             .map(|r| {
@@ -1790,18 +1780,43 @@ impl Sessao {
             })
             .collect();
         // No L, a virada do canto diz de que lado o móvel encosta (F2b-2, §3.2).
-        let virada_do_l = m
+        let virada_do_l = movel_do_encaixe
             .receita
             .as_ref()
             .filter(|r| r.trechos.len() == 2)
             .and_then(|r| r.cantos.first())
             .map(|c| c.virada);
-        let caixa = crate::encaixe::CaixaDoMovel {
+        Some(crate::encaixe::CaixaDoMovel {
             x,
             y,
             trechos,
             virada_do_l,
             z,
+        })
+    }
+
+    /// Os encaixes do móvel nos cantos de parede (F2b-2, §3.3), em ordem de distância do centro
+    /// atual do móvel ao ponto do canto. As paredes são as do ambiente do móvel; se ele não tem
+    /// nenhuma, todas do projeto. Vazio se não há canto, se o móvel não existe ou não tem chapas.
+    /// Vale também para móvel livre (usa a caixa das chapas).
+    pub fn encaixes_no_canto(&self, movel: Id<Movel>) -> Vec<crate::encaixe::Encaixe> {
+        let Some(m) = self.projeto.obter(movel) else {
+            return Vec::new();
+        };
+        let todas: Vec<(Id<modelo::Parede>, &modelo::Parede)> =
+            self.projeto.paredes().iter().collect();
+        let do_ambiente: Vec<_> = todas
+            .iter()
+            .filter(|(_, p)| p.ambiente == m.ambiente)
+            .copied()
+            .collect();
+        let paredes = if do_ambiente.is_empty() {
+            todas
+        } else {
+            do_ambiente
+        };
+        let Some(caixa) = self.caixa_do_encaixe(movel) else {
+            return Vec::new();
         };
         // As portas e janelas que ficam (a demolida some da obra e não conta).
         let aberturas: Vec<&modelo::Abertura> = self

@@ -436,8 +436,10 @@ fn desenhar_trechos(
     let mut retangulos = Vec::new();
     let mut marcas = Vec::new();
     for i in 0..receita.trechos.len() {
+        // As prateleiras não entram na caixa do trecho: a prateleira de canto é peça do trecho
+        // que passa, mas fica dentro do vão do que para (F2c-1, seção 5).
         let Some(caixa) = caixa_das_chapas(projeto, id, |ch| {
-            ch.chave().is_some_and(|k| usize::from(k.trecho) == i)
+            ch.chave().is_some_and(|k| usize::from(k.trecho) == i) && !ch.e_prateleira()
         }) else {
             return false;
         };

@@ -1199,7 +1199,7 @@ impl Validador<'_> {
     }
 
     /// Os dados de correr de uma frente: só a frente `Correr` os tem, e precisa deles; de 2 a 6
-    /// folhas; trilho e roldanas existem no projeto; sem dobradiça nem pistão.
+    /// folhas; trilho e roldanas existem no projeto e têm a regra certa; sem dobradiça nem pistão.
     fn correr(
         &self,
         movel: Id<Movel>,
@@ -1237,14 +1237,47 @@ impl Validador<'_> {
                 }
                 if let Some(item) = c.trilho {
                     referencia(self.d, o, &campo("correr.trilho"), item)?;
+                    self.regra_do_item_de_correr(movel, frente, "trilho", "trilho", item, |r| {
+                        matches!(r, RegraFuracao::Trilho(_))
+                    })?;
                 }
                 if let Some(item) = c.roldanas {
                     referencia(self.d, o, &campo("correr.roldanas"), item)?;
+                    self.regra_do_item_de_correr(
+                        movel,
+                        frente,
+                        "roldanas",
+                        "sem usinagem",
+                        item,
+                        |r| matches!(r, RegraFuracao::SemUsinagem),
+                    )?;
                 }
                 Ok(())
             }
             (_, Some(_)) => Err(Erro::FolhasEmFrenteQueNaoCorre { movel, frente }),
             (_, None) => Ok(()),
+        }
+    }
+
+    /// O item de trilho ou de roldanas de uma frente de correr tem a regra de furação que o
+    /// serviço dele pede (a referência já foi conferida).
+    fn regra_do_item_de_correr(
+        &self,
+        movel: Id<Movel>,
+        frente: u32,
+        campo: &str,
+        esperada: &'static str,
+        item: Id<crate::catalogo::ItemFerragem>,
+        serve: fn(&RegraFuracao) -> bool,
+    ) -> R {
+        match self.d.itens_ferragem.obter(item) {
+            Some(i) if !serve(&i.regra) => Err(Erro::ItemDeCorrerDeOutraRegra {
+                movel,
+                frente,
+                campo: campo.to_owned(),
+                esperada,
+            }),
+            _ => Ok(()),
         }
     }
 

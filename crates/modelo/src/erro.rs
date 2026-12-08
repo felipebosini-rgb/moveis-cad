@@ -218,6 +218,14 @@ pub enum Erro {
         frente: u32,
         campo: String,
     },
+    /// O trilho ou as roldanas de uma frente de correr são um item de catálogo com regra de
+    /// furação de outro modelo (o trilho precisa de regra de trilho; as roldanas, sem usinagem).
+    ItemDeCorrerDeOutraRegra {
+        movel: Id<Movel>,
+        frente: u32,
+        campo: String,
+        esperada: &'static str,
+    },
     /// Usinagem extra de um ajuste com origem diferente de
     /// [`OrigemUsinagem::Manual`](crate::OrigemUsinagem::Manual).
     UsinagemExtraNaoManual { objeto: IdQualquer, campo: String },
@@ -623,6 +631,15 @@ impl fmt::Display for Erro {
             } => write!(
                 f,
                 "móvel {movel}: a frente de correr {frente} não usa {campo} (dobradiça e pistão são de porta de abrir e de basculante)"
+            ),
+            Erro::ItemDeCorrerDeOutraRegra {
+                movel,
+                frente,
+                campo,
+                esperada,
+            } => write!(
+                f,
+                "móvel {movel}: na frente de correr {frente}, o item de {campo} não tem regra de {esperada}"
             ),
             Erro::UsinagemExtraNaoManual { objeto, campo } => write!(
                 f,

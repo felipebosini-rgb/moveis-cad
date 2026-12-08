@@ -258,6 +258,37 @@ fn validacao_recusa_trilho_e_roldanas_inexistentes() {
     );
 }
 
+/// N6 da revisão: trilho ou roldanas com regra de furação de outro modelo são recusados pela
+/// validação (e não só pelo motor), inclusive quando a regra do item muda depois de em uso.
+#[test]
+fn validacao_recusa_trilho_e_roldanas_de_regra_errada() {
+    // Trilho que é uma dobradiça, trilho que é um kit de roldanas, roldanas que são um trilho.
+    for (trilho, roldanas, campo) in [
+        (DOBRADICA, None, "trilho"),
+        (ROLDANAS, None, "trilho"),
+        (TRILHO, Some(TRILHO), "roldanas"),
+        (TRILHO, Some(DOBRADICA), "roldanas"),
+    ] {
+        let e = com_frente(|f| f.correr = Some(folhas(Some(trilho), roldanas, 2))).unwrap_err();
+        assert!(
+            matches!(&e, Erro::ItemDeCorrerDeOutraRegra { campo: c, .. } if c == campo),
+            "{e}"
+        );
+        assert!(e.to_string().contains("não tem regra de"), "{e}");
+    }
+    // O item em uso como trilho não pode virar outro modelo.
+    let mut p = com_frente(|_| {}).expect("válida");
+    let e = p
+        .transacao("trilho vira dobradiça", |tx| {
+            tx.alterar(id::<ItemFerragem>(TRILHO), |i| {
+                i.regra = RegraFuracao::dobradica_caneco();
+            })
+            .map(drop)
+        })
+        .unwrap_err();
+    assert!(matches!(e, Erro::ItemDeCorrerDeOutraRegra { .. }), "{e}");
+}
+
 #[test]
 fn trilho_em_uso_nao_pode_ser_removido() {
     let mut p = com_frente(|_| {}).unwrap();

@@ -26,7 +26,8 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use crate::ajuste::{Alvo, Mudanca, Valor};
 use crate::apresentacao::Desenho2D;
 use crate::catalogo::{
-    AparenciaMaterial, Material, PadraoMaterial, RegraFuracao, TabelaQuantidade, TipoMaterial,
+    AparenciaMaterial, FixacaoTrilho, Material, PLANOS_MAXIMOS_DO_TRILHO, PLANOS_MINIMOS_DO_TRILHO,
+    PadraoMaterial, RegraFuracao, TabelaQuantidade, TipoMaterial,
 };
 use crate::chapa::Chapa;
 use crate::chave::{Chave, ChaveFerragem};
@@ -49,8 +50,9 @@ use crate::prancha::{
 };
 use crate::projeto::{Dados, VERSAO_FORMATO, VistaProjeto};
 use crate::receita::{
-    Base, Caixa, ConstrucaoDoGaveteiro, Conteudo, Item, MEDIDA_MAXIMA_DA_CONSTRUCAO_DO_GAVETEIRO,
-    PROFUNDIDADE_MAXIMA_VAOS, Receita, TRECHOS_MAXIMOS, Tamanho, Tampo, Vao,
+    Base, Caixa, ConstrucaoDoGaveteiro, Conteudo, FOLHAS_MAXIMAS, FOLHAS_MINIMAS, Item,
+    MEDIDA_MAXIMA_DA_CONSTRUCAO_DO_GAVETEIRO, PROFUNDIDADE_MAXIMA_VAOS, Receita, TRECHOS_MAXIMOS,
+    Tamanho, Tampo, TipoFrente, Vao,
 };
 use crate::usinagem::{OrigemUsinagem, Usinagem};
 use crate::vista::{MAX_CARACTERES_DO_NOME, MAX_VISTAS, TipoDaVista};
@@ -756,6 +758,48 @@ fn regra(o: IdQualquer, r: &RegraFuracao) -> R {
             nao_negativa(o, &c("distancia_topo_lateral"), m.distancia_topo_lateral)?;
             nao_negativa(o, &c("distancia_topo_frente"), m.distancia_topo_frente)
         }
+        RegraFuracao::Trilho(m) => {
+            if !(PLANOS_MINIMOS_DO_TRILHO..=PLANOS_MAXIMOS_DO_TRILHO).contains(&m.planos) {
+                return Err(Erro::ForaDaFaixa {
+                    objeto: o,
+                    campo: c("planos"),
+                    minimo: f64::from(PLANOS_MINIMOS_DO_TRILHO),
+                    maximo: f64::from(PLANOS_MAXIMOS_DO_TRILHO),
+                });
+            }
+            nao_negativa(o, &c("distancia_entre_planos"), m.distancia_entre_planos)?;
+            nao_negativa(o, &c("largura"), m.largura)?;
+            if m.largura < m.distancia_entre_planos * (i32::from(m.planos) - 1) {
+                return Err(Erro::LarguraDoTrilhoPequena {
+                    objeto: o,
+                    campo: c("largura"),
+                });
+            }
+            nao_negativa(o, &c("recuo_frontal"), m.recuo_frontal)?;
+            nao_negativa(o, &c("desconto_altura"), m.desconto_altura)?;
+            nao_negativa(o, &c("comprimento_desconto"), m.comprimento_desconto)?;
+            match m.fixacao {
+                FixacaoTrilho::Parafusos {
+                    diametro,
+                    profundidade,
+                    distancia_pontas,
+                    espacamento_maximo,
+                } => {
+                    positiva(o, &c("fixacao.diametro"), diametro)?;
+                    nao_negativa(o, &c("fixacao.profundidade"), profundidade)?;
+                    nao_negativa(o, &c("fixacao.distancia_pontas"), distancia_pontas)?;
+                    positiva(o, &c("fixacao.espacamento_maximo"), espacamento_maximo)
+                }
+                FixacaoTrilho::Canal {
+                    largura,
+                    profundidade,
+                } => {
+                    positiva(o, &c("fixacao.largura"), largura)?;
+                    nao_negativa(o, &c("fixacao.profundidade"), profundidade)
+                }
+            }
+        }
+        RegraFuracao::SemUsinagem => Ok(()),
     }
 }
 
@@ -781,6 +825,21 @@ fn padrao(o: IdQualquer, p: &PadraoConstrutivo) -> R {
     base(o, &c("base"), &p.base)?;
     nao_negativa(o, &c("largura_travessa"), p.largura_travessa)?;
     nao_negativa(o, &c("folga_de_encaixe"), p.folga_de_encaixe)?;
+    nao_negativa(
+        o,
+        &c("correr.sobreposicao_folhas"),
+        p.correr.sobreposicao_folhas,
+    )?;
+    nao_negativa(o, &c("correr.folga_lateral"), p.correr.folga_lateral)?;
+    nao_negativa(o, &c("correr.folga_interior"), p.correr.folga_interior)?;
+    if !(FOLHAS_MINIMAS..=FOLHAS_MAXIMAS).contains(&usize::from(p.correr.folhas_padrao)) {
+        return Err(Erro::ForaDaFaixa {
+            objeto: o,
+            campo: c("correr.folhas_padrao"),
+            minimo: f64::from(u8::try_from(FOLHAS_MINIMAS).unwrap_or(2)),
+            maximo: f64::from(u8::try_from(FOLHAS_MAXIMAS).unwrap_or(6)),
+        });
+    }
     opcional_nao_negativa(
         o,
         &c("fita.desconta_a_partir_de"),
@@ -1118,6 +1177,7 @@ impl Validador<'_> {
                 if let Some(item) = f.pistao {
                     referencia(d, o, &campo("pistao"), item)?;
                 }
+                self.correr(movel, f, &campo)?;
             }
         }
 
@@ -1136,6 +1196,56 @@ impl Validador<'_> {
             }
         }
         padrao(o, p)
+    }
+
+    /// Os dados de correr de uma frente: só a frente `Correr` os tem, e precisa deles; de 2 a 6
+    /// folhas; trilho e roldanas existem no projeto; sem dobradiça nem pistão.
+    fn correr(
+        &self,
+        movel: Id<Movel>,
+        f: &crate::receita::Frente,
+        campo: &dyn Fn(&str) -> String,
+    ) -> R {
+        let o = IdQualquer::de(movel);
+        let frente = f.no;
+        match (f.tipo, &f.correr) {
+            (TipoFrente::Correr, None) => Err(Erro::CorrerSemFolhas { movel, frente }),
+            (TipoFrente::Correr, Some(c)) => {
+                if !(FOLHAS_MINIMAS..=FOLHAS_MAXIMAS).contains(&c.larguras.len()) {
+                    return Err(Erro::FolhasForaDoLimite {
+                        movel,
+                        frente,
+                        quantidade: c.larguras.len(),
+                        minimo: FOLHAS_MINIMAS,
+                        maximo: FOLHAS_MAXIMAS,
+                    });
+                }
+                for (campo_ferragem, presente) in [
+                    ("dobradica", f.dobradica.is_some()),
+                    ("pistao", f.pistao.is_some()),
+                ] {
+                    if presente {
+                        return Err(Erro::FerragemDeAbrirEmCorrer {
+                            movel,
+                            frente,
+                            campo: campo_ferragem.to_owned(),
+                        });
+                    }
+                }
+                for (i, t) in c.larguras.iter().enumerate() {
+                    tamanho(o, &campo(&format!("correr.larguras[{i}]")), t)?;
+                }
+                if let Some(item) = c.trilho {
+                    referencia(self.d, o, &campo("correr.trilho"), item)?;
+                }
+                if let Some(item) = c.roldanas {
+                    referencia(self.d, o, &campo("correr.roldanas"), item)?;
+                }
+                Ok(())
+            }
+            (_, Some(_)) => Err(Erro::FolhasEmFrenteQueNaoCorre { movel, frente }),
+            (_, None) => Ok(()),
+        }
     }
 
     /// Medidas e materiais da caixa de um trecho (os campos saem como `caixa.largura` etc.).

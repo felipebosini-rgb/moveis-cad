@@ -197,6 +197,27 @@ pub enum Erro {
         quantidade: usize,
         maximo: usize,
     },
+    /// Trilho de correr com a largura menor que a que os planos pedem (`(planos − 1)` vezes a
+    /// distância entre planos).
+    LarguraDoTrilhoPequena { objeto: IdQualquer, campo: String },
+    /// Frente de correr com menos folhas que o mínimo ou mais que o máximo.
+    FolhasForaDoLimite {
+        movel: Id<Movel>,
+        frente: u32,
+        quantidade: usize,
+        minimo: usize,
+        maximo: usize,
+    },
+    /// Frente do tipo `Correr` sem os dados das folhas.
+    CorrerSemFolhas { movel: Id<Movel>, frente: u32 },
+    /// Frente que não é de correr com dados de folhas de correr.
+    FolhasEmFrenteQueNaoCorre { movel: Id<Movel>, frente: u32 },
+    /// Frente de correr com dobradiça ou pistão (ferragens de porta de abrir e de basculante).
+    FerragemDeAbrirEmCorrer {
+        movel: Id<Movel>,
+        frente: u32,
+        campo: String,
+    },
     /// Usinagem extra de um ajuste com origem diferente de
     /// [`OrigemUsinagem::Manual`](crate::OrigemUsinagem::Manual).
     UsinagemExtraNaoManual { objeto: IdQualquer, campo: String },
@@ -356,6 +377,7 @@ impl Erro {
             | Erro::ComprimentosIncoerentes { campo, .. }
             | Erro::MaximoMenorQueMinimo { campo, .. }
             | Erro::ForaDaFaixa { campo, .. }
+            | Erro::LarguraDoTrilhoPequena { campo, .. }
             | Erro::ListaGrandeDemais { campo, .. }
             | Erro::ElementoRepetido { campo, .. }
             | Erro::TextoInvalido { campo, .. }
@@ -570,6 +592,37 @@ impl fmt::Display for Erro {
             } => write!(
                 f,
                 "móvel {movel}: a receita tem {quantidade} trechos (o máximo é {maximo})"
+            ),
+            Erro::LarguraDoTrilhoPequena { objeto, campo } => write!(
+                f,
+                "{objeto}: o campo {campo} (largura do trilho) é menor que a largura que os \
+                 planos pedem: (planos − 1) vezes a distância entre planos"
+            ),
+            Erro::FolhasForaDoLimite {
+                movel,
+                frente,
+                quantidade,
+                minimo,
+                maximo,
+            } => write!(
+                f,
+                "móvel {movel}: a frente de correr {frente} tem {quantidade} folhas (de {minimo} a {maximo})"
+            ),
+            Erro::CorrerSemFolhas { movel, frente } => write!(
+                f,
+                "móvel {movel}: a frente {frente} é de correr e não tem os dados das folhas"
+            ),
+            Erro::FolhasEmFrenteQueNaoCorre { movel, frente } => write!(
+                f,
+                "móvel {movel}: a frente {frente} não é de correr, mas tem dados de folhas de correr"
+            ),
+            Erro::FerragemDeAbrirEmCorrer {
+                movel,
+                frente,
+                campo,
+            } => write!(
+                f,
+                "móvel {movel}: a frente de correr {frente} não usa {campo} (dobradiça e pistão são de porta de abrir e de basculante)"
             ),
             Erro::UsinagemExtraNaoManual { objeto, campo } => write!(
                 f,

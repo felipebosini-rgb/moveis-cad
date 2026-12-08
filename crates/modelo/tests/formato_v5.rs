@@ -42,7 +42,7 @@ fn exemplo_v5_abre_e_e_igual_ao_esperado() {
     // A estrutura gravada hoje é a mesma do arquivo (independente de espaços).
     let gravado_hoje = serde_json::to_value(exemplo_v5()).unwrap();
     let do_arquivo: serde_json::Value = serde_json::from_str(&texto).unwrap();
-    let do_arquivo = projeto_v5_para_v7(do_arquivo);
+    let do_arquivo = projeto_v5_para_v8(do_arquivo);
     assert_eq!(gravado_hoje, do_arquivo);
 }
 
@@ -61,7 +61,7 @@ fn padrao_sem_a_folga_de_encaixe_abre_com_5_mm() {
         }
     }
     let mut json: serde_json::Value =
-        projeto_v5_para_v7(serde_json::from_str(&ler("projeto-v5.json")).unwrap());
+        projeto_v5_para_v8(serde_json::from_str(&ler("projeto-v5.json")).unwrap());
     assert!(tirar(&mut json) > 0, "o exemplo grava a folga de encaixe");
     let lido: Projeto = serde_json::from_value(json).expect("abre sem o campo");
     let padroes: Vec<_> = lido
@@ -81,7 +81,7 @@ fn registro_v5_abre_e_e_igual_ao_esperado() {
     assert_eq!(lido, registro_completo());
     let gravado_hoje = serde_json::to_value(registro_completo()).unwrap();
     let do_arquivo: serde_json::Value = serde_json::from_str(&texto).unwrap();
-    let do_arquivo = registro_v5_para_v7(do_arquivo);
+    let do_arquivo = registro_v5_para_v8(do_arquivo);
     assert_eq!(gravado_hoje, do_arquivo);
 
     // O registro lido se aplica ao exemplo completo (o antes dele tem de conferir; o exemplo da
@@ -103,7 +103,7 @@ fn registro_v5_por_diferenca_abre_e_e_igual_ao_esperado() {
     assert_eq!(lido, registro_completo_com_diferenca());
     let gravado_hoje = serde_json::to_value(registro_completo_com_diferenca()).unwrap();
     let do_arquivo: serde_json::Value = serde_json::from_str(&texto).unwrap();
-    let do_arquivo = registro_v5_para_v7(do_arquivo);
+    let do_arquivo = registro_v5_para_v8(do_arquivo);
     assert_eq!(gravado_hoje, do_arquivo);
     assert!(
         texto.contains("\"tabela\": \"diferenca_desenho\""),
@@ -124,13 +124,13 @@ fn registro_v5_por_diferenca_abre_e_e_igual_ao_esperado() {
 #[test]
 fn versao_diferente_e_recusada() {
     let mut v: serde_json::Value =
-        projeto_v5_para_v7(serde_json::from_str(&ler("projeto-v5.json")).unwrap());
-    v["meta"]["versao_formato"] = serde_json::json!(8);
+        projeto_v5_para_v8(serde_json::from_str(&ler("projeto-v5.json")).unwrap());
+    v["meta"]["versao_formato"] = serde_json::json!(9);
     let erro = serde_json::from_value::<Projeto>(v)
         .unwrap_err()
         .to_string();
     assert!(
-        erro.starts_with("versão do formato 8 diferente da que este programa abre (7)"),
+        erro.starts_with("versão do formato 9 diferente da que este programa abre (8)"),
         "{erro}"
     );
 }
@@ -172,7 +172,7 @@ fn exemplos_v3_e_v4_antigos_sao_recusados_pelo_modelo() {
 #[test]
 fn arquivo_invalido_e_recusado_ao_abrir() {
     let mut v: serde_json::Value =
-        projeto_v5_para_v7(serde_json::from_str(&ler("projeto-v5.json")).unwrap());
+        projeto_v5_para_v8(serde_json::from_str(&ler("projeto-v5.json")).unwrap());
     // A janela passa a apontar para uma parede que não existe.
     v["aberturas"]["00000000-0000-0000-0000-000000000020"]["parede"] =
         serde_json::json!("00000000-0000-0000-0000-0000000000ff");
@@ -432,7 +432,12 @@ fn exemplo_v5_tem_todas_as_variantes() {
             TipoFrente::Basculante => TipoFrente::Basculante,
             TipoFrente::Fixa => TipoFrente::Fixa,
             TipoFrente::Aberto => TipoFrente::Aberto,
-        ],
+            TipoFrente::Correr => TipoFrente::Correr,
+        ]
+        .into_iter()
+        // A frente de correr entrou na v8; o exemplo v5 é histórico e não a tem.
+        .filter(|t| *t != TipoFrente::Correr)
+        .collect(),
     );
     conferir(
         &a,
@@ -714,8 +719,13 @@ fn exemplo_v5_tem_todas_as_variantes() {
             Papel::Rodape => Papel::Rodape,
             Papel::Tamponamento => Papel::Tamponamento,
             Papel::Fechamento => Papel::Fechamento,
+            Papel::PortaCorrer => Papel::PortaCorrer,
             Papel::Outro(String::new()) => Papel::Outro(_),
-        ],
+        ]
+        .into_iter()
+        // A porta de correr entrou na v8; o exemplo v5 é histórico e não a tem.
+        .filter(|p| *p != Papel::PortaCorrer)
+        .collect(),
     );
     conferir(
         &a,
@@ -730,7 +740,13 @@ fn exemplo_v5_tem_todas_as_variantes() {
             TipoFerragem::Suporte => TipoFerragem::Suporte,
             TipoFerragem::Puxador => TipoFerragem::Puxador,
             TipoFerragem::Pistao => TipoFerragem::Pistao,
-        ],
+            TipoFerragem::Trilho => TipoFerragem::Trilho,
+            TipoFerragem::Roldana => TipoFerragem::Roldana,
+        ]
+        .into_iter()
+        // O trilho e as roldanas entraram na v8; o exemplo v5 é histórico e não os tem.
+        .filter(|t| !matches!(t, TipoFerragem::Trilho | TipoFerragem::Roldana))
+        .collect(),
     );
     conferir(
         &a,
@@ -755,7 +771,13 @@ fn exemplo_v5_tem_todas_as_variantes() {
             RegraFuracao::suporte_prateleira() => RegraFuracao::SuportePrateleira(_),
             RegraFuracao::puxador() => RegraFuracao::Puxador(_),
             RegraFuracao::pistao() => RegraFuracao::Pistao(_),
-        ],
+            RegraFuracao::trilho() => RegraFuracao::Trilho(_),
+            RegraFuracao::sem_usinagem() => RegraFuracao::SemUsinagem,
+        ]
+        .into_iter()
+        // O trilho e a regra sem usinagem entraram na v8; o exemplo v5 é histórico.
+        .filter(|r| !matches!(r, RegraFuracao::Trilho(_) | RegraFuracao::SemUsinagem))
+        .collect(),
     );
     // A regra da dobradiça também grava sobreposição (as outras variantes já foram
     // conferidas nas frentes).
@@ -1135,7 +1157,7 @@ fn registro_v5_abre_aplica_e_desfaz() {
     let lido = registro_de_json_v5(&texto);
     assert_eq!(lido, registro_v5());
     let do_arquivo: serde_json::Value = serde_json::from_str(&texto).unwrap();
-    let do_arquivo = registro_v5_para_v7(do_arquivo);
+    let do_arquivo = registro_v5_para_v8(do_arquivo);
     assert_eq!(serde_json::to_value(registro_v5()).unwrap(), do_arquivo);
 
     let mut p = exemplo_completo();
@@ -1151,7 +1173,7 @@ fn registro_v5_de_edicao_abre_aplica_e_desfaz() {
     let lido = registro_de_json_v5(&texto);
     assert_eq!(lido, registro_v5_edicao());
     let do_arquivo: serde_json::Value = serde_json::from_str(&texto).unwrap();
-    let do_arquivo = registro_v5_para_v7(do_arquivo);
+    let do_arquivo = registro_v5_para_v8(do_arquivo);
     assert_eq!(
         serde_json::to_value(registro_v5_edicao()).unwrap(),
         do_arquivo

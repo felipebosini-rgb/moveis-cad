@@ -192,6 +192,7 @@ fn gavetas(no: u32, corredica: Id<ItemFerragem>, puxador: Option<Id<ItemFerragem
         ],
         corredica,
         puxador,
+        construcao: Default::default(),
     }
 }
 

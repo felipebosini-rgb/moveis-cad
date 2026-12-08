@@ -22,6 +22,7 @@ pub(super) fn materiais_usados(
             usados.extend([c.material_caixa, c.material_fundo, c.material_frente]);
             usados.extend(c.material_fita_caixa);
             usados.extend(c.material_fita_frente);
+            materiais_do_vao(&trecho.interior, &mut usados);
         }
     }
     for ajuste in &movel.ajustes {
@@ -36,6 +37,25 @@ pub(super) fn materiais_usados(
         }
     }
     usados
+}
+
+/// Materiais que os gaveteiros do vão sobrescrevem (caixa e fundo das gavetas).
+fn materiais_do_vao(vao: &Vao, usados: &mut BTreeSet<Id<Material>>) {
+    match &vao.conteudo {
+        Conteudo::Livre(itens) => {
+            for item in itens {
+                if let Item::Gaveteiro { construcao, .. } = item {
+                    usados.extend(construcao.material_caixa);
+                    usados.extend(construcao.material_fundo);
+                }
+            }
+        }
+        Conteudo::Dividido { partes, .. } => {
+            for parte in partes {
+                materiais_do_vao(&parte.vao, usados);
+            }
+        }
+    }
 }
 
 /// Itens de ferragem usados pelas ferragens do móvel, pela receita e pelos ajustes.

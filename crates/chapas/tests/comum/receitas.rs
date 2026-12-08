@@ -119,6 +119,7 @@ pub fn conteudo(i: &ItemGen, no: &mut u32) -> Conteudo {
                 frentes,
                 corredica: id(CORREDICA),
                 puxador: Some(id(PUXADOR)),
+                construcao: Default::default(),
             }]
         }
     })

@@ -425,6 +425,7 @@ fn gaveteiro_e_prateleira_no_mesmo_vao() {
             frentes: vec![Tamanho::Proporcao(1), Tamanho::Proporcao(1)],
             corredica: id(CORREDICA),
             puxador: None,
+            construcao: Default::default(),
         },
         Item::PrateleirasRegulaveis {
             no: 1,

@@ -27,12 +27,16 @@ use editor::edicao_movel::insercao::{
     CamposDaElevacao, FerramentaDaElevacao, Lado, RealceDeInsercao,
 };
 use editor::edicao_movel::visao::VisaoDaElevacao;
-use editor::{Contexto, Item, Modificadores, Sessao};
+use editor::{Contexto, GaveteiroRef, Item, Modificadores, Sessao};
 use modelo::{Id, Movel};
 use vista3d::desenho2d::{Cena2D, Janela2D, Renderizador2D};
 
-use crate::planta_ui::{botao_do_slint, passos_da_roda};
+use crate::planta_ui::{DUPLO_CLIQUE, botao_do_slint, passos_da_roda};
 use editor::planta::BotaoDoMouse;
+use std::time::Instant;
+
+/// Quanto o segundo clique pode se afastar do primeiro (pixels lógicos) para valer como duplo.
+const TOLERANCIA_DO_DUPLO_CLIQUE: f64 = 6.0;
 
 /// O que a tela mostra em cima da elevação.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -225,6 +229,11 @@ pub struct EstadoDaElevacao {
     /// O botão do meio está arrastando; a última posição (px).
     arrasto: Option<(f64, f64)>,
     ultima: Option<Chave>,
+    /// O último clique esquerdo (quando e onde, em px), para o duplo clique.
+    ultimo_clique: Option<(Instant, (f64, f64))>,
+    /// O duplo clique caiu numa peça ou frente de gaveta: o gaveteiro cujo painel a janela abre
+    /// ([`Self::gaveteiro_pedido`]).
+    gaveteiro_a_abrir: Option<GaveteiroRef>,
     /// O que a janela já mostra dos rótulos (para só atualizar o que mudou).
     espelhados: Option<Rotulos>,
     /// O que a janela já mostra da faixa de ferramentas e dos campos.
@@ -279,6 +288,8 @@ impl EstadoDaElevacao {
         self.enquadrada = false;
         self.arrasto = None;
         self.ultima = None;
+        self.ultimo_clique = None;
+        self.gaveteiro_a_abrir = None;
         self.faixa_espelhada = None;
         self.textos_enviados = (String::new(), String::new());
     }
@@ -294,11 +305,56 @@ impl EstadoDaElevacao {
         y: f64,
         mods: Modificadores,
     ) -> bool {
+        self.ponteiro_em(sessao, botao, tipo, x, y, mods, Instant::now())
+    }
+
+    /// O gaveteiro que o último duplo clique pediu para abrir (uma vez só).
+    pub fn gaveteiro_pedido(&mut self) -> Option<GaveteiroRef> {
+        self.gaveteiro_a_abrir.take()
+    }
+
+    /// Como [`Self::ponteiro`], com a hora do evento (para o duplo clique, que os testes
+    /// controlam).
+    ///
+    /// **Duplo clique** (dois cliques esquerdos em [`DUPLO_CLIQUE`], quase no mesmo ponto) numa
+    /// peça ou frente de gaveta pede o painel do gaveteiro: o segundo clique **não** escolhe de
+    /// novo (o clique repetido no mesmo ponto cicla para a peça de trás, e o painel perderia o
+    /// gaveteiro). Fora de gaveta, e com uma ferramenta de inserir, o segundo clique age como
+    /// sempre.
+    #[allow(clippy::too_many_arguments)]
+    pub fn ponteiro_em(
+        &mut self,
+        sessao: &mut Sessao,
+        botao: i32,
+        tipo: i32,
+        x: f64,
+        y: f64,
+        mods: Modificadores,
+        agora: Instant,
+    ) -> bool {
         if !(x.is_finite() && y.is_finite()) || sessao.edicao_do_movel().is_none() {
             return false;
         }
         match (tipo, botao_do_slint(botao)) {
             (0, Some(BotaoDoMouse::Esquerdo)) => {
+                let duplo = self.ultimo_clique.is_some_and(|(t, (x0, y0))| {
+                    agora.saturating_duration_since(t) < DUPLO_CLIQUE
+                        && (x - x0).hypot(y - y0) <= TOLERANCIA_DO_DUPLO_CLIQUE * self.escala()
+                });
+                if duplo {
+                    self.ultimo_clique = None;
+                    if !mods.shift
+                        && !mods.ctrl
+                        && !sessao.ferramenta_da_elevacao().e_de_insercao()
+                        && let Some(g) = sessao.gaveteiro_da_selecao()
+                    {
+                        self.gaveteiro_a_abrir = Some(g);
+                        self.suja = true;
+                        return true;
+                    }
+                } else {
+                    self.ultimo_clique = Some((agora, (x, y)));
+                }
                 let ponto = self.visao.px_para_mm((x, y));
                 let tolerancia = self.visao.tolerancia_do_clique_mm_na_escala(self.escala());
                 sessao.clicar_na_elevacao(ponto, tolerancia, mods);
@@ -624,6 +680,87 @@ mod testes {
         e.ponteiro(&mut s, 0, 0, 2.0, 2.0, sem_mods());
         assert!(escolhidas(&s).is_empty());
         assert!(s.edicao_do_movel().is_some());
+    }
+
+    /// O centro (px) da frente da gaveta de cima do gaveteiro de teste.
+    fn centro_da_frente_da_gaveta(s: &mut Sessao, e: &EstadoDaElevacao) -> (f64, f64) {
+        let f = s.frontal_de_edicao().unwrap();
+        let movel = s.edicao_do_movel().unwrap().movel();
+        let frente = s
+            .projeto()
+            .chapas_do_movel(movel)
+            .find(|(_, c)| {
+                c.chave()
+                    .is_some_and(|k| k.papel == modelo::Papel::FrenteGaveta && k.indice == 0)
+            })
+            .map(|(id, _)| id)
+            .unwrap();
+        let p = f.pecas.iter().find(|p| p.chapa == frente).unwrap();
+        e.visao
+            .mm_para_px(((p.min.0 + p.max.0) / 2.0, (p.min.1 + p.max.1) / 2.0))
+    }
+
+    #[test]
+    fn duplo_clique_numa_frente_de_gaveta_pede_o_painel_e_nao_cicla_a_selecao() {
+        use crate::gaveteiro_ui::fixtura::sessao_com_gaveteiro;
+        let (mut s, _, g) = sessao_com_gaveteiro();
+        let mut e = EstadoDaElevacao::default();
+        assert!(e.entrar(&mut s));
+        let _ = e.preparar(&mut s, TAMANHO, 1.0).unwrap();
+        let px = centro_da_frente_da_gaveta(&mut s, &e);
+        let t0 = Instant::now();
+        let ms = |n: u64| t0 + std::time::Duration::from_millis(n);
+        // O primeiro clique só escolhe a frente.
+        assert!(e.ponteiro_em(&mut s, 0, 0, px.0, px.1, sem_mods(), t0));
+        assert!(e.gaveteiro_pedido().is_none());
+        let escolhidas = |s: &Sessao| s.edicao_do_movel().unwrap().chapas_realcadas(s.selecao());
+        let frente = escolhidas(&s);
+        assert_eq!(frente.len(), 1);
+        assert_eq!(s.gaveteiro_da_selecao(), Some(g));
+        // O segundo, em 200 ms e a 2 px: pede o painel e não escolhe de novo.
+        e.ponteiro_em(&mut s, 0, 1, px.0, px.1, sem_mods(), ms(100));
+        assert!(e.ponteiro_em(&mut s, 0, 0, px.0 + 2.0, px.1, sem_mods(), ms(200)));
+        assert_eq!(e.gaveteiro_pedido(), Some(g));
+        assert!(e.gaveteiro_pedido().is_none(), "o pedido vale uma vez só");
+        assert_eq!(escolhidas(&s), frente, "o duplo clique não cicla a seleção");
+        // O terceiro clique seguido já é um clique novo.
+        e.ponteiro_em(&mut s, 0, 0, px.0, px.1, sem_mods(), ms(300));
+        assert!(e.gaveteiro_pedido().is_none());
+    }
+
+    #[test]
+    fn duplo_clique_lento_longe_com_shift_ou_fora_de_gaveta_nao_abre() {
+        use crate::gaveteiro_ui::fixtura::sessao_com_gaveteiro;
+        let (mut s, _, _) = sessao_com_gaveteiro();
+        let mut e = EstadoDaElevacao::default();
+        assert!(e.entrar(&mut s));
+        let _ = e.preparar(&mut s, TAMANHO, 1.0).unwrap();
+        let px = centro_da_frente_da_gaveta(&mut s, &e);
+        let t0 = Instant::now();
+        let ms = |n: u64| t0 + std::time::Duration::from_millis(n);
+        let clicar = |e: &mut EstadoDaElevacao, s: &mut Sessao, p: (f64, f64), t, m| {
+            e.ponteiro_em(s, 0, 0, p.0, p.1, m, t);
+            e.gaveteiro_pedido()
+        };
+        // Passou do prazo do duplo clique.
+        assert!(clicar(&mut e, &mut s, px, ms(0), sem_mods()).is_none());
+        assert!(clicar(&mut e, &mut s, px, ms(900), sem_mods()).is_none());
+        // Longe do primeiro clique.
+        assert!(clicar(&mut e, &mut s, (px.0 + 40.0, px.1), ms(1000), sem_mods()).is_none());
+        // Com Shift ou Ctrl o clique é de seleção, não de abrir.
+        let shift = Modificadores {
+            shift: true,
+            ..sem_mods()
+        };
+        assert!(clicar(&mut e, &mut s, px, ms(2000), sem_mods()).is_none());
+        assert!(clicar(&mut e, &mut s, px, ms(2100), shift).is_none());
+        // No vazio, fora de qualquer gaveta, o segundo clique age como sempre.
+        assert!(clicar(&mut e, &mut s, (2.0, 2.0), ms(3000), sem_mods()).is_none());
+        assert!(clicar(&mut e, &mut s, (2.0, 2.0), ms(3100), sem_mods()).is_none());
+        assert!(s.edicao_do_movel().is_some());
+        // Fechar a edição esquece o clique anterior.
+        e.ao_fechar();
+        assert!(e.ultimo_clique.is_none() && e.gaveteiro_a_abrir.is_none());
     }
 
     #[test]

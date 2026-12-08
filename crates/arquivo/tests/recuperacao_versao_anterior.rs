@@ -29,6 +29,7 @@ const DIARIO_V3: &str = concat!(
 );
 const EXEMPLO_V4: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/dados/exemplo-v4.axarq");
 const EXEMPLO_V5: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/dados/exemplo-v5.axarq");
+const EXEMPLO_V6: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/dados/exemplo-v6.axarq");
 const DIARIO_V4: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/tests/dados/diario-v4.recuperacao"
@@ -690,7 +691,7 @@ fn diario_v4_com_edicao_de_movel_e_convertido_e_aplicado() {
 #[test]
 fn cadeia_de_diario_vai_da_3_ate_a_atual() {
     use arquivo::conversao::{CONVERSOES_DE_DIARIO, cadeia_de_diario};
-    assert_eq!(CONVERSOES_DE_DIARIO.len(), 3);
+    assert_eq!(CONVERSOES_DE_DIARIO.len(), 4);
     for de in 3..modelo::VERSAO_FORMATO {
         let cadeia = cadeia_de_diario(de, modelo::VERSAO_FORMATO).expect("há cadeia");
         assert_eq!(cadeia.len() as u32, modelo::VERSAO_FORMATO - de);
@@ -807,4 +808,70 @@ fn diario_v5_com_edicao_de_movel_e_convertido_e_aplicado() {
     assert!(atual_texto.lines().next().unwrap().contains(&atual));
     assert!(atual_texto.contains("\"trechos\""));
     assert_eq!(fs::read(&copias[0]).unwrap(), bytes_v5);
+}
+
+// ---- O diário da versão 6, convertido pela 6 → 7 (medidas do gaveteiro) -------------------
+
+/// Simula o programa v6 editando um **móvel**: abre o `exemplo-v6.axarq`, muda a largura da caixa
+/// e o nome do aéreo, cai sem salvar, e o diário fica escrito como a versão 6 o escreveria (a
+/// versão 6 no cabeçalho, no projeto de partida e nos `meta`). A 6 → 7 só sobe a versão: o diário
+/// é oferecido, o original (v6) fica intacto ao lado, e o projeto aplicado é o da versão atual.
+#[test]
+fn diario_v6_com_edicao_de_movel_e_convertido_e_aplicado() {
+    let pasta = Pasta::nova("v6-movel");
+    let obra = pasta.0.join("obra.axarq");
+    fs::copy(EXEMPLO_V6, &obra).unwrap();
+    let Abertura::Aberto(mut a) = Documento::abrir(&obra, cfg()).unwrap() else {
+        panic!("o exemplo v6 abre sem recuperação")
+    };
+    let movel = aereo_v4();
+    let mut p = a.projeto.clone();
+    let (_, registro) = p
+        .transacao("editar o aéreo", |tx| {
+            tx.alterar(movel, |m| {
+                m.nome = "Aéreo da copa".into();
+                m.receita.as_mut().expect("receita").trechos[0]
+                    .caixa
+                    .largura = modelo::Medida::de_decimos(9000);
+            })
+            .map(drop)
+        })
+        .unwrap();
+    a.documento.registrar(&registro).unwrap();
+    drop(a); // queda: nada salvo
+    let rec = pasta.0.join("obra.axarq.recuperacao");
+    assert!(rec.exists());
+    let atual = format!("\"versao_formato\":{}", modelo::VERSAO_FORMATO);
+    // O cabeçalho leva a versão: volta para a 6, como o programa v6 escreveria.
+    assert_eq!(reescrever(&rec, &[(&atual, "\"versao_formato\":6")]), 1);
+    let texto_v6 = fs::read_to_string(&rec).unwrap();
+    assert!(!texto_v6.contains(&atual));
+    let bytes_v6 = fs::read(&rec).unwrap();
+
+    let Abertura::Recuperacao(pendente) = Documento::abrir(&obra, cfg()).unwrap() else {
+        panic!("esperava a recuperação oferecida")
+    };
+    assert_eq!(
+        pendente.situacao(),
+        SituacaoRecuperacao::Disponivel {
+            passos: 1,
+            problema: None
+        }
+    );
+    // O original (v6) ficou intacto ao lado, antes de qualquer regravação.
+    let copias = copias_de(&rec);
+    assert_eq!(copias.len(), 1, "{copias:?}");
+    assert_eq!(fs::read(&copias[0]).unwrap(), bytes_v6);
+
+    let b = pendente.aplicar().unwrap();
+    assert_eq!(b.projeto.meta().versao_formato, modelo::VERSAO_FORMATO);
+    let m = b.projeto.obter(movel).unwrap();
+    assert_eq!(m.nome, "Aéreo da copa");
+    let r = m.receita.as_ref().expect("receita");
+    assert_eq!(r.trechos[0].caixa.largura, modelo::Medida::de_decimos(9000));
+    b.projeto.validar().unwrap();
+    // O diário convertido ficou na versão atual.
+    let atual_texto = fs::read_to_string(&rec).unwrap();
+    assert!(atual_texto.lines().next().unwrap().contains(&atual));
+    assert_eq!(fs::read(&copias[0]).unwrap(), bytes_v6);
 }

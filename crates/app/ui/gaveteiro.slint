@@ -1,0 +1,497 @@
+// Painel "Gaveteiro" da bandeja direita (no lugar do painel da peça e do móvel enquanto está
+// aberto): prévia 3D, quantidade e alturas das frentes, corrediça, puxador, materiais e medidas
+// de construção com o valor do padrão em cinza e a marca laranja do que foi sobrescrito, a
+// tabela das caixas de gaveta e os avisos. Cada controle só devolve o número da sua ação; o que
+// ele faz (e a recusa, se houver) é decidido em `gaveteiro_ui.rs` e no pacote `editor`.
+
+import { Paleta, RotuloGrupo, Secao } from "estilo.slint";
+import { BotaoPequeno } from "movel.slint";
+
+export struct OpcaoGaveteiroUi {
+    texto: string,
+    detalhe: string,
+    ativo: bool,
+}
+
+export struct CampoGaveteiroUi {
+    rotulo: string,
+    dica: string,
+    valor: string,
+    // "padrão: 20 mm" (o valor do padrão do móvel).
+    padrao: string,
+    // O campo está sobrescrito neste gaveteiro (marca laranja e botão "padrão").
+    sobrescrito: bool,
+}
+
+export struct FrenteGaveteiroUi {
+    rotulo: string,
+    valor: string,
+    detalhe: string,
+}
+
+export struct MaterialGaveteiroUi {
+    rotulo: string,
+    atual: string,
+    padrao: string,
+    sobrescrito: bool,
+    opcoes: [OpcaoGaveteiroUi],
+}
+
+export struct LinhaMedidasGaveteiroUi {
+    gaveta: string,
+    largura: string,
+    altura: string,
+    comprimento: string,
+    espessuras: string,
+}
+
+export global GaveteiroUi {
+    in property <bool> ativo: false;
+    // Sobe a cada vez que o Rust redefine os campos (apaga o que ficou digitado).
+    in property <int> versao: 0;
+    in property <string> titulo;
+    in property <string> dica-quantidade;
+    in property <string> quantidade;
+    in property <[FrenteGaveteiroUi]> frentes;
+    in property <[OpcaoGaveteiroUi]> corredicas;
+    in property <[OpcaoGaveteiroUi]> puxadores;
+    in property <[MaterialGaveteiroUi]> materiais;
+    in property <[CampoGaveteiroUi]> campos;
+    in property <bool> tem-sobrescrita: false;
+    in property <[LinhaMedidasGaveteiroUi]> tabela;
+    in property <string> corredica-comprimento;
+    in property <[string]> avisos;
+    in property <string> erro;
+    in property <[string]> pendencias;
+    // A prévia 3D: a imagem, se há GPU, e se as frentes estão ocultas nela.
+    in property <image> previa;
+    in property <bool> previa-disponivel: false;
+    in property <bool> sem-frentes: false;
+    // "Gaveta 1 puxada 300 mm só na prévia".
+    in property <string> nota-previa;
+    // O tamanho da prévia em pixels físicos: o Rust desenha neste tamanho.
+    in-out property <int> previa-largura: 0;
+    in-out property <int> previa-altura: 0;
+    // A janela mostra o botão "Medidas da gaveta…" do painel da peça.
+    in property <bool> pode-abrir: false;
+
+    callback abrir-da-selecao();
+    callback fechar();
+    callback quantidade-aceita(string);
+    callback frente-aceita(int, string);
+    callback corredica-escolhida(int);
+    callback puxador-escolhido(int);
+    // O material (0 caixa, 1 fundo) e a opção escolhida.
+    callback material-escolhido(int, int);
+    callback material-padrao(int);
+    callback campo-aceito(int, string);
+    callback campo-padrao(int);
+    callback tudo-padrao();
+    callback alternar-frentes();
+}
+
+component CampoDeTexto inherits Rectangle {
+    in property <string> origem;
+    // O valor não é sobrescrito: aparece em cinza (o do padrão).
+    in property <bool> suave: false;
+    in property <bool> sobrescrito: false;
+    property <int> versao: GaveteiroUi.versao;
+    property <bool> digitado: false;
+    callback valor-aceito(string);
+    height: 34px;
+    border-radius: 6px;
+    border-width: 1px;
+    border-color: root.digitado ? Paleta.ambar-borda : (entrada.has-focus ? Paleta.petroleo : Paleta.borda);
+    background: Paleta.campo;
+    changed origem => { entrada.text = root.origem; root.digitado = false; }
+    changed versao => { entrada.text = root.origem; root.digitado = false; }
+    // A marca laranja de "sobrescrito".
+    if root.sobrescrito: Rectangle {
+        x: 0px;
+        width: 4px;
+        border-top-left-radius: 6px;
+        border-bottom-left-radius: 6px;
+        background: Paleta.laranja;
+    }
+    entrada := TextInput {
+        x: 10px;
+        width: parent.width - 20px;
+        height: parent.height;
+        text: root.origem;
+        font-family: Paleta.mono;
+        font-size: 14px;
+        font-weight: 500;
+        color: root.suave && !root.digitado ? Paleta.rotulo : Paleta.texto;
+        horizontal-alignment: right;
+        vertical-alignment: center;
+        single-line: true;
+        edited => { root.digitado = true; }
+        // Só o Enter aplica; o que ficou digitado ao fechar é descartado.
+        accepted => { root.valor-aceito(self.text); }
+    }
+}
+
+component OpcaoDaLista inherits Rectangle {
+    in property <OpcaoGaveteiroUi> opcao;
+    callback clicado();
+    height: 28px;
+    border-radius: 5px;
+    border-width: 1px;
+    border-color: root.opcao.ativo ? Paleta.petroleo : Paleta.borda;
+    background: root.opcao.ativo ? Paleta.petroleo : (area.has-hover ? Paleta.hover : Paleta.papel);
+    accessible-role: button;
+    accessible-label: root.opcao.texto;
+    HorizontalLayout {
+        padding-left: 8px;
+        padding-right: 8px;
+        spacing: 8px;
+        Text {
+            text: root.opcao.texto;
+            font-family: Paleta.sans;
+            font-size: 12px;
+            font-weight: 500;
+            color: root.opcao.ativo ? Paleta.papel : Paleta.texto;
+            vertical-alignment: center;
+            overflow: elide;
+            horizontal-stretch: 1;
+        }
+        Text {
+            text: root.opcao.detalhe;
+            font-family: Paleta.mono;
+            font-size: 11px;
+            color: root.opcao.ativo ? Paleta.sobre-petroleo : Paleta.rotulo;
+            vertical-alignment: center;
+        }
+    }
+    area := TouchArea {
+        mouse-cursor: MouseCursor.pointer;
+        clicked => { root.clicado(); }
+    }
+}
+
+component CaixaDeAviso inherits Rectangle {
+    in property <string> texto;
+    in property <color> fundo: Paleta.erro-fundo;
+    in property <color> borda: Paleta.erro-borda;
+    in property <color> cor-texto: Paleta.erro-texto;
+    border-radius: 6px;
+    border-width: 1px;
+    border-color: root.borda;
+    background: root.fundo;
+    height: t.preferred-height + 14px;
+    t := Text {
+        x: 10px;
+        y: 7px;
+        width: parent.width - 20px;
+        text: root.texto;
+        font-family: Paleta.sans;
+        font-size: 12px;
+        color: root.cor-texto;
+        wrap: word-wrap;
+    }
+}
+
+component Nota inherits Text {
+    font-family: Paleta.sans;
+    font-size: 11px;
+    color: Paleta.rotulo;
+    wrap: word-wrap;
+}
+
+export component PainelDoGaveteiro inherits FocusScope {
+    height: conteudo.preferred-height;
+    // O Esc fecha o painel (e volta ao da peça ou do móvel), com o foco dentro dele.
+    key-pressed(evento) => {
+        if (evento.text == Key.Escape) {
+            GaveteiroUi.fechar();
+            return accept;
+        }
+        return reject;
+    }
+    conteudo := VerticalLayout {
+        Secao {
+            espacamento: 10px;
+            linha-embaixo: false;
+            HorizontalLayout {
+                spacing: 8px;
+                RotuloGrupo {
+                    text: "GAVETEIRO";
+                    letter-spacing: 0.96px;
+                    horizontal-stretch: 1;
+                }
+                BotaoPequeno {
+                    texto: "✕ Fechar";
+                    horizontal-stretch: 0;
+                    width: 84px;
+                    clicado => { GaveteiroUi.fechar(); }
+                }
+            }
+            Text {
+                text: GaveteiroUi.titulo;
+                font-family: Paleta.titulo;
+                font-weight: 600;
+                font-size: 18px;
+                color: Paleta.petroleo;
+                wrap: word-wrap;
+            }
+        }
+
+        // Prévia 3D: só as peças do gaveteiro, com a gaveta de cima puxada para fora.
+        Rectangle {
+            height: 240px;
+            background: #f7f2e9;
+            clip: true;
+            changed width => { GaveteiroUi.previa-largura = self.width / 1phx; }
+            changed height => { GaveteiroUi.previa-altura = self.height / 1phx; }
+            init => {
+                GaveteiroUi.previa-largura = self.width / 1phx;
+                GaveteiroUi.previa-altura = self.height / 1phx;
+            }
+            if GaveteiroUi.previa-disponivel: Image {
+                source: GaveteiroUi.previa;
+                image-fit: fill;
+                width: parent.width;
+                height: parent.height;
+            }
+            if !GaveteiroUi.previa-disponivel: Text {
+                text: "prévia indisponível";
+                font-family: Paleta.sans;
+                font-size: 13px;
+                font-italic: true;
+                color: Paleta.rotulo;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+            BotaoPequeno {
+                x: 8px;
+                y: parent.height - self.height - 8px;
+                width: 116px;
+                texto: "Sem frentes";
+                ativo: GaveteiroUi.sem-frentes;
+                clicado => { GaveteiroUi.alternar-frentes(); }
+            }
+            Rectangle {
+                y: parent.height - 1px;
+                height: 1px;
+                background: Paleta.borda;
+            }
+        }
+
+        if GaveteiroUi.nota-previa != "": Rectangle {
+            height: nota-txt.preferred-height + 12px;
+            nota-txt := Text {
+                x: 20px;
+                y: 6px;
+                width: parent.width - 40px;
+                text: GaveteiroUi.nota-previa;
+                font-family: Paleta.sans;
+                font-size: 11px;
+                color: Paleta.rotulo;
+                wrap: word-wrap;
+            }
+        }
+
+        Secao {
+            espacamento: 8px;
+            RotuloGrupo { text: "GAVETAS"; letter-spacing: 0.96px; }
+            HorizontalLayout {
+                spacing: 10px;
+                Text {
+                    text: "Quantidade";
+                    font-family: Paleta.sans;
+                    font-size: 12px;
+                    color: Paleta.texto-suave;
+                    vertical-alignment: center;
+                    horizontal-stretch: 1;
+                }
+                CampoDeTexto {
+                    width: 90px;
+                    origem: GaveteiroUi.quantidade;
+                    valor-aceito(t) => { GaveteiroUi.quantidade-aceita(t); }
+                }
+            }
+            Nota { text: GaveteiroUi.dica-quantidade; }
+            for frente[i] in GaveteiroUi.frentes: VerticalLayout {
+                spacing: 2px;
+                HorizontalLayout {
+                    spacing: 10px;
+                    Text {
+                        text: frente.rotulo;
+                        font-family: Paleta.sans;
+                        font-size: 12px;
+                        color: Paleta.texto-suave;
+                        vertical-alignment: center;
+                        horizontal-stretch: 1;
+                    }
+                    CampoDeTexto {
+                        width: 90px;
+                        origem: frente.valor;
+                        valor-aceito(t) => { GaveteiroUi.frente-aceita(i, t); }
+                    }
+                }
+                if frente.detalhe != "": Nota { text: frente.detalhe; }
+            }
+        }
+
+        Secao {
+            espacamento: 6px;
+            RotuloGrupo { text: "FERRAGENS"; letter-spacing: 0.96px; }
+            Text {
+                text: "Corrediça";
+                font-family: Paleta.sans;
+                font-size: 12px;
+                color: Paleta.texto-suave;
+            }
+            VerticalLayout {
+                spacing: 4px;
+                for opcao[i] in GaveteiroUi.corredicas: OpcaoDaLista {
+                    opcao: opcao;
+                    clicado => { GaveteiroUi.corredica-escolhida(i); }
+                }
+            }
+            Text {
+                text: "Puxador";
+                font-family: Paleta.sans;
+                font-size: 12px;
+                color: Paleta.texto-suave;
+            }
+            VerticalLayout {
+                spacing: 4px;
+                for opcao[i] in GaveteiroUi.puxadores: OpcaoDaLista {
+                    opcao: opcao;
+                    clicado => { GaveteiroUi.puxador-escolhido(i); }
+                }
+            }
+        }
+
+        Secao {
+            espacamento: 6px;
+            RotuloGrupo { text: "MATERIAIS DA GAVETA"; letter-spacing: 0.96px; }
+            for material[q] in GaveteiroUi.materiais: VerticalLayout {
+                spacing: 4px;
+                HorizontalLayout {
+                    spacing: 8px;
+                    if material.sobrescrito: Rectangle {
+                        width: 4px;
+                        height: 14px;
+                        y: 3px;
+                        border-radius: 2px;
+                        background: Paleta.laranja;
+                    }
+                    Text {
+                        text: material.rotulo;
+                        font-family: Paleta.sans;
+                        font-size: 12px;
+                        color: Paleta.texto-suave;
+                        vertical-alignment: center;
+                        horizontal-stretch: 1;
+                        overflow: elide;
+                    }
+                    if material.sobrescrito: BotaoPequeno {
+                        texto: "padrão";
+                        horizontal-stretch: 0;
+                        width: 64px;
+                        height: 24px;
+                        clicado => { GaveteiroUi.material-padrao(q); }
+                    }
+                }
+                for opcao[i] in material.opcoes: OpcaoDaLista {
+                    opcao: opcao;
+                    clicado => { GaveteiroUi.material-escolhido(q, i); }
+                }
+                Nota { text: material.padrao; }
+            }
+        }
+
+        Secao {
+            espacamento: 8px;
+            RotuloGrupo { text: "MEDIDAS DE CONSTRUÇÃO"; letter-spacing: 0.96px; }
+            Nota {
+                text: "mm. Aceita 20, 2cm ou 0,02m; Enter aplica. Em cinza, o valor do padrão do móvel; em laranja, o que foi mudado só neste gaveteiro.";
+            }
+            for campo[i] in GaveteiroUi.campos: VerticalLayout {
+                spacing: 3px;
+                Text {
+                    text: campo.rotulo;
+                    font-family: Paleta.sans;
+                    font-size: 12px;
+                    color: campo.sobrescrito ? Paleta.laranja : Paleta.texto-suave;
+                    font-weight: campo.sobrescrito ? 600 : 400;
+                    overflow: elide;
+                }
+                HorizontalLayout {
+                    spacing: 8px;
+                    CampoDeTexto {
+                        horizontal-stretch: 1;
+                        origem: campo.valor;
+                        suave: !campo.sobrescrito;
+                        sobrescrito: campo.sobrescrito;
+                        valor-aceito(t) => { GaveteiroUi.campo-aceito(i, t); }
+                    }
+                    BotaoPequeno {
+                        texto: "padrão";
+                        horizontal-stretch: 0;
+                        width: 72px;
+                        height: 34px;
+                        habilitado: campo.sobrescrito;
+                        clicado => { GaveteiroUi.campo-padrao(i); }
+                    }
+                }
+                Nota { text: campo.padrao + " · " + campo.dica; }
+            }
+            BotaoPequeno {
+                texto: "Voltar tudo ao padrão";
+                habilitado: GaveteiroUi.tem-sobrescrita;
+                clicado => { GaveteiroUi.tudo-padrao(); }
+            }
+        }
+
+        Secao {
+            espacamento: 6px;
+            RotuloGrupo { text: "CAIXAS DAS GAVETAS (MM)"; letter-spacing: 0.96px; }
+            HorizontalLayout {
+                height: 20px;
+                Text { text: "Gaveta"; font-size: 11px; color: Paleta.texto-suave; width: 56px; vertical-alignment: center; }
+                Text { text: "Larg."; font-size: 11px; color: Paleta.texto-suave; horizontal-alignment: right; horizontal-stretch: 1; vertical-alignment: center; }
+                Text { text: "Alt."; font-size: 11px; color: Paleta.texto-suave; horizontal-alignment: right; horizontal-stretch: 1; vertical-alignment: center; }
+                Text { text: "Comp."; font-size: 11px; color: Paleta.texto-suave; horizontal-alignment: right; horizontal-stretch: 1; vertical-alignment: center; }
+                Text { text: "Esp. lat./fundo"; font-size: 11px; color: Paleta.texto-suave; horizontal-alignment: right; width: 84px; vertical-alignment: center; overflow: elide; }
+            }
+            for linha in GaveteiroUi.tabela: Rectangle {
+                height: 26px;
+                Rectangle {
+                    y: 0px;
+                    height: 1px;
+                    background: Paleta.linha-tabela;
+                }
+                HorizontalLayout {
+                    Text { text: linha.gaveta; font-size: 12px; color: Paleta.texto; width: 56px; vertical-alignment: center; }
+                    Text { text: linha.largura; font-family: Paleta.mono; font-size: 12px; color: Paleta.texto; horizontal-alignment: right; horizontal-stretch: 1; vertical-alignment: center; }
+                    Text { text: linha.altura; font-family: Paleta.mono; font-size: 12px; color: Paleta.texto; horizontal-alignment: right; horizontal-stretch: 1; vertical-alignment: center; }
+                    Text { text: linha.comprimento; font-family: Paleta.mono; font-size: 12px; color: Paleta.texto; horizontal-alignment: right; horizontal-stretch: 1; vertical-alignment: center; }
+                    Text { text: linha.espessuras; font-family: Paleta.mono; font-size: 12px; color: Paleta.texto; horizontal-alignment: right; width: 84px; vertical-alignment: center; }
+                }
+            }
+            Text {
+                text: GaveteiroUi.corredica-comprimento;
+                font-family: Paleta.sans;
+                font-size: 12px;
+                color: Paleta.texto;
+                wrap: word-wrap;
+            }
+        }
+
+        if GaveteiroUi.erro != "" || GaveteiroUi.avisos.length > 0 || GaveteiroUi.pendencias.length > 0: Secao {
+            espacamento: 6px;
+            linha-embaixo: false;
+            if GaveteiroUi.erro != "": CaixaDeAviso { texto: GaveteiroUi.erro; }
+            for aviso in GaveteiroUi.avisos: CaixaDeAviso { texto: aviso; }
+            for p in GaveteiroUi.pendencias: CaixaDeAviso {
+                texto: "O motor não gerou tudo: " + p;
+                fundo: Paleta.ambar-fundo;
+                borda: Paleta.ambar-borda;
+                cor-texto: Paleta.ambar-texto;
+            }
+        }
+    }
+}

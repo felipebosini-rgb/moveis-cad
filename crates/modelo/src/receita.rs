@@ -320,7 +320,95 @@ pub enum Item {
         frentes: Vec<Tamanho>,
         corredica: Id<ItemFerragem>,
         puxador: Option<Id<ItemFerragem>>,
+        /// Medidas de construção deste gaveteiro que diferem do padrão do móvel. Vazia (o
+        /// normal) = tudo do padrão, e então nem é gravada no arquivo.
+        #[serde(default, skip_serializing_if = "ConstrucaoDoGaveteiro::vazia")]
+        construcao: ConstrucaoDoGaveteiro,
     },
+}
+
+/// Maior valor aceito em cada medida de [`ConstrucaoDoGaveteiro`] (1 m: nenhuma folga, recuo ou
+/// altura mínima de caixa de gaveta chega perto disso; o limite só barra o erro de digitação,
+/// como "7200" cm no lugar de "72"). A validação recusa mais que isto com
+/// [`Erro::ForaDaFaixa`](crate::Erro::ForaDaFaixa).
+pub const MEDIDA_MAXIMA_DA_CONSTRUCAO_DO_GAVETEIRO: Medida = Medida::de_decimos(10_000);
+
+/// Medidas de construção de um gaveteiro que sobrescrevem o padrão do móvel
+/// (`receita.padrao`). `None` em um campo = usa o padrão. Ver [`ConstrucaoDoGaveteiro::efetiva`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct ConstrucaoDoGaveteiro {
+    /// Material (chapa) das laterais, da contrafrente e da traseira da gaveta; a espessura vem
+    /// dele. `None` = o `material_caixa` do trecho.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub material_caixa: Option<Id<Material>>,
+    /// Material (chapa) do fundo da gaveta. `None` = o `material_fundo` do trecho.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub material_fundo: Option<Id<Material>>,
+    /// Sobrescreve `padrao.gaveta.recuo_baixo`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recuo_baixo: Option<Medida>,
+    /// Sobrescreve `padrao.gaveta.recuo_cima`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recuo_cima: Option<Medida>,
+    /// Sobrescreve `padrao.gaveta.folga_vao`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folga_vao: Option<Medida>,
+    /// Sobrescreve `padrao.gaveta.altura_minima` (maior que zero).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub altura_minima: Option<Medida>,
+    /// Sobrescreve `padrao.folgas.entre_gavetas` só neste gaveteiro.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folga_entre_frentes: Option<Medida>,
+    /// A caixa da gaveta (e a corrediça) começa este tanto atrás da posição de fábrica; o
+    /// comprimento nominal da corrediça é escolhido na profundidade que sobra. `None` = zero.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recuo_frontal: Option<Medida>,
+}
+
+/// Os valores finais da construção de um gaveteiro: o que o motor e a tela usam, já com o
+/// padrão do móvel nos campos sem sobrescrita.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct ConstrucaoEfetiva {
+    pub material_caixa: Id<Material>,
+    pub material_fundo: Id<Material>,
+    pub recuo_baixo: Medida,
+    pub recuo_cima: Medida,
+    pub folga_vao: Medida,
+    pub altura_minima: Medida,
+    pub folga_entre_frentes: Medida,
+    pub recuo_frontal: Medida,
+}
+
+impl ConstrucaoDoGaveteiro {
+    /// Se nenhum campo foi sobrescrito (então o gaveteiro não grava nada disto).
+    pub const fn vazia(&self) -> bool {
+        self.material_caixa.is_none()
+            && self.material_fundo.is_none()
+            && self.recuo_baixo.is_none()
+            && self.recuo_cima.is_none()
+            && self.folga_vao.is_none()
+            && self.altura_minima.is_none()
+            && self.folga_entre_frentes.is_none()
+            && self.recuo_frontal.is_none()
+    }
+
+    /// Os valores finais: cada campo sobrescrito, ou o do padrão do móvel (`padrao.gaveta`,
+    /// `padrao.folgas.entre_gavetas`) e os materiais da caixa do trecho. Sem arredondamento: o
+    /// motor arredonda como sempre fez.
+    pub fn efetiva(&self, padrao: &PadraoConstrutivo, caixa: &Caixa) -> ConstrucaoEfetiva {
+        ConstrucaoEfetiva {
+            material_caixa: self.material_caixa.unwrap_or(caixa.material_caixa),
+            material_fundo: self.material_fundo.unwrap_or(caixa.material_fundo),
+            recuo_baixo: self.recuo_baixo.unwrap_or(padrao.gaveta.recuo_baixo),
+            recuo_cima: self.recuo_cima.unwrap_or(padrao.gaveta.recuo_cima),
+            folga_vao: self.folga_vao.unwrap_or(padrao.gaveta.folga_vao),
+            altura_minima: self.altura_minima.unwrap_or(padrao.gaveta.altura_minima),
+            folga_entre_frentes: self
+                .folga_entre_frentes
+                .unwrap_or(padrao.folgas.entre_gavetas),
+            recuo_frontal: self.recuo_frontal.unwrap_or(Medida::ZERO),
+        }
+    }
 }
 
 impl Item {

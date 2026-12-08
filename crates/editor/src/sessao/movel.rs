@@ -531,6 +531,33 @@ impl Sessao {
         depois: &Movel,
         edicao: &EdicaoDoMovel,
     ) -> Result<(), ErroEdicao> {
+        // As medidas de construção têm a conferência própria (qualquer pendência nova do
+        // gaveteiro, não só a de medida).
+        match edicao {
+            EdicaoDoMovel::ConstrucaoDoGaveteiro { item, construcao } => {
+                return self
+                    .conferir_construcao_do_gaveteiro(movel, antes, depois, *item, construcao);
+            }
+            // A corrediça e o puxador: qualquer pendência nova do gaveteiro recusa (item que
+            // não existe, que não é da regra certa, corrediça que não cabe).
+            EdicaoDoMovel::CorredicaDoGaveteiro { item, .. }
+            | EdicaoDoMovel::PuxadorDoGaveteiro { item, .. } => {
+                return self
+                    .conferir_pendencia_nova_do_gaveteiro(movel, antes, depois, *item, None);
+            }
+            // A quantidade: primeiro a conta de "quantas cabem" das frentes, depois o resto.
+            EdicaoDoMovel::QuantidadeDeGavetas { item, gavetas } => {
+                self.conferir_frentes_do_gaveteiro(movel, antes, depois, *item, Some(*gavetas))?;
+                return self.conferir_pendencia_nova_do_gaveteiro(
+                    movel,
+                    antes,
+                    depois,
+                    *item,
+                    Some(*gavetas),
+                );
+            }
+            _ => {}
+        }
         let (item, quantas) = match (edicao, &antes.receita) {
             (EdicaoDoMovel::AdicionarGaveteiro { gavetas, .. }, Some(a)) => {
                 (a.proximo_no, Some(*gavetas))
@@ -538,6 +565,20 @@ impl Sessao {
             (EdicaoDoMovel::AlturaFrenteGaveta { item, .. }, _) => (*item, None),
             _ => return Ok(()),
         };
+        self.conferir_frentes_do_gaveteiro(movel, antes, depois, item, quantas)
+    }
+
+    /// A conta de [`Self::conferir_gaveteiro`] para o gaveteiro `item`: `quantas` é a
+    /// quantidade pedida de gavetas (para a frase de "cabem no máximo"), ou `None` quando a
+    /// edição é a altura de uma frente.
+    fn conferir_frentes_do_gaveteiro(
+        &self,
+        movel: Id<Movel>,
+        antes: &Movel,
+        depois: &Movel,
+        item: u32,
+        quantas: Option<u8>,
+    ) -> Result<(), ErroEdicao> {
         let Some(receita) = &depois.receita else {
             return Ok(());
         };
@@ -593,7 +634,13 @@ impl Sessao {
                         .is_some_and(|g| sem_caber(&g).is_empty())
                 })
                 .unwrap_or(0);
-            let minima = receita.padrao.gaveta.altura_minima;
+            // A altura mínima que vale para este gaveteiro (a sobrescrita dele, se houver).
+            let minima = super::gaveteiro::localizar(receita, item)
+                .and_then(|a| {
+                    let caixa = &receita.trecho(a.trecho)?.caixa;
+                    Some(a.construcao.efetiva(&receita.padrao, caixa).altura_minima)
+                })
+                .unwrap_or(receita.padrao.gaveta.altura_minima);
             return Err(ErroEdicao::GaveteiroNaoCabe(if cabem == 0 {
                 format!("este vão não comporta gavetas: {motivo}")
             } else {

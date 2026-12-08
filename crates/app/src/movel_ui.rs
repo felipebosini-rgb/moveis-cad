@@ -74,6 +74,11 @@ pub enum Acao {
     PistaoNaFrente {
         no: u32,
     },
+    /// Abre o painel "Gaveteiro" do gaveteiro de nó `item` (quem abre é a janela; o botão não
+    /// muda o projeto).
+    AbrirGaveteiro {
+        item: u32,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -230,7 +235,7 @@ fn tamanho_em_texto(t: Option<Tamanho>) -> String {
 /// O texto ao lado do campo da gaveta. Quando a medida fixa pedida não é a da peça gerada
 /// (a altura do móvel mudou depois, ou há ajuste manual na peça), diz a que saiu: o campo
 /// mostra o que foi pedido, e a pessoa vê que a peça tem outra medida.
-fn detalhe_da_gaveta(pedida: &Tamanho, gerada: Option<Medida>) -> String {
+pub(crate) fn detalhe_da_gaveta(pedida: &Tamanho, gerada: Option<Medida>) -> String {
     const PADRAO: &str = "mm ou proporção (ex. 2x)";
     match (pedida, gerada) {
         (Tamanho::Fixo(p), Some(g)) if (g.um() - p.um()).abs() > 50 => {
@@ -624,11 +629,19 @@ fn linhas_do_vao(c: &mut Construtor, v: &LinhaDeVao, coberto: bool) -> Vec<Linha
             }
             let mut linhas = Construtor::linhas(&titulo, &tamanho_em_texto(v.tamanho), nivel, b);
             for (no, texto) in itens {
-                let b = vec![c.botao(
+                let mut b = Vec::new();
+                // A linha do gaveteiro leva o botão que abre o painel das medidas das gavetas.
+                if v.frentes_do_gaveteiro
+                    .as_ref()
+                    .is_some_and(|(i, _)| i == no)
+                {
+                    b.push(c.botao("Medidas…", false, Acao::AbrirGaveteiro { item: *no }));
+                }
+                b.push(c.botao(
                     "Tirar",
                     false,
                     Acao::Editar(EdicaoDoMovel::RemoverItem { no: *no }),
-                )];
+                ));
                 linhas.extend(Construtor::linhas(texto, "", nivel + 1, b));
             }
             if !tem_gaveteiro {
@@ -853,6 +866,8 @@ fn executar_e_deixar_copias(
         Acao::QuantidadeGavetas { .. }
         | Acao::PrateleiraFixa { .. }
         | Acao::AlturaFrenteGaveta { .. } => return Err("Informe o valor no campo.".into()),
+        // Abrir o painel não muda o projeto: quem trata é o `ligar` (precisa do estado da janela).
+        Acao::AbrirGaveteiro { .. } => return Ok(Vec::new()),
         Acao::PortaNoVao { no } => {
             let dobradica = ferragem(sessao, catalogo, "dobradiça", e_dobradica).ok();
             let puxador = ferragem(sessao, catalogo, "puxador", e_puxador).ok();
@@ -954,7 +969,7 @@ pub fn medida_positiva(texto: &str) -> Result<Medida, String> {
     }
 }
 
-fn executar_campo(
+pub(crate) fn executar_campo(
     sessao: &mut Sessao,
     catalogo: &CatalogoDaEmpresa,
     movel: Id<Movel>,
@@ -1228,6 +1243,12 @@ pub fn ligar(ctx: &Ctx) {
                     .and_then(|p| p.acoes.get(usize::try_from(i).ok()?))
                     .cloned()
                     .ok_or_else(|| "Esse botão não vale mais; tente de novo.".to_owned())?;
+                if let Acao::AbrirGaveteiro { item } = acao {
+                    let da_selecao = e.projeto.sessao.gaveteiro_da_selecao();
+                    e.gaveteiro
+                        .abrir(editor::GaveteiroRef { movel, item }, da_selecao);
+                    return Ok(Vec::new());
+                }
                 executar(&mut e.projeto.sessao, e.catalogo.catalogo(), movel, &acao)
             });
         });
@@ -1598,6 +1619,35 @@ mod testes {
         assert_eq!(alturas[0], Tamanho::Fixo(Medida::de_decimos(1600)));
         assert_eq!(alturas[2], Tamanho::Proporcao(2));
         s.projeto().validar().unwrap();
+    }
+
+    #[test]
+    fn a_linha_do_gaveteiro_tem_o_botao_que_abre_o_painel_das_medidas() {
+        let c = catalogo();
+        let mut s = Sessao::nova();
+        let mut p = pedido();
+        p.partida = PontoDePartida::Gaveteiro;
+        let m = s.inserir_movel_de_partida(&p, &c).unwrap();
+        let painel = montar(&s, &c, m).unwrap();
+        let linha = painel
+            .secoes
+            .iter()
+            .flat_map(|s| &s.linhas)
+            .find(|l| l.titulo == "Gaveteiro de 3 gavetas")
+            .expect("a linha do gaveteiro");
+        let textos: Vec<_> = linha.botoes.iter().map(|b| b.texto.as_str()).collect();
+        assert_eq!(textos, ["Medidas…", "Tirar"]);
+        let acao = &painel.acoes[linha.botoes[0].acao];
+        assert_eq!(*acao, Acao::AbrirGaveteiro { item: 1 });
+        // Abrir o painel não mexe no projeto (quem abre é a janela).
+        let antes = s.projeto().clone();
+        assert_eq!(executar(&mut s, &c, m, acao), Ok(Vec::new()));
+        assert_eq!(*s.projeto(), antes);
+        // O botão "Tirar" continua na mesma linha e tira o gaveteiro.
+        assert!(matches!(
+            painel.acoes[linha.botoes[1].acao],
+            Acao::Editar(EdicaoDoMovel::RemoverItem { no: 1 })
+        ));
     }
 
     /// A ação do campo de medida da linha de título `titulo` (no painel de agora).

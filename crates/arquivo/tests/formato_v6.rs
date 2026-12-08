@@ -1,5 +1,6 @@
-//! O exemplo da versão 6 do formato (receita do móvel com trechos) abre, é igual ao esperado, faz
-//! ida e volta sem perda, e as versões antigas (a 5 em particular) abrem como versão 6.
+//! O exemplo da versão 6 do formato (receita do móvel com trechos) abre pela conversão 6 → 7, é
+//! igual ao esperado, faz ida e volta sem perda, e as versões antigas (a 5 em particular) abrem
+//! como a versão atual.
 //!
 //! O exemplo são as **entradas** do pacote, soltas em `tests/dados/v6/`, e o arquivo ZIP real
 //! `tests/dados/exemplo-v6.axarq` (gravado pelo programa de hoje e **nunca mais regravado**). O
@@ -84,15 +85,28 @@ fn ler_pasta(raiz: &Path) -> Vec<Entrada> {
 }
 
 #[test]
-fn exemplo_v6_abre_e_e_igual_ao_esperado() {
+fn exemplo_v6_abre_pela_conversao_e_e_igual_ao_esperado() {
     let entradas = ler_pasta(&dados("v6"));
+    // O arquivo é mesmo da versão 6: o manifesto e o projeto gravam 6.
+    let manifesto: serde_json::Value = serde_json::from_slice(
+        &entradas
+            .iter()
+            .find(|e| e.nome == "manifesto.json")
+            .unwrap()
+            .bytes,
+    )
+    .unwrap();
+    assert_eq!(manifesto["versao_formato"], 6);
     let lido =
         Pacote::de_entradas(entradas.clone(), &Limites::default()).expect("o exemplo v6 abre");
     assert_eq!(lido, esperado());
-    assert_eq!(lido.manifesto.versao_formato, 6);
+    // Aberto, é um arquivo da versão atual (a conversão 6 → 7 do pacote).
+    assert_eq!(lido.manifesto.versao_formato, VERSAO_FORMATO);
+    assert_eq!(lido.projeto.meta().versao_formato, VERSAO_FORMATO);
 
-    // Gravar hoje dá os mesmos bytes do exemplo (no JSON, fora a troca de fim de linha que o git
-    // pode fazer ao baixar no Windows): ida e volta sem perda.
+    // Gravar hoje dá os mesmos bytes do exemplo, mudados só no que a conversão muda: a versão do
+    // manifesto e do `meta` (a 6 → 7 não muda mais nada). No JSON, fora a troca de fim de linha
+    // que o git pode fazer ao baixar no Windows: ida e volta sem perda.
     let mut gravado = esperado().para_entradas().unwrap();
     gravado.sort_by(|a, b| a.nome.cmp(&b.nome));
     let sem_cr = |v: Vec<Entrada>| -> Vec<Entrada> {
@@ -105,7 +119,28 @@ fn exemplo_v6_abre_e_e_igual_ao_esperado() {
             })
             .collect()
     };
-    assert_eq!(gravado, sem_cr(entradas));
+    let antigas = sem_cr(entradas);
+    assert_eq!(gravado.len(), antigas.len());
+    for (novo, velho) in gravado.iter().zip(&antigas) {
+        assert_eq!(novo.nome, velho.nome);
+        match novo.nome.as_str() {
+            "manifesto.json" => {
+                let mut m: serde_json::Value = serde_json::from_slice(&velho.bytes).unwrap();
+                m["versao_formato"] = serde_json::json!(VERSAO_FORMATO);
+                assert_eq!(
+                    serde_json::from_slice::<serde_json::Value>(&novo.bytes).unwrap(),
+                    m
+                );
+            }
+            "projeto.json" => {
+                let mut p: serde_json::Value = serde_json::from_slice(&velho.bytes).unwrap();
+                p["meta"]["versao_formato"] = serde_json::json!(VERSAO_FORMATO);
+                let hoje: serde_json::Value = serde_json::from_slice(&novo.bytes).unwrap();
+                assert_eq!(hoje, p);
+            }
+            _ => assert_eq!(novo.bytes, velho.bytes, "{}", novo.nome),
+        }
+    }
 }
 
 #[test]
@@ -158,7 +193,7 @@ fn exemplo_v6_axarq_e_um_zip_real_que_abre_e_e_igual_ao_esperado() {
     assert_eq!(nomes, nomes_esperados);
     let lido = Pacote::de_entradas(entradas, &Limites::default()).expect("o exemplo v6 abre");
     assert_eq!(lido, esperado());
-    assert_eq!(lido.manifesto.versao_formato, 6);
+    assert_eq!(lido.manifesto.versao_formato, VERSAO_FORMATO);
     assert_eq!(lido.miniatura.as_deref(), Some(MINIATURA));
 }
 
@@ -172,7 +207,15 @@ fn exemplo_v6_axarq_abre_como_documento_e_regrava() {
     cfg.conteiner = std::sync::Arc::new(ConteinerZip);
     let a = aberto(Documento::abrir(&caminho, cfg.clone()).unwrap());
     assert_eq!(a.projeto, projeto_completo_v6());
-    assert!(a.avisos.is_empty());
+    // Versão anterior à atual: o único aviso é o de que a primeira gravação a passa para a atual.
+    assert!(
+        matches!(
+            a.avisos.as_slice(),
+            [Aviso::ArquivoDeVersaoAnterior { arquivo: 6, .. }]
+        ),
+        "{:?}",
+        a.avisos
+    );
     assert_eq!(a.documento.id_projeto(), manifesto_fixo().id_projeto);
     assert_eq!(a.documento.recursos(), &esperado().recursos);
     // Regravado pelo programa de hoje, ainda é o mesmo projeto, com os mesmos recursos.
@@ -201,7 +244,7 @@ fn exemplo_v6_tem_o_que_a_versao_traz() {
     assert_eq!(lido.projeto.vistas().len(), 2);
     assert_eq!(lido.projeto.pranchas().len(), 2);
     assert_eq!(lido.projeto.desenhos().len(), 4);
-    assert_eq!(lido.manifesto.versao_formato, 6);
+    assert_eq!(lido.manifesto.versao_formato, VERSAO_FORMATO);
     let entradas = ler_pasta(&dados("v6"));
     let projeto = entradas.iter().find(|e| e.nome == "projeto.json").unwrap();
     let texto = String::from_utf8(projeto.bytes.clone()).unwrap();
@@ -276,15 +319,15 @@ fn programa_da_versao_5_recusa_o_arquivo_v6_sem_perda() {
     assert_eq!(fs::read(dados("exemplo-v6.axarq")).unwrap(), bytes);
 }
 
-/// Um arquivo gravado por uma versão mais nova que a deste programa (aqui a 7) é recusado com o
+/// Um arquivo gravado por uma versão mais nova que a deste programa (aqui a 8) é recusado com o
 /// aviso de versão mais nova, antes de tentar ler o resto.
 #[test]
-fn versao_7_e_recusada_com_o_aviso_de_versao_mais_nova() {
+fn versao_8_e_recusada_com_o_aviso_de_versao_mais_nova() {
     let mut entradas = ler_pasta(&dados("v6"));
     for e in &mut entradas {
         if e.nome == "manifesto.json" {
             let mut m: serde_json::Value = serde_json::from_slice(&e.bytes).unwrap();
-            m["versao_formato"] = serde_json::json!(7);
+            m["versao_formato"] = serde_json::json!(8);
             e.bytes = serde_json::to_vec_pretty(&m).unwrap();
         }
     }
@@ -293,22 +336,22 @@ fn versao_7_e_recusada_com_o_aviso_de_versao_mais_nova() {
         matches!(
             erro,
             ErroPacote::VersaoMaisNova {
-                arquivo: 7,
-                programa: 6
+                arquivo: 8,
+                programa: 7
             }
         ),
         "{erro:?}"
     );
     assert!(
-        erro.to_string().contains("versão 7") && erro.to_string().contains("mais nova"),
+        erro.to_string().contains("versão 8") && erro.to_string().contains("mais nova"),
         "{erro}"
     );
 }
 
-/// A cadeia inteira, de cada versão antiga real até a atual: o arquivo abre como versão 6 pelo
-/// `Documento`, regrava como versão 6 e reabre igual.
+/// A cadeia inteira, de cada versão antiga real até a atual: o arquivo abre como versão 7 pelo
+/// `Documento`, regrava como versão 7 e reabre igual.
 #[test]
-fn cada_versao_antiga_abre_e_regrava_como_v6() {
+fn cada_versao_antiga_abre_e_regrava_como_v7() {
     for versao in 1..VERSAO_FORMATO {
         let pasta = PastaTemp::nova(&format!("cadeia-v{versao}"));
         let relogio = RelogioFalso::novo();
@@ -317,7 +360,7 @@ fn cada_versao_antiga_abre_e_regrava_como_v6() {
         let mut cfg = configuracao(&relogio);
         cfg.conteiner = std::sync::Arc::new(ConteinerZip);
         let a = aberto(Documento::abrir(&caminho, cfg.clone()).unwrap());
-        assert_eq!(a.projeto.meta().versao_formato, 6, "v{versao}");
+        assert_eq!(a.projeto.meta().versao_formato, VERSAO_FORMATO, "v{versao}");
         let mut doc = a.documento;
         doc.salvar(&a.projeto).unwrap();
         doc.fechar().unwrap();
@@ -329,12 +372,12 @@ fn cada_versao_antiga_abre_e_regrava_como_v6() {
             &Limites::default(),
         )
         .unwrap();
-        assert_eq!(relido.manifesto.versao_formato, 6, "v{versao}");
+        assert_eq!(relido.manifesto.versao_formato, VERSAO_FORMATO, "v{versao}");
         assert_eq!(relido.projeto, a.projeto, "v{versao}");
     }
 }
 
-/// Um arquivo da versão 5 abre como versão 6 pelo `Documento`, aceita um trecho novo na receita, e
+/// Um arquivo da versão 5 abre como a versão atual pelo `Documento`, aceita um trecho novo na receita, e
 /// o que se grava depois reabre igual.
 #[test]
 fn arquivo_v5_abre_como_v6_recebe_trecho_e_regrava_sem_perda() {
@@ -346,7 +389,7 @@ fn arquivo_v5_abre_como_v6_recebe_trecho_e_regrava_sem_perda() {
     cfg.conteiner = std::sync::Arc::new(ConteinerZip);
     let a = aberto(Documento::abrir(&caminho, cfg.clone()).unwrap());
     assert_eq!(a.projeto, projeto_completo_v5());
-    assert_eq!(a.projeto.meta().versao_formato, 6);
+    assert_eq!(a.projeto.meta().versao_formato, VERSAO_FORMATO);
     let movel: modelo::Id<modelo::Movel> = modelo::Id::de_uuid(modelo::Uuid::from_u128(0x78));
     let mut projeto = a.projeto;
     let mut doc = a.documento;

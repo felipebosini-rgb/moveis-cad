@@ -630,14 +630,25 @@ impl CenaVista {
     /// - As medidas dos grupos ([`dimensoes_dos_grupos`](Self::dimensoes_dos_grupos)) ficam só com
     ///   as dos grupos que sobraram.
     pub fn so_do_movel(&self, movel: Id<Movel>) -> Self {
-        let mut objetos: Vec<ObjetoVista> = self
-            .objetos
-            .iter()
-            .filter(
-                |o| matches!(o.referencia, ReferenciaObjeto::Chapa { movel: m, .. } if m == movel),
-            )
-            .cloned()
-            .collect();
+        self.filtrada(
+            |o| matches!(o.referencia, ReferenciaObjeto::Chapa { movel: m, .. } if m == movel),
+        )
+    }
+
+    /// A cena só com os objetos para os quais `manter` diz sim, com os ids **renumerados** (o
+    /// id é a posição na lista mais 1, como em toda cena). É a base de [`so_do_movel`] e da
+    /// prévia do gaveteiro (só as peças das gavetas).
+    ///
+    /// - A caixa de cada objeto fica como estava, e [`caixa`](Self::caixa) é a da união dos que
+    ///   ficam.
+    /// - As tabelas de aparências e de texturas seguem inteiras (as malhas citam índices delas).
+    /// - As medidas dos grupos ([`dimensoes_dos_grupos`](Self::dimensoes_dos_grupos)) ficam só com
+    ///   as dos grupos que sobraram.
+    ///
+    /// [`so_do_movel`]: Self::so_do_movel
+    pub fn filtrada(&self, manter: impl Fn(&ObjetoVista) -> bool) -> Self {
+        let mut objetos: Vec<ObjetoVista> =
+            self.objetos.iter().filter(|o| manter(o)).cloned().collect();
         for (i, o) in objetos.iter_mut().enumerate() {
             o.id = i as u32 + 1;
         }
@@ -656,6 +667,31 @@ impl CenaVista {
             aparencias: self.aparencias.clone(),
             texturas: self.texturas.clone(),
             dimensoes_dos_grupos,
+        }
+    }
+
+    /// A cena com todas as malhas levadas por `t` (uma transformação rígida: as caixas dos
+    /// objetos são refeitas). Serve para ver o móvel no **sistema dele** (a frente em −Y), seja
+    /// qual for o lugar e a rotação que ele tem na obra. As medidas dos grupos não mudam.
+    pub fn transformada(&self, t: &Transformacao) -> Self {
+        let mut nova = self.clone();
+        for o in &mut nova.objetos {
+            for p in &mut o.malha.posicoes {
+                *p = t.aplicar(*p);
+            }
+            o.caixa = o.malha.caixa();
+        }
+        nova
+    }
+
+    /// Move os objetos de id `ids` por `delta` (mm, no mundo da cena). Só a posição muda; a
+    /// caixa do objeto é refeita. Ids que não existem são ignorados.
+    pub fn deslocar_objetos(&mut self, ids: &[u32], delta: V3) {
+        for o in self.objetos.iter_mut().filter(|o| ids.contains(&o.id)) {
+            for p in &mut o.malha.posicoes {
+                *p = [p[0] + delta[0], p[1] + delta[1], p[2] + delta[2]];
+            }
+            o.caixa = o.malha.caixa();
         }
     }
 
@@ -2285,6 +2321,79 @@ f 9 11 10\nf 9 12 11\nf 13 14 15\nf 13 15 16\nf 9 10 14\nf 9 14 13\nf 12 15 11\n
         // [20, 30, 40] x 1,18 e x 0,72 (e não [200, 160, 110] x 1,18 / x 0,72).
         assert_eq!(*cor_clara, [24, 35, 47]);
         assert_eq!(*cor_escura, [14, 22, 29]);
+    }
+
+    /// Uma cena de três caixas (ids 1 a 3), a segunda e a terceira de grupos diferentes.
+    fn cena_de_tres_caixas() -> CenaVista {
+        let mut c = CenaVista::vazia();
+        for (i, grupo) in ["A", "B", "C"].into_iter().enumerate() {
+            let t = Transformacao::translacao(100.0 * i as f64, 0.0, 0.0);
+            let id = c.adicionar(
+                ReferenciaObjeto::Decoracao {
+                    malha: Id::de_uuid(modelo::Uuid::from_u128(i as u128 + 1)),
+                },
+                format!("caixa {i}"),
+                MalhaMundo::caixa_orientada(&t, 10.0, 10.0, 10.0, [1, 2, 3, 255]),
+            );
+            c.definir_papel(
+                id,
+                PapelIa {
+                    grupo: grupo.into(),
+                    tipo: TipoIa::Chapa,
+                },
+            );
+        }
+        c.dimensoes_dos_grupos.insert("A".into(), [1.0, 2.0, 3.0]);
+        c.dimensoes_dos_grupos.insert("C".into(), [4.0, 5.0, 6.0]);
+        c
+    }
+
+    #[test]
+    fn filtrada_renumera_os_ids_e_so_guarda_os_grupos_que_ficam() {
+        let c = cena_de_tres_caixas();
+        let f = c.filtrada(|o| o.id != 2);
+        assert_eq!(f.objetos.len(), 2);
+        assert_eq!(
+            f.objetos.iter().map(|o| o.id).collect::<Vec<_>>(),
+            vec![1, 2]
+        );
+        assert_eq!(f.objetos[1].nome, "caixa 2");
+        assert_eq!(f.objeto(2).unwrap().nome, "caixa 2");
+        assert_eq!(f.caixa().max[0], 210.0);
+        assert!(f.dimensoes_dos_grupos.contains_key("A"));
+        assert!(f.dimensoes_dos_grupos.contains_key("C"));
+        // A original não muda.
+        assert_eq!(c.objetos.len(), 3);
+        assert!(c.filtrada(|_| false).objetos.is_empty());
+    }
+
+    #[test]
+    fn transformada_leva_as_malhas_e_refaz_as_caixas() {
+        let c = cena_de_tres_caixas();
+        let t = Transformacao::translacao(5.0, -20.0, 7.0);
+        let n = c.transformada(&t);
+        assert_eq!(n.objetos[0].caixa.min, [5.0, -20.0, 7.0]);
+        assert_eq!(n.objetos[2].caixa.max, [215.0, -10.0, 17.0]);
+        // Ida e volta pela inversa devolve a cena.
+        let volta = n.transformada(&t.inversa());
+        for (a, b) in volta.objetos.iter().zip(&c.objetos) {
+            for (p, q) in a.malha.posicoes.iter().zip(&b.malha.posicoes) {
+                for k in 0..3 {
+                    assert!((p[k] - q[k]).abs() < 1e-9);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn deslocar_objetos_so_move_os_pedidos() {
+        let mut c = cena_de_tres_caixas();
+        c.deslocar_objetos(&[2, 99], [0.0, -30.0, 0.0]);
+        assert_eq!(c.objetos[0].caixa.min[1], 0.0);
+        assert_eq!(c.objetos[1].caixa.min[1], -30.0);
+        assert_eq!(c.objetos[1].caixa.max[1], -20.0);
+        assert_eq!(c.objetos[1].malha.posicoes[0][1], -30.0);
+        assert_eq!(c.objetos[2].caixa.min[1], 0.0);
     }
 
     #[test]

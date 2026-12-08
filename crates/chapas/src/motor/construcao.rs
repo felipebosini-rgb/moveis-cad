@@ -78,7 +78,7 @@ pub(crate) struct Construcao<'a> {
     pub ignorados: BTreeSet<Ignorado>,
 }
 
-fn espessura(
+pub(crate) fn espessura(
     c: &dyn Catalogo,
     campo: &'static str,
     id: Id<Material>,

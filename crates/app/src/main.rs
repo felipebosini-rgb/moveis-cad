@@ -25,6 +25,7 @@ mod configuracao_disco;
 mod edicao_movel_ui;
 mod exportacao_ui;
 mod formato;
+mod gaveteiro_ui;
 mod imagem_ui;
 mod importacao_ui;
 mod indireta_ui;
@@ -137,6 +138,8 @@ struct Estado {
     /// O painel "Propriedades do móvel" da bandeja direita.
     painel_movel: movel_ui::EstadoDoPainel,
     painel_peca: peca_ui::EstadoDaPeca,
+    /// O painel "Gaveteiro" (medidas de construção das gavetas e a prévia 3D).
+    gaveteiro: gaveteiro_ui::EstadoDoGaveteiro,
     /// O diálogo "Inserir móvel".
     insercao: inserir_ui::EstadoDeInsercao,
     /// A exportação de imagem (o dispositivo do Slint e a thread de exportação).
@@ -438,6 +441,7 @@ fn sincronizar(app: &Janela, e: &mut Estado) {
     edicao_movel_ui::espelhar(app, &mut e.projeto.sessao, &mut e.elevacao);
     movel_ui::espelhar(app, e);
     peca_ui::espelhar(app, e);
+    gaveteiro_ui::espelhar(app, e);
     arquivo_ui::espelhar(app, e);
 }
 
@@ -1078,6 +1082,7 @@ fn main() {
         ),
         painel_movel: movel_ui::EstadoDoPainel::default(),
         painel_peca: peca_ui::EstadoDaPeca::default(),
+        gaveteiro: gaveteiro_ui::EstadoDoGaveteiro::default(),
         insercao: inserir_ui::EstadoDeInsercao::default(),
         imagem: imagem_ui::EstadoDaImagem::default(),
         niveis: niveis_ui::EstadoDosNiveis::default(),
@@ -1147,6 +1152,7 @@ fn main() {
                     let mut e = estado.borrow_mut();
                     desenhar_quadro(&app, &mut e);
                     desenhar_previa(&app, &mut e);
+                    gaveteiro_ui::desenhar_previa(&app, &mut e);
                     desenhar_planta(&app, &mut e);
                     desenhar_prancha(&app, &mut e);
                     desenhar_elevacao(&app, &mut e);
@@ -1159,6 +1165,7 @@ fn main() {
                     e.elevacao.render = None;
                     e.prancha.render = None;
                     e.imagem.gpu = None;
+                    gaveteiro_ui::soltar_gpu(&mut e);
                 }
                 _ => {}
             })
@@ -1184,6 +1191,7 @@ fn main() {
     catalogo_ui::ligar(&ctx);
     movel_ui::ligar(&ctx);
     peca_ui::ligar(&ctx);
+    gaveteiro_ui::ligar(&ctx);
     inserir_ui::ligar(&ctx);
     imagem_ui::ligar(&ctx);
     ligar!(on_ponteiro, |app,
@@ -1321,6 +1329,11 @@ fn main() {
             ) {
                 // O clique muda a seleção (e o 3D acompanha); deslocar só refaz a elevação.
                 if tipo == 0 && botao == 0 {
+                    // O duplo clique numa gaveta abre o painel do gaveteiro.
+                    if let Some(g) = e.elevacao.gaveteiro_pedido() {
+                        let da_selecao = e.projeto.sessao.gaveteiro_da_selecao();
+                        e.gaveteiro.abrir(g, da_selecao);
+                    }
                     depois_da_edicao(&app, e);
                 } else {
                     // O mouse andando com uma ferramenta de inserir muda os campos (a medida
@@ -1734,7 +1747,9 @@ fn main() {
     // Só em compilações de teste (`debug_assertions`; fora do binário de release):
     // `AXIORDOS_TESTE_EDITAR_MOVEL=abrir|selecionar|sem_frentes` entra na edição do móvel (o
     // primeiro da obra com porta, ou insere o de partida), além disso escolhe uma chapa, além
-    // disso oculta as frentes (capturas sob Xvfb).
+    // disso oculta as frentes (capturas sob Xvfb). `gaveteiro`, `gaveteiro_ajustado`,
+    // `gaveteiro_sem_frentes` e `gaveteiro_peca` entram na edição do móvel com gaveteiro (ou inserem um balcão
+    // gaveteiro) e abrem o painel do gaveteiro.
     #[cfg(debug_assertions)]
     if let Ok(modo) = std::env::var("AXIORDOS_TESTE_EDITAR_MOVEL") {
         let mut e = estado.borrow_mut();
@@ -1812,27 +1827,43 @@ fn depois_da_planta(app: &Janela, e: &mut Estado) {
 /// entra na edição e, conforme `modo`, escolhe uma chapa e oculta as frentes.
 #[cfg(debug_assertions)]
 fn gancho_editar_movel(e: &mut Estado, modo: &str) {
+    // Os modos `gaveteiro*` procuram o móvel com gaveteiro (frente de gaveta) em vez do com porta.
+    let de_gaveteiro = modo.starts_with("gaveteiro");
+    let papel_procurado = |p: &modelo::Papel| {
+        if de_gaveteiro {
+            matches!(p, modelo::Papel::FrenteGaveta)
+        } else {
+            matches!(p, modelo::Papel::Porta)
+        }
+    };
     // O primeiro móvel da obra que tem porta (o de exemplo tem); sem nenhum, insere o de partida.
-    let com_porta = {
+    let com_peca = {
         let p = e.projeto.sessao.projeto();
         p.moveis().iter().map(|(id, _)| id).find(|m| {
             p.chapas_do_movel(*m)
-                .any(|(_, c)| matches!(c.papel, modelo::Papel::Porta))
+                .any(|(_, c)| papel_procurado(&c.papel))
         })
     };
-    if let Some(movel) = com_porta {
+    if let Some(movel) = com_peca {
         let chapa = e
             .projeto
             .sessao
             .projeto()
             .chapas_do_movel(movel)
-            .find(|(_, c)| matches!(c.papel, modelo::Papel::Porta))
+            .find(|(_, c)| papel_procurado(&c.papel))
             .map(|(id, _)| id);
         if let Some(chapa) = chapa {
             e.projeto.sessao.selecionar_chapa(movel, chapa);
         }
     } else {
         e.insercao.abrir(e.catalogo.catalogo());
+        if de_gaveteiro
+            && let Some(i) = editor::PontoDePartida::TODOS
+                .iter()
+                .position(|p| *p == editor::PontoDePartida::Gaveteiro)
+        {
+            e.insercao.escolher_partida(i);
+        }
         if let Ok(pedido) = e.insercao.pedido()
             && e.projeto
                 .sessao
@@ -1848,6 +1879,9 @@ fn gancho_editar_movel(e: &mut Estado, modo: &str) {
     if modo == "abrir" {
         // Primeiro tempo do Esc: limpa a chapa e continua na edição.
         e.projeto.sessao.tecla_esc();
+    }
+    if de_gaveteiro {
+        gancho_do_gaveteiro(e, modo);
     }
     if matches!(modo, "selecionar" | "sem_frentes")
         && let Some(edicao) = e.projeto.sessao.edicao_do_movel()
@@ -1878,6 +1912,53 @@ fn gancho_editar_movel(e: &mut Estado, modo: &str) {
         }
     }
     e.elevacao.suja = true;
+}
+
+/// Os modos do gancho que abrem o painel do gaveteiro (só `debug_assertions`):
+/// `gaveteiro` abre o painel do gaveteiro da frente de gaveta selecionada; `gaveteiro_ajustado`
+/// põe antes duas medidas sobrescritas (a marca laranja), `gaveteiro_sem_frentes` abre com a
+/// prévia sem as frentes, `gaveteiro_peca` deixa só a frente selecionada (painel da peça com o
+/// botão que abre o do gaveteiro; o painel do móvel, mais abaixo, tem o botão "Medidas…").
+#[cfg(debug_assertions)]
+fn gancho_do_gaveteiro(e: &mut Estado, modo: &str) {
+    // O móvel recém-inserido chega selecionado inteiro: escolhe a frente de uma gaveta.
+    if let Some(edicao) = e.projeto.sessao.edicao_do_movel() {
+        let movel = edicao.movel();
+        let chapa = e
+            .projeto
+            .sessao
+            .projeto()
+            .chapas_do_movel(movel)
+            .find(|(_, c)| matches!(c.papel, modelo::Papel::FrenteGaveta))
+            .map(|(id, _)| id);
+        if let Some(chapa) = chapa {
+            e.projeto.sessao.selecionar_chapa(movel, chapa);
+        }
+    }
+    let Some(g) = e.projeto.sessao.gaveteiro_da_selecao() else {
+        return;
+    };
+    if modo == "gaveteiro_ajustado" {
+        let _ = e.projeto.sessao.aplicar_campo_do_gaveteiro(
+            g,
+            editor::MedidaDoGaveteiro::RecuoFrontal,
+            "30",
+        );
+        let _ = e.projeto.sessao.aplicar_campo_do_gaveteiro(
+            g,
+            editor::MedidaDoGaveteiro::FolgaEntreFrentes,
+            "5",
+        );
+    }
+    // Só a frente de gaveta selecionada: o painel da peça com o botão "Medidas da gaveta…".
+    if modo == "gaveteiro_peca" {
+        return;
+    }
+    let da_selecao = e.projeto.sessao.gaveteiro_da_selecao();
+    e.gaveteiro.abrir(g, da_selecao);
+    if modo == "gaveteiro_sem_frentes" {
+        e.gaveteiro.alternar_frentes();
+    }
 }
 
 /// Abre a edição do móvel selecionado (botão, menu Móveis). Sem móvel selecionável nada muda.
@@ -1942,6 +2023,16 @@ fn tratar_tecla(
             }
         }
         return da_linha;
+    }
+    // O painel do gaveteiro aberto: o Esc o fecha e volta ao painel anterior (antes de o Esc
+    // sair da edição do móvel).
+    if texto == "\u{1b}"
+        && let Ok(mut e) = ctx.estado.try_borrow_mut()
+        && e.gaveteiro.esta_aberto()
+    {
+        e.gaveteiro.fechar();
+        redesenhar(&app, &mut e);
+        return true;
     }
     let linha = app.get_planta_linha_texto().to_string();
     let destino = {

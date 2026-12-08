@@ -203,6 +203,11 @@ impl Camera {
         self.distancia = nova;
     }
 
+    /// Gira para o azimute dado, em graus (passa de 360 volta), sem mexer na elevação.
+    pub fn definir_azimute(&mut self, graus: f64) {
+        self.azimute = normalizar_azimute(graus);
+    }
+
     /// Vai para uma vista pronta (mantém alvo, distância e projeção).
     pub fn definir_vista(&mut self, vista: VistaPronta) {
         let (az, el) = vista.angulos();

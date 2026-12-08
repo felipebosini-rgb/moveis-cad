@@ -6,8 +6,8 @@ use catalogo::CatalogoDaEmpresa;
 use chapas::geometria::caixa_envolvente;
 use editor::{ErroEdicao, PedidoDeInsercao, PontoDePartida, Sessao};
 use modelo::{
-    Ambiente, Fase, Id, ItemFerragem, LadoReferencia, Material, Medida, Movel, Parede, PontoPlanta,
-    Projeto, RegraFuracao, TipoMaterial,
+    Abertura, Ambiente, Fase, Id, ItemFerragem, LadoReferencia, Material, Medida, Movel, Parede,
+    PontoPlanta, Projeto, RegraFuracao, TipoAbertura, TipoMaterial,
 };
 
 const TOL: f64 = 1e-6;
@@ -59,6 +59,154 @@ fn sala_mista() -> Sessao {
         ((3000.0, 2500.0), (0.0, 2500.0), Esquerdo),
         ((0.0, 0.0), (0.0, 2500.0), Direito),
     ])
+}
+
+/// A `sala_mista` com uma abertura na parede de baixo (y = 0, a do fundo do balcão no canto da
+/// origem), feita por `abertura(parede)`.
+fn sala_com_abertura(abertura: impl Fn(Id<Parede>) -> Abertura) -> Sessao {
+    use LadoReferencia::{Direito, Esquerdo};
+    let paredes: [Trecho; 4] = [
+        ((0.0, 0.0), (3000.0, 0.0), Esquerdo),
+        ((3000.0, 0.0), (3000.0, 2500.0), Esquerdo),
+        ((3000.0, 2500.0), (0.0, 2500.0), Esquerdo),
+        ((0.0, 0.0), (0.0, 2500.0), Direito),
+    ];
+    let mut p = Projeto::novo("Encaixe");
+    p.transacao("Sala", |tx| {
+        let ambiente = tx.inserir(Ambiente {
+            codigo: 0,
+            nome: "Cozinha".into(),
+            pe_direito: 2700.0,
+            ordem: 0,
+            nivel: None,
+            etiquetas: vec![],
+        });
+        let mut de_baixo = None;
+        for (a, b, lado) in paredes {
+            let id = tx.inserir(Parede {
+                ambiente,
+                inicio: PontoPlanta::novo(a.0, a.1),
+                fim: PontoPlanta::novo(b.0, b.1),
+                espessura: 150.0,
+                altura: 2700.0,
+                lado_referencia: lado,
+                fase: Fase::Existente,
+                etiquetas: vec![],
+            });
+            if a == (0.0, 0.0) && b == (3000.0, 0.0) {
+                de_baixo = Some(id);
+            }
+        }
+        tx.inserir(abertura(de_baixo.expect("a parede de baixo")));
+        Ok(())
+    })
+    .unwrap();
+    Sessao::com_projeto(p)
+}
+
+/// O aviso do encaixe no canto da origem (o de baixo à esquerda, com a parede de baixo do fundo)
+/// que mencione `texto`, se houver.
+fn aviso_no_canto_da_origem(s: &Sessao, m: Id<Movel>, texto: &str) -> Option<String> {
+    let parede_de_baixo = s
+        .projeto()
+        .paredes()
+        .iter()
+        .find(|(_, p)| {
+            p.inicio == PontoPlanta::novo(0.0, 0.0) && p.fim == PontoPlanta::novo(3000.0, 0.0)
+        })
+        .map(|(id, _)| id)
+        .expect("a parede de baixo");
+    s.encaixes_no_canto(m)
+        .into_iter()
+        .find(|e| {
+            e.parede_do_fundo == parede_de_baixo && perto(e.ponto[0], 0.0) && perto(e.ponto[1], 0.0)
+        })
+        .expect("o canto da origem")
+        .avisos
+        .into_iter()
+        .find(|a| a.contains(texto))
+}
+
+/// Uma abertura da parede dada (`tipo`, de `posicao` por `largura`, com o peitoril e a altura).
+fn abertura_na(
+    parede: Id<Parede>,
+    tipo: TipoAbertura,
+    posicao: f64,
+    largura: f64,
+    peitoril: f64,
+    altura: f64,
+) -> Abertura {
+    Abertura {
+        parede,
+        tipo,
+        posicao,
+        largura,
+        altura,
+        peitoril,
+        sentido: None,
+        fase: Fase::Existente,
+        etiquetas: vec![],
+    }
+}
+
+#[test]
+fn trecho_que_cobre_a_porta_da_parede_em_que_encosta_avisa_no_encaixe() {
+    // A porta vai de 300 a 1100 mm; o balcão de 800 no canto da origem cobre essa faixa.
+    let mut s =
+        sala_com_abertura(|p| abertura_na(p, TipoAbertura::Porta, 300.0, 800.0, 0.0, 2100.0));
+    let m = s
+        .inserir_movel_de_partida(&pedido(PontoDePartida::Balcao), &catalogo())
+        .unwrap();
+    let aviso = aviso_no_canto_da_origem(&s, m, "cobre a porta").expect("o aviso da porta");
+    assert_eq!(
+        aviso,
+        "trecho A cobre a porta da parede de (0, 0) a (3000, 0), de 300 a 1100 mm do início"
+    );
+    // O aviso não impede o encaixe: o móvel vai para o canto.
+    let encaixe = encaixar_na_lista(&mut s, m, 0);
+    assert!(encaixe.is_ok(), "{encaixe:?}");
+}
+
+#[test]
+fn porta_que_o_trecho_nao_alcanca_ou_demolida_nao_avisa() {
+    // De 2000 a 2800: o canto da origem (0 a 800) não a alcança.
+    let mut longe =
+        sala_com_abertura(|p| abertura_na(p, TipoAbertura::Porta, 2000.0, 800.0, 0.0, 2100.0));
+    let m = longe
+        .inserir_movel_de_partida(&pedido(PontoDePartida::Balcao), &catalogo())
+        .unwrap();
+    assert_eq!(aviso_no_canto_da_origem(&longe, m, "cobre a porta"), None);
+    // A mesma porta, de 300 a 1100, mas demolida: some da obra e não conta.
+    let mut demolida = sala_com_abertura(|p| Abertura {
+        fase: Fase::Demolir,
+        ..abertura_na(p, TipoAbertura::Porta, 300.0, 800.0, 0.0, 2100.0)
+    });
+    let m = demolida
+        .inserir_movel_de_partida(&pedido(PontoDePartida::Balcao), &catalogo())
+        .unwrap();
+    assert_eq!(
+        aviso_no_canto_da_origem(&demolida, m, "cobre a porta"),
+        None
+    );
+}
+
+#[test]
+fn janela_com_peitoril_abaixo_do_topo_do_movel_avisa_e_acima_nao() {
+    // O balcão tem 720 de altura. Peitoril de 600: a janela começa dentro da altura do móvel.
+    let mut baixa =
+        sala_com_abertura(|p| abertura_na(p, TipoAbertura::Janela, 100.0, 600.0, 600.0, 900.0));
+    let m = baixa
+        .inserir_movel_de_partida(&pedido(PontoDePartida::Balcao), &catalogo())
+        .unwrap();
+    let aviso = aviso_no_canto_da_origem(&baixa, m, "cobre a janela").expect("o aviso da janela");
+    assert!(aviso.contains("peitoril de 600 mm"), "{aviso}");
+    // Peitoril de 1000, acima do topo: não avisa.
+    let mut alta =
+        sala_com_abertura(|p| abertura_na(p, TipoAbertura::Janela, 100.0, 600.0, 1000.0, 900.0));
+    let m = alta
+        .inserir_movel_de_partida(&pedido(PontoDePartida::Balcao), &catalogo())
+        .unwrap();
+    assert_eq!(aviso_no_canto_da_origem(&alta, m, "cobre a janela"), None);
 }
 
 /// A mesma sala com os eixos no meio da espessura (`Centro`), 75 mm para fora da face de dentro.
@@ -587,36 +735,79 @@ fn encaixe_com_paredes_de_outro_ambiente_nao_grava_o_encosto() {
 #[test]
 fn larguras_que_nao_cabem_as_partes_cegas_recusam_antes_de_inserir() {
     // Balcão em L: o trecho A passa e tem a parte cega de 560 mm (a profundidade) do lado do
-    // canto, com uma divisória (18) e as laterais (2 × 18): precisa passar de 614 mm.
+    // canto, com uma divisória (18) e as laterais (2 × 18): são 614 mm, mais 40 mm de vão da
+    // porta. Precisa passar de 654 mm, e 654 em si já é recusado.
     let c = catalogo();
     let mut s = sala_mista();
     let antes = s.projeto().clone();
     let mut pouco = pedido(PontoDePartida::BalcaoEmL);
-    pouco.larguras[0] = Some(Medida::de_decimos(5000));
+    pouco.larguras[0] = Some(Medida::de_decimos(6540));
     match s.inserir_movel_de_partida(&pouco, &c) {
         Err(ErroEdicao::Canto(frase)) => assert_eq!(
             frase,
-            "a largura A precisa passar de 614 mm para caber o canto"
+            "a largura A precisa passar de 654 mm para caber o canto"
         ),
         outro => panic!("devia recusar: {outro:?}"),
     }
     assert_eq!(*s.projeto(), antes, "a recusa não muda o projeto");
     // O U: a asa B passa nos dois cantos, com duas partes cegas de 600 mm (profundidade) e as
-    // divisórias e laterais: precisa passar de 1272 mm.
+    // divisórias e laterais (1272 mm), mais o vão da porta: precisa passar de 1312 mm.
     let mut u = pedido(PontoDePartida::RoupeiroEmU);
-    u.larguras[1] = Some(Medida::de_decimos(12000));
+    u.larguras[1] = Some(Medida::de_decimos(13120));
     match s.inserir_movel_de_partida(&u, &c) {
         Err(ErroEdicao::Canto(frase)) => assert_eq!(
             frase,
-            "a largura B precisa passar de 1272 mm para caber o canto"
+            "a largura B precisa passar de 1312 mm para caber o canto"
         ),
         outro => panic!("devia recusar: {outro:?}"),
     }
     assert_eq!(*s.projeto(), antes);
-    // Um pouco acima do mínimo, cabe.
-    let mut cabe = pedido(PontoDePartida::BalcaoEmL);
-    cabe.larguras[0] = Some(Medida::de_decimos(6200));
-    assert!(s.inserir_movel_de_partida(&cabe, &c).is_ok());
+    // O trecho que para (o B do L) precisa passar de 120 mm: a porta e as ferragens.
+    let mut para = pedido(PontoDePartida::BalcaoEmL);
+    para.larguras[1] = Some(Medida::de_decimos(1190));
+    match s.inserir_movel_de_partida(&para, &c) {
+        Err(ErroEdicao::Canto(frase)) => assert_eq!(
+            frase,
+            "a largura B precisa passar de 120 mm para caber a porta e as ferragens"
+        ),
+        outro => panic!("devia recusar: {outro:?}"),
+    }
+    assert_eq!(*s.projeto(), antes);
+}
+
+/// Gera o móvel com a largura `largura` no trecho `trecho` e devolve as pendências do motor e os
+/// achados de Erro da verificação (ReceitaNaoGerada e os que ela cobre).
+fn gerar_com_largura(partida: PontoDePartida, trecho: usize, largura: Medida) -> (usize, usize) {
+    let c = catalogo();
+    let mut s = sala_mista();
+    let mut p = pedido(partida);
+    p.larguras[trecho] = Some(largura);
+    let (m, r) = s.inserir_movel_com_medidas(&p, &c, [None; 2]).unwrap();
+    let erros = chapas::verificar_moveis(s.projeto(), &[m])
+        .iter()
+        .filter(|a| a.nivel == chapas::verificacao::Nivel::Erro)
+        .count();
+    (r.pendencias().len(), erros)
+}
+
+/// O primeiro valor aceito logo acima de cada limite (M5) gera sem pendência e sem Erro. Vale
+/// para o trecho que passa (A do L, B do U) e para o que para (B do L, A do U).
+#[test]
+fn logo_acima_do_minimo_do_canto_gera_sem_pendencia_e_sem_erro() {
+    let casos = [
+        (PontoDePartida::BalcaoEmL, 0, 6541),
+        (PontoDePartida::RoupeiroEmU, 1, 13121),
+        (PontoDePartida::BalcaoEmL, 1, 1201),
+        (PontoDePartida::RoupeiroEmU, 0, 1201),
+    ];
+    for (partida, trecho, decimos) in casos {
+        let (pendencias, erros) = gerar_com_largura(partida, trecho, Medida::de_decimos(decimos));
+        assert_eq!(
+            (pendencias, erros),
+            (0, 0),
+            "{partida:?}, trecho {trecho}, {decimos} décimos de mm"
+        );
+    }
 }
 
 #[test]

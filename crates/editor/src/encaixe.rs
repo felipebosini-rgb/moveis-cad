@@ -19,7 +19,7 @@
 //! para dentro de `F`, e X completa o sistema destro (X × Y = Z). O lado que encosta na outra
 //! parede (`S`, "do lado") é `xmin` quando `u` de `F` é `+X` do móvel; senão `xmax`.
 
-use modelo::{Id, Lado, LadoReferencia, Parede, Transformacao};
+use modelo::{Abertura, Id, Lado, LadoReferencia, Parede, TipoAbertura, Transformacao};
 
 /// Distância, em mm, até a qual duas pontas de eixo são o mesmo ponto.
 pub const TOLERANCIA_DE_PONTA_MM: f64 = 1.0;
@@ -43,6 +43,9 @@ pub struct CaixaDoMovel {
     /// Num L, a virada do canto: `Esquerda` só encosta em `xmin`, `Direita` só em `xmax`. Reto e
     /// U: `None` (encostam nos dois lados).
     pub virada_do_l: Option<Lado>,
+    /// `(zmin, zmax)` da união das chapas, no sistema do móvel, em mm (a base e o topo). Com a
+    /// altura da posição, dá a faixa de altura que o móvel ocupa (para as aberturas).
+    pub z: (f64, f64),
 }
 
 /// Um trecho no sistema do móvel: a letra (`"A"`), a faixa das chapas dele em X e em Y, e se ele
@@ -85,7 +88,7 @@ pub struct Encaixe {
     /// de onde o móvel está, então "Próximo canto" percorre a lista inteira sempre na mesma ordem.
     pub ordem: usize,
     /// Avisos que não impedem o encaixe (trecho mais comprido que a parede em que encosta, asa que
-    /// não encosta na parede oposta).
+    /// não encosta na parede oposta, trecho que cobre uma porta ou uma janela da parede).
     pub avisos: Vec<String>,
 }
 
@@ -245,6 +248,18 @@ pub fn encaixes_no_canto(
     caixa: &CaixaDoMovel,
     posicao_atual: &Transformacao,
 ) -> Vec<Encaixe> {
+    encaixes_no_canto_com_aberturas(paredes, &[], caixa, posicao_atual)
+}
+
+/// Como [`encaixes_no_canto`], com as aberturas (portas e janelas) das paredes: um trecho que cobre
+/// uma porta, ou uma janela com o peitoril abaixo do topo do móvel, na parede em que encosta, gera
+/// um aviso no encaixe (sem impedi-lo).
+pub fn encaixes_no_canto_com_aberturas(
+    paredes: &[(Id<Parede>, &Parede)],
+    aberturas: &[&Abertura],
+    caixa: &CaixaDoMovel,
+    posicao_atual: &Transformacao,
+) -> Vec<Encaixe> {
     let eixos: Vec<Option<Eixo>> = paredes.iter().map(|(_, p)| eixo(p)).collect();
     let meio = posicao_atual.aplicar([
         (caixa.x.0 + caixa.x.1) / 2.0,
@@ -293,7 +308,13 @@ pub fn encaixes_no_canto(
                 rotacao: [[xw[0], yw[0], 0.0], [xw[1], yw[1], 0.0], [0.0, 0.0, 1.0]],
             };
             let distancia_ao_centro = distancia(centro, canto.ponto);
-            let avisos = avisos_do_encaixe(paredes, &eixos, &cantos, caixa, canto, fundo, lado);
+            let vizinhanca = Vizinhanca {
+                paredes,
+                eixos: &eixos,
+                cantos: &cantos,
+                aberturas,
+            };
+            let avisos = avisos_do_encaixe(&vizinhanca, caixa, canto, fundo, lado, &posicao);
             saida.push((
                 (
                     (distancia_ao_centro * 1e6).round() as i64,
@@ -319,54 +340,48 @@ pub fn encaixes_no_canto(
     saida.into_iter().map(|(_, e)| e).collect()
 }
 
-/// Os avisos de um encaixe (sem impedi-lo): um trecho mais comprido que a parede em que encosta e,
-/// no U, a asa do outro lado que não encosta na parede oposta (sobra ou falta, em mm).
-/// Os avisos de um encaixe. Cada trecho é conferido contra a parede em que ele **encosta**, pelo
-/// comprimento a partir do canto até a ponta dele, contra o comprimento útil da parede (até o
-/// outro canto dela, faces de dentro):
+/// O que o encaixe enxerga do ambiente: as paredes com os eixos e os cantos já achados, e as
+/// aberturas (portas e janelas) das paredes.
+struct Vizinhanca<'a> {
+    paredes: &'a [(Id<Parede>, &'a Parede)],
+    eixos: &'a [Option<Eixo>],
+    cantos: &'a [CantoDeParede],
+    aberturas: &'a [&'a Abertura],
+}
+
+/// Os avisos de um encaixe (sem impedi-lo). Cada trecho é conferido contra a parede em que ele
+/// **encosta**, pelo comprimento a partir do canto até a ponta dele, contra o comprimento útil da
+/// parede (até o outro canto dela, faces de dentro):
 ///
 /// - o trecho que passa corre ao longo da parede do fundo (medido em X);
 /// - o que para encosta na parede do lado (medido em Y, a partir do canto);
 /// - no U, a asa do outro lado não encosta no canto: confere-se contra a parede oposta, e a folga
 ///   entre ela e a asa também sai como aviso.
+///
+/// Por último, o trecho que cobre uma porta, ou uma janela com o peitoril abaixo do topo do móvel,
+/// na parede em que encosta (ver [`avisos_das_aberturas`]).
 fn avisos_do_encaixe(
-    paredes: &[(Id<Parede>, &Parede)],
-    eixos: &[Option<Eixo>],
-    cantos: &[CantoDeParede],
+    v: &Vizinhanca<'_>,
     caixa: &CaixaDoMovel,
     canto: &CantoDeParede,
     fundo: usize,
     lado: LadoDoMovel,
+    posicao: &Transformacao,
 ) -> Vec<String> {
     let mut avisos = Vec::new();
-    let do_fundo = &canto.lados[fundo];
-    let do_lado = &canto.lados[1 - fundo];
     let oposta = if caixa.trechos.len() == 3 {
-        asa_da_oposta(paredes, eixos, caixa, canto, fundo)
+        asa_da_oposta(v.paredes, v.eixos, caixa, canto, fundo)
     } else {
         None
     };
-    for t in &caixa.trechos {
-        let (comprimento, parede) = if !t.para_no_canto {
-            let ponta = match lado {
-                LadoDoMovel::XMin => t.x.1 - caixa.x.0,
-                LadoDoMovel::XMax => caixa.x.1 - t.x.0,
-            };
-            (ponta, Some(do_fundo.parede))
-        } else if toca_a_parede_do_lado(t, caixa, lado) {
-            (caixa.y.1 - t.y.0, Some(do_lado.parede))
-        } else {
-            (caixa.y.1 - t.y.0, oposta.map(|(_, parede)| parede))
-        };
-        let Some(parede) = parede else {
-            continue;
-        };
-        let util = comprimento_util(parede, paredes, eixos, cantos);
-        if comprimento > util + TOLERANCIA_DE_AVISO_MM {
+    let encostes = encostes_do_encaixe(caixa, lado, canto, fundo, oposta);
+    for (t, comprimento, parede) in &encostes {
+        let util = comprimento_util(*parede, v.paredes, v.eixos, v.cantos);
+        if *comprimento > util + TOLERANCIA_DE_AVISO_MM {
             avisos.push(format!(
                 "trecho {} ({} mm) é mais comprido que a parede em que encosta ({} mm)",
                 t.letra,
-                arredondado(comprimento),
+                arredondado(*comprimento),
                 arredondado(util)
             ));
         }
@@ -381,7 +396,117 @@ fn avisos_do_encaixe(
             avisos.push(format!("a outra asa não encosta na parede oposta: {frase}"));
         }
     }
+    avisos.extend(avisos_das_aberturas(v, caixa, &encostes, posicao));
     avisos
+}
+
+/// Cada trecho com a parede em que ele encosta e o comprimento dele contra ela. O trecho que passa
+/// encosta na parede do fundo; o que para, na do lado se chega a ela, senão na oposta (a asa do U).
+fn encostes_do_encaixe<'c>(
+    caixa: &'c CaixaDoMovel,
+    lado: LadoDoMovel,
+    canto: &CantoDeParede,
+    fundo: usize,
+    oposta: Option<(f64, Id<Parede>)>,
+) -> Vec<(&'c TrechoDoMovel, f64, Id<Parede>)> {
+    let do_fundo = &canto.lados[fundo];
+    let do_lado = &canto.lados[1 - fundo];
+    let mut saida = Vec::new();
+    for t in &caixa.trechos {
+        let (comprimento, parede) = if !t.para_no_canto {
+            let ponta = match lado {
+                LadoDoMovel::XMin => t.x.1 - caixa.x.0,
+                LadoDoMovel::XMax => caixa.x.1 - t.x.0,
+            };
+            (ponta, Some(do_fundo.parede))
+        } else if toca_a_parede_do_lado(t, caixa, lado) {
+            (caixa.y.1 - t.y.0, Some(do_lado.parede))
+        } else {
+            (caixa.y.1 - t.y.0, oposta.map(|(_, parede)| parede))
+        };
+        if let Some(parede) = parede {
+            saida.push((t, comprimento, parede));
+        }
+    }
+    saida
+}
+
+/// Os avisos das aberturas: um trecho que cobre uma porta, ou uma janela com o peitoril abaixo do
+/// topo do móvel, na parede em que ele encosta. Cobre quando a faixa do trecho na parede (ao longo
+/// do eixo) e a da abertura se cruzam, e a altura do móvel e a da abertura também. Vão sem folha
+/// não entra. Só avisa; o encaixe não é impedido.
+fn avisos_das_aberturas(
+    v: &Vizinhanca<'_>,
+    caixa: &CaixaDoMovel,
+    encostes: &[(&TrechoDoMovel, f64, Id<Parede>)],
+    posicao: &Transformacao,
+) -> Vec<String> {
+    let base = posicao.translacao[2] + caixa.z.0;
+    let topo = posicao.translacao[2] + caixa.z.1;
+    let mut avisos = Vec::new();
+    for (t, _, parede) in encostes {
+        let Some(indice) = v.paredes.iter().position(|(id, _)| id == parede) else {
+            continue;
+        };
+        let Some(e) = v.eixos[indice].as_ref() else {
+            continue;
+        };
+        let (lo, hi) = faixa_do_trecho_na_parede(t, posicao, e);
+        for ab in v.aberturas.iter().filter(|a| a.parede == *parede) {
+            if ab.tipo == TipoAbertura::Vao {
+                continue;
+            }
+            let (a0, a1) = (ab.posicao, ab.posicao + ab.largura);
+            let cruza_em_x = hi.min(a1) - lo.max(a0) > TOLERANCIA_DE_AVISO_MM;
+            let cruza_em_z =
+                topo.min(ab.peitoril + ab.altura) - base.max(ab.peitoril) > TOLERANCIA_DE_AVISO_MM;
+            if !(cruza_em_x && cruza_em_z) {
+                continue;
+            }
+            let onde = format!(
+                "da parede de {} a {}",
+                ponto_em_mm(e.inicio),
+                ponto_em_mm(e.fim)
+            );
+            avisos.push(match ab.tipo {
+                TipoAbertura::Janela => format!(
+                    "trecho {} cobre a janela {onde}, com peitoril de {} mm, abaixo do topo do \
+                     móvel ({} mm)",
+                    t.letra,
+                    arredondado(ab.peitoril),
+                    arredondado(topo)
+                ),
+                _ => format!(
+                    "trecho {} cobre a porta {onde}, de {} a {} mm do início",
+                    t.letra,
+                    arredondado(a0),
+                    arredondado(a1)
+                ),
+            });
+        }
+    }
+    avisos
+}
+
+/// A faixa, ao longo do eixo da parede, que as chapas do trecho ocupam no mundo (os cantos da
+/// caixa do trecho, levados pela posição do móvel).
+fn faixa_do_trecho_na_parede(t: &TrechoDoMovel, posicao: &Transformacao, e: &Eixo) -> (f64, f64) {
+    let mut lo = f64::INFINITY;
+    let mut hi = f64::NEG_INFINITY;
+    for x in [t.x.0, t.x.1] {
+        for y in [t.y.0, t.y.1] {
+            let w = posicao.aplicar([x, y, 0.0]);
+            let s = produto([w[0] - e.inicio[0], w[1] - e.inicio[1]], e.d);
+            lo = lo.min(s);
+            hi = hi.max(s);
+        }
+    }
+    (lo, hi)
+}
+
+/// Um ponto em mm, arredondado, como `(x, y)`.
+fn ponto_em_mm(p: P) -> String {
+    format!("({}, {})", arredondado(p[0]), arredondado(p[1]))
 }
 
 /// Se o trecho chega ao lado do móvel que encosta na parede do lado (o `xmin` ou o `xmax` do
@@ -532,6 +657,7 @@ mod testes {
             y,
             trechos: vec![trecho("A", x, y, false)],
             virada_do_l: None,
+            z: (0.0, 720.0),
         }
     }
 
@@ -825,5 +951,112 @@ mod testes {
             .collect();
         assert_eq!(ordens_a, ordens_b);
         assert_eq!(a.iter().map(|e| e.ordem).collect::<Vec<_>>(), vec![0, 1]);
+    }
+
+    /// Uma abertura da parede dada, com o peitoril e a altura (portas: peitoril zero).
+    fn abertura(
+        parede: Id<Parede>,
+        tipo: TipoAbertura,
+        posicao: f64,
+        largura: f64,
+        peitoril: f64,
+        altura: f64,
+    ) -> Abertura {
+        Abertura {
+            parede,
+            tipo,
+            posicao,
+            largura,
+            altura,
+            peitoril,
+            sentido: None,
+            fase: modelo::Fase::Existente,
+            etiquetas: vec![],
+        }
+    }
+
+    /// Um balcão de um trecho (800 × 560, 720 de altura) no canto de baixo à esquerda: o trecho
+    /// encosta na parede de baixo (y = 0, do fundo) e na da esquerda (x = 0, do lado). Devolve o
+    /// encaixe em que a parede de baixo é a do fundo.
+    fn balcao_no_canto_de_baixo(v: &[(Id<Parede>, Parede)], aberturas: &[&Abertura]) -> Encaixe {
+        let p = refs(v);
+        let mut c = caixa((0.0, 800.0), (0.0, 560.0));
+        c.trechos = vec![trecho("A", (0.0, 800.0), (0.0, 560.0), false)];
+        let e = encaixes_no_canto_com_aberturas(&p, aberturas, &c, &Transformacao::identidade());
+        e.into_iter()
+            .find(|x| x.parede_do_fundo == p[0].0)
+            .expect("o canto de baixo à esquerda")
+    }
+
+    /// As duas paredes do canto de baixo à esquerda (a de baixo, do fundo, e a da esquerda).
+    fn paredes_do_canto() -> [(Id<Parede>, Parede); 2] {
+        [
+            parede((0.0, 0.0), (3000.0, 0.0), LadoReferencia::Esquerdo),
+            parede((0.0, 0.0), (0.0, 2500.0), LadoReferencia::Direito),
+        ]
+    }
+
+    #[test]
+    fn trecho_que_cobre_a_porta_da_parede_do_fundo_avisa() {
+        let v = paredes_do_canto();
+        // A porta vai de 300 a 1100 mm do início da parede de baixo: o balcão (0 a 800) cobre.
+        let porta = abertura(v[0].0, TipoAbertura::Porta, 300.0, 800.0, 0.0, 2100.0);
+        let e = balcao_no_canto_de_baixo(&v, &[&porta]);
+        let aviso = e
+            .avisos
+            .iter()
+            .find(|a| a.contains("cobre a porta"))
+            .unwrap_or_else(|| panic!("{:?}", e.avisos));
+        assert_eq!(
+            aviso,
+            "trecho A cobre a porta da parede de (0, 0) a (3000, 0), de 300 a 1100 mm do início"
+        );
+    }
+
+    #[test]
+    fn porta_fora_do_trecho_ou_em_parede_que_nao_encosta_nao_avisa() {
+        let v = paredes_do_canto();
+        // De 1500 a 2300: longe do balcão (0 a 800), que fica no canto.
+        let longe = abertura(v[0].0, TipoAbertura::Porta, 1500.0, 800.0, 0.0, 2100.0);
+        assert!(
+            balcao_no_canto_de_baixo(&v, &[&longe]).avisos.is_empty(),
+            "a porta longe não cobre"
+        );
+        // Na parede da esquerda, que é a do lado: o trecho que passa não encosta nela.
+        let do_lado = abertura(v[1].0, TipoAbertura::Porta, 0.0, 800.0, 0.0, 2100.0);
+        assert!(
+            balcao_no_canto_de_baixo(&v, &[&do_lado]).avisos.is_empty(),
+            "a porta da parede que não é a do fundo não entra"
+        );
+        // Vão sem folha não é porta nem janela.
+        let vao = abertura(v[0].0, TipoAbertura::Vao, 300.0, 800.0, 0.0, 2100.0);
+        assert!(balcao_no_canto_de_baixo(&v, &[&vao]).avisos.is_empty());
+    }
+
+    #[test]
+    fn janela_com_peitoril_abaixo_do_topo_do_movel_avisa() {
+        let v = paredes_do_canto();
+        // Peitoril de 600 com o topo do balcão a 720: a janela começa dentro da altura do móvel.
+        let janela = abertura(v[0].0, TipoAbertura::Janela, 100.0, 600.0, 600.0, 900.0);
+        let e = balcao_no_canto_de_baixo(&v, &[&janela]);
+        let aviso = e
+            .avisos
+            .iter()
+            .find(|a| a.contains("cobre a janela"))
+            .unwrap_or_else(|| panic!("{:?}", e.avisos));
+        assert_eq!(
+            aviso,
+            "trecho A cobre a janela da parede de (0, 0) a (3000, 0), com peitoril de 600 mm, \
+             abaixo do topo do móvel (720 mm)"
+        );
+    }
+
+    #[test]
+    fn janela_com_peitoril_acima_do_topo_do_movel_nao_avisa() {
+        let v = paredes_do_canto();
+        // Peitoril de 1000, acima do topo do balcão (720): a janela fica livre.
+        let janela = abertura(v[0].0, TipoAbertura::Janela, 100.0, 600.0, 1000.0, 900.0);
+        let e = balcao_no_canto_de_baixo(&v, &[&janela]);
+        assert!(e.avisos.is_empty(), "{:?}", e.avisos);
     }
 }

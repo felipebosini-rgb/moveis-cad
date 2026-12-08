@@ -15,7 +15,6 @@ use vista3d::{
     CameraVista, CenaVista, ImagemCor, ModoVista, OpcoesDesenho, ReferenciaObjeto, Renderizador, V3,
 };
 
-use crate::gaveteiro_ui::camera_da_previa;
 use crate::movel_ui::testes::{catalogo, pedido};
 use crate::planta_teste::dispositivo_ou_aviso;
 
@@ -78,6 +77,27 @@ fn movel_no_canto(partida: PontoDePartida) -> (Sessao, Id<Movel>, [f64; 2]) {
     (s, m, encaixe.ponto)
 }
 
+/// Um móvel de partida encaixado no canto de cima à esquerda, com o fundo na parede de cima (y =
+/// 2500): a abertura do móvel fica para −y, para a sala. É o encaixe de cima de menor `x`.
+fn movel_no_canto_de_cima(partida: PontoDePartida) -> (Sessao, Id<Movel>) {
+    let mut s = sala();
+    let c = catalogo();
+    let p = PedidoDeInsercao {
+        partida,
+        ..pedido()
+    };
+    let m = s.inserir_movel_de_partida(&p, &c).expect("inserir o móvel");
+    let escolhido = s
+        .encaixes_no_canto(m)
+        .into_iter()
+        .filter(|e| (e.ponto[1] - 2500.0).abs() < 1e-6)
+        .min_by(|a, b| a.ponto[0].total_cmp(&b.ponto[0]))
+        .expect("a sala tem canto na parede de cima");
+    s.encaixar_no_canto(m, escolhido.parede_do_fundo, escolhido.parede_do_lado)
+        .expect("encaixar no canto");
+    (s, m)
+}
+
 /// O centro, no mundo, da chapa da régua do canto do móvel (`Papel::Regua`): a caixa dela na cena.
 fn centro_da_regua(cena: &CenaVista, s: &Sessao, m: Id<Movel>) -> V3 {
     let (regua, _) = s
@@ -104,6 +124,23 @@ fn camera_da_regua(alvo: V3) -> CameraVista {
         cima: [0.0, 0.0, 1.0],
         projecao: Projecao::Perspectiva {
             campo_de_visao: 40.0,
+        },
+        perto: 10.0,
+        longe: 100_000.0,
+    }
+}
+
+/// Perspectiva de frente para a abertura do móvel (para −y), a 2,5 vezes a largura dele, 25° acima
+/// do alvo e com campo de visão de 45°. De fora da abertura, as frentes das asas (que olham para
+/// dentro do U, em X) saem de perfil; só a do meio aparece de frente.
+fn camera_de_frente_para_a_abertura(alvo: V3, largura: f64) -> CameraVista {
+    let d = 2.5 * largura;
+    CameraVista {
+        olho: [alvo[0], alvo[1] - d, alvo[2] + d * 25f64.to_radians().tan()],
+        alvo,
+        cima: [0.0, 0.0, 1.0],
+        projecao: Projecao::Perspectiva {
+            campo_de_visao: 45.0,
         },
         perto: 10.0,
         longe: 100_000.0,
@@ -159,12 +196,15 @@ fn com_gpu_capturas_da_tela_do_canto() {
     let pasta = PathBuf::from(pasta);
     std::fs::create_dir_all(&pasta).expect("criar a pasta das capturas");
     let tamanho = (1200, 800);
-    let aspecto = f64::from(tamanho.0) / f64::from(tamanho.1);
 
-    // 02: o roupeiro em U no canto de cima à esquerda, pela frente (a câmera da prévia é +x, −y, +z).
-    let (mut s, _, _) = movel_no_canto(PontoDePartida::RoupeiroEmU);
+    // 02: o roupeiro em U com o fundo na parede de cima e a abertura para −y, visto de frente para
+    // a abertura. A frente do meio (B) aparece de frente; as frentes das asas (A e C) olham uma
+    // para a outra e saem de perfil daqui (ver a revisão, §Imagens).
+    let (mut s, _) = movel_no_canto_de_cima(PontoDePartida::RoupeiroEmU);
     let cena = s.cena();
-    let camera = camera_da_previa(&cena, aspecto);
+    let caixa = cena.caixa();
+    let largura = caixa.max[0] - caixa.min[0];
+    let camera = camera_de_frente_para_a_abertura(caixa.centro(), largura);
     let img = vista_3d(&mut s, &device, &queue, &camera, tamanho);
     gravar(&img, &pasta, "02-roupeiro-em-u.png");
 

@@ -1791,9 +1791,9 @@ fn main() {
 }
 
 /// Só em compilações de teste: `gancho_canto(e, "l")` põe um balcão em L e `"u"` um roupeiro em U
-/// no canto de cima à esquerda da obra: o encaixe de menor `x − y` (as normais para dentro são +x
-/// e −y, então a frente do móvel vira para a câmera da vista 3D). Fica encaixado e selecionado (o
-/// painel dele abre à direita).
+/// no canto de cima à direita da obra (NE, o de maior `x + y`), e a câmera da vista 3D gira para o
+/// azimute 315 (olho em −x, −y), para ver as duas frentes do móvel. Fica encaixado e selecionado
+/// (o painel dele abre à direita). O canto NE é o que não tem a porta da cozinha na frente.
 #[cfg(debug_assertions)]
 fn gancho_canto(e: &mut Estado, modo: &str) {
     let partida = match modo {
@@ -1825,13 +1825,15 @@ fn gancho_canto(e: &mut Estado, modo: &str) {
         .sessao
         .encaixes_no_canto(movel)
         .into_iter()
-        .min_by(|a, b| (a.ponto[0] - a.ponto[1]).total_cmp(&(b.ponto[0] - b.ponto[1])));
+        .max_by(|a, b| (a.ponto[0] + a.ponto[1]).total_cmp(&(b.ponto[0] + b.ponto[1])));
     if let Some(c) = canto {
         let _ = e
             .projeto
             .sessao
             .encaixar_no_canto(movel, c.parede_do_fundo, c.parede_do_lado);
     }
+    // Olho em −x, −y: as frentes (que olham para −y e −x neste canto) viram para a câmera.
+    e.projeto.sessao.definir_azimute_da_camera(315.0);
     let porta = e
         .projeto
         .sessao

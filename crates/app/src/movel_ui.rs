@@ -328,6 +328,16 @@ pub fn montar(sessao: &Sessao, catalogo: &CatalogoDaEmpresa, movel: Id<Movel>) -
         // ele já está (o último volta ao primeiro), e o primeiro quando ele não está em nenhum.
         let mut em_ordem: Vec<&Encaixe> = encaixes.iter().collect();
         em_ordem.sort_by_key(|e| e.ordem);
+        // Dois encaixes podem dar a mesma posição (móvel do tamanho do nicho: o canto esquerdo e o
+        // direito da mesma parede do fundo). Fica o de menor ordem, que é o primeiro da lista, para
+        // o "Próximo" não parar no repetido.
+        let mut vistas: Vec<&Encaixe> = Vec::new();
+        for e in em_ordem {
+            if !vistas.iter().any(|v| mesma_posicao(&v.posicao, &e.posicao)) {
+                vistas.push(e);
+            }
+        }
+        let em_ordem = vistas;
         let proximo = atual
             .and_then(|a| em_ordem.iter().position(|e| mesma_posicao(&e.posicao, &a)))
             .map_or(0, |k| (k + 1) % em_ordem.len().max(1));
@@ -3006,6 +3016,102 @@ pub(crate) mod testes {
                 );
             }
         }
+    }
+
+    /// No nicho exato (o móvel tem a largura do vão entre as duas paredes laterais), o canto
+    /// esquerdo e o direito dão a mesma posição. O "Próximo" tem de visitar todas as posições
+    /// distintas e dar a volta (B1 da segunda revisão).
+    #[test]
+    fn proximo_no_nicho_exato_visita_todas_as_posicoes_e_da_a_volta() {
+        for (partida, largura) in [
+            (PontoDePartida::RoupeiroEmU, 1800.0),
+            (PontoDePartida::Balcao, 800.0),
+        ] {
+            let mut s = nicho(largura);
+            let c = catalogo();
+            let m = s.inserir_movel_de_partida(&pedido_de(partida), &c).unwrap();
+            let tocar = |s: &mut Sessao, texto: &str| {
+                let p = montar(s, &c, m).unwrap();
+                let acao = p.acoes[botao(&p, "POSIÇÃO", "Canto de parede", texto).acao].clone();
+                let pendencias = executar(s, &c, m, &acao).unwrap();
+                assert!(pendencias.is_empty(), "{partida:?}: {pendencias:?}");
+            };
+            tocar(&mut s, "Encaixar no canto");
+            let n = s.encaixes_no_canto(m).len();
+            let mut distintas: Vec<Transformacao> = Vec::new();
+            for e in s.encaixes_no_canto(m) {
+                if !distintas.iter().any(|d| mesma_posicao(d, &e.posicao)) {
+                    distintas.push(e.posicao);
+                }
+            }
+            let d = distintas.len();
+            assert!(d >= 2 && d < n, "{partida:?}: {n} encaixes, {d} posições");
+            let mut visitados = Vec::new();
+            for _ in 0..2 * d {
+                tocar(&mut s, "Próximo canto");
+                visitados.push(s.projeto().obter(m).unwrap().posicao);
+            }
+            for pos in &visitados[..d] {
+                assert!(
+                    distintas.iter().any(|x| mesma_posicao(x, pos)),
+                    "{partida:?}: posição fora dos encaixes"
+                );
+            }
+            for i in 0..d {
+                assert!(
+                    distintas.iter().any(|x| mesma_posicao(x, &visitados[i])),
+                    "{partida:?}: passo {i}"
+                );
+                assert!(
+                    !visitados[..d]
+                        .iter()
+                        .enumerate()
+                        .any(|(j, v)| j != i && mesma_posicao(v, &visitados[i])),
+                    "{partida:?} repete a posição no passo {i}"
+                );
+                assert!(
+                    mesma_posicao(&visitados[i], &visitados[i + d]),
+                    "{partida:?}: a volta não fecha no passo {i}"
+                );
+            }
+        }
+    }
+
+    /// Uma sala de nicho: três paredes (fundo em y = 0 e as laterais em x = 0 e x = `largura`),
+    /// com os eixos na face de dentro, como em [`sala`].
+    fn nicho(largura: f64) -> Sessao {
+        use modelo::{Ambiente, Fase, LadoReferencia, Parede, PontoPlanta, Projeto};
+        let mut p = Projeto::novo("Nicho");
+        p.transacao("Nicho", |tx| {
+            let ambiente = tx.inserir(Ambiente {
+                codigo: 0,
+                nome: "Cozinha".into(),
+                pe_direito: 2700.0,
+                ordem: 0,
+                nivel: None,
+                etiquetas: vec![],
+            });
+            let trechos = [
+                ((0.0, 0.0), (largura, 0.0), LadoReferencia::Esquerdo),
+                ((0.0, 0.0), (0.0, 2500.0), LadoReferencia::Direito),
+                ((largura, 0.0), (largura, 2500.0), LadoReferencia::Esquerdo),
+            ];
+            for (a, b, lado) in trechos {
+                tx.inserir(Parede {
+                    ambiente,
+                    inicio: PontoPlanta::novo(a.0, a.1),
+                    fim: PontoPlanta::novo(b.0, b.1),
+                    espessura: 150.0,
+                    altura: 2700.0,
+                    lado_referencia: lado,
+                    fase: Fase::Existente,
+                    etiquetas: vec![],
+                });
+            }
+            Ok(())
+        })
+        .unwrap();
+        Sessao::com_projeto(p)
     }
 
     /// "Cego" já ativo não faz passo de desfazer vazio (menor 2 da revisão).

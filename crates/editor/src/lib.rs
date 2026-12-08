@@ -51,6 +51,7 @@ pub mod mouse;
 pub mod movel;
 pub mod peca;
 pub mod planta;
+pub mod portas_na_vista;
 pub mod prancha;
 pub mod recurso_arquivo;
 pub mod selecao;

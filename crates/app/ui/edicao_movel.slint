@@ -66,6 +66,10 @@ export component TelaElevacao inherits Rectangle {
     in property <[string]> trechos;
     in property <int> trecho;
     in property <string> texto-frentes: "Ocultar frentes";
+    // As portas de correr na vista 3D: se o móvel tem alguma e os textos dos dois botões.
+    in property <bool> tem-correr: false;
+    in property <string> texto-correr: "Abrir portas";
+    in property <string> texto-ocultar-correr: "Ocultar portas";
     // A faixa de ferramentas: os nomes, a escolhida e se o móvel aceita inserir (tem receita).
     in property <[string]> ferramentas;
     in property <int> ferramenta;
@@ -93,6 +97,8 @@ export component TelaElevacao inherits Rectangle {
     callback roda(float, float, float);
     callback escolher-trecho(int);
     callback alternar-frentes();
+    callback alternar-correr();
+    callback alternar-ocultar-correr();
     callback concluir();
     callback escolher-ferramenta(int);
     callback campo-editado(int, string);
@@ -139,6 +145,16 @@ export component TelaElevacao inherits Rectangle {
                 altura: 36px;
                 texto: root.texto-frentes;
                 clicado => { root.alternar-frentes(); }
+            }
+            if root.tem-correr: Botao {
+                altura: 36px;
+                texto: root.texto-correr;
+                clicado => { root.alternar-correr(); }
+            }
+            if root.tem-correr: Botao {
+                altura: 36px;
+                texto: root.texto-ocultar-correr;
+                clicado => { root.alternar-ocultar-correr(); }
             }
             Botao {
                 altura: 36px;

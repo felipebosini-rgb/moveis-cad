@@ -896,3 +896,108 @@ fn gaveteiro_no_vao_de_uma_de_duas_portas_por_fora_e_aceito() {
         assert!(a.is_empty(), "frente {frente}: {a:?}");
     }
 }
+
+// ------------------------------------------- portas de correr na vista 3D (abrir, ocultar)
+
+/// As folhas de correr da cena da vista: (id, mínimo, máximo) de cada uma, na ordem da cena.
+fn folhas_na_vista(s: &mut Sessao) -> Vec<(u32, [f64; 3], [f64; 3])> {
+    let cena = s.cena();
+    cena.objetos
+        .iter()
+        .filter(|o| match o.referencia {
+            vista3d::ReferenciaObjeto::Chapa { chapa, .. } => s
+                .projeto()
+                .obter(chapa)
+                .and_then(|c| c.chave())
+                .is_some_and(|k| k.papel == Papel::PortaCorrer),
+            _ => false,
+        })
+        .map(|o| (o.id, o.caixa.min, o.caixa.max))
+        .collect()
+}
+
+/// O roupeiro de correr com a edição aberta (a vista 3D fica isolada nele).
+fn na_edicao_do_roupeiro() -> (Sessao, Id<Movel>, CorrerRef) {
+    let (mut s, m, c) = com_roupeiro();
+    assert!(s.selecionar_folhas_da_correr(c));
+    assert!(s.entrar_na_edicao_do_movel());
+    (s, m, c)
+}
+
+#[test]
+fn vista_abrir_move_so_as_folhas_em_x_e_fechar_volta() {
+    let (mut s, _m, _c) = na_edicao_do_roupeiro();
+    let fechadas = folhas_na_vista(&mut s);
+    assert_eq!(fechadas.len(), 2);
+    let projeto_antes = s.projeto().clone();
+    let passos_antes = passos(&s);
+
+    s.alternar_portas_de_correr_abertas();
+    let abertas = folhas_na_vista(&mut s);
+    assert_eq!(abertas.len(), 2);
+    for (a, b) in fechadas.iter().zip(&abertas) {
+        assert_eq!(a.0, b.0, "as folhas mantêm o id na vista");
+        // Só anda em X: Y e Z ficam como estavam.
+        assert_eq!(a.1[1..], b.1[1..]);
+        assert_eq!(a.2[1..], b.2[1..]);
+    }
+    assert!(
+        fechadas.iter().zip(&abertas).any(|(a, b)| a.1[0] != b.1[0]),
+        "abrir tem de mover alguma folha"
+    );
+    // Só a vista: nada no projeto, nada no desfazer.
+    assert_eq!(*s.projeto(), projeto_antes);
+    assert_eq!(passos(&s), passos_antes);
+
+    s.alternar_portas_de_correr_abertas();
+    assert_eq!(folhas_na_vista(&mut s), fechadas, "fechar volta ao lugar");
+}
+
+#[test]
+fn vista_ocultar_tira_as_folhas_da_cena_e_nao_mexe_no_projeto() {
+    let (mut s, _m, _c) = na_edicao_do_roupeiro();
+    let total_antes = s.cena().objetos.len();
+    let projeto_antes = s.projeto().clone();
+    let passos_antes = passos(&s);
+
+    s.alternar_portas_de_correr_ocultas();
+    assert!(folhas_na_vista(&mut s).is_empty());
+    assert_eq!(
+        s.cena().objetos.len(),
+        total_antes - 2,
+        "só as duas folhas saem"
+    );
+    assert_eq!(*s.projeto(), projeto_antes);
+    assert_eq!(passos(&s), passos_antes);
+
+    s.alternar_portas_de_correr_ocultas();
+    assert_eq!(folhas_na_vista(&mut s).len(), 2);
+    assert_eq!(s.cena().objetos.len(), total_antes);
+}
+
+#[test]
+fn vista_ocultas_e_abertas_juntas_nao_quebram_a_cena() {
+    let (mut s, _m, _c) = na_edicao_do_roupeiro();
+    s.alternar_portas_de_correr_abertas();
+    s.alternar_portas_de_correr_ocultas();
+    assert!(folhas_na_vista(&mut s).is_empty());
+    assert!(
+        !s.cena().objetos.is_empty(),
+        "o resto do móvel continua na vista"
+    );
+}
+
+#[test]
+fn vista_das_portas_volta_ao_normal_ao_sair_e_entrar_de_novo() {
+    let (mut s, m, c) = na_edicao_do_roupeiro();
+    let fechadas = folhas_na_vista(&mut s);
+    s.alternar_portas_de_correr_abertas();
+    s.alternar_portas_de_correr_ocultas();
+    s.sair_da_edicao_do_movel();
+    assert!(s.selecionar_folhas_da_correr(c));
+    assert!(s.entrar_na_edicao_do_movel());
+    assert_eq!(s.edicao_do_movel().map(|e| e.movel()), Some(m));
+    assert!(!s.edicao_do_movel().unwrap().portas_de_correr_abertas());
+    assert!(!s.edicao_do_movel().unwrap().portas_de_correr_ocultas());
+    assert_eq!(folhas_na_vista(&mut s), fechadas);
+}

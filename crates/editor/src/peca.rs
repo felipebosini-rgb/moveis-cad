@@ -318,8 +318,12 @@ pub fn papel_tem_profundidade(p: &Papel) -> bool {
 /// oculto ou desabilitado).
 pub fn motivo_sem_profundidade(p: &Papel) -> &'static str {
     match p {
-        Papel::Porta | Papel::PortaCorrer | Papel::FrenteGaveta | Papel::FrenteFixa => {
-            "frentes e portas não têm profundidade para ajustar (a espessura vem do material)"
+        Papel::Porta
+        | Papel::PortaCorrer
+        | Papel::FrenteGaveta
+        | Papel::FrenteFixa
+        | Papel::Regua => {
+            "frentes, portas e réguas não têm profundidade para ajustar (a espessura vem do material)"
         }
         Papel::Fundo => "o fundo é uma chapa fina: a profundidade dele é a espessura do material",
         Papel::LateralGaveta

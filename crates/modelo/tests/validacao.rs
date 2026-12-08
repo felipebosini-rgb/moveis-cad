@@ -2082,3 +2082,15 @@ fn frente_com_pistao_que_nao_existe_e_recusada() {
     let e = recusa(|tx| alterar_receita(tx, |r| r.trechos[0].frentes[0].pistao = Some(id(FALTA))));
     referencia_inexistente(&e, "receita.trechos[0].frentes[0].pistao");
 }
+
+#[test]
+fn regua_de_canto_do_padrao_fora_de_0_a_300_e_recusada() {
+    // A régua do padrão tem a mesma faixa da régua do canto (0 a 300 mm).
+    for valor in [-5.0, 350.0] {
+        let e = recusa(|tx| alterar_receita(tx, |r| r.padrao.regua_de_canto = mm(valor)));
+        assert!(
+            matches!(&e, Erro::ForaDaFaixa { campo, .. } if campo == "receita.padrao.regua_de_canto"),
+            "{e}"
+        );
+    }
+}

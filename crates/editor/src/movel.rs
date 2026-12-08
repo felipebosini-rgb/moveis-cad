@@ -24,10 +24,10 @@ use crate::edicao_movel::insercao::{
     ItensDoVao, conferir_contra_as_prateleiras, conferir_o_destino_dos_itens,
 };
 use modelo::{
-    Ajuste, Alvo, Base, Caixa, Campo, Chave, ConstrucaoDoGaveteiro, Conteudo, FolhasDeCorrer,
-    Frente, Fundo, Id, Item, ItemFerragem, JuncaoCaixa, Material, Medida, Movel, Mudanca,
-    PROFUNDIDADE_MAXIMA_VAOS, Parte, Projeto, Receita, Sentido, Sobreposicao, Tamanho, Tampo,
-    TipoFrente, Trecho, Vao,
+    Ajuste, Alvo, Base, Caixa, Campo, Canto, Chave, ConstrucaoDoGaveteiro, Conteudo,
+    FolhasDeCorrer, Frente, Fundo, Id, Item, ItemFerragem, JuncaoCaixa, Lado, Material, Medida,
+    Movel, Mudanca, PROFUNDIDADE_MAXIMA_VAOS, Parte, Passa, Projeto, Receita, Sentido,
+    Sobreposicao, Tamanho, Tampo, TipoDeCanto, TipoFrente, Trecho, Vao, motivo_de_canto_invalido,
 };
 
 /// Quantas partes uma divisão de vão pode ter (de 2 até este número).
@@ -117,6 +117,12 @@ pub enum EdicaoDoMovel {
     Juncao(JuncaoCaixa),
     /// Como o fundo se fixa (a cópia do padrão que o móvel guarda).
     Fundo(Fundo),
+    /// Troca **todos** os cantos da receita de uma vez (F2b): a virada, quem passa e a régua. Um
+    /// passo só de desfazer ("Mudar canto de ..."), para o U trocar as duas viradas juntas sem
+    /// passar por um estado inválido. Recusa, sem mudar nada, o que
+    /// [`modelo::motivo_de_canto_invalido`] recusa, o canto que não é cego e o móvel de um
+    /// trecho (ver [`ErroEdicao::Canto`]).
+    Cantos(Vec<Canto>),
     /// Divide um vão livre em `partes` partes iguais. Os itens do vão ficam na primeira parte.
     DividirVao {
         no: u32,
@@ -398,6 +404,7 @@ impl EdicaoDoMovel {
             EdicaoDoMovel::LateralAVista { .. } => "Mudar lateral à vista de",
             EdicaoDoMovel::Juncao(_) => "Mudar junção de",
             EdicaoDoMovel::Fundo(_) => "Mudar fundo de",
+            EdicaoDoMovel::Cantos(_) => "Mudar canto de",
             EdicaoDoMovel::DividirVao { .. } | EdicaoDoMovel::DividirVaoEm { .. } => {
                 "Dividir vão de"
             }
@@ -522,6 +529,10 @@ pub enum ErroEdicao {
     /// As medidas de construção do gaveteiro não valem (negativa, acima do máximo, altura mínima
     /// zero, material que não é chapa). A frase diz qual e o porquê.
     ConstrucaoInvalida(String),
+    /// A edição do canto não vale (quantidade de cantos, passa ou virada que a receita não
+    /// aceita, régua fora da faixa, tipo que não é o cego, móvel de um trecho). A frase diz o
+    /// porquê.
+    Canto(String),
     /// O painel da peça recusou o pedido: a frase diz o porquê (peça sem profundidade, recuo
     /// que sai da caixa, material que não é chapa, ajuste que já não está lá...).
     DaPeca(String),
@@ -601,6 +612,7 @@ impl fmt::Display for ErroEdicao {
                  {posicao} do lote é de outra coisa"
             ),
             ErroEdicao::ConstrucaoInvalida(m) => f.write_str(m),
+            ErroEdicao::Canto(m) => f.write_str(m),
             ErroEdicao::DaPeca(m) => f.write_str(m),
             ErroEdicao::MedidaDigitada(e) => write!(f, "{e}"),
             ErroEdicao::SemAlvo(m) => f.write_str(m),
@@ -1114,6 +1126,24 @@ fn aplicar_na_copia(
         }
         EdicaoDoMovel::Juncao(j) => r.padrao.juncao = *j,
         EdicaoDoMovel::Fundo(f) => r.padrao.fundo = *f,
+        EdicaoDoMovel::Cantos(cantos) => {
+            // A regra é a do modelo (a validação do projeto usa a mesma função); aqui só o que é
+            // da edição: o móvel de um trecho e o tipo, que nesta versão é só o cego.
+            if r.trechos.len() == 1 {
+                return Err(ErroEdicao::Canto(
+                    "este móvel tem um trecho só e não tem canto para mudar".into(),
+                ));
+            }
+            if let Some(motivo) = motivo_de_canto_invalido(r.trechos.len(), cantos) {
+                return Err(ErroEdicao::Canto(format!("canto recusado: {motivo}")));
+            }
+            if cantos.iter().any(|c| c.tipo != TipoDeCanto::Cego) {
+                return Err(ErroEdicao::Canto(
+                    "só existe o canto cego; o canto aberto vem numa versão futura".into(),
+                ));
+            }
+            r.cantos.clone_from(cantos);
+        }
         EdicaoDoMovel::DividirVao {
             no,
             sentido,
@@ -1724,6 +1754,9 @@ pub enum ConteudoDoVao {
 #[derive(Clone, Debug, PartialEq)]
 pub struct LinhaDeVao {
     pub no: u32,
+    /// Posição do trecho a que o vão pertence (0 = "A"). Com mais de um trecho, o rótulo do
+    /// vão começa pela letra dele (S8).
+    pub trecho: usize,
     /// Profundidade na árvore (0 = o vão da caixa).
     pub nivel: usize,
     /// O tamanho que esta parte tem dentro do vão dividido (`None` na raiz).
@@ -1743,6 +1776,8 @@ pub struct LinhaDeVao {
 #[derive(Clone, Debug, PartialEq)]
 pub struct LinhaDeFrente {
     pub no: u32,
+    /// Posição do trecho a que a frente pertence (0 = "A"); ver [`LinhaDeVao::trecho`].
+    pub trecho: usize,
     pub tipo: TipoFrente,
     pub sobreposicao: Sobreposicao,
     pub cobre: Vec<u32>,
@@ -1753,6 +1788,23 @@ pub struct LinhaDeFrente {
     pub folhas: Option<usize>,
     /// A frente de correr é montada **por fora** da caixa (falso por dentro e nas outras frentes).
     pub por_fora: bool,
+}
+
+/// Um canto da receita, para o painel (F2b). No L os dois sentidos (a virada e quem passa) são
+/// editáveis; no U `passa` é fixo (o trecho do meio passa nos dois cantos) e a virada só troca
+/// as duas juntas (`virada_editavel_sozinha = false`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct ParametrosDoCanto {
+    /// Posição do canto na receita (0 = entre "A" e "B").
+    pub indice: usize,
+    /// Os nomes dos dois trechos do canto, por exemplo `("A", "B")`.
+    pub trechos: (String, String),
+    pub virada: Lado,
+    pub passa: Passa,
+    pub tipo: TipoDeCanto,
+    pub regua: Medida,
+    pub passa_editavel: bool,
+    pub virada_editavel_sozinha: bool,
 }
 
 /// Tudo o que o painel "Propriedades do móvel" mostra de um móvel paramétrico.
@@ -1784,6 +1836,9 @@ pub struct ParametrosDoMovel {
     pub fundo: Fundo,
     pub vaos: Vec<LinhaDeVao>,
     pub frentes: Vec<LinhaDeFrente>,
+    /// Os cantos da receita, na ordem (`cantos[i]` liga os trechos `i` e `i + 1`); vazio no
+    /// móvel de um trecho. A tela (F2b-2) mostra um painel por canto.
+    pub cantos: Vec<ParametrosDoCanto>,
     /// A receita foi gerada por uma versão anterior do motor: o painel oferece recalcular.
     pub motor_defasado: bool,
     /// Ajustes manuais que o móvel guarda (preservados a cada recálculo).
@@ -1802,6 +1857,7 @@ pub(crate) fn material_do_movel(projeto: &Projeto, id: Id<Material>) -> Option<M
 
 fn linhas_de_vao(
     vao: &Vao,
+    trecho: usize,
     nivel: usize,
     tamanho: Option<Tamanho>,
     espessura: Medida,
@@ -1810,6 +1866,7 @@ fn linhas_de_vao(
     match &vao.conteudo {
         Conteudo::Livre(itens) => saida.push(LinhaDeVao {
             no: vao.no,
+            trecho,
             nivel,
             tamanho,
             frentes_do_gaveteiro: itens.iter().find_map(|item| match item {
@@ -1856,6 +1913,7 @@ fn linhas_de_vao(
         Conteudo::Dividido { sentido, partes } => {
             saida.push(LinhaDeVao {
                 no: vao.no,
+                trecho,
                 nivel,
                 tamanho,
                 frentes_do_gaveteiro: None,
@@ -1866,7 +1924,7 @@ fn linhas_de_vao(
                 },
             });
             for p in partes {
-                linhas_de_vao(&p.vao, nivel + 1, Some(p.tamanho), espessura, saida);
+                linhas_de_vao(&p.vao, trecho, nivel + 1, Some(p.tamanho), espessura, saida);
             }
         }
     }
@@ -1909,12 +1967,12 @@ pub fn parametros_do_trecho(
     let t = r.trecho(trecho)?;
     let caixa = &t.caixa;
     let mut vaos = Vec::new();
-    for outro in &r.trechos {
+    for (posicao, outro) in r.trechos.iter().enumerate() {
         let espessura = projeto
             .obter(outro.caixa.material_caixa)
             .and_then(Material::espessura)
             .unwrap_or(Medida::ZERO);
-        linhas_de_vao(&outro.interior, 0, None, espessura, &mut vaos);
+        linhas_de_vao(&outro.interior, posicao, 0, None, espessura, &mut vaos);
     }
     for v in &mut vaos {
         if let Some((item, frentes)) = &v.frentes_do_gaveteiro {
@@ -1950,9 +2008,11 @@ pub fn parametros_do_trecho(
         frentes: r
             .trechos
             .iter()
-            .flat_map(|t| t.frentes.iter())
-            .map(|f| LinhaDeFrente {
+            .enumerate()
+            .flat_map(|(i, t)| t.frentes.iter().map(move |f| (i, f)))
+            .map(|(trecho, f)| LinhaDeFrente {
                 no: f.no,
+                trecho,
                 tipo: f.tipo,
                 sobreposicao: f.sobreposicao,
                 cobre: f.cobre.clone(),
@@ -1966,9 +2026,40 @@ pub fn parametros_do_trecho(
                     .is_some_and(|c| c.montagem == modelo::MontagemCorrer::Externa),
             })
             .collect(),
+        cantos: parametros_dos_cantos(r),
         motor_defasado: r.motor != chapas::VERSAO_MOTOR,
         ajustes_manuais: m.ajustes.len(),
     })
+}
+
+/// O prefixo do rótulo de um vão ou frente no painel (S8): com mais de um trecho, a letra do
+/// trecho e " · " ("B · Vão 3"); com um trecho, nada (o rótulo é o de sempre).
+pub fn prefixo_do_trecho(trecho: usize, trechos: usize) -> String {
+    if trechos > 1 {
+        format!("{} · ", modelo::nome_do_trecho(trecho))
+    } else {
+        String::new()
+    }
+}
+
+/// Os cantos da receita para o painel (ver [`ParametrosDoCanto`]). No L, os dois são editáveis;
+/// no U, `passa` é fixo e a virada não sai sozinha.
+fn parametros_dos_cantos(r: &Receita) -> Vec<ParametrosDoCanto> {
+    let em_u = r.trechos.len() == 3;
+    r.cantos
+        .iter()
+        .enumerate()
+        .map(|(i, c)| ParametrosDoCanto {
+            indice: i,
+            trechos: (modelo::nome_do_trecho(i), modelo::nome_do_trecho(i + 1)),
+            virada: c.virada,
+            passa: c.passa,
+            tipo: c.tipo,
+            regua: c.regua,
+            passa_editavel: !em_u,
+            virada_editavel_sozinha: !em_u,
+        })
+        .collect()
 }
 
 // ------------------------------------------------------------------ inserir da biblioteca
@@ -2004,10 +2095,18 @@ pub enum PontoDePartida {
     /// roldanas do catálogo (a montagem é a do padrão: por dentro de fábrica, com o interior
     /// recuado para o trilho).
     RoupeiroDeCorrer,
+    /// Balcão em L (F2b): A 1500 × 720 × 560 passa, B 1000 × 720 × 560 para do lado direito, com
+    /// a régua do padrão. Cada trecho tem o do balcão reto.
+    BalcaoEmL,
+    /// Roupeiro em L (F2b, proposta): A 1800 × 2200 × 600 passa, B 1200 × 2200 × 600 para.
+    RoupeiroEmL,
+    /// Roupeiro em U (F2b, proposta): A 1200 e C 1200 × 2200 × 600 param nas duas pontas do B
+    /// 2000 × 2200 × 600, que passa nos dois cantos.
+    RoupeiroEmU,
 }
 
 impl PontoDePartida {
-    pub const TODOS: [PontoDePartida; 9] = [
+    pub const TODOS: [PontoDePartida; 12] = [
         PontoDePartida::Balcao,
         PontoDePartida::Aereo,
         PontoDePartida::Torre,
@@ -2017,6 +2116,9 @@ impl PontoDePartida {
         PontoDePartida::Nicho,
         PontoDePartida::BalcaoDePia,
         PontoDePartida::RoupeiroDeCorrer,
+        PontoDePartida::BalcaoEmL,
+        PontoDePartida::RoupeiroEmL,
+        PontoDePartida::RoupeiroEmU,
     ];
 
     /// Fica pendurado na parede, em vez de apoiado no piso.
@@ -2058,6 +2160,9 @@ impl PontoDePartida {
             PontoDePartida::Nicho => "Nicho aberto",
             PontoDePartida::BalcaoDePia => "Balcão de pia",
             PontoDePartida::RoupeiroDeCorrer => "Roupeiro de correr",
+            PontoDePartida::BalcaoEmL => "Balcão em L",
+            PontoDePartida::RoupeiroEmL => "Roupeiro em L",
+            PontoDePartida::RoupeiroEmU => "Roupeiro em U",
         }
     }
 }

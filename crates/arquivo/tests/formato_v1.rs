@@ -413,6 +413,11 @@ fn cadeia_do_exemplo_v1_passa_pelas_versoes_2_3_e_4_e_chega_na_8() {
     converter_em_cadeia(&mut dados, 8, 9, CONVERSOES).unwrap();
     assert_eq!(dados.manifesto["versao_formato"], 9);
     assert_eq!(dados.projeto["meta"]["versao_formato"], 9);
+    // A 9 → 10 (a régua do canto de fábrica) só sobe a versão: a régua ganha o valor de
+    // fábrica pelo padrão do campo, não pela conversão.
+    converter_em_cadeia(&mut dados, 9, 10, CONVERSOES).unwrap();
+    assert_eq!(dados.manifesto["versao_formato"], 10);
+    assert_eq!(dados.projeto["meta"]["versao_formato"], 10);
 
     // De uma vez só dá o mesmo resultado.
     let mut de_uma_vez = dados_do_exemplo_v1();

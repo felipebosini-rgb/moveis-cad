@@ -12,8 +12,8 @@
 //!   sem aviso). **A folha de correr (`PortaCorrer`) também não entra:** corre no trilho e a
 //!   largura dela vem das larguras da frente, não do limite da porta de abrir. Porta sem frente
 //!   conhecida (móvel livre) segue o limite.
-//! - **CH014**: são frentes as chapas de papel `Porta`, `PortaCorrer`, `FrenteGaveta` e
-//!   `FrenteFixa`. Duas
+//! - **CH014**: são frentes as chapas de papel `Porta`, `PortaCorrer`, `FrenteGaveta`,
+//!   `FrenteFixa` e `Regua` (a régua de ajuste, F2b). Duas
 //!   frentes são **vizinhas** quando estão no mesmo plano (mesmo eixo de espessura, e a
 //!   distância entre as caixas nesse eixo não passa da folga) e, num dos eixos do plano, a
 //!   distância entre elas não passa da maior folga do padrão (entre portas, entre gavetas ou
@@ -86,7 +86,11 @@ fn veio_das_frentes(conf: &Conferencia<'_>, vista: &Vista<'_>, saida: &mut Saida
     for &(id, chapa) in &vista.chapas {
         if !matches!(
             chapa.papel,
-            Papel::Porta | Papel::PortaCorrer | Papel::FrenteGaveta | Papel::FrenteFixa
+            Papel::Porta
+                | Papel::PortaCorrer
+                | Papel::FrenteGaveta
+                | Papel::FrenteFixa
+                | Papel::Regua
         ) || !chapa_com_medidas_validas(chapa)
         {
             continue;

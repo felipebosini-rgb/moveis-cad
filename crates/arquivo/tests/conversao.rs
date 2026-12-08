@@ -101,9 +101,9 @@ const CADEIA: &[Conversao] = &[
 ];
 
 #[test]
-fn lista_real_tem_as_conversoes_de_1_para_2_ate_8_para_9() {
-    assert_eq!(VERSAO_FORMATO, 9);
-    assert_eq!(CONVERSOES.len(), 8);
+fn lista_real_tem_as_conversoes_de_1_para_2_ate_9_para_10() {
+    assert_eq!(VERSAO_FORMATO, 10);
+    assert_eq!(CONVERSOES.len(), 9);
     assert_eq!(CONVERSOES[0].de, 1);
     assert_eq!(CONVERSOES[1].de, 2);
     assert_eq!(CONVERSOES[2].de, 3);
@@ -112,6 +112,7 @@ fn lista_real_tem_as_conversoes_de_1_para_2_ate_8_para_9() {
     assert_eq!(CONVERSOES[5].de, 6);
     assert_eq!(CONVERSOES[6].de, 7);
     assert_eq!(CONVERSOES[7].de, 8);
+    assert_eq!(CONVERSOES[8].de, 9);
     // Uma conversão para cada versão antiga, sem buraco até a atual.
     for versao in 1..VERSAO_FORMATO {
         assert!(
@@ -656,26 +657,27 @@ fn conversao_real_3_para_4_que_falha_vira_erro_do_pacote() {
 
 // ---- Cadeia e conversão real 4 → 5 (só sobe a versão) -----------------------------------
 
-/// A cadeia inteira, de uma versão 1 até a atual, passa pela 8 → 9 por último.
+/// A cadeia inteira, de uma versão 1 até a atual, passa pela 9 → 10 por último.
 #[test]
-fn cadeia_real_1_ate_a_atual_termina_na_versao_9() {
+fn cadeia_real_1_ate_a_atual_termina_na_versao_10() {
     let mut d = dados_v1(projeto_v1_minimo());
     converter_em_cadeia(&mut d, 1, VERSAO_FORMATO, CONVERSOES).unwrap();
-    assert_eq!(d.manifesto["versao_formato"], json!(9));
-    assert_eq!(d.projeto["meta"]["versao_formato"], json!(9));
-    // Do 3 ao 9, passo a passo e de uma vez, dá o mesmo.
+    assert_eq!(d.manifesto["versao_formato"], json!(10));
+    assert_eq!(d.projeto["meta"]["versao_formato"], json!(10));
+    // Do 3 ao 10, passo a passo e de uma vez, dá o mesmo.
     let mut a = dados_v3();
     let mut b = a.clone();
-    converter_em_cadeia(&mut a, 3, 9, CONVERSOES).unwrap();
+    converter_em_cadeia(&mut a, 3, 10, CONVERSOES).unwrap();
     converter_em_cadeia(&mut b, 3, 4, CONVERSOES).unwrap();
     converter_em_cadeia(&mut b, 4, 5, CONVERSOES).unwrap();
     converter_em_cadeia(&mut b, 5, 6, CONVERSOES).unwrap();
     converter_em_cadeia(&mut b, 6, 7, CONVERSOES).unwrap();
     converter_em_cadeia(&mut b, 7, 8, CONVERSOES).unwrap();
     converter_em_cadeia(&mut b, 8, 9, CONVERSOES).unwrap();
+    converter_em_cadeia(&mut b, 9, 10, CONVERSOES).unwrap();
     assert_eq!(a, b);
     assert_eq!(a.projeto["vistas"], json!({}));
-    assert_eq!(a.projeto["meta"]["versao_formato"], json!(9));
+    assert_eq!(a.projeto["meta"]["versao_formato"], json!(10));
 }
 
 // ---- A conversão real 4 → 5 (a conversão do sem fundo, do pistão e da folga de encaixe) ----
@@ -998,6 +1000,11 @@ fn registro_completo_v5_converte_para_o_registro_completo_atual() {
             .unwrap();
     assert_eq!(v, v8);
     arquivo::conversao::de_8_para_9_registro(&mut v).unwrap();
+    let v9: Value =
+        serde_json::from_str(&std::fs::read_to_string(dados("registro-completo-v9.json")).unwrap())
+            .unwrap();
+    assert_eq!(v, v9);
+    arquivo::conversao::de_9_para_10_registro(&mut v).unwrap();
     let atual: Value =
         serde_json::from_str(&std::fs::read_to_string(dados("registro-completo.json")).unwrap())
             .unwrap();
@@ -1011,11 +1018,12 @@ fn registro_completo_v5_converte_para_o_registro_completo_atual() {
     assert_eq!(v, antes);
 }
 
-/// O diário completo da versão 4 chega ao registro completo atual pela cadeia 4 → 5 → 6 → 7 → 8 → 9:
+/// O diário completo da versão 4 chega ao registro completo atual pela cadeia 4 → 5 → 6 → 7 → 8 → 9 → 10:
 /// a 4 → 5 só sobe a versão do `meta` (dá exatamente o `registro-completo-v5.json`), a 5 → 6
 /// acrescenta os `trechos` (dá o `registro-completo-v6.json`), a 6 → 7 e a 7 → 8 só sobem a versão
 /// de novo (dão o `registro-completo-v7.json` e o `registro-completo-v8.json`) e a 8 → 9 acrescenta
-/// os cantos dos móveis com mais de um trecho (dá o `registro-completo.json`).
+/// os cantos dos móveis com mais de um trecho (dá o `registro-completo-v9.json`), e a 9 → 10 só
+/// sobe a versão do `meta` (dá o `registro-completo.json`).
 #[test]
 fn registro_completo_v4_converte_em_cadeia_para_o_registro_completo_atual() {
     let ler = |nome: &str| -> Value {
@@ -1031,6 +1039,8 @@ fn registro_completo_v4_converte_em_cadeia_para_o_registro_completo_atual() {
     arquivo::conversao::de_7_para_8_registro(&mut v).unwrap();
     assert_eq!(v, ler("registro-completo-v8.json"));
     arquivo::conversao::de_8_para_9_registro(&mut v).unwrap();
+    assert_eq!(v, ler("registro-completo-v9.json"));
+    arquivo::conversao::de_9_para_10_registro(&mut v).unwrap();
     assert_eq!(v, ler("registro-completo.json"));
     let lido: modelo::Registro = serde_json::from_value(v).unwrap();
     assert_eq!(lido, registro_completo());
@@ -1121,4 +1131,57 @@ fn de_8_para_9_recusa_mais_de_3_trechos_sem_mexer_em_nada() {
     };
     assert!(arquivo::conversao::de_8_para_9(&mut d).is_err());
     assert_eq!(d.projeto, antes);
+}
+
+// ---- 9 → 10 (régua de canto do padrão, F2b) ------------------------------------------------
+
+#[test]
+fn de_9_para_10_so_sobe_a_versao_do_projeto() {
+    let antes: Value =
+        serde_json::from_str(&std::fs::read_to_string(dados("projeto-completo-v9.json")).unwrap())
+            .unwrap();
+    let mut d = arquivo::conversao::DadosJson {
+        manifesto: json!({"versao_formato": 9}),
+        projeto: antes.clone(),
+        desenhos: serde_json::Map::new(),
+    };
+    arquivo::conversao::de_9_para_10(&mut d).unwrap();
+    let mut esperado = antes;
+    esperado["meta"]["versao_formato"] = json!(10);
+    assert_eq!(d.projeto, esperado);
+    let atual: Value =
+        serde_json::from_str(&std::fs::read_to_string(dados("projeto-completo.json")).unwrap())
+            .unwrap();
+    assert_eq!(d.projeto, atual);
+}
+
+#[test]
+fn de_9_para_10_recusa_outra_versao_sem_mexer_em_nada() {
+    let mut d = arquivo::conversao::DadosJson {
+        manifesto: json!({"versao_formato": 9}),
+        projeto: json!({"meta": {"versao_formato": 8}}),
+        desenhos: serde_json::Map::new(),
+    };
+    let antes = d.projeto.clone();
+    let erro = arquivo::conversao::de_9_para_10(&mut d).unwrap_err();
+    assert!(erro.contains("versão 8"), "{erro}");
+    assert_eq!(d.projeto, antes);
+}
+
+#[test]
+fn projeto_v9_sem_regua_abre_com_a_regua_de_fabrica() {
+    // Um arquivo anterior ao campo não o tem: o padrão lido fica com 50 mm.
+    let projeto: Value =
+        serde_json::from_str(&std::fs::read_to_string(dados("projeto-completo-v9.json")).unwrap())
+            .unwrap();
+    let movel = projeto["moveis"]
+        .as_object()
+        .unwrap()
+        .values()
+        .find(|m| m["receita"].is_object())
+        .unwrap();
+    assert!(movel["receita"]["padrao"].get("regua_de_canto").is_none());
+    let padrao: modelo::PadraoConstrutivo =
+        serde_json::from_value(movel["receita"]["padrao"].clone()).unwrap();
+    assert_eq!(padrao.regua_de_canto, modelo::Medida::de_mm(50.0).unwrap());
 }

@@ -1,0 +1,4678 @@
+{
+  "meta": {
+    "nome": "Apartamento 101",
+    "cliente": "Cliente de exemplo",
+    "codigos_externos": {
+      "erp": "OBRA-77",
+      "marcenaria_app": "PRJ-0001"
+    },
+    "versao_formato": 9,
+    "proximo_numero_movel": 4
+  },
+  "niveis": {
+    "00000000-0000-0000-0000-000000000021": {
+      "nome": "Térreo",
+      "elevacao": 0.0,
+      "pe_direito": 2700.0,
+      "ordem": 0,
+      "etiquetas": [
+        "00000000-0000-0000-0000-000000000001"
+      ]
+    },
+    "00000000-0000-0000-0000-0000000000a0": {
+      "nome": "Subsolo",
+      "elevacao": -2800.0,
+      "pe_direito": 2500.0,
+      "ordem": 1,
+      "etiquetas": []
+    }
+  },
+  "ambientes": {
+    "00000000-0000-0000-0000-00000000001e": {
+      "nome": "Cozinha",
+      "pe_direito": 2600.0,
+      "ordem": 1,
+      "nivel": "00000000-0000-0000-0000-000000000021",
+      "etiquetas": [
+        "00000000-0000-0000-0000-000000000001"
+      ]
+    }
+  },
+  "paredes": {
+    "00000000-0000-0000-0000-00000000001f": {
+      "ambiente": "00000000-0000-0000-0000-00000000001e",
+      "inicio": {
+        "x": 0.0,
+        "y": 0.0
+      },
+      "fim": {
+        "x": 3200.5,
+        "y": 0.0
+      },
+      "espessura": 150.0,
+      "altura": 2600.0,
+      "lado_referencia": "esquerdo",
+      "fase": "existente",
+      "etiquetas": [
+        "00000000-0000-0000-0000-000000000001"
+      ]
+    },
+    "00000000-0000-0000-0000-000000000064": {
+      "ambiente": "00000000-0000-0000-0000-00000000001e",
+      "inicio": {
+        "x": 3200.5,
+        "y": 0.0
+      },
+      "fim": {
+        "x": 3200.5,
+        "y": 2800.0
+      },
+      "espessura": 120.0,
+      "altura": 2600.0,
+      "lado_referencia": "centro",
+      "fase": "demolir",
+      "etiquetas": []
+    },
+    "00000000-0000-0000-0000-000000000065": {
+      "ambiente": "00000000-0000-0000-0000-00000000001e",
+      "inicio": {
+        "x": 0.0,
+        "y": 0.0
+      },
+      "fim": {
+        "x": 0.0,
+        "y": 2800.0
+      },
+      "espessura": 120.0,
+      "altura": 2600.0,
+      "lado_referencia": "direito",
+      "fase": "construir",
+      "etiquetas": []
+    }
+  },
+  "aberturas": {
+    "00000000-0000-0000-0000-000000000020": {
+      "parede": "00000000-0000-0000-0000-00000000001f",
+      "tipo": "janela",
+      "posicao": 1200.0,
+      "largura": 1000.0,
+      "altura": 1100.0,
+      "peitoril": 1100.0,
+      "sentido": {
+        "dobradica": "direita",
+        "abre_para_referencia": true
+      },
+      "fase": "existente",
+      "etiquetas": []
+    },
+    "00000000-0000-0000-0000-000000000066": {
+      "parede": "00000000-0000-0000-0000-000000000064",
+      "tipo": "porta",
+      "posicao": 900.0,
+      "largura": 820.0,
+      "altura": 2100.0,
+      "peitoril": 0.0,
+      "sentido": {
+        "dobradica": "esquerda",
+        "abre_para_referencia": false
+      },
+      "fase": "construir",
+      "etiquetas": [
+        "00000000-0000-0000-0000-000000000001"
+      ]
+    },
+    "00000000-0000-0000-0000-000000000067": {
+      "parede": "00000000-0000-0000-0000-000000000065",
+      "tipo": "vao",
+      "posicao": 200.0,
+      "largura": 1500.0,
+      "altura": 2400.0,
+      "peitoril": 0.0,
+      "sentido": null,
+      "fase": "demolir",
+      "etiquetas": []
+    }
+  },
+  "comodos": {
+    "00000000-0000-0000-0000-000000000022": {
+      "nome": "Cozinha",
+      "nivel": "00000000-0000-0000-0000-000000000021",
+      "ambiente": "00000000-0000-0000-0000-00000000001e",
+      "contorno": [
+        {
+          "x": 0.0,
+          "y": 0.0
+        },
+        {
+          "x": 3200.5,
+          "y": 0.0
+        },
+        {
+          "x": 3200.5,
+          "y": 2000.0
+        },
+        {
+          "x": 1000.0,
+          "y": 2000.0
+        },
+        {
+          "x": 1000.0,
+          "y": 3500.0
+        },
+        {
+          "x": 0.0,
+          "y": 3500.0
+        }
+      ],
+      "pe_direito": null,
+      "etiquetas": [
+        "00000000-0000-0000-0000-000000000001"
+      ]
+    },
+    "00000000-0000-0000-0000-0000000000a1": {
+      "nome": "Adega",
+      "nivel": "00000000-0000-0000-0000-0000000000a0",
+      "ambiente": null,
+      "contorno": [
+        {
+          "x": 0.0,
+          "y": 0.0
+        },
+        {
+          "x": 0.0,
+          "y": 3000.0
+        },
+        {
+          "x": 4000.0,
+          "y": 3000.0
+        },
+        {
+          "x": 4000.0,
+          "y": 0.0
+        }
+      ],
+      "pe_direito": 2400.0,
+      "etiquetas": []
+    }
+  },
+  "pisos": {
+    "00000000-0000-0000-0000-000000000023": {
+      "comodo": "00000000-0000-0000-0000-000000000022",
+      "acabamento": "Porcelanato 90x90",
+      "material": null,
+      "espessura": 12.5,
+      "contorno": null,
+      "fase": "construir",
+      "etiquetas": [
+        "00000000-0000-0000-0000-000000000001"
+      ]
+    },
+    "00000000-0000-0000-0000-0000000000a2": {
+      "comodo": "00000000-0000-0000-0000-0000000000a1",
+      "acabamento": "Cimento queimado",
+      "material": "00000000-0000-0000-0000-00000000000a",
+      "espessura": 0.0,
+      "contorno": [
+        {
+          "x": 500.0,
+          "y": 500.0
+        },
+        {
+          "x": 3500.0,
+          "y": 500.0
+        },
+        {
+          "x": 3500.0,
+          "y": 2500.0
+        },
+        {
+          "x": 500.0,
+          "y": 2500.0
+        }
+      ],
+      "fase": "existente",
+      "etiquetas": [
+        "00000000-0000-0000-0000-000000000001"
+      ]
+    },
+    "00000000-0000-0000-0000-0000000000a3": {
+      "comodo": "00000000-0000-0000-0000-000000000022",
+      "acabamento": "Piso antigo",
+      "material": null,
+      "espessura": 8.0,
+      "contorno": null,
+      "fase": "demolir",
+      "etiquetas": []
+    }
+  },
+  "forros": {
+    "00000000-0000-0000-0000-000000000024": {
+      "comodo": "00000000-0000-0000-0000-000000000022",
+      "acabamento": "Gesso liso",
+      "material": null,
+      "altura": 2600.0,
+      "espessura": 12.5,
+      "contorno": null,
+      "fase": "existente",
+      "etiquetas": []
+    },
+    "00000000-0000-0000-0000-0000000000a4": {
+      "comodo": "00000000-0000-0000-0000-0000000000a1",
+      "acabamento": "Laje aparente",
+      "material": null,
+      "altura": 2400.0,
+      "espessura": 0.0,
+      "contorno": null,
+      "fase": "existente",
+      "etiquetas": []
+    },
+    "00000000-0000-0000-0000-0000000000a5": {
+      "comodo": "00000000-0000-0000-0000-000000000022",
+      "acabamento": "Sanca de gesso",
+      "material": "00000000-0000-0000-0000-00000000000b",
+      "altura": 2500.0,
+      "espessura": 15.0,
+      "contorno": [
+        {
+          "x": 100.0,
+          "y": 100.0
+        },
+        {
+          "x": 900.0,
+          "y": 100.0
+        },
+        {
+          "x": 900.0,
+          "y": 1900.0
+        },
+        {
+          "x": 100.0,
+          "y": 1900.0
+        }
+      ],
+      "fase": "construir",
+      "etiquetas": []
+    }
+  },
+  "moveis": {
+    "00000000-0000-0000-0000-000000000028": {
+      "ambiente": "00000000-0000-0000-0000-00000000001e",
+      "nome": "Balcão pia",
+      "posicao": {
+        "translacao": [
+          500.0,
+          75.0,
+          0.0
+        ],
+        "rotacao": [
+          [
+            0.0,
+            -1.0,
+            0.0
+          ],
+          [
+            1.0,
+            0.0,
+            0.0
+          ],
+          [
+            0.0,
+            0.0,
+            1.0
+          ]
+        ]
+      },
+      "receita": {
+        "motor": 1,
+        "trechos": [
+          {
+            "caixa": {
+              "largura": 1200.0,
+              "altura": 720.0,
+              "profundidade": 560.0,
+              "material_caixa": "00000000-0000-0000-0000-00000000000a",
+              "material_fundo": "00000000-0000-0000-0000-00000000000b",
+              "material_frente": "00000000-0000-0000-0000-00000000000e",
+              "material_fita_caixa": "00000000-0000-0000-0000-00000000000c",
+              "material_fita_frente": "00000000-0000-0000-0000-00000000000c",
+              "tampo": {
+                "tipo": "travessas",
+                "largura": 80.0
+              },
+              "base": {
+                "tipo": "pes",
+                "altura": 100.0,
+                "recuo_rodape": 50.0
+              },
+              "lateral_a_vista": [
+                false,
+                true
+              ]
+            },
+            "interior": {
+              "no": 0,
+              "conteudo": {
+                "tipo": "dividido",
+                "valor": {
+                  "sentido": "vertical",
+                  "partes": [
+                    {
+                      "tamanho": {
+                        "tipo": "fixo",
+                        "valor": 400.0
+                      },
+                      "vao": {
+                        "no": 1,
+                        "conteudo": {
+                          "tipo": "livre",
+                          "valor": [
+                            {
+                              "tipo": "gaveteiro",
+                              "no": 3,
+                              "frentes": [
+                                {
+                                  "tipo": "fixo",
+                                  "valor": 140.0
+                                },
+                                {
+                                  "tipo": "fixo",
+                                  "valor": 140.0
+                                },
+                                {
+                                  "tipo": "proporcao",
+                                  "valor": 1
+                                }
+                              ],
+                              "corredica": "00000000-0000-0000-0000-000000000018",
+                              "puxador": "00000000-0000-0000-0000-00000000001a"
+                            }
+                          ]
+                        }
+                      }
+                    },
+                    {
+                      "tamanho": {
+                        "tipo": "proporcao",
+                        "valor": 1
+                      },
+                      "vao": {
+                        "no": 2,
+                        "conteudo": {
+                          "tipo": "livre",
+                          "valor": [
+                            {
+                              "tipo": "prateleiras_regulaveis",
+                              "no": 4,
+                              "quantidade": 1,
+                              "recuo": 20.0
+                            },
+                            {
+                              "tipo": "prateleira_fixa",
+                              "no": 6,
+                              "altura": {
+                                "tipo": "fixo",
+                                "valor": 300.5
+                              }
+                            }
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "frentes": [
+              {
+                "no": 5,
+                "cobre": [
+                  2
+                ],
+                "tipo": {
+                  "tipo": "par_de_portas"
+                },
+                "sobreposicao": "total",
+                "dobradica": "00000000-0000-0000-0000-000000000017",
+                "puxador": "00000000-0000-0000-0000-00000000001a"
+              }
+            ]
+          }
+        ],
+        "padrao": {
+          "juncao": "minifix_cavilha",
+          "itens": {
+            "minifix": "00000000-0000-0000-0000-000000000014",
+            "cavilha": "00000000-0000-0000-0000-000000000015",
+            "parafuso": "00000000-0000-0000-0000-000000000016",
+            "suporte_prateleira": "00000000-0000-0000-0000-000000000019"
+          },
+          "fundo": {
+            "tipo": "rasgo",
+            "recuo": 18.0,
+            "profundidade": 8.0,
+            "folga_largura": 0.5,
+            "folga_profundidade": 1.0
+          },
+          "montagem": "laterais_inteiras",
+          "folgas": {
+            "entre_portas": 3.0,
+            "borda_externa": 1.5,
+            "entre_gavetas": 3.0
+          },
+          "recuo_prateleira": 20.0,
+          "base": {
+            "tipo": "pes",
+            "altura": 100.0,
+            "recuo_rodape": 50.0
+          },
+          "largura_travessa": 80.0,
+          "fita": {
+            "frentes": "todas",
+            "caixa": "so_frente",
+            "lateral_a_vista": "todas_menos_traseira",
+            "rodape": "cima_e_pontas",
+            "pecas_gaveta": "so_cima",
+            "desconta_a_partir_de": 1.0
+          },
+          "limites": {
+            "distancia_minima_furo_borda": 8.0,
+            "sobra_minima_furo_borda": 3.0,
+            "vao_maximo_prateleira": [
+              {
+                "espessura": 15.0,
+                "vao_maximo": 900.0
+              },
+              {
+                "espessura": 18.0,
+                "vao_maximo": 1000.0
+              }
+            ],
+            "largura_maxima_porta": 600.0,
+            "medida_minima_peca": null,
+            "espessura_minima_chapa": 3.0,
+            "espessura_maxima_chapa": 40.0
+          },
+          "puxador": {
+            "porta": "canto_oposto_a_dobradica",
+            "gaveta": "centralizado",
+            "distancia_da_borda": 50.0,
+            "altura_maxima_porta": 1000.0
+          },
+          "prateleira": {
+            "lateral": 1.0,
+            "fundo": 0.0
+          },
+          "gaveta": {
+            "recuo_baixo": 20.0,
+            "recuo_cima": 25.0,
+            "folga_vao": 5.0,
+            "altura_minima": 60.0,
+            "fundo": "pregado_por_baixo"
+          }
+        },
+        "proximo_no": 7
+      },
+      "ajustes": [
+        {
+          "alvo": {
+            "tipo": "chapa",
+            "valor": {
+              "no": 5,
+              "papel": {
+                "tipo": "porta"
+              },
+              "indice": 0
+            }
+          },
+          "mudanca": {
+            "tipo": "material",
+            "valor": "00000000-0000-0000-0000-00000000000e"
+          }
+        },
+        {
+          "alvo": {
+            "tipo": "chapa",
+            "valor": {
+              "no": 5,
+              "papel": {
+                "tipo": "porta"
+              },
+              "indice": 0
+            }
+          },
+          "mudanca": {
+            "tipo": "veio",
+            "valor": "comprimento"
+          }
+        },
+        {
+          "alvo": {
+            "tipo": "chapa",
+            "valor": {
+              "no": 5,
+              "papel": {
+                "tipo": "porta"
+              },
+              "indice": 0
+            }
+          },
+          "mudanca": {
+            "tipo": "fita",
+            "valor": {
+              "borda": "c1",
+              "fita": "00000000-0000-0000-0000-00000000000c"
+            }
+          }
+        },
+        {
+          "alvo": {
+            "tipo": "chapa",
+            "valor": {
+              "no": 5,
+              "papel": {
+                "tipo": "porta"
+              },
+              "indice": 0
+            }
+          },
+          "mudanca": {
+            "tipo": "medida",
+            "valor": {
+              "campo": "comprimento",
+              "valor": {
+                "tipo": "somar",
+                "valor": 20.0
+              }
+            }
+          }
+        },
+        {
+          "alvo": {
+            "tipo": "chapa",
+            "valor": {
+              "no": 5,
+              "papel": {
+                "tipo": "porta"
+              },
+              "indice": 0
+            }
+          },
+          "mudanca": {
+            "tipo": "medida",
+            "valor": {
+              "campo": "largura",
+              "valor": {
+                "tipo": "fixar",
+                "valor": 396.5
+              }
+            }
+          }
+        },
+        {
+          "alvo": {
+            "tipo": "chapa",
+            "valor": {
+              "no": 5,
+              "papel": {
+                "tipo": "porta"
+              },
+              "indice": 0
+            }
+          },
+          "mudanca": {
+            "tipo": "deslocar",
+            "valor": {
+              "dx": -1.5,
+              "dy": 0.0,
+              "dz": 2.0
+            }
+          }
+        },
+        {
+          "alvo": {
+            "tipo": "chapa",
+            "valor": {
+              "no": 4,
+              "papel": {
+                "tipo": "prateleira_regulavel"
+              },
+              "indice": 2
+            }
+          },
+          "mudanca": {
+            "tipo": "suprimir"
+          }
+        },
+        {
+          "alvo": {
+            "tipo": "chapa",
+            "valor": {
+              "no": 5,
+              "papel": {
+                "tipo": "porta"
+              },
+              "indice": 0
+            }
+          },
+          "mudanca": {
+            "tipo": "usinagem_extra",
+            "valor": {
+              "tipo": "furo",
+              "face": "principal",
+              "x": 50.0,
+              "y": 50.0,
+              "diametro": 5.0,
+              "profundidade": 18.0,
+              "passante": true,
+              "escareado": false,
+              "origem": {
+                "tipo": "manual"
+              }
+            }
+          }
+        },
+        {
+          "alvo": {
+            "tipo": "ferragem",
+            "valor": {
+              "tipo": "dobradica",
+              "chapas": {
+                "primeira": {
+                  "no": 0,
+                  "papel": {
+                    "tipo": "lateral_esquerda"
+                  },
+                  "indice": 0
+                },
+                "segunda": {
+                  "no": 5,
+                  "papel": {
+                    "tipo": "porta"
+                  },
+                  "indice": 0
+                }
+              },
+              "indice": 0
+            }
+          },
+          "mudanca": {
+            "tipo": "trocar_item",
+            "valor": "00000000-0000-0000-0000-000000000017"
+          }
+        },
+        {
+          "alvo": {
+            "tipo": "ferragem",
+            "valor": {
+              "tipo": "dobradica",
+              "chapas": {
+                "primeira": {
+                  "no": 0,
+                  "papel": {
+                    "tipo": "lateral_esquerda"
+                  },
+                  "indice": 0
+                },
+                "segunda": {
+                  "no": 5,
+                  "papel": {
+                    "tipo": "porta"
+                  },
+                  "indice": 0
+                }
+              },
+              "indice": 0
+            }
+          },
+          "mudanca": {
+            "tipo": "reposicionar",
+            "valor": 150.0
+          }
+        },
+        {
+          "alvo": {
+            "tipo": "chapa",
+            "valor": {
+              "no": 5,
+              "papel": {
+                "tipo": "porta"
+              },
+              "indice": 0
+            }
+          },
+          "mudanca": {
+            "tipo": "nota",
+            "valor": "cliente pediu porta mais alta"
+          }
+        }
+      ],
+      "encostado_em": "00000000-0000-0000-0000-00000000001f",
+      "etiquetas": [
+        "00000000-0000-0000-0000-000000000001"
+      ]
+    },
+    "00000000-0000-0000-0000-00000000006e": {
+      "ambiente": "00000000-0000-0000-0000-00000000001e",
+      "nome": "Aéreo",
+      "posicao": {
+        "translacao": [
+          0.0,
+          0.0,
+          1500.0
+        ],
+        "rotacao": [
+          [
+            1.0,
+            0.0,
+            0.0
+          ],
+          [
+            0.0,
+            1.0,
+            0.0
+          ],
+          [
+            0.0,
+            0.0,
+            1.0
+          ]
+        ]
+      },
+      "receita": {
+        "motor": 1,
+        "trechos": [
+          {
+            "caixa": {
+              "largura": 800.0,
+              "altura": 700.0,
+              "profundidade": 350.0,
+              "material_caixa": "00000000-0000-0000-0000-00000000000a",
+              "material_fundo": "00000000-0000-0000-0000-00000000000b",
+              "material_frente": "00000000-0000-0000-0000-00000000000e",
+              "material_fita_caixa": null,
+              "material_fita_frente": "00000000-0000-0000-0000-00000000000c",
+              "tampo": {
+                "tipo": "inteiro"
+              },
+              "base": {
+                "tipo": "suspenso"
+              },
+              "lateral_a_vista": [
+                true,
+                false
+              ]
+            },
+            "interior": {
+              "no": 0,
+              "conteudo": {
+                "tipo": "dividido",
+                "valor": {
+                  "sentido": "horizontal",
+                  "partes": [
+                    {
+                      "tamanho": {
+                        "tipo": "proporcao",
+                        "valor": 1
+                      },
+                      "vao": {
+                        "no": 1,
+                        "conteudo": {
+                          "tipo": "livre",
+                          "valor": []
+                        }
+                      }
+                    },
+                    {
+                      "tamanho": {
+                        "tipo": "proporcao",
+                        "valor": 1
+                      },
+                      "vao": {
+                        "no": 2,
+                        "conteudo": {
+                          "tipo": "livre",
+                          "valor": []
+                        }
+                      }
+                    },
+                    {
+                      "tamanho": {
+                        "tipo": "proporcao",
+                        "valor": 1
+                      },
+                      "vao": {
+                        "no": 3,
+                        "conteudo": {
+                          "tipo": "livre",
+                          "valor": []
+                        }
+                      }
+                    },
+                    {
+                      "tamanho": {
+                        "tipo": "proporcao",
+                        "valor": 1
+                      },
+                      "vao": {
+                        "no": 4,
+                        "conteudo": {
+                          "tipo": "livre",
+                          "valor": []
+                        }
+                      }
+                    },
+                    {
+                      "tamanho": {
+                        "tipo": "proporcao",
+                        "valor": 1
+                      },
+                      "vao": {
+                        "no": 5,
+                        "conteudo": {
+                          "tipo": "livre",
+                          "valor": []
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "frentes": [
+              {
+                "no": 6,
+                "cobre": [
+                  1
+                ],
+                "tipo": {
+                  "tipo": "porta",
+                  "lado": "esquerda"
+                },
+                "sobreposicao": "meia",
+                "dobradica": "00000000-0000-0000-0000-000000000017",
+                "puxador": null
+              },
+              {
+                "no": 7,
+                "cobre": [
+                  2
+                ],
+                "tipo": {
+                  "tipo": "porta",
+                  "lado": "direita"
+                },
+                "sobreposicao": "embutida",
+                "dobradica": "00000000-0000-0000-0000-000000000017",
+                "puxador": null
+              },
+              {
+                "no": 8,
+                "cobre": [
+                  3
+                ],
+                "tipo": {
+                  "tipo": "basculante"
+                },
+                "sobreposicao": "total",
+                "dobradica": "00000000-0000-0000-0000-000000000017",
+                "puxador": null
+              },
+              {
+                "no": 9,
+                "cobre": [
+                  4
+                ],
+                "tipo": {
+                  "tipo": "fixa"
+                },
+                "sobreposicao": "total",
+                "dobradica": "00000000-0000-0000-0000-000000000017",
+                "puxador": null
+              },
+              {
+                "no": 10,
+                "cobre": [
+                  5
+                ],
+                "tipo": {
+                  "tipo": "aberto"
+                },
+                "sobreposicao": "total",
+                "dobradica": "00000000-0000-0000-0000-000000000017",
+                "puxador": null
+              }
+            ]
+          }
+        ],
+        "padrao": {
+          "juncao": "cavilha",
+          "itens": {
+            "minifix": null,
+            "cavilha": null,
+            "parafuso": null,
+            "suporte_prateleira": null
+          },
+          "fundo": {
+            "tipo": "sobreposto"
+          },
+          "montagem": "laterais_inteiras",
+          "folgas": {
+            "entre_portas": 3.0,
+            "borda_externa": 1.5,
+            "entre_gavetas": 3.0
+          },
+          "recuo_prateleira": 20.0,
+          "base": {
+            "tipo": "rodape",
+            "altura": 80.0,
+            "recuo": 40.0
+          },
+          "largura_travessa": 80.0,
+          "fita": {
+            "frentes": "todas",
+            "caixa": "nenhuma",
+            "lateral_a_vista": "todas_menos_traseira",
+            "rodape": "nenhuma",
+            "pecas_gaveta": "todas",
+            "desconta_a_partir_de": null
+          },
+          "limites": {
+            "distancia_minima_furo_borda": 8.0,
+            "sobra_minima_furo_borda": 3.0,
+            "vao_maximo_prateleira": [
+              {
+                "espessura": 15.0,
+                "vao_maximo": 900.0
+              },
+              {
+                "espessura": 18.0,
+                "vao_maximo": 1000.0
+              }
+            ],
+            "largura_maxima_porta": 600.0,
+            "medida_minima_peca": 50.0,
+            "espessura_minima_chapa": 3.0,
+            "espessura_maxima_chapa": 40.0
+          },
+          "puxador": {
+            "porta": "canto_oposto_a_dobradica",
+            "gaveta": "centralizado",
+            "distancia_da_borda": 50.0,
+            "altura_maxima_porta": null
+          },
+          "prateleira": {
+            "lateral": 1.0,
+            "fundo": 0.0
+          },
+          "gaveta": {
+            "recuo_baixo": 20.0,
+            "recuo_cima": 25.0,
+            "folga_vao": 5.0,
+            "altura_minima": 60.0,
+            "fundo": "pregado_por_baixo"
+          }
+        },
+        "proximo_no": 11
+      },
+      "ajustes": [
+        {
+          "alvo": {
+            "tipo": "chapa",
+            "valor": {
+              "no": 0,
+              "papel": {
+                "tipo": "lateral_direita"
+              },
+              "indice": 0
+            }
+          },
+          "mudanca": {
+            "tipo": "nota",
+            "valor": "conferir na obra"
+          }
+        },
+        {
+          "alvo": {
+            "tipo": "chapa",
+            "valor": {
+              "no": 0,
+              "papel": {
+                "tipo": "base"
+              },
+              "indice": 0
+            }
+          },
+          "mudanca": {
+            "tipo": "nota",
+            "valor": "conferir na obra"
+          }
+        },
+        {
+          "alvo": {
+            "tipo": "chapa",
+            "valor": {
+              "no": 0,
+              "papel": {
+                "tipo": "tampo"
+              },
+              "indice": 0
+            }
+          },
+          "mudanca": {
+            "tipo": "nota",
+            "valor": "conferir na obra"
+          }
+        },
+        {
+          "alvo": {
+            "tipo": "chapa",
+            "valor": {
+              "no": 0,
+              "papel": {
+                "tipo": "travessa_frontal"
+              },
+              "indice": 0
+            }
+          },
+          "mudanca": {
+            "tipo": "nota",
+            "valor": "conferir na obra"
+          }
+        },
+        {
+          "alvo": {
+            "tipo": "chapa",
+            "valor": {
+              "no": 0,
+              "papel": {
+                "tipo": "travessa_traseira"
+              },
+              "indice": 0
+            }
+          },
+          "mudanca": {
+            "tipo": "nota",
+            "valor": "conferir na obra"
+          }
+        },
+        {
+          "alvo": {
+            "tipo": "chapa",
+            "valor": {
+              "no": 0,
+              "papel": {
+                "tipo": "fundo"
+              },
+              "indice": 0
+            }
+          },
+          "mudanca": {
+            "tipo": "nota",
+            "valor": "conferir na obra"
+          }
+        },
+        {
+          "alvo": {
+            "tipo": "chapa",
+            "valor": {
+              "no": 0,
+              "papel": {
+                "tipo": "divisoria"
+              },
+              "indice": 0
+            }
+          },
+          "mudanca": {
+            "tipo": "nota",
+            "valor": "conferir na obra"
+          }
+        },
+        {
+          "alvo": {
+            "tipo": "chapa",
+            "valor": {
+              "no": 0,
+              "papel": {
+                "tipo": "prateleira_fixa"
+              },
+              "indice": 0
+            }
+          },
+          "mudanca": {
+            "tipo": "nota",
+            "valor": "conferir na obra"
+          }
+        },
+        {
+          "alvo": {
+            "tipo": "chapa",
+            "valor": {
+              "no": 0,
+              "papel": {
+                "tipo": "frente_gaveta"
+              },
+              "indice": 0
+            }
+          },
+          "mudanca": {
+            "tipo": "nota",
+            "valor": "conferir na obra"
+          }
+        },
+        {
+          "alvo": {
+            "tipo": "chapa",
+            "valor": {
+              "no": 0,
+              "papel": {
+                "tipo": "frente_fixa"
+              },
+              "indice": 0
+            }
+          },
+          "mudanca": {
+            "tipo": "nota",
+            "valor": "conferir na obra"
+          }
+        },
+        {
+          "alvo": {
+            "tipo": "chapa",
+            "valor": {
+              "no": 0,
+              "papel": {
+                "tipo": "lateral_gaveta"
+              },
+              "indice": 0
+            }
+          },
+          "mudanca": {
+            "tipo": "nota",
+            "valor": "conferir na obra"
+          }
+        },
+        {
+          "alvo": {
+            "tipo": "chapa",
+            "valor": {
+              "no": 0,
+              "papel": {
+                "tipo": "contrafrente_gaveta"
+              },
+              "indice": 0
+            }
+          },
+          "mudanca": {
+            "tipo": "nota",
+            "valor": "conferir na obra"
+          }
+        },
+        {
+          "alvo": {
+            "tipo": "chapa",
+            "valor": {
+              "no": 0,
+              "papel": {
+                "tipo": "traseira_gaveta"
+              },
+              "indice": 0
+            }
+          },
+          "mudanca": {
+            "tipo": "nota",
+            "valor": "conferir na obra"
+          }
+        },
+        {
+          "alvo": {
+            "tipo": "chapa",
+            "valor": {
+              "no": 0,
+              "papel": {
+                "tipo": "fundo_gaveta"
+              },
+              "indice": 0
+            }
+          },
+          "mudanca": {
+            "tipo": "nota",
+            "valor": "conferir na obra"
+          }
+        },
+        {
+          "alvo": {
+            "tipo": "chapa",
+            "valor": {
+              "no": 0,
+              "papel": {
+                "tipo": "rodape"
+              },
+              "indice": 0
+            }
+          },
+          "mudanca": {
+            "tipo": "nota",
+            "valor": "conferir na obra"
+          }
+        },
+        {
+          "alvo": {
+            "tipo": "chapa",
+            "valor": {
+              "no": 0,
+              "papel": {
+                "tipo": "tamponamento"
+              },
+              "indice": 0
+            }
+          },
+          "mudanca": {
+            "tipo": "nota",
+            "valor": "conferir na obra"
+          }
+        },
+        {
+          "alvo": {
+            "tipo": "chapa",
+            "valor": {
+              "no": 0,
+              "papel": {
+                "tipo": "fechamento"
+              },
+              "indice": 0
+            }
+          },
+          "mudanca": {
+            "tipo": "nota",
+            "valor": "conferir na obra"
+          }
+        },
+        {
+          "alvo": {
+            "tipo": "ferragem",
+            "valor": {
+              "tipo": "minifix",
+              "chapas": {
+                "primeira": {
+                  "no": 0,
+                  "papel": {
+                    "tipo": "lateral_direita"
+                  },
+                  "indice": 0
+                },
+                "segunda": {
+                  "no": 0,
+                  "papel": {
+                    "tipo": "base"
+                  },
+                  "indice": 0
+                }
+              },
+              "indice": 1
+            }
+          },
+          "mudanca": {
+            "tipo": "nota",
+            "valor": "trocar se faltar no estoque"
+          }
+        },
+        {
+          "alvo": {
+            "tipo": "ferragem",
+            "valor": {
+              "tipo": "cavilha",
+              "chapas": {
+                "primeira": {
+                  "no": 0,
+                  "papel": {
+                    "tipo": "lateral_direita"
+                  },
+                  "indice": 0
+                },
+                "segunda": {
+                  "no": 0,
+                  "papel": {
+                    "tipo": "base"
+                  },
+                  "indice": 0
+                }
+              },
+              "indice": 1
+            }
+          },
+          "mudanca": {
+            "tipo": "nota",
+            "valor": "trocar se faltar no estoque"
+          }
+        },
+        {
+          "alvo": {
+            "tipo": "ferragem",
+            "valor": {
+              "tipo": "parafuso",
+              "chapas": {
+                "primeira": {
+                  "no": 0,
+                  "papel": {
+                    "tipo": "lateral_direita"
+                  },
+                  "indice": 0
+                },
+                "segunda": {
+                  "no": 0,
+                  "papel": {
+                    "tipo": "base"
+                  },
+                  "indice": 0
+                }
+              },
+              "indice": 1
+            }
+          },
+          "mudanca": {
+            "tipo": "nota",
+            "valor": "trocar se faltar no estoque"
+          }
+        },
+        {
+          "alvo": {
+            "tipo": "ferragem",
+            "valor": {
+              "tipo": "corredica",
+              "chapas": {
+                "primeira": {
+                  "no": 0,
+                  "papel": {
+                    "tipo": "lateral_direita"
+                  },
+                  "indice": 0
+                },
+                "segunda": {
+                  "no": 0,
+                  "papel": {
+                    "tipo": "base"
+                  },
+                  "indice": 0
+                }
+              },
+              "indice": 1
+            }
+          },
+          "mudanca": {
+            "tipo": "nota",
+            "valor": "trocar se faltar no estoque"
+          }
+        },
+        {
+          "alvo": {
+            "tipo": "ferragem",
+            "valor": {
+              "tipo": "suporte",
+              "chapas": {
+                "primeira": {
+                  "no": 0,
+                  "papel": {
+                    "tipo": "lateral_direita"
+                  },
+                  "indice": 0
+                },
+                "segunda": {
+                  "no": 0,
+                  "papel": {
+                    "tipo": "base"
+                  },
+                  "indice": 0
+                }
+              },
+              "indice": 1
+            }
+          },
+          "mudanca": {
+            "tipo": "nota",
+            "valor": "trocar se faltar no estoque"
+          }
+        },
+        {
+          "alvo": {
+            "tipo": "ferragem",
+            "valor": {
+              "tipo": "puxador",
+              "chapas": {
+                "primeira": {
+                  "no": 0,
+                  "papel": {
+                    "tipo": "lateral_direita"
+                  },
+                  "indice": 0
+                },
+                "segunda": {
+                  "no": 0,
+                  "papel": {
+                    "tipo": "base"
+                  },
+                  "indice": 0
+                }
+              },
+              "indice": 1
+            }
+          },
+          "mudanca": {
+            "tipo": "nota",
+            "valor": "trocar se faltar no estoque"
+          }
+        },
+        {
+          "alvo": {
+            "tipo": "chapa",
+            "valor": {
+              "no": 1,
+              "papel": {
+                "tipo": "divisoria"
+              },
+              "indice": 0
+            }
+          },
+          "mudanca": {
+            "tipo": "fita",
+            "valor": {
+              "borda": "c2",
+              "fita": "00000000-0000-0000-0000-00000000000c"
+            }
+          }
+        },
+        {
+          "alvo": {
+            "tipo": "chapa",
+            "valor": {
+              "no": 1,
+              "papel": {
+                "tipo": "divisoria"
+              },
+              "indice": 0
+            }
+          },
+          "mudanca": {
+            "tipo": "fita",
+            "valor": {
+              "borda": "l1",
+              "fita": null
+            }
+          }
+        },
+        {
+          "alvo": {
+            "tipo": "chapa",
+            "valor": {
+              "no": 1,
+              "papel": {
+                "tipo": "divisoria"
+              },
+              "indice": 0
+            }
+          },
+          "mudanca": {
+            "tipo": "fita",
+            "valor": {
+              "borda": "l2",
+              "fita": "00000000-0000-0000-0000-00000000000c"
+            }
+          }
+        }
+      ],
+      "encostado_em": "00000000-0000-0000-0000-000000000064",
+      "etiquetas": [],
+      "numero": 1
+    },
+    "00000000-0000-0000-0000-000000000078": {
+      "ambiente": "00000000-0000-0000-0000-00000000001e",
+      "nome": "Torre",
+      "posicao": {
+        "translacao": [
+          3000.0,
+          600.0,
+          0.0
+        ],
+        "rotacao": [
+          [
+            -1.0,
+            -0.0,
+            0.0
+          ],
+          [
+            0.0,
+            -1.0,
+            0.0
+          ],
+          [
+            0.0,
+            0.0,
+            1.0
+          ]
+        ]
+      },
+      "receita": {
+        "motor": 1,
+        "trechos": [
+          {
+            "caixa": {
+              "largura": 600.0,
+              "altura": 2100.0,
+              "profundidade": 580.0,
+              "material_caixa": "00000000-0000-0000-0000-00000000000a",
+              "material_fundo": "00000000-0000-0000-0000-00000000000b",
+              "material_frente": "00000000-0000-0000-0000-00000000000e",
+              "material_fita_caixa": "00000000-0000-0000-0000-00000000000c",
+              "material_fita_frente": null,
+              "tampo": {
+                "tipo": "nenhum"
+              },
+              "base": {
+                "tipo": "chao"
+              },
+              "lateral_a_vista": [
+                false,
+                false
+              ]
+            },
+            "interior": {
+              "no": 0,
+              "conteudo": {
+                "tipo": "livre",
+                "valor": [
+                  {
+                    "tipo": "prateleira_fixa",
+                    "no": 1,
+                    "altura": {
+                      "tipo": "proporcao",
+                      "valor": 2
+                    }
+                  }
+                ]
+              }
+            },
+            "frentes": []
+          }
+        ],
+        "padrao": {
+          "juncao": "parafuso",
+          "itens": {
+            "minifix": null,
+            "cavilha": null,
+            "parafuso": null,
+            "suporte_prateleira": null
+          },
+          "fundo": {
+            "tipo": "rasgo",
+            "recuo": 18.0,
+            "profundidade": 8.0,
+            "folga_largura": 0.5,
+            "folga_profundidade": 1.0
+          },
+          "montagem": "laterais_inteiras",
+          "folgas": {
+            "entre_portas": 3.0,
+            "borda_externa": 1.5,
+            "entre_gavetas": 3.0
+          },
+          "recuo_prateleira": 20.0,
+          "base": {
+            "tipo": "pes",
+            "altura": 100.0,
+            "recuo_rodape": 50.0
+          },
+          "largura_travessa": 80.0,
+          "fita": {
+            "frentes": "todas",
+            "caixa": "so_frente",
+            "lateral_a_vista": "todas_menos_traseira",
+            "rodape": "cima_e_pontas",
+            "pecas_gaveta": "so_cima",
+            "desconta_a_partir_de": 1.0
+          },
+          "limites": {
+            "distancia_minima_furo_borda": 8.0,
+            "sobra_minima_furo_borda": 3.0,
+            "vao_maximo_prateleira": [
+              {
+                "espessura": 15.0,
+                "vao_maximo": 900.0
+              },
+              {
+                "espessura": 18.0,
+                "vao_maximo": 1000.0
+              }
+            ],
+            "largura_maxima_porta": 600.0,
+            "medida_minima_peca": null,
+            "espessura_minima_chapa": 3.0,
+            "espessura_maxima_chapa": 40.0
+          },
+          "puxador": {
+            "porta": "canto_oposto_a_dobradica",
+            "gaveta": "centralizado",
+            "distancia_da_borda": 50.0,
+            "altura_maxima_porta": 1000.0
+          },
+          "prateleira": {
+            "lateral": 1.0,
+            "fundo": 0.0
+          },
+          "gaveta": {
+            "recuo_baixo": 20.0,
+            "recuo_cima": 25.0,
+            "folga_vao": 5.0,
+            "altura_minima": 60.0,
+            "fundo": "pregado_por_baixo"
+          }
+        },
+        "proximo_no": 2
+      },
+      "ajustes": [],
+      "encostado_em": null,
+      "etiquetas": [
+        "00000000-0000-0000-0000-000000000001"
+      ],
+      "numero": 2
+    },
+    "00000000-0000-0000-0000-000000000082": {
+      "ambiente": "00000000-0000-0000-0000-00000000001e",
+      "nome": "Painel livre",
+      "posicao": {
+        "translacao": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "rotacao": [
+          [
+            1.0,
+            0.0,
+            0.0
+          ],
+          [
+            0.0,
+            1.0,
+            0.0
+          ],
+          [
+            0.0,
+            0.0,
+            1.0
+          ]
+        ]
+      },
+      "receita": null,
+      "ajustes": [],
+      "encostado_em": "00000000-0000-0000-0000-000000000065",
+      "etiquetas": [],
+      "numero": 3
+    }
+  },
+  "chapas": {
+    "00000000-0000-0000-0000-000000000029": {
+      "movel": "00000000-0000-0000-0000-000000000028",
+      "nome": null,
+      "origem": {
+        "tipo": "gerada",
+        "chave": {
+          "no": 0,
+          "papel": {
+            "tipo": "lateral_esquerda"
+          },
+          "indice": 0
+        }
+      },
+      "papel": {
+        "tipo": "lateral_esquerda"
+      },
+      "comprimento": 720.0,
+      "largura": 560.0,
+      "espessura": 15.0,
+      "material": "00000000-0000-0000-0000-00000000000a",
+      "veio": "indiferente",
+      "fitas": {
+        "c1": null,
+        "c2": "00000000-0000-0000-0000-00000000000c",
+        "l1": null,
+        "l2": null
+      },
+      "usinagens": [
+        {
+          "tipo": "furo",
+          "face": "principal",
+          "x": 100.0,
+          "y": 523.0,
+          "diametro": 5.0,
+          "profundidade": 12.0,
+          "passante": false,
+          "escareado": false,
+          "origem": {
+            "tipo": "ferragem",
+            "valor": "00000000-0000-0000-0000-000000000032"
+          }
+        },
+        {
+          "tipo": "rasgo",
+          "face": "principal",
+          "de": {
+            "x": 0.0,
+            "y": 18.0
+          },
+          "ate": {
+            "x": 720.0,
+            "y": 18.0
+          },
+          "largura": 6.5,
+          "profundidade": 8.0,
+          "origem": {
+            "tipo": "receita"
+          }
+        },
+        {
+          "tipo": "furo",
+          "face": "l1",
+          "x": 50.0,
+          "y": 7.5,
+          "diametro": 8.0,
+          "profundidade": 20.0,
+          "passante": false,
+          "escareado": false,
+          "origem": {
+            "tipo": "manual"
+          }
+        }
+      ],
+      "posicao": {
+        "translacao": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "rotacao": [
+          [
+            1.0,
+            -0.0,
+            0.0
+          ],
+          [
+            0.0,
+            1.0,
+            0.0
+          ],
+          [
+            0.0,
+            0.0,
+            1.0
+          ]
+        ]
+      },
+      "etiquetas": []
+    },
+    "00000000-0000-0000-0000-00000000002a": {
+      "movel": "00000000-0000-0000-0000-000000000028",
+      "nome": "Porta esquerda",
+      "origem": {
+        "tipo": "gerada",
+        "chave": {
+          "no": 5,
+          "papel": {
+            "tipo": "porta"
+          },
+          "indice": 0
+        }
+      },
+      "papel": {
+        "tipo": "porta"
+      },
+      "comprimento": 716.5,
+      "largura": 396.5,
+      "espessura": 18.0,
+      "material": "00000000-0000-0000-0000-00000000000e",
+      "veio": "comprimento",
+      "fitas": {
+        "c1": "00000000-0000-0000-0000-00000000000c",
+        "c2": "00000000-0000-0000-0000-00000000000c",
+        "l1": "00000000-0000-0000-0000-00000000000c",
+        "l2": "00000000-0000-0000-0000-00000000000c"
+      },
+      "usinagens": [
+        {
+          "tipo": "rebaixo",
+          "face": "verso",
+          "contorno": [
+            {
+              "x": 10.0,
+              "y": 10.0
+            },
+            {
+              "x": 60.0,
+              "y": 10.0
+            },
+            {
+              "x": 60.0,
+              "y": 40.0
+            }
+          ],
+          "profundidade": 3.0,
+          "origem": {
+            "tipo": "manual"
+          }
+        }
+      ],
+      "posicao": {
+        "translacao": [
+          0.0,
+          -18.0,
+          101.5
+        ],
+        "rotacao": [
+          [
+            1.0,
+            0.0,
+            0.0
+          ],
+          [
+            0.0,
+            1.0,
+            0.0
+          ],
+          [
+            0.0,
+            0.0,
+            1.0
+          ]
+        ]
+      },
+      "etiquetas": [
+        "00000000-0000-0000-0000-000000000001"
+      ]
+    },
+    "00000000-0000-0000-0000-00000000002b": {
+      "movel": "00000000-0000-0000-0000-000000000028",
+      "nome": "Nicho",
+      "origem": {
+        "tipo": "manual"
+      },
+      "papel": {
+        "tipo": "outro",
+        "valor": "Nicho"
+      },
+      "comprimento": 300.0,
+      "largura": 300.0,
+      "espessura": 15.0,
+      "material": "00000000-0000-0000-0000-00000000000a",
+      "veio": "largura",
+      "fitas": {
+        "c1": null,
+        "c2": null,
+        "l1": null,
+        "l2": null
+      },
+      "usinagens": [
+        {
+          "tipo": "recorte",
+          "contorno": [
+            {
+              "x": 100.0,
+              "y": 100.0
+            },
+            {
+              "x": 200.0,
+              "y": 100.0
+            },
+            {
+              "x": 200.0,
+              "y": 200.0
+            },
+            {
+              "x": 100.0,
+              "y": 200.0
+            }
+          ],
+          "origem": {
+            "tipo": "manual"
+          }
+        }
+      ],
+      "posicao": {
+        "translacao": [
+          1300.0,
+          0.0,
+          0.0
+        ],
+        "rotacao": [
+          [
+            1.0,
+            0.0,
+            0.0
+          ],
+          [
+            0.0,
+            1.0,
+            0.0
+          ],
+          [
+            0.0,
+            0.0,
+            1.0
+          ]
+        ]
+      },
+      "etiquetas": []
+    },
+    "00000000-0000-0000-0000-000000000083": {
+      "movel": "00000000-0000-0000-0000-000000000082",
+      "nome": "Painel ripado",
+      "origem": {
+        "tipo": "manual"
+      },
+      "papel": {
+        "tipo": "outro",
+        "valor": "Painel"
+      },
+      "comprimento": 1200.0,
+      "largura": 400.0,
+      "espessura": 18.0,
+      "material": "00000000-0000-0000-0000-00000000000e",
+      "veio": "comprimento",
+      "fitas": {
+        "c1": "00000000-0000-0000-0000-00000000000c",
+        "c2": null,
+        "l1": null,
+        "l2": "00000000-0000-0000-0000-00000000000c"
+      },
+      "usinagens": [
+        {
+          "tipo": "furo",
+          "face": "c1",
+          "x": 100.0,
+          "y": 9.0,
+          "diametro": 7.0,
+          "profundidade": 30.0,
+          "passante": false,
+          "escareado": true,
+          "origem": {
+            "tipo": "manual"
+          }
+        },
+        {
+          "tipo": "rasgo",
+          "face": "c2",
+          "de": {
+            "x": 0.0,
+            "y": 9.0
+          },
+          "ate": {
+            "x": 1200.0,
+            "y": 9.0
+          },
+          "largura": 4.0,
+          "profundidade": 5.0,
+          "origem": {
+            "tipo": "manual"
+          }
+        },
+        {
+          "tipo": "rebaixo",
+          "face": "l2",
+          "contorno": [
+            {
+              "x": 10.0,
+              "y": 2.0
+            },
+            {
+              "x": 50.0,
+              "y": 2.0
+            },
+            {
+              "x": 50.0,
+              "y": 16.0
+            }
+          ],
+          "profundidade": 2.0,
+          "origem": {
+            "tipo": "receita"
+          }
+        },
+        {
+          "tipo": "furo",
+          "face": "verso",
+          "x": 300.0,
+          "y": 37.0,
+          "diametro": 5.0,
+          "profundidade": 12.0,
+          "passante": false,
+          "escareado": false,
+          "origem": {
+            "tipo": "ferragem",
+            "valor": "00000000-0000-0000-0000-000000000084"
+          }
+        }
+      ],
+      "posicao": {
+        "translacao": [
+          0.0,
+          0.0,
+          900.0
+        ],
+        "rotacao": [
+          [
+            0.0,
+            -1.0,
+            0.0
+          ],
+          [
+            1.0,
+            0.0,
+            0.0
+          ],
+          [
+            0.0,
+            0.0,
+            1.0
+          ]
+        ]
+      },
+      "etiquetas": []
+    }
+  },
+  "ferragens": {
+    "00000000-0000-0000-0000-000000000032": {
+      "movel": "00000000-0000-0000-0000-000000000028",
+      "item": "00000000-0000-0000-0000-000000000017",
+      "origem": {
+        "tipo": "gerada",
+        "chave": {
+          "tipo": "dobradica",
+          "chapas": {
+            "primeira": {
+              "no": 0,
+              "papel": {
+                "tipo": "lateral_esquerda"
+              },
+              "indice": 0
+            },
+            "segunda": {
+              "no": 5,
+              "papel": {
+                "tipo": "porta"
+              },
+              "indice": 0
+            }
+          },
+          "indice": 0
+        }
+      },
+      "chapas": [
+        "00000000-0000-0000-0000-000000000029",
+        "00000000-0000-0000-0000-00000000002a"
+      ],
+      "posicao": 100.0,
+      "afastamento": 22.5,
+      "comprimento_nominal": null,
+      "etiquetas": []
+    },
+    "00000000-0000-0000-0000-000000000084": {
+      "movel": "00000000-0000-0000-0000-000000000082",
+      "item": "00000000-0000-0000-0000-000000000018",
+      "origem": {
+        "tipo": "manual"
+      },
+      "chapas": [
+        "00000000-0000-0000-0000-000000000083"
+      ],
+      "posicao": 300.0,
+      "afastamento": null,
+      "comprimento_nominal": 450.0,
+      "etiquetas": [
+        "00000000-0000-0000-0000-000000000001"
+      ]
+    }
+  },
+  "malhas": {
+    "00000000-0000-0000-0000-00000000003c": {
+      "ambiente": "00000000-0000-0000-0000-00000000001e",
+      "recurso": "00000000-0000-0000-0000-000000000003",
+      "nome": "Geladeira",
+      "posicao": {
+        "translacao": [
+          2000.0,
+          300.0,
+          0.0
+        ],
+        "rotacao": [
+          [
+            1.0,
+            0.0,
+            0.0
+          ],
+          [
+            0.0,
+            1.0,
+            0.0
+          ],
+          [
+            0.0,
+            0.0,
+            1.0
+          ]
+        ]
+      },
+      "dicas": {
+        "comprimento": 700.0,
+        "largura": 600.0,
+        "espessura": 18.0,
+        "material": "MDF Branco",
+        "eixo_espessura": "z"
+      },
+      "etiquetas": [
+        "00000000-0000-0000-0000-000000000001"
+      ]
+    },
+    "00000000-0000-0000-0000-000000000068": {
+      "ambiente": "00000000-0000-0000-0000-00000000001e",
+      "recurso": "00000000-0000-0000-0000-000000000003",
+      "nome": "Coifa",
+      "posicao": {
+        "translacao": [
+          2000.0,
+          300.0,
+          0.0
+        ],
+        "rotacao": [
+          [
+            1.0,
+            0.0,
+            0.0
+          ],
+          [
+            0.0,
+            1.0,
+            0.0
+          ],
+          [
+            0.0,
+            0.0,
+            1.0
+          ]
+        ]
+      },
+      "dicas": {
+        "comprimento": 900.0,
+        "largura": 500.0,
+        "espessura": 0.0,
+        "material": null,
+        "eixo_espessura": "x"
+      },
+      "etiquetas": [
+        "00000000-0000-0000-0000-000000000001"
+      ]
+    },
+    "00000000-0000-0000-0000-000000000069": {
+      "ambiente": "00000000-0000-0000-0000-00000000001e",
+      "recurso": "00000000-0000-0000-0000-000000000003",
+      "nome": "Mesa",
+      "posicao": {
+        "translacao": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "rotacao": [
+          [
+            0.838670567945424,
+            -0.5446390350150271,
+            0.0
+          ],
+          [
+            0.5446390350150271,
+            0.838670567945424,
+            0.0
+          ],
+          [
+            0.0,
+            0.0,
+            1.0
+          ]
+        ]
+      },
+      "dicas": {
+        "comprimento": 1600.0,
+        "largura": 900.0,
+        "espessura": 25.0,
+        "material": "Tampo de vidro",
+        "eixo_espessura": "y"
+      },
+      "etiquetas": []
+    }
+  },
+  "materiais": {
+    "00000000-0000-0000-0000-00000000000a": {
+      "nome": "MDF Branco 15",
+      "codigo": "MDF-BR-15",
+      "revisao": 3,
+      "codigos_externos": {
+        "marcenaria_app": "MA-MDF-BR-15"
+      },
+      "tipo": {
+        "tipo": "chapa",
+        "espessura": 15.0,
+        "comprimento": 2750.0,
+        "largura": 1850.0,
+        "tem_veio": false,
+        "refilo": 10.0
+      },
+      "cor": [
+        250,
+        250,
+        250
+      ],
+      "textura": null
+    },
+    "00000000-0000-0000-0000-00000000000b": {
+      "nome": "MDF Branco 6",
+      "codigo": "MDF-BR-6",
+      "revisao": 3,
+      "codigos_externos": {
+        "marcenaria_app": "MA-MDF-BR-6"
+      },
+      "tipo": {
+        "tipo": "chapa",
+        "espessura": 6.0,
+        "comprimento": 2750.0,
+        "largura": 1850.0,
+        "tem_veio": false,
+        "refilo": 10.0
+      },
+      "cor": [
+        250,
+        250,
+        250
+      ],
+      "textura": null
+    },
+    "00000000-0000-0000-0000-00000000000c": {
+      "nome": "Fita branca 22 x 1",
+      "codigo": "FT-BR-22",
+      "revisao": 1,
+      "codigos_externos": {},
+      "tipo": {
+        "tipo": "fita",
+        "largura": 22.0,
+        "espessura": 1.0,
+        "combina_com": "MDF-BR-15"
+      },
+      "cor": [
+        250,
+        250,
+        250
+      ],
+      "textura": null
+    },
+    "00000000-0000-0000-0000-00000000000d": {
+      "nome": "Cola PVA",
+      "codigo": "COLA",
+      "revisao": 1,
+      "codigos_externos": {},
+      "tipo": {
+        "tipo": "outro"
+      },
+      "cor": null,
+      "textura": null
+    },
+    "00000000-0000-0000-0000-00000000000e": {
+      "nome": "MDF Carvalho 18",
+      "codigo": "MDF-CV-18",
+      "revisao": 3,
+      "codigos_externos": {
+        "marcenaria_app": "MA-MDF-CV-18"
+      },
+      "tipo": {
+        "tipo": "chapa",
+        "espessura": 18.0,
+        "comprimento": 2750.0,
+        "largura": 1850.0,
+        "tem_veio": true,
+        "refilo": 10.0
+      },
+      "cor": [
+        250,
+        250,
+        250
+      ],
+      "textura": "00000000-0000-0000-0000-000000000002"
+    }
+  },
+  "itens_ferragem": {
+    "00000000-0000-0000-0000-000000000014": {
+      "nome": "Minifix 15",
+      "codigo": "MFX15",
+      "revisao": 2,
+      "tipo": "minifix 15",
+      "unidade": "un",
+      "codigos_externos": {
+        "erp": "ERP-MFX15",
+        "marcenaria_app": "MA-MFX15"
+      },
+      "regra": {
+        "modelo": "minifix",
+        "diametro_tambor": 15.0,
+        "distancia_centro_borda": 34.0,
+        "profundidade_tambor": [
+          {
+            "espessura_minima": 15.0,
+            "profundidade": 12.5
+          },
+          {
+            "espessura_minima": 18.0,
+            "profundidade": 13.5
+          }
+        ],
+        "diametro_haste": 8.0,
+        "profundidade_haste": 34.0,
+        "diametro_pino": 5.0,
+        "profundidade_pino": 11.0,
+        "quantidade": [
+          {
+            "ate": 400.0,
+            "quantidade": 2
+          },
+          {
+            "ate": null,
+            "quantidade": 3
+          }
+        ],
+        "distancia_extremas": 50.0
+      }
+    },
+    "00000000-0000-0000-0000-000000000015": {
+      "nome": "Cavilha 8x30",
+      "codigo": "CAV830",
+      "revisao": 2,
+      "tipo": "cavilha 8x30",
+      "unidade": "un",
+      "codigos_externos": {
+        "erp": "ERP-CAV830",
+        "marcenaria_app": "MA-CAV830"
+      },
+      "regra": {
+        "modelo": "cavilha",
+        "diametro": 8.0,
+        "comprimento": 30.0,
+        "profundidade_borda": 20.0,
+        "profundidade_face": 11.0,
+        "distancia_do_minifix": 32.0
+      }
+    },
+    "00000000-0000-0000-0000-000000000016": {
+      "nome": "Parafuso de montagem",
+      "codigo": "PM",
+      "revisao": 2,
+      "tipo": "parafuso de montagem",
+      "unidade": "un",
+      "codigos_externos": {
+        "erp": "ERP-PM",
+        "marcenaria_app": "MA-PM"
+      },
+      "regra": {
+        "modelo": "parafuso_montagem",
+        "diametro_passante": 7.0,
+        "escareado": true,
+        "diametro_guia": 5.0,
+        "profundidade_guia": 40.0
+      }
+    },
+    "00000000-0000-0000-0000-000000000017": {
+      "nome": "Dobradiça 35",
+      "codigo": "DOB35",
+      "revisao": 2,
+      "tipo": "dobradiça 35",
+      "unidade": "un",
+      "codigos_externos": {
+        "erp": "ERP-DOB35",
+        "marcenaria_app": "MA-DOB35"
+      },
+      "regra": {
+        "modelo": "dobradica_caneco",
+        "diametro_caneco": 35.0,
+        "profundidade_caneco": 12.5,
+        "distancia_caneco_borda": 22.5,
+        "diametro_furo_calco": 5.0,
+        "profundidade_furo_calco": 12.0,
+        "distancia_calco_borda": 37.0,
+        "distancia_entre_furos_calco": 32.0,
+        "sobreposicao": "total",
+        "quantidade": [
+          {
+            "ate": 900.0,
+            "quantidade": 2
+          },
+          {
+            "ate": 1600.0,
+            "quantidade": 3
+          },
+          {
+            "ate": 2000.0,
+            "quantidade": 4
+          },
+          {
+            "ate": null,
+            "quantidade": 5
+          }
+        ],
+        "distancia_extremas": 100.0
+      }
+    },
+    "00000000-0000-0000-0000-000000000018": {
+      "nome": "Corrediça 450",
+      "codigo": "COR450",
+      "revisao": 2,
+      "tipo": "corrediça 450",
+      "unidade": "un",
+      "pecas_por_unidade": 2,
+      "codigos_externos": {
+        "erp": "ERP-COR450",
+        "marcenaria_app": "MA-COR450"
+      },
+      "regra": {
+        "modelo": "corredica_telescopica",
+        "folga_lateral": 12.7,
+        "diametro_furo": 5.0,
+        "profundidade_furo": 12.0,
+        "distancia_linha_furos": 37.0,
+        "altura_linha_furos": 22.5,
+        "passo": 32.0,
+        "distancia_entre_furos": 128.0,
+        "comprimento_minimo": 250.0,
+        "comprimento_maximo": 600.0,
+        "incremento": 50.0,
+        "folga_traseira": 10.0
+      },
+      "conferido_em": {
+        "data": "2026-12-04",
+        "por": "Maria"
+      }
+    },
+    "00000000-0000-0000-0000-000000000019": {
+      "nome": "Suporte de prateleira",
+      "codigo": "SUP5",
+      "revisao": 2,
+      "tipo": "suporte de prateleira",
+      "unidade": "un",
+      "codigos_externos": {
+        "erp": "ERP-SUP5",
+        "marcenaria_app": "MA-SUP5"
+      },
+      "regra": {
+        "modelo": "suporte_prateleira",
+        "diametro": 5.0,
+        "profundidade": 10.0,
+        "distancia_frente": 37.0,
+        "distancia_fundo": 37.0,
+        "passo": 32.0,
+        "furos_acima": 3,
+        "furos_abaixo": 3,
+        "queda": 3.0
+      }
+    },
+    "00000000-0000-0000-0000-00000000001a": {
+      "nome": "Puxador 128",
+      "codigo": "PX128",
+      "revisao": 2,
+      "tipo": "puxador 128",
+      "unidade": "un",
+      "codigos_externos": {
+        "erp": "ERP-PX128",
+        "marcenaria_app": "MA-PX128"
+      },
+      "regra": {
+        "modelo": "puxador",
+        "diametro": 5.0,
+        "entre_furos": 128.0
+      }
+    }
+  },
+  "desenhos": {
+    "00000000-0000-0000-0000-000000000046": {
+      "dono": {
+        "tipo": "ambiente",
+        "ambiente": "00000000-0000-0000-0000-00000000001e"
+      },
+      "nome": "Planta da cozinha",
+      "documento": {
+        "unidade": 4,
+        "escala_tipos_linha": 1.0,
+        "camadas": [
+          {
+            "nome": "0",
+            "cor": 7,
+            "cor_rgb": null,
+            "tipo_linha": "Continuous",
+            "espessura": -3,
+            "ligada": true,
+            "congelada": false,
+            "travada": false,
+            "imprime": true
+          }
+        ],
+        "tipos_linha": [
+          {
+            "nome": "Continuous",
+            "descricao": "Solid line",
+            "elementos": []
+          }
+        ],
+        "estilos_texto": [
+          {
+            "nome": "Standard",
+            "fonte": "arial.ttf",
+            "fonte_grande": "",
+            "altura": 0.0,
+            "fator_largura": 1.0,
+            "inclinacao": 0.0,
+            "geracao": 0,
+            "ultima_altura": 2.5
+          }
+        ],
+        "estilos_cota": [
+          {
+            "nome": "Standard",
+            "variaveis": [
+              {
+                "codigo": 73,
+                "valor": "0"
+              },
+              {
+                "codigo": 74,
+                "valor": "0"
+              },
+              {
+                "codigo": 77,
+                "valor": "1"
+              },
+              {
+                "codigo": 41,
+                "valor": "2.5"
+              },
+              {
+                "codigo": 42,
+                "valor": "0.625"
+              },
+              {
+                "codigo": 44,
+                "valor": "1.25"
+              },
+              {
+                "codigo": 78,
+                "valor": "8"
+              },
+              {
+                "codigo": 140,
+                "valor": "2.5"
+              },
+              {
+                "codigo": 147,
+                "valor": "0.625"
+              },
+              {
+                "codigo": 271,
+                "valor": "2"
+              },
+              {
+                "codigo": 278,
+                "valor": "46"
+              }
+            ]
+          }
+        ],
+        "blocos": [],
+        "modelo": [],
+        "folhas": [],
+        "folha_ativa": null,
+        "tem_associacao": false,
+        "versao_lida": ""
+      }
+    },
+    "00000000-0000-0000-0000-000000000047": {
+      "dono": {
+        "tipo": "projeto"
+      },
+      "nome": "Folha A3",
+      "documento": {
+        "unidade": 4,
+        "escala_tipos_linha": 1.0,
+        "camadas": [
+          {
+            "nome": "0",
+            "cor": 7,
+            "cor_rgb": null,
+            "tipo_linha": "Continuous",
+            "espessura": -3,
+            "ligada": true,
+            "congelada": false,
+            "travada": false,
+            "imprime": true
+          },
+          {
+            "nome": "Paredes",
+            "cor": 7,
+            "cor_rgb": 686280,
+            "tipo_linha": "Continuous",
+            "espessura": -3,
+            "ligada": true,
+            "congelada": false,
+            "travada": false,
+            "imprime": true
+          }
+        ],
+        "tipos_linha": [
+          {
+            "nome": "Continuous",
+            "descricao": "Solid line",
+            "elementos": []
+          },
+          {
+            "nome": "TRACO",
+            "descricao": "Traço __ __",
+            "elementos": [
+              12.7,
+              -6.35
+            ]
+          }
+        ],
+        "estilos_texto": [
+          {
+            "nome": "Standard",
+            "fonte": "arial.ttf",
+            "fonte_grande": "",
+            "altura": 0.0,
+            "fator_largura": 1.0,
+            "inclinacao": 0.0,
+            "geracao": 0,
+            "ultima_altura": 2.5
+          }
+        ],
+        "estilos_cota": [
+          {
+            "nome": "Standard",
+            "variaveis": [
+              {
+                "codigo": 73,
+                "valor": "0"
+              },
+              {
+                "codigo": 74,
+                "valor": "0"
+              },
+              {
+                "codigo": 77,
+                "valor": "1"
+              },
+              {
+                "codigo": 41,
+                "valor": "2.5"
+              },
+              {
+                "codigo": 42,
+                "valor": "0.625"
+              },
+              {
+                "codigo": 44,
+                "valor": "1.25"
+              },
+              {
+                "codigo": 78,
+                "valor": "8"
+              },
+              {
+                "codigo": 140,
+                "valor": "2.5"
+              },
+              {
+                "codigo": 147,
+                "valor": "0.625"
+              },
+              {
+                "codigo": 271,
+                "valor": "2"
+              },
+              {
+                "codigo": 278,
+                "valor": "46"
+              },
+              {
+                "codigo": 342,
+                "valor": "_ArchTick"
+              }
+            ]
+          }
+        ],
+        "blocos": [
+          {
+            "nome": "*D1",
+            "ponto_base": {
+              "x": 0.0,
+              "y": 0.0,
+              "z": 0.0
+            },
+            "anonimo": true,
+            "entidades": [
+              {
+                "id": "00000000-0000-0000-0000-000000000406",
+                "comuns": {
+                  "camada": "0",
+                  "cor": 256,
+                  "cor_rgb": null,
+                  "tipo_linha": "",
+                  "escala_tipo": 1.0,
+                  "espessura": -1,
+                  "invisivel": false,
+                  "extrusao": {
+                    "x": 0.0,
+                    "y": 0.0,
+                    "z": 1.0
+                  }
+                },
+                "forma": "linha",
+                "inicio": {
+                  "x": 0.0,
+                  "y": 0.0,
+                  "z": 0.0
+                },
+                "fim": {
+                  "x": 0.0,
+                  "y": 0.0,
+                  "z": 0.0
+                }
+              }
+            ]
+          },
+          {
+            "nome": "*D2",
+            "ponto_base": {
+              "x": 0.0,
+              "y": 0.0,
+              "z": 0.0
+            },
+            "anonimo": true,
+            "entidades": [
+              {
+                "id": "00000000-0000-0000-0000-000000000407",
+                "comuns": {
+                  "camada": "0",
+                  "cor": 256,
+                  "cor_rgb": null,
+                  "tipo_linha": "",
+                  "escala_tipo": 1.0,
+                  "espessura": -1,
+                  "invisivel": false,
+                  "extrusao": {
+                    "x": 0.0,
+                    "y": 0.0,
+                    "z": 1.0
+                  }
+                },
+                "forma": "linha",
+                "inicio": {
+                  "x": 0.0,
+                  "y": 0.0,
+                  "z": 0.0
+                },
+                "fim": {
+                  "x": 0.0,
+                  "y": 0.0,
+                  "z": 0.0
+                }
+              }
+            ]
+          },
+          {
+            "nome": "*D3",
+            "ponto_base": {
+              "x": 0.0,
+              "y": 0.0,
+              "z": 0.0
+            },
+            "anonimo": true,
+            "entidades": [
+              {
+                "id": "00000000-0000-0000-0000-000000000408",
+                "comuns": {
+                  "camada": "0",
+                  "cor": 256,
+                  "cor_rgb": null,
+                  "tipo_linha": "",
+                  "escala_tipo": 1.0,
+                  "espessura": -1,
+                  "invisivel": false,
+                  "extrusao": {
+                    "x": 0.0,
+                    "y": 0.0,
+                    "z": 1.0
+                  }
+                },
+                "forma": "linha",
+                "inicio": {
+                  "x": 0.0,
+                  "y": 0.0,
+                  "z": 0.0
+                },
+                "fim": {
+                  "x": 0.0,
+                  "y": 0.0,
+                  "z": 0.0
+                }
+              }
+            ]
+          },
+          {
+            "nome": "*D4",
+            "ponto_base": {
+              "x": 0.0,
+              "y": 0.0,
+              "z": 0.0
+            },
+            "anonimo": true,
+            "entidades": [
+              {
+                "id": "00000000-0000-0000-0000-000000000409",
+                "comuns": {
+                  "camada": "0",
+                  "cor": 256,
+                  "cor_rgb": null,
+                  "tipo_linha": "",
+                  "escala_tipo": 1.0,
+                  "espessura": -1,
+                  "invisivel": false,
+                  "extrusao": {
+                    "x": 0.0,
+                    "y": 0.0,
+                    "z": 1.0
+                  }
+                },
+                "forma": "linha",
+                "inicio": {
+                  "x": 0.0,
+                  "y": 0.0,
+                  "z": 0.0
+                },
+                "fim": {
+                  "x": 0.0,
+                  "y": 0.0,
+                  "z": 0.0
+                }
+              }
+            ]
+          },
+          {
+            "nome": "*D5",
+            "ponto_base": {
+              "x": 0.0,
+              "y": 0.0,
+              "z": 0.0
+            },
+            "anonimo": true,
+            "entidades": [
+              {
+                "id": "00000000-0000-0000-0000-00000000040a",
+                "comuns": {
+                  "camada": "0",
+                  "cor": 256,
+                  "cor_rgb": null,
+                  "tipo_linha": "",
+                  "escala_tipo": 1.0,
+                  "espessura": -1,
+                  "invisivel": false,
+                  "extrusao": {
+                    "x": 0.0,
+                    "y": 0.0,
+                    "z": 1.0
+                  }
+                },
+                "forma": "linha",
+                "inicio": {
+                  "x": 0.0,
+                  "y": 0.0,
+                  "z": 0.0
+                },
+                "fim": {
+                  "x": 0.0,
+                  "y": 0.0,
+                  "z": 0.0
+                }
+              }
+            ]
+          },
+          {
+            "nome": "*D6",
+            "ponto_base": {
+              "x": 0.0,
+              "y": 0.0,
+              "z": 0.0
+            },
+            "anonimo": true,
+            "entidades": [
+              {
+                "id": "00000000-0000-0000-0000-00000000040b",
+                "comuns": {
+                  "camada": "0",
+                  "cor": 256,
+                  "cor_rgb": null,
+                  "tipo_linha": "",
+                  "escala_tipo": 1.0,
+                  "espessura": -1,
+                  "invisivel": false,
+                  "extrusao": {
+                    "x": 0.0,
+                    "y": 0.0,
+                    "z": 1.0
+                  }
+                },
+                "forma": "linha",
+                "inicio": {
+                  "x": 0.0,
+                  "y": 0.0,
+                  "z": 0.0
+                },
+                "fim": {
+                  "x": 0.0,
+                  "y": 0.0,
+                  "z": 0.0
+                }
+              }
+            ]
+          },
+          {
+            "nome": "*D7",
+            "ponto_base": {
+              "x": 0.0,
+              "y": 0.0,
+              "z": 0.0
+            },
+            "anonimo": true,
+            "entidades": [
+              {
+                "id": "00000000-0000-0000-0000-00000000040c",
+                "comuns": {
+                  "camada": "0",
+                  "cor": 256,
+                  "cor_rgb": null,
+                  "tipo_linha": "",
+                  "escala_tipo": 1.0,
+                  "espessura": -1,
+                  "invisivel": false,
+                  "extrusao": {
+                    "x": 0.0,
+                    "y": 0.0,
+                    "z": 1.0
+                  }
+                },
+                "forma": "linha",
+                "inicio": {
+                  "x": 0.0,
+                  "y": 0.0,
+                  "z": 0.0
+                },
+                "fim": {
+                  "x": 0.0,
+                  "y": 0.0,
+                  "z": 0.0
+                }
+              }
+            ]
+          },
+          {
+            "nome": "VÁLVULA",
+            "ponto_base": {
+              "x": 5.0,
+              "y": 5.0,
+              "z": 0.0
+            },
+            "anonimo": false,
+            "entidades": [
+              {
+                "id": "00000000-0000-0000-0000-000000000410",
+                "comuns": {
+                  "camada": "0",
+                  "cor": 256,
+                  "cor_rgb": null,
+                  "tipo_linha": "",
+                  "escala_tipo": 1.0,
+                  "espessura": -1,
+                  "invisivel": false,
+                  "extrusao": {
+                    "x": 0.0,
+                    "y": 0.0,
+                    "z": 1.0
+                  }
+                },
+                "forma": "definicao_atributo",
+                "texto": {
+                  "posicao": {
+                    "x": 0.0,
+                    "y": 0.0,
+                    "z": 0.0
+                  },
+                  "ponto_alinhamento": {
+                    "x": 0.0,
+                    "y": 0.0,
+                    "z": 0.0
+                  },
+                  "altura": 1.0,
+                  "rotacao": 0.0,
+                  "fator_largura": 1.0,
+                  "inclinacao": 0.0,
+                  "valor": "V-01",
+                  "estilo": "Standard",
+                  "alinhamento_h": 0,
+                  "alinhamento_v": 0,
+                  "espelho": 0
+                },
+                "etiqueta": "TAG",
+                "opcoes": 0,
+                "pergunta": "Tag da válvula"
+              }
+            ]
+          }
+        ],
+        "modelo": [
+          {
+            "id": "00000000-0000-0000-0000-0000000003e9",
+            "comuns": {
+              "camada": "Paredes",
+              "cor": 1,
+              "cor_rgb": 16744448,
+              "tipo_linha": "",
+              "escala_tipo": 1.0,
+              "espessura": -1,
+              "invisivel": false,
+              "extrusao": {
+                "x": 0.0,
+                "y": 0.0,
+                "z": 1.0
+              }
+            },
+            "forma": "linha",
+            "inicio": {
+              "x": 0.0,
+              "y": 0.0,
+              "z": 0.0
+            },
+            "fim": {
+              "x": 1000.5,
+              "y": 250.25,
+              "z": 0.0
+            }
+          },
+          {
+            "id": "00000000-0000-0000-0000-0000000003ea",
+            "comuns": {
+              "camada": "0",
+              "cor": 256,
+              "cor_rgb": null,
+              "tipo_linha": "",
+              "escala_tipo": 1.0,
+              "espessura": -1,
+              "invisivel": false,
+              "extrusao": {
+                "x": 0.0,
+                "y": 0.0,
+                "z": 1.0
+              }
+            },
+            "forma": "polilinha",
+            "vertices": [
+              {
+                "x": 0.0,
+                "y": 0.0,
+                "largura_inicio": 0.0,
+                "largura_fim": 0.0,
+                "bojo": 0.0
+              },
+              {
+                "x": 100.0,
+                "y": 0.0,
+                "largura_inicio": 0.0,
+                "largura_fim": 0.0,
+                "bojo": 1.0
+              },
+              {
+                "x": 100.0,
+                "y": 100.0,
+                "largura_inicio": 2.0,
+                "largura_fim": 0.0,
+                "bojo": 0.0
+              }
+            ],
+            "fechada": true,
+            "largura_constante": 2.0,
+            "elevacao": 0.0
+          },
+          {
+            "id": "00000000-0000-0000-0000-0000000003ec",
+            "comuns": {
+              "camada": "0",
+              "cor": 256,
+              "cor_rgb": null,
+              "tipo_linha": "",
+              "escala_tipo": 1.0,
+              "espessura": -1,
+              "invisivel": false,
+              "extrusao": {
+                "x": 0.0,
+                "y": 0.0,
+                "z": 1.0
+              }
+            },
+            "forma": "circulo",
+            "centro": {
+              "x": 50.0,
+              "y": 50.0,
+              "z": 0.0
+            },
+            "raio": 25.0
+          },
+          {
+            "id": "00000000-0000-0000-0000-0000000003ed",
+            "comuns": {
+              "camada": "0",
+              "cor": 256,
+              "cor_rgb": null,
+              "tipo_linha": "",
+              "escala_tipo": 1.0,
+              "espessura": -1,
+              "invisivel": false,
+              "extrusao": {
+                "x": 0.0,
+                "y": 0.0,
+                "z": 1.0
+              }
+            },
+            "forma": "arco",
+            "centro": {
+              "x": -100.0,
+              "y": 0.0,
+              "z": 0.0
+            },
+            "raio": 10.0,
+            "angulo_inicio": 45.0,
+            "angulo_fim": 270.0
+          },
+          {
+            "id": "00000000-0000-0000-0000-0000000003ee",
+            "comuns": {
+              "camada": "0",
+              "cor": 256,
+              "cor_rgb": null,
+              "tipo_linha": "",
+              "escala_tipo": 1.0,
+              "espessura": -1,
+              "invisivel": false,
+              "extrusao": {
+                "x": 0.0,
+                "y": 0.0,
+                "z": 1.0
+              }
+            },
+            "forma": "texto",
+            "posicao": {
+              "x": 0.0,
+              "y": -50.0,
+              "z": 0.0
+            },
+            "ponto_alinhamento": {
+              "x": 0.0,
+              "y": 0.0,
+              "z": 0.0
+            },
+            "altura": 5.0,
+            "rotacao": 0.0,
+            "fator_largura": 1.0,
+            "inclinacao": 0.0,
+            "valor": "Válvula Ø50",
+            "estilo": "Standard",
+            "alinhamento_h": 0,
+            "alinhamento_v": 0,
+            "espelho": 0
+          },
+          {
+            "id": "00000000-0000-0000-0000-0000000003ef",
+            "comuns": {
+              "camada": "0",
+              "cor": 256,
+              "cor_rgb": null,
+              "tipo_linha": "",
+              "escala_tipo": 1.0,
+              "espessura": -1,
+              "invisivel": false,
+              "extrusao": {
+                "x": 0.0,
+                "y": 0.0,
+                "z": 1.0
+              }
+            },
+            "forma": "insercao",
+            "nome_bloco": "VÁLVULA",
+            "posicao": {
+              "x": 200.0,
+              "y": 200.0,
+              "z": 0.0
+            },
+            "escala": {
+              "x": 1.0,
+              "y": 1.0,
+              "z": 1.0
+            },
+            "rotacao": 90.0,
+            "atributos": [
+              {
+                "comuns": {
+                  "camada": "0",
+                  "cor": 256,
+                  "cor_rgb": null,
+                  "tipo_linha": "",
+                  "escala_tipo": 1.0,
+                  "espessura": -1,
+                  "invisivel": false,
+                  "extrusao": {
+                    "x": 0.0,
+                    "y": 0.0,
+                    "z": 1.0
+                  }
+                },
+                "texto": {
+                  "posicao": {
+                    "x": 0.0,
+                    "y": 0.0,
+                    "z": 0.0
+                  },
+                  "ponto_alinhamento": {
+                    "x": 0.0,
+                    "y": 0.0,
+                    "z": 0.0
+                  },
+                  "altura": 1.0,
+                  "rotacao": 0.0,
+                  "fator_largura": 1.0,
+                  "inclinacao": 0.0,
+                  "valor": "V-12",
+                  "estilo": "Standard",
+                  "alinhamento_h": 0,
+                  "alinhamento_v": 0,
+                  "espelho": 0
+                },
+                "etiqueta": "TAG",
+                "opcoes": 0
+              }
+            ]
+          },
+          {
+            "id": "00000000-0000-0000-0000-0000000003f0",
+            "comuns": {
+              "camada": "0",
+              "cor": 256,
+              "cor_rgb": null,
+              "tipo_linha": "",
+              "escala_tipo": 1.0,
+              "espessura": -1,
+              "invisivel": false,
+              "extrusao": {
+                "x": 0.0,
+                "y": 0.0,
+                "z": 1.0
+              }
+            },
+            "forma": "texto_multilinha",
+            "posicao": {
+              "x": 0.0,
+              "y": 0.0,
+              "z": 0.0
+            },
+            "altura": 2.5,
+            "largura_caixa": 2000.0,
+            "anexo": 1,
+            "direcao": 1,
+            "rotacao": 0.0,
+            "valor": "Memorial\\Psegunda linha",
+            "estilo": "Standard",
+            "estilo_espacamento": 1,
+            "fator_espacamento": 1.0
+          },
+          {
+            "id": "00000000-0000-0000-0000-0000000003f1",
+            "comuns": {
+              "camada": "0",
+              "cor": 256,
+              "cor_rgb": null,
+              "tipo_linha": "",
+              "escala_tipo": 1.0,
+              "espessura": -1,
+              "invisivel": false,
+              "extrusao": {
+                "x": 0.0,
+                "y": 0.0,
+                "z": 1.0
+              }
+            },
+            "forma": "hachura",
+            "nome_padrao": "_USER",
+            "solida": false,
+            "associativa": false,
+            "estilo": 1,
+            "tipo_padrao": 0,
+            "angulo": 45.0,
+            "escala": 50.0,
+            "dupla": true,
+            "elevacao": 0.0,
+            "contornos": [
+              {
+                "flags": 3,
+                "vertices": [
+                  {
+                    "x": 0.0,
+                    "y": 0.0,
+                    "largura_inicio": 0.0,
+                    "largura_fim": 0.0,
+                    "bojo": 0.0
+                  },
+                  {
+                    "x": 100.0,
+                    "y": 0.0,
+                    "largura_inicio": 0.0,
+                    "largura_fim": 0.0,
+                    "bojo": 0.5
+                  },
+                  {
+                    "x": 100.0,
+                    "y": 100.0,
+                    "largura_inicio": 0.0,
+                    "largura_fim": 0.0,
+                    "bojo": 0.0
+                  }
+                ],
+                "fechado": true,
+                "bordas": []
+              },
+              {
+                "flags": 0,
+                "vertices": [],
+                "fechado": false,
+                "bordas": [
+                  {
+                    "tipo": "arco",
+                    "centro": {
+                      "x": 50.0,
+                      "y": 50.0
+                    },
+                    "raio": 20.0,
+                    "angulo_inicio": 0.0,
+                    "angulo_fim": 360.0,
+                    "anti_horario": true
+                  }
+                ]
+              },
+              {
+                "flags": 0,
+                "vertices": [],
+                "fechado": true,
+                "bordas": [
+                  {
+                    "tipo": "linha",
+                    "inicio": {
+                      "x": 0.0,
+                      "y": 0.0
+                    },
+                    "fim": {
+                      "x": 10.0,
+                      "y": 0.0
+                    }
+                  },
+                  {
+                    "tipo": "elipse",
+                    "centro": {
+                      "x": 5.0,
+                      "y": 5.0
+                    },
+                    "eixo_maior": {
+                      "x": -3.0,
+                      "y": 0.0
+                    },
+                    "razao": 0.6666666666666666,
+                    "angulo_inicio": 0.0,
+                    "angulo_fim": 360.0,
+                    "anti_horario": true
+                  },
+                  {
+                    "tipo": "spline",
+                    "grau": 3,
+                    "racional": true,
+                    "periodica": false,
+                    "nos": [
+                      0.0,
+                      0.0,
+                      1.0,
+                      1.0
+                    ],
+                    "controle": [
+                      {
+                        "x": 0.0,
+                        "y": 0.0
+                      },
+                      {
+                        "x": 1.0,
+                        "y": 1.0
+                      }
+                    ],
+                    "pesos": [
+                      1.0,
+                      1.0
+                    ]
+                  }
+                ]
+              }
+            ],
+            "linhas": [
+              {
+                "angulo": 45.0,
+                "base": {
+                  "x": 0.0,
+                  "y": 0.0
+                },
+                "deslocamento": {
+                  "x": -35.35533905932737,
+                  "y": 35.35533905932738
+                },
+                "tracos": []
+              },
+              {
+                "angulo": 135.0,
+                "base": {
+                  "x": 0.0,
+                  "y": 0.0
+                },
+                "deslocamento": {
+                  "x": -35.35533905932738,
+                  "y": -35.35533905932737
+                },
+                "tracos": []
+              }
+            ],
+            "sementes": [
+              {
+                "x": 10.0,
+                "y": 10.0
+              }
+            ]
+          },
+          {
+            "id": "00000000-0000-0000-0000-0000000003f2",
+            "comuns": {
+              "camada": "0",
+              "cor": 256,
+              "cor_rgb": null,
+              "tipo_linha": "",
+              "escala_tipo": 1.0,
+              "espessura": -1,
+              "invisivel": false,
+              "extrusao": {
+                "x": 0.0,
+                "y": 0.0,
+                "z": 1.0
+              }
+            },
+            "forma": "ponto",
+            "posicao": {
+              "x": 1.0,
+              "y": 2.0,
+              "z": 3.0
+            }
+          },
+          {
+            "id": "00000000-0000-0000-0000-0000000003f3",
+            "comuns": {
+              "camada": "0",
+              "cor": 256,
+              "cor_rgb": null,
+              "tipo_linha": "",
+              "escala_tipo": 1.0,
+              "espessura": -1,
+              "invisivel": false,
+              "extrusao": {
+                "x": 0.0,
+                "y": 0.0,
+                "z": 1.0
+              }
+            },
+            "forma": "solido",
+            "cantos": [
+              {
+                "x": 0.0,
+                "y": 0.0,
+                "z": 0.0
+              },
+              {
+                "x": 1.0,
+                "y": 0.0,
+                "z": 0.0
+              },
+              {
+                "x": 0.0,
+                "y": 1.0,
+                "z": 0.0
+              },
+              {
+                "x": 1.0,
+                "y": 1.0,
+                "z": 0.0
+              }
+            ]
+          },
+          {
+            "id": "00000000-0000-0000-0000-0000000003f4",
+            "comuns": {
+              "camada": "0",
+              "cor": 256,
+              "cor_rgb": null,
+              "tipo_linha": "",
+              "escala_tipo": 1.0,
+              "espessura": -1,
+              "invisivel": false,
+              "extrusao": {
+                "x": 0.0,
+                "y": 0.0,
+                "z": 1.0
+              }
+            },
+            "forma": "guardada",
+            "tipo": "ELLIPSE",
+            "grupos": [
+              {
+                "codigo": 100,
+                "valor": "AcDbEllipse"
+              },
+              {
+                "codigo": 10,
+                "valor": "0.0"
+              }
+            ]
+          },
+          {
+            "id": "00000000-0000-0000-0000-0000000003fc",
+            "comuns": {
+              "camada": "0",
+              "cor": 256,
+              "cor_rgb": null,
+              "tipo_linha": "",
+              "escala_tipo": 1.0,
+              "espessura": -1,
+              "invisivel": false,
+              "extrusao": {
+                "x": 0.0,
+                "y": 0.0,
+                "z": 1.0
+              }
+            },
+            "forma": "cota",
+            "tipo": "linear",
+            "nome_bloco": "*D1",
+            "estilo": "Standard",
+            "texto": "",
+            "ponto_definicao": {
+              "x": 0.0,
+              "y": 0.0,
+              "z": 0.0
+            },
+            "ponto_texto": {
+              "x": 0.0,
+              "y": 0.0,
+              "z": 0.0
+            },
+            "ponto13": {
+              "x": 0.0,
+              "y": 0.0,
+              "z": 0.0
+            },
+            "ponto14": {
+              "x": 0.0,
+              "y": 0.0,
+              "z": 0.0
+            },
+            "ponto15": {
+              "x": 0.0,
+              "y": 0.0,
+              "z": 0.0
+            },
+            "ponto16": {
+              "x": 0.0,
+              "y": 0.0,
+              "z": 0.0
+            },
+            "medida": 1000.0,
+            "rotacao": 0.0,
+            "rotacao_texto": 0.0,
+            "comprimento_guia": 0.0,
+            "anexo": 5,
+            "ordenada_em_x": false,
+            "texto_movido": false,
+            "ajustes": [
+              {
+                "codigo": 140,
+                "valor": "80"
+              }
+            ],
+            "desatualizada": false,
+            "ligacoes": [
+              {
+                "entidade": "00000000-0000-0000-0000-0000000003e9",
+                "osnap": 1,
+                "subentidade": 2,
+                "marcador": 0,
+                "parametro": 0.0,
+                "ponto": {
+                  "x": 0.0,
+                  "y": 0.0,
+                  "z": 0.0
+                },
+                "ultimo": 0
+              },
+              {
+                "entidade": null,
+                "osnap": 0,
+                "subentidade": 0,
+                "marcador": 0,
+                "parametro": 0.0,
+                "ponto": {
+                  "x": 0.0,
+                  "y": 0.0,
+                  "z": 0.0
+                },
+                "ultimo": 0
+              },
+              {
+                "entidade": null,
+                "osnap": 0,
+                "subentidade": 0,
+                "marcador": 0,
+                "parametro": 0.0,
+                "ponto": {
+                  "x": 0.0,
+                  "y": 0.0,
+                  "z": 0.0
+                },
+                "ultimo": 0
+              },
+              {
+                "entidade": null,
+                "osnap": 0,
+                "subentidade": 0,
+                "marcador": 0,
+                "parametro": 0.0,
+                "ponto": {
+                  "x": 0.0,
+                  "y": 0.0,
+                  "z": 0.0
+                },
+                "ultimo": 0
+              }
+            ],
+            "ligacao_espaco": 1,
+            "ligacao_rotacao": 0
+          },
+          {
+            "id": "00000000-0000-0000-0000-0000000003fd",
+            "comuns": {
+              "camada": "0",
+              "cor": 256,
+              "cor_rgb": null,
+              "tipo_linha": "",
+              "escala_tipo": 1.0,
+              "espessura": -1,
+              "invisivel": false,
+              "extrusao": {
+                "x": 0.0,
+                "y": 0.0,
+                "z": 1.0
+              }
+            },
+            "forma": "cota",
+            "tipo": "alinhada",
+            "nome_bloco": "*D2",
+            "estilo": "Standard",
+            "texto": "",
+            "ponto_definicao": {
+              "x": 0.0,
+              "y": 0.0,
+              "z": 0.0
+            },
+            "ponto_texto": {
+              "x": 0.0,
+              "y": 0.0,
+              "z": 0.0
+            },
+            "ponto13": {
+              "x": 0.0,
+              "y": 0.0,
+              "z": 0.0
+            },
+            "ponto14": {
+              "x": 0.0,
+              "y": 0.0,
+              "z": 0.0
+            },
+            "ponto15": {
+              "x": 0.0,
+              "y": 0.0,
+              "z": 0.0
+            },
+            "ponto16": {
+              "x": 0.0,
+              "y": 0.0,
+              "z": 0.0
+            },
+            "medida": 1000.0,
+            "rotacao": 0.0,
+            "rotacao_texto": 0.0,
+            "comprimento_guia": 0.0,
+            "anexo": 5,
+            "ordenada_em_x": false,
+            "texto_movido": false,
+            "ajustes": [],
+            "desatualizada": false,
+            "ligacoes": [
+              {
+                "entidade": null,
+                "osnap": 0,
+                "subentidade": 0,
+                "marcador": 0,
+                "parametro": 0.0,
+                "ponto": {
+                  "x": 0.0,
+                  "y": 0.0,
+                  "z": 0.0
+                },
+                "ultimo": 0
+              },
+              {
+                "entidade": null,
+                "osnap": 0,
+                "subentidade": 0,
+                "marcador": 0,
+                "parametro": 0.0,
+                "ponto": {
+                  "x": 0.0,
+                  "y": 0.0,
+                  "z": 0.0
+                },
+                "ultimo": 0
+              },
+              {
+                "entidade": null,
+                "osnap": 0,
+                "subentidade": 0,
+                "marcador": 0,
+                "parametro": 0.0,
+                "ponto": {
+                  "x": 0.0,
+                  "y": 0.0,
+                  "z": 0.0
+                },
+                "ultimo": 0
+              },
+              {
+                "entidade": null,
+                "osnap": 0,
+                "subentidade": 0,
+                "marcador": 0,
+                "parametro": 0.0,
+                "ponto": {
+                  "x": 0.0,
+                  "y": 0.0,
+                  "z": 0.0
+                },
+                "ultimo": 0
+              }
+            ],
+            "ligacao_espaco": 0,
+            "ligacao_rotacao": 0
+          },
+          {
+            "id": "00000000-0000-0000-0000-0000000003fe",
+            "comuns": {
+              "camada": "0",
+              "cor": 256,
+              "cor_rgb": null,
+              "tipo_linha": "",
+              "escala_tipo": 1.0,
+              "espessura": -1,
+              "invisivel": false,
+              "extrusao": {
+                "x": 0.0,
+                "y": 0.0,
+                "z": 1.0
+              }
+            },
+            "forma": "cota",
+            "tipo": "angular2_linhas",
+            "nome_bloco": "*D3",
+            "estilo": "Standard",
+            "texto": "",
+            "ponto_definicao": {
+              "x": 0.0,
+              "y": 0.0,
+              "z": 0.0
+            },
+            "ponto_texto": {
+              "x": 0.0,
+              "y": 0.0,
+              "z": 0.0
+            },
+            "ponto13": {
+              "x": 0.0,
+              "y": 0.0,
+              "z": 0.0
+            },
+            "ponto14": {
+              "x": 0.0,
+              "y": 0.0,
+              "z": 0.0
+            },
+            "ponto15": {
+              "x": 0.0,
+              "y": 0.0,
+              "z": 0.0
+            },
+            "ponto16": {
+              "x": 0.0,
+              "y": 0.0,
+              "z": 0.0
+            },
+            "medida": 1000.0,
+            "rotacao": 0.0,
+            "rotacao_texto": 0.0,
+            "comprimento_guia": 0.0,
+            "anexo": 5,
+            "ordenada_em_x": false,
+            "texto_movido": false,
+            "ajustes": [],
+            "desatualizada": false,
+            "ligacoes": [
+              {
+                "entidade": null,
+                "osnap": 0,
+                "subentidade": 0,
+                "marcador": 0,
+                "parametro": 0.0,
+                "ponto": {
+                  "x": 0.0,
+                  "y": 0.0,
+                  "z": 0.0
+                },
+                "ultimo": 0
+              },
+              {
+                "entidade": null,
+                "osnap": 0,
+                "subentidade": 0,
+                "marcador": 0,
+                "parametro": 0.0,
+                "ponto": {
+                  "x": 0.0,
+                  "y": 0.0,
+                  "z": 0.0
+                },
+                "ultimo": 0
+              },
+              {
+                "entidade": null,
+                "osnap": 0,
+                "subentidade": 0,
+                "marcador": 0,
+                "parametro": 0.0,
+                "ponto": {
+                  "x": 0.0,
+                  "y": 0.0,
+                  "z": 0.0
+                },
+                "ultimo": 0
+              },
+              {
+                "entidade": null,
+                "osnap": 0,
+                "subentidade": 0,
+                "marcador": 0,
+                "parametro": 0.0,
+                "ponto": {
+                  "x": 0.0,
+                  "y": 0.0,
+                  "z": 0.0
+                },
+                "ultimo": 0
+              }
+            ],
+            "ligacao_espaco": 0,
+            "ligacao_rotacao": 0
+          },
+          {
+            "id": "00000000-0000-0000-0000-0000000003ff",
+            "comuns": {
+              "camada": "0",
+              "cor": 256,
+              "cor_rgb": null,
+              "tipo_linha": "",
+              "escala_tipo": 1.0,
+              "espessura": -1,
+              "invisivel": false,
+              "extrusao": {
+                "x": 0.0,
+                "y": 0.0,
+                "z": 1.0
+              }
+            },
+            "forma": "cota",
+            "tipo": "diametro",
+            "nome_bloco": "*D4",
+            "estilo": "Standard",
+            "texto": "",
+            "ponto_definicao": {
+              "x": 0.0,
+              "y": 0.0,
+              "z": 0.0
+            },
+            "ponto_texto": {
+              "x": 0.0,
+              "y": 0.0,
+              "z": 0.0
+            },
+            "ponto13": {
+              "x": 0.0,
+              "y": 0.0,
+              "z": 0.0
+            },
+            "ponto14": {
+              "x": 0.0,
+              "y": 0.0,
+              "z": 0.0
+            },
+            "ponto15": {
+              "x": 0.0,
+              "y": 0.0,
+              "z": 0.0
+            },
+            "ponto16": {
+              "x": 0.0,
+              "y": 0.0,
+              "z": 0.0
+            },
+            "medida": 1000.0,
+            "rotacao": 0.0,
+            "rotacao_texto": 0.0,
+            "comprimento_guia": 0.0,
+            "anexo": 5,
+            "ordenada_em_x": false,
+            "texto_movido": false,
+            "ajustes": [],
+            "desatualizada": false,
+            "ligacoes": [
+              {
+                "entidade": null,
+                "osnap": 0,
+                "subentidade": 0,
+                "marcador": 0,
+                "parametro": 0.0,
+                "ponto": {
+                  "x": 0.0,
+                  "y": 0.0,
+                  "z": 0.0
+                },
+                "ultimo": 0
+              },
+              {
+                "entidade": null,
+                "osnap": 0,
+                "subentidade": 0,
+                "marcador": 0,
+                "parametro": 0.0,
+                "ponto": {
+                  "x": 0.0,
+                  "y": 0.0,
+                  "z": 0.0
+                },
+                "ultimo": 0
+              },
+              {
+                "entidade": null,
+                "osnap": 0,
+                "subentidade": 0,
+                "marcador": 0,
+                "parametro": 0.0,
+                "ponto": {
+                  "x": 0.0,
+                  "y": 0.0,
+                  "z": 0.0
+                },
+                "ultimo": 0
+              },
+              {
+                "entidade": null,
+                "osnap": 0,
+                "subentidade": 0,
+                "marcador": 0,
+                "parametro": 0.0,
+                "ponto": {
+                  "x": 0.0,
+                  "y": 0.0,
+                  "z": 0.0
+                },
+                "ultimo": 0
+              }
+            ],
+            "ligacao_espaco": 0,
+            "ligacao_rotacao": 0
+          },
+          {
+            "id": "00000000-0000-0000-0000-000000000400",
+            "comuns": {
+              "camada": "0",
+              "cor": 256,
+              "cor_rgb": null,
+              "tipo_linha": "",
+              "escala_tipo": 1.0,
+              "espessura": -1,
+              "invisivel": false,
+              "extrusao": {
+                "x": 0.0,
+                "y": 0.0,
+                "z": 1.0
+              }
+            },
+            "forma": "cota",
+            "tipo": "raio",
+            "nome_bloco": "*D5",
+            "estilo": "Standard",
+            "texto": "",
+            "ponto_definicao": {
+              "x": 0.0,
+              "y": 0.0,
+              "z": 0.0
+            },
+            "ponto_texto": {
+              "x": 0.0,
+              "y": 0.0,
+              "z": 0.0
+            },
+            "ponto13": {
+              "x": 0.0,
+              "y": 0.0,
+              "z": 0.0
+            },
+            "ponto14": {
+              "x": 0.0,
+              "y": 0.0,
+              "z": 0.0
+            },
+            "ponto15": {
+              "x": 0.0,
+              "y": 0.0,
+              "z": 0.0
+            },
+            "ponto16": {
+              "x": 0.0,
+              "y": 0.0,
+              "z": 0.0
+            },
+            "medida": 1000.0,
+            "rotacao": 0.0,
+            "rotacao_texto": 0.0,
+            "comprimento_guia": 0.0,
+            "anexo": 5,
+            "ordenada_em_x": false,
+            "texto_movido": false,
+            "ajustes": [],
+            "desatualizada": false,
+            "ligacoes": [
+              {
+                "entidade": null,
+                "osnap": 0,
+                "subentidade": 0,
+                "marcador": 0,
+                "parametro": 0.0,
+                "ponto": {
+                  "x": 0.0,
+                  "y": 0.0,
+                  "z": 0.0
+                },
+                "ultimo": 0
+              },
+              {
+                "entidade": null,
+                "osnap": 0,
+                "subentidade": 0,
+                "marcador": 0,
+                "parametro": 0.0,
+                "ponto": {
+                  "x": 0.0,
+                  "y": 0.0,
+                  "z": 0.0
+                },
+                "ultimo": 0
+              },
+              {
+                "entidade": null,
+                "osnap": 0,
+                "subentidade": 0,
+                "marcador": 0,
+                "parametro": 0.0,
+                "ponto": {
+                  "x": 0.0,
+                  "y": 0.0,
+                  "z": 0.0
+                },
+                "ultimo": 0
+              },
+              {
+                "entidade": null,
+                "osnap": 0,
+                "subentidade": 0,
+                "marcador": 0,
+                "parametro": 0.0,
+                "ponto": {
+                  "x": 0.0,
+                  "y": 0.0,
+                  "z": 0.0
+                },
+                "ultimo": 0
+              }
+            ],
+            "ligacao_espaco": 0,
+            "ligacao_rotacao": 0
+          },
+          {
+            "id": "00000000-0000-0000-0000-000000000401",
+            "comuns": {
+              "camada": "0",
+              "cor": 256,
+              "cor_rgb": null,
+              "tipo_linha": "",
+              "escala_tipo": 1.0,
+              "espessura": -1,
+              "invisivel": false,
+              "extrusao": {
+                "x": 0.0,
+                "y": 0.0,
+                "z": 1.0
+              }
+            },
+            "forma": "cota",
+            "tipo": "angular3_pontos",
+            "nome_bloco": "*D6",
+            "estilo": "Standard",
+            "texto": "",
+            "ponto_definicao": {
+              "x": 0.0,
+              "y": 0.0,
+              "z": 0.0
+            },
+            "ponto_texto": {
+              "x": 0.0,
+              "y": 0.0,
+              "z": 0.0
+            },
+            "ponto13": {
+              "x": 0.0,
+              "y": 0.0,
+              "z": 0.0
+            },
+            "ponto14": {
+              "x": 0.0,
+              "y": 0.0,
+              "z": 0.0
+            },
+            "ponto15": {
+              "x": 0.0,
+              "y": 0.0,
+              "z": 0.0
+            },
+            "ponto16": {
+              "x": 0.0,
+              "y": 0.0,
+              "z": 0.0
+            },
+            "medida": 1000.0,
+            "rotacao": 0.0,
+            "rotacao_texto": 0.0,
+            "comprimento_guia": 0.0,
+            "anexo": 5,
+            "ordenada_em_x": false,
+            "texto_movido": false,
+            "ajustes": [],
+            "desatualizada": false,
+            "ligacoes": [
+              {
+                "entidade": null,
+                "osnap": 0,
+                "subentidade": 0,
+                "marcador": 0,
+                "parametro": 0.0,
+                "ponto": {
+                  "x": 0.0,
+                  "y": 0.0,
+                  "z": 0.0
+                },
+                "ultimo": 0
+              },
+              {
+                "entidade": null,
+                "osnap": 0,
+                "subentidade": 0,
+                "marcador": 0,
+                "parametro": 0.0,
+                "ponto": {
+                  "x": 0.0,
+                  "y": 0.0,
+                  "z": 0.0
+                },
+                "ultimo": 0
+              },
+              {
+                "entidade": null,
+                "osnap": 0,
+                "subentidade": 0,
+                "marcador": 0,
+                "parametro": 0.0,
+                "ponto": {
+                  "x": 0.0,
+                  "y": 0.0,
+                  "z": 0.0
+                },
+                "ultimo": 0
+              },
+              {
+                "entidade": null,
+                "osnap": 0,
+                "subentidade": 0,
+                "marcador": 0,
+                "parametro": 0.0,
+                "ponto": {
+                  "x": 0.0,
+                  "y": 0.0,
+                  "z": 0.0
+                },
+                "ultimo": 0
+              }
+            ],
+            "ligacao_espaco": 0,
+            "ligacao_rotacao": 0
+          },
+          {
+            "id": "00000000-0000-0000-0000-000000000402",
+            "comuns": {
+              "camada": "0",
+              "cor": 256,
+              "cor_rgb": null,
+              "tipo_linha": "",
+              "escala_tipo": 1.0,
+              "espessura": -1,
+              "invisivel": false,
+              "extrusao": {
+                "x": 0.0,
+                "y": 0.0,
+                "z": 1.0
+              }
+            },
+            "forma": "cota",
+            "tipo": "ordenada",
+            "nome_bloco": "*D7",
+            "estilo": "Standard",
+            "texto": "",
+            "ponto_definicao": {
+              "x": 0.0,
+              "y": 0.0,
+              "z": 0.0
+            },
+            "ponto_texto": {
+              "x": 0.0,
+              "y": 0.0,
+              "z": 0.0
+            },
+            "ponto13": {
+              "x": 0.0,
+              "y": 0.0,
+              "z": 0.0
+            },
+            "ponto14": {
+              "x": 0.0,
+              "y": 0.0,
+              "z": 0.0
+            },
+            "ponto15": {
+              "x": 0.0,
+              "y": 0.0,
+              "z": 0.0
+            },
+            "ponto16": {
+              "x": 0.0,
+              "y": 0.0,
+              "z": 0.0
+            },
+            "medida": 1000.0,
+            "rotacao": 0.0,
+            "rotacao_texto": 0.0,
+            "comprimento_guia": 0.0,
+            "anexo": 5,
+            "ordenada_em_x": false,
+            "texto_movido": false,
+            "ajustes": [],
+            "desatualizada": false,
+            "ligacoes": [
+              {
+                "entidade": null,
+                "osnap": 0,
+                "subentidade": 0,
+                "marcador": 0,
+                "parametro": 0.0,
+                "ponto": {
+                  "x": 0.0,
+                  "y": 0.0,
+                  "z": 0.0
+                },
+                "ultimo": 0
+              },
+              {
+                "entidade": null,
+                "osnap": 0,
+                "subentidade": 0,
+                "marcador": 0,
+                "parametro": 0.0,
+                "ponto": {
+                  "x": 0.0,
+                  "y": 0.0,
+                  "z": 0.0
+                },
+                "ultimo": 0
+              },
+              {
+                "entidade": null,
+                "osnap": 0,
+                "subentidade": 0,
+                "marcador": 0,
+                "parametro": 0.0,
+                "ponto": {
+                  "x": 0.0,
+                  "y": 0.0,
+                  "z": 0.0
+                },
+                "ultimo": 0
+              },
+              {
+                "entidade": null,
+                "osnap": 0,
+                "subentidade": 0,
+                "marcador": 0,
+                "parametro": 0.0,
+                "ponto": {
+                  "x": 0.0,
+                  "y": 0.0,
+                  "z": 0.0
+                },
+                "ultimo": 0
+              }
+            ],
+            "ligacao_espaco": 0,
+            "ligacao_rotacao": 0
+          }
+        ],
+        "folhas": [
+          {
+            "nome": "Layout1",
+            "ordem": 1,
+            "entidades": [
+              {
+                "id": "00000000-0000-0000-0000-00000000041a",
+                "comuns": {
+                  "camada": "0",
+                  "cor": 256,
+                  "cor_rgb": null,
+                  "tipo_linha": "",
+                  "escala_tipo": 1.0,
+                  "espessura": -1,
+                  "invisivel": false,
+                  "extrusao": {
+                    "x": 0.0,
+                    "y": 0.0,
+                    "z": 1.0
+                  }
+                },
+                "forma": "janela",
+                "centro": {
+                  "x": 0.0,
+                  "y": 0.0,
+                  "z": 0.0
+                },
+                "largura": 420.0,
+                "altura": 297.0,
+                "estado": 1,
+                "numero": 1,
+                "centro_vista": {
+                  "x": 0.0,
+                  "y": 0.0,
+                  "z": 0.0
+                },
+                "direcao": {
+                  "x": 0.0,
+                  "y": 0.0,
+                  "z": 1.0
+                },
+                "alvo": {
+                  "x": 0.0,
+                  "y": 0.0,
+                  "z": 0.0
+                },
+                "altura_vista": 0.0,
+                "giro": 0.0,
+                "grupos": [],
+                "camadas_congeladas": [],
+                "contorno": null
+              },
+              {
+                "id": "00000000-0000-0000-0000-0000000003eb",
+                "comuns": {
+                  "camada": "0",
+                  "cor": 256,
+                  "cor_rgb": null,
+                  "tipo_linha": "",
+                  "escala_tipo": 1.0,
+                  "espessura": -1,
+                  "invisivel": false,
+                  "extrusao": {
+                    "x": 0.0,
+                    "y": 0.0,
+                    "z": 1.0
+                  }
+                },
+                "forma": "polilinha",
+                "vertices": [],
+                "fechada": false,
+                "largura_constante": 0.0,
+                "elevacao": 0.0
+              },
+              {
+                "id": "00000000-0000-0000-0000-00000000041c",
+                "comuns": {
+                  "camada": "0",
+                  "cor": 256,
+                  "cor_rgb": null,
+                  "tipo_linha": "",
+                  "escala_tipo": 1.0,
+                  "espessura": -1,
+                  "invisivel": false,
+                  "extrusao": {
+                    "x": 0.0,
+                    "y": 0.0,
+                    "z": 1.0
+                  }
+                },
+                "forma": "janela",
+                "centro": {
+                  "x": 0.0,
+                  "y": 0.0,
+                  "z": 0.0
+                },
+                "largura": 130.0,
+                "altura": 160.0,
+                "estado": 1,
+                "numero": 2,
+                "centro_vista": {
+                  "x": 0.0,
+                  "y": 0.0,
+                  "z": 0.0
+                },
+                "direcao": {
+                  "x": 0.0,
+                  "y": 0.0,
+                  "z": 1.0
+                },
+                "alvo": {
+                  "x": 0.0,
+                  "y": 0.0,
+                  "z": 0.0
+                },
+                "altura_vista": 3200.0,
+                "giro": 0.0,
+                "grupos": [
+                  {
+                    "codigo": 100,
+                    "valor": "AcDbViewport"
+                  }
+                ],
+                "camadas_congeladas": [
+                  "Paredes"
+                ],
+                "contorno": "00000000-0000-0000-0000-0000000003eb"
+              }
+            ],
+            "grupos": [
+              {
+                "codigo": 100,
+                "valor": "AcDbLayout"
+              }
+            ]
+          }
+        ],
+        "folha_ativa": 0,
+        "tem_associacao": true,
+        "versao_lida": "AC1032"
+      }
+    }
+  },
+  "cenas": {
+    "00000000-0000-0000-0000-000000000050": {
+      "nome": "Vista da pia",
+      "camera": {
+        "posicao": [
+          1500.0,
+          -2500.0,
+          1600.0
+        ],
+        "alvo": [
+          1500.0,
+          0.0,
+          900.0
+        ],
+        "cima": [
+          0.0,
+          0.0,
+          1.0
+        ],
+        "projecao": {
+          "tipo": "perspectiva",
+          "campo_de_visao": 50.0
+        }
+      },
+      "ambiente": "00000000-0000-0000-0000-00000000001e",
+      "etiquetas_visiveis": [
+        "00000000-0000-0000-0000-000000000001"
+      ]
+    },
+    "00000000-0000-0000-0000-00000000006a": {
+      "nome": "Planta",
+      "camera": {
+        "posicao": [
+          1600.0,
+          1400.0,
+          5000.0
+        ],
+        "alvo": [
+          1600.0,
+          1400.0,
+          0.0
+        ],
+        "cima": [
+          0.0,
+          1.0,
+          0.0
+        ],
+        "projecao": {
+          "tipo": "ortogonal",
+          "altura": 4000.0
+        }
+      },
+      "ambiente": null,
+      "etiquetas_visiveis": []
+    }
+  },
+  "etiquetas": {
+    "00000000-0000-0000-0000-000000000001": {
+      "nome": "Marcenaria",
+      "cor": [
+        200,
+        120,
+        40
+      ],
+      "visivel": true
+    }
+  },
+  "recursos": {
+    "00000000-0000-0000-0000-000000000002": {
+      "hash": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
+      "extensao": "png",
+      "nome_original": "carvalho.png"
+    },
+    "00000000-0000-0000-0000-000000000003": {
+      "hash": "60303ae22b998861bce3b28f33eec1be758a213c86c93c076dbe9f558c11c752",
+      "extensao": "glb",
+      "nome_original": "geladeira.skp"
+    }
+  },
+  "avisos_aceitos": {
+    "00000000-0000-0000-0000-00000000005a": {
+      "codigo": "FURO_PERTO_DA_BORDA",
+      "objetos": [
+        {
+          "tipo": "chapa",
+          "valor": "00000000-0000-0000-0000-000000000029"
+        },
+        {
+          "tipo": "ferragem",
+          "valor": "00000000-0000-0000-0000-000000000032"
+        },
+        {
+          "tipo": "movel",
+          "valor": "00000000-0000-0000-0000-000000000028"
+        }
+      ],
+      "impressao": "18446744073709551610"
+    },
+    "00000000-0000-0000-0000-00000000008c": {
+      "codigo": "PORTA_LARGA",
+      "objetos": [
+        {
+          "tipo": "movel",
+          "valor": "00000000-0000-0000-0000-00000000006e"
+        }
+      ],
+      "impressao": "7"
+    }
+  },
+  "vistas": {},
+  "pranchas": {}
+}

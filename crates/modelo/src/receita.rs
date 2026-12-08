@@ -221,6 +221,35 @@ pub enum TipoDeCanto {
 /// Maior folga de régua de um canto, em mm (ver [`Canto::regua`]).
 pub const REGUA_MAXIMA_MM: f64 = 300.0;
 
+/// Por que a lista de cantos não serve para um móvel de `trechos` trechos, ou `None` se serve.
+/// É a regra que a validação do projeto usa e que a edição do canto (sessão) confere antes de
+/// mudar a receita: um canto por par de trechos vizinhos, em U o do meio passa nos dois e os
+/// lados são diferentes, e a régua fica entre 0 e [`REGUA_MAXIMA_MM`]. Só o canto cego existe.
+pub fn motivo_de_canto_invalido(trechos: usize, cantos: &[Canto]) -> Option<&'static str> {
+    if cantos.len() != trechos.saturating_sub(1) {
+        return Some(if trechos == 1 {
+            "um móvel de um trecho não leva canto"
+        } else {
+            "cada par de trechos vizinhos precisa de um canto"
+        });
+    }
+    if trechos == 3 {
+        let (a, b) = (cantos[0], cantos[1]);
+        if a.passa != Passa::Segundo || b.passa != Passa::Primeiro {
+            return Some("em U, o trecho do meio tem que passar nos dois cantos");
+        }
+        if a.virada == b.virada {
+            return Some("em U, os dois cantos têm que ser de lados diferentes");
+        }
+    }
+    if cantos.iter().any(|c| {
+        c.regua < Medida::ZERO || c.regua > Medida::de_mm(REGUA_MAXIMA_MM).unwrap_or(Medida::ZERO)
+    }) {
+        return Some("a régua do canto fica entre 0 e 300 mm");
+    }
+    None
+}
+
 /// Canto entre dois trechos vizinhos de uma receita em L ou U.
 ///
 /// **Geometria (F2a).** Cada trecho é calculado reto, com a origem no canto frontal-esquerdo

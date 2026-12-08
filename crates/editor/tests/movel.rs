@@ -3024,3 +3024,160 @@ fn trocar_a_frente_basculante_por_outro_tipo_tira_o_pistao_no_mesmo_passo() {
     );
     assert_eq!(pistoes(&s), 2);
 }
+
+// ------------------------------------------------------------------ régua e parte cega (M1)
+
+/// Ajusta a régua de canto do padrão da empresa (a que os pontos em L e U põem nos cantos).
+fn com_regua(s: &mut Sessao, mm: f64) {
+    let padrao = modelo::PadraoConstrutivo {
+        regua_de_canto: modelo::Medida::de_mm(mm).unwrap(),
+        ..modelo::PadraoConstrutivo::default()
+    };
+    s.definir_padrao_da_empresa(padrao);
+}
+
+/// Faixa em X (mm, no espaço do móvel) de cada chapa do móvel com o papel e o trecho dados.
+fn faixas_em_x(s: &Sessao, m: Id<Movel>, papel: Papel, trecho: u8) -> Vec<(f64, f64)> {
+    s.projeto()
+        .chapas_do_movel(m)
+        .filter(|(_, c)| c.papel == papel && c.chave().is_some_and(|k| k.trecho == trecho))
+        .map(|(_, c)| {
+            let b = caixa_envolvente(c).unwrap();
+            (b.min[0].mm(), b.max[0].mm())
+        })
+        .collect()
+}
+
+/// A única faixa em X de um papel num trecho.
+fn faixa_unica(s: &Sessao, m: Id<Movel>, papel: Papel, trecho: u8) -> (f64, f64) {
+    let v = faixas_em_x(s, m, papel.clone(), trecho);
+    assert_eq!(v.len(), 1, "{papel:?} do trecho {trecho}: {v:?}");
+    v[0]
+}
+
+fn assert_mm(obtido: f64, esperado: f64, qual: &str) {
+    assert!(
+        (obtido - esperado).abs() < 0.05,
+        "{qual}: obtido {obtido} mm, esperado {esperado} mm"
+    );
+}
+
+#[test]
+fn balcao_em_l_divisoria_fica_rente_a_regua_e_a_porta_do_a_nao_passa_dela() {
+    let c = catalogo();
+    let mut s = Sessao::nova();
+    com_regua(&mut s, 50.0);
+    let m = s
+        .inserir_movel_de_partida(&pedido(PontoDePartida::BalcaoEmL), &c)
+        .unwrap();
+    // A divisória do A (X 904 a 922) encosta na régua do B (X 922 a 940): não há vão de 18 mm.
+    let (div_min, div_max) = faixa_unica(&s, m, Papel::Divisoria, 0);
+    let (regua_min, _) = faixa_unica(&s, m, Papel::Regua, 1);
+    assert_mm(div_min, 904.0, "divisória do A, início");
+    assert_mm(div_max, 922.0, "divisória do A, fim");
+    assert_mm(regua_min, 922.0, "régua do B, início");
+    // A porta do A entra na metade da divisória e para antes da régua.
+    let porta_max = faixas_em_x(&s, m, Papel::Porta, 0)
+        .iter()
+        .map(|f| f.1)
+        .fold(f64::MIN, f64::max);
+    assert!(porta_max <= regua_min + 0.05, "porta do A até {porta_max}");
+    assert!(
+        porta_max > div_min,
+        "porta do A até {porta_max}, antes da divisória"
+    );
+    assert!(
+        achados_do_movel(&s, m)
+            .iter()
+            .all(|a| a.codigo != chapas::verificacao::Codigo::ChapasSeAtravessam),
+        "{:?}",
+        achados_do_movel(&s, m)
+    );
+}
+
+#[test]
+fn roupeiro_em_u_divisorias_do_b_ficam_rente_as_reguas_de_a_e_c() {
+    let c = catalogo();
+    let mut s = Sessao::nova();
+    com_regua(&mut s, 50.0);
+    let m = s
+        .inserir_movel_de_partida(&pedido(PontoDePartida::RoupeiroEmU), &c)
+        .unwrap();
+    // Divisórias do B nas duas pontas, cada uma rente à régua do trecho de fora (A à esquerda,
+    // C à direita): nenhuma fresta de 18 mm entre elas.
+    let mut divisorias = faixas_em_x(&s, m, Papel::Divisoria, 1);
+    divisorias.sort_by(|a, b| a.0.total_cmp(&b.0));
+    assert_eq!(divisorias.len(), 2, "{divisorias:?}");
+    let (regua_a_min, regua_a_max) = faixa_unica(&s, m, Papel::Regua, 0);
+    let (regua_c_min, regua_c_max) = faixa_unica(&s, m, Papel::Regua, 2);
+    assert_mm(
+        divisorias[0].0,
+        regua_a_max,
+        "divisória esquerda do B, rente à régua do A",
+    );
+    assert_mm(
+        divisorias[1].1,
+        regua_c_min,
+        "divisória direita do B, rente à régua do C",
+    );
+    assert_mm(regua_a_min, 600.0, "régua do A, início");
+    assert_mm(regua_c_max, 1200.0, "régua do C, fim");
+    // As portas do B não passam das réguas.
+    for (min, max) in faixas_em_x(&s, m, Papel::Porta, 1) {
+        assert!(min >= regua_a_max - 0.05, "porta do B começa em {min}");
+        assert!(max <= regua_c_min + 0.05, "porta do B acaba em {max}");
+    }
+    assert!(
+        achados_do_movel(&s, m)
+            .iter()
+            .all(|a| a.codigo != chapas::verificacao::Codigo::ChapasSeAtravessam),
+        "{:?}",
+        achados_do_movel(&s, m)
+    );
+}
+
+#[test]
+fn balcao_em_l_com_regua_zero_divisoria_do_a_fica_como_com_regua_e_sem_peca_nem_achado() {
+    let c = catalogo();
+    let mut s = Sessao::nova();
+    com_regua(&mut s, 0.0);
+    let m = s
+        .inserir_movel_de_partida(&pedido(PontoDePartida::BalcaoEmL), &c)
+        .unwrap();
+    // A parte cega do A tem a mesma conta de com régua (d_S + e_fr - e_caixa): a divisória fica
+    // em X 904 a 922, como no teste com régua 50.
+    let (div_min, div_max) = faixa_unica(&s, m, Papel::Divisoria, 0);
+    assert_mm(div_min, 904.0, "divisória do A, início");
+    assert_mm(div_max, 922.0, "divisória do A, fim");
+    // Sem régua de canto: nenhuma peça de régua, nenhuma pendência do motor e nenhum achado.
+    assert_eq!(chapas_do_papel(&s, m, Papel::Regua), 0);
+    let pendencias = pendencias_do_motor(&mut s, m);
+    assert!(pendencias.is_empty(), "{pendencias:?}");
+    let achados = achados_do_movel(&s, m);
+    assert!(achados.is_empty(), "{achados:?}");
+}
+
+#[test]
+fn roupeiro_em_u_com_regua_zero_divisorias_do_b_ficam_como_com_regua_e_sem_peca_nem_achado() {
+    let c = catalogo();
+    let mut s = Sessao::nova();
+    com_regua(&mut s, 0.0);
+    let m = s
+        .inserir_movel_de_partida(&pedido(PontoDePartida::RoupeiroEmU), &c)
+        .unwrap();
+    let mut divisorias = faixas_em_x(&s, m, Papel::Divisoria, 1);
+    divisorias.sort_by(|a, b| a.0.total_cmp(&b.0));
+    assert_eq!(divisorias.len(), 2, "{divisorias:?}");
+    // As mesmas posições de com régua 50: a régua de A ocupa X 600 a 618 e a divisória do B
+    // começa em 618; a de C ocupa X 1182 a 1200 e a divisória do B acaba em 1182.
+    assert_mm(divisorias[0].0, 618.0, "divisória esquerda do B, início");
+    assert_mm(divisorias[0].1, 636.0, "divisória esquerda do B, fim");
+    assert_mm(divisorias[1].0, 1164.0, "divisória direita do B, início");
+    assert_mm(divisorias[1].1, 1182.0, "divisória direita do B, fim");
+    // Sem régua de canto: nenhuma peça de régua, nenhuma pendência do motor e nenhum achado.
+    assert_eq!(chapas_do_papel(&s, m, Papel::Regua), 0);
+    let pendencias = pendencias_do_motor(&mut s, m);
+    assert!(pendencias.is_empty(), "{pendencias:?}");
+    let achados = achados_do_movel(&s, m);
+    assert!(achados.is_empty(), "{achados:?}");
+}

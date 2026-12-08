@@ -840,7 +840,8 @@ mod testes {
         let p = e.pedido().unwrap();
         assert_eq!(p.nome.as_deref(), Some("Balcão da pia"));
         assert_eq!(p.partida, PontoDePartida::Torre);
-        e.escolher_partida(9);
+        // Índice fora da lista (são 12 pontos): a escolha não muda.
+        e.escolher_partida(99);
         assert_eq!(e.partida(), PontoDePartida::Torre);
 
         let mut vazio = EstadoDeInsercao::default();

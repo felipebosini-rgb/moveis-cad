@@ -14,8 +14,10 @@ use chapas::{
     recalcular_movel,
 };
 use modelo::{
-    Alvo, Ambiente, Chapa, Chave, Fundo, Id, ItemFerragem, Material, Medida, Movel, Mudanca, Papel,
-    Receita, Registro, RegraFuracao, Sentido, Tamanho, Transformacao,
+    Alvo, Ambiente, Canto, Chapa, Chave, Conteudo, Frente, Fundo, Id, ItemFerragem, Lado,
+    LadoPorta, Material, Medida, Movel, Mudanca, Papel, Parte, Passa, Receita, Registro,
+    RegraFuracao, Sentido, Sobreposicao, Tamanho, TipoDeCanto, TipoFrente, Transformacao, Trecho,
+    Vao,
 };
 
 use super::Sessao;
@@ -34,15 +36,337 @@ use crate::selecao::Item;
 /// Folga entre a obra existente e o móvel inserido, em mm.
 const FOLGA_DA_INSERCAO: f64 = 100.0;
 
+/// O que a inserção sabe e os pontos de partida em L e U precisam (os retos não leem nada disto):
+/// a régua do padrão da empresa, as espessuras da frente e da caixa (a parte cega do trecho que
+/// passa tem `d_S + e_fr` livres, e a divisória dela fica do lado de quem tem frente) e as
+/// medidas que a pessoa digitou (`None` = as de fábrica).
+#[derive(Clone, Copy, Debug)]
+struct DadosDoPonto {
+    regua: Medida,
+    espessura_frente: Medida,
+    espessura_caixa: Medida,
+    /// Largura do trecho A, altura da caixa e profundidade (de todos os trechos).
+    medidas: [Option<Medida>; 3],
+}
+
+impl DadosDoPonto {
+    /// Para a receita de prova (só a base e o fundo, que não dependem destes valores) e os testes.
+    fn de_fabrica() -> Self {
+        DadosDoPonto {
+            regua: modelo::PadraoConstrutivo::default().regua_de_canto,
+            espessura_frente: mm(18.0),
+            espessura_caixa: mm(18.0),
+            medidas: [None; 3],
+        }
+    }
+}
+
+/// Medida de milímetros (sem o erro de `Medida::de_mm`, que só recusa o que não se representa).
+fn mm(v: f64) -> Medida {
+    Medida::de_mm(v).unwrap_or(Medida::ZERO)
+}
+
+/// Canto cego de um ponto de partida em L ou U.
+fn canto(virada: Lado, passa: Passa, regua: Medida) -> Canto {
+    Canto {
+        virada,
+        passa,
+        tipo: TipoDeCanto::Cego,
+        regua,
+    }
+}
+
+/// Medidas de um ponto em L ou U: uma largura por trecho, na ordem, e a altura e a profundidade
+/// de todos.
+struct Dimensoes {
+    larguras: Vec<Medida>,
+    altura: Medida,
+    profundidade: Medida,
+}
+
+/// Monta os trechos de um ponto em L ou U, um de cada vez. Os nós saem em sequência (únicos no
+/// móvel, como o `proximo_no` da receita pede). Tampo, base, materiais e padrão vêm do `molde`
+/// (o balcão ou a torre de fábrica), e o interior segue o do ponto reto de mesmo tipo: o trecho
+/// que passa tem uma parte cega em cada lado de canto que encosta, e as demais partes têm as
+/// prateleiras reguláveis e as frentes.
+struct Montagem<'a> {
+    molde: &'a Receita,
+    f: &'a FerragensPartida,
+    d: &'a DadosDoPonto,
+    prateleiras: u8,
+    altura: Medida,
+    profundidade: Medida,
+    proximo: u32,
+}
+
+impl Montagem<'_> {
+    fn no(&mut self) -> u32 {
+        let n = self.proximo;
+        self.proximo += 1;
+        n
+    }
+
+    fn prateleiras(&mut self) -> modelo::Item {
+        let no = self.no();
+        modelo::Item::PrateleirasRegulaveis {
+            no,
+            quantidade: self.prateleiras,
+            recuo: self.molde.padrao.recuo_prateleira,
+        }
+    }
+
+    /// A frente de um vão de `largura_livre`: par de portas se passa da largura máxima da porta
+    /// do padrão, porta única (dobradiças à esquerda) se cabe.
+    fn frente(&mut self, cobre: Vec<u32>, largura_livre: Medida) -> Frente {
+        let no = self.no();
+        let tipo = if largura_livre > self.molde.padrao.limites.largura_maxima_porta {
+            TipoFrente::ParDePortas
+        } else {
+            TipoFrente::Porta {
+                lado: LadoPorta::Esquerda,
+            }
+        };
+        Frente {
+            no,
+            cobre,
+            tipo,
+            sobreposicao: Sobreposicao::Total,
+            dobradica: self.f.dobradica,
+            puxador: self.f.puxador,
+            pistao: None,
+            correr: None,
+        }
+    }
+
+    /// Uma parte cega (sem frente) de `largura` mm livres, com as prateleiras.
+    fn parte_cega(&mut self, largura: Medida) -> Parte {
+        let no = self.no();
+        let item = self.prateleiras();
+        Parte::nova(
+            Tamanho::Fixo(largura),
+            Vao {
+                no,
+                conteudo: Conteudo::Livre(vec![item]),
+            },
+        )
+    }
+
+    /// Um trecho de `largura`. `cega_esq` e `cega_dir` são as larguras livres das partes cegas
+    /// de cada lado (`None` = sem parte cega ali). Sem nenhuma, o trecho é o de um ponto reto: um
+    /// vão com prateleiras e a frente sobre ele. Com alguma, o vão da caixa é dividido na
+    /// vertical: a parte cega (sem frente) na ponta do canto, e a do meio com as prateleiras e a
+    /// frente.
+    fn trecho(
+        &mut self,
+        largura: Medida,
+        cega_esq: Option<Medida>,
+        cega_dir: Option<Medida>,
+    ) -> Trecho {
+        let mut caixa = self.molde.trechos[0].caixa.clone();
+        caixa.largura = largura;
+        caixa.altura = self.altura;
+        caixa.profundidade = self.profundidade;
+        let raiz = self.no();
+        if cega_esq.is_none() && cega_dir.is_none() {
+            let item = self.prateleiras();
+            let frente = self.frente(vec![raiz], largura);
+            return Trecho {
+                caixa,
+                interior: Vao {
+                    no: raiz,
+                    conteudo: Conteudo::Livre(vec![item]),
+                },
+                frentes: vec![frente],
+            };
+        }
+        // Cada divisória (uma por parte cega) tira a espessura da caixa do que sobra.
+        let e = self.d.espessura_caixa;
+        let mut sobra = largura;
+        for w in [cega_esq, cega_dir].into_iter().flatten() {
+            sobra = sobra - w - e;
+        }
+        let mut partes = Vec::new();
+        if let Some(w) = cega_esq {
+            partes.push(self.parte_cega(w));
+        }
+        let meio = self.no();
+        let item = self.prateleiras();
+        let frente = self.frente(vec![meio], sobra);
+        partes.push(Parte::nova(
+            Tamanho::Proporcao(1),
+            Vao {
+                no: meio,
+                conteudo: Conteudo::Livre(vec![item]),
+            },
+        ));
+        if let Some(w) = cega_dir {
+            partes.push(self.parte_cega(w));
+        }
+        Trecho {
+            caixa,
+            interior: Vao {
+                no: raiz,
+                conteudo: Conteudo::Dividido {
+                    sentido: Sentido::Vertical,
+                    partes,
+                },
+            },
+            frentes: vec![frente],
+        }
+    }
+}
+
+/// As larguras livres das partes cegas de cada lado do trecho `indice`: quando um canto que o
+/// trecho passa encosta de um lado, a parte cega desse lado cobre a profundidade do trecho que
+/// para mais a espessura da frente dele (`d_S + e_fr_S`, medida até a face da divisória que a
+/// fecha). A divisória tira a espessura da caixa desse total, e fica rente à linha das portas
+/// do trecho que para (F2b-1 §2.1, M1): sem o vão de 18 mm entre a régua e a porta. A conta é a
+/// mesma com régua 0: a porta do trecho que para também ocupa a faixa `e_fr` diante do trecho
+/// que passa, então a parte cega é a mesma (não há móvel gravado com estes pontos de partida).
+fn cegas_do_trecho(
+    cantos: &[Canto],
+    indice: usize,
+    profundidade: Medida,
+    espessura_frente: Medida,
+    espessura_caixa: Medida,
+) -> (Option<Medida>, Option<Medida>) {
+    let (mut esq, mut dir) = (None, None);
+    for (i, c) in cantos.iter().enumerate() {
+        let passa = match c.passa {
+            Passa::Primeiro => i,
+            Passa::Segundo => i + 1,
+        };
+        if passa != indice {
+            continue;
+        }
+        let livre = profundidade + espessura_frente - espessura_caixa;
+        match c.virada {
+            Lado::Esquerda => esq = Some(livre),
+            Lado::Direita => dir = Some(livre),
+        }
+    }
+    (esq, dir)
+}
+
+/// A receita de um ponto em L ou U: os trechos montados por `Montagem` e os cantos dados. O
+/// padrão é o do `molde` com a régua de canto do padrão da empresa.
+fn receita_de_canto(
+    molde: &Receita,
+    dims: &Dimensoes,
+    prateleiras: u8,
+    cantos: Vec<Canto>,
+    f: &FerragensPartida,
+    d: &DadosDoPonto,
+) -> Receita {
+    let mut padrao = molde.padrao.clone();
+    padrao.regua_de_canto = d.regua;
+    let mut montagem = Montagem {
+        molde,
+        f,
+        d,
+        prateleiras,
+        altura: dims.altura,
+        profundidade: dims.profundidade,
+        proximo: 0,
+    };
+    let mut trechos = Vec::new();
+    for (i, largura) in dims.larguras.iter().enumerate() {
+        let (esq, dir) = cegas_do_trecho(
+            &cantos,
+            i,
+            dims.profundidade,
+            d.espessura_frente,
+            d.espessura_caixa,
+        );
+        trechos.push(montagem.trecho(*largura, esq, dir));
+    }
+    Receita {
+        motor: chapas::VERSAO_MOTOR,
+        trechos,
+        cantos,
+        padrao,
+        proximo_no: montagem.proximo,
+    }
+}
+
+/// Balcão em L (F2b): A 1500 passa, B 1000 para do lado direito de A, com a régua do padrão.
+/// Cada trecho tem o interior do balcão reto (1 prateleira e par de portas).
+fn balcao_em_l(m: &MateriaisPartida, f: &FerragensPartida, d: &DadosDoPonto) -> Receita {
+    let [largura_a, altura, profundidade] = d.medidas;
+    receita_de_canto(
+        &balcao(m, f),
+        &Dimensoes {
+            larguras: vec![largura_a.unwrap_or(mm(1500.0)), mm(1000.0)],
+            altura: altura.unwrap_or(mm(720.0)),
+            profundidade: profundidade.unwrap_or(mm(560.0)),
+        },
+        1,
+        vec![canto(Lado::Direita, Passa::Primeiro, d.regua)],
+        f,
+        d,
+    )
+}
+
+/// Roupeiro em L (F2b, proposta): A 1600 passa, B 1000 para do lado direito de A; 4 prateleiras e
+/// par de portas em cada parte. Tampo inteiro e pés, como a torre.
+fn roupeiro_em_l(m: &MateriaisPartida, f: &FerragensPartida, d: &DadosDoPonto) -> Receita {
+    let [largura_a, altura, profundidade] = d.medidas;
+    receita_de_canto(
+        &torre(m, f),
+        &Dimensoes {
+            // A é 1600 e não 1800 do spec: com 1800 o vão livre da prateleira do meio (1126 mm)
+            // passa do máximo de 1000 mm para chapa de 18 mm (aviso PrateleiraComVaoGrande). B é
+            // 1000 e não 1200: a prateleira do B (girado) tem o vão de 1200 - 38 mm (1162 mm),
+            // acima do máximo, e a verificação (CH011) mede esse vão no eixo do trecho.
+            larguras: vec![largura_a.unwrap_or(mm(1600.0)), mm(1000.0)],
+            altura: altura.unwrap_or(mm(2200.0)),
+            profundidade: profundidade.unwrap_or(mm(600.0)),
+        },
+        4,
+        vec![canto(Lado::Direita, Passa::Primeiro, d.regua)],
+        f,
+        d,
+    )
+}
+
+/// Roupeiro em U (F2b, proposta): A 1000 para na ponta esquerda de B, C 1000 na direita; B 1800
+/// passa nos dois cantos, com uma parte cega em cada ponta e o meio com as portas.
+fn roupeiro_em_u(m: &MateriaisPartida, f: &FerragensPartida, d: &DadosDoPonto) -> Receita {
+    let [largura_a, altura, profundidade] = d.medidas;
+    receita_de_canto(
+        &torre(m, f),
+        &Dimensoes {
+            // B é 1800 e não 2000 do spec: o fundo do B (1778 mm) cabe na chapa de 1850 mm; com
+            // 2000 o fundo (1978 mm) não cabe e o motor acusa pendência (F2b-1 §4 pede sem pendência).
+            // A e C são 1000 e não 1200: a prateleira deles (1200 - 38 mm) passa do máximo de
+            // 1000 mm para chapa de 18 mm (CH011, no eixo de cada trecho).
+            larguras: vec![largura_a.unwrap_or(mm(1000.0)), mm(1800.0), mm(1000.0)],
+            altura: altura.unwrap_or(mm(2200.0)),
+            profundidade: profundidade.unwrap_or(mm(600.0)),
+        },
+        4,
+        vec![
+            canto(Lado::Esquerda, Passa::Segundo, d.regua),
+            canto(Lado::Direita, Passa::Primeiro, d.regua),
+        ],
+        f,
+        d,
+    )
+}
+
 /// A receita de fábrica do ponto de partida. `corredica` é obrigatória nos pontos de partida com
-/// gavetas (`PontoDePartida::usa_corredica`).
+/// gavetas (`PontoDePartida::usa_corredica`). Os pontos em L e U leem `dados`; os retos não.
 fn receita_do_ponto(
     partida: PontoDePartida,
     m: &MateriaisPartida,
     f: &FerragensPartida,
     corredica: Option<Id<ItemFerragem>>,
+    dados: &DadosDoPonto,
 ) -> Receita {
     match (partida, corredica) {
+        (PontoDePartida::BalcaoEmL, _) => balcao_em_l(m, f, dados),
+        (PontoDePartida::RoupeiroEmL, _) => roupeiro_em_l(m, f, dados),
+        (PontoDePartida::RoupeiroEmU, _) => roupeiro_em_u(m, f, dados),
         (PontoDePartida::Balcao, _) => balcao(m, f),
         (PontoDePartida::Aereo, _) => aereo(m, f),
         (PontoDePartida::Torre, _) => torre(m, f),
@@ -83,6 +407,7 @@ fn receita_de_prova(partida: PontoDePartida) -> Receita {
         &m,
         &FerragensPartida::default(),
         partida.usa_corredica().then(Id::novo),
+        &DadosDoPonto::de_fabrica(),
     )
 }
 
@@ -1035,6 +1360,8 @@ impl Sessao {
         let partida = pedido.partida;
         let nome_do_passo = format!("Inserir {nome}");
 
+        // A régua de canto do padrão da empresa (a receita de um L ou U a põe em cada canto).
+        let regua_da_empresa = self.padrao_da_empresa().regua_de_canto;
         let (movel, mut registro) = self
             .projeto
             .transacao(&nome_do_passo, |tx| {
@@ -1091,7 +1418,13 @@ impl Sessao {
                 // O item que o projeto já copiou é reaproveitado, não duplicado.
                 let corredica =
                     corredica_do_projeto.or_else(|| corredica.as_ref().map(|i| copiar_item(tx, i)));
-                let mut receita = receita_do_ponto(partida, &m, &f, corredica);
+                let dados = DadosDoPonto {
+                    regua: regua_da_empresa,
+                    espessura_frente: frente.espessura().unwrap_or(Medida::ZERO),
+                    espessura_caixa: caixa.espessura().unwrap_or(Medida::ZERO),
+                    medidas: [largura, altura_da_caixa, profundidade],
+                };
+                let mut receita = receita_do_ponto(partida, &m, &f, corredica, &dados);
                 if let Some(largura) = largura {
                     receita.trechos[0].caixa.largura = largura;
                 }

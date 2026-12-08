@@ -167,6 +167,12 @@ pub enum ErroGeracao {
         campo: &'static str,
         espessura: Medida,
     },
+    /// O erro de um trecho de um móvel com mais de um trecho (L ou U): diz qual trecho falhou. Só
+    /// aparece com mais de um trecho; com um trecho o erro é o de sempre.
+    NoTrecho {
+        trecho: usize,
+        erro: Box<ErroGeracao>,
+    },
 }
 
 impl fmt::Display for ErroGeracao {
@@ -183,6 +189,9 @@ impl fmt::Display for ErroGeracao {
                 f,
                 "a espessura {espessura} do material de {campo} precisa ser positiva e múltiplo de 0,1 mm"
             ),
+            ErroGeracao::NoTrecho { trecho, erro } => {
+                write!(f, "trecho {}: {erro}", modelo::nome_do_trecho(*trecho))
+            }
         }
     }
 }

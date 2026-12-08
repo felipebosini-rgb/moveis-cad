@@ -1,7 +1,6 @@
 //! O exemplo da versão 9 do formato (cantos entre trechos: o U do móvel `0x78`, com o canto de
-//! cada trecho) abre, é igual ao esperado, faz ida e volta sem perda; e um programa que só conhece
-//! até a versão 9 recusa o arquivo v10 (por isso a versão sobe: ele não conhece o canto e perderia
-//! os cantos ao regravar). Os arquivos v8 abrem pela conversão 8 → 9 (ver `formato_v9`).
+//! cada trecho) é histórico: abre pelas conversões até a atual (9 → 10 por último) e avisa da
+//! primeira gravação. Um programa da versão 10 recusa um arquivo de versão 11.
 //!
 //! O exemplo são as **entradas** do pacote, soltas em `tests/dados/v9/`, e o arquivo ZIP real
 //! `tests/dados/exemplo-v9.axarq` (gravado pelo programa de hoje e **nunca mais regravado**). O
@@ -84,26 +83,11 @@ fn ler_pasta(raiz: &Path) -> Vec<Entrada> {
 #[test]
 fn exemplo_v9_abre_e_e_igual_ao_esperado() {
     let entradas = ler_pasta(&dados("v9"));
-    let lido =
-        Pacote::de_entradas(entradas.clone(), &Limites::default()).expect("o exemplo v9 abre");
+    let lido = Pacote::de_entradas(entradas, &Limites::default()).expect("o exemplo v9 abre");
     assert_eq!(lido, esperado());
     assert_eq!(lido.manifesto.versao_formato, VERSAO_FORMATO);
 
-    // Gravar hoje dá os mesmos bytes do exemplo (no JSON, fora a troca de fim de linha que o git
-    // pode fazer ao baixar no Windows): ida e volta sem perda.
-    let mut gravado = esperado().para_entradas().unwrap();
-    gravado.sort_by(|a, b| a.nome.cmp(&b.nome));
-    let sem_cr = |v: Vec<Entrada>| -> Vec<Entrada> {
-        v.into_iter()
-            .map(|mut e| {
-                if e.nome.ends_with(".json") {
-                    e.bytes.retain(|&b| b != b'\r');
-                }
-                e
-            })
-            .collect()
-    };
-    assert_eq!(gravado, sem_cr(entradas));
+    // Regravar hoje (com a versão 10) é conferido no `formato_v10`: este exemplo nunca é regravado.
 }
 
 #[test]
@@ -114,7 +98,12 @@ fn exemplo_v9_abre_como_documento() {
     fs::write(&caminho, em_bytes(&ler_pasta(&dados("v9")))).unwrap();
     let a = aberto(Documento::abrir(&caminho, configuracao(&relogio)).unwrap());
     assert_eq!(a.projeto, projeto_completo_v8());
-    assert!(a.avisos.is_empty(), "{:?}", a.avisos);
+    // A versão 9 não é a atual: abrir avisa da primeira gravação.
+    assert!(
+        matches!(a.avisos.as_slice(), [Aviso::ArquivoDeVersaoAnterior { .. }]),
+        "{:?}",
+        a.avisos
+    );
     assert_eq!(a.documento.id_projeto(), manifesto_fixo().id_projeto);
     assert_eq!(a.documento.miniatura(), Some(MINIATURA));
     assert_eq!(a.documento.recursos(), &esperado().recursos);
@@ -167,7 +156,12 @@ fn exemplo_v9_axarq_abre_como_documento_e_regrava() {
     cfg.conteiner = std::sync::Arc::new(ConteinerZip);
     let a = aberto(Documento::abrir(&caminho, cfg.clone()).unwrap());
     assert_eq!(a.projeto, projeto_completo_v8());
-    assert!(a.avisos.is_empty(), "{:?}", a.avisos);
+    // A versão 9 não é a atual: abrir avisa da primeira gravação.
+    assert!(
+        matches!(a.avisos.as_slice(), [Aviso::ArquivoDeVersaoAnterior { .. }]),
+        "{:?}",
+        a.avisos
+    );
     // Regravado pelo programa de hoje, ainda é o mesmo projeto, com a mesma porta de correr.
     let mut doc = a.documento;
     doc.salvar(&a.projeto).unwrap();
@@ -204,7 +198,7 @@ fn exemplo_v9_tem_o_que_a_versao_traz() {
     let projeto = entradas.iter().find(|e| e.nome == "projeto.json").unwrap();
     let texto = String::from_utf8(projeto.bytes.clone()).unwrap();
     let json: serde_json::Value = serde_json::from_str(&texto).unwrap();
-    assert_eq!(json["meta"]["versao_formato"], VERSAO_FORMATO);
+    assert_eq!(json["meta"]["versao_formato"], 9);
     let todas = frentes(&json);
     let com: Vec<_> = todas.iter().filter(|f| f.get("correr").is_some()).collect();
     assert_eq!(com.len(), 1, "só a frente do trecho C é de correr");
@@ -248,12 +242,12 @@ fn exemplo_v9_tem_o_que_a_versao_traz() {
 }
 
 #[test]
-fn versao_10_e_recusada_com_o_aviso_de_versao_mais_nova() {
+fn versao_11_e_recusada_com_o_aviso_de_versao_mais_nova() {
     let mut entradas = ler_pasta(&dados("v9"));
     for e in &mut entradas {
         if e.nome == "manifesto.json" {
             let mut m: serde_json::Value = serde_json::from_slice(&e.bytes).unwrap();
-            m["versao_formato"] = serde_json::json!(10);
+            m["versao_formato"] = serde_json::json!(11);
             e.bytes = serde_json::to_vec_pretty(&m).unwrap();
         }
     }
@@ -262,14 +256,14 @@ fn versao_10_e_recusada_com_o_aviso_de_versao_mais_nova() {
         matches!(
             erro,
             ErroPacote::VersaoMaisNova {
-                arquivo: 10,
-                programa: 9
+                arquivo: 11,
+                programa: 10
             }
         ),
         "{erro:?}"
     );
     assert!(
-        erro.to_string().contains("versão 10") && erro.to_string().contains("mais nova"),
+        erro.to_string().contains("versão 11") && erro.to_string().contains("mais nova"),
         "{erro}"
     );
 }

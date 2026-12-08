@@ -89,7 +89,7 @@ fn ler_pasta(raiz: &Path) -> Vec<Entrada> {
 #[test]
 fn exemplo_v7_abre_pela_conversao_e_e_igual_ao_esperado() {
     let entradas = ler_pasta(&dados("v7"));
-    // O arquivo é mesmo da versão 7: o manifesto e o projeto gravam 6.
+    // O arquivo é mesmo da versão 7: o manifesto e o projeto gravam 7.
     let manifesto: serde_json::Value = serde_json::from_slice(
         &entradas
             .iter()
@@ -102,7 +102,7 @@ fn exemplo_v7_abre_pela_conversao_e_e_igual_ao_esperado() {
     let lido =
         Pacote::de_entradas(entradas.clone(), &Limites::default()).expect("o exemplo v7 abre");
     assert_eq!(lido, esperado());
-    // Aberto, é um arquivo da versão atual (a conversão 7 → 7 do pacote).
+    // Aberto, é um arquivo da versão atual (a conversão 7 → 8 do pacote).
     assert_eq!(lido.manifesto.versao_formato, VERSAO_FORMATO);
     assert_eq!(lido.projeto.meta().versao_formato, VERSAO_FORMATO);
 
@@ -153,6 +153,15 @@ fn exemplo_v7_abre_como_documento() {
     fs::write(&caminho, em_bytes(&ler_pasta(&dados("v7")))).unwrap();
     let a = aberto(Documento::abrir(&caminho, configuracao(&relogio)).unwrap());
     assert_eq!(a.projeto, projeto_completo_v7());
+    // Versão anterior à atual: o único aviso é o de que a primeira gravação a passa para a atual.
+    assert!(
+        matches!(
+            a.avisos.as_slice(),
+            [Aviso::ArquivoDeVersaoAnterior { arquivo: 7, .. }]
+        ),
+        "{:?}",
+        a.avisos
+    );
     assert_eq!(a.documento.id_projeto(), manifesto_fixo().id_projeto);
     assert_eq!(a.documento.miniatura(), Some(MINIATURA));
     assert_eq!(a.documento.recursos(), &esperado().recursos);

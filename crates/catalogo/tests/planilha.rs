@@ -917,3 +917,37 @@ fn trilho_com_largura_que_nao_cabe_os_planos_e_recusado() {
     };
     assert!(recusou);
 }
+
+/// N5 da revisão: o trilho do motor é um conjunto de duas metades; com "Peças por unidade"
+/// diferente de 2 a lista de compras sairia com o dobro (ou a metade): a importação avisa.
+#[test]
+fn trilho_com_pecas_por_unidade_diferente_de_2_avisa() {
+    for pecas in [vazio(), n("1"), n("4")] {
+        let bytes = planilha_de(
+            vec![cab_chapas()],
+            vec![cab_fitas()],
+            vec![
+                cab_ferragens(),
+                vec![
+                    t("TRI-2P"),
+                    t("Trilho de correr 2 planos (a conferir)"),
+                    t("trilho"),
+                    t("jogo"),
+                    t("trilho"),
+                    vazio(),
+                    pecas,
+                    vazio(),
+                ],
+            ],
+        );
+        let r = planilha::ler(&bytes, &CatalogoDaEmpresa::default()).unwrap();
+        assert_eq!(r.avisos.len(), 1, "{:?}", r.avisos);
+        assert!(
+            r.avisos[0].contains("conjunto de 2 peças") && r.avisos[0].contains("linha"),
+            "{:?}",
+            r.avisos
+        );
+        // O item entra mesmo assim (é aviso, não erro).
+        assert!(r.catalogo.item("TRI-2P").is_some());
+    }
+}

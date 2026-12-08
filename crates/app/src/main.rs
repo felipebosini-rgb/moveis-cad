@@ -1315,6 +1315,16 @@ fn main() {
         e.elevacao.suja = true;
         depois_da_edicao(&app, e);
     });
+    ligar!(on_elevacao_alternar_correr, |app, e| {
+        e.projeto.sessao.alternar_portas_de_correr_abertas();
+        e.elevacao.suja = true;
+        depois_da_edicao(&app, e);
+    });
+    ligar!(on_elevacao_alternar_ocultar_correr, |app, e| {
+        e.projeto.sessao.alternar_portas_de_correr_ocultas();
+        e.elevacao.suja = true;
+        depois_da_edicao(&app, e);
+    });
     ligar!(
         on_elevacao_ponteiro,
         |app, e, botao, tipo, x, y, shift, ctrl, alt| {

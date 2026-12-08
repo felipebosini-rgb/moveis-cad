@@ -115,6 +115,11 @@ pub struct EdicaoDaElevacao {
     movel: Id<Movel>,
     trecho: usize,
     ocultar_frentes: bool,
+    /// As portas de correr do móvel estão abertas na vista 3D? (Só a vista: ver
+    /// [`crate::portas_na_vista`].)
+    portas_de_correr_abertas: bool,
+    /// As portas de correr do móvel estão ocultas na vista 3D?
+    portas_de_correr_ocultas: bool,
     ciclo: Option<Ciclo>,
     ferramenta: FerramentaDaElevacao,
     /// O vão fixado como alvo (ver acima).
@@ -138,6 +143,8 @@ impl EdicaoDaElevacao {
             movel,
             trecho: 0,
             ocultar_frentes: false,
+            portas_de_correr_abertas: false,
+            portas_de_correr_ocultas: false,
             ciclo: None,
             ferramenta: FerramentaDaElevacao::Selecionar,
             alvo: None,
@@ -191,6 +198,26 @@ impl EdicaoDaElevacao {
     pub fn alternar_frentes(&mut self) {
         self.ocultar_frentes = !self.ocultar_frentes;
         self.ciclo = None;
+    }
+
+    /// As portas de correr estão abertas na vista 3D?
+    pub fn portas_de_correr_abertas(&self) -> bool {
+        self.portas_de_correr_abertas
+    }
+
+    /// Abre ou fecha as portas de correr na vista 3D (só a vista; nada no projeto).
+    pub fn alternar_portas_de_correr_abertas(&mut self) {
+        self.portas_de_correr_abertas = !self.portas_de_correr_abertas;
+    }
+
+    /// As portas de correr estão ocultas na vista 3D?
+    pub fn portas_de_correr_ocultas(&self) -> bool {
+        self.portas_de_correr_ocultas
+    }
+
+    /// Mostra ou oculta as portas de correr na vista 3D (só a vista; nada no projeto).
+    pub fn alternar_portas_de_correr_ocultas(&mut self) {
+        self.portas_de_correr_ocultas = !self.portas_de_correr_ocultas;
     }
 
     // ------------------------------------------------- inserir pela elevação

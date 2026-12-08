@@ -47,6 +47,12 @@ pub struct Rotulos {
     pub trecho: usize,
     /// As frentes estão ocultas?
     pub sem_frentes: bool,
+    /// O móvel tem portas de correr (só então aparecem os botões delas)?
+    pub tem_correr: bool,
+    /// As portas de correr estão abertas na vista 3D?
+    pub correr_abertas: bool,
+    /// As portas de correr estão ocultas na vista 3D?
+    pub correr_ocultas: bool,
 }
 
 /// Os rótulos da barra da elevação, ou `None` sem edição aberta.
@@ -56,6 +62,9 @@ pub fn rotulos(sessao: &Sessao) -> Option<Rotulos> {
         trechos: edicao.trechos(sessao.projeto()),
         trecho: edicao.trecho(),
         sem_frentes: edicao.ocultar_frentes(),
+        tem_correr: editor::portas_na_vista::tem_portas_de_correr(sessao.projeto(), edicao.movel()),
+        correr_abertas: edicao.portas_de_correr_abertas(),
+        correr_ocultas: edicao.portas_de_correr_ocultas(),
     })
 }
 
@@ -65,6 +74,24 @@ pub fn texto_do_botao_de_frentes(sem_frentes: bool) -> &'static str {
         "Mostrar frentes"
     } else {
         "Ocultar frentes"
+    }
+}
+
+/// O texto do botão que abre e fecha as portas de correr na vista 3D.
+pub fn texto_do_botao_de_abrir_correr(abertas: bool) -> &'static str {
+    if abertas {
+        "Fechar portas"
+    } else {
+        "Abrir portas"
+    }
+}
+
+/// O texto do botão que oculta e mostra as portas de correr na vista 3D.
+pub fn texto_do_botao_de_ocultar_correr(ocultas: bool) -> &'static str {
+    if ocultas {
+        "Mostrar portas"
+    } else {
+        "Ocultar portas"
     }
 }
 
@@ -131,6 +158,11 @@ pub fn espelhar(app: &crate::Janela, sessao: &mut Sessao, estado: &mut EstadoDaE
         )));
         app.set_elevacao_trecho(r.trecho as i32);
         app.set_elevacao_texto_frentes(texto_do_botao_de_frentes(r.sem_frentes).into());
+        app.set_elevacao_tem_correr(r.tem_correr);
+        app.set_elevacao_texto_correr(texto_do_botao_de_abrir_correr(r.correr_abertas).into());
+        app.set_elevacao_texto_ocultar_correr(
+            texto_do_botao_de_ocultar_correr(r.correr_ocultas).into(),
+        );
     }
     estado.espelhados = r;
 }
@@ -577,6 +609,10 @@ mod testes {
     fn o_texto_do_botao_de_frentes_alterna() {
         assert_eq!(texto_do_botao_de_frentes(false), "Ocultar frentes");
         assert_eq!(texto_do_botao_de_frentes(true), "Mostrar frentes");
+        assert_eq!(texto_do_botao_de_abrir_correr(false), "Abrir portas");
+        assert_eq!(texto_do_botao_de_abrir_correr(true), "Fechar portas");
+        assert_eq!(texto_do_botao_de_ocultar_correr(false), "Ocultar portas");
+        assert_eq!(texto_do_botao_de_ocultar_correr(true), "Mostrar portas");
     }
 
     #[test]

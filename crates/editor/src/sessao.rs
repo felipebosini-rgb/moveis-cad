@@ -29,6 +29,7 @@ use crate::fita::{
     ContextoSnap, ErroFita, Fita, Medicao, Snap, TOLERANCIA_PADRAO_PX, TipoSnap, achar_snap,
 };
 use crate::mouse::{AcaoCamera, Botoes, EsquemaMouse, Modificadores};
+use crate::portas_na_vista;
 use crate::recurso_arquivo::{EXTENSAO_PACOTE, desempacotar, empacotar, tamanho_empacotado};
 use crate::selecao::{
     Candidato, Contexto, Item, ModoSelecao, ParteProjetada, Retangulo, Selecao,
@@ -660,7 +661,20 @@ impl Sessao {
             self.sincronizar_edicao_do_movel();
             let completa = self.cena_da_obra();
             let da_vista = match self.edicao_movel.as_ref().map(EdicaoDaElevacao::movel) {
-                Some(movel) => Arc::new(completa.so_do_movel(movel)),
+                Some(movel) => {
+                    // As portas de correr abertas ou ocultas na vista (só a cena muda).
+                    let (abertas, ocultas) =
+                        self.edicao_movel.as_ref().map_or((false, false), |e| {
+                            (e.portas_de_correr_abertas(), e.portas_de_correr_ocultas())
+                        });
+                    Arc::new(portas_na_vista::aplicar(
+                        completa.so_do_movel(movel),
+                        &self.projeto,
+                        movel,
+                        abertas,
+                        ocultas,
+                    ))
+                }
                 None => completa,
             };
             self.cena = Some(da_vista);
@@ -1099,6 +1113,26 @@ impl Sessao {
                 ModoSelecao::dos_modificadores(mods),
                 &mut self.selecao,
             );
+        }
+    }
+
+    /// Abre ou fecha as portas de correr do móvel da edição, **só na vista 3D**. Nada no projeto:
+    /// não entra no desfazer nem no arquivo (ver [`crate::portas_na_vista`]).
+    pub fn alternar_portas_de_correr_abertas(&mut self) {
+        self.sincronizar_edicao_do_movel();
+        if let Some(edicao) = self.edicao_movel.as_mut() {
+            edicao.alternar_portas_de_correr_abertas();
+            self.cena = None;
+        }
+    }
+
+    /// Mostra ou oculta as portas de correr do móvel da edição, **só na vista 3D**. Nada no
+    /// projeto (ver [`crate::portas_na_vista`]).
+    pub fn alternar_portas_de_correr_ocultas(&mut self) {
+        self.sincronizar_edicao_do_movel();
+        if let Some(edicao) = self.edicao_movel.as_mut() {
+            edicao.alternar_portas_de_correr_ocultas();
+            self.cena = None;
         }
     }
 

@@ -224,6 +224,9 @@ export component Janela inherits Window {
     in property <[string]> elevacao-trechos;
     in property <int> elevacao-trecho;
     in property <string> elevacao-texto-frentes: "Ocultar frentes";
+    in property <bool> elevacao-tem-correr;
+    in property <string> elevacao-texto-correr: "Abrir portas";
+    in property <string> elevacao-texto-ocultar-correr: "Ocultar portas";
     // A faixa de ferramentas e os campos da elevação (ver `edicao_movel.slint`).
     in property <[string]> elevacao-ferramentas;
     in property <int> elevacao-ferramenta;
@@ -271,6 +274,8 @@ export component Janela inherits Window {
     callback concluir-edicao();
     callback elevacao-escolher-trecho(int);
     callback elevacao-alternar-frentes();
+    callback elevacao-alternar-correr();
+    callback elevacao-alternar-ocultar-correr();
     callback elevacao-ponteiro(int, int, float, float, bool, bool, bool);
     callback elevacao-roda(float, float, float);
     callback elevacao-escolher-ferramenta(int);
@@ -1219,6 +1224,9 @@ export component Janela inherits Window {
                     trechos: root.elevacao-trechos;
                     trecho: root.elevacao-trecho;
                     texto-frentes: root.elevacao-texto-frentes;
+                    tem-correr: root.elevacao-tem-correr;
+                    texto-correr: root.elevacao-texto-correr;
+                    texto-ocultar-correr: root.elevacao-texto-ocultar-correr;
                     ferramentas: root.elevacao-ferramentas;
                     ferramenta: root.elevacao-ferramenta;
                     pode-inserir: root.elevacao-pode-inserir;
@@ -1239,6 +1247,8 @@ export component Janela inherits Window {
                     roda(delta, x, y) => { root.elevacao-roda(delta, x, y); }
                     escolher-trecho(i) => { root.elevacao-escolher-trecho(i); }
                     alternar-frentes => { root.elevacao-alternar-frentes(); }
+                    alternar-correr => { root.elevacao-alternar-correr(); }
+                    alternar-ocultar-correr => { root.elevacao-alternar-ocultar-correr(); }
                     concluir => { root.concluir-edicao(); }
                     escolher-ferramenta(i) => { root.elevacao-escolher-ferramenta(i); }
                     campo-editado(lado, t) => { root.elevacao-campo-editado(lado, t); }

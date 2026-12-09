@@ -459,6 +459,139 @@ impl MalhaMundo {
         }
     }
 
+    /// Malha de uma chapa **com chanfro** (canto diagonal), por partes poligonais `poligonos` (convexas
+    /// e anti-horárias, em µm no sistema local da chapa, como
+    /// [`modelo::Chapa::partes_poligonais`]). Cada parte dá a face de cima e a de baixo (leque sobre
+    /// a parte, que é convexa). As faces laterais são os trechos do contorno do conjunto, com a
+    /// normal para fora da matéria.
+    ///
+    /// A junção entre partes pode não coincidir (uma aresta de parte é maior que a da vizinha): por
+    /// isso cada aresta é cortada nos vértices das outras partes que caem sobre ela
+    /// ([`com_vertices_das_outras`]), e um trecho só é contorno se não tem outra parte do outro lado.
+    /// Assim a junção não tem face interna. Devolve a malha e os lados do contorno, para a aparência
+    /// das bordas e da fita.
+    fn caixa_de_poligonos_veio(
+        t: &Transformacao,
+        c: f64,
+        l: f64,
+        e: f64,
+        poligonos: &[Vec<[i64; 2]>],
+        cor: [u8; 4],
+        veio: EixoLocal,
+    ) -> (Self, Vec<LadoPoligonal>) {
+        let (c_um, l_um) = (um_de_mm(c), um_de_mm(l));
+        let refinadas: Vec<Vec<[i64; 2]>> = (0..poligonos.len())
+            .map(|i| com_vertices_das_outras(i, poligonos))
+            .collect();
+        // Cima (z = e, normal +z) e baixo (z = 0, normal −z): leque em cada parte refinada.
+        let mut faces: Vec<([V3; 3], usize)> = Vec::new();
+        for r in &refinadas {
+            for k in 1..r.len() - 1 {
+                faces.push((
+                    [
+                        sobre_plano(r[0], e),
+                        sobre_plano(r[k], e),
+                        sobre_plano(r[k + 1], e),
+                    ],
+                    2,
+                ));
+                faces.push((
+                    [
+                        sobre_plano(r[0], 0.0),
+                        sobre_plano(r[k + 1], 0.0),
+                        sobre_plano(r[k], 0.0),
+                    ],
+                    2,
+                ));
+            }
+        }
+        // Trechos do contorno: cada aresta de parte refinada que não tem outra parte do outro lado.
+        // A normal "para fora" de uma parte anti-horária é a da direita de quem anda de a para b.
+        let mut contorno: Vec<([i64; 2], [i64; 2], [f64; 2])> = Vec::new();
+        for (i, r) in refinadas.iter().enumerate() {
+            for k in 0..r.len() {
+                let (a, b) = (r[k], r[(k + 1) % r.len()]);
+                let (dx, dy) = ((b[0] - a[0]) as f64, (b[1] - a[1]) as f64);
+                let tam = dx.hypot(dy);
+                let fora = [dy / tam, -dx / tam];
+                let meio = [(a[0] + b[0]) as f64 / 2.0, (a[1] + b[1]) as f64 / 2.0];
+                let um_pouco_fora = [
+                    meio[0] + fora[0] * DISTANCIA_DE_TESTE_UM,
+                    meio[1] + fora[1] * DISTANCIA_DE_TESTE_UM,
+                ];
+                let coberto = poligonos
+                    .iter()
+                    .enumerate()
+                    .any(|(j, q)| j != i && dentro_do_poligono(um_pouco_fora, q));
+                if !coberto {
+                    contorno.push((a, b, fora));
+                }
+            }
+        }
+        let base = faces.len();
+        for (a, b, fora) in &contorno {
+            let (a0, b0) = (sobre_plano(*a, 0.0), sobre_plano(*b, 0.0));
+            let (a1, b1) = (sobre_plano(*a, e), sobre_plano(*b, e));
+            let eixo = if fora[0].abs() >= fora[1].abs() { 0 } else { 1 };
+            if dot(
+                cruz(subtrair(b0, a0), subtrair(b1, a0)),
+                [fora[0], fora[1], 0.0],
+            ) > 0.0
+            {
+                faces.push(([a0, b0, b1], eixo));
+                faces.push(([a0, b1, a1], eixo));
+            } else {
+                faces.push(([a0, a1, b1], eixo));
+                faces.push(([a0, b1, b0], eixo));
+            }
+        }
+        let mut posicoes: Vec<V3> = Vec::new();
+        let mut indice: HashMap<[u64; 3], u32> = HashMap::new();
+        let mut triangulos: Vec<[u32; 3]> = Vec::with_capacity(faces.len());
+        let mut uvs: Vec<[[f32; 2]; 3]> = Vec::with_capacity(faces.len());
+        for (locais, eixo) in &faces {
+            triangulos.push(locais.map(|p| vertice(&mut indice, &mut posicoes, t, p)));
+            uvs.push(locais.map(|p| uv_da_face(p, *eixo, [c, l, e], veio)));
+        }
+        // Arestas: cada trecho do contorno em cima e em baixo, e uma vertical em cada quina.
+        let mut arestas: Vec<[u32; 2]> = Vec::new();
+        for (a, b, _) in &contorno {
+            let pontos = [
+                vertice(&mut indice, &mut posicoes, t, sobre_plano(*a, 0.0)),
+                vertice(&mut indice, &mut posicoes, t, sobre_plano(*b, 0.0)),
+                vertice(&mut indice, &mut posicoes, t, sobre_plano(*a, e)),
+                vertice(&mut indice, &mut posicoes, t, sobre_plano(*b, e)),
+            ];
+            arestas.push([pontos[0], pontos[1]]);
+            arestas.push([pontos[2], pontos[3]]);
+        }
+        for q in quinas_do_contorno(&contorno) {
+            arestas.push([
+                vertice(&mut indice, &mut posicoes, t, sobre_plano(q, 0.0)),
+                vertice(&mut indice, &mut posicoes, t, sobre_plano(q, e)),
+            ]);
+        }
+        let lados = contorno
+            .iter()
+            .enumerate()
+            .map(|(j, (a, b, _))| LadoPoligonal {
+                a: *a,
+                b: *b,
+                triangulos: [base + 2 * j, base + 2 * j + 1],
+                borda: borda_do_trecho(*a, *b, c_um, l_um),
+            })
+            .collect();
+        let malha = MalhaMundo {
+            cores: vec![cor; triangulos.len()],
+            aparencias: Vec::new(),
+            uvs,
+            posicoes,
+            triangulos,
+            arestas,
+        };
+        (malha, lados)
+    }
+
     /// Os triângulos (índices em [`triangulos`](Self::triangulos)) das faces de uma malha de
     /// [`caixa_de_partes_veio`](Self::caixa_de_partes_veio) que ficam **sobre a borda** `borda` da
     /// chapa: os dois triângulos de cada lado do contorno que está sobre essa borda. As faces de
@@ -753,6 +886,140 @@ fn lados_de_partes(partes: &[[i64; 4]], c: i64, l: i64) -> Vec<LadoDoContorno> {
     lados
 }
 
+/// Distância (em µm) em que se testa se um trecho de contorno tem outra parte do outro lado: o
+/// ponto de teste fica esse tanto para fora do trecho.
+const DISTANCIA_DE_TESTE_UM: f64 = 0.01;
+
+/// Um trecho do contorno de uma malha de [`MalhaMundo::caixa_de_poligonos_veio`]: `a`-`b` em µm
+/// no plano da chapa, os dois triângulos da face lateral e a borda da chapa em que ele está (se
+/// está).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct LadoPoligonal {
+    a: [i64; 2],
+    b: [i64; 2],
+    triangulos: [usize; 2],
+    borda: Option<modelo::usinagem::Borda>,
+}
+
+/// O ponto `p` (µm) em `z`, no sistema local da chapa.
+fn sobre_plano(p: [i64; 2], z: f64) -> V3 {
+    [mm_de_um(p[0]), mm_de_um(p[1]), z]
+}
+
+/// Produto vetorial de `b - a` por `c - a` em µm² (sem estouro).
+fn cruz_um(a: [i64; 2], b: [i64; 2], c: [i64; 2]) -> i128 {
+    let (ax, ay) = (i128::from(a[0]), i128::from(a[1]));
+    (i128::from(b[0]) - ax) * (i128::from(c[1]) - ay)
+        - (i128::from(b[1]) - ay) * (i128::from(c[0]) - ax)
+}
+
+/// Se `v` está no trecho fechado de `a` a `b` (em µm, exato).
+fn sobre_o_trecho(v: [i64; 2], a: [i64; 2], b: [i64; 2]) -> bool {
+    if cruz_um(a, b, v) != 0 {
+        return false;
+    }
+    let (dx, dy) = (
+        i128::from(b[0]) - i128::from(a[0]),
+        i128::from(b[1]) - i128::from(a[1]),
+    );
+    let t = (i128::from(v[0]) - i128::from(a[0])) * dx + (i128::from(v[1]) - i128::from(a[1])) * dy;
+    0 <= t && t <= dx * dx + dy * dy
+}
+
+/// As partes do polígono `i` com os vértices das outras partes que caem **sobre** as suas arestas,
+/// inseridos na ordem da aresta: a junção fica com os mesmos vértices dos dois lados.
+fn com_vertices_das_outras(i: usize, poligonos: &[Vec<[i64; 2]>]) -> Vec<[i64; 2]> {
+    let p = &poligonos[i];
+    let n = p.len();
+    let mut saida = Vec::new();
+    for k in 0..n {
+        let (a, b) = (p[k], p[(k + 1) % n]);
+        saida.push(a);
+        let mut sobre: Vec<[i64; 2]> = poligonos
+            .iter()
+            .enumerate()
+            .filter(|(j, _)| *j != i)
+            .flat_map(|(_, q)| q.iter().copied())
+            .filter(|v| *v != a && *v != b && sobre_o_trecho(*v, a, b))
+            .collect();
+        // Na ordem de a para b (produto escalar com `b - a`).
+        let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
+        sobre.sort_by_key(|v| {
+            i128::from(v[0] - a[0]) * i128::from(dx) + i128::from(v[1] - a[1]) * i128::from(dy)
+        });
+        sobre.dedup();
+        saida.extend(sobre);
+    }
+    saida
+}
+
+/// Se `p` (µm) está dentro, estritamente, do polígono convexo anti-horário `q`.
+fn dentro_do_poligono(p: [f64; 2], q: &[[i64; 2]]) -> bool {
+    let n = q.len();
+    (0..n).all(|k| {
+        let (a, b) = (q[k], q[(k + 1) % n]);
+        let (ax, ay) = (a[0] as f64, a[1] as f64);
+        let (bx, by) = (b[0] as f64, b[1] as f64);
+        (bx - ax) * (p[1] - ay) - (by - ay) * (p[0] - ax) > 0.0
+    })
+}
+
+/// A borda da chapa em que fica o trecho `a`-`b` (µm), se fica: y = 0 (C1), y = l (C2), x = 0
+/// (L1) ou x = c (L2).
+fn borda_do_trecho(a: [i64; 2], b: [i64; 2], c: i64, l: i64) -> Option<modelo::usinagem::Borda> {
+    use modelo::usinagem::Borda;
+    if a[1] == b[1] {
+        if a[1] == 0 {
+            return Some(Borda::C1);
+        }
+        if a[1] == l {
+            return Some(Borda::C2);
+        }
+    }
+    if a[0] == b[0] {
+        if a[0] == 0 {
+            return Some(Borda::L1);
+        }
+        if a[0] == c {
+            return Some(Borda::L2);
+        }
+    }
+    None
+}
+
+/// As pontas de cada trecho do contorno onde o contorno vira: os vértices que não ficam no meio de
+/// um trecho reto (dois trechos colineares opostos). Ordenados.
+fn quinas_do_contorno(contorno: &[([i64; 2], [i64; 2], [f64; 2])]) -> Vec<[i64; 2]> {
+    let mut vizinhos: HashMap<[i64; 2], Vec<[i64; 2]>> = HashMap::new();
+    for (a, b, _) in contorno {
+        vizinhos.entry(*a).or_default().push(*b);
+        vizinhos.entry(*b).or_default().push(*a);
+    }
+    let mut quinas: Vec<[i64; 2]> = vizinhos
+        .into_iter()
+        .filter(|(p, v)| !(v.len() == 2 && cruz_um(*p, v[0], v[1]) == 0))
+        .map(|(p, _)| p)
+        .collect();
+    quinas.sort_unstable();
+    quinas
+}
+
+/// As partes retangulares como polígonos de quatro cantos, anti-horários (para comparar com
+/// [`modelo::Chapa::partes_poligonais`]).
+fn retangulos_como_poligonos(partes: &[[Medida; 4]]) -> Vec<Vec<modelo::Ponto2>> {
+    partes
+        .iter()
+        .map(|&[x0, x1, y0, y1]| {
+            vec![
+                modelo::Ponto2::novo(x0, y0),
+                modelo::Ponto2::novo(x1, y0),
+                modelo::Ponto2::novo(x1, y1),
+                modelo::Ponto2::novo(x0, y1),
+            ]
+        })
+        .collect()
+}
+
 fn arestas_de(triangulos: &[[u32; 3]], normais: &[V3]) -> Vec<[u32; 2]> {
     let limite = ANGULO_ARESTA_GRAUS.to_radians().cos();
     // aresta -> (quantas faces, normal da primeira, é quina?)
@@ -1035,24 +1302,82 @@ impl CenaVista {
             let com_recortes = !partes_medidas.is_empty() && partes_medidas != [inteira];
             let partes: Vec<[f64; 4]> = partes_medidas.iter().map(|p| p.map(|m| m.mm())).collect();
             let eixo_do_veio = EixoLocal::do_veio(chapa.veio);
-            let mut malha = if com_recortes {
-                MalhaMundo::caixa_de_partes_veio(&t, c, l, e, &partes, cor, eixo_do_veio)
+            // Com chanfro (canto diagonal), as partes poligonais: a chapa sai com a forma real, e a
+            // fita das faces laterais vem dos lados do contorno. Sem chanfro, o caminho de sempre.
+            let poligonos = if tem_recorte {
+                chapa.partes_poligonais()
             } else {
-                MalhaMundo::caixa_orientada_veio(&t, c, l, e, cor, eixo_do_veio)
-            }
-            .com_aparencia(aparencia);
-            for (borda, fita) in chapa.fitas.iter() {
-                let Some(fita) = fita.filter(|f| projeto.obter(*f).is_some()) else {
-                    continue;
-                };
-                let da_fita = aparencia_de(&mut cena, fita);
-                let faces = if com_recortes {
-                    MalhaMundo::triangulos_da_borda_nas_partes(&partes, c, l, borda)
-                } else {
-                    MalhaMundo::triangulos_da_borda(borda).to_vec()
-                };
-                for i in faces {
-                    malha.aparencias[i] = da_fita;
+                Vec::new()
+            };
+            let com_chanfro =
+                !poligonos.is_empty() && poligonos != retangulos_como_poligonos(&partes_medidas);
+            let (malha, lados_do_chanfro) = if com_chanfro {
+                let poligonos_um: Vec<Vec<[i64; 2]>> = poligonos
+                    .iter()
+                    .map(|p| {
+                        p.iter()
+                            .map(|q| [i64::from(q.x.um()), i64::from(q.y.um())])
+                            .collect()
+                    })
+                    .collect();
+                MalhaMundo::caixa_de_poligonos_veio(&t, c, l, e, &poligonos_um, cor, eixo_do_veio)
+            } else if com_recortes {
+                (
+                    MalhaMundo::caixa_de_partes_veio(&t, c, l, e, &partes, cor, eixo_do_veio),
+                    Vec::new(),
+                )
+            } else {
+                (
+                    MalhaMundo::caixa_orientada_veio(&t, c, l, e, cor, eixo_do_veio),
+                    Vec::new(),
+                )
+            };
+            let mut malha = malha.com_aparencia(aparencia);
+            if com_chanfro {
+                // Cada lado do contorno: a fita da borda da chapa, se está sobre uma borda; senão, a
+                // fita do recorte (a aresta de recorte com fita que contém o lado).
+                let arestas_do_recorte = chapa.arestas_de_recorte();
+                for lado in &lados_do_chanfro {
+                    let fita = match lado.borda {
+                        Some(borda) => chapa.fitas.obter(borda),
+                        None => arestas_do_recorte
+                            .iter()
+                            .filter(|(_, _, fita)| fita.is_some())
+                            .find(|(p, q, _)| {
+                                sobre_o_trecho(
+                                    lado.a,
+                                    [i64::from(p.x.um()), i64::from(p.y.um())],
+                                    [i64::from(q.x.um()), i64::from(q.y.um())],
+                                ) && sobre_o_trecho(
+                                    lado.b,
+                                    [i64::from(p.x.um()), i64::from(p.y.um())],
+                                    [i64::from(q.x.um()), i64::from(q.y.um())],
+                                )
+                            })
+                            .and_then(|(_, _, fita)| *fita),
+                    };
+                    let Some(fita) = fita.filter(|f| projeto.obter(*f).is_some()) else {
+                        continue;
+                    };
+                    let da_fita = aparencia_de(&mut cena, fita);
+                    for i in lado.triangulos {
+                        malha.aparencias[i] = da_fita;
+                    }
+                }
+            } else {
+                for (borda, fita) in chapa.fitas.iter() {
+                    let Some(fita) = fita.filter(|f| projeto.obter(*f).is_some()) else {
+                        continue;
+                    };
+                    let da_fita = aparencia_de(&mut cena, fita);
+                    let faces = if com_recortes {
+                        MalhaMundo::triangulos_da_borda_nas_partes(&partes, c, l, borda)
+                    } else {
+                        MalhaMundo::triangulos_da_borda(borda).to_vec()
+                    };
+                    for i in faces {
+                        malha.aparencias[i] = da_fita;
+                    }
                 }
             }
             let id_objeto = cena.adicionar(
@@ -3054,5 +3379,240 @@ f 9 11 10\nf 9 12 11\nf 13 14 15\nf 13 15 16\nf 9 10 14\nf 9 14 13\nf 12 15 11\n
     fn cor_de_nome_e_estavel() {
         assert_eq!(cor_de_nome("MDF Branco"), cor_de_nome("MDF Branco"));
         assert_eq!(cor_de_nome(""), COR_PADRAO_CHAPA);
+    }
+
+    /// Uma chapa `c × l` com os recortes dados (contorno em mm, e se o recorte leva fita). A fita
+    /// vai só nas arestas dos recortes; as bordas da chapa ficam sem fita, salvo se `bordas_com_fita`.
+    fn projeto_com_chanfros(
+        c: f64,
+        l: f64,
+        recortes: &[(Vec<(f64, f64)>, bool)],
+        bordas_com_fita: bool,
+    ) -> Projeto {
+        use modelo::{Fitas, Medida, OrigemUsinagem, Ponto2, Usinagem};
+        let (mut projeto, _) =
+            projeto_de_uma_chapa(Veio::Comprimento, "MDF", None, false, Some("Fita preta"));
+        let id_chapa = projeto
+            .chapas()
+            .iter()
+            .next()
+            .map(|(id, _)| id)
+            .expect("uma chapa");
+        let fita = projeto
+            .materiais()
+            .iter()
+            .find(|(_, m)| matches!(m.tipo, TipoMaterial::Fita { .. }))
+            .map(|(id, _)| id)
+            .expect("uma fita");
+        let mm = |v: f64| Medida::de_mm(v).expect("medida");
+        let usinagens: Vec<Usinagem> = recortes
+            .iter()
+            .map(|(contorno, com_fita)| Usinagem::Recorte {
+                contorno: contorno
+                    .iter()
+                    .map(|&(x, y)| Ponto2::novo(mm(x), mm(y)))
+                    .collect(),
+                origem: OrigemUsinagem::Receita,
+                fita: com_fita.then_some(fita),
+            })
+            .collect();
+        let fitas = if bordas_com_fita {
+            Fitas::todas(Some(fita))
+        } else {
+            Fitas::default()
+        };
+        projeto
+            .transacao("chanfros", move |tx| {
+                tx.alterar(id_chapa, move |ch| {
+                    ch.comprimento = mm(c);
+                    ch.largura = mm(l);
+                    ch.fitas = fitas;
+                    ch.usinagens = usinagens;
+                })
+            })
+            .expect("chanfros");
+        projeto
+    }
+
+    /// O contorno do trapézio da base de B: o triângulo de canto (0,0), (322,0), (322,322) tirado de
+    /// uma chapa de 322 × 900. A hipotenusa vai de (0,0) a (322,322).
+    fn trapezio() -> Projeto {
+        projeto_com_chanfros(
+            322.0,
+            900.0,
+            &[(vec![(0.0, 0.0), (322.0, 0.0), (322.0, 322.0)], true)],
+            false,
+        )
+    }
+
+    /// Dá a aparência de nome `nome` (o índice na tabela da cena).
+    fn aparencia_com_nome(cena: &CenaVista, nome: &str) -> IdAparencia {
+        (1..=cena.aparencias.len() as IdAparencia)
+            .find(|&i| cena.aparencia(i).is_some_and(|a| a.nome == nome))
+            .expect("aparência da fita")
+    }
+
+    /// Malha fechada: cada aresta de triângulo (pelos índices dos vértices) é de exatamente dois
+    /// triângulos. Uma face que falta, ou uma sobrando, quebra isso.
+    fn fechada(m: &MalhaMundo) -> bool {
+        let mut contagem: HashMap<(u32, u32), u32> = HashMap::new();
+        for t in &m.triangulos {
+            for k in 0..3 {
+                let (a, b) = (t[k], t[(k + 1) % 3]);
+                *contagem.entry((a.min(b), a.max(b))).or_insert(0) += 1;
+            }
+        }
+        contagem.values().all(|&n| n == 2)
+    }
+
+    /// Triângulos de face lateral (normal sem componente em z).
+    fn laterais(m: &MalhaMundo) -> Vec<usize> {
+        (0..m.triangulos.len())
+            .filter(|&i| m.normal_do_triangulo(i)[2].abs() < 1e-9)
+            .collect()
+    }
+
+    #[test]
+    fn trapezio_tem_doze_triangulos_e_so_faces_do_contorno() {
+        let cena = CenaVista::montar(&trapezio(), &CenasImportadas::new());
+        assert_eq!(cena.objetos.len(), 1);
+        let m = &cena.objetos[0].malha;
+        // Quatro lados de contorno (a hipotenusa e três bordas), 2 triângulos cada (8); a parte, em
+        // cima e embaixo, em leque de 2 triângulos cada (4). Doze, como um retângulo.
+        assert_eq!(m.triangulos.len(), 12);
+        assert_eq!(laterais(m).len(), 8);
+        assert!(fechada(m));
+        // Nenhuma face lateral passa por dentro do trapézio: cada uma está sobre o contorno, que é
+        // x = 0, x = 322, y = 900 ou a hipotenusa y = x.
+        let sobre_o_contorno = |p: V3| {
+            p[0].abs() < 1e-9
+                || (p[0] - 322.0).abs() < 1e-9
+                || (p[1] - 900.0).abs() < 1e-9
+                || (p[0] - p[1]).abs() < 1e-9
+        };
+        for i in laterais(m) {
+            let v = m.vertices_do_triangulo(i);
+            assert!(
+                v.iter().all(|p| sobre_o_contorno(*p)),
+                "lateral fora do contorno: {v:?}"
+            );
+        }
+        assert!(todo_vertice_usado(m));
+    }
+
+    #[test]
+    fn normal_da_face_inclinada_do_trapezio_e_um_sobre_raiz_de_dois() {
+        let cena = CenaVista::montar(&trapezio(), &CenasImportadas::new());
+        let m = &cena.objetos[0].malha;
+        let inclinadas: Vec<usize> = laterais(m)
+            .into_iter()
+            .filter(|&i| {
+                m.vertices_do_triangulo(i)
+                    .iter()
+                    .all(|p| (p[0] - p[1]).abs() < 1e-9)
+            })
+            .collect();
+        // A hipotenusa tem dois triângulos, e a normal aponta para fora da matéria: (1, −1)/√2.
+        assert_eq!(inclinadas.len(), 2);
+        let raiz = std::f64::consts::FRAC_1_SQRT_2;
+        for i in inclinadas {
+            let n = m.normal_do_triangulo(i);
+            assert!(
+                (n[0] - raiz).abs() < 1e-9 && (n[1] + raiz).abs() < 1e-9,
+                "{n:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn face_inclinada_do_trapezio_leva_a_aparencia_da_fita() {
+        let cena = CenaVista::montar(&trapezio(), &CenasImportadas::new());
+        let m = &cena.objetos[0].malha;
+        let fita = aparencia_com_nome(&cena, "Fita preta");
+        // A fita do recorte: só os dois triângulos da hipotenusa, e nenhuma outra face lateral.
+        let com_fita: Vec<usize> = laterais(m)
+            .into_iter()
+            .filter(|&i| m.aparencia_do_triangulo(i) == fita)
+            .collect();
+        assert_eq!(com_fita.len(), 2);
+        assert!(com_fita.iter().all(|&i| {
+            m.vertices_do_triangulo(i)
+                .iter()
+                .all(|p| (p[0] - p[1]).abs() < 1e-9)
+        }));
+    }
+
+    #[test]
+    fn prateleira_de_canto_com_chanfro_soma_as_areas_e_nao_tem_face_interna() {
+        // Retângulo de fora (canto de 100 × 150, sem fita) e chanfro de 200 × 200 no canto oposto:
+        // 240 000 − 15 000 − 20 000 = 205 000 mm² em duas partes, com a junção desencontrada.
+        let retangulo = vec![(0.0, 0.0), (100.0, 0.0), (100.0, 150.0), (0.0, 150.0)];
+        let chanfro = vec![(600.0, 0.0), (600.0, 200.0), (400.0, 0.0)];
+        let projeto =
+            projeto_com_chanfros(600.0, 400.0, &[(retangulo, false), (chanfro, true)], false);
+        let cena = CenaVista::montar(&projeto, &CenasImportadas::new());
+        let m = &cena.objetos[0].malha;
+        // Área da face de cima (normal +z): a área da peça.
+        let area: f64 = (0..m.triangulos.len())
+            .filter(|&i| m.normal_do_triangulo(i)[2] > 0.5)
+            .map(|i| {
+                let v = m.vertices_do_triangulo(i);
+                let (u, w) = (
+                    [v[1][0] - v[0][0], v[1][1] - v[0][1]],
+                    [v[2][0] - v[0][0], v[2][1] - v[0][1]],
+                );
+                (u[0] * w[1] - u[1] * w[0]).abs() / 2.0
+            })
+            .sum();
+        assert!((area - 205_000.0).abs() < 1e-3, "área {area}");
+        // Nenhuma face lateral com o centro dentro de uma parte (uma face interna cairia ali).
+        let partes = projeto
+            .chapas()
+            .iter()
+            .next()
+            .map(|(_, ch)| ch.partes_poligonais())
+            .expect("chapa");
+        for i in laterais(m) {
+            let v = m.vertices_do_triangulo(i);
+            let centro = [0, 1].map(|k| (v[0][k] + v[1][k] + v[2][k]) / 3.0);
+            for parte in &partes {
+                let q: Vec<[f64; 2]> = parte.iter().map(|p| [p.x.mm(), p.y.mm()]).collect();
+                let dentro = (0..q.len()).all(|k| {
+                    let (a, b) = (q[k], q[(k + 1) % q.len()]);
+                    (b[0] - a[0]) * (centro[1] - a[1]) - (b[1] - a[1]) * (centro[0] - a[0]) > 1e-6
+                });
+                assert!(!dentro, "face lateral dentro da parte: {v:?}");
+            }
+        }
+        assert!(todo_vertice_usado(m));
+        // A junção desencontrada (a parte de cima termina em x = 550 e a de baixo vai até 600): o
+        // trecho de 550 a 600 de y = 150 é contorno, e a malha fecha sem falta nem sobra de face.
+        assert!(fechada(m));
+    }
+
+    #[test]
+    fn borda_com_fita_so_no_trecho_que_sobra_do_contorno() {
+        // Todas as bordas com fita e o chanfro com fita: o lado C1 (y = 0) foi tomado pelo triângulo,
+        // então sobram as bordas L1, C2 e L2 e a hipotenusa. Quatro lados, cada um com fita.
+        let projeto = projeto_com_chanfros(
+            322.0,
+            900.0,
+            &[(vec![(0.0, 0.0), (322.0, 0.0), (322.0, 322.0)], true)],
+            true,
+        );
+        let cena = CenaVista::montar(&projeto, &CenasImportadas::new());
+        let m = &cena.objetos[0].malha;
+        let fita = aparencia_com_nome(&cena, "Fita preta");
+        let com_fita: Vec<usize> = laterais(m)
+            .into_iter()
+            .filter(|&i| m.aparencia_do_triangulo(i) == fita)
+            .collect();
+        assert_eq!(com_fita.len(), 8, "{com_fita:?}");
+        // Nenhuma face com fita fica em y = 0 (a borda C1 foi tomada).
+        assert!(
+            com_fita
+                .iter()
+                .all(|&i| { m.vertices_do_triangulo(i).iter().any(|p| p[1].abs() > 1e-9) })
+        );
     }
 }

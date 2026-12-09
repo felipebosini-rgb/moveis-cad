@@ -382,13 +382,16 @@ fn retangulo_tracejado(
     }
 }
 
-/// O que a inserção desenha: o vão sob o mouse (contorno fino), o vão fixado (tracejado), os
-/// escolhidos (contorno grosso) e a peça-fantasma, nessa ordem (a última fica por cima). `u` são
-/// os mm por pixel da visão.
+/// O que a inserção desenha: o vão escolhido pelo clique (contorno grosso, sem preenchimento), o
+/// vão sob o mouse (contorno fino), o vão fixado (tracejado), os escolhidos (contorno grosso) e a
+/// peça-fantasma, nessa ordem (a última fica por cima). `u` são os mm por pixel da visão.
 fn realce_da_insercao(insercao: &RealceDeInsercao, k: f64, u: f64) -> Camada2D {
     let mut c = Camada2D::nova();
     let fino = largura_em_pixels(ESPESSURA_DO_REALCE / 2, k);
     let grosso = largura_em_pixels(ESPESSURA_DO_REALCE, k) + (2.0 * k) as f32;
+    if let Some(r) = insercao.vao_escolhido {
+        retangulo_realcado(&mut c, r, COR_DO_VAO, 0, grosso);
+    }
     if let Some(r) = insercao.sob_o_mouse {
         retangulo_realcado(&mut c, r, COR_DO_VAO, ALFA_DO_VAO, fino);
     }

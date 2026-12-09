@@ -695,6 +695,9 @@ pub struct RealceDeInsercao {
     /// desenho o contorna tracejado, para a pessoa ver onde o Enter vai agir.
     pub alvo_fixado: Option<Retangulo>,
     pub fantasma: Option<Fantasma>,
+    /// O vão escolhido pelo último clique na elevação (o do botão do cabideiro): contorno sem
+    /// preenchimento. Vale com Selecionar também.
+    pub vao_escolhido: Option<Retangulo>,
 }
 
 impl RealceDeInsercao {
@@ -704,6 +707,7 @@ impl RealceDeInsercao {
             && self.escolhidos.is_empty()
             && self.alvo_fixado.is_none()
             && self.fantasma.is_none()
+            && self.vao_escolhido.is_none()
     }
 }
 

@@ -137,7 +137,8 @@ pub fn tipo_do_objeto(objeto: &ObjetoVista) -> TipoIa {
     match &objeto.papel {
         Some(p) => p.tipo,
         None => match objeto.referencia {
-            ReferenciaObjeto::Chapa { .. } => TipoIa::Chapa,
+            // A ferragem de móvel (o tubo do cabideiro) é peça do móvel, travada como a chapa.
+            ReferenciaObjeto::Chapa { .. } | ReferenciaObjeto::Ferragem { .. } => TipoIa::Chapa,
             ReferenciaObjeto::Decoracao { .. } => TipoIa::Decoracao,
         },
     }
@@ -162,7 +163,10 @@ pub enum ChaveDoGrupo {
 pub fn chave_do_grupo(objeto: &ObjetoVista) -> ChaveDoGrupo {
     match (&objeto.papel, &objeto.referencia) {
         (Some(PapelIa { grupo, .. }), _) => ChaveDoGrupo::Rotulo(grupo.clone()),
-        (None, ReferenciaObjeto::Chapa { movel, .. }) => ChaveDoGrupo::Movel(*movel),
+        (
+            None,
+            ReferenciaObjeto::Chapa { movel, .. } | ReferenciaObjeto::Ferragem { movel, .. },
+        ) => ChaveDoGrupo::Movel(*movel),
         (None, ReferenciaObjeto::Decoracao { .. }) => ChaveDoGrupo::Objeto(objeto.id),
     }
 }

@@ -96,7 +96,7 @@ pub(super) fn conferir(conf: &Conferencia<'_>, vista: &Vista<'_>, saida: &mut Sa
         saida,
         Codigo::CabideiroSemApoio,
         vista.id,
-        "Divida o vão com uma divisória ou aceite o aviso.",
+        "Tire o cabideiro, divida o vão e ponha um em cada parte; ou aceite o aviso.",
     );
     sem_espaco.emitir(
         saida,

@@ -155,6 +155,51 @@ impl Sessao {
         )
     }
 
+    /// O estado do botão Cabideiro da barra da elevação, para o vão selecionado: o alvo da edição
+    /// ou, sem alvo, o vão escolhido pelo último clique na elevação. `None` sem vão; senão
+    /// `(tem, pode)`, em que `tem` diz que o vão já tem cabideiro (o botão tira) e `pode` que o
+    /// botão está habilitado (põe, ou tira).
+    pub fn botao_do_cabideiro_na_elevacao(&self) -> Option<(bool, bool)> {
+        let edicao = self.edicao_do_movel()?;
+        let no = edicao.alvo().or(edicao.vao_escolhido())?;
+        let movel = self.movel_da_edicao()?;
+        let r = self.projeto.obter(movel)?.receita.as_ref()?;
+        let tem = item_do_cabideiro(r, no).is_some();
+        Some((tem, tem || self.pode_por_cabideiro(no)))
+    }
+
+    /// Põe ou tira o cabideiro do vão selecionado na elevação (o alvo da edição ou, sem alvo, o
+    /// vão escolhido pelo último clique). A mesma ação do painel do vão
+    /// ([`alternar_cabideiro`](Self::alternar_cabideiro)). Depois da ação o vão continua escolhido
+    /// (e o alvo, se havia), para pôr ou tirar de novo sem passar o mouse. Sem vão, a frase vai
+    /// para a mensagem e nada muda.
+    pub fn alternar_cabideiro_na_elevacao(&mut self) -> Result<ResultadoDaEdicao, ErroEdicao> {
+        self.sincronizar_edicao_do_movel();
+        let escolhido = self.edicao_do_movel().and_then(|e| {
+            Some((
+                e.alvo().or(e.vao_escolhido())?,
+                e.alvo_fixado(),
+                e.vao_escolhido(),
+            ))
+        });
+        let Some((no, alvo_fixado, vao_escolhido)) = escolhido else {
+            let erro =
+                ErroEdicao::SemAlvo("escolha o vão na elevação para pôr ou tirar o cabideiro");
+            self.mensagem = erro.to_string();
+            return Err(erro);
+        };
+        let resultado = self.alternar_cabideiro(no)?;
+        // A ação mudou o projeto, e a sincronização já esqueceu o que a elevação guardava: o
+        // alvo e o vão escolhido voltam, se o vão ainda existe.
+        if let Some(vaos) = self.vaos_da_elevacao()
+            && let Some(edicao) = self.edicao_movel.as_mut()
+        {
+            edicao.refixar_o_alvo(alvo_fixado, &vaos);
+            edicao.refixar_o_vao_escolhido(vao_escolhido, &vaos);
+        }
+        Ok(resultado)
+    }
+
     /// Muda um campo (tubo, suporte ou distância do topo) do cabideiro do vão `no`. Um passo de
     /// desfazer; recusa (nada muda) se o vão não tem cabideiro ou o motor ganharia pendência nova.
     pub fn aplicar_campo_do_cabideiro(

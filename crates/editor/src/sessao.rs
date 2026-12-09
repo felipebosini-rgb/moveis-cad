@@ -695,7 +695,12 @@ impl Sessao {
     /// A cena do projeto **inteiro**, mesmo com a edição do móvel aberta (nunca isolada).
     pub fn cena_da_obra(&mut self) -> Arc<CenaVista> {
         if self.cena_completa.is_none() {
-            self.cena_completa = Some(Arc::new(CenaVista::montar(&self.projeto, &self.importadas)));
+            let mut cena = CenaVista::montar(&self.projeto, &self.importadas);
+            cena.acrescentar_ferragens(
+                &self.projeto,
+                &crate::edicao_movel::ferragens_para_cena(&self.projeto),
+            );
+            self.cena_completa = Some(Arc::new(cena));
         }
         Arc::clone(self.cena_completa.as_ref().expect("cena montada acima"))
     }
@@ -1126,7 +1131,11 @@ impl Sessao {
         let Some(frontal) = self.frontal_de_edicao() else {
             return;
         };
+        // O vão livre sob o clique fica guardado para o botão do cabideiro; a seleção das chapas
+        // segue como está.
+        let vao = self.vao_livre_sob(ponto, tolerancia);
         if let Some(edicao) = self.edicao_movel.as_mut() {
+            edicao.escolher_vao(vao);
             edicao.clicar(
                 &frontal,
                 ponto,
@@ -1217,8 +1226,14 @@ impl Sessao {
         for item in self.selecao.itens() {
             match item {
                 Item::Movel(m) => {
+                    // As chapas e as ferragens (o tubo do cabideiro) do móvel levam o contorno.
                     ids.extend(cena.objetos.iter().filter_map(|o| match o.referencia {
-                        ReferenciaObjeto::Chapa { movel, .. } if movel == m => Some(o.id),
+                        ReferenciaObjeto::Chapa { movel, .. }
+                        | ReferenciaObjeto::Ferragem { movel, .. }
+                            if movel == m =>
+                        {
+                            Some(o.id)
+                        }
                         _ => None,
                     }))
                 }
@@ -1264,7 +1279,11 @@ impl Sessao {
             // Os vértices e triângulos reais da malha (não a caixa envolvente do mundo).
             let parte = ParteProjetada::de_malha(&o.malha, &vp, l, a);
             match (o.referencia, self.selecao.contexto()) {
-                (ReferenciaObjeto::Chapa { movel, .. }, Contexto::Raiz) => {
+                (
+                    ReferenciaObjeto::Chapa { movel, .. }
+                    | ReferenciaObjeto::Ferragem { movel, .. },
+                    Contexto::Raiz,
+                ) => {
                     moveis.entry(movel).or_default().extend(parte);
                 }
                 (ReferenciaObjeto::Chapa { chapa, movel }, Contexto::Movel(atual)) => {
@@ -1281,7 +1300,10 @@ impl Sessao {
                         partes: parte.into_iter().collect(),
                     });
                 }
-                (ReferenciaObjeto::Decoracao { .. }, Contexto::Movel(_)) => {}
+                (
+                    ReferenciaObjeto::Decoracao { .. } | ReferenciaObjeto::Ferragem { .. },
+                    Contexto::Movel(_),
+                ) => {}
             }
         }
         candidatos.extend(moveis.into_iter().map(|(m, partes)| Candidato {

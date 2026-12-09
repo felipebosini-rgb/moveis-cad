@@ -76,6 +76,25 @@ pub enum ReferenciaObjeto {
     Chapa { chapa: Id<Chapa>, movel: Id<Movel> },
     /// Uma decoração importada (todos os nós da cena importada são um objeto só).
     Decoracao { malha: Id<ObjetoMalha> },
+    /// Uma ferragem de um móvel desenhada como peça simples (o tubo do cabideiro do vão `no`).
+    /// Não é chapa: nenhuma lista de peças, plano, etiqueta, DXF ou orçamento sai daqui.
+    Ferragem { movel: Id<Movel>, no: u32 },
+}
+
+/// Uma ferragem de móvel para a cena (ver [`CenaVista::acrescentar_ferragens`]): uma caixa
+/// orientada como as chapas. `local` leva a caixa (o canto mínimo na origem, eixos X, Y e Z) ao
+/// sistema do **móvel**: a transformação do trecho (o trecho em L ou U sai reto e é girado até o
+/// lugar dele) composta com a translação do canto. O móvel leva o sistema do móvel ao mundo
+/// (`movel.posicao`), como faz com as chapas. Em móvel de um trecho só, `local` é só a translação.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FerragemNaCena {
+    pub movel: Id<Movel>,
+    /// O nó do vão da ferragem (com o móvel, identifica o objeto).
+    pub no: u32,
+    /// Da caixa ao sistema do móvel.
+    pub local: Transformacao,
+    /// Comprimento (X), largura (Y) e altura (Z) da caixa, em mm.
+    pub tamanho: V3,
 }
 
 /// O que um objeto é, para os passes da IA ([`crate::exportacao`]): decide, com as regras de
@@ -1194,9 +1213,62 @@ impl CenaVista {
     /// - As medidas dos grupos ([`dimensoes_dos_grupos`](Self::dimensoes_dos_grupos)) ficam só com
     ///   as dos grupos que sobraram.
     pub fn so_do_movel(&self, movel: Id<Movel>) -> Self {
-        self.filtrada(
-            |o| matches!(o.referencia, ReferenciaObjeto::Chapa { movel: m, .. } if m == movel),
-        )
+        self.filtrada(|o| {
+            matches!(
+                o.referencia,
+                ReferenciaObjeto::Chapa { movel: m, .. } | ReferenciaObjeto::Ferragem { movel: m, .. }
+                    if m == movel
+            )
+        })
+    }
+
+    /// Acrescenta as ferragens de móveis (ver [`FerragemNaCena`]) como caixas metálicas simples,
+    /// levadas ao mundo pela posição do móvel. Cada uma é um objeto próprio
+    /// ([`ReferenciaObjeto::Ferragem`]), no grupo das chapas do móvel e como peça de móvel para
+    /// os passes da IA. Ferragem de móvel que não está no projeto é ignorada.
+    pub fn acrescentar_ferragens(&mut self, projeto: &Projeto, ferragens: &[FerragemNaCena]) {
+        const COR: [u8; 3] = [200, 200, 205];
+        if ferragens.is_empty() {
+            return;
+        }
+        let aparencia = self.adicionar_aparencia(Aparencia::opaca("Metal", COR, 0.35, 1.0));
+        for f in ferragens {
+            let Some(movel) = projeto.obter(f.movel) else {
+                continue;
+            };
+            let (c, l, e) = (f.tamanho[0], f.tamanho[1], f.tamanho[2]);
+            // Como as chapas: a caixa vai ao móvel (`f.local`) e o móvel ao mundo.
+            let t = movel.posicao.compor(&f.local);
+            let malha = MalhaMundo::caixa_orientada(&t, c, l, e, [COR[0], COR[1], COR[2], 255])
+                .com_aparencia(aparencia);
+            // O grupo é o das chapas do móvel (o rótulo já é único na cena); sem chapa, o nome.
+            let grupo = self
+                .objetos
+                .iter()
+                .find_map(|o| match (o.referencia, &o.papel) {
+                    (ReferenciaObjeto::Chapa { movel: m, .. }, Some(p)) if m == f.movel => {
+                        Some(p.grupo.clone())
+                    }
+                    _ => None,
+                })
+                .unwrap_or_else(|| movel.nome.clone());
+            let id = self.adicionar(
+                ReferenciaObjeto::Ferragem {
+                    movel: f.movel,
+                    no: f.no,
+                },
+                "Tubo do cabideiro".to_string(),
+                malha,
+            );
+            self.definir_papel(
+                id,
+                PapelIa {
+                    grupo,
+                    tipo: TipoIa::Chapa,
+                },
+            );
+            self.definir_dimensoes(id, [c, l, e]);
+        }
     }
 
     /// A cena só com os objetos para os quais `manter` diz sim, com os ids **renumerados** (o

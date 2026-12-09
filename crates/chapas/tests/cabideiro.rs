@@ -282,6 +282,16 @@ fn vao_largo_gera_aviso_ch028() {
     );
     assert_eq!(avisos(&r, Codigo::CabideiroSemApoio).len(), 1);
     assert!(avisos(&r, Codigo::CabideiroSemEspaco).is_empty());
+    // A ação do aviso é a que a divisão aceita: a divisão recusa vão com cabideiro, então o aviso
+    // manda tirar o cabideiro antes de dividir (e pôr um em cada parte).
+    let a = &avisos(&r, Codigo::CabideiroSemApoio)[0];
+    assert!(
+        a.mensagem.ends_with(
+            "Tire o cabideiro, divida o vão e ponha um em cada parte; ou aceite o aviso."
+        ),
+        "{}",
+        a.mensagem
+    );
 }
 
 #[test]

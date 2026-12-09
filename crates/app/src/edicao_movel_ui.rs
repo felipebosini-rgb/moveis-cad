@@ -53,11 +53,16 @@ pub struct Rotulos {
     pub correr_abertas: bool,
     /// As portas de correr estão ocultas na vista 3D?
     pub correr_ocultas: bool,
+    /// O vão selecionado já tem cabideiro (o botão tira)?
+    pub cabideiro_tem: bool,
+    /// O botão do cabideiro está habilitado (põe ou tira no vão selecionado)?
+    pub cabideiro_pode: bool,
 }
 
 /// Os rótulos da barra da elevação, ou `None` sem edição aberta.
 pub fn rotulos(sessao: &Sessao) -> Option<Rotulos> {
     let edicao = sessao.edicao_do_movel()?;
+    let cabideiro = sessao.botao_do_cabideiro_na_elevacao();
     Some(Rotulos {
         trechos: edicao.trechos(sessao.projeto()),
         trecho: edicao.trecho(),
@@ -65,6 +70,8 @@ pub fn rotulos(sessao: &Sessao) -> Option<Rotulos> {
         tem_correr: editor::portas_na_vista::tem_portas_de_correr(sessao.projeto(), edicao.movel()),
         correr_abertas: edicao.portas_de_correr_abertas(),
         correr_ocultas: edicao.portas_de_correr_ocultas(),
+        cabideiro_tem: cabideiro.is_some_and(|(tem, _)| tem),
+        cabideiro_pode: cabideiro.is_some_and(|(_, pode)| pode),
     })
 }
 
@@ -92,6 +99,15 @@ pub fn texto_do_botao_de_ocultar_correr(ocultas: bool) -> &'static str {
         "Mostrar portas"
     } else {
         "Ocultar portas"
+    }
+}
+
+/// O texto do botão que põe e tira o cabideiro do vão selecionado.
+pub fn texto_do_botao_de_cabideiro(tem: bool) -> &'static str {
+    if tem {
+        "Tirar cabideiro"
+    } else {
+        "Pôr cabideiro"
     }
 }
 
@@ -163,6 +179,8 @@ pub fn espelhar(app: &crate::Janela, sessao: &mut Sessao, estado: &mut EstadoDaE
         app.set_elevacao_texto_ocultar_correr(
             texto_do_botao_de_ocultar_correr(r.correr_ocultas).into(),
         );
+        app.set_elevacao_texto_cabideiro(texto_do_botao_de_cabideiro(r.cabideiro_tem).into());
+        app.set_elevacao_pode_cabideiro(r.cabideiro_pode);
     }
     estado.espelhados = r;
 }
@@ -613,6 +631,12 @@ mod testes {
         assert_eq!(texto_do_botao_de_abrir_correr(true), "Fechar portas");
         assert_eq!(texto_do_botao_de_ocultar_correr(false), "Ocultar portas");
         assert_eq!(texto_do_botao_de_ocultar_correr(true), "Mostrar portas");
+    }
+
+    #[test]
+    fn o_texto_do_botao_de_cabideiro_poe_ou_tira() {
+        assert_eq!(texto_do_botao_de_cabideiro(false), "Pôr cabideiro");
+        assert_eq!(texto_do_botao_de_cabideiro(true), "Tirar cabideiro");
     }
 
     #[test]

@@ -2951,6 +2951,15 @@ pub(crate) mod testes {
         let regua_antes = regua_do_canto(&s);
         let campo_antes = campo_da_regua(&p);
         assert!(campo_antes.is_some(), "no cego, o campo da régua");
+        let tem_coluna = p
+            .secoes
+            .iter()
+            .find(|s| s.titulo == "CANTO")
+            .unwrap()
+            .linhas
+            .iter()
+            .any(|l| l.titulo == "Coluna");
+        assert!(!tem_coluna, "no cego não há linha Coluna");
         // De volta ao aberto, pelo botão "Aberto" (que antes vinha apagado). No aberto a linha é
         // "Coluna" (sem "Régua"), com o detalhe de 0 a 300; no cego é "Régua".
         let b = botao_do_canto(&p, "Aberto").clone();

@@ -1944,7 +1944,7 @@ fn roupeiro_em_l_virado_a_esquerda_com_coluna_tem_as_medidas_do_caso_5() {
 #[test]
 fn roupeiro_em_u_de_fabrica_com_coluna_nos_dois_cantos_tem_as_medidas_do_caso_6() {
     use modelo::LadoPorta::{Direita, Esquerda};
-    let (s, m, _c) = u_inserido();
+    let (mut s, m, _c) = u_inserido();
     assert_xy(
         faixas_unica(&s, m, 0, modelo::Papel::Regua),
         (600.0, 618.0),
@@ -1986,6 +1986,8 @@ fn roupeiro_em_u_de_fabrica_com_coluna_nos_dois_cantos_tem_as_medidas_do_caso_6(
     assert_eq!(lado_do_vao_de_canto(&r, 2), Esquerda, "canto de C");
     assert_eq!(lados_do_meio(&r, 2), vec![Direita], "meio de C");
     assert!(achados_de(&s, m).is_empty(), "{:?}", achados_de(&s, m));
+    let pendencias = pendencias_do_motor(&mut s, m);
+    assert!(pendencias.is_empty(), "{pendencias:?}");
 }
 
 #[test]

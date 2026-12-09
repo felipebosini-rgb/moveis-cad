@@ -143,7 +143,7 @@ impl Montagem<'_> {
         self.frente_com(cobre, LadoPorta::Esquerda)
     }
 
-    /// A regra nova das dobradiças do canto aberto (F2c-1, seção 4.1): só vale com a régua de
+    /// A regra nova das dobradiças do canto aberto (espec. da coluna, 4.1): só vale com a régua de
     /// canto que cabe a porta (régua ≥ espessura da frente + 5 mm, para a porta do canto abrir
     /// sem bater na de P) e com reforço de canto no padrão (a peça que recebe a dobradiça).
     fn dobradica_do_canto(&self) -> bool {
@@ -310,7 +310,7 @@ impl Montagem<'_> {
     }
 }
 
-/// O lado da dobradiça da porta `j` de um trecho que para num canto aberto (F2c-1, seção 4.1), com
+/// O lado da dobradiça da porta `j` de um trecho que para num canto aberto (espec. da coluna, 4.1), com
 /// `j` contado a partir do canto (0 = a do vão de canto) e `k` portas no trecho. As de `j` par
 /// ficam do lado do canto e as de `j` ímpar do lado oposto; se `k` é ímpar, a última (`j = k − 1`)
 /// fica do lado oposto (a dobradiça na lateral da ponta). `Direita` tem o canto à esquerda da

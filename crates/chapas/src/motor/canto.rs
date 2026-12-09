@@ -26,7 +26,7 @@
 //!
 //! **Coluna de canto (F2c, motor 8).** No canto aberto a régua vale como no cego: a folga
 //! `regua` entre a frente de P e a ponta de S, com a mesma peça [`Papel::Regua`] (a coluna). Ela
-//! ocupa a folga ao lado do reforço de canto; ver a especificação do F2c-1 (coluna de canto),
+//! ocupa a folga ao lado do reforço de canto; ver a especificação da coluna de canto,
 //! seção 3.1.
 
 use std::collections::BTreeMap;

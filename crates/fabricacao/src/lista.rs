@@ -60,7 +60,8 @@
 use std::collections::HashMap;
 
 use modelo::{
-    Ambiente, Id, Material, Medida, Movel, OrigemUsinagem, Projeto, TipoMaterial, Usinagem, Veio,
+    Ambiente, Id, LadoDoArremate, Material, Medida, Movel, OrigemUsinagem, Papel, Projeto,
+    SOBRA_PADRAO_DO_ARREMATE, TipoMaterial, Usinagem, Veio,
 };
 
 use crate::peca::{FerragemAgregada, FitaDaBorda, PecaFabricacao};
@@ -381,7 +382,38 @@ fn celula_de_peca(
             Veio::Indiferente => estilo.textos.veio_indiferente.clone(),
         },
         CampoColuna::Movel => p.nome_movel.clone(),
-        CampoColuna::Observacao => String::new(),
+        CampoColuna::Observacao => observacao_da_peca(projeto, p, estilo),
+    }
+}
+
+/// A observação da peça da frente de um arremate: a sobra para recorte em obra (N da receita do
+/// móvel, no formato da lista) e que a borda do lado da parede/teto vai sem fita. A peça é a de
+/// `Papel::Fechamento` no índice par (`lado * 2`); o retorno (índice ímpar) não leva observação.
+/// Sem a receita a seu alcance, a frase sai sem o número.
+fn observacao_da_peca(projeto: &Projeto, p: &PecaFabricacao, estilo: &Estilo<'_>) -> String {
+    let Some(chave) = p.chave.as_ref() else {
+        return String::new();
+    };
+    if chave.papel != Papel::Fechamento || chave.indice % 2 != 0 {
+        return String::new();
+    }
+    let Some(lado) = LadoDoArremate::de_indice(usize::from(chave.indice / 2)) else {
+        return String::new();
+    };
+    let sobra = projeto
+        .moveis()
+        .obter(p.movel)
+        .and_then(|m| m.receita.as_ref())
+        .and_then(|r| r.trecho(usize::from(chave.trecho)))
+        .and_then(|t| t.acabamentos.arremate_do_lado(lado))
+        .map(|a| a.sobra.unwrap_or(SOBRA_PADRAO_DO_ARREMATE));
+    let frase = "a borda do lado da parede/teto vai sem fita";
+    match sobra {
+        Some(s) => format!(
+            "inclui {} mm de sobra para recorte em obra; {frase}",
+            formatar_medida(s, estilo.formato)
+        ),
+        None => format!("inclui sobra para recorte em obra; {frase}"),
     }
 }
 

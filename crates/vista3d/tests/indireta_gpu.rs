@@ -3442,3 +3442,105 @@ fn a_gpu_decodifica_a_normal_geometrica_que_aponta_para_baixo() {
         "a luz do piso é {media}, esperado {esperado}"
     );
 }
+
+#[test]
+fn a_origem_do_rebatimento_da_gpu_sai_pela_geometrica_e_nao_escorre_pela_de_sombreamento() {
+    // W5 da revisão do PR 67 (o WGSL com a origem `s.p + s.n * vies` e o lado ainda pela
+    // geométrica): o equivalente do teste da CPU. Todos os pixels caem no mesmo ponto (a escala x/y
+    // do recorte é 10⁻³ mm), o relevo é quase rasante (`n · ng = 0,005`) e há uma parede fina a meio
+    // viés do ponto, do lado para onde o relevo aponta: o lóbulo vai quase todo para a parede e o
+    // ponto vê ~0; com a origem escorregada pela normal de sombreamento (viés de 4 mm, já depois da
+    // parede) veria ~metade do teto emissivo.
+    let (_g, aberto, caminho) = precisa_de_compute!();
+    let fontes = FontesDeLuz {
+        ceu: vista3d::realista::indireta::TabelaDoCeu::uniforme([0.0; 3]),
+        ..FontesDeLuz::apagada()
+    };
+    let limites = LimitesDeEnvio::do_dispositivo(&aberto.dispositivo);
+    let f = FontesNaGpu::enviar(&aberto.dispositivo, &fontes).expect("fontes");
+    let sem_parede = montar(&piso_e_teto_emissivo(1000.0), None, &opcoes_bvh()).expect("monta");
+    let vies = f64::from(sem_parede.vies_mm);
+    assert!(vies > 1.0, "o viés desta cena é de milímetros: {vies}");
+    let mut com = piso_e_teto_emissivo(1000.0);
+    let parede = com.adicionar_aparencia(vista3d::Aparencia::opaca("parede", [255; 3], 1.0, 0.0));
+    let l = 1.0e5;
+    let x = vies / 2.0;
+    com.adicionar(
+        vista3d::ReferenciaObjeto::Decoracao {
+            malha: modelo::Id::novo(),
+        },
+        "parede".into(),
+        vista3d::MalhaMundo::de_sopa_com_aparencia([
+            ([[x, -l, 0.0], [x, l, 0.0], [x, l, l]], [255; 4], parede),
+            ([[x, -l, 0.0], [x, l, l], [x, -l, l]], [255; 4], parede),
+        ]),
+    );
+    let com_parede = montar(&com, None, &opcoes_bvh()).expect("monta");
+    assert_eq!(com_parede.vies_mm, sem_parede.vies_mm);
+    #[rustfmt::skip]
+    let recorte_para_o_mundo = [
+        1.0e-3, 0.0, 0.0, 0.0,
+        0.0, 1.0e-3, 0.0, 0.0,
+        0.0, 0.0, 1000.0, 0.0,
+        0.0, 0.0, 0.0, 1.0,
+    ];
+    let relevo = [1.0f32, 0.0, 0.005];
+    let para_o_olho = {
+        let c = (0.9f64 * 0.9 + 0.3 * 0.3).sqrt();
+        [0.9 / c, 0.0, 0.3 / c]
+    };
+    let esperado = 0.8 * 1000.0 * fracao_do_lobulo_acima_do_horizonte(relevo);
+    let luz = |bvh: &BvhPlana| -> f64 {
+        let na_gpu = BvhNaGpu::enviar(&aberto.dispositivo, bvh, limites).expect("cabe");
+        let (prof, normal, base, geo) =
+            gbuffer_sintetico(aberto, 0.0, relevo, Some([0.0, 0.0, 1.0]));
+        let gb = vista3d::realista::indireta::gpu::GBufferGpu {
+            profundidade: &prof,
+            normal_rugosidade: &normal,
+            base_metalico: &base,
+            normal_geometrica: geo.as_ref(),
+            recorte_para_o_mundo,
+            origem_da_vista: [0.0; 3],
+            olho: [0.0; 3],
+            perspectiva: false,
+            para_o_olho,
+            largura: L,
+            altura: A,
+            fator: 1,
+        };
+        let mut acc = AcumuladorGpu::novo(&aberto.dispositivo, L, A, limites).expect("cabe");
+        let cfg = ConfigGpu {
+            largura: L,
+            altura: A,
+            opcoes: OpcoesCaminho {
+                rebatimentos: 1,
+                roleta_a_partir_de: 99,
+                so_difuso: true,
+                ..OpcoesCaminho::default()
+            },
+            demodular: false,
+        };
+        caminho
+            .acumular(&na_gpu, &f, &mut acc, &cfg, &Primario::GBuffer(&gb), 128)
+            .expect("acumula");
+        let lido = acc.ler(&aberto.dispositivo, &aberto.fila).expect("lê");
+        assert_eq!(lido.invalidas, 0);
+        lido.media_indireta()
+            .chunks(3)
+            .map(|p| f64::from(p[1]))
+            .sum::<f64>()
+            / f64::from(L * A)
+    };
+    let (livre, tapada) = (luz(&sem_parede), luz(&com_parede));
+    eprintln!(
+        "rasante na GPU: sem parede {livre:.1} (esperado {esperado:.1}), com parede {tapada:.1}"
+    );
+    assert!(
+        (livre / esperado - 1.0).abs() < 0.04,
+        "sem a parede a luz é {livre}, esperado {esperado}"
+    );
+    assert!(
+        tapada < 0.03 * livre,
+        "a parede a meio viés tapa o lóbulo: {tapada} contra {livre} sem ela (a origem escorregou?)"
+    );
+}

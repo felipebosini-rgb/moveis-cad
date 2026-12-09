@@ -2187,6 +2187,74 @@ fn medir_o_teto_de_brilho() {
     }
 }
 
+/// Uma parede vertical fina (o plano `x = x`, de `y` em ±10⁵ e `z` de 0 a 10⁵: dois triângulos).
+fn parede_fina_em_x(x: f64, aparencia: vista3d::IdAparencia) -> MalhaMundo {
+    let l = 1.0e5;
+    MalhaMundo::de_sopa_com_aparencia([
+        ([[x, -l, 0.0], [x, l, 0.0], [x, l, l]], [255; 4], aparencia),
+        ([[x, -l, 0.0], [x, l, l], [x, -l, l]], [255; 4], aparencia),
+    ])
+}
+
+#[test]
+fn a_origem_do_rebatimento_sai_pela_normal_geometrica_e_nao_escorre_pela_de_sombreamento() {
+    // Revisão do PR 67, W5/C1 (a origem do rebatimento por `p + n_sombreamento · viés`, com o lado
+    // ainda decidido pela geométrica). Em ângulo rasante a normal de sombreamento (o relevo) fica
+    // quase **no plano** (`n · ng = 0,005`): a origem por ela anda `viés` (4 mm nesta cena) **ao longo
+    // da superfície**, e um raio que nasce do outro lado de uma parede a 2 mm do ponto atravessa o
+    // que o ponto não vê. O piso é fino (z = 0), o teto emite 1000 cd/m² (z = 4000) e há uma parede
+    // fina em `x = viés / 2`, do lado para onde o relevo aponta. O lóbulo de cosseno em volta de
+    // `n = (1, 0, 0,005)` vai quase todo para +x: a parede o tapa e o ponto vê ~0; pela origem
+    // escorregada (x = +4 mm, já depois da parede) veria ~500. Sem a parede (mesma cena) vê `1000 · g`.
+    let (relevo, geometrica) = (normalizar3([1.0, 0.0, 0.005]), [0.0f32, 0.0, 1.0]);
+    let observador = normalizar3([0.9, 0.0, 0.3]);
+    let fontes = FontesDeLuz {
+        ceu: TabelaDoCeu::uniforme([0.0; 3]),
+        ..FontesDeLuz::apagada()
+    };
+    let sem_parede = montar(
+        &planos_com_vidraca(None, 0.0, Some(1000.0)),
+        None,
+        &opcoes_bvh(),
+    )
+    .expect("monta");
+    let vies = f64::from(sem_parede.vies_mm);
+    assert!(vies > 1.0, "o viés desta cena é de milímetros: {vies}");
+    let mut com = planos_com_vidraca(None, 0.0, Some(1000.0));
+    let parede = com.adicionar_aparencia(Aparencia::opaca("parede", [255; 3], 1.0, 0.0));
+    com.adicionar(
+        ReferenciaObjeto::Decoracao { malha: Id::novo() },
+        "parede".into(),
+        parede_fina_em_x(vies / 2.0, parede),
+    );
+    let com_parede = montar(&com, None, &opcoes_bvh()).expect("monta");
+    assert_eq!(com_parede.vies_mm, sem_parede.vies_mm);
+    let n = 30_000;
+    let luz = |bvh: &BvhPlana| -> f64 {
+        let ctx = contexto_do_chao(bvh, &fontes, so_difuso_sem_roleta(1));
+        (0..n)
+            .map(|i| {
+                let a = ctx.amostra_do_ponto_com_relevo(
+                    [0.0; 3], geometrica, relevo, observador, [1.0; 3], 0.9, 0.0, i,
+                );
+                f64::from(a.indireta[1])
+            })
+            .sum::<f64>()
+            / f64::from(n)
+    };
+    let (livre, tapada) = (luz(&sem_parede), luz(&com_parede));
+    let esperado = 1000.0 * fracao_do_lobulo_acima_do_horizonte(relevo);
+    eprintln!("rasante: sem parede {livre:.1} (esperado {esperado:.1}), com parede {tapada:.1}");
+    assert!(
+        (livre / esperado - 1.0).abs() < 0.04,
+        "sem a parede a luz é {livre}, esperado {esperado}"
+    );
+    assert!(
+        tapada < 0.03 * livre,
+        "a parede a 2 mm tapa o lóbulo: {tapada} contra {livre} sem ela (a origem escorregou?)"
+    );
+}
+
 // ---------------------------------------------------------------------------------------------
 // B3b: o vidro com luz indireta
 // ---------------------------------------------------------------------------------------------

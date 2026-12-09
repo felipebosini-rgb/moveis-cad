@@ -17,6 +17,13 @@ const NOVOS: [PontoDePartida; 4] = [
     PontoDePartida::BalcaoCegoComCantoMagico,
 ];
 
+/// Os três pontos de canto diagonal da onda 3.
+const DIAGONAIS: [PontoDePartida; 3] = [
+    PontoDePartida::BalcaoDiagonal,
+    PontoDePartida::AereoDiagonal,
+    PontoDePartida::RoupeiroDiagonal,
+];
+
 /// Uma pasta de teste limpa, dentro da pasta temporária do sistema.
 fn pasta(nome: &str) -> PathBuf {
     let p = std::env::temp_dir().join(format!("axiordos-{nome}-{}", std::process::id()));
@@ -34,9 +41,18 @@ fn configuracao(pasta: &Path) -> arquivo::Configuracao {
 
 #[test]
 fn lista_de_corte_dos_modelos_de_canto_tem_pecas() {
+    lista_de_corte_tem_pecas(&NOVOS);
+}
+
+#[test]
+fn lista_de_corte_dos_modelos_diagonais_tem_pecas() {
+    lista_de_corte_tem_pecas(&DIAGONAIS);
+}
+
+fn lista_de_corte_tem_pecas(pontos: &[PontoDePartida]) {
     let c = catalogo();
     let perfil = fabricacao::perfis_de_fabrica().remove(0);
-    for partida in NOVOS {
+    for &partida in pontos {
         let mut s = Sessao::nova();
         let m = s.inserir_movel_de_partida(&pedido_de(partida), &c).unwrap();
         let pecas = fabricacao::pecas_do_projeto(s.projeto(), &perfil);
@@ -50,9 +66,18 @@ fn lista_de_corte_dos_modelos_de_canto_tem_pecas() {
 
 #[test]
 fn modelos_de_canto_gravados_em_axarq_e_reabertos_voltam_com_a_mesma_receita() {
-    let dir = pasta("modelos-de-canto");
+    gravados_e_reabertos("modelos-de-canto", &NOVOS);
+}
+
+#[test]
+fn modelos_diagonais_gravados_em_axarq_e_reabertos_voltam_com_a_mesma_receita() {
+    gravados_e_reabertos("modelos-diagonais", &DIAGONAIS);
+}
+
+fn gravados_e_reabertos(nome: &str, pontos: &[PontoDePartida]) {
+    let dir = pasta(nome);
     let c = catalogo();
-    for partida in NOVOS {
+    for &partida in pontos {
         let mut s = Sessao::nova();
         let m = s.inserir_movel_de_partida(&pedido_de(partida), &c).unwrap();
         let receita = s.projeto().obter(m).unwrap().receita.clone().unwrap();

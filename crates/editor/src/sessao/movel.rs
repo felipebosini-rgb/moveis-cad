@@ -765,6 +765,7 @@ fn aereo_em_l(m: &MateriaisPartida, f: &FerragensPartida, d: &DadosDoPonto) -> R
         vec![canto(Lado::Direita, Passa::Primeiro, d.regua)],
         f,
         d,
+        false,
     )
 }
 
@@ -793,6 +794,7 @@ fn balcao_em_l_aberto(m: &MateriaisPartida, f: &FerragensPartida, d: &DadosDoPon
         vec![canto_aberto(Lado::Direita, Passa::Primeiro, d.regua)],
         f,
         d,
+        false,
     );
     // O trecho que para no canto aberto (B) não pode ter travessas no lugar do tampo: a travessa
     // de trás ficaria solta no canto, e o motor fecha o canto (ReceitaAdaptada). Vai o tampo
@@ -833,6 +835,7 @@ fn closet_em_l(
         vec![canto_aberto(Lado::Direita, Passa::Primeiro, d.regua)],
         f,
         d,
+        false,
     );
     sem_frentes(&mut r);
     let recuo = r.padrao.recuo_prateleira;
@@ -880,8 +883,16 @@ fn estante_em_l(m: &MateriaisPartida, f: &FerragensPartida, d: &DadosDoPonto) ->
         vec![canto_aberto(Lado::Direita, Passa::Primeiro, d.regua)],
         f,
         d,
+        false,
     );
     sem_frentes(&mut r);
+    // Na estante tudo fica à vista: a parte cega do canto aberto (as prateleiras de canto em L)
+    // leva as mesmas 4 prateleiras dos outros vãos, alinhadas, e não as 2 que a `Montagem` põe
+    // no canto aberto dos roupeiros (lá elas só se alcançam pela porta do vão de canto).
+    let recuo = r.padrao.recuo_prateleira;
+    let mut proximo = r.proximo_no;
+    prateleiras_na_parte_de_canto(&mut r.trechos[0].interior, &mut proximo, 4, recuo);
+    r.proximo_no = proximo;
     r
 }
 
@@ -905,6 +916,7 @@ fn bancada_banheiro_em_l(m: &MateriaisPartida, f: &FerragensPartida, d: &DadosDo
         vec![canto(Lado::Direita, Passa::Primeiro, d.regua)],
         f,
         d,
+        false,
     );
     sem_fundo(&mut r);
     tirar_prateleiras(&mut r.trechos[0].interior);
@@ -958,6 +970,7 @@ fn roupeiro_em_l_de_correr(
         vec![canto(Lado::Direita, Passa::Primeiro, d.regua)],
         f,
         d,
+        false,
     );
     for (i, largura) in larguras.iter().enumerate() {
         // O nó do meio é tomado antes de dividi-lo: no trecho B (sem partes) o meio é a raiz, e

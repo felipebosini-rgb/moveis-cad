@@ -16,6 +16,7 @@
 //! - [`caminho`]: o caminho de luz (raio da câmera, rebatimentos, raios de sombra, roleta russa).
 //! - [`composicao`]: como os canais (direta, `ceu_visivel`, `indireta`) viram uma imagem, e o que
 //!   vira do ambiente da fase A (decisão tomada pelo Felipe: sai com a câmera parada).
+//! - [`cor_media`]: a cor média linear das texturas, o material do rebatimento (B3b).
 //! - [`acumulador`]: a acumulação progressiva em várias threads, com cancelamento, e a gravação de
 //!   PNG.
 //! - [`gpu`]: o mesmo caminho de luz em **compute WGSL** (B2): envio da BVH, acumulador e passadas.
@@ -28,6 +29,7 @@ pub mod amostragem;
 pub mod bvh;
 pub mod caminho;
 pub mod composicao;
+pub mod cor_media;
 pub mod gpu;
 pub mod medidor;
 pub mod orcamento;

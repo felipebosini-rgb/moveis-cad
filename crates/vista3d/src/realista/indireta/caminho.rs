@@ -53,7 +53,9 @@
 //!
 //! # A BRDF
 //!
-//! A mesma do shader da fase A (`brdf_direta`): `f = difusa / π + D · V · F`, com `D` a GGX
+//! A do shader da fase A (`brdf_direta`), com **um** acréscimo (B3b, conservação de energia): o
+//! difuso leva `1 − F(n·v)`, o Fresnel de Schlick do ângulo de saída, por canal (a fase A não faz
+//! isso; ver a especificação). `f = difusa · (1 − F(n·v)) / π + D · V · F`, com `D` a GGX
 //! (`alfa = rugosidade²`, `D` com `alfa²`), `V` a visibilidade de Smith correlacionada e `F` o
 //! Schlick, `f0 = mix(0,04; cor; metálico)`, `difusa = cor · (1 − metálico)` e a rugosidade
 //! limitada a [0,045; 1]. A direção é sorteada por uma **mistura**: com probabilidade `ps` o
@@ -63,8 +65,26 @@
 //!
 //! # Vidro e espelho
 //!
-//! O vidro **não está na BVH**: a luz o atravessa sem refração, o raio primário também. O espelho
-//! é metal liso (ver [`MaterialPlano`](super::bvh::MaterialPlano)).
+//! O **vidro** (B3b) está na BVH, marcado no material, e a luz o **atravessa sem refração**
+//! multiplicada pela transmissão dele (`transparência × cor × (1 − F(θ))`, a de `avalia_vidro` da
+//! fase A): os raios de rebatimento ([`BvhPlana::atravessar`]) e os de sombra do sol e das luzes
+//! ([`BvhPlana::sombra`]) que cruzam uma vidraça valem a transmissão dela e seguem. O raio
+//! **primário** (o do G-buffer na vista, o da câmera aqui) ignora o vidro: a fase A o redesenha por
+//! cima da imagem composta, com a transmissão dela. **Não** há o reflexo do vidro na luz indireta
+//! (a metade `F` do Fresnel some, o que dá energia a menos, nunca a mais) nem a sombra da vidraça na
+//! luz direta da fase A. O espelho é metal liso (ver [`MaterialPlano`](super::bvh::MaterialPlano)).
+//!
+//! # Reservatório com visibilidade (B3b)
+//!
+//! A luz artificial de cada superfície é escolhida por **reservatório** (uma passada, um
+//! [`peso_da_luz`] por luz). Dois acréscimos do B3b, ambos **sem viés**:
+//!
+//! 1. o peso leva o **cosseno do receptor**: uma luz atrás do plano da superfície pesa 0 (a
+//!    contribuição dela seria 0, então não se gasta a escolha);
+//! 2. [`OpcoesCaminho::candidatos_de_luz`] `M > 1` sorteia `M` candidatos, lança o raio de sombra de
+//!    cada um e fica com um dos **visíveis** (probabilidade ∝ a luminância da transmissão `τ`),
+//!    multiplicando a contribuição por `(Σ τ / M) / τ_y` (reamostragem por importância com alvo
+//!    `peso · τ`). Com `M = 1` é a escolha de antes.
 //!
 //! # Unidades
 //!
@@ -85,9 +105,9 @@ use crate::realista::materiais::srgb_para_linear;
 
 use super::ambiente::{FontesDeLuz, LuzDaTabela};
 use super::amostragem::{
-    DIM_DIRECAO_U, DIM_DIRECAO_V, DIM_LOBO, DIM_LUZ_ESCOLHA, DIM_LUZ_U, DIM_LUZ_V, DIM_PIXEL_X,
-    DIM_PIXEL_Y, DIM_ROLETA, DIM_SOL_U, DIM_SOL_V, Sorteio, cosseno_no_hemisferio,
-    densidade_da_ggx, densidade_do_cosseno, dentro_do_cone, meio_vetor_ggx,
+    DIM_DIRECAO_U, DIM_DIRECAO_V, DIM_LOBO, DIM_LUZ, DIM_LUZ_V, DIM_PIXEL_X, DIM_PIXEL_Y,
+    DIM_ROLETA, DIM_SOL_U, DIM_SOL_V, Sorteio, cosseno_no_hemisferio, densidade_da_ggx,
+    densidade_do_cosseno, dentro_do_cone, dim_da_escolha, dim_do_ponto_da_luz, meio_vetor_ggx,
 };
 use super::bvh::{Acerto, BvhPlana};
 use super::vetor::{
@@ -118,10 +138,44 @@ pub struct OpcoesCaminho {
     /// pixels que não acertam nada), para a imagem de inspeção da CPU ([`super::composicao`]): não é
     /// a luz direta da fase A (essa é a da GPU, com sombras em cascata e GTAO).
     pub com_direta: bool,
-    /// Teto de cada componente de uma amostra, em cd/m² (para domar "vagalumes" de caminhos raros,
-    /// com viés para baixo). Padrão: sem teto.
-    pub teto_de_brilho: f32,
+    /// Teto de brilho (B3b), em cd/m² de **luminância**, da contribuição de cada caminho a partir do
+    /// **2º rebatimento** (`k ≥ 2`: a luz que chega por dois ou mais rebatimentos de BRDF
+    /// sorteados, ver [`limitar`](ContextoDoCaminho)). Doma os "vagalumes" (um metal liso com sol: a
+    /// luz do sol refletida por um GGX quase espelho, de densidade enorme e probabilidade
+    /// minúscula). Acima do teto a contribuição é **escalada** até a luminância dele (a cor não
+    /// muda); abaixo, nada muda. É um **viés para baixo**, assumido: a energia que os caminhos
+    /// raríssimos e fortes carregariam se perde. `None` = sem teto (a referência sem viés).
+    /// Padrão: [`TETO_DE_BRILHO_PADRAO`], justificado por medida (ver a especificação).
+    pub teto_de_brilho: Option<f32>,
+    /// A partir de que raio de rebatimento `k` o teto vale (1 = também a luz de um rebatimento só,
+    /// o sol refletido por um metal liso visto de uma superfície difusa; 2 = só a de dois ou mais,
+    /// o padrão do B3b). O raio `k` é o `k`-ésimo sorteado pela BRDF a partir do ponto visível.
+    pub teto_a_partir_do_rebatimento: u32,
+    /// Candidatos da escolha da luz artificial (B3b, "reservatório com visibilidade"): quantas luzes
+    /// (com repetição) o ponto sorteia, cada uma com o seu raio de sombra, antes de ficar com uma
+    /// **visível**. 1 = a escolha de antes (um candidato, um raio de sombra); mais candidatos gastam
+    /// mais raios de sombra por superfície e tiram o ruído de uma luz forte escondida (a oclusão
+    /// entra no peso: ver [`escolher_luzes_do_ponto`] e "Reservatório com visibilidade" no módulo).
+    /// Entre 1 e [`CANDIDATOS_DE_LUZ_MAXIMOS`]. Padrão: [`CANDIDATOS_DE_LUZ_PADRAO`].
+    pub candidatos_de_luz: u32,
 }
+
+/// O máximo de [`OpcoesCaminho::candidatos_de_luz`] (o WGSL guarda este número de candidatos).
+pub const CANDIDATOS_DE_LUZ_MAXIMOS: u32 = 4;
+/// O padrão de [`OpcoesCaminho::candidatos_de_luz`], justificado por medida (ver "B3b" na
+/// especificação).
+pub const CANDIDATOS_DE_LUZ_PADRAO: u32 = 1;
+
+/// O teto de brilho padrão (cd/m² de luminância) de [`OpcoesCaminho::teto_de_brilho`]: 10⁸, ~3 000
+/// vezes o brilho de uma superfície branca iluminada de frente pelo sol (~3 × 10⁴ cd/m²). Medido com
+/// o método **pareado** (a mesma amostra com e sem teto, 512 conjuntos de 32 amostras; ver "B3b" e
+/// "Correções da revisão do PR 67" na especificação): não toca em nada da cozinha nem do metal
+/// semi-liso (rugosidade 0,25); perde **1,9 %** da luz média no espelho da BVH (rugosidade 0,08) e
+/// **10 %** no metal de rugosidade 0,05, onde a luz cortada existe de verdade (a mancha de sol que o
+/// espelho cria no piso e que rebate para a sala). Os tetos menores (10⁷, 10⁶) tiram 13 a 16 % no
+/// mesmo metal e quase nada a mais de ruído. O teto **não** doma os vagalumes de `k = 1` (o sol no
+/// espelho visto de um difuso), que seguem como o ruído dominante dessas cenas.
+pub const TETO_DE_BRILHO_PADRAO: f32 = 1.0e8;
 
 impl Default for OpcoesCaminho {
     fn default() -> Self {
@@ -130,7 +184,9 @@ impl Default for OpcoesCaminho {
             roleta_a_partir_de: 2,
             so_difuso: false,
             com_direta: false,
-            teto_de_brilho: f32::INFINITY,
+            teto_de_brilho: Some(TETO_DE_BRILHO_PADRAO),
+            teto_a_partir_do_rebatimento: 2,
+            candidatos_de_luz: CANDIDATOS_DE_LUZ_PADRAO,
         }
     }
 }
@@ -196,8 +252,11 @@ impl GeradorDeRaios {
 #[derive(Clone, Copy, Debug)]
 struct Superficie {
     p: V,
-    /// Normal da face, do lado de onde a luz chega.
+    /// Normal de **sombreamento**, do lado de onde a luz chega (no G-buffer, a com relevo).
     n: V,
+    /// Normal **geométrica** (a do triângulo), do mesmo lado: dá o viés da origem dos raios (B3b,
+    /// M6). Igual a `n` nos pontos da BVH (a normal de sombreamento deles é a do triângulo).
+    ng: V,
     base: V,
     rugosidade: f32,
     metalico: f32,
@@ -262,7 +321,8 @@ impl<'a> ContextoDoCaminho<'a> {
         let Some((o, d)) = self.gerador.raio(f64::from(x) + jx, f64::from(y) + jy) else {
             return AmostraDoPixel::default();
         };
-        let Some(a) = self.bvh.interseccao(o, d, LONGE) else {
+        // O raio primário atravessa o vidro sem multiplicar: a fase A o redesenha por cima.
+        let Some(a) = self.bvh.atravessar(o, d, LONGE, false).0 else {
             // O fundo: o céu físico (só entra na imagem de inspeção; o da fase A é o dela).
             let direta = if self.opcoes.com_direta {
                 self.fontes.ceu.amostrar(d)
@@ -294,26 +354,11 @@ impl<'a> ContextoDoCaminho<'a> {
         metalico: f32,
         amostras: u32,
     ) -> AmostraDoPixel {
-        let s = Superficie {
-            p: self.bvh.para_a_bvh(p),
-            n: normalizar(normal),
-            base,
-            rugosidade,
-            metalico,
-            emissao: [0.0; 3],
-        };
-        let wo = normalizar(para_o_observador);
         let (mut ind, mut dir, mut ceu) = ([0.0f32; 3], [0.0f32; 3], [0.0f32; 3]);
         let mut invalida = false;
         for i in 0..amostras {
-            let a = self.caminho(
-                s,
-                wo,
-                &Sorteio {
-                    pixel: u32::MAX,
-                    amostra: i,
-                },
-            );
+            let a =
+                self.amostra_do_ponto(p, normal, para_o_observador, base, rugosidade, metalico, i);
             ind = somar(ind, a.indireta);
             dir = somar(dir, a.direta);
             ceu = somar(ceu, a.ceu_visivel);
@@ -326,6 +371,77 @@ impl<'a> ContextoDoCaminho<'a> {
             direta: escalar(dir, k),
             invalida,
         }
+    }
+
+    /// **Uma** amostra (a de índice `amostra`) do ponto de [`amostrar_ponto`](Self::amostrar_ponto):
+    /// para medir a variância por amostra e a média de muitas amostras diferentes.
+    #[allow(clippy::too_many_arguments)] // os atributos do material, um a um, como na fase A
+    pub fn amostra_do_ponto(
+        &self,
+        p: V3,
+        normal: V,
+        para_o_observador: V,
+        base: V,
+        rugosidade: f32,
+        metalico: f32,
+        amostra: u32,
+    ) -> AmostraDoPixel {
+        self.amostra_do_ponto_com_relevo(
+            p,
+            normal,
+            normal,
+            para_o_observador,
+            base,
+            rugosidade,
+            metalico,
+            amostra,
+        )
+    }
+
+    /// Como [`amostra_do_ponto`](Self::amostra_do_ponto), com a normal **geométrica** (o lado e o
+    /// viés da origem dos raios) separada da de **sombreamento** (`normal`, a com o relevo): o que o
+    /// G-buffer da vista tem (B3b, M6). A geométrica é virada para o lado de `para_o_observador`
+    /// (como a GPU) e a de sombreamento para o lado da geométrica (m5 da revisão do PR 67).
+    #[allow(clippy::too_many_arguments)] // os atributos do material, um a um, como na fase A
+    pub fn amostra_do_ponto_com_relevo(
+        &self,
+        p: V3,
+        normal_geometrica: V,
+        normal: V,
+        para_o_observador: V,
+        base: V,
+        rugosidade: f32,
+        metalico: f32,
+        amostra: u32,
+    ) -> AmostraDoPixel {
+        // Como o compute da GPU (`caminho_gbuffer`): a geométrica é virada para o lado de quem olha
+        // e a de sombreamento para o lado da geométrica.
+        let wo = normalizar(para_o_observador);
+        let mut ng = normalizar(normal_geometrica);
+        if dot(ng, wo) < 0.0 {
+            ng = negar(ng);
+        }
+        let mut n = normalizar(normal);
+        if dot(n, ng) < 0.0 {
+            n = negar(n);
+        }
+        let s = Superficie {
+            p: self.bvh.para_a_bvh(p),
+            n,
+            ng,
+            base,
+            rugosidade,
+            metalico,
+            emissao: [0.0; 3],
+        };
+        self.caminho(
+            s,
+            normalizar(para_o_observador),
+            &Sorteio {
+                pixel: u32::MAX,
+                amostra,
+            },
+        )
     }
 
     /// A superfície atingida por `a`, vista por quem vem na direção `d`.
@@ -354,6 +470,7 @@ impl<'a> ContextoDoCaminho<'a> {
         Superficie {
             p,
             n,
+            ng: n,
             base,
             rugosidade: m.rugosidade,
             metalico: m.metalico,
@@ -370,11 +487,25 @@ impl<'a> ContextoDoCaminho<'a> {
             0.04 + (s.base[1] - 0.04) * metalico,
             0.04 + (s.base[2] - 0.04) * metalico,
         ];
+        let n_v = dot(s.n, wo).max(1e-4);
+        let mut difusa = escalar(s.base, 1.0 - metalico);
+        if !self.opcoes.so_difuso {
+            // Conservação de energia (B3b): o que o especular reflete não vai para o difuso. O
+            // difuso leva `1 − F(n·v)` (o Fresnel de Schlick do ângulo de saída, por canal), e o
+            // albedo direcional `∫ f · cos dω` fica ≤ 1 em todos os ângulos e rugosidades (o
+            // máximo medido é 1,0001). A fase A não faz isso (ver a especificação, B3b).
+            let f = schlick(f0, n_v);
+            difusa = [
+                difusa[0] * (1.0 - f[0]),
+                difusa[1] * (1.0 - f[1]),
+                difusa[2] * (1.0 - f[2]),
+            ];
+        }
         Lobos {
             alfa,
             f0,
-            difusa: escalar(s.base, 1.0 - metalico),
-            n_v: dot(s.n, wo).max(1e-4),
+            difusa,
+            n_v,
         }
     }
 
@@ -418,14 +549,17 @@ impl<'a> ContextoDoCaminho<'a> {
                 }
                 peso = escalar(peso, 1.0 / q);
             }
-            let origem = somar_escalado(s.p, s.n, self.bvh.vies_mm);
-            match self.bvh.interseccao(origem, wi, LONGE) {
+            let origem = somar_escalado(s.p, s.ng, self.bvh.vies_mm);
+            // O vidro no caminho do raio multiplica o peso (a transmissão de cada vidraça).
+            let (acerto, transmissao) = self.bvh.atravessar(origem, wi, LONGE, true);
+            peso = multiplicar(peso, transmissao);
+            match acerto {
                 None => {
                     // O céu físico (sem `intensidade_ceu`). O raio 1 sai do ponto visível: é o céu
                     // que ele vê direto (canal próprio). Os seguintes são rebatimento.
                     let c = multiplicar(peso, self.fontes.ceu_na_direcao(wi));
                     if k >= 2 {
-                        indireta = somar(indireta, c);
+                        indireta = somar(indireta, self.limitar(c, k));
                     } else {
                         ceu_visivel = somar(ceu_visivel, c);
                     }
@@ -438,7 +572,8 @@ impl<'a> ContextoDoCaminho<'a> {
                     let y = self.superficie(&a, wi);
                     let wo_y = negar(wi);
                     let luz = somar(y.emissao, self.luz_direta(&y, wo_y, sorteio, k));
-                    indireta = somar(indireta, multiplicar(peso, luz));
+                    let c = multiplicar(peso, luz);
+                    indireta = somar(indireta, self.limitar(c, k));
                     s = y;
                     wo = wo_y;
                 }
@@ -453,15 +588,28 @@ impl<'a> ContextoDoCaminho<'a> {
         }
     }
 
-    /// Zera o que não é número (e marca `invalida`: é contado, não escondido) e aplica o teto de
-    /// brilho.
+    /// O teto de brilho ([`OpcoesCaminho::teto_de_brilho`]) de uma contribuição do raio `k` (vale
+    /// a partir de `teto_a_partir_do_rebatimento`, 2 por padrão): acima
+    /// do teto, escala a cor até a luminância dele (mesma cor, menos brilho). Um valor que não é
+    /// número passa intacto (o `sanear` o conta e o zera). O WGSL repete a conta (`limitar`).
+    fn limitar(&self, c: V, k: u32) -> V {
+        let Some(teto) = self.opcoes.teto_de_brilho else {
+            return c;
+        };
+        if k < self.opcoes.teto_a_partir_do_rebatimento {
+            return c;
+        }
+        let l = luminancia(c);
+        if l > teto { escalar(c, teto / l) } else { c }
+    }
+
+    /// Zera o que não é número (e marca `invalida`: é contado, não escondido) e o que é negativo.
     fn sanear(&self, c: V, invalida: &mut bool) -> V {
         if !finito(c) {
             *invalida = true;
             return [0.0; 3];
         }
-        let t = self.opcoes.teto_de_brilho;
-        [c[0].clamp(0.0, t), c[1].clamp(0.0, t), c[2].clamp(0.0, t)]
+        [c[0].max(0.0), c[1].max(0.0), c[2].max(0.0)]
     }
 
     /// Sorteia a direção de saída (a mistura difuso + GGX) e devolve `(wi, f · cos / pdf)`.
@@ -521,7 +669,7 @@ impl<'a> ContextoDoCaminho<'a> {
     fn luz_direta(&self, s: &Superficie, wo: V, sorteio: &Sorteio, j: u32) -> V {
         let lb = self.lobos(s, wo);
         let mut total = [0.0f32; 3];
-        let origem = somar_escalado(s.p, s.n, self.bvh.vies_mm);
+        let origem = somar_escalado(s.p, s.ng, self.bvh.vies_mm);
         if let Some(sol) = &self.fontes.sol {
             let l = dentro_do_cone(
                 sol.direcao,
@@ -530,11 +678,18 @@ impl<'a> ContextoDoCaminho<'a> {
                 sorteio.u(j, DIM_SOL_V),
             );
             let n_l = dot(s.n, l);
-            if n_l > 0.0 && !self.bvh.ocluido(origem, l, LONGE) {
-                total = somar(
-                    total,
-                    multiplicar(self.brdf(l, wo, s.n, &lb), escalar(sol.lux, n_l)),
-                );
+            if n_l > 0.0 {
+                // A transmissão das vidraças entre o ponto e o sol (0 se há algo opaco).
+                let t = self.bvh.sombra(origem, l, LONGE);
+                if t != [0.0; 3] {
+                    total = somar(
+                        total,
+                        multiplicar(
+                            multiplicar(self.brdf(l, wo, s.n, &lb), escalar(sol.lux, n_l)),
+                            t,
+                        ),
+                    );
+                }
             }
         }
         if !self.fontes.luzes.is_empty() {
@@ -543,8 +698,15 @@ impl<'a> ContextoDoCaminho<'a> {
         total
     }
 
-    /// Escolhe uma das luzes artificiais (probabilidade ∝ a contribuição sem sombra), sorteia um
-    /// ponto nela e soma a contribuição, dividida pela probabilidade de ter sido escolhida.
+    /// A luz **artificial** em `s` (B3b: reservatório com visibilidade). Sorteia
+    /// [`OpcoesCaminho::candidatos_de_luz`] candidatos (uma luz e um ponto nela cada um, com
+    /// probabilidade ∝ [`peso_da_luz`], que já leva o cosseno do receptor), lança o raio de sombra de
+    /// cada um (o vidro atenua) e fica com **um dos visíveis**, com probabilidade ∝ a luminância da
+    /// transmissão `τ`. É a reamostragem por importância (RIS) com alvo `peso · τ`: a contribuição
+    /// do escolhido `y`, dividida pela chance de ter sido sorteado como candidato, vale
+    /// `f · L · cos · T / p_y`, e o fator `(Σ τ / M) / τ_y` corrige a escolha entre os visíveis, de
+    /// modo que a média é a mesma da escolha de um só candidato (**não viesada**) e a variância
+    /// cai quando uma luz forte está escondida. Com `M = 1` a conta é a de antes (o fator vale 1).
     fn luz_artificial(
         &self,
         s: &Superficie,
@@ -555,32 +717,73 @@ impl<'a> ContextoDoCaminho<'a> {
         j: u32,
     ) -> V {
         let luzes = &self.fontes.luzes;
-        // Escolha por reservatório (ver `escolher_luz`): um `peso_da_luz` por luz.
-        let Some((escolhida, peso, soma)) = escolher_luz_do_ponto(luzes, s.p, sorteio, j) else {
-            return [0.0; 3];
-        };
-        let p_escolha = peso / soma;
-        let Some((l, distancia, lux)) = amostrar_luz(
-            &luzes[escolhida],
-            s.p,
-            sorteio.u(j, DIM_LUZ_U),
-            sorteio.u(j, DIM_LUZ_V),
-        ) else {
-            return [0.0; 3];
-        };
-        let n_l = dot(s.n, l);
-        if n_l <= 0.0 {
+        let m = self
+            .opcoes
+            .candidatos_de_luz
+            .clamp(1, CANDIDATOS_DE_LUZ_MAXIMOS) as usize;
+        let (escolhidas, soma) = escolher_luzes_do_ponto(luzes, s.p, s.n, sorteio, j, m);
+        // Os candidatos visíveis: (luz, contribuição já com a transmissão e o 1/p, τ).
+        let mut candidatos: [Option<(usize, V, f32)>; CANDIDATOS_DE_LUZ_MAXIMOS as usize] =
+            [None; CANDIDATOS_DE_LUZ_MAXIMOS as usize];
+        for c in 0..m {
+            let Some((k, peso)) = escolhidas[c] else {
+                continue;
+            };
+            // Uma luz pontual ou spot repetida entre os candidatos tem o mesmo raio de sombra: o
+            // resultado do primeiro é reaproveitado (a fita sorteia um ponto por candidato).
+            if (luzes[k][0][3] + 0.5) as i32 != 2
+                && let Some(antes) = (0..c).find(|&a| escolhidas[a].is_some_and(|(ka, _)| ka == k))
+            {
+                candidatos[c] = candidatos[antes];
+                continue;
+            }
+            let p_escolha = peso / soma;
+            let Some((l, distancia, lux)) = amostrar_luz(
+                &luzes[k],
+                s.p,
+                sorteio.u(j, dim_do_ponto_da_luz(c as u32)),
+                sorteio.u(j, DIM_LUZ_V),
+            ) else {
+                continue;
+            };
+            let n_l = dot(s.n, l);
+            if n_l <= 0.0 {
+                continue;
+            }
+            // O raio de sombra pára um pouco antes da luz.
+            let t_max = (distancia * (1.0 - 1e-4) - self.bvh.vies_mm).max(0.0);
+            if t_max <= 0.0 {
+                continue;
+            }
+            let t = self.bvh.sombra(origem, l, t_max);
+            let tau = luminancia(t);
+            if tau <= 0.0 {
+                continue;
+            }
+            let valor = escalar(
+                multiplicar(multiplicar(self.brdf(l, wo, s.n, lb), escalar(lux, n_l)), t),
+                1.0 / p_escolha,
+            );
+            candidatos[c] = Some((k, valor, tau));
+        }
+        let soma_tau: f32 = candidatos.iter().flatten().map(|c| c.2).sum();
+        if soma_tau <= 0.0 {
             return [0.0; 3];
         }
-        // O raio de sombra pára um pouco antes da luz.
-        let t_max = (distancia * (1.0 - 1e-4) - self.bvh.vies_mm).max(0.0);
-        if t_max <= 0.0 || self.bvh.ocluido(origem, l, t_max) {
-            return [0.0; 3];
+        // O escolhido entre os visíveis, com probabilidade ∝ τ (só se há mais de um candidato).
+        let mut y = candidatos.iter().flatten().next().expect("há um visível");
+        if m > 1 {
+            let alvo = sorteio.u(j, DIM_LUZ) * soma_tau;
+            let mut acumulado = 0.0;
+            for c in candidatos.iter().flatten() {
+                acumulado += c.2;
+                y = c;
+                if alvo < acumulado {
+                    break;
+                }
+            }
         }
-        escalar(
-            multiplicar(self.brdf(l, wo, s.n, lb), escalar(lux, n_l)),
-            1.0 / p_escolha,
-        )
+        escalar(y.1, (soma_tau / m as f32) / y.2)
     }
 }
 
@@ -642,27 +845,59 @@ pub fn escolher_luz(
     escolhida.map(|(k, p)| (k, p, soma))
 }
 
-/// A escolha de luz de `luz_artificial`: [`escolher_luz`] com o peso de cada luz no ponto `p` e o
-/// número `DIM_LUZ_ESCOLHA + k` do sorteio do passo `j` (o que o WGSL repete em `escolher_a_luz`).
-/// À parte para os testes compararem a escolha **real** da CPU (as dimensões do sorteio incluídas)
-/// com a da GPU.
+/// A escolha de luz de `luz_artificial` com **um** candidato: [`escolher_luz`] com o peso de cada
+/// luz no ponto `p` de normal `n` ([`peso_da_luz`]) e o número `DIM_LUZ_ESCOLHA + k` do sorteio do
+/// passo `j` (o que o WGSL repete em `escolher_a_luz`). À parte para os testes compararem a escolha
+/// **real** da CPU (as dimensões do sorteio incluídas) com a da GPU.
 pub fn escolher_luz_do_ponto(
     luzes: &[LuzDaTabela],
     p: V,
+    n: V,
     sorteio: &Sorteio,
     j: u32,
 ) -> Option<(usize, f32, f32)> {
-    escolher_luz(
-        luzes.len(),
-        |k| peso_da_luz(&luzes[k], p),
-        |k| sorteio.u(j, DIM_LUZ_ESCOLHA + k as u32),
-    )
+    let (e, soma) = escolher_luzes_do_ponto(luzes, p, n, sorteio, j, 1);
+    e[0].map(|(k, peso)| (k, peso, soma))
 }
 
-/// O peso de escolha de uma luz para o ponto `p`: a iluminância estimada sem sombra e sem o
-/// cosseno do receptor. Positivo exatamente onde a luz pode contribuir (a fita usa o ponto mais
-/// perto do segmento, que tem a janela maior e o cone mais aberto).
-pub fn peso_da_luz(l: &LuzDaTabela, p: V) -> f32 {
+/// A escolha de `candidatos` luzes (com repetição) numa passada só: um [`peso_da_luz`] por luz, e
+/// para cada candidato `c` o número `dim_da_escolha(c, k)` da luz `k` (o candidato 0 usa
+/// `DIM_LUZ_ESCOLHA + k`, como a escolha de um só). Devolve, por candidato, `(luz, peso)`, e a soma
+/// dos pesos (a mesma para todos).
+pub fn escolher_luzes_do_ponto(
+    luzes: &[LuzDaTabela],
+    p: V,
+    n: V,
+    sorteio: &Sorteio,
+    j: u32,
+    candidatos: usize,
+) -> (
+    [Option<(usize, f32)>; CANDIDATOS_DE_LUZ_MAXIMOS as usize],
+    f32,
+) {
+    let mut escolhidas = [None; CANDIDATOS_DE_LUZ_MAXIMOS as usize];
+    let mut soma = 0.0f32;
+    for (k, luz) in luzes.iter().enumerate() {
+        let pk = peso_da_luz(luz, p, n);
+        if pk > 0.0 {
+            soma += pk;
+            for (c, e) in escolhidas.iter_mut().enumerate().take(candidatos) {
+                if sorteio.u(j, dim_da_escolha(c as u32, k as u32)) * soma < pk {
+                    *e = Some((k, pk));
+                }
+            }
+        }
+    }
+    (escolhidas, soma)
+}
+
+/// O peso de escolha de uma luz para o ponto `p` de normal `n`: a iluminância estimada **sem sombra**
+/// e **com o cosseno do receptor** (B3b). Positivo exatamente onde a luz pode contribuir: uma luz
+/// **atrás do plano do receptor** (`n · l ≤ 0`; na fita, as duas pontas atrás) tem peso 0, e a
+/// escolha não a gasta (a contribuição dela seria zero de qualquer jeito, então o estimador segue
+/// não viesado). A fita usa o ponto mais perto do segmento para a distância e a janela e o maior
+/// cosseno entre as pontas e o meio para o receptor.
+pub fn peso_da_luz(l: &LuzDaTabela, p: V, n: V) -> f32 {
     let [t0, t1, t2, t3] = l;
     let pos = [t0[0], t0[1], t0[2]];
     let intensidade = luminancia([t1[0], t1[1], t1[2]]);
@@ -676,11 +911,28 @@ pub fn peso_da_luz(l: &LuzDaTabela, p: V) -> f32 {
             let perto = somar_escalado(w, u, s);
             let d = super::vetor::comprimento(perto).max(B_MINIMO_FITA);
             let janela = janela_de_alcance(d, t1[3] + 0.5 * comp);
-            intensidade * (comp / 1000.0) * janela / (d * d * 1e-6)
+            // O cosseno do receptor: o maior entre as pontas e o meio (positivo se alguma parte do
+            // segmento está à frente do plano, o que a combinação linear garante pelas pontas).
+            let cos_r = [0.0, 0.5, 1.0]
+                .iter()
+                .map(|&f| {
+                    let q = sub(somar_escalado(pos, u, f * comp), p);
+                    dot(n, q) / super::vetor::comprimento(q).max(1e-3)
+                })
+                .fold(0.0f32, f32::max);
+            if cos_r <= 0.0 {
+                return 0.0;
+            }
+            cos_r * intensidade * (comp / 1000.0) * janela / (d * d * 1e-6)
         }
         _ => {
             let para_luz = sub(pos, p);
             let d = super::vetor::comprimento(para_luz).max(DISTANCIA_MINIMA_DA_LUZ_MM);
+            // O cosseno do receptor: luz atrás do plano, peso 0.
+            let cos_r = dot(n, para_luz) / super::vetor::comprimento(para_luz).max(1e-3);
+            if cos_r <= 0.0 {
+                return 0.0;
+            }
             let mut cone = 1.0;
             if tipo == 1 {
                 let c = dot(negar(escalar(para_luz, 1.0 / d)), [t2[0], t2[1], t2[2]]);
@@ -689,7 +941,7 @@ pub fn peso_da_luz(l: &LuzDaTabela, p: V) -> f32 {
                 }
                 cone = rampa_do_cone(c, t2[3], t3[0]);
             }
-            intensidade * cone * janela_de_alcance(d, t1[3]) / (d * d * 1e-6)
+            cos_r * intensidade * cone * janela_de_alcance(d, t1[3]) / (d * d * 1e-6)
         }
     }
 }
@@ -751,7 +1003,7 @@ fn amostrar_luz(l: &LuzDaTabela, p: V, u1: f32, _u2: f32) -> Option<(V, f32, V)>
 
 #[cfg(test)]
 mod testes_da_escolha_de_luz {
-    use super::super::amostragem::aleatorio;
+    use super::super::amostragem::{DIM_LUZ_ESCOLHA, aleatorio};
     use super::*;
 
     #[test]

@@ -70,6 +70,30 @@ pub const DIM_PIXEL_Y: u32 = 10;
 /// número por luz a escolha cabe numa passada só (um `peso_da_luz` por luz), com a mesma
 /// distribuição da escolha em duas passadas.
 pub const DIM_LUZ_ESCOLHA: u32 = 16;
+/// O número de luzes que a escolha por reservatório aceita (o passo entre as dimensões de dois
+/// candidatos em [`dim_da_escolha`]).
+pub const LUZES_MAXIMAS_DA_ESCOLHA: u32 = 1024;
+/// Primeiro número do ponto sorteado na luz dos candidatos 1 a 3 da escolha com visibilidade (B3b):
+/// as dimensões 11 a 13 (o candidato 0 usa [`DIM_LUZ_U`]).
+pub const DIM_LUZ_U_DOS_CANDIDATOS: u32 = 11;
+
+/// A dimensão do sorteio da luz `k` na escolha do candidato `c` (B3b): o candidato 0 usa
+/// `DIM_LUZ_ESCOLHA + k` (a escolha de um só candidato do B3); o `c`-ésimo, um bloco de
+/// [`LUZES_MAXIMAS_DA_ESCOLHA`] dimensões adiante.
+#[inline(always)]
+pub const fn dim_da_escolha(c: u32, k: u32) -> u32 {
+    DIM_LUZ_ESCOLHA + c * LUZES_MAXIMAS_DA_ESCOLHA + k
+}
+
+/// A dimensão do primeiro número do ponto sorteado na luz do candidato `c`.
+#[inline(always)]
+pub const fn dim_do_ponto_da_luz(c: u32) -> u32 {
+    if c == 0 {
+        DIM_LUZ_U
+    } else {
+        DIM_LUZ_U_DOS_CANDIDATOS + c - 1
+    }
+}
 
 /// O `pcg4d` (ver o [módulo](self)): quatro `u32` entram, quatro saem.
 #[inline(always)]

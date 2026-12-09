@@ -6,7 +6,8 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use modelo::{Id, Transformacao};
 use vista3d::exemplos::{
     APARENCIA_BRANCA, apartamento_com, camera_da_cozinha, camera_do_cornell, cornell_com,
-    cornell_de_teste, cozinha_de_teste, luzes_da_cozinha, opcoes_da_cozinha, opcoes_do_cornell,
+    cornell_de_teste, cozinha_de_teste, luzes_da_cozinha, opcoes_da_cozinha,
+    opcoes_da_cozinha_noite, opcoes_do_cornell,
 };
 use vista3d::realista::indireta::acumulador::{Acumulador, acumular, gravar_png};
 use vista3d::realista::indireta::{
@@ -97,14 +98,20 @@ fn bvh_da_cozinha_confere_com_a_forca_bruta() {
         )
         .expect("monta");
         bvh.validar().expect("estrutura");
-        // O vidro do forno (12 triângulos) fica de fora.
+        // O vidro do forno (12 triângulos) está na BVH, marcado (B3b).
         assert_eq!(bvh.estatisticas.triangulos_de_vidro, 12);
         assert_eq!(
-            bvh.estatisticas.triangulos + 12,
+            bvh.estatisticas.triangulos,
             cena.objetos
                 .iter()
                 .map(|o| o.malha.triangulos.len())
                 .sum::<usize>()
+        );
+        assert_eq!(
+            (0..bvh.triangulos.len() as u32)
+                .filter(|&k| bvh.e_vidro(k))
+                .count(),
+            12
         );
         let acertos = conferir_contra_forca_bruta(&bvh, 3000, 11);
         assert!(
@@ -388,8 +395,10 @@ fn cornell_a_parede_branca_pega_a_tinta_da_vizinha_colorida() {
         r_g(vermelho),
         r_g(b1)
     );
+    // (0,85 antes do B3b; com o difuso a `1 − F(n·v)` o reflexo neutro do especular pesa um pouco
+    // mais e a tinta da vizinha diluiu: 0,862 medido. Continua longe do 1,0 de "sem tinta".)
     assert!(
-        r_g(verde) < 0.85 * r_g(b2),
+        r_g(verde) < 0.9 * r_g(b2),
         "perto do verde R/G = {}, controle {}",
         r_g(verde),
         r_g(b2)
@@ -605,8 +614,8 @@ fn indireta_em_forno(
 
 #[test]
 fn forno_branco_com_a_brdf_completa_a_energia_nao_explode() {
-    // Com o lobo especular da fase A (F0 = 0,04, que a fase A não tira do difuso) cada rebatimento
-    // soma um pouco mais de 1: o limite é ρ_efetivo ≤ 1,1, e nenhum pixel pode ser NaN ou infinito.
+    // Com o lobo especular (F0 = 0,04) e o difuso a `1 − F(n·v)` (B3b: conservação de energia) cada
+    // rebatimento soma no máximo 1, e nenhum pixel pode ser NaN ou infinito.
     let le = 100.0f32;
     let cena = forno(255, le);
     let bvh = montar(&cena, None, &opcoes_bvh()).expect("monta");
@@ -630,8 +639,11 @@ fn forno_branco_com_a_brdf_completa_a_energia_nao_explode() {
         }
     }
     let media = soma / (img.len() * 3) as f64;
-    // Com ρ = 1 e só difuso daria 3 · L_e = 300; com o especular, um pouco mais, nunca o dobro.
-    assert!(media > 295.0 && media < 345.0, "média {media}");
+    // Com ρ = 1 e só difuso daria 3 · L_e = 300. Antes do B3b o especular somava um pouco mais
+    // (295 a 345, média de ~320); com o difuso a `1 − F(n·v)` o albedo direcional é ≤ 1 e a soma de
+    // três rebatimentos nunca passa de 3 · L_e (273,8 medido: o GGX de rugosidade 0,6 perde um pouco
+    // de energia por espalhamento múltiplo).
+    assert!(media > 250.0 && media < 305.0, "média {media}");
     let maior = img.iter().flatten().copied().fold(0.0f32, f32::max);
     assert!(maior < 600.0, "o maior pixel: {maior}");
 }
@@ -1279,7 +1291,9 @@ fn amostras_nao_finitas_sao_zeradas_e_contadas() {
 // O3: testes que matam as mutações que sobreviviam à revisão do PR 39
 // ---------------------------------------------------------------------------------------------
 
-/// BRDF da fase A, **independente** (f64), para a referência numérica.
+/// BRDF do caminho de luz, **independente** (f64), para a referência numérica: a da fase A
+/// (`difusa/π + D · V · F`) com o difuso multiplicado por `1 − F(n·v)` (a conservação de energia do
+/// B3b; a fase A não a tem).
 fn brdf_da_fase_a(n_l: f64, n_v: f64, n_h: f64, v_h: f64, base: f64, rug: f64, metal: f64) -> f64 {
     let rug = rug.clamp(0.045, 1.0);
     let alfa = rug * rug;
@@ -1293,10 +1307,12 @@ fn brdf_da_fase_a(n_l: f64, n_v: f64, n_h: f64, v_h: f64, base: f64, rug: f64, m
     let vis = 0.5 / (gv + gl).max(1e-5);
     let f0 = 0.04 + (base - 0.04) * metal;
     let f = f0 + (1.0 - f0) * (1.0 - v_h).powi(5);
-    base * (1.0 - metal) / std::f64::consts::PI + d * vis * f
+    let f_saida = f0 + (1.0 - f0) * (1.0 - n_v).powi(5);
+    base * (1.0 - metal) * (1.0 - f_saida) / std::f64::consts::PI + d * vis * f
 }
 
-/// O albedo direcional `∫ f · cos dω` pela quadratura numérica (μ = cos θ uniforme × φ).
+/// O albedo direcional `∫ f · cos dω` pela quadratura numérica (μ = cos θ uniforme × φ). Só serve
+/// para lobos que a grade enxerga (rugosidade a partir de ~0,3).
 fn albedo_numerico(theta_o: f64, base: f64, rug: f64, metal: f64) -> f64 {
     let wo = [theta_o.sin(), 0.0, theta_o.cos()];
     let (nt, nf) = (1500usize, 750usize);
@@ -1379,6 +1395,51 @@ fn o_albedo_do_sorteio_misto_confere_com_a_integral_da_brdf_da_fase_a() {
         assert_eq!(a.indireta, [0.0; 3], "nada para rebater (com sol e céu)");
     }
     assert!(pior < 0.02);
+}
+
+#[test]
+fn o_albedo_direcional_nunca_passa_de_1_em_nenhum_angulo_rugosidade_ou_metalico() {
+    // B3b, conservação de energia: sem o `(1 − F(n·v))` no difuso, um dielétrico branco passava de 1
+    // em ângulo rasante (1,0028 com base 0,8 a 75°; 1,9 a 89° com a base 1; o difuso e o reflexo
+    // especular somavam mais do que a luz que chega). Sob um céu uniforme de radiância 1, o
+    // `ceu_visivel` de um ponto de um chão aberto é o albedo direcional `∫ f · cos dω`. Grade de
+    // ângulos × rugosidades × metálicos × bases: nunca acima de 1 (mais a tolerância do Monte Carlo).
+    let bvh = montar(&chao_aberto(), None, &opcoes_bvh()).expect("monta");
+    let fontes = FontesDeLuz {
+        ceu: TabelaDoCeu::uniforme([1.0; 3]),
+        ..FontesDeLuz::apagada()
+    };
+    let ctx = contexto_do_chao(&bvh, &fontes, OpcoesCaminho::default());
+    let (mut maior, mut onde) = (0.0f32, String::new());
+    for theta_graus in [0.0, 30.0, 60.0, 75.0, 85.0, 89.0] {
+        let t: f64 = f64::to_radians(theta_graus);
+        let wo = [t.sin() as f32, 0.0, t.cos() as f32];
+        for rug in [0.045, 0.15, 0.4, 0.8, 1.0] {
+            for metal in [0.0, 0.25, 0.5, 1.0] {
+                for base in [1.0, 0.8] {
+                    let a = ctx.amostrar_ponto(
+                        [0.0; 3],
+                        [0.0, 0.0, 1.0],
+                        wo,
+                        [base; 3],
+                        rug,
+                        metal,
+                        20_000,
+                    );
+                    assert_eq!(a.indireta, [0.0; 3]);
+                    let albedo = a.ceu_visivel[1];
+                    if albedo > maior {
+                        maior = albedo;
+                        onde = format!("θ {theta_graus}°, rug {rug}, metal {metal}, base {base}");
+                    }
+                }
+            }
+        }
+    }
+    assert!(maior <= 1.0 + 0.01, "albedo direcional {maior} em {onde}");
+    // O teste não é vazio: o pior caso (dielétrico branco, perto do rasante) fica perto de 1, não
+    // de 0, porque a energia que o difuso perde vai para o reflexo.
+    assert!(maior > 0.95, "{maior} em {onde}");
 }
 
 #[test]
@@ -1794,4 +1855,1331 @@ fn gravar_os_png() {
             assert!(arquivo.metadata().expect("existe").len() > 500);
         }
     }
+}
+
+// ---------------------------------------------------------------------------------------------
+// B3b: o teto de brilho (k >= 2)
+// ---------------------------------------------------------------------------------------------
+
+/// O forno (cômodo fechado todo branco, `rho` = 1, que emite `emissao` por canal) visto de um ponto
+/// da parede do fundo: `K` rebatimentos somam, **sem roleta** (o peso vale 1), `Σ_k L_e`.
+fn forno_de_cor(emissao: [f32; 3]) -> CenaVista {
+    let mut a = Aparencia::opaca("forno", [255; 3], 1.0, 0.0);
+    a.emissao = emissao;
+    a.intensidade_emissao = 1.0;
+    comodo_fechado(a)
+}
+
+fn indireta_no_forno(cena: &CenaVista, opcoes: OpcoesCaminho) -> [f32; 3] {
+    let bvh = montar(cena, None, &opcoes_bvh()).expect("monta");
+    let fontes = FontesDeLuz::apagada();
+    let ctx = contexto(&bvh, &fontes, &camera_do_comodo(), 8, 8, opcoes);
+    indireta_em_forno(&ctx, [1000.0, 1999.0, 1000.0], [0.0, -1.0, 0.0], 1.0, 64)
+}
+
+#[test]
+fn o_teto_de_brilho_limita_so_a_luz_de_dois_ou_mais_rebatimentos() {
+    // B3b. Três rebatimentos no forno branco: o raio 1 traz 100 cd/m², o 2 traz 100 e o 3 traz 100
+    // (`rho = 1`: o peso é 1 e a roleta não sorteia nada). Sem teto, 300. Com teto 50 a partir do
+    // raio 2: 100 + 50 + 50. Com o teto desde o raio 1: 50 + 50 + 50. Um teto acima de tudo não muda
+    // nada. Sem a mudança (sem teto) o resultado é sempre 300.
+    let cena = forno_de_cor([100.0; 3]);
+    let com = |teto: Option<f32>, a_partir_de: u32| {
+        indireta_no_forno(
+            &cena,
+            OpcoesCaminho {
+                rebatimentos: 3,
+                so_difuso: true,
+                teto_de_brilho: teto,
+                teto_a_partir_do_rebatimento: a_partir_de,
+                ..OpcoesCaminho::default()
+            },
+        )
+    };
+    let confere = |obtido: [f32; 3], esperado: f32, quando: &str| {
+        for c in obtido {
+            assert!(
+                (c / esperado - 1.0).abs() < 1e-4,
+                "{quando}: obtido {obtido:?}, esperado {esperado}"
+            );
+        }
+    };
+    confere(com(None, 2), 300.0, "sem teto");
+    confere(com(Some(1.0e9), 2), 300.0, "teto acima de tudo");
+    confere(com(Some(50.0), 2), 200.0, "teto 50 a partir do raio 2");
+    confere(com(Some(50.0), 1), 150.0, "teto 50 desde o raio 1");
+    confere(com(Some(50.0), 3), 250.0, "teto 50 só no raio 3");
+}
+
+#[test]
+fn o_teto_de_brilho_escala_a_cor_sem_mudar_o_matiz() {
+    // A emissão (100, 50, 25) tem luminância 58,8. Com o teto 50 a partir do raio 2, os raios 2 e 3
+    // viram luminância 50 com a mesma proporção 4 : 2 : 1; o raio 1 passa intacto.
+    let cena = forno_de_cor([100.0, 50.0, 25.0]);
+    let m = indireta_no_forno(
+        &cena,
+        OpcoesCaminho {
+            rebatimentos: 3,
+            so_difuso: true,
+            teto_de_brilho: Some(50.0),
+            ..OpcoesCaminho::default()
+        },
+    );
+    let lum = 0.2126 * m[0] + 0.7152 * m[1] + 0.0722 * m[2];
+    let l1 = 0.2126 * 100.0 + 0.7152 * 50.0 + 0.0722 * 25.0;
+    assert!(
+        (lum / (l1 + 2.0 * 50.0) - 1.0).abs() < 1e-4,
+        "luminância {lum}, esperada {}",
+        l1 + 100.0
+    );
+    assert!(
+        (m[0] / m[1] - 2.0).abs() < 1e-4 && (m[1] / m[2] - 2.0).abs() < 1e-4,
+        "{m:?}"
+    );
+}
+
+#[test]
+fn o_padrao_do_teto_de_brilho_e_o_medido() {
+    let o = OpcoesCaminho::default();
+    assert_eq!(
+        o.teto_de_brilho,
+        Some(vista3d::realista::indireta::caminho::TETO_DE_BRILHO_PADRAO)
+    );
+    assert_eq!(o.teto_a_partir_do_rebatimento, 2);
+    assert_eq!(
+        vista3d::realista::indireta::caminho::TETO_DE_BRILHO_PADRAO,
+        1.0e8
+    );
+}
+
+#[test]
+fn o_teto_padrao_domina_os_vagalumes_do_metal_liso_sem_tocar_na_cozinha() {
+    // B3b, a medida da especificação em pequeno: no metal liso com sol, o sol refletido por um GGX
+    // quase espelho faz amostras de 10⁸ a 10⁹ cd/m² a partir do raio 2; o teto padrão (10⁸) as
+    // corta. Na cozinha (sol e três luzes, 10 h) o teto padrão não muda **um único** pixel.
+    let (cena, fontes, camera) = metal_liso_com_sol(0.05);
+    let bvh = montar(&cena, None, &opcoes_bvh()).expect("monta");
+    let sem = OpcoesCaminho {
+        teto_de_brilho: None,
+        ..OpcoesCaminho::default()
+    };
+    let com = OpcoesCaminho::default();
+    // Três vagalumes de verdade (achados varrendo as amostras; os sorteios são determinísticos):
+    // pixel (x, y), amostra i. Sem teto valem 5,1·10⁸, 9,7·10⁸ e 2,4·10⁸ cd/m² de luminância; com o
+    // teto padrão (10⁸ a partir do raio 2) sobra o teto mais a parte do raio 1, que ele não toca.
+    let lum = |c: [f32; 3]| f64::from(0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]);
+    let ctx_sem = contexto(&bvh, &fontes, &camera, 32, 18, sem);
+    let ctx_com = contexto(&bvh, &fontes, &camera, 32, 18, com);
+    for (x, y, i, minimo_sem) in [
+        (9, 8, 1898, 4.0e8),
+        (6, 8, 9746, 8.0e8),
+        (15, 7, 17103, 2.0e8),
+    ] {
+        let s = lum(ctx_sem.amostra(x, y, i).indireta);
+        let c = lum(ctx_com.amostra(x, y, i).indireta);
+        assert!(
+            s > minimo_sem,
+            "sem teto o vagalume ({x}, {y}, {i}) passa de {minimo_sem:e}: {s:e}"
+        );
+        assert!(
+            c < 1.2e8 && c > 0.99e8,
+            "com o teto padrão o vagalume ({x}, {y}, {i}) fica no teto (10⁸) mais o raio 1: {c:e}"
+        );
+    }
+
+    let (bvh_k, fontes_k) = cozinha_pronta(&cozinha_de_teste(), 10.0);
+    let dif = |o: OpcoesCaminho| {
+        let ctx = contexto(&bvh_k, &fontes_k, &camera_da_cozinha(), 32, 18, o);
+        let mut acc = Acumulador::novo(32, 18, false);
+        acumular(&ctx, &mut acc, 8, 0, &|| false);
+        acc.imagem_indireta()
+    };
+    assert_eq!(dif(sem), dif(com), "o teto padrão não toca na cozinha");
+}
+
+/// Metal liso com sol: um piso claro ao ar livre, um painel espelhado de pé (rugosidade 0,05, metal 1)
+/// e uma parede clara ao fundo, sob o sol. O sol refletido pelo GGX quase espelho vira "vagalumes".
+fn metal_liso_com_sol(rugosidade_do_metal: f32) -> (CenaVista, FontesDeLuz, CameraVista) {
+    let mut cena = CenaVista::vazia();
+    let piso = cena.adicionar_aparencia(Aparencia::opaca("piso", [200; 3], 0.9, 0.0));
+    let parede = cena.adicionar_aparencia(Aparencia::opaca("parede", [210; 3], 0.9, 0.0));
+    let espelho = cena.adicionar_aparencia(Aparencia::opaca(
+        "espelho",
+        [235; 3],
+        rugosidade_do_metal,
+        1.0,
+    ));
+    let blocos = [
+        ([0.0, 0.0, -50.0], [6000.0, 6000.0, 50.0], piso),
+        ([0.0, 5950.0, 0.0], [6000.0, 50.0, 2500.0], parede),
+        ([0.0, 0.0, 0.0], [30.0, 6000.0, 2500.0], espelho),
+    ];
+    for (i, (o, d, id)) in blocos.iter().enumerate() {
+        let malha = MalhaMundo::caixa_orientada(
+            &Transformacao::translacao(o[0], o[1], o[2]),
+            d[0],
+            d[1],
+            d[2],
+            [255; 4],
+        )
+        .com_aparencia(*id);
+        cena.adicionar(
+            ReferenciaObjeto::Decoracao { malha: Id::novo() },
+            format!("bloco {i}"),
+            malha,
+        );
+    }
+    let n = (0.36f32 + 0.09 + 0.5476).sqrt();
+    let fontes = FontesDeLuz {
+        sol: Some(SolPlano {
+            direcao: [0.6 / n, -0.3 / n, 0.74 / n],
+            lux: [80_000.0; 3],
+            cos_raio: 0.999_989_2,
+        }),
+        ceu: TabelaDoCeu::uniforme([3000.0; 3]),
+        ..FontesDeLuz::apagada()
+    };
+    let camera = CameraVista {
+        olho: [4500.0, 500.0, 1800.0],
+        alvo: [1500.0, 3000.0, 300.0],
+        cima: [0.0, 0.0, 1.0],
+        projecao: Projecao::Perspectiva {
+            campo_de_visao: 60.0,
+        },
+        perto: 50.0,
+        longe: 30_000.0,
+    };
+    (cena, fontes, camera)
+}
+
+/// Média da luminância da indireta de `amostras` amostras por pixel (a partir da amostra `primeira`)
+/// de uma imagem `l x a`, para cada contexto de `ctxs`. Os contextos veem **os mesmos sorteios**
+/// (a amostra `i` do pixel é a mesma em todos): a diferença entre dois deles é exatamente o que a
+/// opção que os separa tira ou põe, sem o ruído da amostragem (medida **pareada**).
+fn medias_pareadas_da_indireta(
+    ctxs: &[ContextoDoCaminho<'_>],
+    l: u32,
+    a: u32,
+    primeira: u32,
+    amostras: u32,
+) -> Vec<f64> {
+    let lum = |c: [f32; 3]| f64::from(0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]);
+    let mut soma = vec![0.0f64; ctxs.len()];
+    for y in 0..a {
+        for x in 0..l {
+            for i in primeira..primeira + amostras {
+                for (k, ctx) in ctxs.iter().enumerate() {
+                    soma[k] += lum(ctx.amostra(x, y, i).indireta);
+                }
+            }
+        }
+    }
+    let n = f64::from(l * a * amostras);
+    soma.into_iter().map(|s| s / n).collect()
+}
+
+/// Média e erro padrão (desvio ÷ √n) de uma lista de medidas independentes.
+fn media_e_erro_padrao(v: &[f64]) -> (f64, f64) {
+    let n = v.len() as f64;
+    let m = v.iter().sum::<f64>() / n;
+    let dp = (v.iter().map(|x| (x - m) * (x - m)).sum::<f64>() / (n - 1.0)).sqrt();
+    (m, dp / n.sqrt())
+}
+
+#[test]
+#[ignore = "mede o teto de brilho (B3b) e imprime a tabela da especificação (use --release)"]
+fn medir_o_teto_de_brilho() {
+    // Método PAREADO (revisão do PR 67): os sorteios são determinísticos, então a mesma amostra roda
+    // com e sem teto e a diferença é exatamente a energia que o teto tira. `CONJUNTOS` conjuntos
+    // independentes de `AMOSTRAS` amostras por pixel (a revisão: 512 conjuntos de 32).
+    let conjuntos: u32 = std::env::var("CONJUNTOS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(512);
+    let amostras: u32 = std::env::var("AMOSTRAS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(32);
+    let (l, a) = (64u32, 36u32);
+    // (nome, teto, a partir de que raio): o primeiro é a referência sem teto.
+    let configuracoes: [(&str, Option<f32>, u32); 5] = [
+        ("nenhum", None, 2),
+        ("1e8 (padrão)", Some(1.0e8), 2),
+        ("1e7", Some(1.0e7), 2),
+        ("1e6", Some(1.0e6), 2),
+        ("1e6 desde o raio 1", Some(1.0e6), 1),
+    ];
+    let (cozinha, fontes_k) = cozinha_pronta(&cozinha_de_teste(), 10.0);
+    let mut cenas: Vec<(String, BvhPlana, FontesDeLuz, CameraVista, u32)> = vec![(
+        "cozinha às 10 h".into(),
+        cozinha,
+        fontes_k,
+        camera_da_cozinha(),
+        conjuntos.min(16),
+    )];
+    for rugosidade in [0.05f32, 0.08, 0.25] {
+        let (cena, fontes, camera) = metal_liso_com_sol(rugosidade);
+        let bvh = montar(&cena, None, &opcoes_bvh()).expect("monta");
+        cenas.push((
+            format!("metal (rug. {rugosidade}) + sol"),
+            bvh,
+            fontes,
+            camera,
+            conjuntos,
+        ));
+    }
+    for (nome, bvh, fontes, camera, n_conjuntos) in &cenas {
+        // por conjunto: a média de cada configuração (4 fios; o conjunto `c` usa as amostras
+        // `c * 1_000_000 ..`)
+        let resultados: Vec<Vec<f64>> = std::thread::scope(|s| {
+            let fios: Vec<_> = (0..4u32)
+                .map(|t| {
+                    s.spawn(move || {
+                        let ctxs: Vec<_> = configuracoes
+                            .iter()
+                            .map(|&(_, teto, a_partir_de)| {
+                                contexto(
+                                    bvh,
+                                    fontes,
+                                    camera,
+                                    l,
+                                    a,
+                                    OpcoesCaminho {
+                                        teto_de_brilho: teto,
+                                        teto_a_partir_do_rebatimento: a_partir_de,
+                                        ..OpcoesCaminho::default()
+                                    },
+                                )
+                            })
+                            .collect();
+                        (t..*n_conjuntos)
+                            .step_by(4)
+                            .map(|c| {
+                                medias_pareadas_da_indireta(&ctxs, l, a, c * 1_000_000, amostras)
+                            })
+                            .collect::<Vec<_>>()
+                    })
+                })
+                .collect();
+            fios.into_iter().flat_map(|f| f.join().unwrap()).collect()
+        });
+        println!(
+            "--- {nome}: {} conjuntos de {amostras} amostras por pixel, {l} x {a}",
+            resultados.len()
+        );
+        let sem: Vec<f64> = resultados.iter().map(|r| r[0]).collect();
+        let (media_sem, _) = media_e_erro_padrao(&sem);
+        for (k, (nome_do_teto, _, _)) in configuracoes.iter().enumerate() {
+            let v: Vec<f64> = resultados.iter().map(|r| r[k]).collect();
+            let (m, ep) = media_e_erro_padrao(&v);
+            let mut ord = v.clone();
+            ord.sort_by(|x, y| x.partial_cmp(y).unwrap());
+            let perda: Vec<f64> = resultados.iter().map(|r| r[0] - r[k]).collect();
+            let (p, ep_p) = media_e_erro_padrao(&perda);
+            println!(
+                "teto {nome_do_teto:>18}: média {m:>8.1} ± {ep:>6.1}  conjuntos de {:>8.1} a {:>9.1}  perda pareada {p:>7.1} ± {ep_p:>5.1} = {:>5.1} % ± {:>4.1} %",
+                ord[0],
+                ord[ord.len() - 1],
+                100.0 * p / media_sem,
+                100.0 * ep_p / media_sem,
+            );
+        }
+    }
+}
+
+#[test]
+fn a_geometrica_de_costas_para_o_observador_e_virada_para_ele_como_na_gpu() {
+    // Revisão do PR 67, m5: o `caminho_gbuffer` da GPU vira a geométrica para o lado de quem olha
+    // (`if (dot(ng, wo) < 0) ng = -ng`); a CPU de referência (o oráculo dos testes) confiava que ela
+    // já viesse virada. Um ponto do piso visto de cima com a geométrica `-z` e o relevo para
+    // qualquer lado dá, amostra a amostra, o **mesmo** resultado que com a geométrica `+z`.
+    let cena = planos_com_vidraca(None, 0.0, Some(1000.0));
+    let bvh = montar(&cena, None, &opcoes_bvh()).expect("monta");
+    let fontes = FontesDeLuz {
+        ceu: TabelaDoCeu::uniforme([0.0; 3]),
+        ..FontesDeLuz::apagada()
+    };
+    let ctx = contexto_do_chao(&bvh, &fontes, so_difuso_sem_roleta(1));
+    let observador = normalizar3([0.9, 0.0, 0.3]);
+    let relevo = normalizar3([0.94, 0.0, -0.34]);
+    let mut luz = 0.0f64;
+    for i in 0..2000 {
+        let virada = ctx.amostra_do_ponto_com_relevo(
+            [0.0; 3],
+            [0.0, 0.0, 1.0],
+            relevo,
+            observador,
+            [1.0; 3],
+            0.9,
+            0.0,
+            i,
+        );
+        let de_costas = ctx.amostra_do_ponto_com_relevo(
+            [0.0; 3],
+            [0.0, 0.0, -1.0],
+            relevo,
+            observador,
+            [1.0; 3],
+            0.9,
+            0.0,
+            i,
+        );
+        assert_eq!(virada, de_costas, "amostra {i}");
+        luz += f64::from(virada.indireta[1]);
+        // O ponto sem relevo: a normal de costas dá o mesmo que a de frente.
+        let a = ctx.amostra_do_ponto([0.0; 3], [0.0, 0.0, 1.0], observador, [1.0; 3], 0.9, 0.0, i);
+        let b = ctx.amostra_do_ponto(
+            [0.0; 3],
+            [0.0, 0.0, -1.0],
+            observador,
+            [1.0; 3],
+            0.9,
+            0.0,
+            i,
+        );
+        assert_eq!(a, b, "amostra {i} sem relevo");
+    }
+    assert!(luz / 2000.0 > 100.0, "o teste vê luz: {}", luz / 2000.0);
+}
+
+/// Uma parede vertical fina (o plano `x = x`, de `y` em ±10⁵ e `z` de 0 a 10⁵: dois triângulos).
+fn parede_fina_em_x(x: f64, aparencia: vista3d::IdAparencia) -> MalhaMundo {
+    let l = 1.0e5;
+    MalhaMundo::de_sopa_com_aparencia([
+        ([[x, -l, 0.0], [x, l, 0.0], [x, l, l]], [255; 4], aparencia),
+        ([[x, -l, 0.0], [x, l, l], [x, -l, l]], [255; 4], aparencia),
+    ])
+}
+
+#[test]
+fn a_origem_do_rebatimento_sai_pela_normal_geometrica_e_nao_escorre_pela_de_sombreamento() {
+    // Revisão do PR 67, W5/C1 (a origem do rebatimento por `p + n_sombreamento · viés`, com o lado
+    // ainda decidido pela geométrica). Em ângulo rasante a normal de sombreamento (o relevo) fica
+    // quase **no plano** (`n · ng = 0,005`): a origem por ela anda `viés` (4 mm nesta cena) **ao longo
+    // da superfície**, e um raio que nasce do outro lado de uma parede a 2 mm do ponto atravessa o
+    // que o ponto não vê. O piso é fino (z = 0), o teto emite 1000 cd/m² (z = 4000) e há uma parede
+    // fina em `x = viés / 2`, do lado para onde o relevo aponta. O lóbulo de cosseno em volta de
+    // `n = (1, 0, 0,005)` vai quase todo para +x: a parede o tapa e o ponto vê ~0; pela origem
+    // escorregada (x = +4 mm, já depois da parede) veria ~500. Sem a parede (mesma cena) vê `1000 · g`.
+    let (relevo, geometrica) = (normalizar3([1.0, 0.0, 0.005]), [0.0f32, 0.0, 1.0]);
+    let observador = normalizar3([0.9, 0.0, 0.3]);
+    let fontes = FontesDeLuz {
+        ceu: TabelaDoCeu::uniforme([0.0; 3]),
+        ..FontesDeLuz::apagada()
+    };
+    let sem_parede = montar(
+        &planos_com_vidraca(None, 0.0, Some(1000.0)),
+        None,
+        &opcoes_bvh(),
+    )
+    .expect("monta");
+    let vies = f64::from(sem_parede.vies_mm);
+    assert!(vies > 1.0, "o viés desta cena é de milímetros: {vies}");
+    let mut com = planos_com_vidraca(None, 0.0, Some(1000.0));
+    let parede = com.adicionar_aparencia(Aparencia::opaca("parede", [255; 3], 1.0, 0.0));
+    com.adicionar(
+        ReferenciaObjeto::Decoracao { malha: Id::novo() },
+        "parede".into(),
+        parede_fina_em_x(vies / 2.0, parede),
+    );
+    let com_parede = montar(&com, None, &opcoes_bvh()).expect("monta");
+    assert_eq!(com_parede.vies_mm, sem_parede.vies_mm);
+    let n = 30_000;
+    let luz = |bvh: &BvhPlana| -> f64 {
+        let ctx = contexto_do_chao(bvh, &fontes, so_difuso_sem_roleta(1));
+        (0..n)
+            .map(|i| {
+                let a = ctx.amostra_do_ponto_com_relevo(
+                    [0.0; 3], geometrica, relevo, observador, [1.0; 3], 0.9, 0.0, i,
+                );
+                f64::from(a.indireta[1])
+            })
+            .sum::<f64>()
+            / f64::from(n)
+    };
+    let (livre, tapada) = (luz(&sem_parede), luz(&com_parede));
+    let esperado = 1000.0 * fracao_do_lobulo_acima_do_horizonte(relevo);
+    eprintln!("rasante: sem parede {livre:.1} (esperado {esperado:.1}), com parede {tapada:.1}");
+    assert!(
+        (livre / esperado - 1.0).abs() < 0.04,
+        "sem a parede a luz é {livre}, esperado {esperado}"
+    );
+    assert!(
+        tapada < 0.03 * livre,
+        "a parede a 2 mm tapa o lóbulo: {tapada} contra {livre} sem ela (a origem escorregou?)"
+    );
+}
+
+// ---------------------------------------------------------------------------------------------
+// B3b: o vidro com luz indireta
+// ---------------------------------------------------------------------------------------------
+
+/// O que um vidro de transparência `t` deixa passar, na média sobre a direção sorteada por cosseno:
+/// `t · (1 − 2 ∫ F(μ) μ dμ)` com o Fresnel de Schlick de `F0 = 0,04`:
+/// `1 − (0,04 + 0,96 · 2 · B(2, 6)) = 1 − 0,04 − 0,96 / 21 = 0,914286`.
+const FRACAO_MEDIA_DO_VIDRO: f64 = 1.0 - 0.04 - 0.96 / 21.0;
+
+/// Um plano horizontal enorme em `z` (duas triângulos, voltados para cima).
+fn plano_em(z: f64, aparencia: vista3d::IdAparencia) -> MalhaMundo {
+    let l = 1.0e6;
+    MalhaMundo::de_sopa_com_aparencia([
+        ([[-l, -l, z], [l, -l, z], [l, l, z]], [255; 4], aparencia),
+        ([[-l, -l, z], [l, l, z], [-l, l, z]], [255; 4], aparencia),
+    ])
+}
+
+/// Uma cena de planos infinitos: o piso (z = 0, branco), o teto opcional (z = 4000, branco) e a
+/// vidraça opcional (z = 2000, transparência `t`, branca). `emissao_do_piso` e `emissao_do_teto`
+/// em cd/m².
+fn planos_com_vidraca(
+    t: Option<f32>,
+    emissao_do_piso: f32,
+    teto_com_emissao: Option<f32>,
+) -> CenaVista {
+    let mut cena = CenaVista::vazia();
+    let mut piso = Aparencia::opaca("piso", [255; 3], 1.0, 0.0);
+    piso.emissao = [1.0; 3];
+    piso.intensidade_emissao = emissao_do_piso;
+    let piso = cena.adicionar_aparencia(piso);
+    let mut objetos = vec![("piso", plano_em(0.0, piso))];
+    if let Some(le) = teto_com_emissao {
+        let mut a = Aparencia::opaca("teto", [255; 3], 1.0, 0.0);
+        a.emissao = [1.0; 3];
+        a.intensidade_emissao = le;
+        let teto = cena.adicionar_aparencia(a);
+        objetos.push(("teto", plano_em(4000.0, teto)));
+    }
+    if let Some(t) = t {
+        let mut v = Aparencia::opaca("vidro", [255; 3], 0.05, 0.0);
+        v.transparencia = t;
+        let v = cena.adicionar_aparencia(v);
+        objetos.push(("vidro", plano_em(2000.0, v)));
+    }
+    for (nome, malha) in objetos {
+        cena.adicionar(
+            ReferenciaObjeto::Decoracao { malha: Id::novo() },
+            nome.into(),
+            malha,
+        );
+    }
+    cena
+}
+
+fn so_difuso_sem_roleta(rebatimentos: u32) -> OpcoesCaminho {
+    OpcoesCaminho {
+        rebatimentos,
+        roleta_a_partir_de: 99,
+        so_difuso: true,
+        com_direta: true,
+        ..OpcoesCaminho::default()
+    }
+}
+
+#[test]
+fn o_ceu_visto_por_uma_vidraca_escala_pela_transmissao_com_o_fresnel_do_angulo() {
+    // B3b: uma janela (a vidraça acima do piso) sob um céu uniforme de 1000 cd/m². O piso branco
+    // vê o céu **só** pela vidraça: `ceu_visivel = 1000 · t · 0,914` (a média do `1 − F` do ângulo
+    // sorteado por cosseno). Antes do B3b o vidro estava fora da BVH e valia 1000.
+    let fontes = FontesDeLuz {
+        ceu: TabelaDoCeu::uniforme([1000.0; 3]),
+        ..FontesDeLuz::apagada()
+    };
+    let medir = |t: Option<f32>| {
+        let bvh = montar(&planos_com_vidraca(t, 0.0, None), None, &opcoes_bvh()).expect("monta");
+        let ctx = contexto_do_chao(&bvh, &fontes, so_difuso_sem_roleta(2));
+        ctx.amostrar_ponto(
+            [0.0; 3],
+            [0.0, 0.0, 1.0],
+            [0.0, 0.0, 1.0],
+            [1.0; 3],
+            1.0,
+            0.0,
+            100_000,
+        )
+    };
+    let sem = medir(None);
+    assert!(
+        (sem.ceu_visivel[1] - 1000.0).abs() < 1e-2,
+        "{:?}",
+        sem.ceu_visivel
+    );
+    for t in [1.0f32, 0.5, 0.2] {
+        let com = medir(Some(t));
+        let esperado = 1000.0 * f64::from(t) * FRACAO_MEDIA_DO_VIDRO;
+        let obtido = f64::from(com.ceu_visivel[1]);
+        assert!(
+            (obtido / esperado - 1.0).abs() < 0.01,
+            "t = {t}: {obtido} contra {esperado}"
+        );
+        // Sem cor: os três canais iguais.
+        assert!((com.ceu_visivel[0] - com.ceu_visivel[2]).abs() < 1e-3 * com.ceu_visivel[0]);
+        assert_eq!(
+            com.indireta, [0.0; 3],
+            "nada para rebater: o céu é o do ceu_visivel"
+        );
+    }
+}
+
+#[test]
+fn o_vidro_transparente_so_perde_o_fresnel_e_o_raio_que_passa_duas_vezes_perde_duas() {
+    // O mesmo vidro com t = 1: a luz passa **menos o Fresnel do ângulo** (0,914 na média), não 1. E
+    // dois planos emissivos (piso e teto, ρ = 1) com a vidraça no meio: o raio 1 (piso → teto) cruza
+    // a vidraça uma vez e o raio 2 (teto → piso) duas, então com 2 rebatimentos
+    // `L = L_teto · a + L_piso · a²`, `a = t · 0,914` (os dois cossenos são independentes).
+    let (le_teto, le_piso) = (100.0f32, 50.0f32);
+    let fontes = FontesDeLuz::apagada();
+    let medir = |t: Option<f32>| {
+        let bvh = montar(
+            &planos_com_vidraca(t, le_piso, Some(le_teto)),
+            None,
+            &opcoes_bvh(),
+        )
+        .expect("monta");
+        let ctx = contexto_do_chao(&bvh, &fontes, so_difuso_sem_roleta(2));
+        ctx.amostrar_ponto(
+            [0.0; 3],
+            [0.0, 0.0, 1.0],
+            [0.0, 0.0, 1.0],
+            [1.0; 3],
+            1.0,
+            0.0,
+            200_000,
+        )
+        .indireta[1]
+    };
+    // Sem vidraça: 100 + 50 exatos.
+    let sem = medir(None);
+    assert!((sem / 150.0 - 1.0).abs() < 1e-3, "{sem}");
+    for t in [1.0f32, 0.5] {
+        let a = f64::from(t) * FRACAO_MEDIA_DO_VIDRO;
+        let esperado = f64::from(le_teto) * a + f64::from(le_piso) * a * a;
+        let obtido = f64::from(medir(Some(t)));
+        assert!(
+            (obtido / esperado - 1.0).abs() < 0.01,
+            "t = {t}: {obtido} contra {esperado}"
+        );
+    }
+}
+
+#[test]
+fn o_sol_e_a_lampada_atravessam_a_vidraca_com_a_transmissao_dela() {
+    // O raio de sombra que cruza a vidraça vale a transmissão (e não 0 nem 1): o sol de ângulo
+    // conhecido (cosseno 0,9327 com a normal da vidraça) e uma lâmpada pontual a pino sobre o ponto.
+    let sol = SolPlano {
+        direcao: [0.3, 0.2, 0.932_737_9],
+        lux: [50_000.0; 3],
+        cos_raio: 0.999_989_2,
+    };
+    let sem_nada = FontesDeLuz {
+        sol: Some(sol),
+        ..FontesDeLuz::apagada()
+    };
+    let mut opcoes_lampada = opcoes_do_cornell(QualidadeRealista::navegacao());
+    // (Fora da diagonal do quadrado da vidraça: sobre a aresta compartilhada os dois triângulos
+    // contariam.)
+    opcoes_lampada.luzes = vec![Luz::pontual([300.0, 100.0, 3000.0], 12_000.0, 4000.0)];
+    let direta = |t: Option<f32>, lampada: bool, z_da_vidraca_acima: bool| {
+        let mut cena = planos_com_vidraca(t, 0.0, None);
+        if z_da_vidraca_acima && t.is_some() {
+            // Move a vidraça de 2000 para 5000: acima da lâmpada (3000), não está no caminho dela.
+            for o in &mut cena.objetos {
+                if o.nome == "vidro" {
+                    for p in &mut o.malha.posicoes {
+                        p[2] = 5000.0;
+                    }
+                }
+            }
+        }
+        let bvh = montar(&cena, None, &opcoes_bvh()).expect("monta");
+        let fontes = if lampada {
+            let mut f = FontesDeLuz::de_opcoes(&opcoes_lampada, bvh.origem, 64);
+            f.ceu = TabelaDoCeu::uniforme([0.0; 3]);
+            f
+        } else {
+            sem_nada.clone()
+        };
+        let ctx = contexto_do_chao(&bvh, &fontes, so_difuso_sem_roleta(1));
+        ctx.amostrar_ponto(
+            [0.0; 3],
+            [0.0, 0.0, 1.0],
+            [0.0, 0.0, 1.0],
+            [1.0; 3],
+            1.0,
+            0.0,
+            1000,
+        )
+        .direta[1]
+    };
+    let f = |cos: f32| 0.04 + 0.96 * (1.0 - cos).powi(5);
+    // O sol.
+    let sem = direta(None, false, false);
+    assert!(sem > 1000.0, "o sol bate no piso: {sem}");
+    for t in [1.0f32, 0.4] {
+        let com = direta(Some(t), false, false);
+        let esperado = t * (1.0 - f(0.932_737_9));
+        assert!(
+            (com / sem - esperado).abs() < 2e-3,
+            "sol, t = {t}: razão {} contra {esperado}",
+            com / sem
+        );
+    }
+    // A lâmpada: incidência normal, F = 0,04.
+    let sem = direta(None, true, false);
+    assert!(sem > 10.0, "a lâmpada ilumina o piso: {sem}");
+    for t in [1.0f32, 0.4] {
+        let com = direta(Some(t), true, false);
+        assert!(
+            (com / sem - t * 0.96).abs() < 2e-3,
+            "lâmpada, t = {t}: razão {} contra {}",
+            com / sem,
+            t * 0.96
+        );
+    }
+    // A vidraça acima da lâmpada não está entre ela e o piso: a luz passa intacta.
+    let atras = direta(Some(0.4), true, true);
+    assert!((atras / sem - 1.0).abs() < 1e-4, "{atras} contra {sem}");
+}
+
+#[test]
+fn o_raio_primario_ignora_o_vidro_e_o_limite_de_vidracas_absorve_sem_laco_infinito() {
+    // O raio da câmera atravessa a vidraça sem multiplicar (a fase A a redesenha por cima): a
+    // superfície vista é o piso. Vinte vidraças empilhadas (acima do limite de 16 faces): o raio de
+    // rebatimento é dado como absorvido (transmissão 0, sem acerto), em tempo finito.
+    use vista3d::realista::indireta::bvh::FACES_DE_VIDRO_MAXIMAS;
+    let mut cena = planos_com_vidraca(Some(0.9), 0.0, None);
+    let v = cena.adicionar_aparencia({
+        let mut a = Aparencia::opaca("vidro 2", [255; 3], 0.05, 0.0);
+        a.transparencia = 0.9;
+        a
+    });
+    for k in 0..20 {
+        cena.adicionar(
+            ReferenciaObjeto::Decoracao { malha: Id::novo() },
+            format!("vidro {k}"),
+            plano_em(100.0 + 50.0 * f64::from(k), v),
+        );
+    }
+    let bvh = montar(&cena, None, &opcoes_bvh()).expect("monta");
+    let o = bvh.para_a_bvh([0.0, 0.0, 3000.0]);
+    // Do alto para baixo: 21 vidraças (a de 2000 e as vinte) até o piso.
+    let (a, t) = bvh.atravessar(o, [0.0, 0.0, -1.0], 1e30, true);
+    assert!(a.is_none() && t == [0.0; 3], "{a:?} {t:?}");
+    // A origem entre a 5ª vidraça e o piso (4 vidraças): chega ao piso com 4 transmissões.
+    let o = bvh.para_a_bvh([0.0, 0.0, 275.0]);
+    let (a, t) = bvh.atravessar(o, [0.0, 0.0, -1.0], 1e30, true);
+    let a = a.expect("o piso");
+    assert!(!bvh.e_vidro(a.triangulo));
+    let m = 0.9f32 * (1.0 - 0.04);
+    assert!((t[1] - m.powi(4)).abs() < 1e-5, "{t:?}");
+    // O limite: exatamente `FACES_DE_VIDRO_MAXIMAS` faces ainda passam.
+    let o = bvh.para_a_bvh([
+        0.0,
+        0.0,
+        100.0 + 50.0 * (FACES_DE_VIDRO_MAXIMAS as f64 - 1.0) + 25.0,
+    ]);
+    let (a, _) = bvh.atravessar(o, [0.0, 0.0, -1.0], 1e30, true);
+    assert!(a.is_some(), "16 faces passam");
+    let o = bvh.para_a_bvh([
+        0.0,
+        0.0,
+        100.0 + 50.0 * FACES_DE_VIDRO_MAXIMAS as f64 + 25.0,
+    ]);
+    let (a, t) = bvh.atravessar(o, [0.0, 0.0, -1.0], 1e30, true);
+    assert!(a.is_none() && t == [0.0; 3], "a 17ª absorve");
+}
+
+#[test]
+fn o_raio_primario_da_camera_atravessa_o_vidro_sem_multiplicar() {
+    // A câmera (z = 3000) olha para baixo por uma vidraça de t = 0,5 (z = 2000): o ponto primário é
+    // o **piso**, e a luz dele (o céu pela vidraça, 500 · 0,5 · 0,914 = 228,6) tem a transmissão
+    // **uma** vez (a do raio de rebatimento), não duas: o raio primário não multiplica, a fase A
+    // redesenha o vidro por cima. Se o primário parasse na vidraça, o ponto seria o próprio vidro.
+    let camera = CameraVista {
+        olho: [0.0, 0.0, 3000.0],
+        alvo: [0.0, 0.0, 0.0],
+        cima: [0.0, 1.0, 0.0],
+        projecao: Projecao::Perspectiva {
+            campo_de_visao: 4.0,
+        },
+        perto: 50.0,
+        longe: 20_000.0,
+    };
+    let fontes = FontesDeLuz {
+        ceu: TabelaDoCeu::uniforme([500.0; 3]),
+        ..FontesDeLuz::apagada()
+    };
+    let bvh = montar(
+        &planos_com_vidraca(Some(0.5), 0.0, None),
+        None,
+        &opcoes_bvh(),
+    )
+    .expect("monta");
+    let ctx = contexto(&bvh, &fontes, &camera, 3, 3, so_difuso_sem_roleta(1));
+    let n = 20_000;
+    let media: f64 = (0..n)
+        .map(|i| f64::from(ctx.amostra(1, 1, i).ceu_visivel[1]))
+        .sum::<f64>()
+        / f64::from(n);
+    let esperado = 500.0 * 0.5 * FRACAO_MEDIA_DO_VIDRO;
+    assert!(
+        (media / esperado - 1.0).abs() < 0.02,
+        "{media} contra {esperado}"
+    );
+}
+
+// ---------------------------------------------------------------------------------------------
+// B3b, item 5: o reservatório de luzes com visibilidade
+// ---------------------------------------------------------------------------------------------
+
+/// O piso (z de -50 a 0) e uma parede alta em x de 400 a 500, no caminho entre a origem e a luz forte
+/// que fica do outro lado (x > 500).
+fn piso_com_parede() -> CenaVista {
+    let mut cena = CenaVista::vazia();
+    let id = cena.adicionar_aparencia(Aparencia::opaca("branco", [220; 3], 0.9, 0.0));
+    for (mn, mx) in [
+        ([-1.0e5, -1.0e5, -50.0], [1.0e5, 1.0e5, 0.0]),
+        ([400.0, -4000.0, 0.0], [500.0, 4000.0, 4000.0]),
+    ] {
+        let malha = MalhaMundo::caixa_orientada(
+            &Transformacao::translacao(mn[0], mn[1], mn[2]),
+            mx[0] - mn[0],
+            mx[1] - mn[1],
+            mx[2] - mn[2],
+            [255; 4],
+        )
+        .com_aparencia(id);
+        cena.adicionar(
+            ReferenciaObjeto::Decoracao { malha: Id::novo() },
+            "c".into(),
+            malha,
+        );
+    }
+    cena
+}
+
+/// As fontes só com as luzes dadas (sem sol nem céu).
+fn so_as_luzes(luzes: Vec<Luz>, origem: [f64; 3]) -> FontesDeLuz {
+    let o = OpcoesRealista {
+        luzes,
+        ..OpcoesRealista::default()
+    };
+    let mut f = FontesDeLuz::de_opcoes(&o, origem, 64);
+    f.ceu = TabelaDoCeu::uniforme([0.0; 3]);
+    f.sol = None;
+    f
+}
+
+/// Média e variância (do canal verde) da luz **direta** de `n` amostras num ponto de piso, com
+/// `candidatos` candidatos de luz.
+fn direta_do_piso(
+    bvh: &BvhPlana,
+    fontes: &FontesDeLuz,
+    candidatos: u32,
+    normal: [f32; 3],
+    ponto: [f64; 3],
+    n: u32,
+) -> (f64, f64) {
+    direta_do_piso_no_canal(bvh, fontes, candidatos, normal, ponto, n, 1)
+}
+
+/// Como [`direta_do_piso`], no canal `canal` (0 = R, 1 = G, 2 = B).
+fn direta_do_piso_no_canal(
+    bvh: &BvhPlana,
+    fontes: &FontesDeLuz,
+    candidatos: u32,
+    normal: [f32; 3],
+    ponto: [f64; 3],
+    n: u32,
+    canal: usize,
+) -> (f64, f64) {
+    let ctx = contexto_do_chao(
+        bvh,
+        fontes,
+        OpcoesCaminho {
+            rebatimentos: 1,
+            com_direta: true,
+            so_difuso: true,
+            candidatos_de_luz: candidatos,
+            ..OpcoesCaminho::default()
+        },
+    );
+    let (mut soma, mut soma2) = (0.0f64, 0.0f64);
+    for i in 0..n {
+        let a = ctx.amostra_do_ponto(ponto, normal, normal, [0.8; 3], 0.9, 0.0, i);
+        let v = f64::from(a.direta[canal]);
+        soma += v;
+        soma2 += v * v;
+    }
+    let m = soma / f64::from(n);
+    (m, (soma2 / f64::from(n) - m * m).max(0.0))
+}
+
+/// A luz direta exata num ponto: a soma da de cada luz sozinha (com uma luz só a escolha é
+/// determinística e a sombra de uma luz pontual também).
+fn direta_exata(bvh: &BvhPlana, luzes: &[Luz], normal: [f32; 3], ponto: [f64; 3]) -> f64 {
+    direta_exata_no_canal(bvh, luzes, normal, ponto, 1)
+}
+
+/// Como [`direta_exata`], no canal `canal`.
+fn direta_exata_no_canal(
+    bvh: &BvhPlana,
+    luzes: &[Luz],
+    normal: [f32; 3],
+    ponto: [f64; 3],
+    canal: usize,
+) -> f64 {
+    luzes
+        .iter()
+        .map(|l| {
+            let f = so_as_luzes(vec![l.clone()], bvh.origem);
+            direta_do_piso_no_canal(bvh, &f, 1, normal, ponto, 1, canal).0
+        })
+        .sum()
+}
+
+/// A cena do item 5: uma luz forte escondida atrás da parede e duas fracas à vista.
+fn luzes_com_uma_escondida() -> Vec<Luz> {
+    vec![
+        Luz::pontual([1200.0, 0.0, 800.0], 600_000.0, 3000.0),
+        Luz::pontual([-500.0, 200.0, 900.0], 8_000.0, 3000.0),
+        Luz::pontual([-300.0, -400.0, 700.0], 6_000.0, 3000.0),
+    ]
+}
+
+#[test]
+fn a_escolha_com_visibilidade_nao_e_viesada_e_tira_o_ruido_da_luz_escondida() {
+    // B3b item 5. Uma luz forte atrás da parede (a pesada da escolha, mas sem contribuição) e duas
+    // fracas à vista. A média de muitas amostras tem de ser a **exata** (a soma da direta de cada
+    // luz sozinha) com 1, 2 e 4 candidatos (não viés), e a variância cai com os candidatos: com um
+    // só, a escolha cai na escondida quase sempre e a imagem é quase só zero com picos; com quatro
+    // candidatos e a visibilidade no peso, quase sempre sobra um visível.
+    let bvh = montar(&piso_com_parede(), None, &opcoes_bvh()).expect("monta");
+    let luzes = luzes_com_uma_escondida();
+    let fontes = so_as_luzes(luzes.clone(), bvh.origem);
+    let n_normal = [0.0f32, 0.0, 1.0];
+    let ponto = [0.0, 0.0, 0.0];
+    let exata = direta_exata(&bvh, &luzes, n_normal, ponto);
+    assert!(exata > 1.0, "a direta exata é {exata}");
+    let n = 6000;
+    let mut variancias = Vec::new();
+    for candidatos in [1, 2, 4] {
+        let (media, var) = direta_do_piso(&bvh, &fontes, candidatos, n_normal, ponto, n);
+        let erro_padrao = (var / f64::from(n)).sqrt();
+        eprintln!(
+            "candidatos {candidatos}: média {media:.3} (exata {exata:.3}), desvio por amostra {:.3} ({:.2} da média)",
+            var.sqrt(),
+            var.sqrt() / exata
+        );
+        assert!(
+            (media - exata).abs() < 4.0 * erro_padrao + 1e-3 * exata,
+            "{candidatos} candidatos: média {media} contra a exata {exata} (erro padrão {erro_padrao})"
+        );
+        variancias.push(var);
+    }
+    assert!(
+        variancias[2] < 0.5 * variancias[0],
+        "a variância com 4 candidatos ({}) não é bem menor que com 1 ({})",
+        variancias[2],
+        variancias[0]
+    );
+    assert!(variancias[1] < variancias[0], "{variancias:?}");
+}
+
+#[test]
+fn a_fita_que_cruza_o_plano_do_receptor_nao_e_viesada_com_1_2_e_4_candidatos() {
+    // Revisão do PR 67, m1 (W14/C3): o cosseno do receptor da fita só no **meio** do segmento. Uma
+    // fita vertical que cruza o plano do piso (z de +200 a -400 em x = -300: o meio, z = -100, fica
+    // atrás do plano; a parte da frente, z de 0 a 200, ilumina o ponto) perderia a parte da frente: a
+    // escolha a daria como atrás do plano (peso 0) e a média ficaria só com a luz pontual (viés para
+    // baixo). A média de muitas amostras com a fita e uma luz pontual fraca tem de ser a **soma** da
+    // luz direta de cada uma sozinha (a da fita por uma média de 40 000 amostras: ela sorteia um
+    // ponto do segmento), com 1, 2 e 4 candidatos.
+    let bvh = montar(&piso_com_parede(), None, &opcoes_bvh()).expect("monta");
+    let fita = Luz::fita(
+        [-300.0, 0.0, 200.0],
+        [-300.0, 0.0, -400.0],
+        [1.0, 0.0, 0.0],
+        20_000.0,
+        4000.0,
+    );
+    let pontual = Luz::pontual([-500.0, 200.0, 900.0], 8_000.0, 3000.0);
+    let luzes = vec![fita.clone(), pontual.clone()];
+    let fontes = so_as_luzes(luzes, bvh.origem);
+    let normal = [0.0f32, 0.0, 1.0];
+    let ponto = [0.0, 0.0, 0.0];
+    let (da_fita, var_fita) = direta_do_piso(
+        &bvh,
+        &so_as_luzes(vec![fita], bvh.origem),
+        1,
+        normal,
+        ponto,
+        40_000,
+    );
+    let da_pontual = direta_exata(&bvh, &[pontual], normal, ponto);
+    let exata = da_fita + da_pontual;
+    eprintln!(
+        "fita {da_fita:.3} (dp {:.3}), pontual {da_pontual:.3}",
+        var_fita.sqrt()
+    );
+    assert!(
+        da_fita > 0.3 * exata,
+        "a fita é uma parte grande da luz: {da_fita} de {exata}"
+    );
+    let erro_da_exata = (var_fita / 40_000.0).sqrt();
+    let n = 6000;
+    for candidatos in [1, 2, 4] {
+        let (media, var) = direta_do_piso(&bvh, &fontes, candidatos, normal, ponto, n);
+        let erro_padrao = (var / f64::from(n)).sqrt().hypot(erro_da_exata);
+        eprintln!(
+            "candidatos {candidatos}: média {media:.3} (exata {exata:.3} ± {erro_padrao:.3})"
+        );
+        assert!(
+            (media - exata).abs() < 4.0 * erro_padrao + 1e-3 * exata,
+            "{candidatos} candidatos: média {media} contra a exata {exata} (erro padrão {erro_padrao})"
+        );
+    }
+}
+
+/// O piso (z de -50 a 0) e uma vidraça **azul** horizontal (z = 700, `x` de -1500 a -100, `y` de
+/// -1000 a 1000, transparência `t`) por cima do trecho do piso que fica sob a luz forte do lado de `x < 0`.
+fn piso_com_vidraca_sobre_uma_luz(t: f32) -> CenaVista {
+    let mut cena = CenaVista::vazia();
+    let id = cena.adicionar_aparencia(Aparencia::opaca("branco", [220; 3], 0.9, 0.0));
+    // Vidro **azul**: a transmissão por canal é `t · cor`, então a luminância `τ` (que sorteia o
+    // candidato) e a cor da luz que passa são diferentes.
+    let mut v = Aparencia::opaca("vidro", [20, 20, 255], 0.05, 0.0);
+    v.transparencia = t;
+    let vidro = cena.adicionar_aparencia(v);
+    let piso = MalhaMundo::caixa_orientada(
+        &Transformacao::translacao(-1.0e5, -1.0e5, -50.0),
+        2.0e5,
+        2.0e5,
+        50.0,
+        [255; 4],
+    )
+    .com_aparencia(id);
+    let vidraca = MalhaMundo::de_sopa_com_aparencia([
+        (
+            [
+                [-1500.0, -1000.0, 700.0],
+                [-100.0, -1000.0, 700.0],
+                [-100.0, 1000.0, 700.0],
+            ],
+            [255; 4],
+            vidro,
+        ),
+        (
+            [
+                [-1500.0, -1000.0, 700.0],
+                [-100.0, 1000.0, 700.0],
+                [-1500.0, 1000.0, 700.0],
+            ],
+            [255; 4],
+            vidro,
+        ),
+    ]);
+    for (nome, malha) in [("piso", piso), ("vidraça", vidraca)] {
+        cena.adicionar(
+            ReferenciaObjeto::Decoracao { malha: Id::novo() },
+            nome.into(),
+            malha,
+        );
+    }
+    cena
+}
+
+/// A luz forte sob a vidraça (a de maior `v` e menor `τ`) e uma fraca ao ar livre.
+fn luzes_uma_sob_a_vidraca() -> Vec<Luz> {
+    vec![
+        Luz::pontual([-400.0, 0.0, 900.0], 100_000.0, 3000.0),
+        Luz::pontual([500.0, 0.0, 900.0], 10_000.0, 3000.0),
+    ]
+}
+
+#[test]
+fn a_escolha_entre_candidatos_e_proporcional_a_transmissao_e_nao_a_primeira_visivel() {
+    // Revisão do PR 67, m1 (W15: o RIS escolhe o primeiro candidato visível em vez de sortear
+    // proporcional a `τ`). Na cena da luz escondida `τ` só vale 0 ou 1 e as duas escolhas dão a mesma
+    // média. Com uma vidraça **colorida** (azul: a transmissão por canal difere da luminância `τ`) na
+    // frente da luz forte e a outra luz ao ar livre, escolher o primeiro visível dá a cada canal uma
+    // média diferente da certa (no vermelho −39 % com 2 candidatos: 129 contra 211). A média de muitas
+    // amostras com 2 e 4 candidatos, canal a canal, tem de ser a soma da luz direta de cada luz
+    // sozinha (uma só luz: a escolha é determinística).
+    let bvh = montar(&piso_com_vidraca_sobre_uma_luz(0.9), None, &opcoes_bvh()).expect("monta");
+    let luzes = luzes_uma_sob_a_vidraca();
+    let fontes = so_as_luzes(luzes.clone(), bvh.origem);
+    let normal = [0.0f32, 0.0, 1.0];
+    let ponto = [-300.0, 0.0, 0.0];
+    let n = 40_000;
+    for canal in [0, 2] {
+        let exata = direta_exata_no_canal(&bvh, &luzes, normal, ponto, canal);
+        let sob = direta_exata_no_canal(&bvh, &luzes[..1], normal, ponto, canal);
+        let livre = direta_exata_no_canal(&bvh, &luzes[1..], normal, ponto, canal);
+        eprintln!(
+            "canal {canal}: exata {exata:.3} (sob a vidraça {sob:.3}, ao ar livre {livre:.3})"
+        );
+        assert!(sob > 0.0 && livre > 0.0, "as duas luzes chegam ao ponto");
+        for candidatos in [1, 2, 4] {
+            let (media, var) =
+                direta_do_piso_no_canal(&bvh, &fontes, candidatos, normal, ponto, n, canal);
+            let erro_padrao = (var / f64::from(n)).sqrt();
+            eprintln!(
+                "canal {canal}, {candidatos} candidatos: média {media:.3} (exata {exata:.3}), erro padrão {erro_padrao:.3}"
+            );
+            assert!(
+                (media - exata).abs() < 4.0 * erro_padrao + 1e-3 * exata,
+                "canal {canal}, {candidatos} candidatos: média {media} contra a exata {exata} (erro padrão {erro_padrao})"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_luz_atras_do_plano_do_receptor_tem_peso_zero_e_nao_gasta_a_escolha() {
+    // B3b item 5, o mínimo obrigatório: o peso leva o cosseno do receptor. Parede (normal +x) com
+    // uma luz forte **atrás** dela e uma fraca à frente: a escolha tem de ser sempre a da frente
+    // (variância exatamente 0 da luz direta, que é a da fraca só), e o peso da de trás é 0. Sem o
+    // termo geométrico a escolha caía na de trás em ~99 % das amostras (contribuição zero).
+    use vista3d::realista::indireta::caminho::peso_da_luz;
+    let bvh = montar(&piso_com_parede(), None, &opcoes_bvh()).expect("monta");
+    // O receptor é um ponto de x = 0 a z = 600, de normal +x: uma luz forte atrás dele (x < 0) e uma
+    // fraca à frente e à vista (antes da parede, que fica em x de 400 a 500).
+    let luzes = vec![
+        Luz::pontual([-1000.0, 0.0, 600.0], 900_000.0, 3000.0),
+        Luz::pontual([300.0, 100.0, 700.0], 9_000.0, 3000.0),
+    ];
+    let fontes = so_as_luzes(luzes.clone(), bvh.origem);
+    let normal = [1.0f32, 0.0, 0.0];
+    let ponto = [0.0, 0.0, 600.0];
+    let tabela = &fontes.luzes;
+    let p = bvh.para_a_bvh(ponto);
+    assert_eq!(
+        peso_da_luz(&tabela[0], p, normal),
+        0.0,
+        "a luz atrás do plano pesa 0"
+    );
+    assert!(peso_da_luz(&tabela[1], p, normal) > 0.0);
+    // O mesmo ponto virado ao contrário (normal -x): agora a de trás é a que pesa.
+    assert!(peso_da_luz(&tabela[0], p, [-1.0, 0.0, 0.0]) > 0.0);
+    assert_eq!(peso_da_luz(&tabela[1], p, [-1.0, 0.0, 0.0]), 0.0);
+    // O que valia antes: o peso sem o cosseno do receptor, isto é, o de agora com a normal apontada
+    // para a própria luz (cosseno 1). Com ele a luz de trás era a escolhida em mais de 90 % das
+    // amostras, todas de contribuição zero: o que o termo geométrico tira.
+    let sem_cosseno = |k: usize| {
+        let para =
+            |l: &[[f32; 4]; 4]| normalizar3([l[0][0] - p[0], l[0][1] - p[1], l[0][2] - p[2]]);
+        peso_da_luz(&tabela[k], p, para(&tabela[k]))
+    };
+    let antes_de_tras = sem_cosseno(0) / (sem_cosseno(0) + sem_cosseno(1));
+    eprintln!("chance da luz de trás antes: {antes_de_tras:.3}; agora 0");
+    assert!(antes_de_tras > 0.9, "{antes_de_tras}");
+    // O peso cresce com o cosseno do receptor: inclinar a normal para longe da luz o reduz.
+    let reto = peso_da_luz(&tabela[1], p, normalizar3([1.0, 0.0, 0.0]));
+    let obliquo = peso_da_luz(&tabela[1], p, normalizar3([0.2, 0.0, 1.0]));
+    assert!(obliquo < reto, "{obliquo} contra {reto}");
+    // Na amostragem de verdade: com um candidato, só a da frente é escolhida.
+    let (media, var) = direta_do_piso(&bvh, &fontes, 1, normal, ponto, 200);
+    let exata = direta_exata(&bvh, &luzes, normal, ponto);
+    assert!(exata > 0.5, "a direta exata é {exata}");
+    assert!(
+        (media - exata).abs() < 1e-3 * exata,
+        "{media} contra {exata}"
+    );
+    assert!(
+        var < 1e-9 * exata * exata,
+        "variância {var}: a escolha oscilou"
+    );
+}
+
+fn normalizar3(v: [f32; 3]) -> [f32; 3] {
+    let c = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
+    [v[0] / c, v[1] / c, v[2] / c]
+}
+
+/// MEDIDA (não é teste de regressão): o ruído da luz direta e o custo por amostra do reservatório com
+/// 1, 2 e 4 candidatos, na cena da luz escondida e na cozinha de noite. Rode com
+/// `cargo test -p vista3d --release --test indireta -- --ignored --nocapture medir_o_reservatorio`.
+#[test]
+#[ignore = "medida; ver a especificação (B3b)"]
+fn medir_o_reservatorio_de_luzes_com_visibilidade() {
+    use std::time::Instant;
+    // 1. A luz escondida atrás da parede, num ponto do piso.
+    let bvh = montar(&piso_com_parede(), None, &opcoes_bvh()).expect("monta");
+    let fontes = so_as_luzes(luzes_com_uma_escondida(), bvh.origem);
+    println!("-- luz escondida atrás da parede (ponto do piso, 200 000 amostras) --");
+    let (mut base_cv2, mut base_us) = (0.0, 0.0);
+    for candidatos in [1, 2, 4] {
+        let t = Instant::now();
+        let (m, v) = direta_do_piso(
+            &bvh,
+            &fontes,
+            candidatos,
+            [0.0, 0.0, 1.0],
+            [0.0; 3],
+            200_000,
+        );
+        let us = t.elapsed().as_secs_f64() * 1e6 / 200_000.0;
+        let cv2 = v / (m * m);
+        if candidatos == 1 {
+            base_cv2 = cv2;
+            base_us = us;
+        }
+        println!(
+            "candidatos {candidatos}: média {m:.2}, CV {:.3}, variância relativa {:.2} do de 1 candidato, {us:.2} us/amostra, eficiência (1/(variância·tempo)) {:.2} do de 1",
+            cv2.sqrt(),
+            cv2 / base_cv2,
+            (base_cv2 * base_us) / (cv2 * us)
+        );
+    }
+    // 2. A cozinha de noite: o ruído da luz direta por pixel (16 x 12 pixels, 64 amostras cada).
+    let cena = cozinha_de_teste();
+    let bvh = montar(&cena, None, &opcoes_bvh()).expect("monta");
+    let o = opcoes_da_cozinha_noite(QualidadeRealista::navegacao());
+    let mut fontes = FontesDeLuz::de_opcoes(&o, bvh.origem, 64);
+    fontes.sol = None;
+    println!("-- cozinha de noite (16 x 12 pixels x 64 amostras) --");
+    let camera = camera_da_cozinha();
+    let mut base = (0.0, 0.0);
+    for candidatos in [1, 2, 4] {
+        let ctx = ContextoDoCaminho::novo(
+            &bvh,
+            &fontes,
+            &camera,
+            16,
+            12,
+            OpcoesCaminho {
+                com_direta: true,
+                rebatimentos: 1,
+                candidatos_de_luz: candidatos,
+                ..OpcoesCaminho::default()
+            },
+        )
+        .expect("câmera");
+        let t = Instant::now();
+        let (mut soma_cv2, mut n_pix) = (0.0f64, 0u32);
+        for y in 0..12 {
+            for x in 0..16 {
+                let v: Vec<f64> = (0..64)
+                    .map(|i| f64::from(ctx.amostra(x, y, i).direta[1]))
+                    .collect();
+                let m = v.iter().sum::<f64>() / 64.0;
+                if m > 1e-3 {
+                    let var = v.iter().map(|a| (a - m) * (a - m)).sum::<f64>() / 64.0;
+                    soma_cv2 += var / (m * m);
+                    n_pix += 1;
+                }
+            }
+        }
+        let us = t.elapsed().as_secs_f64() * 1e6 / (16.0 * 12.0 * 64.0);
+        let cv2 = soma_cv2 / f64::from(n_pix.max(1));
+        if candidatos == 1 {
+            base = (cv2, us);
+        }
+        println!(
+            "candidatos {candidatos}: CV² médio {cv2:.3} ({:.2} do de 1), {us:.1} us/amostra ({:.2} do de 1), eficiência {:.2} do de 1 ({n_pix} pixels com luz)",
+            cv2 / base.0,
+            us / base.1,
+            (base.0 * base.1) / (cv2 * us)
+        );
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// B3b, item 6 (M6): o viés da origem usa a normal geométrica, não a do relevo
+// ---------------------------------------------------------------------------------------------
+
+/// A fração do lóbulo de cosseno em volta de `n` que fica acima do plano z = 0 (uma conta do teste,
+/// independente do caminho de luz: Monte Carlo com um gerador próprio).
+fn fracao_do_lobulo_acima_do_horizonte(n: [f32; 3]) -> f64 {
+    let n = normalizar3(n);
+    let ref_ = if n[0].abs() < 0.9 {
+        [1.0, 0.0, 0.0]
+    } else {
+        [0.0, 1.0, 0.0]
+    };
+    let cruz = |a: [f32; 3], b: [f32; 3]| {
+        [
+            a[1] * b[2] - a[2] * b[1],
+            a[2] * b[0] - a[0] * b[2],
+            a[0] * b[1] - a[1] * b[0],
+        ]
+    };
+    let t = normalizar3(cruz(n, ref_));
+    let b = cruz(n, t);
+    let mut r = Lcg(99);
+    let total = 400_000;
+    let acima = (0..total)
+        .filter(|_| {
+            let (u1, u2) = (r.proximo() as f32, r.proximo() as f32);
+            let (rr, fi) = (u1.sqrt(), std::f32::consts::TAU * u2);
+            let (x, y, z) = (rr * fi.cos(), rr * fi.sin(), (1.0 - u1).sqrt());
+            z * n[2] + x * t[2] + y * b[2] > 0.0
+        })
+        .count();
+    acima as f64 / f64::from(total)
+}
+
+#[test]
+fn o_vies_da_origem_usa_a_normal_geometrica_e_o_relevo_nao_poe_a_origem_abaixo_do_piso() {
+    // B3b item 6 (M6). Um piso fino (dois triângulos, z = 0) e um teto que emite 1000 cd/m² (z =
+    // 4000), sem céu, sol nem luzes. O ponto do G-buffer tem a normal geométrica +z e uma normal de
+    // **relevo** que, em ângulo rasante, aponta para baixo do plano (o mapa de normais a inclina 110°
+    // e a fase A a deixa de frente para o olho). Antes, a origem do raio era `p + n_relevo · viés`,
+    // **abaixo** do piso: os raios que sobem batiam na face de baixo do piso e o teto sumia (a luz
+    // vista era 0). Agora o lado e a origem vêm da normal geométrica: a normal de sombreamento é
+    // virada para o lado dela e a luz vista é `1000 · g`, com `g` a fração do lóbulo de cosseno da
+    // normal virada que fica acima do plano (conta à parte, por Monte Carlo independente).
+    let cena = planos_com_vidraca(None, 0.0, Some(1000.0));
+    let bvh = montar(&cena, None, &opcoes_bvh()).expect("monta");
+    let fontes = FontesDeLuz {
+        ceu: TabelaDoCeu::uniforme([0.0; 3]),
+        ..FontesDeLuz::apagada()
+    };
+    let ctx = contexto_do_chao(&bvh, &fontes, so_difuso_sem_roleta(1));
+    let geometrica = [0.0f32, 0.0, 1.0];
+    let observador = normalizar3([0.9, 0.0, 0.3]);
+    let n = 30_000;
+    let mut medias = Vec::new();
+    for (nome, relevo) in [
+        (
+            "relevo para baixo do plano",
+            normalizar3([0.94, 0.0, -0.34]),
+        ),
+        (
+            "relevo rasante acima do plano",
+            normalizar3([0.97, 0.0, 0.2]),
+        ),
+    ] {
+        let virada = if relevo[2] < 0.0 {
+            [-relevo[0], -relevo[1], -relevo[2]]
+        } else {
+            relevo
+        };
+        let g = fracao_do_lobulo_acima_do_horizonte(virada);
+        assert!((0.55..0.95).contains(&g), "{nome}: g = {g}");
+        let media: f64 = (0..n)
+            .map(|i| {
+                let a = ctx.amostra_do_ponto_com_relevo(
+                    [0.0; 3], geometrica, relevo, observador, [1.0; 3], 0.9, 0.0, i,
+                );
+                assert!(!a.invalida);
+                f64::from(a.indireta[1])
+            })
+            .sum::<f64>()
+            / f64::from(n);
+        let esperado = 1000.0 * g;
+        eprintln!("{nome}: luz do teto {media:.1} (esperado {esperado:.1})");
+        assert!(
+            (media / esperado - 1.0).abs() < 0.04,
+            "{nome}: a luz do teto é {media}, esperado {esperado}"
+        );
+        medias.push(media);
+    }
+    // Sem relevo (as duas normais iguais) o ponto vê o teto em todo o hemisfério: 1000.
+    let plano = ctx.amostra_do_ponto([0.0; 3], geometrica, observador, [1.0; 3], 0.9, 0.0, 400);
+    assert!(
+        (plano.indireta[1] / 1000.0 - 1.0).abs() < 1e-3,
+        "{:?}",
+        plano.indireta
+    );
 }

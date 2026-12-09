@@ -52,7 +52,7 @@ use crate::matematica::{Mat4, V3, inversa, para_f32};
 
 use super::ambiente::{FontesDeLuz, SolPlano};
 use super::bvh::{BvhPlana, MaterialPlano, NoBvh, TrianguloBvh};
-use super::caminho::OpcoesCaminho;
+use super::caminho::{CANDIDATOS_DE_LUZ_MAXIMOS, OpcoesCaminho};
 use super::medidor::MedidorDeGpu;
 
 /// Quantas passadas cabem num comando (slots do uniforme de deslocamento dinâmico).
@@ -783,6 +783,11 @@ pub struct GBufferGpu<'a> {
     pub normal_rugosidade: &'a wgpu::TextureView,
     /// `Rgba16Float`: albedo (com textura) e metálico (-1 = espelho planar: não conta).
     pub base_metalico: &'a wgpu::TextureView,
+    /// `Rg16Float`: a normal **geométrica** (a do triângulo, virada para a câmera) codificada em
+    /// octaedro (B3b, M6): dá o lado e o viés da origem dos raios, enquanto `normal_rugosidade` (com
+    /// o relevo) fica só para o sombreamento. `None` = o G-buffer não a tem (testes antigos): a
+    /// normal de sombreamento faz as duas coisas, como antes do B3b.
+    pub normal_geometrica: Option<&'a wgpu::TextureView>,
     /// Recorte -> mundo relativo à **origem da vista** (a inversa da `vp` da fase A).
     pub recorte_para_o_mundo: Mat4,
     /// A origem da vista (mundo, `f64`), a que a profundidade reconstruída é relativa.
@@ -982,6 +987,7 @@ impl CaminhoGpu {
                 textura(8),
                 textura(9),
                 textura(10),
+                textura(15),
             ],
         });
         let pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -1243,6 +1249,10 @@ impl CaminhoGpu {
             p.sol_dir = [s.direcao[0], s.direcao[1], s.direcao[2], 1.0];
             p.sol_lux = [s.lux[0], s.lux[1], s.lux[2], s.cos_raio];
         }
+        // Bit 8: o G-buffer tem a normal geométrica (M6).
+        if matches!(primario, Primario::GBuffer(g) if g.normal_geometrica.is_some()) {
+            flags |= 8;
+        }
         p.dims = [cfg.largura, cfg.altura, 0, fontes.n_luzes];
         p.meia = match primario {
             Primario::GBuffer(g) => [g.largura, g.altura, g.fator.clamp(1, 2), 0],
@@ -1261,10 +1271,12 @@ impl CaminhoGpu {
             bvh.n_nos,
         ];
         p.limites = [
-            o.teto_de_brilho.min(f32::MAX),
+            // Sem teto: `f32::MAX` (a luminância nunca passa, e o infinito não vai ao uniforme).
+            o.teto_de_brilho.unwrap_or(f32::MAX).clamp(0.0, f32::MAX),
             VIES_RELATIVO_DO_GBUFFER,
-            0.0,
-            0.0,
+            o.teto_a_partir_do_rebatimento.max(1) as f32,
+            // Os candidatos da escolha da luz artificial (B3b).
+            o.candidatos_de_luz.clamp(1, CANDIDATOS_DE_LUZ_MAXIMOS) as f32,
         ];
         p
     }
@@ -1383,9 +1395,19 @@ impl CaminhoGpu {
         let altura = acc.altura.max(1);
         let pipeline = self.pipeline_da_passada(primario, bvh)?;
         let base = self.parametros(bvh, fontes, cfg, primario);
-        let (prof, normal, cor) = match primario {
-            Primario::GBuffer(g) => (g.profundidade, g.normal_rugosidade, g.base_metalico),
-            Primario::Camera(_) => (&self.vazia_prof, &self.vazia_cor, &self.vazia_cor),
+        let (prof, normal, cor, geometrica) = match primario {
+            Primario::GBuffer(g) => (
+                g.profundidade,
+                g.normal_rugosidade,
+                g.base_metalico,
+                g.normal_geometrica.unwrap_or(&self.vazia_cor),
+            ),
+            Primario::Camera(_) => (
+                &self.vazia_prof,
+                &self.vazia_cor,
+                &self.vazia_cor,
+                &self.vazia_cor,
+            ),
         };
         let uniforme = wgpu::BindingResource::Buffer(wgpu::BufferBinding {
             buffer: &self.uniformes,
@@ -1442,6 +1464,10 @@ impl CaminhoGpu {
                     wgpu::BindGroupEntry {
                         binding: 10,
                         resource: wgpu::BindingResource::TextureView(cor),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 15,
+                        resource: wgpu::BindingResource::TextureView(geometrica),
                     },
                 ],
             })
@@ -1712,17 +1738,50 @@ impl CaminhoGpu {
             .collect())
     }
 
-    /// A travessia da BVH na GPU para cada raio `(origem, direção, t_max, qualquer)`.
+    /// A travessia da BVH na GPU para cada raio `(origem, direção, t_max, qualquer)`. O vidro é um
+    /// triângulo como outro qualquer (a geometria pura; o raio de sombra do caminho é
+    /// [`executar_sombras`](Self::executar_sombras)).
     pub fn executar_raios(
         &self,
         bvh: &BvhNaGpu,
         raios: &[([f32; 3], [f32; 3], f32, bool)],
     ) -> Result<Vec<RespostaDeRaio>, String> {
+        let modos: Vec<_> = raios
+            .iter()
+            .map(|(o, d, t, q)| (*o, *d, *t, if *q { 1.0 } else { 0.0 }))
+            .collect();
+        self.executar_raios_no_modo(bvh, &modos)
+    }
+
+    /// O raio de sombra do caminho de luz na GPU (B3b), para cada `(origem, direção, t_max)`: a
+    /// transmissão acumulada das vidraças e o triângulo opaco que o parou (`None` se a luz passa).
+    /// A conta é `BvhPlana::sombra` da CPU.
+    #[allow(clippy::type_complexity)]
+    pub fn executar_sombras(
+        &self,
+        bvh: &BvhNaGpu,
+        raios: &[([f32; 3], [f32; 3], f32)],
+    ) -> Result<Vec<([f32; 3], Option<u32>)>, String> {
+        let modos: Vec<_> = raios.iter().map(|(o, d, t)| (*o, *d, *t, 2.0)).collect();
+        Ok(self
+            .executar_raios_no_modo(bvh, &modos)?
+            .into_iter()
+            .map(|r| ([r.t, r.u, r.v], r.triangulo))
+            .collect())
+    }
+
+    /// `modo` (o `w` da direção): 0 = o mais perto, 1 = qualquer, 2 = sombra (o vidro multiplica; a
+    /// resposta traz a transmissão em `t`, `u` e `v`).
+    fn executar_raios_no_modo(
+        &self,
+        bvh: &BvhNaGpu,
+        raios: &[([f32; 3], [f32; 3], f32, f32)],
+    ) -> Result<Vec<RespostaDeRaio>, String> {
         self.confere_a_pilha(bvh)?;
         let mut dados: Vec<[f32; 4]> = Vec::with_capacity(raios.len() * 2);
         for (o, d, t, q) in raios {
             dados.push([o[0], o[1], o[2], *t]);
-            dados.push([d[0], d[1], d[2], if *q { 1.0 } else { 0.0 }]);
+            dados.push([d[0], d[1], d[2], *q]);
         }
         let pipeline = self.pipeline_de_teste("raios_teste")?;
         let ent = self.buffer_de_entrada(&dados);
@@ -1754,6 +1813,10 @@ impl CaminhoGpu {
                 wgpu::BindGroupEntry {
                     binding: 3,
                     resource: bvh.tris_b.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 4,
+                    resource: bvh.materiais.as_entire_binding(),
                 },
                 wgpu::BindGroupEntry {
                     binding: 11,
@@ -1824,22 +1887,19 @@ impl CaminhoGpu {
     }
 
     /// A luz que a GPU escolhe por reservatório (ver `escolher_a_luz` no WGSL) para cada consulta
-    /// `((pixel, amostra, rebatimento), ponto)`: `(índice da luz, peso, soma dos pesos)`, ou `None` se
-    /// nenhuma luz tem peso. Só para os testes: compara a **escolha** (um inteiro) com a de
-    /// `caminho::escolher_luz`, com as mesmas dimensões do sorteio.
+    /// `((pixel, amostra, rebatimento, candidato), ponto, normal)`: `(índice da luz, peso, soma dos
+    /// pesos)`, ou `None` se nenhuma luz tem peso. Só para os testes: compara a **escolha** (um
+    /// inteiro) com a de `caminho::escolher_luzes_do_ponto`, com as mesmas dimensões do sorteio.
     #[allow(clippy::type_complexity)]
     pub fn executar_escolhas_de_luz(
         &self,
         fontes: &FontesNaGpu,
-        consultas: &[([u32; 3], [f32; 3])],
+        consultas: &[([u32; 4], [f32; 3], [f32; 3])],
     ) -> Result<Vec<Option<(u32, f32, f32)>>, String> {
-        let inteiros: Vec<[u32; 4]> = consultas
-            .iter()
-            .map(|(q, _)| [q[0], q[1], q[2], 0])
-            .collect();
+        let inteiros: Vec<[u32; 4]> = consultas.iter().map(|(q, _, _)| *q).collect();
         let pontos: Vec<[f32; 4]> = consultas
             .iter()
-            .map(|(_, p)| [p[0], p[1], p[2], 0.0])
+            .flat_map(|(_, p, n)| [[p[0], p[1], p[2], 0.0], [n[0], n[1], n[2], 0.0]])
             .collect();
         let pipeline = self.pipeline_de_teste("escolha_de_luz_teste")?;
         let ent_u = self.buffer_de_entrada(&inteiros);

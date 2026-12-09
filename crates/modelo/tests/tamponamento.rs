@@ -375,7 +375,8 @@ fn u_recusa_o_meio_nos_dois_lados_e_aceita_o_superior() {
 #[test]
 fn superior_de_quem_passa_e_recusado_se_o_que_para_e_mais_alto() {
     // A passa e B para nele pelo canto esquerdo. B tem 100 mm a mais de altura: a chapa superior
-    // de A (no topo da caixa dele) bateria na parte de B que sobe além dela. Recusado, com a frase.
+    // de A (no topo da caixa dele) bateria na parte de B que sobe além dela. Recusado, com a
+    // frase.
     let erro = recusa(|tx| {
         em_l(tx, Lado::Esquerda, Passa::Primeiro)?;
         alterar_trecho(tx, 1, |t| t.caixa.altura += mm(100.0))?;

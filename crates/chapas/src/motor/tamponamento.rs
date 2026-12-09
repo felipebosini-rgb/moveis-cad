@@ -23,10 +23,11 @@
 //! (`R` é a régua do canto; se `R − A_P` é negativo, encurta). Essa ponta não leva fita.
 //!
 //! Lado que a regra do modelo recusa ([`recusa_do_tamponamento`]: lado de canto, inferior fora de
-//! móvel suspenso, superior ou inferior do trecho que passa quando o que para nele é mais alto
-//! ou tem a base mais baixa) vira pendência ([`CodigoPendencia::ReceitaEmConflito`]) e a chapa não
-//! sai; material que não é chapa, ou que não existe, vira pendência de item ausente. Os ajustes manuais (material, medida, deslocar,
-//! suprimir) atuam pela chave `Papel::Tamponamento` no trecho, como as outras peças.
+//! móvel suspenso, superior ou inferior do trecho que passa quando o que para nele é mais alto ou
+//! tem a base mais baixa) vira pendência ([`CodigoPendencia::ReceitaEmConflito`]) e a chapa não
+//! sai; material que não é chapa, ou que não existe, vira pendência de item ausente. Os ajustes
+//! manuais (material, medida, deslocar, suprimir) atuam pela chave `Papel::Tamponamento` no
+//! trecho, como as outras peças.
 
 use modelo::{
     Base, Canto, Chave, Id, LadoDoTamponamento, Material, Medida, Papel, Passa, Receita,

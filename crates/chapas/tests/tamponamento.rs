@@ -507,8 +507,8 @@ fn l_com_superior_nos_dois_trechos_nao_acrescenta_chapas_se_atravessando() {
 #[test]
 fn ponta_de_canto_de_quem_passa_nao_leva_fita() {
     // A passa até a parede, com a virada Esquerda: a ponta de canto dele (X = 0) encosta na
-    // parede, fita escondida, então o superior de A não leva fita nela. A ponta da direita (X = l)
-    // leva. Sem tamponamento lateral em A, a ponta de canto é a única sem fita.
+    // parede, fita escondida, então o superior de A não leva fita nela. A ponta da direita
+    // (X = l) leva. Sem tamponamento lateral em A, a ponta de canto é a única sem fita.
     let g = gerar_simples(&aereos_em_l(Lado::Esquerda, 50.0, true, false), &[]);
     let p = tamponamento_de(&g, 0, LadoDoTamponamento::Superior).expect("superior de P");
     assert!(p.fitas.l1.is_none(), "a ponta de canto de P não leva fita");

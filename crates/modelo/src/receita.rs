@@ -179,7 +179,8 @@ pub struct Trecho {
 /// [`Trecho::acabamentos`].
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct Acabamentos {
-    /// Esquerda, direita, superior, inferior (a posição de cada lado é [`LadoDoTamponamento::indice`]).
+    /// Esquerda, direita, superior, inferior (a posição de cada lado é
+    /// [`LadoDoTamponamento::indice`]).
     #[serde(default)]
     pub tamponamento: [Option<Tamponamento>; 4],
 }

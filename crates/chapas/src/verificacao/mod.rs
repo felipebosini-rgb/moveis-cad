@@ -94,6 +94,7 @@
 mod achado;
 mod afetados;
 mod atravessam;
+mod cabideiros;
 mod conferencia;
 mod corredicas;
 mod dobradicas;

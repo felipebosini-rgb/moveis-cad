@@ -206,6 +206,16 @@ impl<'a> Planejador<'a> {
                     indice,
                 } => self.trilho(peca, folha, *item, *x, *indice),
                 Intencao::Roldana { folha, item } => self.roldana(folha, *item),
+                Intencao::Cabideiro {
+                    tubo,
+                    suporte,
+                    esq,
+                    dir,
+                    x,
+                    y_centro,
+                    z_eixo,
+                    ..
+                } => self.cabideiro(esq, dir, *tubo, *suporte, *x, (*y_centro, *z_eixo)),
             }
         }
     }
@@ -708,6 +718,97 @@ impl<'a> Planejador<'a> {
         let chave = chave_ferragem(TipoFerragem::Roldana, folha, None, 0);
         let plano = self.plano(chave, id, vec![folha.clone()]);
         self.planos.push(plano);
+    }
+
+    /// O cabideiro do vão: o tubo entre as duas peças (`x` é o trecho de X dele) e, se o item
+    /// tem suporte, um suporte em cada peça, com os furos na altura do eixo do tubo. **Sem desvio
+    /// de colisão** (como o trilho): o tubo tem comprimento e eixo fixos, e o suporte tem a
+    /// altura que o tubo manda; furo que colidir aparece na verificação.
+    fn cabideiro(
+        &mut self,
+        esq: &Chave,
+        dir: &Chave,
+        tubo: Id<ItemFerragem>,
+        suporte: Option<Id<ItemFerragem>>,
+        x: (Medida, Medida),
+        (y_centro, z_eixo): (Medida, Medida),
+    ) {
+        let Some((id, _)) = self.regra_do_item(
+            Some(tubo),
+            "tubo de cabideiro",
+            |r| matches!(r, RegraFuracao::TuboCabideiro(_)),
+            Some(dir),
+        ) else {
+            return;
+        };
+        if !self.geos.contains_key(esq) || !self.geos.contains_key(dir) {
+            // Uma peça do vão saiu por ajuste: o cabideiro não é colocado.
+            for (falta, fica) in [(esq, dir), (dir, esq)] {
+                if !self.geos.contains_key(falta) && self.geos.contains_key(fica) {
+                    self.pendencia(
+                        CodigoPendencia::SuprimidaLevouFerragem,
+                        Some(fica.clone()),
+                        format!(
+                            "{falta} não está no projeto (suprimida por ajuste); o cabideiro de \
+                             {fica} não foi colocado"
+                        ),
+                    );
+                }
+            }
+            return;
+        }
+        let chave = chave_ferragem(TipoFerragem::TuboCabideiro, esq, Some(dir), 0);
+        let mut plano = self.plano(chave, id, vec![esq.clone(), dir.clone()]);
+        plano.faixa = Some(x);
+        plano.comprimento_nominal = Some(x.1 - x.0);
+        // O tubo não fura nada: só entra na lista de compras e na ficha das peças.
+        self.planos.push(plano);
+        let Some(suporte) = suporte else {
+            return;
+        };
+        let Some((sid, sregra)) = self.regra_do_item(
+            Some(suporte),
+            "suporte de cabideiro",
+            |r| matches!(r, RegraFuracao::SuporteCabideiro(_)),
+            Some(esq),
+        ) else {
+            return;
+        };
+        for peca in [esq, dir] {
+            let chave = chave_ferragem(TipoFerragem::SuporteCabideiro, peca, None, 0);
+            let mut plano = self.plano(chave.clone(), sid, vec![peca.clone()]);
+            plano.posicao = z_eixo;
+            plano.afastamento = Some(y_centro);
+            plano.faixa = Some(x);
+            let Some(pecas) = self.pecas(&plano.chapas) else {
+                continue;
+            };
+            match regras::calcular(
+                &sregra,
+                &pecas,
+                z_eixo,
+                Some(y_centro),
+                Some(x),
+                OrigemUsinagem::Manual,
+            ) {
+                Ok(calc) => {
+                    for (i, u) in &calc.usinagens {
+                        if let Some(c) = plano.chapas.get(*i) {
+                            self.ocupacao.entry(c.clone()).or_default().push(u.clone());
+                        }
+                    }
+                    plano.eixo = Some(calc.eixo);
+                    self.planos.push(plano);
+                }
+                Err(e) => self.pendencia(
+                    CodigoPendencia::RegraNaoServe,
+                    Some(chave),
+                    format!(
+                        "o suporte do cabideiro não cabe na peça {peca}: {e}; ele não foi colocado"
+                    ),
+                ),
+            }
+        }
     }
 
     fn corredica(

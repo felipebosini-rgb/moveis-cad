@@ -114,7 +114,9 @@ pub(super) fn porta_e_lateral<'a>(
 /// Quantas chapas o modelo de regra une.
 const fn chapas_esperadas(regra: &RegraFuracao) -> usize {
     match regra {
-        RegraFuracao::Puxador(_) | RegraFuracao::SemUsinagem => 1,
+        RegraFuracao::Puxador(_)
+        | RegraFuracao::SemUsinagem
+        | RegraFuracao::SuporteCabideiro(_) => 1,
         _ => 2,
     }
 }
@@ -272,7 +274,17 @@ fn problemas_de_espessura(
                 p.extend(profundidade_entra_demais(nome, prof, peca));
             }
         }
-        RegraFuracao::Puxador(_) | RegraFuracao::SemUsinagem => {}
+        RegraFuracao::SuporteCabideiro(r) => {
+            // Os furos são na lateral (ou divisória) que recebe o suporte, a primeira peça.
+            if let Some(peca) = primeira {
+                p.extend(profundidade_entra_demais(
+                    "furo do suporte do cabideiro",
+                    r.profundidade_furo,
+                    peca,
+                ));
+            }
+        }
+        RegraFuracao::TuboCabideiro(_) | RegraFuracao::Puxador(_) | RegraFuracao::SemUsinagem => {}
     }
     p
 }

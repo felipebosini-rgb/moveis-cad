@@ -21,7 +21,10 @@
 //! | Puxador | \[frente\] | o lado maior da frente, desde a borda de origem: centro do puxador | posição no lado menor (meio) |
 //! | Trilho (porta de correr) | [peça de cima ou de baixo, folha 0] | não usa (a `faixa` é o trecho de X do trilho) | não usa |
 //! | Sem usinagem (roldanas) | \[folha\] | não usa | não usa |
+//! | Tubo do cabideiro | [lateral, lateral] (vão) | não usa (a `faixa` é o trecho de X do tubo) | não usa; não fura nada |
+//! | Suporte do cabideiro | \[lateral ou divisória\] | a altura do eixo do tubo (Z) | a coordenada Y do centro dos furos; a `faixa` é o trecho de X do vão |
 
+mod cabideiro;
 mod caixa;
 pub mod colisao;
 mod corredica;
@@ -116,13 +119,17 @@ pub fn nome_do_modelo(regra: &RegraFuracao) -> &'static str {
         RegraFuracao::Pistao(_) => "pistao",
         RegraFuracao::Trilho(_) => "trilho",
         RegraFuracao::SemUsinagem => "sem_usinagem",
+        RegraFuracao::TuboCabideiro(_) => "tubo_cabideiro",
+        RegraFuracao::SuporteCabideiro(_) => "suporte_cabideiro",
     }
 }
 
 /// Quantas chapas o modelo de regra une.
 pub const fn chapas_do_modelo(regra: &RegraFuracao) -> usize {
     match regra {
-        RegraFuracao::Puxador(_) | RegraFuracao::SemUsinagem => 1,
+        RegraFuracao::Puxador(_)
+        | RegraFuracao::SemUsinagem
+        | RegraFuracao::SuporteCabideiro(_) => 1,
         _ => 2,
     }
 }
@@ -188,6 +195,26 @@ pub fn calcular(
             usinagens: Vec::new(),
             eixo: Eixo::X,
         }),
+        // O tubo do cabideiro não fura nada: a conta é só a das chapas que ele une.
+        RegraFuracao::TuboCabideiro(_) => Ok(Calculo {
+            usinagens: Vec::new(),
+            eixo: Eixo::X,
+        }),
+        RegraFuracao::SuporteCabideiro(r) => match pecas {
+            [a] => {
+                let y = afastamento.ok_or(ErroRegra::GeometriaInvalida(
+                    "o suporte do cabideiro precisa da altura dos furos (Y)",
+                ))?;
+                let vao_x = faixa.ok_or(ErroRegra::GeometriaInvalida(
+                    "o suporte do cabideiro precisa do trecho de X do vão",
+                ))?;
+                cabideiro::suporte(r, a, posicao, y, vao_x, origem)
+            }
+            _ => Err(ErroRegra::QuantidadeDeChapas {
+                esperada: 1,
+                recebida: pecas.len(),
+            }),
+        },
         RegraFuracao::Puxador(r) => match pecas {
             [b] => Ok(puxador::puxador(r, b, posicao, afastamento, origem)),
             _ => Err(ErroRegra::QuantidadeDeChapas {

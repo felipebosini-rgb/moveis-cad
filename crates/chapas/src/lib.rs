@@ -74,4 +74,6 @@ pub use verificacao::{Achado, verificar, verificar_moveis};
 /// - 8: coluna de canto no canto aberto: a régua do canto vale também no aberto (a mesma folga
 ///   e a mesma peça ([`Papel::Regua`](modelo::Papel)) do cego, ao lado do reforço de canto). Com
 ///   régua zero, cego e móveis de um trecho geram as mesmas chapas de antes.
-pub const VERSAO_MOTOR: u32 = 8;
+/// - 9: cabideiro no vão ([`Item::Cabideiro`](modelo::Item)): tubo e suportes. Receitas sem ele
+///   geram o mesmo de antes.
+pub const VERSAO_MOTOR: u32 = 9;

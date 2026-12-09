@@ -329,7 +329,7 @@ fn prateleira_de_canto(
                         Chave::no_trecho(i_p, *no, Papel::PrateleiraRegulavel, u16::from(i))
                     }));
                 }
-                Item::Gaveteiro { .. } => {}
+                Item::Gaveteiro { .. } | Item::Cabideiro { .. } => {}
             }
         }
     }

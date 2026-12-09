@@ -101,11 +101,17 @@ pub enum Codigo {
     /// `CH027` (erro): o móvel foi alterado (receita, ajustes, peças geradas) e não foi
     /// recalculado: o projeto não bate com o que a receita gera.
     MovelNaoRecalculado,
+    /// `CH028` (aviso): o vão do cabideiro é largo demais para o tubo sem apoio (pode flechar).
+    CabideiroSemApoio,
+    /// `CH029` (aviso): o vão do cabideiro é raso ou baixo demais para o cabideiro.
+    CabideiroSemEspaco,
+    /// `CH030` (aviso): o cabideiro não tem suporte: o tubo não fica preso nas laterais.
+    CabideiroSemSuporte,
 }
 
 impl Codigo {
     /// Todos os códigos, na ordem da tabela.
-    pub const TODOS: [Codigo; 27] = [
+    pub const TODOS: [Codigo; 30] = [
         Codigo::PecaMaiorQueChapa,
         Codigo::UsinagemForaDaPeca,
         Codigo::UsinagensSobrepostas,
@@ -133,6 +139,9 @@ impl Codigo {
         Codigo::SuporteForaDaPrateleira,
         Codigo::ReceitaNaoGerada,
         Codigo::MovelNaoRecalculado,
+        Codigo::CabideiroSemApoio,
+        Codigo::CabideiroSemEspaco,
+        Codigo::CabideiroSemSuporte,
     ];
 
     /// O código em texto (`"CH001"`), gravado nos avisos aceitos.
@@ -165,6 +174,9 @@ impl Codigo {
             Codigo::SuporteForaDaPrateleira => "CH025",
             Codigo::ReceitaNaoGerada => "CH026",
             Codigo::MovelNaoRecalculado => "CH027",
+            Codigo::CabideiroSemApoio => "CH028",
+            Codigo::CabideiroSemEspaco => "CH029",
+            Codigo::CabideiroSemSuporte => "CH030",
         }
     }
 
@@ -200,7 +212,10 @@ impl Codigo {
             | Codigo::FrentesComVeioDiferente
             | Codigo::BordaAVistaSemFita
             | Codigo::ChapasSeAtravessam
-            | Codigo::AjusteOrfao => Nivel::Aviso,
+            | Codigo::AjusteOrfao
+            | Codigo::CabideiroSemApoio
+            | Codigo::CabideiroSemEspaco
+            | Codigo::CabideiroSemSuporte => Nivel::Aviso,
             Codigo::RevisaoAntigaNoCatalogo | Codigo::MovelDeMotorAntigo => Nivel::Informacao,
         }
     }
@@ -235,6 +250,9 @@ impl Codigo {
             Codigo::SuporteForaDaPrateleira => "Suporte fora da prateleira",
             Codigo::ReceitaNaoGerada => "Peça ou ferragem da receita não gerada",
             Codigo::MovelNaoRecalculado => "Móvel alterado e não recalculado",
+            Codigo::CabideiroSemApoio => "Cabideiro sem apoio",
+            Codigo::CabideiroSemEspaco => "Cabideiro sem espaço",
+            Codigo::CabideiroSemSuporte => "Cabideiro sem suporte",
         }
     }
 }

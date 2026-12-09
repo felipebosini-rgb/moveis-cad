@@ -1,15 +1,15 @@
-﻿Número;Nome;Quantidade;Comprimento de corte;Largura de corte;Espessura;Comprimento;Largura;Material;Tipo de material;Etiquetas;Borda ymin;Borda ymax;Borda xmin;Borda xmax;Veio;Móvel;Observação
-A-01-01;Lateral esquerda;1;720;559;18;720;560;MDF Branco 18;Chapa;Cozinha;Fita Branca 1;;;;;Balcão;
-A-01-02;Lateral direita;1;720;559;18;720;560;MDF Branco 18;Chapa;Cozinha;Fita Branca 1;;;;;Balcão;
-A-01-03;Base;1;563;559;18;564;560;MDF Branco 18;Chapa;Cozinha;Fita Branca 1;;Fita Branca 1;Fita Branca 045;;Balcão;
-A-01-04 A-01-05;Prateleira;2;564;539;18;564;540;MDF Branco 18;Chapa;Cozinha;Fita Branca 1;;;;;Balcão;
-A-01-06;Fundo;1;700;540;15;700;540;MDF Branco 15;Chapa;Cozinha;;;;;;Balcão;
-A-02-01;Lateral;1;400;299;18;400;300;MDF Branco 18;Chapa;Cozinha;Fita Branca 1;;;;;Aéreo;
-A-02-02;Porta;1;598;398;18;600;400;MDF Carvalho 18;Chapa;Cozinha;Fita Carvalho 1;Fita Carvalho 1;Fita Carvalho 1;Fita Carvalho 1;Comprimento;Aéreo;
-B-03-01;Tampo;1;898;448;18;900;450;MDF Carvalho 18;Chapa;Quarto;Fita Carvalho 1;Fita Carvalho 1;Fita Carvalho 1;Fita Carvalho 1;Largura;Cômoda;
-B-03-02;"Frente; gaveta ""grande""";1;880;200;18;880;200;MDF Carvalho 18;Chapa;Quarto;Fita Branca 045;Fita Branca 045;Fita Branca 045;Fita Branca 045;Comprimento;Cômoda;
-;Dobradiça caneco 35;2;;;;;;Dobradiça caneco 35;Ferragem;Cozinha;;;;;;;
-;Minifix;4;;;;;;Minifix;Ferragem;Cozinha;;;;;;;
-;Corrediça telescópica 350;1;;;;;;Corrediça telescópica 350;Ferragem;Quarto;;;;;;;
-;Corrediça telescópica 450;2;;;;;;Corrediça telescópica 450;Ferragem;Quarto;;;;;;;
-;Puxador barra;1;;;;;;Puxador barra;Ferragem;Quarto;;;;;;;
+﻿Número;Nome;Quantidade;Comprimento de corte;Largura de corte;Espessura;Comprimento;Largura;Material;Tipo de material;Etiquetas;Borda ymin;Borda ymax;Borda xmin;Borda xmax;Veio;Móvel;Observação;Fita da borda inclinada;Comprimento da borda inclinada
+A-01-01;Lateral esquerda;1;720;559;18;720;560;MDF Branco 18;Chapa;Cozinha;Fita Branca 1;;;;;Balcão;;;
+A-01-02;Lateral direita;1;720;559;18;720;560;MDF Branco 18;Chapa;Cozinha;Fita Branca 1;;;;;Balcão;;;
+A-01-03;Base;1;563;559;18;564;560;MDF Branco 18;Chapa;Cozinha;Fita Branca 1;;Fita Branca 1;Fita Branca 045;;Balcão;;;
+A-01-04 A-01-05;Prateleira;2;564;539;18;564;540;MDF Branco 18;Chapa;Cozinha;Fita Branca 1;;;;;Balcão;;;
+A-01-06;Fundo;1;700;540;15;700;540;MDF Branco 15;Chapa;Cozinha;;;;;;Balcão;;;
+A-02-01;Lateral;1;400;299;18;400;300;MDF Branco 18;Chapa;Cozinha;Fita Branca 1;;;;;Aéreo;;;
+A-02-02;Porta;1;598;398;18;600;400;MDF Carvalho 18;Chapa;Cozinha;Fita Carvalho 1;Fita Carvalho 1;Fita Carvalho 1;Fita Carvalho 1;Comprimento;Aéreo;;;
+B-03-01;Tampo;1;898;448;18;900;450;MDF Carvalho 18;Chapa;Quarto;Fita Carvalho 1;Fita Carvalho 1;Fita Carvalho 1;Fita Carvalho 1;Largura;Cômoda;;;
+B-03-02;"Frente; gaveta ""grande""";1;880;200;18;880;200;MDF Carvalho 18;Chapa;Quarto;Fita Branca 045;Fita Branca 045;Fita Branca 045;Fita Branca 045;Comprimento;Cômoda;;;
+;Dobradiça caneco 35;2;;;;;;Dobradiça caneco 35;Ferragem;Cozinha;;;;;;;;;
+;Minifix;4;;;;;;Minifix;Ferragem;Cozinha;;;;;;;;;
+;Corrediça telescópica 350;1;;;;;;Corrediça telescópica 350;Ferragem;Quarto;;;;;;;;;
+;Corrediça telescópica 450;2;;;;;;Corrediça telescópica 450;Ferragem;Quarto;;;;;;;;;
+;Puxador barra;1;;;;;;Puxador barra;Ferragem;Quarto;;;;;;;;;

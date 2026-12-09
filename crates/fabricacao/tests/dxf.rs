@@ -82,6 +82,7 @@ fn peca(
         comprimento_corte: mm(comp) - dl1 - dl2 + mm(sobra),
         largura_corte: mm(larg) - dc1 - dc2 + mm(sobra),
         fitas,
+        bordas_inclinadas: vec![],
         veio: Veio::Indiferente,
         usinagens: usinagens
             .iter()

@@ -17,16 +17,16 @@
 //!
 //! # Peças iguais
 //!
-//! Duas peças são iguais quando coincidem, **sem tolerância** (inteiros em micrômetros):
-//! ambiente, material, espessura, medidas finais e de corte, fita (material e desconto) nas
-//! quatro bordas, veio e usinagens. O **móvel** entra na comparação (peças de móveis
-//! diferentes nunca se juntam). Nome e número não entram. Nas usinagens vale só a geometria
-//! (tipo, face, posição e medidas, em coordenadas de corte), em qualquer ordem: quem pediu o
-//! furo (`origem`: ferragem, receita ou manual) não conta, senão duas prateleiras iguais com
-//! furos de ferragens diferentes nunca se agrupariam. A linha do grupo traz o nome e o móvel da
-//! **primeira peça do grupo** (na ordem de `pecas`), `Quantidade` é o tamanho do grupo e a
-//! coluna `Número` lista o número de **todas** as peças, separados por espaço
-//! (`A-01-04 A-01-05`). Os grupos saem na ordem da primeira peça de cada um.
+//! Duas peças são iguais quando coincidem, **sem tolerância** (inteiros em micrômetros): ambiente,
+//! material, espessura, medidas finais e de corte, fita (material e desconto) nas quatro bordas,
+//! bordas inclinadas (material e comprimento), veio e usinagens. O **móvel** entra na comparação
+//! (peças de móveis diferentes nunca se juntam). Nome e número não entram. Nas usinagens vale só a
+//! geometria (tipo, face, posição e medidas, em coordenadas de corte), em qualquer ordem: quem pediu
+//! o furo (`origem`: ferragem, receita ou manual) não conta, senão duas prateleiras iguais com furos
+//! de ferragens diferentes nunca se agrupariam. A linha do grupo traz o nome e o móvel da **primeira
+//! peça do grupo** (na ordem de `pecas`), `Quantidade` é o tamanho do grupo e a coluna `Número`
+//! lista o número de **todas** as peças, separados por espaço (`A-01-04 A-01-05`). Os grupos saem na
+//! ordem da primeira peça de cada um.
 //!
 //! # Medidas
 //!
@@ -56,6 +56,12 @@
 //! zeros à direita, nunca arredondadas em silêncio) e sem unidade escrita. Sai mesmo que o
 //! perfil não ligue a lista. Também ignora `incluir_ferragens` (as ferragens sempre entram) e os
 //! [`TextosDaLista`] do perfil (usa os padrões, que o leitor reconhece, como `Ferragem`).
+//!
+//! Duas colunas no fim, depois das do OpenCutList: `Fita da borda inclinada` (o material de fita
+//! de maior comprimento inclinado da peça, pelo nome do catálogo) e `Comprimento da borda
+//! inclinada` (esse comprimento, em mm, no formato das medidas). Peça sem borda inclinada as deixa
+//! vazias. Se a peça tem fitas inclinadas de dois materiais, a verificação `FB016` avisa qual a
+//! que o orçamento conta.
 
 use std::collections::HashMap;
 
@@ -64,10 +70,10 @@ use modelo::{
     SOBRA_PADRAO_DO_ARREMATE, TipoMaterial, Usinagem, Veio,
 };
 
-use crate::peca::{FerragemAgregada, FitaDaBorda, PecaFabricacao};
+use crate::peca::{BordaInclinada, FerragemAgregada, FitaDaBorda, PecaFabricacao};
 use crate::perfil::{
     CampoColuna, Codificacao, Coluna, FitaComo, MedidaEnviada, NumeroDoGrupo, Perfil,
-    TextosDaLista, arredondar_para_casas, colunas_opencutlist,
+    TextosDaLista, arredondar_para_casas, colunas_do_orcamento,
 };
 
 /// Fim de linha dos arquivos CSV.
@@ -120,6 +126,7 @@ type ChaveDoGrupo = (
     Medida,
     [Medida; 4],
     [ChaveFita; 4],
+    Vec<BordaInclinada>,
     Veio,
     Vec<Usinagem>,
 );
@@ -143,6 +150,7 @@ fn chave_do_grupo(p: &PecaFabricacao) -> ChaveDoGrupo {
             fita(p.fitas.l1),
             fita(p.fitas.l2),
         ],
+        p.bordas_inclinadas.clone(),
         p.veio,
         usinagens_sem_origem(&p.usinagens),
     )
@@ -297,18 +305,42 @@ fn nome_do_material(projeto: &Projeto, id: Id<Material>, estilo: &Estilo<'_>) ->
 }
 
 fn celula_de_fita(projeto: &Projeto, fita: Option<FitaDaBorda>, estilo: &Estilo<'_>) -> String {
-    let Some(fita) = fita else {
-        return String::new();
-    };
+    match fita {
+        Some(fita) => texto_da_fita(projeto, fita.material, estilo),
+        None => String::new(),
+    }
+}
+
+/// O texto de uma fita conforme `fita_como`: o símbolo, o nome do catálogo ou o código externo.
+fn texto_da_fita(projeto: &Projeto, material: Id<Material>, estilo: &Estilo<'_>) -> String {
     match estilo.fita_como {
         FitaComo::Simbolo => estilo.textos.simbolo_fita.clone(),
         FitaComo::Nome => projeto
             .materiais()
-            .obter(fita.material)
+            .obter(material)
             .map(|m| m.nome.clone())
             .unwrap_or_default(),
-        FitaComo::Codigo => nome_do_material(projeto, fita.material, estilo),
+        FitaComo::Codigo => nome_do_material(projeto, material, estilo),
     }
+}
+
+/// A célula da borda inclinada: `<fita> <comprimento>` por material, separadas por ` + `.
+fn celula_de_borda_inclinada(
+    projeto: &Projeto,
+    peca: &PecaFabricacao,
+    estilo: &Estilo<'_>,
+) -> String {
+    peca.bordas_inclinadas
+        .iter()
+        .map(|b| {
+            format!(
+                "{} {}",
+                texto_da_fita(projeto, b.material, estilo),
+                formatar_medida(b.comprimento, estilo.formato)
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(" + ")
 }
 
 fn tipo_do_material(projeto: &Projeto, id: Id<Material>, estilo: &Estilo<'_>) -> String {
@@ -376,6 +408,15 @@ fn celula_de_peca(
         CampoColuna::BordaYmax => celula_de_fita(projeto, p.fitas.c2, estilo),
         CampoColuna::BordaXmin => celula_de_fita(projeto, p.fitas.l1, estilo),
         CampoColuna::BordaXmax => celula_de_fita(projeto, p.fitas.l2, estilo),
+        CampoColuna::BordaInclinada => celula_de_borda_inclinada(projeto, p, estilo),
+        CampoColuna::FitaDaBordaInclinada => p
+            .borda_inclinada_principal()
+            .map(|b| nome_do_material(projeto, b.material, estilo))
+            .unwrap_or_default(),
+        CampoColuna::ComprimentoDaBordaInclinada => p
+            .borda_inclinada_principal()
+            .map(|b| formatar_medida(b.comprimento, estilo.formato))
+            .unwrap_or_default(),
         CampoColuna::Veio => match p.veio {
             Veio::Comprimento => estilo.textos.veio_comprimento.clone(),
             Veio::Largura => estilo.textos.veio_largura.clone(),
@@ -509,7 +550,7 @@ pub fn escrever_orcamento(
     pecas: &[PecaFabricacao],
     ferragens: &[FerragemAgregada],
 ) -> Vec<u8> {
-    let colunas = colunas_opencutlist();
+    let colunas = colunas_do_orcamento();
     // Textos do contrato com o Marcenaria App, não os do perfil.
     let textos = TextosDaLista::default();
     let estilo = Estilo {

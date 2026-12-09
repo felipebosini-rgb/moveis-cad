@@ -44,9 +44,9 @@ pub use exportar::{
 };
 pub use lista::{FIM_DE_LINHA, escrever_lista, escrever_orcamento};
 pub use peca::{
-    FerragemAgregada, FitaDaBorda, FitasDaPeca, PecaFabricacao, ferragens_do_projeto,
-    letra_do_ambiente, limite_de_desconto, medida_de_corte, numero_da_peca, pecas_do_projeto,
-    usinagem_em_coordenadas_de_corte,
+    BordaInclinada, FerragemAgregada, FitaDaBorda, FitasDaPeca, PecaFabricacao,
+    ferragens_do_projeto, letra_do_ambiente, limite_de_desconto, medida_de_corte, numero_da_peca,
+    pecas_do_projeto, usinagem_em_coordenadas_de_corte,
 };
 pub use perfil::{
     CamposDaEtiqueta, ConfigEtiquetas, ConfigPlano, ErroPerfil, FormatoEtiqueta, MomentoDaUsinagem,

@@ -1,4 +1,4 @@
-//! Travas antes de exportar: as verificações de fabricação `FB001`..`FB015`, mais as `CH` do
+//! Travas antes de exportar: as verificações de fabricação `FB001`..`FB016`, mais as `CH` do
 //! pacote `chapas`, num relatório só.
 //!
 //! | Código | O que confere | Nível |
@@ -18,6 +18,7 @@
 //! | FB013 | Usinagem que o DXF não leva e que não é de bancada (rasgo ou rebaixo de borda, recorte sem a face principal usinada, furo de borda que não alcança a peça cortada, geometria degenerada) | Aviso |
 //! | FB014 | Furo fora do contorno de corte (círculo de face que não cabe, furo de borda além da borda): no nesting furaria a peça vizinha. Rasgo, rebaixo e recorte são recortados pelo contorno, sem erro | Erro só de usinagem |
 //! | FB015 | Chapa com veio cadastrada com comprimento menor que a largura (o veio corre ao longo do comprimento: provável cadastro com as medidas trocadas) | Aviso |
+//! | FB016 | Peça com fitas inclinadas (arestas de recorte com fita, o canto diagonal) de materiais diferentes: o orçamento conta só a de maior comprimento | Aviso |
 //!
 //! **O que cada erro bloqueia** está em [`Verificacao::bloqueia`]: todo erro bloqueia todas as
 //! saídas, menos `FB004`, `FB005`, `FB009` e `FB014`, que bloqueiam só as de usinagem (DXF e a furação marcada na
@@ -129,7 +130,7 @@ impl Saidas {
 /// Um achado do relatório de fabricação (`FB...`) ou uma verificação `CH` do pacote `chapas`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Verificacao {
-    /// `FB001`..`FB015`, ou `CH001`.. para as do pacote `chapas`.
+    /// `FB001`..`FB016`, ou `CH001`.. para as do pacote `chapas`.
     pub codigo: &'static str,
     pub nivel: Nivel,
     /// Diz o que está errado e o que fazer, com as medidas no texto.
@@ -247,7 +248,7 @@ fn medidas_enviadas(peca: &PecaFabricacao, perfil: &Perfil) -> (Medida, Medida) 
     }
 }
 
-/// Roda as verificações `FB001`..`FB015` do perfil sobre as peças e o projeto. A saída é
+/// Roda as verificações `FB001`..`FB016` do perfil sobre as peças e o projeto. A saída é
 /// determinística: por código e, dentro do código, na ordem das peças.
 pub fn verificar(projeto: &Projeto, perfil: &Perfil, pecas: &[PecaFabricacao]) -> Vec<Verificacao> {
     let mut v = Vec::new();
@@ -278,6 +279,7 @@ pub fn verificar(projeto: &Projeto, perfil: &Perfil, pecas: &[PecaFabricacao]) -
     fb010(projeto, &mut v);
     fb011(perfil, pecas, &mut v);
     fb012(pecas, &mut v);
+    fb016(projeto, pecas, &mut v);
     v
 }
 
@@ -831,6 +833,34 @@ fn fb011(perfil: &Perfil, pecas: &[PecaFabricacao], v: &mut Vec<Verificacao>) {
                 .da_peca(p),
             );
         }
+    }
+}
+
+/// `FB016`: a peça tem bordas inclinadas de materiais de fita diferentes. O orçamento leva só a
+/// de maior comprimento (ver [`PecaFabricacao::borda_inclinada_principal`]); o aviso diz qual.
+fn fb016(projeto: &Projeto, pecas: &[PecaFabricacao], v: &mut Vec<Verificacao>) {
+    for p in pecas {
+        if p.bordas_inclinadas.len() < 2 {
+            continue;
+        }
+        let Some(principal) = p.borda_inclinada_principal() else {
+            continue;
+        };
+        let nome = projeto
+            .materiais()
+            .obter(principal.material)
+            .map_or_else(String::new, |m| m.nome.clone());
+        v.push(
+            Verificacao::nova(
+                "FB016",
+                Nivel::Aviso,
+                format!(
+                    "A peça {} ({}) tem fitas inclinadas de materiais diferentes: o orçamento conta só a de {}.",
+                    p.numero, p.nome, nome
+                ),
+            )
+            .da_peca(p),
+        );
     }
 }
 

@@ -20,7 +20,7 @@ const DATA: &str = "2026-12-04";
 /// Este arquivo é copiado para marcenaria-app/tools/fixtures/axiordos-orcamento.csv e lido por
 /// tools/teste-contrato-axiordos.js; se mudar, atualize lá também.
 const SHA256_DO_ORCAMENTO: &str =
-    "2ee559e61401ccc7899048ca8c2a26747c2308ab62a2b9c68db932e8761de884";
+    "8ebea19edb8523248d35fd8364d47cfd92057b53f6c89220ac6fcdd92635b634";
 
 fn perfil_opencutlist() -> Perfil {
     let p = perfis_de_fabrica().remove(0);

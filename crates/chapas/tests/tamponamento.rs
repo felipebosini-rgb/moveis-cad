@@ -114,9 +114,10 @@ fn balcao_lateral_esquerda_e_direita_com_o_avanco_do_padrao() {
     assert_eq!(esq.largura, mm(580.0));
     assert_eq!(esq.espessura, mm(18.0));
     assert_eq!(esq.material, id(MDF18), "material da frente");
-    // Fita na frente (C1) e em cima (L1); nem fundo (C2) nem embaixo (L2), que não aparece.
-    assert!(esq.fitas.c1.is_some() && esq.fitas.l1.is_some());
-    assert!(esq.fitas.c2.is_none() && esq.fitas.l2.is_none());
+    // Fita na frente (C1) e em cima (L2: o comprimento vai do chão ao topo); nem fundo (C2) nem
+    // embaixo (L1), que não aparece.
+    assert!(esq.fitas.c1.is_some() && esq.fitas.l2.is_some());
+    assert!(esq.fitas.c2.is_none() && esq.fitas.l1.is_none());
 
     let dir = tamponamento_de(&g, 0, LadoDoTamponamento::Direito).expect("lateral direita");
     let [x, y, z] = faixas(dir);
@@ -162,8 +163,9 @@ fn aereo_com_superior_inferior_e_esquerdo_tem_as_faixas_e_as_fitas_certas() {
     let [x, _, z] = faixas(inf);
     confere(x, (0.0, 800.0), "x inferior");
     confere(z, (-18.0, 0.0), "z inferior");
-    assert!(inf.fitas.c1.is_some() && inf.fitas.l2.is_some());
-    assert!(inf.fitas.l1.is_none() && inf.fitas.c2.is_none());
+    // A ponta direita do inferior (X = 800) é a L1 nesta orientação; a esquerda não tem fita.
+    assert!(inf.fitas.c1.is_some() && inf.fitas.l1.is_some());
+    assert!(inf.fitas.l2.is_none() && inf.fitas.c2.is_none());
 
     let esq = tamponamento_de(&g, 0, LadoDoTamponamento::Esquerdo).expect("esquerdo");
     let [x, y, z] = faixas(esq);
@@ -360,6 +362,45 @@ fn ajuste_de_suprimir_e_de_material_valem_e_sobrevivem_ao_recalculo() {
     );
 }
 
+#[test]
+fn ajuste_de_material_faz_o_tamponamento_crescer_para_fora_em_cada_lado() {
+    // Aéreo 800 × 700 × 350 com os quatro lados, e MDF 25 no lugar do de 18 em cada um, um de
+    // cada vez. A espessura cresce a partir da face que encosta na caixa, para fora dela: o
+    // esquerdo fica em X [−25, 0], o direito em X [800, 825], o superior em Z [700, 725] e o
+    // inferior em Z [−25, 0]. Nenhum CH016 entre as chapas (a caixa não é atravessada).
+    let mut r = aereo_18();
+    for lado in LadoDoTamponamento::TODOS {
+        com_lado(&mut r, 0, lado);
+    }
+    let sem_ajuste = mensagens_de_ch016_com(r.clone(), Vec::new());
+    assert!(sem_ajuste.is_empty(), "{sem_ajuste:?}");
+
+    // (lado, eixo da espessura, faixa esperada nesse eixo).
+    let casos = [
+        (LadoDoTamponamento::Esquerdo, 0, (-25.0, 0.0)),
+        (LadoDoTamponamento::Direito, 0, (800.0, 825.0)),
+        (LadoDoTamponamento::Superior, 2, (700.0, 725.0)),
+        (LadoDoTamponamento::Inferior, 2, (-25.0, 0.0)),
+    ];
+    for (lado, eixo, esperado) in casos {
+        let ajuste = vec![Ajuste {
+            alvo: Alvo::Chapa(Chave::nova(0, Papel::Tamponamento, lado.indice() as u16)),
+            mudanca: Mudanca::Material(id(MDF25)),
+        }];
+        let g = gerar_simples(&r, &ajuste);
+        let c = tamponamento_de(&g, 0, lado).expect("tamponamento");
+        assert_eq!(c.espessura, mm(25.0), "{}", lado.descricao());
+        let f = faixas(c)[eixo];
+        confere(f, esperado, lado.descricao());
+        let com_ajuste = mensagens_de_ch016_com(r.clone(), ajuste);
+        assert!(
+            com_ajuste.is_empty(),
+            "{}: {com_ajuste:?}",
+            lado.descricao()
+        );
+    }
+}
+
 // --- Porta de correr por fora e checagem entre as chapas do móvel ------------------------------
 
 /// O roupeiro de correr de fábrica, com a porta de correr por fora (o trilho entra no avanço).
@@ -406,7 +447,17 @@ fn arredondar_mm(v: f64) -> f64 {
 
 /// As mensagens de CH016 (chapas que se atravessam) do móvel dessa receita.
 fn mensagens_de_ch016(r: Receita) -> Vec<String> {
+    mensagens_de_ch016_com(r, Vec::new())
+}
+
+/// Como [`mensagens_de_ch016`], com os ajustes manuais gravados no móvel.
+fn mensagens_de_ch016_com(r: Receita, ajustes: Vec<Ajuste>) -> Vec<String> {
     let mut p = projeto_com(Some(r));
+    p.transacao("ajustes", |tx| {
+        tx.alterar(id::<Movel>(MOVEL), |m| m.ajustes = ajustes)
+            .map(drop)
+    })
+    .expect("ajustes");
     let mut ids = IdsSequenciais::novo(INICIO_IDS);
     let (resumo, _) = recalcular_movel(&mut p, id(MOVEL), &mut ids).expect("recalcular");
     assert!(resumo.pendencias.is_empty(), "{:?}", resumo.pendencias);

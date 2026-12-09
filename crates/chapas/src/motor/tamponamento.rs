@@ -32,12 +32,26 @@ use modelo::{
     Tamponamento, lados_de_canto, nome_do_trecho,
 };
 
-use crate::geometria::{Direcao, Eixo};
+use crate::geometria::{Direcao, Eixo, Orientacao};
 use crate::medidas::{arredondar, mm};
 use crate::motor::canto;
 use crate::motor::construcao::{Construcao, Fita, Medidas, espessura};
 use crate::motor::orientacoes as ori;
 use crate::pendencia::CodigoPendencia;
+
+// As orientações das chapas de tamponamento. A origem local fica na face que encosta na caixa e
+// a espessura (`z` local) cresce para fora dela: um ajuste de material, que muda a espessura a
+// partir da origem, deixa a chapa do lado de fora, como a medida de fábrica. A frente fica na
+// borda C1 (`y` local em +Y), como nas outras peças da caixa.
+/// Esquerdo: `z` local em −X (a origem em X = 0).
+const ORIENTACAO_ESQUERDO: Orientacao = ori::LATERAL_DIREITA;
+/// Direito: `z` local em +X (a origem em X = l).
+const ORIENTACAO_DIREITO: Orientacao = ori::LATERAL_ESQUERDA;
+/// Superior: `z` local em +Z (a origem na face de cima da caixa).
+const ORIENTACAO_SUPERIOR: Orientacao = ori::DEITADA;
+/// Inferior: `z` local em −Z (a origem em Z = 0, a face de baixo da caixa).
+const ORIENTACAO_INFERIOR: Orientacao =
+    Orientacao::nova(Direcao::MENOS_X, Direcao::MAIS_Y, Direcao::MENOS_Z);
 
 /// O que um trecho empresta aos vizinhos de canto: as medidas da caixa e o avanço das portas de
 /// correr por fora. Cópia, para a emenda não prender a construção do vizinho.
@@ -156,9 +170,9 @@ impl Construcao<'_> {
                 continue;
             };
             let (x, orientacao) = if lado == LadoDoTamponamento::Esquerdo {
-                ((Medida::ZERO - e, Medida::ZERO), ori::LATERAL_ESQUERDA)
+                ((Medida::ZERO - e, Medida::ZERO), ORIENTACAO_ESQUERDO)
             } else {
-                ((m.l, m.l + e), ori::LATERAL_DIREITA)
+                ((m.l, m.l + e), ORIENTACAO_DIREITO)
             };
             let mut faces = vec![Direcao::MENOS_Y, Direcao::MAIS_Z];
             if suspenso {
@@ -205,11 +219,16 @@ impl Construcao<'_> {
                 faces.push(Direcao::MAIS_X);
             }
             let y = (Medida::ZERO - avanco(&tamp, &m, self.avanco_frontal), m.p);
+            let orientacao = if lado == LadoDoTamponamento::Superior {
+                ORIENTACAO_SUPERIOR
+            } else {
+                ORIENTACAO_INFERIOR
+            };
             self.nova_peca(
                 chave_de(lado),
                 material_de(caixa.material_frente, &tamp),
                 (x, y, (z0, z1)),
-                ori::DEITADA,
+                orientacao,
                 Fita::Faces(faces, fita),
                 Eixo::X,
             );

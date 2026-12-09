@@ -180,7 +180,11 @@ fn phong_com_opacity(id: i64, nome: &str, opacidade: f64) -> String {
 fn opacity_do_material_vale_como_alfa() {
     let cena = ler(&arquivo_com_material(phong_com_opacity(300, "Vidro", 0.3))).expect("vidro");
     let cor = cor_do_primeiro_material(&cena);
-    assert!((cor[3] - 0.3).abs() < 1e-6, "alfa com Opacity 0,3: {}", cor[3]);
+    assert!(
+        (cor[3] - 0.3).abs() < 1e-6,
+        "alfa com Opacity 0,3: {}",
+        cor[3]
+    );
 }
 
 /// M-d: `Opacity` acima de 1 fica em 1 (opaco), e não passa do limite nem cai no fator.
@@ -188,5 +192,9 @@ fn opacity_do_material_vale_como_alfa() {
 fn opacity_acima_de_um_fica_opaca() {
     let cena = ler(&arquivo_com_material(phong_com_opacity(300, "Vidro", 2.0))).expect("vidro");
     let cor = cor_do_primeiro_material(&cena);
-    assert!((cor[3] - 1.0).abs() < 1e-6, "alfa com Opacity 2: {}", cor[3]);
+    assert!(
+        (cor[3] - 1.0).abs() < 1e-6,
+        "alfa com Opacity 2: {}",
+        cor[3]
+    );
 }

@@ -207,7 +207,10 @@ fn geometria_extra_usa_o_material_da_instancia() {
         );
     }
     let azul = materiais_do_no(&cena, no_chamado(&cena, "N"));
-    assert!(azul.iter().all(|m| m.as_deref() == Some("Azul")), "N: {azul:?}");
+    assert!(
+        azul.iter().all(|m| m.as_deref() == Some("Azul")),
+        "N: {azul:?}"
+    );
 }
 
 /// Um `Model` com uma propriedade de vetor (pivô deslocado `GeometricTranslation`, ou o
@@ -246,7 +249,9 @@ fn auxiliar_de_pivo_herda_o_nome_do_pai() {
         "GeometricTranslation",
         "100.0,0.0,0.0",
     ));
-    arquivo.objetos.push(modelo_identidade(201, "Porta direita"));
+    arquivo
+        .objetos
+        .push(modelo_identidade(201, "Porta direita"));
     for (filho, pai) in [(100, 200), (100, 201), (200, 0), (201, 0)] {
         arquivo.conexoes.push(ligar(filho, pai));
     }
@@ -280,8 +285,16 @@ fn auxiliar_de_escala_herda_o_nome_do_pai() {
         .push(geometria(100, "PecaGeo", &v, &f, None, None));
     // O pai tem escala não uniforme e o filho herda a transformação do pai (InheritType 0):
     // o ufbx põe um auxiliar de escala com a malha, debaixo do filho.
-    arquivo.objetos.push(modelo(200, "Pai", [0.0; 3], [0.0, 0.0, 30.0], [2.0, 1.0, 1.0]));
-    arquivo.objetos.push(modelo_herdando(201, "Filho", 0, [0.0, 0.0, 20.0]));
+    arquivo.objetos.push(modelo(
+        200,
+        "Pai",
+        [0.0; 3],
+        [0.0, 0.0, 30.0],
+        [2.0, 1.0, 1.0],
+    ));
+    arquivo
+        .objetos
+        .push(modelo_herdando(201, "Filho", 0, [0.0, 0.0, 20.0]));
     arquivo.conexoes.push(ligar(201, 200));
     arquivo.conexoes.push(ligar(100, 201));
     arquivo.conexoes.push(ligar(200, 0));

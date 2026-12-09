@@ -152,8 +152,15 @@ fn fbx_confirmar_gravar_e_reabrir_mantem_a_unidade() {
     assert_eq!(s2.cenas_importadas().len(), 1);
     let (_, m2) = s2.projeto().malhas().iter().next().expect("uma malha");
     assert_eq!(m2.mm_por_unidade, Some(10.0));
-    let cena2 = s2.cenas_importadas().values().next().expect("a cena relida");
-    assert_eq!(cena2.mm_por_unidade, 10.0, "a cena relida sai a 10 mm por unidade");
+    let cena2 = s2
+        .cenas_importadas()
+        .values()
+        .next()
+        .expect("a cena relida");
+    assert_eq!(
+        cena2.mm_por_unidade, 10.0,
+        "a cena relida sai a 10 mm por unidade"
+    );
 }
 
 /// N1: FBX sem `UnitScaleFactor` com milímetro escolhido. A unidade vai gravada no projeto e a
@@ -172,7 +179,11 @@ fn fbx_escolher_mm_grava_a_unidade_e_a_cena_relida_fica_em_mm() {
     i.definir_unidade(1.0).unwrap();
     s.confirmar_importacao(&i, ComoEntra::Decoracao).unwrap();
     let (_, m) = s.projeto().malhas().iter().next().expect("uma malha");
-    assert_eq!(m.mm_por_unidade, Some(1.0), "o milímetro escolhido é gravado");
+    assert_eq!(
+        m.mm_por_unidade,
+        Some(1.0),
+        "o milímetro escolhido é gravado"
+    );
 
     let json = serde_json::to_string(s.projeto()).unwrap();
     let projeto: modelo::Projeto = serde_json::from_str(&json).unwrap();
@@ -221,8 +232,15 @@ fn fbx_unidade_escolhida_sobrevive_a_gravar_e_reabrir() {
     assert!(avisos.is_empty(), "{avisos:?}");
     let (_, m2) = s2.projeto().malhas().iter().next().expect("uma malha");
     assert_eq!(m2.mm_por_unidade, Some(1000.0));
-    let cena2 = s2.cenas_importadas().values().next().expect("a cena relida");
-    assert_eq!(cena2.mm_por_unidade, 1000.0, "a cena relida sai a 1000 mm por unidade");
+    let cena2 = s2
+        .cenas_importadas()
+        .values()
+        .next()
+        .expect("a cena relida");
+    assert_eq!(
+        cena2.mm_por_unidade, 1000.0,
+        "a cena relida sai a 1000 mm por unidade"
+    );
 }
 
 /// R4: uma decoração importada de FBX grava o recurso com a extensão `.fbx` (e não `.bin`).

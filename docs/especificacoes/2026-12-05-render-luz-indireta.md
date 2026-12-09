@@ -677,7 +677,7 @@ Cabeça de partida: `b35efb2` (main, PR 55). Oito itens, todos **na CPU de refer
 | 8 | `pr4_gpu` não compilava sem a feature | `[[test]] pr4_gpu` ganhou `required-features = ["exemplos"]`; `cargo check -p vista3d --no-default-features --tests` compila | `82adb70` |
 | 2 | Conservação de energia | o difuso do caminho leva `1 − F(n·v)` (Schlick, por canal, `F0` do material) | `5ee40a5` |
 | 1 | Cor média das texturas | `MaterialPlano.base` = média **linear** da textura que a fase A desenha | `165640b` |
-| 3 | Teto de brilho | `OpcoesCaminho::teto_de_brilho: Option<f32>`, padrão 10⁶ cd/m², a partir do 2º rebatimento | `ae91af7` |
+| 3 | Teto de brilho | `OpcoesCaminho::teto_de_brilho: Option<f32>`, padrão 10⁸ cd/m² (era 10⁶; ver as correções da revisão do PR 67), a partir do 2º rebatimento | `ae91af7` |
 | 4 | Vidro com luz indireta | o vidro entra na BVH, marcado; os raios de rebatimento e de sombra o atravessam multiplicando a transmissão | `1e26c4d` + `953d749` |
 | 5 | Reservatório com visibilidade | o peso leva o cosseno do receptor; `candidatos_de_luz` (1 a 4) com raio de sombra por candidato | `599c7e8` |
 | 6 | M6 | a normal **geométrica** entra no G-buffer (3º alvo, 4 B/pixel) e dá o lado e o viés da origem dos raios | `ca4a1c2` |
@@ -719,26 +719,22 @@ O teste usa as cenas de exemplo e não declarava a feature; com `--no-default-fe
 
 **O que faz.** `OpcoesCaminho::teto_de_brilho: Option<f32>` (cd/m² de **luminância**; `None` = sem teto, a referência sem viés) vale para a contribuição de cada caminho a partir do raio `teto_a_partir_do_rebatimento` (padrão **2**: o raio 1 sai do ponto visível e não é tocado). Acima do teto a **cor é escalada** até a luminância dele (o matiz não muda; cortar por canal o mudaria). Na GPU passa pelo uniforme (`limites.x` = o teto, `f32::MAX` se `None`; `limites.z` = o primeiro `k`) e a função `limitar` do WGSL repete a conta da CPU.
 
-**Viés assumido.** O teto tira energia (viés **para baixo**) dos caminhos raros e fortes: um metal liso com sol (o sol refletido por um GGX quase espelho tem densidade enorme e probabilidade minúscula: amostras de 10⁸ a 10⁹ cd/m²). A energia que esses caminhos carregariam se perde. Não há como dizer, com o teto, qual seria a média sem viés; o que se mede é quanto o teto padrão tira do que o teto 10⁷ já tira.
+**Viés assumido.** O teto tira energia (viés **para baixo**) dos caminhos raros e fortes: um metal liso com sol (o sol refletido por um GGX quase espelho tem densidade enorme e probabilidade minúscula: amostras de 10⁸ a 10⁹ cd/m²). A energia que esses caminhos carregariam se perde. **A perda é mensurável**, e a medida original deste item (4 conjuntos, perda contra o teto 10⁷) estava errada: ver "Correções da revisão do PR 67" no fim, que a refez pelo método pareado. A tabela e a leitura abaixo são as corrigidas.
 
-**Medida (CPU, release; 4 conjuntos independentes de 48 amostras por pixel, imagem 64 × 36; `medir_o_teto_de_brilho`, `#[ignore]`; "ruído relativo" = desvio de um pixel da média das amostras ÷ a média).** Média da luminância da indireta, ruído relativo, maior amostra de `k ≥ 2`:
+**Medida (CPU, release; método PAREADO: a mesma amostra roda com e sem teto, então a diferença é exatamente a energia que o teto tira; 512 conjuntos independentes de 32 amostras por pixel, imagem 64 × 36, ~38 milhões de amostras por configuração, a cozinha com 16 conjuntos; `medir_o_teto_de_brilho`, `#[ignore]`, `cargo test --release -p vista3d --test indireta medir_o_teto_de_brilho -- --ignored --nocapture`, 83 s com 4 fios).** Média da luminância da indireta (cd/m²) ± erro padrão entre conjuntos; "perda" = média dos conjuntos de (sem teto − com teto), em % da média sem teto:
 
-| cena | teto (cd/m²) | média | conjuntos (mín a máx) | ruído rel. | maior amostra |
+| cena | sem teto | **10⁸ (padrão)** | 10⁷ | 10⁶ | 10⁶ desde o raio 1 |
 |---|---|---|---|---|---|
-| cozinha às 10 h | nenhum | 636,3 | 633,0 a 637,8 | 0,399 | 46 360 |
-| cozinha às 10 h | 10⁶ (padrão), 3·10⁵, 10⁵, 3·10⁴ | 636,3 | idem | 0,399 | 46 360 (**não toca um pixel**) |
-| metal liso (rug. 0,05) + sol | nenhum | 5202 | 2128 a **14 119** | 0,372 | 1,26·10⁹ |
-| metal liso (rug. 0,05) + sol | 10⁷ | 2360 | 2128 a 2751 | 0,245 | 3,7·10⁷ |
-| metal liso (rug. 0,05) + sol | **10⁶ (padrão)** | **2291** | 2127 a 2501 | **0,227** | 3,7·10⁷ |
-| metal liso (rug. 0,05) + sol | 10⁵ | 2269 | 2119 a 2455 | 0,220 | 3,7·10⁷ |
-| metal semi-liso (rug. 0,25) + sol | nenhum | 3611 | 3569 a 3670 | 0,413 | 2,3·10⁶ |
-| metal semi-liso (rug. 0,25) + sol | **10⁶ (padrão)** | **3549** | 3481 a 3599 | **0,403** | 1,4·10⁶ |
-| metal semi-liso (rug. 0,25) + sol | 10⁵ | 3262 | 3175 a 3300 | 0,357 | 1,4·10⁶ |
-| metal semi-liso (rug. 0,25) + sol | 10⁶ desde o raio 1 | 3534 | 3471 a 3582 | 0,401 | 1,0·10⁶ |
+| cozinha às 10 h | 638,2 ± 2,0 | 638,2 (**0 %**) | 0 % | 0 % | 0 % |
+| metal liso, rug. 0,05, + sol | 3583 ± 119 (conjuntos de 2077 a 20 123) | 3216 ± 79: **perda 366 ± 81 = 10,2 % ± 2,3 %** | 3052: 14,8 % ± 2,6 % | 2995 ± 77: 16,4 % ± 2,6 % | 2148 ± 1: 40,0 % ± 3,3 % |
+| metal liso, rug. 0,08 (o espelho da BVH), + sol | 3524 ± 44 (2185 a 8403) | 3457 ± 39: **perda 67 ± 11 = 1,9 % ± 0,3 %** | 3182: 9,7 % ± 0,8 % | 3050 ± 31: 13,4 % ± 0,9 % | 2286 ± 2: 35,1 % ± 1,2 % |
+| metal semi-liso, rug. 0,25, + sol | 3582 ± 5 | 3582 (**0 %**) | 0 % | 3522 ± 4: 1,7 % | 3504 ± 4: 2,2 % |
 
-Leitura: (a) no metal **liso** a média **sem teto não é mensurável** (os conjuntos vão de 2128 a 14 119: a média é decidida por poucos vagalumes de 10⁹); com o teto os conjuntos ficam entre 2127 e 2501, o ruído relativo cai de 0,37 para 0,23 (**−39 %**). (b) A perda de energia do teto padrão 10⁶ **contra o teto 10⁷** é de 2,9 % no metal liso (2360 → 2291) e **contra a referência sem teto, onde ela é mensurável** (metal semi-liso), de **1,7 %** (3611 → 3549). A cozinha não perde nada. (c) 10⁵ já tira 9 % do metal semi-liso: o padrão ficou em 10⁶ (~30 vezes o brilho de uma superfície branca iluminada de frente pelo sol, ~3·10⁴ cd/m², e abaixo dos vagalumes). (d) O raio 1 (`teto_a_partir_do_rebatimento = 1`) tiraria o sol refletido no metal visto de um difuso; não é o padrão. As amostras de `k = 1` (3,7·10⁷ na tabela) não são limitadas.
+Conjuntos (mín a máx) com o teto: 10⁸: 2077 a 12 900 (rug. 0,05) e 2185 a 6972 (0,08); 10⁶: 2077 a 12 848 e 2185 a 5962. Com 64 conjuntos o resultado foi o mesmo dentro do erro (revisão: 29 % ± 11 % e 15 % ± 3 % de perda do 10⁶).
 
-**Testes e mutação.** `o_teto_de_brilho_limita_so_a_luz_de_dois_ou_mais_rebatimentos` (forno de ρ = 1: sem teto 300; teto 50 a partir de 2: 100 + 50 + 50; desde 1: 50 + 50 + 50; teto acima de tudo: 300), `o_teto_de_brilho_escala_a_cor_sem_mudar_o_matiz` (emissão 100, 50, 25), `o_padrao_do_teto_de_brilho_e_o_medido`, `o_teto_padrao_domina_os_vagalumes_do_metal_liso_sem_tocar_na_cozinha` (sem teto > 10⁷, com o padrão nenhuma amostra `k ≥ 2` passa de 10⁶, a cozinha **idêntica** pixel a pixel) e, na GPU, `o_teto_de_brilho_da_gpu_confere_com_a_cpu_no_forno_sem_ruido`. Mutações (o teto ignorado; o teto desde o raio 1 em vez do 2): **reprovam** (3 e 2 testes).
+Leitura: (a) **A média sem teto é mensurável** (com 512 conjuntos, erro padrão de 119 no metal de 0,05 e de 44 no de 0,08): a medida original dizia o contrário porque tinha 4 conjuntos. (b) **O padrão passou de 10⁶ para 10⁸** (decisão tomada depois da revisão do PR 67, que recomendou o 10⁸). O 10⁶ perdia 13 a 16 % da luz média no metal liso: o espelho reflete o sol e cria no piso uma segunda mancha de sol, quase tão forte quanto a direta; o caminho do ponto visível até a mancha é `k = 1` (sem teto) e fica, mas a luz que **a mancha rebate** para o resto da sala é `k ≥ 2`, com amostras de 10⁸ a 10⁹, e o 10⁶ a cortava quase toda. Na BVH **todo espelho** vira metal liso de rugosidade ≤ 0,08, então um guarda-roupa com espelho e sol cai exatamente nesse caso. Com o 10⁸ o espelho (0,08) perde **1,9 %**, dentro do alvo de ~2 % do brief; o metal semi-liso e a cozinha não perdem nada. (c) **Nenhum teto cumpre os 2 % no metal de rugosidade 0,05** (10,2 % com o 10⁸): a perda ali é de luz que existe de verdade; é viés assumido e escrito. (d) **O teto não doma os vagalumes de `k = 1`**, que mandam no ruído dessas cenas: o sol no espelho visto de um difuso. O erro padrão da média cai pouco (119 → 79 com o 10⁸ no 0,05; 44 → 39 no 0,08; e 77 e 31 com o 10⁶), e os conjuntos mais ruins continuam em 12 900 e 6972 contra 12 848 e 5962 com o 10⁶: o "tira um terço do ruído" da medida original era efeito de só 4 conjuntos. O `teto_a_partir_do_rebatimento = 1` os doma (conjuntos de 2077 a 2227 no 0,05) mas tira a mancha refletida, que é luz real: 40 % e 35 % de perda; não é o padrão. (e) O 10⁸ fica ~3 000 vezes acima do brilho de uma superfície branca iluminada de frente pelo sol (~3·10⁴ cd/m²) e só corta os vagalumes de verdade. A medida é da CPU de referência em release, não de GPU nem de placa real.
+
+**Testes e mutação.** `o_teto_de_brilho_limita_so_a_luz_de_dois_ou_mais_rebatimentos` (forno de ρ = 1: sem teto 300; teto 50 a partir de 2: 100 + 50 + 50; desde 1: 50 + 50 + 50; teto acima de tudo: 300), `o_teto_de_brilho_escala_a_cor_sem_mudar_o_matiz` (emissão 100, 50, 25), `o_padrao_do_teto_de_brilho_e_o_medido` (10⁸), `o_teto_padrao_domina_os_vagalumes_do_metal_liso_sem_tocar_na_cozinha` (três vagalumes conhecidos, de 2,4·10⁸ a 9,7·10⁸ sem teto, ficam em 10⁸ mais a parte do raio 1; a cozinha **idêntica** pixel a pixel) e, na GPU, `o_teto_de_brilho_da_gpu_confere_com_a_cpu_no_forno_sem_ruido`. Mutações (o teto ignorado; o teto desde o raio 1 em vez do 2): **reprovam** (3 e 2 testes).
 
 ### Item 4: vidro com luz indireta
 
@@ -802,3 +798,11 @@ O G-buffer **sintético** não tem normal map nem metal liso; os testes novos us
 - **W20** (viés relativo do G-buffer) continua sem teste que o mate.
 - **Mutações dos itens 1 a 3 foram rodadas de novo por mim** (cor média: 2 reprovam; sem `(1 − F)`: reprova; teto ignorado ou desde o raio 1: 3 e 2 reprovam). O restante dos números dessas três seções (xadrez, foto, 1,0001) vem dos testes dos commits `5ee40a5`, `165640b`, `ae91af7`, que passam.
 - **Fora do escopo, intocados**: luz indireta ligada por padrão, os 2 rebatimentos da prévia, P5/P6, OIDN, exportação com indireta.
+
+## Correções da revisão do PR 67
+
+Revisão independente (Opus, `render-fase-b/revisao-pr67.md`). Veredito: mesclar após correções. A luz indireta continua desligada por padrão.
+
+| achado | correção | teste |
+|---|---|---|
+| **B1** (bloqueante): a perda do teto padrão (10⁶) estava medida errada (4 conjuntos, contra o teto 10⁷): é de 13 a 16 % no metal liso e no espelho com sol, e o teto não doma os vagalumes de `k = 1` | padrão do teto passou a **10⁸** (`TETO_DE_BRILHO_PADRAO`); o comentário da constante, a tabela e a "Leitura" do item 3 foram refeitos com o método **pareado** (a mesma amostra com e sem teto, 512 conjuntos de 32): 10⁸ perde **1,9 % ± 0,3 %** no espelho (rug. 0,08), 10,2 % ± 2,3 % no metal de 0,05 e 0 % na cozinha e no metal de 0,25; `medir_o_teto_de_brilho` virou a sonda pareada | `o_padrao_do_teto_de_brilho_e_o_medido` (10⁸); `o_teto_padrao_domina_os_vagalumes_do_metal_liso_sem_tocar_na_cozinha` agora confere três vagalumes conhecidos (sem teto 2,4·10⁸ a 9,7·10⁸; com o padrão, 10⁸ mais o raio 1) e a cozinha idêntica pixel a pixel |

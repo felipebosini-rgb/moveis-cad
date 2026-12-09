@@ -1948,16 +1948,15 @@ fn o_padrao_do_teto_de_brilho_e_o_medido() {
     assert_eq!(o.teto_a_partir_do_rebatimento, 2);
     assert_eq!(
         vista3d::realista::indireta::caminho::TETO_DE_BRILHO_PADRAO,
-        1.0e6
+        1.0e8
     );
 }
 
 #[test]
 fn o_teto_padrao_domina_os_vagalumes_do_metal_liso_sem_tocar_na_cozinha() {
     // B3b, a medida da especificação em pequeno: no metal liso com sol, o sol refletido por um GGX
-    // quase espelho faz amostras de 10⁸ a 10⁹ cd/m² (`maior amostra`, sem o teto, a partir do raio
-    // 2); com o teto padrão nenhuma amostra de k >= 2 passa de 10⁶. Na cozinha (sol e três luzes,
-    // 10 h) o teto padrão não muda **um único** pixel.
+    // quase espelho faz amostras de 10⁸ a 10⁹ cd/m² a partir do raio 2; o teto padrão (10⁸) as
+    // corta. Na cozinha (sol e três luzes, 10 h) o teto padrão não muda **um único** pixel.
     let (cena, fontes, camera) = metal_liso_com_sol(0.05);
     let bvh = montar(&cena, None, &opcoes_bvh()).expect("monta");
     let sem = OpcoesCaminho {
@@ -1965,26 +1964,28 @@ fn o_teto_padrao_domina_os_vagalumes_do_metal_liso_sem_tocar_na_cozinha() {
         ..OpcoesCaminho::default()
     };
     let com = OpcoesCaminho::default();
-    // O maior raio 2+ de uma amostra: com `rebatimentos = 3` e a indireta total, a diferença entre
-    // `sem` e `com` só existe se algum k >= 2 passou do teto.
-    let maior = |o: OpcoesCaminho| {
-        let ctx = contexto(&bvh, &fontes, &camera, 32, 18, o);
-        let mut m = 0.0f64;
-        for y in 0..18 {
-            for x in 0..32 {
-                for i in 0..128 {
-                    let a = ctx.amostra(x, y, i).indireta;
-                    m = m.max(f64::from(0.2126 * a[0] + 0.7152 * a[1] + 0.0722 * a[2]));
-                }
-            }
-        }
-        m
-    };
-    let (m_sem, m_com) = (maior(sem), maior(com));
-    assert!(m_sem > 1.0e7, "sem teto o vagalume passa de 10⁷: {m_sem}");
-    // O que sobra acima do teto é o raio 1 (que o teto padrão não toca) somado a até dois raios
-    // capados em 10⁶ cada.
-    assert!(m_com < m_sem, "o teto tirou algo: {m_sem} -> {m_com}");
+    // Três vagalumes de verdade (achados varrendo as amostras; os sorteios são determinísticos):
+    // pixel (x, y), amostra i. Sem teto valem 5,1·10⁸, 9,7·10⁸ e 2,4·10⁸ cd/m² de luminância; com o
+    // teto padrão (10⁸ a partir do raio 2) sobra o teto mais a parte do raio 1, que ele não toca.
+    let lum = |c: [f32; 3]| f64::from(0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]);
+    let ctx_sem = contexto(&bvh, &fontes, &camera, 32, 18, sem);
+    let ctx_com = contexto(&bvh, &fontes, &camera, 32, 18, com);
+    for (x, y, i, minimo_sem) in [
+        (9, 8, 1898, 4.0e8),
+        (6, 8, 9746, 8.0e8),
+        (15, 7, 17103, 2.0e8),
+    ] {
+        let s = lum(ctx_sem.amostra(x, y, i).indireta);
+        let c = lum(ctx_com.amostra(x, y, i).indireta);
+        assert!(
+            s > minimo_sem,
+            "sem teto o vagalume ({x}, {y}, {i}) passa de {minimo_sem:e}: {s:e}"
+        );
+        assert!(
+            c < 1.2e8 && c > 0.99e8,
+            "com o teto padrão o vagalume ({x}, {y}, {i}) fica no teto (10⁸) mais o raio 1: {c:e}"
+        );
+    }
 
     let (bvh_k, fontes_k) = cozinha_pronta(&cozinha_de_teste(), 10.0);
     let dif = |o: OpcoesCaminho| {
@@ -2051,89 +2052,136 @@ fn metal_liso_com_sol(rugosidade_do_metal: f32) -> (CenaVista, FontesDeLuz, Came
     (cena, fontes, camera)
 }
 
-/// Média da luminância da indireta, o ruído relativo (`desvio / √n` por pixel, em média, dividido
-/// pela média) e a maior amostra, de `amostras` amostras por pixel de uma imagem `l x a`.
-fn estatisticas_da_indireta(
-    ctx: &ContextoDoCaminho<'_>,
+/// Média da luminância da indireta de `amostras` amostras por pixel (a partir da amostra `primeira`)
+/// de uma imagem `l x a`, para cada contexto de `ctxs`. Os contextos veem **os mesmos sorteios**
+/// (a amostra `i` do pixel é a mesma em todos): a diferença entre dois deles é exatamente o que a
+/// opção que os separa tira ou põe, sem o ruído da amostragem (medida **pareada**).
+fn medias_pareadas_da_indireta(
+    ctxs: &[ContextoDoCaminho<'_>],
     l: u32,
     a: u32,
     primeira: u32,
     amostras: u32,
-) -> (f64, f64, f64) {
+) -> Vec<f64> {
     let lum = |c: [f32; 3]| f64::from(0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]);
-    let (mut media, mut ruido, mut maior) = (0.0f64, 0.0f64, 0.0f64);
+    let mut soma = vec![0.0f64; ctxs.len()];
     for y in 0..a {
         for x in 0..l {
-            let (mut s, mut s2) = (0.0f64, 0.0f64);
             for i in primeira..primeira + amostras {
-                let v = lum(ctx.amostra(x, y, i).indireta);
-                s += v;
-                s2 += v * v;
-                maior = maior.max(v);
+                for (k, ctx) in ctxs.iter().enumerate() {
+                    soma[k] += lum(ctx.amostra(x, y, i).indireta);
+                }
             }
-            let n = f64::from(amostras);
-            let m = s / n;
-            media += m;
-            ruido += ((s2 / n - m * m).max(0.0) / n).sqrt();
         }
     }
-    let px = f64::from(l * a);
-    (media / px, ruido / px, maior)
+    let n = f64::from(l * a * amostras);
+    soma.into_iter().map(|s| s / n).collect()
+}
+
+/// Média e erro padrão (desvio ÷ √n) de uma lista de medidas independentes.
+fn media_e_erro_padrao(v: &[f64]) -> (f64, f64) {
+    let n = v.len() as f64;
+    let m = v.iter().sum::<f64>() / n;
+    let dp = (v.iter().map(|x| (x - m) * (x - m)).sum::<f64>() / (n - 1.0)).sqrt();
+    (m, dp / n.sqrt())
 }
 
 #[test]
-#[ignore = "mede o teto de brilho (B3b) e imprime a tabela da especificação"]
+#[ignore = "mede o teto de brilho (B3b) e imprime a tabela da especificação (use --release)"]
 fn medir_o_teto_de_brilho() {
-    let (cozinha, fontes_k) = cozinha_pronta(&cozinha_de_teste(), 10.0);
-    let (cena_a, fontes_a, camera_a) = metal_liso_com_sol(0.05);
-    let (cena_b, fontes_b, camera_b) = metal_liso_com_sol(0.25);
-    let bvh_a = montar(&cena_a, None, &opcoes_bvh()).expect("monta");
-    let bvh_b = montar(&cena_b, None, &opcoes_bvh()).expect("monta");
+    // Método PAREADO (revisão do PR 67): os sorteios são determinísticos, então a mesma amostra roda
+    // com e sem teto e a diferença é exatamente a energia que o teto tira. `CONJUNTOS` conjuntos
+    // independentes de `AMOSTRAS` amostras por pixel (a revisão: 512 conjuntos de 32).
+    let conjuntos: u32 = std::env::var("CONJUNTOS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(512);
     let amostras: u32 = std::env::var("AMOSTRAS")
         .ok()
         .and_then(|v| v.parse().ok())
-        .unwrap_or(256);
-    for (nome, bvh, fontes, camera) in [
-        ("cozinha às 10 h", &cozinha, &fontes_k, camera_da_cozinha()),
-        ("metal liso (rug. 0,05) + sol", &bvh_a, &fontes_a, camera_a),
-        (
-            "metal semi-liso (rug. 0,25) + sol",
-            &bvh_b,
-            &fontes_b,
-            camera_b,
-        ),
-    ] {
-        println!("--- {nome}: 4 conjuntos independentes de {amostras} amostras por pixel, 64 x 36");
-        for (teto, a_partir_de) in [
-            (None, 2),
-            (Some(1.0e7), 2),
-            (Some(1.0e6), 2),
-            (Some(3.0e5), 2),
-            (Some(1.0e5), 2),
-            (Some(3.0e4), 2),
-            (Some(1.0e6), 1),
-            (Some(1.0e5), 1),
-        ] {
-            let opcoes = OpcoesCaminho {
-                teto_de_brilho: teto,
-                teto_a_partir_do_rebatimento: a_partir_de,
-                ..OpcoesCaminho::default()
-            };
-            let ctx = contexto(bvh, fontes, &camera, 64, 36, opcoes);
-            let (mut medias, mut ruidos, mut maior) = (Vec::new(), Vec::new(), 0.0f64);
-            for conjunto in 0..4 {
-                let (m, r, mx) =
-                    estatisticas_da_indireta(&ctx, 64, 36, conjunto * 100_000, amostras);
-                medias.push(m);
-                ruidos.push(r / m);
-                maior = maior.max(mx);
-            }
-            let media = medias.iter().sum::<f64>() / 4.0;
-            let ruido = ruidos.iter().sum::<f64>() / 4.0;
-            let minimo = medias.iter().copied().fold(f64::MAX, f64::min);
-            let maximo = medias.iter().copied().fold(0.0, f64::max);
+        .unwrap_or(32);
+    let (l, a) = (64u32, 36u32);
+    // (nome, teto, a partir de que raio): o primeiro é a referência sem teto.
+    let configuracoes: [(&str, Option<f32>, u32); 5] = [
+        ("nenhum", None, 2),
+        ("1e8 (padrão)", Some(1.0e8), 2),
+        ("1e7", Some(1.0e7), 2),
+        ("1e6", Some(1.0e6), 2),
+        ("1e6 desde o raio 1", Some(1.0e6), 1),
+    ];
+    let (cozinha, fontes_k) = cozinha_pronta(&cozinha_de_teste(), 10.0);
+    let mut cenas: Vec<(String, BvhPlana, FontesDeLuz, CameraVista, u32)> = vec![(
+        "cozinha às 10 h".into(),
+        cozinha,
+        fontes_k,
+        camera_da_cozinha(),
+        conjuntos.min(16),
+    )];
+    for rugosidade in [0.05f32, 0.08, 0.25] {
+        let (cena, fontes, camera) = metal_liso_com_sol(rugosidade);
+        let bvh = montar(&cena, None, &opcoes_bvh()).expect("monta");
+        cenas.push((
+            format!("metal (rug. {rugosidade}) + sol"),
+            bvh,
+            fontes,
+            camera,
+            conjuntos,
+        ));
+    }
+    for (nome, bvh, fontes, camera, n_conjuntos) in &cenas {
+        // por conjunto: a média de cada configuração (4 fios; o conjunto `c` usa as amostras
+        // `c * 1_000_000 ..`)
+        let resultados: Vec<Vec<f64>> = std::thread::scope(|s| {
+            let fios: Vec<_> = (0..4u32)
+                .map(|t| {
+                    s.spawn(move || {
+                        let ctxs: Vec<_> = configuracoes
+                            .iter()
+                            .map(|&(_, teto, a_partir_de)| {
+                                contexto(
+                                    bvh,
+                                    fontes,
+                                    camera,
+                                    l,
+                                    a,
+                                    OpcoesCaminho {
+                                        teto_de_brilho: teto,
+                                        teto_a_partir_do_rebatimento: a_partir_de,
+                                        ..OpcoesCaminho::default()
+                                    },
+                                )
+                            })
+                            .collect();
+                        (t..*n_conjuntos)
+                            .step_by(4)
+                            .map(|c| {
+                                medias_pareadas_da_indireta(&ctxs, l, a, c * 1_000_000, amostras)
+                            })
+                            .collect::<Vec<_>>()
+                    })
+                })
+                .collect();
+            fios.into_iter().flat_map(|f| f.join().unwrap()).collect()
+        });
+        println!(
+            "--- {nome}: {} conjuntos de {amostras} amostras por pixel, {l} x {a}",
+            resultados.len()
+        );
+        let sem: Vec<f64> = resultados.iter().map(|r| r[0]).collect();
+        let (media_sem, _) = media_e_erro_padrao(&sem);
+        for (k, (nome_do_teto, _, _)) in configuracoes.iter().enumerate() {
+            let v: Vec<f64> = resultados.iter().map(|r| r[k]).collect();
+            let (m, ep) = media_e_erro_padrao(&v);
+            let mut ord = v.clone();
+            ord.sort_by(|x, y| x.partial_cmp(y).unwrap());
+            let perda: Vec<f64> = resultados.iter().map(|r| r[0] - r[k]).collect();
+            let (p, ep_p) = media_e_erro_padrao(&perda);
             println!(
-                "teto {teto:>14?} (k >= {a_partir_de}): média {media:>9.1} (conjuntos de {minimo:>9.1} a {maximo:>9.1})  ruído relativo {ruido:>7.4}  maior amostra {maior:>12.0}"
+                "teto {nome_do_teto:>18}: média {m:>8.1} ± {ep:>6.1}  conjuntos de {:>8.1} a {:>9.1}  perda pareada {p:>7.1} ± {ep_p:>5.1} = {:>5.1} % ± {:>4.1} %",
+                ord[0],
+                ord[ord.len() - 1],
+                100.0 * p / media_sem,
+                100.0 * ep_p / media_sem,
             );
         }
     }

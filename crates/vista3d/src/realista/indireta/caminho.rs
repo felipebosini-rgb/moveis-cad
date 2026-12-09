@@ -166,12 +166,16 @@ pub const CANDIDATOS_DE_LUZ_MAXIMOS: u32 = 4;
 /// especificação).
 pub const CANDIDATOS_DE_LUZ_PADRAO: u32 = 1;
 
-/// O teto de brilho padrão (cd/m² de luminância) de [`OpcoesCaminho::teto_de_brilho`]. Medido na
-/// cozinha de teste e em duas cenas de metal com sol (ver "B3b" na especificação): ~30 vezes o brilho
-/// de uma superfície branca iluminada de frente pelo sol (~3 × 10⁴ cd/m²) e abaixo dos vagalumes
-/// (10⁷ a 10⁹); não toca em nada da cozinha, perde menos de ~2 % da luz média das cenas de metal e
-/// tira um terço do ruído onde o metal é liso.
-pub const TETO_DE_BRILHO_PADRAO: f32 = 1.0e6;
+/// O teto de brilho padrão (cd/m² de luminância) de [`OpcoesCaminho::teto_de_brilho`]: 10⁸, ~3 000
+/// vezes o brilho de uma superfície branca iluminada de frente pelo sol (~3 × 10⁴ cd/m²). Medido com
+/// o método **pareado** (a mesma amostra com e sem teto, 512 conjuntos de 32 amostras; ver "B3b" e
+/// "Correções da revisão do PR 67" na especificação): não toca em nada da cozinha nem do metal
+/// semi-liso (rugosidade 0,25); perde **1,9 %** da luz média no espelho da BVH (rugosidade 0,08) e
+/// **10 %** no metal de rugosidade 0,05, onde a luz cortada existe de verdade (a mancha de sol que o
+/// espelho cria no piso e que rebate para a sala). Os tetos menores (10⁷, 10⁶) tiram 13 a 16 % no
+/// mesmo metal e quase nada a mais de ruído. O teto **não** doma os vagalumes de `k = 1` (o sol no
+/// espelho visto de um difuso), que seguem como o ruído dominante dessas cenas.
+pub const TETO_DE_BRILHO_PADRAO: f32 = 1.0e8;
 
 impl Default for OpcoesCaminho {
     fn default() -> Self {

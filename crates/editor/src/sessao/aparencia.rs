@@ -59,8 +59,8 @@ fn material_do_acervo_escolhido<'a>(
 enum CopiaDoItem {
     Existente(Id<Material>),
     Nova {
-        copia: Material,
-        imagens: ImagensDoItem,
+        copia: Box<Material>,
+        imagens: Box<ImagensDoItem>,
     },
 }
 
@@ -75,7 +75,10 @@ fn copia_para_o_passo(
         return Ok(CopiaDoItem::Existente(existente));
     }
     let imagens = ler_imagens(acervo, id)?;
-    Ok(CopiaDoItem::Nova { copia, imagens })
+    Ok(CopiaDoItem::Nova {
+        copia: Box::new(copia),
+        imagens: Box::new(imagens),
+    })
 }
 
 fn inserir_copia(
@@ -87,7 +90,7 @@ fn inserir_copia(
     match copia {
         CopiaDoItem::Existente(material) => material,
         CopiaDoItem::Nova { copia, imagens } => {
-            let materializado = aplicar_imagens(tx, copia, &imagens, id, pendentes);
+            let materializado = aplicar_imagens(tx, *copia, &imagens, id, pendentes);
             tx.inserir(materializado)
         }
     }

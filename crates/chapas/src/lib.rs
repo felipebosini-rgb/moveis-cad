@@ -86,4 +86,7 @@ pub use verificacao::{Achado, verificar, verificar_moveis};
 ///   ele geram o mesmo de antes.
 /// - 13: arremate contra parede e teto (`Acabamentos::arremate`). Receitas sem ele geram o mesmo
 ///   de antes.
-pub const VERSAO_MOTOR: u32 = 13;
+/// - 14: o canto diagonal fora da regra de medidas (t < 150 mm, B < 120 mm, rodapé fora do móvel)
+///   cai no aberto com pendência. Diagonais dentro da regra e receitas sem diagonal geram o mesmo
+///   de antes.
+pub const VERSAO_MOTOR: u32 = 14;

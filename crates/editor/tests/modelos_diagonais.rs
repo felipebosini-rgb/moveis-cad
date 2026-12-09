@@ -831,3 +831,145 @@ fn porta_larga_mede_a_folha_real_da_porta_girada() {
         "a mensagem devia dar a medida real da folha: {larga:?}"
     );
 }
+
+/// m4: a fronteira de 30° com B 340. Com A = t + 560 (a profundidade de B), t 588,8 (30,0005°) vale
+/// e t 588,9 (29,9998°) é recusado pela frente. A fronteira exata é t = 340 / tan 30° ≈ 588,897.
+#[test]
+fn fronteira_de_30_graus_com_b_340() {
+    let com_a = |a: f64| {
+        pedido_com(
+            PontoDePartida::BalcaoDiagonal,
+            [Some(mm(a)), Some(mm(340.0)), None],
+        )
+    };
+    let mut dentro = Sessao::nova();
+    if let Err(e) = dentro.inserir_movel_com_medidas(&com_a(1148.8), &catalogo(), [None; 2]) {
+        panic!("t 588,8 (30,0005°) devia valer: {e:?}");
+    }
+    let mut fora = Sessao::nova();
+    match fora.inserir_movel_com_medidas(&com_a(1148.9), &catalogo(), [None; 2]) {
+        Err(ErroEdicao::Canto(texto)) => assert!(
+            texto.contains("frente do canto diagonal ficaria a"),
+            "{texto}"
+        ),
+        Err(outro) => panic!("erro de canto esperado, saiu {outro:?}"),
+        Ok(_) => panic!("t 588,9 (29,9998°) devia ser recusado pela frente"),
+    }
+}
+
+/// m4 e I3: trocar o canto de Aberto para Diagonal com t = 90 é recusado, e a receita fica como
+/// estava (o estado não muda, então não há passo de desfazer).
+#[test]
+fn trocar_aberto_para_diagonal_fora_da_regra_e_recusado() {
+    let (mut s, m, _) = inserido_com(PontoDePartida::BalcaoDiagonal, [None; 3]);
+    let mut aberto = receita_de(&s, m).cantos.clone();
+    aberto[0].tipo = TipoDeCanto::Aberto;
+    s.editar_movel(m, EdicaoDoMovel::Cantos(aberto)).unwrap();
+    s.editar_movel(
+        m,
+        EdicaoDoMovel::Dimensoes {
+            trecho: 0,
+            largura: Some(mm(650.0)),
+            altura: None,
+            profundidade: None,
+        },
+    )
+    .unwrap();
+    let antes = receita_de(&s, m);
+    let mut diagonal = antes.cantos.clone();
+    diagonal[0].tipo = TipoDeCanto::Diagonal;
+    match s.editar_movel(m, EdicaoDoMovel::Cantos(diagonal)) {
+        Err(ErroEdicao::Canto(texto)) => {
+            assert!(texto.contains("em só 90 mm"), "{texto}");
+        }
+        Err(outro) => panic!("erro de canto esperado, saiu {outro:?}"),
+        Ok(_) => panic!("o diagonal com t 90 devia ser recusado"),
+    }
+    assert_eq!(receita_de(&s, m), antes);
+}
+
+/// I3: um diagonal que estava dentro da regra e passa a ficar fora com a edição é recusado (A 650
+/// faz t = 90).
+#[test]
+fn diagonal_dentro_da_regra_que_sai_dela_com_a_edicao_e_recusado() {
+    let (mut s, m, _) = inserido_com(PontoDePartida::BalcaoDiagonal, [None; 3]);
+    let antes = receita_de(&s, m);
+    match s.editar_movel(
+        m,
+        EdicaoDoMovel::Dimensoes {
+            trecho: 0,
+            largura: Some(mm(650.0)),
+            altura: None,
+            profundidade: None,
+        },
+    ) {
+        Err(ErroEdicao::Canto(texto)) => assert!(texto.contains("em só 90 mm"), "{texto}"),
+        Err(outro) => panic!("erro de canto esperado, saiu {outro:?}"),
+        Ok(_) => panic!("A 650 (t 90) devia ser recusado"),
+    }
+    assert_eq!(receita_de(&s, m), antes);
+}
+
+/// Um balcão em L com A 760 e B 500 (t 200, 68,2°): um diagonal fora da regra que o motor ainda
+/// gera (a inserção e o painel é que o recusam). Feito direto no projeto, como um arquivo antigo.
+fn sessao_com_diagonal_legado() -> (Sessao, Id<Movel>) {
+    let (s, m, _) = inserido_com(PontoDePartida::BalcaoDiagonal, [None; 3]);
+    let mut nova = receita_de(&s, m);
+    nova.trechos[0].caixa.largura = mm(760.0);
+    nova.trechos[1].caixa.largura = mm(500.0);
+    let mut p: Projeto = s.projeto().clone();
+    p.transacao("diagonal legado", |tx| {
+        tx.alterar(m, |mv: &mut Movel| mv.receita = Some(nova.clone()))
+            .map(drop)
+    })
+    .unwrap();
+    let mut ids = chapas::IdsSequenciais::novo(0x7100_0000);
+    chapas::recalcular_movel(&mut p, m, &mut ids).unwrap();
+    (Sessao::com_projeto(p), m)
+}
+
+/// I3: um diagonal legado, já fora da regra (68,2°), aceita as edições que não o tornam
+/// válido→inválido: a altura de A, a profundidade de B (que melhora o ângulo) e a virada.
+#[test]
+fn diagonal_legado_fora_da_regra_aceita_as_edicoes_que_nao_o_pioram() {
+    let (mut s, m) = sessao_com_diagonal_legado();
+    s.editar_movel(
+        m,
+        EdicaoDoMovel::AlturaTotal {
+            trecho: 0,
+            altura: mm(700.0),
+        },
+    )
+    .expect("a altura de A devia valer");
+    s.editar_movel(
+        m,
+        EdicaoDoMovel::Dimensoes {
+            trecho: 1,
+            largura: None,
+            altura: None,
+            profundidade: Some(mm(500.0)),
+        },
+    )
+    .expect("a profundidade de B devia valer (melhora o ângulo)");
+    let mut cantos = receita_de(&s, m).cantos.clone();
+    cantos[0].virada = Lado::Esquerda;
+    s.editar_movel(m, EdicaoDoMovel::Cantos(cantos))
+        .expect("trocar a virada devia valer");
+    assert_eq!(
+        receita_de(&s, m).cantos[0].tipo,
+        TipoDeCanto::Diagonal,
+        "ainda diagonal"
+    );
+}
+
+/// m4: com P no trecho B (`Passa::Segundo`) e a virada Direita, a dobradiça do diagonal fica só na
+/// lateral esquerda de P. Com a virada Esquerda a dobradiça de P some (0, 0): é o resíduo m2 do
+/// parecer (a porta do diagonal com a dobradiça do lado de S, fora do escopo deste PR), por isso
+/// esse caso não é testado aqui.
+#[test]
+fn passa_segundo_poe_a_dobradica_so_na_lateral_esquerda_de_p_na_virada_direita() {
+    let (p, m) = balcao_diagonal_com_passa_segundo(Lado::Direita);
+    let s = Sessao::com_projeto(p);
+    let (esq, dir) = laterais_com_dobradica(&s, m, 1);
+    assert!(esq > 0 && dir == 0, "esq {esq}, dir {dir}");
+}

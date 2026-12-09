@@ -1575,11 +1575,6 @@ fn portas_do_meio(livre: Medida, e: Medida) -> usize {
     perto_do_alvo.max(ate_o_maximo).max(1.0) as usize
 }
 
-/// A largura mínima do trecho que para no canto (sem parte cega, com a porta inteira). Medido com
-/// as ferragens do padrão, o motor gera sem pendência a partir de 119 mm (B do L) e de 77,5 mm (A
-/// do U); 120 mm dá folga.
-const LARGURA_MINIMA_DO_TRECHO_QUE_PARA: Medida = Medida::de_decimos(1200);
-
 /// Se o trecho `indice` é o que para num canto (o outro lado de um canto que o trecho vizinho
 /// passa).
 fn trecho_que_para(cantos: &[Canto], indice: usize) -> bool {
@@ -1598,20 +1593,22 @@ fn trecho_que_para(cantos: &[Canto], indice: usize) -> bool {
 /// (`2·e` + cada parte cega e cada divisória), mais o vão mínimo da porta (`VAO_MINIMO_PORTA`).
 /// O trecho que para num canto aberto precisa caber a parte de canto (`VAO_DO_CANTO_DO_QUE_PARA`)
 /// com a divisória, a porta do resto e as laterais. O trecho que para num canto cego, sem parte
-/// cega, precisa de `LARGURA_MINIMA_DO_TRECHO_QUE_PARA`. O reto não tem canto e não entra. Recusa
+/// cega, precisa de `LARGURA_MINIMA_DO_DIAGONAL_QUE_PARA` (120 mm: medido com as ferragens do padrão,
+/// o motor gera sem pendência a partir de 119 mm, B do L, e de 77,5 mm, A do U; 120 mm dá folga).
+/// O reto não tem canto e não entra. Recusa
 /// com a frase de qual trecho e de quanto.
 ///
 /// Caso da porta em L (`partida.usa_ligacao()`, canto aberto com [`TipoFrente::PortaDeCanto`]): o
 /// trecho que para não leva a parte de canto, porque a folha dele é da porta de canto, que cobre o
 /// vão do canto. Por isso ele conta como o trecho que para num canto cego (só a largura mínima
-/// dele, `LARGURA_MINIMA_DO_TRECHO_QUE_PARA`), e não como o canto aberto comum.
+/// dele, `LARGURA_MINIMA_DO_DIAGONAL_QUE_PARA`), e não como o canto aberto comum.
 fn conferir_larguras_do_canto(
     receita: &Receita,
     d: &DadosDoPonto,
     partida: PontoDePartida,
 ) -> Result<(), ErroEdicao> {
     if partida.diagonal() {
-        return conferir_larguras_do_diagonal(receita);
+        return conferir_larguras_do_diagonal(None, receita);
     }
     let e = d.espessura_caixa;
     for (i, trecho) in receita.trechos.iter().enumerate() {
@@ -1634,7 +1631,10 @@ fn conferir_larguras_do_canto(
             if !trecho_que_para(&receita.cantos, i) {
                 continue;
             }
-            (LARGURA_MINIMA_DO_TRECHO_QUE_PARA, "a porta e as ferragens")
+            (
+                LARGURA_MINIMA_DO_DIAGONAL_QUE_PARA,
+                "a porta e as ferragens",
+            )
         } else {
             let mut minimo = e + e;
             for w in [esq, dir].into_iter().flatten() {
@@ -1657,51 +1657,69 @@ fn conferir_larguras_do_canto(
 /// `modelo::recusa_do_diagonal`, a mesma que o motor usa para recusar o canto (`diagonal_valido`):
 /// a inserção e a troca pelo painel conferem com ela. Cada canto diagonal é conferido com o par de
 /// trechos que ele liga. Recusa com a frase de qual trecho e de quanto.
-fn conferir_larguras_do_diagonal(receita: &Receita) -> Result<(), ErroEdicao> {
-    for (i, canto) in receita.cantos.iter().enumerate() {
+fn conferir_larguras_do_diagonal(
+    antes: Option<&Receita>,
+    depois: &Receita,
+) -> Result<(), ErroEdicao> {
+    for (i, canto) in depois.cantos.iter().enumerate() {
         if canto.tipo != TipoDeCanto::Diagonal {
             continue;
         }
-        let (passa, para) = match canto.passa {
-            Passa::Primeiro => (i, i + 1),
-            Passa::Segundo => (i + 1, i),
-        };
-        let (Some(p), Some(s)) = (receita.trechos.get(passa), receita.trechos.get(para)) else {
+        let Some(frase) = frase_da_recusa_do_diagonal(depois, i) else {
             continue;
         };
-        let Some(recusa) =
-            recusa_do_diagonal(p.caixa.largura, s.caixa.profundidade, s.caixa.largura)
-        else {
-            continue;
-        };
-        let (a, b) = (modelo::nome_do_trecho(passa), modelo::nome_do_trecho(para));
-        let minimo_t = T_MINIMO_DO_DIAGONAL.mm().round() as i64;
-        let minimo_b = LARGURA_MINIMA_DO_DIAGONAL_QUE_PARA.mm().round() as i64;
-        let frase = match recusa {
-            RecusaDoDiagonal::NaoPassa { profundidade_s } => format!(
-                "a largura {a} precisa passar da profundidade ({}) para o canto diagonal",
-                crate::medida::formatar_mm(profundidade_s.mm())
-            ),
-            RecusaDoDiagonal::LarguraDeSPequena => {
-                format!("a largura {b} precisa ter pelo menos {minimo_b} mm para o canto diagonal")
-            }
-            RecusaDoDiagonal::TPequeno { t, profundidade_s } => format!(
-                "a largura {a} passa da profundidade ({}) em só {}; para o canto diagonal precisa \
-                 passar em pelo menos {minimo_t} mm",
-                crate::medida::formatar_mm(profundidade_s.mm()),
-                crate::medida::formatar_mm(t.mm()),
-            ),
-            RecusaDoDiagonal::Angulo { graus } => format!(
-                "a frente do canto diagonal ficaria a {}°; use larguras que deem entre {}° e {}° \
-                 (45° com B = A − profundidade)",
-                format!("{graus:.1}").replace('.', ","),
-                ANGULO_MINIMO_DA_FRENTE_DIAGONAL.round() as i64,
-                ANGULO_MAXIMO_DA_FRENTE_DIAGONAL.round() as i64,
-            ),
-        };
-        return Err(ErroEdicao::Canto(frase));
+        // Só recusa o que a edição leva para fora da regra: um canto que passa a ser diagonal
+        // fora dela, ou um que estava dentro e fica fora. Um diagonal que já estava fora (legado,
+        // gerado pelo motor por decisão do gerente) aceita as edições que não o tornam
+        // válido→inválido (mudar a altura, virar, melhorar o ângulo).
+        let ja_estava_fora = antes.is_some_and(|a| {
+            a.cantos
+                .get(i)
+                .is_some_and(|c| c.tipo == TipoDeCanto::Diagonal)
+                && frase_da_recusa_do_diagonal(a, i).is_some()
+        });
+        if !ja_estava_fora {
+            return Err(ErroEdicao::Canto(frase));
+        }
     }
     Ok(())
+}
+
+/// A frase da recusa do canto diagonal `i` pela regra de medidas (`recusa_do_diagonal`), ou `None`
+/// se as larguras dele valem (ou se ele não liga dois trechos).
+fn frase_da_recusa_do_diagonal(receita: &Receita, i: usize) -> Option<String> {
+    let canto = receita.cantos.get(i)?;
+    let (passa, para) = match canto.passa {
+        Passa::Primeiro => (i, i + 1),
+        Passa::Segundo => (i + 1, i),
+    };
+    let (p, s) = (receita.trechos.get(passa)?, receita.trechos.get(para)?);
+    let recusa = recusa_do_diagonal(p.caixa.largura, s.caixa.profundidade, s.caixa.largura)?;
+    let (a, b) = (modelo::nome_do_trecho(passa), modelo::nome_do_trecho(para));
+    let minimo_t = T_MINIMO_DO_DIAGONAL.mm().round() as i64;
+    let minimo_b = LARGURA_MINIMA_DO_DIAGONAL_QUE_PARA.mm().round() as i64;
+    Some(match recusa {
+        RecusaDoDiagonal::NaoPassa { profundidade_s } => format!(
+            "a largura {a} precisa passar da profundidade ({}) para o canto diagonal",
+            crate::medida::formatar_mm(profundidade_s.mm())
+        ),
+        RecusaDoDiagonal::LarguraDeSPequena => {
+            format!("a largura {b} precisa ter pelo menos {minimo_b} mm para o canto diagonal")
+        }
+        RecusaDoDiagonal::TPequeno { t, profundidade_s } => format!(
+            "a largura {a} passa da profundidade ({}) em só {}; para o canto diagonal precisa \
+             passar em pelo menos {minimo_t} mm",
+            crate::medida::formatar_mm(profundidade_s.mm()),
+            crate::medida::formatar_mm(t.mm()),
+        ),
+        RecusaDoDiagonal::Angulo { graus } => format!(
+            "a frente do canto diagonal ficaria a {}°; use larguras que deem entre {}° e {}° \
+             (45° com B = A − profundidade)",
+            format!("{graus:.1}").replace('.', ","),
+            ANGULO_MINIMO_DA_FRENTE_DIAGONAL.round() as i64,
+            ANGULO_MAXIMO_DA_FRENTE_DIAGONAL.round() as i64,
+        ),
+    })
 }
 
 /// Os nós das frentes cuja porta única o motor geraria mais larga que o limite do padrão: esses
@@ -1842,14 +1860,15 @@ impl Sessao {
                     .map_err(ErroEdicao::ForaDosLimites)?;
             }
             // A troca pelo painel (o canto virado para Diagonal, ou as medidas de um canto que já
-            // é diagonal) confere as larguras com a mesma regra da inserção (I2).
+            // é diagonal) confere as larguras com a mesma regra da inserção (I2), e só recusa o
+            // que a edição leva para fora dela (I3).
             if matches!(
                 edicao,
                 EdicaoDoMovel::Cantos(_)
                     | EdicaoDoMovel::Dimensoes { .. }
                     | EdicaoDoMovel::AlturaTotal { .. }
             ) {
-                conferir_larguras_do_diagonal(receita)?;
+                conferir_larguras_do_diagonal(atual.receita.as_ref(), receita)?;
             }
         }
         manter_o_topo_do_aereo_basculante(&atual, &mut novo);

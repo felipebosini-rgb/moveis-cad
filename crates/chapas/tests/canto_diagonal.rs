@@ -1080,3 +1080,42 @@ fn diagonal_fora_da_regra_cai_no_aberto_com_pendencia_e_nenhuma_peca_sai_errada(
         }
     }
 }
+
+/// Um L com A (passa, com a porta) e B (para), as duas de profundidade `d`, e o recuo do rodapé de
+/// A `recuo` (I2 do PR A).
+fn em_l_com_profundidade(a: f64, b: f64, d: f64, recuo: f64) -> Receita {
+    let mut r = receita_em_l_com_a(Lado::Direita, a, b, Some(LadoPorta::Esquerda));
+    for t in &mut r.trechos {
+        t.caixa.profundidade = mm(d);
+    }
+    r.trechos[0].caixa.base = Base::Pes {
+        altura: mm(100.0),
+        recuo_rodape: mm(recuo),
+    };
+    r
+}
+
+/// O canto saiu aberto por causa do diagonal (a pendência de `diagonal_invalido_que_para`).
+fn saiu_aberto(g: &Geracao) -> bool {
+    g.pendencias
+        .iter()
+        .any(|p| p.mensagem.contains("canto diagonal entre"))
+}
+
+/// I2: o balcão raso (profundidade 300, A 450, B 259, a 59,9°, recuo 100) cabe, e continua
+/// diagonal. A diagonal da caixa (wP × wS) recusava esse caso; o critério é o das pontas do rodapé.
+#[test]
+fn balcao_raso_com_recuo_100_continua_diagonal() {
+    let g = gerar_simples(&em_l_com_profundidade(450.0, 259.0, 300.0, 100.0), &[]);
+    assert!(!saiu_aberto(&g), "{:?}", pends(&g));
+    assert!(chapa_de(&g, Papel::Porta, 0, 30).is_some());
+    assert!(chapa_de(&g, Papel::Rodape, 0, 10).is_some());
+}
+
+/// I2: a 75° com recuo 150 (A 710, B 560) o rodapé sairia pelas costas de P (a ponta entra
+/// `(150 + 18)·|D|/t` = 649 mm, e P tem 560): o canto cai no aberto com a pendência.
+#[test]
+fn rodape_que_sai_pelas_costas_a_75_graus_cai_no_aberto() {
+    let g = gerar_simples(&em_l_com_profundidade(710.0, 560.0, 560.0, 150.0), &[]);
+    assert!(saiu_aberto(&g), "{:?}", pends(&g));
+}

@@ -695,7 +695,7 @@ fn ajuste_de_suprimir_e_de_material_na_frente_do_esquerdo_valem_e_sobrevivem() {
 #[test]
 fn receitas_sem_arremate_nao_geram_nenhuma_peca_de_fechamento() {
     // Reto, aéreo, L cego, U aberto e um com tamponamento: sem arremate, nada de
-    // `Papel::Fechamento`, e a versão do motor é a 13 (o golden do teste seguinte prova que o
+    // `Papel::Fechamento`, e a versão do motor é a 14 (o golden do teste seguinte prova que o
     // resto é o de antes).
     for (nome, r) in receitas_sem_arremate() {
         let g = gerar_simples(&r, &[]);
@@ -704,7 +704,7 @@ fn receitas_sem_arremate_nao_geram_nenhuma_peca_de_fechamento() {
             "sem arremate não sai peça de fechamento ({nome})"
         );
     }
-    assert_eq!(chapas::VERSAO_MOTOR, 13);
+    assert_eq!(chapas::VERSAO_MOTOR, 14);
 }
 
 /// O U aberto de partida sem arremate: três aéreos, o do meio (B) passa pelos dois cantos.

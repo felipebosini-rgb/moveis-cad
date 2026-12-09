@@ -65,8 +65,10 @@ impl Construcao<'_> {
         // adaptada (pendência). Cego e sem canto: as laterais de sempre.
         // Canto diagonal válido (onda 3, 2.3): a ponta de canto de S não tem lateral nem reforço.
         // Diagonal inválido: o canto sai aberto, com a pendência dele (uma vez, na construção de S).
-        let diagonal = canto::diagonal_que_para(r, usize::from(self.indice));
-        if let Some((i, motivo)) = canto::diagonal_invalido_que_para(r, usize::from(self.indice)) {
+        let diagonal = canto::diagonal_que_para(self.catalogo, r, usize::from(self.indice));
+        if let Some((i, motivo)) =
+            canto::diagonal_invalido_que_para(self.catalogo, r, usize::from(self.indice))
+        {
             let (a, b) = (modelo::nome_do_trecho(i), modelo::nome_do_trecho(i + 1));
             self.pendencia(
                 CodigoPendencia::ReceitaAdaptada,
@@ -76,7 +78,7 @@ impl Construcao<'_> {
         }
         let sem_lateral = match diagonal {
             Some(d) => Some(d.virada),
-            None => match canto::aberto_que_para(r, usize::from(self.indice)) {
+            None => match canto::aberto_que_para(self.catalogo, r, usize::from(self.indice)) {
                 Some((_, virada, true)) => Some(virada),
                 Some((i, virada, false)) => {
                     self.canto_aberto_fechado(i, virada);
@@ -362,7 +364,7 @@ impl Construcao<'_> {
     fn rodape(&mut self) {
         // No canto diagonal, o rodapé reto de P e o de S não saem: o de P vira o rodapé diagonal
         // (2.4), no passo `canto::portas_diagonais`.
-        if canto::trecho_no_canto_diagonal(self.receita, usize::from(self.indice)) {
+        if canto::trecho_no_canto_diagonal(self.catalogo, self.receita, usize::from(self.indice)) {
             return;
         }
         let r = self.receita;

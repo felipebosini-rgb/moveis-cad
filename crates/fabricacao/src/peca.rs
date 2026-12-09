@@ -74,6 +74,15 @@ pub struct FitaDaBorda {
     pub descontada: Medida,
 }
 
+/// Fita da borda inclinada de uma peça: a soma, por material de fita, dos comprimentos das
+/// arestas que um recorte (o canto diagonal) cria na borda da peça. Medida final, arredondada a
+/// 0,1 mm.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct BordaInclinada {
+    pub material: Id<Material>,
+    pub comprimento: Medida,
+}
+
 /// As quatro bordas da peça.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct FitasDaPeca {
@@ -144,9 +153,22 @@ pub struct PecaFabricacao {
     pub comprimento_corte: Medida,
     pub largura_corte: Medida,
     pub fitas: FitasDaPeca,
+    /// Fitas das arestas que os recortes criam (a borda inclinada do canto diagonal), por
+    /// material. Vazia sem recorte com fita (ver [`BordaInclinada`]).
+    pub bordas_inclinadas: Vec<BordaInclinada>,
     pub veio: Veio,
     /// Usinagens já em coordenadas de corte (ver a convenção do módulo).
     pub usinagens: Vec<Usinagem>,
+}
+
+impl PecaFabricacao {
+    /// A borda inclinada de maior comprimento (na ordem da peça, no empate a primeira): é a que o
+    /// orçamento conta. `None` sem borda inclinada.
+    pub fn borda_inclinada_principal(&self) -> Option<&BordaInclinada> {
+        self.bordas_inclinadas
+            .iter()
+            .reduce(|a, b| if b.comprimento > a.comprimento { b } else { a })
+    }
 }
 
 /// Limite de espessura a partir do qual a fita desconta, para um móvel. `None` = nunca desconta.
@@ -257,6 +279,33 @@ fn fita_da_borda(
     })
 }
 
+/// As bordas inclinadas da chapa: as arestas de recorte com fita, somadas por material (na ordem
+/// em que cada material aparece nos recortes), em medida final e arredondadas a 0,1 mm.
+fn bordas_inclinadas_da_chapa(chapa: &Chapa) -> Vec<BordaInclinada> {
+    let mut somas: Vec<(Id<Material>, f64)> = Vec::new();
+    for (a, b, fita) in chapa.arestas_de_recorte() {
+        let Some(material) = fita else {
+            continue;
+        };
+        let (dx, dy) = (
+            f64::from(b.x.um()) - f64::from(a.x.um()),
+            f64::from(b.y.um()) - f64::from(a.y.um()),
+        );
+        let comprimento = dx.hypot(dy);
+        match somas.iter_mut().find(|(m, _)| *m == material) {
+            Some((_, soma)) => *soma += comprimento,
+            None => somas.push((material, comprimento)),
+        }
+    }
+    somas
+        .into_iter()
+        .map(|(material, um)| BordaInclinada {
+            material,
+            comprimento: Medida::de_um(um.round() as i32).arredondar_decimo(),
+        })
+        .collect()
+}
+
 fn fitas_da_chapa(projeto: &Projeto, fitas: &Fitas, limite: Option<Medida>) -> FitasDaPeca {
     FitasDaPeca {
         c1: fita_da_borda(projeto, fitas.c1, limite),
@@ -344,6 +393,7 @@ pub fn pecas_do_projeto(projeto: &Projeto, perfil: &Perfil) -> Vec<PecaFabricaca
                     sobra_largura,
                 ),
                 fitas,
+                bordas_inclinadas: bordas_inclinadas_da_chapa(chapa),
                 veio: chapa.veio,
                 usinagens: chapa
                     .usinagens

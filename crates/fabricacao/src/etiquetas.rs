@@ -639,6 +639,20 @@ fn desenhar_etiqueta(
             1.0,
         ));
     }
+    if !peca.bordas_inclinadas.is_empty() {
+        // Comprimento da fita de cada borda inclinada (canto diagonal), por material.
+        let fitas: Vec<String> = peca
+            .bordas_inclinadas
+            .iter()
+            .map(|b| format!("{} mm", medida_texto(ctx, b.comprimento.mm())))
+            .collect();
+        linhas.push(LinhaDeTexto::opcional(
+            format!("Fita inclinada: {}", fitas.join(" + ")),
+            Fonte::Normal,
+            1.0,
+            2,
+        ));
+    }
     if let (arquivo, true) = programa_da_peca(ctx, peca) {
         linhas.push(LinhaDeTexto::essencial(
             format!("Programa do verso: {arquivo}_verso"),

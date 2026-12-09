@@ -9,7 +9,8 @@ use comum::leitor_pdf::{Lido, ler};
 use fabricacao::para_testes::{etiquetas_pdf, tentar_etiquetas_pdf};
 use fabricacao::perfil::FormatoEtiqueta;
 use fabricacao::{
-    FitaDaBorda, FitasDaPeca, PecaFabricacao, Perfil, exportar, pecas_do_projeto, perfis_de_fabrica,
+    BordaInclinada, FitaDaBorda, FitasDaPeca, PecaFabricacao, Perfil, exportar, pecas_do_projeto,
+    perfis_de_fabrica,
 };
 use modelo::{Face, Id, Material, Medida, OrigemUsinagem, Ponto2, Usinagem, Uuid, Veio};
 
@@ -70,6 +71,7 @@ fn peca(numero: &str, nome: &str) -> PecaFabricacao {
         comprimento_corte: mm(762.0),
         largura_corte: mm(560.0),
         fitas: FitasDaPeca::default(),
+        bordas_inclinadas: vec![],
         veio: Veio::Indiferente,
         usinagens: vec![],
     }
@@ -1180,4 +1182,27 @@ fn peca_com_dxf_de_verso_leva_a_linha_do_programa_do_verso() {
     com.usinagens = vec![furo(Face::Verso, 100.0, 100.0)];
     let pdf = tentar_etiquetas_pdf(&sem_dxf, "Obra", &[com], &|_| "MDF".into(), true).expect("ok");
     assert!(!contem(&tudo(&lido(&pdf)), b"Programa do verso"));
+}
+
+/// A borda inclinada (canto diagonal) sai na etiqueta com o comprimento da fita; sem ela, a linha
+/// não sai.
+#[test]
+fn borda_inclinada_sai_na_etiqueta_com_o_comprimento() {
+    let mut com = peca("A-01-04", "Base");
+    com.bordas_inclinadas = vec![BordaInclinada {
+        material: id::<Material>(9),
+        comprimento: mm(455.4),
+    }];
+    let d = etiqueta_de(&perfil(), com, true).expect("cabe");
+    assert!(
+        d.texto_que_comeca_com("Fita inclinada: 455,4").is_some(),
+        "{:?}",
+        d.textos
+    );
+    let d = etiqueta_de(&perfil(), peca("A-01-04", "Base"), true).expect("cabe");
+    assert!(
+        d.texto_que_comeca_com("Fita inclinada").is_none(),
+        "{:?}",
+        d.textos
+    );
 }

@@ -383,6 +383,14 @@ pub enum CampoColuna {
     Movel,
     Observacao,
     Ambiente,
+    /// Borda inclinada do canto diagonal: `<fita> <comprimento>` por material (várias separadas
+    /// por ` + `), vazia sem borda inclinada. Não entra nas colunas padrão dos perfis.
+    BordaInclinada,
+    /// Fita da borda inclinada de maior comprimento da peça (nome do material). Só no orçamento
+    /// ([`colunas_do_orcamento`]).
+    FitaDaBordaInclinada,
+    /// Comprimento da borda inclinada de maior comprimento da peça, em mm. Só no orçamento.
+    ComprimentoDaBordaInclinada,
 }
 
 /// Separador de colunas do arquivo.
@@ -1409,6 +1417,25 @@ pub fn colunas_opencutlist() -> Vec<Coluna> {
         titulo: titulo.to_owned(),
     })
     .collect()
+}
+
+/// As colunas do orçamento: as do OpenCutList e, no fim, a fita e o comprimento da borda
+/// inclinada (contrato com o Marcenaria App, que as lê pelo nome).
+pub fn colunas_do_orcamento() -> Vec<Coluna> {
+    let mut colunas = colunas_opencutlist();
+    for (campo, titulo) in [
+        (CampoColuna::FitaDaBordaInclinada, "Fita da borda inclinada"),
+        (
+            CampoColuna::ComprimentoDaBordaInclinada,
+            "Comprimento da borda inclinada",
+        ),
+    ] {
+        colunas.push(Coluna {
+            campo,
+            titulo: titulo.to_owned(),
+        });
+    }
+    colunas
 }
 
 fn medidas_de_fabrica() -> ConfigMedidas {

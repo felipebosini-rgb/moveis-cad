@@ -8,8 +8,8 @@ use catalogo::CatalogoDaEmpresa;
 use editor::{EdicaoDoMovel, ErroEdicao, PedidoDeInsercao, PontoDePartida, Sessao};
 use modelo::{
     Canto, Conteudo, Id, Item, ItemFerragem, Lado, LadoPorta, Material, Medida, Movel,
-    OrigemUsinagem, Papel, Receita, RegraFuracao, TipoDeCanto, TipoFrente, TipoMaterial,
-    Transformacao, Usinagem,
+    OrigemUsinagem, Papel, Passa, Projeto, Receita, RegraFuracao, TipoDeCanto, TipoFrente,
+    TipoMaterial, Transformacao, Usinagem,
 };
 
 /// Os três pontos diagonais, na ordem de `PontoDePartida::TODOS` (os últimos).
@@ -218,14 +218,15 @@ fn contar_prateleiras(r: &Receita, trecho: usize) -> Option<u8> {
 /// O contorno da planta do móvel (camada do móvel, ou a de cima quando o móvel é suspenso, como o
 /// aéreo), como vértices (x, y) em mm: um só laço.
 fn contorno_do_movel(s: &Sessao, m: Id<Movel>) -> Vec<(f64, f64)> {
+    contorno_no_projeto(s.projeto(), m)
+}
+
+/// O contorno da planta de um móvel num projeto (ver `contorno_do_movel`).
+fn contorno_no_projeto(p: &Projeto, m: Id<Movel>) -> Vec<(f64, f64)> {
     use cad2d::vistas::{Escopo, ParametrosVista, gerar_planta};
     use modelo::Forma2D;
-    let amb = s.projeto().obter(m).unwrap().ambiente;
-    let v = gerar_planta(
-        s.projeto(),
-        Escopo::Ambiente(amb),
-        &ParametrosVista::default(),
-    );
+    let amb = p.obter(m).unwrap().ambiente;
+    let v = gerar_planta(p, Escopo::Ambiente(amb), &ParametrosVista::default());
     let mut laços: Vec<Vec<(f64, f64)>> = v
         .documento
         .modelo
@@ -404,8 +405,13 @@ fn virada_troca_o_lado_da_porta_de_a_e_a_dobradica_fica_na_lateral_de_p() {
         TipoFrente::Porta { lado } => lado,
         _ => panic!("a porta de A é Porta"),
     };
+    // Virada Direita: P é a ponta esquerda de A, então a dobradiça tem de estar só na lateral
+    // esquerda (a de P). Um `||` aqui deixaria passar a dobradiça na lateral de S.
     let (esq_antes, dir_antes) = laterais_com_dobradica(&s, m, 0);
-    assert!(esq_antes > 0 || dir_antes > 0, "sem dobradiça na lateral");
+    assert!(
+        esq_antes > 0 && dir_antes == 0,
+        "antes da troca, a dobradiça na lateral de P: esq {esq_antes}, dir {dir_antes}"
+    );
 
     let trocado = vec![Canto {
         virada: Lado::Esquerda,
@@ -462,14 +468,14 @@ fn is_camada_do_movel(camada: &str) -> bool {
 
 /// As marcas de frente da planta do móvel: as linhas da camada do móvel, como pares de pontos (x, y).
 fn marcas_da_frente(s: &Sessao, m: Id<Movel>) -> Vec<((f64, f64), (f64, f64))> {
+    marcas_no_projeto(s.projeto(), m)
+}
+
+fn marcas_no_projeto(p: &Projeto, m: Id<Movel>) -> Vec<((f64, f64), (f64, f64))> {
     use cad2d::vistas::{Escopo, ParametrosVista, gerar_planta};
     use modelo::Forma2D;
-    let amb = s.projeto().obter(m).unwrap().ambiente;
-    let v = gerar_planta(
-        s.projeto(),
-        Escopo::Ambiente(amb),
-        &ParametrosVista::default(),
-    );
+    let amb = p.obter(m).unwrap().ambiente;
+    let v = gerar_planta(p, Escopo::Ambiente(amb), &ParametrosVista::default());
     v.documento
         .modelo
         .iter()
@@ -579,4 +585,103 @@ fn planta_do_diagonal_usa_as_medidas_ao_decimo_como_o_motor() {
     assert_eq!(laco.len(), 5, "{laco:?}");
     assert!(tem_vertice(&laco, mundo((0.0, 0.0))), "Pp em {laco:?}");
     assert!(tem_vertice(&laco, mundo((340.0, -340.0))), "Ps em {laco:?}");
+}
+
+/// O balcão diagonal com P no trecho B (`Passa::Segundo`), na virada dada: os trechos trocados (B,
+/// de 900, passa; A, de 340, para) e o canto que passa o B. Montado à mão e recalculado, como
+/// `projeto_com_receita` em `cantos.rs`.
+fn balcao_diagonal_com_passa_segundo(virada: Lado) -> (Projeto, Id<Movel>) {
+    let (s, m, _) = inserido_com(PontoDePartida::BalcaoDiagonal, [None; 3]);
+    let mut nova = receita_de(&s, m);
+    nova.trechos.swap(0, 1);
+    nova.cantos[0].passa = Passa::Segundo;
+    nova.cantos[0].virada = virada;
+    let mut p: Projeto = s.projeto().clone();
+    p.transacao("balcão com P no trecho B", |tx| {
+        tx.alterar(m, |mv: &mut Movel| mv.receita = Some(nova.clone()))
+            .map(drop)
+    })
+    .unwrap();
+    let mut ids = chapas::IdsSequenciais::novo(0x7000_0000);
+    chapas::recalcular_movel(&mut p, m, &mut ids).unwrap();
+    (p, m)
+}
+
+/// Com `Passa::Segundo` (P é o trecho B, de 900; S é A, de 340) o canto diagonal sai como o
+/// pentágono: na virada Direita, (340, −340), (900, −340), (900, 560), (0, 560) e (0, 0); na
+/// Esquerda, o espelho (x → 900 − x). A frente é uma marca só, paralela a Pp–Ps (a reta de Pp a Ps
+/// de cada virada: (340, −340) na Direita, (−340, −340) na Esquerda).
+#[test]
+fn planta_com_passa_segundo_e_pentagono_com_uma_marca_da_frente() {
+    // (virada, Pp, Ps, vértices do pentágono), no sistema do móvel.
+    let casos = [
+        (
+            Lado::Direita,
+            (0.0, 0.0),
+            (340.0, -340.0),
+            [
+                (340.0, -340.0),
+                (900.0, -340.0),
+                (900.0, 560.0),
+                (0.0, 560.0),
+                (0.0, 0.0),
+            ],
+        ),
+        (
+            Lado::Esquerda,
+            (900.0, 0.0),
+            (560.0, -340.0),
+            [
+                (560.0, -340.0),
+                (0.0, -340.0),
+                (0.0, 560.0),
+                (900.0, 560.0),
+                (900.0, 0.0),
+            ],
+        ),
+    ];
+    for (virada, pp, ps, vertices) in casos {
+        let (p, m) = balcao_diagonal_com_passa_segundo(virada);
+        assert_eq!(
+            p.obter(m).unwrap().receita.as_ref().unwrap().cantos[0].tipo,
+            TipoDeCanto::Diagonal,
+            "{virada:?}: o diagonal tem de valer com P no B"
+        );
+        assert!(
+            p.chapas_do_movel(m)
+                .any(|(_, c)| c.papel == Papel::Porta && gira_fora_de_90(&c.posicao)),
+            "{virada:?}: sem porta girada"
+        );
+
+        let posicao = p.obter(m).unwrap().posicao;
+        let mundo = |q: (f64, f64)| {
+            let r = posicao.aplicar([q.0, q.1, 0.0]);
+            (r[0], r[1])
+        };
+        let laco = contorno_no_projeto(&p, m);
+        assert_eq!(laco.len(), 5, "{virada:?}: {laco:?}");
+        for v in vertices {
+            assert!(
+                tem_vertice(&laco, mundo(v)),
+                "{virada:?}: {v:?} em {laco:?}"
+            );
+        }
+
+        let marcas = marcas_no_projeto(&p, m);
+        assert_eq!(
+            marcas.len(),
+            1,
+            "{virada:?}: uma marca da frente: {marcas:?}"
+        );
+        let ((x0, y0), (x1, y1)) = marcas[0];
+        let (a, b) = (mundo(pp), mundo(ps));
+        let (ux, uy) = (b.0 - a.0, b.1 - a.1);
+        let (dx, dy) = (x1 - x0, y1 - y0);
+        // Paralela: o produto vetorial das duas direções é zero (com a escala da reta).
+        let cruzado = ux * dy - uy * dx;
+        assert!(
+            cruzado.abs() < 1e-3 * (ux.hypot(uy) * dx.hypot(dy)),
+            "{virada:?}: a marca não é paralela a Pp–Ps: {marcas:?}"
+        );
+    }
 }

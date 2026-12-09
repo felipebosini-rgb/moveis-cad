@@ -3641,8 +3641,28 @@ pub(crate) mod testes {
         let secao = p.secoes.iter().find(|s| s.titulo == "CANTO").unwrap();
         assert!(secao.linhas.iter().any(|l| l.titulo == "Coluna"));
         let b = botao_do_canto(&p, "Diagonal").clone();
-        // O diagonal deixa pendência do ângulo e da união: não é o `clicar` (que quer zero).
-        executar(&mut s, &c, m, &p.acoes[b.acao]).unwrap();
+        // O diagonal deixa pendência do ângulo, da união e da ligação: não é o `clicar` (que quer
+        // zero). O motor tem de gerar a porta girada fora de 90° (o canto diagonal de verdade, e
+        // não o aberto de antes), e a pendência de a porta não usar dobradiça de ligação.
+        let pendencias = executar(&mut s, &c, m, &p.acoes[b.acao]).unwrap();
+        assert!(
+            pendencias
+                .iter()
+                .any(|t| t.contains("a porta do canto diagonal não usa dobradiça de ligação")),
+            "{pendencias:?}"
+        );
+        let girada = s.projeto().chapas_do_movel(m).any(|(_, ch)| {
+            ch.papel == modelo::Papel::Porta
+                && (0..3).any(|j| {
+                    let (c, s) = (ch.posicao.rotacao[0][j], ch.posicao.rotacao[1][j]);
+                    let n = c.hypot(s);
+                    n > 1e-9 && c.abs().min(s.abs()) > 1e-9 * n
+                })
+        });
+        assert!(
+            girada,
+            "sem porta girada fora de 90°: o motor caiu no aberto"
+        );
         let tipo = s
             .projeto()
             .obter(m)

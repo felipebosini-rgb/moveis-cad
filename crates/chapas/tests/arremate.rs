@@ -6,6 +6,8 @@
 
 mod comum;
 
+use std::path::PathBuf;
+
 use chapas::geometria::{Eixo, caixa_envolvente};
 use chapas::verificacao::Codigo;
 use chapas::{CodigoPendencia, Geracao, IdsSequenciais, recalcular_movel, verificar};
@@ -279,7 +281,7 @@ fn folga_menor_que_a_chapa_nao_tem_retorno_e_da_aviso_ch033() {
     let msgs = mensagens(r, Codigo::ArremateSemRetorno, Vec::new());
     assert_eq!(msgs.len(), 1, "{msgs:?}");
     assert!(
-        msgs[0].contains("a folga do arremate esquerdo do trecho A (10 mm) é menor que a espessura da chapa: sai sem retorno"),
+        msgs[0].contains("a folga do arremate esquerdo do trecho A (10,0 mm) é menor que a espessura da chapa: sai sem retorno"),
         "{msgs:?}"
     );
 
@@ -310,6 +312,32 @@ fn folga_menor_que_a_chapa_nao_tem_retorno_e_da_aviso_ch033() {
 }
 
 #[test]
+fn aviso_ch033_segue_o_retorno_que_o_motor_gerou() {
+    // M2: o aviso olha se o retorno saiu, não recalcula a conta. Folga 20 com a frente em material
+    // de 25 mm (ajuste): o motor usa a espessura da receita (18), 20 ≥ 18, o retorno sai, e o
+    // aviso não aparece (a conta com a espessura da chapa gerada daria um aviso falso).
+    let ajuste_25 = vec![Ajuste {
+        alvo: Alvo::Chapa(Chave::nova(0, Papel::Fechamento, 0)),
+        mudanca: Mudanca::Material(id(MDF25)),
+    }];
+    let mut r = roupeiro_18();
+    com_arremate(&mut r, 0, LadoDoArremate::Esquerdo, 20.0);
+    let g = gerar_simples(&r, &ajuste_25);
+    assert!(
+        arremate_de(&g, 0, LadoDoArremate::Esquerdo, 1).is_some(),
+        "o retorno sai com a folga de 20"
+    );
+    assert!(mensagens(r, Codigo::ArremateSemRetorno, ajuste_25).is_empty());
+
+    // Folga 17,96: arredondada, vira 18 e o retorno sai; sem aviso.
+    let mut r = roupeiro_18();
+    com_arremate(&mut r, 0, LadoDoArremate::Esquerdo, 17.96);
+    let g = gerar_simples(&r, &[]);
+    assert!(arremate_de(&g, 0, LadoDoArremate::Esquerdo, 1).is_some());
+    assert!(mensagens(r, Codigo::ArremateSemRetorno, Vec::new()).is_empty());
+}
+
+#[test]
 fn folga_larga_lateral_da_aviso_ch032_e_o_superior_nao() {
     // Lateral de 200 mm: CH032 (a régua empena). Superior de 500 mm: nada.
     let mut r = roupeiro_18();
@@ -318,7 +346,7 @@ fn folga_larga_lateral_da_aviso_ch032_e_o_superior_nao() {
     assert_eq!(msgs.len(), 1, "{msgs:?}");
     assert!(
         msgs[0].contains(
-            "o arremate esquerdo do trecho A fecha uma folga de 200 mm: régua larga empena"
+            "o arremate esquerdo do trecho A fecha uma folga de 200,0 mm: régua larga empena"
         ),
         "{msgs:?}"
     );
@@ -398,6 +426,104 @@ fn l_com_regua_zero_encurta_a_ponta_de_s_em_20_e_so_um_marcado_vai_ate_a_ponta()
             .comprimento,
         mm(800.0)
     );
+}
+
+/// O L de `aereos_em_l` sem as portas de P: a porta de partida cobre a largura toda e cruza a
+/// caixa de B no canto (é o CH016 que já existia). Os testes de canto que comparam com e sem
+/// arremate usam esta fixture, para que a colisão só possa vir do arremate.
+fn aereos_em_l_sem_portas_de_p(virada: Lado, regua_mm: f64, sup_a: bool, sup_b: bool) -> Receita {
+    let mut r = aereos_em_l(virada, regua_mm, sup_a, sup_b);
+    r.trechos[0].frentes.clear();
+    r
+}
+
+#[test]
+fn l_com_tamponamento_superior_em_p_estende_a_ponta_de_s_ate_830_com_regua_50() {
+    // B1: P (A) tem arremate e tamponamento superior (18); as caixas têm a mesma altura. A frente
+    // de P, em pé, vai de 718 para cima e a de S, de 700 (topo de S), com a largura de 50 (folga 40
+    // mais sobra 10): as duas se cruzam, a ponta de S estende R − A_P = 30 (830). Antes comparava
+    // as espessuras (18), não emendava e S ficava em 800.
+    let mut r = aereos_em_l_sem_portas_de_p(Lado::Esquerda, 50.0, true, true);
+    com_tamponamento(&mut r, 0, LadoDoTamponamento::Superior);
+    let g = gerar_simples(&r, &[]);
+    let s_frente = arremate_de(&g, 1, LadoDoArremate::Superior, 0).expect("frente de S");
+    assert_eq!(s_frente.comprimento, mm(830.0), "frente de S com a emenda");
+    let s_ret = arremate_de(&g, 1, LadoDoArremate::Superior, 1).expect("retorno de S");
+    assert_eq!(s_ret.comprimento, mm(830.0), "retorno de S com a emenda");
+    assert_eq!(pendencias(&g, CodigoPendencia::ReceitaEmConflito), 0);
+}
+
+#[test]
+fn l_com_tamponamento_em_p_e_s_30_mais_baixo_estende_a_ponta_de_s_ate_830() {
+    // B1: como o caso acima, com S 30 mm mais baixo (topo 670, faixa de 670 a 720): a faixa de S
+    // ainda cruza a de P (718 a 768) em 2 mm, então a emenda vale e S vai a 830.
+    let mut r = aereos_em_l_sem_portas_de_p(Lado::Esquerda, 50.0, true, true);
+    com_tamponamento(&mut r, 0, LadoDoTamponamento::Superior);
+    r.trechos[1].caixa.altura -= mm(30.0);
+    let g = gerar_simples(&r, &[]);
+    let s_frente = arremate_de(&g, 1, LadoDoArremate::Superior, 0).expect("frente de S");
+    assert_eq!(s_frente.comprimento, mm(830.0), "frente de S com a emenda");
+}
+
+#[test]
+fn l_com_tamponamento_em_p_e_regua_zero_nao_traz_ch016_novo() {
+    // B1 com R = 0 e R = 10: a frente de S (com a emenda) não atravessa a de P nem o retorno dela.
+    // Comparado com e sem o arremate superior nos dois.
+    for regua in [0.0, 10.0] {
+        let mut com = aereos_em_l_sem_portas_de_p(Lado::Esquerda, regua, true, true);
+        com_tamponamento(&mut com, 0, LadoDoTamponamento::Superior);
+        let mut sem = aereos_em_l_sem_portas_de_p(Lado::Esquerda, regua, false, false);
+        com_tamponamento(&mut sem, 0, LadoDoTamponamento::Superior);
+        assert_eq!(
+            mensagens(com, Codigo::ChapasSeAtravessam, Vec::new()),
+            mensagens(sem, Codigo::ChapasSeAtravessam, Vec::new()),
+            "régua {regua}"
+        );
+    }
+}
+
+#[test]
+fn l_com_tamponamento_so_em_p_e_regua_zero_para_a_ponta_de_s_em_r_menos_a_tamp() {
+    // I2: P (A) só tem tamponamento superior (18, avanço 20); S (B) tem arremate superior. A faixa
+    // Z do tamponamento de P (700 a 718) cruza a frente de S, então S para em R − 20: com R = 0,
+    // a ponta vai a 780 (antes ia a 800 e cortava o tamponamento de P); com R = 10, a 790.
+    for (regua, comprimento) in [(0.0, 780.0), (10.0, 790.0)] {
+        let mut r = aereos_em_l_sem_portas_de_p(Lado::Esquerda, regua, false, true);
+        com_tamponamento(&mut r, 0, LadoDoTamponamento::Superior);
+        let g = gerar_simples(&r, &[]);
+        let s_frente = arremate_de(&g, 1, LadoDoArremate::Superior, 0).expect("frente de S");
+        assert_eq!(
+            s_frente.comprimento,
+            mm(comprimento),
+            "frente de S, régua {regua}"
+        );
+        let s_ret = arremate_de(&g, 1, LadoDoArremate::Superior, 1).expect("retorno de S");
+        assert_eq!(
+            s_ret.comprimento,
+            mm(comprimento),
+            "retorno de S, régua {regua}"
+        );
+        // Nenhum CH016 novo: o mesmo que o L sem o arremate de S.
+        let mut sem = r.clone();
+        sem.trechos[1].acabamentos.arremate[LadoDoArremate::Superior.indice()] = None;
+        assert_eq!(
+            mensagens(r, Codigo::ChapasSeAtravessam, Vec::new()),
+            mensagens(sem, Codigo::ChapasSeAtravessam, Vec::new()),
+            "régua {regua}"
+        );
+    }
+}
+
+#[test]
+fn superior_de_quem_passa_com_o_topo_do_que_para_mais_alto_pelo_tamponamento_e_recusado_no_motor() {
+    // I3: A (que passa) fica 10 mm acima de B (que para), e B tem tamponamento superior de 18: o
+    // topo de B fica 8 mm acima do de A. A régua de A não sai (pendência de receita em conflito).
+    let mut r = aereos_em_l(Lado::Esquerda, 50.0, true, false);
+    r.trechos[0].caixa.altura += mm(10.0);
+    com_tamponamento(&mut r, 1, LadoDoTamponamento::Superior);
+    let g = gerar_simples(&r, &[]);
+    assert!(arremate_de(&g, 0, LadoDoArremate::Superior, 0).is_none());
+    assert_eq!(pendencias(&g, CodigoPendencia::ReceitaEmConflito), 1);
 }
 
 #[test]
@@ -487,21 +613,107 @@ fn ajuste_de_suprimir_e_de_material_na_frente_do_esquerdo_valem_e_sobrevivem() {
 
 #[test]
 fn receitas_sem_arremate_nao_geram_nenhuma_peca_de_fechamento() {
-    // Reto, aéreo, L cego e um com tamponamento: sem arremate, nada de `Papel::Fechamento`, e a
-    // versão do motor é a 13 (os goldens dos resultados gravados provam que o resto é o de antes).
-    let retos = [
-        roupeiro_18(),
-        aereo_18(),
-        aereos_em_l(Lado::Esquerda, 50.0, false, false),
-    ];
-    for r in retos {
+    // Reto, aéreo, L cego, U aberto e um com tamponamento: sem arremate, nada de
+    // `Papel::Fechamento`, e a versão do motor é a 13 (o golden do teste seguinte prova que o
+    // resto é o de antes).
+    for (nome, r) in receitas_sem_arremate() {
         let g = gerar_simples(&r, &[]);
         assert!(
             g.chapas.iter().all(|c| c.chapa.papel != Papel::Fechamento),
-            "sem arremate não sai peça de fechamento"
+            "sem arremate não sai peça de fechamento ({nome})"
         );
     }
     assert_eq!(chapas::VERSAO_MOTOR, 13);
+}
+
+/// O U aberto de partida sem arremate: três aéreos, o do meio (B) passa pelos dois cantos.
+fn u_aberto_18() -> Receita {
+    let mut r = aereo_18();
+    for no in [10, 20] {
+        let mut t = r.trechos[0].clone();
+        t.interior = Vao {
+            no,
+            conteudo: Conteudo::Livre(Vec::new()),
+        };
+        t.frentes.clear();
+        t.acabamentos = Acabamentos::default();
+        r.trechos.push(t);
+    }
+    r.cantos = vec![
+        Canto {
+            virada: Lado::Esquerda,
+            passa: Passa::Segundo,
+            tipo: TipoDeCanto::Aberto,
+            regua: mm(40.0),
+        },
+        Canto {
+            virada: Lado::Direita,
+            passa: Passa::Primeiro,
+            tipo: TipoDeCanto::Aberto,
+            regua: mm(40.0),
+        },
+    ];
+    r.proximo_no = 30;
+    r
+}
+
+/// Um roupeiro com tamponamento nos lados esquerdo e superior, sem arremate.
+fn tamponado_18() -> Receita {
+    let mut r = roupeiro_18();
+    com_tamponamento(&mut r, 0, LadoDoTamponamento::Esquerdo);
+    com_tamponamento(&mut r, 0, LadoDoTamponamento::Superior);
+    r
+}
+
+/// As cinco receitas sem arremate do M1: reto, aéreo, L cego, U aberto e um com tamponamento.
+fn receitas_sem_arremate() -> [(&'static str, Receita); 5] {
+    [
+        ("reto", roupeiro_18()),
+        ("aereo", aereo_18()),
+        ("l_cego", aereos_em_l(Lado::Esquerda, 50.0, false, false)),
+        ("u_aberto", u_aberto_18()),
+        ("tamponado", tamponado_18()),
+    ]
+}
+
+/// Sem arremate, a geração é a de antes do arremate, bit a bit. Os arquivos de
+/// `tests/dados/sem_arremate/`: a receita (`<nome>.receita.json`, regravada com
+/// `ATUALIZAR_DADOS=1` quando o construtor mudar de propósito) e a geração que o motor 12 deu a
+/// ela no commit 49f3281, antes do arremate (`<nome>.json`). Este teste **não** regrava a geração:
+/// ela é a referência do motor de antes, e o motor 13 tem que sair igual.
+#[test]
+fn receitas_sem_arremate_saem_bit_a_bit_como_no_motor_12() {
+    let dados = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/dados/sem_arremate");
+    // Primeiro as receitas (a entrada de todos), depois a geração de cada uma.
+    let mut entradas = Vec::new();
+    for (nome, receita) in receitas_sem_arremate() {
+        let receita_texto = serde_json::to_string_pretty(&receita).expect("json") + "\n";
+        let caminho_receita = dados.join(format!("{nome}.receita.json"));
+        if std::env::var_os("ATUALIZAR_DADOS").is_some() {
+            std::fs::write(&caminho_receita, &receita_texto).expect("gravar a receita");
+        }
+        let gravada_receita = std::fs::read_to_string(&caminho_receita).unwrap_or_else(|_| {
+            panic!(
+                "falta {}; rode com ATUALIZAR_DADOS=1",
+                caminho_receita.display()
+            )
+        });
+        assert!(
+            gravada_receita == receita_texto,
+            "a receita {nome} mudou; confira e regrave com ATUALIZAR_DADOS=1"
+        );
+        let entrada: Receita = serde_json::from_str(&gravada_receita).expect("receita gravada");
+        entradas.push((nome, entrada));
+    }
+    for (nome, entrada) in &entradas {
+        let saida = serde_json::to_string_pretty(&gerar_simples(entrada, &[])).expect("json");
+        let gravada = std::fs::read_to_string(dados.join(format!("{nome}.json")))
+            .unwrap_or_else(|_| panic!("falta o golden de {nome} (motor 12)"));
+        assert!(
+            gravada == format!("{saida}\n"),
+            "a geração de {nome} difere da do motor 12 (commit 49f3281)"
+        );
+    }
 }
 
 #[test]

@@ -10,8 +10,8 @@ use editor::{
     Sessao,
 };
 use modelo::{
-    Chave, Id, LadoDoArremate, Material, Medida, Movel, Papel, Receita, RegraFuracao, TipoDeCanto,
-    TipoMaterial,
+    Chave, Id, LadoDoArremate, LadoDoTamponamento, Material, Medida, Movel, Papel, Passa, Receita,
+    RegraFuracao, Tamponamento, TipoDeCanto, TipoMaterial,
 };
 
 fn chapa(codigo: &str, nome: &str, espessura_mm: i32, veio: bool) -> Material {
@@ -155,7 +155,9 @@ fn marcar_e_tirar_um_lado_com_a_folga_padrao_e_um_passo_de_desfazer() {
     let estado = s.arremates_do_trecho(m, 0).unwrap();
     assert!(estado.iter().all(|e| e.permitido && e.motivo.is_none()));
 
-    let r = s.alternar_arremate(m, 0, LadoDoArremate::Esquerdo).unwrap();
+    let r = s
+        .alternar_arremate(m, 0, LadoDoArremate::Esquerdo, None)
+        .unwrap();
     assert!(r.pendencias().is_empty(), "{:?}", r.pendencias());
     assert_eq!(passos(&s), n + 1);
     let a = receita(&s, m).trechos[0]
@@ -181,14 +183,16 @@ fn marcar_e_tirar_um_lado_com_a_folga_padrao_e_um_passo_de_desfazer() {
     );
 
     // Alternar de novo tira.
-    s.alternar_arremate(m, 0, LadoDoArremate::Esquerdo).unwrap();
+    s.alternar_arremate(m, 0, LadoDoArremate::Esquerdo, None)
+        .unwrap();
     assert!(receita(&s, m).trechos[0].acabamentos.e_vazio());
 }
 
 #[test]
 fn mudar_a_folga_e_um_passo_de_desfazer() {
     let (mut s, m) = inserido(PontoDePartida::Balcao);
-    s.alternar_arremate(m, 0, LadoDoArremate::Direito).unwrap();
+    s.alternar_arremate(m, 0, LadoDoArremate::Direito, None)
+        .unwrap();
     let n = passos(&s);
 
     s.mudar_folga_do_arremate(m, 0, LadoDoArremate::Direito, 40.0)
@@ -221,7 +225,8 @@ fn folga_de_lado_sem_arremate_e_fora_da_faixa_sao_recusadas_sem_mudar_nada() {
     assert_eq!(receita(&s, m), antes);
 
     // A folga lateral passa de 300 mm: a validação do modelo recusa.
-    s.alternar_arremate(m, 0, LadoDoArremate::Esquerdo).unwrap();
+    s.alternar_arremate(m, 0, LadoDoArremate::Esquerdo, None)
+        .unwrap();
     let antes = receita(&s, m);
     let n = n + 1;
     assert!(
@@ -235,10 +240,12 @@ fn folga_de_lado_sem_arremate_e_fora_da_faixa_sao_recusadas_sem_mudar_nada() {
 #[test]
 fn sobra_retorno_e_material_comuns_valem_para_todos_os_lados_marcados_num_passo() {
     let (mut s, m) = inserido(PontoDePartida::Balcao);
-    s.alternar_arremate(m, 0, LadoDoArremate::Esquerdo).unwrap();
+    s.alternar_arremate(m, 0, LadoDoArremate::Esquerdo, None)
+        .unwrap();
     s.mudar_folga_do_arremate(m, 0, LadoDoArremate::Esquerdo, 40.0)
         .unwrap();
-    s.alternar_arremate(m, 0, LadoDoArremate::Superior).unwrap();
+    s.alternar_arremate(m, 0, LadoDoArremate::Superior, None)
+        .unwrap();
     s.mudar_folga_do_arremate(m, 0, LadoDoArremate::Superior, 180.0)
         .unwrap();
     let n = passos(&s);
@@ -276,7 +283,8 @@ fn sobra_retorno_e_material_comuns_valem_para_todos_os_lados_marcados_num_passo(
     assert!(acab.arremate_do_lado(LadoDoArremate::Direito).is_none());
 
     // Um lado marcado depois nasce com a sobra, o retorno e o material comuns.
-    s.alternar_arremate(m, 0, LadoDoArremate::Direito).unwrap();
+    s.alternar_arremate(m, 0, LadoDoArremate::Direito, None)
+        .unwrap();
     let a = receita(&s, m).trechos[0]
         .acabamentos
         .arremate_do_lado(LadoDoArremate::Direito)
@@ -323,7 +331,7 @@ fn lado_de_canto_e_recusado_com_a_frase() {
         "{frase}"
     );
     let antes = receita(&s, m);
-    let msg = recusa(s.alternar_arremate(m, 0, no_canto.lado));
+    let msg = recusa(s.alternar_arremate(m, 0, no_canto.lado, None));
     assert_eq!(msg, frase);
     assert_eq!(receita(&s, m), antes);
 }
@@ -351,7 +359,7 @@ fn superior_no_canto_diagonal_e_recusado_com_a_frase_do_modelo() {
     let frase = superior.motivo.clone().expect("motivo");
     assert_eq!(frase, "o canto diagonal ainda não leva arremate superior");
     let antes = receita(&s, m);
-    let msg = recusa(s.alternar_arremate(m, 0, LadoDoArremate::Superior));
+    let msg = recusa(s.alternar_arremate(m, 0, LadoDoArremate::Superior, None));
     assert_eq!(msg, frase);
     assert_eq!(receita(&s, m), antes);
 }
@@ -381,4 +389,91 @@ fn material_id(s: &Sessao, codigo: &str) -> Id<Material> {
         .find(|(_, m)| m.codigo == codigo)
         .map(|(id, _)| id)
         .unwrap()
+}
+
+#[test]
+fn folga_escolhida_na_marcacao_aparece_no_estado_e_none_e_o_padrao() {
+    let (mut s, m) = inserido(PontoDePartida::Balcao);
+    s.alternar_arremate(m, 0, LadoDoArremate::Esquerdo, Some(mm(40.0)))
+        .unwrap();
+    let estado = s.arremates_do_trecho(m, 0).unwrap();
+    assert_eq!(
+        estado[LadoDoArremate::Esquerdo.indice()].folga,
+        Some(mm(40.0))
+    );
+    assert_eq!(estado[LadoDoArremate::Direito.indice()].folga, None);
+    // Sem folga, o padrão de 30 mm.
+    s.alternar_arremate(m, 0, LadoDoArremate::Direito, None)
+        .unwrap();
+    let estado = s.arremates_do_trecho(m, 0).unwrap();
+    assert_eq!(
+        estado[LadoDoArremate::Direito.indice()].folga,
+        Some(mm(FOLGA_PADRAO_DO_ARREMATE_MM))
+    );
+    // Tirar um lado marcado ignora a folga que vier.
+    s.alternar_arremate(m, 0, LadoDoArremate::Esquerdo, Some(mm(20.0)))
+        .unwrap();
+    assert!(!marcado(
+        &s.arremates_do_trecho(m, 0).unwrap(),
+        LadoDoArremate::Esquerdo
+    ));
+}
+
+#[test]
+fn o_arremate_nao_entra_na_caixa_do_encaixe() {
+    // A caixa do encaixe (parede, planta) é a do móvel sem a sobra e o arremate: com os dois
+    // lados marcados (e o arremate gerado), sai a mesma caixa de antes.
+    let (mut s, m) = inserido(PontoDePartida::Balcao);
+    let sem = s.caixa_do_encaixe(m).expect("caixa sem arremate");
+    s.alternar_arremate(m, 0, LadoDoArremate::Esquerdo, Some(mm(40.0)))
+        .unwrap();
+    s.alternar_arremate(m, 0, LadoDoArremate::Superior, Some(mm(180.0)))
+        .unwrap();
+    assert!(
+        receita(&s, m).trechos[0]
+            .acabamentos
+            .arremate_do_lado(LadoDoArremate::Superior)
+            .is_some(),
+        "o superior tem que estar marcado"
+    );
+    let com = s.caixa_do_encaixe(m).expect("caixa com arremate");
+    assert_eq!(sem, com);
+}
+
+#[test]
+fn superior_de_quem_passa_e_recusado_pelo_tamponamento_do_que_para() {
+    // I3: o trecho que passa fica 10 mm acima do que para, e o que para tem tamponamento superior
+    // (chapa da frente, 18 mm): o topo dele fica 8 mm acima do de quem passa. O editor recusa o
+    // superior de quem passa, com a frase do modelo, e não muda nada.
+    let (s0, m) = inserido(PontoDePartida::BalcaoEmL);
+    let passa = match receita(&s0, m).cantos[0].passa {
+        Passa::Primeiro => 0,
+        Passa::Segundo => 1,
+    };
+    let para = 1 - passa;
+    let mut projeto = s0.projeto().clone();
+    projeto
+        .transacao("topo do que para com tamponamento", |tx| {
+            tx.alterar(m, |movel| {
+                if let Some(r) = &mut movel.receita {
+                    r.trechos[passa].caixa.altura += mm(10.0);
+                    r.trechos[para].acabamentos.tamponamento
+                        [LadoDoTamponamento::Superior.indice()] = Some(Tamponamento {
+                        material: None,
+                        avanco_frontal: None,
+                    });
+                }
+            })
+        })
+        .expect("o L com o tamponamento do que para é aceito");
+    let mut s = Sessao::com_projeto(projeto);
+    let estado = s.arremates_do_trecho(m, passa).unwrap();
+    let superior = &estado[LadoDoArremate::Superior.indice()];
+    assert!(!superior.permitido, "{superior:?}");
+    let frase = superior.motivo.clone().expect("motivo");
+    assert!(frase.contains("atravessaria"), "{frase}");
+    let antes = receita(&s, m);
+    let msg = recusa(s.alternar_arremate(m, passa, LadoDoArremate::Superior, None));
+    assert_eq!(msg, frase);
+    assert_eq!(receita(&s, m), antes);
 }

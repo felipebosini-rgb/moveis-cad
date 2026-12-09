@@ -144,7 +144,8 @@ pub enum EdicaoDoMovel {
     },
     /// Põe, troca (`Some`) ou tira (`None`) o arremate do lado `lado` do trecho `trecho`. Um passo
     /// de desfazer ("Mudar arremate de"). A validação do modelo recusa o lado que encosta no canto
-    /// e o superior que para num canto ([`ErroEdicao::Projeto`]).
+    /// e o superior de quem passa num canto, quando o que para nele é mais alto
+    /// ([`ErroEdicao::Projeto`]).
     Arremate {
         trecho: usize,
         lado: LadoDoArremate,
@@ -583,8 +584,8 @@ pub enum ErroEdicao {
     /// O tamponamento não pode ser marcado no lado pedido (lado de canto, inferior fora de móvel
     /// suspenso). A frase diz o porquê; é a mesma que a tela mostra antes de tentar.
     Tamponamento(String),
-    /// O arremate não pode ser marcado no lado pedido (lado que encosta no canto, superior que
-    /// para num canto). A frase diz o porquê; é a de `recusa_do_arremate`.
+    /// O arremate não pode ser marcado no lado pedido (lado que encosta no canto, superior de quem
+    /// passa num canto com o que para mais alto). A frase diz o porquê; é a de `recusa_do_arremate`.
     Arremate(String),
     /// A edição das portas de correr não vale (a frente não é de correr, quantidade de folhas
     /// fora do limite, trilho ou roldanas que não servem) ou faria a frente sair pior (folha

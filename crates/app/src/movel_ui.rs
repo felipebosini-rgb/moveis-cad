@@ -1499,7 +1499,7 @@ fn executar_e_deixar_copias(
         Acao::TamponamentoDoAvanco => return Err("Informe o avanço no campo.".into()),
         Acao::Arremate { lado } => {
             return sessao
-                .alternar_arremate(movel, trecho, *lado)
+                .alternar_arremate(movel, trecho, *lado, None)
                 .map(|r| r.pendencias().iter().map(ToString::to_string).collect())
                 .map_err(|e| e.to_string());
         }

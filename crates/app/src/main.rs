@@ -1996,12 +1996,12 @@ fn gancho_do_arremate(e: &mut Estado) {
     };
     let esquerdo = modelo::LadoDoArremate::Esquerdo;
     let superior = modelo::LadoDoArremate::Superior;
-    let _ = e.projeto.sessao.alternar_arremate(movel, 0, esquerdo);
+    let _ = e.projeto.sessao.alternar_arremate(movel, 0, esquerdo, None);
     let _ = e
         .projeto
         .sessao
         .mudar_folga_do_arremate(movel, 0, esquerdo, 40.0);
-    let _ = e.projeto.sessao.alternar_arremate(movel, 0, superior);
+    let _ = e.projeto.sessao.alternar_arremate(movel, 0, superior, None);
     let _ = e
         .projeto
         .sessao

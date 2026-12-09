@@ -24,10 +24,11 @@
 //!   tem arremate superior e a de baixo no suspenso. Superior: a de baixo se não há tamponamento
 //!   superior, e cada ponta (±X) do lado sem arremate lateral, salvo a ponta de canto de quem passa
 //!   (encosta na parede) e a ponta emendada.
-//! - **Emenda no canto (L e U)**: quando o trecho que para (S) e o que passa (P) de um canto têm
-//!   arremate superior e as faixas Z se cruzam, a frente e o retorno de S estendem `R − A_P` na
-//!   ponta de canto (a mesma conta da emenda do tamponamento, ver
-//!   [`tamponamento`](crate::motor::tamponamento)).
+//! - **Emenda no canto (L e U)**: quando o trecho que para (S) de um canto tem arremate superior
+//!   e o que passa (P) tem o alvo no superior que sai (o arremate superior dele; sem ele, o
+//!   tamponamento superior), a frente e o retorno de S estendem `R − A_P` na ponta de canto (a
+//!   mesma conta da emenda do tamponamento, ver [`tamponamento`](crate::motor::tamponamento)). A
+//!   emenda vale quando a frente de S (em pé, de `topo` para cima) cruza a faixa Z do alvo.
 //!
 //! Lado que a regra do modelo recusa ([`recusa_do_arremate`]: lado de canto, superior de quem passa
 //! com o que para mais alto) vem do disco sem validação e vira pendência
@@ -42,6 +43,7 @@ use modelo::{
     lados_de_passagem, nome_do_trecho, recusa_do_arremate, recusa_do_tamponamento,
 };
 
+use crate::catalogo::{Catalogo, dados_chapa};
 use crate::geometria::{Direcao, Eixo, Orientacao};
 use crate::medidas::{arredondar, mm};
 use crate::motor::canto;
@@ -69,8 +71,9 @@ struct Faces {
     o_dir: Medida,
     chao: Medida,
     topo: Medida,
-    /// Se o trecho tem tamponamento superior que sai (a fita da base do arremate superior some).
-    tem_tamp_sup: bool,
+    /// A espessura do tamponamento superior do trecho, se ele sai (senão `None`): a fita da base do
+    /// arremate superior some com ele, e a faixa Z dele é `[topo − e, topo]`.
+    e_sup: Option<Medida>,
     /// `A` de cada lado do arremate (esquerdo, direito, superior): o do tamponamento do lado,
     /// senão o padrão.
     a: [Medida; 3],
@@ -88,6 +91,12 @@ pub(crate) fn arremates(construcoes: &mut [Construcao<'_>], receita: &Receita) {
     for c in construcoes.iter_mut() {
         c.arremate(&vizinhos, receita);
     }
+}
+
+/// A espessura de um material de chapa do catálogo, para a regra de recusa do modelo (que vê só a
+/// receita): `None` se o material não existe ou não é chapa.
+fn espessura_de_chapa(catalogo: &dyn Catalogo) -> impl Fn(Id<Material>) -> Option<Medida> + '_ {
+    move |id| dados_chapa(catalogo, id).map(|(e, _)| e)
 }
 
 /// A espessura da chapa de tamponamento do lado `lado` do trecho `i`, se ela sai (a regra do
@@ -125,10 +134,12 @@ fn faces(
     let e_sup = espessura_do_tamponamento(catalogo, receita, i, LadoDoTamponamento::Superior);
     let e_inf = espessura_do_tamponamento(catalogo, receita, i, LadoDoTamponamento::Inferior);
     let suspenso = matches!(trecho.caixa.base, Base::Suspenso);
-    let a_de = |lado: LadoDoTamponamento| match trecho.acabamentos.do_lado(lado) {
-        Some(tamp) => tamponamento::avanco(&tamp, m, avanco_correr),
-        None => arredondar(m.efr + mm(2) + avanco_correr),
-    };
+    // O avanço de um lado é o do tamponamento só se ele sai (a espessura existe); senão o padrão.
+    let a_de =
+        |lado: LadoDoTamponamento, e: Option<Medida>| match (trecho.acabamentos.do_lado(lado), e) {
+            (Some(tamp), Some(_)) => tamponamento::avanco(&tamp, m, avanco_correr),
+            _ => arredondar(m.efr + mm(2) + avanco_correr),
+        };
     Faces {
         o_esq: Medida::ZERO - e_esq.unwrap_or(Medida::ZERO),
         o_dir: m.l + e_dir.unwrap_or(Medida::ZERO),
@@ -137,11 +148,11 @@ fn faces(
             _ => Medida::ZERO,
         },
         topo: m.zb + m.a + e_sup.unwrap_or(Medida::ZERO),
-        tem_tamp_sup: e_sup.is_some(),
+        e_sup,
         a: [
-            a_de(LadoDoTamponamento::Esquerdo),
-            a_de(LadoDoTamponamento::Direito),
-            a_de(LadoDoTamponamento::Superior),
+            a_de(LadoDoTamponamento::Esquerdo, e_esq),
+            a_de(LadoDoTamponamento::Direito, e_dir),
+            a_de(LadoDoTamponamento::Superior, e_sup),
         ],
     }
 }
@@ -197,7 +208,9 @@ impl Construcao<'_> {
             let Some(arremate) = trecho.acabamentos.arremate_do_lado(lado) else {
                 continue;
             };
-            if let Some(recusa) = recusa_do_arremate(receita, i, lado) {
+            if let Some(recusa) =
+                recusa_do_arremate(receita, i, lado, &espessura_de_chapa(self.catalogo))
+            {
                 self.pendencia(
                     CodigoPendencia::ReceitaEmConflito,
                     Some(chave_de(lado, 0)),
@@ -310,7 +323,7 @@ impl Construcao<'_> {
         let a = f.a[LadoDoArremate::Superior.indice()];
         let material = material_do(caixa.material_frente, &sup);
         let w_sup = largura_do(&sup);
-        let emenda = self.emenda_do_arremate(receita, vizinhos, i, &f, e);
+        let emenda = self.emenda_do_arremate(receita, vizinhos, i, &f, w_sup);
         let ponta_emendada = |lado_x: usize| matches!(emenda, Some((l, _)) if l == lado_x);
         let estende = |lado_x: usize| match emenda {
             Some((l, d)) if l == lado_x => d,
@@ -342,8 +355,8 @@ impl Construcao<'_> {
         let x_dir_retorno = f.o_dir + estende(1);
         // Fita: a de baixo quando não há tamponamento superior; cada ponta (±X) sem arremate
         // lateral, salvo a ponta de canto de quem passa (encosta na parede) e a ponta emendada.
-        let mut faces_frente = vec![Direcao::MENOS_Y];
-        if !f.tem_tamp_sup {
+        let mut faces_frente = Vec::new();
+        if f.e_sup.is_none() {
             faces_frente.push(Direcao::MENOS_Z);
         }
         if !com_esq && !passa[0] && !ponta_emendada(0) {
@@ -380,16 +393,18 @@ impl Construcao<'_> {
         }
     }
 
-    /// A emenda deste trecho (S) no superior: vale quando S para num canto, o que passa (P) tem
-    /// arremate superior que sai e as faixas Z dos dois se cruzam. Devolve o lado de canto de S e
-    /// `R − A_P`.
+    /// A emenda deste trecho (S) no superior: vale quando S para num canto e o que passa (P) tem
+    /// o alvo no superior que sai, e a frente de S cruza a faixa Z do alvo. O alvo é o arremate
+    /// superior de P (faixa `[topo_P, topo_P + w_P]`, em pé) ou, sem ele, o tamponamento superior de
+    /// P (faixa `[topo_P − e, topo_P]`, deitado). `w_s` é a largura da frente de S. Devolve o lado
+    /// de canto de S e `R − A_P`.
     fn emenda_do_arremate(
         &self,
         receita: &Receita,
         vizinhos: &[Vizinho],
         i: usize,
         f: &Faces,
-        e_s: Medida,
+        w_s: Medida,
     ) -> Emenda {
         let (k, canto): (usize, Canto) = canto::indice_do_canto_que_para(receita, i)
             .and_then(|k| receita.cantos.get(k).map(|c| (k, *c)))?;
@@ -398,18 +413,6 @@ impl Construcao<'_> {
             Passa::Segundo => k + 1,
         };
         let trecho_p: &Trecho = receita.trechos.get(p)?;
-        let arremate_p = trecho_p
-            .acabamentos
-            .arremate_do_lado(LadoDoArremate::Superior)?;
-        if recusa_do_arremate(receita, p, LadoDoArremate::Superior).is_some() {
-            return None;
-        }
-        let e_p = espessura(
-            self.catalogo,
-            "acabamentos.arremate.material",
-            material_do(trecho_p.caixa.material_frente, &arremate_p),
-        )
-        .ok()?;
         let vizinho_p = vizinhos.get(p)?;
         let f_p = faces(
             self.catalogo,
@@ -418,7 +421,33 @@ impl Construcao<'_> {
             &vizinho_p.m,
             vizinho_p.avanco_correr,
         );
-        if !tamponamento::cruzam((f.topo, f.topo + e_s), (f_p.topo, f_p.topo + e_p)) {
+        let faixa_de_p = match trecho_p
+            .acabamentos
+            .arremate_do_lado(LadoDoArremate::Superior)
+        {
+            Some(arremate_p) => {
+                let recusa = recusa_do_arremate(
+                    receita,
+                    p,
+                    LadoDoArremate::Superior,
+                    &espessura_de_chapa(self.catalogo),
+                );
+                if recusa.is_some() {
+                    return None;
+                }
+                // A régua de P só é alvo se sai (o material é chapa).
+                espessura(
+                    self.catalogo,
+                    "acabamentos.arremate.material",
+                    material_do(trecho_p.caixa.material_frente, &arremate_p),
+                )
+                .ok()?;
+                (f_p.topo, f_p.topo + largura_do(&arremate_p))
+            }
+            // Sem arremate superior, o alvo é o tamponamento superior de P, se ele sai.
+            None => (f_p.topo - f_p.e_sup?, f_p.topo),
+        };
+        if !tamponamento::cruzam((f.topo, f.topo + w_s), faixa_de_p) {
             return None;
         }
         let lado_x = lados_de_canto(receita, i).iter().position(|&b| b)?;

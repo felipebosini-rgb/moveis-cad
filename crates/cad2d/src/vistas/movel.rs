@@ -42,7 +42,7 @@ pub(crate) fn cantos_da_chapa_na(c: &Chapa, posicao: &Transformacao) -> [[f64; 3
 /// A caixa do móvel (união das caixas das chapas). `None` se o móvel não tem chapa com corpo ou
 /// se algum número não é finito.
 pub(crate) fn caixa_do_movel(projeto: &Projeto, movel: Id<Movel>) -> Option<CaixaDoMovel> {
-    caixa_das_chapas(projeto, movel, |_| true)
+    caixa_das_chapas(projeto, movel, |c| c.conta_na_caixa_do_movel())
 }
 
 /// A caixa das chapas do móvel que passam no `filtro` (mesmas regras de [`caixa_do_movel`]).

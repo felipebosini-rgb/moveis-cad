@@ -99,13 +99,21 @@ fn exemplo_v15_axarq_abre_como_documento_e_regrava_na_atual() {
     doc.salvar(&a.projeto).unwrap();
     doc.fechar().unwrap();
     let bytes = fs::read(&caminho).unwrap();
-    let relido = Pacote::de_entradas(
-        ConteinerZip
-            .ler(&mut std::io::Cursor::new(&bytes[..]), &Limites::default())
-            .unwrap(),
-        &Limites::default(),
-    )
-    .unwrap();
+    let entradas = ConteinerZip
+        .ler(&mut std::io::Cursor::new(&bytes[..]), &Limites::default())
+        .unwrap();
+    // O projeto v15 não tem arremate: regravado na versão atual, o `projeto.json` não leva a chave
+    // `"arremate"` (o campo é omitido quando não há arremate).
+    let projeto_json = entradas
+        .iter()
+        .find(|e| e.nome == NOME_PROJETO)
+        .expect("o projeto.json regravado");
+    let texto_do_projeto = std::str::from_utf8(&projeto_json.bytes).unwrap();
+    assert!(
+        !texto_do_projeto.contains("\"arremate\""),
+        "o projeto v15 regravado não tem arremate, e a chave não sai no JSON"
+    );
+    let relido = Pacote::de_entradas(entradas, &Limites::default()).unwrap();
     assert_eq!(relido.projeto.meta().versao_formato, VERSAO_FORMATO);
     assert_eq!(relido.manifesto.versao_formato, VERSAO_FORMATO);
 }

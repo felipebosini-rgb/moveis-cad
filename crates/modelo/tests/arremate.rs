@@ -340,6 +340,49 @@ fn superior_de_quem_passa_e_recusado_se_o_que_para_e_mais_alto() {
 }
 
 #[test]
+fn superior_de_quem_passa_e_recusado_se_o_topo_do_que_para_com_tamponamento_e_mais_alto() {
+    // A passa e fica 10 mm acima de B, que para. B tem tamponamento superior (material de 18 mm,
+    // o da frente): o topo de B fica 8 mm acima do de A. A régua do superior de A bateria no
+    // tamponamento de B. Recusado, com a frase. Sem o tamponamento, o de A sai (o topo de B
+    // fica 10 mm abaixo).
+    let com_tamp_em_b = |tx: &mut Tx<'_>| {
+        em_l(tx, Lado::Esquerda, Passa::Primeiro)?;
+        alterar_trecho(tx, 0, |t| t.caixa.altura += mm(10.0))?;
+        alterar_trecho(tx, 1, |t| {
+            t.acabamentos.tamponamento[LadoDoTamponamento::Superior.indice()] =
+                Some(Tamponamento {
+                    material: None,
+                    avanco_frontal: None,
+                });
+        })?;
+        marcar(tx, 0, LadoDoArremate::Superior, 40.0)
+    };
+    let erro = recusa(com_tamp_em_b);
+    assert!(
+        matches!(
+            erro,
+            Erro::ArremateAlturaNoCanto {
+                trecho: 0,
+                vizinho: 1,
+                ..
+            }
+        ),
+        "{erro}"
+    );
+    let aceita_sem_tamp = aceita(|tx| {
+        em_l(tx, Lado::Esquerda, Passa::Primeiro)?;
+        alterar_trecho(tx, 0, |t| t.caixa.altura += mm(10.0))?;
+        marcar(tx, 0, LadoDoArremate::Superior, 40.0)
+    });
+    assert!(
+        aceita_sem_tamp
+            .obter(id::<Movel>(BALCAO))
+            .and_then(|m| m.receita.as_ref())
+            .is_some()
+    );
+}
+
+#[test]
 fn superior_de_quem_para_nao_e_recusado_por_ser_mais_alto() {
     // B, que para, pode ser mais alto: o que passa é que tem de caber embaixo do topo dele.
     aceita(|tx| {

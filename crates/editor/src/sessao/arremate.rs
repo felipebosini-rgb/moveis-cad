@@ -18,7 +18,10 @@ pub struct EstadoDoArremate {
     pub lado: LadoDoArremate,
     /// O trecho tem o arremate nesse lado.
     pub marcado: bool,
-    /// Pode ser marcado (falso no lado que encosta no canto e no superior que para num canto).
+    /// A folga do lado, se ele está marcado (`None` se não está).
+    pub folga: Option<Medida>,
+    /// Pode ser marcado (falso no lado que encosta no canto, no superior do canto diagonal e no
+    /// superior de quem passa num canto com o que para mais alto).
     pub permitido: bool,
     /// Por que não pode ser marcado (a frase do modelo); `None` se pode.
     pub motivo: Option<String>,
@@ -34,25 +37,35 @@ impl Sessao {
     ) -> Option<[EstadoDoArremate; 3]> {
         let r = self.projeto.obter(movel)?.receita.as_ref()?;
         let t = r.trechos.get(trecho)?;
+        let materiais = self.projeto.materiais();
+        let espessura_de = |id: Id<Material>| {
+            materiais
+                .obter(id)
+                .filter(|m| m.e_chapa())
+                .and_then(|m| m.espessura())
+        };
         Some(LadoDoArremate::TODOS.map(|lado| {
-            let recusa = recusa_do_arremate(r, trecho, lado);
+            let recusa = recusa_do_arremate(r, trecho, lado, &espessura_de);
+            let arremate = t.acabamentos.arremate_do_lado(lado);
             EstadoDoArremate {
                 lado,
-                marcado: t.acabamentos.arremate_do_lado(lado).is_some(),
+                marcado: arremate.is_some(),
+                folga: arremate.map(|a| a.folga),
                 permitido: recusa.is_none(),
                 motivo: recusa.map(|x| x.to_string()),
             }
         }))
     }
 
-    /// Marca o lado (com a folga padrão e a sobra, o retorno e o material comuns do trecho) ou, se
-    /// ele já está marcado, tira. Um passo de desfazer. Recusa, sem mudar nada, o lado que não pode
-    /// ser marcado.
+    /// Marca o lado (com a folga dada, ou a padrão de 30 mm se `folga` é `None`, e a sobra, o retorno
+    /// e o material comuns do trecho) ou, se ele já está marcado, tira (a folga é ignorada). Um
+    /// passo de desfazer. Recusa, sem mudar nada, o lado que não pode ser marcado.
     pub fn alternar_arremate(
         &mut self,
         movel: Id<Movel>,
         trecho: usize,
         lado: LadoDoArremate,
+        folga: Option<Medida>,
     ) -> Result<ResultadoDaEdicao, ErroEdicao> {
         let estado = self
             .arremates_do_trecho(movel, trecho)
@@ -72,10 +85,14 @@ impl Sessao {
             if let Some(motivo) = estado.motivo {
                 return Err(ErroEdicao::Arremate(motivo));
             }
-            Some(Arremate {
-                folga: Medida::de_mm(FOLGA_PADRAO_DO_ARREMATE_MM).ok_or(ErroEdicao::Arremate(
+            let folga = match folga {
+                Some(f) => f,
+                None => Medida::de_mm(FOLGA_PADRAO_DO_ARREMATE_MM).ok_or(ErroEdicao::Arremate(
                     "a folga padrão do arremate não cabe".into(),
                 ))?,
+            };
+            Some(Arremate {
+                folga,
                 sobra: comum.and_then(|a| a.sobra),
                 retorno: comum.and_then(|a| a.retorno),
                 material: comum.and_then(|a| a.material),

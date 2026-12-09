@@ -1,0 +1,130 @@
+{
+  "motor": 13,
+  "trechos": [
+    {
+      "caixa": {
+        "largura": 1000.0,
+        "altura": 2200.0,
+        "profundidade": 560.0,
+        "material_caixa": "00000000-0000-0000-0000-00000000000c",
+        "material_fundo": "00000000-0000-0000-0000-00000000000b",
+        "material_frente": "00000000-0000-0000-0000-00000000000c",
+        "material_fita_caixa": "00000000-0000-0000-0000-00000000000d",
+        "material_fita_frente": "00000000-0000-0000-0000-00000000000d",
+        "tampo": {
+          "tipo": "travessas",
+          "largura": 80.0
+        },
+        "base": {
+          "tipo": "chao"
+        },
+        "lateral_a_vista": [
+          false,
+          false
+        ]
+      },
+      "interior": {
+        "no": 0,
+        "conteudo": {
+          "tipo": "livre",
+          "valor": [
+            {
+              "tipo": "prateleiras_regulaveis",
+              "no": 1,
+              "quantidade": 1,
+              "recuo": 20.0
+            }
+          ]
+        }
+      },
+      "frentes": [
+        {
+          "no": 2,
+          "cobre": [
+            0
+          ],
+          "tipo": {
+            "tipo": "par_de_portas"
+          },
+          "sobreposicao": "total",
+          "dobradica": "00000000-0000-0000-0000-000000000017",
+          "puxador": "00000000-0000-0000-0000-00000000001a"
+        }
+      ]
+    }
+  ],
+  "padrao": {
+    "juncao": "minifix_cavilha",
+    "itens": {
+      "minifix": "00000000-0000-0000-0000-000000000014",
+      "cavilha": "00000000-0000-0000-0000-000000000015",
+      "parafuso": "00000000-0000-0000-0000-000000000016",
+      "suporte_prateleira": "00000000-0000-0000-0000-000000000019"
+    },
+    "fundo": {
+      "tipo": "rasgo",
+      "recuo": 18.0,
+      "profundidade": 8.0,
+      "folga_largura": 0.5,
+      "folga_profundidade": 1.0
+    },
+    "montagem": "laterais_inteiras",
+    "folgas": {
+      "entre_portas": 3.0,
+      "borda_externa": 1.5,
+      "entre_gavetas": 3.0
+    },
+    "recuo_prateleira": 20.0,
+    "base": {
+      "tipo": "pes",
+      "altura": 100.0,
+      "recuo_rodape": 50.0
+    },
+    "largura_travessa": 80.0,
+    "fita": {
+      "frentes": "todas",
+      "caixa": "so_frente",
+      "lateral_a_vista": "todas_menos_traseira",
+      "rodape": "cima_e_pontas",
+      "pecas_gaveta": "so_cima",
+      "desconta_a_partir_de": 1.0
+    },
+    "limites": {
+      "distancia_minima_furo_borda": 8.0,
+      "sobra_minima_furo_borda": 3.0,
+      "vao_maximo_prateleira": [
+        {
+          "espessura": 15.0,
+          "vao_maximo": 900.0
+        },
+        {
+          "espessura": 18.0,
+          "vao_maximo": 1000.0
+        }
+      ],
+      "largura_maxima_porta": 600.0,
+      "medida_minima_peca": null,
+      "espessura_minima_chapa": 3.0,
+      "espessura_maxima_chapa": 40.0
+    },
+    "puxador": {
+      "porta": "canto_oposto_a_dobradica",
+      "gaveta": "centralizado",
+      "distancia_da_borda": 50.0,
+      "altura_maxima_porta": 1000.0
+    },
+    "prateleira": {
+      "lateral": 1.0,
+      "fundo": 0.0
+    },
+    "gaveta": {
+      "recuo_baixo": 20.0,
+      "recuo_cima": 25.0,
+      "folga_vao": 5.0,
+      "altura_minima": 60.0,
+      "fundo": "pregado_por_baixo"
+    },
+    "folga_de_encaixe": 5.0
+  },
+  "proximo_no": 3
+}

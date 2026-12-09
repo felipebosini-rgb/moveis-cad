@@ -1360,13 +1360,19 @@ impl Validador<'_> {
     /// até 50 mm e o retorno até 150 mm; o material, se dado, é chapa.
     fn arremates(&self, movel: Id<Movel>, r: &Receita) -> R {
         let d = self.d;
+        let espessura_de = |id: Id<Material>| {
+            d.materiais
+                .obter(id)
+                .filter(|m| m.e_chapa())
+                .and_then(|m| m.espessura())
+        };
         for (t, trecho) in r.trechos.iter().enumerate() {
             let o = IdQualquer::de(movel);
             for lado in LadoDoArremate::TODOS {
                 let Some(arremate) = trecho.acabamentos.arremate_do_lado(lado) else {
                     continue;
                 };
-                if let Some(recusa) = recusa_do_arremate(r, t, lado) {
+                if let Some(recusa) = recusa_do_arremate(r, t, lado, &espessura_de) {
                     return Err(recusa.para_erro(movel));
                 }
                 let campo = format!("acabamentos.arremate[{}]", lado.indice());

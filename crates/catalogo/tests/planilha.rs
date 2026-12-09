@@ -951,3 +951,101 @@ fn trilho_com_pecas_por_unidade_diferente_de_2_avisa() {
         assert!(r.catalogo.item("TRI-2P").is_some());
     }
 }
+
+// ------------------------------------------------------------------ dobradiça de ligação e ferragens de canto
+
+fn planilha_de_canto() -> Vec<u8> {
+    planilha_de(
+        vec![cab_chapas()],
+        vec![cab_fitas()],
+        vec![
+            cab_ferragens(),
+            vec![
+                t("DLI-1"),
+                t("Dobradiça de ligação"),
+                t("dobradiça de ligação"),
+                t("un"),
+                t("ligacao"),
+                vazio(),
+                n("2"),
+                vazio(),
+            ],
+            vec![
+                t("CAR-1"),
+                t("Carrossel"),
+                t("ferragem de canto"),
+                t("un"),
+                t("carrossel"),
+                vazio(),
+                n("1"),
+                vazio(),
+            ],
+            vec![
+                t("MLU-1"),
+                t("Meia-lua"),
+                t("ferragem de canto"),
+                t("un"),
+                t("meia_lua"),
+                vazio(),
+                n("1"),
+                vazio(),
+            ],
+            vec![
+                t("CMG-1"),
+                t("Canto mágico"),
+                t("ferragem de canto"),
+                t("un"),
+                t("canto_magico"),
+                vazio(),
+                n("1"),
+                vazio(),
+            ],
+            vec![
+                t("MLU-2"),
+                t("Meia-lua com distância"),
+                t("ferragem de canto"),
+                t("un"),
+                t("carrossel"),
+                t("tipo=meia_lua; distancia_lado=200"),
+                n("1"),
+                vazio(),
+            ],
+        ],
+    )
+}
+
+#[test]
+fn a_planilha_aceita_a_dobradica_de_ligacao_e_as_ferragens_de_canto() {
+    let r = planilha::ler(&planilha_de_canto(), &CatalogoDaEmpresa::default()).unwrap();
+    assert!(r.avisos.is_empty(), "{:?}", r.avisos);
+    let c = r.catalogo;
+    assert_eq!(
+        c.item("DLI-1").unwrap().regra,
+        RegraFuracao::dobradica_de_ligacao()
+    );
+    assert_eq!(c.item("CAR-1").unwrap().regra, RegraFuracao::carrossel());
+    assert_eq!(c.item("MLU-1").unwrap().regra, RegraFuracao::meia_lua());
+    assert_eq!(c.item("CMG-1").unwrap().regra, RegraFuracao::canto_magico());
+    // `tipo=meia_lua` numa linha de carrossel troca o tipo e parte da tabela da meia-lua; a
+    // medida da linha ganha por cima.
+    let RegraFuracao::FerragemDeCanto(f) = &c.item("MLU-2").unwrap().regra else {
+        panic!("{:?}", c.item("MLU-2"))
+    };
+    assert_eq!(
+        *f,
+        modelo::RegraFerragemDeCanto {
+            distancia_lado: Medida::de_decimos(2000),
+            ..modelo::RegraFerragemDeCanto::do_tipo(modelo::TipoFerragemDeCanto::MeiaLua)
+        }
+    );
+    assert_eq!(c.item("DLI-1").unwrap().pecas_por_unidade, 2);
+    c.validar().unwrap();
+}
+
+#[test]
+fn dobradica_de_ligacao_e_ferragens_de_canto_ida_e_volta_pela_exportacao() {
+    let c = lido(&planilha_de_canto(), &CatalogoDaEmpresa::default());
+    let (bytes, avisos) = exportar(&c);
+    assert!(avisos.is_empty(), "{avisos:?}");
+    assert_eq!(lido(&bytes, &c), c);
+}

@@ -1169,6 +1169,125 @@ mod testes {
         acervo::Acervo::abrir(&raiz).expect("o acervo de teste abre")
     }
 
+    /// Um móvel com a cópia do acervo, e um segundo móvel inserido **sem** o acervo: a cópia que o
+    /// projeto já tem é reaproveitada (um material só, com as imagens), e a fabricação (peças, chapas
+    /// e orçamento) é a mesma que a da inserção com o acervo nas duas vezes.
+    #[test]
+    fn insercao_sem_acervo_depois_de_com_acervo_nao_muda_a_fabricacao() {
+        use modelo::{Medida, RegraFuracao};
+        let catalogo = {
+            let chapa = |codigo: &str, com_acervo: bool| modelo::Material {
+                nome: if com_acervo { "Carvalho de teste" } else { "MDF" }.into(),
+                codigo: codigo.into(),
+                revisao: 1,
+                codigos_externos: Default::default(),
+                tipo: modelo::TipoMaterial::Chapa {
+                    espessura: Medida::de_decimos(180),
+                    comprimento: Medida::de_decimos(27500),
+                    largura: Medida::de_decimos(18500),
+                    tem_veio: false,
+                    refilo: Medida::ZERO,
+                },
+                cor: (!com_acervo).then_some([200, 200, 200]),
+                textura: None,
+                aparencia: com_acervo.then(|| modelo::AparenciaMaterial {
+                    acervo: Some(modelo::OrigemAcervo {
+                        id: "ambientcg/Carv".into(),
+                        revisao: 1,
+                        licenca: "CC0-1.0".into(),
+                    }),
+                    tamanho_mm: Some([2750.0, 1850.0]),
+                    ..modelo::AparenciaMaterial::default()
+                }),
+            };
+            let item = |codigo: &str, regra: RegraFuracao| modelo::ItemFerragem {
+                nome: codigo.into(),
+                codigo: codigo.into(),
+                revisao: 1,
+                tipo: "ferragem".into(),
+                unidade: "un".into(),
+                pecas_por_unidade: 1,
+                codigos_externos: Default::default(),
+                regra,
+                conferido_em: None,
+            };
+            catalogo::CatalogoDaEmpresa {
+                materiais: vec![
+                    chapa("CARV", true),
+                    chapa("MDF-B06", false),
+                    chapa("MDF-B18", false),
+                ],
+                itens: vec![
+                    item("MINIFIX", RegraFuracao::minifix()),
+                    item("CAVILHA", RegraFuracao::cavilha()),
+                    item("DOB-35", RegraFuracao::dobradica_caneco()),
+                ],
+                ..catalogo::CatalogoDaEmpresa::default()
+            }
+        };
+        let pedido = editor::PedidoDeInsercao {
+            partida: editor::PontoDePartida::Balcao,
+            nome: None,
+            ambiente: None,
+            material_caixa: "CARV".into(),
+            material_fundo: "MDF-B06".into(),
+            material_frente: "MDF-B18".into(),
+            fita_caixa: None,
+            fita_frente: None,
+            minifix: Some("MINIFIX".into()),
+            cavilha: Some("CAVILHA".into()),
+            parafuso: None,
+            suporte_prateleira: None,
+            dobradica: Some("DOB-35".into()),
+            puxador: None,
+            pistao: None,
+            corredica: None,
+            trilho: None,
+            ligacao: None,
+            ferragem_de_canto: None,
+            roldanas: None,
+            larguras: [None; 3],
+        };
+        let perfil = fabricacao::perfis_de_fabrica().remove(0);
+        let pasta = Pasta::nova();
+        let acervo = std::sync::Arc::new(acervo_de_teste(&pasta));
+        // Com `segunda_com_acervo`, a segunda inserção também tem o acervo (o controle).
+        let medir = |segunda_com_acervo: bool| {
+            let mut s = editor::Sessao::nova();
+            s.definir_acervo(Some(acervo.clone()));
+            s.inserir_movel_com_medidas(&pedido, &catalogo, [None; 2])
+                .unwrap();
+            if !segunda_com_acervo {
+                s.definir_acervo(None);
+            }
+            s.inserir_movel_com_medidas(&pedido, &catalogo, [None; 2])
+                .unwrap();
+            let materiais_carv = s
+                .projeto()
+                .materiais()
+                .iter()
+                .filter(|(_, m)| m.codigo == "CARV")
+                .count();
+            let pecas = fabricacao::pecas_do_projeto(s.projeto(), &perfil);
+            let ferragens = fabricacao::ferragens_do_projeto(s.projeto(), &perfil);
+            let plano = fabricacao::planejar(s.projeto(), &perfil, &pecas).unwrap();
+            let do_carvalho = || {
+                plano
+                    .por_material
+                    .iter()
+                    .filter(|m| m.nome_material.contains("Carvalho"))
+            };
+            let grupos = do_carvalho().count();
+            let chapas: usize = do_carvalho().map(|m| m.chapas).sum();
+            let linhas = fabricacao::lista::linhas_do_orcamento(&pecas, &ferragens);
+            (materiais_carv, grupos, chapas, linhas)
+        };
+        let controle = medir(true);
+        let caso = medir(false);
+        assert_eq!(caso.0, 1, "devia haver um material CARV só");
+        assert_eq!(controle, caso, "a disponibilidade do acervo mudou a fabricação");
+    }
+
     /// Um material do acervo (cor, relevo e rugosidade) salvo no arquivo e reaberto **sem** a pasta do
     /// acervo: as três imagens voltam do arquivo, iguais, sem aviso de decoração ilegível.
     #[test]

@@ -389,3 +389,57 @@ fn ler_imagens_confere_o_que_o_manifesto_diz() {
     fs::write(pasta.0.join("acervo/materiais/Wood049_cor.png"), png(7)).unwrap();
     assert!(materiais_do_acervo::ler_imagens(&acervo, "ambientcg/Wood049").is_err());
 }
+
+/// Trazer com o acervo e depois sem ele (outra máquina, acervo removido): a cópia que já tem as
+/// imagens é reaproveitada. Não nasce um segundo material com o mesmo código e revisão.
+#[test]
+fn trazer_sem_acervo_depois_de_com_acervo_reaproveita_a_copia() {
+    let pasta = Pasta::nova("reaproveita");
+    let acervo = montar_acervo(&pasta.0.join("acervo"));
+    let c = catalogo(vec![copia_do_catalogo(
+        "Carvalho",
+        "CARV",
+        "ambientcg/Wood049",
+        2,
+    )]);
+    let mut s = Sessao::nova();
+    let (a, _) = s
+        .trazer_material_do_catalogo(&c, "CARV", Some(&acervo))
+        .unwrap();
+    let (b, avisos) = s.trazer_material_do_catalogo(&c, "CARV", None).unwrap();
+    assert_eq!(a, b, "devia reaproveitar a cópia que já tem as imagens");
+    assert!(avisos.is_empty(), "{avisos:?}");
+    let copias = s
+        .projeto()
+        .materiais()
+        .iter()
+        .filter(|(_, m)| m.codigo == "CARV")
+        .count();
+    assert_eq!(copias, 1);
+    assert_eq!(s.projeto().recursos().len(), 3);
+    s.projeto().validar().expect("o projeto valida");
+}
+
+/// Uma edição recusada depois de trazer a cópia do acervo não deixa a cópia nem as três imagens no
+/// projeto: as imagens entram no mesmo registro da cópia e saem com ela.
+#[test]
+fn edicao_recusada_depois_de_trazer_do_acervo_nao_deixa_copia_nem_imagens() {
+    let pasta = Pasta::nova("recusa");
+    let acervo = montar_acervo(&pasta.0.join("acervo"));
+    let c = catalogo(vec![copia_do_catalogo(
+        "Carvalho",
+        "CARV",
+        "ambientcg/Wood049",
+        2,
+    )]);
+    let mut s = Sessao::nova();
+    let _ = s.desfazendo_copias_se_falhar(|sessao| -> Result<(), String> {
+        sessao
+            .trazer_material_do_catalogo(&c, "CARV", Some(&acervo))
+            .unwrap();
+        Err("recusada".into())
+    });
+    assert_eq!(s.projeto().materiais().iter().count(), 0, "a cópia ficou");
+    assert_eq!(s.projeto().recursos().len(), 0, "as imagens ficaram");
+    assert!(!s.tem_registros_pendentes());
+}

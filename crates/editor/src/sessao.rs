@@ -185,17 +185,27 @@ impl std::fmt::Display for ErroImportar {
 
 impl std::error::Error for ErroImportar {}
 
-/// A extensão que o recurso tem no projeto quando o conteúdo é o arquivo principal.
-/// Se o registro só insere materiais ou itens de ferragem: as cópias do catálogo para o projeto.
+/// Se o registro só insere materiais, itens de ferragem e recursos, e ao menos um material ou item de
+/// ferragem: as cópias do catálogo para o projeto. Os recursos são as imagens da cópia do acervo, que
+/// entram no mesmo registro e saem com ela quando a edição é recusada.
 fn e_copia_do_catalogo(registro: &Registro) -> bool {
-    !registro.e_vazio()
-        && registro.alteracoes.iter().all(|a| match a {
-            Alteracao::Materiais(e) => e.antes.is_none() && e.depois.is_some(),
-            Alteracao::ItensFerragem(e) => e.antes.is_none() && e.depois.is_some(),
-            _ => false,
-        })
+    let mut tem_material_ou_ferragem = false;
+    for alteracao in &registro.alteracoes {
+        let (so_insercao, e_copia) = match alteracao {
+            Alteracao::Materiais(e) => (e.antes.is_none() && e.depois.is_some(), true),
+            Alteracao::ItensFerragem(e) => (e.antes.is_none() && e.depois.is_some(), true),
+            Alteracao::Recursos(e) => (e.antes.is_none() && e.depois.is_some(), false),
+            _ => return false,
+        };
+        if !so_insercao {
+            return false;
+        }
+        tem_material_ou_ferragem |= e_copia;
+    }
+    tem_material_ou_ferragem
 }
 
+/// A extensão que o recurso tem no projeto quando o conteúdo é o arquivo principal.
 fn extensao_do_formato(formato: Formato) -> &'static str {
     match formato {
         Formato::Glb => "glb",
@@ -508,6 +518,10 @@ impl Sessao {
             };
             // Foto de material (cor, relevo ou rugosidade): é imagem, não modelo 3D. Não passa pelo
             // importador; os bytes vão para o mapa de imagens da sessão.
+            // Caso conhecido, só em arquivo montado por fora: um recurso citado como imagem (textura
+            // ou mapa) e também por um objeto de malha vai só para as imagens, e a malha fica sem cena
+            // e sem aviso. O programa não produz esse caso (a validação de malha não confere a
+            // extensão, e o programa só põe imagens nos campos de imagem); os dados não se perdem.
             if imagens_citadas.contains(&id) {
                 s.imagens.insert(id, Arc::from(bytes.as_slice()));
                 continue;
@@ -1639,8 +1653,9 @@ impl Sessao {
     /// só então editar: uma recusa não pode deixar a cópia no projeto. Se `f` der certo, nada
     /// muda.
     ///
-    /// Só saem os registros que são **inserção de material ou de item de ferragem** (as
-    /// cópias), na ordem inversa, e da fila de registros a entregar ao arquivo; o contador de
+    /// Só saem os registros que são **inserção de material ou de item de ferragem, com as imagens
+    /// dessa cópia** (os recursos inseridos no mesmo registro; ver `e_copia_do_catalogo`), na ordem
+    /// inversa, e da fila de registros a entregar ao arquivo; o contador de
     /// alterações volta ao que era quando nada fica. Se o histórico de desfazer mudou durante
     /// `f` (uma edição aceita antes do erro), **nada é revertido**: a cópia pode estar em uso
     /// por essa edição, e tirá-la travaria o desfazer ("o registro não confere"). Os registros

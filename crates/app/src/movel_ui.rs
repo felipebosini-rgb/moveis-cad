@@ -555,11 +555,13 @@ pub fn montar(sessao: &Sessao, catalogo: &CatalogoDaEmpresa, movel: Id<Movel>) -
         // Tamponamento por trecho (motor 11): um botão por lado. O lado que não pode levar
         // fica desabilitado, e a linha diz por quê. Material e avanço valem para os lados marcados.
         if let Some(estados) = sessao.tamponamentos_do_trecho(movel, p.trecho) {
+            let rotulos = ["Esq.", "Dir.", "Sup.", "Inf."];
+            // Um motivo por lado recusado, numa linha só: "Esq.: canto · Inf.: só em aéreo".
             let motivo = estados
                 .iter()
-                .find_map(|e| e.motivo.clone())
-                .unwrap_or_default();
-            let rotulos = ["Esq.", "Dir.", "Sup.", "Inf."];
+                .filter_map(|e| Some(format!("{}: {}", rotulos[e.lado.indice()], e.resumo?)))
+                .collect::<Vec<_>>()
+                .join(" · ");
             let b = estados
                 .iter()
                 .map(|e| {
@@ -2313,6 +2315,56 @@ pub(crate) mod testes {
 
         // O lado de baixo do aéreo (suspenso) pode; o botão some do desabilitado.
         assert!(botao(&p, "TAMPONAMENTO", "Lados", "Inf.").habilitado);
+    }
+
+    #[test]
+    fn a_linha_do_tamponamento_diz_o_motivo_de_cada_lado_recusado() {
+        let mut s = Sessao::nova();
+        let c = catalogo();
+        // Balcão (com pés): o inferior não pode, e a linha diz por quê; os outros podem.
+        let m = s
+            .inserir_movel_de_partida(&pedido_do_ponto(PontoDePartida::Balcao), &c)
+            .unwrap();
+        let p = montar(&s, &c, m).unwrap();
+        let secao = p
+            .secoes
+            .iter()
+            .find(|s| s.titulo == "TAMPONAMENTO")
+            .expect("seção do tamponamento");
+        let lados = secao
+            .linhas
+            .iter()
+            .find(|l| l.titulo == "Lados")
+            .expect("linha de lados");
+        assert_eq!(lados.detalhe, "Inf.: só em aéreo");
+        // Aéreo: todos os lados podem, e a linha não diz motivo nenhum.
+        let m = s
+            .inserir_movel_de_partida(&pedido_do_ponto(PontoDePartida::Aereo), &c)
+            .unwrap();
+        let p = montar(&s, &c, m).unwrap();
+        let lados = p
+            .secoes
+            .iter()
+            .find(|s| s.titulo == "TAMPONAMENTO")
+            .and_then(|s| s.linhas.iter().find(|l| l.titulo == "Lados"))
+            .expect("linha de lados");
+        assert_eq!(lados.detalhe, "");
+        // Balcão em L: o trecho de canto tem o lado de canto e o inferior recusados; a linha diz
+        // os dois, um por lado.
+        let m = s
+            .inserir_movel_de_partida(&pedido_de(PontoDePartida::BalcaoEmL), &c)
+            .unwrap();
+        let p = montar(&s, &c, m).unwrap();
+        let lados = p
+            .secoes
+            .iter()
+            .find(|s| s.titulo == "TAMPONAMENTO")
+            .and_then(|s| s.linhas.iter().find(|l| l.titulo == "Lados"))
+            .expect("linha de lados");
+        let partes: Vec<&str> = lados.detalhe.split(" · ").collect();
+        assert_eq!(partes.len(), 2, "{}", lados.detalhe);
+        assert!(partes[0].ends_with(": canto"), "{}", lados.detalhe);
+        assert_eq!(partes[1], "Inf.: só em aéreo");
     }
 
     #[test]

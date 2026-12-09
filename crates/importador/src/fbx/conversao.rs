@@ -161,10 +161,6 @@ fn opcoes_de_carga(memoria: usize) -> ufbx::LoadOpts<'static> {
         // (o "para cima" vai para -Z). Com o espelho em X, ele espelha os vértices e a
         // matriz fica própria. Num arquivo destro não muda nada.
         handedness_conversion_axis: ufbx::MirrorAxis::X,
-        // Nomes dos nós auxiliares que o ufbx cria para transformações herdadas (sem nome,
-        // eles aparecem vazios na árvore).
-        geometry_transform_helper_name: "Transformação da geometria".into(),
-        scale_helper_name: "Escala herdada".into(),
         target_axes: ufbx::axes_right_handed_z_up(),
         ..Default::default()
     }
@@ -308,7 +304,13 @@ fn nos_da_cena(cena: &ufbx::Scene, malhas: &mut Malhas, max_nos: usize) -> Resul
                 maximo: max_nos as u64,
             });
         }
-        let nome = (!no.element.name.is_empty()).then(|| no.element.name.to_string());
+        let mut nome = (!no.element.name.is_empty()).then(|| no.element.name.to_string());
+        // Os auxiliares que o ufbx cria (pivô deslocado, escala herdada) vêm sem nome: levam o
+        // nome do pai, que é a peça, e não um texto fixo na árvore. Sem pai com nome, ficam
+        // sem nome, e a tela usa o da malha.
+        if nome.is_none() && (no.is_geometry_transform_helper || no.is_scale_helper) {
+            nome = pai.and_then(|p| nos[p].nome.clone());
+        }
         // Malhas do nó: a geometria principal (com os materiais do nó), depois as outras.
         let materiais_do_no: Vec<&ufbx::Material> = no.materials.iter().map(|m| &**m).collect();
         let mut indices_de_malhas: Vec<usize> = Vec::new();

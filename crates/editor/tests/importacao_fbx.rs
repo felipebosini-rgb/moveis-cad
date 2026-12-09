@@ -242,3 +242,37 @@ fn decoracao_de_fbx_grava_o_recurso_com_extensao_fbx() {
         recursos.keys().collect::<Vec<_>>()
     );
 }
+
+/// R-b na tela: uma peça com pivô deslocado (`GeometricTranslation`) entra na lista de chapas
+/// com o nome da peça ("Porta esquerda"), e não com o texto fixo "Transformação da geometria".
+#[test]
+fn fbx_com_pivo_deslocado_sugere_o_nome_da_peca() {
+    let (v, f) = fbx_comum::caixa(60.0, 40.0, 1.8);
+    let pivo = format!(
+        "\tModel: 200, \"Model::Porta esquerda\", \"Mesh\" {{\n\t\tVersion: 232\n\t\tProperties70:  {{\n\
+         \t\t\tP: \"GeometricTranslation\", \"Vector3D\", \"Vector\", \"\",100.0,0.0,0.0\n\
+         \t\t}}\n\t\tShading: T\n\t\tCulling: \"CullingOff\"\n\t}}\n"
+    );
+    let mut arquivo = fbx_comum::Arquivo::novo();
+    arquivo
+        .objetos
+        .push(fbx_comum::geometria(100, "PortaGeo", &v, &f, None, None));
+    arquivo.objetos.push(pivo);
+    arquivo
+        .objetos
+        .push(fbx_comum::modelo_identidade(201, "Porta direita"));
+    for (filho, pai) in [(100, 200), (100, 201), (200, 0), (201, 0)] {
+        arquivo.conexoes.push(fbx_comum::ligar(filho, pai));
+    }
+    let mut s = Sessao::nova();
+    let i = s
+        .preparar_importacao(&arquivo.bytes(), "portas.fbx", &RecursosEmMemoria::novo())
+        .expect("as duas portas importam");
+    let nomes: Vec<&str> = i.sugestoes().iter().map(|g| g.nome.as_str()).collect();
+    assert!(
+        !nomes.contains(&"Transformação da geometria"),
+        "nenhum nome fixo de auxiliar na lista: {nomes:?}"
+    );
+    assert!(nomes.contains(&"Porta esquerda"), "{nomes:?}");
+    assert!(nomes.contains(&"Porta direita"), "{nomes:?}");
+}

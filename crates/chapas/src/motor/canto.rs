@@ -1759,12 +1759,19 @@ fn porta_do_canto_diagonal(
     let Some(cf) = construcoes[passa].caixa_da_frente(&[&g_f], Sobreposicao::Total) else {
         return;
     };
-    // W = |D| − 2·borda_externa, ao longo de v (o eixo que sai de Q para dentro do quadro F). A
-    // sobra do arredondamento de W (|D| − 2·borda − W) vai metade em cada ponta: a porta fica
-    // centrada em D, e a ancorada em P e a ancorada em S caem no mesmo lugar.
+    // Intervalo de D que a porta ocupa: de `recuo_p` a partir de pp até `|D| − recuo_s` a partir de
+    // ps. Cada recuo é a borda mais o que a quina de fora da porta (`Q + s·u − efr·n_dentro`) pede
+    // para ficar do lado de dentro dos planos de fora das laterais (I-B): com x ≥ 0 (plano de P),
+    // s ≥ efr·wS/t; com y ≥ −wS (plano de S), s ≤ |D| − efr·t/wS. A sobra do arredondamento de W
+    // vai metade em cada ponta, então a porta fica centrada no intervalo; ancorada em P ou em S,
+    // ela cai no mesmo lugar.
     let comprimento_d = (d.pp.x.mm() - d.ps.x.mm()).hypot(d.pp.y.mm() - d.ps.y.mm());
     let borda = arredondar(receita.padrao.folgas.borda_externa);
-    let w = arredondar(Medida::de_mm(comprimento_d - 2.0 * borda.mm()).unwrap_or(Medida::ZERO));
+    let efr_mm = efr.mm();
+    let recuo_p = efr_mm * d.w_s.mm() / d.t.mm() + borda.mm();
+    let recuo_s = efr_mm * d.t.mm() / d.w_s.mm() + borda.mm();
+    let livre = comprimento_d - recuo_p - recuo_s;
+    let w = arredondar(Medida::de_mm(livre).unwrap_or(Medida::ZERO));
     if w <= Medida::ZERO {
         construcoes[passa].pendencia(
             CodigoPendencia::MedidaImpossivel,
@@ -1777,9 +1784,10 @@ fn porta_do_canto_diagonal(
         );
         return;
     }
-    let folga =
-        Medida::de_mm((comprimento_d - 2.0 * borda.mm() - w.mm()) / 2.0).unwrap_or(Medida::ZERO);
-    let inicio = borda + folga;
+    let folga = Medida::de_mm((livre - w.mm()) / 2.0).unwrap_or(Medida::ZERO);
+    // A distância da âncora até a ponta da porta: o recuo do lado da âncora (P ou S).
+    let recuo_da_ancora = if do_lado_de_p { recuo_p } else { recuo_s };
+    let inicio = Medida::de_mm(recuo_da_ancora).unwrap_or(Medida::ZERO) + folga;
     let (a, b) = if sinal > 0.0 {
         (q.x + inicio, q.x + inicio + w)
     } else {
@@ -1804,12 +1812,15 @@ fn porta_do_canto_diagonal(
     // A dobradiça comum não monta numa porta a 45°: o calço sai como numa porta reta, e o braço
     // não tem essa geometria. Pede dobradiça de ângulo ou calço angular (decisão de produto).
     if f.dobradica.is_some() {
+        // O ângulo real da frente (45,0 no caso padrão), com a vírgula da casa decimal.
+        let graus = f64::atan2(d.w_s.mm(), d.t.mm()).to_degrees();
         construcoes[passa].pendencia(
             CodigoPendencia::ReceitaAdaptada,
             Some(chave.clone()),
-            "porta a 45°: use dobradiça de ângulo (45°) ou calço angular; confira a furação do \
-             calço"
-                .into(),
+            format!(
+                "porta a {}°: use dobradiça de ângulo ou calço angular; confira a furação do calço",
+                format!("{graus:.1}").replace('.', ",")
+            ),
         );
     }
     // Dobradiça na lateral em Q: a quina da porta (Q) é a que fica do lado da dobradiça, e o

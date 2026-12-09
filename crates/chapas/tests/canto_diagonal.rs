@@ -74,9 +74,20 @@ fn base_pes() -> Base {
 }
 
 fn receita_em_l(virada: Lado, b_largura: f64, porta_de_a: Option<LadoPorta>) -> Receita {
+    receita_em_l_com_a(virada, 900.0, b_largura, porta_de_a)
+}
+
+/// Como [`receita_em_l`], com a largura de A dada: `t = wP − 560` (a profundidade de B é 560).
+/// Com A de 760 e B de 500, `t = 200` e `wS = 500`: a frente a 68,2°.
+fn receita_em_l_com_a(
+    virada: Lado,
+    a_largura: f64,
+    b_largura: f64,
+    porta_de_a: Option<LadoPorta>,
+) -> Receita {
     let frentes = porta_de_a.map(|l| vec![porta(l)]).unwrap_or_default();
     let a = trecho(
-        900.0,
+        a_largura,
         base_pes(),
         livre(10, vec![prateleiras(11, 1)]),
         frentes,
@@ -128,12 +139,12 @@ fn caso_principal_nao_acusa_frente_nem_regra() {
 }
 
 #[test]
-fn porta_tem_477_8_de_largura_e_a_face_de_dentro_cai_sobre_d() {
+fn porta_tem_441_8_de_largura_e_a_face_de_dentro_cai_sobre_d() {
     let g = gerar_simples(&caso_principal(), &[]);
     let p = chapa_de(&g, Papel::Porta, 0, 30).expect("porta");
     assert_eq!(p.comprimento.mm().round(), 717.0);
     assert!(
-        (p.largura.mm() - 477.8).abs() < 0.05,
+        (p.largura.mm() - 441.8).abs() < 0.05,
         "largura {}",
         p.largura.mm()
     );
@@ -171,20 +182,22 @@ fn rodape_diagonal_sai_so_de_a_com_as_pontas_nos_planos_de_fora() {
     );
     assert!((r.largura.mm() - 100.0).abs() < 0.05);
     assert!((r.espessura.mm() - 18.0).abs() < 0.05);
-    pontas_do_rodape_nos_planos(r, (0.0, 0.0), (340.0, -340.0), 0.0, -340.0);
+    pontas_do_rodape_nos_planos(r, (0.0, 0.0), (340.0, -340.0), 0.0, -340.0, (900.0, -340.0));
 }
 
 /// Confere a face de fora do rodapé (a 50 mm de D, do lado de fora): as duas pontas dela caem nos
 /// planos `x = x_plano` (a face de fora da lateral de P) e `y = y_plano` (a da lateral de S), com
-/// 0,1 mm de tolerância, e os oito cantos ficam na caixa envolvente do móvel (0..900 × −340..560 ×
-/// 0..820). `a → b` é a diagonal D no plano do móvel.
+/// 0,1 mm de tolerância, e os oito cantos ficam na caixa envolvente do móvel (0..x_max × y_min..560
+/// × 0..820, com `envolvente = (x_max, y_min)`). `a → b` é a diagonal D no plano do móvel.
 fn pontas_do_rodape_nos_planos(
     r: &Chapa,
     a: (f64, f64),
     b: (f64, f64),
     x_plano: f64,
     y_plano: f64,
+    envolvente: (f64, f64),
 ) {
+    let (x_max, y_min) = envolvente;
     let (c, l, e) = (r.comprimento.mm(), r.largura.mm(), r.espessura.mm());
     let mut cantos = Vec::new();
     for x in [0.0, c] {
@@ -196,8 +209,8 @@ fn pontas_do_rodape_nos_planos(
     }
     for q in &cantos {
         assert!(
-            (-0.1..=900.1).contains(&q[0])
-                && (-340.1..=560.1).contains(&q[1])
+            (-0.1..=x_max + 0.1).contains(&q[0])
+                && (y_min - 0.1..=560.1).contains(&q[1])
                 && (-0.1..=820.1).contains(&q[2]),
             "canto fora da caixa envolvente: {q:?}"
         );
@@ -224,7 +237,7 @@ fn espelhado_e_a_porta_sobre_d_do_outro_lado() {
         &[],
     );
     let p = chapa_de(&g, Papel::Porta, 0, 30).expect("porta espelhada");
-    assert!((p.largura.mm() - 477.8).abs() < 0.05);
+    assert!((p.largura.mm() - 441.8).abs() < 0.05);
     // Canto de P em (900, 0); S vai para (560, −340): a reta de D.
     for (x, y) in [(0.0, 0.0), (0.0, p.largura.mm())] {
         let q = p.posicao.aplicar([x, y, p.espessura.mm()]);
@@ -249,12 +262,188 @@ fn porta_de_b_sai_no_mesmo_lugar_final() {
     let p2 = chapa_de(&de_b, Papel::Porta, 0, 30).expect("porta com dobradiça em B");
     let a = p1.posicao.aplicar([0.0, 0.0, 0.0]);
     let b = p2.posicao.aplicar([0.0, 0.0, 0.0]);
-    // A largura W é arredondada a 0,1 mm (477,8, e não 477,83): a sobra de 0,03 mm é dividida
+    // A largura W é arredondada a 0,1 mm (441,8, e não 441,83): a sobra de 0,03 mm é dividida
     // metade em cada ponta, para a porta ancorada em P e a ancorada em B caírem no mesmo lugar.
     assert!(
         a.iter().zip(b.iter()).all(|(x, y)| (x - y).abs() < 0.01),
         "{a:?} != {b:?}"
     );
+}
+
+/// Os oito cantos da porta girada (duas faces, com a largura e a espessura da peça) no plano do
+/// móvel: `(x, y)` de cada um.
+fn cantos_da_porta_no_movel(p: &Chapa) -> Vec<(f64, f64)> {
+    let (c, l, e) = (p.comprimento.mm(), p.largura.mm(), p.espessura.mm());
+    let mut v = Vec::new();
+    for x in [0.0, c] {
+        for y in [0.0, l] {
+            for z in [0.0, e] {
+                let q = p.posicao.aplicar([x, y, z]);
+                v.push((q[0], q[1]));
+            }
+        }
+    }
+    v
+}
+
+/// Confere que todos os cantos da porta girada ficam do lado de dentro dos planos de fora das
+/// laterais, com 0,05 mm: x ≥ 0 na virada Direita (x ≤ `wp` na Esquerda) e y ≥ −`ws` nas duas.
+fn confere_porta_dentro_dos_planos(g: &Geracao, virada: Lado, wp: f64, ws: f64) {
+    let p = chapa_de(g, Papel::Porta, 0, 30).expect("porta");
+    for (x, y) in cantos_da_porta_no_movel(p) {
+        let dentro_de_x = match virada {
+            Lado::Direita => x >= -0.05,
+            Lado::Esquerda => x <= wp + 0.05,
+        };
+        assert!(
+            dentro_de_x && y >= -ws - 0.05,
+            "canto da porta fora dos planos: ({x:.3}, {y:.3}) na virada {virada:?}"
+        );
+    }
+}
+
+#[test]
+fn porta_a_45_fica_dentro_dos_planos_com_recuo_de_19_5_por_ponta() {
+    // |D| = 480,83 (t = wS = 340). Cada ponta recua efr·wS/t + borda = 18 + 1,5 = 19,5 (o canto de
+    // fora da porta, a 18 da face de dentro, pede s ≥ 18 no plano de P e s ≤ |D| − 18 no de S).
+    // W = 480,83 − 2·19,5 = 441,83, arredondado a 441,8; a sobra de 0,03 vai metade em cada ponta.
+    for lado in [LadoPorta::Esquerda, LadoPorta::Direita] {
+        let g = gerar_simples(&receita_em_l(Lado::Direita, 340.0, Some(lado)), &[]);
+        let p = chapa_de(&g, Papel::Porta, 0, 30).expect("porta");
+        assert!((p.largura.mm() - 441.8).abs() < 0.05, "{}", p.largura.mm());
+        confere_porta_dentro_dos_planos(&g, Lado::Direita, 900.0, 340.0);
+    }
+    // Com a dobradiça em A, a porta começa a 19,5 + 0,016 de pp: a ponta de pp fica a 19,5 do canto.
+    let g = gerar_simples(&caso_principal(), &[]);
+    let p = chapa_de(&g, Papel::Porta, 0, 30).expect("porta");
+    let inicio = p.posicao.aplicar([0.0, 0.0, p.espessura.mm()]);
+    let d_pp = (inicio[0] * inicio[0] + inicio[1] * inicio[1]).sqrt();
+    assert!((d_pp - 19.516).abs() < 0.05, "{d_pp}");
+}
+
+#[test]
+fn porta_a_45_fica_dentro_dos_planos_nas_quatro_combinacoes() {
+    // Duas viradas, com a dobradiça em A (lado de P) e em B (lado de S).
+    for (virada, lado) in [
+        (Lado::Direita, LadoPorta::Esquerda),
+        (Lado::Direita, LadoPorta::Direita),
+        (Lado::Esquerda, LadoPorta::Direita),
+        (Lado::Esquerda, LadoPorta::Esquerda),
+    ] {
+        let g = gerar_simples(&receita_em_l(virada, 340.0, Some(lado)), &[]);
+        let p = chapa_de(&g, Papel::Porta, 0, 30).expect("porta");
+        assert!((p.largura.mm() - 441.8).abs() < 0.05, "{virada:?} {lado:?}");
+        confere_porta_dentro_dos_planos(&g, virada, 900.0, 340.0);
+    }
+}
+
+#[test]
+fn porta_fora_de_45_fica_dentro_dos_planos_nas_duas_viradas() {
+    // A 760 e B 500: t = 200, wS = 500, frente a atan(500/200) = 68,2°. |D| = 538,52; recuo de P
+    // = 18·500/200 + 1,5 = 46,5; recuo de S = 18·200/500 + 1,5 = 8,7; W = 483,3.
+    for (virada, wp, lado) in [
+        (Lado::Direita, 760.0, LadoPorta::Esquerda),
+        (Lado::Direita, 760.0, LadoPorta::Direita),
+        (Lado::Esquerda, 760.0, LadoPorta::Direita),
+        (Lado::Esquerda, 760.0, LadoPorta::Esquerda),
+    ] {
+        let g = gerar_simples(&receita_em_l_com_a(virada, wp, 500.0, Some(lado)), &[]);
+        let p = chapa_de(&g, Papel::Porta, 0, 30).expect("porta");
+        assert!(
+            (p.largura.mm() - 483.3).abs() < 0.05,
+            "{virada:?} {lado:?}: {}",
+            p.largura.mm()
+        );
+        confere_porta_dentro_dos_planos(&g, virada, wp, 500.0);
+        assert!(
+            pends(&g).iter().any(|m| m.contains("porta a 68,2°")),
+            "{:?}",
+            pends(&g)
+        );
+    }
+}
+
+#[test]
+fn rodape_fora_de_45_tem_as_pontas_nos_planos_nas_duas_viradas() {
+    // A 760 e B 500 (t = 200, wS = 500): |D| = 538,52; s0 = −50·500/200 = −125 e s1 = |D| + 50·200/500
+    // = 558,52; comprimento 683,52. As pontas da face de fora caem nos planos de P e de S.
+    let g = gerar_simples(
+        &receita_em_l_com_a(Lado::Direita, 760.0, 500.0, Some(LadoPorta::Esquerda)),
+        &[],
+    );
+    let r = chapa_de(&g, Papel::Rodape, 0, 10).expect("rodapé diagonal de A");
+    assert!(
+        (r.comprimento.mm() - 683.5).abs() < 0.1,
+        "{}",
+        r.comprimento.mm()
+    );
+    pontas_do_rodape_nos_planos(r, (0.0, 0.0), (200.0, -500.0), 0.0, -500.0, (760.0, -500.0));
+    let g = gerar_simples(
+        &receita_em_l_com_a(Lado::Esquerda, 760.0, 500.0, Some(LadoPorta::Direita)),
+        &[],
+    );
+    let r = chapa_de(&g, Papel::Rodape, 0, 10).expect("rodapé diagonal espelhado");
+    assert!(
+        (r.comprimento.mm() - 683.5).abs() < 0.1,
+        "{}",
+        r.comprimento.mm()
+    );
+    pontas_do_rodape_nos_planos(
+        r,
+        (760.0, 0.0),
+        (560.0, -500.0),
+        760.0,
+        -500.0,
+        (760.0, -500.0),
+    );
+}
+
+#[test]
+fn espelhado_dobradica_em_a_vai_na_lateral_direita_de_a() {
+    // Esquerda com a porta de A: a dobradiça fica do lado de P (x = 900), na LateralDireita de A.
+    let g = gerar_simples(&espelhado(), &[]);
+    let lateral = id_de(&g, Papel::LateralDireita, 0, 10).expect("lateral direita de A");
+    let porta_id = id_de(&g, Papel::Porta, 0, 30).expect("porta");
+    let dobradicas = com_dobradica(&g);
+    assert_eq!(dobradicas.len(), 2, "{dobradicas:?}");
+    for f in &dobradicas {
+        assert!(
+            f.ferragem.chapas.contains(&lateral),
+            "{:?}",
+            f.ferragem.chapas
+        );
+        assert!(f.ferragem.chapas.contains(&porta_id));
+    }
+    assert!(!codigos(&g).contains(&CodigoPendencia::FrenteInvalida));
+}
+
+#[test]
+fn espelhado_dobradica_em_b_vai_na_lateral_esquerda_de_b() {
+    // Esquerda com a porta do lado de B: a dobradiça fica na LateralEsquerda de B (x de 0 a 560),
+    // com a folha ancorada em S. Nada de FrenteInvalida, e a verificação não acusa erro.
+    let r = receita_em_l(Lado::Esquerda, 340.0, Some(LadoPorta::Esquerda));
+    let g = gerar_simples(&r, &[]);
+    let lateral_b = id_de(&g, Papel::LateralEsquerda, 1, 20).expect("lateral esquerda de B");
+    let porta_id = id_de(&g, Papel::Porta, 0, 30).expect("porta");
+    let dobradicas = com_dobradica(&g);
+    assert_eq!(dobradicas.len(), 2, "{dobradicas:?}");
+    for f in &dobradicas {
+        assert!(
+            f.ferragem.chapas.contains(&lateral_b),
+            "{:?}",
+            f.ferragem.chapas
+        );
+        assert!(f.ferragem.chapas.contains(&porta_id));
+    }
+    assert!(
+        !codigos(&g).contains(&CodigoPendencia::FrenteInvalida),
+        "{:?}",
+        pends(&g)
+    );
+    let mut projeto = projeto_com(Some(r));
+    let mut ids = IdsSequenciais::novo(1);
+    recalcular_movel(&mut projeto, id(MOVEL), &mut ids).expect("recalcular");
+    assert!(erros(&projeto).is_empty(), "{:?}", erros(&projeto));
 }
 
 #[test]
@@ -266,6 +455,9 @@ fn angulo_fora_de_45_pende_e_a_geometria_sai() {
     let pendeu = g.pendencias.iter().any(|p| p.mensagem.contains("não 45"));
     assert!(pendeu, "{:?}", codigos(&g));
     assert!(chapa_de(&g, Papel::Porta, 0, 30).is_some());
+    // A B de 400 (wS = 400): o rodapé tem as pontas nos planos de P (x = 0) e de S (y = −400).
+    let r = chapa_de(&g, Papel::Rodape, 0, 10).expect("rodapé diagonal de A");
+    pontas_do_rodape_nos_planos(r, (0.0, 0.0), (340.0, -400.0), 0.0, -400.0, (900.0, -400.0));
 }
 
 #[test]
@@ -368,12 +560,12 @@ fn furos(c: &Chapa) -> Vec<(i64, i64, i64, i64)> {
     v
 }
 
-/// A porta de 477,8 de sobreposição total, com a dobradiça à esquerda, feita reta: a referência
-/// dos furos da porta diagonal. Um trecho de 480,8 dá porta de 477,8 (a folga é 3 mm).
-fn porta_reta_de_477_8() -> Receita {
+/// A porta de 441,8 de sobreposição total, com a dobradiça à esquerda, feita reta: a referência
+/// dos furos da porta diagonal. Um trecho de 444,8 dá porta de 441,8 (a folga é 3 mm).
+fn porta_reta_de_441_8() -> Receita {
     let mut r = molde();
     r.trechos = vec![trecho(
-        480.8,
+        444.8,
         base_pes(),
         livre(10, vec![]),
         vec![porta(LadoPorta::Esquerda)],
@@ -413,14 +605,14 @@ fn caso_principal_dobradica_na_lateral_em_q() {
 #[test]
 fn caso_principal_furos_da_porta_iguais_aos_de_porta_reta() {
     // Coordenadas locais da porta: caneco (Ø35) a 22,5 da borda da dobradiça, nas alturas 100 e
-    // 617; puxador (Ø5, prof. 18) no lado oposto, a 50 da borda da porta, em y = 427,8. A porta
-    // reta de 477,8 com a dobradiça à esquerda tem exatamente estes mesmos furos.
+    // 617; puxador (Ø5, prof. 18) no lado oposto, a 50 da borda da porta, em y = 391,8. A porta
+    // reta de 441,8 com a dobradiça à esquerda tem exatamente estes mesmos furos.
     let diagonal = gerar_simples(&caso_principal(), &[]);
-    let reta = gerar_simples(&porta_reta_de_477_8(), &[]);
+    let reta = gerar_simples(&porta_reta_de_441_8(), &[]);
     let pd = chapa_de(&diagonal, Papel::Porta, 0, 30).expect("porta diagonal");
     let pr = chapa_de(&reta, Papel::Porta, 0, 30).expect("porta reta");
     assert!(
-        (pr.largura.mm() - 477.8).abs() < 0.05,
+        (pr.largura.mm() - 441.8).abs() < 0.05,
         "{}",
         pr.largura.mm()
     );
@@ -431,7 +623,7 @@ fn caso_principal_furos_da_porta_iguais_aos_de_porta_reta() {
 
 #[test]
 fn caso_principal_puxador_do_lado_oposto_a_dobradica() {
-    // O puxador (Ø5, prof. 18) fica no lado oposto ao caneco: y acima da metade da porta (477,8).
+    // O puxador (Ø5, prof. 18) fica no lado oposto ao caneco: y acima da metade da porta (441,8).
     let g = gerar_simples(&caso_principal(), &[]);
     let pd = chapa_de(&g, Papel::Porta, 0, 30).expect("porta");
     let meio = pd.largura.mm() / 2.0;
@@ -513,7 +705,14 @@ fn espelhado_rodape_tem_as_pontas_nos_planos_de_fora() {
     let g = gerar_simples(&espelhado(), &[]);
     let r = chapa_de(&g, Papel::Rodape, 0, 10).expect("rodapé diagonal espelhado");
     assert!((r.comprimento.mm() - 580.8).abs() < 0.05);
-    pontas_do_rodape_nos_planos(r, (900.0, 0.0), (560.0, -340.0), 900.0, -340.0);
+    pontas_do_rodape_nos_planos(
+        r,
+        (900.0, 0.0),
+        (560.0, -340.0),
+        900.0,
+        -340.0,
+        (900.0, -340.0),
+    );
 }
 
 /// Os pontos (x, y) da prateleira de canto, em coordenadas locais da peça: o retângulo da peça
@@ -686,8 +885,8 @@ fn porta_diagonal_com_dobradica_pede_dobradica_de_angulo() {
     let pendencia = g
         .pendencias
         .iter()
-        .find(|p| p.mensagem.contains("porta a 45°"))
-        .expect("pendência de 45°");
+        .find(|p| p.mensagem.contains("porta a 45,0°"))
+        .expect("pendência de 45,0°");
     assert_eq!(pendencia.codigo, CodigoPendencia::ReceitaAdaptada);
     assert!(pendencia.mensagem.contains("calço angular"));
     // Sem dobradica na receita, a pendência não sai (a porta sai sem ferragem de dobradiça).
@@ -699,7 +898,7 @@ fn porta_diagonal_com_dobradica_pede_dobradica_de_angulo() {
     assert!(
         !g.pendencias
             .iter()
-            .any(|p| p.mensagem.contains("porta a 45°"))
+            .any(|p| p.mensagem.contains("porta a 45,0°"))
     );
 }
 

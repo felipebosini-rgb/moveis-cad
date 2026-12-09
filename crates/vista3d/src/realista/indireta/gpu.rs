@@ -52,7 +52,7 @@ use crate::matematica::{Mat4, V3, inversa, para_f32};
 
 use super::ambiente::{FontesDeLuz, SolPlano};
 use super::bvh::{BvhPlana, MaterialPlano, NoBvh, TrianguloBvh};
-use super::caminho::OpcoesCaminho;
+use super::caminho::{CANDIDATOS_DE_LUZ_MAXIMOS, OpcoesCaminho};
 use super::medidor::MedidorDeGpu;
 
 /// Quantas passadas cabem num comando (slots do uniforme de deslocamento dinâmico).
@@ -1265,7 +1265,8 @@ impl CaminhoGpu {
             o.teto_de_brilho.unwrap_or(f32::MAX).clamp(0.0, f32::MAX),
             VIES_RELATIVO_DO_GBUFFER,
             o.teto_a_partir_do_rebatimento.max(1) as f32,
-            0.0,
+            // Os candidatos da escolha da luz artificial (B3b).
+            o.candidatos_de_luz.clamp(1, CANDIDATOS_DE_LUZ_MAXIMOS) as f32,
         ];
         p
     }
@@ -1862,22 +1863,19 @@ impl CaminhoGpu {
     }
 
     /// A luz que a GPU escolhe por reservatório (ver `escolher_a_luz` no WGSL) para cada consulta
-    /// `((pixel, amostra, rebatimento), ponto)`: `(índice da luz, peso, soma dos pesos)`, ou `None` se
-    /// nenhuma luz tem peso. Só para os testes: compara a **escolha** (um inteiro) com a de
-    /// `caminho::escolher_luz`, com as mesmas dimensões do sorteio.
+    /// `((pixel, amostra, rebatimento, candidato), ponto, normal)`: `(índice da luz, peso, soma dos
+    /// pesos)`, ou `None` se nenhuma luz tem peso. Só para os testes: compara a **escolha** (um
+    /// inteiro) com a de `caminho::escolher_luzes_do_ponto`, com as mesmas dimensões do sorteio.
     #[allow(clippy::type_complexity)]
     pub fn executar_escolhas_de_luz(
         &self,
         fontes: &FontesNaGpu,
-        consultas: &[([u32; 3], [f32; 3])],
+        consultas: &[([u32; 4], [f32; 3], [f32; 3])],
     ) -> Result<Vec<Option<(u32, f32, f32)>>, String> {
-        let inteiros: Vec<[u32; 4]> = consultas
-            .iter()
-            .map(|(q, _)| [q[0], q[1], q[2], 0])
-            .collect();
+        let inteiros: Vec<[u32; 4]> = consultas.iter().map(|(q, _, _)| *q).collect();
         let pontos: Vec<[f32; 4]> = consultas
             .iter()
-            .map(|(_, p)| [p[0], p[1], p[2], 0.0])
+            .flat_map(|(_, p, n)| [[p[0], p[1], p[2], 0.0], [n[0], n[1], n[2], 0.0]])
             .collect();
         let pipeline = self.pipeline_de_teste("escolha_de_luz_teste")?;
         let ent_u = self.buffer_de_entrada(&inteiros);

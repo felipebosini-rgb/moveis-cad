@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use modelo::{Id, Transformacao};
 use vista3d::exemplos::{
     APARENCIA_BRANCA, apartamento_com, camera_da_cozinha, camera_do_cornell, cornell_com,
-    cornell_de_teste, cozinha_de_teste, luzes_da_cozinha, opcoes_da_cozinha, opcoes_do_cornell,
+    cornell_de_teste, cozinha_de_teste, luzes_da_cozinha, opcoes_da_cozinha, opcoes_da_cozinha_noite, opcoes_do_cornell,
 };
 use vista3d::realista::indireta::acumulador::{Acumulador, acumular, gravar_png};
 use vista3d::realista::indireta::{
@@ -2453,4 +2453,274 @@ fn o_raio_primario_da_camera_atravessa_o_vidro_sem_multiplicar() {
         (media / esperado - 1.0).abs() < 0.02,
         "{media} contra {esperado}"
     );
+}
+
+// ---------------------------------------------------------------------------------------------
+// B3b, item 5: o reservatório de luzes com visibilidade
+// ---------------------------------------------------------------------------------------------
+
+/// O piso (z de -50 a 0) e uma parede alta em x de 400 a 500, no caminho entre a origem e a luz forte
+/// que fica do outro lado (x > 500).
+fn piso_com_parede() -> CenaVista {
+    let mut cena = CenaVista::vazia();
+    let id = cena.adicionar_aparencia(Aparencia::opaca("branco", [220; 3], 0.9, 0.0));
+    for (mn, mx) in [
+        ([-1.0e5, -1.0e5, -50.0], [1.0e5, 1.0e5, 0.0]),
+        ([400.0, -4000.0, 0.0], [500.0, 4000.0, 4000.0]),
+    ] {
+        let malha = MalhaMundo::caixa_orientada(
+            &Transformacao::translacao(mn[0], mn[1], mn[2]),
+            mx[0] - mn[0],
+            mx[1] - mn[1],
+            mx[2] - mn[2],
+            [255; 4],
+        )
+        .com_aparencia(id);
+        cena.adicionar(
+            ReferenciaObjeto::Decoracao { malha: Id::novo() },
+            "c".into(),
+            malha,
+        );
+    }
+    cena
+}
+
+/// As fontes só com as luzes dadas (sem sol nem céu).
+fn so_as_luzes(luzes: Vec<Luz>, origem: [f64; 3]) -> FontesDeLuz {
+    let o = OpcoesRealista {
+        luzes,
+        ..OpcoesRealista::default()
+    };
+    let mut f = FontesDeLuz::de_opcoes(&o, origem, 64);
+    f.ceu = TabelaDoCeu::uniforme([0.0; 3]);
+    f.sol = None;
+    f
+}
+
+/// Média e variância (do canal verde) da luz **direta** de `n` amostras num ponto de piso, com
+/// `candidatos` candidatos de luz.
+fn direta_do_piso(
+    bvh: &BvhPlana,
+    fontes: &FontesDeLuz,
+    candidatos: u32,
+    normal: [f32; 3],
+    ponto: [f64; 3],
+    n: u32,
+) -> (f64, f64) {
+    let ctx = contexto_do_chao(
+        bvh,
+        fontes,
+        OpcoesCaminho {
+            rebatimentos: 1,
+            com_direta: true,
+            so_difuso: true,
+            candidatos_de_luz: candidatos,
+            ..OpcoesCaminho::default()
+        },
+    );
+    let (mut soma, mut soma2) = (0.0f64, 0.0f64);
+    for i in 0..n {
+        let a = ctx.amostra_do_ponto(ponto, normal, normal, [0.8; 3], 0.9, 0.0, i);
+        let v = f64::from(a.direta[1]);
+        soma += v;
+        soma2 += v * v;
+    }
+    let m = soma / f64::from(n);
+    (m, (soma2 / f64::from(n) - m * m).max(0.0))
+}
+
+/// A luz direta exata num ponto: a soma da de cada luz sozinha (com uma luz só a escolha é
+/// determinística e a sombra de uma luz pontual também).
+fn direta_exata(bvh: &BvhPlana, luzes: &[Luz], normal: [f32; 3], ponto: [f64; 3]) -> f64 {
+    luzes
+        .iter()
+        .map(|l| {
+            let f = so_as_luzes(vec![l.clone()], bvh.origem);
+            direta_do_piso(bvh, &f, 1, normal, ponto, 1).0
+        })
+        .sum()
+}
+
+/// A cena do item 5: uma luz forte escondida atrás da parede e duas fracas à vista.
+fn luzes_com_uma_escondida() -> Vec<Luz> {
+    vec![
+        Luz::pontual([1200.0, 0.0, 800.0], 600_000.0, 3000.0),
+        Luz::pontual([-500.0, 200.0, 900.0], 8_000.0, 3000.0),
+        Luz::pontual([-300.0, -400.0, 700.0], 6_000.0, 3000.0),
+    ]
+}
+
+#[test]
+fn a_escolha_com_visibilidade_nao_e_viesada_e_tira_o_ruido_da_luz_escondida() {
+    // B3b item 5. Uma luz forte atrás da parede (a pesada da escolha, mas sem contribuição) e duas
+    // fracas à vista. A média de muitas amostras tem de ser a **exata** (a soma da direta de cada
+    // luz sozinha) com 1, 2 e 4 candidatos (não viés), e a variância cai com os candidatos: com um
+    // só, a escolha cai na escondida quase sempre e a imagem é quase só zero com picos; com quatro
+    // candidatos e a visibilidade no peso, quase sempre sobra um visível.
+    let bvh = montar(&piso_com_parede(), None, &opcoes_bvh()).expect("monta");
+    let luzes = luzes_com_uma_escondida();
+    let fontes = so_as_luzes(luzes.clone(), bvh.origem);
+    let n_normal = [0.0f32, 0.0, 1.0];
+    let ponto = [0.0, 0.0, 0.0];
+    let exata = direta_exata(&bvh, &luzes, n_normal, ponto);
+    assert!(exata > 1.0, "a direta exata é {exata}");
+    let n = 6000;
+    let mut variancias = Vec::new();
+    for candidatos in [1, 2, 4] {
+        let (media, var) = direta_do_piso(&bvh, &fontes, candidatos, n_normal, ponto, n);
+        let erro_padrao = (var / f64::from(n)).sqrt();
+        eprintln!(
+            "candidatos {candidatos}: média {media:.3} (exata {exata:.3}), desvio por amostra {:.3} ({:.2} da média)",
+            var.sqrt(),
+            var.sqrt() / exata
+        );
+        assert!(
+            (media - exata).abs() < 4.0 * erro_padrao + 1e-3 * exata,
+            "{candidatos} candidatos: média {media} contra a exata {exata} (erro padrão {erro_padrao})"
+        );
+        variancias.push(var);
+    }
+    assert!(
+        variancias[2] < 0.5 * variancias[0],
+        "a variância com 4 candidatos ({}) não é bem menor que com 1 ({})",
+        variancias[2],
+        variancias[0]
+    );
+    assert!(variancias[1] < variancias[0], "{variancias:?}");
+}
+
+#[test]
+fn a_luz_atras_do_plano_do_receptor_tem_peso_zero_e_nao_gasta_a_escolha() {
+    // B3b item 5, o mínimo obrigatório: o peso leva o cosseno do receptor. Parede (normal +x) com
+    // uma luz forte **atrás** dela e uma fraca à frente: a escolha tem de ser sempre a da frente
+    // (variância exatamente 0 da luz direta, que é a da fraca só), e o peso da de trás é 0. Sem o
+    // termo geométrico a escolha caía na de trás em ~99 % das amostras (contribuição zero).
+    use vista3d::realista::indireta::caminho::peso_da_luz;
+    let bvh = montar(&piso_com_parede(), None, &opcoes_bvh()).expect("monta");
+    // O receptor é um ponto de x = 0 a z = 600, de normal +x: uma luz forte atrás dele (x < 0) e uma
+    // fraca à frente e à vista (antes da parede, que fica em x de 400 a 500).
+    let luzes = vec![
+        Luz::pontual([-1000.0, 0.0, 600.0], 900_000.0, 3000.0),
+        Luz::pontual([300.0, 100.0, 700.0], 9_000.0, 3000.0),
+    ];
+    let fontes = so_as_luzes(luzes.clone(), bvh.origem);
+    let normal = [1.0f32, 0.0, 0.0];
+    let ponto = [0.0, 0.0, 600.0];
+    let tabela = &fontes.luzes;
+    let p = bvh.para_a_bvh(ponto);
+    assert_eq!(
+        peso_da_luz(&tabela[0], p, normal),
+        0.0,
+        "a luz atrás do plano pesa 0"
+    );
+    assert!(peso_da_luz(&tabela[1], p, normal) > 0.0);
+    // O mesmo ponto virado ao contrário (normal -x): agora a de trás é a que pesa.
+    assert!(peso_da_luz(&tabela[0], p, [-1.0, 0.0, 0.0]) > 0.0);
+    assert_eq!(peso_da_luz(&tabela[1], p, [-1.0, 0.0, 0.0]), 0.0);
+    // O que valia antes: o peso sem o cosseno do receptor, isto é, o de agora com a normal apontada
+    // para a própria luz (cosseno 1). Com ele a luz de trás era a escolhida em mais de 90 % das
+    // amostras, todas de contribuição zero: o que o termo geométrico tira.
+    let sem_cosseno = |k: usize| {
+        let para = |l: &[[f32; 4]; 4]| normalizar3([l[0][0] - p[0], l[0][1] - p[1], l[0][2] - p[2]]);
+        peso_da_luz(&tabela[k], p, para(&tabela[k]))
+    };
+    let antes_de_tras = sem_cosseno(0) / (sem_cosseno(0) + sem_cosseno(1));
+    eprintln!("chance da luz de trás antes: {antes_de_tras:.3}; agora 0");
+    assert!(antes_de_tras > 0.9, "{antes_de_tras}");
+    // O peso cresce com o cosseno do receptor: inclinar a normal para longe da luz o reduz.
+    let reto = peso_da_luz(&tabela[1], p, normalizar3([1.0, 0.0, 0.0]));
+    let obliquo = peso_da_luz(&tabela[1], p, normalizar3([0.2, 0.0, 1.0]));
+    assert!(obliquo < reto, "{obliquo} contra {reto}");
+    // Na amostragem de verdade: com um candidato, só a da frente é escolhida.
+    let (media, var) = direta_do_piso(&bvh, &fontes, 1, normal, ponto, 200);
+    let exata = direta_exata(&bvh, &luzes, normal, ponto);
+    assert!(exata > 0.5, "a direta exata é {exata}");
+    assert!((media - exata).abs() < 1e-3 * exata, "{media} contra {exata}");
+    assert!(var < 1e-9 * exata * exata, "variância {var}: a escolha oscilou");
+}
+
+fn normalizar3(v: [f32; 3]) -> [f32; 3] {
+    let c = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
+    [v[0] / c, v[1] / c, v[2] / c]
+}
+
+/// MEDIDA (não é teste de regressão): o ruído da luz direta e o custo por amostra do reservatório com
+/// 1, 2 e 4 candidatos, na cena da luz escondida e na cozinha de noite. Rode com
+/// `cargo test -p vista3d --release --test indireta -- --ignored --nocapture medir_o_reservatorio`.
+#[test]
+#[ignore = "medida; ver a especificação (B3b)"]
+fn medir_o_reservatorio_de_luzes_com_visibilidade() {
+    use std::time::Instant;
+    // 1. A luz escondida atrás da parede, num ponto do piso.
+    let bvh = montar(&piso_com_parede(), None, &opcoes_bvh()).expect("monta");
+    let fontes = so_as_luzes(luzes_com_uma_escondida(), bvh.origem);
+    println!("-- luz escondida atrás da parede (ponto do piso, 200 000 amostras) --");
+    let (mut base_cv2, mut base_us) = (0.0, 0.0);
+    for candidatos in [1, 2, 4] {
+        let t = Instant::now();
+        let (m, v) = direta_do_piso(&bvh, &fontes, candidatos, [0.0, 0.0, 1.0], [0.0; 3], 200_000);
+        let us = t.elapsed().as_secs_f64() * 1e6 / 200_000.0;
+        let cv2 = v / (m * m);
+        if candidatos == 1 {
+            base_cv2 = cv2;
+            base_us = us;
+        }
+        println!(
+            "candidatos {candidatos}: média {m:.2}, CV {:.3}, variância relativa {:.2} do de 1 candidato, {us:.2} us/amostra, eficiência (1/(variância·tempo)) {:.2} do de 1",
+            cv2.sqrt(),
+            cv2 / base_cv2,
+            (base_cv2 * base_us) / (cv2 * us)
+        );
+    }
+    // 2. A cozinha de noite: o ruído da luz direta por pixel (16 x 12 pixels, 64 amostras cada).
+    let cena = cozinha_de_teste();
+    let bvh = montar(&cena, None, &opcoes_bvh()).expect("monta");
+    let o = opcoes_da_cozinha_noite(QualidadeRealista::navegacao());
+    let mut fontes = FontesDeLuz::de_opcoes(&o, bvh.origem, 64);
+    fontes.sol = None;
+    println!("-- cozinha de noite (16 x 12 pixels x 64 amostras) --");
+    let camera = camera_da_cozinha();
+    let mut base = (0.0, 0.0);
+    for candidatos in [1, 2, 4] {
+        let ctx = ContextoDoCaminho::novo(
+            &bvh,
+            &fontes,
+            &camera,
+            16,
+            12,
+            OpcoesCaminho {
+                com_direta: true,
+                rebatimentos: 1,
+                candidatos_de_luz: candidatos,
+                ..OpcoesCaminho::default()
+            },
+        )
+        .expect("câmera");
+        let t = Instant::now();
+        let (mut soma_cv2, mut n_pix) = (0.0f64, 0u32);
+        for y in 0..12 {
+            for x in 0..16 {
+                let v: Vec<f64> = (0..64)
+                    .map(|i| f64::from(ctx.amostra(x, y, i).direta[1]))
+                    .collect();
+                let m = v.iter().sum::<f64>() / 64.0;
+                if m > 1e-3 {
+                    let var = v.iter().map(|a| (a - m) * (a - m)).sum::<f64>() / 64.0;
+                    soma_cv2 += var / (m * m);
+                    n_pix += 1;
+                }
+            }
+        }
+        let us = t.elapsed().as_secs_f64() * 1e6 / (16.0 * 12.0 * 64.0);
+        let cv2 = soma_cv2 / f64::from(n_pix.max(1));
+        if candidatos == 1 {
+            base = (cv2, us);
+        }
+        println!(
+            "candidatos {candidatos}: CV² médio {cv2:.3} ({:.2} do de 1), {us:.1} us/amostra ({:.2} do de 1), eficiência {:.2} do de 1 ({n_pix} pixels com luz)",
+            cv2 / base.0,
+            us / base.1,
+            (base.0 * base.1) / (cv2 * us)
+        );
+    }
 }

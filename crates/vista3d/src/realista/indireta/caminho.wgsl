@@ -32,6 +32,22 @@ const DIM_PIXEL_X: u32 = 9u;
 const DIM_PIXEL_Y: u32 = 10u;
 // A luz `k` usa a dimensão `DIM_LUZ_ESCOLHA + k` na escolha por reservatório (B3).
 const DIM_LUZ_ESCOLHA: u32 = 16u;
+// B3b (reservatório com visibilidade): o candidato `c` da escolha usa um bloco de 1024 dimensões
+// adiante (`dim_da_escolha`) e, a partir do 1, a dimensão 10 + c para o ponto na luz.
+const LUZES_MAXIMAS_DA_ESCOLHA: u32 = 1024u;
+const DIM_LUZ_U_DOS_CANDIDATOS: u32 = 11u;
+const CANDIDATOS_DE_LUZ_MAXIMOS: u32 = 4u;
+
+fn dim_da_escolha(c: u32, k: u32) -> u32 {
+    return DIM_LUZ_ESCOLHA + c * LUZES_MAXIMAS_DA_ESCOLHA + k;
+}
+
+fn dim_do_ponto_da_luz(c: u32) -> u32 {
+    if (c == 0u) {
+        return DIM_LUZ_U;
+    }
+    return DIM_LUZ_U_DOS_CANDIDATOS + c - 1u;
+}
 
 // Constantes de pipeline (o Rust as passa ao criar o pipeline; ver `gpu.rs`). O grupo de trabalho é
 // `LADO_X x LADO_Y` (medido no B3: 8 x 8, 8 x 4 e 16 x 8). `DOIS_BINDINGS` falso tira o desvio de
@@ -485,8 +501,9 @@ fn rampa_do_cone(c: f32, corte: f32, interno: f32) -> f32 {
     return t * t * (3.0 - 2.0 * t);
 }
 
-// `peso_da_luz`.
-fn peso_da_luz(k: u32, p: vec3<f32>) -> f32 {
+// `peso_da_luz`: a iluminância sem sombra vezes o cosseno do receptor (normal `n`); luz atrás do plano
+// do receptor pesa 0.
+fn peso_da_luz(k: u32, p: vec3<f32>, n: vec3<f32>) -> f32 {
     let t0 = luz_t(k, 0u);
     let t1 = luz_t(k, 1u);
     let t2 = luz_t(k, 2u);
@@ -502,10 +519,23 @@ fn peso_da_luz(k: u32, p: vec3<f32>) -> f32 {
         let perto = w + u * s;
         let d = max(comprimento(perto), B_MINIMO_FITA);
         let janela = janela_de_alcance(d, t1.w + 0.5 * comp);
-        return intensidade * (comp / 1000.0) * janela / (d * d * 1e-6);
+        // O maior cosseno do receptor entre as pontas e o meio do segmento.
+        var cos_r = 0.0;
+        for (var i = 0u; i < 3u; i = i + 1u) {
+            let q = (pos + u * (0.5 * f32(i) * comp)) - p;
+            cos_r = max(cos_r, dot(n, q) / max(comprimento(q), 1e-3));
+        }
+        if (cos_r <= 0.0) {
+            return 0.0;
+        }
+        return cos_r * intensidade * (comp / 1000.0) * janela / (d * d * 1e-6);
     }
     let para_luz = pos - p;
     let d = max(comprimento(para_luz), DISTANCIA_MINIMA_DA_LUZ_MM);
+    let cos_r = dot(n, para_luz) / max(comprimento(para_luz), 1e-3);
+    if (cos_r <= 0.0) {
+        return 0.0;
+    }
     var cone = 1.0;
     if (tipo == 1) {
         let c = dot(-(para_luz * (1.0 / d)), t2.xyz);
@@ -514,7 +544,7 @@ fn peso_da_luz(k: u32, p: vec3<f32>) -> f32 {
         }
         cone = rampa_do_cone(c, t2.w, t3.x);
     }
-    return intensidade * cone * janela_de_alcance(d, t1.w) / (d * d * 1e-6);
+    return cos_r * intensidade * cone * janela_de_alcance(d, t1.w) / (d * d * 1e-6);
 }
 
 struct AmostraDeLuz {
@@ -755,55 +785,57 @@ struct Sombra {
     contribuicao: vec3<f32>,
 };
 
-// A luz escolhida (`SEM_ACERTO` se nenhuma tem peso), o peso dela e a soma dos pesos.
+// As luzes escolhidas, uma por candidato (`SEM_ACERTO` se nenhuma tem peso), o peso de cada uma e a
+// soma dos pesos.
 struct Escolha {
-    indice: u32,
-    peso: f32,
+    indices: array<u32, 4>,
+    pesos: array<f32, 4>,
     soma: f32,
 };
 
-// A escolha por reservatório de `luz_artificial` (uma passada, um `peso_da_luz` por luz; B3). A luz
-// `k` com peso `pk > 0` toma o lugar da escolhida quando `u_k · (soma até k) < pk`, isto é, com
-// probabilidade `pk / soma até k`: a chance final de cada luz é `peso / soma`, a da escolha em duas
-// passadas (a CPU, `caminho::escolher_luz`, faz o mesmo, com o mesmo `u_k`, a dimensão
-// `DIM_LUZ_ESCOLHA + k`). À parte de `luz_artificial` para os testes compararem a escolha (um
-// inteiro) com a da CPU, com as mesmas dimensões do sorteio.
-fn escolher_a_luz(p: vec3<f32>, pixel: u32, amostra: u32, j: u32) -> Escolha {
+// A escolha por reservatório de `luz_artificial` (uma passada, um `peso_da_luz` por luz; B3), para
+// `candidatos` candidatos (B3b). A luz `k` com peso `pk > 0` toma o lugar da escolhida do candidato
+// `c` quando `u · (soma até k) < pk`, isto é, com probabilidade `pk / soma até k`: a chance final de
+// cada luz é `peso / soma` (a CPU, `caminho::escolher_luzes_do_ponto`, faz o mesmo, com o mesmo `u`,
+// a dimensão `dim_da_escolha(c, k)`). À parte de `luz_artificial` para os testes compararem a
+// escolha (um inteiro) com a da CPU, com as mesmas dimensões do sorteio.
+fn escolher_a_luz(p: vec3<f32>, n: vec3<f32>, pixel: u32, amostra: u32, j: u32, candidatos: u32) -> Escolha {
     var e: Escolha;
-    e.indice = SEM_ACERTO;
-    e.peso = 0.0;
+    for (var c = 0u; c < CANDIDATOS_DE_LUZ_MAXIMOS; c = c + 1u) {
+        e.indices[c] = SEM_ACERTO;
+        e.pesos[c] = 0.0;
+    }
     e.soma = 0.0;
     let n_luzes = P.dims.w;
     for (var k = 0u; k < n_luzes; k = k + 1u) {
-        let pk = peso_da_luz(k, p);
+        let pk = peso_da_luz(k, p, n);
         if (pk > 0.0) {
             e.soma = e.soma + pk;
-            if (aleatorio(pixel, amostra, j, DIM_LUZ_ESCOLHA + k) * e.soma < pk) {
-                e.indice = k;
-                e.peso = pk;
+            for (var c = 0u; c < candidatos; c = c + 1u) {
+                if (aleatorio(pixel, amostra, j, dim_da_escolha(c, k)) * e.soma < pk) {
+                    e.indices[c] = k;
+                    e.pesos[c] = pk;
+                }
             }
         }
     }
     return e;
 }
 
-// `luz_artificial`, até antes do raio de sombra: escolhe a luz (`escolher_a_luz`), sorteia o ponto
-// nela e calcula a contribuição sem sombra.
-fn luz_artificial(s: Sup, wo: vec3<f32>, lb: Lobos, pixel: u32, amostra: u32, j: u32) -> Sombra {
+// O candidato `c` de `luz_artificial`, a luz `luz` de peso `peso` (soma `soma`), até antes do raio de
+// sombra: sorteia o ponto nela e calcula a contribuição **sem** sombra (já dividida pela chance de a
+// luz ter sido escolhida).
+fn candidato_de_luz(
+    s: Sup, wo: vec3<f32>, lb: Lobos, luz: u32, peso: f32, soma: f32,
+    c: u32, pixel: u32, amostra: u32, j: u32,
+) -> Sombra {
     var r: Sombra;
     r.ok = false;
     r.l = vec3<f32>(0.0);
     r.t_max = 0.0;
     r.contribuicao = vec3<f32>(0.0);
-    let escolha = escolher_a_luz(s.p, pixel, amostra, j);
-    let escolhida = escolha.indice;
-    let peso = escolha.peso;
-    let soma = escolha.soma;
-    if (escolhida == SEM_ACERTO) {
-        return r;
-    }
     let p_escolha = peso / soma;
-    let am = amostrar_luz(escolhida, s.p, aleatorio(pixel, amostra, j, DIM_LUZ_U));
+    let am = amostrar_luz(luz, s.p, aleatorio(pixel, amostra, j, dim_do_ponto_da_luz(c)));
     if (!am.ok) {
         return r;
     }
@@ -856,6 +888,8 @@ const E_SOL_VOLTOU: u32 = 3u;
 const E_LUZ: u32 = 4u;
 const E_LUZ_VOLTOU: u32 = 5u;
 const E_FIM: u32 = 6u;
+// B3b: o próximo candidato da luz artificial (ver `luz_artificial` da CPU).
+const E_LUZ_CAND: u32 = 7u;
 
 // `caminho` (sem a luz direta do ponto visível: a fase A a calcula). `vies0` é o viés do primeiro
 // raio (o do ponto do G-buffer é maior).
@@ -869,7 +903,8 @@ const E_FIM: u32 = 6u;
 //   E_ESCOLHER  sorteia a direção do rebatimento `k`, a roleta e lança o raio mais perto
 //   E_ACHOU     voltou: céu (acaba) ou uma superfície nova, que vira a atual (`s`); prepara a luz
 //   E_SOL       raio de sombra do sol (qualquer acerto); a contribuição fica em `pendente`
-//   E_LUZ       raio de sombra da luz escolhida
+//   E_LUZ       sorteia os candidatos de luz artificial (B3b)
+//   E_LUZ_CAND  raio de sombra do próximo candidato; sem mais candidatos, escolhe um visível
 //   E_*_VOLTOU  sem acerto, a contribuição pendente entra na luz direta da superfície
 //   E_FIM       soma `peso · (emissão + luz direta)` e passa ao rebatimento seguinte
 //
@@ -897,6 +932,15 @@ fn caminho(s0: Sup, wo0: vec3<f32>, pixel: u32, amostra: u32, vies0: f32) -> Can
     // direto ao ponto de travessia com o mesmo raio, recomeçado depois da vidraça.
     var cruzamentos = 0u;
     var retomar = false;
+    // Os candidatos da luz artificial (B3b): a luz de cada um, a contribuição sem sombra, a
+    // transmissão do raio de sombra, quantos são e qual é o próximo.
+    var c_luz = array<u32, 4>(SEM_ACERTO, SEM_ACERTO, SEM_ACERTO, SEM_ACERTO);
+    var c_val = array<vec3<f32>, 4>(vec3<f32>(0.0), vec3<f32>(0.0), vec3<f32>(0.0), vec3<f32>(0.0));
+    var c_tr = array<vec3<f32>, 4>(vec3<f32>(0.0), vec3<f32>(0.0), vec3<f32>(0.0), vec3<f32>(0.0));
+    var c_pesos = array<f32, 4>(0.0, 0.0, 0.0, 0.0);
+    var c_soma = 0.0;
+    var n_cand = 1u;
+    var cand = 0u;
     loop {
         var lancar = false;
         if (retomar) {
@@ -959,16 +1003,105 @@ fn caminho(s0: Sup, wo0: vec3<f32>, pixel: u32, amostra: u32, vies0: f32) -> Can
         if (etapa == E_LUZ) {
             etapa = E_FIM;
             if (P.dims.w > 0u) {
-                let sombra = luz_artificial(s, wo, lb, pixel, amostra, k);
-                if (sombra.ok) {
-                    pendente = sombra.contribuicao;
-                    o = s.p + s.n * P.desloc.w;
-                    d = sombra.l;
-                    t_max = sombra.t_max;
-                    qualquer = true;
-                    lancar = true;
-                    etapa = E_LUZ_VOLTOU;
+                n_cand = clamp(u32(P.limites.w), 1u, CANDIDATOS_DE_LUZ_MAXIMOS);
+                let e = escolher_a_luz(s.p, s.n, pixel, amostra, k, n_cand);
+                if (n_cand == 1u) {
+                    // Um candidato só (o padrão): o caminho curto, sem os vetores de candidatos (o
+                    // fator `(Σ τ / M) / τ_y` vale 1): um raio de sombra, a transmissão dele
+                    // multiplica a contribuição.
+                    if (e.indices[0] != SEM_ACERTO) {
+                        let sombra = candidato_de_luz(s, wo, lb, e.indices[0], e.pesos[0], e.soma, 0u, pixel, amostra, k);
+                        if (sombra.ok) {
+                            pendente = sombra.contribuicao;
+                            o = s.p + s.n * P.desloc.w;
+                            d = sombra.l;
+                            t_max = sombra.t_max;
+                            qualquer = true;
+                            lancar = true;
+                            etapa = E_LUZ_VOLTOU;
+                        }
+                    }
+                } else {
+                    c_luz = e.indices;
+                    c_pesos = e.pesos;
+                    c_soma = e.soma;
+                    for (var c = 0u; c < CANDIDATOS_DE_LUZ_MAXIMOS; c = c + 1u) {
+                        c_val[c] = vec3<f32>(0.0);
+                        c_tr[c] = vec3<f32>(0.0);
+                    }
+                    cand = 0u;
+                    etapa = E_LUZ_CAND;
                 }
+            }
+        }
+        if (etapa == E_LUZ_CAND) {
+            // O próximo candidato com raio de sombra a lançar (os sem luz, sem contribuição ou
+            // repetidos de uma luz pontual não lançam nada).
+            var lanca_candidato = false;
+            loop {
+                if (cand >= n_cand) {
+                    break;
+                }
+                let luz = c_luz[cand];
+                if (luz == SEM_ACERTO) {
+                    cand = cand + 1u;
+                    continue;
+                }
+                var repetido = false;
+                if (i32(luz_t(luz, 0u).w + 0.5) != 2) {
+                    for (var a = 0u; a < cand; a = a + 1u) {
+                        if (!repetido && c_luz[a] == luz) {
+                            c_val[cand] = c_val[a];
+                            c_tr[cand] = c_tr[a];
+                            repetido = true;
+                        }
+                    }
+                }
+                if (repetido) {
+                    cand = cand + 1u;
+                    continue;
+                }
+                let sombra = candidato_de_luz(s, wo, lb, luz, c_pesos[cand], c_soma, cand, pixel, amostra, k);
+                if (!sombra.ok) {
+                    cand = cand + 1u;
+                    continue;
+                }
+                c_val[cand] = sombra.contribuicao;
+                o = s.p + s.n * P.desloc.w;
+                d = sombra.l;
+                t_max = sombra.t_max;
+                qualquer = true;
+                lancar = true;
+                lanca_candidato = true;
+                etapa = E_LUZ_VOLTOU;
+                break;
+            }
+            if (!lanca_candidato) {
+                // Sem mais raios: um dos visíveis, com probabilidade proporcional à luminância da
+                // transmissão `τ`, e a contribuição dele vezes `(Σ τ / M) / τ_y` (ver `luz_artificial`).
+                var soma_tau = 0.0;
+                for (var c = 0u; c < n_cand; c = c + 1u) {
+                    soma_tau = soma_tau + luminancia(c_tr[c]);
+                }
+                if (soma_tau > 0.0) {
+                    let alvo = aleatorio(pixel, amostra, k, DIM_LUZ) * soma_tau;
+                    var y = 0u;
+                    var acumulado = 0.0;
+                    var parou = false;
+                    for (var c = 0u; c < n_cand; c = c + 1u) {
+                        let tau = luminancia(c_tr[c]);
+                        if (tau > 0.0 && !parou) {
+                            y = c;
+                            acumulado = acumulado + tau;
+                            if (alvo < acumulado) {
+                                parou = true;
+                            }
+                        }
+                    }
+                    let tau_y = luminancia(c_tr[y]);
+                    direta = direta + c_val[y] * c_tr[y] * ((soma_tau / f32(n_cand)) / tau_y);
+                }
+                etapa = E_FIM;
             }
         }
         }
@@ -1020,10 +1153,20 @@ fn caminho(s0: Sup, wo0: vec3<f32>, pixel: u32, amostra: u32, vies0: f32) -> Can
             }
             etapa = E_LUZ;
         } else {
-            if (!acertou) {
-                direta = direta + pendente * a.trans;
+            if (n_cand == 1u) {
+                // Um candidato só: a contribuição pendente vezes a transmissão que sobrou.
+                if (!acertou) {
+                    direta = direta + pendente * a.trans;
+                }
+                etapa = E_FIM;
+            } else {
+                // O raio de sombra do candidato voltou: a transmissão que sobrou (0 se algo opaco).
+                if (!acertou) {
+                    c_tr[cand] = a.trans;
+                }
+                cand = cand + 1u;
+                etapa = E_LUZ_CAND;
             }
-            etapa = E_FIM;
         }
     }
     var invalida = false;
@@ -1231,8 +1374,10 @@ fn escolha_de_luz_teste(@builtin(global_invocation_id) gid: vec3<u32>) {
         return;
     }
     let q = t_in_u[i];
-    let e = escolher_a_luz(t_in_f[i].xyz, q.x, q.y, q.z);
-    t_saida[i] = vec4<u32>(e.indice, bitcast<u32>(e.peso), bitcast<u32>(e.soma), 0u);
+    // `q.w` é o candidato consultado (a escolha é feita para os 4).
+    let e = escolher_a_luz(t_in_f[2u * i].xyz, t_in_f[2u * i + 1u].xyz, q.x, q.y, q.z, CANDIDATOS_DE_LUZ_MAXIMOS);
+    let c = min(q.w, CANDIDATOS_DE_LUZ_MAXIMOS - 1u);
+    t_saida[i] = vec4<u32>(e.indices[c], bitcast<u32>(e.pesos[c]), bitcast<u32>(e.soma), 0u);
 }
 
 // A travessia de cada raio de entrada: (o, t_max), (d, qualquer) -> (t, triângulo, u, v) em bits.

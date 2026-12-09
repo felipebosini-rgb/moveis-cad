@@ -928,14 +928,24 @@ fn estatistica(cen: &Cenario) {
 
 /// A imagem da GPU contra a da CPU para uma BVH, fontes e câmera dadas (ver `estatistica`).
 fn estatistica_com(nome: &str, bvh: &BvhPlana, fontes: &FontesDeLuz, camera: &CameraVista) {
+    estatistica_com_opcoes(nome, bvh, fontes, camera, OpcoesCaminho::default());
+}
+
+/// Como [`estatistica_com`], com as opções do caminho dadas (as mesmas na CPU e na GPU).
+fn estatistica_com_opcoes(
+    nome: &str,
+    bvh: &BvhPlana,
+    fontes: &FontesDeLuz,
+    camera: &CameraVista,
+    opcoes: OpcoesCaminho,
+) {
     let (_g, aberto, caminho) = precisa_de_compute!();
-    let ctx = ContextoDoCaminho::novo(bvh, fontes, camera, L, A, OpcoesCaminho::default())
-        .expect("câmera");
+    let ctx = ContextoDoCaminho::novo(bvh, fontes, camera, L, A, opcoes).expect("câmera");
     const N: u32 = 96;
     let cpu_a = cpu_amostras(&ctx, N);
     // Uma segunda execução independente da CPU: as amostras N..2N (mesmos pixels, outros sorteios).
     let cpu_ab = cpu_amostras(&ctx, 2 * N);
-    let gpu = imagem_da_gpu(caminho, aberto, bvh, fontes, camera, N, None);
+    let gpu = imagem_da_gpu_com(caminho, aberto, (bvh, fontes, camera), N, None, opcoes);
     assert_eq!(gpu.invalidas, 0, "{nome}: amostras inválidas");
     // cpu_ab = (a + b) / 2  =>  b = 2 · ab - a ; ruído = a - b.
     let b_ind: Vec<[f32; 3]> = cpu_ab
@@ -2163,7 +2173,7 @@ fn o_wgsl_tem_um_unico_ponto_de_travessia_no_caminho_e_a_pilha_fica_na_memoria_d
         "um `peso_da_luz` por luz"
     );
     assert_eq!(
-        corpo("luz_artificial").matches("peso_da_luz(").count(),
+        corpo("candidato_de_luz").matches("peso_da_luz(").count(),
         0,
         "a luz artificial usa a escolha, não recalcula os pesos"
     );
@@ -2317,7 +2327,7 @@ fn seis_luzes() -> FontesDeLuz {
 #[test]
 fn a_escolha_da_luz_da_gpu_e_a_mesma_da_cpu_com_as_mesmas_dimensoes_do_sorteio() {
     use vista3d::realista::indireta::amostragem::Sorteio;
-    use vista3d::realista::indireta::caminho::escolher_luz_do_ponto;
+    use vista3d::realista::indireta::caminho::escolher_luzes_do_ponto;
     let (_g, aberto, caminho) = precisa_de_compute!();
     let fontes = seis_luzes();
     let na_gpu = FontesNaGpu::enviar(&aberto.dispositivo, &fontes).expect("fontes");
@@ -2332,20 +2342,29 @@ fn a_escolha_da_luz_da_gpu_e_a_mesma_da_cpu_com_as_mesmas_dimensoes_do_sorteio()
             centro[1] + lcg.entre(-700.0, 700.0) as f32,
             centro[2] - lcg.entre(300.0, 1500.0) as f32,
         ];
-        consultas.push(([i, i % 5, 1 + i % 3], p));
+        // A normal do receptor varia (B3b: o peso leva o cosseno do receptor, luz atrás pesa 0), e
+        // cada consulta pergunta por um dos quatro candidatos.
+        let n = [
+            [0.0, 0.0, 1.0],
+            [0.0, 0.0, -1.0],
+            [0.6, 0.0, 0.8],
+            [0.0, -0.8, -0.6],
+        ][i as usize % 4];
+        consultas.push(([i, i % 5, 1 + i % 3, (i / 4) % 4], p, n));
     }
     let gpu = caminho
         .executar_escolhas_de_luz(&na_gpu, &consultas)
         .expect("GPU");
     let (mut iguais, mut com_luz, mut escolhas) = (0usize, 0usize, [0usize; 6]);
     let mut ruins = Vec::new();
-    for (([pixel, amostra, j], p), g) in consultas.iter().zip(&gpu) {
+    for (([pixel, amostra, j, c], p, n), g) in consultas.iter().zip(&gpu) {
         // A escolha **real** da CPU (a que `luz_artificial` usa), não uma reescrita no teste.
         let sorteio = Sorteio {
             pixel: *pixel,
             amostra: *amostra,
         };
-        let cpu = escolher_luz_do_ponto(&fontes.luzes, *p, &sorteio, *j);
+        let (escolhidas, soma_cpu) = escolher_luzes_do_ponto(&fontes.luzes, *p, *n, &sorteio, *j, 4);
+        let cpu = escolhidas[*c as usize].map(|(k, peso)| (k, peso, soma_cpu));
         match (cpu, g) {
             (None, None) => iguais += 1,
             (Some((k, peso, soma)), Some((gk, gpeso, gsoma))) => {
@@ -2369,7 +2388,7 @@ fn a_escolha_da_luz_da_gpu_e_a_mesma_da_cpu_com_as_mesmas_dimensoes_do_sorteio()
             }
         }
     }
-    assert!(com_luz > 2000, "quase nenhum ponto com luz: {com_luz}");
+    assert!(com_luz > 1200, "quase nenhum ponto com luz: {com_luz}");
     // A escolha é inteira: só um peso a 1 ulp do limiar pode cair do outro lado (CPU e GPU somam em
     // f32 na mesma ordem, mas a GPU contrai em FMA). Menos de 0,5 % dos pontos.
     assert!(
@@ -2864,4 +2883,128 @@ fn a_luz_que_cruza_a_vidraca_ate_o_teto_confere_com_a_cpu_na_gpu() {
         &fontes,
         &camera_acima_da_vidraca(),
     );
+}
+
+// ---------------------------------------------------------------------------------------------
+// B3b, item 5: o reservatório de luzes com visibilidade, na GPU
+// ---------------------------------------------------------------------------------------------
+
+/// O piso e uma parede alta em x de 400 a 500: a luz forte do outro lado dela está escondida.
+fn piso_com_parede() -> CenaVista {
+    let mut cena = CenaVista::vazia();
+    let id = cena.adicionar_aparencia(vista3d::Aparencia::opaca("branco", [220; 3], 0.9, 0.0));
+    for (mn, mx) in [
+        ([-1.0e5, -1.0e5, -50.0], [1.0e5, 1.0e5, 0.0]),
+        ([400.0, -4000.0, 0.0], [500.0, 4000.0, 4000.0]),
+    ] {
+        let malha = vista3d::MalhaMundo::caixa_orientada(
+            &modelo::Transformacao::translacao(mn[0], mn[1], mn[2]),
+            mx[0] - mn[0],
+            mx[1] - mn[1],
+            mx[2] - mn[2],
+            [255; 4],
+        )
+        .com_aparencia(id);
+        cena.adicionar(
+            vista3d::ReferenciaObjeto::Decoracao {
+                malha: modelo::Id::novo(),
+            },
+            "c".into(),
+            malha,
+        );
+    }
+    cena
+}
+
+fn fontes_com_luz_escondida(origem: [f64; 3]) -> FontesDeLuz {
+    let o = vista3d::realista::OpcoesRealista {
+        luzes: vec![
+            vista3d::realista::Luz::pontual([1200.0, 0.0, 800.0], 600_000.0, 3000.0),
+            vista3d::realista::Luz::pontual([-500.0, 200.0, 900.0], 8_000.0, 3000.0),
+            vista3d::realista::Luz::pontual([-300.0, -400.0, 700.0], 6_000.0, 3000.0),
+        ],
+        ..vista3d::realista::OpcoesRealista::default()
+    };
+    let mut f = FontesDeLuz::de_opcoes(&o, origem, 64);
+    f.ceu = vista3d::realista::indireta::TabelaDoCeu::uniforme([0.0; 3]);
+    f.sol = None;
+    f
+}
+
+#[test]
+fn a_gpu_com_quatro_candidatos_de_luz_confere_com_a_cpu_na_cena_da_luz_escondida() {
+    // O reservatório com visibilidade da GPU (a máquina de candidatos do WGSL) dá a mesma imagem da
+    // CPU, com 1, 2 e 4 candidatos: a luz forte atrás da parede ilumina só o que ela vê.
+    let bvh = montar(&piso_com_parede(), None, &opcoes_bvh()).expect("monta");
+    let fontes = fontes_com_luz_escondida(bvh.origem);
+    let camera = CameraVista {
+        olho: [-900.0, 0.0, 1400.0],
+        alvo: [200.0, 0.0, 200.0],
+        cima: [0.0, 0.0, 1.0],
+        projecao: vista3d::Projecao::Perspectiva {
+            campo_de_visao: 60.0,
+        },
+        perto: 50.0,
+        longe: 20_000.0,
+    };
+    for candidatos in [1, 2, 4] {
+        estatistica_com_opcoes(
+            &format!("luz escondida, {candidatos} candidatos"),
+            &bvh,
+            &fontes,
+            &camera,
+            OpcoesCaminho {
+                candidatos_de_luz: candidatos,
+                ..OpcoesCaminho::default()
+            },
+        );
+    }
+}
+
+/// MEDIDA (não é teste de regressão): o tempo da GPU (lavapipe, CPU emulando a placa: **não vale
+/// para uma placa real**) com 1, 2 e 4 candidatos de luz. Rode com
+/// `AXIORDOS_EXIGIR_GPU=1 cargo test -p vista3d --release --test indireta_gpu -- --ignored --nocapture medir_o_custo`.
+#[test]
+#[ignore = "medida; ver a especificação (B3b)"]
+fn medir_o_custo_dos_candidatos_de_luz_na_gpu() {
+    let (_g, aberto, caminho) = precisa_de_compute!();
+    let bvh = montar(&piso_com_parede(), None, &opcoes_bvh()).expect("monta");
+    let fontes = fontes_com_luz_escondida(bvh.origem);
+    let camera = CameraVista {
+        olho: [-900.0, 0.0, 1400.0],
+        alvo: [200.0, 0.0, 200.0],
+        cima: [0.0, 0.0, 1.0],
+        projecao: vista3d::Projecao::Perspectiva {
+            campo_de_visao: 60.0,
+        },
+        perto: 50.0,
+        longe: 20_000.0,
+    };
+    let cen = cozinha_noite();
+    let bvh_c = montar(&cen.cena, None, &opcoes_bvh()).expect("monta");
+    let fontes_c = FontesDeLuz::de_opcoes(&cen.opcoes, bvh_c.origem, 512);
+    for (nome, b, f, c) in [
+        ("parede com luz escondida", &bvh, &fontes, &camera),
+        ("cozinha de noite", &bvh_c, &fontes_c, &cen.camera),
+    ] {
+        let mut base = 0.0;
+        for candidatos in [1, 2, 4] {
+            let o = OpcoesCaminho {
+                candidatos_de_luz: candidatos,
+                ..OpcoesCaminho::default()
+            };
+            // Aquecimento (compila o pipeline) e depois a medida.
+            let _ = imagem_da_gpu_com(caminho, aberto, (b, f, c), 2, None, o);
+            let t = std::time::Instant::now();
+            let _ = imagem_da_gpu_com(caminho, aberto, (b, f, c), 48, None, o);
+            let ms = t.elapsed().as_secs_f64() * 1e3 / 48.0;
+            if candidatos == 1 {
+                base = ms;
+            }
+            println!(
+                "{nome}, {candidatos} candidatos: {ms:.2} ms por amostra ({L}x{A} pixels), {:.2} do de 1",
+                ms / base
+            );
+        }
+    }
 }

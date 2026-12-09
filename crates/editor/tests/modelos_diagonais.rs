@@ -509,3 +509,55 @@ fn diagonal_sem_porta_continua_pentagono_com_uma_marca() {
         );
     }
 }
+
+/// I2: o canto diagonal pede t = A − profundidade de pelo menos 150 mm e a frente entre 30° e 60°.
+/// A 580 com B 340 (t 20) e A 561 (t 1) são recusados com erro de canto, e o projeto não muda. Com
+/// B 200 (frente a 24,4°) também. A 560,04 é recusado: ao décimo é 560, e t = 0 (M3). O balcão de
+/// A 1000 com B 400 (42,3°) vale.
+#[test]
+fn larguras_do_diagonal_pedem_t_de_150_e_frente_entre_30_e_60_graus() {
+    let recusados = [
+        (
+            [Some(mm(580.0)), Some(mm(340.0)), None],
+            "passa da profundidade",
+        ),
+        (
+            [Some(mm(561.0)), Some(mm(340.0)), None],
+            "passa da profundidade",
+        ),
+        (
+            [Some(mm(1000.0)), Some(mm(200.0)), None],
+            "a frente do canto diagonal ficaria a 24,4°",
+        ),
+        (
+            [Some(mm(560.04)), None, None],
+            "precisa passar da profundidade",
+        ),
+    ];
+    for (larguras, frase) in recusados {
+        let mut s = Sessao::nova();
+        let antes = s.projeto().moveis().len();
+        let e = match s.inserir_movel_com_medidas(
+            &pedido_com(PontoDePartida::BalcaoDiagonal, larguras),
+            &catalogo(),
+            [None; 2],
+        ) {
+            Err(e) => e,
+            Ok(_) => panic!("o pedido devia ser recusado: {larguras:?}"),
+        };
+        match &e {
+            ErroEdicao::Canto(texto) => assert!(
+                texto.contains(frase),
+                "{larguras:?}: a frase devia ter {frase:?}, saiu {texto:?}"
+            ),
+            outro => panic!("{larguras:?}: erro de canto esperado, saiu {outro:?}"),
+        }
+        assert_eq!(s.projeto().moveis().len(), antes, "{larguras:?}");
+    }
+
+    let (s, m, _) = inserido_com(
+        PontoDePartida::BalcaoDiagonal,
+        [Some(mm(1000.0)), Some(mm(400.0)), None],
+    );
+    assert!(portas_giradas(&s, m) > 0, "A 1000 com B 400 é diagonal");
+}

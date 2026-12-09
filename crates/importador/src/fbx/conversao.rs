@@ -14,6 +14,7 @@ struct Contagens {
     faces_sem_poligono: usize,
     triangulos_invalidos: usize,
     uvs_invalidos: usize,
+    uvs_descartados_por_textura: usize,
     malhas_com_esqueleto: usize,
     malhas_com_morph: usize,
     superficies: usize,
@@ -85,7 +86,19 @@ pub(super) fn ler(bytes: &[u8], opcoes: &Opcoes, memoria: usize) -> Result<Cena,
     contagens.curvas = cena.nurbs_curves.count + cena.line_curves.count;
     contagens.cameras = cena.cameras.count;
     contagens.luzes = cena.lights.count;
-    contagens.animacao = cena.anim_stacks.count > 0;
+    // Só há animação se há curvas: 3ds Max e Maya gravam uma pilha "Take 001" vazia em
+    // quase todo arquivo, sem nenhuma animação.
+    contagens.animacao = cena.anim_curves.count > 0;
+    // Materiais com textura girada, espelhada ou com escala diferente em U e V: o UV deles
+    // é descartado (não dá para deduzir o veio), e isso avisa.
+    contagens.uvs_descartados_por_textura = cena
+        .materials
+        .iter()
+        .filter(|m| {
+            let m: &ufbx::Material = m;
+            textura_de_cor(m).is_some_and(|t| !transformacao_preserva_u(t))
+        })
+        .count();
 
     let nos = nos_da_cena(cena, &mut biblioteca, limites.max_nos)?;
     let malhas = biblioteca.lista;
@@ -490,6 +503,40 @@ fn transformacao_preserva_u(textura: &ufbx::Texture) -> bool {
     sem_rotacao && su > 0.0 && sv > 0.0 && (su - sv).abs() < 1e-9
 }
 
+/// A opacidade do material (alfa, de 0 a 1). Se o arquivo traz a propriedade `Opacity`, ela
+/// vale. Senão, a transparência do FBX é `TransparencyFactor × média de TransparentColor`:
+/// a cor transparente é preta por padrão (o lambert do Maya, por exemplo, tem preto com
+/// fator 1 e é opaco), então sem a cor o material fica opaco.
+fn alfa_do_material(material: &ufbx::Material) -> f64 {
+    let opacidade = material
+        .element
+        .props
+        .props
+        .iter()
+        .find(|p| &*p.name == "Opacity")
+        .map(|p| p.value_vec4.x);
+    if let Some(opacidade) = opacidade.filter(|o| o.is_finite()) {
+        return opacidade.clamp(0.0, 1.0);
+    }
+    let fator = if material.fbx.transparency_factor.has_value {
+        material.fbx.transparency_factor.value_vec4.x
+    } else {
+        0.0
+    };
+    let cor = if material.fbx.transparency_color.has_value {
+        let c = material.fbx.transparency_color.value_vec4;
+        (c.x + c.y + c.z) / 3.0
+    } else {
+        0.0
+    };
+    let transparencia = fator * cor;
+    if transparencia.is_finite() {
+        (1.0 - transparencia).clamp(0.0, 1.0)
+    } else {
+        1.0
+    }
+}
+
 fn material_de(material: &ufbx::Material, mapa_texturas: &HashMap<u32, usize>) -> Material {
     let (mapa, fator) = mapa_de_cor(material);
     let mut cor = [1.0, 1.0, 1.0, 1.0];
@@ -502,10 +549,7 @@ fn material_de(material: &ufbx::Material, mapa_texturas: &HashMap<u32, usize>) -
         };
         cor = [v.x * k, v.y * k, v.z * k, 1.0];
     }
-    if material.fbx.transparency_factor.has_value {
-        let transparencia = material.fbx.transparency_factor.value_vec4.x;
-        cor[3] = (1.0 - transparencia).clamp(0.0, 1.0);
-    }
+    cor[3] = alfa_do_material(material);
     if !cor.iter().all(|c| c.is_finite()) {
         cor = [1.0, 1.0, 1.0, 1.0];
     }
@@ -542,13 +586,19 @@ fn textura_de(textura: &ufbx::Texture) -> Textura {
     }
 }
 
+/// O gerador do arquivo: a aplicação que o gravou (fornecedor, nome e versão, como o
+/// arquivo informa); sem ela, o campo `Creator` do cabeçalho.
 fn gerador_de(cena: &ufbx::Scene) -> Option<String> {
-    let criador = cena.metadata.creator.trim();
-    if !criador.is_empty() {
-        return Some(criador.to_string());
+    let app = &cena.metadata.original_application;
+    let partes: Vec<&str> = [app.vendor.trim(), app.name.trim(), app.version.trim()]
+        .into_iter()
+        .filter(|p| !p.is_empty())
+        .collect();
+    if !partes.is_empty() {
+        return Some(partes.join(" "));
     }
-    let aplicacao = cena.metadata.original_application.name.trim();
-    (!aplicacao.is_empty()).then(|| aplicacao.to_string())
+    let criador = cena.metadata.creator.trim();
+    (!criador.is_empty()).then(|| criador.to_string())
 }
 
 /// Avisos que a própria biblioteca deu ao ler (dados fora do padrão corrigidos ou
@@ -619,8 +669,13 @@ fn avisos_das_contagens(contagens: &Contagens, tem_triangulos: bool, avisos: &mu
     );
     frase(
         contagens.uvs_invalidos,
-        "Uma malha teve coordenadas de textura inválidas; os UVs dela foram ignorados.",
-        "{} malhas tiveram coordenadas de textura inválidas; os UVs delas foram ignorados.",
+        "Um triângulo ficou sem UV: as coordenadas de textura dele são inválidas (infinito ou indefinido).",
+        "{} triângulos ficaram sem UV: as coordenadas de textura deles são inválidas (infinito ou indefinido).",
+    );
+    frase(
+        contagens.uvs_descartados_por_textura,
+        "Um material tem textura com rotação ou escala diferente entre U e V: os UVs dele foram ignorados (o veio não é deduzido).",
+        "{} materiais têm textura com rotação ou escala diferente entre U e V: os UVs deles foram ignorados (o veio não é deduzido).",
     );
     frase(
         contagens.malhas_com_esqueleto,
@@ -665,21 +720,28 @@ fn avisos_das_contagens(contagens: &Contagens, tem_triangulos: bool, avisos: &mu
 
 /// O erro da biblioteca, traduzido. Os detalhes técnicos entram resumidos.
 fn erro_do_ufbx(erro: ufbx::Error, memoria: usize) -> ErroFbx {
+    traduzir_erro(erro.type_, &erro.description, memoria)
+}
+
+/// A tradução do tipo e da descrição de um erro do ufbx (separada para ser testada).
+fn traduzir_erro(tipo: ufbx::ErrorType, descricao: &str, memoria: usize) -> ErroFbx {
     let detalhe = {
-        let texto = erro.description.trim();
+        let texto = descricao.trim();
         if texto.is_empty() {
             "a biblioteca não deu detalhes".to_string()
         } else {
             texto.chars().take(160).collect::<String>()
         }
     };
-    match erro.type_ {
+    match tipo {
         ufbx::ErrorType::EmptyFile => ErroFbx::ArquivoInvalido {
             motivo: "o arquivo está vazio".to_string(),
         },
         ufbx::ErrorType::UnrecognizedFileFormat | ufbx::ErrorType::FileNotFound => {
             ErroFbx::ArquivoInvalido {
-                motivo: format!("o conteúdo não é um FBX reconhecível ({detalhe})"),
+                motivo: format!(
+                    "o conteúdo não é um FBX reconhecível (detalhe técnico: {detalhe})"
+                ),
             }
         }
         ufbx::ErrorType::OutOfMemory
@@ -698,7 +760,9 @@ fn erro_do_ufbx(erro: ufbx::Error, memoria: usize) -> ErroFbx {
         }
         ufbx::ErrorType::UnsupportedVersion | ufbx::ErrorType::FeatureDisabled => {
             ErroFbx::RecursoNaoSuportado {
-                descricao: format!("versão ou recurso do FBX não suportado ({detalhe})"),
+                descricao: format!(
+                    "versão ou recurso do FBX não suportado (detalhe técnico: {detalhe})"
+                ),
             }
         }
         ufbx::ErrorType::NodeDepthLimit => ErroFbx::Corrompido {
@@ -708,7 +772,7 @@ fn erro_do_ufbx(erro: ufbx::Error, memoria: usize) -> ErroFbx {
             motivo: "o arquivo termina antes do fim esperado".to_string(),
         },
         _ => ErroFbx::Corrompido {
-            motivo: format!("a biblioteca não conseguiu ler o arquivo ({detalhe})"),
+            motivo: format!("não foi possível ler o conteúdo (detalhe técnico: {detalhe})"),
         },
     }
 }
@@ -716,6 +780,35 @@ fn erro_do_ufbx(erro: ufbx::Error, memoria: usize) -> ErroFbx {
 #[cfg(test)]
 mod testes {
     use super::*;
+
+    #[test]
+    fn aviso_de_uv_conta_triangulos_e_nao_malhas() {
+        let contagens = Contagens {
+            uvs_invalidos: 3,
+            ..Contagens::default()
+        };
+        let mut avisos = Vec::new();
+        avisos_das_contagens(&contagens, true, &mut avisos);
+        assert!(
+            avisos
+                .iter()
+                .any(|a| a.starts_with("3 triângulos ficaram sem UV")),
+            "{avisos:?}"
+        );
+    }
+
+    #[test]
+    fn erro_da_biblioteca_vira_frase_em_portugues_com_detalhe_tecnico() {
+        let texto = traduzir_erro(ufbx::ErrorType::Unknown, "Failed to load", 1 << 20).to_string();
+        assert!(texto.contains("detalhe técnico: Failed to load"), "{texto}");
+        assert!(
+            texto.starts_with("Arquivo .fbx incompleto ou corrompido"),
+            "{texto}"
+        );
+
+        let erro = traduzir_erro(ufbx::ErrorType::Unknown, "Not an FBX file", 1 << 20);
+        assert!(matches!(erro, ErroFbx::ArquivoInvalido { .. }), "{erro:?}");
+    }
 
     #[test]
     fn opcoes_de_carga_nao_abrem_arquivos_externos_e_leem_so_fbx() {

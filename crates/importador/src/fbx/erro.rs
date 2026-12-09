@@ -62,8 +62,10 @@ impl fmt::Display for ErroFbx {
                 maximo,
             } => write!(
                 f,
-                "O arquivo é grande ou complexo demais: {limite} chega a {valor}, e o máximo \
-                 permitido é {maximo}."
+                "O arquivo é grande ou complexo demais: {limite} chega a {}, e o máximo \
+                 permitido é {}.",
+                quantidade(limite, *valor),
+                quantidade(limite, *maximo)
             ),
             Self::LimiteExcedido {
                 limite,
@@ -72,7 +74,8 @@ impl fmt::Display for ErroFbx {
             } => write!(
                 f,
                 "O arquivo é grande ou complexo demais: {limite} passa do máximo permitido, \
-                 que é {maximo}."
+                 que é {}.",
+                quantidade(limite, *maximo)
             ),
             Self::FalhaInterna => write!(
                 f,
@@ -80,6 +83,23 @@ impl fmt::Display for ErroFbx {
             ),
         }
     }
+}
+
+/// Uma quantidade para o usuário: tamanhos (em bytes ou de memória) em MiB ou GiB, com
+/// vírgula decimal; o resto como número.
+fn quantidade(limite: &str, valor: u64) -> String {
+    if !(limite.contains("bytes") || limite.contains("memória")) {
+        return valor.to_string();
+    }
+    const MIB: f64 = 1_048_576.0;
+    const GIB: f64 = 1_073_741_824.0;
+    let bytes = valor as f64;
+    let texto = if bytes >= GIB {
+        format!("{:.1} GiB", bytes / GIB)
+    } else {
+        format!("{:.1} MiB", bytes / MIB)
+    };
+    texto.replace('.', ",")
 }
 
 impl std::error::Error for ErroFbx {
@@ -94,5 +114,33 @@ impl std::error::Error for ErroFbx {
 impl From<ErroCena> for ErroFbx {
     fn from(erro: ErroCena) -> Self {
         Self::Cena(erro)
+    }
+}
+
+#[cfg(test)]
+mod testes {
+    use super::*;
+
+    #[test]
+    fn limite_de_tamanho_aparece_em_mib_e_gib() {
+        let erro = ErroFbx::LimiteExcedido {
+            limite: "o tamanho do arquivo, em bytes,",
+            valor: Some(163_017_728),
+            maximo: 1 << 30,
+        };
+        let texto = erro.to_string();
+        assert!(texto.contains("155,5 MiB"), "{texto}");
+        assert!(texto.contains("1,0 GiB"), "{texto}");
+        assert!(!texto.contains("163017728"), "{texto}");
+    }
+
+    #[test]
+    fn limite_de_contagem_continua_como_numero() {
+        let erro = ErroFbx::LimiteExcedido {
+            limite: "o número de nós",
+            valor: Some(200_001),
+            maximo: 200_000,
+        };
+        assert!(erro.to_string().contains("200001"), "{erro}");
     }
 }

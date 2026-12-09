@@ -2,7 +2,7 @@
 //! chapa por nó e por corpo solto.
 //!
 //! Todos os leitores ([`crate::gltf`], [`crate::obj`], [`crate::collada`],
-//! [`crate::tres_ds`]) devolvem uma [`Cena`]. Os leitores novos montam uma
+//! [`crate::tres_ds`], [`crate::fbx`]) devolvem uma [`Cena`]. Os leitores novos montam uma
 //! [`CenaBruta`] (nós na ordem do arquivo, com filhos por índice) e entregam a
 //! [`montar`], que confere limites e hierarquia, põe os nós em pré-ordem, calcula as
 //! matrizes globais e mede.

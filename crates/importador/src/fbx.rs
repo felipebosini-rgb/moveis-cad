@@ -31,16 +31,23 @@
 //! - **Materiais e texturas:** a cor base vem do material físico (PBR) quando ele tem
 //!   valor, senão da cor difusa do Phong. A textura de cor base é o caminho relativo
 //!   escrito no arquivo; textura embutida fica com `arquivo: None`. As texturas não são
-//!   abertas: nenhum arquivo ao lado do modelo é lido.
+//!   abertas: nenhum arquivo ao lado do modelo é lido. O alfa (opacidade) vem da
+//!   propriedade `Opacity`, se existir; senão, de `1 - TransparencyFactor ×
+//!   média(TransparentColor)`. Sem a cor transparente, o material é opaco (o padrão do
+//!   FBX é preto).
 //! - **UVs:** só nos triângulos de material com textura de cor base, e só quando a
 //!   textura não muda a direção de U (rotação, escala negativa ou escala diferente entre
 //!   os eixos). O conjunto de UVs é o que a textura pede (`uv_set`); sem nome, é o
-//!   primeiro; com um nome que o arquivo não tem, o triângulo fica sem UV.
-//! - **Gerador:** o `creator` do arquivo (ou a aplicação que o gravou).
+//!   primeiro; com um nome que o arquivo não tem, o triângulo fica sem UV. Quando a textura
+//!   gira ou escala U e V de forma diferente, os UVs são ignorados, com aviso.
+//! - **Gerador:** a aplicação que gravou o arquivo (fornecedor, nome e versão), quando o
+//!   arquivo informa; senão, o `Creator` do cabeçalho.
 //!
 //! # O que não é importado
 //!
-//! - **Animação:** ignorada, com aviso. Só a pose de repouso é lida.
+//! - **Animação:** ignorada, com aviso quando há curvas de animação. Só a pose de repouso é
+//!   lida. Uma pilha "Take 001" vazia (o que os programas gravam em quase todo arquivo)
+//!   não avisa.
 //! - **Esqueleto (skin) e blend shapes (morph):** a malha é lida na pose de repouso
 //!   (bind), com aviso.
 //! - **Câmeras e luzes:** ignoradas, com aviso. Os nós delas ficam na hierarquia.
@@ -66,6 +73,11 @@
 //!   `max_nos`, `max_triangulos_lidos` e `tamanho_max_bytes` também são conferidos antes da
 //!   montagem.
 //! - O crate não usa `unsafe`: só a API segura do ufbx.
+//! - **Limite do isolamento:** `catch_unwind` pega só pânico do Rust. Os `assert()` do
+//!   código C do ufbx (que valem enquanto `NDEBUG` e `UFBX_NO_ASSERT` não estiverem
+//!   definidos, como neste build) e um acesso inválido de memória no C derrubam o
+//!   processo inteiro. O ufbx é bem testado, e o fuzz local não achou nenhum caso, mas
+//!   isolar de fato exige um processo à parte (não feito).
 
 mod conversao;
 mod erro;

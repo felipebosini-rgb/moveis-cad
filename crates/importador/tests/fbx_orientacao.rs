@@ -74,3 +74,48 @@ fn canhoto_e_destro_dao_as_mesmas_medidas() {
         assert_perto(a[k], b[k], "extensão");
     }
 }
+
+/// Z para cima no arquivo (UpAxis = 2, FrontAxis = 1): a caixa de 200 × 100 × 50 cm tem a
+/// altura de 50 cm, então sai com 500 mm de altura, base no piso e 2000 × 1000 mm no chão.
+#[test]
+fn arquivo_com_z_para_cima_mantem_a_altura_no_eixo_certo() {
+    let texto = String::from_utf8(caixa_ascii(200.0, 100.0, 50.0, Some(1.0))).unwrap();
+    let z_para_cima = texto
+        .replace(
+            "\"UpAxis\", \"int\", \"Integer\", \"\",1",
+            "\"UpAxis\", \"int\", \"Integer\", \"\",2",
+        )
+        .replace(
+            "\"FrontAxis\", \"int\", \"Integer\", \"\",2",
+            "\"FrontAxis\", \"int\", \"Integer\", \"\",1",
+        );
+    assert_ne!(z_para_cima, texto);
+    let cena = ler(z_para_cima.as_bytes()).expect("z para cima");
+    let (minimo, maximo) = caixa_no_mundo_mm(&cena, 0);
+    assert_perto(minimo[2], 0.0, "base no piso");
+    assert_perto(maximo[2], 500.0, "altura de 50 cm");
+    let [x, y, _] = extensoes_mm(&cena);
+    assert_perto(x, 2000.0, "x");
+    assert_perto(y, 1000.0, "y");
+}
+
+/// Escala negativa num eixo (espelho) não muda as medidas. A caixa 60 × 40 × 1,8 cm (Y para
+/// cima) sai com 600 mm em X, 18 mm de espessura em Y e 400 mm de altura em Z.
+#[test]
+fn escala_negativa_espelha_sem_mudar_as_medidas() {
+    let (v, f) = caixa(60.0, 40.0, 1.8);
+    let mut arquivo = Arquivo::novo();
+    arquivo
+        .objetos
+        .push(geometria(100, "C", &v, &f, None, None));
+    arquivo
+        .objetos
+        .push(modelo(200, "C", [0.0; 3], [0.0; 3], [-1.0, 1.0, 1.0]));
+    arquivo.conexoes.push(ligar(100, 200));
+    arquivo.conexoes.push(ligar(200, 0));
+    let cena = ler(&arquivo.bytes()).expect("escala negativa");
+    let [x, y, z] = extensoes_mm(&cena);
+    assert_perto(x, 600.0, "x");
+    assert_perto(y, 18.0, "espessura em y");
+    assert_perto(z, 400.0, "altura em z");
+}

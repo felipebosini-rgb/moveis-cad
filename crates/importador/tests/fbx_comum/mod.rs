@@ -374,6 +374,8 @@ pub fn caixa_binaria(dx: f64, dy: f64, dz: f64, unidade_cm: f64) -> Vec<u8> {
 pub struct Arquivo {
     /// `UnitScaleFactor` (centímetros por unidade); `None` omite a propriedade.
     pub unidade_cm: Option<f64>,
+    /// Texto extra dentro de `FBXHeaderExtension` (por exemplo, um `SceneInfo`).
+    pub cabecalho_extra: String,
     /// Blocos de `Objects:` (geometrias, modelos, materiais, texturas...).
     pub objetos: Vec<String>,
     /// Linhas de `Connections:`.
@@ -384,6 +386,7 @@ impl Arquivo {
     pub fn novo() -> Self {
         Self {
             unidade_cm: Some(1.0),
+            cabecalho_extra: String::new(),
             objetos: Vec::new(),
             conexoes: Vec::new(),
         }
@@ -394,8 +397,10 @@ impl Arquivo {
         t.push_str("; FBX 7.4.0 project file\n");
         t.push_str(
             "FBXHeaderExtension:  {\n\tFBXHeaderVersion: 1003\n\tFBXVersion: 7400\n\
-             \tCreator: \"Teste do Axiordos\"\n}\n",
+             \tCreator: \"Teste do Axiordos\"\n",
         );
+        t.push_str(&self.cabecalho_extra);
+        t.push_str("}\n");
         t.push_str("GlobalSettings:  {\n\tVersion: 1000\n\tProperties70:  {\n");
         t.push_str("\t\tP: \"UpAxis\", \"int\", \"Integer\", \"\",1\n");
         t.push_str("\t\tP: \"UpAxisSign\", \"int\", \"Integer\", \"\",1\n");

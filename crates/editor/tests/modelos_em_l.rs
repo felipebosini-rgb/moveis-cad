@@ -9,8 +9,8 @@ use std::collections::BTreeSet;
 use catalogo::CatalogoDaEmpresa;
 use editor::{FamiliaDePartida, PedidoDeInsercao, PontoDePartida, Sessao};
 use modelo::{
-    Fundo, Id, ItemFerragem, Material, Medida, Movel, Papel, Receita, RegraFuracao, TipoDeCanto,
-    TipoMaterial,
+    Chapa, Conteudo, Fundo, Id, Item, ItemFerragem, Material, Medida, Movel, Papel, Receita,
+    RegraFuracao, Sentido, Tamanho, Tampo, TipoDeCanto, TipoMaterial, Trecho, Usinagem, Vao,
 };
 
 /// Os seis pontos da onda 1, na ordem de `PontoDePartida::TODOS`.
@@ -145,6 +145,65 @@ fn chapas_com(s: &Sessao, m: Id<Movel>, papel: Papel) -> usize {
         .count()
 }
 
+/// As chapas do móvel no trecho dado com o papel dado.
+fn chapas_do_trecho(s: &Sessao, m: Id<Movel>, trecho: u8, papel: Papel) -> usize {
+    s.projeto()
+        .chapas_do_movel(m)
+        .filter(|(_, c)| c.papel == papel && c.chave().is_some_and(|k| k.trecho == trecho))
+        .count()
+}
+
+/// As prateleiras (regulável ou fixa) que o canto aberto virou de prateleira de canto em L: as
+/// que têm recorte (seção 3.3 do motor, como em `cantos.rs`).
+fn prateleiras_de_canto(s: &Sessao, m: Id<Movel>) -> Vec<Id<Chapa>> {
+    s.projeto()
+        .chapas_do_movel(m)
+        .filter(|(_, c)| {
+            matches!(c.papel, Papel::PrateleiraRegulavel | Papel::PrateleiraFixa)
+                && c.usinagens
+                    .iter()
+                    .any(|u| matches!(u, Usinagem::Recorte { .. }))
+        })
+        .map(|(id, _)| id)
+        .collect()
+}
+
+/// O vão do meio do trecho: a parte `Proporcao` da raiz do interior; sem partes, a própria raiz.
+fn meio_do_trecho(t: &Trecho) -> &Vao {
+    match &t.interior.conteudo {
+        Conteudo::Dividido { partes, .. } => {
+            &partes
+                .iter()
+                .find(|p| matches!(p.tamanho, Tamanho::Proporcao(_)))
+                .expect("o trecho tem meio")
+                .vao
+        }
+        Conteudo::Livre(_) => &t.interior,
+    }
+}
+
+/// Se o meio do trecho foi dividido em colunas. Com parte cega (`Fixo` na raiz), o meio é a parte
+/// `Proporcao`; sem ela, o meio é a própria raiz (o trecho que para, depois da divisão).
+fn meio_dividido(t: &Trecho) -> bool {
+    let com_parte_fixa = matches!(&t.interior.conteudo,
+        Conteudo::Dividido { partes, .. } if partes.iter().any(|p| matches!(p.tamanho, Tamanho::Fixo(_))));
+    let meio = if com_parte_fixa {
+        meio_do_trecho(t)
+    } else {
+        &t.interior
+    };
+    matches!(meio.conteudo, Conteudo::Dividido { .. })
+}
+
+/// Insere o ponto com as larguras dadas e devolve a sessão e o móvel (sem conferir nada).
+fn inserido_com(partida: PontoDePartida, larguras: [Option<Medida>; 3]) -> (Sessao, Id<Movel>) {
+    let mut s = Sessao::nova();
+    let m = s
+        .inserir_movel_de_partida(&pedido_com(partida, larguras), &catalogo())
+        .unwrap();
+    (s, m)
+}
+
 /// Insere o ponto de fábrica e devolve a sessão e o móvel.
 fn inserido(partida: PontoDePartida) -> (Sessao, Id<Movel>) {
     let mut s = Sessao::nova();
@@ -235,11 +294,121 @@ fn roupeiro_em_l_de_correr_tem_portas_de_correr_nos_dois_trechos() {
 }
 
 #[test]
-fn balcao_em_l_canto_aberto_tem_o_canto_aberto() {
+fn balcao_em_l_canto_aberto_fecha_o_canto_com_o_tampo_inteiro_do_b() {
     let (s, m) = inserido(PontoDePartida::BalcaoEmLAberto);
     let r = receita_de(&s, m);
-    assert_eq!(r.cantos.len(), 1);
     assert_eq!(r.cantos[0].tipo, TipoDeCanto::Aberto);
+    assert_eq!(r.trechos[1].caixa.tampo, Tampo::Inteiro);
+    // O canto fica fechado pelo B: o reforço de canto entra no B, e a lateral do B do lado do
+    // canto (a que encosta no A) não entra.
+    assert_eq!(chapas_do_trecho(&s, m, 1, Papel::ReforcoDeCanto), 1);
+    assert_eq!(chapas_do_trecho(&s, m, 1, Papel::LateralEsquerda), 0);
+    assert_eq!(chapas_do_trecho(&s, m, 1, Papel::LateralDireita), 1);
+}
+
+#[test]
+fn closet_tem_5_prateleiras_de_canto_em_l() {
+    let (s, m) = inserido(PontoDePartida::ClosetEmL);
+    assert_eq!(prateleiras_de_canto(&s, m).len(), 5);
+}
+
+#[test]
+fn estante_gera_4_prateleiras_de_canto_em_l() {
+    let (s, m) = inserido(PontoDePartida::EstanteEmL);
+    assert_eq!(prateleiras_de_canto(&s, m).len(), 4);
+}
+
+#[test]
+fn altura_da_caixa_e_a_total_menos_os_pes() {
+    // A total pedida (2400, 1800, 800, 720 + 100 de pés, 2400) menos os 100 mm dos pés.
+    let casos = [
+        (PontoDePartida::ClosetEmL, 2300.0),
+        (PontoDePartida::EstanteEmL, 1700.0),
+        (PontoDePartida::BancadaBanheiroEmL, 700.0),
+        (PontoDePartida::BalcaoEmLAberto, 720.0),
+        (PontoDePartida::RoupeiroEmLDeCorrer, 2300.0),
+    ];
+    for (partida, altura) in casos {
+        assert!(partida.tem_pes(), "{}", partida.nome());
+        let (s, m) = inserido(partida);
+        for t in receita_de(&s, m).trechos {
+            assert_eq!(
+                t.caixa.altura,
+                Medida::de_mm(altura).unwrap(),
+                "{}",
+                partida.nome()
+            );
+        }
+    }
+    assert!(!PontoDePartida::AereoEmL.tem_pes());
+}
+
+#[test]
+fn gaveteiro_do_closet_fica_embaixo_da_coluna_2_do_a() {
+    let (s, m) = inserido(PontoDePartida::ClosetEmL);
+    let r = receita_de(&s, m);
+    let Conteudo::Dividido { partes, .. } = &meio_do_trecho(&r.trechos[0]).conteudo else {
+        panic!("o meio do A é dividido em colunas");
+    };
+    // A coluna 1 é a de cabideiro (sem gaveteiro); a coluna 2 é a de gavetas: maleiro em cima,
+    // prateleiras no meio e o gaveteiro na última parte, a de baixo.
+    let Conteudo::Dividido {
+        partes: coluna_2, ..
+    } = &partes[1].vao.conteudo
+    else {
+        panic!("a coluna 2 do A é dividida");
+    };
+    assert_eq!(coluna_2.len(), 3);
+    let tem_gaveteiro = |v: &Vao| {
+        matches!(&v.conteudo, Conteudo::Livre(itens)
+            if itens.iter().any(|i| matches!(i, Item::Gaveteiro { .. })))
+    };
+    assert!(!tem_gaveteiro(&coluna_2[0].vao));
+    assert!(!tem_gaveteiro(&coluna_2[1].vao));
+    assert!(tem_gaveteiro(&coluna_2[2].vao));
+    assert!(!tem_gaveteiro(&partes[0].vao));
+}
+
+#[test]
+fn closet_b_tem_uma_coluna_so_de_cabideiro() {
+    let (s, m) = inserido(PontoDePartida::ClosetEmL);
+    let r = receita_de(&s, m);
+    let meio = meio_do_trecho(&r.trechos[1]);
+    let Conteudo::Dividido { sentido, partes } = &meio.conteudo else {
+        panic!("o meio do B tem o maleiro e o resto");
+    };
+    assert_eq!(*sentido, Sentido::Horizontal);
+    assert_eq!(partes.len(), 2);
+    assert!(matches!(partes[0].tamanho, Tamanho::Fixo(_)));
+    assert!(matches!(partes[1].tamanho, Tamanho::Proporcao(_)));
+}
+
+#[test]
+fn roupeiro_em_l_de_correr_divide_o_meio_pelo_vao_livre() {
+    // Vão livre do meio do A = largura − 2·18 − (600 da parte cega + 18 da divisória) = largura −
+    // 654: divide acima de 1000 mm livres, ou seja, a partir de 1655 mm. B (sem parte cega) divide
+    // acima de 1036 mm.
+    for (a, dividido) in [
+        (1600.0, false),
+        (1654.0, false),
+        (1655.0, true),
+        (1800.0, true),
+    ] {
+        let (s, m) = inserido_com(
+            PontoDePartida::RoupeiroEmLDeCorrer,
+            [Some(mm(a)), None, None],
+        );
+        let r = receita_de(&s, m);
+        assert_eq!(meio_dividido(&r.trechos[0]), dividido, "A de {a} mm");
+    }
+    for (b, dividido) in [(1000.0, false), (1200.0, true)] {
+        let (s, m) = inserido_com(
+            PontoDePartida::RoupeiroEmLDeCorrer,
+            [None, Some(mm(b)), None],
+        );
+        let r = receita_de(&s, m);
+        assert_eq!(meio_dividido(&r.trechos[1]), dividido, "B de {b} mm");
+    }
 }
 
 #[test]
@@ -313,4 +482,61 @@ fn nomes_das_familias() {
         nomes,
         ["Cozinha", "Dormitório", "Sala e escritório", "Banheiro"]
     );
+}
+
+/// Achado 4 (d): as larguras digitadas saem sem pendência e sem achado, e aparecem nas chapas: a
+/// base ou o tampo de cada trecho tem a largura digitada menos as duas laterais (36 mm).
+#[test]
+fn larguras_digitadas_saem_sem_pendencia_e_com_as_chapas_medidas() {
+    let casos = [
+        (PontoDePartida::AereoEmL, [1000.0, 600.0]),
+        (PontoDePartida::RoupeiroEmLDeCorrer, [1500.0, 900.0]),
+        (PontoDePartida::RoupeiroEmLDeCorrer, [1000.0, 700.0]),
+    ];
+    let c = catalogo();
+    for (partida, [a, b]) in casos {
+        let mut s = Sessao::nova();
+        let (m, r) = s
+            .inserir_movel_com_medidas(
+                &pedido_com(partida, [Some(mm(a)), Some(mm(b)), None]),
+                &c,
+                [None; 2],
+            )
+            .unwrap();
+        assert!(
+            r.pendencias().is_empty(),
+            "{}: {:?}",
+            partida.nome(),
+            r.pendencias()
+        );
+        assert!(
+            achados_de(&s, m).is_empty(),
+            "{}: {:?}",
+            partida.nome(),
+            achados_de(&s, m)
+        );
+        for (i, largura) in [a, b].into_iter().enumerate() {
+            let medida_base = mm(largura - 36.0);
+            let medidas: Vec<(Medida, Medida)> = s
+                .projeto()
+                .chapas_do_movel(m)
+                .filter(|(_, ch)| {
+                    matches!(ch.papel, Papel::Base | Papel::Tampo)
+                        && ch.chave().is_some_and(|k| k.trecho == i as u8)
+                })
+                .map(|(_, ch)| (ch.comprimento, ch.largura))
+                .collect();
+            assert!(
+                medidas
+                    .iter()
+                    .any(|(x, y)| *x == medida_base || *y == medida_base),
+                "{} trecho {i}: {medidas:?} sem {medida_base:?}",
+                partida.nome()
+            );
+        }
+    }
+}
+
+fn mm(v: f64) -> Medida {
+    Medida::de_mm(v).unwrap()
 }

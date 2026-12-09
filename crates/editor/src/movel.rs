@@ -2178,10 +2178,14 @@ pub enum PontoDePartida {
     /// aéreo; 700 de altura, 350 de profundidade, canto cego. 2 prateleiras por vão e portas.
     AereoEmL,
     /// Balcão em L com canto aberto (onda 1): o de 1500 + 1000 com a régua e a parte de canto
-    /// aberta; 1 prateleira e portas, a caixa de 720 do balcão.
+    /// aberta; 1 prateleira e portas, a caixa de 720 do balcão. Decisão aceita (achado 2 da
+    /// revisão): o trecho B tem tampo inteiro, e não travessas, para o canto ficar fechado sem
+    /// pendência (com travessas o motor dá `ReceitaAdaptada`); ver `balcao_em_l_aberto`.
     BalcaoEmLAberto,
     /// Closet em L sem portas (onda 1): 1600 + 1200 de torre, canto aberto. Sem frentes; o
-    /// interior é de closet (cabideiro e um gaveteiro de 3 gavetas no trecho A).
+    /// interior é de closet (cabideiro e um gaveteiro de 3 gavetas no trecho A; no B, uma coluna
+    /// de cabideiro). A parte de canto do A leva 5 prateleiras de canto em L. Abaixo de ~1200 mm
+    /// de altura o maleiro de 400 e o gavetão de 600 não cabem (o motor dá pendência).
     ClosetEmL,
     /// Estante em L (onda 1): 1200 + 1000 de torre, canto aberto, 300 de profundidade e 4
     /// prateleiras por vão, sem frentes.

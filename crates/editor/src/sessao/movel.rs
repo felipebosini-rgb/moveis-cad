@@ -561,6 +561,24 @@ fn cabideiro(proximo: &mut u32) -> Vao {
     }
 }
 
+/// Põe `quantidade` prateleiras reguláveis na parte cega do canto de um trecho (a parte `Fixo` da
+/// raiz do interior, a que fica no canto aberto). O nó da prateleira sai de `proximo`.
+fn prateleiras_na_parte_de_canto(vao: &mut Vao, proximo: &mut u32, quantidade: u8, recuo: Medida) {
+    let Conteudo::Dividido { partes, .. } = &mut vao.conteudo else {
+        return;
+    };
+    if let Some(parte) = partes
+        .iter_mut()
+        .find(|p| matches!(p.tamanho, Tamanho::Fixo(_)))
+    {
+        parte.vao.conteudo = Conteudo::Livre(vec![modelo::Item::PrateleirasRegulaveis {
+            no: no_novo(proximo),
+            quantidade,
+            recuo,
+        }]);
+    }
+}
+
 /// A coluna de gavetas do closet (só no trecho A): maleiro em cima (400, vazio), prateleiras
 /// reguláveis no meio (2) e um gaveteiro de 3 gavetas iguais embaixo (600). As frentes de gaveta
 /// são as do próprio item; o vão não leva porta.
@@ -635,6 +653,13 @@ fn aereo_em_l(m: &MateriaisPartida, f: &FerragensPartida, d: &DadosDoPonto) -> R
 
 /// Balcão em L com canto aberto (onda 1): o do Balcão em L (A 1500, B 1000, caixa de 720), com o
 /// canto aberto, 1 prateleira e portas.
+///
+/// Decisão aceita (achado 2 da revisão da onda 1): o trecho B leva `Tampo::Inteiro`, e não as
+/// travessas do balcão reto. Com travessas, o motor dá `ReceitaAdaptada` (a travessa de trás
+/// ficaria solta no canto) e fecha o canto sozinho. Com o tampo inteiro o canto fica do jeito
+/// que a receita diz: o reforço de canto (`Papel::ReforcoDeCanto`) entra no B e a lateral do B
+/// do lado do canto não entra. O custo é uma chapa a mais, de 964 × 560 mm, e a construção fica
+/// mista no mesmo L (tampo inteiro no B, travessas no A).
 fn balcao_em_l_aberto(m: &MateriaisPartida, f: &FerragensPartida, d: &DadosDoPonto) -> Receita {
     let [largura_a, largura_b, _] = d.larguras;
     let mut r = receita_de_canto(
@@ -660,9 +685,15 @@ fn balcao_em_l_aberto(m: &MateriaisPartida, f: &FerragensPartida, d: &DadosDoPon
 }
 
 /// Closet em L sem portas (onda 1): A 1600 passa, B 1200 para, de torre, com canto aberto. Sem
-/// frentes. O meio de cada trecho vira duas colunas: a de cabideiro e a de gavetas (só no A: a
-/// de cabideiro com maleiro e a de prateleiras com o gaveteiro de 3 gavetas, a corrediça do
-/// pedido). No B as duas são de cabideiro. A parte cega e a de canto ficam vazias.
+/// frentes. O meio do A vira duas colunas: a de cabideiro e a de gavetas (a de cabideiro com
+/// maleiro, e a de gavetas com maleiro, 2 prateleiras e o gaveteiro de 3 gavetas embaixo, a
+/// corrediça do pedido). O meio do B é uma coluna só de cabideiro (maleiro em cima e o resto
+/// vazio; se o vão largo não couber na divisória do maleiro, volta a duas colunas). A parte de
+/// canto do A (a cega do canto aberto) leva 5 prateleiras reguláveis, que o motor corta como
+/// prateleiras de canto em L (achado 1 da revisão da onda 1).
+///
+/// Altura: a caixa de fábrica é 2300 (total de 2400 menos os pés). Abaixo de ~1200 mm o maleiro
+/// de 400 e o gavetão de 600 não cabem, e o motor dá pendência; a lógica não muda por isso.
 fn closet_em_l(
     m: &MateriaisPartida,
     f: &FerragensPartida,
@@ -691,20 +722,23 @@ fn closet_em_l(
     let mut proximo = r.proximo_no;
     for (i, t) in r.trechos.iter_mut().enumerate() {
         tirar_prateleiras(&mut t.interior);
-        let segunda = if i == 0 {
-            coluna_de_gavetas(&mut proximo, recuo, corredica, f.puxador)
+        if i == 0 {
+            let segunda = coluna_de_gavetas(&mut proximo, recuo, corredica, f.puxador);
+            let primeira = cabideiro(&mut proximo);
+            let meio = vao_do_meio(&mut t.interior);
+            meio.conteudo = Conteudo::Dividido {
+                sentido: Sentido::Vertical,
+                partes: vec![
+                    Parte::nova(Tamanho::Proporcao(1), primeira),
+                    Parte::nova(Tamanho::Proporcao(1), segunda),
+                ],
+            };
+            prateleiras_na_parte_de_canto(&mut t.interior, &mut proximo, 5, recuo);
         } else {
-            cabideiro(&mut proximo)
-        };
-        let primeira = cabideiro(&mut proximo);
-        let meio = vao_do_meio(&mut t.interior);
-        meio.conteudo = Conteudo::Dividido {
-            sentido: Sentido::Vertical,
-            partes: vec![
-                Parte::nova(Tamanho::Proporcao(1), primeira),
-                Parte::nova(Tamanho::Proporcao(1), segunda),
-            ],
-        };
+            // Uma coluna só de cabideiro no B (achado 6 da revisão): o meio vira o vão do cabideiro.
+            let coluna = cabideiro(&mut proximo);
+            vao_do_meio(&mut t.interior).conteudo = coluna.conteudo;
+        }
     }
     r.proximo_no = proximo;
     r
@@ -760,10 +794,31 @@ fn bancada_banheiro_em_l(m: &MateriaisPartida, f: &FerragensPartida, d: &DadosDo
     r
 }
 
+/// O vão livre do meio do trecho `trecho` (achado 5 da revisão da onda 1): a largura, menos as
+/// duas laterais (`2·e`) e, para cada parte cega do trecho, a própria parte mais a divisória dela
+/// (`cega + e`). `e` é a espessura da caixa. É o vão em que a prateleira do meio fica.
+fn vao_livre_do_meio(r: &Receita, trecho: usize, largura: Medida, d: &DadosDoPonto) -> Medida {
+    let e = d.espessura_caixa;
+    let profundidade = r.trechos[trecho].caixa.profundidade;
+    let (esq, dir) = cegas_do_trecho(
+        &r.cantos,
+        trecho,
+        profundidade,
+        d.espessura_frente,
+        d.espessura_caixa,
+    );
+    [esq, dir]
+        .into_iter()
+        .flatten()
+        .fold(largura - e - e, |livre, cega| livre - (cega + e))
+}
+
 /// Roupeiro em L de correr (onda 1): A 1800 passa, B 1200 para, de torre, com canto cego, 600 de
 /// profundidade. Cada trecho tem a frente de correr no vão do meio (1.4); o meio é dividido em
-/// duas colunas quando o trecho passa de 1000 mm (o vão de prateleira não pode passar disso). A
-/// parte cega do canto (dentro do A) não tem frente: é escondida pelo B.
+/// duas colunas quando o vão livre do meio passa de 1000 mm (o vão de prateleira não pode passar
+/// disso; ver [`vao_livre_do_meio`]). Com as medidas de fábrica os dois trechos são divididos
+/// (A: 1146 mm livres; B: 1164). A parte cega do canto (dentro do A) não tem frente: é escondida
+/// pelo B.
 fn roupeiro_em_l_de_correr(
     m: &MateriaisPartida,
     f: &FerragensPartida,
@@ -791,7 +846,7 @@ fn roupeiro_em_l_de_correr(
         // O nó do meio é tomado antes de dividi-lo: no trecho B (sem partes) o meio é a raiz, e
         // depois da divisão o "meio" passaria a ser uma das colunas.
         let no = vao_do_meio(&mut r.trechos[i].interior).no;
-        if *largura > mm(1000.0) {
+        if vao_livre_do_meio(&r, i, *largura, d) > mm(1000.0) {
             dividir_meio_em_duas(&mut r, i, 2);
         }
         frente_de_correr_no_meio(&mut r, i, no, f);

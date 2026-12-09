@@ -1713,6 +1713,13 @@ fn main() {
         app.on_sair(move || arquivo_ui::pedir(&ctx, arquivo_ui::Depois::Sair));
     }
 
+    // Um `.axarq` na linha de comando (a associação de arquivos) abre como o item Abrir: o mesmo
+    // pedido, sem o diálogo de escolher o arquivo. Vem antes da recuperação, que espera a janela
+    // livre de diálogos.
+    if let Some(caminho) = arquivo_ui::arquivo_da_linha_de_comando(std::env::args_os()) {
+        arquivo_ui::pedir(&ctx, arquivo_ui::Depois::Abrir(caminho));
+    }
+
     // Recuperação de projetos que nunca foram gravados e que uma queda deixou para trás.
     {
         let mut e = estado.borrow_mut();

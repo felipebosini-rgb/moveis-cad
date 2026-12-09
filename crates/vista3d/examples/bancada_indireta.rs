@@ -45,7 +45,7 @@
 //!                        `meia` (padrão do app) traça 1 pixel por bloco 2x2 e reconstrói na
 //!                        composição com o G-buffer; `cheia` traça um por pixel. O relatório diz qual
 //!   --rebatimentos N     (com --placa-real) os rebatimentos do caminho de luz da prévia (padrão do
-//!                        app: 2). A referência da CPU e o `--gpu` seguem com o padrão do caminho (3)
+//!                        app: 3). A referência da CPU e o `--gpu` usam o padrão do caminho (também 3)
 //!   --hz N               a tela simulada (padrão 60)
 //!   --limite-s N         o máximo de segundos de cada laço (padrão 90)
 //!   --relatorio ARQ      onde gravar o relatório (padrão:

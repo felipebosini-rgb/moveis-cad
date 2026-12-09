@@ -220,18 +220,20 @@ pub struct OpcoesRealista {
     /// bloco 2 x 2 e reconstrói com um filtro guiado pela profundidade e pela normal do G-buffer
     /// cheio; `Cheia` é o de antes (um caminho por pixel).
     pub resolucao_da_indireta: ResolucaoDaIndireta,
-    /// Rebatimentos do caminho de luz **na vista** (1 a 8; B3 desempenho 2, P2). Menos que os 3 da
-    /// referência: a vista é uma prévia e o terceiro rebatimento pesa pouco num interior iluminado
-    /// (a diferença de luminância medida está na especificação). A referência da CPU, a bancada
-    /// `--gpu` e os testes GPU × CPU continuam com [`OpcoesCaminho::default`](super::indireta::OpcoesCaminho).
+    /// Rebatimentos do caminho de luz **na vista** (1 a 8; B3 desempenho 2, P2; 3 desde 2026-12-09,
+    /// M8). A prévia usa 3 rebatimentos, o mesmo número da referência da CPU, por decisão do Felipe;
+    /// continua uma opção separada para poder ser ajustada sem mexer na referência. A referência da
+    /// CPU ([`OpcoesCaminho::default`](super::indireta::OpcoesCaminho)), a bancada `--gpu` e os testes
+    /// GPU × CPU não dependem desta opção.
     pub rebatimentos_da_previa: u32,
 }
 
 /// Teto das amostras por pixel da luz indireta.
 pub const AMOSTRAS_INDIRETA_MAXIMAS: u32 = 1024;
 
-/// Rebatimentos da luz indireta na vista (a prévia). Uma linha: é a decisão do Felipe.
-pub const REBATIMENTOS_DA_PREVIA: u32 = 2;
+/// Rebatimentos da luz indireta na vista (a prévia). 3 por decisão do Felipe (2026-12-09), medida no
+/// Vulkan (Intel UHD, cozinha 1080p meia resolução): 54,6 ms por passada contra 42,8 ms com 2 (+28 %).
+pub const REBATIMENTOS_DA_PREVIA: u32 = 3;
 
 /// Resolução em que a luz indireta é traçada.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -345,12 +347,13 @@ mod testes {
     }
 
     #[test]
-    fn o_padrao_liga_a_luz_indireta_em_meia_resolucao_e_2_rebatimentos() {
+    fn o_padrao_liga_a_luz_indireta_em_meia_resolucao_e_3_rebatimentos() {
         // M8 (B3 desempenho 2): medida na UHD do Felipe (DX12, meia, 2 rebatimentos): ligada.
+        // Prévia com 3 rebatimentos (decisão do Felipe, 2026-12-09): medida no Vulkan, 54,6 ms por passada.
         let o = OpcoesRealista::default();
         assert!(o.luz_indireta);
         assert_eq!(o.resolucao_da_indireta, ResolucaoDaIndireta::Meia);
-        assert_eq!(o.rebatimentos_da_previa, 2);
+        assert_eq!(o.rebatimentos_da_previa, 3);
         assert_eq!(o.rebatimentos_da_previa, REBATIMENTOS_DA_PREVIA);
         assert_eq!(o.amostras_indireta_maximas, AMOSTRAS_INDIRETA_MAXIMAS);
     }

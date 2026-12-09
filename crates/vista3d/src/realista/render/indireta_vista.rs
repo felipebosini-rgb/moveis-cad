@@ -743,7 +743,8 @@ pub(in crate::realista) struct PlanoIndireta {
     pub linhas: u32,
 }
 
-/// Os rebatimentos do caminho de luz **na vista** (P2): a prévia usa menos que a referência.
+/// Os rebatimentos do caminho de luz **na vista** (P2): `rebatimentos_da_previa` (hoje 3, igual à
+/// referência), limitado de 1 a 8.
 fn rebatimentos_da_vista(o: &OpcoesRealista) -> u32 {
     o.rebatimentos_da_previa.clamp(1, 8)
 }

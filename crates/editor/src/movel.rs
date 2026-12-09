@@ -796,8 +796,9 @@ fn inverter_partes_do_trecho(trecho: &mut Trecho) -> bool {
 /// Direita) se há duas ou mais: cada uma tem a dobradiça no lado de dentro do vão, e sem a troca
 /// as dobradiças iriam todas para a divisória do centro (A do L de fábrica, virado à esquerda,
 /// ficaria [cega, porta D, porta E]). Porta única no meio não muda (a virada não a move), e par
-/// de portas não tem lado. A porta do canto não entra: é a que `espelhar_os_trechos_do_canto`
-/// acerta. Trocar duas vezes devolve os lados originais.
+/// de portas não tem lado. A porta do vão de canto não entra: no trecho que para, quem a espelha é
+/// `espelhar_os_trechos_do_canto`, que troca o lado de todas as portas dele. Trocar duas vezes
+/// devolve os lados originais.
 fn trocar_lados_das_portas_do_meio(trecho: &mut Trecho) {
     let Conteudo::Dividido { partes, .. } = &trecho.interior.conteudo else {
         return;
@@ -831,12 +832,13 @@ fn trocar_lados_das_portas_do_meio(trecho: &mut Trecho) {
 /// lado em que o outro trecho chega. Nós, frentes e itens vão com as partes; nada se cria nem se
 /// perde. Um trecho que passa nos dois cantos (o do meio do U) é espelhado uma vez só. O que passa
 /// (P) é espelhado sempre. O que para (S) é espelhado só no canto aberto (antes ou depois da
-/// troca): a parte de canto dele vai para a ponta nova do canto e leva a dobradiça do lado da
-/// virada nova. No cego, o S não muda. Em cada inversão, as portas do meio trocam de lado (ver
+/// troca): o espelho é puro, as partes se invertem e toda porta do trecho troca de lado (a do vão
+/// de canto também, então ela vai com a parte para a ponta nova do canto). No cego, o S não muda.
+/// Em cada inversão do que passa, as portas do meio trocam de lado (ver
 /// `trocar_lados_das_portas_do_meio`).
 fn espelhar_os_trechos_do_canto(r: &mut Receita, novos: &[Canto]) {
     let mut passam: Vec<usize> = Vec::new();
-    let mut param: Vec<(usize, Lado)> = Vec::new();
+    let mut param: Vec<usize> = Vec::new();
     for (i, (atual, novo)) in r.cantos.iter().zip(novos).enumerate() {
         if atual.virada != novo.virada {
             let (passa, para) = match novo.passa {
@@ -845,7 +847,7 @@ fn espelhar_os_trechos_do_canto(r: &mut Receita, novos: &[Canto]) {
             };
             passam.push(passa);
             if atual.tipo == TipoDeCanto::Aberto || novo.tipo == TipoDeCanto::Aberto {
-                param.push((para, novo.virada));
+                param.push(para);
             }
         }
     }
@@ -857,34 +859,24 @@ fn espelhar_os_trechos_do_canto(r: &mut Receita, novos: &[Canto]) {
         };
         inverter_partes_do_trecho(trecho);
     }
-    for (t, virada) in param {
+    for t in param {
         let Some(trecho) = r.trechos.get_mut(t) else {
             continue;
         };
-        if !inverter_partes_do_trecho(trecho) {
-            continue;
-        }
-        let Conteudo::Dividido { partes, .. } = &trecho.interior.conteudo else {
-            continue;
-        };
-        let ponta = match virada {
-            Lado::Direita => partes.first(),
-            Lado::Esquerda => partes.last(),
-        };
-        let Some(no_canto) = ponta.map(|p| p.vao.no) else {
+        let Conteudo::Dividido {
+            sentido: Sentido::Vertical,
+            partes,
+        } = &mut trecho.interior.conteudo
+        else {
             continue;
         };
-        let lado = match virada {
-            Lado::Direita => LadoPorta::Direita,
-            Lado::Esquerda => LadoPorta::Esquerda,
-        };
-        for frente in trecho
-            .frentes
-            .iter_mut()
-            .filter(|f| f.cobre.contains(&no_canto))
-        {
-            if let TipoFrente::Porta { lado: l } = &mut frente.tipo {
-                *l = lado;
+        partes.reverse();
+        for frente in trecho.frentes.iter_mut() {
+            if let TipoFrente::Porta { lado } = &mut frente.tipo {
+                *lado = match *lado {
+                    LadoPorta::Esquerda => LadoPorta::Direita,
+                    LadoPorta::Direita => LadoPorta::Esquerda,
+                };
             }
         }
     }

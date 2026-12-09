@@ -664,10 +664,13 @@ fn linhas_do_canto(c: &mut Construtor, p: &ParametrosDoMovel, k: usize) -> Vec<L
     } else {
         format!("passa {nome_do_que_passa}, o do meio")
     };
-    // O detalhe diz o tipo de verdade. A régua só vale no cego: no aberto não aparece aqui.
+    // O detalhe diz o tipo de verdade. No aberto a régua é a coluna de canto (a mesma folga).
     let (tipo_do_canto, regua_do_canto) = match canto.tipo {
         TipoDeCanto::Cego => ("cego", format!(" · régua {} mm", medida_em_mm(canto.regua))),
-        TipoDeCanto::Aberto => ("aberto", String::new()),
+        TipoDeCanto::Aberto => (
+            "aberto",
+            format!(" · coluna {} mm", medida_em_mm(canto.regua)),
+        ),
     };
     let detalhe = format!("{tipo_do_canto} · {quem_passa} · vira à {virada}{regua_do_canto}");
     let mut linhas = vec![LinhaDoPainel {
@@ -732,16 +735,19 @@ fn linhas_do_canto(c: &mut Construtor, p: &ParametrosDoMovel, k: usize) -> Vec<L
         ));
     }
     linhas.extend(Construtor::linhas("Tipo", "", 1, tipo));
-    // A régua só vale no canto cego: no aberto o campo não aparece (o valor gravado não muda).
-    if canto.tipo == TipoDeCanto::Cego {
-        linhas.push(c.campo(
-            "Régua",
-            "mm, de 0 a 300 (0 = sem régua)",
-            1,
-            medida_em_mm(canto.regua),
-            Acao::ReguaDoCanto { indice: k },
-        ));
-    }
+    // A régua do canto nos dois tipos: no cego é a folga; no aberto é a coluna de canto (a mesma
+    // folga e a mesma peça). O campo é o mesmo valor e a mesma ação.
+    let (titulo, detalhe_do_campo) = match canto.tipo {
+        TipoDeCanto::Cego => ("Régua", "mm, de 0 a 300 (0 = sem régua)"),
+        TipoDeCanto::Aberto => ("Coluna", "mm, de 0 a 300 (0 = sem coluna)"),
+    };
+    linhas.push(c.campo(
+        titulo,
+        detalhe_do_campo,
+        1,
+        medida_em_mm(canto.regua),
+        Acao::ReguaDoCanto { indice: k },
+    ));
     linhas
 }
 
@@ -2903,7 +2909,10 @@ pub(crate) mod testes {
             secao.linhas[0].detalhe.clone()
         };
         let p = montar(&s, &c, m).unwrap();
-        assert_eq!(detalhe(&p), "aberto · passa A · vira à direita");
+        assert_eq!(
+            detalhe(&p),
+            "aberto · passa A · vira à direita · coluna 50 mm"
+        );
         let aberto = botao_do_canto(&p, "Aberto");
         assert!(aberto.habilitado && aberto.ativo);
         assert!(!botao_do_canto(&p, "Cego").ativo);
@@ -2942,17 +2951,26 @@ pub(crate) mod testes {
         let regua_antes = regua_do_canto(&s);
         let campo_antes = campo_da_regua(&p);
         assert!(campo_antes.is_some(), "no cego, o campo da régua");
-        // De volta ao aberto, pelo botão "Aberto" (que antes vinha apagado). No aberto não há
-        // linha "Régua"; no cego há, com o detalhe de 0 a 300.
+        // De volta ao aberto, pelo botão "Aberto" (que antes vinha apagado). No aberto a linha é
+        // "Coluna" (sem "Régua"), com o detalhe de 0 a 300; no cego é "Régua".
         let b = botao_do_canto(&p, "Aberto").clone();
         clicar(&mut s, &c, m, &p, &b);
         let p = montar(&s, &c, m).unwrap();
-        assert_eq!(detalhe(&p), "aberto · passa A · vira à direita");
+        assert_eq!(
+            detalhe(&p),
+            "aberto · passa A · vira à direita · coluna 50 mm"
+        );
         let secao = p.secoes.iter().find(|s| s.titulo == "CANTO").unwrap();
         assert!(
             !secao.linhas.iter().any(|l| l.titulo == "Régua"),
-            "no canto aberto não há campo da régua"
+            "no canto aberto a linha é Coluna, não Régua"
         );
+        let coluna = secao
+            .linhas
+            .iter()
+            .find(|l| l.titulo == "Coluna")
+            .expect("no canto aberto, o campo da coluna");
+        assert_eq!(coluna.detalhe, "mm, de 0 a 300 (0 = sem coluna)");
         let b = botao_do_canto(&p, "Cego").clone();
         clicar(&mut s, &c, m, &p, &b);
         let p = montar(&s, &c, m).unwrap();
@@ -3002,6 +3020,55 @@ pub(crate) mod testes {
         executar_campo(&mut s, &c, m, &acao, "0").unwrap();
         let erro = executar_campo(&mut s, &c, m, &acao, "301").unwrap_err();
         assert!(erro.contains("300"), "{erro}");
+    }
+
+    #[test]
+    fn a_coluna_pelo_campo_no_aberto_grava_a_regua_e_a_peca() {
+        // No roupeiro em L (aberto), o campo "Coluna" grava a régua do canto e a peça de régua
+        // tem essa largura; com zero, não há peça.
+        let mut s = Sessao::nova();
+        let c = catalogo();
+        let m = s
+            .inserir_movel_de_partida(&pedido_de(PontoDePartida::RoupeiroEmL), &c)
+            .unwrap();
+        let p = montar(&s, &c, m).unwrap();
+        let campo = p
+            .secoes
+            .iter()
+            .find(|s| s.titulo == "CANTO")
+            .unwrap()
+            .linhas
+            .iter()
+            .find(|l| l.titulo == "Coluna")
+            .and_then(|l| l.campo.as_ref())
+            .expect("campo da coluna")
+            .clone();
+        let acao = p.acoes[campo.0].clone();
+        executar_campo(&mut s, &c, m, &acao, "80").unwrap();
+        let receita = s
+            .projeto()
+            .obter(m)
+            .unwrap()
+            .receita
+            .as_ref()
+            .unwrap()
+            .clone();
+        assert_eq!(receita.cantos[0].regua, Medida::de_mm(80.0).unwrap());
+        let reguas: Vec<f64> = s
+            .projeto()
+            .chapas_do_movel(m)
+            .filter(|(_, ch)| ch.papel == modelo::Papel::Regua)
+            .map(|(_, ch)| ch.largura.mm())
+            .collect();
+        assert_eq!(reguas.len(), 1, "{reguas:?}");
+        assert!((reguas[0] - 80.0).abs() < 0.05, "{reguas:?}");
+        executar_campo(&mut s, &c, m, &acao, "0").unwrap();
+        let sem_peca = s
+            .projeto()
+            .chapas_do_movel(m)
+            .filter(|(_, ch)| ch.papel == modelo::Papel::Regua)
+            .count();
+        assert_eq!(sem_peca, 0, "com zero não há peça de coluna");
     }
 
     #[test]

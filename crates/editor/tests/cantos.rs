@@ -258,9 +258,8 @@ fn reguas_do_movel(s: &Sessao, m: Id<Movel>) -> Vec<modelo::Chapa> {
 #[test]
 fn ponto_em_l_e_u_leva_a_regua_do_padrao_da_empresa_e_a_peca() {
     // A régua de canto que o ponto põe é a do padrão da empresa (50 mm de fábrica): é o valor
-    // gravado em cada canto. No canto cego há uma peça de régua por canto (a do trecho que para);
-    // no canto aberto a régua vale 0 (F2c-1), não há peça, mas o valor 50 fica gravado. O balcão
-    // em L é cego e o roupeiro em U é aberto (F2c-1, seção 6).
+    // gravado em cada canto e vira a peça de régua do trecho que para (no aberto, a coluna de
+    // canto, F2c-1 com motor 8). O balcão em L é cego e o roupeiro em U é aberto (F2c-1, seção 6).
     for (partida, tipo) in [
         (PontoDePartida::BalcaoEmL, TipoDeCanto::Cego),
         (PontoDePartida::RoupeiroEmU, TipoDeCanto::Aberto),
@@ -274,13 +273,9 @@ fn ponto_em_l_e_u_leva_a_regua_do_padrao_da_empresa_e_a_peca() {
             assert_eq!(canto.tipo, tipo, "{partida:?}");
             assert_eq!(canto.regua, Medida::de_mm(50.0).unwrap(), "{partida:?}");
         }
+        // Uma peça de régua por canto, nos dois tipos.
         let reguas = reguas_do_movel(&s, m);
-        let esperadas = if tipo == TipoDeCanto::Cego {
-            cantos.len()
-        } else {
-            0
-        };
-        assert_eq!(reguas.len(), esperadas, "{partida:?}: peças de régua");
+        assert_eq!(reguas.len(), cantos.len(), "{partida:?}: peças de régua");
         assert!(reguas.iter().all(|r| r.nome_exibido() == "Régua de ajuste"));
     }
 }
@@ -399,24 +394,35 @@ fn planta_do_l_e_do_u_tem_os_vertices_do_contorno() {
             (0.0, 560.0),
         ]
     );
-    // U aberto (F2c-1: régua 0, o recorte vai até −1000; com régua 50, como no cego de antes, iria a
-    // −1050): B (1800) passa; A e C (1000 cada) saem para −Y nas duas pontas, e o recorte entre eles
+    // U aberto com a coluna de canto (régua 50 de fábrica, como no cego): B (1800) passa; A e C
+    // (1000 cada) saem para −Y nas duas pontas, a 1050 mm da frente de B, e o recorte entre eles
     // vai de X = 618 a X = 1182 (a frente de A em 618, a de C em 1182).
     let aberto = contorno_na_planta(PontoDePartida::RoupeiroEmU);
     assert_eq!(
         aberto,
         vec![
-            (0.0, -1000.0),
-            (618.0, -1000.0),
+            (0.0, -1050.0),
+            (618.0, -1050.0),
             (618.0, -18.0),
             (1182.0, -18.0),
-            (1182.0, -1000.0),
-            (1800.0, -1000.0),
+            (1182.0, -1050.0),
+            (1800.0, -1050.0),
             (1800.0, 600.0),
             (0.0, 600.0),
         ]
     );
-    // Seção 5 do F2c-1: o mesmo contorno que o cego com régua 0.
+    // Seção 5 do F2c-1: com régua 0 o aberto tem o mesmo contorno que o cego (o recorte vai até
+    // −1000, sem a coluna de canto).
+    let sem_regua = vec![
+        (0.0, -1000.0),
+        (618.0, -1000.0),
+        (618.0, -18.0),
+        (1182.0, -18.0),
+        (1182.0, -1000.0),
+        (1800.0, -1000.0),
+        (1800.0, 600.0),
+        (0.0, 600.0),
+    ];
     let mut s = Sessao::nova();
     let c = catalogo();
     let mut padrao = s.padrao_da_empresa().clone();
@@ -425,6 +431,7 @@ fn planta_do_l_e_do_u_tem_os_vertices_do_contorno() {
     let m = s
         .inserir_movel_de_partida(&pedido(PontoDePartida::RoupeiroEmU), &c)
         .unwrap();
+    assert_eq!(contorno_do_movel(&s, m), sem_regua, "aberto com régua 0");
     let cego: Vec<Canto> = cantos_de(&s, m)
         .into_iter()
         .map(|c| Canto {
@@ -433,7 +440,7 @@ fn planta_do_l_e_do_u_tem_os_vertices_do_contorno() {
         })
         .collect();
     s.editar_movel(m, EdicaoDoMovel::Cantos(cego)).unwrap();
-    assert_eq!(contorno_do_movel(&s, m), aberto, "cego com régua 0");
+    assert_eq!(contorno_do_movel(&s, m), sem_regua, "cego com régua 0");
 }
 
 #[test]
@@ -1286,32 +1293,34 @@ fn roupeiros_em_l_e_em_u_de_fabrica_nao_tem_pendencia_nem_achado() {
     }
 }
 
-/// As medidas dos exemplos 1 e 2 da seção 3.4 e 3.5 do F2c-1 (o motor sai com elas): a prateleira
-/// de canto (comprimento, largura = yf + 417, posição), os recortes no sistema local e o reforço.
+/// As medidas dos exemplos 1 e 2 da seção 3.4 e 3.5 do F2c-1 com a coluna de canto de 50 mm (o
+/// motor sai com elas): a prateleira de canto (comprimento, largura, posição), os recortes no
+/// sistema local e o reforço.
 #[test]
 fn prateleira_de_canto_e_reforco_saem_com_as_medidas_dos_exemplos_1_e_2() {
     // Exemplo 1 (L, A 1600 passa, B 1000 para): a prateleira de canto de A em X 983, com 598 de
     // comprimento. O vão do canto de B no ponto de partida é 473 (o vão de canto cresce até o vão
-    // do resto, 1.1), e não mais 400: a prateleira entra 73 mm a mais nele. Largura = yf de A
-    // (575,8) + 473 + 17 = 1065,8; Y = −(473 + 17) = −490.
+    // do resto, 1.1), e não mais 400. Com a coluna de 50 mm o braço de B anda 50 mm para a frente:
+    // largura = yf de A (575,8) + 473 + 17 + 50 = 1115,8; Y = −(473 + 17 + 50) = −540.
     let (s, m, _c) = roupeiro_em_l_inserido();
     for id in prateleiras_com_recorte(&s, m, 0) {
         let c = s.projeto().obter(id).unwrap();
         assert_mm(c.comprimento.mm(), 598.0, "L: comprimento");
-        assert_mm(c.largura.mm(), 1065.8, "L: largura");
+        assert_mm(c.largura.mm(), 1115.8, "L: largura");
         assert_mm(c.posicao.translacao[0], 983.0, "L: X");
-        assert_mm(c.posicao.translacao[1], -490.0, "L: Y");
+        assert_mm(c.posicao.translacao[1], -540.0, "L: Y");
         let recortes = recortes_locais(c);
         assert_eq!(recortes.len(), 2, "L: dois recortes");
-        // A altura do recorte (Y) vai de 0 até a frente da prateleira, que agora está 73 mm mais
-        // atrás (510 em vez de 437): o vão do canto de B cresceu para 473.
+        // A altura do recorte (Y) vai de 0 até a frente da prateleira (20 mm de recuo), que está
+        // 123 mm mais atrás que no ponto sem régua (560 em vez de 437): o vão de canto de B é 473
+        // e a coluna de 50 mm empurra B e a aba para a frente.
         assert_eq!(
             recortes[0],
-            [(0.0, 0.0), (118.0, 0.0), (118.0, 510.0), (0.0, 510.0)]
+            [(0.0, 0.0), (118.0, 0.0), (118.0, 560.0), (0.0, 560.0)]
         );
         assert_eq!(
             recortes[1],
-            [(592.8, 0.0), (598.0, 0.0), (598.0, 510.0), (592.8, 510.0)]
+            [(592.8, 0.0), (598.0, 0.0), (598.0, 560.0), (592.8, 560.0)]
         );
     }
     let reforco = s
@@ -1322,8 +1331,8 @@ fn prateleira_de_canto_e_reforco_saem_com_as_medidas_dos_exemplos_1_e_2() {
         .unwrap();
     assert_mm(reforco[0], 1000.0, "L: reforço, X");
     // Exemplo 2 (U, B 1800 passa; A 1000 para à esquerda): a prateleira de canto em X 19, com os
-    // recortes x ∈ [0, 5,2] e x ∈ [480, 598] (y de 0 a 510: o vão do canto de A é 473 no ponto de
-    // partida, 73 mm a mais que os 400 do exemplo, e a prateleira desce até lá).
+    // recortes x ∈ [0, 5,2] e x ∈ [480, 598] (y de 0 a 560: o vão do canto de A é 473 no ponto de
+    // partida, e a prateleira desce até Y = −540 com a coluna de 50 mm).
     let (s, m, _c) = u_inserido();
     let prateleira = prateleiras_com_recorte(&s, m, 1)
         .into_iter()
@@ -1335,16 +1344,16 @@ fn prateleira_de_canto_e_reforco_saem_com_as_medidas_dos_exemplos_1_e_2() {
         .expect("a prateleira de canto de B na ponta esquerda");
     let c = s.projeto().obter(prateleira).unwrap();
     assert_mm(c.comprimento.mm(), 598.0, "U: comprimento");
-    assert_mm(c.posicao.translacao[1], -490.0, "U: Y");
+    assert_mm(c.posicao.translacao[1], -540.0, "U: Y");
     let recortes = recortes_locais(c);
     assert_eq!(recortes.len(), 2, "U: dois recortes");
     assert_eq!(
         recortes[0],
-        [(0.0, 0.0), (5.2, 0.0), (5.2, 510.0), (0.0, 510.0)]
+        [(0.0, 0.0), (5.2, 0.0), (5.2, 560.0), (0.0, 560.0)]
     );
     assert_eq!(
         recortes[1],
-        [(480.0, 0.0), (598.0, 0.0), (598.0, 510.0), (480.0, 510.0)]
+        [(480.0, 0.0), (598.0, 0.0), (598.0, 560.0), (480.0, 560.0)]
     );
 }
 
@@ -1580,17 +1589,18 @@ fn roupeiro_em_l_de_fabrica_virado_a_esquerda_tem_as_portas_do_meio_com_dobradic
 }
 
 #[test]
-fn roupeiro_em_l_com_b_de_1300_virado_a_esquerda_mantem_as_portas_do_meio_de_b() {
+fn roupeiro_em_l_com_b_de_1300_virado_a_esquerda_espelha_as_portas_do_meio_de_b() {
     use modelo::LadoPorta::{Direita, Esquerda};
-    // B para no canto aberto e tem o vão de canto e duas portas no resto: ao trocar a virada,
-    // as duas portas do resto continuam com E à esquerda e D à direita.
+    // B para no canto aberto e tem o vão de canto e duas portas no resto (k = 3 portas, a última
+    // do lado oposto ao canto): com a regra nova as duas do resto são D. Virar a virada espelha
+    // o trecho (as partes se invertem e toda porta troca de lado): as duas do resto ficam E.
     let c = catalogo();
     let mut s = Sessao::nova();
     let mut p = pedido(PontoDePartida::RoupeiroEmL);
     p.larguras = [None, Some(Medida::de_mm(1300.0).unwrap()), None];
     let m = s.inserir_movel_de_partida(&p, &c).unwrap();
     let original = receita_de(&s, m);
-    assert_eq!(lados_do_meio(&original, 1), vec![Esquerda, Direita]);
+    assert_eq!(lados_do_meio(&original, 1), vec![Direita, Direita]);
     let r = s
         .editar_movel(
             m,
@@ -1600,7 +1610,7 @@ fn roupeiro_em_l_com_b_de_1300_virado_a_esquerda_mantem_as_portas_do_meio_de_b()
     assert!(r.pendencias().is_empty(), "{:?}", r.pendencias());
     assert_eq!(
         lados_do_meio(&receita_de(&s, m), 1),
-        vec![Esquerda, Direita]
+        vec![Esquerda, Esquerda]
     );
     s.editar_movel(
         m,
@@ -1720,4 +1730,551 @@ fn roupeiro_em_l_recusa_b_de_494_e_aceita_494_1_sem_pendencia() {
     p.larguras[1] = Some(Medida::de_decimos(4941));
     let m = s.inserir_movel_de_partida(&p, &c).unwrap();
     assert!(pendencias_do_motor(&mut s, m).is_empty());
+}
+
+// ---------- coluna de canto (F2c-1 com motor 8): casos 4 a 10 da seção 9 ----------
+
+/// Faixas (X, Y, Z) no móvel de uma chapa, em mm.
+fn faixas_no_movel(c: &modelo::Chapa) -> [(f64, f64); 3] {
+    let caixa = chapas::geometria::caixa_envolvente(c).expect("geometria");
+    [
+        chapas::geometria::Eixo::X,
+        chapas::geometria::Eixo::Y,
+        chapas::geometria::Eixo::Z,
+    ]
+    .map(|e| {
+        let (a, b) = caixa.faixa(e);
+        (a.mm(), b.mm())
+    })
+}
+
+/// As faixas no móvel das chapas de um papel do trecho `trecho`.
+fn faixas_do_papel(
+    s: &Sessao,
+    m: Id<Movel>,
+    trecho: u8,
+    papel: modelo::Papel,
+) -> Vec<[(f64, f64); 3]> {
+    s.projeto()
+        .chapas_do_movel(m)
+        .filter(|(_, c)| {
+            c.chave()
+                .is_some_and(|k| k.trecho == trecho && k.papel == papel)
+        })
+        .map(|(_, c)| faixas_no_movel(c))
+        .collect()
+}
+
+/// A única chapa de um papel no trecho, com as faixas no móvel.
+fn faixas_unica(s: &Sessao, m: Id<Movel>, trecho: u8, papel: modelo::Papel) -> [(f64, f64); 3] {
+    let v = faixas_do_papel(s, m, trecho, papel.clone());
+    assert_eq!(v.len(), 1, "{papel:?} do trecho {trecho}: {v:?}");
+    v[0]
+}
+
+/// Confere um intervalo em mm (tolerância de 0,05 mm).
+fn assert_par(obtido: (f64, f64), esperado: (f64, f64), qual: &str) {
+    assert!(
+        (obtido.0 - esperado.0).abs() < 0.05 && (obtido.1 - esperado.1).abs() < 0.05,
+        "{qual}: obtido {obtido:?}, esperado {esperado:?}"
+    );
+}
+
+/// Confere X e Y de uma chapa (a Z fica de fora).
+fn assert_xy(obtido: [(f64, f64); 3], x: (f64, f64), y: (f64, f64), qual: &str) {
+    assert_par(obtido[0], x, &format!("{qual} em X"));
+    assert_par(obtido[1], y, &format!("{qual} em Y"));
+}
+
+/// O lado da dobradiça da porta do vão de canto do trecho (a porta de `Fixo`, na ponta do canto).
+fn lado_do_vao_de_canto(r: &modelo::Receita, trecho: usize) -> modelo::LadoPorta {
+    let t = &r.trechos[trecho];
+    let no = partes_de(t)
+        .iter()
+        .find(|p| matches!(p.tamanho, Tamanho::Fixo(_)))
+        .expect("vão de canto")
+        .vao
+        .no;
+    let frente = t
+        .frentes
+        .iter()
+        .find(|f| f.cobre.contains(&no))
+        .expect("frente do vão de canto");
+    match frente.tipo {
+        modelo::TipoFrente::Porta { lado } => lado,
+        ref outro => panic!("vão de canto com {outro:?}"),
+    }
+}
+
+/// O roupeiro em L de fábrica com a régua de canto `regua` no padrão da empresa.
+fn roupeiro_em_l_com_regua_da_empresa(regua: f64) -> (Sessao, Id<Movel>) {
+    let mut s = Sessao::nova();
+    let c = catalogo();
+    let mut padrao = s.padrao_da_empresa().clone();
+    padrao.regua_de_canto = mm_medida(regua);
+    s.definir_padrao_da_empresa(padrao);
+    let m = s
+        .inserir_movel_de_partida(&pedido(PontoDePartida::RoupeiroEmL), &c)
+        .unwrap();
+    (s, m)
+}
+
+/// Os cantos do móvel com a régua `regua` (a edição do painel).
+fn com_regua_nos_cantos(s: &Sessao, m: Id<Movel>, regua: f64) -> Vec<Canto> {
+    cantos_de(s, m)
+        .into_iter()
+        .map(|c| Canto {
+            regua: mm_medida(regua),
+            ..c
+        })
+        .collect()
+}
+
+#[test]
+fn roupeiro_em_l_de_fabrica_com_coluna_de_50_tem_as_medidas_do_caso_4() {
+    use modelo::LadoPorta::{Direita, Esquerda};
+    // Caso 4: régua 50 (padrão), vão de canto de B com 473 mm.
+    let (mut s, m, _c) = roupeiro_em_l_inserido();
+    assert_xy(
+        faixas_unica(&s, m, 1, modelo::Papel::Regua),
+        (982.0, 1000.0),
+        (-50.0, 0.0),
+        "régua de B",
+    );
+    assert_par(
+        faixas_unica(&s, m, 1, modelo::Papel::Regua)[2],
+        (100.0, 2300.0),
+        "régua de B em Z",
+    );
+    assert_xy(
+        faixas_unica(&s, m, 1, modelo::Papel::ReforcoDeCanto),
+        (1000.0, 1100.0),
+        (-68.0, -50.0),
+        "reforço de B",
+    );
+    assert!(faixas_do_papel(&s, m, 1, modelo::Papel::LateralEsquerda).is_empty());
+    assert_par(
+        faixas_unica(&s, m, 1, modelo::Papel::LateralDireita)[1],
+        (-1050.0, -1032.0),
+        "lateral da ponta de B, em Y",
+    );
+    // As duas portas de B: a do canto Y [−548,5, −51,5] e a do meio Y [−1048,5, −551,5].
+    let mut portas: Vec<(f64, f64)> = faixas_do_papel(&s, m, 1, modelo::Papel::Porta)
+        .iter()
+        .map(|f| f[1])
+        .collect();
+    portas.sort_by(|a, b| a.0.total_cmp(&b.0));
+    assert_eq!(portas.len(), 2, "{portas:?}");
+    assert_par(portas[0], (-1048.5, -551.5), "porta do meio de B");
+    assert_par(portas[1], (-548.5, -51.5), "porta do canto de B");
+    // Prateleira de canto de A: X [983, 1581], Y [−540, 575,8].
+    for id in prateleiras_com_recorte(&s, m, 0) {
+        let c = s.projeto().obter(id).unwrap();
+        assert_xy(
+            faixas_no_movel(c),
+            (983.0, 1581.0),
+            (-540.0, 575.8),
+            "prateleira de canto",
+        );
+    }
+    let r = receita_de(&s, m);
+    assert_eq!(lado_do_vao_de_canto(&r, 1), Esquerda, "canto de B");
+    assert_eq!(lados_do_meio(&r, 1), vec![Direita], "meio de B");
+    assert!(pendencias_do_motor(&mut s, m).is_empty());
+    assert!(achados_de(&s, m).is_empty(), "{:?}", achados_de(&s, m));
+}
+
+#[test]
+fn roupeiro_em_l_virado_a_esquerda_com_coluna_tem_as_medidas_do_caso_5() {
+    use modelo::LadoPorta::{Direita, Esquerda};
+    let (mut s, m, _c) = roupeiro_em_l_inserido();
+    let original = receita_de(&s, m);
+    let r = s
+        .editar_movel(
+            m,
+            EdicaoDoMovel::Cantos(com_viradas_trocadas(&cantos_de(&s, m))),
+        )
+        .unwrap();
+    assert!(r.pendencias().is_empty(), "{:?}", r.pendencias());
+    assert_xy(
+        faixas_unica(&s, m, 1, modelo::Papel::Regua),
+        (600.0, 618.0),
+        (-50.0, 0.0),
+        "régua de B",
+    );
+    assert_xy(
+        faixas_unica(&s, m, 1, modelo::Papel::ReforcoDeCanto),
+        (500.0, 600.0),
+        (-68.0, -50.0),
+        "reforço de B",
+    );
+    for id in prateleiras_com_recorte(&s, m, 0) {
+        let c = s.projeto().obter(id).unwrap();
+        assert_xy(
+            faixas_no_movel(c),
+            (19.0, 617.0),
+            (-540.0, 575.8),
+            "prateleira de canto",
+        );
+        let recortes = recortes_locais(c);
+        assert_eq!(recortes.len(), 2, "dois recortes");
+        assert_eq!(
+            recortes[0],
+            [(0.0, 0.0), (5.2, 0.0), (5.2, 560.0), (0.0, 560.0)]
+        );
+        assert_eq!(
+            recortes[1],
+            [(480.0, 0.0), (598.0, 0.0), (598.0, 560.0), (480.0, 560.0)]
+        );
+    }
+    // B tem as partes [meio, canto]: o meio à esquerda, o vão de canto à direita.
+    let rv = receita_de(&s, m);
+    assert_eq!(lados_do_meio(&rv, 1), vec![Esquerda], "meio de B");
+    assert_eq!(lado_do_vao_de_canto(&rv, 1), Direita, "canto de B");
+    assert!(achados_de(&s, m).is_empty(), "{:?}", achados_de(&s, m));
+    // Virar de novo: a receita é a de fábrica.
+    s.editar_movel(
+        m,
+        EdicaoDoMovel::Cantos(com_viradas_trocadas(&cantos_de(&s, m))),
+    )
+    .unwrap();
+    assert_eq!(receita_de(&s, m), original);
+}
+
+#[test]
+fn roupeiro_em_u_de_fabrica_com_coluna_nos_dois_cantos_tem_as_medidas_do_caso_6() {
+    use modelo::LadoPorta::{Direita, Esquerda};
+    let (s, m, _c) = u_inserido();
+    assert_xy(
+        faixas_unica(&s, m, 0, modelo::Papel::Regua),
+        (600.0, 618.0),
+        (-50.0, 0.0),
+        "régua de A",
+    );
+    assert_xy(
+        faixas_unica(&s, m, 2, modelo::Papel::Regua),
+        (1182.0, 1200.0),
+        (-50.0, 0.0),
+        "régua de C",
+    );
+    assert_xy(
+        faixas_unica(&s, m, 0, modelo::Papel::ReforcoDeCanto),
+        (500.0, 600.0),
+        (-68.0, -50.0),
+        "reforço de A",
+    );
+    assert_xy(
+        faixas_unica(&s, m, 2, modelo::Papel::ReforcoDeCanto),
+        (1200.0, 1300.0),
+        (-68.0, -50.0),
+        "reforço de C",
+    );
+    // Prateleiras de canto de B: duas em cada ponta, X [19, 617] e X [1183, 1781].
+    let mut xs = Vec::new();
+    for id in prateleiras_com_recorte(&s, m, 1) {
+        let c = s.projeto().obter(id).unwrap();
+        let [x, y, _] = faixas_no_movel(c);
+        assert_par(y, (-540.0, 575.8), "prateleira de canto de B, em Y");
+        xs.push(x.0.round() as i64);
+    }
+    xs.sort_unstable();
+    assert_eq!(xs, vec![19, 19, 1183, 1183], "{xs:?}");
+    let r = receita_de(&s, m);
+    // A [meio E, canto D]; C [canto E, meio D].
+    assert_eq!(lados_do_meio(&r, 0), vec![Esquerda], "meio de A");
+    assert_eq!(lado_do_vao_de_canto(&r, 0), Direita, "canto de A");
+    assert_eq!(lado_do_vao_de_canto(&r, 2), Esquerda, "canto de C");
+    assert_eq!(lados_do_meio(&r, 2), vec![Direita], "meio de C");
+    assert!(achados_de(&s, m).is_empty(), "{:?}", achados_de(&s, m));
+}
+
+#[test]
+fn regua_zero_pelo_painel_no_roupeiro_em_l_tira_a_coluna_caso_7() {
+    use modelo::LadoPorta::Esquerda;
+    let (mut s, m, _c) = roupeiro_em_l_inserido();
+    let r = s
+        .editar_movel(m, EdicaoDoMovel::Cantos(com_regua_nos_cantos(&s, m, 0.0)))
+        .unwrap();
+    assert!(r.pendencias().is_empty(), "{:?}", r.pendencias());
+    assert!(reguas_do_movel(&s, m).is_empty());
+    assert_xy(
+        faixas_unica(&s, m, 1, modelo::Papel::ReforcoDeCanto),
+        (1000.0, 1100.0),
+        (-18.0, 0.0),
+        "reforço sem folga",
+    );
+    let mut portas: Vec<(f64, f64)> = faixas_do_papel(&s, m, 1, modelo::Papel::Porta)
+        .iter()
+        .map(|f| f[1])
+        .collect();
+    portas.sort_by(|a, b| b.1.total_cmp(&a.1));
+    assert_par(portas[0], (-498.5, -1.5), "porta do canto de B");
+    // A prateleira de canto desce até −490 e os recortes vão até y = 510.
+    for id in prateleiras_com_recorte(&s, m, 0) {
+        let c = s.projeto().obter(id).unwrap();
+        assert_par(
+            faixas_no_movel(c)[1],
+            (-490.0, 575.8),
+            "prateleira de canto, em Y",
+        );
+        let recortes = recortes_locais(c);
+        assert_eq!(recortes[0][2].1, 510.0, "recorte até y = 510");
+    }
+    // Os lados das portas não mudam com a edição.
+    assert_eq!(lado_do_vao_de_canto(&receita_de(&s, m), 1), Esquerda);
+    assert!(achados_de(&s, m).is_empty(), "{:?}", achados_de(&s, m));
+}
+
+#[test]
+fn regua_300_no_roupeiro_em_l_tem_as_medidas_do_caso_8_e_301_e_recusada() {
+    let (mut s, m, _c) = roupeiro_em_l_inserido();
+    s.editar_movel(m, EdicaoDoMovel::Cantos(com_regua_nos_cantos(&s, m, 300.0)))
+        .unwrap();
+    assert_xy(
+        faixas_unica(&s, m, 1, modelo::Papel::Regua),
+        (982.0, 1000.0),
+        (-300.0, 0.0),
+        "régua de 300",
+    );
+    assert_xy(
+        faixas_unica(&s, m, 1, modelo::Papel::ReforcoDeCanto),
+        (1000.0, 1100.0),
+        (-318.0, -300.0),
+        "reforço com régua de 300",
+    );
+    let mut portas: Vec<(f64, f64)> = faixas_do_papel(&s, m, 1, modelo::Papel::Porta)
+        .iter()
+        .map(|f| f[1])
+        .collect();
+    portas.sort_by(|a, b| b.1.total_cmp(&a.1));
+    assert_par(
+        portas[0],
+        (-798.5, -301.5),
+        "porta do canto com régua de 300",
+    );
+    for id in prateleiras_com_recorte(&s, m, 0) {
+        let c = s.projeto().obter(id).unwrap();
+        assert_par(
+            faixas_no_movel(c)[1],
+            (-790.0, 575.8),
+            "prateleira de canto, em Y",
+        );
+        assert_eq!(recortes_locais(c)[0][2].1, 810.0, "recorte até y = 810");
+    }
+    assert!(pendencias_do_motor(&mut s, m).is_empty());
+    assert!(achados_de(&s, m).is_empty(), "{:?}", achados_de(&s, m));
+    // 301 mm: recusado com a frase da faixa.
+    let msg = recusa(s.editar_movel(m, EdicaoDoMovel::Cantos(com_regua_nos_cantos(&s, m, 301.0))));
+    assert!(msg.contains("entre 0 e 300 mm"), "{msg}");
+}
+
+#[test]
+fn regra_de_fabrica_so_muda_os_lados_com_coluna_de_23_mm_caso_10() {
+    use modelo::LadoPorta::{Direita, Esquerda};
+    // Régua 0 e 20 (menor que espessura da frente + 5 = 23): os lados de hoje, sem coluna de 23.
+    for regua in [0.0, 20.0] {
+        let (mut s, m) = roupeiro_em_l_com_regua_da_empresa(regua);
+        let r = receita_de(&s, m);
+        assert_eq!(
+            lado_do_vao_de_canto(&r, 1),
+            Direita,
+            "canto de B, régua {regua}"
+        );
+        assert_eq!(
+            lados_do_meio(&r, 1),
+            vec![Esquerda],
+            "meio de B, régua {regua}"
+        );
+        assert!(pendencias_do_motor(&mut s, m).is_empty(), "régua {regua}");
+    }
+    let (s, m) = roupeiro_em_l_com_regua_da_empresa(0.0);
+    assert!(reguas_do_movel(&s, m).is_empty(), "régua 0 não gera peça");
+    // Régua 23: os lados novos.
+    let (s, m) = roupeiro_em_l_com_regua_da_empresa(23.0);
+    let r = receita_de(&s, m);
+    assert_eq!(
+        lado_do_vao_de_canto(&r, 1),
+        Esquerda,
+        "canto de B, régua 23"
+    );
+    assert_eq!(lados_do_meio(&r, 1), vec![Direita], "meio de B, régua 23");
+}
+
+/// Um retângulo no plano do móvel (X e Y), em mm.
+#[derive(Clone, Copy, PartialEq, Debug)]
+struct Retangulo {
+    x0: f64,
+    x1: f64,
+    y0: f64,
+    y1: f64,
+}
+
+/// Se dois retângulos se cruzam (encostar não conta; tolerância de 0,05 mm).
+fn sobrepoe(a: Retangulo, b: Retangulo) -> bool {
+    const FOLGA: f64 = 0.05;
+    a.x0 < b.x1 - FOLGA && b.x0 < a.x1 - FOLGA && a.y0 < b.y1 - FOLGA && b.y0 < a.y1 - FOLGA
+}
+
+/// As portas e a régua fechadas do móvel, no plano (X, Y).
+fn fechadas_do_movel(s: &Sessao, m: Id<Movel>) -> Vec<Retangulo> {
+    s.projeto()
+        .chapas_do_movel(m)
+        .filter(|(_, c)| matches!(c.papel, modelo::Papel::Porta | modelo::Papel::Regua))
+        .map(|(_, c)| {
+            let f = faixas_no_movel(c);
+            Retangulo {
+                x0: f[0].0,
+                x1: f[0].1,
+                y0: f[1].0,
+                y1: f[1].1,
+            }
+        })
+        .collect()
+}
+
+/// A única porta fechada com `x0` e `y0` dados.
+fn porta_em(fechadas: &[Retangulo], x0: f64, y0: f64) -> Retangulo {
+    let achadas: Vec<Retangulo> = fechadas
+        .iter()
+        .copied()
+        .filter(|r| (r.x0 - x0).abs() < 0.05 && (r.y0 - y0).abs() < 0.05)
+        .collect();
+    assert_eq!(achadas.len(), 1, "porta em ({x0}, {y0}): {achadas:?}");
+    achadas[0]
+}
+
+/// Espessura da frente (mm) da seção 5.
+const ESPESSURA_DA_FRENTE: f64 = 18.0;
+
+/// A porta de P (passa) aberta a 90°, com a dobradiça na borda `x1` (lado `Direita`) ou `x0`
+/// (lado `Esquerda`) e a folga de 3 mm: ela desce em Y a partir da face da frente de P.
+fn aberta_de_p(p: Retangulo, dobradica_em_x1: bool) -> Retangulo {
+    let comprimento = p.x1 - p.x0;
+    let (x0, x1) = if dobradica_em_x1 {
+        (p.x1 - ESPESSURA_DA_FRENTE - 3.0, p.x1 + 3.0)
+    } else {
+        (p.x0 - 3.0, p.x0 + ESPESSURA_DA_FRENTE + 3.0)
+    };
+    Retangulo {
+        x0,
+        x1,
+        y0: p.y0 - comprimento,
+        y1: p.y0,
+    }
+}
+
+/// A porta do canto de S aberta a 90°: a dobradiça na ponta da frente de P (Y = `y1`), e a porta
+/// sai para o lado oposto ao corpo de S (`corpo_a_direita`: o corpo está em X maior).
+fn aberta_de_s(s: Retangulo, corpo_a_direita: bool) -> Retangulo {
+    let comprimento = s.y1 - s.y0;
+    let (x0, x1) = if corpo_a_direita {
+        (s.x0 - comprimento, s.x0)
+    } else {
+        (s.x1, s.x1 + comprimento)
+    };
+    Retangulo {
+        x0,
+        x1,
+        y0: s.y1 - ESPESSURA_DA_FRENTE - 3.0,
+        y1: s.y1 + 3.0,
+    }
+}
+
+#[test]
+fn portas_do_canto_abrem_sem_bater_no_l_e_no_u_caso_9() {
+    use modelo::LadoPorta::{Direita, Esquerda};
+    // L: a porta de A junto do canto (X ∈ [492,5, 971,5], dobradiça em 971,5) e a do canto de B
+    // (Y ∈ [−548,5, −51,5]).
+    let (s, m, _c) = roupeiro_em_l_inserido();
+    let r = receita_de(&s, m);
+    assert_eq!(
+        lados_do_meio(&r, 0).last(),
+        Some(&Direita),
+        "dobradiça de A junto do canto"
+    );
+    let fechadas = fechadas_do_movel(&s, m);
+    let p = porta_em(&fechadas, 492.5, -18.0);
+    let sp = porta_em(&fechadas, 982.0, -548.5);
+    let ap = aberta_de_p(p, true);
+    let asp = aberta_de_s(sp, true);
+    assert_par((ap.x0, ap.x1), (950.5, 974.5), "porta de A aberta, em X");
+    assert_par((ap.y0, ap.y1), (-497.0, -18.0), "porta de A aberta, em Y");
+    assert_par(
+        (asp.x0, asp.x1),
+        (485.0, 982.0),
+        "porta do canto de B aberta, em X",
+    );
+    assert_par(
+        (asp.y0, asp.y1),
+        (-72.5, -48.5),
+        "porta do canto de B aberta, em Y",
+    );
+    assert_mm(p.y0 - asp.y1, 30.5, "folga em Y entre as portas");
+    assert_mm(sp.x0 - ap.x1, 7.5, "folga em X até a coluna");
+    for c in fechadas.iter().filter(|c| **c != p) {
+        assert!(!sobrepoe(ap, *c), "porta de A aberta cruza {c:?}");
+    }
+    for c in fechadas.iter().filter(|c| **c != sp) {
+        assert!(!sobrepoe(asp, *c), "porta do canto de B aberta cruza {c:?}");
+    }
+
+    // U: a porta de B (dobradiça à esquerda, X ∈ [628,5; 1171,5]) e as portas dos cantos de A
+    // (X ∈ [600, 618]) e de C (X ∈ [1182, 1200]), com Y ∈ [−548,5; −51,5].
+    let (s, m, _c) = u_inserido();
+    let r = receita_de(&s, m);
+    assert_eq!(
+        lados_do_meio(&r, 1),
+        vec![Esquerda],
+        "dobradiça de B junto do canto 0"
+    );
+    let fechadas = fechadas_do_movel(&s, m);
+    let pb = porta_em(&fechadas, 628.5, -18.0);
+    let sa = porta_em(&fechadas, 600.0, -548.5);
+    let sc = porta_em(&fechadas, 1182.0, -548.5);
+    let ab = aberta_de_p(pb, false);
+    let asa = aberta_de_s(sa, false);
+    let asc = aberta_de_s(sc, true);
+    // Canto 0: a porta de B abre para a frente e fica 7,5 mm da coluna de A (X ≤ 618).
+    let coluna_a = fechadas
+        .iter()
+        .copied()
+        .find(|r| (r.x0 - 600.0).abs() < 0.05 && (r.y0 + 50.0).abs() < 0.05)
+        .expect("coluna de A");
+    assert_mm(ab.x0 - coluna_a.x1, 7.5, "folga em X até a coluna de A");
+    assert_par((ab.x0, ab.x1), (625.5, 649.5), "porta de B aberta, em X");
+    assert_par((ab.y0, ab.y1), (-561.0, -18.0), "porta de B aberta, em Y");
+    assert_par(
+        (asa.x0, asa.x1),
+        (618.0, 1115.0),
+        "porta do canto de A aberta, em X",
+    );
+    assert_par(
+        (asa.y0, asa.y1),
+        (-72.5, -48.5),
+        "porta do canto de A aberta, em Y",
+    );
+    assert_par(
+        (asc.x0, asc.x1),
+        (685.0, 1182.0),
+        "porta do canto de C aberta, em X",
+    );
+    assert_mm(
+        pb.y0 - asa.y1,
+        30.5,
+        "folga em Y entre a porta de A e a de B",
+    );
+    assert_mm(
+        pb.y0 - asc.y1,
+        30.5,
+        "folga em Y entre a porta de C e a de B",
+    );
+    for c in fechadas.iter().filter(|c| **c != pb) {
+        assert!(!sobrepoe(ab, *c), "porta de B aberta cruza {c:?}");
+    }
+    for c in fechadas.iter().filter(|c| **c != sa) {
+        assert!(!sobrepoe(asa, *c), "porta do canto de A aberta cruza {c:?}");
+    }
+    for c in fechadas.iter().filter(|c| **c != sc) {
+        assert!(!sobrepoe(asc, *c), "porta do canto de C aberta cruza {c:?}");
+    }
 }

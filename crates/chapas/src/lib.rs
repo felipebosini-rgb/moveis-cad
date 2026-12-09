@@ -71,4 +71,7 @@ pub use verificacao::{Achado, verificar, verificar_moveis};
 ///   para sai, entra o reforço de canto ([`Papel::ReforcoDeCanto`](modelo::Papel)) e a prateleira
 ///   do trecho que passa vira prateleira de canto (com recorte). Cego, régua e móveis de um
 ///   trecho geram as mesmas chapas de antes.
-pub const VERSAO_MOTOR: u32 = 7;
+/// - 8: coluna de canto no canto aberto: a régua do canto vale também no aberto (a mesma folga
+///   e a mesma peça ([`Papel::Regua`](modelo::Papel)) do cego, ao lado do reforço de canto). Com
+///   régua zero, cego e móveis de um trecho geram as mesmas chapas de antes.
+pub const VERSAO_MOTOR: u32 = 8;

@@ -143,8 +143,15 @@ impl Montagem<'_> {
         self.frente_com(cobre, LadoPorta::Esquerda)
     }
 
-    /// Como `frente`, com a porta única de dobradiças do `lado` dado (a parte de canto do trecho
-    /// que para leva as dobradiças do lado oposto ao canto).
+    /// A regra nova das dobradiças do canto aberto (F2c-1, seção 4.1): só vale com a régua de
+    /// canto que cabe a porta (régua ≥ espessura da frente + 5 mm, para a porta do canto abrir
+    /// sem bater na de P) e com reforço de canto no padrão (a peça que recebe a dobradiça).
+    fn dobradica_do_canto(&self) -> bool {
+        self.d.regua >= self.d.espessura_frente + mm(5.0)
+            && self.molde.padrao.reforco_de_canto > Medida::ZERO
+    }
+
+    /// Como `frente`, com a porta única de dobradiças do `lado` dado.
     fn frente_com(&mut self, cobre: Vec<u32>, lado: LadoPorta) -> Frente {
         let no = self.no();
         let tipo = if self.d.pares.contains(&no) {
@@ -180,9 +187,11 @@ impl Montagem<'_> {
     /// Um trecho de `largura`. `cega_esq` e `cega_dir` são a largura livre e as prateleiras da
     /// parte cega de cada lado (`None` = sem parte cega ali; é o trecho que passa). `canto_de_s` é
     /// a virada do canto aberto em que o trecho para (`None` = não para em canto aberto): a parte
-    /// de canto (vão de `divisao_do_canto`, vazio, com a porta própria de dobradiças do lado
-    /// oposto ao canto) fica na ponta do canto. O vão livre do meio vira uma ou mais portas
-    /// (`portas_do_meio`); no trecho de canto, o resto se divide em `divisao_do_canto` portas.
+    /// de canto (vão de `divisao_do_canto`, vazio, com a porta própria) fica na ponta do canto.
+    /// As dobradiças dessas portas seguem `lado_da_porta_no_canto` se vale a regra nova
+    /// (`dobradica_do_canto`); senão, a porta do canto fica do lado oposto ao canto, como antes.
+    /// O vão livre do meio vira uma ou mais portas (`portas_do_meio`); no trecho de canto, o
+    /// resto se divide em `divisao_do_canto` portas.
     /// Sem nada disso, o trecho é o de um ponto reto: um vão com prateleiras e a frente sobre ele.
     fn trecho(
         &mut self,
@@ -228,16 +237,26 @@ impl Montagem<'_> {
             None if self.dividir_meio => portas_do_meio(livre, e),
             None => 1,
         };
+        // A virada do canto só vale para o lado das dobradiças com a regra nova.
+        let virada_da_regra_nova = canto_de_s.filter(|_| self.dobradica_do_canto());
         let mut frentes = Vec::new();
         for i in 0..n {
             // Um vão com a porta única e as prateleiras; com mais de um, as dobradiças da
-            // primeira metade ficam à esquerda e as da outra à direita.
+            // primeira metade ficam à esquerda e as da outra à direita (regra de hoje).
             let meio = self.no();
             let item = self.prateleiras_de(self.prateleiras);
-            let lado = if n == 1 || i < n / 2 {
-                LadoPorta::Esquerda
-            } else {
-                LadoPorta::Direita
+            let lado = match virada_da_regra_nova {
+                // A porta do meio de índice `i` (na ordem das partes) é a `j`-ésima a contar do
+                // canto, com `j = 0` a do vão de canto.
+                Some(virada) => {
+                    let j = match virada {
+                        Lado::Direita => i + 1,
+                        Lado::Esquerda => n - i,
+                    };
+                    lado_da_porta_no_canto(virada, j, n + 1)
+                }
+                None if n == 1 || i < n / 2 => LadoPorta::Esquerda,
+                None => LadoPorta::Direita,
             };
             frentes.push(self.frente_com(vec![meio], lado));
             partes.push(Parte::nova(
@@ -255,9 +274,14 @@ impl Montagem<'_> {
             // O trecho que para não é o que passa: não tem parte cega, e a parte de canto entra
             // na ponta do canto (`Direita`: a primeira; `Esquerda`: a última), como o motor a acha.
             let no_canto = self.no();
-            let lado = match virada {
-                Lado::Direita => LadoPorta::Direita,
-                Lado::Esquerda => LadoPorta::Esquerda,
+            // A porta do vão de canto é a de `j = 0`: com a regra nova, do lado do canto; senão,
+            // do lado oposto (regra de hoje).
+            let lado = match virada_da_regra_nova {
+                Some(virada) => lado_da_porta_no_canto(virada, 0, n + 1),
+                None => match virada {
+                    Lado::Direita => LadoPorta::Direita,
+                    Lado::Esquerda => LadoPorta::Esquerda,
+                },
             };
             frentes.push(self.frente_com(vec![no_canto], lado));
             let parte = Parte::nova(
@@ -283,6 +307,28 @@ impl Montagem<'_> {
             },
             frentes,
         }
+    }
+}
+
+/// O lado da dobradiça da porta `j` de um trecho que para num canto aberto (F2c-1, seção 4.1), com
+/// `j` contado a partir do canto (0 = a do vão de canto) e `k` portas no trecho. As de `j` par
+/// ficam do lado do canto e as de `j` ímpar do lado oposto; se `k` é ímpar, a última (`j = k − 1`)
+/// fica do lado oposto (a dobradiça na lateral da ponta). `Direita` tem o canto à esquerda da
+/// parte, então o lado do canto é `Esquerda`; `Esquerda` é o espelho.
+fn lado_da_porta_no_canto(virada: Lado, j: usize, k: usize) -> LadoPorta {
+    let do_canto = match virada {
+        Lado::Direita => LadoPorta::Esquerda,
+        Lado::Esquerda => LadoPorta::Direita,
+    };
+    let oposto = match virada {
+        Lado::Direita => LadoPorta::Direita,
+        Lado::Esquerda => LadoPorta::Esquerda,
+    };
+    let ultima_de_k_impar = k % 2 == 1 && j == k - 1;
+    if j.is_multiple_of(2) && !ultima_de_k_impar {
+        do_canto
+    } else {
+        oposto
     }
 }
 

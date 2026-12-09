@@ -538,11 +538,12 @@ fn roupeiro_em_u_encosta_nas_duas_pontas_do_canto_e_avisa_a_asa_oposta() {
     let encaixe = encaixar_na_lista(&mut s, m, no_canto(baixo)).unwrap();
     confere_encostado_no_canto(&s, m, encaixe.ponto);
     let (x0, x1, y0, y1) = caixa_no_mundo(&s, m);
-    // U aberto (F2c-1: régua 0): B de 1800 com 600 de profundidade, e as asas de 1000 (600 + 1000 =
-    // 1600 no sentido das asas): 1800 × 1600.
+    // U aberto com a coluna de canto (régua 50 de fábrica): B de 1800 com 600 de profundidade, e
+    // as asas de 1000 com a folga de 50 mm da coluna (600 + 50 + 1000 = 1650 no sentido das
+    // asas): 1800 × 1650.
     assert!(
-        perto(x1 - x0, 1800.0) && perto(y1 - y0, 1600.0)
-            || perto(x1 - x0, 1600.0) && perto(y1 - y0, 1800.0),
+        perto(x1 - x0, 1800.0) && perto(y1 - y0, 1650.0)
+            || perto(x1 - x0, 1650.0) && perto(y1 - y0, 1800.0),
         "{}",
         bbox((x0, x1, y0, y1))
     );

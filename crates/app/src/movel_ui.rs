@@ -15,8 +15,8 @@ use editor::movel::{
     ConteudoDoVao, LinhaDeFrente, LinhaDeVao, ParametrosDoCanto, prefixo_do_trecho,
 };
 use editor::{
-    AlteracaoDeFrente, CampoDoCabideiro, EdicaoDoMovel, PapelDaFita, PapelDoMaterial,
-    ParametrosDoMovel, Sessao, ler_medida,
+    AlteracaoDeFrente, CampoDoCabideiro, EdicaoDoMovel, ErroMedida, FRASE_AVANCO_FORA_DA_FAIXA,
+    PapelDaFita, PapelDoMaterial, ParametrosDoMovel, Sessao, ler_medida,
 };
 use modelo::{
     Base, Canto, Fundo, Id, ItemFerragem, JuncaoCaixa, Lado, LadoDoTamponamento, LadoPorta,
@@ -261,10 +261,7 @@ fn tamponamento_do_primeiro_marcado(
     trecho: usize,
 ) -> Option<Tamponamento> {
     let r = sessao.projeto().obter(movel)?.receita.as_ref()?;
-    let t = r.trechos.get(trecho)?;
-    LadoDoTamponamento::TODOS
-        .iter()
-        .find_map(|lado| t.acabamentos.do_lado(*lado))
+    r.trechos.get(trecho)?.acabamentos.primeiro_marcado()
 }
 
 fn nome_do_tipo(t: TipoFrente) -> &'static str {
@@ -1485,6 +1482,17 @@ pub fn medida_positiva(texto: &str) -> Result<Medida, String> {
 /// que recusa com a frase dela.
 fn medida_de_regua(texto: &str) -> Result<Medida, String> {
     // O `ler_medida` só aceita o positivo; o zero (sem régua) é lido antes dele.
+    if e_zero_digitado(texto) {
+        return Ok(Medida::ZERO);
+    }
+    let mm = ler_medida(texto).map_err(|e| e.to_string())?;
+    Medida::de_mm(mm)
+        .map(Medida::arredondar_decimo)
+        .ok_or_else(|| "Régua: medida fora do que o programa aceita.".to_owned())
+}
+
+/// Se o texto digitado é zero (com ou sem unidade): o `ler_medida` só lê o positivo.
+fn e_zero_digitado(texto: &str) -> bool {
     let sem_unidade = texto
         .trim()
         .to_lowercase()
@@ -1493,13 +1501,19 @@ fn medida_de_regua(texto: &str) -> Result<Medida, String> {
         .trim_end_matches('m')
         .trim()
         .replace(',', ".");
-    if sem_unidade.parse::<f64>() == Ok(0.0) {
+    sem_unidade.parse::<f64>() == Ok(0.0)
+}
+
+/// O avanço do tamponamento digitado, em mm. Zero vale (a chapa rente à frente da caixa); negativo
+/// fica com a frase da sessão, como o acima de 100 mm.
+fn medida_de_avanco(texto: &str) -> Result<Medida, String> {
+    if e_zero_digitado(texto) {
         return Ok(Medida::ZERO);
     }
-    let mm = ler_medida(texto).map_err(|e| e.to_string())?;
-    Medida::de_mm(mm)
-        .map(Medida::arredondar_decimo)
-        .ok_or_else(|| "Régua: medida fora do que o programa aceita.".to_owned())
+    match ler_medida(texto) {
+        Err(ErroMedida::NaoPositiva) => Err(FRASE_AVANCO_FORA_DA_FAIXA.into()),
+        _ => medida_positiva(texto),
+    }
 }
 
 pub(crate) fn executar_campo(
@@ -1546,7 +1560,7 @@ pub(crate) fn executar_campo(
             let avanco = if texto.trim().is_empty() {
                 None
             } else {
-                Some(medida(texto)?)
+                Some(medida_de_avanco(texto)?)
             };
             let material =
                 tamponamento_do_primeiro_marcado(sessao, movel, trecho).and_then(|t| t.material);
@@ -2299,6 +2313,27 @@ pub(crate) mod testes {
 
         // O lado de baixo do aéreo (suspenso) pode; o botão some do desabilitado.
         assert!(botao(&p, "TAMPONAMENTO", "Lados", "Inf.").habilitado);
+    }
+
+    #[test]
+    fn o_avanco_do_tamponamento_aceita_zero_e_recusa_fora_da_faixa_com_a_frase() {
+        let mut s = Sessao::nova();
+        let c = catalogo();
+        let m = s
+            .inserir_movel_de_partida(&pedido_do_ponto(PontoDePartida::Aereo), &c)
+            .unwrap();
+        s.alternar_tamponamento(m, 0, LadoDoTamponamento::Esquerdo)
+            .unwrap();
+        // O zero vale: a chapa rente à frente da caixa.
+        executar_campo(&mut s, &c, m, &Acao::TamponamentoDoAvanco, "0").expect("zero vale");
+        let avanco = tamponamento_do_primeiro_marcado(&s, m, 0).and_then(|t| t.avanco_frontal);
+        assert_eq!(avanco, Some(Medida::ZERO));
+        // Fora de 0 a 100: a frase da sessão, sem UUID nem caminho de campo.
+        for texto in ["150", "-5"] {
+            let erro = executar_campo(&mut s, &c, m, &Acao::TamponamentoDoAvanco, texto)
+                .expect_err("fora da faixa");
+            assert_eq!(erro, FRASE_AVANCO_FORA_DA_FAIXA, "{texto}");
+        }
     }
 
     #[test]

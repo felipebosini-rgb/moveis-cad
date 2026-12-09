@@ -194,6 +194,14 @@ impl Acabamentos {
     pub fn do_lado(&self, lado: LadoDoTamponamento) -> Option<Tamponamento> {
         self.tamponamento[lado.indice()]
     }
+
+    /// O tamponamento do primeiro lado marcado (na ordem de [`LadoDoTamponamento::TODOS`]), se
+    /// há um: o material e o avanço que a tela mostra para o trecho.
+    pub fn primeiro_marcado(&self) -> Option<Tamponamento> {
+        LadoDoTamponamento::TODOS
+            .iter()
+            .find_map(|lado| self.do_lado(*lado))
+    }
 }
 
 /// Um dos quatro lados que o tamponamento pode vestir: esquerdo e direito (laterais), superior

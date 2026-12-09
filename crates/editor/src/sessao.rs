@@ -69,7 +69,7 @@ const TOLERANCIA_DO_EIXO: f64 = 0.05;
 
 mod cabideiro;
 pub use cabideiro::PainelDoCabideiro;
-pub use tamponamento::EstadoDoTamponamento;
+pub use tamponamento::{EstadoDoTamponamento, FRASE_AVANCO_FORA_DA_FAIXA};
 mod correr;
 mod elevacao;
 mod gaveteiro;

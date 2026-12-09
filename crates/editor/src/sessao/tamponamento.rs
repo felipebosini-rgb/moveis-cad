@@ -5,12 +5,15 @@
 //! validação do modelo recusa de novo o que sobrar (com a mesma frase, de outro jeito).
 
 use modelo::{
-    Id, LadoDoTamponamento, Material, Medida, Movel, RecusaDoTamponamento, Tamponamento,
-    recusa_do_tamponamento,
+    AVANCO_FRONTAL_MAXIMO_MM, Id, LadoDoTamponamento, Material, Medida, Movel,
+    RecusaDoTamponamento, Tamponamento, recusa_do_tamponamento,
 };
 
 use super::Sessao;
 use crate::movel::{EdicaoDoMovel, ErroEdicao, ResultadoDaEdicao};
+
+/// A frase do avanço fora de 0 a 100 mm (a que a sessão e a tela dizem).
+pub const FRASE_AVANCO_FORA_DA_FAIXA: &str = "o avanço do tamponamento fica entre 0 e 100 mm";
 
 /// Um lado do trecho, como a tela o mostra.
 #[derive(Clone, Debug, PartialEq)]
@@ -62,6 +65,14 @@ impl Sessao {
             .tamponamentos_do_trecho(movel, trecho)
             .ok_or(ErroEdicao::TrechoInexistente(trecho))?[lado.indice()]
         .clone();
+        // O lado novo leva o material e o avanço de um lado já marcado do trecho (o que a tela
+        // mostra), para não sair com outra chapa ou outro avanço que os outros.
+        let comum = self
+            .projeto
+            .obter(movel)
+            .and_then(|m| m.receita.as_ref())
+            .and_then(|r| r.trechos.get(trecho))
+            .and_then(|t| t.acabamentos.primeiro_marcado());
         let tamponamento = if estado.marcado {
             None
         } else {
@@ -69,8 +80,8 @@ impl Sessao {
                 return Err(ErroEdicao::Tamponamento(motivo));
             }
             Some(Tamponamento {
-                material: None,
-                avanco_frontal: None,
+                material: comum.and_then(|t| t.material),
+                avanco_frontal: comum.and_then(|t| t.avanco_frontal),
             })
         };
         self.editar_movel(
@@ -93,6 +104,10 @@ impl Sessao {
         material: Option<Id<Material>>,
         avanco_frontal: Option<Medida>,
     ) -> Result<ResultadoDaEdicao, ErroEdicao> {
+        // Conferido aqui, com a frase da sessão (e não a do modelo, com o campo e o UUID).
+        if avanco_frontal.is_some_and(|a| !(0.0..=AVANCO_FRONTAL_MAXIMO_MM).contains(&a.mm())) {
+            return Err(ErroEdicao::Tamponamento(FRASE_AVANCO_FORA_DA_FAIXA.into()));
+        }
         self.editar_movel(
             movel,
             EdicaoDoMovel::TamponamentoDoTrecho {

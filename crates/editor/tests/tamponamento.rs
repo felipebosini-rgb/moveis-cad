@@ -4,7 +4,7 @@
 
 use catalogo::CatalogoDaEmpresa;
 use editor::peca::nome_da_peca;
-use editor::{ErroEdicao, PedidoDeInsercao, PontoDePartida, Sessao};
+use editor::{ErroEdicao, FRASE_AVANCO_FORA_DA_FAIXA, PedidoDeInsercao, PontoDePartida, Sessao};
 use modelo::{
     Base, Chave, Id, LadoDoTamponamento, Material, Medida, Movel, Papel, Receita, RegraFuracao,
     Tamponamento, TipoMaterial,
@@ -222,6 +222,54 @@ fn material_e_avanco_comuns_valem_para_todos_os_lados_marcados_num_passo() {
             "{lado:?}"
         );
     }
+}
+
+#[test]
+fn lado_novo_copia_o_material_e_o_avanco_de_um_lado_ja_marcado() {
+    // Marca o esquerdo, põe MDF-B06 e avanço 30; depois marca o superior. Ele sai com o mesmo
+    // material e avanço do esquerdo, e não com o da frente e o padrão.
+    let (mut s, m) = inserido(PontoDePartida::Aereo);
+    s.alternar_tamponamento(m, 0, LadoDoTamponamento::Esquerdo)
+        .unwrap();
+    let fora = material_id(&s, "MDF-B06");
+    s.aplicar_tamponamento_do_trecho(m, 0, Some(fora), Some(mm(30.0)))
+        .unwrap();
+    s.alternar_tamponamento(m, 0, LadoDoTamponamento::Superior)
+        .unwrap();
+    let acabamentos = receita(&s, m).trechos[0].acabamentos.clone();
+    let esquerdo = acabamentos.do_lado(LadoDoTamponamento::Esquerdo);
+    let superior = acabamentos.do_lado(LadoDoTamponamento::Superior);
+    assert_eq!(superior, esquerdo);
+    assert_eq!(
+        superior,
+        Some(Tamponamento {
+            material: Some(fora),
+            avanco_frontal: Some(mm(30.0)),
+        })
+    );
+}
+
+#[test]
+fn avanco_fora_de_0_a_100_e_recusado_com_a_frase_da_sessao() {
+    let (mut s, m) = inserido(PontoDePartida::Balcao);
+    s.alternar_tamponamento(m, 0, LadoDoTamponamento::Esquerdo)
+        .unwrap();
+    let antes = receita(&s, m);
+    for avanco in [150.0, -5.0] {
+        let texto = recusa(s.aplicar_tamponamento_do_trecho(m, 0, None, Some(mm(avanco))));
+        // A frase é a da sessão: sem o UUID do móvel nem o caminho do campo do modelo.
+        assert_eq!(texto, FRASE_AVANCO_FORA_DA_FAIXA);
+        assert!(
+            !texto.contains("receita") && !texto.contains("móvel"),
+            "{texto}"
+        );
+    }
+    assert_eq!(receita(&s, m), antes, "nada muda");
+    // Zero (rente à frente da caixa) e 100 valem.
+    s.aplicar_tamponamento_do_trecho(m, 0, None, Some(mm(0.0)))
+        .unwrap();
+    s.aplicar_tamponamento_do_trecho(m, 0, None, Some(mm(100.0)))
+        .unwrap();
 }
 
 #[test]

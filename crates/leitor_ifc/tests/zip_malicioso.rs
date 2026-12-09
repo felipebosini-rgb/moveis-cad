@@ -4,7 +4,7 @@
 mod comum;
 
 use comum::{ifc_minimo, opcoes, zip_com};
-use leitor_ifc::{Erro, Limite, Opcoes, ler_bytes};
+use leitor_ifc::{Erro, Opcoes, ler_bytes};
 
 #[test]
 fn zip_bomba_com_a_razao_configurada_e_recusada() {
@@ -38,9 +38,10 @@ fn zip_bomba_com_a_razao_padrao_de_mil_para_um_e_recusada() {
 }
 
 #[test]
-fn tamanho_declarado_mentiroso_nao_passa_do_limite_real() {
-    // Uma entrada de 1000 bytes cuja cabeçalho central diz 10 bytes. O limite é 500: a conta
-    // real (feita a cada bloco) tem de pegar, ou a leitura da entrada falha por inconsistência.
+fn tamanho_declarado_menor_que_o_real_e_recusado_pelo_proprio_zip() {
+    // Uma entrada de 1000 bytes cujo diretório central diz 10 bytes. A biblioteca de zip recusa
+    // na leitura ("larger than its declared uncompressed size"): o nosso laço por bloco (com o
+    // teste direto em `ifczip.rs`) é a segunda linha, e não é o que pega este caso.
     let conteudo = vec![b'a'; 1000];
     let mut zip = zip_com(&[("m.ifc", &conteudo)]);
     // Diretório central: assinatura PK\x01\x02; o tamanho descompactado fica no deslocamento 24.
@@ -49,19 +50,30 @@ fn tamanho_declarado_mentiroso_nao_passa_do_limite_real() {
         .rposition(|w| w == b"PK\x01\x02")
         .expect("diretório central");
     zip[central + 24..central + 28].copy_from_slice(&10u32.to_le_bytes());
-    let opcoes = Opcoes {
-        tamanho_maximo_descompactado: 500,
-        ..opcoes(false)
-    };
-    let erro = ler_bytes(zip, &opcoes).unwrap_err();
+    let erro = ler_bytes(zip, &opcoes(false)).unwrap_err();
+    match erro {
+        Erro::ZipInvalido { detalhe } => assert!(detalhe.contains("declared"), "{detalhe}"),
+        outro => panic!("esperava ZipInvalido do zip, veio {outro:?}"),
+    }
+}
+
+#[test]
+fn compactado_mentiroso_nao_esconde_a_zip_bomba() {
+    // 50 MB de espaços (razão real de cerca de 1000:1 num zip de 48 KB) com o tamanho compactado
+    // do cabeçalho trocado por 0x0FFFFFFF: com o denominador declarado, a razão daria 0; o
+    // denominador é o tamanho real do arquivo, então a bomba é recusada (revisão do PR 85, I1).
+    let mut dados = b"ISO-10303-21;\nHEADER;\nFILE_SCHEMA(('IFC4'));\nENDSEC;\nDATA;\n".to_vec();
+    dados.extend(std::iter::repeat_n(b' ', 50_000_000));
+    dados.extend_from_slice(b"ENDSEC;\nEND-ISO-10303-21;\n");
+    let mut zip = zip_com(&[("m.ifc", &dados)]);
+    let central = zip
+        .windows(4)
+        .rposition(|w| w == b"PK\x01\x02")
+        .expect("diretório central");
+    zip[central + 20..central + 24].copy_from_slice(&0x0FFF_FFFFu32.to_le_bytes());
+    let erro = ler_bytes(zip, &opcoes(false)).unwrap_err();
     assert!(
-        matches!(
-            erro,
-            Erro::LimiteExcedido {
-                qual: Limite::TamanhoDescompactado,
-                ..
-            } | Erro::ZipInvalido { .. }
-        ),
+        matches!(erro, Erro::ZipBomba { limite: 1000, .. }),
         "{erro:?}"
     );
 }

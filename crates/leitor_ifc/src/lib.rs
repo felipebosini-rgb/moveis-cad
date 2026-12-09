@@ -412,13 +412,13 @@ fn leitor_real(bytes: Vec<u8>, opcoes: Opcoes, cancelamento: Arc<Cancelamento>) 
         Vec::new()
     };
 
-    // Memória estimada: o texto, um registro por entidade e o pico por triângulo da geometria
-    // (ver `MEMORIA_POR_TRIANGULO_ESTIMADA`). É uma conta nossa, calibrada com o arquivo sintético
-    // de 235 MB, não a medida do processo.
+    // Memória estimada: o texto, os registros, as malhas guardadas e a maior saída de um objeto (o
+    // pico transitório da montagem). É uma conta nossa, calibrada no corpus (ver `memoria_estimada`).
     relatorio.memoria_estimada = memoria_estimada(
         texto.len() as u64,
         escaneio.registros.len() as u64,
-        relatorio.triangulos_total,
+        relatorio.bytes_malhas,
+        relatorio.maior_saida_de_objeto,
     );
     if relatorio.memoria_estimada > opcoes.memoria_aviso {
         relatorio.avisos.push(format!(
@@ -435,12 +435,23 @@ fn leitor_real(bytes: Vec<u8>, opcoes: Opcoes, cancelamento: Arc<Cancelamento>) 
     })
 }
 
-/// Memória estimada de uma leitura: o texto, 96 bytes por registro (a tabela de registros) e
-/// [`geometria::MEMORIA_POR_TRIANGULO_ESTIMADA`] por triângulo montado.
-fn memoria_estimada(texto: u64, registros: u64, triangulos: u64) -> u64 {
+/// Memória estimada de uma leitura, em bytes. É uma conta nossa, não a medida do processo:
+///
+/// - `2 × (texto + registros × 96)`: o texto do arquivo e a tabela de registros, mais o modelo que a
+///   biblioteca decodifica e guarda enquanto lê. O fator 2 é medido no corpus público: o pico do
+///   processo menos a linha de base (~10 MB) dividido por `texto + registros × 96` dá de 1,9 a 2,4;
+/// - `bytes_malhas`: o que fica guardado nas malhas (posições, normais e índices, de verdade);
+/// - `maior_saida_de_objeto`: o que a biblioteca contou de saída de um único objeto, o pico
+///   transitório da montagem (zero no corpus, ~100 MB no `mapeado` de 30 itens de 20 mil).
+///
+/// Medido: o erro contra o pico menos a linha de base vai de -2% a +23% nos quatro arquivos do
+/// corpus (ver `docs/leitor-ifc-etapa0.md`, §11).
+fn memoria_estimada(texto: u64, registros: u64, bytes_malhas: u64, maior_saida: u64) -> u64 {
     texto
         .saturating_add(registros.saturating_mul(96))
-        .saturating_add(triangulos.saturating_mul(geometria::MEMORIA_POR_TRIANGULO_ESTIMADA))
+        .saturating_mul(2)
+        .saturating_add(bytes_malhas)
+        .saturating_add(maior_saida)
 }
 
 /// Texto de um panic capturado (`&str` ou `String`; qualquer outra carga vira texto fixo).
@@ -513,8 +524,10 @@ mod testes {
     use super::*;
 
     #[test]
-    fn estimativa_soma_texto_registros_e_triangulos() {
-        assert_eq!(memoria_estimada(1000, 10, 2), 1000 + 960 + 2 * 420);
-        assert_eq!(memoria_estimada(0, 0, 0), 0);
+    fn estimativa_usa_bytes_reais_e_o_pico_do_objeto() {
+        // 2 × (texto + registros × 96) + malhas guardadas + maior saída de um objeto.
+        assert_eq!(memoria_estimada(1000, 10, 0, 0), 2 * (1000 + 960));
+        assert_eq!(memoria_estimada(0, 0, 84, 252), 84 + 252);
+        assert_eq!(memoria_estimada(0, 0, 0, 0), 0);
     }
 }

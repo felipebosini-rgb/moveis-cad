@@ -162,8 +162,12 @@ pub struct Relatorio {
     pub ciclos_referencias: usize,
     /// Se a geometria foi pedida nas opções.
     pub geometria_pedida: bool,
-    /// Memória estimada da leitura, em bytes (estimativa do nosso cálculo, não medida).
+    /// Memória estimada da leitura, em bytes (estimativa do nosso cálculo, não medida; ver
+    /// `docs/leitor-ifc-etapa0.md`, §11).
     pub memoria_estimada: u64,
+    /// Maior saída de um objeto, como a biblioteca conta (`output_bytes`): o pico transitório de
+    /// uma montagem. Zero sem geometria.
+    pub maior_saida_de_objeto: u64,
     /// Pico de memória alocada, quando alguém mede (o exemplo `relatorio`, no Linux). A biblioteca
     /// não mede; a leitura deixa `None`.
     pub pico_memoria: Option<u64>,
@@ -210,6 +214,7 @@ impl Default for Relatorio {
             ciclos_referencias: 0,
             geometria_pedida: false,
             memoria_estimada: 0,
+            maior_saida_de_objeto: 0,
             pico_memoria: None,
             tempo_disco: None,
             tempo_descompactar: Duration::ZERO,

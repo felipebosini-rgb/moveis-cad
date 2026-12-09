@@ -71,12 +71,6 @@ impl MalhaLida {
 /// Fator de metros para milímetros (a biblioteca entrega em metros).
 const MM_POR_METRO: f64 = 1000.0;
 
-/// Memória de pico por triângulo montado, para a estimativa de `Relatorio::memoria_estimada`: 420
-/// bytes. Medido no arquivo sintético de 235 MB (`tests/arquivo_grande.rs`): o pico do processo
-/// cresce 408 bytes por triângulo com a geometria sem vazios (o maior dos dois casos medidos, com
-/// e sem vazios), arredondado para cima. É um teto de calibração, não uma garantia.
-pub(crate) const MEMORIA_POR_TRIANGULO_ESTIMADA: u64 = 420;
-
 /// RTC do modelo, em metros: o centro dos elementos quando o modelo está longe da origem, como a
 /// biblioteca decide pela amostra de elementos (zero se estiver perto, ou se a escala não for
 /// utilizável). A biblioteca subtrai essa RTC das posições dela em f64 antes de estreitar.
@@ -243,6 +237,7 @@ pub(crate) fn gerar(
         .saturating_mul(BYTES_POR_TRIANGULO_CONTA);
     let orcamento = opcoes.trabalho_maximo_por_objeto;
     let mut maior_abertura = 0usize;
+    let mut maior_saida: u64 = 0;
     let esquema = relatorio.esquema.nome_da_biblioteca().unwrap_or("IFC4");
     let mut malhas = Vec::new();
     let mut triangulos_total: u64 = 0;
@@ -296,6 +291,9 @@ pub(crate) fn gerar(
             _ => roteador.process_element_parts(&entidade, &mut decodificador),
         });
         controle.cancelamento.desligar_conta();
+        // A saída que a biblioteca contou para este objeto: o pico transitório da montagem (ver
+        // `memoria_estimada`). Conta também o objeto recusado, que chegou a ocupar a memória.
+        maior_saida = maior_saida.max(conta.usage().output_bytes);
         // Antes de olhar o resultado: a recusa (ou o cancelamento) fica na conta mesmo que a
         // biblioteca tenha engolido o erro e devolvido uma malha parcial.
         if let Err(parada) = conta.check() {
@@ -360,6 +358,7 @@ pub(crate) fn gerar(
     }
     relatorio.triangulos_total = triangulos_total;
     relatorio.bytes_malhas = bytes_total;
+    relatorio.maior_saida_de_objeto = maior_saida;
     relatorio.caixa_modelo_mm = caixa_total;
     relatorio.escala_metros = decodificador.length_unit_scale();
     Ok(malhas)

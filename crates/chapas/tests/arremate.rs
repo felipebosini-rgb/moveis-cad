@@ -1,4 +1,4 @@
-//! O arremate contra parede e teto (motor 12): a régua de acabamento que fecha a folga entre o
+//! O arremate contra parede e teto (motor 13): a régua de acabamento que fecha a folga entre o
 //! móvel e a parede ou o teto. As medidas são conferidas à mão (ver os comentários de cada caso): a
 //! frente e o retorno de cada lado, a sobra, a emenda de canto, a fita nas bordas que aparecem, as
 //! pendências de lado de canto, o aviso de folga larga (CH032) e o de retorno que não cabe (CH033),
@@ -421,6 +421,31 @@ fn superior_de_quem_passa_do_disco_vira_pendencia_se_o_que_para_e_mais_alto() {
     let g = gerar_simples(&r, &[]);
     assert!(arremate_de(&g, 0, LadoDoArremate::Superior, 0).is_none());
     assert_eq!(pendencias(&g, CodigoPendencia::ReceitaEmConflito), 1);
+}
+
+#[test]
+fn superior_no_canto_diagonal_do_disco_vira_pendencia_e_nada_sai() {
+    // Do disco (sem a validação), o canto de A e B é diagonal e os dois têm superior marcado: o
+    // superior de cada um não sai e vira pendência de receita em conflito com a frase do modelo.
+    let mut r = aereos_em_l(Lado::Esquerda, 50.0, true, true);
+    r.cantos[0].tipo = TipoDeCanto::Diagonal;
+    r.cantos[0].regua = Medida::ZERO;
+    let g = gerar_simples(&r, &[]);
+    assert!(arremate_de(&g, 0, LadoDoArremate::Superior, 0).is_none());
+    assert!(arremate_de(&g, 1, LadoDoArremate::Superior, 0).is_none());
+    let conflitos: Vec<&str> = g
+        .pendencias
+        .iter()
+        .filter(|p| p.codigo == CodigoPendencia::ReceitaEmConflito)
+        .map(|p| p.mensagem.as_str())
+        .collect();
+    assert_eq!(conflitos.len(), 2, "{conflitos:?}");
+    assert!(
+        conflitos
+            .iter()
+            .all(|m| m.contains("o canto diagonal ainda não leva arremate superior")),
+        "{conflitos:?}"
+    );
 }
 
 // --- Ajuste manual -----------------------------------------------------------------------------

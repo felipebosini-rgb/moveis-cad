@@ -672,7 +672,7 @@ pub fn montar(sessao: &Sessao, catalogo: &CatalogoDaEmpresa, movel: Id<Movel>) -
             });
         }
 
-        // Arremate por trecho (motor 12): um botão por lado (esquerdo, direito, superior). Cada
+        // Arremate por trecho (motor 13): um botão por lado (esquerdo, direito, superior). Cada
         // lado marcado tem a sua folga; sobra, retorno e material valem para todos os marcados.
         if let Some(estados) = sessao.arremates_do_trecho(movel, p.trecho) {
             let rotulos = ["Esq.", "Dir.", "Sup."];
@@ -2283,7 +2283,7 @@ pub(crate) mod testes {
                 "TAMPO",
                 "LATERAL À VISTA",
                 "TAMPONAMENTO",
-                // O arremate vem logo depois do tamponamento, como ele (motor 12).
+                // O arremate vem logo depois do tamponamento, como ele (motor 13).
                 "ARREMATE",
                 "MATERIAIS",
                 "VÃOS",

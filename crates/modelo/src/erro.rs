@@ -278,6 +278,8 @@ pub enum Erro {
         trecho: usize,
         vizinho: usize,
     },
+    /// Arremate superior de um trecho que está num canto diagonal (ainda sem arremate superior).
+    ArremateCantoDiagonal { movel: Id<Movel>, trecho: usize },
     /// Usinagem extra de um ajuste com origem diferente de
     /// [`OrigemUsinagem::Manual`](crate::OrigemUsinagem::Manual).
     UsinagemExtraNaoManual { objeto: IdQualquer, campo: String },
@@ -496,6 +498,9 @@ impl RecusaDoArremate {
                 trecho,
                 vizinho,
             },
+            RecusaDoArremate::CantoDiagonal { trecho } => {
+                Erro::ArremateCantoDiagonal { movel, trecho }
+            }
         }
     }
 }
@@ -799,6 +804,11 @@ impl fmt::Display for Erro {
                     trecho: *trecho,
                     lado: *lado
                 }
+            ),
+            Erro::ArremateCantoDiagonal { movel, trecho } => write!(
+                f,
+                "móvel {movel}: {}",
+                RecusaDoArremate::CantoDiagonal { trecho: *trecho }
             ),
             Erro::ArremateAlturaNoCanto {
                 movel,

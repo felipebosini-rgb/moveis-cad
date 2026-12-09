@@ -1,8 +1,9 @@
 //! O arremate por trecho (`Acabamentos::arremate`): a régua de acabamento que fecha a folga entre
 //! o móvel e a parede (esquerda e direita) ou o teto (superior). A validação recusa a folga fora
 //! da faixa (lateral até 300 mm, superior até 600 mm), a sobra acima de 50 mm, o retorno acima
-//! de 150 mm, o material que não é chapa, o lado de canto e o superior de quem passa num canto
-//! quando o que para nele é mais alto. O JSON só grava a chave quando há arremate, e vai e volta
+//! de 150 mm, o material que não é chapa, o lado de canto, o superior de quem passa num canto
+//! quando o que para nele é mais alto e o superior de qualquer trecho de um canto diagonal (que
+//! ainda não leva arremate superior). O JSON só grava a chave quando há arremate, e vai e volta
 //! sem mudar nada.
 
 mod comum;
@@ -78,6 +79,16 @@ fn em_l(tx: &mut Tx<'_>, virada: Lado, passa: Passa) -> Result<(), Erro> {
                 regua: Medida::ZERO,
             }];
             r.proximo_no = 200;
+        }
+    })
+}
+
+/// O L de [`em_l`] com o canto trocado por um diagonal, como o motor grava (sem régua).
+fn em_diagonal(tx: &mut Tx<'_>) -> Result<(), Erro> {
+    tx.alterar(id::<Movel>(BALCAO), |m| {
+        if let Some(r) = &mut m.receita {
+            r.cantos[0].tipo = TipoDeCanto::Diagonal;
+            r.cantos[0].regua = Medida::ZERO;
         }
     })
 }
@@ -372,4 +383,77 @@ fn recusa_do_arremate_diz_a_frase_do_modelo() {
         r.to_string(),
         "o lado esquerdo do trecho B encosta no canto e não leva arremate"
     );
+}
+
+#[test]
+fn superior_no_canto_diagonal_e_recusado_nos_dois_trechos_com_a_frase() {
+    // O canto diagonal liga A e B; o superior de qualquer um dos dois é recusado.
+    let erro = recusa(|tx| {
+        em_l(tx, Lado::Esquerda, Passa::Primeiro)?;
+        em_diagonal(tx)?;
+        marcar(tx, 0, LadoDoArremate::Superior, 100.0)
+    });
+    assert!(
+        matches!(erro, Erro::ArremateCantoDiagonal { trecho: 0, .. }),
+        "{erro:?}"
+    );
+    assert!(
+        erro.to_string()
+            .contains("o canto diagonal ainda não leva arremate superior"),
+        "{erro}"
+    );
+    let erro_b = recusa(|tx| {
+        em_l(tx, Lado::Esquerda, Passa::Primeiro)?;
+        em_diagonal(tx)?;
+        marcar(tx, 1, LadoDoArremate::Superior, 100.0)
+    });
+    assert!(
+        matches!(erro_b, Erro::ArremateCantoDiagonal { trecho: 1, .. }),
+        "{erro_b:?}"
+    );
+}
+
+#[test]
+fn lado_de_canto_no_diagonal_e_recusado_por_lados_de_canto() {
+    // O lado que encosta no diagonal é recusado pela mesma regra do canto aberto ou cego: a
+    // face do canto é do outro trecho.
+    assert_eq!(
+        lados_de_canto_do_exemplo_diagonal(),
+        [[true, false], [false, true]]
+    );
+    let erro = recusa(|tx| {
+        em_l(tx, Lado::Esquerda, Passa::Primeiro)?;
+        em_diagonal(tx)?;
+        marcar(tx, 0, LadoDoArremate::Esquerdo, 30.0)
+    });
+    assert!(
+        matches!(erro, Erro::ArremateNoCanto { trecho: 0, .. }),
+        "{erro:?}"
+    );
+}
+
+#[test]
+fn canto_diagonal_sem_arremate_superior_e_aceito() {
+    // Sem arremate nenhum no canto diagonal, o projeto é válido: a recusa é só do arremate.
+    aceita(|tx| {
+        em_l(tx, Lado::Esquerda, Passa::Primeiro)?;
+        em_diagonal(tx)
+    });
+}
+
+/// Os lados de canto `[esquerdo, direito]` de cada trecho do L com o canto diagonal de
+/// [`em_diagonal`], por [`lados_de_canto`]: A (que passa, virada à esquerda) tem o esquerdo e B
+/// (que para) tem o direito.
+fn lados_de_canto_do_exemplo_diagonal() -> [[bool; 2]; 2] {
+    let mut p = exemplo();
+    p.transacao("lados", |tx| {
+        em_l(tx, Lado::Esquerda, Passa::Primeiro)?;
+        em_diagonal(tx)
+    })
+    .expect("o L diagonal é aceito");
+    let r = p
+        .obter(id::<Movel>(BALCAO))
+        .and_then(|m| m.receita.clone())
+        .expect("o balcão tem receita");
+    [lados_de_canto(&r, 0), lados_de_canto(&r, 1)]
 }

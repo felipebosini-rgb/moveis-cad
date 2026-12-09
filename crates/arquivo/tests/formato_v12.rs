@@ -1,7 +1,7 @@
 //! O exemplo da versão 12 do formato (a porta de canto `porta_de_canto` do móvel `0x78` com a
 //! dobradiça de ligação, a ferragem de canto no vão do canto e o reforço de canto de 80 mm) é
 //! histórico: abre pelas conversões até a atual (12 → 13 por último) e avisa da primeira gravação.
-//! O exemplo da versão atual é o de `formato_v15`.
+//! O exemplo da versão atual é o de `formato_v16`.
 //!
 //! O exemplo são as **entradas** do pacote, soltas em `tests/dados/v12/`, e o arquivo ZIP real
 //! `tests/dados/exemplo-v12.axarq` (gravado pelo programa da versão 12 e **nunca mais regravado**).
@@ -9,7 +9,7 @@
 //! 69: a porta de canto estava no trecho que para (A), o que dava `FrenteInvalida`; agora está no
 //! trecho que passa (B). O formato não mudou (o PR 69 ainda não tinha sido publicado).
 //!
-//! Para gravar (só ao criar o exemplo; recusa se já existe), agora só a versão atual: ver `formato_v15`.
+//! Para gravar (só ao criar o exemplo; recusa se já existe), agora só a versão atual: ver `formato_v16`.
 
 mod comum;
 
@@ -89,7 +89,7 @@ fn exemplo_v12_abre_e_e_igual_ao_esperado() {
     assert_eq!(lido, esperado());
     assert_eq!(lido.manifesto.versao_formato, VERSAO_FORMATO);
 
-    // Regravar hoje (com a versão 13) é conferido no `formato_v15`: este exemplo nunca é regravado.
+    // Regravar hoje (com a versão 13) é conferido no `formato_v16`: este exemplo nunca é regravado.
 }
 
 #[test]

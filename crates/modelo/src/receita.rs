@@ -567,6 +567,9 @@ pub enum RecusaDoArremate {
     /// O superior do trecho que passa num canto, quando o que para nele é mais alto: a régua do
     /// que passa atravessaria a caixa do que para.
     AlturaNoCanto { trecho: usize, vizinho: usize },
+    /// O superior de um trecho que está num canto diagonal (o que passa ou o que para). O canto
+    /// diagonal ainda não tem arremate superior: a régua não sairia contra a parede certa.
+    CantoDiagonal { trecho: usize },
 }
 
 impl fmt::Display for RecusaDoArremate {
@@ -578,6 +581,9 @@ impl fmt::Display for RecusaDoArremate {
                 lado.descricao(),
                 nome_do_trecho(trecho)
             ),
+            RecusaDoArremate::CantoDiagonal { .. } => {
+                write!(f, "o canto diagonal ainda não leva arremate superior")
+            }
             RecusaDoArremate::AlturaNoCanto { trecho, vizinho } => write!(
                 f,
                 "o trecho {} é mais alto que o {} no canto: o arremate superior do {} \
@@ -591,10 +597,22 @@ impl fmt::Display for RecusaDoArremate {
     }
 }
 
+/// Se o trecho participa de um canto diagonal, seja o que passa, seja o que para. O canto `i` liga
+/// os trechos `i` e `i + 1` (como em [`lados_de_canto`]).
+fn no_canto_diagonal(receita: &Receita, trecho: usize) -> bool {
+    receita
+        .cantos
+        .iter()
+        .enumerate()
+        .any(|(i, c)| matches!(c.tipo, TipoDeCanto::Diagonal) && (trecho == i || trecho == i + 1))
+}
+
 /// Por que o lado `lado` do trecho `trecho` não pode levar arremate nesta receita, ou `None` se
 /// pode. É a regra que a validação, o motor e o editor usam:
 ///
 /// - lado de canto (esquerdo ou direito, ver [`lados_de_canto`]), a mesma regra do tamponamento;
+/// - superior de qualquer trecho de um canto diagonal: o canto diagonal ainda não leva arremate
+///   superior;
 /// - superior do trecho que passa num canto, quando o trecho que para nele tem o topo mais alto.
 ///   O topo é comparado pelas faces da caixa, como no tamponamento; a chapa do arremate não
 ///   entra na conta (a espessura é do catálogo). Empatadas as faces, conta como mais alto o que
@@ -616,6 +634,9 @@ pub fn recusa_do_arremate(
     }
     if lado != LadoDoArremate::Superior {
         return None;
+    }
+    if no_canto_diagonal(receita, trecho) {
+        return Some(RecusaDoArremate::CantoDiagonal { trecho });
     }
     for (k, canto) in receita.cantos.iter().enumerate() {
         let (passa, para) = match canto.passa {

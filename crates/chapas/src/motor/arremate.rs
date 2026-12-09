@@ -1,4 +1,4 @@
-//! Arremate contra parede e teto (motor 12): a régua de acabamento que fecha a folga entre o
+//! Arremate contra parede e teto (motor 13): a régua de acabamento que fecha a folga entre o
 //! móvel e a parede (esquerda e direita) ou o teto (superior). Vai no plano da frente, feita do
 //! material da frente (ou o dado), com um **retorno** escondido que a prende no móvel e com
 //! **sobra** para recorte em obra (a parede nunca é reta). Sem furo e sem ferragem. Roda depois

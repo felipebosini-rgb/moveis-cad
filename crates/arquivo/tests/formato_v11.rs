@@ -1,13 +1,13 @@
 //! O exemplo da versão 11 do formato (o reforço de canto do móvel `0x78` fora do valor de fábrica,
 //! 80 mm, e a régua de 30 mm do exemplo v10, junto dos cantos entre trechos do U) é histórico: abre
 //! pelas conversões até a atual (11 → 12 → 13) e avisa da primeira gravação. O exemplo da
-//! versão atual é o de `formato_v15`.
+//! versão atual é o de `formato_v16`.
 //!
 //! O exemplo são as **entradas** do pacote, soltas em `tests/dados/v11/`, e o arquivo ZIP real
 //! `tests/dados/exemplo-v11.axarq` (gravado pelo programa da versão 11 e **nunca mais regravado**).
 //! O projeto é o [`projeto_completo_v11`].
 //!
-//! Para gravar (só ao criar o exemplo; recusa se já existe), agora só a versão atual: ver `formato_v15`.
+//! Para gravar (só ao criar o exemplo; recusa se já existe), agora só a versão atual: ver `formato_v16`.
 
 mod comum;
 
@@ -85,7 +85,7 @@ fn exemplo_v11_abre_e_e_igual_ao_esperado() {
         Pacote::de_entradas(entradas.clone(), &Limites::default()).expect("o exemplo v11 abre");
     assert_eq!(lido, esperado());
     assert_eq!(lido.manifesto.versao_formato, VERSAO_FORMATO);
-    // Regravar hoje (com a versão 13) é conferido no `formato_v15`: este exemplo nunca é regravado.
+    // Regravar hoje (com a versão 13) é conferido no `formato_v16`: este exemplo nunca é regravado.
 }
 
 #[test]

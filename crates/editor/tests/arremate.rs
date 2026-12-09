@@ -1,6 +1,7 @@
 //! O arremate contra parede e teto na sessão (motor 13): marcar e tirar um lado num passo de
 //! desfazer, a folga de um lado, a sobra, o retorno e o material comuns a todos os lados marcados
-//! num passo só, a recusa no lado de canto com a frase do modelo e o nome da peça.
+//! num passo só, a recusa no lado de canto e no superior do canto diagonal com a frase do modelo
+//! e o nome da peça.
 
 use catalogo::CatalogoDaEmpresa;
 use editor::peca::nome_da_peca;
@@ -9,7 +10,8 @@ use editor::{
     Sessao,
 };
 use modelo::{
-    Chave, Id, LadoDoArremate, Material, Medida, Movel, Papel, Receita, RegraFuracao, TipoMaterial,
+    Chave, Id, LadoDoArremate, Material, Medida, Movel, Papel, Receita, RegraFuracao, TipoDeCanto,
+    TipoMaterial,
 };
 
 fn chapa(codigo: &str, nome: &str, espessura_mm: i32, veio: bool) -> Material {
@@ -322,6 +324,34 @@ fn lado_de_canto_e_recusado_com_a_frase() {
     );
     let antes = receita(&s, m);
     let msg = recusa(s.alternar_arremate(m, 0, no_canto.lado));
+    assert_eq!(msg, frase);
+    assert_eq!(receita(&s, m), antes);
+}
+
+#[test]
+fn superior_no_canto_diagonal_e_recusado_com_a_frase_do_modelo() {
+    // O L com o canto trocado por diagonal (como o motor grava, sem régua): o superior de A não
+    // pode ser marcado, e o editor mostra a mesma frase da validação, sem mudar nada.
+    let (s0, m) = inserido(PontoDePartida::BalcaoEmL);
+    let mut projeto = s0.projeto().clone();
+    projeto
+        .transacao("canto diagonal", |tx| {
+            tx.alterar(m, |movel| {
+                if let Some(r) = &mut movel.receita {
+                    r.cantos[0].tipo = TipoDeCanto::Diagonal;
+                    r.cantos[0].regua = Medida::ZERO;
+                }
+            })
+        })
+        .expect("o L com canto diagonal é aceito");
+    let mut s = Sessao::com_projeto(projeto);
+    let estado = s.arremates_do_trecho(m, 0).unwrap();
+    let superior = &estado[LadoDoArremate::Superior.indice()];
+    assert!(!superior.permitido);
+    let frase = superior.motivo.clone().expect("motivo");
+    assert_eq!(frase, "o canto diagonal ainda não leva arremate superior");
+    let antes = receita(&s, m);
+    let msg = recusa(s.alternar_arremate(m, 0, LadoDoArremate::Superior));
     assert_eq!(msg, frase);
     assert_eq!(receita(&s, m), antes);
 }

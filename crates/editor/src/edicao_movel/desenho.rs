@@ -54,6 +54,8 @@ const ESPESSURA_DA_MARCA: i32 = 25;
 
 /// A cor do vão livre sob o mouse e dos vãos escolhidos (azul-petróleo, como a paleta do app).
 pub const COR_DO_VAO: [u8; 4] = [0x2c, 0x6a, 0x77, 0xff];
+/// O tubo de cabideiro: cinza de metal.
+pub const COR_DO_TUBO: [u8; 4] = [0x8a, 0x8f, 0x96, 0xff];
 /// A cor do contorno tracejado do vão fixado como alvo (violeta): onde o Enter vai agir quando
 /// ele não é o vão realçado.
 pub const COR_DO_ALVO_FIXADO: [u8; 4] = [0x6a, 0x3d, 0x9a, 0xff];
@@ -203,6 +205,14 @@ fn camadas_estaticas(frontal: &FrontalDeEdicao, nivel: i32, k: f64) -> Vec<Camad
     }
     if !frentes.esta_vazia() {
         camadas.push(frentes);
+    }
+    // Os tubos de cabideiro: barras sobre o vão, por baixo do contorno das peças.
+    let mut tubos = Camada2D::nova();
+    for t in &frontal.tubos {
+        preencher_retangulo(&mut tubos, (t.min, t.max), COR_DO_TUBO);
+    }
+    if !tubos.esta_vazia() {
+        camadas.push(tubos);
     }
     let exibicao = Exibicao::montar(&frontal.vista.documento, &OpcoesExibicao::default());
     let desenho = Desenho::montar(&exibicao, tolerancia_do_nivel(nivel));

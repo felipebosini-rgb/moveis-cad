@@ -200,6 +200,8 @@ pub struct ItensDoVao {
     /// O nó de uma prateleira fixa de altura proporcional, se há.
     pub fixa_proporcional: Option<u32>,
     pub gaveteiro: bool,
+    /// O vão tem um cabideiro (ocupa o vão inteiro, como o gaveteiro).
+    pub cabideiro: bool,
     /// Quantas prateleiras reguláveis o vão tem (a soma das quantidades dos itens).
     pub regulaveis: u32,
 }
@@ -229,6 +231,7 @@ impl ItensDoVao {
                     r.fixa_proporcional.get_or_insert(*no);
                 }
                 Item::Gaveteiro { .. } => r.gaveteiro = true,
+                Item::Cabideiro { .. } => r.cabideiro = true,
                 Item::PrateleirasRegulaveis { quantidade, .. } => {
                     r.regulaveis += u32::from(*quantidade);
                 }
@@ -242,6 +245,7 @@ impl ItensDoVao {
         !self.prateleiras_fixas.is_empty()
             || self.fixa_proporcional.is_some()
             || self.gaveteiro
+            || self.cabideiro
             || self.regulaveis > 0
     }
 
@@ -263,6 +267,9 @@ impl ItensDoVao {
         }
         if self.gaveteiro {
             partes.push("gaveteiro".to_owned());
+        }
+        if self.cabideiro {
+            partes.push("cabideiro".to_owned());
         }
         partes.join(", ")
     }
@@ -428,6 +435,12 @@ pub fn conferir_posicao(
         return Err(ErroEdicao::VaoOcupado {
             no: vao.no,
             motivo: "tem gaveteiro; tire-o antes de dividir",
+        });
+    }
+    if ferramenta.sentido().is_some() && vao.itens.cabideiro {
+        return Err(ErroEdicao::VaoOcupado {
+            no: vao.no,
+            motivo: "tem cabideiro; tire-o antes de dividir",
         });
     }
     let menor_vao = FOLGA_MINIMA + FOLGA_MINIMA + espessura;

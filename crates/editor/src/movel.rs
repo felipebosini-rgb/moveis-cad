@@ -67,6 +67,17 @@ pub enum AlteracaoDeFrente {
 }
 
 /// Uma mudança que a pessoa pede ao móvel.
+/// Um campo do cabideiro de um vão (ver [`EdicaoDoMovel::CampoDoCabideiro`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum CampoDoCabideiro {
+    /// O tubo (um item de tubo de cabideiro do projeto).
+    Tubo(Id<ItemFerragem>),
+    /// O suporte (`None` = sem suporte).
+    Suporte(Option<Id<ItemFerragem>>),
+    /// A distância do eixo do tubo até a face de baixo da peça de cima (`None` = a da regra).
+    DistanciaDoTopo(Option<Medida>),
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum EdicaoDoMovel {
     /// O nome do móvel (vale também para móvel livre).
@@ -185,6 +196,20 @@ pub enum EdicaoDoMovel {
         gavetas: u8,
         corredica: Id<ItemFerragem>,
         puxador: Option<Id<ItemFerragem>>,
+    },
+    /// Põe um cabideiro no vão livre `no`, que tem de estar vazio: o tubo (`tubo`), o suporte
+    /// (`None` = o tubo sem suporte; o motor avisa) e a distância do topo (`None` = a da regra
+    /// do tubo). Tirar é [`EdicaoDoMovel::RemoverItem`] com o nó do cabideiro.
+    PorCabideiro {
+        no: u32,
+        tubo: Id<ItemFerragem>,
+        suporte: Option<Id<ItemFerragem>>,
+        distancia_topo: Option<Medida>,
+    },
+    /// Muda um campo do cabideiro que o vão livre `no` tem (ver [`CampoDoCabideiro`]).
+    CampoDoCabideiro {
+        no: u32,
+        campo: CampoDoCabideiro,
     },
     /// Uma prateleira fixa no vão livre `no`. `altura` é o **vão livre embaixo** dela (decisão
     /// F6 do dono do produto): do piso do vão até a **face de baixo** da prateleira, de modo
@@ -347,6 +372,8 @@ impl EdicaoDoMovel {
                 | EdicaoDoMovel::Prateleiras { .. }
                 | EdicaoDoMovel::PrateleiraFixa { .. }
                 | EdicaoDoMovel::RemoverItem { .. }
+                | EdicaoDoMovel::PorCabideiro { .. }
+                | EdicaoDoMovel::CampoDoCabideiro { .. }
         )
     }
 
@@ -434,6 +461,8 @@ impl EdicaoDoMovel {
             EdicaoDoMovel::PuxadorDoGaveteiro { .. } => "Trocar puxador da gaveta em",
             EdicaoDoMovel::FolhasDeCorrer { .. } => "Mudar portas de correr de",
             EdicaoDoMovel::RemoverItem { .. } => "Tirar item de",
+            EdicaoDoMovel::PorCabideiro { .. } => "Pôr cabideiro em",
+            EdicaoDoMovel::CampoDoCabideiro { .. } => "Mudar cabideiro de",
             EdicaoDoMovel::AdicionarFrente { .. } => "Pôr frente em",
             EdicaoDoMovel::RemoverFrente { .. } => "Tirar frente de",
             EdicaoDoMovel::Frente { .. } => "Mudar frente de",
@@ -507,6 +536,9 @@ pub enum ErroEdicao {
     /// A edição deixaria o gaveteiro sem gerar as frentes ou as caixas das gavetas, ou com
     /// uma medida diferente da pedida. A frase diz o porquê.
     GaveteiroNaoCabe(String),
+    /// A edição do cabideiro não vale (o vão não tem cabideiro, o tubo não serve, ou a
+    /// edição deixaria uma pendência nova do motor). A frase diz o porquê.
+    Cabideiro(String),
     /// A edição das portas de correr não vale (a frente não é de correr, quantidade de folhas
     /// fora do limite, trilho ou roldanas que não servem) ou faria a frente sair pior (folha
     /// estreita demais, largura fixa que não cabe). A frase diz o porquê.
@@ -601,7 +633,9 @@ impl fmt::Display for ErroEdicao {
             ErroEdicao::GavetaInexistente(i) => {
                 write!(f, "o gaveteiro não tem a gaveta {}", i.saturating_add(1))
             }
-            ErroEdicao::GaveteiroNaoCabe(m) | ErroEdicao::PortasDeCorrer(m) => f.write_str(m),
+            ErroEdicao::GaveteiroNaoCabe(m)
+            | ErroEdicao::PortasDeCorrer(m)
+            | ErroEdicao::Cabideiro(m) => f.write_str(m),
             ErroEdicao::FrenteSemVao => f.write_str("a frente precisa cobrir pelo menos um vão"),
             ErroEdicao::ForaDosLimites(m) => f.write_str(m),
             ErroEdicao::LoteSoDeVaos { posicao } => write!(
@@ -1397,6 +1431,49 @@ fn aplicar_na_copia(
                 }
             }
         }
+        EdicaoDoMovel::PorCabideiro {
+            no,
+            tubo,
+            suporte,
+            distancia_topo,
+        } => {
+            let proximo = r.proximo_no;
+            let itens = vao_livre(r, *no)?;
+            if !itens.is_empty() {
+                return Err(ErroEdicao::VaoOcupado {
+                    no: *no,
+                    motivo: "já tem itens; o cabideiro ocupa o vão inteiro (tire os itens antes)",
+                });
+            }
+            itens.push(Item::Cabideiro {
+                no: proximo,
+                tubo: *tubo,
+                suporte: *suporte,
+                distancia_topo: *distancia_topo,
+            });
+            r.proximo_no = r.proximo_no.saturating_add(1);
+        }
+        EdicaoDoMovel::CampoDoCabideiro { no, campo } => {
+            let itens = vao_livre(r, *no)?;
+            let Some(Item::Cabideiro {
+                tubo,
+                suporte,
+                distancia_topo,
+                ..
+            }) = itens
+                .iter_mut()
+                .find(|i| matches!(i, Item::Cabideiro { .. }))
+            else {
+                return Err(ErroEdicao::Cabideiro(format!(
+                    "o vão {no} não tem cabideiro"
+                )));
+            };
+            match campo {
+                CampoDoCabideiro::Tubo(t) => *tubo = *t,
+                CampoDoCabideiro::Suporte(s) => *suporte = *s,
+                CampoDoCabideiro::DistanciaDoTopo(d) => *distancia_topo = *d,
+            }
+        }
         EdicaoDoMovel::AdicionarGaveteiro {
             no,
             gavetas,
@@ -1795,7 +1872,8 @@ fn com_no(item: &Item, no: u32) -> Item {
     match &mut copia {
         Item::PrateleiraFixa { no: n, .. }
         | Item::PrateleirasRegulaveis { no: n, .. }
-        | Item::Gaveteiro { no: n, .. } => *n = no,
+        | Item::Gaveteiro { no: n, .. }
+        | Item::Cabideiro { no: n, .. } => *n = no,
     }
     copia
 }
@@ -2139,6 +2217,7 @@ fn linhas_de_vao(
                                     "prateleiras reguláveis"
                                 }
                             ),
+                            Item::Cabideiro { .. } => "Cabideiro".to_owned(),
                             Item::Gaveteiro { frentes, .. } => format!(
                                 "Gaveteiro de {} {}",
                                 frentes.len(),

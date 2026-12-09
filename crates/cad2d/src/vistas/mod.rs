@@ -55,7 +55,8 @@ use modelo::{Ambiente, Documento2D, Id, IdQualquer, Nivel};
 
 pub use dxf::para_dxf;
 pub use edicao::{
-    FrontalDeEdicao, PecaNaFrontal, gerar_frontal_de_edicao, gerar_frontal_de_edicao_do_trecho,
+    FrontalDeEdicao, PecaNaFrontal, TuboNaFrontal, gerar_frontal_de_edicao,
+    gerar_frontal_de_edicao_do_trecho,
 };
 pub use estilo::{desenho_da_vista_preparado, papel_para_modelo, preparar_desenho_da_vista};
 pub use parede::TOLERANCIA_DE_JUNCAO;

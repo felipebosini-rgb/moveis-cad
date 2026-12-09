@@ -19,6 +19,9 @@ pub const LICENCAS_PERMITIDAS: [&str; 2] = ["CC0-1.0", "Apache-2.0"];
 pub const TETO_TOTAL_BYTES: u64 = 400 * 1024 * 1024;
 /// Tamanho máximo de um arquivo.
 pub const ARQUIVO_MAXIMO_BYTES: u64 = 64 * 1024 * 1024;
+/// Textos de licença que a pasta tem sempre (e que não podem servir de aviso de outro item).
+pub(crate) const TEXTOS_DE_LICENCA_DA_PASTA: [&str; 2] =
+    ["LICENCAS/CC0-1.0.txt", "LICENCAS/Apache-2.0.txt"];
 /// Tamanho máximo do próprio `acervo.json` antes de ser analisado.
 pub const MANIFESTO_MAXIMO_BYTES: usize = 4 * 1024 * 1024;
 /// Número máximo de itens no manifesto.
@@ -256,7 +259,7 @@ fn conferir_manifesto(m: &Manifesto) -> Result<(), String> {
             return Err(format!("id duplicado: {}", item.id));
         }
         for arquivo in &item.arquivos {
-            if !caminhos.insert(arquivo.caminho.to_lowercase()) {
+            if !caminhos.insert(arquivo.caminho.to_ascii_lowercase()) {
                 return Err(format!(
                     "caminho repetido (sem diferenciar maiúsculas): {}",
                     arquivo.caminho
@@ -267,6 +270,22 @@ fn conferir_manifesto(m: &Manifesto) -> Result<(), String> {
                 .ok_or_else(|| "a soma dos tamanhos estoura".to_string())?;
         }
         total_arquivos += item.arquivos.len();
+    }
+    // Um caminho não pode ser arquivo e, ao mesmo tempo, pasta de outro (nos dois sentidos).
+    // `caminhos` já tem os caminhos em minúsculas; cada prefixo de pasta de um arquivo é conferido contra ele.
+    for item in &m.itens {
+        for arquivo in &item.arquivos {
+            let partes: Vec<&str> = arquivo.caminho.split('/').collect();
+            for fim in 1..partes.len() {
+                let pasta = partes[..fim].join("/").to_lowercase();
+                if caminhos.contains(&pasta) {
+                    return Err(format!(
+                        "{} é arquivo e pasta ao mesmo tempo (outro arquivo do manifesto usa o mesmo caminho como pasta)",
+                        arquivo.caminho
+                    ));
+                }
+            }
+        }
     }
     if total_arquivos > ARQUIVOS_MAXIMOS {
         return Err(format!(
@@ -393,16 +412,39 @@ fn validar_url(url: &str) -> Result<(), String> {
 fn validar_aviso(item: &Item) -> Result<(), String> {
     match (item.licenca.as_str(), &item.aviso) {
         ("Apache-2.0", None) => Err("licença Apache-2.0 exige o campo aviso".into()),
-        (_, Some(aviso)) => {
-            validar_caminho_arquivo(aviso).map_err(|motivo| format!("aviso {aviso}: {motivo}"))?;
-            if aviso.starts_with("LICENCAS/") {
-                Ok(())
-            } else {
-                Err(format!("aviso {aviso} precisa estar em LICENCAS/"))
-            }
-        }
+        (_, Some(aviso)) => validar_arquivo_de_aviso(aviso),
         _ => Ok(()),
     }
+}
+
+/// Aviso (NOTICE ou texto de terceiros): `LICENCAS/<nome>.txt`, direto na pasta, com nome ASCII seguro.
+/// Não pode ser um dos textos de licença que a própria pasta já tem.
+fn validar_arquivo_de_aviso(aviso: &str) -> Result<(), String> {
+    validar_caminho_arquivo(aviso).map_err(|motivo| format!("aviso {aviso}: {motivo}"))?;
+    let nome = aviso
+        .strip_prefix("LICENCAS/")
+        .ok_or_else(|| format!("aviso {aviso} precisa estar em LICENCAS/"))?;
+    let base = nome
+        .strip_suffix(".txt")
+        .ok_or_else(|| format!("aviso {aviso} precisa ter extensão .txt"))?;
+    let base_valida = base.starts_with(|c: char| c.is_ascii_alphanumeric())
+        && base
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'-'));
+    if !base_valida {
+        return Err(format!(
+            "aviso {aviso}: o nome precisa ser ASCII seguro (A-Z, a-z, 0-9, _, . e -) e ficar direto em LICENCAS/, sem subpasta"
+        ));
+    }
+    if TEXTOS_DE_LICENCA_DA_PASTA
+        .iter()
+        .any(|texto| texto.eq_ignore_ascii_case(aviso))
+    {
+        return Err(format!(
+            "aviso {aviso}: não pode ser um dos textos de licença da pasta (CC0-1.0.txt, Apache-2.0.txt)"
+        ));
+    }
+    Ok(())
 }
 
 fn validar_data(data: &str) -> Result<(), String> {

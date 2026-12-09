@@ -183,6 +183,55 @@ fn aviso_fora_de_licencas_e_recusado() {
 }
 
 #[test]
+fn aviso_so_aceita_arquivo_direto_em_licencas_com_nome_seguro() {
+    // Válidos: um .txt direto em LICENCAS/, com nome ASCII seguro.
+    for aviso in [
+        "LICENCAS/polyhaven-NOTICE.txt",
+        "LICENCAS/ambientcg_aviso-1.txt",
+    ] {
+        let mut doc = base_ceu();
+        item(&mut doc)["licenca"] = json!("Apache-2.0");
+        item(&mut doc)["aviso"] = json!(aviso);
+        let bytes = serde_json::to_vec(&doc).expect("serializa");
+        assert!(ler_manifesto(&bytes).is_ok(), "devia aceitar {aviso}");
+    }
+    // Recusados: subpasta, extensão errada, nome fora do ASCII seguro e os textos de licença da própria pasta.
+    let casos = [
+        ("LICENCAS/polyhaven/NOTICE.txt", "subpasta"),
+        ("LICENCAS/NOTICE-x.md", ".txt"),
+        ("LICENCAS/aviso.exe", ".txt"),
+        ("LICENCAS/.txt", "ASCII"),
+        ("LICENCAS/café.txt", "ASCII"),
+        ("LICENCAS/CC0-1.0.txt", "licença"),
+        ("LICENCAS/Apache-2.0.txt", "licença"),
+        ("LICENCAS/cc0-1.0.txt", "licença"),
+    ];
+    for (aviso, trecho) in casos {
+        let mut doc = base_ceu();
+        item(&mut doc)["licenca"] = json!("Apache-2.0");
+        item(&mut doc)["aviso"] = json!(aviso);
+        recusado_com(&doc, trecho);
+    }
+}
+
+#[test]
+fn arquivo_e_pasta_ao_mesmo_tempo_sao_recusados() {
+    // `ceus/a.hdr` é arquivo e, ao mesmo tempo, pasta de `ceus/a.hdr/b.hdr`: nos dois sentidos e sem caixa.
+    let casos = [
+        ("ceus/a.hdr", "ceus/a.hdr/b.hdr"),
+        ("ceus/a.hdr/b.hdr", "ceus/a.hdr"),
+        ("ceus/x.hdr", "ceus/X.HDR/b.hdr"),
+    ];
+    for (primeiro, segundo) in casos {
+        let doc = manifesto(vec![
+            item_ceu("polyhaven/a", primeiro),
+            item_ceu("polyhaven/b", segundo),
+        ]);
+        recusado_com(&doc, "ao mesmo tempo");
+    }
+}
+
+#[test]
 fn id_duplicado_e_recusado() {
     let doc = manifesto(vec![
         item_ceu("polyhaven/quarry_01", "ceus/a.hdr"),

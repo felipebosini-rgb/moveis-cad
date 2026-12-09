@@ -11,14 +11,14 @@ use std::path::{Component, Path, PathBuf};
 
 use crate::erro::{ErroAcervo, Problema};
 use crate::manifesto::{
-    ARQUIVO_MAXIMO_BYTES, Item, MANIFESTO_MAXIMO_BYTES, Manifesto, Papel, ler_manifesto, sha256_hex,
+    ARQUIVO_MAXIMO_BYTES, Item, MANIFESTO_MAXIMO_BYTES, Manifesto, Papel,
+    TEXTOS_DE_LICENCA_DA_PASTA, ler_manifesto, sha256_hex,
 };
 
 /// Arquivos que podem estar na pasta sem constar do manifesto: o próprio `acervo.json`, os textos
 /// de `LICENCAS/*.txt` e os documentos da pasta do repositório (`LEIA-ME.md`, `release.json`).
 const SOLTOS_PERMITIDOS: [&str; 3] = ["acervo.json", "LEIA-ME.md", "release.json"];
-/// Textos de licença que a pasta precisa ter, sempre.
-const LICENCAS_OBRIGATORIAS: [&str; 2] = ["LICENCAS/CC0-1.0.txt", "LICENCAS/Apache-2.0.txt"];
+
 /// Limite de entradas (arquivos e pastas) na varredura de arquivos soltos.
 const ENTRADAS_MAXIMAS: usize = 10_000;
 /// Limite de níveis de pasta na varredura de arquivos soltos.
@@ -56,7 +56,7 @@ impl Acervo {
         let bytes = ler_limitado(&pasta.join("acervo.json"), MANIFESTO_MAXIMO_BYTES as u64)?;
         let manifesto = ler_manifesto(&bytes)?;
 
-        for relativo in LICENCAS_OBRIGATORIAS {
+        for relativo in TEXTOS_DE_LICENCA_DA_PASTA {
             let presente =
                 matches!(verificar_caminho(pasta, relativo), Ok(Some(meta)) if meta.is_file());
             if !presente {

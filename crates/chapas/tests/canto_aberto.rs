@@ -1,4 +1,4 @@
-//! Canto aberto (F2c-1, motor 7): o trecho que para não tem lateral na ponta de canto; no lugar
+//! Canto aberto (F2c-1, motor 8): o trecho que para não tem lateral na ponta de canto; no lugar
 //! entra o reforço de canto, e o vão do canto recebe a prateleira de canto do trecho que passa
 //! (com recorte). Os números são os da especificação do F2c-1 (seções 3.4 e 3.5), com
 //! `/mnt/project-files/editor-movel-f2c/especificacao-f2c1.md`. As receitas dos exemplos são
@@ -90,6 +90,14 @@ fn cego(virada: Lado, passa: Passa) -> Canto {
     Canto {
         tipo: TipoDeCanto::Cego,
         ..aberto(virada, passa)
+    }
+}
+
+/// O mesmo canto com a régua (folga, ou coluna de canto no aberto) de `regua` mm.
+fn com_regua(canto: Canto, regua: f64) -> Canto {
+    Canto {
+        regua: mm(regua),
+        ..canto
     }
 }
 
@@ -773,18 +781,132 @@ fn reforco_de_canto_zero_nao_sai_peca_de_reforco() {
 }
 
 #[test]
-fn canto_aberto_nao_tem_peca_de_regua() {
-    // Régua 50 no canto aberto: a folga efetiva é zero, então não sai régua e o reforço
-    // continua na face de B (Y ∈ [−18, 0]).
-    let mut canto = aberto(Lado::Direita, Passa::Primeiro);
-    canto.regua = mm(50.0);
+fn l_com_regua_50_no_aberto_tem_coluna_reforco_prateleira_e_base_do_cego() {
+    // Régua 50 no canto aberto (seção 3.3): a coluna de canto ocupa a folga, o reforço fica em
+    // Y ∈ [−68, −50] e a prateleira de canto desce até Y = −467. Base e tampo de B saem como no
+    // canto cego com a mesma régua.
     let g = gerar_simples(
-        &l_com(canto, b_l(2200.0, Base::Chao, 600.0, livre(21, vec![]))),
+        &l_com(
+            com_regua(aberto(Lado::Direita, Passa::Primeiro), 50.0),
+            b_l(2200.0, Base::Chao, 600.0, livre(21, vec![])),
+        ),
         &[],
     );
-    assert!(!existe(&g, &Chave::no_trecho(1, 20, Papel::Regua, 0)));
+    assert!(g.pendencias.is_empty(), "pendências: {:?}", g.pendencias);
+
+    let coluna = peca(&g, &Chave::no_trecho(1, 20, Papel::Regua, 0));
+    assert_mundo(
+        coluna,
+        (982.0, 1000.0),
+        (-50.0, 0.0),
+        (0.0, 2200.0),
+        "coluna",
+    );
     let reforco = peca(&g, &Chave::no_trecho(1, 20, Papel::ReforcoDeCanto, 0));
-    assert_faixa(mundo(reforco)[1], (-18.0, 0.0), "reforço sem folga");
+    assert_mundo(
+        reforco,
+        (1000.0, 1100.0),
+        (-68.0, -50.0),
+        (0.0, 2200.0),
+        "reforço",
+    );
+
+    let p = peca(&g, &chave_pr(0, 13, 0));
+    let [x, y, _] = mundo(p);
+    assert_faixa(x, (983.0, 1581.0), "prateleira de canto em X");
+    assert_faixa(y, (-467.0, YF), "prateleira de canto em Y");
+    assert_recortes(
+        p,
+        &[(0.0, 118.0, 0.0, 487.0), (592.8, 598.0, 0.0, 487.0)],
+        "prateleira de canto com régua 50",
+    );
+
+    let b = || b_l(2200.0, Base::Chao, 600.0, livre(21, vec![]));
+    let cega = gerar_simples(
+        &l_com(com_regua(cego(Lado::Direita, Passa::Primeiro), 50.0), b()),
+        &[],
+    );
+    for papel in [Papel::Base, Papel::Tampo] {
+        let k = Chave::no_trecho(1, 20, papel.clone(), 0);
+        assert_eq!(
+            mundo(peca(&g, &k)),
+            mundo(peca(&cega, &k)),
+            "{papel:?} de B com régua 50"
+        );
+    }
+}
+
+#[test]
+fn u_dois_cantos_abertos_com_regua_50_tem_coluna_em_cada_canto() {
+    // Seção 3.4 com régua 50 nos dois cantos: a coluna de A e a de C, os reforços e as duas
+    // prateleiras de canto de B.
+    let g = gerar_simples(
+        &u_com(
+            com_regua(aberto(Lado::Esquerda, Passa::Segundo), 50.0),
+            com_regua(aberto(Lado::Direita, Passa::Primeiro), 50.0),
+        ),
+        &[],
+    );
+    assert!(g.pendencias.is_empty(), "pendências: {:?}", g.pendencias);
+
+    // Canto 0 (A, `Esquerda`).
+    let coluna_a = peca(&g, &Chave::no_trecho(0, 30, Papel::Regua, 0));
+    assert_mundo(
+        coluna_a,
+        (600.0, 618.0),
+        (-50.0, 0.0),
+        (0.0, 2200.0),
+        "coluna de A",
+    );
+    let reforco_a = peca(&g, &Chave::no_trecho(0, 30, Papel::ReforcoDeCanto, 0));
+    assert_mundo(
+        reforco_a,
+        (500.0, 600.0),
+        (-68.0, -50.0),
+        (0.0, 2200.0),
+        "reforço de A",
+    );
+
+    // Canto 1 (C, `Direita`, o espelho).
+    let coluna_c = peca(&g, &Chave::no_trecho(2, 50, Papel::Regua, 0));
+    assert_mundo(
+        coluna_c,
+        (1182.0, 1200.0),
+        (-50.0, 0.0),
+        (0.0, 2200.0),
+        "coluna de C",
+    );
+    let reforco_c = peca(&g, &Chave::no_trecho(2, 50, Papel::ReforcoDeCanto, 0));
+    assert_mundo(
+        reforco_c,
+        (1200.0, 1300.0),
+        (-68.0, -50.0),
+        (0.0, 2200.0),
+        "reforço de C",
+    );
+
+    for i in 0..4 {
+        let p = peca(&g, &chave_pr(1, 42, i));
+        let [x, y, _] = mundo(p);
+        assert_faixa(x, (19.0, 617.0), "prateleira do canto 0 em X");
+        assert_faixa(y, (-467.0, YF), "prateleira do canto 0 em Y");
+        assert_recortes(
+            p,
+            &[(0.0, 5.2, 0.0, 487.0), (480.0, 598.0, 0.0, 487.0)],
+            "prateleira do canto 0 com régua 50",
+        );
+    }
+    for i in 0..4 {
+        let p = peca(&g, &chave_pr(1, 45, i));
+        let [x, y, _] = mundo(p);
+        assert_faixa(x, (1183.0, 1781.0), "prateleira do canto 1 em X");
+        assert_faixa(y, (-467.0, YF), "prateleira do canto 1 em Y");
+        assert_recortes(
+            p,
+            &[(0.0, 118.0, 0.0, 487.0), (592.8, 598.0, 0.0, 487.0)],
+            "prateleira do canto 1 com régua 50",
+        );
+    }
 }
 
 #[test]

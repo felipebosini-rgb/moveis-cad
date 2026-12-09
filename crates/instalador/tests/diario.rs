@@ -235,6 +235,10 @@ fn recuperacao_de_operacao_confirmada_so_limpa_as_copias() {
             Passo::CriarPasta {
                 caminho: pasta.join(PASTA_ANTERIOR),
             },
+            // Como uma instalação real gravaria: o `programa.exe` novo foi criado pela operação.
+            Passo::Criar {
+                caminho: pasta.join("programa.exe"),
+            },
             Passo::Mover {
                 de: pasta.join("programa.exe.velho"),
                 para: pasta.join(PASTA_ANTERIOR).join("00001.bak"),
@@ -279,4 +283,20 @@ fn recuperacao_desfaz_o_registro_e_a_associacao_do_sistema() {
     diario::gravar(&d).unwrap();
     assert!(recuperar_com(&pasta, &sistema, &Ambiente::de(&[])).unwrap());
     assert!(sistema.registro_ler(Escopo::SoParaMim).unwrap().is_none());
+}
+
+#[test]
+fn desfazer_nao_apaga_nem_move_projeto_axarq() {
+    let (_dir, pasta) = pasta_de_teste();
+    let obra = pasta.join("obra.AXARQ");
+    fs::write(&obra, "obra").unwrap();
+    let d = diario_com(
+        &pasta,
+        vec![Passo::Criar {
+            caminho: obra.clone(),
+        }],
+    );
+    let e = diario::desfazer(&d, &SistemaEmMemoria::default()).unwrap_err();
+    assert_eq!(e.codigo, Codigo::ArquivoDoUsuario);
+    assert_eq!(fs::read_to_string(&obra).unwrap(), "obra");
 }

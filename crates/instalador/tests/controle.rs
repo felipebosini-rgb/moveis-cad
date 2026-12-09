@@ -280,11 +280,32 @@ fn associacao_volta_inteira_quando_a_instalacao_falha_em_qualquer_passo() {
     assert!(passo > 5, "poucos passos ({passo}), algo está errado");
 }
 
-/// I5: com a trava de outra operação na pasta, a atualização para sem tocar em nada.
+/// Abre o arquivo da trava como faria outra operação.
+fn abrir_trava(c: &Cenario) -> fs::File {
+    fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(c.pasta.join(NOME_TRAVA))
+        .unwrap()
+}
+
+/// Uma morte injetada no passo `n` (a trava fica no disco, sem bloqueio).
+fn morte_no_passo(n: usize) -> Injecao {
+    Injecao {
+        morrer_no_passo: Some(n),
+        ..Default::default()
+    }
+}
+
+/// B1 / I5: com outra operação viva na pasta (ela segura o bloqueio), a atualização para sem tocar
+/// em nada.
 #[test]
 fn trava_de_outra_operacao_para_a_atualizacao_sem_tocar_em_nada() {
     let c = Cenario::instalado();
-    fs::write(c.pasta.join(NOME_TRAVA), "1234").unwrap();
+    let outra = abrir_trava(&c);
+    outra.try_lock().expect("a outra operação pega o bloqueio");
     let antes = Foto::de(&c);
 
     let e = c.atualizar(&pacote_v2(), Injecao::default()).unwrap_err();
@@ -292,6 +313,106 @@ fn trava_de_outra_operacao_para_a_atualizacao_sem_tocar_em_nada() {
     assert_eq!(e.codigo, Codigo::PastaOcupada);
     assert!(e.mensagem.contains("em andamento"), "{}", e.mensagem);
     assert_eq!(Foto::de(&c), antes);
+    assert!(
+        c.pasta.join(NOME_TRAVA).exists(),
+        "a trava da outra operação continua"
+    );
+    drop(outra);
+}
+
+/// B1: a morte de verdade deixa a trava no disco, sem bloqueio. Ela não impede a recuperação nem a
+/// operação seguinte, e a recuperação tira a trava.
+#[test]
+fn trava_orfa_nao_impede_a_recuperacao_nem_a_proxima_operacao() {
+    let c = Cenario::instalado();
+    let antes = Foto::de(&c);
+
+    let e = c.atualizar(&pacote_v2(), morte_no_passo(7)).unwrap_err();
+
+    assert_eq!(e.codigo, Codigo::MorteSimulada);
+    assert!(
+        c.pasta.join(NOME_TRAVA).exists(),
+        "a morte deixa a trava no disco"
+    );
+    assert!(
+        recuperar_com(&c.pasta, &c.sistema, &c.ambiente).unwrap(),
+        "achou o diário"
+    );
+    assert_eq!(Foto::de(&c), antes, "a versão antiga voltou inteira");
+    assert!(
+        !c.pasta.join(NOME_TRAVA).exists(),
+        "a recuperação tirou a trava"
+    );
+    c.atualizar(&pacote_v2(), Injecao::default())
+        .expect("a atualização seguinte roda");
+}
+
+/// B1: a recuperação toma a trava. Com uma operação viva na pasta, ela recusa e não toca no diário.
+#[test]
+fn recuperacao_com_operacao_viva_na_pasta_recusa_sem_tocar_em_nada() {
+    let c = Cenario::instalado();
+    let _ = c.atualizar(&pacote_v2(), morte_no_passo(7));
+    let viva = abrir_trava(&c);
+    viva.try_lock().expect("a outra operação pega o bloqueio");
+    let antes = Foto::de(&c);
+
+    let e = recuperar_com(&c.pasta, &c.sistema, &c.ambiente).unwrap_err();
+
+    assert_eq!(e.codigo, Codigo::PastaOcupada);
+    assert_eq!(Foto::de(&c), antes, "nada foi tocado");
+    assert!(c.pasta.join(NOME_DIARIO).exists(), "o diário continua");
+    drop(viva);
+}
+
+/// I1 (sonda n4): um diário de instalar que lista um `.axarq` do usuário não apaga o projeto. A
+/// recuperação recusa e a instalação não segue.
+#[test]
+fn diario_de_instalar_que_lista_um_axarq_do_usuario_nao_apaga_o_projeto() {
+    let c = Cenario::novo();
+    fs::create_dir_all(&c.pasta).unwrap();
+    let obra = c.pasta.join("obra.axarq");
+    fs::write(&obra, "obra do usuário").unwrap();
+    let d = diario_com(
+        "instalar",
+        &c.pasta,
+        vec![Passo::Criar {
+            caminho: obra.clone(),
+        }],
+    );
+    gravar_diario_cru(&c.pasta, &d);
+
+    let e = recuperar_com(&c.pasta, &c.sistema, &c.ambiente).unwrap_err();
+    assert_eq!(e.codigo, Codigo::Recuperacao, "{}", e.mensagem);
+    assert_eq!(fs::read_to_string(&obra).unwrap(), "obra do usuário");
+
+    let r = c.instalar(&pacote_v1(), Injecao::default());
+    assert!(r.is_err(), "a instalação não segue por cima do diário");
+    assert_eq!(fs::read_to_string(&obra).unwrap(), "obra do usuário");
+}
+
+/// I1: um diário de instalar numa pasta sem registro não desfaz nada quando a pasta tem um arquivo
+/// do usuário que o diário não lista.
+#[test]
+fn diario_de_instalar_com_arquivo_do_usuario_nao_listado_recusa_sem_tocar_em_nada() {
+    let c = Cenario::novo();
+    fs::create_dir_all(&c.pasta).unwrap();
+    let do_usuario = c.pasta.join("meu-arquivo.txt");
+    fs::write(&do_usuario, "meu").unwrap();
+    let d = diario_com(
+        "instalar",
+        &c.pasta,
+        vec![Passo::Criar {
+            caminho: c.pasta.join("programa.exe"),
+        }],
+    );
+    gravar_diario_cru(&c.pasta, &d);
+    let antes = Foto::de(&c);
+
+    let e = recuperar_com(&c.pasta, &c.sistema, &c.ambiente).unwrap_err();
+
+    assert_eq!(e.codigo, Codigo::Recuperacao, "{}", e.mensagem);
+    assert_eq!(Foto::de(&c), antes, "nada foi tocado");
+    assert_eq!(fs::read_to_string(&do_usuario).unwrap(), "meu");
 }
 
 /// I5: a trava sai no fim de uma operação que falhou (e a pasta volta ao que era).

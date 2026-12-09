@@ -15,13 +15,15 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use crate::diario::{self, Diario, PASTA_ANTERIOR, PASTA_NOVO, Passo, Trava};
+use crate::diario::{
+    self, Diario, PASTA_ANTERIOR, PASTA_NOVO, Passo, Trava, conferir_nao_e_projeto,
+};
 use crate::erro::{Codigo, Erro, Resultado};
 use crate::instalacao::{ArquivoInstalado, AssociacaoInstalada, Instalacao};
 use crate::local::{self, Ambiente, Escopo};
 use crate::pacote::{
-    self, NOME_INSTALACAO, NOME_INSTALADOR, NOME_PROGRAMA, PRODUTO, Pacote, caminho_no_disco,
-    e_projeto, sha256_hex,
+    self, NOME_INSTALACAO, NOME_INSTALADOR, NOME_PROGRAMA, PREFIXO_RESERVADO, PRODUTO, Pacote,
+    caminho_no_disco, e_projeto, sha256_hex,
 };
 use crate::registro_de_eventos::RegistroDeEventos;
 use crate::sistema::{Atalho, PROGID, RegistroPrograma, Sistema};
@@ -459,22 +461,11 @@ impl<'m, 'a> Motor<'m, 'a> {
     }
 }
 
-/// Se o componente é link simbólico ou ponto de reparse (junção, por exemplo). No Windows, o bit
-/// `FILE_ATTRIBUTE_REPARSE_POINT` cobre junções e outros reparse points que o `is_symlink` do Rust
-/// pode não reconhecer.
+/// Se o componente é link simbólico ou junção (quem lê é `symlink_metadata`, então o link não é
+/// seguido). No Windows, o std já reconhece como link os pontos de reparse de nome substituto. Os
+/// outros pontos de reparse (OneDrive, desduplicação, backup) não são recusados.
 pub(crate) fn e_link(meta: &fs::Metadata) -> bool {
-    if meta.file_type().is_symlink() {
-        return true;
-    }
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::MetadataExt;
-        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
-        if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
-            return true;
-        }
-    }
-    false
+    meta.file_type().is_symlink()
 }
 
 /// Confere, com `symlink_metadata`, a raiz da instalação e cada componente de `caminho` abaixo
@@ -511,21 +502,6 @@ fn verificar_componente(p: &Path) -> Resultado<()> {
     }
 }
 
-/// Recusa mexer num projeto `.axarq`, pelo nome, sem diferenciar maiúsculas.
-fn conferir_nao_e_projeto(caminho: &Path) -> Resultado<()> {
-    let projeto = caminho
-        .file_name()
-        .is_some_and(|n| e_projeto(&n.to_string_lossy()));
-    if projeto {
-        return Err(Erro::new(
-            Codigo::ArquivoDoUsuario,
-            "Projeto .axarq do usuário: a operação não mexe nele.",
-        )
-        .em(caminho));
-    }
-    Ok(())
-}
-
 /// Apaga as cópias de segurança e a pasta de preparação, só o que o diário listou. Erros são só
 /// avisos: depois da confirmação, a operação já deu certo.
 fn limpar_copias(pasta: &Path, passos: &[Passo], avisos: &mut Vec<String>) {
@@ -560,10 +536,29 @@ fn limpar_copias(pasta: &Path, passos: &[Passo], avisos: &mut Vec<String>) {
 /// Recupera uma operação interrompida, se houver diário na pasta. Diário confirmado só termina a
 /// limpeza; diário não confirmado é desfeito. Devolve `true` se havia o que recuperar.
 ///
+/// A trava da pasta é tomada antes de ler o diário: uma operação viva na pasta faz a recuperação
+/// recusar ("em andamento") sem tocar em nada. Uma trava órfã (de processo morto) não atrapalha.
+///
 /// O `ambiente` diz quais são os atalhos e pastas deste computador: o diário é conferido contra
 /// eles antes de qualquer passo. Diário inválido é erro e nada é tocado.
 pub fn recuperar_com(pasta: &Path, sistema: &dyn Sistema, ambiente: &Ambiente) -> Resultado<bool> {
-    recuperar_no(pasta, sistema, ambiente)
+    let pasta = absoluta(pasta)?;
+    if !pasta.is_dir() {
+        return Ok(false);
+    }
+    let trava = Trava::tomar(&pasta)?;
+    let recuperou = recuperar_no(&pasta, sistema, ambiente)?;
+    // Sem a trava, as pastas que a operação criou (vazias) podem sair, a própria pasta inclusive.
+    drop(trava);
+    match recuperou {
+        None => Ok(false),
+        Some(pastas) => {
+            for p in &pastas {
+                let _ = fs::remove_dir(p);
+            }
+            Ok(true)
+        }
+    }
 }
 
 /// Recupera com o sistema deste computador (o real no Windows, o em memória nos outros) e o
@@ -571,34 +566,76 @@ pub fn recuperar_com(pasta: &Path, sistema: &dyn Sistema, ambiente: &Ambiente) -
 pub fn recuperar_se_preciso(pasta: &Path) -> Resultado<bool> {
     let sistema = crate::sistema::padrao();
     let ambiente = Ambiente::do_sistema();
-    recuperar_no(pasta, sistema.as_ref(), &ambiente)
+    recuperar_com(pasta, sistema.as_ref(), &ambiente)
 }
 
-/// A recuperação de verdade. A pasta vira absoluta e é conferida (sem link na raiz); o diário é lido
-/// e conferido (formato, pasta, caminhos, atalhos) antes de qualquer passo. Diário inválido é erro,
-/// e nada é tocado (nem o temporário do diário).
-fn recuperar_no(pasta: &Path, sistema: &dyn Sistema, ambiente: &Ambiente) -> Resultado<bool> {
-    let pasta = absoluta(pasta)?;
+/// A recuperação de verdade, com a trava já tomada por quem chama. Devolve `None` se não há diário.
+/// Se há, o diário sai e devolve as pastas que a operação criou, da mais funda para a mais rasa:
+/// quem chama as tira depois de soltar a trava (só saem se estiverem vazias). A pasta é conferida
+/// (sem link na raiz), e o diário é lido e conferido antes de qualquer passo.
+fn recuperar_no(
+    pasta: &Path,
+    sistema: &dyn Sistema,
+    ambiente: &Ambiente,
+) -> Resultado<Option<Vec<PathBuf>>> {
     if !pasta.is_dir() {
-        return Ok(false);
+        return Ok(None);
     }
-    conferir_sem_links(&pasta, &pasta)?;
-    let Some(diario) = diario::ler(&pasta, ambiente)? else {
+    conferir_sem_links(pasta, pasta)?;
+    let Some(diario) = diario::ler(pasta, ambiente)? else {
         // Sem diário: um temporário sobrado de uma queda de energia não vale nada e sai.
-        diario::apagar_temporario(&pasta)?;
-        return Ok(false);
+        diario::apagar_temporario(pasta)?;
+        return Ok(None);
     };
-    conferir_dono_do_diario(&pasta, &diario)?;
-    diario::apagar_temporario(&pasta)?;
+    conferir_dono_do_diario(pasta, &diario)?;
+    conferir_pasta_do_instalar(pasta, &diario)?;
+    diario::apagar_temporario(pasta)?;
     if diario.confirmada {
         let mut avisos = Vec::new();
-        limpar_copias(&pasta, &diario.passos, &mut avisos);
-        diario::apagar(&pasta)?;
+        limpar_copias(pasta, &diario.passos, &mut avisos);
+        diario::apagar(pasta)?;
+        Ok(Some(Vec::new()))
     } else {
         let pastas = diario::desfazer(&diario, sistema)?;
-        diario::encerrar(&pasta, &pastas)?;
+        diario::apagar(pasta)?;
+        Ok(Some(pastas))
     }
-    Ok(true)
+}
+
+/// Diário de instalar numa pasta sem registro (instalação que não chegou ao fim): a pasta só pode
+/// ter o que o diário lista e os arquivos do próprio instalador (`.instalador*`). Qualquer outra
+/// coisa é do usuário, e a recuperação recusa sem tocar em nada. Ver também `conferir_passo`.
+fn conferir_pasta_do_instalar(pasta: &Path, diario: &Diario) -> Resultado<()> {
+    if diario.operacao != "instalar" || pasta.join(NOME_INSTALACAO).is_file() {
+        return Ok(());
+    }
+    let listados: Vec<&Path> = diario
+        .passos
+        .iter()
+        .flat_map(|p| match p {
+            Passo::CriarPasta { caminho } | Passo::Criar { caminho } => vec![caminho.as_path()],
+            Passo::Mover { de, para } => vec![de.as_path(), para.as_path()],
+            Passo::Atalho { .. } | Passo::Registro { .. } | Passo::Associacao { .. } => Vec::new(),
+        })
+        .collect();
+    let entradas = fs::read_dir(pasta).map_err(|e| Erro::arquivo(pasta, &e))?;
+    for entrada in entradas {
+        let caminho = entrada.map_err(|e| Erro::arquivo(pasta, &e))?.path();
+        let nome = caminho
+            .file_name()
+            .map(|n| n.to_string_lossy().to_ascii_lowercase())
+            .unwrap_or_default();
+        let do_instalador = nome.starts_with(PREFIXO_RESERVADO);
+        let listado = listados.iter().any(|l| l.starts_with(&caminho));
+        if !do_instalador && !listado {
+            return Err(Erro::new(
+                Codigo::Recuperacao,
+                "A pasta tem arquivos que não são do programa, e o diário de uma instalação interrompida não os lista. Nada foi mexido.",
+            )
+            .em(pasta));
+        }
+    }
+    Ok(())
 }
 
 /// Um diário só é desfeito numa pasta que tem o registro de instalação. Sem o registro, vale o
@@ -698,7 +735,11 @@ fn tomar_trava_e_recuperar(
     let trava = Trava::tomar(pasta)?;
     match recuperar_no(pasta, ctx.sistema, ctx.ambiente) {
         Ok(recuperou) => {
-            if recuperou {
+            if let Some(pastas) = recuperou {
+                // Com a trava na pasta, a própria pasta da instalação não sai: só as de dentro.
+                for p in &pastas {
+                    let _ = fs::remove_dir(p);
+                }
                 registro.escrever("diário de uma operação anterior tratado antes de começar");
             }
             Ok(Some(trava))
@@ -798,8 +839,16 @@ fn executar(
         }
     };
     // A trava sai antes da limpeza da pasta (ela é o único arquivo que sobra na pasta). Em erro, as
-    // pastas criadas já saíram pelo desfazer (ou ficaram no diário, para a recuperação).
-    drop(trava);
+    // pastas criadas já saíram pelo desfazer (ou ficaram no diário, para a recuperação). Na morte
+    // simulada, o bloqueio sai e o arquivo fica, como numa morte de verdade.
+    let morreu = matches!(&saida, Err(e) if e.codigo == Codigo::MorteSimulada);
+    if let Some(t) = trava {
+        if morreu {
+            t.abandonar();
+        } else {
+            drop(t);
+        }
+    }
     match &saida {
         // Só sai se estiver vazia: a desinstalação já tirou o que era dela.
         Ok(_) => {

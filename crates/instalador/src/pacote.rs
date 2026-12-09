@@ -45,7 +45,7 @@ pub fn e_projeto(nome: &str) -> bool {
 /// Tamanho máximo do manifesto (JSON).
 pub const MAX_MANIFESTO: u64 = 1 << 20;
 /// Quantidade máxima de arquivos no pacote.
-pub const MAX_ARQUIVOS: usize = 20_000;
+pub const MAX_ARQUIVOS: usize = 2_000;
 /// Tamanho máximo descompactado, somado de todos os arquivos (4 GiB).
 pub const MAX_TOTAL: u64 = 4 << 30;
 /// Razão máxima entre o descompactado e o compactado, para arquivos grandes.
@@ -94,20 +94,24 @@ pub fn sha256_hex(bytes: &[u8]) -> String {
 }
 
 /// Se o nome (a parte antes do primeiro ponto) é reservado pelo Windows: `CON`, `PRN`, `AUX`,
-/// `NUL` e `COM1`-`COM9`/`LPT1`-`LPT9` (com os superescritos ¹²³ também).
+/// `NUL`, `CONIN$`, `CONOUT$`, `CLOCK$` e `COM0`-`COM9`/`LPT0`-`LPT9` (com os superescritos ¹²³
+/// também).
 pub fn nome_reservado_windows(segmento: &str) -> bool {
     let base = segmento
         .split('.')
         .next()
         .unwrap_or("")
         .to_ascii_uppercase();
-    if matches!(base.as_str(), "CON" | "PRN" | "AUX" | "NUL") {
+    if matches!(
+        base.as_str(),
+        "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$" | "CLOCK$"
+    ) {
         return true;
     }
     let letras: Vec<char> = base.chars().collect();
     letras.len() == 4
         && (letras[..3] == ['C', 'O', 'M'] || letras[..3] == ['L', 'P', 'T'])
-        && "123456789¹²³".contains(letras[3])
+        && "0123456789¹²³".contains(letras[3])
 }
 
 /// Confere um caminho relativo do pacote (ou do registro de instalação). Devolve o motivo da
@@ -147,6 +151,14 @@ pub fn validar_caminho_relativo(texto: &str) -> std::result::Result<(), String> 
         }
         if nome_reservado_windows(segmento) {
             return Err("nome reservado pelo Windows".into());
+        }
+        // Nome curto (8.3) como `PROJET~1.AXA`: pode apontar para um arquivo que já existe na pasta.
+        if segmento
+            .as_bytes()
+            .windows(2)
+            .any(|w| w[0] == b'~' && w[1].is_ascii_digit())
+        {
+            return Err("nome curto (8.3) não é aceito".into());
         }
         if e_projeto(segmento) {
             return Err("projeto .axarq não pode ir no pacote".into());

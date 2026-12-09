@@ -68,6 +68,29 @@ fn caminhos_hostis_sao_recusados_na_abertura() {
     }
 }
 
+/// Os reservados que faltavam (COM0, LPT0, CONIN$, CONOUT$, CLOCK$, superescritos) e os nomes curtos
+/// 8.3 (`PROJET~1.AXA`) são recusados.
+#[test]
+fn nomes_reservados_que_faltavam_e_nome_curto_8_3_sao_recusados() {
+    let recusados = [
+        "dados/COM0.txt",
+        "dados/lpt0",
+        "dados/CONIN$.txt",
+        "dados/CONOUT$",
+        "dados/CLOCK$.x",
+        "dados/COM¹.txt",
+        "dados/LPT³",
+        "dados/PROJET~1.AXA",
+        "dados/ARQUIV~2.TXT",
+    ];
+    for caminho in recusados {
+        assert!(
+            validar_caminho_relativo(caminho).is_err(),
+            "devia recusar {caminho:?}"
+        );
+    }
+}
+
 #[test]
 fn nomes_parecidos_com_reservados_sao_aceitos() {
     let aceitos = [
@@ -76,7 +99,6 @@ fn nomes_parecidos_com_reservados_sao_aceitos() {
         "dados/console.txt",
         "dados/nul-x.txt",
         "dados/lpt.txt",
-        "dados/com0.txt",
         "dados/a b.txt",
         "dados/instalador.txt",
     ];

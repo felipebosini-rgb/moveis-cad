@@ -11,7 +11,7 @@ use std::fs;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use comum::{COPIA, Cenario, Foto, pacote_v1, pacote_v2, registro_da_versao, sem_andamento};
-use instalador::diario::{NOME_DIARIO, PASTA_ANTERIOR};
+use instalador::diario::{NOME_DIARIO, NOME_TRAVA, PASTA_ANTERIOR};
 use instalador::erro::{Codigo, Resultado};
 use instalador::instalacao::Instalacao;
 use instalador::local::Escopo;
@@ -102,6 +102,10 @@ fn mortes_em_cada_passo(
             }
             Err(e) => {
                 assert_eq!(e.codigo, Codigo::MorteSimulada, "passo {n}: {e}");
+                assert!(
+                    c.pasta.join(NOME_TRAVA).exists(),
+                    "passo {n}: a morte deixa a trava no disco, como uma morte de verdade"
+                );
                 let recuperou = recuperar_com(&c.pasta, &c.sistema, &c.ambiente)
                     .unwrap_or_else(|e| panic!("passo {n}: recuperação falhou: {e}"));
                 assert!(recuperou, "passo {n}: a recuperação devia achar o diário");

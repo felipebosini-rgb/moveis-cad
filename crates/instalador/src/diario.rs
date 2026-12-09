@@ -11,14 +11,17 @@
 //!
 //! A trava [`Trava`] impede duas operações ao mesmo tempo na mesma pasta.
 
-use std::fs::{self, File, OpenOptions};
+use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::{self, ErrorKind, Write};
 use std::path::{Component, Path, PathBuf};
+use std::thread::sleep;
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
 use crate::erro::{Codigo, Erro, Resultado};
 use crate::local::{self, Ambiente, Escopo};
+use crate::pacote::e_projeto;
 use crate::sistema::{EstadoAssociacao, RegistroPrograma, Sistema};
 use crate::transacao::{conferir_sem_links, e_link};
 
@@ -151,6 +154,17 @@ fn conferir_passo(
     base: &Path,
     conhecidos: &[PathBuf],
 ) -> std::result::Result<(), String> {
+    // Um projeto `.axarq` do usuário nunca é criado, movido nem apagado pela recuperação.
+    let projeto = match passo {
+        Passo::CriarPasta { caminho } | Passo::Criar { caminho } | Passo::Atalho { caminho } => {
+            e_caminho_de_projeto(caminho)
+        }
+        Passo::Mover { de, para } => e_caminho_de_projeto(de) || e_caminho_de_projeto(para),
+        Passo::Associacao { .. } | Passo::Registro { .. } => false,
+    };
+    if projeto {
+        return Err("aponta para um projeto .axarq do usuário".into());
+    }
     match passo {
         // Uma pasta criada pela instalação é a pasta de instalação, um ancestral dela (`programa`
         // para `programa\Arq`) ou um ancestral de atalho (a pasta do Menu Iniciar). Os ancestrais
@@ -186,6 +200,26 @@ fn conferir_passo(
             }
         }
     }
+}
+
+/// `true` se o nome do caminho é de um projeto `.axarq` (sem diferenciar maiúsculas). Ver
+/// `pacote::e_projeto`.
+fn e_caminho_de_projeto(caminho: &Path) -> bool {
+    caminho
+        .file_name()
+        .is_some_and(|n| e_projeto(&n.to_string_lossy()))
+}
+
+/// Recusa (sem tocar em nada) se o caminho for de um projeto `.axarq`.
+pub(crate) fn conferir_nao_e_projeto(caminho: &Path) -> Resultado<()> {
+    if e_caminho_de_projeto(caminho) {
+        return Err(Erro::new(
+            Codigo::ArquivoDoUsuario,
+            "Projeto .axarq do usuário: a operação não mexe nele. Nada foi apagado.",
+        )
+        .em(caminho));
+    }
+    Ok(())
 }
 
 /// Um caminho absoluto, sem `..` nem `.`, que fica dentro de `base`.
@@ -310,6 +344,7 @@ pub fn apagar(pasta: &Path) -> Resultado<()> {
 
 /// Apaga um arquivo criado pela operação, dentro da pasta. Um link no caminho recusa (nada apagado).
 fn remover_arquivo(pasta: &Path, caminho: &Path) -> Resultado<()> {
+    conferir_nao_e_projeto(caminho)?;
     conferir_sem_links(pasta, caminho)?;
     if caminho.is_file() {
         fs::remove_file(caminho).map_err(|e| Erro::arquivo(caminho, &e))?;
@@ -349,10 +384,15 @@ pub fn desfazer(diario: &Diario, sistema: &dyn Sistema) -> Resultado<Vec<PathBuf
     let mut pastas = Vec::new();
     for passo in diario.passos.iter().rev() {
         match passo {
-            Passo::CriarPasta { caminho } => pastas.push(caminho.clone()),
+            Passo::CriarPasta { caminho } => {
+                conferir_nao_e_projeto(caminho)?;
+                pastas.push(caminho.clone());
+            }
             Passo::Criar { caminho } => remover_arquivo(pasta, caminho)?,
             Passo::Atalho { caminho } => remover_atalho(caminho)?,
             Passo::Mover { de, para } => {
+                conferir_nao_e_projeto(de)?;
+                conferir_nao_e_projeto(para)?;
                 conferir_sem_links(pasta, de)?;
                 conferir_sem_links(pasta, para)?;
                 if para.exists() && !de.exists() {
@@ -392,55 +432,109 @@ pub fn encerrar(pasta: &Path, pastas_criadas: &[PathBuf]) -> Resultado<()> {
     Ok(())
 }
 
-/// A trava de uma pasta: existe enquanto uma operação roda nela, e impede outra ao mesmo tempo.
+/// Quantas vezes a trava é tentada antes de dizer "outra instalação em andamento".
+const TENTATIVAS_DA_TRAVA: u32 = 10;
+/// Espera entre duas tentativas. Umas 10 tentativas de 200 ms cobrem o tempo que o sistema leva para
+/// soltar o bloqueio de um processo que morreu.
+const ESPERA_DA_TRAVA: Duration = Duration::from_millis(200);
+
+/// A trava de uma pasta: um bloqueio do sistema operacional (`File::try_lock`, `flock` no Unix e
+/// `LockFileEx` no Windows) que vale enquanto a operação roda. O arquivo `.instalador-trava` fica
+/// na pasta, mas o que conta é o bloqueio: o sistema o solta quando o processo morre, então uma
+/// trava órfã (arquivo sem bloqueio) não atrapalha a recuperação nem a operação seguinte.
 ///
-/// Regras (decisão da revisão, item I5):
-/// - A trava é criada com `create_new`. Se o arquivo já existe, a operação para com a mensagem
-///   "outra instalação em andamento", e nada é tocado (nem a trava de quem está rodando).
-/// - A trava sai no `Drop`, então vale em sucesso, em erro, em desfazer e em morte simulada.
-/// - A recuperação de diário não remove a trava: ela roda já com a trava da própria operação.
-/// - Trava de operação que morreu (sem `Drop`) NÃO é removida automaticamente. Sem um bloqueio do
-///   sistema operacional não há como saber se outro processo ainda está vivo, e duas remoções
-///   concorrentes deixariam duas operações mexendo na mesma pasta. O usuário apaga o arquivo
-///   `.instalador-trava` quando nenhum instalador estiver aberto (a mensagem diz isso).
-/// - Ficou em aberto: a regra "trava sem diário mais velha que X é velha" (sugerida na revisão) só
-///   é segura com um bloqueio real do sistema (`LockFileEx`), a ser decidido no PR 2.
+/// - Outra operação viva segurando o bloqueio faz a tomada falhar com "outra instalação em andamento"
+///   (depois de algumas tentativas), e nada é tocado.
+/// - O `Drop` apaga o arquivo ainda segurando o bloqueio, desde que ele seja o mesmo arquivo que
+///   foi aberto (no Unix, pelo `dev` e `ino`), para não apagar a trava de outra operação.
+/// - Morte simulada (teste): [`Trava::abandonar`] solta o bloqueio e deixa o arquivo no disco, como
+///   uma morte de verdade.
 #[derive(Debug)]
 pub struct Trava {
+    arquivo: File,
     caminho: PathBuf,
+    apagar_ao_sair: bool,
 }
 
 impl Trava {
-    /// Toma a trava da pasta (que precisa existir). O conteúdo é o PID, só para diagnóstico.
+    /// Toma a trava da pasta (que precisa existir). Espera um pouco se outra operação a segura.
     pub fn tomar(pasta: &Path) -> Resultado<Trava> {
         let caminho = pasta.join(NOME_TRAVA);
-        let mut arquivo = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&caminho)
-            .map_err(|e| {
-                if e.kind() == ErrorKind::AlreadyExists {
-                    Erro::new(
-                        Codigo::PastaOcupada,
-                        "Outra instalação do Axiordos Arq está em andamento nesta pasta. Espere ela terminar e tente de novo. Se nenhuma estiver aberta (o instalador foi fechado à força ou o computador travou), apague o arquivo .instalador-trava dentro da pasta e tente de novo.",
-                    )
-                    .em(pasta)
-                } else {
-                    Erro::arquivo(&caminho, &e)
+        for tentativa in 1..=TENTATIVAS_DA_TRAVA {
+            // Sem `create_new`: um arquivo velho, sem bloqueio, não atrapalha.
+            let arquivo = abrir_trava(&caminho)?;
+            match arquivo.try_lock() {
+                Ok(()) if mesmo_arquivo(&arquivo, &caminho) => {
+                    return Ok(Trava {
+                        arquivo,
+                        caminho,
+                        apagar_ao_sair: true,
+                    });
                 }
-            })?;
-        // Construída antes de escrever: se a escrita falhar, o `Drop` apaga o arquivo criado.
-        let trava = Trava {
-            caminho: caminho.clone(),
-        };
-        writeln!(arquivo, "{}", std::process::id()).map_err(|e| Erro::arquivo(&caminho, &e))?;
-        Ok(trava)
+                // Quem tinha o bloqueio saiu e apagou o arquivo: a próxima volta abre o novo.
+                Ok(()) => {}
+                Err(TryLockError::WouldBlock) => {
+                    if tentativa < TENTATIVAS_DA_TRAVA {
+                        sleep(ESPERA_DA_TRAVA);
+                    }
+                }
+                Err(TryLockError::Error(e)) => return Err(Erro::arquivo(&caminho, &e)),
+            }
+        }
+        Err(Erro::new(
+            Codigo::PastaOcupada,
+            "Outra instalação do Axiordos Arq está em andamento nesta pasta. Espere ela terminar e tente de novo.",
+        )
+        .em(pasta))
+    }
+
+    /// Solta a trava como faz uma morte do processo: o bloqueio sai e o arquivo fica no disco.
+    /// Só a morte simulada (o teste de injeção) usa.
+    pub(crate) fn abandonar(mut self) {
+        self.apagar_ao_sair = false;
     }
 }
 
+/// Abre (ou cria) o arquivo da trava. No Windows, o compartilhamento de exclusão é permitido para
+/// que o arquivo possa ser apagado enquanto está aberto (o Drop apaga ainda segurando o bloqueio).
+fn abrir_trava(caminho: &Path) -> Resultado<File> {
+    let mut opcoes = OpenOptions::new();
+    opcoes.read(true).write(true).create(true).truncate(false);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows_sys::Win32::Storage::FileSystem::{
+            FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
+        };
+        opcoes.share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE);
+    }
+    opcoes.open(caminho).map_err(|e| Erro::arquivo(caminho, &e))
+}
+
+/// `true` se o arquivo aberto é o que está no caminho agora. Sem isso, a trava de quem saiu e apagou
+/// o arquivo poderia ser apagada por outra operação. No Windows, o `Drop` só apaga.
+#[cfg(unix)]
+fn mesmo_arquivo(arquivo: &File, caminho: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    match (arquivo.metadata(), fs::symlink_metadata(caminho)) {
+        (Ok(aberto), Ok(no_caminho)) => {
+            aberto.dev() == no_caminho.dev() && aberto.ino() == no_caminho.ino()
+        }
+        _ => false,
+    }
+}
+
+#[cfg(not(unix))]
+fn mesmo_arquivo(_arquivo: &File, _caminho: &Path) -> bool {
+    true
+}
+
 impl Drop for Trava {
+    // Apaga ENQUANTO ainda segura o bloqueio; o bloqueio sai quando `arquivo` fecha logo depois.
     fn drop(&mut self) {
-        let _ = fs::remove_file(&self.caminho);
+        if self.apagar_ao_sair && mesmo_arquivo(&self.arquivo, &self.caminho) {
+            let _ = fs::remove_file(&self.caminho);
+        }
     }
 }
 

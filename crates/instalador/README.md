@@ -90,7 +90,7 @@ Um ZIP com `manifesto.json` na raiz e os arquivos dos componentes. O manifesto t
   (como `cycles`) são opcionais.
 - Cada arquivo tem o caminho relativo à pasta do componente, o tamanho em bytes e o SHA-256.
   O instalador confere os três antes de instalar.
-- Limites: 1 MiB para o manifesto, 20 000 arquivos e 4 GiB no total.
+- Limites: 1 MiB para o manifesto, 2 000 arquivos e 4 GiB no total.
 - O pacote não pode ter caminhos com `..`, nomes reservados pelo Windows (como `CON` ou `NUL`)
   nem os nomes que o instalador usa para si mesmo (`.instalador-*` e `instalacao.json`).
 
@@ -118,7 +118,7 @@ No Linux (o instalador só compila ali para testes; o acesso ao Windows usa a im
 memória):
 
 ```bash
-cargo test -p instalador --lib --bins
+cargo test -p instalador
 cargo clippy -p instalador --all-targets -- -D warnings
 cargo clippy -p instalador --target x86_64-pc-windows-gnu --all-targets -- -D warnings
 ```

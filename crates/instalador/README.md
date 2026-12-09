@@ -146,6 +146,10 @@ imprimem o resultado no terminal. `--acao` e a janela sem argumentos abrem a jan
 - `--acao` é a forma que o Windows grava em "Programas e Recursos" (`UninstallString` e
   `ModifyPath`). Sem `--pasta`, reparar, atualizar e desinstalar usam a pasta do próprio
   executável, desde que ela tenha o `instalacao.json`.
+- Código de saída: o processo que lança a cópia temporária (desinstalação sem elevação) sai com
+  0 logo depois de lançar a cópia. Esse 0 significa "cópia lançada", não "desinstalação
+  concluída". Automação (winget, scripts) que rode o `UninstallString` não deve confiar nele; deve
+  conferir o resultado pelo registro de eventos ou pela ausência da instalação.
 
 ## Testes
 

@@ -12,7 +12,7 @@
 //! programa ao fim é sempre o **pai**, nunca o filho elevado.
 
 use std::fmt;
-#[cfg(windows)]
+use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
@@ -260,6 +260,93 @@ pub fn nome_da_pasta_do_desinstalador(semente: u64) -> String {
     format!("{PREFIXO_PASTA_DO_DESINSTALADOR}{semente:016x}")
 }
 
+/// Onde está a imagem deste processo (o `manutencao.exe`) quando a desinstalação elevada a tirou
+/// da pasta da instalação. Enquanto não foi movida, `atual` é igual a `original`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Imagem {
+    /// De onde a imagem saiu: o caminho dentro da pasta da instalação.
+    pub original: PathBuf,
+    /// Onde a imagem está agora: `original`, ou dentro da pasta privada.
+    pub atual: PathBuf,
+    /// A pasta privada criada para a imagem movida, se houver.
+    pub privada: Option<PathBuf>,
+}
+
+impl Imagem {
+    /// A imagem no seu lugar, antes de qualquer movimento.
+    pub fn nova(original: PathBuf) -> Self {
+        Imagem {
+            atual: original.clone(),
+            original,
+            privada: None,
+        }
+    }
+
+    /// Se a imagem saiu da pasta da instalação.
+    pub fn movida(&self) -> bool {
+        self.atual != self.original
+    }
+}
+
+/// O que fazer com a imagem. Decidido por função pura, antes de tocar em arquivo (R1).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AcaoNaImagem {
+    /// Nada a fazer.
+    Nada,
+    /// Mover para a pasta privada, antes da transação.
+    Mover,
+    /// Devolver para a pasta da instalação: a desinstalação não terminou com sucesso.
+    Devolver,
+    /// Apagar a cópia movida: a desinstalação terminou com sucesso (o processo apaga ao sair).
+    Apagar,
+}
+
+/// Ao começar a desinstalação: move só se a imagem ainda não estiver movida. Uma nova tentativa
+/// depois de uma falha não move de novo.
+pub fn acao_ao_comecar(movida: bool) -> AcaoNaImagem {
+    if movida {
+        AcaoNaImagem::Nada
+    } else {
+        AcaoNaImagem::Mover
+    }
+}
+
+/// Ao terminar: sem movimento, nada; movida e concluída, apagar; movida e não concluída, devolver.
+pub fn acao_ao_terminar(movida: bool, concluiu: bool) -> AcaoNaImagem {
+    match (movida, concluiu) {
+        (false, _) => AcaoNaImagem::Nada,
+        (true, true) => AcaoNaImagem::Apagar,
+        (true, false) => AcaoNaImagem::Devolver,
+    }
+}
+
+/// Move a imagem para `privada\<NOME_INSTALADOR>`. Cria a pasta `privada` (que herda a ACL da pasta
+/// de cima); se o movimento falhar, tira a pasta vazia e devolve o erro.
+pub fn mover_imagem(imagem: &mut Imagem, privada: &Path) -> io::Result<()> {
+    fs::create_dir(privada)?;
+    let destino = privada.join(crate::pacote::NOME_INSTALADOR);
+    if let Err(erro) = fs::rename(&imagem.atual, &destino) {
+        let _ = fs::remove_dir(privada);
+        return Err(erro);
+    }
+    imagem.atual = destino;
+    imagem.privada = Some(privada.to_path_buf());
+    Ok(())
+}
+
+/// Devolve a imagem movida para `original` e tira a pasta privada (vazia). Sem movimento, não faz nada.
+pub fn devolver_imagem(imagem: &mut Imagem) -> io::Result<()> {
+    if !imagem.movida() {
+        return Ok(());
+    }
+    fs::rename(&imagem.atual, &imagem.original)?;
+    if let Some(privada) = imagem.privada.take() {
+        let _ = fs::remove_dir(privada);
+    }
+    imagem.atual = imagem.original.clone();
+    Ok(())
+}
+
 /// Os argumentos do `cmd.exe` que apaga o próprio executável depois de uns segundos (o `ping` faz
 /// a espera, porque o programa ainda está aberto quando a linha roda). Se o executável está numa
 /// pasta privada de desinstalação (ver [`PREFIXO_PASTA_DO_DESINSTALADOR`]), a pasta também sai
@@ -357,7 +444,7 @@ mod windows_impl {
     use std::path::{Path, PathBuf};
     use std::process::{Command, Stdio};
     use std::ptr;
-    use std::sync::OnceLock;
+    use std::sync::{Mutex, MutexGuard};
 
     use windows::Win32::Graphics::Direct3D::D3D_FEATURE_LEVEL_11_0;
     use windows::Win32::Graphics::Direct3D12::{D3D12CreateDevice, ID3D12Device};
@@ -370,7 +457,6 @@ mod windows_impl {
     use windows_sys::Win32::Security::{
         GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation,
     };
-    use windows_sys::Win32::Storage::FileSystem::{CreateDirectoryW, MoveFileExW};
     use windows_sys::Win32::System::Console::{ATTACH_PARENT_PROCESS, AttachConsole};
     use windows_sys::Win32::System::DataExchange::{
         CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData,
@@ -396,10 +482,10 @@ mod windows_impl {
     };
 
     use super::{
-        Adaptador, ErroProcesso, FimDoFilho, Resultado, SuporteGrafico,
-        argumentos_para_apagar_depois, escolher_adaptador, falha_io, fim_do_filho,
-        montar_linha_de_comando, nome_da_copia_temporaria, nome_da_pasta_do_desinstalador,
-        nome_da_placa,
+        AcaoNaImagem, Adaptador, ErroProcesso, FimDoFilho, Imagem, Resultado, SuporteGrafico,
+        acao_ao_comecar, acao_ao_terminar, argumentos_para_apagar_depois, devolver_imagem,
+        escolher_adaptador, falha_io, fim_do_filho, montar_linha_de_comando, mover_imagem,
+        nome_da_copia_temporaria, nome_da_pasta_do_desinstalador, nome_da_placa,
     };
 
     /// Texto UTF-16 terminado em zero, como o Windows quer.
@@ -516,6 +602,11 @@ mod windows_impl {
     /// exemplo, `--apagar-config`), sem esperar. Quem chama deve sair logo em seguida; a cópia faz
     /// o trabalho e se apaga ao fim (ver [`apagar_ao_sair`]). Não serve para instalação de todos
     /// os usuários: essa usa [`iniciar_copia_elevada`], numa pasta protegida.
+    ///
+    /// **Código de saída 0 deste processo significa "cópia lançada", não "desinstalação
+    /// concluída".** O processo sai logo depois de lançar a cópia e não espera por ela. Automação
+    /// (winget, scripts) que rodar o `UninstallString` não deve confiar nesse código; deve conferir
+    /// o resultado pelo registro de eventos ou pela ausência da instalação.
     pub fn iniciar_copia_temporaria(pasta: &Path, acao: &str, extras: &[String]) -> Resultado<()> {
         let temporario = std::env::temp_dir();
         let copia = copiar_para(&temporario).map_err(falha_io)?;
@@ -528,48 +619,44 @@ mod windows_impl {
         Ok(())
     }
 
-    /// Guarda o caminho do `manutencao.exe` que [`mover_para_privada`] tirou da instalação.
-    static COPIA_MOVIDA: OnceLock<PathBuf> = OnceLock::new();
+    /// Estado deste processo para a desinstalação elevada: onde está a imagem (movida ou não) e se a
+    /// desinstalação terminou com sucesso. Quem decide o que fazer é [`acao_ao_comecar`] e
+    /// [`acao_ao_terminar`]; aqui só se guarda o resultado.
+    struct Estado {
+        imagem: Option<Imagem>,
+        concluiu: bool,
+    }
+
+    static ESTADO: Mutex<Estado> = Mutex::new(Estado {
+        imagem: None,
+        concluiu: false,
+    });
+
+    fn estado() -> MutexGuard<'static, Estado> {
+        ESTADO.lock().unwrap_or_else(|erro| erro.into_inner())
+    }
 
     /// Desinstalação de todos os usuários, já elevada e com este executável **dentro** da pasta da
     /// instalação: move o próprio executável para `%ProgramFiles%\Axiordos\.desinstalador-<aleatório>\`
     /// (pasta que herda a ACL de só administradores) e a desinstalação segue daí. Assim nenhum
-    /// processo com imagem dentro da pasta da instalação fica vivo quando os arquivos saem; o
-    /// processo elevado continua e devolve o código de saída ao pai, sem cópia nem espera por filho.
-    /// O Windows deixa renomear um executável em uso (o mesmo que a transação faz). A pasta e o
-    /// executável saem em [`apagar_copia_movida`], no fim do processo. Desenho (N4): a pasta
-    /// privada é irmã da instalação (não fica dentro dela); o processo sai da pasta da instalação
-    /// (imagem e pasta de trabalho) antes de a cópia remover os arquivos; o `cmd` que apaga roda da
-    /// System32 ([`apagar_ao_sair`]).
+    /// processo com imagem dentro da pasta da instalação fica vivo quando os arquivos saem (N4).
+    /// Se a desinstalação não terminar com sucesso, [`devolver_copia_movida`] traz o executável de
+    /// volta antes do erro aparecer (R1); se terminar, [`apagar_copia_movida`] apaga a cópia ao sair.
+    /// Uma nova tentativa não move de novo enquanto a imagem estiver movida. Se o estado já diz que a
+    /// imagem está movida, esta função não faz nada.
     pub fn mover_para_privada(pasta: &Path) -> Resultado<()> {
+        let exe = std::env::current_exe().map_err(falha_io)?;
+        let mut estado = estado();
+        let imagem = estado.imagem.get_or_insert_with(|| Imagem::nova(exe));
+        if acao_ao_comecar(imagem.movida()) == AcaoNaImagem::Nada {
+            return Ok(());
+        }
         let base = pasta.parent().ok_or_else(|| ErroProcesso::Falha {
             codigo: 0,
             detalhe: "a pasta da instalação não tem pasta de cima".into(),
         })?;
         let privada = base.join(nome_da_pasta_do_desinstalador(semente()));
-        // SAFETY: caminho UTF-16 terminado em zero que vive até a chamada voltar; sem atributos de
-        // segurança próprios, então a pasta herda a ACL da pasta de cima.
-        let criada = unsafe { CreateDirectoryW(caminho_wide(&privada).as_ptr(), ptr::null()) };
-        if criada == 0 {
-            return Err(falha_io(io::Error::last_os_error()));
-        }
-        let origem = std::env::current_exe().map_err(falha_io)?;
-        let destino = privada.join(crate::pacote::NOME_INSTALADOR);
-        // SAFETY: os dois caminhos UTF-16 terminados em zero vivem até a chamada voltar.
-        let movida = unsafe {
-            MoveFileExW(
-                caminho_wide(&origem).as_ptr(),
-                caminho_wide(&destino).as_ptr(),
-                0,
-            )
-        };
-        if movida == 0 {
-            let erro = io::Error::last_os_error();
-            // A pasta foi criada agora e está vazia: `remove_dir` só sai se estiver.
-            let _ = std::fs::remove_dir(&privada);
-            return Err(falha_io(erro));
-        }
-        let _ = COPIA_MOVIDA.set(destino);
+        mover_imagem(imagem, &privada).map_err(falha_io)?;
         // N4: o processo não pode continuar com a pasta de trabalho dentro da instalação (um
         // processo com diretório atual ali segura a pasta e o `rd` não sai). Vai para System32.
         if let Ok(sistema) = pasta_do_sistema() {
@@ -578,11 +665,39 @@ mod windows_impl {
         Ok(())
     }
 
-    /// Agenda o apagamento da cópia que [`mover_para_privada`] tirou da instalação. Quem chama é o
-    /// `main`, depois que a janela fecha: o executável ainda está aberto até lá.
+    /// Marca que a desinstalação terminou com sucesso (quem chama é a janela, no `Evento::Concluido`).
+    pub fn registrar_desinstalacao_concluida() {
+        estado().concluiu = true;
+    }
+
+    /// Devolve o executável à pasta da instalação quando a desinstalação não terminou com sucesso
+    /// (erro, cancelamento, programa em uso). Quem chama é a janela, antes de mostrar o erro (R1).
+    pub fn devolver_copia_movida() -> Resultado<()> {
+        let mut estado = estado();
+        match estado.imagem.as_mut() {
+            Some(imagem) if acao_ao_terminar(imagem.movida(), false) == AcaoNaImagem::Devolver => {
+                devolver_imagem(imagem).map_err(falha_io)
+            }
+            _ => Ok(()),
+        }
+    }
+
+    /// Ao fechar o processo: apaga a cópia movida se a desinstalação terminou com sucesso; se não
+    /// terminou, devolve o executável (o que sobrar da decisão de [`acao_ao_terminar`]).
     pub fn apagar_copia_movida() {
-        if let Some(exe) = COPIA_MOVIDA.get() {
-            let _ = apagar_ao_sair(exe);
+        let mut estado = estado();
+        let concluiu = estado.concluiu;
+        let Some(imagem) = estado.imagem.as_mut() else {
+            return;
+        };
+        match acao_ao_terminar(imagem.movida(), concluiu) {
+            AcaoNaImagem::Apagar => {
+                let _ = apagar_ao_sair(&imagem.atual);
+            }
+            AcaoNaImagem::Devolver => {
+                let _ = devolver_imagem(imagem);
+            }
+            AcaoNaImagem::Nada | AcaoNaImagem::Mover => {}
         }
     }
 
@@ -777,8 +892,9 @@ mod windows_impl {
 #[cfg(windows)]
 pub use windows_impl::{
     abrir_programa, anexar_ao_terminal, apagar_ao_sair, apagar_copia_movida, copiar_texto,
-    endurecer_busca_de_dlls, iniciar_copia_temporaria, mostrar_erro, mover_para_privada,
-    reduzir_movimento, relancar_elevado, sou_administrador, suporte_grafico,
+    devolver_copia_movida, endurecer_busca_de_dlls, iniciar_copia_temporaria, mostrar_erro,
+    mover_para_privada, reduzir_movimento, registrar_desinstalacao_concluida, relancar_elevado,
+    sou_administrador, suporte_grafico,
 };
 
 #[cfg(not(windows))]
@@ -813,6 +929,16 @@ pub fn iniciar_copia_temporaria(_pasta: &Path, _acao: &str, _extras: &[String]) 
 pub fn mover_para_privada(_pasta: &Path) -> Resultado<()> {
     Err(so_no_windows())
 }
+
+/// Stub fora do Windows: não há executável movido para devolver.
+#[cfg(not(windows))]
+pub fn devolver_copia_movida() -> Resultado<()> {
+    Ok(())
+}
+
+/// Stub fora do Windows: não há estado de desinstalação a registrar.
+#[cfg(not(windows))]
+pub fn registrar_desinstalacao_concluida() {}
 
 /// Stub fora do Windows: não há cópia movida para apagar.
 #[cfg(not(windows))]
@@ -1006,6 +1132,51 @@ mod testes {
         );
         assert_eq!(fim_do_filho(CODIGO_ERRO), FimDoFilho::Falhou(1));
         assert_eq!(fim_do_filho(99), FimDoFilho::Falhou(99));
+    }
+
+    #[test]
+    fn decisoes_da_imagem_movem_uma_vez_e_so_apagam_com_sucesso() {
+        // Antes: move só se ainda não estiver movida (uma nova tentativa não move de novo).
+        assert_eq!(acao_ao_comecar(false), AcaoNaImagem::Mover);
+        assert_eq!(acao_ao_comecar(true), AcaoNaImagem::Nada);
+        // Depois: sem movimento, nada; movida e concluída, apagar; movida e não concluída, devolver.
+        assert_eq!(acao_ao_terminar(false, true), AcaoNaImagem::Nada);
+        assert_eq!(acao_ao_terminar(false, false), AcaoNaImagem::Nada);
+        assert_eq!(acao_ao_terminar(true, true), AcaoNaImagem::Apagar);
+        assert_eq!(acao_ao_terminar(true, false), AcaoNaImagem::Devolver);
+    }
+
+    #[test]
+    fn imagem_vai_e_volta_e_a_pasta_privada_sai() {
+        let raiz = tempfile::tempdir().unwrap();
+        let pasta = raiz.path().join("Arq");
+        fs::create_dir(&pasta).unwrap();
+        let original = pasta.join(crate::pacote::NOME_INSTALADOR);
+        fs::write(&original, b"exe").unwrap();
+        let privada = raiz.path().join(nome_da_pasta_do_desinstalador(0xab));
+        let mut imagem = Imagem::nova(original.clone());
+        assert!(!imagem.movida());
+
+        mover_imagem(&mut imagem, &privada).unwrap();
+        assert!(imagem.movida());
+        assert!(!original.exists());
+        assert!(privada.join(crate::pacote::NOME_INSTALADOR).is_file());
+
+        devolver_imagem(&mut imagem).unwrap();
+        assert!(!imagem.movida());
+        assert!(original.is_file());
+        assert!(!privada.exists());
+    }
+
+    #[test]
+    fn movimento_que_falha_nao_deixa_pasta_privada() {
+        let raiz = tempfile::tempdir().unwrap();
+        let privada = raiz.path().join(nome_da_pasta_do_desinstalador(0xcd));
+        // A imagem não existe, então o movimento falha.
+        let mut imagem = Imagem::nova(raiz.path().join("sumiu.exe"));
+        assert!(mover_imagem(&mut imagem, &privada).is_err());
+        assert!(!privada.exists());
+        assert!(!imagem.movida());
     }
 
     #[test]

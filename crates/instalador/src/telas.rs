@@ -398,12 +398,15 @@ fn atualizar_andamento(fluxo: &Fluxo, janela: &JanelaInstalador) {
 fn montar(inicio: &Inicio) -> (fluxo::Entrada, Option<Erro>) {
     let ambiente = Ambiente::do_sistema();
     let sistema = sistema::padrao();
-    // A pasta de `--pasta` manda; sem ela, a pasta do próprio exe (onde fica o `instalacao.json`).
-    let pasta_preferida = inicio.pasta.clone().or_else(|| {
-        std::env::current_exe()
-            .ok()
-            .and_then(|exe| exe.parent().map(Path::to_path_buf))
-    });
+    let administrador = cfg!(windows) && processo::sou_administrador();
+    let do_exe = std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(Path::to_path_buf));
+    let pasta_preferida = pasta_preferida(
+        inicio.pasta.clone(),
+        do_exe,
+        inicio.elevado() || administrador,
+    );
     let instalacao = achar_instalacao(
         sistema.as_ref(),
         pasta_preferida.as_deref(),
@@ -531,6 +534,21 @@ pub fn recuperacao_na_abertura(
         RecuperacaoNaAbertura::Recusar
     } else {
         RecuperacaoNaAbertura::Recuperar
+    }
+}
+
+/// A pasta em que `montar` procura a instalação (R2). Processo elevado ou administrador: só a que o
+/// `main` conferiu (`conferida`), sem a pasta do exe, que não foi conferida. Os outros: a conferida
+/// (a de `--pasta`) e, sem ela, a do exe (onde fica o `instalacao.json`). Função pura.
+fn pasta_preferida(
+    conferida: Option<PathBuf>,
+    do_exe: Option<PathBuf>,
+    elevado_ou_administrador: bool,
+) -> Option<PathBuf> {
+    if elevado_ou_administrador {
+        conferida
+    } else {
+        conferida.or(do_exe)
     }
 }
 
@@ -783,9 +801,8 @@ fn iniciar_operacao(comando: Comando) {
     let administrador = processo::sou_administrador();
     let elevado = inicio.elevado() || administrador;
     // B3 no ponto de uso: o processo elevado (ou administrador) só opera em pasta de Arquivos de
-    // Programas, a mesma pasta que a operação vai usar (N1).
-    if elevado
-        && escopo == Escopo::TodosUsuarios
+    // Programas, a mesma pasta que a operação vai usar (N1 e R2).
+    if exige_pasta_de_programas(&comando, escopo, elevado)
         && let Some(pasta) = comando.pasta()
         && let Err(erro) =
             local::conferir_pasta_do_escopo(pasta, Escopo::TodosUsuarios, &Ambiente::do_sistema())
@@ -832,6 +849,14 @@ fn iniciar_operacao(comando: Comando) {
         return;
     }
     iniciar_thread(comando, inicio.pacote);
+}
+
+/// Quando o processo elevado (ou administrador) confere a pasta no ponto de uso (R2). Em instalação
+/// existente (reparar, atualizar, desinstalar), sempre, sem olhar o escopo: ele vem do
+/// `instalacao.json`, que quem não é administrador pode ter escrito. Instalar só confere quando o
+/// escopo é de todos os usuários. Função pura.
+fn exige_pasta_de_programas(comando: &Comando, escopo: Escopo, elevado: bool) -> bool {
+    elevado && (escopo == Escopo::TodosUsuarios || !matches!(comando, Comando::Instalar(_)))
 }
 
 /// O executável que um relançamento elevado sobe. Fora da cópia temporária, é o próprio. A cópia
@@ -906,8 +931,32 @@ fn executar_operacao(
 
 /// Recebe o andamento, o fim ou a falha da operação (sempre na thread da interface).
 fn receber(evento: Evento) {
+    let evento = match evento {
+        Evento::Falhou(erro) => Evento::Falhou(devolver_se_movida(erro)),
+        Evento::Concluido(relatorio) => {
+            processo::registrar_desinstalacao_concluida();
+            Evento::Concluido(relatorio)
+        }
+        outro => outro,
+    };
     com_ponte(|p| p.fluxo.evento(evento));
     atualizar();
+}
+
+/// Se a desinstalação tirou o `manutencao.exe` da pasta da instalação, ele volta antes de o erro
+/// aparecer (R1). Se a devolução também falhar, o erro diz isso, porque a instalação fica sem o
+/// desinstalador.
+fn devolver_se_movida(erro: Erro) -> Erro {
+    match processo::devolver_copia_movida() {
+        Ok(()) => erro,
+        Err(falha) => Erro {
+            mensagem: format!(
+                "{} Também não consegui devolver o desinstalador para a pasta da instalação: {falha}",
+                erro.mensagem
+            ),
+            ..erro
+        },
+    }
 }
 
 /// Mostra um erro que não veio de uma operação (por exemplo, a cópia temporária não saiu).
@@ -1276,7 +1325,7 @@ mod testes {
     use instalador::fluxo::{
         ComponentePacote, Computador, InstalacaoAtual, PacoteInfo, PassoPainel,
     };
-    use instalador::transacao::PedidoInstalar;
+    use instalador::transacao::{PedidoDesinstalar, PedidoInstalar, PedidoReparar};
 
     const GIGA: u64 = 1 << 30;
 
@@ -1336,6 +1385,63 @@ mod testes {
             pasta: PathBuf::from("C:\\Program Files\\Axiordos\\Arq"),
             escopo: Escopo::TodosUsuarios,
         }
+    }
+
+    #[test]
+    fn administrador_so_procura_a_pasta_que_o_main_conferiu() {
+        // R2: quem é administrador não procura instalação na pasta do exe (não conferida).
+        let do_exe = Some(PathBuf::from("C:\\Users\\comum\\Downloads"));
+        let conferida = Some(PathBuf::from("C:\\Program Files\\Axiordos\\Arq"));
+        assert_eq!(pasta_preferida(None, do_exe.clone(), true), None);
+        assert_eq!(
+            pasta_preferida(conferida.clone(), do_exe.clone(), true),
+            conferida
+        );
+        // Os demais seguem como antes: a conferida e, sem ela, a do exe.
+        assert_eq!(pasta_preferida(None, do_exe.clone(), false), do_exe);
+        assert_eq!(pasta_preferida(conferida.clone(), do_exe, false), conferida);
+    }
+
+    #[test]
+    fn administrador_confere_toda_operacao_sobre_instalacao_existente() {
+        // R2: o escopo gravado no `instalacao.json` não decide. Instalar confere só para todos.
+        let pasta = PathBuf::from("C:\\Users\\comum\\Arq");
+        let reparar = Comando::Reparar(PedidoReparar {
+            pasta: pasta.clone(),
+        });
+        let desinstalar = Comando::Desinstalar(PedidoDesinstalar {
+            pasta: pasta.clone(),
+            apagar_config: false,
+        });
+        let instalar = Comando::Instalar(PedidoInstalar {
+            pasta,
+            escopo: Escopo::SoParaMim,
+            todos_componentes: false,
+            atalho_area: false,
+            associar: true,
+        });
+        assert!(exige_pasta_de_programas(&reparar, Escopo::SoParaMim, true));
+        assert!(exige_pasta_de_programas(
+            &desinstalar,
+            Escopo::SoParaMim,
+            true
+        ));
+        assert!(!exige_pasta_de_programas(
+            &instalar,
+            Escopo::SoParaMim,
+            true
+        ));
+        assert!(exige_pasta_de_programas(
+            &instalar,
+            Escopo::TodosUsuarios,
+            true
+        ));
+        // Sem elevação e sem administrador, nada a conferir.
+        assert!(!exige_pasta_de_programas(
+            &reparar,
+            Escopo::SoParaMim,
+            false
+        ));
     }
 
     #[test]

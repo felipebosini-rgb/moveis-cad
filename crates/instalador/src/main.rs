@@ -368,7 +368,25 @@ fn automatico(o: &Opcoes) -> Result<telas::Automatico, Falha> {
     })
 }
 
-fn inicio_da_janela(o: &Opcoes) -> Result<telas::Inicio, Falha> {
+/// A pasta que a janela recebe. Processo elevado ou administrador: a que `conferir_processo_elevado`
+/// conferiu (a de `--pasta`, ou a do exe se tiver `instalacao.json`), e só ela (R2). Os outros: a de
+/// `--pasta`.
+fn pasta_da_janela(o: &Opcoes, administrador: bool) -> Option<PathBuf> {
+    if o.elevado || administrador {
+        pasta_do_processo_elevado(
+            o.elevado,
+            administrador,
+            o.pasta.clone(),
+            pasta_do_proprio_exe(std::env::current_exe().ok().as_deref()),
+        )
+        .ok()
+        .flatten()
+    } else {
+        o.pasta.clone()
+    }
+}
+
+fn inicio_da_janela(o: &Opcoes, administrador: bool) -> Result<telas::Inicio, Falha> {
     let automatico = if o.elevado || o.copia_temporaria {
         Some(automatico(o)?)
     } else {
@@ -376,7 +394,7 @@ fn inicio_da_janela(o: &Opcoes) -> Result<telas::Inicio, Falha> {
     };
     Ok(telas::Inicio {
         pacote: o.pacote.clone(),
-        pasta: o.pasta.clone(),
+        pasta: pasta_da_janela(o, administrador),
         acao: o.acao_da_janela(),
         automatico,
     })
@@ -467,7 +485,7 @@ fn main() -> ExitCode {
         return ExitCode::FAILURE;
     }
     if opcoes.modo_janela() {
-        return match inicio_da_janela(&opcoes) {
+        return match inicio_da_janela(&opcoes, administrador) {
             Ok(inicio) => {
                 let codigo = telas::abrir(inicio);
                 // A cópia do `manutencao.exe` que saiu da instalação (N4) se apaga ao fim.
@@ -689,7 +707,7 @@ mod testes {
             "C:\\Program Files\\Axiordos\\Arq",
             "--apagar-config",
         ]);
-        let inicio = inicio_da_janela(&o)
+        let inicio = inicio_da_janela(&o, false)
             .ok()
             .expect("a ação de Programas e Recursos deve ser aceita");
         assert_eq!(inicio.acao, Some(Operacao::Desinstalar));

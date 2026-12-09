@@ -24,10 +24,31 @@
 //!   (inclusive sem `bufferView`, que parte de zeros).
 //! - Primitivas de triângulos (modo 4), faixa (5) e leque (6). Pontos e linhas
 //!   (0 a 3) e primitivas sem `POSITION` são ignorados, assim como câmeras e animações.
+//! - Compressão e quantização (veja a seção seguinte): `EXT_meshopt_compression` e
+//!   `KHR_mesh_quantization`.
 //! - Nós com `matrix` (afim: última linha (0, 0, 0, 1)) ou `translation`/`rotation`/
 //!   `scale` (composição T·R·S).
 //! - UVs: só para triângulos cujo material tem textura de cor base, do `TEXCOORD_n`
 //!   que a textura pede (`texCoord`, padrão 0). Veja [`Malha::triangulos`].
+//!
+//! # Compressão e quantização
+//!
+//! - `EXT_meshopt_compression`: os bufferViews comprimidos que os acessores lidos usam são
+//!   descomprimidos antes da leitura, pelo decodificador próprio em Rust puro (sem C e sem
+//!   dependência no núcleo): codec de vértices versão 0 (`0xa0`), triângulos (`0xe1`),
+//!   sequência de índices (`0xd1`) e os filtros `OCTAHEDRAL`, `QUATERNION` e `EXPONENTIAL`,
+//!   conforme o Apêndice A e o Apêndice B da especificação. Cabeçalhos fora da especificação
+//!   (por exemplo `0xa1`) são recusados. O bufferView é lido do próprio buffer (o "reserva",
+//!   com os dados já descomprimidos) quando a extensão não é obrigatória e esse buffer tem
+//!   dados; um buffer marcado `fallback: true` não é lido. Senão é descomprimido, e o buffer
+//!   da extensão precisa ter dados (`uri` ou o BIN do `.glb`). Erro do decodificador,
+//!   layout inconsistente ou modo/filtro desconhecido dão [`ErroGltf::DadoInvalido`]; nunca
+//!   pânico.
+//! - `KHR_mesh_quantization`: POSITION (VEC3) e TEXCOORD_n (VEC2) podem ser inteiros de 8 ou
+//!   16 bits. Com `normalized`, valem `max(c/127, -1)`, `c/255`, `max(c/32767, -1)` ou
+//!   `c/65535`; sem `normalized`, o próprio inteiro (a escala de dequantização costuma vir
+//!   no nó, que já é aplicado). Sem a extensão declarada, inteiros em POSITION e TEXCOORD
+//!   continuam recusados. Os NORMAL não são lidos pela medição, então não são conferidos.
 //!
 //! # O que é recusado
 //!
@@ -37,7 +58,10 @@
 //! (`mesh.weights` ou `node.weights`) é diferente de zero (com pesos zero ou sem
 //! pesos a geometria não muda e a leitura segue); nó com `EXT_mesh_gpu_instancing`.
 //! Só os nós da cena padrão são verificados. Matriz que não é afim, raiz da cena que é
-//! filha de outro nó e índice de triângulo `normalized` também dão erro.
+//! filha de outro nó e índice de triângulo `normalized` também dão erro. Draco obrigatório
+//! (`extensionsRequired`) dá [`ErroGltf::DracoNaoSuportado`] ("exporte sem Draco (ou com
+//! meshopt)"). O nome antigo `MESHOPT_compression` num bufferView dá
+//! [`ErroGltf::RecursoNaoSuportado`]: exporte com `EXT_meshopt_compression`.
 //!
 //! # Unidades e convenções
 //!
@@ -55,8 +79,9 @@
 //! grandes demais. A memória usada é limitada pelos [`Limites`] e pelo tamanho do
 //! arquivo (acessores sem `bufferView` são cobrados de um orçamento igual ao tamanho
 //! do arquivo); veja o teto aproximado na documentação de [`Limites`]. Uma extensão que o arquivo declare como obrigatória
-//! (`extensionsRequired`: Draco, meshopt, quantização...) e que ainda não seja
-//! suportada faz a leitura falhar, em vez de devolver geometria errada.
+//! (`extensionsRequired`) e que ainda não seja suportada faz a leitura falhar, em vez de
+//! devolver geometria errada. Só `EXT_meshopt_compression` e `KHR_mesh_quantization` são
+//! suportadas como obrigatórias.
 //!
 //! # Decisões
 //!
@@ -68,6 +93,17 @@
 //! - `Cena::nos` está em pré-ordem (pai antes dos filhos, filhos na ordem do arquivo).
 //! - Uma malha é lida uma vez por malha do arquivo, e não por nó; as medições é que
 //!   são feitas por nó (cada um com a sua matriz global).
+//! - Em `EXT_meshopt_compression`, o byteOffset/byteLength do bufferView core só localizam
+//!   o reserva: o bufferView descomprimido começa no primeiro elemento, e os seus bytes são
+//!   `count × byteStride` (que precisa bater com o byteLength do bufferView). Antes de
+//!   alocar, confere-se que os dados comprimidos podem produzir esse tamanho, e só então ele
+//!   é cobrado do orçamento. Descomprimem-se só os bufferViews que os acessores lidos usam:
+//!   um bufferView comprimido de animação, por exemplo, não é lido nem decodificado.
+//! - `KHR_mesh_quantization` declarada só em `extensionsUsed` (sem `extensionsRequired`) é
+//!   aceita de propósito: o leitor entende a extensão, então a declaração obrigatória é só
+//!   uma exigência de quem produz o arquivo para leitores que não a entendem.
+//! - O nome antigo `MESHOPT_compression` não é suportado (erro claro), em vez de ser lido
+//!   como o nome novo.
 
 mod acessor;
 mod buffers;
@@ -76,6 +112,7 @@ mod erro;
 mod glb;
 mod json;
 mod malha;
+mod meshopt;
 mod uri;
 
 pub use crate::cena::{Cena, Limites, Malha, Material, No, Opcoes, ProblemaHierarquia};
@@ -151,11 +188,20 @@ fn ler_cena(entrada: Entrada<'_>, opcoes: &Opcoes) -> Result<Cena, ErroGltf> {
     let raiz: json::Raiz =
         serde_json::from_slice(entrada.json).map_err(|e| ErroGltf::JsonInvalido(e.to_string()))?;
 
-    if let Some(extensao) = raiz.extensions_required.first() {
-        return Err(ErroGltf::ExtensaoObrigatoriaNaoSuportada(extensao.clone()));
+    for extensao in &raiz.extensions_required {
+        match extensao.as_str() {
+            "EXT_meshopt_compression" | "KHR_mesh_quantization" => {}
+            "KHR_draco_mesh_compression" => return Err(ErroGltf::DracoNaoSuportado),
+            outra => return Err(ErroGltf::ExtensaoObrigatoriaNaoSuportada(outra.to_string())),
+        }
     }
+    // Um buffer `fallback` com `uri` não é lido pelo leitor (ver `buffers::carregar`), então
+    // não conta como externo não suportado.
     if entrada.recursos.is_none()
-        && let Some(buffer) = raiz.buffers.iter().position(|b| b.uri.is_some())
+        && let Some(buffer) = raiz
+            .buffers
+            .iter()
+            .position(|b| b.uri.is_some() && !b.e_reserva_de_fallback())
     {
         return Err(ErroGltf::BufferExternoNaoSuportado { buffer });
     }
@@ -170,28 +216,42 @@ fn ler_cena(entrada: Entrada<'_>, opcoes: &Opcoes) -> Result<Cena, ErroGltf> {
 
     // Buffers com `uri` (data: ou arquivo externo); os demais são o bloco BIN (só o
     // buffer 0 do `.glb`) ou ficam sem dados.
-    let externos = match entrada.recursos {
+    // O teto dos dados descomprimidos dos bufferViews comprimidos é calculado sobre os
+    // bytes do arquivo (principal e externos lidos), ver `meshopt::orcamento`.
+    let (externos, bytes_externos) = match entrada.recursos {
         Some(recursos) => buffers::carregar(
             &raiz.buffers,
             recursos,
             entrada.tamanho_principal,
             limites.tamanho_max_bytes,
         )?,
-        None => vec![None; raiz.buffers.len()],
+        None => (vec![None; raiz.buffers.len()], 0),
     };
-    let buffers = externos
+    let orcamento = meshopt::orcamento(
+        limites.tamanho_max_bytes,
+        entrada.tamanho_principal + bytes_externos,
+    );
+    let buffers: Vec<Option<&[u8]>> = externos
         .iter()
         .enumerate()
         .map(|(i, externo)| match externo {
             Some(bytes) => Some(bytes.as_slice()),
-            None if i == 0 && raiz.buffers[0].uri.is_none() => entrada.bin,
+            None if i == 0
+                && raiz.buffers[0].uri.is_none()
+                && !raiz.buffers[0].e_reserva_de_fallback() =>
+            {
+                entrada.bin
+            }
             None => None,
         })
         .collect();
+    let lidas = malha::visoes_lidas(&raiz);
+    let descomprimidas = meshopt::descomprimir(&raiz, &buffers, orcamento, limites, &lidas)?;
 
     let dados = acessor::Dados {
         raiz: &raiz,
         buffers,
+        descomprimidas: &descomprimidas,
         limite_esparso: limites.max_triangulos_lidos,
         usado_esparso: std::cell::Cell::new(0),
         limite_zeros: entrada.tamanho_principal,

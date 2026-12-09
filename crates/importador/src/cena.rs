@@ -70,28 +70,51 @@ impl Default for Opcoes {
 ///
 /// # Memória
 ///
-/// O teto aproximado de memória da leitura é
-/// `size_of::<Triangulo>() × max_triangulos_lidos × 2`: cada triângulo lido ocupa 144
-/// bytes e o vetor pode chegar a ocupar o dobro ao crescer (com os padrões, cerca de
-/// 1,1 GB no pior caso). Quem lê arquivo **não confiável** (baixado, enviado por
-/// terceiros) deve apertar os limites conforme a máquina. Além disso, os acessores que
-/// não têm `bufferView` (valem zero) são cobrados de um orçamento igual ao tamanho do
-/// arquivo em bytes, e os elementos de acessores esparsos verificados são limitados por
-/// `max_triangulos_lidos`: assim um arquivo minúsculo não consegue pedir memória ou
-/// tempo desproporcionais.
+/// O teto aproximado de memória da leitura é a soma de duas parcelas, que ficam vivas ao
+/// mesmo tempo enquanto as malhas são lidas:
+///
+/// - os triângulos lidos, `size_of::<Triangulo>() × max_triangulos_lidos × 2`: cada
+///   triângulo ocupa 144 bytes e o vetor pode chegar a ocupar o dobro ao crescer (com os
+///   padrões, cerca de 1,1 GB no pior caso);
+/// - os dados descomprimidos do glTF com `EXT_meshopt_compression` (ver abaixo), no máximo
+///   `min(tamanho_max_bytes − tamanho do arquivo, 64 × tamanho do arquivo)` (com os padrões,
+///   até 1 GiB menos o arquivo).
+///
+/// Quem lê arquivo **não confiável** (baixado, enviado por terceiros) deve apertar os limites
+/// conforme a máquina, pensando nas duas parcelas.
+///
+/// No glTF com `EXT_meshopt_compression`, os bufferViews comprimidos que os acessores lidos
+/// usam são descomprimidos. O total descomprimido de **todos** os bufferViews, somado, é
+/// cobrado de `tamanho_max_bytes` (menos o arquivo) e do teto de 64 vezes o tamanho do
+/// arquivo, e a conferência vem antes de cada alocação. Cada bufferView também passa pela
+/// proporção do seu modo: `ATTRIBUTES` no máximo 64 bytes descomprimidos por byte comprimido;
+/// `TRIANGLES`, `3 × byteStride`; `INDICES`, `byteStride`. Um arquivo cujo total passa desse
+/// teto (por exemplo, vários bufferViews sobre a mesma região comprimida) dá `LimiteExcedido`.
+/// Cada bufferView é reservado uma vez (sem cópia) e preenchido. Os bufferViews comprimidos
+/// que nenhum acessor lido usa não são descomprimidos.
+///
+/// Além disso, os acessores que não têm `bufferView` (valem zero) são cobrados de um
+/// orçamento igual ao tamanho do arquivo em bytes, e os elementos de acessores esparsos
+/// verificados são limitados por `max_triangulos_lidos`: assim um arquivo minúsculo não
+/// consegue pedir memória ou tempo desproporcionais.
 ///
 /// A struct é `#[non_exhaustive]`: use `Limites::default()` e mude os campos.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct Limites {
     /// Tamanho máximo do arquivo, em bytes. Padrão: 1 GiB. Nos formatos com arquivos
-    /// externos, a soma do arquivo principal e dos externos não passa disso.
+    /// externos, a soma do arquivo principal e dos externos não passa disso. No glTF com
+    /// `EXT_meshopt_compression`, os dados descomprimidos dos bufferViews comprimidos
+    /// também entram nessa soma (e são cobrados antes de cada descompressão), e o total
+    /// deles não passa de 64 vezes o tamanho do arquivo.
     pub tamanho_max_bytes: usize,
     /// Número máximo de nós no arquivo. Padrão: 100 mil.
     pub max_nos: usize,
     /// Máximo de triângulos lidos, somando todas as malhas do arquivo (cada malha
     /// conta uma vez). Padrão: 4 milhões. O mesmo valor limita o total de elementos
-    /// de acessores esparsos verificados na leitura (contados a cada acessor aberto).
+    /// de acessores esparsos verificados na leitura (contados a cada acessor aberto), e
+    /// a soma dos triângulos (`count / 3`) dos bufferViews comprimidos descomprimidos nos
+    /// modos TRIANGLES e INDICES.
     pub max_triangulos_lidos: usize,
     /// Máximo de triângulos somados em todas as medições, isto é, a soma, por nó com
     /// malha, dos triângulos da malha (uma malha usada por 10 nós conta 10 vezes). Os

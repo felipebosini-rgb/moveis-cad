@@ -353,6 +353,19 @@ pub fn papel_e_da_estrutura(p: &Papel) -> bool {
 /// O nome legível da peça: o papel, mais o número e o nó quando há várias do mesmo papel, e a
 /// letra do trecho quando o móvel tem mais de um.
 pub fn nome_da_peca(chave: &Chave, trechos: usize) -> String {
+    // O tamponamento se nomeia pelo lado (o `indice`), sem o nó: "Tamponamento esquerdo".
+    if chave.papel == Papel::Tamponamento {
+        let lado = modelo::LadoDoTamponamento::de_indice(usize::from(chave.indice))
+            .map_or("", modelo::LadoDoTamponamento::descricao);
+        let mut nome = format!("Tamponamento {lado}");
+        if trechos > 1 {
+            nome.push_str(&format!(
+                " — trecho {}",
+                modelo::nome_do_trecho(usize::from(chave.trecho))
+            ));
+        }
+        return nome;
+    }
     let unica = matches!(
         chave.papel,
         Papel::LateralEsquerda

@@ -25,10 +25,10 @@ use crate::edicao_movel::insercao::{
 };
 use modelo::{
     Ajuste, Alvo, Base, Caixa, Campo, Canto, Chave, ConstrucaoDoGaveteiro, Conteudo,
-    FolhasDeCorrer, Frente, Fundo, Id, Item, ItemFerragem, JuncaoCaixa, Lado, LadoPorta, Material,
-    Medida, Movel, Mudanca, PROFUNDIDADE_MAXIMA_VAOS, Parte, Passa, Projeto, Receita, RegraFuracao,
-    Sentido, Sobreposicao, Tamanho, Tampo, TipoDeCanto, TipoFerragemDeCanto, TipoFrente, Trecho,
-    Vao, motivo_de_canto_invalido,
+    FolhasDeCorrer, Frente, Fundo, Id, Item, ItemFerragem, JuncaoCaixa, Lado, LadoDoTamponamento,
+    LadoPorta, Material, Medida, Movel, Mudanca, PROFUNDIDADE_MAXIMA_VAOS, Parte, Passa, Projeto,
+    Receita, RegraFuracao, Sentido, Sobreposicao, Tamanho, Tampo, Tamponamento, TipoDeCanto,
+    TipoFerragemDeCanto, TipoFrente, Trecho, Vao, motivo_de_canto_invalido,
 };
 
 /// Quantas partes uma divisão de vão pode ter (de 2 até este número).
@@ -124,6 +124,22 @@ pub enum EdicaoDoMovel {
         trecho: usize,
         esquerda: bool,
         direita: bool,
+    },
+    /// Põe, troca (`Some`) ou tira (`None`) o tamponamento do lado `lado` do trecho `trecho`. Um
+    /// passo de desfazer ("Mudar tamponamento de"). A validação do modelo recusa o lado de canto
+    /// e o inferior fora de móvel suspenso ([`ErroEdicao::Projeto`]).
+    Tamponamento {
+        trecho: usize,
+        lado: LadoDoTamponamento,
+        tamponamento: Option<Tamponamento>,
+    },
+    /// O material e o avanço do tamponamento que valem para **todos** os lados marcados do
+    /// trecho, num passo só (`material` `None` = o da frente; `avanco_frontal` `None` = o padrão).
+    /// Sem lado marcado, é recusada ([`ErroEdicao::SemAlvo`]).
+    TamponamentoDoTrecho {
+        trecho: usize,
+        material: Option<Id<Material>>,
+        avanco_frontal: Option<Medida>,
     },
     /// Como as peças da caixa se unem (a cópia do padrão que o móvel guarda).
     Juncao(JuncaoCaixa),
@@ -435,6 +451,9 @@ impl EdicaoDoMovel {
             EdicaoDoMovel::Tampo { .. } => "Mudar tampo de",
             EdicaoDoMovel::Base { .. } => "Mudar base de",
             EdicaoDoMovel::LateralAVista { .. } => "Mudar lateral à vista de",
+            EdicaoDoMovel::Tamponamento { .. } | EdicaoDoMovel::TamponamentoDoTrecho { .. } => {
+                "Mudar tamponamento de"
+            }
             EdicaoDoMovel::Juncao(_) => "Mudar junção de",
             EdicaoDoMovel::Fundo(_) => "Mudar fundo de",
             EdicaoDoMovel::Cantos(_) => "Mudar canto de",
@@ -540,6 +559,9 @@ pub enum ErroEdicao {
     /// A edição do cabideiro não vale (o vão não tem cabideiro, o tubo não serve, ou a
     /// edição deixaria uma pendência nova do motor). A frase diz o porquê.
     Cabideiro(String),
+    /// O tamponamento não pode ser marcado no lado pedido (lado de canto, inferior fora de móvel
+    /// suspenso). A frase diz o porquê; é a mesma que a tela mostra antes de tentar.
+    Tamponamento(String),
     /// A edição das portas de correr não vale (a frente não é de correr, quantidade de folhas
     /// fora do limite, trilho ou roldanas que não servem) ou faria a frente sair pior (folha
     /// estreita demais, largura fixa que não cabe). A frase diz o porquê.
@@ -636,7 +658,8 @@ impl fmt::Display for ErroEdicao {
             }
             ErroEdicao::GaveteiroNaoCabe(m)
             | ErroEdicao::PortasDeCorrer(m)
-            | ErroEdicao::Cabideiro(m) => f.write_str(m),
+            | ErroEdicao::Cabideiro(m)
+            | ErroEdicao::Tamponamento(m) => f.write_str(m),
             ErroEdicao::FrenteSemVao => f.write_str("a frente precisa cobrir pelo menos um vão"),
             ErroEdicao::ForaDosLimites(m) => f.write_str(m),
             ErroEdicao::LoteSoDeVaos { posicao } => write!(
@@ -1261,6 +1284,40 @@ fn aplicar_na_copia(
             direita,
         } => {
             caixa_do_trecho(r, *trecho)?.lateral_a_vista = [*esquerda, *direita];
+        }
+        EdicaoDoMovel::Tamponamento {
+            trecho,
+            lado,
+            tamponamento,
+        } => {
+            let t = r
+                .trecho_mut(*trecho)
+                .ok_or(ErroEdicao::TrechoInexistente(*trecho))?;
+            t.acabamentos.tamponamento[lado.indice()] = *tamponamento;
+        }
+        EdicaoDoMovel::TamponamentoDoTrecho {
+            trecho,
+            material,
+            avanco_frontal,
+        } => {
+            let t = r
+                .trecho_mut(*trecho)
+                .ok_or(ErroEdicao::TrechoInexistente(*trecho))?;
+            let marcados: Vec<LadoDoTamponamento> = LadoDoTamponamento::TODOS
+                .into_iter()
+                .filter(|lado| t.acabamentos.do_lado(*lado).is_some())
+                .collect();
+            if marcados.is_empty() {
+                return Err(ErroEdicao::SemAlvo(
+                    "nenhum lado do trecho está com tamponamento marcado",
+                ));
+            }
+            for lado in marcados {
+                t.acabamentos.tamponamento[lado.indice()] = Some(Tamponamento {
+                    material: *material,
+                    avanco_frontal: *avanco_frontal,
+                });
+            }
         }
         EdicaoDoMovel::Juncao(j) => r.padrao.juncao = *j,
         EdicaoDoMovel::Fundo(f) => r.padrao.fundo = *f,

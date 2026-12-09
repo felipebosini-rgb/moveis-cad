@@ -69,12 +69,14 @@ const TOLERANCIA_DO_EIXO: f64 = 0.05;
 
 mod cabideiro;
 pub use cabideiro::PainelDoCabideiro;
+pub use tamponamento::EstadoDoTamponamento;
 mod correr;
 mod elevacao;
 mod gaveteiro;
 mod importar;
 mod movel;
 mod peca;
+mod tamponamento;
 mod vaos_largos;
 
 /// Por que uma importação falhou.

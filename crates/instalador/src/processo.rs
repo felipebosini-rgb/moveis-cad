@@ -537,7 +537,10 @@ mod windows_impl {
     /// processo com imagem dentro da pasta da instalação fica vivo quando os arquivos saem; o
     /// processo elevado continua e devolve o código de saída ao pai, sem cópia nem espera por filho.
     /// O Windows deixa renomear um executável em uso (o mesmo que a transação faz). A pasta e o
-    /// executável saem em [`apagar_copia_movida`], no fim do processo.
+    /// executável saem em [`apagar_copia_movida`], no fim do processo. Desenho (N4): a pasta
+    /// privada é irmã da instalação (não fica dentro dela); o processo sai da pasta da instalação
+    /// (imagem e pasta de trabalho) antes de a cópia remover os arquivos; o `cmd` que apaga roda da
+    /// System32 ([`apagar_ao_sair`]).
     pub fn mover_para_privada(pasta: &Path) -> Resultado<()> {
         let base = pasta.parent().ok_or_else(|| ErroProcesso::Falha {
             codigo: 0,
@@ -567,6 +570,11 @@ mod windows_impl {
             return Err(falha_io(erro));
         }
         let _ = COPIA_MOVIDA.set(destino);
+        // N4: o processo não pode continuar com a pasta de trabalho dentro da instalação (um
+        // processo com diretório atual ali segura a pasta e o `rd` não sai). Vai para System32.
+        if let Ok(sistema) = pasta_do_sistema() {
+            let _ = std::env::set_current_dir(sistema);
+        }
         Ok(())
     }
 

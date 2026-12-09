@@ -140,8 +140,13 @@ fn interpretar(argumentos: &[String]) -> Result<Opcoes, Falha> {
                     _ => o.pacote = Some(PathBuf::from(valor)),
                 }
             }
-            "--todos" | "--todos-usuarios" | "--atalho-area" | "--sem-axarq" | "--apagar-config"
-            | processo::OPCAO_ELEVADO | processo::OPCAO_COPIA_TEMPORARIA => {
+            "--todos"
+            | "--todos-usuarios"
+            | "--atalho-area"
+            | "--sem-axarq"
+            | "--apagar-config"
+            | processo::OPCAO_ELEVADO
+            | processo::OPCAO_COPIA_TEMPORARIA => {
                 registrar(&mut vistas, nome)?;
                 match nome {
                     "--todos" => o.todos = true,
@@ -529,7 +534,9 @@ mod testes {
     }
 
     fn ler(lista: &[&str]) -> Opcoes {
-        interpretar(&args(lista)).ok().expect("a linha deve ser aceita")
+        interpretar(&args(lista))
+            .ok()
+            .expect("a linha deve ser aceita")
     }
 
     fn e_uso(lista: &[&str]) -> bool {
@@ -545,7 +552,10 @@ mod testes {
         let o = ler(&["--acao", "desinstalar"]);
         assert_eq!(o.comando.as_deref(), Some("desinstalar"));
         assert!(o.pasta.is_none());
-        assert_eq!(ler(&["--acao", "reparar"]).comando.as_deref(), Some("reparar"));
+        assert_eq!(
+            ler(&["--acao", "reparar"]).comando.as_deref(),
+            Some("reparar")
+        );
     }
 
     #[test]
@@ -566,9 +576,31 @@ mod testes {
     /// N1: opção repetida é erro de uso, em qualquer ordem e para qualquer opção.
     #[test]
     fn opcao_repetida_e_uso_nas_duas_ordens() {
-        assert!(e_uso(&["--elevado", "--acao", "reparar", "--pasta", "C:\\A", "--pasta", "C:\\B"]));
-        assert!(e_uso(&["--elevado", "--acao", "reparar", "--pasta", "C:\\B", "--pasta", "C:\\A"]));
-        assert!(e_uso(&["desinstalar", "--pasta", "C:\\A", "--pasta", "C:\\B"]));
+        assert!(e_uso(&[
+            "--elevado",
+            "--acao",
+            "reparar",
+            "--pasta",
+            "C:\\A",
+            "--pasta",
+            "C:\\B"
+        ]));
+        assert!(e_uso(&[
+            "--elevado",
+            "--acao",
+            "reparar",
+            "--pasta",
+            "C:\\B",
+            "--pasta",
+            "C:\\A"
+        ]));
+        assert!(e_uso(&[
+            "desinstalar",
+            "--pasta",
+            "C:\\A",
+            "--pasta",
+            "C:\\B"
+        ]));
         assert!(e_uso(&["--acao", "reparar", "--acao", "reparar"]));
         assert!(e_uso(&["--pacote", "a.zip", "--pacote", "b.zip"]));
         assert!(e_uso(&["instalar", "--todos", "--todos"]));
@@ -592,7 +624,10 @@ mod testes {
             let o = interpretar(&partes[1..])
                 .ok()
                 .expect("a linha gravada deve ser aceita");
-            assert!(matches!(o.comando.as_deref(), Some("desinstalar" | "reparar")));
+            assert!(matches!(
+                o.comando.as_deref(),
+                Some("desinstalar" | "reparar")
+            ));
             assert!(o.pasta.is_none());
         }
     }
@@ -719,7 +754,13 @@ mod testes {
     #[test]
     fn processo_elevado_so_opera_em_arquivos_de_programas_a_mesma_pasta() {
         let amb = amb_pf();
-        let fora = ler(&["--elevado", "--acao", "reparar", "--pasta", "C:\\Users\\comum\\Arq"]);
+        let fora = ler(&[
+            "--elevado",
+            "--acao",
+            "reparar",
+            "--pasta",
+            "C:\\Users\\comum\\Arq",
+        ]);
         assert!(conferir_processo_elevado(&fora, false, &amb).is_err());
         let dentro = ler(&[
             "--elevado",

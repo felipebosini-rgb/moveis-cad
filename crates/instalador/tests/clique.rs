@@ -87,5 +87,9 @@ fn um_clique_no_botao_do_rodape_e_um_gesto() {
     assert_eq!(n2, 2, "o segundo clique vale de novo");
     assert_eq!(n3, 3, "na tela nova, o primeiro clique também vale");
     assert_eq!(n4, 4);
-    assert_eq!(cliques.borrow()[2], (2, 2), "o clique da tela nova leva o gesto novo");
+    assert_eq!(
+        cliques.borrow()[2],
+        (2, 2),
+        "o clique da tela nova leva o gesto novo"
+    );
 }

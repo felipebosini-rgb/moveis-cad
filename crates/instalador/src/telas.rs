@@ -21,8 +21,7 @@ use instalador::local::{self, Ambiente, Escopo};
 use instalador::pacote::{NOME_INSTALADOR, NOME_PROGRAMA, Pacote};
 use instalador::processo::{
     self, AberturaDoPrograma, CODIGO_CONCLUIDO_ABRIR_PROGRAMA, CODIGO_ERRO,
-    CODIGO_FECHADO_SEM_CONCLUIR, ErroProcesso,
-    FimDoFilho,
+    CODIGO_FECHADO_SEM_CONCLUIR, ErroProcesso, FimDoFilho,
 };
 use instalador::sistema::{self, Sistema};
 use instalador::transacao::{self, Andamento, Contexto, Injecao, Relatorio};
@@ -405,7 +404,11 @@ fn montar(inicio: &Inicio) -> (fluxo::Entrada, Option<Erro>) {
             .ok()
             .and_then(|exe| exe.parent().map(Path::to_path_buf))
     });
-    let instalacao = achar_instalacao(sistema.as_ref(), pasta_preferida.as_deref(), inicio.elevado());
+    let instalacao = achar_instalacao(
+        sistema.as_ref(),
+        pasta_preferida.as_deref(),
+        inicio.elevado(),
+    );
     // Sem diário, nada é gravado na pasta ao abrir (B1). Numa pasta de todos os usuários sem
     // administrador, a recuperação fica para a próxima operação, que sobe elevada e recupera antes
     // de tudo. Um administrador só recupera pasta dentro de Arquivos de Programas (B3).
@@ -936,18 +939,26 @@ fn fim_elevacao(
     com_ponte(|p| {
         let _ = p.janela.show();
     });
+    if apaga_configuracao_depois(&resultado, apagar_config) {
+        apagar_configuracao_do_usuario();
+    }
     match resultado {
-        Ok(FimDoFilho::Concluido) => {
-            if apagar_config {
-                apagar_configuracao_do_usuario();
-            }
-            sair(None, 0)
-        }
+        Ok(FimDoFilho::Concluido) => sair(None, 0),
         Ok(FimDoFilho::ConcluidoAbrirPrograma) => sair(pasta, 0),
         Ok(FimDoFilho::FechadoSemConcluir) => sair(None, CODIGO_FECHADO_SEM_CONCLUIR as u8),
         Ok(FimDoFilho::Falhou(_)) => sair(None, CODIGO_ERRO as u8),
         Err(e) => falha(Erro::new(Codigo::Windows, e.to_string())),
     }
+}
+
+/// N2: a configuração só é apagada quando quem pediu a desinstalação (`apagar_config`) recebe do
+/// filho elevado o código de sucesso. Fechar sem concluir, erro, cancelamento e janela fechada
+/// não apagam nada.
+fn apaga_configuracao_depois(
+    resultado: &Result<FimDoFilho, ErroProcesso>,
+    apagar_config: bool,
+) -> bool {
+    apagar_config && matches!(resultado, Ok(FimDoFilho::Concluido))
 }
 
 /// Apaga a configuração de quem pediu a desinstalação (`%APPDATA%\AxiordosArq`), menos os
@@ -1384,12 +1395,32 @@ mod testes {
         assert!(!clique_aceito(1, 2, prazo * 10));
     }
 
+    /// N2: só o `Concluido` de uma desinstalação com `apagar_config` apaga a configuração.
+    #[test]
+    fn so_sucesso_da_desinstalacao_apaga_a_configuracao() {
+        assert!(apaga_configuracao_depois(&Ok(FimDoFilho::Concluido), true));
+        assert!(!apaga_configuracao_depois(
+            &Ok(FimDoFilho::Concluido),
+            false
+        ));
+        assert!(!apaga_configuracao_depois(
+            &Ok(FimDoFilho::FechadoSemConcluir),
+            true
+        ));
+        assert!(!apaga_configuracao_depois(&Ok(FimDoFilho::Falhou(1)), true));
+        assert!(!apaga_configuracao_depois(
+            &Ok(FimDoFilho::ConcluidoAbrirPrograma),
+            true
+        ));
+        assert!(!apaga_configuracao_depois(
+            &Err(ErroProcesso::UacRecusado),
+            true
+        ));
+    }
+
     #[test]
     fn apagar_config_nunca_vai_para_a_copia_elevada() {
-        let extras = vec![
-            "--todos".to_string(),
-            "--apagar-config".to_string(),
-        ];
+        let extras = vec!["--todos".to_string(), "--apagar-config".to_string()];
         assert_eq!(sem_apagar_config(extras), vec!["--todos".to_string()]);
     }
 
@@ -1457,7 +1488,7 @@ mod testes {
     fn copia_temporaria_eleva_o_manutencao_da_instalacao_so_em_arquivos_de_programas() {
         let amb = Ambiente::de(&[("ProgramFiles", "C:\\Program Files")]);
         let pasta = Path::new("C:\\Program Files\\Axiordos\\Arq");
-        let exe = exe_do_relancamento(Some(pasta), true, &amb).ok().expect("PF");
+        let exe = exe_do_relancamento(Some(pasta), true, &amb).expect("PF");
         assert_eq!(exe, pasta.join(NOME_INSTALADOR));
         // A pasta do usuário não é elevada, nem a cópia que está em %TEMP%.
         let usuario = Path::new("C:\\Users\\ana\\Arq");

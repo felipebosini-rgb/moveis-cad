@@ -15,8 +15,8 @@ use std::path::{Path, PathBuf};
 
 use crate::erro::{Codigo, Erro};
 use crate::local::{Escopo, MARGEM_DE_ESPACO};
-use crate::processo::{CODIGO_CONCLUIDO, CODIGO_ERRO, CODIGO_FECHADO_SEM_CONCLUIR};
 use crate::pacote::COMPONENTE_OBRIGATORIO;
+use crate::processo::{CODIGO_CONCLUIDO, CODIGO_ERRO, CODIGO_FECHADO_SEM_CONCLUIR};
 use crate::transacao::{
     Andamento, PedidoAtualizar, PedidoDesinstalar, PedidoInstalar, PedidoReparar, Relatorio,
 };
@@ -2043,10 +2043,16 @@ mod testes {
         let botoes = f.botoes();
         let tentar = botoes.iter().find(|b| b.gesto == Gesto::TentarDeNovo);
         assert_eq!(tentar.map(|b| b.habilitado), Some(true));
-        assert!(botoes.iter().any(|b| b.gesto == Gesto::Fechar && b.habilitado));
+        assert!(
+            botoes
+                .iter()
+                .any(|b| b.gesto == Gesto::Fechar && b.habilitado)
+        );
         assert!(matches!(
             f.acionar(Gesto::Fechar),
-            Some(Comando::Fechar { abrir_programa: None })
+            Some(Comando::Fechar {
+                abrir_programa: None
+            })
         ));
     }
 
@@ -2058,7 +2064,10 @@ mod testes {
         assert_eq!(f.tela(), Tela::Erro);
         let rotulos: Vec<&str> = f.botoes().iter().map(|b| b.rotulo).collect();
         assert_eq!(rotulos, ["Copiar detalhes", "Fechar", "Tentar de novo"]);
-        assert_eq!(f.texto_do_erro().0, "Não foi possível terminar a operação anterior");
+        assert_eq!(
+            f.texto_do_erro().0,
+            "Não foi possível terminar a operação anterior"
+        );
     }
 
     /// I9: título e texto conforme a falha e a operação.
@@ -2067,7 +2076,10 @@ mod testes {
         let mut f = ate_local(10 * GB, true);
         f.acionar(Gesto::Instalar);
         f.evento(Evento::Falhou(Erro::new(Codigo::Windows, "UAC recusado")));
-        assert_ne!(f.texto_do_erro().1, "Não foi possível gravar na pasta escolhida. Nada ficou pela metade: o instalador desfez o que tinha copiado.");
+        assert_ne!(
+            f.texto_do_erro().1,
+            "Não foi possível gravar na pasta escolhida. Nada ficou pela metade: o instalador desfez o que tinha copiado."
+        );
         assert_eq!(f.texto_do_erro().0, "O Windows não concluiu o pedido");
 
         let mut f = ate_local(10 * GB, true);
@@ -2093,7 +2105,11 @@ mod testes {
         assert_eq!(f.acionar(Gesto::Cancelar), Some(Comando::CancelarOperacao));
         assert!(f.em_curso(), "a operação ainda está desfazendo");
         assert_eq!(f.tela(), Tela::Manutencao);
-        let fechar = f.botoes().into_iter().find(|b| b.gesto == Gesto::Fechar).unwrap();
+        let fechar = f
+            .botoes()
+            .into_iter()
+            .find(|b| b.gesto == Gesto::Fechar)
+            .unwrap();
         assert!(!fechar.habilitado);
         assert_eq!(f.acionar(Gesto::Fechar), None);
         assert_eq!(f.acionar(Gesto::Cancelar), None);
@@ -2108,7 +2124,11 @@ mod testes {
         assert_eq!(f.tela(), Tela::Boasvindas);
         assert!(f.em_curso());
         assert_eq!(f.acionar(Gesto::Cancelar), None);
-        let cancelar = f.botoes().into_iter().find(|b| b.gesto == Gesto::Cancelar).unwrap();
+        let cancelar = f
+            .botoes()
+            .into_iter()
+            .find(|b| b.gesto == Gesto::Cancelar)
+            .unwrap();
         assert!(!cancelar.habilitado);
     }
 
@@ -2116,7 +2136,10 @@ mod testes {
     #[test]
     fn fechar_sem_operacao_fecha() {
         let mut f = Fluxo::novo(entrada(10 * GB, Some("1.2.0"), false));
-        assert!(matches!(f.acionar(Gesto::Fechar), Some(Comando::Fechar { .. })));
+        assert!(matches!(
+            f.acionar(Gesto::Fechar),
+            Some(Comando::Fechar { .. })
+        ));
     }
 
     #[test]
@@ -2313,7 +2336,10 @@ mod testes {
     #[test]
     fn fechar_no_erro_da_desinstalacao_sai_com_codigo_de_erro() {
         let mut f = manutencao_confirmando("1.2.0", Operacao::Desinstalar);
-        assert!(matches!(f.acionar(Gesto::Confirmar), Some(Comando::Desinstalar(_))));
+        assert!(matches!(
+            f.acionar(Gesto::Confirmar),
+            Some(Comando::Desinstalar(_))
+        ));
         f.evento(Evento::Falhou(Erro::new(Codigo::Arquivo, "falha")));
         assert_eq!(f.tela(), Tela::Erro);
         assert_eq!(
@@ -2329,12 +2355,18 @@ mod testes {
     #[test]
     fn cancelar_e_fechar_depois_saem_com_codigo_de_fechado() {
         let mut f = manutencao_confirmando("1.2.0", Operacao::Desinstalar);
-        assert!(matches!(f.acionar(Gesto::Confirmar), Some(Comando::Desinstalar(_))));
+        assert!(matches!(
+            f.acionar(Gesto::Confirmar),
+            Some(Comando::Desinstalar(_))
+        ));
         assert_eq!(f.acionar(Gesto::Cancelar), Some(Comando::CancelarOperacao));
         f.evento(Evento::Falhou(Erro::new(Codigo::Cancelado, "cancelado")));
         assert!(!f.em_curso());
         assert_eq!(f.tela(), Tela::Manutencao);
-        assert!(matches!(f.acionar(Gesto::Fechar), Some(Comando::Fechar { .. })));
+        assert!(matches!(
+            f.acionar(Gesto::Fechar),
+            Some(Comando::Fechar { .. })
+        ));
         assert_eq!(f.codigo_de_saida(), CODIGO_FECHADO_SEM_CONCLUIR);
     }
 

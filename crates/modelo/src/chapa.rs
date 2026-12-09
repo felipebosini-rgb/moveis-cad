@@ -232,6 +232,179 @@ impl Chapa {
             .map(|parte| parte.map(Medida::de_um))
             .collect()
     }
+
+    /// As arestas que os recortes criam na borda da peça: as arestas de cada [`Usinagem::Recorte`]
+    /// que não ficam inteiras sobre uma das quatro bordas do retângulo `[0, comprimento] ×
+    /// [0, largura]` (tolerância de 1 µm). Cada aresta sai com a `fita` do recorte (`None` sem
+    /// fita). Vale para qualquer contorno: o retângulo de canto dá as duas arestas de dentro, e o
+    /// triângulo de canto dá só a hipotenusa.
+    pub fn arestas_de_recorte(&self) -> Vec<(Ponto2, Ponto2, Option<Id<Material>>)> {
+        let (comprimento, largura) = (self.comprimento.um(), self.largura.um());
+        let mut arestas = Vec::new();
+        for usinagem in &self.usinagens {
+            let Usinagem::Recorte { contorno, fita, .. } = usinagem else {
+                continue;
+            };
+            for (a, b) in arestas_do_contorno(contorno) {
+                if a != b && !sobre_borda(a, b, comprimento, largura) {
+                    arestas.push((a, b, *fita));
+                }
+            }
+        }
+        arestas
+    }
+
+    /// As partes da chapa como polígonos convexos anti-horários: as de
+    /// [`partes_retangulares`](Self::partes_retangulares), cada uma recortada pelo semiplano de
+    /// dentro de cada **chanfro** (recorte convexo, não retangular, com exatamente uma aresta
+    /// fora das bordas da chapa; o semiplano de dentro é o lado dessa aresta oposto ao recorte).
+    /// Parte que fica sem área sai da lista. Recorte que não é chanfro e não é retângulo (losango,
+    /// triângulo com mais de uma aresta por dentro, contorno côncavo) segue ignorado, como em
+    /// `partes_retangulares`: a chapa fica inteira nessa parte.
+    pub fn partes_poligonais(&self) -> Vec<Vec<Ponto2>> {
+        let (comprimento, largura) = (self.comprimento.um(), self.largura.um());
+        let chanfros: Vec<Chanfro> = self
+            .usinagens
+            .iter()
+            .filter_map(|u| match u {
+                Usinagem::Recorte { contorno, .. } => chanfro_de(contorno, comprimento, largura),
+                _ => None,
+            })
+            .collect();
+        self.partes_retangulares()
+            .into_iter()
+            .filter_map(|[x0, x1, y0, y1]| {
+                let inteiro = vec![
+                    Ponto2::novo(x0, y0),
+                    Ponto2::novo(x1, y0),
+                    Ponto2::novo(x1, y1),
+                    Ponto2::novo(x0, y1),
+                ];
+                let parte = chanfros
+                    .iter()
+                    .fold(inteiro, |parte, ch| recortar_pelo_chanfro(&parte, ch));
+                (parte.len() >= 3 && area_dobrada(&parte) > 0).then_some(parte)
+            })
+            .collect()
+    }
+}
+
+/// Um chanfro da chapa: a aresta `a`-`b` que fica dentro da chapa, e o lado do semiplano que
+/// sai da peça (`sinal` vezes a cruz de `b - a` com `p - a`, maior ou igual a zero, é o lado de
+/// dentro). O recorte fica do outro lado.
+struct Chanfro {
+    a: Ponto2,
+    b: Ponto2,
+    sinal: i128,
+}
+
+/// As arestas de um contorno, na ordem, a última fechando no primeiro ponto.
+fn arestas_do_contorno(contorno: &[Ponto2]) -> impl Iterator<Item = (Ponto2, Ponto2)> + '_ {
+    (0..contorno.len()).map(move |i| (contorno[i], contorno[(i + 1) % contorno.len()]))
+}
+
+/// Se a aresta `a`-`b` fica inteira sobre uma das quatro bordas do retângulo
+/// `[0, comprimento] × [0, largura]`, com tolerância de 1 µm.
+fn sobre_borda(a: Ponto2, b: Ponto2, comprimento: i32, largura: i32) -> bool {
+    const TOLERANCIA: i64 = 1;
+    let perto = |v1: i32, v2: i32, alvo: i32| {
+        (i64::from(v1) - i64::from(alvo)).abs() <= TOLERANCIA
+            && (i64::from(v2) - i64::from(alvo)).abs() <= TOLERANCIA
+    };
+    let (ax, ay, bx, by) = (a.x.um(), a.y.um(), b.x.um(), b.y.um());
+    perto(ax, bx, 0) || perto(ax, bx, comprimento) || perto(ay, by, 0) || perto(ay, by, largura)
+}
+
+/// O chanfro de um contorno, se ele é um: convexo, não retangular, com exatamente uma aresta
+/// fora das bordas da chapa. `None` para qualquer outro.
+fn chanfro_de(contorno: &[Ponto2], comprimento: i32, largura: i32) -> Option<Chanfro> {
+    let n = contorno.len();
+    if n < 3 || retangulo_alinhado(contorno).is_some() {
+        return None;
+    }
+    let arestas: Vec<(Ponto2, Ponto2)> = arestas_do_contorno(contorno).collect();
+    if arestas.iter().any(|(a, b)| a == b) {
+        return None;
+    }
+    // Convexo: as curvas têm todas o mesmo sinal, e alguma não é zero.
+    let curvas: Vec<i128> = (0..n)
+        .map(|i| {
+            let (p0, p1, p2) = (contorno[i], contorno[(i + 1) % n], contorno[(i + 2) % n]);
+            cruz(xy(p0), xy(p1), xy(p2))
+        })
+        .collect();
+    let todas_positivas = curvas.iter().all(|&c| c >= 0);
+    let todas_negativas = curvas.iter().all(|&c| c <= 0);
+    if !(todas_positivas || todas_negativas) || curvas.iter().all(|&c| c == 0) {
+        return None;
+    }
+    let mut fora = arestas
+        .iter()
+        .enumerate()
+        .filter(|(_, (a, b))| !sobre_borda(*a, *b, comprimento, largura))
+        .map(|(i, _)| i);
+    let i = fora.next()?;
+    if fora.next().is_some() {
+        return None;
+    }
+    let (a, b) = arestas[i];
+    // O lado do recorte: o do primeiro vértice fora da aresta (convexo, todos do mesmo lado).
+    let lado_do_recorte = contorno
+        .iter()
+        .map(|&c| cruz(xy(a), xy(b), xy(c)))
+        .find(|&c| c != 0)?;
+    Some(Chanfro {
+        a,
+        b,
+        sinal: if lado_do_recorte > 0 { -1 } else { 1 },
+    })
+}
+
+/// Corta um polígono convexo pelo semiplano de dentro do chanfro (Sutherland-Hodgman): o que
+/// fica do lado de dentro, com os pontos de corte arredondados ao micrômetro.
+fn recortar_pelo_chanfro(poligono: &[Ponto2], chanfro: &Chanfro) -> Vec<Ponto2> {
+    let lado = |p: Ponto2| chanfro.sinal * cruz(xy(chanfro.a), xy(chanfro.b), xy(p));
+    let n = poligono.len();
+    let mut saida = Vec::new();
+    for i in 0..n {
+        let (p, q) = (poligono[i], poligono[(i + 1) % n]);
+        let (sp, sq) = (lado(p), lado(q));
+        if sp >= 0 {
+            saida.push(p);
+        }
+        if (sp > 0 && sq < 0) || (sp < 0 && sq > 0) {
+            let t = sp as f64 / (sp - sq) as f64;
+            let x = f64::from(p.x.um()) + t * f64::from(q.x.um() - p.x.um());
+            let y = f64::from(p.y.um()) + t * f64::from(q.y.um() - p.y.um());
+            saida.push(Ponto2::novo(
+                Medida::de_um(x.round() as i32),
+                Medida::de_um(y.round() as i32),
+            ));
+        }
+    }
+    saida
+}
+
+/// Coordenadas de um ponto em micrômetros, em `i128` (a conta de cruz não estoura).
+fn xy(p: Ponto2) -> (i128, i128) {
+    (i128::from(p.x.um()), i128::from(p.y.um()))
+}
+
+/// Produto vetorial de `(b - a)` por `(c - a)`, em micrômetros²: positivo se `c` está à esquerda
+/// da reta de `a` para `b`.
+fn cruz(a: (i128, i128), b: (i128, i128), c: (i128, i128)) -> i128 {
+    (b.0 - a.0) * (c.1 - a.1) - (b.1 - a.1) * (c.0 - a.0)
+}
+
+/// Dobro da área de um polígono (fórmula de Gauss), positivo se anti-horário.
+fn area_dobrada(poligono: &[Ponto2]) -> i128 {
+    let n = poligono.len();
+    (0..n)
+        .map(|i| {
+            let ((x0, y0), (x1, y1)) = (xy(poligono[i]), xy(poligono[(i + 1) % n]));
+            x0 * y1 - x1 * y0
+        })
+        .sum()
 }
 
 /// `[x0, x1, y0, y1]` em micrômetros se o contorno é um retângulo alinhado aos eixos com área
@@ -433,5 +606,142 @@ mod testes {
     #[test]
     fn chapa_sem_area_nao_tem_parte() {
         assert!(chapa(0.0, 400.0, vec![]).partes_retangulares().is_empty());
+    }
+
+    /// Recorte com fita nas arestas que ele cria.
+    fn recorte_com_fita(pontos: &[(f64, f64)], fita: Option<Id<Material>>) -> Usinagem {
+        Usinagem::Recorte {
+            contorno: pontos.iter().map(|&(x, y)| ponto(x, y)).collect(),
+            origem: OrigemUsinagem::Receita,
+            fita,
+        }
+    }
+
+    /// Os polígonos em milímetros, como pares `(x, y)`.
+    fn poligonos_mm(c: &Chapa) -> Vec<Vec<(f64, f64)>> {
+        c.partes_poligonais()
+            .iter()
+            .map(|p| p.iter().map(|q| (q.x.mm(), q.y.mm())).collect())
+            .collect()
+    }
+
+    /// Área de um polígono em mm² (fórmula de Gauss).
+    fn area_poligono(p: &[(f64, f64)]) -> f64 {
+        let n = p.len();
+        let dobro: f64 = (0..n)
+            .map(|i| p[i].0 * p[(i + 1) % n].1 - p[(i + 1) % n].0 * p[i].1)
+            .sum();
+        dobro / 2.0
+    }
+
+    #[test]
+    fn arestas_do_triangulo_de_canto_sao_so_a_hipotenusa() {
+        let fita = Some(Id::novo());
+        let c = chapa(
+            322.0,
+            900.0,
+            vec![recorte_com_fita(
+                &[(0.0, 0.0), (322.0, 0.0), (322.0, 322.0)],
+                fita,
+            )],
+        );
+        let arestas = c.arestas_de_recorte();
+        assert_eq!(arestas.len(), 1);
+        let (a, b, f) = arestas[0];
+        assert_eq!((a, b), (ponto(322.0, 322.0), ponto(0.0, 0.0)));
+        assert_eq!(f, fita);
+    }
+
+    #[test]
+    fn arestas_do_retangulo_de_canto_sao_as_duas_de_dentro() {
+        let c = chapa(
+            600.0,
+            400.0,
+            vec![recorte_com_fita(
+                &[(0.0, 0.0), (100.0, 0.0), (100.0, 150.0), (0.0, 150.0)],
+                None,
+            )],
+        );
+        let arestas = c.arestas_de_recorte();
+        assert_eq!(arestas.len(), 2);
+        assert_eq!(
+            (arestas[0].0, arestas[0].1),
+            (ponto(100.0, 0.0), ponto(100.0, 150.0))
+        );
+        assert_eq!(
+            (arestas[1].0, arestas[1].1),
+            (ponto(100.0, 150.0), ponto(0.0, 150.0))
+        );
+        assert!(arestas.iter().all(|a| a.2.is_none()));
+    }
+
+    #[test]
+    fn trapezio_da_base_de_b_e_uma_parte_de_quatro_pontos() {
+        // Triângulo de canto (a base de B): as pernas estão nas bordas, a hipotenusa é o chanfro.
+        let c = chapa(
+            322.0,
+            900.0,
+            vec![recorte_com_fita(
+                &[(0.0, 0.0), (322.0, 0.0), (322.0, 322.0)],
+                Some(Id::novo()),
+            )],
+        );
+        let partes = poligonos_mm(&c);
+        assert_eq!(partes.len(), 1);
+        assert_eq!(partes[0].len(), 4);
+        for esperado in [(0.0, 0.0), (322.0, 322.0), (322.0, 900.0), (0.0, 900.0)] {
+            assert!(partes[0].contains(&esperado), "falta {esperado:?}");
+        }
+        // 322 × 900 menos o triângulo de 322 × 322 / 2 = 51 842 mm².
+        assert!((area_poligono(&partes[0]) - 237_958.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn prateleira_de_canto_retangulo_mais_chanfro_soma_as_areas() {
+        // Retângulo de fora (canto de 100 × 150, sem fita) e chanfro de 200 × 200 no canto
+        // oposto: 240 000 − 15 000 − 20 000 = 205 000 mm² em duas partes.
+        let c = chapa(
+            600.0,
+            400.0,
+            vec![
+                recorte_com_fita(
+                    &[(0.0, 0.0), (100.0, 0.0), (100.0, 150.0), (0.0, 150.0)],
+                    None,
+                ),
+                recorte_com_fita(
+                    &[(600.0, 0.0), (600.0, 200.0), (400.0, 0.0)],
+                    Some(Id::novo()),
+                ),
+            ],
+        );
+        let partes = poligonos_mm(&c);
+        assert_eq!(partes.len(), 2);
+        let soma: f64 = partes.iter().map(|p| area_poligono(p)).sum();
+        assert!((soma - 205_000.0).abs() < 1e-3, "área {soma}");
+        for p in &partes {
+            assert!(area_poligono(p) > 0.0, "polígono anti-horário: {p:?}");
+        }
+    }
+
+    #[test]
+    fn chapa_sem_recorte_e_um_retangulo_so() {
+        let c = chapa(600.0, 400.0, vec![]);
+        let partes = poligonos_mm(&c);
+        assert_eq!(
+            partes,
+            vec![vec![(0.0, 0.0), (600.0, 0.0), (600.0, 400.0), (0.0, 400.0)]]
+        );
+    }
+
+    #[test]
+    fn recorte_que_nao_e_chanfro_segue_ignorado_nas_partes_poligonais() {
+        // Losango: convexo e não retangular, mas com quatro arestas por dentro (não é chanfro).
+        let losango = recorte_com_fita(
+            &[(300.0, 0.0), (600.0, 200.0), (300.0, 400.0), (0.0, 200.0)],
+            Some(Id::novo()),
+        );
+        let c = chapa(600.0, 400.0, vec![losango]);
+        assert_eq!(poligonos_mm(&c).len(), 1);
+        assert_eq!(poligonos_mm(&c)[0].len(), 4);
     }
 }

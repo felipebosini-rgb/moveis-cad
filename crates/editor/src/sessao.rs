@@ -11,8 +11,10 @@
 //! [`Sessao::passo_do_historico`], para adaptar a um retorno diferente num lugar só.
 
 use std::borrow::Cow;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
+
+use acervo::Acervo;
 
 use importador::recursos::RecursosEmMemoria;
 use importador::{ErroImportacao, Formato, Opcoes, ler_bytes};
@@ -68,6 +70,7 @@ pub const PIXELS_POR_PASSO_DE_ZOOM: f64 = 40.0;
 const TOLERANCIA_DO_EIXO: f64 = 0.05;
 
 mod cabideiro;
+use crate::materiais_do_acervo;
 pub use arremate::{EstadoDoArremate, FOLGA_PADRAO_DO_ARREMATE_MM};
 pub use cabideiro::PainelDoCabideiro;
 pub use tamponamento::{EstadoDoTamponamento, FRASE_AVANCO_FORA_DA_FAIXA};
@@ -344,6 +347,13 @@ pub struct Sessao {
     limites_de_decoracao: Option<LimitesDeDecoracao>,
     /// Bytes que o arquivo retém por hash de recurso (o que já recebeu, citado ou não).
     retidos_no_arquivo: BTreeMap<String, u64>,
+    /// Fotos dos materiais (cor, e os mapas de relevo e rugosidade quando há), por recurso do projeto,
+    /// para a cena e para o arquivo. Vêm do arquivo ao abrir ou do acervo ao trazer um material.
+    /// **Nunca encolhe**, como `arquivos`: desfazer não as apaga.
+    imagens: vista3d::ImagensDoCatalogo,
+    /// O acervo instalado, se houver (ver [`Sessao::definir_acervo`]): a inserção de móvel copia as
+    /// imagens dos materiais do acervo por ele.
+    acervo: Option<Arc<Acervo>>,
     /// O padrão construtivo da empresa: de onde vêm, por enquanto, os limites de espessura
     /// de chapa da importação.
     padrao_da_empresa: PadraoConstrutivo,
@@ -388,6 +398,20 @@ type ChaveDosVaos = (u64, Id<modelo::Movel>, usize);
 /// O que a frontal de edição depende: a versão do projeto, o móvel, as frentes ocultas e o
 /// trecho escolhido.
 type ChaveDaFrontal = (u64, Id<modelo::Movel>, bool, usize);
+
+/// Os recursos que o projeto cita como imagem de um material (cor, relevo ou rugosidade): os que um
+/// material cita por `textura` ou por `aparencia.mapas`. Não passam pelo importador ao abrir.
+fn recursos_de_imagem_citados(projeto: &Projeto) -> BTreeSet<Id<Recurso>> {
+    let mut citados = BTreeSet::new();
+    for (_, m) in projeto.materiais().iter() {
+        citados.extend(m.textura);
+        if let Some(mapas) = m.aparencia.as_ref().and_then(|a| a.mapas.as_ref()) {
+            citados.extend(mapas.relevo);
+            citados.extend(mapas.rugosidade);
+        }
+    }
+    citados
+}
 
 /// Dá desenho a toda prancha que veio sem (um arquivo montado por fora): **na hora de abrir**, antes
 /// de existir histórico, para que abrir a aba Prancha não grave passo no desfazer nem marque o
@@ -442,6 +466,8 @@ impl Sessao {
             somente_leitura: false,
             limites_de_decoracao: None,
             retidos_no_arquivo: BTreeMap::new(),
+            imagens: vista3d::ImagensDoCatalogo::new(),
+            acervo: None,
             padrao_da_empresa: PadraoConstrutivo::default(),
             planta: crate::planta::Planta::nova(),
             prancha: crate::prancha::EstadoDaPrancha::novo(),
@@ -474,11 +500,18 @@ impl Sessao {
             .iter()
             .map(|(id, r)| (id, r.clone()))
             .collect();
+        let imagens_citadas = recursos_de_imagem_citados(&s.projeto);
         for (id, recurso) in linhas {
             let nome_no_arquivo = format!("{}.{}", recurso.hash, recurso.extensao);
             let Some(bytes) = recursos.get(&nome_no_arquivo) else {
                 continue;
             };
+            // Foto de material (cor, relevo ou rugosidade): é imagem, não modelo 3D. Não passa pelo
+            // importador; os bytes vão para o mapa de imagens da sessão.
+            if imagens_citadas.contains(&id) {
+                s.imagens.insert(id, Arc::from(bytes.as_slice()));
+                continue;
+            }
             // Uma cena por unidade que os objetos de malha deste recurso usam (o mesmo arquivo
             // pode ter sido importado mais de uma vez, em unidades diferentes); sem objeto, a
             // do arquivo.
@@ -661,6 +694,38 @@ impl Sessao {
         &self.arquivos
     }
 
+    /// As fotos dos materiais (cor, relevo e rugosidade), por recurso do projeto, com os bytes. Vêm do
+    /// arquivo ao abrir e do acervo ao trazer um material; o app as entrega ao documento ao salvar
+    /// (ver `entregar_recursos`). **Nunca encolhe**, como [`arquivos_dos_recursos`](Self::arquivos_dos_recursos).
+    pub fn imagens_dos_materiais(&self) -> &vista3d::ImagensDoCatalogo {
+        &self.imagens
+    }
+
+    /// Define o acervo instalado (ou nenhum). É com ele que a inserção de móvel copia as imagens dos
+    /// materiais do acervo. O app chama uma vez, na inicialização, e a cada sessão que abre.
+    pub fn definir_acervo(&mut self, acervo: Option<Arc<Acervo>>) {
+        self.acervo = acervo;
+    }
+
+    /// O acervo que a sessão está usando (ver [`Sessao::definir_acervo`]).
+    pub fn acervo(&self) -> Option<Arc<Acervo>> {
+        self.acervo.clone()
+    }
+
+    /// Põe no mapa de imagens os bytes das imagens que a transação recém-aplicada guardou, achando o
+    /// id de cada recurso pelo hash. Chamada depois de a transação dar certo (nunca antes).
+    fn aplicar_imagens_pendentes(&mut self, pendentes: materiais_do_acervo::ImagensPendentes) {
+        if pendentes.is_empty() {
+            return;
+        }
+        for (hash, bytes) in pendentes {
+            if let Some((id, _)) = self.projeto.recursos().iter().find(|(_, r)| r.hash == hash) {
+                self.imagens.insert(id, bytes);
+            }
+        }
+        self.invalidar_cena();
+    }
+
     /// A cena **da vista**, para desenhar e para os cliques (refeita quando o projeto muda ou
     /// quando muda o estado de vista das portas de correr). A imagem e o render também saem dela,
     /// como a vista está.
@@ -707,7 +772,8 @@ impl Sessao {
     /// A cena do projeto **inteiro**, mesmo com a edição do móvel aberta (nunca isolada).
     pub fn cena_da_obra(&mut self) -> Arc<CenaVista> {
         if self.cena_completa.is_none() {
-            let mut cena = CenaVista::montar(&self.projeto, &self.importadas);
+            let mut cena =
+                CenaVista::montar_com_imagens(&self.projeto, &self.importadas, &self.imagens);
             cena.acrescentar_ferragens(
                 &self.projeto,
                 &crate::edicao_movel::ferragens_para_cena(&self.projeto),

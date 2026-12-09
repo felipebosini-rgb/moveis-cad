@@ -9,6 +9,7 @@
 //! bandeja é estreita). Cada botão guarda só o **número** da sua ação; as ações ficam numa
 //! lista do painel, então o Slint nunca monta uma edição.
 
+use acervo::Acervo;
 use catalogo::CatalogoDaEmpresa;
 use editor::encaixe::Encaixe;
 use editor::movel::{
@@ -1487,7 +1488,30 @@ pub fn executar(
     movel: Id<Movel>,
     acao: &Acao,
 ) -> Result<Vec<String>, String> {
-    sessao.desfazendo_copias_se_falhar(|s| executar_e_deixar_copias(s, catalogo, movel, acao))
+    // Os avisos de materiais do acervo que saíram sem imagens vêm antes das pendências do motor.
+    let acervo = sessao.acervo();
+    let mut avisos = Vec::new();
+    let pendencias = sessao.desfazendo_copias_se_falhar(|s| {
+        executar_e_deixar_copias(s, catalogo, movel, acao, acervo.as_deref(), &mut avisos)
+    })?;
+    avisos.extend(pendencias);
+    Ok(avisos)
+}
+
+/// Traz o material do catálogo para o projeto, com as imagens do acervo quando a cópia tem origem nele.
+/// Os avisos (acervo não instalado, item de outra revisão...) vão para `avisos`.
+fn trazer_material(
+    sessao: &mut Sessao,
+    catalogo: &CatalogoDaEmpresa,
+    codigo: &str,
+    acervo: Option<&Acervo>,
+    avisos: &mut Vec<String>,
+) -> Result<Id<Material>, String> {
+    let (id, do_acervo) = sessao
+        .trazer_material_do_catalogo(catalogo, codigo, acervo)
+        .map_err(|e| e.to_string())?;
+    avisos.extend(do_acervo);
+    Ok(id)
 }
 
 fn executar_e_deixar_copias(
@@ -1495,6 +1519,8 @@ fn executar_e_deixar_copias(
     catalogo: &CatalogoDaEmpresa,
     movel: Id<Movel>,
     acao: &Acao,
+    acervo: Option<&Acervo>,
+    avisos: &mut Vec<String>,
 ) -> Result<Vec<String>, String> {
     // Um botão de canto que já está no valor pedido (o "Cego" ativo, a virada ou o passa atuais)
     // não faz passo de desfazer vazio.
@@ -1510,9 +1536,7 @@ fn executar_e_deixar_copias(
     let edicao = match acao {
         Acao::Editar(e) => e.clone(),
         Acao::MaterialDoCatalogo { papel, codigo } => {
-            let material = sessao
-                .trazer_material_do_catalogo(catalogo, codigo)
-                .map_err(|e| e.to_string())?;
+            let material = trazer_material(sessao, catalogo, codigo, acervo, avisos)?;
             EdicaoDoMovel::Material {
                 trecho,
                 papel: *papel,
@@ -1521,11 +1545,7 @@ fn executar_e_deixar_copias(
         }
         Acao::FitaDoCatalogo { papel, codigo } => {
             let material = match codigo {
-                Some(c) => Some(
-                    sessao
-                        .trazer_material_do_catalogo(catalogo, c)
-                        .map_err(|e| e.to_string())?,
-                ),
+                Some(c) => Some(trazer_material(sessao, catalogo, c, acervo, avisos)?),
                 None => None,
             };
             EdicaoDoMovel::Fita {
@@ -1542,11 +1562,7 @@ fn executar_e_deixar_copias(
         }
         Acao::TamponamentoDoMaterial { codigo } => {
             let material = match codigo {
-                Some(c) => Some(
-                    sessao
-                        .trazer_material_do_catalogo(catalogo, c)
-                        .map_err(|e| e.to_string())?,
-                ),
+                Some(c) => Some(trazer_material(sessao, catalogo, c, acervo, avisos)?),
                 None => None,
             };
             let avanco = tamponamento_do_primeiro_marcado(sessao, movel, trecho)
@@ -1565,11 +1581,7 @@ fn executar_e_deixar_copias(
         }
         Acao::ArremateDoMaterial { codigo } => {
             let material = match codigo {
-                Some(c) => Some(
-                    sessao
-                        .trazer_material_do_catalogo(catalogo, c)
-                        .map_err(|e| e.to_string())?,
-                ),
+                Some(c) => Some(trazer_material(sessao, catalogo, c, acervo, avisos)?),
                 None => None,
             };
             let atual = arremate_do_primeiro_marcado(sessao, movel, trecho);

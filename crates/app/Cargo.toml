@@ -18,6 +18,8 @@ arquivo.workspace = true
 vista3d.workspace = true
 importador.workspace = true
 catalogo.workspace = true
+# Pacote interno do acervo (só leitura): a pasta instalada e a carga única no programa.
+acervo = { path = "../acervo" }
 fabricacao.workspace = true
 slint.workspace = true
 rfd.workspace = true

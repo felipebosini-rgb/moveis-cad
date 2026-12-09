@@ -452,7 +452,10 @@ fn trazer_do_catalogo_reaproveita_e_nao_entra_no_desfazer() {
         s.trazer_item_do_catalogo(&c, "NADA"),
         Err(ErroEdicao::Catalogo(_))
     ));
-    let mdf = s.trazer_material_do_catalogo(&c, "MDF-M18").unwrap();
+    let mdf = s
+        .trazer_material_do_catalogo(&c, "MDF-M18", None)
+        .unwrap()
+        .0;
     assert_eq!(s.projeto().obter(mdf).unwrap().nome, "MDF Madeirado 18");
     s.projeto().validar().unwrap();
 }
@@ -1533,7 +1536,7 @@ fn copias_do_catalogo_de_uma_acao_recusada_saem_e_as_de_uma_aceita_ficam() {
     // Falhou depois de trazer a corrediça: ela sai, sem rastro na fila nem no histórico.
     let r: Result<(), ErroEdicao> = s.desfazendo_copias_se_falhar(|s| {
         s.trazer_item_do_catalogo(&c, "COR-45")?;
-        s.trazer_material_do_catalogo(&c, "MDF-M18")?;
+        s.trazer_material_do_catalogo(&c, "MDF-M18", None)?;
         Err(ErroEdicao::GavetasInvalidas(13))
     });
     assert_eq!(r, Err(ErroEdicao::GavetasInvalidas(13)));
@@ -2016,7 +2019,7 @@ fn painel_recusa_medida_fora_dos_limites_e_nao_muda_o_movel() {
     }
     let mut c = c;
     c.materiais.push(pequena);
-    let id = s.trazer_material_do_catalogo(&c, "MDF-P").unwrap();
+    let id = s.trazer_material_do_catalogo(&c, "MDF-P", None).unwrap().0;
     s.editar_movel(
         m,
         EdicaoDoMovel::Material {

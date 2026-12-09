@@ -18,6 +18,7 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod abertura_gpu;
+mod acervo_app;
 mod arquivo_ui;
 #[cfg(test)]
 mod cabideiro_teste;
@@ -1088,9 +1089,13 @@ fn main() {
         versao_da_previa: 0,
         previa_suja: false,
         linhas_importacao: None,
-        catalogo: catalogo_ui::EstadoDoCatalogo::carregar(
-            configuracao_disco::pasta_de_configuracao().as_deref(),
-        ),
+        // O acervo é lido uma vez, aqui; quem precisa (a sessão, a planilha) pede a mesma cópia.
+        catalogo: {
+            let _ = acervo_app::instalado();
+            catalogo_ui::EstadoDoCatalogo::carregar(
+                configuracao_disco::pasta_de_configuracao().as_deref(),
+            )
+        },
         painel_movel: movel_ui::EstadoDoPainel::default(),
         painel_peca: peca_ui::EstadoDaPeca::default(),
         gaveteiro: gaveteiro_ui::EstadoDoGaveteiro::default(),

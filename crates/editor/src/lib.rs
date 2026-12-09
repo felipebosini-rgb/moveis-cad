@@ -47,6 +47,7 @@ pub mod fita;
 pub mod gaveteiro;
 pub mod importacao;
 pub mod limites;
+pub mod materiais_do_acervo;
 pub mod medida;
 pub mod mouse;
 pub mod movel;

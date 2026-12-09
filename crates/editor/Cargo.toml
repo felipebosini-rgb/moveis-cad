@@ -8,6 +8,8 @@ publish.workspace = true
 
 [dependencies]
 modelo.workspace = true
+# Pacote interno do acervo (só leitura): as imagens dos materiais do acervo.
+acervo = { path = "../acervo" }
 chapas.workspace = true
 importador.workspace = true
 catalogo.workspace = true

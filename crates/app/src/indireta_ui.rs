@@ -383,6 +383,32 @@ mod testes {
     }
 
     #[test]
+    fn o_estado_inicial_do_app_tem_a_luz_indireta_ligada_e_sem_compute_o_botao_diz_indisponivel() {
+        // M8: o app começa com `OpcoesRealista::default()`, que liga a luz indireta.
+        let ligada = vista3d::realista::OpcoesRealista::default().luz_indireta;
+        assert!(ligada);
+        assert_eq!(
+            texto_do_botao(ligada, true, &EstadoDaIndireta::Desligada),
+            "Luz indireta: ligada"
+        );
+        // Sem compute (ou no modo compatível) o botão não afirma "ligada" e o relógio não faz nada.
+        let sem_compute = EstadoDaIndireta::Indisponivel("a placa não tem compute".into());
+        assert_eq!(
+            texto_do_botao(ligada, false, &sem_compute),
+            "Luz indireta: indisponível"
+        );
+        assert_eq!(
+            texto_do_diagnostico(
+                ligada,
+                false,
+                &sem_compute,
+                &DiagnosticoDaIndireta::default()
+            ),
+            ""
+        );
+    }
+
+    #[test]
     fn o_texto_do_botao_acompanha_o_estado() {
         let acumulando = EstadoDaIndireta::Acumulando {
             amostras: 128,

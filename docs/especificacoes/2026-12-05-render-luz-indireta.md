@@ -562,7 +562,7 @@ Parecer: `render-fase-b/revisao-pr51.md` (Opus, esforço alto: "pode entrar com 
 
 # B3 desempenho 2: meia resolução da indireta, 2 rebatimentos na prévia, composição só com amostra nova, envio da BVH em thread e reinício em etapas
 
-A luz indireta **continua desligada por padrão**. Este PR ataca o que o relatório do B3 deixou: o custo por passada na RTX 3050 (a vista ainda gastava 41 ms na cozinha e 128 ms no apartamento), a recomposição a cada quadro e o quadro longo da primeira parada.
+A luz indireta era **desligada por padrão** neste PR (ela foi ligada depois da medida do Felipe: ver "Ligada por padrão (M8)" abaixo). Este PR ataca o que o relatório do B3 deixou: o custo por passada na RTX 3050 (a vista ainda gastava 41 ms na cozinha e 128 ms no apartamento), a recomposição a cada quadro e o quadro longo da primeira parada.
 
 **Estado: implementado e testado no lavapipe; medida em placa real pendente (Felipe).** Os números são do lavapipe (CPU de 4 núcleos emulando a GPU): provam o mecanismo e a ordem de grandeza da redução de trabalho, não o tempo na placa.
 
@@ -656,10 +656,33 @@ Das lacunas do parecer: **W5** (sem candidato → zero) e **W8** (tolerância ×
 - **Especular do 1º vértice em canal à parte** (alternativa "mais fiel, porém mais cara" do B1: o acumulador passaria de 24 para 36 B por pixel): não feito; o peso de albedo elimina o halo medido (1,00 / 0,97 / 1,01 / 0,99 com rugosidade 0,15; 1,00 / 1,04 / 1,01 / 1,02 com 0,9). Um pixel sem vizinho de albedo parecido (filete escuro de 1 px num painel claro que não é o representante de nenhum bloco) agora fica com a fase A.
 - **Placa real**: nada disto foi medido na RTX 3050 nem na UHD do Felipe.
 
+## Ligada por padrão (M8)
+
+**Decisão: `OpcoesRealista::default().luz_indireta` passa a ser `true`** (meia resolução e `REBATIMENTOS_DA_PREVIA = 2` mantidos). Foi tomada sob a diretriz do Felipe de 2026-12-09 de finalizar os tópicos em aberto; o M8 (a spec do B2 e a revisão do PR 45) condicionava ligar por padrão a uma medida em placa de verdade, e ela chegou.
+
+**Medida do Felipe** (Intel UHD, DX12, driver 31.0.101.4502, meia resolução, 2 rebatimentos, bancada em `render-fase-b/b3-desempenho2/relatorios-felipe/`: `intel-dx12-programa-meia.txt` e `-cheia.txt`):
+
+| cena | custo por passada | amostras/s | até 64 amostras | parede por quadro |
+|---|---|---|---|---|
+| cozinha 1080p, **meia** | **42,5 ms** | **19,8** | **3,5 s** (1024: não chegou em 45 s) | média **31 ms**, p95 50 ms: a tela não trava |
+| apartamento 960 x 540, **meia** | **26 ms** | 27 | 2,6 s (1024 em 38 s) | média 37 ms, p95 50 ms |
+| cozinha 1080p, cheia (comparação) | 155,8 ms | 5,5 | 11,6 s | média 28 ms (as faixas seguram a tela) |
+
+Antes do PR 51 a mesma placa dava 137 ms por passada na cozinha (cheia, 4 rebatimentos). Na primeira parada, com o cache do FXC frio, houve **1 quadro de 151 ms** (a janela não travou: os pipelines compilam em thread à parte, 2,0 s); nos quadros seguintes o regime fica em torno de 31 ms.
+
+**Onde a indireta não existe, nada muda.** Sem compute (ou com os limites pequenos demais), no modo de compatibilidade ou numa placa que recusa o compute, o estado é `Indisponivel(motivo)`: a vista é a da fase A, a BVH e os alvos não são criados, e o app mostra "Luz indireta: indisponível" no botão (o motivo vai uma vez ao terminal, como já era). O botão e o estado inicial do app (`OpcoesRealista::default()`) agora começam em "ligada" onde há compute. A imagem final e a exportação não usam a luz indireta (só a vista de navegação), então não mudam.
+
+**Testes**: `o_padrao_liga_a_luz_indireta_em_meia_resolucao_e_2_rebatimentos` (opcoes.rs), `o_padrao_liga_a_indireta_e_sem_compute_a_vista_e_a_da_fase_a_sem_nada_na_placa` (a imagem com a indireta ligada e `Capacidades { compute: false }` é a da fase A, byte a byte à parte o arredondamento do GL, e nada fica na placa) e `o_estado_inicial_do_app_tem_a_luz_indireta_ligada...` (app). Os exemplos `opcoes_do_cornell`, `opcoes_da_cozinha` (e a noite), `opcoes_da_sala_do_espelho` e `opcoes_do_apartamento` **fixam `luz_indireta: false`** de propósito: são as fixtures da fase A, e quem testa a indireta a liga (como já fazia).
+
+**Pendências**:
+
+- **Confirmar no Vulkan.** Esta rodada mediu só o DX12 na UHD (o programa escolheria Vulkan, o `-vulkan` não foi rodado). Antes do PR 51 o Vulkan foi mais rápido que o DX12 na mesma placa (111 contra 137 ms por passada), então é esperado que fique melhor; falta o número.
+- **2 contra 3 rebatimentos fica em 2** (`REBATIMENTOS_DA_PREVIA`; 3 é uma linha; com 2 a imagem fica ~6 % mais escura que com 4 e com 3, ~2 %, ver P2) **até o B3b recalibrar a energia** (conservação de energia e teto de brilho para `k >= 2`); decidir antes disso seria calibrar o brilho duas vezes.
+
 ## Pendências
 
-- **Medida em placa real (Felipe)** com `render-fase-b/b3-desempenho2/`: o custo por passada com Meia × Cheia (o rápido faz as duas), a imagem da meia (bordas, vidro, espelho) e o tempo até 64 amostras. **A luz indireta continua desligada por padrão.**
-- **Padrão `Meia` e 2 rebatimentos**: decisões do Felipe (uma linha cada).
+- **Medida em placa real (Felipe)** com `render-fase-b/b3-desempenho2/`: o custo por passada com Meia × Cheia (o rápido faz as duas), a imagem da meia (bordas, vidro, espelho) e o tempo até 64 amostras. **Ligada por padrão depois da medida (M8, abaixo).**
+- **Padrão `Meia` e 2 rebatimentos**: decisões do Felipe (uma linha cada); mantidos.
 - **P5/P6 (nó largo da BVH com `vec4`; `pcg4d` com 4 canais): não feitos.** Só valem com medida A/B em placa de verdade (no lavapipe a CPU não diz nada sobre a largura de leitura), e mexem no formato da BVH que a CPU e a GPU compartilham: risco desproporcional ao que se pode provar aqui.
 - **Faixas sem timestamp e a carga da máquina**: o laço da parede é auto-consistente (o lote escolhido enche os 30 ms e a parede mede esses 30 ms), e com a CPU disputada ele pode manter mais faixas que o necessário. O teste ficou estável fixando o relógio (I3 do PR 55); a política continua como estava, e uma histerese na parede fica para depois da medida na placa.
 - **A fase A parada leva mais de 1 s por quadro no lavapipe a 480 x 270 no apartamento** (sombras, GTAO e o acúmulo de AA): é o piso do quadro longo agora. Numa placa de verdade não existe.

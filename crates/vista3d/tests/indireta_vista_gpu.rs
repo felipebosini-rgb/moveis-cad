@@ -25,7 +25,8 @@ use vista3d::realista::indireta::{
     ContextoDoCaminho, FontesDeLuz, OpcoesBvh, OpcoesCaminho, montar,
 };
 use vista3d::realista::{
-    EstadoDaIndireta, ModoCompatibilidade, OpcoesRealista, QualidadeRealista, ResolucaoDaIndireta,
+    Capacidades, EstadoDaIndireta, ModoCompatibilidade, OpcoesRealista, QualidadeRealista,
+    ResolucaoDaIndireta,
 };
 use vista3d::wgpu as wgpu_;
 use vista3d::{CameraVista, CenaVista, ImagemCor, ModoVista, OpcoesDesenho, Renderizador};
@@ -2378,6 +2379,53 @@ fn o_diagnostico_em_faixas_mostra_o_custo_da_passada_inteira_e_a_taxa_certa() {
 // ---------------------------------------------------------------------------------------------
 // B3 desempenho 2, P2: os rebatimentos da prévia
 // ---------------------------------------------------------------------------------------------
+
+#[test]
+fn o_padrao_liga_a_indireta_e_sem_compute_a_vista_e_a_da_fase_a_sem_nada_na_placa() {
+    // M8: com `luz_indireta` ligada por padrão, a placa sem compute (ou os limites pequenos
+    // demais) segue exatamente como a fase A: nenhum erro, nenhuma BVH nem alvo na placa, e a
+    // imagem é a de quem pediu a fase A com a opção desligada.
+    let (_g, a) = precisa_de_compute!();
+    assert!(OpcoesRealista::default().luz_indireta);
+    let camera = camera_do_cornell();
+    let mut ligada = opcoes_do_cornell(qualidade());
+    ligada.luz_indireta = OpcoesRealista::default().luz_indireta;
+    ligada.amostras_indireta_maximas = 8;
+    let mut desligada = ligada.clone();
+    desligada.luz_indireta = false;
+    let sem_compute = || Capacidades {
+        compute: false,
+        limite_de_binding: 0,
+        ..Capacidades::completas()
+    };
+    let novo = |a: &DispositivoAberto| {
+        let mut r = Renderizador::novo_com_capacidades(&a.dispositivo, &a.fila, sem_compute());
+        r.definir_cena(Arc::new(cornell_de_teste()), camera.alvo);
+        r.definir_camera_parada(true);
+        r
+    };
+    let mut r = novo(a);
+    let mut referencia = novo(a);
+    let (mut imagem, mut fase_a) = (None, None);
+    for _ in 0..6 {
+        imagem = Some(quadro(&mut r, &camera, &ligada));
+        fase_a = Some(quadro(&mut referencia, &camera, &desligada));
+        assert!(
+            matches!(r.estado_da_indireta(), EstadoDaIndireta::Indisponivel(_)),
+            "{:?}",
+            r.estado_da_indireta()
+        );
+        assert_eq!(referencia.estado_da_indireta(), EstadoDaIndireta::Desligada);
+        assert!(!r.pede_novo_quadro());
+    }
+    assert_eq!(r.memoria_realista().expect("memória").indireta, 0);
+    assert_eq!(r.amostras_indiretas(), 0);
+    confere_quase_iguais(
+        "sem compute com a indireta ligada contra a fase A",
+        &imagem.expect("quadros"),
+        &fase_a.expect("quadros"),
+    );
+}
 
 #[test]
 fn a_previa_usa_2_rebatimentos_e_a_referencia_da_cpu_continua_com_3() {

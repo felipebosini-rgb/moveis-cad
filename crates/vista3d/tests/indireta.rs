@@ -2707,6 +2707,61 @@ fn a_escolha_com_visibilidade_nao_e_viesada_e_tira_o_ruido_da_luz_escondida() {
 }
 
 #[test]
+fn a_fita_que_cruza_o_plano_do_receptor_nao_e_viesada_com_1_2_e_4_candidatos() {
+    // Revisão do PR 67, m1 (W14/C3): o cosseno do receptor da fita só no **meio** do segmento. Uma
+    // fita vertical que cruza o plano do piso (z de +200 a -400 em x = -300: o meio, z = -100, fica
+    // atrás do plano; a parte da frente, z de 0 a 200, ilumina o ponto) perderia a parte da frente: a
+    // escolha a daria como atrás do plano (peso 0) e a média ficaria só com a luz pontual (viés para
+    // baixo). A média de muitas amostras com a fita e uma luz pontual fraca tem de ser a **soma** da
+    // luz direta de cada uma sozinha (a da fita por uma média de 40 000 amostras: ela sorteia um
+    // ponto do segmento), com 1, 2 e 4 candidatos.
+    let bvh = montar(&piso_com_parede(), None, &opcoes_bvh()).expect("monta");
+    let fita = Luz::fita(
+        [-300.0, 0.0, 200.0],
+        [-300.0, 0.0, -400.0],
+        [1.0, 0.0, 0.0],
+        20_000.0,
+        4000.0,
+    );
+    let pontual = Luz::pontual([-500.0, 200.0, 900.0], 8_000.0, 3000.0);
+    let luzes = vec![fita.clone(), pontual.clone()];
+    let fontes = so_as_luzes(luzes, bvh.origem);
+    let normal = [0.0f32, 0.0, 1.0];
+    let ponto = [0.0, 0.0, 0.0];
+    let (da_fita, var_fita) = direta_do_piso(
+        &bvh,
+        &so_as_luzes(vec![fita], bvh.origem),
+        1,
+        normal,
+        ponto,
+        40_000,
+    );
+    let da_pontual = direta_exata(&bvh, &[pontual], normal, ponto);
+    let exata = da_fita + da_pontual;
+    eprintln!(
+        "fita {da_fita:.3} (dp {:.3}), pontual {da_pontual:.3}",
+        var_fita.sqrt()
+    );
+    assert!(
+        da_fita > 0.3 * exata,
+        "a fita é uma parte grande da luz: {da_fita} de {exata}"
+    );
+    let erro_da_exata = (var_fita / 40_000.0).sqrt();
+    let n = 6000;
+    for candidatos in [1, 2, 4] {
+        let (media, var) = direta_do_piso(&bvh, &fontes, candidatos, normal, ponto, n);
+        let erro_padrao = (var / f64::from(n)).sqrt().hypot(erro_da_exata);
+        eprintln!(
+            "candidatos {candidatos}: média {media:.3} (exata {exata:.3} ± {erro_padrao:.3})"
+        );
+        assert!(
+            (media - exata).abs() < 4.0 * erro_padrao + 1e-3 * exata,
+            "{candidatos} candidatos: média {media} contra a exata {exata} (erro padrão {erro_padrao})"
+        );
+    }
+}
+
+#[test]
 fn a_luz_atras_do_plano_do_receptor_tem_peso_zero_e_nao_gasta_a_escolha() {
     // B3b item 5, o mínimo obrigatório: o peso leva o cosseno do receptor. Parede (normal +x) com
     // uma luz forte **atrás** dela e uma fraca à frente: a escolha tem de ser sempre a da frente

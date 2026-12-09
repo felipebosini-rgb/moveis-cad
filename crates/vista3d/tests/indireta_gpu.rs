@@ -2411,12 +2411,61 @@ fn seis_luzes() -> FontesDeLuz {
 /// os testes estatísticos de imagem não a distinguem, esta comparação exata sim.
 #[test]
 fn a_escolha_da_luz_da_gpu_e_a_mesma_da_cpu_com_as_mesmas_dimensoes_do_sorteio() {
+    confere_a_escolha_da_luz(&seis_luzes(), "seis luzes pontuais");
+}
+
+/// Revisão do PR 67, m1 (W14 e C3: a fita com o cosseno do receptor só no meio do segmento): a mesma
+/// conferência com **fitas** (inclusive uma que cruza o plano do receptor, com o meio atrás e uma
+/// ponta à frente, que a mutação zera por engano) e um spot, não só luzes pontuais. A CPU e a GPU
+/// têm de escolher a mesma luz, com o mesmo peso, em todos os pontos: uma mutação em **um** dos dois
+/// lados quebra a igualdade.
+#[test]
+fn a_escolha_da_luz_da_gpu_e_a_mesma_da_cpu_com_fitas_que_cruzam_o_plano_do_receptor_e_um_spot() {
+    confere_a_escolha_da_luz(&luzes_mistas(), "pontuais, fitas e spot");
+}
+
+/// Três luzes pontuais, duas fitas no teto (uma ao longo de `x`, longa, e uma ao longo de `y`, que
+/// passa pela vertical das outras) e um spot, em volta de `x = 860`, `y = 1000`, `z = 1800`.
+fn luzes_mistas() -> FontesDeLuz {
+    use vista3d::realista::Luz;
+    let mut o = opcoes_do_cornell(QualidadeRealista::navegacao());
+    o.luzes = vec![
+        Luz::pontual([300.0, 1000.0, 1800.0], 20_000.0, 6000.0),
+        Luz::pontual([580.0, 1000.0, 1800.0], 20_000.0, 6000.0),
+        Luz::pontual([860.0, 1000.0, 1800.0], 20_000.0, 6000.0),
+        Luz::fita(
+            [-600.0, 1300.0, 1400.0],
+            [2400.0, 1300.0, 1400.0],
+            [0.0, 0.0, -1.0],
+            2000.0,
+            4000.0,
+        ),
+        Luz::fita(
+            [860.0, -400.0, 1700.0],
+            [860.0, 2000.0, 700.0],
+            [0.0, 0.0, -1.0],
+            2000.0,
+            4000.0,
+        ),
+        Luz::spot(
+            [1100.0, 1000.0, 1800.0],
+            [0.0, 0.0, -1.0],
+            80.0,
+            0.3,
+            20_000.0,
+            4000.0,
+        ),
+    ];
+    let bvh = montar(&cornell_de_teste(), None, &opcoes_bvh()).expect("monta");
+    FontesDeLuz::de_opcoes(&o, bvh.origem, 64)
+}
+
+fn confere_a_escolha_da_luz(fontes: &FontesDeLuz, rotulo: &str) {
     use vista3d::realista::indireta::amostragem::Sorteio;
     use vista3d::realista::indireta::caminho::escolher_luzes_do_ponto;
     let (_g, aberto, caminho) = precisa_de_compute!();
-    let fontes = seis_luzes();
-    let na_gpu = FontesNaGpu::enviar(&aberto.dispositivo, &fontes).expect("fontes");
-    assert_eq!(na_gpu.n_luzes, 6);
+    let na_gpu = FontesNaGpu::enviar(&aberto.dispositivo, fontes).expect("fontes");
+    assert_eq!(na_gpu.n_luzes as usize, fontes.luzes.len());
     // Pontos espalhados em volta das luzes (todas têm peso em alguns, só algumas em outros).
     let mut lcg = Lcg(7);
     let centro = fontes.luzes[2][0];
@@ -2440,7 +2489,8 @@ fn a_escolha_da_luz_da_gpu_e_a_mesma_da_cpu_com_as_mesmas_dimensoes_do_sorteio()
     let gpu = caminho
         .executar_escolhas_de_luz(&na_gpu, &consultas)
         .expect("GPU");
-    let (mut iguais, mut com_luz, mut escolhas) = (0usize, 0usize, [0usize; 6]);
+    let (mut iguais, mut com_luz, mut escolhas) =
+        (0usize, 0usize, vec![0usize; fontes.luzes.len()]);
     let mut ruins = Vec::new();
     for (([pixel, amostra, j, c], p, n), g) in consultas.iter().zip(&gpu) {
         // A escolha **real** da CPU (a que `luz_artificial` usa), não uma reescrita no teste.
@@ -2479,14 +2529,14 @@ fn a_escolha_da_luz_da_gpu_e_a_mesma_da_cpu_com_as_mesmas_dimensoes_do_sorteio()
     // f32 na mesma ordem, mas a GPU contrai em FMA). Menos de 0,5 % dos pontos.
     assert!(
         iguais * 1000 >= consultas.len() * 995,
-        "a GPU escolhe outra luz em {} de {} pontos: {ruins:#?}",
+        "{rotulo}: a GPU escolhe outra luz em {} de {} pontos: {ruins:#?}",
         consultas.len() - iguais,
         consultas.len()
     );
     // Todas as luzes são escolhidas (a distribuição não ficou presa nas primeiras).
     assert!(
         escolhas.iter().all(|&n| n > 50),
-        "escolhas por luz: {escolhas:?}"
+        "{rotulo}: escolhas por luz: {escolhas:?}"
     );
 }
 

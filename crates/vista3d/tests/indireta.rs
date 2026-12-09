@@ -2187,6 +2187,61 @@ fn medir_o_teto_de_brilho() {
     }
 }
 
+#[test]
+fn a_geometrica_de_costas_para_o_observador_e_virada_para_ele_como_na_gpu() {
+    // Revisão do PR 67, m5: o `caminho_gbuffer` da GPU vira a geométrica para o lado de quem olha
+    // (`if (dot(ng, wo) < 0) ng = -ng`); a CPU de referência (o oráculo dos testes) confiava que ela
+    // já viesse virada. Um ponto do piso visto de cima com a geométrica `-z` e o relevo para
+    // qualquer lado dá, amostra a amostra, o **mesmo** resultado que com a geométrica `+z`.
+    let cena = planos_com_vidraca(None, 0.0, Some(1000.0));
+    let bvh = montar(&cena, None, &opcoes_bvh()).expect("monta");
+    let fontes = FontesDeLuz {
+        ceu: TabelaDoCeu::uniforme([0.0; 3]),
+        ..FontesDeLuz::apagada()
+    };
+    let ctx = contexto_do_chao(&bvh, &fontes, so_difuso_sem_roleta(1));
+    let observador = normalizar3([0.9, 0.0, 0.3]);
+    let relevo = normalizar3([0.94, 0.0, -0.34]);
+    let mut luz = 0.0f64;
+    for i in 0..2000 {
+        let virada = ctx.amostra_do_ponto_com_relevo(
+            [0.0; 3],
+            [0.0, 0.0, 1.0],
+            relevo,
+            observador,
+            [1.0; 3],
+            0.9,
+            0.0,
+            i,
+        );
+        let de_costas = ctx.amostra_do_ponto_com_relevo(
+            [0.0; 3],
+            [0.0, 0.0, -1.0],
+            relevo,
+            observador,
+            [1.0; 3],
+            0.9,
+            0.0,
+            i,
+        );
+        assert_eq!(virada, de_costas, "amostra {i}");
+        luz += f64::from(virada.indireta[1]);
+        // O ponto sem relevo: a normal de costas dá o mesmo que a de frente.
+        let a = ctx.amostra_do_ponto([0.0; 3], [0.0, 0.0, 1.0], observador, [1.0; 3], 0.9, 0.0, i);
+        let b = ctx.amostra_do_ponto(
+            [0.0; 3],
+            [0.0, 0.0, -1.0],
+            observador,
+            [1.0; 3],
+            0.9,
+            0.0,
+            i,
+        );
+        assert_eq!(a, b, "amostra {i} sem relevo");
+    }
+    assert!(luz / 2000.0 > 100.0, "o teste vê luz: {}", luz / 2000.0);
+}
+
 /// Uma parede vertical fina (o plano `x = x`, de `y` em ±10⁵ e `z` de 0 a 10⁵: dois triângulos).
 fn parede_fina_em_x(x: f64, aparencia: vista3d::IdAparencia) -> MalhaMundo {
     let l = 1.0e5;

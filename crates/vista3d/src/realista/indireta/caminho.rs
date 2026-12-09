@@ -400,7 +400,8 @@ impl<'a> ContextoDoCaminho<'a> {
 
     /// Como [`amostra_do_ponto`](Self::amostra_do_ponto), com a normal **geométrica** (o lado e o
     /// viés da origem dos raios) separada da de **sombreamento** (`normal`, a com o relevo): o que o
-    /// G-buffer da vista tem (B3b, M6). As duas do mesmo lado (a de sombreamento é virada se não).
+    /// G-buffer da vista tem (B3b, M6). A geométrica é virada para o lado de `para_o_observador`
+    /// (como a GPU) e a de sombreamento para o lado da geométrica (m5 da revisão do PR 67).
     #[allow(clippy::too_many_arguments)] // os atributos do material, um a um, como na fase A
     pub fn amostra_do_ponto_com_relevo(
         &self,
@@ -413,7 +414,13 @@ impl<'a> ContextoDoCaminho<'a> {
         metalico: f32,
         amostra: u32,
     ) -> AmostraDoPixel {
-        let ng = normalizar(normal_geometrica);
+        // Como o compute da GPU (`caminho_gbuffer`): a geométrica é virada para o lado de quem olha
+        // e a de sombreamento para o lado da geométrica.
+        let wo = normalizar(para_o_observador);
+        let mut ng = normalizar(normal_geometrica);
+        if dot(ng, wo) < 0.0 {
+            ng = negar(ng);
+        }
         let mut n = normalizar(normal);
         if dot(n, ng) < 0.0 {
             n = negar(n);

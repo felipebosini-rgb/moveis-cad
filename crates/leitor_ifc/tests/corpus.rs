@@ -29,9 +29,12 @@ fn todos_os_arquivos_pequenos_abrem_com_geometria_e_sem_falha() {
         );
         assert!(r.entidades_total > 0, "{nome}");
         assert_eq!(
-            r.elementos_com_malha + r.elementos_sem_malha + r.elementos_com_falha,
+            r.elementos_com_malha
+                + r.elementos_sem_malha
+                + r.elementos_com_falha
+                + r.aberturas_nao_geradas,
             r.elementos_construcao,
-            "{nome}: a conta de elementos fecha"
+            "{nome}: a conta de elementos fecha (as aberturas com vazios não viram malha)"
         );
     }
 }
@@ -39,17 +42,31 @@ fn todos_os_arquivos_pequenos_abrem_com_geometria_e_sem_falha() {
 #[test]
 fn parede_com_abertura_e_janela_tem_uma_de_cada() {
     let caminho = comum::pasta_publica().join("ifc4-referencia-wall-with-opening-and-window.ifc");
+    let tipos = |leitura: &leitor_ifc::Leitura| leitura.relatorio.entidades_por_tipo.clone();
     let leitura = ler_arquivo(&caminho, &opcoes(true)).expect("abrir");
-    let tipos = &leitura.relatorio.entidades_por_tipo;
-    assert_eq!(tipos.get("IFCWALL").copied(), Some(1));
-    assert_eq!(tipos.get("IFCOPENINGELEMENT").copied(), Some(1));
-    assert_eq!(tipos.get("IFCWINDOW").copied(), Some(1));
+    assert_eq!(tipos(&leitura).get("IFCWALL").copied(), Some(1));
+    assert_eq!(tipos(&leitura).get("IFCOPENINGELEMENT").copied(), Some(1));
+    assert_eq!(tipos(&leitura).get("IFCWINDOW").copied(), Some(1));
+    // Com vazios (padrão), a abertura não vira malha: o furo já está na parede. Malhas: a parede e a janela.
+    assert_eq!(leitura.malhas.len(), 2, "parede e janela");
+    assert_eq!(leitura.relatorio.aberturas_nao_geradas, 1);
+    assert!(leitura.malhas.iter().all(|m| m.triangulos() > 0));
+
+    // Sem vazios, a abertura é malha como as outras: uma por parede, abertura e janela.
+    let sem = ler_arquivo(
+        &caminho,
+        &leitor_ifc::Opcoes {
+            aplicar_vazios: false,
+            ..opcoes(true)
+        },
+    )
+    .expect("abrir");
     assert_eq!(
-        leitura.malhas.len(),
+        sem.malhas.len(),
         3,
         "uma malha por parede, abertura e janela"
     );
-    assert!(leitura.malhas.iter().all(|m| m.triangulos() > 0));
+    assert!(sem.malhas.iter().all(|m| m.triangulos() > 0));
 }
 
 #[test]

@@ -10,7 +10,7 @@
 //! escondido); esse pool propaga o panic para quem chamou, e a proteção da leitura
 //! (`catch_unwind` na thread) o pega. Ver `docs/leitor-ifc-etapa0.md`.
 
-use ifc_lite_core::{DecodedEntity, EntityDecoder, resolve_length_unit};
+use ifc_lite_core::{DecodedEntity, EntityDecoder, is_subtype_of_for_schema, resolve_length_unit};
 use ifc_lite_geometry::resource::{
     Dimension, ExecutionAccount, ExecutionPolicy, ProgramStop, ResourceFailure, ResourceLimits,
 };
@@ -215,6 +215,7 @@ pub(crate) fn gerar(
         .saturating_mul(BYTES_POR_TRIANGULO_CONTA);
     let orcamento = opcoes.trabalho_maximo_por_objeto;
     let mut maior_abertura = 0usize;
+    let esquema = relatorio.esquema.nome_da_biblioteca().unwrap_or("IFC4");
     let mut malhas = Vec::new();
     let mut triangulos_total: u64 = 0;
     let mut bytes_total: u64 = 0;
@@ -225,6 +226,14 @@ pub(crate) fn gerar(
             controle.conferir()?;
         }
         let registro = &escaneio.registros[indice];
+        // Com vazios, a abertura não vira malha: o furo já está no hospedeiro, e a caixa da abertura
+        // taparia o furo. Sem vazios, ela é uma malha como as outras (ver `Opcoes::aplicar_vazios`).
+        if opcoes.aplicar_vazios
+            && is_subtype_of_for_schema(esquema, &registro.tipo, "IFCOPENINGELEMENT")
+        {
+            relatorio.aberturas_nao_geradas += 1;
+            continue;
+        }
         let entidade = match decodificador.decode_by_id(registro.id) {
             Ok(e) => e,
             Err(e) => {

@@ -145,9 +145,19 @@ fn vazios_mudam_a_malha_e_a_caixa_do_elemento_nao_muda() {
         com.relatorio.triangulos_total, sem.relatorio.triangulos_total,
         "com vazios a malha tem de mudar"
     );
-    assert_eq!(com.malhas.len(), sem.malhas.len());
-    for (a, b) in com.malhas.iter().zip(&sem.malhas) {
-        assert_eq!(a.global_id, b.global_id);
+    // Com vazios, as aberturas não viram malha (são contadas): a parede e os outros têm a mesma caixa.
+    assert_eq!(
+        com.malhas.len() + com.relatorio.aberturas_nao_geradas,
+        sem.malhas.len()
+    );
+    assert!(com.relatorio.aberturas_nao_geradas > 0);
+    assert!(com.malhas.iter().all(|m| m.tipo_ifc != "IFCOPENINGELEMENT"));
+    for a in &com.malhas {
+        let b = sem
+            .malhas
+            .iter()
+            .find(|m| m.global_id == a.global_id)
+            .expect("o mesmo elemento sem vazios");
         assert_eq!(a.caixa_mm, b.caixa_mm, "caixa de {}", a.global_id);
     }
 }

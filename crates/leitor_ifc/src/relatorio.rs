@@ -144,6 +144,9 @@ pub struct Relatorio {
     pub falhas_de_elementos: Vec<FalhaDeElemento>,
     /// Falhas de elemento além de [`FALHAS_DETALHADAS_MAXIMAS`]: só contadas.
     pub falhas_de_elementos_omitidas: usize,
+    /// Aberturas (`IfcOpeningElement`, com representação) que não viraram malha porque os vazios já
+    /// as aplicam nos hospedeiros (ver [`Opcoes::aplicar_vazios`](crate::Opcoes)).
+    pub aberturas_nao_geradas: usize,
     /// Elementos com mais aberturas que [`Opcoes::aberturas_maximas_por_hospedeiro`](crate::Opcoes):
     /// saíram da malha **sem** os vazios (o aviso diz quantas aberturas o maior tinha).
     pub elementos_sem_vazios: usize,
@@ -198,6 +201,7 @@ impl Default for Relatorio {
             falhas: BTreeMap::new(),
             falhas_de_elementos: Vec::new(),
             falhas_de_elementos_omitidas: 0,
+            aberturas_nao_geradas: 0,
             elementos_sem_vazios: 0,
             triangulos_total: 0,
             bytes_malhas: 0,
@@ -293,6 +297,13 @@ impl Relatorio {
                 "Malhas guardadas: {}",
                 formatar_tamanho(self.bytes_malhas)
             );
+            if self.aberturas_nao_geradas > 0 {
+                let _ = writeln!(
+                    s,
+                    "Aberturas sem malha (os vazios já as aplicam): {}",
+                    self.aberturas_nao_geradas
+                );
+            }
             if let Some(c) = &self.caixa_modelo_mm {
                 let _ = writeln!(
                     s,

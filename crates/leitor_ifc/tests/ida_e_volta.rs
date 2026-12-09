@@ -11,7 +11,7 @@ use std::collections::HashMap;
 
 use comum::oraculo::{Esperado, esperados};
 use comum::{exportar_exemplo, opcoes};
-use leitor_ifc::{Caixa, MalhaLida};
+use leitor_ifc::{Caixa, MalhaLida, Opcoes};
 
 /// Tolerância da caixa, em mm.
 const TOLERANCIA_MM: f64 = 0.1;
@@ -68,16 +68,38 @@ fn conferir(esperados: &[Esperado], malhas: &[MalhaLida]) -> Conferencia {
     c
 }
 
-fn roda(indice: usize, nome: &str) {
+fn roda(indice: usize, nome: &str, vazios: bool) {
     let (ifc_bytes, projeto, perfil, exportacao) = exportar_exemplo(indice);
-    let leitura = leitor_ifc::ler_bytes(ifc_bytes, &opcoes(true)).expect("ler o modelo exportado");
-    let (esperados, sem_corpo) = esperados(&projeto, &perfil);
+    let opcoes_da_leitura = Opcoes {
+        aplicar_vazios: vazios,
+        ..opcoes(true)
+    };
+    let leitura =
+        leitor_ifc::ler_bytes(ifc_bytes, &opcoes_da_leitura).expect("ler o modelo exportado");
+    let (todos, sem_corpo) = esperados(&projeto, &perfil);
+    // Com vazios, as aberturas não viram malha (o furo já está no hospedeiro): são contadas no
+    // relatório e saem da conferência de caixas. Sem vazios, elas são conferidas como as outras.
+    let aberturas = todos
+        .iter()
+        .filter(|e| e.tipo == "IFCOPENINGELEMENT")
+        .count();
+    let esperados: Vec<Esperado> = todos
+        .iter()
+        .filter(|e| !(vazios && e.tipo == "IFCOPENINGELEMENT"))
+        .cloned()
+        .collect();
     let c = conferir(&esperados, &leitura.malhas);
+    assert_eq!(
+        leitura.relatorio.aberturas_nao_geradas,
+        if vazios { aberturas } else { 0 },
+        "aberturas contadas no relatório"
+    );
 
     eprintln!(
-        "ida e volta {nome}: {} elementos esperados, {} malhas lidas, maior diferença {:.6} mm ({}); sem corpo no modelo: {sem_corpo:?}; avisos do exportador: {}",
-        esperados.len(),
+        "ida e volta {nome}: {} elementos esperados, {} malhas lidas, {} aberturas sem malha, maior diferença {:.6} mm ({}); sem corpo no modelo: {sem_corpo:?}; avisos do exportador: {}",
+        todos.len(),
         leitura.malhas.len(),
+        leitura.relatorio.aberturas_nao_geradas,
         c.maior_mm,
         c.maior_elemento,
         exportacao.avisos.len(),
@@ -103,7 +125,7 @@ fn roda(indice: usize, nome: &str) {
     // Os elementos com corpo viram IfcProduct com representação: são exatamente os esperados.
     assert_eq!(
         leitura.relatorio.elementos_construcao,
-        esperados.len(),
+        todos.len(),
         "elementos de construção com representação na leitura"
     );
     assert_eq!(leitura.relatorio.elementos_sem_malha, 0);
@@ -125,12 +147,17 @@ fn roda(indice: usize, nome: &str) {
 
 #[test]
 fn ida_e_volta_perfil_completo_bate_com_o_modelo() {
-    roda(0, "completo (partes)");
+    roda(0, "completo (partes), com vazios", true);
+}
+
+#[test]
+fn ida_e_volta_perfil_completo_sem_vazios_bate_com_o_modelo() {
+    roda(0, "completo (partes), sem vazios", false);
 }
 
 #[test]
 fn ida_e_volta_perfil_leve_bate_com_o_modelo() {
-    roda(1, "leve (corpo único)");
+    roda(1, "leve (corpo único), com vazios", true);
 }
 
 /// Controle negativo: a conferência acusa uma malha deslocada 1 mm (a tolerância não é folgada a

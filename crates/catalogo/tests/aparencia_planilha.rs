@@ -301,14 +301,23 @@ fn linha_fita_sem_coluna(codigo: &str, combina: &str) -> Vec<Celula> {
 #[test]
 fn coluna_aparencia_com_texto_livre_diz_o_que_a_coluna_e_agora() {
     let bytes = planilha(
-        vec![cab_chapas(true), linha_chapa("CARV", Some("Carvalho claro"))],
+        vec![
+            cab_chapas(true),
+            linha_chapa("CARV", Some("Carvalho claro")),
+        ],
         vec![cab_fitas(false), linha_fita_sem_coluna("FITA-C", "CARV")],
     );
     let erro = ler(&bytes, Some(&manifesto())).unwrap_err();
-    assert!(erro.contains("agora recebe o código de um item do acervo"), "{erro}");
+    assert!(
+        erro.contains("agora recebe o código de um item do acervo"),
+        "{erro}"
+    );
     assert!(erro.contains("apague ou renomeie a coluna"), "{erro}");
     let sem_acervo = ler(&bytes, None).unwrap_err();
-    assert!(sem_acervo.contains("apague ou renomeie a coluna"), "{sem_acervo}");
+    assert!(
+        sem_acervo.contains("apague ou renomeie a coluna"),
+        "{sem_acervo}"
+    );
 }
 
 /// Um material do acervo com tamanho ou valor ajustado (diferente do manifesto) avisa na exportação:
@@ -316,7 +325,10 @@ fn coluna_aparencia_com_texto_livre_diz_o_que_a_coluna_e_agora() {
 #[test]
 fn exportar_avisa_ajuste_de_material_do_acervo_que_a_planilha_nao_leva() {
     let bytes = planilha(
-        vec![cab_chapas(true), linha_chapa("CARV", Some("ambientcg/Wood049"))],
+        vec![
+            cab_chapas(true),
+            linha_chapa("CARV", Some("ambientcg/Wood049")),
+        ],
         vec![cab_fitas(false), linha_fita_sem_coluna("FITA-C", "CARV")],
     );
     let mut ajustado = ler(&bytes, Some(&manifesto())).unwrap();
@@ -339,7 +351,9 @@ fn exportar_avisa_ajuste_de_material_do_acervo_que_a_planilha_nao_leva() {
     let limpo = ler(&bytes, Some(&manifesto())).unwrap();
     let (_, avisos) = exportar(&limpo, Some(&manifesto()));
     assert!(
-        !avisos.iter().any(|a| a.contains("diferentes dos do acervo")),
+        !avisos
+            .iter()
+            .any(|a| a.contains("diferentes dos do acervo")),
         "{avisos:?}"
     );
 }

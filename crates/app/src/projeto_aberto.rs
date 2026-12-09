@@ -1177,7 +1177,12 @@ mod testes {
         use modelo::{Medida, RegraFuracao};
         let catalogo = {
             let chapa = |codigo: &str, com_acervo: bool| modelo::Material {
-                nome: if com_acervo { "Carvalho de teste" } else { "MDF" }.into(),
+                nome: if com_acervo {
+                    "Carvalho de teste"
+                } else {
+                    "MDF"
+                }
+                .into(),
                 codigo: codigo.into(),
                 revisao: 1,
                 codigos_externos: Default::default(),
@@ -1285,7 +1290,10 @@ mod testes {
         let controle = medir(true);
         let caso = medir(false);
         assert_eq!(caso.0, 1, "devia haver um material CARV só");
-        assert_eq!(controle, caso, "a disponibilidade do acervo mudou a fabricação");
+        assert_eq!(
+            controle, caso,
+            "a disponibilidade do acervo mudou a fabricação"
+        );
     }
 
     /// Um material do acervo (cor, relevo e rugosidade) salvo no arquivo e reaberto **sem** a pasta do

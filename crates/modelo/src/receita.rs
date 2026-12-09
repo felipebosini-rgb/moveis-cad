@@ -179,7 +179,7 @@ pub struct Trecho {
 /// [`Trecho::acabamentos`].
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct Acabamentos {
-    /// Esquerda, direita, superior, inferior (índices `LADO_ESQUERDO` .. `LADO_INFERIOR`).
+    /// Esquerda, direita, superior, inferior (a posição de cada lado é [`LadoDoTamponamento::indice`]).
     #[serde(default)]
     pub tamponamento: [Option<Tamponamento>; 4],
 }
@@ -298,6 +298,26 @@ pub fn lados_de_canto(receita: &Receita, indice: usize) -> [bool; 2] {
             continue;
         };
         lados[lado] = true;
+    }
+    lados
+}
+
+/// Os lados de canto em que o trecho **passa** (chega à parede): `[esquerdo, direito]`, pela
+/// virada do canto (`Esquerda` → esquerdo; `Direita` → direito). É a ponta de canto de quem passa
+/// que fica contra a parede. Num canto em que o trecho para, ou fora dele, é `false`.
+pub fn lados_de_passagem(receita: &Receita, indice: usize) -> [bool; 2] {
+    let mut lados = [false; 2];
+    for (i, canto) in receita.cantos.iter().enumerate() {
+        let passa = match canto.passa {
+            Passa::Primeiro => i,
+            Passa::Segundo => i + 1,
+        };
+        if passa == indice {
+            lados[match canto.virada {
+                Lado::Esquerda => 0,
+                Lado::Direita => 1,
+            }] = true;
+        }
     }
     lados
 }

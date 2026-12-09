@@ -355,4 +355,9 @@ fn nome_da_peca_do_tamponamento_pelo_lado() {
         nome_da_peca(&Chave::no_trecho(1, 3, Papel::Tamponamento, 1), 2),
         "Tamponamento direito — trecho B"
     );
+    // Um índice que não é lado (chave vinda do disco): sem espaço sobrando.
+    assert_eq!(
+        nome_da_peca(&Chave::no_trecho(0, 3, Papel::Tamponamento, 9), 1),
+        "Tamponamento"
+    );
 }

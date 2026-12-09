@@ -355,9 +355,10 @@ pub fn papel_e_da_estrutura(p: &Papel) -> bool {
 pub fn nome_da_peca(chave: &Chave, trechos: usize) -> String {
     // O tamponamento se nomeia pelo lado (o `indice`), sem o nó: "Tamponamento esquerdo".
     if chave.papel == Papel::Tamponamento {
-        let lado = modelo::LadoDoTamponamento::de_indice(usize::from(chave.indice))
-            .map_or("", modelo::LadoDoTamponamento::descricao);
-        let mut nome = format!("Tamponamento {lado}");
+        let mut nome = match modelo::LadoDoTamponamento::de_indice(usize::from(chave.indice)) {
+            Some(lado) => format!("Tamponamento {}", lado.descricao()),
+            None => "Tamponamento".to_owned(),
+        };
         if trechos > 1 {
             nome.push_str(&format!(
                 " — trecho {}",

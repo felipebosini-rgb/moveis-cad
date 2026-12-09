@@ -30,7 +30,7 @@
 
 use modelo::{
     Base, Canto, Chave, Id, LadoDoTamponamento, Material, Medida, Papel, Passa, Receita,
-    Tamponamento, lados_de_canto, nome_do_trecho, recusa_do_tamponamento,
+    Tamponamento, lados_de_canto, lados_de_passagem, nome_do_trecho, recusa_do_tamponamento,
 };
 
 use crate::geometria::{Direcao, Eixo, Orientacao};
@@ -195,11 +195,13 @@ impl Construcao<'_> {
                 Some((_, d)) => ((Medida::ZERO, m.l + d), Some(Direcao::MAIS_X)),
                 None => ((Medida::ZERO, m.l), None),
             };
+            // A ponta de canto de quem passa encosta na parede: fita escondida, então não leva.
+            let passa = lados_de_passagem(receita, i);
             let mut faces = vec![Direcao::MENOS_Y];
-            if !tem_esquerdo && ponta_emendada != Some(Direcao::MENOS_X) {
+            if !tem_esquerdo && !passa[0] && ponta_emendada != Some(Direcao::MENOS_X) {
                 faces.push(Direcao::MENOS_X);
             }
-            if !tem_direito && ponta_emendada != Some(Direcao::MAIS_X) {
+            if !tem_direito && !passa[1] && ponta_emendada != Some(Direcao::MAIS_X) {
                 faces.push(Direcao::MAIS_X);
             }
             let y = (Medida::ZERO - avanco(&tamp, &m, self.avanco_frontal), m.p);

@@ -495,9 +495,23 @@ fn mensagens_de_ch016_com(r: Receita, ajustes: Vec<Ajuste>) -> Vec<String> {
 
 #[test]
 fn l_com_superior_nos_dois_trechos_nao_acrescenta_chapas_se_atravessando() {
-    // Régua 50 e superior nos dois trechos: o tamponamento não pode trazer CH016 que a receita
-    // sem ele não tem (o do aéreo, porta contra régua de ajuste, já existe sem tamponamento).
-    let com = mensagens_de_ch016(aereos_em_l(Lado::Esquerda, 50.0, true, true));
-    let sem = mensagens_de_ch016(aereos_em_l(Lado::Esquerda, 50.0, false, false));
-    assert_eq!(com, sem);
+    // Superior nos dois trechos, com régua 0, 20 e 50: o tamponamento não pode trazer CH016 que a
+    // receita sem ele não tem (o do aéreo, porta contra régua de ajuste, já existe sem ele).
+    for regua in [0.0, 20.0, 50.0] {
+        let com = mensagens_de_ch016(aereos_em_l(Lado::Esquerda, regua, true, true));
+        let sem = mensagens_de_ch016(aereos_em_l(Lado::Esquerda, regua, false, false));
+        assert_eq!(com, sem, "régua {regua}");
+    }
+}
+
+#[test]
+fn ponta_de_canto_de_quem_passa_nao_leva_fita() {
+    // A passa até a parede, com a virada Esquerda: a ponta de canto dele (X = 0) encosta na
+    // parede, fita escondida, então o superior de A não leva fita nela. A ponta da direita (X = l)
+    // leva. Sem tamponamento lateral em A, a ponta de canto é a única sem fita.
+    let g = gerar_simples(&aereos_em_l(Lado::Esquerda, 50.0, true, false), &[]);
+    let p = tamponamento_de(&g, 0, LadoDoTamponamento::Superior).expect("superior de P");
+    assert!(p.fitas.l1.is_none(), "a ponta de canto de P não leva fita");
+    assert!(p.fitas.l2.is_some(), "a ponta livre de P leva fita");
+    assert!(p.fitas.c1.is_some(), "a frente de P leva fita");
 }

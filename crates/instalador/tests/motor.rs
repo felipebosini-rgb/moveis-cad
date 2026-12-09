@@ -102,7 +102,7 @@ fn mortes_em_cada_passo(
             }
             Err(e) => {
                 assert_eq!(e.codigo, Codigo::MorteSimulada, "passo {n}: {e}");
-                let recuperou = recuperar_com(&c.pasta, &c.sistema)
+                let recuperou = recuperar_com(&c.pasta, &c.sistema, &c.ambiente)
                     .unwrap_or_else(|e| panic!("passo {n}: recuperação falhou: {e}"));
                 assert!(recuperou, "passo {n}: a recuperação devia achar o diário");
                 assert_eq!(
@@ -588,6 +588,6 @@ fn diario_temporario_depois_de_uma_morte_sai_na_recuperacao() {
     let e = c.atualizar(&pacote_v2(), morte_depois_de(5)).unwrap_err();
     assert_eq!(e.codigo, Codigo::MorteSimulada);
     fs::write(c.pasta.join(format!("{NOME_DIARIO}.tmp")), "{ pela metade").unwrap();
-    assert!(recuperar_com(&c.pasta, &c.sistema).unwrap());
+    assert!(recuperar_com(&c.pasta, &c.sistema, &c.ambiente).unwrap());
     assert_eq!(Foto::de(&c), antes, "o temporário também sai");
 }

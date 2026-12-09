@@ -1,25 +1,26 @@
 //! O diário de uma operação em andamento: `<pasta>/.instalador-diario.json`.
 //!
-//! Cada passo destrutivo é gravado no diário (com `sync_all`) **antes** de acontecer. Se o
+//! Cada passo destrutivo é gravado no diário (com sincronização) **antes** de acontecer. Se o
 //! processo morrer no meio, a próxima execução lê o diário e desfaz os passos na ordem inversa
 //! (ver [`desfazer`] e `recuperar_com`). Desfazer é idempotente: um passo registrado que não
 //! chegou a acontecer não faz nada.
 //!
 //! O diário é um arquivo que pode ter sido mexido (ou ser de outra pasta). Por isso [`ler`] o
-//! confere antes de devolvê-lo: formato, pasta e caminhos dentro da pasta. Diário inválido é erro,
-//! e nada é desfeito por causa dele.
+//! confere antes de devolvê-lo, com o ambiente deste computador (regras na função `conferir_diario`).
+//! Diário inválido é erro, e nada é desfeito por causa dele.
 //!
 //! A trava [`Trava`] impede duas operações ao mesmo tempo na mesma pasta.
 
 use std::fs::{self, File, OpenOptions};
-use std::io::{ErrorKind, Write};
+use std::io::{self, ErrorKind, Write};
 use std::path::{Component, Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
 use crate::erro::{Codigo, Erro, Resultado};
 use crate::local::{self, Ambiente, Escopo};
-use crate::sistema::{PROGID, RegistroPrograma, Sistema};
+use crate::sistema::{EstadoAssociacao, RegistroPrograma, Sistema};
+use crate::transacao::{conferir_sem_links, e_link};
 
 /// Nome do diário, dentro da pasta de instalação.
 pub const NOME_DIARIO: &str = ".instalador-diario.json";
@@ -30,14 +31,16 @@ pub const PASTA_NOVO: &str = ".instalador-novo";
 /// Nome da trava: existe na pasta de instalação enquanto uma operação roda nela.
 pub const NOME_TRAVA: &str = ".instalador-trava";
 
-/// Formato do diário.
-pub const FORMATO_DIARIO: u32 = 1;
+/// Formato do diário. A versão 2 guarda o estado completo da associação (ver [`Passo::Associacao`]);
+/// diário de formato antigo é recusado (o PR ainda não foi publicado).
+pub const FORMATO_DIARIO: u32 = 2;
 
 /// Um passo registrado. Os caminhos são absolutos.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "tipo", rename_all = "snake_case")]
 pub enum Passo {
-    /// Uma pasta criada pelo instalador (desfazer: remover, se ficou vazia).
+    /// Uma pasta criada pelo instalador (desfazer: remover, se ficou vazia). Pode ser a pasta de
+    /// instalação, um ancestral dela ou um ancestral de um atalho.
     CriarPasta { caminho: PathBuf },
     /// Um arquivo criado pelo instalador (desfazer: remover).
     Criar { caminho: PathBuf },
@@ -48,11 +51,11 @@ pub enum Passo {
         escopo: Escopo,
         anterior: Option<RegistroPrograma>,
     },
-    /// O valor de `.axarq` antes do passo (desfazer: restaurar).
+    /// A associação de `.axarq` antes do passo, com o valor da extensão e o ProgID inteiro
+    /// (desfazer: restaurar exatamente o que era).
     Associacao {
         escopo: Escopo,
-        programa: PathBuf,
-        anterior: Option<String>,
+        anterior: EstadoAssociacao,
     },
     /// Um atalho criado (desfazer: remover). Só nas pastas de atalho conhecidas.
     Atalho { caminho: PathBuf },
@@ -87,9 +90,9 @@ pub fn caminho_do_diario(pasta: &Path) -> PathBuf {
     pasta.join(NOME_DIARIO)
 }
 
-/// Lê o diário de uma pasta, se houver, e o confere: formato, pasta (a mesma pedida) e caminhos
-/// dentro da pasta. Diário ilegível ou que não bate é erro, e nada é mexido.
-pub fn ler(pasta: &Path) -> Resultado<Option<Diario>> {
+/// Lê o diário de uma pasta, se houver, e o confere (ver [`conferir_diario`]). Diário ilegível ou
+/// que não bate é erro, e nada é mexido.
+pub fn ler(pasta: &Path, ambiente: &Ambiente) -> Resultado<Option<Diario>> {
     let caminho = caminho_do_diario(pasta);
     if !caminho.exists() {
         return Ok(None);
@@ -102,7 +105,7 @@ pub fn ler(pasta: &Path) -> Resultado<Option<Diario>> {
         )
         .em(&caminho)
     })?;
-    conferir_diario(&diario, pasta).map_err(|motivo| {
+    conferir_diario(&diario, pasta, ambiente).map_err(|motivo| {
         Erro::new(
             Codigo::Recuperacao,
             format!(
@@ -115,7 +118,15 @@ pub fn ler(pasta: &Path) -> Resultado<Option<Diario>> {
 }
 
 /// Confere o diário lido. Não toca em nada. O motivo da recusa sai em português.
-fn conferir_diario(diario: &Diario, pasta: &Path) -> std::result::Result<(), String> {
+///
+/// Regras: formato conhecido; pasta gravada absoluta e igual à pedida; cada passo dentro da pasta
+/// (`Criar`, `Mover`, `CriarPasta`), ou um ancestral da pasta ou de um atalho conhecido (para
+/// `CriarPasta`); e cada `Atalho` é exatamente um dos atalhos conhecidos do programa.
+fn conferir_diario(
+    diario: &Diario,
+    pasta: &Path,
+    ambiente: &Ambiente,
+) -> std::result::Result<(), String> {
     if diario.formato != FORMATO_DIARIO {
         return Err(format!("formato {} desconhecido", diario.formato));
     }
@@ -128,34 +139,27 @@ fn conferir_diario(diario: &Diario, pasta: &Path) -> std::result::Result<(), Str
     if pedida != gravada {
         return Err(format!("ele é de outra pasta ({})", diario.pasta.display()));
     }
-    // Os atalhos do diário: as pastas que o instalador criou para eles também são passos.
-    let atalhos: Vec<&Path> = diario
+    let conhecidos = atalhos_conhecidos(ambiente);
+    diario
         .passos
         .iter()
-        .filter_map(|p| match p {
-            Passo::Atalho { caminho } => Some(caminho.as_path()),
-            _ => None,
-        })
-        .collect();
-    for passo in &diario.passos {
-        conferir_passo(passo, &diario.pasta, &atalhos)?;
-    }
-    Ok(())
+        .try_for_each(|passo| conferir_passo(passo, &diario.pasta, &conhecidos))
 }
 
 fn conferir_passo(
     passo: &Passo,
     base: &Path,
-    atalhos: &[&Path],
+    conhecidos: &[PathBuf],
 ) -> std::result::Result<(), String> {
     match passo {
         // Uma pasta criada pela instalação é a pasta de instalação, um ancestral dela (`programa`
-        // para `programa\Arq`) ou um ancestral de atalho (a pasta do Menu Iniciar). Ancestral só
+        // para `programa\Arq`) ou um ancestral de atalho (a pasta do Menu Iniciar). Os ancestrais
+        // de atalho vêm do ambiente, e não do diário: a pasta é gravada antes do atalho. Ancestral só
         // sai se estiver vazio; mesmo assim, não pode ser a raiz de uma unidade.
         Passo::CriarPasta { caminho } => {
             let ancestral = limpo(caminho)
                 && caminho.parent().is_some()
-                && (base.starts_with(caminho) || atalhos.iter().any(|a| a.starts_with(caminho)));
+                && (base.starts_with(caminho) || conhecidos.iter().any(|c| c.starts_with(caminho)));
             if ancestral {
                 Ok(())
             } else {
@@ -167,9 +171,20 @@ fn conferir_passo(
             dentro_de(de, base)?;
             dentro_de(para, base)
         }
-        Passo::Associacao { programa, .. } => dentro_de(programa, base),
-        Passo::Atalho { caminho } => forma_de_atalho(caminho),
-        Passo::Registro { .. } => Ok(()),
+        Passo::Associacao { .. } | Passo::Registro { .. } => Ok(()),
+        Passo::Atalho { caminho } => {
+            let lnk = caminho
+                .extension()
+                .is_some_and(|e| e.eq_ignore_ascii_case("lnk"));
+            if limpo(caminho) && lnk && conhecidos.contains(caminho) {
+                Ok(())
+            } else {
+                Err(format!(
+                    "atalho que não é do programa: {}",
+                    caminho.display()
+                ))
+            }
+        }
     }
 }
 
@@ -188,52 +203,22 @@ fn limpo(caminho: &Path) -> bool {
             .any(|c| matches!(c, Component::ParentDir | Component::CurDir))
 }
 
-/// A forma de um atalho (absoluto, `.lnk`, sem `..`). A pasta é conferida depois, com o ambiente.
-fn forma_de_atalho(caminho: &Path) -> std::result::Result<(), String> {
-    let lnk = caminho
-        .extension()
-        .is_some_and(|e| e.eq_ignore_ascii_case("lnk"));
-    if !limpo(caminho) || !lnk {
-        return Err(format!(
-            "atalho com caminho inválido: {}",
-            caminho.display()
-        ));
+/// Os atalhos que o instalador pode criar neste computador: o do Menu Iniciar e o da área de
+/// trabalho, nos dois escopos. É a lista contra a qual se confere cada atalho de diário ou de registro.
+pub fn atalhos_conhecidos(ambiente: &Ambiente) -> Vec<PathBuf> {
+    let mut lista = Vec::new();
+    for escopo in [Escopo::SoParaMim, Escopo::TodosUsuarios] {
+        let atalhos = local::atalhos(escopo, ambiente);
+        lista.extend(atalhos.menu);
+        lista.extend(atalhos.area_de_trabalho);
     }
-    Ok(())
+    lista
 }
 
-/// `true` se o caminho é exatamente um dos atalhos que o instalador cria (Menu Iniciar ou área de
-/// trabalho, nos dois escopos). Qualquer outro `.lnk` é do usuário e não se apaga.
+/// `true` se o caminho é exatamente um dos atalhos que o instalador cria. Qualquer outro `.lnk`
+/// é do usuário e não se apaga.
 pub fn atalho_conhecido(caminho: &Path, ambiente: &Ambiente) -> bool {
-    [Escopo::SoParaMim, Escopo::TodosUsuarios]
-        .into_iter()
-        .any(|escopo| {
-            let atalhos = local::atalhos(escopo, ambiente);
-            [atalhos.menu, atalhos.area_de_trabalho]
-                .into_iter()
-                .flatten()
-                .any(|conhecido| conhecido.as_path() == caminho)
-        })
-}
-
-/// Confere os atalhos do diário contra as pastas de atalho conhecidas. Chamada antes de qualquer
-/// passo da recuperação.
-pub fn conferir_atalhos(diario: &Diario, ambiente: &Ambiente) -> Resultado<()> {
-    for passo in &diario.passos {
-        if let Passo::Atalho { caminho } = passo
-            && !atalho_conhecido(caminho, ambiente)
-        {
-            return Err(Erro::new(
-                Codigo::Recuperacao,
-                format!(
-                    "O diário de uma operação interrompida aponta para um atalho que não é do programa ({}). Nada foi mexido.",
-                    caminho.display()
-                ),
-            )
-            .em(caminho_do_diario(&diario.pasta)));
-        }
-    }
-    Ok(())
+    atalhos_conhecidos(ambiente).iter().any(|c| c == caminho)
 }
 
 /// O caminho do temporário usado para gravar o diário com segurança.
@@ -252,8 +237,9 @@ pub fn apagar_temporario(pasta: &Path) -> Resultado<()> {
     }
 }
 
-/// Grava o diário de forma atômica: escreve num temporário, sincroniza e troca de nome. Cria a
-/// pasta se ela não existir (o passo `CriarPasta` que a criou já está no diário).
+/// Grava o diário de forma atômica: escreve num temporário, sincroniza e troca de nome (com a troca
+/// também sincronizada, ver [`trocar_nome`]). Cria a pasta se ela não existir (o passo `CriarPasta`
+/// que a criou já está no diário).
 pub fn gravar(diario: &Diario) -> Resultado<()> {
     let pasta = &diario.pasta;
     if !pasta.exists() {
@@ -268,7 +254,48 @@ pub fn gravar(diario: &Diario) -> Resultado<()> {
         .and_then(|_| arquivo.sync_all())
         .map_err(|e| Erro::arquivo(&temporario, &e))?;
     drop(arquivo);
-    fs::rename(&temporario, &final_).map_err(|e| Erro::arquivo(&final_, &e))
+    trocar_nome(&temporario, &final_).map_err(|e| Erro::arquivo(&final_, &e))
+}
+
+/// Troca o nome do temporário pelo diário, de forma que a troca sobreviva a uma queda de energia.
+/// No Linux, sincroniza a pasta depois do `rename`. No Windows, `MoveFileExW` com
+/// `MOVEFILE_WRITE_THROUGH` (a troca só volta ao chamador quando está no disco).
+#[cfg(not(windows))]
+fn trocar_nome(de: &Path, para: &Path) -> io::Result<()> {
+    fs::rename(de, para)?;
+    let pasta = para.parent().unwrap_or(Path::new("."));
+    File::open(pasta)?.sync_all()
+}
+
+#[cfg(windows)]
+fn trocar_nome(de: &Path, para: &Path) -> io::Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Storage::FileSystem::{
+        MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH, MoveFileExW,
+    };
+    let origem: Vec<u16> = de
+        .as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    let destino: Vec<u16> = para
+        .as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    // SAFETY: as duas cadeias terminam em NUL e continuam vivas durante a chamada.
+    let ok = unsafe {
+        MoveFileExW(
+            origem.as_ptr(),
+            destino.as_ptr(),
+            MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
+        )
+    };
+    if ok == 0 {
+        Err(io::Error::last_os_error())
+    } else {
+        Ok(())
+    }
 }
 
 /// Apaga o diário (o último passo de uma operação, sucesso ou desfeita).
@@ -281,7 +308,9 @@ pub fn apagar(pasta: &Path) -> Resultado<()> {
     }
 }
 
-fn remover_arquivo(caminho: &Path) -> Resultado<()> {
+/// Apaga um arquivo criado pela operação, dentro da pasta. Um link no caminho recusa (nada apagado).
+fn remover_arquivo(pasta: &Path, caminho: &Path) -> Resultado<()> {
+    conferir_sem_links(pasta, caminho)?;
     if caminho.is_file() {
         fs::remove_file(caminho).map_err(|e| Erro::arquivo(caminho, &e))?;
     } else if caminho.exists() {
@@ -294,16 +323,38 @@ fn remover_arquivo(caminho: &Path) -> Resultado<()> {
     Ok(())
 }
 
+/// Apaga um atalho criado pelo instalador. Só se for um arquivo comum (sem link) e ainda estiver
+/// onde o instalador o criou.
+fn remover_atalho(caminho: &Path) -> Resultado<()> {
+    match fs::symlink_metadata(caminho) {
+        Ok(meta) if meta.is_file() && !e_link(&meta) => {
+            fs::remove_file(caminho).map_err(|e| Erro::arquivo(caminho, &e))
+        }
+        Ok(_) => Err(Erro::new(
+            Codigo::Recuperacao,
+            "Ao desfazer, o atalho não é mais um arquivo comum. Nada foi apagado.",
+        )
+        .em(caminho)),
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(Erro::arquivo(caminho, &e)),
+    }
+}
+
 /// Desfaz os passos do diário, na ordem inversa. Devolve as pastas criadas pelo instalador, da
 /// mais funda para a mais rasa: elas só saem depois que o diário for apagado, e só se estiverem
-/// vazias (o que o usuário pôs lá dentro fica).
+/// vazias (o que o usuário pôs lá dentro fica). Antes de apagar ou mover, confere que nenhum
+/// caminho passa por link.
 pub fn desfazer(diario: &Diario, sistema: &dyn Sistema) -> Resultado<Vec<PathBuf>> {
+    let pasta = diario.pasta.as_path();
     let mut pastas = Vec::new();
     for passo in diario.passos.iter().rev() {
         match passo {
             Passo::CriarPasta { caminho } => pastas.push(caminho.clone()),
-            Passo::Criar { caminho } | Passo::Atalho { caminho } => remover_arquivo(caminho)?,
+            Passo::Criar { caminho } => remover_arquivo(pasta, caminho)?,
+            Passo::Atalho { caminho } => remover_atalho(caminho)?,
             Passo::Mover { de, para } => {
+                conferir_sem_links(pasta, de)?;
+                conferir_sem_links(pasta, para)?;
                 if para.exists() && !de.exists() {
                     fs::rename(para, de).map_err(|e| Erro::arquivo(para, &e))?;
                 } else if para.exists() && de.exists() {
@@ -322,23 +373,11 @@ pub fn desfazer(diario: &Diario, sistema: &dyn Sistema) -> Resultado<Vec<PathBuf
                     Erro::windows("Não foi possível desfazer o registro do Windows.", &e)
                 })?,
             },
-            Passo::Associacao {
-                escopo,
-                programa,
-                anterior,
-            } => {
-                if anterior.as_deref() == Some(PROGID) {
-                    sistema.associacao_gravar(*escopo, programa).map_err(|e| {
-                        Erro::windows("Não foi possível desfazer a associação de arquivos.", &e)
-                    })?;
-                } else {
-                    sistema
-                        .associacao_restaurar(*escopo, programa, anterior.as_deref())
-                        .map_err(|e| {
-                            Erro::windows("Não foi possível desfazer a associação de arquivos.", &e)
-                        })?;
-                }
-            }
+            Passo::Associacao { escopo, anterior } => sistema
+                .associacao_restaurar_estado(*escopo, anterior)
+                .map_err(|e| {
+                    Erro::windows("Não foi possível desfazer a associação de arquivos.", &e)
+                })?,
         }
     }
     Ok(pastas)
@@ -355,12 +394,17 @@ pub fn encerrar(pasta: &Path, pastas_criadas: &[PathBuf]) -> Resultado<()> {
 
 /// A trava de uma pasta: existe enquanto uma operação roda nela, e impede outra ao mesmo tempo.
 ///
-/// Regra: a trava é criada com `create_new`; se o arquivo já existe, a operação para com a
-/// mensagem "outra instalação em andamento", e nada é tocado. A trava sai no `Drop`, então vale
-/// em sucesso, erro e desfazer. Se o processo morre no meio, a trava fica, e a próxima operação
-/// para com a instrução de apagar o arquivo à mão (só quando nada estiver rodando). Não há
-/// remoção automática: um diário pode existir com outra operação viva segurando a trava, e
-/// apagá-la nessa hora deixaria as duas mexerem na mesma pasta.
+/// Regras (decisão da revisão, item I5):
+/// - A trava é criada com `create_new`. Se o arquivo já existe, a operação para com a mensagem
+///   "outra instalação em andamento", e nada é tocado (nem a trava de quem está rodando).
+/// - A trava sai no `Drop`, então vale em sucesso, em erro, em desfazer e em morte simulada.
+/// - A recuperação de diário não remove a trava: ela roda já com a trava da própria operação.
+/// - Trava de operação que morreu (sem `Drop`) NÃO é removida automaticamente. Sem um bloqueio do
+///   sistema operacional não há como saber se outro processo ainda está vivo, e duas remoções
+///   concorrentes deixariam duas operações mexendo na mesma pasta. O usuário apaga o arquivo
+///   `.instalador-trava` quando nenhum instalador estiver aberto (a mensagem diz isso).
+/// - Ficou em aberto: a regra "trava sem diário mais velha que X é velha" (sugerida na revisão) só
+///   é segura com um bloqueio real do sistema (`LockFileEx`), a ser decidido no PR 2.
 #[derive(Debug)]
 pub struct Trava {
     caminho: PathBuf,

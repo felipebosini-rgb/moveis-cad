@@ -7,8 +7,8 @@ use std::path::{Path, PathBuf};
 
 use instalador::diario::{self, Diario, NOME_DIARIO, PASTA_ANTERIOR, Passo};
 use instalador::erro::Codigo;
-use instalador::local::Escopo;
-use instalador::sistema::{RegistroPrograma, Sistema, SistemaEmMemoria};
+use instalador::local::{self, Ambiente, Escopo};
+use instalador::sistema::{EstadoAssociacao, RegistroPrograma, Sistema, SistemaEmMemoria};
 use instalador::transacao::recuperar_com;
 use tempfile::TempDir;
 
@@ -58,6 +58,10 @@ fn registro() -> RegistroPrograma {
 #[test]
 fn diario_ida_e_volta_pelo_disco_com_todos_os_tipos_de_passo() {
     let (_dir, pasta) = pasta_de_teste();
+    // O ambiente diz onde ficam os atalhos do programa (o atalho do diário tem de estar lá).
+    let base = pasta.parent().unwrap().to_path_buf();
+    let amb = Ambiente::de(&[("APPDATA", base.join("appdata").to_str().unwrap())]);
+    let atalho = local::atalhos(Escopo::SoParaMim, &amb).menu.unwrap();
     let d = diario_com(
         &pasta,
         vec![
@@ -81,16 +85,18 @@ fn diario_ida_e_volta_pelo_disco_com_todos_os_tipos_de_passo() {
             },
             Passo::Associacao {
                 escopo: Escopo::SoParaMim,
-                programa: pasta.join("axiordos-arq.exe"),
-                anterior: Some("Outro.Programa".into()),
+                anterior: EstadoAssociacao {
+                    extensao: Some("Outro.Programa".into()),
+                    progid: None,
+                },
             },
-            Passo::Atalho {
-                caminho: pasta.join("x.lnk"),
-            },
+            Passo::Atalho { caminho: atalho },
         ],
     );
     diario::gravar(&d).unwrap();
-    let lido = diario::ler(&pasta).unwrap().expect("o diário gravado");
+    let lido = diario::ler(&pasta, &amb)
+        .unwrap()
+        .expect("o diário gravado");
     assert_eq!(lido, d);
     assert!(
         !pasta.join(format!("{NOME_DIARIO}.tmp")).exists(),
@@ -102,7 +108,7 @@ fn diario_ida_e_volta_pelo_disco_com_todos_os_tipos_de_passo() {
 fn ler_diario_ilegivel_e_erro_e_nao_toca_em_nada() {
     let (_dir, pasta) = pasta_de_teste();
     fs::write(pasta.join(NOME_DIARIO), "{ quebrado").unwrap();
-    let e = diario::ler(&pasta).unwrap_err();
+    let e = diario::ler(&pasta, &Ambiente::de(&[])).unwrap_err();
     assert_eq!(e.codigo, Codigo::Recuperacao);
     assert_eq!(
         fs::read_to_string(pasta.join(NOME_DIARIO)).unwrap(),
@@ -238,7 +244,7 @@ fn recuperacao_de_operacao_confirmada_so_limpa_as_copias() {
     d.confirmada = true;
     diario::gravar(&d).unwrap();
 
-    assert!(recuperar_com(&pasta, &SistemaEmMemoria::default()).unwrap());
+    assert!(recuperar_com(&pasta, &SistemaEmMemoria::default(), &Ambiente::de(&[])).unwrap());
     assert_eq!(
         fs::read_to_string(pasta.join("programa.exe")).unwrap(),
         "versão nova"
@@ -252,7 +258,7 @@ fn recuperacao_sem_diario_nao_faz_nada() {
     let (_dir, pasta) = pasta_de_teste();
     fs::write(pasta.join("usuario.txt"), "dele").unwrap();
     let antes = arvore(&pasta);
-    assert!(!recuperar_com(&pasta, &SistemaEmMemoria::default()).unwrap());
+    assert!(!recuperar_com(&pasta, &SistemaEmMemoria::default(), &Ambiente::de(&[])).unwrap());
     assert_eq!(arvore(&pasta), antes);
 }
 
@@ -271,6 +277,6 @@ fn recuperacao_desfaz_o_registro_e_a_associacao_do_sistema() {
         }],
     );
     diario::gravar(&d).unwrap();
-    assert!(recuperar_com(&pasta, &sistema).unwrap());
+    assert!(recuperar_com(&pasta, &sistema, &Ambiente::de(&[])).unwrap());
     assert!(sistema.registro_ler(Escopo::SoParaMim).unwrap().is_none());
 }

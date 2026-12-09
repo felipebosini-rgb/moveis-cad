@@ -330,23 +330,20 @@ impl<'m, 'a> Motor<'m, 'a> {
         self.depois()
     }
 
-    /// Associa `.axarq` ao programa, guardando o valor que havia antes.
+    /// Associa `.axarq` ao programa, guardando o estado completo (extensão e ProgID) antes de mexer.
     fn associacao_gravar(&mut self, escopo: Escopo, programa: &Path) -> Resultado<()> {
         let s = self.ctx.sistema;
         let anterior = s
-            .associacao_ler(escopo)
+            .associacao_estado(escopo)
             .map_err(|e| Erro::windows("Não consegui ler a associação de arquivos.", &e))?;
-        self.passo(vec![Passo::Associacao {
-            escopo,
-            programa: programa.to_path_buf(),
-            anterior,
-        }])?;
+        self.passo(vec![Passo::Associacao { escopo, anterior }])?;
         s.associacao_gravar(escopo, programa)
             .map_err(|e| Erro::windows("Não consegui associar os arquivos .axarq.", &e))?;
         self.depois()
     }
 
-    /// Desfaz a associação feita pela instalação (com o valor anterior guardado no registro).
+    /// Desfaz a associação feita pela instalação (com o valor anterior guardado no registro). O
+    /// estado completo de antes vai para o diário, para o desfazer voltar exatamente ao que era.
     fn associacao_restaurar(
         &mut self,
         escopo: Escopo,
@@ -355,11 +352,10 @@ impl<'m, 'a> Motor<'m, 'a> {
     ) -> Resultado<()> {
         let s = self.ctx.sistema;
         let atual = s
-            .associacao_ler(escopo)
+            .associacao_estado(escopo)
             .map_err(|e| Erro::windows("Não consegui ler a associação de arquivos.", &e))?;
         self.passo(vec![Passo::Associacao {
             escopo,
-            programa: programa.to_path_buf(),
             anterior: atual,
         }])?;
         s.associacao_restaurar(escopo, programa, anterior_da_instalacao)
@@ -466,7 +462,7 @@ impl<'m, 'a> Motor<'m, 'a> {
 /// Se o componente é link simbólico ou ponto de reparse (junção, por exemplo). No Windows, o bit
 /// `FILE_ATTRIBUTE_REPARSE_POINT` cobre junções e outros reparse points que o `is_symlink` do Rust
 /// pode não reconhecer.
-fn e_link(meta: &fs::Metadata) -> bool {
+pub(crate) fn e_link(meta: &fs::Metadata) -> bool {
     if meta.file_type().is_symlink() {
         return true;
     }
@@ -564,40 +560,35 @@ fn limpar_copias(pasta: &Path, passos: &[Passo], avisos: &mut Vec<String>) {
 /// Recupera uma operação interrompida, se houver diário na pasta. Diário confirmado só termina a
 /// limpeza; diário não confirmado é desfeito. Devolve `true` se havia o que recuperar.
 ///
-/// Esta função não confere os atalhos do diário (não recebe o ambiente). Quem roda uma operação ou
-/// [`recuperar_se_preciso`] já confere; use esta só se souber o que está no diário.
-pub fn recuperar_com(pasta: &Path, sistema: &dyn Sistema) -> Resultado<bool> {
-    recuperar_no(pasta, sistema, None)
+/// O `ambiente` diz quais são os atalhos e pastas deste computador: o diário é conferido contra
+/// eles antes de qualquer passo. Diário inválido é erro e nada é tocado.
+pub fn recuperar_com(pasta: &Path, sistema: &dyn Sistema, ambiente: &Ambiente) -> Resultado<bool> {
+    recuperar_no(pasta, sistema, ambiente)
 }
 
-/// Recupera com o sistema deste computador, conferindo também os atalhos do diário contra as
-/// pastas de atalho deste computador.
+/// Recupera com o sistema deste computador (o real no Windows, o em memória nos outros) e o
+/// ambiente deste computador.
 pub fn recuperar_se_preciso(pasta: &Path) -> Resultado<bool> {
     let sistema = crate::sistema::padrao();
     let ambiente = Ambiente::do_sistema();
-    recuperar_no(pasta, sistema.as_ref(), Some(&ambiente))
+    recuperar_no(pasta, sistema.as_ref(), &ambiente)
 }
 
-/// A recuperação de verdade. A pasta vira absoluta; o diário é lido e conferido (formato, pasta,
-/// caminhos e, com `ambiente`, atalhos) antes de qualquer passo. Diário inválido é erro, e nada
-/// é tocado (nem o temporário do diário).
-fn recuperar_no(
-    pasta: &Path,
-    sistema: &dyn Sistema,
-    ambiente: Option<&Ambiente>,
-) -> Resultado<bool> {
+/// A recuperação de verdade. A pasta vira absoluta e é conferida (sem link na raiz); o diário é lido
+/// e conferido (formato, pasta, caminhos, atalhos) antes de qualquer passo. Diário inválido é erro,
+/// e nada é tocado (nem o temporário do diário).
+fn recuperar_no(pasta: &Path, sistema: &dyn Sistema, ambiente: &Ambiente) -> Resultado<bool> {
     let pasta = absoluta(pasta)?;
     if !pasta.is_dir() {
         return Ok(false);
     }
-    let Some(diario) = diario::ler(&pasta)? else {
+    conferir_sem_links(&pasta, &pasta)?;
+    let Some(diario) = diario::ler(&pasta, ambiente)? else {
         // Sem diário: um temporário sobrado de uma queda de energia não vale nada e sai.
         diario::apagar_temporario(&pasta)?;
         return Ok(false);
     };
-    if let Some(ambiente) = ambiente {
-        diario::conferir_atalhos(&diario, ambiente)?;
-    }
+    conferir_dono_do_diario(&pasta, &diario)?;
     diario::apagar_temporario(&pasta)?;
     if diario.confirmada {
         let mut avisos = Vec::new();
@@ -608,6 +599,32 @@ fn recuperar_no(
         diario::encerrar(&pasta, &pastas)?;
     }
     Ok(true)
+}
+
+/// Um diário só é desfeito numa pasta que tem o registro de instalação. Sem o registro, vale o
+/// diário de instalar (instalação que não chegou ao fim), o de desinstalar (que já tirou o
+/// registro), e o diário que mexe no próprio registro: na troca do registro (`gravar_substituindo`)
+/// o antigo sai antes de o novo entrar, e uma queda nesse intervalo deixa a pasta sem registro.
+/// Outro diário numa pasta sem registro é recusado: a pasta pode ser qualquer uma.
+fn conferir_dono_do_diario(pasta: &Path, diario: &Diario) -> Resultado<()> {
+    let registro = pasta.join(NOME_INSTALACAO);
+    let tem_registro = registro.is_file();
+    let operacao_sem_registro = matches!(diario.operacao.as_str(), "instalar" | "desinstalar");
+    let troca_o_registro = diario
+        .passos
+        .iter()
+        .any(|p| matches!(p, Passo::Mover { de, para } if *de == registro || *para == registro));
+    if tem_registro || operacao_sem_registro || troca_o_registro {
+        return Ok(());
+    }
+    Err(Erro::new(
+        Codigo::Recuperacao,
+        format!(
+            "O diário é de uma operação ({}) numa pasta sem registro de instalação. Nada foi mexido.",
+            diario.operacao
+        ),
+    )
+    .em(pasta))
 }
 
 /// A forma absoluta da pasta, sem seguir links. É a que vai para o diário e para o registro, para
@@ -679,7 +696,7 @@ fn tomar_trava_e_recuperar(
         return Ok(None);
     }
     let trava = Trava::tomar(pasta)?;
-    match recuperar_no(pasta, ctx.sistema, Some(ctx.ambiente)) {
+    match recuperar_no(pasta, ctx.sistema, ctx.ambiente) {
         Ok(recuperou) => {
             if recuperou {
                 registro.escrever("diário de uma operação anterior tratado antes de começar");
@@ -957,6 +974,44 @@ fn atalhos_do_escopo(escopo: Escopo, ambiente: &Ambiente, area: bool) -> Vec<Pat
     lista
 }
 
+/// Confere os atalhos do registro lido: os que não são do programa saem da lista (nunca são
+/// apagados), e o aviso vai para o relatório e para o registro de eventos.
+fn conferir_atalhos_do_registro(m: &mut Motor, antigo: &mut Instalacao, ambiente: &Ambiente) {
+    let mut avisos = Vec::new();
+    antigo.conferir_atalhos(ambiente, &mut avisos);
+    for aviso in avisos {
+        m.registro.escrever(&aviso);
+        m.avisos.push(aviso);
+    }
+}
+
+/// Recusa instalar se a entrada do escopo em "Programas e Recursos" é de outra instalação que
+/// ainda existe (a pasta dela tem `instalacao.json`). Entrada que aponta para uma pasta sem registro
+/// é de uma instalação que já saiu, e pode ser trocada.
+fn conferir_entrada_livre(sistema: &dyn Sistema, escopo: Escopo, pasta: &Path) -> Resultado<()> {
+    let entrada = sistema
+        .registro_ler(escopo)
+        .map_err(|e| Erro::windows("Não consegui ler o registro do Windows.", &e))?;
+    let Some(entrada) = entrada else {
+        return Ok(());
+    };
+    if crate::sistema::mesmo_caminho(&entrada.pasta, &pasta.display().to_string()) {
+        return Ok(());
+    }
+    let outra = PathBuf::from(&entrada.pasta);
+    if matches!(Instalacao::ler(&outra), Ok(None)) {
+        return Ok(());
+    }
+    Err(Erro::new(
+        Codigo::Versao,
+        format!(
+            "Já há uma instalação do Axiordos Arq em {}. Use Atualizar ou Desinstalar nessa pasta.",
+            outra.display()
+        ),
+    )
+    .em(pasta))
+}
+
 /// Associa `.axarq` se a extensão estiver livre (ou já for nossa). Se for de outro programa, não
 /// mexe e avisa.
 fn associar_se_livre(
@@ -1006,6 +1061,7 @@ pub fn instalar(
             )
             .em(&pasta));
         }
+        conferir_entrada_livre(sistema, pedido.escopo, &pasta)?;
         // A trava do próprio instalador não conta como arquivo da pasta.
         if pasta.exists() && !diario::so_tem_a_trava(&pasta)? {
             return Err(Erro::new(
@@ -1088,7 +1144,7 @@ pub fn atualizar(
         conferir_64_bits(sistema)?;
         conferir_sem_links(&pasta, &pasta)?;
         let mut antigo = Instalacao::ler(&pasta)?.ok_or_else(|| sem_registro(&pasta))?;
-        antigo.conferir_atalhos(ambiente, &mut m.avisos);
+        conferir_atalhos_do_registro(m, &mut antigo, ambiente);
         conferir_em_uso(sistema, &pasta, copia, &[NOME_PROGRAMA, NOME_INSTALADOR])?;
         let escolhidos =
             componentes_escolhidos(pacote, pedido.todos_componentes, &antigo.componentes);
@@ -1230,7 +1286,8 @@ pub fn reparar(
         let sistema = m.ctx.sistema;
         conferir_sem_links(&pasta, &pasta)?;
         let mut antigo = Instalacao::ler(&pasta)?.ok_or_else(|| sem_registro(&pasta))?;
-        antigo.conferir_atalhos(m.ctx.ambiente, &mut m.avisos);
+        let ambiente = m.ctx.ambiente;
+        conferir_atalhos_do_registro(m, &mut antigo, ambiente);
         if pacote.manifesto.versao != antigo.versao {
             return Err(Erro::new(
                 Codigo::Versao,
@@ -1366,7 +1423,7 @@ pub fn desinstalar(ctx: &mut Contexto, pedido: &PedidoDesinstalar) -> Resultado<
         let sistema = m.ctx.sistema;
         conferir_sem_links(&pasta, &pasta)?;
         let mut antigo = Instalacao::ler(&pasta)?.ok_or_else(|| sem_registro(&pasta))?;
-        antigo.conferir_atalhos(ambiente, &mut m.avisos);
+        conferir_atalhos_do_registro(m, &mut antigo, ambiente);
         // O instalador que roda pode ser a própria cópia dentro da pasta: só o programa conta.
         conferir_em_uso(sistema, &pasta, Path::new(""), &[NOME_PROGRAMA])?;
         // Antes de mexer em qualquer coisa: um link no caminho de algum arquivo recusa tudo.
@@ -1391,13 +1448,36 @@ pub fn desinstalar(ctx: &mut Contexto, pedido: &PedidoDesinstalar) -> Resultado<
         }
 
         m.etapa("Registrando no Windows", 0.6);
-        m.registro_remover(antigo.escopo)?;
+        // A entrada e a associação só saem se apontam para esta pasta; se são de outra instalação,
+        // ficam (e o aviso diz isso).
+        let programa = pasta.join(NOME_PROGRAMA);
+        let entrada_e_nossa = sistema
+            .registro_e_nosso(antigo.escopo, &pasta)
+            .map_err(|e| Erro::windows("Não consegui ler o registro do Windows.", &e))?;
+        if entrada_e_nossa {
+            m.registro_remover(antigo.escopo)?;
+        } else if sistema
+            .registro_ler(antigo.escopo)
+            .map_err(|e| Erro::windows("Não consegui ler o registro do Windows.", &e))?
+            .is_some()
+        {
+            m.avisos.push(
+                "A entrada em Programas e Recursos é de outra instalação; deixei como está."
+                    .to_string(),
+            );
+        }
         if let Some(assoc) = &antigo.associacao {
-            m.associacao_restaurar(
-                antigo.escopo,
-                &pasta.join(NOME_PROGRAMA),
-                assoc.anterior.as_deref(),
-            )?;
+            let associacao_e_nossa = sistema
+                .associacao_e_nossa(antigo.escopo, &programa)
+                .map_err(|e| Erro::windows("Não consegui ler a associação de arquivos.", &e))?;
+            if associacao_e_nossa {
+                m.associacao_restaurar(antigo.escopo, &programa, assoc.anterior.as_deref())?;
+            } else {
+                m.avisos.push(
+                    "A associação de .axarq aponta para outro programa; deixei como está."
+                        .to_string(),
+                );
+            }
         }
         m.etapa("Concluindo", 0.8);
         m.tirar_do_lugar(&pasta.join(NOME_INSTALACAO))?;
@@ -1406,7 +1486,8 @@ pub fn desinstalar(ctx: &mut Contexto, pedido: &PedidoDesinstalar) -> Resultado<
         // depois da confirmação nenhum atalho fica órfão.
         m.etapa("Removendo atalhos", 0.78);
         for atalho in &antigo.atalhos {
-            if atalho.is_file() {
+            // `is_file` segue links: aqui só sai um arquivo comum, sem link.
+            if fs::symlink_metadata(atalho).is_ok_and(|meta| meta.is_file() && !e_link(&meta)) {
                 fs::remove_file(atalho).map_err(|e| Erro::arquivo(atalho, &e))?;
             }
         }

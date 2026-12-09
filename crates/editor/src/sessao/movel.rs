@@ -3159,7 +3159,11 @@ impl Sessao {
                     LadoDoArremate::Direito => 1.0,
                     LadoDoArremate::Superior => continue,
                 };
-                let Some(folga_do_lado) = estado.folga.filter(|_| estado.permitido) else {
+                // Sem régua (o material do arremate não é chapa), o lado não afasta o móvel.
+                let Some(folga_do_lado) = estado
+                    .folga
+                    .filter(|_| self.arremate_gera_regua(movel, indice, estado.lado))
+                else {
                     continue;
                 };
                 let normal = transformacao.aplicar_vetor([sinal, 0.0, 0.0]);

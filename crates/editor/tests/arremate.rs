@@ -588,3 +588,77 @@ fn folga_superior_pelo_ambiente_some_com_forro_no_ambiente_mas_nao_com_forro_dem
         Some(mm(80.0))
     );
 }
+
+#[test]
+fn folga_superior_pelo_ambiente_some_no_trecho_com_o_superior_recusado() {
+    // O trecho que passa no L, com o topo mais alto que o do que para (que tem tamponamento
+    // superior), tem o superior recusado: nenhuma folga a sugerir. Sem o tamponamento do que para,
+    // o mesmo trecho não é recusado e a sugestão sai.
+    let (s0, m) = inserido(PontoDePartida::BalcaoEmL);
+    let passa = match receita(&s0, m).cantos[0].passa {
+        Passa::Primeiro => 0,
+        Passa::Segundo => 1,
+    };
+    let para = 1 - passa;
+    let com_tamponamento_no_para = |com: bool| {
+        let mut projeto = s0.projeto().clone();
+        let ambiente = projeto.obter(m).unwrap().ambiente;
+        projeto
+            .transacao("L com o topo de quem passa mais alto", |tx| {
+                tx.alterar(ambiente, |a| a.pe_direito = 2700.0)?;
+                tx.alterar(m, |movel| {
+                    movel.posicao.translacao[2] = 1800.0;
+                    if let Some(r) = &mut movel.receita {
+                        r.trechos[passa].caixa.altura += mm(10.0);
+                        if com {
+                            r.trechos[para].acabamentos.tamponamento
+                                [LadoDoTamponamento::Superior.indice()] = Some(Tamponamento {
+                                material: None,
+                                avanco_frontal: None,
+                            });
+                        }
+                    }
+                })
+            })
+            .expect("a transação de teste é aceita");
+        Sessao::com_projeto(projeto)
+    };
+
+    let recusado = com_tamponamento_no_para(true);
+    let superior =
+        &recusado.arremates_do_trecho(m, passa).unwrap()[LadoDoArremate::Superior.indice()];
+    assert!(!superior.permitido, "{superior:?}");
+    assert_eq!(recusado.folga_superior_pelo_ambiente(m, passa), None);
+
+    let livre = com_tamponamento_no_para(false);
+    let superior = &livre.arremates_do_trecho(m, passa).unwrap()[LadoDoArremate::Superior.indice()];
+    assert!(superior.permitido, "{superior:?}");
+    assert!(livre.folga_superior_pelo_ambiente(m, passa).is_some());
+}
+
+#[test]
+fn arremate_com_material_que_nao_e_chapa_e_recusado_e_o_encaixe_nao_muda() {
+    // Uma fita no arremate não passa na validação do modelo (o arremate é de chapa), então a
+    // edição é recusada e a folga que o encaixe conta fica como estava. A regra de "sem régua, folga
+    // zero" do encaixe é a defensiva do motor (`arremate_gera_regua`): com um projeto válido, o
+    // lado marcado sempre gera régua.
+    let (mut s, m) = inserido(PontoDePartida::Balcao);
+    s.alternar_arremate(m, 0, LadoDoArremate::Esquerdo, Some(mm(40.0)))
+        .unwrap();
+    let antes = s.caixa_do_encaixe(m).unwrap().folga_lateral;
+    assert_eq!(antes, (40.0, 0.0));
+    let n = passos(&s);
+    let fita = material_id(&s, "FITA-B");
+    let erro = s
+        .aplicar_arremate_do_trecho(m, 0, Some(fita), None, None)
+        .expect_err("a fita não é material de arremate");
+    assert!(
+        matches!(
+            erro,
+            ErroEdicao::Projeto(modelo::Erro::TipoDeMaterialErrado { .. })
+        ),
+        "{erro:?}"
+    );
+    assert_eq!(passos(&s), n, "a recusa não é passo de desfazer");
+    assert_eq!(s.caixa_do_encaixe(m).unwrap().folga_lateral, antes);
+}

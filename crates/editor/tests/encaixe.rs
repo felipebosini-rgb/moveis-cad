@@ -910,14 +910,15 @@ fn arremate_lateral_afasta_o_movel_so_da_parede_do_lado_que_encosta() {
 }
 
 #[test]
-fn tamponamento_esquerdo_com_folga_deixa_a_face_do_tamponamento_a_folga_da_parede() {
+fn tamponamento_direito_com_folga_deixa_a_face_do_tamponamento_a_folga_da_parede() {
     let c = catalogo();
     let mut s = sala_centro();
     let m = s
         .inserir_movel_de_partida(&pedido(PontoDePartida::Balcao), &c)
         .unwrap();
     let (fundo, esquerda, _) = paredes_de_sala_centro(&s);
-    // Pela parede da esquerda o móvel encosta pelo XMax: o tamponamento e o arremate são do direito.
+    // Na parede x = 0 (à direita de quem olha o móvel de frente) o móvel encosta pelo XMax: o
+    // tamponamento e o arremate são do lado direito. A folga conta da face de fora do tamponamento.
     s.alternar_tamponamento(m, 0, LadoDoTamponamento::Direito)
         .unwrap();
     s.alternar_arremate(m, 0, LadoDoArremate::Direito, Some(mm(30.0)))
@@ -925,6 +926,25 @@ fn tamponamento_esquerdo_com_folga_deixa_a_face_do_tamponamento_a_folga_da_pared
     s.encaixar_no_canto(m, fundo, esquerda).unwrap();
     let (x0, _, _, _) = caixa_no_mundo(&s, m);
     assert!(perto(x0, 30.0), "{x0}");
+}
+
+#[test]
+fn tamponamento_esquerdo_com_folga_deixa_a_face_do_tamponamento_a_folga_da_parede() {
+    let c = catalogo();
+    let mut s = sala_centro();
+    let m = s
+        .inserir_movel_de_partida(&pedido(PontoDePartida::Balcao), &c)
+        .unwrap();
+    let (fundo, _, direita) = paredes_de_sala_centro(&s);
+    // Na parede x = 3000 o móvel encosta pelo XMin: o tamponamento e o arremate são do lado
+    // esquerdo. A face de fora do tamponamento fica 30 mm da parede (x = 2970).
+    s.alternar_tamponamento(m, 0, LadoDoTamponamento::Esquerdo)
+        .unwrap();
+    s.alternar_arremate(m, 0, LadoDoArremate::Esquerdo, Some(mm(30.0)))
+        .unwrap();
+    s.encaixar_no_canto(m, fundo, direita).unwrap();
+    let (_, x1, _, _) = caixa_no_mundo(&s, m);
+    assert!(perto(x1, 2970.0), "{x1}");
 }
 
 #[test]
@@ -1023,6 +1043,55 @@ fn l_com_arremate_no_lado_livre_deixa_o_encaixe_do_canto_igual() {
             }
         }
     }
+    let depois = s.encaixes_no_canto(m);
+    assert_eq!(antes.len(), depois.len());
+    for a in &antes {
+        let b = depois
+            .iter()
+            .find(|b| {
+                b.parede_do_fundo == a.parede_do_fundo
+                    && b.parede_do_lado == a.parede_do_lado
+                    && b.lado == a.lado
+            })
+            .expect("o mesmo encaixe");
+        assert!(perto(a.posicao.translacao[0], b.posicao.translacao[0]));
+        assert!(perto(a.posicao.translacao[1], b.posicao.translacao[1]));
+    }
+}
+
+#[test]
+fn u_com_arremate_lateral_em_todos_os_lados_permitidos_nao_muda_a_folga_nem_o_encaixe() {
+    // No U as asas giradas têm a normal em Y e o trecho do meio tem os dois lados recusados: o
+    // arremate lateral marcado em todo lado permitido não entra na folga do encaixe, e o encaixe
+    // do canto sai igual ao de antes.
+    let c = catalogo();
+    let mut s = sala_mista();
+    let m = s
+        .inserir_movel_de_partida(&pedido(PontoDePartida::RoupeiroEmU), &c)
+        .unwrap();
+    let antes = s.encaixes_no_canto(m);
+    let trechos = s
+        .projeto()
+        .obter(m)
+        .unwrap()
+        .receita
+        .as_ref()
+        .unwrap()
+        .trechos
+        .len();
+    let mut marcados = 0;
+    for trecho in 0..trechos {
+        for lado in [LadoDoArremate::Esquerdo, LadoDoArremate::Direito] {
+            let estado = s.arremates_do_trecho(m, trecho).unwrap();
+            if estado[lado.indice()].permitido {
+                s.alternar_arremate(m, trecho, lado, Some(mm(30.0)))
+                    .unwrap();
+                marcados += 1;
+            }
+        }
+    }
+    assert!(marcados > 0, "o U tem pelo menos um lateral permitido");
+    assert_eq!(s.caixa_do_encaixe(m).unwrap().folga_lateral, (0.0, 0.0));
     let depois = s.encaixes_no_canto(m);
     assert_eq!(antes.len(), depois.len());
     for a in &antes {

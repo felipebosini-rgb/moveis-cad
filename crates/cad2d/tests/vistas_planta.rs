@@ -6,7 +6,9 @@ mod comum_vistas;
 use cad2d::vistas::{CodigoDeAviso, Escopo, ParametrosVista, Vista, camadas, gerar_planta};
 use comum_vistas::*;
 use modelo::{
-    Entidade2D, Forma2D, LadoPorta, LadoReferencia, Projeto, TipoAbertura, Transformacao,
+    Acabamentos, Ambiente, Base, Caixa, Canto, Chave, Conteudo, Entidade2D, Forma2D, Id, Lado,
+    LadoPorta, LadoReferencia, Medida, Movel, Origem, PadraoConstrutivo, Papel, Passa, Projeto,
+    Receita, Tampo, TipoAbertura, TipoDeCanto, Transformacao, Trecho, Vao,
 };
 
 fn planta(p: &Projeto, escopo: Escopo) -> Vista {
@@ -553,4 +555,170 @@ fn teto_de_paredes_corta_com_aviso() {
             .iter()
             .any(|x| x.codigo == CodigoDeAviso::LimiteDeObjetos)
     );
+}
+
+/// Um L de dois trechos: o A de 1000 x 500 (X e Y) e o B de 500 x 1000, a partir de y = 500. Cada
+/// peça leva a chave do trecho, como as que o motor gera. Com `tamponamento`, a chapa do lado de
+/// fora do A (x de -18 a 0); com `arremate`, a chapa de arremate ao lado dela (x de -36 a -18), que
+/// não entra no contorno.
+fn movel_em_l(p: &mut Projeto, amb: Id<Ambiente>, tamponamento: bool, arremate: bool) -> Id<Movel> {
+    let mat = material(p);
+    let caixa = |largura: f64, profundidade: f64| Caixa {
+        largura: mm(largura),
+        altura: mm(800.0),
+        profundidade: mm(profundidade),
+        material_caixa: mat,
+        material_fundo: mat,
+        material_frente: mat,
+        material_fita_caixa: None,
+        material_fita_frente: None,
+        tampo: Tampo::Inteiro,
+        base: Base::Chao,
+        lateral_a_vista: [false, false],
+    };
+    let trecho = |c: Caixa, no: u32| Trecho {
+        caixa: c,
+        interior: Vao {
+            no,
+            conteudo: Conteudo::Livre(vec![]),
+        },
+        frentes: vec![],
+        acabamentos: Acabamentos::default(),
+    };
+    let receita = Receita {
+        motor: 1,
+        trechos: vec![
+            trecho(caixa(1000.0, 500.0), 1),
+            trecho(caixa(500.0, 1000.0), 2),
+        ],
+        cantos: vec![Canto {
+            virada: Lado::Esquerda,
+            passa: Passa::Primeiro,
+            tipo: TipoDeCanto::Cego,
+            regua: Medida::ZERO,
+        }],
+        padrao: PadraoConstrutivo::default(),
+        proximo_no: 3,
+    };
+    let id = inserir(
+        p,
+        Movel {
+            ambiente: amb,
+            nome: "L".into(),
+            posicao: rot(
+                [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+                [0.0; 3],
+            ),
+            receita: Some(receita),
+            ajustes: vec![],
+            encostado_em: None,
+            etiquetas: vec![],
+            numero: 0,
+            proximo_numero_peca: 1,
+        },
+    );
+    let ident = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+    // Lateral de fora: o comprimento (Z) é o X local, a largura (Y), a espessura (-X).
+    let lateral = [[0.0, 0.0, -1.0], [0.0, 1.0, 0.0], [1.0, 0.0, 0.0]];
+    let mut pecas = vec![
+        (
+            0,
+            1,
+            Papel::Base,
+            1000.0,
+            500.0,
+            rot(ident, [0.0, 0.0, 0.0]),
+        ),
+        (
+            1,
+            2,
+            Papel::Base,
+            500.0,
+            1000.0,
+            rot(ident, [0.0, 500.0, 0.0]),
+        ),
+    ];
+    if tamponamento {
+        pecas.push((
+            0,
+            3,
+            Papel::Tamponamento,
+            800.0,
+            500.0,
+            rot(lateral, [0.0; 3]),
+        ));
+    }
+    if arremate {
+        pecas.push((
+            0,
+            4,
+            Papel::Fechamento,
+            800.0,
+            500.0,
+            rot(lateral, [-18.0, 0.0, 0.0]),
+        ));
+    }
+    for (trecho, no, papel, c, l, posicao) in pecas {
+        let chave = Chave::no_trecho(trecho, no, papel.clone(), 0);
+        let mut peca = chapa(id, mat, papel, c, l, posicao);
+        peca.origem = Origem::Gerada { chave };
+        inserir(p, peca);
+    }
+    id
+}
+
+/// Os vértices do contorno do móvel na camada dele, ordenados e sem repetição (em mm, ao micrômetro).
+fn vertices_do_contorno(v: &Vista) -> Vec<(f64, f64)> {
+    let r = |x: f64| (x * 1000.0).round() / 1000.0;
+    let mut pontos: Vec<(f64, f64)> = por_camada(v, camadas::MOVEL)
+        .filter_map(|e| match &e.forma {
+            Forma2D::Polilinha(pl) => Some(
+                pl.vertices
+                    .iter()
+                    .map(|q| (r(q.x), r(q.y)))
+                    .collect::<Vec<_>>(),
+            ),
+            _ => None,
+        })
+        .flatten()
+        .collect();
+    pontos.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    pontos.dedup();
+    pontos
+}
+
+#[test]
+fn contorno_do_l_alarga_pela_espessura_do_tamponamento_lateral_e_nao_conta_o_arremate() {
+    let contorno = |tamponamento: bool, arremate: bool| {
+        let mut p = Projeto::novo("t");
+        let amb = ambiente(&mut p, "A", None);
+        movel_em_l(&mut p, amb, tamponamento, arremate);
+        vertices_do_contorno(&planta(&p, Escopo::Ambiente(amb)))
+    };
+    // O L sem nada: 1000 x 500 mais 500 x 1000.
+    let sem = vec![
+        (0.0, 0.0),
+        (0.0, 1500.0),
+        (500.0, 500.0),
+        (500.0, 1500.0),
+        (1000.0, 0.0),
+        (1000.0, 500.0),
+    ];
+    let sem_sem = contorno(false, false);
+    assert_eq!(sem_sem, sem);
+    // Com o tamponamento lateral do A, o contorno sai 18 mm para fora, só na altura do A.
+    let com = vec![
+        (-18.0, 0.0),
+        (-18.0, 500.0),
+        (0.0, 500.0),
+        (0.0, 1500.0),
+        (500.0, 500.0),
+        (500.0, 1500.0),
+        (1000.0, 0.0),
+        (1000.0, 500.0),
+    ];
+    assert_eq!(contorno(true, false), com);
+    // O arremate ao lado do tamponamento (fora da caixa) não muda o contorno.
+    assert_eq!(contorno(true, true), com);
+    assert_eq!(contorno(false, true), sem);
 }

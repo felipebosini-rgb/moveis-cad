@@ -289,10 +289,37 @@ fn exportacao_avisa_o_que_a_planilha_nao_carrega() {
 }
 
 #[test]
-fn modelo_em_branco_importa_vazio_e_avisa_dos_exemplos() {
+fn modelo_em_branco_importa_so_as_genericas_e_avisa_dos_exemplos() {
     let r = planilha::ler(&modelo_em_branco(), &CatalogoDaEmpresa::default()).unwrap();
-    assert!(r.catalogo.materiais.is_empty());
-    assert!(r.catalogo.itens.is_empty());
+    assert!(r.catalogo.materiais.is_empty(), "nenhuma chapa nem fita");
+    // As 7 genéricas, todas sem conferência (a planilha não tem essa coluna); a linha EXEMPLO
+    // da aba Ferragens não entra.
+    let codigos: Vec<&str> = r.catalogo.itens.iter().map(|i| i.codigo.as_str()).collect();
+    assert_eq!(
+        codigos,
+        [
+            "GEN-DOB35-RETA",
+            "GEN-DOB35-CURVA",
+            "GEN-DOB35-SUPERCURVA",
+            "GEN-CORR-45",
+            "GEN-PUX-128",
+            "GEN-PUX-96",
+            "GEN-PUX-BOTAO",
+        ]
+    );
+    assert!(r.catalogo.itens.iter().all(|i| i.conferido_em.is_none()));
+    let corredica = r
+        .catalogo
+        .itens
+        .iter()
+        .find(|i| i.codigo == "GEN-CORR-45")
+        .unwrap();
+    assert_eq!(corredica.pecas_por_unidade, 2);
+    assert_eq!(corredica.forma.altura, Some(Medida::de_mm(45.0).unwrap()));
+    assert_eq!(
+        corredica.forma.espessura,
+        Some(Medida::de_mm(12.7).unwrap())
+    );
     assert_eq!(
         r.avisos.iter().filter(|a| a.contains("exemplo")).count(),
         3,
@@ -328,7 +355,8 @@ fn o_modelo_em_branco_tem_exemplos_que_valem() {
     );
     let c = lido(&bytes, &CatalogoDaEmpresa::default());
     assert_eq!(c.materiais.len(), 2);
-    assert_eq!(c.itens.len(), 1);
+    // A linha de exemplo (agora "X-DOBRADICA") mais as 7 genéricas.
+    assert_eq!(c.itens.len(), 8);
 }
 
 #[test]
@@ -1122,4 +1150,165 @@ fn dobradica_de_ligacao_e_ferragens_de_canto_ida_e_volta_pela_exportacao() {
     let (bytes, avisos) = exportar(&c);
     assert!(avisos.is_empty(), "{avisos:?}");
     assert_eq!(lido(&bytes, &c), c);
+}
+
+// ------------------------------------------------------------------ coluna forma (T2)
+
+/// Cabeçalho da aba Ferragens com a coluna `forma` depois de "medidas da regra".
+fn cab_ferragens_com_forma() -> Vec<Celula> {
+    [
+        "código",
+        "nome",
+        "tipo",
+        "unidade",
+        "modelo de regra",
+        "medidas da regra",
+        "forma",
+        "peças por unidade",
+        "código no Marcenaria App",
+    ]
+    .iter()
+    .map(|s| t(s))
+    .collect()
+}
+
+/// Planilha só com uma ferragem de puxador, cuja coluna `forma` é `forma`.
+fn planilha_com_forma(forma: &str) -> Vec<u8> {
+    planilha_de(
+        vec![cab_chapas()],
+        vec![cab_fitas()],
+        vec![
+            cab_ferragens_com_forma(),
+            vec![
+                t("PUX-1"),
+                t("Puxador 128"),
+                t("puxador"),
+                t("un"),
+                t("puxador"),
+                vazio(),
+                t(forma),
+                vazio(),
+                vazio(),
+            ],
+        ],
+    )
+}
+
+#[test]
+fn coluna_forma_entra_no_item_e_a_exportacao_escreve_de_volta() {
+    let bytes = planilha_com_forma("perfil=barra; Comprimento=160; secao=12,5; afastamento=30");
+    let c = lido(&bytes, &CatalogoDaEmpresa::default());
+    let forma = &c.item("PUX-1").unwrap().forma;
+    assert_eq!(forma.perfil, Some(modelo::PerfilPuxador::Barra));
+    assert_eq!(forma.comprimento, Some(Medida::de_mm(160.0).unwrap()));
+    assert_eq!(forma.secao, Some(Medida::de_mm(12.5).unwrap()));
+    assert_eq!(forma.afastamento, Some(Medida::de_mm(30.0).unwrap()));
+    assert!(forma.altura.is_none(), "o que não vem fica ausente");
+
+    // Exportar escreve a forma só com o que está presente, na ordem dos campos, e importar de
+    // novo dá o mesmo item (ida e volta).
+    let (exportada, avisos) = exportar(&c);
+    assert!(avisos.is_empty(), "{avisos:?}");
+    let pasta = catalogo::xlsx::ler(&exportada, &Default::default()).unwrap();
+    let celula = &pasta.aba(ABA_FERRAGENS).unwrap().linhas[1][6].valor;
+    assert_eq!(
+        celula,
+        "perfil=barra; comprimento=160; secao=12,5; afastamento=30"
+    );
+    assert_eq!(
+        lido(&exportada, &c),
+        c,
+        "exportar e importar de novo não muda nada"
+    );
+}
+
+#[test]
+fn coluna_forma_vazia_e_forma_padrao_e_a_exportacao_deixa_a_celula_em_branco() {
+    let c = lido(&planilha_com_forma(""), &CatalogoDaEmpresa::default());
+    assert!(c.item("PUX-1").unwrap().forma.e_vazia());
+    let (exportada, _) = exportar(&c);
+    let pasta = catalogo::xlsx::ler(&exportada, &Default::default()).unwrap();
+    assert_eq!(pasta.aba(ABA_FERRAGENS).unwrap().linhas[1][6].valor, "");
+}
+
+#[test]
+fn coluna_forma_recusa_chave_desconhecida_com_a_coluna_certa() {
+    let erros = erros_de(&planilha_com_forma("tamanho=3"));
+    assert_eq!(erros.len(), 1, "{erros:?}");
+    assert_eq!(erros[0].coluna, "forma");
+    assert_eq!(erros[0].linha, 2);
+    assert!(erros[0].motivo.contains("não existe na forma"), "{erros:?}");
+    assert!(
+        erros[0].motivo.contains("comprimento"),
+        "diz os campos aceitos"
+    );
+}
+
+#[test]
+fn coluna_forma_recusa_valor_zero_ou_negativo_e_perfil_invalido() {
+    for forma in ["comprimento=0", "secao=-3", "afastamento=0; altura=0,0"] {
+        let erros = erros_de(&planilha_com_forma(forma));
+        assert!(
+            erros.iter().all(|e| e.coluna == "forma") && !erros.is_empty(),
+            "{forma}: {erros:?}"
+        );
+        assert!(
+            erros.iter().any(|e| e.motivo.contains("maior que zero")),
+            "{forma}: {erros:?}"
+        );
+    }
+    let erros = erros_de(&planilha_com_forma("perfil=gaveta"));
+    assert_eq!(erros.len(), 1, "{erros:?}");
+    assert_eq!(erros[0].coluna, "forma");
+    assert!(erros[0].motivo.contains("barra, alca, concha nem botao"));
+}
+
+#[test]
+fn coluna_forma_recusa_texto_no_lugar_de_medida_e_campo_repetido() {
+    let erros = erros_de(&planilha_com_forma("comprimento=longo"));
+    assert_eq!(erros.len(), 1, "{erros:?}");
+    assert_eq!(erros[0].coluna, "forma");
+    let erros = erros_de(&planilha_com_forma("secao=12; secao=13"));
+    assert_eq!(erros.len(), 1, "{erros:?}");
+    assert!(erros[0].motivo.contains("mais de uma vez"));
+}
+
+#[test]
+fn mudar_so_a_forma_sobe_a_revisao_e_a_conferencia_fica() {
+    let mut atual = lido(
+        &planilha_com_forma("comprimento=160"),
+        &CatalogoDaEmpresa::default(),
+    );
+    atual.itens[0].conferido_em = Some(Conferencia {
+        data: "2026-12-05".into(),
+        por: "Felipe".into(),
+    });
+    let revisao_antes = atual.item("PUX-1").unwrap().revisao;
+    let nova = lido(&planilha_com_forma("comprimento=192; secao=12"), &atual);
+    let item = nova.item("PUX-1").unwrap();
+    assert_eq!(
+        item.regra,
+        atual.item("PUX-1").unwrap().regra,
+        "a regra não mudou"
+    );
+    assert_eq!(
+        item.revisao,
+        revisao_antes + 1,
+        "a forma mudou: a revisão sobe"
+    );
+    assert_eq!(
+        item.conferido_em.as_ref().map(|c| c.por.as_str()),
+        Some("Felipe"),
+        "a forma não é a regra: a conferência fica"
+    );
+}
+
+#[test]
+fn planilha_sem_a_coluna_forma_importa_igual_e_sem_forma() {
+    // A planilha antiga (sem a coluna) não tem forma nenhuma; a exportação nova escreve a
+    // coluna vazia e importa de volta igual.
+    let c = lido(&boa(), &CatalogoDaEmpresa::default());
+    assert!(c.itens.iter().all(|i| i.forma.e_vazia()));
+    let (exportada, _) = exportar(&c);
+    assert_eq!(lido(&exportada, &c), c);
 }

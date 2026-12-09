@@ -222,6 +222,7 @@ fn fb011_avisa_a_espessura_arredondada() {
 
 fn corredica(tx: &mut Tx<'_>, por_unidade: u32) -> Id<ItemFerragem> {
     tx.inserir(ItemFerragem {
+        forma: Default::default(),
         nome: "Corrediça telescópica".into(),
         codigo: "COR".into(),
         revisao: 1,

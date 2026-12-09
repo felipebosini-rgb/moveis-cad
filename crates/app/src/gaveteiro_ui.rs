@@ -1222,6 +1222,7 @@ pub(crate) mod fixtura {
 
     pub fn item(codigo: &str, nome: &str, regra: RegraFuracao) -> ItemFerragem {
         ItemFerragem {
+            forma: Default::default(),
             nome: nome.into(),
             codigo: codigo.into(),
             revisao: 1,

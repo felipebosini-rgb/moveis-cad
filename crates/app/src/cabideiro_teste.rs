@@ -9,6 +9,7 @@ use crate::movel_ui::testes::{catalogo, pedido_do_ponto};
 
 fn item(codigo: &str, regra: RegraFuracao) -> ItemFerragem {
     ItemFerragem {
+        forma: Default::default(),
         nome: codigo.into(),
         codigo: codigo.into(),
         revisao: 1,

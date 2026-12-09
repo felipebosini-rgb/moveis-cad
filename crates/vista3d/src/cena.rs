@@ -24,10 +24,11 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
+use chapas::forma3d::DesenhoFerragem;
 use importador::Cena as CenaImportada;
 use modelo::{
-    Chapa, Id, ImpressaoDaParte, Material, Medida, Movel, ObjetoMalha, PadraoMaterial,
-    ParteDaMalha, Projeto, Recurso, TipoMaterial, Transformacao, Usinagem, Veio,
+    Chapa, FerragemAplicada, Id, ImpressaoDaParte, Material, Medida, Movel, ObjetoMalha,
+    PadraoMaterial, ParteDaMalha, Projeto, Recurso, TipoMaterial, Transformacao, Usinagem, Veio,
 };
 
 use crate::realista::texturas::TexturaCena;
@@ -79,6 +80,13 @@ pub enum ReferenciaObjeto {
     /// Uma ferragem de um móvel desenhada como peça simples (o tubo do cabideiro do vão `no`).
     /// Não é chapa: nenhuma lista de peças, plano, etiqueta, DXF ou orçamento sai daqui.
     Ferragem { movel: Id<Movel>, no: u32 },
+    /// Uma ferragem de móvel desenhada a partir dos furos dela (dobradiça, corrediça, puxador;
+    /// ver [`CenaVista::acrescentar_ferragens_desenhadas`]). É peça do móvel como o tubo: clicar
+    /// seleciona o móvel e nenhuma lista de chapas, etiqueta, DXF ou orçamento sai daqui.
+    FerragemDesenhada {
+        movel: Id<Movel>,
+        ferragem: Id<FerragemAplicada>,
+    },
 }
 
 /// Uma ferragem de móvel para a cena (ver [`CenaVista::acrescentar_ferragens`]): uma caixa
@@ -1102,6 +1110,11 @@ pub struct ObjetoVista {
     /// Medidas **reais** da peça, em mm, no sistema local dela: chapa = `[comprimento, largura,
     /// espessura]`. `None` = só vale a caixa do mundo ([`caixa`](Self::caixa)).
     pub dimensoes_mm: Option<[f64; 3]>,
+    /// A chapa que "carrega" o objeto, quando ele se move ou se oculta junto com ela (o puxador e
+    /// o desenho da dobradiça com a porta, o da corrediça com a lateral da gaveta; ver
+    /// [`CenaVista::acrescentar_ferragens_desenhadas`]). `None` nos outros objetos. Campo próprio,
+    /// e não um mapa na cena, porque o `filtrada` copia os objetos com o campo sem renumerar nada.
+    pub portadora: Option<Id<Chapa>>,
 }
 
 /// Todos os objetos desenháveis. O id de cada um é a posição na lista mais 1.
@@ -1141,8 +1154,70 @@ impl CenaVista {
             caixa,
             papel: None,
             dimensoes_mm: None,
+            portadora: None,
         });
         id
+    }
+
+    /// Acrescenta o desenho 3D das ferragens (ver [`chapas::forma3d`]): cada desenho vira um
+    /// objeto próprio ([`ReferenciaObjeto::FerragemDesenhada`]), com a aparência metálica do tubo,
+    /// levado ao mundo pela posição do móvel. Ele entra no grupo das chapas do móvel e como peça
+    /// de móvel para os passes da IA (`TipoIa::Chapa`), e guarda a chapa portadora. Desenho de
+    /// ferragem de móvel que não está no projeto, ou sem triângulos, é ignorado.
+    pub fn acrescentar_ferragens_desenhadas(
+        &mut self,
+        projeto: &Projeto,
+        desenhos: &[DesenhoFerragem],
+    ) {
+        const COR: [u8; 4] = [200, 200, 205, 255];
+        if desenhos.is_empty() {
+            return;
+        }
+        let aparencia =
+            self.adicionar_aparencia(Aparencia::opaca("Metal", [200, 200, 205], 0.35, 1.0));
+        for d in desenhos {
+            let Some(movel) = projeto.obter(d.movel) else {
+                continue;
+            };
+            if d.triangulos.is_empty() {
+                continue;
+            }
+            let t = &movel.posicao;
+            let sopa = d.triangulos.iter().map(|tri| {
+                let v = tri.map(|p| t.aplicar(p));
+                (v, COR, aparencia)
+            });
+            let malha = MalhaMundo::de_sopa_com_aparencia(sopa);
+            let grupo = self
+                .objetos
+                .iter()
+                .find_map(|o| match (o.referencia, &o.papel) {
+                    (ReferenciaObjeto::Chapa { movel: m, .. }, Some(p)) if m == d.movel => {
+                        Some(p.grupo.clone())
+                    }
+                    _ => None,
+                })
+                .unwrap_or_else(|| movel.nome.clone());
+            let nome = format!("Ferragem: {}", d.nome);
+            let id = self.adicionar(
+                ReferenciaObjeto::FerragemDesenhada {
+                    movel: d.movel,
+                    ferragem: d.ferragem,
+                },
+                nome,
+                malha,
+            );
+            if let Some(o) = self.objetos.get_mut(id as usize - 1) {
+                o.portadora = d.chapa;
+            }
+            self.definir_papel(
+                id,
+                PapelIa {
+                    grupo,
+                    tipo: TipoIa::Chapa,
+                },
+            );
+        }
     }
 
     /// Define o papel (grupo e tipo) de um objeto nos passes da IA.
@@ -1216,7 +1291,9 @@ impl CenaVista {
         self.filtrada(|o| {
             matches!(
                 o.referencia,
-                ReferenciaObjeto::Chapa { movel: m, .. } | ReferenciaObjeto::Ferragem { movel: m, .. }
+                ReferenciaObjeto::Chapa { movel: m, .. }
+                    | ReferenciaObjeto::Ferragem { movel: m, .. }
+                    | ReferenciaObjeto::FerragemDesenhada { movel: m, .. }
                     if m == movel
             )
         })

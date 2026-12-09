@@ -128,8 +128,10 @@ impl Selecao {
                 Item::Chapa(chapa)
             }
             (_, ReferenciaObjeto::Chapa { movel, .. }) => Item::Movel(movel),
-            // A ferragem (tubo do cabideiro) é do móvel: o clique seleciona o móvel.
-            (_, ReferenciaObjeto::Ferragem { movel, .. }) => Item::Movel(movel),
+            // A ferragem (tubo do cabideiro ou desenho da ferragem) é do móvel: o clique seleciona o
+            // móvel.
+            (_, ReferenciaObjeto::Ferragem { movel, .. })
+            | (_, ReferenciaObjeto::FerragemDesenhada { movel, .. }) => Item::Movel(movel),
             (_, ReferenciaObjeto::Decoracao { malha }) => Item::Decoracao(malha),
         }
     }
@@ -138,7 +140,9 @@ impl Selecao {
     fn e_ferragem_do_contexto(&self, alvo: ReferenciaObjeto) -> bool {
         matches!(
             (self.contexto, alvo),
-            (Contexto::Movel(atual), ReferenciaObjeto::Ferragem { movel, .. }) if atual == movel
+            (Contexto::Movel(atual), ReferenciaObjeto::Ferragem { movel, .. })
+                | (Contexto::Movel(atual), ReferenciaObjeto::FerragemDesenhada { movel, .. })
+                if atual == movel
         )
     }
 
@@ -147,7 +151,10 @@ impl Selecao {
         match (self.contexto, alvo) {
             (Contexto::Raiz, _) => false,
             (Contexto::Movel(atual), ReferenciaObjeto::Chapa { movel, .. })
-            | (Contexto::Movel(atual), ReferenciaObjeto::Ferragem { movel, .. }) => atual != movel,
+            | (Contexto::Movel(atual), ReferenciaObjeto::Ferragem { movel, .. })
+            | (Contexto::Movel(atual), ReferenciaObjeto::FerragemDesenhada { movel, .. }) => {
+                atual != movel
+            }
             (Contexto::Movel(_), ReferenciaObjeto::Decoracao { .. }) => true,
         }
     }
@@ -191,7 +198,8 @@ impl Selecao {
                 self.itens.insert(Item::Decoracao(malha));
             }
             // A ferragem (tubo do cabideiro) não tem contexto próprio: seleciona o móvel dela.
-            Some(ReferenciaObjeto::Ferragem { movel, .. }) => {
+            Some(ReferenciaObjeto::Ferragem { movel, .. })
+            | Some(ReferenciaObjeto::FerragemDesenhada { movel, .. }) => {
                 self.contexto = Contexto::Raiz;
                 self.itens.clear();
                 self.itens.insert(Item::Movel(movel));

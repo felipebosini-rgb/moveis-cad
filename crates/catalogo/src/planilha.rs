@@ -25,13 +25,23 @@
 //!   editam pela planilha: ficam com o valor inicial do modelo.
 //! - **Ferragem conferida continua conferida** se nenhuma medida da regra mudou; mudou, a
 //!   conferência com a ficha técnica se apaga (como no modelo).
+//! - **Forma (opcional, só do desenho 3D).** A coluna `forma` da aba Ferragens traz as medidas
+//!   de [`FormaFerragem`] no mesmo formato de `medidas`: `perfil=barra; comprimento=160;
+//!   secao=12`. Chaves são os nomes dos campos (`perfil`, `comprimento`, `secao`,
+//!   `afastamento`, `comprimento_braco`, `altura`, `espessura`); o perfil é `barra`, `alca`,
+//!   `concha` ou `botao`; medidas são em mm, com ponto ou vírgula, e maiores que zero. Chave
+//!   desconhecida, repetida, valor que não é número, valor zero ou negativo e perfil inválido
+//!   recusam a linha, com a coluna `forma`. Mudar só a forma sobe a revisão, mas **não** apaga a
+//!   conferência (a furação não muda). Sem a coluna, nada muda.
 //! - Linha cujo código começa com `EXEMPLO` é a linha de exemplo do modelo de planilha: é
 //!   ignorada, com um aviso.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
-use modelo::{ItemFerragem, Material, Medida, RegraFuracao, TipoMaterial};
+use modelo::{
+    FormaFerragem, ItemFerragem, Material, Medida, PerfilPuxador, RegraFuracao, TipoMaterial,
+};
 use serde_json::Value;
 
 use crate::empresa::{CatalogoDaEmpresa, SISTEMA_MARCENARIA_APP, validar_item, validar_material};
@@ -202,6 +212,7 @@ const COLUNAS_FERRAGENS: &[Coluna] = &[
     col("unidade", &["unidade"], true),
     col("modelo de regra", &["modelo de regra", "modelo"], true),
     col("medidas da regra", &["medidas da regra", "medidas"], false),
+    col("forma", &["forma", "medidas de forma"], false),
     col(
         "peças por unidade",
         &["pecas por unidade", "pecas por kit"],
@@ -697,8 +708,18 @@ pub fn ler(bytes: &[u8], atual: &CatalogoDaEmpresa) -> Result<PlanilhaLida, Erro
         let unidade = l.texto(3, true);
         let modelo = l.texto(4, true);
         let medidas = l.texto(5, false);
-        let pecas = l.texto(6, false);
-        let externos = l.codigos_externos(7);
+        let forma = match l.texto(6, false) {
+            Some(t) => match forma_da_planilha(&t) {
+                Ok(f) => f,
+                Err(motivo) => {
+                    l.erro(6, motivo);
+                    FormaFerragem::default()
+                }
+            },
+            None => FormaFerragem::default(),
+        };
+        let pecas = l.texto(7, false);
+        let externos = l.codigos_externos(8);
         let regra = match modelo {
             Some(m) => match regra_da_planilha(&m, medidas.as_deref()) {
                 Ok(r) => Some(r),
@@ -714,7 +735,7 @@ pub fn ler(bytes: &[u8], atual: &CatalogoDaEmpresa) -> Result<PlanilhaLida, Erro
             Some(t) => match t.trim().parse::<u32>() {
                 Ok(n) if (1..=1000).contains(&n) => Some(n),
                 _ => {
-                    l.erro(6, format!("{t:?} não é um número inteiro de 1 a 1000"));
+                    l.erro(7, format!("{t:?} não é um número inteiro de 1 a 1000"));
                     None
                 }
             },
@@ -736,6 +757,7 @@ pub fn ler(bytes: &[u8], atual: &CatalogoDaEmpresa) -> Result<PlanilhaLida, Erro
         itens.push((
             numero,
             ItemFerragem {
+                forma,
                 nome: nome.expect("conferido"),
                 codigo: codigo.expect("conferido"),
                 revisao: 1,
@@ -1038,6 +1060,103 @@ fn regra_da_planilha(modelo: &str, medidas: Option<&str>) -> Result<RegraFuracao
     serde_json::from_value(json).map_err(|e| (5, format!("as medidas não formam uma regra: {e}")))
 }
 
+/// Os campos de [`FormaFerragem`] que a planilha aceita, na ordem em que a exportação os escreve.
+const CAMPOS_DA_FORMA: &[&str] = &[
+    "perfil",
+    "comprimento",
+    "secao",
+    "afastamento",
+    "comprimento_braco",
+    "altura",
+    "espessura",
+];
+
+/// Lê a coluna `forma`: pares `campo=valor` separados por ponto e vírgula, como as `medidas`.
+/// Vazia vale a forma padrão (sem nenhuma medida). Qualquer erro recusa a linha: o motivo diz
+/// o que está errado, e a linha vai com a coluna `forma`.
+fn forma_da_planilha(texto: &str) -> Result<FormaFerragem, String> {
+    let mut forma = FormaFerragem::default();
+    let mut vistos = BTreeSet::new();
+    for par in texto.split(';').map(str::trim).filter(|p| !p.is_empty()) {
+        let (nome, valor) = par.split_once('=').ok_or_else(|| {
+            format!("{par:?} não está no formato campo=valor (separe os pares com ponto e vírgula)")
+        })?;
+        let nome = chave_normalizada(nome);
+        let valor = valor.trim();
+        if !CAMPOS_DA_FORMA.contains(&nome.as_str()) {
+            return Err(format!(
+                "o campo {nome:?} não existe na forma (os campos são: {})",
+                CAMPOS_DA_FORMA.join(", ")
+            ));
+        }
+        if !vistos.insert(nome.clone()) {
+            return Err(format!("o campo {nome:?} aparece mais de uma vez"));
+        }
+        if nome == "perfil" {
+            forma.perfil = Some(match chave_normalizada(valor).as_str() {
+                "barra" => PerfilPuxador::Barra,
+                "alca" => PerfilPuxador::Alca,
+                "concha" => PerfilPuxador::Concha,
+                "botao" => PerfilPuxador::Botao,
+                _ => {
+                    return Err(format!(
+                        "perfil: {valor:?} não é barra, alca, concha nem botao"
+                    ));
+                }
+            });
+            continue;
+        }
+        let medida = medida_da_forma(&nome, valor)?;
+        match nome.as_str() {
+            "comprimento" => forma.comprimento = Some(medida),
+            "secao" => forma.secao = Some(medida),
+            "afastamento" => forma.afastamento = Some(medida),
+            "comprimento_braco" => forma.comprimento_braco = Some(medida),
+            "altura" => forma.altura = Some(medida),
+            _ => forma.espessura = Some(medida),
+        }
+    }
+    Ok(forma)
+}
+
+/// Uma medida da forma em mm: decimal com ponto ou vírgula, maior que zero e dentro da faixa.
+fn medida_da_forma(nome: &str, valor: &str) -> Result<Medida, String> {
+    let mm = ler_mm(&Celula::texto(valor)).map_err(|motivo| format!("{nome}: {motivo}"))?;
+    if mm <= 0.0 {
+        return Err(format!("{nome}: {valor:?} precisa ser maior que zero"));
+    }
+    Medida::de_mm(mm).ok_or_else(|| format!("{nome}: {valor:?} está fora da faixa"))
+}
+
+/// A forma como a planilha escreve: só o que está presente, na ordem de [`CAMPOS_DA_FORMA`].
+/// Vazia quando não há nenhuma medida (a célula fica em branco).
+fn forma_texto(forma: &FormaFerragem) -> String {
+    let mut pares = Vec::new();
+    if let Some(perfil) = forma.perfil {
+        let nome = match perfil {
+            PerfilPuxador::Barra => "barra",
+            PerfilPuxador::Alca => "alca",
+            PerfilPuxador::Concha => "concha",
+            PerfilPuxador::Botao => "botao",
+        };
+        pares.push(format!("perfil={nome}"));
+    }
+    let medidas = [
+        ("comprimento", forma.comprimento),
+        ("secao", forma.secao),
+        ("afastamento", forma.afastamento),
+        ("comprimento_braco", forma.comprimento_braco),
+        ("altura", forma.altura),
+        ("espessura", forma.espessura),
+    ];
+    for (nome, valor) in medidas {
+        if let Some(m) = valor {
+            pares.push(format!("{nome}={}", numero_curto(m.mm())));
+        }
+    }
+    pares.join("; ")
+}
+
 /// As medidas que diferem do valor inicial do modelo, no formato da planilha. O segundo
 /// valor é `false` quando a regra também difere em tabela (que a planilha não carrega).
 fn medidas_da_regra(regra: &RegraFuracao) -> (String, bool) {
@@ -1130,7 +1249,7 @@ fn cabecalho(colunas: &[Coluna]) -> Vec<Celula> {
 
 const LARGURAS_CHAPAS: &[f64] = &[16.0, 28.0, 15.0, 17.0, 14.0, 18.0, 12.0, 26.0, 24.0];
 const LARGURAS_FITAS: &[f64] = &[16.0, 28.0, 14.0, 15.0, 26.0, 30.0, 24.0];
-const LARGURAS_FERRAGENS: &[f64] = &[16.0, 28.0, 16.0, 10.0, 24.0, 48.0, 18.0, 24.0];
+const LARGURAS_FERRAGENS: &[f64] = &[16.0, 28.0, 16.0, 10.0, 24.0, 48.0, 30.0, 18.0, 24.0];
 
 fn montar(chapas: &[Vec<Celula>], fitas: &[Vec<Celula>], ferragens: &[Vec<Celula>]) -> Vec<u8> {
     xlsx::escrever(&[
@@ -1152,8 +1271,22 @@ fn montar(chapas: &[Vec<Celula>], fitas: &[Vec<Celula>], ferragens: &[Vec<Celula
     ])
 }
 
-/// O modelo de planilha em branco: os cabeçalhos certos e uma linha de exemplo por aba (as
-/// linhas de exemplo são ignoradas na importação).
+/// Célula de texto, ou em branco quando o texto é vazio.
+fn texto_ou_vazio(texto: &str) -> Celula {
+    if texto.is_empty() {
+        Celula::default()
+    } else {
+        txt(texto)
+    }
+}
+
+/// O modelo de planilha em branco: os cabeçalhos certos, uma linha de exemplo por aba (as
+/// linhas de exemplo são ignoradas na importação) e as ferragens genéricas da aba Ferragens.
+///
+/// As genéricas são linhas **reais**, sem nome de marca, com as medidas públicas típicas (os
+/// valores iniciais das regras). **Nunca vêm conferidas**: a planilha não tem coluna de
+/// conferência, e o FB009 segue bloqueando a exportação de usinagem até alguém conferir cada
+/// uma com a ficha técnica do fabricante.
 pub fn modelo_em_branco() -> Vec<u8> {
     let mut chapas = vec![cabecalho(COLUNAS_CHAPAS)];
     chapas.push(vec![
@@ -1185,9 +1318,93 @@ pub fn modelo_em_branco() -> Vec<u8> {
         txt("un"),
         txt("dobradica_caneco"),
         txt("diametro_caneco=35; distancia_caneco_borda=22,5"),
+        Celula::default(),
         num("1"),
         txt("MA-0003"),
     ]);
+    // Colunas: código, nome, tipo, unidade, modelo de regra, medidas, forma, peças, código no
+    // Marcenaria App.
+    let genericas: [[&str; 6]; 7] = [
+        [
+            "GEN-DOB35-RETA",
+            "Dobradiça caneco 35 reta, genérica",
+            "dobradiça",
+            "un",
+            "dobradica_caneco",
+            "sobreposicao=total",
+        ],
+        [
+            "GEN-DOB35-CURVA",
+            "Dobradiça caneco 35 curva (meia sobreposição), genérica",
+            "dobradiça",
+            "un",
+            "dobradica_caneco",
+            "sobreposicao=meia",
+        ],
+        [
+            "GEN-DOB35-SUPERCURVA",
+            "Dobradiça caneco 35 supercurva (embutida), genérica",
+            "dobradiça",
+            "un",
+            "dobradica_caneco",
+            "sobreposicao=embutida",
+        ],
+        [
+            "GEN-CORR-45",
+            "Corrediça telescópica 45 mm, genérica, par",
+            "corrediça",
+            "par",
+            "corredica_telescopica",
+            "",
+        ],
+        [
+            "GEN-PUX-128",
+            "Puxador barra 128 mm, genérico",
+            "puxador",
+            "un",
+            "puxador",
+            "",
+        ],
+        [
+            "GEN-PUX-96",
+            "Puxador alça 96 mm, genérico",
+            "puxador",
+            "un",
+            "puxador",
+            "entre_furos=96",
+        ],
+        [
+            "GEN-PUX-BOTAO",
+            "Puxador botão, genérico",
+            "puxador",
+            "un",
+            "puxador",
+            "entre_furos=0",
+        ],
+    ];
+    let formas = [
+        "",
+        "",
+        "",
+        "altura=45; espessura=12,7",
+        "perfil=barra; comprimento=160; secao=12; afastamento=30",
+        "perfil=alca",
+        "perfil=botao",
+    ];
+    let pecas = ["1", "1", "1", "2", "1", "1", "1"];
+    for ((g, forma), pecas) in genericas.iter().zip(formas).zip(pecas) {
+        ferragens.push(vec![
+            txt(g[0]),
+            txt(g[1]),
+            txt(g[2]),
+            txt(g[3]),
+            txt(g[4]),
+            texto_ou_vazio(g[5]),
+            texto_ou_vazio(forma),
+            num(pecas),
+            Celula::default(),
+        ]);
+    }
     montar(&chapas, &fitas, &ferragens)
 }
 
@@ -1272,6 +1489,10 @@ pub fn exportar(catalogo: &CatalogoDaEmpresa) -> (Vec<u8>, Vec<String>) {
                 Celula::default()
             } else {
                 txt(medidas)
+            },
+            match forma_texto(&i.forma) {
+                texto if texto.is_empty() => Celula::default(),
+                texto => txt(texto),
             },
             num(i.pecas_por_unidade.to_string()),
             externo(&i.codigos_externos),

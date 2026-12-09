@@ -61,6 +61,7 @@ fn chapa_mat(nome: &str, codigo: &str, espessura: f64, tem_veio: bool) -> Materi
 
 fn item(nome: &str, regra: RegraFuracao) -> ItemFerragem {
     ItemFerragem {
+        forma: Default::default(),
         nome: nome.into(),
         codigo: nome.to_uppercase(),
         revisao: 1,
@@ -123,6 +124,7 @@ fn itens() -> Vec<(Id<ItemFerragem>, ItemFerragem)> {
         (
             id(TRILHO),
             ItemFerragem {
+                forma: Default::default(),
                 pecas_por_unidade: 2,
                 ..item("trilho", RegraFuracao::trilho())
             },

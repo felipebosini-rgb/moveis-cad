@@ -16,6 +16,9 @@ exemplos = []
 
 [dependencies]
 modelo.workspace = true
+# O desenho 3D das ferragens (`forma3d`) sai dos furos das chapas: interno do workspace, sem
+# crate externa nova.
+chapas.workspace = true
 importador.workspace = true
 wgpu.workspace = true
 bytemuck.workspace = true

@@ -5558,6 +5558,7 @@ name = "vista3d"
 version = "0.1.0"
 dependencies = [
  "bytemuck",
+ "chapas",
  "image",
  "importador",
  "modelo",

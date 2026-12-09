@@ -926,6 +926,30 @@ fn sobre_o_trecho(v: [i64; 2], a: [i64; 2], b: [i64; 2]) -> bool {
     0 <= t && t <= dx * dx + dy * dy
 }
 
+/// Como [`sobre_o_trecho`], com folga de 2 µm: a ponta de um lado na junção de duas partes é uma
+/// interseção arredondada ao µm e quase nunca cai exatamente sobre a aresta do recorte (revisão do
+/// PR 74). Distância à reta até 2 µm e projeção dentro do trecho com a mesma folga.
+fn sobre_o_trecho_com_folga(v: [i64; 2], a: [i64; 2], b: [i64; 2]) -> bool {
+    const FOLGA_UM: i128 = 2;
+    let (dx, dy) = (
+        i128::from(b[0]) - i128::from(a[0]),
+        i128::from(b[1]) - i128::from(a[1]),
+    );
+    let quadrado = dx * dx + dy * dy;
+    if quadrado == 0 {
+        return false;
+    }
+    let cruz = cruz_um(a, b, v);
+    if cruz * cruz > FOLGA_UM * FOLGA_UM * quadrado {
+        return false;
+    }
+    let t = (i128::from(v[0]) - i128::from(a[0])) * dx + (i128::from(v[1]) - i128::from(a[1])) * dy;
+    // t / |ab| é a projeção em µm: aceita até FOLGA_UM antes de `a` e depois de `b`.
+    let raiz = (quadrado as f64).sqrt();
+    let folga = FOLGA_UM as f64 * raiz;
+    (t as f64) >= -folga && (t as f64) <= quadrado as f64 + folga
+}
+
 /// As partes do polígono `i` com os vértices das outras partes que caem **sobre** as suas arestas,
 /// inseridos na ordem da aresta: a junção fica com os mesmos vértices dos dois lados.
 fn com_vertices_das_outras(i: usize, poligonos: &[Vec<[i64; 2]>]) -> Vec<[i64; 2]> {
@@ -1344,11 +1368,11 @@ impl CenaVista {
                             .iter()
                             .filter(|(_, _, fita)| fita.is_some())
                             .find(|(p, q, _)| {
-                                sobre_o_trecho(
+                                sobre_o_trecho_com_folga(
                                     lado.a,
                                     [i64::from(p.x.um()), i64::from(p.y.um())],
                                     [i64::from(q.x.um()), i64::from(q.y.um())],
-                                ) && sobre_o_trecho(
+                                ) && sobre_o_trecho_com_folga(
                                     lado.b,
                                     [i64::from(p.x.um()), i64::from(p.y.um())],
                                     [i64::from(q.x.um()), i64::from(q.y.um())],
@@ -1983,6 +2007,24 @@ const COR_PADRAO_MALHA: [u8; 4] = [190, 192, 200, 255];
 #[cfg(test)]
 mod testes {
     use super::*;
+
+    #[test]
+    fn ponta_arredondada_na_juncao_conta_como_sobre_a_aresta_do_chanfro() {
+        // Hipotenusa de (0, 0) a (322000, 322000) µm; a junção arredondada cai 1 µm fora da reta.
+        let (a, b) = ([0, 0], [322_000, 322_000]);
+        let v = [150_000, 150_001];
+        assert!(!sobre_o_trecho(v, a, b), "o teste exato recusa");
+        assert!(sobre_o_trecho_com_folga(v, a, b), "a folga de 2 µm aceita");
+        assert!(sobre_o_trecho_com_folga(b, a, b));
+        assert!(
+            !sobre_o_trecho_com_folga([150_000, 150_010], a, b),
+            "10 µm fora não é sobre"
+        );
+        assert!(
+            !sobre_o_trecho_com_folga([322_010, 322_010], a, b),
+            "depois da ponta não é sobre"
+        );
+    }
     use crate::realista::texturas::FonteTextura;
 
     #[test]

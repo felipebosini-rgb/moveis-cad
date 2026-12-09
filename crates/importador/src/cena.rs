@@ -44,9 +44,11 @@ pub struct Opcoes {
     pub tolerancias: Tolerancias,
     /// Limites de segurança.
     pub limites: Limites,
-    /// Quantos milímetros vale uma unidade do arquivo quando o formato não informa
-    /// a unidade (OBJ, 3DS e FBX sem `UnitScaleFactor`). Padrão: 1,0 (o arquivo está em milímetros). Use 1000,0
-    /// para arquivos em metros, 10,0 para centímetros, 25,4 para polegadas.
+    /// Quantos milímetros vale uma unidade do arquivo quando o formato não informa a unidade
+    /// (OBJ, 3DS e FBX sem `UnitScaleFactor`). Padrão da biblioteca (`Opcoes::default()`):
+    /// 1,0, milímetro. O editor passa 10,0 ao FBX sem unidade (o centímetro do próprio FBX) e
+    /// 1,0 aos outros formatos; quem chama a biblioteca direto escolhe o seu. Use 1000,0 para
+    /// metros, 10,0 para centímetros, 25,4 para polegadas.
     pub mm_por_unidade_padrao: f64,
 }
 

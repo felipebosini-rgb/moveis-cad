@@ -7,27 +7,36 @@
 //!
 //! # Decisões
 //!
-//! - **Eixo:** o ufbx converte a cena para Z para cima, destro (a conversão vai para as
-//!   transformações dos nós, sem mexer nos vértices). Por isso [`Cena::eixo_para_cima`]
-//!   é [`Eixo::Z`], como no 3DS, e a rotação de `rotacao_do_eixo_para_cima` é a
-//!   identidade.
+//! - **Eixo:** o ufbx converte a cena para Z para cima, destro. Num arquivo destro, a
+//!   conversão vai para as transformações dos nós e os vértices não mudam. Num arquivo
+//!   canhoto, o ufbx espelha os vértices no eixo X (`handedness_conversion_axis`): sem
+//!   esse espelho, a matriz de eixos sai com escala -1 e o modelo fica de cabeça para
+//!   baixo. Por isso [`Cena::eixo_para_cima`] é [`Eixo::Z`], como no 3DS, e a rotação de
+//!   `rotacao_do_eixo_para_cima` é a identidade.
 //! - **Unidade:** cada unidade do FBX vale `UnitScaleFactor` centímetros (o ufbx dá
 //!   `unit_meters` das configurações da cena no ufbx). Quando o arquivo traz `UnitScaleFactor`,
 //!   [`Cena::mm_por_unidade`] é `unit_meters × 1000` e [`Cena::unidade_informada`] é
 //!   verdadeiro. Sem essa propriedade, vale [`Opcoes::mm_por_unidade_padrao`] e
 //!   [`Cena::unidade_informada`] é falso (o usuário escolhe a unidade), com aviso. A
-//!   unidade padrão do FBX, centímetro, é o que o ufbx assume, mas não é lida como
-//!   informada.
+//!   unidade padrão do FBX (centímetro) não é lida como informada. **Atenção:** o padrão
+//!   de [`Opcoes::mm_por_unidade_padrao`] da biblioteca é 1 mm (`Opcoes::default()`), mas o
+//!   editor passa 10 mm ao FBX sem unidade, que é o centímetro do próprio FBX. Quem chama
+//!   [`ler_fbx`] direto e quer a leitura do editor precisa passar 10 mm.
 //! - **Geometria e herança:** as transformações de geometria do FBX são aplicadas aos
 //!   vértices (`ModifyGeometry`), e os nós com herança fora do padrão ganham nós
 //!   auxiliares (`HelperNodes`). Assim a matriz local de cada nó é a do próprio nó, e a
-//!   matriz global é o produto das locais, sem casos especiais.
+//!   matriz global é o produto das locais, sem casos especiais. Os auxiliares levam o
+//!   nome do pai (a peça), e não um texto fixo; sem pai com nome, ficam sem nome, e a
+//!   tela usa o da malha.
 //! - **Malhas:** trianguladas pelo ufbx. Uma malha usada por vários nós é lida uma vez
 //!   (um índice de malha para todos), salvo quando a instância tem materiais próprios: o
 //!   material do FBX se liga ao modelo (nó), e não à geometria, então cada combinação de
-//!   materiais diferente ganha uma cópia da malha (os triângulos contam no limite). Um
-//!   modelo com mais de uma geometria ganha um nó filho, com a matriz identidade, para
-//!   cada geometria a mais.
+//!   materiais diferente ganha uma cópia da malha. As cópias contam no limite
+//!   `max_triangulos_lidos` como qualquer malha: um modelo com muitas instâncias de
+//!   materiais diferentes pode passar do limite só pelas cópias, e a mensagem de
+//!   `LimiteExcedido` mostra o total até o ponto da recusa, sem dizer que parte são
+//!   cópias. Um modelo com mais de uma geometria ganha um nó filho, com a matriz
+//!   identidade, para cada geometria a mais (e cada uma segue os materiais do modelo).
 //! - **Materiais e texturas:** a cor base vem do material físico (PBR) quando ele tem
 //!   valor, senão da cor difusa do Phong. A textura de cor base é o caminho relativo
 //!   escrito no arquivo; textura embutida fica com `arquivo: None`. As texturas não são
@@ -72,6 +81,13 @@
 //!   `min(tamanho_max_bytes × 8, 64 MiB + 4 × tamanho do arquivo + 256 B × max_triangulos_lidos)`.
 //!   `max_nos`, `max_triangulos_lidos` e `tamanho_max_bytes` também são conferidos antes da
 //!   montagem.
+//! - **Com os limites padrão** (`Limites::default()`), o termo dos triângulos domina: o teto
+//!   por alocador fica em cerca de 1,09 GB (64 MiB + 256 B × 4 milhões), qualquer que seja o
+//!   tamanho do arquivo. Medido na leitura com os padrões: um arquivo de 3,4 MB (array de 512
+//!   MiB) lê com pico do processo de 623 MB (VmHWM de 622 960 KB); um arquivo de 6,8 MB (array
+//!   de 1 GiB) é recusado com pico de 1,07 GB (1 066 108 KB). O teste `fbx_bomba` usa
+//!   `max_triangulos_lidos` de 100 mil e não cobre esse caso. Em tese, somando os dois
+//!   alocadores, o pico pode chegar a cerca de 2,2 GB (não medido).
 //! - O crate não usa `unsafe`: só a API segura do ufbx.
 //! - **Limite do isolamento:** `catch_unwind` pega só pânico do Rust. Os `assert()` do
 //!   código C do ufbx (que valem enquanto `NDEBUG` e `UFBX_NO_ASSERT` não estiverem

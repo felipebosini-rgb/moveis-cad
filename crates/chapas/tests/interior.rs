@@ -37,6 +37,7 @@ fn embutida_recua_o_interior() {
         },
     };
     r.trechos[0].frentes = vec![Frente {
+        ligacao: None,
         no: 4,
         cobre: vec![1, 2],
         tipo: TipoFrente::Porta {

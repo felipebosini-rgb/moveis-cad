@@ -32,13 +32,18 @@
 use std::collections::BTreeMap;
 
 use modelo::{
-    Canto, Chave, Conteudo, Item, Lado, Medida, OrigemUsinagem, Papel, Passa, Ponto2, Receita,
-    Sentido, Tampo, TipoDeCanto, Transformacao, Usinagem, Vao,
+    Canto, Chave, Conteudo, FixacaoDeCanto, Frente, Id, Item, ItemFerragem, Lado, Medida,
+    OrigemUsinagem, Papel, Passa, Ponto2, Receita, RegraFuracao, Sentido, Sobreposicao, Tampo,
+    TipoDeCanto, TipoFrente, Transformacao, Usinagem, Vao,
 };
 
-use crate::geometria::{Aabb, Eixo, caixa_envolvente};
+use crate::catalogo::Catalogo;
+use crate::geometria::{Aabb, Direcao, Eixo, Orientacao, caixa_envolvente};
 use crate::medidas::arredondar;
+use crate::motor::conflitos::Ignorado;
 use crate::motor::construcao::{Construcao, Fita, altura_da_base};
+use crate::motor::frentes::{CaixaFrente, LimitesFrente};
+use crate::motor::intencao::{Intencao, LadoDobradica};
 use crate::motor::interior::VaoGeo;
 use crate::motor::orientacoes as ori;
 use crate::pendencia::CodigoPendencia;
@@ -329,7 +334,7 @@ fn prateleira_de_canto(
                         Chave::no_trecho(i_p, *no, Papel::PrateleiraRegulavel, u16::from(i))
                     }));
                 }
-                Item::Gaveteiro { .. } => {}
+                Item::Gaveteiro { .. } | Item::FerragemDeCanto { .. } => {}
             }
         }
     }
@@ -541,6 +546,29 @@ fn vao_do_canto_de_s(
     }
 }
 
+/// O vão livre que encosta na ponta de canto de S, pelo número (desce a árvore como
+/// [`vao_do_canto_de_s`], sem olhar as peças): a parte de x = 0 com `virada = Direita`, a de x =
+/// largura com `Esquerda`. Dividido na horizontal não tem um só vão na ponta: `None`.
+fn vao_da_ponta_de_s(vao: &Vao, virada: Lado) -> Option<u32> {
+    match &vao.conteudo {
+        Conteudo::Livre(_) => Some(vao.no),
+        Conteudo::Dividido {
+            sentido: Sentido::Horizontal,
+            ..
+        } => None,
+        Conteudo::Dividido {
+            sentido: Sentido::Vertical,
+            partes,
+        } => {
+            let parte = match virada {
+                Lado::Direita => partes.first(),
+                Lado::Esquerda => partes.last(),
+            };
+            vao_da_ponta_de_s(&parte?.vao, virada)
+        }
+    }
+}
+
 /// Os vãos livres do canto de P (3.3, b): desce a árvore de P. Vertical: a parte da ponta de
 /// canto (`virada = Direita`: a última; `Esquerda`: a primeira). Horizontal: todas as partes.
 /// Livre: é um vão do canto.
@@ -567,5 +595,481 @@ fn vaos_do_canto_de_p<'v>(vao: &'v Vao, virada: Lado, saida: &mut Vec<&'v Vao>) 
                 vaos_do_canto_de_p(&p.vao, virada, saida);
             }
         }
+    }
+}
+
+/// A orientação de uma peça girada pela transformação `t` (no caso, a rotação em Z do trecho
+/// que para): cada direção do eixo vira a direção do eixo para onde `t` a leva.
+pub(crate) fn girar(o: &Orientacao, t: &Transformacao) -> Orientacao {
+    let girada = |d: Direcao| -> Direcao {
+        let mut v = [0.0; 3];
+        v[d.eixo.indice()] = f64::from(d.sinal());
+        let r = t.aplicar_vetor(v);
+        let i = (0..3)
+            .max_by(|a, b| r[*a].abs().total_cmp(&r[*b].abs()))
+            .unwrap_or(0);
+        Direcao::nova(Eixo::TODOS[i], r[i] > 0.0)
+    };
+    Orientacao::nova(girada(o.x), girada(o.y), girada(o.z))
+}
+
+/// Dois vãos (no mesmo sistema) que se sobrepõem por volume (encostar não conta).
+fn sobrepoe(a: &VaoGeo, b: &VaoGeo) -> bool {
+    a.x.0 < b.x.1
+        && b.x.0 < a.x.1
+        && a.y.0 < b.y.1
+        && b.y.0 < a.y.1
+        && a.z.0 < b.z.1
+        && b.z.0 < a.z.1
+}
+
+/// As portas de canto (F-PR1, 3.1): cada frente `PortaDeCanto` de cada trecho sai aqui, depois
+/// das prateleiras de canto. Roda depois de construir todos os trechos (`construcoes[i]` é o
+/// trecho `i`) e antes de juntar as peças.
+pub(crate) fn portas_de_canto(construcoes: &mut [Construcao<'_>], receita: &Receita) {
+    for t in 0..construcoes.len() {
+        let frentes: Vec<Frente> = construcoes[t]
+            .trecho
+            .frentes
+            .iter()
+            .filter(|f| {
+                f.tipo == TipoFrente::PortaDeCanto
+                    && !construcoes[t].ignorados.contains(&Ignorado::Frente(f.no))
+            })
+            .cloned()
+            .collect();
+        for f in &frentes {
+            porta_de_canto(construcoes, receita, t, f);
+        }
+    }
+}
+
+/// Uma porta de canto do trecho `t` (que passa pelo canto): a folha de P sempre, e a folha de
+/// S e a dobradiça de ligação no canto aberto compatível sem régua (ver a módulo).
+fn porta_de_canto(construcoes: &mut [Construcao<'_>], receita: &Receita, t: usize, f: &Frente) {
+    let i_t = construcoes[t].indice;
+    let chave_frente = Chave::no_trecho(i_t, f.no, Papel::Porta, 0);
+    let frente_invalida = |c: &mut Construcao<'_>, msg: &str| {
+        c.pendencia(
+            CodigoPendencia::FrenteInvalida,
+            Some(chave_frente.clone()),
+            msg.to_string(),
+        );
+    };
+    if f.sobreposicao != Sobreposicao::Total {
+        frente_invalida(
+            &mut construcoes[t],
+            "a porta de canto é de sobreposição total; ela não foi gerada",
+        );
+        return;
+    }
+    // Os cantos em que o trecho é o que passa (um em L, dois no meio do U). Canto cujo trecho
+    // que para não existe (receita com cantos demais) não conta: sem canto, pendência.
+    let cantos: Vec<usize> = (0..receita.cantos.len())
+        .filter(|i| {
+            let (passa, para) = par_do_canto(&receita.cantos[*i], *i);
+            passa == t && para < construcoes.len()
+        })
+        .collect();
+    if cantos.is_empty() {
+        frente_invalida(
+            &mut construcoes[t],
+            "a porta de canto fica no trecho que passa pelo canto; ela não foi gerada",
+        );
+        return;
+    }
+    let [no] = f.cobre.as_slice() else {
+        frente_invalida(
+            &mut construcoes[t],
+            "a porta de canto cobre um só vão; ela não foi gerada",
+        );
+        return;
+    };
+    let Some(g_p) = construcoes[t].vaos.get(no).cloned() else {
+        frente_invalida(
+            &mut construcoes[t],
+            "a porta de canto cobre um vão que não foi gerado",
+        );
+        return;
+    };
+    // Com dois cantos (U), vale o do lado do vão: o de menor X é o de virada `Esquerda`.
+    let do_lado_baixo = g_p.x.0 + g_p.x.1 < construcoes[t].m.l;
+    let escolhido = match cantos.as_slice() {
+        [unico] => Some(*unico),
+        varios => varios
+            .iter()
+            .copied()
+            .find(|i| matches!(receita.cantos[*i].virada, Lado::Esquerda) == do_lado_baixo),
+    };
+    let Some(i) = escolhido else {
+        frente_invalida(
+            &mut construcoes[t],
+            "a porta de canto fica no trecho que passa pelo canto; ela não foi gerada",
+        );
+        return;
+    };
+    let canto = &receita.cantos[i];
+    let (_, para) = par_do_canto(canto, i);
+    let virada = canto.virada;
+    let nome_p = modelo::nome_do_trecho(t);
+    let nome_s = modelo::nome_do_trecho(para);
+
+    // X_c: o plano da frente de S no móvel (a face de S que olha para o canto). A folha de P
+    // para antes da frente de S, então a conta usa a espessura da frente de S (`efr_S`), que é a
+    // que fica entre X_c e a folha de P; a de P só valeria se as duas frentes fossem iguais.
+    let efr = construcoes[para].m.efr;
+    let folga = arredondar(receita.padrao.folgas.entre_portas);
+    let x_c = match virada {
+        Lado::Direita => construcoes[t].m.l - construcoes[para].m.p,
+        Lado::Esquerda => construcoes[para].m.p,
+    };
+    let no_canto = match virada {
+        Lado::Direita => g_p.x.0 < x_c - efr && g_p.x.1 > x_c,
+        Lado::Esquerda => g_p.x.0 < x_c && g_p.x.1 > x_c + efr,
+    };
+    if !no_canto {
+        frente_invalida(
+            &mut construcoes[t],
+            &format!(
+                "a porta de canto precisa cobrir o vão do canto (o que passa atrás do trecho que \
+                 para, {nome_s}, ocupa o outro lado): o vão do nó {no} não passa de {x_c} para \
+                 dentro do canto"
+            ),
+        );
+        return;
+    }
+
+    // Folha de P: a caixa de sobreposição total do vão, com X do lado da abertura até a folga do
+    // canto (no sistema do móvel, que é o de P).
+    let Some(cf) = construcoes[t].caixa_da_frente(&[&g_p], Sobreposicao::Total) else {
+        return;
+    };
+    let x_p = match virada {
+        Lado::Direita => (cf.x.0, x_c - efr - folga),
+        Lado::Esquerda => (x_c + efr + folga, cf.x.1),
+    };
+    let cf_p = CaixaFrente { x: x_p, ..cf };
+    let lado_abertura = match virada {
+        Lado::Direita => LadoDobradica::Esquerda,
+        Lado::Esquerda => LadoDobradica::Direita,
+    };
+    let lim = LimitesFrente::de(&[&g_p]);
+    construcoes[t].porta(f, 0, cf_p, lado_abertura, &lim);
+    let chave_p = Chave::no_trecho(i_t, f.no, Papel::Porta, 0);
+    if !construcoes[t].pecas.contains_key(&chave_p) {
+        return;
+    }
+
+    // Folha de S: só no canto aberto compatível sem régua. No cego, sai só a folha de P.
+    if canto.tipo != TipoDeCanto::Aberto || !aberto_compativel(receita, i) {
+        return;
+    }
+    if arredondar(canto.regua_efetiva()) > Medida::ZERO {
+        construcoes[t].pendencia(
+            CodigoPendencia::ReceitaAdaptada,
+            Some(chave_p),
+            format!(
+                "a porta de canto em L pede a coluna do canto em 0; saiu só a folha de {nome_p}"
+            ),
+        );
+        return;
+    }
+    let g_s = match vao_do_canto_de_s(&construcoes[para], virada, (&nome_p, &nome_s)) {
+        Ok(Some(g)) => g,
+        Ok(None) => {
+            construcoes[t].pendencia(
+                CodigoPendencia::ReceitaAdaptada,
+                Some(chave_p),
+                format!(
+                    "o vão de {nome_s} junto do canto não foi gerado; a porta de canto saiu só \
+                     com a folha de {nome_p}"
+                ),
+            );
+            return;
+        }
+        Err(msg) => {
+            construcoes[t].pendencia(
+                CodigoPendencia::ReceitaAdaptada,
+                Some(chave_p),
+                format!("{msg}; a porta de canto saiu só com a folha de {nome_p}"),
+            );
+            return;
+        }
+    };
+    let s = &construcoes[para];
+    let frente_propria = s.trecho.frentes.iter().any(|fs| {
+        fs.tipo != TipoFrente::Aberto
+            && !s.ignorados.contains(&Ignorado::Frente(fs.no))
+            && fs
+                .cobre
+                .iter()
+                .any(|n| s.vaos.get(n).is_some_and(|v| sobrepoe(v, &g_s)))
+    });
+    if frente_propria {
+        construcoes[t].pendencia(
+            CodigoPendencia::ReceitaAdaptada,
+            Some(chave_p),
+            format!(
+                "o vão de {nome_s} junto do canto tem frente própria; a porta de canto saiu só \
+                 com a folha de {nome_p}"
+            ),
+        );
+        return;
+    }
+    // A caixa que a frente de S teria na construção de S, levada ao móvel pela transformação de S.
+    let Some(cf_s) = construcoes[para].caixa_da_frente(&[&g_s], Sobreposicao::Total) else {
+        return;
+    };
+    let t_s = receita.transformacao_do_trecho(para);
+    let cantos_s = [
+        (cf_s.x.0, cf_s.y.0),
+        (cf_s.x.1, cf_s.y.0),
+        (cf_s.x.1, cf_s.y.1),
+        (cf_s.x.0, cf_s.y.1),
+    ];
+    let Some(no_movel) = cantos_s
+        .into_iter()
+        .map(|(x, y)| ponto_no_movel(&t_s, x, y))
+        .collect::<Option<Vec<_>>>()
+    else {
+        construcoes[t].pendencia(
+            CodigoPendencia::RegraNaoServe,
+            Some(chave_p),
+            "a transformação do trecho não leva a folha de S ao móvel".into(),
+        );
+        return;
+    };
+    let min_max = |v: Vec<Medida>| {
+        (
+            v.iter().copied().min().unwrap_or(Medida::ZERO),
+            v.iter().copied().max().unwrap_or(Medida::ZERO),
+        )
+    };
+    let x_s = min_max(no_movel.iter().map(|p| p.0).collect());
+    let y_s = min_max(no_movel.iter().map(|p| p.1).collect());
+    let chave_s = Chave::no_trecho(i_t, f.no, Papel::Porta, 1);
+    let material = construcoes[para].trecho.caixa.material_frente;
+    let fita = Fita::Regra(
+        receita.padrao.fita.frentes,
+        construcoes[para].trecho.caixa.material_fita_frente,
+    );
+    let saiu = construcoes[t].nova_peca(
+        chave_s.clone(),
+        material,
+        (x_s, y_s, cf_s.z),
+        girar(&ori::FRENTE, &t_s),
+        fita,
+        Eixo::Z,
+    );
+    if !saiu {
+        return;
+    }
+    match f.ligacao {
+        Some(item) => construcoes[t].intencoes.push(Intencao::Ligacao {
+            folha_p: chave_p,
+            folha_s: chave_s,
+            item,
+        }),
+        None => construcoes[t].pendencia(
+            CodigoPendencia::ItemAusente,
+            Some(chave_s),
+            "a porta de canto em L precisa da dobradiça de ligação".into(),
+        ),
+    }
+}
+
+impl Construcao<'_> {
+    /// O canto que o vão `g` encosta neste trecho: o índice do canto na receita e se este trecho
+    /// é o que passa por ele (senão, é o que para). Trecho com um canto: esse. Trecho que passa
+    /// pelos dois cantos (U): o do lado do vão (o de menor X é o de virada `Esquerda`). `None` se
+    /// o trecho não tem canto.
+    fn canto_do_vao(&self, g: &VaoGeo) -> Option<(usize, bool)> {
+        let i_t = usize::from(self.indice);
+        let cantos: Vec<(usize, bool)> = self
+            .receita
+            .cantos
+            .iter()
+            .enumerate()
+            .filter_map(|(i, c)| {
+                let (passa, para) = par_do_canto(c, i);
+                if passa == i_t {
+                    Some((i, true))
+                } else if para == i_t {
+                    Some((i, false))
+                } else {
+                    None
+                }
+            })
+            .collect();
+        match cantos.as_slice() {
+            [] => None,
+            [unico] => Some(*unico),
+            varios => {
+                let baixo = g.x.0 + g.x.1 < self.m.l;
+                varios.iter().copied().find(|(i, _)| {
+                    matches!(self.receita.cantos[*i].virada, Lado::Esquerda) == baixo
+                })
+            }
+        }
+    }
+
+    /// Se o vão `g` encosta na ponta de canto deste trecho (F-PR1, 3.3, correção 10). Quem passa
+    /// (P): o vão passa da face de S, `X_c`, para dentro do canto. Quem para (S): o vão é o da
+    /// ponta de canto de S (o mesmo que a prateleira de canto e a folha de S usam).
+    fn vao_encosta_no_canto(&self, g: &VaoGeo, i_canto: usize, passa: bool) -> bool {
+        let canto = &self.receita.cantos[i_canto];
+        if passa {
+            let para = par_do_canto(canto, i_canto).1;
+            let Some(s) = self.receita.trecho(para) else {
+                return false;
+            };
+            let p_s = arredondar(s.caixa.profundidade);
+            match canto.virada {
+                Lado::Direita => g.x.1 > self.m.l - p_s,
+                Lado::Esquerda => g.x.0 < p_s,
+            }
+        } else {
+            vao_da_ponta_de_s(&self.trecho.interior, canto.virada) == Some(g.no)
+        }
+    }
+
+    /// A ferragem de canto no vão livre `no` do item (F-PR1, 3.3): a intenção de furar as peças do
+    /// lado de referência. Sem canto no trecho, vão que não encosta na ponta de canto, vão pequeno
+    /// demais, ou sem a peça que recebe os furos, a ferragem não sai e a pendência diz por quê.
+    /// Item ausente (pendência `ItemAusente`) ou de outra regra (`RegraErrada`): nada sai, e o
+    /// planejador não vê o item.
+    pub(crate) fn ferragem_de_canto(&mut self, no: u32, item: Id<ItemFerragem>, g: &VaoGeo) {
+        // `no` é o nó do item; o vão é `g.no`.
+        let vao = g.no;
+        let cat: &dyn Catalogo = self.catalogo;
+        let Some(it) = cat.item(item) else {
+            self.pendencia(
+                CodigoPendencia::ItemAusente,
+                None,
+                format!(
+                    "o item da ferragem de canto do nó {no} ({item}) não está no catálogo do \
+                     projeto; ela não foi colocada"
+                ),
+            );
+            return;
+        };
+        let RegraFuracao::FerragemDeCanto(r) = &it.regra else {
+            self.pendencia(
+                CodigoPendencia::RegraErrada,
+                None,
+                format!(
+                    "o item \"{}\" do nó {no} é uma ferragem de canto, mas tem regra de {}; ela \
+                     não foi colocada",
+                    it.nome,
+                    crate::regras::nome_do_modelo(&it.regra)
+                ),
+            );
+            return;
+        };
+        let Some((i_canto, passa)) = self.canto_do_vao(g) else {
+            self.pendencia(
+                CodigoPendencia::ReceitaAdaptada,
+                None,
+                format!(
+                    "a ferragem de canto fica num vão de canto; o vão do nó {vao} não tem canto \
+                     neste trecho, e ela não foi colocada"
+                ),
+            );
+            return;
+        };
+        if !self.vao_encosta_no_canto(g, i_canto, passa) {
+            self.pendencia(
+                CodigoPendencia::ReceitaAdaptada,
+                None,
+                format!(
+                    "a ferragem de canto fica no vão do canto; o vão do nó {} não encosta na ponta \
+                     de canto deste trecho, e a ferragem não foi colocada",
+                    g.no
+                ),
+            );
+            return;
+        }
+        // Lado do canto em X: `true` se o canto está no de maior X.
+        let canto_x1 = matches!(self.receita.cantos[i_canto].virada, Lado::Direita) == passa;
+        let (lx, ly, lz) = (g.x.1 - g.x.0, g.y.1 - g.y.0, g.z.1 - g.z.0);
+        if lx < r.largura_minima || ly < r.profundidade_minima || lz < r.altura_minima {
+            self.pendencia(
+                CodigoPendencia::ReceitaAdaptada,
+                None,
+                format!(
+                    "a ferragem de canto pede um vão de pelo menos {} × {} × {}; o vão do nó {vao} \
+                     tem {lx} × {ly} × {lz}, e ela não foi colocada",
+                    r.largura_minima, r.profundidade_minima, r.altura_minima
+                ),
+            );
+            return;
+        }
+        let pecas: Vec<Chave> = match r.fixacao {
+            FixacaoDeCanto::BaseETampo => {
+                let Some(base) = g.baixo.chapas.first().cloned() else {
+                    self.pendencia(
+                        CodigoPendencia::ReceitaAdaptada,
+                        None,
+                        format!("a ferragem de canto pede uma base embaixo do vão do nó {vao}"),
+                    );
+                    return;
+                };
+                let mut pecas = vec![base];
+                match g.cima.chapas.as_slice() {
+                    [tampo] => pecas.push(tampo.clone()),
+                    _ => self.pendencia(
+                        CodigoPendencia::ReceitaAdaptada,
+                        None,
+                        format!(
+                            "a ferragem de canto pede tampo inteiro; no vão do nó {vao} ela furou \
+                             só a base"
+                        ),
+                    ),
+                }
+                pecas
+            }
+            FixacaoDeCanto::LateralDaAbertura => {
+                // Com o canto no lado de maior X, a abertura é a lateral de menor X (`esq`).
+                let lateral = if canto_x1 { &g.esq } else { &g.dir };
+                match lateral.chapas.first() {
+                    Some(c) => vec![c.clone()],
+                    None => {
+                        self.pendencia(
+                            CodigoPendencia::ReceitaAdaptada,
+                            None,
+                            format!(
+                                "a ferragem de canto pede uma lateral do lado da abertura do \
+                                 vão do nó {no}"
+                            ),
+                        );
+                        return;
+                    }
+                }
+            }
+        };
+        self.intencoes.push(Intencao::FerragemDeCanto {
+            vao: no,
+            item,
+            pecas,
+            geo: g.clone(),
+            canto_x1,
+        });
+    }
+}
+
+#[cfg(test)]
+mod testes {
+    use super::*;
+
+    #[test]
+    fn girar_leva_a_frente_de_s_para_fora_do_canto() {
+        // Frente da folha de S (`FRENTE`) com o trecho que para virado para `Direita`: a face
+        // principal (normal +Y do trecho reto) aponta para +X do móvel, para dentro do corpo de S.
+        let t = Transformacao::rotacao_z(-90.0);
+        let g = girar(&ori::FRENTE, &t);
+        assert_eq!(g.z, Direcao::MAIS_X);
+        assert_eq!(g.x, Direcao::MAIS_Z);
+        assert_eq!(g.y, Direcao::MENOS_Y);
+        assert!(g.e_valida());
     }
 }

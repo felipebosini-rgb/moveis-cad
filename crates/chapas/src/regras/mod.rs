@@ -21,12 +21,16 @@
 //! | Puxador | \[frente\] | o lado maior da frente, desde a borda de origem: centro do puxador | posição no lado menor (meio) |
 //! | Trilho (porta de correr) | [peça de cima ou de baixo, folha 0] | não usa (a `faixa` é o trecho de X do trilho) | não usa |
 //! | Sem usinagem (roldanas) | \[folha\] | não usa | não usa |
+//! | Dobradiça de ligação (porta de canto) | [folha de P, folha de S] | altura da folha de S, desde a ponta de menor coordenada | não usa |
+//! | Ferragem de canto | [base, tampo] ou [lateral da abertura] | X do primeiro furo (base e tampo) ou Z do primeiro furo (lateral) | Y dos furos (profundidade do vão) |
 
 mod caixa;
 pub mod colisao;
 mod corredica;
 mod dobradica;
+mod ferragem_de_canto;
 pub mod juncao;
+mod ligacao;
 mod pistao;
 mod puxador;
 mod suporte;
@@ -116,13 +120,20 @@ pub fn nome_do_modelo(regra: &RegraFuracao) -> &'static str {
         RegraFuracao::Pistao(_) => "pistao",
         RegraFuracao::Trilho(_) => "trilho",
         RegraFuracao::SemUsinagem => "sem_usinagem",
+        RegraFuracao::DobradicaDeLigacao(_) => "dobradica_de_ligacao",
+        RegraFuracao::FerragemDeCanto(_) => "ferragem_de_canto",
     }
 }
 
-/// Quantas chapas o modelo de regra une.
+/// Quantas chapas o modelo de regra une. A ferragem de canto é a exceção: ela aceita a base e o
+/// tampo (duas) ou a lateral da abertura (uma), e confere isso em [`calcular`].
 pub const fn chapas_do_modelo(regra: &RegraFuracao) -> usize {
     match regra {
         RegraFuracao::Puxador(_) | RegraFuracao::SemUsinagem => 1,
+        RegraFuracao::FerragemDeCanto(r) => match r.fixacao {
+            modelo::FixacaoDeCanto::BaseETampo => 2,
+            modelo::FixacaoDeCanto::LateralDaAbertura => 1,
+        },
         _ => 2,
     }
 }
@@ -137,8 +148,9 @@ pub fn calcular(
     faixa: Option<(Medida, Medida)>,
     origem: OrigemUsinagem,
 ) -> Result<Calculo, ErroRegra> {
+    // A ferragem de canto confere a quantidade de chapas por fixação (ver `ferragem_de_canto`).
     let esperada = chapas_do_modelo(regra);
-    if pecas.len() != esperada {
+    if !matches!(regra, RegraFuracao::FerragemDeCanto(_)) && pecas.len() != esperada {
         return Err(ErroRegra::QuantidadeDeChapas {
             esperada,
             recebida: pecas.len(),
@@ -188,6 +200,13 @@ pub fn calcular(
             usinagens: Vec::new(),
             eixo: Eixo::X,
         }),
+        RegraFuracao::DobradicaDeLigacao(r) => {
+            let (a, b) = duas()?;
+            ligacao::dobradica_de_ligacao(r, a, b, posicao, origem)
+        }
+        RegraFuracao::FerragemDeCanto(r) => {
+            ferragem_de_canto::ferragem_de_canto(r, pecas, posicao, afastamento, faixa, origem)
+        }
         RegraFuracao::Puxador(r) => match pecas {
             [b] => Ok(puxador::puxador(r, b, posicao, afastamento, origem)),
             _ => Err(ErroRegra::QuantidadeDeChapas {

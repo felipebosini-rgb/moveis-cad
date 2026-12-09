@@ -113,6 +113,7 @@ fn receita(m: &MateriaisPartida, f: &FerragensPartida, d: Partida) -> Receita {
             dobradica: f.dobradica,
             puxador: f.puxador,
             pistao: None,
+            ligacao: None,
             correr: None,
         }],
         padrao,

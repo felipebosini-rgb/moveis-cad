@@ -960,6 +960,7 @@ fn projeto_gerado(receita: Receita) -> (Projeto, Vec<chapas::Pendencia>) {
 fn com_porta(mut t: Trecho) -> Trecho {
     let f = ferragens_partida();
     t.frentes = vec![Frente {
+        ligacao: None,
         no: 2,
         cobre: vec![t.interior.no],
         tipo: TipoFrente::ParDePortas,

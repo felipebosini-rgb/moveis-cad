@@ -59,6 +59,10 @@ pub struct FerragensPartida {
     pub trilho: Option<Id<ItemFerragem>>,
     /// Roldanas da porta de correr (um kit por folha; item sem usinagem).
     pub roldanas: Option<Id<ItemFerragem>>,
+    /// Dobradiça de ligação entre as folhas da porta de canto em L.
+    pub ligacao: Option<Id<ItemFerragem>>,
+    /// Ferragem de canto (carrossel ou canto mágico) no vão de canto.
+    pub ferragem_de_canto: Option<Id<ItemFerragem>>,
 }
 
 struct Partida {

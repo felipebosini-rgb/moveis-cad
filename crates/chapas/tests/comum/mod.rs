@@ -178,6 +178,8 @@ pub fn ferragens_partida() -> FerragensPartida {
         pistao: Some(id(PISTAO)),
         trilho: Some(id(TRILHO)),
         roldanas: Some(id(ROLDANAS)),
+        ligacao: None,
+        ferragem_de_canto: None,
     }
 }
 

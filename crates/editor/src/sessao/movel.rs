@@ -17,7 +17,7 @@ use modelo::{
     Alvo, Ambiente, Canto, Chapa, Chave, Conteudo, FOLHAS_MAXIMAS, FOLHAS_MINIMAS, FolhasDeCorrer,
     Frente, Fundo, Id, ItemFerragem, Lado, LadoPorta, Material, Medida, Movel, Mudanca, Papel,
     Parte, Passa, Projeto, Receita, Registro, RegraFuracao, Sentido, Sobreposicao, Tamanho, Tampo,
-    TipoDeCanto, TipoFrente, Transformacao, Trecho, Vao,
+    TipoDeCanto, TipoFerragemDeCanto, TipoFrente, Transformacao, Trecho, Vao,
 };
 
 use super::Sessao;
@@ -804,6 +804,207 @@ fn balcao_em_l_aberto(m: &MateriaisPartida, f: &FerragensPartida, d: &DadosDoPon
     r
 }
 
+/// A porta de canto (`PortaDeCanto`) que cobre o vão `cobre` do trecho que passa: a dobradiça e o
+/// puxador de `f`, e a dobradiça de ligação (`ligacao`), que só o canto aberto leva.
+fn porta_de_canto(
+    no: u32,
+    cobre: u32,
+    f: &FerragensPartida,
+    ligacao: Option<Id<ItemFerragem>>,
+) -> Frente {
+    Frente {
+        no,
+        cobre: vec![cobre],
+        tipo: TipoFrente::PortaDeCanto,
+        sobreposicao: Sobreposicao::Total,
+        dobradica: f.dobradica,
+        puxador: f.puxador,
+        pistao: None,
+        ligacao,
+        correr: None,
+    }
+}
+
+/// Um módulo de canto aberto com porta em L (onda 2): A passa e tem o interior de `prateleiras`
+/// prateleiras reguláveis, ou a ferragem de canto `ferragem` no lugar delas, coberto pela porta de
+/// canto; B para, é uma raiz livre, vazia e sem frente (a folha de B é da porta de canto de A). O
+/// canto aberto tem régua 0, e os dois trechos têm tampo inteiro (a base e o tampo do vão da
+/// ferragem de canto recebem os furos). Os nós saem de 0, como em `Montagem`.
+fn modulo_de_porta_em_l(
+    molde: &Receita,
+    f: &FerragensPartida,
+    d: &DadosDoPonto,
+    dims: Dimensoes,
+    prateleiras: u8,
+    ferragem: Option<Id<ItemFerragem>>,
+) -> Receita {
+    let mut padrao = molde.padrao.clone();
+    padrao.regua_de_canto = d.regua;
+    let mut proximo = 0;
+    let mut trechos = Vec::new();
+    for (i, largura) in dims.larguras.iter().enumerate() {
+        let mut caixa = molde.trechos[0].caixa.clone();
+        caixa.largura = *largura;
+        caixa.altura = dims.altura;
+        caixa.profundidade = dims.profundidade;
+        caixa.tampo = Tampo::Inteiro;
+        let raiz = no_novo(&mut proximo);
+        let (itens, frentes) = if i == 0 {
+            let mut itens = Vec::new();
+            if let Some(item) = ferragem {
+                itens.push(modelo::Item::FerragemDeCanto {
+                    no: no_novo(&mut proximo),
+                    item,
+                });
+            } else if prateleiras > 0 {
+                itens.push(modelo::Item::PrateleirasRegulaveis {
+                    no: no_novo(&mut proximo),
+                    quantidade: prateleiras,
+                    recuo: molde.padrao.recuo_prateleira,
+                });
+            }
+            let frente = porta_de_canto(no_novo(&mut proximo), raiz, f, f.ligacao);
+            (itens, vec![frente])
+        } else {
+            (Vec::new(), Vec::new())
+        };
+        trechos.push(Trecho {
+            caixa,
+            interior: Vao {
+                no: raiz,
+                conteudo: Conteudo::Livre(itens),
+            },
+            frentes,
+        });
+    }
+    Receita {
+        motor: chapas::VERSAO_MOTOR,
+        trechos,
+        cantos: vec![canto_aberto(Lado::Direita, Passa::Primeiro, Medida::ZERO)],
+        padrao,
+        proximo_no: proximo,
+    }
+}
+
+/// Balcão de canto com porta em L (onda 2): A 900 passa e B 340 para, de balcão de 720 × 560. A
+/// tem 1 prateleira regulável sob a porta de canto; B é vazio e sem frente. Ver
+/// [`modulo_de_porta_em_l`].
+fn balcao_de_canto_porta_em_l(
+    m: &MateriaisPartida,
+    f: &FerragensPartida,
+    d: &DadosDoPonto,
+) -> Receita {
+    let [largura_a, largura_b, _] = d.larguras;
+    modulo_de_porta_em_l(
+        &balcao(m, f),
+        f,
+        d,
+        Dimensoes {
+            larguras: vec![
+                largura_a.unwrap_or(mm(900.0)),
+                largura_b.unwrap_or(mm(340.0)),
+            ],
+            altura: d.altura.unwrap_or(mm(720.0)),
+            profundidade: d.profundidade.unwrap_or(mm(560.0)),
+        },
+        1,
+        None,
+    )
+}
+
+/// Aéreo de canto com porta em L (onda 2): A 600 passa e B 250 para, de aéreo de 700 × 350,
+/// suspenso com a base a 1500 mm como o aéreo. A tem 2 prateleiras sob a porta de canto. Ver
+/// [`modulo_de_porta_em_l`].
+fn aereo_de_canto_porta_em_l(
+    m: &MateriaisPartida,
+    f: &FerragensPartida,
+    d: &DadosDoPonto,
+) -> Receita {
+    let [largura_a, largura_b, _] = d.larguras;
+    modulo_de_porta_em_l(
+        &aereo(m, f),
+        f,
+        d,
+        Dimensoes {
+            larguras: vec![
+                largura_a.unwrap_or(mm(600.0)),
+                largura_b.unwrap_or(mm(250.0)),
+            ],
+            altura: d.altura.unwrap_or(mm(700.0)),
+            profundidade: d.profundidade.unwrap_or(mm(350.0)),
+        },
+        2,
+        None,
+    )
+}
+
+/// Balcão de canto com carrossel (onda 2): o de porta em L, com o carrossel no vão de A no lugar
+/// da prateleira. Ver [`modulo_de_porta_em_l`].
+fn balcao_de_canto_com_carrossel(
+    m: &MateriaisPartida,
+    f: &FerragensPartida,
+    d: &DadosDoPonto,
+) -> Receita {
+    let [largura_a, largura_b, _] = d.larguras;
+    modulo_de_porta_em_l(
+        &balcao(m, f),
+        f,
+        d,
+        Dimensoes {
+            larguras: vec![
+                largura_a.unwrap_or(mm(900.0)),
+                largura_b.unwrap_or(mm(340.0)),
+            ],
+            altura: d.altura.unwrap_or(mm(720.0)),
+            profundidade: d.profundidade.unwrap_or(mm(560.0)),
+        },
+        0,
+        f.ferragem_de_canto,
+    )
+}
+
+/// Balcão cego com canto mágico (onda 2): A 1100 passa e B 1000 para, de balcão de 720 × 560 com
+/// canto cego e a régua do padrão. B é o trecho do balcão em L (1 prateleira e portas). A é uma
+/// raiz livre com o canto mágico, coberta pela porta de canto só com a folha de A (no cego não há
+/// dobradiça de ligação): a parte cega e a frente que o `trecho` põe no A saem.
+fn balcao_cego_com_canto_magico(
+    m: &MateriaisPartida,
+    f: &FerragensPartida,
+    d: &DadosDoPonto,
+) -> Receita {
+    let [largura_a, largura_b, _] = d.larguras;
+    let mut r = receita_de_canto(
+        &balcao(m, f),
+        &Dimensoes {
+            larguras: vec![
+                largura_a.unwrap_or(mm(1100.0)),
+                largura_b.unwrap_or(mm(1000.0)),
+            ],
+            altura: d.altura.unwrap_or(mm(720.0)),
+            profundidade: d.profundidade.unwrap_or(mm(560.0)),
+        },
+        1,
+        vec![canto(Lado::Direita, Passa::Primeiro, d.regua)],
+        f,
+        d,
+        false,
+    );
+    let raiz = r.trechos[0].interior.no;
+    let no_item = no_novo(&mut r.proximo_no);
+    let no_frente = no_novo(&mut r.proximo_no);
+    let itens = f
+        .ferragem_de_canto
+        .map(|item| modelo::Item::FerragemDeCanto { no: no_item, item })
+        .into_iter()
+        .collect();
+    r.trechos[0].interior = Vao {
+        no: raiz,
+        conteudo: Conteudo::Livre(itens),
+    };
+    r.trechos[0].frentes = vec![porta_de_canto(no_frente, raiz, f, None)];
+    r
+}
+
 /// Closet em L sem portas (onda 1): A 1600 passa, B 1200 para, de torre, com canto aberto. Sem
 /// frentes. O meio do A vira duas colunas: a de cabideiro e a de gavetas (a de cabideiro com
 /// maleiro, e a de gavetas com maleiro, 2 prateleiras e o gaveteiro de 3 gavetas embaixo, a
@@ -1000,6 +1201,12 @@ fn receita_do_ponto(
         (PontoDePartida::RoupeiroEmU, _) => roupeiro_em_u(m, f, dados),
         (PontoDePartida::AereoEmL, _) => aereo_em_l(m, f, dados),
         (PontoDePartida::BalcaoEmLAberto, _) => balcao_em_l_aberto(m, f, dados),
+        (PontoDePartida::BalcaoDeCantoPortaEmL, _) => balcao_de_canto_porta_em_l(m, f, dados),
+        (PontoDePartida::AereoDeCantoPortaEmL, _) => aereo_de_canto_porta_em_l(m, f, dados),
+        (PontoDePartida::BalcaoDeCantoComCarrossel, _) => {
+            balcao_de_canto_com_carrossel(m, f, dados)
+        }
+        (PontoDePartida::BalcaoCegoComCantoMagico, _) => balcao_cego_com_canto_magico(m, f, dados),
         (PontoDePartida::ClosetEmL, Some(i)) => closet_em_l(m, f, i, dados),
         (PontoDePartida::EstanteEmL, _) => estante_em_l(m, f, dados),
         (PontoDePartida::BancadaBanheiroEmL, _) => bancada_banheiro_em_l(m, f, dados),
@@ -1151,7 +1358,11 @@ fn trecho_que_para(cantos: &[Canto], indice: usize) -> bool {
 /// com a divisória, a porta do resto e as laterais. O trecho que para num canto cego, sem parte
 /// cega, precisa de `LARGURA_MINIMA_DO_TRECHO_QUE_PARA`. O reto não tem canto e não entra. Recusa
 /// com a frase de qual trecho e de quanto.
-fn conferir_larguras_do_canto(receita: &Receita, d: &DadosDoPonto) -> Result<(), ErroEdicao> {
+fn conferir_larguras_do_canto(
+    receita: &Receita,
+    d: &DadosDoPonto,
+    partida: PontoDePartida,
+) -> Result<(), ErroEdicao> {
     let e = d.espessura_caixa;
     for (i, trecho) in receita.trechos.iter().enumerate() {
         let (esq, dir) = cegas_do_trecho(
@@ -1161,7 +1372,11 @@ fn conferir_larguras_do_canto(receita: &Receita, d: &DadosDoPonto) -> Result<(),
             d.espessura_frente,
             d.espessura_caixa,
         );
-        let (minimo, para_caber) = if canto_aberto_do_que_para(&receita.cantos, i).is_some() {
+        // Na porta em L o trecho que para não tem a parte de canto: a folha dele é da porta de
+        // canto, que ocupa o vão (conta como o trecho que para num canto cego).
+        let canto_com_parte =
+            canto_aberto_do_que_para(&receita.cantos, i).is_some() && !partida.usa_ligacao();
+        let (minimo, para_caber) = if canto_com_parte {
             // Laterais (2·e), a divisória (e) e a parte de canto, mais o vão mínimo da porta.
             let minimo = e + e + e + VAO_DO_CANTO_DO_QUE_PARA + VAO_MINIMO_PORTA;
             (minimo, "o canto aberto")
@@ -2101,6 +2316,53 @@ impl Sessao {
         let puxador = ferragem(&pedido.puxador, "puxador", |r| {
             matches!(r, RegraFuracao::Puxador(_))
         })?;
+        // A dobradiça de ligação só entra com a porta em L (o canto aberto com porta), e é
+        // obrigatória nele; a ferragem de canto, do tipo que o ponto leva (carrossel ou canto
+        // mágico), também é obrigatória nos pontos que a levam.
+        if pedido.partida.usa_ligacao() && pedido.ligacao.is_none() {
+            return Err(ErroEdicao::Catalogo(
+                "escolha a dobradiça de ligação para inserir este módulo; cadastre uma no \
+                 catálogo se não há"
+                    .into(),
+            ));
+        }
+        let ligacao = ferragem(&pedido.ligacao, "dobradiça de ligação", |r| {
+            matches!(r, RegraFuracao::DobradicaDeLigacao(_))
+        })?
+        .filter(|_| pedido.partida.usa_ligacao());
+        let ferragem_de_canto = match pedido.partida.ferragem_de_canto() {
+            None => None,
+            Some(tipo) => {
+                let quem = match tipo {
+                    TipoFerragemDeCanto::Carrossel => "o carrossel",
+                    TipoFerragemDeCanto::MeiaLua => "a meia-lua",
+                    TipoFerragemDeCanto::CantoMagico => "o canto mágico",
+                };
+                let codigo = pedido.ferragem_de_canto.as_deref().ok_or_else(|| {
+                    ErroEdicao::Catalogo(format!(
+                        "escolha {quem} para inserir este módulo; cadastre um no catálogo se não há"
+                    ))
+                })?;
+                let i = catalogo.item(codigo).ok_or_else(|| {
+                    ErroEdicao::Catalogo(format!(
+                        "ferragem de canto: o código {codigo:?} não está no catálogo"
+                    ))
+                })?;
+                match &i.regra {
+                    RegraFuracao::FerragemDeCanto(r) if r.tipo == tipo => Some(i.clone()),
+                    RegraFuracao::FerragemDeCanto(_) => {
+                        return Err(ErroEdicao::Catalogo(format!(
+                            "ferragem de canto: {codigo:?} é de outro tipo de ferragem de canto"
+                        )));
+                    }
+                    _ => {
+                        return Err(ErroEdicao::Catalogo(format!(
+                            "ferragem de canto: {codigo:?} tem regra de furação de outro modelo"
+                        )));
+                    }
+                }
+            }
+        };
         // O pistão só entra no projeto com o móvel que o usa (a frente basculante); nos outros
         // pontos de partida a cópia ficaria sem uso. Quem põe a frente basculante depois usa o
         // botão "Pôr pistão", que copia do catálogo.
@@ -2198,7 +2460,7 @@ impl Sessao {
             pares: Vec::new(),
         };
         // Antes de tocar no projeto: cada largura de canto tem de caber as partes cegas (M5).
-        conferir_larguras_do_canto(&receita_com_dados(partida, &dados), &dados)?;
+        conferir_larguras_do_canto(&receita_com_dados(partida, &dados), &dados, partida)?;
         // O que vai no projeto: os materiais e as ferragens copiados do catálogo, e o móvel com a
         // receita. `pares` são os nós das frentes que levam par de portas.
         let inserir_no = |projeto: &mut Projeto, pares: &[u32]| {
@@ -2252,6 +2514,8 @@ impl Sessao {
                     pistao: pistao.as_ref().map(|i| copiar_item(tx, i)),
                     trilho: trilho.as_ref().map(|i| copiar_item(tx, i)),
                     roldanas: roldanas.as_ref().map(|i| copiar_item(tx, i)),
+                    ligacao: ligacao.as_ref().map(|i| copiar_item(tx, i)),
+                    ferragem_de_canto: ferragem_de_canto.as_ref().map(|i| copiar_item(tx, i)),
                 };
                 // O item que o projeto já copiou é reaproveitado, não duplicado.
                 let corredica =

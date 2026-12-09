@@ -192,6 +192,8 @@ fn roupeiro_gerado_pelo_motor_compra_um_trilho_e_uma_roldana_por_folha() {
                     RegraFuracao::trilho(),
                 )),
                 roldanas: Some(ferragem("Roldanas", "ROL", 1, RegraFuracao::sem_usinagem())),
+                ligacao: None,
+                ferragem_de_canto: None,
             };
             let receita = chapas::pontos_de_partida::roupeiro_de_correr(
                 &chapas::pontos_de_partida::MateriaisPartida {

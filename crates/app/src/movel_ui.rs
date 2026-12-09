@@ -1733,8 +1733,27 @@ pub(crate) mod testes {
                 item("PIS-80", RegraFuracao::pistao()),
                 item("TRILHO", RegraFuracao::trilho()),
                 item("ROLDANA", RegraFuracao::sem_usinagem()),
+                item("LIG-45", RegraFuracao::dobradica_de_ligacao()),
+                item("CARROSSEL", RegraFuracao::carrossel()),
+                item("CANTO-MAGICO", RegraFuracao::canto_magico()),
             ],
             ..CatalogoDaEmpresa::default()
+        }
+    }
+
+    /// O pedido do ponto com a dobradiça de ligação e a ferragem de canto do catálogo de teste (a
+    /// do tipo que o ponto leva). Nos pontos sem elas, é o de `pedido`.
+    pub(crate) fn pedido_do_ponto(partida: PontoDePartida) -> PedidoDeInsercao {
+        let ferragem_de_canto = match partida.ferragem_de_canto() {
+            Some(modelo::TipoFerragemDeCanto::CantoMagico) => Some("CANTO-MAGICO".to_owned()),
+            Some(_) => Some("CARROSSEL".to_owned()),
+            None => None,
+        };
+        PedidoDeInsercao {
+            partida,
+            ligacao: Some("LIG-45".into()),
+            ferragem_de_canto,
+            ..pedido()
         }
     }
 
@@ -1757,6 +1776,8 @@ pub(crate) mod testes {
             pistao: Some("PIS-80".into()),
             corredica: Some("COR-45".into()),
             trilho: Some("TRILHO".into()),
+            ligacao: None,
+            ferragem_de_canto: None,
             roldanas: Some("ROLDANA".into()),
             larguras: [None; 3],
         }
@@ -1941,8 +1962,7 @@ pub(crate) mod testes {
         let largura = Medida::de_decimos(11000);
         for partida in PontoDePartida::TODOS {
             let mut s = Sessao::nova();
-            let mut p = pedido();
-            p.partida = partida;
+            let mut p = pedido_do_ponto(partida);
             p.larguras[0] = Some(largura);
             let (m, resultado) = s.inserir_movel_com_medidas(&p, &c, [None, None]).unwrap();
             assert!(resultado.pendencias().is_empty(), "{partida:?}");

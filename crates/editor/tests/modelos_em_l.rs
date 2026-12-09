@@ -116,6 +116,8 @@ fn pedido_com(partida: PontoDePartida, larguras: [Option<Medida>; 3]) -> PedidoD
         pistao: Some("PIS-80".into()),
         corredica: Some("COR-45".into()),
         trilho: Some("TRILHO-2".into()),
+        ligacao: None,
+        ferragem_de_canto: None,
         roldanas: Some("ROLDANA".into()),
         larguras,
     }
@@ -472,7 +474,7 @@ fn cada_ponto_tem_uma_familia_e_nenhuma_passa_de_doze() {
                 .count()
         })
         .collect();
-    assert_eq!(contagem, vec![10, 5, 2, 1]);
+    assert_eq!(contagem, vec![7, 7, 5, 2, 1]);
 }
 
 #[test]
@@ -480,7 +482,13 @@ fn nomes_das_familias() {
     let nomes: Vec<&str> = FamiliaDePartida::TODAS.iter().map(|f| f.nome()).collect();
     assert_eq!(
         nomes,
-        ["Cozinha", "Dormitório", "Sala e escritório", "Banheiro"]
+        [
+            "Cozinha",
+            "Cozinha em L",
+            "Dormitório",
+            "Sala e escritório",
+            "Banheiro"
+        ]
     );
 }
 

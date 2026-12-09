@@ -173,7 +173,9 @@ impl EstadoDoCatalogo {
     pub fn ler_planilha(&mut self, nome_do_arquivo: &str, bytes: &[u8]) {
         self.pendente = None;
         self.erros.clear();
-        match planilha::ler(bytes, &self.atual) {
+        // O acervo instalado (lido uma vez por processo): a coluna "Aparência" confere os ids nele.
+        let acervo = crate::acervo_app::instalado();
+        match planilha::ler(bytes, &self.atual, acervo.as_ref().map(|a| a.manifesto())) {
             Ok(lida) => {
                 let previa = Previa::entre(&self.atual, &lida.catalogo);
                 self.mensagem = if previa.e_vazia() {

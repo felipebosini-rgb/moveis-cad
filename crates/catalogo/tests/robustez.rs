@@ -60,7 +60,7 @@ fn texto_compartilhado_repetido_em_milhoes_de_celulas_e_recusado() {
         outro => panic!("esperava Grande, veio {outro:?}"),
     }
     // Pela planilha do catálogo o usuário recebe a frase em português, sem estourar a memória.
-    let e = planilha::ler(&bytes, &CatalogoDaEmpresa::default()).unwrap_err();
+    let e = planilha::ler(&bytes, &CatalogoDaEmpresa::default(), None).unwrap_err();
     assert!(matches!(e, ErroPlanilha::Arquivo(_)), "{e:?}");
 }
 
@@ -160,7 +160,9 @@ fn planilha_de_chapas(chapas: &[(&str, &str)]) -> Vec<u8> {
 }
 
 fn aplicar(bytes: &[u8], atual: &CatalogoDaEmpresa) -> CatalogoDaEmpresa {
-    planilha::ler(bytes, atual).expect("planilha boa").catalogo
+    planilha::ler(bytes, atual, None)
+        .expect("planilha boa")
+        .catalogo
 }
 
 /// O código que sai da planilha e volta continua da última revisão: o par código e revisão

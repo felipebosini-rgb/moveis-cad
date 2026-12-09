@@ -461,15 +461,29 @@ fn validar_data(data: &str) -> Result<(), String> {
             "data \"{data}\" precisa estar no formato AAAA-MM-DD"
         ));
     }
-    let (Ok(mes), Ok(dia)) = (data[5..7].parse::<u32>(), data[8..10].parse::<u32>()) else {
+    let (Ok(ano), Ok(mes), Ok(dia)) = (
+        data[0..4].parse::<u32>(),
+        data[5..7].parse::<u32>(),
+        data[8..10].parse::<u32>(),
+    ) else {
         return Err(format!("data \"{data}\" inválida"));
     };
-    if (1..=12).contains(&mes) && (1..=31).contains(&dia) {
+    if (1..=12).contains(&mes) && (1..=dias_no_mes(ano, mes)).contains(&dia) {
         Ok(())
     } else {
         Err(format!(
-            "data \"{data}\" inválida (mês de 1 a 12, dia de 1 a 31)"
+            "data \"{data}\" inválida (o mês vai de 1 a 12, e o dia tem de existir nele)"
         ))
+    }
+}
+
+/// Quantos dias tem o mês (fevereiro com 29 nos anos bissextos do calendário gregoriano).
+fn dias_no_mes(ano: u32, mes: u32) -> u32 {
+    match mes {
+        2 if ano % 4 == 0 && (ano % 100 != 0 || ano % 400 == 0) => 29,
+        2 => 28,
+        4 | 6 | 9 | 11 => 30,
+        _ => 31,
     }
 }
 
@@ -681,17 +695,18 @@ fn validar_coerencia(item: &Item) -> Result<(), String> {
                 "material precisa de exatamente 1 arquivo de cor (tem {cor})"
             ));
         }
+        // Só a cor é obrigatória. Relevo, rugosidade e miniatura podem faltar, mas no máximo 1 de cada.
         if relevo > 1 {
             return Err(format!("material tem no máximo 1 relevo (tem {relevo})"));
         }
-        if rugosidade != 1 {
+        if rugosidade > 1 {
             return Err(format!(
-                "material precisa de exatamente 1 rugosidade (tem {rugosidade})"
+                "material tem no máximo 1 rugosidade (tem {rugosidade})"
             ));
         }
-        if miniatura != 1 {
+        if miniatura > 1 {
             return Err(format!(
-                "material precisa de exatamente 1 miniatura (tem {miniatura})"
+                "material tem no máximo 1 miniatura (tem {miniatura})"
             ));
         }
         if item.tamanho_mm.is_none() {

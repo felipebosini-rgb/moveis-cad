@@ -24,8 +24,8 @@ pub mod curadoria;
 
 pub use erro::{ErroAcervo, Problema};
 pub use manifesto::{
-    ARQUIVO_MAXIMO_BYTES, ArquivoDoItem, Categoria, FORMATO, Item, LICENCAS_PERMITIDAS,
-    MANIFESTO_MAXIMO_BYTES, Manifesto, Papel, TETO_TOTAL_BYTES, Valores, ler_manifesto, sha256_hex,
-    validar_manifesto,
+    ARQUIVO_MAXIMO_BYTES, ARQUIVOS_MAXIMOS, ArquivoDoItem, Categoria, FORMATO, ITENS_MAXIMOS, Item,
+    LICENCAS_PERMITIDAS, MANIFESTO_MAXIMO_BYTES, Manifesto, Papel, TETO_TOTAL_BYTES, Valores,
+    ler_manifesto, sha256_hex, validar_manifesto,
 };
 pub use pasta::{Acervo, Conferencia, procurar_pasta};

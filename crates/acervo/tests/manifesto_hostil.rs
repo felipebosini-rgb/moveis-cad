@@ -519,3 +519,73 @@ fn revisao_zero_e_recusada() {
     item(&mut doc)["revisao"] = json!(0);
     recusado_com(&doc, "revisão");
 }
+
+#[test]
+fn material_so_com_cor_e_aceito() {
+    // Só a cor é obrigatória: rugosidade, relevo e miniatura são opcionais (no máximo 1 de cada).
+    let mut doc = base_material();
+    item(&mut doc)["arquivos"]
+        .as_array_mut()
+        .expect("lista")
+        .retain(|a| a["papel"] == "cor");
+    let bytes = serde_json::to_vec(&doc).expect("serializa");
+    ler_manifesto(&bytes).expect("material só com cor é válido");
+}
+
+#[test]
+fn material_com_mais_de_um_arquivo_de_cada_papel_opcional_e_recusado() {
+    for (papel, trecho) in [("rugosidade", "rugosidade"), ("miniatura", "miniatura")] {
+        let mut doc = base_material();
+        let extra = arq(
+            &format!("materiais/ambientcg-wood049/{papel}-2.jpg"),
+            papel,
+            100,
+        );
+        item(&mut doc)["arquivos"]
+            .as_array_mut()
+            .expect("lista")
+            .push(extra);
+        recusado_com(&doc, trecho);
+    }
+}
+
+#[test]
+fn data_com_dia_que_o_mes_nao_tem_e_recusada() {
+    for data in [
+        "2026-02-31",
+        "2026-04-31",
+        "2026-06-31",
+        "2026-09-31",
+        "2026-11-31",
+        "2026-02-29",
+        "1900-02-29",
+    ] {
+        let mut doc = base_ceu();
+        item(&mut doc)["obtido_em"] = json!(data);
+        recusado_com(&doc, "data");
+    }
+}
+
+#[test]
+fn data_com_dia_valido_para_o_mes_e_aceita() {
+    // Fevereiro com bissexto: 2024 e 2000 são bissextos; 1900 não é.
+    for data in [
+        "2024-02-29",
+        "2000-02-29",
+        "2026-02-28",
+        "2026-12-31",
+        "2026-04-30",
+    ] {
+        let mut doc = base_ceu();
+        item(&mut doc)["obtido_em"] = json!(data);
+        let bytes = serde_json::to_vec(&doc).expect("serializa");
+        ler_manifesto(&bytes).unwrap_or_else(|erro| panic!("devia aceitar {data}: {erro}"));
+    }
+}
+
+#[test]
+fn limites_de_itens_e_de_arquivos_sao_reexportados() {
+    // Os dois limites ficam na raiz do crate, como os demais.
+    assert_eq!(acervo::ITENS_MAXIMOS, 2000);
+    assert_eq!(acervo::ARQUIVOS_MAXIMOS, 2000);
+}

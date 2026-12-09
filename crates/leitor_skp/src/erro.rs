@@ -80,7 +80,8 @@ pub enum Erro {
         /// Texto técnico do panic, só para log.
         detalhe: String,
     },
-    /// Não foi possível montar o arquivo GLB que leva o modelo ao importador.
+    /// Não foi possível montar a cena do importador a partir do modelo (a conversão direta recusou a
+    /// cena, ou o GLB não pôde ser montado no caminho antigo).
     Conversao {
         /// Texto técnico, só para log.
         detalhe: String,

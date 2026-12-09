@@ -55,9 +55,11 @@ pub struct Relatorio {
     pub tempo_disco: Option<Duration>,
     /// Tempo da leitura da OpenSKP (monta a cena com instâncias).
     pub tempo_leitura: Duration,
-    /// Tempo de montar o GLB e a cena do importador. `None` fora de `ler_como_cena`.
+    /// Tempo da conversão para a cena do importador (a direta, e a montagem das medidas). `None` fora de
+    /// `ler_como_cena`. Não inclui GLB: o caminho pelo GLB só existe para comparação.
     pub tempo_conversao: Option<Duration>,
-    /// Triângulos na cena do importador (as malhas, sem contar instâncias).
+    /// Triângulos de **frente** na cena do importador (as malhas, sem contar instâncias). O verso não entra:
+    /// ele fica em `extras.skp.verso`, então a conta é só a frente.
     pub triangulos_importador: u64,
     /// Triângulos da cena do importador que chegaram com UV (`uvs` preenchido).
     pub triangulos_importador_com_uv: u64,

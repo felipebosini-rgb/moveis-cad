@@ -1,7 +1,8 @@
-//! Leitor de arquivos .skp somente leitura (etapa 0): abre o arquivo com a biblioteca OpenSKP,
-//! embrulhada com limites, tempo máximo, cancelamento e proteção contra panic, e mede o que ela
-//! entrega. A etapa 0 **não** converte para o modelo do programa: `ler_como_cena` só leva o modelo
-//! ao importador de modelos 3D, pelo GLB (a conversão direta é a etapa 1).
+//! Leitor de arquivos .skp somente leitura: abre o arquivo com a biblioteca OpenSKP, embrulhada com
+//! limites, tempo máximo, cancelamento e proteção contra panic, e leva o modelo à
+//! [`importador::Cena`] (etapa 1). `ler_como_cena` faz a conversão **direta** (ver o módulo
+//! `conversao`): sem GLB, preserva nomes, etiquetas, atributos, ocultos e a separação de frente e
+//! verso. `ler_como_cena_pelo_glb` é o caminho antigo, só para comparação e diagnóstico.
 //!
 //! Como a leitura é protegida:
 //!
@@ -19,24 +20,25 @@
 //!    [`Erro::TempoEsgotado`]; se [`Opcoes::cancelamento`] for ligado, devolve [`Erro::Cancelado`].
 //!    Nos dois casos a thread recebe o sinal e para no próximo ponto de consulta (ver "Cancelamento").
 //! 5. Quando a OpenSKP termina, confere os limites de saída (triângulos, instâncias, definições,
-//!    texturas) e monta o [`Relatorio`]. Para `ler_como_cena`, o GLB e o importador rodam na mesma
-//!    thread, com pontos de conferência de cancelamento entre as duas etapas.
+//!    texturas) e monta o [`Relatorio`]. Para `ler_como_cena`, a conversão direta e o importador
+//!    rodam na mesma thread, com pontos de consulta de cancelamento antes e depois da conversão.
 //!
 //! # Cancelamento e pontos de consulta
 //!
-//! A OpenSKP não tem sinalizador de cancelamento. A thread confere o cancelamento em dois lugares:
+//! A OpenSKP não tem sinalizador de cancelamento. A thread confere o cancelamento em três lugares:
 //!
 //! - **No progresso da OpenSKP.** A OpenSKP relata progresso a cada 500 registros na varredura do
 //!   VFF (`TlvWalk`), uma vez ao fim da leitura do formato clássico (`LegacyDefs`) e a cada 500
 //!   instâncias na montagem da cena (`BuildScene`). O callback consulta o `AtomicBool` e, cancelado,
 //!   **sai por `resume_unwind`** (não passa pelo panic hook, não imprime nada). A OpenSKP não usa
 //!   `catch_unwind`, então o sinal chega até o `catch_unwind` deste pacote.
-//! - **Entre as etapas da conversão.** Antes de montar o GLB e antes de chamar o importador.
+//! - **Na conversão direta.** A cada mil nós e malhas (`conversao`), e antes e depois da conversão.
+//! - **Entre as etapas**, antes de montar a cena do importador.
 //!
 //! **Limite:** entre dois pontos de consulta a thread não olha nada. Isso inclui a descompressão de
-//! um bloco grande, a conversão para GLB e **todo o trabalho do importador**: nesses trechos, quem
-//! chamou larga a espera, mas a thread só para no ponto seguinte. A vaga da leitura continua
-//! ocupada até lá (ver "Memória e leituras soltas").
+//! um bloco grande e **todo o trabalho de montar a cena do importador** (medição de chapas): nesses
+//! trechos, quem chamou larga a espera, mas a thread só para no ponto seguinte. A vaga da leitura
+//! continua ocupada até lá (ver "Memória e leituras soltas").
 //!
 //! # Limite de instâncias durante a montagem
 //!
@@ -67,6 +69,8 @@ compile_error!(
 pub mod erro;
 pub mod opcoes;
 pub mod relatorio;
+
+mod conversao;
 
 use std::io::Read;
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
@@ -139,13 +143,14 @@ pub fn ler_bytes(bytes: impl Into<Vec<u8>>, opcoes: &Opcoes) -> Result<Leitura, 
     ler_com(bytes.into(), opcoes, Modo::Leitura, Injecao::default()).map(|saida| saida.leitura)
 }
 
-/// Lê um .skp da memória e leva o modelo ao importador (GLB com texturas, depois
-/// `importador::ler_bytes`). Tudo dentro dos mesmos limites de [`ler_bytes`].
+/// Lê um .skp da memória e leva o modelo à [`importador::Cena`] pela conversão direta (sem GLB), com
+/// os mesmos limites de [`ler_bytes`] e a conversão dentro da mesma thread.
 pub fn ler_como_cena(bytes: impl Into<Vec<u8>>, opcoes: &Opcoes) -> Result<LeituraCena, Erro> {
     ler_com(bytes.into(), opcoes, Modo::Cena, Injecao::default()).map(Saida::em_cena)
 }
 
-/// Lê um .skp do disco e leva o modelo ao importador (ver [`ler_como_cena`]).
+/// Lê um .skp do disco e leva o modelo à [`importador::Cena`] pela conversão direta (ver
+/// [`ler_como_cena`]).
 pub fn ler_arquivo_como_cena(
     caminho: impl AsRef<Path>,
     opcoes: &Opcoes,
@@ -154,6 +159,16 @@ pub fn ler_arquivo_como_cena(
     let mut saida = ler_com(bytes, opcoes, Modo::Cena, Injecao::default())?;
     saida.leitura.relatorio.tempo_disco = Some(tempo_disco);
     Ok(Saida::em_cena(saida))
+}
+
+/// Caminho antigo da etapa 0: monta um GLB com texturas e o lê de volta pelo importador. Perde nomes,
+/// etiquetas, atributos, ocultos e a separação de frente e verso (ver o módulo `conversao`). Só para
+/// comparação e diagnóstico: o programa usa [`ler_como_cena`].
+pub fn ler_como_cena_pelo_glb(
+    bytes: impl Into<Vec<u8>>,
+    opcoes: &Opcoes,
+) -> Result<LeituraCena, Erro> {
+    ler_com(bytes.into(), opcoes, Modo::CenaPeloGlb, Injecao::default()).map(Saida::em_cena)
 }
 
 /// Leituras da OpenSKP ativas agora no processo: as que o chamador ainda espera e as que ele
@@ -173,11 +188,13 @@ struct Cancelado;
 /// contagem mínima vista quando a montagem parou.
 struct InstanciasDemais(u64);
 
-/// Modo da leitura: só a OpenSKP, ou a OpenSKP mais a conversão para o importador.
+/// Modo da leitura: só a OpenSKP, a OpenSKP mais a conversão direta para o importador, ou a OpenSKP
+/// mais o GLB (caminho antigo, para comparação).
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Modo {
     Leitura,
     Cena,
+    CenaPeloGlb,
 }
 
 /// O que a leitura entrega: a leitura da OpenSKP e, no modo `Cena`, a cena do importador.
@@ -312,6 +329,7 @@ fn ler_com(bytes: Vec<u8>, opcoes: &Opcoes, modo: Modo, injecao: Injecao) -> Res
         });
     }
     let (versao, classico) = descrever_versao(&bytes);
+    let numero_versao = numero_da_versao(&bytes);
     let tamanho_arquivo = bytes.len() as u64;
 
     // A vaga é reservada aqui e entregue à thread, que a devolve ao terminar.
@@ -338,6 +356,7 @@ fn ler_com(bytes: Vec<u8>, opcoes: &Opcoes, modo: Modo, injecao: Injecao) -> Res
                         avisos: avisos_thread,
                         limites,
                         versao,
+                        numero_versao,
                         classico,
                         tamanho_arquivo,
                         injecao,
@@ -445,12 +464,14 @@ struct Contexto {
     avisos: AvisosCompartilhados,
     limites: LimitesSaida,
     versao: String,
+    /// Só o número da versão (`21.0.1`), para o gerador da cena; `None` sem número no cabeçalho.
+    numero_versao: Option<String>,
     classico: bool,
     tamanho_arquivo: u64,
     injecao: Injecao,
 }
 
-/// O trabalho da thread: interpreta, confere os limites e, no modo `Cena`, leva ao importador.
+/// O trabalho da thread: interpreta, confere os limites e, nos modos de cena, leva ao importador.
 fn trabalhar(bytes: &[u8], contexto: Contexto) -> Result<Saida, Erro> {
     let Contexto {
         modo,
@@ -458,6 +479,7 @@ fn trabalhar(bytes: &[u8], contexto: Contexto) -> Result<Saida, Erro> {
         avisos,
         limites,
         versao,
+        numero_versao,
         classico,
         tamanho_arquivo,
         injecao,
@@ -505,7 +527,27 @@ fn trabalhar(bytes: &[u8], contexto: Contexto) -> Result<Saida, Erro> {
         });
     }
 
-    // Ponto de consulta antes do GLB: se a leitura já foi abandonada, a conversão nem começa.
+    if modo == Modo::Cena {
+        // Ponto de consulta antes da conversão: se a leitura já foi abandonada, ela nem começa.
+        conferir_cancelamento(&cancelar)?;
+        let inicio_conversao = Instant::now();
+        let bruta = conversao::cena_bruta(&cena, numero_versao.as_deref(), &cancelar)?;
+        avisar(&depois_da_etapa, Etapa::Conversao);
+        // Ponto de consulta antes de montar: a medição de chapas (`montar`) não tem consulta dentro.
+        conferir_cancelamento(&cancelar)?;
+        let importada = importador::cena::montar(bruta, &importador::Opcoes::default())
+            .map_err(conversao::erro_da_montagem)?;
+        avisar(&depois_da_etapa, Etapa::Importador);
+        relatorio.tempo_conversao = Some(inicio_conversao.elapsed());
+        relatorio.contar_importador(&importada);
+        return Ok(Saida {
+            leitura: Leitura { cena, relatorio },
+            importada: Some(importada),
+        });
+    }
+
+    // Caminho pelo GLB (só `ler_como_cena_pelo_glb`). Ponto de consulta antes do GLB: se a leitura
+    // já foi abandonada, a conversão nem começa.
     conferir_cancelamento(&cancelar)?;
     let inicio_conversao = Instant::now();
     let glb = to_instanced_glb(
@@ -636,6 +678,46 @@ fn erro_da_openskp(erro: SkpParseError) -> Erro {
     }
 }
 
+/// Só o número da versão do cabeçalho (`21.0.1`), ou `None` quando o cabeçalho não traz um.
+/// O número da versão do cabeçalho (ex.: `21.0.1`), se é um texto curto de dígitos e pontos. O cabeçalho
+/// é lido com dados ruins: o que não tem essa forma (ou passa de 64 caracteres) vira `None`.
+fn numero_da_versao(bytes: &[u8]) -> Option<String> {
+    versao_valida(&vff::extract_version(bytes))
+}
+
+/// `texto` sem as chaves, se tem só dígitos e pontos, é não vazio e tem até 64 caracteres.
+fn versao_valida(texto: &str) -> Option<String> {
+    let numero = texto.trim_matches(|c| c == '{' || c == '}');
+    let valido = !numero.is_empty()
+        && numero.len() <= 64
+        && numero.bytes().all(|b| b.is_ascii_digit() || b == b'.');
+    valido.then(|| numero.to_string())
+}
+
+#[cfg(test)]
+mod testes_versao {
+    use super::versao_valida;
+
+    #[test]
+    fn so_aceita_numero_de_versao_curto() {
+        assert_eq!(versao_valida("21.0.1").as_deref(), Some("21.0.1"));
+        assert_eq!(versao_valida("{21.0.1}").as_deref(), Some("21.0.1"));
+        assert_eq!(versao_valida("unknown"), None);
+        assert_eq!(versao_valida(""), None);
+        assert_eq!(versao_valida("21.0\u{7}\u{1b}[2J"), None, "controle e lixo");
+        assert_eq!(versao_valida("21.0 beta"), None);
+        assert_eq!(
+            versao_valida(&"1.".repeat(33)),
+            None,
+            "passa de 64 caracteres"
+        );
+        assert!(
+            versao_valida(&"1.".repeat(32)).is_some(),
+            "64 caracteres cabem"
+        );
+    }
+}
+
 /// Descreve a versão do arquivo a partir do cabeçalho: `(texto, é clássico)`.
 fn descrever_versao(bytes: &[u8]) -> (String, bool) {
     let classico = vff::is_legacy(bytes);
@@ -706,19 +788,52 @@ pub mod interno_para_testes {
     /// Etapas da conversão para o importador, para os ganchos de teste.
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub enum Etapa {
-        /// O GLB acabou de ser montado.
+        /// A conversão direta acabou: a `CenaBruta` está pronta, antes de `montar` (conversão direta).
+        Conversao,
+        /// O GLB acabou de ser montado (caminho pelo GLB).
         Glb,
-        /// O importador acabou de ler o GLB.
+        /// O importador acabou de ler a cena (`montar` no caminho direto; `ler_bytes` no caminho pelo GLB).
         Importador,
     }
 
-    /// Ganchos de [`ler_como_cena_com_ganchos`].
+    /// Ganchos de [`ler_como_cena_com_ganchos`] e [`ler_como_cena_pelo_glb_com_ganchos`].
     #[derive(Default)]
     pub struct Ganchos {
         /// Troca a OpenSKP por este leitor.
         pub leitor: Option<Leitor>,
         /// Chamado logo depois de cada etapa, **antes** da conferência de cancelamento seguinte.
         pub depois_da_etapa: Option<Arc<dyn Fn(Etapa) + Send + Sync>>,
+    }
+
+    /// Lê como [`ler_como_cena`] (conversão direta), com os ganchos de teste.
+    pub fn ler_como_cena_com_ganchos(
+        bytes: impl Into<Vec<u8>>,
+        opcoes: &Opcoes,
+        ganchos: Ganchos,
+    ) -> Result<LeituraCena, Erro> {
+        ler_com_ganchos(bytes, opcoes, Modo::Cena, ganchos)
+    }
+
+    /// Lê como [`ler_como_cena_pelo_glb`], com os ganchos de teste.
+    pub fn ler_como_cena_pelo_glb_com_ganchos(
+        bytes: impl Into<Vec<u8>>,
+        opcoes: &Opcoes,
+        ganchos: Ganchos,
+    ) -> Result<LeituraCena, Erro> {
+        ler_com_ganchos(bytes, opcoes, Modo::CenaPeloGlb, ganchos)
+    }
+
+    fn ler_com_ganchos(
+        bytes: impl Into<Vec<u8>>,
+        opcoes: &Opcoes,
+        modo: Modo,
+        ganchos: Ganchos,
+    ) -> Result<LeituraCena, Erro> {
+        let injecao = Injecao {
+            leitor: ganchos.leitor.map(|l| l.0),
+            depois_da_etapa: ganchos.depois_da_etapa,
+        };
+        ler_com(bytes.into(), opcoes, modo, injecao).map(Saida::em_cena)
     }
 
     /// Lê como [`ler_bytes`], mas com o leitor injetado no lugar da OpenSKP.
@@ -732,19 +847,6 @@ pub mod interno_para_testes {
             depois_da_etapa: None,
         };
         ler_com(bytes.into(), opcoes, Modo::Leitura, injecao).map(|s| s.leitura)
-    }
-
-    /// Lê como [`ler_como_cena`], com os ganchos de teste.
-    pub fn ler_como_cena_com_ganchos(
-        bytes: impl Into<Vec<u8>>,
-        opcoes: &Opcoes,
-        ganchos: Ganchos,
-    ) -> Result<LeituraCena, Erro> {
-        let injecao = Injecao {
-            leitor: ganchos.leitor.map(|l| l.0),
-            depois_da_etapa: ganchos.depois_da_etapa,
-        };
-        ler_com(bytes.into(), opcoes, Modo::Cena, injecao).map(Saida::em_cena)
     }
 
     /// Leitor que dá panic com este texto.

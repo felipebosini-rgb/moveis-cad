@@ -25,14 +25,14 @@ pub fn categoria(erro: &Erro) -> &'static str {
         Erro::LimiteExcedido { .. } => "limite de saída",
         Erro::LimiteDuranteLeitura { .. } => "limite na leitura",
         Erro::FalhaInterna { .. } => "falha interna (panic)",
-        Erro::Conversao { .. } => "conversão GLB",
+        Erro::Conversao { .. } => "conversão",
         Erro::Importador(_) => "importador",
     }
 }
 
 /// Espera as threads de leituras anteriores terminarem (ou o prazo de [`ESPERA_ENTRE_ARQUIVOS`]).
 /// Assim uma leitura abandonada não soma memória com a seguinte.
-fn esperar_leituras_terminarem() {
+pub fn esperar_leituras_terminarem() {
     let prazo = Instant::now() + ESPERA_ENTRE_ARQUIVOS;
     while leituras_em_andamento() > 0 && Instant::now() < prazo {
         std::thread::sleep(Duration::from_millis(10));
@@ -64,6 +64,71 @@ pub struct Linha {
     pub triangulos_importador_com_uv: u64,
     pub chapas: usize,
     pub chapas_com_veio: usize,
+    /// O que a conversão direta põe nos extras e na cena (só quando a leitura deu `Ok`).
+    pub skp: ContagemSkp,
+}
+
+/// Contagens da cena do importador que a conversão direta preenche (nós, ocultos, etiquetas,
+/// atributos, veio não confiável, verso nos extras e chapas).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ContagemSkp {
+    pub nos: usize,
+    pub nos_com_malha: usize,
+    pub malhas: usize,
+    pub ocultos: usize,
+    pub etiquetas_ocultas: usize,
+    pub com_atributos: usize,
+    pub malhas_veio_nao_confiavel: usize,
+    pub triangulos_verso: u64,
+    pub chapas: usize,
+    pub chapas_com_veio: usize,
+}
+
+/// Conta, na cena do importador, o que a conversão direta guarda em `extras.skp`.
+pub fn contagens_skp(cena: &importador::Cena) -> ContagemSkp {
+    let mut c = ContagemSkp {
+        nos: cena.nos.len(),
+        malhas: cena.malhas.len(),
+        ..ContagemSkp::default()
+    };
+    for no in &cena.nos {
+        if no.malha.is_some() {
+            c.nos_com_malha += 1;
+        }
+        if let Some(extras) = no.extras.as_ref().map(|e| &e["skp"]) {
+            c.ocultos += usize::from(extras["oculto"] == true);
+            c.etiquetas_ocultas += usize::from(extras["etiqueta_oculta"] == true);
+            if extras["atributos_dinamicos"]
+                .as_object()
+                .is_some_and(|m| !m.is_empty())
+            {
+                c.com_atributos += 1;
+            }
+        }
+        let candidatas = no.candidata.iter().chain(
+            no.corpos
+                .iter()
+                .filter_map(|corpo| corpo.candidata.as_ref()),
+        );
+        for candidata in candidatas {
+            c.chapas += 1;
+            c.chapas_com_veio += usize::from(candidata.veio.is_some());
+        }
+    }
+    for malha in &cena.malhas {
+        if let Some(extras) = malha.extras.as_ref().map(|e| &e["skp"]) {
+            if extras["veio_nao_confiavel"] == true {
+                c.malhas_veio_nao_confiavel += 1;
+            }
+            if let Some(verso) = extras["verso"].as_array() {
+                c.triangulos_verso += verso
+                    .iter()
+                    .filter_map(|v| v["triangulos"].as_u64())
+                    .sum::<u64>();
+            }
+        }
+    }
+    c
 }
 
 impl Linha {
@@ -88,11 +153,12 @@ impl Linha {
             triangulos_importador_com_uv: 0,
             chapas: 0,
             chapas_com_veio: 0,
+            skp: ContagemSkp::default(),
         }
     }
 }
 
-/// Mede um arquivo: `ler_arquivo_como_cena`. Se só a **conversão** falhou (GLB ou importador), lê de
+/// Mede um arquivo: `ler_arquivo_como_cena`. Se só a **conversão** falhou (direta ou montagem), lê de
 /// novo com `ler_arquivo` para mostrar os números da OpenSKP mesmo assim. Nos outros erros não relê:
 /// uma segunda leitura de um arquivo que estourou o tempo ou a memória só gastaria mais.
 pub fn medir(caminho: &Path, nome: String, opcoes: &Opcoes) -> Linha {
@@ -104,6 +170,7 @@ pub fn medir(caminho: &Path, nome: String, opcoes: &Opcoes) -> Linha {
             preencher(&mut linha, &saida.leitura.relatorio);
             linha.chapas = saida.leitura.relatorio.chapas_candidatas;
             linha.chapas_com_veio = saida.leitura.relatorio.chapas_com_veio;
+            linha.skp = contagens_skp(&saida.cena);
             linha
         }
         Err(erro) => {
@@ -188,6 +255,32 @@ pub fn markdown(titulo: &str, linhas: &[Linha]) -> String {
         "\nTotal: {ok} de {} lidos como cena; {texturizados} com primitiva texturizada; {com_uv} com triângulos com UV no importador; {chapas} chapas candidatas, {com_veio} com veio.\n",
         linhas.len()
     ));
+    s.push_str(&markdown_skp(linhas));
+    s
+}
+
+/// Tabela da conversão direta: o que a cena guarda em `extras.skp` (só contagens).
+pub fn markdown_skp(linhas: &[Linha]) -> String {
+    let mut s = String::from(
+        "\n## Conversão direta: extras e cena\n\n| arquivo | nós | nós com malha | malhas | ocultos | etiquetas ocultas | com atributos | malhas sem veio | triângulos de verso | chapas | com veio |\n|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|\n",
+    );
+    for l in linhas.iter().filter(|l| l.resultado == "Ok") {
+        let k = &l.skp;
+        s.push_str(&format!(
+            "| {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} |\n",
+            l.nome,
+            k.nos,
+            k.nos_com_malha,
+            k.malhas,
+            k.ocultos,
+            k.etiquetas_ocultas,
+            k.com_atributos,
+            k.malhas_veio_nao_confiavel,
+            k.triangulos_verso,
+            k.chapas,
+            k.chapas_com_veio,
+        ));
+    }
     s
 }
 

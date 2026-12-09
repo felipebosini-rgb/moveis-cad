@@ -1,6 +1,6 @@
 # leitor_skp
 
-Leitor de arquivos .skp (modelos 3D de programa de modelagem) **somente leitura**, **etapa 0**: abre o arquivo com a biblioteca OpenSKP, com limites, tempo máximo, cancelamento e proteção contra panic, mede o que ela entrega e leva o modelo ao importador de modelos 3D pelo GLB. A conversão direta para o modelo do programa é a etapa 1.
+Leitor de arquivos .skp (modelos 3D de programa de modelagem) **somente leitura**: abre o arquivo com a biblioteca OpenSKP, com limites, tempo máximo, cancelamento e proteção contra panic, e leva o modelo à `importador::Cena` **pela conversão direta** (etapa 1, sem GLB). A tela de importação é a etapa 2.
 
 ## Biblioteca e licença
 
@@ -10,7 +10,8 @@ Leitor de arquivos .skp (modelos 3D de programa de modelagem) **somente leitura*
 ## O que o pacote entrega
 
 - `ler_bytes` / `ler_arquivo`: lê o .skp e devolve a `Leitura` (a cena da OpenSKP, com instâncias preservadas, e o `Relatorio`).
-- `ler_como_cena` / `ler_arquivo_como_cena`: a mesma leitura, mais a conversão para o GLB e a cena do `importador`, tudo dentro dos mesmos limites.
+- `ler_como_cena` / `ler_arquivo_como_cena`: a mesma leitura, mais a conversão direta para a `importador::Cena` (módulo `conversao`), tudo dentro dos mesmos limites. A cena guarda nomes, etiquetas, atributos dinâmicos, dicionários, ocultos, frente e verso (ver abaixo).
+- `ler_como_cena_pelo_glb`: o caminho antigo, pelo GLB. Perde o que o GLB não carrega. Só para comparação e diagnóstico.
 - `Opcoes`: limites e escolhas (tamanho do arquivo, tempo, cancelamento, limites de saída, bytes descomprimidos). O `Default` traz os valores do produto.
 - `leituras_em_andamento()`: leituras ativas no processo, incluindo as que foram abandonadas e ainda não terminaram.
 - `Erro` com mensagens em português, para a tela. O detalhe técnico fica em `detalhe_tecnico()`, para o log.
@@ -23,7 +24,17 @@ Leitor de arquivos .skp (modelos 3D de programa de modelagem) **somente leitura*
 4. **Tempo e cancelamento:** quem chama espera em fatias de 25 ms. Passado `tempo_maximo` (ou com o `cancelamento` ligado), devolve `TempoEsgotado` ou `Cancelado`, e a thread para no próximo ponto de consulta. `Duration::MAX` quer dizer sem prazo.
 5. **Limite de instâncias durante a montagem:** a OpenSKP relata progresso a cada 500 instâncias, e o pacote interrompe a leitura ao passar de `instancias_maximas` (`LimiteDuranteLeitura`).
 6. **Limites de saída** depois da leitura: triângulos, instâncias, definições, texturas e bytes de textura (`LimiteExcedido`).
-7. **Conversão:** o GLB e o importador rodam na mesma thread, com pontos de consulta de cancelamento antes de cada um. Dentro do GLB e do importador não há ponto de consulta.
+7. **Conversão:** a conversão direta e a montagem da cena (medição de chapas) rodam na mesma thread. Há pontos de consulta a cada mil nós e malhas, e antes e depois da conversão. Dentro da montagem (`montar`) não há ponto de consulta.
+
+## O que a cena guarda (`extras.skp`)
+
+- **Nó:** `definicao`, `nome_gerado`, `etiqueta` (layer), `etiqueta_oculta`, `oculto`, `visivel`, `guid`, `posicao_mm`, `atributos_dinamicos` (o dicionário `dynamic_attributes`) e `dicionarios` (os demais). Ocultos e etiquetas ocultas **entram** na cena, marcados; quem decide mostrar é a tela. `oculto` e `etiqueta_oculta` são do próprio nó; `visivel` é o efetivo (falso se o nó ou um ancestral está oculto ou em etiqueta oculta). Faces ocultas no nível da face **não entram**, porque a OpenSKP não as entrega por padrão.
+- **Malha:** `id`, `variant_key`, `definition_id`, `material_herdado`, `veio_nao_confiavel` e `verso` (`{material, triangulos}` por primitiva). `Malha.triangulos` leva **só a frente**; o verso fica nos extras.
+- **Veio:** um triângulo tem `uvs` quando o material dele tem textura. Numa primitiva com pintura herdada do grupo ou componente, o triângulo sai sem UV só se o UV for a projeção padrão da OpenSKP (U e V alinhados aos eixos da projeção, comparados por triângulo). Um UV posto pelo usuário (face girada) fica. Quando algum triângulo herdado sai, a malha marca `veio_nao_confiavel`. Caso residual: face própria de mesmo nome com UV padrão perde o veio.
+- **Cor:** `cor_base` vai em linear, como o glTF (a OpenSKP guarda sRGB). Com textura, `cor_base` não multiplica a imagem: `textura_cor_base` diz qual imagem desenhar.
+- **Unidades:** metros, Y para cima, como o glTF. As páginas (câmeras) ficam em polegadas e Z para cima; `posicao_mm` está nos eixos do SketchUp (Z para cima).
+- **Cena:** `paginas`, `limites` e `entidades_raiz_nao_lidas` (com aviso para arquivo clássico lido em parte). `gerador` é `SketchUp (versão X)`; a versão só entra se é de dígitos e pontos (até 64 caracteres).
+- Dados ruins (índice fora do intervalo, coordenada ou UV não finita, índices que não formam triângulo) são descartados ou ficam sem UV, com aviso agregado. Matriz de nó não finita vira identidade, e malha ou material referenciado e ausente vira aviso.
 
 Os detalhes e os números estão em [docs/leitor-skp-achados.md](../../docs/leitor-skp-achados.md).
 
@@ -40,7 +51,7 @@ Os detalhes e os números estão em [docs/leitor-skp-achados.md](../../docs/leit
 | `LimiteExcedido` | passou de um limite de saída (contagem exata, ou bytes descomprimidos antes de ler) |
 | `LimiteDuranteLeitura` | a montagem passou de `instancias_maximas` e foi interrompida (contagem mínima) |
 | `FalhaInterna` | panic capturado |
-| `Conversao`, `Importador` | o GLB ou o importador não aceitou o modelo (o texto técnico fica no log) |
+| `Conversao`, `Importador` | a cena do importador não aceitou o modelo (o texto técnico fica no log) |
 
 ## Como rodar os testes
 
@@ -48,6 +59,13 @@ Os detalhes e os números estão em [docs/leitor-skp-achados.md](../../docs/leit
 cargo test -p leitor_skp
 cargo clippy -p leitor_skp --all-targets -- -D warnings
 cargo fmt -p leitor_skp -- --check
+```
+
+A comparação entre a conversão direta e o GLB nos fixtures (`tests/comparacao.rs`) afirma só que o direto converte tudo o que o GLB converte e que o UV do direto não passa do GLB. O resto é relatado:
+
+```
+OPENSKP_FIXTURES=/tmp/openskp-fixtures LEITOR_SKP_RELATORIO=<arquivo.md> \
+  cargo test --release -p leitor_skp --test comparacao -- --nocapture
 ```
 
 A bateria padrão não precisa de arquivo nenhum: usa .skp gerados pelo próprio escritor da OpenSKP (inclusive uma cadeia de componentes, para o prazo e o limite de instâncias, e uma bomba de descompressão montada em memória). A fuzz tem semente fixa (`LEITOR_SKP_CASOS` muda a quantidade). Os testes que olham o contador global de leituras ficam em `tests/cancelamento.rs` e `tests/ocupado.rs`, cada um com seu binário ou seu mutex.

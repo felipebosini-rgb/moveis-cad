@@ -215,9 +215,10 @@ fn contar_prateleiras(r: &Receita, trecho: usize) -> Option<u8> {
     })
 }
 
-/// O contorno da planta do móvel (camada do móvel), como vértices (x, y) em mm: um só laço.
+/// O contorno da planta do móvel (camada do móvel, ou a de cima quando o móvel é suspenso, como o
+/// aéreo), como vértices (x, y) em mm: um só laço.
 fn contorno_do_movel(s: &Sessao, m: Id<Movel>) -> Vec<(f64, f64)> {
-    use cad2d::vistas::{Escopo, ParametrosVista, camadas, gerar_planta};
+    use cad2d::vistas::{Escopo, ParametrosVista, gerar_planta};
     use modelo::Forma2D;
     let amb = s.projeto().obter(m).unwrap().ambiente;
     let v = gerar_planta(
@@ -229,7 +230,7 @@ fn contorno_do_movel(s: &Sessao, m: Id<Movel>) -> Vec<(f64, f64)> {
         .documento
         .modelo
         .iter()
-        .filter(|e| e.comuns.camada == camadas::MOVEL)
+        .filter(|e| is_camada_do_movel(&e.comuns.camada))
         .filter_map(|e| match &e.forma {
             Forma2D::Polilinha(pl) => Some(pl.vertices.iter().map(|p| (p.x, p.y)).collect()),
             _ => None,
@@ -450,5 +451,61 @@ fn diagonais_nao_tem_vao_largo_e_dividir_nao_mexe() {
         // receita fica igual.
         let _ = s.editar_movel(m, EdicaoDoMovel::DividirVaosLargos);
         assert_eq!(receita_de(&s, m), antes, "{}", partida.nome());
+    }
+}
+
+/// A camada da planta em que sai o móvel: a do chão ou a de cima (o móvel suspenso).
+fn is_camada_do_movel(camada: &str) -> bool {
+    use cad2d::vistas::camadas;
+    camada == camadas::MOVEL || camada == camadas::MOVEL_ACIMA
+}
+
+/// As marcas de frente da planta do móvel: as linhas da camada do móvel, como pares de pontos (x, y).
+fn marcas_da_frente(s: &Sessao, m: Id<Movel>) -> Vec<((f64, f64), (f64, f64))> {
+    use cad2d::vistas::{Escopo, ParametrosVista, gerar_planta};
+    use modelo::Forma2D;
+    let amb = s.projeto().obter(m).unwrap().ambiente;
+    let v = gerar_planta(
+        s.projeto(),
+        Escopo::Ambiente(amb),
+        &ParametrosVista::default(),
+    );
+    v.documento
+        .modelo
+        .iter()
+        .filter(|e| is_camada_do_movel(&e.comuns.camada))
+        .filter_map(|e| match &e.forma {
+            Forma2D::Linha(l) => Some(((l.inicio.x, l.inicio.y), (l.fim.x, l.fim.y))),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Sem a porta (a frente tirada com `RemoverFrente`), o canto diagonal continua: a base e o tampo
+/// de S vêm recortados. A planta do balcão e do aéreo segue o pentágono, com uma marca só da
+/// frente, paralela a Pp–Ps (direção (340, −340) no balcão; o aéreo tem a mesma reta).
+#[test]
+fn diagonal_sem_porta_continua_pentagono_com_uma_marca() {
+    for partida in [
+        PontoDePartida::BalcaoDiagonal,
+        PontoDePartida::AereoDiagonal,
+    ] {
+        let (mut s, m, _) = inserido_com(partida, [None; 3]);
+        let no = receita_de(&s, m).trechos[0].frentes[0].no;
+        s.editar_movel(m, EdicaoDoMovel::RemoverFrente { no })
+            .unwrap();
+        assert_eq!(portas_giradas(&s, m), 0, "{}: sem porta", partida.nome());
+        assert_eq!(receita_de(&s, m).cantos[0].tipo, TipoDeCanto::Diagonal);
+        let laco = contorno_do_movel(&s, m);
+        assert_eq!(laco.len(), 5, "{}: {laco:?}", partida.nome());
+        let marcas = marcas_da_frente(&s, m);
+        assert_eq!(marcas.len(), 1, "{}: {marcas:?}", partida.nome());
+        let ((x0, y0), (x1, y1)) = marcas[0];
+        let (dx, dy) = (x1 - x0, y1 - y0);
+        assert!(
+            (dx + dy).abs() < 1e-3,
+            "{}: a marca não é paralela a Pp–Ps: {marcas:?}",
+            partida.nome()
+        );
     }
 }

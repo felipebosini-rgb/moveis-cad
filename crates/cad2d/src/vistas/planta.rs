@@ -4,8 +4,8 @@
 use std::collections::HashSet;
 
 use modelo::{
-    Abertura, Ambiente, Fase, Id, IdQualquer, Lado, LadoPorta, Movel, Nivel, Papel, Passa, Projeto,
-    Receita, TipoAbertura, TipoDeCanto, Transformacao,
+    Abertura, Ambiente, Canto, Fase, Id, IdQualquer, Lado, LadoPorta, Movel, Nivel, Papel, Passa,
+    Projeto, Receita, TipoAbertura, TipoDeCanto, Transformacao, Usinagem,
 };
 
 use super::construtor::{Construtor, Padrao, camadas};
@@ -512,17 +512,38 @@ fn gira_fora_de_90(t: &Transformacao) -> bool {
     })
 }
 
-/// Se o móvel tem o canto diagonal que o motor gerou: a receita tem um canto `Diagonal` e alguma
-/// porta gira fora de 90°. Se o motor caiu no aberto (o diagonal recusado), não há porta girada, e
-/// a planta é a de sempre.
+/// Os índices do trecho que passa (P) e do que para (S) no canto `k` da receita.
+fn trechos_do_canto(canto: &Canto, k: usize) -> (usize, usize) {
+    match canto.passa {
+        Passa::Primeiro => (k, k + 1),
+        Passa::Segundo => (k + 1, k),
+    }
+}
+
+/// Se o móvel tem o canto diagonal que o motor gerou: a receita tem um canto `Diagonal` e uma
+/// destas marcas do motor. Alguma peça gira fora de 90° (a porta, o rodapé, a base de trapézio),
+/// ou a base ou o tampo do trecho que para vêm com `Recorte` (o triângulo de fora da diagonal).
+/// Só o motor do diagonal põe as duas coisas, então a segunda vale também sem porta (o balcão e
+/// o aéreo com a frente tirada). Se o motor caiu no aberto (o diagonal recusado), não há nada
+/// disso, e a planta é a de sempre.
 fn diagonal_gerado(projeto: &Projeto, id: Id<Movel>, receita: &Receita) -> bool {
-    receita
+    let Some(k) = receita
         .cantos
         .iter()
-        .any(|c| c.tipo == TipoDeCanto::Diagonal)
-        && projeto
-            .chapas_do_movel(id)
-            .any(|(_, ch)| ch.papel == Papel::Porta && gira_fora_de_90(&ch.posicao))
+        .position(|c| c.tipo == TipoDeCanto::Diagonal)
+    else {
+        return false;
+    };
+    let (_, para) = trechos_do_canto(&receita.cantos[k], k);
+    projeto.chapas_do_movel(id).any(|(_, ch)| {
+        gira_fora_de_90(&ch.posicao)
+            || (matches!(ch.papel, Papel::Base | Papel::Tampo)
+                && ch.chave().is_some_and(|c| usize::from(c.trecho) == para)
+                && ch
+                    .usinagens
+                    .iter()
+                    .any(|u| matches!(u, Usinagem::Recorte { .. })))
+    })
 }
 
 /// O recorte do canto diagonal na planta, no sistema do móvel: a reta Pp–Ps, um ponto do lado de
@@ -574,10 +595,7 @@ fn corte_do_canto_diagonal(receita: &Receita) -> Option<CortePlanta> {
         .iter()
         .position(|c| c.tipo == TipoDeCanto::Diagonal)?;
     let canto = &receita.cantos[k];
-    let (passa, para) = match canto.passa {
-        Passa::Primeiro => (k, k + 1),
-        Passa::Segundo => (k + 1, k),
-    };
+    let (passa, para) = trechos_do_canto(canto, k);
     let p = receita.trechos.get(passa)?;
     let s = receita.trechos.get(para)?;
     let (w_p, d_p) = (p.caixa.largura.mm(), p.caixa.profundidade.mm());

@@ -695,7 +695,7 @@ fn ajuste_de_suprimir_e_de_material_na_frente_do_esquerdo_valem_e_sobrevivem() {
 #[test]
 fn receitas_sem_arremate_nao_geram_nenhuma_peca_de_fechamento() {
     // Reto, aéreo, L cego, U aberto e um com tamponamento: sem arremate, nada de
-    // `Papel::Fechamento`, e a versão do motor é a 13 (o golden do teste seguinte prova que o
+    // `Papel::Fechamento`, e a versão do motor é a 14 (o golden do teste seguinte prova que o
     // resto é o de antes).
     for (nome, r) in receitas_sem_arremate() {
         let g = gerar_simples(&r, &[]);
@@ -704,7 +704,7 @@ fn receitas_sem_arremate_nao_geram_nenhuma_peca_de_fechamento() {
             "sem arremate não sai peça de fechamento ({nome})"
         );
     }
-    assert_eq!(chapas::VERSAO_MOTOR, 13);
+    assert_eq!(chapas::VERSAO_MOTOR, 14);
 }
 
 /// O U aberto de partida sem arremate: três aéreos, o do meio (B) passa pelos dois cantos.
@@ -761,7 +761,7 @@ fn receitas_sem_arremate() -> [(&'static str, Receita); 5] {
 /// `tests/dados/sem_arremate/`: a receita (`<nome>.receita.json`, regravada com
 /// `ATUALIZAR_DADOS=1` quando o construtor mudar de propósito) e a geração que o motor 12 deu a
 /// ela no commit 49f3281, antes do arremate (`<nome>.json`). Este teste **não** regrava a geração:
-/// ela é a referência do motor de antes, e o motor 13 tem que sair igual.
+/// ela é a referência do motor de antes, e o motor 14 tem que sair igual.
 #[test]
 fn receitas_sem_arremate_saem_bit_a_bit_como_no_motor_12() {
     let dados = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/dados/sem_arremate");

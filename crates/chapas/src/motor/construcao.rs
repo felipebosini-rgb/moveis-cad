@@ -358,10 +358,10 @@ pub(crate) fn construir(
     tamponamento::tamponamentos(&mut construcoes, receita);
     // O arremate (motor 13) logo depois: precisa das faces de fora e do avanço do tamponamento.
     arremate::arremates(&mut construcoes, receita);
-    canto::prateleiras_de_canto(&mut construcoes, receita);
-    canto::portas_de_canto(&mut construcoes, receita);
+    canto::prateleiras_de_canto(catalogo, &mut construcoes, receita);
+    canto::portas_de_canto(catalogo, &mut construcoes, receita);
     let mut giros = BTreeMap::new();
-    canto::portas_diagonais(&mut construcoes, receita, &mut giros);
+    canto::portas_diagonais(catalogo, &mut construcoes, receita, &mut giros);
 
     let mut base = Montagem {
         giros,

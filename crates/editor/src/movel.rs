@@ -916,6 +916,16 @@ fn trocar_lados_das_portas_do_meio(trecho: &mut Trecho) {
     }
 }
 
+/// O lado da porta do vão livre de P num canto diagonal com a virada dada, para a dobradiça ficar
+/// na lateral de P (M1). É o da inserção (virada `Direita`, porta `Esquerda`), espelhado para a
+/// outra virada.
+fn lado_da_porta_do_diagonal(virada: Lado) -> LadoPorta {
+    match virada {
+        Lado::Direita => LadoPorta::Esquerda,
+        Lado::Esquerda => LadoPorta::Direita,
+    }
+}
+
 /// Trocar a virada de um canto espelha o interior dos trechos desse canto (F2b-2, §1.1; F2c-1,
 /// seção 6): a ordem das partes da divisão vertical da raiz se inverte, para a parte cega ficar do
 /// lado em que o outro trecho chega. Nós, frentes e itens vão com as partes; nada se cria nem se
@@ -930,20 +940,32 @@ fn trocar_lados_das_portas_do_meio(trecho: &mut Trecho) {
 /// muda e o tipo atual ou o novo é `Diagonal`). E o trecho que passa, se o interior dele é um vão
 /// livre, troca o lado de toda `TipoFrente::Porta` dele: a dobradiça fica na lateral de P, que é
 /// a ponta que a virada mudou. `PortaDeCanto` não muda. Trocar duas vezes devolve o original.
+/// Quando o canto passa a ser diagonal (M1), a porta de P não troca: vai para o lado da virada
+/// nova (`lado_da_porta_do_diagonal`), o que a inserção daria. Assim o caminho aberto → diagonal
+/// não depende da virada que o canto teve antes.
 fn espelhar_os_trechos_do_canto(r: &mut Receita, novos: &[Canto]) {
     let mut passam: Vec<usize> = Vec::new();
     let mut param: Vec<usize> = Vec::new();
     let mut diagonais: Vec<usize> = Vec::new();
+    // Os cantos que passam a ser diagonais (M1): a porta de P recebe o lado da virada nova, como
+    // na inserção, e não troca o lado que tinha. Assim o caminho aberto → virar → diagonal dá a
+    // mesma receita que a inserção com aquela virada.
+    let mut viram_diagonal: Vec<(usize, Lado)> = Vec::new();
     let aberto_ou_diagonal =
         |t: TipoDeCanto| matches!(t, TipoDeCanto::Aberto | TipoDeCanto::Diagonal);
     for (i, (atual, novo)) in r.cantos.iter().zip(novos).enumerate() {
+        let (passa, para) = match novo.passa {
+            Passa::Primeiro => (i, i + 1),
+            Passa::Segundo => (i + 1, i),
+        };
+        if atual.tipo != TipoDeCanto::Diagonal && novo.tipo == TipoDeCanto::Diagonal {
+            viram_diagonal.push((passa, novo.virada));
+        }
         if atual.virada != novo.virada {
-            let (passa, para) = match novo.passa {
-                Passa::Primeiro => (i, i + 1),
-                Passa::Segundo => (i + 1, i),
-            };
             passam.push(passa);
-            if atual.tipo == TipoDeCanto::Diagonal || novo.tipo == TipoDeCanto::Diagonal {
+            // Sai do diagonal ou fica nele: a virada troca o lado da porta. Entrar no diagonal
+            // não troca (ver `viram_diagonal`).
+            if atual.tipo == TipoDeCanto::Diagonal {
                 diagonais.push(passa);
             }
             if aberto_ou_diagonal(atual.tipo) || aberto_ou_diagonal(novo.tipo) {
@@ -958,6 +980,19 @@ fn espelhar_os_trechos_do_canto(r: &mut Receita, novos: &[Canto]) {
             continue;
         };
         inverter_partes_do_trecho(trecho);
+    }
+    for (t, virada) in viram_diagonal {
+        let Some(trecho) = r.trechos.get_mut(t) else {
+            continue;
+        };
+        if !matches!(trecho.interior.conteudo, Conteudo::Livre(_)) {
+            continue;
+        }
+        for frente in trecho.frentes.iter_mut() {
+            if let TipoFrente::Porta { lado } = &mut frente.tipo {
+                *lado = lado_da_porta_do_diagonal(virada);
+            }
+        }
     }
     diagonais.sort_unstable();
     diagonais.dedup();

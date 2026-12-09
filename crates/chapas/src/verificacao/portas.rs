@@ -3,10 +3,11 @@
 //!
 //! # Leituras escolhidas
 //!
-//! - **CH013**: largura da porta = a maior extensão horizontal (X ou Y) da caixa envolvente da
-//!   chapa no espaço do móvel; para uma chapa em pé é a largura visível, qualquer que seja o
-//!   lado em que o motor a deitou. Vale para chapas de papel `Porta`. Largura igual ao limite
-//!   não é aviso. **A frente basculante não entra:** o limite é para porta de abrir
+//! - **CH013**: largura da porta = a largura real da folha, a aresta da chapa (comprimento ou
+//!   largura) que fica na horizontal no móvel, medida antes do giro (I4). A caixa envolvente
+//!   de uma porta girada (diagonal, a 45°) dá menos que a folha, por isso não serve. Para uma
+//!   chapa em pé é a largura visível, qualquer que seja o lado em que o motor a deitou. Vale
+//!   para chapas de papel `Porta`. Largura igual ao limite não é aviso. **A frente basculante não entra:** o limite é para porta de abrir
 //!   (dobradiças no lado vertical), e a basculante, presa por dobradiças em cima e pistões,
 //!   é larga por natureza (decisão do dono do produto; o aéreo basculante de fábrica nasce
 //!   sem aviso). **A folha de correr (`PortaCorrer`) também não entra:** corre no trilho e a
@@ -49,10 +50,10 @@ fn largura(vista: &Vista<'_>, saida: &mut Saida<'_>) {
         if frente_da_chapa(vista, chapa).is_some_and(|f| f.tipo == TipoFrente::Basculante) {
             continue;
         }
-        let Some(caixa) = caixa_da_chapa(chapa) else {
+        if caixa_da_chapa(chapa).is_none() {
             continue;
-        };
-        let largura = um_de_mm(caixa.extensao(0).max(caixa.extensao(1)));
+        }
+        let largura = um_de_mm(largura_real_da_folha(chapa));
         if largura > i64::from(limite.um()) {
             ocorrencias.adicionar(
                 vec![RefObjeto::Chapa(id)],
@@ -71,6 +72,18 @@ fn largura(vista: &Vista<'_>, saida: &mut Saida<'_>) {
         vista.id,
         "Divida em duas portas (par de portas) ou aceite o aviso.",
     );
+}
+
+/// A largura real da folha (I4): a aresta da chapa, comprimento ou largura, que fica mais na
+/// horizontal no móvel. Não depende do giro da chapa: a porta diagonal (girada a 45°) tem a
+/// folha inteira, e a caixa envolvente dela dá menos.
+fn largura_real_da_folha(chapa: &Chapa) -> f64 {
+    let vertical = |local: [f64; 3]| direcao_no_movel(chapa, local)[2].abs();
+    if vertical([1.0, 0.0, 0.0]) <= vertical([0.0, 1.0, 0.0]) {
+        chapa.comprimento.mm()
+    } else {
+        chapa.largura.mm()
+    }
 }
 
 struct Frente<'a> {

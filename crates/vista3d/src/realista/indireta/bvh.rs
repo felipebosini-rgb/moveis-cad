@@ -97,9 +97,12 @@ const RUGOSIDADE_SEM_APARENCIA: f32 = 0.6;
 /// Rugosidade máxima de um espelho tratado como metal liso (a do shader da fase A).
 const RUGOSIDADE_DO_ESPELHO: f32 = 0.08;
 
-/// Quantas vidraças um raio de rebatimento atravessa antes de o caminho morrer (B3b): acima disso a
-/// luz é dada como absorvida (energia a menos, nunca a mais). O WGSL tem a mesma constante.
-pub const CRUZAMENTOS_DE_VIDRO_MAXIMOS: u32 = 8;
+/// Quantas **faces** de vidro (triângulos acertados, não vidraças: um vidro com espessura tem 2 faces
+/// por vidraça) um raio de rebatimento atravessa antes de o caminho morrer (B3b): acima disso a luz é
+/// dada como absorvida (energia a menos, nunca a mais). Uma cristaleira com porta e 3 prateleiras de
+/// vidro dá 8 faces num raio vertical; 16 deixam folga. O WGSL tem a mesma constante
+/// (`FACES_DE_VIDRO_MAXIMAS`).
+pub const FACES_DE_VIDRO_MAXIMAS: u32 = 16;
 /// `F0` do vidro (a fase A usa 0,04 em `avalia_vidro`).
 const F0_DO_VIDRO: f32 = 0.04;
 
@@ -404,7 +407,7 @@ impl BvhPlana {
     /// **antes** dele. Cada vidraça multiplica `[1; 3]` pela [`transmissao_do_vidro`]
     /// (Self::transmissao_do_vidro) se `multiplicar` (o raio primário não multiplica: a fase A
     /// redesenha o vidro por cima da imagem, ver "Vidro"), e o raio recomeça logo depois dela, no
-    /// mesmo sentido. Acima de [`CRUZAMENTOS_DE_VIDRO_MAXIMOS`] vidraças o raio é dado como absorvido
+    /// mesmo sentido. Acima de [`FACES_DE_VIDRO_MAXIMAS`] faces de vidro o raio é dado como absorvido
     /// (`None`, transmissão zero): é limite de laço, não física. `t` do acerto vale desde `origem`.
     pub fn atravessar(
         &self,
@@ -415,7 +418,7 @@ impl BvhPlana {
     ) -> (Option<Acerto>, V) {
         let mut trans = [1.0f32; 3];
         let (mut o, mut restante, mut andado) = (origem, t_max, 0.0f32);
-        for _ in 0..=CRUZAMENTOS_DE_VIDRO_MAXIMOS {
+        for _ in 0..=FACES_DE_VIDRO_MAXIMAS {
             let Some(mut a) = self.interseccao(o, direcao, restante) else {
                 return (None, trans);
             };

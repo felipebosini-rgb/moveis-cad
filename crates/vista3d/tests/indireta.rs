@@ -2420,16 +2420,16 @@ fn o_sol_e_a_lampada_atravessam_a_vidraca_com_a_transmissao_dela() {
 #[test]
 fn o_raio_primario_ignora_o_vidro_e_o_limite_de_vidracas_absorve_sem_laco_infinito() {
     // O raio da câmera atravessa a vidraça sem multiplicar (a fase A a redesenha por cima): a
-    // superfície vista é o piso. Doze vidraças empilhadas (acima do limite de 8): o raio de
+    // superfície vista é o piso. Vinte vidraças empilhadas (acima do limite de 16 faces): o raio de
     // rebatimento é dado como absorvido (transmissão 0, sem acerto), em tempo finito.
-    use vista3d::realista::indireta::bvh::CRUZAMENTOS_DE_VIDRO_MAXIMOS;
+    use vista3d::realista::indireta::bvh::FACES_DE_VIDRO_MAXIMAS;
     let mut cena = planos_com_vidraca(Some(0.9), 0.0, None);
     let v = cena.adicionar_aparencia({
         let mut a = Aparencia::opaca("vidro 2", [255; 3], 0.05, 0.0);
         a.transparencia = 0.9;
         a
     });
-    for k in 0..12 {
+    for k in 0..20 {
         cena.adicionar(
             ReferenciaObjeto::Decoracao { malha: Id::novo() },
             format!("vidro {k}"),
@@ -2438,7 +2438,7 @@ fn o_raio_primario_ignora_o_vidro_e_o_limite_de_vidracas_absorve_sem_laco_infini
     }
     let bvh = montar(&cena, None, &opcoes_bvh()).expect("monta");
     let o = bvh.para_a_bvh([0.0, 0.0, 3000.0]);
-    // Do alto para baixo: 13 vidraças (a de 2000 e as doze) até o piso.
+    // Do alto para baixo: 21 vidraças (a de 2000 e as vinte) até o piso.
     let (a, t) = bvh.atravessar(o, [0.0, 0.0, -1.0], 1e30, true);
     assert!(a.is_none() && t == [0.0; 3], "{a:?} {t:?}");
     // A origem entre a 5ª vidraça e o piso (4 vidraças): chega ao piso com 4 transmissões.
@@ -2448,21 +2448,21 @@ fn o_raio_primario_ignora_o_vidro_e_o_limite_de_vidracas_absorve_sem_laco_infini
     assert!(!bvh.e_vidro(a.triangulo));
     let m = 0.9f32 * (1.0 - 0.04);
     assert!((t[1] - m.powi(4)).abs() < 1e-5, "{t:?}");
-    // O limite: exatamente `CRUZAMENTOS_DE_VIDRO_MAXIMOS` vidraças ainda passam.
+    // O limite: exatamente `FACES_DE_VIDRO_MAXIMAS` faces ainda passam.
     let o = bvh.para_a_bvh([
         0.0,
         0.0,
-        100.0 + 50.0 * (CRUZAMENTOS_DE_VIDRO_MAXIMOS as f64 - 1.0) + 25.0,
+        100.0 + 50.0 * (FACES_DE_VIDRO_MAXIMAS as f64 - 1.0) + 25.0,
     ]);
     let (a, _) = bvh.atravessar(o, [0.0, 0.0, -1.0], 1e30, true);
-    assert!(a.is_some(), "8 vidraças passam");
+    assert!(a.is_some(), "16 faces passam");
     let o = bvh.para_a_bvh([
         0.0,
         0.0,
-        100.0 + 50.0 * CRUZAMENTOS_DE_VIDRO_MAXIMOS as f64 + 25.0,
+        100.0 + 50.0 * FACES_DE_VIDRO_MAXIMAS as f64 + 25.0,
     ]);
     let (a, t) = bvh.atravessar(o, [0.0, 0.0, -1.0], 1e30, true);
-    assert!(a.is_none() && t == [0.0; 3], "a 9ª absorve");
+    assert!(a.is_none() && t == [0.0; 3], "a 17ª absorve");
 }
 
 #[test]

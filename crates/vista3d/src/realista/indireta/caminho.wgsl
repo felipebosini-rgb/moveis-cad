@@ -321,8 +321,9 @@ struct Acerto {
     trans: vec3<f32>,
 };
 
-// A quantas vidraças um raio de rebatimento atravessa (`CRUZAMENTOS_DE_VIDRO_MAXIMOS` da CPU).
-const CRUZAMENTOS_DE_VIDRO_MAXIMOS: u32 = 8u;
+// A quantas faces de vidro (triângulos acertados; um vidro com espessura tem 2 por vidraça) um raio
+// de rebatimento atravessa (`FACES_DE_VIDRO_MAXIMAS` da CPU).
+const FACES_DE_VIDRO_MAXIMAS: u32 = 16u;
 const F0_DO_VIDRO: f32 = 0.04;
 
 // `BvhPlana::transmissao_do_vidro`: a transmissão do material vezes `1 - F(cos θ)` (Schlick, F0 0,04).
@@ -1124,7 +1125,7 @@ fn caminho(s0: Sup, wo0: vec3<f32>, pixel: u32, amostra: u32, vies0: f32) -> Can
                 let tri_v = tri_em(a.triangulo);
                 let m_v = materiais[tri_v.aparencia];
                 if (m_v.vidro > 0.5) {
-                    if (cruzamentos >= CRUZAMENTOS_DE_VIDRO_MAXIMOS) {
+                    if (cruzamentos >= FACES_DE_VIDRO_MAXIMAS) {
                         break;
                     }
                     cruzamentos = cruzamentos + 1u;
@@ -1235,7 +1236,7 @@ fn caminho_camera(
     // falso): a fase A o redesenha por cima.
     var o_primario = perto;
     var a = percorrer(o_primario, d, LONGE, false, false);
-    for (var i = 0u; i < CRUZAMENTOS_DE_VIDRO_MAXIMOS; i = i + 1u) {
+    for (var i = 0u; i < FACES_DE_VIDRO_MAXIMAS; i = i + 1u) {
         if (a.triangulo == SEM_ACERTO || materiais[tri_em(a.triangulo).aparencia].vidro < 0.5) {
             break;
         }

@@ -14,8 +14,9 @@
 //!   fita das frentes nas bordas de `padrao.fita.rodape`.
 //! - Com porta de correr por fora ([`correr`](crate::motor::correr)), a base e o tampo inteiro
 //!   avançam para a frente (Y negativo) o que o trilho pede; as travessas não avançam.
-//! - Lateral à vista muda só a fita (regra `lateral_a_vista`). O tamponamento como peça extra
-//!   fica fora do MVP e não é gerado.
+//! - Lateral à vista muda só a fita (regra `lateral_a_vista`). O tamponamento (chapa de
+//!   acabamento por fora da caixa) não é gerado aqui: vem depois, em
+//!   [`tamponamento`](crate::motor::tamponamento), e não muda estas peças.
 //! - Canto aberto compatível (F2c): a lateral da ponta de canto do trecho que para não sai; no
 //!   lugar entra o reforço de canto ([`canto`](crate::motor::canto)), que fecha o lado do vão
 //!   da raiz e recebe as junções com a base e o tampo como a lateral faria.

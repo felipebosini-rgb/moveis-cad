@@ -115,6 +115,10 @@ pub const CONVERSOES: &[Conversao] = &[
         de: 12,
         converter: de_12_para_13,
     },
+    Conversao {
+        de: 13,
+        converter: de_13_para_14,
+    },
 ];
 
 /// Uma conversão do diário de recuperação da versão `de` para `de + 1`. O diário guarda registros
@@ -151,7 +155,9 @@ pub struct ConversaoDeDiario {
 /// - 11 → 12: igual, só a versão dentro do `meta` muda ([`de_11_para_12_registro`]); o projeto de
 ///   partida passa pela [`de_11_para_12`] ([`de_11_para_12_base`]);
 /// - 12 → 13: igual, só a versão dentro do `meta` muda ([`de_12_para_13_registro`]); o projeto de
-///   partida passa pela [`de_12_para_13`] ([`de_12_para_13_base`]).
+///   partida passa pela [`de_12_para_13`] ([`de_12_para_13_base`]);
+/// - 13 → 14: igual, só a versão dentro do `meta` muda ([`de_13_para_14_registro`]); o projeto de
+///   partida passa pela [`de_13_para_14`] ([`de_13_para_14_base`]).
 ///
 /// Não há de 1 ou 2 para a frente: os registros dessas versões carregam desenhos no formato
 /// antigo (`conteudo` em vez de `documento`) e objetos sem os campos novos da versão 2, e o
@@ -206,6 +212,11 @@ pub const CONVERSOES_DE_DIARIO: &[ConversaoDeDiario] = &[
         de: 12,
         registro: de_12_para_13_registro,
         base: de_12_para_13_base,
+    },
+    ConversaoDeDiario {
+        de: 13,
+        registro: de_13_para_14_registro,
+        base: de_13_para_14_base,
     },
 ];
 
@@ -1194,6 +1205,52 @@ pub fn de_12_para_13_base(projeto: &mut Value) -> Result<(), String> {
         desenhos: Map::new(),
     };
     let resultado = de_12_para_13(&mut dados);
+    *projeto = dados.projeto;
+    resultado
+}
+
+/// 13 para 14. O tamponamento (`Trecho::acabamentos`) é campo novo e opcional: um trecho sem
+/// tamponamento não grava a chave, e nenhum dado existente muda; só a versão sobe. Exige
+/// `meta.versao_formato == 13`; falha sem mexer em nada se não confere.
+pub fn de_13_para_14(dados: &mut DadosJson) -> Result<(), String> {
+    let meta = dados
+        .projeto
+        .get_mut("meta")
+        .and_then(Value::as_object_mut)
+        .ok_or("projeto.json: o campo \"meta\" não existe ou não é um objeto JSON")?;
+    match meta.get("versao_formato").and_then(Value::as_u64) {
+        Some(13) => {}
+        Some(outra) => {
+            return Err(format!(
+                "manifesto e projeto discordam: o manifesto diz versão 13, mas projeto.json diz versão {outra} em meta.versao_formato"
+            ));
+        }
+        None => {
+            return Err(
+                "manifesto e projeto discordam: o manifesto diz versão 13, mas projeto.json não tem meta.versao_formato (ou não é um número inteiro)"
+                    .into(),
+            );
+        }
+    }
+    meta.insert("versao_formato".into(), Value::from(14));
+    Ok(())
+}
+
+/// 13 → 14 sobre um registro do diário: o `versao_formato` das alterações de `meta` passa de 13
+/// para 14. As demais alterações não mudam.
+pub fn de_13_para_14_registro(registro: &mut Value) -> Result<(), String> {
+    subir_versao_do_meta_no_registro(registro, 13)
+}
+
+/// 13 → 14 sobre o projeto de partida do cabeçalho do diário: a mesma conversão do
+/// `projeto.json` ([`de_13_para_14`]).
+pub fn de_13_para_14_base(projeto: &mut Value) -> Result<(), String> {
+    let mut dados = DadosJson {
+        manifesto: Value::Null,
+        projeto: std::mem::take(projeto),
+        desenhos: Map::new(),
+    };
+    let resultado = de_13_para_14(&mut dados);
     *projeto = dados.projeto;
     resultado
 }

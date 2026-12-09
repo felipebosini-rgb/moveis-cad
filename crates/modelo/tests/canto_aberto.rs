@@ -23,6 +23,7 @@ fn canto(tipo: TipoDeCanto, regua: f64) -> Canto {
 fn receita_de_dois_trechos() -> Receita {
     let mut r = comum::receita();
     let segundo = Trecho {
+        acabamentos: Default::default(),
         caixa: r.trechos[0].caixa.clone(),
         interior: Vao {
             no: 1,

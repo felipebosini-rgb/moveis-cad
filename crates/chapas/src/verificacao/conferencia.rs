@@ -10,7 +10,7 @@ use super::vista::Conferencia;
 use super::{
     atravessam, cabideiros, corredicas, dobradicas, ferragens, fitas, fundo, furos, geracao,
     informacoes, juncoes, limites_da_peca, orfaos, pecas, portas, prateleiras, receita,
-    sobreposicao,
+    sobreposicao, tamponamentos,
 };
 
 /// Verifica o projeto inteiro com o contexto padrão: a previsão de chaves do motor
@@ -81,6 +81,7 @@ fn executar(
         prateleiras::conferir(&conf, &vista, &mut saida);
         portas::conferir(&conf, &vista, &mut saida);
         cabideiros::conferir(&conf, &vista, &mut saida);
+        tamponamentos::conferir(&conf, &vista, &mut saida);
         fitas::conferir(&conf, &vista, &mut saida);
         atravessam::conferir(&conf, &vista, &mut saida);
         orfaos::conferir(&conf, &vista, &mut saida);

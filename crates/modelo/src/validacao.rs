@@ -50,9 +50,10 @@ use crate::prancha::{
 };
 use crate::projeto::{Dados, VERSAO_FORMATO, VistaProjeto};
 use crate::receita::{
-    Base, Caixa, ConstrucaoDoGaveteiro, Conteudo, FOLHAS_MAXIMAS, FOLHAS_MINIMAS, Item,
-    MEDIDA_MAXIMA_DA_CONSTRUCAO_DO_GAVETEIRO, PROFUNDIDADE_MAXIMA_VAOS, REGUA_MAXIMA_MM, Receita,
-    TRECHOS_MAXIMOS, Tamanho, Tampo, TipoFrente, Vao, motivo_de_canto_invalido,
+    AVANCO_FRONTAL_MAXIMO_MM, Base, Caixa, ConstrucaoDoGaveteiro, Conteudo, FOLHAS_MAXIMAS,
+    FOLHAS_MINIMAS, Item, LadoDoTamponamento, MEDIDA_MAXIMA_DA_CONSTRUCAO_DO_GAVETEIRO,
+    PROFUNDIDADE_MAXIMA_VAOS, REGUA_MAXIMA_MM, Receita, TRECHOS_MAXIMOS, Tamanho, Tampo,
+    TipoFrente, Vao, motivo_de_canto_invalido, recusa_do_tamponamento,
 };
 use crate::usinagem::{OrigemUsinagem, Usinagem};
 use crate::vista::{MAX_CARACTERES_DO_NOME, MAX_VISTAS, TipoDaVista};
@@ -1291,6 +1292,8 @@ impl Validador<'_> {
             }
         }
 
+        self.tamponamentos(movel, r)?;
+
         let p = &r.padrao;
         for (nome, item) in [
             ("padrao.itens.minifix", p.itens.minifix),
@@ -1308,6 +1311,40 @@ impl Validador<'_> {
             }
         }
         padrao(o, p)
+    }
+
+    /// Os tamponamentos dos trechos: o material, se dado, é chapa; o avanço fica entre 0 e
+    /// [`AVANCO_FRONTAL_MAXIMO_MM`]; o lado marcado tem que ser permitido pela regra do modelo
+    /// ([`recusa_do_tamponamento`]: canto, inferior fora de suspenso e altura no canto).
+    fn tamponamentos(&self, movel: Id<Movel>, r: &Receita) -> R {
+        let d = self.d;
+        for (t, trecho) in r.trechos.iter().enumerate() {
+            let o = IdQualquer::de(movel);
+            for lado in LadoDoTamponamento::TODOS {
+                let Some(tamp) = trecho.acabamentos.do_lado(lado) else {
+                    continue;
+                };
+                if let Some(recusa) = recusa_do_tamponamento(r, t, lado) {
+                    return Err(recusa.para_erro(movel));
+                }
+                let campo = format!("acabamentos.tamponamento[{}]", lado.indice());
+                if let Some(m) = tamp.material {
+                    material(d, o, &format!("{campo}.material"), m, TipoEsperado::Chapa)
+                        .map_err(|e| e.prefixar_campo(&format!("trechos[{t}]")))?;
+                }
+                if let Some(avanco) = tamp.avanco_frontal {
+                    na_faixa(
+                        o,
+                        &format!("{campo}.avanco_frontal"),
+                        avanco.mm(),
+                        0.0,
+                        AVANCO_FRONTAL_MAXIMO_MM,
+                    )
+                    .map_err(|e| e.prefixar_campo(&format!("trechos[{t}]")))?;
+                }
+            }
+        }
+        Ok(())
     }
 
     /// Os dados de correr de uma frente: só a frente `Correr` os tem, e precisa deles; de 2 a 6

@@ -38,7 +38,7 @@ fn armario_correto_como_movel_livre_nao_gera_erro() {
 #[test]
 fn codigos_sao_unicos_e_em_ordem_da_tabela() {
     let textos: Vec<&str> = Codigo::TODOS.iter().map(|c| c.as_str()).collect();
-    let esperados: Vec<String> = (1..=30).map(|n| format!("CH{n:03}")).collect();
+    let esperados: Vec<String> = (1..=31).map(|n| format!("CH{n:03}")).collect();
     assert_eq!(
         textos,
         esperados.iter().map(String::as_str).collect::<Vec<_>>()
@@ -58,7 +58,7 @@ fn codigos_sao_unicos_e_em_ordem_da_tabela() {
         .iter()
         .filter(|c| c.nivel() == Nivel::Informacao)
         .count();
-    assert_eq!((erros, avisos, infos), (17, 11, 2));
+    assert_eq!((erros, avisos, infos), (17, 12, 2));
 }
 
 // ---------- aviso aceito ----------
@@ -413,4 +413,58 @@ fn movel_de_motor_antigo_e_informacao() {
 fn contexto_padrao_usa_a_versao_do_motor() {
     assert_eq!(Contexto::default().versao_motor, chapas::VERSAO_MOTOR);
     assert_eq!(Contexto::novo().versao_motor, chapas::VERSAO_MOTOR);
+}
+
+// ---------- lateral à vista com tamponamento (CH031) ----------
+
+/// Armário com a lateral à vista (`lateral_a_vista`) e o tamponamento marcado no lado `lado`.
+fn com_tamponamento(lateral_a_vista: [bool; 2], lado: LadoDoTamponamento) -> Cenario {
+    let mut c = Cenario::armario();
+    c.receita().trechos[0].caixa.lateral_a_vista = lateral_a_vista;
+    c.receita().trechos[0].acabamentos.tamponamento[lado.indice()] = Some(Tamponamento {
+        material: None,
+        avanco_frontal: None,
+    });
+    c
+}
+
+#[test]
+fn lateral_a_vista_coberta_por_tamponamento_da_aviso() {
+    let achados = com_tamponamento([true, false], LadoDoTamponamento::Esquerdo).verificar();
+    let ch031 = do_codigo(&achados, Codigo::LateralAVistaComTamponamento);
+    assert_eq!(ch031.len(), 1, "{achados:#?}");
+    assert_eq!(ch031[0].nivel, Nivel::Aviso);
+    assert!(
+        ch031[0].mensagem.starts_with(
+            "a lateral esquerda do trecho A está marcada à vista, mas está coberta por \
+             tamponamento: a fita dela fica escondida"
+        ),
+        "{}",
+        ch031[0].mensagem
+    );
+    assert!(
+        ch031[0]
+            .mensagem
+            .ends_with("Desmarque a lateral à vista ou aceite o aviso.")
+    );
+}
+
+#[test]
+fn lado_direito_a_vista_e_tamponado_do_mesmo_lado_da_aviso() {
+    let achados = com_tamponamento([false, true], LadoDoTamponamento::Direito).verificar();
+    let ch031 = do_codigo(&achados, Codigo::LateralAVistaComTamponamento);
+    assert_eq!(ch031.len(), 1, "{achados:#?}");
+    assert!(ch031[0].mensagem.contains("a lateral direita do trecho A"));
+}
+
+#[test]
+fn so_tamponamento_sem_lateral_a_vista_nao_da_aviso() {
+    let achados = com_tamponamento([false, false], LadoDoTamponamento::Esquerdo).verificar();
+    assert!(do_codigo(&achados, Codigo::LateralAVistaComTamponamento).is_empty());
+}
+
+#[test]
+fn lateral_a_vista_sem_tamponamento_do_mesmo_lado_nao_da_aviso() {
+    let achados = com_tamponamento([true, false], LadoDoTamponamento::Direito).verificar();
+    assert!(do_codigo(&achados, Codigo::LateralAVistaComTamponamento).is_empty());
 }

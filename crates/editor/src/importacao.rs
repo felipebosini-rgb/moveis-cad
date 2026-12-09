@@ -440,11 +440,14 @@ impl Importacao {
         self.cena.mm_por_unidade
     }
 
-    /// A unidade para gravar no `ObjetoMalha`: `Some` só quando o arquivo não diz a unidade e
-    /// a pessoa escolheu uma diferente da padrão (milímetro); `None` = a do arquivo.
+    /// A unidade para gravar no `ObjetoMalha`: `Some` quando o arquivo não diz a unidade e a
+    /// unidade lida é diferente da padrão do editor (milímetro). O FBX grava **sempre** a
+    /// unidade que lê (a padrão dele é centímetro, e a releitura não pode depender de qual
+    /// padrão o editor tem). `None` = o arquivo diz a unidade, ou é milímetro fora do FBX.
     pub fn unidade_escolhida(&self) -> Option<f64> {
-        (!self.cena.unidade_informada && self.cena.mm_por_unidade != MM_POR_UNIDADE_PADRAO)
-            .then_some(self.cena.mm_por_unidade)
+        let explicita = matches!(self.formato, Formato::Fbx)
+            || self.cena.mm_por_unidade != MM_POR_UNIDADE_PADRAO;
+        (!self.cena.unidade_informada && explicita).then_some(self.cena.mm_por_unidade)
     }
 
     /// Nome curto da unidade lida ("mm", "cm", "m", "pol"), se for uma das oferecidas.

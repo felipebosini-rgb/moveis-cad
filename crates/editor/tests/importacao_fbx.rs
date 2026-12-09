@@ -79,11 +79,9 @@ fn fbx_trocar_a_unidade_relê_o_arquivo() {
         .expect("o FBX sem unidade aceita a troca");
     assert_eq!(i.mm_por_unidade(), 1.0);
     assert_eq!(i.nome_da_unidade(), Some("mm"));
-    assert_eq!(
-        i.unidade_escolhida(),
-        None,
-        "milímetro é a padrão do editor"
-    );
+    // O FBX sem UnitScaleFactor grava a unidade mesmo em milímetro: a padrão do editor (1 mm)
+    // não é a do FBX (10 mm), então um `None` faria a releitura voltar a centímetro.
+    assert_eq!(i.unidade_escolhida(), Some(1.0), "o FBX grava o milímetro");
     let mut medidas = i.tamanho_total_mm().expect("medida");
     medidas.sort_by(f64::total_cmp);
     perto(medidas[2], 60.0, "o lado maior, em mm");
@@ -154,6 +152,52 @@ fn fbx_confirmar_gravar_e_reabrir_mantem_a_unidade() {
     assert_eq!(s2.cenas_importadas().len(), 1);
     let (_, m2) = s2.projeto().malhas().iter().next().expect("uma malha");
     assert_eq!(m2.mm_por_unidade, Some(10.0));
+    let cena2 = s2.cenas_importadas().values().next().expect("a cena relida");
+    assert_eq!(cena2.mm_por_unidade, 10.0, "a cena relida sai a 10 mm por unidade");
+}
+
+/// N1: FBX sem `UnitScaleFactor` com milímetro escolhido. A unidade vai gravada no projeto e a
+/// cena **relida** (não só o campo gravado) sai em mm, com a caixa de 60 × 40 × 1,8 mm. Antes,
+/// o milímetro gravava `None`, a releitura usava 10 mm e a caixa voltava 10 vezes maior.
+#[test]
+fn fbx_escolher_mm_grava_a_unidade_e_a_cena_relida_fica_em_mm() {
+    let mut s = Sessao::nova();
+    let mut i = s
+        .preparar_importacao(
+            &painel_sem_unidade(),
+            "painel.fbx",
+            &RecursosEmMemoria::novo(),
+        )
+        .unwrap();
+    i.definir_unidade(1.0).unwrap();
+    s.confirmar_importacao(&i, ComoEntra::Decoracao).unwrap();
+    let (_, m) = s.projeto().malhas().iter().next().expect("uma malha");
+    assert_eq!(m.mm_por_unidade, Some(1.0), "o milímetro escolhido é gravado");
+
+    let json = serde_json::to_string(s.projeto()).unwrap();
+    let projeto: modelo::Projeto = serde_json::from_str(&json).unwrap();
+    let recursos = recursos_do_arquivo(&s);
+    let (s2, avisos) = Sessao::de_arquivo(projeto, &recursos);
+    assert!(avisos.is_empty(), "{avisos:?}");
+    let cenas = s2.cenas_importadas();
+    assert_eq!(cenas.len(), 1, "uma cena relida");
+    let cena = cenas.values().next().expect("a cena");
+    assert_eq!(cena.mm_por_unidade, 1.0, "a cena relida sai em milímetro");
+    let no = cena
+        .nos
+        .iter()
+        .position(|n| n.malha.is_some())
+        .expect("um nó com malha");
+    let (minimo, maximo) = fbx_comum::caixa_no_mundo_mm(cena, no);
+    let mut medidas = [
+        maximo[0] - minimo[0],
+        maximo[1] - minimo[1],
+        maximo[2] - minimo[2],
+    ];
+    medidas.sort_by(f64::total_cmp);
+    perto(medidas[0], 1.8, "espessura da cena relida, em mm");
+    perto(medidas[1], 40.0, "lado menor da cena relida, em mm");
+    perto(medidas[2], 60.0, "lado maior da cena relida, em mm");
 }
 
 /// Uma unidade escolhida outra (metro) também sobrevive a gravar e reabrir.
@@ -177,6 +221,8 @@ fn fbx_unidade_escolhida_sobrevive_a_gravar_e_reabrir() {
     assert!(avisos.is_empty(), "{avisos:?}");
     let (_, m2) = s2.projeto().malhas().iter().next().expect("uma malha");
     assert_eq!(m2.mm_por_unidade, Some(1000.0));
+    let cena2 = s2.cenas_importadas().values().next().expect("a cena relida");
+    assert_eq!(cena2.mm_por_unidade, 1000.0, "a cena relida sai a 1000 mm por unidade");
 }
 
 /// R4: uma decoração importada de FBX grava o recurso com a extensão `.fbx` (e não `.bin`).

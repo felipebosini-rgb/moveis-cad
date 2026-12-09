@@ -112,6 +112,8 @@ struct Montagem<'a> {
     f: &'a FerragensPartida,
     d: &'a DadosDoPonto,
     prateleiras: u8,
+    /// Se o vão livre do meio do trecho se divide em mais de uma porta (só nos roupeiros, 1.2).
+    dividir_meio: bool,
     altura: Medida,
     profundidade: Medida,
     proximo: u32,
@@ -124,11 +126,12 @@ impl Montagem<'_> {
         n
     }
 
-    fn prateleiras(&mut self) -> modelo::Item {
+    /// Um item de prateleiras reguláveis com `quantidade` prateleiras.
+    fn prateleiras_de(&mut self, quantidade: u8) -> modelo::Item {
         let no = self.no();
         modelo::Item::PrateleirasRegulaveis {
             no,
-            quantidade: self.prateleiras,
+            quantidade,
             recuo: self.molde.padrao.recuo_prateleira,
         }
     }
@@ -161,10 +164,10 @@ impl Montagem<'_> {
         }
     }
 
-    /// Uma parte cega (sem frente) de `largura` mm livres, com as prateleiras.
-    fn parte_cega(&mut self, largura: Medida) -> Parte {
+    /// Uma parte cega (sem frente) de `largura` mm livres, com `prateleiras` prateleiras.
+    fn parte_cega(&mut self, largura: Medida, prateleiras: u8) -> Parte {
         let no = self.no();
-        let item = self.prateleiras();
+        let item = self.prateleiras_de(prateleiras);
         Parte::nova(
             Tamanho::Fixo(largura),
             Vao {
@@ -174,17 +177,17 @@ impl Montagem<'_> {
         )
     }
 
-    /// Um trecho de `largura`. `cega_esq` e `cega_dir` são as larguras livres das partes cegas
-    /// de cada lado (`None` = sem parte cega ali; é o trecho que passa). `canto_de_s` é a virada
-    /// do canto aberto em que o trecho para (`None` = não para em canto aberto): a parte de canto
-    /// (vão livre de `VAO_DO_CANTO_DO_QUE_PARA`, vazio, com a porta própria de dobradiças do lado
-    /// oposto ao canto) fica na ponta do canto, e a do meio tem as prateleiras e a frente.
+    /// Um trecho de `largura`. `cega_esq` e `cega_dir` são a largura livre e as prateleiras da
+    /// parte cega de cada lado (`None` = sem parte cega ali; é o trecho que passa). `canto_de_s` é
+    /// a virada do canto aberto em que o trecho para (`None` = não para em canto aberto): a parte
+    /// de canto (vão de `vao_do_canto`, vazio, com a porta própria de dobradiças do lado oposto ao
+    /// canto) fica na ponta do canto. O vão livre do meio vira uma ou mais portas (`portas_do_meio`).
     /// Sem nada disso, o trecho é o de um ponto reto: um vão com prateleiras e a frente sobre ele.
     fn trecho(
         &mut self,
         largura: Medida,
-        cega_esq: Option<Medida>,
-        cega_dir: Option<Medida>,
+        cega_esq: Option<(Medida, u8)>,
+        cega_dir: Option<(Medida, u8)>,
         canto_de_s: Option<Lado>,
     ) -> Trecho {
         let mut caixa = self.molde.trechos[0].caixa.clone();
@@ -193,7 +196,7 @@ impl Montagem<'_> {
         caixa.profundidade = self.profundidade;
         let raiz = self.no();
         if cega_esq.is_none() && cega_dir.is_none() && canto_de_s.is_none() {
-            let item = self.prateleiras();
+            let item = self.prateleiras_de(self.prateleiras);
             let frente = self.frente(vec![raiz]);
             return Trecho {
                 caixa,
@@ -204,24 +207,47 @@ impl Montagem<'_> {
                 frentes: vec![frente],
             };
         }
+        let e = self.d.espessura_caixa;
+        // O que sobra para o meio: sem as laterais, as divisórias das partes cegas e a de canto.
+        let mut livre = largura - e - e;
+        for (w, _) in [cega_esq, cega_dir].into_iter().flatten() {
+            livre -= w + e;
+        }
+        if canto_de_s.is_some() {
+            livre -= vao_do_canto(largura, e) + e;
+        }
         let mut partes = Vec::new();
-        if let Some(w) = cega_esq {
-            partes.push(self.parte_cega(w));
+        if let Some((w, q)) = cega_esq {
+            partes.push(self.parte_cega(w, q));
         }
-        let meio = self.no();
-        let item = self.prateleiras();
-        let frente = self.frente(vec![meio]);
-        partes.push(Parte::nova(
-            Tamanho::Proporcao(1),
-            Vao {
-                no: meio,
-                conteudo: Conteudo::Livre(vec![item]),
-            },
-        ));
-        if let Some(w) = cega_dir {
-            partes.push(self.parte_cega(w));
+        let n = if self.dividir_meio {
+            portas_do_meio(livre, e)
+        } else {
+            1
+        };
+        let mut frentes = Vec::new();
+        for i in 0..n {
+            // Um vão com a porta única e as prateleiras; com mais de um, as dobradiças da
+            // primeira metade ficam à esquerda e as da outra à direita.
+            let meio = self.no();
+            let item = self.prateleiras_de(self.prateleiras);
+            let lado = if n == 1 || i < n / 2 {
+                LadoPorta::Esquerda
+            } else {
+                LadoPorta::Direita
+            };
+            frentes.push(self.frente_com(vec![meio], lado));
+            partes.push(Parte::nova(
+                Tamanho::Proporcao(1),
+                Vao {
+                    no: meio,
+                    conteudo: Conteudo::Livre(vec![item]),
+                },
+            ));
         }
-        let mut frentes = vec![frente];
+        if let Some((w, q)) = cega_dir {
+            partes.push(self.parte_cega(w, q));
+        }
         if let Some(virada) = canto_de_s {
             // O trecho que para não é o que passa: não tem parte cega, e a parte de canto entra
             // na ponta do canto (`Direita`: a primeira; `Esquerda`: a última), como o motor a acha.
@@ -232,7 +258,7 @@ impl Montagem<'_> {
             };
             frentes.push(self.frente_com(vec![no_canto], lado));
             let parte = Parte::nova(
-                Tamanho::Fixo(VAO_DO_CANTO_DO_QUE_PARA),
+                Tamanho::Fixo(vao_do_canto(largura, e)),
                 Vao {
                     no: no_canto,
                     conteudo: Conteudo::Livre(Vec::new()),
@@ -305,8 +331,34 @@ fn cegas_do_trecho(
     (esq, dir)
 }
 
+/// As prateleiras de cada parte cega do trecho `indice` (1.3), nos mesmos lados de
+/// `cegas_do_trecho`: no lado de um canto aberto, no máximo `PRATELEIRAS_DO_CANTO_ABERTO`; no
+/// canto cego, `prateleiras`. Um lado sem parte cega devolve `prateleiras` e não se usa.
+fn prateleiras_das_cegas(cantos: &[Canto], indice: usize, prateleiras: u8) -> (u8, u8) {
+    let (mut esq, mut dir) = (prateleiras, prateleiras);
+    for (i, c) in cantos.iter().enumerate() {
+        let passa = match c.passa {
+            Passa::Primeiro => i,
+            Passa::Segundo => i + 1,
+        };
+        if passa != indice {
+            continue;
+        }
+        let quantidade = match c.tipo {
+            TipoDeCanto::Aberto => prateleiras.min(PRATELEIRAS_DO_CANTO_ABERTO),
+            TipoDeCanto::Cego => prateleiras,
+        };
+        match c.virada {
+            Lado::Esquerda => esq = quantidade,
+            Lado::Direita => dir = quantidade,
+        }
+    }
+    (esq, dir)
+}
+
 /// A receita de um ponto em L ou U: os trechos montados por `Montagem` e os cantos dados. O
-/// padrão é o do `molde` com a régua de canto do padrão da empresa.
+/// padrão é o do `molde` com a régua de canto do padrão da empresa. `dividir_meio` diz se o vão
+/// livre do meio pode virar mais de uma porta (`Montagem::dividir_meio`).
 fn receita_de_canto(
     molde: &Receita,
     dims: &Dimensoes,
@@ -314,6 +366,7 @@ fn receita_de_canto(
     cantos: Vec<Canto>,
     f: &FerragensPartida,
     d: &DadosDoPonto,
+    dividir_meio: bool,
 ) -> Receita {
     let mut padrao = molde.padrao.clone();
     padrao.regua_de_canto = d.regua;
@@ -322,6 +375,7 @@ fn receita_de_canto(
         f,
         d,
         prateleiras,
+        dividir_meio,
         altura: dims.altura,
         profundidade: dims.profundidade,
         proximo: 0,
@@ -335,8 +389,14 @@ fn receita_de_canto(
             d.espessura_frente,
             d.espessura_caixa,
         );
+        let (q_esq, q_dir) = prateleiras_das_cegas(&cantos, i, prateleiras);
         let canto_de_s = canto_aberto_do_que_para(&cantos, i);
-        trechos.push(montagem.trecho(*largura, esq, dir, canto_de_s));
+        trechos.push(montagem.trecho(
+            *largura,
+            esq.map(|w| (w, q_esq)),
+            dir.map(|w| (w, q_dir)),
+            canto_de_s,
+        ));
     }
     Receita {
         motor: chapas::VERSAO_MOTOR,
@@ -348,7 +408,8 @@ fn receita_de_canto(
 }
 
 /// Balcão em L (F2b): A 1500 passa, B 1000 para do lado direito de A, com a régua do padrão.
-/// Cada trecho tem o interior do balcão reto (1 prateleira e par de portas).
+/// Cada trecho tem o interior do balcão reto (1 prateleira e par de portas). O meio não se
+/// divide: é a regra só dos roupeiros (`Montagem::dividir_meio`).
 fn balcao_em_l(m: &MateriaisPartida, f: &FerragensPartida, d: &DadosDoPonto) -> Receita {
     let [largura_a, largura_b, _] = d.larguras;
     receita_de_canto(
@@ -365,12 +426,15 @@ fn balcao_em_l(m: &MateriaisPartida, f: &FerragensPartida, d: &DadosDoPonto) -> 
         vec![canto(Lado::Direita, Passa::Primeiro, d.regua)],
         f,
         d,
+        false,
     )
 }
 
 /// Roupeiro em L (F2b, proposta; canto aberto desde o F2c-1): A 1600 passa, B 1000 para do lado
-/// direito de A. A tem 4 prateleiras, par de portas e a parte cega do canto; B tem a parte de canto
-/// vazia (400 mm, porta própria) e a outra parte com 4 prateleiras e a frente. Tampo inteiro e pés,
+/// direito de A. A tem 4 prateleiras e a parte cega do canto (2 prateleiras, ver
+/// `prateleiras_das_cegas`); o vão livre do meio de A vira portas únicas (duas de 464 mm, sem
+/// par). B tem a parte de canto vazia (o vão de canto, que é 473 mm e nunca menos que 400, com
+/// porta própria) e o vão do resto, de 473 mm, com 4 prateleiras e a frente. Tampo inteiro e pés,
 /// como a torre.
 fn roupeiro_em_l(m: &MateriaisPartida, f: &FerragensPartida, d: &DadosDoPonto) -> Receita {
     let [largura_a, largura_b, _] = d.larguras;
@@ -392,12 +456,15 @@ fn roupeiro_em_l(m: &MateriaisPartida, f: &FerragensPartida, d: &DadosDoPonto) -
         vec![canto_aberto(Lado::Direita, Passa::Primeiro, d.regua)],
         f,
         d,
+        true,
     )
 }
 
 /// Roupeiro em U (F2b, proposta; canto aberto desde o F2c-1): A 1000 para na ponta esquerda de B,
-/// C 1000 na direita; B 1800 passa nos dois cantos, com uma parte cega em cada ponta e o meio com
-/// as portas. A e C têm a parte de canto vazia na ponta do canto (ver `trecho`).
+/// C 1000 na direita; B 1800 passa nos dois cantos, com uma parte cega em cada ponta (2
+/// prateleiras, canto aberto) e o meio com as portas. A e C têm a parte de canto vazia na ponta
+/// do canto (ver `trecho`), com vão de canto de 473 mm, igual ao vão do resto. Com as larguras de
+/// fábrica, o vão livre do meio de cada trecho fica numa porta só.
 fn roupeiro_em_u(m: &MateriaisPartida, f: &FerragensPartida, d: &DadosDoPonto) -> Receita {
     let [largura_a, largura_b, largura_c] = d.larguras;
     receita_de_canto(
@@ -422,6 +489,7 @@ fn roupeiro_em_u(m: &MateriaisPartida, f: &FerragensPartida, d: &DadosDoPonto) -
         ],
         f,
         d,
+        true,
     )
 }
 
@@ -507,10 +575,40 @@ fn receita_com_dados(partida: PontoDePartida, dados: &DadosDoPonto) -> Receita {
 /// gera sem pendência a partir de 28,5 mm de vão no A do L e de 37,5 mm no B do U; 40 mm dá folga.
 const VAO_MINIMO_PORTA: Medida = Medida::de_decimos(400);
 
-/// O vão do canto do trecho que para num canto aberto (F2c-1, seção 6): 400 mm livres, vazio, com
-/// a própria porta. A prateleira de canto do trecho que passa entra nesse vão (seção 3.3 do
-/// motor), que tem de estar vazio para ela caber.
+/// O vão mínimo do canto do trecho que para num canto aberto (F2c-1, seção 6): 400 mm livres,
+/// vazio, com a própria porta. A prateleira de canto do trecho que passa entra nesse vão (seção
+/// 3.3 do motor), que tem de estar vazio para ela caber. Quando o trecho é largo, o vão de canto
+/// cresce até ficar igual ao vão do resto (`vao_do_canto`).
 const VAO_DO_CANTO_DO_QUE_PARA: Medida = Medida::de_decimos(4000);
+
+/// A largura-alvo de uma porta do vão livre do meio (1.2): o meio é dividido em tantas portas
+/// quanto cabem perto desta largura. 500 mm fica bem abaixo do limite de 600 mm em que a porta
+/// única vira par; por isso um vão de 946 mm (A do roupeiro em L) vira duas portas de 464 mm.
+const ALVO_DA_PORTA: Medida = Medida::de_decimos(5000);
+
+/// Prateleiras da parte cega do lado de um canto aberto (1.3). Nesse canto a parte cega vira as
+/// prateleiras em L, que se alcançam só pela porta do vão de canto do outro trecho: duas bastam.
+/// No canto cego a parte cega segue com as prateleiras do móvel.
+const PRATELEIRAS_DO_CANTO_ABERTO: u8 = 2;
+
+/// O vão de canto do trecho que para num canto aberto, para a largura `largura` do trecho (1.1):
+/// a metade do que sobra depois das laterais e das divisórias (`largura − 3·e`), arredondada
+/// para baixo a 0,1 mm, mas nunca menos que `VAO_DO_CANTO_DO_QUE_PARA`. Assim o vão de canto e o
+/// vão do resto do trecho ficam iguais (B de 1000 mm: 473 e 473).
+fn vao_do_canto(largura: Medida, e: Medida) -> Medida {
+    let sobra = largura - e - e - e;
+    // `um / 200` é a metade em décimos de mm (um décimo são 100 µm), truncada para baixo.
+    let metade = Medida::de_decimos(sobra.um() / 200);
+    VAO_DO_CANTO_DO_QUE_PARA.max(metade)
+}
+
+/// Quantas portas o vão livre do meio pede (1.2): `n = round((livre + e) / (ALVO_DA_PORTA + e))`,
+/// pelo menos uma. Com `n` portas e `n - 1` divisórias, cada porta mais uma divisória ocupa
+/// `(livre + e) / n`; a conta põe esse valor perto de `ALVO_DA_PORTA + e`.
+fn portas_do_meio(livre: Medida, e: Medida) -> usize {
+    let n = ((livre.mm() + e.mm()) / (ALVO_DA_PORTA.mm() + e.mm())).round();
+    n.max(1.0) as usize
+}
 
 /// A largura mínima do trecho que para no canto (sem parte cega, com a porta inteira). Medido com
 /// as ferragens do padrão, o motor gera sem pendência a partir de 119 mm (B do L) e de 77,5 mm (A

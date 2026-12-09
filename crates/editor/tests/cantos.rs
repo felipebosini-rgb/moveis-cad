@@ -1268,7 +1268,8 @@ fn ajuste_manual_na_prateleira_de_canto_do_trecho_que_passa_sobrevive_a_troca() 
     assert_eq!(material_da_chave(&s), Some(madeirado), "no cego");
     pousar_canto(&mut s, m, TipoDeCanto::Aberto);
     assert_eq!(material_da_chave(&s), Some(madeirado), "de volta ao aberto");
-    assert_eq!(prateleiras_com_recorte(&s, m, 0).len(), 4);
+    // A parte cega de A tem 2 prateleiras no canto aberto (ponto de partida do roupeiro em L).
+    assert_eq!(prateleiras_com_recorte(&s, m, 0).len(), 2);
 }
 
 #[test]
@@ -1289,24 +1290,28 @@ fn roupeiros_em_l_e_em_u_de_fabrica_nao_tem_pendencia_nem_achado() {
 /// de canto (comprimento, largura = yf + 417, posição), os recortes no sistema local e o reforço.
 #[test]
 fn prateleira_de_canto_e_reforco_saem_com_as_medidas_dos_exemplos_1_e_2() {
-    // Exemplo 1 (L, A 1600 passa, B 1000 para): a prateleira de canto de A em X 983, Y −417, com
-    // 598 de comprimento e 992,8 de largura (yf de A ≈ 575,8, mais 417 do vão do canto de B).
+    // Exemplo 1 (L, A 1600 passa, B 1000 para): a prateleira de canto de A em X 983, com 598 de
+    // comprimento. O vão do canto de B no ponto de partida é 473 (o vão de canto cresce até o vão
+    // do resto, 1.1), e não mais 400: a prateleira entra 73 mm a mais nele. Largura = yf de A
+    // (575,8) + 473 + 17 = 1065,8; Y = −(473 + 17) = −490.
     let (s, m, _c) = roupeiro_em_l_inserido();
     for id in prateleiras_com_recorte(&s, m, 0) {
         let c = s.projeto().obter(id).unwrap();
         assert_mm(c.comprimento.mm(), 598.0, "L: comprimento");
-        assert_mm(c.largura.mm(), 992.8, "L: largura");
+        assert_mm(c.largura.mm(), 1065.8, "L: largura");
         assert_mm(c.posicao.translacao[0], 983.0, "L: X");
-        assert_mm(c.posicao.translacao[1], -417.0, "L: Y");
+        assert_mm(c.posicao.translacao[1], -490.0, "L: Y");
         let recortes = recortes_locais(c);
         assert_eq!(recortes.len(), 2, "L: dois recortes");
+        // A altura do recorte (Y) vai de 0 até a frente da prateleira, que agora está 73 mm mais
+        // atrás (510 em vez de 437): o vão do canto de B cresceu para 473.
         assert_eq!(
             recortes[0],
-            [(0.0, 0.0), (118.0, 0.0), (118.0, 437.0), (0.0, 437.0)]
+            [(0.0, 0.0), (118.0, 0.0), (118.0, 510.0), (0.0, 510.0)]
         );
         assert_eq!(
             recortes[1],
-            [(592.8, 0.0), (598.0, 0.0), (598.0, 437.0), (592.8, 437.0)]
+            [(592.8, 0.0), (598.0, 0.0), (598.0, 510.0), (592.8, 510.0)]
         );
     }
     let reforco = s
@@ -1317,7 +1322,8 @@ fn prateleira_de_canto_e_reforco_saem_com_as_medidas_dos_exemplos_1_e_2() {
         .unwrap();
     assert_mm(reforco[0], 1000.0, "L: reforço, X");
     // Exemplo 2 (U, B 1800 passa; A 1000 para à esquerda): a prateleira de canto em X 19, com os
-    // recortes x ∈ [0, 5,2] e x ∈ [480, 598] (y de 0 a 437).
+    // recortes x ∈ [0, 5,2] e x ∈ [480, 598] (y de 0 a 510: o vão do canto de A é 473 no ponto de
+    // partida, 73 mm a mais que os 400 do exemplo, e a prateleira desce até lá).
     let (s, m, _c) = u_inserido();
     let prateleira = prateleiras_com_recorte(&s, m, 1)
         .into_iter()
@@ -1329,16 +1335,16 @@ fn prateleira_de_canto_e_reforco_saem_com_as_medidas_dos_exemplos_1_e_2() {
         .expect("a prateleira de canto de B na ponta esquerda");
     let c = s.projeto().obter(prateleira).unwrap();
     assert_mm(c.comprimento.mm(), 598.0, "U: comprimento");
-    assert_mm(c.posicao.translacao[1], -417.0, "U: Y");
+    assert_mm(c.posicao.translacao[1], -490.0, "U: Y");
     let recortes = recortes_locais(c);
     assert_eq!(recortes.len(), 2, "U: dois recortes");
     assert_eq!(
         recortes[0],
-        [(0.0, 0.0), (5.2, 0.0), (5.2, 437.0), (0.0, 437.0)]
+        [(0.0, 0.0), (5.2, 0.0), (5.2, 510.0), (0.0, 510.0)]
     );
     assert_eq!(
         recortes[1],
-        [(480.0, 0.0), (598.0, 0.0), (598.0, 437.0), (480.0, 437.0)]
+        [(480.0, 0.0), (598.0, 0.0), (598.0, 510.0), (480.0, 510.0)]
     );
 }
 
@@ -1367,11 +1373,154 @@ fn assert_mm(obtido: f64, esperado: f64, qual: &str) {
 fn prateleiras_de_canto_saem_com_recorte_e_o_que_para_tem_o_reforco() {
     // L: A (o que passa) tem as 4 prateleiras do canto com recorte; B (o que para) tem o reforço.
     let (s, m, _c) = roupeiro_em_l_inserido();
-    assert_eq!(prateleiras_com_recorte(&s, m, 0).len(), 4);
+    assert_eq!(prateleiras_com_recorte(&s, m, 0).len(), 2);
     assert_eq!(prateleiras_com_recorte(&s, m, 1).len(), 0);
     assert_eq!(trechos_com_reforco(&s, m), vec![1]);
-    // U: B (o que passa) tem as prateleiras das duas partes de canto com recorte; A e C, o reforço.
+    // U: B (o que passa) tem as prateleiras das duas partes de canto com recorte (2 em cada, no
+    // canto aberto); A e C, o reforço.
     let (s, m, _c) = u_inserido();
-    assert_eq!(prateleiras_com_recorte(&s, m, 1).len(), 8);
+    assert_eq!(prateleiras_com_recorte(&s, m, 1).len(), 4);
     assert_eq!(trechos_com_reforco(&s, m), vec![0, 2]);
+}
+
+// ------------------------------------------------- vão de canto e portas do meio (ponto de partida)
+
+/// As partes da divisão vertical do vão raiz do trecho, na ordem do móvel (vazio se não divide).
+fn partes_de(t: &Trecho) -> &[Parte] {
+    match &t.interior.conteudo {
+        modelo::Conteudo::Dividido { partes, .. } => partes.as_slice(),
+        modelo::Conteudo::Livre(_) => &[],
+    }
+}
+
+/// As quantidades de prateleiras reguláveis dos itens de um vão livre, na ordem.
+fn prateleiras_do_vao(v: &Vao) -> Vec<u8> {
+    match &v.conteudo {
+        modelo::Conteudo::Livre(itens) => itens
+            .iter()
+            .filter_map(|i| match i {
+                Item::PrateleirasRegulaveis { quantidade, .. } => Some(*quantidade),
+                _ => None,
+            })
+            .collect(),
+        modelo::Conteudo::Dividido { .. } => Vec::new(),
+    }
+}
+
+/// Se o vão é livre e vazio (a parte de canto).
+fn vazio(v: &Vao) -> bool {
+    matches!(&v.conteudo, modelo::Conteudo::Livre(itens) if itens.is_empty())
+}
+
+#[test]
+fn roupeiro_em_l_de_fabrica_divide_o_meio_de_a_e_o_vao_de_canto_de_b_fica_igual_ao_do_resto() {
+    let (s, m, _c) = roupeiro_em_l_inserido();
+    let r = receita_de(&s, m);
+    // B (o que para): vão de canto de 473 (metade de 1000 − 3·18, igual ao vão do resto) e um só
+    // vão no resto, com 4 prateleiras e a frente.
+    let b = partes_de(&r.trechos[1]);
+    assert_eq!(b.len(), 2, "{b:?}");
+    assert_eq!(b[0].tamanho, Tamanho::Fixo(Medida::de_decimos(4730)));
+    assert!(vazio(&b[0].vao), "{:?}", b[0].vao);
+    assert_eq!(b[1].tamanho, Tamanho::Proporcao(1));
+    assert_eq!(prateleiras_do_vao(&b[1].vao), vec![4]);
+    // A (o que passa): dois vãos no meio, cada um com porta única (esquerda, direita), nenhum par;
+    // a parte cega do canto tem 2 prateleiras.
+    let a = partes_de(&r.trechos[0]);
+    assert_eq!(a.len(), 3, "{a:?}");
+    assert_eq!(a[0].tamanho, Tamanho::Proporcao(1));
+    assert_eq!(a[1].tamanho, Tamanho::Proporcao(1));
+    assert_eq!(a[2].tamanho, Tamanho::Fixo(Medida::de_mm(600.0).unwrap()));
+    assert_eq!(prateleiras_do_vao(&a[0].vao), vec![4]);
+    assert_eq!(prateleiras_do_vao(&a[1].vao), vec![4]);
+    assert_eq!(prateleiras_do_vao(&a[2].vao), vec![2]);
+    let tipos: Vec<_> = r.trechos[0].frentes.iter().map(|f| f.tipo).collect();
+    assert_eq!(
+        tipos,
+        vec![
+            modelo::TipoFrente::Porta {
+                lado: modelo::LadoPorta::Esquerda
+            },
+            modelo::TipoFrente::Porta {
+                lado: modelo::LadoPorta::Direita
+            },
+        ]
+    );
+}
+
+#[test]
+fn roupeiro_em_u_de_fabrica_tem_vao_de_canto_473_em_a_e_c_e_cegas_de_b_com_2_prateleiras() {
+    let (s, m, _c) = u_inserido();
+    let r = receita_de(&s, m);
+    // A (para na ponta esquerda de B): o meio e a parte de canto na ponta direita (a última).
+    let a = partes_de(&r.trechos[0]);
+    assert_eq!(a.len(), 2, "{a:?}");
+    assert_eq!(a[0].tamanho, Tamanho::Proporcao(1));
+    assert_eq!(a[1].tamanho, Tamanho::Fixo(Medida::de_decimos(4730)));
+    assert!(vazio(&a[1].vao));
+    // C (para na ponta direita de B): a parte de canto na ponta esquerda (a primeira).
+    let c = partes_de(&r.trechos[2]);
+    assert_eq!(c.len(), 2, "{c:?}");
+    assert_eq!(c[0].tamanho, Tamanho::Fixo(Medida::de_decimos(4730)));
+    assert!(vazio(&c[0].vao));
+    assert_eq!(c[1].tamanho, Tamanho::Proporcao(1));
+    // B (passa nos dois cantos): as cegas das pontas com 2 prateleiras e um só vão no meio.
+    let b = partes_de(&r.trechos[1]);
+    assert_eq!(b.len(), 3, "{b:?}");
+    assert_eq!(b[0].tamanho, Tamanho::Fixo(Medida::de_mm(600.0).unwrap()));
+    assert_eq!(prateleiras_do_vao(&b[0].vao), vec![2]);
+    assert_eq!(b[1].tamanho, Tamanho::Proporcao(1));
+    assert_eq!(prateleiras_do_vao(&b[1].vao), vec![4]);
+    assert_eq!(b[2].tamanho, Tamanho::Fixo(Medida::de_mm(600.0).unwrap()));
+    assert_eq!(prateleiras_do_vao(&b[2].vao), vec![2]);
+}
+
+#[test]
+fn balcao_em_l_de_fabrica_segue_com_meio_unico_e_cega_com_uma_prateleira() {
+    let (s, m, _c) = l_inserido();
+    let r = receita_de(&s, m);
+    // A: o meio único (sem divisão de portas, o balcão não divide) e a cega com 1 prateleira.
+    let a = partes_de(&r.trechos[0]);
+    assert_eq!(a.len(), 2, "{a:?}");
+    assert_eq!(a[0].tamanho, Tamanho::Proporcao(1));
+    assert_eq!(prateleiras_do_vao(&a[0].vao), vec![1]);
+    // A cega tem a profundidade do balcão (560) e 1 prateleira.
+    assert_eq!(a[1].tamanho, Tamanho::Fixo(Medida::de_mm(560.0).unwrap()));
+    assert_eq!(prateleiras_do_vao(&a[1].vao), vec![1]);
+    // B: um vão só, com a prateleira do balcão.
+    assert!(partes_de(&r.trechos[1]).is_empty());
+    assert_eq!(prateleiras_do_vao(&r.trechos[1].interior), vec![1]);
+}
+
+#[test]
+fn roupeiro_em_l_com_b_de_600_deixa_o_vao_de_canto_no_minimo_de_400() {
+    let c = catalogo();
+    let mut s = Sessao::nova();
+    let mut p = pedido(PontoDePartida::RoupeiroEmL);
+    p.larguras = [None, Some(Medida::de_mm(600.0).unwrap()), None];
+    let m = s.inserir_movel_de_partida(&p, &c).unwrap();
+    let r = receita_de(&s, m);
+    // Metade de (600 − 3·18) é 273: o mínimo de 400 vale.
+    let b = partes_de(&r.trechos[1]);
+    assert_eq!(b[0].tamanho, Tamanho::Fixo(Medida::de_decimos(4000)));
+    assert!(vazio(&b[0].vao));
+}
+
+#[test]
+fn portas_do_roupeiro_em_l_de_fabrica_diferem_no_maximo_40_mm_e_saem_sem_pendencia_nem_aviso() {
+    let (mut s, m, _c) = roupeiro_em_l_inserido();
+    // A porta é mais alta que larga: a menor dimensão da chapa é a largura da porta.
+    let larguras: Vec<f64> = s
+        .projeto()
+        .chapas_do_movel(m)
+        .filter(|(_, c)| c.papel == modelo::Papel::Porta)
+        .map(|(_, c)| c.comprimento.mm().min(c.largura.mm()))
+        .collect();
+    // Duas portas no A, a do meio do B e a porta própria da parte de canto do B.
+    assert_eq!(larguras.len(), 4, "{larguras:?}");
+    let maior = larguras.iter().copied().fold(f64::MIN, f64::max);
+    let menor = larguras.iter().copied().fold(f64::MAX, f64::min);
+    assert!(maior - menor <= 40.0, "portas de {menor} a {maior} mm");
+    assert!(pendencias_do_motor(&mut s, m).is_empty());
+    assert!(achados_de(&s, m).is_empty(), "{:?}", achados_de(&s, m));
 }

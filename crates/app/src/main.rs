@@ -1786,18 +1786,25 @@ fn main() {
         focar_aba(&app, &e);
     }
     // Só em compilações de teste: `AXIORDOS_TESTE_CAMERA=selecao` enquadra o móvel selecionado
-    // (o canto de perto, para a captura). Depois de 1,5 s: o primeiro tamanho da vista enquadra a
-    // obra toda e desfaria um enquadramento feito antes.
+    // (o canto de perto, para a captura); `olhos` faz o mesmo e baixa a câmera para a altura dos
+    // olhos (elevação de 5°, mesmo azimute e alvo). Depois de 1,5 s: o primeiro tamanho da vista
+    // enquadra a obra toda e desfaria um enquadramento feito antes.
     #[cfg(debug_assertions)]
-    if std::env::var("AXIORDOS_TESTE_CAMERA").as_deref() == Ok("selecao") {
-        let (estado_do_tempo, janela) = (Rc::clone(&estado), app.as_weak());
-        slint::Timer::single_shot(Duration::from_millis(1500), move || {
-            if let Some(app) = janela.upgrade() {
-                let mut e = estado_do_tempo.borrow_mut();
-                e.projeto.sessao.enquadrar_selecao();
-                redesenhar(&app, &mut e);
-            }
-        });
+    {
+        let modo = std::env::var("AXIORDOS_TESTE_CAMERA").unwrap_or_default();
+        if modo == "selecao" || modo == "olhos" {
+            let (estado_do_tempo, janela) = (Rc::clone(&estado), app.as_weak());
+            slint::Timer::single_shot(Duration::from_millis(1500), move || {
+                if let Some(app) = janela.upgrade() {
+                    let mut e = estado_do_tempo.borrow_mut();
+                    e.projeto.sessao.enquadrar_selecao();
+                    if modo == "olhos" {
+                        e.projeto.sessao.definir_elevacao_da_camera(5.0);
+                    }
+                    redesenhar(&app, &mut e);
+                }
+            });
+        }
     }
     app.run().expect("Falha ao executar a janela");
     // O X da janela já encerrou o projeto; isto cobre as outras formas de a janela sumir.

@@ -732,17 +732,16 @@ fn linhas_do_canto(c: &mut Construtor, p: &ParametrosDoMovel, k: usize) -> Vec<L
         ));
     }
     linhas.extend(Construtor::linhas("Tipo", "", 1, tipo));
-    let detalhe_da_regua = match canto.tipo {
-        TipoDeCanto::Cego => "mm, de 0 a 300 (0 = sem régua)",
-        TipoDeCanto::Aberto => "mm, de 0 a 300; no canto aberto não vale (volta com o cego)",
-    };
-    linhas.push(c.campo(
-        "Régua",
-        detalhe_da_regua,
-        1,
-        medida_em_mm(canto.regua),
-        Acao::ReguaDoCanto { indice: k },
-    ));
+    // A régua só vale no canto cego: no aberto o campo não aparece (o valor gravado não muda).
+    if canto.tipo == TipoDeCanto::Cego {
+        linhas.push(c.campo(
+            "Régua",
+            "mm, de 0 a 300 (0 = sem régua)",
+            1,
+            medida_em_mm(canto.regua),
+            Acao::ReguaDoCanto { indice: k },
+        ));
+    }
     linhas
 }
 
@@ -2918,23 +2917,27 @@ pub(crate) mod testes {
             detalhe(&p)
         );
         assert!(botao_do_canto(&p, "Cego").ativo);
-        // De volta ao aberto, pelo botão "Aberto" (que antes vinha apagado). No aberto o campo da
-        // régua diz que ela não vale.
+        // De volta ao aberto, pelo botão "Aberto" (que antes vinha apagado). No aberto não há
+        // linha "Régua"; no cego há, com o detalhe de 0 a 300.
         let b = botao_do_canto(&p, "Aberto").clone();
         clicar(&mut s, &c, m, &p, &b);
         let p = montar(&s, &c, m).unwrap();
         assert_eq!(detalhe(&p), "aberto · passa A · vira à direita");
         let secao = p.secoes.iter().find(|s| s.titulo == "CANTO").unwrap();
+        assert!(
+            !secao.linhas.iter().any(|l| l.titulo == "Régua"),
+            "no canto aberto não há campo da régua"
+        );
+        let b = botao_do_canto(&p, "Cego").clone();
+        clicar(&mut s, &c, m, &p, &b);
+        let p = montar(&s, &c, m).unwrap();
+        let secao = p.secoes.iter().find(|s| s.titulo == "CANTO").unwrap();
         let regua = secao
             .linhas
             .iter()
             .find(|l| l.titulo == "Régua")
-            .expect("campo da régua");
-        assert!(
-            regua.detalhe.contains("no canto aberto não vale"),
-            "{}",
-            regua.detalhe
-        );
+            .expect("no canto cego, o campo da régua");
+        assert_eq!(regua.detalhe, "mm, de 0 a 300 (0 = sem régua)");
     }
 
     #[test]

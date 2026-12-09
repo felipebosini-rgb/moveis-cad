@@ -136,6 +136,8 @@ component LinhaCaixa inherits Rectangle {
     height: 40px;
     opacity: root.habilitado ? 1 : 0.5;
     HorizontalLayout {
+        width: parent.width;
+        height: parent.height;
         spacing: 10px;
         alignment: start;
         Caixa {
@@ -290,24 +292,27 @@ component CartaoAcao inherits Rectangle {
         padding-right: 14px;
         spacing: 12px;
         alignment: start;
-        Rectangle {
-            width: 36px;
-            height: 36px;
-            border-radius: 8px;
-            background: Cores.claro;
-            Path {
-                x: 8px;
-                y: 8px;
-                width: 20px;
-                height: 20px;
-                viewbox-width: 24;
-                viewbox-height: 24;
-                commands: root.icone;
-                stroke: Cores.petroleo;
-                stroke-width: 1.5px;
-                fill: transparent;
-                stroke-line-cap: round;
-                stroke-line-join: round;
+        VerticalLayout {
+            alignment: center;
+            Rectangle {
+                width: 36px;
+                height: 36px;
+                border-radius: 8px;
+                background: Cores.claro;
+                Path {
+                    x: 8px;
+                    y: 8px;
+                    width: 20px;
+                    height: 20px;
+                    viewbox-width: 24;
+                    viewbox-height: 24;
+                    commands: root.icone;
+                    stroke: Cores.petroleo;
+                    stroke-width: 1.5px;
+                    fill: transparent;
+                    stroke-line-cap: round;
+                    stroke-line-join: round;
+                }
             }
         }
         VerticalLayout {
@@ -464,38 +469,40 @@ component LinhaCredito inherits Rectangle {
     in property <string> uso;
     in property <string> licenca;
     height: 38px;
-    HorizontalLayout {
-        padding-left: 16px;
-        padding-right: 16px;
-        spacing: 10px;
-        alignment: start;
-        Text {
-            text: root.nome;
-            font-family: Cores.sans;
-            font-size: 13px;
-            font-weight: 600;
-            color: Cores.tinta;
-            vertical-alignment: center;
-            width: 110px;
-        }
-        Text {
-            text: root.uso;
-            font-family: Cores.sans;
-            font-size: 13px;
-            color: Cores.tinta-suave;
-            vertical-alignment: center;
-            overflow: elide;
-            horizontal-stretch: 1;
-        }
-        Text {
-            text: root.licenca;
-            font-family: Cores.mono;
-            font-size: 11px;
-            color: Cores.tinta-suave;
-            horizontal-alignment: right;
-            vertical-alignment: center;
-            width: 130px;
-        }
+    // Colunas em posição fixa (como o grid do desenho): nome 110 px, uso no meio, licença 130 px à direita.
+    Text {
+        x: 16px;
+        width: 110px;
+        height: parent.height;
+        text: root.nome;
+        font-family: Cores.sans;
+        font-size: 13px;
+        font-weight: 600;
+        color: Cores.tinta;
+        vertical-alignment: center;
+        wrap: word-wrap;
+    }
+    Text {
+        x: 136px;
+        width: parent.width - 292px;
+        height: parent.height;
+        text: root.uso;
+        font-family: Cores.sans;
+        font-size: 13px;
+        color: Cores.tinta-suave;
+        vertical-alignment: center;
+        wrap: word-wrap;
+    }
+    Text {
+        x: parent.width - 146px;
+        width: 130px;
+        height: parent.height;
+        text: root.licenca;
+        font-family: Cores.mono;
+        font-size: 11px;
+        color: Cores.tinta-suave;
+        horizontal-alignment: right;
+        vertical-alignment: center;
     }
     Rectangle {
         y: 0px;
@@ -505,14 +512,14 @@ component LinhaCredito inherits Rectangle {
 }
 
 // Tela que entra com o deslocamento de 14 px e o fade do desenho (0,35 s, cubic-bezier(.2,.8,.2,1)).
-// Com "reduzir movimento" a duração é zero, e a tela aparece direto.
+// Com "reduzir movimento" a duração é zero, e a tela aparece direto. A margem de 40 px é o
+// `padding` de cada tela (a coluna das telas tem 580 px; o conteúdo fica entre 40 e 540 px).
 component Entrada inherits Rectangle {
     in property <bool> animar: true;
     in property <length> largura;
     in property <length> altura;
-    in property <length> margem: 40px;
     property <bool> pronta: false;
-    x: root.pronta ? root.margem : root.margem + 14px;
+    x: root.pronta ? 0px : 14px;
     y: 4px;
     width: root.largura;
     height: root.altura;
@@ -1044,22 +1051,25 @@ export component JanelaInstalador inherits Window {
                             HorizontalLayout {
                                 spacing: 14px;
                                 alignment: start;
-                                Text {
-                                    text: "\{root.progresso}";
-                                    font-family: Cores.titulo;
-                                    font-size: 52px;
-                                    font-weight: 700;
-                                    letter-spacing: -1.56px;
-                                    color: Cores.petroleo;
-                                    vertical-alignment: bottom;
-                                }
-                                Text {
-                                    text: "%";
-                                    font-family: Cores.titulo;
-                                    font-size: 26px;
-                                    font-weight: 700;
-                                    color: Cores.petroleo;
-                                    vertical-alignment: bottom;
+                                HorizontalLayout {
+                                    alignment: start;
+                                    Text {
+                                        text: "\{root.progresso}";
+                                        font-family: Cores.titulo;
+                                        font-size: 52px;
+                                        font-weight: 700;
+                                        letter-spacing: -1.56px;
+                                        color: Cores.petroleo;
+                                        vertical-alignment: bottom;
+                                    }
+                                    Text {
+                                        text: "%";
+                                        font-family: Cores.titulo;
+                                        font-size: 26px;
+                                        font-weight: 700;
+                                        color: Cores.petroleo;
+                                        vertical-alignment: bottom;
+                                    }
                                 }
                                 Text {
                                     text: root.etapa-atual;
@@ -1099,6 +1109,7 @@ export component JanelaInstalador inherits Window {
                                         if e.feita : Path {
                                             width: 16px;
                                             height: 16px;
+                                            y: (parent.height - self.height) / 2;
                                             viewbox-width: 24;
                                             viewbox-height: 24;
                                             commands: "M5 12.5l4.5 4.5L19 7.5";
@@ -1108,21 +1119,22 @@ export component JanelaInstalador inherits Window {
                                             stroke-line-cap: round;
                                             stroke-line-join: round;
                                         }
+                                        // Ponto do desenho: círculo r=5 num quadro de 24, ou seja, ~7 px em 16.
                                         if e.agora : Rectangle {
-                                            width: 10px;
-                                            height: 10px;
-                                            x: 3px;
-                                            y: 3px;
-                                            border-radius: 5px;
+                                            width: 7px;
+                                            height: 7px;
+                                            x: 4.5px;
+                                            y: (parent.height - self.height) / 2;
+                                            border-radius: 3.5px;
                                             background: Cores.petroleo;
                                         }
                                         if !e.feita && !e.agora : Rectangle {
-                                            width: 10px;
-                                            height: 10px;
-                                            x: 3px;
-                                            y: 3px;
-                                            border-radius: 5px;
-                                            border-width: 1.5px;
+                                            width: 7px;
+                                            height: 7px;
+                                            x: 4.5px;
+                                            y: (parent.height - self.height) / 2;
+                                            border-radius: 3.5px;
+                                            border-width: 1.2px;
                                             border-color: Cores.cinza-vazio;
                                         }
                                     }
@@ -1330,7 +1342,7 @@ export component JanelaInstalador inherits Window {
                                     padding-right: 14px;
                                     padding-top: 12px;
                                     spacing: 4px;
-                                    alignment: center;
+                                    alignment: start;
                                     Text {
                                         text: "DETALHES TÉCNICOS";
                                         font-family: Cores.mono;
@@ -1449,7 +1461,7 @@ export component JanelaInstalador inherits Window {
                                     padding-top: 12px;
                                     padding-bottom: 12px;
                                     spacing: 6px;
-                                    alignment: center;
+                                    alignment: start;
                                     Text {
                                         text: "O QUE MUDA · " + root.versao-nova;
                                         font-family: Cores.mono;
@@ -1539,20 +1551,24 @@ export component JanelaInstalador inherits Window {
                         height: 1px;
                         background: Cores.linha;
                     }
-                    HorizontalLayout {
-                        padding-left: 40px;
-                        padding-right: 40px;
+                    // Texto à esquerda (ocupa o que sobra), botões colados à direita, a 40 px da borda.
+                    Text {
+                        x: 40px;
+                        width: parent.width - 80px - botoes.preferred-width - 16px;
+                        height: parent.height;
+                        text: root.rodape;
+                        font-family: Cores.sans;
+                        font-size: 13px;
+                        color: Cores.tinta-suave;
+                        vertical-alignment: center;
+                        wrap: word-wrap;
+                    }
+                    botoes := HorizontalLayout {
+                        x: parent.width - 40px - botoes.preferred-width;
+                        width: botoes.preferred-width;
+                        height: parent.height;
                         spacing: 10px;
-                        alignment: start;
-                        Text {
-                            text: root.rodape;
-                            font-family: Cores.sans;
-                            font-size: 13px;
-                            color: Cores.tinta-suave;
-                            vertical-alignment: center;
-                            overflow: elide;
-                            horizontal-stretch: 1;
-                        }
+                        alignment: end;
                         if root.tela == 0 : Botao {
                             texto: "Cancelar";
                             estilo: 0;
@@ -1727,8 +1743,6 @@ export component JanelaInstalador inherits Window {
                         vertical-stretch: 1;
                     }
                     VerticalLayout {
-                        padding-left: 10px;
-                        padding-right: 10px;
                         for p in root.passos : Rectangle {
                             height: 32px;
                             border-radius: 6px;

@@ -262,8 +262,13 @@ pub fn nome_da_copia_temporaria(semente: u64) -> String {
 /// O nome da placa, lido do nome UTF-16 do adaptador DXGI (até o primeiro zero, sem aspas nem
 /// espaços sobrando).
 pub fn nome_da_placa(descricao: &[u16]) -> String {
-    let fim = descricao.iter().position(|&c| c == 0).unwrap_or(descricao.len());
-    String::from_utf16_lossy(&descricao[..fim]).trim().to_string()
+    let fim = descricao
+        .iter()
+        .position(|&c| c == 0)
+        .unwrap_or(descricao.len());
+    String::from_utf16_lossy(&descricao[..fim])
+        .trim()
+        .to_string()
 }
 
 /// Um adaptador de vídeo, já lido do sistema.
@@ -313,14 +318,13 @@ mod windows_impl {
     use windows::Win32::Graphics::Dxgi::{
         CreateDXGIFactory1, DXGI_ADAPTER_FLAG_SOFTWARE, IDXGIFactory1,
     };
-    use windows::core::Interface;
-    use windows_sys::Win32::Foundation::{CloseHandle, ERROR_CANCELLED};
+    use windows_sys::Win32::Foundation::{CloseHandle, ERROR_CANCELLED, FreeLibrary, GlobalFree};
     use windows_sys::Win32::System::DataExchange::{
         CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData,
     };
-    use windows_sys::Win32::System::LibraryLoader::{FreeLibrary, LoadLibraryW};
+    use windows_sys::Win32::System::LibraryLoader::LoadLibraryW;
     use windows_sys::Win32::System::Memory::{
-        GMEM_MOVEABLE, GlobalAlloc, GlobalFree, GlobalLock, GlobalUnlock,
+        GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock,
     };
     use windows_sys::Win32::System::Ole::CF_UNICODETEXT;
     use windows_sys::Win32::System::Threading::{
@@ -334,9 +338,9 @@ mod windows_impl {
     };
 
     use super::{
-        Adaptador, ErroProcesso, FimDoFilho, Resultado, SuporteGrafico, argumentos_para_apagar_depois,
-        escolher_adaptador, falha_io, fim_do_filho, montar_linha_de_comando,
-        nome_da_copia_temporaria, nome_da_placa,
+        Adaptador, ErroProcesso, FimDoFilho, Resultado, SuporteGrafico,
+        argumentos_para_apagar_depois, escolher_adaptador, falha_io, fim_do_filho,
+        montar_linha_de_comando, nome_da_copia_temporaria, nome_da_placa,
     };
 
     /// Texto UTF-16 terminado em zero, como o Windows quer.
@@ -345,11 +349,7 @@ mod windows_impl {
     }
 
     fn caminho_wide(caminho: &Path) -> Vec<u16> {
-        caminho
-            .as_os_str()
-            .encode_wide()
-            .chain(once(0))
-            .collect()
+        caminho.as_os_str().encode_wide().chain(once(0)).collect()
     }
 
     fn semente() -> u64 {
@@ -517,7 +517,7 @@ mod windows_impl {
                 .is_ok();
                 lista.push(Adaptador {
                     nome: nome_da_placa(&desc.Description),
-                    software: desc.Flags.0 & DXGI_ADAPTER_FLAG_SOFTWARE.0 != 0,
+                    software: desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32 != 0,
                     directx12,
                 });
             }
@@ -633,16 +633,16 @@ mod testes {
 
     #[test]
     fn argumento_simples_fica_sem_aspas() {
-        assert_eq!(montar_linha_de_comando(&["--acao", "reparar"]), "--acao reparar");
+        assert_eq!(
+            montar_linha_de_comando(&["--acao", "reparar"]),
+            "--acao reparar"
+        );
     }
 
     #[test]
     fn pasta_com_espaco_e_acento_vai_entre_aspas() {
         let linha = montar_linha_de_comando(&["--pasta", "C:\\Program Files\\Axiordos\\Açaí"]);
-        assert_eq!(
-            linha,
-            "--pasta \"C:\\Program Files\\Axiordos\\Açaí\""
-        );
+        assert_eq!(linha, "--pasta \"C:\\Program Files\\Axiordos\\Açaí\"");
         assert_eq!(
             separar_linha_de_comando(&linha),
             vec!["--pasta", "C:\\Program Files\\Axiordos\\Açaí"]
@@ -710,7 +710,8 @@ mod testes {
                 "--atalho-area",
             ]
         );
-        let lido = interpretar_relancamento(&separar_linha_de_comando(&montar_linha_de_comando(&args)));
+        let lido =
+            interpretar_relancamento(&separar_linha_de_comando(&montar_linha_de_comando(&args)));
         assert_eq!(
             lido,
             Relancamento {
@@ -742,7 +743,10 @@ mod testes {
     #[test]
     fn opcao_sem_valor_vira_extra() {
         // Opção no fim, sem valor: não é lida, vai para os extras.
-        let args: Vec<String> = ["--elevado", "--acao"].iter().map(|s| s.to_string()).collect();
+        let args: Vec<String> = ["--elevado", "--acao"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
         let lido = interpretar_relancamento(&args);
         assert!(lido.elevado);
         assert_eq!(lido.acao, None);
@@ -796,7 +800,10 @@ mod testes {
             a("Intel UHD", false, false),
             a("RTX", false, true),
         ];
-        assert_eq!(escolher_adaptador(&lista).map(|x| x.nome.as_str()), Some("RTX"));
+        assert_eq!(
+            escolher_adaptador(&lista).map(|x| x.nome.as_str()),
+            Some("RTX")
+        );
 
         let so_antiga = vec![a("Intel UHD", false, false), a("WARP", true, true)];
         assert_eq!(

@@ -12,8 +12,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::Duration;
 
-use slint::Rgba8Pixel;
-use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
+use slint::platform::software_renderer::{MinimalSoftwareWindow, PremultipliedRgbaColor, RepaintBufferType};
 use slint::platform::{Platform, PlatformError, WindowAdapter, WindowEvent};
 use slint::{ComponentHandle, LogicalSize, ModelRc, VecModel};
 
@@ -272,6 +271,15 @@ fn capturas() -> Vec<(&'static str, Ajuste)> {
     ]
 }
 
+/// O renderizador entrega cores pré-multiplicadas pelo alfa; o PNG pede cores comuns.
+fn desfazer_premultiplicacao(p: &PremultipliedRgbaColor) -> [u8; 4] {
+    if p.alpha == 0 {
+        return [0, 0, 0, 0];
+    }
+    let direito = |c: u8| ((u32::from(c) * 255 + u32::from(p.alpha) / 2) / u32::from(p.alpha)).min(255) as u8;
+    [direito(p.red), direito(p.green), direito(p.blue), p.alpha]
+}
+
 /// Anda o relógio simulado em passos de 16 ms, para as animações de entrada terminarem.
 fn passar_tempo(estado: &Estado, total: Duration) {
     let passo = Duration::from_millis(16);
@@ -302,12 +310,12 @@ fn grava_as_capturas_das_telas() {
 
         let adaptador = estado.ultima.borrow().clone().expect("janela criada pela plataforma");
         let (w, h) = ((LARGURA as f32 * ESCALA) as u32, (ALTURA as f32 * ESCALA) as u32);
-        let mut pixels = vec![Rgba8Pixel { r: 0, g: 0, b: 0, a: 0 }; (w * h) as usize];
+        let mut pixels = vec![PremultipliedRgbaColor { red: 0, green: 0, blue: 0, alpha: 0 }; (w * h) as usize];
         adaptador.draw_if_needed(|renderizador| {
             renderizador.render(&mut pixels, w as usize);
         });
-        let bytes: Vec<u8> = pixels.iter().flat_map(|p| [p.r, p.g, p.b, p.a]).collect();
-        let imagem = image::RgbaImage::from_raw(w, h, bytes).expect("tamanho da captura");
+        let imagem = image::RgbaImage::from_raw(w, h, pixels.iter().flat_map(desfazer_premultiplicacao).collect())
+            .expect("tamanho da captura");
         imagem.save(pasta.join(format!("{nome}.png"))).expect("gravar o PNG");
         janela.hide().expect("esconder a janela de captura");
     }

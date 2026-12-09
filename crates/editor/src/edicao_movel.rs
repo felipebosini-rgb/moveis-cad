@@ -645,16 +645,25 @@ pub(crate) fn capitalizada(frase: &str) -> String {
         None => String::new(),
     }
 }
-/// Os tubos de cabideiro do trecho `trecho` do móvel, em `(h, v)` do desenho (a origem é a da
-/// frontal). O tubo vai de um lado a outro do vão, com a altura da seção da regra, no eixo que
-/// fica a `distancia do topo` abaixo da face de baixo da peça de cima. Sem geometria do vão (a
-/// receita que o motor não gera), não há o que desenhar.
-fn tubos_do_cabideiro(
+/// Um tubo de cabideiro no sistema do móvel, em mm (X para a direita, Y da frente para o fundo,
+/// Z para cima). O comprimento é o da regra (com o desconto), a seção é a da regra.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct TuboDoMovel {
+    /// O nó do vão do cabideiro.
+    pub(crate) no: u32,
+    pub(crate) min: [f64; 3],
+    pub(crate) max: [f64; 3],
+}
+
+/// Os tubos de cabideiro do trecho `trecho` do móvel, no sistema do móvel. O tubo vai de um lado
+/// a outro do vão (com o desconto da regra), no eixo que fica a `distancia do topo` abaixo da face
+/// de baixo da peça de cima, centrado na profundidade do vão. Sem geometria do vão (a receita que o
+/// motor não gera), não há o que desenhar.
+pub(crate) fn tubos_do_movel(
     projeto: &Projeto,
     movel: Id<Movel>,
     trecho: usize,
-    origem: (f64, f64),
-) -> Vec<cad2d::vistas::TuboNaFrontal> {
+) -> Vec<TuboDoMovel> {
     use modelo::{Conteudo, Item, RegraFuracao, Vao};
     fn cabideiros(v: &Vao, saida: &mut Vec<(u32, Item)>) {
         match &v.conteudo {
@@ -699,16 +708,59 @@ fn tubos_do_cabideiro(
             continue;
         };
         let eixo = g.z.1 - distancia_topo.unwrap_or(regra.distancia_topo);
-        let meio = regra.altura_secao.mm() / 2.0;
-        let (z_min, z_max) = (eixo.mm() - meio, eixo.mm() + meio);
+        let (meio_altura, meio_largura) = (
+            regra.altura_secao.mm() / 2.0,
+            regra.largura_secao.mm() / 2.0,
+        );
+        let centro_y = (g.y.0.mm() + g.y.1.mm()) / 2.0;
         // O tubo tem o comprimento real (com o desconto da regra), não a largura do vão.
         let (x0, x1) = chapas::motor::interior::trecho_do_tubo((g.x.0, g.x.1), regra);
-        tubos.push(cad2d::vistas::TuboNaFrontal {
-            min: (x0.mm() - origem.0, z_min - origem.1),
-            max: (x1.mm() - origem.0, z_max - origem.1),
+        tubos.push(TuboDoMovel {
+            no,
+            min: [x0.mm(), centro_y - meio_largura, eixo.mm() - meio_altura],
+            max: [x1.mm(), centro_y + meio_largura, eixo.mm() + meio_altura],
         });
     }
     tubos
+}
+
+/// Os tubos de cabideiro do trecho `trecho` do móvel, em `(h, v)` do desenho da frontal (a origem
+/// é a da frontal): o tubo de um lado a outro do vão, na altura da seção da regra.
+fn tubos_do_cabideiro(
+    projeto: &Projeto,
+    movel: Id<Movel>,
+    trecho: usize,
+    origem: (f64, f64),
+) -> Vec<cad2d::vistas::TuboNaFrontal> {
+    tubos_do_movel(projeto, movel, trecho)
+        .into_iter()
+        .map(|t| cad2d::vistas::TuboNaFrontal {
+            min: (t.min[0] - origem.0, t.min[2] - origem.1),
+            max: (t.max[0] - origem.0, t.max[2] - origem.1),
+        })
+        .collect()
+}
+
+/// As ferragens de todos os móveis do projeto para a cena 3D: hoje, o tubo de cada cabideiro, em
+/// todos os trechos. Ver [`vista3d::CenaVista::acrescentar_ferragens`].
+pub fn ferragens_para_cena(projeto: &Projeto) -> Vec<vista3d::FerragemNaCena> {
+    let mut saida = Vec::new();
+    for (movel, m) in projeto.moveis().iter() {
+        let Some(receita) = m.receita.as_ref() else {
+            continue;
+        };
+        for trecho in 0..receita.trechos.len() {
+            for t in tubos_do_movel(projeto, movel, trecho) {
+                saida.push(vista3d::FerragemNaCena {
+                    movel,
+                    no: t.no,
+                    min: t.min,
+                    max: t.max,
+                });
+            }
+        }
+    }
+    saida
 }
 
 #[cfg(test)]

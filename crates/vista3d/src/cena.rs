@@ -76,6 +76,21 @@ pub enum ReferenciaObjeto {
     Chapa { chapa: Id<Chapa>, movel: Id<Movel> },
     /// Uma decoração importada (todos os nós da cena importada são um objeto só).
     Decoracao { malha: Id<ObjetoMalha> },
+    /// Uma ferragem de um móvel desenhada como peça simples (o tubo do cabideiro do vão `no`).
+    /// Não é chapa: nenhuma lista de peças, plano, etiqueta, DXF ou orçamento sai daqui.
+    Ferragem { movel: Id<Movel>, no: u32 },
+}
+
+/// Uma ferragem de móvel para a cena (ver [`CenaVista::acrescentar_ferragens`]): uma caixa no
+/// sistema do próprio móvel, em mm (X para a direita, Y da frente para o fundo, Z para cima).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FerragemNaCena {
+    pub movel: Id<Movel>,
+    /// O nó do vão da ferragem (com o móvel, identifica o objeto).
+    pub no: u32,
+    /// O canto mínimo e o máximo da caixa, no sistema do móvel.
+    pub min: V3,
+    pub max: V3,
 }
 
 /// O que um objeto é, para os passes da IA ([`crate::exportacao`]): decide, com as regras de
@@ -1194,9 +1209,66 @@ impl CenaVista {
     /// - As medidas dos grupos ([`dimensoes_dos_grupos`](Self::dimensoes_dos_grupos)) ficam só com
     ///   as dos grupos que sobraram.
     pub fn so_do_movel(&self, movel: Id<Movel>) -> Self {
-        self.filtrada(
-            |o| matches!(o.referencia, ReferenciaObjeto::Chapa { movel: m, .. } if m == movel),
-        )
+        self.filtrada(|o| {
+            matches!(
+                o.referencia,
+                ReferenciaObjeto::Chapa { movel: m, .. } | ReferenciaObjeto::Ferragem { movel: m, .. }
+                    if m == movel
+            )
+        })
+    }
+
+    /// Acrescenta as ferragens de móveis (ver [`FerragemNaCena`]) como caixas metálicas simples,
+    /// levadas ao mundo pela posição do móvel. Cada uma é um objeto próprio
+    /// ([`ReferenciaObjeto::Ferragem`]), no grupo das chapas do móvel e como peça de móvel para
+    /// os passes da IA. Ferragem de móvel que não está no projeto é ignorada.
+    pub fn acrescentar_ferragens(&mut self, projeto: &Projeto, ferragens: &[FerragemNaCena]) {
+        const COR: [u8; 3] = [200, 200, 205];
+        if ferragens.is_empty() {
+            return;
+        }
+        let aparencia = self.adicionar_aparencia(Aparencia::opaca("Metal", COR, 0.35, 1.0));
+        for f in ferragens {
+            let Some(movel) = projeto.obter(f.movel) else {
+                continue;
+            };
+            let (c, l, e) = (
+                f.max[0] - f.min[0],
+                f.max[1] - f.min[1],
+                f.max[2] - f.min[2],
+            );
+            let local = Transformacao::translacao(f.min[0], f.min[1], f.min[2]);
+            let t = movel.posicao.compor(&local);
+            let malha = MalhaMundo::caixa_orientada(&t, c, l, e, [COR[0], COR[1], COR[2], 255])
+                .com_aparencia(aparencia);
+            // O grupo é o das chapas do móvel (o rótulo já é único na cena); sem chapa, o nome.
+            let grupo = self
+                .objetos
+                .iter()
+                .find_map(|o| match (o.referencia, &o.papel) {
+                    (ReferenciaObjeto::Chapa { movel: m, .. }, Some(p)) if m == f.movel => {
+                        Some(p.grupo.clone())
+                    }
+                    _ => None,
+                })
+                .unwrap_or_else(|| movel.nome.clone());
+            let id = self.adicionar(
+                ReferenciaObjeto::Ferragem {
+                    movel: f.movel,
+                    no: f.no,
+                },
+                "Tubo do cabideiro".to_string(),
+                malha,
+            );
+            self.definir_papel(
+                id,
+                PapelIa {
+                    grupo,
+                    tipo: TipoIa::Chapa,
+                },
+            );
+            self.definir_dimensoes(id, [c, l, e]);
+        }
     }
 
     /// A cena só com os objetos para os quais `manter` diz sim, com os ids **renumerados** (o

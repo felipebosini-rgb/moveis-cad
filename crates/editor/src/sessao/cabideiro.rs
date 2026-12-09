@@ -155,6 +155,30 @@ impl Sessao {
         )
     }
 
+    /// O estado do botão Cabideiro da barra da elevação, para o vão selecionado (o alvo da
+    /// edição): `None` sem vão selecionado; senão `(tem, pode)`, em que `tem` diz que o vão já
+    /// tem cabideiro (o botão tira) e `pode` que o botão está habilitado (põe, ou tira).
+    pub fn botao_do_cabideiro_na_elevacao(&self) -> Option<(bool, bool)> {
+        let no = self.edicao_do_movel()?.alvo()?;
+        let movel = self.movel_da_edicao()?;
+        let r = self.projeto.obter(movel)?.receita.as_ref()?;
+        let tem = item_do_cabideiro(r, no).is_some();
+        Some((tem, tem || self.pode_por_cabideiro(no)))
+    }
+
+    /// Põe ou tira o cabideiro do vão selecionado na elevação (o alvo da edição). A mesma ação do
+    /// painel do vão ([`alternar_cabideiro`](Self::alternar_cabideiro)). Sem vão selecionado, a
+    /// frase vai para a mensagem e nada muda.
+    pub fn alternar_cabideiro_na_elevacao(&mut self) -> Result<ResultadoDaEdicao, ErroEdicao> {
+        let Some(no) = self.edicao_do_movel().and_then(|e| e.alvo()) else {
+            let erro =
+                ErroEdicao::SemAlvo("escolha o vão na elevação para pôr ou tirar o cabideiro");
+            self.mensagem = erro.to_string();
+            return Err(erro);
+        };
+        self.alternar_cabideiro(no)
+    }
+
     /// Muda um campo (tubo, suporte ou distância do topo) do cabideiro do vão `no`. Um passo de
     /// desfazer; recusa (nada muda) se o vão não tem cabideiro ou o motor ganharia pendência nova.
     pub fn aplicar_campo_do_cabideiro(

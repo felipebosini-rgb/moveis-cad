@@ -20,6 +20,8 @@
 mod abertura_gpu;
 mod arquivo_ui;
 #[cfg(test)]
+mod cabideiro_teste;
+#[cfg(test)]
 mod capturas_canto_teste;
 mod carimbo_disco;
 mod catalogo_ui;
@@ -1328,6 +1330,12 @@ fn main() {
     });
     ligar!(on_elevacao_alternar_ocultar_correr, |app, e| {
         e.projeto.sessao.alternar_portas_de_correr_ocultas();
+        e.elevacao.suja = true;
+        depois_da_edicao(&app, e);
+    });
+    ligar!(on_elevacao_alternar_cabideiro, |app, e| {
+        // A recusa (sem vão escolhido, vão que não aceita) vai para a mensagem da sessão.
+        let _ = e.projeto.sessao.alternar_cabideiro_na_elevacao();
         e.elevacao.suja = true;
         depois_da_edicao(&app, e);
     });

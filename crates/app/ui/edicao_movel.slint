@@ -70,6 +70,8 @@ export component TelaElevacao inherits Rectangle {
     in property <bool> tem-correr: false;
     in property <string> texto-correr: "Abrir portas";
     in property <string> texto-ocultar-correr: "Ocultar portas";
+    in property <string> texto-cabideiro: "Pôr cabideiro";
+    in property <bool> pode-cabideiro: false;
     // A faixa de ferramentas: os nomes, a escolhida e se o móvel aceita inserir (tem receita).
     in property <[string]> ferramentas;
     in property <int> ferramenta;
@@ -99,6 +101,7 @@ export component TelaElevacao inherits Rectangle {
     callback alternar-frentes();
     callback alternar-correr();
     callback alternar-ocultar-correr();
+    callback alternar-cabideiro();
     callback concluir();
     callback escolher-ferramenta(int);
     callback campo-editado(int, string);
@@ -155,6 +158,12 @@ export component TelaElevacao inherits Rectangle {
                 altura: 36px;
                 texto: root.texto-ocultar-correr;
                 clicado => { root.alternar-ocultar-correr(); }
+            }
+            Botao {
+                altura: 36px;
+                texto: root.texto-cabideiro;
+                habilitado: root.pode-cabideiro;
+                clicado => { root.alternar-cabideiro(); }
             }
             Botao {
                 altura: 36px;

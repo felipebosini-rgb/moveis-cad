@@ -2,6 +2,7 @@
 //! um passo de desfazer por ação, as recusas, e o cabideiro dos closets em L.
 
 use catalogo::CatalogoDaEmpresa;
+use editor::edicao_movel::insercao::FerramentaDaElevacao;
 use editor::{
     CampoDoCabideiro, EdicaoDoMovel, ErroEdicao, PedidoDeInsercao, PontoDePartida, Sessao,
 };
@@ -9,6 +10,7 @@ use modelo::{
     Conteudo, Id, Item, ItemFerragem, Material, Medida, Movel, Receita, RegraFuracao, Sentido,
     TipoMaterial, Vao,
 };
+use vista3d::{CenaVista, ReferenciaObjeto};
 
 fn chapa(codigo: &str, nome: &str, espessura_mm: i32, veio: bool) -> Material {
     Material {
@@ -431,4 +433,147 @@ fn elevacao_desenha_o_tubo_no_vao_na_altura_do_eixo() {
     assert!((altura - 15.0).abs() < 1e-6, "{t:?}");
     let eixo = (t.max.1 + t.min.1) / 2.0 + frontal.origem.1;
     assert!((eixo - 2122.0).abs() < 1e-6, "{eixo}");
+}
+
+/// Um vão da elevação com prateleira (a torre de fábrica, sem tirar as prateleiras).
+fn torre_com_prateleiras() -> (Sessao, Id<Movel>) {
+    let mut s = Sessao::nova();
+    let m = s
+        .inserir_movel_de_partida(&pedido(PontoDePartida::Torre), &catalogo(true))
+        .unwrap();
+    assert!(s.entrar_na_edicao_do_movel());
+    (s, m)
+}
+
+/// O mouse sobre o vão `no` da elevação: o vão só vira alvo com uma ferramenta de inserir ativa
+/// (com `Selecionar`, o clique escolhe chapa). A prateleira serve só para escolher o vão: o mouse
+/// parado nada insere.
+fn mouse_sobre_o_vao(s: &mut Sessao, no: u32) {
+    s.escolher_ferramenta_da_elevacao(FerramentaDaElevacao::Prateleira);
+    let c = centro_do_vao(s, no);
+    s.mover_na_elevacao(Some(c), 0.0);
+}
+
+/// O centro do vão `no` na elevação, em `(h, v)` do desenho.
+fn centro_do_vao(s: &mut Sessao, no: u32) -> (f64, f64) {
+    let v = s
+        .vaos_da_elevacao()
+        .expect("vãos")
+        .iter()
+        .find(|v| v.no == no)
+        .expect("o vão existe")
+        .clone();
+    ((v.min.0 + v.max.0) / 2.0, (v.min.1 + v.max.1) / 2.0)
+}
+
+/// Os objetos de ferragem (tubo de cabideiro) de um móvel na cena.
+fn ferragens_na_cena(cena: &CenaVista, movel: Id<Movel>) -> Vec<usize> {
+    cena.objetos
+        .iter()
+        .enumerate()
+        .filter(|(_, o)| matches!(o.referencia, ReferenciaObjeto::Ferragem { movel: m, .. } if m == movel))
+        .map(|(i, _)| i)
+        .collect()
+}
+
+#[test]
+fn cena_3d_tem_o_tubo_no_vao_com_o_comprimento_da_regra() {
+    let (mut s, m) = torre_vazia();
+    assert!(ferragens_na_cena(&s.cena_da_obra(), m).is_empty());
+    let chapas_antes = s.cena_da_obra().objetos.len();
+    s.alternar_cabideiro(0).unwrap();
+    let cena = s.cena_da_obra();
+    let tubos = ferragens_na_cena(&cena, m);
+    assert_eq!(tubos.len(), 1, "um tubo no vão do cabideiro");
+    // Só o tubo é novo na cena: as chapas do móvel são as mesmas.
+    assert_eq!(cena.objetos.len(), chapas_antes + 1);
+    let tubo = &cena.objetos[tubos[0]];
+    // A torre de fábrica: vão de 18 a 582 mm em X; o tubo tem o comprimento da regra (560, com o
+    // desconto de 4 mm). Seção de 30 (profundidade) por 15 (altura), com o eixo 60 mm abaixo do
+    // topo do vão, em Z = 2122 mm no sistema do móvel.
+    let t = s.projeto().obter(m).unwrap().posicao;
+    let origem = t.aplicar([0.0, 0.0, 0.0]);
+    let (min, max) = (tubo.caixa.min, tubo.caixa.max);
+    assert!(((max[0] - min[0]) - 560.0).abs() < 0.1, "{min:?} {max:?}");
+    assert!(((max[1] - min[1]) - 30.0).abs() < 0.1, "{min:?} {max:?}");
+    assert!(((max[2] - min[2]) - 15.0).abs() < 0.1, "{min:?} {max:?}");
+    assert!((min[0] - (origem[0] + 20.0)).abs() < 0.1, "{min:?}");
+    let eixo_z = (min[2] + max[2]) / 2.0;
+    assert!(
+        (eixo_z - t.aplicar([0.0, 0.0, 2122.0])[2]).abs() < 0.1,
+        "{eixo_z}"
+    );
+    let d = tubo.dimensoes_mm.expect("as medidas do tubo");
+    assert!(
+        (d[0] - 560.0).abs() < 0.1 && (d[1] - 30.0).abs() < 0.1 && (d[2] - 15.0).abs() < 0.1,
+        "{d:?}"
+    );
+}
+
+#[test]
+fn cena_3d_do_movel_em_edicao_mostra_o_tubo_e_so_some_com_a_retirada() {
+    let (mut s, m) = torre_vazia();
+    s.alternar_cabideiro(0).unwrap();
+    assert_eq!(ferragens_na_cena(&s.cena(), m).len(), 1);
+    s.alternar_cabideiro(0).unwrap();
+    assert!(ferragens_na_cena(&s.cena(), m).is_empty());
+    s.desfazer().unwrap();
+    assert_eq!(ferragens_na_cena(&s.cena(), m).len(), 1);
+}
+
+#[test]
+fn o_tubo_nao_vira_chapa_nem_muda_as_pecas_do_projeto() {
+    let (mut s, m) = torre_vazia();
+    let chapas = s.projeto().chapas().len();
+    s.alternar_cabideiro(0).unwrap();
+    assert_eq!(s.projeto().chapas().len(), chapas);
+    let cena = s.cena_da_obra();
+    let nas_chapas = cena
+        .objetos
+        .iter()
+        .filter(|o| matches!(o.referencia, ReferenciaObjeto::Chapa { movel, .. } if movel == m))
+        .count();
+    assert_eq!(
+        nas_chapas, chapas,
+        "a cena tem uma caixa por chapa, sem o tubo"
+    );
+}
+
+#[test]
+fn botao_da_elevacao_poe_e_tira_no_vao_selecionado() {
+    let (mut s, m) = torre_vazia();
+    // Sem vão escolhido: o botão está desabilitado e a ação é recusada com uma frase.
+    assert_eq!(s.botao_do_cabideiro_na_elevacao(), None);
+    assert!(matches!(
+        s.alternar_cabideiro_na_elevacao(),
+        Err(ErroEdicao::SemAlvo(_))
+    ));
+    assert!(cabideiros(&receita(&s, m)).is_empty());
+    assert!(!s.mensagem().is_empty());
+
+    // Com o vão escolhido (o mouse sobre ele), o botão põe.
+    mouse_sobre_o_vao(&mut s, 0);
+    assert_eq!(s.botao_do_cabideiro_na_elevacao(), Some((false, true)));
+    s.alternar_cabideiro_na_elevacao().unwrap();
+    assert_eq!(cabideiros(&receita(&s, m)).len(), 1);
+
+    // O vão agora tem cabideiro: o botão tira, e continua habilitado.
+    mouse_sobre_o_vao(&mut s, 0);
+    assert_eq!(s.botao_do_cabideiro_na_elevacao(), Some((true, true)));
+    s.alternar_cabideiro_na_elevacao().unwrap();
+    assert!(cabideiros(&receita(&s, m)).is_empty());
+    s.projeto().validar().unwrap();
+}
+
+#[test]
+fn botao_da_elevacao_fica_desabilitado_no_vao_que_nao_aceita() {
+    let (mut s, m) = torre_com_prateleiras();
+    mouse_sobre_o_vao(&mut s, 0);
+    assert_eq!(s.botao_do_cabideiro_na_elevacao(), Some((false, false)));
+    let antes = receita(&s, m);
+    assert!(matches!(
+        s.alternar_cabideiro_na_elevacao(),
+        Err(ErroEdicao::VaoOcupado { no: 0, .. })
+    ));
+    assert_eq!(receita(&s, m), antes);
 }

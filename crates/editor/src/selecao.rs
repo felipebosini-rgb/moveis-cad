@@ -128,6 +128,8 @@ impl Selecao {
                 Item::Chapa(chapa)
             }
             (_, ReferenciaObjeto::Chapa { movel, .. }) => Item::Movel(movel),
+            // A ferragem (tubo do cabideiro) é do móvel: o clique seleciona o móvel.
+            (_, ReferenciaObjeto::Ferragem { movel, .. }) => Item::Movel(movel),
             (_, ReferenciaObjeto::Decoracao { malha }) => Item::Decoracao(malha),
         }
     }
@@ -136,7 +138,8 @@ impl Selecao {
     fn fora_do_contexto(&self, alvo: ReferenciaObjeto) -> bool {
         match (self.contexto, alvo) {
             (Contexto::Raiz, _) => false,
-            (Contexto::Movel(atual), ReferenciaObjeto::Chapa { movel, .. }) => atual != movel,
+            (Contexto::Movel(atual), ReferenciaObjeto::Chapa { movel, .. })
+            | (Contexto::Movel(atual), ReferenciaObjeto::Ferragem { movel, .. }) => atual != movel,
             (Contexto::Movel(_), ReferenciaObjeto::Decoracao { .. }) => true,
         }
     }
@@ -172,6 +175,12 @@ impl Selecao {
                 self.contexto = Contexto::Raiz;
                 self.itens.clear();
                 self.itens.insert(Item::Decoracao(malha));
+            }
+            // A ferragem (tubo do cabideiro) não tem contexto próprio: seleciona o móvel dela.
+            Some(ReferenciaObjeto::Ferragem { movel, .. }) => {
+                self.contexto = Contexto::Raiz;
+                self.itens.clear();
+                self.itens.insert(Item::Movel(movel));
             }
             None => {
                 self.contexto = Contexto::Raiz;

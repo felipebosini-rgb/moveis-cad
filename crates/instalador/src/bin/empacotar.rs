@@ -53,7 +53,11 @@ fn main() -> ExitCode {
     match empacotar(&versao, &componentes) {
         Ok(bytes) => match std::fs::write(&saida, &bytes) {
             Ok(()) => {
-                println!("Pacote gravado: {} ({} bytes)", saida.display(), bytes.len());
+                println!(
+                    "Pacote gravado: {} ({} bytes)",
+                    saida.display(),
+                    bytes.len()
+                );
                 ExitCode::SUCCESS
             }
             Err(e) => {

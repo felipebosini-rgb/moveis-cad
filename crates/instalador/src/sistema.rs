@@ -36,7 +36,10 @@ impl RegistroPrograma {
             versao: versao.to_string(),
             editor: "Axiordos".to_string(),
             pasta: pasta.display().to_string(),
-            icone: pasta.join(crate::pacote::NOME_PROGRAMA).display().to_string(),
+            icone: pasta
+                .join(crate::pacote::NOME_PROGRAMA)
+                .display()
+                .to_string(),
             desinstalar: format!("\"{}\" --acao desinstalar", manutencao.display()),
             modificar: format!("\"{}\"", manutencao.display()),
             tamanho_kb,
@@ -170,7 +173,11 @@ impl Sistema for SistemaEmMemoria {
     }
 
     fn associacao_ler(&self, escopo: Escopo) -> io::Result<Option<String>> {
-        Ok(self.associacoes.borrow().get(&chave_escopo(escopo)).cloned())
+        Ok(self
+            .associacoes
+            .borrow()
+            .get(&chave_escopo(escopo))
+            .cloned())
     }
 
     fn associacao_gravar(&self, escopo: Escopo, _programa: &Path) -> io::Result<()> {

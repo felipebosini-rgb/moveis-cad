@@ -65,8 +65,11 @@ impl Instalacao {
 
     fn conferir(&self, caminho: &Path) -> Resultado<()> {
         let recusa = |motivo: String| {
-            Erro::new(Codigo::Registro, format!("O registro de instalação não é válido: {motivo}"))
-                .em(caminho)
+            Erro::new(
+                Codigo::Registro,
+                format!("O registro de instalação não é válido: {motivo}"),
+            )
+            .em(caminho)
         };
         if self.formato != FORMATO_REGISTRO || self.produto != PRODUTO {
             return Err(recusa("formato ou produto desconhecido".into()));

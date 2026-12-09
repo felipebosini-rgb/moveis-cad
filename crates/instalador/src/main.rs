@@ -98,7 +98,8 @@ fn carregar_pacote(o: &Opcoes) -> Result<Pacote, Erro> {
 }
 
 fn copia_de_si() -> Result<PathBuf, Erro> {
-    std::env::current_exe().map_err(|e| Erro::new(Codigo::Arquivo, format!("não sei onde estou: {e}")))
+    std::env::current_exe()
+        .map_err(|e| Erro::new(Codigo::Arquivo, format!("não sei onde estou: {e}")))
 }
 
 fn mostrar(relatorio: &Relatorio) {
@@ -107,7 +108,10 @@ fn mostrar(relatorio: &Relatorio) {
     for aviso in &relatorio.avisos {
         println!("Aviso: {aviso}");
     }
-    println!("Registro de eventos: {}", relatorio.registro_de_eventos.display());
+    println!(
+        "Registro de eventos: {}",
+        relatorio.registro_de_eventos.display()
+    );
 }
 
 fn executar(argumentos: &[String]) -> Result<(), Falha> {
@@ -136,7 +140,11 @@ fn executar(argumentos: &[String]) -> Result<(), Falha> {
             let mut pacote = carregar_pacote(&o)?;
             let pedido = PedidoInstalar {
                 pasta,
-                escopo: if o.todos_usuarios { Escopo::TodosUsuarios } else { Escopo::SoParaMim },
+                escopo: if o.todos_usuarios {
+                    Escopo::TodosUsuarios
+                } else {
+                    Escopo::SoParaMim
+                },
                 todos_componentes: o.todos,
                 atalho_area: o.atalho_area,
                 associar: !o.sem_axarq,
@@ -146,7 +154,10 @@ fn executar(argumentos: &[String]) -> Result<(), Falha> {
         "atualizar" => {
             let pasta = pasta_obrigatoria(&o)?;
             let mut pacote = carregar_pacote(&o)?;
-            let pedido = PedidoAtualizar { pasta, todos_componentes: o.todos };
+            let pedido = PedidoAtualizar {
+                pasta,
+                todos_componentes: o.todos,
+            };
             instalador::transacao::atualizar(&mut ctx, &pedido, &mut pacote, &copia_de_si()?)?
         }
         "reparar" => {

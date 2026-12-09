@@ -12,8 +12,8 @@ use zip::write::SimpleFileOptions;
 
 use crate::erro::{Codigo, Erro, Resultado};
 use crate::pacote::{
-    ArquivoDoPacote, Componente, FORMATO, Manifesto, NOME_MANIFESTO, PRODUTO, Pacote,
-    sha256_hex, validar_caminho_relativo, validar_manifesto,
+    ArquivoDoPacote, Componente, FORMATO, Manifesto, NOME_MANIFESTO, PRODUTO, Pacote, sha256_hex,
+    validar_caminho_relativo, validar_manifesto,
 };
 
 /// Uma pasta de componente a empacotar.
@@ -67,7 +67,12 @@ pub fn empacotar(versao: &str, componentes: &[OrigemDeComponente]) -> Resultado<
     }
     let bytes = zip
         .finish()
-        .map_err(|e| Erro::new(Codigo::Arquivo, format!("não consegui fechar o pacote: {e}")))?
+        .map_err(|e| {
+            Erro::new(
+                Codigo::Arquivo,
+                format!("não consegui fechar o pacote: {e}"),
+            )
+        })?
         .into_inner();
     // Confere o que foi gerado, com o mesmo leitor do instalador.
     Pacote::abrir(bytes.clone())?;
@@ -80,14 +85,24 @@ fn escrever(
     bytes: &[u8],
     opcoes: SimpleFileOptions,
 ) -> Resultado<()> {
-    zip.start_file(nome, opcoes)
-        .map_err(|e| Erro::new(Codigo::Arquivo, format!("não consegui gravar {nome} no pacote: {e}")))?;
-    zip.write_all(bytes)
-        .map_err(|e| Erro::new(Codigo::Arquivo, format!("não consegui gravar {nome} no pacote: {e}")))
+    zip.start_file(nome, opcoes).map_err(|e| {
+        Erro::new(
+            Codigo::Arquivo,
+            format!("não consegui gravar {nome} no pacote: {e}"),
+        )
+    })?;
+    zip.write_all(bytes).map_err(|e| {
+        Erro::new(
+            Codigo::Arquivo,
+            format!("não consegui gravar {nome} no pacote: {e}"),
+        )
+    })
 }
 
 fn relativo_no_disco(relativo: &str) -> PathBuf {
-    relativo.split('/').fold(PathBuf::new(), |acc, s| acc.join(s))
+    relativo
+        .split('/')
+        .fold(PathBuf::new(), |acc, s| acc.join(s))
 }
 
 /// Lista os arquivos de uma pasta, recursivamente, com caminho relativo e `/`. Links simbólicos
@@ -103,7 +118,9 @@ fn colher(raiz: &Path, pasta: &Path, saida: &mut Vec<String>) -> Resultado<()> {
         } else if meta.is_file() {
             let relativo = caminho
                 .strip_prefix(raiz)
-                .map_err(|_| Erro::new(Codigo::Arquivo, "caminho fora da pasta do componente").em(&caminho))?
+                .map_err(|_| {
+                    Erro::new(Codigo::Arquivo, "caminho fora da pasta do componente").em(&caminho)
+                })?
                 .components()
                 .map(|c| c.as_os_str().to_string_lossy().into_owned())
                 .collect::<Vec<_>>()

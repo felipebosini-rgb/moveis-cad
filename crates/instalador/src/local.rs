@@ -94,14 +94,23 @@ fn chave(texto: &str) -> String {
 /// Programas, do usuário, da área de trabalho ou dos documentos (sem subpasta).
 pub fn validar_pasta(pasta: &Path, ambiente: &Ambiente) -> Resultado<()> {
     let texto = pasta.to_str().ok_or_else(|| {
-        Erro::new(Codigo::PastaNaoPermitida, "Escolha uma pasta com nome em texto simples.")
+        Erro::new(
+            Codigo::PastaNaoPermitida,
+            "Escolha uma pasta com nome em texto simples.",
+        )
     })?;
     let recusa = |motivo: &str| {
-        Erro::new(Codigo::PastaNaoPermitida, format!("Pasta recusada: {motivo}.")).em(pasta)
+        Erro::new(
+            Codigo::PastaNaoPermitida,
+            format!("Pasta recusada: {motivo}."),
+        )
+        .em(pasta)
     };
     let s = texto.replace('/', "\\");
     if s.starts_with("\\\\") {
-        return Err(recusa("pasta de rede (UNC) não é suportada; escolha uma pasta deste computador"));
+        return Err(recusa(
+            "pasta de rede (UNC) não é suportada; escolha uma pasta deste computador",
+        ));
     }
     let b = s.as_bytes();
     let com_unidade = b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && b[2] == b'\\';
@@ -121,7 +130,10 @@ pub fn validar_pasta(pasta: &Path, ambiente: &Ambiente) -> Resultado<()> {
     if resto.contains(':') {
         return Err(recusa("o caminho não pode ter \":\""));
     }
-    if resto.chars().any(|c| matches!(c, '<' | '>' | '"' | '|' | '?' | '*') || c.is_control()) {
+    if resto
+        .chars()
+        .any(|c| matches!(c, '<' | '>' | '"' | '|' | '?' | '*') || c.is_control())
+    {
         return Err(recusa("o caminho tem caracteres que o Windows não aceita"));
     }
     let atual = chave(&s);
@@ -136,13 +148,13 @@ pub fn validar_pasta(pasta: &Path, ambiente: &Ambiente) -> Resultado<()> {
     .iter()
     .filter_map(|nome| ambiente.valor(nome))
     .map(chave)
-    .chain(
-        ["Desktop", "Documents"]
-            .iter()
-            .filter_map(|pasta| ambiente.valor("USERPROFILE").map(|u| chave(&format!("{u}\\{pasta}")))),
-    )
+    .chain(["Desktop", "Documents"].iter().filter_map(|pasta| {
+        ambiente
+            .valor("USERPROFILE")
+            .map(|u| chave(&format!("{u}\\{pasta}")))
+    }))
     .collect();
-    if protegidas.iter().any(|p| *p == atual) {
+    if protegidas.contains(&atual) {
         return Err(recusa(
             "é uma pasta protegida do Windows ou do usuário; escolha uma subpasta",
         ));
@@ -222,11 +234,17 @@ mod testes {
             .join("Programs")
             .join("Axiordos")
             .join("Arq");
-        assert_eq!(pasta_padrao(Escopo::SoParaMim, &amb()), Some(esperado_so_para_mim));
+        assert_eq!(
+            pasta_padrao(Escopo::SoParaMim, &amb()),
+            Some(esperado_so_para_mim)
+        );
         let esperado_todos = PathBuf::from("C:\\Program Files")
             .join("Axiordos")
             .join("Arq");
-        assert_eq!(pasta_padrao(Escopo::TodosUsuarios, &amb()), Some(esperado_todos));
+        assert_eq!(
+            pasta_padrao(Escopo::TodosUsuarios, &amb()),
+            Some(esperado_todos)
+        );
         assert_eq!(pasta_padrao(Escopo::SoParaMim, &Ambiente::de(&[])), None);
     }
 
@@ -275,7 +293,10 @@ mod testes {
             "C:\\Users\\ana\\Desktop",
             "C:\\Users\\ana\\Documents\\",
         ] {
-            assert!(validar_pasta(Path::new(p), &amb()).is_err(), "{p} deveria ser recusado");
+            assert!(
+                validar_pasta(Path::new(p), &amb()).is_err(),
+                "{p} deveria ser recusado"
+            );
         }
     }
 
@@ -289,7 +310,9 @@ mod testes {
             .join(NOME_ATALHO);
         let a = atalhos(Escopo::SoParaMim, &amb());
         assert_eq!(a.menu, Some(menu_do_usuario));
-        let area = PathBuf::from("C:\\Users\\ana").join("Desktop").join(NOME_ATALHO);
+        let area = PathBuf::from("C:\\Users\\ana")
+            .join("Desktop")
+            .join(NOME_ATALHO);
         assert_eq!(a.area_de_trabalho, Some(area));
         let publico = atalhos(Escopo::TodosUsuarios, &amb());
         let menu_publico = PathBuf::from("C:\\ProgramData")

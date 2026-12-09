@@ -132,7 +132,11 @@ impl Erro {
 
     /// Texto com todos os detalhes, para o "Copiar detalhes" e para o registro de eventos.
     pub fn detalhes(&self) -> String {
-        let mut texto = format!("Código: {}\nMensagem: {}", self.codigo.texto(), self.mensagem);
+        let mut texto = format!(
+            "Código: {}\nMensagem: {}",
+            self.codigo.texto(),
+            self.mensagem
+        );
         if let Some(c) = &self.caminho {
             texto.push_str(&format!("\nCaminho: {}", c.display()));
         }

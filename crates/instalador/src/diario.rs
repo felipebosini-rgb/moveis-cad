@@ -96,6 +96,22 @@ pub fn ler(pasta: &Path) -> Resultado<Option<Diario>> {
     })
 }
 
+/// O caminho do temporário usado para gravar o diário com segurança.
+fn caminho_do_temporario(pasta: &Path) -> PathBuf {
+    pasta.join(format!("{NOME_DIARIO}.tmp"))
+}
+
+/// Apaga o temporário do diário, se sobrou de uma gravação interrompida (queda de energia). Ele
+/// nunca é o diário de verdade: o que vale é o diário que já existia, ou nenhum.
+pub fn apagar_temporario(pasta: &Path) -> Resultado<()> {
+    let caminho = caminho_do_temporario(pasta);
+    match fs::remove_file(&caminho) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(Erro::arquivo(&caminho, &e)),
+    }
+}
+
 /// Grava o diário de forma atômica: escreve num temporário, sincroniza e troca de nome. Cria a
 /// pasta se ela não existir (o passo `CriarPasta` que a criou já está no diário).
 pub fn gravar(diario: &Diario) -> Resultado<()> {
@@ -104,7 +120,7 @@ pub fn gravar(diario: &Diario) -> Resultado<()> {
         fs::create_dir_all(pasta).map_err(|e| Erro::arquivo(pasta, &e))?;
     }
     let final_ = caminho_do_diario(pasta);
-    let temporario = pasta.join(format!("{NOME_DIARIO}.tmp"));
+    let temporario = caminho_do_temporario(pasta);
     let bytes = serde_json::to_vec_pretty(diario).expect("o diário sempre serializa");
     let mut arquivo = File::create(&temporario).map_err(|e| Erro::arquivo(&temporario, &e))?;
     arquivo
@@ -159,12 +175,12 @@ pub fn desfazer(diario: &Diario, sistema: &dyn Sistema) -> Resultado<Vec<PathBuf
                 }
             }
             Passo::Registro { escopo, anterior } => match anterior {
-                Some(valores) => sistema
-                    .registro_gravar(*escopo, valores)
-                    .map_err(|e| Erro::windows("Não foi possível desfazer o registro do Windows.", &e))?,
-                None => sistema
-                    .registro_remover(*escopo)
-                    .map_err(|e| Erro::windows("Não foi possível desfazer o registro do Windows.", &e))?,
+                Some(valores) => sistema.registro_gravar(*escopo, valores).map_err(|e| {
+                    Erro::windows("Não foi possível desfazer o registro do Windows.", &e)
+                })?,
+                None => sistema.registro_remover(*escopo).map_err(|e| {
+                    Erro::windows("Não foi possível desfazer o registro do Windows.", &e)
+                })?,
             },
             Passo::Associacao {
                 escopo,
@@ -172,13 +188,15 @@ pub fn desfazer(diario: &Diario, sistema: &dyn Sistema) -> Resultado<Vec<PathBuf
                 anterior,
             } => {
                 if anterior.as_deref() == Some(PROGID) {
-                    sistema
-                        .associacao_gravar(*escopo, programa)
-                        .map_err(|e| Erro::windows("Não foi possível desfazer a associação de arquivos.", &e))?;
+                    sistema.associacao_gravar(*escopo, programa).map_err(|e| {
+                        Erro::windows("Não foi possível desfazer a associação de arquivos.", &e)
+                    })?;
                 } else {
                     sistema
                         .associacao_restaurar(*escopo, programa, anterior.as_deref())
-                        .map_err(|e| Erro::windows("Não foi possível desfazer a associação de arquivos.", &e))?;
+                        .map_err(|e| {
+                            Erro::windows("Não foi possível desfazer a associação de arquivos.", &e)
+                        })?;
                 }
             }
         }

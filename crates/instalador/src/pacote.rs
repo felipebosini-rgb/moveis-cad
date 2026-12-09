@@ -86,7 +86,11 @@ pub fn sha256_hex(bytes: &[u8]) -> String {
 /// Se o nome (a parte antes do primeiro ponto) é reservado pelo Windows: `CON`, `PRN`, `AUX`,
 /// `NUL` e `COM1`-`COM9`/`LPT1`-`LPT9` (com os superescritos ¹²³ também).
 pub fn nome_reservado_windows(segmento: &str) -> bool {
-    let base = segmento.split('.').next().unwrap_or("").to_ascii_uppercase();
+    let base = segmento
+        .split('.')
+        .next()
+        .unwrap_or("")
+        .to_ascii_uppercase();
     if matches!(base.as_str(), "CON" | "PRN" | "AUX" | "NUL") {
         return true;
     }
@@ -151,7 +155,10 @@ fn invalido(mensagem: impl Into<String>) -> Erro {
 }
 
 fn hostil(mensagem: impl Into<String>) -> Erro {
-    Erro::new(Codigo::PacoteInvalido, format!("Pacote recusado: {}", mensagem.into()))
+    Erro::new(
+        Codigo::PacoteInvalido,
+        format!("Pacote recusado: {}", mensagem.into()),
+    )
 }
 
 fn caminho_invalido(caminho: &str, motivo: &str) -> Erro {
@@ -179,7 +186,10 @@ fn versao_valida(versao: &str) -> bool {
 }
 
 fn hex_minusculo_64(texto: &str) -> bool {
-    texto.len() == 64 && texto.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    texto.len() == 64
+        && texto
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
 /// Confere um manifesto por inteiro: formato, produto, versão, componentes, caminhos, hashes,
@@ -205,7 +215,10 @@ pub fn validar_manifesto(m: &Manifesto) -> Resultado<()> {
     let mut quantidade = 0usize;
     for c in &m.componentes {
         if !id_valido(&c.id) || !ids.insert(c.id.clone()) {
-            return Err(invalido(format!("componente \"{}\" inválido ou repetido", c.id)));
+            return Err(invalido(format!(
+                "componente \"{}\" inválido ou repetido",
+                c.id
+            )));
         }
         if c.id == COMPONENTE_OBRIGATORIO {
             if !c.obrigatorio {
@@ -222,7 +235,10 @@ pub fn validar_manifesto(m: &Manifesto) -> Resultado<()> {
             if !a.caminho.contains('/')
                 && (minusculo == NOME_MANIFESTO || minusculo == NOME_INSTALADOR)
             {
-                return Err(invalido(format!("\"{}\" é nome reservado da raiz", a.caminho)));
+                return Err(invalido(format!(
+                    "\"{}\" é nome reservado da raiz",
+                    a.caminho
+                )));
             }
             if !hex_minusculo_64(&a.sha256) {
                 return Err(invalido(format!("SHA-256 inválido em {}", a.caminho)));
@@ -327,7 +343,10 @@ impl Pacote {
                 }
                 let (comp, desc) = (entrada.compressed_size(), entrada.size());
                 if desc >= TAMANHO_MINIMO_PARA_RAZAO && comp.saturating_mul(MAX_RAZAO) < desc {
-                    return Err(hostil(format!("razão de compressão suspeita em {}", a.caminho)));
+                    return Err(hostil(format!(
+                        "razão de compressão suspeita em {}",
+                        a.caminho
+                    )));
                 }
             }
         }

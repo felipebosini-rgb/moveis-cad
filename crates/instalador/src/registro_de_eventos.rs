@@ -18,7 +18,11 @@ impl RegistroDeEventos {
     pub fn abrir(pasta: &Path, operacao: &str) -> Self {
         let momento = chrono::Local::now().format("%Y-%m-%d-%H%M%S-%3f");
         let caminho = pasta.join(format!("AxiordosArq-instalador-{operacao}-{momento}.log"));
-        let arquivo = OpenOptions::new().create_new(true).append(true).open(&caminho).ok();
+        let arquivo = OpenOptions::new()
+            .create_new(true)
+            .append(true)
+            .open(&caminho)
+            .ok();
         RegistroDeEventos { caminho, arquivo }
     }
 

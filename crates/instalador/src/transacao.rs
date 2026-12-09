@@ -15,12 +15,12 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use crate::diario::{self, Diario, Passo, PASTA_ANTERIOR, PASTA_NOVO};
+use crate::diario::{self, Diario, PASTA_ANTERIOR, PASTA_NOVO, Passo};
 use crate::erro::{Codigo, Erro, Resultado};
 use crate::instalacao::{ArquivoInstalado, AssociacaoInstalada, Instalacao};
 use crate::local::{self, Ambiente, Escopo};
 use crate::pacote::{
-    self, Pacote, NOME_INSTALACAO, NOME_INSTALADOR, NOME_PROGRAMA, PRODUTO, caminho_no_disco,
+    self, NOME_INSTALACAO, NOME_INSTALADOR, NOME_PROGRAMA, PRODUTO, Pacote, caminho_no_disco,
     sha256_hex,
 };
 use crate::registro_de_eventos::RegistroDeEventos;
@@ -137,13 +137,13 @@ impl<'m, 'a> Motor<'m, 'a> {
     }
 
     fn verificar_cancelamento(&self) -> Resultado<()> {
-        if let Some(c) = self.ctx.cancelar {
-            if c.load(Ordering::SeqCst) {
-                return Err(Erro::new(
-                    Codigo::Cancelado,
-                    "Operação cancelada. Tudo o que foi feito foi desfeito.",
-                ));
-            }
+        if let Some(c) = self.ctx.cancelar
+            && c.load(Ordering::SeqCst)
+        {
+            return Err(Erro::new(
+                Codigo::Cancelado,
+                "Operação cancelada. Tudo o que foi feito foi desfeito.",
+            ));
         }
         Ok(())
     }
@@ -183,7 +183,11 @@ impl<'m, 'a> Motor<'m, 'a> {
             return Ok(());
         }
         if pasta.exists() {
-            return Err(Erro::new(Codigo::Arquivo, "Há um arquivo onde a pasta precisa ser criada.").em(pasta));
+            return Err(Erro::new(
+                Codigo::Arquivo,
+                "Há um arquivo onde a pasta precisa ser criada.",
+            )
+            .em(pasta));
         }
         let mut faltam = Vec::new();
         let mut atual = pasta.to_path_buf();
@@ -437,7 +441,8 @@ impl<'m, 'a> Motor<'m, 'a> {
     /// Depois da confirmação: apaga o diário e tenta as pastas dadas (só as vazias).
     fn finalizar(&mut self, pastas: &[PathBuf]) {
         if let Err(e) = diario::encerrar(&self.pasta, pastas) {
-            self.avisos.push(format!("Não consegui apagar o diário da operação: {e}"));
+            self.avisos
+                .push(format!("Não consegui apagar o diário da operação: {e}"));
         }
     }
 
@@ -458,10 +463,13 @@ fn limpar_copias(pasta: &Path, passos: &[Passo], avisos: &mut Vec<String>) {
             Passo::Criar { caminho } if caminho.parent() == Some(novo.as_path()) => caminho,
             _ => continue,
         };
-        if alvo.is_file() {
-            if let Err(e) = fs::remove_file(alvo) {
-                avisos.push(format!("Não consegui apagar a cópia {}: {e}", alvo.display()));
-            }
+        if alvo.is_file()
+            && let Err(e) = fs::remove_file(alvo)
+        {
+            avisos.push(format!(
+                "Não consegui apagar a cópia {}: {e}",
+                alvo.display()
+            ));
         }
     }
     let _ = fs::remove_dir(&anterior);
@@ -471,6 +479,11 @@ fn limpar_copias(pasta: &Path, passos: &[Passo], avisos: &mut Vec<String>) {
 /// Recupera uma operação interrompida, se houver diário na pasta. Diário confirmado só termina a
 /// limpeza; diário não confirmado é desfeito. Devolve `true` se havia o que recuperar.
 pub fn recuperar_com(pasta: &Path, sistema: &dyn Sistema) -> Resultado<bool> {
+    // Um temporário de diário sobrado de uma queda de energia não vale nada: sai primeiro.
+    if !pasta.is_dir() {
+        return Ok(false);
+    }
+    diario::apagar_temporario(pasta)?;
     let Some(diario) = diario::ler(pasta)? else {
         return Ok(false);
     };
@@ -547,7 +560,8 @@ fn executar(
             })
         }
         Err(e) => {
-            m.registro.escrever(&format!("erro: {}", e.detalhes().replace('\n', " | ")));
+            m.registro
+                .escrever(&format!("erro: {}", e.detalhes().replace('\n', " | ")));
             if e.codigo == Codigo::MorteSimulada || m.confirmada {
                 return Err(e.com_registro(log));
             }
@@ -557,8 +571,10 @@ fn executar(
                     Err(e.com_registro(log))
                 }
                 Err(e2) => {
-                    m.registro
-                        .escrever(&format!("não consegui desfazer: {}", e2.detalhes().replace('\n', " | ")));
+                    m.registro.escrever(&format!(
+                        "não consegui desfazer: {}",
+                        e2.detalhes().replace('\n', " | ")
+                    ));
                     Err(Erro {
                         codigo: Codigo::Recuperacao,
                         mensagem: "A operação falhou e não consegui desfazer tudo. Ao abrir o instalador de novo, ele tenta desfazer o resto.".into(),
@@ -623,7 +639,11 @@ fn registro_de_arquivos(plano: &[Planejado]) -> Vec<ArquivoInstalado> {
 }
 
 /// Confere que nenhum arquivo do plano cai em cima de algo que não é do programa.
-fn conferir_conflitos(pasta: &Path, plano: &[Planejado], antigos: &HashSet<String>) -> Resultado<()> {
+fn conferir_conflitos(
+    pasta: &Path,
+    plano: &[Planejado],
+    antigos: &HashSet<String>,
+) -> Resultado<()> {
     for p in plano {
         let destino = caminho_no_disco(pasta, &p.relativo);
         if destino.is_dir() {
@@ -681,7 +701,12 @@ fn mesmo_caminho(a: &Path, b: &Path) -> bool {
 
 /// Recusa trocar um programa que está aberto. O próprio instalador (quando roda de dentro da
 /// pasta) não conta.
-fn conferir_em_uso(sistema: &dyn Sistema, pasta: &Path, copia: &Path, nomes: &[&str]) -> Resultado<()> {
+fn conferir_em_uso(
+    sistema: &dyn Sistema,
+    pasta: &Path,
+    copia: &Path,
+    nomes: &[&str],
+) -> Resultado<()> {
     for nome in nomes {
         let caminho = pasta.join(nome);
         if !caminho.is_file() {
@@ -858,7 +883,8 @@ pub fn atualizar(
         conferir_64_bits(sistema)?;
         let antigo = Instalacao::ler(&pasta)?.ok_or_else(|| sem_registro(&pasta))?;
         conferir_em_uso(sistema, &pasta, copia, &[NOME_PROGRAMA, NOME_INSTALADOR])?;
-        let escolhidos = componentes_escolhidos(pacote, pedido.todos_componentes, &antigo.componentes);
+        let escolhidos =
+            componentes_escolhidos(pacote, pedido.todos_componentes, &antigo.componentes);
         let plano = planejar(pacote, &escolhidos, copia)?;
         let total = total_do_plano(&plano);
         let antigos: HashSet<String> = antigo
@@ -961,7 +987,9 @@ fn pastas_de(pasta: &Path, arquivos: &[ArquivoInstalado]) -> Vec<PathBuf> {
     for a in arquivos {
         let partes: Vec<&str> = a.caminho.split('/').collect();
         for i in (1..partes.len()).rev() {
-            let dir = partes[..i].iter().fold(pasta.to_path_buf(), |acc, s| acc.join(s));
+            let dir = partes[..i]
+                .iter()
+                .fold(pasta.to_path_buf(), |acc, s| acc.join(s));
             if !pastas.contains(&dir) {
                 pastas.push(dir);
             }
@@ -1051,7 +1079,11 @@ pub fn reparar(
             .cloned()
             .collect();
 
-        if conserto.is_empty() && !precisa_registro && !precisa_associacao && faltam_atalhos.is_empty() {
+        if conserto.is_empty()
+            && !precisa_registro
+            && !precisa_associacao
+            && faltam_atalhos.is_empty()
+        {
             m.confirmar()?;
             m.finalizar(&[]);
             return Ok(Resumo {
@@ -1104,10 +1136,7 @@ pub fn reparar(
 
 /// Desinstala: remove só o que está no registro (nunca um `.axarq`), a entrada do Windows, a
 /// associação e os atalhos. A pasta sai só se ficou vazia.
-pub fn desinstalar(
-    ctx: &mut Contexto,
-    pedido: &PedidoDesinstalar,
-) -> Resultado<Relatorio> {
+pub fn desinstalar(ctx: &mut Contexto, pedido: &PedidoDesinstalar) -> Resultado<Relatorio> {
     let pasta = pedido.pasta.clone();
     let ambiente = ctx.ambiente;
     executar(ctx, &pasta, "desinstalar", |m| {
@@ -1121,7 +1150,8 @@ pub fn desinstalar(
         let mut removidos = Vec::new();
         for a in &antigo.arquivos {
             if a.caminho.to_lowercase().ends_with(".axarq") {
-                m.avisos.push(format!("Não mexi em {}: é um projeto seu.", a.caminho));
+                m.avisos
+                    .push(format!("Não mexi em {}: é um projeto seu.", a.caminho));
                 continue;
             }
             let caminho = Instalacao::no_disco(&pasta, a);
@@ -1148,10 +1178,13 @@ pub fn desinstalar(
         // Depois da confirmação não há mais volta: o que sobra é best-effort.
         m.etapa("Concluindo", 0.95);
         for atalho in &antigo.atalhos {
-            if atalho.is_file() {
-                if let Err(e) = fs::remove_file(atalho) {
-                    m.avisos.push(format!("Não consegui apagar o atalho {}: {e}", atalho.display()));
-                }
+            if atalho.is_file()
+                && let Err(e) = fs::remove_file(atalho)
+            {
+                m.avisos.push(format!(
+                    "Não consegui apagar o atalho {}: {e}",
+                    atalho.display()
+                ));
             }
         }
         if pedido.apagar_config {
@@ -1166,7 +1199,10 @@ pub fn desinstalar(
             ));
         }
         Ok(Resumo {
-            mensagem: format!("{PRODUTO} desinstalado. {} arquivo(s) removido(s).", removidos.len()),
+            mensagem: format!(
+                "{PRODUTO} desinstalado. {} arquivo(s) removido(s).",
+                removidos.len()
+            ),
             versao: antigo.versao.clone(),
             arquivos: removidos.len(),
         })
@@ -1202,10 +1238,8 @@ fn apagar_configuracao(dir: &Path, avisos: &mut Vec<String>) {
             let projeto = caminho
                 .extension()
                 .is_some_and(|x| x.eq_ignore_ascii_case("axarq"));
-            if !projeto {
-                if let Err(e) = fs::remove_file(&caminho) {
-                    avisos.push(format!("Não consegui apagar {}: {e}", caminho.display()));
-                }
+            if !projeto && let Err(e) = fs::remove_file(&caminho) {
+                avisos.push(format!("Não consegui apagar {}: {e}", caminho.display()));
             }
         }
     }

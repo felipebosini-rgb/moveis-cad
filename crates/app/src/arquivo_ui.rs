@@ -8,6 +8,7 @@
 //! na thread da interface porque foi a pessoa que pediu.
 
 use std::cell::{Cell, RefCell};
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -211,6 +212,18 @@ pub fn pedir(ctx: &Ctx, depois: Depois) {
             iniciar(app, e, depois);
         }
     });
+}
+
+/// O `.axarq` pedido na linha de comando (`axiordos-arq.exe "C:\...\obra.axarq"`, o comando que a
+/// associação de arquivos usa). `args` é o que o sistema entrega, com o nome do programa na frente:
+/// o nome é ignorado e vale o primeiro argumento que termina em `.axarq` (sem diferença entre
+/// maiúsculas e minúsculas). Os outros argumentos e as opções são ignorados. O arquivo não precisa
+/// existir: se não abrir, o Abrir mostra o mesmo erro.
+pub fn arquivo_da_linha_de_comando(args: impl Iterator<Item = OsString>) -> Option<PathBuf> {
+    args.skip(1).map(PathBuf::from).find(|c| {
+        c.extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case(EXTENSAO))
+    })
 }
 
 /// Abrir: primeiro escolhe o arquivo; só depois pergunta sobre as alterações do projeto atual.
@@ -1151,5 +1164,61 @@ mod testes {
         assert_eq!(c("/p/obra."), PathBuf::from("/p/obra.axarq"));
         assert_eq!(c("/p/obra.axarq"), PathBuf::from("/p/obra.axarq"));
         assert_eq!(c("/p/obra.v2"), PathBuf::from("/p/obra.v2"));
+    }
+
+    fn linha(args: &[&str]) -> Option<PathBuf> {
+        arquivo_da_linha_de_comando(args.iter().map(OsString::from))
+    }
+
+    #[test]
+    fn linha_sem_argumento_nao_escolhe_nada() {
+        assert_eq!(linha(&["axiordos-arq"]), None);
+    }
+
+    #[test]
+    fn linha_escolhe_o_axarq() {
+        assert_eq!(
+            linha(&["axiordos-arq", "C:\\Obras\\Cozinha.axarq"]),
+            Some(PathBuf::from("C:\\Obras\\Cozinha.axarq"))
+        );
+        assert_eq!(
+            linha(&["axiordos-arq", "/p/Obra Ação.axarq"]),
+            Some(PathBuf::from("/p/Obra Ação.axarq"))
+        );
+    }
+
+    #[test]
+    fn linha_aceita_axarq_em_maiusculas() {
+        assert_eq!(
+            linha(&["axiordos-arq", "/p/OBRA.AXARQ"]),
+            Some(PathBuf::from("/p/OBRA.AXARQ"))
+        );
+    }
+
+    #[test]
+    fn linha_ignora_outro_arquivo() {
+        assert_eq!(linha(&["axiordos-arq", "/p/planta.dwg"]), None);
+        assert_eq!(linha(&["axiordos-arq", "/p/obra.axarq.bak"]), None);
+    }
+
+    #[test]
+    fn linha_ignora_o_nome_do_programa() {
+        assert_eq!(linha(&["axiordos-arq.axarq"]), None);
+    }
+
+    #[test]
+    fn linha_pula_opcoes_antes_do_arquivo() {
+        assert_eq!(
+            linha(&["axiordos-arq", "--foo", "-x", "/p/obra.axarq"]),
+            Some(PathBuf::from("/p/obra.axarq"))
+        );
+    }
+
+    #[test]
+    fn linha_fica_com_o_primeiro_axarq() {
+        assert_eq!(
+            linha(&["axiordos-arq", "/a.txt", "/b.axarq", "/c.axarq"]),
+            Some(PathBuf::from("/b.axarq"))
+        );
     }
 }

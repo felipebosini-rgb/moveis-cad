@@ -37,4 +37,5 @@ Nenhuma. O pacote usa a OpenSKP (MIT) e o `importador` que já está no workspac
 
 - [ ] Parecer sobre a engenharia reversa do formato .skp, antes de vender com o leitor ligado.
 - [ ] Verificar a licença dos fixtures da OpenSKP, se algum dia forem distribuídos.
-- [x] Crédito da OpenSKP na tela Sobre (etapa 2). Feito no app, só com a feature `skp`; a frase de engenharia reversa precisa de revisão jurídica.
+- [x] Crédito da OpenSKP no instalador (lista de créditos, licença MIT) e o `LICENSE` na pasta do programa como `LICENSE-OpenSKP.txt` (correção da revisão da etapa 2; passo 2 do README do instalador). A linha de crédito também aparece na tela Sobre, só com a feature `skp`.
+- [ ] Frase de engenharia reversa na tela Sobre: **não existe no programa**. Se for acrescentada, depende de revisão jurídica antes. Este item fica em aberto até o parecer.

@@ -18,8 +18,8 @@
 //!
 //! Cópias de uma mesma malha com a mesma parte linear da matriz global (mesma rotação, escala e
 //! espelho) são medidas uma vez e reaproveitadas, com o centro deslocado pela translação. O
-//! orçamento [`Limites::max_triangulos_medidos`] conta só o que foi medido; passar dele para a
-//! medição e deixa [`Cena::medicao_incompleta`] dizendo quantos nós ficaram sem medição. Cancelar
+//! orçamento [`Limites::max_triangulos_medidos`] conta o que foi medido e os índices dos corpos
+//! de cada nó (cópias inclusive); passar dele para a medição e deixa [`Cena::medicao_incompleta`] dizendo quantos nós ficaram sem medição. Cancelar
 //! a leitura (com [`crate::Acompanhamento`]) para a medição no próximo nó.
 //!
 //! # Corpos soltos
@@ -99,10 +99,12 @@ pub struct Limites {
     /// conta uma vez). Padrão: 4 milhões. O mesmo valor limita o total de elementos
     /// de acessores esparsos verificados na leitura (contados a cada acessor aberto).
     pub max_triangulos_lidos: usize,
-    /// Orçamento de triângulos medidos: a soma dos triângulos de cada medição feita de fato.
-    /// Cópias de uma malha com a mesma matriz linear (mesma rotação, escala e espelho) saem
-    /// do cache e não gastam orçamento. Os triângulos de um nó com mais de um corpo solto
-    /// contam duas vezes (na medição da malha inteira do nó e na dos corpos). Passar do
+    /// Orçamento de trabalho e de saída da medição de chapas, em triângulos. Conta duas coisas:
+    /// os triângulos de cada medição feita de fato (a malha do nó, na medição da peça inteira) e
+    /// os índices de triângulos que cada nó recebe nos seus corpos soltos. Um nó com um corpo só
+    /// não guarda índices, então a cópia dele pelo cache custa zero; uma cópia de malha com
+    /// vários corpos paga os índices de novo, porque cada nó guarda os seus. Um nó com mais de um
+    /// corpo solto conta duas vezes (na medição da malha inteira e na dos corpos). Passar do
     /// orçamento **não é erro**: a medição para e a cena sai com
     /// [`Cena::medicao_incompleta`]. Padrão: 20 milhões.
     pub max_triangulos_medidos: usize,

@@ -274,13 +274,16 @@ Decisões tomadas nas correções (Opus, revisão alta):
 
 ## Etapa 2: importação, cor, verso, cancelamento e app
 
-Cada item do briefing, com a decisão e o número medido. Os testes e os comandos estão no relatório `/mnt/project-files/leitor-skp/relatorio-haiku-etapa2.md`.
+Cada item do briefing, com a decisão e o número medido. Os testes e os comandos da etapa 2 estão no relatório da etapa 2, que fica fora do repositório (pasta de projeto compartilhada, não versionada).
 
 ### Itens 1 e 2: medição e cor (importador)
 
 - **Cache de medição.** A chave é o índice da malha, o mm por unidade (bits) e a matriz 3×3 linear (bits). Um nó que repete a malha com a mesma matriz reaproveita a medição, deslocada pelo centro.
 - **Medição de 20.000 nós** (2.000 chapas únicas de 948 triângulos, sintético, `crates/importador/tests/medicao_grande.rs`, `#[ignore]`): antes 58,14 s; depois 5,96 s (5,77 s na primeira repetição). Pico de memória de 294 MB para 301 MB, incluindo cerca de 270 MB da cena sintética.
-- **Orçamento de triângulos medidos.** Estourar `max_triangulos_medidos` não é mais erro: a cena traz `medicao_incompleta` (`nos_sem_medir`, `limite`). Caso de 24.200 nós: antes `ERRO` em 0,02 s; depois sucesso em 5,82 s, com a medição incompleta marcada. A interface ainda não mostra esse aviso.
+- **Orçamento de triângulos medidos.** Estourar `max_triangulos_medidos` não é erro: a cena traz `medicao_incompleta` (`nos_sem_medir`, `limite`). O orçamento conta os triângulos medidos de fato e os índices de corpos que cada nó recebe, cópias do cache inclusive (correção B1; cópia de corpo único não gasta, pois não guarda índices). O custo mínimo da malha confere antes da transformação e da separação (M1).
+  - Sonda da revisão (release, `/tmp/rev2-sonda`, reexecutada depois da correção): 24.200 nós de corpo único: sucesso em 5,61 s, `medicao_incompleta` None, pico de 291 MB. Na main, o mesmo caso dá `ERRO`.
+  - 400 peças soltas (4.800 triângulos) em 5.000 nós: para em 0,28 s com 835 nós sem medir, 19.992.000 índices guardados, pico de 504 MB. Em 20.000 nós: para em 0,28 s com 15.835 sem medir, pico de 516 MB. Antes da correção, o mesmo caso de 20.000 nós chegava a 2.401 MB.
+  - A tela de importação mostra o aviso (`Importacao::avisos`, "Modelo grande: …"). Ao reabrir um projeto não há aviso (pendência).
 - **Cor em sRGB (decisão revista).** `cor_base` vai em sRGB nos dois formatos. A OpenSKP guarda sRGB (byte / 255). O glTF guarda o fator linear, e o importador o converte para sRGB na leitura. Assim um cinza que é 128 em sRGB sai 128 no .skp e no glTF, no editor, na vista e no importador. Isto revoga a decisão da etapa 1 ("linear, como o glTF"). Testes atualizados: `gltf_montado.rs` (verdes em sRGB) e `gltf_exemplo.rs` (240/255).
 
 ### Item 3: verso pintado com frente sem pintura (I4)
@@ -294,6 +297,7 @@ Cada item do briefing, com a decisão e o número medido. Os testes e os comando
 
 - `ler_como_cena_acompanhado` e `ler_arquivo_como_cena_acompanhado` levam um `Acompanhamento` (cancelamento e progresso) do arquivo até a montagem da cena. O cancelamento é conferido antes da leitura, na espera do chamador, no progresso da OpenSKP e em cada nó da medição (`montar_acompanhado`).
 - Modelo gerado, release: quem chama volta 6,2 ms depois do sinal; a thread para 155 ms depois.
+- **Correção I1:** o prazo (`tempo_maximo`) e `opcoes.cancelamento` também param a montagem. A thread confere um único sinal, que a espera liga com as três causas (`Acompanhamento::com_sinal`). A tela de importação não tem prazo para o .skp (`ler_com_prazo(..., Duration::MAX)`), porque a pessoa pode cancelar; reabrir projeto mantém o prazo de 30 s.
 - `Erro::Cancelado` vira `ErroImportacao::Cancelado` ("Importação cancelada.").
 
 ### Item 5: editor
@@ -303,19 +307,37 @@ Cada item do briefing, com a decisão e o número medido. Os testes e os comando
 - `Sessao::pedido_de_importacao()` devolve um `PedidoDeImportacao` (`Send`), e `PedidoDeImportacao::preparar(self, bytes, nome, recursos, acomp)` roda fora da sessão. `preparar_importacao` continua como atalho. Uma verificação de compilação garante `Send` para `Importacao` e `PedidoDeImportacao`.
 - Testes em `crates/editor/tests/leitura_de_modelo.rs`, incluindo um .skp gerado pela OpenSKP que é salvo e reaberto como decoração.
 - **Não testado:** reler um .skp com outra unidade (`definir_unidade`) não tem teste próprio.
+- **Correção I2 (app):** o tique passa a decidir por `LeituraEmCurso::passo`, que devolve um `Evento` (progresso, abrir a tela ou mensagem). Depois do Cancelar, um modelo que chega é descartado e a barra diz "Importação cancelada.". Uma segunda importação é recusada com mensagem (`recusa_de_nova_importacao`). Testes sem janela em `importacao_fundo::testes_de_estado`.
 
 ### Item 6: app
 
 - A leitura e a medição rodam na thread `importacao-3d`. A janela recebe o progresso e o resultado por um `slint::Timer` (100 ms) e um canal `std::sync::mpsc`.
 - Painel "Importando <nome>… <etapa> <porcentagem>", com barra e botão Cancelar. O item Importar fica desligado durante a leitura. Cancelar, trocar de projeto e fechar a janela pedem a parada.
 - O filtro "Modelos 3D" inclui `skp` com a feature `skp` do app (`default = ["skp"]`, `skp = ["editor/skp"]`).
-- Sobre: "CAD de móveis sob medida." (sem a frase da etapa 1) e o crédito da OpenSKP, com licença MIT, só com a feature. A frase de engenharia reversa pedida em `docs/leitor-skp-licencas.md` foi acrescentada; precisa de revisão jurídica.
+- Sobre: "CAD de móveis sob medida." (sem a frase da etapa 1) e a linha de crédito da OpenSKP, com licença MIT, só com a feature. A frase de engenharia reversa **não está no programa** (a afirmação anterior era falsa). O item jurídico segue pendente de parecer; ver `docs/leitor-skp-licencas.md`.
 - **Não verificado:** a tela não foi vista em execução (sem captura de tela nesta etapa). A lógica tem testes em `crates/app/src/importacao_fundo.rs`.
-- **Não verificado:** a inclusão de `third_party/openskp/LICENSE` no instalador. O repositório não tem pasta de instalador.
+- **Correção I3 (instalador):** o instalador existe (`crates/instalador`). A OpenSKP entrou em `CREDITOS` (licença MIT, no fim da lista). O `LICENSE` vai na pasta do programa como `LICENSE-OpenSKP.txt`, passo 2 do README do instalador, que é o mecanismo do pacote. O rodapé da aba Créditos foi trocado por uma frase verdadeira. Não há seção "Licenças de terceiros" na tela Sobre.
+- **Não verificado:** o pacote real não foi gerado nem instalado nesta etapa (sem Windows). Não foi feita captura de tela da tela Sobre nem da aba Créditos.
+
+### Correções da revisão da etapa 2
+
+- **B1, M1:** o orçamento inclui os índices dos corpos de cada nó (cópias inclusive), e o custo mínimo da malha confere antes do trabalho caro. Teste: `copias_de_malha_com_muitos_corpos_gastam_orcamento_e_param_sem_estourar_memoria` (400 corpos em 5.000 nós) e `orcamento_confere_o_custo_minimo_antes_de_separar`.
+- **B2:** o aviso "Modelo grande: N peças não foram analisadas para virar chapa (limite de M triângulos)." vem primeiro na lista de `Importacao::avisos` (com "1 peça não foi analisada" no singular). Testes em `editor/src/importacao.rs`.
+- **I1:** veja o item 4 e o item 5 acima.
+- **I2:** veja o item 6 acima.
+- **I3:** veja o item 6 acima.
+- **I4:** esta seção e as de licenças e do leitor corrigidas; a frase de engenharia reversa e a falta de instalador deixaram de ser afirmações.
+- **M3, M4, M5, M6:** ver as decisões no código e no README da feature (cores e verso).
 
 ### Pendências que continuam
 
-- Mostrar na interface o aviso de `medicao_incompleta`.
+- Mostrar na interface o aviso de `medicao_incompleta` ao reabrir projeto (hoje só na importação).
+- **M2:** granularidade do cancelamento e do progresso. Não há consulta dentro de `separar_corpos` nem de `medir` numa malha enorme, nem nas leituras de glTF, OBJ, Collada e 3DS. "Lendo o .skp" fica sem fração, embora a OpenSKP relate progresso a cada 500 instâncias.
+- **M7:** reabrir projeto com decoração .skp roda na thread da interface, com prazo de 30 s por recurso. Um .skp grande congela a abertura e, se passar do prazo, a decoração fica "ilegível".
+- **M8:** o teste de salvar e abrir o .skp não grava nem lê um `.axarq` de verdade. Os .skp de 2021 em diante já são zip e não estão em `JA_COMPRIMIDAS`, então são recomprimidos à toa.
+- **M9:** cópias do arquivo inteiro na memória: `leitura_de_modelo.rs` (`bytes.to_vec()` para o leitor), `ArquivosDoRecurso::principal` e os bytes da thread do app. Num .skp de 300 MB são três cópias.
+- Tela Sobre com seção "Licenças de terceiros" (texto da licença), se for o caminho escolhido em vez do arquivo no pacote.
+- Item jurídico: frase de engenharia reversa do .skp, pendente de parecer jurídico. Não foi acrescentada ao programa.
 - Gerador `SketchUp (versão X)` nos textos (etapa 1, item 3).
 - Visibilidade no nível da face (etapa 1, item 7).
 - Arquivos reais: a pasta `reais` continua vazia.

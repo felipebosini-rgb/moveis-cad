@@ -7,9 +7,11 @@
 //!   menos de uma translação. A medição é reaproveitada: a [`Candidata`] e os corpos são os da
 //!   referência, só com o `centro` deslocado pela diferença de translação. Matriz diferente é outra
 //!   medição.
-//! - **Orçamento, não erro.** `max_triangulos_medidos` conta só o que de fato foi medido (o que veio
-//!   do cache não conta). Ao estourar, a medição para: o nó que não coube e os seguintes com malha
-//!   ficam sem candidata, e a cena sai com [`MedicaoIncompleta`].
+//! - **Orçamento, não erro.** `max_triangulos_medidos` conta o trabalho de medição (os triângulos
+//!   medidos de fato) e a saída (os índices de corpos que cada nó recebe, cópias inclusive). Cópia
+//!   de corpo único custa zero. O custo mínimo de uma malha confere antes da transformação e da
+//!   separação. Ao estourar, a medição para: o nó que não coube e os seguintes com malha ficam sem
+//!   candidata, e a cena sai com [`MedicaoIncompleta`].
 //! - **Cancelamento e progresso.** Cada nó com malha confere o cancelamento e avança o progresso
 //!   (etapa "Analisando peças").
 
@@ -33,6 +35,9 @@ struct Medido {
     candidata: Option<Candidata>,
     /// Os corpos (índices dos triângulos e medição), quando são dois ou mais.
     corpos: Vec<(Vec<usize>, Option<Candidata>)>,
+    /// Quantos índices de triângulos os corpos ocupam (zero com um corpo só). Cada nó que recebe
+    /// esta medição paga isto do orçamento, cópia do cache inclusive.
+    atribuidos: usize,
 }
 
 /// Mede cada nó com malha (a malha levada ao espaço global, em mm), dentro do orçamento de
@@ -72,6 +77,8 @@ fn medir_nos_com(
     acomp.etapa(ETAPA, total as u64);
 
     let mut cache: HashMap<Chave, Medido> = HashMap::new();
+    // O que já se gastou do orçamento: triângulos medidos de fato, mais os índices de corpos que
+    // cada nó recebe (cópias do cache também recebem, então contam).
     let mut gasto = 0usize;
     let mut feitos = 0u64;
     for k in 0..nos.len() {
@@ -81,27 +88,30 @@ fn medir_nos_com(
         conferir_cancelado(acomp)?;
         let chave = chave_de(indice, &nos[k].matriz_global, mm_por_unidade);
         if let Some(medido) = cache.get(&chave) {
+            // Cópia: não se mede de novo, mas os índices dos corpos que o nó recebe custam.
+            let custo = medido.atribuidos;
+            if gasto.saturating_add(custo) > limite {
+                return Ok(Some(parada_no(nos, k, com_malha, limite)));
+            }
+            gasto += custo;
             let deslocamento = deslocamento_da_copia(&nos[k], medido, mm_por_unidade);
             aplicar(&mut nos[k], medido, &deslocamento);
         } else {
+            // O custo mínimo (a malha inteira, que se mede de qualquer jeito) confere antes da
+            // transformação e da separação, que são o trabalho caro.
+            if gasto.saturating_add(malhas[indice].triangulos.len()) > limite {
+                return Ok(Some(parada_no(nos, k, com_malha, limite)));
+            }
             let em_mm = transformar(
                 &malhas[indice].triangulos,
                 &nos[k].matriz_global,
                 mm_por_unidade,
             );
             let grupos = separar(&em_mm, &opcoes.tolerancias);
-            let custo = if grupos.len() < 2 {
-                em_mm.len()
-            } else {
-                em_mm.len() + grupos.iter().map(Vec::len).sum::<usize>()
-            };
+            let atribuidos = atribuidos_dos_grupos(&grupos);
+            let custo = em_mm.len().saturating_add(atribuidos);
             if gasto.saturating_add(custo) > limite {
-                // Acabou o orçamento: este nó e os seguintes com malha ficam sem medição.
-                let sem_medir = nos[k..].iter().filter(|n| com_malha(n)).count();
-                return Ok(Some(MedicaoIncompleta {
-                    nos_sem_medir: sem_medir,
-                    limite,
-                }));
+                return Ok(Some(parada_no(nos, k, com_malha, limite)));
             }
             gasto += custo;
             let medido = medir_grupos(&em_mm, grupos, &opcoes.tolerancias, &nos[k]);
@@ -112,6 +122,29 @@ fn medir_nos_com(
         acomp.avancar(feitos);
     }
     Ok(None)
+}
+
+/// A parada do orçamento no nó `k`: ele e os seguintes com malha ficam sem medição.
+fn parada_no(
+    nos: &[No],
+    k: usize,
+    com_malha: impl Fn(&No) -> bool,
+    limite: usize,
+) -> MedicaoIncompleta {
+    MedicaoIncompleta {
+        nos_sem_medir: nos[k..].iter().filter(|n| com_malha(n)).count(),
+        limite,
+    }
+}
+
+/// Quantos índices de triângulos os corpos de uma separação ocupam (zero com um corpo só, que
+/// não guarda índices).
+fn atribuidos_dos_grupos(grupos: &[Vec<usize>]) -> usize {
+    if grupos.len() < 2 {
+        0
+    } else {
+        grupos.iter().map(Vec::len).sum()
+    }
 }
 
 /// Mede os triângulos já no espaço global (mm) e separados em corpos.
@@ -131,10 +164,11 @@ fn medir_grupos(
             translacao,
             candidata: medir(em_mm, tolerancias),
             corpos: Vec::new(),
+            atribuidos: 0,
         };
     }
     // Com vários corpos a malha inteira não é uma peça: só valem os corpos.
-    let corpos = grupos
+    let corpos: Vec<(Vec<usize>, Option<Candidata>)> = grupos
         .into_iter()
         .map(|indices| {
             let do_corpo: Vec<Triangulo> = indices
@@ -145,10 +179,12 @@ fn medir_grupos(
             (indices, candidata)
         })
         .collect();
+    let atribuidos: usize = corpos.iter().map(|(indices, _)| indices.len()).sum();
     Medido {
         translacao,
         candidata: None,
         corpos,
+        atribuidos,
     }
 }
 
@@ -521,6 +557,77 @@ mod testes {
         );
         assert!(nos[0].candidata.is_some());
         assert!(nos[1].candidata.is_some());
+    }
+
+    /// Separação por caixa: cada caixa de 12 triângulos é um corpo (é o que a separação real faz
+    /// com malhas de peças soltas).
+    fn caixas_soltas(triangulos: &[Triangulo], _: &Tolerancias) -> Vec<Vec<usize>> {
+        (0..triangulos.len())
+            .step_by(12)
+            .map(|s| (s..(s + 12).min(triangulos.len())).collect())
+            .collect()
+    }
+
+    #[test]
+    fn copias_de_malha_com_muitos_corpos_gastam_orcamento_e_param_sem_estourar_memoria() {
+        // Probe do parecer: 400 peças soltas (4.800 triângulos) em 5.000 nós com a mesma rotação.
+        // Cada cópia recebe os índices dos 400 corpos, então o orçamento de 20 M de triângulos
+        // acaba antes do fim. A medição tem de parar com `medicao_incompleta`, sem erro, e o total
+        // de índices guardados nos nós não passa do orçamento.
+        let mut triangulos = Vec::new();
+        for i in 0..400 {
+            triangulos.extend(caixa(i as f64 * 1000.0, 600.0, 400.0, 18.0));
+        }
+        let malhas = [malha(triangulos)];
+        let mut nos: Vec<No> = (0..5000).map(|_| no_com_malha(0)).collect();
+        let opcoes = Opcoes::default();
+        let limite = opcoes.limites.max_triangulos_medidos;
+        let incompleta = medir_nos_com(
+            &mut nos,
+            &malhas,
+            1.0,
+            &opcoes,
+            &Acompanhamento::default(),
+            caixas_soltas,
+        )
+        .unwrap()
+        .expect("o orçamento de triângulos tem de parar a medição");
+        assert_eq!(incompleta.limite, limite);
+        let guardados: usize = nos
+            .iter()
+            .flat_map(|n| n.corpos.iter())
+            .map(|c| c.triangulos.len())
+            .sum();
+        assert!(guardados <= limite, "{guardados} índices guardados");
+        let medidos = nos.iter().filter(|n| !n.corpos.is_empty()).count();
+        assert_eq!(incompleta.nos_sem_medir, 5000 - medidos);
+        assert!(medidos > 0 && medidos < 5000);
+    }
+
+    #[test]
+    fn orcamento_confere_o_custo_minimo_antes_de_separar() {
+        // A malha tem 12 triângulos e o orçamento é 11: o custo mínimo já não cabe, então a
+        // separação (o trabalho caro) nem pode rodar.
+        let malhas = [malha(caixa(0.0, 600.0, 400.0, 18.0))];
+        let mut nos = [no_com_malha(0)];
+        let mut opcoes = Opcoes::default();
+        opcoes.limites.max_triangulos_medidos = 11;
+        let chamadas = Cell::new(0usize);
+        let separar = |t: &[Triangulo], _: &Tolerancias| {
+            chamadas.set(chamadas.get() + 1);
+            vec![(0..t.len()).collect()]
+        };
+        let incompleta = medir_nos_com(
+            &mut nos,
+            &malhas,
+            1.0,
+            &opcoes,
+            &Acompanhamento::default(),
+            separar,
+        )
+        .unwrap();
+        assert!(incompleta.is_some());
+        assert_eq!(chamadas.get(), 0);
     }
 
     #[test]

@@ -22,11 +22,11 @@ Leitor de arquivos .skp (modelos 3D de programa de modelagem) **somente leitura*
 1. **Antes de ler:** tamanho do arquivo (`tamanho_maximo_arquivo`, 200 MB). Cabeçalho `FF FE FF 0E`.
 2. **Bomba de descompressão:** num VFF, a soma dos tamanhos **declarados** das entradas do ZIP interno tem de caber em `bytes_descomprimidos_maximos` (1 GB, provisório). Isso acontece **antes** da thread e antes de a OpenSKP descomprimir qualquer coisa.
 3. **Thread própria**, com pilha de `tamanho_pilha` e `catch_unwind`: panic vira `FalhaInterna`, o processo segue.
-4. **Tempo e cancelamento:** quem chama espera em fatias de 25 ms. Passado `tempo_maximo` (ou com o `cancelamento` ligado), devolve `TempoEsgotado` ou `Cancelado`, e a thread para no próximo ponto de consulta. `Duration::MAX` quer dizer sem prazo.
+4. **Tempo e cancelamento:** quem chama espera em fatias de 25 ms. Passado `tempo_maximo` (ou com o `cancelamento` ligado), devolve `TempoEsgotado` ou `Cancelado`, e a thread para no próximo ponto de consulta, inclusive na montagem (medição de chapas). `Duration::MAX` quer dizer sem prazo.
 5. **Limite de instâncias durante a montagem:** a OpenSKP relata progresso a cada 500 instâncias, e o pacote interrompe a leitura ao passar de `instancias_maximas` (`LimiteDuranteLeitura`).
 6. **Limites de saída** depois da leitura: triângulos, instâncias, definições, texturas e bytes de textura (`LimiteExcedido`).
 7. **Conversão:** a conversão direta e a montagem da cena (medição de chapas) rodam na mesma thread. Há pontos de consulta a cada mil nós e malhas, e antes e depois da conversão. A montagem (`montar`) confere o cancelamento antes de medir cada nó, então um cancelamento no meio da medição para em um nó (testado: menos de 1 s num modelo grande).
-8. **Orçamento de medição:** `Limites::max_triangulos_medidos` (no importador) limita os triângulos medidos. Estourar o orçamento não é erro: a cena vem com `medicao_incompleta` (`nos_sem_medir`, `limite`), e a interface ainda não mostra esse dado.
+8. **Orçamento de medição:** `Limites::max_triangulos_medidos` (no importador) limita os triângulos medidos e os índices de corpos de cada nó, cópias inclusive. Estourar o orçamento não é erro: a cena vem com `medicao_incompleta` (`nos_sem_medir`, `limite`). A tela de importação mostra o aviso; reabrir um projeto ainda não avisa.
 
 ## O que a cena guarda (`extras.skp`)
 

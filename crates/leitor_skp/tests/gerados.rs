@@ -501,3 +501,52 @@ fn material_cinza_de_srgb_meio_aparece_como_128_no_importador() {
         );
     }
 }
+
+#[test]
+fn chapa_com_frente_sem_pintura_e_verso_pintado_leva_o_material_do_verso() {
+    // Revisão da etapa 2 (M4): uma chapa de duas faces grandes, frente sem pintura e verso pintado.
+    // A OpenSKP emite os triângulos de verso; o gêmeo da frente leva o material do verso, e a
+    // chapa medida tem de sair com "Madeira" (e não sem material).
+    let mut b = create();
+    let madeira = b
+        .add_material("Madeira", [200u8, 150, 90], None)
+        .expect("material madeira");
+    let (c, l, e) = (600.0, 400.0, 18.0);
+    let topo = [[0.0, 0.0, e], [c, 0.0, e], [c, l, e], [0.0, l, e]];
+    let base = [[0.0, 0.0, 0.0], [c, 0.0, 0.0], [c, l, 0.0], [0.0, l, 0.0]];
+    // As quatro laterais fecham a caixa fina: sem elas não há chapa a medir.
+    let lados = [
+        [[0.0, 0.0, 0.0], [0.0, l, 0.0], [0.0, l, e], [0.0, 0.0, e]],
+        [[c, 0.0, 0.0], [c, l, 0.0], [c, l, e], [c, 0.0, e]],
+        [[0.0, 0.0, 0.0], [c, 0.0, 0.0], [c, 0.0, e], [0.0, 0.0, e]],
+        [[0.0, l, 0.0], [c, l, 0.0], [c, l, e], [0.0, l, e]],
+    ];
+    for quad in [topo, base].into_iter().chain(lados) {
+        b.add_face(
+            &quad,
+            &FaceOptions {
+                material: None,
+                back_material: Some(madeira),
+                ..Default::default()
+            },
+        )
+        .expect("face com verso pintado");
+    }
+    let bytes = b.to_bytes().expect("bytes do modelo");
+    let lido = leitor_skp::ler_como_cena(bytes, &comum::opcoes_padrao()).expect("lê o modelo");
+
+    assert!(
+        lido.cena
+            .avisos
+            .iter()
+            .any(|a| a.contains("pintados só no verso")),
+        "avisos: {:?}",
+        lido.cena.avisos
+    );
+    let candidatas: Vec<_> = lido.cena.nos.iter().filter_map(|n| n.candidata).collect();
+    assert_eq!(candidatas.len(), 1, "a chapa tem de ser medida");
+    let indice = candidatas[0]
+        .material
+        .expect("a chapa tem de sair com material, o do verso");
+    assert_eq!(lido.cena.materiais[indice].nome.as_deref(), Some("Madeira"));
+}

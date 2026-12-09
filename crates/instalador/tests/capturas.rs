@@ -233,6 +233,7 @@ fn creditos() -> ModelRc<Credito> {
         ("Cycles", "Render final (opcional)", "Apache-2.0"),
         ("Open Image Denoise", "Limpeza de ruído", "Apache-2.0"),
         ("serde_json", "Arquivos .axarq", "MIT ou Apache-2.0"),
+        ("OpenSKP", "Leitura de .skp", "MIT"),
     ];
     lista(
         linhas
@@ -250,7 +251,7 @@ fn dicas() -> ModelRc<Dica> {
     let itens = [
         (
             "DO SKETCHUP PARA CÁ",
-            "Importe modelos em glTF, OBJ, Collada e 3DS e transforme as peças em chapas.",
+            "Importe modelos em glTF, OBJ, Collada, 3DS e SketchUp (.skp) e transforme as peças em chapas.",
         ),
         (
             "DA TELA PARA A FÁBRICA",

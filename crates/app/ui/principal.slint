@@ -464,7 +464,9 @@ export component Janela inherits Window {
                         }
                         SeparadorMenu {}
                         ItemMenu {
-                            texto: "Importar modelo 3D… (glTF, OBJ, Collada, 3DS)";
+                            texto: root.leitor-skp-presente
+                                ? "Importar modelo 3D… (glTF, OBJ, Collada, 3DS, SKP)"
+                                : "Importar modelo 3D… (glTF, OBJ, Collada, 3DS)";
                             habilitado: !root.somente-leitura && !root.importando;
                             ativado => { root.importar(); }
                         }
@@ -2236,7 +2238,8 @@ export component Janela inherits Window {
     // ---- sobre (o crédito ao Slint é exigência da licença royalty-free)
     if root.mostrar-sobre: Dialogo {
         largura: 480px;
-        altura: 440px;
+        // Com o leitor de .skp, a linha de crédito da OpenSKP e o AboutSlint pedem mais altura.
+        altura: root.leitor-skp-presente ? 480px : 440px;
         Text {
             text: "Axiordos Arq";
             font-family: Paleta.titulo;
@@ -2250,8 +2253,7 @@ export component Janela inherits Window {
             color: Paleta.texto-suave;
             wrap: word-wrap;
         }
-        Text {
-            visible: root.leitor-skp-presente;
+        if root.leitor-skp-presente: Text {
             text: "Leitura de arquivos .skp pela biblioteca OpenSKP (Ahsan Mehmood), licença MIT.";
             font-size: 13px;
             color: Paleta.texto-suave;

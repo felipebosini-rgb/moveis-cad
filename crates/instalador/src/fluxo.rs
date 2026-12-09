@@ -35,7 +35,7 @@ pub const TEXTO_APAGAR_CONFIG: &str = "Apagar também minhas configurações";
 pub const NOTA_APAGAR_CONFIG: &str = "Esquema de mouse, penas da empresa, perfis de fornecedor e catálogo. Deixe desmarcado se vai reinstalar.";
 pub const TEXTO_RODAPE_BOASVINDAS: &str = "Windows 10 ou 11, 64 bits";
 pub const TEXTO_RODAPE_CREDITOS: &str =
-    "Lista completa com o texto de cada licença em Ajuda › Sobre";
+    "O texto da licença MIT da OpenSKP vem na pasta do programa (LICENSE-OpenSKP.txt)";
 pub const TEXTO_RODAPE_ANDAMENTO: &str = "Pode continuar usando o computador.";
 pub const TITULO_ERRO: &str = "A instalação não terminou";
 pub const TITULO_MANUTENCAO: &str = "O que você quer fazer?";
@@ -44,7 +44,7 @@ pub const TITULO_MANUTENCAO: &str = "O que você quer fazer?";
 pub const DICAS: [(&str, &str); 4] = [
     (
         "DO SKETCHUP PARA CÁ",
-        "Importe modelos em glTF, OBJ, Collada e 3DS e transforme as peças em chapas.",
+        "Importe modelos em glTF, OBJ, Collada, 3DS e SketchUp (.skp) e transforme as peças em chapas.",
     ),
     (
         "DA TELA PARA A FÁBRICA",
@@ -69,7 +69,7 @@ pub struct Credito {
 }
 
 /// Os créditos, na ordem do desenho.
-pub const CREDITOS: [Credito; 6] = [
+pub const CREDITOS: [Credito; 7] = [
     Credito {
         nome: "Slint",
         uso: "Telas e janelas",
@@ -99,6 +99,11 @@ pub const CREDITOS: [Credito; 6] = [
         nome: "serde_json",
         uso: "Arquivos .axarq",
         licenca: "MIT ou Apache-2.0",
+    },
+    Credito {
+        nome: "OpenSKP",
+        uso: "Leitura de .skp",
+        licenca: "MIT",
     },
 ];
 
@@ -1653,9 +1658,11 @@ mod testes {
 
     #[test]
     fn creditos_tem_os_seis_do_desenho() {
-        assert_eq!(CREDITOS.len(), 6);
+        assert_eq!(CREDITOS.len(), 7);
         assert_eq!(CREDITOS[0].nome, "Slint");
         assert_eq!(CREDITOS[5].nome, "serde_json");
+        assert_eq!(CREDITOS[6].nome, "OpenSKP");
+        assert_eq!(CREDITOS[6].licenca, "MIT");
     }
 
     #[test]

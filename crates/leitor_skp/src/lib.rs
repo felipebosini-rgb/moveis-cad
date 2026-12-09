@@ -413,7 +413,9 @@ fn ler_com(
     // A vaga é reservada aqui e entregue à thread, que a devolve ao terminar.
     let vaga = Vaga::reservar(opcoes.leituras_simultaneas_maximas)?;
     let cancelar = Arc::new(AtomicBool::new(false));
-    let acomp_thread = acomp.clone();
+    // A thread confere um único sinal de cancelar: o que a espera liga com cancelamento de quem chama,
+    // com o prazo e com `opcoes.cancelamento`. Assim a montagem (que confere `acomp`) também para.
+    let acomp_thread = acomp.com_sinal(Arc::clone(&cancelar));
     let avisos: AvisosCompartilhados = Arc::new(Mutex::new(relatorio::Avisos::default()));
     let limites = LimitesSaida::de(opcoes);
     let (envio, recebimento) = mpsc::channel::<Result<Saida, Erro>>();

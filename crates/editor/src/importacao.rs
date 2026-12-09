@@ -205,6 +205,35 @@ impl PreviaDoModelo {
     }
 }
 
+/// A frase do aviso de medição incompleta: a medição de chapas parou no orçamento de triângulos,
+/// e as peças que ficaram de fora não viram chapa sugerida.
+fn aviso_de_medicao_incompleta(incompleta: importador::cena::MedicaoIncompleta) -> String {
+    let limite = separar_milhares(incompleta.limite);
+    if incompleta.nos_sem_medir == 1 {
+        format!(
+            "Modelo grande: 1 peça não foi analisada para virar chapa (limite de {limite} triângulos)."
+        )
+    } else {
+        format!(
+            "Modelo grande: {} peças não foram analisadas para virar chapa (limite de {limite} triângulos).",
+            separar_milhares(incompleta.nos_sem_medir)
+        )
+    }
+}
+
+/// Um número com ponto a cada três dígitos (`20.000.000`).
+fn separar_milhares(n: usize) -> String {
+    let digitos = n.to_string();
+    let mut texto = String::with_capacity(digitos.len() + digitos.len() / 3);
+    for (i, c) in digitos.chars().enumerate() {
+        if i > 0 && (digitos.len() - i).is_multiple_of(3) {
+            texto.push('.');
+        }
+        texto.push(c);
+    }
+    texto
+}
+
 /// Um modelo lido e medido, à espera da confirmação da pessoa. Não mexe no projeto.
 #[derive(Clone, Debug)]
 pub struct Importacao {
@@ -285,8 +314,13 @@ impl Importacao {
     }
 
     /// Os avisos do importador, em português (para a faixa recolhível).
-    pub fn avisos(&self) -> &[String] {
-        &self.cena.avisos
+    pub fn avisos(&self) -> Vec<String> {
+        let mut avisos = Vec::with_capacity(self.cena.avisos.len() + 1);
+        if let Some(incompleta) = self.cena.medicao_incompleta {
+            avisos.push(aviso_de_medicao_incompleta(incompleta));
+        }
+        avisos.extend(self.cena.avisos.iter().cloned());
+        avisos
     }
 
     /// Avisos da última troca de unidade: escolhas da pessoa (marcar, girar o veio) que não se
@@ -1217,6 +1251,53 @@ mod testes {
         assert_eq!(veio_efetivo(Veio::Largura, false), Veio::Largura);
     }
 
+    #[test]
+    fn orcamento_de_medicao_esgotado_vira_aviso_na_frente() {
+        // Caixa de 12 triângulos com orçamento de 11: a medição para e o aviso aparece primeiro.
+        use importador::recursos::SemRecursos;
+        let mut opcoes = Opcoes::default();
+        opcoes.limites.max_triangulos_medidos = 11;
+        let cena = ler_bytes(Formato::Obj, CAIXA_OBJ.as_bytes(), &SemRecursos, &opcoes).unwrap();
+        assert!(cena.medicao_incompleta.is_some());
+        let arquivos = ArquivosDoRecurso {
+            nome_arquivo: "c.obj".into(),
+            extensao_do_formato: "obj".into(),
+            principal: CAIXA_OBJ.as_bytes().to_vec(),
+            externos: BTreeMap::new(),
+        };
+        let limites = LimitesDeEspessura {
+            minima: Medida::de_decimos(30),
+            maxima: Medida::de_decimos(400),
+        };
+        let importacao = Importacao::nova(arquivos, "c".into(), Formato::Obj, cena, limites);
+        let avisos = importacao.avisos();
+        assert_eq!(
+            avisos.first().map(String::as_str),
+            Some(
+                "Modelo grande: 1 peça não foi analisada para virar chapa (limite de 11 triângulos)."
+            )
+        );
+    }
+
+    #[test]
+    fn modelo_medido_inteiro_nao_tem_aviso_de_medicao() {
+        let importacao = importacao_de_tres_caixas();
+        assert!(
+            importacao
+                .avisos()
+                .iter()
+                .all(|a| !a.starts_with("Modelo grande"))
+        );
+    }
+
+    #[test]
+    fn separar_milhares_usa_pontos() {
+        assert_eq!(separar_milhares(0), "0");
+        assert_eq!(separar_milhares(999), "999");
+        assert_eq!(separar_milhares(1000), "1.000");
+        assert_eq!(separar_milhares(20_000_000), "20.000.000");
+    }
+
     // ---- a posição da chapa nos três eixos "para cima" e o veio sobre a chapa
 
     const CAIXA_OBJ: &str = "o c\n\
@@ -1486,6 +1567,9 @@ f 1 3 2\nf 1 4 3\nf 5 6 7\nf 5 7 8\nf 1 2 6\nf 1 6 5\nf 4 7 3\nf 4 8 7\nf 1 5 8\
         montar(bruta, &Opcoes::default()).expect("a caixa de teste monta")
     }
 
+    /// Prova o **consumidor** da cena (a sugestão multiplica o sRGB por 255), não o formato: a cena
+    /// já vem com 0,5 de sRGB. Quem prova a conversão do glTF e do .skp são `gltf_montado.rs` e
+    /// `leitor_skp/tests/gerados.rs`.
     #[test]
     fn material_cinza_de_srgb_meio_aparece_como_128_na_sugestao() {
         let cena = cena_com_material_cinza_meio();

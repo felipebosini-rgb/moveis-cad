@@ -70,8 +70,17 @@ impl PedidoDeImportacao {
             interno: recursos,
             lidos: RefCell::new(BTreeMap::new()),
         };
-        let cena = leitura_de_modelo::ler(formato, bytes, &registrador, &Opcoes::default(), acomp)
-            .map_err(ErroImportar::Arquivo)?;
+        // A importação pela tela não tem prazo para o .skp: quem a pede pode cancelar (o `acomp`), e
+        // a leitura de um .skp grande é o trabalho todo.
+        let cena = leitura_de_modelo::ler_com_prazo(
+            formato,
+            bytes,
+            &registrador,
+            &Opcoes::default(),
+            acomp,
+            std::time::Duration::MAX,
+        )
+        .map_err(ErroImportar::Arquivo)?;
         let arquivos = ArquivosDoRecurso {
             nome_arquivo: caminho.file_name().map_or_else(
                 || nome_arquivo.to_string(),

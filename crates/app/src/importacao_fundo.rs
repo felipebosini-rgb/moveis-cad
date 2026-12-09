@@ -3,7 +3,8 @@
 //! segundo) mostra o progresso e recebe o resultado pelo canal. Cancelar pede a parada à leitura
 //! pelo `Acompanhamento`; a thread para no próximo ponto de checagem.
 //!
-//! A leitura, o texto do painel e o desfecho não falam com o Slint, e são testados aqui. Só
+//! A decisão do tique ([`LeituraEmCurso::passo`], com o [`Evento`] que devolve), a recusa de uma
+//! segunda importação e o texto do painel não falam com o Slint, e são testados aqui. Só
 //! [`comecar`], [`cancelar_em_curso`], [`abandonar`] e [`tique`] mexem na janela e no estado.
 
 use std::io;
@@ -24,6 +25,20 @@ pub const TIQUE: Duration = Duration::from_millis(100);
 /// O que a thread de trabalho entrega: o modelo pronto para a tela de importação, ou a mensagem
 /// para a barra de status.
 pub type Desfecho = Result<Importacao, String>;
+
+/// A mensagem da barra de status quando a importação foi cancelada (a mesma do erro `Cancelado`).
+pub const MENSAGEM_CANCELADA: &str = "Importação cancelada.";
+
+/// O que o tique faz com a leitura em curso (ver [`LeituraEmCurso::passo`]).
+pub enum Evento {
+    /// A leitura segue: o painel mostra o texto e a fração da barra.
+    Progresso { texto: String, fracao: f32 },
+    /// A leitura terminou com o modelo: abre a tela de importação.
+    Abrir(Box<Importacao>),
+    /// A leitura acabou sem modelo (erro, cancelamento ou thread perdida): a mensagem vai para a
+    /// barra de status.
+    Mensagem(String),
+}
 
 /// Uma importação lendo em segundo plano.
 pub struct LeituraEmCurso {
@@ -47,11 +62,17 @@ impl LeituraEmCurso {
                 // Se a janela já não espera (fechou, ou trocou de projeto), o resultado é descartado.
                 let _ = enviar.send(desfecho);
             })?;
-        Ok(Self {
+        Ok(Self::montar(nome, acomp, resposta))
+    }
+
+    /// A leitura com o canal de desfecho já pronto (a thread é quem envia). Separado de
+    /// [`LeituraEmCurso::iniciar`] para que os testes montem a leitura sem thread.
+    fn montar(nome: String, acomp: Acompanhamento, resposta: Receiver<Desfecho>) -> Self {
+        Self {
             nome,
             acomp,
             resposta,
-        })
+        }
     }
 
     /// O nome do arquivo que está sendo lido.
@@ -84,6 +105,40 @@ impl LeituraEmCurso {
             }
         }
     }
+
+    /// O que o tique faz agora: o progresso, enquanto a leitura segue, ou o desfecho quando ela
+    /// termina. Depois de [`LeituraEmCurso::cancelar`], um modelo que chega mesmo assim é descartado
+    /// e a barra diz [`MENSAGEM_CANCELADA`]: nada se abre.
+    pub fn passo(&self) -> Evento {
+        match self.receber() {
+            Some(desfecho) => self.ao_terminar(desfecho),
+            None => {
+                let texto = if self.cancelando() {
+                    format!("Cancelando a importação de {}…", self.nome())
+                } else {
+                    texto_do_painel(self.nome(), &self.progresso())
+                };
+                Evento::Progresso {
+                    texto,
+                    fracao: fracao_da_barra(&self.progresso()),
+                }
+            }
+        }
+    }
+
+    fn ao_terminar(&self, desfecho: Desfecho) -> Evento {
+        match desfecho {
+            Ok(_) if self.cancelando() => Evento::Mensagem(MENSAGEM_CANCELADA.to_string()),
+            Ok(importacao) => Evento::Abrir(Box::new(importacao)),
+            Err(mensagem) => Evento::Mensagem(mensagem),
+        }
+    }
+}
+
+/// A recusa de um pedido de nova importação enquanto outra está em curso: a mensagem da barra de
+/// status, ou `None` se o pedido pode começar.
+pub fn recusa_de_nova_importacao(em_curso: Option<&LeituraEmCurso>) -> Option<&'static str> {
+    em_curso.map(|_| "Já há uma importação em andamento; espere ela terminar ou cancele.")
 }
 
 fn nome_do_arquivo(caminho: &Path) -> String {
@@ -146,6 +201,11 @@ pub fn texto_do_painel(nome: &str, progresso: &Progresso) -> String {
 /// que se lê. Uma falha (a sessão em modo de leitura, por exemplo) vai para a barra de status e
 /// nada começa.
 pub fn comecar(app: &Janela, e: &mut Estado, caminho: PathBuf) {
+    if let Some(recusa) = recusa_de_nova_importacao(e.leitura_em_curso.as_ref()) {
+        e.projeto.sessao.definir_mensagem(recusa.to_string());
+        redesenhar(app, e);
+        return;
+    }
     let nome = nome_do_arquivo(&caminho);
     let resultado = e
         .projeto
@@ -192,31 +252,30 @@ pub fn abandonar(e: &mut Estado) {
 /// O tique da janela: mostra o progresso da leitura em curso e, quando ela termina, abre a tela
 /// de importação (ou põe o erro na barra de status). Sem leitura, esconde o painel.
 pub fn tique(app: &Janela, e: &mut Estado) {
-    let Some(leitura) = e.leitura_em_curso.as_ref() else {
-        app.set_importando(false);
-        return;
-    };
-    match leitura.receber() {
+    let evento = match e.leitura_em_curso.as_ref() {
+        Some(leitura) => leitura.passo(),
         None => {
-            let texto = if leitura.cancelando() {
-                format!("Cancelando a importação de {}…", leitura.nome())
-            } else {
-                texto_do_painel(leitura.nome(), &leitura.progresso())
-            };
-            app.set_texto_importando(texto.into());
-            app.set_fracao_importando(fracao_da_barra(&leitura.progresso()));
+            app.set_importando(false);
+            return;
         }
-        Some(desfecho) => {
+    };
+    match evento {
+        Evento::Progresso { texto, fracao } => {
+            app.set_texto_importando(texto.into());
+            app.set_fracao_importando(fracao);
+        }
+        Evento::Abrir(importacao) => {
             e.leitura_em_curso = None;
             app.set_importando(false);
-            match desfecho {
-                Ok(importacao) => {
-                    e.importacao = Some(TelaDeImportacao::nova(importacao));
-                    e.versao_da_previa = 0;
-                    espelhar_importacao(app, e, "");
-                }
-                Err(mensagem) => e.projeto.sessao.definir_mensagem(mensagem),
-            }
+            e.importacao = Some(TelaDeImportacao::nova(*importacao));
+            e.versao_da_previa = 0;
+            espelhar_importacao(app, e, "");
+            redesenhar(app, e);
+        }
+        Evento::Mensagem(mensagem) => {
+            e.leitura_em_curso = None;
+            app.set_importando(false);
+            e.projeto.sessao.definir_mensagem(mensagem);
             redesenhar(app, e);
         }
     }
@@ -346,5 +405,113 @@ mod testes {
         assert_eq!(fracao_da_barra(&com(Some(-0.5))), 0.0);
         assert_eq!(fracao_da_barra(&com(Some(f64::NAN))), 0.0);
         assert_eq!(fracao_da_barra(&com(Some(0.25))), 0.25);
+    }
+}
+
+/// O estado da importação em curso, sem janela e sem thread: o canal é alimentado pelo teste.
+#[cfg(test)]
+mod testes_de_estado {
+    use std::sync::mpsc;
+
+    use importador::recursos::SemRecursos;
+
+    use super::*;
+
+    const OBJ: &str = "o tri\nv 0 0 0\nv 100 0 0\nv 0 100 0\nf 1 2 3\n";
+
+    fn leitura_sem_thread(nome: &str) -> (LeituraEmCurso, mpsc::Sender<Desfecho>) {
+        let (enviar, resposta) = mpsc::channel();
+        let leitura = LeituraEmCurso::montar(nome.into(), Acompanhamento::default(), resposta);
+        (leitura, enviar)
+    }
+
+    fn importacao_do_obj() -> Importacao {
+        editor::Sessao::nova()
+            .pedido_de_importacao()
+            .expect("pedido de importação")
+            .preparar(
+                OBJ.as_bytes(),
+                "t.obj",
+                &SemRecursos,
+                &Acompanhamento::default(),
+            )
+            .expect("importar o OBJ de teste")
+    }
+
+    #[test]
+    fn sem_resultado_o_passo_e_o_progresso_da_leitura() {
+        let (leitura, _enviar) = leitura_sem_thread("t.obj");
+        match leitura.passo() {
+            Evento::Progresso { texto, fracao } => {
+                assert_eq!(texto, "Importando t.obj… Lendo o modelo");
+                assert_eq!(fracao, 0.0);
+            }
+            _ => panic!("sem resultado, a leitura segue com o progresso"),
+        }
+    }
+
+    #[test]
+    fn cancelar_antes_do_resultado_descarta_o_modelo_que_chega() {
+        let (leitura, enviar) = leitura_sem_thread("t.obj");
+        leitura.cancelar();
+        match leitura.passo() {
+            Evento::Progresso { texto, .. } => {
+                assert_eq!(texto, "Cancelando a importação de t.obj…");
+            }
+            _ => panic!("cancelado e sem resultado, o painel mostra o cancelamento"),
+        }
+        // O modelo chega depois do Cancelar: não se abre a tela, a barra diz que foi cancelada.
+        enviar.send(Ok(importacao_do_obj())).unwrap();
+        match leitura.passo() {
+            Evento::Mensagem(mensagem) => assert_eq!(mensagem, MENSAGEM_CANCELADA),
+            Evento::Abrir(_) => panic!("cancelada, a tela de importação não pode abrir"),
+            Evento::Progresso { .. } => panic!("a leitura já tinha terminado"),
+        }
+    }
+
+    #[test]
+    fn cancelado_com_o_erro_de_cancelamento_da_a_mensagem_de_cancelada() {
+        let (leitura, enviar) = leitura_sem_thread("t.obj");
+        leitura.cancelar();
+        enviar.send(Err(MENSAGEM_CANCELADA.to_string())).unwrap();
+        assert!(matches!(leitura.passo(), Evento::Mensagem(m) if m == MENSAGEM_CANCELADA));
+    }
+
+    #[test]
+    fn sucesso_sem_cancelar_abre_a_tela() {
+        let (leitura, enviar) = leitura_sem_thread("t.obj");
+        enviar.send(Ok(importacao_do_obj())).unwrap();
+        assert!(matches!(leitura.passo(), Evento::Abrir(_)));
+    }
+
+    #[test]
+    fn erro_vai_para_a_barra_de_status() {
+        let (leitura, enviar) = leitura_sem_thread("t.obj");
+        enviar
+            .send(Err("Não foi possível importar t.obj: arquivo ruim".into()))
+            .unwrap();
+        match leitura.passo() {
+            Evento::Mensagem(mensagem) => {
+                assert_eq!(mensagem, "Não foi possível importar t.obj: arquivo ruim");
+            }
+            _ => panic!("um erro vai para a barra de status"),
+        }
+    }
+
+    #[test]
+    fn thread_que_some_sem_resultado_diz_que_a_leitura_foi_interrompida() {
+        let (leitura, enviar) = leitura_sem_thread("t.obj");
+        drop(enviar);
+        assert!(matches!(
+            leitura.passo(),
+            Evento::Mensagem(m) if m == "A leitura de t.obj foi interrompida."
+        ));
+    }
+
+    #[test]
+    fn segunda_importacao_e_recusada_enquanto_ha_leitura() {
+        assert!(recusa_de_nova_importacao(None).is_none());
+        let (leitura, _enviar) = leitura_sem_thread("t.obj");
+        assert!(recusa_de_nova_importacao(Some(&leitura)).is_some());
     }
 }

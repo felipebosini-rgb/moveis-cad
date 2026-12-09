@@ -12,10 +12,9 @@
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
-/// O estado compartilhado entre os clones.
+/// O progresso compartilhado entre os clones (e entre os de [`Acompanhamento::com_sinal`]).
 #[derive(Debug, Default)]
 struct Estado {
-    cancelar: AtomicBool,
     feitos: AtomicU64,
     total: AtomicU64,
     etapa: Mutex<String>,
@@ -24,6 +23,7 @@ struct Estado {
 /// Sinal de cancelar e progresso de uma leitura. Veja a doc do módulo.
 #[derive(Debug, Clone, Default)]
 pub struct Acompanhamento {
+    cancelar: Arc<AtomicBool>,
     estado: Arc<Estado>,
 }
 
@@ -37,14 +37,25 @@ pub struct Progresso {
 }
 
 impl Acompanhamento {
+    /// Um acompanhamento com o mesmo progresso deste e o `sinal` como cancelar: quem tem o sinal o
+    /// liga (ou desliga) e a leitura vê. Serve a uma thread de trabalho que precisa cancelar por mais
+    /// de uma causa (quem chamou, um prazo, outra thread): a espera de quem chamou junta as causas
+    /// no `sinal`, e a leitura confere só o `sinal`. O progresso continua o do acompanhamento original.
+    pub fn com_sinal(&self, sinal: Arc<AtomicBool>) -> Self {
+        Self {
+            cancelar: sinal,
+            estado: Arc::clone(&self.estado),
+        }
+    }
+
     /// Pede o cancelamento. A leitura para no próximo ponto de consulta.
     pub fn cancelar(&self) {
-        self.estado.cancelar.store(true, Ordering::SeqCst);
+        self.cancelar.store(true, Ordering::SeqCst);
     }
 
     /// Se alguém pediu o cancelamento.
     pub fn cancelado(&self) -> bool {
-        self.estado.cancelar.load(Ordering::SeqCst)
+        self.cancelar.load(Ordering::SeqCst)
     }
 
     /// Começa uma etapa: põe o nome, o total de passos (0 se não se sabe) e zera o avanço.
@@ -110,6 +121,23 @@ mod testes {
         assert_eq!(progresso.fracao, Some(0.25));
         acomp.cancelar();
         assert!(outro.cancelado());
+    }
+
+    #[test]
+    fn com_sinal_usa_o_sinal_para_cancelar_e_divide_o_progresso() {
+        let acomp = Acompanhamento::default();
+        let sinal = Arc::new(AtomicBool::new(false));
+        let da_thread = acomp.com_sinal(Arc::clone(&sinal));
+        acomp.etapa("Analisando peças", 4);
+        da_thread.avancar(3);
+        assert_eq!(acomp.progresso().fracao, Some(0.75));
+        assert!(!da_thread.cancelado());
+        // Cancelar pelo sinal chega à thread; cancelar pelo original não é o sinal dela.
+        sinal.store(true, Ordering::SeqCst);
+        assert!(da_thread.cancelado());
+        assert!(!acomp.cancelado());
+        acomp.cancelar();
+        assert!(acomp.cancelado());
     }
 
     #[test]

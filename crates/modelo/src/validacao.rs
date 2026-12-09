@@ -480,7 +480,6 @@ fn contorno(objeto: IdQualquer, campo: &str, pontos: &[PontoPlanta]) -> R {
     })
 }
 
-/// Medida que precisa ser maior que zero (diâmetro, passo, incremento).
 /// Medidas de forma (só do desenho 3D) presentes têm de ser maiores que zero. Ausente vale o
 /// padrão do desenho, então não se confere.
 fn forma_da_ferragem(o: IdQualquer, forma: &crate::FormaFerragem) -> R {
@@ -500,6 +499,7 @@ fn forma_da_ferragem(o: IdQualquer, forma: &crate::FormaFerragem) -> R {
     Ok(())
 }
 
+/// Medida que precisa ser maior que zero (diâmetro, passo, incremento).
 fn positiva(objeto: IdQualquer, campo: &str, valor: Medida) -> R {
     if valor > Medida::ZERO {
         Ok(())

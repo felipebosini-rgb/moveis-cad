@@ -32,7 +32,9 @@
 //!   `concha` ou `botao`; medidas são em mm, com ponto ou vírgula, e maiores que zero. Chave
 //!   desconhecida, repetida, valor que não é número, valor zero ou negativo e perfil inválido
 //!   recusam a linha, com a coluna `forma`. Mudar só a forma sobe a revisão, mas **não** apaga a
-//!   conferência (a furação não muda). Sem a coluna, nada muda.
+//!   conferência (a furação não muda). Sem a coluna, os itens ficam **sem forma**: a planilha é a
+//!   fonte do catálogo, então uma planilha antiga reimportada apaga a forma que o catálogo tinha
+//!   (e sobe a revisão). A conferência fica, como em todo campo que a planilha não mudou.
 //! - Linha cujo código começa com `EXEMPLO` é a linha de exemplo do modelo de planilha: é
 //!   ignorada, com um aviso.
 

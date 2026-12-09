@@ -2,11 +2,11 @@
 //! puxadores sai com as mesmas saídas (lista, orçamento, DXF, etiquetas, plano de corte) byte a
 //! byte, com e sem forma nos itens; e as chapas e as usinagens ficam iguais.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use chapas::pontos_de_partida::{FerragensPartida, MateriaisPartida, balcao, gaveteiro};
 use fabricacao::exportar::{chave_do_aviso, verificar_exportacao};
-use fabricacao::{Nivel, exportar, perfis_de_fabrica};
+use fabricacao::{Nivel, Verificacao, exportar, perfis_de_fabrica};
 use modelo::*;
 
 const DATA: &str = "2026-12-04";
@@ -176,18 +176,37 @@ fn projeto() -> Projeto {
     p
 }
 
+/// As verificações de exportação de cada perfil de fábrica, de um estado do projeto.
+fn verificacoes(p: &Projeto) -> Vec<Vec<Verificacao>> {
+    perfis_de_fabrica()
+        .iter()
+        .map(|perfil| verificar_exportacao(p, perfil))
+        .collect()
+}
+
+/// Os avisos aceitos de cada perfil, a partir das verificações de um estado. O aceite é do
+/// usuário: quem exporta confirma os avisos que existem agora.
+fn avisos_aceitos(verificacoes: &[Vec<Verificacao>]) -> Vec<BTreeSet<String>> {
+    verificacoes
+        .iter()
+        .map(|vs| {
+            vs.iter()
+                .filter(|v| v.nivel == Nivel::Aviso)
+                .map(chave_do_aviso)
+                .collect()
+        })
+        .collect()
+}
+
 /// Todas as saídas de fabricação, de todos os perfis de fábrica (a lista, o orçamento, o resumo,
-/// as etiquetas e o DXF de furação são de perfis diferentes). Os avisos do próprio perfil (usinagem
-/// em borda que a máquina não faz, por exemplo) são aceitos: o teste compara o que sai.
-fn saidas(p: &Projeto) -> std::collections::BTreeMap<String, Vec<u8>> {
-    let mut todas = std::collections::BTreeMap::new();
-    for (indice, perfil) in perfis_de_fabrica().into_iter().enumerate() {
-        let aceitos: BTreeSet<String> = verificar_exportacao(p, &perfil)
-            .iter()
-            .filter(|v| v.nivel == Nivel::Aviso)
-            .map(chave_do_aviso)
-            .collect();
-        for (caminho, bytes) in exportar(p, &perfil, DATA, &aceitos)
+/// as etiquetas e o DXF de furação são de perfis diferentes). Cada perfil exporta com os avisos
+/// `aceitos` que lhe cabem (ver [`avisos_aceitos`]): o teste compara o que sai.
+fn saidas(p: &Projeto, aceitos: &[BTreeSet<String>]) -> BTreeMap<String, Vec<u8>> {
+    let mut todas = BTreeMap::new();
+    for (indice, (perfil, aceitos_do_perfil)) in
+        perfis_de_fabrica().into_iter().zip(aceitos).enumerate()
+    {
+        for (caminho, bytes) in exportar(p, &perfil, DATA, aceitos_do_perfil)
             .expect("exporta")
             .arquivos
         {
@@ -197,7 +216,7 @@ fn saidas(p: &Projeto) -> std::collections::BTreeMap<String, Vec<u8>> {
     todas
 }
 
-/// Leva todos os itens de ferragem a ter forma não vazia, e recalcula os móveis.
+/// Leva todos os itens de ferragem a ter forma não vazia (as sete medidas), e recalcula os móveis.
 fn com_forma(p: &mut Projeto) {
     let itens: Vec<Id<ItemFerragem>> = p.itens_ferragem().iter().map(|(i, _)| i).collect();
     let moveis: Vec<Id<Movel>> = p.moveis().iter().map(|(i, _)| i).collect();
@@ -207,10 +226,11 @@ fn com_forma(p: &mut Projeto) {
                 it.forma = FormaFerragem {
                     perfil: Some(PerfilPuxador::Concha),
                     comprimento: Some(Medida::de_mm(200.0).expect("mm")),
+                    secao: Some(Medida::de_mm(12.0).expect("mm")),
+                    afastamento: Some(Medida::de_mm(30.0).expect("mm")),
                     altura: Some(Medida::de_mm(50.0).expect("mm")),
                     espessura: Some(Medida::de_mm(13.0).expect("mm")),
                     comprimento_braco: Some(Medida::de_mm(70.0).expect("mm")),
-                    ..FormaFerragem::default()
                 }
             })?;
         }
@@ -236,7 +256,12 @@ fn chapas_e_usinagens(p: &Projeto) -> serde_json::Value {
 #[test]
 fn a_fabricacao_sai_igual_com_e_sem_a_forma_do_desenho() {
     let mut p = projeto();
-    let a = saidas(&p);
+    // Os avisos aceitos saem UMA vez, do estado A. Se a forma criasse um aviso de fabricação
+    // novo, ele seria aceito em silêncio em B (e para o usuário a exportação pediria um aceite
+    // novo): por isso as verificações de A e de B têm de ser iguais, perfil a perfil.
+    let verificacoes_a = verificacoes(&p);
+    let aceitos = avisos_aceitos(&verificacoes_a);
+    let a = saidas(&p, &aceitos);
     // As saídas que importam para o teste estão mesmo lá (não só um conjunto vazio).
     assert!(
         a.keys().any(|k| k.ends_with(".csv")),
@@ -251,7 +276,12 @@ fn a_fabricacao_sai_igual_com_e_sem_a_forma_do_desenho() {
     let chapas_antes = chapas_e_usinagens(&p);
 
     com_forma(&mut p);
-    let b = saidas(&p);
+    let verificacoes_b = verificacoes(&p);
+    assert_eq!(
+        verificacoes_a, verificacoes_b,
+        "a forma mudou as verificações de fabricação (um aviso novo pediria aceite)"
+    );
+    let b = saidas(&p, &aceitos);
 
     assert_eq!(a, b, "a fabricação mudou com a forma do desenho");
     assert_eq!(

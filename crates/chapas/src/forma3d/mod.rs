@@ -20,10 +20,15 @@ mod peca;
 pub mod primitivas;
 mod puxador;
 
-use modelo::{Chapa, FerragemAplicada, Id, Medida, Projeto, RegraFuracao};
+use std::collections::HashMap;
+
+use modelo::{Chapa, FerragemAplicada, Id, Medida, Movel, Projeto, RegraFuracao};
 
 use peca::{Furo, Peca};
 use primitivas::{Triangulo, Vetor, caixa_entre};
+
+/// A caixa (no sistema do móvel) de cada chapa de um móvel, calculada uma vez por móvel.
+type CaixasDoMovel = Vec<(Id<Chapa>, (Vetor, Vetor))>;
 
 /// Teto de triângulos por ferragem (o desenho passa disso só se algo der muito errado).
 pub const TRIANGULOS_MAXIMOS: usize = 300;
@@ -76,6 +81,8 @@ pub(crate) struct Desenho {
 /// corrediça telescópica e puxador. Ordem estável: a de `projeto.ferragens()`.
 pub fn desenhar_ferragens(projeto: &Projeto) -> DesenhosDasFerragens {
     let mut saida = DesenhosDasFerragens::default();
+    // As caixas das chapas de cada móvel, montadas uma vez por móvel (o puxador usa as outras).
+    let mut caixas_por_movel: HashMap<Id<Movel>, CaixasDoMovel> = HashMap::new();
     for (id, ferragem) in projeto.ferragens().iter() {
         let Some(item) = projeto.obter(ferragem.item) else {
             continue;
@@ -104,21 +111,38 @@ pub fn desenhar_ferragens(projeto: &Projeto) -> DesenhosDasFerragens {
             ));
             continue;
         }
-        // Chapas de fora do móvel da ferragem que pode ser "parede" do puxador.
-        let outras: Vec<Peca> = projeto
-            .chapas_do_movel(ferragem.movel)
-            .filter(|(c, _)| !ferragem.chapas.contains(c))
-            .map(|(c, ch)| Peca::nova(c, ch))
-            .collect();
-
         let (indice_portadora, resultado) = match &item.regra {
             RegraFuracao::DobradicaCaneco(r) => {
                 (1, dobradica::desenhar(r, &item.forma, &pecas, id))
             }
             RegraFuracao::CorredicaTelescopica(r) => {
-                (1, corredica::desenhar(r, &item.forma, ferragem, &pecas, id))
+                // A frente da gaveta é a da lateral dela (a segunda chapa): o trecho dela decide.
+                let frente = pecas
+                    .get(1)
+                    .and_then(|gaveta| direcao_para_fora(projeto, ferragem.movel, gaveta.chapa));
+                (
+                    1,
+                    corredica::desenhar(r, &item.forma, ferragem, &pecas, frente, id),
+                )
             }
-            RegraFuracao::Puxador(_) => (0, puxador::desenhar(&item.forma, &pecas, &outras, id)),
+            RegraFuracao::Puxador(_) => {
+                let caixas = caixas_por_movel
+                    .entry(ferragem.movel)
+                    .or_insert_with(|| caixas_das_chapas_do_movel(projeto, ferragem.movel));
+                let para_fora = pecas
+                    .first()
+                    .and_then(|frente| direcao_para_fora(projeto, ferragem.movel, frente.chapa));
+                let caixa_das_outras = uniao_das_caixas(
+                    caixas
+                        .iter()
+                        .filter(|(c, _)| !ferragem.chapas.contains(c))
+                        .map(|(_, caixa)| *caixa),
+                );
+                (
+                    0,
+                    puxador::desenhar(&item.forma, &pecas, para_fora, caixa_das_outras, id),
+                )
+            }
             _ => continue,
         };
         let portadora = pecas.get(indice_portadora).map(|p| p.id);
@@ -167,6 +191,37 @@ fn tem_desenho(regra: &RegraFuracao) -> bool {
             | RegraFuracao::CorredicaTelescopica(_)
             | RegraFuracao::Puxador(_)
     )
+}
+
+/// As caixas (no sistema do móvel) das chapas de um móvel: calculadas uma vez por móvel.
+fn caixas_das_chapas_do_movel(projeto: &Projeto, movel: Id<Movel>) -> CaixasDoMovel {
+    projeto
+        .chapas_do_movel(movel)
+        .map(|(c, ch)| (c, Peca::nova(c, ch).caixa_movel()))
+        .collect()
+}
+
+/// A direção "para fora" da frente, no sistema do móvel: a da frente do **trecho** da própria
+/// chapa, isto é, `(0, −1, 0)` no trecho (a frente do móvel reto é a de menor Y) levado ao móvel
+/// pela receita. `None` se o móvel não tem receita ou a chapa não tem chave (móvel livre).
+fn direcao_para_fora(projeto: &Projeto, movel: Id<Movel>, frente: &Chapa) -> Option<Vetor> {
+    let receita = projeto.obter(movel)?.receita.as_ref()?;
+    let trecho = usize::from(frente.chave()?.trecho);
+    Some(
+        receita
+            .transformacao_do_trecho(trecho)
+            .aplicar_vetor([0.0, -1.0, 0.0]),
+    )
+}
+
+/// A união de caixas; `None` se não há nenhuma.
+fn uniao_das_caixas(caixas: impl Iterator<Item = (Vetor, Vetor)>) -> Option<(Vetor, Vetor)> {
+    caixas.reduce(|(a, b), (c, d)| {
+        (
+            [a[0].min(c[0]), a[1].min(c[1]), a[2].min(c[2])],
+            [b[0].max(d[0]), b[1].max(d[1]), b[2].max(d[2])],
+        )
+    })
 }
 
 /// Confere o desenho: teto de triângulos, coordenadas finitas e caixa de tolerância (a união

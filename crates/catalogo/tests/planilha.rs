@@ -1222,6 +1222,53 @@ fn coluna_forma_entra_no_item_e_a_exportacao_escreve_de_volta() {
     );
 }
 
+/// A planilha de antes da coluna `forma`: o mesmo puxador, sem a coluna.
+fn planilha_sem_coluna_forma() -> Vec<u8> {
+    planilha_de(
+        vec![cab_chapas()],
+        vec![cab_fitas()],
+        vec![
+            cab_ferragens(),
+            vec![
+                t("PUX-1"),
+                t("Puxador 128"),
+                t("puxador"),
+                t("un"),
+                t("puxador"),
+                vazio(),
+                vazio(),
+                vazio(),
+            ],
+        ],
+    )
+}
+
+/// Sem a coluna `forma` a planilha é a fonte do catálogo: o item fica sem forma, e uma planilha
+/// antiga reimportada sobre um catálogo que tinha forma apaga essa forma e sobe a revisão. Não é
+/// herança: a forma não vem do catálogo atual (a planilha manda). A conferência não muda, porque a
+/// furação não mudou (ver a regra de conferência em `reimportar_sobe_a_revisao...`).
+#[test]
+fn sem_a_coluna_forma_a_reimportacao_apaga_a_forma_e_sobe_a_revisao() {
+    let com_forma = lido(
+        &planilha_com_forma("perfil=barra; comprimento=160; secao=12"),
+        &CatalogoDaEmpresa::default(),
+    );
+    let antes = com_forma.item("PUX-1").unwrap();
+    assert!(!antes.forma.e_vazia(), "o catálogo começa com forma");
+
+    let reimportado = lido(&planilha_sem_coluna_forma(), &com_forma);
+    let depois = reimportado.item("PUX-1").unwrap();
+    assert!(
+        depois.forma.e_vazia(),
+        "a planilha sem a coluna não traz forma"
+    );
+    assert_eq!(
+        depois.revisao,
+        antes.revisao + 1,
+        "a forma mudou, então a revisão sobe"
+    );
+}
+
 #[test]
 fn coluna_forma_vazia_e_forma_padrao_e_a_exportacao_deixa_a_celula_em_branco() {
     let c = lido(&planilha_com_forma(""), &CatalogoDaEmpresa::default());

@@ -712,7 +712,10 @@ impl Sessao {
                 &crate::edicao_movel::ferragens_para_cena(&self.projeto),
             );
             let desenhos = chapas::forma3d::desenhar_ferragens(&self.projeto);
-            cena.acrescentar_ferragens_desenhadas(&self.projeto, &desenhos.desenhos);
+            cena.acrescentar_ferragens_desenhadas(
+                &self.projeto,
+                &crate::edicao_movel::ferragens_desenhadas_para_cena(&desenhos.desenhos),
+            );
             self.avisos_das_ferragens_3d = desenhos.avisos;
             self.cena_completa = Some(Arc::new(cena));
         }

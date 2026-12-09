@@ -281,3 +281,42 @@ pub fn montar_acervo_de_teste(pasta: &Path) -> Acervo {
     fs::write(pasta.join("acervo.json"), manifesto).unwrap();
     Acervo::abrir(pasta).expect("o acervo de teste abre")
 }
+
+/// Pasta temporária única para um teste, apagada ao sair.
+pub struct PastaDeTeste(std::path::PathBuf);
+
+impl PastaDeTeste {
+    pub fn nova(nome: &str) -> PastaDeTeste {
+        use std::sync::atomic::{AtomicU32, Ordering};
+        static N: AtomicU32 = AtomicU32::new(0);
+        let n = N.fetch_add(1, Ordering::Relaxed);
+        let caminho = std::env::temp_dir().join(format!(
+            "axiordos-acervo-tela-{}-{n}-{nome}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&caminho);
+        fs::create_dir_all(&caminho).expect("cria a pasta temporária");
+        PastaDeTeste(caminho)
+    }
+
+    pub fn caminho(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for PastaDeTeste {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+/// Gera o acervo de teste numa pasta para as capturas de tela (não roda nos testes comuns):
+/// `AXIORDOS_GERAR_ACERVO=<pasta> cargo test -p app gerar_acervo_para_capturas -- --ignored`.
+#[test]
+#[ignore = "gera o acervo de teste das capturas (ver a doc)"]
+fn gerar_acervo_para_capturas() {
+    let Some(pasta) = std::env::var_os("AXIORDOS_GERAR_ACERVO").filter(|v| !v.is_empty()) else {
+        return;
+    };
+    montar_acervo_de_teste(Path::new(&pasta));
+}

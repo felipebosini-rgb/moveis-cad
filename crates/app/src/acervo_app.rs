@@ -21,8 +21,6 @@ pub fn instalado() -> Option<Arc<Acervo>> {
 
 /// Por que o acervo não abriu, para a tela mostrar. `None` quando ele abriu ou quando não há pasta
 /// de acervo. Lê o acervo (uma vez) se ainda não foi lido. O aviso no terminal continua saindo.
-// Sem uso até a tela de aviso (PR 3); o `allow` evita o aviso de código morto no `clippy -D warnings`.
-#[allow(dead_code)]
 pub fn motivo_sem_acervo() -> Option<String> {
     instalado();
     MOTIVO_SEM_ACERVO.get().cloned()

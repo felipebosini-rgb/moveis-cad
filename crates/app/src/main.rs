@@ -20,9 +20,11 @@
 mod abertura_gpu;
 #[cfg(test)]
 mod acervo_aparencia_teste;
+mod acervo_app;
+mod acervo_tela;
 #[cfg(test)]
 mod acervo_teste;
-mod acervo_app;
+mod acervo_ui;
 mod arquivo_ui;
 #[cfg(test)]
 mod cabideiro_teste;
@@ -149,6 +151,8 @@ struct Estado {
     linhas_importacao: Option<Rc<VecModel<LinhaImpUi>>>,
     /// O catálogo da empresa em uso e a tela dele.
     catalogo: catalogo_ui::EstadoDoCatalogo,
+    /// A tela do acervo e os créditos (PR 3).
+    acervo: acervo_ui::EstadoDoAcervo,
     /// O painel "Propriedades do móvel" da bandeja direita.
     painel_movel: movel_ui::EstadoDoPainel,
     painel_peca: peca_ui::EstadoDaPeca,
@@ -1105,6 +1109,7 @@ fn main() {
         gaveteiro: gaveteiro_ui::EstadoDoGaveteiro::default(),
         correr: correr_ui::EstadoDoCorrer::default(),
         insercao: inserir_ui::EstadoDeInsercao::default(),
+        acervo: acervo_ui::EstadoDoAcervo::default(),
         imagem: imagem_ui::EstadoDaImagem::default(),
         niveis: niveis_ui::EstadoDosNiveis::default(),
         planta: planta_ui::EstadoDaPlanta::default(),
@@ -1215,6 +1220,7 @@ fn main() {
     gaveteiro_ui::ligar(&ctx);
     correr_ui::ligar(&ctx);
     inserir_ui::ligar(&ctx);
+    acervo_ui::ligar(&ctx);
     imagem_ui::ligar(&ctx);
     ligar!(on_ponteiro, |app,
                          e,

@@ -18,6 +18,10 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod abertura_gpu;
+#[cfg(test)]
+mod acervo_aparencia_teste;
+#[cfg(test)]
+mod acervo_teste;
 mod acervo_app;
 mod arquivo_ui;
 #[cfg(test)]

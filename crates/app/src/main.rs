@@ -1774,7 +1774,8 @@ fn main() {
     // correr (ou insere o roupeiro de correr) e seleciona as folhas: abre o painel das portas.
     // `cabideiro` põe um cabideiro no primeiro vão livre vazio (ver `gancho_do_cabideiro`).
     // `tamponamento` insere um aéreo e marca os quatro lados do tamponamento (ver
-    // `gancho_do_tamponamento`).
+    // `gancho_do_tamponamento`). `arremate` marca o arremate esquerdo e o superior do móvel da
+    // edição (ver `gancho_do_arremate`).
     #[cfg(debug_assertions)]
     if let Ok(modo) = std::env::var("AXIORDOS_TESTE_EDITAR_MOVEL") {
         let mut e = estado.borrow_mut();
@@ -1985,6 +1986,28 @@ fn gancho_do_tamponamento(e: &mut Estado) {
     }
 }
 
+/// `AXIORDOS_TESTE_EDITAR_MOVEL=arremate`: marca o arremate esquerdo (folga 40 mm) e o superior
+/// (folga 180 mm) do trecho A do móvel da edição, para a captura da tela. O que o modelo recusar
+/// fica de fora.
+#[cfg(debug_assertions)]
+fn gancho_do_arremate(e: &mut Estado) {
+    let Some(movel) = e.projeto.sessao.edicao_do_movel().map(|x| x.movel()) else {
+        return;
+    };
+    let esquerdo = modelo::LadoDoArremate::Esquerdo;
+    let superior = modelo::LadoDoArremate::Superior;
+    let _ = e.projeto.sessao.alternar_arremate(movel, 0, esquerdo);
+    let _ = e
+        .projeto
+        .sessao
+        .mudar_folga_do_arremate(movel, 0, esquerdo, 40.0);
+    let _ = e.projeto.sessao.alternar_arremate(movel, 0, superior);
+    let _ = e
+        .projeto
+        .sessao
+        .mudar_folga_do_arremate(movel, 0, superior, 180.0);
+}
+
 /// `AXIORDOS_TESTE_EDITAR_MOVEL=cabideiro`: põe o tubo e o suporte do catálogo no projeto (se ele
 /// não os tem) e um cabideiro no primeiro vão livre vazio da edição, para a captura da tela.
 #[cfg(debug_assertions)]
@@ -2098,6 +2121,9 @@ fn gancho_editar_movel(e: &mut Estado, modo: &str) {
     }
     if modo == "tamponamento" {
         gancho_do_tamponamento(e);
+    }
+    if modo == "arremate" {
+        gancho_do_arremate(e);
     }
     if modo == "cabideiro" {
         gancho_do_cabideiro(e);

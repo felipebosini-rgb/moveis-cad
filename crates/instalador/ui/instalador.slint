@@ -190,15 +190,20 @@ component Botao inherits Rectangle {
     in property <string> texto;
     in property <int> estilo: 0;
     in property <bool> habilitado: true;
+    // Oculto: some e não ocupa espaço na fileira (o "Copiar detalhes" do Erro vai à esquerda).
+    in property <bool> oculto: false;
     callback clicado();
     callback escape();
-    preferred-width: rotulo.preferred-width + 40px;
-    min-width: self.preferred-width;
+    visible: !root.oculto;
+    // Estilo 3: link de texto (sem contorno nem fundo), usado pelo "Copiar detalhes" do Erro.
+    preferred-width: root.oculto ? 0px : rotulo.preferred-width + (root.estilo == 3 ? 0px : 40px);
+    min-width: root.oculto ? 0px : self.preferred-width;
     height: 44px;
     border-radius: 6px;
-    border-width: 1px;
+    border-width: root.estilo == 3 ? 0px : 1px;
     border-color: root.estilo == 0 ? Cores.petroleo : (!root.habilitado ? Cores.desabilitado : (root.estilo == 2 ? Cores.perigo : Cores.petroleo));
-    background: root.estilo == 0 ? (area.has-hover ? Cores.claro : transparent)
+    background: root.estilo == 3 ? (area.has-hover ? Cores.claro : transparent)
+        : root.estilo == 0 ? (area.has-hover ? Cores.claro : transparent)
         : !root.habilitado ? Cores.desabilitado
         : root.estilo == 2 ? (area.has-hover ? Cores.perigo-escuro : Cores.perigo)
         : (area.has-hover ? Cores.petroleo-escuro : Cores.petroleo);
@@ -210,7 +215,7 @@ component Botao inherits Rectangle {
         font-family: Cores.sans;
         font-size: 14px;
         font-weight: 600;
-        color: root.estilo == 0 ? Cores.petroleo : Cores.papel;
+        color: root.estilo == 0 || root.estilo == 3 ? Cores.petroleo : Cores.papel;
         horizontal-alignment: center;
         vertical-alignment: center;
     }
@@ -1600,6 +1605,19 @@ export component JanelaInstalador inherits Window {
                         vertical-alignment: center;
                         wrap: word-wrap;
                     }
+                    // Erro: "Copiar detalhes" fica à esquerda, como link, e não na fileira de botões
+                    // (são 4 botões na tela de Erro e a fileira passava da margem de 40 px).
+                    for b in root.botoes : Botao {
+                        oculto: b.texto != "Copiar detalhes";
+                        x: 40px;
+                        width: self.preferred-width;
+                        y: (parent.height - self.height) / 2;
+                        texto: b.texto;
+                        estilo: 3;
+                        habilitado: b.habilitado;
+                        clicado => { root.botao-clicado(b.gesto, b.geracao); }
+                        escape => { root.esc-pressionado(); }
+                    }
                     barra := HorizontalLayout {
                         x: parent.width - 40px - self.preferred-width;
                         width: self.preferred-width;
@@ -1609,6 +1627,7 @@ export component JanelaInstalador inherits Window {
                         spacing: 10px;
                         alignment: end;
                         for b in root.botoes : Botao {
+                            oculto: b.texto == "Copiar detalhes";
                             texto: b.texto;
                             estilo: b.estilo;
                             habilitado: b.habilitado;
@@ -1629,7 +1648,6 @@ export component JanelaInstalador inherits Window {
                     padding-right: 18px;
                     padding-top: 28px;
                     padding-bottom: 22px;
-                    alignment: start;
 
                     VerticalLayout {
                         padding-left: 10px;
@@ -1698,6 +1716,10 @@ export component JanelaInstalador inherits Window {
                                 }
                             }
                         }
+                        // Margem da legenda, como no desenho (margin-top: 4px).
+                        Rectangle {
+                            height: 4px;
+                        }
                         Text {
                             text: "ESBOÇO · " + root.legendas[root.quadro];
                             font-family: Cores.mono;
@@ -1707,7 +1729,8 @@ export component JanelaInstalador inherits Window {
                         }
                     }
 
-                    // Etapas da operação; a atual fica destacada.
+                    // Etapas da operação; a atual fica destacada. A folga fica acima das etapas
+                    // (margin: auto 0 0 do desenho), então as etapas assentam no rodapé.
                     Rectangle {
                         vertical-stretch: 1;
                     }

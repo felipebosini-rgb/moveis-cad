@@ -1291,6 +1291,8 @@ impl Sessao {
                 return Err(ErroEdicao::MovelLivre);
             }
             self.aplicar_nos_ajustes_do_movel(movel, &atual, &mut novo.ajustes, edicao)?;
+        } else if matches!(edicao, EdicaoDoMovel::DividirVaosLargos) {
+            novo.receita = Some(self.receita_com_os_vaos_largos_divididos(movel, &atual)?);
         } else {
             let receita = novo.receita.as_mut().ok_or(ErroEdicao::MovelLivre)?;
             // Dentro dela, a posição das divisórias e das prateleiras da elevação é conferida

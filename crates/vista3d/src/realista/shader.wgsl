@@ -682,10 +682,27 @@ fn fs_principal(s: SaidaMalha) -> @location(0) vec4<f32> {
 // O que o compute precisa do ponto visivel, com o MESMO material do `fs_principal` (cor com
 // textura, rugosidade, metalico e normal com relevo): (normal, rugosidade) e (base, metalico).
 // Espelho com reflexo planar neste quadro sai com metalico -1 (a fase A fica com o pixel).
+//
+// B3b (M6): o terceiro alvo é a normal GEOMÉTRICA (a do triângulo, `cross(dpdx, dpdy)` da posição,
+// virada para o olho) em octaedro (`Rg16Float`, 4 bytes por pixel). O compute da luz indireta a usa
+// para o lado e o viés da origem dos raios; a do relevo, em `normal_rugosidade`, fica só para o
+// sombreamento. Não muda nada da fase A (o `fs_principal` não a lê).
 struct SaidaGBuffer {
     @location(0) normal_rugosidade: vec4<f32>,
     @location(1) base_metalico: vec4<f32>,
+    @location(2) normal_geometrica: vec2<f32>,
 };
+
+// A normal unitária `n` em octaedro, em [-1, 1]² (a `decodifica_octaedro` do caminho.wgsl).
+fn codifica_octaedro(n: vec3<f32>) -> vec2<f32> {
+    let p = n.xy / (abs(n.x) + abs(n.y) + abs(n.z));
+    if (n.z < 0.0) {
+        let sx = select(-1.0, 1.0, p.x >= 0.0);
+        let sy = select(-1.0, 1.0, p.y >= 0.0);
+        return vec2<f32>((1.0 - abs(p.y)) * sx, (1.0 - abs(p.x)) * sy);
+    }
+    return p;
+}
 
 @fragment
 fn fs_gbuffer(s: SaidaMalha) -> SaidaGBuffer {
@@ -703,6 +720,14 @@ fn fs_gbuffer(s: SaidaMalha) -> SaidaGBuffer {
     }
     if (dot(n, v) < 0.0) {
         n = -n;
+    }
+    // A geométrica: a do triângulo (plana), do lado de quem olha.
+    var ng = normalize(cross(dp1, dp2));
+    if (!(dot(ng, ng) > 0.5)) {
+        ng = n;
+    }
+    if (dot(ng, v) < 0.0) {
+        ng = -ng;
     }
     if (mat.tem_normal) {
         n = perturba_normal(n, dp1, dp2, mat.duv1, mat.duv2, mat.normal_tex);
@@ -730,6 +755,7 @@ fn fs_gbuffer(s: SaidaMalha) -> SaidaGBuffer {
     var o: SaidaGBuffer;
     o.normal_rugosidade = vec4<f32>(n, clamp(rugosidade, 0.045, 1.0));
     o.base_metalico = vec4<f32>(mat.base, metalico);
+    o.normal_geometrica = codifica_octaedro(ng);
     return o;
 }
 

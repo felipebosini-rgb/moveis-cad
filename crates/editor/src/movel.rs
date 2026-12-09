@@ -165,6 +165,10 @@ pub enum EdicaoDoMovel {
     DistribuirIgual {
         no: u32,
     },
+    /// Divide os vãos largos do móvel (os de [`crate::vaos_largos`]) com divisórias verticais, até
+    /// nenhum gerar PrateleiraComVaoGrande nem PortaLarga. Sem dados: quem escolhe os vãos e
+    /// quantas partes é a sessão, com o motor. Um passo só de desfazer.
+    DividirVaosLargos,
     /// O tamanho de uma parte (o `no` é o do vão da parte).
     TamanhoDaParte {
         no: u32,
@@ -411,6 +415,7 @@ impl EdicaoDoMovel {
             }
             EdicaoDoMovel::JuntarVao { .. } => "Juntar vão de",
             EdicaoDoMovel::DistribuirIgual { .. } => "Distribuir partes iguais em",
+            EdicaoDoMovel::DividirVaosLargos => "Dividir vãos largos de",
             EdicaoDoMovel::Lote(edicoes) => {
                 let n = edicoes.len();
                 return format!(
@@ -892,20 +897,7 @@ pub fn trecho_do_vao(receita: &Receita, no: u32) -> Option<usize> {
 
 /// Os itens do vão livre `no` (vazio se o vão não existe ou está dividido), só para ler.
 pub fn itens_do_vao(receita: &Receita, no: u32) -> &[Item] {
-    fn procurar(vao: &Vao, no: u32) -> Option<&Vao> {
-        if vao.no == no {
-            return Some(vao);
-        }
-        match &vao.conteudo {
-            Conteudo::Livre(_) => None,
-            Conteudo::Dividido { partes, .. } => partes.iter().find_map(|p| procurar(&p.vao, no)),
-        }
-    }
-    match receita
-        .trechos
-        .iter()
-        .find_map(|t| procurar(&t.interior, no))
-    {
+    match vao_na_receita(receita, no) {
         Some(Vao {
             conteudo: Conteudo::Livre(itens),
             ..
@@ -938,7 +930,7 @@ pub fn altura_total(caixa: &Caixa) -> Medida {
 }
 
 /// Quantos níveis há do vão da raiz até o vão `no` (a raiz é 1).
-fn nivel_do_vao(vao: &Vao, no: u32, nivel: usize) -> Option<usize> {
+pub(crate) fn nivel_do_vao(vao: &Vao, no: u32, nivel: usize) -> Option<usize> {
     if vao.no == no {
         return Some(nivel);
     }
@@ -1141,7 +1133,9 @@ fn aplicar_na_copia(
 ) -> Result<(), ErroEdicao> {
     match edicao {
         // Os ajustes moram no móvel, não na receita: quem os muda é a sessão.
+        // Quem a faz é a sessão (`receita_com_os_vaos_largos_divididos`), com o motor.
         EdicaoDoMovel::Nome(_)
+        | EdicaoDoMovel::DividirVaosLargos
         | EdicaoDoMovel::Recalcular
         | EdicaoDoMovel::AjustesDaPeca { .. }
         | EdicaoDoMovel::RemoverAjustes { .. }
@@ -1664,6 +1658,149 @@ fn dividir_vao(
     })
 }
 
+/// Divide o vão livre `no` (um vão largo) em `partes` partes verticais `Proporcao(1)`. Cada parte
+/// recebe uma cópia dos itens do vão. Se `frentes` é `Some(par)`, a frente própria do vão sai e
+/// cada parte ganha uma frente (par de portas se `par`, senão porta única). Devolve os nós dos
+/// vãos das partes, na ordem. Confere tudo antes de gastar nó de número: erro = nada muda.
+pub(crate) fn dividir_vao_largo(
+    r: &mut Receita,
+    no: u32,
+    partes: u8,
+    frentes: Option<bool>,
+) -> Result<Vec<u32>, ErroEdicao> {
+    let trecho = trecho_do_vao(r, no).ok_or(ErroEdicao::VaoInexistente(no))?;
+    let nivel = nivel_do_vao_na_receita(r, no).ok_or(ErroEdicao::VaoInexistente(no))?;
+    let itens = match vao_na_receita(r, no) {
+        Some(Vao {
+            conteudo: Conteudo::Livre(itens),
+            ..
+        }) => itens.clone(),
+        Some(_) => return Err(ErroEdicao::VaoDividido(no)),
+        None => return Err(ErroEdicao::VaoInexistente(no)),
+    };
+    if !(2..=MAXIMO_DE_PARTES).contains(&partes) {
+        return Err(ErroEdicao::PartesInvalidas(partes));
+    }
+    if nivel + 1 > PROFUNDIDADE_MAXIMA_VAOS {
+        return Err(ErroEdicao::ProfundidadeMaxima);
+    }
+    if itens.iter().any(|i| matches!(i, Item::Gaveteiro { .. })) {
+        return Err(ErroEdicao::VaoOcupado {
+            no,
+            motivo: "tem gaveteiro; tire-o antes de dividir",
+        });
+    }
+    // Sem frente própria, o erro leva o nó do vão (não o da frente, que não existe). É um erro
+    // interno: a sessão só pede `Some` para o vão que já tem frente própria, então só reprova a
+    // tentativa, sem chegar à pessoa.
+    let posicao_da_frente = match frentes {
+        Some(_) => Some(
+            crate::vaos_largos::posicao_da_frente_propria(&r.trechos[trecho], no)
+                .ok_or(ErroEdicao::FrenteInexistente(no))?,
+        ),
+        None => None,
+    };
+
+    // Numeração: para cada parte, o nó do vão e um nó por item copiado; depois, um nó por frente.
+    let mut nos_das_partes = Vec::with_capacity(usize::from(partes));
+    let mut partes_novas = Vec::with_capacity(usize::from(partes));
+    for _ in 0..partes {
+        let no_da_parte = novo_no(r);
+        let mut copia = Vec::with_capacity(itens.len());
+        for item in &itens {
+            copia.push(com_no(item, novo_no(r)));
+        }
+        nos_das_partes.push(no_da_parte);
+        partes_novas.push(Parte::nova(
+            Tamanho::Proporcao(1),
+            Vao {
+                no: no_da_parte,
+                conteudo: Conteudo::Livre(copia),
+            },
+        ));
+    }
+    let nos_das_frentes: Vec<u32> = match frentes {
+        Some(_) => (0..partes).map(|_| novo_no(r)).collect(),
+        None => Vec::new(),
+    };
+
+    let vao = achar_vao_na_receita(r, no).ok_or(ErroEdicao::VaoInexistente(no))?;
+    vao.conteudo = Conteudo::Dividido {
+        sentido: Sentido::Vertical,
+        partes: partes_novas,
+    };
+
+    // A frente própria sai e as novas entram na posição dela, na ordem das partes.
+    if let (Some(par), Some(posicao)) = (frentes, posicao_da_frente) {
+        let trecho_r = &mut r.trechos[trecho];
+        let antiga = trecho_r.frentes.remove(posicao);
+        let metade = usize::from(partes) / 2;
+        let novas = nos_das_frentes.iter().zip(&nos_das_partes).enumerate().map(
+            |(i, (&no_frente, &no_parte))| Frente {
+                no: no_frente,
+                cobre: vec![no_parte],
+                tipo: if par {
+                    TipoFrente::ParDePortas
+                } else {
+                    TipoFrente::Porta {
+                        lado: if i < metade {
+                            LadoPorta::Esquerda
+                        } else {
+                            LadoPorta::Direita
+                        },
+                    }
+                },
+                sobreposicao: antiga.sobreposicao,
+                dobradica: antiga.dobradica,
+                puxador: antiga.puxador,
+                pistao: None,
+                correr: None,
+            },
+        );
+        trecho_r.frentes.splice(posicao..posicao, novas);
+    }
+    Ok(nos_das_partes)
+}
+
+/// A frente própria (porta única) do vão `no` vira `ParDePortas`. O resto dela não muda.
+/// Sem frente própria, o erro leva o nó do vão (como em [`dividir_vao_largo`]): erro interno, que
+/// só reprova a tentativa.
+pub(crate) fn par_na_frente_do_vao(r: &mut Receita, no: u32) -> Result<(), ErroEdicao> {
+    let trecho = trecho_do_vao(r, no).ok_or(ErroEdicao::VaoInexistente(no))?;
+    let posicao = crate::vaos_largos::posicao_da_frente_propria(&r.trechos[trecho], no)
+        .ok_or(ErroEdicao::FrenteInexistente(no))?;
+    let frente = &mut r.trechos[trecho].frentes[posicao];
+    if matches!(frente.tipo, TipoFrente::Porta { .. }) {
+        frente.tipo = TipoFrente::ParDePortas;
+    }
+    Ok(())
+}
+
+/// O vão de nó `no` da receita (qualquer trecho), para ler.
+fn vao_na_receita(r: &Receita, no: u32) -> Option<&Vao> {
+    fn procurar(vao: &Vao, no: u32) -> Option<&Vao> {
+        if vao.no == no {
+            return Some(vao);
+        }
+        match &vao.conteudo {
+            Conteudo::Livre(_) => None,
+            Conteudo::Dividido { partes, .. } => partes.iter().find_map(|p| procurar(&p.vao, no)),
+        }
+    }
+    r.trechos.iter().find_map(|t| procurar(&t.interior, no))
+}
+
+/// O mesmo item com o número `no` (o resto igual): a cópia de um item do vão numa parte.
+fn com_no(item: &Item, no: u32) -> Item {
+    let mut copia = item.clone();
+    match &mut copia {
+        Item::PrateleiraFixa { no: n, .. }
+        | Item::PrateleirasRegulaveis { no: n, .. }
+        | Item::Gaveteiro { no: n, .. } => *n = no,
+    }
+    copia
+}
+
 /// A divisão **em posição dada** (a da elevação, [`EdicaoDoMovel::DividirVaoEm`]). A pessoa vê
 /// o vão e escolhe a posição exata da chapa, então **nenhuma peça que já está nele muda de
 /// lugar sem aviso**:
@@ -1949,6 +2086,8 @@ pub struct ParametrosDoMovel {
     pub motor_defasado: bool,
     /// Ajustes manuais que o móvel guarda (preservados a cada recálculo).
     pub ajustes_manuais: usize,
+    /// Quantos vãos largos o botão 'Dividir vãos largos' dividiria.
+    pub vaos_largos: usize,
 }
 
 pub(crate) fn material_do_movel(projeto: &Projeto, id: Id<Material>) -> Option<MaterialDoMovel> {
@@ -2136,6 +2275,7 @@ pub fn parametros_do_trecho(
         cantos: parametros_dos_cantos(r),
         motor_defasado: r.motor != chapas::VERSAO_MOTOR,
         ajustes_manuais: m.ajustes.len(),
+        vaos_largos: crate::vaos_largos::vaos_largos(projeto, movel).len(),
     })
 }
 
@@ -2421,4 +2561,132 @@ pub struct PedidoDeInsercao {
     /// também pode vir pela `medidas` da inserção (o diálogo passa a largura por lá): o que vier
     /// digitado ali prevalece sobre `larguras[0]`.
     pub larguras: [Option<Medida>; 3],
+}
+
+#[cfg(test)]
+mod testes_dos_vaos_largos {
+    use super::*;
+    use modelo::{Base, Caixa, ConstrucaoDoGaveteiro, Sobreposicao, Tampo};
+
+    fn mm(v: f64) -> Medida {
+        Medida::de_mm(v).unwrap()
+    }
+
+    fn receita(interior: Vao, frentes: Vec<Frente>, proximo_no: u32) -> Receita {
+        let caixa = Caixa {
+            largura: mm(900.0),
+            altura: mm(720.0),
+            profundidade: mm(560.0),
+            material_caixa: Id::novo(),
+            material_fundo: Id::novo(),
+            material_frente: Id::novo(),
+            material_fita_caixa: None,
+            material_fita_frente: None,
+            tampo: Tampo::Inteiro,
+            base: Base::Chao,
+            lateral_a_vista: [false, false],
+        };
+        Receita::um_trecho(
+            chapas::VERSAO_MOTOR,
+            caixa,
+            interior,
+            frentes,
+            modelo::PadraoConstrutivo::default(),
+            proximo_no,
+        )
+    }
+
+    fn porta(no: u32, cobre: Vec<u32>, lado: LadoPorta) -> Frente {
+        Frente {
+            no,
+            cobre,
+            tipo: TipoFrente::Porta { lado },
+            sobreposicao: Sobreposicao::Total,
+            dobradica: None,
+            puxador: None,
+            pistao: None,
+            correr: None,
+        }
+    }
+
+    fn livre(no: u32, itens: Vec<Item>) -> Vao {
+        Vao {
+            no,
+            conteudo: Conteudo::Livre(itens),
+        }
+    }
+
+    #[test]
+    fn prateleira_fixa_copia_a_mesma_altura_para_cada_parte() {
+        let altura = Tamanho::Fixo(mm(300.0));
+        let interior = livre(0, vec![Item::PrateleiraFixa { no: 1, altura }]);
+        let mut r = receita(interior, vec![porta(2, vec![0], LadoPorta::Esquerda)], 3);
+        let nos = dividir_vao_largo(&mut r, 0, 2, Some(false)).unwrap();
+        assert_eq!(nos, vec![3, 5]);
+        assert_eq!(r.proximo_no, 9, "3 e 4, 5 e 6, frentes 7 e 8");
+        let Conteudo::Dividido { partes, .. } = &r.trechos[0].interior.conteudo else {
+            panic!("o vão devia estar dividido");
+        };
+        for parte in partes {
+            assert_eq!(parte.tamanho, Tamanho::Proporcao(1));
+            let Conteudo::Livre(itens) = &parte.vao.conteudo else {
+                panic!("a parte devia ser livre");
+            };
+            assert_eq!(itens.len(), 1);
+            assert!(matches!(itens[0], Item::PrateleiraFixa { altura: a, .. } if a == altura));
+        }
+    }
+
+    #[test]
+    fn vao_com_gaveteiro_devolve_vao_ocupado_e_nao_gasta_no() {
+        let gaveteiro = Item::Gaveteiro {
+            no: 1,
+            frentes: vec![Tamanho::Proporcao(1)],
+            corredica: Id::novo(),
+            puxador: None,
+            construcao: ConstrucaoDoGaveteiro::default(),
+        };
+        let mut r = receita(livre(0, vec![gaveteiro]), vec![], 2);
+        let antes = r.clone();
+        let erro = dividir_vao_largo(&mut r, 0, 2, None).unwrap_err();
+        assert_eq!(
+            erro,
+            ErroEdicao::VaoOcupado {
+                no: 0,
+                motivo: "tem gaveteiro; tire-o antes de dividir",
+            }
+        );
+        assert_eq!(r, antes, "nada muda e nenhum nó é gasto");
+    }
+
+    #[test]
+    fn frente_de_vao_sem_frente_propria_devolve_frente_inexistente_e_nao_gasta_no() {
+        let mut r = receita(livre(0, vec![]), vec![], 1);
+        let antes = r.clone();
+        let erro = dividir_vao_largo(&mut r, 0, 2, Some(false)).unwrap_err();
+        assert_eq!(erro, ErroEdicao::FrenteInexistente(0));
+        assert_eq!(r, antes);
+    }
+
+    #[test]
+    fn par_na_frente_do_vao_sem_frente_propria_devolve_frente_inexistente() {
+        let mut r = receita(livre(0, vec![]), vec![], 1);
+        let antes = r.clone();
+        let erro = par_na_frente_do_vao(&mut r, 0).unwrap_err();
+        assert_eq!(erro, ErroEdicao::FrenteInexistente(0));
+        assert_eq!(r, antes, "nada muda");
+    }
+
+    #[test]
+    fn par_na_frente_do_vao_troca_a_porta_unica_e_mantem_o_resto() {
+        let mut r = receita(
+            livre(0, vec![]),
+            vec![porta(1, vec![0], LadoPorta::Direita)],
+            2,
+        );
+        par_na_frente_do_vao(&mut r, 0).unwrap();
+        assert_eq!(r.trechos[0].frentes[0].tipo, TipoFrente::ParDePortas);
+        assert_eq!(r.trechos[0].frentes[0].cobre, vec![0]);
+        assert_eq!(r.proximo_no, 2, "nenhum nó novo");
+    }
 }

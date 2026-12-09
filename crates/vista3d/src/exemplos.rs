@@ -572,6 +572,8 @@ pub fn opcoes_da_cozinha(hora_local: f64, qualidade: QualidadeRealista) -> Opcoe
         },
         intensidade_ceu: 0.35,
         exposicao_ev: 12.5,
+        // Fixture da fase A: o padrão do app liga a luz indireta (M8); quem a testa liga aqui.
+        luz_indireta: false,
         ..OpcoesRealista::default()
     }
 }
@@ -839,6 +841,8 @@ pub fn opcoes_da_sala_do_espelho(qualidade: QualidadeRealista) -> OpcoesRealista
             1200.0,
             3200.0,
         )],
+        // Fixture da fase A: o padrão do app liga a luz indireta (M8); quem a testa liga aqui.
+        luz_indireta: false,
         ..OpcoesRealista::default()
     }
 }

@@ -212,7 +212,7 @@ pub struct OpcoesRealista {
     pub compatibilidade: ModoCompatibilidade,
     /// **Luz indireta** (fase B): com a câmera parada, o ambiente da fase A dá lugar ao céu visível
     /// e ao rebatimento traçados na GPU (ver [`super::indireta`]). Só na vista (a imagem final e
-    /// a exportação não a usam no B2) e só onde a placa tem compute; desligada por padrão.
+    /// a exportação não a usam no B2) e só onde a placa tem compute; ligada por padrão (B3 desempenho 2, M8: medida na UHD do Felipe; ver a spec).
     pub luz_indireta: bool,
     /// Teto de amostras por pixel da luz indireta (1 a 1024; o acúmulo para aí).
     pub amostras_indireta_maximas: u32,
@@ -313,7 +313,7 @@ impl Default for OpcoesRealista {
             alcance_sombra_mm: 40_000.0,
             luzes: Vec::new(),
             compatibilidade: ModoCompatibilidade::Automatico,
-            luz_indireta: false,
+            luz_indireta: true,
             amostras_indireta_maximas: AMOSTRAS_INDIRETA_MAXIMAS,
             resolucao_da_indireta: ResolucaoDaIndireta::PADRAO,
             rebatimentos_da_previa: REBATIMENTOS_DA_PREVIA,
@@ -342,6 +342,17 @@ mod testes {
         assert!(f.tamanho_sombra > n.tamanho_sombra && f.cascatas > n.cascatas);
         assert!(f.amostras_antisserrilhado > n.amostras_antisserrilhado);
         assert_eq!(QualidadeRealista::default(), n);
+    }
+
+    #[test]
+    fn o_padrao_liga_a_luz_indireta_em_meia_resolucao_e_2_rebatimentos() {
+        // M8 (B3 desempenho 2): medida na UHD do Felipe (DX12, meia, 2 rebatimentos): ligada.
+        let o = OpcoesRealista::default();
+        assert!(o.luz_indireta);
+        assert_eq!(o.resolucao_da_indireta, ResolucaoDaIndireta::Meia);
+        assert_eq!(o.rebatimentos_da_previa, 2);
+        assert_eq!(o.rebatimentos_da_previa, REBATIMENTOS_DA_PREVIA);
+        assert_eq!(o.amostras_indireta_maximas, AMOSTRAS_INDIRETA_MAXIMAS);
     }
 
     #[test]

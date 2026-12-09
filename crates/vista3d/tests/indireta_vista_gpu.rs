@@ -20,12 +20,14 @@ use vista3d::exemplos::{
     opcoes_da_cozinha, opcoes_da_cozinha_noite, opcoes_da_sala_do_espelho, opcoes_do_cornell,
     sala_do_espelho,
 };
+use vista3d::exportacao::PedidoExportacao;
 use vista3d::realista::indireta::acumulador::{Acumulador, acumular};
 use vista3d::realista::indireta::{
     ContextoDoCaminho, FontesDeLuz, OpcoesBvh, OpcoesCaminho, montar,
 };
 use vista3d::realista::{
-    EstadoDaIndireta, ModoCompatibilidade, OpcoesRealista, QualidadeRealista, ResolucaoDaIndireta,
+    Capacidades, EstadoDaIndireta, ModoCompatibilidade, OpcoesRealista, QualidadeRealista,
+    ResolucaoDaIndireta,
 };
 use vista3d::wgpu as wgpu_;
 use vista3d::{CameraVista, CenaVista, ImagemCor, ModoVista, OpcoesDesenho, Renderizador};
@@ -533,6 +535,290 @@ fn o_gbuffer_da_fase_a_da_o_mesmo_ponto_que_o_raio_da_camera() {
         perto * 10 >= razoes.len() * 6,
         "só {perto} de {} blocos com o albedo da mediana ({mediana:.3})",
         razoes.len()
+    );
+}
+
+#[test]
+fn o_gbuffer_da_fase_a_grava_a_normal_geometrica_do_triangulo_virada_para_o_olho() {
+    // B3b, M6: o terceiro alvo do G-buffer (octaedro `Rg16Float`, 4 bytes por pixel) tem a normal do
+    // triângulo. O Cornell só tem paredes alinhadas aos eixos e sem relevo: a geométrica de cada
+    // pixel com geometria é unitária, **alinhada a um eixo** e igual (a menos de f16) à de
+    // sombreamento que a fase A grava. Sem o alvo (zeros) ou com a codificação errada, falha.
+    let (_g, a) = precisa_de_compute!();
+    let camera = camera_do_cornell();
+    let o = opcoes_cornell(true, 4);
+    let mut r = renderizador(a, cornell_de_teste(), &camera);
+    esperar_a_bvh(&mut r, &camera, &o);
+    acumular_ate_o_teto(&mut r, &camera, &o);
+    let c = r.ler_composicao_da_indireta().expect("composição");
+    let n = (c.largura * c.altura) as usize;
+    let (mut com_geometria, mut iguais) = (0usize, 0usize);
+    let mut eixos = [0usize; 3];
+    for px in 0..n {
+        let gb = c.base_metalico[px];
+        if gb[0] + gb[1] + gb[2] <= 0.0 {
+            continue; // fundo (G-buffer limpo)
+        }
+        com_geometria += 1;
+        let g = c.normal_geometrica[px];
+        let s = c.normal_rugosidade[px];
+        let comprimento = (g[0] * g[0] + g[1] * g[1] + g[2] * g[2]).sqrt();
+        assert!((comprimento - 1.0).abs() < 2e-3, "px {px}: {g:?}");
+        let eixo = (0..3)
+            .max_by(|&i, &j| g[i].abs().total_cmp(&g[j].abs()))
+            .expect("3 eixos");
+        assert!(
+            g[eixo].abs() > 0.99,
+            "px {px}: a parede não está alinhada: {g:?}"
+        );
+        eixos[eixo] += 1;
+        if g[0] * s[0] + g[1] * s[1] + g[2] * s[2] > 0.99 {
+            iguais += 1;
+        }
+    }
+    assert!(
+        com_geometria > n / 2,
+        "pouca geometria: {com_geometria} de {n}"
+    );
+    assert_eq!(
+        iguais, com_geometria,
+        "a geométrica difere da de sombreamento sem relevo"
+    );
+    assert!(
+        eixos.iter().filter(|&&e| e > 0).count() >= 2,
+        "o Cornell tem paredes em mais de um eixo: {eixos:?}"
+    );
+}
+
+/// B3b, item 7 (N3 da revisão do PR 42): uma placa de azulejo (textura com mapa de normais) vista de
+/// cima. A normal de sombreamento que a fase A grava no G-buffer leva o relevo do veio; a geométrica
+/// é o +z liso. O teste mede os dois: sem o `perturba_normal` no `fs_gbuffer` (a mutação N3) as duas
+/// são iguais em todo pixel e o teste reprova.
+#[test]
+fn o_gbuffer_da_fase_a_leva_o_relevo_do_mapa_de_normais() {
+    use modelo::{Id, PadraoMaterial, Transformacao};
+    use vista3d::realista::texturas::TexturaCena;
+    use vista3d::{Aparencia, MalhaMundo, ReferenciaObjeto};
+    let (_g, a) = precisa_de_compute!();
+    let mut cena = CenaVista::vazia();
+    let mut ap = Aparencia::opaca("azulejo", [200, 200, 195], 0.55, 0.0);
+    // Azulejo com rejunte largo e fundo (0,6 mm): a normal se inclina forte nas bordas dele.
+    ap.textura_cor = Some(
+        cena.adicionar_textura(TexturaCena::gerada(PadraoMaterial::Azulejo {
+            cor_peca: [220, 218, 210],
+            cor_rejunte: [150, 148, 140],
+            peca_mm: [100.0, 100.0],
+            rejunte_mm: 12.0,
+            semente: 21,
+        })),
+    );
+    let id = cena.adicionar_aparencia(ap);
+    let malha = MalhaMundo::caixa_orientada(
+        &Transformacao::translacao(-500.0, -500.0, 0.0),
+        1000.0,
+        1000.0,
+        18.0,
+        [128, 128, 128, 255],
+    )
+    .com_aparencia(id);
+    cena.adicionar(
+        ReferenciaObjeto::Decoracao { malha: Id::novo() },
+        "placa".into(),
+        malha,
+    );
+    let camera = CameraVista {
+        olho: [0.0, 1.0, 700.0],
+        alvo: [0.0, 0.0, 0.0],
+        cima: [0.0, 1.0, 0.0],
+        projecao: vista3d::Projecao::Perspectiva {
+            campo_de_visao: 30.0,
+        },
+        perto: 50.0,
+        longe: 20_000.0,
+    };
+    let mut o = opcoes_do_cornell(qualidade());
+    o.luz_indireta = true;
+    o.amostras_indireta_maximas = 2;
+    let mut r = renderizador(a, cena, &camera);
+    esperar_a_bvh(&mut r, &camera, &o);
+    acumular_ate_o_teto(&mut r, &camera, &o);
+    let c = r.ler_composicao_da_indireta().expect("composição");
+    let n = (c.largura * c.altura) as usize;
+    let (mut com_geometria, mut com_relevo) = (0usize, 0usize);
+    let mut maior_desvio = 0.0f32;
+    for px in 0..n {
+        let gb = c.base_metalico[px];
+        if gb[0] + gb[1] + gb[2] <= 0.0 {
+            continue;
+        }
+        com_geometria += 1;
+        let (s, g) = (c.normal_rugosidade[px], c.normal_geometrica[px]);
+        let desvio = ((s[0] - g[0]).powi(2) + (s[1] - g[1]).powi(2) + (s[2] - g[2]).powi(2)).sqrt();
+        maior_desvio = maior_desvio.max(desvio);
+        // A geométrica é o +z do topo da placa; o relevo do veio a desvia a de sombreamento muito
+        // além do erro de f16 (5e-4) e do octaedro.
+        assert!(g[2] > 0.99, "px {px}: {g:?}");
+        if desvio > 0.01 {
+            com_relevo += 1;
+        }
+    }
+    eprintln!(
+        "placa de azulejo: {com_geometria} pixels, {com_relevo} com relevo (maior desvio {maior_desvio:.4})"
+    );
+    assert!(
+        com_geometria > n / 2,
+        "pouca geometria: {com_geometria} de {n}"
+    );
+    assert!(
+        com_relevo * 4 > com_geometria,
+        "o G-buffer não leva o relevo: {com_relevo} de {com_geometria} pixels com a normal inclinada"
+    );
+}
+
+/// Revisão do PR 67 (M1, a parte que o G-buffer real permite): a normal geométrica de um prisma de
+/// 8 lados (faces **inclinadas** em relação aos eixos, o octaedro com `x` e `y` diferentes de 0) é a
+/// do triângulo: cada pixel com geometria tem a geométrica igual (a menos de f16) a uma das nove
+/// normais do prisma, e a de sombreamento (sem relevo) igual à geométrica. A vista vê o topo e várias
+/// faces laterais. **Limite conhecido**: o formato de vértice do Realista só tem a normal da **face**
+/// (sombreado por face, `montagem::Vertice`), então a normal interpolada **é** a geométrica e a
+/// mutação W19 (`var ng = n` no `fs_gbuffer`) é equivalente hoje; este teste vale para quando houver
+/// normais suavizadas (ver "Correções da revisão do PR 67" na especificação).
+#[test]
+fn o_gbuffer_da_fase_a_grava_a_normal_do_triangulo_nas_faces_inclinadas_de_um_prisma() {
+    use modelo::Id;
+    use vista3d::{Aparencia, MalhaMundo, ReferenciaObjeto};
+    let (_g, a) = precisa_de_compute!();
+    let mut cena = CenaVista::vazia();
+    let id = cena.adicionar_aparencia(Aparencia::opaca("prisma", [200, 200, 200], 0.6, 0.0));
+    let (lados, raio, altura) = (8usize, 300.0f64, 600.0f64);
+    let vert = |k: usize, z: f64| {
+        let a = std::f64::consts::TAU * k as f64 / lados as f64;
+        [raio * a.cos(), raio * a.sin(), z]
+    };
+    let mut sopa = Vec::new();
+    let mut esperadas = vec![[0.0f32, 0.0, 1.0]];
+    for k in 0..lados {
+        let (a, b) = (vert(k, 0.0), vert(k + 1, 0.0));
+        let (c, d) = (vert(k + 1, altura), vert(k, altura));
+        sopa.push(([a, b, c], [255; 4], id));
+        sopa.push(([a, c, d], [255; 4], id));
+        sopa.push(([[0.0, 0.0, altura], d, c], [255; 4], id));
+        let meio = std::f64::consts::TAU * (k as f64 + 0.5) / lados as f64;
+        esperadas.push([meio.cos() as f32, meio.sin() as f32, 0.0]);
+    }
+    cena.adicionar(
+        ReferenciaObjeto::Decoracao { malha: Id::novo() },
+        "prisma".into(),
+        MalhaMundo::de_sopa_com_aparencia(sopa),
+    );
+    let camera = CameraVista {
+        olho: [900.0, 450.0, 900.0],
+        alvo: [0.0, 0.0, 250.0],
+        cima: [0.0, 0.0, 1.0],
+        projecao: vista3d::Projecao::Perspectiva {
+            campo_de_visao: 50.0,
+        },
+        perto: 50.0,
+        longe: 20_000.0,
+    };
+    let mut o = opcoes_do_cornell(qualidade());
+    o.luz_indireta = true;
+    o.amostras_indireta_maximas = 2;
+    let mut r = renderizador(a, cena, &camera);
+    esperar_a_bvh(&mut r, &camera, &o);
+    acumular_ate_o_teto(&mut r, &camera, &o);
+    let c = r.ler_composicao_da_indireta().expect("composição");
+    let n = (c.largura * c.altura) as usize;
+    let mut vistas = vec![0usize; esperadas.len()];
+    let (mut com_geometria, mut fora) = (0usize, 0usize);
+    for px in 0..n {
+        let gb = c.base_metalico[px];
+        if gb[0] + gb[1] + gb[2] <= 0.0 {
+            continue;
+        }
+        com_geometria += 1;
+        let (g, s) = (c.normal_geometrica[px], c.normal_rugosidade[px]);
+        let melhor = esperadas
+            .iter()
+            .enumerate()
+            .map(|(i, e)| (i, g[0] * e[0] + g[1] * e[1] + g[2] * e[2]))
+            .max_by(|x, y| x.1.total_cmp(&y.1))
+            .expect("nove normais");
+        if melhor.1 < 0.999 {
+            fora += 1;
+            continue;
+        }
+        vistas[melhor.0] += 1;
+        assert!(
+            g[0] * s[0] + g[1] * s[1] + g[2] * s[2] > 0.99,
+            "px {px}: a de sombreamento {s:?} difere da geométrica {g:?} sem relevo"
+        );
+    }
+    eprintln!("prisma: {com_geometria} pixels, {fora} fora das nove normais, por face {vistas:?}");
+    assert!(com_geometria > n / 10, "pouca geometria: {com_geometria}");
+    assert_eq!(fora, 0, "pixels com geométrica que não é a de uma face");
+    assert!(vistas[0] > 20, "o topo some: {vistas:?}");
+    assert!(
+        vistas[1..].iter().filter(|&&v| v > 20).count() >= 3,
+        "o prisma mostra pelo menos 3 faces laterais: {vistas:?}"
+    );
+}
+
+/// B3b, item 7 (N5): um segundo espelho que o quadro não reflete (a navegação reflete só o maior) é
+/// "metal liso" no G-buffer: metálico 1 e rugosidade no máximo 0,08, mesmo com o material dielétrico
+/// de rugosidade 0,5. O espelho planar do quadro sai com metálico -1. Sem o ramo `reflexo > 0.5` no
+/// `fs_gbuffer` (a mutação N5) o G-buffer não tem pixel de metal e o teste reprova.
+#[test]
+fn o_gbuffer_da_fase_a_marca_o_espelho_nao_planar_como_metal_liso() {
+    use modelo::{Id, Transformacao};
+    use vista3d::{Aparencia, MalhaMundo, ReferenciaObjeto};
+    let (_g, a) = precisa_de_compute!();
+    let mut cena = vista3d::exemplos::sala_do_espelho();
+    // Um espelho menor na parede esquerda (x = 0), dielétrico e de rugosidade 0,5 no material.
+    let mut esp = Aparencia::opaca("Espelho menor", [236, 238, 240], 0.5, 0.0);
+    esp.reflexo = 1.0;
+    let id = cena.adicionar_aparencia(esp);
+    let malha = MalhaMundo::caixa_orientada(
+        &Transformacao::translacao(0.0, 1900.0, 700.0),
+        20.0,
+        650.0,
+        1000.0,
+        [236, 238, 240, 255],
+    )
+    .com_aparencia(id);
+    cena.adicionar(
+        ReferenciaObjeto::Decoracao { malha: Id::novo() },
+        "espelho menor".into(),
+        malha,
+    );
+    let camera = camera_da_sala_do_espelho();
+    let mut o = opcoes_da_sala_do_espelho(qualidade());
+    o.luz_indireta = true;
+    o.amostras_indireta_maximas = 2;
+    let mut r = renderizador(a, cena, &camera);
+    esperar_a_bvh(&mut r, &camera, &o);
+    acumular_ate_o_teto(&mut r, &camera, &o);
+    let c = r.ler_composicao_da_indireta().expect("composição");
+    let n = (c.largura * c.altura) as usize;
+    let (mut planares, mut lisos) = (0usize, 0usize);
+    for px in 0..n {
+        let (gb, nr) = (c.base_metalico[px], c.normal_rugosidade[px]);
+        if gb[3] < -0.5 {
+            planares += 1;
+        } else if gb[3] > 0.99 {
+            // O metal liso: a rugosidade do espelho (<= 0,08, e o mínimo de 0,045 da fase A).
+            assert!(nr[3] <= 0.0805, "px {px}: rugosidade {} num espelho", nr[3]);
+            lisos += 1;
+        }
+    }
+    eprintln!("sala do espelho: {planares} pixels de espelho planar, {lisos} de metal liso");
+    assert!(
+        planares > 100,
+        "o espelho planar sumiu do G-buffer: {planares}"
+    );
+    assert!(
+        lisos > 50,
+        "o espelho não planar não é metal liso: {lisos} pixels"
     );
 }
 
@@ -2378,6 +2664,87 @@ fn o_diagnostico_em_faixas_mostra_o_custo_da_passada_inteira_e_a_taxa_certa() {
 // ---------------------------------------------------------------------------------------------
 // B3 desempenho 2, P2: os rebatimentos da prévia
 // ---------------------------------------------------------------------------------------------
+
+#[test]
+fn o_padrao_liga_a_indireta_e_sem_compute_a_vista_e_a_da_fase_a_sem_nada_na_placa() {
+    // M8: com `luz_indireta` ligada por padrão, a placa sem compute (ou os limites pequenos
+    // demais) segue exatamente como a fase A: nenhum erro, nenhuma BVH nem alvo na placa, e a
+    // imagem é a de quem pediu a fase A com a opção desligada.
+    let (_g, a) = precisa_de_compute!();
+    assert!(OpcoesRealista::default().luz_indireta);
+    let camera = camera_do_cornell();
+    let mut ligada = opcoes_do_cornell(qualidade());
+    ligada.luz_indireta = OpcoesRealista::default().luz_indireta;
+    ligada.amostras_indireta_maximas = 8;
+    let mut desligada = ligada.clone();
+    desligada.luz_indireta = false;
+    let sem_compute = || Capacidades {
+        compute: false,
+        limite_de_binding: 0,
+        ..Capacidades::completas()
+    };
+    let novo = |a: &DispositivoAberto| {
+        let mut r = Renderizador::novo_com_capacidades(&a.dispositivo, &a.fila, sem_compute());
+        r.definir_cena(Arc::new(cornell_de_teste()), camera.alvo);
+        r.definir_camera_parada(true);
+        r
+    };
+    let mut r = novo(a);
+    let mut referencia = novo(a);
+    let (mut imagem, mut fase_a) = (None, None);
+    for _ in 0..6 {
+        imagem = Some(quadro(&mut r, &camera, &ligada));
+        fase_a = Some(quadro(&mut referencia, &camera, &desligada));
+        assert!(
+            matches!(r.estado_da_indireta(), EstadoDaIndireta::Indisponivel(_)),
+            "{:?}",
+            r.estado_da_indireta()
+        );
+        assert_eq!(referencia.estado_da_indireta(), EstadoDaIndireta::Desligada);
+        assert!(!r.pede_novo_quadro());
+    }
+    assert_eq!(r.memoria_realista().expect("memória").indireta, 0);
+    assert_eq!(r.amostras_indiretas(), 0);
+    confere_quase_iguais(
+        "sem compute com a indireta ligada contra a fase A",
+        &imagem.expect("quadros"),
+        &fase_a.expect("quadros"),
+    );
+}
+
+#[test]
+fn a_exportacao_em_bloco_unico_e_qualidade_de_navegacao_nao_roda_a_indireta() {
+    // Revisão do PR 65, A1: com o padrão ligado, uma exportação de bloco único em qualidade de
+    // navegação (1 amostra, sem janela, sem `imagem_final`) parecia uma vista de navegação para
+    // `planejar_indireta`: montava a BVH em thread, aquecia os pipelines e deixava o estado em
+    // `MontandoBvh`. A exportação nunca roda a indireta: o estado fica `Desligada`, nada ocupa a
+    // placa e nenhuma BVH é montada.
+    let (_g, a) = precisa_de_compute!();
+    let camera = camera_do_cornell();
+    let mut o = opcoes_do_cornell(qualidade());
+    o.luz_indireta = OpcoesRealista::default().luz_indireta;
+    assert!(o.luz_indireta, "o padrão liga a indireta");
+    assert_eq!(o.qualidade.amostras_antisserrilhado, 1);
+    assert!(!o.qualidade.imagem_final);
+    let mut r = renderizador(a, cornell_de_teste(), &camera);
+    let pedido = PedidoExportacao::nova(160, 120, &o);
+    let imagem = r
+        .exportar_imagem(&camera, &pedido, None)
+        .expect("exportação");
+    assert_eq!(
+        (imagem.largura, imagem.altura, imagem.blocos),
+        (160, 120, 1)
+    );
+    assert_eq!(r.estado_da_indireta(), EstadoDaIndireta::Desligada);
+    // Dá tempo a uma BVH que (por engano) tivesse sido pedida: nenhuma chega à placa.
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(r.estado_da_indireta(), EstadoDaIndireta::Desligada);
+    assert_eq!(r.envios_da_bvh_feitos_da_indireta(), 0);
+    assert_eq!(r.memoria_realista().map_or(0, |m| m.indireta), 0);
+    // Na vista, logo depois, a indireta volta a valer: só a exportação a recusava.
+    quadro(&mut r, &camera, &o);
+    assert_ne!(r.estado_da_indireta(), EstadoDaIndireta::Desligada);
+}
 
 #[test]
 fn a_previa_usa_2_rebatimentos_e_a_referencia_da_cpu_continua_com_3() {

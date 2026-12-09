@@ -313,6 +313,9 @@ pub struct ContextoRealista<'a> {
     /// imagem inteira. Com janela, `largura` e `altura` são as do **alvo** e a proporção da câmera
     /// é a da imagem inteira.
     pub janela: Option<JanelaImagem>,
+    /// O quadro faz parte de uma exportação de imagem (`exportar_imagem`). A luz indireta da vista
+    /// nunca roda numa exportação, mesmo em qualidade de navegação e em bloco único.
+    pub exportando: bool,
 }
 
 /// Os buffers dos níveis simplificados: vértices (como o buffer principal) e os dados por vértice
@@ -2873,7 +2876,11 @@ impl RenderRealista {
                             label: Some("realista gbuffer"),
                         });
                 if let Some(pipeline) = ind.pipeline_gbuffer.as_ref() {
-                    let (v_ga, v_gb) = (vista_ind(&alv_ind.gb_a), vista_ind(&alv_ind.gb_b));
+                    let (v_ga, v_gb, v_gc) = (
+                        vista_ind(&alv_ind.gb_a),
+                        vista_ind(&alv_ind.gb_b),
+                        vista_ind(&alv_ind.gb_c),
+                    );
                     let alvo = |v| {
                         Some(wgpu::RenderPassColorAttachment {
                             view: v,
@@ -2887,7 +2894,7 @@ impl RenderRealista {
                     };
                     let mut p = enc_g.begin_render_pass(&wgpu::RenderPassDescriptor {
                         label: Some("gbuffer"),
-                        color_attachments: &[alvo(&v_ga), alvo(&v_gb)],
+                        color_attachments: &[alvo(&v_ga), alvo(&v_gb), alvo(&v_gc)],
                         depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
                             view: &v_prof,
                             depth_ops: None,

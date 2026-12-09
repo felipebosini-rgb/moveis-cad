@@ -46,6 +46,12 @@ required-features = ["exemplos"]
 name = "exportacao_gpu"
 required-features = ["exemplos"]
 
+# O teste do PR 4 (níveis de detalhe, exportação) também usa as cenas de exemplo; sem a feature
+# `exemplos`, `cargo check --no-default-features --tests` não o compilava (B3b, item 8).
+[[test]]
+name = "pr4_gpu"
+required-features = ["exemplos"]
+
 # Os testes da luz indireta (BVH e caminho de luz da CPU, sem GPU) usam a cozinha de teste.
 [[test]]
 name = "indireta"

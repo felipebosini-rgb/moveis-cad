@@ -97,6 +97,9 @@ fn opcoes_manual(azimute: f64, altura: f64) -> OpcoesRealista {
             ..OpcoesSol::default()
         },
         exposicao_ev: 14.0,
+        // Estes testes são da fase A: o padrão do app liga a luz indireta (M8), e numa placa sem
+        // compute ela avisaria que não está disponível.
+        luz_indireta: false,
         ..OpcoesRealista::default()
     }
 }

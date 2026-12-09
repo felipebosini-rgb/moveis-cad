@@ -1149,6 +1149,7 @@ impl Renderizador {
                     destino: &alvos.cor,
                     opcoes: o,
                     janela,
+                    exportando: self.exportando,
                 });
             }
         } else {
@@ -1358,6 +1359,7 @@ impl Renderizador {
                 destino: &destino,
                 opcoes,
                 janela: self.ultima_janela,
+                exportando: self.exportando,
             },
             regiao,
             faixa,

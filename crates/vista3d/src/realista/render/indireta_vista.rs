@@ -219,7 +219,8 @@ pub struct EntradaDaDecisao {
     /// A placa tem compute (e os limites que a luz indireta pede).
     pub compute: bool,
     pub compativel: bool,
-    /// Vista de navegação: um quadro só (sem acúmulo subpixel), sem janela, não é imagem final.
+    /// Vista de navegação: um quadro só (sem acúmulo subpixel), sem janela, não é imagem final e
+    /// não faz parte de uma exportação.
     pub so_vista: bool,
     pub camera_parada: bool,
     pub bvh: FaseDaBvh,
@@ -1161,7 +1162,7 @@ impl RenderRealista {
         n_amostras: u32,
         g0: &GlobaisRealista,
     ) -> Option<PlanoIndireta> {
-        let so_vista = n_amostras == 1 && c.janela.is_none() && !q.imagem_final;
+        let so_vista = n_amostras == 1 && c.janela.is_none() && !q.imagem_final && !c.exportando;
         if !c.opcoes.luz_indireta || !so_vista {
             if r.estado != EstadoDaIndireta::Desligada || r.bvh.is_some() {
                 r.liberar();

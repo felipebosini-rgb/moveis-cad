@@ -20,12 +20,14 @@ use vista3d::exemplos::{
     opcoes_da_cozinha, opcoes_da_cozinha_noite, opcoes_da_sala_do_espelho, opcoes_do_cornell,
     sala_do_espelho,
 };
+use vista3d::exportacao::PedidoExportacao;
 use vista3d::realista::indireta::acumulador::{Acumulador, acumular};
 use vista3d::realista::indireta::{
     ContextoDoCaminho, FontesDeLuz, OpcoesBvh, OpcoesCaminho, montar,
 };
 use vista3d::realista::{
-    EstadoDaIndireta, ModoCompatibilidade, OpcoesRealista, QualidadeRealista, ResolucaoDaIndireta,
+    Capacidades, EstadoDaIndireta, ModoCompatibilidade, OpcoesRealista, QualidadeRealista,
+    ResolucaoDaIndireta,
 };
 use vista3d::wgpu as wgpu_;
 use vista3d::{CameraVista, CenaVista, ImagemCor, ModoVista, OpcoesDesenho, Renderizador};
@@ -2378,6 +2380,87 @@ fn o_diagnostico_em_faixas_mostra_o_custo_da_passada_inteira_e_a_taxa_certa() {
 // ---------------------------------------------------------------------------------------------
 // B3 desempenho 2, P2: os rebatimentos da prévia
 // ---------------------------------------------------------------------------------------------
+
+#[test]
+fn o_padrao_liga_a_indireta_e_sem_compute_a_vista_e_a_da_fase_a_sem_nada_na_placa() {
+    // M8: com `luz_indireta` ligada por padrão, a placa sem compute (ou os limites pequenos
+    // demais) segue exatamente como a fase A: nenhum erro, nenhuma BVH nem alvo na placa, e a
+    // imagem é a de quem pediu a fase A com a opção desligada.
+    let (_g, a) = precisa_de_compute!();
+    assert!(OpcoesRealista::default().luz_indireta);
+    let camera = camera_do_cornell();
+    let mut ligada = opcoes_do_cornell(qualidade());
+    ligada.luz_indireta = OpcoesRealista::default().luz_indireta;
+    ligada.amostras_indireta_maximas = 8;
+    let mut desligada = ligada.clone();
+    desligada.luz_indireta = false;
+    let sem_compute = || Capacidades {
+        compute: false,
+        limite_de_binding: 0,
+        ..Capacidades::completas()
+    };
+    let novo = |a: &DispositivoAberto| {
+        let mut r = Renderizador::novo_com_capacidades(&a.dispositivo, &a.fila, sem_compute());
+        r.definir_cena(Arc::new(cornell_de_teste()), camera.alvo);
+        r.definir_camera_parada(true);
+        r
+    };
+    let mut r = novo(a);
+    let mut referencia = novo(a);
+    let (mut imagem, mut fase_a) = (None, None);
+    for _ in 0..6 {
+        imagem = Some(quadro(&mut r, &camera, &ligada));
+        fase_a = Some(quadro(&mut referencia, &camera, &desligada));
+        assert!(
+            matches!(r.estado_da_indireta(), EstadoDaIndireta::Indisponivel(_)),
+            "{:?}",
+            r.estado_da_indireta()
+        );
+        assert_eq!(referencia.estado_da_indireta(), EstadoDaIndireta::Desligada);
+        assert!(!r.pede_novo_quadro());
+    }
+    assert_eq!(r.memoria_realista().expect("memória").indireta, 0);
+    assert_eq!(r.amostras_indiretas(), 0);
+    confere_quase_iguais(
+        "sem compute com a indireta ligada contra a fase A",
+        &imagem.expect("quadros"),
+        &fase_a.expect("quadros"),
+    );
+}
+
+#[test]
+fn a_exportacao_em_bloco_unico_e_qualidade_de_navegacao_nao_roda_a_indireta() {
+    // Revisão do PR 65, A1: com o padrão ligado, uma exportação de bloco único em qualidade de
+    // navegação (1 amostra, sem janela, sem `imagem_final`) parecia uma vista de navegação para
+    // `planejar_indireta`: montava a BVH em thread, aquecia os pipelines e deixava o estado em
+    // `MontandoBvh`. A exportação nunca roda a indireta: o estado fica `Desligada`, nada ocupa a
+    // placa e nenhuma BVH é montada.
+    let (_g, a) = precisa_de_compute!();
+    let camera = camera_do_cornell();
+    let mut o = opcoes_do_cornell(qualidade());
+    o.luz_indireta = OpcoesRealista::default().luz_indireta;
+    assert!(o.luz_indireta, "o padrão liga a indireta");
+    assert_eq!(o.qualidade.amostras_antisserrilhado, 1);
+    assert!(!o.qualidade.imagem_final);
+    let mut r = renderizador(a, cornell_de_teste(), &camera);
+    let pedido = PedidoExportacao::nova(160, 120, &o);
+    let imagem = r
+        .exportar_imagem(&camera, &pedido, None)
+        .expect("exportação");
+    assert_eq!(
+        (imagem.largura, imagem.altura, imagem.blocos),
+        (160, 120, 1)
+    );
+    assert_eq!(r.estado_da_indireta(), EstadoDaIndireta::Desligada);
+    // Dá tempo a uma BVH que (por engano) tivesse sido pedida: nenhuma chega à placa.
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(r.estado_da_indireta(), EstadoDaIndireta::Desligada);
+    assert_eq!(r.envios_da_bvh_feitos_da_indireta(), 0);
+    assert_eq!(r.memoria_realista().map_or(0, |m| m.indireta), 0);
+    // Na vista, logo depois, a indireta volta a valer: só a exportação a recusava.
+    quadro(&mut r, &camera, &o);
+    assert_ne!(r.estado_da_indireta(), EstadoDaIndireta::Desligada);
+}
 
 #[test]
 fn a_previa_usa_2_rebatimentos_e_a_referencia_da_cpu_continua_com_3() {

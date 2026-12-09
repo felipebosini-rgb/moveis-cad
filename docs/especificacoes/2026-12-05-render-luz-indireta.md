@@ -65,7 +65,7 @@ Três vetores de structs `#[repr(C)]` e `bytemuck::Pod`, sem ponteiros, só índ
 
 - **`obvhs = "0.4.0"`** (única dependência nova, aprovada pelo Felipe; fixada no `[workspace.dependencies]` da raiz com comentário). Sem a feature `parallel`: **sem rayon**. O paralelismo da CPU é `std::thread::scope` e `available_parallelism`. O `Aabb` do `obvhs` é `Pod`, então se constrói por `bytemuck::cast` sem depender de `glam`.
 - **A mesma malha que o Realista desenha.** A BVH entra pela `CenaVista` que o `Renderizador` devolve em `cena_desenhada()` (já sem as decorações que o limite do buffer da placa deixou de fora). Para decorações pesadas, com os níveis do PR 37 a BVH usa o nível mais grosso cujo erro cabe em `tolerancia_de_nivel_mm` (padrão 10 mm; `None` = sempre a malha completa; `Some(0)` = nunca um nível). Objetos omitidos (o que o limite do buffer deixou de fora) não entram, e é essa a cena que a fase A também mostra.
-- **Vidro fora da BVH.** A fase A não o põe nas sombras nem na profundidade, e a luz o atravessa sem refração (o raio primário também). **Espelho = metal liso** (rugosidade de no máximo 0,08), como a fase A faz sem o reflexo planar.
+- **Vidro fora da BVH.** *(Mudou no B3b: o vidro entra na BVH, marcado, e a luz o atravessa multiplicada pela transmissão; ver "B3b".)* A fase A não o põe nas sombras nem na profundidade, e a luz o atravessa sem refração (o raio primário também). **Espelho = metal liso** (rugosidade de no máximo 0,08), como a fase A faz sem o reflexo planar.
 - **BRDF igual à da fase A** (`brdf_direta` do shader): `difusa/π + D · V · F`, `alfa = rugosidade²`, `f0 = mix(0,04; cor; metálico)`, rugosidade limitada a [0,045; 1]. A direção sai de uma **mistura** (GGX por meio-vetor e cosseno) com a densidade da mistura no peso: sem viés. `ggx` (`amostra_ggx`, `d_ggx`) e `COS_RAIO_DO_SOL` passaram a `pub(crate)` para serem **reaproveitados**, não copiados.
 - **Luz direta explícita (NEE)** em cada ponto do caminho: o sol (ponto sorteado no disco, com raio de sombra) e uma luz artificial escolhida com probabilidade proporcional à contribuição estimada (pontual, spot e fita com as fórmulas, o alcance suave e o cone da fase A). A escolha percorre as luzes **duas vezes** (soma dos pesos, depois a soma acumulada até o sorteio), sem vetor de pesos: serve para qualquer número de luzes (antes entrava em pânico acima de 1024, o `MAX_LUZES` da fase A). **O céu não é NEE**: não há raio de sombra para ele; entra pelo raio sorteado pela BRDF, que ao escapar da cena leva o céu (no 1º segmento vira o `ceu_visivel`, nos seguintes a `indireta`). **Para o WGSL do B2**: o mesmo laço de duas passadas, ou a escolha por **reservatório** em uma passada só (um número sorteado por luz), sem array por invocação.
 - **Semântica da emissão.** A emissão de uma superfície `y1` que chega ao ponto visível é luz **direta de um emissor** (a fase A não ilumina a vizinhança com emissão), mas entra no canal `indireta` por ser luz que chega por outra superfície. Cuidado: uma luminária com malha emissiva **e** uma `Luz` no mesmo lugar conta **duas vezes** (a `Luz` ilumina a cena toda; a malha emissiva, por sorteio, também). A emissão do **próprio** ponto visível vai no canal `direta` da CPU.
@@ -156,7 +156,7 @@ Ou seja, 64 amostras por pixel a 540p levam ~15 s na cozinha: a CPU serve de **r
 ## O que não entrou e limitações (pendências)
 
 - **B2 a B5 não foram feitos**: compute em WGSL, materiais com textura (a cor média de cada textura), remoção de ruído com OIDN e exportação. O layout e a tabela do céu já estão prontos para o B2, com o hash fixado em teste.
-- **Sem refração no vidro** (a luz o atravessa) e sem reflexo planar do espelho (metal liso).
+- **Sem refração no vidro** (a luz o atravessa; desde o B3b, multiplicada pela transmissão) e sem reflexo planar do espelho (metal liso).
 - **Sem iluminação por luz de área de verdade**: materiais emissivos só iluminam por sorteio de direção (ruído alto em fontes pequenas e fortes); as luzes artificiais da cena são pontos, spots e fitas, não emissão de malha.
 - **O corte em 3 rebatimentos** perde energia de ordem maior (cômodos muito claros ficam um pouco escuros); `rebatimentos` vai até 8.
 - **A BVH do apartamento** de 2,8 milhões de triângulos custa ~182,7 MiB na GPU e um pico de ~0,86 GiB na CPU na montagem; a bancada mediu a malha completa (sem níveis de detalhe); com os níveis do PR 37 (tolerância padrão de 10 mm) o número de triângulos deve cair, mas essa medida não foi feita.
@@ -171,10 +171,10 @@ Ou seja, 64 amostras por pixel a 540p levam ~15 s na cozinha: a CPU serve de **r
 4. **Comparação GPU × CPU estatística.** O hash é idêntico bit a bit, mas `sin`, `cos`, `pow` e FMA diferem: comparar estatisticamente, não pixel a pixel. A travessia depende do ulp (daí o `<=` e as caixas conservadoras). Usar `n.z >= 0` (e não `sign`) na base ortonormal, como a CPU.
 5. **Composição (O2).** Ao ligar a indireta, desligar os **dois** termos de ambiente da fase A (o SH difuso com `ao_multibounce` e a cubemap especular com `oclusao_especular`), conforme a decisão do Felipe (seção da composição).
 6. **Latência do cancelamento.** O `obvhs` não para por dentro: a montagem vencida vai até o fim antes da nova (~0,43 s num apartamento de 1,5 M triângulos; até ~2,1 s em 2,8 M). A interface deve manter a indireta anterior. Memória transitória: a BVH antiga (183 MiB) + o pico da nova (~0,85 GiB) + a cena.
-7. **Para o B3 e o B5.** B3: cor média das texturas, conservação de energia (o difuso sem `(1 − F)`) e teto de brilho padrão só para `k ≥ 2` (metal liso com sol dá vagalumes). B5: exportação em blocos: o índice do pixel é o da imagem inteira e o `ContextoDoCaminho` não tem deslocamento de janela.
+7. **Para o B3 e o B5.** B3: ~~cor média das texturas, conservação de energia (o difuso sem `(1 − F)`) e teto de brilho padrão só para `k ≥ 2` (metal liso com sol dá vagalumes)~~ (feitos no B3b). B5: exportação em blocos: o índice do pixel é o da imagem inteira e o `ContextoDoCaminho` não tem deslocamento de janela.
 8. **P1. Espelho e vidro na composição.** O espelho plano da fase A devolve o reflexo planar e sai cedo (`shader.wgsl:620-623`). No B1 o espelho é metal liso, então `ceu_visivel` + `indireta` de um pixel de espelho **já são** o reflexo: somá-los ao reflexo planar conta a cena duas vezes. Com a indireta ligada, usar um ou outro, nunca os dois. O vidro reflete `cubemap × intensidade_ceu` (`shader.wgsl:710-712`): continua sem oclusão e no fator 0,35, enquanto o resto da imagem passa ao céu físico; decidir o que fazer com ele.
 9. **P2. Transição parado / em movimento.** Ao parar a câmera o interior fica até +46 % mais claro (azulejo) ou igual (piso) em relação à fase A, e isso antes do GTAO, que escurece mais a fase A. Prever uma transição (mistura no tempo) e reconferir a exposição da cozinha (EV 12,5 foi calibrada com o 0,35 de `intensidade_ceu`).
-10. **P3. Escolha de luz com visibilidade.** O peso da escolha não vê a oclusão, e onde as luzes fortes estão ocultas a luz útil sai raramente (~1e-5): sem viés, mas com ruído. No WGSL, o reservatório pode usar um raio de sombra por candidato barato, ou ao menos descartar as luzes atrás do plano do receptor.
+10. **P3. Escolha de luz com visibilidade.** *(B3b: o peso leva o cosseno do receptor e `candidatos_de_luz` aceita 1 a 4 candidatos com raio de sombra cada; ver "B3b".)* O peso da escolha não vê a oclusão, e onde as luzes fortes estão ocultas a luz útil sai raramente (~1e-5): sem viés, mas com ruído. No WGSL, o reservatório pode usar um raio de sombra por candidato barato, ou ao menos descartar as luzes atrás do plano do receptor.
 
 ---
 
@@ -239,7 +239,7 @@ A revisão independente (`revisao-pr42.md`, com sondas e mutações) apontou um 
 **Mutações da revisão (49, rodadas com `mutacoes_pr42.py` num checkout limpo).**
 - **Mortas (40)**: W1–W9, W12, W15–W17, W19, W21–W25, C1–C6, S1–S3, R1–R5, R7, R8, N1, N4, N7, mais W10 e W11 (testes novos: cubo de vidro do avesso e triângulos só de cor) e R5 (a chave com as luzes; o teste troca a temperatura de uma luz, que não mexe na contagem, e depois tira uma). Das pedidas: C6, C2, C3, W24, W6, W15, R5, N1, N4 e N7 **morreram**.
 - **Equivalentes (sem efeito observável)**: W13, W14, W18 (apontados como tais na revisão); R6 e N6 (zerar a chave quando a BVH chega: `tratar_bvh` já a zera ao ver a cena nova, três guardas redundantes). **N2 (zerar a chave em `soltar_alvos` e na criação do acumulador) NÃO é equivalente** (a primeira versão desta frase estava errada): a chave decide também se os caches A e B e o G-buffer, que voltam como texturas novas e em branco, são redesenhados. Caminho: vista pequena, vista grande demais (sai antes de calcular a chave), vista pequena de novo: a chave é igual e os caches ficam vazios (a imagem saiu a 68/255 da de um renderizador novo). Mata a mutação `voltar_do_tamanho_grande_demais_da_a_imagem_de_um_renderizador_novo`.
-- **Vivas e não cobertas**: W20 (viés relativo pequeno), N3 (G-buffer sem o relevo) e N5 (G-buffer sem o metal liso do espelho não planar): o G-buffer sintético não tem normal map nem metal liso. Ficam como pendência do B3.
+- **Vivas e não cobertas**: W20 (viés relativo pequeno), N3 (G-buffer sem o relevo) e N5 (G-buffer sem o metal liso do espelho não planar): o G-buffer sintético não tem normal map nem metal liso. Ficam como pendência do B3. *(N3 e N5 morrem desde o B3b, com testes no G-buffer real da vista; W20 continua viva.)*
 
 ## Segunda revisão do PR 42 (parecer "mesclar" com achados menores)
 
@@ -281,7 +281,7 @@ O lavapipe é a própria CPU emulando a GPU, então a taxa serve só para ver qu
 
 ## O que ficou de fora e pendências (B3 a B5)
 
-- **B3**: cor média das texturas no rebatimento (hoje a `cor_base`), conservação de energia (o difuso sem `(1 − F)`), teto de brilho padrão para `k ≥ 2`; **vidro**: a luz indireta que passa por ele (hoje o vidro é o da fase A, redesenhado por cima, e a superfície atrás recebe a luz indireta sem a transmissão); **P3, reservatório com visibilidade**: a escolha da luz ainda não vê a oclusão (sem viés, mas com ruído onde as luzes fortes estão ocultas); o reservatório com um raio de sombra por candidato fica para o B3.
+- **B3**: ~~cor média das texturas no rebatimento, conservação de energia, teto de brilho padrão para `k ≥ 2`, vidro com luz indireta, reservatório com visibilidade (P3)~~: tudo feito no B3b (seção "B3b: materiais da luz indireta", no fim).
 - **B4**: remoção de ruído (OIDN). **B5**: exportação em blocos (o índice do pixel é o da imagem inteira) e a imagem final com luz indireta.
 - **N1 (obrigatório antes do M8)**: orçamento por quadro medido por `TIMESTAMP_QUERY` ou por tempo de parede, medido em placa de verdade (seção "Segunda revisão do PR 42").
 - **Sem medida em placa de verdade**: as taxas acima são do lavapipe. O orçamento de 30 ms por quadro é adaptativo, mas o custo de uma amostra a 1080p numa Intel UHD 620 é desconhecido.
@@ -291,7 +291,7 @@ O lavapipe é a própria CPU emulando a GPU, então a taxa serve só para ver qu
 
 # B3a: o orçamento da luz indireta medido de verdade (N1), a bancada para a placa real, a mistura no tempo (M2) e a memória da exportação (M5)
 
-O B3a **não liga a luz indireta por padrão** (a opção continua desligada) e não mexe na imagem acumulada: muda **como o lote de passadas por quadro é escolhido**, como isso é medido e diagnosticado, e entrega a ferramenta para medir numa placa de verdade. O que ficou para o B3b (cor média das texturas, conservação de energia, teto de brilho, vidro com luz indireta, reservatório de luzes, M6, N3/N5) **não foi tocado**.
+O B3a **não liga a luz indireta por padrão** (a opção continua desligada) e não mexe na imagem acumulada: muda **como o lote de passadas por quadro é escolhido**, como isso é medido e diagnosticado, e entrega a ferramenta para medir numa placa de verdade. O que ficou para o B3b (cor média das texturas, conservação de energia, teto de brilho, vidro com luz indireta, reservatório de luzes, M6, N3/N5) **não foi tocado** (feito no B3b, seção no fim).
 
 **Estado do N1: implementado; medida em placa real pendente (Felipe).** Nenhum número de placa de verdade existe ainda: os de baixo são do lavapipe (CPU emulando GPU) e só provam que o mecanismo funciona.
 
@@ -429,7 +429,7 @@ Estrutura (não só shader): **dividir a passada em faixas ou ladrilhos com orç
 - ~~Verificar se o timestamp funciona no **DX12** e quanto custa o FXC~~: feito pelo Felipe (RTX 3050): timestamp sim, FXC 8,4 s a cada execução. Falta a medida da **integrada** (UHD 620) e do Vulkan.
 - **Próximo PR (condição do M8)**: a passada de 41 ms (cozinha) e 128 ms (apartamento) na RTX não cabe nos 30 ms; ver as hipóteses de desempenho acima (pilha zerada, cópias do `percorrer`, FXC vs DXC, faixas ou meia resolução). E **compilar o pipeline fora da thread da interface** (`CaminhoGpu::novo` roda dentro do quadro e congela a janela por cerca de 8 s no DX12).
 - Investigar o custo de CPU por quadro do apartamento fora do compute (acima).
-- **Fora de escopo (B3b)**: cor média da textura no rebatimento, conservação de energia, teto de brilho para `k ≥ 2`, vidro com luz indireta, reservatório de luzes com visibilidade, M6, N3 e N5 (itens acima desta seção).
+- ~~**Fora de escopo (B3b)**: cor média da textura no rebatimento, conservação de energia, teto de brilho para `k ≥ 2`, vidro com luz indireta, reservatório de luzes com visibilidade, M6, N3 e N5.~~ Tudo feito no B3b.
 
 # B3 desempenho: passada em faixas, pipelines fora da thread da janela e shader mais enxuto
 
@@ -558,7 +558,7 @@ Parecer: `render-fase-b/revisao-pr51.md` (Opus, esforço alto: "pode entrar com 
 - **Quadro de ~200 ms fora do compute no apartamento (lavapipe)**: com o compute em 12 ms por faixa o quadro ainda leva ~220 ms, quase todos dentro de `queue.submit` (`maintain` → destruição de texture views esperando a fila). Já existia no PR 45 (~250 ms). **Revisão do PR 51 (M5): a causa é do lavapipe, não do programa**: a sonda `sonda-lavapipe-view` mostra que, no lavapipe, destruir uma texture view **espera o compute em execução**; numa placa real criar e destruir as ~11 views e ~13 bind groups por quadro custa microssegundos. A suspeita sobre `criar_grupo_cena` **fica descartada**; só vale reabrir se a bancada do Felipe mostrar quadro longo fora do compute numa placa de verdade.
 - **Histerese da divisão em faixas**: **feita na revisão do PR 51** (I1: entra acima de 30 ms, volta abaixo de 24 ms, custo em passada inteira).
 - DX12-DXC contra FXC: só com placa. A bancada de variantes da pilha (`--ab-pilha`) foi feita na revisão do PR 51 (I4); 2 rebatimentos: só com placa.
-- **Fora de escopo (B3b)**: cor média da textura no rebatimento, conservação de energia, teto de brilho para `k ≥ 2`, vidro com luz indireta, reservatório de luzes com visibilidade, M6, N3 e N5.
+- ~~**Fora de escopo (B3b)**: cor média da textura no rebatimento, conservação de energia, teto de brilho para `k ≥ 2`, vidro com luz indireta, reservatório de luzes com visibilidade, M6, N3 e N5.~~ Tudo feito no B3b.
 
 # B3 desempenho 2: meia resolução da indireta, 2 rebatimentos na prévia, composição só com amostra nova, envio da BVH em thread e reinício em etapas
 
@@ -663,3 +663,142 @@ Das lacunas do parecer: **W5** (sem candidato → zero) e **W8** (tolerância ×
 - **P5/P6 (nó largo da BVH com `vec4`; `pcg4d` com 4 canais): não feitos.** Só valem com medida A/B em placa de verdade (no lavapipe a CPU não diz nada sobre a largura de leitura), e mexem no formato da BVH que a CPU e a GPU compartilham: risco desproporcional ao que se pode provar aqui.
 - **Faixas sem timestamp e a carga da máquina**: o laço da parede é auto-consistente (o lote escolhido enche os 30 ms e a parede mede esses 30 ms), e com a CPU disputada ele pode manter mais faixas que o necessário. O teste ficou estável fixando o relógio (I3 do PR 55); a política continua como estava, e uma histerese na parede fica para depois da medida na placa.
 - **A fase A parada leva mais de 1 s por quadro no lavapipe a 480 x 270 no apartamento** (sombras, GTAO e o acúmulo de AA): é o piso do quadro longo agora. Numa placa de verdade não existe.
+
+---
+
+# B3b: materiais da luz indireta
+
+Cabeça de partida: `b35efb2` (main, PR 55). Oito itens, todos **na CPU de referência e no WGSL** (a CPU é o oráculo dos testes; a GPU confere com ela). **A luz indireta continua desligada por padrão** (`OpcoesRealista::luz_indireta = false`), o padrão de 2 rebatimentos da prévia não mudou (decisão pendente do Felipe), e **a aparência da fase A não mudou**: só a imagem composta com a indireta ligada e o que ela exige. Sem dependência nova. Todas as medidas de GPU abaixo são do **lavapipe** (CPU emulando a placa): **não valem para uma placa real**; as de CPU são de uma máquina de 4 núcleos.
+
+## O que o B3b faz
+
+| # | Item | Resumo | Commit |
+|---|---|---|---|
+| 8 | `pr4_gpu` não compilava sem a feature | `[[test]] pr4_gpu` ganhou `required-features = ["exemplos"]`; `cargo check -p vista3d --no-default-features --tests` compila | `82adb70` |
+| 2 | Conservação de energia | o difuso do caminho leva `1 − F(n·v)` (Schlick, por canal, `F0` do material) | `5ee40a5` |
+| 1 | Cor média das texturas | `MaterialPlano.base` = média **linear** da textura que a fase A desenha | `165640b` |
+| 3 | Teto de brilho | `OpcoesCaminho::teto_de_brilho: Option<f32>`, padrão 10⁶ cd/m², a partir do 2º rebatimento | `ae91af7` |
+| 4 | Vidro com luz indireta | o vidro entra na BVH, marcado; os raios de rebatimento e de sombra o atravessam multiplicando a transmissão | `1e26c4d` + `953d749` |
+| 5 | Reservatório com visibilidade | o peso leva o cosseno do receptor; `candidatos_de_luz` (1 a 4) com raio de sombra por candidato | `599c7e8` |
+| 6 | M6 | a normal **geométrica** entra no G-buffer (3º alvo, 4 B/pixel) e dá o lado e o viés da origem dos raios | `ca4a1c2` |
+| 7 | N3 e N5 | testes no G-buffer **real** da vista que matam as duas mutações | `ca4a1c2` |
+
+### Item 8: `pr4_gpu` sem a feature `exemplos`
+
+O teste usa as cenas de exemplo e não declarava a feature; com `--no-default-features --tests` faltavam os símbolos. Corrigido no `Cargo.toml` (como os outros testes que usam `exemplos`). Conferido: `cargo check -p vista3d --no-default-features --tests` compila.
+
+### Item 2: conservação de energia
+
+**Problema.** O difuso `ρ/π` somado ao especular GGX dava albedo direcional **maior que 1** em ângulo rasante: 1,0028 com base 0,8 a 75°, 1,9 com base 1 a 89° (o difuso e o reflexo somavam mais do que a luz que chega).
+
+**Escolha.** `difusa · (1 − F(n·v))`, com o Fresnel de Schlick do ângulo de **saída** (o `F0` do material, por canal). Alternativas: `(1 − F(v·h))` por amostra (mais cara, o `h` depende da direção de entrada) e `(1 − F(n·v))(1 − F(n·l))` normalizado (mais fiel, mas a normalização exige o albedo hemisférico de Schlick, uma constante extra a manter em dois shaders). A escolhida depende só da superfície e de `wo`, entra em `Lobos` (calculada uma vez por vértice) e é igual na CPU e no WGSL. Com `so_difuso` (o forno e os testes de referência) **não se aplica**: o difuso puro tem albedo exatamente `ρ`.
+
+**A fase A NÃO muda.** Ela continua com `difusa/π + D·V·F` sem o `(1 − F)`: mexer nela mudaria a aparência de todo o Realista (e de toda exportação) por um problema que só aparece com a indireta. Consequência registrada: **o ponto visível e os pontos do caminho não têm a mesma energia** (a fase A, que desenha a luz direta do ponto visível, soma até ~4 % a mais em ângulo rasante num dielétrico; o caminho, que desenha o rebatimento, não). A diferença é pequena (o `F` de um dielétrico é 0,04 até ~60°) e só passa de 10 % acima de ~85°. **Pendência para quando se decidir mexer na fase A** (uma linha no shader, mas muda as imagens guardadas).
+
+**Medida.** Albedo direcional por Monte Carlo (`ceu_visivel` de um chão aberto sob céu uniforme de radiância 1, 20 000 amostras por ponto) numa grade de θ ∈ {0, 30, 60, 75, 85, 89}° × rugosidade ∈ {0,045; 0,15; 0,4; 0,8; 1} × metálico ∈ {0; 0,25; 0,5; 1} × base ∈ {1; 0,8}: **máximo 1,0001** (antes 1,0028 a 1,9). O pior caso fica acima de 0,95 (o teste não passa por estar tudo perto de 0). O forno de ρ = 1 com 3 rebatimentos dá 273,8 (antes ~320 > 300 = 3 · L_e; o GGX de rugosidade 0,6 perde um pouco por espalhamento múltiplo).
+
+**Teste e mutação.** `o_albedo_direcional_nunca_passa_de_1_em_nenhum_angulo_rugosidade_ou_metalico` (e as referências do `indireta.rs` com a BRDF independente em `f64` com o mesmo `(1 − F)`). Mutação (sem o `(1 − F)` no difuso): **reprova**.
+
+### Item 1: cor média das texturas no rebatimento
+
+**Problema.** Os pontos **seguintes** do caminho não têm uv nem textura na BVH: valiam a `cor_base`, que é só a cor de reserva da aparência.
+
+**O que faz.** `bvh::materiais_da_cena` põe em `MaterialPlano.base` a **média em luz linear** da textura que a fase A realmente usa, e em `rugosidade` o fator médio do alfa dela (como `carrega_material` do `shader.wgsl`: rugosidade do material × alfa·255/128). Módulo `indireta::cor_media`:
+
+- **Procedural**: o gerador de referência em Rust (a mesma fórmula do gerador WGSL, conferida em `texturas_gpu`) numa grade de 512 × 512 (texel de ~2 mm numa peça de 1,2 m: o rejunte de 2 a 3 mm do azulejo entra na média).
+- **Foto do catálogo**: a média de todos os pixels decodificados, em linear (a fase A a reduz e a estica em média de área em luz linear: a média não muda); fator de rugosidade 1.
+- **Sem multiplicar pela `cor_base`.** A fase A, com textura, usa **só** a cor da textura (a `cor_base` é a cor de reserva). Então a média **não** leva a tinta: não há dupla multiplicação. (A "cor/tinta que a fase A aplica" do pedido é nula: a fase A não tinge a textura.)
+- **O ponto primário** continua com o albedo **com textura do G-buffer** (demodulação do B3a: a indireta é dividida por esse albedo e a composição multiplica de volta): o `MaterialPlano` **não** entra no ponto visível, então a textura não é contada duas vezes. Conferido na leitura de `caminho_gbuffer` (`s.base = gb.xyz`) e pelo teste de G-buffer × raio da câmera (`o_gbuffer_da_fase_a_da_o_mesmo_ponto_que_o_raio_da_camera`, que continua passando).
+- **Cache** por **fonte** da textura (a chave de conteúdo/parâmetros, a mesma do cache da GPU), no processo inteiro: a BVH é refeita a cada mudança da cena e a média de uma textura não muda. Uma foto ilegível também fica guardada (`None`) e a aparência cai na `cor_base`, como a fase A. Não é recalculado a cada reinício.
+
+**Medida (CPU, release).** Primeira chamada de `materiais_da_cena`: 138 ms na cozinha (5 texturas), 51 ms na sala do espelho (3); segunda chamada (cache): 0,01 ms. A média da textura contra a `cor_base` linear antiga (cozinha): piso 0,617 0,584 0,521 → 0,660 0,624 0,556 (+7 %); azulejo 0,776 → 0,760; carvalho 0,485 0,283 0,130 → 0,458 0,280 0,134; granito 0,019 → 0,022; inox 0,485 → 0,489. A diferença é pequena nas cenas de teste porque a `cor_base` delas já foi escolhida perto da média (`COR_MEDIA_*`); em materiais cadastrados com a cor de reserva errada a diferença é a do erro do cadastro.
+
+**Testes e mutação.** `o_xadrez_preto_e_branco_da_meio_em_luz_linear_e_nao_em_srgb` (0,5 linear; a média em sRGB daria 0,21; a cor de reserva é diferente de propósito), `a_media_da_foto_confere_com_a_conta_a_mao` (2 × 2 pixels, R 0,5; G 0,053965; B 0,25), `a_textura_gerada_vale_a_media_linear_da_grade_e_nao_a_cor_de_reserva`, `o_resultado_vai_para_o_cache_e_nao_se_recalcula` (conta as chamadas; foto ruim também), `a_foto_ilegivel_cai_na_cor_de_reserva_como_a_fase_a`, `a_rugosidade_leva_o_fator_medio_da_textura`. Mutação (a BVH ignora a média e usa a `cor_base`): **2 reprovam** (xadrez e textura gerada). A GPU lê o **mesmo** `MaterialPlano` (buffer de materiais), então não há conta separada no WGSL para conferir.
+
+### Item 3: teto de brilho para `k ≥ 2`
+
+**O que faz.** `OpcoesCaminho::teto_de_brilho: Option<f32>` (cd/m² de **luminância**; `None` = sem teto, a referência sem viés) vale para a contribuição de cada caminho a partir do raio `teto_a_partir_do_rebatimento` (padrão **2**: o raio 1 sai do ponto visível e não é tocado). Acima do teto a **cor é escalada** até a luminância dele (o matiz não muda; cortar por canal o mudaria). Na GPU passa pelo uniforme (`limites.x` = o teto, `f32::MAX` se `None`; `limites.z` = o primeiro `k`) e a função `limitar` do WGSL repete a conta da CPU.
+
+**Viés assumido.** O teto tira energia (viés **para baixo**) dos caminhos raros e fortes: um metal liso com sol (o sol refletido por um GGX quase espelho tem densidade enorme e probabilidade minúscula: amostras de 10⁸ a 10⁹ cd/m²). A energia que esses caminhos carregariam se perde. Não há como dizer, com o teto, qual seria a média sem viés; o que se mede é quanto o teto padrão tira do que o teto 10⁷ já tira.
+
+**Medida (CPU, release; 4 conjuntos independentes de 48 amostras por pixel, imagem 64 × 36; `medir_o_teto_de_brilho`, `#[ignore]`; "ruído relativo" = desvio de um pixel da média das amostras ÷ a média).** Média da luminância da indireta, ruído relativo, maior amostra de `k ≥ 2`:
+
+| cena | teto (cd/m²) | média | conjuntos (mín a máx) | ruído rel. | maior amostra |
+|---|---|---|---|---|---|
+| cozinha às 10 h | nenhum | 636,3 | 633,0 a 637,8 | 0,399 | 46 360 |
+| cozinha às 10 h | 10⁶ (padrão), 3·10⁵, 10⁵, 3·10⁴ | 636,3 | idem | 0,399 | 46 360 (**não toca um pixel**) |
+| metal liso (rug. 0,05) + sol | nenhum | 5202 | 2128 a **14 119** | 0,372 | 1,26·10⁹ |
+| metal liso (rug. 0,05) + sol | 10⁷ | 2360 | 2128 a 2751 | 0,245 | 3,7·10⁷ |
+| metal liso (rug. 0,05) + sol | **10⁶ (padrão)** | **2291** | 2127 a 2501 | **0,227** | 3,7·10⁷ |
+| metal liso (rug. 0,05) + sol | 10⁵ | 2269 | 2119 a 2455 | 0,220 | 3,7·10⁷ |
+| metal semi-liso (rug. 0,25) + sol | nenhum | 3611 | 3569 a 3670 | 0,413 | 2,3·10⁶ |
+| metal semi-liso (rug. 0,25) + sol | **10⁶ (padrão)** | **3549** | 3481 a 3599 | **0,403** | 1,4·10⁶ |
+| metal semi-liso (rug. 0,25) + sol | 10⁵ | 3262 | 3175 a 3300 | 0,357 | 1,4·10⁶ |
+| metal semi-liso (rug. 0,25) + sol | 10⁶ desde o raio 1 | 3534 | 3471 a 3582 | 0,401 | 1,0·10⁶ |
+
+Leitura: (a) no metal **liso** a média **sem teto não é mensurável** (os conjuntos vão de 2128 a 14 119: a média é decidida por poucos vagalumes de 10⁹); com o teto os conjuntos ficam entre 2127 e 2501, o ruído relativo cai de 0,37 para 0,23 (**−39 %**). (b) A perda de energia do teto padrão 10⁶ **contra o teto 10⁷** é de 2,9 % no metal liso (2360 → 2291) e **contra a referência sem teto, onde ela é mensurável** (metal semi-liso), de **1,7 %** (3611 → 3549). A cozinha não perde nada. (c) 10⁵ já tira 9 % do metal semi-liso: o padrão ficou em 10⁶ (~30 vezes o brilho de uma superfície branca iluminada de frente pelo sol, ~3·10⁴ cd/m², e abaixo dos vagalumes). (d) O raio 1 (`teto_a_partir_do_rebatimento = 1`) tiraria o sol refletido no metal visto de um difuso; não é o padrão. As amostras de `k = 1` (3,7·10⁷ na tabela) não são limitadas.
+
+**Testes e mutação.** `o_teto_de_brilho_limita_so_a_luz_de_dois_ou_mais_rebatimentos` (forno de ρ = 1: sem teto 300; teto 50 a partir de 2: 100 + 50 + 50; desde 1: 50 + 50 + 50; teto acima de tudo: 300), `o_teto_de_brilho_escala_a_cor_sem_mudar_o_matiz` (emissão 100, 50, 25), `o_padrao_do_teto_de_brilho_e_o_medido`, `o_teto_padrao_domina_os_vagalumes_do_metal_liso_sem_tocar_na_cozinha` (sem teto > 10⁷, com o padrão nenhuma amostra `k ≥ 2` passa de 10⁶, a cozinha **idêntica** pixel a pixel) e, na GPU, `o_teto_de_brilho_da_gpu_confere_com_a_cpu_no_forno_sem_ruido`. Mutações (o teto ignorado; o teto desde o raio 1 em vez do 2): **reprovam** (3 e 2 testes).
+
+### Item 4: vidro com luz indireta
+
+**O que faz.** O vidro (`transparencia > LIMIAR_VIDRO`) **entra na BVH**, marcado em `MaterialPlano` (`vidro = 1` e `transmissao = transparência × cor`, cada canal em [0, 1]; o struct passou de 32 para 48 B, conferido em tempo de compilação e no WGSL). Sem refração: a luz segue em linha reta.
+
+- **Raios de rebatimento** (`BvhPlana::atravessar`): ao acertar uma vidraça o peso do caminho é multiplicado por `transmissao × (1 − F(θ))` (Schlick, `F0 = 0,04`, o ângulo entre o raio e a normal da face; a fase A lê o `F` de uma tabela que depende da rugosidade, e a diferença é pequena) e o raio **recomeça logo depois da vidraça**, no mesmo sentido (a origem avança `t + viés`). Limite de **8 vidraças** por raio (`CRUZAMENTOS_DE_VIDRO_MAXIMOS`): acima disso o raio é dado como absorvido (energia a menos, nunca a mais) e o laço não é infinito. No WGSL, o ponto único de travessia do caminho **continua único** (o teste que conta as chamadas de `percorrer` continua em 1): a vidraça faz o laço voltar ao mesmo ponto com `retomar`.
+- **Raios de sombra** (do sol e das luzes): `BvhPlana::sombra` (CPU) e `percorrer(..., transparente)` (WGSL) **não param** na vidraça: multiplicam a transmissão (o produto não depende da ordem em que a árvore as encontra) e só um triângulo **opaco** zera a luz. Uma travessia só, sem pilha a mais, sem laço.
+- **O raio primário** (o do G-buffer na vista; o da câmera nos testes) **ignora** o vidro: a fase A redesenha o vidro por cima da imagem composta, com a transmissão dela. `atravessar(..., multiplicar = false)`.
+- `BvhPlana::ocluido`/`interseccao` continuam a pergunta de **geometria pura**: o vidro é parede (os testes de travessia contra a força bruta).
+
+**Decisões e o que não foi feito.**
+- **`t = 1` não dá o mesmo que sem vidro**: a transmissão leva o `(1 − F)` do ângulo, como a `avalia_vidro` da fase A (que também o tem). Uma vidraça transparente perde só o Fresnel (4 % no ângulo normal; **91,43 %** passam na média de uma direção sorteada por cosseno: `1 − 0,04 − 0,96/21`). O pedido era "t = 1 igual a sem vidro"; escolhi a fidelidade à fase A, que é o que compõe a imagem. A metade `F` que sumiu é o **reflexo do vidro**, que a luz indireta **não tem** (a fase A reflete `cubemap × intensidade_ceu` no vidro: item P1 da lista do B2, só documentado aqui, a aparência não mudou). Efeito: energia a menos, nunca a mais.
+- A **sombra da vidraça na luz direta da fase A** (sol e luzes) continua não existindo: a fase A não põe o vidro nas sombras. A indireta passa a ter essa sombra (atenuada pela transmissão) nos pontos de rebatimento; a luz direta do ponto visível, não. Diferença visível só atrás de um vidro muito escuro.
+
+**Testes e mutações.** CPU: `o_ceu_visto_por_uma_vidraca_escala_pela_transmissao_com_o_fresnel_do_angulo` (céu de 1000 visto de baixo de uma vidraça de transparência `t`: `t · 0,9143`, ±2 %), `o_vidro_transparente_so_perde_o_fresnel_e_o_raio_que_passa_duas_vezes_perde_duas`, `o_sol_e_a_lampada_atravessam_a_vidraca_com_a_transmissao_dela`, `o_raio_primario_ignora_o_vidro_e_o_limite_de_vidracas_absorve_sem_laco_infinito`, `o_raio_primario_da_camera_atravessa_o_vidro_sem_multiplicar` e a BVH do vidro marcado em `degenerados_e_aparencias_invalidas_ficam_de_fora_e_o_vidro_entra_marcado`. GPU: `a_gpu_atravessa_a_vidraca_com_a_transmissao_dela_e_o_sol_e_o_ceu_valem_menos`, `o_raio_de_sombra_da_gpu_multiplica_as_vidracas_e_para_no_opaco_como_a_cpu`, `a_luz_que_cruza_a_vidraca_ate_o_teto_confere_com_a_cpu_na_gpu` e a comparação estatística de imagem atrás da vidraça. A tolerância de aresta dos testes de travessia subiu de 2e-5 para 3e-5 (com o vidro do forno na BVH, um triângulo pequeno visto de longe deu um raio a 2,1e-5 da aresta). Mutações: sem multiplicar a transmissão no rebatimento: **3 reprovam**; a sombra tratando o vidro como opaco: **1 reprova** (o do sol e da lâmpada).
+
+### Item 5: reservatório de luzes com visibilidade (P3)
+
+**Mínimo obrigatório (feito).** `peso_da_luz(luz, p, n)` agora leva o **cosseno do receptor**: uma luz atrás do plano da superfície pesa **0** (na fita, as duas pontas; o peso usa o maior cosseno entre as pontas e o meio). É **sem viés** porque a contribuição dessa luz seria zero de qualquer jeito (`n·l ≤ 0`) e a chance de cada luz continua `peso/soma` com o `1/p` correspondente. A escolha continua **em uma passada**, um número por luz, sem vetor (o `escolher_luz` do B3); a GPU repete a mesma conta (`peso_da_luz(k, p, n)`).
+
+**Extensão (feita): raio de sombra por candidato, limitado a N.** `OpcoesCaminho::candidatos_de_luz` (1 a 4, `CANDIDATOS_DE_LUZ_MAXIMOS`; padrão **1**). Com `M > 1` o ponto sorteia `M` luzes com repetição (uma passada só para os `M`, as dimensões `dim_da_escolha(c, k) = DIM_LUZ_ESCOLHA + 1024·c + k`; o candidato 0 usa as de antes), sorteia um ponto em cada uma, lança o raio de sombra de cada (o vidro atenua) e fica com **um dos visíveis**, com probabilidade proporcional à luminância `τ` da transmissão (dimensão `DIM_LUZ`), multiplicando a contribuição por `(Σ τ / M) / τ_y`. É a reamostragem por importância (RIS) com alvo `peso · τ`: a média é a mesma da escolha de um candidato só (**não viesada**). Uma luz pontual ou spot **repetida** entre os candidatos reaproveita o raio de sombra do primeiro (a fita sorteia um ponto por candidato). Com `M = 1` a conta é a de antes bit a bit na estrutura (o fator vale 1); **no WGSL, o `M = 1` tem um caminho curto** (sem os vetores de candidatos): o custo do padrão não subiu (cozinha de noite no lavapipe, 2,5 a 2,7 ms por amostra antes e depois; uma primeira versão sem o caminho curto custava 3,0 ms, +15 %).
+
+**Por que o padrão é 1.** Medido (CPU, release; ponto do piso com a luz forte atrás de uma parede e duas luzes fracas à vista, 200 000 amostras): o desvio relativo da luz direta cai de 3,55 (1 candidato) para 2,50 (2) e **1,76 (4)**, isto é, a variância cai a **0,50 e 0,25**, a **0,65 / 0,65 / 0,71 µs** por amostra: a eficiência (1/(variância × tempo)) sobe a **2,0× e 3,7×**. Na **cozinha de noite** (3 luzes quase sempre visíveis) o ganho é pequeno e **não compensa o custo**: CV² médio por pixel 9,59 → 8,50 → 7,24 (**0,89 e 0,76**) a 1,6 / 1,8 / 2,2 µs: eficiência **0,98 e 0,94**. Na GPU (lavapipe): parede com a luz escondida 1,00 / 1,16–1,21 / 1,33–1,50 do tempo de 1 candidato; cozinha 1,00 / 1,34–1,37 / 1,61–1,86 (variando entre execuções). Resumo: onde há luz forte escondida (o apartamento com 50 luzes em vários cômodos é o caso real) vale ligar com 2 a 4; na cozinha não. **Não medi o apartamento inteiro**; a decisão do padrão (e se a vista escolhe `M` pelo número de luzes ocultas) fica com as medidas em placa real.
+
+**Testes e mutações.** CPU: `a_escolha_com_visibilidade_nao_e_viesada_e_tira_o_ruido_da_luz_escondida` (média de 6000 amostras igual à **exata**, a soma da direta de cada luz sozinha, dentro de 4 erros padrão com 1, 2 e 4 candidatos; variância com 4 candidatos < 0,5 da de 1), `a_luz_atras_do_plano_do_receptor_tem_peso_zero_e_nao_gasta_a_escolha` (o peso da de trás é 0, a chance dela era de **0,917** antes, a variância da direta fica em zero). GPU: `a_escolha_da_luz_da_gpu_e_a_mesma_da_cpu_com_as_mesmas_dimensoes_do_sorteio` (agora com a normal e o candidato de cada consulta; 3000 consultas, ≥ 99,5 % iguais) e `a_gpu_com_quatro_candidatos_de_luz_confere_com_a_cpu_na_cena_da_luz_escondida` (1, 2 e 4 candidatos, imagem estatística CPU × GPU). Mutações: sem o fator `(Σ τ / M) / τ_y`: **reprova** (média 410 contra 220 exata com 2 candidatos); sem o cosseno do receptor no peso: **reprova**. Medidas em `#[ignore]`: `medir_o_reservatorio_de_luzes_com_visibilidade` (CPU) e `medir_o_custo_dos_candidatos_de_luz_na_gpu`.
+
+### Item 6 (M6): a normal geométrica do G-buffer
+
+**Problema.** No modo G-buffer o raio saía de `p + n · viés` com a normal **perturbada** (relevo), e o lado (`n·wo < 0` vira) também vinha dela. Com o relevo inclinando a normal para **baixo** do plano geométrico (ângulo rasante), a origem ficava **dentro** da superfície: o raio batia na face de baixo dela ou vazava para o outro lado.
+
+**O que faz.** A fase A (só o passe `fs_gbuffer`, o que alimenta a indireta; o `fs_principal` não muda) grava um **terceiro alvo**: a normal geométrica `normalize(cross(dpdx(pos), dpdy(pos)))`, virada para o olho, em **octaedro `Rg16Float`**: **4 bytes por pixel** a mais (os dois G-buffers de 8 B e o cache de 16 B passam de 32 para **36 B/pixel**; a 1080p: +8 MiB, de ~116 para ~124 MiB; `BYTES_POR_PIXEL_DOS_ALVOS` e o comentário foram atualizados). O compute (binding 15) lê, vira a normal de sombreamento para o **lado da geométrica** (`n·ng < 0 → −n`; antes: `n·wo`) e usa a **geométrica** para a origem dos raios (rebatimento, sol e luzes; `Sup.ng`). Nos pontos da BVH (rebatimentos seguintes) `ng = n`. Na CPU, `Superficie::ng` e `amostra_do_ponto_com_relevo` (o oráculo dos testes). `GBufferGpu::normal_geometrica: Option<_>`: `None` (testes antigos) faz como antes (a de sombreamento para as duas coisas; flag no `cfg.z`).
+
+Alternativa descartada: **derivar da profundidade** (0 byte). Falha nas silhuetas e nas quinas (vizinhos de outro objeto) e é imprecisa justo onde importa (ângulo rasante, 32 bits em perspectiva). 4 B por pixel é barato para o que evita.
+
+**O que o ponto de sombreamento ainda faz.** A normal de relevo continua na BRDF e no `n·l` (o sombreamento): um raio sorteado por ela pode apontar para baixo do plano geométrico; sai do lado certo e bate no próprio piso (ou na própria superfície) como qualquer raio rasante. Não é auto-interseção de origem (o limite que o M6 corrige), é o comportamento normal do relevo.
+
+**Medida.** Um piso fino e um teto que emite 1000 cd/m², com a normal geométrica +z e a de relevo apontando 110° (para baixo do plano; a fase A a deixa de frente para o olho): a luz do teto vista tem de ser `1000 · g` com `g` a fração do lóbulo de cosseno da normal virada acima do plano (Monte Carlo à parte): **CPU 666,5 contra 669,8 esperado** (relevo para baixo) e **603,0 contra 601,3** (rasante acima do plano); **GPU 534,2 contra 535,8** (albedo 0,8). **Sem a geométrica (o comportamento de antes, `normal_geometrica: None`) a GPU vê 0** (a origem ficava abaixo do piso).
+
+**Testes e mutações.** CPU `o_vies_da_origem_usa_a_normal_geometrica_e_o_relevo_nao_poe_a_origem_abaixo_do_piso`; GPU `a_gpu_usa_a_normal_geometrica_do_gbuffer_para_o_lado_e_o_vies_da_origem` (inclui o "sem ela = 0"); G-buffer **real** da vista `o_gbuffer_da_fase_a_grava_a_normal_geometrica_do_triangulo_virada_para_o_olho` (Cornell: cada pixel com geometria tem normal unitária, **alinhada a um eixo**, igual à de sombreamento). Mutação (sem virar a de sombreamento e com a origem pela de sombreamento, o comportamento antigo): **os dois reprovam** (luz do teto 0 em vez de ~600).
+
+### Item 7 (N3 e N5): testes que matam as mutações da revisão do PR 42
+
+O G-buffer **sintético** não tem normal map nem metal liso; os testes novos usam o G-buffer **real** da vista (`ler_composicao_da_indireta`, que agora devolve também `normal_geometrica`):
+- **N3** (G-buffer sem o relevo): `o_gbuffer_da_fase_a_leva_o_relevo_do_mapa_de_normais`. Uma placa com a textura de azulejo (rejunte de 12 mm, fundo 0,6 mm) vista de cima: a normal de sombreamento se afasta da geométrica em **9 252 de 19 200 pixels** (desvio > 0,01; o maior, 0,061; o erro de f16 é 5e-4). Com o carvalho a diferença máxima era 0,0056 (o veio quase não tem relevo), por isso o azulejo.
+- **N5** (G-buffer sem o metal liso do espelho não planar): `o_gbuffer_da_fase_a_marca_o_espelho_nao_planar_como_metal_liso`. A sala do espelho com um **segundo** espelho menor (a navegação reflete só o maior) de material dielétrico de rugosidade 0,5: o G-buffer tem **3101 pixels de espelho planar** (metálico −1) e **1288 de metal liso** (metálico 1, rugosidade ≤ 0,08).
+- **Mutações rodadas à mão no `shader.wgsl`**: sem o `perturba_normal` do `fs_gbuffer` (N3): `o_gbuffer_da_fase_a_leva_o_relevo...` **reprova**; sem o ramo `reflexo > 0.5` do `fs_gbuffer` (N5): `o_gbuffer_da_fase_a_marca_o_espelho...` **reprova**. As duas passam a ser **mortas**. **W20** (viés relativo do G-buffer) continua **viva** (não era do escopo).
+
+## Testes rodados (lavapipe, 4 núcleos; `AXIORDOS_EXIGIR_GPU=1`, `--test-threads=1` nos de GPU)
+
+- `cargo test -p vista3d` (com GPU): **676 passaram, 0 falharam, 12 ignorados** (lib 406; `indireta` 39; `indireta_gpu` 47; `indireta_meia_gpu` 16; `indireta_vista_gpu` 54; `pr4_gpu` 13; `realista_gpu` 44; `texturas_gpu` 5; `exportacao_gpu` 19; `gpu` 18; `desenho2d_gpu` 12; `abertura_gpu` 3).
+- `cargo test --workspace`: **5013 passaram, 0 falharam, 51 ignorados**.
+- `cargo clippy --workspace --all-targets`: sem avisos novos (o único que o B3b criou, um `if` colapsável, foi corrigido).
+- `cargo check -p vista3d --no-default-features --tests`: compila (item 8).
+
+## O que não foi feito e pendências
+
+- **Reflexo do vidro na composição** (P1 da lista do B2): só documentado. A luz indireta não tem o reflexo do vidro; a fase A o põe por cima. Nada mudou na aparência da fase A.
+- **Sem medida em placa real**: todos os números de GPU são do lavapipe. O custo dos candidatos de luz e do caminho do vidro na RTX 3050 e na UHD 620 não se conhece.
+- **Candidatos de luz: o padrão (1) e uma regra automática** (por exemplo `M` pelo número de luzes ocultas) dependem de medir o apartamento inteiro, que o B3b não fez.
+- **A fase A não leva o `(1 − F)` no difuso** (item 2) **nem a sombra do vidro** (item 4): ver as decisões acima.
+- **W20** (viés relativo do G-buffer) continua sem teste que o mate.
+- **Mutações dos itens 1 a 3 foram rodadas de novo por mim** (cor média: 2 reprovam; sem `(1 − F)`: reprova; teto ignorado ou desde o raio 1: 3 e 2 reprovam). O restante dos números dessas três seções (xadrez, foto, 1,0001) vem dos testes dos commits `5ee40a5`, `165640b`, `ae91af7`, que passam.
+- **Fora do escopo, intocados**: luz indireta ligada por padrão, os 2 rebatimentos da prévia, P5/P6, OIDN, exportação com indireta.

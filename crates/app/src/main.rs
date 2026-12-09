@@ -677,7 +677,9 @@ async fn escolher_modelo() -> Option<PathBuf> {
     }
     rfd::AsyncFileDialog::new()
         .set_title("Importar modelo 3D")
-        .add_filter("Modelos 3D", &["glb", "gltf", "obj", "dae", "3ds", "fbx"])
+        // "FBX" em maiúsculo: o filtro do GTK diferencia maiúsculas fora do Windows, e arquivos
+        // vindos do Windows costumam ter a extensão em maiúsculo. A detecção já ignora o caso.
+        .add_filter("Modelos 3D", &["glb", "gltf", "obj", "dae", "3ds", "fbx", "FBX"])
         .pick_file()
         .await
         .map(|arquivo| arquivo.path().to_path_buf())

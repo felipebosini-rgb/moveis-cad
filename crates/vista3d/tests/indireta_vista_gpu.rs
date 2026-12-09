@@ -20,6 +20,7 @@ use vista3d::exemplos::{
     opcoes_da_cozinha, opcoes_da_cozinha_noite, opcoes_da_sala_do_espelho, opcoes_do_cornell,
     sala_do_espelho,
 };
+use vista3d::exportacao::PedidoExportacao;
 use vista3d::realista::indireta::acumulador::{Acumulador, acumular};
 use vista3d::realista::indireta::{
     ContextoDoCaminho, FontesDeLuz, OpcoesBvh, OpcoesCaminho, montar,
@@ -2425,6 +2426,40 @@ fn o_padrao_liga_a_indireta_e_sem_compute_a_vista_e_a_da_fase_a_sem_nada_na_plac
         &imagem.expect("quadros"),
         &fase_a.expect("quadros"),
     );
+}
+
+#[test]
+fn a_exportacao_em_bloco_unico_e_qualidade_de_navegacao_nao_roda_a_indireta() {
+    // Revisão do PR 65, A1: com o padrão ligado, uma exportação de bloco único em qualidade de
+    // navegação (1 amostra, sem janela, sem `imagem_final`) parecia uma vista de navegação para
+    // `planejar_indireta`: montava a BVH em thread, aquecia os pipelines e deixava o estado em
+    // `MontandoBvh`. A exportação nunca roda a indireta: o estado fica `Desligada`, nada ocupa a
+    // placa e nenhuma BVH é montada.
+    let (_g, a) = precisa_de_compute!();
+    let camera = camera_do_cornell();
+    let mut o = opcoes_do_cornell(qualidade());
+    o.luz_indireta = OpcoesRealista::default().luz_indireta;
+    assert!(o.luz_indireta, "o padrão liga a indireta");
+    assert_eq!(o.qualidade.amostras_antisserrilhado, 1);
+    assert!(!o.qualidade.imagem_final);
+    let mut r = renderizador(a, cornell_de_teste(), &camera);
+    let pedido = PedidoExportacao::nova(160, 120, &o);
+    let imagem = r
+        .exportar_imagem(&camera, &pedido, None)
+        .expect("exportação");
+    assert_eq!(
+        (imagem.largura, imagem.altura, imagem.blocos),
+        (160, 120, 1)
+    );
+    assert_eq!(r.estado_da_indireta(), EstadoDaIndireta::Desligada);
+    // Dá tempo a uma BVH que (por engano) tivesse sido pedida: nenhuma chega à placa.
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(r.estado_da_indireta(), EstadoDaIndireta::Desligada);
+    assert_eq!(r.envios_da_bvh_feitos_da_indireta(), 0);
+    assert_eq!(r.memoria_realista().map_or(0, |m| m.indireta), 0);
+    // Na vista, logo depois, a indireta volta a valer: só a exportação a recusava.
+    quadro(&mut r, &camera, &o);
+    assert_ne!(r.estado_da_indireta(), EstadoDaIndireta::Desligada);
 }
 
 #[test]

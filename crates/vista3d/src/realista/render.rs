@@ -313,6 +313,9 @@ pub struct ContextoRealista<'a> {
     /// imagem inteira. Com janela, `largura` e `altura` são as do **alvo** e a proporção da câmera
     /// é a da imagem inteira.
     pub janela: Option<JanelaImagem>,
+    /// O quadro faz parte de uma exportação de imagem (`exportar_imagem`). A luz indireta da vista
+    /// nunca roda numa exportação, mesmo em qualidade de navegação e em bloco único.
+    pub exportando: bool,
 }
 
 /// Os buffers dos níveis simplificados: vértices (como o buffer principal) e os dados por vértice

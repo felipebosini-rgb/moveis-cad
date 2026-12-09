@@ -23,7 +23,11 @@
 //!   auxiliares (`HelperNodes`). Assim a matriz local de cada nó é a do próprio nó, e a
 //!   matriz global é o produto das locais, sem casos especiais.
 //! - **Malhas:** trianguladas pelo ufbx. Uma malha usada por vários nós é lida uma vez
-//!   (um índice de malha para todos).
+//!   (um índice de malha para todos), salvo quando a instância tem materiais próprios: o
+//!   material do FBX se liga ao modelo (nó), e não à geometria, então cada combinação de
+//!   materiais diferente ganha uma cópia da malha (os triângulos contam no limite). Um
+//!   modelo com mais de uma geometria ganha um nó filho, com a matriz identidade, para
+//!   cada geometria a mais.
 //! - **Materiais e texturas:** a cor base vem do material físico (PBR) quando ele tem
 //!   valor, senão da cor difusa do Phong. A textura de cor base é o caminho relativo
 //!   escrito no arquivo; textura embutida fica com `arquivo: None`. As texturas não são

@@ -81,12 +81,23 @@ pub(super) fn ler(bytes: &[u8], opcoes: &Opcoes, memoria: usize) -> Result<Cena,
         materiais.push(material_de(material, &mapa_texturas));
     }
 
-    let mut malhas: Vec<Malha> = Vec::with_capacity(cena.meshes.count);
-    let mut mapa_malhas: HashMap<u32, usize> = HashMap::new();
+    let mut biblioteca = Malhas::novas(&mapa_materiais, limites.max_triangulos_lidos);
     for malha in &cena.meshes {
         let malha: &ufbx::Mesh = malha;
-        mapa_malhas.insert(malha.element.element_id, malhas.len());
-        malhas.push(malha_de(malha, &mapa_materiais, &mut contagens));
+        if malha.skin_deformers.count > 0 {
+            contagens.malhas_com_esqueleto += 1;
+        }
+        if malha.blend_deformers.count > 0 {
+            contagens.malhas_com_morph += 1;
+        }
+        // A malha canônica usa os materiais da própria malha; as instâncias com materiais
+        // diferentes ganham cópias em `Malhas::da_instancia`.
+        let materiais: Vec<&ufbx::Material> = malha.materials.iter().map(|m| &**m).collect();
+        let nova = malha_de(malha, &materiais, &mapa_materiais, &mut contagens);
+        let indice = biblioteca.adicionar(nova)?;
+        biblioteca
+            .canonicas
+            .insert(malha.element.element_id, indice);
     }
 
     contagens.superficies = cena.nurbs_surfaces.count + cena.procedural_geometries.count;
@@ -95,7 +106,8 @@ pub(super) fn ler(bytes: &[u8], opcoes: &Opcoes, memoria: usize) -> Result<Cena,
     contagens.luzes = cena.lights.count;
     contagens.animacao = cena.anim_stacks.count > 0;
 
-    let nos = nos_da_cena(cena, &mapa_malhas, limites.max_nos)?;
+    let nos = nos_da_cena(cena, &mut biblioteca, limites.max_nos)?;
+    let malhas = biblioteca.lista;
     let tem_triangulos = malhas.iter().any(|m| !m.triangulos.is_empty());
     let superficies = contagens.superficies;
     if superficies > 0 && !tem_triangulos {
@@ -161,11 +173,97 @@ struct Nos {
     raizes: Vec<usize>,
 }
 
-fn nos_da_cena(
-    cena: &ufbx::Scene,
-    mapa_malhas: &HashMap<u32, usize>,
-    max_nos: usize,
-) -> Result<Nos, ErroFbx> {
+/// Identidade 4x4 em ordem coluna-maior.
+const IDENTIDADE: [f64; 16] = [
+    1.0, 0.0, 0.0, 0.0, //
+    0.0, 1.0, 0.0, 0.0, //
+    0.0, 0.0, 1.0, 0.0, //
+    0.0, 0.0, 0.0, 1.0,
+];
+
+/// As malhas da cena enquanto são montadas: a canônica de cada malha do arquivo (com os
+/// materiais dela) e as cópias para as instâncias com materiais próprios. O material fica
+/// na malha (`Triangulo::material`), então uma instância com materiais diferentes precisa
+/// de uma cópia; instâncias iguais compartilham a malha.
+struct Malhas<'a> {
+    lista: Vec<Malha>,
+    /// Índice da malha canônica, pelo id do elemento da malha no ufbx.
+    canonicas: HashMap<u32, usize>,
+    /// Cópias por (malha, ids dos materiais do nó).
+    copias: HashMap<(u32, Vec<u32>), usize>,
+    mapa_materiais: &'a HashMap<u32, usize>,
+    /// Triângulos somados em todas as malhas (as cópias contam de novo).
+    triangulos: usize,
+    max_triangulos: usize,
+}
+
+impl<'a> Malhas<'a> {
+    fn novas(mapa_materiais: &'a HashMap<u32, usize>, max_triangulos: usize) -> Self {
+        Self {
+            lista: Vec::new(),
+            canonicas: HashMap::new(),
+            copias: HashMap::new(),
+            mapa_materiais,
+            triangulos: 0,
+            max_triangulos,
+        }
+    }
+
+    /// Guarda uma malha; recusa se os triângulos de todas passarem do limite.
+    fn adicionar(&mut self, malha: Malha) -> Result<usize, ErroFbx> {
+        self.triangulos = self.triangulos.saturating_add(malha.triangulos.len());
+        if self.triangulos > self.max_triangulos {
+            return Err(ErroFbx::LimiteExcedido {
+                limite: "o número de triângulos lidos",
+                valor: Some(self.triangulos as u64),
+                maximo: self.max_triangulos as u64,
+            });
+        }
+        self.lista.push(malha);
+        Ok(self.lista.len() - 1)
+    }
+
+    /// A malha de um nó que usa a malha `malha` com os materiais `materiais_do_no`: a
+    /// canônica quando os materiais são os da malha (ou o nó não tem materiais próprios),
+    /// senão uma cópia com os materiais do nó (criada uma vez por combinação).
+    fn da_instancia(
+        &mut self,
+        malha: &ufbx::Mesh,
+        materiais_do_no: &[&ufbx::Material],
+    ) -> Result<usize, ErroFbx> {
+        let id = malha.element.element_id;
+        let canonica = self.canonicas.get(&id).copied();
+        let ids_do_no: Vec<u32> = materiais_do_no
+            .iter()
+            .map(|m| m.element.element_id)
+            .collect();
+        let ids_da_malha: Vec<u32> = malha
+            .materials
+            .iter()
+            .map(|m| m.element.element_id)
+            .collect();
+        if let Some(indice) = canonica {
+            if ids_do_no.is_empty() || ids_do_no == ids_da_malha {
+                return Ok(indice);
+            }
+        }
+        if let Some(indice) = self.copias.get(&(id, ids_do_no.clone())) {
+            return Ok(*indice);
+        }
+        // Os erros de triângulo e UV já foram contados na malha canônica: a cópia não
+        // conta de novo.
+        let mut ignorados = Contagens::default();
+        let copia = malha_de(malha, materiais_do_no, self.mapa_materiais, &mut ignorados);
+        let indice = self.adicionar(copia)?;
+        self.copias.insert((id, ids_do_no), indice);
+        Ok(indice)
+    }
+}
+
+/// Os nós em pré-ordem: cada nó do FBX vira um nó com a malha dele. Um modelo com mais de
+/// uma geometria (`all_attribs`) ganha um nó filho, com a matriz identidade, para cada
+/// geometria a mais; assim nenhuma malha fica sem nó.
+fn nos_da_cena(cena: &ufbx::Scene, malhas: &mut Malhas, max_nos: usize) -> Result<Nos, ErroFbx> {
     let mut nos: Vec<NoBruto> = Vec::new();
     let mut raizes: Vec<usize> = Vec::new();
     let raiz: &ufbx::Node = &cena.root_node;
@@ -179,20 +277,53 @@ fn nos_da_cena(
                 maximo: max_nos as u64,
             });
         }
+        let nome = (!no.element.name.is_empty()).then(|| no.element.name.to_string());
+        // Malhas do nó: a geometria principal (com os materiais do nó), depois as outras.
+        let materiais_do_no: Vec<&ufbx::Material> = no.materials.iter().map(|m| &**m).collect();
+        let mut indices_de_malhas: Vec<usize> = Vec::new();
+        let principal = no.mesh.as_ref().map(|m| m.element.element_id);
+        if let Some(m) = no.mesh.as_ref() {
+            let m: &ufbx::Mesh = m;
+            indices_de_malhas.push(malhas.da_instancia(m, &materiais_do_no)?);
+        }
+        for attrib in &no.all_attribs {
+            let id = attrib.element_id;
+            if Some(id) == principal {
+                continue;
+            }
+            if let Some(indice) = malhas.canonicas.get(&id) {
+                indices_de_malhas.push(*indice);
+            }
+        }
         let indice = nos.len();
         nos.push(NoBruto {
-            nome: (!no.element.name.is_empty()).then(|| no.element.name.to_string()),
+            nome: nome.clone(),
             filhos: Vec::new(),
             matriz_local: matriz_de(&no.node_to_parent),
-            malha: no
-                .mesh
-                .as_ref()
-                .and_then(|m| mapa_malhas.get(&m.element.element_id).copied()),
+            malha: indices_de_malhas.first().copied(),
             extras: None,
         });
         match pai {
             Some(p) => nos[p].filhos.push(indice),
             None => raizes.push(indice),
+        }
+        for (k, malha) in indices_de_malhas.iter().enumerate().skip(1) {
+            if nos.len() >= max_nos {
+                return Err(ErroFbx::LimiteExcedido {
+                    limite: "o número de nós",
+                    valor: None,
+                    maximo: max_nos as u64,
+                });
+            }
+            let filho = nos.len();
+            nos.push(NoBruto {
+                nome: nome.as_ref().map(|n| format!("{n} (geometria {})", k + 1)),
+                filhos: Vec::new(),
+                matriz_local: IDENTIDADE,
+                malha: Some(*malha),
+                extras: None,
+            });
+            nos[indice].filhos.push(filho);
         }
         pilha.extend(no.children.iter().rev().map(|f| (&**f, Some(indice))));
     }
@@ -209,18 +340,16 @@ fn matriz_de(m: &ufbx::Matrix) -> [f64; 16] {
     ]
 }
 
+/// A malha de triângulos do ufbx como [`Malha`]. `materiais` são os materiais locais da
+/// malha (os da malha, ou os do nó quando a instância tem materiais próprios): o índice
+/// de material de cada face aponta para eles.
 fn malha_de(
     malha: &ufbx::Mesh,
+    materiais: &[&ufbx::Material],
     mapa_materiais: &HashMap<u32, usize>,
     contagens: &mut Contagens,
 ) -> Malha {
     let nome = (!malha.element.name.is_empty()).then(|| malha.element.name.to_string());
-    if malha.skin_deformers.count > 0 {
-        contagens.malhas_com_esqueleto += 1;
-    }
-    if malha.blend_deformers.count > 0 {
-        contagens.malhas_com_morph += 1;
-    }
     let vazia = Malha {
         nome: nome.clone(),
         triangulos: Vec::new(),
@@ -231,8 +360,7 @@ fn malha_de(
     }
 
     // Por material local da malha: o índice global e o fluxo de UV que o material usa.
-    let locais: Vec<(Option<usize>, Option<&ufbx::VertexVec2>)> = malha
-        .materials
+    let locais: Vec<(Option<usize>, Option<&ufbx::VertexVec2>)> = materiais
         .iter()
         .map(|m| {
             let m: &ufbx::Material = m;

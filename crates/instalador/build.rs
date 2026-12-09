@@ -12,6 +12,9 @@ const ZIP_VAZIO: [u8; 22] = [
 ];
 
 fn main() {
+    // A janela do instalador (`ui/instalador.slint`); gera `JanelaInstalador` no `include_modules!`.
+    slint_build::compile("ui/instalador.slint").expect("falha ao compilar a interface Slint do instalador");
+
     println!("cargo:rerun-if-env-changed=AXARQ_PACOTE_INSTALADOR");
     let saida = PathBuf::from(std::env::var_os("OUT_DIR").expect("OUT_DIR definido pelo cargo"))
         .join("pacote.zip");

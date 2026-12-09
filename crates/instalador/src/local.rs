@@ -192,6 +192,38 @@ pub fn validar_pasta(pasta: &Path, ambiente: &Ambiente) -> Resultado<()> {
     Ok(())
 }
 
+/// `true` se a pasta fica estritamente dentro de `%ProgramFiles%` (a própria pasta não conta).
+/// Sem a variável, `false`. Não diferencia maiúsculas nem barras, como o resto deste módulo.
+pub fn dentro_de_arquivos_de_programas(pasta: &Path, ambiente: &Ambiente) -> bool {
+    let (Some(base), Some(atual)) = (ambiente.valor("ProgramFiles"), pasta.to_str()) else {
+        return false;
+    };
+    let limite = format!("{}\\", chave(base));
+    let atual = chave(atual);
+    atual.starts_with(&limite)
+        && atual.len() > limite.len()
+        && !atual.split('\\').any(|segmento| segmento == "..")
+}
+
+/// Recusa a pasta que o escopo não aceita. Para "Todos os usuários" ela tem de ficar dentro de
+/// `%ProgramFiles%`: a ACL padrão dali impede que um usuário comum plante um diário numa pasta que
+/// um administrador depois recupera. Para "Só para mim" não há ganho de privilégio, então nada a
+/// conferir. Ver também `diario::conferir_diario`.
+pub fn conferir_pasta_do_escopo(
+    pasta: &Path,
+    escopo: Escopo,
+    ambiente: &Ambiente,
+) -> Resultado<()> {
+    if escopo == Escopo::SoParaMim || dentro_de_arquivos_de_programas(pasta, ambiente) {
+        return Ok(());
+    }
+    Err(Erro::new(
+        Codigo::PastaNaoPermitida,
+        "Para todos os usuários, a pasta precisa estar dentro de Arquivos de Programas (por exemplo C:\\Program Files\\Axiordos\\Arq). Escolha outra pasta ou instale só para mim.",
+    )
+    .em(pasta))
+}
+
 /// Os atalhos: o do Menu Iniciar (sempre) e o da área de trabalho (opcional).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Atalhos {
@@ -352,6 +384,52 @@ mod testes {
             .join("Programs")
             .join(NOME_ATALHO);
         assert_eq!(publico.menu, Some(menu_publico));
+    }
+
+    #[test]
+    fn todos_usuarios_so_dentro_de_arquivos_de_programas() {
+        for p in [
+            "C:\\Program Files\\Axiordos\\Arq",
+            "c:\\PROGRAM FILES\\Axiordos\\Arq",
+            "C:/Program Files/Axiordos/Arq",
+        ] {
+            assert!(
+                conferir_pasta_do_escopo(Path::new(p), Escopo::TodosUsuarios, &amb()).is_ok(),
+                "{p}"
+            );
+        }
+        for p in [
+            "D:\\Marcenaria\\Programa",
+            "C:\\Program Files",
+            "C:\\Program Files Extra\\Arq",
+            "C:\\Users\\ana\\AppData\\Local\\Programs\\Axiordos\\Arq",
+            "C:\\Program Files\\..\\Users\\ana",
+        ] {
+            let erro = conferir_pasta_do_escopo(Path::new(p), Escopo::TodosUsuarios, &amb())
+                .expect_err(p);
+            assert_eq!(erro.codigo, Codigo::PastaNaoPermitida, "{p}");
+        }
+    }
+
+    #[test]
+    fn so_para_mim_nao_tem_a_regra_de_arquivos_de_programas() {
+        assert!(
+            conferir_pasta_do_escopo(Path::new("D:\\Marcenaria"), Escopo::SoParaMim, &amb())
+                .is_ok()
+        );
+    }
+
+    #[test]
+    fn sem_arquivos_de_programas_no_ambiente_todos_usuarios_recusa() {
+        let sem = Ambiente::de(&[]);
+        assert!(
+            conferir_pasta_do_escopo(
+                Path::new("C:\\Program Files\\Axiordos\\Arq"),
+                Escopo::TodosUsuarios,
+                &sem
+            )
+            .is_err()
+        );
     }
 
     #[test]

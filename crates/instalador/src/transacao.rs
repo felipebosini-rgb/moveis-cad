@@ -1098,6 +1098,8 @@ pub fn instalar(
 ) -> Resultado<Relatorio> {
     let pasta = absoluta(&pedido.pasta)?;
     let ambiente = ctx.ambiente;
+    // Antes de criar qualquer pasta: "Todos os usuários" só dentro de Arquivos de Programas.
+    local::conferir_pasta_do_escopo(&pasta, pedido.escopo, ambiente)?;
     executar(ctx, &pasta, "instalar", |m| {
         m.etapa("Conferindo o computador", 0.0);
         let sistema = m.ctx.sistema;

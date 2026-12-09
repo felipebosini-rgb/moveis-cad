@@ -1,0 +1,2168 @@
+//! Máquina de estados das telas do instalador. É pura: não usa Slint nem Windows, e roda nos
+//! testes do Linux.
+//!
+//! A tela desenha o que [`Fluxo`] devolve (títulos, rodapés, botões, painel, etapas, dicas) e
+//! encaminha cada clique com [`Fluxo::acionar`]. Quando o clique pede uma operação, `acionar`
+//! devolve um [`Comando`] que o `main` executa (na thread de operação, com `transacao`, e
+//! com elevação pelo `processo` quando for preciso). O andamento, a conclusão e a falha voltam
+//! com [`Fluxo::evento`].
+//!
+//! Os textos, as etapas por operação, as dicas e os créditos são os do desenho
+//! (`Main.dc.html`, script no fim). As etapas "agora" e "feita" saem da fração do andamento
+//! (0 a 1), não do texto da etapa que o motor informa.
+
+use std::path::{Path, PathBuf};
+
+use crate::erro::{Codigo, Erro};
+use crate::local::{Escopo, MARGEM_DE_ESPACO};
+use crate::pacote::COMPONENTE_OBRIGATORIO;
+use crate::transacao::{
+    Andamento, PedidoAtualizar, PedidoDesinstalar, PedidoInstalar, PedidoReparar, Relatorio,
+};
+
+/// Id do componente opcional do motor de render final no pacote.
+const ID_CYCLES: &str = "cycles";
+
+/// Textos fixos da tela (os do desenho que não dependem de estado).
+pub const TEXTO_ALTERAR_PASTA: &str = "Alterar…";
+pub const NOTA_TODOS_USUARIOS: &str = "Pede permissão de administrador";
+pub const NOTA_SO_PARA_MIM: &str = "Não pede administrador";
+pub const NOTA_CYCLES_INDISPONIVEL: &str = "não incluído nesta versão";
+pub const TEXTO_ABRIR_AGORA: &str = "Abrir o Axiordos Arq agora";
+pub const TEXTO_LEMBRETE_MOUSE: &str = "Na primeira abertura, você escolhe como o mouse funciona: do jeito do SketchUp, do Promob ou do AutoCAD. Dá para trocar depois em Configurações.";
+pub const TEXTO_APAGAR_CONFIG: &str = "Apagar também minhas configurações";
+pub const NOTA_APAGAR_CONFIG: &str = "Esquema de mouse, penas da empresa, perfis de fornecedor e catálogo. Deixe desmarcado se vai reinstalar.";
+pub const TEXTO_RODAPE_BOASVINDAS: &str = "Windows 10 ou 11, 64 bits";
+pub const TEXTO_RODAPE_CREDITOS: &str =
+    "Lista completa com o texto de cada licença em Ajuda › Sobre";
+pub const TEXTO_RODAPE_ANDAMENTO: &str = "Pode continuar usando o computador.";
+pub const TITULO_ERRO: &str = "A instalação não terminou";
+pub const TITULO_MANUTENCAO: &str = "O que você quer fazer?";
+
+/// As dicas do andamento, na ordem do desenho: (título, texto).
+pub const DICAS: [(&str, &str); 4] = [
+    (
+        "DO SKETCHUP PARA CÁ",
+        "Importe modelos em glTF, OBJ, Collada e 3DS e transforme as peças em chapas.",
+    ),
+    (
+        "DA TELA PARA A FÁBRICA",
+        "Lista de corte, etiquetas, plano de corte e um DXF por peça com a furação em camadas.",
+    ),
+    (
+        "UM MODELO SÓ",
+        "Planta, elevação, corte e 3D saem do mesmo desenho. Mudou um, mudam todos.",
+    ),
+    (
+        "CANTOS PRONTOS",
+        "Armários em L e U com canto cego, aberto ou a 45°, já com as ferragens de canto.",
+    ),
+];
+
+/// Um crédito da lista da aba Créditos.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Credito {
+    pub nome: &'static str,
+    pub uso: &'static str,
+    pub licenca: &'static str,
+}
+
+/// Os créditos, na ordem do desenho.
+pub const CREDITOS: [Credito; 6] = [
+    Credito {
+        nome: "Slint",
+        uso: "Telas e janelas",
+        licenca: "Royalty-free 2.0",
+    },
+    Credito {
+        nome: "wgpu",
+        uso: "Vista 3D e render",
+        licenca: "MIT ou Apache-2.0",
+    },
+    Credito {
+        nome: "acadrust",
+        uso: "Leitura de DWG",
+        licenca: "MPL-2.0",
+    },
+    Credito {
+        nome: "Cycles",
+        uso: "Render final (opcional)",
+        licenca: "Apache-2.0",
+    },
+    Credito {
+        nome: "Open Image Denoise",
+        uso: "Limpeza de ruído",
+        licenca: "Apache-2.0",
+    },
+    Credito {
+        nome: "serde_json",
+        uso: "Arquivos .axarq",
+        licenca: "MIT ou Apache-2.0",
+    },
+];
+
+/// Os dados do computador, lidos pelo `main` (no Windows) antes de abrir a tela.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Computador {
+    /// Texto da versão do Windows, como deve aparecer (ex.: "Windows 11 (25H2)").
+    pub versao_windows: String,
+    pub windows_64: bool,
+    /// Nome da placa de vídeo; `None` quando não achou nenhuma (aparece "não encontrada").
+    pub placa: Option<String>,
+    /// A placa tem DirectX 12 (nível 11_0) ou Vulkan.
+    pub placa_atende: bool,
+    /// Espaço livre no disco da pasta sugerida, em bytes.
+    pub espaco_livre: u64,
+}
+
+/// Um componente do pacote embutido, com o tamanho em bytes (o `programa` é o obrigatório).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ComponentePacote {
+    pub id: String,
+    pub tamanho: u64,
+}
+
+/// O que o pacote embutido informa: a versão e os componentes com tamanho.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PacoteInfo {
+    pub versao: String,
+    pub componentes: Vec<ComponentePacote>,
+}
+
+/// Uma instalação achada pelo `main` (registro do Windows ou `instalacao.json` na pasta).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InstalacaoAtual {
+    pub versao: String,
+    pub pasta: PathBuf,
+    pub escopo: Escopo,
+}
+
+/// Tudo o que o fluxo precisa para começar.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Entrada {
+    pub computador: Computador,
+    pub pacote: PacoteInfo,
+    /// `Some` abre o modo de manutenção; `None` abre a instalação.
+    pub instalacao: Option<InstalacaoAtual>,
+    /// Pasta sugerida para "Todos os usuários" (`local::pasta_padrao`).
+    pub pasta_todos: PathBuf,
+    /// Pasta sugerida para "Só para mim" (`local::pasta_padrao`).
+    pub pasta_so_mim: PathBuf,
+}
+
+/// Modo da janela: instalar (5 passos) ou manutenção de uma instalação achada (4 passos).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Modo {
+    Instalar,
+    Manutencao,
+}
+
+/// As telas do desenho.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Tela {
+    Boasvindas,
+    Licenca,
+    Local,
+    Andamento,
+    Fim,
+    Erro,
+    Manutencao,
+    Confirmar,
+}
+
+/// As abas da tela de licença.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Aba {
+    Contrato,
+    Creditos,
+}
+
+/// As operações. `Instalar` só aparece em `Comando`; na manutenção a escolha é entre as outras.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Operacao {
+    Instalar,
+    Atualizar,
+    Reparar,
+    Desinstalar,
+}
+
+/// As opções da tela Local.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Opcao {
+    Atalho,
+    AbrirAxarq,
+    Cycles,
+}
+
+/// Situação de um passo do painel ou de uma etapa da operação.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Situacao {
+    Feita,
+    Agora,
+    Depois,
+}
+
+/// Estilo visual de um botão.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Estilo {
+    Secundario,
+    Primario,
+    Perigo,
+}
+
+/// Cada clique ou escolha que a tela pode mandar. O sentido depende da tela atual (por
+/// exemplo, `Cancelar` fecha na boas-vindas e cancela a operação no andamento).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Gesto {
+    Comecar,
+    Avancar,
+    Voltar,
+    Cancelar,
+    Instalar,
+    Concluir,
+    Continuar,
+    Confirmar,
+    Fechar,
+    CopiarDetalhes,
+    OutraPasta,
+    TentarDeNovo,
+    AlterarPasta,
+    MostrarContrato,
+    MostrarCreditos,
+    AlternarAceite,
+    EscolherEscopo(Escopo),
+    AlternarOpcao(Opcao),
+    AlternarApagarConfig,
+    AlternarAbrirPrograma,
+    EscolherAcao(Operacao),
+}
+
+/// O que o `main` deve fazer. Devolvido por [`Fluxo::acionar`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Comando {
+    Instalar(PedidoInstalar),
+    Atualizar(PedidoAtualizar),
+    Reparar(PedidoReparar),
+    Desinstalar(PedidoDesinstalar),
+    /// Liga a flag de cancelamento do `Contexto`. A operação termina com `Falhou(Cancelado)`.
+    CancelarOperacao,
+    /// Abre o diálogo de pasta; a escolha volta por [`Fluxo::definir_pasta`].
+    EscolherPasta,
+    /// Copia os detalhes do erro para a área de transferência.
+    CopiarDetalhes(String),
+    /// Fecha o instalador. Com `Some(pasta)`, o processo normal (não elevado) abre o programa
+    /// instalado nessa pasta, sem esperar.
+    Fechar {
+        abrir_programa: Option<PathBuf>,
+    },
+}
+
+impl Comando {
+    /// A operação que este comando executa, se for uma delas.
+    pub fn operacao(&self) -> Option<Operacao> {
+        match self {
+            Comando::Instalar(_) => Some(Operacao::Instalar),
+            Comando::Atualizar(_) => Some(Operacao::Atualizar),
+            Comando::Reparar(_) => Some(Operacao::Reparar),
+            Comando::Desinstalar(_) => Some(Operacao::Desinstalar),
+            _ => None,
+        }
+    }
+
+    /// A pasta da instalação, se o comando trabalha numa.
+    pub fn pasta(&self) -> Option<&Path> {
+        match self {
+            Comando::Instalar(p) => Some(&p.pasta),
+            Comando::Atualizar(p) => Some(&p.pasta),
+            Comando::Reparar(p) => Some(&p.pasta),
+            Comando::Desinstalar(p) => Some(&p.pasta),
+            _ => None,
+        }
+    }
+}
+
+/// O que o `main` informa ao fluxo: andamento, conclusão ou falha da operação em curso.
+#[derive(Clone, Debug)]
+pub enum Evento {
+    Andamento(Andamento),
+    Concluido(Relatorio),
+    Falhou(Erro),
+}
+
+/// Um botão da barra de baixo, com o rótulo e o estado.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BotaoVista {
+    pub gesto: Gesto,
+    pub rotulo: &'static str,
+    pub habilitado: bool,
+    pub estilo: Estilo,
+}
+
+/// Um passo do painel lateral.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PassoPainel {
+    /// "01", "02"...
+    pub numero: String,
+    pub nome: &'static str,
+    pub situacao: Situacao,
+}
+
+/// Uma linha da lista "ESTE COMPUTADOR" (boas-vindas).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Requisito {
+    pub nome: &'static str,
+    pub valor: String,
+    /// Atende ao requisito. Quando não atende, a tela mostra o ⚠ âmbar.
+    pub atende: bool,
+    /// Os críticos (64 bits e espaço) bloqueiam o botão Começar.
+    pub critico: bool,
+}
+
+/// Uma opção da tela Local.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OpcaoVista {
+    pub opcao: Opcao,
+    pub nome: &'static str,
+    /// Nota embaixo do nome: "OPCIONAL · 400 MB", "não incluído nesta versão" ou vazia.
+    pub nota: String,
+    pub ligado: bool,
+    /// Falso quando o pacote não tem o componente (a opção fica desabilitada).
+    pub disponivel: bool,
+}
+
+/// Uma ação da tela Escolher (manutenção).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AcaoVista {
+    pub operacao: Operacao,
+    pub nome: &'static str,
+    pub texto: &'static str,
+    /// "NOVA x.y.z", só em Atualizar.
+    pub selo: Option<String>,
+    pub escolhida: bool,
+}
+
+/// A opção "Apagar também minhas configurações" da confirmação de desinstalação.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ApagarConfig {
+    pub marcado: bool,
+    pub texto: &'static str,
+    pub nota: &'static str,
+}
+
+/// A tela de confirmação da ação escolhida.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Confirmacao {
+    pub titulo: &'static str,
+    pub texto: &'static str,
+    pub aviso: &'static str,
+    /// Desinstalar usa o aviso verde ("seus projetos não são apagados").
+    pub aviso_verde: bool,
+    pub rotulo_botao: &'static str,
+    pub estilo: Estilo,
+    /// Só na desinstalação.
+    pub apagar: Option<ApagarConfig>,
+}
+
+/// Uma etapa da operação em curso, com a situação pela fração do andamento.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EtapaVista {
+    pub nome: &'static str,
+    pub situacao: Situacao,
+}
+
+/// A tela de andamento.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AndamentoVista {
+    /// INSTALANDO, ATUALIZANDO, REPARANDO ou DESINSTALANDO.
+    pub rotulo: &'static str,
+    /// 0 a 100, arredondado para baixo.
+    pub percentual: u8,
+    pub etapas: Vec<EtapaVista>,
+    /// "Conferindo os arquivos…", ou "Finalizando…" com 100%.
+    pub etapa_atual: String,
+    /// Dicas só na instalação e na atualização.
+    pub dica: Option<(&'static str, &'static str)>,
+    /// Cancelamento pedido; a operação ainda não terminou de desfazer.
+    pub cancelando: bool,
+}
+
+/// A tela de conclusão ("Pronto").
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Fim {
+    pub titulo: &'static str,
+    pub texto: &'static str,
+    /// Lembrete do mouse, só na instalação.
+    pub lembrete_mouse: Option<&'static str>,
+    /// Mostra a caixa "Abrir o Axiordos Arq agora" (instalação e atualização).
+    pub pode_abrir: bool,
+    pub abrir_marcado: bool,
+}
+
+/// Os dados fixos de cada ação de manutenção: (nome, texto).
+const ACOES_MANUTENCAO: [(Operacao, &str, &str); 3] = [
+    (
+        Operacao::Atualizar,
+        "Atualizar",
+        "Instala a versão nova. Projetos e configurações ficam como estão.",
+    ),
+    (
+        Operacao::Reparar,
+        "Reparar",
+        "Repõe arquivos do programa que faltam ou foram alterados.",
+    ),
+    (
+        Operacao::Desinstalar,
+        "Desinstalar",
+        "Remove o programa. Seus projetos .axarq não são apagados.",
+    ),
+];
+
+/// Uma etapa da lista de uma operação (o `etapasDe` do script).
+fn etapas_de(comando: &Comando) -> Vec<&'static str> {
+    match comando {
+        Comando::Atualizar(_) => vec![
+            "Guardando a versão atual (para voltar, se der erro)",
+            "Copiando a versão nova",
+            "Conferindo os arquivos",
+            "Atualizando atalhos",
+        ],
+        Comando::Reparar(_) => vec![
+            "Conferindo os arquivos instalados",
+            "Repondo arquivos faltando ou alterados",
+            "Refazendo atalhos e a associação .axarq",
+        ],
+        Comando::Desinstalar(p) => {
+            let mut etapas = vec![
+                "Fechando o Axiordos Arq",
+                "Removendo o programa",
+                "Removendo atalhos e a associação .axarq",
+            ];
+            if p.apagar_config {
+                etapas.push("Apagando suas configurações");
+            }
+            etapas
+        }
+        Comando::Instalar(p) => {
+            let mut etapas = vec!["Conferindo o computador", "Copiando o programa"];
+            if p.todos_componentes {
+                etapas.push("Instalando o motor de render final");
+            }
+            if p.associar {
+                etapas.push("Associando arquivos .axarq");
+            }
+            etapas.push("Criando atalhos");
+            etapas
+        }
+        _ => Vec::new(),
+    }
+}
+
+/// Rótulo em maiúsculas da operação, para o andamento.
+fn rotulo(operacao: Operacao) -> &'static str {
+    match operacao {
+        Operacao::Instalar => "INSTALANDO",
+        Operacao::Atualizar => "ATUALIZANDO",
+        Operacao::Reparar => "REPARANDO",
+        Operacao::Desinstalar => "DESINSTALANDO",
+    }
+}
+
+/// Textos de título e de fim de cada operação (o `FIM` do script).
+fn texto_fim(operacao: Operacao) -> (&'static str, &'static str) {
+    match operacao {
+        Operacao::Instalar => (
+            "Tudo pronto",
+            "O Axiordos Arq está instalado. Ele fica no menu Iniciar e na área de trabalho.",
+        ),
+        Operacao::Atualizar => (
+            "Atualizado",
+            "O Axiordos Arq está na versão nova. Seus projetos abrem como antes.",
+        ),
+        Operacao::Reparar => (
+            "Instalação reparada",
+            "Os arquivos do programa foram conferidos e repostos.",
+        ),
+        Operacao::Desinstalar => (
+            "Desinstalado",
+            "O Axiordos Arq foi removido deste computador. Seus projetos .axarq continuam onde estavam.",
+        ),
+    }
+}
+
+/// Título, texto, aviso e rótulo do botão de cada confirmação (o `CONF` do script).
+fn textos_confirmacao(
+    operacao: Operacao,
+) -> (&'static str, &'static str, &'static str, &'static str) {
+    match operacao {
+        Operacao::Atualizar => (
+            "Atualizar o Axiordos Arq",
+            "O programa será fechado durante a atualização. Salve o que estiver aberto antes de continuar.",
+            "Se algo der errado, o instalador volta sozinho para a versão atual.",
+            "Atualizar agora",
+        ),
+        Operacao::Reparar => (
+            "Reparar a instalação",
+            "O instalador confere cada arquivo do programa e repõe o que estiver faltando ou alterado.",
+            "Seus projetos e configurações não são alterados.",
+            "Reparar agora",
+        ),
+        Operacao::Desinstalar => (
+            "Desinstalar o Axiordos Arq",
+            "O programa, os atalhos e a associação de arquivos .axarq serão removidos deste computador.",
+            "Seus projetos .axarq não são apagados: ficam nas pastas onde você salvou.",
+            "Desinstalar",
+        ),
+        Operacao::Instalar => ("Instalar o Axiordos Arq", "", "", "Instalar"),
+    }
+}
+
+/// `true` quando `nova` é mais nova que `atual` (números separados por ponto, comparados um a
+/// um; partes faltando valem zero). Versão que não é só números não conta como mais nova.
+fn versao_mais_nova(nova: &str, atual: &str) -> bool {
+    fn partes(versao: &str) -> Option<Vec<u64>> {
+        versao.split('.').map(|p| p.parse::<u64>().ok()).collect()
+    }
+    let (Some(n), Some(a)) = (partes(nova), partes(atual)) else {
+        return false;
+    };
+    for i in 0..n.len().max(a.len()) {
+        let x = n.get(i).copied().unwrap_or(0);
+        let y = a.get(i).copied().unwrap_or(0);
+        if x != y {
+            return x > y;
+        }
+    }
+    false
+}
+
+/// Um tamanho para a tela: "164 MB" até 1 GB; depois "1,5 GB" (vírgula, como no português).
+pub fn formatar_tamanho(bytes: u64) -> String {
+    const MB: u64 = 1 << 20;
+    const GB: u64 = 1 << 30;
+    if bytes < GB {
+        format!("{} MB", bytes.div_ceil(MB))
+    } else {
+        let decimos = (u128::from(bytes) * 10 + u128::from(GB) / 2) / u128::from(GB);
+        format!("{},{} GB", decimos / 10, decimos % 10)
+    }
+}
+
+/// As opções marcadas na tela Local (a instalação parte delas).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Opcoes {
+    atalho: bool,
+    abrir_axarq: bool,
+    cycles: bool,
+}
+
+/// A operação em curso: o que a tela de andamento mostra.
+#[derive(Clone, Debug)]
+struct Execucao {
+    operacao: Operacao,
+    etapas: Vec<&'static str>,
+    fracao: f32,
+    cancelando: bool,
+}
+
+/// A máquina de estados. Crie com [`Fluxo::novo`] e alimente com [`Fluxo::acionar`] e
+/// [`Fluxo::evento`].
+#[derive(Clone, Debug)]
+pub struct Fluxo {
+    dados: Entrada,
+    modo: Modo,
+    tela: Tela,
+    aba: Aba,
+    aceite: bool,
+    escopo: Escopo,
+    pasta_escolhida: Option<PathBuf>,
+    opcoes: Opcoes,
+    acao: Operacao,
+    apagar_config: bool,
+    abrir_programa: bool,
+    execucao: Option<Execucao>,
+    ultimo_pedido: Option<Comando>,
+    ultima_operacao: Option<Operacao>,
+    relatorio: Option<Relatorio>,
+    erro: Option<Erro>,
+    dica: usize,
+}
+
+impl Fluxo {
+    /// Começa o fluxo. Com instalação achada, abre a manutenção; senão, as boas-vindas.
+    pub fn novo(dados: Entrada) -> Fluxo {
+        let escopo = dados
+            .instalacao
+            .as_ref()
+            .map_or(Escopo::TodosUsuarios, |i| i.escopo);
+        let instalado = dados.instalacao.is_some();
+        let mut fluxo = Fluxo {
+            dados,
+            modo: if instalado {
+                Modo::Manutencao
+            } else {
+                Modo::Instalar
+            },
+            tela: if instalado {
+                Tela::Manutencao
+            } else {
+                Tela::Boasvindas
+            },
+            aba: Aba::Contrato,
+            aceite: false,
+            escopo,
+            pasta_escolhida: None,
+            opcoes: Opcoes {
+                atalho: true,
+                abrir_axarq: true,
+                cycles: false,
+            },
+            acao: Operacao::Reparar,
+            apagar_config: false,
+            abrir_programa: true,
+            execucao: None,
+            ultimo_pedido: None,
+            ultima_operacao: None,
+            relatorio: None,
+            erro: None,
+            dica: 0,
+        };
+        // Atualizar é a ação sugerida quando há versão nova; senão, reparar.
+        if fluxo.atualizacao_disponivel() {
+            fluxo.acao = Operacao::Atualizar;
+        }
+        fluxo
+    }
+
+    /// Abre a tela de erro sem operação em curso (por exemplo, quando a recuperação da pasta
+    /// falha ao abrir). "Tentar de novo" fica desabilitado.
+    pub fn falha_ao_abrir(&mut self, erro: Erro) {
+        self.execucao = None;
+        self.ultimo_pedido = None;
+        self.ultima_operacao = None;
+        self.erro = Some(erro);
+        self.tela = Tela::Erro;
+    }
+
+    /// Recebe a escolha de pasta feita no diálogo. Pasta vazia é ignorada.
+    pub fn definir_pasta(&mut self, pasta: PathBuf) {
+        if self.modo == Modo::Instalar && !pasta.as_os_str().is_empty() {
+            self.pasta_escolhida = Some(pasta);
+        }
+    }
+
+    /// Aplica um clique. Devolve o comando que o `main` deve executar, se houver. Um gesto que
+    /// não cabe na tela atual não faz nada e devolve `None`.
+    pub fn acionar(&mut self, gesto: Gesto) -> Option<Comando> {
+        match (self.tela, gesto) {
+            (Tela::Boasvindas, Gesto::Comecar) => {
+                if self.comecar_habilitado() {
+                    self.tela = Tela::Licenca;
+                }
+                None
+            }
+            (Tela::Boasvindas, Gesto::Cancelar) => Some(Comando::Fechar {
+                abrir_programa: None,
+            }),
+            (Tela::Licenca, Gesto::Voltar) => {
+                self.tela = Tela::Boasvindas;
+                None
+            }
+            (Tela::Licenca, Gesto::Avancar) => {
+                if self.aceite {
+                    self.tela = Tela::Local;
+                }
+                None
+            }
+            (Tela::Licenca, Gesto::AlternarAceite) => {
+                self.aceite = !self.aceite;
+                None
+            }
+            (Tela::Licenca, Gesto::MostrarContrato) => {
+                self.aba = Aba::Contrato;
+                None
+            }
+            (Tela::Licenca, Gesto::MostrarCreditos) => {
+                self.aba = Aba::Creditos;
+                None
+            }
+            (Tela::Local, Gesto::Voltar) => {
+                self.tela = Tela::Licenca;
+                None
+            }
+            (Tela::Local, Gesto::EscolherEscopo(escopo)) => {
+                self.trocar_escopo_se_preciso(escopo);
+                None
+            }
+            (Tela::Local, Gesto::AlternarOpcao(opcao)) => {
+                self.alternar_opcao(opcao);
+                None
+            }
+            (Tela::Local, Gesto::AlterarPasta) => Some(Comando::EscolherPasta),
+            (Tela::Local, Gesto::Instalar) => {
+                if self.instalar_habilitado() {
+                    let pedido = Comando::Instalar(self.pedido_instalar());
+                    self.iniciar(pedido)
+                } else {
+                    None
+                }
+            }
+            (Tela::Andamento, Gesto::Cancelar) => self.cancelar(),
+            (Tela::Fim, Gesto::Concluir) => Some(Comando::Fechar {
+                abrir_programa: self.destino_abrir(),
+            }),
+            (Tela::Fim, Gesto::AlternarAbrirPrograma) => {
+                if self.pode_abrir_programa() {
+                    self.abrir_programa = !self.abrir_programa;
+                }
+                None
+            }
+            (Tela::Erro, Gesto::CopiarDetalhes) => self
+                .erro
+                .as_ref()
+                .map(|e| Comando::CopiarDetalhes(e.detalhes())),
+            (Tela::Erro, Gesto::OutraPasta) => {
+                if self.modo == Modo::Instalar {
+                    self.tela = Tela::Local;
+                    Some(Comando::EscolherPasta)
+                } else {
+                    None
+                }
+            }
+            (Tela::Erro, Gesto::TentarDeNovo) => {
+                if self.pode_tentar_de_novo() {
+                    let pedido = self.ultimo_pedido.clone()?;
+                    self.iniciar(pedido)
+                } else {
+                    None
+                }
+            }
+            (Tela::Manutencao, Gesto::Fechar) => Some(Comando::Fechar {
+                abrir_programa: None,
+            }),
+            (Tela::Manutencao, Gesto::EscolherAcao(operacao)) => {
+                if self.acoes_disponiveis().contains(&operacao) {
+                    self.acao = operacao;
+                }
+                None
+            }
+            (Tela::Manutencao, Gesto::Continuar) => {
+                self.tela = Tela::Confirmar;
+                None
+            }
+            (Tela::Confirmar, Gesto::Voltar) => {
+                self.tela = Tela::Manutencao;
+                None
+            }
+            (Tela::Confirmar, Gesto::AlternarApagarConfig) => {
+                if self.acao == Operacao::Desinstalar {
+                    self.apagar_config = !self.apagar_config;
+                }
+                None
+            }
+            (Tela::Confirmar, Gesto::Confirmar) => {
+                let pedido = self.comando_de_manutencao()?;
+                self.iniciar(pedido)
+            }
+            _ => None,
+        }
+    }
+
+    /// Aplica o andamento, a conclusão ou a falha da operação em curso.
+    ///
+    /// Depois de "Cancelar", a tela já voltou para Local ou Manutenção; quando o motor termina
+    /// de desfazer, o `Falhou(Cancelado)` só limpa a operação. Um `Concluido` que chega depois
+    /// do cancelamento leva ao fim, porque a instalação terminou de verdade.
+    pub fn evento(&mut self, evento: Evento) {
+        match evento {
+            Evento::Andamento(andamento) => {
+                if let Some(execucao) = self.execucao.as_mut() {
+                    let fracao = if andamento.fracao.is_nan() {
+                        0.0
+                    } else {
+                        andamento.fracao.clamp(0.0, 1.0)
+                    };
+                    // A barra não volta: o motor pode repetir o último passo ao desfazer.
+                    execucao.fracao = execucao.fracao.max(fracao);
+                }
+            }
+            Evento::Concluido(relatorio) => {
+                if self.execucao.take().is_some() {
+                    self.relatorio = Some(relatorio);
+                    self.tela = Tela::Fim;
+                }
+            }
+            Evento::Falhou(erro) => {
+                if self.execucao.take().is_none() {
+                    return;
+                }
+                if erro.codigo != Codigo::Cancelado {
+                    self.erro = Some(erro);
+                    self.tela = Tela::Erro;
+                } else if self.tela == Tela::Andamento {
+                    self.tela = self.tela_de_volta();
+                }
+            }
+        }
+    }
+
+    /// Avança a dica do andamento (o `main` chama a cada 4,2 s).
+    pub fn proxima_dica(&mut self) {
+        self.dica = (self.dica + 1) % DICAS.len();
+    }
+
+    // ----- consultas para a tela -----
+
+    pub fn modo(&self) -> Modo {
+        self.modo
+    }
+
+    pub fn tela(&self) -> Tela {
+        self.tela
+    }
+
+    pub fn aba(&self) -> Aba {
+        self.aba
+    }
+
+    pub fn aceite(&self) -> bool {
+        self.aceite
+    }
+
+    pub fn escopo(&self) -> Escopo {
+        self.escopo
+    }
+
+    /// A pasta de instalação que vale agora: a escolhida, a sugerida pelo escopo, ou a da
+    /// instalação achada na manutenção.
+    pub fn pasta(&self) -> PathBuf {
+        if self.modo == Modo::Manutencao {
+            return self
+                .dados
+                .instalacao
+                .as_ref()
+                .map(|i| i.pasta.clone())
+                .unwrap_or_default();
+        }
+        self.pasta_escolhida
+            .clone()
+            .unwrap_or_else(|| match self.escopo {
+                Escopo::TodosUsuarios => self.dados.pasta_todos.clone(),
+                Escopo::SoParaMim => self.dados.pasta_so_mim.clone(),
+            })
+    }
+
+    pub fn acao(&self) -> Operacao {
+        self.acao
+    }
+
+    pub fn apagar_config(&self) -> bool {
+        self.apagar_config
+    }
+
+    pub fn abrir_programa(&self) -> bool {
+        self.abrir_programa
+    }
+
+    /// Há operação rodando (ou sendo desfeita depois de um cancelamento).
+    pub fn em_curso(&self) -> bool {
+        self.execucao.is_some()
+    }
+
+    pub fn cancelando(&self) -> bool {
+        self.execucao.as_ref().is_some_and(|e| e.cancelando)
+    }
+
+    /// O erro mostrado na tela de erro.
+    pub fn erro(&self) -> Option<&Erro> {
+        self.erro.as_ref()
+    }
+
+    /// O relatório da última operação concluída.
+    pub fn relatorio(&self) -> Option<&Relatorio> {
+        self.relatorio.as_ref()
+    }
+
+    /// Título da tela atual.
+    pub fn titulo(&self) -> &'static str {
+        match self.tela {
+            Tela::Boasvindas => "Bem-vindo ao Axiordos Arq",
+            Tela::Licenca => "Licença e créditos",
+            Tela::Local => "Local da instalação",
+            Tela::Andamento => self.execucao.as_ref().map_or("", |e| rotulo(e.operacao)),
+            Tela::Fim => self.fim().titulo,
+            Tela::Erro => TITULO_ERRO,
+            Tela::Manutencao => TITULO_MANUTENCAO,
+            Tela::Confirmar => self.confirmacao().titulo,
+        }
+    }
+
+    /// Rodapé da tela atual (vazio quando a tela não tem).
+    pub fn rodape(&self) -> String {
+        match self.tela {
+            Tela::Boasvindas => TEXTO_RODAPE_BOASVINDAS.to_string(),
+            Tela::Licenca if self.aba == Aba::Creditos => TEXTO_RODAPE_CREDITOS.to_string(),
+            Tela::Local => format!(
+                "Espaço necessário: {} · livre: {}",
+                formatar_tamanho(self.espaco_necessario()),
+                formatar_tamanho(self.dados.computador.espaco_livre)
+            ),
+            Tela::Andamento => TEXTO_RODAPE_ANDAMENTO.to_string(),
+            Tela::Manutencao => format!("Instalado em {}", self.pasta().display()),
+            _ => String::new(),
+        }
+    }
+
+    /// Os passos do painel lateral: 5 na instalação, 4 na manutenção.
+    pub fn passos(&self) -> Vec<PassoPainel> {
+        let nomes: &[&'static str] = match self.modo {
+            Modo::Instalar => &["Boas-vindas", "Licença", "Local", "Instalação", "Pronto"],
+            Modo::Manutencao => &["Escolher", "Confirmar", "Andamento", "Pronto"],
+        };
+        let atual = self.passo_atual();
+        nomes
+            .iter()
+            .enumerate()
+            .map(|(i, nome)| PassoPainel {
+                numero: format!("{:02}", i + 1),
+                nome,
+                situacao: match i.cmp(&atual) {
+                    std::cmp::Ordering::Less => Situacao::Feita,
+                    std::cmp::Ordering::Equal => Situacao::Agora,
+                    std::cmp::Ordering::Greater => Situacao::Depois,
+                },
+            })
+            .collect()
+    }
+
+    /// Índice do passo destacado no painel.
+    pub fn passo_atual(&self) -> usize {
+        match (self.modo, self.tela) {
+            (Modo::Instalar, Tela::Licenca) => 1,
+            (Modo::Instalar, Tela::Local) => 2,
+            (Modo::Instalar, Tela::Andamento | Tela::Erro) => 3,
+            (Modo::Instalar, Tela::Fim) => 4,
+            (Modo::Manutencao, Tela::Confirmar) => 1,
+            (Modo::Manutencao, Tela::Andamento | Tela::Erro) => 2,
+            (Modo::Manutencao, Tela::Fim) => 3,
+            _ => 0,
+        }
+    }
+
+    /// Os botões da barra de baixo da tela atual, na ordem do desenho.
+    pub fn botoes(&self) -> Vec<BotaoVista> {
+        match self.tela {
+            Tela::Boasvindas => vec![
+                botao(Gesto::Cancelar, "Cancelar", true, Estilo::Secundario),
+                botao(
+                    Gesto::Comecar,
+                    "Começar",
+                    self.comecar_habilitado(),
+                    Estilo::Primario,
+                ),
+            ],
+            Tela::Licenca => vec![
+                botao(Gesto::Voltar, "Voltar", true, Estilo::Secundario),
+                botao(Gesto::Avancar, "Avançar", self.aceite, Estilo::Primario),
+            ],
+            Tela::Local => vec![
+                botao(Gesto::Voltar, "Voltar", true, Estilo::Secundario),
+                botao(
+                    Gesto::Instalar,
+                    "Instalar",
+                    self.instalar_habilitado(),
+                    Estilo::Primario,
+                ),
+            ],
+            Tela::Andamento => vec![botao(
+                Gesto::Cancelar,
+                "Cancelar",
+                !self.cancelando(),
+                Estilo::Secundario,
+            )],
+            Tela::Fim => vec![botao(Gesto::Concluir, "Concluir", true, Estilo::Primario)],
+            Tela::Erro => {
+                let mut botoes = vec![botao(
+                    Gesto::CopiarDetalhes,
+                    "Copiar detalhes",
+                    self.erro.is_some(),
+                    Estilo::Secundario,
+                )];
+                if self.modo == Modo::Instalar {
+                    botoes.push(botao(
+                        Gesto::OutraPasta,
+                        "Outra pasta",
+                        true,
+                        Estilo::Secundario,
+                    ));
+                }
+                botoes.push(botao(
+                    Gesto::TentarDeNovo,
+                    "Tentar de novo",
+                    self.pode_tentar_de_novo(),
+                    Estilo::Primario,
+                ));
+                botoes
+            }
+            Tela::Manutencao => vec![
+                botao(Gesto::Fechar, "Fechar", true, Estilo::Secundario),
+                botao(Gesto::Continuar, "Continuar", true, Estilo::Primario),
+            ],
+            Tela::Confirmar => {
+                let confirmacao = self.confirmacao();
+                vec![
+                    botao(Gesto::Voltar, "Voltar", true, Estilo::Secundario),
+                    botao(
+                        Gesto::Confirmar,
+                        confirmacao.rotulo_botao,
+                        true,
+                        confirmacao.estilo,
+                    ),
+                ]
+            }
+        }
+    }
+
+    /// As linhas de "ESTE COMPUTADOR" (boas-vindas).
+    pub fn requisitos(&self) -> Vec<Requisito> {
+        let c = &self.dados.computador;
+        vec![
+            Requisito {
+                nome: "Windows 64 bits",
+                valor: c.versao_windows.clone(),
+                atende: c.windows_64,
+                critico: true,
+            },
+            Requisito {
+                nome: "Placa de vídeo com DirectX 12 ou Vulkan",
+                valor: c
+                    .placa
+                    .clone()
+                    .unwrap_or_else(|| "não encontrada".to_string()),
+                atende: c.placa_atende,
+                critico: false,
+            },
+            Requisito {
+                nome: "Espaço livre no disco",
+                valor: format!(
+                    "{} de {}",
+                    formatar_tamanho(c.espaco_livre),
+                    formatar_tamanho(self.espaco_necessario())
+                ),
+                atende: self.cabe(),
+                critico: true,
+            },
+        ]
+    }
+
+    /// As opções da tela Local.
+    pub fn opcoes(&self) -> Vec<OpcaoVista> {
+        let cycles = self.cycles_disponivel();
+        vec![
+            OpcaoVista {
+                opcao: Opcao::Atalho,
+                nome: "Atalho na área de trabalho",
+                nota: String::new(),
+                ligado: self.opcoes.atalho,
+                disponivel: true,
+            },
+            OpcaoVista {
+                opcao: Opcao::AbrirAxarq,
+                nome: "Abrir arquivos .axarq com o Axiordos Arq",
+                nota: String::new(),
+                ligado: self.opcoes.abrir_axarq,
+                disponivel: true,
+            },
+            OpcaoVista {
+                opcao: Opcao::Cycles,
+                nome: "Motor de render final (Cycles)",
+                nota: if cycles {
+                    format!(
+                        "OPCIONAL · {}",
+                        formatar_tamanho(self.tamanho_do_componente(ID_CYCLES))
+                    )
+                } else {
+                    NOTA_CYCLES_INDISPONIVEL.to_string()
+                },
+                ligado: cycles && self.opcoes.cycles,
+                disponivel: cycles,
+            },
+        ]
+    }
+
+    /// As ações da manutenção. Atualizar só aparece com versão mais nova.
+    pub fn acoes(&self) -> Vec<AcaoVista> {
+        let disponiveis = self.acoes_disponiveis();
+        ACOES_MANUTENCAO
+            .iter()
+            .filter(|(operacao, _, _)| disponiveis.contains(operacao))
+            .map(|(operacao, nome, texto)| AcaoVista {
+                operacao: *operacao,
+                nome,
+                texto,
+                selo: (*operacao == Operacao::Atualizar)
+                    .then(|| format!("NOVA {}", self.dados.pacote.versao)),
+                escolhida: self.acao == *operacao,
+            })
+            .collect()
+    }
+
+    /// A confirmação da ação escolhida na manutenção.
+    pub fn confirmacao(&self) -> Confirmacao {
+        let (titulo, texto, aviso, rotulo_botao) = textos_confirmacao(self.acao);
+        let desinstalar = self.acao == Operacao::Desinstalar;
+        Confirmacao {
+            titulo,
+            texto,
+            aviso,
+            aviso_verde: desinstalar,
+            rotulo_botao,
+            estilo: if desinstalar {
+                Estilo::Perigo
+            } else {
+                Estilo::Primario
+            },
+            apagar: desinstalar.then_some(ApagarConfig {
+                marcado: self.apagar_config,
+                texto: TEXTO_APAGAR_CONFIG,
+                nota: NOTA_APAGAR_CONFIG,
+            }),
+        }
+    }
+
+    /// A tela de andamento; `None` quando nenhuma operação está em curso.
+    pub fn andamento(&self) -> Option<AndamentoVista> {
+        let execucao = self.execucao.as_ref()?;
+        let n = execucao.etapas.len();
+        let fracao = execucao.fracao;
+        let concluido = fracao >= 1.0;
+        let atual = if n == 0 {
+            0
+        } else {
+            ((fracao * n as f32).floor() as usize).min(n - 1)
+        };
+        let etapas = execucao
+            .etapas
+            .iter()
+            .enumerate()
+            .map(|(i, nome)| EtapaVista {
+                nome,
+                situacao: if concluido || i < atual {
+                    Situacao::Feita
+                } else if i == atual {
+                    Situacao::Agora
+                } else {
+                    Situacao::Depois
+                },
+            })
+            .collect();
+        let tem_dicas = matches!(execucao.operacao, Operacao::Instalar | Operacao::Atualizar);
+        Some(AndamentoVista {
+            rotulo: rotulo(execucao.operacao),
+            percentual: (fracao * 100.0).floor() as u8,
+            etapas,
+            etapa_atual: if concluido {
+                "Finalizando…".to_string()
+            } else {
+                execucao
+                    .etapas
+                    .get(atual)
+                    .map_or_else(String::new, |nome| format!("{nome}…"))
+            },
+            dica: tem_dicas.then(|| DICAS[self.dica]),
+            cancelando: execucao.cancelando,
+        })
+    }
+
+    /// A tela de conclusão, com o texto da última operação.
+    pub fn fim(&self) -> Fim {
+        let operacao = self.ultima_operacao.unwrap_or(Operacao::Instalar);
+        let (titulo, texto) = texto_fim(operacao);
+        let pode_abrir = self.pode_abrir_programa();
+        Fim {
+            titulo,
+            texto,
+            lembrete_mouse: (operacao == Operacao::Instalar).then_some(TEXTO_LEMBRETE_MOUSE),
+            pode_abrir,
+            abrir_marcado: pode_abrir && self.abrir_programa,
+        }
+    }
+
+    // ----- regras internas -----
+
+    fn comecar_habilitado(&self) -> bool {
+        self.dados.computador.windows_64 && self.cabe()
+    }
+
+    fn instalar_habilitado(&self) -> bool {
+        !self.em_curso() && !self.pasta().as_os_str().is_empty() && self.cabe()
+    }
+
+    fn pode_tentar_de_novo(&self) -> bool {
+        self.ultimo_pedido.is_some() && !self.em_curso()
+    }
+
+    fn pode_abrir_programa(&self) -> bool {
+        matches!(
+            self.ultima_operacao,
+            Some(Operacao::Instalar | Operacao::Atualizar)
+        )
+    }
+
+    /// Pasta a abrir ao concluir, quando a caixa "Abrir agora" está marcada.
+    fn destino_abrir(&self) -> Option<PathBuf> {
+        if self.abrir_programa && self.pode_abrir_programa() {
+            self.ultimo_pedido
+                .as_ref()
+                .and_then(Comando::pasta)
+                .map(Path::to_path_buf)
+        } else {
+            None
+        }
+    }
+
+    fn atualizacao_disponivel(&self) -> bool {
+        self.dados
+            .instalacao
+            .as_ref()
+            .is_some_and(|i| versao_mais_nova(&self.dados.pacote.versao, &i.versao))
+    }
+
+    fn acoes_disponiveis(&self) -> Vec<Operacao> {
+        let mut disponiveis = Vec::new();
+        if self.atualizacao_disponivel() {
+            disponiveis.push(Operacao::Atualizar);
+        }
+        disponiveis.push(Operacao::Reparar);
+        disponiveis.push(Operacao::Desinstalar);
+        disponiveis
+    }
+
+    fn cycles_disponivel(&self) -> bool {
+        self.dados
+            .pacote
+            .componentes
+            .iter()
+            .any(|c| c.id == ID_CYCLES)
+    }
+
+    fn tamanho_do_componente(&self, id: &str) -> u64 {
+        self.dados
+            .pacote
+            .componentes
+            .iter()
+            .find(|c| c.id == id)
+            .map_or(0, |c| c.tamanho)
+    }
+
+    /// O espaço que a instalação pede: o programa, o componente opcional escolhido e a margem.
+    fn espaco_necessario(&self) -> u64 {
+        let usados = self
+            .dados
+            .pacote
+            .componentes
+            .iter()
+            .filter(|c| {
+                c.id == COMPONENTE_OBRIGATORIO
+                    || (c.id == ID_CYCLES && self.opcoes.cycles && self.modo == Modo::Instalar)
+            })
+            .fold(0u64, |soma, c| soma.saturating_add(c.tamanho));
+        usados.saturating_add(MARGEM_DE_ESPACO)
+    }
+
+    fn cabe(&self) -> bool {
+        self.dados.computador.espaco_livre >= self.espaco_necessario()
+    }
+
+    fn alternar_opcao(&mut self, opcao: Opcao) {
+        match opcao {
+            Opcao::Atalho => self.opcoes.atalho = !self.opcoes.atalho,
+            Opcao::AbrirAxarq => self.opcoes.abrir_axarq = !self.opcoes.abrir_axarq,
+            Opcao::Cycles => {
+                if self.cycles_disponivel() {
+                    self.opcoes.cycles = !self.opcoes.cycles;
+                }
+            }
+        }
+    }
+
+    fn pedido_instalar(&self) -> PedidoInstalar {
+        PedidoInstalar {
+            pasta: self.pasta(),
+            escopo: self.escopo,
+            todos_componentes: self.opcoes.cycles,
+            atalho_area: self.opcoes.atalho,
+            associar: self.opcoes.abrir_axarq,
+        }
+    }
+
+    /// O comando da ação escolhida na manutenção. Atualizar mantém os componentes já instalados.
+    fn comando_de_manutencao(&self) -> Option<Comando> {
+        let pasta = self.pasta();
+        match self.acao {
+            Operacao::Atualizar => Some(Comando::Atualizar(PedidoAtualizar {
+                pasta,
+                todos_componentes: false,
+            })),
+            Operacao::Reparar => Some(Comando::Reparar(PedidoReparar { pasta })),
+            Operacao::Desinstalar => Some(Comando::Desinstalar(PedidoDesinstalar {
+                pasta,
+                apagar_config: self.apagar_config,
+            })),
+            Operacao::Instalar => None,
+        }
+    }
+
+    /// Começa a operação: vai para o andamento e guarda o pedido para "Tentar de novo".
+    fn iniciar(&mut self, comando: Comando) -> Option<Comando> {
+        let operacao = comando.operacao()?;
+        if self.em_curso() {
+            return None;
+        }
+        self.execucao = Some(Execucao {
+            operacao,
+            etapas: etapas_de(&comando),
+            fracao: 0.0,
+            cancelando: false,
+        });
+        self.ultimo_pedido = Some(comando.clone());
+        self.ultima_operacao = Some(operacao);
+        self.relatorio = None;
+        self.erro = None;
+        self.dica = 0;
+        self.tela = Tela::Andamento;
+        Some(comando)
+    }
+
+    /// Pede o cancelamento e volta para a Local (instalação) ou para a manutenção. A operação
+    /// só acaba de verdade quando o motor devolve o evento final.
+    fn cancelar(&mut self) -> Option<Comando> {
+        let execucao = self.execucao.as_mut()?;
+        execucao.cancelando = true;
+        self.tela = self.tela_de_volta();
+        Some(Comando::CancelarOperacao)
+    }
+
+    fn tela_de_volta(&self) -> Tela {
+        match self.modo {
+            Modo::Instalar => Tela::Local,
+            Modo::Manutencao => Tela::Manutencao,
+        }
+    }
+
+    fn trocar_escopo_se_preciso(&mut self, escopo: Escopo) {
+        if self.escopo != escopo {
+            self.escopo = escopo;
+            self.pasta_escolhida = None;
+        }
+    }
+}
+
+/// Monta um botão da barra de baixo.
+fn botao(gesto: Gesto, rotulo: &'static str, habilitado: bool, estilo: Estilo) -> BotaoVista {
+    BotaoVista {
+        gesto,
+        rotulo,
+        habilitado,
+        estilo,
+    }
+}
+
+#[cfg(test)]
+mod testes {
+    use super::*;
+
+    const MB: u64 = 1 << 20;
+    const GB: u64 = 1 << 30;
+    const TODOS: &str = r"C:\Program Files\Axiordos\Arq";
+    const SO_MIM: &str = r"C:\Users\ana\AppData\Local\Programs\Axiordos\Arq";
+    const INSTALADA: &str = r"D:\Arq";
+
+    /// Entrada com o programa de 100 MB e, se `cycles`, o motor de 400 MB.
+    fn entrada(livre: u64, instalada: Option<&str>, cycles: bool) -> Entrada {
+        let mut componentes = vec![ComponentePacote {
+            id: "programa".into(),
+            tamanho: 100 * MB,
+        }];
+        if cycles {
+            componentes.push(ComponentePacote {
+                id: "cycles".into(),
+                tamanho: 400 * MB,
+            });
+        }
+        Entrada {
+            computador: Computador {
+                versao_windows: "Windows 11 (25H2)".into(),
+                windows_64: true,
+                placa: Some("NVIDIA RTX 4060".into()),
+                placa_atende: true,
+                espaco_livre: livre,
+            },
+            pacote: PacoteInfo {
+                versao: "1.2.0".into(),
+                componentes,
+            },
+            instalacao: instalada.map(|v| InstalacaoAtual {
+                versao: v.into(),
+                pasta: PathBuf::from(INSTALADA),
+                escopo: Escopo::SoParaMim,
+            }),
+            pasta_todos: PathBuf::from(TODOS),
+            pasta_so_mim: PathBuf::from(SO_MIM),
+        }
+    }
+
+    fn relatorio() -> Relatorio {
+        Relatorio {
+            mensagem: "ok".into(),
+            pasta: PathBuf::from(TODOS),
+            versao: "1.2.0".into(),
+            arquivos: 3,
+            avisos: Vec::new(),
+            registro_de_eventos: PathBuf::from("registro.log"),
+        }
+    }
+
+    /// Instalação nova, com espaço e com o aceite dado, na tela Local.
+    fn ate_local(livre: u64, cycles: bool) -> Fluxo {
+        let mut f = Fluxo::novo(entrada(livre, None, cycles));
+        f.acionar(Gesto::Comecar);
+        f.acionar(Gesto::AlternarAceite);
+        f.acionar(Gesto::Avancar);
+        assert_eq!(f.tela(), Tela::Local);
+        f
+    }
+
+    fn opcao(f: &Fluxo, o: Opcao) -> OpcaoVista {
+        f.opcoes()
+            .into_iter()
+            .find(|v| v.opcao == o)
+            .expect("opção")
+    }
+
+    /// Manutenção com a instalação na versão `instalada`, já na confirmação da ação `acao`.
+    fn manutencao_confirmando(instalada: &str, acao: Operacao) -> Fluxo {
+        let mut f = Fluxo::novo(entrada(10 * GB, Some(instalada), false));
+        f.acionar(Gesto::EscolherAcao(acao));
+        f.acionar(Gesto::Continuar);
+        assert_eq!(f.tela(), Tela::Confirmar);
+        f
+    }
+
+    #[test]
+    fn instalar_comeca_nas_boasvindas_com_cinco_passos() {
+        let f = Fluxo::novo(entrada(10 * GB, None, true));
+        assert_eq!(f.modo(), Modo::Instalar);
+        assert_eq!(f.tela(), Tela::Boasvindas);
+        assert_eq!(f.titulo(), "Bem-vindo ao Axiordos Arq");
+        assert_eq!(f.rodape(), "Windows 10 ou 11, 64 bits");
+        let nomes: Vec<&str> = f.passos().iter().map(|p| p.nome).collect();
+        assert_eq!(
+            nomes,
+            ["Boas-vindas", "Licença", "Local", "Instalação", "Pronto"]
+        );
+        assert_eq!(f.passos()[0].numero, "01");
+        assert_eq!(f.passos()[0].situacao, Situacao::Agora);
+        assert_eq!(f.passos()[1].situacao, Situacao::Depois);
+    }
+
+    #[test]
+    fn comecar_bloqueado_sem_espaco() {
+        let mut f = Fluxo::novo(entrada(10 * MB, None, true));
+        assert_eq!(f.acionar(Gesto::Comecar), None);
+        assert_eq!(f.tela(), Tela::Boasvindas);
+        let espaco = &f.requisitos()[2];
+        assert!(!espaco.atende);
+        assert!(espaco.critico);
+        assert_eq!(espaco.valor, "10 MB de 164 MB");
+        let comecar = f.botoes().into_iter().find(|b| b.gesto == Gesto::Comecar);
+        assert_eq!(comecar.map(|b| b.habilitado), Some(false));
+    }
+
+    #[test]
+    fn comecar_bloqueado_sem_64_bits() {
+        let mut dados = entrada(10 * GB, None, true);
+        dados.computador.windows_64 = false;
+        let mut f = Fluxo::novo(dados);
+        assert!(!f.requisitos()[0].atende);
+        assert!(f.requisitos()[0].critico);
+        assert_eq!(f.acionar(Gesto::Comecar), None);
+        assert_eq!(f.tela(), Tela::Boasvindas);
+    }
+
+    #[test]
+    fn placa_fraca_mostra_aviso_mas_nao_bloqueia() {
+        let mut dados = entrada(10 * GB, None, true);
+        dados.computador.placa_atende = false;
+        dados.computador.placa = None;
+        let mut f = Fluxo::novo(dados);
+        assert!(!f.requisitos()[1].atende);
+        assert!(!f.requisitos()[1].critico);
+        assert_eq!(f.requisitos()[1].valor, "não encontrada");
+        assert_eq!(f.acionar(Gesto::Comecar), None);
+        assert_eq!(f.tela(), Tela::Licenca);
+    }
+
+    #[test]
+    fn licenca_so_avanca_com_aceite() {
+        let mut f = Fluxo::novo(entrada(10 * GB, None, true));
+        f.acionar(Gesto::Comecar);
+        assert_eq!(f.tela(), Tela::Licenca);
+        assert_eq!(f.acionar(Gesto::Avancar), None);
+        assert_eq!(f.tela(), Tela::Licenca);
+        let avancar = f.botoes().into_iter().find(|b| b.gesto == Gesto::Avancar);
+        assert_eq!(avancar.map(|b| b.habilitado), Some(false));
+        f.acionar(Gesto::AlternarAceite);
+        assert!(f.aceite());
+        f.acionar(Gesto::Avancar);
+        assert_eq!(f.tela(), Tela::Local);
+    }
+
+    #[test]
+    fn licenca_voltar_e_abas() {
+        let mut f = Fluxo::novo(entrada(10 * GB, None, true));
+        f.acionar(Gesto::Comecar);
+        f.acionar(Gesto::MostrarCreditos);
+        assert_eq!(f.aba(), Aba::Creditos);
+        assert_eq!(f.rodape(), TEXTO_RODAPE_CREDITOS);
+        f.acionar(Gesto::MostrarContrato);
+        assert_eq!(f.aba(), Aba::Contrato);
+        assert_eq!(f.rodape(), "");
+        f.acionar(Gesto::Voltar);
+        assert_eq!(f.tela(), Tela::Boasvindas);
+    }
+
+    #[test]
+    fn creditos_tem_os_seis_do_desenho() {
+        assert_eq!(CREDITOS.len(), 6);
+        assert_eq!(CREDITOS[0].nome, "Slint");
+        assert_eq!(CREDITOS[5].nome, "serde_json");
+    }
+
+    #[test]
+    fn escopo_troca_a_pasta_sugerida() {
+        let mut f = ate_local(10 * GB, true);
+        assert_eq!(f.escopo(), Escopo::TodosUsuarios);
+        assert_eq!(f.pasta(), PathBuf::from(TODOS));
+        assert_eq!(f.acionar(Gesto::EscolherEscopo(Escopo::SoParaMim)), None);
+        assert_eq!(f.pasta(), PathBuf::from(SO_MIM));
+        assert_eq!(f.escopo(), Escopo::SoParaMim);
+    }
+
+    #[test]
+    fn pasta_escolhida_vale_ate_trocar_o_escopo() {
+        let mut f = ate_local(10 * GB, true);
+        assert_eq!(f.acionar(Gesto::AlterarPasta), Some(Comando::EscolherPasta));
+        f.definir_pasta(PathBuf::from(r"E:\Arq"));
+        assert_eq!(f.pasta(), PathBuf::from(r"E:\Arq"));
+        f.acionar(Gesto::EscolherEscopo(Escopo::SoParaMim));
+        assert_eq!(f.pasta(), PathBuf::from(SO_MIM));
+    }
+
+    #[test]
+    fn pasta_vazia_e_ignorada() {
+        let mut f = ate_local(10 * GB, true);
+        f.definir_pasta(PathBuf::new());
+        assert_eq!(f.pasta(), PathBuf::from(TODOS));
+    }
+
+    #[test]
+    fn cycles_sem_componente_fica_desabilitado() {
+        let mut f = ate_local(10 * GB, false);
+        let cycles = opcao(&f, Opcao::Cycles);
+        assert!(!cycles.disponivel);
+        assert!(!cycles.ligado);
+        assert_eq!(cycles.nota, "não incluído nesta versão");
+        f.acionar(Gesto::AlternarOpcao(Opcao::Cycles));
+        assert!(!opcao(&f, Opcao::Cycles).ligado);
+    }
+
+    #[test]
+    fn cycles_disponivel_liga_e_entra_no_espaco() {
+        let mut f = ate_local(10 * GB, true);
+        let antes = f.espaco_necessario();
+        let cycles = opcao(&f, Opcao::Cycles);
+        assert!(cycles.disponivel);
+        assert_eq!(cycles.nota, "OPCIONAL · 400 MB");
+        f.acionar(Gesto::AlternarOpcao(Opcao::Cycles));
+        assert!(opcao(&f, Opcao::Cycles).ligado);
+        assert_eq!(f.espaco_necessario(), antes + 400 * MB);
+        assert_eq!(f.rodape(), "Espaço necessário: 564 MB · livre: 10,0 GB");
+    }
+
+    #[test]
+    fn instalar_bloqueado_quando_o_cycles_nao_cabe() {
+        let livre = 100 * MB + MARGEM_DE_ESPACO + 1;
+        let mut f = ate_local(livre, true);
+        assert!(f.instalar_habilitado());
+        f.acionar(Gesto::AlternarOpcao(Opcao::Cycles));
+        assert!(!f.instalar_habilitado());
+        assert_eq!(f.acionar(Gesto::Instalar), None);
+        assert_eq!(f.tela(), Tela::Local);
+    }
+
+    #[test]
+    fn instalar_monta_o_pedido_com_as_opcoes() {
+        let mut f = ate_local(10 * GB, true);
+        f.acionar(Gesto::AlternarOpcao(Opcao::Cycles));
+        f.acionar(Gesto::AlternarOpcao(Opcao::AbrirAxarq));
+        let comando = f.acionar(Gesto::Instalar).expect("comando");
+        match comando {
+            Comando::Instalar(p) => {
+                assert_eq!(p.pasta, PathBuf::from(TODOS));
+                assert_eq!(p.escopo, Escopo::TodosUsuarios);
+                assert!(p.todos_componentes);
+                assert!(p.atalho_area);
+                assert!(!p.associar);
+            }
+            outro => panic!("comando inesperado: {outro:?}"),
+        }
+        assert_eq!(f.tela(), Tela::Andamento);
+        assert!(f.em_curso());
+        assert_eq!(f.acionar(Gesto::Instalar), None);
+    }
+
+    #[test]
+    fn etapas_da_instalacao_seguem_as_opcoes() {
+        let mut f = ate_local(10 * GB, true);
+        f.acionar(Gesto::Instalar);
+        let nomes: Vec<&str> = f
+            .andamento()
+            .expect("andamento")
+            .etapas
+            .iter()
+            .map(|e| e.nome)
+            .collect();
+        assert_eq!(
+            nomes,
+            [
+                "Conferindo o computador",
+                "Copiando o programa",
+                "Associando arquivos .axarq",
+                "Criando atalhos",
+            ]
+        );
+    }
+
+    #[test]
+    fn etapas_da_instalacao_com_tudo_ligado() {
+        let mut f = ate_local(10 * GB, true);
+        f.acionar(Gesto::AlternarOpcao(Opcao::Cycles));
+        f.acionar(Gesto::Instalar);
+        let n = f.andamento().expect("andamento").etapas.len();
+        assert_eq!(n, 5);
+        let mut g = ate_local(10 * GB, true);
+        g.acionar(Gesto::AlternarOpcao(Opcao::AbrirAxarq));
+        g.acionar(Gesto::Instalar);
+        let nomes: Vec<&str> = g
+            .andamento()
+            .expect("andamento")
+            .etapas
+            .iter()
+            .map(|e| e.nome)
+            .collect();
+        assert_eq!(
+            nomes,
+            [
+                "Conferindo o computador",
+                "Copiando o programa",
+                "Criando atalhos"
+            ]
+        );
+    }
+
+    #[test]
+    fn andamento_marca_feita_agora_e_depois_pela_fracao() {
+        let mut f = manutencao_confirmando("1.1.0", Operacao::Atualizar);
+        f.acionar(Gesto::Confirmar);
+        f.evento(Evento::Andamento(Andamento {
+            fracao: 0.3,
+            etapa: "Copiando a versão nova",
+        }));
+        let etapas = f.andamento().expect("andamento").etapas;
+        let situacoes: Vec<Situacao> = etapas.iter().map(|e| e.situacao).collect();
+        assert_eq!(
+            situacoes,
+            [
+                Situacao::Feita,
+                Situacao::Agora,
+                Situacao::Depois,
+                Situacao::Depois
+            ]
+        );
+    }
+
+    #[test]
+    fn andamento_percentual_e_etapa_atual() {
+        let mut f = manutencao_confirmando("1.1.0", Operacao::Atualizar);
+        f.acionar(Gesto::Confirmar);
+        f.evento(Evento::Andamento(Andamento {
+            fracao: 0.5,
+            etapa: "motor",
+        }));
+        let a = f.andamento().expect("andamento");
+        assert_eq!(a.percentual, 50);
+        assert_eq!(a.etapa_atual, "Conferindo os arquivos…");
+        assert_eq!(a.rotulo, "ATUALIZANDO");
+        assert!(a.dica.is_some());
+    }
+
+    #[test]
+    fn andamento_nao_volta_e_aceita_nan_como_zero() {
+        let mut f = manutencao_confirmando("1.1.0", Operacao::Atualizar);
+        f.acionar(Gesto::Confirmar);
+        f.evento(Evento::Andamento(Andamento {
+            fracao: 0.6,
+            etapa: "x",
+        }));
+        f.evento(Evento::Andamento(Andamento {
+            fracao: 0.2,
+            etapa: "x",
+        }));
+        assert_eq!(f.andamento().expect("andamento").percentual, 60);
+        let mut g = manutencao_confirmando("1.1.0", Operacao::Atualizar);
+        g.acionar(Gesto::Confirmar);
+        g.evento(Evento::Andamento(Andamento {
+            fracao: f32::NAN,
+            etapa: "x",
+        }));
+        assert_eq!(g.andamento().expect("andamento").percentual, 0);
+    }
+
+    #[test]
+    fn andamento_em_cem_por_cento_mostra_finalizando_e_todas_feitas() {
+        let mut f = ate_local(10 * GB, true);
+        f.acionar(Gesto::Instalar);
+        f.evento(Evento::Andamento(Andamento {
+            fracao: 1.0,
+            etapa: "fim",
+        }));
+        let a = f.andamento().expect("andamento");
+        assert_eq!(a.etapa_atual, "Finalizando…");
+        assert!(a.etapas.iter().all(|e| e.situacao == Situacao::Feita));
+    }
+
+    #[test]
+    fn dicas_giram_e_so_aparecem_na_instalacao_e_na_atualizacao() {
+        let mut f = ate_local(10 * GB, true);
+        f.acionar(Gesto::Instalar);
+        assert_eq!(f.andamento().expect("andamento").dica, Some(DICAS[0]));
+        for _ in 0..4 {
+            f.proxima_dica();
+        }
+        assert_eq!(f.andamento().expect("andamento").dica, Some(DICAS[0]));
+        f.proxima_dica();
+        assert_eq!(f.andamento().expect("andamento").dica, Some(DICAS[1]));
+
+        let mut d = manutencao_confirmando("1.2.0", Operacao::Desinstalar);
+        d.acionar(Gesto::Confirmar);
+        assert_eq!(d.andamento().expect("andamento").dica, None);
+    }
+
+    #[test]
+    fn concluido_leva_ao_fim_com_lembrete_e_abrir() {
+        let mut f = ate_local(10 * GB, true);
+        f.acionar(Gesto::Instalar);
+        f.evento(Evento::Concluido(relatorio()));
+        assert_eq!(f.tela(), Tela::Fim);
+        assert!(!f.em_curso());
+        assert_eq!(f.titulo(), "Tudo pronto");
+        let fim = f.fim();
+        assert_eq!(fim.lembrete_mouse, Some(TEXTO_LEMBRETE_MOUSE));
+        assert!(fim.pode_abrir);
+        assert!(fim.abrir_marcado);
+        assert!(f.relatorio().is_some());
+    }
+
+    #[test]
+    fn concluir_fecha_abrindo_a_pasta_se_marcado() {
+        let mut f = ate_local(10 * GB, true);
+        f.acionar(Gesto::Instalar);
+        f.evento(Evento::Concluido(relatorio()));
+        assert_eq!(
+            f.acionar(Gesto::Concluir),
+            Some(Comando::Fechar {
+                abrir_programa: Some(PathBuf::from(TODOS))
+            })
+        );
+        f.acionar(Gesto::AlternarAbrirPrograma);
+        assert!(!f.abrir_programa());
+        assert_eq!(
+            f.acionar(Gesto::Concluir),
+            Some(Comando::Fechar {
+                abrir_programa: None
+            })
+        );
+    }
+
+    #[test]
+    fn fim_da_desinstalacao_nao_oferece_abrir() {
+        let mut f = manutencao_confirmando("1.2.0", Operacao::Desinstalar);
+        f.acionar(Gesto::Confirmar);
+        f.evento(Evento::Concluido(relatorio()));
+        assert_eq!(f.tela(), Tela::Fim);
+        assert_eq!(f.titulo(), "Desinstalado");
+        let fim = f.fim();
+        assert!(!fim.pode_abrir);
+        assert_eq!(fim.lembrete_mouse, None);
+        assert_eq!(
+            f.acionar(Gesto::Concluir),
+            Some(Comando::Fechar {
+                abrir_programa: None
+            })
+        );
+    }
+
+    #[test]
+    fn cancelar_no_andamento_volta_para_local_e_trava_nova_instalacao() {
+        let mut f = ate_local(10 * GB, true);
+        f.acionar(Gesto::Instalar);
+        assert_eq!(f.acionar(Gesto::Cancelar), Some(Comando::CancelarOperacao));
+        assert_eq!(f.tela(), Tela::Local);
+        assert!(f.cancelando());
+        assert!(f.em_curso());
+        assert!(!f.instalar_habilitado());
+        assert_eq!(f.acionar(Gesto::Instalar), None);
+        f.evento(Evento::Falhou(Erro::new(Codigo::Cancelado, "cancelado")));
+        assert_eq!(f.tela(), Tela::Local);
+        assert!(!f.em_curso());
+        assert!(f.instalar_habilitado());
+        assert!(f.erro().is_none());
+    }
+
+    #[test]
+    fn cancelar_na_manutencao_volta_para_escolher() {
+        let mut f = manutencao_confirmando("1.2.0", Operacao::Reparar);
+        f.acionar(Gesto::Confirmar);
+        assert_eq!(f.tela(), Tela::Andamento);
+        assert_eq!(f.acionar(Gesto::Cancelar), Some(Comando::CancelarOperacao));
+        assert_eq!(f.tela(), Tela::Manutencao);
+        f.evento(Evento::Falhou(Erro::new(Codigo::Cancelado, "cancelado")));
+        assert_eq!(f.tela(), Tela::Manutencao);
+        assert!(!f.em_curso());
+    }
+
+    #[test]
+    fn concluido_depois_do_cancelamento_vai_ao_fim() {
+        let mut f = ate_local(10 * GB, true);
+        f.acionar(Gesto::Instalar);
+        f.acionar(Gesto::Cancelar);
+        f.evento(Evento::Concluido(relatorio()));
+        assert_eq!(f.tela(), Tela::Fim);
+    }
+
+    #[test]
+    fn cancelado_com_a_tela_ja_saida_nao_muda_nada() {
+        let mut f = ate_local(10 * GB, true);
+        f.acionar(Gesto::Instalar);
+        f.acionar(Gesto::Cancelar);
+        f.acionar(Gesto::Comecar);
+        f.evento(Evento::Falhou(Erro::new(Codigo::Cancelado, "cancelado")));
+        assert_eq!(f.tela(), Tela::Local);
+    }
+
+    #[test]
+    fn erro_mostra_a_tela_de_erro_e_outra_pasta_volta_para_local() {
+        let mut f = ate_local(10 * GB, true);
+        f.acionar(Gesto::Instalar);
+        f.evento(Evento::Falhou(
+            Erro::new(Codigo::SemEspaco, "Sem espaço no disco.").em(r"D:\Arq"),
+        ));
+        assert_eq!(f.tela(), Tela::Erro);
+        assert_eq!(f.titulo(), TITULO_ERRO);
+        let erro = f.erro().expect("erro");
+        assert_eq!(erro.codigo, Codigo::SemEspaco);
+        assert_eq!(erro.mensagem, "Sem espaço no disco.");
+        assert_eq!(f.acionar(Gesto::OutraPasta), Some(Comando::EscolherPasta));
+        assert_eq!(f.tela(), Tela::Local);
+        f.definir_pasta(PathBuf::from(r"E:\Arq"));
+        assert_eq!(f.pasta(), PathBuf::from(r"E:\Arq"));
+    }
+
+    #[test]
+    fn erro_tentar_de_novo_repete_o_mesmo_pedido() {
+        let mut f = ate_local(10 * GB, true);
+        let primeiro = f.acionar(Gesto::Instalar).expect("comando");
+        f.evento(Evento::Falhou(Erro::new(Codigo::Arquivo, "falha")));
+        assert!(
+            f.botoes()
+                .iter()
+                .any(|b| b.gesto == Gesto::TentarDeNovo && b.habilitado)
+        );
+        assert_eq!(f.acionar(Gesto::TentarDeNovo), Some(primeiro));
+        assert_eq!(f.tela(), Tela::Andamento);
+        assert!(f.em_curso());
+        assert!(f.erro().is_none());
+    }
+
+    #[test]
+    fn erro_ao_abrir_desabilita_tentar_de_novo() {
+        let mut f = Fluxo::novo(entrada(10 * GB, None, true));
+        f.falha_ao_abrir(Erro::new(Codigo::Registro, "registro"));
+        assert_eq!(f.tela(), Tela::Erro);
+        assert_eq!(f.acionar(Gesto::TentarDeNovo), None);
+        assert_eq!(f.tela(), Tela::Erro);
+        let tentar = f
+            .botoes()
+            .into_iter()
+            .find(|b| b.gesto == Gesto::TentarDeNovo);
+        assert_eq!(tentar.map(|b| b.habilitado), Some(false));
+    }
+
+    #[test]
+    fn copiar_detalhes_devolve_o_texto_do_erro() {
+        let mut f = ate_local(10 * GB, true);
+        f.acionar(Gesto::Instalar);
+        f.evento(Evento::Falhou(Erro::new(Codigo::Arquivo, "falha")));
+        match f.acionar(Gesto::CopiarDetalhes) {
+            Some(Comando::CopiarDetalhes(texto)) => assert!(texto.contains("INST-")),
+            outro => panic!("comando inesperado: {outro:?}"),
+        }
+    }
+
+    #[test]
+    fn evento_sem_operacao_nao_muda_a_tela() {
+        let mut f = Fluxo::novo(entrada(10 * GB, None, true));
+        f.evento(Evento::Concluido(relatorio()));
+        f.evento(Evento::Falhou(Erro::new(Codigo::Arquivo, "falha")));
+        assert_eq!(f.tela(), Tela::Boasvindas);
+    }
+
+    #[test]
+    fn gesto_fora_da_tela_nao_faz_nada() {
+        let mut f = Fluxo::novo(entrada(10 * GB, None, true));
+        assert_eq!(f.acionar(Gesto::Concluir), None);
+        assert_eq!(f.acionar(Gesto::Instalar), None);
+        assert_eq!(f.acionar(Gesto::Confirmar), None);
+        assert_eq!(f.tela(), Tela::Boasvindas);
+    }
+
+    #[test]
+    fn manutencao_abre_direto_com_a_instalacao_achada() {
+        let f = Fluxo::novo(entrada(10 * GB, Some("1.2.0"), true));
+        assert_eq!(f.modo(), Modo::Manutencao);
+        assert_eq!(f.tela(), Tela::Manutencao);
+        assert_eq!(f.titulo(), TITULO_MANUTENCAO);
+        assert_eq!(f.pasta(), PathBuf::from(INSTALADA));
+        assert_eq!(f.rodape(), format!("Instalado em {INSTALADA}"));
+        let nomes: Vec<&str> = f.passos().iter().map(|p| p.nome).collect();
+        assert_eq!(nomes, ["Escolher", "Confirmar", "Andamento", "Pronto"]);
+        assert_eq!(f.passos()[0].situacao, Situacao::Agora);
+    }
+
+    #[test]
+    fn atualizar_so_aparece_com_versao_maior() {
+        let igual = Fluxo::novo(entrada(10 * GB, Some("1.2.0"), false));
+        let nomes: Vec<&str> = igual.acoes().iter().map(|a| a.nome).collect();
+        assert_eq!(nomes, ["Reparar", "Desinstalar"]);
+        assert_eq!(igual.acao(), Operacao::Reparar);
+
+        let antiga = Fluxo::novo(entrada(10 * GB, Some("1.1.9"), false));
+        let acoes = antiga.acoes();
+        assert_eq!(acoes.len(), 3);
+        assert_eq!(acoes[0].selo.as_deref(), Some("NOVA 1.2.0"));
+        assert!(acoes[0].escolhida);
+        assert_eq!(antiga.acao(), Operacao::Atualizar);
+    }
+
+    #[test]
+    fn escolher_atualizar_indisponivel_e_ignorado() {
+        let mut f = Fluxo::novo(entrada(10 * GB, Some("1.2.0"), false));
+        f.acionar(Gesto::EscolherAcao(Operacao::Atualizar));
+        assert_eq!(f.acao(), Operacao::Reparar);
+    }
+
+    #[test]
+    fn manutencao_confirmar_atualizar_leva_ao_andamento() {
+        let mut f = manutencao_confirmando("1.1.0", Operacao::Atualizar);
+        let c = f.acionar(Gesto::Confirmar).expect("comando");
+        assert_eq!(
+            c,
+            Comando::Atualizar(PedidoAtualizar {
+                pasta: PathBuf::from(INSTALADA),
+                todos_componentes: false,
+            })
+        );
+        assert_eq!(f.tela(), Tela::Andamento);
+        assert_eq!(f.titulo(), "ATUALIZANDO");
+    }
+
+    #[test]
+    fn manutencao_reparar_gera_pedido_de_reparo() {
+        let mut f = manutencao_confirmando("1.2.0", Operacao::Reparar);
+        assert_eq!(
+            f.acionar(Gesto::Confirmar),
+            Some(Comando::Reparar(PedidoReparar {
+                pasta: PathBuf::from(INSTALADA),
+            }))
+        );
+    }
+
+    #[test]
+    fn desinstalar_respeita_apagar_configuracoes() {
+        let mut f = manutencao_confirmando("1.2.0", Operacao::Desinstalar);
+        let confirmacao = f.confirmacao();
+        assert!(confirmacao.aviso_verde);
+        assert_eq!(confirmacao.estilo, Estilo::Perigo);
+        assert_eq!(confirmacao.rotulo_botao, "Desinstalar");
+        let apagar = confirmacao.apagar.expect("opção");
+        assert!(!apagar.marcado);
+        assert_eq!(apagar.texto, TEXTO_APAGAR_CONFIG);
+
+        f.acionar(Gesto::AlternarApagarConfig);
+        assert!(f.apagar_config());
+        let c = f.acionar(Gesto::Confirmar).expect("comando");
+        assert_eq!(
+            c,
+            Comando::Desinstalar(PedidoDesinstalar {
+                pasta: PathBuf::from(INSTALADA),
+                apagar_config: true,
+            })
+        );
+        let nomes: Vec<&str> = f
+            .andamento()
+            .expect("andamento")
+            .etapas
+            .iter()
+            .map(|e| e.nome)
+            .collect();
+        assert_eq!(nomes.last(), Some(&"Apagando suas configurações"));
+        assert_eq!(nomes.len(), 4);
+    }
+
+    #[test]
+    fn confirmacao_de_reparar_nao_tem_aviso_verde_nem_opcao() {
+        let f = manutencao_confirmando("1.2.0", Operacao::Reparar);
+        let c = f.confirmacao();
+        assert!(!c.aviso_verde);
+        assert!(c.apagar.is_none());
+        assert_eq!(c.titulo, "Reparar a instalação");
+        assert_eq!(c.rotulo_botao, "Reparar agora");
+        assert_eq!(c.estilo, Estilo::Primario);
+    }
+
+    #[test]
+    fn apagar_configuracoes_so_vale_na_desinstalacao() {
+        let mut f = manutencao_confirmando("1.2.0", Operacao::Reparar);
+        f.acionar(Gesto::AlternarApagarConfig);
+        assert!(!f.apagar_config());
+    }
+
+    #[test]
+    fn confirmar_voltar_leva_a_escolher() {
+        let mut f = manutencao_confirmando("1.2.0", Operacao::Reparar);
+        assert_eq!(f.acionar(Gesto::Voltar), None);
+        assert_eq!(f.tela(), Tela::Manutencao);
+    }
+
+    #[test]
+    fn manutencao_fechar_fecha_sem_abrir() {
+        let mut f = Fluxo::novo(entrada(10 * GB, Some("1.2.0"), true));
+        assert_eq!(
+            f.acionar(Gesto::Fechar),
+            Some(Comando::Fechar {
+                abrir_programa: None
+            })
+        );
+    }
+
+    #[test]
+    fn botoes_da_manutencao_e_da_confirmacao() {
+        let f = Fluxo::novo(entrada(10 * GB, Some("1.2.0"), true));
+        let rotulos: Vec<&str> = f.botoes().iter().map(|b| b.rotulo).collect();
+        assert_eq!(rotulos, ["Fechar", "Continuar"]);
+        let confirmar = manutencao_confirmando("1.2.0", Operacao::Desinstalar);
+        let rotulos: Vec<&str> = confirmar.botoes().iter().map(|b| b.rotulo).collect();
+        assert_eq!(rotulos, ["Voltar", "Desinstalar"]);
+    }
+
+    #[test]
+    fn botao_cancelar_do_andamento_some_habilitado_so_antes_de_cancelar() {
+        let mut f = ate_local(10 * GB, true);
+        f.acionar(Gesto::Instalar);
+        let antes = f.botoes().into_iter().find(|b| b.gesto == Gesto::Cancelar);
+        assert_eq!(antes.map(|b| b.habilitado), Some(true));
+        f.acionar(Gesto::Cancelar);
+        assert!(f.cancelando());
+        assert_eq!(f.tela(), Tela::Local);
+    }
+
+    #[test]
+    fn versao_mais_nova_compara_partes_numericas() {
+        assert!(versao_mais_nova("1.10.0", "1.9.9"));
+        assert!(versao_mais_nova("1.2.1", "1.2"));
+        assert!(!versao_mais_nova("1.2", "1.2.0"));
+        assert!(!versao_mais_nova("1.2.0", "1.2.1"));
+        assert!(!versao_mais_nova("x.y", "1.0"));
+        assert!(!versao_mais_nova("1.2.0", ""));
+    }
+
+    #[test]
+    fn formatar_tamanho_em_mb_e_gb() {
+        assert_eq!(formatar_tamanho(0), "0 MB");
+        assert_eq!(formatar_tamanho(1), "1 MB");
+        assert_eq!(formatar_tamanho(MB + 1), "2 MB");
+        assert_eq!(formatar_tamanho(GB / 2 * 3), "1,5 GB");
+        assert_eq!(formatar_tamanho(2 * GB), "2,0 GB");
+    }
+
+    #[test]
+    fn comando_informa_operacao_e_pasta() {
+        let c = Comando::Reparar(PedidoReparar {
+            pasta: PathBuf::from(INSTALADA),
+        });
+        assert_eq!(c.operacao(), Some(Operacao::Reparar));
+        assert_eq!(c.pasta(), Some(Path::new(INSTALADA)));
+        assert_eq!(Comando::EscolherPasta.operacao(), None);
+        assert_eq!(Comando::EscolherPasta.pasta(), None);
+    }
+
+    #[test]
+    fn passos_da_instalacao_no_andamento_e_no_fim() {
+        let mut f = ate_local(10 * GB, true);
+        f.acionar(Gesto::Instalar);
+        let situacoes: Vec<Situacao> = f.passos().iter().map(|p| p.situacao).collect();
+        assert_eq!(
+            situacoes,
+            [
+                Situacao::Feita,
+                Situacao::Feita,
+                Situacao::Feita,
+                Situacao::Agora,
+                Situacao::Depois
+            ]
+        );
+        f.evento(Evento::Concluido(relatorio()));
+        assert_eq!(f.passo_atual(), 4);
+    }
+
+    #[test]
+    fn requisitos_mostram_o_espaco_da_instalacao_padrao() {
+        let f = Fluxo::novo(entrada(10 * GB, None, true));
+        let espaco = &f.requisitos()[2];
+        assert_eq!(espaco.valor, "10,0 GB de 164 MB");
+        assert!(espaco.atende);
+        assert_eq!(f.requisitos()[0].valor, "Windows 11 (25H2)");
+    }
+
+    #[test]
+    fn requisitos_com_o_mesmo_texto_do_desenho() {
+        let f = Fluxo::novo(entrada(10 * GB, None, true));
+        let nomes: Vec<&str> = f.requisitos().iter().map(|r| r.nome).collect();
+        assert_eq!(
+            nomes,
+            [
+                "Windows 64 bits",
+                "Placa de vídeo com DirectX 12 ou Vulkan",
+                "Espaço livre no disco",
+            ]
+        );
+    }
+
+    #[test]
+    fn local_mostra_o_botao_instalar_e_voltar() {
+        let f = ate_local(10 * GB, true);
+        let rotulos: Vec<&str> = f.botoes().iter().map(|b| b.rotulo).collect();
+        assert_eq!(rotulos, ["Voltar", "Instalar"]);
+        assert_eq!(f.titulo(), "Local da instalação");
+    }
+}

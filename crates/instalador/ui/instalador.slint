@@ -1,0 +1,1808 @@
+// Janela do instalador do Axiordos Arq, no desenho `Main.dc.html` (telas, painel petróleo à direita,
+// animações e esboços da lateral). Só desenho: os dados chegam por propriedades e as ações saem
+// por callbacks. Quem decide o que cada botão faz e o que está habilitado é o núcleo (`fluxo.rs`).
+//
+// Telas (propriedade `tela`): 0 boas-vindas, 1 licença, 2 local, 3 andamento, 4 fim, 5 erro,
+// 6 manutenção (já instalado), 7 confirmar.
+// Interface feita com Slint (https://slint.dev), licença Royalty-free.
+
+import "../../app/fontes/IBMPlexSans-Regular.ttf";
+import "../../app/fontes/IBMPlexSans-Medium.ttf";
+import "../../app/fontes/IBMPlexSans-SemiBold.ttf";
+import "../../app/fontes/IBMPlexMono-Regular.ttf";
+import "../../app/fontes/IBMPlexMono-Medium.ttf";
+import "../../app/fontes/Archivo-SemiBold.ttf";
+import "../../app/fontes/Archivo-Bold.ttf";
+
+// Cores do desenho (`Main.dc.html`).
+export global Cores {
+    out property <color> petroleo: #15434d;
+    out property <color> petroleo-escuro: #0e2f36;
+    out property <color> petroleo-hover: #245661;
+    out property <color> petroleo-fio: #2c6a77;
+    out property <color> petroleo-traco: #658389;
+    out property <color> petroleo-apagado: #9fb5b8;
+    out property <color> petroleo-claro: #c9d6d6;
+    out property <color> creme: #f7f2e9;
+    out property <color> papel: #fffdf8;
+    out property <color> campo: #eef4f3;
+    out property <color> claro: #e3ecec;
+    out property <color> linha: #d5cdbf;
+    out property <color> linha-leve: #ece5d8;
+    out property <color> linha-tabela: #e4dccd;
+    out property <color> linha-barra: #e3ddd1;
+    out property <color> tinta: #1d2a2d;
+    out property <color> tinta2: #33474a;
+    out property <color> tinta-suave: #4d676a;
+    out property <color> rotulo: #5c6b6e;
+    out property <color> cinza-vazio: #9aa9ab;
+    out property <color> desabilitado: #b9c6c7;
+    out property <color> verde: #1e6b3a;
+    out property <color> verde-texto: #1e5a33;
+    out property <color> verde-fundo: #e8f5ec;
+    out property <color> verde-feito: #9fd0b0;
+    out property <color> ambar: #82601c;
+    out property <color> ambar-fundo: #fbf1dc;
+    out property <color> ambar-texto: #4a3608;
+    out property <color> perigo: #8f2a1f;
+    out property <color> perigo-escuro: #6e1f16;
+    out property <string> sans: "IBM Plex Sans";
+    out property <string> mono: "IBM Plex Mono";
+    out property <string> titulo: "Archivo";
+}
+
+export struct Requisito {
+    nome: string,
+    valor: string,
+    atende: bool,
+    aviso: string,
+}
+
+export struct Credito {
+    nome: string,
+    uso: string,
+    licenca: string,
+}
+
+export struct Opcao {
+    nome: string,
+    nota: string,
+    ligado: bool,
+    habilitada: bool,
+}
+
+export struct Etapa {
+    nome: string,
+    feita: bool,
+    agora: bool,
+}
+
+export struct Dica {
+    titulo: string,
+    texto: string,
+}
+
+// `id` é o que volta no callback `acao-escolhida` ("atualizar", "reparar", "desinstalar").
+// `icone` são os comandos SVG do desenho (viewBox 24), e `selo` fica vazio quando não há.
+export struct Acao {
+    id: string,
+    nome: string,
+    texto: string,
+    selo: string,
+    icone: string,
+}
+
+export struct Passo {
+    numero: string,
+    nome: string,
+    feito: bool,
+    atual: bool,
+}
+
+// Caixa de marcar do desenho (18 px, petróleo quando marcada).
+component Caixa inherits Rectangle {
+    in property <bool> marcado;
+    width: 18px;
+    height: 18px;
+    border-radius: 4px;
+    border-width: 1.5px;
+    border-color: root.marcado ? Cores.petroleo : Cores.petroleo-traco;
+    background: root.marcado ? Cores.petroleo : Cores.papel;
+    Path {
+        visible: root.marcado;
+        x: 3px;
+        y: 3px;
+        width: 12px;
+        height: 12px;
+        viewbox-width: 24;
+        viewbox-height: 24;
+        commands: "M5 12.5l4.5 4.5L19 7.5";
+        stroke: Cores.papel;
+        stroke-width: 2px;
+        fill: transparent;
+        stroke-line-cap: round;
+        stroke-line-join: round;
+    }
+}
+
+// Linha com caixa de marcar e um texto, com nota à direita (opções e aceite).
+component LinhaCaixa inherits Rectangle {
+    in property <string> texto;
+    in property <string> nota;
+    in property <bool> marcado;
+    in property <bool> habilitado: true;
+    in property <bool> com-linha: true;
+    callback alternado(bool);
+    height: 40px;
+    opacity: root.habilitado ? 1 : 0.5;
+    HorizontalLayout {
+        spacing: 10px;
+        alignment: start;
+        Caixa {
+            marcado: root.marcado;
+            y: (parent.height - self.height) / 2;
+        }
+        Text {
+            text: root.texto;
+            font-family: Cores.sans;
+            font-size: 14px;
+            color: Cores.tinta;
+            vertical-alignment: center;
+            overflow: elide;
+            horizontal-stretch: 1;
+        }
+        Text {
+            text: root.nota;
+            font-family: Cores.mono;
+            font-size: 11px;
+            color: Cores.tinta-suave;
+            vertical-alignment: center;
+        }
+    }
+    Rectangle {
+        y: parent.height - self.height;
+        height: root.com-linha ? 1px : 0px;
+        background: Cores.linha-tabela;
+    }
+    area := TouchArea {
+        enabled: root.habilitado;
+        mouse-cursor: root.habilitado ? MouseCursor.pointer : MouseCursor.default;
+        clicked => { root.alternado(!root.marcado); }
+    }
+}
+
+// Botão de 44 px do desenho: 0 secundário (contorno), 1 principal, 2 perigo (desinstalar).
+component Botao inherits Rectangle {
+    in property <string> texto;
+    in property <int> estilo: 0;
+    in property <bool> habilitado: true;
+    callback clicado();
+    preferred-width: rotulo.preferred-width + 40px;
+    min-width: self.preferred-width;
+    height: 44px;
+    border-radius: 6px;
+    border-width: 1px;
+    border-color: root.estilo == 0 ? Cores.petroleo : (!root.habilitado ? Cores.desabilitado : (root.estilo == 2 ? Cores.perigo : Cores.petroleo));
+    background: root.estilo == 0 ? (area.has-hover ? Cores.claro : transparent)
+        : !root.habilitado ? Cores.desabilitado
+        : root.estilo == 2 ? (area.has-hover ? Cores.perigo-escuro : Cores.perigo)
+        : (area.has-hover ? Cores.petroleo-escuro : Cores.petroleo);
+    accessible-role: button;
+    accessible-label: root.texto;
+    accessible-enabled: root.habilitado;
+    rotulo := Text {
+        text: root.texto;
+        font-family: Cores.sans;
+        font-size: 14px;
+        font-weight: 600;
+        color: root.estilo == 0 ? Cores.petroleo : Cores.papel;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+    area := TouchArea {
+        enabled: root.habilitado;
+        mouse-cursor: root.habilitado ? MouseCursor.pointer : MouseCursor.default;
+        clicked => { root.clicado(); }
+    }
+}
+
+// Aba Contrato | Créditos.
+component AbaInstalador inherits Rectangle {
+    in property <string> texto;
+    in property <bool> ativa;
+    callback clicado();
+    preferred-width: rotulo.preferred-width + 28px;
+    min-width: self.preferred-width;
+    height: 38px;
+    border-radius: 6px;
+    background: root.ativa ? Cores.petroleo : (area.has-hover ? Cores.claro : transparent);
+    rotulo := Text {
+        text: root.texto;
+        font-family: Cores.sans;
+        font-size: 14px;
+        font-weight: root.ativa ? 600 : 500;
+        color: root.ativa ? Cores.papel : Cores.tinta;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+    area := TouchArea {
+        mouse-cursor: MouseCursor.pointer;
+        clicked => { root.clicado(); }
+    }
+}
+
+// Cartão de escolha (Todos os usuários | Só para mim).
+component CartaoEscolha inherits Rectangle {
+    in property <string> nome;
+    in property <string> texto;
+    in property <bool> escolhido;
+    callback clicado();
+    height: 64px;
+    border-radius: 8px;
+    border-width: root.escolhido ? 2px : 1px;
+    border-color: root.escolhido ? Cores.petroleo : (area.has-hover ? Cores.petroleo-traco : Cores.linha);
+    background: root.escolhido ? Cores.campo : Cores.papel;
+    VerticalLayout {
+        padding-left: 14px;
+        padding-right: 14px;
+        padding-top: 12px;
+        padding-bottom: 12px;
+        spacing: 2px;
+        alignment: center;
+        Text {
+            text: root.nome;
+            font-family: Cores.sans;
+            font-size: 14px;
+            font-weight: 600;
+            color: Cores.tinta;
+        }
+        Text {
+            text: root.texto;
+            font-family: Cores.sans;
+            font-size: 12px;
+            color: Cores.tinta-suave;
+            wrap: word-wrap;
+        }
+    }
+    accessible-role: radio-button;
+    accessible-label: root.nome;
+    area := TouchArea {
+        mouse-cursor: MouseCursor.pointer;
+        clicked => { root.clicado(); }
+    }
+}
+
+// Cartão de ação da manutenção: ícone, nome, selo (opcional) e explicação.
+component CartaoAcao inherits Rectangle {
+    in property <string> nome;
+    in property <string> texto;
+    in property <string> selo;
+    in property <string> icone;
+    in property <bool> escolhido;
+    callback clicado();
+    height: 66px;
+    border-radius: 8px;
+    border-width: root.escolhido ? 2px : 1px;
+    border-color: root.escolhido ? Cores.petroleo : (area.has-hover ? Cores.petroleo-traco : Cores.linha);
+    background: root.escolhido ? Cores.campo : Cores.papel;
+    HorizontalLayout {
+        padding-left: 14px;
+        padding-right: 14px;
+        spacing: 12px;
+        alignment: start;
+        Rectangle {
+            width: 36px;
+            height: 36px;
+            border-radius: 8px;
+            background: Cores.claro;
+            Path {
+                x: 8px;
+                y: 8px;
+                width: 20px;
+                height: 20px;
+                viewbox-width: 24;
+                viewbox-height: 24;
+                commands: root.icone;
+                stroke: Cores.petroleo;
+                stroke-width: 1.5px;
+                fill: transparent;
+                stroke-line-cap: round;
+                stroke-line-join: round;
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            spacing: 2px;
+            HorizontalLayout {
+                spacing: 8px;
+                alignment: start;
+                Text {
+                    text: root.nome;
+                    font-family: Cores.sans;
+                    font-size: 15px;
+                    font-weight: 600;
+                    color: Cores.tinta;
+                    vertical-alignment: center;
+                }
+                if root.selo != "" : Rectangle {
+                    width: selo-texto.preferred-width + 16px;
+                    height: 20px;
+                    border-radius: 10px;
+                    background: Cores.verde-fundo;
+                    selo-texto := Text {
+                        text: root.selo;
+                        font-family: Cores.mono;
+                        font-size: 11px;
+                        font-weight: 600;
+                        color: Cores.verde;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                }
+            }
+            Text {
+                text: root.texto;
+                font-family: Cores.sans;
+                font-size: 13px;
+                color: Cores.tinta-suave;
+                wrap: word-wrap;
+            }
+        }
+    }
+    accessible-role: radio-button;
+    accessible-label: root.nome;
+    area := TouchArea {
+        mouse-cursor: MouseCursor.pointer;
+        clicked => { root.clicado(); }
+    }
+}
+
+// Botão de janela (minimizar e fechar), 44 × 40, ícone de 16 px.
+component BotaoJanela inherits Rectangle {
+    in property <string> icone;
+    in property <string> nome;
+    callback clicado();
+    width: 44px;
+    height: 40px;
+    background: area.has-hover ? Cores.claro : transparent;
+    accessible-role: button;
+    accessible-label: root.nome;
+    Path {
+        x: 14px;
+        y: 12px;
+        width: 16px;
+        height: 16px;
+        viewbox-width: 24;
+        viewbox-height: 24;
+        commands: root.icone;
+        stroke: area.has-hover ? Cores.petroleo : Cores.tinta-suave;
+        stroke-width: 1.1px;
+        fill: transparent;
+        stroke-line-cap: round;
+    }
+    area := TouchArea {
+        mouse-cursor: MouseCursor.pointer;
+        clicked => { root.clicado(); }
+    }
+}
+
+// Linha de requisito de "Este computador": ✓ verde se atende, ⚠ âmbar com o aviso se não.
+component LinhaRequisito inherits Rectangle {
+    in property <string> nome;
+    in property <string> valor;
+    in property <bool> atende;
+    in property <string> aviso;
+    height: 44px;
+    HorizontalLayout {
+        padding-left: 16px;
+        padding-right: 16px;
+        spacing: 12px;
+        alignment: start;
+        if root.atende : Path {
+            width: 18px;
+            height: 18px;
+            y: (parent.height - self.height) / 2;
+            viewbox-width: 24;
+            viewbox-height: 24;
+            commands: "M5 12.5l4.5 4.5L19 7.5";
+            stroke: Cores.verde;
+            stroke-width: 1.5px;
+            fill: transparent;
+            stroke-line-cap: round;
+            stroke-line-join: round;
+        }
+        if !root.atende : Path {
+            width: 18px;
+            height: 18px;
+            y: (parent.height - self.height) / 2;
+            viewbox-width: 24;
+            viewbox-height: 24;
+            commands: "M12 3.5L21.5 20H2.5Z M12 9.5v5 M12 17.2h0.01";
+            stroke: Cores.ambar;
+            stroke-width: 1.7px;
+            fill: transparent;
+            stroke-line-cap: round;
+            stroke-line-join: round;
+        }
+        VerticalLayout {
+            alignment: center;
+            spacing: 2px;
+            horizontal-stretch: 1;
+            Text {
+                text: root.nome;
+                font-family: Cores.sans;
+                font-size: 14px;
+                color: Cores.tinta;
+                overflow: elide;
+            }
+            if !root.atende && root.aviso != "" : Text {
+                text: root.aviso;
+                font-family: Cores.sans;
+                font-size: 12px;
+                color: Cores.ambar-texto;
+                overflow: elide;
+            }
+        }
+        Text {
+            text: root.valor;
+            font-family: Cores.mono;
+            font-size: 12px;
+            color: root.atende ? Cores.tinta-suave : Cores.ambar-texto;
+            vertical-alignment: center;
+        }
+    }
+    Rectangle {
+        y: 0px;
+        height: 1px;
+        background: Cores.linha-leve;
+    }
+}
+
+// Linha de crédito (nome, uso, licença).
+component LinhaCredito inherits Rectangle {
+    in property <string> nome;
+    in property <string> uso;
+    in property <string> licenca;
+    height: 38px;
+    HorizontalLayout {
+        padding-left: 16px;
+        padding-right: 16px;
+        spacing: 10px;
+        alignment: start;
+        Text {
+            text: root.nome;
+            font-family: Cores.sans;
+            font-size: 13px;
+            font-weight: 600;
+            color: Cores.tinta;
+            vertical-alignment: center;
+            width: 110px;
+        }
+        Text {
+            text: root.uso;
+            font-family: Cores.sans;
+            font-size: 13px;
+            color: Cores.tinta-suave;
+            vertical-alignment: center;
+            overflow: elide;
+            horizontal-stretch: 1;
+        }
+        Text {
+            text: root.licenca;
+            font-family: Cores.mono;
+            font-size: 11px;
+            color: Cores.tinta-suave;
+            horizontal-alignment: right;
+            vertical-alignment: center;
+            width: 130px;
+        }
+    }
+    Rectangle {
+        y: 0px;
+        height: 1px;
+        background: Cores.linha-leve;
+    }
+}
+
+// Tela que entra com o deslocamento de 14 px e o fade do desenho (0,35 s, cubic-bezier(.2,.8,.2,1)).
+// Com "reduzir movimento" a duração é zero, e a tela aparece direto.
+component Entrada inherits Rectangle {
+    in property <bool> animar: true;
+    in property <length> largura;
+    in property <length> altura;
+    in property <length> margem: 40px;
+    property <bool> pronta: false;
+    x: root.pronta ? root.margem : root.margem + 14px;
+    y: 4px;
+    width: root.largura;
+    height: root.altura;
+    opacity: root.pronta ? 1 : 0;
+    animate x {
+        duration: root.animar ? 350ms : 0ms;
+        easing: cubic-bezier(0.2, 0.8, 0.2, 1);
+    }
+    animate opacity {
+        duration: root.animar ? 350ms : 0ms;
+        easing: cubic-bezier(0.2, 0.8, 0.2, 1);
+    }
+    Timer {
+        interval: 16ms;
+        running: true;
+        triggered => {
+            root.pronta = true;
+            self.running = false;
+        }
+    }
+}
+
+export component JanelaInstalador inherits Window {
+    no-frame: true;
+    background: transparent;
+    width: 880px;
+    height: 560px;
+    title: "Instalador do Axiordos Arq";
+
+    // ---- o que a janela mostra (o núcleo preenche)
+    in property <int> tela: 0;
+    in property <bool> animar: true;
+    in property <string> versao: "[versão]";
+    in property <[Passo]> passos;
+
+    // Boas-vindas.
+    in property <[Requisito]> requisitos;
+    in property <bool> comecar-habilitado: true;
+
+    // Licença.
+    in property <bool> aba-creditos: false;
+    in property <bool> aceite: false;
+    in property <string> contrato-titulo: "Contrato de uso do Axiordos Arq";
+    in property <string> contrato-corpo: "[Texto do contrato de uso. Precisa ser escrito ou revisado por advogado antes do piloto.]";
+    in property <string> contrato-pontos-titulo: "Pontos que o texto deve cobrir";
+    in property <string> contrato-pontos: "Licença por computador ou por usuário · Uso na versão piloto · Seus projetos (.axarq) são seus · Dados enviados ao render na nuvem · Atualizações · Limite de responsabilidade sobre medidas e cortes.";
+    in property <[Credito]> creditos;
+
+    // Local.
+    in property <bool> para-todos: true;
+    in property <string> pasta;
+    in property <[Opcao]> opcoes;
+
+    // Andamento.
+    in property <string> andamento-rotulo: "INSTALANDO";
+    in property <int> progresso: 0;
+    in property <string> etapa-atual;
+    in property <[Etapa]> etapas;
+    in property <[Dica]> dicas;
+    in property <string> aviso-verde: "Seus projetos .axarq não são tocados.";
+
+    // Pronto.
+    in property <string> fim-titulo: "Tudo pronto";
+    in property <string> fim-texto: "O Axiordos Arq está instalado. Ele fica no menu Iniciar e na área de trabalho.";
+    in property <bool> fim-mouse: true;
+    in property <bool> fim-abrir: true;
+    in property <bool> abrir: true;
+
+    // Erro.
+    in property <string> erro-titulo: "A instalação não terminou";
+    in property <string> erro-texto: "Não foi possível gravar na pasta escolhida. Nada ficou pela metade: o instalador desfez o que tinha copiado.";
+    in property <string> erro-codigo;
+    in property <string> erro-caminho;
+    in property <string> erro-mensagem;
+    in property <string> erro-registro;
+
+    // Já instalado.
+    in property <string> acao: "atualizar";
+    in property <[Acao]> acoes;
+
+    // Confirmar.
+    in property <string> conf-titulo;
+    in property <string> conf-texto;
+    in property <string> conf-aviso;
+    in property <bool> conf-aviso-verde: false;
+    in property <string> conf-botao;
+    in property <bool> conf-botao-perigo: false;
+    in property <bool> mostrar-novidades: false;
+    in property <string> versao-nova: "[versão nova]";
+    in property <[string]> novidades: [
+        "[Novidades da versão, tiradas do registro de mudanças]",
+        "[Correções importantes]",
+        "[Formato do arquivo: o .axarq antigo abre na versão nova]",
+    ];
+    in property <bool> mostrar-apagar: false;
+    in property <bool> apagar-config: false;
+
+    // Rodapé e painel.
+    in property <string> rodape;
+    in property <[string]> legendas: ["COZINHA", "ROUPEIRO EM L", "PLANTA"];
+
+    // ---- o que a janela avisa (o núcleo reage)
+    callback minimizar();
+    callback fechar();
+    callback arrastar();
+    callback comecar();
+    callback cancelar();
+    callback voltar();
+    callback avancar();
+    callback alterar-pasta();
+    callback instalar();
+    callback concluir();
+    callback copiar-detalhes();
+    callback outra-pasta();
+    callback tentar-de-novo();
+    callback continuar();
+    callback confirmar();
+    callback mudar-aba(bool);
+    callback aceite-alterado(bool);
+    callback escopo-escolhido(bool);
+    callback opcao-alternada(int, bool);
+    callback acao-escolhida(string);
+    callback apagar-config-alterado(bool);
+    callback abrir-alterado(bool);
+
+    // ---- estado de animação (só visual)
+    property <int> dica-atual: 0;
+    property <int> quadro: 0;
+
+    // Troca a dica e o esboço a cada 4,2 s, como no desenho.
+    Timer {
+        interval: 4200ms;
+        running: true;
+        triggered => {
+            root.quadro = root.quadro + 1 >= 3 ? 0 : root.quadro + 1;
+            if (root.dicas.length > 0) {
+                root.dica-atual = root.dica-atual + 1 >= root.dicas.length ? 0 : root.dica-atual + 1;
+            }
+        }
+    }
+
+    Rectangle {
+        width: root.width;
+        height: root.height;
+        border-radius: 10px;
+        border-width: 1px;
+        border-color: Cores.linha;
+        background: Cores.creme;
+        clip: true;
+
+        HorizontalLayout {
+            // ---- coluna das telas
+            VerticalLayout {
+                horizontal-stretch: 1;
+                min-width: 580px;
+
+                // Barra de cima: arrastar pela área vazia; minimizar e fechar à direita.
+                Rectangle {
+                    height: 40px;
+                    TouchArea {
+                        pointer-event(ev) => {
+                            if (ev.kind == PointerEventKind.down) {
+                                root.arrastar();
+                            }
+                        }
+                    }
+                    HorizontalLayout {
+                        alignment: end;
+                        BotaoJanela {
+                            icone: "M6 12h12";
+                            nome: "Minimizar";
+                            clicado => { root.minimizar(); }
+                        }
+                        BotaoJanela {
+                            icone: "M7 7l10 10M17 7L7 17";
+                            nome: "Fechar";
+                            clicado => { root.fechar(); }
+                        }
+                    }
+                }
+
+                miolo := Rectangle {
+                    vertical-stretch: 1;
+                    clip: true;
+
+                    if root.tela == 0 : Entrada {
+                        largura: miolo.width;
+                        altura: miolo.height;
+                        animar: root.animar;
+                        VerticalLayout {
+                            padding-left: 40px;
+                            padding-right: 40px;
+                            padding-top: 4px;
+                            spacing: 14px;
+                            alignment: start;
+                            Text {
+                                text: "INSTALADOR";
+                                font-family: Cores.mono;
+                                font-size: 12px;
+                                font-weight: 500;
+                                letter-spacing: 0.96px;
+                                color: Cores.rotulo;
+                            }
+                            Text {
+                                text: "Bem-vindo ao Axiordos Arq";
+                                font-family: Cores.titulo;
+                                font-size: 30px;
+                                font-weight: 700;
+                                letter-spacing: -0.90px;
+                                color: Cores.petroleo;
+                            }
+                            Text {
+                                text: "Projeto de móveis e de arquitetura em 3D, com planta, lista de corte e arquivos para a fábrica. A instalação leva poucos minutos.";
+                                font-family: Cores.sans;
+                                font-size: 15px;
+                                color: Cores.tinta2;
+                                wrap: word-wrap;
+                            }
+                            Rectangle {
+                                height: 6px;
+                            }
+                            Rectangle {
+                                border-width: 1px;
+                                border-color: Cores.linha;
+                                border-radius: 8px;
+                                background: Cores.papel;
+                                VerticalLayout {
+                                    Rectangle {
+                                        height: 38px;
+                                        Text {
+                                            x: 16px;
+                                            width: parent.width - 32px;
+                                            height: parent.height;
+                                            text: "ESTE COMPUTADOR";
+                                            font-family: Cores.mono;
+                                            font-size: 12px;
+                                            letter-spacing: 0.96px;
+                                            color: Cores.rotulo;
+                                            vertical-alignment: center;
+                                        }
+                                        Rectangle {
+                                            y: parent.height - self.height;
+                                            height: 1px;
+                                            background: Cores.linha;
+                                        }
+                                    }
+                                    for r in root.requisitos : LinhaRequisito {
+                                        nome: r.nome;
+                                        valor: r.valor;
+                                        atende: r.atende;
+                                        aviso: r.aviso;
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    if root.tela == 1 : Entrada {
+                        largura: miolo.width;
+                        altura: miolo.height;
+                        animar: root.animar;
+                        VerticalLayout {
+                            padding-left: 40px;
+                            padding-right: 40px;
+                            padding-top: 4px;
+                            spacing: 12px;
+                            alignment: start;
+                            HorizontalLayout {
+                                alignment: space-between;
+                                VerticalLayout {
+                                    spacing: 4px;
+                                    alignment: end;
+                                    Text {
+                                        text: "ANTES DE INSTALAR";
+                                        font-family: Cores.mono;
+                                        font-size: 12px;
+                                        font-weight: 500;
+                                        letter-spacing: 0.96px;
+                                        color: Cores.rotulo;
+                                    }
+                                    Text {
+                                        text: "Licença e créditos";
+                                        font-family: Cores.titulo;
+                                        font-size: 26px;
+                                        font-weight: 700;
+                                        letter-spacing: -0.78px;
+                                        color: Cores.petroleo;
+                                    }
+                                }
+                                Rectangle {
+                                    width: abas-linha.preferred-width + 8px;
+                                    height: 44px;
+                                    border-width: 1px;
+                                    border-color: Cores.linha;
+                                    border-radius: 8px;
+                                    background: Cores.papel;
+                                    abas-linha := HorizontalLayout {
+                                        padding: 3px;
+                                        spacing: 2px;
+                                        alignment: center;
+                                        AbaInstalador {
+                                            texto: "Contrato";
+                                            ativa: !root.aba-creditos;
+                                            clicado => { root.mudar-aba(false); }
+                                        }
+                                        AbaInstalador {
+                                            texto: "Créditos";
+                                            ativa: root.aba-creditos;
+                                            clicado => { root.mudar-aba(true); }
+                                        }
+                                    }
+                                }
+                            }
+                            if !root.aba-creditos : Rectangle {
+                                height: 236px;
+                                border-width: 1px;
+                                border-color: Cores.linha;
+                                border-radius: 8px;
+                                background: Cores.papel;
+                                VerticalLayout {
+                                    padding-left: 18px;
+                                    padding-right: 18px;
+                                    padding-top: 16px;
+                                    padding-bottom: 16px;
+                                    spacing: 8px;
+                                    alignment: start;
+                                    Text {
+                                        text: root.contrato-titulo;
+                                        font-family: Cores.sans;
+                                        font-size: 14px;
+                                        font-weight: 600;
+                                        color: Cores.petroleo;
+                                        wrap: word-wrap;
+                                    }
+                                    Text {
+                                        text: root.contrato-corpo;
+                                        font-family: Cores.sans;
+                                        font-size: 14px;
+                                        color: Cores.tinta2;
+                                        wrap: word-wrap;
+                                    }
+                                    Text {
+                                        text: root.contrato-pontos-titulo;
+                                        font-family: Cores.sans;
+                                        font-size: 14px;
+                                        font-weight: 600;
+                                        color: Cores.petroleo;
+                                        wrap: word-wrap;
+                                    }
+                                    Text {
+                                        text: root.contrato-pontos;
+                                        font-family: Cores.sans;
+                                        font-size: 14px;
+                                        color: Cores.tinta2;
+                                        wrap: word-wrap;
+                                    }
+                                }
+                            }
+                            if root.aba-creditos : Rectangle {
+                                height: 236px;
+                                border-width: 1px;
+                                border-color: Cores.linha;
+                                border-radius: 8px;
+                                background: Cores.papel;
+                                clip: true;
+                                VerticalLayout {
+                                    Rectangle {
+                                        height: 52px;
+                                        background: Cores.campo;
+                                        HorizontalLayout {
+                                            padding-left: 16px;
+                                            padding-right: 16px;
+                                            spacing: 14px;
+                                            alignment: start;
+                                            Rectangle {
+                                                width: crédito-selo.preferred-width + 20px;
+                                                height: 28px;
+                                                border-radius: 6px;
+                                                background: Cores.petroleo;
+                                                crédito-selo := Text {
+                                                    text: "Made with Slint";
+                                                    font-family: Cores.sans;
+                                                    font-size: 12px;
+                                                    font-weight: 600;
+                                                    color: Cores.papel;
+                                                    horizontal-alignment: center;
+                                                    vertical-alignment: center;
+                                                }
+                                            }
+                                            Text {
+                                                text: "As telas usam o Slint, pela licença royalty-free. O mesmo crédito fica em Ajuda › Sobre.";
+                                                font-family: Cores.sans;
+                                                font-size: 13px;
+                                                color: Cores.tinta2;
+                                                wrap: word-wrap;
+                                                vertical-alignment: center;
+                                                horizontal-stretch: 1;
+                                            }
+                                        }
+                                        Rectangle {
+                                            y: parent.height - self.height;
+                                            height: 1px;
+                                            background: Cores.linha;
+                                        }
+                                    }
+                                    for c in root.creditos : LinhaCredito {
+                                        nome: c.nome;
+                                        uso: c.uso;
+                                        licenca: c.licenca;
+                                    }
+                                }
+                            }
+                            LinhaCaixa {
+                                texto: "Li e aceito o contrato de uso";
+                                marcado: root.aceite;
+                                com-linha: false;
+                                alternado(v) => { root.aceite-alterado(v); }
+                            }
+                        }
+                    }
+
+                    if root.tela == 2 : Entrada {
+                        largura: miolo.width;
+                        altura: miolo.height;
+                        animar: root.animar;
+                        VerticalLayout {
+                            padding-left: 40px;
+                            padding-right: 40px;
+                            padding-top: 4px;
+                            spacing: 14px;
+                            alignment: start;
+                            VerticalLayout {
+                                spacing: 4px;
+                                Text {
+                                    text: "ONDE E COMO";
+                                    font-family: Cores.mono;
+                                    font-size: 12px;
+                                    font-weight: 500;
+                                    letter-spacing: 0.96px;
+                                    color: Cores.rotulo;
+                                }
+                                Text {
+                                    text: "Local da instalação";
+                                    font-family: Cores.titulo;
+                                    font-size: 26px;
+                                    font-weight: 700;
+                                    letter-spacing: -0.78px;
+                                    color: Cores.petroleo;
+                                }
+                            }
+                            HorizontalLayout {
+                                spacing: 10px;
+                                CartaoEscolha {
+                                    horizontal-stretch: 1;
+                                    nome: "Todos os usuários";
+                                    texto: "Pede permissão de administrador";
+                                    escolhido: root.para-todos;
+                                    clicado => { root.escopo-escolhido(true); }
+                                }
+                                CartaoEscolha {
+                                    horizontal-stretch: 1;
+                                    nome: "Só para mim";
+                                    texto: "Não pede administrador";
+                                    escolhido: !root.para-todos;
+                                    clicado => { root.escopo-escolhido(false); }
+                                }
+                            }
+                            HorizontalLayout {
+                                spacing: 8px;
+                                Rectangle {
+                                    horizontal-stretch: 1;
+                                    height: 44px;
+                                    border-radius: 6px;
+                                    border-width: 1px;
+                                    border-color: Cores.linha;
+                                    background: Cores.campo;
+                                    Text {
+                                        x: 12px;
+                                        width: parent.width - 24px;
+                                        height: parent.height;
+                                        text: root.pasta;
+                                        font-family: Cores.mono;
+                                        font-size: 13px;
+                                        color: Cores.tinta;
+                                        vertical-alignment: center;
+                                        overflow: elide;
+                                    }
+                                }
+                                Botao {
+                                    texto: "Alterar…";
+                                    estilo: 0;
+                                    clicado => { root.alterar-pasta(); }
+                                }
+                            }
+                            VerticalLayout {
+                                Rectangle {
+                                    height: 1px;
+                                    background: Cores.linha;
+                                }
+                                for o[i] in root.opcoes : LinhaCaixa {
+                                    texto: o.nome;
+                                    nota: o.nota;
+                                    marcado: o.ligado;
+                                    habilitado: o.habilitada;
+                                    alternado(v) => { root.opcao-alternada(i, v); }
+                                }
+                            }
+                        }
+                    }
+
+                    if root.tela == 3 : Entrada {
+                        largura: miolo.width;
+                        altura: miolo.height;
+                        animar: root.animar;
+                        VerticalLayout {
+                            padding-left: 40px;
+                            padding-right: 40px;
+                            padding-top: 4px;
+                            spacing: 12px;
+                            alignment: start;
+                            Text {
+                                text: root.andamento-rotulo;
+                                font-family: Cores.mono;
+                                font-size: 12px;
+                                font-weight: 500;
+                                letter-spacing: 0.96px;
+                                color: Cores.rotulo;
+                            }
+                            HorizontalLayout {
+                                spacing: 14px;
+                                alignment: start;
+                                Text {
+                                    text: "\{root.progresso}";
+                                    font-family: Cores.titulo;
+                                    font-size: 52px;
+                                    font-weight: 700;
+                                    letter-spacing: -1.56px;
+                                    color: Cores.petroleo;
+                                    vertical-alignment: bottom;
+                                }
+                                Text {
+                                    text: "%";
+                                    font-family: Cores.titulo;
+                                    font-size: 26px;
+                                    font-weight: 700;
+                                    color: Cores.petroleo;
+                                    vertical-alignment: bottom;
+                                }
+                                Text {
+                                    text: root.etapa-atual;
+                                    font-family: Cores.sans;
+                                    font-size: 14px;
+                                    color: Cores.tinta2;
+                                    vertical-alignment: bottom;
+                                    overflow: elide;
+                                    horizontal-stretch: 1;
+                                }
+                            }
+                            Rectangle {
+                                height: 6px;
+                                border-radius: 3px;
+                                background: Cores.linha-barra;
+                                clip: true;
+                                Rectangle {
+                                    x: 0px;
+                                    height: parent.height;
+                                    width: parent.width * root.progresso / 100;
+                                    background: Cores.petroleo;
+                                    animate width {
+                                        duration: root.animar ? 300ms : 0ms;
+                                        easing: linear;
+                                    }
+                                }
+                            }
+                            VerticalLayout {
+                                spacing: 2px;
+                                alignment: start;
+                                for e in root.etapas : HorizontalLayout {
+                                    height: 28px;
+                                    spacing: 10px;
+                                    alignment: start;
+                                    Rectangle {
+                                        width: 16px;
+                                        if e.feita : Path {
+                                            width: 16px;
+                                            height: 16px;
+                                            viewbox-width: 24;
+                                            viewbox-height: 24;
+                                            commands: "M5 12.5l4.5 4.5L19 7.5";
+                                            stroke: Cores.verde;
+                                            stroke-width: 1.5px;
+                                            fill: transparent;
+                                            stroke-line-cap: round;
+                                            stroke-line-join: round;
+                                        }
+                                        if e.agora : Rectangle {
+                                            width: 10px;
+                                            height: 10px;
+                                            x: 3px;
+                                            y: 3px;
+                                            border-radius: 5px;
+                                            background: Cores.petroleo;
+                                        }
+                                        if !e.feita && !e.agora : Rectangle {
+                                            width: 10px;
+                                            height: 10px;
+                                            x: 3px;
+                                            y: 3px;
+                                            border-radius: 5px;
+                                            border-width: 1.5px;
+                                            border-color: Cores.cinza-vazio;
+                                        }
+                                    }
+                                    Text {
+                                        text: e.nome;
+                                        font-family: Cores.sans;
+                                        font-size: 14px;
+                                        font-weight: e.agora ? 600 : 400;
+                                        color: e.agora ? Cores.petroleo : (e.feita ? Cores.tinta2 : Cores.rotulo);
+                                        vertical-alignment: center;
+                                    }
+                                }
+                            }
+                            if root.dicas.length > 0 : Rectangle {
+                                height: 78px;
+                                border-width: 1px;
+                                border-color: Cores.linha;
+                                border-radius: 8px;
+                                background: Cores.papel;
+                                clip: true;
+                                for d[i] in root.dicas : Rectangle {
+                                    width: parent.width;
+                                    height: parent.height;
+                                    opacity: i == root.dica-atual ? 1 : 0;
+                                    animate opacity {
+                                        duration: root.animar ? 600ms : 0ms;
+                                    }
+                                    VerticalLayout {
+                                        padding-left: 16px;
+                                        padding-right: 16px;
+                                        padding-top: 12px;
+                                        spacing: 4px;
+                                        Text {
+                                            text: "VOCÊ SABIA? · " + d.titulo;
+                                            font-family: Cores.mono;
+                                            font-size: 11px;
+                                            letter-spacing: 0.88px;
+                                            color: Cores.rotulo;
+                                        }
+                                        Text {
+                                            text: d.texto;
+                                            font-family: Cores.sans;
+                                            font-size: 14px;
+                                            color: Cores.tinta;
+                                            wrap: word-wrap;
+                                        }
+                                    }
+                                }
+                            }
+                            if root.dicas.length == 0 : Rectangle {
+                                height: 40px;
+                                border-radius: 6px;
+                                background: Cores.verde-fundo;
+                                Rectangle {
+                                    x: 0px;
+                                    width: 3px;
+                                    height: parent.height;
+                                    border-radius: 2px;
+                                    background: Cores.verde;
+                                }
+                                Text {
+                                    x: 16px;
+                                    width: parent.width - 28px;
+                                    height: parent.height;
+                                    text: root.aviso-verde;
+                                    font-family: Cores.sans;
+                                    font-size: 14px;
+                                    color: Cores.verde-texto;
+                                    vertical-alignment: center;
+                                }
+                            }
+                        }
+                    }
+
+                    if root.tela == 4 : Entrada {
+                        largura: miolo.width;
+                        altura: miolo.height;
+                        animar: root.animar;
+                        VerticalLayout {
+                            padding-left: 40px;
+                            padding-right: 40px;
+                            padding-top: 10px;
+                            spacing: 14px;
+                            alignment: start;
+                            Rectangle {
+                                width: 52px;
+                                height: 52px;
+                                border-radius: 26px;
+                                background: Cores.petroleo;
+                                Path {
+                                    x: 13px;
+                                    y: 13px;
+                                    width: 26px;
+                                    height: 26px;
+                                    viewbox-width: 24;
+                                    viewbox-height: 24;
+                                    commands: "M5 12.5l4.5 4.5L19 7.5";
+                                    stroke: Cores.papel;
+                                    stroke-width: 2.2px;
+                                    fill: transparent;
+                                    stroke-line-cap: round;
+                                    stroke-line-join: round;
+                                }
+                            }
+                            Text {
+                                text: root.fim-titulo;
+                                font-family: Cores.titulo;
+                                font-size: 30px;
+                                font-weight: 700;
+                                letter-spacing: -0.90px;
+                                color: Cores.petroleo;
+                            }
+                            Text {
+                                text: root.fim-texto;
+                                font-family: Cores.sans;
+                                font-size: 15px;
+                                color: Cores.tinta2;
+                                wrap: word-wrap;
+                            }
+                            if root.fim-mouse : Rectangle {
+                                height: 66px;
+                                border-radius: 6px;
+                                background: Cores.campo;
+                                Rectangle {
+                                    x: 0px;
+                                    width: 3px;
+                                    height: parent.height;
+                                    border-radius: 2px;
+                                    background: Cores.petroleo;
+                                }
+                                Text {
+                                    x: 16px;
+                                    width: parent.width - 30px;
+                                    height: parent.height;
+                                    text: "Na primeira abertura, você escolhe como o mouse funciona: do jeito do SketchUp, do Promob ou do AutoCAD. Dá para trocar depois em Configurações.";
+                                    font-family: Cores.sans;
+                                    font-size: 14px;
+                                    color: Cores.tinta;
+                                    wrap: word-wrap;
+                                    vertical-alignment: center;
+                                }
+                            }
+                            if root.fim-abrir : LinhaCaixa {
+                                texto: "Abrir o Axiordos Arq agora";
+                                marcado: root.abrir;
+                                com-linha: false;
+                                alternado(v) => { root.abrir-alterado(v); }
+                            }
+                        }
+                    }
+
+                    if root.tela == 5 : Entrada {
+                        largura: miolo.width;
+                        altura: miolo.height;
+                        animar: root.animar;
+                        VerticalLayout {
+                            padding-left: 40px;
+                            padding-right: 40px;
+                            padding-top: 10px;
+                            spacing: 14px;
+                            alignment: start;
+                            Rectangle {
+                                width: 52px;
+                                height: 52px;
+                                border-radius: 26px;
+                                background: Cores.ambar-fundo;
+                                Path {
+                                    x: 13px;
+                                    y: 13px;
+                                    width: 26px;
+                                    height: 26px;
+                                    viewbox-width: 24;
+                                    viewbox-height: 24;
+                                    commands: "M12 3.5L21.5 20H2.5Z M12 9.5v5 M12 17.2h0.01";
+                                    stroke: Cores.ambar-texto;
+                                    stroke-width: 1.8px;
+                                    fill: transparent;
+                                    stroke-line-cap: round;
+                                    stroke-line-join: round;
+                                }
+                            }
+                            Text {
+                                text: root.erro-titulo;
+                                font-family: Cores.titulo;
+                                font-size: 28px;
+                                font-weight: 700;
+                                letter-spacing: -0.84px;
+                                color: Cores.petroleo;
+                            }
+                            Text {
+                                text: root.erro-texto;
+                                font-family: Cores.sans;
+                                font-size: 15px;
+                                color: Cores.tinta2;
+                                wrap: word-wrap;
+                            }
+                            Rectangle {
+                                height: 84px;
+                                border-width: 1px;
+                                border-color: Cores.linha;
+                                border-radius: 8px;
+                                background: Cores.papel;
+                                VerticalLayout {
+                                    padding-left: 14px;
+                                    padding-right: 14px;
+                                    padding-top: 12px;
+                                    spacing: 4px;
+                                    alignment: center;
+                                    Text {
+                                        text: "DETALHES TÉCNICOS";
+                                        font-family: Cores.mono;
+                                        font-size: 12px;
+                                        letter-spacing: 0.96px;
+                                        color: Cores.rotulo;
+                                    }
+                                    Text {
+                                        text: root.erro-codigo + " · " + root.erro-caminho + " · " + root.erro-mensagem;
+                                        font-family: Cores.mono;
+                                        font-size: 12px;
+                                        color: Cores.tinta2;
+                                        overflow: elide;
+                                    }
+                                    Text {
+                                        text: "Registro: " + root.erro-registro;
+                                        font-family: Cores.mono;
+                                        font-size: 12px;
+                                        color: Cores.tinta2;
+                                        overflow: elide;
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    if root.tela == 6 : Entrada {
+                        largura: miolo.width;
+                        altura: miolo.height;
+                        animar: root.animar;
+                        VerticalLayout {
+                            padding-left: 40px;
+                            padding-right: 40px;
+                            padding-top: 4px;
+                            spacing: 12px;
+                            alignment: start;
+                            VerticalLayout {
+                                spacing: 4px;
+                                Text {
+                                    text: "JÁ INSTALADO · " + root.versao;
+                                    font-family: Cores.mono;
+                                    font-size: 12px;
+                                    font-weight: 500;
+                                    letter-spacing: 0.96px;
+                                    color: Cores.rotulo;
+                                }
+                                Text {
+                                    text: "O que você quer fazer?";
+                                    font-family: Cores.titulo;
+                                    font-size: 26px;
+                                    font-weight: 700;
+                                    letter-spacing: -0.78px;
+                                    color: Cores.petroleo;
+                                }
+                            }
+                            VerticalLayout {
+                                spacing: 8px;
+                                alignment: start;
+                                for a in root.acoes : CartaoAcao {
+                                    nome: a.nome;
+                                    texto: a.texto;
+                                    selo: a.selo;
+                                    icone: a.icone;
+                                    escolhido: root.acao == a.id;
+                                    clicado => { root.acao-escolhida(a.id); }
+                                }
+                            }
+                        }
+                    }
+
+                    if root.tela == 7 : Entrada {
+                        largura: miolo.width;
+                        altura: miolo.height;
+                        animar: root.animar;
+                        VerticalLayout {
+                            padding-left: 40px;
+                            padding-right: 40px;
+                            padding-top: 4px;
+                            spacing: 12px;
+                            alignment: start;
+                            VerticalLayout {
+                                spacing: 4px;
+                                Text {
+                                    text: "CONFIRMAR";
+                                    font-family: Cores.mono;
+                                    font-size: 12px;
+                                    font-weight: 500;
+                                    letter-spacing: 0.96px;
+                                    color: Cores.rotulo;
+                                }
+                                Text {
+                                    text: root.conf-titulo;
+                                    font-family: Cores.titulo;
+                                    font-size: 26px;
+                                    font-weight: 700;
+                                    letter-spacing: -0.78px;
+                                    color: Cores.petroleo;
+                                }
+                            }
+                            Text {
+                                text: root.conf-texto;
+                                font-family: Cores.sans;
+                                font-size: 15px;
+                                color: Cores.tinta2;
+                                wrap: word-wrap;
+                            }
+                            if root.mostrar-novidades : Rectangle {
+                                height: 112px;
+                                border-width: 1px;
+                                border-color: Cores.linha;
+                                border-radius: 8px;
+                                background: Cores.papel;
+                                VerticalLayout {
+                                    padding-left: 16px;
+                                    padding-right: 16px;
+                                    padding-top: 12px;
+                                    padding-bottom: 12px;
+                                    spacing: 6px;
+                                    alignment: center;
+                                    Text {
+                                        text: "O QUE MUDA · " + root.versao-nova;
+                                        font-family: Cores.mono;
+                                        font-size: 11px;
+                                        letter-spacing: 0.88px;
+                                        color: Cores.rotulo;
+                                    }
+                                    for n in root.novidades : Text {
+                                        text: n;
+                                        font-family: Cores.sans;
+                                        font-size: 14px;
+                                        color: Cores.tinta;
+                                        overflow: elide;
+                                    }
+                                }
+                            }
+                            if root.mostrar-apagar : Rectangle {
+                                height: 66px;
+                                border-width: 1px;
+                                border-color: Cores.linha;
+                                border-radius: 8px;
+                                background: Cores.papel;
+                                HorizontalLayout {
+                                    padding-left: 14px;
+                                    padding-right: 14px;
+                                    spacing: 10px;
+                                    alignment: start;
+                                    Caixa {
+                                        marcado: root.apagar-config;
+                                        y: 12px;
+                                    }
+                                    VerticalLayout {
+                                        alignment: center;
+                                        spacing: 2px;
+                                        Text {
+                                            text: "Apagar também minhas configurações";
+                                            font-family: Cores.sans;
+                                            font-size: 14px;
+                                            font-weight: 600;
+                                            color: Cores.tinta;
+                                        }
+                                        Text {
+                                            text: "Esquema de mouse, penas da empresa, perfis de fornecedor e catálogo. Deixe desmarcado se vai reinstalar.";
+                                            font-family: Cores.sans;
+                                            font-size: 13px;
+                                            color: Cores.tinta-suave;
+                                            wrap: word-wrap;
+                                        }
+                                    }
+                                }
+                                TouchArea {
+                                    clicked => { root.apagar-config-alterado(!root.apagar-config); }
+                                }
+                            }
+                            Rectangle {
+                                height: 48px;
+                                border-radius: 6px;
+                                background: root.conf-aviso-verde ? Cores.verde-fundo : Cores.campo;
+                                Rectangle {
+                                    x: 0px;
+                                    width: 3px;
+                                    height: parent.height;
+                                    border-radius: 2px;
+                                    background: root.conf-aviso-verde ? Cores.verde : Cores.petroleo;
+                                }
+                                Text {
+                                    x: 16px;
+                                    width: parent.width - 28px;
+                                    height: parent.height;
+                                    text: root.conf-aviso;
+                                    font-family: Cores.sans;
+                                    font-size: 14px;
+                                    color: root.conf-aviso-verde ? Cores.verde-texto : Cores.tinta;
+                                    wrap: word-wrap;
+                                    vertical-alignment: center;
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Rodapé: texto à esquerda, botões da tela à direita.
+                Rectangle {
+                    height: 76px;
+                    Rectangle {
+                        y: 0px;
+                        height: 1px;
+                        background: Cores.linha;
+                    }
+                    HorizontalLayout {
+                        padding-left: 40px;
+                        padding-right: 40px;
+                        spacing: 10px;
+                        alignment: start;
+                        Text {
+                            text: root.rodape;
+                            font-family: Cores.sans;
+                            font-size: 13px;
+                            color: Cores.tinta-suave;
+                            vertical-alignment: center;
+                            overflow: elide;
+                            horizontal-stretch: 1;
+                        }
+                        if root.tela == 0 : Botao {
+                            texto: "Cancelar";
+                            estilo: 0;
+                            clicado => { root.cancelar(); }
+                        }
+                        if root.tela == 0 : Botao {
+                            texto: "Começar";
+                            estilo: 1;
+                            habilitado: root.comecar-habilitado;
+                            clicado => { root.comecar(); }
+                        }
+                        if root.tela == 1 : Botao {
+                            texto: "Voltar";
+                            estilo: 0;
+                            clicado => { root.voltar(); }
+                        }
+                        if root.tela == 1 : Botao {
+                            texto: "Avançar";
+                            estilo: 1;
+                            habilitado: root.aceite;
+                            clicado => { root.avancar(); }
+                        }
+                        if root.tela == 2 : Botao {
+                            texto: "Voltar";
+                            estilo: 0;
+                            clicado => { root.voltar(); }
+                        }
+                        if root.tela == 2 : Botao {
+                            texto: "Instalar";
+                            estilo: 1;
+                            clicado => { root.instalar(); }
+                        }
+                        if root.tela == 3 : Botao {
+                            texto: "Cancelar";
+                            estilo: 0;
+                            clicado => { root.cancelar(); }
+                        }
+                        if root.tela == 4 : Botao {
+                            texto: "Concluir";
+                            estilo: 1;
+                            clicado => { root.concluir(); }
+                        }
+                        if root.tela == 5 : Botao {
+                            texto: "Copiar detalhes";
+                            estilo: 0;
+                            clicado => { root.copiar-detalhes(); }
+                        }
+                        if root.tela == 5 : Botao {
+                            texto: "Outra pasta";
+                            estilo: 0;
+                            clicado => { root.outra-pasta(); }
+                        }
+                        if root.tela == 5 : Botao {
+                            texto: "Tentar de novo";
+                            estilo: 1;
+                            clicado => { root.tentar-de-novo(); }
+                        }
+                        if root.tela == 6 : Botao {
+                            texto: "Fechar";
+                            estilo: 0;
+                            clicado => { root.fechar(); }
+                        }
+                        if root.tela == 6 : Botao {
+                            texto: "Continuar";
+                            estilo: 1;
+                            clicado => { root.continuar(); }
+                        }
+                        if root.tela == 7 : Botao {
+                            texto: "Voltar";
+                            estilo: 0;
+                            clicado => { root.voltar(); }
+                        }
+                        if root.tela == 7 : Botao {
+                            texto: root.conf-botao;
+                            estilo: root.conf-botao-perigo ? 2 : 1;
+                            clicado => { root.confirmar(); }
+                        }
+                    }
+                }
+            }
+
+            // ---- painel petróleo à direita (300 px)
+            Rectangle {
+                width: 300px;
+                background: Cores.petroleo;
+                clip: true;
+                VerticalLayout {
+                    padding-left: 18px;
+                    padding-right: 18px;
+                    padding-top: 28px;
+                    padding-bottom: 22px;
+                    alignment: start;
+
+                    VerticalLayout {
+                        padding-left: 10px;
+                        padding-right: 10px;
+                        HorizontalLayout {
+                            spacing: 12px;
+                            alignment: start;
+                            Text {
+                                text: "AXIORDOS";
+                                font-family: Cores.titulo;
+                                font-size: 17px;
+                                font-weight: 700;
+                                letter-spacing: 1.36px;
+                                color: Cores.papel;
+                                vertical-alignment: center;
+                            }
+                            Rectangle {
+                                width: 1px;
+                                height: 22px;
+                                background: Cores.petroleo-traco;
+                            }
+                            Text {
+                                text: "Arq";
+                                font-family: Cores.titulo;
+                                font-size: 16px;
+                                font-weight: 600;
+                                color: Cores.papel;
+                                vertical-alignment: center;
+                            }
+                        }
+                        Rectangle {
+                            height: 22px;
+                        }
+                        // Esboços à mão: três SVG, trocados com fade de 1,1 s.
+                        Rectangle {
+                            height: 212px;
+                            width: 244px;
+                            Image {
+                                source: @image-url("esbocos/cozinha.svg");
+                                width: 244px;
+                                height: 212px;
+                                opacity: root.quadro == 0 ? 1 : 0;
+                                animate opacity {
+                                    duration: root.animar ? 1100ms : 0ms;
+                                    easing: ease;
+                                }
+                            }
+                            Image {
+                                source: @image-url("esbocos/roupeiro-l.svg");
+                                width: 244px;
+                                height: 212px;
+                                opacity: root.quadro == 1 ? 1 : 0;
+                                animate opacity {
+                                    duration: root.animar ? 1100ms : 0ms;
+                                    easing: ease;
+                                }
+                            }
+                            Image {
+                                source: @image-url("esbocos/planta.svg");
+                                width: 244px;
+                                height: 212px;
+                                opacity: root.quadro == 2 ? 1 : 0;
+                                animate opacity {
+                                    duration: root.animar ? 1100ms : 0ms;
+                                    easing: ease;
+                                }
+                            }
+                        }
+                        Text {
+                            text: "ESBOÇO · " + root.legendas[root.quadro];
+                            font-family: Cores.mono;
+                            font-size: 11px;
+                            letter-spacing: 0.88px;
+                            color: Cores.petroleo-apagado;
+                        }
+                    }
+
+                    // Etapas da operação; a atual fica destacada.
+                    Rectangle {
+                        vertical-stretch: 1;
+                    }
+                    VerticalLayout {
+                        padding-left: 10px;
+                        padding-right: 10px;
+                        for p in root.passos : Rectangle {
+                            height: 32px;
+                            border-radius: 6px;
+                            background: p.atual ? Cores.petroleo-hover : transparent;
+                            HorizontalLayout {
+                                padding-left: 10px;
+                                padding-right: 10px;
+                                spacing: 10px;
+                                alignment: start;
+                                Rectangle {
+                                    width: 22px;
+                                    if p.feito : Path {
+                                        x: 3px;
+                                        y: 8px;
+                                        width: 16px;
+                                        height: 16px;
+                                        viewbox-width: 24;
+                                        viewbox-height: 24;
+                                        commands: "M5 12.5l4.5 4.5L19 7.5";
+                                        stroke: Cores.verde-feito;
+                                        stroke-width: 1.5px;
+                                        fill: transparent;
+                                        stroke-line-cap: round;
+                                        stroke-line-join: round;
+                                    }
+                                    if !p.feito : Text {
+                                        text: p.numero;
+                                        font-family: Cores.mono;
+                                        font-size: 12px;
+                                        color: p.atual ? Cores.papel : Cores.petroleo-apagado;
+                                        vertical-alignment: center;
+                                    }
+                                }
+                                Text {
+                                    text: p.nome;
+                                    font-family: Cores.sans;
+                                    font-size: 14px;
+                                    font-weight: p.atual ? 600 : 400;
+                                    color: p.atual ? Cores.papel : (p.feito ? Cores.petroleo-claro : Cores.petroleo-apagado);
+                                    vertical-alignment: center;
+                                }
+                            }
+                        }
+                    }
+
+                    Rectangle {
+                        height: 14px;
+                    }
+                    Rectangle {
+                        height: 1px;
+                        background: Cores.petroleo-fio;
+                    }
+                    Rectangle {
+                        height: 14px;
+                    }
+                    HorizontalLayout {
+                        alignment: space-between;
+                        Text {
+                            text: "VERSÃO PILOTO";
+                            font-family: Cores.mono;
+                            font-size: 11px;
+                            letter-spacing: 0.66px;
+                            color: Cores.petroleo-apagado;
+                        }
+                        Text {
+                            text: root.versao;
+                            font-family: Cores.mono;
+                            font-size: 11px;
+                            letter-spacing: 0.66px;
+                            color: Cores.petroleo-apagado;
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

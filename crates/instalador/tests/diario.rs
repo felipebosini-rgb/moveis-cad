@@ -58,10 +58,14 @@ fn registro() -> RegistroPrograma {
 #[test]
 fn diario_ida_e_volta_pelo_disco_com_todos_os_tipos_de_passo() {
     let (_dir, pasta) = pasta_de_teste();
-    // O ambiente diz onde ficam os atalhos do programa (o atalho do diário tem de estar lá).
+    // O diário tem um passo de "Todos os usuários", então o ambiente é o de um diário público: a
+    // pasta fica dentro de %ProgramFiles% e o atalho é o público (ver `diario::conferir_diario`).
     let base = pasta.parent().unwrap().to_path_buf();
-    let amb = Ambiente::de(&[("APPDATA", base.join("appdata").to_str().unwrap())]);
-    let atalho = local::atalhos(Escopo::SoParaMim, &amb).menu.unwrap();
+    let amb = Ambiente::de(&[
+        ("ProgramFiles", base.to_str().unwrap()),
+        ("ProgramData", base.join("programdata").to_str().unwrap()),
+    ]);
+    let atalho = local::atalhos(Escopo::TodosUsuarios, &amb).menu.unwrap();
     let d = diario_com(
         &pasta,
         vec![

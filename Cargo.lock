@@ -2711,9 +2711,12 @@ name = "instalador"
 version = "0.1.0"
 dependencies = [
  "chrono",
+ "image",
  "serde",
  "serde_json",
  "sha2",
+ "slint",
+ "slint-build",
  "tempfile",
  "windows",
  "windows-sys 0.61.2",

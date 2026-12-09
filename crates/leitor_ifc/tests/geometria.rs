@@ -106,6 +106,21 @@ fn unidade_de_comprimento_sai_do_arquivo_e_a_escala_acompanha() {
 }
 
 #[test]
+fn unidade_vem_da_atribuicao_do_projeto_e_nao_da_primeira_do_arquivo() {
+    // Revisão do PR 85, M-d: o arquivo tem duas atribuições de unidades. A primeira (metro) é de
+    // outro contexto; a do IFCPROJECT (UnitsInContext, nono argumento) é em milímetro. A unidade
+    // do relatório e a escala da geometria têm de seguir a do projeto.
+    let texto = "ISO-10303-21;\nHEADER;\nFILE_DESCRIPTION(('ViewDefinition [X]'),'2;1');\nFILE_NAME('u.ifc','2026-01-01T00:00:00',(''),(''),'','Teste','');\nFILE_SCHEMA(('IFC4'));\nENDSEC;\nDATA;\n\
+#100=IFCPROJECT('0YvctVUKr0kugbFTf53O9L',$,'p',$,$,$,$,$,#301);\n\
+#300=IFCUNITASSIGNMENT((#310));\n#310=IFCSIUNIT(*,.LENGTHUNIT.,$,.METRE.);\n\
+#301=IFCUNITASSIGNMENT((#311));\n#311=IFCSIUNIT(*,.LENGTHUNIT.,.MILLI.,.METRE.);\n\
+ENDSEC;\nEND-ISO-10303-21;\n";
+    let leitura = ler_bytes(texto.as_bytes().to_vec(), &opcoes(false)).expect("ler");
+    assert_eq!(leitura.relatorio.unidade_comprimento, "MILLIMETRE");
+    assert!((leitura.relatorio.escala_metros - 0.001).abs() < 1e-12);
+}
+
+#[test]
 fn vazios_mudam_a_malha_e_a_caixa_do_elemento_nao_muda() {
     // Com vazios (padrão), a parede do exemplo sai com as aberturas recortadas: mais triângulos.
     // A caixa externa não muda com um furo interno (ida e volta continua valendo).

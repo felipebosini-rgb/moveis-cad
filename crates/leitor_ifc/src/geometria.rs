@@ -76,29 +76,39 @@ fn escala_de_geometria(decodificador: &mut EntityDecoder) -> f64 {
 }
 
 /// Nome da unidade de comprimento do projeto, como está no arquivo (ex.: `MILLIMETRE`, `inch`). A
-/// escala é a da biblioteca (`Relatorio::escala_metros`). Segue o `IFCUNITASSIGNMENT` (o do
-/// projeto): a primeira unidade de comprimento da lista dele. Sem atribuição, vale `METRE`.
+/// escala é a da biblioteca (`Relatorio::escala_metros`), que segue o mesmo caminho: o
+/// `IFCPROJECT` aponta para o `IFCUNITASSIGNMENT` do projeto (argumento `UnitsInContext`, o nono
+/// nas duas versões do esquema), e a unidade é a primeira de comprimento dessa atribuição. Sem essa
+/// cadeia, vale `METRE`. (Um arquivo com outra atribuição, de outro contexto, não muda a unidade.)
 pub(crate) fn unidade_de_comprimento(texto: &[u8], escaneio: &Escaneio) -> String {
-    let Some(atribuicao) = escaneio
+    atribuicao_do_projeto(texto, escaneio)
+        .and_then(|atribuicao| {
+            let mut unidades = Vec::new();
+            para_cada_referencia(&texto[atribuicao.inicio..atribuicao.fim], |id| {
+                unidades.push(id)
+            });
+            unidades.into_iter().find_map(|id| {
+                let unidade = escaneio.registros.iter().find(|r| r.id == id)?;
+                nome_de_comprimento(texto, unidade)
+            })
+        })
+        .unwrap_or_else(|| "METRE".to_string())
+}
+
+/// O `IFCUNITASSIGNMENT` referenciado pelo `IFCPROJECT` (`None` se o projeto ou a atribuição não
+/// existem, ou se a referência não aponta para um `IFCUNITASSIGNMENT`).
+fn atribuicao_do_projeto<'a>(texto: &[u8], escaneio: &'a Escaneio) -> Option<&'a Registro> {
+    let projeto = escaneio.registros.iter().find(|r| r.tipo == "IFCPROJECT")?;
+    let args = conteudo_entre_parenteses(&texto[projeto.inicio..projeto.fim])?;
+    let unidades_no_projeto = dividir_argumentos(args).get(8).copied()?;
+    let mut id = None;
+    para_cada_referencia(unidades_no_projeto.as_bytes(), |r| {
+        id.get_or_insert(r);
+    });
+    escaneio
         .registros
         .iter()
-        .find(|r| r.tipo == "IFCUNITASSIGNMENT")
-    else {
-        return "METRE".to_string();
-    };
-    let mut unidades = Vec::new();
-    para_cada_referencia(&texto[atribuicao.inicio..atribuicao.fim], |id| {
-        unidades.push(id)
-    });
-    for id in unidades {
-        let Some(unidade) = escaneio.registros.iter().find(|r| r.id == id) else {
-            continue;
-        };
-        if let Some(nome) = nome_de_comprimento(texto, unidade) {
-            return nome;
-        }
-    }
-    "METRE".to_string()
+        .find(|r| Some(r.id) == id && r.tipo == "IFCUNITASSIGNMENT")
 }
 
 /// Nome de uma unidade de comprimento: `IFCSIUNIT(*, .LENGTHUNIT., prefixo, nome)` vira o prefixo

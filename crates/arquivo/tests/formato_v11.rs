@@ -1,15 +1,11 @@
 //! O exemplo da versão 11 do formato (o reforço de canto do móvel `0x78` fora do valor de fábrica,
-//! 80 mm, e a régua de 30 mm do exemplo v10, junto dos cantos entre trechos do U) abre, é igual ao
-//! esperado, faz ida e volta sem perda; e um programa da versão 11 recusa o arquivo v12 (ele não
-//! conhece o que vier depois e perderia os dados ao regravar). O exemplo v10 fica em `formato_v10`
-//! e abre pela conversão 10 → 11.
+//! 80 mm, e a régua de 30 mm do exemplo v10, junto dos cantos entre trechos do U) é histórico: abre
+//! pelas conversões até a atual (11 → 12 por último) e avisa da primeira gravação. Um programa da
+//! versão 12 recusa um arquivo de versão 13. O exemplo da versão atual é o de `formato_v12`.
 //!
 //! O exemplo são as **entradas** do pacote, soltas em `tests/dados/v11/`, e o arquivo ZIP real
-//! `tests/dados/exemplo-v11.axarq` (gravado pelo programa de hoje e **nunca mais regravado**). O
-//! projeto é o [`projeto_completo_v11`].
-//!
-//! Para gravar (só ao criar o exemplo; recusa se já existe):
-//! `GRAVAR_EXEMPLO=1 cargo test -p arquivo --test formato_v11 -- --ignored`.
+//! `tests/dados/exemplo-v11.axarq` (gravado pelo programa da versão 11 e **nunca mais regravado**).
+//! O projeto é o [`projeto_completo_v11`].
 
 mod comum;
 
@@ -88,22 +84,7 @@ fn exemplo_v11_abre_e_e_igual_ao_esperado() {
         Pacote::de_entradas(entradas.clone(), &Limites::default()).expect("o exemplo v11 abre");
     assert_eq!(lido, esperado());
     assert_eq!(lido.manifesto.versao_formato, VERSAO_FORMATO);
-
-    // Gravar hoje dá os mesmos bytes do exemplo (no JSON, fora a troca de fim de linha que o git
-    // pode fazer ao baixar no Windows): ida e volta sem perda.
-    let mut gravado = esperado().para_entradas().unwrap();
-    gravado.sort_by(|a, b| a.nome.cmp(&b.nome));
-    let sem_cr = |v: Vec<Entrada>| -> Vec<Entrada> {
-        v.into_iter()
-            .map(|mut e| {
-                if e.nome.ends_with(".json") {
-                    e.bytes.retain(|&b| b != b'\r');
-                }
-                e
-            })
-            .collect()
-    };
-    assert_eq!(gravado, sem_cr(entradas));
+    // Regravar hoje (com a versão 12) é conferido no `formato_v12`: este exemplo nunca é regravado.
 }
 
 #[test]
@@ -114,7 +95,11 @@ fn exemplo_v11_abre_como_documento() {
     fs::write(&caminho, em_bytes(&ler_pasta(&dados("v11")))).unwrap();
     let a = aberto(Documento::abrir(&caminho, configuracao(&relogio)).unwrap());
     assert_eq!(a.projeto, projeto_completo_v11());
-    assert!(a.avisos.is_empty(), "{:?}", a.avisos);
+    assert!(
+        matches!(a.avisos.as_slice(), [Aviso::ArquivoDeVersaoAnterior { .. }]),
+        "{:?}",
+        a.avisos
+    );
     assert_eq!(a.documento.id_projeto(), manifesto_fixo().id_projeto);
     assert_eq!(a.documento.miniatura(), Some(MINIATURA));
     assert_eq!(a.documento.recursos(), &esperado().recursos);
@@ -167,7 +152,11 @@ fn exemplo_v11_axarq_abre_como_documento_e_regrava() {
     cfg.conteiner = std::sync::Arc::new(ConteinerZip);
     let a = aberto(Documento::abrir(&caminho, cfg.clone()).unwrap());
     assert_eq!(a.projeto, projeto_completo_v11());
-    assert!(a.avisos.is_empty(), "{:?}", a.avisos);
+    assert!(
+        matches!(a.avisos.as_slice(), [Aviso::ArquivoDeVersaoAnterior { .. }]),
+        "{:?}",
+        a.avisos
+    );
     // Regravado pelo programa de hoje, ainda é o mesmo projeto, com a mesma régua.
     let mut doc = a.documento;
     doc.salvar(&a.projeto).unwrap();
@@ -191,7 +180,7 @@ fn exemplo_v11_tem_o_reforco_de_canto_fora_de_fabrica() {
     let projeto = entradas.iter().find(|e| e.nome == "projeto.json").unwrap();
     let texto = String::from_utf8(projeto.bytes.clone()).unwrap();
     let json: serde_json::Value = serde_json::from_str(&texto).unwrap();
-    assert_eq!(json["meta"]["versao_formato"], VERSAO_FORMATO);
+    assert_eq!(json["meta"]["versao_formato"], 11);
     // A régua do padrão do móvel 0x78 (30 mm) é gravada; o valor de fábrica (50 mm) não.
     let padrao = &json["moveis"]["00000000-0000-0000-0000-000000000078"]["receita"]["padrao"];
     assert_eq!(padrao["regua_de_canto"], 30.0);
@@ -212,12 +201,12 @@ fn exemplo_v11_tem_o_reforco_de_canto_fora_de_fabrica() {
 }
 
 #[test]
-fn versao_12_e_recusada_com_o_aviso_de_versao_mais_nova() {
+fn versao_13_e_recusada_com_o_aviso_de_versao_mais_nova() {
     let mut entradas = ler_pasta(&dados("v11"));
     for e in &mut entradas {
         if e.nome == "manifesto.json" {
             let mut m: serde_json::Value = serde_json::from_slice(&e.bytes).unwrap();
-            m["versao_formato"] = serde_json::json!(12);
+            m["versao_formato"] = serde_json::json!(13);
             e.bytes = serde_json::to_vec_pretty(&m).unwrap();
         }
     }
@@ -226,46 +215,14 @@ fn versao_12_e_recusada_com_o_aviso_de_versao_mais_nova() {
         matches!(
             erro,
             ErroPacote::VersaoMaisNova {
-                arquivo: 12,
-                programa: 11
+                arquivo: 13,
+                programa: 12
             }
         ),
         "{erro:?}"
     );
     assert!(
-        erro.to_string().contains("versão 12") && erro.to_string().contains("mais nova"),
+        erro.to_string().contains("versão 13") && erro.to_string().contains("mais nova"),
         "{erro}"
     );
-}
-
-#[test]
-#[ignore = "só para gravar o exemplo do ZIP (nunca regrava um existente)"]
-fn gravar_exemplo_zip() {
-    if std::env::var("GRAVAR_EXEMPLO").as_deref() != Ok("1") {
-        return;
-    }
-    let destino = dados("exemplo-v11.axarq");
-    assert!(!destino.exists(), "exemplo-v11.axarq nunca é regravado");
-    let mut arquivo = fs::File::create(destino).unwrap();
-    ConteinerZip
-        .escrever(&esperado().para_entradas().unwrap(), &mut arquivo)
-        .unwrap();
-}
-
-#[test]
-#[ignore = "só para gravar as entradas soltas do exemplo (nunca regrava)"]
-fn gravar_exemplo() {
-    if std::env::var("GRAVAR_EXEMPLO").as_deref() != Ok("1") {
-        return;
-    }
-    let raiz = dados("v11");
-    assert!(
-        !raiz.exists(),
-        "as entradas da versão 11 nunca são regravadas"
-    );
-    for e in esperado().para_entradas().unwrap() {
-        let caminho = raiz.join(&e.nome);
-        fs::create_dir_all(caminho.parent().unwrap()).unwrap();
-        fs::write(caminho, &e.bytes).unwrap();
-    }
 }

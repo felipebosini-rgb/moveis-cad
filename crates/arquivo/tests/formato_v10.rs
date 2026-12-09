@@ -1,7 +1,7 @@
 //! O exemplo da versão 10 do formato (a régua do canto do móvel `0x78` fora do valor de fábrica,
 //! 30 mm, junto dos cantos entre trechos do U) é histórico: abre pelas conversões até a atual
-//! (10 → 11 por último) e avisa da primeira gravação. Um programa da versão 11 recusa um arquivo
-//! de versão 12. O exemplo da versão atual é o de `formato_v11`.
+//! (10 → 11 → 12) e avisa da primeira gravação. Um programa da versão 12 recusa um arquivo de
+//! versão 13. O exemplo da versão atual é o de `formato_v12`.
 //!
 //! O exemplo são as **entradas** do pacote, soltas em `tests/dados/v10/`, e o arquivo ZIP real
 //! `tests/dados/exemplo-v10.axarq` (gravado pelo programa da versão 10 e **nunca mais regravado**).
@@ -201,12 +201,12 @@ fn exemplo_v10_tem_a_regua_do_canto_fora_do_padrao() {
 }
 
 #[test]
-fn versao_12_e_recusada_com_o_aviso_de_versao_mais_nova() {
+fn versao_13_e_recusada_com_o_aviso_de_versao_mais_nova() {
     let mut entradas = ler_pasta(&dados("v10"));
     for e in &mut entradas {
         if e.nome == "manifesto.json" {
             let mut m: serde_json::Value = serde_json::from_slice(&e.bytes).unwrap();
-            m["versao_formato"] = serde_json::json!(12);
+            m["versao_formato"] = serde_json::json!(13);
             e.bytes = serde_json::to_vec_pretty(&m).unwrap();
         }
     }
@@ -215,14 +215,14 @@ fn versao_12_e_recusada_com_o_aviso_de_versao_mais_nova() {
         matches!(
             erro,
             ErroPacote::VersaoMaisNova {
-                arquivo: 12,
-                programa: 11
+                arquivo: 13,
+                programa: 12
             }
         ),
         "{erro:?}"
     );
     assert!(
-        erro.to_string().contains("versão 12") && erro.to_string().contains("mais nova"),
+        erro.to_string().contains("versão 13") && erro.to_string().contains("mais nova"),
         "{erro}"
     );
 }

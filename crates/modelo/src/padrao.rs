@@ -210,6 +210,13 @@ pub struct ItensPadrao {
     pub cavilha: Option<Id<ItemFerragem>>,
     pub parafuso: Option<Id<ItemFerragem>>,
     pub suporte_prateleira: Option<Id<ItemFerragem>>,
+    /// Tubo do cabideiro que o ponto de partida e a edição põem no vão. Fora do arquivo quando
+    /// vazio (quem não usa cabideiro não muda nada).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tubo_cabideiro: Option<Id<ItemFerragem>>,
+    /// Suporte do tubo do cabideiro (com o mesmo critério de [`ItensPadrao::tubo_cabideiro`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub suporte_cabideiro: Option<Id<ItemFerragem>>,
 }
 
 /// Fixação do fundo da caixa.

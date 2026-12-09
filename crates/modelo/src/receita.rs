@@ -459,6 +459,18 @@ pub enum Item {
         #[serde(default, skip_serializing_if = "ConstrucaoDoGaveteiro::vazia")]
         construcao: ConstrucaoDoGaveteiro,
     },
+    /// Cabideiro: um tubo (oblongo, de metal) preso por suportes nas faces laterais do vão. Só
+    /// cabe num vão folha vazio (é o único item dele). `tubo` e `suporte` são itens do catálogo
+    /// do projeto; `suporte` = `None` é o tubo sem suporte (o motor avisa). `distancia_topo` vai
+    /// do eixo do tubo até a face de baixo da peça de cima do vão; `None` = a da regra do tubo.
+    Cabideiro {
+        no: u32,
+        tubo: Id<ItemFerragem>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        suporte: Option<Id<ItemFerragem>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        distancia_topo: Option<Medida>,
+    },
 }
 
 /// Maior valor aceito em cada medida de [`ConstrucaoDoGaveteiro`] (1 m: nenhuma folga, recuo ou
@@ -551,7 +563,8 @@ impl Item {
         match self {
             Item::PrateleiraFixa { no, .. }
             | Item::PrateleirasRegulaveis { no, .. }
-            | Item::Gaveteiro { no, .. } => *no,
+            | Item::Gaveteiro { no, .. }
+            | Item::Cabideiro { no, .. } => *no,
         }
     }
 }

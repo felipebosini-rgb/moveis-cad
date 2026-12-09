@@ -137,7 +137,8 @@ impl std::fmt::Display for Chave {
 /// Tipo de uma ferragem gerada pelo motor de caixa.
 ///
 /// No JSON: `"minifix"`, `"cavilha"`, `"parafuso"`, `"dobradica"`, `"corredica"`,
-/// `"suporte"`, `"puxador"`, `"pistao"`, `"trilho"`, `"roldana"`.
+/// `"suporte"`, `"puxador"`, `"pistao"`, `"trilho"`, `"roldana"`, `"tubo_cabideiro"`,
+/// `"suporte_cabideiro"`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TipoFerragem {
@@ -156,6 +157,10 @@ pub enum TipoFerragem {
     Trilho,
     /// Roldanas de uma folha da porta de correr.
     Roldana,
+    /// Tubo do cabideiro (no vão). Fim do enum: a ordem das outras variantes não muda.
+    TuboCabideiro,
+    /// Suporte do tubo do cabideiro (um por lateral do vão).
+    SuporteCabideiro,
 }
 
 impl TipoFerragem {
@@ -172,6 +177,8 @@ impl TipoFerragem {
             TipoFerragem::Pistao => "pistao",
             TipoFerragem::Trilho => "trilho",
             TipoFerragem::Roldana => "roldana",
+            TipoFerragem::TuboCabideiro => "tubo_cabideiro",
+            TipoFerragem::SuporteCabideiro => "suporte_cabideiro",
         }
     }
 
@@ -188,6 +195,8 @@ impl TipoFerragem {
             TipoFerragem::Pistao => "pistão",
             TipoFerragem::Trilho => "trilho de correr",
             TipoFerragem::Roldana => "roldanas",
+            TipoFerragem::TuboCabideiro => "tubo de cabideiro",
+            TipoFerragem::SuporteCabideiro => "suporte de cabideiro",
         }
     }
 }

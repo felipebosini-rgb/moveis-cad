@@ -802,9 +802,45 @@ fn regra(o: IdQualquer, r: &RegraFuracao) -> R {
                 }
             }
         }
+        RegraFuracao::TuboCabideiro(m) => {
+            nao_negativa(o, &c("comprimento_desconto"), m.comprimento_desconto)?;
+            nao_negativa(o, &c("distancia_topo"), m.distancia_topo)?;
+            positiva(o, &c("largura_secao"), m.largura_secao)?;
+            positiva(o, &c("altura_secao"), m.altura_secao)?;
+            positiva(
+                o,
+                &c("largura_maxima_sem_apoio"),
+                m.largura_maxima_sem_apoio,
+            )?;
+            positiva(o, &c("profundidade_minima"), m.profundidade_minima)?;
+            positiva(o, &c("altura_minima_livre"), m.altura_minima_livre)
+        }
+        RegraFuracao::SuporteCabideiro(m) => {
+            if !(FUROS_MINIMOS_DO_SUPORTE_CABIDEIRO..=FUROS_MAXIMOS_DO_SUPORTE_CABIDEIRO)
+                .contains(&m.furos)
+            {
+                return Err(Erro::ForaDaFaixa {
+                    objeto: o,
+                    campo: c("furos"),
+                    minimo: f64::from(FUROS_MINIMOS_DO_SUPORTE_CABIDEIRO),
+                    maximo: f64::from(FUROS_MAXIMOS_DO_SUPORTE_CABIDEIRO),
+                });
+            }
+            positiva(o, &c("diametro_furo"), m.diametro_furo)?;
+            nao_negativa(o, &c("profundidade_furo"), m.profundidade_furo)?;
+            nao_negativa(o, &c("distancia_entre_furos"), m.distancia_entre_furos)
+        }
         RegraFuracao::SemUsinagem => Ok(()),
     }
 }
+
+/// Menor e maior quantidade de furos de um suporte de cabideiro (a regra tem um campo `u8`; o
+/// limite só barra o erro de digitação).
+const FUROS_MINIMOS_DO_SUPORTE_CABIDEIRO: u8 = 1;
+const FUROS_MAXIMOS_DO_SUPORTE_CABIDEIRO: u8 = 8;
+
+/// Maior distância do topo do cabideiro que o item aceita (1000 mm).
+const DISTANCIA_DO_TOPO_MAXIMA_DO_CABIDEIRO: Medida = Medida::de_decimos(10_000);
 
 /// Padrão construtivo inteiro: nenhuma medida negativa. Campos com o prefixo `padrao.`.
 fn padrao(o: IdQualquer, p: &PadraoConstrutivo) -> R {
@@ -1177,6 +1213,8 @@ impl Validador<'_> {
             let prefixo = format!("trechos[{t}]");
             self.vao(o, &trecho.interior)
                 .map_err(|e| e.prefixar_campo(&format!("{prefixo}.interior")))?;
+            self.cabideiros(movel, &trecho.interior)
+                .map_err(|e| e.prefixar_campo(&format!("{prefixo}.interior")))?;
 
             let vaos: BTreeSet<u32> = trecho.nos_de_vao().into_iter().collect();
             for (i, f) in trecho.frentes.iter().enumerate() {
@@ -1219,6 +1257,8 @@ impl Validador<'_> {
                 "padrao.itens.suporte_prateleira",
                 p.itens.suporte_prateleira,
             ),
+            ("padrao.itens.tubo_cabideiro", p.itens.tubo_cabideiro),
+            ("padrao.itens.suporte_cabideiro", p.itens.suporte_cabideiro),
         ] {
             if let Some(item) = item {
                 referencia(d, o, nome, item)?;
@@ -1394,6 +1434,95 @@ impl Validador<'_> {
                 }
                 self.construcao_do_gaveteiro(o, construcao)
             }
+            Item::Cabideiro {
+                distancia_topo: Some(distancia),
+                ..
+            } => {
+                if *distancia <= Medida::ZERO || *distancia > DISTANCIA_DO_TOPO_MAXIMA_DO_CABIDEIRO
+                {
+                    return Err(Erro::ForaDaFaixa {
+                        objeto: o,
+                        campo: "distancia_topo".to_owned(),
+                        minimo: 0.0,
+                        maximo: DISTANCIA_DO_TOPO_MAXIMA_DO_CABIDEIRO.mm(),
+                    });
+                }
+                Ok(())
+            }
+            Item::Cabideiro { .. } => Ok(()),
+        }
+    }
+
+    /// Os cabideiros de um vão e de seus sub-vãos: o tubo e o suporte existem no projeto e têm
+    /// a regra que o serviço pede, e o vão do cabideiro não tem mais nenhum item (outro
+    /// cabideiro incluído). O `campo` das pendências é o do vão (`trechos[t].interior…`).
+    fn cabideiros(&self, movel: Id<Movel>, v: &Vao) -> R {
+        match &v.conteudo {
+            Conteudo::Livre(itens) => {
+                for item in itens {
+                    if let Item::Cabideiro {
+                        no, tubo, suporte, ..
+                    } = item
+                    {
+                        self.cabideiro(movel, *no, *tubo, *suporte, itens.len())?;
+                    }
+                }
+                Ok(())
+            }
+            Conteudo::Dividido { partes, .. } => {
+                for parte in partes {
+                    self.cabideiros(movel, &parte.vao)?;
+                }
+                Ok(())
+            }
+        }
+    }
+
+    fn cabideiro(
+        &self,
+        movel: Id<Movel>,
+        no: u32,
+        tubo: Id<crate::catalogo::ItemFerragem>,
+        suporte: Option<Id<crate::catalogo::ItemFerragem>>,
+        quantos_itens_no_vao: usize,
+    ) -> R {
+        let o = IdQualquer::de(movel);
+        if quantos_itens_no_vao > 1 {
+            return Err(Erro::CabideiroComOutroItem { movel, no });
+        }
+        referencia(self.d, o, "tubo", tubo)?;
+        self.regra_de_cabideiro(movel, no, "tubo", "tubo de cabideiro", tubo, |r| {
+            matches!(r, RegraFuracao::TuboCabideiro(_))
+        })?;
+        if let Some(suporte) = suporte {
+            referencia(self.d, o, "suporte", suporte)?;
+            self.regra_de_cabideiro(movel, no, "suporte", "suporte de cabideiro", suporte, |r| {
+                matches!(r, RegraFuracao::SuporteCabideiro(_))
+            })?;
+        }
+        Ok(())
+    }
+
+    /// O item do tubo ou do suporte de um cabideiro tem a regra que o serviço dele pede (a
+    /// referência já foi conferida). Recusa a receita inteira: o motor não tem como gerar nada
+    /// com um tubo de outra regra.
+    fn regra_de_cabideiro(
+        &self,
+        movel: Id<Movel>,
+        no: u32,
+        campo: &str,
+        esperada: &'static str,
+        item: Id<crate::catalogo::ItemFerragem>,
+        serve: fn(&RegraFuracao) -> bool,
+    ) -> R {
+        match self.d.itens_ferragem.obter(item) {
+            Some(i) if !serve(&i.regra) => Err(Erro::ItemDeCabideiroDeOutraRegra {
+                movel,
+                no,
+                campo: campo.to_owned(),
+                esperada,
+            }),
+            _ => Ok(()),
         }
     }
 

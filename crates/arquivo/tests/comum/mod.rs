@@ -569,6 +569,76 @@ pub fn projeto_completo_v11() -> Projeto {
     p
 }
 
+/// O completo da versão 12: o da 11 mais um cabideiro (`Item::Cabideiro`, tubo e suporte do
+/// catálogo) num móvel novo do exemplo, cópia da torre `0x78` com o vão só com o cabideiro (um
+/// vão folha vazio, como a regra pede), para que o exemplo v12 leve o item novo gravado no arquivo.
+pub fn projeto_completo_v12() -> Projeto {
+    use modelo::{Conteudo, Id, Item, ItemFerragem, Medida, Movel, RegraFuracao, Vao};
+    fn fixo<T>(n: u128) -> Id<T> {
+        Id::de_uuid(Uuid::from_u128(n))
+    }
+    let mut p = projeto_completo_v11();
+    let mut cabideiro: Movel = p
+        .obter(fixo::<Movel>(0x78))
+        .expect("o móvel 0x78 existe")
+        .clone();
+    cabideiro.nome = "Cabideiro".into();
+    cabideiro.ajustes = Vec::new();
+    cabideiro.encostado_em = None;
+    let receita = cabideiro
+        .receita
+        .as_mut()
+        .expect("o móvel 0x78 tem receita");
+    receita.trechos[0].interior = Vao {
+        no: 0,
+        conteudo: Conteudo::Livre(vec![Item::Cabideiro {
+            no: 1,
+            tubo: fixo(0x30),
+            suporte: Some(fixo(0x31)),
+            distancia_topo: Some(Medida::de_decimos(1000)),
+        }]),
+    };
+    let item = |nome: &str, codigo: &str, regra: RegraFuracao, tipo: &str| ItemFerragem {
+        nome: nome.into(),
+        codigo: codigo.into(),
+        revisao: 1,
+        tipo: tipo.into(),
+        unidade: "un".into(),
+        pecas_por_unidade: 1,
+        codigos_externos: Default::default(),
+        regra,
+        conferido_em: None,
+    };
+    p.transacao("cabideiro", |tx| {
+        tx.inserir_com_id(
+            fixo(0x30),
+            item(
+                "Tubo cabideiro oblongo 30×15",
+                "TUB30",
+                RegraFuracao::tubo_cabideiro(),
+                "tubo de cabideiro",
+            ),
+        )?;
+        tx.inserir_com_id(
+            fixo(0x31),
+            item(
+                "Suporte lateral para tubo oblongo",
+                "SUP30",
+                RegraFuracao::suporte_cabideiro(),
+                "suporte de cabideiro",
+            ),
+        )?;
+        cabideiro.numero = tx.alterar_meta(|m| {
+            let numero = m.proximo_numero_movel.max(1);
+            m.proximo_numero_movel = numero.saturating_add(1);
+            numero
+        });
+        tx.inserir_com_id(fixo(0x79), cabideiro)
+    })
+    .expect("o cabideiro entra no exemplo v12");
+    p
+}
+
 /// O projeto de exemplo da versão 4 do formato, já na forma da versão atual (receitas com
 /// `trechos`): o [`projeto_completo`] mais vistas nomeadas, pranchas (com carimbo e janelas de
 /// vista, uma delas solta e travada) e o desenho livre de uma vista. Montado por transação, com

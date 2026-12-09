@@ -90,8 +90,8 @@ pub use catalogo::{
     AparenciaMaterial, Conferencia, FaixaQuantidade, FixacaoTrilho, ItemFerragem, Material,
     PLANOS_MAXIMOS_DO_TRILHO, PLANOS_MINIMOS_DO_TRILHO, PadraoMaterial, ProfundidadeTambor,
     RegraCavilha, RegraCorredicaTelescopica, RegraDobradicaCaneco, RegraFuracao, RegraMinifix,
-    RegraParafusoMontagem, RegraPistao, RegraPuxador, RegraSuportePrateleira, RegraTrilho,
-    TabelaQuantidade, TipoMaterial,
+    RegraParafusoMontagem, RegraPistao, RegraPuxador, RegraSuporteCabideiro,
+    RegraSuportePrateleira, RegraTrilho, RegraTuboCabideiro, TabelaQuantidade, TipoMaterial,
 };
 pub use chapa::{Chapa, Fitas, Veio};
 pub use chave::{ChapasDaFerragem, Chave, ChaveFerragem, Origem, Papel, TipoFerragem};

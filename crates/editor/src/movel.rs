@@ -897,20 +897,7 @@ pub fn trecho_do_vao(receita: &Receita, no: u32) -> Option<usize> {
 
 /// Os itens do vão livre `no` (vazio se o vão não existe ou está dividido), só para ler.
 pub fn itens_do_vao(receita: &Receita, no: u32) -> &[Item] {
-    fn procurar(vao: &Vao, no: u32) -> Option<&Vao> {
-        if vao.no == no {
-            return Some(vao);
-        }
-        match &vao.conteudo {
-            Conteudo::Livre(_) => None,
-            Conteudo::Dividido { partes, .. } => partes.iter().find_map(|p| procurar(&p.vao, no)),
-        }
-    }
-    match receita
-        .trechos
-        .iter()
-        .find_map(|t| procurar(&t.interior, no))
-    {
+    match vao_na_receita(receita, no) {
         Some(Vao {
             conteudo: Conteudo::Livre(itens),
             ..
@@ -943,7 +930,7 @@ pub fn altura_total(caixa: &Caixa) -> Medida {
 }
 
 /// Quantos níveis há do vão da raiz até o vão `no` (a raiz é 1).
-fn nivel_do_vao(vao: &Vao, no: u32, nivel: usize) -> Option<usize> {
+pub(crate) fn nivel_do_vao(vao: &Vao, no: u32, nivel: usize) -> Option<usize> {
     if vao.no == no {
         return Some(nivel);
     }
@@ -1699,9 +1686,12 @@ pub(crate) fn dividir_vao_largo(
     if itens.iter().any(|i| matches!(i, Item::Gaveteiro { .. })) {
         return Err(ErroEdicao::VaoOcupado {
             no,
-            motivo: "tem gaveteiro; tire o gaveteiro antes de dividir",
+            motivo: "tem gaveteiro; tire-o antes de dividir",
         });
     }
+    // Sem frente própria, o erro leva o nó do vão (não o da frente, que não existe). É um erro
+    // interno: a sessão só pede `Some` para o vão que já tem frente própria, então só reprova a
+    // tentativa, sem chegar à pessoa.
     let posicao_da_frente = match frentes {
         Some(_) => Some(
             crate::vaos_largos::posicao_da_frente_propria(&r.trechos[trecho], no)
@@ -1772,6 +1762,8 @@ pub(crate) fn dividir_vao_largo(
 }
 
 /// A frente própria (porta única) do vão `no` vira `ParDePortas`. O resto dela não muda.
+/// Sem frente própria, o erro leva o nó do vão (como em [`dividir_vao_largo`]): erro interno, que
+/// só reprova a tentativa.
 pub(crate) fn par_na_frente_do_vao(r: &mut Receita, no: u32) -> Result<(), ErroEdicao> {
     let trecho = trecho_do_vao(r, no).ok_or(ErroEdicao::VaoInexistente(no))?;
     let posicao = crate::vaos_largos::posicao_da_frente_propria(&r.trechos[trecho], no)
@@ -2558,9 +2550,12 @@ mod testes_dos_vaos_largos {
         let mut r = receita(livre(0, vec![gaveteiro]), vec![], 2);
         let antes = r.clone();
         let erro = dividir_vao_largo(&mut r, 0, 2, None).unwrap_err();
-        assert!(
-            matches!(erro, ErroEdicao::VaoOcupado { no: 0, .. }),
-            "{erro:?}"
+        assert_eq!(
+            erro,
+            ErroEdicao::VaoOcupado {
+                no: 0,
+                motivo: "tem gaveteiro; tire-o antes de dividir",
+            }
         );
         assert_eq!(r, antes, "nada muda e nenhum nó é gasto");
     }
@@ -2572,6 +2567,15 @@ mod testes_dos_vaos_largos {
         let erro = dividir_vao_largo(&mut r, 0, 2, Some(false)).unwrap_err();
         assert_eq!(erro, ErroEdicao::FrenteInexistente(0));
         assert_eq!(r, antes);
+    }
+
+    #[test]
+    fn par_na_frente_do_vao_sem_frente_propria_devolve_frente_inexistente() {
+        let mut r = receita(livre(0, vec![]), vec![], 1);
+        let antes = r.clone();
+        let erro = par_na_frente_do_vao(&mut r, 0).unwrap_err();
+        assert_eq!(erro, ErroEdicao::FrenteInexistente(0));
+        assert_eq!(r, antes, "nada muda");
     }
 
     #[test]

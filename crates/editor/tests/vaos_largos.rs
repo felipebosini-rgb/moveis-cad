@@ -4,7 +4,8 @@
 
 use catalogo::CatalogoDaEmpresa;
 use editor::{
-    EdicaoDoMovel, ErroEdicao, PedidoDeInsercao, PontoDePartida, Sessao, VaoLargo, vaos_largos,
+    AlteracaoDeFrente, EdicaoDoMovel, ErroEdicao, PedidoDeInsercao, PontoDePartida, Sessao,
+    VaoLargo, vaos_largos,
 };
 use modelo::{
     Chapa, Conteudo, Frente, Id, Item, ItemFerragem, LadoPorta, Material, Medida, Movel, Papel,
@@ -323,6 +324,11 @@ fn balcao_reto_1800_divide_em_dois_vaos_com_par_de_portas() {
     for p in &prateleiras {
         assert_mm(*p, 871.0, "prateleira");
     }
+    let divisorias = chapas_do_movel
+        .iter()
+        .filter(|c| c.papel == Papel::Divisoria)
+        .count();
+    assert_eq!(divisorias, 1, "uma divisória entre as duas partes");
     assert!(vaos_largos(s.projeto(), m).is_empty());
 }
 
@@ -398,8 +404,8 @@ fn torre_reta_1300_divide_em_tres_com_portas_unicas() {
     assert_eq!(r.proximo_no, 12);
 
     let chapas_do_movel: Vec<&Chapa> = s.projeto().chapas_do_movel(m).map(|(_, c)| c).collect();
-    // Na ordem das frentes (9, 10, 11). A especificação dá ≈ 433 / 424 / 433 (valores de conta
-    // à mão, sem as sobreposições arredondadas): a tolerância aqui é de 0,5 mm.
+    // Na ordem das frentes (9, 10, 11). Os valores são os do motor, com as sobreposições das
+    // portas (a conta à mão da especificação, ≈ 433 / 424 / 433, não as incluía).
     let mut portas: Vec<(u32, f64)> = chapas_do_movel
         .iter()
         .filter(|c| c.papel == Papel::Porta)
@@ -410,11 +416,8 @@ fn torre_reta_1300_divide_em_tres_com_portas_unicas() {
         portas.iter().map(|(no, _)| *no).collect::<Vec<_>>(),
         vec![9, 10, 11]
     );
-    for ((_, p), esperado) in portas.iter().zip([433.0, 424.0, 433.0]) {
-        assert!(
-            (p - esperado).abs() < 0.5,
-            "porta: {p:.2} mm, ≈ {esperado} na especificação"
-        );
+    for ((_, p), esperado) in portas.iter().zip([433.3, 424.3, 433.4]) {
+        assert_mm(*p, esperado, "porta da torre 1300");
         assert!(*p <= 600.0 + 1e-6);
     }
     let prateleiras: Vec<f64> = chapas_do_movel
@@ -499,7 +502,10 @@ fn l_so_divide_o_trecho_com_vao_largo() {
         assert_eq!(p.cobre.len(), 1);
     }
     for parte in partes_de(dividida) {
-        assert_eq!(nos_dos_itens(&parte.vao).len(), 1);
+        match itens_de(&parte.vao) {
+            [Item::PrateleirasRegulaveis { quantidade, .. }] => assert_eq!(*quantidade, 1),
+            outro => panic!("a parte devia ter 1 item de prateleiras: {outro:?}"),
+        }
     }
     let portas: Vec<f64> = s
         .projeto()
@@ -615,4 +621,158 @@ fn lote_recusa_o_botao() {
         .unwrap_err();
     assert_eq!(erro, ErroEdicao::LoteSoDeVaos { posicao: 1 });
     assert!(s.projeto() == &antes);
+}
+
+/// O vão largo que o móvel tem, quando ele é o único (confere o número real).
+fn unico_vao_largo(s: &Sessao, m: Id<Movel>) -> VaoLargo {
+    let largos = vaos_largos(s.projeto(), m);
+    assert_eq!(largos.len(), 1, "{largos:?}");
+    largos[0]
+}
+
+#[test]
+fn l_com_so_o_trecho_b_largo_divide_o_b_e_o_a_fica_igual() {
+    let (mut s, m) = inserido(PontoDePartida::BalcaoEmL, [None, Some(mm(1800.0)), None]);
+    let antes = receita_de(&s, m);
+    assert_eq!(
+        vaos_largos(s.projeto(), m),
+        vec![VaoLargo { trecho: 1, no: 6 }]
+    );
+    assert_eq!(unico_vao_largo(&s, m).trecho, 1);
+
+    dividir_e_conferir(&mut s, m, false);
+
+    let r = receita_de(&s, m);
+    assert!(r.trechos[0] == antes.trechos[0], "o trecho A fica igual");
+    assert!(
+        vaos_largos(s.projeto(), m).is_empty(),
+        "nenhum vão largo sobra no B"
+    );
+}
+
+#[test]
+fn parte_cega_larga_nao_conta_como_vao_largo() {
+    // A parte cega (Fixo) do trecho que passa no canto: a prateleira dela fica com 1100 mm, e o
+    // aviso CH011 aparece. O botão não a conta: nada a dividir.
+    let (mut s, m) = inserido(PontoDePartida::BalcaoEmL, [Some(mm(1500.0)), None, None]);
+    let cega = partes_de(&receita_de(&s, m).trechos[0].interior)
+        .iter()
+        .find(|p| matches!(p.tamanho, Tamanho::Fixo(_)))
+        .unwrap()
+        .vao
+        .no;
+    s.editar_movel(
+        m,
+        EdicaoDoMovel::TamanhoDaParte {
+            no: cega,
+            tamanho: Tamanho::Fixo(mm(1100.0)),
+        },
+    )
+    .unwrap();
+    assert!(
+        avisos_de_vao(&s, m).contains(&chapas::verificacao::Codigo::PrateleiraComVaoGrande),
+        "o aviso existe"
+    );
+    assert!(vaos_largos(s.projeto(), m).is_empty());
+    let antes = s.projeto().clone();
+    let passos = s.historico().passos_desfazer();
+    let erro = s
+        .editar_movel(m, EdicaoDoMovel::DividirVaosLargos)
+        .unwrap_err();
+    assert!(matches!(erro, ErroEdicao::SemAlvo(_)), "{erro:?}");
+    assert!(s.projeto() == &antes);
+    assert_eq!(s.historico().passos_desfazer(), passos);
+}
+
+#[test]
+fn medida_igual_ao_limite_nao_e_larga() {
+    // Balcão 1038: a prateleira de 18 mm tem 1000 mm, o vão máximo (1039 já passa).
+    let (mut s, m) = inserido(PontoDePartida::Balcao, [Some(mm(1038.0)), None, None]);
+    assert!(vaos_largos(s.projeto(), m).is_empty());
+    assert!(avisos_de_vao(&s, m).is_empty());
+    let erro = s
+        .editar_movel(m, EdicaoDoMovel::DividirVaosLargos)
+        .unwrap_err();
+    assert!(matches!(erro, ErroEdicao::SemAlvo(_)), "{erro:?}");
+    let (s_controle, m_controle) = inserido(PontoDePartida::Balcao, [Some(mm(1039.0)), None, None]);
+    assert_eq!(
+        vaos_largos(s_controle.projeto(), m_controle),
+        vec![VaoLargo { trecho: 0, no: 0 }]
+    );
+
+    // Torre 603: a porta fica em 600 mm, a largura máxima da porta (604 já passa).
+    let (s, m) = inserido(PontoDePartida::Torre, [Some(mm(603.0)), None, None]);
+    assert!(vaos_largos(s.projeto(), m).is_empty());
+    assert!(avisos_de_vao(&s, m).is_empty());
+    let (s_controle, m_controle) = inserido(PontoDePartida::Torre, [Some(mm(604.0)), None, None]);
+    assert_eq!(
+        vaos_largos(s_controle.projeto(), m_controle),
+        vec![VaoLargo { trecho: 0, no: 0 }]
+    );
+}
+
+#[test]
+fn porta_larga_que_cobre_dois_vaos_nao_conta() {
+    let (mut s, m) = inserido(PontoDePartida::Torre, [Some(mm(1300.0)), None, None]);
+    s.editar_movel(
+        m,
+        EdicaoDoMovel::DividirVao {
+            no: 0,
+            sentido: Sentido::Vertical,
+            partes: 2,
+        },
+    )
+    .unwrap();
+    s.editar_movel(m, EdicaoDoMovel::RemoverFrente { no: 2 })
+        .unwrap();
+    let nos = nos_das_partes(&receita_de(&s, m).trechos[0].interior);
+    assert_eq!(nos.len(), 2);
+    s.editar_movel(
+        m,
+        EdicaoDoMovel::AdicionarFrente {
+            cobre: nos,
+            tipo: TipoFrente::Porta {
+                lado: LadoPorta::Esquerda,
+            },
+            dobradica: None,
+            puxador: None,
+        },
+    )
+    .unwrap();
+    assert!(
+        avisos_de_vao(&s, m).contains(&chapas::verificacao::Codigo::PortaLarga),
+        "a porta larga existe"
+    );
+    assert!(vaos_largos(s.projeto(), m).is_empty());
+    let erro = s
+        .editar_movel(m, EdicaoDoMovel::DividirVaosLargos)
+        .unwrap_err();
+    assert!(matches!(erro, ErroEdicao::SemAlvo(_)), "{erro:?}");
+}
+
+#[test]
+fn frente_de_correr_sobre_vao_largo_nao_conta() {
+    let (mut s, m) = inserido(PontoDePartida::Torre, [Some(mm(900.0)), None, None]);
+    assert_eq!(
+        vaos_largos(s.projeto(), m),
+        vec![VaoLargo { trecho: 0, no: 0 }]
+    );
+    s.editar_movel(
+        m,
+        EdicaoDoMovel::Frente {
+            no: 2,
+            alteracao: AlteracaoDeFrente::Tipo(TipoFrente::Correr),
+        },
+    )
+    .unwrap();
+    assert!(
+        receita_de(&s, m).trechos[0].frentes[0].tipo == TipoFrente::Correr,
+        "a frente virou de correr"
+    );
+    assert!(vaos_largos(s.projeto(), m).is_empty());
+    assert!(avisos_de_vao(&s, m).is_empty());
+    let erro = s
+        .editar_movel(m, EdicaoDoMovel::DividirVaosLargos)
+        .unwrap_err();
+    assert!(matches!(erro, ErroEdicao::SemAlvo(_)), "{erro:?}");
 }

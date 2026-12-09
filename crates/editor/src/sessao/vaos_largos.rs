@@ -7,7 +7,7 @@ use modelo::{Chapa, Id, Medida, Movel, Papel, Receita, TipoFrente};
 use super::Sessao;
 use crate::movel::{ErroEdicao, MAXIMO_DE_PARTES, dividir_vao_largo, par_na_frente_do_vao};
 use crate::vaos_largos::{
-    VaoLargo, frente_propria, largura_da_porta, vaos_largos, vaos_largos_das_chapas,
+    VaoLargo, frente_propria, largura_da_porta, vaos_com_chapa_larga_das_chapas, vaos_largos,
 };
 
 /// Menor folha aceita num par de portas criado junto com uma divisão: abaixo disto, vale mais
@@ -106,7 +106,10 @@ impl Sessao {
     }
 
     /// A tentativa é limpa: o motor a gera, sem mais pendências que o móvel de antes, e nenhum
-    /// vão largo sobra no vão `vao` nem nas partes `partes` criadas. Devolve a geração.
+    /// vão com chapa larga sobra no vão `vao` nem nas partes `partes` criadas. Essa conferência
+    /// olha **todas** as chapas (sem o filtro de candidato): a parte no nível máximo, que o botão
+    /// não divide de novo, também reprova a tentativa se a prateleira ou a porta dela ficar larga.
+    /// Devolve a geração.
     fn tentativa_limpa(
         &self,
         movel: Id<Movel>,
@@ -122,7 +125,8 @@ impl Sessao {
         if geracao.pendencias.len() > pendencias_base {
             return None;
         }
-        let largos = vaos_largos_das_chapas(tentativa, geracao.chapas.iter().map(|c| &c.chapa));
+        let largos =
+            vaos_com_chapa_larga_das_chapas(tentativa, geracao.chapas.iter().map(|c| &c.chapa));
         let sobrou = largos
             .iter()
             .any(|l| l.no == vao.no || partes.contains(&l.no));

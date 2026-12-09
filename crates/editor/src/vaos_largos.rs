@@ -6,6 +6,7 @@
 
 use std::collections::BTreeSet;
 
+use crate::movel::nivel_do_vao;
 use chapas::geometria::caixa_envolvente;
 use modelo::{
     Canto, Chapa, Conteudo, Frente, Id, Item, Movel, PROFUNDIDADE_MAXIMA_VAOS, Papel, Passa,
@@ -32,8 +33,21 @@ pub fn vaos_largos(projeto: &Projeto, movel: Id<Movel>) -> Vec<VaoLargo> {
 }
 
 /// Com as chapas dadas (as do projeto ou as de uma simulação). Sem repetição, ordenado por
-/// `(trecho, no)`.
+/// `(trecho, no)`. Só os vãos que o botão divide (os candidatos, 1.4).
 pub(crate) fn vaos_largos_das_chapas<'a>(
+    receita: &Receita,
+    chapas: impl Iterator<Item = &'a Chapa>,
+) -> Vec<VaoLargo> {
+    vaos_com_chapa_larga_das_chapas(receita, chapas)
+        .into_iter()
+        .filter(|v| eh_candidato(receita, v.trecho, v.no))
+        .collect()
+}
+
+/// Com as chapas dadas, os vãos que geram chapa larga, **candidatos ou não**. Sem repetição,
+/// ordenado por `(trecho, no)`. Serve para conferir uma tentativa: uma parte nova que ainda fica
+/// larga reprova a tentativa mesmo no nível máximo, onde o botão não a divide de novo.
+pub(crate) fn vaos_com_chapa_larga_das_chapas<'a>(
     receita: &Receita,
     chapas: impl Iterator<Item = &'a Chapa>,
 ) -> Vec<VaoLargo> {
@@ -50,7 +64,7 @@ pub(crate) fn vaos_largos_das_chapas<'a>(
 }
 
 /// A prateleira larga (CH011): a extensão em X do trecho dela passa do vão máximo da espessura.
-/// O vão é o livre do trecho que tem o item de nó `k.no`.
+/// O vão é o livre do trecho que tem o item de nó `k.no` (candidato ou não).
 fn prateleira_larga(receita: &Receita, chapa: &Chapa) -> Option<VaoLargo> {
     let k = chapa.chave()?;
     let trecho = usize::from(k.trecho);
@@ -64,7 +78,7 @@ fn prateleira_larga(receita: &Receita, chapa: &Chapa) -> Option<VaoLargo> {
         return None;
     }
     let livre = vao_com_item(&t.interior, k.no)?;
-    eh_candidato(receita, trecho, livre.no).then_some(VaoLargo {
+    Some(VaoLargo {
         trecho,
         no: livre.no,
     })
@@ -72,6 +86,7 @@ fn prateleira_larga(receita: &Receita, chapa: &Chapa) -> Option<VaoLargo> {
 
 /// A porta larga (CH013): a frente de nó `k.no` é porta (única ou par) e a chapa passa do limite
 /// de largura. Só conta se a frente é a **frente própria** do vão que ela cobre (o `cobre[0]`).
+/// Candidato ou não, como [`prateleira_larga`].
 fn porta_larga(receita: &Receita, chapa: &Chapa) -> Option<VaoLargo> {
     let k = chapa.chave()?;
     let trecho = usize::from(k.trecho);
@@ -89,7 +104,7 @@ fn porta_larga(receita: &Receita, chapa: &Chapa) -> Option<VaoLargo> {
     if frente_propria(t, livre.no)?.no != frente.no {
         return None;
     }
-    eh_candidato(receita, trecho, livre.no).then_some(VaoLargo {
+    Some(VaoLargo {
         trecho,
         no: livre.no,
     })
@@ -163,19 +178,6 @@ fn contem_vao(vao: &Vao, no: u32) -> bool {
         }
 }
 
-/// Quantos níveis há do vão da raiz do interior até o vão `no` (a raiz é 1). `None` se não está.
-fn nivel_do_vao(vao: &Vao, no: u32, nivel: usize) -> Option<usize> {
-    if vao.no == no {
-        return Some(nivel);
-    }
-    match &vao.conteudo {
-        Conteudo::Livre(_) => None,
-        Conteudo::Dividido { partes, .. } => partes
-            .iter()
-            .find_map(|p| nivel_do_vao(&p.vao, no, nivel + 1)),
-    }
-}
-
 /// Candidato a divisão (1.4): o vão livre `no` do trecho `trecho` pode ser dividido pelo botão.
 fn eh_candidato(receita: &Receita, trecho: usize, no: u32) -> bool {
     let Some(t) = receita.trecho(trecho) else {
@@ -223,4 +225,115 @@ fn trecho_para_em_canto_cego(cantos: &[Canto], trecho: usize) -> bool {
                 Passa::Segundo => trecho == k,
             }
     })
+}
+
+#[cfg(test)]
+mod testes {
+    use super::*;
+    use modelo::{Base, Caixa, Chave, Fitas, Origem, Parte, Tampo, Transformacao, Veio};
+
+    fn mm(v: f64) -> modelo::Medida {
+        modelo::Medida::de_mm(v).unwrap()
+    }
+
+    /// Um trecho cujo interior tem `niveis - 1` vãos divididos em cascata (cada um com uma parte
+    /// `Proporcao(1)` que leva o de dentro) e, no fundo, um vão livre de nó `fundo` com a
+    /// prateleira de nó `item`. Com `niveis` = `PROFUNDIDADE_MAXIMA_VAOS`, o fundo está no nível
+    /// máximo, que o botão não divide.
+    fn receita_em_cascata(niveis: usize, fundo: u32, item: u32) -> Receita {
+        let mut vao = Vao {
+            no: fundo,
+            conteudo: Conteudo::Livre(vec![Item::PrateleirasRegulaveis {
+                no: item,
+                quantidade: 1,
+                recuo: mm(20.0),
+            }]),
+        };
+        for no in (0..niveis as u32 - 1).rev() {
+            vao = Vao {
+                no,
+                conteudo: Conteudo::Dividido {
+                    sentido: Sentido::Vertical,
+                    partes: vec![Parte::nova(Tamanho::Proporcao(1), vao)],
+                },
+            };
+        }
+        let caixa = Caixa {
+            largura: mm(900.0),
+            altura: mm(720.0),
+            profundidade: mm(560.0),
+            material_caixa: modelo::Id::novo(),
+            material_fundo: modelo::Id::novo(),
+            material_frente: modelo::Id::novo(),
+            material_fita_caixa: None,
+            material_fita_frente: None,
+            tampo: Tampo::Inteiro,
+            base: Base::Chao,
+            lateral_a_vista: [false, false],
+        };
+        Receita::um_trecho(
+            chapas::VERSAO_MOTOR,
+            caixa,
+            vao,
+            vec![],
+            modelo::PadraoConstrutivo::default(),
+            niveis as u32 + 100,
+        )
+    }
+
+    /// Uma prateleira regulável de `comprimento` mm, com a chave do item de nó `no` (o do vão).
+    fn prateleira_do_item(no: u32, comprimento: f64) -> Chapa {
+        Chapa {
+            movel: modelo::Id::novo(),
+            nome: None,
+            origem: Origem::Gerada {
+                chave: Chave {
+                    trecho: 0,
+                    no,
+                    papel: Papel::PrateleiraRegulavel,
+                    indice: 0,
+                },
+            },
+            papel: Papel::PrateleiraRegulavel,
+            comprimento: mm(comprimento),
+            largura: mm(500.0),
+            espessura: mm(18.0),
+            material: modelo::Id::novo(),
+            veio: Veio::Indiferente,
+            fitas: Fitas::default(),
+            usinagens: Vec::new(),
+            posicao: Transformacao::identidade(),
+            etiquetas: Vec::new(),
+            numero: 0,
+        }
+    }
+
+    #[test]
+    fn prateleira_larga_no_nivel_maximo_so_aparece_na_conferencia_da_tentativa() {
+        // O vão do fundo (nó 50) está no nível máximo: o botão não o divide, mas a prateleira
+        // dele tem 1200 mm (larga, passa de 1000). A conferência de uma tentativa a vê.
+        let receita = receita_em_cascata(PROFUNDIDADE_MAXIMA_VAOS, 50, 60);
+        let chapas = [prateleira_do_item(60, 1200.0)];
+        assert!(vaos_largos_das_chapas(&receita, chapas.iter()).is_empty());
+        assert_eq!(
+            vaos_com_chapa_larga_das_chapas(&receita, chapas.iter()),
+            vec![VaoLargo { trecho: 0, no: 50 }]
+        );
+        // Com 900 mm, a prateleira não é larga: nada aparece em nenhuma das duas.
+        let estreita = [prateleira_do_item(60, 900.0)];
+        assert!(vaos_com_chapa_larga_das_chapas(&receita, estreita.iter()).is_empty());
+    }
+
+    #[test]
+    fn prateleira_larga_em_vao_candidato_aparece_nas_duas() {
+        // Um nível abaixo do máximo: o vão do fundo ainda é candidato.
+        let receita = receita_em_cascata(PROFUNDIDADE_MAXIMA_VAOS - 1, 50, 60);
+        let chapas = [prateleira_do_item(60, 1200.0)];
+        let esperado = vec![VaoLargo { trecho: 0, no: 50 }];
+        assert_eq!(vaos_largos_das_chapas(&receita, chapas.iter()), esperado);
+        assert_eq!(
+            vaos_com_chapa_larga_das_chapas(&receita, chapas.iter()),
+            esperado
+        );
+    }
 }

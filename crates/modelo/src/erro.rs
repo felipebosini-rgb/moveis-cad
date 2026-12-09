@@ -219,6 +219,8 @@ pub enum Erro {
     CorrerSemFolhas { movel: Id<Movel>, frente: u32 },
     /// Frente que não é de correr com dados de folhas de correr.
     FolhasEmFrenteQueNaoCorre { movel: Id<Movel>, frente: u32 },
+    /// Frente que não é a porta de canto com dobradiça de ligação (só a porta de canto usa).
+    LigacaoForaDaPortaDeCanto { movel: Id<Movel>, frente: u32 },
     /// Frente de correr com dobradiça ou pistão (ferragens de porta de abrir e de basculante).
     FerragemDeAbrirEmCorrer {
         movel: Id<Movel>,
@@ -644,6 +646,10 @@ impl fmt::Display for Erro {
             Erro::FolhasEmFrenteQueNaoCorre { movel, frente } => write!(
                 f,
                 "móvel {movel}: a frente {frente} não é de correr, mas tem dados de folhas de correr"
+            ),
+            Erro::LigacaoForaDaPortaDeCanto { movel, frente } => write!(
+                f,
+                "móvel {movel}: a frente {frente} tem dobradiça de ligação, mas só a porta de canto tem"
             ),
             Erro::FerragemDeAbrirEmCorrer {
                 movel,

@@ -1,13 +1,13 @@
 //! O exemplo da versão 10 do formato (a régua do canto do móvel `0x78` fora do valor de fábrica,
 //! 30 mm, junto dos cantos entre trechos do U) é histórico: abre pelas conversões até a atual
-//! (10 → 11 → 12) e avisa da primeira gravação. Um programa da versão 12 recusa um arquivo de
-//! versão 13. O exemplo da versão atual é o de `formato_v12`.
+//! (10 → 11 → 12 → 13) e avisa da primeira gravação. Um programa da versão 13 recusa um arquivo
+//! de versão 14. O exemplo da versão atual é o de `formato_v13`.
 //!
 //! O exemplo são as **entradas** do pacote, soltas em `tests/dados/v10/`, e o arquivo ZIP real
 //! `tests/dados/exemplo-v10.axarq` (gravado pelo programa da versão 10 e **nunca mais regravado**).
 //! O projeto é o [`projeto_completo_v10`].
 //!
-//! Para gravar (só ao criar o exemplo; recusa se já existe), agora só a versão atual: ver `formato_v11`.
+//! Para gravar (só ao criar o exemplo; recusa se já existe), agora só a versão atual: ver `formato_v13`.
 
 mod comum;
 
@@ -86,7 +86,7 @@ fn exemplo_v10_abre_e_e_igual_ao_esperado() {
         Pacote::de_entradas(entradas.clone(), &Limites::default()).expect("o exemplo v10 abre");
     assert_eq!(lido, esperado());
     assert_eq!(lido.manifesto.versao_formato, VERSAO_FORMATO);
-    // Regravar hoje (com a versão 11) é conferido no `formato_v11`: este exemplo nunca é regravado.
+    // Regravar hoje (com a versão 13) é conferido no `formato_v13`: este exemplo nunca é regravado.
 }
 
 #[test]
@@ -201,12 +201,12 @@ fn exemplo_v10_tem_a_regua_do_canto_fora_do_padrao() {
 }
 
 #[test]
-fn versao_13_e_recusada_com_o_aviso_de_versao_mais_nova() {
+fn versao_14_e_recusada_com_o_aviso_de_versao_mais_nova() {
     let mut entradas = ler_pasta(&dados("v10"));
     for e in &mut entradas {
         if e.nome == "manifesto.json" {
             let mut m: serde_json::Value = serde_json::from_slice(&e.bytes).unwrap();
-            m["versao_formato"] = serde_json::json!(13);
+            m["versao_formato"] = serde_json::json!(14);
             e.bytes = serde_json::to_vec_pretty(&m).unwrap();
         }
     }
@@ -215,14 +215,14 @@ fn versao_13_e_recusada_com_o_aviso_de_versao_mais_nova() {
         matches!(
             erro,
             ErroPacote::VersaoMaisNova {
-                arquivo: 13,
-                programa: 12
+                arquivo: 14,
+                programa: 13
             }
         ),
         "{erro:?}"
     );
     assert!(
-        erro.to_string().contains("versão 13") && erro.to_string().contains("mais nova"),
+        erro.to_string().contains("versão 14") && erro.to_string().contains("mais nova"),
         "{erro}"
     );
 }

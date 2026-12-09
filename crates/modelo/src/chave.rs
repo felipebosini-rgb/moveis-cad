@@ -137,8 +137,8 @@ impl std::fmt::Display for Chave {
 /// Tipo de uma ferragem gerada pelo motor de caixa.
 ///
 /// No JSON: `"minifix"`, `"cavilha"`, `"parafuso"`, `"dobradica"`, `"corredica"`,
-/// `"suporte"`, `"puxador"`, `"pistao"`, `"trilho"`, `"roldana"`, `"tubo_cabideiro"`,
-/// `"suporte_cabideiro"`.
+/// `"suporte"`, `"puxador"`, `"pistao"`, `"trilho"`, `"roldana"`, `"dobradica_de_ligacao"`,
+/// `"ferragem_de_canto"`, `"tubo_cabideiro"`, `"suporte_cabideiro"`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TipoFerragem {
@@ -157,6 +157,10 @@ pub enum TipoFerragem {
     Trilho,
     /// Roldanas de uma folha da porta de correr.
     Roldana,
+    /// Dobradiça de ligação entre as folhas da porta de canto em L.
+    DobradicaDeLigacao,
+    /// Ferragem de canto (carrossel, meia-lua ou canto mágico) no vão do canto.
+    FerragemDeCanto,
     /// Tubo do cabideiro (no vão). Fim do enum: a ordem das outras variantes não muda.
     TuboCabideiro,
     /// Suporte do tubo do cabideiro (um por lateral do vão).
@@ -177,6 +181,8 @@ impl TipoFerragem {
             TipoFerragem::Pistao => "pistao",
             TipoFerragem::Trilho => "trilho",
             TipoFerragem::Roldana => "roldana",
+            TipoFerragem::DobradicaDeLigacao => "dobradica_de_ligacao",
+            TipoFerragem::FerragemDeCanto => "ferragem_de_canto",
             TipoFerragem::TuboCabideiro => "tubo_cabideiro",
             TipoFerragem::SuporteCabideiro => "suporte_cabideiro",
         }
@@ -195,6 +201,8 @@ impl TipoFerragem {
             TipoFerragem::Pistao => "pistão",
             TipoFerragem::Trilho => "trilho de correr",
             TipoFerragem::Roldana => "roldanas",
+            TipoFerragem::DobradicaDeLigacao => "dobradiça de ligação",
+            TipoFerragem::FerragemDeCanto => "ferragem de canto",
             TipoFerragem::TuboCabideiro => "tubo de cabideiro",
             TipoFerragem::SuporteCabideiro => "suporte de cabideiro",
         }

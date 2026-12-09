@@ -1,6 +1,6 @@
 //! O exemplo da versão 9 do formato (cantos entre trechos: o U do móvel `0x78`, com o canto de
 //! cada trecho) é histórico: abre pelas conversões até a atual (9 → 10 por último) e avisa da
-//! primeira gravação. Um programa da versão 12 recusa um arquivo de versão 13.
+//! primeira gravação. Um programa da versão 13 recusa um arquivo de versão 14.
 //!
 //! O exemplo são as **entradas** do pacote, soltas em `tests/dados/v9/`, e o arquivo ZIP real
 //! `tests/dados/exemplo-v9.axarq` (gravado pelo programa de hoje e **nunca mais regravado**). O
@@ -242,12 +242,12 @@ fn exemplo_v9_tem_o_que_a_versao_traz() {
 }
 
 #[test]
-fn versao_13_e_recusada_com_o_aviso_de_versao_mais_nova() {
+fn versao_14_e_recusada_com_o_aviso_de_versao_mais_nova() {
     let mut entradas = ler_pasta(&dados("v9"));
     for e in &mut entradas {
         if e.nome == "manifesto.json" {
             let mut m: serde_json::Value = serde_json::from_slice(&e.bytes).unwrap();
-            m["versao_formato"] = serde_json::json!(13);
+            m["versao_formato"] = serde_json::json!(14);
             e.bytes = serde_json::to_vec_pretty(&m).unwrap();
         }
     }
@@ -256,14 +256,14 @@ fn versao_13_e_recusada_com_o_aviso_de_versao_mais_nova() {
         matches!(
             erro,
             ErroPacote::VersaoMaisNova {
-                arquivo: 13,
-                programa: 12
+                arquivo: 14,
+                programa: 13
             }
         ),
         "{erro:?}"
     );
     assert!(
-        erro.to_string().contains("versão 13") && erro.to_string().contains("mais nova"),
+        erro.to_string().contains("versão 14") && erro.to_string().contains("mais nova"),
         "{erro}"
     );
 }

@@ -113,7 +113,7 @@ fn objeto_so_aparece_no_json_quando_existe() {
     );
     // O arquivo v3, convertido, é o exemplo de hoje sem o que a v5 acrescentou.
     let do_arquivo: serde_json::Value =
-        comum::projeto_v3_para_v12(serde_json::from_str(&ler("projeto-v3.json")).unwrap());
+        comum::projeto_v3_para_v13(serde_json::from_str(&ler("projeto-v3.json")).unwrap());
     let mut de_hoje = serde_json::to_value(exemplo_completo()).unwrap();
     comum::sem_o_que_a_v5_acrescenta(&mut de_hoje);
     assert_eq!(de_hoje, do_arquivo);

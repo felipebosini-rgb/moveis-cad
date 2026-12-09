@@ -211,6 +211,7 @@ pub fn montar(g: &ReceitaGen) -> Receita {
             id(DOBRADICA)
         };
         Some(Frente {
+            ligacao: None,
             no,
             cobre,
             tipo,

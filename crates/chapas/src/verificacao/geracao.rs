@@ -131,6 +131,8 @@ fn especifico(p: &Pendencia) -> Option<Codigo> {
             | TipoFerragem::Pistao
             | TipoFerragem::Trilho
             | TipoFerragem::Roldana
+            | TipoFerragem::DobradicaDeLigacao
+            | TipoFerragem::FerragemDeCanto
             | TipoFerragem::TuboCabideiro
             | TipoFerragem::SuporteCabideiro => None,
         },

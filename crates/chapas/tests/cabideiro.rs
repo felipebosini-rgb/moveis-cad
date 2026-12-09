@@ -1,4 +1,4 @@
-//! O cabideiro no vão (motor 9): o tubo entre as peças do vão, os suportes nas laterais com os
+//! O cabideiro no vão (motor 10): o tubo entre as peças do vão, os suportes nas laterais com os
 //! furos na altura do eixo do tubo, as pendências e os avisos CH028 a CH030.
 //!
 //! As medidas são as da proposta (regra de tubo e de suporte, ver `modelo::RegraTuboCabideiro`):

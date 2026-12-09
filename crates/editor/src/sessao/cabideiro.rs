@@ -1,4 +1,4 @@
-//! O cabideiro na sessão (motor 9): pôr e tirar no vão livre vazio da elevação aberta, o painel
+//! O cabideiro na sessão (motor 10): pôr e tirar no vão livre vazio da elevação aberta, o painel
 //! do vão (tubo, suporte, distância do topo) e o que a sessão recusa. Cada ação é **um passo** de
 //! desfazer ([`EdicaoDoMovel::PorCabideiro`], [`EdicaoDoMovel::RemoverItem`] e
 //! [`EdicaoDoMovel::CampoDoCabideiro`]). O tubo e o suporte do padrão são os do móvel

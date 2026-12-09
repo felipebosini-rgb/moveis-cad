@@ -1,4 +1,4 @@
-//! O cabideiro na lista de compras (motor 9): o tubo sai com o comprimento nominal, como a
+//! O cabideiro na lista de compras (motor 10): o tubo sai com o comprimento nominal, como a
 //! corrediça, e cada suporte sai como uma linha de ferragem.
 
 mod comum;

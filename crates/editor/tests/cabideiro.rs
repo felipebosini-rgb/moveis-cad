@@ -1,4 +1,4 @@
-//! O cabideiro na sessão (motor 9): pôr, tirar e mudar os campos no vão livre vazio da elevação,
+//! O cabideiro na sessão (motor 10): pôr, tirar e mudar os campos no vão livre vazio da elevação,
 //! um passo de desfazer por ação, as recusas, e o cabideiro dos closets em L.
 
 use catalogo::CatalogoDaEmpresa;

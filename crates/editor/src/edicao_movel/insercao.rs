@@ -231,6 +231,8 @@ impl ItensDoVao {
                     r.fixa_proporcional.get_or_insert(*no);
                 }
                 Item::Gaveteiro { .. } => r.gaveteiro = true,
+                // A ferragem de canto não conta como item de vão para a inserção (ainda sem tela).
+                Item::FerragemDeCanto { .. } => {}
                 Item::Cabideiro { .. } => r.cabideiro = true,
                 Item::PrateleirasRegulaveis { quantidade, .. } => {
                     r.regulaveis += u32::from(*quantidade);

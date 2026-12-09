@@ -494,6 +494,7 @@ fn frente_sobre_o_gaveteiro(
     puxador: bool,
 ) {
     r.trechos[0].frentes.push(Frente {
+        ligacao: None,
         no: r.proximo_no,
         cobre: vec![1],
         tipo,
@@ -852,6 +853,7 @@ fn ch008_desconta_a_frente_embutida() {
     r.trechos[0].caixa.profundidade = mm(550.0);
     // Frente embutida que cobre exatamente o vão do gaveteiro (empresta a sobreposição).
     r.trechos[0].frentes.push(Frente {
+        ligacao: None,
         no: r.proximo_no,
         cobre: vec![1],
         tipo: TipoFrente::Fixa,
@@ -905,6 +907,7 @@ fn ch008_frente_embutida_muda_a_corredica() {
         r.trechos[0].caixa.profundidade = mm(545.0);
         if embutida {
             r.trechos[0].frentes.push(Frente {
+                ligacao: None,
                 no: r.proximo_no,
                 cobre: vec![1],
                 tipo: TipoFrente::Fixa,

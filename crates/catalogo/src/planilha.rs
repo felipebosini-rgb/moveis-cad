@@ -897,6 +897,12 @@ fn regra_inicial(modelo: &str) -> Option<RegraFuracao> {
         "pistao" => RegraFuracao::pistao(),
         "trilho" => RegraFuracao::trilho(),
         "sem_usinagem" => RegraFuracao::sem_usinagem(),
+        "dobradica_de_ligacao" | "ligacao" => RegraFuracao::dobradica_de_ligacao(),
+        // As três ferragens de canto são o mesmo modelo (`ferragem_de_canto`) com o tipo de cada
+        // uma e os valores iniciais da tabela desse tipo.
+        "carrossel" => RegraFuracao::carrossel(),
+        "meia_lua" => RegraFuracao::meia_lua(),
+        "canto_magico" => RegraFuracao::canto_magico(),
         "tubo_cabideiro" | "cabideiro" => RegraFuracao::tubo_cabideiro(),
         "suporte_cabideiro" => RegraFuracao::suporte_cabideiro(),
         _ => return None,
@@ -915,6 +921,10 @@ pub const MODELOS_DE_REGRA: &[&str] = &[
     "pistao",
     "trilho",
     "sem_usinagem",
+    "dobradica_de_ligacao",
+    "carrossel",
+    "meia_lua",
+    "canto_magico",
     "tubo_cabideiro",
     "suporte_cabideiro",
 ];
@@ -938,6 +948,28 @@ fn regra_da_planilha(modelo: &str, medidas: Option<&str>) -> Result<RegraFuracao
     })?;
     let Some(medidas) = medidas.filter(|m| !m.trim().is_empty()) else {
         return Ok(inicial);
+    };
+    // Na ferragem de canto, `tipo=...` troca o tipo e a base passa a ser a tabela desse tipo (e
+    // não a do modelo da linha): `tipo=meia_lua` em uma linha de carrossel dá a meia-lua inicial.
+    let inicial = match inicial {
+        RegraFuracao::FerragemDeCanto(_) => {
+            let tipo = medidas.split(';').map(str::trim).find_map(|par| {
+                let (nome, valor) = par.split_once('=')?;
+                (chave_normalizada(nome) == "tipo").then(|| chave_normalizada(valor))
+            });
+            match tipo {
+                Some(t) => regra_inicial(&t)
+                    .filter(|r| matches!(r, RegraFuracao::FerragemDeCanto(_)))
+                    .ok_or_else(|| {
+                        (
+                            5,
+                            format!("tipo: {t:?} não é carrossel, meia_lua nem canto_magico"),
+                        )
+                    })?,
+                None => inicial,
+            }
+        }
+        outra => outra,
     };
     let mut json = serde_json::to_value(&inicial).expect("a regra vira JSON");
     let objeto = json.as_object_mut().expect("a regra é um objeto");
@@ -1010,12 +1042,7 @@ fn regra_da_planilha(modelo: &str, medidas: Option<&str>) -> Result<RegraFuracao
 /// valor é `false` quando a regra também difere em tabela (que a planilha não carrega).
 fn medidas_da_regra(regra: &RegraFuracao) -> (String, bool) {
     let json = serde_json::to_value(regra).expect("a regra vira JSON");
-    let modelo = json
-        .get("modelo")
-        .and_then(Value::as_str)
-        .unwrap_or_default()
-        .to_owned();
-    let Some(inicial) = regra_inicial(&modelo) else {
+    let Some(inicial) = regra_inicial(&nome_do_modelo_na_planilha(&json)) else {
         return (String::new(), false);
     };
     let inicial = serde_json::to_value(inicial).expect("a regra vira JSON");
@@ -1046,6 +1073,23 @@ fn medidas_da_regra(regra: &RegraFuracao) -> (String, bool) {
         }
     }
     (pares.join("; "), so_escalares)
+}
+
+/// O nome do modelo de regra como a planilha escreve: o da regra, e na ferragem de canto o do
+/// tipo (`carrossel`, `meia_lua` ou `canto_magico`), que é o que a planilha aceita.
+fn nome_do_modelo_na_planilha(json: &Value) -> String {
+    let modelo = json
+        .get("modelo")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    if modelo == "ferragem_de_canto" {
+        json.get("tipo")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned()
+    } else {
+        modelo.to_owned()
+    }
 }
 
 // ------------------------------------------------------------------ escrita
@@ -1216,8 +1260,7 @@ pub fn exportar(catalogo: &CatalogoDaEmpresa) -> (Vec<u8>, Vec<String>) {
             ));
         }
         let modelo = serde_json::to_value(&i.regra)
-            .ok()
-            .and_then(|v| v.get("modelo").and_then(Value::as_str).map(str::to_owned))
+            .map(|v| nome_do_modelo_na_planilha(&v))
             .unwrap_or_default();
         ferragens.push(vec![
             txt(&i.codigo),

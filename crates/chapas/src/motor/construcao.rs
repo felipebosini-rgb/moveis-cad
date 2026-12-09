@@ -345,6 +345,7 @@ pub(crate) fn construir(
         construcoes.push(c);
     }
     canto::prateleiras_de_canto(&mut construcoes, receita);
+    canto::portas_de_canto(&mut construcoes, receita);
 
     let mut base = Montagem::default();
     for (i, c) in construcoes.into_iter().enumerate() {
@@ -470,7 +471,9 @@ fn construir_trecho_sem<'a>(
     for (i, f) in frentes_validas() {
         if !matches!(
             f.tipo,
-            modelo::TipoFrente::Aberto | modelo::TipoFrente::Correr
+            modelo::TipoFrente::Aberto
+                | modelo::TipoFrente::Correr
+                | modelo::TipoFrente::PortaDeCanto
         ) && let [no] = f.cobre.as_slice()
             && com_gaveteiro.contains(no)
         {
@@ -482,7 +485,9 @@ fn construir_trecho_sem<'a>(
             f.sobreposicao == modelo::Sobreposicao::Embutida
                 && !matches!(
                     f.tipo,
-                    modelo::TipoFrente::Aberto | modelo::TipoFrente::Correr
+                    modelo::TipoFrente::Aberto
+                        | modelo::TipoFrente::Correr
+                        | modelo::TipoFrente::PortaDeCanto
                 )
         })
         .flat_map(|(_, f)| f.cobre.iter().copied())

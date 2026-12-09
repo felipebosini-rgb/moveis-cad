@@ -1489,37 +1489,66 @@
       "tipo": "roldana",
       "unidade": "un"
     },
-    "00000000-0000-0000-0000-000000000030": {
-      "codigo": "TUB30",
+    "00000000-0000-0000-0000-00000000001e": {
+      "codigo": "CAR-1",
       "codigos_externos": {},
-      "nome": "Tubo cabideiro oblongo 30×15",
+      "nome": "Ferragem de canto carrossel (a conferir)",
       "regra": {
-        "altura_minima_livre": 900.0,
-        "altura_secao": 15.0,
-        "comprimento_desconto": 4.0,
-        "distancia_topo": 60.0,
-        "largura_maxima_sem_apoio": 1000.0,
-        "largura_secao": 30.0,
-        "modelo": "tubo_cabideiro",
-        "profundidade_minima": 500.0
+        "altura_minima": 600.0,
+        "altura_primeiro_furo": 0.0,
+        "diametro_furo": 4.0,
+        "distancia_entre_furos": 32.0,
+        "distancia_lado": 450.0,
+        "distancia_profundidade": 450.0,
+        "fixacao": "base_e_tampo",
+        "furos": 3,
+        "lado": "canto",
+        "largura_minima": 800.0,
+        "modelo": "ferragem_de_canto",
+        "profundidade": "fundo",
+        "profundidade_furo": 10.0,
+        "profundidade_minima": 500.0,
+        "tipo": "carrossel"
       },
       "revisao": 1,
-      "tipo": "tubo de cabideiro",
+      "tipo": "ferragem de canto",
       "unidade": "un"
     },
-    "00000000-0000-0000-0000-000000000031": {
-      "codigo": "SUP30",
+    "00000000-0000-0000-0000-00000000001f": {
+      "codigo": "DLI-1",
       "codigos_externos": {},
-      "nome": "Suporte lateral para tubo oblongo",
+      "nome": "Dobradiça de ligação (a conferir)",
       "regra": {
-        "diametro_furo": 3.0,
-        "distancia_entre_furos": 32.0,
-        "furos": 2,
-        "modelo": "suporte_cabideiro",
-        "profundidade_furo": 10.0
+        "diametro_caneco": 35.0,
+        "diametro_furo_base": 5.0,
+        "distancia_base_borda": 37.0,
+        "distancia_caneco_borda": 22.5,
+        "distancia_entre_furos_base": 32.0,
+        "distancia_extremas": 100.0,
+        "modelo": "dobradica_de_ligacao",
+        "profundidade_caneco": 12.5,
+        "profundidade_furo_base": 12.0,
+        "quantidade": [
+          {
+            "ate": 900.0,
+            "quantidade": 2
+          },
+          {
+            "ate": 1600.0,
+            "quantidade": 3
+          },
+          {
+            "ate": 2000.0,
+            "quantidade": 4
+          },
+          {
+            "ate": null,
+            "quantidade": 5
+          }
+        ]
       },
       "revisao": 1,
-      "tipo": "suporte de cabideiro",
+      "tipo": "dobradiça de ligação",
       "unidade": "un"
     }
   },
@@ -1745,7 +1774,7 @@
     },
     "endereco": "Rua das Flores, 100",
     "nome": "Apartamento 101",
-    "proximo_numero_movel": 6,
+    "proximo_numero_movel": 5,
     "responsavel": "Eng. Fulana",
     "versao_formato": 12
   },
@@ -3202,12 +3231,12 @@
                   2
                 ],
                 "dobradica": null,
+                "ligacao": "00000000-0000-0000-0000-00000000001f",
                 "no": 4,
                 "puxador": null,
                 "sobreposicao": "total",
                 "tipo": {
-                  "lado": "esquerda",
-                  "tipo": "porta"
+                  "tipo": "porta_de_canto"
                 }
               }
             ],
@@ -3216,291 +3245,9 @@
                 "tipo": "livre",
                 "valor": [
                   {
-                    "altura": {
-                      "tipo": "proporcao",
-                      "valor": 1
-                    },
+                    "item": "00000000-0000-0000-0000-00000000001e",
                     "no": 3,
-                    "tipo": "prateleira_fixa"
-                  }
-                ]
-              },
-              "no": 2
-            }
-          },
-          {
-            "caixa": {
-              "altura": 2100.0,
-              "base": {
-                "tipo": "chao"
-              },
-              "largura": 1200.0,
-              "lateral_a_vista": [
-                false,
-                false
-              ],
-              "material_caixa": "00000000-0000-0000-0000-00000000000a",
-              "material_fita_caixa": "00000000-0000-0000-0000-00000000000c",
-              "material_fita_frente": null,
-              "material_frente": "00000000-0000-0000-0000-00000000000e",
-              "material_fundo": "00000000-0000-0000-0000-00000000000b",
-              "profundidade": 580.0,
-              "tampo": {
-                "tipo": "nenhum"
-              }
-            },
-            "frentes": [
-              {
-                "cobre": [
-                  5
-                ],
-                "correr": {
-                  "larguras": [
-                    {
-                      "tipo": "proporcao",
-                      "valor": 1
-                    },
-                    {
-                      "tipo": "fixo",
-                      "valor": 600.0
-                    }
-                  ],
-                  "montagem": "interna",
-                  "roldanas": "00000000-0000-0000-0000-00000000001d",
-                  "trilho": "00000000-0000-0000-0000-00000000001c"
-                },
-                "dobradica": null,
-                "no": 6,
-                "puxador": null,
-                "sobreposicao": "total",
-                "tipo": {
-                  "tipo": "correr"
-                }
-              }
-            ],
-            "interior": {
-              "conteudo": {
-                "tipo": "livre",
-                "valor": []
-              },
-              "no": 5
-            }
-          }
-        ]
-      }
-    },
-    "00000000-0000-0000-0000-000000000079": {
-      "ajustes": [],
-      "ambiente": "00000000-0000-0000-0000-00000000001e",
-      "encostado_em": null,
-      "etiquetas": [
-        "00000000-0000-0000-0000-000000000001"
-      ],
-      "nome": "Cabideiro",
-      "numero": 5,
-      "posicao": {
-        "rotacao": [
-          [
-            -1.0,
-            -0.0,
-            0.0
-          ],
-          [
-            0.0,
-            -1.0,
-            0.0
-          ],
-          [
-            0.0,
-            0.0,
-            1.0
-          ]
-        ],
-        "translacao": [
-          3000.0,
-          600.0,
-          0.0
-        ]
-      },
-      "proximo_numero_peca": 8,
-      "receita": {
-        "cantos": [
-          {
-            "passa": "segundo",
-            "regua": 0.0,
-            "tipo": "cego",
-            "virada": "esquerda"
-          },
-          {
-            "passa": "primeiro",
-            "regua": 0.0,
-            "tipo": "cego",
-            "virada": "direita"
-          }
-        ],
-        "motor": 1,
-        "padrao": {
-          "base": {
-            "altura": 100.0,
-            "recuo_rodape": 50.0,
-            "tipo": "pes"
-          },
-          "fita": {
-            "caixa": "so_frente",
-            "desconta_a_partir_de": 1.0,
-            "frentes": "todas",
-            "lateral_a_vista": "todas_menos_traseira",
-            "pecas_gaveta": "so_cima",
-            "rodape": "cima_e_pontas"
-          },
-          "folga_de_encaixe": 5.0,
-          "folgas": {
-            "borda_externa": 1.5,
-            "entre_gavetas": 3.0,
-            "entre_portas": 3.0
-          },
-          "fundo": {
-            "folga_largura": 0.5,
-            "folga_profundidade": 1.0,
-            "profundidade": 8.0,
-            "recuo": 18.0,
-            "tipo": "rasgo"
-          },
-          "gaveta": {
-            "altura_minima": 60.0,
-            "folga_vao": 5.0,
-            "fundo": "pregado_por_baixo",
-            "recuo_baixo": 20.0,
-            "recuo_cima": 25.0
-          },
-          "itens": {
-            "cavilha": null,
-            "minifix": null,
-            "parafuso": null,
-            "suporte_prateleira": null
-          },
-          "juncao": "parafuso",
-          "largura_travessa": 80.0,
-          "limites": {
-            "distancia_minima_furo_borda": 8.0,
-            "espessura_maxima_chapa": 40.0,
-            "espessura_minima_chapa": 3.0,
-            "largura_maxima_porta": 600.0,
-            "medida_minima_peca": null,
-            "sobra_minima_furo_borda": 3.0,
-            "vao_maximo_prateleira": [
-              {
-                "espessura": 15.0,
-                "vao_maximo": 900.0
-              },
-              {
-                "espessura": 18.0,
-                "vao_maximo": 1000.0
-              }
-            ]
-          },
-          "montagem": "laterais_inteiras",
-          "prateleira": {
-            "fundo": 0.0,
-            "lateral": 1.0
-          },
-          "puxador": {
-            "altura_maxima_porta": 1000.0,
-            "distancia_da_borda": 50.0,
-            "gaveta": "centralizado",
-            "porta": "canto_oposto_a_dobradica"
-          },
-          "recuo_prateleira": 20.0,
-          "reforco_de_canto": 80.0,
-          "regua_de_canto": 30.0
-        },
-        "proximo_no": 7,
-        "trechos": [
-          {
-            "caixa": {
-              "altura": 2100.0,
-              "base": {
-                "tipo": "chao"
-              },
-              "largura": 600.0,
-              "lateral_a_vista": [
-                false,
-                false
-              ],
-              "material_caixa": "00000000-0000-0000-0000-00000000000a",
-              "material_fita_caixa": "00000000-0000-0000-0000-00000000000c",
-              "material_fita_frente": null,
-              "material_frente": "00000000-0000-0000-0000-00000000000e",
-              "material_fundo": "00000000-0000-0000-0000-00000000000b",
-              "profundidade": 580.0,
-              "tampo": {
-                "tipo": "nenhum"
-              }
-            },
-            "frentes": [],
-            "interior": {
-              "conteudo": {
-                "tipo": "livre",
-                "valor": [
-                  {
-                    "distancia_topo": 100.0,
-                    "no": 1,
-                    "suporte": "00000000-0000-0000-0000-000000000031",
-                    "tipo": "cabideiro",
-                    "tubo": "00000000-0000-0000-0000-000000000030"
-                  }
-                ]
-              },
-              "no": 0
-            }
-          },
-          {
-            "caixa": {
-              "altura": 2100.0,
-              "base": {
-                "tipo": "chao"
-              },
-              "largura": 900.0,
-              "lateral_a_vista": [
-                false,
-                false
-              ],
-              "material_caixa": "00000000-0000-0000-0000-00000000000a",
-              "material_fita_caixa": "00000000-0000-0000-0000-00000000000c",
-              "material_fita_frente": null,
-              "material_frente": "00000000-0000-0000-0000-00000000000e",
-              "material_fundo": "00000000-0000-0000-0000-00000000000b",
-              "profundidade": 580.0,
-              "tampo": {
-                "tipo": "nenhum"
-              }
-            },
-            "frentes": [
-              {
-                "cobre": [
-                  2
-                ],
-                "dobradica": null,
-                "no": 4,
-                "puxador": null,
-                "sobreposicao": "total",
-                "tipo": {
-                  "lado": "esquerda",
-                  "tipo": "porta"
-                }
-              }
-            ],
-            "interior": {
-              "conteudo": {
-                "tipo": "livre",
-                "valor": [
-                  {
-                    "altura": {
-                      "tipo": "proporcao",
-                      "valor": 1
-                    },
-                    "no": 3,
-                    "tipo": "prateleira_fixa"
+                    "tipo": "ferragem_de_canto"
                   }
                 ]
               },

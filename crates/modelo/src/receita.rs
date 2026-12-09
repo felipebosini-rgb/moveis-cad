@@ -459,6 +459,14 @@ pub enum Item {
         #[serde(default, skip_serializing_if = "ConstrucaoDoGaveteiro::vazia")]
         construcao: ConstrucaoDoGaveteiro,
     },
+    /// Ferragem de canto (carrossel, meia-lua ou canto mágico) num vão livre do canto: não gera
+    /// chapa, só furos nas peças do vão (base e tampo, ou a lateral da abertura). O item tem a
+    /// regra [`RegraFuracao::FerragemDeCanto`](crate::RegraFuracao::FerragemDeCanto).
+    ///
+    /// Decisão de conflito (política do gerente): o vão com ferragem de canto leva só ela. Outro
+    /// item no mesmo vão (prateleiras, gaveteiro) é conflito, e a mensagem diz "a ferragem de
+    /// canto pede o vão só para ela". As prateleiras atravessariam a ferragem.
+    FerragemDeCanto { no: u32, item: Id<ItemFerragem> },
     /// Cabideiro: um tubo (oblongo, de metal) preso por suportes nas faces laterais do vão. Só
     /// cabe num vão folha vazio (é o único item dele). `tubo` e `suporte` são itens do catálogo
     /// do projeto; `suporte` = `None` é o tubo sem suporte (o motor avisa). `distancia_topo` vai
@@ -564,6 +572,7 @@ impl Item {
             Item::PrateleiraFixa { no, .. }
             | Item::PrateleirasRegulaveis { no, .. }
             | Item::Gaveteiro { no, .. }
+            | Item::FerragemDeCanto { no, .. }
             | Item::Cabideiro { no, .. } => *no,
         }
     }
@@ -583,6 +592,11 @@ pub struct Frente {
     /// basculante usa; ausente no JSON vale `None`, e `None` não é gravado.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pistao: Option<Id<ItemFerragem>>,
+    /// Dobradiça de ligação entre as duas folhas da porta de canto (a folha de P e a de S).
+    /// Só a frente [`TipoFrente::PortaDeCanto`] usa; ausente no JSON vale `None`, e `None` não é
+    /// gravado.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ligacao: Option<Id<ItemFerragem>>,
     /// As folhas da porta de correr. Só a frente [`TipoFrente::Correr`] usa (e precisa dele); a
     /// validação recusa o contrário. Ausente no JSON vale `None`, e `None` não é gravado.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -657,6 +671,10 @@ pub enum TipoFrente {
     /// Portas de correr (duas ou mais folhas num trilho): os dados ficam em
     /// [`Frente::correr`].
     Correr,
+    /// Porta do vão do canto do trecho que passa (P). No canto **aberto** sai em L: a folha de P
+    /// e a folha de S (a do trecho que para) unidas pela dobradiça de ligação
+    /// ([`Frente::ligacao`]). No canto **cego** sai só a folha de P, na parte visível do vão.
+    PortaDeCanto,
 }
 
 /// Como a frente fica em relação à caixa.

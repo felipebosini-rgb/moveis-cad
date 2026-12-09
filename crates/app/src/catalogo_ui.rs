@@ -359,6 +359,8 @@ fn nome_do_modelo(regra: &RegraFuracao) -> &'static str {
         RegraFuracao::TuboCabideiro(_) => "tubo de cabideiro",
         RegraFuracao::SuporteCabideiro(_) => "suporte de cabideiro",
         RegraFuracao::SemUsinagem => "sem usinagem (roldanas)",
+        RegraFuracao::DobradicaDeLigacao(_) => "dobradiça de ligação",
+        RegraFuracao::FerragemDeCanto(_) => "ferragem de canto",
     }
 }
 

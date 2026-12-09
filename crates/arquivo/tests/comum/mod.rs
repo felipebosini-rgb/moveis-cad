@@ -240,6 +240,7 @@ pub fn projeto_completo_v6() -> Projeto {
                     }]),
                 },
                 frentes: vec![Frente {
+                    ligacao: None,
                     no: 4,
                     cobre: vec![2],
                     tipo: TipoFrente::Porta {
@@ -440,6 +441,7 @@ pub fn projeto_completo_v8() -> Projeto {
                     conteudo: Conteudo::Livre(Vec::new()),
                 },
                 frentes: vec![Frente {
+                    ligacao: None,
                     no: 6,
                     cobre: vec![5],
                     tipo: TipoFrente::Correr,
@@ -569,15 +571,89 @@ pub fn projeto_completo_v11() -> Projeto {
     p
 }
 
-/// O completo da versão 12: o da 11 mais um cabideiro (`Item::Cabideiro`, tubo e suporte do
-/// catálogo) num móvel novo do exemplo, cópia da torre `0x78` com o vão só com o cabideiro (um
-/// vão folha vazio, como a regra pede), para que o exemplo v12 leve o item novo gravado no arquivo.
+/// O projeto de exemplo da versão 4 do formato, já na forma da versão atual (receitas com
+/// `trechos`): o [`projeto_completo`] mais vistas nomeadas, pranchas (com carimbo e janelas de
+/// vista, uma delas solta e travada) e o desenho livre de uma vista. Montado por transação, com
+/// identificadores fixos. Como o arquivo v4 abre convertido, é o que o exemplo v4 vira ao abrir.
+/// O completo da versão 12: o da 11 com a porta de canto e a ferragem de canto do móvel `0x78`.
+/// O trecho B (o que passa pelos dois cantos do U, 900 mm) leva a porta de canto (`porta_de_canto`)
+/// no lugar da porta comum (frente 4, mesmo nó, então a chave da folha é a mesma), com a dobradiça
+/// de ligação (0x1f); e a ferragem de canto (carrossel, item 0x1e) no lugar da prateleira fixa do
+/// vão 2 (nó 3). A porta e a ferragem cobrem o vão inteiro do B, que vai de um canto ao outro. O
+/// trecho A (que para) fica como na versão 11. A porta não pode ficar no trecho que para (A): isso
+/// é `FrenteInvalida`.
 pub fn projeto_completo_v12() -> Projeto {
-    use modelo::{Conteudo, Id, Item, ItemFerragem, Medida, Movel, RegraFuracao, Vao};
+    use modelo::{Conteudo, Id, Item, ItemFerragem, Movel, RegraFuracao, TipoFrente, Vao};
     fn fixo<T>(n: u128) -> Id<T> {
         Id::de_uuid(Uuid::from_u128(n))
     }
     let mut p = projeto_completo_v11();
+    let movel: Id<Movel> = fixo(0x78);
+    p.transacao("porta de canto e ferragem de canto", |tx| {
+        let item = |nome: &str, codigo: &str, tipo: &str, regra: RegraFuracao| ItemFerragem {
+            nome: nome.into(),
+            codigo: codigo.into(),
+            revisao: 1,
+            tipo: tipo.into(),
+            unidade: "un".into(),
+            pecas_por_unidade: 1,
+            codigos_externos: Default::default(),
+            regra,
+            conferido_em: None,
+        };
+        tx.inserir_com_id(
+            fixo(0x1e),
+            item(
+                "Ferragem de canto carrossel (a conferir)",
+                "CAR-1",
+                "ferragem de canto",
+                RegraFuracao::carrossel(),
+            ),
+        )?;
+        tx.inserir_com_id(
+            fixo(0x1f),
+            item(
+                "Dobradiça de ligação (a conferir)",
+                "DLI-1",
+                "dobradiça de ligação",
+                RegraFuracao::dobradica_de_ligacao(),
+            ),
+        )?;
+        tx.alterar(movel, |m| {
+            let r = m.receita.as_mut().expect("o móvel 0x78 tem receita");
+            // B (trecho 1): o vão 2 leva a ferragem de canto no lugar da prateleira (nó 3), e a
+            // frente 4 vira a porta de canto, com a dobradiça de ligação.
+            let trecho = &mut r.trechos[1];
+            trecho.interior = Vao {
+                no: 2,
+                conteudo: Conteudo::Livre(vec![Item::FerragemDeCanto {
+                    no: 3,
+                    item: fixo(0x1e),
+                }]),
+            };
+            let porta = trecho
+                .frentes
+                .iter_mut()
+                .find(|f| f.no == 4)
+                .expect("a frente 4 é a porta do trecho B");
+            porta.tipo = TipoFrente::PortaDeCanto;
+            porta.ligacao = Some(fixo(0x1f));
+        })
+    })
+    .expect("a porta de canto e a ferragem de canto entram no móvel 0x78");
+    p
+}
+
+/// O completo da versão 13: o da 12 mais um cabideiro (`Item::Cabideiro`, tubo e suporte do
+/// catálogo) num móvel novo do exemplo, cópia da torre `0x78` (com a porta de canto e a ferragem
+/// de canto da versão 12) com o vão do primeiro trecho só com o cabideiro (um vão folha vazio,
+/// como a regra pede), para que o exemplo v13 leve o item novo gravado no arquivo.
+pub fn projeto_completo_v13() -> Projeto {
+    use modelo::{Conteudo, Id, Item, ItemFerragem, Medida, Movel, RegraFuracao, Vao};
+    fn fixo<T>(n: u128) -> Id<T> {
+        Id::de_uuid(Uuid::from_u128(n))
+    }
+    let mut p = projeto_completo_v12();
     let mut cabideiro: Movel = p
         .obter(fixo::<Movel>(0x78))
         .expect("o móvel 0x78 existe")
@@ -635,14 +711,10 @@ pub fn projeto_completo_v12() -> Projeto {
         });
         tx.inserir_com_id(fixo(0x79), cabideiro)
     })
-    .expect("o cabideiro entra no exemplo v12");
+    .expect("o cabideiro entra no exemplo v13");
     p
 }
 
-/// O projeto de exemplo da versão 4 do formato, já na forma da versão atual (receitas com
-/// `trechos`): o [`projeto_completo`] mais vistas nomeadas, pranchas (com carimbo e janelas de
-/// vista, uma delas solta e travada) e o desenho livre de uma vista. Montado por transação, com
-/// identificadores fixos. Como o arquivo v4 abre convertido, é o que o exemplo v4 vira ao abrir.
 pub fn projeto_completo_v4() -> Projeto {
     use modelo::{
         DefinicaoDeVista, DirecaoCardeal, EscalaDaVista, EscopoDaVista, FormatoDaPrancha, Id,

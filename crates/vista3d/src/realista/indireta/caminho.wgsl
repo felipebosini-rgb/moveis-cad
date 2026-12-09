@@ -32,6 +32,22 @@ const DIM_PIXEL_X: u32 = 9u;
 const DIM_PIXEL_Y: u32 = 10u;
 // A luz `k` usa a dimensão `DIM_LUZ_ESCOLHA + k` na escolha por reservatório (B3).
 const DIM_LUZ_ESCOLHA: u32 = 16u;
+// B3b (reservatório com visibilidade): o candidato `c` da escolha usa um bloco de 1024 dimensões
+// adiante (`dim_da_escolha`) e, a partir do 1, a dimensão 10 + c para o ponto na luz.
+const LUZES_MAXIMAS_DA_ESCOLHA: u32 = 1024u;
+const DIM_LUZ_U_DOS_CANDIDATOS: u32 = 11u;
+const CANDIDATOS_DE_LUZ_MAXIMOS: u32 = 4u;
+
+fn dim_da_escolha(c: u32, k: u32) -> u32 {
+    return DIM_LUZ_ESCOLHA + c * LUZES_MAXIMAS_DA_ESCOLHA + k;
+}
+
+fn dim_do_ponto_da_luz(c: u32) -> u32 {
+    if (c == 0u) {
+        return DIM_LUZ_U;
+    }
+    return DIM_LUZ_U_DOS_CANDIDATOS + c - 1u;
+}
 
 // Constantes de pipeline (o Rust as passa ao criar o pipeline; ver `gpu.rs`). O grupo de trabalho é
 // `LADO_X x LADO_Y` (medido no B3: 8 x 8, 8 x 4 e 16 x 8). `DOIS_BINDINGS` falso tira o desvio de
@@ -99,6 +115,9 @@ struct Material {
     rugosidade: f32,
     emissao: vec3<f32>,
     metalico: f32,
+    // Vidro (B3b): transparência x cor (sem o Fresnel) e 1 = vidro (a luz o atravessa).
+    transmissao: vec3<f32>,
+    vidro: f32,
 };
 
 // Uma passada. Os campos que mudam de uma passada para outra (só `dims.z`, a amostra) vão num
@@ -126,7 +145,8 @@ struct Params {
     // x: largura do céu; y: altura do céu; z: deslocamento das luzes em `fontes` (em vec4);
     // w: número de nós.
     ceu: vec4<u32>,
-    // x: teto de brilho; y: viés extra do ponto do G-buffer, relativo à distância ao olho.
+    // x: teto de brilho (luminância; f32::MAX = sem teto); y: viés extra do ponto do G-buffer, relativo
+    // à distância ao olho; z: o teto vale a partir deste raio de rebatimento k.
     limites: vec4<f32>,
     // Uma faixa de linhas da passada: x: primeira linha; y: fim (exclusivo); z: invocações por linha
     // de grupos da fusão.
@@ -150,6 +170,8 @@ struct Params {
 @group(0) @binding(8) var gb_prof: texture_2d<f32>;
 @group(0) @binding(9) var gb_a: texture_2d<f32>;
 @group(0) @binding(10) var gb_b: texture_2d<f32>;
+// A normal geométrica do G-buffer (B3b, M6), em octaedro (`Rg16Float`).
+@group(0) @binding(15) var gb_g: texture_2d<f32>;
 // Só os pontos de entrada de teste.
 @group(0) @binding(11) var<storage, read_write> t_saida: array<vec4<u32>>;
 @group(0) @binding(12) var<storage, read> t_in_u: array<vec4<u32>>;
@@ -294,7 +316,23 @@ struct Acerto {
     triangulo: u32,
     u: f32,
     v: f32,
+    // Só no raio de sombra (`percorrer` com `qualquer` e `transparente`): o produto da transmissão das
+    // vidraças que ele cruzou. [1, 1, 1] nos outros.
+    trans: vec3<f32>,
 };
+
+// A quantas faces de vidro (triângulos acertados; um vidro com espessura tem 2 por vidraça) um raio
+// de rebatimento atravessa (`FACES_DE_VIDRO_MAXIMAS` da CPU).
+const FACES_DE_VIDRO_MAXIMAS: u32 = 16u;
+const F0_DO_VIDRO: f32 = 0.04;
+
+// `BvhPlana::transmissao_do_vidro`: a transmissão do material vezes `1 - F(cos θ)` (Schlick, F0 0,04).
+fn transmissao_do_vidro(tri: Tri, m: Material, d: vec3<f32>) -> vec3<f32> {
+    let n = normalizar(cross(tri.e1, tri.e2));
+    let c = clamp(abs(dot(n, normalizar(d))), 0.0, 1.0);
+    let f = F0_DO_VIDRO + (1.0 - F0_DO_VIDRO) * pow(1.0 - c, 5.0);
+    return m.transmissao * (1.0 - f);
+}
 
 // `interseccao_com_triangulo` (Möller-Trumbore, as duas faces). `t < 0` = não acertou.
 fn interseccao_com_triangulo(tri: Tri, o: vec3<f32>, d: vec3<f32>, t_max: f32) -> vec4<f32> {
@@ -327,12 +365,17 @@ fn interseccao_com_triangulo(tri: Tri, o: vec3<f32>, d: vec3<f32>, t_max: f32) -
 // que o da pilha com `f32` da CPU). O nó corrente fica **numa variável**: ao descer, o filho que
 // ganhou já foi lido para o teste da caixa e não é lido de novo; ao desempilhar, o nó é lido uma
 // vez só (o teste da caixa e o processamento usam a mesma leitura).
-fn percorrer(o: vec3<f32>, d: vec3<f32>, t_max: f32, qualquer: bool) -> Acerto {
+//
+// `transparente` (B3b): com `qualquer` (o raio de sombra), o vidro não pára a travessia: multiplica
+// `trans` pela transmissão dele e segue (`Modo::Sombra` da CPU); só um triângulo opaco encerra. Sem
+// `transparente`, o vidro é um triângulo como outro qualquer (os testes de geometria).
+fn percorrer(o: vec3<f32>, d: vec3<f32>, t_max: f32, qualquer: bool, transparente: bool) -> Acerto {
     var r: Acerto;
     r.t = t_max;
     r.triangulo = SEM_ACERTO;
     r.u = 0.0;
     r.v = 0.0;
+    r.trans = vec3<f32>(1.0);
     if (P.ceu.w == 0u) {
         return r;
     }
@@ -348,8 +391,16 @@ fn percorrer(o: vec3<f32>, d: vec3<f32>, t_max: f32, qualquer: bool) -> Acerto {
         if (t_no <= r.t) {
             if (n.contagem > 0u) {
                 for (var k = n.primeiro; k < n.primeiro + n.contagem; k = k + 1u) {
-                    let h = interseccao_com_triangulo(tri_em(k), o, d, r.t);
+                    let tri = tri_em(k);
+                    let h = interseccao_com_triangulo(tri, o, d, r.t);
                     if (h.x >= 0.0) {
+                        if (qualquer && transparente) {
+                            let m = materiais[tri.aparencia];
+                            if (m.vidro > 0.5) {
+                                r.trans = r.trans * transmissao_do_vidro(tri, m, d);
+                                continue;
+                            }
+                        }
                         r.t = h.x;
                         r.triangulo = k;
                         r.u = h.y;
@@ -453,8 +504,9 @@ fn rampa_do_cone(c: f32, corte: f32, interno: f32) -> f32 {
     return t * t * (3.0 - 2.0 * t);
 }
 
-// `peso_da_luz`.
-fn peso_da_luz(k: u32, p: vec3<f32>) -> f32 {
+// `peso_da_luz`: a iluminância sem sombra vezes o cosseno do receptor (normal `n`); luz atrás do plano
+// do receptor pesa 0.
+fn peso_da_luz(k: u32, p: vec3<f32>, n: vec3<f32>) -> f32 {
     let t0 = luz_t(k, 0u);
     let t1 = luz_t(k, 1u);
     let t2 = luz_t(k, 2u);
@@ -470,10 +522,23 @@ fn peso_da_luz(k: u32, p: vec3<f32>) -> f32 {
         let perto = w + u * s;
         let d = max(comprimento(perto), B_MINIMO_FITA);
         let janela = janela_de_alcance(d, t1.w + 0.5 * comp);
-        return intensidade * (comp / 1000.0) * janela / (d * d * 1e-6);
+        // O maior cosseno do receptor entre as pontas e o meio do segmento.
+        var cos_r = 0.0;
+        for (var i = 0u; i < 3u; i = i + 1u) {
+            let q = (pos + u * (0.5 * f32(i) * comp)) - p;
+            cos_r = max(cos_r, dot(n, q) / max(comprimento(q), 1e-3));
+        }
+        if (cos_r <= 0.0) {
+            return 0.0;
+        }
+        return cos_r * intensidade * (comp / 1000.0) * janela / (d * d * 1e-6);
     }
     let para_luz = pos - p;
     let d = max(comprimento(para_luz), DISTANCIA_MINIMA_DA_LUZ_MM);
+    let cos_r = dot(n, para_luz) / max(comprimento(para_luz), 1e-3);
+    if (cos_r <= 0.0) {
+        return 0.0;
+    }
     var cone = 1.0;
     if (tipo == 1) {
         let c = dot(-(para_luz * (1.0 / d)), t2.xyz);
@@ -482,7 +547,7 @@ fn peso_da_luz(k: u32, p: vec3<f32>) -> f32 {
         }
         cone = rampa_do_cone(c, t2.w, t3.x);
     }
-    return intensidade * cone * janela_de_alcance(d, t1.w) / (d * d * 1e-6);
+    return cos_r * intensidade * cone * janela_de_alcance(d, t1.w) / (d * d * 1e-6);
 }
 
 struct AmostraDeLuz {
@@ -565,7 +630,10 @@ fn amostrar_luz(k: u32, p: vec3<f32>, u1: f32) -> AmostraDeLuz {
 
 struct Sup {
     p: vec3<f32>,
+    // A normal de sombreamento (com o relevo, no G-buffer) e a **geométrica** (a do triângulo, virada
+    // para o lado de quem olha): só a geométrica dá o lado e o viés da origem dos raios (B3b, M6).
     n: vec3<f32>,
+    ng: vec3<f32>,
     base: vec3<f32>,
     rugosidade: f32,
     metalico: f32,
@@ -589,8 +657,12 @@ fn lobos_de(s: Sup, wo: vec3<f32>) -> Lobos {
     var lb: Lobos;
     lb.alfa = rug * rug;
     lb.f0 = vec3<f32>(0.04) + (s.base - vec3<f32>(0.04)) * metalico;
-    lb.difusa = s.base * (1.0 - metalico);
     lb.n_v = max(dot(s.n, wo), 1e-4);
+    lb.difusa = s.base * (1.0 - metalico);
+    if (!so_difuso()) {
+        // Conservação de energia (B3b, `Lobos` da CPU): o difuso leva `1 - F(n·v)`.
+        lb.difusa = lb.difusa * (vec3<f32>(1.0) - schlick(lb.f0, lb.n_v));
+    }
     return lb;
 }
 
@@ -629,6 +701,7 @@ fn superficie_de(a: Acerto, d: vec3<f32>) -> Sup {
     var s: Sup;
     s.p = tri.v0 + tri.e1 * a.u + tri.e2 * a.v;
     s.n = n;
+    s.ng = n;
     let m = materiais[tri.aparencia];
     if (tri.aparencia == 0u) {
         let c = vec3<f32>(
@@ -719,55 +792,57 @@ struct Sombra {
     contribuicao: vec3<f32>,
 };
 
-// A luz escolhida (`SEM_ACERTO` se nenhuma tem peso), o peso dela e a soma dos pesos.
+// As luzes escolhidas, uma por candidato (`SEM_ACERTO` se nenhuma tem peso), o peso de cada uma e a
+// soma dos pesos.
 struct Escolha {
-    indice: u32,
-    peso: f32,
+    indices: array<u32, 4>,
+    pesos: array<f32, 4>,
     soma: f32,
 };
 
-// A escolha por reservatório de `luz_artificial` (uma passada, um `peso_da_luz` por luz; B3). A luz
-// `k` com peso `pk > 0` toma o lugar da escolhida quando `u_k · (soma até k) < pk`, isto é, com
-// probabilidade `pk / soma até k`: a chance final de cada luz é `peso / soma`, a da escolha em duas
-// passadas (a CPU, `caminho::escolher_luz`, faz o mesmo, com o mesmo `u_k`, a dimensão
-// `DIM_LUZ_ESCOLHA + k`). À parte de `luz_artificial` para os testes compararem a escolha (um
-// inteiro) com a da CPU, com as mesmas dimensões do sorteio.
-fn escolher_a_luz(p: vec3<f32>, pixel: u32, amostra: u32, j: u32) -> Escolha {
+// A escolha por reservatório de `luz_artificial` (uma passada, um `peso_da_luz` por luz; B3), para
+// `candidatos` candidatos (B3b). A luz `k` com peso `pk > 0` toma o lugar da escolhida do candidato
+// `c` quando `u · (soma até k) < pk`, isto é, com probabilidade `pk / soma até k`: a chance final de
+// cada luz é `peso / soma` (a CPU, `caminho::escolher_luzes_do_ponto`, faz o mesmo, com o mesmo `u`,
+// a dimensão `dim_da_escolha(c, k)`). À parte de `luz_artificial` para os testes compararem a
+// escolha (um inteiro) com a da CPU, com as mesmas dimensões do sorteio.
+fn escolher_a_luz(p: vec3<f32>, n: vec3<f32>, pixel: u32, amostra: u32, j: u32, candidatos: u32) -> Escolha {
     var e: Escolha;
-    e.indice = SEM_ACERTO;
-    e.peso = 0.0;
+    for (var c = 0u; c < CANDIDATOS_DE_LUZ_MAXIMOS; c = c + 1u) {
+        e.indices[c] = SEM_ACERTO;
+        e.pesos[c] = 0.0;
+    }
     e.soma = 0.0;
     let n_luzes = P.dims.w;
     for (var k = 0u; k < n_luzes; k = k + 1u) {
-        let pk = peso_da_luz(k, p);
+        let pk = peso_da_luz(k, p, n);
         if (pk > 0.0) {
             e.soma = e.soma + pk;
-            if (aleatorio(pixel, amostra, j, DIM_LUZ_ESCOLHA + k) * e.soma < pk) {
-                e.indice = k;
-                e.peso = pk;
+            for (var c = 0u; c < candidatos; c = c + 1u) {
+                if (aleatorio(pixel, amostra, j, dim_da_escolha(c, k)) * e.soma < pk) {
+                    e.indices[c] = k;
+                    e.pesos[c] = pk;
+                }
             }
         }
     }
     return e;
 }
 
-// `luz_artificial`, até antes do raio de sombra: escolhe a luz (`escolher_a_luz`), sorteia o ponto
-// nela e calcula a contribuição sem sombra.
-fn luz_artificial(s: Sup, wo: vec3<f32>, lb: Lobos, pixel: u32, amostra: u32, j: u32) -> Sombra {
+// O candidato `c` de `luz_artificial`, a luz `luz` de peso `peso` (soma `soma`), até antes do raio de
+// sombra: sorteia o ponto nela e calcula a contribuição **sem** sombra (já dividida pela chance de a
+// luz ter sido escolhida).
+fn candidato_de_luz(
+    s: Sup, wo: vec3<f32>, lb: Lobos, luz: u32, peso: f32, soma: f32,
+    c: u32, pixel: u32, amostra: u32, j: u32,
+) -> Sombra {
     var r: Sombra;
     r.ok = false;
     r.l = vec3<f32>(0.0);
     r.t_max = 0.0;
     r.contribuicao = vec3<f32>(0.0);
-    let escolha = escolher_a_luz(s.p, pixel, amostra, j);
-    let escolhida = escolha.indice;
-    let peso = escolha.peso;
-    let soma = escolha.soma;
-    if (escolhida == SEM_ACERTO) {
-        return r;
-    }
     let p_escolha = peso / soma;
-    let am = amostrar_luz(escolhida, s.p, aleatorio(pixel, amostra, j, DIM_LUZ_U));
+    let am = amostrar_luz(luz, s.p, aleatorio(pixel, amostra, j, dim_do_ponto_da_luz(c)));
     if (!am.ok) {
         return r;
     }
@@ -798,7 +873,18 @@ fn sanear(c: vec3<f32>, invalida: ptr<function, bool>) -> vec3<f32> {
         *invalida = true;
         return vec3<f32>(0.0);
     }
-    return clamp(c, vec3<f32>(0.0), vec3<f32>(P.limites.x));
+    return max(c, vec3<f32>(0.0));
+}
+
+// O teto de brilho (`ContextoDoCaminho::limitar`): `P.limites.x` é a luminância máxima de uma
+// contribuição do raio `k` quando `k >= P.limites.z` (f32::MAX = sem teto). Acima dele a cor é
+// escalada, sem mudar de matiz.
+fn limitar(c: vec3<f32>, k: u32) -> vec3<f32> {
+    let l = luminancia(c);
+    if (l > P.limites.x && f32(k) >= P.limites.z) {
+        return c * (P.limites.x / l);
+    }
+    return c;
 }
 
 // As etapas do caminho (ver `caminho`).
@@ -809,6 +895,8 @@ const E_SOL_VOLTOU: u32 = 3u;
 const E_LUZ: u32 = 4u;
 const E_LUZ_VOLTOU: u32 = 5u;
 const E_FIM: u32 = 6u;
+// B3b: o próximo candidato da luz artificial (ver `luz_artificial` da CPU).
+const E_LUZ_CAND: u32 = 7u;
 
 // `caminho` (sem a luz direta do ponto visível: a fase A a calcula). `vies0` é o viés do primeiro
 // raio (o do ponto do G-buffer é maior).
@@ -822,7 +910,8 @@ const E_FIM: u32 = 6u;
 //   E_ESCOLHER  sorteia a direção do rebatimento `k`, a roleta e lança o raio mais perto
 //   E_ACHOU     voltou: céu (acaba) ou uma superfície nova, que vira a atual (`s`); prepara a luz
 //   E_SOL       raio de sombra do sol (qualquer acerto); a contribuição fica em `pendente`
-//   E_LUZ       raio de sombra da luz escolhida
+//   E_LUZ       sorteia os candidatos de luz artificial (B3b)
+//   E_LUZ_CAND  raio de sombra do próximo candidato; sem mais candidatos, escolhe um visível
 //   E_*_VOLTOU  sem acerto, a contribuição pendente entra na luz direta da superfície
 //   E_FIM       soma `peso · (emissão + luz direta)` e passa ao rebatimento seguinte
 //
@@ -846,10 +935,28 @@ fn caminho(s0: Sup, wo0: vec3<f32>, pixel: u32, amostra: u32, vies0: f32) -> Can
     // A luz direta da superfície atual e a contribuição do raio de sombra em voo.
     var direta = vec3<f32>(0.0);
     var pendente = vec3<f32>(0.0);
+    // O vidro (B3b): quantas vidraças o raio de rebatimento em voo já cruzou, e se o laço volta
+    // direto ao ponto de travessia com o mesmo raio, recomeçado depois da vidraça.
+    var cruzamentos = 0u;
+    var retomar = false;
+    // Os candidatos da luz artificial (B3b): a luz de cada um, a contribuição sem sombra, a
+    // transmissão do raio de sombra, quantos são e qual é o próximo.
+    var c_luz = array<u32, 4>(SEM_ACERTO, SEM_ACERTO, SEM_ACERTO, SEM_ACERTO);
+    var c_val = array<vec3<f32>, 4>(vec3<f32>(0.0), vec3<f32>(0.0), vec3<f32>(0.0), vec3<f32>(0.0));
+    var c_tr = array<vec3<f32>, 4>(vec3<f32>(0.0), vec3<f32>(0.0), vec3<f32>(0.0), vec3<f32>(0.0));
+    var c_pesos = array<f32, 4>(0.0, 0.0, 0.0, 0.0);
+    var c_soma = 0.0;
+    var n_cand = 1u;
+    var cand = 0u;
     loop {
         var lancar = false;
+        if (retomar) {
+            retomar = false;
+            lancar = true;
+        } else {
         if (etapa == E_FIM) {
-            indireta = indireta + peso * (s.emissao + direta);
+            let c = peso * (s.emissao + direta);
+            indireta = indireta + limitar(c, k);
             k = k + 1u;
             etapa = E_ESCOLHER;
         }
@@ -871,11 +978,12 @@ fn caminho(s0: Sup, wo0: vec3<f32>, pixel: u32, amostra: u32, vies0: f32) -> Can
                 peso = peso * (1.0 / q);
             }
             let vies = select(P.desloc.w, vies0, j == 0u);
-            o = s.p + s.n * vies;
+            o = s.p + s.ng * vies;
             d = dir.wi;
             t_max = LONGE;
             qualquer = false;
             lancar = true;
+            cruzamentos = 0u;
             etapa = E_ACHOU;
         }
         if (etapa == E_SOL) {
@@ -890,7 +998,7 @@ fn caminho(s0: Sup, wo0: vec3<f32>, pixel: u32, amostra: u32, vies0: f32) -> Can
                 let n_l = dot(s.n, l);
                 if (n_l > 0.0) {
                     pendente = brdf(l, wo, s.n, lb) * (P.sol_lux.xyz * n_l);
-                    o = s.p + s.n * P.desloc.w;
+                    o = s.p + s.ng * P.desloc.w;
                     d = l;
                     t_max = LONGE;
                     qualquer = true;
@@ -902,29 +1010,137 @@ fn caminho(s0: Sup, wo0: vec3<f32>, pixel: u32, amostra: u32, vies0: f32) -> Can
         if (etapa == E_LUZ) {
             etapa = E_FIM;
             if (P.dims.w > 0u) {
-                let sombra = luz_artificial(s, wo, lb, pixel, amostra, k);
-                if (sombra.ok) {
-                    pendente = sombra.contribuicao;
-                    o = s.p + s.n * P.desloc.w;
-                    d = sombra.l;
-                    t_max = sombra.t_max;
-                    qualquer = true;
-                    lancar = true;
-                    etapa = E_LUZ_VOLTOU;
+                n_cand = clamp(u32(P.limites.w), 1u, CANDIDATOS_DE_LUZ_MAXIMOS);
+                let e = escolher_a_luz(s.p, s.n, pixel, amostra, k, n_cand);
+                if (n_cand == 1u) {
+                    // Um candidato só (o padrão): o caminho curto, sem os vetores de candidatos (o
+                    // fator `(Σ τ / M) / τ_y` vale 1): um raio de sombra, a transmissão dele
+                    // multiplica a contribuição.
+                    if (e.indices[0] != SEM_ACERTO) {
+                        let sombra = candidato_de_luz(s, wo, lb, e.indices[0], e.pesos[0], e.soma, 0u, pixel, amostra, k);
+                        if (sombra.ok) {
+                            pendente = sombra.contribuicao;
+                            o = s.p + s.ng * P.desloc.w;
+                            d = sombra.l;
+                            t_max = sombra.t_max;
+                            qualquer = true;
+                            lancar = true;
+                            etapa = E_LUZ_VOLTOU;
+                        }
+                    }
+                } else {
+                    c_luz = e.indices;
+                    c_pesos = e.pesos;
+                    c_soma = e.soma;
+                    for (var c = 0u; c < CANDIDATOS_DE_LUZ_MAXIMOS; c = c + 1u) {
+                        c_val[c] = vec3<f32>(0.0);
+                        c_tr[c] = vec3<f32>(0.0);
+                    }
+                    cand = 0u;
+                    etapa = E_LUZ_CAND;
                 }
             }
+        }
+        if (etapa == E_LUZ_CAND) {
+            // O próximo candidato com raio de sombra a lançar (os sem luz, sem contribuição ou
+            // repetidos de uma luz pontual não lançam nada).
+            var lanca_candidato = false;
+            loop {
+                if (cand >= n_cand) {
+                    break;
+                }
+                let luz = c_luz[cand];
+                if (luz == SEM_ACERTO) {
+                    cand = cand + 1u;
+                    continue;
+                }
+                var repetido = false;
+                if (i32(luz_t(luz, 0u).w + 0.5) != 2) {
+                    for (var a = 0u; a < cand; a = a + 1u) {
+                        if (!repetido && c_luz[a] == luz) {
+                            c_val[cand] = c_val[a];
+                            c_tr[cand] = c_tr[a];
+                            repetido = true;
+                        }
+                    }
+                }
+                if (repetido) {
+                    cand = cand + 1u;
+                    continue;
+                }
+                let sombra = candidato_de_luz(s, wo, lb, luz, c_pesos[cand], c_soma, cand, pixel, amostra, k);
+                if (!sombra.ok) {
+                    cand = cand + 1u;
+                    continue;
+                }
+                c_val[cand] = sombra.contribuicao;
+                o = s.p + s.ng * P.desloc.w;
+                d = sombra.l;
+                t_max = sombra.t_max;
+                qualquer = true;
+                lancar = true;
+                lanca_candidato = true;
+                etapa = E_LUZ_VOLTOU;
+                break;
+            }
+            if (!lanca_candidato) {
+                // Sem mais raios: um dos visíveis, com probabilidade proporcional à luminância da
+                // transmissão `τ`, e a contribuição dele vezes `(Σ τ / M) / τ_y` (ver `luz_artificial`).
+                var soma_tau = 0.0;
+                for (var c = 0u; c < n_cand; c = c + 1u) {
+                    soma_tau = soma_tau + luminancia(c_tr[c]);
+                }
+                if (soma_tau > 0.0) {
+                    let alvo = aleatorio(pixel, amostra, k, DIM_LUZ) * soma_tau;
+                    var y = 0u;
+                    var acumulado = 0.0;
+                    var parou = false;
+                    for (var c = 0u; c < n_cand; c = c + 1u) {
+                        let tau = luminancia(c_tr[c]);
+                        if (tau > 0.0 && !parou) {
+                            y = c;
+                            acumulado = acumulado + tau;
+                            if (alvo < acumulado) {
+                                parou = true;
+                            }
+                        }
+                    }
+                    let tau_y = luminancia(c_tr[y]);
+                    direta = direta + c_val[y] * c_tr[y] * ((soma_tau / f32(n_cand)) / tau_y);
+                }
+                etapa = E_FIM;
+            }
+        }
         }
         if (!lancar) {
             continue;
         }
-        // O único ponto de travessia do caminho.
-        let a = percorrer(o, d, t_max, qualquer);
+        // O único ponto de travessia do caminho (o vidro dos raios de sombra a cruza dentro dela).
+        let a = percorrer(o, d, t_max, qualquer, true);
         let acertou = a.triangulo != SEM_ACERTO;
         if (etapa == E_ACHOU) {
+            if (acertou) {
+                // Vidraça: multiplica o peso pela transmissão e relança o mesmo raio dali
+                // (`BvhPlana::atravessar`); acima do limite o raio é dado como absorvido.
+                let tri_v = tri_em(a.triangulo);
+                let m_v = materiais[tri_v.aparencia];
+                if (m_v.vidro > 0.5) {
+                    if (cruzamentos >= FACES_DE_VIDRO_MAXIMAS) {
+                        break;
+                    }
+                    cruzamentos = cruzamentos + 1u;
+                    peso = peso * transmissao_do_vidro(tri_v, m_v, d);
+                    let avanco = a.t + P.desloc.w;
+                    o = o + d * avanco;
+                    t_max = t_max - avanco;
+                    retomar = true;
+                    continue;
+                }
+            }
             if (!acertou) {
                 let c = peso * ceu_na_direcao(d);
                 if (k >= 2u) {
-                    indireta = indireta + c;
+                    indireta = indireta + limitar(c, k);
                 } else {
                     ceu_visivel = ceu_visivel + c;
                 }
@@ -940,14 +1156,24 @@ fn caminho(s0: Sup, wo0: vec3<f32>, pixel: u32, amostra: u32, vies0: f32) -> Can
             etapa = E_SOL;
         } else if (etapa == E_SOL_VOLTOU) {
             if (!acertou) {
-                direta = direta + pendente;
+                direta = direta + pendente * a.trans;
             }
             etapa = E_LUZ;
         } else {
-            if (!acertou) {
-                direta = direta + pendente;
+            if (n_cand == 1u) {
+                // Um candidato só: a contribuição pendente vezes a transmissão que sobrou.
+                if (!acertou) {
+                    direta = direta + pendente * a.trans;
+                }
+                etapa = E_FIM;
+            } else {
+                // O raio de sombra do candidato voltou: a transmissão que sobrou (0 se algo opaco).
+                if (!acertou) {
+                    c_tr[cand] = a.trans;
+                }
+                cand = cand + 1u;
+                etapa = E_LUZ_CAND;
             }
-            etapa = E_FIM;
         }
     }
     var invalida = false;
@@ -1006,12 +1232,33 @@ fn caminho_camera(
     if (!finito3(d)) {
         return;
     }
-    let a = percorrer(perto, d, LONGE, false);
-    if (a.triangulo == SEM_ACERTO) {
+    // O raio primário atravessa o vidro sem multiplicar (`BvhPlana::atravessar` com `multiplicar`
+    // falso): a fase A o redesenha por cima.
+    var o_primario = perto;
+    var a = percorrer(o_primario, d, LONGE, false, false);
+    for (var i = 0u; i < FACES_DE_VIDRO_MAXIMAS; i = i + 1u) {
+        if (a.triangulo == SEM_ACERTO || materiais[tri_em(a.triangulo).aparencia].vidro < 0.5) {
+            break;
+        }
+        o_primario = o_primario + d * (a.t + P.desloc.w);
+        a = percorrer(o_primario, d, LONGE, false, false);
+    }
+    if (a.triangulo == SEM_ACERTO || materiais[tri_em(a.triangulo).aparencia].vidro > 0.5) {
         return;
     }
     let s = superficie_de(a, d);
     gravar(pixel, caminho(s, -d, pixel, amostra, P.desloc.w), vec3<f32>(1.0));
+}
+
+// A normal unitária de um octaedro `e` em `[-1, 1]²` (a `codifica_octaedro` do `fs_gbuffer`).
+fn decodifica_octaedro(e: vec2<f32>) -> vec3<f32> {
+    var v = vec3<f32>(e.x, e.y, 1.0 - abs(e.x) - abs(e.y));
+    if (v.z < 0.0) {
+        let sx = select(-1.0, 1.0, v.x >= 0.0);
+        let sy = select(-1.0, 1.0, v.y >= 0.0);
+        v = vec3<f32>((1.0 - abs(v.y)) * sx, (1.0 - abs(v.x)) * sy, v.z);
+    }
+    return normalizar(v);
 }
 
 fn dims_cheias() -> vec2<i32> {
@@ -1083,12 +1330,27 @@ fn caminho_gbuffer(
     if (P.olho.w > 0.5) {
         wo = normalizar(P.olho.xyz - p);
     }
-    if (dot(n, wo) < 0.0) {
+    // O lado e o viés vêm da normal geométrica (M6: com a perturbada, um relevo em ângulo rasante
+    // põe a origem do raio dentro da superfície ou do lado errado dela); sem ela (G-buffer sem a
+    // textura), a de sombreamento faz as duas coisas, como antes. A de sombreamento fica do mesmo
+    // lado da geométrica (N4: a que a fase A grava pode estar de costas para o olho).
+    var ng = n;
+    if ((P.cfg.z & 8u) != 0u) {
+        ng = decodifica_octaedro(textureLoad(gb_g, px, 0).xy);
+        if (dot(ng, wo) < 0.0) {
+            ng = -ng;
+        }
+        if (dot(n, ng) < 0.0) {
+            n = -n;
+        }
+    } else if (dot(n, wo) < 0.0) {
         n = -n;
+        ng = n;
     }
     var s: Sup;
     s.p = p;
     s.n = n;
+    s.ng = ng;
     s.base = gb.xyz;
     s.rugosidade = ga.w;
     s.metalico = gb.w;
@@ -1145,8 +1407,10 @@ fn escolha_de_luz_teste(@builtin(global_invocation_id) gid: vec3<u32>) {
         return;
     }
     let q = t_in_u[i];
-    let e = escolher_a_luz(t_in_f[i].xyz, q.x, q.y, q.z);
-    t_saida[i] = vec4<u32>(e.indice, bitcast<u32>(e.peso), bitcast<u32>(e.soma), 0u);
+    // `q.w` é o candidato consultado (a escolha é feita para os 4).
+    let e = escolher_a_luz(t_in_f[2u * i].xyz, t_in_f[2u * i + 1u].xyz, q.x, q.y, q.z, CANDIDATOS_DE_LUZ_MAXIMOS);
+    let c = min(q.w, CANDIDATOS_DE_LUZ_MAXIMOS - 1u);
+    t_saida[i] = vec4<u32>(e.indices[c], bitcast<u32>(e.pesos[c]), bitcast<u32>(e.soma), 0u);
 }
 
 // A travessia de cada raio de entrada: (o, t_max), (d, qualquer) -> (t, triângulo, u, v) em bits.
@@ -1162,7 +1426,13 @@ fn raios_teste(
     }
     let a = t_in_f[2u * i];
     let b = t_in_f[2u * i + 1u];
-    let r = percorrer(a.xyz, b.xyz, a.w, b.w > 0.5);
+    // `b.w`: 0 = o mais perto, 1 = qualquer (geometria pura, o vidro é parede), 2 = a sombra do
+    // caminho (o vidro multiplica `trans`, devolvido no lugar de `t`, `u` e `v`).
+    let r = percorrer(a.xyz, b.xyz, a.w, b.w > 0.5, b.w > 1.5);
+    if (b.w > 1.5) {
+        t_saida[i] = vec4<u32>(bitcast<u32>(r.trans.x), r.triangulo, bitcast<u32>(r.trans.y), bitcast<u32>(r.trans.z));
+        return;
+    }
     t_saida[i] = vec4<u32>(bitcast<u32>(r.t), r.triangulo, bitcast<u32>(r.u), bitcast<u32>(r.v));
 }
 

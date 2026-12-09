@@ -1651,6 +1651,7 @@ fn aplicar_na_copia(
                 dobradica: if correr.is_some() { None } else { *dobradica },
                 puxador: *puxador,
                 pistao: None,
+                ligacao: None,
                 correr,
             });
         }
@@ -1832,6 +1833,7 @@ pub(crate) fn dividir_vao_largo(
                 puxador: antiga.puxador,
                 pistao: None,
                 correr: None,
+                ligacao: None,
             },
         );
         trecho_r.frentes.splice(posicao..posicao, novas);
@@ -1874,6 +1876,7 @@ fn com_no(item: &Item, no: u32) -> Item {
         Item::PrateleiraFixa { no: n, .. }
         | Item::PrateleirasRegulaveis { no: n, .. }
         | Item::Gaveteiro { no: n, .. }
+        | Item::FerragemDeCanto { no: n, .. }
         | Item::Cabideiro { no: n, .. } => *n = no,
     }
     copia
@@ -2251,6 +2254,7 @@ fn linhas_de_vao(
                                     "prateleiras reguláveis"
                                 }
                             ),
+                            Item::FerragemDeCanto { .. } => "Ferragem de canto".to_owned(),
                             Item::Cabideiro { .. } => TEXTO_DO_CABIDEIRO.to_owned(),
                             Item::Gaveteiro { frentes, .. } => format!(
                                 "Gaveteiro de {} {}",
@@ -2730,6 +2734,7 @@ mod testes_dos_vaos_largos {
             puxador: None,
             pistao: None,
             correr: None,
+            ligacao: None,
         }
     }
 

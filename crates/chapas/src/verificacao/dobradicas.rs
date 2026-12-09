@@ -121,17 +121,27 @@ fn quantidade(conf: &Conferencia<'_>, vista: &Vista<'_>, saida: &mut Saida<'_>) 
         let mut exigida: Option<u8> = None;
         let mut fora_da_tabela: Vec<String> = Vec::new();
         for fid in conf.ferragens_por_chapa.get(&id).into_iter().flatten() {
-            let Some(item) = conf
-                .projeto
-                .ferragens()
-                .obter(*fid)
-                .and_then(|f| conf.item(f))
-            else {
+            let Some(ferragem) = conf.projeto.ferragens().obter(*fid) else {
                 continue;
             };
-            if let RegraFuracao::DobradicaCaneco(r) = &item.regra {
+            let Some(item) = conf.item(ferragem) else {
+                continue;
+            };
+            let tabela = match &item.regra {
+                RegraFuracao::DobradicaCaneco(r) => Some(&r.quantidade),
+                // A dobradiça de ligação segura a folha de S da porta de canto (a folha de P tem
+                // o caneco da dobradiça comum): ela conta para a porta que é a `segunda` da
+                // ferragem, que é a que `porta_e_lateral` devolve como porta.
+                RegraFuracao::DobradicaDeLigacao(r)
+                    if ferragens::porta_e_lateral(conf, ferragem).0.map(|(c, _)| c) == Some(id) =>
+                {
+                    Some(&r.quantidade)
+                }
+                _ => None,
+            };
+            if let Some(tabela) = tabela {
                 presentes.push(*fid);
-                match r.quantidade.quantidade_para(altura) {
+                match tabela.quantidade_para(altura) {
                     Some(q) => exigida = exigida.max(Some(q)),
                     None => fora_da_tabela.push(item.nome.clone()),
                 }

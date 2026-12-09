@@ -223,6 +223,7 @@ pub fn exemplo_especificacao() -> Receita {
         },
     };
     r.trechos[0].frentes = vec![Frente {
+        ligacao: None,
         no: 5,
         cobre: vec![2],
         tipo: TipoFrente::ParDePortas,

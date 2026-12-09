@@ -10,11 +10,18 @@
 //!   decide o tipo do vão; os seguintes que não combinam com ele são o conflito (decisão do
 //!   programador: prateleira fixa e reguláveis no mesmo vão também é recusado, porque as
 //!   reguláveis se distribuem pela altura inteira do vão e atravessariam a fixa).
+//! - **Ferragem de canto.** O vão com ferragem de canto leva só ela (decisão do gerente, política
+//!   de conflitos): outro item no mesmo vão é conflito, e a mensagem diz "a ferragem de canto pede
+//!   o vão só para ela". As prateleiras atravessariam a ferragem.
 //! - **Frente sobre gaveteiro.** Uma frente que cobre um vão com gaveteiro (nele ou em algum vão
 //!   de dentro dele) cairia por cima das frentes de gaveta. A única exceção é a frente que
 //!   cobre **exatamente** o vão do gaveteiro: ela não vira porta, empresta a sobreposição (e o
 //!   puxador, se o gaveteiro não tiver um) às frentes de gaveta. Frente `Aberto` não empresta
 //!   nada (ver o último item).
+//! - **Porta de canto sobre gaveteiro.** A `PortaDeCanto` não empresta sobreposição nem puxador
+//!   ao gaveteiro, nem mesmo quando cobre exatamente o vão dele: se cobre um vão com gaveteiro (ou
+//!   um vão de dentro dele), é conflito, como a frente comum que cai por cima das gavetas. Motor e
+//!   verificação usam esta mesma regra (CH024), então não discordam.
 //! - A frente `Correr` não conflita com o gaveteiro de dentro do vão dela: o gaveteiro recua para
 //!   trás do trilho e mantém as próprias frentes (ver [`correr`](crate::motor::correr)); ela também
 //!   não empresta nada a ele.
@@ -51,6 +58,7 @@ enum TipoVao {
     Fixas,
     Regulaveis,
     Gaveteiro,
+    FerragemDeCanto,
     Cabideiro,
 }
 
@@ -59,6 +67,7 @@ fn tipo_do_item(i: &Item) -> TipoVao {
         Item::PrateleiraFixa { .. } => TipoVao::Fixas,
         Item::PrateleirasRegulaveis { .. } => TipoVao::Regulaveis,
         Item::Gaveteiro { .. } => TipoVao::Gaveteiro,
+        Item::FerragemDeCanto { .. } => TipoVao::FerragemDeCanto,
         Item::Cabideiro { .. } => TipoVao::Cabideiro,
     }
 }
@@ -68,6 +77,7 @@ const fn nome_do_item(i: &Item) -> &'static str {
         Item::PrateleiraFixa { .. } => "prateleira fixa",
         Item::PrateleirasRegulaveis { .. } => "prateleiras reguláveis",
         Item::Gaveteiro { .. } => "gaveteiro",
+        Item::FerragemDeCanto { .. } => "ferragem de canto",
         Item::Cabideiro { .. } => "cabideiro",
     }
 }
@@ -79,6 +89,30 @@ struct Arvore {
     descendentes: BTreeMap<u32, BTreeSet<u32>>,
     /// Vãos com gaveteiro (gerado: o primeiro item do vão).
     com_gaveteiro: BTreeSet<u32>,
+}
+
+/// A frase do conflito de dois itens no mesmo vão. Com ferragem de canto, diz que ela pede o vão
+/// só para ela (ver a regra no módulo).
+fn mensagem_do_conflito(vao: u32, itens: &[Item], item: &Item) -> String {
+    let primeiro = itens.first().map_or("", nome_do_item);
+    let segundo = nome_do_item(item);
+    if tipo_do_item(item) == TipoVao::FerragemDeCanto
+        || itens
+            .iter()
+            .any(|i| tipo_do_item(i) == TipoVao::FerragemDeCanto)
+    {
+        return format!(
+            "o vão do nó {vao} já tem {primeiro} e recebe também {segundo} (nó {}): a ferragem de \
+             canto pede o vão só para ela; tire o outro item ou divida o vão",
+            item.no()
+        );
+    }
+    format!(
+        "o vão do nó {vao} já tem {primeiro} e recebe também {segundo} (nó {}): um vão livre leva \
+         prateleiras fixas, um grupo de prateleiras reguláveis ou um gaveteiro; divida o vão ou \
+         tire o item",
+        item.no()
+    )
 }
 
 fn percorrer(v: &Vao, arvore: &mut Arvore, conflitos: &mut Vec<Conflito>) -> BTreeSet<u32> {
@@ -110,15 +144,7 @@ fn percorrer(v: &Vao, arvore: &mut Arvore, conflitos: &mut Vec<Conflito>) -> BTr
                     Some(TipoVao::Fixas) if t == TipoVao::Fixas => {}
                     Some(_) => conflitos.push(Conflito {
                         ignorado: Ignorado::Item(item.no()),
-                        mensagem: format!(
-                            "o vão do nó {} já tem {} e recebe também {} (nó {}): um vão livre \
-                             leva prateleiras fixas, um grupo de prateleiras reguláveis ou um \
-                             gaveteiro; divida o vão ou tire o item",
-                            v.no,
-                            itens.first().map_or("", nome_do_item),
-                            nome_do_item(item),
-                            item.no()
-                        ),
+                        mensagem: mensagem_do_conflito(v.no, itens, item),
                     }),
                 }
             }
@@ -168,22 +194,34 @@ pub fn conflitos_do_trecho(trecho: &Trecho) -> Vec<Conflito> {
                     .unwrap_or_else(|| BTreeSet::from([*n]))
             })
             .collect();
-        let emprestimo = matches!(f.cobre.as_slice(), [n] if arvore.com_gaveteiro.contains(n));
+        // A porta de canto nunca empresta (ver o módulo): cobrindo o gaveteiro, é conflito.
+        let emprestimo = f.tipo != TipoFrente::PortaDeCanto
+            && matches!(f.cobre.as_slice(), [n] if arvore.com_gaveteiro.contains(n));
         // A porta de correr corre por dentro do vão, na frente do gaveteiro (que recua para
         // trás do trilho): não cai por cima das frentes de gaveta.
         if !emprestimo
             && f.tipo != TipoFrente::Correr
             && let Some(g) = cobertos.iter().find(|n| arvore.com_gaveteiro.contains(n))
         {
-            saida.push(Conflito {
-                ignorado: Ignorado::Frente(f.no),
-                mensagem: format!(
+            let mensagem = if f.tipo == TipoFrente::PortaDeCanto {
+                format!(
+                    "a porta de canto do nó {} cobre o vão do nó {}, que tem gaveteiro; a porta \
+                     de canto não empresta a sobreposição às gavetas, então não foi gerada (tire \
+                     a porta ou o gaveteiro deste vão)",
+                    f.no, g
+                )
+            } else {
+                format!(
                     "a frente do nó {} cobre o vão do nó {}, que tem gaveteiro, e ficaria por \
                      cima das frentes de gaveta; faça a frente cobrir só os outros vãos (a \
                      frente que cobre exatamente o vão do gaveteiro só dá a sobreposição às \
                      gavetas)",
                     f.no, g
-                ),
+                )
+            };
+            saida.push(Conflito {
+                ignorado: Ignorado::Frente(f.no),
+                mensagem,
             });
             continue;
         }

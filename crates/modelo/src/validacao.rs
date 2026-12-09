@@ -802,6 +802,40 @@ fn regra(o: IdQualquer, r: &RegraFuracao) -> R {
                 }
             }
         }
+        RegraFuracao::DobradicaDeLigacao(m) => {
+            positiva(o, &c("diametro_caneco"), m.diametro_caneco)?;
+            nao_negativa(o, &c("profundidade_caneco"), m.profundidade_caneco)?;
+            nao_negativa(o, &c("distancia_caneco_borda"), m.distancia_caneco_borda)?;
+            positiva(o, &c("diametro_furo_base"), m.diametro_furo_base)?;
+            nao_negativa(o, &c("profundidade_furo_base"), m.profundidade_furo_base)?;
+            nao_negativa(o, &c("distancia_base_borda"), m.distancia_base_borda)?;
+            nao_negativa(
+                o,
+                &c("distancia_entre_furos_base"),
+                m.distancia_entre_furos_base,
+            )?;
+            tabela_quantidade(o, &c("quantidade"), &m.quantidade)?;
+            nao_negativa(o, &c("distancia_extremas"), m.distancia_extremas)
+        }
+        RegraFuracao::FerragemDeCanto(m) => {
+            if m.furos == 0 {
+                return Err(Erro::ForaDaFaixa {
+                    objeto: o,
+                    campo: c("furos"),
+                    minimo: 1.0,
+                    maximo: f64::from(u8::MAX),
+                });
+            }
+            nao_negativa(o, &c("largura_minima"), m.largura_minima)?;
+            nao_negativa(o, &c("profundidade_minima"), m.profundidade_minima)?;
+            nao_negativa(o, &c("altura_minima"), m.altura_minima)?;
+            positiva(o, &c("diametro_furo"), m.diametro_furo)?;
+            nao_negativa(o, &c("profundidade_furo"), m.profundidade_furo)?;
+            nao_negativa(o, &c("distancia_lado"), m.distancia_lado)?;
+            nao_negativa(o, &c("distancia_profundidade"), m.distancia_profundidade)?;
+            nao_negativa(o, &c("distancia_entre_furos"), m.distancia_entre_furos)?;
+            nao_negativa(o, &c("altura_primeiro_furo"), m.altura_primeiro_furo)
+        }
         RegraFuracao::TuboCabideiro(m) => {
             nao_negativa(o, &c("comprimento_desconto"), m.comprimento_desconto)?;
             nao_negativa(o, &c("distancia_topo"), m.distancia_topo)?;
@@ -1244,6 +1278,15 @@ impl Validador<'_> {
                 if let Some(item) = f.pistao {
                     referencia(d, o, &campo("pistao"), item)?;
                 }
+                if let Some(item) = f.ligacao {
+                    if f.tipo != TipoFrente::PortaDeCanto {
+                        return Err(Erro::LigacaoForaDaPortaDeCanto {
+                            movel,
+                            frente: f.no,
+                        });
+                    }
+                    referencia(d, o, &campo("ligacao"), item)?;
+                }
                 self.correr(movel, f, &campo)?;
             }
         }
@@ -1418,6 +1461,7 @@ impl Validador<'_> {
         match item {
             Item::PrateleiraFixa { altura, .. } => tamanho(o, "altura", altura),
             Item::PrateleirasRegulaveis { recuo, .. } => nao_negativa(o, "recuo", *recuo),
+            Item::FerragemDeCanto { item, .. } => referencia(self.d, o, "item", *item),
             Item::Gaveteiro {
                 frentes,
                 corredica,

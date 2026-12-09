@@ -1,9 +1,10 @@
 //! Arquivos estragados a partir de modelos válidos (o nosso exportador e o corpus pequeno):
 //! cortes, bytes trocados, inseridos e apagados, campos de 32 bits absurdos, ID repetido,
 //! referências cíclicas, string sem fim, número gigante, entidade com milhares de atributos,
-//! aninhamento de listas profundo. Propriedade: `ler_bytes` devolve `Ok` ou `Err` no prazo,
-//! sem derrubar o processo. Panic pego pela proteção é contado e reprova (é defeito a
-//! investigar); o `TempoEsgotado` é contado, mas não reprova.
+//! aninhamento de listas profundo (dentro de um produto que a geometria decodifica). Propriedade:
+//! `ler_bytes` devolve `Ok` ou `Err` no prazo, sem derrubar o processo. Panic pego pela proteção
+//! e `TempoEsgotado` reprovam: são defeitos a investigar. As bases são o nosso exportador (completo
+//! e leve) e os 14 arquivos do corpus pequeno.
 //!
 //! Semente fixa por padrão (`LEITOR_IFC_SEMENTE`, número ou `aleatoria`); casos em
 //! `LEITOR_IFC_CASOS` (padrão 3000 no teste normal). `fuzz_100_mil` (ignorado) roda 100 mil.
@@ -163,10 +164,11 @@ fn trecho_fixo() -> impl Strategy<Value = Vec<u8>> {
         Just(format!("\n#9000032=IFCREAL({});\n", "9".repeat(10_000)).into_bytes()),
         // Entidade com milhares de atributos.
         Just(format!("\n#9000033=IFCX({});\n", "$,".repeat(3000) + "$").into_bytes()),
-        // Aninhamento profundo de listas.
+        // Aninhamento profundo de listas, dentro de um produto com representação (assim a
+        // geometria decodifica a lista, e a pilha é exercitada de verdade).
         Just(
             format!(
-                "\n#9000034=IFCX({}{});\n",
+                "\n#9000040=IFCBUILDINGELEMENTPROXY('0YvctVUKr0kugbFTf53O9L',$,'x',$,$,$,#9000041,$,$);\n#9000041=IFCPRODUCTDEFINITIONSHAPE($,$,{}{});\n",
                 "(".repeat(5000),
                 ")".repeat(5000)
             )
@@ -233,23 +235,22 @@ fn semente() -> u64 {
     }
 }
 
-/// Bases válidas: o exportador (completo e leve) e um arquivo do corpus pequeno.
+/// Bases válidas: o exportador (completo e leve) e os 14 arquivos do corpus pequeno. (A revisão
+/// do PR 85 apontou que a versão anterior usava só um dos arquivos do corpus.)
 fn bases() -> Vec<(String, Vec<u8>)> {
     let mut lista = vec![
         ("exportador-completo".to_string(), exportar_exemplo(0).0),
         ("exportador-leve".to_string(), exportar_exemplo(1).0),
     ];
-    let pequeno = arquivos_publicos()
-        .into_iter()
-        .find(|p| {
-            p.file_name()
-                .is_some_and(|n| n == "ifc4-referencia-wall-with-opening-and-window.ifc")
-        })
-        .expect("arquivo do corpus");
-    lista.push((
-        "corpus-parede".to_string(),
-        std::fs::read(pequeno).expect("ler corpus"),
-    ));
+    for caminho in arquivos_publicos() {
+        let nome = caminho
+            .file_name()
+            .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+        lista.push((
+            format!("corpus-{nome}"),
+            std::fs::read(&caminho).expect("ler corpus"),
+        ));
+    }
     lista
 }
 
@@ -305,6 +306,11 @@ fn roda(casos: u32, nome: &str) {
         g(&contagem.panic_pego),
         0,
         "panic pego pela proteção: é defeito a investigar (ver docs/leitor-ifc-etapa0.md)"
+    );
+    assert_eq!(
+        g(&contagem.tempo_esgotado),
+        0,
+        "caso que passou do tempo máximo: é defeito a investigar (ver docs/leitor-ifc-etapa0.md)"
     );
 }
 

@@ -41,6 +41,11 @@ fn corpus_completo_abre_com_geometria() {
     };
     let arquivos = arquivos_das_pastas(&variavel);
     println!("{} arquivos", arquivos.len());
+    // Sem arquivo nenhum o teste passaria à toa (revisão do PR 85, M5): a pasta tem de existir e ter modelos.
+    assert!(
+        !arquivos.is_empty(),
+        "LEITOR_IFC_CORPUS={variavel} não tem nenhum .ifc ou .ifczip nas pastas indicadas"
+    );
     let opcoes = Opcoes {
         gerar_geometria: true,
         ..Opcoes::default()

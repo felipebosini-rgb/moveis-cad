@@ -41,9 +41,15 @@ fn arquivo_grande_sintetico_tempo_e_memoria() {
         copias
     );
     drop(grande);
-    for geometria in [false, true] {
+    // Três modos: sem geometria; com geometria sem vazios; com geometria e vazios (o padrão).
+    for (nome, geometria, vazios) in [
+        ("sem geometria", false, true),
+        ("geometria sem vazios", true, false),
+        ("geometria com vazios", true, true),
+    ] {
         let opcoes = Opcoes {
             gerar_geometria: geometria,
+            aplicar_vazios: vazios,
             entidades_maximas: 50_000_000,
             tempo_maximo: std::time::Duration::from_secs(600),
             triangulos_maximos_total: 500_000_000,
@@ -54,9 +60,9 @@ fn arquivo_grande_sintetico_tempo_e_memoria() {
         let leitura = ler_arquivo(&caminho, &opcoes).unwrap_or_else(|e| panic!("{e}"));
         let tempo = inicio.elapsed();
         let r = &leitura.relatorio;
+        let pico = vm_hwm_mb();
         println!(
-            "geometria {}: {:.1} s; entidades {}; elementos {} (com malha {}, falhas {}); triângulos {}; escanear {:.1} s; geometria {:.1} s; pico VmHWM {:.0} MB; memória estimada {:.0} MB",
-            if geometria { "sim" } else { "não" },
+            "{nome}: {:.1} s; entidades {}; elementos {} (com malha {}, falhas {}); triângulos {}; escanear {:.1} s; geometria {:.1} s; pico VmHWM {:.0} MB; memória estimada {:.0} MB",
             tempo.as_secs_f64(),
             r.entidades_total,
             r.elementos_construcao,
@@ -65,9 +71,32 @@ fn arquivo_grande_sintetico_tempo_e_memoria() {
             r.triangulos_total,
             r.tempo_escanear.as_secs_f64(),
             r.tempo_geometria.as_secs_f64(),
-            vm_hwm_mb().unwrap_or(f64::NAN),
+            pico.unwrap_or(f64::NAN),
             r.memoria_estimada as f64 / 1048576.0,
         );
+        // Conferências mínimas (o modelo é a cópia do exemplo: nada pode sumir nem falhar).
+        assert!(
+            r.entidades_total > 1_000_000,
+            "entidades {}",
+            r.entidades_total
+        );
+        assert!(r.elementos_construcao > 0, "sem elementos");
+        assert_eq!(r.elementos_com_falha, 0, "{:?}", r.falhas);
+        if geometria {
+            assert!(
+                r.elementos_com_malha > 0 && r.triangulos_total > 0,
+                "sem malhas"
+            );
+        }
+        // As metas do plano (medidas aqui; a medida oficial é no notebook com arquivo real).
+        assert!(
+            tempo < std::time::Duration::from_secs(60),
+            "{nome}: {:.1} s, meta de 60 s",
+            tempo.as_secs_f64()
+        );
+        if let Some(pico) = pico {
+            assert!(pico < 2048.0, "{nome}: pico de {pico:.0} MB, meta de 2 GB");
+        }
     }
     let _ = std::fs::remove_file(&caminho);
 }

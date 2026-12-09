@@ -30,6 +30,10 @@ fn modelos_reais_abrem_sem_erro_e_no_prazo() {
         .collect();
     lista.sort();
     println!("{} arquivos na pasta", lista.len());
+    assert!(
+        !lista.is_empty(),
+        "a pasta LEITOR_IFC_REAIS não tem nenhum .ifc ou .ifczip"
+    );
     let opcoes = Opcoes {
         gerar_geometria: true,
         ..Opcoes::default()

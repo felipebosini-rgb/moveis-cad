@@ -2422,6 +2422,12 @@ pub(crate) mod testes {
             let mut s = Sessao::nova();
             let mut p = pedido_do_ponto(partida);
             p.larguras[0] = Some(largura);
+            if partida.diagonal() {
+                // Com A de 1100, o B de fábrica do aéreo (250) daria a frente a 18,4°, e a
+                // conferência do diagonal (I2) recusa. B de 450 põe os três entre 30° e 60°
+                // (balcão 39,8°, aéreo 31,0°, roupeiro 42,0°).
+                p.larguras[1] = Some(Medida::de_decimos(4500));
+            }
             let (m, resultado) = s.inserir_movel_com_medidas(&p, &c, [None, None]).unwrap();
             if partida.diagonal() {
                 // O canto diagonal sai com a dobradiça de ângulo e a união de B com A (o motor

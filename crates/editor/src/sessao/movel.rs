@@ -29,7 +29,8 @@ use crate::edicao_movel::insercao::{
 };
 use crate::limites::{LimitesDaCaixa, MEDIDA_MINIMA};
 use crate::materiais_do_acervo::{
-    ImagensLidas, ImagensPendentes, aplicar_imagens, copia_existente, ler_imagens, materializar,
+    self, ImagensLidas, ImagensPendentes, aplicar_imagens, copia_existente, ler_imagens,
+    materializar,
 };
 use crate::movel::{
     EdicaoDoMovel, ErroEdicao, ParametrosDoMovel, PedidoDeInsercao, PontoDePartida,
@@ -2454,12 +2455,12 @@ impl Sessao {
     /// Traz um material do catálogo da empresa para o projeto (a cópia com a revisão) e
     /// devolve o id da cópia; se o projeto já tem uma cópia igual, devolve a dele.
     ///
-    /// Se o projeto já tem a cópia (a mesma, ignorando as imagens: ver `copia_existente`), ela é
-    /// reaproveitada e nada é lido do acervo. Senão, a cópia nova é materializada: se ela tem origem
-    /// no acervo (`aparencia.acervo`), as imagens do item são lidas do `acervo` e postas no projeto
-    /// como recursos (ver `materiais_do_acervo`). Sem acervo (`None`), ou com o item ausente ou de
-    /// outra revisão, a cópia nova vai sem imagens e a função devolve o aviso no segundo item do
-    /// retorno; a inserção nunca falha por isso.
+    /// Se o projeto já tem a cópia (a mesma, ignorando a aparência: ver `copia_existente`), ela é
+    /// reaproveitada e nada é lido do acervo; a aparência que o projeto trocou nela fica. Senão, a
+    /// cópia nova é materializada: se ela tem origem no acervo (`aparencia.acervo`), as imagens do
+    /// item são lidas do `acervo` e postas no projeto como recursos (ver `materiais_do_acervo`).
+    /// Sem acervo (`None`), ou com o item ausente ou de outra revisão, a cópia nova vai sem
+    /// imagens e a função devolve o aviso no segundo item do retorno; a inserção nunca falha por isso.
     ///
     /// **Não entra no desfazer**: a cópia sozinha não muda nada que se veja, e desfazer uma
     /// edição que a usou deixa a cópia (sem uso) no projeto, sem prejuízo. O arquivo recebe o
@@ -2520,34 +2521,8 @@ impl Sessao {
         let item = acervo.item(id).ok_or_else(|| {
             ErroEdicao::Acervo(format!("não há o item {id:?} no acervo instalado"))
         })?;
-        let valores = item.valores.unwrap_or(acervo::Valores {
-            rugosidade: None,
-            metal: None,
-            transparencia: None,
-            indice_refracao: None,
-        });
-        let copia = Material {
-            nome: item.nome.clone(),
-            codigo: format!("acervo:{id}"),
-            revisao: item.revisao,
-            codigos_externos: BTreeMap::new(),
-            tipo: modelo::TipoMaterial::Outro,
-            cor: None,
-            textura: None,
-            aparencia: Some(modelo::AparenciaMaterial {
-                acervo: Some(modelo::OrigemAcervo {
-                    id: id.to_owned(),
-                    revisao: item.revisao,
-                    licenca: item.licenca.clone(),
-                }),
-                tamanho_mm: item.tamanho_mm,
-                rugosidade: valores.rugosidade,
-                metalico: valores.metal,
-                transparencia: valores.transparencia,
-                ..modelo::AparenciaMaterial::default()
-            }),
-        };
-        // A cópia que o projeto já tem (igual a menos das imagens) é reaproveitada sem ler os arquivos.
+        let copia = materiais_do_acervo::copia_do_item(id, item);
+        // A cópia que o projeto já tem (igual a menos da aparência) é reaproveitada sem ler os arquivos.
         if let Some(existente) = copia_existente(self.projeto.materiais(), &copia) {
             return Ok(existente);
         }

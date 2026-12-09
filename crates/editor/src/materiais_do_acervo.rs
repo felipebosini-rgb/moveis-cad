@@ -8,7 +8,9 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use acervo::{Acervo, Papel};
-use modelo::{AparenciaMaterial, Id, MapasMaterial, Material, OrigemAcervo, Recurso, Tabela, Tx};
+use modelo::{
+    AparenciaMaterial, Id, MapasMaterial, Material, OrigemAcervo, Recurso, Tabela, TipoMaterial, Tx,
+};
 
 use crate::movel::ErroEdicao;
 
@@ -92,34 +94,68 @@ fn separar(par: Option<Lido>) -> (Option<Vec<u8>>, Option<String>, Option<String
     }
 }
 
+/// A aparência que um item do acervo dá a um material: a origem (id, revisão e licença), o tamanho
+/// físico e os valores do manifesto. Sem textura nem mapas: as imagens entram com [`aplicar_imagens`].
+/// É a mesma para o material novo (`Sessao::material_do_acervo`) e para a troca de aparência de um
+/// material do projeto (`Sessao::aplicar_acervo_nas_selecionadas`).
+pub(crate) fn aparencia_do_item(id: &str, item: &acervo::Item) -> AparenciaMaterial {
+    let valores = item.valores.unwrap_or(acervo::Valores {
+        rugosidade: None,
+        metal: None,
+        transparencia: None,
+        indice_refracao: None,
+    });
+    AparenciaMaterial {
+        acervo: Some(OrigemAcervo {
+            id: id.to_owned(),
+            revisao: item.revisao,
+            licenca: item.licenca.clone(),
+        }),
+        tamanho_mm: item.tamanho_mm,
+        rugosidade: valores.rugosidade,
+        metalico: valores.metal,
+        transparencia: valores.transparencia,
+        ..AparenciaMaterial::default()
+    }
+}
+
+/// A cópia de um item do acervo como material do projeto (sem imagens ainda): código `acervo:<id>`,
+/// tipo `Outro`, nome e revisão do item, e a [`aparencia_do_item`].
+pub(crate) fn copia_do_item(id: &str, item: &acervo::Item) -> Material {
+    Material {
+        nome: item.nome.clone(),
+        codigo: format!("acervo:{id}"),
+        revisao: item.revisao,
+        codigos_externos: BTreeMap::new(),
+        tipo: TipoMaterial::Outro,
+        cor: None,
+        textura: None,
+        aparencia: Some(aparencia_do_item(id, item)),
+    }
+}
+
 /// A origem do acervo de uma cópia de material, se ela tem uma.
 pub(crate) fn origem_de(copia: &Material) -> Option<&OrigemAcervo> {
     copia.aparencia.as_ref().and_then(|a| a.acervo.as_ref())
 }
 
-/// Duas cópias do catálogo são **a mesma** quando diferem só nas imagens (`textura` e
-/// `aparencia.mapas`). As imagens são o que o acervo põe na cópia, não a identidade dela: a mesma
-/// chapa, na mesma revisão, sai sem imagens quando o acervo não está instalado (ou está com outra
-/// revisão), e nem por isso é outro material. Compara-se o código, a revisão, as medidas, a cor e a
-/// origem no acervo, tudo como está no material.
+/// Duas cópias do catálogo são **a mesma** quando diferem só na **aparência**: `textura` e toda a
+/// `aparencia` (origem no acervo, tamanho, valores, mapas e padrão). A aparência é o que o projeto
+/// pode trocar depois de trazer a cópia (ver `Sessao::aplicar_acervo_nas_selecionadas`), e o projeto
+/// guarda a sua cópia: uma cópia que já foi trocada continua sendo a do catálogo, e reinserir o móvel
+/// a reaproveita em vez de criar outro material. Também não conta a origem no acervo: a mesma chapa,
+/// na mesma revisão, sai sem imagens quando o acervo não está instalado (ou está com outra revisão),
+/// e nem por isso é outro material. Compara-se o código, a revisão, o nome, o tipo, a cor e os
+/// códigos externos, tudo como está no material.
 pub(crate) fn mesma_copia_do_catalogo(a: &Material, b: &Material) -> bool {
-    sem_imagens(a) == sem_imagens(b)
+    sem_aparencia(a) == sem_aparencia(b)
 }
 
-fn sem_imagens(copia: &Material) -> Material {
+/// A cópia sem a aparência (a textura e a `aparencia` inteira, que o projeto pode trocar).
+fn sem_aparencia(copia: &Material) -> Material {
     let mut semi = copia.clone();
     semi.textura = None;
-    if let Some(aparencia) = semi.aparencia.as_mut() {
-        aparencia.mapas = None;
-    }
-    // Uma aparência que ficou vazia sem as imagens conta como nenhuma aparência.
-    if semi
-        .aparencia
-        .as_ref()
-        .is_some_and(|a| *a == AparenciaMaterial::default())
-    {
-        semi.aparencia = None;
-    }
+    semi.aparencia = None;
     semi
 }
 
@@ -309,10 +345,8 @@ mod testes {
         );
     }
 
-    #[test]
-    fn mesma_copia_ignora_so_as_imagens() {
-        use modelo::TipoMaterial;
-        let base = Material {
+    fn carvalho_do_catalogo() -> Material {
+        Material {
             nome: "Carvalho".into(),
             codigo: "CARV".into(),
             revisao: 1,
@@ -328,7 +362,12 @@ mod testes {
                 }),
                 ..AparenciaMaterial::default()
             }),
-        };
+        }
+    }
+
+    #[test]
+    fn mesma_copia_ignora_as_imagens_da_copia_do_projeto() {
+        let base = carvalho_do_catalogo();
         let mut com_imagens = base.clone();
         com_imagens.textura = Some(Id::novo());
         com_imagens.aparencia.as_mut().unwrap().mapas = Some(MapasMaterial {
@@ -337,15 +376,42 @@ mod testes {
         });
         assert!(mesma_copia_do_catalogo(&base, &com_imagens));
         assert!(mesma_copia_do_catalogo(&com_imagens, &base));
+    }
+
+    /// A aparência inteira não diferencia a cópia: o projeto troca a aparência de um material (ver
+    /// `Sessao::aplicar_acervo_nas_selecionadas`) e reinserir o móvel reaproveita a mesma cópia.
+    #[test]
+    fn mesma_copia_ignora_a_aparencia_inteira() {
+        let base = carvalho_do_catalogo();
+        let mut trocada = base.clone();
+        trocada.aparencia = Some(AparenciaMaterial {
+            acervo: Some(OrigemAcervo {
+                id: "ambientcg/Stone001".into(),
+                revisao: 3,
+                licenca: "Apache-2.0".into(),
+            }),
+            tamanho_mm: Some([600.0, 600.0]),
+            rugosidade: Some(0.9),
+            ..AparenciaMaterial::default()
+        });
+        assert!(mesma_copia_do_catalogo(&base, &trocada));
+        let mut sem_aparencia = base.clone();
+        sem_aparencia.aparencia = None;
+        assert!(mesma_copia_do_catalogo(&base, &sem_aparencia));
+    }
+
+    /// Código, revisão, cor e nome continuam diferenciando: outro material não é a mesma cópia.
+    #[test]
+    fn mesma_copia_continua_diferenciando_o_que_identifica_o_material() {
+        let base = carvalho_do_catalogo();
+        let mut outro_codigo = base.clone();
+        outro_codigo.codigo = "CARV2".into();
+        assert!(!mesma_copia_do_catalogo(&base, &outro_codigo));
         let mut outra_revisao = base.clone();
-        outra_revisao
-            .aparencia
-            .as_mut()
-            .unwrap()
-            .acervo
-            .as_mut()
-            .unwrap()
-            .revisao = 2;
+        outra_revisao.revisao = 2;
         assert!(!mesma_copia_do_catalogo(&base, &outra_revisao));
+        let mut outra_cor = base.clone();
+        outra_cor.cor = Some([1, 2, 3]);
+        assert!(!mesma_copia_do_catalogo(&base, &outra_cor));
     }
 }

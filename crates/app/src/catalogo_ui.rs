@@ -356,6 +356,8 @@ fn nome_do_modelo(regra: &RegraFuracao) -> &'static str {
         RegraFuracao::Puxador(_) => "puxador",
         RegraFuracao::Pistao(_) => "pistão",
         RegraFuracao::Trilho(_) => "trilho de porta de correr",
+        RegraFuracao::TuboCabideiro(_) => "tubo de cabideiro",
+        RegraFuracao::SuporteCabideiro(_) => "suporte de cabideiro",
         RegraFuracao::SemUsinagem => "sem usinagem (roldanas)",
     }
 }

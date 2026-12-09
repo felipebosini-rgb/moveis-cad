@@ -15,8 +15,8 @@ use editor::movel::{
     ConteudoDoVao, LinhaDeFrente, LinhaDeVao, ParametrosDoCanto, prefixo_do_trecho,
 };
 use editor::{
-    AlteracaoDeFrente, EdicaoDoMovel, PapelDaFita, PapelDoMaterial, ParametrosDoMovel, Sessao,
-    ler_medida,
+    AlteracaoDeFrente, CampoDoCabideiro, EdicaoDoMovel, PapelDaFita, PapelDoMaterial,
+    ParametrosDoMovel, Sessao, ler_medida,
 };
 use modelo::{
     Base, Canto, Fundo, Id, ItemFerragem, JuncaoCaixa, Lado, LadoPorta, Material, Medida, Movel,
@@ -35,6 +35,14 @@ const MAXIMO_DE_OPCOES: usize = 9;
 #[derive(Clone, Debug, PartialEq)]
 pub enum Acao {
     Editar(EdicaoDoMovel),
+    /// Põe o cabideiro (com o tubo e o suporte do padrão) no vão livre `no`, ou tira o que ele tem.
+    Cabideiro {
+        no: u32,
+    },
+    /// A distância do topo do cabideiro do vão `no`, do texto digitado (vazio = a da regra).
+    DistanciaDoCabideiro {
+        no: u32,
+    },
     /// Troca o material de um papel por um do catálogo (traz a cópia para o projeto).
     MaterialDoCatalogo {
         papel: PapelDoMaterial,
@@ -616,6 +624,7 @@ pub fn montar(sessao: &Sessao, catalogo: &CatalogoDaEmpresa, movel: Id<Movel>) -
                 v,
                 cobertos.contains(&v.no),
                 p.trechos,
+                (&p.tubos_de_cabideiro, &p.suportes_de_cabideiro),
             ));
         }
         secoes.push(SecaoDoPainel {
@@ -821,12 +830,16 @@ fn vaos_cobertos(p: &ParametrosDoMovel) -> std::collections::HashSet<u32> {
     cobertos
 }
 
+/// Um item de ferragem do projeto para escolher (id e nome).
+type OpcaoDeFerragem = (Id<ItemFerragem>, String);
+
 /// As linhas de um vão. Com mais de um trecho, o título começa pela letra do trecho ("B · Vão 3").
 fn linhas_do_vao(
     c: &mut Construtor,
     v: &LinhaDeVao,
     coberto: bool,
     trechos: usize,
+    cabideiros: (&[OpcaoDeFerragem], &[OpcaoDeFerragem]),
 ) -> Vec<LinhaDoPainel> {
     let nivel = v.nivel as i32;
     let prefixo = prefixo_do_trecho(v.trecho, trechos);
@@ -890,6 +903,16 @@ fn linhas_do_vao(
                     },
                 ));
             }
+            // O cabideiro põe-se só em vão vazio, e tira-se do que o tem.
+            if !coberto {
+                let tem = v.cabideiro.is_some();
+                b.push(c.botao_com(
+                    "Cabideiro",
+                    tem,
+                    itens.is_empty() || tem,
+                    Acao::Cabideiro { no: v.no },
+                ));
+            }
             if !coberto {
                 b.push(c.botao("Porta", false, Acao::PortaNoVao { no: v.no }));
             }
@@ -909,6 +932,49 @@ fn linhas_do_vao(
                     Acao::Editar(EdicaoDoMovel::RemoverItem { no: *no }),
                 ));
                 linhas.extend(Construtor::linhas(texto, "", nivel + 1, b));
+            }
+            // O cabideiro do vão: tubo e suporte (um botão por item do projeto) e a distância do topo.
+            if let Some(cab) = &v.cabideiro {
+                let (tubos, suportes) = cabideiros;
+                let mut b_tubo = Vec::new();
+                for (id, nome) in tubos {
+                    b_tubo.push(c.botao(
+                        nome.clone(),
+                        *id == cab.tubo,
+                        Acao::Editar(EdicaoDoMovel::CampoDoCabideiro {
+                            no: v.no,
+                            campo: CampoDoCabideiro::Tubo(*id),
+                        }),
+                    ));
+                }
+                linhas.extend(Construtor::linhas("Tubo", "", nivel + 1, b_tubo));
+                let mut b_suporte = Vec::new();
+                for (id, nome) in suportes {
+                    b_suporte.push(c.botao(
+                        nome.clone(),
+                        cab.suporte == Some(*id),
+                        Acao::Editar(EdicaoDoMovel::CampoDoCabideiro {
+                            no: v.no,
+                            campo: CampoDoCabideiro::Suporte(Some(*id)),
+                        }),
+                    ));
+                }
+                b_suporte.push(c.botao(
+                    "Sem suporte",
+                    cab.suporte.is_none(),
+                    Acao::Editar(EdicaoDoMovel::CampoDoCabideiro {
+                        no: v.no,
+                        campo: CampoDoCabideiro::Suporte(None),
+                    }),
+                ));
+                linhas.extend(Construtor::linhas("Suporte", "", nivel + 1, b_suporte));
+                linhas.push(c.campo(
+                    "Distância do topo (mm)",
+                    "vazio = a da regra do tubo",
+                    nivel + 1,
+                    cab.distancia_topo.map(medida_em_mm).unwrap_or_default(),
+                    Acao::DistanciaDoCabideiro { no: v.no },
+                ));
             }
             if !tem_gaveteiro {
                 linhas.push(c.campo(
@@ -1163,7 +1229,14 @@ fn executar_e_deixar_copias(
                 puxador,
             }
         }
+        Acao::Cabideiro { no } => {
+            return sessao
+                .alternar_cabideiro(*no)
+                .map(|r| r.pendencias().iter().map(ToString::to_string).collect())
+                .map_err(|e| e.to_string());
+        }
         Acao::QuantidadeGavetas { .. }
+        | Acao::DistanciaDoCabideiro { .. }
         | Acao::PrateleiraFixa { .. }
         | Acao::AlturaFrenteGaveta { .. }
         | Acao::ReguaDoCanto { .. } => return Err("Informe o valor no campo.".into()),
@@ -1327,6 +1400,18 @@ pub(crate) fn executar_campo(
             no: *no,
             altura: medida(texto)?,
         },
+        Acao::DistanciaDoCabideiro { no } => {
+            let distancia = if texto.trim().is_empty() {
+                None
+            } else {
+                Some(medida(texto)?)
+            };
+            return sessao
+                .aplicar_campo_do_cabideiro(*no, CampoDoCabideiro::DistanciaDoTopo(distancia))
+                .map(|r| r.pendencias().iter().map(ToString::to_string).collect())
+                .map_err(|e| e.to_string());
+        }
+        Acao::Cabideiro { .. } => return Err("Escolha o cabideiro pelo botão.".into()),
         Acao::ReguaDoCanto { indice } => {
             let regua = medida_de_regua(texto)?;
             let atual = sessao
@@ -1980,6 +2065,82 @@ pub(crate) mod testes {
         assert_eq!(*item, 1);
         assert_eq!(alturas[0], Tamanho::Fixo(Medida::de_decimos(1600)));
         assert_eq!(alturas[2], Tamanho::Proporcao(2));
+        s.projeto().validar().unwrap();
+    }
+
+    #[test]
+    fn a_linha_do_cabideiro_poe_tira_e_escolhe_tubo_e_suporte() {
+        let mut c = catalogo();
+        c.itens.push(item("TUBO", RegraFuracao::tubo_cabideiro()));
+        c.itens
+            .push(item("SUP-CAB", RegraFuracao::suporte_cabideiro()));
+        let (mut s, m, _) = com_balcao();
+        // O balcão de fábrica tem prateleiras no vão de cima da caixa: tira-as para ele ficar vazio.
+        let vao = s.parametros_do_movel(m).unwrap().vaos[0].clone();
+        let no = vao.no;
+        let titulo = format!("Vão {no} (inteiro)");
+        // A porta do balcão cobre o vão: sem ela, o vão é livre e o cabideiro cabe.
+        s.editar_movel(m, EdicaoDoMovel::RemoverFrente { no: 2 })
+            .unwrap();
+        if let editor::movel::ConteudoDoVao::Livre(itens) = &vao.conteudo {
+            for (n, _) in itens {
+                s.editar_movel(m, EdicaoDoMovel::RemoverItem { no: *n })
+                    .unwrap();
+            }
+        }
+        s.trazer_item_do_catalogo(&c, "TUBO").unwrap();
+        s.trazer_item_do_catalogo(&c, "SUP-CAB").unwrap();
+        // O cabideiro age na elevação aberta: a edição do móvel tem de estar aberta.
+        assert!(s.entrar_na_edicao_do_movel());
+        // Sem cabideiro, o botão põe (e está habilitado no vão vazio).
+        let painel = montar(&s, &c, m).unwrap();
+        let b = botao(&painel, "VÃOS", &titulo, "Cabideiro");
+        assert!(b.habilitado && !b.ativo);
+        let acao = painel.acoes[b.acao].clone();
+        assert_eq!(acao, Acao::Cabideiro { no });
+        assert_eq!(executar(&mut s, &c, m, &acao), Ok(Vec::new()));
+        // Com ele, a linha mostra os tubos e os suportes do projeto e a distância.
+        let painel = montar(&s, &c, m).unwrap();
+        let b = botao(&painel, "VÃOS", &titulo, "Cabideiro");
+        assert!(b.ativo && b.habilitado);
+        let tubo = botao(&painel, "VÃOS", "Tubo", "TUBO");
+        assert!(tubo.ativo);
+        let sem = botao(&painel, "VÃOS", "Suporte", "Sem suporte");
+        assert!(!sem.ativo);
+        let acao_sem = painel.acoes[sem.acao].clone();
+        assert_eq!(
+            acao_sem,
+            Acao::Editar(EdicaoDoMovel::CampoDoCabideiro {
+                no,
+                campo: editor::CampoDoCabideiro::Suporte(None),
+            })
+        );
+        assert_eq!(executar(&mut s, &c, m, &acao_sem), Ok(Vec::new()));
+        let campo = acao_do_campo(&s, &c, m, "Distância do topo (mm)").unwrap();
+        assert_eq!(executar_campo(&mut s, &c, m, &campo, "100"), Ok(Vec::new()));
+        let cab = s
+            .parametros_do_movel(m)
+            .unwrap()
+            .vaos
+            .iter()
+            .find_map(|v| v.cabideiro.clone())
+            .unwrap();
+        assert_eq!(
+            (cab.suporte, cab.distancia_topo),
+            (None, Some(Medida::de_mm(100.0).unwrap()))
+        );
+        // Tirar: o botão do cabideiro volta a pôr.
+        let painel = montar(&s, &c, m).unwrap();
+        let b = botao(&painel, "VÃOS", &titulo, "Cabideiro");
+        let acao = painel.acoes[b.acao].clone();
+        assert_eq!(executar(&mut s, &c, m, &acao), Ok(Vec::new()));
+        assert!(
+            s.parametros_do_movel(m)
+                .unwrap()
+                .vaos
+                .iter()
+                .all(|v| v.cabideiro.is_none())
+        );
         s.projeto().validar().unwrap();
     }
 

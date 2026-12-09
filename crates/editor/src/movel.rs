@@ -26,8 +26,9 @@ use crate::edicao_movel::insercao::{
 use modelo::{
     Ajuste, Alvo, Base, Caixa, Campo, Canto, Chave, ConstrucaoDoGaveteiro, Conteudo,
     FolhasDeCorrer, Frente, Fundo, Id, Item, ItemFerragem, JuncaoCaixa, Lado, LadoPorta, Material,
-    Medida, Movel, Mudanca, PROFUNDIDADE_MAXIMA_VAOS, Parte, Passa, Projeto, Receita, Sentido,
-    Sobreposicao, Tamanho, Tampo, TipoDeCanto, TipoFrente, Trecho, Vao, motivo_de_canto_invalido,
+    Medida, Movel, Mudanca, PROFUNDIDADE_MAXIMA_VAOS, Parte, Passa, Projeto, Receita, RegraFuracao,
+    Sentido, Sobreposicao, Tamanho, Tampo, TipoDeCanto, TipoFrente, Trecho, Vao,
+    motivo_de_canto_invalido,
 };
 
 /// Quantas partes uma divisão de vão pode ter (de 2 até este número).
@@ -2071,6 +2072,19 @@ pub enum ConteudoDoVao {
 }
 
 /// Uma linha da árvore de vãos.
+/// O texto da linha do item de cabideiro no painel do vão.
+pub const TEXTO_DO_CABIDEIRO: &str = "Cabideiro";
+
+/// O cabideiro de um vão livre, como o painel do vão o mostra: o nó do item, o tubo e o
+/// suporte escolhidos (`None` = sem suporte) e a distância do topo (`None` = a da regra).
+#[derive(Clone, Debug, PartialEq)]
+pub struct CabideiroDaLinha {
+    pub item: u32,
+    pub tubo: Id<ItemFerragem>,
+    pub suporte: Option<Id<ItemFerragem>>,
+    pub distancia_topo: Option<Medida>,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct LinhaDeVao {
     pub no: u32,
@@ -2085,6 +2099,8 @@ pub struct LinhaDeVao {
     /// O gaveteiro do vão livre: o número de nó dele e a altura de cada frente de gaveta, de
     /// cima para baixo (`None` se o vão não tem gaveteiro ou está dividido).
     pub frentes_do_gaveteiro: Option<(u32, Vec<Tamanho>)>,
+    /// O cabideiro do vão livre (`None` se não tem ou o vão está dividido).
+    pub cabideiro: Option<CabideiroDaLinha>,
     /// A altura que cada frente de gaveta tem **na peça gerada** (do mesmo tamanho e na mesma
     /// ordem de `frentes_do_gaveteiro`; vazio sem gaveteiro). `None` se a peça não existe
     /// (o motor não a gerou). Difere da pedida quando a medida mudou por outro caminho (a
@@ -2155,6 +2171,10 @@ pub struct ParametrosDoMovel {
     pub juncao: JuncaoCaixa,
     pub fundo: Fundo,
     pub vaos: Vec<LinhaDeVao>,
+    /// Os tubos e os suportes de cabideiro do projeto (para escolher no painel do vão), em ordem
+    /// de nome.
+    pub tubos_de_cabideiro: Vec<(Id<ItemFerragem>, String)>,
+    pub suportes_de_cabideiro: Vec<(Id<ItemFerragem>, String)>,
     pub frentes: Vec<LinhaDeFrente>,
     /// Os cantos da receita, na ordem (`cantos[i]` liga os trechos `i` e `i + 1`); vazio no
     /// móvel de um trecho. A tela (F2b-2) mostra um painel por canto.
@@ -2187,6 +2207,20 @@ fn linhas_de_vao(
 ) {
     match &vao.conteudo {
         Conteudo::Livre(itens) => saida.push(LinhaDeVao {
+            cabideiro: itens.iter().find_map(|i| match i {
+                Item::Cabideiro {
+                    no,
+                    tubo,
+                    suporte,
+                    distancia_topo,
+                } => Some(CabideiroDaLinha {
+                    item: *no,
+                    tubo: *tubo,
+                    suporte: *suporte,
+                    distancia_topo: *distancia_topo,
+                }),
+                _ => None,
+            }),
             no: vao.no,
             trecho,
             nivel,
@@ -2217,7 +2251,7 @@ fn linhas_de_vao(
                                     "prateleiras reguláveis"
                                 }
                             ),
-                            Item::Cabideiro { .. } => "Cabideiro".to_owned(),
+                            Item::Cabideiro { .. } => TEXTO_DO_CABIDEIRO.to_owned(),
                             Item::Gaveteiro { frentes, .. } => format!(
                                 "Gaveteiro de {} {}",
                                 frentes.len(),
@@ -2239,6 +2273,7 @@ fn linhas_de_vao(
                 trecho,
                 nivel,
                 tamanho,
+                cabideiro: None,
                 frentes_do_gaveteiro: None,
                 alturas_geradas: Vec::new(),
                 conteudo: ConteudoDoVao::Dividido {
@@ -2304,9 +2339,21 @@ pub fn parametros_do_trecho(
                 .collect();
         }
     }
+    let com_nome = |pred: fn(&RegraFuracao) -> bool| -> Vec<(Id<ItemFerragem>, String)> {
+        let mut v: Vec<_> = projeto
+            .itens_ferragem()
+            .iter()
+            .filter(|(_, i)| pred(&i.regra))
+            .map(|(id, i)| (id, i.nome.clone()))
+            .collect();
+        v.sort_by(|a, b| a.1.cmp(&b.1));
+        v
+    };
     Some(ParametrosDoMovel {
         movel,
         nome: m.nome.clone(),
+        tubos_de_cabideiro: com_nome(|g| matches!(g, RegraFuracao::TuboCabideiro(_))),
+        suportes_de_cabideiro: com_nome(|g| matches!(g, RegraFuracao::SuporteCabideiro(_))),
         trecho,
         trechos: r.trechos.len(),
         largura: caixa.largura,

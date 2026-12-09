@@ -36,6 +36,7 @@ pub mod chaves;
 pub mod conflitos;
 pub mod construcao;
 pub mod correr;
+pub mod diagonal;
 pub mod ferragens;
 pub mod frentes;
 pub mod gaveteiro;
@@ -235,6 +236,8 @@ struct Etapas {
     planos: Vec<ferragens::Plano>,
     juncoes: BTreeSet<(Chave, Chave)>,
     pendencias: Vec<Pendencia>,
+    /// Giro final das peças do canto diagonal (onda 3, 2.6), que substitui o do trecho.
+    giros: BTreeMap<Chave, Transformacao>,
 }
 
 impl Etapas {
@@ -267,6 +270,7 @@ fn etapas(
     let mut pendencias = base.pendencias;
     let antes: BTreeSet<Chave> = base.pecas.keys().cloned().collect();
     let mut pecas = base.pecas;
+    let giros = base.giros;
 
     // 2. Ajustes de chapa.
     ajustes::chapas(&mut pecas, ajustes, catalogo, &mut pendencias);
@@ -303,6 +307,7 @@ fn etapas(
         planos,
         juncoes,
         pendencias,
+        giros,
     })
 }
 
@@ -412,6 +417,7 @@ pub(crate) fn gerar_com_previsao(
         geos,
         mut planos,
         mut pendencias,
+        giros,
         ..
     } = et;
 
@@ -551,9 +557,14 @@ pub(crate) fn gerar_com_previsao(
         }
     }
 
-    // Cada trecho saiu reto: o canto gira e posiciona as peças dele no fim (F2a).
+    // Cada trecho saiu reto: o canto gira e posiciona as peças dele no fim (F2a). A peça do canto
+    // diagonal leva o giro dela (onda 3, 2.6), que já tem a transformação do trecho dentro.
     let transformacoes = canto::transformacoes(entrada.receita);
     for (k, p) in &mut pecas {
+        if let Some(giro) = giros.get(k) {
+            p.chapa.posicao = giro.compor(&p.chapa.posicao);
+            continue;
+        }
         let do_trecho = transformacoes
             .get(usize::from(k.trecho))
             .copied()

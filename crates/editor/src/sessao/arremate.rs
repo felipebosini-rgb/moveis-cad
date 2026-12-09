@@ -1,4 +1,4 @@
-//! O arremate contra parede e teto na sessão (motor 12): marcar e tirar um lado, mudar a folga de
+//! O arremate contra parede e teto na sessão (motor 13): marcar e tirar um lado, mudar a folga de
 //! um lado, e a sobra, o retorno e o material comuns a todos os lados marcados do trecho. Cada
 //! ação é **um passo** de desfazer ([`EdicaoDoMovel::Arremate`] e [`EdicaoDoMovel::ArremateDoTrecho`]).
 //! A tela pergunta antes com [`Sessao::arremates_do_trecho`], que diz o que pode ser marcado e por

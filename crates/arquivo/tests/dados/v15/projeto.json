@@ -559,7 +559,29 @@
           0.0
         ]
       },
-      "usinagens": [],
+      "usinagens": [
+        {
+          "contorno": [
+            {
+              "x": 0.0,
+              "y": 0.0
+            },
+            {
+              "x": 100.0,
+              "y": 0.0
+            },
+            {
+              "x": 100.0,
+              "y": 100.0
+            }
+          ],
+          "fita": "00000000-0000-0000-0000-00000000000c",
+          "origem": {
+            "tipo": "receita"
+          },
+          "tipo": "recorte"
+        }
+      ],
       "veio": "indiferente"
     },
     "00000000-0000-0000-0000-000000000501": {
@@ -1807,7 +1829,7 @@
     },
     "endereco": "Rua das Flores, 100",
     "nome": "Apartamento 101",
-    "proximo_numero_movel": 9,
+    "proximo_numero_movel": 8,
     "responsavel": "Eng. Fulana",
     "versao_formato": 15
   },
@@ -3788,7 +3810,7 @@
       "etiquetas": [
         "00000000-0000-0000-0000-000000000001"
       ],
-      "nome": "Roupeiro com arremate",
+      "nome": "Canto diagonal",
       "numero": 7,
       "posicao": {
         "rotacao": [
@@ -3816,6 +3838,14 @@
       },
       "proximo_numero_peca": 8,
       "receita": {
+        "cantos": [
+          {
+            "passa": "segundo",
+            "regua": 0.0,
+            "tipo": "diagonal",
+            "virada": "esquerda"
+          }
+        ],
         "motor": 1,
         "padrao": {
           "base": {
@@ -3892,26 +3922,9 @@
           "reforco_de_canto": 80.0,
           "regua_de_canto": 30.0
         },
-        "proximo_no": 1,
+        "proximo_no": 7,
         "trechos": [
           {
-            "acabamentos": {
-              "arremate": [
-                {
-                  "folga": 40.0
-                },
-                null,
-                {
-                  "folga": 180.0
-                }
-              ],
-              "tamponamento": [
-                null,
-                null,
-                null,
-                null
-              ]
-            },
             "caixa": {
               "altura": 2100.0,
               "base": {
@@ -3936,152 +3949,27 @@
             "interior": {
               "conteudo": {
                 "tipo": "livre",
-                "valor": []
+                "valor": [
+                  {
+                    "altura": {
+                      "tipo": "proporcao",
+                      "valor": 2
+                    },
+                    "no": 1,
+                    "tipo": "prateleira_fixa"
+                  }
+                ]
               },
               "no": 0
             }
-          }
-        ]
-      }
-    },
-    "00000000-0000-0000-0000-00000000007c": {
-      "ajustes": [],
-      "ambiente": "00000000-0000-0000-0000-00000000001e",
-      "encostado_em": null,
-      "etiquetas": [
-        "00000000-0000-0000-0000-000000000001"
-      ],
-      "nome": "Arremate de material próprio",
-      "numero": 8,
-      "posicao": {
-        "rotacao": [
-          [
-            -1.0,
-            -0.0,
-            0.0
-          ],
-          [
-            0.0,
-            -1.0,
-            0.0
-          ],
-          [
-            0.0,
-            0.0,
-            1.0
-          ]
-        ],
-        "translacao": [
-          3000.0,
-          600.0,
-          0.0
-        ]
-      },
-      "proximo_numero_peca": 8,
-      "receita": {
-        "motor": 1,
-        "padrao": {
-          "base": {
-            "altura": 100.0,
-            "recuo_rodape": 50.0,
-            "tipo": "pes"
           },
-          "fita": {
-            "caixa": "so_frente",
-            "desconta_a_partir_de": 1.0,
-            "frentes": "todas",
-            "lateral_a_vista": "todas_menos_traseira",
-            "pecas_gaveta": "so_cima",
-            "rodape": "cima_e_pontas"
-          },
-          "folga_de_encaixe": 5.0,
-          "folgas": {
-            "borda_externa": 1.5,
-            "entre_gavetas": 3.0,
-            "entre_portas": 3.0
-          },
-          "fundo": {
-            "folga_largura": 0.5,
-            "folga_profundidade": 1.0,
-            "profundidade": 8.0,
-            "recuo": 18.0,
-            "tipo": "rasgo"
-          },
-          "gaveta": {
-            "altura_minima": 60.0,
-            "folga_vao": 5.0,
-            "fundo": "pregado_por_baixo",
-            "recuo_baixo": 20.0,
-            "recuo_cima": 25.0
-          },
-          "itens": {
-            "cavilha": null,
-            "minifix": null,
-            "parafuso": null,
-            "suporte_prateleira": null
-          },
-          "juncao": "parafuso",
-          "largura_travessa": 80.0,
-          "limites": {
-            "distancia_minima_furo_borda": 8.0,
-            "espessura_maxima_chapa": 40.0,
-            "espessura_minima_chapa": 3.0,
-            "largura_maxima_porta": 600.0,
-            "medida_minima_peca": null,
-            "sobra_minima_furo_borda": 3.0,
-            "vao_maximo_prateleira": [
-              {
-                "espessura": 15.0,
-                "vao_maximo": 900.0
-              },
-              {
-                "espessura": 18.0,
-                "vao_maximo": 1000.0
-              }
-            ]
-          },
-          "montagem": "laterais_inteiras",
-          "prateleira": {
-            "fundo": 0.0,
-            "lateral": 1.0
-          },
-          "puxador": {
-            "altura_maxima_porta": 1000.0,
-            "distancia_da_borda": 50.0,
-            "gaveta": "centralizado",
-            "porta": "canto_oposto_a_dobradica"
-          },
-          "recuo_prateleira": 20.0,
-          "reforco_de_canto": 80.0,
-          "regua_de_canto": 30.0
-        },
-        "proximo_no": 1,
-        "trechos": [
           {
-            "acabamentos": {
-              "arremate": [
-                null,
-                {
-                  "folga": 25.0,
-                  "material": "00000000-0000-0000-0000-00000000000b",
-                  "retorno": 0.0,
-                  "sobra": 0.0
-                },
-                null
-              ],
-              "tamponamento": [
-                null,
-                null,
-                null,
-                null
-              ]
-            },
             "caixa": {
               "altura": 2100.0,
               "base": {
                 "tipo": "chao"
               },
-              "largura": 600.0,
+              "largura": 900.0,
               "lateral_a_vista": [
                 false,
                 false
@@ -4096,13 +3984,33 @@
                 "tipo": "nenhum"
               }
             },
-            "frentes": [],
+            "frentes": [
+              {
+                "cobre": [
+                  2
+                ],
+                "dobradica": null,
+                "ligacao": "00000000-0000-0000-0000-00000000001f",
+                "no": 4,
+                "puxador": null,
+                "sobreposicao": "total",
+                "tipo": {
+                  "tipo": "porta_de_canto"
+                }
+              }
+            ],
             "interior": {
               "conteudo": {
                 "tipo": "livre",
-                "valor": []
+                "valor": [
+                  {
+                    "item": "00000000-0000-0000-0000-00000000001e",
+                    "no": 3,
+                    "tipo": "ferragem_de_canto"
+                  }
+                ]
               },
-              "no": 0
+              "no": 2
             }
           }
         ]

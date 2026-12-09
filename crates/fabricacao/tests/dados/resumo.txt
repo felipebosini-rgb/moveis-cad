@@ -3,7 +3,7 @@ Obra: Casa dos Silva
 Data: 2026-12-04
 Perfil: Lista OpenCutList (formato versão 1)
 SHA-256 do perfil: 47f01f2c38410991400979fad46918639c3897ca7c826fb69181a04fd1070c82
-Versão do motor: 12
+Versão do motor: 13
 
 Contagens
 Peças: 10

@@ -463,7 +463,7 @@ fn ajuste_de_suprimir_e_de_material_na_frente_do_esquerdo_valem_e_sobrevivem() {
 #[test]
 fn receitas_sem_arremate_nao_geram_nenhuma_peca_de_fechamento() {
     // Reto, aéreo, L cego e um com tamponamento: sem arremate, nada de `Papel::Fechamento`, e a
-    // versão do motor é a 12 (os goldens dos resultados gravados provam que o resto é o de antes).
+    // versão do motor é a 13 (os goldens dos resultados gravados provam que o resto é o de antes).
     let retos = [
         roupeiro_18(),
         aereo_18(),
@@ -476,7 +476,7 @@ fn receitas_sem_arremate_nao_geram_nenhuma_peca_de_fechamento() {
             "sem arremate não sai peça de fechamento"
         );
     }
-    assert_eq!(chapas::VERSAO_MOTOR, 12);
+    assert_eq!(chapas::VERSAO_MOTOR, 13);
 }
 
 #[test]

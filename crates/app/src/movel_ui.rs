@@ -936,6 +936,8 @@ fn linhas_do_canto(c: &mut Construtor, p: &ParametrosDoMovel, k: usize) -> Vec<L
             "aberto",
             format!(" · coluna {} mm", medida_em_mm(canto.regua)),
         ),
+        // A tela do canto diagonal é do PR 2 (onda 3): aqui só o detalhe mínimo, sem régua.
+        TipoDeCanto::Diagonal => ("diagonal", String::new()),
     };
     let detalhe = format!("{tipo_do_canto} · {quem_passa} · vira à {virada}{regua_do_canto}");
     let mut linhas = vec![LinhaDoPainel {
@@ -1005,6 +1007,7 @@ fn linhas_do_canto(c: &mut Construtor, p: &ParametrosDoMovel, k: usize) -> Vec<L
     let (titulo, detalhe_do_campo) = match canto.tipo {
         TipoDeCanto::Cego => ("Régua", "mm, de 0 a 300 (0 = sem régua)"),
         TipoDeCanto::Aberto => ("Coluna", "mm, de 0 a 300 (0 = sem coluna)"),
+        TipoDeCanto::Diagonal => ("Régua", "mm (sem efeito no canto diagonal)"),
     };
     linhas.push(c.campo(
         titulo,

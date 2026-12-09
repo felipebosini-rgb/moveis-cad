@@ -1,4 +1,4 @@
-//! Arremate contra parede e teto (motor 12) na fabricação: a peça da frente sai na lista de corte
+//! Arremate contra parede e teto (motor 13) na fabricação: a peça da frente sai na lista de corte
 //! com o material da frente e a observação da sobra; o retorno sai sem observação.
 //!
 //! Conta à mão (caso 1 do briefing: roupeiro 1000 × 2200 × 560, caixa e frente de 18 mm, arremate

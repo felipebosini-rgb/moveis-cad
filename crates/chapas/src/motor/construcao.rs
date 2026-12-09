@@ -360,8 +360,13 @@ pub(crate) fn construir(
     arremate::arremates(&mut construcoes, receita);
     canto::prateleiras_de_canto(&mut construcoes, receita);
     canto::portas_de_canto(&mut construcoes, receita);
+    let mut giros = BTreeMap::new();
+    canto::portas_diagonais(&mut construcoes, receita, &mut giros);
 
-    let mut base = Montagem::default();
+    let mut base = Montagem {
+        giros,
+        ..Montagem::default()
+    };
     for (i, c) in construcoes.into_iter().enumerate() {
         // Cada trecho sai reto, na origem (F2a): o deslocamento em X é zero.
         let deslocamento_x = Medida::ZERO;
@@ -420,6 +425,9 @@ pub(crate) struct Montagem {
     pub pecas: BTreeMap<Chave, Peca>,
     pub intencoes: Vec<Intencao>,
     pub pendencias: Vec<Pendencia>,
+    /// Peças que saem em quadro virtual e giram para o plano do canto diagonal (onda 3, 2.6): a
+    /// transformação final completa (a do trecho com o giro), que substitui a do trecho.
+    pub giros: BTreeMap<Chave, modelo::Transformacao>,
 }
 
 /// Constrói o trecho. Frente de correr cujas folhas não saem (largura ou altura que não cabe)

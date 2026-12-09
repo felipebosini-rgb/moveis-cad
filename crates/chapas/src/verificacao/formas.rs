@@ -241,6 +241,7 @@ mod testes {
         let u = Usinagem::Recorte {
             contorno: vec![],
             origem: OrigemUsinagem::Manual,
+            fita: None,
         };
         assert!(retangulo(&u).is_none());
     }

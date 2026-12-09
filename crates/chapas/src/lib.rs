@@ -81,6 +81,9 @@ pub use verificacao::{Achado, verificar, verificar_moveis};
 ///   geram o mesmo de antes.
 /// - 11: tamponamento por trecho (`Trecho::acabamentos`): chapas de acabamento por fora da caixa.
 ///   Receitas sem ele geram o mesmo de antes.
-/// - 12: arremate contra parede e teto (`Acabamentos::arremate`). Receitas sem ele geram o mesmo
+/// - 12: canto diagonal ([`TipoDeCanto::Diagonal`](modelo::TipoDeCanto)): base e tampo do trecho
+///   que para em trapézio, prateleira de canto até a diagonal e porta girada a 45°. Receitas sem
+///   ele geram o mesmo de antes.
+/// - 13: arremate contra parede e teto (`Acabamentos::arremate`). Receitas sem ele geram o mesmo
 ///   de antes.
-pub const VERSAO_MOTOR: u32 = 12;
+pub const VERSAO_MOTOR: u32 = 13;

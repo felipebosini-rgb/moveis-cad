@@ -1,4 +1,4 @@
-//! O arremate contra parede e teto na sessão (motor 12): marcar e tirar um lado num passo de
+//! O arremate contra parede e teto na sessão (motor 13): marcar e tirar um lado num passo de
 //! desfazer, a folga de um lado, a sobra, o retorno e o material comuns a todos os lados marcados
 //! num passo só, a recusa no lado de canto com a frase do modelo e o nome da peça.
 

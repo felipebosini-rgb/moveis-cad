@@ -239,6 +239,7 @@ fn usinagens_validam_medidas_e_ferragem_de_origem() {
             c.usinagens.push(Usinagem::Recorte {
                 contorno: vec![],
                 origem: OrigemUsinagem::Ferragem(id(FALTA)),
+                fita: None,
             });
         })
         .map(drop)
@@ -702,6 +703,7 @@ fn ajustes_validam_ids_e_combinacoes() {
             Mudanca::UsinagemExtra(Usinagem::Recorte {
                 contorno: vec![],
                 origem: OrigemUsinagem::Manual,
+                fita: None,
             }),
         ),
     ] {
@@ -1170,6 +1172,7 @@ fn usinagem_extra_precisa_ser_manual() {
                     mudanca: Mudanca::UsinagemExtra(Usinagem::Recorte {
                         contorno: vec![],
                         origem,
+                        fita: None,
                     }),
                 })
             })

@@ -279,6 +279,7 @@ fn ch002_rebaixo_e_recorte_fora_da_peca_disparam() {
     let recorte = |x0: f64| Usinagem::Recorte {
         contorno: quadrado(x0, 200.0),
         origem: OrigemUsinagem::Manual,
+        fita: None,
     };
     dispara(
         &com_usinagem(recorte(-0.5)),
@@ -291,6 +292,7 @@ fn ch002_rebaixo_e_recorte_fora_da_peca_disparam() {
         &com_usinagem(Usinagem::Recorte {
             contorno: vec![],
             origem: OrigemUsinagem::Manual,
+            fita: None,
         }),
         Codigo::UsinagemForaDaPeca,
     );

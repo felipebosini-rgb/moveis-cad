@@ -56,7 +56,13 @@ pub struct Conversao {
 ///   aditivo, só sobe a versão ([`de_11_para_12`]);
 /// - 12 → 13: o cabideiro no vão (`Item::Cabideiro`), as regras de tubo e de suporte e os itens
 ///   padrão `tubo_cabideiro` e `suporte_cabideiro`: aditivo, só sobe a versão
-///   ([`de_12_para_13`]).
+///   ([`de_12_para_13`]);
+/// - 13 → 14: o tamponamento por trecho (`Trecho::acabamentos`): aditivo, só sobe a versão
+///   ([`de_13_para_14`]);
+/// - 14 → 15: o canto diagonal (`TipoDeCanto::Diagonal`) e a fita do recorte (`fita` em
+///   `Usinagem::Recorte`): aditivo, só sobe a versão ([`de_14_para_15`]);
+/// - 15 → 16: o arremate contra parede e teto (`Acabamentos::arremate`): aditivo, só sobe a
+///   versão ([`de_15_para_16`]).
 ///
 /// Um arquivo da versão 1 passa por todas, em cadeia.
 ///
@@ -123,6 +129,10 @@ pub const CONVERSOES: &[Conversao] = &[
         de: 14,
         converter: de_14_para_15,
     },
+    Conversao {
+        de: 15,
+        converter: de_15_para_16,
+    },
 ];
 
 /// Uma conversão do diário de recuperação da versão `de` para `de + 1`. O diário guarda registros
@@ -163,7 +173,9 @@ pub struct ConversaoDeDiario {
 /// - 13 → 14: igual, só a versão dentro do `meta` muda ([`de_13_para_14_registro`]); o projeto de
 ///   partida passa pela [`de_13_para_14`] ([`de_13_para_14_base`]);
 /// - 14 → 15: igual, só a versão dentro do `meta` muda ([`de_14_para_15_registro`]); o projeto de
-///   partida passa pela [`de_14_para_15`] ([`de_14_para_15_base`]).
+///   partida passa pela [`de_14_para_15`] ([`de_14_para_15_base`]);
+/// - 15 → 16: igual, só a versão dentro do `meta` muda ([`de_15_para_16_registro`]); o projeto de
+///   partida passa pela [`de_15_para_16`] ([`de_15_para_16_base`]).
 ///
 /// Não há de 1 ou 2 para a frente: os registros dessas versões carregam desenhos no formato
 /// antigo (`conteudo` em vez de `documento`) e objetos sem os campos novos da versão 2, e o
@@ -228,6 +240,11 @@ pub const CONVERSOES_DE_DIARIO: &[ConversaoDeDiario] = &[
         de: 14,
         registro: de_14_para_15_registro,
         base: de_14_para_15_base,
+    },
+    ConversaoDeDiario {
+        de: 15,
+        registro: de_15_para_16_registro,
+        base: de_15_para_16_base,
     },
 ];
 
@@ -1266,10 +1283,11 @@ pub fn de_13_para_14_base(projeto: &mut Value) -> Result<(), String> {
     resultado
 }
 
-/// 14 para 15. O arremate (`Acabamentos::arremate`) é campo novo e opcional, e o array do
-/// tamponamento não muda: um trecho sem arremate não grava a chave, e nenhum dado existente
-/// muda; só a versão sobe. Exige `meta.versao_formato == 14`; falha sem mexer em nada se não
-/// confere.
+/// 14 → 15 (canto diagonal, `TipoDeCanto::Diagonal`, e a fita do recorte, `fita` em
+/// `Usinagem::Recorte`), sobre o `projeto.json`: passa `meta.versao_formato` de 14 para 15. Os
+/// campos novos são opcionais (um arquivo sem canto diagonal nem fita de recorte abre igual) e
+/// nenhum dado existente muda; nada mais muda. Exige `meta.versao_formato == 14`; falha sem mexer
+/// em nada se não confere.
 pub fn de_14_para_15(dados: &mut DadosJson) -> Result<(), String> {
     let meta = dados
         .projeto
@@ -1294,8 +1312,8 @@ pub fn de_14_para_15(dados: &mut DadosJson) -> Result<(), String> {
     Ok(())
 }
 
-/// 14 → 15 sobre um registro do diário: o `versao_formato` das alterações de `meta` passa de 14
-/// para 15. As demais alterações não mudam.
+/// 14 → 15 sobre um registro do diário: como a [`de_13_para_14_registro`], o `versao_formato` das
+/// alterações de `meta` passa de 14 para 15. As demais alterações não mudam.
 pub fn de_14_para_15_registro(registro: &mut Value) -> Result<(), String> {
     subir_versao_do_meta_no_registro(registro, 14)
 }
@@ -1309,6 +1327,53 @@ pub fn de_14_para_15_base(projeto: &mut Value) -> Result<(), String> {
         desenhos: Map::new(),
     };
     let resultado = de_14_para_15(&mut dados);
+    *projeto = dados.projeto;
+    resultado
+}
+
+/// 15 para 16. O arremate (`Acabamentos::arremate`) é campo novo e opcional, e o array do
+/// tamponamento não muda: um trecho sem arremate não grava a chave, e nenhum dado existente
+/// muda; só a versão sobe. Exige `meta.versao_formato == 15`; falha sem mexer em nada se não
+/// confere.
+pub fn de_15_para_16(dados: &mut DadosJson) -> Result<(), String> {
+    let meta = dados
+        .projeto
+        .get_mut("meta")
+        .and_then(Value::as_object_mut)
+        .ok_or("projeto.json: o campo \"meta\" não existe ou não é um objeto JSON")?;
+    match meta.get("versao_formato").and_then(Value::as_u64) {
+        Some(15) => {}
+        Some(outra) => {
+            return Err(format!(
+                "manifesto e projeto discordam: o manifesto diz versão 15, mas projeto.json diz versão {outra} em meta.versao_formato"
+            ));
+        }
+        None => {
+            return Err(
+                "manifesto e projeto discordam: o manifesto diz versão 15, mas projeto.json não tem meta.versao_formato (ou não é um número inteiro)"
+                    .into(),
+            );
+        }
+    }
+    meta.insert("versao_formato".into(), Value::from(16));
+    Ok(())
+}
+
+/// 15 → 16 sobre um registro do diário: o `versao_formato` das alterações de `meta` passa de 15
+/// para 16. As demais alterações não mudam.
+pub fn de_15_para_16_registro(registro: &mut Value) -> Result<(), String> {
+    subir_versao_do_meta_no_registro(registro, 15)
+}
+
+/// 15 → 16 sobre o projeto de partida do cabeçalho do diário: a mesma conversão do
+/// `projeto.json` ([`de_15_para_16`]).
+pub fn de_15_para_16_base(projeto: &mut Value) -> Result<(), String> {
+    let mut dados = DadosJson {
+        manifesto: Value::Null,
+        projeto: std::mem::take(projeto),
+        desenhos: Map::new(),
+    };
+    let resultado = de_15_para_16(&mut dados);
     *projeto = dados.projeto;
     resultado
 }

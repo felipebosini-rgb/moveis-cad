@@ -204,11 +204,13 @@ impl Acervo {
             .itens
             .iter()
             .flat_map(|item| item.arquivos.iter())
-            .map(|arquivo| arquivo.caminho.to_lowercase())
+            .map(|arquivo| arquivo.caminho.clone())
             .collect();
+        let registrados_sem_caixa = registrados.iter().map(|c| c.to_ascii_lowercase()).collect();
         let mut varredura = Varredura {
             entradas: 0,
             registrados,
+            registrados_sem_caixa,
             problemas,
         };
         varredura.pasta(&self.pasta, "", 0);
@@ -245,7 +247,10 @@ fn tem_manifesto(pasta: &Path) -> bool {
 /// Varredura recursiva de arquivos soltos, com limites de entradas e de profundidade.
 struct Varredura<'a> {
     entradas: usize,
+    /// Caminhos registrados, exatos (como estão no manifesto).
     registrados: HashSet<String>,
+    /// Os mesmos caminhos em minúsculas: só usados no Windows, onde a caixa não diferencia arquivos.
+    registrados_sem_caixa: HashSet<String>,
     problemas: &'a mut Vec<Problema>,
 }
 
@@ -285,7 +290,7 @@ impl Varredura<'_> {
             };
             if meta.file_type().is_symlink() {
                 // Link que é arquivo do manifesto já foi apontado pela conferência do item.
-                if !self.registrados.contains(&caminho.to_lowercase()) {
+                if !self.e_registrado(&caminho) {
                     self.problemas.push(Problema {
                         caminho,
                         descricao: "link simbólico (recusado, nunca seguido)".into(),
@@ -304,20 +309,37 @@ impl Varredura<'_> {
                 if !self.pasta(&entrada.path(), &caminho, profundidade + 1) {
                     return false;
                 }
-            } else if !self.permitido_sem_registro(&caminho) {
-                self.problemas.push(Problema {
-                    caminho,
-                    descricao: "arquivo solto: não consta do manifesto".into(),
-                });
+            } else if !self.e_registrado(&caminho) {
+                // Registrado: a conferência do item já olhou tipo, tamanho e sha256.
+                if !meta.is_file() {
+                    // FIFO, socket ou dispositivo: não é arquivo comum, mesmo com nome permitido.
+                    self.problemas.push(Problema {
+                        caminho,
+                        descricao: "não é arquivo comum (FIFO, socket ou dispositivo) e não consta do manifesto"
+                            .into(),
+                    });
+                } else if !self.permitido_sem_registro(&caminho) {
+                    self.problemas.push(Problema {
+                        caminho,
+                        descricao: "arquivo solto: não consta do manifesto".into(),
+                    });
+                }
             }
         }
         true
     }
 
+    /// Caminho que consta do manifesto. No Linux a caixa conta (`COR.jpg` é outro arquivo de `cor.jpg`);
+    /// no Windows o nome sem caixa é o mesmo arquivo, então vale a comparação sem caixa.
+    fn e_registrado(&self, caminho: &str) -> bool {
+        self.registrados.contains(caminho)
+            || (cfg!(windows)
+                && self
+                    .registrados_sem_caixa
+                    .contains(&caminho.to_ascii_lowercase()))
+    }
+
     fn permitido_sem_registro(&self, caminho: &str) -> bool {
-        if self.registrados.contains(&caminho.to_lowercase()) {
-            return true;
-        }
         if SOLTOS_PERMITIDOS.contains(&caminho) {
             return true;
         }

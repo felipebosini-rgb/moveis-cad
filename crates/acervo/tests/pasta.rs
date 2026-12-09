@@ -312,3 +312,38 @@ fn procurar_pasta_acha_o_acervo_do_repositorio_em_depuracao() {
         assert!(achada.join("acervo.json").is_file());
     }
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn variante_de_caixa_de_arquivo_registrado_e_apontada_como_solta() {
+    // No Linux, COR.jpg e cor.jpg são dois arquivos: a cópia com outra caixa não pode passar calada.
+    let (_raiz, acervo) = abrir_montada();
+    escreve(
+        acervo.pasta(),
+        "materiais/ambientcg-wood049/COR.jpg",
+        b"outra cor",
+    );
+    for problemas in todos_os_modos(&acervo) {
+        assert_eq!(problemas.len(), 1, "{problemas:?}");
+        assert_eq!(problemas[0].caminho, "materiais/ambientcg-wood049/COR.jpg");
+        assert!(problemas[0].descricao.contains("solto"));
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn fifo_com_nome_permitido_sem_registro_e_acusado() {
+    // Um FIFO chamado LEIA-ME.md não é o texto da pasta: não é arquivo comum, e a varredura acusa.
+    let (_raiz, acervo) = abrir_montada();
+    let caminho = acervo.pasta().join("LEIA-ME.md");
+    let criado = std::process::Command::new("mkfifo")
+        .arg(&caminho)
+        .status()
+        .expect("roda mkfifo");
+    assert!(criado.success());
+    for problemas in todos_os_modos(&acervo) {
+        assert_eq!(problemas.len(), 1, "{problemas:?}");
+        assert_eq!(problemas[0].caminho, "LEIA-ME.md");
+        assert!(problemas[0].descricao.contains("não é arquivo comum"));
+    }
+}

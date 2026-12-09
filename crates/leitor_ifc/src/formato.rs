@@ -69,8 +69,9 @@ pub(crate) struct Cabecalho {
 /// ou `Desconhecido`, e a conferência de "arquivo incompleto" é feita por quem chama.
 pub(crate) fn ler_cabecalho(texto: &[u8]) -> Result<Cabecalho, Erro> {
     let inicio = inicio_util(texto);
-    // A seção de dados começa numa linha própria (`\nDATA;`, com `\r\n` ou `\n`).
-    let tem_dados = encontrar(&texto[inicio..], b"\nDATA;").is_some();
+    // A seção de dados começa com o token `DATA;`, depois de espaço, quebra de linha (LF ou CR)
+    // ou `;` (o `ENDSEC; DATA;` numa linha só também vale).
+    let tem_dados = encontrar_token_data(&texto[inicio..]).is_some();
     let mut esquema = Esquema::Desconhecido;
     let mut origem = None;
     // FILE_SCHEMA(('IFC4X3_ADD2')): o primeiro texto entre aspas é o nome do esquema.
@@ -90,6 +91,16 @@ pub(crate) fn ler_cabecalho(texto: &[u8]) -> Result<Cabecalho, Erro> {
         esquema,
         origem,
         tem_dados,
+    })
+}
+
+/// Posição do token `DATA;` (início da seção de dados): precedido por início do texto, espaço,
+/// tabulação, quebra de linha (LF ou CR) ou `;`.
+pub(crate) fn encontrar_token_data(texto: &[u8]) -> Option<usize> {
+    const TOKEN: &[u8] = b"DATA;";
+    texto.windows(TOKEN.len()).enumerate().find_map(|(i, w)| {
+        let antes_ok = i == 0 || matches!(texto[i - 1], b' ' | b'\t' | b'\n' | b'\r' | b';');
+        (w == TOKEN && antes_ok).then_some(i)
     })
 }
 
@@ -214,6 +225,18 @@ mod testes {
         assert_eq!(c.esquema, Esquema::Ifc4x3);
         assert_eq!(c.origem.as_deref(), Some("Sistema X"));
         assert!(c.tem_dados);
+    }
+
+    #[test]
+    fn token_data_aceita_linha_unica_e_so_cr() {
+        assert_eq!(
+            encontrar_token_data(b"HEADER;\nENDSEC; DATA;\n#1=X;"),
+            Some(16)
+        );
+        assert_eq!(encontrar_token_data(b"ENDSEC;\rDATA;\r#1=X;"), Some(8));
+        assert_eq!(encontrar_token_data(b"ENDSEC;\r\nDATA;\r\n"), Some(9));
+        assert_eq!(encontrar_token_data(b"FILE_NAME('XDATA;');"), None);
+        assert_eq!(encontrar_token_data(b"sem dados"), None);
     }
 
     #[test]

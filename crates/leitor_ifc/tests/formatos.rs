@@ -134,3 +134,66 @@ fn ifczip_com_tamanho_declarado_acima_do_limite_e_recusado_sem_descompactar() {
         "{erro:?}"
     );
 }
+
+/// Um `.ifc` mínimo com a separação de linhas dada entre o cabeçalho e a seção de dados
+/// (`ENDSEC; DATA;` numa linha só, ou arquivo só com CR).
+fn ifc_com_quebras(quebra: &str, esquema: &str) -> Vec<u8> {
+    let texto = format!(
+        "ISO-10303-21;\nHEADER;\nFILE_DESCRIPTION(('ViewDefinition [X]'),'2;1');\nFILE_NAME('x.ifc','2026-01-01T00:00:00',(''),(''),'','Teste','');\nFILE_SCHEMA(('{esquema}'));\nENDSEC;{quebra}DATA;\n#1=IFCPROJECT('0YvctVUKr0kugbFTf53O9L',$,'Projeto',$,$,$,$,$,$);\n#2=IFCWALL('1uvZtXNMH1pOIkI7U4_LGR',$,'Parede',$,$,$,$,$,$);\nENDSEC;\nEND-ISO-10303-21;\n"
+    );
+    texto.into_bytes()
+}
+
+#[test]
+fn secao_de_dados_em_linha_unica_ou_so_com_cr_abre() {
+    // Revisão do PR 85 (I3): `ENDSEC; DATA;` na mesma linha e arquivo só com CR eram recusados.
+    for quebra in ["\n", " ", "\r", "\r\n"] {
+        let leitura = ler_bytes(ifc_com_quebras(quebra, "IFC4"), &opcoes(false))
+            .unwrap_or_else(|e| panic!("separador {quebra:?}: {e:?}"));
+        assert_eq!(leitura.relatorio.entidades_total, 2, "separador {quebra:?}");
+    }
+    let so_cr: Vec<u8> = ifc_com_quebras("\r", "IFC4")
+        .into_iter()
+        .map(|b| if b == b'\n' { b'\r' } else { b })
+        .collect();
+    assert_eq!(
+        ler_bytes(so_cr, &opcoes(false))
+            .expect("arquivo só com CR")
+            .relatorio
+            .entidades_total,
+        2
+    );
+}
+
+#[test]
+fn esquema_fora_dos_tres_conhecidos_avisa_e_nao_finge_geometria() {
+    // Revisão do PR 85 (I4): IFC2X2 dava `Ok` vazio, sem aviso nenhum.
+    let leitura = ler_bytes(ifc_com_quebras("\n", "IFC2X2_FINAL"), &opcoes(true))
+        .expect("o arquivo lê; o aviso diz o que não foi feito");
+    assert!(matches!(leitura.relatorio.esquema, Esquema::Outro(_)));
+    assert_eq!(leitura.relatorio.elementos_construcao, 0);
+    assert!(leitura.malhas.is_empty());
+    assert!(
+        leitura
+            .relatorio
+            .avisos
+            .iter()
+            .any(|a| a.contains("IFC2X2_FINAL") && a.contains("geometria")),
+        "{:?}",
+        leitura.relatorio.avisos
+    );
+}
+
+#[test]
+fn ifczip_do_macos_nao_conta_como_ifc() {
+    // Revisão do PR 85 (M12): `__MACOSX/._modelo.ifc` (metadado do Finder) não pode fazer o zip
+    // parecer ter dois `.ifc`.
+    let ifc = ifc_minimo();
+    let zip = zip_com(&[
+        ("modelo.ifc", &ifc),
+        ("__MACOSX/._modelo.ifc", b"metadado do finder"),
+        ("pasta/._outro.ifc", b"metadado do finder"),
+    ]);
+    let leitura = ler_bytes(zip, &opcoes(false)).expect("um .ifc de verdade");
+    assert_eq!(leitura.relatorio.zip.map(|z| z.entradas), Some(3));
+}

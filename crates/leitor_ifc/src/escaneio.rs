@@ -195,6 +195,7 @@ fn profundidade_das_referencias(
         }
         memo[raiz] = ABERTO;
         pilha.push((raiz, filhos_de(raiz), 0, 0));
+        conferir_pilha(pilha.len(), maximo)?;
         let mut feitos = 0usize;
         while let Some(topo) = pilha.len().checked_sub(1) {
             feitos += 1;
@@ -218,6 +219,7 @@ fn profundidade_das_referencias(
                         memo[filho] = ABERTO;
                         let f = filhos_de(filho);
                         pilha.push((filho, f, 0, 0));
+                        conferir_pilha(pilha.len(), maximo)?;
                     }
                     d => pilha[topo].3 = pilha[topo].3.max(d),
                 },
@@ -241,6 +243,19 @@ fn profundidade_das_referencias(
         }
     }
     Ok((maior, ciclos))
+}
+
+/// Cada quadro da pilha é um nível de referência: a pilha passar do máximo já é o limite, sem
+/// esperar a cadeia inteira (uma cadeia de milhões de níveis não chega a ocupar memória demais).
+fn conferir_pilha(niveis: usize, maximo: u32) -> Result<(), Erro> {
+    if niveis as u64 > u64::from(maximo) {
+        return Err(Erro::LimiteExcedido {
+            qual: Limite::ProfundidadeReferencias,
+            valor: niveis as u64,
+            limite: u64::from(maximo),
+        });
+    }
+    Ok(())
 }
 
 #[cfg(test)]

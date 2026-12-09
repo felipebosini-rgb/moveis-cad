@@ -3,7 +3,7 @@
 
 mod comum;
 
-use comum::{exportar_exemplo, ifc_minimo, opcoes};
+use comum::{exportar_exemplo, ifc_minimo, mapeado, opcoes};
 use leitor_ifc::{Erro, Limite, Opcoes, ler_arquivo, ler_bytes};
 
 fn limite_de(erro: &Erro) -> Option<Limite> {
@@ -97,22 +97,37 @@ fn referencias_circulares_nao_prendem_a_leitura() {
 }
 
 #[test]
-fn triangulos_demais_por_objeto_e_no_total_param_a_geometria() {
-    let (bytes, _, _, _) = exportar_exemplo(0);
+fn triangulos_demais_por_objeto_viram_falha_do_objeto_e_o_arquivo_segue() {
+    // Revisão do PR 85, M-b: o teto de triângulos por objeto é conferido depois de montado. Um
+    // objeto de 120.000 triângulos com teto de 110.000 não entra na malha: vira falha dele (com
+    // GlobalId e motivo), e o arquivo continua. Cada objeto de `mapeado(6, 100)` tem 120.000.
     let por_objeto = Opcoes {
-        triangulos_maximos_por_objeto: 2,
+        triangulos_maximos_por_objeto: 110_000,
         ..opcoes(true)
     };
-    // Com 2 triângulos de teto, a biblioteca recusa pela memória do objeto (teto de 2 × 252 bytes)
-    // antes de a conta de triângulos ser feita; ver `memoria_do_objeto.rs`.
-    let erro = ler_bytes(bytes.clone(), &por_objeto).unwrap_err();
-    assert_eq!(limite_de(&erro), Some(Limite::MemoriaPorObjeto), "{erro:?}");
+    let leitura = ler_bytes(mapeado(6, 100), &por_objeto).expect("o arquivo segue");
+    assert!(leitura.malhas.is_empty());
+    assert_eq!(leitura.relatorio.elementos_com_falha, 1);
+    let falha = &leitura.relatorio.falhas_de_elementos[0];
+    assert_eq!(falha.tipo, "IFCBUILDINGELEMENTPROXY");
+    assert_eq!(falha.global_id, "1kTvXnbbzCWw8lcMd1dR4o");
+    assert!(
+        falha.motivo.contains("120000 triângulos"),
+        "{}",
+        falha.motivo
+    );
+}
+
+#[test]
+fn bytes_demais_nas_malhas_recusam_o_arquivo() {
+    // O teto total é em bytes guardados (posições, normais e índices), não em triângulos. Com 1.000
+    // bytes de teto, as malhas de 100.000 triângulos (8,4 MB) passam do teto: o arquivo inteiro falha.
     let total = Opcoes {
-        triangulos_maximos_total: 10,
+        bytes_maximos_malhas: 1000,
         ..opcoes(true)
     };
-    let erro = ler_bytes(bytes, &total).unwrap_err();
-    assert_eq!(limite_de(&erro), Some(Limite::TriangulosTotal), "{erro:?}");
+    let erro = ler_bytes(mapeado(5, 100), &total).unwrap_err();
+    assert_eq!(limite_de(&erro), Some(Limite::MemoriaDasMalhas), "{erro:?}");
 }
 
 #[test]

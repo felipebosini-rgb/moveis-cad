@@ -14,14 +14,18 @@ pub enum Limite {
     Entidades,
     /// Níveis de referência encadeada (`#1` aponta para `#2`, que aponta para `#3`...).
     ProfundidadeReferencias,
-    /// Triângulos de um único objeto (conferido depois de montar o objeto).
+    /// Triângulos de um único objeto (conferido depois de montar o objeto). O objeto sai da malha e
+    /// vira falha dele no relatório, sem derrubar o arquivo.
     TriangulosPorObjeto,
-    /// Memória que a biblioteca pede para montar um único objeto. É o teto de triângulos por
-    /// objeto convertido em bytes (ver `geometria.rs`): a recusa para o objeto antes de ele
-    /// ficar pronto, em vez de montá-lo inteiro e conferir depois.
+    /// Memória de saída que a biblioteca pede para montar um único objeto (`output_bytes`, linear
+    /// no número de triângulos). A recusa acontece no meio da montagem; o objeto vira falha dele.
     MemoriaPorObjeto,
-    /// Triângulos do modelo inteiro.
-    TriangulosTotal,
+    /// Trabalho de montagem de um objeto (bytes copiados e vivos, que crescem com o quadrado do
+    /// número de itens mapeados). É um teto de tempo, não de memória: ver
+    /// [`Opcoes::trabalho_maximo_por_objeto`](crate::Opcoes::trabalho_maximo_por_objeto).
+    TrabalhoPorObjeto,
+    /// Bytes das malhas do modelo inteiro (posições, normais e índices guardados). Para o arquivo.
+    MemoriaDasMalhas,
     /// Tamanho do conteúdo descompactado (`.ifczip`), declarado ou real.
     TamanhoDescompactado,
 }
@@ -34,7 +38,8 @@ impl Limite {
             Self::ProfundidadeReferencias => "profundidade de referências",
             Self::TriangulosPorObjeto => "triângulos por objeto",
             Self::MemoriaPorObjeto => "memória por objeto",
-            Self::TriangulosTotal => "triângulos no total",
+            Self::TrabalhoPorObjeto => "trabalho por objeto",
+            Self::MemoriaDasMalhas => "memória das malhas",
             Self::TamanhoDescompactado => "tamanho descompactado",
         }
     }
@@ -147,6 +152,18 @@ pub(crate) fn formatar_tamanho(bytes: u64) -> String {
     texto.replace('.', ",")
 }
 
+/// Pedido e limite em texto para a mensagem. Quando os dois saem iguais (com uma casa decimal), o
+/// pedido vira `mais de <limite>`: ele é sempre maior que o limite, senão não haveria recusa.
+pub(crate) fn pedido_e_limite(pedido: u64, limite: u64) -> (String, String) {
+    let texto_limite = formatar_tamanho(limite);
+    let texto_pedido = formatar_tamanho(pedido);
+    if texto_pedido == texto_limite {
+        (format!("mais de {texto_limite}"), texto_limite)
+    } else {
+        (texto_pedido, texto_limite)
+    }
+}
+
 impl fmt::Display for Erro {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -212,16 +229,27 @@ impl fmt::Display for Erro {
                     f,
                     "Um dos objetos tem {valor} triângulos e o limite por objeto é {limite}."
                 ),
-                Limite::MemoriaPorObjeto => write!(
-                    f,
-                    "Um dos objetos da geometria precisa de {} de memória, e o limite por objeto é {}.",
-                    formatar_tamanho(*valor),
-                    formatar_tamanho(*limite)
-                ),
-                Limite::TriangulosTotal => write!(
-                    f,
-                    "O modelo passa de {limite} triângulos (chegou a {valor})."
-                ),
+                Limite::MemoriaPorObjeto => {
+                    let (pedido, teto) = pedido_e_limite(*valor, *limite);
+                    write!(
+                        f,
+                        "Um dos objetos da geometria pede {pedido} de memória para ser montado, e o limite por objeto é {teto}."
+                    )
+                }
+                Limite::TrabalhoPorObjeto => {
+                    let (pedido, teto) = pedido_e_limite(*valor, *limite);
+                    write!(
+                        f,
+                        "Um dos objetos da geometria exige {pedido} de cópias para ser montado, e o orçamento de trabalho por objeto é {teto}."
+                    )
+                }
+                Limite::MemoriaDasMalhas => {
+                    let (pedido, teto) = pedido_e_limite(*valor, *limite);
+                    write!(
+                        f,
+                        "As malhas do modelo passam de {teto} de memória (chegaram a {pedido})."
+                    )
+                }
                 Limite::TamanhoDescompactado => write!(
                     f,
                     "O conteúdo descompactado tem {} e o limite é {}.",

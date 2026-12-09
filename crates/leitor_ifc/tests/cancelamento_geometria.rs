@@ -15,13 +15,14 @@ use leitor_ifc::{Erro, Opcoes, leituras_em_andamento};
 
 #[test]
 fn tempo_esgotado_para_a_montagem_de_um_objeto_grande() {
-    // Tetos altos: nenhum limite de memória ou de triângulos pode parar a leitura antes do tempo.
+    // Tetos altos: nenhum limite de memória, trabalho ou triângulos pode parar a leitura antes do tempo.
     let bytes = mapeado(200, 100);
     let opcoes = Opcoes {
         gerar_geometria: true,
         tempo_maximo: Duration::from_millis(300),
         triangulos_maximos_por_objeto: 1_000_000_000,
-        triangulos_maximos_total: 1_000_000_000,
+        bytes_maximos_malhas: u64::MAX,
+        trabalho_maximo_por_objeto: u64::MAX,
         leituras_simultaneas_maximas: usize::MAX,
         ..Opcoes::default()
     };

@@ -88,6 +88,24 @@ pub struct ResumoZip {
     pub tamanho_descompactado: u64,
 }
 
+/// Quantas falhas de elemento o relatório guarda com o detalhe (tipo, GlobalId, motivo). As que
+/// passam disso só entram na contagem (`Relatorio::falhas_de_elementos_omitidas`).
+pub const FALHAS_DETALHADAS_MAXIMAS: usize = 100;
+
+/// Um elemento que a geometria não montou (falha da biblioteca ou limite do objeto). O arquivo
+/// segue sem ele.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FalhaDeElemento {
+    /// Número do registro no arquivo (`#n`).
+    pub id_express: u32,
+    /// Tipo IFC do elemento (ex.: `IFCWALL`).
+    pub tipo: String,
+    /// GlobalId do elemento, como está no arquivo (vazio se não der para ler).
+    pub global_id: String,
+    /// Motivo, em português.
+    pub motivo: String,
+}
+
 /// Relatório de um modelo lido.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Relatorio {
@@ -121,8 +139,15 @@ pub struct Relatorio {
     pub elementos_com_falha: usize,
     /// Falhas por tipo e motivo resumido (ex.: `IFCWALL: ...` -> 3).
     pub falhas: BTreeMap<String, usize>,
+    /// Uma entrada por elemento que falhou, com tipo, GlobalId e motivo (até
+    /// [`FALHAS_DETALHADAS_MAXIMAS`]).
+    pub falhas_de_elementos: Vec<FalhaDeElemento>,
+    /// Falhas de elemento além de [`FALHAS_DETALHADAS_MAXIMAS`]: só contadas.
+    pub falhas_de_elementos_omitidas: usize,
     /// Triângulos somados de todos os elementos.
     pub triangulos_total: u64,
+    /// Bytes guardados nas malhas (posições, normais e índices de cada `MalhaLida`).
+    pub bytes_malhas: u64,
     /// Caixa do modelo inteiro, em mm (só com geometria).
     pub caixa_modelo_mm: Option<Caixa>,
     /// Maior cadeia de referências encadeadas (`#1` -> `#2` -> ...).
@@ -168,7 +193,10 @@ impl Default for Relatorio {
             elementos_sem_malha: 0,
             elementos_com_falha: 0,
             falhas: BTreeMap::new(),
+            falhas_de_elementos: Vec::new(),
+            falhas_de_elementos_omitidas: 0,
             triangulos_total: 0,
+            bytes_malhas: 0,
             caixa_modelo_mm: None,
             profundidade_referencias: 0,
             ciclos_referencias: 0,
@@ -243,7 +271,24 @@ impl Relatorio {
             for (motivo, quantidade) in &self.falhas {
                 let _ = writeln!(s, "  falha {motivo}: {quantidade}");
             }
+            for falha in self.falhas_de_elementos.iter().take(20) {
+                let _ = writeln!(
+                    s,
+                    "  elemento #{} {} {}: {}",
+                    falha.id_express, falha.tipo, falha.global_id, falha.motivo
+                );
+            }
+            let omitidas = self.falhas_de_elementos_omitidas
+                + self.falhas_de_elementos.len().saturating_sub(20);
+            if omitidas > 0 {
+                let _ = writeln!(s, "  (mais {omitidas} falha(s) de elemento)");
+            }
             let _ = writeln!(s, "Triângulos: {}", self.triangulos_total);
+            let _ = writeln!(
+                s,
+                "Malhas guardadas: {}",
+                formatar_tamanho(self.bytes_malhas)
+            );
             if let Some(c) = &self.caixa_modelo_mm {
                 let _ = writeln!(
                     s,

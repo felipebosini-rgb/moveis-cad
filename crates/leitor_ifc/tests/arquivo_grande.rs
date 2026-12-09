@@ -52,7 +52,6 @@ fn arquivo_grande_sintetico_tempo_e_memoria() {
             aplicar_vazios: vazios,
             entidades_maximas: 50_000_000,
             tempo_maximo: std::time::Duration::from_secs(600),
-            triangulos_maximos_total: 500_000_000,
             ..Opcoes::default()
         };
         zerar_pico();

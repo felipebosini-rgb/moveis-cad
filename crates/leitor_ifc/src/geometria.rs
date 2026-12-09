@@ -12,7 +12,7 @@
 
 use ifc_lite_core::{DecodedEntity, EntityDecoder, resolve_length_unit};
 use ifc_lite_geometry::resource::{
-    Dimension, ExecutionAccount, ExecutionPolicy, ProgramStop, ResourceLimits,
+    Dimension, ExecutionAccount, ExecutionPolicy, ProgramStop, ResourceFailure, ResourceLimits,
 };
 use ifc_lite_geometry::{GeometryRouter, Mesh};
 
@@ -21,7 +21,7 @@ use crate::erro::{Erro, Limite};
 use crate::escaneio::{Escaneio, Registro, para_cada_referencia};
 use crate::formato::{conteudo_entre_parenteses, dividir_argumentos, texto_de_argumento};
 use crate::opcoes::{BYTES_POR_TRIANGULO_CONTA, Opcoes};
-use crate::relatorio::{Caixa, Relatorio};
+use crate::relatorio::{Caixa, FALHAS_DETALHADAS_MAXIMAS, FalhaDeElemento, Relatorio};
 
 /// Malha de um elemento de construção, pronta para o programa.
 #[derive(Debug, Clone, PartialEq)]
@@ -46,6 +46,12 @@ impl MalhaLida {
     /// Triângulos da malha.
     pub fn triangulos(&self) -> usize {
         self.indices.len() / 3
+    }
+
+    /// Bytes guardados na malha: posições, normais e índices.
+    pub(crate) fn bytes(&self) -> u64 {
+        let floats = self.posicoes.len() + self.normais.len() + self.indices.len();
+        floats as u64 * 4
     }
 }
 
@@ -150,18 +156,46 @@ pub(crate) fn aplicativo(texto: &[u8], escaneio: &Escaneio) -> Option<String> {
     texto_de_argumento(partes.get(2)?)
 }
 
-fn registrar_falha(relatorio: &mut Relatorio, tipo: &str, motivo: &str) {
-    relatorio.elementos_com_falha += 1;
-    let resumo: String = motivo.chars().take(100).collect();
-    *relatorio
-        .falhas
-        .entry(format!("{tipo}: {resumo}"))
-        .or_default() += 1;
+/// GlobalId de um registro (primeiro argumento), lido do texto. Vazio se não der para ler.
+fn global_id_do_registro(texto: &[u8], registro: &Registro) -> String {
+    conteudo_entre_parenteses(&texto[registro.inicio..registro.fim])
+        .and_then(|args| dividir_argumentos(args).first().copied())
+        .and_then(texto_de_argumento)
+        .unwrap_or_default()
 }
 
-/// Gera as malhas de todos os elementos de construção. Cada elemento tem a sua conta (teto de
-/// memória do objeto), e a geometria confere o tempo e o cancelamento antes de cada um e o teto de
-/// triângulos (por objeto e total) depois. Um limite estourado vira erro do arquivo inteiro.
+/// Registra a falha de um elemento: uma vez no resumo por tipo e categoria, e com o detalhe (tipo,
+/// GlobalId e motivo) até [`FALHAS_DETALHADAS_MAXIMAS`]. O arquivo segue sem o elemento.
+fn registrar_falha(
+    relatorio: &mut Relatorio,
+    texto: &[u8],
+    registro: &Registro,
+    categoria: &str,
+    motivo: String,
+) {
+    relatorio.elementos_com_falha += 1;
+    let resumo: String = categoria.chars().take(100).collect();
+    *relatorio
+        .falhas
+        .entry(format!("{}: {resumo}", registro.tipo))
+        .or_default() += 1;
+    if relatorio.falhas_de_elementos.len() < FALHAS_DETALHADAS_MAXIMAS {
+        relatorio.falhas_de_elementos.push(FalhaDeElemento {
+            id_express: registro.id,
+            tipo: registro.tipo.clone(),
+            global_id: global_id_do_registro(texto, registro),
+            motivo,
+        });
+    } else {
+        relatorio.falhas_de_elementos_omitidas += 1;
+    }
+}
+
+/// Gera as malhas de todos os elementos de construção. Cada elemento tem a sua conta, com o teto de
+/// memória de saída (`output_bytes`) e o orçamento de trabalho (`live_bytes` e `copy_bytes`). Um
+/// elemento que passa de algum teto, ou que a biblioteca não sabe montar, vira falha dele no
+/// relatório e o arquivo segue. Só o tempo esgotado e o teto de bytes das malhas do modelo inteiro
+/// param a leitura.
 pub(crate) fn gerar(
     texto: &[u8],
     escaneio: &Escaneio,
@@ -176,11 +210,13 @@ pub(crate) fn gerar(
     let vazios = opcoes
         .aplicar_vazios
         .then(|| ifc_lite_geometry::void_index_from_content(texto, &mut decodificador));
-    let teto_conta = opcoes
+    let teto_saida = opcoes
         .triangulos_maximos_por_objeto
         .saturating_mul(BYTES_POR_TRIANGULO_CONTA);
+    let orcamento = opcoes.trabalho_maximo_por_objeto;
     let mut malhas = Vec::new();
     let mut triangulos_total: u64 = 0;
+    let mut bytes_total: u64 = 0;
     let mut caixa_total: Option<Caixa> = None;
 
     for (feitos, &indice) in escaneio.produtos_com_representacao.iter().enumerate() {
@@ -191,15 +227,16 @@ pub(crate) fn gerar(
         let entidade = match decodificador.decode_by_id(registro.id) {
             Ok(e) => e,
             Err(e) => {
-                registrar_falha(relatorio, &registro.tipo, &e.to_string());
+                let motivo = e.to_string();
+                registrar_falha(relatorio, texto, registro, &motivo, motivo.clone());
                 continue;
             }
         };
         let conta = ExecutionAccount::new(ExecutionPolicy::Bounded(ResourceLimits {
-            live_bytes: Some(teto_conta),
-            output_bytes: Some(teto_conta),
+            live_bytes: Some(orcamento),
+            copy_bytes: Some(orcamento),
+            output_bytes: Some(teto_saida),
             work: None,
-            copy_bytes: None,
             occurrences: None,
         }));
         controle.cancelamento.ligar_conta(conta.clone());
@@ -215,12 +252,20 @@ pub(crate) fn gerar(
         // Antes de olhar o resultado: a recusa (ou o cancelamento) fica na conta mesmo que a
         // biblioteca tenha engolido o erro e devolvido uma malha parcial.
         if let Err(parada) = conta.check() {
-            return Err(erro_da_parada(parada, teto_conta, controle));
+            match parada {
+                ProgramStop::Cancelled => return Err(controle.tempo_esgotado()),
+                ProgramStop::ResourceRefused(falha) => {
+                    let (categoria, motivo) = recusa_do_objeto(&falha, teto_saida, orcamento);
+                    registrar_falha(relatorio, texto, registro, categoria, motivo);
+                    continue;
+                }
+            }
         }
         let partes = match resultado {
             Ok(partes) => partes,
             Err(e) => {
-                registrar_falha(relatorio, &registro.tipo, &e.to_string());
+                let motivo = e.to_string();
+                registrar_falha(relatorio, texto, registro, &motivo, motivo.clone());
                 continue;
             }
         };
@@ -230,45 +275,75 @@ pub(crate) fn gerar(
         };
         let triangulos = malha.triangulos() as u64;
         if triangulos > opcoes.triangulos_maximos_por_objeto {
-            return Err(Erro::LimiteExcedido {
+            let motivo = Erro::LimiteExcedido {
                 qual: Limite::TriangulosPorObjeto,
                 valor: triangulos,
                 limite: opcoes.triangulos_maximos_por_objeto,
-            });
+            }
+            .to_string();
+            registrar_falha(
+                relatorio,
+                texto,
+                registro,
+                Limite::TriangulosPorObjeto.nome(),
+                motivo,
+            );
+            continue;
         }
-        triangulos_total += triangulos;
-        if triangulos_total > opcoes.triangulos_maximos_total {
+        let bytes = malha.bytes();
+        if bytes_total.saturating_add(bytes) > opcoes.bytes_maximos_malhas {
             return Err(Erro::LimiteExcedido {
-                qual: Limite::TriangulosTotal,
-                valor: triangulos_total,
-                limite: opcoes.triangulos_maximos_total,
+                qual: Limite::MemoriaDasMalhas,
+                valor: bytes_total.saturating_add(bytes),
+                limite: opcoes.bytes_maximos_malhas,
             });
         }
+        bytes_total += bytes;
+        triangulos_total += triangulos;
         caixa_total = Some(Caixa::uniao(caixa_total, caixa));
         relatorio.elementos_com_malha += 1;
         malhas.push(malha);
     }
     relatorio.triangulos_total = triangulos_total;
+    relatorio.bytes_malhas = bytes_total;
     relatorio.caixa_modelo_mm = caixa_total;
     relatorio.escala_metros = decodificador.length_unit_scale();
     Ok(malhas)
 }
 
-/// Erro do arquivo para uma parada da conta do objeto: cancelamento vira tempo esgotado (quem
-/// chamou já desistiu), e recusa de memória vira `LimiteExcedido` com a demanda do objeto.
-fn erro_da_parada(parada: ProgramStop, teto_conta: u64, controle: &Controle<'_>) -> Erro {
-    match parada {
-        ProgramStop::Cancelled => controle.tempo_esgotado(),
-        ProgramStop::ResourceRefused(falha) if falha.dimension == Dimension::Coverage => {
-            Erro::danificado(format!("recurso sem cobertura na geometria: {falha:?}"))
+/// Categoria (para o resumo) e motivo (para o detalhe) de um objeto que a conta recusou. A demanda
+/// é o que a conta já tinha somado mais o que este passo pede: o limite é o da dimensão recusada.
+fn recusa_do_objeto(
+    falha: &ResourceFailure,
+    teto_saida: u64,
+    orcamento: u64,
+) -> (&'static str, String) {
+    let demanda = |limite: u64| {
+        limite
+            .saturating_sub(falha.remaining)
+            .saturating_add(falha.requested)
+    };
+    match falha.dimension {
+        Dimension::OutputBytes => {
+            let erro = Erro::LimiteExcedido {
+                qual: Limite::MemoriaPorObjeto,
+                valor: demanda(teto_saida),
+                limite: teto_saida,
+            };
+            (Limite::MemoriaPorObjeto.nome(), erro.to_string())
         }
-        ProgramStop::ResourceRefused(falha) => Erro::LimiteExcedido {
-            qual: Limite::MemoriaPorObjeto,
-            valor: teto_conta
-                .saturating_sub(falha.remaining)
-                .saturating_add(falha.requested),
-            limite: teto_conta,
-        },
+        Dimension::LiveBytes | Dimension::CopyBytes => {
+            let erro = Erro::LimiteExcedido {
+                qual: Limite::TrabalhoPorObjeto,
+                valor: demanda(orcamento),
+                limite: orcamento,
+            };
+            (Limite::TrabalhoPorObjeto.nome(), erro.to_string())
+        }
+        outra => (
+            "recurso recusado pela biblioteca",
+            format!("a biblioteca recusou um recurso do objeto ({outra:?})"),
+        ),
     }
 }
 

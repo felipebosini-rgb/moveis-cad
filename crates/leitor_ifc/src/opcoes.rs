@@ -14,23 +14,27 @@ pub const LEITURAS_SIMULTANEAS_MAXIMAS: usize = 1;
 pub const ENTIDADES_MAXIMAS: usize = 20_000_000;
 /// Máximo de níveis de referência encadeada (nosso limite, além dos da biblioteca).
 pub const PROFUNDIDADE_MAXIMA_REFERENCIAS: u32 = 64;
-/// Triângulos de um objeto: 2 milhões. Em memória, é o teto de [`BYTES_POR_TRIANGULO_CONTA`] vezes
-/// este número (504 MB pela conta da biblioteca), e é esse teto que a biblioteca enforça durante a
-/// montagem do objeto.
+/// Triângulos de um objeto: 2 milhões. Acima disso o objeto sai da malha e vira falha dele no
+/// relatório (o arquivo segue). O teto de memória do objeto é este número vezes
+/// [`BYTES_POR_TRIANGULO_CONTA`] (504 MB) de saída na contabilidade da biblioteca (ver
+/// [`Opcoes::triangulos_maximos_por_objeto`]).
 pub const TRIANGULOS_MAXIMOS_POR_OBJETO: u64 = 2_000_000;
-/// Triângulos do modelo inteiro: 10 milhões. A saída dos triângulos guardados (malhas) ocupa até
-/// [`BYTES_POR_TRIANGULO_SAIDA`] por triângulo: 840 MB no teto. Com 50 milhões, um `.ifc` de
-/// 680 KB de itens mapeados chegou a 1,5 GB e 17 s (revisão do PR 85).
-pub const TRIANGULOS_MAXIMOS_TOTAL: u64 = 10_000_000;
-/// Bytes de saída de um triângulo nas malhas (`MalhaLida`): 3 vértices com posição e normal em
-/// `f32` (3 × 12 + 3 × 12 bytes) e 3 índices `u32` (3 × 4 bytes), sem compartilhar vértices.
-pub const BYTES_POR_TRIANGULO_SAIDA: u64 = 84;
-/// Bytes que a biblioteca conta na conta de um elemento por triângulo montado. Medido (etapa 0) com
-/// um item mapeado (N = 1, de 5.000 a 180.000 triângulos) e com malha triangulada direta: 252,0 bytes
-/// por triângulo nos dois casos, ou seja, 3 vezes a saída (a cópia do item e a do resultado). Em um
-/// elemento com muitos itens mapeados, a conta cresce mais que o número de triângulos (ver
-/// `docs/leitor-ifc-etapa0.md`).
+/// Bytes que as malhas do modelo inteiro podem ocupar: 800 MB. Conta os bytes que ficam guardados
+/// (posições, normais e índices de cada `MalhaLida`), não triângulos: um triângulo ocupa de 13 a 84
+/// bytes conforme os vértices são compartilhados. Passou disso, a geometria para e a leitura falha
+/// com `LimiteExcedido` (ver `docs/leitor-ifc-etapa0.md`).
+pub const BYTES_MAXIMOS_MALHAS: u64 = 800 * 1024 * 1024;
+/// Bytes que a biblioteca conta na conta de um objeto por triângulo montado, na saída (`output_bytes`).
+/// Medido (etapa 0) com um item mapeado (N = 1, de 5.000 a 180.000 triângulos) e com malha
+/// triangulada direta: 252,0 bytes por triângulo nos dois casos, ou seja, 3 vezes o que a malha
+/// guarda por triângulo sem compartilhar vértices (84). Com muitos itens mapeados, a conta de saída
+/// cresce linearmente (170 a 185 bytes por triângulo nos casos de 100 mil e 600 mil triângulos).
 pub const BYTES_POR_TRIANGULO_CONTA: u64 = 252;
+/// Orçamento de trabalho de um objeto, em bytes copiados e vivos durante a montagem: 8 GiB. A
+/// biblioteca junta os itens mapeados copiando o que já montou, então o custo cresce com o
+/// quadrado do número de itens. Esse número não é memória (a memória real fica bem abaixo); é um
+/// teto de tempo: 8 GiB de cópia levam uns 4 s de CPU. Passou disso, o objeto vira falha dele.
+pub const TRABALHO_MAXIMO_POR_OBJETO: u64 = 8 * 1024 * 1024 * 1024;
 /// Padrão de [`Opcoes::aplicar_vazios`] (ver a decisão em `docs/leitor-ifc-etapa0.md`).
 pub const APLICAR_VAZIOS: bool = true;
 /// Aviso de memória estimada: 1,5 GiB.
@@ -56,16 +60,22 @@ pub struct Opcoes {
     pub entidades_maximas: usize,
     /// Máximo de níveis de referência encadeada (`#1` -> `#2` -> ...), conferido antes da geometria.
     pub profundidade_maxima_referencias: u32,
-    /// Triângulos de um objeto. A biblioteca recebe como teto de memória
-    /// `triangulos_maximos_por_objeto` × [`BYTES_POR_TRIANGULO_CONTA`] (live e saída) e recusa o
-    /// objeto no meio da montagem ([`Limite::MemoriaPorObjeto`]); a conta de
-    /// triângulos depois de montado também é feita, com [`Limite::TriangulosPorObjeto`].
-    /// Qualquer das duas dá [`Erro::LimiteExcedido`] para o arquivo inteiro.
+    /// Triângulos de um objeto. Dois limites, ambos por objeto: a memória de saída da montagem
+    /// (`triangulos_maximos_por_objeto` × [`BYTES_POR_TRIANGULO_CONTA`] na contabilidade da
+    /// biblioteca, que recusa no meio da montagem) e a conta de triângulos depois de montado. Um
+    /// objeto que passa de qualquer dos dois **não entra na malha**: vira falha dele no relatório
+    /// (com tipo, GlobalId e motivo), e o arquivo segue com os outros.
     pub triangulos_maximos_por_objeto: u64,
-    /// Triângulos do modelo inteiro, conferidos a cada objeto: passou disso, a geometria para. Os
-    /// 10 milhões do padrão correspondem a até 840 MB de malhas (ver
-    /// [`BYTES_POR_TRIANGULO_SAIDA`]).
-    pub triangulos_maximos_total: u64,
+    /// Bytes que as malhas do modelo inteiro podem ocupar (somados os bytes guardados de cada
+    /// `MalhaLida`). Passou disso, a geometria para e a leitura falha com `LimiteExcedido`
+    /// (`MemoriaDasMalhas`) para o arquivo inteiro. Substitui o antigo teto de triângulos do modelo:
+    /// o que pesa é a memória, e um triângulo ocupa de 13 a 84 bytes.
+    pub bytes_maximos_malhas: u64,
+    /// Orçamento de trabalho de um objeto na montagem (bytes copiados e vivos, contabilidade da
+    /// biblioteca). Passou disso, o objeto vira falha dele, com `LimiteExcedido` (`TrabalhoPorObjeto`).
+    /// Não é memória: é um teto de tempo para objetos com muitos itens mapeados (ver
+    /// [`TRABALHO_MAXIMO_POR_OBJETO`]).
+    pub trabalho_maximo_por_objeto: u64,
     /// Gera a malha de cada elemento de construção (a etapa 0 mede com e sem).
     pub gerar_geometria: bool,
     /// Aplica os vazios (aberturas) nas malhas, como `IfcRelVoidsElement` manda: a parede com
@@ -88,7 +98,8 @@ impl Default for Opcoes {
             entidades_maximas: ENTIDADES_MAXIMAS,
             profundidade_maxima_referencias: PROFUNDIDADE_MAXIMA_REFERENCIAS,
             triangulos_maximos_por_objeto: TRIANGULOS_MAXIMOS_POR_OBJETO,
-            triangulos_maximos_total: TRIANGULOS_MAXIMOS_TOTAL,
+            bytes_maximos_malhas: BYTES_MAXIMOS_MALHAS,
+            trabalho_maximo_por_objeto: TRABALHO_MAXIMO_POR_OBJETO,
             gerar_geometria: false,
             aplicar_vazios: APLICAR_VAZIOS,
             memoria_aviso: MEMORIA_AVISO,

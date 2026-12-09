@@ -4,6 +4,8 @@
 
 use modelo::{Chave, Id, ItemFerragem, Medida, Sobreposicao};
 
+use crate::motor::interior::VaoGeo;
+
 /// De que lado ficam as dobradiças de uma porta.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum LadoDobradica {
@@ -36,6 +38,13 @@ pub(crate) enum Intencao {
         item: Id<ItemFerragem>,
         sobreposicao: Sobreposicao,
     },
+    /// Dobradiça de ligação entre as duas folhas da porta de canto: `folha_p` é a que fica na
+    /// origem (recebe a base), `folha_s` a que recebe o caneco.
+    Ligacao {
+        folha_p: Chave,
+        folha_s: Chave,
+        item: Id<ItemFerragem>,
+    },
     /// Pistão da frente basculante: um por lateral.
     Pistao {
         lateral: Chave,
@@ -67,6 +76,17 @@ pub(crate) enum Intencao {
         item: Id<ItemFerragem>,
         alvo: AlvoPuxador,
     },
+    /// Ferragem de canto no vão livre: as chapas que recebem os furos (a base e o tampo, ou a
+    /// lateral da abertura, conforme a fixação), com a geometria do vão. `canto_x1` diz se o
+    /// canto do vão fica no lado de maior X (senão, no de menor X): a face do lado da abertura é
+    /// a outra.
+    FerragemDeCanto {
+        vao: u32,
+        item: Id<ItemFerragem>,
+        pecas: Vec<Chave>,
+        geo: VaoGeo,
+        canto_x1: bool,
+    },
     /// Uma metade do trilho da porta de correr: a que fica na `peca` (a de cima do vão, ou a
     /// de baixo), com o eixo de referência na `folha` 0. `x` é o trecho de X que o trilho
     /// ocupa; `indice` 0 = superior, 1 = inferior (compõe a chave da ferragem).
@@ -86,17 +106,20 @@ pub(crate) enum Intencao {
 
 impl Intencao {
     /// Prioridade no desvio de colisão (menor = mais forte): junção da caixa, dobradiça,
-    /// pistão, corrediça, suporte de prateleira, trilho, roldanas, puxador.
+    /// dobradiça de ligação, pistão, corrediça, suporte de prateleira, trilho, roldanas, ferragem
+    /// de canto, puxador.
     pub(crate) const fn prioridade(&self) -> u8 {
         match self {
             Intencao::Juncao { .. } => 0,
             Intencao::Dobradica { .. } => 1,
-            Intencao::Pistao { .. } => 2,
-            Intencao::Corredica { .. } => 3,
-            Intencao::Suporte { .. } => 4,
-            Intencao::Trilho { .. } => 5,
-            Intencao::Roldana { .. } => 6,
-            Intencao::Puxador { .. } => 7,
+            Intencao::Ligacao { .. } => 2,
+            Intencao::Pistao { .. } => 3,
+            Intencao::Corredica { .. } => 4,
+            Intencao::Suporte { .. } => 5,
+            Intencao::Trilho { .. } => 6,
+            Intencao::Roldana { .. } => 7,
+            Intencao::FerragemDeCanto { .. } => 8,
+            Intencao::Puxador { .. } => 9,
         }
     }
 }

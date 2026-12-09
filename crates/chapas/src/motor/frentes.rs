@@ -112,6 +112,11 @@ impl Construcao<'_> {
             {
                 continue;
             }
+            // A porta de canto sai no passo do canto (`canto::portas_de_canto`), depois das
+            // prateleiras de canto.
+            if f.tipo == TipoFrente::PortaDeCanto {
+                continue;
+            }
             let chave_frente = Chave::no_trecho(self.indice, f.no, Papel::Porta, 0);
             if f.cobre.is_empty() {
                 self.pendencia(
@@ -212,7 +217,7 @@ impl Construcao<'_> {
         }
     }
 
-    fn porta(
+    pub(crate) fn porta(
         &mut self,
         f: &Frente,
         indice: u16,
@@ -287,7 +292,7 @@ pub(crate) struct LimitesFrente {
 }
 
 impl LimitesFrente {
-    fn de(vaos: &[&VaoGeo]) -> Self {
+    pub(crate) fn de(vaos: &[&VaoGeo]) -> Self {
         let esq = vaos.iter().min_by_key(|v| v.x.0);
         let dir = vaos.iter().max_by_key(|v| v.x.1);
         let cima = vaos.iter().max_by_key(|v| v.z.1);

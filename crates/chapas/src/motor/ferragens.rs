@@ -46,8 +46,9 @@
 use std::collections::BTreeMap;
 
 use modelo::{
-    Alvo, Chave, ChaveFerragem, Id, ItemFerragem, JuncaoCaixa, Medida, OrigemUsinagem,
-    PadraoConstrutivo, RegraFuracao, RegraMinifix, TabelaQuantidade, Usinagem,
+    Alvo, Chave, ChaveFerragem, FixacaoDeCanto, Id, ItemFerragem, JuncaoCaixa, LadoDeReferencia,
+    Medida, OrigemUsinagem, PadraoConstrutivo, ReferenciaDeProfundidade, RegraFuracao,
+    RegraMinifix, TabelaQuantidade, Usinagem,
 };
 
 use crate::catalogo::Catalogo;
@@ -56,6 +57,7 @@ use crate::medidas::{arredondar, distribuir, metade};
 use crate::motor::arranjo;
 use crate::motor::chaves::{TipoFerragem, chave_ferragem, indice};
 use crate::motor::intencao::{AlvoPuxador, Intencao, LadoDobradica};
+use crate::motor::interior::VaoGeo;
 use crate::pendencia::{CodigoPendencia, Pendencia};
 use crate::regras::colisao::{colidem, dentro_da_peca};
 use crate::regras::{self, Calculo, PASSO_SISTEMA_32, juncao_borda_face};
@@ -206,6 +208,18 @@ impl<'a> Planejador<'a> {
                     indice,
                 } => self.trilho(peca, folha, *item, *x, *indice),
                 Intencao::Roldana { folha, item } => self.roldana(folha, *item),
+                Intencao::Ligacao {
+                    folha_p,
+                    folha_s,
+                    item,
+                } => self.ligacao(folha_p, folha_s, *item),
+                Intencao::FerragemDeCanto {
+                    vao,
+                    item,
+                    pecas,
+                    geo,
+                    canto_x1,
+                } => self.ferragem_de_canto(*vao, *item, pecas, geo, *canto_x1),
             }
         }
     }
@@ -707,6 +721,164 @@ impl<'a> Planejador<'a> {
         }
         let chave = chave_ferragem(TipoFerragem::Roldana, folha, None, 0);
         let plano = self.plano(chave, id, vec![folha.clone()]);
+        self.planos.push(plano);
+    }
+
+    /// A dobradiça de ligação da porta de canto em L: como a dobradiça de caneco, com a quantidade
+    /// pela altura da folha de S e as posições pela distribuição das extremas.
+    fn ligacao(&mut self, folha_p: &Chave, folha_s: &Chave, item: Id<ItemFerragem>) {
+        let Some((id, regra)) = self.regra_do_item(
+            Some(item),
+            "dobradiça de ligação",
+            |r| matches!(r, RegraFuracao::DobradicaDeLigacao(_)),
+            Some(folha_s),
+        ) else {
+            return;
+        };
+        let RegraFuracao::DobradicaDeLigacao(r) = &regra else {
+            return;
+        };
+        let (Some(ga), Some(gb)) = (self.geos.get(folha_p), self.geos.get(folha_s)) else {
+            self.levou_junto(folha_p, folha_s, "a dobradiça de ligação");
+            return;
+        };
+        let Some(u) = Eixo::terceiro(ga.orientacao.z.eixo, gb.orientacao.z.eixo) else {
+            self.pendencia(
+                CodigoPendencia::RegraNaoServe,
+                Some(folha_s.clone()),
+                "as folhas do canto estão paralelas; a dobradiça de ligação não cabe".into(),
+            );
+            return;
+        };
+        let altura = gb.caixa().extensao(u);
+        let Some(q) = self.quantidade_da_tabela(
+            &r.quantidade,
+            altura,
+            folha_s,
+            folha_p,
+            "dobradiça de ligação",
+        ) else {
+            return;
+        };
+        for (i, p) in distribuir(altura, q, r.distancia_extremas)
+            .into_iter()
+            .enumerate()
+        {
+            let chave = chave_ferragem(
+                TipoFerragem::DobradicaDeLigacao,
+                folha_s,
+                Some(folha_p),
+                indice(i),
+            );
+            let plano = self.plano(chave, id, vec![folha_p.clone(), folha_s.clone()]);
+            self.colocar(plano, &regra, candidatos_ao_meio(p, altura));
+        }
+    }
+
+    /// A ferragem de canto no vão livre (F-PR1, 3.3). Posição e profundidade vêm do vão e da
+    /// regra (ver [`regras::ferragem_de_canto`](crate::regras)); sem desvio de colisão, porque o
+    /// vão é livre e os furos são os da regra. Furo que sai da peça: pendência `RegraNaoServe`.
+    fn ferragem_de_canto(
+        &mut self,
+        vao: u32,
+        item: Id<ItemFerragem>,
+        pecas: &[Chave],
+        geo: &VaoGeo,
+        canto_x1: bool,
+    ) {
+        let Some(chave_ref) = pecas.first() else {
+            return;
+        };
+        let Some((id, regra)) = self.regra_do_item(
+            Some(item),
+            "ferragem de canto",
+            |r| matches!(r, RegraFuracao::FerragemDeCanto(_)),
+            Some(chave_ref),
+        ) else {
+            return;
+        };
+        let RegraFuracao::FerragemDeCanto(r) = &regra else {
+            return;
+        };
+        // Lado do canto e lado da abertura, em X (o canto está no de maior X se `canto_x1`).
+        let (face_canto, face_abertura) = if canto_x1 {
+            (geo.x.1, geo.x.0)
+        } else {
+            (geo.x.0, geo.x.1)
+        };
+        let profundidade = match r.profundidade {
+            ReferenciaDeProfundidade::Frente => geo.y.0 + r.distancia_profundidade,
+            ReferenciaDeProfundidade::Fundo => geo.y.1 - r.distancia_profundidade,
+        };
+        let posicao = match r.fixacao {
+            FixacaoDeCanto::BaseETampo => {
+                let lado = match r.lado {
+                    LadoDeReferencia::Canto => face_canto,
+                    LadoDeReferencia::Abertura => face_abertura,
+                };
+                // Para dentro do vão: a face do lado de maior X recua, a do lado de menor X avança.
+                let para_dentro = if lado - geo.x.0 > geo.x.1 - lado {
+                    -r.distancia_lado
+                } else {
+                    r.distancia_lado
+                };
+                let primeiro_centro = lado + para_dentro;
+                primeiro_centro - metade(r.distancia_entre_furos * (i32::from(r.furos) - 1))
+            }
+            FixacaoDeCanto::LateralDaAbertura => geo.z.0 + r.altura_primeiro_furo,
+        };
+        let chapas = pecas.to_vec();
+        let Some(geos) = self.pecas(&chapas) else {
+            return;
+        };
+        let faixa = Some((geo.x.0, geo.x.1));
+        let chave = chave_ferragem(TipoFerragem::FerragemDeCanto, chave_ref, None, 0);
+        let calc = match regras::calcular(
+            &regra,
+            &geos,
+            posicao,
+            Some(profundidade),
+            faixa,
+            OrigemUsinagem::Manual,
+        ) {
+            Ok(c) => c,
+            Err(e) => {
+                self.pendencia(
+                    CodigoPendencia::RegraNaoServe,
+                    Some(chave.clone()),
+                    format!(
+                        "a ferragem de canto do vão do nó {vao} não cabe nas peças: {e}; ela não \
+                         foi colocada"
+                    ),
+                );
+                return;
+            }
+        };
+        let cabe = calc
+            .usinagens
+            .iter()
+            .all(|(i, u)| geos.get(*i).is_some_and(|g| dentro_da_peca(u, g.dimensoes)));
+        if !cabe {
+            self.pendencia(
+                CodigoPendencia::RegraNaoServe,
+                Some(chave),
+                format!(
+                    "os furos da ferragem de canto do vão do nó {vao} saem da peça; ela não foi \
+                     colocada"
+                ),
+            );
+            return;
+        }
+        for (i, u) in &calc.usinagens {
+            if let Some(k) = chapas.get(*i) {
+                self.ocupacao.entry(k.clone()).or_default().push(u.clone());
+            }
+        }
+        let mut plano = self.plano(chave, id, chapas);
+        plano.posicao = posicao;
+        plano.afastamento = Some(profundidade);
+        plano.faixa = faixa;
+        plano.eixo = Some(calc.eixo);
         self.planos.push(plano);
     }
 

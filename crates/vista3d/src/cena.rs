@@ -3615,4 +3615,38 @@ f 9 11 10\nf 9 12 11\nf 13 14 15\nf 13 15 16\nf 9 10 14\nf 9 14 13\nf 12 15 11\n
                 .all(|&i| { m.vertices_do_triangulo(i).iter().any(|p| p[1].abs() > 1e-9) })
         );
     }
+
+    #[test]
+    fn chapa_com_recorte_retangular_e_a_malha_por_partes_de_antes() {
+        // Recorte de canto retangular, sem chanfro: a malha sai pelo caminho de antes, ponto por
+        // ponto, como `caixa_de_partes_veio` com as partes retangulares.
+        let retangulo = vec![(0.0, 0.0), (100.0, 0.0), (100.0, 150.0), (0.0, 150.0)];
+        let projeto = projeto_com_chanfros(600.0, 400.0, &[(retangulo, false)], false);
+        let chapa = projeto
+            .chapas()
+            .iter()
+            .next()
+            .map(|(_, c)| c.clone())
+            .expect("chapa");
+        let movel = projeto.obter(chapa.movel).expect("móvel");
+        let t = movel.posicao.compor(&chapa.posicao);
+        let partes: Vec<[f64; 4]> = chapa
+            .partes_retangulares()
+            .iter()
+            .map(|p| p.map(|m| m.mm()))
+            .collect();
+        let antiga = MalhaMundo::caixa_de_partes_veio(
+            &t,
+            chapa.comprimento.mm(),
+            chapa.largura.mm(),
+            chapa.espessura.mm(),
+            &partes,
+            cor_da_chapa(&projeto, &chapa),
+            EixoLocal::do_veio(chapa.veio),
+        );
+        let cena = CenaVista::montar(&projeto, &CenasImportadas::new());
+        let m = &cena.objetos[0].malha;
+        assert_eq!(m.posicoes, antiga.posicoes);
+        assert_eq!(m.triangulos, antiga.triangulos);
+    }
 }

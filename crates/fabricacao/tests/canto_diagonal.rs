@@ -404,6 +404,15 @@ fn orcamento_leva_a_fita_e_o_comprimento_da_borda_inclinada() {
     assert_eq!((lateral[18].as_str(), lateral[19].as_str()), ("", ""));
 }
 
+/// O campo novo se grava e se lê pelo nome `borda_inclinada` no perfil, como os outros campos.
+#[test]
+fn campo_borda_inclinada_tem_o_nome_do_perfil() {
+    let json = serde_json::to_string(&CampoColuna::BordaInclinada).expect("gravar");
+    assert_eq!(json, "\"borda_inclinada\"");
+    let volta: CampoColuna = serde_json::from_str(&json).expect("ler");
+    assert_eq!(volta, CampoColuna::BordaInclinada);
+}
+
 #[test]
 fn lista_do_perfil_so_leva_a_coluna_se_o_perfil_pede() {
     let projeto = projeto_recalculado(caso_principal());

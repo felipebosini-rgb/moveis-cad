@@ -17,16 +17,16 @@
 //!
 //! # Peças iguais
 //!
-//! Duas peças são iguais quando coincidem, **sem tolerância** (inteiros em micrômetros):
-//! ambiente, material, espessura, medidas finais e de corte, fita (material e desconto) nas
-//! quatro bordas, bordas inclinadas (material e comprimento), veio e usinagens. O **móvel** entra na comparação (peças de móveis
-//! diferentes nunca se juntam). Nome e número não entram. Nas usinagens vale só a geometria
-//! (tipo, face, posição e medidas, em coordenadas de corte), em qualquer ordem: quem pediu o
-//! furo (`origem`: ferragem, receita ou manual) não conta, senão duas prateleiras iguais com
-//! furos de ferragens diferentes nunca se agrupariam. A linha do grupo traz o nome e o móvel da
-//! **primeira peça do grupo** (na ordem de `pecas`), `Quantidade` é o tamanho do grupo e a
-//! coluna `Número` lista o número de **todas** as peças, separados por espaço
-//! (`A-01-04 A-01-05`). Os grupos saem na ordem da primeira peça de cada um.
+//! Duas peças são iguais quando coincidem, **sem tolerância** (inteiros em micrômetros): ambiente,
+//! material, espessura, medidas finais e de corte, fita (material e desconto) nas quatro bordas,
+//! bordas inclinadas (material e comprimento), veio e usinagens. O **móvel** entra na comparação
+//! (peças de móveis diferentes nunca se juntam). Nome e número não entram. Nas usinagens vale só a
+//! geometria (tipo, face, posição e medidas, em coordenadas de corte), em qualquer ordem: quem pediu
+//! o furo (`origem`: ferragem, receita ou manual) não conta, senão duas prateleiras iguais com furos
+//! de ferragens diferentes nunca se agrupariam. A linha do grupo traz o nome e o móvel da **primeira
+//! peça do grupo** (na ordem de `pecas`), `Quantidade` é o tamanho do grupo e a coluna `Número`
+//! lista o número de **todas** as peças, separados por espaço (`A-01-04 A-01-05`). Os grupos saem na
+//! ordem da primeira peça de cada um.
 //!
 //! # Medidas
 //!

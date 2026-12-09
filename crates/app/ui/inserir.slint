@@ -12,7 +12,12 @@ export struct CampoInserirUi {
 
 export global InserirUi {
     in property <bool> aberta: false;
+    // As famílias (abas) e a atual; `partidas` são os pontos da família atual, e
+    // `partidas-indices` o índice de cada um em `PontoDePartida::TODOS` (o que a escolha leva).
+    in property <[string]> familias;
+    in property <int> familia: 0;
     in property <[string]> partidas;
+    in property <[int]> partidas-indices;
     in property <int> partida: 0;
     in property <[CampoInserirUi]> campos;
     in property <string> erro;
@@ -31,6 +36,7 @@ export global InserirUi {
     in-out property <string> largura-c-texto;
 
     callback abrir-tela();
+    callback escolher-familia(int);
     callback escolher-partida(int);
     callback ciclar(int, int);
     callback nome-editado(string);
@@ -172,17 +178,32 @@ export component TelaInserir inherits Dialogo {
                 color: Paleta.texto-suave;
                 wrap: word-wrap;
             }
+            RotuloGrupo { text: "FAMÍLIA"; font-size: 11px; }
+            HorizontalLayout {
+                spacing: 8px;
+                for nome[i] in InserirUi.familias: Botao {
+                    texto: nome;
+                    altura: 32px;
+                    ativo: i == InserirUi.familia;
+                    clicado => { InserirUi.escolher-familia(i); }
+                }
+            }
             RotuloGrupo { text: "PONTO DE PARTIDA"; font-size: 11px; }
-            // 3 linhas de 4 = os 12 pontos de `PontoDePartida::TODOS` (com 2 linhas, os 4 últimos,
-            // entre eles o L e o U, ficavam fora da tela).
+            // 3 linhas de 4 = até 12 pontos, os da família escolhida (a maior, a Cozinha, tem 10).
+            // Casa sem ponto fica invisível e não lê o índice fora da lista.
             for linha in 3: HorizontalLayout {
                 spacing: 8px;
                 for coluna in 4: Botao {
-                    property <int> indice: linha * 4 + coluna;
-                    texto: InserirUi.partidas[indice];
+                    property <int> casa: linha * 4 + coluna;
+                    visible: casa < InserirUi.partidas.length;
+                    texto: casa < InserirUi.partidas.length ? InserirUi.partidas[casa] : "";
                     altura: 36px;
-                    ativo: indice == InserirUi.partida;
-                    clicado => { InserirUi.escolher-partida(indice); }
+                    ativo: casa < InserirUi.partidas.length && InserirUi.partidas-indices[casa] == InserirUi.partida;
+                    clicado => {
+                        if (casa < InserirUi.partidas.length) {
+                            InserirUi.escolher-partida(InserirUi.partidas-indices[casa]);
+                        }
+                    }
                 }
             }
             RotuloGrupo { text: "NOME (OPCIONAL)"; font-size: 11px; }

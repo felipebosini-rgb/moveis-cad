@@ -2174,10 +2174,28 @@ pub enum PontoDePartida {
     /// Roupeiro em U (F2b, proposta): A 1200 e C 1200 × 2200 × 600 param nas duas pontas do B
     /// 2000 × 2200 × 600, que passa nos dois cantos.
     RoupeiroEmU,
+    /// Aéreo em L (onda 1): A 1200 passa e B 800 para do lado direito, a 1500 mm do piso como o
+    /// aéreo; 700 de altura, 350 de profundidade, canto cego. 2 prateleiras por vão e portas.
+    AereoEmL,
+    /// Balcão em L com canto aberto (onda 1): o de 1500 + 1000 com a régua e a parte de canto
+    /// aberta; 1 prateleira e portas, a caixa de 720 do balcão.
+    BalcaoEmLAberto,
+    /// Closet em L sem portas (onda 1): 1600 + 1200 de torre, canto aberto. Sem frentes; o
+    /// interior é de closet (cabideiro e um gaveteiro de 3 gavetas no trecho A).
+    ClosetEmL,
+    /// Estante em L (onda 1): 1200 + 1000 de torre, canto aberto, 300 de profundidade e 4
+    /// prateleiras por vão, sem frentes.
+    EstanteEmL,
+    /// Bancada de banheiro em L (onda 1): 1200 + 800 de balcão, sem fundo, canto cego. O A é o
+    /// vão da pia (sem prateleira); o B tem 1 prateleira e porta.
+    BancadaBanheiroEmL,
+    /// Roupeiro em L de correr (onda 1): 1800 + 1200 de torre, canto cego, com portas de correr
+    /// em cada trecho (a parte do canto cego fica sem frente, escondida pelo B).
+    RoupeiroEmLDeCorrer,
 }
 
 impl PontoDePartida {
-    pub const TODOS: [PontoDePartida; 12] = [
+    pub const TODOS: [PontoDePartida; 18] = [
         PontoDePartida::Balcao,
         PontoDePartida::Aereo,
         PontoDePartida::Torre,
@@ -2190,12 +2208,25 @@ impl PontoDePartida {
         PontoDePartida::BalcaoEmL,
         PontoDePartida::RoupeiroEmL,
         PontoDePartida::RoupeiroEmU,
+        PontoDePartida::AereoEmL,
+        PontoDePartida::BalcaoEmLAberto,
+        PontoDePartida::ClosetEmL,
+        PontoDePartida::EstanteEmL,
+        PontoDePartida::BancadaBanheiroEmL,
+        PontoDePartida::RoupeiroEmLDeCorrer,
     ];
 
     /// Quantos trechos o ponto de partida monta: 1 para os retos, 2 para o L e 3 para o U (F2b).
     pub fn trechos(self) -> usize {
         match self {
-            Self::BalcaoEmL | Self::RoupeiroEmL => 2,
+            Self::BalcaoEmL
+            | Self::RoupeiroEmL
+            | Self::AereoEmL
+            | Self::BalcaoEmLAberto
+            | Self::ClosetEmL
+            | Self::EstanteEmL
+            | Self::BancadaBanheiroEmL
+            | Self::RoupeiroEmLDeCorrer => 2,
             Self::RoupeiroEmU => 3,
             _ => 1,
         }
@@ -2203,7 +2234,10 @@ impl PontoDePartida {
 
     /// Fica pendurado na parede, em vez de apoiado no piso.
     pub fn suspenso(self) -> bool {
-        matches!(self, Self::Aereo | Self::AereoBasculante | Self::Nicho)
+        matches!(
+            self,
+            Self::Aereo | Self::AereoBasculante | Self::Nicho | Self::AereoEmL
+        )
     }
 
     /// Altura da base do móvel em relação ao piso, em mm, para uma caixa de `altura_da_caixa`
@@ -2212,7 +2246,7 @@ impl PontoDePartida {
     /// seja, 2200 − altura (1850 com os 350 de fábrica).
     pub fn altura_de_instalacao(self, altura_da_caixa: f64) -> f64 {
         match self {
-            Self::Aereo | Self::Nicho => ALTURA_DA_BASE_DO_AEREO,
+            Self::Aereo | Self::Nicho | Self::AereoEmL => ALTURA_DA_BASE_DO_AEREO,
             // Uma caixa mais alta que 2200 mm não afunda no piso: fica apoiada nele.
             Self::AereoBasculante => (TOPO_DOS_AEREOS - altura_da_caixa).max(0.0),
             _ => 0.0,
@@ -2221,12 +2255,12 @@ impl PontoDePartida {
 
     /// Leva portas de correr, e por isso usa o trilho e as roldanas do catálogo.
     pub fn usa_correr(self) -> bool {
-        matches!(self, Self::RoupeiroDeCorrer)
+        matches!(self, Self::RoupeiroDeCorrer | Self::RoupeiroEmLDeCorrer)
     }
 
     /// Leva gaveteiro, e por isso precisa de uma corrediça telescópica.
     pub fn usa_corredica(self) -> bool {
-        matches!(self, Self::Gaveteiro | Self::BalcaoMisto)
+        matches!(self, Self::Gaveteiro | Self::BalcaoMisto | Self::ClosetEmL)
     }
 
     pub fn nome(self) -> &'static str {
@@ -2243,6 +2277,65 @@ impl PontoDePartida {
             PontoDePartida::BalcaoEmL => "Balcão em L",
             PontoDePartida::RoupeiroEmL => "Roupeiro em L",
             PontoDePartida::RoupeiroEmU => "Roupeiro em U",
+            PontoDePartida::AereoEmL => "Aéreo em L",
+            PontoDePartida::BalcaoEmLAberto => "Balcão em L canto aberto",
+            PontoDePartida::ClosetEmL => "Closet em L sem portas",
+            PontoDePartida::EstanteEmL => "Estante em L",
+            PontoDePartida::BancadaBanheiroEmL => "Bancada de banheiro em L",
+            PontoDePartida::RoupeiroEmLDeCorrer => "Roupeiro em L de correr",
+        }
+    }
+
+    /// A família do ponto, que é a aba do diálogo Inserir móvel (onda 1). Cada ponto tem uma só.
+    pub fn familia(self) -> FamiliaDePartida {
+        use FamiliaDePartida::*;
+        match self {
+            PontoDePartida::Balcao
+            | PontoDePartida::Aereo
+            | PontoDePartida::Torre
+            | PontoDePartida::Gaveteiro
+            | PontoDePartida::BalcaoMisto
+            | PontoDePartida::AereoBasculante
+            | PontoDePartida::BalcaoDePia
+            | PontoDePartida::BalcaoEmL
+            | PontoDePartida::BalcaoEmLAberto
+            | PontoDePartida::AereoEmL => Cozinha,
+            PontoDePartida::RoupeiroDeCorrer
+            | PontoDePartida::RoupeiroEmL
+            | PontoDePartida::RoupeiroEmU
+            | PontoDePartida::RoupeiroEmLDeCorrer
+            | PontoDePartida::ClosetEmL => Dormitorio,
+            PontoDePartida::Nicho | PontoDePartida::EstanteEmL => SalaEEscritorio,
+            PontoDePartida::BancadaBanheiroEmL => Banheiro,
+        }
+    }
+}
+
+/// As famílias de móveis da biblioteca: cada uma é uma aba do diálogo Inserir móvel, com os
+/// pontos de partida dela (ver [`PontoDePartida::familia`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FamiliaDePartida {
+    Cozinha,
+    Dormitorio,
+    SalaEEscritorio,
+    Banheiro,
+}
+
+impl FamiliaDePartida {
+    /// As famílias, na ordem das abas.
+    pub const TODAS: [FamiliaDePartida; 4] = [
+        FamiliaDePartida::Cozinha,
+        FamiliaDePartida::Dormitorio,
+        FamiliaDePartida::SalaEEscritorio,
+        FamiliaDePartida::Banheiro,
+    ];
+
+    pub fn nome(self) -> &'static str {
+        match self {
+            FamiliaDePartida::Cozinha => "Cozinha",
+            FamiliaDePartida::Dormitorio => "Dormitório",
+            FamiliaDePartida::SalaEEscritorio => "Sala e escritório",
+            FamiliaDePartida::Banheiro => "Banheiro",
         }
     }
 }

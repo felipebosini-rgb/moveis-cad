@@ -2,7 +2,8 @@
 //! inseridos e cortes no meio.
 //!
 //! Propriedade: `ler_bytes` devolve `Ok` ou `Err`, dentro do tempo máximo (mais uma folga), **sem
-//! derrubar o processo**. Cada caso que lê `Ok` também passa por `ler_como_cena` (GLB e importador).
+//! derrubar o processo**. Cada caso que lê `Ok` também passa por `ler_como_cena` (conversão direta e
+//! montagem da cena do importador).
 //!
 //! Reprova o caso se a leitura der `FalhaInterna` (panic, pego pela proteção mas que é defeito) ou
 //! `TempoEsgotado` (a leitura travou). Os demais erros (arquivo inválido, limite) são o comportamento

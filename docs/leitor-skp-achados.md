@@ -1,4 +1,4 @@
-# Achados do leitor de .skp (etapa 0)
+# Achados do leitor de .skp (etapas 0 e 1)
 
 Este documento reúne o que a bateria de `crates/leitor_skp` mostrou sobre a biblioteca **OpenSKP 1.8.0** (MIT, cópia fixa em `third_party/openskp`, `src/` intocado), sobre a veia das chapas (o achado pedido no briefing), sobre as correções feitas depois da revisão independente (Opus, `revisao-etapa0.md`) e sobre os limites escolhidos. Números medidos nesta máquina (4 núcleos, Linux), salvo onde se diz o contrário.
 
@@ -214,3 +214,60 @@ Foram desfeitas, uma de cada vez, sete correções (em uma cópia de `lib.rs` re
 6. **Formato desconhecido:** o relatório trata a versão ausente como VFF, sem terceiro estado.
 7. **CI e `third_party`** (achado 12): decidir com o Opus como isolar o `third_party` do `fmt` e do `clippy` do workspace.
 8. **Parecer jurídico** sobre a engenharia reversa antes de vender com o leitor ligado (ver `docs/leitor-skp-licencas.md`).
+
+## Etapa 1: conversão direta (sem GLB)
+
+`ler_como_cena` leva a `InstancedScene` direto para a `importador::Cena` (módulo `conversao`). O GLB ficou só em `ler_como_cena_pelo_glb`, para comparação. Os números são da bateria `tests/comparacao.rs` em release, nos 194 fixtures da OpenSKP (relatório completo em `relatorio-etapa1-fixtures.md`).
+
+### Decisões, com os dados
+
+| Assunto | Decisão | Dados |
+|---|---|---|
+| Verso | `Malha.triangulos` leva só a frente. O verso vai para `extras.skp.verso` (`{material, triangulos}` por primitiva). | Frente direta + verso da OpenSKP = total do GLB em 193 de 193. As chapas são as mesmas com ou sem verso: diferença máxima de 0,000 mm em 193 de 193. Incluir o verso dobraria os triângulos das faces coplanares, sem mudar a medição. |
+| Veio com pintura herdada | Por triângulo, só nas primitivas herdadas (ver a linha seguinte). Triângulo herdado com o UV da projeção padrão da OpenSKP (U e V alinhados aos eixos da projeção, |cos| ≥ 0,9998, para a normal do próprio triângulo) sai sem `uvs`. UV diferente (posto pelo usuário, p. ex. face girada 90°) **fica**. Triângulo sem como comparar (área nula no espaço ou na UV) sai: na dúvida, sem veio. A malha leva `veio_nao_confiavel = true` quando algum triângulo herdado saiu. Caso residual aceito: face própria de **mesmo nome** com UV padrão perde o veio, porque a direção seria a mesma da herdada. Face própria de nome diferente nunca cai nessa regra. | Nos fixtures, 124 triângulos herdados saíram sem UV, em 9 arquivos (antes, 132 em 11: os 8 com UV do usuário ficaram). Nesses 9 arquivos nenhuma chapa tem veio no caminho direto. Chapas com veio: 193 de 193 iguais em quantidade, e nenhum par com direção diferente. **Os fixtures não exercitam a regra no veio**: a regra é coberta pelos testes com `.skp` gerado (`tests/gerados.rs`) e pelos unitários de `conversao.rs`. |
+| Identificação do material herdado | Pela `variant_key` do recurso: a terceira parte, depois de `cor|`, traz o nome do material herdado seguido dos sufixos que a OpenSKP grava (`|alfa` se a transparência não é 1, `:colorized:N` se colorido, `:tex:...` se há textura). A primitiva é herdada quando o material dela casa com essa parte **inteira**, sufixo a sufixo (`herda`). Assim `Mad` não casa com o herdado `Mad:eira`. | Leitura de string de um campo público da OpenSKP (`resource_key`, `instanced_scene_build.rs`). Se o formato mudar, `faces_sem_material_numa_instancia_pintada_nao_tem_veio` quebra: ela exige `material_herdado = true` e chapa sem veio. Os unitários de `conversao.rs` montam a chave à mão, então não bastam sozinhos. |
+| Identidade do UV | UV do GLB − UV do direto = UV herdado tirado + UV do verso texturizado. | Vale em todos os arquivos; nenhuma diferença negativa, e o verso texturizado sempre cabe no verso total da OpenSKP (checado no teste). |
+| Ocultos e etiquetas ocultas | Entram na cena, marcados (`oculto`, `etiqueta_oculta`). Aviso agregado com a contagem. | 24 nós ocultos e 1 em etiqueta oculta nos fixtures. |
+| Atributos dinâmicos | `InstancedNode::properties` é o dicionário `dynamic_attributes` já stringificado (`model.rs`, `internal/geometry.rs`). `dicionarios` leva os demais (`attribute_dictionaries`). | 6 nós com atributos nos fixtures. Coberto por `etiqueta_oculta_atributo_dinamico_e_oculto_chegam_aos_extras` (um `.skp` gerado). |
+| Cor | `cor_base` vai em linear, como o glTF. A OpenSKP guarda sRGB, e o GLB converte do mesmo jeito. | Diferença com o GLB: para material com textura, o GLB põe fator branco e a textura leva a cor. O direto mantém a cor do material em `cor_base`, e `textura_cor_base` diz qual imagem desenhar. |
+| Nome | `name_is_generated` já vem resolvido pela OpenSKP: quando é gerado, não há nome real da definição a usar. | Regra do briefing satisfeita sem código extra. |
+| Unidades e eixos | Metros, Y para cima, igual ao caminho GLB. `mm_por_unidade = 1000`, `unidade_informada = true`. | Mesmas medidas que o GLB, em todas as chapas. |
+| Dependência | Nenhuma dependência nova. O `importador` reexporta `Map` e `Value` (`serde_json`), que ele já usava. | Sem mudança em `Cargo.toml`. |
+
+### Números (fixtures, release)
+
+- Lidos como cena: direto 193, GLB 193, nos dois 193 de 194. O arquivo que falha nos dois (`b573eb91bb9f_vff_doubling_chain.skp`) dá "limite na leitura" (`LimiteDuranteLeitura`), que é a OpenSKP recusando a montagem, antes da conversão.
+- Nós com malha iguais nos dois caminhos: 193 de 193.
+- Chapas em mesmo número e medidas iguais: 193 de 193.
+- Tempo de conversão somado (193 arquivos, rodada desta etapa, release): direto 362,5 ms, GLB 772,3 ms.
+- Nos extras, somando os 193: 24 nós ocultos, 1 em etiqueta oculta, 6 com atributos dinâmicos. A contagem de malhas com veio não confiável (29 na rodada anterior) não foi refeita depois das correções.
+
+### Fixture que mudou
+
+O relatório da etapa 0 citava `6107d5e68ee7_vff_doubling_chain.skp` (7,2 KB, "limite de saída"). Esse arquivo não está mais em `/tmp/openskp-fixtures`. O atual `b573eb91bb9f_vff_doubling_chain.skp` tem o mesmo tamanho e dá "limite na leitura" nos dois caminhos, que é a leitura da OpenSKP (código que esta etapa não mexe). A categoria mudou porque o arquivo mudou, mas isso não foi verificado byte a byte.
+
+### Pendências
+
+1. A montagem (`montar`, que mede as chapas) não tem ponto de consulta: um modelo grande pode levar mais tempo que o prazo para parar. Igual à etapa 0, a diferença é que agora a conversão tem consultas a cada mil nós e malhas.
+2. `triangulos_expandidos` ainda sem limite (etapa 2, quando o desenho expandir as instâncias).
+3. `gerador` diz `SketchUp (versão X)`, como o briefing pede. O README proíbe marcas nos textos ao usuário: se o gerador aparecer na tela, é preciso trocar. Hoje é só metadado.
+4. Arquivos reais (`LEITOR_SKP_REAIS`) não foram lidos: a pasta `/mnt/project-files/leitor-skp/reais` não tem .skp.
+5. **Verso pintado com a frente sem pintura** (etapa 2): a face invertida pintada só pelo lado de trás sai sem material nem veio, igual ao GLB. A informação existe na `InstancedScene`. Na revisão, 2.637 triângulos de verso dos fixtures (em 2 arquivos) têm material com a frente sem pintura. A solução proposta é usar o material e o UV do verso na frente, com aviso, e registrar `unpainted_back` por primitiva em `verso`.
+6. **Cancelamento dentro de `montar`** (etapa 2): a montagem ainda não consulta o cancelamento; a conversão consulta a cada mil nós e malhas.
+7. **Visibilidade de faces** (etapa 2, se a tela precisar): `extras.skp.visivel` vale para nós. Faces ocultas no nível da face não entram, porque a OpenSKP não as entrega por padrão. Uma face numa etiqueta oculta dentro de um grupo visível entra sem marca.
+8. **Veio que o GLB perde** (não mexido, é a referência): com a instância pintada e as laterais herdadas com UV, o caminho GLB não dá veio na chapa com faces próprias giradas. O direto dá (`faces_proprias_giradas_com_o_nome_do_herdado_dao_veio_na_largura`). A causa é o UV herdado das laterais, que embaralha a direção no GLB. Sem pintura na instância, e sem material de verso, os dois dão o mesmo veio (`faces_proprias_giradas_sem_pintura_da_instancia_dao_o_mesmo_veio_que_o_glb`).
+
+### Correções da revisão da etapa 1
+
+Decisões tomadas nas correções (Opus, revisão alta):
+
+- **Veio herdado por triângulo** (acima). Triângulo degenerado sai, por cautela.
+- **Visibilidade efetiva** (`extras.skp.visivel`): calculada na pré-ordem. Os campos próprios (`oculto`, `etiqueta_oculta`) ficam como estão.
+- **Matriz de nó com NaN ou infinito** vira identidade, com aviso agregado (antes, o arquivo inteiro era recusado pelo `montar`). A matriz global que estoura ainda é recusada pelo `montar`.
+- **Malha ou material referenciado e ausente**: aviso agregado (antes, sumia em silêncio).
+- **`herda` por sufixo**, com a chave de material com textura no formato real (`:tex:`).
+- **Versão do cabeçalho** (`gerador`): só dígitos e pontos, até 64 caracteres; o resto vira `None`.
+- **Cor**: `cor_base` continua linear, como o glTF. Com textura, `cor_base` não é multiplicador da imagem.
+- **Unidades**: páginas em polegadas e Z para cima; `limites` em metros e Y para cima; `posicao_mm` nos eixos do SketchUp (Z para cima).
+- **Teste da comparação com as três igualdades afirmadas** (nós com malha, frente + verso = GLB, chapas ±0,1 mm) nos pares Ok/Ok. Hoje 193 de 193 nas três.
+

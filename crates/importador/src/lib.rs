@@ -41,6 +41,9 @@ mod triangular;
 
 pub use cena::{Cena, Formato, Opcoes};
 pub use erro::ErroImportacao;
+/// Tipos JSON dos extras (`Cena::extras`, `No::extras`...), reexportados para quem monta extras
+/// sem declarar `serde_json` no próprio `Cargo.toml`.
+pub use serde_json::{Map, Value};
 
 use recursos::{Recursos, RecursosDaPasta};
 use std::io::Read;
@@ -50,13 +53,14 @@ impl Formato {
     /// Descobre o formato de um arquivo pelo conteúdo e, na falta de pista no conteúdo,
     /// pela extensão (sem diferenciar maiúsculas de minúsculas).
     ///
+    /// - começa com `FF FE FF 0E` (cabeçalho do SketchUp): [`Formato::Skp`];
     /// - começa com `glTF`: [`Formato::Glb`];
     /// - começa com os bytes `4D 4D` e a extensão é `3ds` ou não há extensão:
     ///   [`Formato::TresDs`];
     /// - começa com `<` (depois de BOM UTF-8 e espaços) e a extensão é `dae` ou não há
     ///   extensão: [`Formato::Collada`];
     /// - começa com `{` (depois de BOM e espaços): [`Formato::Gltf`];
-    /// - senão, pela extensão: `glb`, `gltf`, `obj`, `dae` ou `3ds`.
+    /// - senão, pela extensão: `glb`, `gltf`, `obj`, `dae`, `3ds` ou `skp`.
     ///
     /// Devolve `None` se nada bate. Extensão vazia vale como "sem extensão".
     pub fn detectar(extensao: Option<&str>, bytes: &[u8]) -> Option<Formato> {
@@ -64,6 +68,9 @@ impl Formato {
             .filter(|e| !e.is_empty())
             .map(str::to_ascii_lowercase);
         let extensao = extensao.as_deref();
+        if bytes.starts_with(&[0xFF, 0xFE, 0xFF, 0x0E]) {
+            return Some(Formato::Skp);
+        }
         if bytes.starts_with(b"glTF") {
             return Some(Formato::Glb);
         }
@@ -85,6 +92,7 @@ impl Formato {
             "obj" => Some(Formato::Obj),
             "dae" => Some(Formato::Collada),
             "3ds" => Some(Formato::TresDs),
+            "skp" => Some(Formato::Skp),
             _ => None,
         }
     }
@@ -94,6 +102,8 @@ impl Formato {
 ///
 /// Os arquivos externos que o formato peça (`.bin`, `.mtl`, texturas) vêm de
 /// `recursos`. Veja [`Formato::detectar`] para descobrir o formato.
+///
+/// Um `.skp` ([`Formato::Skp`]) não é lido aqui: devolve [`ErroImportacao::SkpPeloLeitorSkp`].
 pub fn ler_bytes(
     formato: Formato,
     bytes: &[u8],
@@ -106,6 +116,7 @@ pub fn ler_bytes(
         Formato::Obj => obj::ler_obj(bytes, recursos, opcoes)?,
         Formato::Collada => collada::ler_collada(bytes, recursos, opcoes)?,
         Formato::TresDs => tres_ds::ler_3ds(bytes, recursos, opcoes)?,
+        Formato::Skp => return Err(ErroImportacao::SkpPeloLeitorSkp),
     })
 }
 

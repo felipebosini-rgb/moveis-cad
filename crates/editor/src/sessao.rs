@@ -200,6 +200,7 @@ fn extensao_do_formato(formato: Formato) -> &'static str {
         Formato::Obj => "obj",
         Formato::Collada => "dae",
         Formato::TresDs => "3ds",
+        Formato::Skp => "skp",
         _ => "bin",
     }
 }

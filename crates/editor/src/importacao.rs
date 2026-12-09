@@ -270,6 +270,7 @@ impl Importacao {
             Formato::Obj => "Wavefront OBJ (.obj)",
             Formato::Collada => "Collada (.dae)",
             Formato::TresDs => "3D Studio (.3ds)",
+            Formato::Skp => "SketchUp (.skp)",
             _ => "modelo 3D",
         }
     }

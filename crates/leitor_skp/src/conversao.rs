@@ -1,0 +1,1411 @@
+//! Conversão direta da cena da OpenSKP para a [`importador::Cena`] (etapa 1), sem passar pelo GLB.
+//!
+//! O caminho antigo ([`crate::ler_como_cena_pelo_glb`]) montava um GLB e lia de volta: o GLB perde o
+//! que o programa precisa para medir chapas e para mostrar o modelo. Aqui a [`InstancedScene`] vira
+//! uma [`CenaBruta`], que [`importador::cena::montar`] confere, põe em pré-ordem, mede e entrega.
+//!
+//! # Unidades e eixos
+//!
+//! A OpenSKP entrega metros, com Y para cima, e matrizes coluna-maior relativas ao pai: é o que o
+//! caminho GLB usa. Por isso `mm_por_unidade = 1000`, `unidade_informada = true` e
+//! `eixo_para_cima = Y`.
+//!
+//! # Malhas, nós e materiais
+//!
+//! - Uma [`Malha`] por recurso de malha da OpenSKP. As cópias de componente apontam para a mesma
+//!   malha: os triângulos não se repetem por instância.
+//! - Um nó por instância, em pré-ordem, com a raiz da OpenSKP como raiz. `extras.skp` leva o que o
+//!   GLB perdia: `definicao`, `nome_gerado`, `etiqueta` (layer), `etiqueta_oculta`, `oculto`, `guid`,
+//!   `posicao_mm`, `atributos_dinamicos` (o dicionário `dynamic_attributes`, que a OpenSKP já guarda
+//!   em `InstancedNode::properties`) e `dicionarios` (os demais, em `attribute_dictionaries`).
+//!   Ocultos e etiquetas ocultas **entram** na cena, marcados; quem decide mostrar é a tela.
+//! - Um material por material da OpenSKP, na mesma ordem. `cor_base` é a cor do material **em linear**,
+//!   como o glTF espera (a OpenSKP guarda sRGB; o GLB converte do mesmo jeito). Diferença: para material
+//!   com textura, o GLB põe fator branco e a textura carrega a cor; aqui `cor_base` fica com a cor do
+//!   material e `textura_cor_base` diz qual imagem desenhar. Por isso, com textura, `cor_base` **não** é
+//!   multiplicador da imagem: quem desenha não deve multiplicar uma pela outra (escureceria duas vezes).
+//! - Uma [`Textura`] por imagem da OpenSKP, com o nome do arquivo. Os bytes continuam em
+//!   [`crate::Leitura::cena`].
+//!
+//! # Frente e verso
+//!
+//! A OpenSKP emite o verso de uma face à parte, em `LocalPrimitive::back_triangles` (índices de
+//! triângulo da primitiva). Medir frente e verso juntos põe cada chapa duas vezes, com normal
+//! oposta. Por isso [`Malha::triangulos`] leva **só a frente**, e o verso vai para
+//! `extras.skp.verso` da malha, como uma lista de `{material, triangulos}` por primitiva. O material
+//! do verso é o da primitiva: a OpenSKP só põe triângulos de verso no grupo com o mesmo material.
+//!
+//! # Veio
+//!
+//! Um triângulo recebe `uvs` só quando o material dele tem textura de cor base. A OpenSKP não separa,
+//! numa primitiva, a face com pintura própria da face que herda a pintura do grupo ou do componente: a
+//! chave de agrupamento não leva a transformação de UV, e uma face com material próprio de mesmo nome
+//! que o herdado cai na mesma primitiva. Por isso a regra é **por triângulo**, e só nas primitivas
+//! herdadas (a chave do recurso, `variant_key`, tem o material herdado em uma terceira parte depois de
+//! `cor|`, e o nome do material da primitiva bate com ela; ver [`herda`]). Nessas primitivas, para cada
+//! triângulo, compara-se o UV com a projeção padrão da OpenSKP (`face_uv_basis`, reproduzida em
+//! [`base_da_projecao_padrao`]) para a normal do triângulo:
+//!
+//! - **Igual à padrão** (U e V alinhados aos eixos da projeção, |cos| ≥ 0,9998): a posição de textura é
+//!   a herdada, e a direção do veio não diz nada. O triângulo sai sem `uvs`.
+//! - **Diferente** (U ou V não alinhado): o UV foi posto pelo usuário (ex.: a face foi girada 90° para
+//!   o veio ir na largura). Ele **fica**.
+//! - **Sem como comparar** (triângulo sem área no espaço ou na UV): sai. Na dúvida, não se deduz veio.
+//!
+//! Caso residual aceito: uma face com material próprio de **mesmo nome** e UV igual ao padrão perde o
+//! veio. A direção dela seria a da projeção padrão, igual à da herdada, então não há como separar; é a
+//! perda conservadora. Uma face com material próprio de **nome diferente** nunca cai nessa regra.
+//!
+//! Quando algum triângulo herdado sai sem UV, a malha leva `extras.skp.veio_nao_confiavel = true`. O veio
+//! da chapa, se houver, vem só dos triângulos que ficaram com UV.
+//!
+//! # Visibilidade
+//!
+//! `extras.skp.oculto` e `extras.skp.etiqueta_oculta` são do próprio nó. `extras.skp.visivel` é o efetivo:
+//! falso se o nó ou um ancestral está oculto ou em etiqueta oculta, calculado na pré-ordem. Ocultos
+//! entram na cena marcados, para a tela decidir. Faces ocultas (no nível da face) **saem** do arquivo
+//! lido, porque a OpenSKP não as entrega por padrão; uma face numa etiqueta oculta dentro de um grupo
+//! visível entra sem marca, porque a etiqueta é do nível da instância, não da face.
+//!
+//! # Limites e dados ruins
+//!
+//! Índice fora do intervalo, posição não finita, UV não finita e índices que não formam triângulo não
+//! derrubam a conversão: o triângulo é descartado (ou fica sem UV) e entra um aviso agregado. Matriz de
+//! nó com NaN ou infinito vira identidade (aviso agregado), e malha ou material referenciado e ausente
+//! também vira aviso. Os limites de tamanho são os do [`importador::Opcoes`] padrão, conferidos por
+//! `montar`.
+
+use std::collections::{BTreeMap, HashMap};
+use std::sync::atomic::AtomicBool;
+
+use importador::candidatas::Triangulo;
+use importador::cena::{CenaBruta, Eixo, ErroCena, Formato, Malha, Material, NoBruto, Textura};
+use importador::{Map, Value};
+use openskp::InstancedScene;
+use openskp::instanced_scene::{InstancedMeshResource, InstancedNode, LocalPrimitive};
+use openskp::model::Page;
+use openskp::scene::{GltfMaterial, SceneTexture};
+
+use crate::{Erro, conferir_cancelamento};
+
+/// De quantos em quantos itens (nós e malhas) a conversão confere o cancelamento.
+const INTERVALO_DE_CANCELAMENTO: usize = 1000;
+
+/// Contadores dos problemas e dos casos especiais, para os avisos agregados.
+#[derive(Debug, Default)]
+struct Contagens {
+    ocultos: u64,
+    etiquetas_ocultas: u64,
+    curvas: u64,
+    malhas_com_veio_herdado: u64,
+    descartados_indice: u64,
+    descartados_nao_finitos: u64,
+    sem_uv_valida: u64,
+    indices_sobrando: u64,
+    matrizes_invalidas: u64,
+    malhas_ausentes: u64,
+    materiais_ausentes: u64,
+}
+
+/// Matriz identidade, em ordem coluna-maior: a troca de uma matriz de nó que não é finita.
+const IDENTIDADE: [f64; 16] = [
+    1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0,
+];
+
+/// Cosseno mínimo, em módulo, para dizer que um eixo do UV está alinhado à projeção padrão (~1,1 grau).
+const COSSENO_DE_ALINHAMENTO: f64 = 0.9998;
+
+/// Mesma tolerância da OpenSKP para a face horizontal (`UV_VERTICAL_TOLERANCE`).
+const TANGENTE_HORIZONTAL: f64 = 1e-3;
+
+/// Conta os itens feitos e confere o cancelamento a cada [`INTERVALO_DE_CANCELAMENTO`].
+struct Vigia<'a> {
+    cancelar: &'a AtomicBool,
+    feitos: usize,
+}
+
+impl Vigia<'_> {
+    fn tocar(&mut self) -> Result<(), Erro> {
+        self.feitos += 1;
+        if self.feitos.is_multiple_of(INTERVALO_DE_CANCELAMENTO) {
+            conferir_cancelamento(self.cancelar)
+        } else {
+            Ok(())
+        }
+    }
+}
+
+/// Converte a cena da OpenSKP numa [`CenaBruta`], pronta para [`importador::cena::montar`].
+///
+/// `versao` é o número da versão do arquivo (ex.: `21.0.1`), se o cabeçalho traz um; vai para o
+/// gerador. Confere `cancelar` a cada mil nós e malhas: se a leitura foi abandonada, devolve
+/// [`Erro::Cancelado`].
+pub(crate) fn cena_bruta(
+    cena: &InstancedScene,
+    versao: Option<&str>,
+    cancelar: &AtomicBool,
+) -> Result<CenaBruta, Erro> {
+    let mut vigia = Vigia {
+        cancelar,
+        feitos: 0,
+    };
+    let mut contagens = Contagens::default();
+
+    let mut malhas = Vec::with_capacity(cena.mesh_resources.len());
+    let mut indice_da_malha: HashMap<&str, usize> = HashMap::new();
+    for (indice, recurso) in cena.mesh_resources.iter().enumerate() {
+        vigia.tocar()?;
+        indice_da_malha.insert(recurso.id.as_str(), indice);
+        malhas.push(malha_de(recurso, cena, &mut contagens));
+    }
+
+    let nos = nos_de(cena, &indice_da_malha, &mut vigia, &mut contagens)?;
+    contagens.curvas = cena
+        .curve_resources
+        .iter()
+        .map(|recurso| recurso.curves.len() as u64)
+        .sum();
+
+    let materiais = cena
+        .gltf_materials
+        .iter()
+        .map(|material| material_de(material, cena.textures.len()))
+        .collect();
+    let texturas = cena.textures.iter().map(textura_de).collect();
+
+    let avisos = avisos_de(&contagens, cena.unread_root_entities);
+    Ok(CenaBruta {
+        formato: Formato::Skp,
+        nos,
+        raizes: vec![0],
+        malhas,
+        materiais,
+        texturas,
+        // A OpenSKP entrega metros, com Y para cima (ver o módulo).
+        mm_por_unidade: 1000.0,
+        unidade_informada: true,
+        eixo_para_cima: Eixo::Y,
+        avisos,
+        gerador: versao.map(|v| format!("SketchUp (versão {v})")),
+        extras: Some(extras_da_cena(cena)),
+    })
+}
+
+/// Traduz o erro de [`importador::cena::montar`] para o erro do leitor.
+pub(crate) fn erro_da_montagem(erro: ErroCena) -> Erro {
+    Erro::Conversao {
+        detalhe: erro.to_string(),
+    }
+}
+
+/// Uma malha por recurso da OpenSKP: frente nos triângulos, verso e veio nos extras.
+fn malha_de(
+    recurso: &InstancedMeshResource,
+    cena: &InstancedScene,
+    contagens: &mut Contagens,
+) -> Malha {
+    let herdado = material_herdado(&recurso.variant_key);
+    let texturas = cena.textures.len();
+    let mut triangulos = Vec::new();
+    let mut verso = Vec::new();
+    let mut veio_nao_confiavel = false;
+
+    for primitiva in &recurso.primitives {
+        let material = cena.gltf_materials.get(primitiva.material_index);
+        if material.is_none() {
+            contagens.materiais_ausentes += 1;
+        }
+        let com_textura = material.is_some_and(|m| {
+            m.pbr_metallic_roughness
+                .base_color_texture
+                .is_some_and(|i| i < texturas)
+        });
+        // Primitiva herdada: a chave do recurso tem material herdado e o da primitiva tem o mesmo nome.
+        let herdada =
+            com_textura && herdado.is_some_and(|resto| material.is_some_and(|m| herda(m, resto)));
+        let indice_material = (primitiva.material_index < cena.gltf_materials.len())
+            .then_some(primitiva.material_index);
+
+        let (frente, verso_da_primitiva, sem_veio) =
+            triangulos_da_primitiva(primitiva, indice_material, com_textura, herdada, contagens);
+        veio_nao_confiavel |= sem_veio;
+        triangulos.extend(frente);
+        if verso_da_primitiva > 0 {
+            verso.push(objeto(vec![
+                ("material", opcional_indice(indice_material)),
+                ("triangulos", Value::from(verso_da_primitiva)),
+            ]));
+        }
+    }
+
+    if veio_nao_confiavel {
+        contagens.malhas_com_veio_herdado += 1;
+    }
+    Malha {
+        nome: opcional_texto(&recurso.definition_name),
+        triangulos,
+        extras: Some(objeto(vec![(
+            "skp",
+            objeto(vec![
+                ("id", texto(&recurso.id)),
+                ("variant_key", texto(&recurso.variant_key)),
+                (
+                    "definition_id",
+                    recurso
+                        .definition_id
+                        .map_or(Value::Null, |d| Value::String(d.to_string())),
+                ),
+                ("material_herdado", Value::Bool(herdado.is_some())),
+                ("veio_nao_confiavel", Value::Bool(veio_nao_confiavel)),
+                ("verso", Value::Array(verso)),
+            ]),
+        )])),
+    }
+}
+
+/// Os triângulos de frente de uma primitiva, a contagem dos de verso (os válidos) e se algum triângulo
+/// herdado saiu sem UV. Triângulos com índice fora do intervalo ou coordenada não finita são descartados
+/// e contados.
+///
+/// Com `com_textura`, o UV vem da OpenSKP. Numa primitiva `herdada`, o UV que é a projeção padrão sai
+/// (e o triângulo fica sem veio); o UV posto pelo usuário fica (ver [`uv_e_padrao`]).
+fn triangulos_da_primitiva(
+    primitiva: &LocalPrimitive,
+    material: Option<usize>,
+    com_textura: bool,
+    herdada: bool,
+    contagens: &mut Contagens,
+) -> (Vec<Triangulo>, u64, bool) {
+    let indices = &primitiva.indices;
+    let total = indices.len() / 3;
+    contagens.indices_sobrando += (indices.len() % 3) as u64;
+
+    // Marca os triângulos que são cópia do verso (índice de triângulo, não de índice).
+    let mut em_verso = vec![false; total];
+    for &triangulo in &primitiva.back_triangles {
+        if let Some(marca) = em_verso.get_mut(triangulo as usize) {
+            *marca = true;
+        }
+    }
+
+    let vertices = primitiva.positions.len() / 3;
+    let mut frente = Vec::with_capacity(total);
+    let mut verso = 0u64;
+    let mut sem_veio_herdado = false;
+    for t in 0..total {
+        let ids = [
+            indices[3 * t] as usize,
+            indices[3 * t + 1] as usize,
+            indices[3 * t + 2] as usize,
+        ];
+        if ids.iter().any(|&v| v >= vertices) {
+            contagens.descartados_indice += 1;
+            continue;
+        }
+        let posicoes = ids.map(|v| {
+            [
+                f64::from(primitiva.positions[3 * v]),
+                f64::from(primitiva.positions[3 * v + 1]),
+                f64::from(primitiva.positions[3 * v + 2]),
+            ]
+        });
+        if posicoes.iter().flatten().any(|x| !x.is_finite()) {
+            contagens.descartados_nao_finitos += 1;
+            continue;
+        }
+        if em_verso[t] {
+            verso += 1;
+            continue;
+        }
+        let uvs = if !com_textura {
+            None
+        } else if herdada {
+            match uvs_do_triangulo(primitiva, ids) {
+                Some(uvs) if !uv_e_padrao(&posicoes, &uvs) => Some(uvs),
+                _ => {
+                    sem_veio_herdado = true;
+                    None
+                }
+            }
+        } else {
+            let uvs = uvs_do_triangulo(primitiva, ids);
+            if uvs.is_none() {
+                contagens.sem_uv_valida += 1;
+            }
+            uvs
+        };
+        frente.push(Triangulo {
+            posicoes,
+            uvs,
+            material,
+        });
+    }
+    (frente, verso, sem_veio_herdado)
+}
+
+/// Se o UV do triângulo é o da projeção padrão da OpenSKP, para a normal do próprio triângulo.
+///
+/// Compara U e V com os eixos da projeção (|cos| ≥ [`COSSENO_DE_ALINHAMENTO`]). Sem como decidir (área
+/// nula no espaço ou na UV, ou U ou V sem direção) diz que **é** a padrão: na dúvida, não se deduz veio.
+fn uv_e_padrao(posicoes: &[[f64; 3]; 3], uvs: &[[f64; 2]; 3]) -> bool {
+    // Espaço do SketchUp (Z para cima), onde a OpenSKP faz a projeção. A primitiva guarda (x, z, -y)
+    // em metros, Y para cima; daí (x, y, z) -> (x, -z, y).
+    let p = posicoes.map(|[x, y, z]| [x, -z, y]);
+    let Some(normal) = normaliza(produto_vetorial(subtrai(p[1], p[0]), subtrai(p[2], p[0]))) else {
+        return true;
+    };
+    let (xr, yr) = base_da_projecao_padrao(normal);
+    let gradiente_u = gradiente(&p, [uvs[0][0], uvs[1][0], uvs[2][0]]).and_then(normaliza);
+    let gradiente_v = gradiente(&p, [uvs[0][1], uvs[1][1], uvs[2][1]]).and_then(normaliza);
+    match (gradiente_u, gradiente_v) {
+        (Some(u), Some(v)) => {
+            produto_escalar(u, xr).abs() >= COSSENO_DE_ALINHAMENTO
+                && produto_escalar(v, yr).abs() >= COSSENO_DE_ALINHAMENTO
+        }
+        _ => true,
+    }
+}
+
+/// Base (xr, yr) da projeção padrão da OpenSKP para a normal unitária `n` (`face_uv_basis` do
+/// `face_groups.rs`): U cresce ao longo de `xr`, V ao longo de `yr`. Horizontal: `(±X, Y)`.
+fn base_da_projecao_padrao(n: [f64; 3]) -> ([f64; 3], [f64; 3]) {
+    let (cx, cy) = (-n[1], n[0]);
+    let clen = (cx * cx + cy * cy).sqrt();
+    if clen < TANGENTE_HORIZONTAL {
+        let xr = if n[2] >= 0.0 {
+            [1.0, 0.0, 0.0]
+        } else {
+            [-1.0, 0.0, 0.0]
+        };
+        return (xr, [0.0, 1.0, 0.0]);
+    }
+    let xr = [cx / clen, cy / clen, 0.0];
+    let yr = [
+        n[1] * xr[2] - n[2] * xr[1],
+        n[2] * xr[0] - n[0] * xr[2],
+        n[0] * xr[1] - n[1] * xr[0],
+    ];
+    (xr, yr)
+}
+
+/// Gradiente, no espaço 3D, da grandeza com valor `t` em cada vértice do triângulo: o vetor no plano do
+/// triângulo em que ela cresce. `None` se o triângulo não tem área ou se `t` não muda.
+fn gradiente(p: &[[f64; 3]; 3], t: [f64; 3]) -> Option<[f64; 3]> {
+    let (e1, e2) = (subtrai(p[1], p[0]), subtrai(p[2], p[0]));
+    let (a, b, c) = (
+        produto_escalar(e1, e1),
+        produto_escalar(e2, e2),
+        produto_escalar(e1, e2),
+    );
+    let det = a * b - c * c;
+    // Área nula (ou quase: as arestas são colineares). As posições já são finitas; NaN, se aparecesse,
+    // cairia em `normaliza`.
+    if det <= 1e-12 * a * b {
+        return None;
+    }
+    // g = α·e1 + β·e2, com g·e1 = t1 - t0 e g·e2 = t2 - t0 (sistema de Gram 2x2).
+    let (d1, d2) = (t[1] - t[0], t[2] - t[0]);
+    let alfa = (d1 * b - d2 * c) / det;
+    let beta = (d2 * a - d1 * c) / det;
+    Some([
+        alfa * e1[0] + beta * e2[0],
+        alfa * e1[1] + beta * e2[1],
+        alfa * e1[2] + beta * e2[2],
+    ])
+}
+
+fn subtrai(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
+}
+
+fn produto_escalar(a: [f64; 3], b: [f64; 3]) -> f64 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+
+fn produto_vetorial(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+    [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ]
+}
+
+/// O vetor unitário na mesma direção; `None` se o comprimento é zero ou não é finito.
+fn normaliza(v: [f64; 3]) -> Option<[f64; 3]> {
+    let comprimento = produto_escalar(v, v).sqrt();
+    (comprimento.is_finite() && comprimento > 0.0)
+        .then(|| [v[0] / comprimento, v[1] / comprimento, v[2] / comprimento])
+}
+
+/// As coordenadas de textura dos três vértices, se todas existem e são finitas.
+fn uvs_do_triangulo(primitiva: &LocalPrimitive, ids: [usize; 3]) -> Option<[[f64; 2]; 3]> {
+    let mut saida = [[0.0; 2]; 3];
+    for (k, &v) in ids.iter().enumerate() {
+        let u = *primitiva.uvs.get(2 * v)?;
+        let w = *primitiva.uvs.get(2 * v + 1)?;
+        if !u.is_finite() || !w.is_finite() {
+            return None;
+        }
+        saida[k] = [f64::from(u), f64::from(w)];
+    }
+    Some(saida)
+}
+
+/// Os nós em pré-ordem, com filhos na ordem do arquivo. A raiz é o índice 0.
+fn nos_de(
+    cena: &InstancedScene,
+    indice_da_malha: &HashMap<&str, usize>,
+    vigia: &mut Vigia<'_>,
+    contagens: &mut Contagens,
+) -> Result<Vec<NoBruto>, Erro> {
+    let mut nos: Vec<NoBruto> = Vec::new();
+    // Pilha LIFO: os filhos entram em ordem reversa, para sair na ordem do arquivo. Cada item leva a
+    // visibilidade efetiva do pai, que o filho herda (pré-ordem).
+    let mut pilha: Vec<(&InstancedNode, Option<usize>, bool)> =
+        vec![(&cena.scene_hierarchy, None, true)];
+    while let Some((no, pai, visivel_do_pai)) = pilha.pop() {
+        vigia.tocar()?;
+        let indice = nos.len();
+        if let Some(pai) = pai {
+            nos[pai].filhos.push(indice);
+        }
+        let (no_bruto, visivel) = no_bruto(
+            no,
+            indice_da_malha,
+            &cena.layer_hidden,
+            visivel_do_pai,
+            contagens,
+        );
+        nos.push(no_bruto);
+        for filho in no.children.iter().rev() {
+            pilha.push((filho, Some(indice), visivel));
+        }
+    }
+    Ok(nos)
+}
+
+/// O nó bruto e a visibilidade efetiva dele (`visivel_do_pai` e nem ele nem a etiqueta ocultos).
+fn no_bruto(
+    no: &InstancedNode,
+    indice_da_malha: &HashMap<&str, usize>,
+    layer_hidden: &BTreeMap<String, bool>,
+    visivel_do_pai: bool,
+    contagens: &mut Contagens,
+) -> (NoBruto, bool) {
+    let etiqueta_oculta = layer_hidden.get(&no.layer).copied();
+    if no.hidden == Some(true) {
+        contagens.ocultos += 1;
+    }
+    if etiqueta_oculta == Some(true) {
+        contagens.etiquetas_ocultas += 1;
+    }
+    let visivel = visivel_do_pai && no.hidden != Some(true) && etiqueta_oculta != Some(true);
+    let malha = match no.mesh_resource_id.as_deref() {
+        None => None,
+        Some(id) => {
+            let achada = indice_da_malha.get(id).copied();
+            if achada.is_none() {
+                contagens.malhas_ausentes += 1;
+            }
+            achada
+        }
+    };
+    // Matriz não finita (arquivo estragado): o nó fica na origem do pai, e o aviso conta.
+    let matriz_local = if no.matrix.iter().all(|x| x.is_finite()) {
+        no.matrix
+    } else {
+        contagens.matrizes_invalidas += 1;
+        IDENTIDADE
+    };
+    // O nome já vem resolvido pela OpenSKP: quando `name_is_generated`, não há nome real da
+    // definição a usar (ela também não é real), então o nome gerado é o que fica.
+    let bruto = NoBruto {
+        nome: opcional_texto(&no.name),
+        filhos: Vec::new(),
+        matriz_local,
+        malha,
+        extras: Some(objeto(vec![(
+            "skp",
+            objeto(vec![
+                ("definicao", texto(&no.definition_name)),
+                ("nome_gerado", Value::Bool(no.name_is_generated)),
+                ("etiqueta", texto(&no.layer)),
+                ("etiqueta_oculta", opcional_bool(etiqueta_oculta)),
+                ("oculto", opcional_bool(no.hidden)),
+                ("visivel", Value::Bool(visivel)),
+                ("guid", texto(&no.guid)),
+                ("posicao_mm", vetor(no.position_mm)),
+                ("atributos_dinamicos", mapa_de_textos(&no.properties)),
+                (
+                    "dicionarios",
+                    Value::Object(
+                        no.attribute_dictionaries
+                            .iter()
+                            .map(|(nome, dicionario)| (nome.clone(), mapa_de_textos(dicionario)))
+                            .collect(),
+                    ),
+                ),
+            ]),
+        )])),
+    };
+    (bruto, visivel)
+}
+
+fn material_de(material: &GltfMaterial, texturas: usize) -> Material {
+    let pbr = &material.pbr_metallic_roughness;
+    let [r, g, b, a] = pbr.base_color_factor;
+    Material {
+        nome: opcional_texto(&material.name),
+        cor_base: [
+            linear(r),
+            linear(g),
+            linear(b),
+            if a.is_finite() {
+                a.clamp(0.0, 1.0)
+            } else {
+                1.0
+            },
+        ],
+        textura_cor_base: pbr.base_color_texture.filter(|&i| i < texturas),
+        extras: Some(objeto(vec![(
+            "skp",
+            objeto(vec![
+                ("colorizado", Value::Bool(material.colorized)),
+                (
+                    "cor_media_textura",
+                    material.texture_avg_color.map_or(Value::Null, |c| {
+                        Value::Array(c.iter().map(|&x| Value::from(u64::from(x))).collect())
+                    }),
+                ),
+                ("dupla_face", Value::Bool(material.double_sided)),
+            ]),
+        )])),
+    }
+}
+
+fn textura_de(textura: &SceneTexture) -> Textura {
+    let nome = opcional_texto(&textura.filename);
+    Textura {
+        arquivo: nome.clone(),
+        nome,
+    }
+}
+
+/// Extras da cena: páginas salvas, limites e entidades da raiz que não foram lidas.
+///
+/// Unidades e eixos: as páginas (câmeras) ficam como o arquivo as guarda, em polegadas e com Z para
+/// cima (`altura_paralela_polegadas` também em polegadas; `campo_de_visao_graus` em graus). Os limites
+/// (`limites`) são os da cena colocada: metros, com Y para cima, como as matrizes dos nós. A posição
+/// `posicao_mm` de cada nó (em `extras.skp`) está nos eixos do SketchUp, Z para cima.
+fn extras_da_cena(cena: &InstancedScene) -> Value {
+    let paginas = cena.pages.iter().map(pagina_de).collect();
+    let limites = cena.bounds.map_or(Value::Null, |b| {
+        objeto(vec![
+            ("minimo", vetor(b.min)),
+            ("maximo", vetor(b.max)),
+            ("tamanho", vetor(b.size)),
+            ("centro", vetor(b.center)),
+        ])
+    });
+    objeto(vec![(
+        "skp",
+        objeto(vec![
+            ("paginas", Value::Array(paginas)),
+            ("limites", limites),
+            (
+                "entidades_raiz_nao_lidas",
+                Value::from(cena.unread_root_entities as u64),
+            ),
+        ]),
+    )])
+}
+
+fn pagina_de(pagina: &Page) -> Value {
+    objeto(vec![
+        ("nome", texto(&pagina.name)),
+        ("olho", pagina.eye.map_or(Value::Null, vetor)),
+        ("alvo", pagina.target.map_or(Value::Null, vetor)),
+        ("cima", pagina.up.map_or(Value::Null, vetor)),
+        ("campo_de_visao_graus", Value::from(pagina.fov)),
+        ("paralela", Value::Bool(pagina.parallel)),
+        (
+            "altura_paralela_polegadas",
+            Value::from(pagina.ortho_height),
+        ),
+        (
+            "camadas_ocultas",
+            Value::Array(pagina.hidden_layers.iter().map(|s| texto(s)).collect()),
+        ),
+        ("selecionada", Value::Bool(pagina.selected)),
+    ])
+}
+
+/// Os avisos agregados, em português. `montar` corta em 100.
+fn avisos_de(contagens: &Contagens, entidades_nao_lidas: usize) -> Vec<String> {
+    let mut avisos = Vec::new();
+    if contagens.ocultos > 0 {
+        avisos.push(format!(
+            "{} instância(s) oculta(s) no arquivo entraram na cena, marcadas em extras.skp.oculto.",
+            contagens.ocultos
+        ));
+    }
+    if contagens.etiquetas_ocultas > 0 {
+        avisos.push(format!(
+            "{} instância(s) em etiqueta(s) oculta(s) entraram na cena, marcadas em \
+             extras.skp.etiqueta_oculta.",
+            contagens.etiquetas_ocultas
+        ));
+    }
+    if contagens.curvas > 0 {
+        avisos.push(format!(
+            "{} trecho(s) de curva solta (arestas sem face) ficaram fora da cena.",
+            contagens.curvas
+        ));
+    }
+    if contagens.malhas_com_veio_herdado > 0 {
+        avisos.push(format!(
+            "{} malha(s) com faces de pintura herdada do grupo ou componente: o veio dessas faces \
+             não foi deduzido.",
+            contagens.malhas_com_veio_herdado
+        ));
+    }
+    if contagens.matrizes_invalidas > 0 {
+        avisos.push(format!(
+            "{} nó(s) com matriz não finita: a matriz local foi trocada pela identidade.",
+            contagens.matrizes_invalidas
+        ));
+    }
+    if contagens.malhas_ausentes > 0 {
+        avisos.push(format!(
+            "{} referência(s) a malha ausente no arquivo: nó(s) sem geometria.",
+            contagens.malhas_ausentes
+        ));
+    }
+    if contagens.materiais_ausentes > 0 {
+        avisos.push(format!(
+            "{} primitiva(s) com material ausente no arquivo: ficaram sem material.",
+            contagens.materiais_ausentes
+        ));
+    }
+    if contagens.descartados_indice > 0 || contagens.descartados_nao_finitos > 0 {
+        avisos.push(format!(
+            "{} triângulo(s) descartado(s): índice fora do intervalo ou coordenada não finita.",
+            contagens.descartados_indice + contagens.descartados_nao_finitos
+        ));
+    }
+    if contagens.sem_uv_valida > 0 {
+        avisos.push(format!(
+            "{} triângulo(s) com UV ausente ou inválida ficaram sem veio.",
+            contagens.sem_uv_valida
+        ));
+    }
+    if contagens.indices_sobrando > 0 {
+        avisos.push(format!(
+            "{} índice(s) que não formam triângulo foram ignorados.",
+            contagens.indices_sobrando
+        ));
+    }
+    if entidades_nao_lidas > 0 {
+        avisos.push(format!(
+            "Arquivo clássico lido em parte: {entidades_nao_lidas} entidade(s) da raiz não foram lidas."
+        ));
+    }
+    avisos
+}
+
+/// Parte do material herdado, a partir da chave do recurso (`{definição}|{cor}|{nome}...`).
+/// `None` quando o recurso não tem material herdado (a chave só tem duas partes).
+fn material_herdado(chave: &str) -> Option<&str> {
+    let mut partes = chave.splitn(3, '|');
+    partes.next()?;
+    partes.next()?;
+    partes.next()
+}
+
+/// Se a primitiva com `material` é herdada: `resto` (a parte herdada da chave) é o nome dela, seguido,
+/// na ordem, dos sufixos que a OpenSKP grava para o material herdado (`extras` da chave em
+/// `instanced_scene_build.rs`, `resource_key`):
+///
+/// - `|alfa`, quando a transparência não é 1 (`base_color_factor[3]`);
+/// - `:colorized:N`, quando o material é colorizado;
+/// - `:tex:...`, quando há textura (o resto do sufixo não é conferido).
+///
+/// Cada sufixo é conferido por inteiro, então um material `Mad` não casa com o herdado `Mad:eira`.
+fn herda(material: &GltfMaterial, resto: &str) -> bool {
+    let Some(mut sufixo) = resto.strip_prefix(material.name.as_str()) else {
+        return false;
+    };
+    if material.pbr_metallic_roughness.base_color_factor[3] != 1.0 {
+        let Some(depois) = sufixo.strip_prefix('|') else {
+            return false;
+        };
+        sufixo = depois.find(':').map_or("", |i| &depois[i..]);
+    } else if sufixo.starts_with('|') {
+        return false;
+    }
+    if material.colorized {
+        let Some(depois) = sufixo.strip_prefix(":colorized:") else {
+            return false;
+        };
+        sufixo = depois.find(':').map_or("", |i| &depois[i..]);
+    } else if sufixo.starts_with(":colorized:") {
+        return false;
+    }
+    if material.pbr_metallic_roughness.base_color_texture.is_some() {
+        sufixo.starts_with(":tex:")
+    } else {
+        sufixo.is_empty()
+    }
+}
+
+/// Cor sRGB (0 a 1) para linear, como o glTF espera. Valor não finito vira branco.
+fn linear(c: f64) -> f64 {
+    if !c.is_finite() {
+        return 1.0;
+    }
+    let c = c.clamp(0.0, 1.0);
+    if c <= 0.04045 {
+        c / 12.92
+    } else {
+        ((c + 0.055) / 1.055).powf(2.4)
+    }
+}
+
+fn texto(s: &str) -> Value {
+    Value::String(s.to_string())
+}
+
+fn opcional_texto(s: &str) -> Option<String> {
+    (!s.is_empty()).then(|| s.to_string())
+}
+
+fn opcional_bool(valor: Option<bool>) -> Value {
+    valor.map_or(Value::Null, Value::Bool)
+}
+
+fn opcional_indice(indice: Option<usize>) -> Value {
+    indice.map_or(Value::Null, |i| Value::from(i as u64))
+}
+
+fn vetor(v: [f64; 3]) -> Value {
+    Value::Array(v.iter().map(|&x| Value::from(x)).collect())
+}
+
+fn mapa_de_textos(mapa: &BTreeMap<String, String>) -> Value {
+    Value::Object(mapa.iter().map(|(k, v)| (k.clone(), texto(v))).collect())
+}
+
+fn objeto(pares: Vec<(&str, Value)>) -> Value {
+    Value::Object(
+        pares
+            .into_iter()
+            .map(|(k, v)| (k.to_string(), v))
+            .collect::<Map<String, Value>>(),
+    )
+}
+
+#[cfg(test)]
+mod testes {
+    use std::sync::atomic::AtomicBool;
+
+    use openskp::instanced_scene::{
+        InstancedCurveResource, InstancedMeshResource, InstancedNode, LocalCurve, LocalPrimitive,
+    };
+    use openskp::scene::{GltfMaterial, SceneTexture};
+
+    use super::*;
+    use crate::Erro;
+
+    fn material(nome: &str, textura: Option<usize>) -> GltfMaterial {
+        let mut material = GltfMaterial {
+            name: nome.into(),
+            ..GltfMaterial::default()
+        };
+        material.pbr_metallic_roughness.base_color_factor = [0.5, 0.5, 0.5, 1.0];
+        material.pbr_metallic_roughness.base_color_texture = textura;
+        material
+    }
+
+    /// Dois triângulos (um quadrado de 1 m no plano XY) com material `material`.
+    fn quadrado(material: usize, uvs: bool) -> LocalPrimitive {
+        LocalPrimitive {
+            positions: vec![0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 1.0, 0.0],
+            uvs: if uvs {
+                vec![0.0, 0.0, 1.0, 0.0, 1.0, 1.0, 0.0, 1.0]
+            } else {
+                Vec::new()
+            },
+            indices: vec![0, 1, 2, 0, 2, 3],
+            material_index: material,
+            ..LocalPrimitive::default()
+        }
+    }
+
+    fn recurso(id: &str, chave: &str, primitivas: Vec<LocalPrimitive>) -> InstancedMeshResource {
+        InstancedMeshResource {
+            id: id.into(),
+            definition_name: "Caixa".into(),
+            variant_key: chave.into(),
+            primitives: primitivas,
+            ..InstancedMeshResource::default()
+        }
+    }
+
+    fn no(nome: &str, malha: Option<&str>, filhos: Vec<InstancedNode>) -> InstancedNode {
+        InstancedNode {
+            name: nome.into(),
+            mesh_resource_id: malha.map(str::to_string),
+            children: filhos,
+            ..InstancedNode::default()
+        }
+    }
+
+    fn cena_com(
+        malhas: Vec<InstancedMeshResource>,
+        materiais: Vec<GltfMaterial>,
+        raiz: InstancedNode,
+    ) -> InstancedScene {
+        InstancedScene {
+            scene_hierarchy: raiz,
+            mesh_resources: malhas,
+            gltf_materials: materiais,
+            ..InstancedScene::default()
+        }
+    }
+
+    fn converter(cena: &InstancedScene) -> importador::Cena {
+        let cancelar = AtomicBool::new(false);
+        let bruta = cena_bruta(cena, Some("21.0.1"), &cancelar).expect("a conversão termina");
+        importador::cena::montar(bruta, &importador::Opcoes::default()).expect("a cena monta")
+    }
+
+    fn extras_skp(valor: &Option<Value>) -> &Value {
+        &valor.as_ref().expect("há extras")["skp"]
+    }
+
+    #[test]
+    fn copias_de_componente_partilham_a_malha() {
+        let cena = cena_com(
+            vec![recurso("mesh_0", "ROOT|1,2,3", vec![quadrado(0, false)])],
+            vec![material("Liso", None)],
+            no(
+                "ROOT",
+                None,
+                vec![
+                    no("a", Some("mesh_0"), vec![]),
+                    no("b", Some("mesh_0"), vec![]),
+                ],
+            ),
+        );
+        let importada = converter(&cena);
+        assert_eq!(
+            importada.malhas.len(),
+            1,
+            "uma malha por recurso, não por instância"
+        );
+        assert_eq!(importada.malhas[0].triangulos.len(), 2);
+        assert_eq!(importada.nos.len(), 3);
+        let com_malha: Vec<_> = importada.nos.iter().filter_map(|n| n.malha).collect();
+        assert_eq!(com_malha, vec![0, 0]);
+        assert_eq!(importada.nos[0].nome.as_deref(), Some("ROOT"));
+        assert!(importada.nos[0].pai.is_none());
+    }
+
+    #[test]
+    fn unidades_eixo_e_gerador() {
+        let cena = cena_com(Vec::new(), Vec::new(), no("ROOT", None, vec![]));
+        let importada = converter(&cena);
+        assert_eq!(importada.mm_por_unidade, 1000.0);
+        assert!(importada.unidade_informada);
+        assert_eq!(importada.eixo_para_cima, importador::cena::Eixo::Y);
+        assert_eq!(importada.formato, importador::cena::Formato::Skp);
+        assert_eq!(
+            importada.gerador.as_deref(),
+            Some("SketchUp (versão 21.0.1)")
+        );
+    }
+
+    #[test]
+    fn matriz_e_relativa_ao_pai() {
+        let mut pai = no("pai", None, vec![]);
+        pai.matrix[12] = 2.0;
+        let mut filho = no("filho", None, vec![]);
+        filho.matrix[12] = 1.0;
+        pai.children.push(filho);
+        let cena = cena_com(Vec::new(), Vec::new(), no("ROOT", None, vec![pai]));
+        let importada = converter(&cena);
+        let achado = |nome: &str| {
+            importada
+                .nos
+                .iter()
+                .find(|n| n.nome.as_deref() == Some(nome))
+                .expect("nó")
+        };
+        assert_eq!(achado("pai").matriz_global[12], 2.0);
+        // A matriz do filho é a dele relativa ao pai: 1 m dentro de um pai deslocado 2 m.
+        assert_eq!(achado("filho").matriz_global[12], 3.0);
+        assert_eq!(achado("filho").matriz_local[12], 1.0);
+    }
+
+    #[test]
+    fn nomes_etiquetas_ocultos_e_atributos_vao_para_os_extras() {
+        let mut painel = no("Painel 1", Some("mesh_0"), vec![]);
+        painel.definition_name = "Caixa".into();
+        painel.layer = "Acabamento".into();
+        painel.guid = "{abc}".into();
+        painel.hidden = Some(true);
+        painel.position_mm = [1.0, 2.0, 3.0];
+        painel.properties.insert("Comprimento".into(), "600".into());
+        painel.attribute_dictionaries.insert(
+            "SU".into(),
+            [("x".to_string(), "y".to_string())].into_iter().collect(),
+        );
+        let mut cena = cena_com(
+            vec![recurso("mesh_0", "ROOT|1,2,3", vec![quadrado(0, false)])],
+            vec![material("Liso", None)],
+            no("ROOT", None, vec![painel]),
+        );
+        cena.layer_hidden.insert("Acabamento".into(), true);
+
+        let importada = converter(&cena);
+        // Oculto entra na cena, marcado.
+        let no_painel = importada
+            .nos
+            .iter()
+            .find(|n| n.nome.as_deref() == Some("Painel 1"))
+            .expect("o oculto entra na cena");
+        assert_eq!(no_painel.malha, Some(0));
+        let skp = extras_skp(&no_painel.extras);
+        assert_eq!(skp["definicao"], "Caixa");
+        assert_eq!(skp["etiqueta"], "Acabamento");
+        assert_eq!(skp["etiqueta_oculta"], true);
+        assert_eq!(skp["oculto"], true);
+        assert_eq!(
+            skp["visivel"], false,
+            "oculto e na etiqueta oculta: não é visível"
+        );
+        assert_eq!(skp["guid"], "{abc}");
+        assert_eq!(skp["posicao_mm"][1], 2.0);
+        assert_eq!(skp["atributos_dinamicos"]["Comprimento"], "600");
+        assert_eq!(skp["dicionarios"]["SU"]["x"], "y");
+        assert_eq!(skp["nome_gerado"], false);
+        // Aviso agregado com a contagem.
+        assert!(
+            importada
+                .avisos
+                .iter()
+                .any(|a| a.contains("1 instância(s) oculta(s)")),
+            "{:?}",
+            importada.avisos
+        );
+        assert!(
+            importada
+                .avisos
+                .iter()
+                .any(|a| a.contains("1 instância(s) em etiqueta(s) oculta(s)")),
+            "{:?}",
+            importada.avisos
+        );
+    }
+
+    #[test]
+    fn verso_fica_fora_da_frente_e_vai_para_os_extras() {
+        let mut primitiva = quadrado(0, false);
+        // O segundo triângulo é a cópia do verso de uma face.
+        primitiva.back_triangles = vec![1];
+        let cena = cena_com(
+            vec![recurso("mesh_0", "ROOT|1,2,3", vec![primitiva])],
+            vec![material("Liso", None)],
+            no("ROOT", None, vec![no("a", Some("mesh_0"), vec![])]),
+        );
+        let importada = converter(&cena);
+        assert_eq!(importada.malhas[0].triangulos.len(), 1, "só a frente");
+        let verso = &extras_skp(&importada.malhas[0].extras)["verso"];
+        assert_eq!(verso[0]["material"], 0);
+        assert_eq!(verso[0]["triangulos"], 1);
+    }
+
+    #[test]
+    fn material_herdado_tira_o_uv_e_marca_o_veio() {
+        // Material com textura herdado do grupo: a chave tem a terceira parte, com o nome e o `:tex:` (como a OpenSKP grava).
+        let madeira = material("Madeira", Some(0));
+        let outro = material("Outro", Some(0));
+        let mut cena = cena_com(
+            vec![
+                recurso(
+                    "mesh_0",
+                    "ROOT|1,2,3|Madeira:tex:carvalho:1x1:-",
+                    vec![quadrado(0, true)],
+                ),
+                recurso("mesh_1", "ROOT|1,2,3", vec![quadrado(0, true)]),
+                recurso(
+                    "mesh_2",
+                    "ROOT|1,2,3|Madeira:tex:carvalho:1x1:-",
+                    vec![quadrado(1, true)],
+                ),
+            ],
+            vec![madeira, outro],
+            no(
+                "ROOT",
+                None,
+                vec![
+                    no("herdado", Some("mesh_0"), vec![]),
+                    no("proprio", Some("mesh_1"), vec![]),
+                    no("herdado_com_proprio", Some("mesh_2"), vec![]),
+                ],
+            ),
+        );
+        cena.textures.push(SceneTexture {
+            filename: "carvalho.png".into(),
+            ..SceneTexture::default()
+        });
+        let importada = converter(&cena);
+        // mesh_0: herdado com textura: sem UV, marcado.
+        assert!(
+            importada.malhas[0]
+                .triangulos
+                .iter()
+                .all(|t| t.uvs.is_none())
+        );
+        assert_eq!(
+            extras_skp(&importada.malhas[0].extras)["veio_nao_confiavel"],
+            true
+        );
+        // mesh_1: material próprio (sem herança): UV mantido e sem marca.
+        assert!(
+            importada.malhas[1]
+                .triangulos
+                .iter()
+                .all(|t| t.uvs.is_some())
+        );
+        assert_eq!(
+            extras_skp(&importada.malhas[1].extras)["veio_nao_confiavel"],
+            false
+        );
+        // mesh_2: herdado "Madeira", mas a primitiva tem o material próprio "Outro": UV mantido.
+        assert!(
+            importada.malhas[2]
+                .triangulos
+                .iter()
+                .all(|t| t.uvs.is_some())
+        );
+        assert_eq!(
+            extras_skp(&importada.malhas[2].extras)["veio_nao_confiavel"],
+            false
+        );
+        assert!(
+            importada
+                .avisos
+                .iter()
+                .any(|a| a.contains("1 malha(s) com faces de pintura herdada")),
+            "{:?}",
+            importada.avisos
+        );
+        assert_eq!(importada.materiais[0].textura_cor_base, Some(0));
+        assert_eq!(importada.texturas[0].nome.as_deref(), Some("carvalho.png"));
+    }
+
+    #[test]
+    fn indice_fora_do_intervalo_e_nan_nao_derrubam() {
+        let mut primitiva = quadrado(0, false);
+        // Vértice 3 com NaN: os triângulos que o usam saem.
+        primitiva.positions[9] = f32::NAN;
+        // Índices: um triângulo bom, um com NaN, um fora do intervalo, e 2 índices sobrando.
+        primitiva.indices = vec![0, 1, 2, 0, 2, 3, 0, 1, 99, 0, 1];
+        let cena = cena_com(
+            vec![recurso("mesh_0", "ROOT|1,2,3", vec![primitiva])],
+            vec![material("Liso", None)],
+            no("ROOT", None, vec![no("a", Some("mesh_0"), vec![])]),
+        );
+        let importada = converter(&cena);
+        assert_eq!(
+            importada.malhas[0].triangulos.len(),
+            1,
+            "só o triângulo bom"
+        );
+        assert!(
+            importada
+                .avisos
+                .iter()
+                .any(|a| a.contains("2 triângulo(s) descartado(s)")),
+            "{:?}",
+            importada.avisos
+        );
+        assert!(
+            importada
+                .avisos
+                .iter()
+                .any(|a| a.contains("2 índice(s) que não formam triângulo")),
+            "{:?}",
+            importada.avisos
+        );
+    }
+
+    #[test]
+    fn material_converte_a_cor_para_linear() {
+        let cena = cena_com(
+            Vec::new(),
+            vec![material("Cinza", None)],
+            no("ROOT", None, vec![]),
+        );
+        let importada = converter(&cena);
+        // sRGB 0,5 vira linear 0,2140 (o glTF espera linear; o GLB converte do mesmo jeito).
+        assert!((importada.materiais[0].cor_base[0] - 0.214_04).abs() < 1e-4);
+        assert_eq!(importada.materiais[0].cor_base[3], 1.0);
+        assert_eq!(importada.materiais[0].nome.as_deref(), Some("Cinza"));
+    }
+
+    #[test]
+    fn curvas_soltas_e_entidades_nao_lidas_viram_aviso() {
+        let mut cena = cena_com(Vec::new(), Vec::new(), no("ROOT", None, vec![]));
+        cena.curve_resources.push(InstancedCurveResource {
+            id: "curve_0".into(),
+            curves: vec![LocalCurve::default(), LocalCurve::default()],
+            ..InstancedCurveResource::default()
+        });
+        cena.unread_root_entities = 3;
+        let importada = converter(&cena);
+        assert!(
+            importada
+                .avisos
+                .iter()
+                .any(|a| a.contains("2 trecho(s) de curva solta")),
+            "{:?}",
+            importada.avisos
+        );
+        assert!(
+            importada
+                .avisos
+                .iter()
+                .any(|a| a.contains("Arquivo clássico lido em parte: 3 entidade(s)")),
+            "{:?}",
+            importada.avisos
+        );
+    }
+
+    /// Material `nome` com ou sem textura, com a transparência (`alfa`) e a colorização dadas.
+    fn material_completo(nome: &str, textura: bool, alfa: f64, colorido: bool) -> GltfMaterial {
+        let mut m = material(nome, textura.then_some(0));
+        m.pbr_metallic_roughness.base_color_factor[3] = alfa;
+        m.colorized = colorido;
+        m
+    }
+
+    #[test]
+    fn herda_confere_o_sufixo_token_a_token() {
+        let liso = material("Mad", None);
+        assert!(herda(&liso, "Mad"));
+        // Nome com `:` não é prefixo de outro: "Mad:eira" não é o material "Mad".
+        assert!(!herda(&liso, "Mad:eira"));
+        assert!(!herda(&liso, "Madeira"));
+        // Alfa: o `|alfa` só aparece quando a transparência não é 1.
+        let transparente = material_completo("Mad", false, 0.5, false);
+        assert!(herda(&transparente, "Mad|0.5"));
+        assert!(!herda(&transparente, "Mad"));
+        assert!(!herda(&liso, "Mad|0.5"));
+        // Textura: `:tex:` tem de estar, e o resto do sufixo não é conferido.
+        let com_textura = material("Mad", Some(0));
+        assert!(herda(&com_textura, "Mad:tex:abc:1x1:-"));
+        assert!(!herda(&com_textura, "Mad"));
+        assert!(!herda(&liso, "Mad:tex:abc:1x1:-"));
+        // Colorização só conta com `:colorized:N` no lugar certo.
+        let colorido = material_completo("Mad", true, 1.0, true);
+        assert!(herda(&colorido, "Mad:colorized:1:tex:abc:1x1:-"));
+        assert!(!herda(&colorido, "Mad:tex:abc:1x1:-"));
+        assert!(!herda(&com_textura, "Mad:colorized:1:tex:abc:1x1:-"));
+    }
+
+    /// Dois triângulos horizontais na mesma primitiva, ambos com textura e material herdado de mesmo
+    /// nome: o 0 com o UV da projeção padrão (U = X, V = Y no SketchUp) e o 1 girado 90°.
+    fn primitiva_com_padrao_e_girado() -> LocalPrimitive {
+        LocalPrimitive {
+            // Posições como a OpenSKP guarda (metros, Y para cima). No SketchUp, (x, y, z) vira (x, -z, y),
+            // e os triângulos ficam no plano z = 0 do SketchUp, com normal +Z.
+            positions: vec![
+                0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0,
+                -1.0, // triângulo 0: (0,0), (1,0), (1,1)
+                2.0, 0.0, 0.0, 3.0, 0.0, 0.0, 3.0, 0.0,
+                -1.0, // triângulo 1: (2,0), (3,0), (3,1)
+            ],
+            uvs: vec![
+                0.0, 0.0, 1.0, 0.0, 1.0, 1.0, // 0: padrão (U = x, V = y)
+                0.0, 2.0, 0.0, 3.0, 1.0, 3.0, // 1: girado (U = y, V = x)
+            ],
+            indices: vec![0, 1, 2, 3, 4, 5],
+            material_index: 0,
+            ..LocalPrimitive::default()
+        }
+    }
+
+    #[test]
+    fn herdada_tira_o_uv_padrao_e_mantem_o_girado_na_mesma_primitiva() {
+        let mut cena = cena_com(
+            vec![recurso(
+                "mesh_0",
+                "ROOT|1,2,3|Madeira:tex:carvalho:1x1:-",
+                vec![primitiva_com_padrao_e_girado()],
+            )],
+            vec![material("Madeira", Some(0))],
+            no("ROOT", None, vec![no("a", Some("mesh_0"), vec![])]),
+        );
+        cena.textures.push(SceneTexture {
+            filename: "carvalho.png".into(),
+            ..SceneTexture::default()
+        });
+        let importada = converter(&cena);
+        let triangulos = &importada.malhas[0].triangulos;
+        assert_eq!(triangulos.len(), 2);
+        assert!(triangulos[0].uvs.is_none(), "o padrão herdado sai");
+        assert!(triangulos[1].uvs.is_some(), "o UV girado pelo usuário fica");
+        assert_eq!(
+            extras_skp(&importada.malhas[0].extras)["veio_nao_confiavel"],
+            true,
+            "o triângulo 0 herdado saiu sem UV"
+        );
+    }
+
+    #[test]
+    fn herdada_so_com_uv_girado_mantem_tudo_e_nao_marca() {
+        let mut primitiva = primitiva_com_padrao_e_girado();
+        primitiva.indices = vec![3, 4, 5];
+        let mut cena = cena_com(
+            vec![recurso(
+                "mesh_0",
+                "ROOT|1,2,3|Madeira:tex:carvalho:1x1:-",
+                vec![primitiva],
+            )],
+            vec![material("Madeira", Some(0))],
+            no("ROOT", None, vec![no("a", Some("mesh_0"), vec![])]),
+        );
+        cena.textures.push(SceneTexture::default());
+        let importada = converter(&cena);
+        let triangulos = &importada.malhas[0].triangulos;
+        assert_eq!(triangulos.len(), 1);
+        assert!(triangulos[0].uvs.is_some());
+        assert_eq!(
+            extras_skp(&importada.malhas[0].extras)["veio_nao_confiavel"],
+            false
+        );
+    }
+
+    #[test]
+    fn uv_e_padrao_confere_horizontal_vertical_e_dupla_duvida() {
+        // Vertical: os pontos (0,0,0), (1,0,0), (1,0,1) do SketchUp, dados em coordenadas da OpenSKP
+        // (x, y, z), ficam no plano y = 0 do SketchUp, com normal -Y. A projeção padrão é U = X, V = Z.
+        let vertical = [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [1.0, 1.0, 0.0]];
+        assert!(uv_e_padrao(
+            &vertical,
+            &[[0.0, 0.0], [1.0, 0.0], [1.0, 1.0]]
+        ));
+        // Girado: U = Z, V = X.
+        assert!(!uv_e_padrao(
+            &vertical,
+            &[[0.0, 0.0], [0.0, 1.0], [1.0, 1.0]]
+        ));
+        // Triângulo sem área no espaço: sem como decidir, diz que é o padrão (sai).
+        let colinear = [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [2.0, 0.0, 0.0]];
+        assert!(uv_e_padrao(
+            &colinear,
+            &[[0.0, 0.0], [1.0, 0.0], [2.0, 0.0]]
+        ));
+        // UV sem variação em V: a direção de V não existe, também sai.
+        assert!(uv_e_padrao(
+            &vertical,
+            &[[0.0, 0.0], [1.0, 0.0], [1.0, 0.0]]
+        ));
+    }
+
+    #[test]
+    fn matriz_nao_finita_vira_identidade_com_aviso() {
+        let mut pai = no("pai", None, vec![]);
+        pai.matrix[12] = f64::NAN;
+        let cena = cena_com(Vec::new(), Vec::new(), no("ROOT", None, vec![pai]));
+        let importada = converter(&cena);
+        let no_pai = importada
+            .nos
+            .iter()
+            .find(|n| n.nome.as_deref() == Some("pai"))
+            .expect("o nó entra na cena");
+        assert_eq!(no_pai.matriz_local[12], 0.0, "trocada pela identidade");
+        assert_eq!(no_pai.matriz_local[0], 1.0);
+        assert!(
+            importada
+                .avisos
+                .iter()
+                .any(|a| a.contains("1 nó(s) com matriz não finita")),
+            "{:?}",
+            importada.avisos
+        );
+    }
+
+    #[test]
+    fn malha_e_material_ausentes_viram_aviso() {
+        // Material 5 não existe; o nó "b" aponta para uma malha que não está no arquivo.
+        let cena = cena_com(
+            vec![recurso("mesh_0", "ROOT|1,2,3", vec![quadrado(5, false)])],
+            vec![material("Liso", None)],
+            no(
+                "ROOT",
+                None,
+                vec![
+                    no("a", Some("mesh_0"), vec![]),
+                    no("b", Some("mesh_inexistente"), vec![]),
+                ],
+            ),
+        );
+        let importada = converter(&cena);
+        assert_eq!(importada.malhas[0].triangulos.len(), 2, "a geometria entra");
+        assert!(
+            importada.malhas[0]
+                .triangulos
+                .iter()
+                .all(|t| t.material.is_none())
+        );
+        let avisos = &importada.avisos;
+        assert!(
+            avisos
+                .iter()
+                .any(|a| a.contains("1 referência(s) a malha ausente")),
+            "{avisos:?}"
+        );
+        assert!(
+            avisos
+                .iter()
+                .any(|a| a.contains("1 primitiva(s) com material ausente")),
+            "{avisos:?}"
+        );
+    }
+
+    #[test]
+    fn visivel_efetivo_herda_do_ancestral_oculto() {
+        let filho = no("filho", None, vec![]);
+        let mut pai = no("pai", None, vec![filho]);
+        pai.hidden = Some(true);
+        let cena = cena_com(Vec::new(), Vec::new(), no("ROOT", None, vec![pai]));
+        let importada = converter(&cena);
+        let visivel = |nome: &str| {
+            let no = importada
+                .nos
+                .iter()
+                .find(|n| n.nome.as_deref() == Some(nome))
+                .expect("nó");
+            extras_skp(&no.extras)["visivel"].clone()
+        };
+        assert_eq!(visivel("ROOT"), true);
+        assert_eq!(visivel("pai"), false);
+        // O filho não está oculto por conta própria (`oculto` é null), mas o pai está.
+        assert_eq!(visivel("filho"), false);
+    }
+
+    #[test]
+    fn cancelamento_no_meio_da_conversao_para() {
+        // Mais de mil nós: a conferência a cada mil itens tem de ver o sinal.
+        let filhos = (0..1500)
+            .map(|i| no(&format!("n{i}"), None, vec![]))
+            .collect();
+        let cena = cena_com(Vec::new(), Vec::new(), no("ROOT", None, filhos));
+        let cancelar = AtomicBool::new(true);
+        let erro = cena_bruta(&cena, None, &cancelar).expect_err("deveria cancelar");
+        assert_eq!(erro, Erro::Cancelado);
+    }
+}

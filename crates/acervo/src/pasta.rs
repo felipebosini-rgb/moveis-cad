@@ -335,10 +335,11 @@ impl Varredura<'_> {
     }
 
     /// Caminho que consta do manifesto. No Linux a caixa conta (`COR.jpg` é outro arquivo de `cor.jpg`);
-    /// no Windows o nome sem caixa é o mesmo arquivo, então vale a comparação sem caixa.
+    /// no Windows e no macOS (NTFS e APFS por padrão não diferenciam caixa) o nome sem caixa é o mesmo
+    /// arquivo, então vale a comparação sem caixa.
     fn e_registrado(&self, caminho: &str) -> bool {
         self.registrados.contains(caminho)
-            || (cfg!(windows)
+            || ((cfg!(windows) || cfg!(target_os = "macos"))
                 && self
                     .registrados_sem_caixa
                     .contains(&caminho.to_ascii_lowercase()))

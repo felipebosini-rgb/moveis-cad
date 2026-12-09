@@ -8,3 +8,4 @@ target/
 /acervo/ceus/
 /acervo/objetos/
 /acervo/valores/
+__pycache__/

@@ -383,6 +383,38 @@ fn superior_de_quem_passa_e_recusado_se_o_topo_do_que_para_com_tamponamento_e_ma
 }
 
 #[test]
+fn encosto_exato_do_tamponamento_de_quem_para_nao_e_recusado() {
+    // N3: A passa com arremate superior; B para, com tamponamento superior de 18. Com B 18 mm mais
+    // baixo, o topo de B (face − 18 + 18) é igual ao de A: encosta e não colide, então sai. Com B
+    // 17 mm mais baixo, o topo de B passa 1 mm do de A: recusado.
+    let com_b_mais_baixo = |tx: &mut Tx<'_>, baixo: f64| {
+        em_l(tx, Lado::Esquerda, Passa::Primeiro)?;
+        alterar_trecho(tx, 1, |t| {
+            t.caixa.altura -= mm(baixo);
+            t.acabamentos.tamponamento[LadoDoTamponamento::Superior.indice()] =
+                Some(Tamponamento {
+                    material: None,
+                    avanco_frontal: None,
+                });
+        })?;
+        marcar(tx, 0, LadoDoArremate::Superior, 40.0)
+    };
+    aceita(|tx: &mut Tx<'_>| com_b_mais_baixo(tx, 18.0));
+    let erro = recusa(|tx: &mut Tx<'_>| com_b_mais_baixo(tx, 17.0));
+    assert!(
+        matches!(
+            erro,
+            Erro::ArremateAlturaNoCanto {
+                trecho: 0,
+                vizinho: 1,
+                ..
+            }
+        ),
+        "{erro}"
+    );
+}
+
+#[test]
 fn superior_de_quem_para_nao_e_recusado_por_ser_mais_alto() {
     // B, que para, pode ser mais alto: o que passa é que tem de caber embaixo do topo dele.
     aceita(|tx| {

@@ -394,10 +394,11 @@ impl Construcao<'_> {
     }
 
     /// A emenda deste trecho (S) no superior: vale quando S para num canto e o que passa (P) tem
-    /// o alvo no superior que sai, e a frente de S cruza a faixa Z do alvo. O alvo é o arremate
-    /// superior de P (faixa `[topo_P, topo_P + w_P]`, em pé) ou, sem ele, o tamponamento superior de
-    /// P (faixa `[topo_P − e, topo_P]`, deitado). `w_s` é a largura da frente de S. Devolve o lado
-    /// de canto de S e `R − A_P`.
+    /// o alvo no superior que sai, e a frente de S cruza a faixa Z do alvo. O alvo é o tamponamento
+    /// superior de P (faixa `[topo_P − e, topo_P]`, deitado), se ele sai, e o arremate superior de P
+    /// (faixa `[topo_P, topo_P + w_P]`, em pé), se P tem arremate. Os dois estão no mesmo plano, então
+    /// a faixa do alvo é a união deles. `w_s` é a largura da frente de S. Devolve o lado de canto de S
+    /// e `R − A_P`.
     fn emenda_do_arremate(
         &self,
         receita: &Receita,
@@ -442,7 +443,11 @@ impl Construcao<'_> {
                     material_do(trecho_p.caixa.material_frente, &arremate_p),
                 )
                 .ok()?;
-                (f_p.topo, f_p.topo + largura_do(&arremate_p))
+                // Com o tamponamento superior de P, a faixa começa nele (ele fica abaixo do topo).
+                (
+                    f_p.topo - f_p.e_sup.unwrap_or(Medida::ZERO),
+                    f_p.topo + largura_do(&arremate_p),
+                )
             }
             // Sem arremate superior, o alvo é o tamponamento superior de P, se ele sai.
             None => (f_p.topo - f_p.e_sup?, f_p.topo),

@@ -8,10 +8,11 @@
 //! é zero) e a peça do retorno não existe: o retorno não coube entre o móvel e a parede (ou o
 //! teto). Olha-se o que o motor gerou, não a conta de novo: a espessura gerada pode vir de um ajuste
 //! de material, e a folga é arredondada pelo motor. Sem frente, o motor já deu pendência e não há
-//! aviso.
+//! aviso. Um ajuste do móvel que suprime o retorno também não dá aviso.
 
 use modelo::{
-    LadoDoArremate, Medida, Papel, RETORNO_PADRAO_DO_ARREMATE, RefObjeto, nome_do_trecho,
+    Alvo, LadoDoArremate, Medida, Mudanca, Papel, RETORNO_PADRAO_DO_ARREMATE, RefObjeto,
+    nome_do_trecho,
 };
 
 use super::achado::Codigo;
@@ -63,7 +64,23 @@ pub(super) fn conferir(_conf: &Conferencia<'_>, vista: &Vista<'_>, saida: &mut S
             }
             let retorno_pedido =
                 arremate.retorno.unwrap_or(RETORNO_PADRAO_DO_ARREMATE) > Medida::ZERO;
-            if frente.is_some() && retorno_pedido && retorno_gerado.is_none() {
+            // Um ajuste do móvel que suprime o retorno (como em `juncoes.rs`) explica a falta dele:
+            // o aviso não vale, porque o motor não deixou de gerar a peça por conta própria.
+            let retorno_suprimido =
+                vista
+                    .movel
+                    .ajustes
+                    .iter()
+                    .any(|a| match (&a.alvo, &a.mudanca) {
+                        (Alvo::Chapa(k), Mudanca::Suprimir) => {
+                            k.papel == Papel::Fechamento
+                                && usize::from(k.trecho) == indice
+                                && usize::from(k.indice) == lado.indice() * 2 + 1
+                        }
+                        _ => false,
+                    });
+            if frente.is_some() && retorno_pedido && retorno_gerado.is_none() && !retorno_suprimido
+            {
                 sem_retorno.adicionar(
                     objetos,
                     format!(

@@ -338,6 +338,28 @@ fn aviso_ch033_segue_o_retorno_que_o_motor_gerou() {
 }
 
 #[test]
+fn retorno_suprimido_por_ajuste_nao_da_aviso_ch033() {
+    // N2: folga 40 (a frente sai) e um ajuste do móvel suprime o retorno. A falta é do ajuste, não
+    // do motor: o CH033 ("sai sem retorno, fixe com cola") não vale.
+    let suprime_retorno = vec![Ajuste {
+        alvo: Alvo::Chapa(Chave::nova(0, Papel::Fechamento, 1)),
+        mudanca: Mudanca::Suprimir,
+    }];
+    let mut r = roupeiro_18();
+    com_arremate(&mut r, 0, LadoDoArremate::Esquerdo, 40.0);
+    let g = gerar_simples(&r, &suprime_retorno);
+    assert!(
+        arremate_de(&g, 0, LadoDoArremate::Esquerdo, 0).is_some(),
+        "a frente sai"
+    );
+    assert!(
+        arremate_de(&g, 0, LadoDoArremate::Esquerdo, 1).is_none(),
+        "o retorno foi suprimido"
+    );
+    assert!(mensagens(r, Codigo::ArremateSemRetorno, suprime_retorno).is_empty());
+}
+
+#[test]
 fn folga_larga_lateral_da_aviso_ch032_e_o_superior_nao() {
     // Lateral de 200 mm: CH032 (a régua empena). Superior de 500 mm: nada.
     let mut r = roupeiro_18();
@@ -512,6 +534,65 @@ fn l_com_tamponamento_so_em_p_e_regua_zero_para_a_ponta_de_s_em_r_menos_a_tamp()
             "régua {regua}"
         );
     }
+}
+
+#[test]
+fn l_com_arremate_e_tamponamento_em_p_e_s_45_mais_baixo_estende_a_ponta_de_s_ate_780_e_790() {
+    // N1: P (A) tem arremate superior (folga 40) e tamponamento superior (18); S (B) tem arremate
+    // superior (folga 40) e fica 45 mm mais baixo. O alvo de P é a união do tamponamento, em
+    // [700, 718], com a régua, em [718, 768]: a frente de S (655 a 705) cruza o tamponamento, então
+    // a emenda vale e S para em R − A_P (780 com R = 0, 790 com R = 10). Antes o alvo era só a
+    // régua, a emenda não saía, S ia a −R e cortava o tamponamento de P (CH016 de 5 mm).
+    for (regua, comprimento) in [(0.0, 780.0), (10.0, 790.0)] {
+        let mut r = aereos_em_l_sem_portas_de_p(Lado::Esquerda, regua, true, true);
+        com_tamponamento(&mut r, 0, LadoDoTamponamento::Superior);
+        r.trechos[1].caixa.altura -= mm(45.0);
+        let g = gerar_simples(&r, &[]);
+        let s_frente = arremate_de(&g, 1, LadoDoArremate::Superior, 0).expect("frente de S");
+        assert_eq!(
+            s_frente.comprimento,
+            mm(comprimento),
+            "frente de S, régua {regua}"
+        );
+        let s_ret = arremate_de(&g, 1, LadoDoArremate::Superior, 1).expect("retorno de S");
+        assert_eq!(
+            s_ret.comprimento,
+            mm(comprimento),
+            "retorno de S, régua {regua}"
+        );
+        assert_eq!(pendencias(&g, CodigoPendencia::ReceitaEmConflito), 0);
+        // Nenhum CH016 novo: o mesmo que o L sem os dois arremates superiores.
+        let mut sem = r.clone();
+        sem.trechos[0].acabamentos.arremate[LadoDoArremate::Superior.indice()] = None;
+        sem.trechos[1].acabamentos.arremate[LadoDoArremate::Superior.indice()] = None;
+        assert_eq!(
+            mensagens(r, Codigo::ChapasSeAtravessam, Vec::new()),
+            mensagens(sem, Codigo::ChapasSeAtravessam, Vec::new()),
+            "régua {regua}"
+        );
+    }
+}
+
+#[test]
+fn l_com_tamponamento_em_s_que_encosta_no_topo_de_p_sai_sem_ch016() {
+    // N3: P (A) tem arremate superior; S (B) tem tamponamento superior de 18 e fica 18 mm mais
+    // baixo, então o topo dele encosta no de P. Encostar não colide: a regra aceita, o arremate de
+    // P sai e não há CH016 novo contra o L sem o arremate.
+    let mut r = aereos_em_l_sem_portas_de_p(Lado::Esquerda, 50.0, true, false);
+    com_tamponamento(&mut r, 1, LadoDoTamponamento::Superior);
+    r.trechos[1].caixa.altura -= mm(18.0);
+    let g = gerar_simples(&r, &[]);
+    assert!(
+        arremate_de(&g, 0, LadoDoArremate::Superior, 0).is_some(),
+        "a frente de P sai"
+    );
+    assert_eq!(pendencias(&g, CodigoPendencia::ReceitaEmConflito), 0);
+    let mut sem = r.clone();
+    sem.trechos[0].acabamentos.arremate[LadoDoArremate::Superior.indice()] = None;
+    assert_eq!(
+        mensagens(r, Codigo::ChapasSeAtravessam, Vec::new()),
+        mensagens(sem, Codigo::ChapasSeAtravessam, Vec::new())
+    );
 }
 
 #[test]

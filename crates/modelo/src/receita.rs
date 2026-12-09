@@ -617,15 +617,14 @@ fn no_canto_diagonal(receita: &Receita, trecho: usize) -> bool {
 ///   O topo é a face de cima da caixa mais a espessura do tamponamento superior que sai (ver
 ///   `topo_com_tamponamento`); a chapa do arremate não entra na conta. `espessura_de` dá a
 ///   espessura de um material de chapa (`None` se não é chapa ou não existe: conta zero).
-///   Empatados os topos, conta como mais alto o que para com tamponamento superior e o que passa
-///   não tem.
+///   Topos iguais não recusam: o que para encosta no que passa, sem colidir.
 pub fn recusa_do_arremate(
     receita: &Receita,
     trecho: usize,
     lado: LadoDoArremate,
     espessura_de: &dyn Fn(Id<Material>) -> Option<Medida>,
 ) -> Option<RecusaDoArremate> {
-    let t = receita.trechos.get(trecho)?;
+    receita.trechos.get(trecho)?;
     let [no_esquerdo, no_direito] = lados_de_canto(receita, trecho);
     let no_canto = match lado {
         LadoDoArremate::Esquerdo => no_esquerdo,
@@ -649,18 +648,14 @@ pub fn recusa_do_arremate(
         if passa != trecho {
             continue;
         }
-        let Some(vizinho) = receita.trechos.get(para) else {
+        if receita.trechos.get(para).is_none() {
             continue;
-        };
+        }
         let (topo_v, topo_t) = (
             topo_com_tamponamento(receita, para, espessura_de),
             topo_com_tamponamento(receita, trecho, espessura_de),
         );
-        let tamp_v = vizinho.acabamentos.do_lado(LadoDoTamponamento::Superior);
-        let tamp_t = t.acabamentos.do_lado(LadoDoTamponamento::Superior);
-        let mais_alto =
-            topo_v > topo_t || (topo_v == topo_t && tamp_v.is_some() && tamp_t.is_none());
-        if mais_alto {
+        if topo_v > topo_t {
             return Some(RecusaDoArremate::AlturaNoCanto {
                 trecho,
                 vizinho: para,

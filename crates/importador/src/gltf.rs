@@ -81,6 +81,7 @@ mod uri;
 pub use crate::cena::{Cena, Limites, Malha, Material, No, Opcoes, ProblemaHierarquia};
 pub use erro::ErroGltf;
 
+use crate::Acompanhamento;
 use crate::cena::{Eixo, Formato, Textura};
 use crate::recursos::Recursos;
 
@@ -95,7 +96,7 @@ const MM_POR_METRO: f64 = 1000.0;
 /// (veja o teto aproximado na documentação de [`Limites`]); quem lê arquivo não
 /// confiável deve apertar os limites.
 pub fn ler_glb(bytes: &[u8], opcoes: &Opcoes) -> Result<Cena, ErroGltf> {
-    ler_glb_interno(bytes, None, opcoes)
+    ler_glb_interno(bytes, None, opcoes, &Acompanhamento::default())
 }
 
 /// O que as duas portas de entrada têm em comum: o arquivo principal já foi aberto.
@@ -126,6 +127,7 @@ fn ler_glb_interno(
     bytes: &[u8],
     recursos: Option<&dyn Recursos>,
     opcoes: &Opcoes,
+    acomp: &Acompanhamento,
 ) -> Result<Cena, ErroGltf> {
     conferir_tamanho(bytes, &opcoes.limites)?;
     let glb = glb::separar(bytes)?;
@@ -143,10 +145,15 @@ fn ler_glb_interno(
             recursos,
         },
         opcoes,
+        acomp,
     )
 }
 
-fn ler_cena(entrada: Entrada<'_>, opcoes: &Opcoes) -> Result<Cena, ErroGltf> {
+fn ler_cena(
+    entrada: Entrada<'_>,
+    opcoes: &Opcoes,
+    acomp: &Acompanhamento,
+) -> Result<Cena, ErroGltf> {
     let limites = &opcoes.limites;
     let raiz: json::Raiz =
         serde_json::from_slice(entrada.json).map_err(|e| ErroGltf::JsonInvalido(e.to_string()))?;
@@ -199,7 +206,8 @@ fn ler_cena(entrada: Entrada<'_>, opcoes: &Opcoes) -> Result<Cena, ErroGltf> {
     };
     let malhas = malha::ler_malhas(&dados, limites)?;
     let (mut nos, raizes) = cena::percorrer(&raiz)?;
-    crate::cena::medir_nos(&mut nos, &malhas, MM_POR_METRO, opcoes)?;
+    let medicao_incompleta =
+        crate::cena::medir_nos(&mut nos, &malhas, MM_POR_METRO, opcoes, acomp)?;
 
     let materiais = raiz.materials.iter().map(material_de).collect();
     let texturas = raiz.textures.iter().map(|t| textura_de(t, &raiz)).collect();
@@ -220,6 +228,7 @@ fn ler_cena(entrada: Entrada<'_>, opcoes: &Opcoes) -> Result<Cena, ErroGltf> {
         avisos: Vec::new(),
         gerador,
         extras,
+        medicao_incompleta,
     })
 }
 
@@ -232,6 +241,16 @@ fn ler_cena(entrada: Entrada<'_>, opcoes: &Opcoes) -> Result<Cena, ErroGltf> {
 /// os arquivos externos não passa de [`Limites::tamanho_max_bytes`]. Um buffer sem
 /// `uri` dá [`ErroGltf::BufferSemDados`] (o `.gltf` não tem bloco BIN).
 pub fn ler_gltf(bytes: &[u8], recursos: &dyn Recursos, opcoes: &Opcoes) -> Result<Cena, ErroGltf> {
+    ler_gltf_acompanhado(bytes, recursos, opcoes, &Acompanhamento::default())
+}
+
+/// Como [`ler_gltf`], com cancelamento e progresso de `acomp` (veja [`crate::Acompanhamento`]).
+pub fn ler_gltf_acompanhado(
+    bytes: &[u8],
+    recursos: &dyn Recursos,
+    opcoes: &Opcoes,
+    acomp: &Acompanhamento,
+) -> Result<Cena, ErroGltf> {
     conferir_tamanho(bytes, &opcoes.limites)?;
     let texto = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(bytes);
     ler_cena(
@@ -243,6 +262,7 @@ pub fn ler_gltf(bytes: &[u8], recursos: &dyn Recursos, opcoes: &Opcoes) -> Resul
             recursos: Some(recursos),
         },
         opcoes,
+        acomp,
     )
 }
 
@@ -254,7 +274,17 @@ pub fn ler_glb_com_recursos(
     recursos: &dyn Recursos,
     opcoes: &Opcoes,
 ) -> Result<Cena, ErroGltf> {
-    ler_glb_interno(bytes, Some(recursos), opcoes)
+    ler_glb_com_recursos_acompanhado(bytes, recursos, opcoes, &Acompanhamento::default())
+}
+
+/// Como [`ler_glb_com_recursos`], com cancelamento e progresso de `acomp`.
+pub fn ler_glb_com_recursos_acompanhado(
+    bytes: &[u8],
+    recursos: &dyn Recursos,
+    opcoes: &Opcoes,
+    acomp: &Acompanhamento,
+) -> Result<Cena, ErroGltf> {
+    ler_glb_interno(bytes, Some(recursos), opcoes, acomp)
 }
 
 /// Confere os índices que não são de nós: malhas -> materiais e materiais -> texturas.
@@ -285,6 +315,16 @@ fn validar_indices(raiz: &json::Raiz) -> Result<(), ErroGltf> {
     cena::validar_indices(raiz)
 }
 
+/// Linear para sRGB (IEC 61966-2-1), com o valor limitado a 0..1.
+fn srgb(linear: f64) -> f64 {
+    let c = linear.clamp(0.0, 1.0);
+    if c <= 0.003_130_8 {
+        c * 12.92
+    } else {
+        1.055 * c.powf(1.0 / 2.4) - 0.055
+    }
+}
+
 /// A textura do glTF: o nome é o da textura ou, na falta, o da imagem; o arquivo é a
 /// `uri` da imagem, se não for um `data:` (imagem embutida) nem faltar.
 fn textura_de(textura: &json::TexturaJson, raiz: &json::Raiz) -> Textura {
@@ -305,11 +345,15 @@ fn textura_de(textura: &json::TexturaJson, raiz: &json::Raiz) -> Textura {
     }
 }
 
+/// O `baseColorFactor` é linear (especificação do glTF). A cena guarda a cor como se vê na
+/// tela (sRGB), então a conversão é feita aqui; o alfa não muda.
 fn material_de(material: &json::MaterialJson) -> Material {
     let pbr = material.pbr_metallic_roughness.as_ref();
     Material {
         nome: material.name.clone(),
-        cor_base: pbr.and_then(|p| p.base_color_factor).unwrap_or([1.0; 4]),
+        cor_base: pbr
+            .and_then(|p| p.base_color_factor)
+            .map_or([1.0; 4], |[r, g, b, a]| [srgb(r), srgb(g), srgb(b), a]),
         textura_cor_base: pbr
             .and_then(|p| p.base_color_texture.as_ref())
             .map(|t| t.index),

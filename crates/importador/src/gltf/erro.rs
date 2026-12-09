@@ -102,6 +102,8 @@ pub enum ErroGltf {
         /// Valor máximo permitido.
         maximo: u64,
     },
+    /// A leitura foi cancelada por quem pediu (veja [`crate::Acompanhamento`]).
+    Cancelado,
 }
 
 impl fmt::Display for ErroGltf {
@@ -186,6 +188,7 @@ impl fmt::Display for ErroGltf {
                 "O arquivo é grande ou complexo demais: {limite} chega a {valor}, e o máximo \
                  permitido é {maximo}."
             ),
+            Self::Cancelado => write!(f, "Importação cancelada."),
         }
     }
 }
@@ -224,6 +227,7 @@ impl From<ErroCena> for ErroGltf {
                 indice,
                 total,
             },
+            ErroCena::Cancelado => Self::Cancelado,
         }
     }
 }

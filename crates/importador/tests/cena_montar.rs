@@ -3,8 +3,8 @@
 
 use importador::candidatas::Triangulo;
 use importador::cena::{
-    CenaBruta, Eixo, ErroCena, Formato, Malha, Material, NoBruto, Opcoes, ProblemaHierarquia,
-    Textura, montar,
+    CenaBruta, Eixo, ErroCena, Formato, Malha, Material, MedicaoIncompleta, NoBruto, Opcoes,
+    ProblemaHierarquia, Textura, montar,
 };
 
 const IDENTIDADE: [f64; 16] = [
@@ -375,24 +375,32 @@ fn max_nos() {
 }
 
 #[test]
-fn max_triangulos_medidos_conta_uma_vez_por_no() {
+fn orcamento_de_triangulos_medidos_nao_e_erro() {
+    // Dois nós com a mesma malha (12 triângulos) e a mesma matriz: o segundo sai do cache e não
+    // gasta orçamento. Com 11 de orçamento, o primeiro não cabe: a cena sai sem erro, sem medir
+    // nenhum dos dois, com a informação de que a medição ficou incompleta.
     let mut b = bruta(vec![no(&[1, 2]), no(&[]), no(&[])], &[0]);
     b.nos[1].malha = Some(0);
     b.nos[2].malha = Some(0);
-    b.malhas = vec![caixa(1.0, 1.0, 1.0, None)];
+    b.malhas = vec![caixa(600.0, 400.0, 18.0, None)];
     let mut opcoes = Opcoes::default();
-    opcoes.limites.max_triangulos_medidos = 23;
-    let erro = montar(b.clone(), &opcoes).unwrap_err();
+    opcoes.limites.max_triangulos_medidos = 11;
+    let cena = montar(b.clone(), &opcoes).expect("o orçamento estourado não é erro");
     assert_eq!(
-        erro,
-        ErroCena::LimiteExcedido {
-            limite: "o número de triângulos somados nas medições",
-            valor: 24,
-            maximo: 23,
-        }
+        cena.medicao_incompleta,
+        Some(MedicaoIncompleta {
+            nos_sem_medir: 2,
+            limite: 11,
+        })
     );
-    opcoes.limites.max_triangulos_medidos = 24;
-    assert!(montar(b, &opcoes).is_ok());
+    assert!(cena.nos.iter().all(|n| n.candidata.is_none()));
+
+    // Com 12 cabe o primeiro nó, e o segundo sai do cache: a medição termina inteira.
+    opcoes.limites.max_triangulos_medidos = 12;
+    let cena = montar(b, &opcoes).unwrap();
+    assert_eq!(cena.medicao_incompleta, None);
+    assert!(cena.nos[1].candidata.is_some());
+    assert!(cena.nos[2].candidata.is_some());
 }
 
 #[test]
@@ -510,4 +518,62 @@ fn erro_gltf_converte_cada_variante_do_erro_da_cena() {
             total: 1,
         }
     );
+}
+
+// ---------------------------------------------------------------------------
+// Cancelamento e progresso
+// ---------------------------------------------------------------------------
+
+#[test]
+fn montar_acompanhado_cancelado_antes_devolve_cancelado() {
+    let b = bruta(vec![no(&[])], &[0]);
+    let acomp = importador::Acompanhamento::default();
+    acomp.cancelar();
+    let erro = importador::cena::montar_acompanhado(b, &Opcoes::default(), &acomp).unwrap_err();
+    assert_eq!(erro, ErroCena::Cancelado);
+    assert_eq!(erro.to_string(), "Importação cancelada.");
+}
+
+#[test]
+fn cancelar_no_meio_da_medicao_para_em_menos_de_1_segundo() {
+    // Posições distintas: nenhuma cópia sai do cache, então a medição é o trabalho todo.
+    let nos: Vec<NoBruto> = (0..20_000)
+        .map(|i| {
+            let mut n = no(&[]);
+            n.matriz_local = translacao(i as f64 * 700.0, 0.0, 0.0);
+            n.malha = Some(0);
+            n
+        })
+        .collect();
+    let raizes: Vec<usize> = (0..nos.len()).collect();
+    let mut b = bruta(nos, &raizes);
+    b.malhas = vec![caixa(600.0, 400.0, 18.0, None)];
+    let acomp = importador::Acompanhamento::default();
+    let de_dentro = acomp.clone();
+    let trabalho = std::thread::spawn(move || {
+        importador::cena::montar_acompanhado(b, &Opcoes::default(), &de_dentro)
+    });
+    // Espera a medição andar um pouco (a etapa e a fração chegam pelo progresso).
+    let inicio = std::time::Instant::now();
+    loop {
+        let progresso = acomp.progresso();
+        if progresso.fracao.is_some_and(|f| f >= 0.2) {
+            assert_eq!(progresso.etapa, "Analisando peças");
+            break;
+        }
+        assert!(
+            inicio.elapsed() < std::time::Duration::from_secs(60) && !trabalho.is_finished(),
+            "a medição terminou (ou demorou demais) antes de dar tempo de cancelar"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    let sinal = std::time::Instant::now();
+    acomp.cancelar();
+    let resultado = trabalho.join().unwrap();
+    assert!(
+        sinal.elapsed() < std::time::Duration::from_secs(1),
+        "o cancelamento demorou {:?}",
+        sinal.elapsed()
+    );
+    assert_eq!(resultado.unwrap_err(), ErroCena::Cancelado);
 }

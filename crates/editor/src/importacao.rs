@@ -30,7 +30,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use importador::candidatas::Candidata;
 use importador::cena::No;
 use importador::recursos::RecursosEmMemoria;
-use importador::{Cena, Formato, Opcoes, ler_bytes};
+use importador::{Acompanhamento, Cena, Formato, Opcoes};
 use modelo::{Id, Material, Medida, ParteDaMalha, TipoMaterial, Transformacao, Tx, Veio};
 use vista3d::matematica::{V3, cruz, dot, escalar, normalizar, subtrair};
 use vista3d::{
@@ -457,8 +457,14 @@ impl Importacao {
             mm_por_unidade_padrao: mm_por_unidade,
             ..Opcoes::default()
         };
-        let cena = ler_bytes(self.formato, &self.arquivos.principal, &fonte, &opcoes)
-            .map_err(ErroImportar::Arquivo)?;
+        let cena = crate::leitura_de_modelo::ler(
+            self.formato,
+            &self.arquivos.principal,
+            &fonte,
+            &opcoes,
+            &Acompanhamento::default(),
+        )
+        .map_err(ErroImportar::Arquivo)?;
         let antiga = std::mem::replace(&mut self.cena, cena);
         self.avisos_das_escolhas = self.migrar_escolhas(&antiga);
         self.caixa = caixa_da_decoracao(&self.cena);
@@ -1140,6 +1146,7 @@ pub(crate) fn materiais_provisorios(
 #[cfg(test)]
 mod testes {
     use super::*;
+    use importador::ler_bytes;
     use vista3d::partes_da_importada;
 
     fn candidata(ec: V3, ee: V3, el: V3) -> Candidata {
@@ -1400,5 +1407,97 @@ f 1 3 2\nf 1 4 3\nf 5 6 7\nf 5 7 8\nf 1 2 6\nf 1 6 5\nf 4 7 3\nf 4 8 7\nf 1 5 8\
         assert!(i.migrar_escolhas(&antiga).is_empty());
         assert_eq!(i.escolhas.len(), 1);
         assert_eq!(i.escolhas.values().next().unwrap().marcada, Some(false));
+    }
+
+    /// Uma caixa de 600 x 400 x 18 mm com um material cinza de sRGB 0,5, como o leitor de .skp e o
+    /// glTF a entregam (a cena guarda sRGB em todos os formatos).
+    fn cena_com_material_cinza_meio() -> Cena {
+        use importador::candidatas::Triangulo;
+        use importador::cena::{
+            CenaBruta, Eixo, Formato, Malha, Material, NoBruto, Opcoes, montar,
+        };
+        let p = |x: f64, y: f64, z: f64| [x, y, z];
+        let v = [
+            p(0.0, 0.0, 0.0),
+            p(600.0, 0.0, 0.0),
+            p(600.0, 400.0, 0.0),
+            p(0.0, 400.0, 0.0),
+            p(0.0, 0.0, 18.0),
+            p(600.0, 0.0, 18.0),
+            p(600.0, 400.0, 18.0),
+            p(0.0, 400.0, 18.0),
+        ];
+        const FACES: [[usize; 3]; 12] = [
+            [0, 2, 1],
+            [0, 3, 2],
+            [4, 5, 6],
+            [4, 6, 7],
+            [0, 1, 5],
+            [0, 5, 4],
+            [1, 2, 6],
+            [1, 6, 5],
+            [2, 3, 7],
+            [2, 7, 6],
+            [3, 0, 4],
+            [3, 4, 7],
+        ];
+        let triangulos = FACES
+            .iter()
+            .map(|f| Triangulo {
+                posicoes: [v[f[0]], v[f[1]], v[f[2]]],
+                uvs: None,
+                material: Some(0),
+            })
+            .collect();
+        let bruta = CenaBruta {
+            formato: Formato::Obj,
+            nos: vec![NoBruto {
+                nome: Some("Lateral".into()),
+                filhos: Vec::new(),
+                matriz_local: [
+                    1.0, 0.0, 0.0, 0.0, //
+                    0.0, 1.0, 0.0, 0.0, //
+                    0.0, 0.0, 1.0, 0.0, //
+                    0.0, 0.0, 0.0, 1.0,
+                ],
+                malha: Some(0),
+                extras: None,
+            }],
+            raizes: vec![0],
+            malhas: vec![Malha {
+                nome: None,
+                triangulos,
+                extras: None,
+            }],
+            materiais: vec![Material {
+                nome: Some("Cinza".into()),
+                cor_base: [0.5, 0.5, 0.5, 1.0],
+                textura_cor_base: None,
+                extras: None,
+            }],
+            texturas: Vec::new(),
+            mm_por_unidade: 1.0,
+            unidade_informada: true,
+            eixo_para_cima: Eixo::Z,
+            avisos: Vec::new(),
+            gerador: None,
+            extras: None,
+        };
+        montar(bruta, &Opcoes::default()).expect("a caixa de teste monta")
+    }
+
+    #[test]
+    fn material_cinza_de_srgb_meio_aparece_como_128_na_sugestao() {
+        let cena = cena_com_material_cinza_meio();
+        let limites = LimitesDeEspessura {
+            minima: Medida::de_decimos(30),
+            maxima: Medida::de_decimos(400),
+        };
+        let sugestoes = criar_sugestoes(&cena, limites);
+        assert_eq!(sugestoes.len(), 1);
+        let cor = sugestoes[0].cor.expect("a chapa tem material");
+        for canal in cor {
+            assert!((i32::from(canal) - 128).abs() <= 1, "canal {canal}");
+        }
     }
 }

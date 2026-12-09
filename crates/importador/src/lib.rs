@@ -29,6 +29,7 @@
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
+mod acompanhamento;
 pub mod candidatas;
 pub mod cena;
 pub mod collada;
@@ -39,6 +40,7 @@ pub mod recursos;
 pub mod tres_ds;
 mod triangular;
 
+pub use acompanhamento::{Acompanhamento, Progresso};
 pub use cena::{Cena, Formato, Opcoes};
 pub use erro::ErroImportacao;
 /// Tipos JSON dos extras (`Cena::extras`, `No::extras`...), reexportados para quem monta extras
@@ -104,18 +106,32 @@ impl Formato {
 /// `recursos`. Veja [`Formato::detectar`] para descobrir o formato.
 ///
 /// Um `.skp` ([`Formato::Skp`]) não é lido aqui: devolve [`ErroImportacao::SkpPeloLeitorSkp`].
+/// É [`ler_bytes_acompanhado`] sem cancelamento e sem progresso.
 pub fn ler_bytes(
     formato: Formato,
     bytes: &[u8],
     recursos: &dyn Recursos,
     opcoes: &Opcoes,
 ) -> Result<Cena, ErroImportacao> {
+    ler_bytes_acompanhado(formato, bytes, recursos, opcoes, &Acompanhamento::default())
+}
+
+/// Como [`ler_bytes`], com cancelamento e progresso: quem pede pode parar a leitura com
+/// [`Acompanhamento::cancelar`] (devolve [`ErroImportacao::Cancelado`]) e acompanhar a etapa
+/// com [`Acompanhamento::progresso`].
+pub fn ler_bytes_acompanhado(
+    formato: Formato,
+    bytes: &[u8],
+    recursos: &dyn Recursos,
+    opcoes: &Opcoes,
+    acomp: &Acompanhamento,
+) -> Result<Cena, ErroImportacao> {
     Ok(match formato {
-        Formato::Glb => gltf::ler_glb_com_recursos(bytes, recursos, opcoes)?,
-        Formato::Gltf => gltf::ler_gltf(bytes, recursos, opcoes)?,
-        Formato::Obj => obj::ler_obj(bytes, recursos, opcoes)?,
-        Formato::Collada => collada::ler_collada(bytes, recursos, opcoes)?,
-        Formato::TresDs => tres_ds::ler_3ds(bytes, recursos, opcoes)?,
+        Formato::Glb => gltf::ler_glb_com_recursos_acompanhado(bytes, recursos, opcoes, acomp)?,
+        Formato::Gltf => gltf::ler_gltf_acompanhado(bytes, recursos, opcoes, acomp)?,
+        Formato::Obj => obj::ler_obj_acompanhado(bytes, recursos, opcoes, acomp)?,
+        Formato::Collada => collada::ler_collada_acompanhado(bytes, recursos, opcoes, acomp)?,
+        Formato::TresDs => tres_ds::ler_3ds_acompanhado(bytes, recursos, opcoes, acomp)?,
         Formato::Skp => return Err(ErroImportacao::SkpPeloLeitorSkp),
     })
 }

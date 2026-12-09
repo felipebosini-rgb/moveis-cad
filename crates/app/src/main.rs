@@ -32,6 +32,7 @@ mod exportacao_ui;
 mod formato;
 mod gaveteiro_ui;
 mod imagem_ui;
+mod importacao_fundo;
 mod importacao_ui;
 mod indireta_ui;
 mod inserir_ui;
@@ -142,6 +143,9 @@ struct Estado {
     /// aberta: só as linhas que mudaram são atualizadas (trocar o modelo inteiro instancia de
     /// novo todas as linhas da árvore, que não é virtualizada).
     linhas_importacao: Option<Rc<VecModel<LinhaImpUi>>>,
+    /// A importação lendo em segundo plano (ver `importacao_fundo`). Enquanto há uma, o botão
+    /// Importar fica desligado e o painel de progresso aparece.
+    leitura_em_curso: Option<importacao_fundo::LeituraEmCurso>,
     /// O catálogo da empresa em uso e a tela dele.
     catalogo: catalogo_ui::EstadoDoCatalogo,
     /// O painel "Propriedades do móvel" da bandeja direita.
@@ -675,9 +679,14 @@ async fn escolher_modelo() -> Option<PathBuf> {
     {
         return Some(PathBuf::from(c));
     }
+    // O .skp entra no filtro só com a feature `skp` (o leitor de .skp, ver `Cargo.toml`).
+    let mut extensoes = vec!["glb", "gltf", "obj", "dae", "3ds"];
+    if cfg!(feature = "skp") {
+        extensoes.push("skp");
+    }
     rfd::AsyncFileDialog::new()
         .set_title("Importar modelo 3D")
-        .add_filter("Modelos 3D", &["glb", "gltf", "obj", "dae", "3ds"])
+        .add_filter("Modelos 3D", extensoes.as_slice())
         .pick_file()
         .await
         .map(|arquivo| arquivo.path().to_path_buf())
@@ -687,38 +696,10 @@ async fn escolher_modelo() -> Option<PathBuf> {
 /// projeto** até a pessoa confirmar a tela: um erro de leitura (ou do arquivo) vai para a barra
 /// de status e a tela não abre.
 fn abrir_importacao(app: &Janela, e: &mut Estado, caminho: PathBuf) {
-    let nome = caminho
-        .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_default();
-    match std::fs::read(&caminho) {
-        Err(erro) => e
-            .projeto
-            .sessao
-            .definir_mensagem(format!("Não foi possível ler {nome}: {erro}")),
-        Ok(bytes) => {
-            let pasta = caminho
-                .parent()
-                .map_or_else(|| PathBuf::from("."), PathBuf::from);
-            let recursos = importador::recursos::RecursosDaPasta::nova(pasta);
-            // Os limites de espessura de chapa das sugestões vêm do padrão construtivo da sessão
-            // (`Sessao::padrao_da_empresa`), que hoje vale o `PadraoConstrutivo::default()` (3 a
-            // 40 mm): o app ainda não chama `definir_padrao_da_empresa`. Quem vai chamá-la é a
-            // tela de padrão construtivo da empresa (etapa futura); até lá os limites não são
-            // configuráveis no programa.
-            // Em caso de erro a sessão já deixou a mensagem na barra de status.
-            if let Ok(importacao) = e
-                .projeto
-                .sessao
-                .preparar_importacao(&bytes, &nome, &recursos)
-            {
-                e.importacao = Some(TelaDeImportacao::nova(importacao));
-                e.versao_da_previa = 0;
-            }
-        }
-    }
-    espelhar_importacao(app, e, "");
-    redesenhar(app, e);
+    // A leitura e a medição rodam numa thread de trabalho (ver `importacao_fundo`): a janela segue
+    // respondendo, e o tique abre a tela de importação quando a leitura termina. Os limites de
+    // espessura de chapa vêm do padrão construtivo da sessão (`Sessao::padrao_da_empresa`).
+    importacao_fundo::comecar(app, e, caminho);
 }
 
 /// Aplica `f` à tela de importação aberta e atualiza a tela.
@@ -1058,6 +1039,8 @@ fn main() {
     projeto.sessao.definir_configuracao(configuracao);
 
     let app = Janela::new().expect("Não foi possível criar a janela");
+    // A tela Sobre põe o crédito da OpenSKP só quando o programa leva o leitor de .skp.
+    app.set_leitor_skp_presente(cfg!(feature = "skp"));
     let estado: Compartilhado = Rc::new(RefCell::new(Estado {
         projeto,
         render: None,
@@ -1088,6 +1071,7 @@ fn main() {
         versao_da_previa: 0,
         previa_suja: false,
         linhas_importacao: None,
+        leitura_em_curso: None,
         catalogo: catalogo_ui::EstadoDoCatalogo::carregar(
             configuracao_disco::pasta_de_configuracao().as_deref(),
         ),
@@ -1543,6 +1527,8 @@ fn main() {
         let ctx = ctx.clone();
         app.window().on_close_requested(move || {
             if arquivo_ui::janela_pode_fechar(&ctx) {
+                // Uma importação em segundo plano já não tem quem espere o resultado.
+                ctx.com_estado_e_janela(|_, e| importacao_fundo::abandonar(e));
                 slint::CloseRequestResponse::HideWindow
             } else {
                 slint::CloseRequestResponse::KeepWindowShown
@@ -1565,6 +1551,18 @@ fn main() {
         tique_da_indireta.start(slint::TimerMode::Repeated, indireta_ui::TIQUE, move || {
             ctx.com_estado_e_janela(indireta_ui::tique);
         });
+    }
+    // A importação em segundo plano: o painel de progresso e o resultado chegam por este tique.
+    let tique_da_importacao = slint::Timer::default();
+    {
+        let ctx = ctx.clone();
+        tique_da_importacao.start(
+            slint::TimerMode::Repeated,
+            importacao_fundo::TIQUE,
+            move || {
+                ctx.com_estado_e_janela(importacao_fundo::tique);
+            },
+        );
     }
     ligar!(on_escolher_ferramenta, |app, e, id| {
         // As ferramentas que ainda não existem aparecem desabilitadas e não chegam aqui.
@@ -1632,13 +1630,15 @@ fn main() {
         redesenhar(&app, e);
     });
     // O diálogo de arquivo roda no executor do Slint, fora de qualquer empréstimo do estado
-    // (ver `escolher_modelo`). Enquanto um diálogo de arquivo está aberto, outro pedido é
-    // ignorado.
+    // (ver `escolher_modelo`). Enquanto um diálogo de arquivo está aberto, ou uma importação está
+    // sendo lida em segundo plano, outro pedido é ignorado.
     {
         let ctx = ctx.clone();
         app.on_importar(move || {
             if ctx
-                .com_estado(|e| e.dialogo.is_some() || e.importacao.is_some())
+                .com_estado(|e| {
+                    e.dialogo.is_some() || e.importacao.is_some() || e.leitura_em_curso.is_some()
+                })
                 .unwrap_or(true)
                 || ctx.ocupado.replace(true)
             {
@@ -1658,6 +1658,10 @@ fn main() {
             }
         });
     }
+    ligar!(on_cancelar_importacao, |app, e| {
+        importacao_fundo::cancelar_em_curso(e);
+        redesenhar(&app, e);
+    });
     ligar!(on_desfazer, |app, e| {
         // Com a planta recebendo o teclado, o desfazer passa por ela (a seleção e a linha de
         // comando ficam em dia); o passo é o mesmo do histórico do projeto.
@@ -1833,6 +1837,7 @@ fn main() {
     // O X da janela já encerrou o projeto; isto cobre as outras formas de a janela sumir.
     let _ = estado.borrow_mut().projeto.encerrar(false);
     drop(tique);
+    drop(tique_da_importacao);
 }
 
 /// Só em compilações de teste: `gancho_canto(e, "l")` põe um balcão em L, `"rl"` um roupeiro em L

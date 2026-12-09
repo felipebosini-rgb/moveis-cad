@@ -37,4 +37,4 @@ Nenhuma. O pacote usa a OpenSKP (MIT) e o `importador` que já está no workspac
 
 - [ ] Parecer sobre a engenharia reversa do formato .skp, antes de vender com o leitor ligado.
 - [ ] Verificar a licença dos fixtures da OpenSKP, se algum dia forem distribuídos.
-- [ ] Crédito da OpenSKP na tela Sobre (etapa 2).
+- [x] Crédito da OpenSKP na tela Sobre (etapa 2). Feito no app, só com a feature `skp`; a frase de engenharia reversa precisa de revisão jurídica.

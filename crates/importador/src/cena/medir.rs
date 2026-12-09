@@ -1,94 +1,207 @@
 //! Medição de chapa por nó e por corpo solto, comum a todos os formatos.
+//!
+//! Três regras deste módulo:
+//!
+//! - **Medir uma vez por malha e matriz.** Cópias de uma mesma malha com a mesma parte linear 3x3
+//!   (mesma rotação, escala e espelho, com `mm_por_unidade` já aplicado) dão os mesmos triângulos a
+//!   menos de uma translação. A medição é reaproveitada: a [`Candidata`] e os corpos são os da
+//!   referência, só com o `centro` deslocado pela diferença de translação. Matriz diferente é outra
+//!   medição.
+//! - **Orçamento, não erro.** `max_triangulos_medidos` conta só o que de fato foi medido (o que veio
+//!   do cache não conta). Ao estourar, a medição para: o nó que não coube e os seguintes com malha
+//!   ficam sem candidata, e a cena sai com [`MedicaoIncompleta`].
+//! - **Cancelamento e progresso.** Cada nó com malha confere o cancelamento e avança o progresso
+//!   (etapa "Analisando peças").
 
-use super::{Corpo, ErroCena, Malha, No, Opcoes};
-use crate::candidatas::{Tolerancias, Triangulo, medir, separar_corpos, transformar};
+use super::{Corpo, ErroCena, Malha, MedicaoIncompleta, No, Opcoes};
+use crate::Acompanhamento;
+use crate::candidatas::{Candidata, Tolerancias, Triangulo, medir, separar_corpos, transformar};
+use std::collections::HashMap;
 
-/// Mede cada nó com malha (a malha levada ao espaço global, em mm), conferindo antes o
-/// limite de triângulos somados.
+/// Nome da etapa de medição no progresso.
+const ETAPA: &str = "Analisando peças";
+
+/// Chave do cache: a malha, os milímetros por unidade e a parte linear 3x3 da matriz global (em
+/// bits exatos, para que só matrizes idênticas casem).
+type Chave = (usize, u64, [u64; 9]);
+
+/// O que se mediu de um nó: a referência que as cópias reaproveitam.
+struct Medido {
+    /// Translação da matriz global do nó de referência (unidades do arquivo).
+    translacao: [f64; 3],
+    /// A medição da malha inteira, quando é um corpo só.
+    candidata: Option<Candidata>,
+    /// Os corpos (índices dos triângulos e medição), quando são dois ou mais.
+    corpos: Vec<(Vec<usize>, Option<Candidata>)>,
+}
+
+/// Mede cada nó com malha (a malha levada ao espaço global, em mm), dentro do orçamento de
+/// `opcoes.limites.max_triangulos_medidos` e com as conferências de `acomp`.
 ///
 /// Para cada nó: [`transformar`] com a matriz global e `mm_por_unidade` e
 /// [`separar_corpos`]. Com um corpo só, [`medir`] na malha inteira vai para
-/// [`No::candidata`]. Com dois ou mais corpos, [`No::candidata`] fica `None` (a
-/// medição da malha inteira não vale para uma montagem) e [`medir`] em cada corpo vai
-/// para [`No::corpos`]. Os triângulos de um nó com mais de um corpo contam duas vezes
-/// no limite `max_triangulos_medidos`.
+/// [`No::candidata`]. Com dois ou mais corpos, [`No::candidata`] fica `None` (a medição da malha
+/// inteira não vale para uma montagem) e [`medir`] em cada corpo vai para [`No::corpos`]. Os
+/// triângulos de um nó com mais de um corpo contam duas vezes no orçamento.
+///
+/// Devolve `Some` quando o orçamento acabou antes do fim (veja [`MedicaoIncompleta`]); os nós que
+/// faltaram ficam sem medição. Cancelado, devolve [`ErroCena::Cancelado`].
 pub(crate) fn medir_nos(
     nos: &mut [No],
     malhas: &[Malha],
     mm_por_unidade: f64,
     opcoes: &Opcoes,
-) -> Result<(), ErroCena> {
-    medir_nos_com(nos, malhas, mm_por_unidade, opcoes, separar_corpos)
+    acomp: &Acompanhamento,
+) -> Result<Option<MedicaoIncompleta>, ErroCena> {
+    medir_nos_com(nos, malhas, mm_por_unidade, opcoes, acomp, separar_corpos)
 }
 
-/// Como [`medir_nos`], com a separação de corpos escolhida por quem chama (os testes
-/// usam uma separação própria).
+/// Como [`medir_nos`], com a separação de corpos escolhida por quem chama (os testes usam uma
+/// separação própria).
 fn medir_nos_com(
     nos: &mut [No],
     malhas: &[Malha],
     mm_por_unidade: f64,
     opcoes: &Opcoes,
+    acomp: &Acompanhamento,
     separar: impl Fn(&[Triangulo], &Tolerancias) -> Vec<Vec<usize>>,
-) -> Result<(), ErroCena> {
-    let limites = &opcoes.limites;
-    let mut total = 0usize;
-    for no in nos.iter() {
-        let quantos = no
-            .malha
-            .and_then(|m| malhas.get(m))
-            .map_or(0, |m| m.triangulos.len());
-        total = total.saturating_add(quantos);
-        conferir_total(total, limites.max_triangulos_medidos)?;
-    }
-    for no in nos.iter_mut() {
-        let Some(malha) = no.malha.and_then(|m| malhas.get(m)) else {
+) -> Result<Option<MedicaoIncompleta>, ErroCena> {
+    let limite = opcoes.limites.max_triangulos_medidos;
+    let com_malha = |no: &No| no.malha.is_some_and(|m| m < malhas.len());
+    let total = nos.iter().filter(|n| com_malha(n)).count();
+    acomp.etapa(ETAPA, total as u64);
+
+    let mut cache: HashMap<Chave, Medido> = HashMap::new();
+    let mut gasto = 0usize;
+    let mut feitos = 0u64;
+    for k in 0..nos.len() {
+        let Some(indice) = nos[k].malha.filter(|&m| m < malhas.len()) else {
             continue;
         };
-        let em_mm = transformar(&malha.triangulos, &no.matriz_global, mm_por_unidade);
-        no.corpos.clear();
-        let grupos = separar(&em_mm, &opcoes.tolerancias);
-        if grupos.len() < 2 {
-            no.candidata = medir(&em_mm, &opcoes.tolerancias);
-            continue;
+        conferir_cancelado(acomp)?;
+        let chave = chave_de(indice, &nos[k].matriz_global, mm_por_unidade);
+        if let Some(medido) = cache.get(&chave) {
+            let deslocamento = deslocamento_da_copia(&nos[k], medido, mm_por_unidade);
+            aplicar(&mut nos[k], medido, &deslocamento);
+        } else {
+            let em_mm = transformar(
+                &malhas[indice].triangulos,
+                &nos[k].matriz_global,
+                mm_por_unidade,
+            );
+            let grupos = separar(&em_mm, &opcoes.tolerancias);
+            let custo = if grupos.len() < 2 {
+                em_mm.len()
+            } else {
+                em_mm.len() + grupos.iter().map(Vec::len).sum::<usize>()
+            };
+            if gasto.saturating_add(custo) > limite {
+                // Acabou o orçamento: este nó e os seguintes com malha ficam sem medição.
+                let sem_medir = nos[k..].iter().filter(|n| com_malha(n)).count();
+                return Ok(Some(MedicaoIncompleta {
+                    nos_sem_medir: sem_medir,
+                    limite,
+                }));
+            }
+            gasto += custo;
+            let medido = medir_grupos(&em_mm, grupos, &opcoes.tolerancias, &nos[k]);
+            aplicar(&mut nos[k], &medido, &[0.0; 3]);
+            cache.insert(chave, medido);
         }
-        // Com vários corpos a malha inteira não é uma peça: só valem os corpos.
-        no.candidata = None;
-        // Os triângulos dos corpos são medidos de novo: contam mais uma vez.
-        let em_corpos: usize = grupos.iter().map(Vec::len).sum();
-        total = total.saturating_add(em_corpos);
-        conferir_total(total, limites.max_triangulos_medidos)?;
-        no.corpos = grupos
-            .into_iter()
-            .map(|indices| {
-                let do_corpo: Vec<Triangulo> = indices
-                    .iter()
-                    .filter_map(|&i| em_mm.get(i).copied())
-                    .collect();
-                Corpo {
-                    candidata: medir(&do_corpo, &opcoes.tolerancias),
-                    triangulos: indices,
-                }
-            })
-            .collect();
+        feitos += 1;
+        acomp.avancar(feitos);
     }
-    Ok(())
+    Ok(None)
 }
 
-fn conferir_total(total: usize, maximo: usize) -> Result<(), ErroCena> {
-    if total > maximo {
-        return Err(ErroCena::LimiteExcedido {
-            limite: "o número de triângulos somados nas medições",
-            valor: total as u64,
-            maximo: maximo as u64,
-        });
+/// Mede os triângulos já no espaço global (mm) e separados em corpos.
+fn medir_grupos(
+    em_mm: &[Triangulo],
+    grupos: Vec<Vec<usize>>,
+    tolerancias: &Tolerancias,
+    no: &No,
+) -> Medido {
+    let translacao = [
+        no.matriz_global[12],
+        no.matriz_global[13],
+        no.matriz_global[14],
+    ];
+    if grupos.len() < 2 {
+        return Medido {
+            translacao,
+            candidata: medir(em_mm, tolerancias),
+            corpos: Vec::new(),
+        };
     }
-    Ok(())
+    // Com vários corpos a malha inteira não é uma peça: só valem os corpos.
+    let corpos = grupos
+        .into_iter()
+        .map(|indices| {
+            let do_corpo: Vec<Triangulo> = indices
+                .iter()
+                .filter_map(|&i| em_mm.get(i).copied())
+                .collect();
+            let candidata = medir(&do_corpo, tolerancias);
+            (indices, candidata)
+        })
+        .collect();
+    Medido {
+        translacao,
+        candidata: None,
+        corpos,
+    }
+}
+
+/// O deslocamento, em mm, de um nó cópia em relação à referência do cache.
+fn deslocamento_da_copia(no: &No, medido: &Medido, mm_por_unidade: f64) -> [f64; 3] {
+    [0, 1, 2].map(|i| (no.matriz_global[12 + i] - medido.translacao[i]) * mm_por_unidade)
+}
+
+/// Põe a medição (deslocada pelo `deslocamento`) no nó. Com `[0.0; 3]`, é a medição sem mudança.
+fn aplicar(no: &mut No, medido: &Medido, deslocamento: &[f64; 3]) {
+    no.candidata = medido.candidata.map(|c| deslocar(c, deslocamento));
+    no.corpos = medido
+        .corpos
+        .iter()
+        .map(|(triangulos, candidata)| Corpo {
+            triangulos: triangulos.clone(),
+            candidata: candidata.map(|c| deslocar(c, deslocamento)),
+        })
+        .collect();
+}
+
+/// A candidata com o centro deslocado. Eixos, medidas, material e veio não mudam com a translação.
+fn deslocar(mut candidata: Candidata, deslocamento: &[f64; 3]) -> Candidata {
+    for (centro, d) in candidata.centro.iter_mut().zip(deslocamento) {
+        *centro += d;
+    }
+    candidata
+}
+
+/// A chave do cache de um nó: malha, mm por unidade e parte linear 3x3 da matriz global.
+fn chave_de(malha: usize, matriz: &[f64; 16], mm_por_unidade: f64) -> Chave {
+    const LINEAR: [usize; 9] = [0, 1, 2, 4, 5, 6, 8, 9, 10];
+    (
+        malha,
+        mm_por_unidade.to_bits(),
+        LINEAR.map(|i| matriz[i].to_bits()),
+    )
+}
+
+/// Ponto de consulta: devolve [`ErroCena::Cancelado`] se quem chamou já pediu o cancelamento.
+pub(crate) fn conferir_cancelado(acomp: &Acompanhamento) -> Result<(), ErroCena> {
+    if acomp.cancelado() {
+        Err(ErroCena::Cancelado)
+    } else {
+        Ok(())
+    }
 }
 
 #[cfg(test)]
 mod testes {
     use super::*;
     use crate::cena::matriz::IDENTIDADE;
+    use std::cell::Cell;
 
     /// Caixa de 12 triângulos (a malha do teste), em mm, com um canto em `(x0, 0, 0)`.
     fn caixa(x0: f64, c: f64, l: f64, e: f64) -> Vec<Triangulo> {
@@ -142,6 +255,13 @@ mod testes {
         }
     }
 
+    fn no_na_matriz(malha: usize, matriz: [f64; 16]) -> No {
+        No {
+            matriz_global: matriz,
+            ..no_com_malha(malha)
+        }
+    }
+
     fn malha(triangulos: Vec<Triangulo>) -> Malha {
         Malha {
             nome: None,
@@ -156,11 +276,95 @@ mod testes {
         vec![(0..meio).collect(), (meio..triangulos.len()).collect()]
     }
 
+    fn medir_sem_cancelar(
+        nos: &mut [No],
+        malhas: &[Malha],
+        mm: f64,
+        opcoes: &Opcoes,
+    ) -> Result<Option<MedicaoIncompleta>, ErroCena> {
+        medir_nos(nos, malhas, mm, opcoes, &Acompanhamento::default())
+    }
+
+    /// A medição antiga, nó a nó, sem cache nem orçamento: é o oráculo dos testes.
+    fn medir_cada_no(nos: &mut [No], malhas: &[Malha], mm: f64, opcoes: &Opcoes) {
+        for no in nos.iter_mut() {
+            let Some(m) = no.malha.and_then(|m| malhas.get(m)) else {
+                continue;
+            };
+            let em_mm = transformar(&m.triangulos, &no.matriz_global, mm);
+            let grupos = separar_corpos(&em_mm, &opcoes.tolerancias);
+            no.corpos.clear();
+            if grupos.len() < 2 {
+                no.candidata = medir(&em_mm, &opcoes.tolerancias);
+                continue;
+            }
+            no.candidata = None;
+            no.corpos = grupos
+                .into_iter()
+                .map(|indices| {
+                    let do_corpo: Vec<Triangulo> = indices.iter().map(|&i| em_mm[i]).collect();
+                    Corpo {
+                        candidata: medir(&do_corpo, &opcoes.tolerancias),
+                        triangulos: indices,
+                    }
+                })
+                .collect();
+        }
+    }
+
+    /// Compara duas candidatas: medidas e centro com 1e-6 mm, eixos e veio com 1e-9, o resto igual.
+    fn assert_candidatas_iguais(a: Option<Candidata>, b: Option<Candidata>, onde: &str) {
+        match (a, b) {
+            (None, None) => {}
+            (Some(a), Some(b)) => {
+                for (x, y, nome) in [
+                    (a.comprimento_mm, b.comprimento_mm, "comprimento"),
+                    (a.largura_mm, b.largura_mm, "largura"),
+                    (a.espessura_mm, b.espessura_mm, "espessura"),
+                ] {
+                    assert!((x - y).abs() < 1e-6, "{onde}: {nome} {x} x {y}");
+                }
+                for k in 0..3 {
+                    assert!(
+                        (a.centro[k] - b.centro[k]).abs() < 1e-6,
+                        "{onde}: centro[{k}] {} x {}",
+                        a.centro[k],
+                        b.centro[k]
+                    );
+                    for (x, y) in [
+                        (a.eixo_comprimento[k], b.eixo_comprimento[k]),
+                        (a.eixo_largura[k], b.eixo_largura[k]),
+                        (a.eixo_espessura[k], b.eixo_espessura[k]),
+                    ] {
+                        assert!((x - y).abs() < 1e-9, "{onde}: eixo {x} x {y}");
+                    }
+                }
+                assert_eq!(a.retangular, b.retangular, "{onde}: retangular");
+                assert_eq!(
+                    a.espessura_constante, b.espessura_constante,
+                    "{onde}: constante"
+                );
+                assert_eq!(a.material, b.material, "{onde}: material");
+                match (a.veio, b.veio) {
+                    (None, None) => {}
+                    (Some(va), Some(vb)) => {
+                        assert_eq!(va.origem, vb.origem, "{onde}: origem do veio");
+                        for k in 0..3 {
+                            assert!((va.direcao[k] - vb.direcao[k]).abs() < 1e-9, "{onde}: veio");
+                        }
+                    }
+                    (va, vb) => panic!("{onde}: veio {va:?} x {vb:?}"),
+                }
+            }
+            (a, b) => panic!("{onde}: uma candidata é {a:?} e a outra {b:?}"),
+        }
+    }
+
     #[test]
     fn um_corpo_deixa_corpos_vazio() {
         let malhas = [malha(caixa(0.0, 600.0, 400.0, 18.0))];
         let mut nos = [no_com_malha(0)];
-        medir_nos(&mut nos, &malhas, 1.0, &Opcoes::default()).unwrap();
+        medir_sem_cancelar(&mut nos, &malhas, 1.0, &Opcoes::default()).unwrap();
         assert!(nos[0].candidata.is_some());
         assert!(nos[0].corpos.is_empty());
     }
@@ -171,7 +375,15 @@ mod testes {
         triangulos.extend(caixa(1000.0, 500.0, 300.0, 15.0));
         let malhas = [malha(triangulos)];
         let mut nos = [no_com_malha(0)];
-        medir_nos_com(&mut nos, &malhas, 1.0, &Opcoes::default(), dois_corpos).unwrap();
+        medir_nos_com(
+            &mut nos,
+            &malhas,
+            1.0,
+            &Opcoes::default(),
+            &Acompanhamento::default(),
+            dois_corpos,
+        )
+        .unwrap();
         // A malha inteira (duas caixas afastadas) não é candidata; cada corpo é.
         assert!(nos[0].candidata.is_none());
         assert_eq!(nos[0].corpos.len(), 2);
@@ -195,7 +407,15 @@ mod testes {
         // inteira daria uma chapa, mas com dois corpos a medição inteira não vale.
         let malhas = [malha(caixa(0.0, 600.0, 400.0, 18.0))];
         let mut nos = [no_com_malha(0)];
-        medir_nos_com(&mut nos, &malhas, 1.0, &Opcoes::default(), dois_corpos).unwrap();
+        medir_nos_com(
+            &mut nos,
+            &malhas,
+            1.0,
+            &Opcoes::default(),
+            &Acompanhamento::default(),
+            dois_corpos,
+        )
+        .unwrap();
         assert_eq!(nos[0].corpos.len(), 2);
         assert!(nos[0].candidata.is_none());
     }
@@ -205,14 +425,54 @@ mod testes {
         // Caixa em metros: 0,6 x 0,4 x 0,018.
         let malhas = [malha(caixa(0.0, 0.6, 0.4, 0.018))];
         let mut nos = [no_com_malha(0)];
-        medir_nos(&mut nos, &malhas, 1000.0, &Opcoes::default()).unwrap();
+        medir_sem_cancelar(&mut nos, &malhas, 1000.0, &Opcoes::default()).unwrap();
         let c = nos[0].candidata.unwrap();
         assert!((c.comprimento_mm - 600.0).abs() < 1e-6);
         assert!((c.espessura_mm - 18.0).abs() < 1e-6);
     }
 
     #[test]
-    fn nos_com_mais_de_um_corpo_contam_duas_vezes_no_limite() {
+    fn orcamento_para_no_meio_e_nao_e_erro() {
+        // Dois nós com a mesma malha (12 triângulos cada). Com orçamento de 11, o primeiro já não
+        // cabe: nenhum nó é medido, e a cena sai com a informação do que faltou.
+        let malhas = [malha(caixa(0.0, 600.0, 400.0, 18.0))];
+        let mut nos = [no_com_malha(0), no_com_malha(0)];
+        let mut opcoes = Opcoes::default();
+        opcoes.limites.max_triangulos_medidos = 11;
+        let incompleta = medir_sem_cancelar(&mut nos, &malhas, 1.0, &opcoes)
+            .unwrap()
+            .unwrap();
+        assert_eq!(incompleta.nos_sem_medir, 2);
+        assert_eq!(incompleta.limite, 11);
+        assert!(
+            nos.iter()
+                .all(|n| n.candidata.is_none() && n.corpos.is_empty())
+        );
+    }
+
+    #[test]
+    fn orcamento_deixa_medidos_os_nos_que_couberam() {
+        // Primeiro nó (12 triângulos) cabe no orçamento de 12; o segundo, de outra malha, não.
+        let malhas = [
+            malha(caixa(0.0, 600.0, 400.0, 18.0)),
+            malha(caixa(0.0, 500.0, 300.0, 15.0)),
+        ];
+        let mut nos = [no_com_malha(0), no_com_malha(1), no_com_malha(0)];
+        let mut opcoes = Opcoes::default();
+        opcoes.limites.max_triangulos_medidos = 12;
+        let incompleta = medir_sem_cancelar(&mut nos, &malhas, 1.0, &opcoes)
+            .unwrap()
+            .unwrap();
+        // O nó 0 é medido; o nó 1 (outra malha) estoura; o nó 2 (a mesma malha do nó 0) também
+        // fica sem medição, porque a medição para de vez no primeiro nó que não coube.
+        assert_eq!(incompleta.nos_sem_medir, 2);
+        assert!(nos[0].candidata.is_some());
+        assert!(nos[1].candidata.is_none());
+        assert!(nos[2].candidata.is_none());
+    }
+
+    #[test]
+    fn nos_com_mais_de_um_corpo_contam_duas_vezes_no_orcamento() {
         let mut triangulos = caixa(0.0, 600.0, 400.0, 18.0);
         triangulos.extend(caixa(1000.0, 500.0, 300.0, 15.0));
         let malhas = [malha(triangulos)];
@@ -220,28 +480,181 @@ mod testes {
         // 24 triângulos na primeira conta; 48 contando os corpos.
         opcoes.limites.max_triangulos_medidos = 47;
         let mut nos = [no_com_malha(0)];
-        let erro = medir_nos_com(&mut nos, &malhas, 1.0, &opcoes, dois_corpos).unwrap_err();
-        assert_eq!(
-            erro,
-            ErroCena::LimiteExcedido {
-                limite: "o número de triângulos somados nas medições",
-                valor: 48,
-                maximo: 47,
-            }
-        );
+        let incompleta = medir_nos_com(
+            &mut nos,
+            &malhas,
+            1.0,
+            &opcoes,
+            &Acompanhamento::default(),
+            dois_corpos,
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(incompleta.nos_sem_medir, 1);
+        assert!(nos[0].corpos.is_empty());
         opcoes.limites.max_triangulos_medidos = 48;
-        medir_nos_com(&mut nos, &malhas, 1.0, &opcoes, dois_corpos).unwrap();
+        let inteira = medir_nos_com(
+            &mut nos,
+            &malhas,
+            1.0,
+            &opcoes,
+            &Acompanhamento::default(),
+            dois_corpos,
+        )
+        .unwrap();
+        assert!(inteira.is_none());
         assert_eq!(nos[0].corpos.len(), 2);
     }
 
     #[test]
-    fn limite_conta_um_no_por_malha_usada() {
+    fn copias_identicas_nao_contam_no_orcamento() {
+        // Uma malha de 12 triângulos em dois nós com a mesma matriz. O orçamento de 12 cabe o
+        // primeiro nó; o segundo sai do cache e não gasta nada, então a medição termina inteira.
         let malhas = [malha(caixa(0.0, 600.0, 400.0, 18.0))];
         let mut nos = [no_com_malha(0), no_com_malha(0)];
         let mut opcoes = Opcoes::default();
-        opcoes.limites.max_triangulos_medidos = 23;
-        assert!(medir_nos(&mut nos, &malhas, 1.0, &opcoes).is_err());
-        opcoes.limites.max_triangulos_medidos = 24;
-        assert!(medir_nos(&mut nos, &malhas, 1.0, &opcoes).is_ok());
+        opcoes.limites.max_triangulos_medidos = 12;
+        assert!(
+            medir_sem_cancelar(&mut nos, &malhas, 1.0, &opcoes)
+                .unwrap()
+                .is_none()
+        );
+        assert!(nos[0].candidata.is_some());
+        assert!(nos[1].candidata.is_some());
+    }
+
+    #[test]
+    fn medir_uma_vez_por_malha_da_o_mesmo_que_medir_cada_no() {
+        // Caixas e uma malha de dois corpos; nós cópias transladadas, rotacionadas, espelhadas e
+        // escalonadas. Os nós com a mesma parte linear usam o cache: o resultado tem de ser o de
+        // medir cada um.
+        let rotacao_z = [
+            0.0, 1.0, 0.0, 0.0, //
+            -1.0, 0.0, 0.0, 0.0, //
+            0.0, 0.0, 1.0, 0.0, //
+            3000.0, 0.0, 0.0, 1.0,
+        ];
+        let espelho_x = [
+            -1.0, 0.0, 0.0, 0.0, //
+            0.0, 1.0, 0.0, 0.0, //
+            0.0, 0.0, 1.0, 0.0, //
+            -500.0, 0.0, 0.0, 1.0,
+        ];
+        let escala_dois = [
+            2.0, 0.0, 0.0, 0.0, //
+            0.0, 2.0, 0.0, 0.0, //
+            0.0, 0.0, 2.0, 0.0, //
+            0.0, 0.0, 0.0, 1.0,
+        ];
+        let transladado = |x: f64, y: f64, z: f64| {
+            let mut m = IDENTIDADE;
+            m[12] = x;
+            m[13] = y;
+            m[14] = z;
+            m
+        };
+        let mut dois_no_mesmo = caixa(0.0, 600.0, 400.0, 18.0);
+        dois_no_mesmo.extend(caixa(1000.0, 500.0, 300.0, 15.0));
+        let malhas = [malha(caixa(0.0, 600.0, 400.0, 18.0)), malha(dois_no_mesmo)];
+        let mut nos = vec![
+            no_na_matriz(0, IDENTIDADE),
+            no_na_matriz(0, transladado(1000.0, 0.0, 0.0)),
+            no_na_matriz(0, transladado(0.0, 2000.0, 500.0)),
+            no_na_matriz(0, rotacao_z),
+            no_na_matriz(0, espelho_x),
+            no_na_matriz(1, IDENTIDADE),
+            no_na_matriz(1, transladado(0.0, 5000.0, 0.0)),
+            no_na_matriz(0, escala_dois),
+            no_na_matriz(0, transladado(-700.0, -300.0, 40.0)),
+        ];
+        let mut oraculo = nos.clone();
+        let opcoes = Opcoes::default();
+        assert!(
+            medir_sem_cancelar(&mut nos, &malhas, 1.0, &opcoes)
+                .unwrap()
+                .is_none()
+        );
+        medir_cada_no(&mut oraculo, &malhas, 1.0, &opcoes);
+        for (k, (a, b)) in nos.iter().zip(&oraculo).enumerate() {
+            assert_candidatas_iguais(a.candidata, b.candidata, &format!("nó {k}"));
+            assert_eq!(a.corpos.len(), b.corpos.len(), "nó {k}: corpos");
+            for (c, d) in a.corpos.iter().zip(&b.corpos) {
+                assert_eq!(c.triangulos, d.triangulos, "nó {k}: índices dos corpos");
+                assert_candidatas_iguais(c.candidata, d.candidata, &format!("nó {k} corpo"));
+            }
+        }
+    }
+
+    #[test]
+    fn mm_por_unidade_diferente_nao_reaproveita_o_cache() {
+        // Mesma malha e mesma matriz, com mm por unidade diferentes: a medição tem de sair de novo
+        // (a caixa vira 600 x 400 x 18 mm, e depois 300 x 200 x 9 mm).
+        let malhas = [malha(caixa(0.0, 600.0, 400.0, 18.0))];
+        let mut nos = [no_com_malha(0)];
+        medir_sem_cancelar(&mut nos, &malhas, 1.0, &Opcoes::default()).unwrap();
+        assert!((nos[0].candidata.unwrap().comprimento_mm - 600.0).abs() < 1e-6);
+        medir_sem_cancelar(&mut nos, &malhas, 0.5, &Opcoes::default()).unwrap();
+        assert!((nos[0].candidata.unwrap().comprimento_mm - 300.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn cancelado_antes_de_comecar_devolve_cancelado() {
+        let malhas = [malha(caixa(0.0, 600.0, 400.0, 18.0))];
+        let mut nos = [no_com_malha(0)];
+        let acomp = Acompanhamento::default();
+        acomp.cancelar();
+        let erro = medir_nos(&mut nos, &malhas, 1.0, &Opcoes::default(), &acomp).unwrap_err();
+        assert_eq!(erro, ErroCena::Cancelado);
+    }
+
+    #[test]
+    fn cancelado_no_meio_da_medicao_para_no_no_seguinte() {
+        // Quem cancela é a própria separação de corpos, na primeira medição: o primeiro nó é
+        // medido até o fim e o segundo (outra malha) nem começa.
+        let malhas = [
+            malha(caixa(0.0, 600.0, 400.0, 18.0)),
+            malha(caixa(0.0, 500.0, 300.0, 15.0)),
+        ];
+        let mut nos = [no_com_malha(0), no_com_malha(1)];
+        let acomp = Acompanhamento::default();
+        let chamadas = Cell::new(0usize);
+        let cancelar_na_primeira = |t: &[Triangulo], _: &Tolerancias| {
+            chamadas.set(chamadas.get() + 1);
+            if chamadas.get() == 1 {
+                acomp.cancelar();
+            }
+            vec![(0..t.len()).collect()]
+        };
+        let erro = medir_nos_com(
+            &mut nos,
+            &malhas,
+            1.0,
+            &Opcoes::default(),
+            &acomp,
+            cancelar_na_primeira,
+        )
+        .unwrap_err();
+        assert_eq!(erro, ErroCena::Cancelado);
+        assert_eq!(chamadas.get(), 1);
+        assert!(nos[0].candidata.is_some());
+        assert!(nos[1].candidata.is_none());
+    }
+
+    #[test]
+    fn progresso_chega_ao_total_de_nos_com_malha() {
+        let malhas = [malha(caixa(0.0, 600.0, 400.0, 18.0))];
+        let mut nos = [
+            no_com_malha(0),
+            no_com_malha(0),
+            No {
+                malha: None,
+                ..no_com_malha(0)
+            },
+        ];
+        let acomp = Acompanhamento::default();
+        medir_nos(&mut nos, &malhas, 1.0, &Opcoes::default(), &acomp).unwrap();
+        let progresso = acomp.progresso();
+        assert_eq!(progresso.etapa, ETAPA);
+        assert_eq!(progresso.fracao, Some(1.0));
     }
 }

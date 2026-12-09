@@ -33,12 +33,14 @@
 //!   **sai por `resume_unwind`** (não passa pelo panic hook, não imprime nada). A OpenSKP não usa
 //!   `catch_unwind`, então o sinal chega até o `catch_unwind` deste pacote.
 //! - **Na conversão direta.** A cada mil nós e malhas (`conversao`), e antes e depois da conversão.
+//! - **Na montagem da cena do importador** (medição de chapas, `importador::montar_acompanhado`):
+//!   antes de medir cada nó. Um modelo cancelado para em um nó de medição.
 //! - **Entre as etapas**, antes de montar a cena do importador.
 //!
 //! **Limite:** entre dois pontos de consulta a thread não olha nada. Isso inclui a descompressão de
-//! um bloco grande e **todo o trabalho de montar a cena do importador** (medição de chapas): nesses
-//! trechos, quem chamou larga a espera, mas a thread só para no ponto seguinte. A vaga da leitura
-//! continua ocupada até lá (ver "Memória e leituras soltas").
+//! um bloco grande (a OpenSKP não relata progresso ali): nesse trecho, quem chamou larga a espera,
+//! mas a thread só para no ponto seguinte. A vaga da leitura continua ocupada até lá (ver "Memória e
+//! leituras soltas").
 //!
 //! # Limite de instâncias durante a montagem
 //!
@@ -79,8 +81,8 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
-use importador::Formato;
 use importador::recursos::SemRecursos;
+use importador::{Acompanhamento, ErroImportacao, Formato};
 use openskp::instanced_glb::{InstancedGlbOptions, to_instanced_glb};
 use openskp::internal::vff;
 use openskp::observability::{
@@ -133,20 +135,41 @@ impl std::fmt::Debug for LeituraCena {
 /// Lê um arquivo .skp do disco (leitura protegida, ver a documentação do crate).
 pub fn ler_arquivo(caminho: impl AsRef<Path>, opcoes: &Opcoes) -> Result<Leitura, Erro> {
     let (bytes, tempo_disco) = ler_do_disco(caminho.as_ref(), opcoes)?;
-    let mut leitura = ler_com(bytes, opcoes, Modo::Leitura, Injecao::default())?.leitura;
+    let mut leitura = ler_com(
+        bytes,
+        opcoes,
+        Modo::Leitura,
+        Injecao::default(),
+        &Acompanhamento::default(),
+    )?
+    .leitura;
     leitura.relatorio.tempo_disco = Some(tempo_disco);
     Ok(leitura)
 }
 
 /// Lê um .skp que já está na memória (aceita `Vec<u8>`, sem cópia, ou `&[u8]`).
 pub fn ler_bytes(bytes: impl Into<Vec<u8>>, opcoes: &Opcoes) -> Result<Leitura, Erro> {
-    ler_com(bytes.into(), opcoes, Modo::Leitura, Injecao::default()).map(|saida| saida.leitura)
+    ler_com(
+        bytes.into(),
+        opcoes,
+        Modo::Leitura,
+        Injecao::default(),
+        &Acompanhamento::default(),
+    )
+    .map(|saida| saida.leitura)
 }
 
 /// Lê um .skp da memória e leva o modelo à [`importador::Cena`] pela conversão direta (sem GLB), com
 /// os mesmos limites de [`ler_bytes`] e a conversão dentro da mesma thread.
 pub fn ler_como_cena(bytes: impl Into<Vec<u8>>, opcoes: &Opcoes) -> Result<LeituraCena, Erro> {
-    ler_com(bytes.into(), opcoes, Modo::Cena, Injecao::default()).map(Saida::em_cena)
+    ler_com(
+        bytes.into(),
+        opcoes,
+        Modo::Cena,
+        Injecao::default(),
+        &Acompanhamento::default(),
+    )
+    .map(Saida::em_cena)
 }
 
 /// Lê um .skp do disco e leva o modelo à [`importador::Cena`] pela conversão direta (ver
@@ -156,7 +179,13 @@ pub fn ler_arquivo_como_cena(
     opcoes: &Opcoes,
 ) -> Result<LeituraCena, Erro> {
     let (bytes, tempo_disco) = ler_do_disco(caminho.as_ref(), opcoes)?;
-    let mut saida = ler_com(bytes, opcoes, Modo::Cena, Injecao::default())?;
+    let mut saida = ler_com(
+        bytes,
+        opcoes,
+        Modo::Cena,
+        Injecao::default(),
+        &Acompanhamento::default(),
+    )?;
     saida.leitura.relatorio.tempo_disco = Some(tempo_disco);
     Ok(Saida::em_cena(saida))
 }
@@ -168,7 +197,46 @@ pub fn ler_como_cena_pelo_glb(
     bytes: impl Into<Vec<u8>>,
     opcoes: &Opcoes,
 ) -> Result<LeituraCena, Erro> {
-    ler_com(bytes.into(), opcoes, Modo::CenaPeloGlb, Injecao::default()).map(Saida::em_cena)
+    ler_com(
+        bytes.into(),
+        opcoes,
+        Modo::CenaPeloGlb,
+        Injecao::default(),
+        &Acompanhamento::default(),
+    )
+    .map(Saida::em_cena)
+}
+
+/// Como [`ler_como_cena`], com cancelamento e progresso de `acomp` (ver [`Acompanhamento`]).
+///
+/// Cancelado com [`Acompanhamento::cancelar`], devolve [`Erro::Cancelado`]: a espera de quem chama vê o
+/// sinal em até 25 ms, e a thread para no próximo ponto de consulta, que agora inclui o laço da montagem
+/// (cada nó com malha). O progresso passa pelas etapas "Lendo o .skp", "Montando a cena" e "Analisando
+/// peças" (esta última com a fração dos nós com malha já medidos).
+pub fn ler_como_cena_acompanhado(
+    bytes: impl Into<Vec<u8>>,
+    opcoes: &Opcoes,
+    acomp: &Acompanhamento,
+) -> Result<LeituraCena, Erro> {
+    ler_com(bytes.into(), opcoes, Modo::Cena, Injecao::default(), acomp).map(Saida::em_cena)
+}
+
+/// Como [`ler_arquivo_como_cena`], com cancelamento e progresso de `acomp` (ver
+/// [`ler_como_cena_acompanhado`]). O arquivo é lido na própria chamada, antes da thread de leitura, e o
+/// cancelamento é conferido antes da leitura da OpenSKP.
+pub fn ler_arquivo_como_cena_acompanhado(
+    caminho: impl AsRef<Path>,
+    opcoes: &Opcoes,
+    acomp: &Acompanhamento,
+) -> Result<LeituraCena, Erro> {
+    acomp.etapa("Lendo o .skp", 0);
+    if acomp.cancelado() {
+        return Err(Erro::Cancelado);
+    }
+    let (bytes, tempo_disco) = ler_do_disco(caminho.as_ref(), opcoes)?;
+    let mut saida = ler_com(bytes, opcoes, Modo::Cena, Injecao::default(), acomp)?;
+    saida.leitura.relatorio.tempo_disco = Some(tempo_disco);
+    Ok(Saida::em_cena(saida))
 }
 
 /// Leituras da OpenSKP ativas agora no processo: as que o chamador ainda espera e as que ele
@@ -303,7 +371,13 @@ struct Injecao {
 /// Avisos da OpenSKP, compartilhados entre a thread e quem monta o relatório.
 type AvisosCompartilhados = Arc<Mutex<relatorio::Avisos>>;
 
-fn ler_com(bytes: Vec<u8>, opcoes: &Opcoes, modo: Modo, injecao: Injecao) -> Result<Saida, Erro> {
+fn ler_com(
+    bytes: Vec<u8>,
+    opcoes: &Opcoes,
+    modo: Modo,
+    injecao: Injecao,
+    acomp: &Acompanhamento,
+) -> Result<Saida, Erro> {
     if bytes.len() as u64 > opcoes.tamanho_maximo_arquivo {
         return Err(Erro::ArquivoGrande {
             tamanho: bytes.len() as u64,
@@ -332,9 +406,14 @@ fn ler_com(bytes: Vec<u8>, opcoes: &Opcoes, modo: Modo, injecao: Injecao) -> Res
     let numero_versao = numero_da_versao(&bytes);
     let tamanho_arquivo = bytes.len() as u64;
 
+    // Quem já desistiu nem começa: não se reserva vaga nem se cria thread.
+    if acomp.cancelado() {
+        return Err(Erro::Cancelado);
+    }
     // A vaga é reservada aqui e entregue à thread, que a devolve ao terminar.
     let vaga = Vaga::reservar(opcoes.leituras_simultaneas_maximas)?;
     let cancelar = Arc::new(AtomicBool::new(false));
+    let acomp_thread = acomp.clone();
     let avisos: AvisosCompartilhados = Arc::new(Mutex::new(relatorio::Avisos::default()));
     let limites = LimitesSaida::de(opcoes);
     let (envio, recebimento) = mpsc::channel::<Result<Saida, Erro>>();
@@ -352,6 +431,7 @@ fn ler_com(bytes: Vec<u8>, opcoes: &Opcoes, modo: Modo, injecao: Injecao) -> Res
                     &bytes,
                     Contexto {
                         modo,
+                        acomp: acomp_thread,
                         cancelar: cancelar_da_thread,
                         avisos: avisos_thread,
                         limites,
@@ -402,10 +482,11 @@ fn ler_com(bytes: Vec<u8>, opcoes: &Opcoes, modo: Modo, injecao: Injecao) -> Res
     // do tempo máximo é conferido a cada fatia. `Duration::MAX` estoura o `Instant`: vira sem prazo.
     let prazo = Instant::now().checked_add(opcoes.tempo_maximo);
     loop {
-        if opcoes
-            .cancelamento
-            .as_ref()
-            .is_some_and(|c| c.load(Ordering::SeqCst))
+        if acomp.cancelado()
+            || opcoes
+                .cancelamento
+                .as_ref()
+                .is_some_and(|c| c.load(Ordering::SeqCst))
         {
             cancelar.store(true, Ordering::SeqCst);
             return Err(Erro::Cancelado);
@@ -460,6 +541,8 @@ impl LimitesSaida {
 /// O que a thread precisa além dos bytes.
 struct Contexto {
     modo: Modo,
+    /// O acompanhamento de quem chamou: a montagem da cena confere o cancelamento nele e avança o progresso.
+    acomp: Acompanhamento,
     cancelar: Arc<AtomicBool>,
     avisos: AvisosCompartilhados,
     limites: LimitesSaida,
@@ -475,6 +558,7 @@ struct Contexto {
 fn trabalhar(bytes: &[u8], contexto: Contexto) -> Result<Saida, Erro> {
     let Contexto {
         modo,
+        acomp,
         cancelar,
         avisos,
         limites,
@@ -498,6 +582,7 @@ fn trabalhar(bytes: &[u8], contexto: Contexto) -> Result<Saida, Erro> {
         ..ParseOptions::default()
     };
     let inicio = Instant::now();
+    acomp.etapa("Lendo o .skp", 0);
     let cena = match leitor {
         Some(interpretar) => interpretar(bytes, &opcoes_skp, Arc::clone(&cancelar)),
         None => openskp::parser::build_instanced_scene(bytes, &opcoes_skp),
@@ -531,12 +616,14 @@ fn trabalhar(bytes: &[u8], contexto: Contexto) -> Result<Saida, Erro> {
         // Ponto de consulta antes da conversão: se a leitura já foi abandonada, ela nem começa.
         conferir_cancelamento(&cancelar)?;
         let inicio_conversao = Instant::now();
+        acomp.etapa("Montando a cena", 0);
         let bruta = conversao::cena_bruta(&cena, numero_versao.as_deref(), &cancelar)?;
         avisar(&depois_da_etapa, Etapa::Conversao);
-        // Ponto de consulta antes de montar: a medição de chapas (`montar`) não tem consulta dentro.
+        // A medição de chapas (a parte lenta) confere o cancelamento e avança o progresso a cada nó.
         conferir_cancelamento(&cancelar)?;
-        let importada = importador::cena::montar(bruta, &importador::Opcoes::default())
-            .map_err(conversao::erro_da_montagem)?;
+        let importada =
+            importador::cena::montar_acompanhado(bruta, &importador::Opcoes::default(), &acomp)
+                .map_err(conversao::erro_da_montagem)?;
         avisar(&depois_da_etapa, Etapa::Importador);
         relatorio.tempo_conversao = Some(inicio_conversao.elapsed());
         relatorio.contar_importador(&importada);
@@ -564,13 +651,17 @@ fn trabalhar(bytes: &[u8], contexto: Contexto) -> Result<Saida, Erro> {
     avisar(&depois_da_etapa, Etapa::Glb);
     // Ponto de consulta antes do importador (o trecho mais longo da conversão, sem consulta lá dentro).
     conferir_cancelamento(&cancelar)?;
-    let importada = importador::ler_bytes(
+    let importada = importador::ler_bytes_acompanhado(
         Formato::Glb,
         &glb,
         &SemRecursos,
         &importador::Opcoes::default(),
+        &acomp,
     )
-    .map_err(Erro::Importador)?;
+    .map_err(|e| match e {
+        ErroImportacao::Cancelado => Erro::Cancelado,
+        outro => Erro::Importador(outro),
+    })?;
     avisar(&depois_da_etapa, Etapa::Importador);
     relatorio.tempo_conversao = Some(inicio_conversao.elapsed());
     relatorio.contar_importador(&importada);
@@ -833,7 +924,14 @@ pub mod interno_para_testes {
             leitor: ganchos.leitor.map(|l| l.0),
             depois_da_etapa: ganchos.depois_da_etapa,
         };
-        ler_com(bytes.into(), opcoes, modo, injecao).map(Saida::em_cena)
+        ler_com(
+            bytes.into(),
+            opcoes,
+            modo,
+            injecao,
+            &Acompanhamento::default(),
+        )
+        .map(Saida::em_cena)
     }
 
     /// Lê como [`ler_bytes`], mas com o leitor injetado no lugar da OpenSKP.
@@ -846,7 +944,14 @@ pub mod interno_para_testes {
             leitor: Some(leitor.0),
             depois_da_etapa: None,
         };
-        ler_com(bytes.into(), opcoes, Modo::Leitura, injecao).map(|s| s.leitura)
+        ler_com(
+            bytes.into(),
+            opcoes,
+            Modo::Leitura,
+            injecao,
+            &Acompanhamento::default(),
+        )
+        .map(|s| s.leitura)
     }
 
     /// Leitor que dá panic com este texto.

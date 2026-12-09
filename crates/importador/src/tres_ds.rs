@@ -79,9 +79,10 @@ mod material;
 
 pub use erro::Erro3ds;
 
+use crate::Acompanhamento;
 use crate::cena::{
     Cena, CenaBruta, Eixo, ErroCena, Formato, Malha, Material, NoBruto, Opcoes, Textura, matriz,
-    montar,
+    montar_acompanhado,
 };
 use crate::recursos::Recursos;
 use blocos::{Blocos, EDITOR, ESCALA_MESTRE, KEYFRAMER, MATERIAL, OBJETO, PRINCIPAL};
@@ -97,7 +98,17 @@ use std::collections::HashMap;
 /// em [`Cena::texturas`]). Devolve a cena com a medição de chapa de cada nó com malha
 /// (e dos corpos soltos). Para bytes corrompidos o resultado é um [`Erro3ds`], não um
 /// pânico. Veja os detalhes e decisões na documentação do módulo.
-pub fn ler_3ds(bytes: &[u8], _recursos: &dyn Recursos, opcoes: &Opcoes) -> Result<Cena, Erro3ds> {
+pub fn ler_3ds(bytes: &[u8], recursos: &dyn Recursos, opcoes: &Opcoes) -> Result<Cena, Erro3ds> {
+    ler_3ds_acompanhado(bytes, recursos, opcoes, &Acompanhamento::default())
+}
+
+/// Como [`ler_3ds`], com cancelamento e progresso de `acomp` (veja [`crate::Acompanhamento`]).
+pub fn ler_3ds_acompanhado(
+    bytes: &[u8],
+    _recursos: &dyn Recursos,
+    opcoes: &Opcoes,
+    acomp: &Acompanhamento,
+) -> Result<Cena, Erro3ds> {
     let limites = &opcoes.limites;
     if bytes.len() > limites.tamanho_max_bytes {
         return Err(ErroCena::LimiteExcedido {
@@ -348,7 +359,7 @@ pub fn ler_3ds(bytes: &[u8], _recursos: &dyn Recursos, opcoes: &Opcoes) -> Resul
         gerador: None,
         extras,
     };
-    Ok(montar(bruta, opcoes)?)
+    Ok(montar_acompanhado(bruta, opcoes, acomp)?)
 }
 
 /// Confere o cabeçalho e devolve o bloco principal (`0x4D4D`). Bytes depois do fim dele

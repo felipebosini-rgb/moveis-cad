@@ -62,7 +62,8 @@ mod xml;
 
 pub use erro::ErroCollada;
 
-use crate::cena::{Cena, CenaBruta, Eixo, Formato, Opcoes, montar};
+use crate::Acompanhamento;
+use crate::cena::{Cena, CenaBruta, Eixo, Formato, Opcoes, montar_acompanhado};
 use crate::recursos::Recursos;
 use roxmltree::Node;
 
@@ -75,8 +76,18 @@ use roxmltree::Node;
 /// Para bytes corrompidos o resultado é um [`ErroCollada`], não um pânico.
 pub fn ler_collada(
     bytes: &[u8],
+    recursos: &dyn Recursos,
+    opcoes: &Opcoes,
+) -> Result<Cena, ErroCollada> {
+    ler_collada_acompanhado(bytes, recursos, opcoes, &Acompanhamento::default())
+}
+
+/// Como [`ler_collada`], com cancelamento e progresso de `acomp` (veja [`crate::Acompanhamento`]).
+pub fn ler_collada_acompanhado(
+    bytes: &[u8],
     _recursos: &dyn Recursos,
     opcoes: &Opcoes,
+    acomp: &Acompanhamento,
 ) -> Result<Cena, ErroCollada> {
     let limites = &opcoes.limites;
     if bytes.len() > limites.tamanho_max_bytes {
@@ -115,7 +126,7 @@ pub fn ler_collada(
         gerador: asset.gerador,
         extras: None,
     };
-    Ok(montar(bruta, opcoes)?)
+    Ok(montar_acompanhado(bruta, opcoes, acomp)?)
 }
 
 /// O que o `asset` informa.

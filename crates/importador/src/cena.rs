@@ -14,6 +14,14 @@
 //! ([`No::candidata`], [`Corpo::candidata`]) é feita em milímetros, depois de aplicar a
 //! matriz global do nó.
 //!
+//! # Medição de modelos grandes
+//!
+//! Cópias de uma mesma malha com a mesma parte linear da matriz global (mesma rotação, escala e
+//! espelho) são medidas uma vez e reaproveitadas, com o centro deslocado pela translação. O
+//! orçamento [`Limites::max_triangulos_medidos`] conta só o que foi medido; passar dele para a
+//! medição e deixa [`Cena::medicao_incompleta`] dizendo quantos nós ficaram sem medição. Cancelar
+//! a leitura (com [`crate::Acompanhamento`]) para a medição no próximo nó.
+//!
 //! # Corpos soltos
 //!
 //! Um móvel que vem como um objeto só (uma malha com vários painéis) é separado em
@@ -30,7 +38,7 @@ mod medir;
 mod montar;
 
 pub use erro::{ErroCena, ProblemaHierarquia};
-pub use montar::montar;
+pub use montar::{montar, montar_acompanhado};
 
 pub(crate) use medir::medir_nos;
 
@@ -91,10 +99,12 @@ pub struct Limites {
     /// conta uma vez). Padrão: 4 milhões. O mesmo valor limita o total de elementos
     /// de acessores esparsos verificados na leitura (contados a cada acessor aberto).
     pub max_triangulos_lidos: usize,
-    /// Máximo de triângulos somados em todas as medições, isto é, a soma, por nó com
-    /// malha, dos triângulos da malha (uma malha usada por 10 nós conta 10 vezes). Os
-    /// triângulos de um nó com mais de um corpo solto contam duas vezes (na medição da
-    /// malha inteira do nó e na dos corpos). Padrão: 20 milhões.
+    /// Orçamento de triângulos medidos: a soma dos triângulos de cada medição feita de fato.
+    /// Cópias de uma malha com a mesma matriz linear (mesma rotação, escala e espelho) saem
+    /// do cache e não gastam orçamento. Os triângulos de um nó com mais de um corpo solto
+    /// contam duas vezes (na medição da malha inteira do nó e na dos corpos). Passar do
+    /// orçamento **não é erro**: a medição para e a cena sai com
+    /// [`Cena::medicao_incompleta`]. Padrão: 20 milhões.
     pub max_triangulos_medidos: usize,
 }
 
@@ -173,6 +183,23 @@ pub struct Cena {
     pub gerador: Option<String>,
     /// Dados extras do arquivo.
     pub extras: Option<Value>,
+    /// Quando a medição parou no limite [`Limites::max_triangulos_medidos`] (orçamento de
+    /// triângulos medidos), os nós que ficaram sem medição; `None` se toda a cena foi medida.
+    /// A cena sai assim mesmo, sem erro: as peças sem medição só não viram chapas sugeridas.
+    pub medicao_incompleta: Option<MedicaoIncompleta>,
+}
+
+/// A medição de chapas parou no orçamento de triângulos (veja [`Cena::medicao_incompleta`]).
+///
+/// Os nós com malha que vêm depois do ponto em que a medição parou ficam sem
+/// [`No::candidata`] e sem [`No::corpos`]. A conta é por nó com malha: o primeiro nó que
+/// não coube no orçamento e todos os seguintes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MedicaoIncompleta {
+    /// Quantos nós com malha não foram medidos.
+    pub nos_sem_medir: usize,
+    /// O orçamento de triângulos medidos que foi atingido ([`Limites::max_triangulos_medidos`]).
+    pub limite: usize,
 }
 
 /// Um nó da cena.
@@ -245,11 +272,12 @@ pub struct Malha {
 pub struct Material {
     /// Nome do material.
     pub nome: Option<String>,
-    /// Cor base (RGBA, 0 a 1); `[1, 1, 1, 1]` se o arquivo não informa.
+    /// Cor base (RGBA, 0 a 1, em **sRGB**: a cor como se vê na tela); `[1, 1, 1, 1]` se o arquivo
+    /// não informa. Vale para todos os formatos: o glTF converte o `baseColorFactor` (linear pela
+    /// especificação) na leitura, e o alfa não muda. Quem mostra na tela multiplica por 255.
     ///
-    /// Em `Formato::Skp` (leitor de .skp), a cor é **linear**, como o glTF, e não é multiplicador da
-    /// textura: com `textura_cor_base`, `cor_base` é a cor do material (a textura leva a imagem). Quem
-    /// desenha não deve multiplicar uma pela outra. Quem mostra na tela tem de converter para sRGB antes.
+    /// Com `textura_cor_base`, `cor_base` é a cor do material e **não** é multiplicador da textura:
+    /// a textura leva a imagem. Quem desenha não deve multiplicar uma pela outra.
     pub cor_base: [f64; 4],
     /// Índice (em [`Cena::texturas`]) da textura de cor base.
     pub textura_cor_base: Option<usize>,

@@ -15,7 +15,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use importador::recursos::RecursosEmMemoria;
-use importador::{ErroImportacao, Formato, Opcoes, ler_bytes};
+use importador::{Acompanhamento, ErroImportacao, Formato, Opcoes};
 use modelo::{Alteracao, Historico, Id, PadraoConstrutivo, Projeto, Recurso, Registro};
 use vista3d::matematica::{Caixa3, somar as add_ou};
 use vista3d::{CameraVista, CenaVista, ChaveCena, Linha3d, ModoVista, ReferenciaObjeto};
@@ -70,6 +70,7 @@ const TOLERANCIA_DO_EIXO: f64 = 0.05;
 mod cabideiro;
 pub use arremate::{EstadoDoArremate, FOLGA_PADRAO_DO_ARREMATE_MM};
 pub use cabideiro::PainelDoCabideiro;
+pub use importar::PedidoDeImportacao;
 pub use tamponamento::{EstadoDoTamponamento, FRASE_AVANCO_FORA_DA_FAIXA};
 mod arremate;
 mod correr;
@@ -561,8 +562,14 @@ impl Sessao {
             if let Some(u) = unidade {
                 opcoes.mm_por_unidade_padrao = *u;
             }
-            let cena =
-                ler_bytes(formato, &principal, &fonte, &opcoes).map_err(|e| e.to_string())?;
+            let cena = crate::leitura_de_modelo::ler(
+                formato,
+                &principal,
+                &fonte,
+                &opcoes,
+                &Acompanhamento::default(),
+            )
+            .map_err(|e| e.to_string())?;
             cenas.push((*unidade, cena));
         }
         let extensao_do_formato = if recurso.extensao == EXTENSAO_PACOTE {

@@ -229,7 +229,7 @@ Foram desfeitas, uma de cada vez, sete correções (em uma cópia de `lib.rs` re
 | Identidade do UV | UV do GLB − UV do direto = UV herdado tirado + UV do verso texturizado. | Vale em todos os arquivos; nenhuma diferença negativa, e o verso texturizado sempre cabe no verso total da OpenSKP (checado no teste). |
 | Ocultos e etiquetas ocultas | Entram na cena, marcados (`oculto`, `etiqueta_oculta`). Aviso agregado com a contagem. | 24 nós ocultos e 1 em etiqueta oculta nos fixtures. |
 | Atributos dinâmicos | `InstancedNode::properties` é o dicionário `dynamic_attributes` já stringificado (`model.rs`, `internal/geometry.rs`). `dicionarios` leva os demais (`attribute_dictionaries`). | 6 nós com atributos nos fixtures. Coberto por `etiqueta_oculta_atributo_dinamico_e_oculto_chegam_aos_extras` (um `.skp` gerado). |
-| Cor | `cor_base` vai em linear, como o glTF. A OpenSKP guarda sRGB, e o GLB converte do mesmo jeito. | Diferença com o GLB: para material com textura, o GLB põe fator branco e a textura leva a cor. O direto mantém a cor do material em `cor_base`, e `textura_cor_base` diz qual imagem desenhar. |
+| Cor | `cor_base` vai em sRGB (revisto na etapa 2; na etapa 1 era linear). A OpenSKP guarda sRGB, e o GLB converte o fator linear para sRGB na leitura, então as duas fontes ficam na mesma escala. | Diferença com o GLB: para material com textura, o GLB põe fator branco e a textura leva a cor. O direto mantém a cor do material em `cor_base`, e `textura_cor_base` diz qual imagem desenhar. |
 | Nome | `name_is_generated` já vem resolvido pela OpenSKP: quando é gerado, não há nome real da definição a usar. | Regra do briefing satisfeita sem código extra. |
 | Unidades e eixos | Metros, Y para cima, igual ao caminho GLB. `mm_por_unidade = 1000`, `unidade_informada = true`. | Mesmas medidas que o GLB, em todas as chapas. |
 | Dependência | Nenhuma dependência nova. O `importador` reexporta `Map` e `Value` (`serde_json`), que ele já usava. | Sem mudança em `Cargo.toml`. |
@@ -248,12 +248,12 @@ O relatório da etapa 0 citava `6107d5e68ee7_vff_doubling_chain.skp` (7,2 KB, "l
 
 ### Pendências
 
-1. A montagem (`montar`, que mede as chapas) não tem ponto de consulta: um modelo grande pode levar mais tempo que o prazo para parar. Igual à etapa 0, a diferença é que agora a conversão tem consultas a cada mil nós e malhas.
+1. ~~A montagem (`montar`, que mede as chapas) não tem ponto de consulta~~ **Resolvida na etapa 2**: a medição consulta o cancelamento em cada nó (ver "Etapa 2").
 2. `triangulos_expandidos` ainda sem limite (etapa 2, quando o desenho expandir as instâncias).
 3. `gerador` diz `SketchUp (versão X)`, como o briefing pede. O README proíbe marcas nos textos ao usuário: se o gerador aparecer na tela, é preciso trocar. Hoje é só metadado.
 4. Arquivos reais (`LEITOR_SKP_REAIS`) não foram lidos: a pasta `/mnt/project-files/leitor-skp/reais` não tem .skp.
-5. **Verso pintado com a frente sem pintura** (etapa 2): a face invertida pintada só pelo lado de trás sai sem material nem veio, igual ao GLB. A informação existe na `InstancedScene`. Na revisão, 2.637 triângulos de verso dos fixtures (em 2 arquivos) têm material com a frente sem pintura. A solução proposta é usar o material e o UV do verso na frente, com aviso, e registrar `unpainted_back` por primitiva em `verso`.
-6. **Cancelamento dentro de `montar`** (etapa 2): a montagem ainda não consulta o cancelamento; a conversão consulta a cada mil nós e malhas.
+5. ~~**Verso pintado com a frente sem pintura**~~ **Resolvida na etapa 2** (ver "Etapa 2").
+6. ~~**Cancelamento dentro de `montar`**~~ **Resolvida na etapa 2** (ver "Etapa 2").
 7. **Visibilidade de faces** (etapa 2, se a tela precisar): `extras.skp.visivel` vale para nós. Faces ocultas no nível da face não entram, porque a OpenSKP não as entrega por padrão. Uma face numa etiqueta oculta dentro de um grupo visível entra sem marca.
 8. **Veio que o GLB perde** (não mexido, é a referência): com a instância pintada e as laterais herdadas com UV, o caminho GLB não dá veio na chapa com faces próprias giradas. O direto dá (`faces_proprias_giradas_com_o_nome_do_herdado_dao_veio_na_largura`). A causa é o UV herdado das laterais, que embaralha a direção no GLB. Sem pintura na instância, e sem material de verso, os dois dão o mesmo veio (`faces_proprias_giradas_sem_pintura_da_instancia_dao_o_mesmo_veio_que_o_glb`).
 
@@ -267,7 +267,56 @@ Decisões tomadas nas correções (Opus, revisão alta):
 - **Malha ou material referenciado e ausente**: aviso agregado (antes, sumia em silêncio).
 - **`herda` por sufixo**, com a chave de material com textura no formato real (`:tex:`).
 - **Versão do cabeçalho** (`gerador`): só dígitos e pontos, até 64 caracteres; o resto vira `None`.
-- **Cor**: `cor_base` continua linear, como o glTF. Com textura, `cor_base` não é multiplicador da imagem.
+- **Cor**: `cor_base` era linear, como o glTF (revogado na etapa 2: agora é sRGB, ver "Etapa 2"). Com textura, `cor_base` não é multiplicador da imagem.
 - **Unidades**: páginas em polegadas e Z para cima; `limites` em metros e Y para cima; `posicao_mm` nos eixos do SketchUp (Z para cima).
 - **Teste da comparação com as três igualdades afirmadas** (nós com malha, frente + verso = GLB, chapas ±0,1 mm) nos pares Ok/Ok. Hoje 193 de 193 nas três.
 
+
+## Etapa 2: importação, cor, verso, cancelamento e app
+
+Cada item do briefing, com a decisão e o número medido. Os testes e os comandos estão no relatório `/mnt/project-files/leitor-skp/relatorio-haiku-etapa2.md`.
+
+### Itens 1 e 2: medição e cor (importador)
+
+- **Cache de medição.** A chave é o índice da malha, o mm por unidade (bits) e a matriz 3×3 linear (bits). Um nó que repete a malha com a mesma matriz reaproveita a medição, deslocada pelo centro.
+- **Medição de 20.000 nós** (2.000 chapas únicas de 948 triângulos, sintético, `crates/importador/tests/medicao_grande.rs`, `#[ignore]`): antes 58,14 s; depois 5,96 s (5,77 s na primeira repetição). Pico de memória de 294 MB para 301 MB, incluindo cerca de 270 MB da cena sintética.
+- **Orçamento de triângulos medidos.** Estourar `max_triangulos_medidos` não é mais erro: a cena traz `medicao_incompleta` (`nos_sem_medir`, `limite`). Caso de 24.200 nós: antes `ERRO` em 0,02 s; depois sucesso em 5,82 s, com a medição incompleta marcada. A interface ainda não mostra esse aviso.
+- **Cor em sRGB (decisão revista).** `cor_base` vai em sRGB nos dois formatos. A OpenSKP guarda sRGB (byte / 255). O glTF guarda o fator linear, e o importador o converte para sRGB na leitura. Assim um cinza que é 128 em sRGB sai 128 no .skp e no glTF, no editor, na vista e no importador. Isto revoga a decisão da etapa 1 ("linear, como o glTF"). Testes atualizados: `gltf_montado.rs` (verdes em sRGB) e `gltf_exemplo.rs` (240/255).
+
+### Item 3: verso pintado com frente sem pintura (I4)
+
+- Um triângulo de frente sem material cujo gêmeo de verso está pintado leva o material e o UV do verso, com o aviso "N triângulo(s) de face invertida pintados só no verso: usado o material do verso.". Os gêmeos se acham pelas posições dos vértices quantizadas em 1 µm. Pintura na frente nunca é trocada pela do verso.
+- Marcador `unpainted_back` por primitiva em `extras.skp.verso`.
+- Fixtures (diagnóstico `crates/leitor_skp/tests/verso_pintado.rs`, com `LEITOR_SKP_VERSO_SAIDA`): 2.595 triângulos no arquivo coedge e 42 no capilla, total de 2.637, o mesmo número da revisão.
+- **Desvio do briefing:** o aviso conta **triângulos**, não faces.
+
+### Item 4: cancelamento e progresso ponta a ponta (leitor_skp)
+
+- `ler_como_cena_acompanhado` e `ler_arquivo_como_cena_acompanhado` levam um `Acompanhamento` (cancelamento e progresso) do arquivo até a montagem da cena. O cancelamento é conferido antes da leitura, na espera do chamador, no progresso da OpenSKP e em cada nó da medição (`montar_acompanhado`).
+- Modelo gerado, release: quem chama volta 6,2 ms depois do sinal; a thread para 155 ms depois.
+- `Erro::Cancelado` vira `ErroImportacao::Cancelado` ("Importação cancelada.").
+
+### Item 5: editor
+
+- `editor::leitura_de_modelo::ler(formato, bytes, recursos, opcoes, acomp)`: o .skp vai para o `leitor_skp`, o resto para `ler_bytes_acompanhado`. Os três pontos que liam (preparar, reabrir projeto, reler com outra unidade) passam por ela.
+- Feature `skp` do editor, ligada por padrão: `leitor_skp` opcional; `openskp` só como dev-dependency. `cargo build -p editor --no-default-features` compila. Sem a feature, um .skp dá "Este programa foi compilado sem o leitor de .skp.".
+- `Sessao::pedido_de_importacao()` devolve um `PedidoDeImportacao` (`Send`), e `PedidoDeImportacao::preparar(self, bytes, nome, recursos, acomp)` roda fora da sessão. `preparar_importacao` continua como atalho. Uma verificação de compilação garante `Send` para `Importacao` e `PedidoDeImportacao`.
+- Testes em `crates/editor/tests/leitura_de_modelo.rs`, incluindo um .skp gerado pela OpenSKP que é salvo e reaberto como decoração.
+- **Não testado:** reler um .skp com outra unidade (`definir_unidade`) não tem teste próprio.
+
+### Item 6: app
+
+- A leitura e a medição rodam na thread `importacao-3d`. A janela recebe o progresso e o resultado por um `slint::Timer` (100 ms) e um canal `std::sync::mpsc`.
+- Painel "Importando <nome>… <etapa> <porcentagem>", com barra e botão Cancelar. O item Importar fica desligado durante a leitura. Cancelar, trocar de projeto e fechar a janela pedem a parada.
+- O filtro "Modelos 3D" inclui `skp` com a feature `skp` do app (`default = ["skp"]`, `skp = ["editor/skp"]`).
+- Sobre: "CAD de móveis sob medida." (sem a frase da etapa 1) e o crédito da OpenSKP, com licença MIT, só com a feature. A frase de engenharia reversa pedida em `docs/leitor-skp-licencas.md` foi acrescentada; precisa de revisão jurídica.
+- **Não verificado:** a tela não foi vista em execução (sem captura de tela nesta etapa). A lógica tem testes em `crates/app/src/importacao_fundo.rs`.
+- **Não verificado:** a inclusão de `third_party/openskp/LICENSE` no instalador. O repositório não tem pasta de instalador.
+
+### Pendências que continuam
+
+- Mostrar na interface o aviso de `medicao_incompleta`.
+- Gerador `SketchUp (versão X)` nos textos (etapa 1, item 3).
+- Visibilidade no nível da face (etapa 1, item 7).
+- Arquivos reais: a pasta `reais` continua vazia.
+- Decisão de CI sobre o `third_party/openskp` (achado 12).

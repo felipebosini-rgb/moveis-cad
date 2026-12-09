@@ -269,16 +269,23 @@ pub fn brep_prisma(lados: usize) -> Vec<u8> {
 /// espalhadas por ela, cada uma num `IfcRelVoidsElement` com a parede. Texto STEP gerado aqui. A
 /// caixa da parede sem furos é [-50000, 50000] x [-100, 100] x [0, 3000] mm.
 pub fn parede_com_aberturas(n: usize) -> Vec<u8> {
+    parede_com_aberturas_deslocada(n, 0.0, 0.0)
+}
+
+/// Como [`parede_com_aberturas`], com o ponto de origem do projeto deslocado para `(ox, oy)` mm (o
+/// modelo inteiro anda junto: a parede, as aberturas e o posicionamento). Para coordenadas grandes.
+pub fn parede_com_aberturas_deslocada(n: usize, ox: f64, oy: f64) -> Vec<u8> {
     use std::fmt::Write as _;
-    let mut d = String::from(
+    let mut d = format!(
         "#100=IFCPROJECT('0xScRe4drECQ4DMSqUjd6d',$,'p',$,$,$,$,(#201),#301);\n\
 #201=IFCGEOMETRICREPRESENTATIONCONTEXT($,'Model',3,1.0E-5,#210,$);\n\
 #202=IFCGEOMETRICREPRESENTATIONSUBCONTEXT('Body','Model',*,*,*,*,#201,$,.MODEL_VIEW.,$);\n\
-#210=IFCAXIS2PLACEMENT3D(#901,$,$);\n\
+#210=IFCAXIS2PLACEMENT3D(#900,$,$);\n\
 #301=IFCUNITASSIGNMENT((#311));\n\
 #311=IFCSIUNIT(*,.LENGTHUNIT.,.MILLI.,.METRE.);\n\
 #511=IFCLOCALPLACEMENT($,#512);\n#512=IFCAXIS2PLACEMENT3D(#901,$,$);\n\
-#901=IFCCARTESIANPOINT((0.,0.,0.));\n#902=IFCDIRECTION((0.,0.,1.));\n#903=IFCDIRECTION((1.,0.,0.));\n\
+#900=IFCCARTESIANPOINT((0.,0.,0.));\n\
+#901=IFCCARTESIANPOINT(({ox:.3},{oy:.3},0.));\n#902=IFCDIRECTION((0.,0.,1.));\n#903=IFCDIRECTION((1.,0.,0.));\n\
 #4000=IFCCARTESIANPOINT((0.,0.));\n#4001=IFCAXIS2PLACEMENT2D(#4000,$);\n\
 #4002=IFCRECTANGLEPROFILEDEF(.AREA.,$,#4001,100000.,200.);\n\
 #4003=IFCEXTRUDEDAREASOLID(#4002,#210,#902,3000.);\n\

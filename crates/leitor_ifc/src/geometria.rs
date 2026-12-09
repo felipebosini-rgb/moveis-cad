@@ -1,6 +1,8 @@
 //! Malhas por elemento, pela `ifc-lite-geometry`. Todo uso dos tipos da biblioteca fica aqui:
-//! a API pública entrega [`MalhaLida`], com posições em milímetros (f32, já somadas a origem em
-//! f64) e a caixa em f64.
+//! a API pública entrega [`MalhaLida`], com as posições em f32 relativas ao centro da caixa do
+//! objeto (a origem, em f64, fica em `origem_mm`) e a caixa em f64. A RTC do modelo é pedida à
+//! biblioteca, que subtrai em f64 antes de estreitar: sem ela, um modelo longe da origem (6,59 km)
+//! perde até 0,5 mm no f32 da própria biblioteca (ver `docs/leitor-ifc-etapa0.md`, §4).
 //!
 //! Os elementos são processados um a um, **sequencialmente, na thread de leitura**, e cada um
 //! roda dentro de uma [`ExecutionAccount`] própria: o teto de memória do objeto (triângulos por
@@ -10,7 +12,9 @@
 //! escondido); esse pool propaga o panic para quem chamou, e a proteção da leitura
 //! (`catch_unwind` na thread) o pega. Ver `docs/leitor-ifc-etapa0.md`.
 
-use ifc_lite_core::{DecodedEntity, EntityDecoder, is_subtype_of_for_schema, resolve_length_unit};
+use ifc_lite_core::{
+    DecodedEntity, EntityDecoder, RtcVerdict, is_subtype_of_for_schema, resolve_length_unit,
+};
 use ifc_lite_geometry::resource::{
     Dimension, ExecutionAccount, ExecutionPolicy, ProgramStop, ResourceFailure, ResourceLimits,
 };
@@ -32,8 +36,11 @@ pub struct MalhaLida {
     pub global_id: String,
     /// Tipo IFC do elemento (ex.: `IFCWALL`).
     pub tipo_ifc: String,
-    /// Posições dos vértices, em mm, no sistema do projeto (x, y, z em sequência).
+    /// Posições dos vértices (x, y, z em sequência), em mm, **relativas** a [`origem_mm`](Self::origem_mm).
     pub posicoes: Vec<f32>,
+    /// Origem das posições, em mm, no sistema do projeto (f64): o ponto do mundo de um vértice é
+    /// `origem_mm + posicoes[i]`, ou [`MalhaLida::ponto_mm`].
+    pub origem_mm: [f64; 3],
     /// Normais dos vértices (mesmo tamanho de `posicoes`).
     pub normais: Vec<f32>,
     /// Triângulos (três índices por triângulo) sobre os vértices.
@@ -46,6 +53,12 @@ impl MalhaLida {
     /// Triângulos da malha.
     pub fn triangulos(&self) -> usize {
         self.indices.len() / 3
+    }
+
+    /// Ponto do mundo do vértice `i`, em mm (f64): `origem_mm` mais a posição relativa.
+    pub fn ponto_mm(&self, i: usize) -> [f64; 3] {
+        let p = &self.posicoes[3 * i..3 * i + 3];
+        [0, 1, 2].map(|k| self.origem_mm[k] + f64::from(p[k]))
     }
 
     /// Bytes guardados na malha: posições, normais e índices.
@@ -63,6 +76,19 @@ const MM_POR_METRO: f64 = 1000.0;
 /// cresce 408 bytes por triângulo com a geometria sem vazios (o maior dos dois casos medidos, com
 /// e sem vazios), arredondado para cima. É um teto de calibração, não uma garantia.
 pub(crate) const MEMORIA_POR_TRIANGULO_ESTIMADA: u64 = 420;
+
+/// RTC do modelo, em metros: o centro dos elementos quando o modelo está longe da origem, como a
+/// biblioteca decide pela amostra de elementos (zero se estiver perto, ou se a escala não for
+/// utilizável). A biblioteca subtrai essa RTC das posições dela em f64 antes de estreitar.
+fn rtc_do_modelo(texto: &[u8], escala: f64, decodificador: &mut EntityDecoder) -> [f64; 3] {
+    if !(escala.is_finite() && escala > 0.0) {
+        return [0.0; 3];
+    }
+    match GeometryRouter::with_scale(escala).detect_rtc_offset_for_file(texto, decodificador) {
+        Some(RtcVerdict::Large { anchor }) => [anchor.0, anchor.1, anchor.2],
+        _ => [0.0; 3],
+    }
+}
 
 /// Escala de metros por unidade do projeto, como a biblioteca de geometria a calcula: a unidade
 /// declarada em `IFCPROJECT`, ou NaN quando o fator declarado não é utilizável (a geometria recusa
@@ -204,7 +230,9 @@ pub(crate) fn gerar(
     relatorio: &mut Relatorio,
 ) -> Result<Vec<MalhaLida>, Erro> {
     let mut decodificador = EntityDecoder::new(texto);
-    let roteador = GeometryRouter::with_scale(escala_de_geometria(&mut decodificador));
+    let escala = escala_de_geometria(&mut decodificador);
+    let rtc = rtc_do_modelo(texto, escala, &mut decodificador);
+    let roteador = GeometryRouter::with_scale_and_rtc(escala, (rtc[0], rtc[1], rtc[2]));
     // Vazios (aberturas) por elemento hospedeiro, como o `IfcRelVoidsElement` manda; sem vazios,
     // a malha é a do corpo (ver `Opcoes::aplicar_vazios`).
     let vazios = opcoes
@@ -288,7 +316,8 @@ pub(crate) fn gerar(
                 continue;
             }
         };
-        let Some((malha, caixa)) = juntar(&partes, registro.id, &entidade, &registro.tipo) else {
+        let Some((malha, caixa)) = juntar(&partes, registro.id, &entidade, &registro.tipo, rtc)
+        else {
             relatorio.elementos_sem_malha += 1;
             continue;
         };
@@ -372,41 +401,59 @@ fn recusa_do_objeto(
     }
 }
 
-/// Junta as partes de um elemento numa malha em mm. `None` se não sobrou triângulo.
+/// Junta as partes de um elemento numa malha. `None` se não sobrou triângulo.
 ///
-/// Um vértice que não vira ponto finito (em f64, ou depois de estreitar para f32) é descartado
-/// junto com os triângulos que o usam; os índices dos outros são remapeados para a nova numeração.
+/// O ponto do mundo de um vértice é `origem da parte + posição + RTC`, em metros e f64, vezes 1000
+/// (mm). A RTC só entra quando a biblioteca já a subtraiu da parte (`rtc_applied`). Um vértice que
+/// não vira ponto finito (em f64, ou em f32 no mundo) é descartado com os triângulos que o usam; os
+/// índices dos outros são remapeados. As posições saem em f32 relativas ao centro da caixa do
+/// objeto (`origem_mm`): a precisão fica na ordem do tamanho do objeto, não da coordenada.
 fn juntar(
     partes: &[Mesh],
     id: u32,
     entidade: &DecodedEntity,
     tipo: &str,
+    rtc: [f64; 3],
 ) -> Option<(MalhaLida, Caixa)> {
+    // Ponto do mundo (mm, f64) do vértice, ou `None` se não for finito nem em f64 nem em f32.
+    let ponto = |parte: &Mesh, v: &[f32]| -> Option<[f64; 3]> {
+        let aplicada = if parte.rtc_applied { rtc } else { [0.0; 3] };
+        let p = [0, 1, 2].map(|k| (parte.origin[k] + f64::from(v[k]) + aplicada[k]) * MM_POR_METRO);
+        let finito = p.iter().all(|c| c.is_finite() && (*c as f32).is_finite());
+        finito.then_some(p)
+    };
+    // Primeira passada: a caixa do elemento, em f64.
+    let mut caixa: Option<Caixa> = None;
+    for parte in partes {
+        for v in parte.positions.chunks_exact(3) {
+            if let Some(p) = ponto(parte, v) {
+                caixa = Some(Caixa::uniao(
+                    caixa,
+                    Caixa {
+                        minimo: p,
+                        maximo: p,
+                    },
+                ));
+            }
+        }
+    }
+    let caixa = caixa?;
+    // Origem da malha: o centro da caixa. Metade da extensão, no máximo: f32 sempre finito.
+    let origem = [0, 1, 2].map(|k| (caixa.minimo[k] + caixa.maximo[k]) / 2.0);
+    // Segunda passada: posições relativas à origem, normais e triângulos.
     let mut posicoes: Vec<f32> = Vec::new();
     let mut normais: Vec<f32> = Vec::new();
     let mut indices: Vec<u32> = Vec::new();
-    let mut caixa: Option<Caixa> = None;
     for parte in partes {
         // Para cada vértice da parte: o índice novo, ou None se ele foi descartado.
         let mut novo: Vec<Option<u32>> = Vec::with_capacity(parte.positions.len() / 3);
         for (i, v) in parte.positions.chunks_exact(3).enumerate() {
-            let p = [
-                (parte.origin[0] + f64::from(v[0])) * MM_POR_METRO,
-                (parte.origin[1] + f64::from(v[1])) * MM_POR_METRO,
-                (parte.origin[2] + f64::from(v[2])) * MM_POR_METRO,
-            ];
-            let p32 = [p[0] as f32, p[1] as f32, p[2] as f32];
-            if !p.iter().all(|c| c.is_finite()) || !p32.iter().all(|c| c.is_finite()) {
+            let Some(p) = ponto(parte, v) else {
                 novo.push(None);
                 continue;
-            }
-            let c = Caixa {
-                minimo: p,
-                maximo: p,
             };
-            caixa = Some(Caixa::uniao(caixa, c));
             novo.push(Some((posicoes.len() / 3) as u32));
-            posicoes.extend_from_slice(&p32);
+            posicoes.extend([0, 1, 2].map(|k| (p[k] - origem[k]) as f32));
             // Normais: uma por vértice (se a biblioteca não der, vão zeros).
             match parte.normals.get(3 * i..3 * i + 3) {
                 Some(n) => normais.extend_from_slice(n),
@@ -423,7 +470,6 @@ fn juntar(
     if indices.is_empty() {
         return None;
     }
-    let caixa = caixa?;
     let global_id = entidade
         .attributes
         .first()
@@ -435,6 +481,7 @@ fn juntar(
             id_express: id,
             global_id,
             tipo_ifc: tipo.to_string(),
+            origem_mm: origem,
             posicoes,
             normais,
             indices,

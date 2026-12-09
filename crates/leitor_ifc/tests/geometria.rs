@@ -45,26 +45,16 @@ fn vertice_que_nao_vira_f32_finito_some_com_seus_triangulos_e_os_outros_ficam_ce
     assert_eq!(malha.triangulos(), 2);
     assert!(malha.posicoes.iter().all(|c| c.is_finite()));
     // A biblioteca emite três vértices por triângulo (sem compartilhar): o que vale é que só
-    // sobram as coordenadas dos quatro vértices válidos.
-    let distintos: std::collections::BTreeSet<[i64; 3]> = malha
-        .posicoes
-        .chunks_exact(3)
-        .map(|c| [c[0], c[1], c[2]].map(|x| f64::from(x).round() as i64))
-        .collect();
+    // sobram as coordenadas dos quatro vértices válidos. As posições são relativas à origem da
+    // malha: o ponto do mundo sai de `ponto_mm`.
+    let pontos = |i: usize| malha.ponto_mm(i).map(|c| c.round() as i64);
+    let distintos: std::collections::BTreeSet<[i64; 3]> =
+        (0..malha.posicoes.len() / 3).map(pontos).collect();
     assert_eq!(distintos.len(), 4, "{distintos:?}");
     let mut triangulos: Vec<[[i64; 3]; 3]> = malha
         .indices
         .chunks_exact(3)
-        .map(|t| {
-            [t[0], t[1], t[2]].map(|i| {
-                let k = i as usize * 3;
-                [
-                    f64::from(malha.posicoes[k]).round() as i64,
-                    f64::from(malha.posicoes[k + 1]).round() as i64,
-                    f64::from(malha.posicoes[k + 2]).round() as i64,
-                ]
-            })
-        })
+        .map(|t| [t[0], t[1], t[2]].map(|i| pontos(i as usize)))
         .collect();
     for t in &mut triangulos {
         t.sort();

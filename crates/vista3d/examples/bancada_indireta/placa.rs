@@ -526,7 +526,7 @@ fn bancada_da_cena(
     let mut opcoes = c.opcoes.clone();
     opcoes.luz_indireta = true;
     opcoes.amostras_indireta_maximas = 1024;
-    // As opções do app (a meia resolução e 2 rebatimentos) valem, a menos que a linha de comando
+    // As opções do app (a meia resolução e 3 rebatimentos) valem, a menos que a linha de comando
     // peça outras: o relatório diz o que rodou.
     if let Some(res) = args.resolucao_indireta {
         opcoes.resolucao_da_indireta = res;

@@ -2747,8 +2747,9 @@ fn a_exportacao_em_bloco_unico_e_qualidade_de_navegacao_nao_roda_a_indireta() {
 }
 
 #[test]
-fn a_previa_usa_2_rebatimentos_e_a_referencia_da_cpu_continua_com_3() {
-    assert_eq!(OpcoesRealista::default().rebatimentos_da_previa, 2);
+fn a_previa_usa_3_rebatimentos_como_a_referencia_da_cpu() {
+    // Decisão do Felipe (2026-12-09), medida no Vulkan: a prévia passou de 2 para 3.
+    assert_eq!(OpcoesRealista::default().rebatimentos_da_previa, 3);
     assert_eq!(OpcoesCaminho::default().rebatimentos, 3);
 }
 
@@ -2780,7 +2781,8 @@ fn luminancia_da_cozinha_com(a: &DispositivoAberto, k: u32, teto: u32) -> (f64, 
 fn cada_rebatimento_a_mais_clareia_a_cozinha_e_o_terceiro_pesa_pouco() {
     // O número vai para a especificação (diferença de luminância contra 4 rebatimentos); aqui o que
     // não pode mudar: a vista obedece a opção (mais rebatimentos, mais luz) e o 3º e o 4º
-    // rebatimentos pesam pouco contra o 2º (é por isso que a prévia usa 2).
+    // rebatimentos pesam pouco contra o 2º. A prévia usa 3 por decisão do Felipe (2026-12-09);
+    // o teste continua garantindo a ordem e o limite do 2º.
     let (_g, a) = precisa_de_compute!();
     let medidas: Vec<(f64, f64)> = (1..=4)
         .map(|k| luminancia_da_cozinha_com(a, k, 64))

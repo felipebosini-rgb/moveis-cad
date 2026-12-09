@@ -365,6 +365,7 @@ fn movel_aleatorio() -> BoxedStrategy<Movel> {
                     cantos: Vec::new(),
                     motor: 0,
                     trechos: vec![Trecho {
+                        acabamentos: Default::default(),
                         caixa: Caixa {
                             largura: mm(600.0),
                             altura: mm(720.0),

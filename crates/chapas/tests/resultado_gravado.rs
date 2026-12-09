@@ -13,7 +13,10 @@ use chapas::pontos_de_partida::{
 };
 use chapas::verificacao::fnv1a_64;
 use comum::*;
-use modelo::{Chapa, Id, Medida, OrigemUsinagem, Papel, Receita, TipoFerragem, Usinagem};
+use modelo::{
+    Canto, Chapa, Id, Lado, Medida, OrigemUsinagem, Papel, Passa, Receita, TipoDeCanto,
+    TipoFerragem, Trecho, Usinagem,
+};
 
 fn conferir(nome: &str, receita: &Receita) {
     let g = gerar_simples(receita, &[]);
@@ -399,4 +402,149 @@ fn versao_do_motor_anda_com_os_resultados_gravados() {
          se a mudança é intencional e anterior ao lançamento, regrave com ATUALIZAR_DADOS=1",
         chapas::VERSAO_MOTOR
     );
+}
+
+/// Um canto de L ou de U: a virada, quem passa, o tipo e a régua em mm.
+fn canto(virada: Lado, passa: Passa, tipo: TipoDeCanto, regua: f64) -> Canto {
+    Canto {
+        virada,
+        passa,
+        tipo,
+        regua: mm(regua),
+    }
+}
+
+/// Muda os nós de um trecho (e os de cobertura) para um deslocamento, para juntar trechos.
+fn renumerar_trecho(t: &Trecho, desloc: u32) -> Trecho {
+    fn anda(v: &mut serde_json::Value, d: u32) {
+        match v {
+            serde_json::Value::Object(m) => {
+                for (k, x) in m.iter_mut() {
+                    if k == "no"
+                        && let Some(n) = x.as_u64()
+                    {
+                        *x = serde_json::Value::from(n + u64::from(d));
+                    } else if k == "cobre"
+                        && let Some(a) = x.as_array_mut()
+                    {
+                        for e in a.iter_mut() {
+                            if let Some(n) = e.as_u64() {
+                                *e = serde_json::Value::from(n + u64::from(d));
+                            }
+                        }
+                    } else {
+                        anda(x, d);
+                    }
+                }
+            }
+            serde_json::Value::Array(a) => a.iter_mut().for_each(|e| anda(e, d)),
+            _ => {}
+        }
+    }
+    let mut v = serde_json::to_value(t).unwrap();
+    anda(&mut v, desloc);
+    serde_json::from_value(v).unwrap()
+}
+
+/// Junta trechos de partida (um por receita) num móvel com os cantos dados.
+fn juntar(trechos: Vec<Receita>, cantos: Vec<Canto>) -> Receita {
+    let mut r = trechos[0].clone();
+    r.trechos = trechos
+        .iter()
+        .enumerate()
+        .map(|(i, x)| renumerar_trecho(&x.trechos[0], 1000 * i as u32))
+        .collect();
+    r.cantos = cantos;
+    r.proximo_no = 1000 * r.trechos.len() as u32 + 500;
+    r
+}
+
+/// O L cego de partida: dois balcões, o de A chega à parede; régua de 50 mm.
+fn l_cego() -> Receita {
+    let (m, f) = (materiais_partida(), ferragens_partida());
+    juntar(
+        vec![
+            chapas::pontos_de_partida::balcao(&m, &f),
+            chapas::pontos_de_partida::balcao(&m, &f),
+        ],
+        vec![canto(
+            Lado::Esquerda,
+            Passa::Primeiro,
+            TipoDeCanto::Cego,
+            50.0,
+        )],
+    )
+}
+
+/// O L aberto de partida: dois aéreos (o canto aberto pede aéreos compatíveis); régua de 50 mm.
+fn l_aberto() -> Receita {
+    let (m, f) = (materiais_partida(), ferragens_partida());
+    juntar(
+        vec![
+            chapas::pontos_de_partida::aereo(&m, &f),
+            chapas::pontos_de_partida::aereo(&m, &f),
+        ],
+        vec![canto(
+            Lado::Direita,
+            Passa::Primeiro,
+            TipoDeCanto::Aberto,
+            50.0,
+        )],
+    )
+}
+
+/// O U cego de partida: três aéreos, o do meio passa nos dois cantos; régua de 40 mm.
+fn u_cego() -> Receita {
+    let (m, f) = (materiais_partida(), ferragens_partida());
+    juntar(
+        vec![
+            chapas::pontos_de_partida::aereo(&m, &f),
+            chapas::pontos_de_partida::aereo(&m, &f),
+            chapas::pontos_de_partida::aereo(&m, &f),
+        ],
+        vec![
+            canto(Lado::Esquerda, Passa::Segundo, TipoDeCanto::Cego, 40.0),
+            canto(Lado::Direita, Passa::Primeiro, TipoDeCanto::Cego, 40.0),
+        ],
+    )
+}
+
+/// O U aberto de partida: três aéreos com os dois cantos abertos; régua de 40 mm.
+fn u_aberto() -> Receita {
+    let (m, f) = (materiais_partida(), ferragens_partida());
+    juntar(
+        vec![
+            chapas::pontos_de_partida::aereo(&m, &f),
+            chapas::pontos_de_partida::aereo(&m, &f),
+            chapas::pontos_de_partida::aereo(&m, &f),
+        ],
+        vec![
+            canto(Lado::Esquerda, Passa::Segundo, TipoDeCanto::Aberto, 40.0),
+            canto(Lado::Direita, Passa::Primeiro, TipoDeCanto::Aberto, 40.0),
+        ],
+    )
+}
+
+// Identidade com o motor 10 (G2): os L e o U de partida sem tamponamento têm os mesmos resultados
+// gravados em b6849b4 (gerados lá, com estes mesmos construtores). Receita sem tamponamento gera
+// bit a bit igual ao motor 10.
+
+#[test]
+fn l_cego_com_regua_50_gravado_como_no_motor_10() {
+    conferir("l_cego", &l_cego());
+}
+
+#[test]
+fn l_aberto_gravado_como_no_motor_10() {
+    conferir("l_aberto", &l_aberto());
+}
+
+#[test]
+fn u_cego_gravado_como_no_motor_10() {
+    conferir("u_cego", &u_cego());
+}
+
+#[test]
+fn u_aberto_gravado_como_no_motor_10() {
+    conferir("u_aberto", &u_aberto());
 }

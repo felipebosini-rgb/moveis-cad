@@ -526,6 +526,7 @@ fn cantos_de_l_e_u_sao_validados() {
 
 fn trecho_vazio(r: &Receita, no: u32) -> Trecho {
     Trecho {
+        acabamentos: Default::default(),
         caixa: r.trechos[0].caixa.clone(),
         interior: Vao {
             no,

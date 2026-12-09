@@ -14,6 +14,7 @@ use crate::malha::Recurso;
 use crate::medida::Medida;
 use crate::movel::{FerragemAplicada, Movel};
 use crate::objeto::IdQualquer;
+use crate::receita::{LadoDoTamponamento, RecusaDoTamponamento};
 
 /// Por que a camada atual de um desenho 2D não vale.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -246,6 +247,24 @@ pub enum Erro {
     /// O vão do cabideiro tem outro item (ou outro cabideiro): o cabideiro só vai em vão folha
     /// vazio.
     CabideiroComOutroItem { movel: Id<Movel>, no: u32 },
+    /// Tamponamento num lado do trecho que encosta em canto (a chapa não teria onde ficar: o
+    /// outro trecho do canto ocupa aquela face).
+    TamponamentoNoCanto {
+        movel: Id<Movel>,
+        trecho: usize,
+        lado: LadoDoTamponamento,
+    },
+    /// Tamponamento inferior num trecho que não é suspenso (com pés ou rodapé o rodapé ocupa o
+    /// lugar; no chão não há espaço).
+    TamponamentoInferiorSemSuspenso { movel: Id<Movel>, trecho: usize },
+    /// Tamponamento do trecho que passa num canto quando o que para nele é mais alto (superior)
+    /// ou tem a base mais baixa (inferior): a chapa bateria nele.
+    TamponamentoAlturaNoCanto {
+        movel: Id<Movel>,
+        trecho: usize,
+        vizinho: usize,
+        lado: LadoDoTamponamento,
+    },
     /// Usinagem extra de um ajuste com origem diferente de
     /// [`OrigemUsinagem::Manual`](crate::OrigemUsinagem::Manual).
     UsinagemExtraNaoManual { objeto: IdQualquer, campo: String },
@@ -421,6 +440,32 @@ impl Erro {
             _ => {}
         }
         self
+    }
+}
+
+impl RecusaDoTamponamento {
+    /// O erro da validação para esta recusa, no móvel `movel`.
+    pub(crate) fn para_erro(self, movel: Id<Movel>) -> Erro {
+        match self {
+            RecusaDoTamponamento::NoCanto { trecho, lado } => Erro::TamponamentoNoCanto {
+                movel,
+                trecho,
+                lado,
+            },
+            RecusaDoTamponamento::InferiorSemSuspenso { trecho } => {
+                Erro::TamponamentoInferiorSemSuspenso { movel, trecho }
+            }
+            RecusaDoTamponamento::AlturaNoCanto {
+                trecho,
+                vizinho,
+                lado,
+            } => Erro::TamponamentoAlturaNoCanto {
+                movel,
+                trecho,
+                vizinho,
+                lado,
+            },
+        }
     }
 }
 
@@ -680,6 +725,37 @@ impl fmt::Display for Erro {
             Erro::CabideiroComOutroItem { movel, no } => write!(
                 f,
                 "móvel {movel}: o vão {no} tem cabideiro e outro item; o cabideiro só vai em vão vazio"
+            ),
+            Erro::TamponamentoNoCanto {
+                movel,
+                trecho,
+                lado,
+            } => write!(
+                f,
+                "móvel {movel}: {}",
+                RecusaDoTamponamento::NoCanto {
+                    trecho: *trecho,
+                    lado: *lado
+                }
+            ),
+            Erro::TamponamentoInferiorSemSuspenso { movel, trecho } => write!(
+                f,
+                "móvel {movel}: {}; tire-o antes de mudar a base",
+                RecusaDoTamponamento::InferiorSemSuspenso { trecho: *trecho }
+            ),
+            Erro::TamponamentoAlturaNoCanto {
+                movel,
+                trecho,
+                vizinho,
+                lado,
+            } => write!(
+                f,
+                "móvel {movel}: {}",
+                RecusaDoTamponamento::AlturaNoCanto {
+                    trecho: *trecho,
+                    vizinho: *vizinho,
+                    lado: *lado,
+                }
             ),
             Erro::UsinagemExtraNaoManual { objeto, campo } => write!(
                 f,

@@ -107,11 +107,14 @@ pub enum Codigo {
     CabideiroSemEspaco,
     /// `CH030` (aviso): o cabideiro não tem suporte: o tubo não fica preso nas laterais.
     CabideiroSemSuporte,
+    /// `CH031` (aviso): a lateral está marcada à vista, mas o tamponamento do mesmo lado a cobre:
+    /// a fita dela fica escondida.
+    LateralAVistaComTamponamento,
 }
 
 impl Codigo {
     /// Todos os códigos, na ordem da tabela.
-    pub const TODOS: [Codigo; 30] = [
+    pub const TODOS: [Codigo; 31] = [
         Codigo::PecaMaiorQueChapa,
         Codigo::UsinagemForaDaPeca,
         Codigo::UsinagensSobrepostas,
@@ -142,6 +145,7 @@ impl Codigo {
         Codigo::CabideiroSemApoio,
         Codigo::CabideiroSemEspaco,
         Codigo::CabideiroSemSuporte,
+        Codigo::LateralAVistaComTamponamento,
     ];
 
     /// O código em texto (`"CH001"`), gravado nos avisos aceitos.
@@ -177,6 +181,7 @@ impl Codigo {
             Codigo::CabideiroSemApoio => "CH028",
             Codigo::CabideiroSemEspaco => "CH029",
             Codigo::CabideiroSemSuporte => "CH030",
+            Codigo::LateralAVistaComTamponamento => "CH031",
         }
     }
 
@@ -215,7 +220,8 @@ impl Codigo {
             | Codigo::AjusteOrfao
             | Codigo::CabideiroSemApoio
             | Codigo::CabideiroSemEspaco
-            | Codigo::CabideiroSemSuporte => Nivel::Aviso,
+            | Codigo::CabideiroSemSuporte
+            | Codigo::LateralAVistaComTamponamento => Nivel::Aviso,
             Codigo::RevisaoAntigaNoCatalogo | Codigo::MovelDeMotorAntigo => Nivel::Informacao,
         }
     }
@@ -253,6 +259,7 @@ impl Codigo {
             Codigo::CabideiroSemApoio => "Cabideiro sem apoio",
             Codigo::CabideiroSemEspaco => "Cabideiro sem espaço",
             Codigo::CabideiroSemSuporte => "Cabideiro sem suporte",
+            Codigo::LateralAVistaComTamponamento => "Lateral à vista com tamponamento",
         }
     }
 }

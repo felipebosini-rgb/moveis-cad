@@ -15,13 +15,13 @@ use editor::movel::{
     ConteudoDoVao, LinhaDeFrente, LinhaDeVao, ParametrosDoCanto, prefixo_do_trecho,
 };
 use editor::{
-    AlteracaoDeFrente, CampoDoCabideiro, EdicaoDoMovel, PapelDaFita, PapelDoMaterial,
-    ParametrosDoMovel, Sessao, ler_medida,
+    AlteracaoDeFrente, CampoDoCabideiro, EdicaoDoMovel, ErroMedida, FRASE_AVANCO_FORA_DA_FAIXA,
+    PapelDaFita, PapelDoMaterial, ParametrosDoMovel, Sessao, ler_medida,
 };
 use modelo::{
-    Base, Canto, Fundo, Id, ItemFerragem, JuncaoCaixa, Lado, LadoPorta, Material, Medida, Movel,
-    PadraoConstrutivo, Parede, Passa, RegraFuracao, Sentido, Sobreposicao, Tamanho, Tampo,
-    TipoDeCanto, TipoFrente, Transformacao, nome_do_trecho,
+    Base, Canto, Fundo, Id, ItemFerragem, JuncaoCaixa, Lado, LadoDoTamponamento, LadoPorta,
+    Material, Medida, Movel, PadraoConstrutivo, Parede, Passa, RegraFuracao, Sentido, Sobreposicao,
+    Tamanho, Tampo, Tamponamento, TipoDeCanto, TipoFrente, Transformacao, nome_do_trecho,
 };
 
 use crate::formato;
@@ -99,6 +99,18 @@ pub enum Acao {
     ReguaDoCanto {
         indice: usize,
     },
+    /// Marca ou tira o tamponamento do lado do trecho que o painel mostra (um passo de desfazer).
+    Tamponamento {
+        lado: LadoDoTamponamento,
+    },
+    /// O material do tamponamento de todos os lados marcados do trecho que o painel mostra
+    /// (`None` = o da frente). O avanço que já está lá fica.
+    TamponamentoDoMaterial {
+        codigo: Option<String>,
+    },
+    /// O avanço do tamponamento dos lados marcados (campo em mm; vazio = o padrão). O material
+    /// que já está lá fica.
+    TamponamentoDoAvanco,
     /// Sem canto de parede para encaixar: o botão fica apagado e o clique só explica.
     CantoAberto,
     /// Encaixa o móvel no canto que é a identidade do encaixe: a parede do fundo e a do lado
@@ -240,6 +252,16 @@ impl Construtor {
             })
             .collect()
     }
+}
+
+/// O tamponamento do primeiro lado marcado do trecho: o material e o avanço que o painel mostra.
+fn tamponamento_do_primeiro_marcado(
+    sessao: &Sessao,
+    movel: Id<Movel>,
+    trecho: usize,
+) -> Option<Tamponamento> {
+    let r = sessao.projeto().obter(movel)?.receita.as_ref()?;
+    r.trechos.get(trecho)?.acabamentos.primeiro_marcado()
 }
 
 fn nome_do_tipo(t: TipoFrente) -> &'static str {
@@ -529,6 +551,70 @@ pub fn montar(sessao: &Sessao, catalogo: &CatalogoDaEmpresa, movel: Id<Movel>) -
             titulo: "LATERAL À VISTA".into(),
             linhas: Construtor::linhas_de("", "", 0, b, 2),
         });
+
+        // Tamponamento por trecho (motor 11): um botão por lado. O lado que não pode levar
+        // fica desabilitado, e a linha diz por quê. Material e avanço valem para os lados marcados.
+        if let Some(estados) = sessao.tamponamentos_do_trecho(movel, p.trecho) {
+            let rotulos = ["Esq.", "Dir.", "Sup.", "Inf."];
+            // Um motivo por lado recusado, numa linha só: "Esq.: canto · Inf.: só em aéreo".
+            let motivo = estados
+                .iter()
+                .filter_map(|e| Some(format!("{}: {}", rotulos[e.lado.indice()], e.resumo?)))
+                .collect::<Vec<_>>()
+                .join(" · ");
+            let b = estados
+                .iter()
+                .map(|e| {
+                    c.botao_com(
+                        rotulos[e.lado.indice()],
+                        e.marcado,
+                        e.permitido || e.marcado,
+                        Acao::Tamponamento { lado: e.lado },
+                    )
+                })
+                .collect();
+            let mut linhas = Construtor::linhas("Lados", &motivo, 0, b);
+            if estados.iter().any(|e| e.marcado) {
+                let atual = tamponamento_do_primeiro_marcado(sessao, movel, p.trecho);
+                let material = atual.and_then(|t| t.material);
+                let nome_do_material = material
+                    .and_then(|id| projeto.obter(id))
+                    .map_or("o da frente".to_owned(), |m| m.nome.clone());
+                let codigo_atual = material
+                    .and_then(|id| projeto.obter(id))
+                    .map(|m| m.codigo.clone());
+                let mut b = vec![c.botao(
+                    "o da frente",
+                    material.is_none(),
+                    Acao::TamponamentoDoMaterial { codigo: None },
+                )];
+                b.extend(catalogo.chapas().take(MAXIMO_DE_OPCOES).map(|m| {
+                    let ativo = codigo_atual.as_deref() == Some(m.codigo.as_str());
+                    c.botao(
+                        m.codigo.clone(),
+                        ativo,
+                        Acao::TamponamentoDoMaterial {
+                            codigo: Some(m.codigo.clone()),
+                        },
+                    )
+                }));
+                linhas.extend(Construtor::linhas("Material", &nome_do_material, 0, b));
+                let avanco = atual
+                    .and_then(|t| t.avanco_frontal)
+                    .map_or(String::new(), medida_em_mm);
+                linhas.push(c.campo(
+                    "Avanço (mm)",
+                    "vazio = o padrão (espessura da frente + 2)",
+                    0,
+                    avanco,
+                    Acao::TamponamentoDoAvanco,
+                ));
+            }
+            secoes.push(SecaoDoPainel {
+                titulo: "TAMPONAMENTO".into(),
+                linhas,
+            });
+        }
     }
 
     // ---- materiais (as opções vêm do catálogo da empresa)
@@ -1241,6 +1327,29 @@ fn executar_e_deixar_copias(
                 material,
             }
         }
+        Acao::Tamponamento { lado } => {
+            return sessao
+                .alternar_tamponamento(movel, trecho, *lado)
+                .map(|r| r.pendencias().iter().map(ToString::to_string).collect())
+                .map_err(|e| e.to_string());
+        }
+        Acao::TamponamentoDoMaterial { codigo } => {
+            let material = match codigo {
+                Some(c) => Some(
+                    sessao
+                        .trazer_material_do_catalogo(catalogo, c)
+                        .map_err(|e| e.to_string())?,
+                ),
+                None => None,
+            };
+            let avanco = tamponamento_do_primeiro_marcado(sessao, movel, trecho)
+                .and_then(|t| t.avanco_frontal);
+            return sessao
+                .aplicar_tamponamento_do_trecho(movel, trecho, material, avanco)
+                .map(|r| r.pendencias().iter().map(ToString::to_string).collect())
+                .map_err(|e| e.to_string());
+        }
+        Acao::TamponamentoDoAvanco => return Err("Informe o avanço no campo.".into()),
         Acao::Gaveteiro { no, gavetas } => {
             let corredica = ferragem(sessao, catalogo, "corrediça", e_corredica)?;
             let puxador = ferragem(sessao, catalogo, "puxador", e_puxador).ok();
@@ -1378,6 +1487,17 @@ pub fn medida_positiva(texto: &str) -> Result<Medida, String> {
 /// que recusa com a frase dela.
 fn medida_de_regua(texto: &str) -> Result<Medida, String> {
     // O `ler_medida` só aceita o positivo; o zero (sem régua) é lido antes dele.
+    if e_zero_digitado(texto) {
+        return Ok(Medida::ZERO);
+    }
+    let mm = ler_medida(texto).map_err(|e| e.to_string())?;
+    Medida::de_mm(mm)
+        .map(Medida::arredondar_decimo)
+        .ok_or_else(|| "Régua: medida fora do que o programa aceita.".to_owned())
+}
+
+/// Se o texto digitado é zero (com ou sem unidade): o `ler_medida` só lê o positivo.
+fn e_zero_digitado(texto: &str) -> bool {
     let sem_unidade = texto
         .trim()
         .to_lowercase()
@@ -1386,13 +1506,19 @@ fn medida_de_regua(texto: &str) -> Result<Medida, String> {
         .trim_end_matches('m')
         .trim()
         .replace(',', ".");
-    if sem_unidade.parse::<f64>() == Ok(0.0) {
+    sem_unidade.parse::<f64>() == Ok(0.0)
+}
+
+/// O avanço do tamponamento digitado, em mm. Zero vale (a chapa rente à frente da caixa); negativo
+/// fica com a frase da sessão, como o acima de 100 mm.
+fn medida_de_avanco(texto: &str) -> Result<Medida, String> {
+    if e_zero_digitado(texto) {
         return Ok(Medida::ZERO);
     }
-    let mm = ler_medida(texto).map_err(|e| e.to_string())?;
-    Medida::de_mm(mm)
-        .map(Medida::arredondar_decimo)
-        .ok_or_else(|| "Régua: medida fora do que o programa aceita.".to_owned())
+    match ler_medida(texto) {
+        Err(ErroMedida::NaoPositiva) => Err(FRASE_AVANCO_FORA_DA_FAIXA.into()),
+        _ => medida_positiva(texto),
+    }
 }
 
 pub(crate) fn executar_campo(
@@ -1434,6 +1560,20 @@ pub(crate) fn executar_campo(
                 .map_err(|e| e.to_string());
         }
         Acao::Cabideiro { .. } => return Err("Escolha o cabideiro pelo botão.".into()),
+        Acao::TamponamentoDoAvanco => {
+            let trecho = sessao.parametros_do_movel(movel).map_or(0, |p| p.trecho);
+            let avanco = if texto.trim().is_empty() {
+                None
+            } else {
+                Some(medida_de_avanco(texto)?)
+            };
+            let material =
+                tamponamento_do_primeiro_marcado(sessao, movel, trecho).and_then(|t| t.material);
+            return sessao
+                .aplicar_tamponamento_do_trecho(movel, trecho, material, avanco)
+                .map(|r| r.pendencias().iter().map(ToString::to_string).collect())
+                .map_err(|e| e.to_string());
+        }
         Acao::ReguaDoCanto { indice } => {
             let regua = medida_de_regua(texto)?;
             let atual = sessao
@@ -1942,6 +2082,7 @@ pub(crate) mod testes {
                 "BASE",
                 "TAMPO",
                 "LATERAL À VISTA",
+                "TAMPONAMENTO",
                 "MATERIAIS",
                 "VÃOS",
                 "FRENTES"
@@ -2108,6 +2249,146 @@ pub(crate) mod testes {
         assert_eq!(alturas[0], Tamanho::Fixo(Medida::de_decimos(1600)));
         assert_eq!(alturas[2], Tamanho::Proporcao(2));
         s.projeto().validar().unwrap();
+    }
+
+    #[test]
+    fn a_linha_do_tamponamento_marca_o_lado_e_troca_material_e_avanco() {
+        let mut s = Sessao::nova();
+        let c = catalogo();
+        let m = s
+            .inserir_movel_de_partida(&pedido_do_ponto(PontoDePartida::Aereo), &c)
+            .unwrap();
+        let p = montar(&s, &c, m).unwrap();
+        // Sem nenhum lado marcado: os quatro botões aparecem, e não há material nem avanço.
+        assert!(!botao(&p, "TAMPONAMENTO", "Lados", "Esq.").ativo);
+        assert!(
+            !p.secoes
+                .iter()
+                .any(|s| s.titulo == "TAMPONAMENTO"
+                    && s.linhas.iter().any(|l| l.titulo == "Material"))
+        );
+        let b = botao(&p, "TAMPONAMENTO", "Lados", "Esq.").clone();
+        clicar(&mut s, &c, m, &p, &b);
+
+        // Marcado, aparece o material (o da frente) e o campo de avanço.
+        let p = montar(&s, &c, m).unwrap();
+        assert!(botao(&p, "TAMPONAMENTO", "Lados", "Esq.").ativo);
+        assert!(botao(&p, "TAMPONAMENTO", "Material", "o da frente").ativo);
+        let campo = p
+            .secoes
+            .iter()
+            .flat_map(|s| s.linhas.iter())
+            .find(|l| l.titulo == "Avanço (mm)")
+            .and_then(|l| l.campo.clone())
+            .expect("campo de avanço");
+        assert_eq!(campo.1, "");
+
+        // Material do catálogo e avanço: valem para o lado marcado, num passo cada.
+        let b = botao(&p, "TAMPONAMENTO", "Material", "MDF-B06").clone();
+        clicar(&mut s, &c, m, &p, &b);
+        let p = montar(&s, &c, m).unwrap();
+        let campo = p
+            .secoes
+            .iter()
+            .flat_map(|s| s.linhas.iter())
+            .find(|l| l.titulo == "Avanço (mm)")
+            .and_then(|l| l.campo.clone())
+            .expect("campo de avanço");
+        executar_campo(&mut s, &c, m, &p.acoes[campo.0], "30").unwrap();
+        let t = s
+            .projeto()
+            .obter(m)
+            .unwrap()
+            .receita
+            .as_ref()
+            .unwrap()
+            .trechos[0]
+            .acabamentos
+            .do_lado(LadoDoTamponamento::Esquerdo)
+            .unwrap();
+        assert_eq!(t.avanco_frontal, Some(Medida::de_mm(30.0).unwrap()));
+        assert_eq!(
+            s.projeto()
+                .materiais()
+                .obter(t.material.unwrap())
+                .unwrap()
+                .codigo,
+            "MDF-B06"
+        );
+
+        // O lado de baixo do aéreo (suspenso) pode; o botão some do desabilitado.
+        assert!(botao(&p, "TAMPONAMENTO", "Lados", "Inf.").habilitado);
+    }
+
+    #[test]
+    fn a_linha_do_tamponamento_diz_o_motivo_de_cada_lado_recusado() {
+        let mut s = Sessao::nova();
+        let c = catalogo();
+        // Balcão (com pés): o inferior não pode, e a linha diz por quê; os outros podem.
+        let m = s
+            .inserir_movel_de_partida(&pedido_do_ponto(PontoDePartida::Balcao), &c)
+            .unwrap();
+        let p = montar(&s, &c, m).unwrap();
+        let secao = p
+            .secoes
+            .iter()
+            .find(|s| s.titulo == "TAMPONAMENTO")
+            .expect("seção do tamponamento");
+        let lados = secao
+            .linhas
+            .iter()
+            .find(|l| l.titulo == "Lados")
+            .expect("linha de lados");
+        assert_eq!(lados.detalhe, "Inf.: só em aéreo");
+        // Aéreo: todos os lados podem, e a linha não diz motivo nenhum.
+        let m = s
+            .inserir_movel_de_partida(&pedido_do_ponto(PontoDePartida::Aereo), &c)
+            .unwrap();
+        let p = montar(&s, &c, m).unwrap();
+        let lados = p
+            .secoes
+            .iter()
+            .find(|s| s.titulo == "TAMPONAMENTO")
+            .and_then(|s| s.linhas.iter().find(|l| l.titulo == "Lados"))
+            .expect("linha de lados");
+        assert_eq!(lados.detalhe, "");
+        // Balcão em L: o trecho de canto tem o lado de canto e o inferior recusados; a linha diz
+        // os dois, um por lado.
+        let m = s
+            .inserir_movel_de_partida(&pedido_de(PontoDePartida::BalcaoEmL), &c)
+            .unwrap();
+        let p = montar(&s, &c, m).unwrap();
+        let lados = p
+            .secoes
+            .iter()
+            .find(|s| s.titulo == "TAMPONAMENTO")
+            .and_then(|s| s.linhas.iter().find(|l| l.titulo == "Lados"))
+            .expect("linha de lados");
+        let partes: Vec<&str> = lados.detalhe.split(" · ").collect();
+        assert_eq!(partes.len(), 2, "{}", lados.detalhe);
+        assert!(partes[0].ends_with(": canto"), "{}", lados.detalhe);
+        assert_eq!(partes[1], "Inf.: só em aéreo");
+    }
+
+    #[test]
+    fn o_avanco_do_tamponamento_aceita_zero_e_recusa_fora_da_faixa_com_a_frase() {
+        let mut s = Sessao::nova();
+        let c = catalogo();
+        let m = s
+            .inserir_movel_de_partida(&pedido_do_ponto(PontoDePartida::Aereo), &c)
+            .unwrap();
+        s.alternar_tamponamento(m, 0, LadoDoTamponamento::Esquerdo)
+            .unwrap();
+        // O zero vale: a chapa rente à frente da caixa.
+        executar_campo(&mut s, &c, m, &Acao::TamponamentoDoAvanco, "0").expect("zero vale");
+        let avanco = tamponamento_do_primeiro_marcado(&s, m, 0).and_then(|t| t.avanco_frontal);
+        assert_eq!(avanco, Some(Medida::ZERO));
+        // Fora de 0 a 100: a frase da sessão, sem UUID nem caminho de campo.
+        for texto in ["150", "-5"] {
+            let erro = executar_campo(&mut s, &c, m, &Acao::TamponamentoDoAvanco, texto)
+                .expect_err("fora da faixa");
+            assert_eq!(erro, FRASE_AVANCO_FORA_DA_FAIXA, "{texto}");
+        }
     }
 
     #[test]

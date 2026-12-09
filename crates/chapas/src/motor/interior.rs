@@ -203,7 +203,7 @@ impl Construcao<'_> {
                             mat,
                             ((xd, xd + e), y_div, g.z),
                             ori::DIVISORIA_VERTICAL,
-                            fita,
+                            fita.clone(),
                             Eixo::Z,
                         );
                         let lim = Limite {
@@ -232,7 +232,7 @@ impl Construcao<'_> {
                             mat,
                             (g.x, y_div, (zd - e, zd)),
                             ori::DEITADA,
-                            fita,
+                            fita.clone(),
                             Eixo::X,
                         );
                         let lim = Limite {

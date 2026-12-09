@@ -1773,6 +1773,8 @@ fn main() {
     // gaveteiro) e abrem o painel do gaveteiro. `correr` entra na edição do móvel com porta de
     // correr (ou insere o roupeiro de correr) e seleciona as folhas: abre o painel das portas.
     // `cabideiro` põe um cabideiro no primeiro vão livre vazio (ver `gancho_do_cabideiro`).
+    // `tamponamento` insere um aéreo e marca os quatro lados do tamponamento (ver
+    // `gancho_do_tamponamento`).
     #[cfg(debug_assertions)]
     if let Ok(modo) = std::env::var("AXIORDOS_TESTE_EDITAR_MOVEL") {
         let mut e = estado.borrow_mut();
@@ -1971,6 +1973,18 @@ fn depois_da_planta(app: &Janela, e: &mut Estado) {
     }
 }
 
+/// `AXIORDOS_TESTE_EDITAR_MOVEL=tamponamento`: marca os quatro lados do tamponamento do trecho A
+/// do móvel da edição (o aéreo), para a captura da tela.
+#[cfg(debug_assertions)]
+fn gancho_do_tamponamento(e: &mut Estado) {
+    let Some(movel) = e.projeto.sessao.edicao_do_movel().map(|x| x.movel()) else {
+        return;
+    };
+    for lado in modelo::LadoDoTamponamento::TODOS {
+        let _ = e.projeto.sessao.alternar_tamponamento(movel, 0, lado);
+    }
+}
+
 /// `AXIORDOS_TESTE_EDITAR_MOVEL=cabideiro`: põe o tubo e o suporte do catálogo no projeto (se ele
 /// não os tem) e um cabideiro no primeiro vão livre vazio da edição, para a captura da tela.
 #[cfg(debug_assertions)]
@@ -2024,7 +2038,10 @@ fn gancho_editar_movel(e: &mut Estado, modo: &str) {
         }
     };
     // O primeiro móvel da obra que tem porta (o de exemplo tem); sem nenhum, insere o de partida.
-    let com_peca = {
+    // O modo `tamponamento` insere um aéreo (é o que tem o inferior), em vez de achar um móvel.
+    let com_peca = if modo == "tamponamento" {
+        None
+    } else {
         let p = e.projeto.sessao.projeto();
         p.moveis().iter().map(|(id, _)| id).find(|m| {
             p.chapas_do_movel(*m)
@@ -2044,7 +2061,9 @@ fn gancho_editar_movel(e: &mut Estado, modo: &str) {
         }
     } else {
         e.insercao.abrir(e.catalogo.catalogo());
-        let partida = if de_correr {
+        let partida = if modo == "tamponamento" {
+            Some(editor::PontoDePartida::Aereo)
+        } else if de_correr {
             Some(editor::PontoDePartida::RoupeiroDeCorrer)
         } else if de_gaveteiro {
             Some(editor::PontoDePartida::Gaveteiro)
@@ -2076,6 +2095,9 @@ fn gancho_editar_movel(e: &mut Estado, modo: &str) {
     }
     if de_gaveteiro {
         gancho_do_gaveteiro(e, modo);
+    }
+    if modo == "tamponamento" {
+        gancho_do_tamponamento(e);
     }
     if modo == "cabideiro" {
         gancho_do_cabideiro(e);

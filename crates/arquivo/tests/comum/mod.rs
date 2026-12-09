@@ -231,6 +231,7 @@ pub fn projeto_completo_v6() -> Projeto {
                 regua: Medida::ZERO,
             }];
             r.trechos.push(modelo::Trecho {
+                acabamentos: Default::default(),
                 caixa,
                 interior: Vao {
                     no: 2,
@@ -435,6 +436,7 @@ pub fn projeto_completo_v8() -> Projeto {
                 },
             ];
             r.trechos.push(modelo::Trecho {
+                acabamentos: Default::default(),
                 caixa,
                 interior: Vao {
                     no: 5,
@@ -715,11 +717,72 @@ pub fn projeto_completo_v13() -> Projeto {
     p
 }
 
-/// O completo da versão 14: o da 13 mais um móvel em L com canto diagonal (`TipoDeCanto::Diagonal`,
-/// cópia da torre `0x78` só com os dois primeiros trechos, a porta de canto e a ferragem de canto da
-/// versão 12) e uma fita no recorte de uma chapa da torre `0x78` (a fita branca, material `0x0c`),
-/// para que o exemplo v14 leve os dois itens novos gravados no arquivo.
+/// O projeto do exemplo da versão 14 (o [`projeto_completo_v13`] mais um aéreo de um trecho, base
+/// suspensa, com tamponamento): esquerdo com material próprio (o do fundo) e avanço de 30 mm,
+/// superior e inferior com o padrão (o material da frente e o avanço de fábrica).
 pub fn projeto_completo_v14() -> Projeto {
+    use modelo::{
+        Acabamentos, Base, Conteudo, Id, LadoDoTamponamento, Movel, Receita, Tamponamento, Vao,
+    };
+    fn fixo<T>(n: u128) -> Id<T> {
+        Id::de_uuid(Uuid::from_u128(n))
+    }
+    let mut p = projeto_completo_v13();
+    let origem = p
+        .obter(fixo::<Movel>(0x79))
+        .expect("o cabideiro existe")
+        .clone();
+    let receita_origem = origem.receita.as_ref().expect("o cabideiro tem receita");
+    let mut caixa = receita_origem.trechos[0].caixa.clone();
+    caixa.base = Base::Suspenso;
+    let mut receita = Receita::um_trecho(
+        receita_origem.motor,
+        caixa.clone(),
+        Vao {
+            no: 0,
+            conteudo: Conteudo::Livre(Vec::new()),
+        },
+        Vec::new(),
+        receita_origem.padrao.clone(),
+        1,
+    );
+    let mut acabamentos = Acabamentos::default();
+    acabamentos.tamponamento[LadoDoTamponamento::Esquerdo.indice()] = Some(Tamponamento {
+        material: Some(caixa.material_fundo),
+        avanco_frontal: Some(modelo::Medida::de_decimos(300)),
+    });
+    acabamentos.tamponamento[LadoDoTamponamento::Superior.indice()] = Some(Tamponamento {
+        material: None,
+        avanco_frontal: None,
+    });
+    acabamentos.tamponamento[LadoDoTamponamento::Inferior.indice()] = Some(Tamponamento {
+        material: None,
+        avanco_frontal: None,
+    });
+    receita.trechos[0].acabamentos = acabamentos;
+    let mut aereo: Movel = origem.clone();
+    aereo.nome = "Aéreo com tamponamento".into();
+    aereo.ajustes = Vec::new();
+    aereo.encostado_em = None;
+    aereo.receita = Some(receita);
+    p.transacao("aéreo com tamponamento", |tx| {
+        aereo.numero = tx.alterar_meta(|m| {
+            let numero = m.proximo_numero_movel.max(1);
+            m.proximo_numero_movel = numero.saturating_add(1);
+            numero
+        });
+        tx.inserir_com_id(fixo(0x7a), aereo)
+    })
+    .expect("o aéreo com tamponamento entra no exemplo v14");
+    p
+}
+
+/// O projeto do exemplo da versão 15: o da 14 (com o aéreo de tamponamento) mais um móvel em L com
+/// canto diagonal (`TipoDeCanto::Diagonal`, cópia da torre `0x78` só com os dois primeiros trechos,
+/// a porta de canto e a ferragem de canto da versão 12) e uma fita no recorte de uma chapa da torre
+/// `0x78` (a fita branca, material `0x0c`), para que o exemplo v15 leve os dois itens novos gravados
+/// no arquivo.
+pub fn projeto_completo_v15() -> Projeto {
     use modelo::{Id, Medida, Movel, OrigemUsinagem, Ponto2, TipoDeCanto, Usinagem};
     fn fixo<T>(n: u128) -> Id<T> {
         Id::de_uuid(Uuid::from_u128(n))
@@ -727,7 +790,7 @@ pub fn projeto_completo_v14() -> Projeto {
     fn mm(v: f64) -> Medida {
         Medida::de_mm(v).expect("medida")
     }
-    let mut p = projeto_completo_v13();
+    let mut p = projeto_completo_v14();
     let mut diagonal: Movel = p
         .obter(fixo::<Movel>(0x78))
         .expect("o móvel 0x78 existe")
@@ -751,7 +814,7 @@ pub fn projeto_completo_v14() -> Projeto {
             m.proximo_numero_movel = numero.saturating_add(1);
             numero
         });
-        tx.inserir_com_id(fixo(0x7a), diagonal)?;
+        tx.inserir_com_id(fixo(0x7b), diagonal)?;
         tx.alterar(chapa, |c| {
             c.usinagens.push(Usinagem::Recorte {
                 contorno: vec![
@@ -764,7 +827,7 @@ pub fn projeto_completo_v14() -> Projeto {
             });
         })
     })
-    .expect("o canto diagonal e a fita do recorte entram no exemplo v14");
+    .expect("o canto diagonal e a fita do recorte entram no exemplo v15");
     p
 }
 

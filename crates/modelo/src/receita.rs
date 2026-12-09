@@ -1,5 +1,7 @@
 //! Receita do móvel paramétrico (motor de caixa única configurável).
 
+use std::fmt;
+
 use serde::{Deserialize, Serialize};
 
 use crate::catalogo::{ItemFerragem, Material};
@@ -70,6 +72,7 @@ impl Receita {
                 caixa,
                 interior,
                 frentes,
+                acabamentos: Acabamentos::default(),
             }],
             cantos: Vec::new(),
             padrao,
@@ -167,6 +170,302 @@ pub struct Trecho {
     pub caixa: Caixa,
     pub interior: Vao,
     pub frentes: Vec<Frente>,
+    /// Chapas de acabamento por fora da caixa (tamponamento). Vazio (o normal) não é gravado.
+    #[serde(default, skip_serializing_if = "Acabamentos::e_vazio")]
+    pub acabamentos: Acabamentos,
+}
+
+/// Os lados de um trecho que levam tamponamento (chapa de acabamento por fora da caixa). Ver
+/// [`Trecho::acabamentos`].
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct Acabamentos {
+    /// Esquerda, direita, superior, inferior (a posição de cada lado é
+    /// [`LadoDoTamponamento::indice`]).
+    #[serde(default)]
+    pub tamponamento: [Option<Tamponamento>; 4],
+}
+
+impl Acabamentos {
+    /// Se nenhum lado tem tamponamento (então o trecho não grava nada disto).
+    pub fn e_vazio(&self) -> bool {
+        self.tamponamento.iter().all(Option::is_none)
+    }
+
+    /// O tamponamento do lado `lado`, se há um.
+    pub fn do_lado(&self, lado: LadoDoTamponamento) -> Option<Tamponamento> {
+        self.tamponamento[lado.indice()]
+    }
+
+    /// O tamponamento do primeiro lado marcado (na ordem de [`LadoDoTamponamento::TODOS`]), se
+    /// há um: o material e o avanço que a tela mostra para o trecho.
+    pub fn primeiro_marcado(&self) -> Option<Tamponamento> {
+        LadoDoTamponamento::TODOS
+            .iter()
+            .find_map(|lado| self.do_lado(*lado))
+    }
+}
+
+/// Um dos quatro lados que o tamponamento pode vestir: esquerdo e direito (laterais), superior
+/// e inferior (a chapa por cima e por baixo da caixa).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LadoDoTamponamento {
+    Esquerdo,
+    Direito,
+    Superior,
+    Inferior,
+}
+
+impl LadoDoTamponamento {
+    /// Os quatro lados, na ordem de [`LadoDoTamponamento::indice`].
+    pub const TODOS: [LadoDoTamponamento; 4] = [
+        LadoDoTamponamento::Esquerdo,
+        LadoDoTamponamento::Direito,
+        LadoDoTamponamento::Superior,
+        LadoDoTamponamento::Inferior,
+    ];
+
+    /// Posição do lado no array de [`Acabamentos::tamponamento`]: 0 esquerdo, 1 direito, 2
+    /// superior, 3 inferior.
+    pub const fn indice(self) -> usize {
+        match self {
+            LadoDoTamponamento::Esquerdo => 0,
+            LadoDoTamponamento::Direito => 1,
+            LadoDoTamponamento::Superior => 2,
+            LadoDoTamponamento::Inferior => 3,
+        }
+    }
+
+    /// O lado da posição `indice` do array, se existe.
+    pub const fn de_indice(indice: usize) -> Option<LadoDoTamponamento> {
+        match indice {
+            0 => Some(LadoDoTamponamento::Esquerdo),
+            1 => Some(LadoDoTamponamento::Direito),
+            2 => Some(LadoDoTamponamento::Superior),
+            3 => Some(LadoDoTamponamento::Inferior),
+            _ => None,
+        }
+    }
+
+    /// Nome do lado para a pessoa ("esquerdo", "direito", "superior", "inferior").
+    pub const fn descricao(self) -> &'static str {
+        match self {
+            LadoDoTamponamento::Esquerdo => "esquerdo",
+            LadoDoTamponamento::Direito => "direito",
+            LadoDoTamponamento::Superior => "superior",
+            LadoDoTamponamento::Inferior => "inferior",
+        }
+    }
+}
+
+/// Uma chapa de tamponamento: o material e o quanto ela passa da frente da caixa.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct Tamponamento {
+    /// Chapa do tamponamento; `None` = o material da frente do trecho.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub material: Option<Id<Material>>,
+    /// Quanto passa da frente da caixa (Y negativo); `None` = o padrão do motor
+    /// (espessura da frente + 2 mm, mais o avanço das portas de correr por fora do trecho).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub avanco_frontal: Option<Medida>,
+}
+
+/// Maior avanço frontal aceito para um tamponamento, em mm (ver [`Tamponamento::avanco_frontal`]).
+pub const AVANCO_FRONTAL_MAXIMO_MM: f64 = 100.0;
+
+/// Os dois lados de um trecho que encostam num canto, `[esquerdo, direito]`. O trecho que
+/// **para** num canto encosta pela lateral dada por `virada` do outro (virada `Direita` → lado
+/// esquerdo; `Esquerda` → direito, como em `canto::lateral_da_ponta`); o que **passa** encosta
+/// pelo lado `virada` (`Esquerda` → esquerdo; `Direita` → direito). No U o trecho do meio passa
+/// nos dois cantos, então tem os dois lados. Fora de canto, `[false, false]`.
+pub fn lados_de_canto(receita: &Receita, indice: usize) -> [bool; 2] {
+    let mut lados = [false; 2];
+    for (i, canto) in receita.cantos.iter().enumerate() {
+        let (passa, para) = match canto.passa {
+            Passa::Primeiro => (i, i + 1),
+            Passa::Segundo => (i + 1, i),
+        };
+        let lado = if indice == para {
+            match canto.virada {
+                Lado::Direita => 0,
+                Lado::Esquerda => 1,
+            }
+        } else if indice == passa {
+            match canto.virada {
+                Lado::Esquerda => 0,
+                Lado::Direita => 1,
+            }
+        } else {
+            continue;
+        };
+        lados[lado] = true;
+    }
+    lados
+}
+
+/// Os lados de canto em que o trecho **passa** (chega à parede): `[esquerdo, direito]`, pela
+/// virada do canto (`Esquerda` → esquerdo; `Direita` → direito). É a ponta de canto de quem passa
+/// que fica contra a parede. Num canto em que o trecho para, ou fora dele, é `false`.
+pub fn lados_de_passagem(receita: &Receita, indice: usize) -> [bool; 2] {
+    let mut lados = [false; 2];
+    for (i, canto) in receita.cantos.iter().enumerate() {
+        let passa = match canto.passa {
+            Passa::Primeiro => i,
+            Passa::Segundo => i + 1,
+        };
+        if passa == indice {
+            lados[match canto.virada {
+                Lado::Esquerda => 0,
+                Lado::Direita => 1,
+            }] = true;
+        }
+    }
+    lados
+}
+
+/// Por que um lado do trecho não pode levar tamponamento nesta receita. A frase é o `Display`:
+/// a validação, o motor (pendência) e o editor (motivo) dizem a mesma coisa.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RecusaDoTamponamento {
+    /// O lado encosta no canto: a outra peça do canto ocupa a face.
+    NoCanto {
+        trecho: usize,
+        lado: LadoDoTamponamento,
+    },
+    /// Inferior fora de móvel suspenso: com pés ou rodapé o rodapé ocupa o lugar; no chão não há
+    /// espaço.
+    InferiorSemSuspenso { trecho: usize },
+    /// O trecho que para no canto (`vizinho`) é mais alto que o que passa (superior) ou tem a
+    /// base mais baixa (inferior): a chapa do que passa bateria nele.
+    AlturaNoCanto {
+        trecho: usize,
+        vizinho: usize,
+        lado: LadoDoTamponamento,
+    },
+}
+
+impl RecusaDoTamponamento {
+    /// O motivo em poucas palavras, para a linha de lados do painel ("canto", "só em aéreo").
+    pub const fn resumo(self) -> &'static str {
+        match self {
+            RecusaDoTamponamento::NoCanto { .. } => "canto",
+            RecusaDoTamponamento::InferiorSemSuspenso { .. } => "só em aéreo",
+            RecusaDoTamponamento::AlturaNoCanto { .. } => "altura do canto",
+        }
+    }
+}
+
+impl fmt::Display for RecusaDoTamponamento {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match *self {
+            RecusaDoTamponamento::NoCanto { trecho, lado } => write!(
+                f,
+                "o lado {} do trecho {} encosta no canto e não leva tamponamento",
+                lado.descricao(),
+                nome_do_trecho(trecho)
+            ),
+            RecusaDoTamponamento::InferiorSemSuspenso { trecho } => write!(
+                f,
+                "o tamponamento inferior do trecho {} só vai em móvel suspenso (aéreo); \
+                 com pés ou rodapé, o rodapé ocupa o lugar",
+                nome_do_trecho(trecho)
+            ),
+            RecusaDoTamponamento::AlturaNoCanto {
+                trecho,
+                vizinho,
+                lado,
+            } => {
+                let (passa, para) = (nome_do_trecho(trecho), nome_do_trecho(vizinho));
+                match lado {
+                    LadoDoTamponamento::Inferior => write!(
+                        f,
+                        "o trecho {para} tem a base mais baixa que o {passa} no canto: o \
+                         tamponamento inferior do {passa} bateria nele"
+                    ),
+                    _ => write!(
+                        f,
+                        "o trecho {para} é mais alto que o {passa} no canto: o tamponamento {} \
+                         do {passa} bateria nele",
+                        lado.descricao()
+                    ),
+                }
+            }
+        }
+    }
+}
+
+/// Por que o lado `lado` do trecho `trecho` não pode levar tamponamento nesta receita, ou `None`
+/// se pode. É a regra que a validação, o motor e o editor usam:
+///
+/// - lado de canto (ver [`lados_de_canto`]);
+/// - inferior fora de móvel suspenso;
+/// - superior do trecho que passa num canto, quando o que para nele é mais alto que ele; e
+///   inferior, quando o que para nele tem a base mais baixa (a chapa bateria no vizinho).
+pub fn recusa_do_tamponamento(
+    receita: &Receita,
+    trecho: usize,
+    lado: LadoDoTamponamento,
+) -> Option<RecusaDoTamponamento> {
+    let t = receita.trechos.get(trecho)?;
+    let [no_esquerdo, no_direito] = lados_de_canto(receita, trecho);
+    let no_canto = match lado {
+        LadoDoTamponamento::Esquerdo => no_esquerdo,
+        LadoDoTamponamento::Direito => no_direito,
+        LadoDoTamponamento::Superior | LadoDoTamponamento::Inferior => false,
+    };
+    if no_canto {
+        return Some(RecusaDoTamponamento::NoCanto { trecho, lado });
+    }
+    if lado == LadoDoTamponamento::Inferior && !matches!(t.caixa.base, Base::Suspenso) {
+        return Some(RecusaDoTamponamento::InferiorSemSuspenso { trecho });
+    }
+    for (k, canto) in receita.cantos.iter().enumerate() {
+        let (passa, para) = match canto.passa {
+            Passa::Primeiro => (k, k + 1),
+            Passa::Segundo => (k + 1, k),
+        };
+        if passa != trecho {
+            continue;
+        }
+        let Some(vizinho) = receita.trechos.get(para) else {
+            continue;
+        };
+        let alto = match lado {
+            LadoDoTamponamento::Superior => vizinho.face_de_cima() > t.face_de_cima(),
+            LadoDoTamponamento::Inferior => vizinho.face_de_baixo() < t.face_de_baixo(),
+            LadoDoTamponamento::Esquerdo | LadoDoTamponamento::Direito => false,
+        };
+        if alto {
+            return Some(RecusaDoTamponamento::AlturaNoCanto {
+                trecho,
+                vizinho: para,
+                lado,
+            });
+        }
+    }
+    None
+}
+
+impl Base {
+    /// Altura da base (pés ou rodapé), onde a caixa começa: zero no chão e no suspenso.
+    pub fn altura_da_base(&self) -> Medida {
+        match self {
+            Base::Pes { altura, .. } | Base::Rodape { altura, .. } => altura.arredondar_decimo(),
+            Base::Chao | Base::Suspenso => Medida::ZERO,
+        }
+    }
+}
+
+impl Trecho {
+    /// A face de baixo da caixa: a altura da base (zero no chão e no suspenso).
+    pub fn face_de_baixo(&self) -> Medida {
+        self.caixa.base.altura_da_base()
+    }
+
+    /// A face de cima da caixa: a face de baixo mais a altura da caixa (sem os pés ou o rodapé).
+    pub fn face_de_cima(&self) -> Medida {
+        self.face_de_baixo() + self.caixa.altura.arredondar_decimo()
+    }
 }
 
 impl Trecho {

@@ -42,6 +42,7 @@ pub mod gaveteiro;
 mod intencao;
 pub mod interior;
 pub mod orientacoes;
+pub mod tamponamento;
 pub mod usinagens;
 
 use std::collections::{BTreeMap, BTreeSet};

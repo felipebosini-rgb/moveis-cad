@@ -29,7 +29,7 @@
 //! ocupa a folga ao lado do reforço de canto; ver a especificação da coluna de canto,
 //! seção 3.1.
 //!
-//! **Canto diagonal (onda 3, motor 11).** Módulo de canto com frente a 45°
+//! **Canto diagonal (onda 3, motor 12).** Módulo de canto com frente a 45°
 //! ([`TipoDeCanto::Diagonal`](modelo::TipoDeCanto)), só em móvel em L com P e S de mesma altura
 //! e base, tampo inteiro e vãos que cabem ([`diagonal_valido`]). A ponta de canto de S não tem
 //! lateral nem reforço; a base e o tampo de S são trapézios (recorte do lado de fora da diagonal,

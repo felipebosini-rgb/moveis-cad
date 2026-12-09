@@ -1,4 +1,4 @@
-//! Geometria do canto diagonal (onda 3, motor 11): o recorte de um retângulo pelo lado de fora
+//! Geometria do canto diagonal (onda 3, motor 12): o recorte de um retângulo pelo lado de fora
 //! de uma reta (a frente a 45°, a diagonal D). Ver a seção 2.2 da especificação da onda 3 e
 //! [`canto`](crate::motor::canto), que usa o recorte nas peças de S e na prateleira de canto.
 

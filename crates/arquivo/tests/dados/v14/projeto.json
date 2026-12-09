@@ -559,29 +559,7 @@
           0.0
         ]
       },
-      "usinagens": [
-        {
-          "contorno": [
-            {
-              "x": 0.0,
-              "y": 0.0
-            },
-            {
-              "x": 100.0,
-              "y": 0.0
-            },
-            {
-              "x": 100.0,
-              "y": 100.0
-            }
-          ],
-          "fita": "00000000-0000-0000-0000-00000000000c",
-          "origem": {
-            "tipo": "receita"
-          },
-          "tipo": "recorte"
-        }
-      ],
+      "usinagens": [],
       "veio": "indiferente"
     },
     "00000000-0000-0000-0000-000000000501": {
@@ -3653,7 +3631,7 @@
       "etiquetas": [
         "00000000-0000-0000-0000-000000000001"
       ],
-      "nome": "Canto diagonal",
+      "nome": "Aéreo com tamponamento",
       "numero": 6,
       "posicao": {
         "rotacao": [
@@ -3681,14 +3659,6 @@
       },
       "proximo_numero_peca": 8,
       "receita": {
-        "cantos": [
-          {
-            "passa": "segundo",
-            "regua": 0.0,
-            "tipo": "diagonal",
-            "virada": "esquerda"
-          }
-        ],
         "motor": 1,
         "padrao": {
           "base": {
@@ -3765,13 +3735,24 @@
           "reforco_de_canto": 80.0,
           "regua_de_canto": 30.0
         },
-        "proximo_no": 7,
+        "proximo_no": 1,
         "trechos": [
           {
+            "acabamentos": {
+              "tamponamento": [
+                {
+                  "avanco_frontal": 30.0,
+                  "material": "00000000-0000-0000-0000-00000000000b"
+                },
+                null,
+                {},
+                {}
+              ]
+            },
             "caixa": {
               "altura": 2100.0,
               "base": {
-                "tipo": "chao"
+                "tipo": "suspenso"
               },
               "largura": 600.0,
               "lateral_a_vista": [
@@ -3792,68 +3773,9 @@
             "interior": {
               "conteudo": {
                 "tipo": "livre",
-                "valor": [
-                  {
-                    "altura": {
-                      "tipo": "proporcao",
-                      "valor": 2
-                    },
-                    "no": 1,
-                    "tipo": "prateleira_fixa"
-                  }
-                ]
+                "valor": []
               },
               "no": 0
-            }
-          },
-          {
-            "caixa": {
-              "altura": 2100.0,
-              "base": {
-                "tipo": "chao"
-              },
-              "largura": 900.0,
-              "lateral_a_vista": [
-                false,
-                false
-              ],
-              "material_caixa": "00000000-0000-0000-0000-00000000000a",
-              "material_fita_caixa": "00000000-0000-0000-0000-00000000000c",
-              "material_fita_frente": null,
-              "material_frente": "00000000-0000-0000-0000-00000000000e",
-              "material_fundo": "00000000-0000-0000-0000-00000000000b",
-              "profundidade": 580.0,
-              "tampo": {
-                "tipo": "nenhum"
-              }
-            },
-            "frentes": [
-              {
-                "cobre": [
-                  2
-                ],
-                "dobradica": null,
-                "ligacao": "00000000-0000-0000-0000-00000000001f",
-                "no": 4,
-                "puxador": null,
-                "sobreposicao": "total",
-                "tipo": {
-                  "tipo": "porta_de_canto"
-                }
-              }
-            ],
-            "interior": {
-              "conteudo": {
-                "tipo": "livre",
-                "valor": [
-                  {
-                    "item": "00000000-0000-0000-0000-00000000001e",
-                    "no": 3,
-                    "tipo": "ferragem_de_canto"
-                  }
-                ]
-              },
-              "no": 2
             }
           }
         ]

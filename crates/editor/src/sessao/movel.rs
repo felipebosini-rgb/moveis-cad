@@ -215,6 +215,7 @@ impl Montagem<'_> {
             let item = self.prateleiras_de(self.prateleiras);
             let frente = self.frente(vec![raiz]);
             return Trecho {
+                acabamentos: Default::default(),
                 caixa,
                 interior: Vao {
                     no: raiz,
@@ -303,6 +304,7 @@ impl Montagem<'_> {
             }
         }
         Trecho {
+            acabamentos: Default::default(),
             caixa,
             interior: Vao {
                 no: raiz,
@@ -895,6 +897,7 @@ fn modulo_de_porta_em_l(
             (Vec::new(), Vec::new())
         };
         trechos.push(Trecho {
+            acabamentos: Default::default(),
             caixa,
             interior: Vao {
                 no: raiz,

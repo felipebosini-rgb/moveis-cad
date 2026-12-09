@@ -351,7 +351,7 @@ impl Construcao<'_> {
             mat,
             ((x.0, x.0 + e), y, zl),
             ori::LATERAL_GAVETA_ESQUERDA,
-            fita,
+            fita.clone(),
             Eixo::Y,
         );
         let ok_d = self.nova_peca(
@@ -359,7 +359,7 @@ impl Construcao<'_> {
             mat,
             ((x.1 - e, x.1), y, zl),
             ori::LATERAL_GAVETA_DIREITA,
-            fita,
+            fita.clone(),
             Eixo::Y,
         );
         let entre = (x.0 + e, x.1 - e);
@@ -368,7 +368,7 @@ impl Construcao<'_> {
             mat,
             (entre, (y.0, y.0 + e), zl),
             ori::PAINEL_FRONTAL,
-            fita,
+            fita.clone(),
             Eixo::X,
         );
         self.nova_peca(

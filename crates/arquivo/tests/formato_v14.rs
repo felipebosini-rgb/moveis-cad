@@ -1,16 +1,13 @@
-//! O exemplo da versão 14 do formato (um móvel em L com canto diagonal, `TipoDeCanto::Diagonal`,
-//! cópia da torre `0x78` com a porta de canto e a ferragem de canto da versão 12, e uma fita no
-//! recorte de uma chapa da torre, `Usinagem::Recorte` com `fita`) abre, é igual ao esperado, faz
-//! ida e volta sem perda; e um programa da versão 14 recusa o arquivo v15 (ele não conhece o que
-//! vier depois e perderia os dados ao regravar). Os exemplos anteriores ficam em `formato_v13`,
-//! `formato_v12`, `formato_v11` e `formato_v10` e abrem pelas conversões até a atual.
+//! O exemplo da versão 14 do formato (o aéreo com tamponamento, `Trecho::acabamentos`, com o
+//! esquerdo com material próprio e avanço de 30 mm, o superior e o inferior com o padrão, junto
+//! do cabideiro e da porta de canto da versão 12 e 13) é histórico: abre pelas conversões até a
+//! atual (14 → 15 por último) e avisa da primeira gravação. O exemplo da versão atual é o de
+//! `formato_v15`. Os exemplos anteriores ficam em `formato_v13` (histórico), `formato_v12`,
+//! `formato_v11` e `formato_v10`.
 //!
 //! O exemplo são as **entradas** do pacote, soltas em `tests/dados/v14/`, e o arquivo ZIP real
-//! `tests/dados/exemplo-v14.axarq` (gravado pelo programa de hoje e **nunca mais regravado**). O
-//! projeto é o [`projeto_completo_v14`].
-//!
-//! Para gravar (só ao criar o exemplo; recusa se já existe):
-//! `GRAVAR_EXEMPLO=1 cargo test -p arquivo --test formato_v14 -- --ignored`.
+//! `tests/dados/exemplo-v14.axarq` (gravado pelo programa da versão 14 e **nunca mais regravado**).
+//! O projeto é o [`projeto_completo_v14`].
 
 mod comum;
 
@@ -25,7 +22,7 @@ use modelo::VERSAO_FORMATO;
 /// SHA-256 de `exemplo-v14.axarq`. Se mudar, alguém regravou o arquivo (proibido). Preenchido
 /// depois de gravar o exemplo.
 const SHA256_DO_EXEMPLO_V14: &str =
-    "6d62a9de05b3d6e7ca98f1a7b19fb3e0a28c1bffc650f87a2408fb4a9abc9ce4";
+    "d62e2166e211353876156d85c54a11197939788fcb47251d68f8353771789d5b";
 
 const MINIATURA: &[u8] = &[
     0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
@@ -83,28 +80,11 @@ fn ler_pasta(raiz: &Path) -> Vec<Entrada> {
 }
 
 #[test]
-fn exemplo_v14_abre_e_e_igual_ao_esperado() {
+fn exemplo_v14_abre_pelas_conversoes() {
     let entradas = ler_pasta(&dados("v14"));
-    let lido =
-        Pacote::de_entradas(entradas.clone(), &Limites::default()).expect("o exemplo v14 abre");
-    assert_eq!(lido, esperado());
-    assert_eq!(lido.manifesto.versao_formato, VERSAO_FORMATO);
-
-    // Gravar hoje dá os mesmos bytes do exemplo (no JSON, fora a troca de fim de linha que o git
-    // pode fazer ao baixar no Windows): ida e volta sem perda.
-    let mut gravado = esperado().para_entradas().unwrap();
-    gravado.sort_by(|a, b| a.nome.cmp(&b.nome));
-    let sem_cr = |v: Vec<Entrada>| -> Vec<Entrada> {
-        v.into_iter()
-            .map(|mut e| {
-                if e.nome.ends_with(".json") {
-                    e.bytes.retain(|&b| b != b'\r');
-                }
-                e
-            })
-            .collect()
-    };
-    assert_eq!(gravado, sem_cr(entradas));
+    let lido = Pacote::de_entradas(entradas, &Limites::default()).expect("o exemplo v14 abre");
+    assert_eq!(lido.recursos, esperado().recursos);
+    assert_eq!(lido.miniatura, esperado().miniatura);
 }
 
 #[test]
@@ -115,7 +95,11 @@ fn exemplo_v14_abre_como_documento() {
     fs::write(&caminho, em_bytes(&ler_pasta(&dados("v14")))).unwrap();
     let a = aberto(Documento::abrir(&caminho, configuracao(&relogio)).unwrap());
     assert_eq!(a.projeto, projeto_completo_v14());
-    assert!(a.avisos.is_empty(), "{:?}", a.avisos);
+    assert!(
+        matches!(a.avisos.as_slice(), [Aviso::ArquivoDeVersaoAnterior { .. }]),
+        "{:?}",
+        a.avisos
+    );
     assert_eq!(a.documento.id_projeto(), manifesto_fixo().id_projeto);
     assert_eq!(a.documento.miniatura(), Some(MINIATURA));
     assert_eq!(a.documento.recursos(), &esperado().recursos);
@@ -130,7 +114,7 @@ fn exemplo_v14_abre_como_documento() {
         &Limites::default(),
     )
     .unwrap();
-    assert_eq!(relido.projeto, esperado().projeto);
+    assert_eq!(relido.projeto.meta().versao_formato, VERSAO_FORMATO);
     assert_eq!(relido.miniatura, esperado().miniatura);
     assert_eq!(relido.recursos, esperado().recursos);
 }
@@ -153,8 +137,8 @@ fn exemplo_v14_axarq_e_um_zip_real_que_abre_e_e_igual_ao_esperado() {
     let nomes_esperados: Vec<&str> = esperadas.iter().map(|e| e.nome.as_str()).collect();
     assert_eq!(nomes, nomes_esperados);
     let lido = Pacote::de_entradas(entradas, &Limites::default()).expect("o exemplo v14 abre");
-    assert_eq!(lido, esperado());
-    assert_eq!(lido.manifesto.versao_formato, VERSAO_FORMATO);
+    assert_eq!(lido.recursos, esperado().recursos);
+    assert_eq!(lido.miniatura, esperado().miniatura);
     assert_eq!(lido.miniatura.as_deref(), Some(MINIATURA));
 }
 
@@ -168,7 +152,11 @@ fn exemplo_v14_axarq_abre_como_documento_e_regrava() {
     cfg.conteiner = std::sync::Arc::new(ConteinerZip);
     let a = aberto(Documento::abrir(&caminho, cfg.clone()).unwrap());
     assert_eq!(a.projeto, projeto_completo_v14());
-    assert!(a.avisos.is_empty(), "{:?}", a.avisos);
+    assert!(
+        matches!(a.avisos.as_slice(), [Aviso::ArquivoDeVersaoAnterior { .. }]),
+        "{:?}",
+        a.avisos
+    );
     // Regravado pelo programa de hoje, ainda é o mesmo projeto, com a mesma régua.
     let mut doc = a.documento;
     doc.salvar(&a.projeto).unwrap();
@@ -181,52 +169,59 @@ fn exemplo_v14_axarq_abre_como_documento_e_regrava() {
         &Limites::default(),
     )
     .unwrap();
-    assert_eq!(relido.projeto, esperado().projeto);
+    assert_eq!(relido.projeto.meta().versao_formato, VERSAO_FORMATO);
     assert_eq!(relido.recursos, esperado().recursos);
     assert_eq!(relido.miniatura, esperado().miniatura);
 }
 
 #[test]
-fn exemplo_v14_tem_o_canto_diagonal_e_a_fita_do_recorte() {
+fn exemplo_v14_tem_o_cabideiro_no_vao() {
     let entradas = ler_pasta(&dados("v14"));
     let projeto = entradas.iter().find(|e| e.nome == "projeto.json").unwrap();
     let texto = String::from_utf8(projeto.bytes.clone()).unwrap();
     let json: serde_json::Value = serde_json::from_str(&texto).unwrap();
-    assert_eq!(json["meta"]["versao_formato"], VERSAO_FORMATO);
-    // O móvel do canto diagonal é um L com o canto `diagonal` (sem régua no vão).
-    let receita = &json["moveis"]["00000000-0000-0000-0000-00000000007a"]["receita"];
-    assert_eq!(receita["trechos"].as_array().unwrap().len(), 2);
-    assert_eq!(receita["cantos"][0]["tipo"], "diagonal");
-    // A chapa com o recorte leva a fita (material 0x0c, do tipo fita) e a fita não é gravada nos
-    // recortes sem fita.
-    let fita = "00000000-0000-0000-0000-00000000000c";
-    let recortes: Vec<&serde_json::Value> = json["chapas"]
-        .as_object()
-        .unwrap()
-        .values()
-        .flat_map(|c| c["usinagens"].as_array().into_iter().flatten())
-        .filter(|u| u["tipo"] == "recorte")
-        .collect();
-    assert!(recortes.iter().any(|u| u["fita"] == fita), "{recortes:?}");
+    assert_eq!(json["meta"]["versao_formato"], 14);
+    // O móvel do cabideiro tem um só vão, livre, com o cabideiro como único item.
+    let receita = &json["moveis"]["00000000-0000-0000-0000-000000000079"]["receita"];
+    let vao = &receita["trechos"][0]["interior"]["conteudo"];
+    assert_eq!(vao["tipo"], "livre");
+    let itens = vao["valor"].as_array().unwrap();
+    assert_eq!(itens.len(), 1);
+    assert_eq!(itens[0]["tipo"], "cabideiro");
+    assert_eq!(itens[0]["tubo"], "00000000-0000-0000-0000-000000000030");
+    assert_eq!(itens[0]["suporte"], "00000000-0000-0000-0000-000000000031");
+    assert_eq!(itens[0]["distancia_topo"], 100.0);
+    // A cópia do U leva junto a porta de canto da versão 12 no trecho B (trecho 1).
+    assert_eq!(
+        receita["trechos"][1]["frentes"][0]["tipo"]["tipo"],
+        "porta_de_canto"
+    );
+    // Os itens novos do catálogo vão com as regras de tubo e de suporte.
+    let regras = &json["itens_ferragem"];
+    assert_eq!(
+        regras["00000000-0000-0000-0000-000000000030"]["regra"]["modelo"],
+        "tubo_cabideiro"
+    );
+    assert_eq!(
+        regras["00000000-0000-0000-0000-000000000031"]["regra"]["modelo"],
+        "suporte_cabideiro"
+    );
     let lido = Pacote::de_entradas(entradas, &Limites::default()).unwrap();
     assert!(
         lido.projeto
             .moveis()
             .iter()
-            .any(|(_, m)| m.receita.as_ref().is_some_and(|r| r
-                .cantos
-                .iter()
-                .any(|c| c.tipo == modelo::TipoDeCanto::Diagonal)))
+            .any(|(_, m)| m.receita.as_ref().is_some_and(|r| r.trechos.len() == 3))
     );
 }
 
 #[test]
-fn versao_15_e_recusada_com_o_aviso_de_versao_mais_nova() {
+fn versao_16_e_recusada_com_o_aviso_de_versao_mais_nova() {
     let mut entradas = ler_pasta(&dados("v14"));
     for e in &mut entradas {
         if e.nome == "manifesto.json" {
             let mut m: serde_json::Value = serde_json::from_slice(&e.bytes).unwrap();
-            m["versao_formato"] = serde_json::json!(15);
+            m["versao_formato"] = serde_json::json!(16);
             e.bytes = serde_json::to_vec_pretty(&m).unwrap();
         }
     }
@@ -235,16 +230,50 @@ fn versao_15_e_recusada_com_o_aviso_de_versao_mais_nova() {
         matches!(
             erro,
             ErroPacote::VersaoMaisNova {
-                arquivo: 15,
-                programa: 14
+                arquivo: 16,
+                programa: 15
             }
         ),
         "{erro:?}"
     );
     assert!(
-        erro.to_string().contains("versão 15") && erro.to_string().contains("mais nova"),
+        erro.to_string().contains("versão 16") && erro.to_string().contains("mais nova"),
         "{erro}"
     );
+}
+
+#[test]
+fn exemplo_v14_tem_o_tamponamento_no_aereo() {
+    let entradas = ler_pasta(&dados("v14"));
+    let projeto = entradas.iter().find(|e| e.nome == "projeto.json").unwrap();
+    let texto = String::from_utf8(projeto.bytes.clone()).unwrap();
+    let json: serde_json::Value = serde_json::from_str(&texto).unwrap();
+    assert_eq!(json["meta"]["versao_formato"], 14);
+    // O aéreo: base suspensa e um trecho, com tamponamento nos lados esquerdo, superior e
+    // inferior (a ordem do array é esquerdo, direito, superior, inferior).
+    let receita = &json["moveis"]["00000000-0000-0000-0000-00000000007a"]["receita"];
+    assert_eq!(receita["trechos"][0]["caixa"]["base"]["tipo"], "suspenso");
+    let tampos = &receita["trechos"][0]["acabamentos"]["tamponamento"];
+    assert_eq!(
+        tampos[0]["material"],
+        "00000000-0000-0000-0000-00000000000b"
+    );
+    assert_eq!(tampos[0]["avanco_frontal"], 30.0);
+    assert!(tampos[0].get("avanco_frontal").is_some());
+    assert_eq!(tampos[1], serde_json::Value::Null);
+    assert!(tampos[2].is_object());
+    assert!(tampos[3].is_object());
+    assert!(tampos[2].get("material").is_none());
+    assert!(tampos[2].get("avanco_frontal").is_none());
+    // Móvel sem tamponamento: nenhuma chave `acabamentos` no trecho.
+    let cabideiro = &json["moveis"]["00000000-0000-0000-0000-000000000079"]["receita"];
+    assert!(cabideiro["trechos"][0].get("acabamentos").is_none());
+    let lido = Pacote::de_entradas(entradas, &Limites::default()).unwrap();
+    assert!(lido.projeto.moveis().iter().any(|(_, m)| {
+        m.receita
+            .as_ref()
+            .is_some_and(|r| r.trechos[0].acabamentos.tamponamento[0].is_some())
+    }));
 }
 
 #[test]

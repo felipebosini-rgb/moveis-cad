@@ -1,4 +1,4 @@
-//! Canto diagonal (onda 3, motor 11): o caso principal do briefing (2.3) e as variações que
+//! Canto diagonal (onda 3, motor 12): o caso principal do briefing (2.3) e as variações que
 //! mudam a geometria: porta, rodapé, espelhado, lado das dobradiças, ângulo fora de 45°, inválidos
 //! e recálculo. Os números saem da geometria do briefing (|D| = 480,83 para t = 340 e wS = 340).
 

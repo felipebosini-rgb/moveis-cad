@@ -149,9 +149,9 @@ fn furos_da_ferragem(g: &Geracao, papel: Papel, tipo: TipoFerragem) -> Vec<(f64,
 // ---------- versão e receitas sem correr ----------
 
 #[test]
-fn versao_do_motor_e_11() {
-    assert_eq!(chapas::VERSAO_MOTOR, 11);
-    assert_eq!(roupeiro().motor, 11);
+fn versao_do_motor_e_12() {
+    assert_eq!(chapas::VERSAO_MOTOR, 12);
+    assert_eq!(roupeiro().motor, 12);
 }
 
 #[test]

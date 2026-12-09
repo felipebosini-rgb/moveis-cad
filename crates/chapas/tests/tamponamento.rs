@@ -6,7 +6,8 @@
 mod comum;
 
 use chapas::geometria::{Eixo, caixa_envolvente};
-use chapas::{CodigoPendencia, Geracao};
+use chapas::verificacao::Codigo;
+use chapas::{CodigoPendencia, Geracao, IdsSequenciais, recalcular_movel, verificar};
 use comum::*;
 use modelo::*;
 
@@ -357,4 +358,70 @@ fn ajuste_de_suprimir_e_de_material_valem_e_sobrevivem_ao_recalculo() {
         tamponamento_de(&g2, 0, LadoDoTamponamento::Direito).map(|c| c.espessura),
         Some(mm(25.0))
     );
+}
+
+// --- Porta de correr por fora e checagem entre as chapas do móvel ------------------------------
+
+/// O roupeiro de correr de fábrica, com a porta de correr por fora (o trilho entra no avanço).
+fn roupeiro_por_fora() -> Receita {
+    let mut r =
+        chapas::pontos_de_partida::roupeiro_de_correr(&materiais_partida(), &ferragens_partida());
+    r.trechos[0].frentes[0].correr.as_mut().unwrap().montagem = MontagemCorrer::Externa;
+    r
+}
+
+#[test]
+fn avanco_padrao_soma_o_trilho_so_na_porta_de_correr_por_fora() {
+    // Por dentro, o avanço é o padrão (18 + 2 = 20). Por fora, a frente sai do vão pelo trilho:
+    // o avanço padrão soma o recuo frontal do trilho e a largura dele (catálogo de teste).
+    let trilho = match &catalogo().itens[&id(TRILHO)].regra {
+        RegraFuracao::Trilho(r) => *r,
+        _ => panic!("o item de teste não é trilho"),
+    };
+    let fora_do_trilho = arredondar_mm(trilho.recuo_frontal.mm() + trilho.largura.mm());
+    let mut dentro =
+        chapas::pontos_de_partida::roupeiro_de_correr(&materiais_partida(), &ferragens_partida());
+    com_lado(&mut dentro, 0, LadoDoTamponamento::Esquerdo);
+    let g = gerar_simples(&dentro, &[]);
+    let y_min =
+        faixas(tamponamento_de(&g, 0, LadoDoTamponamento::Esquerdo).expect("esquerdo"))[1].0;
+    confere((y_min, y_min), (-20.0, -20.0), "avanço por dentro");
+
+    let mut fora = roupeiro_por_fora();
+    com_lado(&mut fora, 0, LadoDoTamponamento::Esquerdo);
+    let g = gerar_simples(&fora, &[]);
+    let y_min =
+        faixas(tamponamento_de(&g, 0, LadoDoTamponamento::Esquerdo).expect("esquerdo"))[1].0;
+    confere(
+        (y_min, y_min),
+        (-(20.0 + fora_do_trilho), -(20.0 + fora_do_trilho)),
+        "avanço por fora do trilho",
+    );
+}
+
+/// Arredonda um valor em mm ao décimo (como o motor arredonda as medidas).
+fn arredondar_mm(v: f64) -> f64 {
+    (v * 10.0).round() / 10.0
+}
+
+/// As mensagens de CH016 (chapas que se atravessam) do móvel dessa receita.
+fn mensagens_de_ch016(r: Receita) -> Vec<String> {
+    let mut p = projeto_com(Some(r));
+    let mut ids = IdsSequenciais::novo(INICIO_IDS);
+    let (resumo, _) = recalcular_movel(&mut p, id(MOVEL), &mut ids).expect("recalcular");
+    assert!(resumo.pendencias.is_empty(), "{:?}", resumo.pendencias);
+    verificar(&p)
+        .into_iter()
+        .filter(|a| a.codigo == Codigo::ChapasSeAtravessam)
+        .map(|a| a.mensagem)
+        .collect()
+}
+
+#[test]
+fn l_com_superior_nos_dois_trechos_nao_acrescenta_chapas_se_atravessando() {
+    // Régua 50 e superior nos dois trechos: o tamponamento não pode trazer CH016 que a receita
+    // sem ele não tem (o do aéreo, porta contra régua de ajuste, já existe sem tamponamento).
+    let com = mensagens_de_ch016(aereos_em_l(Lado::Esquerda, 50.0, true, true));
+    let sem = mensagens_de_ch016(aereos_em_l(Lado::Esquerda, 50.0, false, false));
+    assert_eq!(com, sem);
 }

@@ -925,9 +925,17 @@ fn trocar_lados_das_portas_do_meio(trecho: &mut Trecho) {
 /// de canto também, então ela vai com a parte para a ponta nova do canto). No cego, o S não muda.
 /// Em cada inversão do que passa, as portas do meio trocam de lado (ver
 /// `trocar_lados_das_portas_do_meio`).
+///
+/// No canto diagonal (onda 3) o trecho que para entra no espelho como no aberto (quando a virada
+/// muda e o tipo atual ou o novo é `Diagonal`). E o trecho que passa, se o interior dele é um vão
+/// livre, troca o lado de toda `TipoFrente::Porta` dele: a dobradiça fica na lateral de P, que é
+/// a ponta que a virada mudou. `PortaDeCanto` não muda. Trocar duas vezes devolve o original.
 fn espelhar_os_trechos_do_canto(r: &mut Receita, novos: &[Canto]) {
     let mut passam: Vec<usize> = Vec::new();
     let mut param: Vec<usize> = Vec::new();
+    let mut diagonais: Vec<usize> = Vec::new();
+    let aberto_ou_diagonal =
+        |t: TipoDeCanto| matches!(t, TipoDeCanto::Aberto | TipoDeCanto::Diagonal);
     for (i, (atual, novo)) in r.cantos.iter().zip(novos).enumerate() {
         if atual.virada != novo.virada {
             let (passa, para) = match novo.passa {
@@ -935,7 +943,10 @@ fn espelhar_os_trechos_do_canto(r: &mut Receita, novos: &[Canto]) {
                 Passa::Segundo => (i + 1, i),
             };
             passam.push(passa);
-            if atual.tipo == TipoDeCanto::Aberto || novo.tipo == TipoDeCanto::Aberto {
+            if atual.tipo == TipoDeCanto::Diagonal || novo.tipo == TipoDeCanto::Diagonal {
+                diagonais.push(passa);
+            }
+            if aberto_ou_diagonal(atual.tipo) || aberto_ou_diagonal(novo.tipo) {
                 param.push(para);
             }
         }
@@ -947,6 +958,24 @@ fn espelhar_os_trechos_do_canto(r: &mut Receita, novos: &[Canto]) {
             continue;
         };
         inverter_partes_do_trecho(trecho);
+    }
+    diagonais.sort_unstable();
+    diagonais.dedup();
+    for t in diagonais {
+        let Some(trecho) = r.trechos.get_mut(t) else {
+            continue;
+        };
+        if !matches!(trecho.interior.conteudo, Conteudo::Livre(_)) {
+            continue;
+        }
+        for frente in trecho.frentes.iter_mut() {
+            if let TipoFrente::Porta { lado } = &mut frente.tipo {
+                *lado = match *lado {
+                    LadoPorta::Esquerda => LadoPorta::Direita,
+                    LadoPorta::Direita => LadoPorta::Esquerda,
+                };
+            }
+        }
     }
     for t in param {
         let Some(trecho) = r.trechos.get_mut(t) else {

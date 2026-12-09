@@ -1,6 +1,6 @@
-//! O canto aberto (F2c-1, etapa 1): a folga efetiva do canto (zero no aberto, a régua no cego), a
-//! regra de canto (o aberto aceito com as regras do cego), a geometria do trecho que para usando
-//! essa folga e o tipo gravado no JSON.
+//! O canto aberto (F2c-1, etapa 1; motor 8): a folga efetiva do canto (a régua nos dois tipos: no
+//! aberto é a coluna de canto), a regra de canto (o aberto aceito com as regras do cego), a
+//! geometria do trecho que para usando essa folga e o tipo gravado no JSON.
 
 mod comum;
 
@@ -35,13 +35,10 @@ fn receita_de_dois_trechos() -> Receita {
 }
 
 #[test]
-fn regua_efetiva_e_a_regua_no_cego_e_zero_no_aberto() {
+fn regua_efetiva_e_a_regua_nos_dois_tipos() {
     assert_eq!(canto(TipoDeCanto::Cego, 50.0).regua_efetiva(), mm(50.0));
-    assert_eq!(
-        canto(TipoDeCanto::Aberto, 50.0).regua_efetiva(),
-        Medida::ZERO
-    );
-    // A régua gravada fica no aberto: voltar a cego a recupera.
+    // No aberto a régua é a coluna de canto: a mesma folga do cego.
+    assert_eq!(canto(TipoDeCanto::Aberto, 50.0).regua_efetiva(), mm(50.0));
     assert_eq!(canto(TipoDeCanto::Aberto, 50.0).regua, mm(50.0));
 }
 
@@ -94,8 +91,8 @@ fn transformacao_do_trecho_que_para_usa_a_regua_efetiva() {
 
     r.cantos[0].tipo = TipoDeCanto::Aberto;
     let aberto = r.transformacao_do_trecho(1);
-    // No aberto a folga efetiva é zero: o trecho que para encosta na frente do que passa.
-    assert_eq!(aberto.translacao[1], 0.0);
+    // No aberto a folga é a mesma do cego (a coluna de canto ocupa a folga).
+    assert_eq!(aberto.translacao[1], -50.0);
     // Só a folga muda: X e a rotação ficam como no cego.
     assert_eq!(aberto.translacao[0], cego.translacao[0]);
     assert_eq!(aberto.rotacao, cego.rotacao);

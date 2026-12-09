@@ -23,6 +23,11 @@
 //! estão no vão do canto (no sistema de P, que é o do móvel). Só vale com P e S de mesma altura
 //! de caixa e mesma altura de base ([`aberto_compativel`]); caso contrário a lateral fica e a
 //! receita é adaptada (pendência). Ver a especificação do F2c-1, seções 3.1 a 3.5.
+//!
+//! **Coluna de canto (F2c, motor 8).** No canto aberto a régua vale como no cego: a folga
+//! `regua` entre a frente de P e a ponta de S, com a mesma peça [`Papel::Regua`] (a coluna). Ela
+//! ocupa a folga ao lado do reforço de canto; ver a especificação da coluna de canto,
+//! seção 3.1.
 
 use std::collections::BTreeMap;
 
@@ -133,8 +138,8 @@ pub(crate) fn lateral_da_ponta(virada: Lado) -> Papel {
 impl Construcao<'_> {
     /// A régua de ajuste (F2b): a chapa vertical que ocupa a folga `regua` entre a frente do que
     /// passa e a ponta do trecho que para (S). Só existe se o canto que S para tem régua maior
-    /// que zero (a régua efetiva: zero no canto aberto, ver [`Canto::regua_efetiva`]); com régua
-    /// zero não sai peça nenhuma.
+    /// que zero (a régua efetiva, nos dois tipos de canto: no aberto é a coluna de canto, ver
+    /// [`Canto::regua_efetiva`]); com régua zero não sai peça nenhuma.
     ///
     /// No sistema reto de S (a frente em Y = 0, o corpo em Y positivo), a régua fica na ponta
     /// que encosta na folga: `x ∈ [w_S, w_S + R]` se `virada = Esquerda` (a ponta de X = w_S),

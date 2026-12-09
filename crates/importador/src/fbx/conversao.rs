@@ -318,12 +318,12 @@ fn nos_da_cena(cena: &ufbx::Scene, malhas: &mut Malhas, max_nos: usize) -> Resul
             indices_de_malhas.push(malhas.da_instancia(m, &materiais_do_no)?);
         }
         for attrib in &no.all_attribs {
-            let id = attrib.element_id;
-            if Some(id) == principal {
+            if Some(attrib.element_id) == principal {
                 continue;
             }
-            if let Some(indice) = malhas.canonicas.get(&id) {
-                indices_de_malhas.push(*indice);
+            // Cada geometria extra usa os materiais do modelo, como a principal (D3).
+            if let Some(m) = ufbx::as_mesh(attrib) {
+                indices_de_malhas.push(malhas.da_instancia(m, &materiais_do_no)?);
             }
         }
         let indice = nos.len();

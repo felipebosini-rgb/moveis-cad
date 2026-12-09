@@ -156,3 +156,56 @@ fn copias_de_instancias_contam_no_limite_de_triangulos() {
         "{resultado:?}"
     );
 }
+
+/// R-a: a geometria extra de um modelo (D4) usa o material **do modelo**, como a principal
+/// (D3). O modelo N (material "Azul") vem antes do M (material "Vermelho") no arquivo e
+/// compartilha a geometria A com o M: os nós de M não podem sair com o material de N.
+#[test]
+fn geometria_extra_usa_o_material_da_instancia() {
+    let (va, fa) = caixa(60.0, 40.0, 1.8);
+    let (vb, fb) = caixa(10.0, 10.0, 10.0);
+    let mut arquivo = Arquivo::novo();
+    arquivo
+        .objetos
+        .push(geometria(100, "A", &va, &fa, Some(&[0]), None));
+    arquivo
+        .objetos
+        .push(geometria(101, "B", &vb, &fb, Some(&[0]), None));
+    arquivo.objetos.push(modelo_identidade(201, "N"));
+    arquivo.objetos.push(modelo_identidade(200, "M"));
+    arquivo
+        .objetos
+        .push(material(300, "Vermelho", [1.0, 0.0, 0.0]));
+    arquivo.objetos.push(material(301, "Azul", [0.0, 0.0, 1.0]));
+    for (filho, pai) in [
+        (100, 201),
+        (301, 201),
+        (201, 0),
+        (100, 200),
+        (101, 200),
+        (300, 200),
+        (200, 0),
+    ] {
+        arquivo.conexoes.push(ligar(filho, pai));
+    }
+    let cena = ler(&arquivo.bytes()).expect("N antes de M, com geometria compartilhada");
+    let nos_de_m: Vec<usize> = cena
+        .nos
+        .iter()
+        .enumerate()
+        .filter(|(_, n)| n.nome.as_deref().is_some_and(|s| s.starts_with('M')) && n.malha.is_some())
+        .map(|(i, _)| i)
+        .collect();
+    assert_eq!(nos_de_m.len(), 2, "M tem a geometria principal e uma extra");
+    for i in nos_de_m {
+        let materiais = materiais_do_no(&cena, i);
+        assert!(!materiais.is_empty());
+        assert!(
+            materiais.iter().all(|m| m.as_deref() == Some("Vermelho")),
+            "nó {:?}: {materiais:?}",
+            cena.nos[i].nome
+        );
+    }
+    let azul = materiais_do_no(&cena, no_chamado(&cena, "N"));
+    assert!(azul.iter().all(|m| m.as_deref() == Some("Azul")), "N: {azul:?}");
+}

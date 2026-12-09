@@ -86,6 +86,8 @@ pub(super) fn itens_usados(
         usados.extend(p.cavilha);
         usados.extend(p.parafuso);
         usados.extend(p.suporte_prateleira);
+        usados.extend(p.tubo_cabideiro);
+        usados.extend(p.suporte_cabideiro);
     }
     for ajuste in &movel.ajustes {
         if let Mudanca::TrocarItem(item) = &ajuste.mudanca {
@@ -99,12 +101,18 @@ fn itens_do_vao(vao: &Vao, usados: &mut BTreeSet<Id<ItemFerragem>>) {
     match &vao.conteudo {
         Conteudo::Livre(itens) => {
             for item in itens {
-                if let Item::Gaveteiro {
-                    corredica, puxador, ..
-                } = item
-                {
-                    usados.insert(*corredica);
-                    usados.extend(*puxador);
+                match item {
+                    Item::Gaveteiro {
+                        corredica, puxador, ..
+                    } => {
+                        usados.insert(*corredica);
+                        usados.extend(*puxador);
+                    }
+                    Item::Cabideiro { tubo, suporte, .. } => {
+                        usados.insert(*tubo);
+                        usados.extend(*suporte);
+                    }
+                    _ => {}
                 }
             }
         }

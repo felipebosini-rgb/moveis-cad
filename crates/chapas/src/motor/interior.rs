@@ -25,8 +25,8 @@
 //!   fica com a diferença).
 
 use modelo::{
-    Chave, Conteudo, Id, Item, ItemFerragem, Medida, Papel, Parte, RegraFuracao, Sentido, Tamanho,
-    Vao,
+    Chave, Conteudo, Id, Item, ItemFerragem, Medida, Papel, Parte, RegraFuracao,
+    RegraTuboCabideiro, Sentido, Tamanho, Vao,
 };
 
 use crate::geometria::Eixo;
@@ -62,6 +62,15 @@ pub(crate) struct VaoGeo {
     /// O vão está dentro do vão das portas de uma frente de correr: o interior dele já recuou
     /// para o trilho (`y.0`) e as frentes de gaveta dele ficam atrás do trilho.
     pub recuado: bool,
+}
+
+/// O trecho de X que o tubo do cabideiro ocupa, num vão de trecho `x` (já com o deslocamento do
+/// trecho): o desconto do comprimento da regra sai metade de cada lado, e o resto ímpar vai para
+/// a direita. O tubo do motor e a barra da elevação usam esta mesma conta.
+pub fn trecho_do_tubo(x: (Medida, Medida), regra: &RegraTuboCabideiro) -> (Medida, Medida) {
+    let desconto = arredondar(regra.comprimento_desconto);
+    let desconto_esq = arredondar(metade(desconto));
+    (x.0 + desconto_esq, x.1 - (desconto - desconto_esq))
 }
 
 /// Onde um vão da receita fica no móvel, como o motor o calculou: a mesma conta que posiciona as
@@ -361,34 +370,23 @@ impl Construcao<'_> {
                     suporte,
                     distancia_topo,
                     ..
-                } => self.cabideiro(*tubo, *suporte, *distancia_topo, itens.len(), g),
+                } => self.cabideiro(*tubo, *suporte, *distancia_topo, g),
             }
         }
     }
 
     /// O cabideiro do vão: o tubo entre as duas peças do vão (a primeira de cada lado) e um
-    /// suporte em cada uma (quando o item tem suporte). Sem peça de um dos lados, com outro item
-    /// no vão, ou com o tubo fora do vão, nada sai e a pendência diz por quê.
+    /// suporte em cada uma (quando o item tem suporte). Sem peça de um dos lados, ou com o tubo
+    /// (ou os furos do suporte) fora do vão, nada sai e a pendência diz por quê. Vão com outro
+    /// item não chega aqui: `conflitos` tira os itens dele antes (ver `itens`).
     fn cabideiro(
         &mut self,
         tubo: Id<ItemFerragem>,
         suporte: Option<Id<ItemFerragem>>,
         distancia_topo: Option<Medida>,
-        quantos_itens: usize,
         g: &VaoGeo,
     ) {
         let vao = g.no;
-        if quantos_itens > 1 {
-            self.pendencia(
-                CodigoPendencia::ReceitaEmConflito,
-                None,
-                format!(
-                    "o vão do nó {vao} tem cabideiro e outro item; o cabideiro só vai em vão \
-                     vazio; não foi gerado"
-                ),
-            );
-            return;
-        }
         let Some(esq) = g.esq.chapas.first().cloned() else {
             self.pendencia(
                 CodigoPendencia::ItemAusente,
@@ -428,30 +426,39 @@ impl Construcao<'_> {
             );
             return;
         };
-        let (distancia_da_regra, altura_secao, desconto) = (
-            regra.distancia_topo,
-            regra.altura_secao,
-            arredondar(regra.comprimento_desconto),
-        );
+        let (distancia_da_regra, altura_secao) = (regra.distancia_topo, regra.altura_secao);
         let distancia = distancia_topo.unwrap_or(distancia_da_regra);
         let z_eixo = g.z.1 - distancia;
-        if z_eixo <= g.z.0 + metade(altura_secao) || z_eixo >= g.z.1 {
+        // O tubo e os furos do suporte (o mais alto e o mais baixo, pela regra do suporte) têm
+        // de caber entre a face de cima da base e a de baixo da peça de cima do vão.
+        let meio_furos = match suporte
+            .and_then(|s| self.catalogo.item(s))
+            .map(|i| &i.regra)
+        {
+            Some(RegraFuracao::SuporteCabideiro(r)) => {
+                metade(r.distancia_entre_furos * (i32::from(r.furos.max(1)) - 1))
+                    + metade(r.diametro_furo)
+            }
+            _ => Medida::ZERO,
+        };
+        let cabe = z_eixo - metade(altura_secao) > g.z.0
+            && z_eixo + metade(altura_secao) <= g.z.1
+            && z_eixo - meio_furos >= g.z.0
+            && z_eixo + meio_furos <= g.z.1;
+        if !cabe {
             self.pendencia(
                 CodigoPendencia::MedidaImpossivel,
                 None,
                 format!(
-                    "o cabideiro do vão {vao} fica a {distancia} do topo, fora do vão; ele não \
-                     foi colocado"
+                    "o cabideiro do vão {vao} fica a {distancia} do topo: o tubo ou os furos do \
+                     suporte sairiam do vão; ele não foi colocado"
                 ),
             );
             return;
         }
-        // O desconto do comprimento sai metade de cada lado; o resto ímpar vai para a direita.
-        let desconto_esq = arredondar(metade(desconto));
-        let desconto_dir = desconto - desconto_esq;
-        let x = (
-            g.x.0 + self.deslocamento_x + desconto_esq,
-            g.x.1 + self.deslocamento_x - desconto_dir,
+        let x = trecho_do_tubo(
+            (g.x.0 + self.deslocamento_x, g.x.1 + self.deslocamento_x),
+            &regra,
         );
         let y_centro = meio(g.y.0, g.y.1);
         self.intencoes.push(Intencao::Cabideiro {

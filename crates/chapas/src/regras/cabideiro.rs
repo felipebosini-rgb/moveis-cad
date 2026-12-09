@@ -13,8 +13,8 @@ use crate::regras::juncao::{furo, plano, ponto};
 use crate::regras::{Calculo, ErroRegra};
 
 /// `a` = lateral ou divisória em pé. Os furos ficam `distancia_entre_furos` um do outro,
-/// centrados em `z_eixo`, todos no mesmo `y`. Se algum furo cair fora da peça, nenhum sai:
-/// o erro é `ForaDaPeca`.
+/// centrados em `z_eixo`, todos no mesmo `y`. Se algum furo cair fora da peça (em Z ou em Y,
+/// pela profundidade), nenhum sai: o erro é `ForaDaPeca`.
 pub(crate) fn suporte(
     r: &RegraSuporteCabideiro,
     a: &ChapaNoEspaco,
@@ -37,6 +37,9 @@ pub(crate) fn suporte(
     let n = i32::from(r.furos);
     let deslocamento = metade(r.distancia_entre_furos * (n - 1));
     let raio = metade(r.diametro_furo);
+    if y - raio < ca.min_em(Eixo::Y) || y + raio > ca.max_em(Eixo::Y) {
+        return Err(ErroRegra::ForaDaPeca);
+    }
     let mut usinagens = Vec::new();
     for i in 0..n {
         let z = z_eixo - deslocamento + r.distancia_entre_furos * i;

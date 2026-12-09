@@ -351,3 +351,255 @@ fn vao_direito_de_dois_pendura_na_divisoria_e_na_lateral() {
         assert_eq!(s.ferragem.chapas.len(), 1);
     }
 }
+
+// ---------- chaves e vãos que dividem a mesma peça ----------
+
+/// A torre com o vão raiz dividido em duas partes (nós 1 e 2), cada uma com um cabideiro (nós 3
+/// e 4). `Vertical` põe as partes lado a lado (a divisória entre elas); `Horizontal`, empilhadas.
+fn torre_dividida_com_dois_cabideiros(sentido: Sentido, distancia_topo: Option<Medida>) -> Receita {
+    let parte = |no: u32, item: u32| {
+        Parte::nova(
+            Tamanho::Proporcao(1),
+            Vao {
+                no,
+                conteudo: Conteudo::Livre(vec![Item::Cabideiro {
+                    no: item,
+                    tubo: id(TUBO),
+                    suporte: Some(id(SUPORTE_CABIDEIRO)),
+                    distancia_topo,
+                }]),
+            },
+        )
+    };
+    let mut r = torre_com(
+        Conteudo::Dividido {
+            sentido,
+            partes: vec![parte(1, 3), parte(2, 4)],
+        },
+        800.0,
+        2000.0,
+        560.0,
+    );
+    r.proximo_no = 5;
+    r
+}
+
+/// O papel da peça que prende o suporte (a primeira chapa dele).
+fn papel_da_peca(g: &Geracao, s: &FerragemGerada) -> Papel {
+    let id = s.ferragem.chapas[0];
+    g.chapas
+        .iter()
+        .find(|c| c.id == id)
+        .map(|c| c.chapa.papel.clone())
+        .expect("a peça do suporte está na geração")
+}
+
+/// Gera com um catálogo e ajustes dados (`gerar_com` usa o catálogo padrão e nenhum ajuste).
+fn gerar_com_ajustes(receita: &Receita, cat: &CatalogoMapa, ajustes: &[Ajuste]) -> Geracao {
+    let (vazio_c, vazio_f) = (BTreeMap::new(), BTreeMap::new());
+    gerar(
+        &Entrada {
+            movel: id(MOVEL),
+            receita,
+            ajustes,
+            catalogo: cat,
+            chapas_existentes: &vazio_c,
+            ferragens_existentes: &vazio_f,
+        },
+        &mut IdsSequenciais::novo(INICIO_IDS),
+    )
+    .expect("geração")
+}
+
+/// O catálogo de teste com o suporte de regra trocada (ver `RegraSuporteCabideiro`).
+fn catalogo_com_suporte(distancia_entre_furos: f64) -> CatalogoMapa {
+    let RegraFuracao::SuporteCabideiro(mut r) = RegraFuracao::suporte_cabideiro() else {
+        unreachable!("a regra de suporte de cabideiro")
+    };
+    r.distancia_entre_furos = mm(distancia_entre_furos);
+    let mut cat = catalogo_com_cabideiro();
+    cat.itens.insert(
+        id(SUPORTE_CABIDEIRO),
+        item("suporte cabideiro", RegraFuracao::SuporteCabideiro(r)),
+    );
+    cat
+}
+
+#[test]
+fn dois_cabideiros_empilhados_no_mesmo_trecho_saem_os_dois() {
+    // Vão dividido na horizontal: um cabideiro em cada parte, presos pelas mesmas laterais. As
+    // chaves levam o nó do vão, então o de baixo não some (antes, as duas tinham a mesma chave).
+    let r = torre_dividida_com_dois_cabideiros(Sentido::Horizontal, None);
+    let g = gerar_com(&r);
+    assert!(g.pendencias.is_empty(), "{:?}", g.pendencias);
+    assert_eq!(ferragens_do_tipo(&g, TipoFerragem::TuboCabideiro).len(), 2);
+    assert_eq!(
+        ferragens_do_tipo(&g, TipoFerragem::SuporteCabideiro).len(),
+        4
+    );
+}
+
+#[test]
+fn duas_colunas_com_divisoria_saem_dois_tubos_e_quatro_suportes() {
+    // Vão dividido na vertical: a divisória prende um suporte de cada vão (cada um numa face).
+    let r = torre_dividida_com_dois_cabideiros(Sentido::Vertical, None);
+    let g = gerar_com(&r);
+    assert_eq!(ferragens_do_tipo(&g, TipoFerragem::TuboCabideiro).len(), 2);
+    let suportes = ferragens_do_tipo(&g, TipoFerragem::SuporteCabideiro);
+    assert_eq!(suportes.len(), 4);
+    let na_divisoria = suportes
+        .iter()
+        .filter(|s| papel_da_peca(&g, s) == Papel::Divisoria)
+        .count();
+    assert_eq!(na_divisoria, 2);
+}
+
+#[test]
+fn furos_opostos_na_divisoria_deslizam_32_no_fundo_so_no_vao_da_direita() {
+    // Os dois suportes da divisória têm o mesmo Z e o mesmo Y, em faces opostas: 10 + 10 mm de
+    // furo numa divisória de 18 se encontram. Quem desliza é o do vão da direita, 32 mm no fundo
+    // (Y crescente), e a pendência informa.
+    let r = torre_dividida_com_dois_cabideiros(Sentido::Vertical, None);
+    let g = gerar_com(&r);
+    assert!(
+        pendencias(&g, CodigoPendencia::RegraNaoServe).is_empty(),
+        "{:?}",
+        g.pendencias
+    );
+    let na_divisoria: Vec<_> = ferragens_do_tipo(&g, TipoFerragem::SuporteCabideiro)
+        .into_iter()
+        .filter(|s| papel_da_peca(&g, s) == Papel::Divisoria)
+        .collect();
+    assert_eq!(na_divisoria.len(), 2, "{:?}", g.pendencias);
+    // O suporte do vão 1 (à esquerda) fica no Y do meio; o do vão 2 (à direita), 32 mm atrás.
+    let y_do_vao = |no: u16| {
+        let s = na_divisoria
+            .iter()
+            .find(|s| match &s.ferragem.origem {
+                Origem::Gerada { chave } => chave.indice == no,
+                _ => false,
+            })
+            .expect("suporte do vão");
+        furos_do_suporte(&g, s)[0].1
+    };
+    assert_eq!(y_do_vao(2) - y_do_vao(1), mm(32.0));
+    assert_eq!(pendencias(&g, CodigoPendencia::ReceitaAdaptada).len(), 1);
+}
+
+#[test]
+fn furo_que_nao_cabe_nem_deslocado_vira_regra_nao_serve() {
+    // Passo de 300 mm: o suporte do vão da direita, deslocado, sairia pelo fundo do móvel. Ele
+    // não é colocado; o da esquerda, sim. Eixo a 700 do topo, para os furos caberem em Z.
+    let r = torre_dividida_com_dois_cabideiros(Sentido::Vertical, Some(mm(700.0)));
+    let cat = catalogo_com_suporte(300.0);
+    let g = gerar_com_ajustes(&r, &cat, &[]);
+    assert_eq!(
+        ferragens_do_tipo(&g, TipoFerragem::SuporteCabideiro).len(),
+        3
+    );
+    assert_eq!(pendencias(&g, CodigoPendencia::RegraNaoServe).len(), 1);
+    assert!(pendencias(&g, CodigoPendencia::ReceitaAdaptada).is_empty());
+}
+
+#[test]
+fn no_de_vao_grande_demais_para_a_chave_vira_pendencia_sem_saida() {
+    // O nó do vão não cabe no índice (u16) das chaves: o cabideiro não sai, e a pendência diz.
+    let mut r = torre_com(
+        Conteudo::Livre(vec![cabideiro(Some(SUPORTE_CABIDEIRO), None)]),
+        800.0,
+        2000.0,
+        560.0,
+    );
+    r.trechos[0].interior.no = 70_000;
+    let g = gerar_com(&r);
+    assert!(ferragens_do_tipo(&g, TipoFerragem::TuboCabideiro).is_empty());
+    assert!(ferragens_do_tipo(&g, TipoFerragem::SuporteCabideiro).is_empty());
+    assert_eq!(pendencias(&g, CodigoPendencia::RegraNaoServe).len(), 1);
+}
+
+// ---------- medidas que saem do vão e peças suprimidas ----------
+
+#[test]
+fn tubo_que_sai_pelo_topo_vira_medida_impossivel_e_nada_sai() {
+    // Distância de 5: o eixo a 2077, e o topo do tubo (7,5 acima) passa do tampo (2082).
+    let r = torre_com(
+        Conteudo::Livre(vec![cabideiro(Some(SUPORTE_CABIDEIRO), Some(mm(5.0)))]),
+        800.0,
+        2000.0,
+        560.0,
+    );
+    let g = gerar_com(&r);
+    assert_eq!(pendencias(&g, CodigoPendencia::MedidaImpossivel).len(), 1);
+    assert!(ferragens_do_tipo(&g, TipoFerragem::TuboCabideiro).is_empty());
+    assert!(ferragens_do_tipo(&g, TipoFerragem::SuporteCabideiro).is_empty());
+}
+
+#[test]
+fn furo_do_suporte_que_passa_do_topo_vira_medida_impossivel() {
+    // Distância de 10: o tubo ainda cabe (topo a 2079,5), mas o furo de cima do suporte (eixo
+    // + 16 + 1,5) passa de 2082. Nada sai.
+    let r = torre_com(
+        Conteudo::Livre(vec![cabideiro(Some(SUPORTE_CABIDEIRO), Some(mm(10.0)))]),
+        800.0,
+        2000.0,
+        560.0,
+    );
+    let g = gerar_com(&r);
+    assert_eq!(pendencias(&g, CodigoPendencia::MedidaImpossivel).len(), 1);
+    assert!(ferragens_do_tipo(&g, TipoFerragem::TuboCabideiro).is_empty());
+    assert!(ferragens_do_tipo(&g, TipoFerragem::SuporteCabideiro).is_empty());
+}
+
+#[test]
+fn furo_fora_da_peca_em_y_vira_regra_nao_serve() {
+    // A lateral esquerda deslocada 300 no fundo: os furos do suporte (Y 268) caem antes da peça.
+    let r = torre_com(
+        Conteudo::Livre(vec![cabideiro(Some(SUPORTE_CABIDEIRO), None)]),
+        800.0,
+        2000.0,
+        560.0,
+    );
+    let cat = catalogo_com_cabideiro();
+    let ajustes = [Ajuste {
+        alvo: Alvo::Chapa(Chave::no_trecho(0, 0, Papel::LateralEsquerda, 0)),
+        mudanca: Mudanca::Deslocar {
+            dx: Medida::ZERO,
+            dy: mm(300.0),
+            dz: Medida::ZERO,
+        },
+    }];
+    let g = gerar_com_ajustes(&r, &cat, &ajustes);
+    assert_eq!(
+        ferragens_do_tipo(&g, TipoFerragem::SuporteCabideiro).len(),
+        1
+    );
+    assert_eq!(pendencias(&g, CodigoPendencia::RegraNaoServe).len(), 1);
+}
+
+#[test]
+fn suprimir_as_duas_pecas_do_vao_leva_o_cabideiro_com_pendencia() {
+    let r = torre_com(
+        Conteudo::Livre(vec![cabideiro(Some(SUPORTE_CABIDEIRO), None)]),
+        800.0,
+        2000.0,
+        560.0,
+    );
+    let cat = catalogo_com_cabideiro();
+    let ajustes = [
+        Ajuste {
+            alvo: Alvo::Chapa(Chave::no_trecho(0, 0, Papel::LateralEsquerda, 0)),
+            mudanca: Mudanca::Suprimir,
+        },
+        Ajuste {
+            alvo: Alvo::Chapa(Chave::no_trecho(0, 0, Papel::LateralDireita, 0)),
+            mudanca: Mudanca::Suprimir,
+        },
+    ];
+    let g = gerar_com_ajustes(&r, &cat, &ajustes);
+    assert!(ferragens_do_tipo(&g, TipoFerragem::TuboCabideiro).is_empty());
+    assert!(ferragens_do_tipo(&g, TipoFerragem::SuporteCabideiro).is_empty());
+    assert_eq!(
+        pendencias(&g, CodigoPendencia::SuprimidaLevouFerragem).len(),
+        1
+    );
+}

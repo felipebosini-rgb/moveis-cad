@@ -421,6 +421,12 @@ pub(crate) fn gerar_com_previsao(
         &mut pendencias,
     );
     planos.sort_by(|a, b| a.chave.cmp(&b.chave));
+    // O `dedup_by` descarta sem aviso a ferragem de chave repetida: a chave tem de ser única
+    // (o índice do vão ou da peça a diferencia; ver `chaves`).
+    debug_assert!(
+        planos.windows(2).all(|p| p[0].chave != p[1].chave),
+        "chave de ferragem repetida: o dedup descartaria uma ferragem"
+    );
     planos.dedup_by(|b, a| a.chave == b.chave);
 
     // Identificadores: a mesma chave mantém o mesmo; os novos em ordem de chave.

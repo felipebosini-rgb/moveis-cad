@@ -318,3 +318,56 @@ fn conferir_so_os_afetados_da_o_mesmo_resultado_que_conferir_tudo() {
     });
     assert_eq!(combinada, verificar_com(&p, &ctx));
 }
+
+#[test]
+fn item_de_cabideiro_afeta_o_movel_que_o_usa_pela_receita_e_pelos_padroes() {
+    // O tubo e o suporte do cabideiro contam como itens em uso: um vão com cabideiro (receita)
+    // e os itens padrão novos (`ItensPadrao`) fazem o móvel ser conferido de novo.
+    const TUBO_CAB: u128 = 27;
+    const SUPORTE_CAB: u128 = 28;
+    let mut c = Cenario::armario();
+    c.itens.insert(
+        TUBO_CAB,
+        item("Tubo cabideiro", "TUB30", RegraFuracao::tubo_cabideiro()),
+    );
+    c.itens.insert(
+        SUPORTE_CAB,
+        item(
+            "Suporte cabideiro",
+            "SUPCAB",
+            RegraFuracao::suporte_cabideiro(),
+        ),
+    );
+    c.receita().proximo_no = 91;
+    c.receita().trechos[0].interior.conteudo = Conteudo::Livre(vec![Item::Cabideiro {
+        no: 90,
+        tubo: id(TUBO_CAB),
+        suporte: Some(id(SUPORTE_CAB)),
+        distancia_topo: None,
+    }]);
+    let mut p = c.construir();
+    let r = afetados(&mut p, |tx| {
+        tx.alterar(id::<ItemFerragem>(TUBO_CAB), |i| i.revisao += 1)?;
+        Ok(())
+    });
+    assert_eq!(r, conjunto(&[a()]));
+    let r = afetados(&mut p, |tx| {
+        tx.alterar(id::<ItemFerragem>(SUPORTE_CAB), |i| i.revisao += 1)?;
+        Ok(())
+    });
+    assert_eq!(r, conjunto(&[a()]));
+
+    // Os itens padrão novos: o suporte que só o padrão cita também conta.
+    let mut c = Cenario::armario();
+    c.itens.insert(
+        TUBO_CAB,
+        item("Tubo cabideiro", "TUB30", RegraFuracao::tubo_cabideiro()),
+    );
+    c.receita().padrao.itens.tubo_cabideiro = Some(id(TUBO_CAB));
+    let mut p = c.construir();
+    let r = afetados(&mut p, |tx| {
+        tx.alterar(id::<ItemFerragem>(TUBO_CAB), |i| i.revisao += 1)?;
+        Ok(())
+    });
+    assert_eq!(r, conjunto(&[a()]));
+}

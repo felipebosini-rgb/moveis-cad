@@ -13,9 +13,16 @@
 //! ligação e a ferragem de canto do catálogo de `modelos_de_canto.rs`.
 
 use catalogo::CatalogoDaEmpresa;
-use chapas::forma3d::{DesenhoFerragem, desenhar_ferragens};
+use std::collections::BTreeSet;
+use std::sync::Arc;
+use std::time::Instant;
+
+use chapas::forma3d::{
+    DesenhoFerragem, DesenhosDasFerragens, Detalhe, NOME_DAS_FERRAGENS_INTERNAS, desenhar_ferragens,
+};
 use editor::{PedidoDeInsercao, PontoDePartida, Sessao};
 use modelo::*;
+use vista3d::{CenaVista, ModoVista, VarianteMaquete};
 
 /// Quantas linhas de problema a mensagem de falha mostra (todas são contadas).
 const LINHAS_NA_FALHA: usize = 200;
@@ -65,8 +72,12 @@ fn fita(codigo: &str) -> Material {
 }
 
 fn item(codigo: &str, regra: RegraFuracao) -> ItemFerragem {
+    item_com_forma(codigo, regra, FormaFerragem::default())
+}
+
+fn item_com_forma(codigo: &str, regra: RegraFuracao, forma: FormaFerragem) -> ItemFerragem {
     ItemFerragem {
-        forma: Default::default(),
+        forma,
         nome: codigo.into(),
         codigo: codigo.into(),
         revisao: 1,
@@ -94,12 +105,36 @@ fn catalogo() -> CatalogoDaEmpresa {
             item("DOB-35", RegraFuracao::dobradica_caneco()),
             item("PUX-128", RegraFuracao::puxador()),
             item("COR-45", RegraFuracao::corredica_telescopica()),
-            item("PIS-80", RegraFuracao::pistao()),
+            item_com_forma(
+                "PIS-80",
+                RegraFuracao::pistao(),
+                FormaFerragem {
+                    diametro: Some(Medida::de_decimos(160)),
+                    ..FormaFerragem::default()
+                },
+            ),
             item("TRILHO-2", RegraFuracao::trilho()),
             item("ROLDANA", RegraFuracao::sem_usinagem()),
             item("LIG-45", RegraFuracao::dobradica_de_ligacao()),
             item("CARROSSEL", RegraFuracao::carrossel()),
             item("CANTO-MAGICO", RegraFuracao::canto_magico()),
+            item("MEIA-LUA", RegraFuracao::meia_lua()),
+            item("PARAFUSO", RegraFuracao::parafuso_montagem()),
+            item_com_forma(
+                "TRILHO-CANAL",
+                RegraFuracao::Trilho(RegraTrilho {
+                    fixacao: FixacaoTrilho::Canal {
+                        largura: Medida::de_decimos(30),
+                        profundidade: Medida::de_decimos(100),
+                    },
+                    ..RegraTrilho::default()
+                }),
+                FormaFerragem {
+                    largura: Some(Medida::de_decimos(400)),
+                    altura: Some(Medida::de_decimos(100)),
+                    ..FormaFerragem::default()
+                },
+            ),
         ],
         ..CatalogoDaEmpresa::default()
     }
@@ -111,11 +146,16 @@ fn codigo_da_ferragem_de_canto(partida: PontoDePartida) -> Option<String> {
     match partida.ferragem_de_canto()? {
         Carrossel => Some("CARROSSEL".into()),
         CantoMagico => Some("CANTO-MAGICO".into()),
-        MeiaLua => None,
+        MeiaLua => Some("MEIA-LUA".into()),
     }
 }
 
 fn pedido(partida: PontoDePartida) -> PedidoDeInsercao {
+    pedido_com(partida, "TRILHO-2")
+}
+
+/// O pedido com o trilho dado (o nome do item no catálogo).
+fn pedido_com(partida: PontoDePartida, trilho: &str) -> PedidoDeInsercao {
     PedidoDeInsercao {
         partida,
         nome: None,
@@ -133,7 +173,7 @@ fn pedido(partida: PontoDePartida) -> PedidoDeInsercao {
         puxador: Some("PUX-128".into()),
         pistao: Some("PIS-80".into()),
         corredica: Some("COR-45".into()),
-        trilho: Some("TRILHO-2".into()),
+        trilho: Some(trilho.into()),
         ligacao: Some("LIG-45".into()),
         ferragem_de_canto: codigo_da_ferragem_de_canto(partida),
         roldanas: Some("ROLDANA".into()),
@@ -254,14 +294,40 @@ fn trecho_de(p: &Projeto, c: &Chapa) -> Transformacao {
 struct Conferencia {
     desenhos: usize,
     problemas: Vec<String>,
+    /// Os modelos (nome da regra) que tiveram ao menos uma ferragem conferida.
+    modelos_conferidos: BTreeSet<&'static str>,
+}
+
+/// Os modelos de ferragem que têm desenho 3D (o nome da regra, como em `chapas::regras`), menos o
+/// parafuso de montagem, que o pedido de inserção não escolhe (ver `TRILHOS`).
+const MODELOS_COM_DESENHO: [&str; 10] = [
+    "dobradica_caneco",
+    "corredica_telescopica",
+    "puxador",
+    "minifix",
+    "cavilha",
+    "suporte_prateleira",
+    "pistao",
+    "trilho",
+    "dobradica_de_ligacao",
+    "ferragem_de_canto",
+];
+
+/// O nome do modelo de uma regra com desenho 3D (`None` para as que não têm).
+fn modelo_com_desenho(regra: &RegraFuracao) -> Option<&'static str> {
+    MODELOS_COM_DESENHO
+        .iter()
+        .find(|m| **m == chapas::regras::nome_do_modelo(regra))
+        .copied()
 }
 
 fn conferir(nome_caso: &str, p: &Projeto, conf: &mut Conferencia) {
-    let d = desenhar_ferragens(p);
+    let d = desenhar_ferragens(p, Detalhe::Completo);
     for a in &d.avisos {
         conf.problemas.push(format!("{nome_caso}: AVISO {a}"));
     }
-    for x in &d.desenhos {
+    // Uma conferência por ferragem (`individuais`): o objeto agrupado só junta as internas.
+    for x in &d.individuais {
         conf.desenhos += 1;
         if !x.desenhado {
             conf.problemas
@@ -275,12 +341,23 @@ fn conferir(nome_caso: &str, p: &Projeto, conf: &mut Conferencia) {
             continue;
         };
         let chs: Vec<&Chapa> = f.chapas.iter().filter_map(|c| p.obter(*c)).collect();
+        if let Some(modelo) = modelo_com_desenho(&it.regra) {
+            conf.modelos_conferidos.insert(modelo);
+        }
         match &it.regra {
             RegraFuracao::DobradicaCaneco(_) => conferir_dobradica(nome_caso, x, &chs, conf),
             RegraFuracao::CorredicaTelescopica(_) => {
                 conferir_corredica(nome_caso, p, x, f.posicao, &chs, conf)
             }
             RegraFuracao::Puxador(_) => conferir_puxador(nome_caso, p, x, f, &chs, conf),
+            RegraFuracao::Minifix(r) => conferir_minifix(nome_caso, x, r, &chs, conf),
+            RegraFuracao::Cavilha(r) => conferir_cavilha(nome_caso, x, r, &chs, conf),
+            RegraFuracao::ParafusoMontagem(r) => conferir_parafuso(nome_caso, x, r, &chs, conf),
+            RegraFuracao::SuportePrateleira(_) => conferir_suporte(nome_caso, x, &chs, conf),
+            RegraFuracao::Pistao(_) => conferir_pistao(nome_caso, x, &chs, conf),
+            RegraFuracao::Trilho(r) => conferir_trilho(nome_caso, x, r, &chs, conf),
+            RegraFuracao::FerragemDeCanto(_) => conferir_canto(nome_caso, p, x, f, &chs, conf),
+            // A ligação só tem o desenho conferido pelo teste de cima (sem reserva, sem aviso).
             _ => {}
         }
     }
@@ -438,40 +515,58 @@ fn com_sobreposicao(p: &Projeto, m: Id<Movel>, sobreposicao: &str) -> Option<Pro
     Some(q)
 }
 
+/// As variantes de trilho: por parafusos e por canal. A junção é a do molde (minifix); o parafuso
+/// de montagem é conferido em `chapas/tests/forma3d.rs`, porque o pedido não escolhe a junção.
+const TRILHOS: [&str; 2] = ["TRILHO-2", "TRILHO-CANAL"];
+
 #[test]
 fn geometria_das_ferragens_em_todos_os_pontos_de_partida() {
     let mut conf = Conferencia::default();
     let mut inseridos = 0;
     let mut sobreposicoes = 0;
-    for partida in PontoDePartida::TODOS {
-        let mut s = Sessao::nova();
-        let m = match s.inserir_movel_com_medidas(&pedido(partida), &catalogo(), [None; 2]) {
-            Ok((m, _)) => m,
-            Err(e) => panic!("{}: não insere: {e:?}", partida.nome()),
-        };
-        inseridos += 1;
-        let p = s.projeto().clone();
-        conferir(partida.nome(), &p, &mut conf);
-        for sobreposicao in ["meia", "embutida"] {
-            if let Some(q) = com_sobreposicao(&p, m, sobreposicao) {
-                sobreposicoes += 1;
-                conferir(
-                    &format!("{} [{sobreposicao}]", partida.nome()),
-                    &q,
-                    &mut conf,
-                );
+    for trilho in TRILHOS {
+        for partida in PontoDePartida::TODOS {
+            let nome = format!("{} [{trilho}]", partida.nome());
+            let mut s = Sessao::nova();
+            let m = match s.inserir_movel_com_medidas(
+                &pedido_com(partida, trilho),
+                &catalogo(),
+                [None; 2],
+            ) {
+                Ok((m, _)) => m,
+                Err(e) => panic!("{nome}: não insere: {e:?}"),
+            };
+            inseridos += 1;
+            let p = s.projeto().clone();
+            conferir(&nome, &p, &mut conf);
+            for sobreposicao in ["meia", "embutida"] {
+                if let Some(q) = com_sobreposicao(&p, m, sobreposicao) {
+                    sobreposicoes += 1;
+                    conferir(&format!("{nome} [{sobreposicao}]"), &q, &mut conf);
+                }
             }
+            // A cena da obra também monta sem pânico.
+            let _ = s.cena_da_obra();
         }
-        // A cena da obra também monta sem pânico.
-        let _ = s.cena_da_obra();
     }
-    assert_eq!(inseridos, PontoDePartida::TODOS.len());
+    assert_eq!(inseridos, PontoDePartida::TODOS.len() * TRILHOS.len());
     // 21 pontos têm porta (meia e embutida cada um); os outros 4 não têm sobreposição a trocar.
     assert_eq!(
-        sobreposicoes, SOBREPOSICOES_TESTADAS,
+        sobreposicoes,
+        SOBREPOSICOES_TESTADAS * TRILHOS.len(),
         "a cobertura das sobreposições mudou"
     );
     assert!(conf.desenhos > 0, "nenhuma ferragem foi desenhada");
+    // Cada ferragem com desenho na regra tem o seu desenho (o agrupamento não perde nenhuma).
+    assert_eq!(
+        conf.modelos_conferidos.len(),
+        MODELOS_COM_DESENHO.len(),
+        "modelos sem conferência: {:?}",
+        MODELOS_COM_DESENHO
+            .iter()
+            .filter(|m| !conf.modelos_conferidos.contains(*m))
+            .collect::<Vec<_>>()
+    );
     assert!(
         conf.problemas.is_empty(),
         "{} problema(s) de geometria em {} desenhos:\n{}",
@@ -553,4 +648,499 @@ fn puxador_numa_frente_com_a_face_principal_para_dentro_sai_do_lado_de_fora() {
         );
     }
     assert!(conf.problemas.is_empty(), "{}", conf.problemas.join("\n"));
+}
+
+// ---------------------------------------------------------------- conferências por modelo
+
+/// A tolerância (mm) das conferências de posição.
+const TOL: f64 = 0.01;
+
+/// Um furo da chapa de uma ferragem, no sistema do móvel: a boca (na face), o sentido para dentro
+/// da peça e as medidas do furo.
+#[derive(Clone, Copy, Debug)]
+struct Medido {
+    face: Face,
+    boca: V,
+    para_dentro: V,
+    diametro: f64,
+    profundidade: f64,
+}
+
+fn medidos(c: &Chapa, f: Id<FerragemAplicada>) -> Vec<Medido> {
+    c.usinagens
+        .iter()
+        .filter_map(|u| match u {
+            Usinagem::Furo {
+                face,
+                x,
+                y,
+                diametro,
+                profundidade,
+                origem: OrigemUsinagem::Ferragem(o),
+                ..
+            } if *o == f => Some(Medido {
+                face: *face,
+                boca: c.posicao.aplicar(local(c, *face, x.mm(), y.mm(), 0.0)),
+                para_dentro: esc(saida(c, *face), -1.0),
+                diametro: diametro.mm(),
+                profundidade: profundidade.mm(),
+            }),
+            _ => None,
+        })
+        .collect()
+}
+
+/// As pontas dos rasgos da ferragem na chapa, no sistema do móvel.
+fn pontas_dos_rasgos(c: &Chapa, f: Id<FerragemAplicada>) -> Vec<V> {
+    let mut pontos = Vec::new();
+    for u in &c.usinagens {
+        let Usinagem::Rasgo {
+            face,
+            de,
+            ate,
+            origem: OrigemUsinagem::Ferragem(o),
+            ..
+        } = u
+        else {
+            continue;
+        };
+        if *o != f {
+            continue;
+        }
+        for ponto in [de, ate] {
+            pontos.push(
+                c.posicao
+                    .aplicar(local(c, *face, ponto.x.mm(), ponto.y.mm(), 0.0)),
+            );
+        }
+    }
+    pontos
+}
+
+/// A face larga (principal ou verso), e não uma borda.
+fn larga(face: Face) -> bool {
+    matches!(face, Face::Principal | Face::Verso)
+}
+
+/// Tem um vértice do desenho em `p` (±0,01 mm)? Os centros das bases dos cilindros são vértices.
+fn tem_vertice(tris: &[[V; 3]], p: V) -> bool {
+    tris.iter().flatten().any(|v| norma(sub(*v, p)) < TOL)
+}
+
+/// Tem um vértice do desenho num anel de raio `raio` em torno de `centro`, no plano perpendicular
+/// a `eixo`? (É a borda de um cilindro com base em `centro` e eixo `eixo`.)
+fn tem_anel(tris: &[[V; 3]], centro: V, eixo: V, raio: f64) -> bool {
+    tris.iter().flatten().any(|v| {
+        let d = sub(*v, centro);
+        (norma(d) - raio).abs() < TOL && dot(d, eixo).abs() < TOL
+    })
+}
+
+fn conferir_minifix(
+    nome_caso: &str,
+    x: &DesenhoFerragem,
+    r: &RegraMinifix,
+    chs: &[&Chapa],
+    conf: &mut Conferencia,
+) {
+    let (Some(lateral), Some(chega)) = (chs.first(), chs.get(1)) else {
+        conf.problemas
+            .push(format!("{nome_caso}: minifix sem as duas chapas"));
+        return;
+    };
+    let da_lateral = medidos(lateral, x.ferragem);
+    let da_chega = medidos(chega, x.ferragem);
+    let pino = da_lateral
+        .iter()
+        .find(|m| larga(m.face) && (m.diametro - r.diametro_pino.mm()).abs() < TOL);
+    let tambor = da_chega
+        .iter()
+        .find(|m| larga(m.face) && (m.diametro - r.diametro_tambor.mm()).abs() < TOL);
+    let haste = da_chega
+        .iter()
+        .find(|m| !larga(m.face) && (m.diametro - r.diametro_haste.mm()).abs() < TOL);
+    for (nome, achado) in [("pino", pino), ("tambor", tambor), ("haste", haste)] {
+        let Some(m) = achado else {
+            conf.problemas
+                .push(format!("{nome_caso}: minifix sem o furo do {nome}"));
+            continue;
+        };
+        // O cilindro sai da boca do furo, no sentido para dentro da peça.
+        if !(tem_vertice(&x.triangulos, m.boca)
+            && tem_anel(&x.triangulos, m.boca, m.para_dentro, m.diametro / 2.0))
+        {
+            conf.problemas.push(format!(
+                "{nome_caso}: o {nome} do minifix não está no seu furo"
+            ));
+        }
+    }
+}
+
+fn conferir_cavilha(
+    nome_caso: &str,
+    x: &DesenhoFerragem,
+    r: &RegraCavilha,
+    chs: &[&Chapa],
+    conf: &mut Conferencia,
+) {
+    let (Some(a), Some(b)) = (chs.first(), chs.get(1)) else {
+        conf.problemas
+            .push(format!("{nome_caso}: cavilha sem as duas chapas"));
+        return;
+    };
+    let (Some(fa), Some(fb)) = (
+        medidos(a, x.ferragem).first().copied(),
+        medidos(b, x.ferragem).first().copied(),
+    ) else {
+        conf.problemas
+            .push(format!("{nome_caso}: cavilha sem os dois furos"));
+        return;
+    };
+    let eixo = fb.para_dentro;
+    let meio = esc(soma(fa.boca, fb.boca), 0.5);
+    let comprimento = r.comprimento.mm();
+    // Metade do comprimento em cada lado do plano da junção, ±1 mm: as duas bocas estão no plano.
+    if dot(sub(fa.boca, fb.boca), eixo).abs() > 1.0 {
+        conf.problemas.push(format!(
+            "{nome_caso}: os furos da cavilha não estão na mesma junção"
+        ));
+    }
+    let ponta_a = sub(meio, esc(eixo, comprimento / 2.0));
+    let ponta_b = soma(meio, esc(eixo, comprimento / 2.0));
+    if !(tem_vertice(&x.triangulos, ponta_a) && tem_vertice(&x.triangulos, ponta_b)) {
+        conf.problemas.push(format!(
+            "{nome_caso}: a cavilha não atravessa a junção (metade em cada peça)"
+        ));
+    }
+    if !tem_anel(&x.triangulos, ponta_a, eixo, r.diametro.mm() / 2.0) {
+        conf.problemas
+            .push(format!("{nome_caso}: a cavilha tem o raio errado"));
+    }
+}
+
+fn conferir_parafuso(
+    nome_caso: &str,
+    x: &DesenhoFerragem,
+    r: &RegraParafusoMontagem,
+    chs: &[&Chapa],
+    conf: &mut Conferencia,
+) {
+    let (Some(a), Some(b)) = (chs.first(), chs.get(1)) else {
+        conf.problemas
+            .push(format!("{nome_caso}: parafuso sem as duas chapas"));
+        return;
+    };
+    let (Some(passante), Some(guia)) = (
+        medidos(a, x.ferragem).first().copied(),
+        medidos(b, x.ferragem).first().copied(),
+    ) else {
+        conf.problemas
+            .push(format!("{nome_caso}: parafuso sem os dois furos"));
+        return;
+    };
+    if (passante.diametro - r.diametro_passante.mm()).abs() > TOL
+        || (guia.diametro - r.diametro_guia.mm()).abs() > TOL
+    {
+        conf.problemas.push(format!(
+            "{nome_caso}: diâmetros do parafuso não batem com a regra"
+        ));
+    }
+    // A boca de fora da lateral é o fundo do passante (ele atravessa a espessura); a cabeça sai
+    // dali, no sentido de fora da lateral.
+    let fora = passante.para_dentro;
+    let boca_de_fora = soma(
+        passante.boca,
+        esc(passante.para_dentro, passante.profundidade),
+    );
+    if !(tem_vertice(&x.triangulos, boca_de_fora)
+        && tem_anel(&x.triangulos, boca_de_fora, fora, 4.0))
+    {
+        conf.problemas.push(format!(
+            "{nome_caso}: a cabeça do parafuso não está na boca de fora"
+        ));
+    }
+    let fundo_do_guia = soma(guia.boca, esc(guia.para_dentro, guia.profundidade));
+    if !tem_vertice(&x.triangulos, fundo_do_guia) {
+        conf.problemas.push(format!(
+            "{nome_caso}: a haste não chega ao fundo do furo guia"
+        ));
+    }
+}
+
+fn conferir_suporte(nome_caso: &str, x: &DesenhoFerragem, chs: &[&Chapa], conf: &mut Conferencia) {
+    let Some(lateral) = chs.first() else {
+        conf.problemas
+            .push(format!("{nome_caso}: suporte sem a lateral"));
+        return;
+    };
+    let furos = medidos(lateral, x.ferragem);
+    if furos.is_empty() {
+        conf.problemas
+            .push(format!("{nome_caso}: suporte sem furos"));
+    }
+    for m in furos {
+        // O pino: do fundo do furo para dentro da lateral, saindo 6 mm para fora da face.
+        let fora = esc(m.para_dentro, -1.0);
+        let fundo = soma(m.boca, esc(m.para_dentro, m.profundidade));
+        if !tem_anel(&x.triangulos, fundo, fora, m.diametro / 2.0) {
+            conf.problemas
+                .push(format!("{nome_caso}: pino do suporte fora do furo"));
+        }
+        if !tem_vertice(&x.triangulos, soma(fundo, esc(fora, m.profundidade + 6.0))) {
+            conf.problemas.push(format!(
+                "{nome_caso}: pino do suporte não sai 6 mm da lateral"
+            ));
+        }
+    }
+}
+
+fn conferir_pistao(nome_caso: &str, x: &DesenhoFerragem, chs: &[&Chapa], conf: &mut Conferencia) {
+    let (Some(lateral), Some(frente)) = (chs.first(), chs.get(1)) else {
+        conf.problemas
+            .push(format!("{nome_caso}: pistão sem as duas chapas"));
+        return;
+    };
+    let (ml, mf) = (medidos(lateral, x.ferragem), medidos(frente, x.ferragem));
+    let ([l1, l2], [f1, f2]) = (ml.as_slice(), mf.as_slice()) else {
+        conf.problemas
+            .push(format!("{nome_caso}: pistão sem os dois pares de furos"));
+        return;
+    };
+    // As pontas do pistão ficam 8 mm para dentro de cada peça, a partir do centro do par de furos.
+    let ponta_lateral = soma(esc(soma(l1.boca, l2.boca), 0.5), esc(l1.para_dentro, -8.0));
+    let ponta_frente = soma(esc(soma(f1.boca, f2.boca), 0.5), esc(f1.para_dentro, -8.0));
+    if !(tem_vertice(&x.triangulos, ponta_lateral) && tem_vertice(&x.triangulos, ponta_frente)) {
+        conf.problemas
+            .push(format!("{nome_caso}: o pistão não liga a lateral à frente"));
+    }
+}
+
+fn conferir_trilho(
+    nome_caso: &str,
+    x: &DesenhoFerragem,
+    r: &RegraTrilho,
+    chs: &[&Chapa],
+    conf: &mut Conferencia,
+) {
+    let Some(a) = chs.first() else {
+        conf.problemas
+            .push(format!("{nome_caso}: trilho sem a peça que recebe"));
+        return;
+    };
+    // O comprimento do perfil corre no X local da peça, a direção em que a regra põe os furos.
+    let eixo = unitario_v(a.posicao.aplicar_vetor([1.0, 0.0, 0.0]));
+    let (pontos, folga) = match r.fixacao {
+        FixacaoTrilho::Parafusos {
+            distancia_pontas, ..
+        } => (
+            medidos(a, x.ferragem)
+                .iter()
+                .map(|m| m.boca)
+                .collect::<Vec<V>>(),
+            distancia_pontas.mm(),
+        ),
+        FixacaoTrilho::Canal { .. } => (pontas_dos_rasgos(a, x.ferragem), 0.0),
+    };
+    if pontos.is_empty() {
+        conf.problemas
+            .push(format!("{nome_caso}: trilho sem furos nem rasgos"));
+        return;
+    }
+    let proj = |q: V| dot(q, eixo);
+    let lo = pontos
+        .iter()
+        .map(|q| proj(*q))
+        .fold(f64::INFINITY, f64::min)
+        - folga;
+    let hi = pontos
+        .iter()
+        .map(|q| proj(*q))
+        .fold(f64::NEG_INFINITY, f64::max)
+        + folga;
+    let (tmin, tmax) = x
+        .triangulos
+        .iter()
+        .flatten()
+        .map(|v| proj(*v))
+        .fold((f64::INFINITY, f64::NEG_INFINITY), |(a0, a1), s| {
+            (a0.min(s), a1.max(s))
+        });
+    if (tmin - lo).abs() > 1.0 || (tmax - hi).abs() > 1.0 {
+        conf.problemas.push(format!(
+            "{nome_caso}: trilho fora do comprimento dos furos/rasgos ({tmin:.1}..{tmax:.1} contra {lo:.1}..{hi:.1})"
+        ));
+    }
+    // Dentro do vão: a união das chapas da ferragem, com a folga de 5 mm.
+    let t = Transformacao::identidade();
+    let caixas: Vec<(V, V)> = chs.iter().map(|c| caixa(c, &t)).collect();
+    let (min_v, max_v) = caixas.iter().fold(
+        ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]),
+        |(lo, hi), (mn, mx)| {
+            (
+                [lo[0].min(mn[0]), lo[1].min(mn[1]), lo[2].min(mn[2])],
+                [hi[0].max(mx[0]), hi[1].max(mx[1]), hi[2].max(mx[2])],
+            )
+        },
+    );
+    let fora = x
+        .triangulos
+        .iter()
+        .flatten()
+        .any(|v| (0..3).any(|k| v[k] < min_v[k] - 5.0 - TOL || v[k] > max_v[k] + 5.0 + TOL));
+    if fora {
+        conf.problemas
+            .push(format!("{nome_caso}: trilho sai da caixa do vão"));
+    }
+}
+
+/// O cesto fica dentro do vão: a união das duas chapas (base e tampo), ou a caixa do móvel quando
+/// a ferragem tem uma chapa só (a lateral da abertura), com a folga de 5 mm.
+fn conferir_canto(
+    nome_caso: &str,
+    p: &Projeto,
+    x: &DesenhoFerragem,
+    f: &FerragemAplicada,
+    chs: &[&Chapa],
+    conf: &mut Conferencia,
+) {
+    let t = Transformacao::identidade();
+    let caixas: Vec<(V, V)> = if chs.len() >= 2 {
+        chs.iter().map(|c| caixa(c, &t)).collect()
+    } else {
+        p.chapas_do_movel(f.movel)
+            .map(|(_, c)| caixa(c, &t))
+            .collect()
+    };
+    let Some((min_v, max_v)) = caixas.iter().copied().reduce(|(a, b), (c, d)| {
+        (
+            [a[0].min(c[0]), a[1].min(c[1]), a[2].min(c[2])],
+            [b[0].max(d[0]), b[1].max(d[1]), b[2].max(d[2])],
+        )
+    }) else {
+        conf.problemas
+            .push(format!("{nome_caso}: canto sem caixa de vão"));
+        return;
+    };
+    let fora = x
+        .triangulos
+        .iter()
+        .flatten()
+        .any(|v| (0..3).any(|k| v[k] < min_v[k] - 5.0 - TOL || v[k] > max_v[k] + 5.0 + TOL));
+    if fora {
+        conf.problemas
+            .push(format!("{nome_caso}: cesto do canto sai do vão"));
+    }
+}
+
+fn unitario_v(a: V) -> V {
+    esc(a, 1.0 / norma(a))
+}
+
+// ---------------------------------------------------------------- detalhe, cena e tempo
+
+/// Quantas ferragens a cozinha de teste tem, no mínimo (todos os pontos de partida juntos).
+const FERRAGENS_NA_COZINHA_MINIMO: usize = 100;
+
+/// Tempo máximo de `desenhar_ferragens` na cozinha maior, em milissegundos: release e debug.
+const LIMITE_MS_RELEASE: u128 = 50;
+const LIMITE_MS_DEBUG: u128 = 500;
+
+#[test]
+fn desenho_da_cozinha_maior_cabe_no_tempo_e_o_numero_sai() {
+    // Todos os pontos de partida num projeto só: a cozinha maior dos testes.
+    let mut s = Sessao::nova();
+    for partida in PontoDePartida::TODOS {
+        let _ = s.inserir_movel_com_medidas(&pedido(partida), &catalogo(), [None; 2]);
+    }
+    let p = s.projeto().clone();
+    let inicio = Instant::now();
+    let d = desenhar_ferragens(&p, Detalhe::Completo);
+    let tempo_ms = inicio.elapsed().as_millis();
+    let release = !cfg!(debug_assertions);
+    let limite = if release {
+        LIMITE_MS_RELEASE
+    } else {
+        LIMITE_MS_DEBUG
+    };
+    println!(
+        "desenhar_ferragens na cozinha de teste: {} ferragens, {} objetos, {} ms ({}, limite {limite} ms)",
+        d.individuais.len(),
+        d.desenhos.len(),
+        tempo_ms,
+        if release { "release" } else { "debug" },
+    );
+    assert!(
+        d.individuais.len() >= FERRAGENS_NA_COZINHA_MINIMO,
+        "a cozinha tem {} ferragens",
+        d.individuais.len()
+    );
+    assert!(
+        tempo_ms < limite,
+        "desenhar_ferragens levou {tempo_ms} ms (limite {limite} ms)"
+    );
+}
+
+#[test]
+fn maquete_tira_as_internas_e_a_troca_de_modo_so_refaz_a_cena_no_detalhe() {
+    let mut s = Sessao::nova();
+    s.inserir_movel_com_medidas(&pedido(PontoDePartida::Balcao), &catalogo(), [None; 2])
+        .expect("o balcão insere");
+    let p = s.projeto().clone();
+    let completo = desenhar_ferragens(&p, Detalhe::Completo);
+    let simples = desenhar_ferragens(&p, Detalhe::Simplificado);
+    let triangulos =
+        |d: &DesenhosDasFerragens| -> usize { d.desenhos.iter().map(|x| x.triangulos.len()).sum() };
+    assert!(
+        completo
+            .desenhos
+            .iter()
+            .any(|x| x.nome == NOME_DAS_FERRAGENS_INTERNAS),
+        "o detalhe completo tem as ferragens internas"
+    );
+    assert!(
+        !simples
+            .desenhos
+            .iter()
+            .any(|x| x.nome == NOME_DAS_FERRAGENS_INTERNAS),
+        "a maquete não tem as ferragens internas"
+    );
+    assert!(
+        triangulos(&simples) < triangulos(&completo),
+        "a maquete tem {} triângulos, o completo {}",
+        triangulos(&simples),
+        triangulos(&completo)
+    );
+
+    // A cena: sombreado e raio X usam a mesma cena; entrar e sair da maquete refaz a cena.
+    let tem_internas = |c: &CenaVista| {
+        c.objetos
+            .iter()
+            .any(|o| o.nome.contains(NOME_DAS_FERRAGENS_INTERNAS))
+    };
+    let sombreado = s.cena_da_obra();
+    assert!(tem_internas(&sombreado));
+    s.definir_modo_vista(ModoVista::Sombreado);
+    assert!(
+        Arc::ptr_eq(&sombreado, &s.cena_da_obra()),
+        "sombreado: a cena não se refaz"
+    );
+    s.definir_modo_vista(ModoVista::RaioX);
+    assert!(
+        Arc::ptr_eq(&sombreado, &s.cena_da_obra()),
+        "raio X: a cena não se refaz"
+    );
+    s.definir_modo_vista(ModoVista::Maquete {
+        variante: VarianteMaquete::default(),
+    });
+    let maquete = s.cena_da_obra();
+    assert!(!Arc::ptr_eq(&sombreado, &maquete), "a maquete refaz a cena");
+    assert!(
+        !tem_internas(&maquete),
+        "na maquete não há ferragens internas"
+    );
+    s.definir_modo_vista(ModoVista::RaioX);
+    assert!(
+        tem_internas(&s.cena_da_obra()),
+        "sair da maquete devolve as internas"
+    );
 }

@@ -79,9 +79,10 @@ pub enum ReferenciaObjeto {
     /// Uma ferragem de um móvel desenhada como peça simples (o tubo do cabideiro do vão `no`).
     /// Não é chapa: nenhuma lista de peças, plano, etiqueta, DXF ou orçamento sai daqui.
     Ferragem { movel: Id<Movel>, no: u32 },
-    /// Uma ferragem de móvel desenhada a partir dos furos dela (dobradiça, corrediça, puxador;
-    /// ver [`CenaVista::acrescentar_ferragens_desenhadas`]). É peça do móvel como o tubo: clicar
-    /// seleciona o móvel e nenhuma lista de chapas, etiqueta, DXF ou orçamento sai daqui.
+    /// Uma ferragem de móvel desenhada a partir dos furos dela (dobradiça, corrediça, puxador,
+    /// trilho, pistão e as demais; ver [`CenaVista::acrescentar_ferragens_desenhadas`]). É peça
+    /// do móvel como o tubo: clicar seleciona o móvel e nenhuma lista de chapas, etiqueta, DXF
+    /// ou orçamento sai daqui.
     FerragemDesenhada {
         movel: Id<Movel>,
         ferragem: Id<FerragemAplicada>,
@@ -104,7 +105,8 @@ pub struct FerragemNaCena {
     pub tamanho: V3,
 }
 
-/// Um desenho 3D de ferragem de móvel (dobradiça, corrediça ou puxador), já em triângulos no
+/// Um desenho 3D de ferragem de móvel (dobradiça, corrediça, puxador, trilho e as demais), já em
+/// triângulos no
 /// sistema do **móvel** (mm). Quem monta é o editor, a partir da furação das chapas (ver
 /// `chapas::forma3d::desenhar_ferragens`): a vista só desenha e não conhece as regras de furação.
 /// Ver [`CenaVista::acrescentar_ferragens_desenhadas`].

@@ -1,10 +1,14 @@
-//! O desenho 3D das ferragens não muda a fabricação. Um projeto com dobradiças, corrediças e
-//! puxadores sai com as mesmas saídas (lista, orçamento, DXF, etiquetas, plano de corte) byte a
+//! O desenho 3D das ferragens não muda a fabricação. Um projeto com móveis de todos os pontos de
+//! partida do `chapas` (porta de correr, balcão misto, junção por parafuso, aéreo basculante) e com
+//! todos os modelos de ferragem sai com as mesmas saídas (lista, orçamento, DXF, etiquetas, plano de corte) byte a
 //! byte, com e sem forma nos itens; e as chapas e as usinagens ficam iguais.
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use chapas::pontos_de_partida::{FerragensPartida, MateriaisPartida, balcao, gaveteiro};
+use chapas::pontos_de_partida::{
+    FerragensPartida, MateriaisPartida, aereo, aereo_basculante, balcao, balcao_de_pia,
+    balcao_misto, gaveteiro, nicho, roupeiro_de_correr, torre,
+};
 use fabricacao::exportar::{chave_do_aviso, verificar_exportacao};
 use fabricacao::{Nivel, Verificacao, exportar, perfis_de_fabrica};
 use modelo::*;
@@ -114,6 +118,41 @@ fn projeto() -> Projeto {
         );
         corredica.pecas_por_unidade = 2;
         let corredica = tx.inserir(corredica);
+        let pistao = tx.inserir(item(
+            "Pistão",
+            "PIS",
+            "pistão",
+            "un",
+            RegraFuracao::pistao(),
+        ));
+        let trilho = tx.inserir(item(
+            "Trilho",
+            "TRI",
+            "trilho",
+            "un",
+            RegraFuracao::trilho(),
+        ));
+        let roldanas = tx.inserir(item(
+            "Roldana",
+            "ROL",
+            "roldana",
+            "kit",
+            RegraFuracao::sem_usinagem(),
+        ));
+        let ligacao = tx.inserir(item(
+            "Dobradiça de ligação",
+            "LIG",
+            "dobradiça de ligação",
+            "un",
+            RegraFuracao::dobradica_de_ligacao(),
+        ));
+        let parafuso = tx.inserir(item(
+            "Parafuso",
+            "PAR",
+            "parafuso",
+            "un",
+            RegraFuracao::parafuso_montagem(),
+        ));
         let puxador = tx.inserir(item(
             "Puxador barra",
             "PUX",
@@ -124,14 +163,14 @@ fn projeto() -> Projeto {
         let ferragens = FerragensPartida {
             minifix: Some(minifix),
             cavilha: Some(cavilha),
-            parafuso: None,
+            parafuso: Some(parafuso),
             suporte_prateleira: Some(suporte),
             dobradica: Some(dobradica),
             puxador: Some(puxador),
-            pistao: None,
-            trilho: None,
-            roldanas: None,
-            ligacao: None,
+            pistao: Some(pistao),
+            trilho: Some(trilho),
+            roldanas: Some(roldanas),
+            ligacao: Some(ligacao),
             ferragem_de_canto: None,
         };
         let materiais = MateriaisPartida {
@@ -149,9 +188,25 @@ fn projeto() -> Projeto {
             nivel: None,
             etiquetas: vec![],
         });
+        // A junção por parafuso é a do padrão construtivo da receita (o pedido não a escolhe).
+        let mut de_pia_com_parafuso = balcao_de_pia(&materiais, &ferragens);
+        de_pia_com_parafuso.padrao.juncao = JuncaoCaixa::Parafuso;
         for (nome, receita) in [
             ("Balcão", balcao(&materiais, &ferragens)),
             ("Gaveteiro", gaveteiro(&materiais, &ferragens, corredica)),
+            (
+                "Balcão misto",
+                balcao_misto(&materiais, &ferragens, corredica),
+            ),
+            ("Aéreo", aereo(&materiais, &ferragens)),
+            ("Torre", torre(&materiais, &ferragens)),
+            ("Aéreo basculante", aereo_basculante(&materiais, &ferragens)),
+            ("Nicho", nicho(&materiais, &ferragens)),
+            ("Balcão de pia com parafuso", de_pia_com_parafuso),
+            (
+                "Roupeiro de correr",
+                roupeiro_de_correr(&materiais, &ferragens),
+            ),
         ] {
             moveis.push(tx.inserir_movel(Movel {
                 proximo_numero_peca: 1,
@@ -231,6 +286,8 @@ fn com_forma(p: &mut Projeto) {
                     altura: Some(Medida::de_mm(50.0).expect("mm")),
                     espessura: Some(Medida::de_mm(13.0).expect("mm")),
                     comprimento_braco: Some(Medida::de_mm(70.0).expect("mm")),
+                    largura: Some(Medida::de_mm(40.0).expect("mm")),
+                    diametro: Some(Medida::de_mm(16.0).expect("mm")),
                 }
             })?;
         }
@@ -310,6 +367,6 @@ fn o_projeto_com_forma_mantem_as_ferragens_do_desenho() {
         })
         .count();
     assert!(ferragens_com_desenho >= 6, "{ferragens_com_desenho}");
-    let d = chapas::forma3d::desenhar_ferragens(&p);
+    let d = chapas::forma3d::desenhar_ferragens(&p, chapas::forma3d::Detalhe::Completo);
     assert!(d.desenhos.len() >= ferragens_com_desenho, "{:?}", d.avisos);
 }

@@ -1009,13 +1009,19 @@ fn vista_das_portas_volta_ao_normal_ao_sair_e_entrar_de_novo() {
     assert_eq!(folhas_na_vista(&mut s), fechadas);
 }
 
-/// Quantos puxadores (ferragem desenhada) o móvel tem na cena.
+/// O nome do objeto do puxador do roupeiro na cena (ver `vista3d`: "Ferragem: {nome do item}").
+const NOME_DO_PUXADOR_NA_CENA: &str = "Ferragem: PUX-128";
+
+fn eh_ferragem_do_movel(o: &vista3d::ObjetoVista, movel: Id<Movel>) -> bool {
+    matches!(o.referencia, ReferenciaObjeto::FerragemDesenhada { movel: m, .. } if m == movel)
+}
+
+/// Quantos puxadores (ferragem desenhada) o móvel tem na cena. O trilho e as ferragens internas
+/// (o grupo "Ferragens internas") também são ferragens desenhadas, mas não são puxadores.
 fn puxadores_desenhados(cena: &CenaVista, movel: Id<Movel>) -> usize {
     cena.objetos
         .iter()
-        .filter(|o| {
-            matches!(o.referencia, ReferenciaObjeto::FerragemDesenhada { movel: m, .. } if m == movel)
-        })
+        .filter(|o| o.nome == NOME_DO_PUXADOR_NA_CENA && eh_ferragem_do_movel(o, movel))
         .count()
 }
 
@@ -1046,9 +1052,7 @@ fn vista_abrir_leva_o_puxador_desenhado_junto_com_a_folha() {
     let puxadores: Vec<_> = antes
         .objetos
         .iter()
-        .filter(|o| {
-            matches!(o.referencia, ReferenciaObjeto::FerragemDesenhada { movel: x, .. } if x == m)
-        })
+        .filter(|o| o.nome == NOME_DO_PUXADOR_NA_CENA && eh_ferragem_do_movel(o, m))
         .collect();
     assert!(!puxadores.is_empty(), "o roupeiro tem puxador desenhado");
     // Uma folha que já cobre o vão não anda (ver `posicoes_abertas`): o puxador dela também não.

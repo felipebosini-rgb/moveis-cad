@@ -1,7 +1,7 @@
-//! Desenho 3D das ferragens (parte 1: dobradiça de caneco, corrediça telescópica e puxador).
+//! Desenho 3D das ferragens (partes 1 e 2).
 //!
-//! O desenho sai dos **furos que a ferragem já tem nas chapas**, mais as medidas da regra e da
-//! forma do item (`FormaFerragem`, só do desenho). Assim a peça 3D sempre bate com a furação,
+//! O desenho sai dos **furos e rasgos que a ferragem já tem nas chapas**, mais as medidas da regra
+//! e da forma do item (`FormaFerragem`, só do desenho). Assim a peça 3D sempre bate com a furação,
 //! vale para qualquer marca, e nada da fabricação é tocado: é só visual.
 //!
 //! Cada ferragem vira uma lista de triângulos no sistema do **móvel** (mm), com a chapa que a
@@ -11,21 +11,34 @@
 //! envolve as bocas dos furos, com um aviso em português. Nada aqui dá pânico com dado do
 //! usuário.
 //!
-//! Ferragens de outras regras (cabideiro, pistão, trilho...) não entram aqui; o tubo e o suporte
-//! do cabideiro já são desenhados pela vista.
+//! Minifix, cavilha, parafuso e suporte ficam **dentro das chapas**: no detalhe completo, as de
+//! um mesmo móvel saem num objeto só, `desenhos` com o nome [`NOME_DAS_FERRAGENS_INTERNAS`] (a
+//! referência é a primeira ferragem do grupo, e `quantidade` diz quantas são). A lista
+//! `individuais` tem um desenho por ferragem, sem agrupar, para conferir a geometria de cada uma.
+//!
+//! O detalhe [`Detalhe::Simplificado`] (a maquete) tem cilindros de 6 lados, sem as ferragens
+//! internas e sem o calço e a base pequenos.
 
+mod canto;
+mod cavilha;
 mod corredica;
 mod dobradica;
+mod juncao;
+mod ligacao;
+mod parafuso;
 mod peca;
+mod pistao;
 pub mod primitivas;
 mod puxador;
+mod suporte;
+mod trilho;
 
 use std::collections::HashMap;
 
 use modelo::{Chapa, FerragemAplicada, Id, Medida, Movel, Projeto, RegraFuracao};
 
-use peca::{Furo, Peca};
-use primitivas::{Triangulo, Vetor, caixa_entre};
+use peca::{Furo, Peca, Rasgo};
+use primitivas::{SEGMENTOS, SEGMENTOS_SIMPLIFICADOS, Triangulo, Vetor, caixa_entre};
 
 /// A caixa (no sistema do móvel) de cada chapa de um móvel, calculada uma vez por móvel.
 type CaixasDoMovel = Vec<(Id<Chapa>, (Vetor, Vetor))>;
@@ -43,51 +56,108 @@ const FOLGA_DA_CAIXA_MM: f64 = 5.0;
 /// são recusados por erro de arredondamento.
 const TOLERANCIA_MM: f64 = 0.01;
 
+/// Nome do objeto que junta as ferragens internas de um móvel (no detalhe completo).
+pub const NOME_DAS_FERRAGENS_INTERNAS: &str = "Ferragens internas";
+
+/// O detalhe do desenho: o completo (a vista normal) e o simplificado (a maquete).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Detalhe {
+    Completo,
+    Simplificado,
+}
+
+impl Detalhe {
+    /// Segmentos dos cilindros (12 no completo, 6 no simplificado).
+    pub const fn segmentos(self) -> usize {
+        match self {
+            Detalhe::Completo => SEGMENTOS,
+            Detalhe::Simplificado => SEGMENTOS_SIMPLIFICADOS,
+        }
+    }
+
+    /// Se as ferragens internas (minifix, cavilha, parafuso e suporte) entram no desenho.
+    pub const fn mostra_internas(self) -> bool {
+        matches!(self, Detalhe::Completo)
+    }
+
+    /// Se o calço e a base pequenos (da dobradiça, da ligação e do pistão) entram no desenho.
+    pub const fn mostra_pecas_pequenas(self) -> bool {
+        matches!(self, Detalhe::Completo)
+    }
+}
+
 /// Triângulos no sistema do MÓVEL (mm), de uma ferragem aplicada.
 #[derive(Clone, Debug, PartialEq)]
 pub struct DesenhoFerragem {
+    /// A ferragem do desenho. No objeto "Ferragens internas" é a primeira do grupo.
     pub ferragem: Id<FerragemAplicada>,
     pub movel: Id<modelo::Movel>,
     /// A chapa que "carrega" o desenho (a porta na dobradiça e no puxador, a lateral da gaveta
-    /// na corrediça): a vista move/oculta o desenho junto com ela.
+    /// na corrediça, o tampo no trilho, a frente no pistão): a vista move/oculta o desenho junto
+    /// com ela. `None` para as ferragens que ficam paradas no móvel.
     pub chapa: Option<Id<Chapa>>,
-    /// Nome do item do catálogo.
+    /// Nome do item do catálogo, ou [`NOME_DAS_FERRAGENS_INTERNAS`] no objeto do grupo.
     pub nome: String,
     pub triangulos: Vec<Triangulo>,
     /// `true` = desenho de verdade; `false` = caixa metálica de reserva (medida absurda ou
-    /// desenho que não cabe).
+    /// desenho que não cabe). No grupo, `true` só se todas as ferragens do grupo saíram.
     pub desenhado: bool,
+    /// Quantas ferragens o objeto representa: 1, ou o número de ferragens internas do grupo.
+    pub quantidade: usize,
 }
 
-/// O resultado de [`desenhar_ferragens`]: um desenho por ferragem que tem furos, na ordem de
-/// `projeto.ferragens()`, e os avisos em português.
+/// O resultado de [`desenhar_ferragens`]: os objetos da cena, um desenho por ferragem para
+/// conferência, e os avisos em português.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct DesenhosDasFerragens {
+    /// Os objetos da cena, na ordem de `projeto.ferragens()`. As ferragens internas de um móvel
+    /// (no detalhe completo) saem juntas num objeto só, na posição da primeira.
     pub desenhos: Vec<DesenhoFerragem>,
+    /// Um desenho por ferragem, sem agrupar, na ordem de `projeto.ferragens()`.
+    pub individuais: Vec<DesenhoFerragem>,
     pub avisos: Vec<String>,
 }
 
 /// O que um construtor de desenho devolve quando dá certo.
 pub(crate) struct Desenho {
     pub triangulos: Vec<Triangulo>,
-    /// Peça que sai para fora de uma face da chapa da frente (o puxador): a normal e a folga
-    /// extra além dos 5 mm da caixa de tolerância.
+    /// Peça que sai para fora de uma face da chapa da frente (o puxador) ou da lateral (o pino do
+    /// suporte): a normal e a folga extra além dos 5 mm da caixa de tolerância.
     pub folga_para_fora: Option<(Vetor, f64)>,
     /// Avisos do próprio desenho (por exemplo, a frente da corrediça que não bate com a regra).
     pub avisos: Vec<String>,
 }
 
-/// Desenha todas as ferragens do projeto que têm desenho nesta parte: dobradiça de caneco,
-/// corrediça telescópica e puxador. Ordem estável: a de `projeto.ferragens()`.
-pub fn desenhar_ferragens(projeto: &Projeto) -> DesenhosDasFerragens {
+impl Desenho {
+    /// Um desenho só de triângulos, sem folga extra nem aviso.
+    pub(crate) fn de(triangulos: Vec<Triangulo>) -> Self {
+        Desenho {
+            triangulos,
+            folga_para_fora: None,
+            avisos: Vec::new(),
+        }
+    }
+}
+
+/// Desenha todas as ferragens do projeto que têm desenho: dobradiça de caneco, corrediça
+/// telescópica, puxador, minifix, cavilha, parafuso, suporte de prateleira, pistão, trilho,
+/// dobradiça de ligação e ferragem de canto. Ordem estável: a de `projeto.ferragens()`.
+pub fn desenhar_ferragens(projeto: &Projeto, detalhe: Detalhe) -> DesenhosDasFerragens {
     let mut saida = DesenhosDasFerragens::default();
-    // As caixas das chapas de cada móvel, montadas uma vez por móvel (o puxador usa as outras).
+    // As caixas das chapas de cada móvel, montadas uma vez por móvel (o puxador e a ferragem de
+    // canto usam as outras).
     let mut caixas_por_movel: HashMap<Id<Movel>, CaixasDoMovel> = HashMap::new();
+    // O índice, em `saida.desenhos`, do objeto "Ferragens internas" de cada móvel.
+    let mut grupos: HashMap<Id<Movel>, usize> = HashMap::new();
     for (id, ferragem) in projeto.ferragens().iter() {
         let Some(item) = projeto.obter(ferragem.item) else {
             continue;
         };
         if !tem_desenho(&item.regra) {
+            continue;
+        }
+        let interna = e_interna(&item.regra);
+        if interna && !detalhe.mostra_internas() {
             continue;
         }
         let pecas: Vec<Peca> = ferragem
@@ -100,28 +170,41 @@ pub fn desenhar_ferragens(projeto: &Projeto) -> DesenhosDasFerragens {
             .obter(ferragem.movel)
             .map(|m| m.nome.clone())
             .unwrap_or_default();
-        let furos: Vec<(usize, Furo)> = pecas
-            .iter()
-            .enumerate()
-            .flat_map(|(i, p)| p.furos(id).into_iter().map(move |f| (i, f)))
-            .collect();
-        if furos.is_empty() {
+        let mut furos: Vec<(usize, Furo)> = Vec::new();
+        let mut rasgos: Vec<(usize, Rasgo)> = Vec::new();
+        for (i, p) in pecas.iter().enumerate() {
+            let (f, r) = p.furos_e_rasgos(id);
+            furos.extend(f.into_iter().map(|x| (i, x)));
+            rasgos.extend(r.into_iter().map(|x| (i, x)));
+        }
+        if furos.is_empty() && rasgos.is_empty() {
             saida.avisos.push(format!(
                 "A ferragem {nome:?} do móvel {movel:?} não tem furos nas chapas: sem desenho 3D."
             ));
             continue;
         }
+        // A caixa de tolerância: a união das chapas da ferragem. A ferragem de canto com uma só
+        // chapa (a lateral da abertura) não tem o vão inteiro: vale a caixa do móvel.
+        let caixa = if matches!(item.regra, RegraFuracao::FerragemDeCanto(_)) && pecas.len() < 2 {
+            let caixas = caixas_por_movel
+                .entry(ferragem.movel)
+                .or_insert_with(|| caixas_das_chapas_do_movel(projeto, ferragem.movel));
+            uniao_das_caixas(caixas.iter().map(|(_, caixa)| *caixa))
+        } else {
+            caixa_das_pecas(&pecas)
+        };
         let (indice_portadora, resultado) = match &item.regra {
-            RegraFuracao::DobradicaCaneco(r) => {
-                (1, dobradica::desenhar(r, &item.forma, &pecas, id))
-            }
+            RegraFuracao::DobradicaCaneco(r) => (
+                Some(1),
+                dobradica::desenhar(r, &item.forma, &pecas, id, detalhe),
+            ),
             RegraFuracao::CorredicaTelescopica(r) => {
                 // A frente da gaveta é a da lateral dela (a segunda chapa): o trecho dela decide.
                 let frente = pecas
                     .get(1)
                     .and_then(|gaveta| direcao_para_fora(projeto, ferragem.movel, gaveta.chapa));
                 (
-                    1,
+                    Some(1),
                     corredica::desenhar(r, &item.forma, ferragem, &pecas, frente, id),
                 )
             }
@@ -139,15 +222,37 @@ pub fn desenhar_ferragens(projeto: &Projeto) -> DesenhosDasFerragens {
                         .map(|(_, caixa)| *caixa),
                 );
                 (
-                    0,
-                    puxador::desenhar(&item.forma, &pecas, para_fora, caixa_das_outras, id),
+                    Some(0),
+                    puxador::desenhar(
+                        &item.forma,
+                        &pecas,
+                        para_fora,
+                        caixa_das_outras,
+                        id,
+                        detalhe,
+                    ),
                 )
+            }
+            RegraFuracao::Minifix(r) => (None, juncao::desenhar(r, &pecas, id, detalhe)),
+            RegraFuracao::Cavilha(r) => (None, cavilha::desenhar(r, &pecas, id, detalhe)),
+            RegraFuracao::ParafusoMontagem(r) => (None, parafuso::desenhar(r, &pecas, id, detalhe)),
+            RegraFuracao::SuportePrateleira(r) => (None, suporte::desenhar(r, &pecas, id, detalhe)),
+            RegraFuracao::Pistao(r) => (
+                Some(1),
+                pistao::desenhar(r, &item.forma, &pecas, id, detalhe),
+            ),
+            RegraFuracao::Trilho(r) => (Some(0), trilho::desenhar(r, &item.forma, &pecas, id)),
+            RegraFuracao::DobradicaDeLigacao(r) => {
+                (Some(1), ligacao::desenhar(r, &pecas, id, detalhe))
+            }
+            RegraFuracao::FerragemDeCanto(r) => {
+                (None, canto::desenhar(r, &pecas, caixa, id, detalhe))
             }
             _ => continue,
         };
-        let portadora = pecas.get(indice_portadora).map(|p| p.id);
+        let portadora = indice_portadora.and_then(|i| pecas.get(i)).map(|p| p.id);
 
-        let desenho = match resultado.and_then(|d| verificar(d, &pecas)) {
+        let desenho = match resultado.and_then(|d| verificar(d, caixa)) {
             Ok(d) => {
                 saida.avisos.extend(
                     d.avisos
@@ -161,6 +266,7 @@ pub fn desenhar_ferragens(projeto: &Projeto) -> DesenhosDasFerragens {
                     nome: nome.clone(),
                     triangulos: d.triangulos,
                     desenhado: true,
+                    quantidade: 1,
                 }
             }
             Err(motivo) => {
@@ -173,23 +279,69 @@ pub fn desenhar_ferragens(projeto: &Projeto) -> DesenhosDasFerragens {
                     movel: ferragem.movel,
                     chapa: portadora,
                     nome: nome.clone(),
-                    triangulos: caixa_de_reserva(&pecas, &furos),
+                    triangulos: caixa_de_reserva(&pecas, &furos, &rasgos),
                     desenhado: false,
+                    quantidade: 1,
                 }
             }
         };
-        saida.desenhos.push(desenho);
+        saida.individuais.push(desenho.clone());
+        if interna {
+            agrupar(&mut saida, &mut grupos, desenho);
+        } else {
+            saida.desenhos.push(desenho);
+        }
     }
     saida
 }
 
-/// Se a regra tem desenho nesta parte (as outras ficam para a parte 2).
+/// Põe um desenho de ferragem interna no objeto do grupo do móvel (o primeiro cria o objeto).
+fn agrupar(
+    saida: &mut DesenhosDasFerragens,
+    grupos: &mut HashMap<Id<Movel>, usize>,
+    d: DesenhoFerragem,
+) {
+    if let Some(&i) = grupos.get(&d.movel) {
+        let grupo = &mut saida.desenhos[i];
+        grupo.triangulos.extend(d.triangulos);
+        grupo.desenhado &= d.desenhado;
+        grupo.quantidade += 1;
+    } else {
+        grupos.insert(d.movel, saida.desenhos.len());
+        saida.desenhos.push(DesenhoFerragem {
+            nome: NOME_DAS_FERRAGENS_INTERNAS.to_owned(),
+            ..d
+        });
+    }
+}
+
+/// Se a regra tem desenho (todas, menos o tubo e o suporte do cabideiro, que a vista já desenha,
+/// e o kit de roldanas, que não tem furo).
 fn tem_desenho(regra: &RegraFuracao) -> bool {
     matches!(
         regra,
         RegraFuracao::DobradicaCaneco(_)
             | RegraFuracao::CorredicaTelescopica(_)
             | RegraFuracao::Puxador(_)
+            | RegraFuracao::Minifix(_)
+            | RegraFuracao::Cavilha(_)
+            | RegraFuracao::ParafusoMontagem(_)
+            | RegraFuracao::SuportePrateleira(_)
+            | RegraFuracao::Pistao(_)
+            | RegraFuracao::Trilho(_)
+            | RegraFuracao::DobradicaDeLigacao(_)
+            | RegraFuracao::FerragemDeCanto(_)
+    )
+}
+
+/// As ferragens que ficam dentro das chapas (e entram no objeto "Ferragens internas").
+fn e_interna(regra: &RegraFuracao) -> bool {
+    matches!(
+        regra,
+        RegraFuracao::Minifix(_)
+            | RegraFuracao::Cavilha(_)
+            | RegraFuracao::ParafusoMontagem(_)
+            | RegraFuracao::SuportePrateleira(_)
     )
 }
 
@@ -204,7 +356,7 @@ fn caixas_das_chapas_do_movel(projeto: &Projeto, movel: Id<Movel>) -> CaixasDoMo
 /// A direção "para fora" da frente, no sistema do móvel: a da frente do **trecho** da própria
 /// chapa, isto é, `(0, −1, 0)` no trecho (a frente do móvel reto é a de menor Y) levado ao móvel
 /// pela receita. `None` se o móvel não tem receita ou a chapa não tem chave (móvel livre).
-fn direcao_para_fora(projeto: &Projeto, movel: Id<Movel>, frente: &Chapa) -> Option<Vetor> {
+fn direcao_para_fora(projeto: &Projeto, movel: Id<Movel>, frente: &modelo::Chapa) -> Option<Vetor> {
     let receita = projeto.obter(movel)?.receita.as_ref()?;
     let trecho = usize::from(frente.chave()?.trecho);
     Some(
@@ -224,16 +376,16 @@ fn uniao_das_caixas(caixas: impl Iterator<Item = (Vetor, Vetor)>) -> Option<(Vet
     })
 }
 
-/// Confere o desenho: teto de triângulos, coordenadas finitas e caixa de tolerância (a união
-/// das caixas das chapas, crescida de 5 mm; o puxador cresce também para fora da face).
-fn verificar(desenho: Desenho, pecas: &[Peca]) -> Result<Desenho, String> {
+/// Confere o desenho: teto de triângulos, coordenadas finitas e a caixa de tolerância `caixa` (a
+/// união das caixas das chapas, crescida de 5 mm; o puxador cresce também para fora da face).
+fn verificar(desenho: Desenho, caixa: Option<(Vetor, Vetor)>) -> Result<Desenho, String> {
     if desenho.triangulos.len() > TRIANGULOS_MAXIMOS {
         return Err(format!(
             "o desenho teria {} triângulos (o limite é {TRIANGULOS_MAXIMOS})",
             desenho.triangulos.len()
         ));
     }
-    let Some((min, max)) = caixa_das_pecas(pecas) else {
+    let Some((min, max)) = caixa else {
         return Err("a chapa da ferragem não tem caixa".to_owned());
     };
     let mut lo = [
@@ -280,16 +432,32 @@ pub(crate) fn caixa_das_pecas(pecas: &[Peca]) -> Option<(Vetor, Vetor)> {
     caixa
 }
 
-/// A caixa metálica de reserva: alinhada aos eixos do móvel, envolve as bocas dos furos da
-/// ferragem. Cada furo cresce do seu raio, e no mínimo 2 mm para cada lado.
-fn caixa_de_reserva(pecas: &[Peca], furos: &[(usize, Furo)]) -> Vec<Triangulo> {
-    let mut caixa: Option<(Vetor, Vetor)> = None;
+/// A caixa metálica de reserva: alinhada aos eixos do móvel, envolve as bocas dos furos e dos
+/// rasgos da ferragem. Cada furo cresce do seu raio, e no mínimo 2 mm para cada lado; cada rasgo
+/// cresce da metade da largura, pelas duas pontas.
+fn caixa_de_reserva(
+    pecas: &[Peca],
+    furos: &[(usize, Furo)],
+    rasgos: &[(usize, Rasgo)],
+) -> Vec<Triangulo> {
+    let mut pontos: Vec<(Vetor, f64)> = Vec::new();
     for (i, f) in furos {
         let Some(peca) = pecas.get(*i) else {
             continue;
         };
-        let boca = peca.boca_movel(f);
-        let meia = (f.diametro / 2.0).max(2.0);
+        pontos.push((peca.boca_movel(f), (f.diametro / 2.0).max(2.0)));
+    }
+    for (i, r) in rasgos {
+        let Some(peca) = pecas.get(*i) else {
+            continue;
+        };
+        let meia = (r.largura / 2.0).max(2.0);
+        for (x, y) in [r.de, r.ate] {
+            pontos.push((peca.ponto_movel(r.face, x, y, 0.0), meia));
+        }
+    }
+    let mut caixa: Option<(Vetor, Vetor)> = None;
+    for (boca, meia) in pontos {
         let meia = if meia.is_finite() { meia } else { 2.0 };
         let (min, max) = (
             [boca[0] - meia, boca[1] - meia, boca[2] - meia],

@@ -6,7 +6,7 @@
 
 use modelo::{Chapa, Face, FerragemAplicada, Id, OrigemUsinagem, Usinagem};
 
-use super::primitivas::{Vetor, escala};
+use super::primitivas::{Vetor, escala, soma};
 
 /// Um furo que a ferragem tem numa chapa, nas coordenadas locais da chapa (mm). A profundidade
 /// é contada a partir da face, para dentro da peça.
@@ -16,6 +16,17 @@ pub(crate) struct Furo {
     pub x: f64,
     pub y: f64,
     pub diametro: f64,
+    pub profundidade: f64,
+}
+
+/// Um rasgo (canal) que a ferragem tem numa chapa: o eixo de `de` a `ate` na face, nas
+/// coordenadas locais da chapa (mm), com a largura e a profundidade do rasgo.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Rasgo {
+    pub face: Face,
+    pub de: (f64, f64),
+    pub ate: (f64, f64),
+    pub largura: f64,
     pub profundidade: f64,
 }
 
@@ -76,12 +87,23 @@ impl<'a> Peca<'a> {
         self.para_movel(self.ponto_local(furo.face, furo.x, furo.y, 0.0))
     }
 
-    /// Os furos desta chapa que são da ferragem `ferragem`, na ordem da chapa.
-    pub fn furos(&self, ferragem: Id<FerragemAplicada>) -> Vec<Furo> {
-        self.chapa
-            .usinagens
-            .iter()
-            .filter_map(|u| match u {
+    /// O ponto de um furo ou rasgo (`x`, `y` na face, `p` para dentro) no sistema do móvel.
+    pub fn ponto_movel(&self, face: Face, x: f64, y: f64, p: f64) -> Vetor {
+        self.para_movel(self.ponto_local(face, x, y, p))
+    }
+
+    /// O fundo do furo (a profundidade dele, para dentro da peça) no sistema do móvel.
+    pub fn fundo_movel(&self, furo: &Furo) -> Vetor {
+        let entrada = self.saida_movel(furo.face);
+        soma(self.boca_movel(furo), escala(entrada, -furo.profundidade))
+    }
+
+    /// Os furos e os rasgos desta chapa que são da ferragem `ferragem`, na ordem da chapa.
+    pub fn furos_e_rasgos(&self, ferragem: Id<FerragemAplicada>) -> (Vec<Furo>, Vec<Rasgo>) {
+        let mut furos = Vec::new();
+        let mut rasgos = Vec::new();
+        for u in &self.chapa.usinagens {
+            match u {
                 Usinagem::Furo {
                     face,
                     x,
@@ -90,16 +112,36 @@ impl<'a> Peca<'a> {
                     profundidade,
                     origem: OrigemUsinagem::Ferragem(f),
                     ..
-                } if *f == ferragem => Some(Furo {
+                } if *f == ferragem => furos.push(Furo {
                     face: *face,
                     x: x.mm(),
                     y: y.mm(),
                     diametro: diametro.mm(),
                     profundidade: profundidade.mm(),
                 }),
-                _ => None,
-            })
-            .collect()
+                Usinagem::Rasgo {
+                    face,
+                    de,
+                    ate,
+                    largura,
+                    profundidade,
+                    origem: OrigemUsinagem::Ferragem(f),
+                } if *f == ferragem => rasgos.push(Rasgo {
+                    face: *face,
+                    de: (de.x.mm(), de.y.mm()),
+                    ate: (ate.x.mm(), ate.y.mm()),
+                    largura: largura.mm(),
+                    profundidade: profundidade.mm(),
+                }),
+                _ => {}
+            }
+        }
+        (furos, rasgos)
+    }
+
+    /// Os furos desta chapa que são da ferragem `ferragem`, na ordem da chapa.
+    pub fn furos(&self, ferragem: Id<FerragemAplicada>) -> Vec<Furo> {
+        self.furos_e_rasgos(ferragem).0
     }
 
     /// Caixa envolvente da chapa no sistema do móvel, alinhada aos eixos do móvel: (mínimo,

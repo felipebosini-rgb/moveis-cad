@@ -490,6 +490,8 @@ fn forma_da_ferragem(o: IdQualquer, forma: &crate::FormaFerragem) -> R {
         ("comprimento_braco", forma.comprimento_braco),
         ("altura", forma.altura),
         ("espessura", forma.espessura),
+        ("largura", forma.largura),
+        ("diametro", forma.diametro),
     ];
     for (nome, valor) in medidas {
         if let Some(valor) = valor {

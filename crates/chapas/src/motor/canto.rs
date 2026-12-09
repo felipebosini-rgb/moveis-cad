@@ -158,7 +158,9 @@ pub(crate) fn tipo_efetivo(receita: &Receita, indice: usize) -> TipoDeCanto {
 
 /// Por que o canto `indice` não pode ser diagonal, ou `Ok` se pode (seção 2.1 da onda 3): móvel
 /// em L, o canto aberto compatível, tampo inteiro nos dois trechos, o trecho que passa com um vão
-/// só (prateleiras ou cabideiro), o que para com um vão vazio e a medida `t = wP − dS` positiva.
+/// só (prateleiras ou cabideiro), o que para com um vão vazio, as medidas da regra
+/// (`modelo::recusa_do_diagonal`: t ≥ 150 mm e B ≥ 120 mm; o ângulo fica só na pendência) e o rodapé
+/// dentro da caixa do móvel. Fora disso o canto cai no aberto com a pendência.
 pub(crate) fn diagonal_valido(receita: &Receita, indice: usize) -> Result<(), String> {
     let Some(canto) = receita.cantos.get(indice) else {
         return Err("o canto não existe".into());
@@ -187,13 +189,64 @@ pub(crate) fn diagonal_valido(receita: &Receita, indice: usize) -> Result<(), St
             "o vão de {b} fica dentro do canto diagonal: deixe-o vazio, sem divisões"
         ));
     }
-    let t = arredondar(p.caixa.largura) - arredondar(s.caixa.profundidade);
-    if t <= Medida::ZERO || arredondar(s.caixa.largura) <= Medida::ZERO {
-        return Err(format!(
-            "o trecho {a} precisa ser mais largo que a profundidade de {b}"
-        ));
+    // A mesma regra de medidas da inserção e da troca pelo painel (`modelo::recusa_do_diagonal`):
+    // um arquivo antigo ou uma planilha não põe o canto diagonal fora dela (I2, motor defensivo).
+    // O ângulo da frente (30° a 60°) é regra da inserção e do painel; o motor gera fora dele com
+    // a pendência do ângulo (a porta e o rodapé seguem dentro dos planos). Só t e B pequenos
+    // quebram a geometria.
+    match modelo::recusa_do_diagonal(p.caixa.largura, s.caixa.profundidade, s.caixa.largura) {
+        None | Some(modelo::RecusaDoDiagonal::Angulo { .. }) => {}
+        Some(recusa) => return Err(motivo_da_recusa_do_diagonal(recusa, &a, &b)),
+    }
+    // O rodapé do trecho que passa não pode sair com medida maior que a caixa do móvel na planta
+    // (a diagonal de wP × wS). Com t e wS dentro da regra, ele só passa disso se o recuo for grande.
+    let recuo = match p.caixa.base {
+        modelo::Base::Pes { recuo_rodape, .. } => Some(recuo_rodape),
+        modelo::Base::Rodape { recuo, .. } => Some(recuo),
+        modelo::Base::Chao | modelo::Base::Suspenso => None,
+    };
+    if let Some(recuo) = recuo {
+        let w_p = arredondar(p.caixa.largura).mm();
+        let w_s = arredondar(s.caixa.largura).mm();
+        let t = (arredondar(p.caixa.largura) - arredondar(s.caixa.profundidade)).mm();
+        let r = arredondar(recuo).mm();
+        // |D| mais o avanço das duas pontas do rodapé, `r·(t/wS + wS/t)` (ver `rodape_do_canto_diagonal`).
+        let comprimento = t.hypot(w_s) + r * (t / w_s + w_s / t);
+        let caixa = w_p.hypot(w_s);
+        if !(comprimento > 0.0 && comprimento <= caixa) {
+            return Err(format!(
+                "o rodapé do trecho {a} no canto diagonal sairia com {} mm, fora da caixa do móvel",
+                comprimento.round() as i64
+            ));
+        }
     }
     Ok(())
+}
+
+/// A frase da pendência do canto diagonal que não vale pela regra de medidas (ver
+/// `modelo::recusa_do_diagonal`).
+fn motivo_da_recusa_do_diagonal(recusa: modelo::RecusaDoDiagonal, a: &str, b: &str) -> String {
+    use modelo::RecusaDoDiagonal as R;
+    match recusa {
+        R::NaoPassa { .. } => {
+            format!("o trecho {a} precisa ser mais largo que a profundidade de {b}")
+        }
+        R::LarguraDeSPequena => format!(
+            "o trecho {b} precisa ter pelo menos {} mm para o canto diagonal",
+            modelo::LARGURA_MINIMA_DO_DIAGONAL_QUE_PARA.mm().round() as i64
+        ),
+        R::TPequeno { t, .. } => format!(
+            "o trecho {a} passa da profundidade de {b} em só {} mm; o canto diagonal pede pelo \
+             menos {} mm",
+            t.mm().round() as i64,
+            modelo::T_MINIMO_DO_DIAGONAL.mm().round() as i64
+        ),
+        R::Angulo { graus } => format!(
+            "a frente do canto diagonal ficaria a {graus:.1}°; o canto diagonal pede entre {}° e {}°",
+            modelo::ANGULO_MINIMO_DA_FRENTE_DIAGONAL.round() as i64,
+            modelo::ANGULO_MAXIMO_DA_FRENTE_DIAGONAL.round() as i64
+        ),
+    }
 }
 
 /// Um vão livre cujos itens são só prateleiras e cabideiro (o trecho que passa, no diagonal).

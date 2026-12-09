@@ -1050,3 +1050,33 @@ fn recorte_que_toma_a_borda_com_fita_nao_acusa_ch015() {
             .collect::<Vec<_>>()
     );
 }
+
+/// Motor defensivo (I2): uma receita à mão com o diagonal fora da regra (t = 0,1 e t = 20, B 340)
+/// não gera o diagonal. O canto cai no aberto com pendência, nenhuma peça sai com medida ≤ 0 e
+/// nenhuma passa da caixa do móvel (A + B na planta).
+#[test]
+fn diagonal_fora_da_regra_cai_no_aberto_com_pendencia_e_nenhuma_peca_sai_errada() {
+    for a in [560.1, 580.0] {
+        let r = receita_em_l_com_a(Lado::Direita, a, 340.0, Some(LadoPorta::Esquerda));
+        let g = gerar_simples(&r, &[]);
+        assert!(
+            g.pendencias
+                .iter()
+                .any(|p| p.mensagem.contains("canto diagonal")),
+            "A {a}: {:?}",
+            codigos(&g)
+        );
+        for c in &g.chapas {
+            let (comprimento, largura) = (c.chapa.comprimento.mm(), c.chapa.largura.mm());
+            assert!(
+                comprimento > 0.0 && largura > 0.0,
+                "A {a}: peça sem medida {:?}",
+                c.chapa
+            );
+            assert!(
+                comprimento <= a + 340.0 && largura <= a + 340.0,
+                "A {a}: peça maior que o móvel: {comprimento} × {largura}"
+            );
+        }
+    }
+}

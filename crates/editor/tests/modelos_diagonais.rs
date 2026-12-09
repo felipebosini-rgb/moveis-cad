@@ -685,3 +685,149 @@ fn planta_com_passa_segundo_e_pentagono_com_uma_marca_da_frente() {
         );
     }
 }
+
+/// Edita a largura do trecho `trecho` pelo painel e devolve a frase do erro de canto (a troca tem
+/// de ser recusada).
+fn erro_de_canto_no_painel(s: &mut Sessao, m: Id<Movel>, trecho: usize, largura_mm: f64) -> String {
+    let edicao = EdicaoDoMovel::Dimensoes {
+        trecho,
+        largura: Some(mm(largura_mm)),
+        altura: None,
+        profundidade: None,
+    };
+    match s.editar_movel(m, edicao) {
+        Err(ErroEdicao::Canto(texto)) => texto,
+        Err(outro) => panic!("erro de canto esperado, saiu {outro:?}"),
+        Ok(_) => panic!("a troca pelo painel devia ser recusada: A {largura_mm}"),
+    }
+}
+
+/// I2 no painel: a troca de A de um balcão diagonal (B 340, profundidade 560) usa a mesma regra da
+/// inserção. Com t < 150 mm a troca é recusada com a frase, e a receita fica como estava.
+#[test]
+fn painel_recusa_a_troca_de_a_que_deixa_t_menor_que_150() {
+    let (mut s, m, _) = inserido_com(
+        PontoDePartida::BalcaoDiagonal,
+        [Some(mm(900.0)), Some(mm(340.0)), None],
+    );
+    let antes = receita_de(&s, m);
+    for a in [560.1, 580.0, 709.0] {
+        let texto = erro_de_canto_no_painel(&mut s, m, 0, a);
+        assert!(texto.contains("em só"), "A {a}: {texto}");
+        assert!(texto.contains("pelo menos 150 mm"), "A {a}: {texto}");
+    }
+    let texto = erro_de_canto_no_painel(&mut s, m, 0, 560.04);
+    assert!(texto.contains("precisa passar da profundidade"), "{texto}");
+    assert_eq!(receita_de(&s, m), antes);
+}
+
+/// I2 no painel, no ângulo: A 710 (t = 150) com B 340 tem a frente a 66°, fora de 30° a 60°, e é
+/// recusado. Com B 259,8 (59,99°) é aceito; com B 259,9 (60,01°) é recusado.
+#[test]
+fn painel_recusa_a_frente_fora_de_30_e_60_graus_e_aceita_o_limite() {
+    let (mut s, m, _) = inserido_com(
+        PontoDePartida::BalcaoDiagonal,
+        [Some(mm(900.0)), Some(mm(340.0)), None],
+    );
+    let texto = erro_de_canto_no_painel(&mut s, m, 0, 710.0);
+    assert!(texto.contains("ficaria a 66"), "{texto}");
+
+    let (mut s, m, _) = inserido_com(
+        PontoDePartida::BalcaoDiagonal,
+        [Some(mm(900.0)), Some(mm(259.8)), None],
+    );
+    let aceito = s.editar_movel(
+        m,
+        EdicaoDoMovel::Dimensoes {
+            trecho: 0,
+            largura: Some(mm(710.0)),
+            altura: None,
+            profundidade: None,
+        },
+    );
+    assert!(aceito.is_ok(), "A 710 com B 259,8 devia valer");
+    assert!(portas_giradas(&s, m) > 0, "ainda diagonal");
+
+    let (mut s, m, _) = inserido_com(
+        PontoDePartida::BalcaoDiagonal,
+        [Some(mm(900.0)), Some(mm(259.9)), None],
+    );
+    let texto = erro_de_canto_no_painel(&mut s, m, 0, 710.0);
+    assert!(texto.contains("ficaria a 60"), "{texto}");
+}
+
+/// M1: diagonal → aberto → virar → diagonal põe a dobradiça só na lateral de P, nas duas viradas, e
+/// dá a mesma porta que trocar a virada direto no diagonal. Sem virar, a ida e a volta devolvem a
+/// receita igual.
+#[test]
+fn diagonal_aberto_virar_e_diagonal_poe_a_dobradica_na_lateral_de_p() {
+    // Começa virado à direita (a inserção). Vira no aberto e volta a diagonal, agora à esquerda.
+    let (mut s, m, _) = inserido_com(PontoDePartida::BalcaoDiagonal, [None; 3]);
+    let original = receita_de(&s, m).cantos[0];
+    let canto = |tipo: TipoDeCanto, virada: Lado| Canto {
+        tipo,
+        virada,
+        ..original
+    };
+    editar_canto(&mut s, m, canto(TipoDeCanto::Aberto, Lado::Direita));
+    editar_canto(&mut s, m, canto(TipoDeCanto::Aberto, Lado::Esquerda));
+    editar_canto(&mut s, m, canto(TipoDeCanto::Diagonal, Lado::Esquerda));
+    let (esq, dir) = laterais_com_dobradica(&s, m, 0);
+    assert!(dir > 0 && esq == 0, "virada Esquerda: esq {esq}, dir {dir}");
+
+    let (mut direto, md, _) = inserido_com(PontoDePartida::BalcaoDiagonal, [None; 3]);
+    editar_canto(
+        &mut direto,
+        md,
+        canto(TipoDeCanto::Diagonal, Lado::Esquerda),
+    );
+    assert_eq!(lado_da_porta_de_a(&s, m), lado_da_porta_de_a(&direto, md));
+
+    // Virada Esquerda, então volta a Direita pelo aberto: a dobradiça tem de ir para a lateral de P
+    // da virada Direita (a esquerda).
+    editar_canto(&mut s, m, canto(TipoDeCanto::Aberto, Lado::Esquerda));
+    editar_canto(&mut s, m, canto(TipoDeCanto::Aberto, Lado::Direita));
+    editar_canto(&mut s, m, canto(TipoDeCanto::Diagonal, Lado::Direita));
+    let (esq, dir) = laterais_com_dobradica(&s, m, 0);
+    assert!(esq > 0 && dir == 0, "virada Direita: esq {esq}, dir {dir}");
+
+    // Ida e volta sem virar: a receita volta igual.
+    let (mut ida, mi, _) = inserido_com(PontoDePartida::BalcaoDiagonal, [None; 3]);
+    let antes = receita_de(&ida, mi);
+    editar_canto(&mut ida, mi, canto(TipoDeCanto::Aberto, Lado::Direita));
+    editar_canto(&mut ida, mi, canto(TipoDeCanto::Diagonal, Lado::Direita));
+    assert_eq!(receita_de(&ida, mi), antes);
+}
+
+fn editar_canto(s: &mut Sessao, m: Id<Movel>, canto: Canto) {
+    let resultado = s.editar_movel(m, EdicaoDoMovel::Cantos(vec![canto]));
+    assert!(resultado.is_ok(), "{canto:?}: {:?}", resultado.err());
+}
+
+fn lado_da_porta_de_a(s: &Sessao, m: Id<Movel>) -> LadoPorta {
+    match receita_de(s, m).trechos[0].frentes[0].tipo {
+        TipoFrente::Porta { lado } => lado,
+        _ => panic!("a porta de A é Porta"),
+    }
+}
+
+/// I4: a porta girada a 45° conta a folha inteira. O balcão diagonal com A 1200 e B 400 tem a folha
+/// de 711,7 mm (|D| = 754,7 menos os recuos de 12,75 em P e 30,3 em S), acima do limite da porta;
+/// a caixa envolvente dela dá menos que isso, e o aviso tem de sair com a medida real da folha.
+#[test]
+fn porta_larga_mede_a_folha_real_da_porta_girada() {
+    let (s, m, _) = inserido_com(
+        PontoDePartida::BalcaoDiagonal,
+        [Some(mm(1200.0)), Some(mm(400.0)), None],
+    );
+    let achados = achados_de(&s, m);
+    let larga: Vec<_> = achados
+        .iter()
+        .filter(|a| a.codigo == chapas::verificacao::Codigo::PortaLarga)
+        .collect();
+    assert!(!larga.is_empty(), "{achados:?}");
+    assert!(
+        larga.iter().any(|a| a.mensagem.contains("711,7 mm")),
+        "a mensagem devia dar a medida real da folha: {larga:?}"
+    );
+}

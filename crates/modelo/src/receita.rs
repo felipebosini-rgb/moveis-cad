@@ -799,6 +799,74 @@ pub fn motivo_de_canto_invalido(trechos: usize, cantos: &[Canto]) -> Option<&'st
     None
 }
 
+/// O mínimo de `t = wP − dS` do canto diagonal (onda 3, I2): abaixo disso a porta e as dobradiças
+/// não cabem. Vale para a inserção, para a troca pelo painel e para o motor (que recusa o canto).
+pub const T_MINIMO_DO_DIAGONAL: Medida = Medida::de_decimos(1500);
+
+/// A largura mínima do trecho que para (S) no canto diagonal.
+pub const LARGURA_MINIMA_DO_DIAGONAL_QUE_PARA: Medida = Medida::de_decimos(1200);
+
+/// O ângulo da frente do canto diagonal, `atan2(wS, t)`, em graus: entre estes dois limites (I2).
+/// Fora deles a porta fica quase paralela a S (perto de 90°) ou quase na lateral de P.
+pub const ANGULO_MINIMO_DA_FRENTE_DIAGONAL: f64 = 30.0;
+/// Ver [`ANGULO_MINIMO_DA_FRENTE_DIAGONAL`].
+pub const ANGULO_MAXIMO_DA_FRENTE_DIAGONAL: f64 = 60.0;
+
+/// Por que as larguras de um canto diagonal não valem (ver [`recusa_do_diagonal`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum RecusaDoDiagonal {
+    /// A largura de P não passa da profundidade de S.
+    NaoPassa {
+        /// A profundidade de S, arredondada ao décimo.
+        profundidade_s: Medida,
+    },
+    /// A largura de S fica abaixo de [`LARGURA_MINIMA_DO_DIAGONAL_QUE_PARA`].
+    LarguraDeSPequena,
+    /// `t = wP − dS` fica abaixo de [`T_MINIMO_DO_DIAGONAL`].
+    TPequeno {
+        t: Medida,
+        /// A profundidade de S, arredondada ao décimo.
+        profundidade_s: Medida,
+    },
+    /// A frente sairia fora de [`ANGULO_MINIMO_DA_FRENTE_DIAGONAL`] a
+    /// [`ANGULO_MAXIMO_DA_FRENTE_DIAGONAL`].
+    Angulo { graus: f64 },
+}
+
+/// As regras de medida do canto diagonal, numa só função para a inserção, a troca pelo painel e
+/// o motor (I2, M3). As três medidas são as do trecho que passa (`largura_p`), a profundidade e a
+/// largura do que para (`profundidade_s`, `largura_s`). Elas entram arredondadas ao décimo, como
+/// no motor. `None` quando o canto vale.
+pub fn recusa_do_diagonal(
+    largura_p: Medida,
+    profundidade_s: Medida,
+    largura_s: Medida,
+) -> Option<RecusaDoDiagonal> {
+    let w_p = largura_p.arredondar_decimo();
+    let d_s = profundidade_s.arredondar_decimo();
+    let w_s = largura_s.arredondar_decimo();
+    if w_p <= d_s {
+        return Some(RecusaDoDiagonal::NaoPassa {
+            profundidade_s: d_s,
+        });
+    }
+    if w_s < LARGURA_MINIMA_DO_DIAGONAL_QUE_PARA {
+        return Some(RecusaDoDiagonal::LarguraDeSPequena);
+    }
+    let t = w_p - d_s;
+    if t < T_MINIMO_DO_DIAGONAL {
+        return Some(RecusaDoDiagonal::TPequeno {
+            t,
+            profundidade_s: d_s,
+        });
+    }
+    let graus = f64::atan2(w_s.mm(), t.mm()).to_degrees();
+    if !(ANGULO_MINIMO_DA_FRENTE_DIAGONAL..=ANGULO_MAXIMO_DA_FRENTE_DIAGONAL).contains(&graus) {
+        return Some(RecusaDoDiagonal::Angulo { graus });
+    }
+    None
+}
+
 /// Canto entre dois trechos vizinhos de uma receita em L ou U.
 ///
 /// **Geometria (F2a).** Cada trecho é calculado reto, com a origem no canto frontal-esquerdo

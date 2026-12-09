@@ -9,16 +9,20 @@ use std::fs::{self, File, Metadata};
 use std::io::{self, Read};
 use std::path::{Component, Path, PathBuf};
 
+use sha2::{Digest, Sha256};
+
 use crate::erro::{ErroAcervo, Problema};
 use crate::manifesto::{
     ARQUIVO_MAXIMO_BYTES, Item, MANIFESTO_MAXIMO_BYTES, Manifesto, Papel,
-    TEXTOS_DE_LICENCA_DA_PASTA, ler_manifesto, sha256_hex,
+    TEXTOS_DE_LICENCA_DA_PASTA, hexadecimal, ler_manifesto, sha256_hex,
 };
 
 /// Arquivos que podem estar na pasta sem constar do manifesto: o próprio `acervo.json`, os textos
 /// de `LICENCAS/*.txt` e os documentos da pasta do repositório (`LEIA-ME.md`, `release.json`).
 const SOLTOS_PERMITIDOS: [&str; 3] = ["acervo.json", "LEIA-ME.md", "release.json"];
 
+/// Tamanho do bloco de leitura na conferência completa (sha256 em blocos, sem carregar o arquivo inteiro).
+const TAMANHO_BLOCO: usize = 1024 * 1024;
 /// Limite de entradas (arquivos e pastas) na varredura de arquivos soltos.
 const ENTRADAS_MAXIMAS: usize = 10_000;
 /// Limite de níveis de pasta na varredura de arquivos soltos.
@@ -187,9 +191,10 @@ impl Acervo {
             ));
         }
         if modo == Conferencia::Completa {
-            match ler_limitado(&self.pasta.join(caminho_no_disco(caminho)), bytes_esperados) {
+            // O sha256 é calculado sobre os bytes que foram lidos, em blocos: o arquivo só passa se o conteúdo bater.
+            match sha256_limitado(&self.pasta.join(caminho_no_disco(caminho)), bytes_esperados) {
                 Err(erro) => problema(erro.to_string()),
-                Ok(bytes) if sha256_hex(&bytes) != sha_esperado => {
+                Ok(sha) if sha != sha_esperado => {
                     problema("hash diferente do manifesto (sha256)".into())
                 }
                 Ok(_) => {}
@@ -387,14 +392,7 @@ fn verificar_caminho(pasta: &Path, relativo: &str) -> Result<Option<Metadata>, S
 
 /// Lê um arquivo comum sem passar de `maximo` bytes (lê `maximo`+1 para saber se passou).
 fn ler_limitado(caminho: &Path, maximo: u64) -> Result<Vec<u8>, ErroAcervo> {
-    let meta = fs::symlink_metadata(caminho).map_err(|erro| ErroAcervo::io(caminho, erro))?;
-    if meta.file_type().is_symlink() || !meta.is_file() {
-        return Err(ErroAcervo::Pasta(format!(
-            "{}: não é arquivo comum (link simbólico ou outro tipo)",
-            caminho.display()
-        )));
-    }
-    let arquivo = File::open(caminho).map_err(|erro| ErroAcervo::io(caminho, erro))?;
+    let arquivo = abrir_arquivo_comum(caminho)?;
     let mut bytes = Vec::new();
     arquivo
         .take(maximo.saturating_add(1))
@@ -407,6 +405,45 @@ fn ler_limitado(caminho: &Path, maximo: u64) -> Result<Vec<u8>, ErroAcervo> {
         )));
     }
     Ok(bytes)
+}
+
+/// sha256 de um arquivo comum, lido em blocos de 1 MiB e sem passar de `maximo` bytes. Não carrega o
+/// arquivo inteiro na memória, e a conta cobre exatamente o conteúdo lido.
+fn sha256_limitado(caminho: &Path, maximo: u64) -> Result<String, ErroAcervo> {
+    let arquivo = abrir_arquivo_comum(caminho)?;
+    let mut leitor = arquivo.take(maximo.saturating_add(1));
+    let mut digest = Sha256::new();
+    let mut bloco = vec![0u8; TAMANHO_BLOCO];
+    let mut total = 0u64;
+    loop {
+        let lidos = leitor
+            .read(&mut bloco)
+            .map_err(|erro| ErroAcervo::io(caminho, erro))?;
+        if lidos == 0 {
+            break;
+        }
+        total += lidos as u64;
+        digest.update(&bloco[..lidos]);
+    }
+    if total > maximo {
+        return Err(ErroAcervo::Pasta(format!(
+            "{}: maior que o esperado ({maximo} bytes no máximo)",
+            caminho.display()
+        )));
+    }
+    Ok(hexadecimal(&digest.finalize()))
+}
+
+/// Abre um arquivo comum: recusa link simbólico e qualquer outro tipo (FIFO, dispositivo, pasta).
+fn abrir_arquivo_comum(caminho: &Path) -> Result<File, ErroAcervo> {
+    let meta = fs::symlink_metadata(caminho).map_err(|erro| ErroAcervo::io(caminho, erro))?;
+    if meta.file_type().is_symlink() || !meta.is_file() {
+        return Err(ErroAcervo::Pasta(format!(
+            "{}: não é arquivo comum (link simbólico ou outro tipo)",
+            caminho.display()
+        )));
+    }
+    File::open(caminho).map_err(|erro| ErroAcervo::io(caminho, erro))
 }
 
 /// Caminho relativo com `/` convertido para o caminho do sistema.
@@ -450,6 +487,24 @@ mod testes {
                 itens: vec![item],
             },
         }
+    }
+
+    #[test]
+    fn sha256_em_blocos_confere_arquivo_maior_que_um_bloco() {
+        let raiz = tempfile::TempDir::new().expect("pasta temporária");
+        let caminho = raiz.path().join("grande.bin");
+        // 2,5 MiB: três blocos, o último incompleto.
+        let conteudo: Vec<u8> = (0..(2 * TAMANHO_BLOCO + TAMANHO_BLOCO / 2))
+            .map(|i| (i % 251) as u8)
+            .collect();
+        fs::write(&caminho, &conteudo).expect("grava");
+        let esperado = sha256_hex(&conteudo);
+        assert_eq!(
+            sha256_limitado(&caminho, conteudo.len() as u64).expect("confere"),
+            esperado
+        );
+        // Com um limite menor que o arquivo, recusa sem terminar a leitura.
+        assert!(sha256_limitado(&caminho, TAMANHO_BLOCO as u64).is_err());
     }
 
     #[test]

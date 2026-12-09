@@ -598,8 +598,16 @@ fn corte_do_canto_diagonal(receita: &Receita) -> Option<CortePlanta> {
     let (passa, para) = trechos_do_canto(canto, k);
     let p = receita.trechos.get(passa)?;
     let s = receita.trechos.get(para)?;
-    let (w_p, d_p) = (p.caixa.largura.mm(), p.caixa.profundidade.mm());
-    let (d_s, w_s) = (s.caixa.profundidade.mm(), s.caixa.largura.mm());
+    // Ao décimo de mm, como o motor (`geometria_do_diagonal`): a planta e as chapas batem.
+    // Ao décimo de mm, como o motor (`geometria_do_diagonal`): a planta e as chapas batem.
+    let (w_p, d_p) = (
+        p.caixa.largura.arredondar_decimo().mm(),
+        p.caixa.profundidade.arredondar_decimo().mm(),
+    );
+    let (d_s, w_s) = (
+        s.caixa.profundidade.arredondar_decimo().mm(),
+        s.caixa.largura.arredondar_decimo().mm(),
+    );
     if w_p - d_s <= TOL_VERTICE_DIAGONAL || w_s <= TOL_VERTICE_DIAGONAL {
         return None;
     }

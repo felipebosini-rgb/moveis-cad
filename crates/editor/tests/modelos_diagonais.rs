@@ -561,3 +561,22 @@ fn larguras_do_diagonal_pedem_t_de_150_e_frente_entre_30_e_60_graus() {
     );
     assert!(portas_giradas(&s, m) > 0, "A 1000 com B 400 é diagonal");
 }
+
+/// M3: a planta usa as medidas ao décimo, como o motor. Com A 900,04 digitado, as chapas ficam em
+/// 900,0; o vértice Ps tem de sair em (340, −340), e não em (340,04, −340).
+#[test]
+fn planta_do_diagonal_usa_as_medidas_ao_decimo_como_o_motor() {
+    let (s, m, _) = inserido_com(
+        PontoDePartida::BalcaoDiagonal,
+        [Some(mm(900.04)), None, None],
+    );
+    let posicao = s.projeto().obter(m).unwrap().posicao;
+    let mundo = |p: (f64, f64)| {
+        let q = posicao.aplicar([p.0, p.1, 0.0]);
+        (q[0], q[1])
+    };
+    let laco = contorno_do_movel(&s, m);
+    assert_eq!(laco.len(), 5, "{laco:?}");
+    assert!(tem_vertice(&laco, mundo((0.0, 0.0))), "Pp em {laco:?}");
+    assert!(tem_vertice(&laco, mundo((340.0, -340.0))), "Ps em {laco:?}");
+}

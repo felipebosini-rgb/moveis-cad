@@ -897,6 +897,8 @@ fn regra_inicial(modelo: &str) -> Option<RegraFuracao> {
         "pistao" => RegraFuracao::pistao(),
         "trilho" => RegraFuracao::trilho(),
         "sem_usinagem" => RegraFuracao::sem_usinagem(),
+        "tubo_cabideiro" | "cabideiro" => RegraFuracao::tubo_cabideiro(),
+        "suporte_cabideiro" => RegraFuracao::suporte_cabideiro(),
         _ => return None,
     })
 }
@@ -913,6 +915,8 @@ pub const MODELOS_DE_REGRA: &[&str] = &[
     "pistao",
     "trilho",
     "sem_usinagem",
+    "tubo_cabideiro",
+    "suporte_cabideiro",
 ];
 
 fn chave_normalizada(texto: &str) -> String {

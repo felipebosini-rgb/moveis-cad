@@ -890,6 +890,80 @@ fn trilho_e_roldanas_ida_e_volta_pela_exportacao() {
     assert_eq!(lido(&bytes, &c), c);
 }
 
+fn planilha_de_cabideiro() -> Vec<u8> {
+    planilha_de(
+        vec![cab_chapas()],
+        vec![cab_fitas()],
+        vec![
+            cab_ferragens(),
+            vec![
+                t("TUB-30"),
+                t("Tubo cabideiro oblongo 30x15 (a conferir)"),
+                t("tubo de cabideiro"),
+                t("un"),
+                t("tubo cabideiro"),
+                vazio(),
+                n("1"),
+                vazio(),
+            ],
+            vec![
+                t("TUB-30-6"),
+                t("Tubo cabideiro, 6 mm de desconto"),
+                t("tubo de cabideiro"),
+                t("un"),
+                t("tubo_cabideiro"),
+                t("comprimento_desconto=6"),
+                n("1"),
+                vazio(),
+            ],
+            vec![
+                t("SUP-30"),
+                t("Suporte lateral para tubo oblongo (a conferir)"),
+                t("suporte de cabideiro"),
+                t("par"),
+                t("suporte cabideiro"),
+                vazio(),
+                n("2"),
+                vazio(),
+            ],
+        ],
+    )
+}
+
+#[test]
+fn a_planilha_aceita_o_tubo_e_o_suporte_do_cabideiro() {
+    let r = planilha::ler(&planilha_de_cabideiro(), &CatalogoDaEmpresa::default()).unwrap();
+    assert!(r.avisos.is_empty(), "{:?}", r.avisos);
+    let c = r.catalogo;
+    assert_eq!(
+        c.item("TUB-30").unwrap().regra,
+        RegraFuracao::tubo_cabideiro()
+    );
+    assert_eq!(
+        c.item("SUP-30").unwrap().regra,
+        RegraFuracao::suporte_cabideiro()
+    );
+    // A medida da planilha sobrescreve só o campo que ela diz.
+    let RegraFuracao::TuboCabideiro(t) = &c.item("TUB-30-6").unwrap().regra else {
+        panic!("{:?}", c.item("TUB-30-6"))
+    };
+    assert_eq!(t.comprimento_desconto, Medida::de_decimos(60));
+    let RegraFuracao::TuboCabideiro(inicial) = RegraFuracao::tubo_cabideiro() else {
+        unreachable!()
+    };
+    assert_eq!(t.distancia_topo, inicial.distancia_topo);
+    assert_eq!(c.item("SUP-30").unwrap().pecas_por_unidade, 2);
+    c.validar().unwrap();
+}
+
+#[test]
+fn tubo_e_suporte_do_cabideiro_ida_e_volta_pela_exportacao() {
+    let c = lido(&planilha_de_cabideiro(), &CatalogoDaEmpresa::default());
+    let (bytes, avisos) = exportar(&c);
+    assert!(avisos.is_empty(), "{avisos:?}");
+    assert_eq!(lido(&bytes, &c), c);
+}
+
 #[test]
 fn trilho_com_largura_que_nao_cabe_os_planos_e_recusado() {
     // 3 planos a 22 mm pedem pelo menos 44 mm: com 30 mm de largura o modelo recusa.

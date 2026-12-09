@@ -214,6 +214,7 @@ pub(crate) fn gerar(
         .triangulos_maximos_por_objeto
         .saturating_mul(BYTES_POR_TRIANGULO_CONTA);
     let orcamento = opcoes.trabalho_maximo_por_objeto;
+    let mut maior_abertura = 0usize;
     let mut malhas = Vec::new();
     let mut triangulos_total: u64 = 0;
     let mut bytes_total: u64 = 0;
@@ -232,6 +233,15 @@ pub(crate) fn gerar(
                 continue;
             }
         };
+        // Aberturas do elemento: acima do teto, o elemento sai sem os vazios (com aviso no fim).
+        let aberturas = vazios
+            .as_ref()
+            .map_or(0, |indice| indice.get(&registro.id).map_or(0, Vec::len));
+        let sem_vazios = aberturas > opcoes.aberturas_maximas_por_hospedeiro;
+        if sem_vazios {
+            relatorio.elementos_sem_vazios += 1;
+            maior_abertura = maior_abertura.max(aberturas);
+        }
         let conta = ExecutionAccount::new(ExecutionPolicy::Bounded(ResourceLimits {
             live_bytes: Some(orcamento),
             copy_bytes: Some(orcamento),
@@ -241,12 +251,12 @@ pub(crate) fn gerar(
         }));
         controle.cancelamento.ligar_conta(conta.clone());
         let resultado = conta.scope(|| match &vazios {
-            Some(indice_vazios) => roteador.process_element_with_voids_parts(
+            Some(indice_vazios) if !sem_vazios => roteador.process_element_with_voids_parts(
                 &entidade,
                 &mut decodificador,
                 indice_vazios,
             ),
-            None => roteador.process_element_parts(&entidade, &mut decodificador),
+            _ => roteador.process_element_parts(&entidade, &mut decodificador),
         });
         controle.cancelamento.desligar_conta();
         // Antes de olhar o resultado: a recusa (ou o cancelamento) fica na conta mesmo que a
@@ -303,6 +313,12 @@ pub(crate) fn gerar(
         caixa_total = Some(Caixa::uniao(caixa_total, caixa));
         relatorio.elementos_com_malha += 1;
         malhas.push(malha);
+    }
+    if relatorio.elementos_sem_vazios > 0 {
+        relatorio.avisos.push(format!(
+            "{} elemento(s) com mais de {} aberturas saíram da malha sem os vazios (o maior tinha {maior_abertura}); a malha deles tem o corpo cheio, sem os furos.",
+            relatorio.elementos_sem_vazios, opcoes.aberturas_maximas_por_hospedeiro
+        ));
     }
     relatorio.triangulos_total = triangulos_total;
     relatorio.bytes_malhas = bytes_total;

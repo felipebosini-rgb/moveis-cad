@@ -11,7 +11,8 @@
 //! 2. Uma thread própria (pilha de 64 MB, nome `leitor_ifc`) faz o resto dentro de `catch_unwind`:
 //!    reconhece o formato, descompacta o `.ifczip` (com limites), escaneia os registros e confere
 //!    os limites de entidades e de profundidade de referências, e só então gera as malhas
-//!    (se [`Opcoes::gerar_geometria`]), conferindo os limites de triângulos a cada elemento.
+//!    (se [`Opcoes::gerar_geometria`]), cada objeto com os seus tetos (um objeto que passa de um
+//!    teto vira falha dele no relatório, e o arquivo segue).
 //! 3. Um panic vira [`Erro::Danificado`] com o texto guardado em [`Erro::detalhe_tecnico`].
 //! 4. Quem chama espera com `recv_timeout`; passado [`Opcoes::tempo_maximo`], recebe
 //!    [`Erro::TempoEsgotado`] e a thread é cancelada no próximo ponto de consulta.
@@ -19,9 +20,14 @@
 //! Cancelamento: o pedido (por tempo esgotado ou por desistência) vale para as etapas nossas
 //! (contagem, por lote de entidades, por elemento da geometria) e para a conta de recursos do
 //! elemento que está sendo montado (`ExecutionAccount`, da `ifc-lite-geometry`). A conta é
-//! consultada pela própria biblioteca nos pontos de parada dela, então a montagem de um elemento
-//! também para, sem esperar o elemento terminar. O que ainda não é coberto: um laço apertado
-//! dentro de uma etapa que não passa pela conta pode levar mais que o limite para notar o pedido.
+//! consultada pela própria biblioteca nos pontos de parada dela (cada reserva de memória ou de
+//! trabalho), então a montagem de um elemento também para, sem esperar o elemento terminar.
+//!
+//! O que o cancelamento **não** alcança: o recorte de um elemento com vazios
+//! (`process_element_with_voids_parts`) não passa pela conta. Um elemento com muitas aberturas
+//! segue até acabar, e por isso há o teto de aberturas por elemento
+//! ([`Opcoes::aberturas_maximas_por_hospedeiro`], 256): com esse teto, o pior recorte medido leva
+//! ~1 s, e a vaga volta nesse atraso depois do tempo esgotado (`tests/cancelamento_aberturas.rs`).
 //! Enquanto a thread vive ela ocupa uma vaga em [`leituras_em_andamento`].
 //!
 //! Falta de memória e estouro de pilha abortam o processo e não são pegos por `catch_unwind`.

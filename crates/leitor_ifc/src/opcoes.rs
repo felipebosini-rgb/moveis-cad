@@ -35,6 +35,11 @@ pub const BYTES_POR_TRIANGULO_CONTA: u64 = 252;
 /// quadrado do número de itens. Esse número não é memória (a memória real fica bem abaixo); é um
 /// teto de tempo: 8 GiB de cópia levam uns 4 s de CPU. Passou disso, o objeto vira falha dele.
 pub const TRABALHO_MAXIMO_POR_OBJETO: u64 = 8 * 1024 * 1024 * 1024;
+/// Aberturas (vazios) de um mesmo elemento até as quais os vazios são aplicados: 256. Acima disso, o
+/// elemento sai da malha sem os furos e o relatório avisa. O recorte de um elemento não consulta o
+/// cancelamento (ver `docs/leitor-ifc-etapa0.md`, §15): com 256 aberturas, um elemento leva ~1 s;
+/// com 1000, minutos. O teto limita o pior caso que o tempo máximo não consegue interromper.
+pub const ABERTURAS_MAXIMAS_POR_HOSPEDEIRO: usize = 256;
 /// Padrão de [`Opcoes::aplicar_vazios`] (ver a decisão em `docs/leitor-ifc-etapa0.md`).
 pub const APLICAR_VAZIOS: bool = true;
 /// Aviso de memória estimada: 1,5 GiB.
@@ -81,7 +86,15 @@ pub struct Opcoes {
     /// Aplica os vazios (aberturas) nas malhas, como `IfcRelVoidsElement` manda: a parede com
     /// janela sai com o furo. Desligado, a malha é a do corpo sem recortes. Com vazios, o tempo
     /// sobe (ver `docs/leitor-ifc-etapa0.md`).
+    ///
+    /// Contrato: com vazios ligados, os `IfcOpeningElement` **não** viram malha (o furo já está no
+    /// elemento hospedeiro, e a caixa da abertura taparia o furo). A quantidade deles vai para
+    /// `Relatorio::aberturas_nao_geradas`. Com vazios desligados, eles viram malha como os outros.
     pub aplicar_vazios: bool,
+    /// Aberturas de um mesmo elemento até as quais os vazios são aplicados (padrão 256, ver
+    /// [`ABERTURAS_MAXIMAS_POR_HOSPEDEIRO`]). Acima disso, o elemento sai da malha **sem** os
+    /// vazios e o relatório avisa (`Relatorio::elementos_sem_vazios`).
+    pub aberturas_maximas_por_hospedeiro: usize,
     /// Memória estimada acima da qual o relatório ganha um aviso.
     pub memoria_aviso: u64,
     /// Razão máxima de compressão do `.ifczip` (ver [`RAZAO_COMPRESSAO_MAXIMA`]).
@@ -102,6 +115,7 @@ impl Default for Opcoes {
             trabalho_maximo_por_objeto: TRABALHO_MAXIMO_POR_OBJETO,
             gerar_geometria: false,
             aplicar_vazios: APLICAR_VAZIOS,
+            aberturas_maximas_por_hospedeiro: ABERTURAS_MAXIMAS_POR_HOSPEDEIRO,
             memoria_aviso: MEMORIA_AVISO,
             razao_compressao_maxima: RAZAO_COMPRESSAO_MAXIMA,
         }

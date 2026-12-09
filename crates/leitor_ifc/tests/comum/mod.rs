@@ -264,3 +264,51 @@ pub fn brep_prisma(lados: usize) -> Vec<u8> {
     .expect("texto");
     texto.into_bytes()
 }
+
+/// Um `.ifc` com uma parede (100 m x 200 mm x 3 m, em mm) e `n` aberturas de 50 x 400 x 500 mm
+/// espalhadas por ela, cada uma num `IfcRelVoidsElement` com a parede. Texto STEP gerado aqui. A
+/// caixa da parede sem furos é [-50000, 50000] x [-100, 100] x [0, 3000] mm.
+pub fn parede_com_aberturas(n: usize) -> Vec<u8> {
+    use std::fmt::Write as _;
+    let mut d = String::from(
+        "#100=IFCPROJECT('0xScRe4drECQ4DMSqUjd6d',$,'p',$,$,$,$,(#201),#301);\n\
+#201=IFCGEOMETRICREPRESENTATIONCONTEXT($,'Model',3,1.0E-5,#210,$);\n\
+#202=IFCGEOMETRICREPRESENTATIONSUBCONTEXT('Body','Model',*,*,*,*,#201,$,.MODEL_VIEW.,$);\n\
+#210=IFCAXIS2PLACEMENT3D(#901,$,$);\n\
+#301=IFCUNITASSIGNMENT((#311));\n\
+#311=IFCSIUNIT(*,.LENGTHUNIT.,.MILLI.,.METRE.);\n\
+#511=IFCLOCALPLACEMENT($,#512);\n#512=IFCAXIS2PLACEMENT3D(#901,$,$);\n\
+#901=IFCCARTESIANPOINT((0.,0.,0.));\n#902=IFCDIRECTION((0.,0.,1.));\n#903=IFCDIRECTION((1.,0.,0.));\n\
+#4000=IFCCARTESIANPOINT((0.,0.));\n#4001=IFCAXIS2PLACEMENT2D(#4000,$);\n\
+#4002=IFCRECTANGLEPROFILEDEF(.AREA.,$,#4001,100000.,200.);\n\
+#4003=IFCEXTRUDEDAREASOLID(#4002,#210,#902,3000.);\n\
+#4004=IFCSHAPEREPRESENTATION(#202,'Body','SweptSolid',(#4003));\n\
+#4005=IFCPRODUCTDEFINITIONSHAPE($,$,(#4004));\n\
+#4100=IFCWALL('1kTvXnbbzCWw8lcMd1dR4o',$,'W',$,$,#511,#4005,$,$);\n\
+#4010=IFCRECTANGLEPROFILEDEF(.AREA.,$,#4001,50.,400.);\n\
+#4011=IFCEXTRUDEDAREASOLID(#4010,#210,#902,500.);\n\
+#4012=IFCSHAPEREPRESENTATION(#202,'Body','SweptSolid',(#4011));\n\
+#4013=IFCPRODUCTDEFINITIONSHAPE($,$,(#4012));\n",
+    );
+    for a in 0..n {
+        let base = 10_000 + a * 10;
+        let x = 100.0 + (a as f64) * (99_800.0 / n.max(1) as f64);
+        let z = 500.0 + ((a % 3) as f64) * 600.0;
+        write!(
+            d,
+            "#{p}=IFCCARTESIANPOINT(({x:.3},0.,{z:.1}));\n#{q}=IFCAXIS2PLACEMENT3D(#{p},$,$);\n#{l}=IFCLOCALPLACEMENT(#511,#{q});\n\
+#{o}=IFCOPENINGELEMENT('2kTvXnbbzCWw8l{a:08}',$,'O',$,$,#{l},#4013,$,.OPENING.);\n\
+#{r}=IFCRELVOIDSELEMENT('3kTvXnbbzCWw8l{a:08}',$,$,$,#4100,#{o});\n",
+            p = base,
+            q = base + 1,
+            l = base + 2,
+            o = base + 3,
+            r = base + 4
+        )
+        .expect("texto");
+    }
+    format!(
+        "ISO-10303-21;\nHEADER;\nFILE_DESCRIPTION(('ViewDefinition [X]'),'2;1');\nFILE_NAME('parede.ifc','2026-01-01T00:00:00',(''),(''),'','Teste','');\nFILE_SCHEMA(('IFC4'));\nENDSEC;\nDATA;\n{d}ENDSEC;\nEND-ISO-10303-21;\n"
+    )
+    .into_bytes()
+}

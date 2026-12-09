@@ -144,6 +144,9 @@ pub struct Relatorio {
     pub falhas_de_elementos: Vec<FalhaDeElemento>,
     /// Falhas de elemento além de [`FALHAS_DETALHADAS_MAXIMAS`]: só contadas.
     pub falhas_de_elementos_omitidas: usize,
+    /// Elementos com mais aberturas que [`Opcoes::aberturas_maximas_por_hospedeiro`](crate::Opcoes):
+    /// saíram da malha **sem** os vazios (o aviso diz quantas aberturas o maior tinha).
+    pub elementos_sem_vazios: usize,
     /// Triângulos somados de todos os elementos.
     pub triangulos_total: u64,
     /// Bytes guardados nas malhas (posições, normais e índices de cada `MalhaLida`).
@@ -195,6 +198,7 @@ impl Default for Relatorio {
             falhas: BTreeMap::new(),
             falhas_de_elementos: Vec::new(),
             falhas_de_elementos_omitidas: 0,
+            elementos_sem_vazios: 0,
             triangulos_total: 0,
             bytes_malhas: 0,
             caixa_modelo_mm: None,

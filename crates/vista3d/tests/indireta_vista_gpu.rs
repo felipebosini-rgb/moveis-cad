@@ -673,6 +673,95 @@ fn o_gbuffer_da_fase_a_leva_o_relevo_do_mapa_de_normais() {
     );
 }
 
+/// Revisão do PR 67 (M1, a parte que o G-buffer real permite): a normal geométrica de um prisma de
+/// 8 lados (faces **inclinadas** em relação aos eixos, o octaedro com `x` e `y` diferentes de 0) é a
+/// do triângulo: cada pixel com geometria tem a geométrica igual (a menos de f16) a uma das nove
+/// normais do prisma, e a de sombreamento (sem relevo) igual à geométrica. A vista vê o topo e várias
+/// faces laterais. **Limite conhecido**: o formato de vértice do Realista só tem a normal da **face**
+/// (sombreado por face, `montagem::Vertice`), então a normal interpolada **é** a geométrica e a
+/// mutação W19 (`var ng = n` no `fs_gbuffer`) é equivalente hoje; este teste vale para quando houver
+/// normais suavizadas (ver "Correções da revisão do PR 67" na especificação).
+#[test]
+fn o_gbuffer_da_fase_a_grava_a_normal_do_triangulo_nas_faces_inclinadas_de_um_prisma() {
+    use modelo::Id;
+    use vista3d::{Aparencia, MalhaMundo, ReferenciaObjeto};
+    let (_g, a) = precisa_de_compute!();
+    let mut cena = CenaVista::vazia();
+    let id = cena.adicionar_aparencia(Aparencia::opaca("prisma", [200, 200, 200], 0.6, 0.0));
+    let (lados, raio, altura) = (8usize, 300.0f64, 600.0f64);
+    let vert = |k: usize, z: f64| {
+        let a = std::f64::consts::TAU * k as f64 / lados as f64;
+        [raio * a.cos(), raio * a.sin(), z]
+    };
+    let mut sopa = Vec::new();
+    let mut esperadas = vec![[0.0f32, 0.0, 1.0]];
+    for k in 0..lados {
+        let (a, b) = (vert(k, 0.0), vert(k + 1, 0.0));
+        let (c, d) = (vert(k + 1, altura), vert(k, altura));
+        sopa.push(([a, b, c], [255; 4], id));
+        sopa.push(([a, c, d], [255; 4], id));
+        sopa.push(([[0.0, 0.0, altura], d, c], [255; 4], id));
+        let meio = std::f64::consts::TAU * (k as f64 + 0.5) / lados as f64;
+        esperadas.push([meio.cos() as f32, meio.sin() as f32, 0.0]);
+    }
+    cena.adicionar(
+        ReferenciaObjeto::Decoracao { malha: Id::novo() },
+        "prisma".into(),
+        MalhaMundo::de_sopa_com_aparencia(sopa),
+    );
+    let camera = CameraVista {
+        olho: [900.0, 450.0, 900.0],
+        alvo: [0.0, 0.0, 250.0],
+        cima: [0.0, 0.0, 1.0],
+        projecao: vista3d::Projecao::Perspectiva {
+            campo_de_visao: 50.0,
+        },
+        perto: 50.0,
+        longe: 20_000.0,
+    };
+    let mut o = opcoes_do_cornell(qualidade());
+    o.luz_indireta = true;
+    o.amostras_indireta_maximas = 2;
+    let mut r = renderizador(a, cena, &camera);
+    esperar_a_bvh(&mut r, &camera, &o);
+    acumular_ate_o_teto(&mut r, &camera, &o);
+    let c = r.ler_composicao_da_indireta().expect("composição");
+    let n = (c.largura * c.altura) as usize;
+    let mut vistas = vec![0usize; esperadas.len()];
+    let (mut com_geometria, mut fora) = (0usize, 0usize);
+    for px in 0..n {
+        let gb = c.base_metalico[px];
+        if gb[0] + gb[1] + gb[2] <= 0.0 {
+            continue;
+        }
+        com_geometria += 1;
+        let (g, s) = (c.normal_geometrica[px], c.normal_rugosidade[px]);
+        let melhor = esperadas
+            .iter()
+            .enumerate()
+            .map(|(i, e)| (i, g[0] * e[0] + g[1] * e[1] + g[2] * e[2]))
+            .max_by(|x, y| x.1.total_cmp(&y.1))
+            .expect("nove normais");
+        if melhor.1 < 0.999 {
+            fora += 1;
+            continue;
+        }
+        vistas[melhor.0] += 1;
+        assert!(
+            g[0] * s[0] + g[1] * s[1] + g[2] * s[2] > 0.99,
+            "px {px}: a de sombreamento {s:?} difere da geométrica {g:?} sem relevo"
+        );
+    }
+    eprintln!("prisma: {com_geometria} pixels, {fora} fora das nove normais, por face {vistas:?}");
+    assert!(com_geometria > n / 10, "pouca geometria: {com_geometria}");
+    assert_eq!(fora, 0, "pixels com geométrica que não é a de uma face");
+    assert!(vistas[0] > 20, "o topo some: {vistas:?}");
+    assert!(
+        vistas[1..].iter().filter(|&&v| v > 20).count() >= 3,
+        "o prisma mostra pelo menos 3 faces laterais: {vistas:?}"
+    );
+}
+
 /// B3b, item 7 (N5): um segundo espelho que o quadro não reflete (a navegação reflete só o maior) é
 /// "metal liso" no G-buffer: metálico 1 e rugosidade no máximo 0,08, mesmo com o material dielétrico
 /// de rugosidade 0,5. O espelho planar do quadro sai com metálico -1. Sem o ramo `reflexo > 0.5` no

@@ -2796,6 +2796,106 @@ fn a_gpu_atravessa_a_vidraca_com_a_transmissao_dela_e_o_sol_e_o_ceu_valem_menos(
     );
 }
 
+/// O que `n` faces de vidro de transparência `t` deixam passar, na média sobre a direção sorteada
+/// por cosseno: `t^n · 2 ∫ μ (1 − F(μ))^n dμ` com o Schlick de `F0 = 0,04` (a de `n = 1` vale
+/// [`FRACAO_MEDIA_DO_VIDRO`]; a do vidro da fase A multiplica o `(1 − F)` de cada face).
+fn fracao_media_de_n_faces(t: f64, n: i32) -> f64 {
+    let passos = 200_000;
+    let mut soma = 0.0;
+    for i in 0..passos {
+        let mu = (f64::from(i) + 0.5) / f64::from(passos);
+        let f = 0.04 + 0.96 * (1.0 - mu).powi(5);
+        soma += 2.0 * mu * (1.0 - f).powi(n);
+    }
+    t.powi(n) * soma / f64::from(passos)
+}
+
+/// O piso branco (z = 0) e, acima dele, um vidro **com espessura** (uma caixa de `espessura` mm com
+/// o topo em z = 2000 + `espessura`: 2 faces para um raio vertical) e as vidraças finas de
+/// `planos_extras` (z de cada uma, abaixo da câmera em z = 3500), todos de transparência `t`.
+fn piso_com_vidro_grosso(t: Option<f32>, espessura: f64, planos_extras: &[f64]) -> CenaVista {
+    use modelo::Transformacao;
+    use vista3d::{Aparencia, MalhaMundo, ReferenciaObjeto};
+    let mut cena = CenaVista::vazia();
+    let piso = cena.adicionar_aparencia(Aparencia::opaca("piso", [255; 3], 1.0, 0.0));
+    let mut objetos = vec![("piso", plano_em(0.0, piso))];
+    if let Some(t) = t {
+        let mut v = Aparencia::opaca("vidro", [255; 3], 0.05, 0.0);
+        v.transparencia = t;
+        let v = cena.adicionar_aparencia(v);
+        let l = 1.0e6;
+        objetos.push((
+            "vidro grosso",
+            MalhaMundo::caixa_orientada(
+                &Transformacao::translacao(-l, -l, 2000.0),
+                2.0 * l,
+                2.0 * l,
+                espessura,
+                [255; 4],
+            )
+            .com_aparencia(v),
+        ));
+        for z in planos_extras {
+            objetos.push(("vidraça fina", plano_em(*z, v)));
+        }
+    }
+    for (nome, malha) in objetos {
+        cena.adicionar(
+            ReferenciaObjeto::Decoracao {
+                malha: modelo::Id::novo(),
+            },
+            nome.into(),
+            malha,
+        );
+    }
+    cena
+}
+
+#[test]
+fn a_gpu_atravessa_o_vidro_com_espessura_e_varias_vidracas_multiplicando_cada_face() {
+    // M1 da revisão do PR 67 (mutação W17: o WGSL com limite de 1 face em vez de 16). O vidro com
+    // espessura (uma caixa, 2 faces por raio vertical) é o caso comum de vidro de móvel; com o limite
+    // de 1 a luz atrás de todo vidro grosso sumiria na GPU. O céu visto do piso por 2 faces vale
+    // `t² · média((1 − F)²)`; por 4 (a caixa e duas vidraças finas), `t⁴ · média((1 − F)⁴)`. Mata o
+    // limite de 1 (razão 0 com 2 ou mais faces) e a transmissão multiplicada só uma vez por vidraça.
+    let (_g, aberto, caminho) = precisa_de_compute!();
+    let t = 0.8f32;
+    let camera = camera_acima_da_vidraca();
+    let ler = |cena: CenaVista| {
+        let bvh = montar(&cena, None, &opcoes_bvh()).expect("monta");
+        let fontes = fontes_acima_da_vidraca(&bvh);
+        let l = imagem_da_gpu(caminho, aberto, &bvh, &fontes, &camera, 48, None);
+        assert_eq!(l.invalidas, 0);
+        l
+    };
+    let soma = |v: &[f32]| v.iter().map(|x| f64::from(*x)).sum::<f64>();
+    let c_aberto = soma(&ler(piso_com_vidro_grosso(None, 100.0, &[])).media_ceu_visivel());
+    assert!(c_aberto > 1.0, "o céu chega ao piso aberto: {c_aberto}");
+    for (rotulo, espessura, extras, faces) in [
+        ("vidro grosso (2 faces)", 100.0, &[][..], 2),
+        (
+            "vidro grosso e duas vidraças (4 faces)",
+            100.0,
+            &[2500.0, 3000.0][..],
+            4,
+        ),
+    ] {
+        let c = soma(&ler(piso_com_vidro_grosso(Some(t), espessura, extras)).media_ceu_visivel());
+        let razao = c / c_aberto;
+        let esperado = fracao_media_de_n_faces(f64::from(t), faces);
+        assert!(
+            (razao / esperado - 1.0).abs() < 0.03,
+            "{rotulo}: céu visível, razão {razao} contra {esperado}"
+        );
+    }
+    // A conta de uma face confere com a constante dos outros testes.
+    assert!(
+        (fracao_media_de_n_faces(1.0, 1) - FRACAO_MEDIA_DO_VIDRO).abs() < 1e-4,
+        "{}",
+        fracao_media_de_n_faces(1.0, 1)
+    );
+}
+
 #[test]
 fn o_raio_de_sombra_da_gpu_multiplica_as_vidracas_e_para_no_opaco_como_a_cpu() {
     let (_g, aberto, caminho) = precisa_de_compute!();
@@ -3246,4 +3346,99 @@ fn a_gpu_usa_a_normal_geometrica_do_gbuffer_para_o_lado_e_o_vies_da_origem() {
             );
         }
     }
+}
+
+/// Um único plano que emite `emissao` cd/m² em `z`.
+fn plano_emissivo_em(z: f64, emissao: f32) -> CenaVista {
+    let mut cena = CenaVista::vazia();
+    let mut a = vista3d::Aparencia::opaca("emissor", [255; 3], 1.0, 0.0);
+    a.emissao = [1.0; 3];
+    a.intensidade_emissao = emissao;
+    let id = cena.adicionar_aparencia(a);
+    cena.adicionar(
+        vista3d::ReferenciaObjeto::Decoracao {
+            malha: modelo::Id::novo(),
+        },
+        "emissor".into(),
+        plano_em(z, id),
+    );
+    cena
+}
+
+#[test]
+fn a_gpu_decodifica_a_normal_geometrica_que_aponta_para_baixo() {
+    // W10 da revisão do PR 67 (o `decodifica_octaedro` do WGSL sem o ramo `z < 0`): um teto visto
+    // de baixo tem a geométrica `-z`, que o octaedro guarda dobrada. A de relevo (de sombreamento)
+    // aponta para cima, do lado errado: o compute a vira para o lado da geométrica e o piso emissivo
+    // de 1000 cd/m² (2000 mm abaixo) é visto por `g` do lóbulo (conta à parte, a do teste de cima
+    // espelhada). Com a geométrica decodificada errada (`(1, 1, -1)/√3`) a normal de relevo nem seria
+    // virada e o lóbulo olharia para cima: só `1 − g` (~0,33) da luz em vez de `g` (~0,67).
+    let (_g, aberto, caminho) = precisa_de_compute!();
+    let bvh = montar(&plano_emissivo_em(-2000.0, 1000.0), None, &opcoes_bvh()).expect("monta");
+    let fontes = FontesDeLuz {
+        ceu: vista3d::realista::indireta::TabelaDoCeu::uniforme([0.0; 3]),
+        ..FontesDeLuz::apagada()
+    };
+    let limites = LimitesDeEnvio::do_dispositivo(&aberto.dispositivo);
+    let na_gpu = BvhNaGpu::enviar(&aberto.dispositivo, &bvh, limites).expect("cabe");
+    let f = FontesNaGpu::enviar(&aberto.dispositivo, &fontes).expect("fontes");
+    #[rustfmt::skip]
+    let recorte_para_o_mundo = [
+        800.0, 0.0, 0.0, 0.0,
+        0.0, 800.0, 0.0, 0.0,
+        0.0, 0.0, 1000.0, 0.0,
+        0.0, 0.0, 0.0, 1.0,
+    ];
+    // O observador está abaixo do plano z = 0, de lado.
+    let c = (0.9f64 * 0.9 + 0.3 * 0.3).sqrt();
+    let para_o_olho = [0.9 / c, 0.0, -0.3 / c];
+    let relevo = [0.94f32, 0.0, 0.34];
+    // O lóbulo em volta de `-relevo` (já do lado da geométrica, para baixo): a fração dele abaixo
+    // do horizonte é o que o piso emissivo recebe.
+    let g = 1.0 - fracao_do_lobulo_acima_do_horizonte([-relevo[0], -relevo[1], -relevo[2]]);
+    let esperado = 0.8 * 1000.0 * g;
+    let (prof, normal, base, geo) = gbuffer_sintetico(aberto, 0.0, relevo, Some([0.0, 0.0, -1.0]));
+    let gb = vista3d::realista::indireta::gpu::GBufferGpu {
+        profundidade: &prof,
+        normal_rugosidade: &normal,
+        base_metalico: &base,
+        normal_geometrica: geo.as_ref(),
+        recorte_para_o_mundo,
+        origem_da_vista: [0.0, 0.0, 0.0],
+        olho: [0.0; 3],
+        perspectiva: false,
+        para_o_olho,
+        largura: L,
+        altura: A,
+        fator: 1,
+    };
+    let mut acc = AcumuladorGpu::novo(&aberto.dispositivo, L, A, limites).expect("cabe");
+    let cfg = ConfigGpu {
+        largura: L,
+        altura: A,
+        opcoes: OpcoesCaminho {
+            rebatimentos: 1,
+            roleta_a_partir_de: 99,
+            so_difuso: true,
+            ..OpcoesCaminho::default()
+        },
+        demodular: false,
+    };
+    caminho
+        .acumular(&na_gpu, &f, &mut acc, &cfg, &Primario::GBuffer(&gb), 128)
+        .expect("acumula");
+    let lido = acc.ler(&aberto.dispositivo, &aberto.fila).expect("lê");
+    assert_eq!(lido.invalidas, 0);
+    let media = lido
+        .media_indireta()
+        .chunks(3)
+        .map(|p| f64::from(p[1]))
+        .sum::<f64>()
+        / f64::from(L * A);
+    eprintln!("teto visto de baixo: luz do piso {media:.1} (esperado {esperado:.1}, g = {g:.3})");
+    assert!(g > 0.6 && g < 0.75, "o caso discrimina (g = {g})");
+    assert!(
+        (media / esperado - 1.0).abs() < 0.04,
+        "a luz do piso é {media}, esperado {esperado}"
+    );
 }

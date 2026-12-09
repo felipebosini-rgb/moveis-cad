@@ -430,6 +430,10 @@ fn cadeia_do_exemplo_v1_passa_pelas_versoes_2_3_e_4_e_chega_na_8() {
     converter_em_cadeia(&mut dados, 12, 13, CONVERSOES).unwrap();
     assert_eq!(dados.manifesto["versao_formato"], 13);
     assert_eq!(dados.projeto["meta"]["versao_formato"], 13);
+    // A 13 → 14 (o tamponamento) também só sobe a versão.
+    converter_em_cadeia(&mut dados, 13, 14, CONVERSOES).unwrap();
+    assert_eq!(dados.manifesto["versao_formato"], 14);
+    assert_eq!(dados.projeto["meta"]["versao_formato"], 14);
 
     // De uma vez só dá o mesmo resultado.
     let mut de_uma_vez = dados_do_exemplo_v1();

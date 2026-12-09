@@ -70,6 +70,7 @@ impl Receita {
                 caixa,
                 interior,
                 frentes,
+                acabamentos: Acabamentos::default(),
             }],
             cantos: Vec::new(),
             padrao,
@@ -167,6 +168,128 @@ pub struct Trecho {
     pub caixa: Caixa,
     pub interior: Vao,
     pub frentes: Vec<Frente>,
+    /// Chapas de acabamento por fora da caixa (tamponamento). Vazio (o normal) não é gravado.
+    #[serde(default, skip_serializing_if = "Acabamentos::e_vazio")]
+    pub acabamentos: Acabamentos,
+}
+
+/// Os lados de um trecho que levam tamponamento (chapa de acabamento por fora da caixa). Ver
+/// [`Trecho::acabamentos`].
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct Acabamentos {
+    /// Esquerda, direita, superior, inferior (índices `LADO_ESQUERDO` .. `LADO_INFERIOR`).
+    #[serde(default)]
+    pub tamponamento: [Option<Tamponamento>; 4],
+}
+
+impl Acabamentos {
+    /// Se nenhum lado tem tamponamento (então o trecho não grava nada disto).
+    pub fn e_vazio(&self) -> bool {
+        self.tamponamento.iter().all(Option::is_none)
+    }
+
+    /// O tamponamento do lado `lado`, se há um.
+    pub fn do_lado(&self, lado: LadoDoTamponamento) -> Option<Tamponamento> {
+        self.tamponamento[lado.indice()]
+    }
+}
+
+/// Um dos quatro lados que o tamponamento pode vestir: esquerdo e direito (laterais), superior
+/// e inferior (a chapa por cima e por baixo da caixa).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LadoDoTamponamento {
+    Esquerdo,
+    Direito,
+    Superior,
+    Inferior,
+}
+
+impl LadoDoTamponamento {
+    /// Os quatro lados, na ordem de [`LadoDoTamponamento::indice`].
+    pub const TODOS: [LadoDoTamponamento; 4] = [
+        LadoDoTamponamento::Esquerdo,
+        LadoDoTamponamento::Direito,
+        LadoDoTamponamento::Superior,
+        LadoDoTamponamento::Inferior,
+    ];
+
+    /// Posição do lado no array de [`Acabamentos::tamponamento`]: 0 esquerdo, 1 direito, 2
+    /// superior, 3 inferior.
+    pub const fn indice(self) -> usize {
+        match self {
+            LadoDoTamponamento::Esquerdo => 0,
+            LadoDoTamponamento::Direito => 1,
+            LadoDoTamponamento::Superior => 2,
+            LadoDoTamponamento::Inferior => 3,
+        }
+    }
+
+    /// O lado da posição `indice` do array, se existe.
+    pub const fn de_indice(indice: usize) -> Option<LadoDoTamponamento> {
+        match indice {
+            0 => Some(LadoDoTamponamento::Esquerdo),
+            1 => Some(LadoDoTamponamento::Direito),
+            2 => Some(LadoDoTamponamento::Superior),
+            3 => Some(LadoDoTamponamento::Inferior),
+            _ => None,
+        }
+    }
+
+    /// Nome do lado para a pessoa ("esquerdo", "direito", "superior", "inferior").
+    pub const fn descricao(self) -> &'static str {
+        match self {
+            LadoDoTamponamento::Esquerdo => "esquerdo",
+            LadoDoTamponamento::Direito => "direito",
+            LadoDoTamponamento::Superior => "superior",
+            LadoDoTamponamento::Inferior => "inferior",
+        }
+    }
+}
+
+/// Uma chapa de tamponamento: o material e o quanto ela passa da frente da caixa.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct Tamponamento {
+    /// Chapa do tamponamento; `None` = o material da frente do trecho.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub material: Option<Id<Material>>,
+    /// Quanto passa da frente da caixa (Y negativo); `None` = o padrão do motor
+    /// (espessura da frente + 2 mm, mais o avanço das portas de correr por fora do trecho).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub avanco_frontal: Option<Medida>,
+}
+
+/// Maior avanço frontal aceito para um tamponamento, em mm (ver [`Tamponamento::avanco_frontal`]).
+pub const AVANCO_FRONTAL_MAXIMO_MM: f64 = 100.0;
+
+/// Os dois lados de um trecho que encostam num canto, `[esquerdo, direito]`. O trecho que
+/// **para** num canto encosta pela lateral dada por `virada` do outro (virada `Direita` → lado
+/// esquerdo; `Esquerda` → direito, como em `canto::lateral_da_ponta`); o que **passa** encosta
+/// pelo lado `virada` (`Esquerda` → esquerdo; `Direita` → direito). No U o trecho do meio passa
+/// nos dois cantos, então tem os dois lados. Fora de canto, `[false, false]`.
+pub fn lados_de_canto(receita: &Receita, indice: usize) -> [bool; 2] {
+    let mut lados = [false; 2];
+    for (i, canto) in receita.cantos.iter().enumerate() {
+        let (passa, para) = match canto.passa {
+            Passa::Primeiro => (i, i + 1),
+            Passa::Segundo => (i + 1, i),
+        };
+        let lado = if indice == para {
+            match canto.virada {
+                Lado::Direita => 0,
+                Lado::Esquerda => 1,
+            }
+        } else if indice == passa {
+            match canto.virada {
+                Lado::Esquerda => 0,
+                Lado::Direita => 1,
+            }
+        } else {
+            continue;
+        };
+        lados[lado] = true;
+    }
+    lados
 }
 
 impl Trecho {

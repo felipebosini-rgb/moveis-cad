@@ -14,6 +14,7 @@ use crate::malha::Recurso;
 use crate::medida::Medida;
 use crate::movel::{FerragemAplicada, Movel};
 use crate::objeto::IdQualquer;
+use crate::receita::LadoDoTamponamento;
 
 /// Por que a camada atual de um desenho 2D não vale.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -246,6 +247,16 @@ pub enum Erro {
     /// O vão do cabideiro tem outro item (ou outro cabideiro): o cabideiro só vai em vão folha
     /// vazio.
     CabideiroComOutroItem { movel: Id<Movel>, no: u32 },
+    /// Tamponamento num lado do trecho que encosta em canto (a chapa não teria onde ficar: o
+    /// outro trecho do canto ocupa aquela face).
+    TamponamentoNoCanto {
+        movel: Id<Movel>,
+        trecho: usize,
+        lado: LadoDoTamponamento,
+    },
+    /// Tamponamento inferior num trecho que não é suspenso (com pés ou rodapé o rodapé ocupa o
+    /// lugar; no chão não há espaço).
+    TamponamentoInferiorSemSuspenso { movel: Id<Movel>, trecho: usize },
     /// Usinagem extra de um ajuste com origem diferente de
     /// [`OrigemUsinagem::Manual`](crate::OrigemUsinagem::Manual).
     UsinagemExtraNaoManual { objeto: IdQualquer, campo: String },
@@ -680,6 +691,20 @@ impl fmt::Display for Erro {
             Erro::CabideiroComOutroItem { movel, no } => write!(
                 f,
                 "móvel {movel}: o vão {no} tem cabideiro e outro item; o cabideiro só vai em vão vazio"
+            ),
+            Erro::TamponamentoNoCanto {
+                movel,
+                trecho,
+                lado,
+            } => write!(
+                f,
+                "móvel {movel}: o lado {} do trecho {} encosta no canto e não leva tamponamento",
+                lado.descricao(),
+                crate::nome_do_trecho(*trecho)
+            ),
+            Erro::TamponamentoInferiorSemSuspenso { movel, .. } => write!(
+                f,
+                "móvel {movel}: tamponamento inferior só em móvel suspenso (aéreo); tire-o antes de mudar a base"
             ),
             Erro::UsinagemExtraNaoManual { objeto, campo } => write!(
                 f,

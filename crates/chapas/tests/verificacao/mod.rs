@@ -323,6 +323,7 @@ impl Cenario {
             cantos: Vec::new(),
             motor: chapas::VERSAO_MOTOR,
             trechos: vec![Trecho {
+                acabamentos: Default::default(),
                 caixa: Caixa {
                     largura: mm(600.0),
                     altura: mm(720.0),

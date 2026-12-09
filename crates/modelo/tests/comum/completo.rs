@@ -102,6 +102,7 @@ pub fn aereo() -> Movel {
         cantos: Vec::new(),
         motor: 1,
         trechos: vec![Trecho {
+            acabamentos: Default::default(),
             caixa: Caixa {
                 largura: mm(800.0),
                 altura: mm(700.0),
@@ -215,6 +216,7 @@ pub fn torre() -> Movel {
             cantos: Vec::new(),
             motor: 1,
             trechos: vec![Trecho {
+                acabamentos: Default::default(),
                 caixa: Caixa {
                     largura: mm(600.0),
                     altura: mm(2100.0),
@@ -262,6 +264,7 @@ pub fn balcao_de_pia() -> Movel {
             cantos: Vec::new(),
             motor: 1,
             trechos: vec![Trecho {
+                acabamentos: Default::default(),
                 caixa: Caixa {
                     largura: mm(800.0),
                     altura: mm(720.0),

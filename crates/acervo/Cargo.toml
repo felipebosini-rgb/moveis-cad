@@ -1,0 +1,16 @@
+[package]
+name = "acervo"
+description = "Acervo do Axiordos Arq (materiais, céus e objetos CC0-1.0 e Apache-2.0): manifesto, conferência da pasta instalada e curadoria."
+edition.workspace = true
+rust-version.workspace = true
+version.workspace = true
+publish.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+tempfile = "3"

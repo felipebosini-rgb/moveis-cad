@@ -1,0 +1,685 @@
+//! Manifesto do acervo (`acervo/acervo.json`): tipos, limites e validação.
+//!
+//! O manifesto é a fonte de verdade: cada item registra origem, licença, autor, o que foi alterado
+//! e cada arquivo com sha256 e tamanho. [`validar_manifesto`] recusa tudo o que não obedece às
+//! regras, e a mensagem diz qual item e por quê. Nenhum arquivo é aberto aqui: isso é da pasta.
+
+use std::collections::HashSet;
+
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+
+use crate::erro::ErroAcervo;
+
+/// Versão do formato do manifesto. Quem não souber ler esta versão recusa o arquivo.
+pub const FORMATO: u32 = 1;
+/// Códigos SPDX aceitos. Qualquer outra licença é recusada.
+pub const LICENCAS_PERMITIDAS: [&str; 2] = ["CC0-1.0", "Apache-2.0"];
+/// Soma dos tamanhos de todos os arquivos do acervo (regra do plano: 400 MiB).
+pub const TETO_TOTAL_BYTES: u64 = 400 * 1024 * 1024;
+/// Tamanho máximo de um arquivo.
+pub const ARQUIVO_MAXIMO_BYTES: u64 = 64 * 1024 * 1024;
+/// Tamanho máximo do próprio `acervo.json` antes de ser analisado.
+pub const MANIFESTO_MAXIMO_BYTES: usize = 4 * 1024 * 1024;
+/// Número máximo de itens no manifesto.
+pub const ITENS_MAXIMOS: usize = 2000;
+/// Número máximo de arquivos no manifesto (limite do pacote do instalador).
+pub const ARQUIVOS_MAXIMOS: usize = 2000;
+
+const TAMANHO_MM_MINIMO: f64 = 10.0;
+const TAMANHO_MM_MAXIMO: f64 = 20_000.0;
+
+/// Manifesto inteiro: formato, versão do acervo e os itens.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Manifesto {
+    pub formato: u32,
+    /// Ex.: `acervo-v1`. Vira o nome do ZIP da release.
+    pub versao: String,
+    pub itens: Vec<Item>,
+}
+
+/// Um item do acervo: um material, um céu ou um objeto, com o registro completo da origem.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Item {
+    /// `fonte/codigo`, ex.: `ambientcg/Wood049` ou `polyhaven/quarry_01`.
+    pub id: String,
+    /// Revisão do item (1 ou mais). Sobe quando algum arquivo muda.
+    pub revisao: u32,
+    /// Nome em português, para a interface.
+    pub nome: String,
+    pub categoria: Categoria,
+    /// Nome de quem publicou, ex.: "Poly Haven" ou "ambientCG".
+    pub fonte: String,
+    /// Página de origem (https).
+    pub url: String,
+    pub autor: String,
+    /// Código SPDX: `CC0-1.0` ou `Apache-2.0`.
+    pub licenca: String,
+    /// Caminho relativo a `acervo/` do texto de aviso (NOTICE). Obrigatório em Apache-2.0.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub aviso: Option<String>,
+    /// Data em que o original foi obtido, `AAAA-MM-DD`.
+    pub obtido_em: String,
+    pub arquivos: Vec<ArquivoDoItem>,
+    /// Tamanho físico do material em milímetros (largura, altura). Obrigatório em materiais com imagem.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tamanho_mm: Option<[f64; 2]>,
+    /// Valores físicos (PBR) do material, quando houver.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub valores: Option<Valores>,
+    /// O que foi mudado no original. Pode ser "sem alteração", nunca vazio.
+    pub alterado: String,
+}
+
+/// Categoria do item (nome em minúsculas, sem acento, como no JSON).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Categoria {
+    Madeira,
+    Pedra,
+    Piso,
+    Parede,
+    Metal,
+    Vidro,
+    Tecido,
+    Plastico,
+    Ceu,
+    Objeto,
+    Valores,
+}
+
+/// Papel de um arquivo dentro do item.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Papel {
+    Cor,
+    Relevo,
+    Rugosidade,
+    Miniatura,
+    Ceu,
+    Objeto,
+    Valores,
+}
+
+/// Um arquivo registrado: caminho relativo a `acervo/` (com `/`), papel, sha256 e tamanho exato.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ArquivoDoItem {
+    pub caminho: String,
+    pub papel: Papel,
+    /// sha256 em 64 caracteres hexadecimais minúsculos.
+    pub sha256: String,
+    pub bytes: u64,
+}
+
+/// Valores físicos de um material. Todos opcionais; cada um tem uma faixa.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Valores {
+    /// Rugosidade física, em [0, 1].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rugosidade: Option<f64>,
+    /// Metalicidade, em [0, 1].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub metal: Option<f64>,
+    /// Transparência, em [0, 1].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transparencia: Option<f64>,
+    /// Índice de refração, em [1, 3].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub indice_refracao: Option<f64>,
+}
+
+impl Categoria {
+    /// Material: tem cor, relevo e rugosidade, com tamanho físico. Céu, objeto e valores não são.
+    pub fn e_material(self) -> bool {
+        matches!(
+            self,
+            Self::Madeira
+                | Self::Pedra
+                | Self::Piso
+                | Self::Parede
+                | Self::Metal
+                | Self::Vidro
+                | Self::Tecido
+                | Self::Plastico
+        )
+    }
+
+    /// Nome da categoria como aparece no JSON.
+    pub fn nome(self) -> &'static str {
+        match self {
+            Self::Madeira => "madeira",
+            Self::Pedra => "pedra",
+            Self::Piso => "piso",
+            Self::Parede => "parede",
+            Self::Metal => "metal",
+            Self::Vidro => "vidro",
+            Self::Tecido => "tecido",
+            Self::Plastico => "plastico",
+            Self::Ceu => "ceu",
+            Self::Objeto => "objeto",
+            Self::Valores => "valores",
+        }
+    }
+}
+
+impl Papel {
+    /// Nome do papel como aparece no JSON.
+    pub fn nome(self) -> &'static str {
+        match self {
+            Self::Cor => "cor",
+            Self::Relevo => "relevo",
+            Self::Rugosidade => "rugosidade",
+            Self::Miniatura => "miniatura",
+            Self::Ceu => "ceu",
+            Self::Objeto => "objeto",
+            Self::Valores => "valores",
+        }
+    }
+
+    /// Extensões aceitas para o papel (minúsculas).
+    fn extensoes(self) -> &'static [&'static str] {
+        match self {
+            Self::Cor | Self::Relevo | Self::Rugosidade | Self::Miniatura => {
+                &["jpg", "jpeg", "png"]
+            }
+            Self::Ceu => &["hdr"],
+            Self::Objeto => &["glb"],
+            Self::Valores => &["json"],
+        }
+    }
+}
+
+/// Lê o manifesto de bytes: recusa acima do limite antes de analisar, depois valida tudo.
+/// JSON inválido vira erro (nunca pânico).
+pub fn ler_manifesto(bytes: &[u8]) -> Result<Manifesto, ErroAcervo> {
+    if bytes.len() > MANIFESTO_MAXIMO_BYTES {
+        return Err(ErroAcervo::Manifesto(format!(
+            "tem {} bytes, acima do limite de {MANIFESTO_MAXIMO_BYTES}",
+            bytes.len()
+        )));
+    }
+    let manifesto: Manifesto = serde_json::from_slice(bytes)
+        .map_err(|erro| ErroAcervo::Manifesto(format!("JSON inválido: {erro}")))?;
+    validar_manifesto(&manifesto)?;
+    Ok(manifesto)
+}
+
+/// Confere todas as regras do manifesto. Na primeira violação, devolve o item e o motivo.
+pub fn validar_manifesto(manifesto: &Manifesto) -> Result<(), ErroAcervo> {
+    conferir_manifesto(manifesto).map_err(ErroAcervo::Manifesto)
+}
+
+/// sha256 de bytes em hexadecimal minúsculo (64 caracteres).
+pub fn sha256_hex(bytes: &[u8]) -> String {
+    hexadecimal(&Sha256::digest(bytes))
+}
+
+pub(crate) fn hexadecimal(bytes: &[u8]) -> String {
+    const DIGITOS: &[u8; 16] = b"0123456789abcdef";
+    let mut texto = String::with_capacity(bytes.len() * 2);
+    for b in bytes {
+        texto.push(char::from(DIGITOS[usize::from(b >> 4)]));
+        texto.push(char::from(DIGITOS[usize::from(b & 0x0f)]));
+    }
+    texto
+}
+
+fn conferir_manifesto(m: &Manifesto) -> Result<(), String> {
+    if m.formato != FORMATO {
+        return Err(format!(
+            "formato {} não é aceito (o esperado é {FORMATO})",
+            m.formato
+        ));
+    }
+    validar_versao(&m.versao)?;
+    if m.itens.is_empty() {
+        return Err("o manifesto não tem nenhum item".into());
+    }
+    if m.itens.len() > ITENS_MAXIMOS {
+        return Err(format!(
+            "{} itens, acima do limite de {ITENS_MAXIMOS}",
+            m.itens.len()
+        ));
+    }
+
+    let mut ids = HashSet::new();
+    let mut caminhos = HashSet::new();
+    let mut total_arquivos = 0usize;
+    let mut total_bytes = 0u64;
+    for item in &m.itens {
+        validar_item(item).map_err(|erro| format!("item \"{}\": {erro}", item.id))?;
+        if !ids.insert(item.id.as_str()) {
+            return Err(format!("id duplicado: {}", item.id));
+        }
+        for arquivo in &item.arquivos {
+            if !caminhos.insert(arquivo.caminho.to_lowercase()) {
+                return Err(format!(
+                    "caminho repetido (sem diferenciar maiúsculas): {}",
+                    arquivo.caminho
+                ));
+            }
+            total_bytes = total_bytes
+                .checked_add(arquivo.bytes)
+                .ok_or_else(|| "a soma dos tamanhos estoura".to_string())?;
+        }
+        total_arquivos += item.arquivos.len();
+    }
+    if total_arquivos > ARQUIVOS_MAXIMOS {
+        return Err(format!(
+            "{total_arquivos} arquivos, acima do limite de {ARQUIVOS_MAXIMOS}"
+        ));
+    }
+    if total_bytes > TETO_TOTAL_BYTES {
+        return Err(format!(
+            "a soma dos arquivos ({total_bytes} bytes) passa do teto de {TETO_TOTAL_BYTES} bytes"
+        ));
+    }
+    Ok(())
+}
+
+fn validar_versao(versao: &str) -> Result<(), String> {
+    let valida = !versao.is_empty()
+        && versao.len() <= 40
+        && versao
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '.' | '-'));
+    if valida {
+        Ok(())
+    } else {
+        Err("versão do acervo: use só letras minúsculas, dígitos, ponto e hífen (até 40)".into())
+    }
+}
+
+/// Regras de um item. A mensagem de erro não leva o id: quem chama o põe na frente.
+fn validar_item(item: &Item) -> Result<(), String> {
+    validar_id(&item.id)?;
+    if item.revisao == 0 {
+        return Err("revisão deve ser 1 ou mais".into());
+    }
+    validar_texto("nome", &item.nome, 120)?;
+    validar_texto("fonte", &item.fonte, 300)?;
+    validar_texto("autor", &item.autor, 300)?;
+    validar_texto("alterado", &item.alterado, 300)?;
+    validar_url(&item.url)?;
+    if !LICENCAS_PERMITIDAS.contains(&item.licenca.as_str()) {
+        return Err(format!(
+            "licença \"{}\" não é aceita (use CC0-1.0 ou Apache-2.0, exatamente assim)",
+            item.licenca
+        ));
+    }
+    validar_aviso(item)?;
+    validar_data(&item.obtido_em)?;
+    if let Some(tamanho) = item.tamanho_mm {
+        validar_tamanho(tamanho)?;
+    }
+    if let Some(valores) = &item.valores {
+        validar_valores(valores)?;
+    }
+    for arquivo in &item.arquivos {
+        validar_arquivo(arquivo, item.categoria)?;
+    }
+    validar_coerencia(item)
+}
+
+pub(crate) fn validar_id(id: &str) -> Result<(), String> {
+    if id.len() > 100 {
+        return Err("id com mais de 100 caracteres".into());
+    }
+    let partes: Vec<&str> = id.split('/').collect();
+    let [fonte, codigo] = partes[..] else {
+        return Err("id deve ter exatamente uma barra: fonte/codigo".into());
+    };
+    let fonte_valida = !fonte.is_empty()
+        && fonte
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-');
+    if !fonte_valida {
+        return Err("a fonte do id usa só letras minúsculas, dígitos e hífen".into());
+    }
+    let codigo_valido = !codigo.is_empty()
+        && !codigo.starts_with('.')
+        && codigo
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-'));
+    if !codigo_valido {
+        return Err("o código do id usa letras, dígitos, _, . e -, e não começa com ponto".into());
+    }
+    Ok(())
+}
+
+fn validar_texto(campo: &str, valor: &str, maximo: usize) -> Result<(), String> {
+    if valor.trim().is_empty() {
+        return Err(format!("{campo} não pode ficar vazio"));
+    }
+    if valor.chars().count() > maximo {
+        return Err(format!("{campo} tem mais de {maximo} caracteres"));
+    }
+    if valor.chars().any(char::is_control) {
+        return Err(format!("{campo} tem caractere de controle"));
+    }
+    Ok(())
+}
+
+fn validar_url(url: &str) -> Result<(), String> {
+    let prefixo = "https://";
+    let valida = url.starts_with(prefixo)
+        && url.len() > prefixo.len()
+        && url.len() <= 300
+        && !url.chars().any(|c| c.is_whitespace() || c.is_control());
+    if valida {
+        Ok(())
+    } else {
+        Err("url precisa começar com https:// e não ter espaços".into())
+    }
+}
+
+fn validar_aviso(item: &Item) -> Result<(), String> {
+    match (item.licenca.as_str(), &item.aviso) {
+        ("Apache-2.0", None) => Err("licença Apache-2.0 exige o campo aviso".into()),
+        (_, Some(aviso)) => {
+            validar_caminho_arquivo(aviso).map_err(|motivo| format!("aviso {aviso}: {motivo}"))?;
+            if aviso.starts_with("LICENCAS/") {
+                Ok(())
+            } else {
+                Err(format!("aviso {aviso} precisa estar em LICENCAS/"))
+            }
+        }
+        _ => Ok(()),
+    }
+}
+
+fn validar_data(data: &str) -> Result<(), String> {
+    let bytes = data.as_bytes();
+    let formato_ok = bytes.len() == 10
+        && bytes[4] == b'-'
+        && bytes[7] == b'-'
+        && bytes
+            .iter()
+            .enumerate()
+            .all(|(i, c)| i == 4 || i == 7 || c.is_ascii_digit());
+    if !formato_ok {
+        return Err(format!(
+            "data \"{data}\" precisa estar no formato AAAA-MM-DD"
+        ));
+    }
+    let (Ok(mes), Ok(dia)) = (data[5..7].parse::<u32>(), data[8..10].parse::<u32>()) else {
+        return Err(format!("data \"{data}\" inválida"));
+    };
+    if (1..=12).contains(&mes) && (1..=31).contains(&dia) {
+        Ok(())
+    } else {
+        Err(format!(
+            "data \"{data}\" inválida (mês de 1 a 12, dia de 1 a 31)"
+        ))
+    }
+}
+
+fn validar_tamanho(tamanho: [f64; 2]) -> Result<(), String> {
+    for lado in tamanho {
+        let valido = lado.is_finite() && (TAMANHO_MM_MINIMO..=TAMANHO_MM_MAXIMO).contains(&lado);
+        if !valido {
+            return Err(format!(
+                "tamanho_mm {lado} fora da faixa [{TAMANHO_MM_MINIMO}, {TAMANHO_MM_MAXIMO}] mm"
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn validar_valores(valores: &Valores) -> Result<(), String> {
+    let faixas = [
+        ("rugosidade", valores.rugosidade, 0.0, 1.0),
+        ("metal", valores.metal, 0.0, 1.0),
+        ("transparencia", valores.transparencia, 0.0, 1.0),
+        ("indice_refracao", valores.indice_refracao, 1.0, 3.0),
+    ];
+    for (nome, valor, minimo, maximo) in faixas {
+        if let Some(x) = valor
+            && (!x.is_finite() || x < minimo || x > maximo)
+        {
+            return Err(format!(
+                "valores.{nome} = {x} fora da faixa [{minimo}, {maximo}]"
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn validar_arquivo(arquivo: &ArquivoDoItem, categoria: Categoria) -> Result<(), String> {
+    validar_caminho_arquivo(&arquivo.caminho)?;
+    let pasta = pasta_do_papel(categoria, arquivo.papel).ok_or_else(|| {
+        format!(
+            "o papel {} não cabe na categoria {}",
+            arquivo.papel.nome(),
+            categoria.nome()
+        )
+    })?;
+    if !arquivo.caminho.starts_with(pasta) {
+        return Err(format!(
+            "o arquivo {} (papel {}) deve ficar na pasta {pasta}",
+            arquivo.caminho,
+            arquivo.papel.nome()
+        ));
+    }
+    let extensao_ok =
+        extensao(&arquivo.caminho).is_some_and(|ext| arquivo.papel.extensoes().contains(&ext));
+    if !extensao_ok {
+        return Err(format!(
+            "o arquivo {} não tem extensão aceita para o papel {} (minúsculas: {})",
+            arquivo.caminho,
+            arquivo.papel.nome(),
+            arquivo.papel.extensoes().join(", ")
+        ));
+    }
+    validar_sha256(&arquivo.sha256)?;
+    if arquivo.bytes == 0 || arquivo.bytes > ARQUIVO_MAXIMO_BYTES {
+        return Err(format!(
+            "{} tem {} bytes (aceito: de 1 a {ARQUIVO_MAXIMO_BYTES})",
+            arquivo.caminho, arquivo.bytes
+        ));
+    }
+    Ok(())
+}
+
+/// Pasta (com `/` no fim) em que um papel pode ficar nesta categoria; `None` se o papel não cabe nela.
+fn pasta_do_papel(categoria: Categoria, papel: Papel) -> Option<&'static str> {
+    match papel {
+        Papel::Cor | Papel::Relevo | Papel::Rugosidade if categoria.e_material() => {
+            Some("materiais/")
+        }
+        Papel::Miniatura if categoria.e_material() => Some("materiais/"),
+        Papel::Miniatura if categoria == Categoria::Ceu => Some("ceus/"),
+        Papel::Miniatura if categoria == Categoria::Objeto => Some("objetos/"),
+        Papel::Ceu if categoria == Categoria::Ceu => Some("ceus/"),
+        Papel::Objeto if categoria == Categoria::Objeto => Some("objetos/"),
+        Papel::Valores if categoria == Categoria::Valores => Some("valores/"),
+        _ => None,
+    }
+}
+
+/// Regras de caminho de arquivo: relativo, com `/`, sem nomes perigosos para Windows nem para o disco.
+/// Copia a ideia de `instalador::pacote::validar_caminho_relativo`, sem depender do instalador.
+fn validar_caminho_arquivo(caminho: &str) -> Result<(), String> {
+    if caminho.is_empty() {
+        return Err("caminho vazio".into());
+    }
+    if caminho.len() > 240 {
+        return Err("caminho com mais de 240 bytes".into());
+    }
+    if caminho
+        .chars()
+        .any(|c| c.is_control() || matches!(c, '\\' | ':' | '<' | '>' | '"' | '|' | '?' | '*'))
+    {
+        return Err("caractere não permitido (\\, :, <, >, \", |, ?, *, controle)".into());
+    }
+    if caminho.starts_with('/') {
+        return Err("caminho absoluto".into());
+    }
+    if caminho
+        .as_bytes()
+        .windows(2)
+        .any(|par| par[0] == b'~' && par[1].is_ascii_digit())
+    {
+        return Err("nome curto (8.3) com ~ não é aceito".into());
+    }
+    for segmento in caminho.split('/') {
+        if segmento.is_empty() {
+            return Err("segmento vazio".into());
+        }
+        if segmento == "." || segmento == ".." {
+            return Err("\".\" ou \"..\" no caminho".into());
+        }
+        if segmento.ends_with('.') || segmento.ends_with(' ') {
+            return Err("nome termina com ponto ou espaço".into());
+        }
+        if segmento.len() > 200 {
+            return Err("nome com mais de 200 bytes".into());
+        }
+        if nome_reservado_windows(segmento) {
+            return Err(format!("nome reservado pelo Windows: {segmento}"));
+        }
+    }
+    Ok(())
+}
+
+/// CON, PRN, AUX, NUL, COM1-9 e LPT1-9, com ou sem extensão, sem diferenciar maiúsculas.
+fn nome_reservado_windows(segmento: &str) -> bool {
+    let base = segmento
+        .split('.')
+        .next()
+        .unwrap_or("")
+        .to_ascii_uppercase();
+    if matches!(base.as_str(), "CON" | "PRN" | "AUX" | "NUL") {
+        return true;
+    }
+    let bytes = base.as_bytes();
+    bytes.len() == 4
+        && (base.starts_with("COM") || base.starts_with("LPT"))
+        && (b'1'..=b'9').contains(&bytes[3])
+}
+
+/// Extensão em minúsculas do último segmento, se houver nome antes do ponto.
+fn extensao(caminho: &str) -> Option<&str> {
+    let nome = caminho.rsplit('/').next()?;
+    let (raiz, ext) = nome.rsplit_once('.')?;
+    (!raiz.is_empty()).then_some(ext)
+}
+
+fn validar_sha256(sha: &str) -> Result<(), String> {
+    let valido = sha.len() == 64
+        && sha
+            .chars()
+            .all(|c| c.is_ascii_digit() || ('a'..='f').contains(&c));
+    if valido {
+        Ok(())
+    } else {
+        Err("sha256 precisa ter 64 caracteres hexadecimais minúsculos".into())
+    }
+}
+
+/// Coerência por categoria: quantos arquivos de cada papel o item tem.
+fn validar_coerencia(item: &Item) -> Result<(), String> {
+    let conta = |papel: Papel| item.arquivos.iter().filter(|a| a.papel == papel).count();
+    let categoria = item.categoria;
+
+    if categoria.e_material() {
+        // Exceção: material só de valores (sem imagem) em metal, vidro ou plástico.
+        let so_valores = item.arquivos.is_empty()
+            && item.valores.is_some()
+            && matches!(
+                categoria,
+                Categoria::Metal | Categoria::Vidro | Categoria::Plastico
+            );
+        if so_valores {
+            return Ok(());
+        }
+        let (cor, relevo, rugosidade, miniatura) = (
+            conta(Papel::Cor),
+            conta(Papel::Relevo),
+            conta(Papel::Rugosidade),
+            conta(Papel::Miniatura),
+        );
+        if cor != 1 {
+            return Err(format!(
+                "material precisa de exatamente 1 arquivo de cor (tem {cor})"
+            ));
+        }
+        if relevo > 1 {
+            return Err(format!("material tem no máximo 1 relevo (tem {relevo})"));
+        }
+        if rugosidade != 1 {
+            return Err(format!(
+                "material precisa de exatamente 1 rugosidade (tem {rugosidade})"
+            ));
+        }
+        if miniatura != 1 {
+            return Err(format!(
+                "material precisa de exatamente 1 miniatura (tem {miniatura})"
+            ));
+        }
+        if item.tamanho_mm.is_none() {
+            return Err("material exige tamanho_mm".into());
+        }
+        let somados = cor + relevo + rugosidade + miniatura;
+        if item.arquivos.len() != somados {
+            return Err("material tem arquivo que não é de imagem".into());
+        }
+        return Ok(());
+    }
+
+    match categoria {
+        Categoria::Ceu | Categoria::Objeto => {
+            let principal = if categoria == Categoria::Ceu {
+                Papel::Ceu
+            } else {
+                Papel::Objeto
+            };
+            let (quantos, miniaturas) = (conta(principal), conta(Papel::Miniatura));
+            if quantos != 1 {
+                return Err(format!(
+                    "{} precisa de exatamente 1 arquivo principal",
+                    categoria.nome()
+                ));
+            }
+            if miniaturas > 1 {
+                return Err("no máximo 1 miniatura".into());
+            }
+            if item.arquivos.len() != 1 + miniaturas {
+                return Err("arquivo que não cabe nesta categoria".into());
+            }
+        }
+        _ => {
+            // Valores: exatamente 1 arquivo de valores e nenhum outro.
+            if item.arquivos.len() != 1 || conta(Papel::Valores) != 1 {
+                return Err("valores precisa de exatamente 1 arquivo de valores".into());
+            }
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod testes {
+    use super::*;
+
+    #[test]
+    fn nomes_reservados_do_windows_sao_reconhecidos() {
+        assert!(nome_reservado_windows("CON"));
+        assert!(nome_reservado_windows("con.jpg"));
+        assert!(nome_reservado_windows("Lpt9.hdr"));
+        assert!(!nome_reservado_windows("COM0"));
+        assert!(!nome_reservado_windows("CONTA.jpg"));
+    }
+
+    #[test]
+    fn sha256_conhecido() {
+        assert_eq!(
+            sha256_hex(b"abc"),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+    }
+}

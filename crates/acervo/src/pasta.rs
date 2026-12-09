@@ -1,0 +1,369 @@
+//! A pasta do acervo instalada: abre o manifesto, confere os arquivos e lê um arquivo com conferência.
+//!
+//! O programa só lê a pasta; nunca escreve nela. Links simbólicos são recusados e nunca seguidos
+//! (checados com `symlink_metadata`, em cada pedaço do caminho). A varredura de arquivos soltos tem
+//! limite de entradas e de profundidade.
+
+use std::collections::HashSet;
+use std::fs::{self, File, Metadata};
+use std::io::{self, Read};
+use std::path::{Component, Path, PathBuf};
+
+use crate::erro::{ErroAcervo, Problema};
+use crate::manifesto::{Item, MANIFESTO_MAXIMO_BYTES, Manifesto, Papel, ler_manifesto, sha256_hex};
+
+/// Arquivos que podem estar na pasta sem constar do manifesto: o próprio `acervo.json`, os textos
+/// de `LICENCAS/*.txt` e os documentos da pasta do repositório (`LEIA-ME.md`, `release.json`).
+const SOLTOS_PERMITIDOS: [&str; 3] = ["acervo.json", "LEIA-ME.md", "release.json"];
+/// Textos de licença que a pasta precisa ter, sempre.
+const LICENCAS_OBRIGATORIAS: [&str; 2] = ["LICENCAS/CC0-1.0.txt", "LICENCAS/Apache-2.0.txt"];
+/// Limite de entradas (arquivos e pastas) na varredura de arquivos soltos.
+const ENTRADAS_MAXIMAS: usize = 10_000;
+/// Limite de níveis de pasta na varredura de arquivos soltos.
+const PROFUNDIDADE_MAXIMA: usize = 8;
+
+/// Quanto a conferência da pasta olha: só o tamanho (rápida) ou também o sha256 (completa).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Conferencia {
+    Tamanho,
+    Completa,
+}
+
+/// Uma pasta do acervo com o manifesto já lido e validado.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Acervo {
+    pub pasta: PathBuf,
+    pub manifesto: Manifesto,
+}
+
+impl Acervo {
+    /// Abre a pasta: lê `acervo.json` (com limite de tamanho), valida, e confere que os dois textos
+    /// de licença e todo `aviso` citado existem.
+    pub fn abrir(pasta: &Path) -> Result<Acervo, ErroAcervo> {
+        let bytes = ler_limitado(&pasta.join("acervo.json"), MANIFESTO_MAXIMO_BYTES as u64)?;
+        let manifesto = ler_manifesto(&bytes)?;
+
+        for relativo in LICENCAS_OBRIGATORIAS {
+            let presente =
+                matches!(verificar_caminho(pasta, relativo), Ok(Some(meta)) if meta.is_file());
+            if !presente {
+                return Err(ErroAcervo::Pasta(format!(
+                    "falta o texto da licença {relativo} (sem ele a pasta não é aberta)"
+                )));
+            }
+        }
+        for item in &manifesto.itens {
+            let Some(aviso) = &item.aviso else { continue };
+            let presente =
+                matches!(verificar_caminho(pasta, aviso), Ok(Some(meta)) if meta.is_file());
+            if !presente {
+                return Err(ErroAcervo::Pasta(format!(
+                    "item \"{}\": falta o aviso {aviso}",
+                    item.id
+                )));
+            }
+        }
+        Ok(Acervo {
+            pasta: pasta.to_path_buf(),
+            manifesto,
+        })
+    }
+
+    /// Confere a pasta contra o manifesto e devolve todos os problemas (vazio = tudo certo).
+    pub fn conferir(&self, modo: Conferencia) -> Vec<Problema> {
+        let mut problemas = Vec::new();
+        for item in &self.manifesto.itens {
+            for arquivo in &item.arquivos {
+                self.conferir_arquivo(
+                    &arquivo.caminho,
+                    arquivo.bytes,
+                    &arquivo.sha256,
+                    modo,
+                    &mut problemas,
+                );
+            }
+        }
+        self.procurar_soltos(&mut problemas);
+        problemas
+    }
+
+    /// O item com este id, se existir.
+    pub fn item(&self, id: &str) -> Option<&Item> {
+        self.manifesto.itens.iter().find(|item| item.id == id)
+    }
+
+    /// Lê o primeiro arquivo do papel. Lê no máximo `bytes`+1 (não confia no tamanho do disco),
+    /// e só devolve os bytes se o tamanho e o sha256 baterem com o manifesto.
+    pub fn ler_arquivo(&self, item: &Item, papel: Papel) -> Result<Vec<u8>, ErroAcervo> {
+        let arquivo = item
+            .arquivos
+            .iter()
+            .find(|a| a.papel == papel)
+            .ok_or_else(|| {
+                ErroAcervo::Pasta(format!(
+                    "o item \"{}\" não tem arquivo do papel {}",
+                    item.id,
+                    papel.nome()
+                ))
+            })?;
+        let meta = verificar_caminho(&self.pasta, &arquivo.caminho)
+            .map_err(ErroAcervo::Pasta)?
+            .ok_or_else(|| ErroAcervo::Pasta(format!("{}: arquivo faltando", arquivo.caminho)))?;
+        if !meta.is_file() {
+            return Err(ErroAcervo::Pasta(format!(
+                "{}: não é arquivo comum",
+                arquivo.caminho
+            )));
+        }
+        let bytes = ler_limitado(
+            &self.pasta.join(caminho_no_disco(&arquivo.caminho)),
+            arquivo.bytes,
+        )?;
+        if bytes.len() as u64 != arquivo.bytes {
+            return Err(ErroAcervo::Pasta(format!(
+                "{}: tamanho diferente do manifesto",
+                arquivo.caminho
+            )));
+        }
+        if sha256_hex(&bytes) != arquivo.sha256 {
+            return Err(ErroAcervo::Pasta(format!(
+                "{}: hash diferente do manifesto (arquivo alterado)",
+                arquivo.caminho
+            )));
+        }
+        Ok(bytes)
+    }
+
+    fn conferir_arquivo(
+        &self,
+        caminho: &str,
+        bytes_esperados: u64,
+        sha_esperado: &str,
+        modo: Conferencia,
+        problemas: &mut Vec<Problema>,
+    ) {
+        let mut problema = |descricao: String| {
+            problemas.push(Problema {
+                caminho: caminho.to_string(),
+                descricao,
+            })
+        };
+        let meta = match verificar_caminho(&self.pasta, caminho) {
+            Err(motivo) => return problema(motivo),
+            Ok(None) => return problema("arquivo faltando".into()),
+            Ok(Some(meta)) => meta,
+        };
+        if !meta.is_file() {
+            return problema("não é arquivo comum".into());
+        }
+        if meta.len() != bytes_esperados {
+            return problema(format!(
+                "tamanho diferente: o manifesto diz {bytes_esperados} bytes e o disco tem {}",
+                meta.len()
+            ));
+        }
+        if modo == Conferencia::Completa {
+            match ler_limitado(&self.pasta.join(caminho_no_disco(caminho)), bytes_esperados) {
+                Err(erro) => problema(erro.to_string()),
+                Ok(bytes) if sha256_hex(&bytes) != sha_esperado => {
+                    problema("hash diferente do manifesto (sha256)".into())
+                }
+                Ok(_) => {}
+            }
+        }
+    }
+
+    /// Procura arquivos que estão na pasta mas não constam do manifesto (e não são permitidos sem registro).
+    fn procurar_soltos(&self, problemas: &mut Vec<Problema>) {
+        let registrados: HashSet<String> = self
+            .manifesto
+            .itens
+            .iter()
+            .flat_map(|item| item.arquivos.iter())
+            .map(|arquivo| arquivo.caminho.to_lowercase())
+            .collect();
+        let mut varredura = Varredura {
+            entradas: 0,
+            registrados,
+            problemas,
+        };
+        varredura.pasta(&self.pasta, "", 0);
+    }
+}
+
+/// Caminho padrão da pasta do acervo: `acervo/` ao lado do executável ou, só em build de depuração,
+/// a pasta `acervo/` do repositório. Só conta se tiver `acervo.json`. Nunca entra em pânico.
+pub fn procurar_pasta() -> Option<PathBuf> {
+    if let Some(candidata) = std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(|pasta| pasta.join("acervo")))
+        && tem_manifesto(&candidata)
+    {
+        return Some(candidata);
+    }
+    #[cfg(debug_assertions)]
+    {
+        let candidata = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("..")
+            .join("acervo");
+        if tem_manifesto(&candidata) {
+            return Some(candidata);
+        }
+    }
+    None
+}
+
+fn tem_manifesto(pasta: &Path) -> bool {
+    fs::symlink_metadata(pasta.join("acervo.json")).is_ok_and(|meta| meta.is_file())
+}
+
+/// Varredura recursiva de arquivos soltos, com limites de entradas e de profundidade.
+struct Varredura<'a> {
+    entradas: usize,
+    registrados: HashSet<String>,
+    problemas: &'a mut Vec<Problema>,
+}
+
+impl Varredura<'_> {
+    /// Confere uma pasta; devolve `false` quando um limite foi atingido e a varredura deve parar.
+    fn pasta(&mut self, disco: &Path, relativa: &str, profundidade: usize) -> bool {
+        let entradas = match fs::read_dir(disco) {
+            Ok(entradas) => entradas,
+            Err(erro) => {
+                self.problemas.push(Problema {
+                    caminho: relativa.to_string(),
+                    descricao: format!("não foi possível listar a pasta: {erro}"),
+                });
+                return true;
+            }
+        };
+        for entrada in entradas {
+            self.entradas += 1;
+            if self.entradas > ENTRADAS_MAXIMAS {
+                self.problemas.push(Problema {
+                    caminho: relativa.to_string(),
+                    descricao: format!(
+                        "varredura interrompida: mais de {ENTRADAS_MAXIMAS} entradas"
+                    ),
+                });
+                return false;
+            }
+            let Ok(entrada) = entrada else { continue };
+            let nome = entrada.file_name().to_string_lossy().into_owned();
+            let caminho = if relativa.is_empty() {
+                nome.clone()
+            } else {
+                format!("{relativa}/{nome}")
+            };
+            let Ok(meta) = fs::symlink_metadata(entrada.path()) else {
+                continue;
+            };
+            if meta.file_type().is_symlink() {
+                // Link que é arquivo do manifesto já foi apontado pela conferência do item.
+                if !self.registrados.contains(&caminho.to_lowercase()) {
+                    self.problemas.push(Problema {
+                        caminho,
+                        descricao: "link simbólico (recusado, nunca seguido)".into(),
+                    });
+                }
+            } else if meta.is_dir() {
+                if profundidade + 1 > PROFUNDIDADE_MAXIMA {
+                    self.problemas.push(Problema {
+                        caminho,
+                        descricao: format!(
+                            "pastas aninhadas demais (mais de {PROFUNDIDADE_MAXIMA} níveis)"
+                        ),
+                    });
+                    return false;
+                }
+                if !self.pasta(&entrada.path(), &caminho, profundidade + 1) {
+                    return false;
+                }
+            } else if !self.permitido_sem_registro(&caminho) {
+                self.problemas.push(Problema {
+                    caminho,
+                    descricao: "arquivo solto: não consta do manifesto".into(),
+                });
+            }
+        }
+        true
+    }
+
+    fn permitido_sem_registro(&self, caminho: &str) -> bool {
+        if self.registrados.contains(&caminho.to_lowercase()) {
+            return true;
+        }
+        if SOLTOS_PERMITIDOS.contains(&caminho) {
+            return true;
+        }
+        caminho
+            .strip_prefix("LICENCAS/")
+            .is_some_and(|nome| !nome.contains('/') && nome.ends_with(".txt"))
+    }
+}
+
+/// Anda pelo caminho relativo conferindo cada pedaço com `symlink_metadata`.
+/// `Ok(None)`: algum pedaço não existe. `Err`: link simbólico, pedaço que não é pasta, ou caminho inválido.
+/// `Ok(Some(meta))`: o metadado do último pedaço (que não é link).
+fn verificar_caminho(pasta: &Path, relativo: &str) -> Result<Option<Metadata>, String> {
+    let partes: Vec<&str> = relativo.split('/').collect();
+    let mut atual = pasta.to_path_buf();
+    for (indice, parte) in partes.iter().enumerate() {
+        let segmento_valido = matches!(
+            Path::new(parte).components().next(),
+            Some(Component::Normal(_))
+        ) && Path::new(parte).components().count() == 1;
+        if !segmento_valido {
+            return Err(format!("{relativo}: caminho inválido"));
+        }
+        atual.push(parte);
+        let meta = match fs::symlink_metadata(&atual) {
+            Err(erro) if erro.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(erro) => return Err(format!("{relativo}: não foi possível ler ({erro})")),
+            Ok(meta) => meta,
+        };
+        if meta.file_type().is_symlink() {
+            return Err(format!(
+                "{relativo}: link simbólico (recusado, nunca seguido)"
+            ));
+        }
+        let ultimo = indice + 1 == partes.len();
+        if ultimo {
+            return Ok(Some(meta));
+        }
+        if !meta.is_dir() {
+            return Err(format!("{relativo}: um pedaço do caminho não é pasta"));
+        }
+    }
+    Ok(None)
+}
+
+/// Lê um arquivo comum sem passar de `maximo` bytes (lê `maximo`+1 para saber se passou).
+fn ler_limitado(caminho: &Path, maximo: u64) -> Result<Vec<u8>, ErroAcervo> {
+    let meta = fs::symlink_metadata(caminho).map_err(|erro| ErroAcervo::io(caminho, erro))?;
+    if meta.file_type().is_symlink() || !meta.is_file() {
+        return Err(ErroAcervo::Pasta(format!(
+            "{}: não é arquivo comum (link simbólico ou outro tipo)",
+            caminho.display()
+        )));
+    }
+    let arquivo = File::open(caminho).map_err(|erro| ErroAcervo::io(caminho, erro))?;
+    let mut bytes = Vec::new();
+    arquivo
+        .take(maximo + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|erro| ErroAcervo::io(caminho, erro))?;
+    if bytes.len() as u64 > maximo {
+        return Err(ErroAcervo::Pasta(format!(
+            "{}: maior que o esperado ({maximo} bytes no máximo)",
+            caminho.display()
+        )));
+    }
+    Ok(bytes)
+}
+
+/// Caminho relativo com `/` convertido para o caminho do sistema.
+pub(crate) fn caminho_no_disco(relativo: &str) -> PathBuf {
+    relativo.split('/').collect()
+}

@@ -1,0 +1,415 @@
+//! Manifestos hostis: cada um é recusado com erro (nunca com pânico), e a mensagem diz o motivo.
+//!
+//! Os casos partem de um manifesto válido (`base_ceu` e `base_material`) e mudam só o campo testado.
+
+use acervo::{ARQUIVO_MAXIMO_BYTES, MANIFESTO_MAXIMO_BYTES, ler_manifesto};
+use serde_json::{Value, json};
+
+fn sha() -> String {
+    "0123456789abcdef".repeat(4)
+}
+
+fn arq(caminho: &str, papel: &str, bytes: u64) -> Value {
+    json!({ "caminho": caminho, "papel": papel, "sha256": sha(), "bytes": bytes })
+}
+
+fn item_ceu(id: &str, caminho: &str) -> Value {
+    json!({
+        "id": id,
+        "revisao": 1,
+        "nome": "Céu de teste",
+        "categoria": "ceu",
+        "fonte": "Poly Haven",
+        "url": "https://polyhaven.com/a/quarry_01",
+        "autor": "Poly Haven",
+        "licenca": "CC0-1.0",
+        "obtido_em": "2026-12-05",
+        "arquivos": [arq(caminho, "ceu", 1024)],
+        "alterado": "sem alteração"
+    })
+}
+
+fn item_material(id: &str, pasta: &str) -> Value {
+    json!({
+        "id": id,
+        "revisao": 1,
+        "nome": "Carvalho",
+        "categoria": "madeira",
+        "fonte": "ambientCG",
+        "url": "https://ambientcg.com/view?id=Wood049",
+        "autor": "ambientCG",
+        "licenca": "CC0-1.0",
+        "obtido_em": "2026-12-05",
+        "arquivos": [
+            arq(&format!("{pasta}/cor.jpg"), "cor", 100),
+            arq(&format!("{pasta}/rugosidade.jpg"), "rugosidade", 100),
+            arq(&format!("{pasta}/miniatura.jpg"), "miniatura", 100),
+        ],
+        "tamanho_mm": [600.0, 600.0],
+        "alterado": "sem alteração"
+    })
+}
+
+fn manifesto(itens: Vec<Value>) -> Value {
+    json!({ "formato": 1, "versao": "acervo-v1", "itens": itens })
+}
+
+fn base_ceu() -> Value {
+    manifesto(vec![item_ceu(
+        "polyhaven/quarry_01",
+        "ceus/quarry_01_1k.hdr",
+    )])
+}
+
+fn base_material() -> Value {
+    manifesto(vec![item_material(
+        "ambientcg/Wood049",
+        "materiais/ambientcg-wood049",
+    )])
+}
+
+/// Primeiro item do manifesto, para mudar um campo.
+fn item(doc: &mut Value) -> &mut Value {
+    &mut doc["itens"][0]
+}
+
+/// Primeiro arquivo do primeiro item.
+fn arquivo(doc: &mut Value, indice: usize) -> &mut Value {
+    &mut doc["itens"][0]["arquivos"][indice]
+}
+
+/// Recusa o documento e devolve a mensagem. Falha o teste se o documento for aceito.
+fn recusado(doc: &Value) -> String {
+    let bytes = serde_json::to_vec(doc).expect("serializa");
+    match ler_manifesto(&bytes) {
+        Ok(_) => panic!("manifesto aceito indevidamente: {doc}"),
+        Err(erro) => erro.to_string(),
+    }
+}
+
+fn recusado_com(doc: &Value, trecho: &str) {
+    let mensagem = recusado(doc);
+    assert!(
+        mensagem.contains(trecho),
+        "a mensagem devia falar de \"{trecho}\", veio: {mensagem}"
+    );
+}
+
+#[test]
+fn controles_validos_passam() {
+    for doc in [base_ceu(), base_material()] {
+        let bytes = serde_json::to_vec(&doc).expect("serializa");
+        ler_manifesto(&bytes).expect("o documento de base é válido");
+    }
+}
+
+#[test]
+fn json_quebrado_e_recusado() {
+    let erro = ler_manifesto(b"{ \"formato\": 1, \"versao\": ").unwrap_err();
+    assert!(erro.to_string().contains("JSON"));
+}
+
+#[test]
+fn vazio_e_recusado() {
+    assert!(ler_manifesto(b"").is_err());
+    let mut doc = base_ceu();
+    doc["itens"] = json!([]);
+    recusado_com(&doc, "nenhum item");
+}
+
+#[test]
+fn acima_do_limite_de_bytes_e_recusado_antes_de_analisar() {
+    let mut bytes = serde_json::to_vec(&base_ceu()).expect("serializa");
+    bytes.resize(MANIFESTO_MAXIMO_BYTES + 1, b' ');
+    let erro = ler_manifesto(&bytes).unwrap_err();
+    assert!(erro.to_string().contains("limite"), "{erro}");
+}
+
+#[test]
+fn formato_2_e_recusado() {
+    let mut doc = base_ceu();
+    doc["formato"] = json!(2);
+    recusado_com(&doc, "formato");
+}
+
+#[test]
+fn campo_desconhecido_e_recusado_em_cada_nivel() {
+    let mut no_topo = base_ceu();
+    no_topo["extra"] = json!(1);
+    recusado(&no_topo);
+
+    let mut no_item = base_ceu();
+    item(&mut no_item)["extra"] = json!("x");
+    recusado(&no_item);
+
+    let mut no_arquivo = base_ceu();
+    arquivo(&mut no_arquivo, 0)["extra"] = json!("x");
+    recusado(&no_arquivo);
+
+    let mut nos_valores = base_material();
+    item(&mut nos_valores)["valores"] = json!({ "rugosidade": 0.5, "extra": 1 });
+    recusado(&nos_valores);
+}
+
+#[test]
+fn licenca_fora_da_lista_e_recusada() {
+    let mut doc = base_ceu();
+    item(&mut doc)["licenca"] = json!("CC-BY-4.0");
+    recusado_com(&doc, "licença");
+}
+
+#[test]
+fn licenca_com_caixa_errada_e_recusada() {
+    let mut doc = base_ceu();
+    item(&mut doc)["licenca"] = json!("cc0-1.0");
+    recusado_com(&doc, "licença");
+}
+
+#[test]
+fn apache_sem_aviso_e_recusado() {
+    let mut doc = base_ceu();
+    item(&mut doc)["licenca"] = json!("Apache-2.0");
+    recusado_com(&doc, "aviso");
+}
+
+#[test]
+fn aviso_fora_de_licencas_e_recusado() {
+    for aviso in ["../segredo.txt", "LEIA/NOTICE.txt", "NOTICE.txt"] {
+        let mut doc = base_ceu();
+        item(&mut doc)["licenca"] = json!("Apache-2.0");
+        item(&mut doc)["aviso"] = json!(aviso);
+        recusado_com(&doc, "aviso");
+    }
+}
+
+#[test]
+fn id_duplicado_e_recusado() {
+    let doc = manifesto(vec![
+        item_ceu("polyhaven/quarry_01", "ceus/a.hdr"),
+        item_ceu("polyhaven/quarry_01", "ceus/b.hdr"),
+    ]);
+    recusado_com(&doc, "duplicado");
+}
+
+#[test]
+fn id_sem_barra_ou_com_duas_barras_e_recusado() {
+    for id in ["quarry01", "a/b/c", "/quarry", "Poly/quarry", ""] {
+        let mut doc = base_ceu();
+        item(&mut doc)["id"] = json!(id);
+        recusado(&doc);
+    }
+}
+
+#[test]
+fn caminhos_perigosos_sao_recusados() {
+    let casos = [
+        ("ceus/../quarry.hdr", "\"..\""),
+        ("/ceus/quarry.hdr", "absoluto"),
+        ("ceus\\quarry.hdr", "caractere"),
+        ("C:/ceus/quarry.hdr", "caractere"),
+        ("ceus/C:quarry.hdr", "caractere"),
+        ("ceus//quarry.hdr", "vazio"),
+        ("ceus/./quarry.hdr", "\".\""),
+        ("ceus/quarry\n.hdr", "caractere"),
+    ];
+    for (caminho, trecho) in casos {
+        let mut doc = base_ceu();
+        arquivo(&mut doc, 0)["caminho"] = json!(caminho);
+        recusado_com(&doc, trecho);
+    }
+}
+
+#[test]
+fn nomes_reservados_do_windows_e_8_3_sao_recusados() {
+    let casos = [
+        "materiais/ambientcg-wood049/CON.jpg",
+        "materiais/ambientcg-wood049/prn.jpg",
+        "materiais/ambientcg-wood049/LPT3.jpg",
+        "materiais/ambientcg-wood049/PROJET~1.jpg",
+        "materiais/ambientcg-wood049./cor.jpg",
+        "materiais/ambientcg-wood049/cor.jpg ",
+    ];
+    for caminho in casos {
+        let mut doc = base_material();
+        arquivo(&mut doc, 0)["caminho"] = json!(caminho);
+        recusado(&doc);
+    }
+}
+
+#[test]
+fn caminho_repetido_sem_diferenciar_maiusculas_e_recusado() {
+    let doc = manifesto(vec![
+        item_material("ambientcg/Wood049", "materiais/ambientcg-wood049"),
+        {
+            let mut segundo = item_material("ambientcg/Wood050", "materiais/ambientcg-wood049");
+            segundo["arquivos"] = json!([
+                arq("materiais/ambientcg-wood049/COR.jpg", "cor", 100),
+                arq(
+                    "materiais/ambientcg-wood049/RUGOSIDADE.jpg",
+                    "rugosidade",
+                    100
+                ),
+                arq(
+                    "materiais/ambientcg-wood049/MINIATURA.jpg",
+                    "miniatura",
+                    100
+                ),
+            ]);
+            segundo
+        },
+    ]);
+    recusado_com(&doc, "repetido");
+}
+
+#[test]
+fn extensao_errada_para_o_papel_e_recusada() {
+    let mut material = base_material();
+    arquivo(&mut material, 0)["caminho"] = json!("materiais/ambientcg-wood049/cor.txt");
+    recusado(&material);
+
+    let mut maiuscula = base_material();
+    arquivo(&mut maiuscula, 0)["caminho"] = json!("materiais/ambientcg-wood049/cor.JPG");
+    recusado(&maiuscula);
+
+    let mut ceu = base_ceu();
+    arquivo(&mut ceu, 0)["caminho"] = json!("ceus/quarry_01_1k.jpg");
+    recusado(&ceu);
+}
+
+#[test]
+fn papel_na_pasta_errada_e_recusado() {
+    let mut doc = base_material();
+    arquivo(&mut doc, 0)["caminho"] = json!("ceus/cor.jpg");
+    recusado_com(&doc, "deve ficar");
+
+    let mut ceu = base_ceu();
+    arquivo(&mut ceu, 0)["caminho"] = json!("objetos/quarry.hdr");
+    recusado(&ceu);
+}
+
+#[test]
+fn papel_que_nao_cabe_na_categoria_e_recusado() {
+    let mut doc = base_ceu();
+    arquivo(&mut doc, 0)["papel"] = json!("cor");
+    recusado_com(&doc, "não cabe");
+}
+
+#[test]
+fn sha256_curto_ou_maiusculo_e_recusado() {
+    let mut curto = base_ceu();
+    arquivo(&mut curto, 0)["sha256"] = json!("abc");
+    recusado_com(&curto, "sha256");
+
+    let mut maiusculo = base_ceu();
+    arquivo(&mut maiusculo, 0)["sha256"] = json!(sha().to_uppercase());
+    recusado_com(&maiusculo, "sha256");
+}
+
+#[test]
+fn bytes_zero_ou_acima_do_limite_sao_recusados() {
+    let mut zero = base_ceu();
+    arquivo(&mut zero, 0)["bytes"] = json!(0);
+    recusado(&zero);
+
+    let mut grande = base_ceu();
+    arquivo(&mut grande, 0)["bytes"] = json!(ARQUIVO_MAXIMO_BYTES + 1);
+    recusado(&grande);
+}
+
+#[test]
+fn soma_acima_do_teto_e_recusada() {
+    // Sete céus de 60 MiB cada: cada um cabe no limite de arquivo, a soma (420 MiB) não cabe no teto de 400 MiB.
+    let sessenta_mib = 60 * 1024 * 1024;
+    let itens: Vec<Value> = (0..7)
+        .map(|i| {
+            let mut it = item_ceu(&format!("fonte/c{i}"), &format!("ceus/c{i}.hdr"));
+            it["arquivos"] = json!([arq(&format!("ceus/c{i}.hdr"), "ceu", sessenta_mib)]);
+            it
+        })
+        .collect();
+    recusado_com(&manifesto(itens), "teto");
+}
+
+#[test]
+fn material_sem_cor_e_recusado() {
+    let mut doc = base_material();
+    item(&mut doc)["arquivos"]
+        .as_array_mut()
+        .expect("lista")
+        .retain(|a| a["papel"] != "cor");
+    recusado_com(&doc, "cor");
+}
+
+#[test]
+fn material_sem_tamanho_mm_e_recusado() {
+    let mut doc = base_material();
+    item(&mut doc)
+        .as_object_mut()
+        .expect("objeto")
+        .remove("tamanho_mm");
+    recusado_com(&doc, "tamanho_mm");
+}
+
+#[test]
+fn tamanho_mm_fora_da_faixa_e_recusado() {
+    for tamanho in [
+        json!([0.0, 600.0]),
+        json!([600.0, 1e9]),
+        json!([-5.0, 600.0]),
+    ] {
+        let mut doc = base_material();
+        item(&mut doc)["tamanho_mm"] = tamanho;
+        recusado(&doc);
+    }
+}
+
+#[test]
+fn valores_fora_da_faixa_sao_recusados() {
+    let mut rugosidade = base_material();
+    item(&mut rugosidade)["valores"] = json!({ "rugosidade": 1.5 });
+    recusado_com(&rugosidade, "valores");
+
+    let mut indice = base_material();
+    item(&mut indice)["valores"] = json!({ "indice_refracao": 0.5 });
+    recusado_com(&indice, "valores");
+}
+
+#[test]
+fn data_invalida_e_recusada() {
+    let mut doc = base_ceu();
+    item(&mut doc)["obtido_em"] = json!("2026-13-01");
+    recusado_com(&doc, "data");
+
+    let mut formato = base_ceu();
+    item(&mut formato)["obtido_em"] = json!("05/12/2026");
+    recusado_com(&formato, "data");
+}
+
+#[test]
+fn url_http_e_recusada() {
+    let mut doc = base_ceu();
+    item(&mut doc)["url"] = json!("http://polyhaven.com/a/quarry_01");
+    recusado_com(&doc, "https");
+}
+
+#[test]
+fn textos_vazios_ou_longos_ou_com_controle_sao_recusados() {
+    let mut vazio = base_ceu();
+    item(&mut vazio)["autor"] = json!("   ");
+    recusado_com(&vazio, "autor");
+
+    let mut longo = base_ceu();
+    item(&mut longo)["nome"] = json!("x".repeat(121));
+    recusado_com(&longo, "nome");
+
+    let mut controle = base_ceu();
+    item(&mut controle)["fonte"] = json!("Poly\u{0007}Haven");
+    recusado_com(&controle, "fonte");
+}
+
+#[test]
+fn revisao_zero_e_recusada() {
+    let mut doc = base_ceu();
+    item(&mut doc)["revisao"] = json!(0);
+    recusado_com(&doc, "revisão");
+}

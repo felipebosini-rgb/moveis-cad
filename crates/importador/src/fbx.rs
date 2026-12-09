@@ -79,16 +79,21 @@
 //!   processo inteiro. O ufbx é bem testado, e o fuzz local não achou nenhum caso, mas
 //!   isolar de fato exige um processo à parte (não feito).
 
+#[cfg(not(target_arch = "wasm32"))]
 mod conversao;
 mod erro;
 
 pub use erro::ErroFbx;
 
-use crate::cena::{Cena, Limites, Opcoes};
+#[cfg(not(target_arch = "wasm32"))]
+use crate::cena::Limites;
+use crate::cena::{Cena, Opcoes};
 use crate::recursos::Recursos;
+#[cfg(not(target_arch = "wasm32"))]
 use std::panic::AssertUnwindSafe;
 
 /// Pilha da thread de leitura: folga para as partes recursivas da biblioteca.
+#[cfg(not(target_arch = "wasm32"))]
 const PILHA_DA_LEITURA: usize = 32 * 1024 * 1024;
 
 /// Lê um arquivo FBX (binário ou ASCII) a partir dos seus bytes.
@@ -96,6 +101,7 @@ const PILHA_DA_LEITURA: usize = 32 * 1024 * 1024;
 /// `recursos` não é usado: o FBX não abre arquivos externos (texturas só entram por
 /// nome). Para bytes corrompidos o resultado é um [`ErroFbx`], não um pânico. Veja os
 /// detalhes e decisões na documentação do módulo.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn ler_fbx(bytes: &[u8], _recursos: &dyn Recursos, opcoes: &Opcoes) -> Result<Cena, ErroFbx> {
     let limites = opcoes.limites;
     if bytes.len() > limites.tamanho_max_bytes {
@@ -128,14 +134,26 @@ pub fn ler_fbx(bytes: &[u8], _recursos: &dyn Recursos, opcoes: &Opcoes) -> Resul
     })
 }
 
+/// No wasm32 não há a biblioteca do ufbx (ela é só para as plataformas nativas): a
+/// detecção de formato continua funcionando, e a leitura devolve este erro claro.
+#[cfg(target_arch = "wasm32")]
+pub fn ler_fbx(_bytes: &[u8], _recursos: &dyn Recursos, _opcoes: &Opcoes) -> Result<Cena, ErroFbx> {
+    Err(ErroFbx::RecursoNaoSuportado {
+        descricao: "leitura de FBX não disponível nesta versão".to_string(),
+    })
+}
+
 /// Folga fixa do teto de memória, em bytes (64 MiB).
+#[cfg(not(target_arch = "wasm32"))]
 const FOLGA_DA_MEMORIA: usize = 64 << 20;
 /// Bytes de memória por byte do arquivo: um array comprimido em zlib pode crescer cerca de
 /// 1000 vezes, então a conta usa 4 vezes o tamanho do arquivo como folga para o que a
 /// biblioteca monta a partir dele (nós, nomes e arrays já lidos).
+#[cfg(not(target_arch = "wasm32"))]
 const MEMORIA_POR_BYTE_DO_ARQUIVO: usize = 4;
 /// Bytes de memória por triângulo permitido (o ufbx gasta cerca de 50 a 80 B por triângulo
 /// e a folga é larga de propósito).
+#[cfg(not(target_arch = "wasm32"))]
 const MEMORIA_POR_TRIANGULO: usize = 256;
 
 /// Teto de memória de **cada alocador** do ufbx (o temporário e o do resultado têm cada um
@@ -146,6 +164,7 @@ const MEMORIA_POR_TRIANGULO: usize = 256;
 /// permitido): o FBX binário pode trazer arrays comprimidos em zlib, e um arquivo de
 /// poucos KB pode pedir centenas de MB ou GB. Com o teto antigo (proporcional ao máximo),
 /// uma bomba de 2 MB chegava a mais de 2 GB de memória antes de ser recusada.
+#[cfg(not(target_arch = "wasm32"))]
 fn memoria_da_leitura(limites: &Limites, tamanho_do_arquivo: usize) -> usize {
     let folga = FOLGA_DA_MEMORIA
         .saturating_add(tamanho_do_arquivo.saturating_mul(MEMORIA_POR_BYTE_DO_ARQUIVO))
@@ -157,7 +176,7 @@ fn memoria_da_leitura(limites: &Limites, tamanho_do_arquivo: usize) -> usize {
     limites.tamanho_max_bytes.saturating_mul(8).min(folga)
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(target_arch = "wasm32")))]
 mod testes {
     use super::*;
 

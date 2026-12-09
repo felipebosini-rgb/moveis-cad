@@ -12,11 +12,15 @@
 //! - [`manifesto`]: tipos do `acervo.json`, limites e validação ([`ler_manifesto`], [`validar_manifesto`]).
 //! - [`pasta`]: a pasta instalada ([`Acervo`]): conferência por tamanho ou sha256, leitura conferida.
 //! - [`erro`]: [`ErroAcervo`] e [`Problema`], com mensagens em português.
+//! - [`curadoria`] (feature `curadoria`): transforma originais em arquivos do acervo e gera o ZIP.
 #![forbid(unsafe_code)]
 
 pub mod erro;
 pub mod manifesto;
 pub mod pasta;
+
+#[cfg(feature = "curadoria")]
+pub mod curadoria;
 
 pub use erro::{ErroAcervo, Problema};
 pub use manifesto::{

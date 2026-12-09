@@ -155,11 +155,13 @@ dependencies = [
 name = "acervo"
 version = "0.1.0"
 dependencies = [
+ "image",
  "proptest",
  "serde",
  "serde_json",
  "sha2",
  "tempfile",
+ "zip",
 ]
 
 [[package]]

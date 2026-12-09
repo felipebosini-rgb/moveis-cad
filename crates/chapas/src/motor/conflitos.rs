@@ -51,6 +51,7 @@ enum TipoVao {
     Fixas,
     Regulaveis,
     Gaveteiro,
+    FerragemDeCanto,
 }
 
 fn tipo_do_item(i: &Item) -> TipoVao {
@@ -58,6 +59,7 @@ fn tipo_do_item(i: &Item) -> TipoVao {
         Item::PrateleiraFixa { .. } => TipoVao::Fixas,
         Item::PrateleirasRegulaveis { .. } => TipoVao::Regulaveis,
         Item::Gaveteiro { .. } => TipoVao::Gaveteiro,
+        Item::FerragemDeCanto { .. } => TipoVao::FerragemDeCanto,
     }
 }
 
@@ -66,6 +68,7 @@ const fn nome_do_item(i: &Item) -> &'static str {
         Item::PrateleiraFixa { .. } => "prateleira fixa",
         Item::PrateleirasRegulaveis { .. } => "prateleiras reguláveis",
         Item::Gaveteiro { .. } => "gaveteiro",
+        Item::FerragemDeCanto { .. } => "ferragem de canto",
     }
 }
 

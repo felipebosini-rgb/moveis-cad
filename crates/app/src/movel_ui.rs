@@ -247,6 +247,7 @@ fn nome_do_tipo(t: TipoFrente) -> &'static str {
         TipoFrente::Correr => "Correr",
         TipoFrente::Fixa => "Fixa",
         TipoFrente::Aberto => "Aberto",
+        TipoFrente::PortaDeCanto => "Porta de canto",
     }
 }
 

@@ -1397,6 +1397,7 @@ fn colisoes(achados: &[Achado]) -> Vec<&Achado> {
 
 fn porta_de_abrir(no: u32, cobre: Vec<u32>, sobreposicao: Sobreposicao) -> Frente {
     Frente {
+        ligacao: None,
         no,
         cobre,
         tipo: TipoFrente::Porta {

@@ -313,6 +313,8 @@ impl Construcao<'_> {
         let mut fixas: Vec<(Medida, Medida, u32)> = Vec::new();
         for item in itens {
             match item {
+                // A ferragem de canto não gera chapa (passo do canto, na etapa do motor 9).
+                Item::FerragemDeCanto { .. } => {}
                 Item::PrateleiraFixa { no, altura } => {
                     let topo = match altura {
                         Tamanho::Fixo(h) => g.z.0 + arredondar(*h),

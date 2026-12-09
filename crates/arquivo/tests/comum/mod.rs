@@ -240,6 +240,7 @@ pub fn projeto_completo_v6() -> Projeto {
                     }]),
                 },
                 frentes: vec![Frente {
+                    ligacao: None,
                     no: 4,
                     cobre: vec![2],
                     tipo: TipoFrente::Porta {
@@ -440,6 +441,7 @@ pub fn projeto_completo_v8() -> Projeto {
                     conteudo: Conteudo::Livre(Vec::new()),
                 },
                 frentes: vec![Frente {
+                    ligacao: None,
                     no: 6,
                     cobre: vec![5],
                     tipo: TipoFrente::Correr,
@@ -573,6 +575,100 @@ pub fn projeto_completo_v11() -> Projeto {
 /// `trechos`): o [`projeto_completo`] mais vistas nomeadas, pranchas (com carimbo e janelas de
 /// vista, uma delas solta e travada) e o desenho livre de uma vista. Montado por transação, com
 /// identificadores fixos. Como o arquivo v4 abre convertido, é o que o exemplo v4 vira ao abrir.
+/// O completo da versão 12: o da 11 com a porta de canto (`porta_de_canto`) do trecho A do móvel
+/// `0x78`, com a dobradiça de ligação, e a ferragem de canto (carrossel) no vão do canto. O vão 0
+/// do trecho A vira dividido em dois: o vão 7, coberto pela porta de canto (frente 10), leva a
+/// ferragem de canto (item 0x1e, nó 8); o vão 9 leva a prateleira fixa que estava no vão 0 (nó 1).
+pub fn projeto_completo_v12() -> Projeto {
+    use modelo::{
+        Conteudo, Frente, Id, Item, ItemFerragem, Movel, Parte, RegraFuracao, Sentido,
+        Sobreposicao, Tamanho, TipoFrente, Vao,
+    };
+    fn fixo<T>(n: u128) -> Id<T> {
+        Id::de_uuid(Uuid::from_u128(n))
+    }
+    let mut p = projeto_completo_v11();
+    let movel: Id<Movel> = fixo(0x78);
+    p.transacao("porta de canto e ferragem de canto", |tx| {
+        let item = |nome: &str, codigo: &str, tipo: &str, regra: RegraFuracao| ItemFerragem {
+            nome: nome.into(),
+            codigo: codigo.into(),
+            revisao: 1,
+            tipo: tipo.into(),
+            unidade: "un".into(),
+            pecas_por_unidade: 1,
+            codigos_externos: Default::default(),
+            regra,
+            conferido_em: None,
+        };
+        tx.inserir_com_id(
+            fixo(0x1e),
+            item(
+                "Ferragem de canto carrossel (a conferir)",
+                "CAR-1",
+                "ferragem de canto",
+                RegraFuracao::carrossel(),
+            ),
+        )?;
+        tx.inserir_com_id(
+            fixo(0x1f),
+            item(
+                "Dobradiça de ligação (a conferir)",
+                "DLI-1",
+                "dobradiça de ligação",
+                RegraFuracao::dobradica_de_ligacao(),
+            ),
+        )?;
+        tx.alterar(movel, |m| {
+            let r = m.receita.as_mut().expect("o móvel 0x78 tem receita");
+            let interior = Vao {
+                no: 0,
+                conteudo: Conteudo::Dividido {
+                    sentido: Sentido::Vertical,
+                    partes: vec![
+                        Parte::nova(
+                            Tamanho::Proporcao(1),
+                            Vao {
+                                no: 7,
+                                conteudo: Conteudo::Livre(vec![Item::FerragemDeCanto {
+                                    no: 8,
+                                    item: fixo(0x1e),
+                                }]),
+                            },
+                        ),
+                        Parte::nova(
+                            Tamanho::Proporcao(1),
+                            Vao {
+                                no: 9,
+                                conteudo: Conteudo::Livre(vec![Item::PrateleiraFixa {
+                                    no: 1,
+                                    altura: Tamanho::Proporcao(2),
+                                }]),
+                            },
+                        ),
+                    ],
+                },
+            };
+            let trecho = &mut r.trechos[0];
+            trecho.interior = interior;
+            trecho.frentes.push(Frente {
+                no: 10,
+                cobre: vec![7],
+                tipo: TipoFrente::PortaDeCanto,
+                sobreposicao: Sobreposicao::Total,
+                dobradica: None,
+                puxador: None,
+                pistao: None,
+                ligacao: Some(fixo(0x1f)),
+                correr: None,
+            });
+            r.proximo_no = 11;
+        })
+    })
+    .expect("a porta de canto e a ferragem de canto entram no móvel 0x78");
+    p
+}
+
 pub fn projeto_completo_v4() -> Projeto {
     use modelo::{
         DefinicaoDeVista, DirecaoCardeal, EscalaDaVista, EscopoDaVista, FormatoDaPrancha, Id,

@@ -302,6 +302,10 @@ pub enum RegraFuracao {
     Pistao(RegraPistao),
     /// Trilho (superior e inferior) da porta de correr: ver [`RegraTrilho`].
     Trilho(RegraTrilho),
+    /// Dobradiça de ligação entre as folhas da porta de canto: ver [`RegraDobradicaDeLigacao`].
+    DobradicaDeLigacao(RegraDobradicaDeLigacao),
+    /// Ferragem de canto (carrossel, meia-lua ou canto mágico): ver [`RegraFerragemDeCanto`].
+    FerragemDeCanto(RegraFerragemDeCanto),
     /// Ferragem que não fura nem rasga peça nenhuma (o kit de roldanas da porta de correr, por
     /// exemplo): entra na lista de compras e na ficha da peça, mas não gera usinagem.
     SemUsinagem,
@@ -359,6 +363,34 @@ impl RegraFuracao {
     /// Regra sem furação (o kit de roldanas): não há medida a conferir.
     pub fn sem_usinagem() -> Self {
         RegraFuracao::SemUsinagem
+    }
+    #[doc = doc_valores_iniciais!()]
+    /// As medidas da dobradiça de ligação são **proposta, a conferir com a ficha técnica do
+    /// fabricante**.
+    pub fn dobradica_de_ligacao() -> Self {
+        RegraFuracao::DobradicaDeLigacao(RegraDobradicaDeLigacao::default())
+    }
+    #[doc = doc_valores_iniciais!()]
+    /// As medidas da ferragem de canto são **proposta, a conferir com a ficha técnica do
+    /// fabricante**. Carrossel: os valores de [`RegraFerragemDeCanto::default`].
+    pub fn carrossel() -> Self {
+        RegraFuracao::FerragemDeCanto(RegraFerragemDeCanto::do_tipo(
+            TipoFerragemDeCanto::Carrossel,
+        ))
+    }
+    #[doc = doc_valores_iniciais!()]
+    /// As medidas da ferragem de canto são **proposta, a conferir com a ficha técnica do
+    /// fabricante**.
+    pub fn meia_lua() -> Self {
+        RegraFuracao::FerragemDeCanto(RegraFerragemDeCanto::do_tipo(TipoFerragemDeCanto::MeiaLua))
+    }
+    #[doc = doc_valores_iniciais!()]
+    /// As medidas da ferragem de canto são **proposta, a conferir com a ficha técnica do
+    /// fabricante**.
+    pub fn canto_magico() -> Self {
+        RegraFuracao::FerragemDeCanto(RegraFerragemDeCanto::do_tipo(
+            TipoFerragemDeCanto::CantoMagico,
+        ))
     }
 }
 
@@ -527,6 +559,179 @@ impl Default for RegraDobradicaCaneco {
             ]),
             distancia_extremas: d(1000),
         }
+    }
+}
+
+/// Dobradiça de ligação da porta de canto em L: caneco na face interna da folha de S e dois
+/// furos de base na face interna da folha de P. Os campos são planos (a planilha não edita
+/// listas).
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct RegraDobradicaDeLigacao {
+    pub diametro_caneco: Medida,
+    pub profundidade_caneco: Medida,
+    /// Centro do caneco até a borda da folha de S do lado da folha de P.
+    pub distancia_caneco_borda: Medida,
+    pub diametro_furo_base: Medida,
+    pub profundidade_furo_base: Medida,
+    /// Centro dos furos de base até a borda da folha de P do lado do canto.
+    pub distancia_base_borda: Medida,
+    /// Distância entre os dois furos de base, na vertical.
+    pub distancia_entre_furos_base: Medida,
+    /// Quantidade por altura da folha de S.
+    pub quantidade: TabelaQuantidade,
+    /// Dobradiças extremas a esta distância das pontas; as demais distribuídas por igual.
+    pub distancia_extremas: Medida,
+}
+
+impl Default for RegraDobradicaDeLigacao {
+    #[doc = doc_valores_iniciais!()]
+    fn default() -> Self {
+        let faixa = |ate: Option<i32>, quantidade| FaixaQuantidade {
+            ate: ate.map(d),
+            quantidade,
+        };
+        RegraDobradicaDeLigacao {
+            diametro_caneco: d(350),
+            profundidade_caneco: d(125),
+            distancia_caneco_borda: d(225),
+            diametro_furo_base: d(50),
+            profundidade_furo_base: d(120),
+            distancia_base_borda: d(370),
+            distancia_entre_furos_base: d(320),
+            quantidade: TabelaQuantidade(vec![
+                faixa(Some(9000), 2),
+                faixa(Some(16000), 3),
+                faixa(Some(20000), 4),
+                faixa(None, 5),
+            ]),
+            distancia_extremas: d(1000),
+        }
+    }
+}
+
+/// Tipo de ferragem de canto: o modelo de peça (carrossel, meia-lua ou canto mágico). No JSON é
+/// o nome em minúsculas (`"carrossel"`, `"meia_lua"`, `"canto_magico"`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TipoFerragemDeCanto {
+    Carrossel,
+    MeiaLua,
+    CantoMagico,
+}
+
+/// Como a ferragem de canto se prende: à base e ao tampo do vão, ou à lateral da abertura.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FixacaoDeCanto {
+    BaseETampo,
+    LateralDaAbertura,
+}
+
+/// Lado de referência dos furos: o canto do móvel ou a abertura do vão.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LadoDeReferencia {
+    Canto,
+    Abertura,
+}
+
+/// De onde se mede a profundidade dos furos: da frente ou do fundo do vão.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReferenciaDeProfundidade {
+    Frente,
+    Fundo,
+}
+
+/// Ferragem de canto (carrossel, meia-lua ou canto mágico) num vão livre do canto: a área
+/// mínima do vão, a fixação, e a linha de furos (quantos, diâmetro, profundidade e onde ficam).
+/// Os campos são planos (a planilha não edita listas). Ver [`RegraFerragemDeCanto::do_tipo`] para
+/// os valores iniciais de cada tipo.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct RegraFerragemDeCanto {
+    pub tipo: TipoFerragemDeCanto,
+    /// Área livre mínima do vão (x, y e z), na folga de dentro do vão.
+    pub largura_minima: Medida,
+    pub profundidade_minima: Medida,
+    pub altura_minima: Medida,
+    pub fixacao: FixacaoDeCanto,
+    /// Quantidade de furos em cada linha.
+    pub furos: u8,
+    pub diametro_furo: Medida,
+    pub profundidade_furo: Medida,
+    /// Distância da face de referência (`lado`) até a linha de furos, para dentro do vão.
+    pub distancia_lado: Medida,
+    pub lado: LadoDeReferencia,
+    /// Distância da face de referência da profundidade (`profundidade`) até a linha de furos.
+    pub distancia_profundidade: Medida,
+    pub profundidade: ReferenciaDeProfundidade,
+    /// Passo dos furos na mesma linha.
+    pub distancia_entre_furos: Medida,
+    /// Altura do primeiro furo a partir do fundo do vão (só a lateral usa).
+    pub altura_primeiro_furo: Medida,
+}
+
+impl RegraFerragemDeCanto {
+    /// Os valores iniciais de cada tipo de ferragem de canto (tabela de proposta).
+    pub fn do_tipo(tipo: TipoFerragemDeCanto) -> Self {
+        match tipo {
+            TipoFerragemDeCanto::Carrossel => RegraFerragemDeCanto {
+                tipo,
+                largura_minima: d(8000),
+                profundidade_minima: d(5000),
+                altura_minima: d(6000),
+                fixacao: FixacaoDeCanto::BaseETampo,
+                furos: 3,
+                diametro_furo: d(40),
+                profundidade_furo: d(100),
+                distancia_lado: d(4500),
+                lado: LadoDeReferencia::Canto,
+                distancia_profundidade: d(4500),
+                profundidade: ReferenciaDeProfundidade::Fundo,
+                distancia_entre_furos: d(320),
+                altura_primeiro_furo: d(0),
+            },
+            TipoFerragemDeCanto::MeiaLua => RegraFerragemDeCanto {
+                tipo,
+                largura_minima: d(8000),
+                profundidade_minima: d(4800),
+                altura_minima: d(5000),
+                fixacao: FixacaoDeCanto::BaseETampo,
+                furos: 3,
+                diametro_furo: d(40),
+                profundidade_furo: d(100),
+                distancia_lado: d(2250),
+                lado: LadoDeReferencia::Abertura,
+                distancia_profundidade: d(2500),
+                profundidade: ReferenciaDeProfundidade::Frente,
+                distancia_entre_furos: d(320),
+                altura_primeiro_furo: d(0),
+            },
+            TipoFerragemDeCanto::CantoMagico => RegraFerragemDeCanto {
+                tipo,
+                largura_minima: d(9000),
+                profundidade_minima: d(4800),
+                altura_minima: d(5500),
+                fixacao: FixacaoDeCanto::LateralDaAbertura,
+                furos: 4,
+                diametro_furo: d(40),
+                profundidade_furo: d(100),
+                distancia_lado: d(0),
+                lado: LadoDeReferencia::Abertura,
+                distancia_profundidade: d(370),
+                profundidade: ReferenciaDeProfundidade::Frente,
+                distancia_entre_furos: d(320),
+                altura_primeiro_furo: d(1000),
+            },
+        }
+    }
+}
+
+/// Os valores iniciais são os do carrossel (ver [`RegraFerragemDeCanto::do_tipo`]).
+impl Default for RegraFerragemDeCanto {
+    #[doc = doc_valores_iniciais!()]
+    fn default() -> Self {
+        RegraFerragemDeCanto::do_tipo(TipoFerragemDeCanto::Carrossel)
     }
 }
 

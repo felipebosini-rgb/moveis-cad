@@ -697,6 +697,7 @@ fn trocar_a_montagem_exige_a_frente() {
 /// Uma porta de abrir `Total` com a dobradiça dada.
 fn porta_total(no: u32, cobre: Vec<u32>, dobradica: Id<ItemFerragem>) -> Frente {
     Frente {
+        ligacao: None,
         no,
         cobre,
         tipo: TipoFrente::Porta {

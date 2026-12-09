@@ -114,7 +114,9 @@ pub(super) fn porta_e_lateral<'a>(
 /// Quantas chapas o modelo de regra une.
 const fn chapas_esperadas(regra: &RegraFuracao) -> usize {
     match regra {
-        RegraFuracao::Puxador(_) | RegraFuracao::SemUsinagem => 1,
+        RegraFuracao::Puxador(_) | RegraFuracao::SemUsinagem | RegraFuracao::FerragemDeCanto(_) => {
+            1
+        }
         _ => 2,
     }
 }
@@ -273,6 +275,7 @@ fn problemas_de_espessura(
             }
         }
         RegraFuracao::Puxador(_) | RegraFuracao::SemUsinagem => {}
+        RegraFuracao::DobradicaDeLigacao(_) | RegraFuracao::FerragemDeCanto(_) => {}
     }
     p
 }

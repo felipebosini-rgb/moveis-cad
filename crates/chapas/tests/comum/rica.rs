@@ -303,6 +303,7 @@ pub fn montar_rica(g: &ReceitaRica) -> Receita {
                 Sobreposicao::Embutida,
             ][usize::from(f.sobreposicao % 3)];
             Some(Frente {
+                ligacao: None,
                 no: n,
                 cobre: vec![alvo],
                 tipo,

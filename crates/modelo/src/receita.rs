@@ -459,6 +459,10 @@ pub enum Item {
         #[serde(default, skip_serializing_if = "ConstrucaoDoGaveteiro::vazia")]
         construcao: ConstrucaoDoGaveteiro,
     },
+    /// Ferragem de canto (carrossel, meia-lua ou canto mágico) num vão livre do canto: não gera
+    /// chapa, só furos nas peças do vão (base e tampo, ou a lateral da abertura). O item tem a
+    /// regra [`RegraFuracao::FerragemDeCanto`](crate::RegraFuracao::FerragemDeCanto).
+    FerragemDeCanto { no: u32, item: Id<ItemFerragem> },
 }
 
 /// Maior valor aceito em cada medida de [`ConstrucaoDoGaveteiro`] (1 m: nenhuma folga, recuo ou
@@ -551,7 +555,8 @@ impl Item {
         match self {
             Item::PrateleiraFixa { no, .. }
             | Item::PrateleirasRegulaveis { no, .. }
-            | Item::Gaveteiro { no, .. } => *no,
+            | Item::Gaveteiro { no, .. }
+            | Item::FerragemDeCanto { no, .. } => *no,
         }
     }
 }
@@ -570,6 +575,11 @@ pub struct Frente {
     /// basculante usa; ausente no JSON vale `None`, e `None` não é gravado.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pistao: Option<Id<ItemFerragem>>,
+    /// Dobradiça de ligação entre as duas folhas da porta de canto (a folha de P e a de S).
+    /// Só a frente [`TipoFrente::PortaDeCanto`] usa; ausente no JSON vale `None`, e `None` não é
+    /// gravado.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ligacao: Option<Id<ItemFerragem>>,
     /// As folhas da porta de correr. Só a frente [`TipoFrente::Correr`] usa (e precisa dele); a
     /// validação recusa o contrário. Ausente no JSON vale `None`, e `None` não é gravado.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -644,6 +654,10 @@ pub enum TipoFrente {
     /// Portas de correr (duas ou mais folhas num trilho): os dados ficam em
     /// [`Frente::correr`].
     Correr,
+    /// Porta do vão do canto do trecho que passa (P). No canto **aberto** sai em L: a folha de P
+    /// e a folha de S (a do trecho que para) unidas pela dobradiça de ligação
+    /// ([`Frente::ligacao`]). No canto **cego** sai só a folha de P, na parte visível do vão.
+    PortaDeCanto,
 }
 
 /// Como a frente fica em relação à caixa.

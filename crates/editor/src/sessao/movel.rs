@@ -167,6 +167,7 @@ impl Montagem<'_> {
             dobradica: self.f.dobradica,
             puxador: self.f.puxador,
             pistao: None,
+            ligacao: None,
             correr: None,
         }
     }

@@ -116,13 +116,17 @@ pub fn nome_do_modelo(regra: &RegraFuracao) -> &'static str {
         RegraFuracao::Pistao(_) => "pistao",
         RegraFuracao::Trilho(_) => "trilho",
         RegraFuracao::SemUsinagem => "sem_usinagem",
+        RegraFuracao::DobradicaDeLigacao(_) => "dobradica_de_ligacao",
+        RegraFuracao::FerragemDeCanto(_) => "ferragem_de_canto",
     }
 }
 
 /// Quantas chapas o modelo de regra une.
 pub const fn chapas_do_modelo(regra: &RegraFuracao) -> usize {
     match regra {
-        RegraFuracao::Puxador(_) | RegraFuracao::SemUsinagem => 1,
+        RegraFuracao::Puxador(_) | RegraFuracao::SemUsinagem | RegraFuracao::FerragemDeCanto(_) => {
+            1
+        }
         _ => 2,
     }
 }
@@ -188,6 +192,11 @@ pub fn calcular(
             usinagens: Vec::new(),
             eixo: Eixo::X,
         }),
+        // Ainda sem planejamento: a dobradiça de ligação e a ferragem de canto entram nas
+        // próximas etapas do motor 9 (a porta de canto ainda não sai).
+        RegraFuracao::DobradicaDeLigacao(_) | RegraFuracao::FerragemDeCanto(_) => Err(
+            ErroRegra::GeometriaInvalida("regra de canto ainda não planejada pelo motor"),
+        ),
         RegraFuracao::Puxador(r) => match pecas {
             [b] => Ok(puxador::puxador(r, b, posicao, afastamento, origem)),
             _ => Err(ErroRegra::QuantidadeDeChapas {

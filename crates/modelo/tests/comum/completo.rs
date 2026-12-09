@@ -83,6 +83,7 @@ pub fn aereo() -> Movel {
         )
     };
     let frente = |no, cobre, tipo, sobreposicao| Frente {
+        ligacao: None,
         no,
         cobre: vec![cobre],
         tipo,

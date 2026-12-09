@@ -1579,6 +1579,7 @@ fn aplicar_na_copia(
                 dobradica: if correr.is_some() { None } else { *dobradica },
                 puxador: *puxador,
                 pistao: None,
+                ligacao: None,
                 correr,
             });
         }
@@ -2000,6 +2001,7 @@ fn linhas_de_vao(
                                     "prateleiras reguláveis"
                                 }
                             ),
+                            Item::FerragemDeCanto { .. } => "Ferragem de canto".to_owned(),
                             Item::Gaveteiro { frentes, .. } => format!(
                                 "Gaveteiro de {} {}",
                                 frentes.len(),

@@ -377,6 +377,7 @@ fn movel_aleatorio() -> BoxedStrategy<Movel> {
                             conteudo: Conteudo::Livre(vec![]),
                         },
                         frentes: vec![Frente {
+                            ligacao: None,
                             no: 1,
                             cobre: vec![0],
                             tipo: if basculante {

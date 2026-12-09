@@ -155,7 +155,7 @@ impl Construcao<'_> {
             let lim = LimitesFrente::de(&refs);
             match f.tipo {
                 // Tratada antes (a caixa dela é a do vão das portas, não a de uma frente comum).
-                TipoFrente::Aberto | TipoFrente::Correr => {}
+                TipoFrente::Aberto | TipoFrente::Correr | TipoFrente::PortaDeCanto => {}
                 TipoFrente::Fixa => {
                     self.nova_peca(
                         Chave::no_trecho(self.indice, f.no, Papel::FrenteFixa, 0),

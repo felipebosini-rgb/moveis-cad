@@ -87,11 +87,12 @@ pub use ambiente::{Abertura, Ambiente, LadoReferencia, Parede, SentidoAbertura, 
 pub use apresentacao::{Camera, Cena, Desenho2D, DonoDesenho, Etiqueta, Projecao};
 pub use aviso::{AvisoAceito, RefObjeto};
 pub use catalogo::{
-    AparenciaMaterial, Conferencia, FaixaQuantidade, FixacaoTrilho, ItemFerragem, Material,
-    PLANOS_MAXIMOS_DO_TRILHO, PLANOS_MINIMOS_DO_TRILHO, PadraoMaterial, ProfundidadeTambor,
-    RegraCavilha, RegraCorredicaTelescopica, RegraDobradicaCaneco, RegraFuracao, RegraMinifix,
-    RegraParafusoMontagem, RegraPistao, RegraPuxador, RegraSuportePrateleira, RegraTrilho,
-    TabelaQuantidade, TipoMaterial,
+    AparenciaMaterial, Conferencia, FaixaQuantidade, FixacaoDeCanto, FixacaoTrilho, ItemFerragem,
+    LadoDeReferencia, Material, PLANOS_MAXIMOS_DO_TRILHO, PLANOS_MINIMOS_DO_TRILHO, PadraoMaterial,
+    ProfundidadeTambor, ReferenciaDeProfundidade, RegraCavilha, RegraCorredicaTelescopica,
+    RegraDobradicaCaneco, RegraDobradicaDeLigacao, RegraFerragemDeCanto, RegraFuracao,
+    RegraMinifix, RegraParafusoMontagem, RegraPistao, RegraPuxador, RegraSuportePrateleira,
+    RegraTrilho, TabelaQuantidade, TipoFerragemDeCanto, TipoMaterial,
 };
 pub use chapa::{Chapa, Fitas, Veio};
 pub use chave::{ChapasDaFerragem, Chave, ChaveFerragem, Origem, Papel, TipoFerragem};

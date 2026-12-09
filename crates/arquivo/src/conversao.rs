@@ -50,7 +50,10 @@ pub struct Conversao {
 /// - 9 → 10: a régua de canto do padrão (`regua_de_canto`) e o papel `regua`: aditivo, só sobe a
 ///   versão ([`de_9_para_10`]);
 /// - 10 → 11: o reforço de canto do padrão (`reforco_de_canto`) e o papel `reforco_de_canto`, e o
-///   tipo de canto `aberto`: aditivo, só sobe a versão ([`de_10_para_11`]).
+///   tipo de canto `aberto`: aditivo, só sobe a versão ([`de_10_para_11`]);
+/// - 11 → 12: a porta de canto (`porta_de_canto`), a dobradiça de ligação (`ligacao` na frente), a
+///   ferragem de canto no vão (`ferragem_de_canto`) e as regras e tipos de ferragem novos:
+///   aditivo, só sobe a versão ([`de_11_para_12`]).
 ///
 /// Um arquivo da versão 1 passa por todas, em cadeia.
 ///
@@ -101,6 +104,10 @@ pub const CONVERSOES: &[Conversao] = &[
         de: 10,
         converter: de_10_para_11,
     },
+    Conversao {
+        de: 11,
+        converter: de_11_para_12,
+    },
 ];
 
 /// Uma conversão do diário de recuperação da versão `de` para `de + 1`. O diário guarda registros
@@ -133,7 +140,9 @@ pub struct ConversaoDeDiario {
 /// - 9 → 10: igual à 7 → 8, só a versão dentro do `meta` muda ([`de_9_para_10_registro`]); o
 ///   projeto de partida passa pela [`de_9_para_10`] ([`de_9_para_10_base`]);
 /// - 10 → 11: igual, só a versão dentro do `meta` muda ([`de_10_para_11_registro`]); o projeto de
-///   partida passa pela [`de_10_para_11`] ([`de_10_para_11_base`]).
+///   partida passa pela [`de_10_para_11`] ([`de_10_para_11_base`]);
+/// - 11 → 12: igual, só a versão dentro do `meta` muda ([`de_11_para_12_registro`]); o projeto de
+///   partida passa pela [`de_11_para_12`] ([`de_11_para_12_base`]).
 ///
 /// Não há de 1 ou 2 para a frente: os registros dessas versões carregam desenhos no formato
 /// antigo (`conteudo` em vez de `documento`) e objetos sem os campos novos da versão 2, e o
@@ -178,6 +187,11 @@ pub const CONVERSOES_DE_DIARIO: &[ConversaoDeDiario] = &[
         de: 10,
         registro: de_10_para_11_registro,
         base: de_10_para_11_base,
+    },
+    ConversaoDeDiario {
+        de: 11,
+        registro: de_11_para_12_registro,
+        base: de_11_para_12_base,
     },
 ];
 
@@ -1071,6 +1085,53 @@ pub fn de_10_para_11_base(projeto: &mut Value) -> Result<(), String> {
         desenhos: Map::new(),
     };
     let resultado = de_10_para_11(&mut dados);
+    *projeto = dados.projeto;
+    resultado
+}
+
+/// 11 → 12 (porta de canto, dobradiça de ligação, ferragem de canto e as regras e os tipos de
+/// ferragem novos), sobre o `projeto.json`: passa `meta.versao_formato` de 11 para 12. Os campos
+/// novos são opcionais (a `ligacao` da frente some quando vazia) e nenhum dado existente muda;
+/// nada mais muda. Exige `meta.versao_formato == 11`; falha sem mexer em nada se não confere.
+pub fn de_11_para_12(dados: &mut DadosJson) -> Result<(), String> {
+    let meta = dados
+        .projeto
+        .get_mut("meta")
+        .and_then(Value::as_object_mut)
+        .ok_or("projeto.json: o campo \"meta\" não existe ou não é um objeto JSON")?;
+    match meta.get("versao_formato").and_then(Value::as_u64) {
+        Some(11) => {}
+        Some(outra) => {
+            return Err(format!(
+                "manifesto e projeto discordam: o manifesto diz versão 11, mas projeto.json diz versão {outra} em meta.versao_formato"
+            ));
+        }
+        None => {
+            return Err(
+                "manifesto e projeto discordam: o manifesto diz versão 11, mas projeto.json não tem meta.versao_formato (ou não é um número inteiro)"
+                    .into(),
+            );
+        }
+    }
+    meta.insert("versao_formato".into(), Value::from(12));
+    Ok(())
+}
+
+/// 11 → 12 sobre um registro do diário: como a [`de_10_para_11_registro`], o `versao_formato` das
+/// alterações de `meta` passa de 11 para 12. As demais alterações não mudam.
+pub fn de_11_para_12_registro(registro: &mut Value) -> Result<(), String> {
+    subir_versao_do_meta_no_registro(registro, 11)
+}
+
+/// 11 → 12 sobre o projeto de partida do cabeçalho do diário: a mesma conversão do
+/// `projeto.json` ([`de_11_para_12`]).
+pub fn de_11_para_12_base(projeto: &mut Value) -> Result<(), String> {
+    let mut dados = DadosJson {
+        manifesto: Value::Null,
+        projeto: std::mem::take(projeto),
+        desenhos: Map::new(),
+    };
+    let resultado = de_11_para_12(&mut dados);
     *projeto = dados.projeto;
     resultado
 }

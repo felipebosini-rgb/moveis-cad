@@ -1,0 +1,27 @@
+[package]
+name = "acervo"
+description = "Acervo do Axiordos Arq (materiais, céus e objetos CC0-1.0 e Apache-2.0): manifesto, conferência da pasta instalada e curadoria."
+edition.workspace = true
+rust-version.workspace = true
+version.workspace = true
+publish.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+# Só a curadoria (feature `curadoria`) precisa de imagem e ZIP: o programa principal, que só lê o acervo, não os compila.
+image = { workspace = true, optional = true }
+zip = { workspace = true, optional = true }
+
+[dev-dependencies]
+proptest.workspace = true
+tempfile = "3"
+
+[features]
+curadoria = ["dep:image", "dep:zip"]
+
+[[bin]]
+name = "curadoria-acervo"
+path = "src/bin/curadoria.rs"
+required-features = ["curadoria"]

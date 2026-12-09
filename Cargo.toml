@@ -17,6 +17,7 @@ members = [
     "crates/app",
     "crates/render-cena",
     "crates/instalador",
+    "crates/acervo",
 ]
 resolver = "3"
 

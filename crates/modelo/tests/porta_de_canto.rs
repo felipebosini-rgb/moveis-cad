@@ -216,7 +216,7 @@ fn valores_iniciais_da_ferragem_de_canto_sao_os_da_tabela() {
     assert_eq!(k.fixacao, FixacaoDeCanto::LateralDaAbertura);
     assert_eq!(k.furos, 4);
     assert_eq!(k.distancia_lado, mm(0.0));
-    assert_eq!(k.distancia_profundidade, mm(37.0));
+    assert_eq!(k.distancia_profundidade, mm(70.0));
     assert_eq!(k.altura_primeiro_furo, mm(100.0));
 
     // O padrão da regra é o carrossel.

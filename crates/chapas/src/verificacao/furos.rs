@@ -24,6 +24,9 @@
 //!   menos o raio). As outras três bordas continuam conferidas: um caneco levado a 20 mm da
 //!   ponta da porta é aviso. Vale também quando a chapa do calço é de outro móvel (a
 //!   dobradiça aplicada à mão entre móveis): ela é posta no sistema do móvel da porta.
+//! - **A dobradiça de ligação tem a mesma isenção.** Seu caneco fica na folha de S, na borda
+//!   voltada para a folha de P, a `distancia_caneco_borda` dela; a regra é a mesma da dobradiça
+//!   comum (a borda voltada para a chapa que recebe o outro lado da ferragem).
 //! - **A borda coberta pela chapa que chega fica de fora.** Os furos de face de uma junção
 //!   (pino do minifix, cavilha, passante do parafuso) ficam, por projeto da regra, no eixo da
 //!   espessura da chapa que chega. Quando ela chega rente à ponta da peça (a base no pé da
@@ -162,8 +165,8 @@ fn furo_perto(
     ))
 }
 
-/// Se o furo é o caneco de uma dobradiça: a borda da porta do lado das dobradiças e a
-/// distância (em dobro) que a regra fixa da parede do caneco a ela (ver o módulo).
+/// Se o furo é o caneco de uma dobradiça (comum ou de ligação): a borda da porta do lado das
+/// dobradiças e a distância (em dobro) que a regra fixa da parede do caneco a ela (ver o módulo).
 fn isencao_do_caneco(
     conf: &Conferencia<'_>,
     id: Id<Chapa>,
@@ -175,10 +178,12 @@ fn isencao_do_caneco(
         return None;
     };
     let ferragem = conf.projeto.ferragens().obter(f)?;
-    let RegraFuracao::DobradicaCaneco(r) = &conf.item(ferragem)?.regra else {
-        return None;
+    let (diametro_caneco, distancia_caneco_borda) = match &conf.item(ferragem)?.regra {
+        RegraFuracao::DobradicaCaneco(r) => (r.diametro_caneco, r.distancia_caneco_borda),
+        RegraFuracao::DobradicaDeLigacao(r) => (r.diametro_caneco, r.distancia_caneco_borda),
+        _ => return None,
     };
-    if r.diametro_caneco != diametro {
+    if diametro_caneco != diametro {
         return None;
     }
     // A chapa do calço: a outra chapa da ferragem, que pode ser de outro móvel (posta no
@@ -199,7 +204,7 @@ fn isencao_do_caneco(
         _ => return None,
     };
     let borda = porta.face_com_normal(lado).borda()?;
-    let afastamento = ferragem.afastamento.unwrap_or(r.distancia_caneco_borda);
+    let afastamento = ferragem.afastamento.unwrap_or(distancia_caneco_borda);
     Some((borda, dobro(afastamento) - i64::from(diametro.um())))
 }
 

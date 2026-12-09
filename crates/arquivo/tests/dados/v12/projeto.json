@@ -3163,7 +3163,7 @@
           "reforco_de_canto": 80.0,
           "regua_de_canto": 30.0
         },
-        "proximo_no": 11,
+        "proximo_no": 7,
         "trechos": [
           {
             "caixa": {
@@ -3186,70 +3186,20 @@
                 "tipo": "nenhum"
               }
             },
-            "frentes": [
-              {
-                "cobre": [
-                  7
-                ],
-                "dobradica": null,
-                "ligacao": "00000000-0000-0000-0000-00000000001f",
-                "no": 10,
-                "puxador": null,
-                "sobreposicao": "total",
-                "tipo": {
-                  "tipo": "porta_de_canto"
-                }
-              }
-            ],
+            "frentes": [],
             "interior": {
               "conteudo": {
-                "tipo": "dividido",
-                "valor": {
-                  "partes": [
-                    {
-                      "tamanho": {
-                        "tipo": "proporcao",
-                        "valor": 1
-                      },
-                      "vao": {
-                        "conteudo": {
-                          "tipo": "livre",
-                          "valor": [
-                            {
-                              "item": "00000000-0000-0000-0000-00000000001e",
-                              "no": 8,
-                              "tipo": "ferragem_de_canto"
-                            }
-                          ]
-                        },
-                        "no": 7
-                      }
+                "tipo": "livre",
+                "valor": [
+                  {
+                    "altura": {
+                      "tipo": "proporcao",
+                      "valor": 2
                     },
-                    {
-                      "tamanho": {
-                        "tipo": "proporcao",
-                        "valor": 1
-                      },
-                      "vao": {
-                        "conteudo": {
-                          "tipo": "livre",
-                          "valor": [
-                            {
-                              "altura": {
-                                "tipo": "proporcao",
-                                "valor": 2
-                              },
-                              "no": 1,
-                              "tipo": "prateleira_fixa"
-                            }
-                          ]
-                        },
-                        "no": 9
-                      }
-                    }
-                  ],
-                  "sentido": "vertical"
-                }
+                    "no": 1,
+                    "tipo": "prateleira_fixa"
+                  }
+                ]
               },
               "no": 0
             }
@@ -3281,12 +3231,12 @@
                   2
                 ],
                 "dobradica": null,
+                "ligacao": "00000000-0000-0000-0000-00000000001f",
                 "no": 4,
                 "puxador": null,
                 "sobreposicao": "total",
                 "tipo": {
-                  "lado": "esquerda",
-                  "tipo": "porta"
+                  "tipo": "porta_de_canto"
                 }
               }
             ],
@@ -3295,12 +3245,9 @@
                 "tipo": "livre",
                 "valor": [
                   {
-                    "altura": {
-                      "tipo": "proporcao",
-                      "valor": 1
-                    },
+                    "item": "00000000-0000-0000-0000-00000000001e",
                     "no": 3,
-                    "tipo": "prateleira_fixa"
+                    "tipo": "ferragem_de_canto"
                   }
                 ]
               },

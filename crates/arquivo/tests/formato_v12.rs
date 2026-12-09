@@ -5,8 +5,10 @@
 //! em `formato_v11` e `formato_v10` e abrem pelas conversões até a atual.
 //!
 //! O exemplo são as **entradas** do pacote, soltas em `tests/dados/v12/`, e o arquivo ZIP real
-//! `tests/dados/exemplo-v12.axarq` (gravado pelo programa de hoje e **nunca mais regravado**). O
-//! projeto é o [`projeto_completo_v12`].
+//! `tests/dados/exemplo-v12.axarq` (gravado pelo programa de hoje). O projeto é o
+//! [`projeto_completo_v12`]. Ele foi regravado uma vez na correção da revisão do PR 69: a porta de
+//! canto estava no trecho que para (A), o que dava `FrenteInvalida`; agora está no trecho que passa
+//! (B). O formato não mudou, e a versão 12 ainda não saiu (o PR 69 não foi publicado).
 //!
 //! Para gravar (só ao criar o exemplo; recusa se já existe):
 //! `GRAVAR_EXEMPLO=1 cargo test -p arquivo --test formato_v12 -- --ignored`.
@@ -22,9 +24,9 @@ use comum::*;
 use modelo::VERSAO_FORMATO;
 
 /// SHA-256 de `exemplo-v12.axarq`. Se mudar, alguém regravou o arquivo (proibido). Preenchido
-/// depois de gravar o exemplo.
+/// depois de gravar o exemplo (a última gravação foi na correção da revisão do PR 69).
 const SHA256_DO_EXEMPLO_V12: &str =
-    "ed6f9f4f31db1b2525ebed70ca4544f79bb7d647067b3029eb1b238ad2b3fe01";
+    "2f9f58105dcf2ac9650a397573df19ab41c4c0f349c81c683436d4cf27f55b92";
 
 const MINIATURA: &[u8] = &[
     0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
@@ -192,17 +194,15 @@ fn exemplo_v12_tem_o_reforco_de_canto_fora_de_fabrica() {
     let texto = String::from_utf8(projeto.bytes.clone()).unwrap();
     let json: serde_json::Value = serde_json::from_str(&texto).unwrap();
     assert_eq!(json["meta"]["versao_formato"], VERSAO_FORMATO);
-    // A porta de canto (com a dobradiça de ligação) e a ferragem de canto estão no móvel 0x78.
+    // A porta de canto (com a dobradiça de ligação) e a ferragem de canto estão no trecho B (o
+    // que passa pelos dois cantos do U, trecho 1), no vão que vai de um canto ao outro.
     let receita = &json["moveis"]["00000000-0000-0000-0000-000000000078"]["receita"];
-    let frente = &receita["trechos"][0]["frentes"][0];
+    let frente = &receita["trechos"][1]["frentes"][0];
     assert_eq!(frente["tipo"]["tipo"], "porta_de_canto");
     assert_eq!(frente["ligacao"], "00000000-0000-0000-0000-00000000001f");
-    let vao = &receita["trechos"][0]["interior"]["conteudo"]["valor"]["partes"][0]["vao"];
-    assert_eq!(vao["conteudo"]["valor"][0]["tipo"], "ferragem_de_canto");
-    assert_eq!(
-        vao["conteudo"]["valor"][0]["item"],
-        "00000000-0000-0000-0000-00000000001e"
-    );
+    let itens = &receita["trechos"][1]["interior"]["conteudo"]["valor"];
+    assert_eq!(itens[0]["tipo"], "ferragem_de_canto");
+    assert_eq!(itens[0]["item"], "00000000-0000-0000-0000-00000000001e");
     // A régua do padrão do móvel 0x78 (30 mm) é gravada; o valor de fábrica (50 mm) não.
     let padrao = &json["moveis"]["00000000-0000-0000-0000-000000000078"]["receita"]["padrao"];
     assert_eq!(padrao["regua_de_canto"], 30.0);

@@ -776,8 +776,12 @@ impl<'a> Planejador<'a> {
     }
 
     /// A ferragem de canto no vão livre (F-PR1, 3.3). Posição e profundidade vêm do vão e da
-    /// regra (ver [`regras::ferragem_de_canto`](crate::regras)); sem desvio de colisão, porque o
-    /// vão é livre e os furos são os da regra. Furo que sai da peça: pendência `RegraNaoServe`.
+    /// regra (ver [`regras::ferragem_de_canto`](crate::regras)). Antes de gravar, cada furo é
+    /// conferido contra a ocupação da peça: se algum cai sobre usinagem já planejada (a dobradiça
+    /// do lado da abertura, por exemplo), a linha da lateral sobe um passo de
+    /// `distancia_entre_furos`, até 3 vezes; base e tampo não sobem (a linha é horizontal). Sem
+    /// saída, ou furo que sai da peça em todas as tentativas: pendência `RegraNaoServe`, e a
+    /// ferragem não é colocada.
     fn ferragem_de_canto(
         &mut self,
         vao: u32,
@@ -832,43 +836,79 @@ impl<'a> Planejador<'a> {
             return;
         };
         let faixa = Some((geo.x.0, geo.x.1));
-        let chave = chave_ferragem(TipoFerragem::FerragemDeCanto, chave_ref, None, 0);
-        let calc = match regras::calcular(
-            &regra,
-            &geos,
-            posicao,
-            Some(profundidade),
-            faixa,
-            OrigemUsinagem::Manual,
-        ) {
-            Ok(c) => c,
-            Err(e) => {
-                self.pendencia(
-                    CodigoPendencia::RegraNaoServe,
-                    Some(chave.clone()),
-                    format!(
-                        "a ferragem de canto do vão do nó {vao} não cabe nas peças: {e}; ela não \
-                         foi colocada"
-                    ),
-                );
-                return;
-            }
+        // Chave única por item: o número do item (a mesma base pode receber duas ferragens de
+        // canto, uma em cada vão, como no U).
+        let chave = chave_ferragem(
+            TipoFerragem::FerragemDeCanto,
+            chave_ref,
+            None,
+            indice(usize::try_from(vao).unwrap_or(usize::MAX)),
+        );
+        // A lateral sobe a linha de furos um passo por vez (até 3 tentativas) se um furo cai
+        // sobre usinagem já planejada na mesma peça (a dobradiça do lado da abertura, por
+        // exemplo). Base e tampo não sobem: a linha é horizontal.
+        let tentativas: Vec<Medida> = match r.fixacao {
+            FixacaoDeCanto::LateralDaAbertura => (0..=3)
+                .map(|k| posicao + r.distancia_entre_furos * k)
+                .collect(),
+            FixacaoDeCanto::BaseETampo => vec![posicao],
         };
-        let cabe = calc
-            .usinagens
-            .iter()
-            .all(|(i, u)| geos.get(*i).is_some_and(|g| dentro_da_peca(u, g.dimensoes)));
-        if !cabe {
+        let mut escolhida = None;
+        let mut motivo = "saem da peça";
+        for p in tentativas {
+            let calc = match regras::calcular(
+                &regra,
+                &geos,
+                p,
+                Some(profundidade),
+                faixa,
+                OrigemUsinagem::Manual,
+            ) {
+                Ok(c) => c,
+                Err(e) => {
+                    self.pendencia(
+                        CodigoPendencia::RegraNaoServe,
+                        Some(chave.clone()),
+                        format!(
+                            "a ferragem de canto (nó {vao}) não cabe nas peças: {e}; ela \
+                             não foi colocada"
+                        ),
+                    );
+                    return;
+                }
+            };
+            let cabe = calc
+                .usinagens
+                .iter()
+                .all(|(i, u)| geos.get(*i).is_some_and(|g| dentro_da_peca(u, g.dimensoes)));
+            let livre = calc.usinagens.iter().all(|(i, u)| {
+                let (Some(k), Some(g)) = (chapas.get(*i), geos.get(*i)) else {
+                    return true;
+                };
+                self.ocupacao
+                    .get(k)
+                    .is_none_or(|os| os.iter().all(|o| !colidem(u, o, g.dimensoes)))
+            });
+            if cabe && livre {
+                escolhida = Some((p, calc));
+                break;
+            }
+            if cabe {
+                motivo = "colidem com usinagem de outra ferragem na mesma peça, mesmo deslocada \
+                          de até 3 passos";
+            }
+        }
+        let Some((posicao, calc)) = escolhida else {
             self.pendencia(
                 CodigoPendencia::RegraNaoServe,
                 Some(chave),
                 format!(
-                    "os furos da ferragem de canto do vão do nó {vao} saem da peça; ela não foi \
+                    "os furos da ferragem de canto (nó {vao}) {motivo}; ela não foi \
                      colocada"
                 ),
             );
             return;
-        }
+        };
         for (i, u) in &calc.usinagens {
             if let Some(k) = chapas.get(*i) {
                 self.ocupacao.entry(k.clone()).or_default().push(u.clone());

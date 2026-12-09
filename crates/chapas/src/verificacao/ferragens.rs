@@ -8,8 +8,9 @@
 //! ordem das regras de furação. Para não depender só da ordem (uma ferragem gravada à mão pode
 //! vir ao contrário), a porta da dobradiça é a chapa de papel de frente (`Porta`,
 //! `FrenteFixa`, `FrenteGaveta`); se nenhuma ou as duas forem de frente, vale a ordem do motor
-//! (ver [`porta_e_lateral`]). Quantidade: puxador e item sem usinagem **1**, todos os outros modelos **2**, duas
-//! chapas diferentes.
+//! (ver [`porta_e_lateral`]). Quantidade: puxador e item sem usinagem **1**; ferragem de canto
+//! com fixação na lateral **1**; ferragem de canto com fixação na base e no tampo **1 ou 2** (sem
+//! tampo inteiro sai só a base); todos os outros modelos **2**, duas chapas diferentes.
 //!
 //! # O que cada regra confere na espessura
 //!
@@ -111,30 +112,44 @@ pub(super) fn porta_e_lateral<'a>(
     }
 }
 
-/// Quantas chapas o modelo de regra une.
-const fn chapas_esperadas(regra: &RegraFuracao) -> usize {
+/// Quantas chapas o modelo de regra une, como intervalo (mínimo, máximo).
+///
+/// A ferragem de canto com fixação na base e no tampo aceita 1 chapa: sem tampo inteiro sai
+/// só a base (ver `motor::canto::ferragem_de_canto`).
+const fn chapas_esperadas(regra: &RegraFuracao) -> (usize, usize) {
     match regra {
-        RegraFuracao::Puxador(_) | RegraFuracao::SemUsinagem | RegraFuracao::FerragemDeCanto(_) => {
-            1
-        }
-        _ => 2,
+        RegraFuracao::Puxador(_) | RegraFuracao::SemUsinagem => (1, 1),
+        RegraFuracao::FerragemDeCanto(r) => match r.fixacao {
+            modelo::FixacaoDeCanto::BaseETampo => (1, 2),
+            modelo::FixacaoDeCanto::LateralDaAbertura => (1, 1),
+        },
+        _ => (2, 2),
     }
 }
 
-fn quantidade_errada(nome: &str, esperadas: usize, f: &FerragemAplicada) -> Option<String> {
+fn quantidade_errada(
+    nome: &str,
+    (minimo, maximo): (usize, usize),
+    f: &FerragemAplicada,
+) -> Option<String> {
     let tem = f.chapas.len();
+    let esperadas = if minimo == maximo {
+        minimo.to_string()
+    } else {
+        format!("{minimo} ou {maximo}")
+    };
     if tem == 0 {
         return Some(format!(
             "{nome} não está ligada a nenhuma chapa e deveria unir {esperadas}"
         ));
     }
-    if tem != esperadas {
+    if tem < minimo || tem > maximo {
         return Some(format!(
             "{nome} está ligada a {tem} chapa{} e deveria unir {esperadas}",
             if tem == 1 { "" } else { "s" }
         ));
     }
-    if esperadas == 2 && f.chapas.first() == f.chapas.get(1) {
+    if tem == 2 && f.chapas.first() == f.chapas.get(1) {
         return Some(format!("{nome} une a mesma chapa a ela mesma"));
     }
     None
@@ -278,4 +293,47 @@ fn problemas_de_espessura(
         RegraFuracao::DobradicaDeLigacao(_) | RegraFuracao::FerragemDeCanto(_) => {}
     }
     p
+}
+
+#[cfg(test)]
+mod testes {
+    use super::*;
+
+    /// A ferragem de canto com a fixação dada, com os valores da regra do carrossel.
+    fn de_canto(fixacao: modelo::FixacaoDeCanto) -> RegraFuracao {
+        RegraFuracao::FerragemDeCanto(modelo::RegraFerragemDeCanto {
+            fixacao,
+            ..modelo::RegraFerragemDeCanto::default()
+        })
+    }
+
+    #[test]
+    fn ferragem_de_canto_com_base_e_tampo_aceita_uma_ou_duas_chapas() {
+        // Achado 1: sem tampo inteiro sai só a base (1 chapa); com tampo, 2. A lateral, 1.
+        assert_eq!(
+            chapas_esperadas(&de_canto(modelo::FixacaoDeCanto::BaseETampo)),
+            (1, 2)
+        );
+        assert_eq!(
+            chapas_esperadas(&de_canto(modelo::FixacaoDeCanto::LateralDaAbertura)),
+            (1, 1)
+        );
+    }
+
+    #[test]
+    fn modelos_de_uma_chapa_e_de_duas_nao_mudam() {
+        assert_eq!(
+            chapas_esperadas(&RegraFuracao::Puxador(Default::default())),
+            (1, 1)
+        );
+        assert_eq!(chapas_esperadas(&RegraFuracao::SemUsinagem), (1, 1));
+        assert_eq!(
+            chapas_esperadas(&RegraFuracao::DobradicaCaneco(Default::default())),
+            (2, 2)
+        );
+        assert_eq!(
+            chapas_esperadas(&RegraFuracao::DobradicaDeLigacao(Default::default())),
+            (2, 2)
+        );
+    }
 }

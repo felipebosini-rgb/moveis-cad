@@ -575,15 +575,15 @@ pub fn projeto_completo_v11() -> Projeto {
 /// `trechos`): o [`projeto_completo`] mais vistas nomeadas, pranchas (com carimbo e janelas de
 /// vista, uma delas solta e travada) e o desenho livre de uma vista. Montado por transação, com
 /// identificadores fixos. Como o arquivo v4 abre convertido, é o que o exemplo v4 vira ao abrir.
-/// O completo da versão 12: o da 11 com a porta de canto (`porta_de_canto`) do trecho A do móvel
-/// `0x78`, com a dobradiça de ligação, e a ferragem de canto (carrossel) no vão do canto. O vão 0
-/// do trecho A vira dividido em dois: o vão 7, coberto pela porta de canto (frente 10), leva a
-/// ferragem de canto (item 0x1e, nó 8); o vão 9 leva a prateleira fixa que estava no vão 0 (nó 1).
+/// O completo da versão 12: o da 11 com a porta de canto e a ferragem de canto do móvel `0x78`.
+/// O trecho B (o que passa pelos dois cantos do U, 900 mm) leva a porta de canto (`porta_de_canto`)
+/// no lugar da porta comum (frente 4, mesmo nó, então a chave da folha é a mesma), com a dobradiça
+/// de ligação (0x1f); e a ferragem de canto (carrossel, item 0x1e) no lugar da prateleira fixa do
+/// vão 2 (nó 3). A porta e a ferragem cobrem o vão inteiro do B, que vai de um canto ao outro. O
+/// trecho A (que para) fica como na versão 11. A porta não pode ficar no trecho que para (A): isso
+/// é `FrenteInvalida`.
 pub fn projeto_completo_v12() -> Projeto {
-    use modelo::{
-        Conteudo, Frente, Id, Item, ItemFerragem, Movel, Parte, RegraFuracao, Sentido,
-        Sobreposicao, Tamanho, TipoFrente, Vao,
-    };
+    use modelo::{Conteudo, Id, Item, ItemFerragem, Movel, RegraFuracao, TipoFrente, Vao};
     fn fixo<T>(n: u128) -> Id<T> {
         Id::de_uuid(Uuid::from_u128(n))
     }
@@ -621,48 +621,23 @@ pub fn projeto_completo_v12() -> Projeto {
         )?;
         tx.alterar(movel, |m| {
             let r = m.receita.as_mut().expect("o móvel 0x78 tem receita");
-            let interior = Vao {
-                no: 0,
-                conteudo: Conteudo::Dividido {
-                    sentido: Sentido::Vertical,
-                    partes: vec![
-                        Parte::nova(
-                            Tamanho::Proporcao(1),
-                            Vao {
-                                no: 7,
-                                conteudo: Conteudo::Livre(vec![Item::FerragemDeCanto {
-                                    no: 8,
-                                    item: fixo(0x1e),
-                                }]),
-                            },
-                        ),
-                        Parte::nova(
-                            Tamanho::Proporcao(1),
-                            Vao {
-                                no: 9,
-                                conteudo: Conteudo::Livre(vec![Item::PrateleiraFixa {
-                                    no: 1,
-                                    altura: Tamanho::Proporcao(2),
-                                }]),
-                            },
-                        ),
-                    ],
-                },
+            // B (trecho 1): o vão 2 leva a ferragem de canto no lugar da prateleira (nó 3), e a
+            // frente 4 vira a porta de canto, com a dobradiça de ligação.
+            let trecho = &mut r.trechos[1];
+            trecho.interior = Vao {
+                no: 2,
+                conteudo: Conteudo::Livre(vec![Item::FerragemDeCanto {
+                    no: 3,
+                    item: fixo(0x1e),
+                }]),
             };
-            let trecho = &mut r.trechos[0];
-            trecho.interior = interior;
-            trecho.frentes.push(Frente {
-                no: 10,
-                cobre: vec![7],
-                tipo: TipoFrente::PortaDeCanto,
-                sobreposicao: Sobreposicao::Total,
-                dobradica: None,
-                puxador: None,
-                pistao: None,
-                ligacao: Some(fixo(0x1f)),
-                correr: None,
-            });
-            r.proximo_no = 11;
+            let porta = trecho
+                .frentes
+                .iter_mut()
+                .find(|f| f.no == 4)
+                .expect("a frente 4 é a porta do trecho B");
+            porta.tipo = TipoFrente::PortaDeCanto;
+            porta.ligacao = Some(fixo(0x1f));
         })
     })
     .expect("a porta de canto e a ferragem de canto entram no móvel 0x78");

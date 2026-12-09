@@ -718,7 +718,7 @@ impl RegraFerragemDeCanto {
                 profundidade_furo: d(100),
                 distancia_lado: d(0),
                 lado: LadoDeReferencia::Abertura,
-                distancia_profundidade: d(370),
+                distancia_profundidade: d(700),
                 profundidade: ReferenciaDeProfundidade::Frente,
                 distancia_entre_furos: d(320),
                 altura_primeiro_furo: d(1000),

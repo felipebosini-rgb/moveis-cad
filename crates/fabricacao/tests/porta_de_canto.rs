@@ -161,6 +161,11 @@ fn projeto_do_l() -> Projeto {
     proj
 }
 
+/// A exportação do perfil "Fornecedor padrão", aceitando **só** os avisos que o L sem a porta de
+/// canto também tem (conferido com o mesmo L sem a frente): a furação de borda (L1 e L2) das bases
+/// e tampos de A e B, que a máquina do perfil não faz e vai para a bancada (FB006). Vêm das
+/// junções da caixa, como em `canto_aberto.rs`. Qualquer outro aviso, ou um número diferente, é
+/// falha: a porta de canto não pode ganhar aviso em silêncio.
 fn exportacao(p: &Projeto) -> Exportacao {
     let perfil = perfis_de_fabrica().remove(2);
     match exportar(p, &perfil, DATA, &BTreeSet::new()) {
@@ -170,6 +175,16 @@ fn exportacao(p: &Projeto) -> Exportacao {
             avisos_pendentes,
         }) => {
             assert!(erros.is_empty(), "{erros:#?}");
+            for aviso in &avisos_pendentes {
+                assert!(
+                    aviso.codigo == "FB006"
+                        && (aviso.mensagem.contains("(Base ")
+                            || aviso.mensagem.contains("(Tampo "))
+                        && aviso.mensagem.contains("borda L1, borda L2"),
+                    "aviso que a porta de canto não devia ter: {aviso:#?}"
+                );
+            }
+            assert_eq!(avisos_pendentes.len(), 4, "{avisos_pendentes:#?}");
             let aceitos = avisos_pendentes.iter().map(chave_do_aviso).collect();
             exportar(p, &perfil, DATA, &aceitos).expect("sai com os avisos aceitos")
         }

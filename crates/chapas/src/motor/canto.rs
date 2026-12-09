@@ -546,6 +546,29 @@ fn vao_do_canto_de_s(
     }
 }
 
+/// O vão livre que encosta na ponta de canto de S, pelo número (desce a árvore como
+/// [`vao_do_canto_de_s`], sem olhar as peças): a parte de x = 0 com `virada = Direita`, a de x =
+/// largura com `Esquerda`. Dividido na horizontal não tem um só vão na ponta: `None`.
+fn vao_da_ponta_de_s(vao: &Vao, virada: Lado) -> Option<u32> {
+    match &vao.conteudo {
+        Conteudo::Livre(_) => Some(vao.no),
+        Conteudo::Dividido {
+            sentido: Sentido::Horizontal,
+            ..
+        } => None,
+        Conteudo::Dividido {
+            sentido: Sentido::Vertical,
+            partes,
+        } => {
+            let parte = match virada {
+                Lado::Direita => partes.first(),
+                Lado::Esquerda => partes.last(),
+            };
+            vao_da_ponta_de_s(&parte?.vao, virada)
+        }
+    }
+}
+
 /// Os vãos livres do canto de P (3.3, b): desce a árvore de P. Vertical: a parte da ponta de
 /// canto (`virada = Direita`: a última; `Esquerda`: a primeira). Horizontal: todas as partes.
 /// Livre: é um vão do canto.
@@ -640,9 +663,13 @@ fn porta_de_canto(construcoes: &mut [Construcao<'_>], receita: &Receita, t: usiz
         );
         return;
     }
-    // Os cantos em que o trecho é o que passa (um em L, dois no meio do U).
+    // Os cantos em que o trecho é o que passa (um em L, dois no meio do U). Canto cujo trecho
+    // que para não existe (receita com cantos demais) não conta: sem canto, pendência.
     let cantos: Vec<usize> = (0..receita.cantos.len())
-        .filter(|i| par_do_canto(&receita.cantos[*i], *i).0 == t)
+        .filter(|i| {
+            let (passa, para) = par_do_canto(&receita.cantos[*i], *i);
+            passa == t && para < construcoes.len()
+        })
         .collect();
     if cantos.is_empty() {
         frente_invalida(
@@ -687,8 +714,10 @@ fn porta_de_canto(construcoes: &mut [Construcao<'_>], receita: &Receita, t: usiz
     let nome_p = modelo::nome_do_trecho(t);
     let nome_s = modelo::nome_do_trecho(para);
 
-    // X_c: o plano da frente de S no móvel (a face de S que olha para o canto).
-    let efr = construcoes[t].m.efr;
+    // X_c: o plano da frente de S no móvel (a face de S que olha para o canto). A folha de P
+    // para antes da frente de S, então a conta usa a espessura da frente de S (`efr_S`), que é a
+    // que fica entre X_c e a folha de P; a de P só valeria se as duas frentes fossem iguais.
+    let efr = construcoes[para].m.efr;
     let folga = arredondar(receita.padrao.folgas.entre_portas);
     let x_c = match virada {
         Lado::Direita => construcoes[t].m.l - construcoes[para].m.p,
@@ -850,13 +879,13 @@ fn porta_de_canto(construcoes: &mut [Construcao<'_>], receita: &Receita, t: usiz
 }
 
 impl Construcao<'_> {
-    /// De que lado do vão `g` fica o canto deste trecho, em X: `Some(true)` se no de maior X.
-    /// `None` se o trecho não tem canto. Um trecho que passa por dois cantos (U) usa o canto
-    /// do lado do vão (o de menor X é o de virada `Esquerda`).
-    fn canto_em_x1(&self, g: &VaoGeo) -> Option<bool> {
+    /// O canto que o vão `g` encosta neste trecho: o índice do canto na receita e se este trecho
+    /// é o que passa por ele (senão, é o que para). Trecho com um canto: esse. Trecho que passa
+    /// pelos dois cantos (U): o do lado do vão (o de menor X é o de virada `Esquerda`). `None` se
+    /// o trecho não tem canto.
+    fn canto_do_vao(&self, g: &VaoGeo) -> Option<(usize, bool)> {
         let i_t = usize::from(self.indice);
-        // (virada, se este trecho é o que passa)
-        let cantos: Vec<(Lado, bool)> = self
+        let cantos: Vec<(usize, bool)> = self
             .receita
             .cantos
             .iter()
@@ -864,60 +893,111 @@ impl Construcao<'_> {
             .filter_map(|(i, c)| {
                 let (passa, para) = par_do_canto(c, i);
                 if passa == i_t {
-                    Some((c.virada, true))
+                    Some((i, true))
                 } else if para == i_t {
-                    Some((c.virada, false))
+                    Some((i, false))
                 } else {
                     None
                 }
             })
             .collect();
-        // Quem passa encosta o canto no lado da virada (Direita = maior X); quem para, no lado
-        // oposto (a ponta de canto de S é o x = 0 com `Direita`).
-        let em_x1 = |virada: Lado, passa: bool| matches!(virada, Lado::Direita) == passa;
         match cantos.as_slice() {
             [] => None,
-            [(virada, passa)] => Some(em_x1(*virada, *passa)),
+            [unico] => Some(*unico),
             varios => {
                 let baixo = g.x.0 + g.x.1 < self.m.l;
-                varios
-                    .iter()
-                    .find(|(v, _)| matches!(v, Lado::Esquerda) == baixo)
-                    .map(|(v, p)| em_x1(*v, *p))
+                varios.iter().copied().find(|(i, _)| {
+                    matches!(self.receita.cantos[*i].virada, Lado::Esquerda) == baixo
+                })
             }
         }
     }
 
-    /// A ferragem de canto no vão livre `no` (F-PR1, 3.3): a intenção de furar as peças do lado
-    /// de referência. Sem canto no trecho, vão pequeno demais, ou sem a peça que recebe os furos,
-    /// a ferragem não sai e a pendência diz por quê. Item ausente ou de outra regra: o planejador
-    /// relata.
+    /// Se o vão `g` encosta na ponta de canto deste trecho (F-PR1, 3.3, correção 10). Quem passa
+    /// (P): o vão passa da face de S, `X_c`, para dentro do canto. Quem para (S): o vão é o da
+    /// ponta de canto de S (o mesmo que a prateleira de canto e a folha de S usam).
+    fn vao_encosta_no_canto(&self, g: &VaoGeo, i_canto: usize, passa: bool) -> bool {
+        let canto = &self.receita.cantos[i_canto];
+        if passa {
+            let para = par_do_canto(canto, i_canto).1;
+            let Some(s) = self.receita.trecho(para) else {
+                return false;
+            };
+            let p_s = arredondar(s.caixa.profundidade);
+            match canto.virada {
+                Lado::Direita => g.x.1 > self.m.l - p_s,
+                Lado::Esquerda => g.x.0 < p_s,
+            }
+        } else {
+            vao_da_ponta_de_s(&self.trecho.interior, canto.virada) == Some(g.no)
+        }
+    }
+
+    /// A ferragem de canto no vão livre `no` do item (F-PR1, 3.3): a intenção de furar as peças do
+    /// lado de referência. Sem canto no trecho, vão que não encosta na ponta de canto, vão pequeno
+    /// demais, ou sem a peça que recebe os furos, a ferragem não sai e a pendência diz por quê.
+    /// Item ausente (pendência `ItemAusente`) ou de outra regra (`RegraErrada`): nada sai, e o
+    /// planejador não vê o item.
     pub(crate) fn ferragem_de_canto(&mut self, no: u32, item: Id<ItemFerragem>, g: &VaoGeo) {
+        // `no` é o nó do item; o vão é `g.no`.
+        let vao = g.no;
         let cat: &dyn Catalogo = self.catalogo;
         let Some(it) = cat.item(item) else {
+            self.pendencia(
+                CodigoPendencia::ItemAusente,
+                None,
+                format!(
+                    "o item da ferragem de canto do nó {no} ({item}) não está no catálogo do \
+                     projeto; ela não foi colocada"
+                ),
+            );
             return;
         };
         let RegraFuracao::FerragemDeCanto(r) = &it.regra else {
+            self.pendencia(
+                CodigoPendencia::RegraErrada,
+                None,
+                format!(
+                    "o item \"{}\" do nó {no} é uma ferragem de canto, mas tem regra de {}; ela \
+                     não foi colocada",
+                    it.nome,
+                    crate::regras::nome_do_modelo(&it.regra)
+                ),
+            );
             return;
         };
-        let Some(canto_x1) = self.canto_em_x1(g) else {
+        let Some((i_canto, passa)) = self.canto_do_vao(g) else {
             self.pendencia(
                 CodigoPendencia::ReceitaAdaptada,
                 None,
                 format!(
-                    "a ferragem de canto fica num vão de canto; o vão do nó {no} não tem canto \
+                    "a ferragem de canto fica num vão de canto; o vão do nó {vao} não tem canto \
                      neste trecho, e ela não foi colocada"
                 ),
             );
             return;
         };
+        if !self.vao_encosta_no_canto(g, i_canto, passa) {
+            self.pendencia(
+                CodigoPendencia::ReceitaAdaptada,
+                None,
+                format!(
+                    "a ferragem de canto fica no vão do canto; o vão do nó {} não encosta na ponta \
+                     de canto deste trecho, e a ferragem não foi colocada",
+                    g.no
+                ),
+            );
+            return;
+        }
+        // Lado do canto em X: `true` se o canto está no de maior X.
+        let canto_x1 = matches!(self.receita.cantos[i_canto].virada, Lado::Direita) == passa;
         let (lx, ly, lz) = (g.x.1 - g.x.0, g.y.1 - g.y.0, g.z.1 - g.z.0);
         if lx < r.largura_minima || ly < r.profundidade_minima || lz < r.altura_minima {
             self.pendencia(
                 CodigoPendencia::ReceitaAdaptada,
                 None,
                 format!(
-                    "a ferragem de canto pede um vão de pelo menos {} × {} × {}; o vão do nó {no} \
+                    "a ferragem de canto pede um vão de pelo menos {} × {} × {}; o vão do nó {vao} \
                      tem {lx} × {ly} × {lz}, e ela não foi colocada",
                     r.largura_minima, r.profundidade_minima, r.altura_minima
                 ),
@@ -930,7 +1010,7 @@ impl Construcao<'_> {
                     self.pendencia(
                         CodigoPendencia::ReceitaAdaptada,
                         None,
-                        format!("a ferragem de canto pede uma base embaixo do vão do nó {no}"),
+                        format!("a ferragem de canto pede uma base embaixo do vão do nó {vao}"),
                     );
                     return;
                 };
@@ -941,7 +1021,7 @@ impl Construcao<'_> {
                         CodigoPendencia::ReceitaAdaptada,
                         None,
                         format!(
-                            "a ferragem de canto pede tampo inteiro; no vão do nó {no} ela furou \
+                            "a ferragem de canto pede tampo inteiro; no vão do nó {vao} ela furou \
                              só a base"
                         ),
                     ),

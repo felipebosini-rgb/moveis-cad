@@ -462,6 +462,10 @@ pub enum Item {
     /// Ferragem de canto (carrossel, meia-lua ou canto mágico) num vão livre do canto: não gera
     /// chapa, só furos nas peças do vão (base e tampo, ou a lateral da abertura). O item tem a
     /// regra [`RegraFuracao::FerragemDeCanto`](crate::RegraFuracao::FerragemDeCanto).
+    ///
+    /// Decisão de conflito (política do gerente): o vão com ferragem de canto leva só ela. Outro
+    /// item no mesmo vão (prateleiras, gaveteiro) é conflito, e a mensagem diz "a ferragem de
+    /// canto pede o vão só para ela". As prateleiras atravessariam a ferragem.
     FerragemDeCanto { no: u32, item: Id<ItemFerragem> },
 }
 

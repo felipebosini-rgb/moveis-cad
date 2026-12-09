@@ -634,7 +634,11 @@ mod testes {
     fn todos_usuarios_le_o_diario_so_com_os_atalhos_publicos() {
         let dir = TempDir::new().unwrap();
         let amb = ambiente(dir.path(), false);
-        let pasta = dir.path().join("Program Files").join("Axiordos").join("Arq");
+        let pasta = dir
+            .path()
+            .join("Program Files")
+            .join("Axiordos")
+            .join("Arq");
         fs::create_dir_all(&pasta).unwrap();
         let menu = local::atalhos(Escopo::TodosUsuarios, &amb).menu.unwrap();
         let d = diario_de(
@@ -660,7 +664,11 @@ mod testes {
     fn todos_usuarios_recusa_atalho_do_usuario_mesmo_com_appdata() {
         let dir = TempDir::new().unwrap();
         let amb = ambiente(dir.path(), true);
-        let pasta = dir.path().join("Program Files").join("Axiordos").join("Arq");
+        let pasta = dir
+            .path()
+            .join("Program Files")
+            .join("Axiordos")
+            .join("Arq");
         fs::create_dir_all(&pasta).unwrap();
         let do_usuario = local::atalhos(Escopo::SoParaMim, &amb).menu.unwrap();
         let d = diario_de(

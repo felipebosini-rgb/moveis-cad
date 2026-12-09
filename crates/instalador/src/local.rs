@@ -405,8 +405,8 @@ mod testes {
             "C:\\Users\\ana\\AppData\\Local\\Programs\\Axiordos\\Arq",
             "C:\\Program Files\\..\\Users\\ana",
         ] {
-            let erro = conferir_pasta_do_escopo(Path::new(p), Escopo::TodosUsuarios, &amb())
-                .expect_err(p);
+            let erro =
+                conferir_pasta_do_escopo(Path::new(p), Escopo::TodosUsuarios, &amb()).expect_err(p);
             assert_eq!(erro.codigo, Codigo::PastaNaoPermitida, "{p}");
         }
     }

@@ -1,5 +1,5 @@
-//! Linha de comando de teste do instalador. Neste PR é só um jeito de testar o núcleo à mão; o
-//! PR 2 troca isto pelas telas do desenho.
+//! Instalador do Axiordos Arq. Sem argumentos, abre a janela (ver `telas`). Com um subcomando
+//! (ou `--acao`), roda como linha de comando, sem janela: útil para TI e testes.
 //!
 //! ```text
 //! axiordos-arq-instalador instalar --pasta <dir> [--todos] [--todos-usuarios] [--atalho-area] [--sem-axarq] [--pacote <zip>]
@@ -16,11 +16,15 @@
 //! `--todos` inclui os componentes opcionais; `--todos-usuarios` escolhe o escopo de todos os
 //! usuários (registro em HKLM). Sem ele, a instalação é só para o usuário atual.
 
+mod telas;
+
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
+use instalador::fluxo::Operacao;
 use instalador::local::{Ambiente, Escopo};
 use instalador::pacote::NOME_INSTALACAO;
+use instalador::processo;
 use instalador::sistema;
 use instalador::transacao::{
     Andamento, Contexto, Injecao, PedidoAtualizar, PedidoDesinstalar, PedidoInstalar,
@@ -237,11 +241,98 @@ fn local_padrao(ambiente: &Ambiente) -> Option<PathBuf> {
     instalador::local::pasta_padrao(Escopo::SoParaMim, ambiente)
 }
 
+/// O argumento que vem depois de `flag` (ex.: o caminho de `--pacote`).
+fn valor_de(args: &[String], flag: &str) -> Option<String> {
+    let posicao = args.iter().position(|a| a == flag)?;
+    args.get(posicao + 1).cloned()
+}
+
+/// `true` quando a linha pede a janela: é um relançamento (`--elevado` ou `--copia-temporaria`),
+/// ou não tem nada além de `--pacote <zip>`. Qualquer outra coisa (subcomando, `--acao` de
+/// "Programas e Recursos") segue para a linha de comando.
+fn modo_janela(args: &[String]) -> bool {
+    let relancamento = processo::interpretar_relancamento(args);
+    if relancamento.elevado || relancamento.copia_temporaria {
+        return true;
+    }
+    let mut restante = args.iter();
+    while let Some(arg) = restante.next() {
+        if arg == "--pacote" {
+            restante.next();
+        } else {
+            return false;
+        }
+    }
+    true
+}
+
+/// As opções de um relançamento, lidas da linha de comando. `--elevado` e `--copia-temporaria`
+/// são tirados antes da leitura normal (`interpretar`), que não os conhece.
+fn automatico(args: &[String]) -> Result<telas::Automatico, Falha> {
+    let relancamento = processo::interpretar_relancamento(args);
+    let limpos: Vec<String> = args
+        .iter()
+        .filter(|a| {
+            a.as_str() != processo::OPCAO_ELEVADO && a.as_str() != processo::OPCAO_COPIA_TEMPORARIA
+        })
+        .cloned()
+        .collect();
+    let (comando, o) = interpretar(&limpos)?;
+    let operacao = match comando.as_str() {
+        "instalar" => Operacao::Instalar,
+        "atualizar" => Operacao::Atualizar,
+        "reparar" => Operacao::Reparar,
+        "desinstalar" => Operacao::Desinstalar,
+        outro => return Err(Falha::Uso(format!("Comando desconhecido: {outro}"))),
+    };
+    Ok(telas::Automatico {
+        operacao,
+        pasta: o.pasta,
+        escopo: if o.todos_usuarios {
+            Escopo::TodosUsuarios
+        } else {
+            Escopo::SoParaMim
+        },
+        todos_componentes: o.todos,
+        atalho_area: o.atalho_area,
+        associar: !o.sem_axarq,
+        apagar_config: o.apagar_config,
+        copia_temporaria: relancamento.copia_temporaria,
+        elevado: relancamento.elevado,
+    })
+}
+
+fn inicio_da_janela(args: &[String]) -> Result<telas::Inicio, Falha> {
+    let relancamento = processo::interpretar_relancamento(args);
+    let automatico = if relancamento.elevado || relancamento.copia_temporaria {
+        Some(automatico(args)?)
+    } else {
+        None
+    };
+    Ok(telas::Inicio {
+        pacote: valor_de(args, "--pacote").map(PathBuf::from),
+        automatico,
+    })
+}
+
 fn main() -> ExitCode {
     let argumentos: Vec<String> = std::env::args_os()
         .skip(1)
         .map(|a| a.to_string_lossy().into_owned())
         .collect();
+    if modo_janela(&argumentos) {
+        return match inicio_da_janela(&argumentos) {
+            Ok(inicio) => telas::abrir(inicio),
+            Err(Falha::Uso(mensagem)) => {
+                eprintln!("{mensagem}\n\n{AJUDA}");
+                ExitCode::from(2)
+            }
+            Err(Falha::Erro(e)) => {
+                eprintln!("{}", e.detalhes());
+                ExitCode::FAILURE
+            }
+        };
+    }
     match executar(&argumentos) {
         Ok(()) => ExitCode::SUCCESS,
         Err(Falha::Uso(mensagem)) => {
@@ -343,5 +434,63 @@ mod testes {
             pasta_do_proprio_exe(Some(&exe)),
             Some(pasta.path().to_path_buf())
         );
+    }
+
+    fn args(lista: &[&str]) -> Vec<String> {
+        lista.iter().map(|a| a.to_string()).collect()
+    }
+
+    #[test]
+    fn sem_argumentos_ou_so_com_pacote_abre_a_janela() {
+        assert!(modo_janela(&args(&[])));
+        assert!(modo_janela(&args(&["--pacote", "C:\\dist\\pacote.zip"])));
+    }
+
+    #[test]
+    fn subcomando_e_acao_do_windows_ficam_na_linha_de_comando() {
+        assert!(!modo_janela(&args(&["instalar", "--pasta", "C:\\X"])));
+        assert!(!modo_janela(&args(&["--acao", "desinstalar"])));
+        assert!(!modo_janela(&args(&["info"])));
+    }
+
+    #[test]
+    fn relancamento_abre_a_janela_com_a_operacao() {
+        let filho = args(&[
+            "--elevado",
+            "--acao",
+            "instalar",
+            "--pasta",
+            "C:\\Program Files\\Axiordos\\Arq",
+            "--todos-usuarios",
+            "--sem-axarq",
+        ]);
+        assert!(modo_janela(&filho));
+        let auto = automatico(&filho)
+            .ok()
+            .expect("o relançamento deve ser aceito");
+        assert_eq!(auto.operacao, Operacao::Instalar);
+        assert!(auto.elevado);
+        assert!(!auto.copia_temporaria);
+        assert_eq!(auto.escopo, Escopo::TodosUsuarios);
+        assert!(!auto.associar);
+        assert!(!auto.atalho_area);
+    }
+
+    #[test]
+    fn copia_temporaria_marca_a_cópia_para_apagar() {
+        let copia = args(&[
+            "--copia-temporaria",
+            "--acao",
+            "desinstalar",
+            "--pasta",
+            "C:\\X",
+            "--apagar-config",
+        ]);
+        assert!(modo_janela(&copia));
+        let auto = automatico(&copia).ok().expect("a cópia deve ser aceita");
+        assert_eq!(auto.operacao, Operacao::Desinstalar);
+        assert!(auto.copia_temporaria);
+        assert!(auto.apagar_config);
+        assert!(!auto.elevado);
     }
 }

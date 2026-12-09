@@ -24,6 +24,8 @@ serde_json.workspace = true
 sha2.workspace = true
 zip.workspace = true
 chrono.workspace = true
+# Seletor de pasta da tela Local (já usado pelo crate `app`; mesma versão do workspace).
+rfd.workspace = true
 # Interface por software (sem GPU): mesma versão do workspace (~1.19), só as features que a janela usa.
 # Não pode ser `workspace = true`: as features do workspace trazem wgpu e femtovg.
 slint = { version = "~1.19", default-features = false, features = ["std", "compat-1-2", "backend-winit", "renderer-software"] }

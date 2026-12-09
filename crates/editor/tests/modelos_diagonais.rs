@@ -375,7 +375,7 @@ fn planta_do_balcao_diagonal_e_o_pentagono_e_o_espelho_na_virada() {
 
     let novos = vec![Canto {
         virada: Lado::Esquerda,
-        ..receita_de(&s, m).cantos[0].clone()
+        ..receita_de(&s, m).cantos[0]
     }];
     s.editar_movel(m, EdicaoDoMovel::Cantos(novos)).unwrap();
     let espelhado = contorno_do_movel(&s, m);
@@ -408,7 +408,7 @@ fn virada_troca_o_lado_da_porta_de_a_e_a_dobradica_fica_na_lateral_de_p() {
 
     let trocado = vec![Canto {
         virada: Lado::Esquerda,
-        ..original.cantos[0].clone()
+        ..original.cantos[0]
     }];
     let resultado = s.editar_movel(m, EdicaoDoMovel::Cantos(trocado)).unwrap();
     // Gera o canto diagonal (não cai no aberto): as pendências são só as do diagonal.

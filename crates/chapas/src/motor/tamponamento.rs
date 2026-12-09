@@ -59,8 +59,8 @@ const ORIENTACAO_INFERIOR: Orientacao =
 /// correr por fora. Cópia, para a emenda não prender a construção do vizinho.
 #[derive(Clone, Copy)]
 pub(crate) struct Vizinho {
-    m: Medidas,
-    avanco_correr: Medida,
+    pub(crate) m: Medidas,
+    pub(crate) avanco_correr: Medida,
 }
 
 /// Gera o tamponamento de todos os trechos. Roda depois de construir todos (a emenda de canto
@@ -79,7 +79,7 @@ pub(crate) fn tamponamentos(construcoes: &mut [Construcao<'_>], receita: &Receit
 }
 
 /// O avanço de um tamponamento, arredondado: o dele, ou o padrão (`efr + 2 mm` mais o correr).
-fn avanco(tamp: &Tamponamento, m: &Medidas, avanco_correr: Medida) -> Medida {
+pub(crate) fn avanco(tamp: &Tamponamento, m: &Medidas, avanco_correr: Medida) -> Medida {
     match tamp.avanco_frontal {
         Some(a) => arredondar(a),
         None => arredondar(m.efr + mm(2) + avanco_correr),
@@ -87,12 +87,12 @@ fn avanco(tamp: &Tamponamento, m: &Medidas, avanco_correr: Medida) -> Medida {
 }
 
 /// Se as faixas `a` e `b` se cruzam (com comprimento em comum).
-fn cruzam(a: (Medida, Medida), b: (Medida, Medida)) -> bool {
+pub(crate) fn cruzam(a: (Medida, Medida), b: (Medida, Medida)) -> bool {
     a.0 < b.1 && b.0 < a.1
 }
 
 /// O material da chapa do tamponamento: o dele, ou o da frente do trecho.
-fn material_de(frente: Id<Material>, tamp: &Tamponamento) -> Id<Material> {
+pub(crate) fn material_de(frente: Id<Material>, tamp: &Tamponamento) -> Id<Material> {
     tamp.material.unwrap_or(frente)
 }
 

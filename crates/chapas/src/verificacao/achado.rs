@@ -110,11 +110,17 @@ pub enum Codigo {
     /// `CH031` (aviso): a lateral está marcada à vista, mas o tamponamento do mesmo lado a cobre:
     /// a fita dela fica escondida.
     LateralAVistaComTamponamento,
+    /// `CH032` (aviso): arremate lateral (esquerdo ou direito) que fecha folga maior que 150 mm: a
+    /// régua larga empena. O superior não tem esse aviso.
+    ArremateLateralLargo,
+    /// `CH033` (aviso): a folga do arremate é menor que a espessura da chapa e o retorno é pedido:
+    /// o retorno não cabe entre o móvel e a parede (ou o teto), então sai sem retorno.
+    ArremateSemRetorno,
 }
 
 impl Codigo {
     /// Todos os códigos, na ordem da tabela.
-    pub const TODOS: [Codigo; 31] = [
+    pub const TODOS: [Codigo; 33] = [
         Codigo::PecaMaiorQueChapa,
         Codigo::UsinagemForaDaPeca,
         Codigo::UsinagensSobrepostas,
@@ -146,6 +152,8 @@ impl Codigo {
         Codigo::CabideiroSemEspaco,
         Codigo::CabideiroSemSuporte,
         Codigo::LateralAVistaComTamponamento,
+        Codigo::ArremateLateralLargo,
+        Codigo::ArremateSemRetorno,
     ];
 
     /// O código em texto (`"CH001"`), gravado nos avisos aceitos.
@@ -182,6 +190,8 @@ impl Codigo {
             Codigo::CabideiroSemEspaco => "CH029",
             Codigo::CabideiroSemSuporte => "CH030",
             Codigo::LateralAVistaComTamponamento => "CH031",
+            Codigo::ArremateLateralLargo => "CH032",
+            Codigo::ArremateSemRetorno => "CH033",
         }
     }
 
@@ -221,7 +231,9 @@ impl Codigo {
             | Codigo::CabideiroSemApoio
             | Codigo::CabideiroSemEspaco
             | Codigo::CabideiroSemSuporte
-            | Codigo::LateralAVistaComTamponamento => Nivel::Aviso,
+            | Codigo::LateralAVistaComTamponamento
+            | Codigo::ArremateLateralLargo
+            | Codigo::ArremateSemRetorno => Nivel::Aviso,
             Codigo::RevisaoAntigaNoCatalogo | Codigo::MovelDeMotorAntigo => Nivel::Informacao,
         }
     }
@@ -260,6 +272,8 @@ impl Codigo {
             Codigo::CabideiroSemEspaco => "Cabideiro sem espaço",
             Codigo::CabideiroSemSuporte => "Cabideiro sem suporte",
             Codigo::LateralAVistaComTamponamento => "Lateral à vista com tamponamento",
+            Codigo::ArremateLateralLargo => "Arremate lateral largo",
+            Codigo::ArremateSemRetorno => "Arremate sem retorno",
         }
     }
 }

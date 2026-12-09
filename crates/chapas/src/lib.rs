@@ -81,4 +81,6 @@ pub use verificacao::{Achado, verificar, verificar_moveis};
 ///   geram o mesmo de antes.
 /// - 11: tamponamento por trecho (`Trecho::acabamentos`): chapas de acabamento por fora da caixa.
 ///   Receitas sem ele geram o mesmo de antes.
-pub const VERSAO_MOTOR: u32 = 11;
+/// - 12: arremate contra parede e teto (`Acabamentos::arremate`). Receitas sem ele geram o mesmo
+///   de antes.
+pub const VERSAO_MOTOR: u32 = 12;

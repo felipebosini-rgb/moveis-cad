@@ -124,3 +124,16 @@ fn erro_de_cena_vira_erro_de_fbx_com_causa() {
     assert!(matches!(erro, ErroFbx::Cena(_)), "{erro:?}");
     assert!(erro.source().is_some());
 }
+
+/// R1: um OBJ renomeado para `.fbx` não passa pelo leitor OBJ do ufbx (que não tem as regras
+/// do nosso `obj`: eixo Y, `.mtl`, avisos). Tem de ser recusado como arquivo inválido.
+#[test]
+fn obj_com_extensao_fbx_e_recusado_como_arquivo_invalido() {
+    let obj = b"v 0 0 0\nv 100 0 0\nv 100 100 0\nf 1 2 3\n";
+    let erro = ler(obj).expect_err("OBJ não é FBX");
+    assert!(matches!(erro, ErroFbx::ArquivoInvalido { .. }), "{erro:?}");
+    assert!(
+        erro.to_string().starts_with("Arquivo .fbx inválido"),
+        "{erro}"
+    );
+}

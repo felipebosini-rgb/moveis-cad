@@ -25,27 +25,8 @@ struct Contagens {
 
 /// Lê a cena com o ufbx e a converte. `memoria` é o teto de memória da biblioteca.
 pub(super) fn ler(bytes: &[u8], opcoes: &Opcoes, memoria: usize) -> Result<Cena, ErroFbx> {
-    let carga = ufbx::LoadOpts {
-        temp_allocator: ufbx::AllocatorOpts {
-            memory_limit: memoria,
-            ..Default::default()
-        },
-        result_allocator: ufbx::AllocatorOpts {
-            memory_limit: memoria,
-            ..Default::default()
-        },
-        geometry_transform_handling: ufbx::GeometryTransformHandling::ModifyGeometry,
-        inherit_mode_handling: ufbx::InheritModeHandling::HelperNodes,
-        space_conversion: ufbx::SpaceConversion::AdjustTransforms,
-        // Arquivo canhoto (eixos com determinante -1): sem um eixo de espelho, o ufbx
-        // decompõe a matriz de eixos com escala -1 e o modelo sai de cabeça para baixo
-        // (o "para cima" vai para -Z). Com o espelho em X, ele espelha os vértices e a
-        // matriz fica própria. Num arquivo destro não muda nada.
-        handedness_conversion_axis: ufbx::MirrorAxis::X,
-        target_axes: ufbx::axes_right_handed_z_up(),
-        ..Default::default()
-    };
-    let cena_ufbx = ufbx::load_memory(bytes, carga).map_err(|erro| erro_do_ufbx(erro, memoria))?;
+    let cena_ufbx = ufbx::load_memory(bytes, opcoes_de_carga(memoria))
+        .map_err(|erro| erro_do_ufbx(erro, memoria))?;
     let cena: &ufbx::Scene = &cena_ufbx;
     let limites = &opcoes.limites;
 
@@ -136,6 +117,44 @@ pub(super) fn ler(bytes: &[u8], opcoes: &Opcoes, memoria: usize) -> Result<Cena,
         extras: None,
     };
     Ok(montar(bruta, opcoes)?)
+}
+
+/// Recusa todo arquivo externo que o ufbx peça. O FBX é lido só dos bytes em memória.
+fn recusar_arquivo_externo(_: &str, _: &ufbx::OpenFileInfo) -> Option<ufbx::Stream> {
+    None
+}
+
+/// As opções de carga do ufbx. O formato é forçado para FBX (um OBJ, por exemplo, não é
+/// lido pelo leitor OBJ dele), nenhum arquivo externo é carregado e nenhum é aberto
+/// (`open_file_cb` recusa tudo). A memória vale para cada alocador (veja `memoria_da_leitura`).
+fn opcoes_de_carga(memoria: usize) -> ufbx::LoadOpts<'static> {
+    ufbx::LoadOpts {
+        temp_allocator: ufbx::AllocatorOpts {
+            memory_limit: memoria,
+            ..Default::default()
+        },
+        result_allocator: ufbx::AllocatorOpts {
+            memory_limit: memoria,
+            ..Default::default()
+        },
+        file_format: ufbx::FileFormat::Fbx,
+        load_external_files: false,
+        open_file_cb: ufbx::OpenFileCb::Ref(&recusar_arquivo_externo),
+        geometry_transform_handling: ufbx::GeometryTransformHandling::ModifyGeometry,
+        inherit_mode_handling: ufbx::InheritModeHandling::HelperNodes,
+        space_conversion: ufbx::SpaceConversion::AdjustTransforms,
+        // Arquivo canhoto (eixos com determinante -1): sem um eixo de espelho, o ufbx
+        // decompõe a matriz de eixos com escala -1 e o modelo sai de cabeça para baixo
+        // (o "para cima" vai para -Z). Com o espelho em X, ele espelha os vértices e a
+        // matriz fica própria. Num arquivo destro não muda nada.
+        handedness_conversion_axis: ufbx::MirrorAxis::X,
+        // Nomes dos nós auxiliares que o ufbx cria para transformações herdadas (sem nome,
+        // eles aparecem vazios na árvore).
+        geometry_transform_helper_name: "Transformação da geometria".into(),
+        scale_helper_name: "Escala herdada".into(),
+        target_axes: ufbx::axes_right_handed_z_up(),
+        ..Default::default()
+    }
 }
 
 /// Unidade do arquivo: `UnitScaleFactor` (em cm) vira milímetros pela `unit_meters` do
@@ -670,6 +689,13 @@ fn erro_do_ufbx(erro: ufbx::Error, memoria: usize) -> ErroFbx {
             valor: None,
             maximo: memoria as u64,
         },
+        // Com o formato forçado para FBX, o conteúdo que não é FBX cai aqui (o ufbx não
+        // usa o tipo `UnrecognizedFileFormat` nesse caso).
+        ufbx::ErrorType::Unknown if detalhe.contains("Not an FBX file") => {
+            ErroFbx::ArquivoInvalido {
+                motivo: "o conteúdo não é um FBX (binário ou ASCII)".to_string(),
+            }
+        }
         ufbx::ErrorType::UnsupportedVersion | ufbx::ErrorType::FeatureDisabled => {
             ErroFbx::RecursoNaoSuportado {
                 descricao: format!("versão ou recurso do FBX não suportado ({detalhe})"),
@@ -684,5 +710,21 @@ fn erro_do_ufbx(erro: ufbx::Error, memoria: usize) -> ErroFbx {
         _ => ErroFbx::Corrompido {
             motivo: format!("a biblioteca não conseguiu ler o arquivo ({detalhe})"),
         },
+    }
+}
+
+#[cfg(test)]
+mod testes {
+    use super::*;
+
+    #[test]
+    fn opcoes_de_carga_nao_abrem_arquivos_externos_e_leem_so_fbx() {
+        let carga = opcoes_de_carga(1 << 20);
+        assert!(!carga.load_external_files);
+        assert_eq!(carga.file_format, ufbx::FileFormat::Fbx);
+        assert!(matches!(carga.open_file_cb, ufbx::OpenFileCb::Ref(_)));
+        assert_eq!(carga.handedness_conversion_axis, ufbx::MirrorAxis::X);
+        assert_eq!(carga.temp_allocator.memory_limit, 1 << 20);
+        assert_eq!(carga.result_allocator.memory_limit, 1 << 20);
     }
 }

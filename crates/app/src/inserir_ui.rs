@@ -6,7 +6,7 @@
 //! `Sessao::inserir_movel_de_partida`, num passo só de desfazer. Nada aqui toca no Slint.
 
 use catalogo::CatalogoDaEmpresa;
-use editor::{PedidoDeInsercao, PontoDePartida, Sessao};
+use editor::{FamiliaDePartida, PedidoDeInsercao, PontoDePartida, Sessao};
 use modelo::{Medida, RegraFuracao};
 
 use crate::movel_ui::medida_positiva;
@@ -50,6 +50,9 @@ pub struct CampoTela {
 pub struct EstadoDeInsercao {
     pub aberta: bool,
     partida: PontoDePartida,
+    /// A família (aba) que o seletor mostra; é a do ponto escolhido, salvo quando a pessoa troca
+    /// de aba (ver [`Self::escolher_familia`]).
+    familia: FamiliaDePartida,
     nome: String,
     campos: Vec<Campo>,
     erro: String,
@@ -60,6 +63,7 @@ impl Default for EstadoDeInsercao {
         EstadoDeInsercao {
             aberta: false,
             partida: PontoDePartida::Balcao,
+            familia: PontoDePartida::Balcao.familia(),
             nome: String::new(),
             campos: Vec::new(),
             erro: String::new(),
@@ -173,9 +177,44 @@ impl EstadoDeInsercao {
         self.partida
     }
 
+    /// A família que o seletor mostra.
+    pub fn familia(&self) -> FamiliaDePartida {
+        self.familia
+    }
+
+    /// Os pontos da família que o seletor mostra, com o índice de cada um em
+    /// `PontoDePartida::TODOS` (é esse índice que `escolher_partida` recebe).
+    pub fn pontos_da_familia(&self) -> Vec<(usize, PontoDePartida)> {
+        PontoDePartida::TODOS
+            .iter()
+            .copied()
+            .enumerate()
+            .filter(|(_, p)| p.familia() == self.familia)
+            .collect()
+    }
+
+    /// Escolhe o ponto pelo índice em `PontoDePartida::TODOS`; a família passa a ser a dele.
     pub fn escolher_partida(&mut self, i: usize) {
         if let Some(p) = PontoDePartida::TODOS.get(i) {
             self.partida = *p;
+            self.familia = p.familia();
+        }
+    }
+
+    /// Troca de aba. Se o ponto escolhido já é da família, ele fica; senão vai o primeiro da
+    /// família.
+    pub fn escolher_familia(&mut self, i: usize) {
+        let Some(familia) = FamiliaDePartida::TODAS.get(i).copied() else {
+            return;
+        };
+        self.familia = familia;
+        if self.partida.familia() != familia
+            && let Some(p) = PontoDePartida::TODOS
+                .iter()
+                .copied()
+                .find(|p| p.familia() == familia)
+        {
+            self.partida = p;
         }
     }
 
@@ -399,11 +438,28 @@ pub fn espelhar(app: &Janela, i: &EstadoDeInsercao) {
     if !i.aberta {
         return;
     }
-    ui.set_partidas(ModelRc::new(VecModel::from(
-        PontoDePartida::TODOS
+    ui.set_familias(ModelRc::new(VecModel::from(
+        FamiliaDePartida::TODAS
             .iter()
-            .map(|p| SharedString::from(p.nome()))
+            .map(|f| SharedString::from(f.nome()))
             .collect::<Vec<_>>(),
+    )));
+    ui.set_familia(
+        FamiliaDePartida::TODAS
+            .iter()
+            .position(|f| *f == i.familia())
+            .unwrap_or(0) as i32,
+    );
+    // Só os pontos da família atual; cada um com o índice global, que é o que a escolha usa.
+    let pontos = i.pontos_da_familia();
+    ui.set_partidas(ModelRc::new(VecModel::from(
+        pontos
+            .iter()
+            .map(|(_, p)| SharedString::from(p.nome()))
+            .collect::<Vec<_>>(),
+    )));
+    ui.set_partidas_indices(ModelRc::new(VecModel::from(
+        pontos.iter().map(|(k, _)| *k as i32).collect::<Vec<_>>(),
     )));
     ui.set_partida(
         PontoDePartida::TODOS
@@ -509,6 +565,12 @@ pub fn ligar(ctx: &Ctx) {
         let ctx = ctx.clone();
         ui.on_escolher_partida(move |i| {
             mudar(&ctx, |e| e.insercao.escolher_partida(i.max(0) as usize));
+        });
+    }
+    {
+        let ctx = ctx.clone();
+        ui.on_escolher_familia(move |i| {
+            mudar(&ctx, |e| e.insercao.escolher_familia(i.max(0) as usize));
         });
     }
     {
@@ -966,7 +1028,10 @@ mod testes {
             e.escolher_partida(i);
             let esperado = if matches!(
                 partida,
-                PontoDePartida::Aereo | PontoDePartida::AereoBasculante | PontoDePartida::Nicho
+                PontoDePartida::Aereo
+                    | PontoDePartida::AereoBasculante
+                    | PontoDePartida::Nicho
+                    | PontoDePartida::AereoEmL
             ) {
                 "Altura"
             } else {
@@ -1058,13 +1123,55 @@ mod testes {
         assert_eq!(e.rotulo_da_largura(), "Largura A");
     }
 
-    /// O seletor de `inserir.slint` tem 3 linhas de 4 botões: cada ponto de partida tem um botão.
+    /// O seletor de `inserir.slint` mostra a família escolhida numa grade de 3 × 4: cada ponto
+    /// da família tem uma casa, e cada ponto de partida está numa família só.
     #[test]
-    fn o_seletor_do_diálogo_mostra_todos_os_pontos_de_partida() {
+    fn o_seletor_mostra_so_a_familia_escolhida_numa_grade_de_3_por_4() {
+        let mut e = EstadoDeInsercao::default();
+        e.abrir(&catalogo());
+        let mut vistos = Vec::new();
+        for (i, familia) in FamiliaDePartida::TODAS.iter().enumerate() {
+            e.escolher_familia(i);
+            assert_eq!(e.familia(), *familia);
+            let pontos = e.pontos_da_familia();
+            assert!(
+                pontos.len() <= 12,
+                "{}: {} pontos",
+                familia.nome(),
+                pontos.len()
+            );
+            for (k, p) in &pontos {
+                assert_eq!(PontoDePartida::TODOS[*k], *p);
+                assert_eq!(p.familia(), *familia);
+                vistos.push(*p);
+            }
+        }
+        assert_eq!(vistos.len(), PontoDePartida::TODOS.len());
+    }
+
+    /// Trocar de aba mantém o ponto atual se ele já é da família; senão vai o primeiro dela. E a
+    /// escolha de um ponto leva a aba dele.
+    #[test]
+    fn trocar_de_familia_mantem_o_ponto_so_quando_ele_e_da_familia() {
+        let mut e = EstadoDeInsercao::default();
+        e.abrir(&catalogo());
+        let pos = |p: PontoDePartida| PontoDePartida::TODOS.iter().position(|q| *q == p).unwrap();
+        e.escolher_partida(pos(PontoDePartida::BalcaoEmL));
+        assert_eq!(e.familia(), FamiliaDePartida::Cozinha);
+        e.escolher_familia(2); // Sala e escritório
+        assert_eq!(e.familia(), FamiliaDePartida::SalaEEscritorio);
+        assert_eq!(e.partida(), PontoDePartida::Nicho, "primeiro da sala");
+        e.escolher_familia(3); // Banheiro
+        assert_eq!(e.partida(), PontoDePartida::BancadaBanheiroEmL);
+        e.escolher_familia(1); // Dormitório
+        assert_eq!(e.partida(), PontoDePartida::RoupeiroDeCorrer);
+        e.escolher_partida(pos(PontoDePartida::ClosetEmL));
+        assert_eq!(e.familia(), FamiliaDePartida::Dormitorio);
+        e.escolher_familia(1);
         assert_eq!(
-            PontoDePartida::TODOS.len(),
-            12,
-            "o seletor de inserir.slint é de 3 × 4: ajuste as linhas se a lista mudar"
+            e.partida(),
+            PontoDePartida::ClosetEmL,
+            "o ponto atual é da família"
         );
     }
 

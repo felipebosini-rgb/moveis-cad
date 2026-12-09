@@ -213,7 +213,8 @@ pub enum Passa {
 /// Tipo de canto. No canto cego o trecho que para fica encostado na frente do que passa e a parte
 /// do canto atrás dele não tem acesso (régua em [`Canto::regua`]). No canto aberto (F2c) o trecho
 /// que PARA não tem lateral no canto: o vão do canto é um só, recebe a prateleira de canto em L
-/// e o reforço de canto, e a régua é zero ([`Canto::regua_efetiva`]).
+/// e o reforço de canto, e a régua é a coluna de canto ([`Canto::regua_efetiva`]): a mesma folga
+/// e a mesma peça do cego, ao lado do reforço.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TipoDeCanto {
@@ -270,19 +271,18 @@ pub struct Canto {
     /// Tipo do canto.
     pub tipo: TipoDeCanto,
     /// Folga entre a frente do que passa e o que para (0 = encostado). Entre 0 e
-    /// [`REGUA_MAXIMA_MM`]. Fica gravada também no canto aberto (voltar a cego recupera o valor),
-    /// mas no aberto a folga efetiva é zero ([`Canto::regua_efetiva`]).
+    /// [`REGUA_MAXIMA_MM`]. No canto aberto é a coluna de canto: a mesma folga e a mesma peça do
+    /// cego ([`Canto::regua_efetiva`]). Fica gravada nos dois tipos (voltar a cego recupera o
+    /// valor).
     pub regua: Medida,
 }
 
 impl Canto {
-    /// A folga que vale na geometria: `regua` no canto cego, zero no aberto.
+    /// A folga que vale na geometria: `regua` nos dois tipos de canto (no aberto é a coluna de
+    /// canto, a mesma folga e a mesma peça do cego, ao lado do reforço).
     #[must_use]
     pub fn regua_efetiva(&self) -> Medida {
-        match self.tipo {
-            TipoDeCanto::Cego => self.regua,
-            TipoDeCanto::Aberto => Medida::ZERO,
-        }
+        self.regua
     }
 }
 

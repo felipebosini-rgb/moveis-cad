@@ -767,6 +767,12 @@ impl Sessao {
         self.camera.definir_azimute(graus);
     }
 
+    /// Põe a elevação da câmera (graus), sem mexer no azimute nem no alvo. Só o gancho de captura
+    /// dos olhos (`AXIORDOS_TESTE_CAMERA=olhos`, sob `debug_assertions`) usa.
+    pub fn definir_elevacao_da_camera(&mut self, graus: f64) {
+        self.camera.definir_elevacao(graus);
+    }
+
     pub fn alternar_projecao(&mut self) {
         self.camera.alternar_projecao();
     }

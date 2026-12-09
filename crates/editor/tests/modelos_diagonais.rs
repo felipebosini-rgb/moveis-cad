@@ -1,0 +1,687 @@
+//! Os três modelos de canto diagonal da onda 3 (balcão, aéreo e roupeiro, a 45°): saem com o canto
+//! diagonal de verdade (uma porta girada fora de 90°) e só a pendência da dobradiça de ângulo; a
+//! porta tem dobradiça e puxador; as medidas digitadas valem ou são recusadas com frase; a planta
+//! do balcão é o pentágono, também virado; e a virada troca o lado da porta de A, com a dobradiça
+//! na lateral de P.
+
+use catalogo::CatalogoDaEmpresa;
+use editor::{EdicaoDoMovel, ErroEdicao, PedidoDeInsercao, PontoDePartida, Sessao};
+use modelo::{
+    Canto, Conteudo, Id, Item, ItemFerragem, Lado, LadoPorta, Material, Medida, Movel,
+    OrigemUsinagem, Papel, Passa, Projeto, Receita, RegraFuracao, TipoDeCanto, TipoFrente,
+    TipoMaterial, Transformacao, Usinagem,
+};
+
+/// Os três pontos diagonais, na ordem de `PontoDePartida::TODOS` (os últimos).
+const DIAGONAIS: [PontoDePartida; 3] = [
+    PontoDePartida::BalcaoDiagonal,
+    PontoDePartida::AereoDiagonal,
+    PontoDePartida::RoupeiroDiagonal,
+];
+
+fn chapa(codigo: &str, nome: &str, espessura_mm: i32, veio: bool) -> Material {
+    Material {
+        nome: nome.into(),
+        codigo: codigo.into(),
+        revisao: 1,
+        codigos_externos: Default::default(),
+        tipo: TipoMaterial::Chapa {
+            espessura: Medida::de_decimos(espessura_mm * 10),
+            comprimento: Medida::de_decimos(27500),
+            largura: Medida::de_decimos(18500),
+            tem_veio: veio,
+            refilo: Medida::ZERO,
+        },
+        cor: Some([200, 200, 200]),
+        textura: None,
+        aparencia: None,
+    }
+}
+
+fn fita(codigo: &str) -> Material {
+    Material {
+        nome: "Fita branca".into(),
+        codigo: codigo.into(),
+        revisao: 1,
+        codigos_externos: Default::default(),
+        tipo: TipoMaterial::Fita {
+            largura: Medida::de_decimos(220),
+            espessura: Medida::de_um(450),
+            combina_com: None,
+        },
+        cor: None,
+        textura: None,
+        aparencia: None,
+    }
+}
+
+fn item(codigo: &str, regra: RegraFuracao) -> ItemFerragem {
+    ItemFerragem {
+        nome: codigo.into(),
+        codigo: codigo.into(),
+        revisao: 1,
+        tipo: "ferragem".into(),
+        unidade: "un".into(),
+        pecas_por_unidade: 1,
+        codigos_externos: Default::default(),
+        regra,
+        conferido_em: None,
+    }
+}
+
+fn catalogo() -> CatalogoDaEmpresa {
+    CatalogoDaEmpresa {
+        materiais: vec![
+            chapa("MDF-B18", "MDF Branco 18", 18, false),
+            chapa("MDF-B06", "MDF Branco 6", 6, false),
+            chapa("MDF-M18", "MDF Madeirado 18", 18, true),
+            fita("FITA-B"),
+        ],
+        itens: vec![
+            item("MINIFIX", RegraFuracao::minifix()),
+            item("CAVILHA", RegraFuracao::cavilha()),
+            item("SUPORTE", RegraFuracao::suporte_prateleira()),
+            item("DOB-35", RegraFuracao::dobradica_caneco()),
+            item("PUX-128", RegraFuracao::puxador()),
+        ],
+        ..CatalogoDaEmpresa::default()
+    }
+}
+
+/// O pedido de fábrica do ponto, com as larguras dadas (`[None; 3]` = as de fábrica).
+fn pedido_com(partida: PontoDePartida, larguras: [Option<Medida>; 3]) -> PedidoDeInsercao {
+    PedidoDeInsercao {
+        partida,
+        nome: None,
+        ambiente: None,
+        material_caixa: "MDF-B18".into(),
+        material_fundo: "MDF-B06".into(),
+        material_frente: "MDF-M18".into(),
+        fita_caixa: Some("FITA-B".into()),
+        fita_frente: Some("FITA-B".into()),
+        minifix: Some("MINIFIX".into()),
+        cavilha: Some("CAVILHA".into()),
+        parafuso: None,
+        suporte_prateleira: Some("SUPORTE".into()),
+        dobradica: Some("DOB-35".into()),
+        puxador: Some("PUX-128".into()),
+        pistao: None,
+        trilho: None,
+        roldanas: None,
+        ligacao: None,
+        ferragem_de_canto: None,
+        corredica: None,
+        larguras,
+    }
+}
+
+fn mm(v: f64) -> Medida {
+    Medida::de_mm(v).unwrap()
+}
+
+/// Insere o ponto com as larguras e as medidas dadas e devolve a sessão, o móvel e as pendências
+/// do motor (como texto).
+fn inserido_com(
+    partida: PontoDePartida,
+    larguras: [Option<Medida>; 3],
+) -> (Sessao, Id<Movel>, Vec<String>) {
+    let mut s = Sessao::nova();
+    let (m, r) = s
+        .inserir_movel_com_medidas(&pedido_com(partida, larguras), &catalogo(), [None; 2])
+        .unwrap();
+    let pendencias = r.pendencias().iter().map(ToString::to_string).collect();
+    (s, m, pendencias)
+}
+
+fn achados_de(s: &Sessao, m: Id<Movel>) -> Vec<chapas::Achado> {
+    chapas::verificar(s.projeto())
+        .into_iter()
+        .filter(|a| a.movel == Some(m))
+        .collect()
+}
+
+fn receita_de(s: &Sessao, m: Id<Movel>) -> Receita {
+    s.projeto().obter(m).unwrap().receita.clone().unwrap()
+}
+
+/// Se a peça gira fora dos eixos da planta: algum eixo local horizontal não é paralelo a X nem a Y
+/// (a porta a 45° do canto diagonal; as peças retas não).
+fn gira_fora_de_90(t: &Transformacao) -> bool {
+    (0..3).any(|j| {
+        let (c, s) = (t.rotacao[0][j], t.rotacao[1][j]);
+        let n = c.hypot(s);
+        n > 1e-9 && c.abs().min(s.abs()) > 1e-9 * n
+    })
+}
+
+/// Se a pendência é uma das que o canto diagonal do motor dá: a do ângulo da porta (a dobradiça de
+/// ângulo, ou a frente fora de 45°) e a da união da base e do tampo de B com os de A na ponta de
+/// canto. O motor dá a da união em todo canto diagonal (`chapas`, `pendencia_da_base_do_diagonal`),
+/// sem lateral nem reforço para ligar; por isso ela não é recusa do canto. Qualquer outra pendência
+/// seria um sinal de que o motor caiu no aberto ou de outro problema.
+fn pendencia_do_diagonal(p: &str) -> bool {
+    p.contains("dobradiça de ângulo")
+        || p.contains("frente do canto diagonal ficou a")
+        || p.contains("não têm ligação com os de")
+}
+
+/// As chapas do móvel com o papel dado que têm a rotação fora de 90°.
+fn portas_giradas(s: &Sessao, m: Id<Movel>) -> usize {
+    s.projeto()
+        .chapas_do_movel(m)
+        .filter(|(_, c)| c.papel == Papel::Porta && gira_fora_de_90(&c.posicao))
+        .count()
+}
+
+/// Os furos das dobradiças que caem nas laterais do trecho dado, por papel de lateral (esquerda
+/// e direita). A dobradiça de caneco do A é a da porta do canto diagonal.
+fn laterais_com_dobradica(s: &Sessao, m: Id<Movel>, trecho: u8) -> (usize, usize) {
+    let ids: Vec<_> =
+        s.projeto()
+            .ferragens_do_movel(m)
+            .filter(|(_, f)| {
+                s.projeto().itens_ferragem().iter().any(|(id, i)| {
+                    id == f.item && matches!(i.regra, RegraFuracao::DobradicaCaneco(_))
+                })
+            })
+            .map(|(id, _)| id)
+            .collect();
+    let furos = |papel: Papel| -> usize {
+        s.projeto()
+            .chapas_do_movel(m)
+            .filter(|(_, c)| {
+                c.papel == papel && c.chave().is_some_and(|k| k.trecho == trecho)
+            })
+            .map(|(_, c)| {
+                c.usinagens
+                    .iter()
+                    .filter(|u| {
+                        matches!(u, Usinagem::Furo { origem: OrigemUsinagem::Ferragem(f), .. } if ids.contains(f))
+                    })
+                    .count()
+            })
+            .sum()
+    };
+    (furos(Papel::LateralEsquerda), furos(Papel::LateralDireita))
+}
+
+fn contar_prateleiras(r: &Receita, trecho: usize) -> Option<u8> {
+    let Conteudo::Livre(itens) = &r.trechos[trecho].interior.conteudo else {
+        return None;
+    };
+    itens.iter().find_map(|it| match it {
+        Item::PrateleirasRegulaveis { quantidade, .. } => Some(*quantidade),
+        _ => None,
+    })
+}
+
+/// O contorno da planta do móvel (camada do móvel, ou a de cima quando o móvel é suspenso, como o
+/// aéreo), como vértices (x, y) em mm: um só laço.
+fn contorno_do_movel(s: &Sessao, m: Id<Movel>) -> Vec<(f64, f64)> {
+    contorno_no_projeto(s.projeto(), m)
+}
+
+/// O contorno da planta de um móvel num projeto (ver `contorno_do_movel`).
+fn contorno_no_projeto(p: &Projeto, m: Id<Movel>) -> Vec<(f64, f64)> {
+    use cad2d::vistas::{Escopo, ParametrosVista, gerar_planta};
+    use modelo::Forma2D;
+    let amb = p.obter(m).unwrap().ambiente;
+    let v = gerar_planta(p, Escopo::Ambiente(amb), &ParametrosVista::default());
+    let mut laços: Vec<Vec<(f64, f64)>> = v
+        .documento
+        .modelo
+        .iter()
+        .filter(|e| is_camada_do_movel(&e.comuns.camada))
+        .filter_map(|e| match &e.forma {
+            Forma2D::Polilinha(pl) => Some(pl.vertices.iter().map(|p| (p.x, p.y)).collect()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(laços.len(), 1, "{m:?}: um laço só");
+    laços.remove(0)
+}
+
+fn tem_vertice(laco: &[(f64, f64)], p: (f64, f64)) -> bool {
+    laco.iter()
+        .any(|q| (q.0 - p.0).abs() < 1e-3 && (q.1 - p.1).abs() < 1e-3)
+}
+
+/// Os três saem com o canto diagonal de verdade: há uma porta girada fora de 90°, as pendências
+/// são só as do canto diagonal (a da dobradiça de ângulo e a da união de B com A, ver
+/// `pendencia_do_diagonal`), e a verificação não acha erro, nem sobreposição, nem atravessamento,
+/// nem furo.
+#[test]
+fn os_tres_saem_com_o_canto_diagonal_e_so_as_pendencias_do_diagonal() {
+    for partida in DIAGONAIS {
+        let (s, m, pendencias) = inserido_com(partida, [None; 3]);
+        assert!(
+            pendencias.iter().any(|p| p.contains("dobradiça de ângulo")),
+            "{}: a dobradiça de ângulo devia aparecer: {pendencias:?}",
+            partida.nome()
+        );
+        for p in &pendencias {
+            assert!(
+                pendencia_do_diagonal(p),
+                "{}: pendência que não é do canto diagonal: {p}",
+                partida.nome()
+            );
+        }
+        assert!(
+            portas_giradas(&s, m) > 0,
+            "{}: sem porta girada, o motor caiu no aberto",
+            partida.nome()
+        );
+        let achados = achados_de(&s, m);
+        let erros: Vec<_> = achados
+            .iter()
+            .filter(|a| a.nivel == chapas::verificacao::Nivel::Erro)
+            .collect();
+        assert!(erros.is_empty(), "{}: {erros:?}", partida.nome());
+        // Avisos aceitos: a verificação não acusa sobreposição, atravessamento nem furo no canto.
+        for a in &achados {
+            let proibido = matches!(
+                a.codigo,
+                chapas::verificacao::Codigo::ChapasSeAtravessam
+                    | chapas::verificacao::Codigo::UsinagensSobrepostas
+                    | chapas::verificacao::Codigo::UsinagemForaDaPeca
+                    | chapas::verificacao::Codigo::FuroPertoDaBorda
+                    | chapas::verificacao::Codigo::FuroDeBordaEmChapaFina
+            );
+            assert!(!proibido, "{}: {}", partida.nome(), a.mensagem);
+        }
+        assert_eq!(receita_de(&s, m).cantos[0].tipo, TipoDeCanto::Diagonal);
+    }
+}
+
+/// O aéreo fica com a base a 1500 mm; o roupeiro tem 4 prateleiras no A; e a porta de cada um tem
+/// dobradiça e puxador.
+#[test]
+fn aereo_a_1500_roupeiro_com_4_prateleiras_e_porta_com_dobradica_e_puxador() {
+    let (s, m, _) = inserido_com(PontoDePartida::AereoDiagonal, [None; 3]);
+    assert_eq!(s.projeto().obter(m).unwrap().posicao.translacao[2], 1500.0);
+
+    let (s, m, _) = inserido_com(PontoDePartida::RoupeiroDiagonal, [None; 3]);
+    assert_eq!(contar_prateleiras(&receita_de(&s, m), 0), Some(4));
+
+    for partida in DIAGONAIS {
+        let (s, m, _) = inserido_com(partida, [None; 3]);
+        let r = receita_de(&s, m);
+        let frente = &r.trechos[0].frentes;
+        assert_eq!(frente.len(), 1, "{}", partida.nome());
+        assert!(
+            matches!(
+                frente[0].tipo,
+                TipoFrente::Porta {
+                    lado: LadoPorta::Esquerda
+                }
+            ),
+            "{}: a porta de A é de uma folha, dobradiça na esquerda",
+            partida.nome()
+        );
+        assert!(frente[0].dobradica.is_some(), "{}", partida.nome());
+        assert!(frente[0].puxador.is_some(), "{}", partida.nome());
+        assert!(r.trechos[1].frentes.is_empty(), "{}", partida.nome());
+    }
+}
+
+/// Medidas digitadas: o balcão de 1000 + 400 vale, com a pendência do ângulo e nada de
+/// `ReceitaAdaptada`; A de 500 (t ≤ 0) e B de 80 são recusados com erro de canto, sem mudar o
+/// projeto.
+#[test]
+fn medidas_digitadas_do_balcao_diagonal() {
+    let (s, m, pendencias) = inserido_com(
+        PontoDePartida::BalcaoDiagonal,
+        [Some(mm(1000.0)), Some(mm(400.0)), None],
+    );
+    assert!(pendencias.iter().any(|p| p.contains("dobradiça de ângulo")));
+    assert!(
+        pendencias.iter().all(|p| pendencia_do_diagonal(p)),
+        "{pendencias:?}"
+    );
+    assert_eq!(receita_de(&s, m).trechos[0].caixa.largura, mm(1000.0));
+    assert_eq!(receita_de(&s, m).trechos[1].caixa.largura, mm(400.0));
+    assert!(portas_giradas(&s, m) > 0, "ainda diagonal");
+
+    for larguras in [[Some(mm(500.0)), None, None], [None, Some(mm(80.0)), None]] {
+        let mut s = Sessao::nova();
+        let antes = s.projeto().moveis().len();
+        let e = match s.inserir_movel_com_medidas(
+            &pedido_com(PontoDePartida::BalcaoDiagonal, larguras),
+            &catalogo(),
+            [None; 2],
+        ) {
+            Err(e) => e,
+            Ok(_) => panic!("o pedido devia ser recusado: {larguras:?}"),
+        };
+        assert!(matches!(e, ErroEdicao::Canto(_)), "{e:?}");
+        assert_eq!(s.projeto().moveis().len(), antes);
+    }
+}
+
+/// O balcão diagonal sai como pentágono: Pp e Ps (no mundo) são vértices, não há vértice em
+/// (t, 0) = (340, 0), e virado à esquerda o pentágono é o espelho (x → 900 − x).
+#[test]
+fn planta_do_balcao_diagonal_e_o_pentagono_e_o_espelho_na_virada() {
+    let (mut s, m, _) = inserido_com(PontoDePartida::BalcaoDiagonal, [None; 3]);
+    let posicao = s.projeto().obter(m).unwrap().posicao;
+    let mundo = |p: (f64, f64)| {
+        let q = posicao.aplicar([p.0, p.1, 0.0]);
+        (q[0], q[1])
+    };
+    let laco = contorno_do_movel(&s, m);
+    assert_eq!(laco.len(), 5, "{laco:?}");
+    let (pp, ps) = (mundo((0.0, 0.0)), mundo((340.0, -340.0)));
+    assert!(tem_vertice(&laco, pp), "Pp {pp:?} em {laco:?}");
+    assert!(tem_vertice(&laco, ps), "Ps {ps:?} em {laco:?}");
+    assert!(!tem_vertice(&laco, mundo((340.0, 0.0))), "{laco:?}");
+
+    let novos = vec![Canto {
+        virada: Lado::Esquerda,
+        ..receita_de(&s, m).cantos[0]
+    }];
+    s.editar_movel(m, EdicaoDoMovel::Cantos(novos)).unwrap();
+    let espelhado = contorno_do_movel(&s, m);
+    assert_eq!(espelhado.len(), 5, "{espelhado:?}");
+    // Com a posição do móvel em x = 0 (obra vazia), o espelho é x → 900 − x no mundo.
+    assert_eq!(posicao.translacao[0], 0.0);
+    for (x, y) in &laco {
+        assert!(
+            espelhado
+                .iter()
+                .any(|q| (q.0 - (900.0 - x)).abs() < 1e-3 && (q.1 - y).abs() < 1e-3),
+            "({x}, {y}) não tem espelho em {espelhado:?}"
+        );
+    }
+}
+
+/// Trocar a virada do balcão diagonal troca o lado da porta de A, gera sem `ReceitaAdaptada`, e
+/// a dobradiça fica na lateral de P (na virada Esquerda, a lateral direita do A); trocar de novo
+/// devolve a receita original.
+#[test]
+fn virada_troca_o_lado_da_porta_de_a_e_a_dobradica_fica_na_lateral_de_p() {
+    let (mut s, m, _) = inserido_com(PontoDePartida::BalcaoDiagonal, [None; 3]);
+    let original = receita_de(&s, m);
+    let lado_antes = match original.trechos[0].frentes[0].tipo {
+        TipoFrente::Porta { lado } => lado,
+        _ => panic!("a porta de A é Porta"),
+    };
+    // Virada Direita: P é a ponta esquerda de A, então a dobradiça tem de estar só na lateral
+    // esquerda (a de P). Um `||` aqui deixaria passar a dobradiça na lateral de S.
+    let (esq_antes, dir_antes) = laterais_com_dobradica(&s, m, 0);
+    assert!(
+        esq_antes > 0 && dir_antes == 0,
+        "antes da troca, a dobradiça na lateral de P: esq {esq_antes}, dir {dir_antes}"
+    );
+
+    let trocado = vec![Canto {
+        virada: Lado::Esquerda,
+        ..original.cantos[0]
+    }];
+    let resultado = s.editar_movel(m, EdicaoDoMovel::Cantos(trocado)).unwrap();
+    // Gera o canto diagonal (não cai no aberto): as pendências são só as do diagonal.
+    let pendencias: Vec<String> = resultado
+        .pendencias()
+        .iter()
+        .map(ToString::to_string)
+        .collect();
+    assert!(
+        pendencias.iter().all(|p| pendencia_do_diagonal(p)),
+        "{pendencias:?}"
+    );
+    assert!(portas_giradas(&s, m) > 0, "ainda diagonal");
+    let lado_depois = match receita_de(&s, m).trechos[0].frentes[0].tipo {
+        TipoFrente::Porta { lado } => lado,
+        _ => panic!("a porta de A é Porta"),
+    };
+    assert_ne!(lado_depois, lado_antes);
+    // A dobradiça de caneco vai para a lateral de P, que na virada Esquerda é a direita.
+    let (esq, dir) = laterais_com_dobradica(&s, m, 0);
+    assert!(dir > 0 && esq == 0, "esq {esq}, dir {dir}");
+
+    // Trocar de novo devolve a receita original.
+    s.editar_movel(m, EdicaoDoMovel::Cantos(original.cantos.clone()))
+        .unwrap();
+    assert_eq!(receita_de(&s, m), original);
+}
+
+/// Os três não têm vão largo para dividir (o vão de P no canto é o de canto, e o de B também não
+/// se divide), e a edição de dividir não mexe neles.
+#[test]
+fn diagonais_nao_tem_vao_largo_e_dividir_nao_mexe() {
+    for partida in DIAGONAIS {
+        let (mut s, m, _) = inserido_com(partida, [None; 3]);
+        let antes = receita_de(&s, m);
+        let parametros = s.parametros_do_movel(m).unwrap();
+        assert_eq!(parametros.vaos_largos, 0, "{}", partida.nome());
+        // Com zero vãos largos a edição pode recusar ou não fazer nada; em qualquer caso a
+        // receita fica igual.
+        let _ = s.editar_movel(m, EdicaoDoMovel::DividirVaosLargos);
+        assert_eq!(receita_de(&s, m), antes, "{}", partida.nome());
+    }
+}
+
+/// A camada da planta em que sai o móvel: a do chão ou a de cima (o móvel suspenso).
+fn is_camada_do_movel(camada: &str) -> bool {
+    use cad2d::vistas::camadas;
+    camada == camadas::MOVEL || camada == camadas::MOVEL_ACIMA
+}
+
+/// As marcas de frente da planta do móvel: as linhas da camada do móvel, como pares de pontos (x, y).
+fn marcas_da_frente(s: &Sessao, m: Id<Movel>) -> Vec<((f64, f64), (f64, f64))> {
+    marcas_no_projeto(s.projeto(), m)
+}
+
+fn marcas_no_projeto(p: &Projeto, m: Id<Movel>) -> Vec<((f64, f64), (f64, f64))> {
+    use cad2d::vistas::{Escopo, ParametrosVista, gerar_planta};
+    use modelo::Forma2D;
+    let amb = p.obter(m).unwrap().ambiente;
+    let v = gerar_planta(p, Escopo::Ambiente(amb), &ParametrosVista::default());
+    v.documento
+        .modelo
+        .iter()
+        .filter(|e| is_camada_do_movel(&e.comuns.camada))
+        .filter_map(|e| match &e.forma {
+            Forma2D::Linha(l) => Some(((l.inicio.x, l.inicio.y), (l.fim.x, l.fim.y))),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Sem a porta (a frente tirada com `RemoverFrente`), o canto diagonal continua: a base e o tampo
+/// de S vêm recortados. A planta do balcão e do aéreo segue o pentágono, com uma marca só da
+/// frente, paralela a Pp–Ps (direção (340, −340) no balcão; o aéreo tem a mesma reta).
+#[test]
+fn diagonal_sem_porta_continua_pentagono_com_uma_marca() {
+    for partida in [
+        PontoDePartida::BalcaoDiagonal,
+        PontoDePartida::AereoDiagonal,
+    ] {
+        let (mut s, m, _) = inserido_com(partida, [None; 3]);
+        let no = receita_de(&s, m).trechos[0].frentes[0].no;
+        s.editar_movel(m, EdicaoDoMovel::RemoverFrente { no })
+            .unwrap();
+        assert_eq!(portas_giradas(&s, m), 0, "{}: sem porta", partida.nome());
+        assert_eq!(receita_de(&s, m).cantos[0].tipo, TipoDeCanto::Diagonal);
+        let laco = contorno_do_movel(&s, m);
+        assert_eq!(laco.len(), 5, "{}: {laco:?}", partida.nome());
+        let marcas = marcas_da_frente(&s, m);
+        assert_eq!(marcas.len(), 1, "{}: {marcas:?}", partida.nome());
+        let ((x0, y0), (x1, y1)) = marcas[0];
+        let (dx, dy) = (x1 - x0, y1 - y0);
+        assert!(
+            (dx + dy).abs() < 1e-3,
+            "{}: a marca não é paralela a Pp–Ps: {marcas:?}",
+            partida.nome()
+        );
+    }
+}
+
+/// I2: o canto diagonal pede t = A − profundidade de pelo menos 150 mm e a frente entre 30° e 60°.
+/// A 580 com B 340 (t 20) e A 561 (t 1) são recusados com erro de canto, e o projeto não muda. Com
+/// B 200 (frente a 24,4°) também. A 560,04 é recusado: ao décimo é 560, e t = 0 (M3). O balcão de
+/// A 1000 com B 400 (42,3°) vale.
+#[test]
+fn larguras_do_diagonal_pedem_t_de_150_e_frente_entre_30_e_60_graus() {
+    let recusados = [
+        (
+            [Some(mm(580.0)), Some(mm(340.0)), None],
+            "passa da profundidade",
+        ),
+        (
+            [Some(mm(561.0)), Some(mm(340.0)), None],
+            "passa da profundidade",
+        ),
+        (
+            [Some(mm(1000.0)), Some(mm(200.0)), None],
+            "a frente do canto diagonal ficaria a 24,4°",
+        ),
+        (
+            [Some(mm(560.04)), None, None],
+            "precisa passar da profundidade",
+        ),
+    ];
+    for (larguras, frase) in recusados {
+        let mut s = Sessao::nova();
+        let antes = s.projeto().moveis().len();
+        let e = match s.inserir_movel_com_medidas(
+            &pedido_com(PontoDePartida::BalcaoDiagonal, larguras),
+            &catalogo(),
+            [None; 2],
+        ) {
+            Err(e) => e,
+            Ok(_) => panic!("o pedido devia ser recusado: {larguras:?}"),
+        };
+        match &e {
+            ErroEdicao::Canto(texto) => assert!(
+                texto.contains(frase),
+                "{larguras:?}: a frase devia ter {frase:?}, saiu {texto:?}"
+            ),
+            outro => panic!("{larguras:?}: erro de canto esperado, saiu {outro:?}"),
+        }
+        assert_eq!(s.projeto().moveis().len(), antes, "{larguras:?}");
+    }
+
+    let (s, m, _) = inserido_com(
+        PontoDePartida::BalcaoDiagonal,
+        [Some(mm(1000.0)), Some(mm(400.0)), None],
+    );
+    assert!(portas_giradas(&s, m) > 0, "A 1000 com B 400 é diagonal");
+}
+
+/// M3: a planta usa as medidas ao décimo, como o motor. Com A 900,04 digitado, as chapas ficam em
+/// 900,0; o vértice Ps tem de sair em (340, −340), e não em (340,04, −340).
+#[test]
+fn planta_do_diagonal_usa_as_medidas_ao_decimo_como_o_motor() {
+    let (s, m, _) = inserido_com(
+        PontoDePartida::BalcaoDiagonal,
+        [Some(mm(900.04)), None, None],
+    );
+    let posicao = s.projeto().obter(m).unwrap().posicao;
+    let mundo = |p: (f64, f64)| {
+        let q = posicao.aplicar([p.0, p.1, 0.0]);
+        (q[0], q[1])
+    };
+    let laco = contorno_do_movel(&s, m);
+    assert_eq!(laco.len(), 5, "{laco:?}");
+    assert!(tem_vertice(&laco, mundo((0.0, 0.0))), "Pp em {laco:?}");
+    assert!(tem_vertice(&laco, mundo((340.0, -340.0))), "Ps em {laco:?}");
+}
+
+/// O balcão diagonal com P no trecho B (`Passa::Segundo`), na virada dada: os trechos trocados (B,
+/// de 900, passa; A, de 340, para) e o canto que passa o B. Montado à mão e recalculado, como
+/// `projeto_com_receita` em `cantos.rs`.
+fn balcao_diagonal_com_passa_segundo(virada: Lado) -> (Projeto, Id<Movel>) {
+    let (s, m, _) = inserido_com(PontoDePartida::BalcaoDiagonal, [None; 3]);
+    let mut nova = receita_de(&s, m);
+    nova.trechos.swap(0, 1);
+    nova.cantos[0].passa = Passa::Segundo;
+    nova.cantos[0].virada = virada;
+    let mut p: Projeto = s.projeto().clone();
+    p.transacao("balcão com P no trecho B", |tx| {
+        tx.alterar(m, |mv: &mut Movel| mv.receita = Some(nova.clone()))
+            .map(drop)
+    })
+    .unwrap();
+    let mut ids = chapas::IdsSequenciais::novo(0x7000_0000);
+    chapas::recalcular_movel(&mut p, m, &mut ids).unwrap();
+    (p, m)
+}
+
+/// Com `Passa::Segundo` (P é o trecho B, de 900; S é A, de 340) o canto diagonal sai como o
+/// pentágono: na virada Direita, (340, −340), (900, −340), (900, 560), (0, 560) e (0, 0); na
+/// Esquerda, o espelho (x → 900 − x). A frente é uma marca só, paralela a Pp–Ps (a reta de Pp a Ps
+/// de cada virada: (340, −340) na Direita, (−340, −340) na Esquerda).
+#[test]
+fn planta_com_passa_segundo_e_pentagono_com_uma_marca_da_frente() {
+    // (virada, Pp, Ps, vértices do pentágono), no sistema do móvel.
+    let casos = [
+        (
+            Lado::Direita,
+            (0.0, 0.0),
+            (340.0, -340.0),
+            [
+                (340.0, -340.0),
+                (900.0, -340.0),
+                (900.0, 560.0),
+                (0.0, 560.0),
+                (0.0, 0.0),
+            ],
+        ),
+        (
+            Lado::Esquerda,
+            (900.0, 0.0),
+            (560.0, -340.0),
+            [
+                (560.0, -340.0),
+                (0.0, -340.0),
+                (0.0, 560.0),
+                (900.0, 560.0),
+                (900.0, 0.0),
+            ],
+        ),
+    ];
+    for (virada, pp, ps, vertices) in casos {
+        let (p, m) = balcao_diagonal_com_passa_segundo(virada);
+        assert_eq!(
+            p.obter(m).unwrap().receita.as_ref().unwrap().cantos[0].tipo,
+            TipoDeCanto::Diagonal,
+            "{virada:?}: o diagonal tem de valer com P no B"
+        );
+        assert!(
+            p.chapas_do_movel(m)
+                .any(|(_, c)| c.papel == Papel::Porta && gira_fora_de_90(&c.posicao)),
+            "{virada:?}: sem porta girada"
+        );
+
+        let posicao = p.obter(m).unwrap().posicao;
+        let mundo = |q: (f64, f64)| {
+            let r = posicao.aplicar([q.0, q.1, 0.0]);
+            (r[0], r[1])
+        };
+        let laco = contorno_no_projeto(&p, m);
+        assert_eq!(laco.len(), 5, "{virada:?}: {laco:?}");
+        for v in vertices {
+            assert!(
+                tem_vertice(&laco, mundo(v)),
+                "{virada:?}: {v:?} em {laco:?}"
+            );
+        }
+
+        let marcas = marcas_no_projeto(&p, m);
+        assert_eq!(
+            marcas.len(),
+            1,
+            "{virada:?}: uma marca da frente: {marcas:?}"
+        );
+        let ((x0, y0), (x1, y1)) = marcas[0];
+        let (a, b) = (mundo(pp), mundo(ps));
+        let (ux, uy) = (b.0 - a.0, b.1 - a.1);
+        let (dx, dy) = (x1 - x0, y1 - y0);
+        // Paralela: o produto vetorial das duas direções é zero (com a escala da reta).
+        let cruzado = ux * dy - uy * dx;
+        assert!(
+            cruzado.abs() < 1e-3 * (ux.hypot(uy) * dx.hypot(dy)),
+            "{virada:?}: a marca não é paralela a Pp–Ps: {marcas:?}"
+        );
+    }
+}

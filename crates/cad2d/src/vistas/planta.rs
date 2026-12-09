@@ -4,13 +4,14 @@
 use std::collections::HashSet;
 
 use modelo::{
-    Abertura, Ambiente, Fase, Id, IdQualquer, LadoPorta, Movel, Nivel, Projeto, TipoAbertura,
+    Abertura, Ambiente, Canto, Fase, Id, IdQualquer, Lado, LadoPorta, Movel, Nivel, Papel, Passa,
+    Projeto, Receita, TipoAbertura, TipoDeCanto, Transformacao, Usinagem,
 };
 
 use super::construtor::{Construtor, Padrao, camadas};
 use super::geo::{
     P, Poligono, TOL, area_com_sinal, caixa_dos_pontos, contorno_da_uniao,
-    contorno_da_uniao_retangular, cruz, dist, mul, soma, sub,
+    contorno_da_uniao_retangular, cruz, dist, dot, mul, norma, soma, sub,
 };
 use super::ids::TipoDeVista;
 use super::movel::{
@@ -422,6 +423,11 @@ fn desenhar_caixa(
 /// por trecho. A frente de cada trecho é a aresta da caixa do lado oposto ao fundo (o `+Y` do
 /// trecho, levado pela transformação dele). `false` se algum trecho não tem caixa: o chamador
 /// desenha a caixa envolvente.
+///
+/// No canto diagonal gerado pelo motor (onda 3, ver [`diagonal_gerado`]) a figura é outra: as
+/// peças girada fora de 90° ficam de fora das caixas, a união recorta-se pela reta Pp–Ps
+/// ([`recortar_pelo_semiplano`]), e a frente é uma marca só, paralela a Pp–Ps
+/// ([`CortePlanta::marca`]). Sem o diagonal, a planta é a de sempre.
 fn desenhar_trechos(
     c: &mut Construtor<'_>,
     projeto: &Projeto,
@@ -433,16 +439,24 @@ fn desenhar_trechos(
         return false;
     };
     let base = id.uuid();
+    let corte = if diagonal_gerado(projeto, id, receita) {
+        corte_do_canto_diagonal(receita)
+    } else {
+        None
+    };
     let mut retangulos = Vec::new();
     let mut marcas = Vec::new();
     for i in 0..receita.trechos.len() {
         // As prateleiras não entram na caixa do trecho: a prateleira de canto é peça do trecho
-        // que passa, mas fica dentro do vão do que para (F2c-1, seção 5).
-        // O arremate também fica de fora: o contorno da planta é o do móvel sem a sobra.
+        // que passa, mas fica dentro do vão do que para (F2c-1, seção 5). O arremate também fica
+        // de fora: o contorno da planta é o do móvel sem a sobra. No diagonal, as peças girada
+        // fora de 90° (a porta, o rodapé e a base em trapézio) também não entram: a figura vem do
+        // recorte.
         let Some(caixa) = caixa_das_chapas(projeto, id, |ch| {
             ch.chave().is_some_and(|k| usize::from(k.trecho) == i)
                 && !ch.e_prateleira()
                 && ch.conta_na_caixa_do_movel()
+                && !(corte.is_some() && gira_fora_de_90(&ch.posicao))
         }) else {
             return false;
         };
@@ -452,9 +466,20 @@ fn desenhar_trechos(
         retangulos.push([caixa.min[0], caixa.min[1], caixa.max[0], caixa.max[1]]);
         marcas.push((i, marca_da_frente(&caixa, fundo)));
     }
-    let laços = contorno_da_uniao_retangular(&retangulos);
+    let mut laços = contorno_da_uniao_retangular(&retangulos);
     if laços.is_empty() {
         return false;
+    }
+    if let Some(corte) = corte {
+        laços = laços
+            .iter()
+            .map(|l| limpar_laco(recortar_pelo_semiplano(l, corte.pp, corte.ps, corte.dentro)))
+            .filter(|l| l.len() >= 3)
+            .collect();
+        if laços.is_empty() {
+            return false;
+        }
+        marcas = vec![(0, corte.marca())];
     }
     let no_mundo = |p: P| {
         let q = m.posicao.aplicar([p.0, p.1, 0.0]);
@@ -470,6 +495,200 @@ fn desenhar_trechos(
         c.linha(ident, camada, no_mundo(a), no_mundo(b));
     }
     true
+}
+
+/// Tolerância dos vértices do recorte do canto diagonal, em mm (1e-6 mm, como pede o briefing da
+/// onda 3; mais fina que `TOL`, que é a da vista).
+const TOL_VERTICE_DIAGONAL: f64 = 1e-6;
+
+/// Se uma peça gira fora dos eixos da planta: alguma direção horizontal dela (um eixo local com
+/// componente no plano XY) não é paralela a X nem a Y. A porta do canto diagonal, o rodapé girado
+/// e a base em trapézio do trecho que para giram assim; as peças retas não.
+fn gira_fora_de_90(t: &Transformacao) -> bool {
+    (0..3).any(|j| {
+        let (c, s) = (t.rotacao[0][j], t.rotacao[1][j]);
+        let n = c.hypot(s);
+        n > 1e-9 && c.abs().min(s.abs()) > 1e-9 * n
+    })
+}
+
+/// Os índices do trecho que passa (P) e do que para (S) no canto `k` da receita.
+fn trechos_do_canto(canto: &Canto, k: usize) -> (usize, usize) {
+    match canto.passa {
+        Passa::Primeiro => (k, k + 1),
+        Passa::Segundo => (k + 1, k),
+    }
+}
+
+/// Se o móvel tem o canto diagonal que o motor gerou: a receita tem um canto `Diagonal` e uma
+/// destas marcas do motor. Alguma peça gira fora de 90° (a porta, o rodapé, a base de trapézio),
+/// ou a base ou o tampo do trecho que para vêm com `Recorte` (o triângulo de fora da diagonal).
+/// Só o motor do diagonal põe as duas coisas, então a segunda vale também sem porta (o balcão e
+/// o aéreo com a frente tirada). Se o motor caiu no aberto (o diagonal recusado), não há nada
+/// disso, e a planta é a de sempre.
+fn diagonal_gerado(projeto: &Projeto, id: Id<Movel>, receita: &Receita) -> bool {
+    let Some(k) = receita
+        .cantos
+        .iter()
+        .position(|c| c.tipo == TipoDeCanto::Diagonal)
+    else {
+        return false;
+    };
+    let (_, para) = trechos_do_canto(&receita.cantos[k], k);
+    projeto.chapas_do_movel(id).any(|(_, ch)| {
+        gira_fora_de_90(&ch.posicao)
+            || (matches!(ch.papel, Papel::Base | Papel::Tampo)
+                && ch.chave().is_some_and(|c| usize::from(c.trecho) == para)
+                && ch
+                    .usinagens
+                    .iter()
+                    .any(|u| matches!(u, Usinagem::Recorte { .. })))
+    })
+}
+
+/// O recorte do canto diagonal na planta, no sistema do móvel: a reta Pp–Ps, um ponto do lado de
+/// dentro (o fundo de P) e o recuo da marca da frente.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct CortePlanta {
+    pp: P,
+    ps: P,
+    dentro: P,
+    recuo: f64,
+}
+
+impl CortePlanta {
+    /// A marca da frente: uma reta paralela a Pp–Ps, deslocada para dentro com o recuo, de um pé
+    /// ao outro (Pp e Ps deslocados).
+    fn marca(&self) -> (P, P) {
+        let d = sub(self.ps, self.pp);
+        let len = norma(d);
+        let perp = (-d.1 / len, d.0 / len);
+        let perp = if dot(perp, sub(self.dentro, self.pp)) >= 0.0 {
+            perp
+        } else {
+            mul(perp, -1.0)
+        };
+        let deslocado = mul(perp, self.recuo);
+        (soma(self.pp, deslocado), soma(self.ps, deslocado))
+    }
+}
+
+/// Pp, Ps e o ponto de dentro do canto diagonal (seção 0 do briefing da onda 3), no sistema de P.
+/// `w_p` e `d_p` são a largura e a profundidade de P; `d_s` e `w_s` as de S; `t = wP − dS`.
+/// Virada Direita: Pp = (0, 0), Ps = (t, −wS). Esquerda: Pp = (wP, 0), Ps = (dS, −wS). O lado de
+/// dentro é o do fundo de P: `Pp + (0, dP)` nas duas viradas.
+fn pontos_do_canto_diagonal(w_p: f64, d_p: f64, d_s: f64, w_s: f64, virada: Lado) -> (P, P, P) {
+    let t = w_p - d_s;
+    let (pp, ps) = match virada {
+        Lado::Direita => ((0.0, 0.0), (t, -w_s)),
+        Lado::Esquerda => ((w_p, 0.0), (d_s, -w_s)),
+    };
+    (pp, ps, (pp.0, pp.1 + d_p))
+}
+
+/// O recorte do canto diagonal da receita, no sistema do móvel: o primeiro canto `Diagonal` com
+/// as medidas dos dois trechos (a de P é a do trecho que passa). `None` sem canto diagonal ou com
+/// `t` ou `wS` não positivos (aí a planta cai no desenho de sempre).
+fn corte_do_canto_diagonal(receita: &Receita) -> Option<CortePlanta> {
+    let k = receita
+        .cantos
+        .iter()
+        .position(|c| c.tipo == TipoDeCanto::Diagonal)?;
+    let canto = &receita.cantos[k];
+    let (passa, para) = trechos_do_canto(canto, k);
+    let p = receita.trechos.get(passa)?;
+    let s = receita.trechos.get(para)?;
+    // Ao décimo de mm, como o motor (`geometria_do_diagonal`): a planta e as chapas batem.
+    // Ao décimo de mm, como o motor (`geometria_do_diagonal`): a planta e as chapas batem.
+    let (w_p, d_p) = (
+        p.caixa.largura.arredondar_decimo().mm(),
+        p.caixa.profundidade.arredondar_decimo().mm(),
+    );
+    let (d_s, w_s) = (
+        s.caixa.profundidade.arredondar_decimo().mm(),
+        s.caixa.largura.arredondar_decimo().mm(),
+    );
+    if w_p - d_s <= TOL_VERTICE_DIAGONAL || w_s <= TOL_VERTICE_DIAGONAL {
+        return None;
+    }
+    let (pp, ps, dentro) = pontos_do_canto_diagonal(w_p, d_p, d_s, w_s, canto.virada);
+    // P é o trecho âncora (transformação identidade); a transformação fica por generalidade.
+    let tr = receita.transformacao_do_trecho(passa);
+    let leva = |q: P| {
+        let v = tr.aplicar([q.0, q.1, 0.0]);
+        (v[0], v[1])
+    };
+    Some(CortePlanta {
+        pp: leva(pp),
+        ps: leva(ps),
+        dentro: leva(dentro),
+        recuo: (d_s * 0.08).clamp(10.0, 60.0).min(d_s / 2.0),
+    })
+}
+
+/// Recorta um laço pelo semiplano que contém `dentro`, do lado da reta `a → b` (Sutherland–
+/// Hodgman com um só semiplano). Os vértices de fora somem, e cada aresta que cruza a reta ganha
+/// o ponto de cruzamento. Um laço inteiro de dentro sai igual.
+fn recortar_pelo_semiplano(laco: &[P], a: P, b: P, dentro: P) -> Vec<P> {
+    let reta = sub(b, a);
+    let comprimento = norma(reta);
+    // Distância com sinal à reta, em mm, com o sinal de `dentro` (positivo do lado de dentro).
+    let sinal = if cruz(reta, sub(dentro, a)) >= 0.0 {
+        1.0
+    } else {
+        -1.0
+    };
+    let s = |q: P| sinal * cruz(reta, sub(q, a)) / comprimento;
+    let n = laco.len();
+    let mut saida = Vec::with_capacity(n + 2);
+    for i in 0..n {
+        let (atual, prox) = (laco[i], laco[(i + 1) % n]);
+        let (sa, sp) = (s(atual), s(prox));
+        let (dentro_a, dentro_p) = (sa >= -TOL_VERTICE_DIAGONAL, sp >= -TOL_VERTICE_DIAGONAL);
+        if dentro_a {
+            saida.push(atual);
+        }
+        if dentro_a != dentro_p {
+            let f = (sa / (sa - sp)).clamp(0.0, 1.0);
+            saida.push(soma(atual, mul(sub(prox, atual), f)));
+        }
+    }
+    saida
+}
+
+/// Limpa um laço: tira os vértices repetidos (a menos de 1e-6 mm) e os colineares (o vértice que
+/// segue em linha reta entre os vizinhos), até não sobrar nenhum.
+fn limpar_laco(pontos: Vec<P>) -> Vec<P> {
+    let mut laco: Vec<P> = Vec::with_capacity(pontos.len());
+    for p in pontos {
+        if laco
+            .last()
+            .is_none_or(|q| dist(*q, p) > TOL_VERTICE_DIAGONAL)
+        {
+            laco.push(p);
+        }
+    }
+    while laco.len() > 1 && dist(laco[0], laco[laco.len() - 1]) <= TOL_VERTICE_DIAGONAL {
+        laco.pop();
+    }
+    loop {
+        let n = laco.len();
+        if n < 3 {
+            break;
+        }
+        let colinear = (0..n).find(|&i| {
+            let (a, b, c) = (laco[(i + n - 1) % n], laco[i], laco[(i + 1) % n]);
+            let (u, v) = (sub(b, a), sub(c, b));
+            dot(u, v) > 0.0 && cruz(u, v).abs() <= TOL_VERTICE_DIAGONAL * norma(u) * norma(v)
+        });
+        match colinear {
+            Some(i) => {
+                laco.remove(i);
+            }
+            None => break,
+        }
+    }
+    laco
 }
 
 /// A marca da frente de um trecho, no sistema do móvel: a aresta da caixa do lado da frente (o
@@ -572,4 +791,111 @@ fn centroide(pts: &[P]) -> P {
         cy += (p.1 + q.1) * k;
     }
     (o.0 + cx / (6.0 * a), o.1 + cy / (6.0 * a))
+}
+
+#[cfg(test)]
+mod testes_do_canto_diagonal {
+    use super::*;
+
+    fn quadrado(x0: f64, y0: f64, x1: f64, y1: f64) -> Vec<P> {
+        vec![(x0, y0), (x1, y0), (x1, y1), (x0, y1)]
+    }
+
+    #[test]
+    fn quadrado_cortado_pela_diagonal_do_canto_e_pentagono() {
+        // Medidas de fábrica: wP 900, dP 560, dS 560, wS 340, t 340. A união dos retângulos vira o
+        // quadrado [0, 900] × [−340, 560]; a reta Pp–Ps corta o canto de baixo à esquerda.
+        let (pp, ps, dentro) = pontos_do_canto_diagonal(900.0, 560.0, 560.0, 340.0, Lado::Direita);
+        assert_eq!(pp, (0.0, 0.0));
+        assert_eq!(ps, (340.0, -340.0));
+        assert_eq!(dentro, (0.0, 560.0));
+        let recortado = limpar_laco(recortar_pelo_semiplano(
+            &quadrado(0.0, -340.0, 900.0, 560.0),
+            pp,
+            ps,
+            dentro,
+        ));
+        assert_eq!(recortado.len(), 5, "{recortado:?}");
+        for esperado in [
+            (0.0, 560.0),
+            (900.0, 560.0),
+            (900.0, -340.0),
+            (340.0, -340.0),
+            (0.0, 0.0),
+        ] {
+            assert!(
+                recortado.iter().any(|p| dist(*p, esperado) < 1e-6),
+                "falta {esperado:?} em {recortado:?}"
+            );
+        }
+        assert!(!recortado.iter().any(|p| dist(*p, (340.0, 0.0)) < 1e-6));
+    }
+
+    #[test]
+    fn laco_todo_de_dentro_sai_igual() {
+        let laco = quadrado(0.0, 0.0, 10.0, 10.0);
+        // A reta fica longe, do lado de fora do quadrado: tudo é de dentro.
+        let saida = recortar_pelo_semiplano(&laco, (-100.0, 0.0), (-100.0, 1.0), (0.0, 5.0));
+        assert_eq!(saida, laco);
+    }
+
+    #[test]
+    fn laco_todo_de_fora_some() {
+        let laco = quadrado(0.0, 0.0, 10.0, 10.0);
+        let saida = recortar_pelo_semiplano(&laco, (-100.0, 0.0), (-100.0, 1.0), (-200.0, 5.0));
+        assert!(saida.is_empty(), "{saida:?}");
+    }
+
+    #[test]
+    fn colineares_e_repetidos_saem() {
+        let laco = vec![
+            (0.0, 0.0),
+            (0.0, 0.0),
+            (5.0, 0.0),
+            (10.0, 0.0),
+            (10.0, 10.0),
+            (0.0, 10.0),
+        ];
+        assert_eq!(limpar_laco(laco), quadrado(0.0, 0.0, 10.0, 10.0));
+    }
+
+    #[test]
+    fn virada_esquerda_espelha_a_direita() {
+        let (pp_d, ps_d, dentro_d) =
+            pontos_do_canto_diagonal(900.0, 560.0, 560.0, 340.0, Lado::Direita);
+        let (pp_e, ps_e, dentro_e) =
+            pontos_do_canto_diagonal(900.0, 560.0, 560.0, 340.0, Lado::Esquerda);
+        assert_eq!(pp_e, (900.0, 0.0));
+        assert_eq!(ps_e, (560.0, -340.0));
+        assert_eq!(dentro_e, (900.0, 560.0));
+        assert!((pp_d.0 - (900.0 - pp_e.0)).abs() < 1e-9);
+        assert!((ps_d.0 - (900.0 - ps_e.0)).abs() < 1e-9);
+        assert!((dentro_d.0 - (900.0 - dentro_e.0)).abs() < 1e-9);
+    }
+
+    #[test]
+    fn marca_fica_paralela_e_para_dentro_do_recuo() {
+        let corte = CortePlanta {
+            pp: (0.0, 0.0),
+            ps: (340.0, -340.0),
+            dentro: (0.0, 560.0),
+            recuo: 20.0,
+        };
+        let (a, b) = corte.marca();
+        // Paralela a Pp–Ps (mesma direção) e do lado de dentro, a 20 mm da reta.
+        let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+        assert!((dx * 340.0 + dy * 340.0).abs() < 1e-6, "{a:?} {b:?}");
+        assert!(cruz((340.0, -340.0), sub(a, (0.0, 0.0))) > 0.0);
+        assert!((dist(a, corte.pp) - 20.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn so_gira_fora_de_90_as_pecas_em_diagonal() {
+        assert!(!gira_fora_de_90(&Transformacao::identidade()));
+        assert!(!gira_fora_de_90(&Transformacao::rotacao_z(90.0)));
+        assert!(!gira_fora_de_90(&Transformacao::rotacao_z(-90.0)));
+        assert!(!gira_fora_de_90(&Transformacao::rotacao_z(180.0)));
+        assert!(gira_fora_de_90(&Transformacao::rotacao_z(45.0)));
+        assert!(gira_fora_de_90(&Transformacao::rotacao_z(-45.0)));
+    }
 }

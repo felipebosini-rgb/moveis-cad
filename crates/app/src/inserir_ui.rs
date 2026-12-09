@@ -1017,7 +1017,7 @@ mod testes {
         let p = e.pedido().unwrap();
         assert_eq!(p.nome.as_deref(), Some("Balcão da pia"));
         assert_eq!(p.partida, PontoDePartida::Torre);
-        // Índice fora da lista (são 22 pontos): a escolha não muda.
+        // Índice fora da lista (são 25 pontos): a escolha não muda.
         e.escolher_partida(99);
         assert_eq!(e.partida(), PontoDePartida::Torre);
 
@@ -1122,6 +1122,7 @@ mod testes {
                     | PontoDePartida::Nicho
                     | PontoDePartida::AereoEmL
                     | PontoDePartida::AereoDeCantoPortaEmL
+                    | PontoDePartida::AereoDiagonal
             ) {
                 "Altura"
             } else {

@@ -936,7 +936,7 @@ fn linhas_do_canto(c: &mut Construtor, p: &ParametrosDoMovel, k: usize) -> Vec<L
             "aberto",
             format!(" · coluna {} mm", medida_em_mm(canto.regua)),
         ),
-        // A tela do canto diagonal é do PR 2 (onda 3): aqui só o detalhe mínimo, sem régua.
+        // O diagonal não tem régua nem coluna: o detalhe é só o tipo, sem o trecho da régua.
         TipoDeCanto::Diagonal => ("diagonal", String::new()),
     };
     let detalhe = format!("{tipo_do_canto} · {quem_passa} · vira à {virada}{regua_do_canto}");
@@ -990,9 +990,15 @@ fn linhas_do_canto(c: &mut Construtor, p: &ParametrosDoMovel, k: usize) -> Vec<L
         }
         linhas.extend(Construtor::linhas("Quem passa", "", 1, botoes));
     }
-    // Cada botão troca o tipo só deste canto (como a virada e quem passa).
+    // Cada botão troca o tipo só deste canto (como a virada e quem passa). O diagonal só se oferece
+    // no L (dois trechos e um canto): no U não há canto diagonal.
+    let em_l = p.trechos == 2 && p.cantos.len() == 1;
+    let mut tipos = vec![(TipoDeCanto::Cego, "Cego"), (TipoDeCanto::Aberto, "Aberto")];
+    if em_l {
+        tipos.push((TipoDeCanto::Diagonal, "Diagonal"));
+    }
     let mut tipo = Vec::new();
-    for (tipo_novo, texto) in [(TipoDeCanto::Cego, "Cego"), (TipoDeCanto::Aberto, "Aberto")] {
+    for (tipo_novo, texto) in tipos {
         let mut novo = todos.clone();
         novo[k].tipo = tipo_novo;
         tipo.push(c.botao(
@@ -1002,20 +1008,23 @@ fn linhas_do_canto(c: &mut Construtor, p: &ParametrosDoMovel, k: usize) -> Vec<L
         ));
     }
     linhas.extend(Construtor::linhas("Tipo", "", 1, tipo));
-    // A régua do canto nos dois tipos: no cego é a folga; no aberto é a coluna de canto (a mesma
-    // folga e a mesma peça). O campo é o mesmo valor e a mesma ação.
-    let (titulo, detalhe_do_campo) = match canto.tipo {
-        TipoDeCanto::Cego => ("Régua", "mm, de 0 a 300 (0 = sem régua)"),
-        TipoDeCanto::Aberto => ("Coluna", "mm, de 0 a 300 (0 = sem coluna)"),
-        TipoDeCanto::Diagonal => ("Régua", "mm (sem efeito no canto diagonal)"),
+    // A régua do canto nos tipos cego e aberto: no cego é a folga; no aberto é a coluna de canto
+    // (a mesma folga e a mesma peça). O campo é o mesmo valor e a mesma ação. No diagonal a régua
+    // não tem efeito, e o campo não aparece.
+    let campo_da_regua = match canto.tipo {
+        TipoDeCanto::Cego => Some(("Régua", "mm, de 0 a 300 (0 = sem régua)")),
+        TipoDeCanto::Aberto => Some(("Coluna", "mm, de 0 a 300 (0 = sem coluna)")),
+        TipoDeCanto::Diagonal => None,
     };
-    linhas.push(c.campo(
-        titulo,
-        detalhe_do_campo,
-        1,
-        medida_em_mm(canto.regua),
-        Acao::ReguaDoCanto { indice: k },
-    ));
+    if let Some((titulo, detalhe_do_campo)) = campo_da_regua {
+        linhas.push(c.campo(
+            titulo,
+            detalhe_do_campo,
+            1,
+            medida_em_mm(canto.regua),
+            Acao::ReguaDoCanto { indice: k },
+        ));
+    }
     linhas
 }
 
@@ -2413,8 +2422,29 @@ pub(crate) mod testes {
             let mut s = Sessao::nova();
             let mut p = pedido_do_ponto(partida);
             p.larguras[0] = Some(largura);
+            if partida.diagonal() {
+                // Com A de 1100, o B de fábrica do aéreo (250) daria a frente a 18,4°, e a
+                // conferência do diagonal (I2) recusa. B de 450 põe os três entre 30° e 60°
+                // (balcão 39,8°, aéreo 31,0°, roupeiro 42,0°).
+                p.larguras[1] = Some(Medida::de_decimos(4500));
+            }
             let (m, resultado) = s.inserir_movel_com_medidas(&p, &c, [None, None]).unwrap();
-            assert!(resultado.pendencias().is_empty(), "{partida:?}");
+            if partida.diagonal() {
+                // O canto diagonal sai com a dobradiça de ângulo e a união de B com A (o motor
+                // as dá em todo diagonal; ver `modelos_diagonais.rs` no editor).
+                assert!(
+                    resultado.pendencias().iter().all(|p| {
+                        let t = p.to_string();
+                        t.contains("dobradiça de ângulo")
+                            || t.contains("frente do canto diagonal ficou a")
+                            || t.contains("não têm ligação com os de")
+                    }),
+                    "{partida:?}: {:?}",
+                    resultado.pendencias()
+                );
+            } else {
+                assert!(resultado.pendencias().is_empty(), "{partida:?}");
+            }
             let params = s.parametros_do_movel(m).unwrap();
             assert_eq!(params.largura, largura, "{partida:?}");
             assert!(
@@ -3581,6 +3611,88 @@ pub(crate) mod testes {
         let secao = p.secoes.iter().find(|s| s.titulo == "CANTO").unwrap();
         assert!(secao.linhas[0].detalhe.contains("vira à esquerda"));
         assert!(botao_do_canto(&p, "Esquerda").ativo);
+    }
+
+    #[test]
+    fn diagonal_aparece_so_no_l_e_no_diagonal_nao_ha_campo_de_regua() {
+        let c = catalogo();
+        let tem_diagonal = |p: &Painel| {
+            p.secoes
+                .iter()
+                .filter(|s| s.titulo == "CANTO")
+                .flat_map(|s| s.linhas.iter())
+                .flat_map(|l| l.botoes.iter())
+                .any(|b| b.texto == "Diagonal")
+        };
+        // No L (dois trechos e um canto) o botão existe.
+        let mut s = Sessao::nova();
+        let m = s
+            .inserir_movel_de_partida(&pedido_de(PontoDePartida::BalcaoEmL), &c)
+            .unwrap();
+        assert!(tem_diagonal(&montar(&s, &c, m).unwrap()));
+        // No U não.
+        let mut s = Sessao::nova();
+        let m = s
+            .inserir_movel_de_partida(&pedido_de(PontoDePartida::RoupeiroEmU), &c)
+            .unwrap();
+        assert!(!tem_diagonal(&montar(&s, &c, m).unwrap()));
+
+        // O balcão de canto com porta em L (aberto, com coluna): o clique em "Diagonal" troca o
+        // tipo do canto. O diagonal não tem régua nem coluna, então o campo some.
+        let mut s = Sessao::nova();
+        let m = s
+            .inserir_movel_de_partida(&pedido_do_ponto(PontoDePartida::BalcaoDeCantoPortaEmL), &c)
+            .unwrap();
+        let p = montar(&s, &c, m).unwrap();
+        let secao = p.secoes.iter().find(|s| s.titulo == "CANTO").unwrap();
+        assert!(secao.linhas.iter().any(|l| l.titulo == "Coluna"));
+        let b = botao_do_canto(&p, "Diagonal").clone();
+        // O diagonal deixa pendência do ângulo, da união e da ligação: não é o `clicar` (que quer
+        // zero). O motor tem de gerar a porta girada fora de 90° (o canto diagonal de verdade, e
+        // não o aberto de antes), e a pendência de a porta não usar dobradiça de ligação.
+        let pendencias = executar(&mut s, &c, m, &p.acoes[b.acao]).unwrap();
+        assert!(
+            pendencias
+                .iter()
+                .any(|t| t.contains("a porta do canto diagonal não usa dobradiça de ligação")),
+            "{pendencias:?}"
+        );
+        let girada = s.projeto().chapas_do_movel(m).any(|(_, ch)| {
+            ch.papel == modelo::Papel::Porta
+                && (0..3).any(|j| {
+                    let (c, s) = (ch.posicao.rotacao[0][j], ch.posicao.rotacao[1][j]);
+                    let n = c.hypot(s);
+                    n > 1e-9 && c.abs().min(s.abs()) > 1e-9 * n
+                })
+        });
+        assert!(
+            girada,
+            "sem porta girada fora de 90°: o motor caiu no aberto"
+        );
+        let tipo = s
+            .projeto()
+            .obter(m)
+            .unwrap()
+            .receita
+            .as_ref()
+            .unwrap()
+            .cantos[0]
+            .tipo;
+        assert_eq!(tipo, TipoDeCanto::Diagonal);
+        let p = montar(&s, &c, m).unwrap();
+        let secao = p.secoes.iter().find(|s| s.titulo == "CANTO").unwrap();
+        assert!(
+            secao.linhas[0].detalhe.starts_with("diagonal · "),
+            "{}",
+            secao.linhas[0].detalhe
+        );
+        assert!(
+            secao
+                .linhas
+                .iter()
+                .all(|l| l.titulo != "Régua" && l.titulo != "Coluna"),
+            "no diagonal não há campo de régua"
+        );
     }
 
     #[test]

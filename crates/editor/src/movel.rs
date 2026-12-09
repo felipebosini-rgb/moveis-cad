@@ -925,9 +925,17 @@ fn trocar_lados_das_portas_do_meio(trecho: &mut Trecho) {
 /// de canto também, então ela vai com a parte para a ponta nova do canto). No cego, o S não muda.
 /// Em cada inversão do que passa, as portas do meio trocam de lado (ver
 /// `trocar_lados_das_portas_do_meio`).
+///
+/// No canto diagonal (onda 3) o trecho que para entra no espelho como no aberto (quando a virada
+/// muda e o tipo atual ou o novo é `Diagonal`). E o trecho que passa, se o interior dele é um vão
+/// livre, troca o lado de toda `TipoFrente::Porta` dele: a dobradiça fica na lateral de P, que é
+/// a ponta que a virada mudou. `PortaDeCanto` não muda. Trocar duas vezes devolve o original.
 fn espelhar_os_trechos_do_canto(r: &mut Receita, novos: &[Canto]) {
     let mut passam: Vec<usize> = Vec::new();
     let mut param: Vec<usize> = Vec::new();
+    let mut diagonais: Vec<usize> = Vec::new();
+    let aberto_ou_diagonal =
+        |t: TipoDeCanto| matches!(t, TipoDeCanto::Aberto | TipoDeCanto::Diagonal);
     for (i, (atual, novo)) in r.cantos.iter().zip(novos).enumerate() {
         if atual.virada != novo.virada {
             let (passa, para) = match novo.passa {
@@ -935,7 +943,10 @@ fn espelhar_os_trechos_do_canto(r: &mut Receita, novos: &[Canto]) {
                 Passa::Segundo => (i + 1, i),
             };
             passam.push(passa);
-            if atual.tipo == TipoDeCanto::Aberto || novo.tipo == TipoDeCanto::Aberto {
+            if atual.tipo == TipoDeCanto::Diagonal || novo.tipo == TipoDeCanto::Diagonal {
+                diagonais.push(passa);
+            }
+            if aberto_ou_diagonal(atual.tipo) || aberto_ou_diagonal(novo.tipo) {
                 param.push(para);
             }
         }
@@ -947,6 +958,24 @@ fn espelhar_os_trechos_do_canto(r: &mut Receita, novos: &[Canto]) {
             continue;
         };
         inverter_partes_do_trecho(trecho);
+    }
+    diagonais.sort_unstable();
+    diagonais.dedup();
+    for t in diagonais {
+        let Some(trecho) = r.trechos.get_mut(t) else {
+            continue;
+        };
+        if !matches!(trecho.interior.conteudo, Conteudo::Livre(_)) {
+            continue;
+        }
+        for frente in trecho.frentes.iter_mut() {
+            if let TipoFrente::Porta { lado } = &mut frente.tipo {
+                *lado = match *lado {
+                    LadoPorta::Esquerda => LadoPorta::Direita,
+                    LadoPorta::Direita => LadoPorta::Esquerda,
+                };
+            }
+        }
     }
     for t in param {
         let Some(trecho) = r.trechos.get_mut(t) else {
@@ -2657,10 +2686,22 @@ pub enum PontoDePartida {
     /// coberta pela porta de canto (só a folha de A; no cego não há dobradiça de ligação). B é o
     /// trecho do balcão em L, com 1 prateleira e portas.
     BalcaoCegoComCantoMagico,
+    /// Balcão de canto diagonal (onda 3): A 900 passa, B 340 para à direita, de balcão de 720 × 560
+    /// com canto diagonal a 45°. A tem 1 prateleira regulável coberta por uma porta de uma folha
+    /// (dobradiça e puxador); B é uma raiz livre, vazia e sem frente. Ver `modulo_diagonal`.
+    BalcaoDiagonal,
+    /// Aéreo de canto diagonal (onda 3): A 600 passa, B 250 para à direita, de aéreo de 700 × 350
+    /// suspenso com a base a 1500 mm. A tem 2 prateleiras reguláveis, coberta por uma porta de uma
+    /// folha; B é vazio e sem frente. Ver `modulo_diagonal`.
+    AereoDiagonal,
+    /// Roupeiro de canto diagonal (onda 3): A 1000 passa, B 400 para à direita, de torre de 2200 ×
+    /// 600 com canto diagonal a 45°. A tem 4 prateleiras reguláveis, coberta por uma porta de uma
+    /// folha; B é vazio e sem frente. Ver `modulo_diagonal`.
+    RoupeiroDiagonal,
 }
 
 impl PontoDePartida {
-    pub const TODOS: [PontoDePartida; 22] = [
+    pub const TODOS: [PontoDePartida; 25] = [
         PontoDePartida::Balcao,
         PontoDePartida::Aereo,
         PontoDePartida::Torre,
@@ -2683,6 +2724,9 @@ impl PontoDePartida {
         PontoDePartida::AereoDeCantoPortaEmL,
         PontoDePartida::BalcaoDeCantoComCarrossel,
         PontoDePartida::BalcaoCegoComCantoMagico,
+        PontoDePartida::BalcaoDiagonal,
+        PontoDePartida::AereoDiagonal,
+        PontoDePartida::RoupeiroDiagonal,
     ];
 
     /// Quantos trechos o ponto de partida monta: 1 para os retos, 2 para o L e 3 para o U (F2b).
@@ -2699,7 +2743,10 @@ impl PontoDePartida {
             | Self::BalcaoDeCantoPortaEmL
             | Self::AereoDeCantoPortaEmL
             | Self::BalcaoDeCantoComCarrossel
-            | Self::BalcaoCegoComCantoMagico => 2,
+            | Self::BalcaoCegoComCantoMagico
+            | Self::BalcaoDiagonal
+            | Self::AereoDiagonal
+            | Self::RoupeiroDiagonal => 2,
             Self::RoupeiroEmU => 3,
             _ => 1,
         }
@@ -2714,6 +2761,16 @@ impl PontoDePartida {
                 | Self::Nicho
                 | Self::AereoEmL
                 | Self::AereoDeCantoPortaEmL
+                | Self::AereoDiagonal
+        )
+    }
+
+    /// É um dos pontos de canto diagonal (onda 3): o canto a 45° (ou o da régua fora de 45°,
+    /// que dá a pendência do ângulo). Os três são em L.
+    pub fn diagonal(self) -> bool {
+        matches!(
+            self,
+            Self::BalcaoDiagonal | Self::AereoDiagonal | Self::RoupeiroDiagonal
         )
     }
 
@@ -2723,9 +2780,11 @@ impl PontoDePartida {
     /// seja, 2200 − altura (1850 com os 350 de fábrica).
     pub fn altura_de_instalacao(self, altura_da_caixa: f64) -> f64 {
         match self {
-            Self::Aereo | Self::Nicho | Self::AereoEmL | Self::AereoDeCantoPortaEmL => {
-                ALTURA_DA_BASE_DO_AEREO
-            }
+            Self::Aereo
+            | Self::Nicho
+            | Self::AereoEmL
+            | Self::AereoDeCantoPortaEmL
+            | Self::AereoDiagonal => ALTURA_DA_BASE_DO_AEREO,
             // Uma caixa mais alta que 2200 mm não afunda no piso: fica apoiada nele.
             Self::AereoBasculante => (TOPO_DOS_AEREOS - altura_da_caixa).max(0.0),
             _ => 0.0,
@@ -2766,6 +2825,9 @@ impl PontoDePartida {
             PontoDePartida::AereoDeCantoPortaEmL => "Aéreo de canto com porta em L",
             PontoDePartida::BalcaoDeCantoComCarrossel => "Balcão de canto com carrossel",
             PontoDePartida::BalcaoCegoComCantoMagico => "Balcão cego com canto mágico",
+            PontoDePartida::BalcaoDiagonal => "Balcão de canto diagonal",
+            PontoDePartida::AereoDiagonal => "Aéreo de canto diagonal",
+            PontoDePartida::RoupeiroDiagonal => "Roupeiro de canto diagonal",
         }
     }
 
@@ -2807,12 +2869,15 @@ impl PontoDePartida {
             | PontoDePartida::BalcaoDeCantoPortaEmL
             | PontoDePartida::AereoDeCantoPortaEmL
             | PontoDePartida::BalcaoDeCantoComCarrossel
-            | PontoDePartida::BalcaoCegoComCantoMagico => CozinhaEmL,
+            | PontoDePartida::BalcaoCegoComCantoMagico
+            | PontoDePartida::BalcaoDiagonal
+            | PontoDePartida::AereoDiagonal => CozinhaEmL,
             PontoDePartida::RoupeiroDeCorrer
             | PontoDePartida::RoupeiroEmL
             | PontoDePartida::RoupeiroEmU
             | PontoDePartida::RoupeiroEmLDeCorrer
-            | PontoDePartida::ClosetEmL => Dormitorio,
+            | PontoDePartida::ClosetEmL
+            | PontoDePartida::RoupeiroDiagonal => Dormitorio,
             PontoDePartida::Nicho | PontoDePartida::EstanteEmL => SalaEEscritorio,
             PontoDePartida::BancadaBanheiroEmL => Banheiro,
         }

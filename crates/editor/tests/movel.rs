@@ -864,10 +864,23 @@ fn todos_os_pontos_de_partida_saem_sem_pendencia_e_sem_erro_de_fabricacao() {
     for partida in PontoDePartida::TODOS {
         let mut s = Sessao::nova();
         let m = s.inserir_movel_de_partida(&pedido(partida), &c).unwrap();
-        assert!(
-            pendencias_do_motor(&mut s, m).is_empty(),
-            "{partida:?} nasceu com pendência"
-        );
+        let pendencias = pendencias_do_motor(&mut s, m);
+        if partida.diagonal() {
+            // O canto diagonal (onda 3) sai com a dobradiça de ângulo e com a união de B com A
+            // na ponta de canto, que o motor dá em todo diagonal (ver `modelos_diagonais.rs`).
+            assert!(
+                pendencias.iter().any(|p| p.contains("dobradiça de ângulo")),
+                "{partida:?} sem a dobradiça de ângulo: {pendencias:?}"
+            );
+            assert!(
+                pendencias.iter().all(|p| {
+                    p.contains("dobradiça de ângulo") || p.contains("não têm ligação com os de")
+                }),
+                "{partida:?}: {pendencias:?}"
+            );
+        } else {
+            assert!(pendencias.is_empty(), "{partida:?} nasceu com pendência");
+        }
         let achados = achados_do_movel(&s, m);
         let erros: Vec<_> = achados
             .iter()

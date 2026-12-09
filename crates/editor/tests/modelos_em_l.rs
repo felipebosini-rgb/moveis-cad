@@ -474,7 +474,9 @@ fn cada_ponto_tem_uma_familia_e_nenhuma_passa_de_doze() {
                 .count()
         })
         .collect();
-    assert_eq!(contagem, vec![7, 7, 5, 2, 1]);
+    // Onda 3: o balcão e o aéreo de canto diagonal vão para Cozinha em L, e o roupeiro, para
+    // Dormitório (25 pontos).
+    assert_eq!(contagem, vec![7, 9, 6, 2, 1]);
 }
 
 #[test]

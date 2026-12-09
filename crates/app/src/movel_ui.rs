@@ -936,7 +936,7 @@ fn linhas_do_canto(c: &mut Construtor, p: &ParametrosDoMovel, k: usize) -> Vec<L
             "aberto",
             format!(" · coluna {} mm", medida_em_mm(canto.regua)),
         ),
-        // A tela do canto diagonal é do PR 2 (onda 3): aqui só o detalhe mínimo, sem régua.
+        // O diagonal não tem régua nem coluna: o detalhe é só o tipo, sem o trecho da régua.
         TipoDeCanto::Diagonal => ("diagonal", String::new()),
     };
     let detalhe = format!("{tipo_do_canto} · {quem_passa} · vira à {virada}{regua_do_canto}");
@@ -990,9 +990,15 @@ fn linhas_do_canto(c: &mut Construtor, p: &ParametrosDoMovel, k: usize) -> Vec<L
         }
         linhas.extend(Construtor::linhas("Quem passa", "", 1, botoes));
     }
-    // Cada botão troca o tipo só deste canto (como a virada e quem passa).
+    // Cada botão troca o tipo só deste canto (como a virada e quem passa). O diagonal só se oferece
+    // no L (dois trechos e um canto): no U não há canto diagonal.
+    let em_l = p.trechos == 2 && p.cantos.len() == 1;
+    let mut tipos = vec![(TipoDeCanto::Cego, "Cego"), (TipoDeCanto::Aberto, "Aberto")];
+    if em_l {
+        tipos.push((TipoDeCanto::Diagonal, "Diagonal"));
+    }
     let mut tipo = Vec::new();
-    for (tipo_novo, texto) in [(TipoDeCanto::Cego, "Cego"), (TipoDeCanto::Aberto, "Aberto")] {
+    for (tipo_novo, texto) in tipos {
         let mut novo = todos.clone();
         novo[k].tipo = tipo_novo;
         tipo.push(c.botao(
@@ -1002,20 +1008,23 @@ fn linhas_do_canto(c: &mut Construtor, p: &ParametrosDoMovel, k: usize) -> Vec<L
         ));
     }
     linhas.extend(Construtor::linhas("Tipo", "", 1, tipo));
-    // A régua do canto nos dois tipos: no cego é a folga; no aberto é a coluna de canto (a mesma
-    // folga e a mesma peça). O campo é o mesmo valor e a mesma ação.
-    let (titulo, detalhe_do_campo) = match canto.tipo {
-        TipoDeCanto::Cego => ("Régua", "mm, de 0 a 300 (0 = sem régua)"),
-        TipoDeCanto::Aberto => ("Coluna", "mm, de 0 a 300 (0 = sem coluna)"),
-        TipoDeCanto::Diagonal => ("Régua", "mm (sem efeito no canto diagonal)"),
+    // A régua do canto nos tipos cego e aberto: no cego é a folga; no aberto é a coluna de canto
+    // (a mesma folga e a mesma peça). O campo é o mesmo valor e a mesma ação. No diagonal a régua
+    // não tem efeito, e o campo não aparece.
+    let campo_da_regua = match canto.tipo {
+        TipoDeCanto::Cego => Some(("Régua", "mm, de 0 a 300 (0 = sem régua)")),
+        TipoDeCanto::Aberto => Some(("Coluna", "mm, de 0 a 300 (0 = sem coluna)")),
+        TipoDeCanto::Diagonal => None,
     };
-    linhas.push(c.campo(
-        titulo,
-        detalhe_do_campo,
-        1,
-        medida_em_mm(canto.regua),
-        Acao::ReguaDoCanto { indice: k },
-    ));
+    if let Some((titulo, detalhe_do_campo)) = campo_da_regua {
+        linhas.push(c.campo(
+            titulo,
+            detalhe_do_campo,
+            1,
+            medida_em_mm(canto.regua),
+            Acao::ReguaDoCanto { indice: k },
+        ));
+    }
     linhas
 }
 

@@ -737,11 +737,29 @@ fn prateleira_diagonal_em(
         nao_cabe(construcoes, canto, &chave);
         return;
     }
-    // D' = D deslocada para dentro `y0` (a frente da prateleira). O lado de dentro é o que contém
+    // D' = D deslocada para dentro `y0` (a frente da prateleira), na perpendicular: a frente fica
+    // a `y0` da face de dentro da porta. A normal para dentro é `sinal·(−u_y, u_x)`, com u o
+    // versor de pp para ps (`+1` em `Direita`, `−1` em `Esquerda`). O lado de dentro é o que contém
     // o fundo da prateleira (o meio da frente de trás): o de fora, do outro lado, é o triângulo
     // que sai.
-    let dp = Ponto2::novo(d.pp.x, d.pp.y + y0);
-    let ds = Ponto2::novo(d.ps.x, d.ps.y + y0);
+    let comprimento_d = (d.ps.x.mm() - d.pp.x.mm()).hypot(d.ps.y.mm() - d.pp.y.mm());
+    let (ux, uy) = (
+        (d.ps.x.mm() - d.pp.x.mm()) / comprimento_d,
+        (d.ps.y.mm() - d.pp.y.mm()) / comprimento_d,
+    );
+    let sinal = match canto.virada {
+        Lado::Direita => 1.0,
+        Lado::Esquerda => -1.0,
+    };
+    let (nx, ny) = (sinal * -uy, sinal * ux);
+    let deslocada = |p: Ponto2| {
+        Ponto2::novo(
+            Medida::de_mm(p.x.mm() + y0.mm() * nx).unwrap_or(p.x),
+            Medida::de_mm(p.y.mm() + y0.mm() * ny).unwrap_or(p.y),
+        )
+    };
+    let dp = deslocada(d.pp);
+    let ds = deslocada(d.ps);
     let fundo = (((x0.mm() + x1.mm()) / 2.0), y1.mm());
     let dentro = if diagonal::valor_da_reta(dp, ds, fundo) >= 0.0 {
         diagonal::Semiplano::Esquerdo
@@ -758,13 +776,22 @@ fn prateleira_diagonal_em(
         nao_cabe(construcoes, canto, &chave);
         return;
     }
-    // (a) A aba fora de `aba_x`, só no lado de dentro de D' (o lado de fora já sai em (b)).
-    let rect_a = [aba_x.1, x1, ay0, y0];
-    let contorno_a = if aba_x.1 < x1 {
-        diagonal::recorte_alem_da_linha(rect_a, dp, ds, dentro)
-    } else {
-        None
+    // (a) O retângulo do lado oposto ao triângulo, fora de `aba_x`: `Direita` é o da direita
+    // (`[aba_x.1, x1]`), `Esquerda` o da esquerda (`[x0, aba_x.0]`). Não recorta por D': esse
+    // retângulo fica inteiro do lado de dentro. O triângulo está do lado da aba.
+    let rect_a = match canto.virada {
+        Lado::Direita if aba_x.1 < x1 => Some([aba_x.1, x1, ay0, y0]),
+        Lado::Esquerda if aba_x.0 > x0 => Some([x0, aba_x.0, ay0, y0]),
+        _ => None,
     };
+    let contorno_a = rect_a.map(|[xa, xb, ya, yb]| {
+        vec![
+            Ponto2::novo(xa, ya),
+            Ponto2::novo(xb, ya),
+            Ponto2::novo(xb, yb),
+            Ponto2::novo(xa, yb),
+        ]
+    });
     // (b) A parte da peça do lado de fora de D'.
     let contorno_b = diagonal::recorte_alem_da_linha(caixa_da_peca, dp, ds, fora);
     let trecho_p = construcoes[canto.passa].trecho;
@@ -1469,8 +1496,12 @@ pub(crate) fn trecho_no_canto_diagonal(receita: &Receita, t: usize) -> bool {
 }
 
 /// O rodapé diagonal do trecho que passa (onda 3, 2.4): paralelo a D, recuado `recuo` para dentro,
-/// com a altura, o material, a fita e o veio do rodapé reto. Monta-se reto no quadro de P, com X
-/// de `−recuo` até `|D|`, e gira em torno de `pp` pelo ângulo de D (o giro vai para `giros`).
+/// com a altura, o material, a fita e o veio do rodapé reto. Monta-se no quadro virtual de `pp`
+/// (o da porta, ver [`porta_do_canto_diagonal`]): ao longo de D, de `s0 = −r·wS/t` (no plano da
+/// face de fora da lateral de P) a `s1 = |D| + r·t/wS` (no plano da face de fora da lateral de S),
+/// com a face de fora recuada `r` para dentro (Y de `r` a `r + efr`). Assim as pontas são retas e
+/// tocam os dois planos. O sinal e o giro são os da porta: `+1` e θ em `Direita`, `−1` e θ − 180°
+/// em `Esquerda`. O giro vai para `giros`.
 fn rodape_do_canto_diagonal(
     construcoes: &mut [Construcao<'_>],
     receita: &Receita,
@@ -1487,11 +1518,21 @@ fn rodape_do_canto_diagonal(
     if c.m.zb <= Medida::ZERO {
         return;
     }
-    // Ao longo de D, do plano da face de fora da lateral de P (X = −recuo, a quina de dentro do
-    // rodapé cai ali) até o fim: a quina de fora do rodapé (recuada `recuo + efr`) fica no plano da
-    // face de fora da lateral de S, sem passar dele. Comprimento = |D| − efr.
-    let hipotenusa = (d.ps.x.mm() - d.pp.x.mm()).hypot(d.ps.y.mm() - d.pp.y.mm());
-    let fim = arredondar(Medida::de_mm(hipotenusa - c.m.efr.mm()).unwrap_or(Medida::ZERO)) - recuo;
+    let comprimento_d = (d.ps.x.mm() - d.pp.x.mm()).hypot(d.ps.y.mm() - d.pp.y.mm());
+    let r = recuo.mm();
+    let t = d.t.mm();
+    let w_s = d.w_s.mm();
+    let s0 = arredondar(Medida::de_mm(-r * w_s / t).unwrap_or(Medida::ZERO));
+    let s1 = arredondar(Medida::de_mm(comprimento_d + r * t / w_s).unwrap_or(Medida::ZERO));
+    let sinal = match d.virada {
+        Lado::Direita => 1.0,
+        Lado::Esquerda => -1.0,
+    };
+    let (x_a, x_b) = if sinal > 0.0 {
+        (d.pp.x + s0, d.pp.x + s1)
+    } else {
+        (d.pp.x - s1, d.pp.x - s0)
+    };
     let chave = Chave::no_trecho(c.indice, c.trecho.interior.no, Papel::Rodape, 0);
     let material = c.trecho.caixa.material_frente;
     let fita = Fita::Painel(
@@ -1503,7 +1544,7 @@ fn rodape_do_canto_diagonal(
     let ok = c.nova_peca(
         chave.clone(),
         material,
-        ((-recuo, fim), (recuo, recuo + efr), (Medida::ZERO, zb)),
+        ((x_a, x_b), (recuo, recuo + efr), (Medida::ZERO, zb)),
         ori::PAINEL_FRONTAL,
         fita,
         Eixo::X,
@@ -1512,11 +1553,12 @@ fn rodape_do_canto_diagonal(
         return;
     }
     let (qx, qy) = (d.pp.x.mm(), d.pp.y.mm());
-    let theta = (d.ps.y.mm() - qy).atan2(d.ps.x.mm() - qx).to_degrees();
-    let r = Transformacao::translacao(qx, qy, 0.0)
+    let ang_v = if sinal > 0.0 { 0.0 } else { 180.0 };
+    let theta = (d.ps.y.mm() - qy).atan2(d.ps.x.mm() - qx).to_degrees() - ang_v;
+    let rot = Transformacao::translacao(qx, qy, 0.0)
         .compor(&Transformacao::rotacao_z(theta))
         .compor(&Transformacao::translacao(-qx, -qy, 0.0));
-    giros.insert(chave, r);
+    giros.insert(chave, rot);
 }
 
 /// As portas do canto diagonal válido (onda 3, 2.6): a porta de P (`Porta` do lado de P ou
@@ -1717,7 +1759,9 @@ fn porta_do_canto_diagonal(
     let Some(cf) = construcoes[passa].caixa_da_frente(&[&g_f], Sobreposicao::Total) else {
         return;
     };
-    // W = |D| − 2·borda_externa, ao longo de v (o eixo que sai de Q para dentro do quadro F).
+    // W = |D| − 2·borda_externa, ao longo de v (o eixo que sai de Q para dentro do quadro F). A
+    // sobra do arredondamento de W (|D| − 2·borda − W) vai metade em cada ponta: a porta fica
+    // centrada em D, e a ancorada em P e a ancorada em S caem no mesmo lugar.
     let comprimento_d = (d.pp.x.mm() - d.ps.x.mm()).hypot(d.pp.y.mm() - d.ps.y.mm());
     let borda = arredondar(receita.padrao.folgas.borda_externa);
     let w = arredondar(Medida::de_mm(comprimento_d - 2.0 * borda.mm()).unwrap_or(Medida::ZERO));
@@ -1733,10 +1777,13 @@ fn porta_do_canto_diagonal(
         );
         return;
     }
+    let folga =
+        Medida::de_mm((comprimento_d - 2.0 * borda.mm() - w.mm()) / 2.0).unwrap_or(Medida::ZERO);
+    let inicio = borda + folga;
     let (a, b) = if sinal > 0.0 {
-        (q.x + borda, q.x + borda + w)
+        (q.x + inicio, q.x + inicio + w)
     } else {
-        (q.x - borda - w, q.x - borda)
+        (q.x - inicio - w, q.x - inicio)
     };
     let x_porta = (a.min(b), a.max(b));
     let y_porta = (-efr, Medida::ZERO);
@@ -1754,13 +1801,25 @@ fn porta_do_canto_diagonal(
     if !saiu {
         return;
     }
-    // Dobradiça na lateral de fora de F: a lateral mais longe de Q no quadro F.
+    // A dobradiça comum não monta numa porta a 45°: o calço sai como numa porta reta, e o braço
+    // não tem essa geometria. Pede dobradiça de ângulo ou calço angular (decisão de produto).
+    if f.dobradica.is_some() {
+        construcoes[passa].pendencia(
+            CodigoPendencia::ReceitaAdaptada,
+            Some(chave.clone()),
+            "porta a 45°: use dobradiça de ângulo (45°) ou calço angular; confira a furação do \
+             calço"
+                .into(),
+        );
+    }
+    // Dobradiça na lateral em Q: a quina da porta (Q) é a que fica do lado da dobradiça, e o
+    // puxador vai no lado oposto. Q no meio-esquerdo do quadro F → lateral esquerda de F.
     let lim = LimitesFrente::de(&[&g_f]);
     let centro = (g_f.x.0.mm() + g_f.x.1.mm()) / 2.0;
     let (lado_dobradica, lateral) = if q.x.mm() <= centro {
-        (LadoDobradica::Direita, lim.dir.first().cloned())
-    } else {
         (LadoDobradica::Esquerda, lim.esq.first().cloned())
+    } else {
+        (LadoDobradica::Direita, lim.dir.first().cloned())
     };
     if let Some(item) = f.dobradica {
         match lateral {

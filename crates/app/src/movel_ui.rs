@@ -590,6 +590,25 @@ pub fn montar(sessao: &Sessao, catalogo: &CatalogoDaEmpresa, movel: Id<Movel>) -
     // ---- vãos
     {
         let mut linhas = Vec::new();
+        // Primeira linha: os vãos largos. O botão só habilita com algum.
+        let detalhe = match p.vaos_largos {
+            0 => "nenhum vão largo".to_owned(),
+            1 => "1 vão largo".to_owned(),
+            n => format!("{n} vãos largos"),
+        };
+        let dividir = c.botao_com(
+            "Dividir vãos largos",
+            false,
+            p.vaos_largos > 0,
+            Acao::Editar(EdicaoDoMovel::DividirVaosLargos),
+        );
+        linhas.extend(Construtor::linhas_de(
+            "Vãos largos",
+            &detalhe,
+            0,
+            vec![dividir],
+            1,
+        ));
         let cobertos = vaos_cobertos(&p);
         for v in &p.vaos {
             linhas.extend(linhas_do_vao(
@@ -3307,5 +3326,39 @@ pub(crate) mod testes {
         let mut p = pedido();
         p.partida = partida;
         p
+    }
+
+    /// A linha "Vãos largos" é a primeira de VÃOS: o detalhe conta os vãos e o botão só habilita
+    /// com algum (F2c-3, §3).
+    #[test]
+    fn vaos_largos_primeira_linha_de_vaos_e_botao_so_com_vao_largo() {
+        let (s, m, c) = com_balcao();
+        let p = montar(&s, &c, m).unwrap();
+        let vaos = p.secoes.iter().find(|s| s.titulo == "VÃOS").unwrap();
+        assert_eq!(vaos.linhas[0].titulo, "Vãos largos");
+        assert_eq!(vaos.linhas[0].detalhe, "nenhum vão largo");
+        let b = botao(&p, "VÃOS", "Vãos largos", "Dividir vãos largos");
+        assert!(!b.habilitado);
+    }
+
+    #[test]
+    fn dividir_vaos_largos_pelo_painel_habilita_conta_e_desabilita_depois() {
+        let mut s = Sessao::nova();
+        let c = catalogo();
+        let mut ped = pedido_de(PontoDePartida::Balcao);
+        ped.larguras = [Some(Medida::de_mm(1800.0).unwrap()), None, None];
+        let m = s.inserir_movel_de_partida(&ped, &c).unwrap();
+        let p = montar(&s, &c, m).unwrap();
+        let linha =
+            |p: &Painel| p.secoes.iter().find(|s| s.titulo == "VÃOS").unwrap().linhas[0].clone();
+        assert_eq!(linha(&p).detalhe, "1 vão largo");
+        let b = botao(&p, "VÃOS", "Vãos largos", "Dividir vãos largos");
+        assert!(b.habilitado);
+        clicar(&mut s, &c, m, &p, b);
+
+        let depois = montar(&s, &c, m).unwrap();
+        assert_eq!(linha(&depois).detalhe, "nenhum vão largo");
+        let b = botao(&depois, "VÃOS", "Vãos largos", "Dividir vãos largos");
+        assert!(!b.habilitado);
     }
 }

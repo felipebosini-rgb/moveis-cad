@@ -80,6 +80,9 @@ fn catalogo() -> CatalogoDaEmpresa {
             item("PUX-128", RegraFuracao::puxador()),
             item("COR-45", RegraFuracao::corredica_telescopica()),
             item("PIS-80", RegraFuracao::pistao()),
+            item("LIGACAO", RegraFuracao::dobradica_de_ligacao()),
+            item("CARROSSEL", RegraFuracao::carrossel()),
+            item("CANTO-MAGICO", RegraFuracao::canto_magico()),
         ],
         ..CatalogoDaEmpresa::default()
     }
@@ -104,6 +107,12 @@ fn pedido(partida: PontoDePartida) -> PedidoDeInsercao {
         pistao: Some("PIS-80".into()),
         corredica: Some("COR-45".into()),
         trilho: None,
+        ligacao: Some("LIGACAO".into()),
+        ferragem_de_canto: match partida.ferragem_de_canto() {
+            Some(modelo::TipoFerragemDeCanto::CantoMagico) => Some("CANTO-MAGICO".into()),
+            Some(_) => Some("CARROSSEL".into()),
+            None => None,
+        },
         roldanas: None,
         larguras: [None; 3],
     }

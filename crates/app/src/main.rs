@@ -34,6 +34,8 @@ mod importacao_ui;
 mod indireta_ui;
 mod inserir_ui;
 #[cfg(test)]
+mod modelos_de_canto_teste;
+#[cfg(test)]
 mod modelos_em_l_teste;
 mod movel_ui;
 mod niveis_ui;

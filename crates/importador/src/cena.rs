@@ -45,7 +45,7 @@ pub struct Opcoes {
     /// Limites de segurança.
     pub limites: Limites,
     /// Quantos milímetros vale uma unidade do arquivo quando o formato não informa
-    /// a unidade (OBJ e 3DS). Padrão: 1,0 (o arquivo está em milímetros). Use 1000,0
+    /// a unidade (OBJ, 3DS e FBX sem `UnitScaleFactor`). Padrão: 1,0 (o arquivo está em milímetros). Use 1000,0
     /// para arquivos em metros, 10,0 para centímetros, 25,4 para polegadas.
     pub mm_por_unidade_padrao: f64,
 }
@@ -136,6 +136,8 @@ pub enum Formato {
     Collada,
     /// 3D Studio (`.3ds`).
     TresDs,
+    /// Autodesk FBX, binário ou ASCII (`.fbx`).
+    Fbx,
 }
 
 /// Resultado da leitura de um arquivo: a cena com as medições.
@@ -155,7 +157,8 @@ pub struct Cena {
     /// Todas as texturas do arquivo, na ordem do arquivo.
     pub texturas: Vec<Textura>,
     /// Quantos milímetros vale uma unidade do arquivo (1000 no glTF; a unidade do
-    /// Collada convertida; [`Opcoes::mm_por_unidade_padrao`] no OBJ e no 3DS).
+    /// Collada convertida; `UnitScaleFactor` no FBX; [`Opcoes::mm_por_unidade_padrao`]
+    /// no OBJ e no 3DS).
     pub mm_por_unidade: f64,
     /// Falso quando a unidade não veio do arquivo, e sim de
     /// [`Opcoes::mm_por_unidade_padrao`]: as medidas valem só se a suposição estiver certa.

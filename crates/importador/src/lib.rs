@@ -1,6 +1,6 @@
 //! Importador de modelos 3D do Axiordos Arq.
 //!
-//! Modelos importados (glTF do plugin do SketchUp, OBJ, Collada, 3DS...) chegam como
+//! Modelos importados (glTF do plugin do SketchUp, OBJ, Collada, 3DS, FBX...) chegam como
 //! malhas de triângulos. Este pacote sugere ao usuário quais peças são chapas
 //! (painéis de MDF), já com as medidas.
 //!
@@ -9,8 +9,8 @@
 //! - [`candidatas`]: a função pura de medição de chapa e a separação de corpos soltos.
 //! - [`cena`]: a [`Cena`] comum a todos os formatos (nós, malhas, materiais,
 //!   texturas, unidade e eixo), com a medição por nó e por corpo solto.
-//! - [`gltf`], [`obj`], [`collada`], [`tres_ds`]: um leitor por formato (todos
-//!   implementados), cada um com o seu tipo de erro.
+//! - [`gltf`], [`obj`], [`collada`], [`tres_ds`], [`fbx`]: um leitor por formato
+//!   (todos implementados), cada um com o seu tipo de erro.
 //! - [`recursos`]: de onde vêm os arquivos externos (`.bin`, `.mtl`, texturas), sem
 //!   nunca sair da pasta do modelo.
 //! - A entrada única: [`ler_arquivo`] (por caminho) e [`ler_bytes`] (por bytes), com a
@@ -33,6 +33,7 @@ pub mod candidatas;
 pub mod cena;
 pub mod collada;
 mod erro;
+pub mod fbx;
 pub mod gltf;
 pub mod obj;
 pub mod recursos;
@@ -46,6 +47,9 @@ use recursos::{Recursos, RecursosDaPasta};
 use std::io::Read;
 use std::path::Path;
 
+/// Os primeiros 21 bytes de um FBX binário (a assinatura seguida do byte zero).
+const ASSINATURA_FBX_BINARIO: &[u8] = b"Kaydara FBX Binary  \x00";
+
 impl Formato {
     /// Descobre o formato de um arquivo pelo conteúdo e, na falta de pista no conteúdo,
     /// pela extensão (sem diferenciar maiúsculas de minúsculas).
@@ -56,7 +60,9 @@ impl Formato {
     /// - começa com `<` (depois de BOM UTF-8 e espaços) e a extensão é `dae` ou não há
     ///   extensão: [`Formato::Collada`];
     /// - começa com `{` (depois de BOM e espaços): [`Formato::Gltf`];
-    /// - senão, pela extensão: `glb`, `gltf`, `obj`, `dae` ou `3ds`.
+    /// - começa com `Kaydara FBX Binary  \0`: [`Formato::Fbx`] (FBX binário);
+    /// - começa com `; FBX` (depois de BOM e espaços): [`Formato::Fbx`] (FBX ASCII);
+    /// - senão, pela extensão: `glb`, `gltf`, `obj`, `dae`, `3ds` ou `fbx`.
     ///
     /// Devolve `None` se nada bate. Extensão vazia vale como "sem extensão".
     pub fn detectar(extensao: Option<&str>, bytes: &[u8]) -> Option<Formato> {
@@ -70,6 +76,9 @@ impl Formato {
         if bytes.starts_with(&[0x4D, 0x4D]) && matches!(extensao, None | Some("3ds")) {
             return Some(Formato::TresDs);
         }
+        if bytes.starts_with(ASSINATURA_FBX_BINARIO) {
+            return Some(Formato::Fbx);
+        }
         let sem_bom = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(bytes);
         let primeiro = sem_bom.iter().find(|b| !b.is_ascii_whitespace());
         match primeiro {
@@ -77,6 +86,9 @@ impl Formato {
                 return Some(Formato::Collada);
             }
             Some(b'{') => return Some(Formato::Gltf),
+            Some(b';') if sem_bom.trim_ascii_start().starts_with(b"; FBX") => {
+                return Some(Formato::Fbx);
+            }
             _ => {}
         }
         match extensao? {
@@ -85,6 +97,7 @@ impl Formato {
             "obj" => Some(Formato::Obj),
             "dae" => Some(Formato::Collada),
             "3ds" => Some(Formato::TresDs),
+            "fbx" => Some(Formato::Fbx),
             _ => None,
         }
     }
@@ -106,6 +119,7 @@ pub fn ler_bytes(
         Formato::Obj => obj::ler_obj(bytes, recursos, opcoes)?,
         Formato::Collada => collada::ler_collada(bytes, recursos, opcoes)?,
         Formato::TresDs => tres_ds::ler_3ds(bytes, recursos, opcoes)?,
+        Formato::Fbx => fbx::ler_fbx(bytes, recursos, opcoes)?,
     })
 }
 

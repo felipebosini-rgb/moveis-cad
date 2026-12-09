@@ -1,0 +1,555 @@
+//! Conversão da cena lida pelo ufbx para a [`CenaBruta`] (nós, malhas, materiais e
+//! texturas) e montagem final com [`montar`].
+
+use super::ErroFbx;
+use crate::candidatas::Triangulo;
+use crate::cena::{
+    Cena, CenaBruta, Eixo, Formato, Malha, Material, NoBruto, Opcoes, Textura, montar,
+};
+use std::collections::HashMap;
+
+/// Quantas faces, triângulos e atributos ficaram de fora, para os avisos.
+#[derive(Default)]
+struct Contagens {
+    faces_sem_poligono: usize,
+    triangulos_invalidos: usize,
+    uvs_invalidos: usize,
+    malhas_com_esqueleto: usize,
+    malhas_com_morph: usize,
+    superficies: usize,
+    curvas: usize,
+    cameras: usize,
+    luzes: usize,
+    animacao: bool,
+}
+
+/// Lê a cena com o ufbx e a converte. `memoria` é o teto de memória da biblioteca.
+pub(super) fn ler(bytes: &[u8], opcoes: &Opcoes, memoria: usize) -> Result<Cena, ErroFbx> {
+    let carga = ufbx::LoadOpts {
+        temp_allocator: ufbx::AllocatorOpts {
+            memory_limit: memoria,
+            ..Default::default()
+        },
+        result_allocator: ufbx::AllocatorOpts {
+            memory_limit: memoria,
+            ..Default::default()
+        },
+        geometry_transform_handling: ufbx::GeometryTransformHandling::ModifyGeometry,
+        inherit_mode_handling: ufbx::InheritModeHandling::HelperNodes,
+        space_conversion: ufbx::SpaceConversion::AdjustTransforms,
+        target_axes: ufbx::axes_right_handed_z_up(),
+        ..Default::default()
+    };
+    let cena_ufbx = ufbx::load_memory(bytes, carga).map_err(|erro| erro_do_ufbx(erro, memoria))?;
+    let cena: &ufbx::Scene = &cena_ufbx;
+    let limites = &opcoes.limites;
+
+    let triangulos_lidos = cena
+        .meshes
+        .iter()
+        .fold(0usize, |total, m| total.saturating_add(m.num_triangles));
+    if triangulos_lidos > limites.max_triangulos_lidos {
+        return Err(ErroFbx::LimiteExcedido {
+            limite: "o número de triângulos lidos",
+            valor: Some(triangulos_lidos as u64),
+            maximo: limites.max_triangulos_lidos as u64,
+        });
+    }
+
+    let mut avisos: Vec<String> = Vec::new();
+    let mut contagens = Contagens::default();
+    let (mm_por_unidade, unidade_informada) = unidade(cena, opcoes, &mut avisos);
+
+    let mut texturas = Vec::with_capacity(cena.textures.count);
+    let mut mapa_texturas: HashMap<u32, usize> = HashMap::new();
+    for textura in &cena.textures {
+        let textura: &ufbx::Texture = textura;
+        mapa_texturas.insert(textura.element.element_id, texturas.len());
+        texturas.push(textura_de(textura));
+    }
+
+    let mut materiais = Vec::with_capacity(cena.materials.count);
+    let mut mapa_materiais: HashMap<u32, usize> = HashMap::new();
+    for material in &cena.materials {
+        let material: &ufbx::Material = material;
+        mapa_materiais.insert(material.element.element_id, materiais.len());
+        materiais.push(material_de(material, &mapa_texturas));
+    }
+
+    let mut malhas: Vec<Malha> = Vec::with_capacity(cena.meshes.count);
+    let mut mapa_malhas: HashMap<u32, usize> = HashMap::new();
+    for malha in &cena.meshes {
+        let malha: &ufbx::Mesh = malha;
+        mapa_malhas.insert(malha.element.element_id, malhas.len());
+        malhas.push(malha_de(malha, &mapa_materiais, &mut contagens));
+    }
+
+    contagens.superficies = cena.nurbs_surfaces.count + cena.procedural_geometries.count;
+    contagens.curvas = cena.nurbs_curves.count + cena.line_curves.count;
+    contagens.cameras = cena.cameras.count;
+    contagens.luzes = cena.lights.count;
+    contagens.animacao = cena.anim_stacks.count > 0;
+
+    let nos = nos_da_cena(cena, &mapa_malhas, limites.max_nos)?;
+    let tem_triangulos = malhas.iter().any(|m| !m.triangulos.is_empty());
+    let superficies = contagens.superficies;
+    if superficies > 0 && !tem_triangulos {
+        return Err(ErroFbx::RecursoNaoSuportado {
+            descricao: "superfícies NURBS ou procedurais e nenhuma malha de triângulos; \
+                        converta as superfícies em malha no programa de modelagem"
+                .to_string(),
+        });
+    }
+
+    avisos_do_ufbx(cena, &mut avisos);
+    avisos_das_contagens(&contagens, tem_triangulos, &mut avisos);
+
+    let bruta = CenaBruta {
+        formato: Formato::Fbx,
+        nos: nos.nos,
+        raizes: nos.raizes,
+        malhas,
+        materiais,
+        texturas,
+        mm_por_unidade,
+        unidade_informada,
+        eixo_para_cima: Eixo::Z,
+        avisos,
+        gerador: gerador_de(cena),
+        extras: None,
+    };
+    Ok(montar(bruta, opcoes)?)
+}
+
+/// Unidade do arquivo: `UnitScaleFactor` (em cm) vira milímetros pela `unit_meters` do
+/// ufbx. Sem a propriedade, vale a unidade padrão das opções, com aviso.
+fn unidade(cena: &ufbx::Scene, opcoes: &Opcoes, avisos: &mut Vec<String>) -> (f64, bool) {
+    let informada = cena
+        .settings
+        .props
+        .props
+        .iter()
+        .any(|p| &*p.name == "UnitScaleFactor");
+    let metros = cena.settings.unit_meters;
+    if informada && metros.is_finite() && metros > 0.0 {
+        return (metros * 1000.0, true);
+    }
+    if informada {
+        avisos.push(
+            "A unidade do FBX (UnitScaleFactor) é inválida; usada a unidade padrão das opções."
+                .to_string(),
+        );
+    } else {
+        avisos.push(format!(
+            "O arquivo não informa a unidade (UnitScaleFactor); cada unidade foi tomada como \
+             {} mm, a unidade padrão das opções. Confira as medidas.",
+            opcoes.mm_por_unidade_padrao
+        ));
+    }
+    (opcoes.mm_por_unidade_padrao, false)
+}
+
+/// Os nós em pré-ordem a partir da raiz da cena (filhos na ordem do arquivo). A raiz
+/// sintética do ufbx não entra: as suas filhas são as raízes.
+struct Nos {
+    nos: Vec<NoBruto>,
+    raizes: Vec<usize>,
+}
+
+fn nos_da_cena(
+    cena: &ufbx::Scene,
+    mapa_malhas: &HashMap<u32, usize>,
+    max_nos: usize,
+) -> Result<Nos, ErroFbx> {
+    let mut nos: Vec<NoBruto> = Vec::new();
+    let mut raizes: Vec<usize> = Vec::new();
+    let raiz: &ufbx::Node = &cena.root_node;
+    let mut pilha: Vec<(&ufbx::Node, Option<usize>)> =
+        raiz.children.iter().rev().map(|f| (&**f, None)).collect();
+    while let Some((no, pai)) = pilha.pop() {
+        if nos.len() >= max_nos {
+            return Err(ErroFbx::LimiteExcedido {
+                limite: "o número de nós",
+                valor: None,
+                maximo: max_nos as u64,
+            });
+        }
+        let indice = nos.len();
+        nos.push(NoBruto {
+            nome: (!no.element.name.is_empty()).then(|| no.element.name.to_string()),
+            filhos: Vec::new(),
+            matriz_local: matriz_de(&no.node_to_parent),
+            malha: no
+                .mesh
+                .as_ref()
+                .and_then(|m| mapa_malhas.get(&m.element.element_id).copied()),
+            extras: None,
+        });
+        match pai {
+            Some(p) => nos[p].filhos.push(indice),
+            None => raizes.push(indice),
+        }
+        pilha.extend(no.children.iter().rev().map(|f| (&**f, Some(indice))));
+    }
+    Ok(Nos { nos, raizes })
+}
+
+/// Matriz 4x3 do ufbx (colunas: X, Y, Z e a origem) para 4x4 em ordem coluna-maior.
+fn matriz_de(m: &ufbx::Matrix) -> [f64; 16] {
+    [
+        m.m00, m.m10, m.m20, 0.0, //
+        m.m01, m.m11, m.m21, 0.0, //
+        m.m02, m.m12, m.m22, 0.0, //
+        m.m03, m.m13, m.m23, 1.0,
+    ]
+}
+
+fn malha_de(
+    malha: &ufbx::Mesh,
+    mapa_materiais: &HashMap<u32, usize>,
+    contagens: &mut Contagens,
+) -> Malha {
+    let nome = (!malha.element.name.is_empty()).then(|| malha.element.name.to_string());
+    if malha.skin_deformers.count > 0 {
+        contagens.malhas_com_esqueleto += 1;
+    }
+    if malha.blend_deformers.count > 0 {
+        contagens.malhas_com_morph += 1;
+    }
+    let vazia = Malha {
+        nome: nome.clone(),
+        triangulos: Vec::new(),
+        extras: None,
+    };
+    if !malha.vertex_position.exists {
+        return vazia;
+    }
+
+    // Por material local da malha: o índice global e o fluxo de UV que o material usa.
+    let locais: Vec<(Option<usize>, Option<&ufbx::VertexVec2>)> = malha
+        .materials
+        .iter()
+        .map(|m| {
+            let m: &ufbx::Material = m;
+            let global = mapa_materiais.get(&m.element.element_id).copied();
+            let uv = textura_de_cor(m).and_then(|t| fluxo_de_uv(t, malha));
+            (global, uv)
+        })
+        .collect();
+
+    let mut triangulos = Vec::with_capacity(malha.num_triangles);
+    let mut buffer: Vec<u32> = Vec::new();
+    for (indice_face, face) in malha.faces.iter().enumerate() {
+        let n = face.num_indices as usize;
+        if n < 3 {
+            contagens.faces_sem_poligono += 1;
+            continue;
+        }
+        buffer.clear();
+        buffer.resize((n - 2) * 3, 0);
+        let quantos = ufbx::triangulate_face(&mut buffer, malha, *face) as usize;
+        let (material, uv) = if locais.is_empty() {
+            (None, None)
+        } else {
+            let local = malha.face_material.get(indice_face).copied().unwrap_or(0) as usize;
+            locais.get(local).copied().unwrap_or((None, None))
+        };
+        for t in 0..quantos.min(n - 2) {
+            let cantos = [buffer[t * 3], buffer[t * 3 + 1], buffer[t * 3 + 2]];
+            let posicoes = cantos.map(|c| {
+                let v = ufbx::get_vertex_vec3(&malha.vertex_position, c as usize);
+                [v.x, v.y, v.z]
+            });
+            if !posicoes.iter().flatten().all(|v| v.is_finite()) {
+                contagens.triangulos_invalidos += 1;
+                continue;
+            }
+            let uvs = uv.and_then(|fluxo| {
+                let pares = cantos.map(|c| {
+                    let v = ufbx::get_vertex_vec2(fluxo, c as usize);
+                    [v.x, v.y]
+                });
+                if pares.iter().flatten().all(|v| v.is_finite()) {
+                    Some(pares)
+                } else {
+                    contagens.uvs_invalidos += 1;
+                    None
+                }
+            });
+            triangulos.push(Triangulo {
+                posicoes,
+                uvs,
+                material,
+            });
+        }
+    }
+    Malha {
+        nome,
+        triangulos,
+        extras: None,
+    }
+}
+
+/// O mapa da cor base do material (e o fator dele): o PBR, quando tem valor, senão a cor
+/// difusa do Phong.
+fn mapa_de_cor(material: &ufbx::Material) -> (&ufbx::MaterialMap, &ufbx::MaterialMap) {
+    if material.pbr.base_color.has_value {
+        (&material.pbr.base_color, &material.pbr.base_factor)
+    } else {
+        (&material.fbx.diffuse_color, &material.fbx.diffuse_factor)
+    }
+}
+
+/// A textura de cor base do material (a do PBR, senão a difusa), se estiver habilitada.
+fn textura_de_cor(material: &ufbx::Material) -> Option<&ufbx::Texture> {
+    [&material.pbr.base_color, &material.fbx.diffuse_color]
+        .into_iter()
+        .find_map(|mapa| mapa.texture.as_deref().filter(|_| mapa.texture_enabled))
+}
+
+/// O fluxo de UV que a textura usa na malha, se a textura não muda a direção de U.
+fn fluxo_de_uv<'a>(textura: &ufbx::Texture, malha: &'a ufbx::Mesh) -> Option<&'a ufbx::VertexVec2> {
+    if !transformacao_preserva_u(textura) {
+        return None;
+    }
+    let fluxo = if textura.uv_set.is_empty() {
+        &malha.vertex_uv
+    } else {
+        &malha
+            .uv_sets
+            .iter()
+            .find(|s| *s.name == *textura.uv_set)?
+            .vertex_uv
+    };
+    fluxo.exists.then_some(fluxo)
+}
+
+/// Falso quando a transformação da textura gira ou espelha U, ou escala U e V de forma
+/// diferente (então o veio não pode ser deduzido da direção de U).
+fn transformacao_preserva_u(textura: &ufbx::Texture) -> bool {
+    if !textura.has_uv_transform {
+        return true;
+    }
+    let t = &textura.uv_transform;
+    let sem_rotacao = [t.rotation.x, t.rotation.y, t.rotation.z]
+        .iter()
+        .all(|v| v.abs() < 1e-9);
+    let (su, sv) = (t.scale.x, t.scale.y);
+    sem_rotacao && su > 0.0 && sv > 0.0 && (su - sv).abs() < 1e-9
+}
+
+fn material_de(material: &ufbx::Material, mapa_texturas: &HashMap<u32, usize>) -> Material {
+    let (mapa, fator) = mapa_de_cor(material);
+    let mut cor = [1.0, 1.0, 1.0, 1.0];
+    if mapa.has_value {
+        let v = mapa.value_vec4;
+        let k = if fator.has_value {
+            fator.value_vec4.x
+        } else {
+            1.0
+        };
+        cor = [v.x * k, v.y * k, v.z * k, 1.0];
+    }
+    if material.fbx.transparency_factor.has_value {
+        let transparencia = material.fbx.transparency_factor.value_vec4.x;
+        cor[3] = (1.0 - transparencia).clamp(0.0, 1.0);
+    }
+    if !cor.iter().all(|c| c.is_finite()) {
+        cor = [1.0, 1.0, 1.0, 1.0];
+    }
+    Material {
+        nome: (!material.element.name.is_empty()).then(|| material.element.name.to_string()),
+        cor_base: cor,
+        textura_cor_base: textura_de_cor(material)
+            .and_then(|t| mapa_texturas.get(&t.element.element_id).copied()),
+        extras: None,
+    }
+}
+
+/// A textura como o arquivo a escreve: o caminho relativo (ou o nome do arquivo). Textura
+/// embutida não tem arquivo: `arquivo` fica `None`.
+fn textura_de(textura: &ufbx::Texture) -> Textura {
+    // `has_file` vale também para arquivos externos: só o conteúdo embutido conta aqui.
+    let embutida = !textura.content.is_empty()
+        || textura
+            .video
+            .as_deref()
+            .is_some_and(|v| !v.content.is_empty());
+    let arquivo = if embutida {
+        None
+    } else if !textura.relative_filename.is_empty() {
+        Some(textura.relative_filename.to_string())
+    } else if !textura.filename.is_empty() {
+        Some(textura.filename.to_string())
+    } else {
+        None
+    };
+    Textura {
+        nome: (!textura.element.name.is_empty()).then(|| textura.element.name.to_string()),
+        arquivo,
+    }
+}
+
+fn gerador_de(cena: &ufbx::Scene) -> Option<String> {
+    let criador = cena.metadata.creator.trim();
+    if !criador.is_empty() {
+        return Some(criador.to_string());
+    }
+    let aplicacao = cena.metadata.original_application.name.trim();
+    (!aplicacao.is_empty()).then(|| aplicacao.to_string())
+}
+
+/// Avisos que a própria biblioteca deu ao ler (dados fora do padrão corrigidos ou
+/// ignorados).
+fn avisos_do_ufbx(cena: &ufbx::Scene, avisos: &mut Vec<String>) {
+    for aviso in &cena.metadata.warnings {
+        let aviso: &ufbx::Warning = aviso;
+        let texto = match &aviso.type_ {
+            ufbx::WarningType::MissingExternalFile => {
+                "Um arquivo externo citado pelo FBX não foi encontrado e foi ignorado."
+            }
+            ufbx::WarningType::TruncatedArray => {
+                "Uma lista de dados do FBX está truncada; a parte que falta foi ignorada."
+            }
+            ufbx::WarningType::IndexClamped => "Índices fora do intervalo no FBX foram corrigidos.",
+            ufbx::WarningType::EmptyFaceRemoved => "Faces vazias do FBX foram removidas.",
+            ufbx::WarningType::DuplicateConnection => "Conexões repetidas no FBX foram ignoradas.",
+            ufbx::WarningType::MissingGeometryData | ufbx::WarningType::MissingPolygonMapping => {
+                "Dados de geometria incompletos no FBX foram ignorados ou corrigidos."
+            }
+            ufbx::WarningType::BadElementConnectedToRoot => {
+                "Um elemento ligado à raiz do arquivo não é um nó e foi ignorado."
+            }
+            ufbx::WarningType::UnsupportedVersion => {
+                "A versão do FBX é incomum; a leitura pode estar incompleta."
+            }
+            ufbx::WarningType::BadUnicode => {
+                "Um texto do FBX tinha caracteres inválidos, que foram corrigidos."
+            }
+            ufbx::WarningType::DuplicateObjectId => {
+                "Um identificador de objeto repetido no FBX foi ignorado."
+            }
+            ufbx::WarningType::BadVertexWAttribute => {
+                "Um atributo de vértice (W) inválido no FBX foi ignorado."
+            }
+            _ => {
+                "O leitor de FBX encontrou um dado fora do padrão, que foi ignorado ou \
+                  corrigido."
+            }
+        };
+        if aviso.count > 1 {
+            avisos.push(format!("{texto} ({} vezes)", aviso.count));
+        } else {
+            avisos.push(texto.to_string());
+        }
+    }
+}
+
+fn avisos_das_contagens(contagens: &Contagens, tem_triangulos: bool, avisos: &mut Vec<String>) {
+    let mut frase = |n: usize, singular: &str, plural: &str| {
+        if n > 0 {
+            avisos.push(if n == 1 {
+                singular.to_string()
+            } else {
+                plural.replacen("{}", &n.to_string(), 1)
+            });
+        }
+    };
+    frase(
+        contagens.faces_sem_poligono,
+        "Uma face que não é polígono (linha ou ponto) foi ignorada.",
+        "{} faces que não são polígonos (linhas ou pontos) foram ignoradas.",
+    );
+    frase(
+        contagens.triangulos_invalidos,
+        "Um triângulo com coordenadas inválidas (infinito ou indefinido) foi ignorado.",
+        "{} triângulos com coordenadas inválidas (infinito ou indefinido) foram ignorados.",
+    );
+    frase(
+        contagens.uvs_invalidos,
+        "Uma malha teve coordenadas de textura inválidas; os UVs dela foram ignorados.",
+        "{} malhas tiveram coordenadas de textura inválidas; os UVs delas foram ignorados.",
+    );
+    frase(
+        contagens.malhas_com_esqueleto,
+        "Uma malha tem esqueleto (skin); foi lida na pose de repouso, sem animação.",
+        "{} malhas têm esqueleto (skin); foram lidas na pose de repouso, sem animação.",
+    );
+    frase(
+        contagens.malhas_com_morph,
+        "Uma malha tem blend shapes (morph); foi lida sem eles, na forma de repouso.",
+        "{} malhas têm blend shapes (morph); foram lidas sem eles, na forma de repouso.",
+    );
+    frase(
+        contagens.superficies,
+        "Uma superfície NURBS ou procedural foi ignorada: só malhas de triângulos são importadas.",
+        "{} superfícies NURBS ou procedurais foram ignoradas: só malhas de triângulos são importadas.",
+    );
+    frase(
+        contagens.curvas,
+        "Uma curva (NURBS ou de linha) foi ignorada: só malhas de triângulos são importadas.",
+        "{} curvas (NURBS ou de linha) foram ignoradas: só malhas de triângulos são importadas.",
+    );
+    frase(
+        contagens.cameras,
+        "Uma câmera do FBX foi ignorada.",
+        "{} câmeras do FBX foram ignoradas.",
+    );
+    frase(
+        contagens.luzes,
+        "Uma luz do FBX foi ignorada.",
+        "{} luzes do FBX foram ignoradas.",
+    );
+    if contagens.animacao {
+        avisos.push(
+            "O arquivo tem animação, que não é importada: só a pose de repouso foi lida."
+                .to_string(),
+        );
+    }
+    if !tem_triangulos && contagens.superficies == 0 {
+        avisos.push("O arquivo não tem nenhuma malha de triângulos.".to_string());
+    }
+}
+
+/// O erro da biblioteca, traduzido. Os detalhes técnicos entram resumidos.
+fn erro_do_ufbx(erro: ufbx::Error, memoria: usize) -> ErroFbx {
+    let detalhe = {
+        let texto = erro.description.trim();
+        if texto.is_empty() {
+            "a biblioteca não deu detalhes".to_string()
+        } else {
+            texto.chars().take(160).collect::<String>()
+        }
+    };
+    match erro.type_ {
+        ufbx::ErrorType::EmptyFile => ErroFbx::ArquivoInvalido {
+            motivo: "o arquivo está vazio".to_string(),
+        },
+        ufbx::ErrorType::UnrecognizedFileFormat | ufbx::ErrorType::FileNotFound => {
+            ErroFbx::ArquivoInvalido {
+                motivo: format!("o conteúdo não é um FBX reconhecível ({detalhe})"),
+            }
+        }
+        ufbx::ErrorType::OutOfMemory
+        | ufbx::ErrorType::MemoryLimit
+        | ufbx::ErrorType::AllocationLimit => ErroFbx::LimiteExcedido {
+            limite: "a memória da leitura",
+            valor: None,
+            maximo: memoria as u64,
+        },
+        ufbx::ErrorType::UnsupportedVersion | ufbx::ErrorType::FeatureDisabled => {
+            ErroFbx::RecursoNaoSuportado {
+                descricao: format!("versão ou recurso do FBX não suportado ({detalhe})"),
+            }
+        }
+        ufbx::ErrorType::NodeDepthLimit => ErroFbx::Corrompido {
+            motivo: "a hierarquia de nós é profunda demais".to_string(),
+        },
+        ufbx::ErrorType::TruncatedFile => ErroFbx::Corrompido {
+            motivo: "o arquivo termina antes do fim esperado".to_string(),
+        },
+        _ => ErroFbx::Corrompido {
+            motivo: format!("a biblioteca não conseguiu ler o arquivo ({detalhe})"),
+        },
+    }
+}

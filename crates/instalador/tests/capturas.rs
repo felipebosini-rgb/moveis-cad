@@ -158,6 +158,8 @@ fn botoes_do(fluxo: &Fluxo) -> ModelRc<BotaoTela> {
             .enumerate()
             .map(|(posicao, b)| BotaoTela {
                 gesto: posicao as i32,
+                // As capturas não recebem cliques: a geração é só a de uma tela só.
+                geracao: 1,
                 texto: b.rotulo.into(),
                 habilitado: b.habilitado,
                 estilo: match b.estilo {

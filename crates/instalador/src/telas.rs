@@ -405,17 +405,36 @@ fn montar(inicio: &Inicio) -> (fluxo::Entrada, Option<Erro>) {
             .ok()
             .and_then(|exe| exe.parent().map(Path::to_path_buf))
     });
-    let instalacao = achar_instalacao(sistema.as_ref(), pasta_preferida.as_deref());
-    // Sem diário, nada é gravado na pasta ao abrir (B1: a trava criaria arquivo ali). Numa pasta
-    // de todos os usuários sem administrador, a recuperação fica para a próxima operação, que
-    // sobe elevada e recupera antes de tudo.
+    let instalacao = achar_instalacao(sistema.as_ref(), pasta_preferida.as_deref(), inicio.elevado());
+    // Sem diário, nada é gravado na pasta ao abrir (B1). Numa pasta de todos os usuários sem
+    // administrador, a recuperação fica para a próxima operação, que sobe elevada e recupera antes
+    // de tudo. Um administrador só recupera pasta dentro de Arquivos de Programas (B3).
     let mut erro = None;
-    if let Some(i) = &instalacao
-        && instalador::diario::caminho_do_diario(&i.pasta).exists()
-        && !precisa_elevar(i.escopo, processo::sou_administrador(), inicio.elevado())
-        && let Err(e) = transacao::recuperar_se_preciso(&i.pasta)
-    {
-        erro = Some(e);
+    if let Some(i) = &instalacao {
+        let dentro = local::dentro_de_arquivos_de_programas(&i.pasta, &ambiente);
+        match recuperacao_na_abertura(
+            instalador::diario::caminho_do_diario(&i.pasta).exists(),
+            i.escopo,
+            processo::sou_administrador(),
+            inicio.elevado(),
+            dentro,
+        ) {
+            RecuperacaoNaAbertura::Recuperar => {
+                if let Err(e) = transacao::recuperar_se_preciso(&i.pasta) {
+                    erro = Some(e);
+                }
+            }
+            RecuperacaoNaAbertura::Recusar => {
+                erro = Some(
+                    Erro::new(
+                        Codigo::Recuperacao,
+                        "Esta pasta tem uma operação interrompida. Abra o instalador sem ser administrador para terminá-la.",
+                    )
+                    .em(&i.pasta),
+                );
+            }
+            RecuperacaoNaAbertura::Nenhuma => {}
+        }
     }
     let pacote = match abrir_pacote(inicio.pacote.as_deref()) {
         Ok(pacote) => pacote_info(&pacote),
@@ -484,11 +503,41 @@ pub fn pacote_info(pacote: &Pacote) -> fluxo::PacoteInfo {
     }
 }
 
+/// O que a abertura faz com uma pasta que tem (ou não) diário de operação interrompida (B1, B3).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RecuperacaoNaAbertura {
+    /// Não há diário, ou a próxima operação elevada recupera. A pasta não é tocada.
+    Nenhuma,
+    /// Recupera agora (este processo tem o direito de mexer na pasta).
+    Recuperar,
+    /// Administrador fora de Arquivos de Programas: não recupera, manda abrir sem administrador.
+    Recusar,
+}
+
+/// Decide a recuperação na abertura. Função pura (testada no Linux).
+pub fn recuperacao_na_abertura(
+    tem_diario: bool,
+    escopo: Escopo,
+    administrador: bool,
+    ja_elevado: bool,
+    dentro_de_arquivos_de_programas: bool,
+) -> RecuperacaoNaAbertura {
+    if !tem_diario || precisa_elevar(escopo, administrador, ja_elevado) {
+        RecuperacaoNaAbertura::Nenhuma
+    } else if administrador && !dentro_de_arquivos_de_programas {
+        RecuperacaoNaAbertura::Recusar
+    } else {
+        RecuperacaoNaAbertura::Recuperar
+    }
+}
+
 /// A instalação existente: a pasta preferida (se tiver `instalacao.json`), depois a entrada do
-/// Windows em todos os usuários e a do usuário atual.
+/// Windows em todos os usuários e, fora do processo elevado, a do usuário atual. O filho elevado
+/// não usa a entrada do HKCU (B3): ela é do usuário que o UAC pode não ser.
 fn achar_instalacao(
     sistema: &dyn Sistema,
     pasta_preferida: Option<&Path>,
+    elevado: bool,
 ) -> Option<fluxo::InstalacaoAtual> {
     if let Some(pasta) = pasta_preferida
         && let Some(i) = Instalacao::ler(pasta).ok().flatten()
@@ -500,6 +549,9 @@ fn achar_instalacao(
         });
     }
     for escopo in [Escopo::TodosUsuarios, Escopo::SoParaMim] {
+        if elevado && escopo == Escopo::SoParaMim {
+            continue;
+        }
         if let Ok(Some(registro)) = sistema.registro_ler(escopo) {
             return Some(fluxo::InstalacaoAtual {
                 versao: registro.versao,
@@ -651,6 +703,21 @@ pub fn precisa_elevar(escopo: Escopo, administrador: bool, ja_elevado: bool) -> 
     escopo == Escopo::TodosUsuarios && !administrador && !ja_elevado
 }
 
+/// Tira `--apagar-config` das opções. O processo elevado nunca apaga a configuração do usuário
+/// que pediu (I8): quem apaga é o pai, sem elevação, depois que o filho termina bem.
+pub fn sem_apagar_config(extras: Vec<String>) -> Vec<String> {
+    extras
+        .into_iter()
+        .filter(|a| a != "--apagar-config")
+        .collect()
+}
+
+/// Um clique num botão vale só se a tela que o mostrou ainda é a atual (mesma geração) e se já
+/// passou o prazo depois da troca de tela (I4). Função pura.
+pub fn clique_aceito(geracao_do_botao: i32, geracao_atual: i32, desde_a_troca: Duration) -> bool {
+    geracao_do_botao == geracao_atual && desde_a_troca >= PRAZO_DO_CLIQUE
+}
+
 /// Pela desinstalação feita de dentro da própria pasta, o executável não pode apagar a si mesmo:
 /// é preciso a cópia temporária.
 pub fn e_copia_necessaria(exe: &Path, pasta: &Path) -> bool {
@@ -731,8 +798,9 @@ fn iniciar_operacao(comando: Comando) {
     {
         let extras = opcoes_do_comando(&comando);
         if escopo == Escopo::TodosUsuarios {
-            // Já elevado: a cópia sobe numa pasta protegida, sem novo aviso do Windows (B2).
-            copia_elevada(pedido.pasta.clone(), extras);
+            // Já elevado: a cópia sobe numa pasta protegida, sem novo aviso do Windows (B2). A
+            // configuração é apagada pelo pai, não pela cópia elevada (I8).
+            copia_elevada(pedido.pasta.clone(), sem_apagar_config(extras));
             return;
         }
         // Só para mim: a cópia sai de %TEMP% e roda sem elevação, como o próprio usuário.
@@ -1001,7 +1069,7 @@ fn ligar(janela: &JanelaInstalador) {
     // habilitado e não veio logo depois da troca de tela (I4).
     janela.on_botao_clicado(|codigo, geracao| {
         let escolhido = com_ponte(|p| {
-            if geracao != p.geracao || p.trocada_em.elapsed() < PRAZO_DO_CLIQUE {
+            if !clique_aceito(geracao, p.geracao, p.trocada_em.elapsed()) {
                 return None;
             }
             p.fluxo
@@ -1259,6 +1327,66 @@ mod testes {
         assert!(!precisa_elevar(Escopo::TodosUsuarios, true, false));
         assert!(!precisa_elevar(Escopo::TodosUsuarios, false, true));
         assert!(!precisa_elevar(Escopo::SoParaMim, false, false));
+    }
+
+    #[test]
+    fn recuperacao_na_abertura_so_mexe_com_diario_e_com_direito() {
+        use RecuperacaoNaAbertura::*;
+        // Sem diário, nunca: a pasta nem é tocada (B1).
+        assert_eq!(
+            recuperacao_na_abertura(false, Escopo::TodosUsuarios, false, false, true),
+            Nenhuma
+        );
+        // Todos os usuários sem administrador: a operação elevada recupera.
+        assert_eq!(
+            recuperacao_na_abertura(true, Escopo::TodosUsuarios, false, false, true),
+            Nenhuma
+        );
+        // Só para mim: o próprio usuário recupera.
+        assert_eq!(
+            recuperacao_na_abertura(true, Escopo::SoParaMim, false, false, false),
+            Recuperar
+        );
+        // Administrador dentro de Arquivos de Programas recupera; fora, recusa (B3).
+        assert_eq!(
+            recuperacao_na_abertura(true, Escopo::TodosUsuarios, true, true, true),
+            Recuperar
+        );
+        assert_eq!(
+            recuperacao_na_abertura(true, Escopo::SoParaMim, true, false, false),
+            Recusar
+        );
+    }
+
+    #[test]
+    fn clique_so_vale_na_geracao_atual_e_depois_do_prazo() {
+        let prazo = PRAZO_DO_CLIQUE;
+        // Duplo clique logo depois da troca: o segundo não vale (I4).
+        assert!(!clique_aceito(2, 2, Duration::from_millis(10)));
+        assert!(!clique_aceito(2, 2, prazo - Duration::from_millis(1)));
+        assert!(clique_aceito(2, 2, prazo));
+        // Botão de outra tela (geração antiga) nunca vale.
+        assert!(!clique_aceito(1, 2, prazo * 10));
+    }
+
+    #[test]
+    fn apagar_config_nunca_vai_para_a_copia_elevada() {
+        let extras = vec![
+            "--todos".to_string(),
+            "--apagar-config".to_string(),
+        ];
+        assert_eq!(sem_apagar_config(extras), vec!["--todos".to_string()]);
+    }
+
+    #[test]
+    fn trocar_so_quando_o_conteudo_muda() {
+        // I5: o modelo só é trocado quando a lista é outra; igual, a janela fica como está.
+        let atual = ModelRc::new(VecModel::from(vec![1, 2, 3]));
+        let mut trocou = false;
+        trocar_se_mudou(atual.clone(), vec![1, 2, 3], |_| trocou = true);
+        assert!(!trocou);
+        trocar_se_mudou(atual, vec![1, 2, 4], |_| trocou = true);
+        assert!(trocou);
     }
 
     #[test]

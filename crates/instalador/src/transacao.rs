@@ -546,6 +546,11 @@ pub fn recuperar_com(pasta: &Path, sistema: &dyn Sistema, ambiente: &Ambiente) -
     if !pasta.is_dir() {
         return Ok(false);
     }
+    // Sem diário, a pasta não é tocada: nem a trava (B1). Um diário que surja entre esta olhada e
+    // a trava continua protegido, porque é lido depois de tomá-la.
+    if !diario::caminho_do_diario(&pasta).exists() {
+        return Ok(false);
+    }
     let trava = Trava::tomar(&pasta)?;
     let recuperou = recuperar_no(&pasta, sistema, ambiente)?;
     // Sem a trava, as pastas que a operação criou (vazias) podem sair, a própria pasta inclusive.

@@ -1210,6 +1210,49 @@ fn gbuffer_do_plano(
     profundidade: f32,
     nz: f32,
 ) -> (wgpu_::TextureView, wgpu_::TextureView, wgpu_::TextureView) {
+    let (prof, normal, base, _) = gbuffer_sintetico(aberto, profundidade, [0.0, 0.0, nz], None);
+    (prof, normal, base)
+}
+
+/// Meia precisão (IEEE, por truncamento) de um número qualquer em `[-65504, 65504]`.
+fn meia_qualquer(x: f32) -> u16 {
+    let b = x.to_bits();
+    let sinal = ((b >> 16) & 0x8000) as u16;
+    let exp = ((b >> 23) & 0xff) as i32 - 127 + 15;
+    if x == 0.0 || exp <= 0 {
+        return sinal;
+    }
+    if exp >= 31 {
+        return sinal | 0x7bff;
+    }
+    sinal | ((exp as u16) << 10) | ((b & 0x7f_ffff) >> 13) as u16
+}
+
+/// A normal unitária em octaedro (a `codifica_octaedro` do `fs_gbuffer`).
+fn octaedro(n: [f32; 3]) -> [f32; 2] {
+    let soma = n[0].abs() + n[1].abs() + n[2].abs();
+    let (x, y) = (n[0] / soma, n[1] / soma);
+    if n[2] < 0.0 {
+        let sinal = |v: f32| if v >= 0.0 { 1.0 } else { -1.0 };
+        return [(1.0 - y.abs()) * sinal(x), (1.0 - x.abs()) * sinal(y)];
+    }
+    [x, y]
+}
+
+/// Os alvos de um G-buffer de um plano horizontal com a normal de sombreamento `normal` (o relevo) e,
+/// se dada, a normal geométrica em octaedro `Rg16Float` (B3b, M6): `(profundidade, normal, base,
+/// geométrica)`.
+fn gbuffer_sintetico(
+    aberto: &DispositivoAberto,
+    profundidade: f32,
+    normal: [f32; 3],
+    geometrica: Option<[f32; 3]>,
+) -> (
+    wgpu_::TextureView,
+    wgpu_::TextureView,
+    wgpu_::TextureView,
+    Option<wgpu_::TextureView>,
+) {
     let criar = |formato, uso| {
         aberto
             .dispositivo
@@ -1232,11 +1275,11 @@ fn gbuffer_do_plano(
         wgpu_::TextureFormat::Depth32Float,
         wgpu_::TextureUsages::RENDER_ATTACHMENT,
     );
-    let normal = criar(
+    let t_normal = criar(
         wgpu_::TextureFormat::Rgba16Float,
         wgpu_::TextureUsages::COPY_DST,
     );
-    let base = criar(
+    let t_base = criar(
         wgpu_::TextureFormat::Rgba16Float,
         wgpu_::TextureUsages::COPY_DST,
     );
@@ -1281,9 +1324,50 @@ fn gbuffer_do_plano(
             },
         );
     };
-    escrever(&normal, [0, 0, meia(nz), meia(0.5)]);
-    escrever(&base, [meia(0.8), meia(0.8), meia(0.8), 0]);
-    (v_prof, vista(&normal), vista(&base))
+    let n = normal;
+    let c = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt();
+    escrever(
+        &t_normal,
+        [
+            meia_qualquer(n[0] / c),
+            meia_qualquer(n[1] / c),
+            meia_qualquer(n[2] / c),
+            meia(0.5),
+        ],
+    );
+    escrever(&t_base, [meia(0.8), meia(0.8), meia(0.8), 0]);
+    let v_geo = geometrica.map(|g| {
+        let t = criar(
+            wgpu_::TextureFormat::Rg16Float,
+            wgpu_::TextureUsages::COPY_DST,
+        );
+        let c = (g[0] * g[0] + g[1] * g[1] + g[2] * g[2]).sqrt();
+        let o = octaedro([g[0] / c, g[1] / c, g[2] / c]);
+        let dados: Vec<u8> = (0..L * A)
+            .flat_map(|_| {
+                [meia_qualquer(o[0]), meia_qualquer(o[1])]
+                    .iter()
+                    .flat_map(|c| c.to_le_bytes())
+                    .collect::<Vec<u8>>()
+            })
+            .collect();
+        aberto.fila.write_texture(
+            t.as_image_copy(),
+            &dados,
+            wgpu_::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(L * 4),
+                rows_per_image: Some(A),
+            },
+            wgpu_::Extent3d {
+                width: L,
+                height: A,
+                depth_or_array_layers: 1,
+            },
+        );
+        vista(&t)
+    });
+    (v_prof, vista(&t_normal), vista(&t_base), v_geo)
 }
 
 #[test]
@@ -1381,6 +1465,7 @@ fn o_gbuffer_sintetico_confere_com_a_cpu_com_a_origem_da_vista_longe_e_a_normal_
             profundidade: &prof,
             normal_rugosidade: &normal,
             base_metalico: &base,
+            normal_geometrica: None,
             recorte_para_o_mundo,
             origem_da_vista,
             olho: [0.0; 3],
@@ -3004,6 +3089,153 @@ fn medir_o_custo_dos_candidatos_de_luz_na_gpu() {
             println!(
                 "{nome}, {candidatos} candidatos: {ms:.2} ms por amostra ({L}x{A} pixels), {:.2} do de 1",
                 ms / base
+            );
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// B3b, item 6 (M6): a normal geométrica do G-buffer dá o lado e o viés da origem
+// ---------------------------------------------------------------------------------------------
+
+/// A fração do lóbulo de cosseno em volta de `n` acima do plano z = 0 (Monte Carlo à parte; o mesmo
+/// do teste da CPU).
+fn fracao_do_lobulo_acima_do_horizonte(n: [f32; 3]) -> f64 {
+    let c = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt();
+    let n = [n[0] / c, n[1] / c, n[2] / c];
+    let ref_ = if n[0].abs() < 0.9 {
+        [1.0f32, 0.0, 0.0]
+    } else {
+        [0.0, 1.0, 0.0]
+    };
+    let cruz = |a: [f32; 3], b: [f32; 3]| {
+        [
+            a[1] * b[2] - a[2] * b[1],
+            a[2] * b[0] - a[0] * b[2],
+            a[0] * b[1] - a[1] * b[0],
+        ]
+    };
+    let t = cruz(n, ref_);
+    let ct = (t[0] * t[0] + t[1] * t[1] + t[2] * t[2]).sqrt();
+    let t = [t[0] / ct, t[1] / ct, t[2] / ct];
+    let b = cruz(n, t);
+    let mut r = Lcg(99);
+    let total = 400_000;
+    let acima = (0..total)
+        .filter(|_| {
+            let (u1, u2) = (r.proximo() as f32, r.proximo() as f32);
+            let (rr, fi) = (u1.sqrt(), std::f32::consts::TAU * u2);
+            let (x, y, z) = (rr * fi.cos(), rr * fi.sin(), (1.0 - u1).sqrt());
+            z * n[2] + x * t[2] + y * b[2] > 0.0
+        })
+        .count();
+    acima as f64 / f64::from(total)
+}
+
+/// Um piso fino (z = 0) e um teto que emite `emissao` cd/m² (z = 4000).
+fn piso_e_teto_emissivo(emissao: f32) -> CenaVista {
+    let mut cena = CenaVista::vazia();
+    let piso = cena.adicionar_aparencia(vista3d::Aparencia::opaca("piso", [255; 3], 1.0, 0.0));
+    let mut t = vista3d::Aparencia::opaca("teto", [255; 3], 1.0, 0.0);
+    t.emissao = [1.0; 3];
+    t.intensidade_emissao = emissao;
+    let teto = cena.adicionar_aparencia(t);
+    for (nome, malha) in [
+        ("piso", plano_em(0.0, piso)),
+        ("teto", plano_em(4000.0, teto)),
+    ] {
+        cena.adicionar(
+            vista3d::ReferenciaObjeto::Decoracao {
+                malha: modelo::Id::novo(),
+            },
+            nome.into(),
+            malha,
+        );
+    }
+    cena
+}
+
+#[test]
+fn a_gpu_usa_a_normal_geometrica_do_gbuffer_para_o_lado_e_o_vies_da_origem() {
+    // M6: o G-buffer de um piso com a normal de relevo apontando para baixo do plano (ângulo
+    // rasante) e a geométrica +z. O compute vira a de sombreamento para o lado da geométrica e sai
+    // por ela: o teto emissivo de 1000 cd/m² é visto por `g` do lóbulo (conta à parte). Sem a
+    // geométrica (como antes do B3b) a origem ficava abaixo do piso e o teto sumia.
+    let (_g, aberto, caminho) = precisa_de_compute!();
+    let cena = piso_e_teto_emissivo(1000.0);
+    let bvh = montar(&cena, None, &opcoes_bvh()).expect("monta");
+    let fontes = FontesDeLuz {
+        ceu: vista3d::realista::indireta::TabelaDoCeu::uniforme([0.0; 3]),
+        ..FontesDeLuz::apagada()
+    };
+    let limites = LimitesDeEnvio::do_dispositivo(&aberto.dispositivo);
+    let na_gpu = BvhNaGpu::enviar(&aberto.dispositivo, &bvh, limites).expect("cabe");
+    let f = FontesNaGpu::enviar(&aberto.dispositivo, &fontes).expect("fontes");
+    // Mundo = origem da vista + (800 x_ndc, 800 y_ndc, 1000 prof): o plano z = 0 (profundidade 0).
+    let origem_da_vista = [0.0, 0.0, 0.0];
+    #[rustfmt::skip]
+    let recorte_para_o_mundo = [
+        800.0, 0.0, 0.0, 0.0,
+        0.0, 800.0, 0.0, 0.0,
+        0.0, 0.0, 1000.0, 0.0,
+        0.0, 0.0, 0.0, 1.0,
+    ];
+    let observador = [0.9f64, 0.0, 0.3];
+    let c = (observador.iter().map(|v| v * v).sum::<f64>()).sqrt();
+    let para_o_olho = [observador[0] / c, observador[1] / c, observador[2] / c];
+    let relevo = [0.94f32, 0.0, -0.34];
+    let virada = [-relevo[0], -relevo[1], -relevo[2]];
+    let g = fracao_do_lobulo_acima_do_horizonte(virada);
+    let esperado = 1000.0 * g;
+    for (nome, geometrica) in [("com a normal geométrica", Some([0.0f32, 0.0, 1.0])), ("sem ela", None)] {
+        let (prof, normal, base, geo) = gbuffer_sintetico(aberto, 0.0, relevo, geometrica);
+        let gb = vista3d::realista::indireta::gpu::GBufferGpu {
+            profundidade: &prof,
+            normal_rugosidade: &normal,
+            base_metalico: &base,
+            normal_geometrica: geo.as_ref(),
+            recorte_para_o_mundo,
+            origem_da_vista,
+            olho: [0.0; 3],
+            perspectiva: false,
+            para_o_olho,
+            largura: L,
+            altura: A,
+            fator: 1,
+        };
+        let mut acc = AcumuladorGpu::novo(&aberto.dispositivo, L, A, limites).expect("cabe");
+        let cfg = ConfigGpu {
+            largura: L,
+            altura: A,
+            opcoes: OpcoesCaminho {
+                rebatimentos: 1,
+                roleta_a_partir_de: 99,
+                so_difuso: true,
+                ..OpcoesCaminho::default()
+            },
+            demodular: false,
+        };
+        caminho
+            .acumular(&na_gpu, &f, &mut acc, &cfg, &Primario::GBuffer(&gb), 128)
+            .expect("acumula");
+        let lido = acc.ler(&aberto.dispositivo, &aberto.fila).expect("lê");
+        assert_eq!(lido.invalidas, 0);
+        let m = lido.media_indireta();
+        // O albedo do G-buffer é 0,8: a luz do teto é `0,8 · 1000 · g`.
+        let media = m.chunks(3).map(|p| f64::from(p[1])).sum::<f64>() / (f64::from(L * A));
+        eprintln!("{nome}: luz do teto {media:.1} (esperado {:.1})", 0.8 * esperado);
+        if geometrica.is_some() {
+            assert!(
+                (media / (0.8 * esperado) - 1.0).abs() < 0.04,
+                "{nome}: a luz do teto é {media}, esperado {}",
+                0.8 * esperado
+            );
+        } else {
+            // Sem a geométrica o compute faz como antes: a normal de sombreamento (virada para o olho)
+            // dá o viés e o piso fica acima/abaixo conforme ela; o resultado não é o do teto de `g`.
+            assert!(
+                (media / (0.8 * esperado) - 1.0).abs() > 0.04,
+                "sem a geométrica a luz já seria a certa ({media})"
             );
         }
     }

@@ -2724,3 +2724,100 @@ fn medir_o_reservatorio_de_luzes_com_visibilidade() {
         );
     }
 }
+
+// ---------------------------------------------------------------------------------------------
+// B3b, item 6 (M6): o viés da origem usa a normal geométrica, não a do relevo
+// ---------------------------------------------------------------------------------------------
+
+/// A fração do lóbulo de cosseno em volta de `n` que fica acima do plano z = 0 (uma conta do teste,
+/// independente do caminho de luz: Monte Carlo com um gerador próprio).
+fn fracao_do_lobulo_acima_do_horizonte(n: [f32; 3]) -> f64 {
+    let n = normalizar3(n);
+    let ref_ = if n[0].abs() < 0.9 {
+        [1.0, 0.0, 0.0]
+    } else {
+        [0.0, 1.0, 0.0]
+    };
+    let cruz = |a: [f32; 3], b: [f32; 3]| {
+        [
+            a[1] * b[2] - a[2] * b[1],
+            a[2] * b[0] - a[0] * b[2],
+            a[0] * b[1] - a[1] * b[0],
+        ]
+    };
+    let t = normalizar3(cruz(n, ref_));
+    let b = cruz(n, t);
+    let mut r = Lcg(99);
+    let total = 400_000;
+    let acima = (0..total)
+        .filter(|_| {
+            let (u1, u2) = (r.proximo() as f32, r.proximo() as f32);
+            let (rr, fi) = (u1.sqrt(), std::f32::consts::TAU * u2);
+            let (x, y, z) = (rr * fi.cos(), rr * fi.sin(), (1.0 - u1).sqrt());
+            z * n[2] + x * t[2] + y * b[2] > 0.0
+        })
+        .count();
+    acima as f64 / f64::from(total)
+}
+
+#[test]
+fn o_vies_da_origem_usa_a_normal_geometrica_e_o_relevo_nao_poe_a_origem_abaixo_do_piso() {
+    // B3b item 6 (M6). Um piso fino (dois triângulos, z = 0) e um teto que emite 1000 cd/m² (z =
+    // 4000), sem céu, sol nem luzes. O ponto do G-buffer tem a normal geométrica +z e uma normal de
+    // **relevo** que, em ângulo rasante, aponta para baixo do plano (o mapa de normais a inclina 110°
+    // e a fase A a deixa de frente para o olho). Antes, a origem do raio era `p + n_relevo · viés`,
+    // **abaixo** do piso: os raios que sobem batiam na face de baixo do piso e o teto sumia (a luz
+    // vista era 0). Agora o lado e a origem vêm da normal geométrica: a normal de sombreamento é
+    // virada para o lado dela e a luz vista é `1000 · g`, com `g` a fração do lóbulo de cosseno da
+    // normal virada que fica acima do plano (conta à parte, por Monte Carlo independente).
+    let cena = planos_com_vidraca(None, 0.0, Some(1000.0));
+    let bvh = montar(&cena, None, &opcoes_bvh()).expect("monta");
+    let fontes = FontesDeLuz {
+        ceu: TabelaDoCeu::uniforme([0.0; 3]),
+        ..FontesDeLuz::apagada()
+    };
+    let ctx = contexto_do_chao(&bvh, &fontes, so_difuso_sem_roleta(1));
+    let geometrica = [0.0f32, 0.0, 1.0];
+    let observador = normalizar3([0.9, 0.0, 0.3]);
+    let n = 30_000;
+    let mut medias = Vec::new();
+    for (nome, relevo) in [
+        ("relevo para baixo do plano", normalizar3([0.94, 0.0, -0.34])),
+        ("relevo rasante acima do plano", normalizar3([0.97, 0.0, 0.2])),
+    ] {
+        let virada = if relevo[2] < 0.0 {
+            [-relevo[0], -relevo[1], -relevo[2]]
+        } else {
+            relevo
+        };
+        let g = fracao_do_lobulo_acima_do_horizonte(virada);
+        assert!((0.55..0.95).contains(&g), "{nome}: g = {g}");
+        let media: f64 = (0..n)
+            .map(|i| {
+                let a = ctx.amostra_do_ponto_com_relevo(
+                    [0.0; 3],
+                    geometrica,
+                    relevo,
+                    observador,
+                    [1.0; 3],
+                    0.9,
+                    0.0,
+                    i,
+                );
+                assert!(!a.invalida);
+                f64::from(a.indireta[1])
+            })
+            .sum::<f64>()
+            / f64::from(n);
+        let esperado = 1000.0 * g;
+        eprintln!("{nome}: luz do teto {media:.1} (esperado {esperado:.1})");
+        assert!(
+            (media / esperado - 1.0).abs() < 0.04,
+            "{nome}: a luz do teto é {media}, esperado {esperado}"
+        );
+        medias.push(media);
+    }
+    // Sem relevo (as duas normais iguais) o ponto vê o teto em todo o hemisfério: 1000.
+    let plano = ctx.amostra_do_ponto([0.0; 3], geometrica, observador, [1.0; 3], 0.9, 0.0, 400);
+    assert!((plano.indireta[1] / 1000.0 - 1.0).abs() < 1e-3, "{:?}", plano.indireta);
+}

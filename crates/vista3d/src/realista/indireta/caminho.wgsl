@@ -170,6 +170,8 @@ struct Params {
 @group(0) @binding(8) var gb_prof: texture_2d<f32>;
 @group(0) @binding(9) var gb_a: texture_2d<f32>;
 @group(0) @binding(10) var gb_b: texture_2d<f32>;
+// A normal geométrica do G-buffer (B3b, M6), em octaedro (`Rg16Float`).
+@group(0) @binding(15) var gb_g: texture_2d<f32>;
 // Só os pontos de entrada de teste.
 @group(0) @binding(11) var<storage, read_write> t_saida: array<vec4<u32>>;
 @group(0) @binding(12) var<storage, read> t_in_u: array<vec4<u32>>;
@@ -627,7 +629,10 @@ fn amostrar_luz(k: u32, p: vec3<f32>, u1: f32) -> AmostraDeLuz {
 
 struct Sup {
     p: vec3<f32>,
+    // A normal de sombreamento (com o relevo, no G-buffer) e a **geométrica** (a do triângulo, virada
+    // para o lado de quem olha): só a geométrica dá o lado e o viés da origem dos raios (B3b, M6).
     n: vec3<f32>,
+    ng: vec3<f32>,
     base: vec3<f32>,
     rugosidade: f32,
     metalico: f32,
@@ -695,6 +700,7 @@ fn superficie_de(a: Acerto, d: vec3<f32>) -> Sup {
     var s: Sup;
     s.p = tri.v0 + tri.e1 * a.u + tri.e2 * a.v;
     s.n = n;
+    s.ng = n;
     let m = materiais[tri.aparencia];
     if (tri.aparencia == 0u) {
         let c = vec3<f32>(
@@ -971,7 +977,7 @@ fn caminho(s0: Sup, wo0: vec3<f32>, pixel: u32, amostra: u32, vies0: f32) -> Can
                 peso = peso * (1.0 / q);
             }
             let vies = select(P.desloc.w, vies0, j == 0u);
-            o = s.p + s.n * vies;
+            o = s.p + s.ng * vies;
             d = dir.wi;
             t_max = LONGE;
             qualquer = false;
@@ -991,7 +997,7 @@ fn caminho(s0: Sup, wo0: vec3<f32>, pixel: u32, amostra: u32, vies0: f32) -> Can
                 let n_l = dot(s.n, l);
                 if (n_l > 0.0) {
                     pendente = brdf(l, wo, s.n, lb) * (P.sol_lux.xyz * n_l);
-                    o = s.p + s.n * P.desloc.w;
+                    o = s.p + s.ng * P.desloc.w;
                     d = l;
                     t_max = LONGE;
                     qualquer = true;
@@ -1013,7 +1019,7 @@ fn caminho(s0: Sup, wo0: vec3<f32>, pixel: u32, amostra: u32, vies0: f32) -> Can
                         let sombra = candidato_de_luz(s, wo, lb, e.indices[0], e.pesos[0], e.soma, 0u, pixel, amostra, k);
                         if (sombra.ok) {
                             pendente = sombra.contribuicao;
-                            o = s.p + s.n * P.desloc.w;
+                            o = s.p + s.ng * P.desloc.w;
                             d = sombra.l;
                             t_max = sombra.t_max;
                             qualquer = true;
@@ -1067,7 +1073,7 @@ fn caminho(s0: Sup, wo0: vec3<f32>, pixel: u32, amostra: u32, vies0: f32) -> Can
                     continue;
                 }
                 c_val[cand] = sombra.contribuicao;
-                o = s.p + s.n * P.desloc.w;
+                o = s.p + s.ng * P.desloc.w;
                 d = sombra.l;
                 t_max = sombra.t_max;
                 qualquer = true;
@@ -1243,6 +1249,17 @@ fn caminho_camera(
     gravar(pixel, caminho(s, -d, pixel, amostra, P.desloc.w), vec3<f32>(1.0));
 }
 
+// A normal unitária de um octaedro `e` em `[-1, 1]²` (a `codifica_octaedro` do `fs_gbuffer`).
+fn decodifica_octaedro(e: vec2<f32>) -> vec3<f32> {
+    var v = vec3<f32>(e.x, e.y, 1.0 - abs(e.x) - abs(e.y));
+    if (v.z < 0.0) {
+        let sx = select(-1.0, 1.0, v.x >= 0.0);
+        let sy = select(-1.0, 1.0, v.y >= 0.0);
+        v = vec3<f32>((1.0 - abs(v.y)) * sx, (1.0 - abs(v.x)) * sy, v.z);
+    }
+    return normalizar(v);
+}
+
 fn dims_cheias() -> vec2<i32> {
     return vec2<i32>(i32(P.meia.x), i32(P.meia.y));
 }
@@ -1312,12 +1329,27 @@ fn caminho_gbuffer(
     if (P.olho.w > 0.5) {
         wo = normalizar(P.olho.xyz - p);
     }
-    if (dot(n, wo) < 0.0) {
+    // O lado e o viés vêm da normal geométrica (M6: com a perturbada, um relevo em ângulo rasante
+    // põe a origem do raio dentro da superfície ou do lado errado dela); sem ela (G-buffer sem a
+    // textura), a de sombreamento faz as duas coisas, como antes. A de sombreamento fica do mesmo
+    // lado da geométrica (N4: a que a fase A grava pode estar de costas para o olho).
+    var ng = n;
+    if ((P.cfg.z & 8u) != 0u) {
+        ng = decodifica_octaedro(textureLoad(gb_g, px, 0).xy);
+        if (dot(ng, wo) < 0.0) {
+            ng = -ng;
+        }
+        if (dot(n, ng) < 0.0) {
+            n = -n;
+        }
+    } else if (dot(n, wo) < 0.0) {
         n = -n;
+        ng = n;
     }
     var s: Sup;
     s.p = p;
     s.n = n;
+    s.ng = ng;
     s.base = gb.xyz;
     s.rugosidade = ga.w;
     s.metalico = gb.w;

@@ -247,8 +247,11 @@ impl GeradorDeRaios {
 #[derive(Clone, Copy, Debug)]
 struct Superficie {
     p: V,
-    /// Normal da face, do lado de onde a luz chega.
+    /// Normal de **sombreamento**, do lado de onde a luz chega (no G-buffer, a com relevo).
     n: V,
+    /// Normal **geométrica** (a do triângulo), do mesmo lado: dá o viés da origem dos raios (B3b,
+    /// M6). Igual a `n` nos pontos da BVH (a normal de sombreamento deles é a do triângulo).
+    ng: V,
     base: V,
     rugosidade: f32,
     metalico: f32,
@@ -385,9 +388,42 @@ impl<'a> ContextoDoCaminho<'a> {
         metalico: f32,
         amostra: u32,
     ) -> AmostraDoPixel {
+        self.amostra_do_ponto_com_relevo(
+            p,
+            normal,
+            normal,
+            para_o_observador,
+            base,
+            rugosidade,
+            metalico,
+            amostra,
+        )
+    }
+
+    /// Como [`amostra_do_ponto`](Self::amostra_do_ponto), com a normal **geométrica** (o lado e o
+    /// viés da origem dos raios) separada da de **sombreamento** (`normal`, a com o relevo): o que o
+    /// G-buffer da vista tem (B3b, M6). As duas do mesmo lado (a de sombreamento é virada se não).
+    #[allow(clippy::too_many_arguments)] // os atributos do material, um a um, como na fase A
+    pub fn amostra_do_ponto_com_relevo(
+        &self,
+        p: V3,
+        normal_geometrica: V,
+        normal: V,
+        para_o_observador: V,
+        base: V,
+        rugosidade: f32,
+        metalico: f32,
+        amostra: u32,
+    ) -> AmostraDoPixel {
+        let ng = normalizar(normal_geometrica);
+        let mut n = normalizar(normal);
+        if dot(n, ng) < 0.0 {
+            n = negar(n);
+        }
         let s = Superficie {
             p: self.bvh.para_a_bvh(p),
-            n: normalizar(normal),
+            n,
+            ng,
             base,
             rugosidade,
             metalico,
@@ -429,6 +465,7 @@ impl<'a> ContextoDoCaminho<'a> {
         Superficie {
             p,
             n,
+            ng: n,
             base,
             rugosidade: m.rugosidade,
             metalico: m.metalico,
@@ -507,7 +544,7 @@ impl<'a> ContextoDoCaminho<'a> {
                 }
                 peso = escalar(peso, 1.0 / q);
             }
-            let origem = somar_escalado(s.p, s.n, self.bvh.vies_mm);
+            let origem = somar_escalado(s.p, s.ng, self.bvh.vies_mm);
             // O vidro no caminho do raio multiplica o peso (a transmissão de cada vidraça).
             let (acerto, transmissao) = self.bvh.atravessar(origem, wi, LONGE, true);
             peso = multiplicar(peso, transmissao);
@@ -627,7 +664,7 @@ impl<'a> ContextoDoCaminho<'a> {
     fn luz_direta(&self, s: &Superficie, wo: V, sorteio: &Sorteio, j: u32) -> V {
         let lb = self.lobos(s, wo);
         let mut total = [0.0f32; 3];
-        let origem = somar_escalado(s.p, s.n, self.bvh.vies_mm);
+        let origem = somar_escalado(s.p, s.ng, self.bvh.vies_mm);
         if let Some(sol) = &self.fontes.sol {
             let l = dentro_do_cone(
                 sol.direcao,

@@ -128,8 +128,11 @@ const _: () = assert!(
 );
 
 const FORMATO_GBUFFER: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
-/// Bytes por pixel dos alvos da luz indireta: os dois caches (HDR) e os dois G-buffers (16F x 4).
-const BYTES_POR_PIXEL_DOS_ALVOS: u64 = 4 * 8;
+/// O terceiro alvo do G-buffer (B3b, M6): a normal geométrica em octaedro, 2 x 16F = 4 bytes.
+const FORMATO_GBUFFER_GEOMETRICA: wgpu::TextureFormat = wgpu::TextureFormat::Rg16Float;
+/// Bytes por pixel dos alvos da luz indireta: os dois caches (HDR) e os dois G-buffers (16F x 4),
+/// mais a normal geométrica (16F x 2).
+const BYTES_POR_PIXEL_DOS_ALVOS: u64 = 4 * 8 + 4;
 
 /// O estado de uma acumulação em curso, a partir das amostras que o acumulador tem e de a mistura
 /// com a fase A já ter terminado (função pura: o quadro a chama de novo depois de somar, para o
@@ -268,6 +271,8 @@ pub(in crate::realista) struct AlvosIndireta {
     pub gb_a: wgpu::Texture,
     /// (albedo, metálico).
     pub gb_b: wgpu::Texture,
+    /// A normal geométrica (octaedro, `Rg16Float`; B3b, M6).
+    pub gb_c: wgpu::Texture,
 }
 
 pub(super) struct PipelineCompor {
@@ -322,6 +327,8 @@ pub struct ComposicaoLida {
     pub normal_rugosidade: Vec<[f32; 4]>,
     /// G-buffer: albedo e metálico (-1 = espelho planar).
     pub base_metalico: Vec<[f32; 4]>,
+    /// G-buffer: a normal geométrica (B3b, M6), já decodificada do octaedro (`w` = 0).
+    pub normal_geometrica: Vec<[f32; 4]>,
     /// O HDR depois da composição e do vidro, antes da curva de tom.
     pub hdr: Vec<[f32; 4]>,
 }
@@ -944,6 +951,37 @@ impl RenderRealista {
                     .collect(),
             )
         };
+        // A normal geométrica: `Rg16Float` em octaedro, 4 bytes por texel.
+        let geometrica = {
+            let bytes = crate::leitura::ler_regiao(
+                &self.device,
+                &self.queue,
+                &alvos.gb_c,
+                4,
+                0,
+                0,
+                alvos.largura,
+                alvos.altura,
+            )
+            .ok()?;
+            bytes
+                .chunks_exact(4)
+                .map(|p| {
+                    let x = meia_para_f32(u16::from_le_bytes([p[0], p[1]]));
+                    let y = meia_para_f32(u16::from_le_bytes([p[2], p[3]]));
+                    let mut v = [x, y, 1.0 - x.abs() - y.abs()];
+                    if v[2] < 0.0 {
+                        let (sx, sy) = (
+                            if v[0] >= 0.0 { 1.0 } else { -1.0 },
+                            if v[1] >= 0.0 { 1.0 } else { -1.0 },
+                        );
+                        v = [(1.0 - v[1].abs()) * sx, (1.0 - v[0].abs()) * sy, v[2]];
+                    }
+                    let c = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt().max(1e-12);
+                    [v[0] / c, v[1] / c, v[2] / c, 0.0]
+                })
+                .collect::<Vec<[f32; 4]>>()
+        };
         Some(ComposicaoLida {
             largura: alvos.largura,
             altura: alvos.altura,
@@ -955,6 +993,7 @@ impl RenderRealista {
             cache_b: ler(&alvos.cache_b)?,
             normal_rugosidade: ler(&alvos.gb_a)?,
             base_metalico: ler(&alvos.gb_b)?,
+            normal_geometrica: geometrica,
             hdr: ler(&a.hdr)?,
         })
     }
@@ -1528,7 +1567,7 @@ impl RenderRealista {
                 view_formats: &[],
             })
         };
-        // Até ~116 MiB a 1080p (e mais acima): sem memória, vira "indisponível", não pânico.
+        // Até ~124 MiB a 1080p (e mais acima): sem memória, vira "indisponível", não pânico.
         crate::gpu::com_escopos_de_erro(&self.device, || AlvosIndireta {
             largura,
             altura,
@@ -1550,6 +1589,11 @@ impl RenderRealista {
             gb_b: criar(
                 "indireta gbuffer b",
                 FORMATO_GBUFFER,
+                wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            ),
+            gb_c: criar(
+                "indireta gbuffer c (normal geométrica)",
+                FORMATO_GBUFFER_GEOMETRICA,
                 wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
             ),
         })
@@ -1657,9 +1701,9 @@ impl RenderRealista {
         let atributos_vertice =
             wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Unorm8x4, 3 => Uint32];
         let atributos_aparencia = wgpu::vertex_attr_array![4 => Uint32, 5 => Float32x2];
-        let alvo = || {
+        let alvo = |formato| {
             Some(wgpu::ColorTargetState {
-                format: FORMATO_GBUFFER,
+                format: formato,
                 blend: None,
                 write_mask: wgpu::ColorWrites::ALL,
             })
@@ -1689,7 +1733,11 @@ impl RenderRealista {
                 module: shader,
                 entry_point: Some("fs_gbuffer"),
                 compilation_options: Default::default(),
-                targets: &[alvo(), alvo()],
+                targets: &[
+                    alvo(FORMATO_GBUFFER),
+                    alvo(FORMATO_GBUFFER),
+                    alvo(FORMATO_GBUFFER_GEOMETRICA),
+                ],
             }),
             primitive: wgpu::PrimitiveState::default(),
             depth_stencil: Some(wgpu::DepthStencilState {
@@ -1829,10 +1877,14 @@ impl RenderRealista {
         let v_b = alvos
             .gb_b
             .create_view(&wgpu::TextureViewDescriptor::default());
+        let v_c = alvos
+            .gb_c
+            .create_view(&wgpu::TextureViewDescriptor::default());
         let g = GBufferGpu {
             profundidade: v_prof,
             normal_rugosidade: &v_a,
             base_metalico: &v_b,
+            normal_geometrica: Some(&v_c),
             recorte_para_o_mundo: recorte_para_o_mundo(c),
             origem_da_vista: c.origem,
             olho: [

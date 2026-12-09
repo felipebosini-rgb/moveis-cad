@@ -536,6 +536,180 @@ fn o_gbuffer_da_fase_a_da_o_mesmo_ponto_que_o_raio_da_camera() {
     );
 }
 
+#[test]
+fn o_gbuffer_da_fase_a_grava_a_normal_geometrica_do_triangulo_virada_para_o_olho() {
+    // B3b, M6: o terceiro alvo do G-buffer (octaedro `Rg16Float`, 4 bytes por pixel) tem a normal do
+    // triângulo. O Cornell só tem paredes alinhadas aos eixos e sem relevo: a geométrica de cada
+    // pixel com geometria é unitária, **alinhada a um eixo** e igual (a menos de f16) à de
+    // sombreamento que a fase A grava. Sem o alvo (zeros) ou com a codificação errada, falha.
+    let (_g, a) = precisa_de_compute!();
+    let camera = camera_do_cornell();
+    let o = opcoes_cornell(true, 4);
+    let mut r = renderizador(a, cornell_de_teste(), &camera);
+    esperar_a_bvh(&mut r, &camera, &o);
+    acumular_ate_o_teto(&mut r, &camera, &o);
+    let c = r.ler_composicao_da_indireta().expect("composição");
+    let n = (c.largura * c.altura) as usize;
+    let (mut com_geometria, mut iguais) = (0usize, 0usize);
+    let mut eixos = [0usize; 3];
+    for px in 0..n {
+        let gb = c.base_metalico[px];
+        if gb[0] + gb[1] + gb[2] <= 0.0 {
+            continue; // fundo (G-buffer limpo)
+        }
+        com_geometria += 1;
+        let g = c.normal_geometrica[px];
+        let s = c.normal_rugosidade[px];
+        let comprimento = (g[0] * g[0] + g[1] * g[1] + g[2] * g[2]).sqrt();
+        assert!((comprimento - 1.0).abs() < 2e-3, "px {px}: {g:?}");
+        let eixo = (0..3)
+            .max_by(|&i, &j| g[i].abs().total_cmp(&g[j].abs()))
+            .expect("3 eixos");
+        assert!(g[eixo].abs() > 0.99, "px {px}: a parede não está alinhada: {g:?}");
+        eixos[eixo] += 1;
+        if g[0] * s[0] + g[1] * s[1] + g[2] * s[2] > 0.99 {
+            iguais += 1;
+        }
+    }
+    assert!(com_geometria > n / 2, "pouca geometria: {com_geometria} de {n}");
+    assert_eq!(iguais, com_geometria, "a geométrica difere da de sombreamento sem relevo");
+    assert!(
+        eixos.iter().filter(|&&e| e > 0).count() >= 2,
+        "o Cornell tem paredes em mais de um eixo: {eixos:?}"
+    );
+}
+
+/// B3b, item 7 (N3 da revisão do PR 42): uma placa de azulejo (textura com mapa de normais) vista de
+/// cima. A normal de sombreamento que a fase A grava no G-buffer leva o relevo do veio; a geométrica
+/// é o +z liso. O teste mede os dois: sem o `perturba_normal` no `fs_gbuffer` (a mutação N3) as duas
+/// são iguais em todo pixel e o teste reprova.
+#[test]
+fn o_gbuffer_da_fase_a_leva_o_relevo_do_mapa_de_normais() {
+    use modelo::{Id, PadraoMaterial, Transformacao};
+    use vista3d::realista::texturas::TexturaCena;
+    use vista3d::{Aparencia, MalhaMundo, ReferenciaObjeto};
+    let (_g, a) = precisa_de_compute!();
+    let mut cena = CenaVista::vazia();
+    let mut ap = Aparencia::opaca("azulejo", [200, 200, 195], 0.55, 0.0);
+    // Azulejo com rejunte largo e fundo (0,6 mm): a normal se inclina forte nas bordas dele.
+    ap.textura_cor = Some(cena.adicionar_textura(TexturaCena::gerada(PadraoMaterial::Azulejo {
+        cor_peca: [220, 218, 210],
+        cor_rejunte: [150, 148, 140],
+        peca_mm: [100.0, 100.0],
+        rejunte_mm: 12.0,
+        semente: 21,
+    })));
+    let id = cena.adicionar_aparencia(ap);
+    let malha = MalhaMundo::caixa_orientada(
+        &Transformacao::translacao(-500.0, -500.0, 0.0),
+        1000.0,
+        1000.0,
+        18.0,
+        [128, 128, 128, 255],
+    )
+    .com_aparencia(id);
+    cena.adicionar(
+        ReferenciaObjeto::Decoracao { malha: Id::novo() },
+        "placa".into(),
+        malha,
+    );
+    let camera = CameraVista {
+        olho: [0.0, 1.0, 700.0],
+        alvo: [0.0, 0.0, 0.0],
+        cima: [0.0, 1.0, 0.0],
+        projecao: vista3d::Projecao::Perspectiva {
+            campo_de_visao: 30.0,
+        },
+        perto: 50.0,
+        longe: 20_000.0,
+    };
+    let mut o = opcoes_do_cornell(qualidade());
+    o.luz_indireta = true;
+    o.amostras_indireta_maximas = 2;
+    let mut r = renderizador(a, cena, &camera);
+    esperar_a_bvh(&mut r, &camera, &o);
+    acumular_ate_o_teto(&mut r, &camera, &o);
+    let c = r.ler_composicao_da_indireta().expect("composição");
+    let n = (c.largura * c.altura) as usize;
+    let (mut com_geometria, mut com_relevo) = (0usize, 0usize);
+    let mut maior_desvio = 0.0f32;
+    for px in 0..n {
+        let gb = c.base_metalico[px];
+        if gb[0] + gb[1] + gb[2] <= 0.0 {
+            continue;
+        }
+        com_geometria += 1;
+        let (s, g) = (c.normal_rugosidade[px], c.normal_geometrica[px]);
+        let desvio =
+            ((s[0] - g[0]).powi(2) + (s[1] - g[1]).powi(2) + (s[2] - g[2]).powi(2)).sqrt();
+        maior_desvio = maior_desvio.max(desvio);
+        // A geométrica é o +z do topo da placa; o relevo do veio a desvia a de sombreamento muito
+        // além do erro de f16 (5e-4) e do octaedro.
+        assert!(g[2] > 0.99, "px {px}: {g:?}");
+        if desvio > 0.01 {
+            com_relevo += 1;
+        }
+    }
+    eprintln!("placa de azulejo: {com_geometria} pixels, {com_relevo} com relevo (maior desvio {maior_desvio:.4})");
+    assert!(com_geometria > n / 2, "pouca geometria: {com_geometria} de {n}");
+    assert!(
+        com_relevo * 4 > com_geometria,
+        "o G-buffer não leva o relevo: {com_relevo} de {com_geometria} pixels com a normal inclinada"
+    );
+}
+
+/// B3b, item 7 (N5): um segundo espelho que o quadro não reflete (a navegação reflete só o maior) é
+/// "metal liso" no G-buffer: metálico 1 e rugosidade no máximo 0,08, mesmo com o material dielétrico
+/// de rugosidade 0,5. O espelho planar do quadro sai com metálico -1. Sem o ramo `reflexo > 0.5` no
+/// `fs_gbuffer` (a mutação N5) o G-buffer não tem pixel de metal e o teste reprova.
+#[test]
+fn o_gbuffer_da_fase_a_marca_o_espelho_nao_planar_como_metal_liso() {
+    use modelo::{Id, Transformacao};
+    use vista3d::{Aparencia, MalhaMundo, ReferenciaObjeto};
+    let (_g, a) = precisa_de_compute!();
+    let mut cena = vista3d::exemplos::sala_do_espelho();
+    // Um espelho menor na parede esquerda (x = 0), dielétrico e de rugosidade 0,5 no material.
+    let mut esp = Aparencia::opaca("Espelho menor", [236, 238, 240], 0.5, 0.0);
+    esp.reflexo = 1.0;
+    let id = cena.adicionar_aparencia(esp);
+    let malha = MalhaMundo::caixa_orientada(
+        &Transformacao::translacao(0.0, 1900.0, 700.0),
+        20.0,
+        650.0,
+        1000.0,
+        [236, 238, 240, 255],
+    )
+    .com_aparencia(id);
+    cena.adicionar(
+        ReferenciaObjeto::Decoracao { malha: Id::novo() },
+        "espelho menor".into(),
+        malha,
+    );
+    let camera = camera_da_sala_do_espelho();
+    let mut o = opcoes_da_sala_do_espelho(qualidade());
+    o.luz_indireta = true;
+    o.amostras_indireta_maximas = 2;
+    let mut r = renderizador(a, cena, &camera);
+    esperar_a_bvh(&mut r, &camera, &o);
+    acumular_ate_o_teto(&mut r, &camera, &o);
+    let c = r.ler_composicao_da_indireta().expect("composição");
+    let n = (c.largura * c.altura) as usize;
+    let (mut planares, mut lisos) = (0usize, 0usize);
+    for px in 0..n {
+        let (gb, nr) = (c.base_metalico[px], c.normal_rugosidade[px]);
+        if gb[3] < -0.5 {
+            planares += 1;
+        } else if gb[3] > 0.99 {
+            // O metal liso: a rugosidade do espelho (<= 0,08, e o mínimo de 0,045 da fase A).
+            assert!(nr[3] <= 0.0805, "px {px}: rugosidade {} num espelho", nr[3]);
+            lisos += 1;
+        }
+    }
+    eprintln!("sala do espelho: {planares} pixels de espelho planar, {lisos} de metal liso");
+    assert!(planares > 100, "o espelho planar sumiu do G-buffer: {planares}");
+    assert!(lisos > 50, "o espelho não planar não é metal liso: {lisos} pixels");
+}
+
 // ---------------------------------------------------------------------------------------------
 // Reinício, orçamento, identidade da cena, vista grande (achados A1, A2, A3, A6 da revisão)
 // ---------------------------------------------------------------------------------------------

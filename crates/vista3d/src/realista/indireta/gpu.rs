@@ -783,6 +783,11 @@ pub struct GBufferGpu<'a> {
     pub normal_rugosidade: &'a wgpu::TextureView,
     /// `Rgba16Float`: albedo (com textura) e metálico (-1 = espelho planar: não conta).
     pub base_metalico: &'a wgpu::TextureView,
+    /// `Rg16Float`: a normal **geométrica** (a do triângulo, virada para a câmera) codificada em
+    /// octaedro (B3b, M6): dá o lado e o viés da origem dos raios, enquanto `normal_rugosidade` (com
+    /// o relevo) fica só para o sombreamento. `None` = o G-buffer não a tem (testes antigos): a
+    /// normal de sombreamento faz as duas coisas, como antes do B3b.
+    pub normal_geometrica: Option<&'a wgpu::TextureView>,
     /// Recorte -> mundo relativo à **origem da vista** (a inversa da `vp` da fase A).
     pub recorte_para_o_mundo: Mat4,
     /// A origem da vista (mundo, `f64`), a que a profundidade reconstruída é relativa.
@@ -982,6 +987,7 @@ impl CaminhoGpu {
                 textura(8),
                 textura(9),
                 textura(10),
+                textura(15),
             ],
         });
         let pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -1243,6 +1249,10 @@ impl CaminhoGpu {
             p.sol_dir = [s.direcao[0], s.direcao[1], s.direcao[2], 1.0];
             p.sol_lux = [s.lux[0], s.lux[1], s.lux[2], s.cos_raio];
         }
+        // Bit 8: o G-buffer tem a normal geométrica (M6).
+        if matches!(primario, Primario::GBuffer(g) if g.normal_geometrica.is_some()) {
+            flags |= 8;
+        }
         p.dims = [cfg.largura, cfg.altura, 0, fontes.n_luzes];
         p.meia = match primario {
             Primario::GBuffer(g) => [g.largura, g.altura, g.fator.clamp(1, 2), 0],
@@ -1385,9 +1395,19 @@ impl CaminhoGpu {
         let altura = acc.altura.max(1);
         let pipeline = self.pipeline_da_passada(primario, bvh)?;
         let base = self.parametros(bvh, fontes, cfg, primario);
-        let (prof, normal, cor) = match primario {
-            Primario::GBuffer(g) => (g.profundidade, g.normal_rugosidade, g.base_metalico),
-            Primario::Camera(_) => (&self.vazia_prof, &self.vazia_cor, &self.vazia_cor),
+        let (prof, normal, cor, geometrica) = match primario {
+            Primario::GBuffer(g) => (
+                g.profundidade,
+                g.normal_rugosidade,
+                g.base_metalico,
+                g.normal_geometrica.unwrap_or(&self.vazia_cor),
+            ),
+            Primario::Camera(_) => (
+                &self.vazia_prof,
+                &self.vazia_cor,
+                &self.vazia_cor,
+                &self.vazia_cor,
+            ),
         };
         let uniforme = wgpu::BindingResource::Buffer(wgpu::BufferBinding {
             buffer: &self.uniformes,
@@ -1444,6 +1464,10 @@ impl CaminhoGpu {
                     wgpu::BindGroupEntry {
                         binding: 10,
                         resource: wgpu::BindingResource::TextureView(cor),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 15,
+                        resource: wgpu::BindingResource::TextureView(geometrica),
                     },
                 ],
             })

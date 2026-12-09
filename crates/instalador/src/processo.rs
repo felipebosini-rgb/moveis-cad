@@ -321,6 +321,9 @@ mod windows_impl {
     use windows_sys::Win32::Foundation::{
         CloseHandle, ERROR_CANCELLED, FreeLibrary, GlobalFree, HANDLE,
     };
+    use windows_sys::Win32::Security::{
+        GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation,
+    };
     use windows_sys::Win32::System::DataExchange::{
         CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData,
     };
@@ -329,9 +332,6 @@ mod windows_impl {
         GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock,
     };
     use windows_sys::Win32::System::Ole::CF_UNICODETEXT;
-    use windows_sys::Win32::Security::{
-        GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation,
-    };
     use windows_sys::Win32::System::Threading::{
         CREATE_NO_WINDOW, GetCurrentProcess, GetExitCodeProcess, INFINITE, OpenProcessToken,
         WaitForSingleObject,

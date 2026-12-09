@@ -476,7 +476,12 @@ mod testes {
         assert!(!modo_janela(&args(&["instalar", "--pasta", "C:\\X"])));
         assert!(!modo_janela(&args(&["desinstalar", "--pasta", "C:\\X"])));
         assert!(!modo_janela(&args(&["info"])));
-        assert!(!modo_janela(&args(&["--acao", "atualizar", "--pasta", "C:\\X"])));
+        assert!(!modo_janela(&args(&[
+            "--acao",
+            "atualizar",
+            "--pasta",
+            "C:\\X"
+        ])));
     }
 
     #[test]
@@ -490,7 +495,9 @@ mod testes {
             Some(Operacao::Desinstalar)
         );
         assert!(modo_janela(&args(&["--acao", "desinstalar"])));
-        assert!(modo_janela(&args(&["--acao", "reparar", "--pasta", "C:\\X"])));
+        assert!(modo_janela(&args(&[
+            "--acao", "reparar", "--pasta", "C:\\X"
+        ])));
     }
 
     #[test]

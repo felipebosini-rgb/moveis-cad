@@ -1596,6 +1596,23 @@ mod testes {
     }
 
     #[test]
+    fn espaco_medido_na_pasta_do_escopo_decide_se_cabe() {
+        let mut f = ate_local(10 * GB, false);
+        assert!(f.requisitos()[2].atende);
+        // A ponte mede a pasta do escopo novo e chama `definir_espaco_livre`.
+        f.acionar(Gesto::EscolherEscopo(Escopo::SoParaMim));
+        f.definir_espaco_livre(10 * MB);
+        let espaco = &f.requisitos()[2];
+        assert!(!espaco.atende);
+        assert!(espaco.critico);
+        assert_eq!(espaco.valor, "10 MB de 164 MB");
+        let instalar = f.botoes().into_iter().find(|b| b.gesto == Gesto::Instalar);
+        assert_eq!(instalar.map(|b| b.habilitado), Some(false));
+        f.definir_espaco_livre(10 * GB);
+        assert!(f.requisitos()[2].atende);
+    }
+
+    #[test]
     fn cycles_sem_componente_fica_desabilitado() {
         let mut f = ate_local(10 * GB, false);
         let cycles = opcao(&f, Opcao::Cycles);

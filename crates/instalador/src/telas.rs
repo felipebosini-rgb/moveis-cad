@@ -1149,7 +1149,8 @@ mod testes {
             apagar_config: true,
             ..automatico(Operacao::Desinstalar)
         };
-        let Some(Comando::Desinstalar(pedido)) = roteiro(&mut fluxo, &auto, &espaco_de_teste) else {
+        let Some(Comando::Desinstalar(pedido)) = roteiro(&mut fluxo, &auto, &espaco_de_teste)
+        else {
             panic!("o roteiro deve chegar a Desinstalar");
         };
         assert!(pedido.apagar_config);
@@ -1162,7 +1163,14 @@ mod testes {
     #[test]
     fn roteiro_nao_atualiza_sem_versao_nova() {
         let mut fluxo = Fluxo::novo(entrada(Some(instalado("1.2.0")), "1.2.0"));
-        assert!(roteiro(&mut fluxo, &automatico(Operacao::Atualizar), &espaco_de_teste).is_none());
+        assert!(
+            roteiro(
+                &mut fluxo,
+                &automatico(Operacao::Atualizar),
+                &espaco_de_teste
+            )
+            .is_none()
+        );
         assert_eq!(fluxo.tela(), Tela::Manutencao);
     }
 

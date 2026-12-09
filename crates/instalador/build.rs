@@ -3,13 +3,21 @@
 //! A origem vem da variável `AXARQ_PACOTE_INSTALADOR` (o caminho do ZIP gerado pelo
 //! `empacotar`). Sem ela, embute um ZIP vazio: é o "instalador de desenvolvimento", que só
 //! funciona com `--pacote`.
+//!
+//! Também embute o manifesto `windows/instalador.manifest` no `.exe` (só no Windows): nível
+//! `asInvoker`, DPI, Common Controls v6 e UTF-8. Sem ele, o Windows pede UAC sozinho para o nome
+//! que contém "instal" (detecção de instalador).
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::process::Command;
 
 /// Um ZIP sem entradas: só o registro do fim do diretório central (22 bytes).
 const ZIP_VAZIO: [u8; 22] = [
     0x50, 0x4b, 0x05, 0x06, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
 ];
+
+/// Ferramentas que testam o `windres` do MinGW, na ordem de preferência.
+const WINDRES: [&str; 2] = ["x86_64-w64-mingw32-windres", "windres"];
 
 fn main() {
     // A janela do instalador (`ui/instalador.slint`); gera `JanelaInstalador` no `include_modules!`.
@@ -28,5 +36,81 @@ fn main() {
             });
         }
         None => std::fs::write(&saida, ZIP_VAZIO).expect("gravar o pacote vazio em OUT_DIR"),
+    }
+
+    embutir_manifesto();
+}
+
+/// Embute `windows/instalador.manifest` no executável do Windows, conforme o toolchain.
+fn embutir_manifesto() {
+    let manifesto = PathBuf::from(
+        std::env::var_os("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR definido pelo cargo"),
+    )
+    .join("windows")
+    .join("instalador.manifest");
+    println!("cargo:rerun-if-changed={}", manifesto.display());
+
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
+        return;
+    }
+    match std::env::var("CARGO_CFG_TARGET_ENV").as_deref() {
+        // MSVC: o link.exe aceita o manifesto direto.
+        Ok("msvc") => {
+            println!("cargo:rustc-link-arg-bins=/MANIFEST:EMBED");
+            println!(
+                "cargo:rustc-link-arg-bins=/MANIFESTINPUT:{}",
+                manifesto.display()
+            );
+        }
+        // GNU: o manifesto vai num recurso (tipo 24 = RT_MANIFEST) compilado pelo windres.
+        Ok("gnu") => embutir_com_windres(&manifesto),
+        _ => {}
+    }
+}
+
+fn embutir_com_windres(manifesto: &Path) {
+    let out_dir = PathBuf::from(std::env::var_os("OUT_DIR").expect("OUT_DIR definido pelo cargo"));
+    let rc = out_dir.join("instalador.rc");
+    let objeto = out_dir.join("manifesto.o");
+    // O caminho entra entre aspas no .rc; o windres lê barras `/` sem escape.
+    let caminho = manifesto.to_string_lossy().replace('\\', "/");
+    if let Err(e) = std::fs::write(&rc, format!("1 24 \"{caminho}\"\n")) {
+        println!(
+            "cargo:warning=não foi possível gravar {}: {e}",
+            rc.display()
+        );
+        return;
+    }
+
+    let windres = WINDRES.iter().find(|ferramenta| {
+        Command::new(ferramenta)
+            .arg("--version")
+            .output()
+            .map(|saida| saida.status.success())
+            .unwrap_or(false)
+    });
+    let Some(windres) = windres else {
+        println!(
+            "cargo:warning=windres do MinGW não encontrado: o instalador.exe sai sem o manifesto (sem asInvoker)"
+        );
+        return;
+    };
+
+    let resultado = Command::new(windres)
+        .args(["-O", "coff", "-i"])
+        .arg(&rc)
+        .arg("-o")
+        .arg(&objeto)
+        .output();
+    match resultado {
+        Ok(saida) if saida.status.success() => {
+            println!("cargo:rustc-link-arg-bins={}", objeto.display());
+        }
+        Ok(saida) => println!(
+            "cargo:warning=windres falhou ao compilar o manifesto ({}): {}",
+            saida.status,
+            String::from_utf8_lossy(&saida.stderr).trim()
+        ),
+        Err(e) => println!("cargo:warning=não foi possível rodar {windres}: {e}"),
     }
 }

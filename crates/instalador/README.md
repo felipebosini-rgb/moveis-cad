@@ -1,13 +1,42 @@
 # Instalador do Axiordos Arq (núcleo)
 
-O crate `instalador` tem a parte do instalador que não depende da interface: o pacote do
-programa, a transação (instalar, atualizar, reparar e desinstalar), o diário que desfaz o que
-ficou pela metade e o acesso ao Windows atrás de um trait. Ele tem dois binários:
+O crate `instalador` é o instalador do Windows: o pacote do programa, a transação (instalar,
+atualizar, reparar e desinstalar), o diário que desfaz o que ficou pela metade, o acesso ao
+Windows atrás de um trait e a janela (Slint, renderização por software). Ele tem dois binários:
 
-- `axiordos-arq-instalador`: a linha de comando de teste do instalador. Neste PR é só um jeito
-  de testar o núcleo à mão. A interface do PR 2 vai substituí-la.
+- `axiordos-arq-instalador`: o instalador. Sem argumentos (ou só com `--pacote`), abre a janela;
+  com subcomandos, roda sem janela (ver "Linha de comando").
 - `empacotar`: gera o pacote do programa (um ZIP com `manifesto.json`) a partir da pasta do
   build.
+
+## Telas
+
+A janela segue as telas do `Fluxo` (`src/fluxo.rs`), desenhadas em `ui/instalador.slint`:
+
+1. Boas-vindas (requisitos: Windows 64 bits, placa, espaço livre).
+2. Licença (abas Contrato e Créditos; só avança com o aceite).
+3. Local: escopo (só para mim, HKCU; ou todos os usuários, HKLM), pasta, componentes
+   opcionais (Cycles, atalho na área de trabalho, abrir arquivos do Axiordos Arq) e o espaço livre
+   da pasta que vale agora. Trocar o escopo ou a pasta mede o espaço de novo.
+4. Andamento (com cancelamento; a transação volta quando cancelada ou com falha).
+5. Fim (concluído, com a opção de abrir o programa) ou Erro (com os detalhes para copiar).
+
+Quando já há uma instalação, a janela abre na manutenção (Reparar, Atualizar, Desinstalar),
+com a confirmação antes de desinstalar.
+
+## Manifesto embutido (Windows)
+
+`windows/instalador.manifest` é embutido no `.exe` pelo `build.rs`:
+
+- `asInvoker` (sem `uiAccess`): o instalador não pede UAC pelo nome; a elevação é pedida só
+  quando uma operação precisa (HKLM ou pasta protegida).
+- DPI `PerMonitorV2`, Common Controls v6, `longPathAware`, código de página UTF-8 e
+  `supportedOS` do Windows 10/11.
+
+Com o toolchain `msvc`, o `build.rs` passa `/MANIFEST:EMBED` e `/MANIFESTINPUT` ao linker. Com
+`gnu` (MinGW), compila um `.rc` com `windres` e liga o `.o` resultante. Se o `windres` não existir
+ou falhar, sai um aviso de build e o `.exe` fica sem o manifesto (sem `asInvoker`).
+Para conferir no `.exe` gnu: `grep -c asInvoker target/x86_64-pc-windows-gnu/release/axiordos-arq-instalador.exe`.
 
 ## Gerar o instalador final no Windows
 
@@ -46,14 +75,15 @@ ordem importa: primeiro o pacote, depois o instalador.
 
    No PowerShell: `$env:AXARQ_PACOTE_INSTALADOR = "C:\dist\pacote.zip"`.
 
-5. Compilar o instalador:
+5. Compilar o instalador (o manifesto é embutido automaticamente):
 
    ```bat
    cargo build --release -p instalador
    ```
 
-   O resultado é `target\release\axiordos-arq-instalador.exe`, com o pacote embutido. Para o
-   instalador final, a assinatura digital do `.exe` deve ser feita depois deste passo.
+   O resultado é `target\release\axiordos-arq-instalador.exe`, com o pacote e o manifesto
+   embutidos. Para o instalador final, a assinatura digital do `.exe` deve ser feita depois deste
+   passo. No toolchain MinGW (`x86_64-pc-windows-gnu`) o `build.rs` precisa de `windres`.
 
 Sem a variável, o `build.rs` embute um ZIP vazio: é o "instalador de desenvolvimento". Ele só
 funciona com `--pacote <zip>`.
@@ -97,13 +127,18 @@ Um ZIP com `manifesto.json` na raiz e os arquivos dos componentes. O manifesto t
 ## Linha de comando
 
 ```text
+axiordos-arq-instalador                                  (abre a janela)
+axiordos-arq-instalador --pacote <zip>                   (abre a janela com o pacote dado)
+axiordos-arq-instalador --acao <reparar|desinstalar> [--pasta <dir>]   (abre a janela)
 axiordos-arq-instalador instalar --pasta <dir> [--todos] [--todos-usuarios] [--atalho-area] [--sem-axarq] [--pacote <zip>]
 axiordos-arq-instalador reparar [--pasta <dir>] [--pacote <zip>]
 axiordos-arq-instalador atualizar [--pasta <dir>] [--todos] [--pacote <zip>]
 axiordos-arq-instalador desinstalar [--pasta <dir>] [--apagar-config]
-axiordos-arq-instalador --acao <reparar|desinstalar> [--pasta <dir>]
 axiordos-arq-instalador info [--pacote <zip>]
 ```
+
+Os subcomandos (`instalar`, `reparar`, `atualizar`, `desinstalar`, `info`) rodam sem janela e
+imprimem o resultado no terminal. `--acao` e a janela sem argumentos abrem a janela.
 
 - `--todos` inclui os componentes opcionais.
 - `--todos-usuarios` escolhe o escopo de todos os usuários (registro em HKLM). Sem ele, a

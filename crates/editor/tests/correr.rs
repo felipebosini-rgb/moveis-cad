@@ -11,6 +11,7 @@ use modelo::{
     MontagemCorrer, Movel, Papel, Parte, RegraFuracao, Sentido, Sobreposicao, Tamanho, TipoFrente,
     TipoMaterial, Vao,
 };
+use vista3d::{CenaVista, ReferenciaObjeto};
 
 fn chapa(codigo: &str, nome: &str, espessura_mm: i32) -> Material {
     Material {
@@ -50,6 +51,7 @@ fn fita(codigo: &str) -> Material {
 
 fn item(codigo: &str, regra: RegraFuracao) -> ItemFerragem {
     ItemFerragem {
+        forma: Default::default(),
         nome: codigo.into(),
         codigo: codigo.into(),
         revisao: 1,
@@ -966,10 +968,11 @@ fn vista_ocultar_tira_as_folhas_da_cena_e_nao_mexe_no_projeto() {
 
     s.alternar_portas_de_correr_ocultas();
     assert!(folhas_na_vista(&mut s).is_empty());
+    // As duas folhas e os dois puxadores desenhados (eles seguem a folha): quatro objetos.
     assert_eq!(
         s.cena().objetos.len(),
-        total_antes - 2,
-        "só as duas folhas saem"
+        total_antes - 4,
+        "as duas folhas e os puxadores delas saem"
     );
     assert_eq!(*s.projeto(), projeto_antes);
     assert_eq!(passos(&s), passos_antes);
@@ -1004,4 +1007,82 @@ fn vista_das_portas_volta_ao_normal_ao_sair_e_entrar_de_novo() {
     assert!(!s.edicao_do_movel().unwrap().portas_de_correr_abertas());
     assert!(!s.edicao_do_movel().unwrap().portas_de_correr_ocultas());
     assert_eq!(folhas_na_vista(&mut s), fechadas);
+}
+
+/// Quantos puxadores (ferragem desenhada) o móvel tem na cena.
+fn puxadores_desenhados(cena: &CenaVista, movel: Id<Movel>) -> usize {
+    cena.objetos
+        .iter()
+        .filter(|o| {
+            matches!(o.referencia, ReferenciaObjeto::FerragemDesenhada { movel: m, .. } if m == movel)
+        })
+        .count()
+}
+
+#[test]
+fn puxador_desenhado_do_roupeiro_esta_na_obra_e_na_vista_isolada() {
+    let (mut s, m, _c) = com_roupeiro();
+    assert!(
+        puxadores_desenhados(&s.cena_da_obra(), m) > 0,
+        "o puxador aparece na obra"
+    );
+    let (mut s, m, _c) = na_edicao_do_roupeiro();
+    assert!(
+        puxadores_desenhados(&s.cena_da_obra(), m) > 0,
+        "a obra inteira segue com ele"
+    );
+    assert!(
+        puxadores_desenhados(&s.cena(), m) > 0,
+        "a vista isolada também"
+    );
+}
+
+#[test]
+fn vista_abrir_leva_o_puxador_desenhado_junto_com_a_folha() {
+    let (mut s, m, _c) = na_edicao_do_roupeiro();
+    let antes = s.cena();
+    s.alternar_portas_de_correr_abertas();
+    let depois = s.cena();
+    let puxadores: Vec<_> = antes
+        .objetos
+        .iter()
+        .filter(|o| {
+            matches!(o.referencia, ReferenciaObjeto::FerragemDesenhada { movel: x, .. } if x == m)
+        })
+        .collect();
+    assert!(!puxadores.is_empty(), "o roupeiro tem puxador desenhado");
+    // Uma folha que já cobre o vão não anda (ver `posicoes_abertas`): o puxador dela também não.
+    let mut folhas_que_andaram = 0;
+    for puxador in puxadores {
+        let folha_id = puxador
+            .portadora
+            .expect("o puxador segue uma folha de correr");
+        let folha = antes
+            .objetos
+            .iter()
+            .find(|o| matches!(o.referencia, ReferenciaObjeto::Chapa { chapa, .. } if chapa == folha_id))
+            .expect("a folha está na cena");
+        let folha_depois = depois.objetos.iter().find(|o| o.id == folha.id).unwrap();
+        let puxador_depois = depois.objetos.iter().find(|o| o.id == puxador.id).unwrap();
+        let anda_folha = folha_depois.caixa.min[0] - folha.caixa.min[0];
+        let anda_puxador = puxador_depois.caixa.min[0] - puxador.caixa.min[0];
+        assert!(
+            (anda_folha - anda_puxador).abs() < 1e-6,
+            "o puxador anda com a folha: {anda_folha} e {anda_puxador}"
+        );
+        if anda_folha.abs() > 1.0 {
+            folhas_que_andaram += 1;
+        }
+    }
+    assert!(folhas_que_andaram > 0, "ao menos uma folha anda ao abrir");
+}
+
+#[test]
+fn vista_ocultar_tira_o_puxador_desenhado_junto_com_as_folhas() {
+    let (mut s, m, _c) = na_edicao_do_roupeiro();
+    assert!(puxadores_desenhados(&s.cena(), m) > 0);
+    s.alternar_portas_de_correr_ocultas();
+    assert_eq!(puxadores_desenhados(&s.cena(), m), 0);
+    // A obra inteira não muda: o projeto segue com o puxador.
+    assert!(puxadores_desenhados(&s.cena_da_obra(), m) > 0);
 }

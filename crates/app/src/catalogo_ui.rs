@@ -967,7 +967,8 @@ mod testes {
     fn modelo_em_branco_e_exportacao_abrem_de_volta() {
         let mut e = EstadoDoCatalogo::em_memoria(CatalogoDaEmpresa::default());
         e.ler_planilha("modelo.xlsx", &EstadoDoCatalogo::modelo_em_branco());
-        assert!(e.tem_previa() && !e.previa_muda_algo());
+        // As 7 genéricas entram no catálogo vazio (a prévia muda); a linha de exemplo não.
+        assert!(e.tem_previa() && e.previa_muda_algo());
         assert_eq!(e.avisos().len(), 3, "as três linhas de exemplo");
         e.ler_planilha("a.xlsx", &planilha_com_uma_chapa("A", n("1850")));
         e.aplicar().unwrap();

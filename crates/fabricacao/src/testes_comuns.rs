@@ -100,6 +100,7 @@ pub fn cena() -> Cena {
             let fita045 = tx.inserir(fita_mat("Fita 045", 0.45, 22.0));
             let fita_estreita = tx.inserir(fita_mat("Fita estreita", 1.0, 15.0));
             let item = tx.inserir(ItemFerragem {
+                forma: Default::default(),
                 nome: "Minifix".into(),
                 codigo: "MINIFIX".into(),
                 revisao: 1,

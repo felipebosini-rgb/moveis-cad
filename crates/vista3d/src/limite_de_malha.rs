@@ -226,6 +226,7 @@ pub fn ajustar_ao_limite(
             caixa: o.caixa,
             papel: o.papel.clone(),
             dimensoes_mm: o.dimensoes_mm,
+            portadora: o.portadora,
         })
         .collect();
     let ajustada = CenaVista {

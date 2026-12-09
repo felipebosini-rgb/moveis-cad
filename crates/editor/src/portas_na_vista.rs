@@ -22,7 +22,7 @@
 use std::collections::BTreeMap;
 
 use modelo::{Id, Movel, Papel, Projeto};
-use vista3d::{CenaVista, ReferenciaObjeto};
+use vista3d::{CenaVista, ObjetoVista, ReferenciaObjeto};
 
 /// Uma folha de correr da cena da vista, lida no sistema do móvel (mm).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -83,6 +83,28 @@ fn grupo_da_folha(
     (chave.papel == Papel::PortaCorrer).then_some((chave.no, chave.trecho))
 }
 
+/// O grupo de folha de um objeto da cena: a chapa de correr, ou o desenho de ferragem presa a uma
+/// folha (o puxador da porta de correr, pela `portadora`). Outro objeto não tem grupo.
+fn grupo_do_objeto(projeto: &Projeto, movel: Id<Movel>, objeto: &ObjetoVista) -> Option<(u32, u8)> {
+    match (objeto.referencia, objeto.portadora) {
+        (
+            ReferenciaObjeto::FerragemDesenhada {
+                movel: do_objeto, ..
+            },
+            Some(chapa),
+        ) => grupo_da_folha(
+            projeto,
+            movel,
+            &ReferenciaObjeto::Chapa {
+                chapa,
+                movel: do_objeto,
+            },
+        ),
+        (ReferenciaObjeto::FerragemDesenhada { .. }, None) => None,
+        _ => grupo_da_folha(projeto, movel, &objeto.referencia),
+    }
+}
+
 /// Se o móvel tem alguma folha de correr (sem ela, abrir e ocultar não fazem nada).
 pub fn tem_portas_de_correr(projeto: &Projeto, movel: Id<Movel>) -> bool {
     projeto
@@ -103,7 +125,7 @@ pub fn aplicar(
         return cena;
     }
     let cena = if ocultas {
-        cena.filtrada(|o| grupo_da_folha(projeto, movel, &o.referencia).is_none())
+        cena.filtrada(|o| grupo_do_objeto(projeto, movel, o).is_none())
     } else {
         cena
     };
@@ -131,7 +153,33 @@ pub fn aplicar(
             })
         })
         .collect();
+    // O desenho de uma ferragem presa à folha (o puxador) anda junto com ela; ele não entra na
+    // lista de folhas, para não contar a mesma porta duas vezes.
+    let mut deslocamentos: Vec<(u32, f64)> = Vec::new();
     for (id, dx) in posicoes_abertas(&folhas) {
+        deslocamentos.push((id, dx));
+        let chapa = no_movel
+            .objetos
+            .iter()
+            .find(|o| o.id == id)
+            .and_then(|o| match o.referencia {
+                ReferenciaObjeto::Chapa { chapa, .. } => Some(chapa),
+                _ => None,
+            });
+        if let Some(chapa) = chapa {
+            deslocamentos.extend(
+                no_movel
+                    .objetos
+                    .iter()
+                    .filter(|o| {
+                        matches!(o.referencia, ReferenciaObjeto::FerragemDesenhada { .. })
+                            && o.portadora == Some(chapa)
+                    })
+                    .map(|o| (o.id, dx)),
+            );
+        }
+    }
+    for (id, dx) in deslocamentos {
         no_movel.deslocar_objetos(&[id], [dx, 0.0, 0.0]);
     }
     no_movel.transformada(&posicao)

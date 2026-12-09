@@ -138,7 +138,9 @@ pub fn tipo_do_objeto(objeto: &ObjetoVista) -> TipoIa {
         Some(p) => p.tipo,
         None => match objeto.referencia {
             // A ferragem de móvel (o tubo do cabideiro) é peça do móvel, travada como a chapa.
-            ReferenciaObjeto::Chapa { .. } | ReferenciaObjeto::Ferragem { .. } => TipoIa::Chapa,
+            ReferenciaObjeto::Chapa { .. }
+            | ReferenciaObjeto::Ferragem { .. }
+            | ReferenciaObjeto::FerragemDesenhada { .. } => TipoIa::Chapa,
             ReferenciaObjeto::Decoracao { .. } => TipoIa::Decoracao,
         },
     }
@@ -165,7 +167,9 @@ pub fn chave_do_grupo(objeto: &ObjetoVista) -> ChaveDoGrupo {
         (Some(PapelIa { grupo, .. }), _) => ChaveDoGrupo::Rotulo(grupo.clone()),
         (
             None,
-            ReferenciaObjeto::Chapa { movel, .. } | ReferenciaObjeto::Ferragem { movel, .. },
+            ReferenciaObjeto::Chapa { movel, .. }
+            | ReferenciaObjeto::Ferragem { movel, .. }
+            | ReferenciaObjeto::FerragemDesenhada { movel, .. },
         ) => ChaveDoGrupo::Movel(*movel),
         (None, ReferenciaObjeto::Decoracao { .. }) => ChaveDoGrupo::Objeto(objeto.id),
     }
@@ -413,6 +417,7 @@ mod testes {
             caixa: crate::matematica::Caixa3::VAZIA,
             papel,
             dimensoes_mm: None,
+            portadora: None,
         }
     }
 

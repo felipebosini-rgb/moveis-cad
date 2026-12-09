@@ -91,12 +91,27 @@ fn detecta_pela_extensao() {
 }
 
 #[test]
+fn detecta_skp_pelo_cabecalho_e_pela_extensao() {
+    // O cabeçalho do SketchUp vale mesmo com outra extensão; sem cabeçalho, a extensão `skp` basta.
+    let cabecalho: &[u8] = &[0xFF, 0xFE, 0xFF, 0x0E, 0x00];
+    assert_eq!(Formato::detectar(None, cabecalho), Some(Formato::Skp));
+    assert_eq!(
+        Formato::detectar(Some("obj"), cabecalho),
+        Some(Formato::Skp)
+    );
+    assert_eq!(
+        Formato::detectar(Some("SKP"), b"\xFF\xFE"),
+        Some(Formato::Skp)
+    );
+    assert_eq!(Formato::detectar(Some("skp"), b""), Some(Formato::Skp));
+}
+
+#[test]
 fn nao_detecta_o_que_nao_conhece() {
     assert_eq!(Formato::detectar(None, b"v 0 0 0\n"), None);
     assert_eq!(Formato::detectar(None, b""), None);
     assert_eq!(Formato::detectar(Some(""), b"v 0 0 0\n"), None);
     assert_eq!(Formato::detectar(Some("stl"), b"solid x"), None);
-    assert_eq!(Formato::detectar(Some("skp"), b"\xFF\xFE"), None);
     // XML de outro tipo de arquivo com extensão que não é de Collada.
     assert_eq!(Formato::detectar(Some("svg"), b"<svg/>"), None);
     // `MM` num arquivo com extensão de outro formato não é 3DS.
@@ -122,11 +137,12 @@ fn ler_bytes_le_o_glb() {
 fn ler_bytes_despacha_para_o_leitor_do_formato() {
     // Os leitores ainda podem ser esqueletos: vale devolver uma cena do formato pedido
     // ou o erro do formato pedido, e nunca o de outro.
-    let casos: [(Formato, &[u8]); 4] = [
+    let casos: [(Formato, &[u8]); 5] = [
         (Formato::Gltf, b"{}"),
         (Formato::Obj, b"v 0 0 0\n"),
         (Formato::Collada, b"<COLLADA/>"),
         (Formato::TresDs, b"\x4D\x4D\x06\0\0\0"),
+        (Formato::Skp, b"\xFF\xFE\xFF\x0E"),
     ];
     for (formato, bytes) in casos {
         match ler_bytes(formato, bytes, &SemRecursos, &Opcoes::default()) {
@@ -137,6 +153,7 @@ fn ler_bytes_despacha_para_o_leitor_do_formato() {
                     Formato::Obj => matches!(erro, ErroImportacao::Obj(_)),
                     Formato::Collada => matches!(erro, ErroImportacao::Collada(_)),
                     Formato::TresDs => matches!(erro, ErroImportacao::TresDs(_)),
+                    Formato::Skp => matches!(erro, ErroImportacao::SkpPeloLeitorSkp),
                     _ => unreachable!("formato fora da lista do teste"),
                 };
                 assert!(certo, "{formato:?} deu {erro:?}");
@@ -144,6 +161,22 @@ fn ler_bytes_despacha_para_o_leitor_do_formato() {
             }
         }
     }
+}
+
+#[test]
+fn ler_bytes_de_skp_recusa_com_erro_claro() {
+    // O importador não lê .skp: a recusa diz para usar a importação de .skp, sem detalhe interno.
+    let erro = ler_bytes(
+        Formato::Skp,
+        b"\xFF\xFE\xFF\x0E",
+        &SemRecursos,
+        &Opcoes::default(),
+    )
+    .unwrap_err();
+    assert_eq!(erro, ErroImportacao::SkpPeloLeitorSkp);
+    let texto = erro.to_string();
+    assert!(texto.contains(".skp"), "{texto}");
+    assert!(!texto.contains("leitor_skp"), "{texto}");
 }
 
 #[test]
@@ -241,6 +274,7 @@ fn mensagens_em_portugues_e_trait_error() {
             extensao: Some("xyz".to_string()),
         },
         ErroImportacao::Es("falha".to_string()),
+        ErroImportacao::SkpPeloLeitorSkp,
         ErroImportacao::ArquivoGrandeDemais {
             tamanho: 10,
             maximo: 5,

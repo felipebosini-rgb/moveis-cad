@@ -480,7 +480,7 @@ fn validar_data(data: &str) -> Result<(), String> {
 /// Quantos dias tem o mês (fevereiro com 29 nos anos bissextos do calendário gregoriano).
 fn dias_no_mes(ano: u32, mes: u32) -> u32 {
     match mes {
-        2 if ano % 4 == 0 && (ano % 100 != 0 || ano % 400 == 0) => 29,
+        2 if ano.is_multiple_of(4) && (!ano.is_multiple_of(100) || ano.is_multiple_of(400)) => 29,
         2 => 28,
         4 | 6 | 9 | 11 => 30,
         _ => 31,

@@ -228,11 +228,51 @@ fn nomes_reservados_do_windows_e_8_3_sao_recusados() {
         "materiais/ambientcg-wood049/PROJET~1.jpg",
         "materiais/ambientcg-wood049./cor.jpg",
         "materiais/ambientcg-wood049/cor.jpg ",
+        // Reservados que o Windows trata como dispositivo mesmo com espaço antes da extensão.
+        "materiais/ambientcg-wood049/CON .jpg",
+        "materiais/ambientcg-wood049/nul .jpg",
+        "materiais/ambientcg-wood049/aux .jpg",
+        // COM0 e LPT0 entram na lista (COM0-9 e LPT0-9).
+        "materiais/ambientcg-wood049/COM0.jpg",
+        "materiais/ambientcg-wood049/lpt0.jpg",
+        // Dispositivos com sufixo `$` e sobrescritos (COM¹, LPT²).
+        "materiais/ambientcg-wood049/CONIN$.jpg",
+        "materiais/ambientcg-wood049/CONOUT$.jpg",
+        "materiais/ambientcg-wood049/COM¹.jpg",
+        "materiais/ambientcg-wood049/LPT².jpg",
     ];
     for caminho in casos {
         let mut doc = base_material();
         arquivo(&mut doc, 0)["caminho"] = json!(caminho);
         recusado(&doc);
+    }
+}
+
+#[test]
+fn caminho_so_com_ascii_seguro_e_aceito_e_o_resto_e_recusado() {
+    // Cada segmento usa só A-Z, a-z, 0-9, _, . e -. Acentos, espaço, bidi e largura zero ficam de fora.
+    let validos = [
+        "materiais/ambientcg-wood049/cor_1.jpg",
+        "materiais/ambientcg-wood049/Cor-2.jpg",
+    ];
+    for caminho in validos {
+        let mut doc = base_material();
+        arquivo(&mut doc, 0)["caminho"] = json!(caminho);
+        let bytes = serde_json::to_vec(&doc).expect("serializa");
+        assert!(ler_manifesto(&bytes).is_ok(), "devia aceitar {caminho}");
+    }
+    let casos = [
+        ("materiais/ambientcg-wood049/café.jpg", "ASCII"),
+        ("materiais/ambientcg-wood049/a\u{202e}gpj.jpg", "ASCII"),
+        ("materiais/ambientcg-wood049/a\u{3000}.jpg", "ASCII"),
+        ("materiais/ambientcg-wood049/a\u{200b}.jpg", "ASCII"),
+        ("materiais/ambientcg-wood049/cor fina.jpg", "ASCII"),
+        ("materiais/ambientcg-wood049/ｃｏｒ.jpg", "ASCII"),
+    ];
+    for (caminho, trecho) in casos {
+        let mut doc = base_material();
+        arquivo(&mut doc, 0)["caminho"] = json!(caminho);
+        recusado_com(&doc, trecho);
     }
 }
 
@@ -405,6 +445,23 @@ fn textos_vazios_ou_longos_ou_com_controle_sao_recusados() {
     let mut controle = base_ceu();
     item(&mut controle)["fonte"] = json!("Poly\u{0007}Haven");
     recusado_com(&controle, "fonte");
+}
+
+#[test]
+fn textos_com_formatacao_bidi_ou_invisivel_sao_recusados() {
+    // Caracteres que trocam a ordem de leitura ou somem na tela: o crédito de autoria não pode mentir.
+    let invisiveis: Vec<char> = ['\u{200e}', '\u{200f}', '\u{feff}']
+        .into_iter()
+        .chain('\u{202a}'..='\u{202e}')
+        .chain('\u{2066}'..='\u{2069}')
+        .collect();
+    for campo in ["nome", "fonte", "autor", "alterado"] {
+        for caractere in &invisiveis {
+            let mut doc = base_ceu();
+            item(&mut doc)[campo] = json!(format!("Poly{caractere}Haven"));
+            recusado_com(&doc, campo);
+        }
+    }
 }
 
 #[test]

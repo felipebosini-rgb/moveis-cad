@@ -361,7 +361,20 @@ fn validar_texto(campo: &str, valor: &str, maximo: usize) -> Result<(), String> 
     if valor.chars().any(char::is_control) {
         return Err(format!("{campo} tem caractere de controle"));
     }
+    if valor.chars().any(caractere_de_formatacao_invisivel) {
+        return Err(format!(
+            "{campo} tem caractere de formatação de direção ou invisível (bidi, U+FEFF)"
+        ));
+    }
     Ok(())
+}
+
+/// Marcas de direção (bidi) e BOM: mudam a ordem de leitura ou somem na tela, então não entram em texto exibido.
+fn caractere_de_formatacao_invisivel(c: char) -> bool {
+    matches!(
+        c,
+        '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}' | '\u{FEFF}'
+    )
 }
 
 fn validar_url(url: &str) -> Result<(), String> {
@@ -533,6 +546,11 @@ fn validar_caminho_arquivo(caminho: &str) -> Result<(), String> {
         if segmento == "." || segmento == ".." {
             return Err("\".\" ou \"..\" no caminho".into());
         }
+        if !segmento_ascii_seguro(segmento) {
+            return Err(format!(
+                "nome \"{segmento}\" fora do ASCII seguro (só A-Z, a-z, 0-9, _, . e -)"
+            ));
+        }
         if segmento.ends_with('.') || segmento.ends_with(' ') {
             return Err("nome termina com ponto ou espaço".into());
         }
@@ -546,20 +564,33 @@ fn validar_caminho_arquivo(caminho: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// CON, PRN, AUX, NUL, COM1-9 e LPT1-9, com ou sem extensão, sem diferenciar maiúsculas.
+/// Só ASCII seguro: letras, dígitos, `_`, `.` e `-`. A curadoria gera só isso; o resto (acento, espaço,
+/// bidi, largura zero, sobrescritos) fica de fora, o que também evita NFC/NFD e caixa Unicode.
+fn segmento_ascii_seguro(segmento: &str) -> bool {
+    segmento
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'-'))
+}
+
+/// Nomes que o Windows trata como dispositivo: CON, PRN, AUX, NUL, CONIN$, CONOUT$, COM0-9 e LPT0-9.
+/// Compara a base (antes do primeiro ponto, sem espaços nem pontos finais), sem diferenciar maiúsculas.
 fn nome_reservado_windows(segmento: &str) -> bool {
     let base = segmento
         .split('.')
         .next()
         .unwrap_or("")
+        .trim_end_matches([' ', '.'])
         .to_ascii_uppercase();
-    if matches!(base.as_str(), "CON" | "PRN" | "AUX" | "NUL") {
+    if matches!(
+        base.as_str(),
+        "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
+    ) {
         return true;
     }
     let bytes = base.as_bytes();
     bytes.len() == 4
         && (base.starts_with("COM") || base.starts_with("LPT"))
-        && (b'1'..=b'9').contains(&bytes[3])
+        && bytes[3].is_ascii_digit()
 }
 
 /// Extensão em minúsculas do último segmento, se houver nome antes do ponto.
@@ -671,7 +702,13 @@ mod testes {
         assert!(nome_reservado_windows("CON"));
         assert!(nome_reservado_windows("con.jpg"));
         assert!(nome_reservado_windows("Lpt9.hdr"));
-        assert!(!nome_reservado_windows("COM0"));
+        assert!(nome_reservado_windows("COM0"));
+        assert!(nome_reservado_windows("LPT0.jpg"));
+        assert!(nome_reservado_windows("CON .jpg"));
+        assert!(nome_reservado_windows("nul. "));
+        assert!(nome_reservado_windows("CONIN$"));
+        assert!(nome_reservado_windows("CONOUT$.hdr"));
+        assert!(!nome_reservado_windows("COM10"));
         assert!(!nome_reservado_windows("CONTA.jpg"));
     }
 

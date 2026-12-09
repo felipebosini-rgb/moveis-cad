@@ -9,9 +9,9 @@ use editor::{
     AlteracaoDeFrente, EdicaoDoMovel, ErroEdicao, PedidoDeInsercao, PontoDePartida, Sessao,
 };
 use modelo::{
-    Chapa, Chave, Conteudo, FerragemAplicada, Id, Item, ItemFerragem, LadoPorta, Material, Medida,
-    Movel, OrigemUsinagem, Papel, Receita, RegraFuracao, TipoDeCanto, TipoFrente, TipoMaterial,
-    Usinagem,
+    Canto, Chapa, Chave, Conteudo, FerragemAplicada, Id, Item, ItemFerragem, LadoPorta, Material,
+    Medida, Movel, OrigemUsinagem, Papel, Passa, Receita, RegraFuracao, TipoDeCanto, TipoFrente,
+    TipoMaterial, Usinagem,
 };
 
 /// Os quatro pontos novos, na ordem de `PontoDePartida::TODOS`.
@@ -674,4 +674,203 @@ fn canto_magico_com_a_900_nao_cabe_e_o_projeto_nao_muda() {
 
 fn mm(v: f64) -> Medida {
     Medida::de_mm(v).unwrap()
+}
+
+// ---------- Pendências da onda 2 (PR C): cego, passa B e porta larga ----------
+
+/// O nó e o trecho da porta de canto do móvel.
+fn porta_de_canto_de(s: &Sessao, m: Id<Movel>) -> (u8, u32) {
+    let r = receita_de(s, m);
+    r.trechos
+        .iter()
+        .enumerate()
+        .flat_map(|(t, tr)| {
+            tr.frentes
+                .iter()
+                .filter(|f| f.tipo == TipoFrente::PortaDeCanto)
+                .map(move |f| (t as u8, f.no))
+        })
+        .next()
+        .expect("o móvel tem porta de canto")
+}
+
+/// Os cantos do móvel com o tipo trocado.
+fn cantos_com_tipo(s: &Sessao, m: Id<Movel>, tipo: TipoDeCanto) -> Vec<Canto> {
+    receita_de(s, m)
+        .cantos
+        .into_iter()
+        .map(|c| Canto { tipo, ..c })
+        .collect()
+}
+
+#[test]
+fn cego_na_porta_em_l_avisa_e_segue_e_voltar_para_aberto_devolve_as_duas_folhas() {
+    for partida in [
+        PontoDePartida::BalcaoDeCantoPortaEmL,
+        PontoDePartida::AereoDeCantoPortaEmL,
+    ] {
+        let (mut s, m) = inserido(partida);
+        let antes = receita_de(&s, m);
+        let passos = s.historico().passos_desfazer();
+        s.editar_movel(
+            m,
+            EdicaoDoMovel::Cantos(cantos_com_tipo(&s, m, TipoDeCanto::Cego)),
+        )
+        .unwrap_or_else(|e| panic!("{}: {e:?}", partida.nome()));
+        assert!(s.mensagem().contains("folha de B"), "{}", s.mensagem());
+        assert_eq!(s.historico().passos_desfazer(), passos + 1);
+        let (t, no) = porta_de_canto_de(&s, m);
+        let folhas: Vec<u16> = chapas_do_trecho(&s, m, t, Papel::Porta)
+            .into_iter()
+            .filter(|(_, k)| k.no == no)
+            .map(|(_, k)| k.indice)
+            .collect();
+        assert_eq!(folhas, vec![0], "{}: só a folha de A", partida.nome());
+        let frente = receita_de(&s, m).trechos[usize::from(t)]
+            .frentes
+            .iter()
+            .find(|f| f.no == no)
+            .cloned()
+            .unwrap();
+        assert_eq!(frente.tipo, TipoFrente::PortaDeCanto);
+        assert!(frente.ligacao.is_some());
+
+        s.editar_movel(
+            m,
+            EdicaoDoMovel::Cantos(cantos_com_tipo(&s, m, TipoDeCanto::Aberto)),
+        )
+        .unwrap();
+        assert_eq!(
+            receita_de(&s, m),
+            antes,
+            "{}: receita igual à do começo",
+            partida.nome()
+        );
+        assert!(!s.mensagem().contains("Atenção"), "{}", s.mensagem());
+
+        // Um desfazer volta um passo só: ao cego.
+        assert!(s.desfazer().is_some());
+        assert_eq!(receita_de(&s, m).cantos[0].tipo, TipoDeCanto::Cego);
+        assert_eq!(s.historico().passos_desfazer(), passos + 1);
+    }
+}
+
+#[test]
+fn sem_aviso_falso_na_troca_de_canto() {
+    // Só a virada na porta em L: sem aviso.
+    let (mut s, m) = inserido(PontoDePartida::BalcaoDeCantoPortaEmL);
+    let viradas: Vec<Canto> = receita_de(&s, m)
+        .cantos
+        .into_iter()
+        .map(|c| Canto {
+            virada: match c.virada {
+                modelo::Lado::Direita => modelo::Lado::Esquerda,
+                modelo::Lado::Esquerda => modelo::Lado::Direita,
+            },
+            ..c
+        })
+        .collect();
+    s.editar_movel(m, EdicaoDoMovel::Cantos(viradas)).unwrap();
+    assert!(!s.mensagem().contains("Atenção"), "{}", s.mensagem());
+
+    // Cego → Aberto na porta em L: sem aviso (o aviso é só para Aberto → Cego).
+    s.editar_movel(
+        m,
+        EdicaoDoMovel::Cantos(cantos_com_tipo(&s, m, TipoDeCanto::Cego)),
+    )
+    .unwrap();
+    s.editar_movel(
+        m,
+        EdicaoDoMovel::Cantos(cantos_com_tipo(&s, m, TipoDeCanto::Aberto)),
+    )
+    .unwrap();
+    assert!(!s.mensagem().contains("Atenção"), "{}", s.mensagem());
+
+    // Aberto → Cego num balcão em L comum, sem porta de canto: sem aviso.
+    let (mut s, m) = inserido(PontoDePartida::BalcaoEmL);
+    s.editar_movel(
+        m,
+        EdicaoDoMovel::Cantos(cantos_com_tipo(&s, m, TipoDeCanto::Cego)),
+    )
+    .unwrap();
+    assert!(!s.mensagem().contains("Atenção"), "{}", s.mensagem());
+}
+
+#[test]
+fn passa_b_com_porta_de_canto_e_recusado_nos_quatro_pontos() {
+    for partida in NOVOS {
+        let (mut s, m) = inserido(partida);
+        let antes = receita_de(&s, m);
+        let chapas_antes: Vec<_> = s
+            .projeto()
+            .chapas_do_movel(m)
+            .map(|(id, c)| (id, c.clone()))
+            .collect();
+        let passos = s.historico().passos_desfazer();
+        let trocado: Vec<Canto> = antes
+            .cantos
+            .iter()
+            .map(|c| Canto {
+                passa: match c.passa {
+                    Passa::Primeiro => Passa::Segundo,
+                    Passa::Segundo => Passa::Primeiro,
+                },
+                ..*c
+            })
+            .collect();
+        match s.editar_movel(m, EdicaoDoMovel::Cantos(trocado)) {
+            Err(ErroEdicao::Canto(msg)) => {
+                assert!(msg.contains("porta de canto"), "{}: {msg}", partida.nome());
+            }
+            outro => panic!("{}: erro de canto esperado, veio {outro:?}", partida.nome()),
+        }
+        assert_eq!(
+            receita_de(&s, m),
+            antes,
+            "{}: receita igual",
+            partida.nome()
+        );
+        let chapas_depois: Vec<_> = s
+            .projeto()
+            .chapas_do_movel(m)
+            .map(|(id, c)| (id, c.clone()))
+            .collect();
+        assert_eq!(
+            chapas_depois,
+            chapas_antes,
+            "{}: chapas iguais",
+            partida.nome()
+        );
+        assert_eq!(
+            s.historico().passos_desfazer(),
+            passos,
+            "{}",
+            partida.nome()
+        );
+    }
+}
+
+#[test]
+fn porta_em_l_larga_fala_em_porta_de_canto_e_nao_sugere_o_par() {
+    let (s, m) = inserido_com(
+        PontoDePartida::BalcaoDeCantoPortaEmL,
+        [Some(Medida::de_mm(1200.0).unwrap()), None, None],
+    );
+    let larga: Vec<_> = achados_de(&s, m)
+        .into_iter()
+        .filter(|a| a.codigo == chapas::verificacao::Codigo::PortaLarga)
+        .collect();
+    assert!(
+        !larga.is_empty(),
+        "a porta de canto de 1200 tem aviso de porta larga"
+    );
+    for a in &larga {
+        assert_eq!(a.nivel, chapas::verificacao::Nivel::Aviso);
+        assert!(a.mensagem.contains("porta de canto"), "{}", a.mensagem);
+        assert!(
+            !a.mensagem.contains("Divida em duas portas"),
+            "{}",
+            a.mensagem
+        );
+    }
 }

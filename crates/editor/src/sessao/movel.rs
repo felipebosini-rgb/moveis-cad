@@ -30,8 +30,8 @@ use crate::edicao_movel::insercao::{
 use crate::limites::{LimitesDaCaixa, MEDIDA_MINIMA};
 use crate::movel::{
     EdicaoDoMovel, ErroEdicao, ParametrosDoMovel, PedidoDeInsercao, PontoDePartida,
-    ResultadoDaEdicao, altura_dos_pes, aplicar, aplicar_nos_ajustes, frentes_do_gaveteiro,
-    itens_do_vao, parametros, parametros_do_trecho, trecho_do_vao,
+    ResultadoDaEdicao, altura_dos_pes, aplicar, aplicar_nos_ajustes, aviso_da_troca_de_canto,
+    frentes_do_gaveteiro, itens_do_vao, parametros, parametros_do_trecho, trecho_do_vao,
 };
 use crate::peca::{chapa_no_sistema_do_trecho, nome_da_peca};
 use crate::selecao::Item;
@@ -1785,6 +1785,15 @@ impl Sessao {
         movel: Id<Movel>,
         edicao: EdicaoDoMovel,
     ) -> Result<ResultadoDaEdicao, ErroEdicao> {
+        // O aviso da troca de canto é calculado com a receita de antes, a da edição.
+        let aviso = match &edicao {
+            EdicaoDoMovel::Cantos(novos) => self
+                .projeto
+                .obter(movel)
+                .and_then(|m| m.receita.as_ref())
+                .and_then(|antes| aviso_da_troca_de_canto(antes, novos)),
+            _ => None,
+        };
         let resultado = self.editar_movel_sem_mensagem(movel, &edicao);
         match &resultado {
             Ok(r) => {
@@ -1794,7 +1803,7 @@ impl Sessao {
                     .map(|m| m.nome.clone())
                     .unwrap_or_default();
                 let n = r.pendencias().len();
-                self.mensagem = if n == 0 {
+                let mensagem = if n == 0 {
                     edicao.nome_do_passo(&nome)
                 } else {
                     format!(
@@ -1802,6 +1811,10 @@ impl Sessao {
                         edicao.nome_do_passo(&nome),
                         if n == 1 { "pendência" } else { "pendências" }
                     )
+                };
+                self.mensagem = match aviso {
+                    Some(a) => format!("{mensagem}. {a}"),
+                    None => mensagem,
                 };
             }
             Err(e) => self.mensagem = format!("Não foi possível mudar o móvel: {e}"),

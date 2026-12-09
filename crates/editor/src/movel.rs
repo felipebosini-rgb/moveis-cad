@@ -29,7 +29,7 @@ use modelo::{
     LadoDoTamponamento, LadoPorta, Material, Medida, Movel, Mudanca, PROFUNDIDADE_MAXIMA_VAOS,
     Parte, Passa, Projeto, Receita, RegraFuracao, Sentido, Sobreposicao, Tamanho, Tampo,
     Tamponamento, TipoDeCanto, TipoFerragemDeCanto, TipoFrente, Trecho, Vao,
-    motivo_de_canto_invalido,
+    motivo_de_canto_invalido, nome_do_trecho,
 };
 
 /// Quantas partes uma divisão de vão pode ter (de 2 até este número).
@@ -926,6 +926,83 @@ fn lado_da_porta_do_diagonal(virada: Lado) -> LadoPorta {
     }
 }
 
+/// O índice do trecho que passa pelo canto `i` (o P do canto).
+fn trecho_que_passa(canto: &Canto, i: usize) -> usize {
+    match canto.passa {
+        Passa::Primeiro => i,
+        Passa::Segundo => i + 1,
+    }
+}
+
+/// Se algum dos cantos da lista faz o trecho `trecho` passar por ele.
+fn passa_por_algum_canto(cantos: &[Canto], trecho: usize) -> bool {
+    cantos
+        .iter()
+        .enumerate()
+        .any(|(i, c)| trecho_que_passa(c, i) == trecho)
+}
+
+/// Aviso da troca de canto aberto para cego: quando o trecho que passa pelo canto trocado tem a
+/// porta de canto em L (com dobradiça de ligação), no cego ela fica só com a folha de P e a de S
+/// sai. A troca continua valendo; o texto diz o que aconteceu. `None` quando não há nada a dizer
+/// (canto mágico, que não tem dobradiça de ligação, e troca sem porta de canto).
+pub(crate) fn aviso_da_troca_de_canto(antes: &Receita, novos: &[Canto]) -> Option<String> {
+    for (i, (atual, novo)) in antes.cantos.iter().zip(novos).enumerate() {
+        if atual.tipo != TipoDeCanto::Aberto || novo.tipo != TipoDeCanto::Cego {
+            continue;
+        }
+        let p = trecho_que_passa(novo, i);
+        let s = if p == i { i + 1 } else { i };
+        let com_ligacao = antes.trechos.get(p).is_some_and(|t| {
+            t.frentes
+                .iter()
+                .any(|f| f.tipo == TipoFrente::PortaDeCanto && f.ligacao.is_some())
+        });
+        if com_ligacao {
+            return Some(format!(
+                "Atenção: no canto cego a porta de canto fica só com a folha de {}; a folha de {} saiu. Confira a frente do trecho {} ou volte o canto para Aberto.",
+                nome_do_trecho(p),
+                nome_do_trecho(s),
+                nome_do_trecho(s),
+            ));
+        }
+    }
+    None
+}
+
+/// Recusa a troca de canto que tira o trecho com a porta de canto do lado que passa: a porta de
+/// canto só fica no trecho que passa (A), e trocar quem passa com a porta nele não a leva para B
+/// (o motor recusaria com `FrenteInvalida`). Quem já tinha a porta no trecho que para (arquivo
+/// antigo) não é recusado. Nada muda na receita: a recusa vem antes de qualquer alteração.
+fn recusa_da_porta_de_canto(r: &Receita, cantos: &[Canto]) -> Result<(), ErroEdicao> {
+    for (t, trecho) in r.trechos.iter().enumerate() {
+        let tem_porta = trecho
+            .frentes
+            .iter()
+            .any(|f| f.tipo == TipoFrente::PortaDeCanto);
+        if !tem_porta || passa_por_algum_canto(cantos, t) {
+            continue;
+        }
+        let Some(i) = r
+            .cantos
+            .iter()
+            .enumerate()
+            .position(|(i, c)| trecho_que_passa(c, i) == t)
+        else {
+            continue;
+        };
+        let Some(novo) = cantos.get(i) else {
+            continue;
+        };
+        return Err(ErroEdicao::Canto(format!(
+            "a porta de canto fica no trecho que passa pelo canto ({}); para passar {}, troque antes a porta de canto por outra frente",
+            nome_do_trecho(t),
+            nome_do_trecho(trecho_que_passa(novo, i)),
+        )));
+    }
+    Ok(())
+}
+
 /// Trocar a virada de um canto espelha o interior dos trechos desse canto (F2b-2, §1.1; F2c-1,
 /// seção 6): a ordem das partes da divisão vertical da raiz se inverte, para a parte cega ficar do
 /// lado em que o outro trecho chega. Nós, frentes e itens vão com as partes; nada se cria nem se
@@ -1458,6 +1535,7 @@ fn aplicar_na_copia(
             if let Some(motivo) = motivo_de_canto_invalido(r.trechos.len(), cantos) {
                 return Err(ErroEdicao::Canto(format!("canto recusado: {motivo}")));
             }
+            recusa_da_porta_de_canto(r, cantos)?;
             espelhar_os_trechos_do_canto(r, cantos);
             r.cantos.clone_from(cantos);
         }
@@ -3128,5 +3206,137 @@ mod testes_dos_vaos_largos {
         assert_eq!(r.trechos[0].frentes[0].tipo, TipoFrente::ParDePortas);
         assert_eq!(r.trechos[0].frentes[0].cobre, vec![0]);
         assert_eq!(r.proximo_no, 2, "nenhum nó novo");
+    }
+}
+
+#[cfg(test)]
+mod testes_da_porta_de_canto {
+    use super::*;
+    use modelo::{Base, Caixa, Sobreposicao, Tampo};
+
+    fn mm(v: f64) -> Medida {
+        Medida::de_mm(v).unwrap()
+    }
+
+    fn canto(passa: Passa, virada: Lado, tipo: TipoDeCanto) -> Canto {
+        Canto {
+            virada,
+            passa,
+            tipo,
+            regua: Medida::ZERO,
+        }
+    }
+
+    fn frente(no: u32, tipo: TipoFrente, com_ligacao: bool) -> Frente {
+        Frente {
+            no,
+            cobre: vec![],
+            tipo,
+            sobreposicao: Sobreposicao::Total,
+            dobradica: None,
+            puxador: None,
+            pistao: None,
+            correr: None,
+            ligacao: com_ligacao.then(Id::novo),
+        }
+    }
+
+    /// Receita de dois trechos iguais (cada um com as frentes dadas), com um canto entre eles.
+    fn dois_trechos(frentes: Vec<Frente>, canto: Canto) -> Receita {
+        let caixa = Caixa {
+            largura: mm(900.0),
+            altura: mm(720.0),
+            profundidade: mm(560.0),
+            material_caixa: Id::novo(),
+            material_fundo: Id::novo(),
+            material_frente: Id::novo(),
+            material_fita_caixa: None,
+            material_fita_frente: None,
+            tampo: Tampo::Inteiro,
+            base: Base::Chao,
+            lateral_a_vista: [false, false],
+        };
+        let vao = Vao {
+            no: 10,
+            conteudo: Conteudo::Livre(vec![]),
+        };
+        let mut r = Receita::um_trecho(
+            chapas::VERSAO_MOTOR,
+            caixa,
+            vao,
+            frentes,
+            modelo::PadraoConstrutivo::default(),
+            20,
+        );
+        let mut segundo = r.trechos[0].clone();
+        segundo.frentes = vec![];
+        r.trechos.push(segundo);
+        r.cantos = vec![canto];
+        r
+    }
+
+    #[test]
+    fn porta_no_trecho_que_para_nao_bloqueia_a_troca_de_canto() {
+        // A porta de canto está em B, que para: trocar a virada e o tipo não recusa nada.
+        let atual = canto(Passa::Primeiro, Lado::Direita, TipoDeCanto::Aberto);
+        let mut r = dois_trechos(vec![], atual);
+        r.trechos[1].frentes = vec![frente(40, TipoFrente::PortaDeCanto, true)];
+        let novos = vec![canto(Passa::Primeiro, Lado::Esquerda, TipoDeCanto::Cego)];
+        aplicar_na_copia(&mut r, &EdicaoDoMovel::Cantos(novos.clone()), mm(18.0))
+            .expect("a troca de canto com a porta no trecho que para vale");
+        assert_eq!(r.cantos, novos);
+    }
+
+    #[test]
+    fn passa_b_com_porta_de_canto_em_a_e_recusado_sem_mexer_na_receita() {
+        let atual = canto(Passa::Primeiro, Lado::Direita, TipoDeCanto::Aberto);
+        let mut r = dois_trechos(vec![frente(40, TipoFrente::PortaDeCanto, true)], atual);
+        let antes = r.clone();
+        let trocado = vec![canto(Passa::Segundo, Lado::Direita, TipoDeCanto::Aberto)];
+        match aplicar_na_copia(&mut r, &EdicaoDoMovel::Cantos(trocado), mm(18.0)) {
+            Err(ErroEdicao::Canto(msg)) => {
+                assert!(msg.contains("porta de canto"), "{msg}");
+                assert!(msg.contains("(A)"), "{msg}");
+                assert!(msg.contains("para passar B"), "{msg}");
+            }
+            outro => panic!("erro de canto esperado, veio {outro:?}"),
+        }
+        assert_eq!(r, antes, "a receita não muda");
+    }
+
+    #[test]
+    fn passa_b_com_a_frente_de_a_trocada_para_aberto_nao_e_recusado() {
+        let atual = canto(Passa::Primeiro, Lado::Direita, TipoDeCanto::Aberto);
+        let mut r = dois_trechos(vec![frente(40, TipoFrente::Aberto, false)], atual);
+        let trocado = vec![canto(Passa::Segundo, Lado::Direita, TipoDeCanto::Aberto)];
+        aplicar_na_copia(&mut r, &EdicaoDoMovel::Cantos(trocado), mm(18.0))
+            .expect("sem porta de canto no trecho que passa, o Passa B vale");
+        assert_eq!(r.cantos[0].passa, Passa::Segundo);
+    }
+
+    #[test]
+    fn aviso_so_quando_o_trecho_que_passa_tem_porta_com_ligacao() {
+        let aberto = canto(Passa::Primeiro, Lado::Direita, TipoDeCanto::Aberto);
+        let cego = canto(Passa::Primeiro, Lado::Direita, TipoDeCanto::Cego);
+        let com_porta = dois_trechos(vec![frente(40, TipoFrente::PortaDeCanto, true)], aberto);
+        let aviso = aviso_da_troca_de_canto(&com_porta, &[cego]).expect("aviso");
+        assert!(aviso.contains("folha de A"), "{aviso}");
+        assert!(aviso.contains("a folha de B saiu"), "{aviso}");
+        // Sem dobradiça de ligação (canto mágico) ou sem porta de canto, não há o que dizer.
+        let sem_ligacao = dois_trechos(vec![frente(40, TipoFrente::PortaDeCanto, false)], aberto);
+        assert_eq!(aviso_da_troca_de_canto(&sem_ligacao, &[cego]), None);
+        let sem_porta = dois_trechos(vec![], aberto);
+        assert_eq!(aviso_da_troca_de_canto(&sem_porta, &[cego]), None);
+    }
+
+    #[test]
+    fn aviso_com_o_trecho_b_passando_nomeia_a_folha_de_a() {
+        let aberto = canto(Passa::Segundo, Lado::Direita, TipoDeCanto::Aberto);
+        let cego = canto(Passa::Segundo, Lado::Direita, TipoDeCanto::Cego);
+        let mut r = dois_trechos(vec![], aberto);
+        r.trechos[1].frentes = vec![frente(40, TipoFrente::PortaDeCanto, true)];
+        let aviso = aviso_da_troca_de_canto(&r, &[cego]).expect("aviso");
+        assert!(aviso.contains("folha de B"), "{aviso}");
+        assert!(aviso.contains("a folha de A saiu"), "{aviso}");
     }
 }

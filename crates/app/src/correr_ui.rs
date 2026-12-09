@@ -554,6 +554,8 @@ mod testes {
             puxador: Some("PUX-128".into()),
             pistao: None,
             trilho: Some("TRILHO".into()),
+            ligacao: None,
+            ferragem_de_canto: None,
             roldanas: Some("ROLDANA".into()),
             corredica: None,
             larguras: [None; 3],

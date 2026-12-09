@@ -300,7 +300,10 @@ pub(crate) fn medida_em_mm(m: Medida) -> String {
 }
 
 fn eh_porta(t: TipoFrente) -> bool {
-    matches!(t, TipoFrente::Porta { .. } | TipoFrente::ParDePortas)
+    matches!(
+        t,
+        TipoFrente::Porta { .. } | TipoFrente::ParDePortas | TipoFrente::PortaDeCanto
+    )
 }
 
 /// O painel do móvel, ou `None` se ele não existe ou não tem receita (móvel livre).
@@ -1058,7 +1061,7 @@ fn linhas_da_frente(c: &mut Construtor, f: &LinhaDeFrente, trechos: usize) -> Ve
         TipoFrente::Fixa,
         TipoFrente::Aberto,
     ];
-    let b: Vec<BotaoTela> = tipos
+    let mut b: Vec<BotaoTela> = tipos
         .into_iter()
         .map(|t| {
             c.botao(
@@ -1071,6 +1074,22 @@ fn linhas_da_frente(c: &mut Construtor, f: &LinhaDeFrente, trechos: usize) -> Ve
             )
         })
         .collect();
+    // A porta de canto só aparece na frente que já é dela, marcada e sem ação: trocar outra frente
+    // para porta de canto não é uma edição (ela nasce na inserção do canto em L).
+    if f.tipo == TipoFrente::PortaDeCanto {
+        b.insert(
+            0,
+            c.botao_com(
+                nome_do_tipo(TipoFrente::PortaDeCanto),
+                true,
+                false,
+                Acao::Editar(EdicaoDoMovel::Frente {
+                    no: f.no,
+                    alteracao: AlteracaoDeFrente::Tipo(TipoFrente::PortaDeCanto),
+                }),
+            ),
+        );
+    }
     let mut linhas = Construtor::linhas(&titulo, &detalhe, 0, b);
     // A folha de correr não tem sobreposição sobre a caixa (a das folhas entre si vem do padrão
     // construtivo): a linha só vale para as outras frentes.
@@ -1817,8 +1836,27 @@ pub(crate) mod testes {
                 item("PIS-80", RegraFuracao::pistao()),
                 item("TRILHO", RegraFuracao::trilho()),
                 item("ROLDANA", RegraFuracao::sem_usinagem()),
+                item("LIG-45", RegraFuracao::dobradica_de_ligacao()),
+                item("CARROSSEL", RegraFuracao::carrossel()),
+                item("CANTO-MAGICO", RegraFuracao::canto_magico()),
             ],
             ..CatalogoDaEmpresa::default()
+        }
+    }
+
+    /// O pedido do ponto com a dobradiça de ligação e a ferragem de canto do catálogo de teste (a
+    /// do tipo que o ponto leva). Nos pontos sem elas, é o de `pedido`.
+    pub(crate) fn pedido_do_ponto(partida: PontoDePartida) -> PedidoDeInsercao {
+        let ferragem_de_canto = match partida.ferragem_de_canto() {
+            Some(modelo::TipoFerragemDeCanto::CantoMagico) => Some("CANTO-MAGICO".to_owned()),
+            Some(_) => Some("CARROSSEL".to_owned()),
+            None => None,
+        };
+        PedidoDeInsercao {
+            partida,
+            ligacao: Some("LIG-45".into()),
+            ferragem_de_canto,
+            ..pedido()
         }
     }
 
@@ -1841,6 +1879,8 @@ pub(crate) mod testes {
             pistao: Some("PIS-80".into()),
             corredica: Some("COR-45".into()),
             trilho: Some("TRILHO".into()),
+            ligacao: None,
+            ferragem_de_canto: None,
             roldanas: Some("ROLDANA".into()),
             larguras: [None; 3],
         }
@@ -2025,8 +2065,7 @@ pub(crate) mod testes {
         let largura = Medida::de_decimos(11000);
         for partida in PontoDePartida::TODOS {
             let mut s = Sessao::nova();
-            let mut p = pedido();
-            p.partida = partida;
+            let mut p = pedido_do_ponto(partida);
             p.larguras[0] = Some(largura);
             let (m, resultado) = s.inserir_movel_com_medidas(&p, &c, [None, None]).unwrap();
             assert!(resultado.pendencias().is_empty(), "{partida:?}");
@@ -2672,6 +2711,52 @@ pub(crate) mod testes {
                 .flat_map(|l| &l.botoes)
                 .any(|b| b.texto == "Pôr dobradiça" || b.texto == "Pôr puxador")
         );
+    }
+
+    /// A porta de canto (em L) é porta: sem dobradiça, o painel oferece pôr uma. O tipo atual
+    /// aparece como "Porta de canto", marcado e sem ação. Trocar para outro tipo tira a ligação.
+    #[test]
+    fn porta_de_canto_em_l_oferece_a_dobradica_e_mostra_o_tipo_marcado() {
+        let mut s = Sessao::nova();
+        let c = catalogo();
+        let mut pedido = pedido_do_ponto(PontoDePartida::BalcaoDeCantoPortaEmL);
+        pedido.dobradica = None;
+        let m = s.inserir_movel_de_partida(&pedido, &c).unwrap();
+        let no = s.parametros_do_movel(m).unwrap().frentes[0].no;
+        // Com dois trechos, o título da frente começa pela letra do trecho.
+        let titulo = format!("A · Frente {no}");
+        let p = montar(&s, &c, m).unwrap();
+        let atual = botao(&p, "FRENTES", &titulo, "Porta de canto");
+        assert!(atual.ativo && !atual.habilitado, "marcado e sem ação");
+        clicar(
+            &mut s,
+            &c,
+            m,
+            &p,
+            botao(&p, "FRENTES", "Sobreposição", "Pôr dobradiça"),
+        );
+        assert!(
+            s.parametros_do_movel(m).unwrap().frentes[0]
+                .dobradica
+                .is_some()
+        );
+        let p = montar(&s, &c, m).unwrap();
+        let porta = botao(&p, "FRENTES", &titulo, "Porta esq.");
+        executar(&mut s, &c, m, &p.acoes[porta.acao]).unwrap();
+        assert_eq!(
+            s.parametros_do_movel(m).unwrap().frentes[0].tipo,
+            TipoFrente::Porta {
+                lado: LadoPorta::Esquerda,
+            }
+        );
+        let receita = s.projeto().obter(m).unwrap().receita.as_ref().unwrap();
+        assert!(
+            receita.trechos[0].frentes[0].ligacao.is_none(),
+            "a ligação some com a troca"
+        );
+        let p = montar(&s, &c, m).unwrap();
+        assert!(botao(&p, "FRENTES", &titulo, "Porta esq.").ativo);
+        assert!(!botoes_da_frente(&p).iter().any(|t| t == "Porta de canto"));
     }
 
     fn botoes_da_frente(p: &Painel) -> Vec<String> {

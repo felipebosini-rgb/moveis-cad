@@ -107,6 +107,8 @@ fn pedido(partida: PontoDePartida) -> PedidoDeInsercao {
         corredica: Some("COR-45".into()),
         trilho: None,
         roldanas: None,
+        ligacao: None,
+        ferragem_de_canto: None,
         larguras: [None; 3],
     }
 }

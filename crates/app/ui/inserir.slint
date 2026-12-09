@@ -189,7 +189,8 @@ export component TelaInserir inherits Dialogo {
                 }
             }
             RotuloGrupo { text: "PONTO DE PARTIDA"; font-size: 11px; }
-            // 3 linhas de 4 = até 12 pontos, os da família escolhida (a maior, a Cozinha, tem 10).
+            // 3 linhas de 4 = até 12 pontos, os da família escolhida (a maior têm 7: a Cozinha e a
+            // Cozinha em L, cada uma com 7 pontos).
             // Casa sem ponto fica invisível e não lê o índice fora da lista.
             for linha in 3: HorizontalLayout {
                 spacing: 8px;

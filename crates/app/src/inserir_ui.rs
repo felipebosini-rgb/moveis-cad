@@ -7,7 +7,7 @@
 
 use catalogo::CatalogoDaEmpresa;
 use editor::{FamiliaDePartida, PedidoDeInsercao, PontoDePartida, Sessao};
-use modelo::{Medida, RegraFuracao};
+use modelo::{Medida, RegraFuracao, TipoFerragemDeCanto};
 
 use crate::movel_ui::medida_positiva;
 
@@ -27,6 +27,8 @@ const CORREDICA: usize = 11;
 const PISTAO: usize = 12;
 const TRILHO: usize = 13;
 const ROLDANAS: usize = 14;
+const LIGACAO: usize = 15;
+const FERRAGEM_DE_CANTO: usize = 16;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Campo {
@@ -50,6 +52,9 @@ pub struct CampoTela {
 pub struct EstadoDeInsercao {
     pub aberta: bool,
     partida: PontoDePartida,
+    /// O tipo de cada ferragem de canto do catálogo (código e tipo): o campo da ferragem de canto
+    /// marca a primeira do tipo do ponto escolhido ([`Self::atualizar_ferragem_de_canto`]).
+    tipos_de_canto: Vec<(String, TipoFerragemDeCanto)>,
     /// A família (aba) que o seletor mostra; é a do ponto escolhido, salvo quando a pessoa troca
     /// de aba (ver [`Self::escolher_familia`]).
     familia: FamiliaDePartida,
@@ -63,6 +68,7 @@ impl Default for EstadoDeInsercao {
         EstadoDeInsercao {
             aberta: false,
             partida: PontoDePartida::Balcao,
+            tipos_de_canto: Vec::new(),
             familia: PontoDePartida::Balcao.familia(),
             nome: String::new(),
             campos: Vec::new(),
@@ -136,15 +142,43 @@ impl EstadoDeInsercao {
             ("Pistão (basculante)", e_pistao, true),
             ("Trilho (portas de correr)", e_trilho, true),
             ("Roldanas (portas de correr)", e_roldanas, true),
+            ("Dobradiça de ligação (porta em L)", e_ligacao, true),
+            ("Ferragem de canto", e_ferragem_de_canto, false),
         ] {
             let o = ferragens(serve);
             let atual = if padrao { primeira(&o) } else { None };
             campo(rotulo, o, false, atual);
         }
+        self.tipos_de_canto = catalogo
+            .itens
+            .iter()
+            .filter_map(|i| match &i.regra {
+                RegraFuracao::FerragemDeCanto(r) => Some((i.codigo.clone(), r.tipo)),
+                _ => None,
+            })
+            .collect();
         self.campos = campos;
+        self.atualizar_ferragem_de_canto();
         self.nome.clear();
         self.erro.clear();
         self.aberta = true;
+    }
+
+    /// Marca no campo da ferragem de canto a primeira do catálogo com o tipo do ponto escolhido
+    /// (carrossel ou canto mágico); nenhuma se o ponto não leva ferragem de canto ou o catálogo não
+    /// tem essa. As opções são todas as ferragens de canto: escolher outro tipo a mão é recusado
+    /// na inserção.
+    fn atualizar_ferragem_de_canto(&mut self) {
+        let tipo = self.partida.ferragem_de_canto();
+        let tipos = &self.tipos_de_canto;
+        let Some(c) = self.campos.get_mut(FERRAGEM_DE_CANTO) else {
+            return;
+        };
+        c.atual = tipo.and_then(|t| {
+            c.opcoes
+                .iter()
+                .position(|(codigo, _)| tipos.iter().any(|(k, kt)| k == codigo && *kt == t))
+        });
     }
 
     /// Marca no campo da corrediça a que o projeto já usa (decisão F1). Se o catálogo a tem
@@ -198,6 +232,7 @@ impl EstadoDeInsercao {
         if let Some(p) = PontoDePartida::TODOS.get(i) {
             self.partida = *p;
             self.familia = p.familia();
+            self.atualizar_ferragem_de_canto();
         }
     }
 
@@ -215,6 +250,7 @@ impl EstadoDeInsercao {
                 .find(|p| p.familia() == familia)
         {
             self.partida = p;
+            self.atualizar_ferragem_de_canto();
         }
     }
 
@@ -352,6 +388,24 @@ impl EstadoDeInsercao {
                 self.partida.nome().to_lowercase()
             ));
         }
+        // A dobradiça de ligação (porta em L) e a ferragem de canto (carrossel ou canto mágico) são
+        // obrigatórias nos pontos que as levam; a sessão confere o tipo.
+        let ligacao = codigo(LIGACAO);
+        if self.partida.usa_ligacao() && ligacao.is_none() {
+            return Err(format!(
+                "Escolha a dobradiça de ligação para inserir o {}. Importe o catálogo da \
+                 empresa se não há item com a regra \"dobradiça de ligação\" nele.",
+                self.partida.nome().to_lowercase()
+            ));
+        }
+        let ferragem_de_canto = codigo(FERRAGEM_DE_CANTO);
+        if self.partida.ferragem_de_canto().is_some() && ferragem_de_canto.is_none() {
+            return Err(format!(
+                "Escolha a ferragem de canto para inserir o {}. Importe o catálogo da empresa \
+                 se não há ferragem de canto do tipo certo nele.",
+                self.partida.nome().to_lowercase()
+            ));
+        }
         Ok(PedidoDeInsercao {
             partida: self.partida,
             nome: if nome.is_empty() {
@@ -374,6 +428,8 @@ impl EstadoDeInsercao {
             pistao: codigo(PISTAO),
             trilho,
             roldanas: codigo(ROLDANAS),
+            ligacao,
+            ferragem_de_canto,
             corredica,
             larguras: [None; 3],
         })
@@ -409,6 +465,12 @@ fn e_trilho(r: &RegraFuracao) -> bool {
 }
 fn e_roldanas(r: &RegraFuracao) -> bool {
     matches!(r, RegraFuracao::SemUsinagem)
+}
+fn e_ligacao(r: &RegraFuracao) -> bool {
+    matches!(r, RegraFuracao::DobradicaDeLigacao(_))
+}
+fn e_ferragem_de_canto(r: &RegraFuracao) -> bool {
+    matches!(r, RegraFuracao::FerragemDeCanto(_))
 }
 
 // ------------------------------------------------------------------------------------------
@@ -955,7 +1017,7 @@ mod testes {
         let p = e.pedido().unwrap();
         assert_eq!(p.nome.as_deref(), Some("Balcão da pia"));
         assert_eq!(p.partida, PontoDePartida::Torre);
-        // Índice fora da lista (são 12 pontos): a escolha não muda.
+        // Índice fora da lista (são 22 pontos): a escolha não muda.
         e.escolher_partida(99);
         assert_eq!(e.partida(), PontoDePartida::Torre);
 
@@ -979,6 +1041,33 @@ mod testes {
         e.abrir(&c);
         let erro = e.pedido().unwrap_err();
         assert!(erro.contains("chapa da caixa"), "{erro}");
+    }
+
+    #[test]
+    fn a_ferragem_de_canto_marcada_e_a_do_tipo_do_ponto_e_o_pedido_a_exige() {
+        let c = crate::movel_ui::testes::catalogo();
+        let mut e = EstadoDeInsercao::default();
+        e.abrir(&c);
+        let pos = |p: PontoDePartida| PontoDePartida::TODOS.iter().position(|q| *q == p).unwrap();
+        let valor = |e: &EstadoDeInsercao, campo: usize| e.campos()[campo].valor.clone();
+        e.escolher_partida(pos(PontoDePartida::BalcaoDeCantoComCarrossel));
+        assert!(valor(&e, FERRAGEM_DE_CANTO).starts_with("CARROSSEL"));
+        e.escolher_partida(pos(PontoDePartida::BalcaoCegoComCantoMagico));
+        assert!(valor(&e, FERRAGEM_DE_CANTO).starts_with("CANTO-MAGICO"));
+        e.escolher_partida(pos(PontoDePartida::Balcao));
+        assert_eq!(valor(&e, FERRAGEM_DE_CANTO), "(nenhum)");
+        // Sem a ferragem marcada, o carrossel não sai: a frase manda escolher.
+        e.escolher_partida(pos(PontoDePartida::BalcaoDeCantoComCarrossel));
+        e.ciclar(FERRAGEM_DE_CANTO, 1);
+        e.ciclar(FERRAGEM_DE_CANTO, 1);
+        let erro = e.pedido().unwrap_err();
+        assert!(erro.starts_with("Escolha a ferragem de canto"), "{erro}");
+        // Sem a dobradiça de ligação marcada, a porta em L não sai.
+        e.escolher_partida(pos(PontoDePartida::AereoDeCantoPortaEmL));
+        assert!(valor(&e, LIGACAO).starts_with("LIG-45"));
+        e.ciclar(LIGACAO, 1);
+        let erro = e.pedido().unwrap_err();
+        assert!(erro.starts_with("Escolha a dobradiça de ligação"), "{erro}");
     }
 
     #[test]
@@ -1032,6 +1121,7 @@ mod testes {
                     | PontoDePartida::AereoBasculante
                     | PontoDePartida::Nicho
                     | PontoDePartida::AereoEmL
+                    | PontoDePartida::AereoDeCantoPortaEmL
             ) {
                 "Altura"
             } else {
@@ -1157,17 +1247,17 @@ mod testes {
         e.abrir(&catalogo());
         let pos = |p: PontoDePartida| PontoDePartida::TODOS.iter().position(|q| *q == p).unwrap();
         e.escolher_partida(pos(PontoDePartida::BalcaoEmL));
-        assert_eq!(e.familia(), FamiliaDePartida::Cozinha);
-        e.escolher_familia(2); // Sala e escritório
+        assert_eq!(e.familia(), FamiliaDePartida::CozinhaEmL);
+        e.escolher_familia(3); // Sala e escritório
         assert_eq!(e.familia(), FamiliaDePartida::SalaEEscritorio);
         assert_eq!(e.partida(), PontoDePartida::Nicho, "primeiro da sala");
-        e.escolher_familia(3); // Banheiro
+        e.escolher_familia(4); // Banheiro
         assert_eq!(e.partida(), PontoDePartida::BancadaBanheiroEmL);
-        e.escolher_familia(1); // Dormitório
+        e.escolher_familia(2); // Dormitório
         assert_eq!(e.partida(), PontoDePartida::RoupeiroDeCorrer);
         e.escolher_partida(pos(PontoDePartida::ClosetEmL));
         assert_eq!(e.familia(), FamiliaDePartida::Dormitorio);
-        e.escolher_familia(1);
+        e.escolher_familia(2);
         assert_eq!(
             e.partida(),
             PontoDePartida::ClosetEmL,
@@ -1180,10 +1270,7 @@ mod testes {
         let c = crate::movel_ui::testes::catalogo();
         for partida in PontoDePartida::TODOS {
             let mut s = Sessao::nova();
-            let p = PedidoDeInsercao {
-                partida,
-                ..crate::movel_ui::testes::pedido()
-            };
+            let p = crate::movel_ui::testes::pedido_do_ponto(partida);
             let m = s.inserir_movel_de_partida(&p, &c).unwrap();
             let trechos = s.parametros_do_movel(m).unwrap().trechos;
             assert_eq!(trechos, partida.trechos(), "{partida:?}");

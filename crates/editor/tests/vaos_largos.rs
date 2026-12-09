@@ -108,6 +108,8 @@ fn pedido(partida: PontoDePartida) -> PedidoDeInsercao {
         pistao: Some("PIS-80".into()),
         corredica: Some("COR-45".into()),
         trilho: Some("TRILHO-2".into()),
+        ligacao: None,
+        ferragem_de_canto: None,
         roldanas: Some("ROLDANA".into()),
         larguras: [None; 3],
     }

@@ -27,8 +27,8 @@ use modelo::{
     Ajuste, Alvo, Base, Caixa, Campo, Canto, Chave, ConstrucaoDoGaveteiro, Conteudo,
     FolhasDeCorrer, Frente, Fundo, Id, Item, ItemFerragem, JuncaoCaixa, Lado, LadoPorta, Material,
     Medida, Movel, Mudanca, PROFUNDIDADE_MAXIMA_VAOS, Parte, Passa, Projeto, Receita, RegraFuracao,
-    Sentido, Sobreposicao, Tamanho, Tampo, TipoDeCanto, TipoFrente, Trecho, Vao,
-    motivo_de_canto_invalido,
+    Sentido, Sobreposicao, Tamanho, Tampo, TipoDeCanto, TipoFerragemDeCanto, TipoFrente, Trecho,
+    Vao, motivo_de_canto_invalido,
 };
 
 /// Quantas partes uma divisão de vão pode ter (de 2 até este número).
@@ -1683,6 +1683,11 @@ fn aplicar_na_copia(
                     if *t != TipoFrente::Basculante {
                         f.pistao = None;
                     }
+                    // A dobradiça de ligação é só da porta de canto: trocar para outro tipo a tira,
+                    // no mesmo passo, como o pistão (senão a validação recusa a troca).
+                    if *t != TipoFrente::PortaDeCanto {
+                        f.ligacao = None;
+                    }
                     // As folhas são só da frente de correr: nascem ao trocar para ela (sem
                     // dobradiça nem pistão) e somem ao trocar para outro tipo. Quem já era de
                     // correr e continua mantém as dela.
@@ -2516,10 +2521,27 @@ pub enum PontoDePartida {
     /// Roupeiro em L de correr (onda 1): 1800 + 1200 de torre, canto cego, com portas de correr
     /// em cada trecho (a parte do canto cego fica sem frente, escondida pelo B).
     RoupeiroEmLDeCorrer,
+    /// Balcão de canto com porta em L (onda 2): A 900 passa, B 340 para à direita, de balcão de
+    /// 720 × 560 com canto aberto e régua 0. A tem 1 prateleira regulável coberta pela porta de
+    /// canto (dobradiça, puxador e dobradiça de ligação); B é uma raiz livre, vazia e sem frente.
+    BalcaoDeCantoPortaEmL,
+    /// Aéreo de canto com porta em L (onda 2): A 600 passa, B 250 para, de aéreo de 700 × 350 com
+    /// canto aberto e régua 0, suspenso com a base a 1500 mm. A tem 2 prateleiras, coberta pela
+    /// porta de canto em L; B é vazio e sem frente.
+    AereoDeCantoPortaEmL,
+    /// Balcão de canto com carrossel (onda 2): o de porta em L, com a ferragem de canto (carrossel)
+    /// no vão de A no lugar da prateleira. Tampo inteiro nos dois trechos, para a base e o tampo
+    /// do vão receberem os furos.
+    BalcaoDeCantoComCarrossel,
+    /// Balcão cego com canto mágico (onda 2): A 1100 passa, B 1000 para, de balcão de 720 × 560 com
+    /// canto cego e a régua do padrão. A é uma raiz livre com a ferragem de canto (canto mágico),
+    /// coberta pela porta de canto (só a folha de A; no cego não há dobradiça de ligação). B é o
+    /// trecho do balcão em L, com 1 prateleira e portas.
+    BalcaoCegoComCantoMagico,
 }
 
 impl PontoDePartida {
-    pub const TODOS: [PontoDePartida; 18] = [
+    pub const TODOS: [PontoDePartida; 22] = [
         PontoDePartida::Balcao,
         PontoDePartida::Aereo,
         PontoDePartida::Torre,
@@ -2538,6 +2560,10 @@ impl PontoDePartida {
         PontoDePartida::EstanteEmL,
         PontoDePartida::BancadaBanheiroEmL,
         PontoDePartida::RoupeiroEmLDeCorrer,
+        PontoDePartida::BalcaoDeCantoPortaEmL,
+        PontoDePartida::AereoDeCantoPortaEmL,
+        PontoDePartida::BalcaoDeCantoComCarrossel,
+        PontoDePartida::BalcaoCegoComCantoMagico,
     ];
 
     /// Quantos trechos o ponto de partida monta: 1 para os retos, 2 para o L e 3 para o U (F2b).
@@ -2550,7 +2576,11 @@ impl PontoDePartida {
             | Self::ClosetEmL
             | Self::EstanteEmL
             | Self::BancadaBanheiroEmL
-            | Self::RoupeiroEmLDeCorrer => 2,
+            | Self::RoupeiroEmLDeCorrer
+            | Self::BalcaoDeCantoPortaEmL
+            | Self::AereoDeCantoPortaEmL
+            | Self::BalcaoDeCantoComCarrossel
+            | Self::BalcaoCegoComCantoMagico => 2,
             Self::RoupeiroEmU => 3,
             _ => 1,
         }
@@ -2560,7 +2590,11 @@ impl PontoDePartida {
     pub fn suspenso(self) -> bool {
         matches!(
             self,
-            Self::Aereo | Self::AereoBasculante | Self::Nicho | Self::AereoEmL
+            Self::Aereo
+                | Self::AereoBasculante
+                | Self::Nicho
+                | Self::AereoEmL
+                | Self::AereoDeCantoPortaEmL
         )
     }
 
@@ -2570,7 +2604,9 @@ impl PontoDePartida {
     /// seja, 2200 − altura (1850 com os 350 de fábrica).
     pub fn altura_de_instalacao(self, altura_da_caixa: f64) -> f64 {
         match self {
-            Self::Aereo | Self::Nicho | Self::AereoEmL => ALTURA_DA_BASE_DO_AEREO,
+            Self::Aereo | Self::Nicho | Self::AereoEmL | Self::AereoDeCantoPortaEmL => {
+                ALTURA_DA_BASE_DO_AEREO
+            }
             // Uma caixa mais alta que 2200 mm não afunda no piso: fica apoiada nele.
             Self::AereoBasculante => (TOPO_DOS_AEREOS - altura_da_caixa).max(0.0),
             _ => 0.0,
@@ -2607,6 +2643,31 @@ impl PontoDePartida {
             PontoDePartida::EstanteEmL => "Estante em L",
             PontoDePartida::BancadaBanheiroEmL => "Bancada de banheiro em L",
             PontoDePartida::RoupeiroEmLDeCorrer => "Roupeiro em L de correr",
+            PontoDePartida::BalcaoDeCantoPortaEmL => "Balcão de canto com porta em L",
+            PontoDePartida::AereoDeCantoPortaEmL => "Aéreo de canto com porta em L",
+            PontoDePartida::BalcaoDeCantoComCarrossel => "Balcão de canto com carrossel",
+            PontoDePartida::BalcaoCegoComCantoMagico => "Balcão cego com canto mágico",
+        }
+    }
+
+    /// Leva a dobradiça de ligação da porta de canto em L: são os de canto aberto com porta (a
+    /// folha de S, que para, é presa à de P, que passa).
+    pub fn usa_ligacao(self) -> bool {
+        matches!(
+            self,
+            Self::BalcaoDeCantoPortaEmL
+                | Self::AereoDeCantoPortaEmL
+                | Self::BalcaoDeCantoComCarrossel
+        )
+    }
+
+    /// A ferragem de canto que o ponto leva no vão de canto, e o tipo dela (carrossel ou canto
+    /// mágico). `None` nos pontos sem ferragem de canto.
+    pub fn ferragem_de_canto(self) -> Option<TipoFerragemDeCanto> {
+        match self {
+            Self::BalcaoDeCantoComCarrossel => Some(TipoFerragemDeCanto::Carrossel),
+            Self::BalcaoCegoComCantoMagico => Some(TipoFerragemDeCanto::CantoMagico),
+            _ => None,
         }
     }
 
@@ -2620,10 +2681,14 @@ impl PontoDePartida {
             | PontoDePartida::Gaveteiro
             | PontoDePartida::BalcaoMisto
             | PontoDePartida::AereoBasculante
-            | PontoDePartida::BalcaoDePia
-            | PontoDePartida::BalcaoEmL
+            | PontoDePartida::BalcaoDePia => Cozinha,
+            PontoDePartida::BalcaoEmL
             | PontoDePartida::BalcaoEmLAberto
-            | PontoDePartida::AereoEmL => Cozinha,
+            | PontoDePartida::AereoEmL
+            | PontoDePartida::BalcaoDeCantoPortaEmL
+            | PontoDePartida::AereoDeCantoPortaEmL
+            | PontoDePartida::BalcaoDeCantoComCarrossel
+            | PontoDePartida::BalcaoCegoComCantoMagico => CozinhaEmL,
             PontoDePartida::RoupeiroDeCorrer
             | PontoDePartida::RoupeiroEmL
             | PontoDePartida::RoupeiroEmU
@@ -2640,6 +2705,7 @@ impl PontoDePartida {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FamiliaDePartida {
     Cozinha,
+    CozinhaEmL,
     Dormitorio,
     SalaEEscritorio,
     Banheiro,
@@ -2647,8 +2713,9 @@ pub enum FamiliaDePartida {
 
 impl FamiliaDePartida {
     /// As famílias, na ordem das abas.
-    pub const TODAS: [FamiliaDePartida; 4] = [
+    pub const TODAS: [FamiliaDePartida; 5] = [
         FamiliaDePartida::Cozinha,
+        FamiliaDePartida::CozinhaEmL,
         FamiliaDePartida::Dormitorio,
         FamiliaDePartida::SalaEEscritorio,
         FamiliaDePartida::Banheiro,
@@ -2657,6 +2724,7 @@ impl FamiliaDePartida {
     pub fn nome(self) -> &'static str {
         match self {
             FamiliaDePartida::Cozinha => "Cozinha",
+            FamiliaDePartida::CozinhaEmL => "Cozinha em L",
             FamiliaDePartida::Dormitorio => "Dormitório",
             FamiliaDePartida::SalaEEscritorio => "Sala e escritório",
             FamiliaDePartida::Banheiro => "Banheiro",
@@ -2694,6 +2762,14 @@ pub struct PedidoDeInsercao {
     /// As roldanas da porta de correr (item sem usinagem), um kit por folha. Só no roupeiro de
     /// correr.
     pub roldanas: Option<String>,
+    /// A dobradiça de ligação entre as folhas da porta de canto em L (regra de dobradiça de
+    /// ligação). Só vale nos pontos com porta em L ([`PontoDePartida::usa_ligacao`]); neles é
+    /// obrigatória.
+    pub ligacao: Option<String>,
+    /// A ferragem de canto do vão de canto (carrossel ou canto mágico, regra de ferragem de
+    /// canto). Só vale nos pontos que a levam ([`PontoDePartida::ferragem_de_canto`]), e nela o
+    /// tipo tem de ser o do ponto; sem ela a inserção recusa.
+    pub ferragem_de_canto: Option<String>,
     /// A corrediça telescópica das gavetas (decisão F1): **obrigatória** nos pontos de
     /// partida com gaveteiro ([`PontoDePartida::usa_corredica`]) e ignorada nos outros. Quem
     /// monta o pedido a marca com a corrediça que o projeto já usa

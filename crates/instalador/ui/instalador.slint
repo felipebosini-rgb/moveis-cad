@@ -99,7 +99,8 @@ export struct Passo {
     atual: bool,
 }
 
-// Um botão da barra de baixo. `gesto` é o código que volta em `botao-clicado` (ver `telas.rs`),
+// Um botão da barra de baixo. `gesto` é a posição do botão na lista (o índice em
+// `Fluxo::botoes()`), que volta em `botao-clicado`; `telas.rs` traduz a posição para o gesto.
 // `estilo` é 0 (secundário), 1 (primário) ou 2 (perigo). Quem monta a lista é o `Fluxo::botoes()`.
 export struct BotaoTela {
     gesto: int,

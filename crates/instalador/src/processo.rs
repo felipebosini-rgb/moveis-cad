@@ -318,7 +318,9 @@ mod windows_impl {
     use windows::Win32::Graphics::Dxgi::{
         CreateDXGIFactory1, DXGI_ADAPTER_FLAG_SOFTWARE, IDXGIFactory1,
     };
-    use windows_sys::Win32::Foundation::{CloseHandle, ERROR_CANCELLED, FreeLibrary, GlobalFree};
+    use windows_sys::Win32::Foundation::{
+        CloseHandle, ERROR_CANCELLED, FreeLibrary, GlobalFree, HANDLE,
+    };
     use windows_sys::Win32::System::DataExchange::{
         CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData,
     };
@@ -327,8 +329,12 @@ mod windows_impl {
         GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock,
     };
     use windows_sys::Win32::System::Ole::CF_UNICODETEXT;
+    use windows_sys::Win32::Security::{
+        GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation,
+    };
     use windows_sys::Win32::System::Threading::{
-        CREATE_NO_WINDOW, GetExitCodeProcess, INFINITE, WaitForSingleObject,
+        CREATE_NO_WINDOW, GetCurrentProcess, GetExitCodeProcess, INFINITE, OpenProcessToken,
+        WaitForSingleObject,
     };
     use windows_sys::Win32::UI::Shell::{
         SEE_MASK_NOASYNC, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW, ShellExecuteExW,
@@ -366,11 +372,11 @@ mod windows_impl {
         h.finish()
     }
 
-    /// Relança este executável elevado (verbo `runas`) com os argumentos dados, espera o filho
-    /// terminar e devolve como ele terminou. Recusa do UAC vira [`ErroProcesso::UacRecusado`].
-    pub fn relancar_elevado(args: &[String]) -> Resultado<FimDoFilho> {
-        let exe = std::env::current_exe().map_err(falha_io)?;
-        let arquivo = caminho_wide(&exe);
+    /// Pede a este executável a elevação (verbo `runas`) com os argumentos dados e devolve o
+    /// handle do processo, que quem chama deve fechar. Recusa do UAC vira
+    /// [`ErroProcesso::UacRecusado`].
+    fn iniciar_elevado(exe: &Path, args: &[String]) -> Resultado<HANDLE> {
+        let arquivo = caminho_wide(exe);
         let verbo = wide("runas");
         let parametros = wide(&montar_linha_de_comando(args));
         // SAFETY: a struct é zerada e depois preenchida só com campos que o ShellExecuteExW lê; os
@@ -398,17 +404,49 @@ mod windows_impl {
                 detalhe: "o Windows não devolveu o processo elevado".into(),
             });
         }
+        Ok(info.hProcess)
+    }
+
+    /// Relança este executável elevado com os argumentos dados, espera o filho terminar e devolve
+    /// como ele terminou. Recusa do UAC vira [`ErroProcesso::UacRecusado`].
+    pub fn relancar_elevado(args: &[String]) -> Resultado<FimDoFilho> {
+        let exe = std::env::current_exe().map_err(falha_io)?;
+        let processo = iniciar_elevado(&exe, args)?;
         let mut codigo: u32 = 0;
         // SAFETY: o handle veio do ShellExecuteExW e é fechado logo abaixo.
         unsafe {
-            WaitForSingleObject(info.hProcess, INFINITE);
-            let ok = GetExitCodeProcess(info.hProcess, &mut codigo);
-            CloseHandle(info.hProcess);
+            WaitForSingleObject(processo, INFINITE);
+            let ok = GetExitCodeProcess(processo, &mut codigo);
+            CloseHandle(processo);
             if ok == 0 {
                 return Err(falha_io(io::Error::last_os_error()));
             }
         }
         Ok(fim_do_filho(codigo))
+    }
+
+    /// `true` quando este processo tem o token elevado (administrador com o UAC aprovado).
+    pub fn sou_administrador() -> bool {
+        let mut token: HANDLE = ptr::null_mut();
+        // SAFETY: GetCurrentProcess devolve pseudo-handle; OpenProcessToken grava o handle do token
+        // em `token`, que é fechado logo abaixo quando a chamada deu certo.
+        unsafe {
+            if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) == 0 {
+                return false;
+            }
+            let mut elevacao = TOKEN_ELEVATION { TokenIsElevated: 0 };
+            let mut tamanho: u32 = 0;
+            // SAFETY: o ponteiro aponta para um TOKEN_ELEVATION e o tamanho informado é o dele.
+            let ok = GetTokenInformation(
+                token,
+                TokenElevation,
+                (&mut elevacao as *mut TOKEN_ELEVATION).cast::<c_void>(),
+                std::mem::size_of::<TOKEN_ELEVATION>() as u32,
+                &mut tamanho,
+            );
+            CloseHandle(token);
+            ok != 0 && elevacao.TokenIsElevated != 0
+        }
     }
 
     /// Copia este executável para %TEMP% com um nome aleatório e devolve o caminho da cópia.
@@ -420,11 +458,24 @@ mod windows_impl {
     }
 
     /// Autocópia para desinstalar: copia este executável para %TEMP% e o relança com
-    /// `--copia-temporaria --pasta <p> --acao <acao>`, sem esperar. Quem chama deve sair logo em
-    /// seguida; a cópia faz o trabalho e se apaga ao fim (ver [`apagar_ao_sair`]).
-    pub fn iniciar_copia_temporaria(pasta: &Path, acao: &str) -> Resultado<()> {
+    /// `--copia-temporaria --pasta <p> --acao <acao>` e os `extras` (por exemplo, `--apagar-config`),
+    /// sem esperar. Com `elevada`, a cópia sobe pelo verbo `runas` (`--elevado` também entra na
+    /// linha), para o Windows pedir a permissão uma vez só. Quem chama deve sair logo em seguida;
+    /// a cópia faz o trabalho e se apaga ao fim (ver [`apagar_ao_sair`]).
+    pub fn iniciar_copia_temporaria(
+        pasta: &Path,
+        acao: &str,
+        extras: &[String],
+        elevada: bool,
+    ) -> Resultado<()> {
         let copia = copiar_para_temporario().map_err(falha_io)?;
-        let args = super::argumentos_do_relancamento(acao, pasta, false, true, &[]);
+        let args = super::argumentos_do_relancamento(acao, pasta, elevada, true, extras);
+        if elevada {
+            let processo = iniciar_elevado(&copia, &args)?;
+            // SAFETY: handle recebido do ShellExecuteExW; a cópia não é esperada, então só se fecha.
+            unsafe { CloseHandle(processo) };
+            return Ok(());
+        }
         Command::new(&copia)
             .args(&args)
             .current_dir(copia.parent().unwrap_or(Path::new("\\")))
@@ -570,7 +621,7 @@ mod windows_impl {
 #[cfg(windows)]
 pub use windows_impl::{
     abrir_programa, apagar_ao_sair, copiar_texto, iniciar_copia_temporaria, reduzir_movimento,
-    relancar_elevado, suporte_grafico,
+    relancar_elevado, sou_administrador, suporte_grafico,
 };
 
 #[cfg(not(windows))]
@@ -581,6 +632,13 @@ fn so_no_windows() -> ErroProcesso {
     }
 }
 
+/// Stub fora do Windows: não há elevação, então o instalador de teste roda direto (é como se
+/// fosse administrador).
+#[cfg(not(windows))]
+pub fn sou_administrador() -> bool {
+    true
+}
+
 /// Stub fora do Windows: relançar elevado não acontece (devolve erro).
 #[cfg(not(windows))]
 pub fn relancar_elevado(_args: &[String]) -> Resultado<FimDoFilho> {
@@ -589,7 +647,12 @@ pub fn relancar_elevado(_args: &[String]) -> Resultado<FimDoFilho> {
 
 /// Stub fora do Windows: não copia nada.
 #[cfg(not(windows))]
-pub fn iniciar_copia_temporaria(_pasta: &Path, _acao: &str) -> Resultado<()> {
+pub fn iniciar_copia_temporaria(
+    _pasta: &Path,
+    _acao: &str,
+    _extras: &[String],
+    _elevada: bool,
+) -> Resultado<()> {
     Err(so_no_windows())
 }
 

@@ -10,8 +10,10 @@
 //! ```
 //!
 //! `--acao` é a forma que o Windows usa em "Programas e Recursos" (`UninstallString` e
-//! `ModifyPath`). Para reparar, atualizar e desinstalar, sem `--pasta` a pasta é a do próprio
-//! executável, que fica dentro da instalação.
+//! `ModifyPath`). `--acao reparar` e `--acao desinstalar` abrem a janela na tela de manutenção
+//! (a desinstalação já na confirmação); as outras linhas com `--acao` e os subcomandos rodam na
+//! linha de comando, sem janela. Para reparar, atualizar e desinstalar, sem `--pasta` a pasta é a
+//! do próprio executável, que fica dentro da instalação.
 //!
 //! `--todos` inclui os componentes opcionais; `--todos-usuarios` escolhe o escopo de todos os
 //! usuários (registro em HKLM). Sem ele, a instalação é só para o usuário atual.
@@ -247,12 +249,25 @@ fn valor_de(args: &[String], flag: &str) -> Option<String> {
     args.get(posicao + 1).cloned()
 }
 
+/// A ação que abre a janela direto na manutenção: `--acao reparar` ou `--acao desinstalar`, as
+/// duas que "Programas e Recursos" grava. Outra ação de `--acao` segue para a linha de comando.
+fn acao_da_janela(args: &[String]) -> Option<Operacao> {
+    if !args.iter().any(|a| a == "--acao") {
+        return None;
+    }
+    match valor_de(args, "--acao")?.as_str() {
+        "reparar" => Some(Operacao::Reparar),
+        "desinstalar" => Some(Operacao::Desinstalar),
+        _ => None,
+    }
+}
+
 /// `true` quando a linha pede a janela: é um relançamento (`--elevado` ou `--copia-temporaria`),
-/// ou não tem nada além de `--pacote <zip>`. Qualquer outra coisa (subcomando, `--acao` de
-/// "Programas e Recursos") segue para a linha de comando.
+/// uma ação de "Programas e Recursos" (ver [`acao_da_janela`]), ou não tem nada além de
+/// `--pacote <zip>`. Qualquer outra coisa (subcomando) segue para a linha de comando.
 fn modo_janela(args: &[String]) -> bool {
     let relancamento = processo::interpretar_relancamento(args);
-    if relancamento.elevado || relancamento.copia_temporaria {
+    if relancamento.elevado || relancamento.copia_temporaria || acao_da_janela(args).is_some() {
         return true;
     }
     let mut restante = args.iter();
@@ -266,18 +281,21 @@ fn modo_janela(args: &[String]) -> bool {
     true
 }
 
-/// As opções de um relançamento, lidas da linha de comando. `--elevado` e `--copia-temporaria`
-/// são tirados antes da leitura normal (`interpretar`), que não os conhece.
-fn automatico(args: &[String]) -> Result<telas::Automatico, Falha> {
-    let relancamento = processo::interpretar_relancamento(args);
-    let limpos: Vec<String> = args
-        .iter()
+/// Tira de `args` as opções de relançamento (`--elevado` e `--copia-temporaria`), que a leitura
+/// normal (`interpretar`) não conhece.
+fn sem_opcoes_do_relancamento(args: &[String]) -> Vec<String> {
+    args.iter()
         .filter(|a| {
             a.as_str() != processo::OPCAO_ELEVADO && a.as_str() != processo::OPCAO_COPIA_TEMPORARIA
         })
         .cloned()
-        .collect();
-    let (comando, o) = interpretar(&limpos)?;
+        .collect()
+}
+
+/// As opções de um relançamento, lidas da linha de comando.
+fn automatico(args: &[String]) -> Result<telas::Automatico, Falha> {
+    let relancamento = processo::interpretar_relancamento(args);
+    let (comando, o) = interpretar(&sem_opcoes_do_relancamento(args))?;
     let operacao = match comando.as_str() {
         "instalar" => Operacao::Instalar,
         "atualizar" => Operacao::Atualizar,
@@ -309,8 +327,15 @@ fn inicio_da_janela(args: &[String]) -> Result<telas::Inicio, Falha> {
     } else {
         None
     };
+    let acao = acao_da_janela(args);
+    if acao.is_some() {
+        // Com a janela aberta na ação, as opções são conferidas como na linha de comando.
+        interpretar(&sem_opcoes_do_relancamento(args))?;
+    }
     Ok(telas::Inicio {
         pacote: valor_de(args, "--pacote").map(PathBuf::from),
+        pasta: valor_de(args, "--pasta").map(PathBuf::from),
+        acao,
         automatico,
     })
 }
@@ -447,10 +472,59 @@ mod testes {
     }
 
     #[test]
-    fn subcomando_e_acao_do_windows_ficam_na_linha_de_comando() {
+    fn subcomando_e_acao_que_nao_e_manutencao_ficam_na_linha_de_comando() {
         assert!(!modo_janela(&args(&["instalar", "--pasta", "C:\\X"])));
-        assert!(!modo_janela(&args(&["--acao", "desinstalar"])));
+        assert!(!modo_janela(&args(&["desinstalar", "--pasta", "C:\\X"])));
         assert!(!modo_janela(&args(&["info"])));
+        assert!(!modo_janela(&args(&["--acao", "atualizar", "--pasta", "C:\\X"])));
+    }
+
+    #[test]
+    fn acao_de_programas_e_recursos_abre_a_janela_na_manutencao() {
+        assert_eq!(
+            acao_da_janela(&args(&["--acao", "reparar", "--pasta", "C:\\X"])),
+            Some(Operacao::Reparar)
+        );
+        assert_eq!(
+            acao_da_janela(&args(&["--acao", "desinstalar"])),
+            Some(Operacao::Desinstalar)
+        );
+        assert!(modo_janela(&args(&["--acao", "desinstalar"])));
+        assert!(modo_janela(&args(&["--acao", "reparar", "--pasta", "C:\\X"])));
+    }
+
+    #[test]
+    fn acao_da_janela_so_vale_para_reparar_e_desinstalar() {
+        assert_eq!(acao_da_janela(&args(&["desinstalar"])), None);
+        assert_eq!(acao_da_janela(&args(&["--acao", "instalar"])), None);
+        assert_eq!(acao_da_janela(&args(&[])), None);
+    }
+
+    #[test]
+    fn inicio_da_janela_leva_a_acao_e_a_pasta() {
+        let inicio = inicio_da_janela(&args(&[
+            "--acao",
+            "desinstalar",
+            "--pasta",
+            "C:\\Program Files\\Axiordos\\Arq",
+            "--apagar-config",
+        ]))
+        .ok()
+        .expect("a ação de Programas e Recursos deve ser aceita");
+        assert_eq!(inicio.acao, Some(Operacao::Desinstalar));
+        assert_eq!(
+            inicio.pasta,
+            Some(PathBuf::from("C:\\Program Files\\Axiordos\\Arq"))
+        );
+        assert!(inicio.automatico.is_none());
+    }
+
+    #[test]
+    fn acao_da_janela_com_opcao_desconhecida_e_uso() {
+        assert!(matches!(
+            inicio_da_janela(&args(&["--acao", "reparar", "--nao-existe"])),
+            Err(Falha::Uso(_))
+        ));
     }
 
     #[test]

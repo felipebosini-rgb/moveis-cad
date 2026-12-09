@@ -25,6 +25,7 @@ use instalador::processo::{
 use instalador::sistema::{self, Sistema};
 use instalador::transacao::{self, Andamento, Contexto, Injecao, Relatorio};
 use instalador::{Codigo, Erro, pacote_embutido};
+use slint::winit_030::WinitWindowAccessor;
 use slint::{ComponentHandle, Model, ModelRc, VecModel};
 
 slint::include_modules!();
@@ -37,11 +38,14 @@ const ICONE_DESINSTALAR: &str = "M5 7h14M10 7V4h4v3M7 7l1 13h8l1-13";
 /// Intervalo da dica do andamento (o desenho troca a cada 4,2 s).
 const INTERVALO_DICA: Duration = Duration::from_millis(4200);
 
-/// O que a linha de comando pediu para a janela: o pacote de `--pacote` e, nos relançamentos
-/// (`--elevado` ou `--copia-temporaria`), a operação que começa sozinha.
+/// O que a linha de comando pediu para a janela: o pacote de `--pacote`, a pasta de `--pasta`, a
+/// ação de `--acao` (que abre a manutenção já nela) e, nos relançamentos (`--elevado` ou
+/// `--copia-temporaria`), a operação que começa sozinha.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Inicio {
     pub pacote: Option<PathBuf>,
+    pub pasta: Option<PathBuf>,
+    pub acao: Option<Operacao>,
     pub automatico: Option<Automatico>,
 }
 
@@ -102,6 +106,13 @@ pub fn abrir(inicio: Inicio) -> ExitCode {
     let mut fluxo = Fluxo::novo(entrada.clone());
     if let Some(erro) = erro_inicial {
         fluxo.falha_ao_abrir(erro);
+    } else if let Some(acao) = inicio.acao
+        && !fluxo.abrir_na_acao(acao)
+    {
+        fluxo.falha_ao_abrir(Erro::new(
+            Codigo::Registro,
+            "Não há instalação do Axiordos Arq para esta ação.",
+        ));
     }
     janela.set_versao(versao_da(&entrada).into());
     janela.set_versao_nova(entrada.pacote.versao.clone().into());
@@ -134,7 +145,7 @@ pub fn abrir(inicio: Inicio) -> ExitCode {
     atualizar();
     let _ = com_ponte(|p| p.janela.show());
     if let Some(auto) = automatico {
-        if let Some(Some(comando)) = com_ponte(|p| roteiro(&mut p.fluxo, &auto)) {
+        if let Some(Some(comando)) = com_ponte(|p| roteiro(&mut p.fluxo, &auto, &espaco_da_pasta)) {
             executar_comando(comando);
         }
         atualizar();
@@ -338,10 +349,13 @@ fn atualizar_andamento(fluxo: &Fluxo, janela: &JanelaInstalador) {
 fn montar(inicio: &Inicio) -> (fluxo::Entrada, Option<Erro>) {
     let ambiente = Ambiente::do_sistema();
     let sistema = sistema::padrao();
-    let pasta_do_exe = std::env::current_exe()
-        .ok()
-        .and_then(|exe| exe.parent().map(Path::to_path_buf));
-    let instalacao = achar_instalacao(sistema.as_ref(), pasta_do_exe.as_deref());
+    // A pasta de `--pasta` manda; sem ela, a pasta do próprio exe (onde fica o `instalacao.json`).
+    let pasta_preferida = inicio.pasta.clone().or_else(|| {
+        std::env::current_exe()
+            .ok()
+            .and_then(|exe| exe.parent().map(Path::to_path_buf))
+    });
+    let instalacao = achar_instalacao(sistema.as_ref(), pasta_preferida.as_deref());
     let mut erro = None;
     if let Some(i) = &instalacao
         && let Err(e) = transacao::recuperar_se_preciso(&i.pasta)
@@ -415,13 +429,13 @@ pub fn pacote_info(pacote: &Pacote) -> fluxo::PacoteInfo {
     }
 }
 
-/// A instalação existente: a pasta do próprio exe (se tiver `instalacao.json`), depois a entrada
-/// do Windows em todos os usuários e a do usuário atual.
+/// A instalação existente: a pasta preferida (se tiver `instalacao.json`), depois a entrada do
+/// Windows em todos os usuários e a do usuário atual.
 fn achar_instalacao(
     sistema: &dyn Sistema,
-    pasta_do_exe: Option<&Path>,
+    pasta_preferida: Option<&Path>,
 ) -> Option<fluxo::InstalacaoAtual> {
-    if let Some(pasta) = pasta_do_exe
+    if let Some(pasta) = pasta_preferida
         && let Some(i) = Instalacao::ler(pasta).ok().flatten()
     {
         return Some(fluxo::InstalacaoAtual {
@@ -466,7 +480,11 @@ fn versao_da(entrada: &fluxo::Entrada) -> String {
 /// telas que o usuário percorreria e devolve o comando que a tela Confirmar/Instalar geraria.
 /// Quando algo não pode seguir (por exemplo, a operação não está disponível), devolve `None`
 /// e a janela fica na tela em que parou.
-pub fn roteiro(fluxo: &mut Fluxo, auto: &Automatico) -> Option<Comando> {
+pub fn roteiro(
+    fluxo: &mut Fluxo,
+    auto: &Automatico,
+    espaco_de: &dyn Fn(&Path) -> u64,
+) -> Option<Comando> {
     match auto.operacao {
         Operacao::Instalar => {
             if fluxo.tela() == Tela::Boasvindas {
@@ -485,6 +503,7 @@ pub fn roteiro(fluxo: &mut Fluxo, auto: &Automatico) -> Option<Comando> {
             if let Some(pasta) = &auto.pasta {
                 fluxo.definir_pasta(pasta.clone());
             }
+            fluxo.definir_espaco_livre(espaco_de(&fluxo.pasta()));
             let desejadas = [
                 (fluxo::Opcao::Atalho, auto.atalho_area),
                 (fluxo::Opcao::AbrirAxarq, auto.associar),
@@ -516,21 +535,9 @@ pub fn roteiro(fluxo: &mut Fluxo, auto: &Automatico) -> Option<Comando> {
     }
 }
 
-/// Os argumentos do relançamento elevado de uma operação: `--elevado --acao <op> --pasta <p>`
-/// e as opções que a operação usa. `copia` indica que o processo é a cópia temporária.
-pub fn argumentos_de_relancamento(
-    comando: &Comando,
-    copia: bool,
-    pacote: Option<&Path>,
-) -> Option<Vec<String>> {
-    let acao = match comando {
-        Comando::Instalar(_) => "instalar",
-        Comando::Atualizar(_) => "atualizar",
-        Comando::Reparar(_) => "reparar",
-        Comando::Desinstalar(_) => "desinstalar",
-        _ => return None,
-    };
-    let pasta = comando.pasta()?;
+/// As opções que a operação leva na linha de comando, como a tela as escolheu: as da instalação e
+/// `--apagar-config` da desinstalação. Não inclui a pasta nem o pacote.
+pub fn opcoes_do_comando(comando: &Comando) -> Vec<String> {
     let mut extras: Vec<String> = Vec::new();
     match comando {
         Comando::Instalar(p) => {
@@ -550,6 +557,25 @@ pub fn argumentos_de_relancamento(
         Comando::Desinstalar(p) if p.apagar_config => extras.push("--apagar-config".into()),
         _ => {}
     }
+    extras
+}
+
+/// Os argumentos do relançamento elevado de uma operação: `--elevado --acao <op> --pasta <p>`
+/// e as opções que a operação usa. `copia` indica que o processo é a cópia temporária.
+pub fn argumentos_de_relancamento(
+    comando: &Comando,
+    copia: bool,
+    pacote: Option<&Path>,
+) -> Option<Vec<String>> {
+    let acao = match comando {
+        Comando::Instalar(_) => "instalar",
+        Comando::Atualizar(_) => "atualizar",
+        Comando::Reparar(_) => "reparar",
+        Comando::Desinstalar(_) => "desinstalar",
+        _ => return None,
+    };
+    let pasta = comando.pasta()?;
+    let mut extras = opcoes_do_comando(comando);
     if let Some(caminho) = pacote {
         extras.push("--pacote".into());
         extras.push(caminho.to_string_lossy().into_owned());
@@ -603,8 +629,22 @@ fn executar_comando(comando: Comando) {
 
 fn escolher_pasta() {
     if let Some(pasta) = rfd::FileDialog::new().pick_folder() {
-        com_ponte(|p| p.fluxo.definir_pasta(pasta));
+        com_ponte(|p| {
+            p.fluxo.definir_pasta(pasta);
+            medir_espaco(&mut p.fluxo);
+        });
     }
+}
+
+/// O espaço livre da pasta que vale agora (a do escopo escolhido ou a escolhida pela pessoa).
+fn espaco_da_pasta(pasta: &Path) -> u64 {
+    sistema::padrao().espaco_livre(pasta).unwrap_or(0)
+}
+
+/// Mede de novo o espaço livre na pasta que vale agora: o rodapé e Começar/Instalar dependem dele.
+fn medir_espaco(fluxo: &mut Fluxo) {
+    let pasta = fluxo.pasta();
+    fluxo.definir_espaco_livre(espaco_da_pasta(&pasta));
 }
 
 /// Começa a operação: pela cópia temporária (desinstalar de dentro da pasta), pela elevação
@@ -618,13 +658,16 @@ fn iniciar_operacao(comando: Comando) {
         && !inicio.copia()
         && e_copia_necessaria(&exe, &pedido.pasta)
     {
-        match processo::iniciar_copia_temporaria(&pedido.pasta, "desinstalar") {
+        // Com a instalação de todos os usuários, a cópia já sobe elevada (uma permissão só).
+        let elevada = precisa_elevar(escopo, processo::sou_administrador(), inicio.elevado());
+        let extras = opcoes_do_comando(&comando);
+        match processo::iniciar_copia_temporaria(&pedido.pasta, "desinstalar", &extras, elevada) {
             Ok(()) => sair(None, 0),
             Err(e) => falha(Erro::new(Codigo::Windows, e.to_string())),
         }
         return;
     }
-    if precisa_elevar(escopo, sou_administrador(), inicio.elevado())
+    if precisa_elevar(escopo, processo::sou_administrador(), inicio.elevado())
         && let Some(args) =
             argumentos_de_relancamento(&comando, inicio.copia(), inicio.pacote.as_deref())
     {
@@ -737,7 +780,6 @@ fn sair(abrir: Option<PathBuf>, codigo: u8) {
             }
         }
         if p.inicio.copia()
-            && !elevado
             && let Ok(exe) = std::env::current_exe()
         {
             let _ = processo::apagar_ao_sair(&exe);
@@ -747,9 +789,18 @@ fn sair(abrir: Option<PathBuf>, codigo: u8) {
     let _ = slint::quit_event_loop();
 }
 
-/// Gesto da tela: aplica no `Fluxo` e executa o comando que ele devolver.
+/// Gesto da tela: aplica no `Fluxo` e executa o comando que ele devolver. Trocar o escopo ou a
+/// pasta muda o espaço livre que vale, então ele é medido de novo.
 fn gesto(gesto: Gesto) {
-    if let Some(Some(comando)) = com_ponte(|p| p.fluxo.acionar(gesto)) {
+    let troca_pasta = matches!(gesto, Gesto::EscolherEscopo(_) | Gesto::AlterarPasta);
+    let comando = com_ponte(|p| {
+        let comando = p.fluxo.acionar(gesto);
+        if troca_pasta {
+            medir_espaco(&mut p.fluxo);
+        }
+        comando
+    });
+    if let Some(Some(comando)) = comando {
         executar_comando(comando);
     }
     atualizar();
@@ -792,9 +843,12 @@ fn ligar(janela: &JanelaInstalador) {
         });
     });
     janela.on_fechar(fechar_pela_janela);
-    // Arrastar a janela pela área vazia exige o backend do winit (não está nesta build); por
-    // enquanto o clique não faz nada.
-    janela.on_arrastar(|| {});
+    // Arrastar pela faixa de cima: o winit começa o arrasto com o botão do mouse ainda apertado.
+    janela.on_arrastar(|| {
+        com_ponte(|p| {
+            let _ = p.janela.window().with_winit_window(|w| w.drag_window());
+        });
+    });
     janela.on_alterar_pasta(|| gesto(Gesto::AlterarPasta));
     // Todos os botões da barra vêm por aqui: `posicao` é o índice em `Fluxo::botoes()` (ver
     // `atualizar_janela`). Só vale o botão habilitado; o gesto sai da lista atual.
@@ -924,55 +978,6 @@ fn aviso_do_requisito(indice: usize) -> &'static str {
     }
 }
 
-#[cfg(windows)]
-fn sou_administrador() -> bool {
-    use std::ffi::c_void;
-    use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
-    use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
-
-    const TOKEN_QUERY: u32 = 0x0008;
-    /// `TokenElevation` na enumeração TOKEN_INFORMATION_CLASS.
-    const TOKEN_ELEVATION: i32 = 20;
-
-    #[link(name = "advapi32")]
-    unsafe extern "system" {
-        fn GetTokenInformation(
-            token: HANDLE,
-            classe: i32,
-            informacao: *mut c_void,
-            tamanho: u32,
-            retorno: *mut u32,
-        ) -> i32;
-    }
-
-    let mut token: HANDLE = std::ptr::null_mut();
-    // SAFETY: GetCurrentProcess devolve pseudo-handle; OpenProcessToken grava o handle do token
-    // em `token`, que é fechado logo abaixo quando a chamada deu certo.
-    unsafe {
-        if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) == 0 {
-            return false;
-        }
-        let mut elevado: u32 = 0;
-        let mut tamanho: u32 = 0;
-        // SAFETY: `elevado` é um u32 (4 bytes), o tamanho informado bate com ele.
-        let ok = GetTokenInformation(
-            token,
-            TOKEN_ELEVATION,
-            (&mut elevado as *mut u32).cast::<c_void>(),
-            std::mem::size_of::<u32>() as u32,
-            &mut tamanho,
-        );
-        CloseHandle(token);
-        ok != 0 && elevado != 0
-    }
-}
-
-#[cfg(not(windows))]
-fn sou_administrador() -> bool {
-    // Fora do Windows não há elevação: o instalador de teste roda direto.
-    true
-}
-
 #[cfg(test)]
 mod testes {
     use super::*;
@@ -982,6 +987,14 @@ mod testes {
     use instalador::transacao::PedidoInstalar;
 
     const GIGA: u64 = 1 << 30;
+
+    fn espaco_de_teste(_: &Path) -> u64 {
+        10 * GIGA
+    }
+
+    fn pouco_espaco(_: &Path) -> u64 {
+        1 << 20
+    }
 
     fn entrada(instalacao: Option<InstalacaoAtual>, versao_do_pacote: &str) -> fluxo::Entrada {
         let computador = Computador {
@@ -1109,7 +1122,7 @@ mod testes {
             atalho_area: false,
             ..automatico(Operacao::Instalar)
         };
-        let Some(Comando::Instalar(pedido)) = roteiro(&mut fluxo, &auto) else {
+        let Some(Comando::Instalar(pedido)) = roteiro(&mut fluxo, &auto, &espaco_de_teste) else {
             panic!("o roteiro deve chegar a Instalar");
         };
         assert_eq!(pedido.pasta, PathBuf::from("D:\\Apps\\Arq"));
@@ -1124,7 +1137,7 @@ mod testes {
         let mut dados = entrada(None, "1.2.0");
         dados.computador.espaco_livre = 1 << 20;
         let mut fluxo = Fluxo::novo(dados);
-        assert!(roteiro(&mut fluxo, &automatico(Operacao::Instalar)).is_none());
+        assert!(roteiro(&mut fluxo, &automatico(Operacao::Instalar), &pouco_espaco).is_none());
         // Sem espaço, Começar fica desabilitado: a janela para nas boas-vindas.
         assert_eq!(fluxo.tela(), Tela::Boasvindas);
     }
@@ -1136,7 +1149,7 @@ mod testes {
             apagar_config: true,
             ..automatico(Operacao::Desinstalar)
         };
-        let Some(Comando::Desinstalar(pedido)) = roteiro(&mut fluxo, &auto) else {
+        let Some(Comando::Desinstalar(pedido)) = roteiro(&mut fluxo, &auto, &espaco_de_teste) else {
             panic!("o roteiro deve chegar a Desinstalar");
         };
         assert!(pedido.apagar_config);
@@ -1149,7 +1162,7 @@ mod testes {
     #[test]
     fn roteiro_nao_atualiza_sem_versao_nova() {
         let mut fluxo = Fluxo::novo(entrada(Some(instalado("1.2.0")), "1.2.0"));
-        assert!(roteiro(&mut fluxo, &automatico(Operacao::Atualizar)).is_none());
+        assert!(roteiro(&mut fluxo, &automatico(Operacao::Atualizar), &espaco_de_teste).is_none());
         assert_eq!(fluxo.tela(), Tela::Manutencao);
     }
 

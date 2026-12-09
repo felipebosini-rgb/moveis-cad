@@ -650,6 +650,21 @@ impl Fluxo {
         }
     }
 
+    /// Abre a manutenção já com a ação pedida pela linha de comando (`--acao`, vinda de
+    /// "Programas e Recursos"). Desinstalar vai direto à confirmação; as outras ficam marcadas na
+    /// tela de manutenção. Devolve `false` (e não muda nada) se não há instalação ou a ação não
+    /// está disponível.
+    pub fn abrir_na_acao(&mut self, operacao: Operacao) -> bool {
+        if self.tela != Tela::Manutencao || !self.acoes_disponiveis().contains(&operacao) {
+            return false;
+        }
+        self.acao = operacao;
+        if operacao == Operacao::Desinstalar {
+            self.tela = Tela::Confirmar;
+        }
+        true
+    }
+
     /// Aplica um clique. Devolve o comando que o `main` deve executar, se houver. Um gesto que
     /// não cabe na tela atual não faz nada e devolve `None`.
     pub fn acionar(&mut self, gesto: Gesto) -> Option<Comando> {
@@ -1949,6 +1964,39 @@ mod testes {
         assert_eq!(f.acionar(Gesto::Instalar), None);
         assert_eq!(f.acionar(Gesto::Confirmar), None);
         assert_eq!(f.tela(), Tela::Boasvindas);
+    }
+
+    #[test]
+    fn acao_da_linha_de_comando_reparar_fica_marcada_na_manutencao() {
+        let mut f = Fluxo::novo(entrada(10 * GB, Some("1.2.0"), false));
+        assert!(f.abrir_na_acao(Operacao::Reparar));
+        assert_eq!(f.tela(), Tela::Manutencao);
+        assert_eq!(f.acao(), Operacao::Reparar);
+    }
+
+    #[test]
+    fn acao_da_linha_de_comando_desinstalar_vai_direto_a_confirmacao() {
+        let mut f = Fluxo::novo(entrada(10 * GB, Some("1.2.0"), false));
+        assert!(f.abrir_na_acao(Operacao::Desinstalar));
+        assert_eq!(f.tela(), Tela::Confirmar);
+        assert_eq!(f.confirmacao().rotulo_botao, "Desinstalar");
+        assert!(matches!(
+            f.acionar(Gesto::Confirmar),
+            Some(Comando::Desinstalar(_))
+        ));
+    }
+
+    #[test]
+    fn acao_inicial_sem_instalacao_ou_indisponivel_nao_muda_nada() {
+        let mut sem = Fluxo::novo(entrada(10 * GB, None, false));
+        assert!(!sem.abrir_na_acao(Operacao::Desinstalar));
+        assert_eq!(sem.tela(), Tela::Boasvindas);
+
+        // Versão igual: Atualizar não existe, então a ação é recusada.
+        let mut f = Fluxo::novo(entrada(10 * GB, Some("1.2.0"), false));
+        assert!(!f.abrir_na_acao(Operacao::Atualizar));
+        assert_eq!(f.tela(), Tela::Manutencao);
+        assert_eq!(f.acao(), Operacao::Reparar);
     }
 
     #[test]

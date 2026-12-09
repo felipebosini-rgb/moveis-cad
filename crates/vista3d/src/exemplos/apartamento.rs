@@ -594,6 +594,8 @@ pub fn opcoes_do_apartamento(qualidade: QualidadeRealista) -> OpcoesRealista {
         intensidade_ceu: 0.35,
         exposicao_ev: 12.0,
         luzes: luzes_do_apartamento(),
+        // Fixture da fase A: o padrão do app liga a luz indireta (M8); quem a testa liga aqui.
+        luz_indireta: false,
         ..OpcoesRealista::default()
     }
 }

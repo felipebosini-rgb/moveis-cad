@@ -6,7 +6,7 @@
 //! `Sessao::inserir_movel_de_partida`, num passo só de desfazer. Nada aqui toca no Slint.
 
 use catalogo::CatalogoDaEmpresa;
-use editor::{PedidoDeInsercao, PontoDePartida, Sessao};
+use editor::{FamiliaDePartida, PedidoDeInsercao, PontoDePartida, Sessao};
 use modelo::{Medida, RegraFuracao};
 
 use crate::movel_ui::medida_positiva;
@@ -25,6 +25,8 @@ const DOBRADICA: usize = 9;
 const PUXADOR: usize = 10;
 const CORREDICA: usize = 11;
 const PISTAO: usize = 12;
+const TRILHO: usize = 13;
+const ROLDANAS: usize = 14;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Campo {
@@ -48,6 +50,9 @@ pub struct CampoTela {
 pub struct EstadoDeInsercao {
     pub aberta: bool,
     partida: PontoDePartida,
+    /// A família (aba) que o seletor mostra; é a do ponto escolhido, salvo quando a pessoa troca
+    /// de aba (ver [`Self::escolher_familia`]).
+    familia: FamiliaDePartida,
     nome: String,
     campos: Vec<Campo>,
     erro: String,
@@ -58,6 +63,7 @@ impl Default for EstadoDeInsercao {
         EstadoDeInsercao {
             aberta: false,
             partida: PontoDePartida::Balcao,
+            familia: PontoDePartida::Balcao.familia(),
             nome: String::new(),
             campos: Vec::new(),
             erro: String::new(),
@@ -128,6 +134,8 @@ impl EstadoDeInsercao {
             ("Puxador", e_puxador, true),
             ("Corrediça (gavetas)", e_corredica, true),
             ("Pistão (basculante)", e_pistao, true),
+            ("Trilho (portas de correr)", e_trilho, true),
+            ("Roldanas (portas de correr)", e_roldanas, true),
         ] {
             let o = ferragens(serve);
             let atual = if padrao { primeira(&o) } else { None };
@@ -169,9 +177,44 @@ impl EstadoDeInsercao {
         self.partida
     }
 
+    /// A família que o seletor mostra.
+    pub fn familia(&self) -> FamiliaDePartida {
+        self.familia
+    }
+
+    /// Os pontos da família que o seletor mostra, com o índice de cada um em
+    /// `PontoDePartida::TODOS` (é esse índice que `escolher_partida` recebe).
+    pub fn pontos_da_familia(&self) -> Vec<(usize, PontoDePartida)> {
+        PontoDePartida::TODOS
+            .iter()
+            .copied()
+            .enumerate()
+            .filter(|(_, p)| p.familia() == self.familia)
+            .collect()
+    }
+
+    /// Escolhe o ponto pelo índice em `PontoDePartida::TODOS`; a família passa a ser a dele.
     pub fn escolher_partida(&mut self, i: usize) {
         if let Some(p) = PontoDePartida::TODOS.get(i) {
             self.partida = *p;
+            self.familia = p.familia();
+        }
+    }
+
+    /// Troca de aba. Se o ponto escolhido já é da família, ele fica; senão vai o primeiro da
+    /// família.
+    pub fn escolher_familia(&mut self, i: usize) {
+        let Some(familia) = FamiliaDePartida::TODAS.get(i).copied() else {
+            return;
+        };
+        self.familia = familia;
+        if self.partida.familia() != familia
+            && let Some(p) = PontoDePartida::TODOS
+                .iter()
+                .copied()
+                .find(|p| p.familia() == familia)
+        {
+            self.partida = p;
         }
     }
 
@@ -179,15 +222,36 @@ impl EstadoDeInsercao {
         self.nome = nome.to_owned();
     }
 
-    /// As medidas digitadas no diálogo (largura, altura, profundidade da caixa, em mm); campo
-    /// vazio fica com a medida de fábrica do ponto de partida (`None`). A fonte do texto é o
-    /// que o campo mostra na hora de confirmar.
-    fn medidas(textos: [&str; 3]) -> Result<[Option<Medida>; 3], String> {
-        let mut medidas = [None; 3];
-        for (i, rotulo) in ["Largura", "Altura", "Profundidade"]
-            .into_iter()
-            .enumerate()
-        {
+    /// As larguras digitadas dos trechos A, B e C (em mm), na ordem; campo vazio = a de fábrica
+    /// (`None`). Os trechos que o ponto não tem chegam vazios e a sessão os ignora. O rótulo do
+    /// erro é o do campo que o ponto mostra (o A é "Largura" no reto).
+    pub fn larguras(&self, textos: [&str; 3]) -> Result<[Option<Medida>; 3], String> {
+        let rotulos = [self.rotulo_da_largura(), "Largura B", "Largura C"];
+        let mut larguras = [None; 3];
+        for (i, rotulo) in rotulos.into_iter().enumerate() {
+            let texto = textos[i].trim();
+            if !texto.is_empty() {
+                larguras[i] = Some(medida_positiva(texto).map_err(|e| format!("{rotulo}: {e}"))?);
+            }
+        }
+        Ok(larguras)
+    }
+
+    /// O rótulo do campo da largura: "Largura A" nos pontos com mais de um trecho.
+    pub fn rotulo_da_largura(&self) -> &'static str {
+        if self.partida.trechos() > 1 {
+            "Largura A"
+        } else {
+            "Largura"
+        }
+    }
+
+    /// As medidas digitadas no diálogo (altura e profundidade da caixa, em mm); campo vazio fica
+    /// com a medida de fábrica do ponto de partida (`None`). A largura de cada trecho não passa
+    /// por aqui: vai no pedido. A fonte do texto é o que o campo mostra na hora de confirmar.
+    fn medidas(textos: [&str; 2]) -> Result<[Option<Medida>; 2], String> {
+        let mut medidas = [None; 2];
+        for (i, rotulo) in ["Altura", "Profundidade"].into_iter().enumerate() {
             let texto = textos[i].trim();
             if !texto.is_empty() {
                 medidas[i] = Some(medida_positiva(texto).map_err(|e| format!("{rotulo}: {e}"))?);
@@ -279,6 +343,15 @@ impl EstadoDeInsercao {
                 self.partida.nome().to_lowercase()
             ));
         }
+        // O roupeiro de correr não sai sem trilho (o motor avisaria "item ausente").
+        let trilho = codigo(TRILHO);
+        if self.partida.usa_correr() && trilho.is_none() {
+            return Err(format!(
+                "Escolha o trilho das portas de correr para inserir o {}. Importe o catálogo \
+                 da empresa se não há item com a regra \"trilho\" nele.",
+                self.partida.nome().to_lowercase()
+            ));
+        }
         Ok(PedidoDeInsercao {
             partida: self.partida,
             nome: if nome.is_empty() {
@@ -299,7 +372,10 @@ impl EstadoDeInsercao {
             dobradica: codigo(DOBRADICA),
             puxador: codigo(PUXADOR),
             pistao: codigo(PISTAO),
+            trilho,
+            roldanas: codigo(ROLDANAS),
             corredica,
+            larguras: [None; 3],
         })
     }
 }
@@ -327,6 +403,12 @@ fn e_corredica(r: &RegraFuracao) -> bool {
 }
 fn e_pistao(r: &RegraFuracao) -> bool {
     matches!(r, RegraFuracao::Pistao(_))
+}
+fn e_trilho(r: &RegraFuracao) -> bool {
+    matches!(r, RegraFuracao::Trilho(_))
+}
+fn e_roldanas(r: &RegraFuracao) -> bool {
+    matches!(r, RegraFuracao::SemUsinagem)
 }
 
 // ------------------------------------------------------------------------------------------
@@ -356,11 +438,28 @@ pub fn espelhar(app: &Janela, i: &EstadoDeInsercao) {
     if !i.aberta {
         return;
     }
-    ui.set_partidas(ModelRc::new(VecModel::from(
-        PontoDePartida::TODOS
+    ui.set_familias(ModelRc::new(VecModel::from(
+        FamiliaDePartida::TODAS
             .iter()
-            .map(|p| SharedString::from(p.nome()))
+            .map(|f| SharedString::from(f.nome()))
             .collect::<Vec<_>>(),
+    )));
+    ui.set_familia(
+        FamiliaDePartida::TODAS
+            .iter()
+            .position(|f| *f == i.familia())
+            .unwrap_or(0) as i32,
+    );
+    // Só os pontos da família atual; cada um com o índice global, que é o que a escolha usa.
+    let pontos = i.pontos_da_familia();
+    ui.set_partidas(ModelRc::new(VecModel::from(
+        pontos
+            .iter()
+            .map(|(_, p)| SharedString::from(p.nome()))
+            .collect::<Vec<_>>(),
+    )));
+    ui.set_partidas_indices(ModelRc::new(VecModel::from(
+        pontos.iter().map(|(k, _)| *k as i32).collect::<Vec<_>>(),
     )));
     ui.set_partida(
         PontoDePartida::TODOS
@@ -380,6 +479,8 @@ pub fn espelhar(app: &Janela, i: &EstadoDeInsercao) {
     )));
     ui.set_erro(i.erro().into());
     ui.set_rotulo_altura(i.rotulo_da_altura().into());
+    ui.set_rotulo_largura(i.rotulo_da_largura().into());
+    ui.set_trechos(i.partida().trechos() as i32);
     ui.set_sem_chapas(i.sem_chapas());
 }
 
@@ -397,13 +498,25 @@ pub fn ligar(ctx: &Ctx) {
     }
 
     // Só em compilações de teste (capturas de tela sob Xvfb, onde ninguém clica):
-    // `AXIORDOS_TESTE_INSERIR=abrir` abre o diálogo; `=inserir` insere o móvel de partida.
+    // `AXIORDOS_TESTE_INSERIR=abrir` abre o diálogo; `=inserir` insere o móvel de partida;
+    // `=abrir_l` abre o diálogo já no balcão em L (a captura do diálogo com "Largura A/B").
     if cfg!(debug_assertions)
         && let Some(modo) = std::env::var_os("AXIORDOS_TESTE_INSERIR")
     {
         let confirmar = modo == "inserir";
+        let em_l = modo == "abrir_l";
+        // As larguras B e C ficam no global do Slint: limpa-as como a janela de verdade faz ao abrir.
+        ui.set_largura_b_texto("".into());
+        ui.set_largura_c_texto("".into());
         mudar(ctx, |e| {
             e.insercao.abrir(e.catalogo.catalogo());
+            if em_l
+                && let Some(i) = PontoDePartida::TODOS
+                    .iter()
+                    .position(|p| *p == PontoDePartida::BalcaoEmL)
+            {
+                e.insercao.escolher_partida(i);
+            }
             if let Some(corredica) = e.projeto.sessao.corredica_do_projeto() {
                 e.insercao
                     .preferir_corredica(&corredica.codigo, &corredica.nome);
@@ -426,13 +539,17 @@ pub fn ligar(ctx: &Ctx) {
         ui.on_abrir_tela(move || {
             ctx.com_estado_e_janela(|app, e| {
                 e.insercao.abrir(e.catalogo.catalogo());
+                // As larguras B e C são do global do Slint, não do estado: abrir o diálogo as
+                // limpa (senão uma B de inserção anterior reaparece, M4 da revisão do F2b-2).
+                let ui = app.global::<InserirUi>();
+                ui.set_largura_b_texto("".into());
+                ui.set_largura_c_texto("".into());
                 // A corrediça que o projeto já usa vem marcada no campo.
                 if let Some(corredica) = e.projeto.sessao.corredica_do_projeto() {
                     e.insercao
                         .preferir_corredica(&corredica.codigo, &corredica.nome);
                 }
                 let (referencia, folga) = referencia_da_fita(&e.projeto.sessao);
-                let ui = app.global::<InserirUi>();
                 ui.set_referencia(referencia.into());
                 ui.set_referencia_folga(folga.into());
                 espelhar(app, &e.insercao);
@@ -452,6 +569,12 @@ pub fn ligar(ctx: &Ctx) {
     }
     {
         let ctx = ctx.clone();
+        ui.on_escolher_familia(move |i| {
+            mudar(&ctx, |e| e.insercao.escolher_familia(i.max(0) as usize));
+        });
+    }
+    {
+        let ctx = ctx.clone();
         ui.on_ciclar(move |campo, passo| {
             mudar(&ctx, |e| e.insercao.ciclar(campo.max(0) as usize, passo));
         });
@@ -467,52 +590,65 @@ pub fn ligar(ctx: &Ctx) {
     }
     {
         let ctx = ctx.clone();
-        ui.on_confirmar(move |largura, altura, profundidade| {
-            mudar(&ctx, |e| {
-                let pedido = match e.insercao.pedido() {
-                    Ok(p) => p,
-                    Err(erro) => {
-                        e.insercao.definir_erro(erro);
-                        return;
+        ui.on_confirmar(
+            move |largura_a, altura, profundidade, largura_b, largura_c| {
+                mudar(&ctx, |e| {
+                    let mut pedido = match e.insercao.pedido() {
+                        Ok(p) => p,
+                        Err(erro) => {
+                            e.insercao.definir_erro(erro);
+                            return;
+                        }
+                    };
+                    // As larguras dos trechos vão no pedido; a altura e a profundidade, nas medidas.
+                    // Só contam os trechos do ponto escolhido: um B digitado num L, depois trocado por
+                    // um ponto reto, não barra a inserção.
+                    let trechos = e.insercao.partida().trechos();
+                    let texto_b = if trechos > 1 { largura_b.as_str() } else { "" };
+                    let texto_c = if trechos > 2 { largura_c.as_str() } else { "" };
+                    pedido.larguras =
+                        match e.insercao.larguras([largura_a.as_str(), texto_b, texto_c]) {
+                            Ok(larguras) => larguras,
+                            Err(erro) => {
+                                e.insercao.definir_erro(erro);
+                                return;
+                            }
+                        };
+                    let medidas =
+                        match EstadoDeInsercao::medidas([altura.as_str(), profundidade.as_str()]) {
+                            Ok(medidas) => medidas,
+                            Err(erro) => {
+                                e.insercao.definir_erro(erro);
+                                return;
+                            }
+                        };
+                    match e.projeto.sessao.inserir_movel_com_medidas(
+                        &pedido,
+                        e.catalogo.catalogo(),
+                        medidas,
+                    ) {
+                        Ok((movel, resultado)) => {
+                            e.insercao.fechar();
+                            e.projeto.sessao.enquadrar_selecao();
+                            // As pendências do motor vão para o painel do móvel que ficou
+                            // selecionado, como numa edição.
+                            e.painel_movel.mostrar_pendencias(
+                                movel,
+                                resultado
+                                    .pendencias()
+                                    .iter()
+                                    .map(ToString::to_string)
+                                    .collect(),
+                            );
+                        }
+                        // A sessão já deixou a frase na barra de status; o diálogo mostra também.
+                        Err(erro) => e
+                            .insercao
+                            .definir_erro(format!("Não foi possível inserir: {erro}")),
                     }
-                };
-                let medidas = match EstadoDeInsercao::medidas([
-                    largura.as_str(),
-                    altura.as_str(),
-                    profundidade.as_str(),
-                ]) {
-                    Ok(medidas) => medidas,
-                    Err(erro) => {
-                        e.insercao.definir_erro(erro);
-                        return;
-                    }
-                };
-                match e.projeto.sessao.inserir_movel_com_medidas(
-                    &pedido,
-                    e.catalogo.catalogo(),
-                    medidas,
-                ) {
-                    Ok((movel, resultado)) => {
-                        e.insercao.fechar();
-                        e.projeto.sessao.enquadrar_selecao();
-                        // As pendências do motor vão para o painel do móvel que ficou
-                        // selecionado, como numa edição.
-                        e.painel_movel.mostrar_pendencias(
-                            movel,
-                            resultado
-                                .pendencias()
-                                .iter()
-                                .map(ToString::to_string)
-                                .collect(),
-                        );
-                    }
-                    // A sessão já deixou a frase na barra de status; o diálogo mostra também.
-                    Err(erro) => e
-                        .insercao
-                        .definir_erro(format!("Não foi possível inserir: {erro}")),
-                }
-            });
-        });
+                });
+            },
+        );
     }
 }
 
@@ -819,7 +955,8 @@ mod testes {
         let p = e.pedido().unwrap();
         assert_eq!(p.nome.as_deref(), Some("Balcão da pia"));
         assert_eq!(p.partida, PontoDePartida::Torre);
-        e.escolher_partida(9);
+        // Índice fora da lista (são 12 pontos): a escolha não muda.
+        e.escolher_partida(99);
         assert_eq!(e.partida(), PontoDePartida::Torre);
 
         let mut vazio = EstadoDeInsercao::default();
@@ -846,43 +983,39 @@ mod testes {
 
     #[test]
     fn medidas_digitadas_vazias_ficam_com_as_de_fabrica() {
-        assert_eq!(EstadoDeInsercao::medidas(["", "  ", ""]), Ok([None; 3]));
+        assert_eq!(EstadoDeInsercao::medidas(["", "  "]), Ok([None; 2]));
     }
 
     #[test]
     fn medidas_digitadas_aceitam_unidades_e_arredondam_ao_decimo() {
-        let medidas = EstadoDeInsercao::medidas(["72cm", " 1200 ", "0,56m"]).unwrap();
+        let medidas = EstadoDeInsercao::medidas(["1200", "0,56m"]).unwrap();
         assert_eq!(
             medidas,
             [
-                Some(Medida::de_decimos(7200)),
                 Some(Medida::de_decimos(12000)),
                 Some(Medida::de_decimos(5600)),
             ]
         );
-        // Só um campo preenchido: os outros ficam `None`.
+        // Só um campo preenchido: o outro fica `None`.
         assert_eq!(
-            EstadoDeInsercao::medidas(["", "900,04", ""]).unwrap(),
-            [None, Some(Medida::de_decimos(9000)), None]
+            EstadoDeInsercao::medidas(["900,04", ""]).unwrap(),
+            [Some(Medida::de_decimos(9000)), None]
         );
     }
 
     #[test]
     fn medidas_digitadas_invalidas_dizem_qual_campo_e_porque() {
-        let erro = |textos: [&str; 3]| EstadoDeInsercao::medidas(textos).unwrap_err();
+        let erro = |textos: [&str; 2]| EstadoDeInsercao::medidas(textos).unwrap_err();
         // O "1.200" é ambíguo (milhar ou decimal?).
-        let e = erro(["1.200", "", ""]);
-        assert!(e.starts_with("Largura: ") && e.contains("ambígu"), "{e}");
-        assert!(erro(["", "abc", ""]).starts_with("Altura: "));
-        assert!(erro(["", "", "-5"]).starts_with("Profundidade: "));
+        let e = erro(["1.200", ""]);
+        assert!(e.starts_with("Altura: ") && e.contains("ambígu"), "{e}");
+        assert!(erro(["abc", ""]).starts_with("Altura: "));
+        assert!(erro(["", "-5"]).starts_with("Profundidade: "));
         // 0,04 mm arredonda para 0: não é uma medida positiva.
-        assert_eq!(
-            erro(["0,04", "", ""]),
-            "Largura: Informe uma medida positiva."
-        );
-        assert!(erro(["0", "", ""]).starts_with("Largura: "));
+        assert_eq!(erro(["0,04", ""]), "Altura: Informe uma medida positiva.");
+        assert!(erro(["0", ""]).starts_with("Altura: "));
         // Grande demais para o programa: a frase não é a de "positiva".
-        let e = erro(["", "99999999999999m", ""]);
+        let e = erro(["99999999999999m", ""]);
         assert!(e.contains("fora do que o programa aceita"), "{e}");
         assert!(!e.contains("positiva"), "{e}");
     }
@@ -895,7 +1028,10 @@ mod testes {
             e.escolher_partida(i);
             let esperado = if matches!(
                 partida,
-                PontoDePartida::Aereo | PontoDePartida::AereoBasculante | PontoDePartida::Nicho
+                PontoDePartida::Aereo
+                    | PontoDePartida::AereoBasculante
+                    | PontoDePartida::Nicho
+                    | PontoDePartida::AereoEmL
             ) {
                 "Altura"
             } else {
@@ -912,15 +1048,16 @@ mod testes {
         e.abrir(&catalogo());
         let pedido = e.pedido().unwrap();
         let mut s = Sessao::nova();
-        let medidas = EstadoDeInsercao::medidas(["3000", "", ""]).unwrap();
+        let mut largo = pedido.clone();
+        largo.larguras[0] = Some(medida_positiva("3000").unwrap());
         let erro = s
-            .inserir_movel_com_medidas(&pedido, &catalogo(), medidas)
+            .inserir_movel_com_medidas(&largo, &catalogo(), [None, None])
             .unwrap_err();
         assert_eq!(
             erro.to_string(),
             "A largura de 3000 mm passa do tamanho da chapa (2750 × 1850 mm)."
         );
-        let medidas = EstadoDeInsercao::medidas(["", "", "3cm"]).unwrap();
+        let medidas = EstadoDeInsercao::medidas(["", "3cm"]).unwrap();
         let erro = s
             .inserir_movel_com_medidas(&pedido, &catalogo(), medidas)
             .unwrap_err();
@@ -930,7 +1067,7 @@ mod testes {
         );
         assert!(s.projeto().moveis().is_empty());
         // A altura é a total, com os pés: 870 → caixa de 770.
-        let medidas = EstadoDeInsercao::medidas(["", "870", ""]).unwrap();
+        let medidas = EstadoDeInsercao::medidas(["870", ""]).unwrap();
         let (m, _) = s
             .inserir_movel_com_medidas(&pedido, &catalogo(), medidas)
             .unwrap();
@@ -952,5 +1089,104 @@ mod testes {
         e.definir_erro("não deu");
         e.fechar();
         assert!(!e.aberta && e.erro().is_empty());
+    }
+
+    #[test]
+    fn o_erro_da_largura_usa_o_rotulo_do_campo_do_ponto() {
+        let mut e = EstadoDeInsercao::default();
+        e.abrir(&catalogo());
+        let pos = |p: PontoDePartida| PontoDePartida::TODOS.iter().position(|q| *q == p).unwrap();
+        // No reto o campo é "Largura", e o erro também (não "Largura A").
+        e.escolher_partida(pos(PontoDePartida::Balcao));
+        assert!(
+            e.larguras(["0", "", ""])
+                .unwrap_err()
+                .starts_with("Largura: ")
+        );
+        e.escolher_partida(pos(PontoDePartida::BalcaoEmL));
+        assert!(
+            e.larguras(["0", "", ""])
+                .unwrap_err()
+                .starts_with("Largura A: ")
+        );
+        assert!(
+            e.larguras(["1200", "0", ""])
+                .unwrap_err()
+                .starts_with("Largura B: ")
+        );
+        e.escolher_partida(pos(PontoDePartida::RoupeiroEmU));
+        assert!(
+            e.larguras(["", "", "0"])
+                .unwrap_err()
+                .starts_with("Largura C: ")
+        );
+        assert_eq!(e.rotulo_da_largura(), "Largura A");
+    }
+
+    /// O seletor de `inserir.slint` mostra a família escolhida numa grade de 3 × 4: cada ponto
+    /// da família tem uma casa, e cada ponto de partida está numa família só.
+    #[test]
+    fn o_seletor_mostra_so_a_familia_escolhida_numa_grade_de_3_por_4() {
+        let mut e = EstadoDeInsercao::default();
+        e.abrir(&catalogo());
+        let mut vistos = Vec::new();
+        for (i, familia) in FamiliaDePartida::TODAS.iter().enumerate() {
+            e.escolher_familia(i);
+            assert_eq!(e.familia(), *familia);
+            let pontos = e.pontos_da_familia();
+            assert!(
+                pontos.len() <= 12,
+                "{}: {} pontos",
+                familia.nome(),
+                pontos.len()
+            );
+            for (k, p) in &pontos {
+                assert_eq!(PontoDePartida::TODOS[*k], *p);
+                assert_eq!(p.familia(), *familia);
+                vistos.push(*p);
+            }
+        }
+        assert_eq!(vistos.len(), PontoDePartida::TODOS.len());
+    }
+
+    /// Trocar de aba mantém o ponto atual se ele já é da família; senão vai o primeiro dela. E a
+    /// escolha de um ponto leva a aba dele.
+    #[test]
+    fn trocar_de_familia_mantem_o_ponto_so_quando_ele_e_da_familia() {
+        let mut e = EstadoDeInsercao::default();
+        e.abrir(&catalogo());
+        let pos = |p: PontoDePartida| PontoDePartida::TODOS.iter().position(|q| *q == p).unwrap();
+        e.escolher_partida(pos(PontoDePartida::BalcaoEmL));
+        assert_eq!(e.familia(), FamiliaDePartida::Cozinha);
+        e.escolher_familia(2); // Sala e escritório
+        assert_eq!(e.familia(), FamiliaDePartida::SalaEEscritorio);
+        assert_eq!(e.partida(), PontoDePartida::Nicho, "primeiro da sala");
+        e.escolher_familia(3); // Banheiro
+        assert_eq!(e.partida(), PontoDePartida::BancadaBanheiroEmL);
+        e.escolher_familia(1); // Dormitório
+        assert_eq!(e.partida(), PontoDePartida::RoupeiroDeCorrer);
+        e.escolher_partida(pos(PontoDePartida::ClosetEmL));
+        assert_eq!(e.familia(), FamiliaDePartida::Dormitorio);
+        e.escolher_familia(1);
+        assert_eq!(
+            e.partida(),
+            PontoDePartida::ClosetEmL,
+            "o ponto atual é da família"
+        );
+    }
+
+    #[test]
+    fn os_trechos_de_cada_ponto_batem_com_a_receita_que_o_motor_monta() {
+        let c = crate::movel_ui::testes::catalogo();
+        for partida in PontoDePartida::TODOS {
+            let mut s = Sessao::nova();
+            let p = PedidoDeInsercao {
+                partida,
+                ..crate::movel_ui::testes::pedido()
+            };
+            let m = s.inserir_movel_de_partida(&p, &c).unwrap();
+            let trechos = s.parametros_do_movel(m).unwrap().trechos;
+            assert_eq!(trechos, partida.trechos(), "{partida:?}");
+        }
     }
 }

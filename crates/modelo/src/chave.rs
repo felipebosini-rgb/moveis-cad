@@ -30,6 +30,16 @@ pub enum Papel {
     Rodape,
     Tamponamento,
     Fechamento,
+    /// Folha de uma porta de correr. Fica depois de `Fechamento` e antes de `Outro` para não
+    /// mudar a ordem (`Ord`) das chaves que já existem.
+    PortaCorrer,
+    /// Régua de ajuste: a chapa vertical que ocupa a folga de um canto cego (F2b). Fica depois
+    /// de `PortaCorrer` e antes de `Outro` para não mudar a ordem (`Ord`) das chaves existentes.
+    Regua,
+    /// Reforço de canto do trecho que para, no canto aberto (F2c): a peça que ocupa o lugar da
+    /// lateral da ponta de canto. É peça da caixa, como uma lateral. Fica depois de `Regua` e
+    /// antes de `Outro` para não mudar a ordem (`Ord`) das chaves existentes.
+    ReforcoDeCanto,
     /// Chapa manual com nome dado pelo usuário.
     Outro(String),
 }
@@ -58,6 +68,9 @@ impl Papel {
             Papel::Rodape => "Rodapé",
             Papel::Tamponamento => "Tamponamento",
             Papel::Fechamento => "Fechamento",
+            Papel::PortaCorrer => "Porta de correr",
+            Papel::Regua => "Régua de ajuste",
+            Papel::ReforcoDeCanto => "Reforço de canto",
             Papel::Outro(nome) => nome,
         }
     }
@@ -124,7 +137,7 @@ impl std::fmt::Display for Chave {
 /// Tipo de uma ferragem gerada pelo motor de caixa.
 ///
 /// No JSON: `"minifix"`, `"cavilha"`, `"parafuso"`, `"dobradica"`, `"corredica"`,
-/// `"suporte"`, `"puxador"`, `"pistao"`.
+/// `"suporte"`, `"puxador"`, `"pistao"`, `"trilho"`, `"roldana"`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TipoFerragem {
@@ -139,6 +152,10 @@ pub enum TipoFerragem {
     Puxador,
     /// Pistão a gás (articulador) da frente basculante.
     Pistao,
+    /// Metade (a de cima ou a de baixo) do trilho da porta de correr.
+    Trilho,
+    /// Roldanas de uma folha da porta de correr.
+    Roldana,
 }
 
 impl TipoFerragem {
@@ -153,6 +170,8 @@ impl TipoFerragem {
             TipoFerragem::Suporte => "suporte",
             TipoFerragem::Puxador => "puxador",
             TipoFerragem::Pistao => "pistao",
+            TipoFerragem::Trilho => "trilho",
+            TipoFerragem::Roldana => "roldana",
         }
     }
 
@@ -167,6 +186,8 @@ impl TipoFerragem {
             TipoFerragem::Suporte => "suporte de prateleira",
             TipoFerragem::Puxador => "puxador",
             TipoFerragem::Pistao => "pistão",
+            TipoFerragem::Trilho => "trilho de correr",
+            TipoFerragem::Roldana => "roldanas",
         }
     }
 }

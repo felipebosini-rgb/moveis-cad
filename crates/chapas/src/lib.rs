@@ -18,7 +18,7 @@
 //!   simulação ([`comparar_movel`]).
 //! - [`livre`]: [`aplicar_ferragem`] no móvel livre.
 //! - [`pontos_de_partida`]: as receitas de partida da biblioteca (balcão, aéreo, torre, gaveteiro,
-//!   balcão misto, aéreo basculante, nicho e balcão de pia).
+//!   balcão misto, aéreo basculante, nicho, balcão de pia e roupeiro de correr).
 //!
 //! # Geometria do móvel
 //!
@@ -61,4 +61,17 @@ pub use verificacao::{Achado, verificar, verificar_moveis};
 ///
 /// - 1 e 2: versões anteriores ao pistão (ver o histórico do git).
 /// - 3: pistão (articulador) da frente basculante (`RegraFuracao::Pistao`, `Frente::pistao`).
-pub const VERSAO_MOTOR: u32 = 3;
+/// - 4: portas de correr com trilho (`TipoFrente::Correr`, `RegraFuracao::Trilho`, `Papel::PortaCorrer`,
+///   recuo do interior; montagem por dentro e por fora, esta com o tampo e a base avançando
+///   para a frente). As receitas sem frente de correr geram o mesmo de antes.
+/// - 5: cantos entre trechos (L e U, F2a).
+/// - 6: régua de ajuste do canto como chapa ([`Papel::Regua`](modelo::Papel), F2b). Com régua
+///   zero (e nos móveis de um trecho) as chapas são as de antes.
+/// - 7: canto aberto (F2c). No canto aberto compatível a lateral da ponta de canto do trecho que
+///   para sai, entra o reforço de canto ([`Papel::ReforcoDeCanto`](modelo::Papel)) e a prateleira
+///   do trecho que passa vira prateleira de canto (com recorte). Cego, régua e móveis de um
+///   trecho geram as mesmas chapas de antes.
+/// - 8: coluna de canto no canto aberto: a régua do canto vale também no aberto (a mesma folga
+///   e a mesma peça ([`Papel::Regua`](modelo::Papel)) do cego, ao lado do reforço de canto). Com
+///   régua zero, cego e móveis de um trecho geram as mesmas chapas de antes.
+pub const VERSAO_MOTOR: u32 = 8;

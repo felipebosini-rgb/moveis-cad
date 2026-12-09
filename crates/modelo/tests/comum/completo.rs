@@ -90,6 +90,7 @@ pub fn aereo() -> Movel {
         dobradica: Some(id(DOBRADICA)),
         puxador: None,
         pistao: None,
+        correr: None,
     };
     // A frente basculante leva o pistão (articulador); as outras não.
     let com_pistao = |mut f: Frente| {
@@ -97,6 +98,7 @@ pub fn aereo() -> Movel {
         f
     };
     let receita = Receita {
+        cantos: Vec::new(),
         motor: 1,
         trechos: vec![Trecho {
             caixa: Caixa {
@@ -209,6 +211,7 @@ pub fn torre() -> Movel {
         nome: "Torre".into(),
         posicao: Transformacao::rotacao_z(180.0).com_translacao(3000.0, 600.0, 0.0),
         receita: Some(Receita {
+            cantos: Vec::new(),
             motor: 1,
             trechos: vec![Trecho {
                 caixa: Caixa {
@@ -255,6 +258,7 @@ pub fn balcao_de_pia() -> Movel {
         nome: "Balcão da pia".into(),
         posicao: Transformacao::identidade().com_translacao(1200.0, 0.0, 0.0),
         receita: Some(Receita {
+            cantos: Vec::new(),
             motor: 1,
             trechos: vec![Trecho {
                 caixa: Caixa {

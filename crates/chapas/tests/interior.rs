@@ -46,6 +46,7 @@ fn embutida_recua_o_interior() {
         dobradica: Some(id(DOBRADICA_EMBUTIDA)),
         puxador: Some(id(PUXADOR)),
         pistao: None,
+        correr: None,
     }];
     r.proximo_no = 5;
     let g = gerar_simples(&r, &[]);
@@ -90,6 +91,7 @@ fn vao_estreito_vira_pendencia() {
                             frentes: vec![Tamanho::Proporcao(1)],
                             corredica: id(CORREDICA),
                             puxador: None,
+                            construcao: Default::default(),
                         }]),
                     },
                 ),

@@ -224,6 +224,12 @@ pub fn projeto_completo_v6() -> Projeto {
             caixa.largura = Medida::de_decimos(9000);
             // Nós do B: 2 (vão), 3 (prateleira) e 4 (frente).
             r.proximo_no = 5;
+            r.cantos = vec![modelo::Canto {
+                virada: modelo::Lado::Direita,
+                passa: modelo::Passa::Primeiro,
+                tipo: modelo::TipoDeCanto::Cego,
+                regua: Medida::ZERO,
+            }];
             r.trechos.push(modelo::Trecho {
                 caixa,
                 interior: Vao {
@@ -243,6 +249,7 @@ pub fn projeto_completo_v6() -> Projeto {
                     dobradica: None,
                     puxador: None,
                     pistao: None,
+                    correr: None,
                 }],
             });
             m.ajustes.push(Ajuste {
@@ -303,6 +310,262 @@ pub fn projeto_completo_v6() -> Projeto {
         Ok(())
     })
     .expect("o exemplo v6 monta");
+    p
+}
+
+/// O projeto de exemplo da versão 7 do formato: o [`projeto_completo_v6`] com **medidas de
+/// construção próprias** no gaveteiro do balcão da pia (móvel `0x28`): materiais da caixa (MDF 18) e do
+/// fundo (MDF 6) da gaveta, recuos, folga do vão, altura mínima, folga entre frentes e recuo
+/// frontal. O gaveteiro do exemplo v6 não tinha nada disso (grava igual, sem `construcao`).
+pub fn projeto_completo_v7() -> Projeto {
+    use modelo::{ConstrucaoDoGaveteiro, Conteudo, Id, Item, Material, Medida, Movel, Vao};
+    fn fixo<T>(n: u128) -> Id<T> {
+        Id::de_uuid(Uuid::from_u128(n))
+    }
+    fn primeiro_gaveteiro(v: &mut Vao) -> Option<&mut ConstrucaoDoGaveteiro> {
+        match &mut v.conteudo {
+            Conteudo::Livre(itens) => itens.iter_mut().find_map(|i| match i {
+                Item::Gaveteiro { construcao, .. } => Some(construcao),
+                _ => None,
+            }),
+            Conteudo::Dividido { partes, .. } => partes
+                .iter_mut()
+                .find_map(|p| primeiro_gaveteiro(&mut p.vao)),
+        }
+    }
+    let mut p = projeto_completo_v6();
+    let movel: Id<Movel> = fixo(0x28);
+    p.transacao("medidas do gaveteiro", |tx| {
+        tx.alterar(movel, |m| {
+            let r = m.receita.as_mut().expect("o móvel 0x28 tem receita");
+            let c =
+                primeiro_gaveteiro(&mut r.trechos[0].interior).expect("o móvel 0x28 tem gaveteiro");
+            *c = ConstrucaoDoGaveteiro {
+                material_caixa: Some(fixo::<Material>(0x0e)),
+                material_fundo: Some(fixo::<Material>(0x0b)),
+                recuo_baixo: Some(Medida::de_decimos(250)),
+                recuo_cima: Some(Medida::de_decimos(300)),
+                folga_vao: Some(Medida::de_decimos(60)),
+                altura_minima: Some(Medida::de_decimos(700)),
+                folga_entre_frentes: Some(Medida::de_decimos(40)),
+                recuo_frontal: Some(Medida::de_decimos(100)),
+            };
+        })?;
+        Ok(())
+    })
+    .expect("o exemplo v7 monta");
+    p
+}
+
+/// O projeto de exemplo da versão 8 do formato: o [`projeto_completo_v7`] com um **terceiro
+/// trecho** ("C", 1200 mm) no móvel `0x78` com uma **porta de correr de duas folhas** e o trilho:
+/// os itens de trilho (`0x1c`, "conjunto" de 2 peças por unidade) e de roldanas (`0x1d`, sem
+/// usinagem), a frente `correr` (nó 6) sobre o vão 5, e o que o motor geraria para ela (o tampo e a
+/// base do trecho, as duas folhas `porta_correr`, as duas metades do trilho e as roldanas de cada
+/// folha, com as chaves do trecho 2). O padrão de correr do móvel fica com os valores iniciais
+/// (não é gravado).
+pub fn projeto_completo_v8() -> Projeto {
+    use modelo::{
+        Chapa, Chave, ChaveFerragem, Conteudo, FerragemAplicada, Fitas, FolhasDeCorrer, Frente, Id,
+        ItemFerragem, Medida, MontagemCorrer, Movel, Origem, Papel, RegraFuracao, Sobreposicao,
+        Tamanho, TipoFerragem, TipoFrente, Transformacao, Vao, Veio,
+    };
+    fn fixo<T>(n: u128) -> Id<T> {
+        Id::de_uuid(Uuid::from_u128(n))
+    }
+    let mut p = projeto_completo_v7();
+    let movel: Id<Movel> = fixo(0x78);
+    let (tampo, base) = (
+        Chave::no_trecho(2, 5, Papel::Tampo, 0),
+        Chave::no_trecho(2, 5, Papel::Base, 0),
+    );
+    let folha = |i: u16| Chave::no_trecho(2, 6, Papel::PortaCorrer, i);
+    p.transacao("porta de correr", |tx| {
+        let item =
+            |nome: &str, codigo: &str, tipo: &str, regra: RegraFuracao, por: u32| ItemFerragem {
+                nome: nome.into(),
+                codigo: codigo.into(),
+                revisao: 1,
+                tipo: tipo.into(),
+                unidade: "un".into(),
+                pecas_por_unidade: por,
+                codigos_externos: Default::default(),
+                regra,
+                conferido_em: None,
+            };
+        tx.inserir_com_id(
+            fixo(0x1c),
+            item(
+                "Trilho de correr 2 planos (a conferir)",
+                "TRI-2P",
+                "trilho",
+                RegraFuracao::trilho(),
+                2,
+            ),
+        )?;
+        tx.inserir_com_id(
+            fixo(0x1d),
+            item(
+                "Kit de roldanas (a conferir)",
+                "ROL-KIT",
+                "roldana",
+                RegraFuracao::sem_usinagem(),
+                1,
+            ),
+        )?;
+        tx.alterar(movel, |m| {
+            let r = m.receita.as_mut().expect("o móvel 0x78 tem receita");
+            let mut caixa = r.trechos[0].caixa.clone();
+            caixa.largura = Medida::de_decimos(12000);
+            // Nós do C: 5 (vão) e 6 (frente).
+            r.proximo_no = 7;
+            r.cantos = vec![
+                modelo::Canto {
+                    virada: modelo::Lado::Esquerda,
+                    passa: modelo::Passa::Segundo,
+                    tipo: modelo::TipoDeCanto::Cego,
+                    regua: Medida::ZERO,
+                },
+                modelo::Canto {
+                    virada: modelo::Lado::Direita,
+                    passa: modelo::Passa::Primeiro,
+                    tipo: modelo::TipoDeCanto::Cego,
+                    regua: Medida::ZERO,
+                },
+            ];
+            r.trechos.push(modelo::Trecho {
+                caixa,
+                interior: Vao {
+                    no: 5,
+                    conteudo: Conteudo::Livre(Vec::new()),
+                },
+                frentes: vec![Frente {
+                    no: 6,
+                    cobre: vec![5],
+                    tipo: TipoFrente::Correr,
+                    sobreposicao: Sobreposicao::Total,
+                    dobradica: None,
+                    puxador: None,
+                    pistao: None,
+                    correr: Some(FolhasDeCorrer {
+                        montagem: MontagemCorrer::Interna,
+                        larguras: vec![
+                            Tamanho::Proporcao(1),
+                            Tamanho::Fixo(Medida::de_decimos(6000)),
+                        ],
+                        trilho: Some(fixo(0x1c)),
+                        roldanas: Some(fixo(0x1d)),
+                    }),
+                }],
+            });
+        })?;
+        let chapa = |chave: &Chave, papel: Papel, c: i32, l: i32, e: i32, material: u128| Chapa {
+            movel,
+            nome: None,
+            origem: Origem::Gerada {
+                chave: chave.clone(),
+            },
+            papel,
+            comprimento: Medida::de_decimos(c),
+            largura: Medida::de_decimos(l),
+            espessura: Medida::de_decimos(e),
+            material: fixo(material),
+            veio: Veio::Indiferente,
+            fitas: Fitas::default(),
+            usinagens: Vec::new(),
+            posicao: Transformacao::identidade(),
+            etiquetas: Vec::new(),
+            numero: 0,
+        };
+        tx.inserir_com_id(
+            fixo(0x510),
+            chapa(&tampo, Papel::Tampo, 12000, 5600, 150, 0x0a),
+        )?;
+        tx.inserir_com_id(
+            fixo(0x511),
+            chapa(&base, Papel::Base, 12000, 5600, 150, 0x0a),
+        )?;
+        tx.inserir_com_id(
+            fixo(0x512),
+            chapa(&folha(0), Papel::PortaCorrer, 19600, 6030, 180, 0x0e),
+        )?;
+        tx.inserir_com_id(
+            fixo(0x513),
+            chapa(&folha(1), Papel::PortaCorrer, 19600, 6000, 180, 0x0e),
+        )?;
+        let ferragem =
+            |chave: ChaveFerragem, item: u128, chapas: Vec<u128>, nominal| FerragemAplicada {
+                movel,
+                item: fixo(item),
+                origem: Origem::Gerada { chave },
+                chapas: chapas.into_iter().map(fixo).collect(),
+                posicao: Medida::de_decimos(180),
+                afastamento: None,
+                comprimento_nominal: nominal,
+                etiquetas: Vec::new(),
+            };
+        // O trilho: a metade de cima na peça de cima e a de baixo na base, cada uma ligada à
+        // folha 0 da frente; o comprimento é a largura livre do vão.
+        for (id, tipo, peca, ch, indice) in [
+            (0x520, TipoFerragem::Trilho, &tampo, 0x510, 0),
+            (0x521, TipoFerragem::Trilho, &base, 0x511, 1),
+        ] {
+            tx.inserir_com_id(
+                fixo(id),
+                ferragem(
+                    ChaveFerragem::juncao(tipo, peca.clone(), folha(0), indice),
+                    0x1c,
+                    vec![ch, 0x512],
+                    Some(Medida::de_decimos(11640)),
+                ),
+            )?;
+        }
+        for i in 0..2u16 {
+            tx.inserir_com_id(
+                fixo(0x522 + u128::from(i)),
+                ferragem(
+                    ChaveFerragem::de_uma_chapa(TipoFerragem::Roldana, folha(i), 0),
+                    0x1d,
+                    vec![0x512 + u128::from(i)],
+                    None,
+                ),
+            )?;
+        }
+        Ok(())
+    })
+    .expect("o exemplo v8 monta");
+    p
+}
+
+/// O completo da versão 10: o da 8 com a régua do canto do móvel `0x78` fora do valor de fábrica
+/// (30 mm), para que o exemplo v10 leve o campo novo do padrão gravado no arquivo.
+pub fn projeto_completo_v10() -> Projeto {
+    use modelo::{Id, Medida, Movel};
+    let mut p = projeto_completo_v8();
+    let movel: Id<Movel> = Id::de_uuid(Uuid::from_u128(0x78));
+    p.transacao("régua do canto", |tx| {
+        tx.alterar(movel, |m| {
+            let r = m.receita.as_mut().expect("o móvel 0x78 tem receita");
+            r.padrao.regua_de_canto = Medida::de_decimos(300);
+        })
+    })
+    .expect("a régua do canto entra no móvel 0x78");
+    p
+}
+
+/// O completo da versão 11: o da 10 com o reforço de canto do móvel `0x78` fora do valor de
+/// fábrica (80 mm), para que o exemplo v11 leve o campo novo do padrão gravado no arquivo.
+pub fn projeto_completo_v11() -> Projeto {
+    use modelo::{Id, Medida, Movel};
+    let mut p = projeto_completo_v10();
+    let movel: Id<Movel> = Id::de_uuid(Uuid::from_u128(0x78));
+    p.transacao("reforço do canto", |tx| {
+        tx.alterar(movel, |m| {
+            let r = m.receita.as_mut().expect("o móvel 0x78 tem receita");
+            r.padrao.reforco_de_canto = Medida::de_decimos(800);
+        })
+    })
+    .expect("o reforço do canto entra no móvel 0x78");
     p
 }
 
@@ -713,4 +976,23 @@ pub fn queda(a: Aberto) {
 /// Igual a [`queda`], para um documento sem o projeto.
 pub fn queda_documento(d: Documento) {
     drop(d);
+}
+
+/// O `projeto.json` de uma versão antiga como o programa de hoje o grava: a cadeia de conversões
+/// até a atual. Sobe a versão e, desde a 9, acrescenta o canto padrão aos móveis de mais de um
+/// trecho (ver `conversao::de_8_para_9`).
+pub fn projeto_ate_a_atual(de: u32, projeto: serde_json::Value) -> serde_json::Value {
+    let mut d = arquivo::conversao::DadosJson {
+        manifesto: serde_json::json!({ "versao_formato": de }),
+        projeto,
+        desenhos: serde_json::Map::new(),
+    };
+    arquivo::conversao::converter_em_cadeia(
+        &mut d,
+        de,
+        VERSAO_FORMATO,
+        arquivo::conversao::CONVERSOES,
+    )
+    .unwrap();
+    d.projeto
 }

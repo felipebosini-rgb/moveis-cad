@@ -11,11 +11,11 @@
 //! da chapa) e nenhum pânico com número que não é finito. Esta vista **não** convive com o
 //! detalhe no mesmo documento (usam o mesmo tipo de vista nos `Id`).
 
-use modelo::{Chapa, Entidade2D, Id, IdQualquer, Movel, Projeto};
+use modelo::{Chapa, Entidade2D, Id, IdQualquer, Movel, Projeto, Transformacao};
 
 use super::construtor::{Construtor, camadas};
 use super::ids::TipoDeVista;
-use super::movel::{caixa_das_chapas, cantos_da_chapa};
+use super::movel::{caixa_das_chapas_na, cantos_da_chapa_na};
 use super::planta::vista_vazia;
 use super::vertical::{e_frente, retangulo};
 use super::{CodigoDeAviso, ParametrosVista, Vista};
@@ -97,6 +97,19 @@ fn gerar(
     trecho: Option<usize>,
 ) -> FrontalDeEdicao {
     let do_trecho = |c: &Chapa| trecho.is_none_or(|t| trecho_da_chapa(c) == t);
+    // A elevação de um trecho é desenhada no sistema RETO dele (onde ficam os vãos): cada chapa
+    // volta pela inversa da transformação do trecho. Sem trecho, ou trecho na identidade, a
+    // posição é a da chapa.
+    let transformacao = trecho.and_then(|t| {
+        projeto
+            .obter(movel)
+            .and_then(|m| m.receita.as_ref())
+            .map(|r| r.transformacao_do_trecho(t))
+    });
+    let posicao_de_vista = |c: &Chapa| match transformacao {
+        Some(t) if t != Transformacao::identidade() => t.inversa().compor(&c.posicao),
+        _ => c.posicao,
+    };
     let mut c = Construtor::novo(parametros, TipoDeVista::Detalhe);
     if projeto.obter(movel).is_none() {
         c.aviso(
@@ -106,7 +119,7 @@ fn gerar(
         );
         return FrontalDeEdicao::vazia(vista_vazia(c));
     }
-    let Some(caixa) = caixa_das_chapas(projeto, movel, do_trecho) else {
+    let Some(caixa) = caixa_das_chapas_na(projeto, movel, do_trecho, posicao_de_vista) else {
         c.aviso(
             CodigoDeAviso::MovelSemChapas,
             Some(IdQualquer::de(movel)),
@@ -130,7 +143,7 @@ fn gerar(
         }
         let mut mn = [f64::INFINITY; 3];
         let mut mx = [f64::NEG_INFINITY; 3];
-        for q in cantos_da_chapa(ch) {
+        for q in cantos_da_chapa_na(ch, &posicao_de_vista(ch)) {
             for (i, v) in q.iter().enumerate() {
                 mn[i] = mn[i].min(*v);
                 mx[i] = mx[i].max(*v);

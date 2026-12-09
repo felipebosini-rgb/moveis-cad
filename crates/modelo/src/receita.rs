@@ -3,6 +3,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::catalogo::{ItemFerragem, Material};
+use crate::geometria::Transformacao;
 use crate::id::Id;
 use crate::medida::Medida;
 use crate::padrao::PadraoConstrutivo;
@@ -43,6 +44,10 @@ pub struct Receita {
     pub motor: u32,
     /// De 1 a [`TRECHOS_MAXIMOS`] trechos, na ordem (o primeiro é o "A").
     pub trechos: Vec<Trecho>,
+    /// Cantos entre trechos vizinhos: `cantos[i]` liga `trechos[i]` e `trechos[i + 1]`. Vazio
+    /// para móvel de um trecho (ver [`Canto`]).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cantos: Vec<Canto>,
     /// Cópia do padrão da empresa no momento da criação.
     pub padrao: PadraoConstrutivo,
     /// Próximo número de nó livre.
@@ -66,6 +71,7 @@ impl Receita {
                 interior,
                 frentes,
             }],
+            cantos: Vec::new(),
             padrao,
             proximo_no,
         }
@@ -92,15 +98,48 @@ impl Receita {
         self.inicio_do_trecho(self.trechos.len())
     }
 
-    /// Onde o trecho `indice` começa em X: a soma das larguras dos anteriores, cada uma
-    /// arredondada ao décimo de milímetro, como o motor de chapas desloca os trechos
-    /// (provisório, ver [`Trecho`]).
+    /// Onde o trecho `indice` começa em X quando os trechos ficam lado a lado, sem canto: a soma
+    /// das larguras dos anteriores, cada uma arredondada ao décimo de milímetro. Com cantos o
+    /// motor não usa esta conta: cada trecho sai reto e é posicionado por
+    /// [`Receita::transformacao_do_trecho`].
     pub fn inicio_do_trecho(&self, indice: usize) -> Medida {
         self.trechos
             .iter()
             .take(indice)
             .map(|t| t.caixa.largura.arredondar_decimo())
             .sum()
+    }
+
+    /// Transformação do trecho `indice` no móvel (F2a). Cada trecho sai do motor RETO, com a
+    /// origem no canto frontal-esquerdo dele (X = 0, Y = 0; a frente em Y = 0, o corpo em Y
+    /// positivo). Esta transformação (rotação de 90° e translação) leva esse sistema ao lugar no
+    /// móvel. O trecho que passa pelo canto (o ancora: o único de um L que `passa`, o do meio de
+    /// um U) fica na identidade, e um móvel de um trecho também. A receita tem que estar
+    /// validada: sem canto que a case, o trecho fica na identidade.
+    pub fn transformacao_do_trecho(&self, indice: usize) -> Transformacao {
+        let n = self.trechos.len();
+        let ancora = match (n, self.cantos.first()) {
+            (2, Some(c)) if c.passa == Passa::Segundo => 1,
+            (3, _) => 1,
+            _ => 0,
+        };
+        if indice == ancora || indice >= n {
+            return Transformacao::identidade();
+        }
+        // O canto que liga este trecho ao ancora: `cantos[indice]` se o trecho vem antes dele,
+        // `cantos[ancora]` se vem depois.
+        let indice_do_canto = if indice < ancora { indice } else { ancora };
+        let Some(canto) = self.cantos.get(indice_do_canto) else {
+            return Transformacao::identidade();
+        };
+        // Cada medida entra arredondada ao décimo de milímetro, como o motor monta o trecho.
+        junta(
+            canto.virada,
+            self.trechos[ancora].caixa.largura.arredondar_decimo(),
+            self.trechos[indice].caixa.largura.arredondar_decimo(),
+            self.trechos[indice].caixa.profundidade.arredondar_decimo(),
+            canto.regua_efetiva().arredondar_decimo(),
+        )
     }
 
     /// Todos os números de nó usados (vãos, itens e frentes) em todos os trechos, na ordem em
@@ -118,9 +157,9 @@ impl Receita {
 /// Um trecho reto do móvel: a caixa, o interior e as frentes. Um móvel reto tem um trecho; o
 /// em L e o em U têm dois e três (até [`TRECHOS_MAXIMOS`]).
 ///
-/// **Posição (provisória).** Por enquanto não há posição nem ângulo: os trechos ficam lado a
-/// lado em X, na ordem da lista, e o trecho `i` começa na soma das larguras dos anteriores.
-/// Isto vale até o canto de verdade (L e U com ângulo), que ainda não existe.
+/// **Posição.** Sem canto, os trechos ficam lado a lado em X, na ordem da lista. Com canto (ver
+/// [`Canto`]), cada trecho sai reto e é girado 90° e posicionado por
+/// [`Receita::transformacao_do_trecho`].
 ///
 /// Cada frente só pode cobrir vãos do próprio trecho.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -149,6 +188,101 @@ impl Trecho {
     /// Se o nó `no` (vão, item ou frente) é deste trecho.
     pub fn tem_no(&self, no: u32) -> bool {
         self.nos().contains(&no)
+    }
+}
+
+/// De que lado um trecho encosta no outro, visto de frente para o trecho que passa.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Lado {
+    /// Na extremidade de X = 0 do trecho que passa (à esquerda de quem está de frente).
+    Esquerda,
+    /// Na extremidade de X = largura do trecho que passa (à direita de quem está de frente).
+    Direita,
+}
+
+/// Qual dos dois trechos de um canto chega até a parede (passa pelo canto) e qual para na
+/// frente dele. "Primeiro" é o trecho de índice `i`; "Segundo" é o de índice `i + 1`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Passa {
+    Primeiro,
+    Segundo,
+}
+
+/// Tipo de canto. No canto cego o trecho que para fica encostado na frente do que passa e a parte
+/// do canto atrás dele não tem acesso (régua em [`Canto::regua`]). No canto aberto (F2c) o trecho
+/// que PARA não tem lateral no canto: o vão do canto é um só, recebe a prateleira de canto em L
+/// e o reforço de canto, e a régua é a coluna de canto ([`Canto::regua_efetiva`]): a mesma folga
+/// e a mesma peça do cego, ao lado do reforço.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TipoDeCanto {
+    Cego,
+    Aberto,
+}
+
+/// Maior folga de régua de um canto, em mm (ver [`Canto::regua`]).
+pub const REGUA_MAXIMA_MM: f64 = 300.0;
+
+/// Por que a lista de cantos não serve para um móvel de `trechos` trechos, ou `None` se serve.
+/// É a regra que a validação do projeto usa e que a edição do canto (sessão) confere antes de
+/// mudar a receita: um canto por par de trechos vizinhos, em U o do meio passa nos dois e os
+/// lados são diferentes, e a régua fica entre 0 e [`REGUA_MAXIMA_MM`]. O canto cego e o aberto
+/// são aceitos com as mesmas regras; a compatibilidade dos trechos de um canto aberto é do motor.
+pub fn motivo_de_canto_invalido(trechos: usize, cantos: &[Canto]) -> Option<&'static str> {
+    if cantos.len() != trechos.saturating_sub(1) {
+        return Some(if trechos == 1 {
+            "um móvel de um trecho não leva canto"
+        } else {
+            "cada par de trechos vizinhos precisa de um canto"
+        });
+    }
+    if trechos == 3 {
+        let (a, b) = (cantos[0], cantos[1]);
+        if a.passa != Passa::Segundo || b.passa != Passa::Primeiro {
+            return Some("em U, o trecho do meio tem que passar nos dois cantos");
+        }
+        if a.virada == b.virada {
+            return Some("em U, os dois cantos têm que ser de lados diferentes");
+        }
+    }
+    if cantos.iter().any(|c| {
+        c.regua < Medida::ZERO || c.regua > Medida::de_mm(REGUA_MAXIMA_MM).unwrap_or(Medida::ZERO)
+    }) {
+        return Some("a régua do canto fica entre 0 e 300 mm");
+    }
+    None
+}
+
+/// Canto entre dois trechos vizinhos de uma receita em L ou U.
+///
+/// **Geometria (F2a).** Cada trecho é calculado reto, com a origem no canto frontal-esquerdo
+/// do próprio trecho (X = 0, Y = 0, Z = 0; a frente em Y = 0). O trecho que passa fica na
+/// origem. O que para fica na frente dele (Y negativo), com as costas na parede do lado de
+/// `virada`, e o motor o gira 90° e o posiciona no fim. A folga de `regua` (mm) separa a frente
+/// do que passa da ponta do que para: sem peça, fica aberta (ver a especificação do F2a).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct Canto {
+    /// De que lado o trecho que para encosta no que passa.
+    pub virada: Lado,
+    /// Qual dos dois trechos passa pelo canto.
+    pub passa: Passa,
+    /// Tipo do canto.
+    pub tipo: TipoDeCanto,
+    /// Folga entre a frente do que passa e o que para (0 = encostado). Entre 0 e
+    /// [`REGUA_MAXIMA_MM`]. No canto aberto é a coluna de canto: a mesma folga e a mesma peça do
+    /// cego ([`Canto::regua_efetiva`]). Fica gravada nos dois tipos (voltar a cego recupera o
+    /// valor).
+    pub regua: Medida,
+}
+
+impl Canto {
+    /// A folga que vale na geometria: `regua` nos dois tipos de canto (no aberto é a coluna de
+    /// canto, a mesma folga e a mesma peça do cego, ao lado do reforço).
+    #[must_use]
+    pub fn regua_efetiva(&self) -> Medida {
+        self.regua
     }
 }
 
@@ -320,7 +454,95 @@ pub enum Item {
         frentes: Vec<Tamanho>,
         corredica: Id<ItemFerragem>,
         puxador: Option<Id<ItemFerragem>>,
+        /// Medidas de construção deste gaveteiro que diferem do padrão do móvel. Vazia (o
+        /// normal) = tudo do padrão, e então nem é gravada no arquivo.
+        #[serde(default, skip_serializing_if = "ConstrucaoDoGaveteiro::vazia")]
+        construcao: ConstrucaoDoGaveteiro,
     },
+}
+
+/// Maior valor aceito em cada medida de [`ConstrucaoDoGaveteiro`] (1 m: nenhuma folga, recuo ou
+/// altura mínima de caixa de gaveta chega perto disso; o limite só barra o erro de digitação,
+/// como "7200" cm no lugar de "72"). A validação recusa mais que isto com
+/// [`Erro::ForaDaFaixa`](crate::Erro::ForaDaFaixa).
+pub const MEDIDA_MAXIMA_DA_CONSTRUCAO_DO_GAVETEIRO: Medida = Medida::de_decimos(10_000);
+
+/// Medidas de construção de um gaveteiro que sobrescrevem o padrão do móvel
+/// (`receita.padrao`). `None` em um campo = usa o padrão. Ver [`ConstrucaoDoGaveteiro::efetiva`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct ConstrucaoDoGaveteiro {
+    /// Material (chapa) das laterais, da contrafrente e da traseira da gaveta; a espessura vem
+    /// dele. `None` = o `material_caixa` do trecho.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub material_caixa: Option<Id<Material>>,
+    /// Material (chapa) do fundo da gaveta. `None` = o `material_fundo` do trecho.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub material_fundo: Option<Id<Material>>,
+    /// Sobrescreve `padrao.gaveta.recuo_baixo`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recuo_baixo: Option<Medida>,
+    /// Sobrescreve `padrao.gaveta.recuo_cima`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recuo_cima: Option<Medida>,
+    /// Sobrescreve `padrao.gaveta.folga_vao`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folga_vao: Option<Medida>,
+    /// Sobrescreve `padrao.gaveta.altura_minima` (maior que zero).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub altura_minima: Option<Medida>,
+    /// Sobrescreve `padrao.folgas.entre_gavetas` só neste gaveteiro.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folga_entre_frentes: Option<Medida>,
+    /// A caixa da gaveta (e a corrediça) começa este tanto atrás da posição de fábrica; o
+    /// comprimento nominal da corrediça é escolhido na profundidade que sobra. `None` = zero.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recuo_frontal: Option<Medida>,
+}
+
+/// Os valores finais da construção de um gaveteiro: o que o motor e a tela usam, já com o
+/// padrão do móvel nos campos sem sobrescrita.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct ConstrucaoEfetiva {
+    pub material_caixa: Id<Material>,
+    pub material_fundo: Id<Material>,
+    pub recuo_baixo: Medida,
+    pub recuo_cima: Medida,
+    pub folga_vao: Medida,
+    pub altura_minima: Medida,
+    pub folga_entre_frentes: Medida,
+    pub recuo_frontal: Medida,
+}
+
+impl ConstrucaoDoGaveteiro {
+    /// Se nenhum campo foi sobrescrito (então o gaveteiro não grava nada disto).
+    pub const fn vazia(&self) -> bool {
+        self.material_caixa.is_none()
+            && self.material_fundo.is_none()
+            && self.recuo_baixo.is_none()
+            && self.recuo_cima.is_none()
+            && self.folga_vao.is_none()
+            && self.altura_minima.is_none()
+            && self.folga_entre_frentes.is_none()
+            && self.recuo_frontal.is_none()
+    }
+
+    /// Os valores finais: cada campo sobrescrito, ou o do padrão do móvel (`padrao.gaveta`,
+    /// `padrao.folgas.entre_gavetas`) e os materiais da caixa do trecho. Sem arredondamento: o
+    /// motor arredonda como sempre fez.
+    pub fn efetiva(&self, padrao: &PadraoConstrutivo, caixa: &Caixa) -> ConstrucaoEfetiva {
+        ConstrucaoEfetiva {
+            material_caixa: self.material_caixa.unwrap_or(caixa.material_caixa),
+            material_fundo: self.material_fundo.unwrap_or(caixa.material_fundo),
+            recuo_baixo: self.recuo_baixo.unwrap_or(padrao.gaveta.recuo_baixo),
+            recuo_cima: self.recuo_cima.unwrap_or(padrao.gaveta.recuo_cima),
+            folga_vao: self.folga_vao.unwrap_or(padrao.gaveta.folga_vao),
+            altura_minima: self.altura_minima.unwrap_or(padrao.gaveta.altura_minima),
+            folga_entre_frentes: self
+                .folga_entre_frentes
+                .unwrap_or(padrao.folgas.entre_gavetas),
+            recuo_frontal: self.recuo_frontal.unwrap_or(Medida::ZERO),
+        }
+    }
 }
 
 impl Item {
@@ -348,6 +570,54 @@ pub struct Frente {
     /// basculante usa; ausente no JSON vale `None`, e `None` não é gravado.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pistao: Option<Id<ItemFerragem>>,
+    /// As folhas da porta de correr. Só a frente [`TipoFrente::Correr`] usa (e precisa dele); a
+    /// validação recusa o contrário. Ausente no JSON vale `None`, e `None` não é gravado.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub correr: Option<FolhasDeCorrer>,
+}
+
+/// Menor número de folhas de uma frente de correr.
+pub const FOLHAS_MINIMAS: usize = 2;
+/// Maior número de folhas de uma frente de correr (limite do programador: seis folhas já são
+/// mais do que um vão de móvel comporta; o limite barra o erro de digitação).
+pub const FOLHAS_MAXIMAS: usize = 6;
+
+/// Onde o trilho e as folhas da porta de correr ficam em relação à caixa.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MontagemCorrer {
+    /// **Por dentro da caixa**: o trilho vai entre o tampo e a base, as folhas entre as
+    /// laterais, e o interior do vão recua para dar lugar a ele.
+    #[default]
+    Interna,
+    /// **Por fora da caixa**: as folhas correm na frente das laterais (em Y negativo, como a
+    /// porta de abrir sobreposta) e o trilho fica na parte do tampo e da base que **avança**
+    /// para a frente da caixa; o interior não muda. Só vale para um vão que vai da base ao
+    /// tampo.
+    Externa,
+}
+
+impl MontagemCorrer {
+    /// Se é a montagem por dentro (a inicial).
+    pub const fn e_interna(&self) -> bool {
+        matches!(self, MontagemCorrer::Interna)
+    }
+}
+
+/// As folhas de uma frente de correr e o trilho e as roldanas que a movem.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct FolhasDeCorrer {
+    pub montagem: MontagemCorrer,
+    /// Uma entrada por folha, da esquerda para a direita (de [`FOLHAS_MINIMAS`] a
+    /// [`FOLHAS_MAXIMAS`]). [`Tamanho::Fixo`] é a largura da folha; [`Tamanho::Proporcao`]
+    /// divide o que sobra entre as folhas proporcionais.
+    pub larguras: Vec<Tamanho>,
+    /// O trilho (item com regra [`RegraFuracao::Trilho`](crate::RegraFuracao::Trilho)). `None`
+    /// = o motor gera as folhas e relata a pendência da falta do trilho.
+    pub trilho: Option<Id<ItemFerragem>>,
+    /// O kit de roldanas, um por folha (item de regra sem furação). `None` = folhas sem
+    /// roldanas.
+    pub roldanas: Option<Id<ItemFerragem>>,
 }
 
 /// Lado de uma porta, definido pelo lado das dobradiças (visto de frente).
@@ -371,6 +641,9 @@ pub enum TipoFrente {
     Fixa,
     /// Vão aberto, sem frente.
     Aberto,
+    /// Portas de correr (duas ou mais folhas num trilho): os dados ficam em
+    /// [`Frente::correr`].
+    Correr,
 }
 
 /// Como a frente fica em relação à caixa.
@@ -380,4 +653,36 @@ pub enum Sobreposicao {
     Total,
     Meia,
     Embutida,
+}
+
+/// A transformação de um trecho que para (S), encostado na frente do ancora (P) com a folga
+/// `regua` entre as duas. Em P, a frente fica em Y = 0 e o corpo em Y positivo; S fica em
+/// Y negativo, com as costas na parede do lado de `virada` (X = 0 ou X = largura de P) e a
+/// frente de S apontando para dentro do móvel. Os eixos de S são 90° de P (determinante +1);
+/// a altura (Z) não muda. Ver a especificação do F2a e os testes de `crates/chapas/tests/canto.rs`.
+fn junta(
+    virada: Lado,
+    largura_p: Medida,
+    largura_s: Medida,
+    profundidade_s: Medida,
+    regua: Medida,
+) -> Transformacao {
+    let (wp, ws, ds, r) = (
+        largura_p.mm(),
+        largura_s.mm(),
+        profundidade_s.mm(),
+        regua.mm(),
+    );
+    match virada {
+        // Costas de S na parede X = 0; a frente de S aponta para X positivo.
+        Lado::Esquerda => Transformacao {
+            translacao: [ds, -r - ws, 0.0],
+            rotacao: [[0.0, -1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]],
+        },
+        // Costas de S na parede X = largura de P; a frente de S aponta para X negativo.
+        Lado::Direita => Transformacao {
+            translacao: [wp - ds, -r, 0.0],
+            rotacao: [[0.0, 1.0, 0.0], [-1.0, 0.0, 0.0], [0.0, 0.0, 1.0]],
+        },
+    }
 }

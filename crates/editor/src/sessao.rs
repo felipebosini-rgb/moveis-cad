@@ -29,6 +29,7 @@ use crate::fita::{
     ContextoSnap, ErroFita, Fita, Medicao, Snap, TOLERANCIA_PADRAO_PX, TipoSnap, achar_snap,
 };
 use crate::mouse::{AcaoCamera, Botoes, EsquemaMouse, Modificadores};
+use crate::portas_na_vista;
 use crate::recurso_arquivo::{EXTENSAO_PACOTE, desempacotar, empacotar, tamanho_empacotado};
 use crate::selecao::{
     Candidato, Contexto, Item, ModoSelecao, ParteProjetada, Retangulo, Selecao,
@@ -66,10 +67,13 @@ pub const PIXELS_POR_PASSO_DE_ZOOM: f64 = 40.0;
 /// largura horizontal de um vão.
 const TOLERANCIA_DO_EIXO: f64 = 0.05;
 
+mod correr;
 mod elevacao;
+mod gaveteiro;
 mod importar;
 mod movel;
 mod peca;
+mod vaos_largos;
 
 /// Por que uma importação falhou.
 #[derive(Debug)]
@@ -354,7 +358,16 @@ pub struct Sessao {
     /// O material copiado pelo painel da peça (a área de transferência da sessão, não a do
     /// sistema).
     material_copiado: Option<Id<modelo::Material>>,
+    /// O painel do gaveteiro já montado, com a chave `(versão do projeto, móvel, item)`: o
+    /// motor roda uma vez por mudança, não por quadro.
+    gaveteiro_em_cache: Option<(ChaveDoGaveteiro, crate::gaveteiro::PainelDoGaveteiro)>,
+    /// O painel das portas de correr já montado, com a chave `(versão do projeto, móvel,
+    /// frente)`.
+    correr_em_cache: Option<(ChaveDoGaveteiro, crate::correr::PainelDasPortasDeCorrer)>,
 }
+
+/// O que o painel do gaveteiro depende: a versão do projeto, o móvel e o item.
+type ChaveDoGaveteiro = (u64, Id<modelo::Movel>, u32);
 
 /// O que o calculado do móvel depende: a versão do projeto e o móvel.
 type ChaveDoCalculado = (u64, Id<modelo::Movel>);
@@ -426,6 +439,8 @@ impl Sessao {
             vaos_em_cache: None,
             erro_dos_vaos: None,
             calculado_em_cache: None,
+            gaveteiro_em_cache: None,
+            correr_em_cache: None,
             material_copiado: None,
         };
         s.enquadrar_tudo();
@@ -635,7 +650,9 @@ impl Sessao {
         &self.arquivos
     }
 
-    /// A cena **da vista**, para desenhar e para os cliques (refeita só quando o projeto muda).
+    /// A cena **da vista**, para desenhar e para os cliques (refeita quando o projeto muda ou
+    /// quando muda o estado de vista das portas de correr). A imagem e o render também saem dela,
+    /// como a vista está.
     ///
     /// Com a edição do móvel aberta é a cena **isolada** daquele móvel
     /// ([`CenaVista::so_do_movel`]): a vista 3D, o clique, a caixa de seleção, o enquadramento, a
@@ -647,7 +664,20 @@ impl Sessao {
             self.sincronizar_edicao_do_movel();
             let completa = self.cena_da_obra();
             let da_vista = match self.edicao_movel.as_ref().map(EdicaoDaElevacao::movel) {
-                Some(movel) => Arc::new(completa.so_do_movel(movel)),
+                Some(movel) => {
+                    // As portas de correr abertas ou ocultas na vista (só a cena muda).
+                    let (abertas, ocultas) =
+                        self.edicao_movel.as_ref().map_or((false, false), |e| {
+                            (e.portas_de_correr_abertas(), e.portas_de_correr_ocultas())
+                        });
+                    Arc::new(portas_na_vista::aplicar(
+                        completa.so_do_movel(movel),
+                        &self.projeto,
+                        movel,
+                        abertas,
+                        ocultas,
+                    ))
+                }
                 None => completa,
             };
             self.cena = Some(da_vista);
@@ -730,6 +760,18 @@ impl Sessao {
 
     pub fn definir_vista(&mut self, vista: VistaPronta) {
         self.camera.definir_vista(vista);
+    }
+
+    /// Gira a câmera para o azimute dado (graus), sem mexer na elevação. Só o gancho de captura
+    /// (`AXIORDOS_TESTE_CANTO`, sob `debug_assertions`) usa, para ver as duas frentes de um canto.
+    pub fn definir_azimute_da_camera(&mut self, graus: f64) {
+        self.camera.definir_azimute(graus);
+    }
+
+    /// Põe a elevação da câmera (graus), sem mexer no azimute nem no alvo. Só o gancho de captura
+    /// dos olhos (`AXIORDOS_TESTE_CAMERA=olhos`, sob `debug_assertions`) usa.
+    pub fn definir_elevacao_da_camera(&mut self, graus: f64) {
+        self.camera.definir_elevacao(graus);
     }
 
     pub fn alternar_projecao(&mut self) {
@@ -1086,6 +1128,26 @@ impl Sessao {
                 ModoSelecao::dos_modificadores(mods),
                 &mut self.selecao,
             );
+        }
+    }
+
+    /// Abre ou fecha as portas de correr do móvel da edição, **só na vista 3D**. Nada no projeto:
+    /// não entra no desfazer nem no arquivo (ver [`crate::portas_na_vista`]).
+    pub fn alternar_portas_de_correr_abertas(&mut self) {
+        self.sincronizar_edicao_do_movel();
+        if let Some(edicao) = self.edicao_movel.as_mut() {
+            edicao.alternar_portas_de_correr_abertas();
+            self.cena = None;
+        }
+    }
+
+    /// Mostra ou oculta as portas de correr do móvel da edição, **só na vista 3D**. Nada no
+    /// projeto (ver [`crate::portas_na_vista`]).
+    pub fn alternar_portas_de_correr_ocultas(&mut self) {
+        self.sincronizar_edicao_do_movel();
+        if let Some(edicao) = self.edicao_movel.as_mut() {
+            edicao.alternar_portas_de_correr_ocultas();
+            self.cena = None;
         }
     }
 

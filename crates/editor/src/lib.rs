@@ -39,9 +39,12 @@ pub mod abas;
 pub mod bandejas;
 pub mod camera;
 pub mod configuracao;
+pub mod correr;
 pub mod edicao_movel;
+pub mod encaixe;
 pub mod exemplo;
 pub mod fita;
+pub mod gaveteiro;
 pub mod importacao;
 pub mod limites;
 pub mod medida;
@@ -49,15 +52,25 @@ pub mod mouse;
 pub mod movel;
 pub mod peca;
 pub mod planta;
+pub mod portas_na_vista;
 pub mod prancha;
 pub mod recurso_arquivo;
 pub mod selecao;
 pub mod sessao;
+mod vaos_largos;
 
 pub use abas::{Aba, AreaDeVistas};
 pub use camera::{Camera, TipoProjecao, VistaPronta};
 pub use configuracao::Configuracao;
+pub use correr::{
+    CorrerRef, FolhaNoPainel, ItemDoPainel, PainelDasPortasDeCorrer, ResultadoDoCorrer,
+    ler_largura_da_folha,
+};
 pub use fita::{ErroFita, Fita, Medicao, Snap, TipoSnap};
+pub use gaveteiro::{
+    CampoDoGaveteiro, GaveteiroRef, MaterialDaGaveta, MaterialDaGavetaNoPainel, MedidaDoGaveteiro,
+    MedidasDaGaveta, PainelDoGaveteiro, QualSobrescrita, ResultadoDoGaveteiro,
+};
 pub use importacao::{
     ComoEntra, IdentidadeDaParte, Importacao, LimitesDeEspessura, LinhaDaArvore, PreviaDoModelo,
     ResultadoDaImportacao, Sugestao, UNIDADES,
@@ -65,8 +78,8 @@ pub use importacao::{
 pub use medida::{ErroMedida, ler_medida};
 pub use mouse::{AcaoCamera, Botoes, EsquemaMouse, Modificadores};
 pub use movel::{
-    AlteracaoDeFrente, EdicaoDoMovel, ErroEdicao, NaturezaDeAjuste, PapelDaFita, PapelDoMaterial,
-    ParametrosDoMovel, PedidoDeInsercao, PontoDePartida, ResultadoDaEdicao,
+    AlteracaoDeFrente, EdicaoDoMovel, ErroEdicao, FamiliaDePartida, NaturezaDeAjuste, PapelDaFita,
+    PapelDoMaterial, ParametrosDoMovel, PedidoDeInsercao, PontoDePartida, ResultadoDaEdicao,
 };
 pub use peca::{
     AjusteNaLista, AjusteOrfao, CampoDaPeca, Comum, MedidasEmY, PainelDaPeca, PecaDoPainel,
@@ -77,3 +90,4 @@ pub use sessao::{
     ArquivosDoRecurso, AvisoAoAbrir, ErroImportar, Ferramenta, LimitesDeDecoracao,
     PIXELS_POR_PASSO_DE_ZOOM, Sessao,
 };
+pub use vaos_largos::{VaoLargo, vaos_largos};

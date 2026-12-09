@@ -12,7 +12,9 @@ use crate::catalogo::{Catalogo, dados_chapa};
 use crate::geometria::{Aabb, ChapaNoEspaco, Direcao, Eixo, Faixas, Orientacao};
 use crate::medidas::{arredondar, metade};
 use crate::motor::ErroGeracao;
+use crate::motor::canto;
 use crate::motor::conflitos::{self, Ignorado};
+use crate::motor::correr::PlanoDeCorrer;
 use crate::motor::intencao::Intencao;
 use crate::motor::interior::{GeometriaDoVao, VaoGeo};
 use crate::pendencia::{CodigoPendencia, Pendencia};
@@ -76,9 +78,23 @@ pub(crate) struct Construcao<'a> {
     /// Itens e frentes que não são gerados por conflito na receita (ver
     /// [`conflitos`](crate::motor::conflitos)).
     pub ignorados: BTreeSet<Ignorado>,
+    /// Frentes de correr aceitas (pelo nó da frente): o vão das portas e a regra do trilho
+    /// (ver [`correr`](crate::motor::correr)).
+    pub correr: BTreeMap<u32, PlanoDeCorrer>,
+    /// Vão das portas de correr → onde o interior dele começa em Y (o trilho e a folga).
+    pub recuos: BTreeMap<u32, Medida>,
+    /// Quanto o tampo (inteiro) e a base do trecho avançam para a frente (Y negativo) para
+    /// receber o trilho das portas de correr por fora (zero sem elas).
+    pub avanco_frontal: Medida,
+    /// Frentes de correr cujo recuo do interior e avanço do tampo e da base **não valem**
+    /// (a segunda passada de [`construir_trecho`], porque as folhas não saíram na primeira).
+    pub sem_efeito: BTreeSet<u32>,
+    /// Frentes de correr aceitas cujas folhas não foram geradas (folha estreita demais, altura
+    /// que não cabe).
+    pub correr_sem_folhas: BTreeSet<u32>,
 }
 
-fn espessura(
+pub(crate) fn espessura(
     c: &dyn Catalogo,
     campo: &'static str,
     id: Id<Material>,
@@ -102,6 +118,15 @@ fn espessura(
     Ok(e)
 }
 
+/// Altura da base (pés ou rodapé), onde a caixa começa: zero em chão e suspenso. É também a
+/// base de comparação do canto aberto (ver [`canto`](crate::motor::canto)).
+pub(crate) fn altura_da_base(base: &Base) -> Medida {
+    match base {
+        Base::Pes { altura, .. } | Base::Rodape { altura, .. } => arredondar(*altura),
+        Base::Chao | Base::Suspenso => Medida::ZERO,
+    }
+}
+
 impl Medidas {
     fn de(r: &Receita, t: &Trecho, c: &dyn Catalogo) -> Result<Self, ErroGeracao> {
         let cx = &t.caixa;
@@ -109,10 +134,7 @@ impl Medidas {
         let ef = espessura(c, "caixa.material_fundo", cx.material_fundo)?;
         let efr = espessura(c, "caixa.material_frente", cx.material_frente)?;
         let p = arredondar(cx.profundidade);
-        let zb = match cx.base {
-            Base::Pes { altura, .. } | Base::Rodape { altura, .. } => arredondar(altura),
-            Base::Chao | Base::Suspenso => Medida::ZERO,
-        };
+        let zb = altura_da_base(&cx.base);
         let (pc, yf) = match r.padrao.fundo {
             Fundo::Rasgo {
                 recuo,
@@ -215,7 +237,7 @@ impl<'a> Construcao<'a> {
         fita: Fita,
         eixo_veio: Eixo,
     ) -> bool {
-        // As faixas vêm no sistema do trecho; a peça fica no do móvel (trecho deslocado em X).
+        // As faixas vêm no sistema do trecho (desde o F2a o trecho sai reto, sem deslocamento).
         let caixa = Aabb {
             min: [x.0 + self.deslocamento_x, y.0, z.0],
             max: [x.1 + self.deslocamento_x, y.1, z.1],
@@ -282,7 +304,11 @@ impl<'a> Construcao<'a> {
     }
 }
 
-fn coletar_gaveteiros(v: &Vao, ignorados: &BTreeSet<Ignorado>, saida: &mut BTreeSet<u32>) {
+pub(crate) fn coletar_gaveteiros(
+    v: &Vao,
+    ignorados: &BTreeSet<Ignorado>,
+    saida: &mut BTreeSet<u32>,
+) {
     match &v.conteudo {
         Conteudo::Livre(itens) => {
             if itens.iter().any(|i| {
@@ -299,23 +325,37 @@ fn coletar_gaveteiros(v: &Vao, ignorados: &BTreeSet<Ignorado>, saida: &mut BTree
     }
 }
 
-/// Passo 1: monta as peças e as intenções de ferragem a partir da receita, trecho a trecho
-/// (cada um deslocado em X pela soma das larguras dos anteriores).
+/// Passo 1: monta as peças e as intenções de ferragem a partir da receita, trecho a trecho. Cada
+/// trecho sai reto, na origem dele; o canto é que o posiciona depois (ver `motor::canto`).
+///
+/// Depois de construir todos os trechos e antes de juntar as peças, o canto aberto ajusta as
+/// prateleiras do trecho que passa (a prateleira de canto, F2c; ver
+/// [`canto::prateleiras_de_canto`]).
 pub(crate) fn construir(
     movel: Id<Movel>,
     receita: &Receita,
     catalogo: &dyn Catalogo,
 ) -> Result<Montagem, ErroGeracao> {
-    let mut base = Montagem::default();
+    let mut construcoes = Vec::with_capacity(receita.trechos.len());
     for (i, trecho) in receita.trechos.iter().enumerate() {
-        let deslocamento_x = receita.inicio_do_trecho(i);
-        let c = construir_trecho(movel, receita, trecho, i, deslocamento_x, catalogo)?;
+        // Cada trecho sai reto, na origem (F2a): o canto o gira e o posiciona no fim.
+        let deslocamento_x = Medida::ZERO;
+        let c = construir_trecho(movel, receita, trecho, i, deslocamento_x, catalogo)
+            .map_err(|erro| erro_do_trecho(receita, i, erro))?;
+        construcoes.push(c);
+    }
+    canto::prateleiras_de_canto(&mut construcoes, receita);
+
+    let mut base = Montagem::default();
+    for (i, c) in construcoes.into_iter().enumerate() {
+        // Cada trecho sai reto, na origem (F2a): o deslocamento em X é zero.
+        let deslocamento_x = Medida::ZERO;
         base.vaos
             .extend(c.vaos.iter().map(|(no, g)| GeometriaDoVao {
                 no: *no,
                 trecho: i,
                 livre: matches!(
-                    achar_vao(&trecho.interior, *no).map(|v| &v.conteudo),
+                    achar_vao(&c.trecho.interior, *no).map(|v| &v.conteudo),
                     Some(Conteudo::Livre(_))
                 ),
                 x: (g.x.0 + deslocamento_x, g.x.1 + deslocamento_x),
@@ -332,6 +372,19 @@ pub(crate) fn construir(
         }
     }
     Ok(base)
+}
+
+/// Com mais de um trecho, o erro diz qual trecho falhou ([`ErroGeracao::NoTrecho`]); com um, é o
+/// de sempre.
+fn erro_do_trecho(receita: &Receita, indice: usize, erro: ErroGeracao) -> ErroGeracao {
+    if receita.trechos.len() > 1 {
+        ErroGeracao::NoTrecho {
+            trecho: indice,
+            erro: Box::new(erro),
+        }
+    } else {
+        erro
+    }
 }
 
 /// O vão de número `no` na árvore de vãos, se ela o tem.
@@ -354,6 +407,10 @@ pub(crate) struct Montagem {
     pub pendencias: Vec<Pendencia>,
 }
 
+/// Constrói o trecho. Frente de correr cujas folhas não saem (largura ou altura que não cabe)
+/// não pode deixar rastro: o recuo do interior e o avanço do tampo e da base só se sabem
+/// desnecessários depois de calculados os vãos, então, nesse caso, o trecho é construído de
+/// novo com esse recuo e esse avanço desligados (as pendências saem as da segunda construção).
 fn construir_trecho<'a>(
     movel: Id<Movel>,
     receita: &'a Receita,
@@ -361,6 +418,39 @@ fn construir_trecho<'a>(
     indice: usize,
     deslocamento_x: Medida,
     catalogo: &'a dyn Catalogo,
+) -> Result<Construcao<'a>, ErroGeracao> {
+    let primeira = construir_trecho_sem(
+        movel,
+        receita,
+        trecho,
+        indice,
+        deslocamento_x,
+        catalogo,
+        BTreeSet::new(),
+    )?;
+    if primeira.correr_sem_folhas.is_empty() {
+        return Ok(primeira);
+    }
+    let sem_efeito = primeira.correr_sem_folhas.clone();
+    construir_trecho_sem(
+        movel,
+        receita,
+        trecho,
+        indice,
+        deslocamento_x,
+        catalogo,
+        sem_efeito,
+    )
+}
+
+fn construir_trecho_sem<'a>(
+    movel: Id<Movel>,
+    receita: &'a Receita,
+    trecho: &'a Trecho,
+    indice: usize,
+    deslocamento_x: Medida,
+    catalogo: &'a dyn Catalogo,
+    sem_efeito: BTreeSet<u32>,
 ) -> Result<Construcao<'a>, ErroGeracao> {
     let m = Medidas::de(receita, trecho, catalogo)?;
     let lista_conflitos = conflitos::conflitos_do_trecho(trecho);
@@ -378,8 +468,10 @@ fn construir_trecho<'a>(
     // `conflitos`): quem empresta é a primeira frente que não seja `Aberto`.
     let mut emprestimos = BTreeMap::new();
     for (i, f) in frentes_validas() {
-        if f.tipo != modelo::TipoFrente::Aberto
-            && let [no] = f.cobre.as_slice()
+        if !matches!(
+            f.tipo,
+            modelo::TipoFrente::Aberto | modelo::TipoFrente::Correr
+        ) && let [no] = f.cobre.as_slice()
             && com_gaveteiro.contains(no)
         {
             emprestimos.entry(*no).or_insert(i);
@@ -387,7 +479,11 @@ fn construir_trecho<'a>(
     }
     let embutidas = frentes_validas()
         .filter(|(_, f)| {
-            f.sobreposicao == modelo::Sobreposicao::Embutida && f.tipo != modelo::TipoFrente::Aberto
+            f.sobreposicao == modelo::Sobreposicao::Embutida
+                && !matches!(
+                    f.tipo,
+                    modelo::TipoFrente::Aberto | modelo::TipoFrente::Correr
+                )
         })
         .flat_map(|(_, f)| f.cobre.iter().copied())
         .collect();
@@ -406,6 +502,11 @@ fn construir_trecho<'a>(
         emprestimos,
         embutidas,
         ignorados,
+        correr: BTreeMap::new(),
+        recuos: BTreeMap::new(),
+        avanco_frontal: Medida::ZERO,
+        sem_efeito,
+        correr_sem_folhas: BTreeSet::new(),
     };
     for conflito in lista_conflitos {
         c.pendencia(
@@ -414,10 +515,12 @@ fn construir_trecho<'a>(
             format!("{}; não foi gerado", conflito.mensagem),
         );
     }
+    c.preparar_correr();
     let raiz = c.caixa();
     if let Some(g) = raiz {
         c.vao(&trecho.interior, g);
     }
+    c.regua();
     c.frentes();
     Ok(c)
 }

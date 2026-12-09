@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use crate::catalogo::ItemFerragem;
 use crate::id::Id;
 use crate::medida::Medida;
-use crate::receita::Base;
+use crate::receita::{Base, MontagemCorrer};
 
 /// Padrão construtivo da empresa. A receita guarda uma cópia: mudar o padrão da empresa não
 /// altera móvel antigo, e cada valor pode ser trocado num móvel só.
@@ -43,11 +43,82 @@ pub struct PadraoConstrutivo {
     /// 5 mm no total). Um arquivo anterior a este campo não o tem e abre com o valor inicial.
     #[serde(default = "folga_de_encaixe_inicial")]
     pub folga_de_encaixe: Medida,
+    /// Régua de ajuste dos cantos em L e U (F2b): a folga entre a frente do trecho que passa e o
+    /// trecho que para. Os pontos de partida em L e U a põem em [`Canto::regua`](crate::Canto),
+    /// e os cantos já gravados não mudam. Proposta de 50 mm, a conferir pelo Felipe. Um arquivo
+    /// anterior a este campo abre com [`REGUA_DE_CANTO_SEM_CAMPO`], que é congelada e não é o
+    /// valor de fábrica (esse muda sem mudar o que o arquivo antigo lê).
+    ///
+    /// Não se grava enquanto for [`REGUA_DE_CANTO_SEM_CAMPO`]: a impressão dos avisos aceitos
+    /// serializa o padrão do móvel, e o arquivo de quem não usa L ou U tem de sair como antes.
+    #[serde(
+        default = "regua_de_canto_sem_campo",
+        skip_serializing_if = "regua_de_canto_e_sem_campo"
+    )]
+    pub regua_de_canto: Medida,
+    /// Largura do reforço de canto (F2c): a peça que substitui a lateral da ponta de canto do
+    /// trecho que para, no canto aberto. Segue o mesmo padrão de [`regua_de_canto`](Self::regua_de_canto):
+    /// um arquivo anterior a este campo abre com [`REFORCO_DE_CANTO_SEM_CAMPO`] (congelada, não é
+    /// o valor de fábrica), e não se grava enquanto for esse valor. Valor de fábrica de 100 mm,
+    /// proposta a conferir pelo Felipe. Zero = sem reforço.
+    #[serde(
+        default = "reforco_de_canto_sem_campo",
+        skip_serializing_if = "reforco_de_canto_e_sem_campo"
+    )]
+    pub reforco_de_canto: Medida,
+    /// Folgas das portas de correr (folhas e interior recuado). Ausente no JSON, ou igual aos
+    /// valores iniciais, não é gravado: o arquivo de um móvel sem porta de correr é o de antes.
+    #[serde(default, skip_serializing_if = "PadraoCorrer::e_inicial")]
+    pub correr: PadraoCorrer,
 }
 
 /// O valor inicial da folga de encaixe: 5 mm no total.
 fn folga_de_encaixe_inicial() -> Medida {
     Medida::de_decimos(50)
+}
+
+/// O valor de quem não gravou o campo `regua_de_canto` (arquivo anterior à régua): 50 mm.
+/// **Congelado: nunca mudar.** Um arquivo sem o campo tem de continuar abrindo com 50 mm, mesmo
+/// quando o valor de fábrica da empresa ([`regua_de_canto_inicial`]) mudar. Também é o valor
+/// que não se grava.
+const REGUA_DE_CANTO_SEM_CAMPO: Medida = Medida::de_decimos(500);
+
+/// O valor de fábrica da régua de canto, o do `Default`: 50 mm (proposta, a conferir pelo
+/// Felipe). Pode mudar; quem não gravou o campo continua com [`REGUA_DE_CANTO_SEM_CAMPO`].
+fn regua_de_canto_inicial() -> Medida {
+    Medida::de_decimos(500)
+}
+
+/// O valor lido quando o JSON não tem o campo.
+fn regua_de_canto_sem_campo() -> Medida {
+    REGUA_DE_CANTO_SEM_CAMPO
+}
+
+/// O valor de quem não gravou o campo `reforco_de_canto` (arquivo anterior ao F2c): 100 mm.
+/// **Congelado: nunca mudar.** Também é o valor que não se grava.
+const REFORCO_DE_CANTO_SEM_CAMPO: Medida = Medida::de_decimos(1000);
+
+/// O valor de fábrica do reforço de canto: 100 mm (proposta, a conferir pelo Felipe). Pode mudar;
+/// quem não gravou o campo continua com [`REFORCO_DE_CANTO_SEM_CAMPO`].
+fn reforco_de_canto_inicial() -> Medida {
+    Medida::de_decimos(1000)
+}
+
+/// O valor lido quando o JSON não tem o campo.
+fn reforco_de_canto_sem_campo() -> Medida {
+    REFORCO_DE_CANTO_SEM_CAMPO
+}
+
+// O serde pede `&T`.
+#[allow(clippy::trivially_copy_pass_by_ref)]
+fn reforco_de_canto_e_sem_campo(reforco: &Medida) -> bool {
+    *reforco == REFORCO_DE_CANTO_SEM_CAMPO
+}
+
+// O serde pede `&T`.
+#[allow(clippy::trivially_copy_pass_by_ref)]
+fn regua_de_canto_e_sem_campo(regua: &Medida) -> bool {
+    *regua == REGUA_DE_CANTO_SEM_CAMPO
 }
 
 impl Default for PadraoConstrutivo {
@@ -75,7 +146,51 @@ impl Default for PadraoConstrutivo {
             prateleira: FolgasPrateleira::default(),
             gaveta: ConstrucaoGaveta::default(),
             folga_de_encaixe: folga_de_encaixe_inicial(),
+            regua_de_canto: regua_de_canto_inicial(),
+            reforco_de_canto: reforco_de_canto_inicial(),
+            correr: PadraoCorrer::default(),
         }
+    }
+}
+
+/// Folgas da porta de correr, do **jeito de montar da empresa** (as medidas do fabricante
+/// ficam no item de trilho do catálogo, em [`RegraTrilho`](crate::RegraTrilho)). Todas são
+/// **proposta do programador, a conferir com a ficha técnica e com a marcenaria**.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct PadraoCorrer {
+    /// Quanto uma folha passa sobre a vizinha (proposta: 20 mm).
+    pub sobreposicao_folhas: Medida,
+    /// Folga entre a folha e a face do vão, em cada lado (proposta: 2 mm).
+    pub folga_lateral: Medida,
+    /// Espaço entre o trilho e as peças internas recuadas (proposta: 5 mm).
+    pub folga_interior: Medida,
+    /// Quantas folhas a frente de correr nasce com (proposta: 2).
+    pub folhas_padrao: u8,
+    /// Como a frente de correr nasce: por dentro ou por fora da caixa (proposta: por dentro).
+    /// Ausente no JSON vale por dentro, e por dentro não é gravado (o arquivo de antes continua
+    /// igual).
+    #[serde(default, skip_serializing_if = "MontagemCorrer::e_interna")]
+    pub montagem_padrao: MontagemCorrer,
+}
+
+impl Default for PadraoCorrer {
+    /// Proposta do programador, a conferir com a ficha técnica e com a marcenaria: folhas
+    /// sobrepostas 20 mm, folga lateral de 2 mm, folga do interior de 5 mm e duas folhas.
+    fn default() -> Self {
+        PadraoCorrer {
+            sobreposicao_folhas: Medida::de_decimos(200),
+            folga_lateral: Medida::de_decimos(20),
+            folga_interior: Medida::de_decimos(50),
+            folhas_padrao: 2,
+            montagem_padrao: MontagemCorrer::Interna,
+        }
+    }
+}
+
+impl PadraoCorrer {
+    /// Se tem os valores iniciais (então não é gravado no arquivo).
+    pub fn e_inicial(&self) -> bool {
+        *self == PadraoCorrer::default()
     }
 }
 
@@ -381,6 +496,17 @@ impl Default for ConstrucaoGaveta {
 #[cfg(test)]
 mod testes {
     use super::*;
+
+    #[test]
+    fn regua_sem_campo_e_congelada_em_50_mm_e_separada_do_valor_de_fabrica() {
+        assert_eq!(REGUA_DE_CANTO_SEM_CAMPO, Medida::de_mm(50.0).unwrap());
+        assert_eq!(regua_de_canto_sem_campo(), Medida::de_mm(50.0).unwrap());
+        // O `Default` usa o de fábrica (que pode mudar), e o campo ausente lê a constante.
+        assert_eq!(
+            PadraoConstrutivo::default().regua_de_canto,
+            regua_de_canto_inicial()
+        );
+    }
 
     #[test]
     fn limites_de_espessura_tem_padrao_de_3_a_40_mm() {

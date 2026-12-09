@@ -73,6 +73,7 @@ fn peca(
         nome_ambiente: "Cozinha".into(),
         nome_movel: "Balcão".into(),
         nome: "Peça".into(),
+        nome_do_usuario: false,
         chave: None,
         material: id(4),
         espessura: mm(18.0),

@@ -3,10 +3,14 @@
 //! # Ordem do cálculo (fixa)
 //!
 //! 1. A receita gera as chapas da caixa, do interior e das frentes, cada uma com sua chave
-//!    estável ([`construcao`], [`caixa`], [`interior`], [`frentes`], [`gaveteiro`]).
+//!    estável ([`construcao`], [`caixa`], [`interior`], [`frentes`], [`gaveteiro`]). Com canto
+//!    aberto compatível (F2c), entre a construção de todos os trechos e a junção das peças, a
+//!    prateleira do trecho que passa vira prateleira de canto e o trecho que para tem reforço no
+//!    lugar da lateral da ponta ([`canto`]).
 //! 2. Os ajustes manuais de chapa são reaplicados ([`ajustes`]).
 //! 3. As ferragens são colocadas pelas regras, com desvio de colisão: junções da caixa,
-//!    dobradiças, corrediças, suportes de prateleira, puxadores ([`ferragens`]).
+//!    dobradiças, pistões, corrediças, suportes de prateleira, trilhos e roldanas das portas de
+//!    correr, puxadores ([`ferragens`]).
 //! 4. Os ajustes manuais de ferragem são reaplicados.
 //! 5. Cada ferragem gera as suas usinagens nas chapas que une (origem `Ferragem(id)`); o
 //!    rasgo do fundo vem da receita (origem `Receita`, [`usinagens`]).
@@ -26,9 +30,11 @@
 pub mod ajustes;
 pub mod arranjo;
 pub mod caixa;
+pub mod canto;
 pub mod chaves;
 pub mod conflitos;
 pub mod construcao;
+pub mod correr;
 pub mod ferragens;
 pub mod frentes;
 pub mod gaveteiro;
@@ -42,7 +48,7 @@ use std::fmt;
 
 use modelo::{
     Ajuste, Alvo, Chapa, Chave, ChaveFerragem, FerragemAplicada, Id, Material, Medida, Movel,
-    Origem, OrigemUsinagem, Receita, Uuid,
+    Origem, OrigemUsinagem, Receita, Transformacao, Uuid,
 };
 use serde::{Deserialize, Serialize};
 
@@ -164,6 +170,12 @@ pub enum ErroGeracao {
         campo: &'static str,
         espessura: Medida,
     },
+    /// O erro de um trecho de um móvel com mais de um trecho (L ou U): diz qual trecho falhou. Só
+    /// aparece com mais de um trecho; com um trecho o erro é o de sempre.
+    NoTrecho {
+        trecho: usize,
+        erro: Box<ErroGeracao>,
+    },
 }
 
 impl fmt::Display for ErroGeracao {
@@ -180,6 +192,9 @@ impl fmt::Display for ErroGeracao {
                 f,
                 "a espessura {espessura} do material de {campo} precisa ser positiva e múltiplo de 0,1 mm"
             ),
+            ErroGeracao::NoTrecho { trecho, erro } => {
+                write!(f, "trecho {}: {erro}", modelo::nome_do_trecho(*trecho))
+            }
         }
     }
 }
@@ -526,6 +541,16 @@ pub(crate) fn gerar_com_previsao(
                 ),
             ));
         }
+    }
+
+    // Cada trecho saiu reto: o canto gira e posiciona as peças dele no fim (F2a).
+    let transformacoes = canto::transformacoes(entrada.receita);
+    for (k, p) in &mut pecas {
+        let do_trecho = transformacoes
+            .get(usize::from(k.trecho))
+            .copied()
+            .unwrap_or_else(Transformacao::identidade);
+        p.chapa.posicao = canto::posicionar(&do_trecho, &p.chapa.posicao);
     }
 
     let chapas = pecas

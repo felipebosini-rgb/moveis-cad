@@ -320,6 +320,7 @@ impl Cenario {
         );
 
         let receita = Receita {
+            cantos: Vec::new(),
             motor: chapas::VERSAO_MOTOR,
             trechos: vec![Trecho {
                 caixa: Caixa {
@@ -349,6 +350,7 @@ impl Cenario {
                     dobradica: Some(id(DOBRADICA)),
                     puxador: None,
                     pistao: None,
+                    correr: None,
                 }],
             }],
             padrao: PadraoConstrutivo::default(),

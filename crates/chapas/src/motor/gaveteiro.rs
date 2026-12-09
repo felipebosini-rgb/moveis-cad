@@ -10,10 +10,13 @@
 //!   - largura externa = vão − 2 × folga lateral da corrediça (12,7 por lado);
 //!   - comprimento = comprimento nominal da corrediça (o maior que cabe na profundidade
 //!     interna menos a folga traseira), a partir da frente da caixa (ou de trás da frente
-//!     embutida);
+//!     embutida) mais o `recuo_frontal` do gaveteiro (zero, se não houver);
 //!   - embaixo `recuo_baixo` acima da borda de baixo da frente, em cima `recuo_cima` abaixo
 //!     da borda de cima, e sempre `folga_vao` dentro do vão; altura mínima `altura_minima`
 //!     (todos de `padrao.gaveta`);
+//!   - cada medida acima, a folga entre frentes e os materiais da caixa e do fundo da gaveta
+//!     podem ser sobrescritos no gaveteiro (`Item::Gaveteiro::construcao`); sem sobrescrita
+//!     valem o padrão do móvel e os materiais do trecho, e o resultado é o de sempre;
 //!   - fundo da gaveta (material do fundo) pregado por baixo, do tamanho da caixa da gaveta;
 //!     laterais (material da caixa) sobre ele, de ponta a ponta; contrafrente e traseira
 //!     entre as laterais; fita da caixa nas bordas de `padrao.fita.pecas_gaveta` (de fábrica,
@@ -21,17 +24,29 @@
 //!   - a montagem da caixa da gaveta (parafuso ou cola) não gera ferragem no MVP.
 //! - **Corrediças**: uma de cada lado, entre a peça do lado do vão e a lateral da gaveta.
 
-use modelo::{Chave, Id, ItemFerragem, Medida, Papel, RegraFuracao, Sobreposicao, Tamanho};
+use modelo::{
+    Chave, ConstrucaoDoGaveteiro, ConstrucaoEfetiva, Id, ItemFerragem, Material, Medida, Papel,
+    RegraFuracao, Sobreposicao, Tamanho,
+};
 
 use crate::geometria::Eixo;
 use crate::medidas::{arredondar, dividir, mm};
+use crate::motor::ErroGeracao;
 use crate::motor::chaves::indice;
-use crate::motor::construcao::{Construcao, Fita};
+use crate::motor::construcao::{Construcao, Fita, espessura};
 use crate::motor::intencao::{AlvoPuxador, Intencao};
 use crate::motor::interior::VaoGeo;
 use crate::motor::orientacoes as ori;
 use crate::pendencia::CodigoPendencia;
 use crate::regras::comprimento_nominal;
+
+/// O que a caixa de cada gaveta do gaveteiro precisa: os valores finais da construção e as
+/// espessuras dos materiais efetivos da caixa (`e`) e do fundo (`ef`) da gaveta.
+struct Gaveta {
+    c: ConstrucaoEfetiva,
+    e: Medida,
+    ef: Medida,
+}
 
 impl Construcao<'_> {
     pub(crate) fn gaveteiro(
@@ -40,14 +55,22 @@ impl Construcao<'_> {
         frentes: &[Tamanho],
         corredica: Id<ItemFerragem>,
         puxador: Option<Id<ItemFerragem>>,
+        construcao: &ConstrucaoDoGaveteiro,
         g: &VaoGeo,
     ) {
         let r = self.receita;
+        let ce = construcao.efetiva(&r.padrao, &self.trecho.caixa);
         let emprestada = self
             .emprestimos
             .get(&g.no)
             .and_then(|i| self.trecho.frentes.get(*i));
-        let sob = emprestada.map_or(Sobreposicao::Total, |f| f.sobreposicao);
+        // Dentro do vão das portas de correr, as frentes de gaveta ficam atrás do trilho: como
+        // uma frente embutida, a partir do começo do interior recuado.
+        let sob = if g.recuado {
+            Sobreposicao::Embutida
+        } else {
+            emprestada.map_or(Sobreposicao::Total, |f| f.sobreposicao)
+        };
         // O puxador do gaveteiro; sem ele, o da frente que cobre exatamente este vão.
         let puxador = puxador.or_else(|| emprestada.and_then(|f| f.puxador));
         let chave0 = Chave::no_trecho(self.indice, no, Papel::FrenteGaveta, 0);
@@ -60,9 +83,12 @@ impl Construcao<'_> {
             );
             return;
         }
-        let Some(cf) = self.caixa_da_frente(&[g], sob) else {
+        let Some(mut cf) = self.caixa_da_frente(&[g], sob) else {
             return;
         };
+        if g.recuado {
+            cf.y = (g.y.0, g.y.0 + self.m.efr);
+        }
         // Como a `porta`: vão menor que as folgas (sobretudo com sobreposição embutida, que
         // recua das duas faces) dá faixa invertida; sem frentes, caixas, puxadores nem
         // corrediças, para nenhuma peça de gaveta atravessar a vizinha.
@@ -79,7 +105,7 @@ impl Construcao<'_> {
             );
             return;
         }
-        let folga = arredondar(r.padrao.folgas.entre_gavetas);
+        let folga = arredondar(ce.folga_entre_frentes);
         let vaos = i32::try_from(n - 1).unwrap_or(i32::MAX);
         let disponivel = cf.z.1 - cf.z.0 - folga * vaos;
         let alturas = dividir(disponivel, frentes);
@@ -116,11 +142,15 @@ impl Construcao<'_> {
                 None
             }
         };
-        let y0 = if sob == Sobreposicao::Embutida {
+        // A caixa da gaveta e a corrediça começam atrás da frente embutida (se houver) e do
+        // `recuo_frontal` do gaveteiro (zero sem sobrescrita).
+        let y0 = if g.recuado {
+            g.y.0 + self.m.efr
+        } else if sob == Sobreposicao::Embutida {
             self.m.efr
         } else {
             mm(0)
-        };
+        } + arredondar(ce.recuo_frontal);
         let nominal = regra.and_then(|rc| {
             let n = comprimento_nominal(&rc, g.y.1 - y0);
             if n.is_none() {
@@ -137,6 +167,15 @@ impl Construcao<'_> {
             }
             n.map(|n| (rc, n))
         });
+
+        // As espessuras da caixa e do fundo da gaveta vêm do material efetivo dela; sem
+        // sobrescrita são as do trecho, já conferidas.
+        let gaveta = if nominal.is_some() {
+            self.espessuras_da_gaveta(&ce, chave0.clone())
+                .map(|(e, ef)| Gaveta { c: ce, e, ef })
+        } else {
+            None
+        };
 
         let mut topo = cf.z.1;
         for (i, h) in alturas.into_iter().enumerate() {
@@ -161,13 +200,71 @@ impl Construcao<'_> {
                     alvo: AlvoPuxador::Centro,
                 });
             }
-            if let Some((rc, comprimento)) = nominal {
+            if let (Some((rc, comprimento)), Some(gaveta)) = (nominal, gaveta.as_ref()) {
                 // Medidas de chapa em múltiplo de 0,1 mm: a folga lateral e o comprimento da
                 // corrediça do cadastro entram arredondados.
                 let folga_lateral = arredondar(rc.folga_lateral);
                 let x = (g.x.0 + folga_lateral, g.x.1 - folga_lateral);
                 let y = (y0, y0 + arredondar(comprimento));
-                self.caixa_gaveta(no, i, fz, x, y, g, (corredica, g.y.1 - y0));
+                self.caixa_gaveta(no, i, fz, x, y, g, (corredica, g.y.1 - y0), gaveta);
+            }
+        }
+    }
+
+    /// Espessuras da caixa e do fundo da gaveta pelos materiais efetivos. Material que o catálogo
+    /// não tem, que não é chapa ou de espessura que o motor não aceita vira pendência na primeira
+    /// frente, e as caixas das gavetas não são geradas (as frentes, sim).
+    fn espessuras_da_gaveta(
+        &mut self,
+        ce: &ConstrucaoEfetiva,
+        chave0: Chave,
+    ) -> Option<(Medida, Medida)> {
+        let e = self.espessura_da_gaveta(
+            "construcao.material_caixa",
+            ce.material_caixa,
+            (self.trecho.caixa.material_caixa, self.m.e),
+            &chave0,
+        );
+        let ef = self.espessura_da_gaveta(
+            "construcao.material_fundo",
+            ce.material_fundo,
+            (self.trecho.caixa.material_fundo, self.m.ef),
+            &chave0,
+        );
+        Some((e?, ef?))
+    }
+
+    fn espessura_da_gaveta(
+        &mut self,
+        campo: &'static str,
+        material: Id<Material>,
+        (do_trecho, espessura_do_trecho): (Id<Material>, Medida),
+        chave0: &Chave,
+    ) -> Option<Medida> {
+        if material == do_trecho {
+            return Some(espessura_do_trecho);
+        }
+        match espessura(self.catalogo, campo, material) {
+            Ok(e) => Some(e),
+            Err(erro) => {
+                // `espessura` não devolve `NoTrecho`; se viesse, vale o erro de dentro.
+                let mut de_dentro = &erro;
+                while let ErroGeracao::NoTrecho { erro: interno, .. } = de_dentro {
+                    de_dentro = interno;
+                }
+                let codigo = match de_dentro {
+                    ErroGeracao::MaterialAusente { .. } | ErroGeracao::NoTrecho { .. } => {
+                        CodigoPendencia::ItemAusente
+                    }
+                    ErroGeracao::MaterialNaoEChapa { .. } => CodigoPendencia::RegraErrada,
+                    ErroGeracao::EspessuraInvalida { .. } => CodigoPendencia::MedidaImpossivel,
+                };
+                self.pendencia(
+                    codigo,
+                    Some(chave0.clone()),
+                    format!("{erro}; as caixas das gavetas não foram geradas"),
+                );
+                None
             }
         }
     }
@@ -182,10 +279,11 @@ impl Construcao<'_> {
         y: (Medida, Medida),
         g: &VaoGeo,
         (corredica, profundidade): (Id<ItemFerragem>, Medida),
+        gaveta: &Gaveta,
     ) {
         let r = self.receita;
-        let (e, ef) = (self.m.e, self.m.ef);
-        let gv = &r.padrao.gaveta;
+        let (e, ef) = (gaveta.e, gaveta.ef);
+        let gv = &gaveta.c;
         let (recuo_baixo, recuo_cima, folga_vao, altura_minima) = (
             arredondar(gv.recuo_baixo),
             arredondar(gv.recuo_cima),
@@ -232,14 +330,14 @@ impl Construcao<'_> {
             );
             return;
         }
-        let mat = self.trecho.caixa.material_caixa;
+        let mat = gv.material_caixa;
         let fita = Fita::Painel(
             r.padrao.fita.pecas_gaveta,
             self.trecho.caixa.material_fita_caixa,
         );
         self.nova_peca(
             Chave::no_trecho(self.indice, no, Papel::FundoGaveta, indice(i)),
-            self.trecho.caixa.material_fundo,
+            gv.material_fundo,
             (x, y, (z0, z0 + ef)),
             ori::DEITADA,
             Fita::Nenhuma,

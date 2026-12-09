@@ -191,11 +191,47 @@ pub enum Erro {
     VaosProfundosDemais { movel: Id<Movel>, maximo: usize },
     /// Receita sem nenhum trecho (o mínimo é 1).
     SemTrechos { movel: Id<Movel> },
+    /// Cantos da receita que não formam um L (2 trechos, 1 canto) ou um U (3 trechos, 2
+    /// cantos, o do meio passa nos dois e os lados são diferentes), ou um canto com régua
+    /// fora da faixa. `motivo` diz qual.
+    CantoInvalido {
+        movel: Id<Movel>,
+        motivo: &'static str,
+    },
     /// Receita com mais trechos que [`TRECHOS_MAXIMOS`](crate::TRECHOS_MAXIMOS).
     TrechosDemais {
         movel: Id<Movel>,
         quantidade: usize,
         maximo: usize,
+    },
+    /// Trilho de correr com a largura menor que a que os planos pedem (`(planos − 1)` vezes a
+    /// distância entre planos).
+    LarguraDoTrilhoPequena { objeto: IdQualquer, campo: String },
+    /// Frente de correr com menos folhas que o mínimo ou mais que o máximo.
+    FolhasForaDoLimite {
+        movel: Id<Movel>,
+        frente: u32,
+        quantidade: usize,
+        minimo: usize,
+        maximo: usize,
+    },
+    /// Frente do tipo `Correr` sem os dados das folhas.
+    CorrerSemFolhas { movel: Id<Movel>, frente: u32 },
+    /// Frente que não é de correr com dados de folhas de correr.
+    FolhasEmFrenteQueNaoCorre { movel: Id<Movel>, frente: u32 },
+    /// Frente de correr com dobradiça ou pistão (ferragens de porta de abrir e de basculante).
+    FerragemDeAbrirEmCorrer {
+        movel: Id<Movel>,
+        frente: u32,
+        campo: String,
+    },
+    /// O trilho ou as roldanas de uma frente de correr são um item de catálogo com regra de
+    /// furação de outro modelo (o trilho precisa de regra de trilho; as roldanas, sem usinagem).
+    ItemDeCorrerDeOutraRegra {
+        movel: Id<Movel>,
+        frente: u32,
+        campo: String,
+        esperada: &'static str,
     },
     /// Usinagem extra de um ajuste com origem diferente de
     /// [`OrigemUsinagem::Manual`](crate::OrigemUsinagem::Manual).
@@ -356,6 +392,7 @@ impl Erro {
             | Erro::ComprimentosIncoerentes { campo, .. }
             | Erro::MaximoMenorQueMinimo { campo, .. }
             | Erro::ForaDaFaixa { campo, .. }
+            | Erro::LarguraDoTrilhoPequena { campo, .. }
             | Erro::ListaGrandeDemais { campo, .. }
             | Erro::ElementoRepetido { campo, .. }
             | Erro::TextoInvalido { campo, .. }
@@ -563,6 +600,9 @@ impl fmt::Display for Erro {
                 f,
                 "móvel {movel}: a receita não tem nenhum trecho (o mínimo é 1)"
             ),
+            Erro::CantoInvalido { movel, motivo } => {
+                write!(f, "móvel {movel}: canto inválido: {motivo}")
+            }
             Erro::TrechosDemais {
                 movel,
                 quantidade,
@@ -570,6 +610,46 @@ impl fmt::Display for Erro {
             } => write!(
                 f,
                 "móvel {movel}: a receita tem {quantidade} trechos (o máximo é {maximo})"
+            ),
+            Erro::LarguraDoTrilhoPequena { objeto, campo } => write!(
+                f,
+                "{objeto}: o campo {campo} (largura do trilho) é menor que a largura que os \
+                 planos pedem: (planos − 1) vezes a distância entre planos"
+            ),
+            Erro::FolhasForaDoLimite {
+                movel,
+                frente,
+                quantidade,
+                minimo,
+                maximo,
+            } => write!(
+                f,
+                "móvel {movel}: a frente de correr {frente} tem {quantidade} folhas (de {minimo} a {maximo})"
+            ),
+            Erro::CorrerSemFolhas { movel, frente } => write!(
+                f,
+                "móvel {movel}: a frente {frente} é de correr e não tem os dados das folhas"
+            ),
+            Erro::FolhasEmFrenteQueNaoCorre { movel, frente } => write!(
+                f,
+                "móvel {movel}: a frente {frente} não é de correr, mas tem dados de folhas de correr"
+            ),
+            Erro::FerragemDeAbrirEmCorrer {
+                movel,
+                frente,
+                campo,
+            } => write!(
+                f,
+                "móvel {movel}: a frente de correr {frente} não usa {campo} (dobradiça e pistão são de porta de abrir e de basculante)"
+            ),
+            Erro::ItemDeCorrerDeOutraRegra {
+                movel,
+                frente,
+                campo,
+                esperada,
+            } => write!(
+                f,
+                "móvel {movel}: na frente de correr {frente}, o item de {campo} não tem regra de {esperada}"
             ),
             Erro::UsinagemExtraNaoManual { objeto, campo } => write!(
                 f,

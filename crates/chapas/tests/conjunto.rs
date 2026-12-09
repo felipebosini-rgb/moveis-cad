@@ -13,7 +13,7 @@
 mod comum;
 
 use chapas::geometria::{ChapaNoEspaco, Direcao};
-use chapas::pontos_de_partida::{aereo, balcao, torre};
+use chapas::pontos_de_partida::{MateriaisPartida, aereo, balcao, torre};
 use chapas::verificacao::{Achado, Codigo, Nivel};
 use chapas::{IdsSequenciais, Pendencia, recalcular_movel, verificar};
 use comum::*;
@@ -481,8 +481,178 @@ fn impressao_do_aviso_do_movel_de_um_trecho_e_a_da_versao_5() {
             mudanca: Mudanca::Nota("sumiu".into()),
         }],
     );
+    // O número do motor entra na impressão (a receita da versão 5 do arquivo o trazia) e o
+    // recálculo grava o de hoje (4): o valor abaixo é o da receita do motor 3, a do PR 48, que
+    // é o que os arquivos já gravados trazem. Só o número do motor mudou na conta.
+    let mut p = p;
+    p.transacao("motor 3", |tx| {
+        tx.alterar(id::<Movel>(MOVEL), |m| {
+            if let Some(r) = m.receita.as_mut() {
+                r.motor = 3;
+            }
+        })
+        .map(drop)
+    })
+    .expect("motor 3");
     let achados = verificar(&p);
     let orfaos = do_codigo(&achados, Codigo::AjusteOrfao);
     assert_eq!(orfaos.len(), 1, "{}", texto(&achados));
     assert_eq!(orfaos[0].impressao, 5_983_919_171_384_219_616);
+}
+
+// ---------- pontos em L e U: a verificação mede no sistema de cada trecho ----------
+
+/// Balcão de fábrica com a caixa de 18 mm, como a da empresa no editor (`tests/movel.rs`). Com
+/// 15 mm o limite de vão da prateleira é 900 mm e um trecho de 1000 mm acusaria CH011 à toa.
+fn balcao_de_18() -> Receita {
+    let m = MateriaisPartida {
+        caixa: id(MDF18),
+        fundo: id(MDF6),
+        frente: id(MDF18),
+        fita_caixa: Some(id(FITA)),
+        fita_frente: Some(id(FITA)),
+    };
+    balcao(&m, &ferragens_partida())
+}
+
+/// Trecho do balcão com nós próprios (`base`, `base + 1`, `base + 2`) e as medidas dadas, como
+/// em `canto.rs`.
+fn trecho_de_balcao(base: u32, largura: f64, profundidade: f64) -> Trecho {
+    let mut t = balcao_de_18().trechos.remove(0);
+    t.caixa.largura = mm(largura);
+    t.caixa.profundidade = mm(profundidade);
+    t.interior.no = base;
+    match &mut t.interior.conteudo {
+        Conteudo::Livre(itens) => match &mut itens[0] {
+            Item::PrateleirasRegulaveis { no, .. } => *no = base + 1,
+            outro => panic!("item inesperado {outro:?}"),
+        },
+        outro => panic!("conteúdo inesperado {outro:?}"),
+    }
+    t.frentes[0].no = base + 2;
+    t.frentes[0].cobre = vec![base];
+    t
+}
+
+/// Balcão em L: A (1000) passa, e B (`largura_b`) para à direita dele, com a régua dada.
+fn l_de_teste(largura_b: f64, regua: f64) -> Receita {
+    let mut r = balcao_de_18();
+    r.trechos = vec![
+        trecho_de_balcao(0, 1000.0, 560.0),
+        trecho_de_balcao(3, largura_b, 560.0),
+    ];
+    r.cantos = vec![Canto {
+        virada: Lado::Direita,
+        passa: Passa::Primeiro,
+        tipo: TipoDeCanto::Cego,
+        regua: mm(regua),
+    }];
+    r.proximo_no = 6;
+    r
+}
+
+/// Balcão em U: A (600) para na ponta esquerda de B (1400, que passa), e C (600) na direita.
+fn u_de_teste(regua: f64) -> Receita {
+    let mut r = balcao_de_18();
+    r.trechos = vec![
+        trecho_de_balcao(0, 600.0, 560.0),
+        trecho_de_balcao(3, 1400.0, 560.0),
+        trecho_de_balcao(6, 600.0, 560.0),
+    ];
+    r.cantos = vec![
+        Canto {
+            virada: Lado::Esquerda,
+            passa: Passa::Segundo,
+            tipo: TipoDeCanto::Cego,
+            regua: mm(regua),
+        },
+        Canto {
+            virada: Lado::Direita,
+            passa: Passa::Primeiro,
+            tipo: TipoDeCanto::Cego,
+            regua: mm(regua),
+        },
+    ];
+    r.proximo_no = 9;
+    r
+}
+
+/// A borda da chapa que fica na frente do trecho `indice`: a de normal (no móvel) apontando
+/// para a frente do trecho, que é −Y no sistema reto dele levado ao móvel.
+fn borda_da_frente_do_trecho(r: &Receita, indice: usize, c: &Chapa) -> Borda {
+    let frente = r
+        .transformacao_do_trecho(indice)
+        .aplicar_vetor([0.0, -1.0, 0.0]);
+    Borda::TODAS
+        .into_iter()
+        .find(|b| {
+            let local = match b {
+                Borda::C1 => [0.0, -1.0, 0.0],
+                Borda::C2 => [0.0, 1.0, 0.0],
+                Borda::L1 => [-1.0, 0.0, 0.0],
+                Borda::L2 => [1.0, 0.0, 0.0],
+            };
+            let n = c.posicao.aplicar_vetor(local);
+            n[0] * frente[0] + n[1] * frente[1] + n[2] * frente[2] > 0.5
+        })
+        .expect("borda da frente do trecho")
+}
+
+/// Com a fita da caixa só na frente (o molde), o L e o U saem sem CH015: a verificação mede a
+/// frente de cada trecho, e não a do móvel.
+#[test]
+fn pontos_em_l_e_u_com_fita_so_na_frente_nao_acusam_ch015() {
+    for (nome, mut r) in [("L", l_de_teste(800.0, 50.0)), ("U", u_de_teste(50.0))] {
+        r.padrao.fita.caixa = BordasComFita::SoFrente;
+        let (p, pend) = gerar_com(r, vec![]);
+        assert!(pend.is_empty(), "{nome}: {pend:#?}");
+        let achados = verificar(&p);
+        assert!(
+            do_codigo(&achados, Codigo::BordaAVistaSemFita).is_empty(),
+            "{nome}:\n{}",
+            texto(&achados)
+        );
+    }
+}
+
+/// Tirar a fita da frente de uma peça do B (que está girado) acusa CH015 nessa peça, na borda
+/// que é a frente do trecho.
+#[test]
+fn l_com_fita_tirada_da_frente_do_trecho_girado_acusa_ch015() {
+    let mut r = l_de_teste(800.0, 50.0);
+    r.padrao.fita.caixa = BordasComFita::SoFrente;
+    let chave = Chave::no_trecho(1, 3, Papel::Base, 0);
+    let (p, _) = gerar_com(r.clone(), vec![]);
+    let borda = borda_da_frente_do_trecho(&r, 1, chapa_de(&p, &chave).1);
+    let (p, pend) = gerar_com(
+        r,
+        vec![Ajuste {
+            alvo: Alvo::Chapa(chave.clone()),
+            mudanca: Mudanca::Fita { borda, fita: None },
+        }],
+    );
+    assert!(pend.is_empty());
+    let achados = verificar(&p);
+    let a = do_codigo(&achados, Codigo::BordaAVistaSemFita);
+    assert_eq!(a.len(), 1, "{}", texto(&achados));
+    assert!(
+        a[0].objetos
+            .contains(&RefObjeto::Chapa(chapa_de(&p, &chave).0))
+    );
+}
+
+/// Prateleira de B (girado, 1200 de largura): o vão é o do eixo do trecho (1164 mm, acima do
+/// limite de 1000 mm), e não a profundidade do móvel. O aviso de CH011 tem de aparecer.
+#[test]
+fn l_com_trecho_girado_de_1200_acusa_o_vao_da_prateleira_no_eixo_do_trecho() {
+    let (p, pend) = gerar_com(l_de_teste(1200.0, 50.0), vec![]);
+    assert!(pend.is_empty(), "{pend:#?}");
+    let achados = verificar(&p);
+    let a = do_codigo(&achados, Codigo::PrateleiraComVaoGrande);
+    assert!(!a.is_empty(), "{}", texto(&achados));
+    assert!(
+        a.iter().all(|x| x.mensagem.contains("trecho B")),
+        "{}",
+        texto(&achados)
+    );
 }

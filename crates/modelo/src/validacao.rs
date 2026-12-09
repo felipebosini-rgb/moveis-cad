@@ -26,7 +26,8 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use crate::ajuste::{Alvo, Mudanca, Valor};
 use crate::apresentacao::Desenho2D;
 use crate::catalogo::{
-    AparenciaMaterial, Material, PadraoMaterial, RegraFuracao, TabelaQuantidade, TipoMaterial,
+    AparenciaMaterial, FixacaoTrilho, Material, PLANOS_MAXIMOS_DO_TRILHO, PLANOS_MINIMOS_DO_TRILHO,
+    PadraoMaterial, RegraFuracao, TabelaQuantidade, TipoMaterial,
 };
 use crate::chapa::Chapa;
 use crate::chave::{Chave, ChaveFerragem};
@@ -49,11 +50,15 @@ use crate::prancha::{
 };
 use crate::projeto::{Dados, VERSAO_FORMATO, VistaProjeto};
 use crate::receita::{
-    Base, Caixa, Conteudo, Item, PROFUNDIDADE_MAXIMA_VAOS, Receita, TRECHOS_MAXIMOS, Tamanho,
-    Tampo, Vao,
+    Base, Caixa, ConstrucaoDoGaveteiro, Conteudo, FOLHAS_MAXIMAS, FOLHAS_MINIMAS, Item,
+    MEDIDA_MAXIMA_DA_CONSTRUCAO_DO_GAVETEIRO, PROFUNDIDADE_MAXIMA_VAOS, REGUA_MAXIMA_MM, Receita,
+    TRECHOS_MAXIMOS, Tamanho, Tampo, TipoFrente, Vao, motivo_de_canto_invalido,
 };
 use crate::usinagem::{OrigemUsinagem, Usinagem};
 use crate::vista::{MAX_CARACTERES_DO_NOME, MAX_VISTAS, TipoDaVista};
+
+/// Maior largura do reforço de canto, em mm (a mesma faixa da régua de canto: 0 a 300 mm).
+const REFORCO_DE_CANTO_MAXIMO_MM: f64 = 300.0;
 
 type R = Result<(), Erro>;
 
@@ -756,6 +761,48 @@ fn regra(o: IdQualquer, r: &RegraFuracao) -> R {
             nao_negativa(o, &c("distancia_topo_lateral"), m.distancia_topo_lateral)?;
             nao_negativa(o, &c("distancia_topo_frente"), m.distancia_topo_frente)
         }
+        RegraFuracao::Trilho(m) => {
+            if !(PLANOS_MINIMOS_DO_TRILHO..=PLANOS_MAXIMOS_DO_TRILHO).contains(&m.planos) {
+                return Err(Erro::ForaDaFaixa {
+                    objeto: o,
+                    campo: c("planos"),
+                    minimo: f64::from(PLANOS_MINIMOS_DO_TRILHO),
+                    maximo: f64::from(PLANOS_MAXIMOS_DO_TRILHO),
+                });
+            }
+            nao_negativa(o, &c("distancia_entre_planos"), m.distancia_entre_planos)?;
+            nao_negativa(o, &c("largura"), m.largura)?;
+            if m.largura < m.distancia_entre_planos * (i32::from(m.planos) - 1) {
+                return Err(Erro::LarguraDoTrilhoPequena {
+                    objeto: o,
+                    campo: c("largura"),
+                });
+            }
+            nao_negativa(o, &c("recuo_frontal"), m.recuo_frontal)?;
+            nao_negativa(o, &c("desconto_altura"), m.desconto_altura)?;
+            nao_negativa(o, &c("comprimento_desconto"), m.comprimento_desconto)?;
+            match m.fixacao {
+                FixacaoTrilho::Parafusos {
+                    diametro,
+                    profundidade,
+                    distancia_pontas,
+                    espacamento_maximo,
+                } => {
+                    positiva(o, &c("fixacao.diametro"), diametro)?;
+                    nao_negativa(o, &c("fixacao.profundidade"), profundidade)?;
+                    nao_negativa(o, &c("fixacao.distancia_pontas"), distancia_pontas)?;
+                    positiva(o, &c("fixacao.espacamento_maximo"), espacamento_maximo)
+                }
+                FixacaoTrilho::Canal {
+                    largura,
+                    profundidade,
+                } => {
+                    positiva(o, &c("fixacao.largura"), largura)?;
+                    nao_negativa(o, &c("fixacao.profundidade"), profundidade)
+                }
+            }
+        }
+        RegraFuracao::SemUsinagem => Ok(()),
     }
 }
 
@@ -781,6 +828,37 @@ fn padrao(o: IdQualquer, p: &PadraoConstrutivo) -> R {
     base(o, &c("base"), &p.base)?;
     nao_negativa(o, &c("largura_travessa"), p.largura_travessa)?;
     nao_negativa(o, &c("folga_de_encaixe"), p.folga_de_encaixe)?;
+    if !(0.0..=REGUA_MAXIMA_MM).contains(&p.regua_de_canto.mm()) {
+        return Err(Erro::ForaDaFaixa {
+            objeto: o,
+            campo: c("regua_de_canto"),
+            minimo: 0.0,
+            maximo: REGUA_MAXIMA_MM,
+        });
+    }
+    if !(0.0..=REFORCO_DE_CANTO_MAXIMO_MM).contains(&p.reforco_de_canto.mm()) {
+        return Err(Erro::ForaDaFaixa {
+            objeto: o,
+            campo: c("reforco_de_canto"),
+            minimo: 0.0,
+            maximo: REFORCO_DE_CANTO_MAXIMO_MM,
+        });
+    }
+    nao_negativa(
+        o,
+        &c("correr.sobreposicao_folhas"),
+        p.correr.sobreposicao_folhas,
+    )?;
+    nao_negativa(o, &c("correr.folga_lateral"), p.correr.folga_lateral)?;
+    nao_negativa(o, &c("correr.folga_interior"), p.correr.folga_interior)?;
+    if !(FOLHAS_MINIMAS..=FOLHAS_MAXIMAS).contains(&usize::from(p.correr.folhas_padrao)) {
+        return Err(Erro::ForaDaFaixa {
+            objeto: o,
+            campo: c("correr.folhas_padrao"),
+            minimo: f64::from(u8::try_from(FOLHAS_MINIMAS).unwrap_or(2)),
+            maximo: f64::from(u8::try_from(FOLHAS_MAXIMAS).unwrap_or(6)),
+        });
+    }
     opcional_nao_negativa(
         o,
         &c("fita.desconta_a_partir_de"),
@@ -1044,6 +1122,15 @@ impl Validador<'_> {
         Ok(())
     }
 
+    /// Os cantos da receita: um por par de trechos vizinhos; em U, o do meio passa nos dois e
+    /// os lados são diferentes (F2a); a régua fica entre 0 e [`REGUA_MAXIMA_MM`].
+    fn cantos(&self, movel: Id<Movel>, r: &Receita) -> R {
+        match motivo_de_canto_invalido(r.trechos.len(), &r.cantos) {
+            Some(motivo) => Err(Erro::CantoInvalido { movel, motivo }),
+            None => Ok(()),
+        }
+    }
+
     fn receita(&self, movel: Id<Movel>, r: &Receita) -> R {
         let d = self.d;
         let o = IdQualquer::de(movel);
@@ -1061,6 +1148,7 @@ impl Validador<'_> {
             self.caixa(o, &t.caixa)
                 .map_err(|e| e.prefixar_campo(&format!("trechos[{i}]")))?;
         }
+        self.cantos(movel, r)?;
 
         // Profundidade antes de qualquer outra descida pela árvore.
         if r.trechos.iter().any(|t| vaos_fundos_demais(&t.interior, 1)) {
@@ -1118,6 +1206,7 @@ impl Validador<'_> {
                 if let Some(item) = f.pistao {
                     referencia(d, o, &campo("pistao"), item)?;
                 }
+                self.correr(movel, f, &campo)?;
             }
         }
 
@@ -1136,6 +1225,97 @@ impl Validador<'_> {
             }
         }
         padrao(o, p)
+    }
+
+    /// Os dados de correr de uma frente: só a frente `Correr` os tem, e precisa deles; de 2 a 6
+    /// folhas; trilho e roldanas existem no projeto e têm a regra certa; sem dobradiça nem pistão.
+    fn correr(
+        &self,
+        movel: Id<Movel>,
+        f: &crate::receita::Frente,
+        campo: &dyn Fn(&str) -> String,
+    ) -> R {
+        let o = IdQualquer::de(movel);
+        let frente = f.no;
+        match (f.tipo, &f.correr) {
+            (TipoFrente::Correr, None) => Err(Erro::CorrerSemFolhas { movel, frente }),
+            (TipoFrente::Correr, Some(c)) => {
+                if !(FOLHAS_MINIMAS..=FOLHAS_MAXIMAS).contains(&c.larguras.len()) {
+                    return Err(Erro::FolhasForaDoLimite {
+                        movel,
+                        frente,
+                        quantidade: c.larguras.len(),
+                        minimo: FOLHAS_MINIMAS,
+                        maximo: FOLHAS_MAXIMAS,
+                    });
+                }
+                for (campo_ferragem, presente) in [
+                    ("dobradica", f.dobradica.is_some()),
+                    ("pistao", f.pistao.is_some()),
+                ] {
+                    if presente {
+                        return Err(Erro::FerragemDeAbrirEmCorrer {
+                            movel,
+                            frente,
+                            campo: campo_ferragem.to_owned(),
+                        });
+                    }
+                }
+                for (i, t) in c.larguras.iter().enumerate() {
+                    tamanho(o, &campo(&format!("correr.larguras[{i}]")), t)?;
+                }
+                if let Some(item) = c.trilho {
+                    referencia(self.d, o, &campo("correr.trilho"), item)?;
+                    self.regra_do_item_de_correr(movel, frente, "trilho", "trilho", item, |r| {
+                        matches!(r, RegraFuracao::Trilho(_))
+                    })?;
+                }
+                if let Some(item) = c.roldanas {
+                    referencia(self.d, o, &campo("correr.roldanas"), item)?;
+                    self.regra_do_item_de_correr(
+                        movel,
+                        frente,
+                        "roldanas",
+                        "sem usinagem",
+                        item,
+                        |r| matches!(r, RegraFuracao::SemUsinagem),
+                    )?;
+                }
+                Ok(())
+            }
+            (_, Some(_)) => Err(Erro::FolhasEmFrenteQueNaoCorre { movel, frente }),
+            (_, None) => Ok(()),
+        }
+    }
+
+    /// O item de trilho ou de roldanas de uma frente de correr tem a regra de furação que o
+    /// serviço dele pede (a referência já foi conferida).
+    ///
+    /// **Decisão (segunda revisão do PR E, N-c):** diferente da dobradiça, da corrediça, do
+    /// puxador e do pistão de regra errada (que o motor só relata como pendência `RegraErrada`),
+    /// o trilho e as roldanas de regra errada são recusados aqui, e como a desserialização do
+    /// projeto valida, um arquivo assim **não abre** em vez de mostrar a pendência. O risco é
+    /// baixo: nenhuma tela muda a regra de um item que o projeto já tem (`trazer_item_do_catalogo`
+    /// só insere). Alinhar a dobradiça e as demais a este caminho (ou o contrário) fica para
+    /// outro PR, para não misturar com esta correção.
+    fn regra_do_item_de_correr(
+        &self,
+        movel: Id<Movel>,
+        frente: u32,
+        campo: &str,
+        esperada: &'static str,
+        item: Id<crate::catalogo::ItemFerragem>,
+        serve: fn(&RegraFuracao) -> bool,
+    ) -> R {
+        match self.d.itens_ferragem.obter(item) {
+            Some(i) if !serve(&i.regra) => Err(Erro::ItemDeCorrerDeOutraRegra {
+                movel,
+                frente,
+                campo: campo.to_owned(),
+                esperada,
+            }),
+            _ => Ok(()),
+        }
     }
 
     /// Medidas e materiais da caixa de um trecho (os campos saem como `caixa.largura` etc.).
@@ -1202,6 +1382,7 @@ impl Validador<'_> {
                 frentes,
                 corredica,
                 puxador,
+                construcao,
                 ..
             } => {
                 for (i, t) in frentes.iter().enumerate() {
@@ -1211,9 +1392,47 @@ impl Validador<'_> {
                 if let Some(item) = puxador {
                     referencia(self.d, o, "puxador", *item)?;
                 }
-                Ok(())
+                self.construcao_do_gaveteiro(o, construcao)
             }
         }
+    }
+
+    /// Sobrescritas de um gaveteiro: medidas entre zero e
+    /// [`MEDIDA_MAXIMA_DA_CONSTRUCAO_DO_GAVETEIRO`], altura mínima maior que zero, materiais
+    /// existentes e de chapa.
+    fn construcao_do_gaveteiro(&self, o: IdQualquer, c: &ConstrucaoDoGaveteiro) -> R {
+        let campo = |nome: &str| format!("construcao.{nome}");
+        for (nome, id) in [
+            ("material_caixa", c.material_caixa),
+            ("material_fundo", c.material_fundo),
+        ] {
+            if let Some(id) = id {
+                material(self.d, o, &campo(nome), id, TipoEsperado::Chapa)?;
+            }
+        }
+        for (nome, valor) in [
+            ("recuo_baixo", c.recuo_baixo),
+            ("recuo_cima", c.recuo_cima),
+            ("folga_vao", c.folga_vao),
+            ("altura_minima", c.altura_minima),
+            ("folga_entre_frentes", c.folga_entre_frentes),
+            ("recuo_frontal", c.recuo_frontal),
+        ] {
+            let Some(valor) = valor else { continue };
+            nao_negativa(o, &campo(nome), valor)?;
+            if valor > MEDIDA_MAXIMA_DA_CONSTRUCAO_DO_GAVETEIRO {
+                return Err(Erro::ForaDaFaixa {
+                    objeto: o,
+                    campo: campo(nome),
+                    minimo: 0.0,
+                    maximo: MEDIDA_MAXIMA_DA_CONSTRUCAO_DO_GAVETEIRO.mm(),
+                });
+            }
+        }
+        if let Some(h) = c.altura_minima {
+            positiva(o, &campo("altura_minima"), h)?;
+        }
+        Ok(())
     }
 
     fn ajuste(&self, movel: Id<Movel>, indice: usize, alvo: &Alvo, mudanca: &Mudanca) -> R {

@@ -95,6 +95,9 @@ fn pedido(partida: PontoDePartida) -> PedidoDeInsercao {
         puxador: Some("PUX-128".into()),
         pistao: Some("PIS-80".into()),
         corredica: Some("COR-45".into()),
+        trilho: None,
+        roldanas: None,
+        larguras: [None; 3],
     }
 }
 
@@ -644,12 +647,10 @@ const SHIFT: Modificadores = Modificadores {
 fn entrar_reenquadra_no_proximo_tamanho_real_e_so_uma_vez() {
     let (mut s, _, c) = com_balcao();
     // Um móvel largo (2700 mm, abaixo do limite da chapa): numa área estreita é a largura que manda no enquadramento.
+    let mut de_2700 = pedido(PontoDePartida::Balcao);
+    de_2700.larguras[0] = Some(Medida::de_decimos(27_000));
     let largo = s
-        .inserir_movel_com_medidas(
-            &pedido(PontoDePartida::Balcao),
-            &c,
-            [Some(Medida::de_decimos(27_000)), None, None],
-        )
+        .inserir_movel_com_medidas(&de_2700, &c, [None, None])
         .unwrap()
         .0;
     // A aba 3D em tela cheia (larga); depois a tela se divide e a área fica com metade.

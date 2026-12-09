@@ -169,6 +169,8 @@ pub fn opcoes_do_cornell(qualidade: QualidadeRealista) -> OpcoesRealista {
         intensidade_ceu: 0.0,
         exposicao_ev: 8.0,
         luzes: luzes_do_cornell(),
+        // Fixture da fase A: o padrão do app liga a luz indireta (M8); quem a testa liga aqui.
+        luz_indireta: false,
         ..OpcoesRealista::default()
     }
 }

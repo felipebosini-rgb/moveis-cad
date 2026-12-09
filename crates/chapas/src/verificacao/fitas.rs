@@ -5,7 +5,7 @@
 //! - Só avalia móvel **com receita**: a regra de fita (`RegraFita`) é a do padrão da receita.
 //!   Em móvel livre não avalia.
 //! - Qual regra vale para cada papel:
-//!   - `Porta`, `FrenteGaveta`, `FrenteFixa`: `fita.frentes`;
+//!   - `Porta`, `PortaCorrer`, `FrenteGaveta`, `FrenteFixa`, `Regua`: `fita.frentes`;
 //!   - `LateralEsquerda` e `LateralDireita`: `fita.lateral_a_vista` se a lateral está marcada à
 //!     vista em `caixa.lateral_a_vista` (esquerda = posição 0, direita = posição 1), senão
 //!     `fita.caixa`;
@@ -14,11 +14,14 @@
 //!   - os demais papéis (fundo, peças de gaveta, rodapé, tamponamento, fechamento, outros):
 //!     nenhuma exigência.
 //! - **Qual borda é "a da frente" e "a da traseira"**: a que a rotação da chapa aponta para a
-//!   frente do móvel (−Y, ver `espaco`) ou para trás (+Y), com mais de 45° de folga (produto
-//!   escalar acima de 0,5).
+//!   frente do **trecho** da chapa ou para trás dele, com mais de 45° de folga (produto escalar
+//!   acima de 0,5). A frente do trecho é −Y no sistema reto dele, levado ao móvel pela
+//!   transformação do trecho (`Receita::transformacao_do_trecho`). Em trecho sem rotação
+//!   (móvel de um trecho, ou o trecho que passa de um L/U) é a frente do móvel. Chapa sem
+//!   chave (manual) não é de trecho e usa a frente do móvel.
 //! - Borda da frente exigida e sem fita, ou qualquer borda exigida sem fita, é aviso.
 
-use modelo::{Borda, BordasComFita, Chapa, Papel, RegraFita, Trecho};
+use modelo::{Borda, BordasComFita, Chapa, Papel, Receita, RegraFita, Trecho};
 
 use super::achado::Codigo;
 use super::espaco::{FRENTE, direcao_no_movel, escalar, normal_local_da_borda};
@@ -36,14 +39,15 @@ pub(super) fn conferir(_conf: &Conferencia<'_>, vista: &Vista<'_>, saida: &mut S
         if !chapa_com_medidas_validas(chapa) {
             continue;
         }
-        let trecho = chapa.chave().map_or(0, |k| k.trecho);
-        let Some(trecho) = receita.trecho(trecho.into()) else {
+        let indice = chapa.chave().map_or(0, |k| k.trecho);
+        let Some(trecho) = receita.trecho(indice.into()) else {
             continue;
         };
         let Some(exigencia) = exigencia(trecho, regra, &chapa.papel) else {
             continue;
         };
-        let faltando: Vec<&str> = bordas_exigidas(chapa, exigencia)
+        let frente = frente_do_trecho(receita, chapa);
+        let faltando: Vec<&str> = bordas_exigidas(chapa, exigencia, frente)
             .into_iter()
             .filter(|b| chapa.fitas.obter(*b).is_none())
             .map(nome_borda)
@@ -73,7 +77,11 @@ pub(super) fn conferir(_conf: &Conferencia<'_>, vista: &Vista<'_>, saida: &mut S
 
 fn exigencia(trecho: &Trecho, regra: &RegraFita, papel: &Papel) -> Option<BordasComFita> {
     match papel {
-        Papel::Porta | Papel::FrenteGaveta | Papel::FrenteFixa => Some(regra.frentes),
+        Papel::Porta
+        | Papel::PortaCorrer
+        | Papel::FrenteGaveta
+        | Papel::FrenteFixa
+        | Papel::Regua => Some(regra.frentes),
         Papel::LateralEsquerda => Some(if trecho.caixa.lateral_a_vista[0] {
             regra.lateral_a_vista
         } else {
@@ -90,15 +98,27 @@ fn exigencia(trecho: &Trecho, regra: &RegraFita, papel: &Papel) -> Option<Bordas
         | Papel::TravessaTraseira
         | Papel::Divisoria
         | Papel::PrateleiraFixa
-        | Papel::PrateleiraRegulavel => Some(regra.caixa),
+        | Papel::PrateleiraRegulavel
+        | Papel::ReforcoDeCanto => Some(regra.caixa),
         _ => None,
     }
 }
 
-fn bordas_exigidas(chapa: &Chapa, exigencia: BordasComFita) -> Vec<Borda> {
+/// A direção da frente da chapa no espaço do móvel: a frente do trecho dela (−Y no sistema reto
+/// do trecho, levado ao móvel), ou a frente do móvel se a chapa não é de trecho (sem chave).
+fn frente_do_trecho(receita: &Receita, chapa: &Chapa) -> [f64; 3] {
+    match chapa.chave() {
+        Some(k) => receita
+            .transformacao_do_trecho(usize::from(k.trecho))
+            .aplicar_vetor(FRENTE),
+        None => FRENTE,
+    }
+}
+
+fn bordas_exigidas(chapa: &Chapa, exigencia: BordasComFita, frente: [f64; 3]) -> Vec<Borda> {
     let para_a_frente = |b: Borda, sentido: f64| {
         let normal = direcao_no_movel(chapa, normal_local_da_borda(b));
-        escalar(normal, FRENTE) * sentido > 0.5
+        escalar(normal, frente) * sentido > 0.5
     };
     match exigencia {
         BordasComFita::Nenhuma => Vec::new(),

@@ -7,6 +7,8 @@ import { Paleta, RotuloGrupo, Secao } from "estilo.slint";
 export struct BotaoMovelUi {
     texto: string,
     ativo: bool,
+    // Falso: o botão aparece apagado e o clique não faz nada.
+    habilitado: bool,
     acao: int,
 }
 
@@ -158,6 +160,7 @@ component LinhaDoPainel inherits VerticalLayout {
         for b in root.linha.botoes: BotaoPequeno {
             texto: b.texto;
             ativo: b.ativo;
+            habilitado: b.habilitado;
             clicado => { MovelUi.acao(b.acao); }
         }
         // Linha com menos botões que cabem não estica os que tem até a borda.

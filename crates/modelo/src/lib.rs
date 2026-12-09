@@ -87,10 +87,11 @@ pub use ambiente::{Abertura, Ambiente, LadoReferencia, Parede, SentidoAbertura, 
 pub use apresentacao::{Camera, Cena, Desenho2D, DonoDesenho, Etiqueta, Projecao};
 pub use aviso::{AvisoAceito, RefObjeto};
 pub use catalogo::{
-    AparenciaMaterial, Conferencia, FaixaQuantidade, ItemFerragem, Material, PadraoMaterial,
-    ProfundidadeTambor, RegraCavilha, RegraCorredicaTelescopica, RegraDobradicaCaneco,
-    RegraFuracao, RegraMinifix, RegraParafusoMontagem, RegraPistao, RegraPuxador,
-    RegraSuportePrateleira, TabelaQuantidade, TipoMaterial,
+    AparenciaMaterial, Conferencia, FaixaQuantidade, FixacaoTrilho, ItemFerragem, Material,
+    PLANOS_MAXIMOS_DO_TRILHO, PLANOS_MINIMOS_DO_TRILHO, PadraoMaterial, ProfundidadeTambor,
+    RegraCavilha, RegraCorredicaTelescopica, RegraDobradicaCaneco, RegraFuracao, RegraMinifix,
+    RegraParafusoMontagem, RegraPistao, RegraPuxador, RegraSuportePrateleira, RegraTrilho,
+    TabelaQuantidade, TipoMaterial,
 };
 pub use chapa::{Chapa, Fitas, Veio};
 pub use chave::{ChapasDaFerragem, Chave, ChaveFerragem, Origem, Papel, TipoFerragem};
@@ -123,8 +124,8 @@ pub use movel::{FerragemAplicada, Movel};
 pub use objeto::{Alteracao, IdQualquer, NomeTabela, Objeto};
 pub use padrao::{
     BordasComFita, BordasDePainel, ConstrucaoGaveta, FixacaoFundoGaveta, Folgas, FolgasPrateleira,
-    Fundo, ItensPadrao, JuncaoCaixa, Limites, Montagem, PadraoConstrutivo, PosicaoPuxador,
-    PuxadorGaveta, PuxadorPorta, RegraFita, VaoMaximoPrateleira,
+    Fundo, ItensPadrao, JuncaoCaixa, Limites, Montagem, PadraoConstrutivo, PadraoCorrer,
+    PosicaoPuxador, PuxadorGaveta, PuxadorPorta, RegraFita, VaoMaximoPrateleira,
 };
 pub use prancha::{
     AREA_UTIL_MINIMA, CAMPOS_DO_CARIMBO_PADRAO, CampoAutomatico, CampoDoCarimbo, Carimbo,
@@ -135,9 +136,11 @@ pub use prancha::{
 };
 pub use projeto::{Meta, Projeto, VERSAO_FORMATO, VistaProjeto};
 pub use receita::{
-    Base, Caixa, Conteudo, Frente, Item, LadoPorta, PROFUNDIDADE_MAXIMA_VAOS, Parte, Receita,
-    Sentido, Sobreposicao, TRECHOS_MAXIMOS, Tamanho, Tampo, TipoFrente, Trecho, Vao,
-    nome_do_trecho,
+    Base, Caixa, Canto, ConstrucaoDoGaveteiro, ConstrucaoEfetiva, Conteudo, FOLHAS_MAXIMAS,
+    FOLHAS_MINIMAS, FolhasDeCorrer, Frente, Item, Lado, LadoPorta,
+    MEDIDA_MAXIMA_DA_CONSTRUCAO_DO_GAVETEIRO, MontagemCorrer, PROFUNDIDADE_MAXIMA_VAOS, Parte,
+    Passa, REGUA_MAXIMA_MM, Receita, Sentido, Sobreposicao, TRECHOS_MAXIMOS, Tamanho, Tampo,
+    TipoDeCanto, TipoFrente, Trecho, Vao, motivo_de_canto_invalido, nome_do_trecho,
 };
 pub use registro::{Entrada, Registro};
 pub use tabela::Tabela;

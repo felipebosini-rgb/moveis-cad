@@ -19,16 +19,22 @@
 
 mod abertura_gpu;
 mod arquivo_ui;
+#[cfg(test)]
+mod capturas_canto_teste;
 mod carimbo_disco;
 mod catalogo_ui;
 mod configuracao_disco;
+mod correr_ui;
 mod edicao_movel_ui;
 mod exportacao_ui;
 mod formato;
+mod gaveteiro_ui;
 mod imagem_ui;
 mod importacao_ui;
 mod indireta_ui;
 mod inserir_ui;
+#[cfg(test)]
+mod modelos_em_l_teste;
 mod movel_ui;
 mod niveis_ui;
 mod peca_ui;
@@ -137,6 +143,9 @@ struct Estado {
     /// O painel "Propriedades do móvel" da bandeja direita.
     painel_movel: movel_ui::EstadoDoPainel,
     painel_peca: peca_ui::EstadoDaPeca,
+    /// O painel "Gaveteiro" (medidas de construção das gavetas e a prévia 3D).
+    gaveteiro: gaveteiro_ui::EstadoDoGaveteiro,
+    correr: correr_ui::EstadoDoCorrer,
     /// O diálogo "Inserir móvel".
     insercao: inserir_ui::EstadoDeInsercao,
     /// A exportação de imagem (o dispositivo do Slint e a thread de exportação).
@@ -438,6 +447,8 @@ fn sincronizar(app: &Janela, e: &mut Estado) {
     edicao_movel_ui::espelhar(app, &mut e.projeto.sessao, &mut e.elevacao);
     movel_ui::espelhar(app, e);
     peca_ui::espelhar(app, e);
+    gaveteiro_ui::espelhar(app, e);
+    correr_ui::espelhar(app, e);
     arquivo_ui::espelhar(app, e);
 }
 
@@ -1078,6 +1089,8 @@ fn main() {
         ),
         painel_movel: movel_ui::EstadoDoPainel::default(),
         painel_peca: peca_ui::EstadoDaPeca::default(),
+        gaveteiro: gaveteiro_ui::EstadoDoGaveteiro::default(),
+        correr: correr_ui::EstadoDoCorrer::default(),
         insercao: inserir_ui::EstadoDeInsercao::default(),
         imagem: imagem_ui::EstadoDaImagem::default(),
         niveis: niveis_ui::EstadoDosNiveis::default(),
@@ -1147,6 +1160,7 @@ fn main() {
                     let mut e = estado.borrow_mut();
                     desenhar_quadro(&app, &mut e);
                     desenhar_previa(&app, &mut e);
+                    gaveteiro_ui::desenhar_previa(&app, &mut e);
                     desenhar_planta(&app, &mut e);
                     desenhar_prancha(&app, &mut e);
                     desenhar_elevacao(&app, &mut e);
@@ -1159,6 +1173,7 @@ fn main() {
                     e.elevacao.render = None;
                     e.prancha.render = None;
                     e.imagem.gpu = None;
+                    gaveteiro_ui::soltar_gpu(&mut e);
                 }
                 _ => {}
             })
@@ -1184,6 +1199,8 @@ fn main() {
     catalogo_ui::ligar(&ctx);
     movel_ui::ligar(&ctx);
     peca_ui::ligar(&ctx);
+    gaveteiro_ui::ligar(&ctx);
+    correr_ui::ligar(&ctx);
     inserir_ui::ligar(&ctx);
     imagem_ui::ligar(&ctx);
     ligar!(on_ponteiro, |app,
@@ -1302,6 +1319,16 @@ fn main() {
         e.elevacao.suja = true;
         depois_da_edicao(&app, e);
     });
+    ligar!(on_elevacao_alternar_correr, |app, e| {
+        e.projeto.sessao.alternar_portas_de_correr_abertas();
+        e.elevacao.suja = true;
+        depois_da_edicao(&app, e);
+    });
+    ligar!(on_elevacao_alternar_ocultar_correr, |app, e| {
+        e.projeto.sessao.alternar_portas_de_correr_ocultas();
+        e.elevacao.suja = true;
+        depois_da_edicao(&app, e);
+    });
     ligar!(
         on_elevacao_ponteiro,
         |app, e, botao, tipo, x, y, shift, ctrl, alt| {
@@ -1321,6 +1348,11 @@ fn main() {
             ) {
                 // O clique muda a seleção (e o 3D acompanha); deslocar só refaz a elevação.
                 if tipo == 0 && botao == 0 {
+                    // O duplo clique numa gaveta abre o painel do gaveteiro.
+                    if let Some(g) = e.elevacao.gaveteiro_pedido() {
+                        let da_selecao = e.projeto.sessao.gaveteiro_da_selecao();
+                        e.gaveteiro.abrir(g, da_selecao);
+                    }
                     depois_da_edicao(&app, e);
                 } else {
                     // O mouse andando com uma ferramenta de inserir muda os campos (a medida
@@ -1734,7 +1766,10 @@ fn main() {
     // Só em compilações de teste (`debug_assertions`; fora do binário de release):
     // `AXIORDOS_TESTE_EDITAR_MOVEL=abrir|selecionar|sem_frentes` entra na edição do móvel (o
     // primeiro da obra com porta, ou insere o de partida), além disso escolhe uma chapa, além
-    // disso oculta as frentes (capturas sob Xvfb).
+    // disso oculta as frentes (capturas sob Xvfb). `gaveteiro`, `gaveteiro_ajustado`,
+    // `gaveteiro_sem_frentes` e `gaveteiro_peca` entram na edição do móvel com gaveteiro (ou inserem um balcão
+    // gaveteiro) e abrem o painel do gaveteiro. `correr` entra na edição do móvel com porta de
+    // correr (ou insere o roupeiro de correr) e seleciona as folhas: abre o painel das portas.
     #[cfg(debug_assertions)]
     if let Ok(modo) = std::env::var("AXIORDOS_TESTE_EDITAR_MOVEL") {
         let mut e = estado.borrow_mut();
@@ -1742,10 +1777,135 @@ fn main() {
         sincronizar(&app, &mut e);
         focar_aba(&app, &e);
     }
+    // Só em compilações de teste: `AXIORDOS_TESTE_CANTO=l|rl|u` põe o balcão em L, o roupeiro em
+    // L (`rl`) ou o roupeiro em U encaixado no canto da obra, com o móvel selecionado e o painel
+    // aberto.
+    #[cfg(debug_assertions)]
+    if let Ok(modo) = std::env::var("AXIORDOS_TESTE_CANTO") {
+        let mut e = estado.borrow_mut();
+        gancho_canto(&mut e, &modo);
+        sincronizar(&app, &mut e);
+        focar_aba(&app, &e);
+    }
+    // Só em compilações de teste: `AXIORDOS_TESTE_CAMERA=selecao` enquadra o móvel selecionado
+    // (o canto de perto, para a captura); `olhos` faz o mesmo e baixa a câmera para a altura dos
+    // olhos (elevação de 5°, mesmo azimute e alvo). Depois de 1,5 s: o primeiro tamanho da vista
+    // enquadra a obra toda e desfaria um enquadramento feito antes.
+    #[cfg(debug_assertions)]
+    {
+        let modo = std::env::var("AXIORDOS_TESTE_CAMERA").unwrap_or_default();
+        if modo == "selecao" || modo == "olhos" {
+            let (estado_do_tempo, janela) = (Rc::clone(&estado), app.as_weak());
+            slint::Timer::single_shot(Duration::from_millis(1500), move || {
+                if let Some(app) = janela.upgrade() {
+                    let mut e = estado_do_tempo.borrow_mut();
+                    e.projeto.sessao.enquadrar_selecao();
+                    if modo == "olhos" {
+                        e.projeto.sessao.definir_elevacao_da_camera(5.0);
+                    }
+                    redesenhar(&app, &mut e);
+                }
+            });
+        }
+    }
     app.run().expect("Falha ao executar a janela");
     // O X da janela já encerrou o projeto; isto cobre as outras formas de a janela sumir.
     let _ = estado.borrow_mut().projeto.encerrar(false);
     drop(tique);
+}
+
+/// Só em compilações de teste: `gancho_canto(e, "l")` põe um balcão em L, `"rl"` um roupeiro em L
+/// e `"u"` um roupeiro em U no canto de cima à direita da obra (NE, o de maior `x + y`), e a
+/// câmera da vista 3D gira para o azimute 315 (olho em −x, −y), para ver as duas frentes do
+/// móvel. Fica encaixado e selecionado
+/// (o painel dele abre à direita). O canto NE é o que não tem a porta da cozinha na frente.
+#[cfg(debug_assertions)]
+fn gancho_canto(e: &mut Estado, modo: &str) {
+    let partida = match modo {
+        "l" => editor::PontoDePartida::BalcaoEmL,
+        "rl" => editor::PontoDePartida::RoupeiroEmL,
+        "u" => editor::PontoDePartida::RoupeiroEmU,
+        _ => return,
+    };
+    let Some(i) = editor::PontoDePartida::TODOS
+        .iter()
+        .position(|p| *p == partida)
+    else {
+        return;
+    };
+    e.insercao.abrir(e.catalogo.catalogo());
+    e.insercao.escolher_partida(i);
+    let Ok(pedido) = e.insercao.pedido() else {
+        return;
+    };
+    let Ok(movel) = e
+        .projeto
+        .sessao
+        .inserir_movel_de_partida(&pedido, e.catalogo.catalogo())
+    else {
+        return;
+    };
+    e.insercao.fechar();
+    let canto = e
+        .projeto
+        .sessao
+        .encaixes_no_canto(movel)
+        .into_iter()
+        .max_by(|a, b| (a.ponto[0] + a.ponto[1]).total_cmp(&(b.ponto[0] + b.ponto[1])));
+    if let Some(c) = canto {
+        let _ = e
+            .projeto
+            .sessao
+            .encaixar_no_canto(movel, c.parede_do_fundo, c.parede_do_lado);
+    }
+    // Olho em −x, −y: as frentes (que olham para −y e −x neste canto) viram para a câmera.
+    e.projeto.sessao.definir_azimute_da_camera(315.0);
+    let porta = e
+        .projeto
+        .sessao
+        .projeto()
+        .chapas_do_movel(movel)
+        .find(|(_, c)| c.papel == modelo::Papel::Porta)
+        .map(|(id, _)| id);
+    // O móvel fica selecionado (não a porta): selecionar a porta e dar Esc sai da chapa e deixa o
+    // móvel, e o painel do móvel abre à direita (CANTO e POSIÇÃO). Não se entra na elevação, para a
+    // planta e a vista 3D ficarem à vista na captura.
+    if let Some(porta) = porta {
+        e.projeto.sessao.selecionar_chapa(movel, porta);
+        e.projeto.sessao.tecla_esc();
+    }
+}
+
+/// Só em compilações de teste: `AXIORDOS_TESTE_PORTAS=ocultas` tira da vista 3D as portas (de
+/// abrir e de correr), para ver o que está atrás delas (o canto, a prateleira em L). É só a cena
+/// que o desenho recebe: nada muda no projeto, e a seleção por clique passa a ver os ids
+/// renumerados, então o gancho é para captura, não para usar com o mouse.
+#[cfg(debug_assertions)]
+fn cena_de_teste(
+    cena: std::sync::Arc<vista3d::CenaVista>,
+    projeto: &modelo::Projeto,
+) -> std::sync::Arc<vista3d::CenaVista> {
+    if std::env::var("AXIORDOS_TESTE_PORTAS").as_deref() != Ok("ocultas") {
+        return cena;
+    }
+    let portas = |chapa: modelo::Id<modelo::Chapa>| {
+        projeto
+            .obter(chapa)
+            .is_some_and(|c| matches!(c.papel, modelo::Papel::Porta | modelo::Papel::PortaCorrer))
+    };
+    std::sync::Arc::new(cena.filtrada(|o| match o.referencia {
+        vista3d::ReferenciaObjeto::Chapa { chapa, .. } => !portas(chapa),
+        _ => true,
+    }))
+}
+
+/// Sem o gancho de teste, a cena segue como o editor a montou.
+#[cfg(not(debug_assertions))]
+fn cena_de_teste(
+    cena: std::sync::Arc<vista3d::CenaVista>,
+    _projeto: &modelo::Projeto,
+) -> std::sync::Arc<vista3d::CenaVista> {
+    cena
 }
 
 /// Quem recebe o teclado agora (ver `teclado.rs`).
@@ -1812,27 +1972,54 @@ fn depois_da_planta(app: &Janela, e: &mut Estado) {
 /// entra na edição e, conforme `modo`, escolhe uma chapa e oculta as frentes.
 #[cfg(debug_assertions)]
 fn gancho_editar_movel(e: &mut Estado, modo: &str) {
+    // Os modos `gaveteiro*` procuram o móvel com gaveteiro (frente de gaveta) em vez do com porta.
+    let de_gaveteiro = modo.starts_with("gaveteiro");
+    // O modo `correr` procura o móvel com folha de correr (ou insere o roupeiro de correr).
+    let de_correr = modo == "correr";
+    let papel_procurado = |p: &modelo::Papel| {
+        if de_correr {
+            matches!(p, modelo::Papel::PortaCorrer)
+        } else if de_gaveteiro {
+            matches!(p, modelo::Papel::FrenteGaveta)
+        } else {
+            matches!(p, modelo::Papel::Porta)
+        }
+    };
     // O primeiro móvel da obra que tem porta (o de exemplo tem); sem nenhum, insere o de partida.
-    let com_porta = {
+    let com_peca = {
         let p = e.projeto.sessao.projeto();
         p.moveis().iter().map(|(id, _)| id).find(|m| {
             p.chapas_do_movel(*m)
-                .any(|(_, c)| matches!(c.papel, modelo::Papel::Porta))
+                .any(|(_, c)| papel_procurado(&c.papel))
         })
     };
-    if let Some(movel) = com_porta {
+    if let Some(movel) = com_peca {
         let chapa = e
             .projeto
             .sessao
             .projeto()
             .chapas_do_movel(movel)
-            .find(|(_, c)| matches!(c.papel, modelo::Papel::Porta))
+            .find(|(_, c)| papel_procurado(&c.papel))
             .map(|(id, _)| id);
         if let Some(chapa) = chapa {
             e.projeto.sessao.selecionar_chapa(movel, chapa);
         }
     } else {
         e.insercao.abrir(e.catalogo.catalogo());
+        let partida = if de_correr {
+            Some(editor::PontoDePartida::RoupeiroDeCorrer)
+        } else if de_gaveteiro {
+            Some(editor::PontoDePartida::Gaveteiro)
+        } else {
+            None
+        };
+        if let Some(partida) = partida
+            && let Some(i) = editor::PontoDePartida::TODOS
+                .iter()
+                .position(|p| *p == partida)
+        {
+            e.insercao.escolher_partida(i);
+        }
         if let Ok(pedido) = e.insercao.pedido()
             && e.projeto
                 .sessao
@@ -1848,6 +2035,23 @@ fn gancho_editar_movel(e: &mut Estado, modo: &str) {
     if modo == "abrir" {
         // Primeiro tempo do Esc: limpa a chapa e continua na edição.
         e.projeto.sessao.tecla_esc();
+    }
+    if de_gaveteiro {
+        gancho_do_gaveteiro(e, modo);
+    }
+    if de_correr && let Some(edicao) = e.projeto.sessao.edicao_do_movel() {
+        // As folhas da primeira frente de correr ficam selecionadas: abre o painel das portas.
+        let movel = edicao.movel();
+        let frente = e
+            .projeto
+            .sessao
+            .projeto()
+            .chapas_do_movel(movel)
+            .find_map(|(_, c)| c.chave().filter(|k| k.papel == modelo::Papel::PortaCorrer))
+            .map(|k| k.no);
+        if let Some(c) = frente.and_then(|f| e.projeto.sessao.correr_da_frente(movel, f)) {
+            e.projeto.sessao.selecionar_folhas_da_correr(c);
+        }
     }
     if matches!(modo, "selecionar" | "sem_frentes")
         && let Some(edicao) = e.projeto.sessao.edicao_do_movel()
@@ -1878,6 +2082,53 @@ fn gancho_editar_movel(e: &mut Estado, modo: &str) {
         }
     }
     e.elevacao.suja = true;
+}
+
+/// Os modos do gancho que abrem o painel do gaveteiro (só `debug_assertions`):
+/// `gaveteiro` abre o painel do gaveteiro da frente de gaveta selecionada; `gaveteiro_ajustado`
+/// põe antes duas medidas sobrescritas (a marca laranja), `gaveteiro_sem_frentes` abre com a
+/// prévia sem as frentes, `gaveteiro_peca` deixa só a frente selecionada (painel da peça com o
+/// botão que abre o do gaveteiro; o painel do móvel, mais abaixo, tem o botão "Medidas…").
+#[cfg(debug_assertions)]
+fn gancho_do_gaveteiro(e: &mut Estado, modo: &str) {
+    // O móvel recém-inserido chega selecionado inteiro: escolhe a frente de uma gaveta.
+    if let Some(edicao) = e.projeto.sessao.edicao_do_movel() {
+        let movel = edicao.movel();
+        let chapa = e
+            .projeto
+            .sessao
+            .projeto()
+            .chapas_do_movel(movel)
+            .find(|(_, c)| matches!(c.papel, modelo::Papel::FrenteGaveta))
+            .map(|(id, _)| id);
+        if let Some(chapa) = chapa {
+            e.projeto.sessao.selecionar_chapa(movel, chapa);
+        }
+    }
+    let Some(g) = e.projeto.sessao.gaveteiro_da_selecao() else {
+        return;
+    };
+    if modo == "gaveteiro_ajustado" {
+        let _ = e.projeto.sessao.aplicar_campo_do_gaveteiro(
+            g,
+            editor::MedidaDoGaveteiro::RecuoFrontal,
+            "30",
+        );
+        let _ = e.projeto.sessao.aplicar_campo_do_gaveteiro(
+            g,
+            editor::MedidaDoGaveteiro::FolgaEntreFrentes,
+            "5",
+        );
+    }
+    // Só a frente de gaveta selecionada: o painel da peça com o botão "Medidas da gaveta…".
+    if modo == "gaveteiro_peca" {
+        return;
+    }
+    let da_selecao = e.projeto.sessao.gaveteiro_da_selecao();
+    e.gaveteiro.abrir(g, da_selecao);
+    if modo == "gaveteiro_sem_frentes" {
+        e.gaveteiro.alternar_frentes();
+    }
 }
 
 /// Abre a edição do móvel selecionado (botão, menu Móveis). Sem móvel selecionável nada muda.
@@ -1942,6 +2193,16 @@ fn tratar_tecla(
             }
         }
         return da_linha;
+    }
+    // O painel do gaveteiro aberto: o Esc o fecha e volta ao painel anterior (antes de o Esc
+    // sair da edição do móvel).
+    if texto == "\u{1b}"
+        && let Ok(mut e) = ctx.estado.try_borrow_mut()
+        && e.gaveteiro.esta_aberto()
+    {
+        e.gaveteiro.fechar();
+        redesenhar(&app, &mut e);
+        return true;
     }
     let linha = app.get_planta_linha_texto().to_string();
     let destino = {
@@ -2060,7 +2321,7 @@ fn desenhar_quadro(app: &Janela, e: &mut Estado) {
     );
     render.definir_camera_parada(parada);
     if versao != *versao_da_cena {
-        let cena = sessao.cena();
+        let cena = cena_de_teste(sessao.cena(), sessao.projeto());
         render.definir_cena(cena, camera.alvo);
         // A geração de níveis da cena velha (se houver) segue até o fim do objeto em curso se ele
         // ainda está na cena nova, e para entre objetos.

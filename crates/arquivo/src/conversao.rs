@@ -40,14 +40,24 @@ pub struct Conversao {
 /// - 4 → 5: a conversão do sem fundo, do pistão e da folga de encaixe: tudo é aditivo, só sobe a
 ///   versão ([`de_4_para_5`]);
 /// - 5 → 6: a receita do móvel passa a ter uma lista de trechos, e a caixa, o interior e as
-///   frentes vão para o primeiro ([`de_5_para_6`]).
+///   frentes vão para o primeiro ([`de_5_para_6`]);
+/// - 6 → 7: o gaveteiro ganha as medidas de construção próprias (`construcao`): aditivo, só sobe a
+///   versão ([`de_6_para_7`]);
+/// - 7 → 8: a porta de correr com trilho (a frente `correr`, a regra `trilho`, o padrão de
+///   correr, o papel `porta_correr`): aditivo, só sobe a versão ([`de_7_para_8`]);
+/// - 8 → 9: os cantos entre trechos (L e U) e a folga de canto: aditivo, com o canto padrão
+///   nas receitas de vários trechos ([`de_8_para_9`]);
+/// - 9 → 10: a régua de canto do padrão (`regua_de_canto`) e o papel `regua`: aditivo, só sobe a
+///   versão ([`de_9_para_10`]);
+/// - 10 → 11: o reforço de canto do padrão (`reforco_de_canto`) e o papel `reforco_de_canto`, e o
+///   tipo de canto `aberto`: aditivo, só sobe a versão ([`de_10_para_11`]).
 ///
 /// Um arquivo da versão 1 passa por todas, em cadeia.
 ///
 /// O diário de recuperação tem a sua própria lista, [`CONVERSOES_DE_DIARIO`]: um diário escrito
 /// por uma versão anterior do programa (a queda costuma ser o motivo da atualização) é
 /// convertido na memória e oferecido como qualquer outro, guardando o original ao lado. A
-/// conversão é em cadeia, até a versão atual (um diário v3 passa pela 3 → 4, pela 4 → 5 e pela 5 → 6). Só há
+/// conversão é em cadeia, até a versão atual (um diário v3 passa pela 3 → 4, pela 4 → 5, pela 5 → 6, pela 6 → 7 , pela 7 → 8, pela 8 → 9 e pela 9 → 10). Só há
 /// conversão de diário a partir da versão 3; diários mais antigos continuam sendo guardados de
 /// lado, intactos, sem aplicar (`SituacaoRecuperacao::DeOutraVersaoDoFormato`).
 pub const CONVERSOES: &[Conversao] = &[
@@ -71,6 +81,26 @@ pub const CONVERSOES: &[Conversao] = &[
         de: 5,
         converter: de_5_para_6,
     },
+    Conversao {
+        de: 6,
+        converter: de_6_para_7,
+    },
+    Conversao {
+        de: 7,
+        converter: de_7_para_8,
+    },
+    Conversao {
+        de: 8,
+        converter: de_8_para_9,
+    },
+    Conversao {
+        de: 9,
+        converter: de_9_para_10,
+    },
+    Conversao {
+        de: 10,
+        converter: de_10_para_11,
+    },
 ];
 
 /// Uma conversão do diário de recuperação da versão `de` para `de + 1`. O diário guarda registros
@@ -93,7 +123,17 @@ pub struct ConversaoDeDiario {
 /// - 4 → 5: igual, só a versão dentro do `meta` muda ([`de_4_para_5_registro`]); o projeto de
 ///   partida passa pela [`de_4_para_5`] ([`de_4_para_5_base`]);
 /// - 5 → 6: as receitas dos móveis (e a versão do `meta`) dentro das alterações
-///   ([`de_5_para_6_registro`]), e as do projeto de partida ([`de_5_para_6_base`]).
+///   ([`de_5_para_6_registro`]), e as do projeto de partida ([`de_5_para_6_base`]);
+/// - 6 → 7: igual à 4 → 5, só a versão dentro do `meta` muda ([`de_6_para_7_registro`]); o
+///   projeto de partida passa pela [`de_6_para_7`] ([`de_6_para_7_base`]);
+/// - 7 → 8: igual, só a versão dentro do `meta` muda ([`de_7_para_8_registro`]); o projeto de
+///   partida passa pela [`de_7_para_8`] ([`de_7_para_8_base`]);
+/// - 8 → 9: acrescenta o canto padrão às receitas de mais de um trecho, dentro das alterações
+///   ([`de_8_para_9_registro`]) e no projeto de partida ([`de_8_para_9_base`]);
+/// - 9 → 10: igual à 7 → 8, só a versão dentro do `meta` muda ([`de_9_para_10_registro`]); o
+///   projeto de partida passa pela [`de_9_para_10`] ([`de_9_para_10_base`]);
+/// - 10 → 11: igual, só a versão dentro do `meta` muda ([`de_10_para_11_registro`]); o projeto de
+///   partida passa pela [`de_10_para_11`] ([`de_10_para_11_base`]).
 ///
 /// Não há de 1 ou 2 para a frente: os registros dessas versões carregam desenhos no formato
 /// antigo (`conteudo` em vez de `documento`) e objetos sem os campos novos da versão 2, e o
@@ -113,6 +153,31 @@ pub const CONVERSOES_DE_DIARIO: &[ConversaoDeDiario] = &[
         de: 5,
         registro: de_5_para_6_registro,
         base: de_5_para_6_base,
+    },
+    ConversaoDeDiario {
+        de: 6,
+        registro: de_6_para_7_registro,
+        base: de_6_para_7_base,
+    },
+    ConversaoDeDiario {
+        de: 7,
+        registro: de_7_para_8_registro,
+        base: de_7_para_8_base,
+    },
+    ConversaoDeDiario {
+        de: 8,
+        registro: de_8_para_9_registro,
+        base: de_8_para_9_base,
+    },
+    ConversaoDeDiario {
+        de: 9,
+        registro: de_9_para_10_registro,
+        base: de_9_para_10_base,
+    },
+    ConversaoDeDiario {
+        de: 10,
+        registro: de_10_para_11_registro,
+        base: de_10_para_11_base,
     },
 ];
 
@@ -666,4 +731,346 @@ pub fn converter_em_cadeia(
         }
     }
     Ok(())
+}
+
+/// 6 → 7: as medidas de construção do gaveteiro (`construcao`: materiais da caixa e do fundo da
+/// gaveta, recuos, folgas, altura mínima e recuo frontal).
+///
+/// Tudo o que a versão 7 acrescenta é **aditivo**: o campo `construcao` do item `gaveteiro`
+/// (ausente quando vazio, e então o gaveteiro grava igual ao da versão 6). Todo JSON da versão 6
+/// continua válido e igual na 7, então a conversão só passa `meta.versao_formato` do projeto para
+/// 7 (o do manifesto é atualizado pela cadeia). A versão sobe mesmo assim para que um programa
+/// antigo, que ignora campo desconhecido e perderia as sobrescritas ao regravar, recuse o
+/// arquivo novo com o aviso claro de versão mais nova.
+///
+/// Exige `meta.versao_formato == 6` no projeto: se faltar ou divergir do manifesto, falha sem
+/// mexer em nada. Os desenhos não mudam.
+pub fn de_6_para_7(dados: &mut DadosJson) -> Result<(), String> {
+    let meta = dados
+        .projeto
+        .get_mut("meta")
+        .and_then(Value::as_object_mut)
+        .ok_or("projeto.json: o campo \"meta\" não existe ou não é um objeto JSON")?;
+    match meta.get("versao_formato").and_then(Value::as_u64) {
+        Some(6) => {}
+        Some(outra) => {
+            return Err(format!(
+                "manifesto e projeto discordam: o manifesto diz versão 6, mas projeto.json diz versão {outra} em meta.versao_formato"
+            ));
+        }
+        None => {
+            return Err(
+                "manifesto e projeto discordam: o manifesto diz versão 6, mas projeto.json não tem meta.versao_formato (ou não é um número inteiro)"
+                    .into(),
+            );
+        }
+    }
+    meta.insert("versao_formato".into(), Value::from(7));
+    Ok(())
+}
+
+/// 6 → 7 sobre um registro do diário: como a [`de_4_para_5_registro`], o `versao_formato` das
+/// alterações de `meta` passa de 6 para 7. O campo novo da versão 7 (`construcao` do gaveteiro) é
+/// aditivo e opcional: as demais alterações não mudam. Falha sem mexer em nada se um `meta` não
+/// está na versão 6.
+pub fn de_6_para_7_registro(registro: &mut Value) -> Result<(), String> {
+    subir_versao_do_meta_no_registro(registro, 6)
+}
+
+/// 6 → 7 sobre o projeto de partida do cabeçalho do diário: a mesma conversão do `projeto.json`
+/// ([`de_6_para_7`]).
+pub fn de_6_para_7_base(projeto: &mut Value) -> Result<(), String> {
+    let mut dados = DadosJson {
+        manifesto: Value::Null,
+        projeto: std::mem::take(projeto),
+        desenhos: Map::new(),
+    };
+    let resultado = de_6_para_7(&mut dados);
+    *projeto = dados.projeto;
+    resultado
+}
+
+/// 7 → 8: a porta de correr com trilho (a frente `correr` com as folhas, o trilho e as
+/// roldanas; a regra de furação `trilho` e a `sem_usinagem`; o padrão de correr; o papel
+/// `porta_correr` e os tipos de ferragem `trilho` e `roldana`).
+///
+/// Tudo o que a versão 8 acrescenta é **aditivo**: o campo `correr` da frente e o `correr` do
+/// padrão construtivo só aparecem quando há porta de correr (ou o padrão foi mudado), e os
+/// valores novos dos enums só aparecem em móvel que os usa. Todo JSON da versão 7 continua
+/// válido e igual na 8, então a conversão só passa `meta.versao_formato` do projeto para 8 (o do
+/// manifesto é atualizado pela cadeia). A versão sobe mesmo assim para que um programa antigo,
+/// que não conhece a frente de correr e a recusaria no meio do arquivo, ou que ignoraria campo
+/// desconhecido e perderia as folhas ao regravar, recuse o arquivo novo com o aviso claro de
+/// versão mais nova.
+///
+/// Exige `meta.versao_formato == 7` no projeto: se faltar ou divergir do manifesto, falha sem
+/// mexer em nada. Os desenhos não mudam.
+pub fn de_7_para_8(dados: &mut DadosJson) -> Result<(), String> {
+    let meta = dados
+        .projeto
+        .get_mut("meta")
+        .and_then(Value::as_object_mut)
+        .ok_or("projeto.json: o campo \"meta\" não existe ou não é um objeto JSON")?;
+    match meta.get("versao_formato").and_then(Value::as_u64) {
+        Some(7) => {}
+        Some(outra) => {
+            return Err(format!(
+                "manifesto e projeto discordam: o manifesto diz versão 7, mas projeto.json diz versão {outra} em meta.versao_formato"
+            ));
+        }
+        None => {
+            return Err(
+                "manifesto e projeto discordam: o manifesto diz versão 7, mas projeto.json não tem meta.versao_formato (ou não é um número inteiro)"
+                    .into(),
+            );
+        }
+    }
+    meta.insert("versao_formato".into(), Value::from(8));
+    Ok(())
+}
+
+/// 7 → 8 sobre um registro do diário: como a [`de_4_para_5_registro`], o `versao_formato` das
+/// alterações de `meta` passa de 7 para 8. Os campos novos da versão 8 são aditivos e
+/// opcionais: as demais alterações não mudam. Falha sem mexer em nada se um `meta` não está na
+/// versão 7.
+pub fn de_7_para_8_registro(registro: &mut Value) -> Result<(), String> {
+    subir_versao_do_meta_no_registro(registro, 7)
+}
+
+/// 7 → 8 sobre o projeto de partida do cabeçalho do diário: a mesma conversão do `projeto.json`
+/// ([`de_7_para_8`]).
+pub fn de_7_para_8_base(projeto: &mut Value) -> Result<(), String> {
+    let mut dados = DadosJson {
+        manifesto: Value::Null,
+        projeto: std::mem::take(projeto),
+        desenhos: Map::new(),
+    };
+    let resultado = de_7_para_8(&mut dados);
+    *projeto = dados.projeto;
+    resultado
+}
+
+/// Os cantos que uma receita de vários trechos da versão 8 ganha ao subir para a 9: em F1 os
+/// trechos ficavam lado a lado (sem canto, e nenhum arquivo real tem isso fora dos testes), e a
+/// versão 9 só monta L (2 trechos) e U (3 trechos). Um L ganha o canto à direita com o trecho A
+/// passando; um U ganha o do meio passando nos dois, com lados opostos. Régua zero, tipo cego.
+/// `None` se a receita tem outro número de trechos (a validação do modelo recusaria mesmo).
+pub fn cantos_padrao_v9(trechos: usize) -> Option<Value> {
+    let canto = |virada: &str, passa: &str| serde_json::json!({"virada": virada, "passa": passa, "tipo": "cego", "regua": 0.0});
+    match trechos {
+        2 => Some(Value::Array(vec![canto("direita", "primeiro")])),
+        3 => Some(Value::Array(vec![
+            canto("esquerda", "segundo"),
+            canto("direita", "primeiro"),
+        ])),
+        _ => None,
+    }
+}
+
+/// 8 → 9 (cantos entre trechos, F2a), sobre o `projeto.json`: passa `meta.versao_formato` de 8
+/// para 9. O campo `cantos` é novo e opcional; uma receita de 2 ou 3 trechos que não tem `cantos`
+/// ganha o canto padrão de [`cantos_padrao_v9`] (um L ou um U). Exige `meta.versao_formato == 8`;
+/// falha sem mexer em nada se uma receita tem mais de 3 trechos ou não tem a forma esperada.
+pub fn de_8_para_9(dados: &mut DadosJson) -> Result<(), String> {
+    let projeto = dados
+        .projeto
+        .as_object()
+        .ok_or("projeto.json: o projeto não é um objeto JSON")?;
+    let meta = projeto
+        .get("meta")
+        .and_then(Value::as_object)
+        .ok_or("projeto.json: o campo \"meta\" não existe ou não é um objeto JSON")?;
+    match meta.get("versao_formato").and_then(Value::as_u64) {
+        Some(8) => {}
+        Some(outra) => {
+            return Err(format!(
+                "manifesto e projeto discordam: o manifesto diz versão 8, mas projeto.json diz versão {outra} em meta.versao_formato"
+            ));
+        }
+        None => {
+            return Err(
+                "manifesto e projeto discordam: o manifesto diz versão 8, mas projeto.json não tem meta.versao_formato (ou não é um número inteiro)"
+                    .into(),
+            );
+        }
+    }
+    // Confere tudo antes de mexer.
+    if let Some(moveis) = projeto.get("moveis").and_then(Value::as_object) {
+        for (id, movel) in moveis {
+            let Some(receita) = movel.get("receita").filter(|r| !r.is_null()) else {
+                continue;
+            };
+            let trechos = receita
+                .get("trechos")
+                .and_then(Value::as_array)
+                .map_or(0, Vec::len);
+            if trechos > 1 && receita.get("cantos").is_none() && cantos_padrao_v9(trechos).is_none()
+            {
+                return Err(format!(
+                    "projeto.json: móvel {id}: receita com {trechos} trechos; a versão 9 só monta L e U"
+                ));
+            }
+        }
+    }
+    let projeto = dados
+        .projeto
+        .as_object_mut()
+        .ok_or("projeto.json: o projeto não é um objeto JSON")?;
+    if let Some(moveis) = projeto.get_mut("moveis").and_then(Value::as_object_mut) {
+        for movel in moveis.values_mut() {
+            let Some(receita) = movel.get_mut("receita").filter(|r| !r.is_null()) else {
+                continue;
+            };
+            acrescentar_cantos_padrao(receita);
+        }
+    }
+    if let Some(meta) = projeto.get_mut("meta").and_then(Value::as_object_mut) {
+        meta.insert("versao_formato".into(), Value::from(9));
+    }
+    Ok(())
+}
+
+/// 8 → 9 sobre um registro do diário: como a [`de_7_para_8_registro`], o `versao_formato` das
+/// alterações de `meta` passa de 8 para 9. As receitas dos registros ganham os cantos só por
+/// serem aditivos; as demais alterações não mudam.
+pub fn de_8_para_9_registro(registro: &mut Value) -> Result<(), String> {
+    subir_versao_do_meta_no_registro(registro, 8)?;
+    if let Some(alteracoes) = registro.get_mut("alteracoes").and_then(Value::as_array_mut) {
+        for alteracao in alteracoes {
+            if alteracao.get("tabela").and_then(Value::as_str) != Some("moveis") {
+                continue;
+            }
+            for lado in ["antes", "depois"] {
+                if let Some(receita) = alteracao
+                    .get_mut(lado)
+                    .and_then(|m| m.get_mut("receita"))
+                    .filter(|r| !r.is_null())
+                {
+                    acrescentar_cantos_padrao(receita);
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Põe o canto padrão ([`cantos_padrao_v9`]) numa receita de vários trechos que não tem `cantos`.
+fn acrescentar_cantos_padrao(receita: &mut Value) {
+    let trechos = receita
+        .get("trechos")
+        .and_then(Value::as_array)
+        .map_or(0, Vec::len);
+    if trechos > 1
+        && receita.get("cantos").is_none()
+        && let (Some(r), Some(cantos)) = (receita.as_object_mut(), cantos_padrao_v9(trechos))
+    {
+        r.insert("cantos".into(), cantos);
+    }
+}
+
+/// 8 → 9 sobre o projeto de partida do cabeçalho do diário: a mesma conversão do
+/// `projeto.json` ([`de_8_para_9`]).
+pub fn de_8_para_9_base(projeto: &mut Value) -> Result<(), String> {
+    let mut dados = DadosJson {
+        manifesto: Value::Null,
+        projeto: std::mem::take(projeto),
+        desenhos: Map::new(),
+    };
+    let resultado = de_8_para_9(&mut dados);
+    *projeto = dados.projeto;
+    resultado
+}
+
+/// 9 → 10 (régua de canto do padrão e papel `regua`, F2b), sobre o `projeto.json`: passa
+/// `meta.versao_formato` de 9 para 10. O campo `padrao.regua_de_canto` é novo e opcional (um
+/// arquivo sem ele abre com 50 mm) e o papel `regua` não aparece em arquivo antigo; nada mais
+/// muda. Exige `meta.versao_formato == 9`; falha sem mexer em nada se não confere.
+pub fn de_9_para_10(dados: &mut DadosJson) -> Result<(), String> {
+    let meta = dados
+        .projeto
+        .get_mut("meta")
+        .and_then(Value::as_object_mut)
+        .ok_or("projeto.json: o campo \"meta\" não existe ou não é um objeto JSON")?;
+    match meta.get("versao_formato").and_then(Value::as_u64) {
+        Some(9) => {}
+        Some(outra) => {
+            return Err(format!(
+                "manifesto e projeto discordam: o manifesto diz versão 9, mas projeto.json diz versão {outra} em meta.versao_formato"
+            ));
+        }
+        None => {
+            return Err(
+                "manifesto e projeto discordam: o manifesto diz versão 9, mas projeto.json não tem meta.versao_formato (ou não é um número inteiro)"
+                    .into(),
+            );
+        }
+    }
+    meta.insert("versao_formato".into(), Value::from(10));
+    Ok(())
+}
+
+/// 9 → 10 sobre um registro do diário: como a [`de_7_para_8_registro`], o `versao_formato` das
+/// alterações de `meta` passa de 9 para 10. As demais alterações não mudam.
+pub fn de_9_para_10_registro(registro: &mut Value) -> Result<(), String> {
+    subir_versao_do_meta_no_registro(registro, 9)
+}
+
+/// 9 → 10 sobre o projeto de partida do cabeçalho do diário: a mesma conversão do
+/// `projeto.json` ([`de_9_para_10`]).
+pub fn de_9_para_10_base(projeto: &mut Value) -> Result<(), String> {
+    let mut dados = DadosJson {
+        manifesto: Value::Null,
+        projeto: std::mem::take(projeto),
+        desenhos: Map::new(),
+    };
+    let resultado = de_9_para_10(&mut dados);
+    *projeto = dados.projeto;
+    resultado
+}
+
+/// 10 → 11 (reforço de canto do padrão, `reforco_de_canto`, e tipo de canto `aberto`), sobre o
+/// `projeto.json`: passa `meta.versao_formato` de 10 para 11. Os campos novos são opcionais (um
+/// arquivo sem `reforco_de_canto` abre com 100 mm) e nenhum dado existente muda; nada mais muda.
+/// Exige `meta.versao_formato == 10`; falha sem mexer em nada se não confere.
+pub fn de_10_para_11(dados: &mut DadosJson) -> Result<(), String> {
+    let meta = dados
+        .projeto
+        .get_mut("meta")
+        .and_then(Value::as_object_mut)
+        .ok_or("projeto.json: o campo \"meta\" não existe ou não é um objeto JSON")?;
+    match meta.get("versao_formato").and_then(Value::as_u64) {
+        Some(10) => {}
+        Some(outra) => {
+            return Err(format!(
+                "manifesto e projeto discordam: o manifesto diz versão 10, mas projeto.json diz versão {outra} em meta.versao_formato"
+            ));
+        }
+        None => {
+            return Err(
+                "manifesto e projeto discordam: o manifesto diz versão 10, mas projeto.json não tem meta.versao_formato (ou não é um número inteiro)"
+                    .into(),
+            );
+        }
+    }
+    meta.insert("versao_formato".into(), Value::from(11));
+    Ok(())
+}
+
+/// 10 → 11 sobre um registro do diário: como a [`de_9_para_10_registro`], o `versao_formato` das
+/// alterações de `meta` passa de 10 para 11. As demais alterações não mudam.
+pub fn de_10_para_11_registro(registro: &mut Value) -> Result<(), String> {
+    subir_versao_do_meta_no_registro(registro, 10)
+}
+
+/// 10 → 11 sobre o projeto de partida do cabeçalho do diário: a mesma conversão do
+/// `projeto.json` ([`de_10_para_11`]).
+pub fn de_10_para_11_base(projeto: &mut Value) -> Result<(), String> {
+    let mut dados = DadosJson {
+        manifesto: Value::Null,
+        projeto: std::mem::take(projeto),
+        desenhos: Map::new(),
+    };
+    let resultado = de_10_para_11(&mut dados);
+    *projeto = dados.projeto;
+    resultado
 }

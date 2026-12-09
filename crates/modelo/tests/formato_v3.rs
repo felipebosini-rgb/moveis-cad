@@ -56,7 +56,7 @@ fn exemplo_v3_abre_e_e_igual_ao_esperado() {
 
     // A estrutura gravada hoje é a mesma do arquivo (independente de espaços).
     let gravado_hoje = sem_v5(serde_json::to_value(exemplo_completo()).unwrap());
-    let do_arquivo: serde_json::Value = projeto_v3_para_v6(serde_json::from_str(&texto).unwrap());
+    let do_arquivo: serde_json::Value = projeto_v3_para_v11(serde_json::from_str(&texto).unwrap());
     assert_eq!(gravado_hoje, do_arquivo);
 }
 
@@ -66,7 +66,7 @@ fn registro_v3_abre_e_e_igual_ao_esperado() {
     let lido: Registro = registro_de_json_v3(&texto);
     assert_eq!(lido, registro_esperado());
     let gravado_hoje = sem_v5(serde_json::to_value(registro_completo()).unwrap());
-    let do_arquivo: serde_json::Value = registro_v3_para_v6(serde_json::from_str(&texto).unwrap());
+    let do_arquivo: serde_json::Value = registro_v3_para_v11(serde_json::from_str(&texto).unwrap());
     assert_eq!(gravado_hoje, do_arquivo);
 
     // O registro lido se aplica ao exemplo e o inverso volta.
@@ -86,7 +86,7 @@ fn registro_v3_por_diferenca_abre_e_e_igual_ao_esperado() {
     let lido: Registro = registro_de_json_v3(&texto);
     assert_eq!(lido, registro_com_diferenca_esperado());
     let gravado_hoje = sem_v5(serde_json::to_value(registro_completo_com_diferenca()).unwrap());
-    let do_arquivo: serde_json::Value = registro_v3_para_v6(serde_json::from_str(&texto).unwrap());
+    let do_arquivo: serde_json::Value = registro_v3_para_v11(serde_json::from_str(&texto).unwrap());
     assert_eq!(gravado_hoje, do_arquivo);
     assert!(
         texto.contains("\"tabela\": \"diferenca_desenho\""),
@@ -107,13 +107,13 @@ fn registro_v3_por_diferenca_abre_e_e_igual_ao_esperado() {
 #[test]
 fn versao_diferente_e_recusada() {
     let mut v: serde_json::Value =
-        projeto_v3_para_v6(serde_json::from_str(&ler("projeto-v3.json")).unwrap());
-    v["meta"]["versao_formato"] = serde_json::json!(7);
+        projeto_v3_para_v11(serde_json::from_str(&ler("projeto-v3.json")).unwrap());
+    v["meta"]["versao_formato"] = serde_json::json!(12);
     let erro = serde_json::from_value::<Projeto>(v)
         .unwrap_err()
         .to_string();
     assert!(
-        erro.starts_with("versão do formato 7 diferente da que este programa abre (6)"),
+        erro.starts_with("versão do formato 12 diferente da que este programa abre (11)"),
         "{erro}"
     );
     // O JSON da versão 3, sem a conversão do pacote `arquivo`, é recusado pelo modelo.
@@ -144,7 +144,7 @@ fn exemplos_v1_e_v2_antigos_sao_recusados_pelo_modelo() {
 #[test]
 fn arquivo_invalido_e_recusado_ao_abrir() {
     let mut v: serde_json::Value =
-        projeto_v3_para_v6(serde_json::from_str(&ler("projeto-v3.json")).unwrap());
+        projeto_v3_para_v11(serde_json::from_str(&ler("projeto-v3.json")).unwrap());
     // A janela passa a apontar para uma parede que não existe.
     v["aberturas"]["00000000-0000-0000-0000-000000000020"]["parede"] =
         serde_json::json!("00000000-0000-0000-0000-0000000000ff");

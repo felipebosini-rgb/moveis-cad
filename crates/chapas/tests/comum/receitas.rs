@@ -119,6 +119,7 @@ pub fn conteudo(i: &ItemGen, no: &mut u32) -> Conteudo {
                 frentes,
                 corredica: id(CORREDICA),
                 puxador: Some(id(PUXADOR)),
+                construcao: Default::default(),
             }]
         }
     })
@@ -217,6 +218,7 @@ pub fn montar(g: &ReceitaGen) -> Receita {
             dobradica: Some(dobradica),
             puxador: Some(id(PUXADOR)),
             pistao: None,
+            correr: None,
         })
     };
     r.trechos[0].frentes = match (&g.divisao, &g.por_parte) {

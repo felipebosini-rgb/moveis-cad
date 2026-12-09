@@ -1,0 +1,260 @@
+//! O exemplo da versão 10 do formato (a régua do canto do móvel `0x78` fora do valor de fábrica,
+//! 30 mm, junto dos cantos entre trechos do U) é histórico: abre pelas conversões até a atual
+//! (10 → 11 por último) e avisa da primeira gravação. Um programa da versão 11 recusa um arquivo
+//! de versão 12. O exemplo da versão atual é o de `formato_v11`.
+//!
+//! O exemplo são as **entradas** do pacote, soltas em `tests/dados/v10/`, e o arquivo ZIP real
+//! `tests/dados/exemplo-v10.axarq` (gravado pelo programa da versão 10 e **nunca mais regravado**).
+//! O projeto é o [`projeto_completo_v10`].
+//!
+//! Para gravar (só ao criar o exemplo; recusa se já existe), agora só a versão atual: ver `formato_v11`.
+
+mod comum;
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::Path;
+
+use arquivo::*;
+use comum::*;
+use modelo::VERSAO_FORMATO;
+
+/// SHA-256 de `exemplo-v10.axarq`. Se mudar, alguém regravou o arquivo (proibido). Preenchido
+/// depois de gravar o exemplo.
+const SHA256_DO_EXEMPLO_V10: &str =
+    "2e126b4e93b53402029f4040f68fe569cddb7647bf4b7d2de112c89c20eee92b";
+
+const MINIATURA: &[u8] = &[
+    0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
+    0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00, 0x00, 0x1f, 0x15, 0xc4,
+    0x89, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9c, 0x63, 0xf8, 0xcf, 0xc0, 0xf0,
+    0x1f, 0x00, 0x05, 0x00, 0x01, 0xff, 0x89, 0x99, 0x3d, 0x1d, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45,
+    0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
+];
+
+fn esperado() -> Pacote {
+    let mut recursos = BTreeMap::new();
+    recursos.insert(
+        "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08.png".to_owned(),
+        b"test".to_vec(),
+    );
+    recursos.insert(
+        "60303ae22b998861bce3b28f33eec1be758a213c86c93c076dbe9f558c11c752.glb".to_owned(),
+        b"test2".to_vec(),
+    );
+    Pacote {
+        manifesto: manifesto_fixo(),
+        projeto: projeto_completo_v10(),
+        miniatura: Some(MINIATURA.to_vec()),
+        recursos,
+        recursos_corrompidos: Vec::new(),
+    }
+}
+
+/// Lê as entradas da pasta do exemplo (nomes com `/`), em ordem de nome.
+fn ler_pasta(raiz: &Path) -> Vec<Entrada> {
+    fn visitar(raiz: &Path, pasta: &Path, saida: &mut Vec<Entrada>) {
+        for e in fs::read_dir(pasta).unwrap() {
+            let caminho = e.unwrap().path();
+            if caminho.is_dir() {
+                visitar(raiz, &caminho, saida);
+            } else {
+                let nome = caminho
+                    .strip_prefix(raiz)
+                    .unwrap()
+                    .components()
+                    .map(|c| c.as_os_str().to_string_lossy().into_owned())
+                    .collect::<Vec<_>>()
+                    .join("/");
+                saida.push(Entrada {
+                    nome,
+                    bytes: fs::read(&caminho).unwrap(),
+                });
+            }
+        }
+    }
+    let mut v = Vec::new();
+    visitar(raiz, raiz, &mut v);
+    v.sort_by(|a, b| a.nome.cmp(&b.nome));
+    v
+}
+
+#[test]
+fn exemplo_v10_abre_e_e_igual_ao_esperado() {
+    let entradas = ler_pasta(&dados("v10"));
+    let lido =
+        Pacote::de_entradas(entradas.clone(), &Limites::default()).expect("o exemplo v10 abre");
+    assert_eq!(lido, esperado());
+    assert_eq!(lido.manifesto.versao_formato, VERSAO_FORMATO);
+    // Regravar hoje (com a versão 11) é conferido no `formato_v11`: este exemplo nunca é regravado.
+}
+
+#[test]
+fn exemplo_v10_abre_como_documento() {
+    let pasta = PastaTemp::nova("v10");
+    let relogio = RelogioFalso::novo();
+    let caminho = pasta.caminho("exemplo.axarq");
+    fs::write(&caminho, em_bytes(&ler_pasta(&dados("v10")))).unwrap();
+    let a = aberto(Documento::abrir(&caminho, configuracao(&relogio)).unwrap());
+    assert_eq!(a.projeto, projeto_completo_v10());
+    assert!(
+        matches!(a.avisos.as_slice(), [Aviso::ArquivoDeVersaoAnterior { .. }]),
+        "{:?}",
+        a.avisos
+    );
+    assert_eq!(a.documento.id_projeto(), manifesto_fixo().id_projeto);
+    assert_eq!(a.documento.miniatura(), Some(MINIATURA));
+    assert_eq!(a.documento.recursos(), &esperado().recursos);
+    // E grava de volta com a régua, os recursos e a miniatura.
+    let mut doc = a.documento;
+    doc.salvar(&a.projeto).unwrap();
+    let bytes = fs::read(&caminho).unwrap();
+    let relido = Pacote::de_entradas(
+        ConteinerDeTeste
+            .ler(&mut std::io::Cursor::new(&bytes[..]), &Limites::default())
+            .unwrap(),
+        &Limites::default(),
+    )
+    .unwrap();
+    assert_eq!(relido.projeto, esperado().projeto);
+    assert_eq!(relido.miniatura, esperado().miniatura);
+    assert_eq!(relido.recursos, esperado().recursos);
+}
+
+#[test]
+fn exemplo_v10_axarq_nao_foi_regravado() {
+    let bytes = fs::read(dados("exemplo-v10.axarq")).expect("o exemplo da versão 10 existe");
+    assert_eq!(hash_sha256(&bytes), SHA256_DO_EXEMPLO_V10);
+}
+
+#[test]
+fn exemplo_v10_axarq_e_um_zip_real_que_abre_e_e_igual_ao_esperado() {
+    let bytes = fs::read(dados("exemplo-v10.axarq")).expect("o exemplo da versão 10 existe");
+    assert_eq!(&bytes[..4], b"PK\x03\x04");
+    let entradas = ConteinerZip
+        .ler(&mut std::io::Cursor::new(&bytes[..]), &Limites::default())
+        .expect("o ZIP do exemplo v10 abre");
+    let nomes: Vec<&str> = entradas.iter().map(|e| e.nome.as_str()).collect();
+    let esperadas = esperado().para_entradas().unwrap();
+    let nomes_esperados: Vec<&str> = esperadas.iter().map(|e| e.nome.as_str()).collect();
+    assert_eq!(nomes, nomes_esperados);
+    let lido = Pacote::de_entradas(entradas, &Limites::default()).expect("o exemplo v10 abre");
+    assert_eq!(lido, esperado());
+    assert_eq!(lido.manifesto.versao_formato, VERSAO_FORMATO);
+    assert_eq!(lido.miniatura.as_deref(), Some(MINIATURA));
+}
+
+#[test]
+fn exemplo_v10_axarq_abre_como_documento_e_regrava() {
+    let pasta = PastaTemp::nova("v10-zip");
+    let relogio = RelogioFalso::novo();
+    let caminho = pasta.caminho("exemplo.axarq");
+    fs::copy(dados("exemplo-v10.axarq"), &caminho).unwrap();
+    let mut cfg = configuracao(&relogio);
+    cfg.conteiner = std::sync::Arc::new(ConteinerZip);
+    let a = aberto(Documento::abrir(&caminho, cfg.clone()).unwrap());
+    assert_eq!(a.projeto, projeto_completo_v10());
+    assert!(
+        matches!(a.avisos.as_slice(), [Aviso::ArquivoDeVersaoAnterior { .. }]),
+        "{:?}",
+        a.avisos
+    );
+    // Regravado pelo programa de hoje, ainda é o mesmo projeto, com a mesma régua.
+    let mut doc = a.documento;
+    doc.salvar(&a.projeto).unwrap();
+    doc.fechar().unwrap();
+    let bytes = fs::read(&caminho).unwrap();
+    let relido = Pacote::de_entradas(
+        ConteinerZip
+            .ler(&mut std::io::Cursor::new(&bytes[..]), &Limites::default())
+            .unwrap(),
+        &Limites::default(),
+    )
+    .unwrap();
+    assert_eq!(relido.projeto, esperado().projeto);
+    assert_eq!(relido.recursos, esperado().recursos);
+    assert_eq!(relido.miniatura, esperado().miniatura);
+}
+
+#[test]
+fn exemplo_v10_tem_a_regua_do_canto_fora_do_padrao() {
+    let entradas = ler_pasta(&dados("v10"));
+    let projeto = entradas.iter().find(|e| e.nome == "projeto.json").unwrap();
+    let texto = String::from_utf8(projeto.bytes.clone()).unwrap();
+    let json: serde_json::Value = serde_json::from_str(&texto).unwrap();
+    assert_eq!(json["meta"]["versao_formato"], 10);
+    // A régua do padrão do móvel 0x78 (30 mm) é gravada; o valor de fábrica (50 mm) não.
+    let padrao = &json["moveis"]["00000000-0000-0000-0000-000000000078"]["receita"]["padrao"];
+    assert_eq!(padrao["regua_de_canto"], 30.0);
+    // Os cantos entre trechos do U seguem como na versão 9.
+    let cantos = json["moveis"]["00000000-0000-0000-0000-000000000078"]["receita"]["cantos"]
+        .as_array()
+        .unwrap();
+    assert_eq!(cantos.len(), 2);
+    let lido = Pacote::de_entradas(entradas, &Limites::default()).unwrap();
+    assert!(
+        lido.projeto
+            .moveis()
+            .iter()
+            .any(|(_, m)| m.receita.as_ref().is_some_and(|r| r.trechos.len() == 3))
+    );
+}
+
+#[test]
+fn versao_12_e_recusada_com_o_aviso_de_versao_mais_nova() {
+    let mut entradas = ler_pasta(&dados("v10"));
+    for e in &mut entradas {
+        if e.nome == "manifesto.json" {
+            let mut m: serde_json::Value = serde_json::from_slice(&e.bytes).unwrap();
+            m["versao_formato"] = serde_json::json!(12);
+            e.bytes = serde_json::to_vec_pretty(&m).unwrap();
+        }
+    }
+    let erro = Pacote::de_entradas(entradas, &Limites::default()).unwrap_err();
+    assert!(
+        matches!(
+            erro,
+            ErroPacote::VersaoMaisNova {
+                arquivo: 12,
+                programa: 11
+            }
+        ),
+        "{erro:?}"
+    );
+    assert!(
+        erro.to_string().contains("versão 12") && erro.to_string().contains("mais nova"),
+        "{erro}"
+    );
+}
+
+#[test]
+#[ignore = "só para gravar o exemplo do ZIP (nunca regrava um existente)"]
+fn gravar_exemplo_zip() {
+    if std::env::var("GRAVAR_EXEMPLO").as_deref() != Ok("1") {
+        return;
+    }
+    let destino = dados("exemplo-v10.axarq");
+    assert!(!destino.exists(), "exemplo-v10.axarq nunca é regravado");
+    let mut arquivo = fs::File::create(destino).unwrap();
+    ConteinerZip
+        .escrever(&esperado().para_entradas().unwrap(), &mut arquivo)
+        .unwrap();
+}
+
+#[test]
+#[ignore = "só para gravar as entradas soltas do exemplo (nunca regrava)"]
+fn gravar_exemplo() {
+    if std::env::var("GRAVAR_EXEMPLO").as_deref() != Ok("1") {
+        return;
+    }
+    let raiz = dados("v10");
+    assert!(
+        !raiz.exists(),
+        "as entradas da versão 10 nunca são regravadas"
+    );
+    for e in esperado().para_entradas().unwrap() {
+        let caminho = raiz.join(&e.nome);
+        fs::create_dir_all(caminho.parent().unwrap()).unwrap();
+        fs::write(caminho, &e.bytes).unwrap();
+    }
+}

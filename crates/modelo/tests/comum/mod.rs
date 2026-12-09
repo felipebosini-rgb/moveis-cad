@@ -59,9 +59,74 @@ pub fn projeto_v5_para_v6(mut v: serde_json::Value) -> serde_json::Value {
     v
 }
 
-/// A cadeia 4 → 5 → 6 sobre o JSON de um projeto.
-pub fn projeto_v4_para_v6(v: serde_json::Value) -> serde_json::Value {
-    projeto_v5_para_v6(projeto_v4_para_v5(v))
+/// Leva o JSON de um projeto da versão 6 para a 7, como a conversão do pacote `arquivo` faz: só a
+/// versão em `meta` muda (o `construcao` do gaveteiro é aditivo).
+pub fn projeto_v6_para_v7(mut v: serde_json::Value) -> serde_json::Value {
+    assert_eq!(v["meta"]["versao_formato"], 6, "não é um projeto v6");
+    v["meta"]["versao_formato"] = serde_json::json!(7);
+    v
+}
+
+/// Leva o JSON de um projeto da versão 7 para a 8, como a conversão do pacote `arquivo` faz: só a
+/// versão em `meta` muda (a frente de correr, o trilho e o padrão de correr são aditivos).
+pub fn projeto_v7_para_v11(mut v: serde_json::Value) -> serde_json::Value {
+    assert_eq!(v["meta"]["versao_formato"], 7, "não é um projeto v7");
+    v["meta"]["versao_formato"] = serde_json::json!(8);
+    projeto_v10_para_v11(projeto_v9_para_v10(projeto_v8_para_v9(v)))
+}
+
+/// 8 → 9 (cantos, F2a): só a versão muda; a receita de um trecho não ganha campo novo.
+pub fn projeto_v8_para_v9(mut v: serde_json::Value) -> serde_json::Value {
+    assert_eq!(v["meta"]["versao_formato"], 8, "não é um projeto v8");
+    if let Some(moveis) = v["moveis"].as_object_mut() {
+        for movel in moveis.values_mut() {
+            let receita = &mut movel["receita"];
+            let trechos = receita["trechos"].as_array().map_or(0, Vec::len);
+            if trechos > 1 && receita.get("cantos").is_none() {
+                receita["cantos"] = if trechos == 2 {
+                    serde_json::json!([{"virada": "direita", "passa": "primeiro", "tipo": "cego", "regua": 0.0}])
+                } else {
+                    serde_json::json!([
+                        {"virada": "esquerda", "passa": "segundo", "tipo": "cego", "regua": 0.0},
+                        {"virada": "direita", "passa": "primeiro", "tipo": "cego", "regua": 0.0}
+                    ])
+                };
+            }
+        }
+    }
+    v["meta"]["versao_formato"] = serde_json::json!(9);
+    v
+}
+
+/// 9 → 10 sobre o JSON de um projeto: só a versão de `meta` muda (a régua do canto de fábrica
+/// vem pelo padrão do campo, não pela conversão).
+pub fn projeto_v9_para_v10(mut v: serde_json::Value) -> serde_json::Value {
+    assert_eq!(v["meta"]["versao_formato"], 9, "não é um projeto v9");
+    v["meta"]["versao_formato"] = serde_json::json!(10);
+    v
+}
+
+/// 10 → 11 sobre o JSON de um projeto: só a versão de `meta` muda (o reforço de canto de fábrica
+/// vem pelo padrão do campo, não pela conversão).
+pub fn projeto_v10_para_v11(mut v: serde_json::Value) -> serde_json::Value {
+    assert_eq!(v["meta"]["versao_formato"], 10, "não é um projeto v10");
+    v["meta"]["versao_formato"] = serde_json::json!(11);
+    v
+}
+
+/// A cadeia 6 → 7 → 8 → 9 → 10 sobre o JSON de um projeto.
+pub fn projeto_v6_para_v11(v: serde_json::Value) -> serde_json::Value {
+    projeto_v7_para_v11(projeto_v6_para_v7(v))
+}
+
+/// A cadeia 5 → 6 → 7 → 8 → 9 → 10 sobre o JSON de um projeto.
+pub fn projeto_v5_para_v11(v: serde_json::Value) -> serde_json::Value {
+    projeto_v6_para_v11(projeto_v5_para_v6(v))
+}
+
+/// A cadeia 4 → 5 → 6 → 7 → 8 → 9 → 10 sobre o JSON de um projeto.
+pub fn projeto_v4_para_v11(v: serde_json::Value) -> serde_json::Value {
+    projeto_v5_para_v11(projeto_v4_para_v5(v))
 }
 
 /// A cadeia 3 → 4 → 5 sobre o JSON de um projeto.
@@ -69,27 +134,33 @@ pub fn projeto_v3_para_v5(v: serde_json::Value) -> serde_json::Value {
     projeto_v4_para_v5(projeto_v3_para_v4(v))
 }
 
-/// A cadeia 3 → 4 → 5 → 6 sobre o JSON de um projeto.
-pub fn projeto_v3_para_v6(v: serde_json::Value) -> serde_json::Value {
-    projeto_v5_para_v6(projeto_v3_para_v5(v))
+/// A cadeia 3 → 4 → 5 → 6 → 7 → 8 → 9 → 10 sobre o JSON de um projeto.
+pub fn projeto_v3_para_v11(v: serde_json::Value) -> serde_json::Value {
+    projeto_v5_para_v11(projeto_v3_para_v5(v))
 }
 
-/// O projeto do arquivo de ouro v3 (texto), aberto como v6 (a versão atual).
+/// O projeto do arquivo de ouro v3 (texto), aberto como v11 (a versão atual).
 pub fn projeto_de_json_v3(texto: &str) -> Projeto {
     let v: serde_json::Value = serde_json::from_str(texto).expect("json v3");
-    serde_json::from_value(projeto_v3_para_v6(v)).expect("projeto v3 abre como v6")
+    serde_json::from_value(projeto_v3_para_v11(v)).expect("projeto v3 abre como v8")
 }
 
-/// O projeto do arquivo de ouro v4 (texto), aberto como v6 (a versão atual).
+/// O projeto do arquivo de ouro v4 (texto), aberto como v11 (a versão atual).
 pub fn projeto_de_json_v4(texto: &str) -> Projeto {
     let v: serde_json::Value = serde_json::from_str(texto).expect("json v4");
-    serde_json::from_value(projeto_v4_para_v6(v)).expect("projeto v4 abre como v6")
+    serde_json::from_value(projeto_v4_para_v11(v)).expect("projeto v4 abre como v8")
 }
 
-/// O projeto do arquivo de ouro v5 (texto), aberto como v6 (a versão atual).
+/// O projeto do arquivo de ouro v5 (texto), aberto como v11 (a versão atual).
 pub fn projeto_de_json_v5(texto: &str) -> Projeto {
     let v: serde_json::Value = serde_json::from_str(texto).expect("json v5");
-    serde_json::from_value(projeto_v5_para_v6(v)).expect("projeto v5 abre como v6")
+    serde_json::from_value(projeto_v5_para_v11(v)).expect("projeto v5 abre como v8")
+}
+
+/// O projeto do arquivo de ouro v6 (texto), aberto como v11 (a versão atual).
+pub fn projeto_de_json_v6(texto: &str) -> Projeto {
+    let v: serde_json::Value = serde_json::from_str(texto).expect("json v6");
+    serde_json::from_value(projeto_v6_para_v11(v)).expect("projeto v6 abre como v8")
 }
 
 /// Passa de `de` para `de + 1` a versão do formato das alterações dos dados gerais (`meta`) de
@@ -139,9 +210,69 @@ pub fn registro_v5_para_v6(mut v: serde_json::Value) -> serde_json::Value {
     v
 }
 
-/// A cadeia 4 → 5 → 6 sobre o JSON de um registro.
-pub fn registro_v4_para_v6(v: serde_json::Value) -> serde_json::Value {
-    registro_v5_para_v6(registro_v4_para_v5(v))
+/// Leva o JSON de um registro da versão 6 para a 7: só a versão das alterações de `meta` muda.
+pub fn registro_v6_para_v7(v: serde_json::Value) -> serde_json::Value {
+    registro_subir_versao(v, 6)
+}
+
+/// O mesmo da 7 para a 8.
+pub fn registro_v7_para_v11(v: serde_json::Value) -> serde_json::Value {
+    registro_v10_para_v11(registro_v9_para_v10(registro_v8_para_v9(
+        registro_subir_versao(v, 7),
+    )))
+}
+
+/// 8 → 9 sobre o JSON de um registro: só a versão de `meta` muda.
+pub fn registro_v8_para_v9(v: serde_json::Value) -> serde_json::Value {
+    let mut v = registro_subir_versao(v, 8);
+    for alteracao in v["alteracoes"].as_array_mut().expect("alteracoes") {
+        if alteracao["tabela"] != "moveis" {
+            continue;
+        }
+        for lado in ["antes", "depois"] {
+            let receita = &mut alteracao[lado]["receita"];
+            if receita.is_null() {
+                continue;
+            }
+            let trechos = receita["trechos"].as_array().map_or(0, Vec::len);
+            if trechos > 1 && receita.get("cantos").is_none() {
+                receita["cantos"] = if trechos == 2 {
+                    serde_json::json!([{"virada": "direita", "passa": "primeiro", "tipo": "cego", "regua": 0.0}])
+                } else {
+                    serde_json::json!([
+                        {"virada": "esquerda", "passa": "segundo", "tipo": "cego", "regua": 0.0},
+                        {"virada": "direita", "passa": "primeiro", "tipo": "cego", "regua": 0.0}
+                    ])
+                };
+            }
+        }
+    }
+    v
+}
+
+/// 9 → 10 sobre o JSON de um registro: só a versão de `meta` muda.
+pub fn registro_v9_para_v10(v: serde_json::Value) -> serde_json::Value {
+    registro_subir_versao(v, 9)
+}
+
+/// 10 → 11 sobre o JSON de um registro: só a versão de `meta` muda.
+pub fn registro_v10_para_v11(v: serde_json::Value) -> serde_json::Value {
+    registro_subir_versao(v, 10)
+}
+
+/// A cadeia 6 → 7 → 8 → 9 → 10 sobre o JSON de um registro.
+pub fn registro_v6_para_v11(v: serde_json::Value) -> serde_json::Value {
+    registro_v7_para_v11(registro_v6_para_v7(v))
+}
+
+/// A cadeia 5 → 6 → 7 → 8 → 9 → 10 sobre o JSON de um registro.
+pub fn registro_v5_para_v11(v: serde_json::Value) -> serde_json::Value {
+    registro_v6_para_v11(registro_v5_para_v6(v))
+}
+
+/// A cadeia 4 → 5 → 6 → 7 → 8 → 9 → 10 sobre o JSON de um registro.
+pub fn registro_v4_para_v11(v: serde_json::Value) -> serde_json::Value {
+    registro_v5_para_v11(registro_v4_para_v5(v))
 }
 
 /// A cadeia 3 → 4 → 5 sobre o JSON de um registro.
@@ -149,27 +280,33 @@ pub fn registro_v3_para_v5(v: serde_json::Value) -> serde_json::Value {
     registro_v4_para_v5(registro_v3_para_v4(v))
 }
 
-/// A cadeia 3 → 4 → 5 → 6 sobre o JSON de um registro.
-pub fn registro_v3_para_v6(v: serde_json::Value) -> serde_json::Value {
-    registro_v5_para_v6(registro_v3_para_v5(v))
+/// A cadeia 3 → 4 → 5 → 6 → 7 → 8 → 9 → 10 sobre o JSON de um registro.
+pub fn registro_v3_para_v11(v: serde_json::Value) -> serde_json::Value {
+    registro_v5_para_v11(registro_v3_para_v5(v))
 }
 
-/// O registro do arquivo de ouro v3 (texto), lido como v6 (a versão atual).
+/// O registro do arquivo de ouro v3 (texto), lido como v11 (a versão atual).
 pub fn registro_de_json_v3(texto: &str) -> Registro {
     let v: serde_json::Value = serde_json::from_str(texto).expect("json v3");
-    serde_json::from_value(registro_v3_para_v6(v)).expect("registro v3 abre como v6")
+    serde_json::from_value(registro_v3_para_v11(v)).expect("registro v3 abre como v8")
 }
 
-/// O registro do arquivo de ouro v4 (texto), lido como v6 (a versão atual).
+/// O registro do arquivo de ouro v4 (texto), lido como v11 (a versão atual).
 pub fn registro_de_json_v4(texto: &str) -> Registro {
     let v: serde_json::Value = serde_json::from_str(texto).expect("json v4");
-    serde_json::from_value(registro_v4_para_v6(v)).expect("registro v4 abre como v6")
+    serde_json::from_value(registro_v4_para_v11(v)).expect("registro v4 abre como v8")
 }
 
-/// O registro do arquivo de ouro v5 (texto), lido como v6 (a versão atual).
+/// O registro do arquivo de ouro v5 (texto), lido como v11 (a versão atual).
 pub fn registro_de_json_v5(texto: &str) -> Registro {
     let v: serde_json::Value = serde_json::from_str(texto).expect("json v5");
-    serde_json::from_value(registro_v5_para_v6(v)).expect("registro v5 abre como v6")
+    serde_json::from_value(registro_v5_para_v11(v)).expect("registro v5 abre como v8")
+}
+
+/// O registro do arquivo de ouro v6 (texto), lido como v11 (a versão atual).
+pub fn registro_de_json_v6(texto: &str) -> Registro {
+    let v: serde_json::Value = serde_json::from_str(texto).expect("json v6");
+    serde_json::from_value(registro_v6_para_v11(v)).expect("registro v6 abre como v8")
 }
 
 /// Tira de um JSON de hoje (projeto ou registro) o que a versão 5 acrescentou **sem mudar nada
@@ -451,6 +588,7 @@ pub fn receita() -> Receita {
         ..PadraoConstrutivo::default()
     };
     Receita {
+        cantos: Vec::new(),
         motor: 1,
         trechos: vec![Trecho {
             caixa: Caixa {
@@ -487,6 +625,7 @@ pub fn receita() -> Receita {
                                     ],
                                     corredica: id(CORREDICA),
                                     puxador: Some(id(PUXADOR)),
+                                    construcao: Default::default(),
                                 }]),
                             },
                         ),
@@ -518,6 +657,7 @@ pub fn receita() -> Receita {
                 dobradica: Some(id(DOBRADICA)),
                 puxador: Some(id(PUXADOR)),
                 pistao: None,
+                correr: None,
             }],
         }],
         padrao,

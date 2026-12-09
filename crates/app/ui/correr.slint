@@ -1,0 +1,276 @@
+// Painel "Portas de correr" da bandeja direita (PR E): aparece acima do painel da peça quando a
+// seleção são folhas de uma mesma frente de correr. Quantidade de folhas, largura de cada uma
+// (em laranja a que foi fixada; "solta" a devolve à proporção), trilho, roldanas, puxador e os
+// avisos do motor. Cada controle só devolve o número da sua ação; o que ela faz (e a recusa, se
+// houver) é decidido em `correr_ui.rs` e no pacote `editor`.
+
+import { Paleta, RotuloGrupo, Secao } from "estilo.slint";
+import { BotaoPequeno } from "movel.slint";
+
+export struct OpcaoCorrerUi {
+    texto: string,
+    detalhe: string,
+    ativo: bool,
+}
+
+export struct FolhaCorrerUi {
+    rotulo: string,
+    valor: string,
+    // "plano 1 · proporcional" ou "plano 2 · fixa".
+    detalhe: string,
+    fixa: bool,
+}
+
+export global CorrerUi {
+    in property <bool> ativo: false;
+    // Sobe a cada vez que o Rust redefine os campos (apaga o que ficou digitado).
+    in property <int> versao: 0;
+    in property <string> titulo;
+    in property <string> quantidade;
+    in property <[FolhaCorrerUi]> folhas;
+    in property <[OpcaoCorrerUi]> montagens;
+    in property <[OpcaoCorrerUi]> trilhos;
+    in property <[OpcaoCorrerUi]> roldanas;
+    in property <[OpcaoCorrerUi]> puxadores;
+    // "Trilho de 1780 mm; ocupa 45 mm da frente".
+    in property <string> resumo;
+    in property <[string]> avisos;
+    in property <string> erro;
+    in property <[string]> pendencias;
+
+    callback quantidade-aceita(string);
+    callback largura-aceita(int, string);
+    callback largura-solta(int);
+    callback montagem-escolhida(int);
+    callback trilho-escolhido(int);
+    callback roldanas-escolhidas(int);
+    callback puxador-escolhido(int);
+}
+
+component CampoDeLargura inherits Rectangle {
+    in property <string> origem;
+    in property <bool> fixa: false;
+    property <int> versao: CorrerUi.versao;
+    property <bool> digitado: false;
+    callback valor-aceito(string);
+    height: 34px;
+    border-radius: 6px;
+    border-width: 1px;
+    border-color: root.digitado ? Paleta.ambar-borda : (entrada.has-focus ? Paleta.petroleo : Paleta.borda);
+    background: Paleta.campo;
+    changed origem => { entrada.text = root.origem; root.digitado = false; }
+    changed versao => { entrada.text = root.origem; root.digitado = false; }
+    if root.fixa: Rectangle {
+        x: 0px;
+        width: 4px;
+        border-top-left-radius: 6px;
+        border-bottom-left-radius: 6px;
+        background: Paleta.laranja;
+    }
+    entrada := TextInput {
+        x: 10px;
+        width: parent.width - 20px;
+        height: parent.height;
+        text: root.origem;
+        font-family: Paleta.mono;
+        font-size: 14px;
+        font-weight: 500;
+        color: root.fixa || root.digitado ? Paleta.texto : Paleta.rotulo;
+        horizontal-alignment: right;
+        vertical-alignment: center;
+        single-line: true;
+        edited => { root.digitado = true; }
+        // Só o Enter aplica; o que ficou digitado ao sair é descartado.
+        accepted => { root.valor-aceito(self.text); }
+    }
+}
+
+component OpcaoDaLista inherits Rectangle {
+    in property <OpcaoCorrerUi> opcao;
+    callback clicado();
+    height: 28px;
+    border-radius: 5px;
+    border-width: 1px;
+    border-color: root.opcao.ativo ? Paleta.petroleo : Paleta.borda;
+    background: root.opcao.ativo ? Paleta.petroleo : (area.has-hover ? Paleta.hover : Paleta.papel);
+    accessible-role: button;
+    accessible-label: root.opcao.texto;
+    HorizontalLayout {
+        padding-left: 8px;
+        padding-right: 8px;
+        spacing: 8px;
+        Text {
+            text: root.opcao.texto;
+            font-family: Paleta.sans;
+            font-size: 12px;
+            font-weight: 500;
+            color: root.opcao.ativo ? Paleta.papel : Paleta.texto;
+            vertical-alignment: center;
+            overflow: elide;
+            horizontal-stretch: 1;
+        }
+        Text {
+            text: root.opcao.detalhe;
+            font-family: Paleta.mono;
+            font-size: 11px;
+            color: root.opcao.ativo ? Paleta.sobre-petroleo : Paleta.rotulo;
+            vertical-alignment: center;
+        }
+    }
+    area := TouchArea {
+        mouse-cursor: MouseCursor.pointer;
+        clicked => { root.clicado(); }
+    }
+}
+
+component CaixaDeAviso inherits Rectangle {
+    in property <string> texto;
+    in property <color> fundo: Paleta.erro-fundo;
+    in property <color> borda: Paleta.erro-borda;
+    in property <color> cor-texto: Paleta.erro-texto;
+    border-radius: 6px;
+    border-width: 1px;
+    border-color: root.borda;
+    background: root.fundo;
+    height: t.preferred-height + 14px;
+    t := Text {
+        x: 10px;
+        y: 7px;
+        width: parent.width - 20px;
+        text: root.texto;
+        font-family: Paleta.sans;
+        font-size: 12px;
+        color: root.cor-texto;
+        wrap: word-wrap;
+    }
+}
+
+component Nota inherits Text {
+    font-family: Paleta.sans;
+    font-size: 11px;
+    color: Paleta.rotulo;
+    wrap: word-wrap;
+}
+
+export component PainelDasPortasDeCorrer inherits VerticalLayout {
+    Secao {
+        espacamento: 10px;
+        linha-embaixo: false;
+        RotuloGrupo { text: "PORTAS DE CORRER"; letter-spacing: 0.96px; }
+        Text {
+            text: CorrerUi.titulo;
+            font-family: Paleta.titulo;
+            font-weight: 600;
+            font-size: 18px;
+            color: Paleta.petroleo;
+            wrap: word-wrap;
+        }
+        Nota { text: CorrerUi.resumo; }
+    }
+
+    Secao {
+        espacamento: 8px;
+        RotuloGrupo { text: "FOLHAS"; letter-spacing: 0.96px; }
+        HorizontalLayout {
+            spacing: 10px;
+            Text {
+                text: "Quantidade (2 a 6)";
+                font-family: Paleta.sans;
+                font-size: 12px;
+                color: Paleta.texto-suave;
+                vertical-alignment: center;
+                horizontal-stretch: 1;
+            }
+            CampoDeLargura {
+                width: 90px;
+                origem: CorrerUi.quantidade;
+                fixa: false;
+                valor-aceito(t) => { CorrerUi.quantidade-aceita(t); }
+            }
+        }
+        Nota { text: "mm. Aceita 720, 72cm ou 0,72m; Enter aplica. Em laranja, a largura que foi fixada; as outras dividem o resto."; }
+        for folha[i] in CorrerUi.folhas: VerticalLayout {
+            spacing: 3px;
+            Text {
+                text: folha.rotulo;
+                font-family: Paleta.sans;
+                font-size: 12px;
+                color: folha.fixa ? Paleta.laranja : Paleta.texto-suave;
+                font-weight: folha.fixa ? 600 : 400;
+                overflow: elide;
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                CampoDeLargura {
+                    horizontal-stretch: 1;
+                    origem: folha.valor;
+                    fixa: folha.fixa;
+                    valor-aceito(t) => { CorrerUi.largura-aceita(i, t); }
+                }
+                BotaoPequeno {
+                    texto: "solta";
+                    horizontal-stretch: 0;
+                    width: 72px;
+                    height: 34px;
+                    habilitado: folha.fixa;
+                    clicado => { CorrerUi.largura-solta(i); }
+                }
+            }
+            Nota { text: folha.detalhe; }
+        }
+    }
+
+    Secao {
+        espacamento: 6px;
+        RotuloGrupo { text: "MONTAGEM"; letter-spacing: 0.96px; }
+        VerticalLayout {
+            spacing: 4px;
+            for opcao[i] in CorrerUi.montagens: OpcaoDaLista {
+                opcao: opcao;
+                clicado => { CorrerUi.montagem-escolhida(i); }
+            }
+        }
+    }
+
+    Secao {
+        espacamento: 6px;
+        RotuloGrupo { text: "FERRAGENS"; letter-spacing: 0.96px; }
+        Text { text: "Trilho"; font-family: Paleta.sans; font-size: 12px; color: Paleta.texto-suave; }
+        VerticalLayout {
+            spacing: 4px;
+            for opcao[i] in CorrerUi.trilhos: OpcaoDaLista {
+                opcao: opcao;
+                clicado => { CorrerUi.trilho-escolhido(i); }
+            }
+        }
+        Text { text: "Roldanas"; font-family: Paleta.sans; font-size: 12px; color: Paleta.texto-suave; }
+        VerticalLayout {
+            spacing: 4px;
+            for opcao[i] in CorrerUi.roldanas: OpcaoDaLista {
+                opcao: opcao;
+                clicado => { CorrerUi.roldanas-escolhidas(i); }
+            }
+        }
+        Text { text: "Puxador das folhas"; font-family: Paleta.sans; font-size: 12px; color: Paleta.texto-suave; }
+        VerticalLayout {
+            spacing: 4px;
+            for opcao[i] in CorrerUi.puxadores: OpcaoDaLista {
+                opcao: opcao;
+                clicado => { CorrerUi.puxador-escolhido(i); }
+            }
+        }
+    }
+
+    if CorrerUi.erro != "" || CorrerUi.avisos.length > 0 || CorrerUi.pendencias.length > 0: Secao {
+        espacamento: 6px;
+        linha-embaixo: false;
+        if CorrerUi.erro != "": CaixaDeAviso { texto: CorrerUi.erro; }
+        for aviso in CorrerUi.avisos: CaixaDeAviso { texto: aviso; }
+        for p in CorrerUi.pendencias: CaixaDeAviso {
+            texto: "O motor não gerou tudo: " + p;
+            fundo: Paleta.ambar-fundo;
+            borda: Paleta.ambar-borda;
+            cor-texto: Paleta.ambar-texto;
+        }
+    }
+}

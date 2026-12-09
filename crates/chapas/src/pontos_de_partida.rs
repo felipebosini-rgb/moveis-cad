@@ -10,6 +10,7 @@
 //! | Aéreo basculante | inteiro | suspenso | 800 × 350 × 350 | sem prateleira, 1 frente basculante (dobradiças de caneco em cima e um pistão em cada lateral) |
 //! | Nicho aberto | inteiro | suspenso | 600 × 350 × 350 | sem prateleira e sem frente |
 //! | Balcão de pia | travessas | pés com rodapé | 800 × 720 × 560 | sem prateleira, par de portas; **sem fundo** (decisão F4) |
+//! | Roupeiro de correr | inteiro (o trilho de cima precisa dele) | pés (do padrão) | 1800 × 2400 × 560 (proposta) | vão dividido em duas partes iguais, 2 prateleiras reguláveis em cada, duas folhas de correr com trilho e roldanas do catálogo (montagem por dentro); o interior recua para o trilho |
 //!
 //! Todas com o padrão construtivo de fábrica ([`PadraoConstrutivo::default`]; a única diferença
 //! é o balcão de pia, com [`Fundo::SemFundo`]), os itens de
@@ -25,9 +26,9 @@
 //! seja, base a 2200 − altura (1850 mm com os 350 de fábrica).
 
 use modelo::{
-    Base, Caixa, Conteudo, Frente, Fundo, Id, Item, ItemFerragem, ItensPadrao, LadoPorta, Material,
-    Medida, PadraoConstrutivo, Parte, Receita, Sentido, Sobreposicao, Tamanho, Tampo, TipoFrente,
-    Vao,
+    Base, Caixa, Conteudo, FOLHAS_MAXIMAS, FOLHAS_MINIMAS, FolhasDeCorrer, Frente, Fundo, Id, Item,
+    ItemFerragem, ItensPadrao, LadoPorta, Material, Medida, PadraoConstrutivo, Parte, Receita,
+    Sentido, Sobreposicao, Tamanho, Tampo, TipoFrente, Vao,
 };
 
 use crate::VERSAO_MOTOR;
@@ -54,6 +55,10 @@ pub struct FerragensPartida {
     pub puxador: Option<Id<ItemFerragem>>,
     /// Pistão (articulador) da frente basculante.
     pub pistao: Option<Id<ItemFerragem>>,
+    /// Trilho da porta de correr (item com regra de trilho).
+    pub trilho: Option<Id<ItemFerragem>>,
+    /// Roldanas da porta de correr (um kit por folha; item sem usinagem).
+    pub roldanas: Option<Id<ItemFerragem>>,
 }
 
 struct Partida {
@@ -108,6 +113,7 @@ fn receita(m: &MateriaisPartida, f: &FerragensPartida, d: Partida) -> Receita {
             dobradica: f.dobradica,
             puxador: f.puxador,
             pistao: None,
+            correr: None,
         }],
         padrao,
         3,
@@ -192,6 +198,7 @@ fn gavetas(no: u32, corredica: Id<ItemFerragem>, puxador: Option<Id<ItemFerragem
         ],
         corredica,
         puxador,
+        construcao: Default::default(),
     }
 }
 
@@ -263,5 +270,66 @@ pub fn balcao_de_pia(m: &MateriaisPartida, f: &FerragensPartida) -> Receita {
     let mut r = balcao(m, f);
     r.padrao.fundo = Fundo::SemFundo;
     r.trechos[0].interior.conteudo = Conteudo::Livre(Vec::new());
+    r
+}
+
+/// Roupeiro de correr 1800 × 2400 × 560 (proposta do programador), tampo inteiro, pés: vão
+/// dividido ao meio com duas prateleiras reguláveis em cada parte e **uma frente de correr de
+/// duas folhas** (as do padrão: `padrao.correr.folhas_padrao`, proporcionais) sobre o vão
+/// inteiro, com o trilho e as roldanas de `f` (`None` = pendência de porta de correr sem
+/// trilho). O trilho superior vai no tampo e o inferior na base, por isso o tampo é inteiro. A
+/// montagem (por dentro ou por fora) é a do padrão construtivo (`padrao.correr.montagem_padrao`,
+/// por dentro de fábrica).
+pub fn roupeiro_de_correr(m: &MateriaisPartida, f: &FerragensPartida) -> Receita {
+    let mut r = receita(
+        m,
+        f,
+        Partida {
+            l: 1800,
+            a: 2400,
+            p: 560,
+            tampo: |_| Tampo::Inteiro,
+            base: |p| p.base,
+            prateleiras: 2,
+            frente: TipoFrente::Correr,
+        },
+    );
+    let recuo = r.padrao.recuo_prateleira;
+    let prateleiras = |no: u32| {
+        Conteudo::Livre(vec![Item::PrateleirasRegulaveis {
+            no,
+            quantidade: 2,
+            recuo,
+        }])
+    };
+    r.trechos[0].interior.conteudo = Conteudo::Dividido {
+        sentido: Sentido::Vertical,
+        partes: vec![
+            Parte::nova(
+                Tamanho::Proporcao(1),
+                Vao {
+                    no: 3,
+                    conteudo: prateleiras(1),
+                },
+            ),
+            Parte::nova(
+                Tamanho::Proporcao(1),
+                Vao {
+                    no: 4,
+                    conteudo: prateleiras(5),
+                },
+            ),
+        ],
+    };
+    let folhas = usize::from(r.padrao.correr.folhas_padrao).clamp(FOLHAS_MINIMAS, FOLHAS_MAXIMAS);
+    let frente = &mut r.trechos[0].frentes[0];
+    frente.dobradica = None;
+    frente.correr = Some(FolhasDeCorrer {
+        montagem: r.padrao.correr.montagem_padrao,
+        larguras: vec![Tamanho::Proporcao(1); folhas],
+        trilho: f.trilho,
+        roldanas: f.roldanas,
+    });
+    r.proximo_no = 6;
     r
 }

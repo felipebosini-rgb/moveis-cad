@@ -12,13 +12,19 @@
 //! - Rodapé: com pés, rodapé de encaixe a `recuo_rodape` (dos pés) da frente; com rodapé
 //!   recuado, no recuo da receita. Largura da caixa, altura da base, material das frentes,
 //!   fita das frentes nas bordas de `padrao.fita.rodape`.
+//! - Com porta de correr por fora ([`correr`](crate::motor::correr)), a base e o tampo inteiro
+//!   avançam para a frente (Y negativo) o que o trilho pede; as travessas não avançam.
 //! - Lateral à vista muda só a fita (regra `lateral_a_vista`). O tamponamento como peça extra
 //!   fica fora do MVP e não é gerado.
+//! - Canto aberto compatível (F2c): a lateral da ponta de canto do trecho que para não sai; no
+//!   lugar entra o reforço de canto ([`canto`](crate::motor::canto)), que fecha o lado do vão
+//!   da raiz e recebe as junções com a base e o tampo como a lateral faria.
 
-use modelo::{Base, Chave, Fundo, Medida, Papel, Tampo};
+use modelo::{Base, Chave, Fundo, Lado, Medida, Papel, Tampo};
 
 use crate::geometria::Eixo;
 use crate::medidas::{arredondar, mm};
+use crate::motor::canto;
 use crate::motor::construcao::{Construcao, Fita};
 use crate::motor::intencao::Intencao;
 use crate::motor::interior::{Limite, VaoGeo};
@@ -52,30 +58,46 @@ impl Construcao<'_> {
         };
         let y_caixa = (mm(0), pc);
 
-        let le = self.nova_peca(
-            k(Papel::LateralEsquerda),
-            mat,
-            ((mm(0), e), y_caixa, (z0, z1)),
-            ori::LATERAL_ESQUERDA,
-            fita_lateral(cx.lateral_a_vista[0]),
-            Eixo::Z,
-        );
-        let ld = self.nova_peca(
-            k(Papel::LateralDireita),
-            mat,
-            ((l - e, l), y_caixa, (z0, z1)),
-            ori::LATERAL_DIREITA,
-            fita_lateral(cx.lateral_a_vista[1]),
-            Eixo::Z,
-        );
-        let laterais: Vec<Chave> = [
-            (le, k(Papel::LateralEsquerda)),
-            (ld, k(Papel::LateralDireita)),
-        ]
-        .into_iter()
-        .filter(|(ok, _)| *ok)
-        .map(|(_, c)| c)
-        .collect();
+        // Canto aberto compatível (F2c): a lateral da ponta de canto deste trecho sai e, no lugar,
+        // entra o reforço de canto. Canto aberto incompatível: a lateral fica e a receita é
+        // adaptada (pendência). Cego e sem canto: as laterais de sempre.
+        let sem_lateral = match canto::aberto_que_para(r, usize::from(self.indice)) {
+            Some((_, virada, true)) => Some(virada),
+            Some((i, virada, false)) => {
+                self.canto_aberto_fechado(i, virada);
+                None
+            }
+            None => None,
+        };
+        let esq = if sem_lateral == Some(Lado::Direita) {
+            self.reforco_de_canto(Papel::LateralEsquerda, (mm(0), e))
+        } else {
+            let c = k(Papel::LateralEsquerda);
+            let ok = self.nova_peca(
+                c.clone(),
+                mat,
+                ((mm(0), e), y_caixa, (z0, z1)),
+                ori::LATERAL_ESQUERDA,
+                fita_lateral(cx.lateral_a_vista[0]),
+                Eixo::Z,
+            );
+            ok.then_some(c)
+        };
+        let dir = if sem_lateral == Some(Lado::Esquerda) {
+            self.reforco_de_canto(Papel::LateralDireita, (l - e, l))
+        } else {
+            let c = k(Papel::LateralDireita);
+            let ok = self.nova_peca(
+                c.clone(),
+                mat,
+                ((l - e, l), y_caixa, (z0, z1)),
+                ori::LATERAL_DIREITA,
+                fita_lateral(cx.lateral_a_vista[1]),
+                Eixo::Z,
+            );
+            ok.then_some(c)
+        };
+        let laterais: Vec<Chave> = esq.iter().chain(dir.iter()).cloned().collect();
 
         let entre = (e, l - e);
         let deitada = |s: &mut Self, papel: Papel, y: (_, _), z: (_, _)| {
@@ -89,7 +111,16 @@ impl Construcao<'_> {
                 Eixo::X,
             );
             if ok {
+                // O reforço de canto (faixa Y de 0 à profundidade dele) só recebe a junção com a
+                // peça que cruza essa faixa (F2c-1, D1): a travessa de trás do tampo não chega a
+                // ele, e uma junção sem contato dá CH020.
+                let faixa_reforco = (mm(0), s.profundidade_do_reforco());
                 for a in &laterais {
+                    if a.papel == Papel::ReforcoDeCanto
+                        && !(y.0 < faixa_reforco.1 && faixa_reforco.0 < y.1)
+                    {
+                        continue;
+                    }
                     s.intencoes.push(Intencao::Juncao {
                         a: a.clone(),
                         b: chave.clone(),
@@ -98,11 +129,15 @@ impl Construcao<'_> {
             }
             ok.then_some(chave)
         };
-        let base = deitada(self, Papel::Base, y_caixa, (z0, z0 + e));
+        // Portas de correr por fora: o tampo (inteiro) e a base avançam para a frente (Y
+        // negativo) para receber o trilho; o fundo e as laterais ficam onde estão, e as junções
+        // são medidas pelo contato com as laterais (de 0 a `pc`), que não muda.
+        let y_avanco = (-self.avanco_frontal, pc);
+        let base = deitada(self, Papel::Base, y_avanco, (z0, z0 + e));
         let mut cima = Vec::new();
         let topo_interno = match cx.tampo {
             Tampo::Inteiro => {
-                cima.extend(deitada(self, Papel::Tampo, y_caixa, (z1 - e, z1)));
+                cima.extend(deitada(self, Papel::Tampo, y_avanco, (z1 - e, z1)));
                 z1 - e
             }
             Tampo::Travessas { largura } => {
@@ -132,16 +167,16 @@ impl Construcao<'_> {
             externo: true,
             referencia,
         };
-        let lateral = |ok: bool, papel: Papel| if ok { vec![k(papel)] } else { vec![] };
         Some(VaoGeo {
             no: raiz,
             x: (e, l - e),
             y: (mm(0), m.yf),
             z: (z0 + e, topo_interno),
-            esq: externo(lateral(le, Papel::LateralEsquerda), mm(0)),
-            dir: externo(lateral(ld, Papel::LateralDireita), l),
+            esq: externo(esq.into_iter().collect(), mm(0)),
+            dir: externo(dir.into_iter().collect(), l),
             baixo: externo(base.into_iter().collect(), z0),
             cima: externo(cima, z1),
+            recuado: false,
         })
     }
 

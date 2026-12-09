@@ -203,6 +203,16 @@ impl Camera {
         self.distancia = nova;
     }
 
+    /// Gira para o azimute dado, em graus (passa de 360 volta), sem mexer na elevação.
+    pub fn definir_azimute(&mut self, graus: f64) {
+        self.azimute = normalizar_azimute(graus);
+    }
+
+    /// Põe a elevação dada, em graus (limitada a [−90, 90]), sem mexer no azimute nem no alvo.
+    pub fn definir_elevacao(&mut self, graus: f64) {
+        self.elevacao = graus.clamp(-90.0, 90.0);
+    }
+
     /// Vai para uma vista pronta (mantém alvo, distância e projeção).
     pub fn definir_vista(&mut self, vista: VistaPronta) {
         let (az, el) = vista.angulos();
@@ -368,6 +378,19 @@ mod testes {
         c.orbitar(0.0, -1_000_000.0);
         assert_eq!(c.elevacao, -90.0);
         assert!(c.posicao().iter().all(|v| v.is_finite()));
+    }
+
+    #[test]
+    fn definir_elevacao_so_muda_a_elevacao_e_limita() {
+        let mut c = Camera::default();
+        let (azimute, alvo, distancia) = (c.azimute, c.alvo, c.distancia);
+        c.definir_elevacao(5.0);
+        assert_eq!(c.elevacao, 5.0);
+        assert_eq!((c.azimute, c.alvo, c.distancia), (azimute, alvo, distancia));
+        c.definir_elevacao(120.0);
+        assert_eq!(c.elevacao, 90.0);
+        c.definir_elevacao(-120.0);
+        assert_eq!(c.elevacao, -90.0);
     }
 
     #[test]

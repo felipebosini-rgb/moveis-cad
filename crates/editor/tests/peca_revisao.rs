@@ -103,6 +103,9 @@ fn pedido(partida: PontoDePartida) -> PedidoDeInsercao {
         puxador: Some("PUX-128".into()),
         pistao: Some("PIS-80".into()),
         corredica: Some("COR-45".into()),
+        trilho: None,
+        roldanas: None,
+        larguras: [None; 3],
     }
 }
 
@@ -147,6 +150,20 @@ fn chapa_atual(s: &Sessao, id: Id<Chapa>) -> Chapa {
 }
 
 /// As faces da frente e de trás (Y) da chapa.
+/// A chapa no sistema RETO do seu trecho, onde o painel mede a peça (o trecho B de um L é girado
+/// no móvel; o mundo não é esse sistema).
+fn no_sistema_do_trecho(s: &Sessao, m: Id<Movel>, c: &Chapa) -> Chapa {
+    let r = s
+        .projeto()
+        .obter(m)
+        .and_then(|mv| mv.receita.as_ref())
+        .expect("móvel de receita");
+    let t = usize::from(c.chave().map_or(0, |k| k.trecho));
+    let mut reta = c.clone();
+    reta.posicao = r.transformacao_do_trecho(t).inversa().compor(&c.posicao);
+    reta
+}
+
 fn faixa_y(c: &Chapa) -> (Medida, Medida) {
     let caixa = caixa_envolvente(c).unwrap();
     (caixa.min[1], caixa.max[1])
@@ -453,6 +470,7 @@ fn conferir_movel(mut s: Sessao, m: Id<Movel>, rotulo: &str) -> usize {
             let esperado = y.nova_faixa(campo, valor);
             let r = s.aplicar_no_painel_da_peca(campo, &texto);
             let c = s.projeto().obter(id).cloned().unwrap();
+            let reta = no_sistema_do_trecho(&s, m, &c);
             match (&esperado, &r) {
                 (Err(_), Err(_)) => {
                     assert_eq!(
@@ -463,7 +481,7 @@ fn conferir_movel(mut s: Sessao, m: Id<Movel>, rotulo: &str) -> usize {
                 }
                 (Ok((f, b)), Ok(_)) => {
                     assert_eq!(
-                        faixa_y(&c),
+                        faixa_y(&reta),
                         (*f, *b),
                         "{rotulo} {chave} {campo:?}={valor}: faces erradas (cresce_para_o_fundo={})",
                         y.cresce_para_o_fundo
@@ -555,6 +573,12 @@ fn com_dois_trechos_de_profundidades_diferentes() -> (Sessao, Id<Movel>) {
             t.frentes[0].no = base + 2;
             t.frentes[0].cobre = vec![base];
             r.trechos.push(t);
+            r.cantos.push(modelo::Canto {
+                virada: modelo::Lado::Direita,
+                passa: modelo::Passa::Primeiro,
+                tipo: modelo::TipoDeCanto::Cego,
+                regua: modelo::Medida::ZERO,
+            });
             r.proximo_no = base + 3;
         })
     })

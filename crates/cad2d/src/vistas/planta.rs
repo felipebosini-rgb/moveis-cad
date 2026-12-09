@@ -9,11 +9,13 @@ use modelo::{
 
 use super::construtor::{Construtor, Padrao, camadas};
 use super::geo::{
-    P, Poligono, TOL, area_com_sinal, caixa_dos_pontos, contorno_da_uniao, cruz, dist, mul, soma,
-    sub,
+    P, Poligono, TOL, area_com_sinal, caixa_dos_pontos, contorno_da_uniao,
+    contorno_da_uniao_retangular, cruz, dist, mul, soma, sub,
 };
 use super::ids::TipoDeVista;
-use super::movel::{caixa_do_movel, contorno_na_planta, faixa_z, gira_so_em_z};
+use super::movel::{
+    CaixaDoMovel, caixa_das_chapas, caixa_do_movel, contorno_na_planta, faixa_z, gira_so_em_z,
+};
 use super::parede::{
     ParedeGeo, Vao, intervalos_dos_vaos, paredes_do_nivel, pecas_da_parede, vaos_por_parede,
 };
@@ -294,23 +296,13 @@ fn desenhar_moveis(
             camadas::MOVEL
         };
         let base = id.uuid();
-        let ident = c.id(base, "contorno", 0);
-        c.polilinha(ident, camada, &cantos, true);
-        let largura = dist(cantos[0], cantos[1]);
-        let profundidade = dist(cantos[0], cantos[3]);
-        if exato && profundidade > TOL && largura > TOL {
-            // A frente é o lado de `y` mínimo: uma linha paralela a ele, um pouco para dentro.
-            let recuo = (profundidade * 0.08)
-                .clamp(10.0, 60.0)
-                .min(profundidade / 2.0);
-            let para_dentro = mul(sub(cantos[3], cantos[0]), recuo / profundidade);
-            let ident = c.id(base, "frente", 0);
-            c.linha(
-                ident,
-                camada,
-                soma(cantos[0], para_dentro),
-                soma(cantos[1], para_dentro),
-            );
+        // Móvel de L ou U (F2b): o contorno da união das caixas dos trechos, no lugar da caixa
+        // envolvente. Móvel de um trecho, sem receita ou inclinado: a caixa de sempre.
+        let em_trechos = exato
+            && m.receita.as_ref().is_some_and(|r| r.trechos.len() > 1)
+            && desenhar_trechos(c, projeto, id, m, camada);
+        if !em_trechos {
+            desenhar_caixa(c, id, camada, &cantos, exato);
         }
         if p.nomes_dos_moveis && !m.nome.is_empty() {
             let centro = mul(soma(cantos[0], cantos[2]), 0.5);
@@ -393,6 +385,118 @@ da vista.",
     let z = faixa_z(&m.posicao, &caixa);
     debug_assert!(gira_so_em_z(&m.posicao) == exato);
     Some((cantos, exato, z))
+}
+
+/// A caixa do móvel (um trecho, sem receita ou inclinado): o contorno de quatro cantos e, se é
+/// exato, a marca da frente (uma linha paralela ao lado de `y` mínimo, um pouco para dentro).
+fn desenhar_caixa(
+    c: &mut Construtor<'_>,
+    id: Id<Movel>,
+    camada: &str,
+    cantos: &[P; 4],
+    exato: bool,
+) {
+    let base = id.uuid();
+    let ident = c.id(base, "contorno", 0);
+    c.polilinha(ident, camada, cantos, true);
+    let largura = dist(cantos[0], cantos[1]);
+    let profundidade = dist(cantos[0], cantos[3]);
+    if exato && profundidade > TOL && largura > TOL {
+        // A frente é o lado de `y` mínimo: uma linha paralela a ele, um pouco para dentro.
+        let recuo = (profundidade * 0.08)
+            .clamp(10.0, 60.0)
+            .min(profundidade / 2.0);
+        let para_dentro = mul(sub(cantos[3], cantos[0]), recuo / profundidade);
+        let ident = c.id(base, "frente", 0);
+        c.linha(
+            ident,
+            camada,
+            soma(cantos[0], para_dentro),
+            soma(cantos[1], para_dentro),
+        );
+    }
+}
+
+/// Um móvel de L ou U (F2b): o contorno da união das caixas de cada trecho (as chapas com
+/// `chave.trecho == i`, na posição final, levadas pela posição do móvel) e uma marca de frente
+/// por trecho. A frente de cada trecho é a aresta da caixa do lado oposto ao fundo (o `+Y` do
+/// trecho, levado pela transformação dele). `false` se algum trecho não tem caixa: o chamador
+/// desenha a caixa envolvente.
+fn desenhar_trechos(
+    c: &mut Construtor<'_>,
+    projeto: &Projeto,
+    id: Id<Movel>,
+    m: &Movel,
+    camada: &str,
+) -> bool {
+    let Some(receita) = m.receita.as_ref() else {
+        return false;
+    };
+    let base = id.uuid();
+    let mut retangulos = Vec::new();
+    let mut marcas = Vec::new();
+    for i in 0..receita.trechos.len() {
+        // As prateleiras não entram na caixa do trecho: a prateleira de canto é peça do trecho
+        // que passa, mas fica dentro do vão do que para (F2c-1, seção 5).
+        let Some(caixa) = caixa_das_chapas(projeto, id, |ch| {
+            ch.chave().is_some_and(|k| usize::from(k.trecho) == i) && !ch.e_prateleira()
+        }) else {
+            return false;
+        };
+        let fundo = receita
+            .transformacao_do_trecho(i)
+            .aplicar_vetor([0.0, 1.0, 0.0]);
+        retangulos.push([caixa.min[0], caixa.min[1], caixa.max[0], caixa.max[1]]);
+        marcas.push((i, marca_da_frente(&caixa, fundo)));
+    }
+    let laços = contorno_da_uniao_retangular(&retangulos);
+    if laços.is_empty() {
+        return false;
+    }
+    let no_mundo = |p: P| {
+        let q = m.posicao.aplicar([p.0, p.1, 0.0]);
+        (q[0], q[1])
+    };
+    for (k, laco) in laços.iter().enumerate() {
+        let pontos: Vec<P> = laco.iter().map(|&p| no_mundo(p)).collect();
+        let ident = c.id(base, "contorno", u32::try_from(k).unwrap_or(u32::MAX));
+        c.polilinha(ident, camada, &pontos, true);
+    }
+    for (i, (a, b)) in marcas {
+        let ident = c.id(base, "frente", u32::try_from(i).unwrap_or(u32::MAX));
+        c.linha(ident, camada, no_mundo(a), no_mundo(b));
+    }
+    true
+}
+
+/// A marca da frente de um trecho, no sistema do móvel: a aresta da caixa do lado da frente (o
+/// oposto de `fundo`, que aponta do trecho para o fundo), deslocada para dentro da caixa com o
+/// mesmo recuo da caixa de um trecho só.
+fn marca_da_frente(caixa: &CaixaDoMovel, fundo: [f64; 3]) -> (P, P) {
+    let (x0, y0, x1, y1) = (caixa.min[0], caixa.min[1], caixa.max[0], caixa.max[1]);
+    if fundo[0].abs() > fundo[1].abs() {
+        let profundidade = x1 - x0;
+        let recuo = (profundidade * 0.08)
+            .clamp(10.0, 60.0)
+            .min(profundidade / 2.0);
+        let (frente, dentro) = if fundo[0] > 0.0 {
+            (x0, recuo)
+        } else {
+            (x1, -recuo)
+        };
+        ((frente + dentro, y0), (frente + dentro, y1))
+    } else {
+        let profundidade = y1 - y0;
+        let recuo = (profundidade * 0.08)
+            .clamp(10.0, 60.0)
+            .min(profundidade / 2.0);
+        let (frente, dentro) = if fundo[1] > 0.0 {
+            (y0, recuo)
+        } else {
+            (y1, -recuo)
+        };
+        ((x0, frente + dentro), (x1, frente + dentro))
+    }
 }
 
 /// O nome do ambiente (e a área do cômodo que aponta para ele), no centro do cômodo ou das

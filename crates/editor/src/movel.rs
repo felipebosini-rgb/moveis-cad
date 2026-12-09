@@ -24,9 +24,10 @@ use crate::edicao_movel::insercao::{
     ItensDoVao, conferir_contra_as_prateleiras, conferir_o_destino_dos_itens,
 };
 use modelo::{
-    Ajuste, Alvo, Base, Caixa, Campo, Chave, Conteudo, Frente, Fundo, Id, Item, ItemFerragem,
-    JuncaoCaixa, Material, Medida, Movel, Mudanca, PROFUNDIDADE_MAXIMA_VAOS, Parte, Projeto,
-    Receita, Sentido, Sobreposicao, Tamanho, Tampo, TipoFrente, Trecho, Vao,
+    Ajuste, Alvo, Base, Caixa, Campo, Canto, Chave, ConstrucaoDoGaveteiro, Conteudo,
+    FolhasDeCorrer, Frente, Fundo, Id, Item, ItemFerragem, JuncaoCaixa, Lado, LadoPorta, Material,
+    Medida, Movel, Mudanca, PROFUNDIDADE_MAXIMA_VAOS, Parte, Passa, Projeto, Receita, Sentido,
+    Sobreposicao, Tamanho, Tampo, TipoDeCanto, TipoFrente, Trecho, Vao, motivo_de_canto_invalido,
 };
 
 /// Quantas partes uma divisão de vão pode ter (de 2 até este número).
@@ -53,6 +54,10 @@ pub enum PapelDaFita {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AlteracaoDeFrente {
     /// Trocar para um tipo que não é o basculante tira o pistão da frente (no mesmo passo).
+    /// Trocar **para** `Correr` cria as folhas (`padrao.correr.folhas_padrao`, proporcionais) e
+    /// tira a dobradiça e o pistão; a sessão acrescenta o trilho e as roldanas (os primeiros do
+    /// catálogo do projeto com a regra certa). Trocar **de** `Correr` para outro tipo tira as
+    /// folhas.
     Tipo(TipoFrente),
     Sobreposicao(Sobreposicao),
     Dobradica(Option<Id<ItemFerragem>>),
@@ -112,6 +117,13 @@ pub enum EdicaoDoMovel {
     Juncao(JuncaoCaixa),
     /// Como o fundo se fixa (a cópia do padrão que o móvel guarda).
     Fundo(Fundo),
+    /// Troca **todos** os cantos da receita de uma vez (F2b): a virada, quem passa e a régua. Um
+    /// passo só de desfazer ("Mudar canto de ..."), para o U trocar as duas viradas juntas sem
+    /// passar por um estado inválido. Recusa, sem mudar nada, o que
+    /// [`modelo::motivo_de_canto_invalido`] recusa e o móvel de um trecho (ver
+    /// [`ErroEdicao::Canto`]). Cego e aberto são aceitos (F2c-1); trocar um pelo outro é um passo
+    /// só de desfazer.
+    Cantos(Vec<Canto>),
     /// Divide um vão livre em `partes` partes iguais. Os itens do vão ficam na primeira parte.
     DividirVao {
         no: u32,
@@ -153,6 +165,10 @@ pub enum EdicaoDoMovel {
     DistribuirIgual {
         no: u32,
     },
+    /// Divide os vãos largos do móvel (os de [`crate::vaos_largos`]) com divisórias verticais, até
+    /// nenhum gerar PrateleiraComVaoGrande nem PortaLarga. Sem dados: quem escolhe os vãos e
+    /// quantas partes é a sessão, com o motor. Um passo só de desfazer.
+    DividirVaosLargos,
     /// O tamanho de uma parte (o `no` é o do vão da parte).
     TamanhoDaParte {
         no: u32,
@@ -190,6 +206,49 @@ pub enum EdicaoDoMovel {
         item: u32,
         indice: usize,
         altura: Tamanho,
+    },
+    /// Troca as medidas de construção do gaveteiro de nó `item` (em qualquer vão livre do
+    /// móvel) pelas de `construcao`, **inteiras**: o que é `None` volta a seguir o padrão do
+    /// móvel. Quem monta o pedido a partir de um campo é o painel do gaveteiro
+    /// ([`crate::gaveteiro`]). A sessão recusa a medida fora da faixa (negativa, acima de
+    /// [`modelo::MEDIDA_MAXIMA_DA_CONSTRUCAO_DO_GAVETEIRO`], altura mínima zero), o material que
+    /// não é chapa e a combinação que faria uma gaveta que hoje sai deixar de sair
+    /// ([`ErroEdicao::GaveteiroNaoCabe`]).
+    ConstrucaoDoGaveteiro {
+        item: u32,
+        construcao: ConstrucaoDoGaveteiro,
+    },
+    /// Muda a quantidade de gavetas do gaveteiro `item` (1 a 12, o mesmo limite de
+    /// [`EdicaoDoMovel::AdicionarGaveteiro`]): as frentes viram **proporções iguais** (as alturas
+    /// que a pessoa tinha pedido se perdem), e as medidas de construção, a corrediça e o puxador
+    /// ficam. A sessão recusa a quantidade que não cabe no vão
+    /// ([`ErroEdicao::GaveteiroNaoCabe`]).
+    QuantidadeDeGavetas {
+        item: u32,
+        gavetas: u8,
+    },
+    /// Troca a corrediça do gaveteiro `item` por outra do projeto. A sessão recusa o item que
+    /// não é corrediça telescópica ou que não existe, e a que não cabe nas gavetas
+    /// ([`ErroEdicao::GaveteiroNaoCabe`]).
+    CorredicaDoGaveteiro {
+        item: u32,
+        corredica: Id<ItemFerragem>,
+    },
+    /// Troca o puxador das frentes de gaveta do gaveteiro `item` (`None` = sem puxador). A
+    /// sessão recusa o item que não é puxador ou que não existe.
+    PuxadorDoGaveteiro {
+        item: u32,
+        puxador: Option<Id<ItemFerragem>>,
+    },
+    /// Troca as folhas da frente de correr de nó `frente` (a quantidade, as larguras, o trilho e
+    /// as roldanas) pelas de `folhas`, **inteiras**, num passo só. A sessão recusa, sem mudar
+    /// nada, a frente que não é de correr, de 2 a 6 folhas, o item de trilho que não existe ou
+    /// não tem regra de trilho, o de roldanas que não existe ou não é sem usinagem, e a
+    /// combinação que faz surgir uma pendência nova dessa frente (folha estreita demais, largura
+    /// fixa que não cabe...; [`ErroEdicao::PortasDeCorrer`]).
+    FolhasDeCorrer {
+        frente: u32,
+        folhas: FolhasDeCorrer,
     },
     /// Tira um item (prateleiras ou gaveteiro) pelo número de nó dele.
     RemoverItem {
@@ -350,11 +409,13 @@ impl EdicaoDoMovel {
             EdicaoDoMovel::LateralAVista { .. } => "Mudar lateral à vista de",
             EdicaoDoMovel::Juncao(_) => "Mudar junção de",
             EdicaoDoMovel::Fundo(_) => "Mudar fundo de",
+            EdicaoDoMovel::Cantos(_) => "Mudar canto de",
             EdicaoDoMovel::DividirVao { .. } | EdicaoDoMovel::DividirVaoEm { .. } => {
                 "Dividir vão de"
             }
             EdicaoDoMovel::JuntarVao { .. } => "Juntar vão de",
             EdicaoDoMovel::DistribuirIgual { .. } => "Distribuir partes iguais em",
+            EdicaoDoMovel::DividirVaosLargos => "Dividir vãos largos de",
             EdicaoDoMovel::Lote(edicoes) => {
                 let n = edicoes.len();
                 return format!(
@@ -367,6 +428,11 @@ impl EdicaoDoMovel {
             EdicaoDoMovel::AdicionarGaveteiro { .. } => "Pôr gaveteiro em",
             EdicaoDoMovel::PrateleiraFixa { .. } => "Pôr prateleira fixa em",
             EdicaoDoMovel::AlturaFrenteGaveta { .. } => "Mudar frente de gaveta em",
+            EdicaoDoMovel::ConstrucaoDoGaveteiro { .. } => "Mudar medidas da gaveta em",
+            EdicaoDoMovel::QuantidadeDeGavetas { .. } => "Mudar quantidade de gavetas em",
+            EdicaoDoMovel::CorredicaDoGaveteiro { .. } => "Trocar corrediça da gaveta em",
+            EdicaoDoMovel::PuxadorDoGaveteiro { .. } => "Trocar puxador da gaveta em",
+            EdicaoDoMovel::FolhasDeCorrer { .. } => "Mudar portas de correr de",
             EdicaoDoMovel::RemoverItem { .. } => "Tirar item de",
             EdicaoDoMovel::AdicionarFrente { .. } => "Pôr frente em",
             EdicaoDoMovel::RemoverFrente { .. } => "Tirar frente de",
@@ -441,6 +507,10 @@ pub enum ErroEdicao {
     /// A edição deixaria o gaveteiro sem gerar as frentes ou as caixas das gavetas, ou com
     /// uma medida diferente da pedida. A frase diz o porquê.
     GaveteiroNaoCabe(String),
+    /// A edição das portas de correr não vale (a frente não é de correr, quantidade de folhas
+    /// fora do limite, trilho ou roldanas que não servem) ou faria a frente sair pior (folha
+    /// estreita demais, largura fixa que não cabe). A frase diz o porquê.
+    PortasDeCorrer(String),
     FrenteSemVao,
     /// A medida passa do que o programa aceita para a caixa (decisão F8: no mínimo 50 mm e no
     /// máximo o tamanho da chapa; ver [`crate::limites`]) ou, na elevação, a posição de uma
@@ -462,6 +532,15 @@ pub enum ErroEdicao {
     LoteDeAjustesSo {
         posicao: usize,
     },
+    /// As medidas de construção do gaveteiro não valem (negativa, acima do máximo, altura mínima
+    /// zero, material que não é chapa). A frase diz qual e o porquê.
+    ConstrucaoInvalida(String),
+    /// A edição do canto não vale (quantidade de cantos, passa ou virada que a receita não
+    /// aceita, régua fora da faixa, móvel de um trecho). A frase diz o porquê.
+    Canto(String),
+    /// O encaixe no canto de parede não vale (o ambiente não tem canto, o encaixe pedido não
+    /// existe). A frase diz o porquê.
+    Encaixe(String),
     /// O painel da peça recusou o pedido: a frase diz o porquê (peça sem profundidade, recuo
     /// que sai da caixa, material que não é chapa, ajuste que já não está lá...).
     DaPeca(String),
@@ -522,7 +601,7 @@ impl fmt::Display for ErroEdicao {
             ErroEdicao::GavetaInexistente(i) => {
                 write!(f, "o gaveteiro não tem a gaveta {}", i.saturating_add(1))
             }
-            ErroEdicao::GaveteiroNaoCabe(m) => f.write_str(m),
+            ErroEdicao::GaveteiroNaoCabe(m) | ErroEdicao::PortasDeCorrer(m) => f.write_str(m),
             ErroEdicao::FrenteSemVao => f.write_str("a frente precisa cobrir pelo menos um vão"),
             ErroEdicao::ForaDosLimites(m) => f.write_str(m),
             ErroEdicao::LoteSoDeVaos { posicao } => write!(
@@ -540,6 +619,9 @@ impl fmt::Display for ErroEdicao {
                 "um lote de ajustes só aceita ajustar ou voltar ao calculado peças; a edição \
                  {posicao} do lote é de outra coisa"
             ),
+            ErroEdicao::ConstrucaoInvalida(m) => f.write_str(m),
+            ErroEdicao::Canto(m) => f.write_str(m),
+            ErroEdicao::Encaixe(m) => f.write_str(m),
             ErroEdicao::DaPeca(m) => f.write_str(m),
             ErroEdicao::MedidaDigitada(e) => write!(f, "{e}"),
             ErroEdicao::SemAlvo(m) => f.write_str(m),
@@ -634,10 +716,175 @@ pub(crate) fn frentes_do_gaveteiro(receita: &mut Receita, item: u32) -> Option<&
         .find_map(|t| procurar(&mut t.interior, item))
 }
 
+/// As medidas de construção do gaveteiro de nó `item`, em qualquer vão livre da receita.
+pub(crate) fn construcao_do_gaveteiro(
+    receita: &mut Receita,
+    item: u32,
+) -> Option<&mut ConstrucaoDoGaveteiro> {
+    fn procurar(vao: &mut Vao, item: u32) -> Option<&mut ConstrucaoDoGaveteiro> {
+        match &mut vao.conteudo {
+            Conteudo::Livre(itens) => itens.iter_mut().find_map(|i| match i {
+                Item::Gaveteiro { no, construcao, .. } if *no == item => Some(construcao),
+                _ => None,
+            }),
+            Conteudo::Dividido { partes, .. } => {
+                partes.iter_mut().find_map(|p| procurar(&mut p.vao, item))
+            }
+        }
+    }
+    receita
+        .trechos
+        .iter_mut()
+        .find_map(|t| procurar(&mut t.interior, item))
+}
+
+/// A corrediça do gaveteiro de nó `item`, em qualquer vão livre da receita.
+fn corredica_do_gaveteiro(receita: &mut Receita, item: u32) -> Option<&mut Id<ItemFerragem>> {
+    gaveteiro_mut(receita, item).map(|(corredica, _)| corredica)
+}
+
+/// O puxador do gaveteiro de nó `item`, em qualquer vão livre da receita.
+fn puxador_do_gaveteiro(receita: &mut Receita, item: u32) -> Option<&mut Option<Id<ItemFerragem>>> {
+    gaveteiro_mut(receita, item).map(|(_, puxador)| puxador)
+}
+
+/// A corrediça e o puxador do gaveteiro de nó `item`.
+fn gaveteiro_mut(
+    receita: &mut Receita,
+    item: u32,
+) -> Option<(&mut Id<ItemFerragem>, &mut Option<Id<ItemFerragem>>)> {
+    type Ferragens<'a> = (&'a mut Id<ItemFerragem>, &'a mut Option<Id<ItemFerragem>>);
+    fn procurar(vao: &mut Vao, item: u32) -> Option<Ferragens<'_>> {
+        match &mut vao.conteudo {
+            Conteudo::Livre(itens) => itens.iter_mut().find_map(|i| match i {
+                Item::Gaveteiro {
+                    no,
+                    corredica,
+                    puxador,
+                    ..
+                } if *no == item => Some((corredica, puxador)),
+                _ => None,
+            }),
+            Conteudo::Dividido { partes, .. } => {
+                partes.iter_mut().find_map(|p| procurar(&mut p.vao, item))
+            }
+        }
+    }
+    receita
+        .trechos
+        .iter_mut()
+        .find_map(|t| procurar(&mut t.interior, item))
+}
+
 fn novo_no(receita: &mut Receita) -> u32 {
     let n = receita.proximo_no;
     receita.proximo_no = receita.proximo_no.saturating_add(1);
     n
+}
+
+/// Inverte a ordem das partes da divisão vertical de um trecho e, junto, as portas do meio (ver
+/// `trocar_lados_das_portas_do_meio`). Devolve se o trecho tinha essa divisão (e foi invertido).
+fn inverter_partes_do_trecho(trecho: &mut Trecho) -> bool {
+    let Conteudo::Dividido {
+        sentido: Sentido::Vertical,
+        partes,
+    } = &mut trecho.interior.conteudo
+    else {
+        return false;
+    };
+    partes.reverse();
+    trocar_lados_das_portas_do_meio(trecho);
+    true
+}
+
+/// Quando as partes de um trecho se invertem, as portas do meio trocam de lado (Esquerda ↔
+/// Direita) se há duas ou mais: cada uma tem a dobradiça no lado de dentro do vão, e sem a troca
+/// as dobradiças iriam todas para a divisória do centro (A do L de fábrica, virado à esquerda,
+/// ficaria [cega, porta D, porta E]). Porta única no meio não muda (a virada não a move), e par
+/// de portas não tem lado. A porta do vão de canto não entra: no trecho que para, quem a espelha é
+/// `espelhar_os_trechos_do_canto`, que troca o lado de todas as portas dele. Trocar duas vezes
+/// devolve os lados originais.
+fn trocar_lados_das_portas_do_meio(trecho: &mut Trecho) {
+    let Conteudo::Dividido { partes, .. } = &trecho.interior.conteudo else {
+        return;
+    };
+    let meio: Vec<u32> = partes
+        .iter()
+        .filter(|p| matches!(p.tamanho, Tamanho::Proporcao(_)))
+        .map(|p| p.vao.no)
+        .collect();
+    let no_meio = |f: &Frente| f.cobre.iter().any(|no| meio.contains(no));
+    let portas_do_meio = trecho
+        .frentes
+        .iter()
+        .filter(|f| no_meio(f) && matches!(f.tipo, TipoFrente::Porta { .. }))
+        .count();
+    if portas_do_meio < 2 {
+        return;
+    }
+    for frente in trecho.frentes.iter_mut().filter(|f| no_meio(f)) {
+        if let TipoFrente::Porta { lado } = &mut frente.tipo {
+            *lado = match *lado {
+                LadoPorta::Esquerda => LadoPorta::Direita,
+                LadoPorta::Direita => LadoPorta::Esquerda,
+            };
+        }
+    }
+}
+
+/// Trocar a virada de um canto espelha o interior dos trechos desse canto (F2b-2, §1.1; F2c-1,
+/// seção 6): a ordem das partes da divisão vertical da raiz se inverte, para a parte cega ficar do
+/// lado em que o outro trecho chega. Nós, frentes e itens vão com as partes; nada se cria nem se
+/// perde. Um trecho que passa nos dois cantos (o do meio do U) é espelhado uma vez só. O que passa
+/// (P) é espelhado sempre. O que para (S) é espelhado só no canto aberto (antes ou depois da
+/// troca): o espelho é puro, as partes se invertem e toda porta do trecho troca de lado (a do vão
+/// de canto também, então ela vai com a parte para a ponta nova do canto). No cego, o S não muda.
+/// Em cada inversão do que passa, as portas do meio trocam de lado (ver
+/// `trocar_lados_das_portas_do_meio`).
+fn espelhar_os_trechos_do_canto(r: &mut Receita, novos: &[Canto]) {
+    let mut passam: Vec<usize> = Vec::new();
+    let mut param: Vec<usize> = Vec::new();
+    for (i, (atual, novo)) in r.cantos.iter().zip(novos).enumerate() {
+        if atual.virada != novo.virada {
+            let (passa, para) = match novo.passa {
+                Passa::Primeiro => (i, i + 1),
+                Passa::Segundo => (i + 1, i),
+            };
+            passam.push(passa);
+            if atual.tipo == TipoDeCanto::Aberto || novo.tipo == TipoDeCanto::Aberto {
+                param.push(para);
+            }
+        }
+    }
+    passam.sort_unstable();
+    passam.dedup();
+    for t in passam {
+        let Some(trecho) = r.trechos.get_mut(t) else {
+            continue;
+        };
+        inverter_partes_do_trecho(trecho);
+    }
+    for t in param {
+        let Some(trecho) = r.trechos.get_mut(t) else {
+            continue;
+        };
+        let Conteudo::Dividido {
+            sentido: Sentido::Vertical,
+            partes,
+        } = &mut trecho.interior.conteudo
+        else {
+            continue;
+        };
+        partes.reverse();
+        for frente in trecho.frentes.iter_mut() {
+            if let TipoFrente::Porta { lado } = &mut frente.tipo {
+                *lado = match *lado {
+                    LadoPorta::Esquerda => LadoPorta::Direita,
+                    LadoPorta::Direita => LadoPorta::Esquerda,
+                };
+            }
+        }
+    }
 }
 
 /// O trecho (0 = "A") cujo interior tem o vão `no`.
@@ -650,20 +897,7 @@ pub fn trecho_do_vao(receita: &Receita, no: u32) -> Option<usize> {
 
 /// Os itens do vão livre `no` (vazio se o vão não existe ou está dividido), só para ler.
 pub fn itens_do_vao(receita: &Receita, no: u32) -> &[Item] {
-    fn procurar(vao: &Vao, no: u32) -> Option<&Vao> {
-        if vao.no == no {
-            return Some(vao);
-        }
-        match &vao.conteudo {
-            Conteudo::Livre(_) => None,
-            Conteudo::Dividido { partes, .. } => partes.iter().find_map(|p| procurar(&p.vao, no)),
-        }
-    }
-    match receita
-        .trechos
-        .iter()
-        .find_map(|t| procurar(&t.interior, no))
-    {
+    match vao_na_receita(receita, no) {
         Some(Vao {
             conteudo: Conteudo::Livre(itens),
             ..
@@ -696,7 +930,7 @@ pub fn altura_total(caixa: &Caixa) -> Medida {
 }
 
 /// Quantos níveis há do vão da raiz até o vão `no` (a raiz é 1).
-fn nivel_do_vao(vao: &Vao, no: u32, nivel: usize) -> Option<usize> {
+pub(crate) fn nivel_do_vao(vao: &Vao, no: u32, nivel: usize) -> Option<usize> {
     if vao.no == no {
         return Some(nivel);
     }
@@ -899,7 +1133,9 @@ fn aplicar_na_copia(
 ) -> Result<(), ErroEdicao> {
     match edicao {
         // Os ajustes moram no móvel, não na receita: quem os muda é a sessão.
+        // Quem a faz é a sessão (`receita_com_os_vaos_largos_divididos`), com o motor.
         EdicaoDoMovel::Nome(_)
+        | EdicaoDoMovel::DividirVaosLargos
         | EdicaoDoMovel::Recalcular
         | EdicaoDoMovel::AjustesDaPeca { .. }
         | EdicaoDoMovel::RemoverAjustes { .. }
@@ -993,6 +1229,20 @@ fn aplicar_na_copia(
         }
         EdicaoDoMovel::Juncao(j) => r.padrao.juncao = *j,
         EdicaoDoMovel::Fundo(f) => r.padrao.fundo = *f,
+        EdicaoDoMovel::Cantos(cantos) => {
+            // A regra é a do modelo (a validação do projeto usa a mesma função); aqui só o que é
+            // da edição: o móvel de um trecho. Cego e aberto são ambos aceitos (F2c-1).
+            if r.trechos.len() == 1 {
+                return Err(ErroEdicao::Canto(
+                    "este móvel tem um trecho só e não tem canto para mudar".into(),
+                ));
+            }
+            if let Some(motivo) = motivo_de_canto_invalido(r.trechos.len(), cantos) {
+                return Err(ErroEdicao::Canto(format!("canto recusado: {motivo}")));
+            }
+            espelhar_os_trechos_do_canto(r, cantos);
+            r.cantos.clone_from(cantos);
+        }
         EdicaoDoMovel::DividirVao {
             no,
             sentido,
@@ -1169,6 +1419,7 @@ fn aplicar_na_copia(
                 frentes: vec![Tamanho::Proporcao(1); usize::from(*gavetas)],
                 corredica: *corredica,
                 puxador: *puxador,
+                construcao: ConstrucaoDoGaveteiro::default(),
             });
             r.proximo_no = r.proximo_no.saturating_add(1);
         }
@@ -1226,6 +1477,60 @@ fn aplicar_na_copia(
                 .ok_or(ErroEdicao::GavetaInexistente(*indice))?;
             *frente = *altura;
         }
+        EdicaoDoMovel::ConstrucaoDoGaveteiro { item, construcao } => {
+            crate::gaveteiro::conferir_construcao(construcao)
+                .map_err(ErroEdicao::ConstrucaoInvalida)?;
+            *construcao_do_gaveteiro(r, *item).ok_or(ErroEdicao::ItemInexistente(*item))? =
+                *construcao;
+        }
+        EdicaoDoMovel::QuantidadeDeGavetas { item, gavetas } => {
+            if !(1..=12).contains(gavetas) {
+                return Err(ErroEdicao::GavetasInvalidas(*gavetas));
+            }
+            let frentes =
+                frentes_do_gaveteiro(r, *item).ok_or(ErroEdicao::ItemInexistente(*item))?;
+            *frentes = vec![Tamanho::Proporcao(1); usize::from(*gavetas)];
+        }
+        EdicaoDoMovel::CorredicaDoGaveteiro { item, corredica } => {
+            *corredica_do_gaveteiro(r, *item).ok_or(ErroEdicao::ItemInexistente(*item))? =
+                *corredica;
+        }
+        EdicaoDoMovel::PuxadorDoGaveteiro { item, puxador } => {
+            *puxador_do_gaveteiro(r, *item).ok_or(ErroEdicao::ItemInexistente(*item))? = *puxador;
+        }
+        EdicaoDoMovel::FolhasDeCorrer { frente, folhas } => {
+            if !(modelo::FOLHAS_MINIMAS..=modelo::FOLHAS_MAXIMAS).contains(&folhas.larguras.len()) {
+                return Err(ErroEdicao::PortasDeCorrer(format!(
+                    "a porta de correr precisa de {} a {} folhas, e o pedido tem {}",
+                    modelo::FOLHAS_MINIMAS,
+                    modelo::FOLHAS_MAXIMAS,
+                    folhas.larguras.len()
+                )));
+            }
+            for t in &folhas.larguras {
+                match t {
+                    Tamanho::Fixo(m) => {
+                        posicao_positiva(*m, "largura da folha de correr")?;
+                    }
+                    Tamanho::Proporcao(0) => {
+                        return Err(ErroEdicao::MedidaInvalida("proporção da folha de correr"));
+                    }
+                    Tamanho::Proporcao(_) => {}
+                }
+            }
+            let f = r
+                .trechos
+                .iter_mut()
+                .flat_map(|t| t.frentes.iter_mut())
+                .find(|f| f.no == *frente)
+                .ok_or(ErroEdicao::FrenteInexistente(*frente))?;
+            if f.tipo != TipoFrente::Correr {
+                return Err(ErroEdicao::PortasDeCorrer(format!(
+                    "a frente {frente} não é de correr"
+                )));
+            }
+            f.correr = Some(folhas.clone());
+        }
         EdicaoDoMovel::RemoverItem { no } => {
             if !r
                 .trechos
@@ -1258,14 +1563,17 @@ fn aplicar_na_copia(
                 return Err(ErroEdicao::FrenteDeVariosTrechos);
             }
             let no = novo_no(r);
+            let correr = (*tipo == TipoFrente::Correr).then(|| folhas_iniciais(&r.padrao));
             r.trechos[trecho].frentes.push(Frente {
                 no,
                 cobre: cobre.clone(),
                 tipo: *tipo,
                 sobreposicao: Sobreposicao::Total,
-                dobradica: *dobradica,
+                // A porta de correr não tem dobradiça (a validação a recusaria).
+                dobradica: if correr.is_some() { None } else { *dobradica },
                 puxador: *puxador,
                 pistao: None,
+                correr,
             });
         }
         EdicaoDoMovel::RemoverFrente { no } => {
@@ -1280,6 +1588,7 @@ fn aplicar_na_copia(
             }
         }
         EdicaoDoMovel::Frente { no, alteracao } => {
+            let padrao = r.padrao.clone();
             let f = r
                 .trechos
                 .iter_mut()
@@ -1295,6 +1604,17 @@ fn aplicar_na_copia(
                     if *t != TipoFrente::Basculante {
                         f.pistao = None;
                     }
+                    // As folhas são só da frente de correr: nascem ao trocar para ela (sem
+                    // dobradiça nem pistão) e somem ao trocar para outro tipo. Quem já era de
+                    // correr e continua mantém as dela.
+                    if *t == TipoFrente::Correr {
+                        f.dobradica = None;
+                        if f.correr.is_none() {
+                            f.correr = Some(folhas_iniciais(&padrao));
+                        }
+                    } else {
+                        f.correr = None;
+                    }
                 }
                 AlteracaoDeFrente::Sobreposicao(s) => f.sobreposicao = *s,
                 AlteracaoDeFrente::Dobradica(d) => f.dobradica = *d,
@@ -1304,6 +1624,20 @@ fn aplicar_na_copia(
         }
     }
     Ok(())
+}
+
+/// As folhas de uma frente de correr que acaba de nascer: `padrao.correr.folhas_padrao` folhas
+/// proporcionais (de 2 a 6), na montagem do padrão (`padrao.correr.montagem_padrao`, por dentro
+/// de fábrica), sem trilho nem roldanas (a sessão põe os do catálogo do projeto, se houver).
+pub(crate) fn folhas_iniciais(padrao: &modelo::PadraoConstrutivo) -> FolhasDeCorrer {
+    let n = usize::from(padrao.correr.folhas_padrao)
+        .clamp(modelo::FOLHAS_MINIMAS, modelo::FOLHAS_MAXIMAS);
+    FolhasDeCorrer {
+        montagem: padrao.correr.montagem_padrao,
+        larguras: vec![Tamanho::Proporcao(1); n],
+        trilho: None,
+        roldanas: None,
+    }
 }
 
 /// Divide o vão livre `no` em partes de `tamanhos` (da primeira à última). Confere antes de
@@ -1321,6 +1655,149 @@ fn dividir_vao(
         por_parte[0] = itens;
         Ok(por_parte)
     })
+}
+
+/// Divide o vão livre `no` (um vão largo) em `partes` partes verticais `Proporcao(1)`. Cada parte
+/// recebe uma cópia dos itens do vão. Se `frentes` é `Some(par)`, a frente própria do vão sai e
+/// cada parte ganha uma frente (par de portas se `par`, senão porta única). Devolve os nós dos
+/// vãos das partes, na ordem. Confere tudo antes de gastar nó de número: erro = nada muda.
+pub(crate) fn dividir_vao_largo(
+    r: &mut Receita,
+    no: u32,
+    partes: u8,
+    frentes: Option<bool>,
+) -> Result<Vec<u32>, ErroEdicao> {
+    let trecho = trecho_do_vao(r, no).ok_or(ErroEdicao::VaoInexistente(no))?;
+    let nivel = nivel_do_vao_na_receita(r, no).ok_or(ErroEdicao::VaoInexistente(no))?;
+    let itens = match vao_na_receita(r, no) {
+        Some(Vao {
+            conteudo: Conteudo::Livre(itens),
+            ..
+        }) => itens.clone(),
+        Some(_) => return Err(ErroEdicao::VaoDividido(no)),
+        None => return Err(ErroEdicao::VaoInexistente(no)),
+    };
+    if !(2..=MAXIMO_DE_PARTES).contains(&partes) {
+        return Err(ErroEdicao::PartesInvalidas(partes));
+    }
+    if nivel + 1 > PROFUNDIDADE_MAXIMA_VAOS {
+        return Err(ErroEdicao::ProfundidadeMaxima);
+    }
+    if itens.iter().any(|i| matches!(i, Item::Gaveteiro { .. })) {
+        return Err(ErroEdicao::VaoOcupado {
+            no,
+            motivo: "tem gaveteiro; tire-o antes de dividir",
+        });
+    }
+    // Sem frente própria, o erro leva o nó do vão (não o da frente, que não existe). É um erro
+    // interno: a sessão só pede `Some` para o vão que já tem frente própria, então só reprova a
+    // tentativa, sem chegar à pessoa.
+    let posicao_da_frente = match frentes {
+        Some(_) => Some(
+            crate::vaos_largos::posicao_da_frente_propria(&r.trechos[trecho], no)
+                .ok_or(ErroEdicao::FrenteInexistente(no))?,
+        ),
+        None => None,
+    };
+
+    // Numeração: para cada parte, o nó do vão e um nó por item copiado; depois, um nó por frente.
+    let mut nos_das_partes = Vec::with_capacity(usize::from(partes));
+    let mut partes_novas = Vec::with_capacity(usize::from(partes));
+    for _ in 0..partes {
+        let no_da_parte = novo_no(r);
+        let mut copia = Vec::with_capacity(itens.len());
+        for item in &itens {
+            copia.push(com_no(item, novo_no(r)));
+        }
+        nos_das_partes.push(no_da_parte);
+        partes_novas.push(Parte::nova(
+            Tamanho::Proporcao(1),
+            Vao {
+                no: no_da_parte,
+                conteudo: Conteudo::Livre(copia),
+            },
+        ));
+    }
+    let nos_das_frentes: Vec<u32> = match frentes {
+        Some(_) => (0..partes).map(|_| novo_no(r)).collect(),
+        None => Vec::new(),
+    };
+
+    let vao = achar_vao_na_receita(r, no).ok_or(ErroEdicao::VaoInexistente(no))?;
+    vao.conteudo = Conteudo::Dividido {
+        sentido: Sentido::Vertical,
+        partes: partes_novas,
+    };
+
+    // A frente própria sai e as novas entram na posição dela, na ordem das partes.
+    if let (Some(par), Some(posicao)) = (frentes, posicao_da_frente) {
+        let trecho_r = &mut r.trechos[trecho];
+        let antiga = trecho_r.frentes.remove(posicao);
+        let metade = usize::from(partes) / 2;
+        let novas = nos_das_frentes.iter().zip(&nos_das_partes).enumerate().map(
+            |(i, (&no_frente, &no_parte))| Frente {
+                no: no_frente,
+                cobre: vec![no_parte],
+                tipo: if par {
+                    TipoFrente::ParDePortas
+                } else {
+                    TipoFrente::Porta {
+                        lado: if i < metade {
+                            LadoPorta::Esquerda
+                        } else {
+                            LadoPorta::Direita
+                        },
+                    }
+                },
+                sobreposicao: antiga.sobreposicao,
+                dobradica: antiga.dobradica,
+                puxador: antiga.puxador,
+                pistao: None,
+                correr: None,
+            },
+        );
+        trecho_r.frentes.splice(posicao..posicao, novas);
+    }
+    Ok(nos_das_partes)
+}
+
+/// A frente própria (porta única) do vão `no` vira `ParDePortas`. O resto dela não muda.
+/// Sem frente própria, o erro leva o nó do vão (como em [`dividir_vao_largo`]): erro interno, que
+/// só reprova a tentativa.
+pub(crate) fn par_na_frente_do_vao(r: &mut Receita, no: u32) -> Result<(), ErroEdicao> {
+    let trecho = trecho_do_vao(r, no).ok_or(ErroEdicao::VaoInexistente(no))?;
+    let posicao = crate::vaos_largos::posicao_da_frente_propria(&r.trechos[trecho], no)
+        .ok_or(ErroEdicao::FrenteInexistente(no))?;
+    let frente = &mut r.trechos[trecho].frentes[posicao];
+    if matches!(frente.tipo, TipoFrente::Porta { .. }) {
+        frente.tipo = TipoFrente::ParDePortas;
+    }
+    Ok(())
+}
+
+/// O vão de nó `no` da receita (qualquer trecho), para ler.
+fn vao_na_receita(r: &Receita, no: u32) -> Option<&Vao> {
+    fn procurar(vao: &Vao, no: u32) -> Option<&Vao> {
+        if vao.no == no {
+            return Some(vao);
+        }
+        match &vao.conteudo {
+            Conteudo::Livre(_) => None,
+            Conteudo::Dividido { partes, .. } => partes.iter().find_map(|p| procurar(&p.vao, no)),
+        }
+    }
+    r.trechos.iter().find_map(|t| procurar(&t.interior, no))
+}
+
+/// O mesmo item com o número `no` (o resto igual): a cópia de um item do vão numa parte.
+fn com_no(item: &Item, no: u32) -> Item {
+    let mut copia = item.clone();
+    match &mut copia {
+        Item::PrateleiraFixa { no: n, .. }
+        | Item::PrateleirasRegulaveis { no: n, .. }
+        | Item::Gaveteiro { no: n, .. } => *n = no,
+    }
+    copia
 }
 
 /// A divisão **em posição dada** (a da elevação, [`EdicaoDoMovel::DividirVaoEm`]). A pessoa vê
@@ -1519,6 +1996,9 @@ pub enum ConteudoDoVao {
 #[derive(Clone, Debug, PartialEq)]
 pub struct LinhaDeVao {
     pub no: u32,
+    /// Posição do trecho a que o vão pertence (0 = "A"). Com mais de um trecho, o rótulo do
+    /// vão começa pela letra dele (S8).
+    pub trecho: usize,
     /// Profundidade na árvore (0 = o vão da caixa).
     pub nivel: usize,
     /// O tamanho que esta parte tem dentro do vão dividido (`None` na raiz).
@@ -1538,12 +2018,35 @@ pub struct LinhaDeVao {
 #[derive(Clone, Debug, PartialEq)]
 pub struct LinhaDeFrente {
     pub no: u32,
+    /// Posição do trecho a que a frente pertence (0 = "A"); ver [`LinhaDeVao::trecho`].
+    pub trecho: usize,
     pub tipo: TipoFrente,
     pub sobreposicao: Sobreposicao,
     pub cobre: Vec<u32>,
     pub dobradica: Option<Id<ItemFerragem>>,
     pub puxador: Option<Id<ItemFerragem>>,
     pub pistao: Option<Id<ItemFerragem>>,
+    /// Quantas folhas a frente de correr tem (`None` nas outras frentes).
+    pub folhas: Option<usize>,
+    /// A frente de correr é montada **por fora** da caixa (falso por dentro e nas outras frentes).
+    pub por_fora: bool,
+}
+
+/// Um canto da receita, para o painel (F2b). No L os dois sentidos (a virada e quem passa) são
+/// editáveis; no U `passa` é fixo (o trecho do meio passa nos dois cantos) e a virada só troca
+/// as duas juntas (`virada_editavel_sozinha = false`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct ParametrosDoCanto {
+    /// Posição do canto na receita (0 = entre "A" e "B").
+    pub indice: usize,
+    /// Os nomes dos dois trechos do canto, por exemplo `("A", "B")`.
+    pub trechos: (String, String),
+    pub virada: Lado,
+    pub passa: Passa,
+    pub tipo: TipoDeCanto,
+    pub regua: Medida,
+    pub passa_editavel: bool,
+    pub virada_editavel_sozinha: bool,
 }
 
 /// Tudo o que o painel "Propriedades do móvel" mostra de um móvel paramétrico.
@@ -1575,10 +2078,15 @@ pub struct ParametrosDoMovel {
     pub fundo: Fundo,
     pub vaos: Vec<LinhaDeVao>,
     pub frentes: Vec<LinhaDeFrente>,
+    /// Os cantos da receita, na ordem (`cantos[i]` liga os trechos `i` e `i + 1`); vazio no
+    /// móvel de um trecho. A tela (F2b-2) mostra um painel por canto.
+    pub cantos: Vec<ParametrosDoCanto>,
     /// A receita foi gerada por uma versão anterior do motor: o painel oferece recalcular.
     pub motor_defasado: bool,
     /// Ajustes manuais que o móvel guarda (preservados a cada recálculo).
     pub ajustes_manuais: usize,
+    /// Quantos vãos largos o botão 'Dividir vãos largos' dividiria.
+    pub vaos_largos: usize,
 }
 
 pub(crate) fn material_do_movel(projeto: &Projeto, id: Id<Material>) -> Option<MaterialDoMovel> {
@@ -1593,6 +2101,7 @@ pub(crate) fn material_do_movel(projeto: &Projeto, id: Id<Material>) -> Option<M
 
 fn linhas_de_vao(
     vao: &Vao,
+    trecho: usize,
     nivel: usize,
     tamanho: Option<Tamanho>,
     espessura: Medida,
@@ -1601,6 +2110,7 @@ fn linhas_de_vao(
     match &vao.conteudo {
         Conteudo::Livre(itens) => saida.push(LinhaDeVao {
             no: vao.no,
+            trecho,
             nivel,
             tamanho,
             frentes_do_gaveteiro: itens.iter().find_map(|item| match item {
@@ -1647,6 +2157,7 @@ fn linhas_de_vao(
         Conteudo::Dividido { sentido, partes } => {
             saida.push(LinhaDeVao {
                 no: vao.no,
+                trecho,
                 nivel,
                 tamanho,
                 frentes_do_gaveteiro: None,
@@ -1657,7 +2168,7 @@ fn linhas_de_vao(
                 },
             });
             for p in partes {
-                linhas_de_vao(&p.vao, nivel + 1, Some(p.tamanho), espessura, saida);
+                linhas_de_vao(&p.vao, trecho, nivel + 1, Some(p.tamanho), espessura, saida);
             }
         }
     }
@@ -1700,12 +2211,12 @@ pub fn parametros_do_trecho(
     let t = r.trecho(trecho)?;
     let caixa = &t.caixa;
     let mut vaos = Vec::new();
-    for outro in &r.trechos {
+    for (posicao, outro) in r.trechos.iter().enumerate() {
         let espessura = projeto
             .obter(outro.caixa.material_caixa)
             .and_then(Material::espessura)
             .unwrap_or(Medida::ZERO);
-        linhas_de_vao(&outro.interior, 0, None, espessura, &mut vaos);
+        linhas_de_vao(&outro.interior, posicao, 0, None, espessura, &mut vaos);
     }
     for v in &mut vaos {
         if let Some((item, frentes)) = &v.frentes_do_gaveteiro {
@@ -1741,20 +2252,59 @@ pub fn parametros_do_trecho(
         frentes: r
             .trechos
             .iter()
-            .flat_map(|t| t.frentes.iter())
-            .map(|f| LinhaDeFrente {
+            .enumerate()
+            .flat_map(|(i, t)| t.frentes.iter().map(move |f| (i, f)))
+            .map(|(trecho, f)| LinhaDeFrente {
                 no: f.no,
+                trecho,
                 tipo: f.tipo,
                 sobreposicao: f.sobreposicao,
                 cobre: f.cobre.clone(),
                 dobradica: f.dobradica,
                 puxador: f.puxador,
                 pistao: f.pistao,
+                folhas: f.correr.as_ref().map(|c| c.larguras.len()),
+                por_fora: f
+                    .correr
+                    .as_ref()
+                    .is_some_and(|c| c.montagem == modelo::MontagemCorrer::Externa),
             })
             .collect(),
+        cantos: parametros_dos_cantos(r),
         motor_defasado: r.motor != chapas::VERSAO_MOTOR,
         ajustes_manuais: m.ajustes.len(),
+        vaos_largos: crate::vaos_largos::vaos_largos(projeto, movel).len(),
     })
+}
+
+/// O prefixo do rótulo de um vão ou frente no painel (S8): com mais de um trecho, a letra do
+/// trecho e " · " ("B · Vão 3"); com um trecho, nada (o rótulo é o de sempre).
+pub fn prefixo_do_trecho(trecho: usize, trechos: usize) -> String {
+    if trechos > 1 {
+        format!("{} · ", modelo::nome_do_trecho(trecho))
+    } else {
+        String::new()
+    }
+}
+
+/// Os cantos da receita para o painel (ver [`ParametrosDoCanto`]). No L, os dois são editáveis;
+/// no U, `passa` é fixo e a virada não sai sozinha.
+fn parametros_dos_cantos(r: &Receita) -> Vec<ParametrosDoCanto> {
+    let em_u = r.trechos.len() == 3;
+    r.cantos
+        .iter()
+        .enumerate()
+        .map(|(i, c)| ParametrosDoCanto {
+            indice: i,
+            trechos: (modelo::nome_do_trecho(i), modelo::nome_do_trecho(i + 1)),
+            virada: c.virada,
+            passa: c.passa,
+            tipo: c.tipo,
+            regua: c.regua,
+            passa_editavel: !em_u,
+            virada_editavel_sozinha: !em_u,
+        })
+        .collect()
 }
 
 // ------------------------------------------------------------------ inserir da biblioteca
@@ -1786,10 +2336,44 @@ pub enum PontoDePartida {
     Nicho,
     /// 800 × 720 × 560, o balcão sem prateleira, com par de portas.
     BalcaoDePia,
+    /// 1800 × 2400 × 560 (proposta), tampo inteiro e pés, duas folhas de correr com trilho e
+    /// roldanas do catálogo (a montagem é a do padrão: por dentro de fábrica, com o interior
+    /// recuado para o trilho).
+    RoupeiroDeCorrer,
+    /// Balcão em L (F2b): A 1500 × 720 × 560 passa, B 1000 × 720 × 560 para do lado direito, com
+    /// a régua do padrão. Cada trecho tem o do balcão reto.
+    BalcaoEmL,
+    /// Roupeiro em L (F2b, proposta): A 1800 × 2200 × 600 passa, B 1200 × 2200 × 600 para.
+    RoupeiroEmL,
+    /// Roupeiro em U (F2b, proposta): A 1200 e C 1200 × 2200 × 600 param nas duas pontas do B
+    /// 2000 × 2200 × 600, que passa nos dois cantos.
+    RoupeiroEmU,
+    /// Aéreo em L (onda 1): A 1200 passa e B 800 para do lado direito, a 1500 mm do piso como o
+    /// aéreo; 700 de altura, 350 de profundidade, canto cego. 2 prateleiras por vão e portas.
+    AereoEmL,
+    /// Balcão em L com canto aberto (onda 1): o de 1500 + 1000 com a régua e a parte de canto
+    /// aberta; 1 prateleira e portas, a caixa de 720 do balcão. Decisão aceita (achado 2 da
+    /// revisão): o trecho B tem tampo inteiro, e não travessas, para o canto ficar fechado sem
+    /// pendência (com travessas o motor dá `ReceitaAdaptada`); ver `balcao_em_l_aberto`.
+    BalcaoEmLAberto,
+    /// Closet em L sem portas (onda 1): 1600 + 1200 de torre, canto aberto. Sem frentes; o
+    /// interior é de closet (cabideiro e um gaveteiro de 3 gavetas no trecho A; no B, uma coluna
+    /// de cabideiro). A parte de canto do A leva 5 prateleiras de canto em L. Abaixo de ~1200 mm
+    /// de altura o maleiro de 400 e o gavetão de 600 não cabem (o motor dá pendência).
+    ClosetEmL,
+    /// Estante em L (onda 1): 1200 + 1000 de torre, canto aberto, 300 de profundidade e 4
+    /// prateleiras por vão, sem frentes.
+    EstanteEmL,
+    /// Bancada de banheiro em L (onda 1): 1200 + 800 de balcão, sem fundo, canto cego. O A é o
+    /// vão da pia (sem prateleira); o B tem 1 prateleira e porta.
+    BancadaBanheiroEmL,
+    /// Roupeiro em L de correr (onda 1): 1800 + 1200 de torre, canto cego, com portas de correr
+    /// em cada trecho (a parte do canto cego fica sem frente, escondida pelo B).
+    RoupeiroEmLDeCorrer,
 }
 
 impl PontoDePartida {
-    pub const TODOS: [PontoDePartida; 8] = [
+    pub const TODOS: [PontoDePartida; 18] = [
         PontoDePartida::Balcao,
         PontoDePartida::Aereo,
         PontoDePartida::Torre,
@@ -1798,11 +2382,40 @@ impl PontoDePartida {
         PontoDePartida::AereoBasculante,
         PontoDePartida::Nicho,
         PontoDePartida::BalcaoDePia,
+        PontoDePartida::RoupeiroDeCorrer,
+        PontoDePartida::BalcaoEmL,
+        PontoDePartida::RoupeiroEmL,
+        PontoDePartida::RoupeiroEmU,
+        PontoDePartida::AereoEmL,
+        PontoDePartida::BalcaoEmLAberto,
+        PontoDePartida::ClosetEmL,
+        PontoDePartida::EstanteEmL,
+        PontoDePartida::BancadaBanheiroEmL,
+        PontoDePartida::RoupeiroEmLDeCorrer,
     ];
+
+    /// Quantos trechos o ponto de partida monta: 1 para os retos, 2 para o L e 3 para o U (F2b).
+    pub fn trechos(self) -> usize {
+        match self {
+            Self::BalcaoEmL
+            | Self::RoupeiroEmL
+            | Self::AereoEmL
+            | Self::BalcaoEmLAberto
+            | Self::ClosetEmL
+            | Self::EstanteEmL
+            | Self::BancadaBanheiroEmL
+            | Self::RoupeiroEmLDeCorrer => 2,
+            Self::RoupeiroEmU => 3,
+            _ => 1,
+        }
+    }
 
     /// Fica pendurado na parede, em vez de apoiado no piso.
     pub fn suspenso(self) -> bool {
-        matches!(self, Self::Aereo | Self::AereoBasculante | Self::Nicho)
+        matches!(
+            self,
+            Self::Aereo | Self::AereoBasculante | Self::Nicho | Self::AereoEmL
+        )
     }
 
     /// Altura da base do móvel em relação ao piso, em mm, para uma caixa de `altura_da_caixa`
@@ -1811,16 +2424,21 @@ impl PontoDePartida {
     /// seja, 2200 − altura (1850 com os 350 de fábrica).
     pub fn altura_de_instalacao(self, altura_da_caixa: f64) -> f64 {
         match self {
-            Self::Aereo | Self::Nicho => ALTURA_DA_BASE_DO_AEREO,
+            Self::Aereo | Self::Nicho | Self::AereoEmL => ALTURA_DA_BASE_DO_AEREO,
             // Uma caixa mais alta que 2200 mm não afunda no piso: fica apoiada nele.
             Self::AereoBasculante => (TOPO_DOS_AEREOS - altura_da_caixa).max(0.0),
             _ => 0.0,
         }
     }
 
+    /// Leva portas de correr, e por isso usa o trilho e as roldanas do catálogo.
+    pub fn usa_correr(self) -> bool {
+        matches!(self, Self::RoupeiroDeCorrer | Self::RoupeiroEmLDeCorrer)
+    }
+
     /// Leva gaveteiro, e por isso precisa de uma corrediça telescópica.
     pub fn usa_corredica(self) -> bool {
-        matches!(self, Self::Gaveteiro | Self::BalcaoMisto)
+        matches!(self, Self::Gaveteiro | Self::BalcaoMisto | Self::ClosetEmL)
     }
 
     pub fn nome(self) -> &'static str {
@@ -1833,6 +2451,69 @@ impl PontoDePartida {
             PontoDePartida::AereoBasculante => "Aéreo basculante",
             PontoDePartida::Nicho => "Nicho aberto",
             PontoDePartida::BalcaoDePia => "Balcão de pia",
+            PontoDePartida::RoupeiroDeCorrer => "Roupeiro de correr",
+            PontoDePartida::BalcaoEmL => "Balcão em L",
+            PontoDePartida::RoupeiroEmL => "Roupeiro em L",
+            PontoDePartida::RoupeiroEmU => "Roupeiro em U",
+            PontoDePartida::AereoEmL => "Aéreo em L",
+            PontoDePartida::BalcaoEmLAberto => "Balcão em L canto aberto",
+            PontoDePartida::ClosetEmL => "Closet em L sem portas",
+            PontoDePartida::EstanteEmL => "Estante em L",
+            PontoDePartida::BancadaBanheiroEmL => "Bancada de banheiro em L",
+            PontoDePartida::RoupeiroEmLDeCorrer => "Roupeiro em L de correr",
+        }
+    }
+
+    /// A família do ponto, que é a aba do diálogo Inserir móvel (onda 1). Cada ponto tem uma só.
+    pub fn familia(self) -> FamiliaDePartida {
+        use FamiliaDePartida::*;
+        match self {
+            PontoDePartida::Balcao
+            | PontoDePartida::Aereo
+            | PontoDePartida::Torre
+            | PontoDePartida::Gaveteiro
+            | PontoDePartida::BalcaoMisto
+            | PontoDePartida::AereoBasculante
+            | PontoDePartida::BalcaoDePia
+            | PontoDePartida::BalcaoEmL
+            | PontoDePartida::BalcaoEmLAberto
+            | PontoDePartida::AereoEmL => Cozinha,
+            PontoDePartida::RoupeiroDeCorrer
+            | PontoDePartida::RoupeiroEmL
+            | PontoDePartida::RoupeiroEmU
+            | PontoDePartida::RoupeiroEmLDeCorrer
+            | PontoDePartida::ClosetEmL => Dormitorio,
+            PontoDePartida::Nicho | PontoDePartida::EstanteEmL => SalaEEscritorio,
+            PontoDePartida::BancadaBanheiroEmL => Banheiro,
+        }
+    }
+}
+
+/// As famílias de móveis da biblioteca: cada uma é uma aba do diálogo Inserir móvel, com os
+/// pontos de partida dela (ver [`PontoDePartida::familia`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FamiliaDePartida {
+    Cozinha,
+    Dormitorio,
+    SalaEEscritorio,
+    Banheiro,
+}
+
+impl FamiliaDePartida {
+    /// As famílias, na ordem das abas.
+    pub const TODAS: [FamiliaDePartida; 4] = [
+        FamiliaDePartida::Cozinha,
+        FamiliaDePartida::Dormitorio,
+        FamiliaDePartida::SalaEEscritorio,
+        FamiliaDePartida::Banheiro,
+    ];
+
+    pub fn nome(self) -> &'static str {
+        match self {
+            FamiliaDePartida::Cozinha => "Cozinha",
+            FamiliaDePartida::Dormitorio => "Dormitório",
+            FamiliaDePartida::SalaEEscritorio => "Sala e escritório",
+            FamiliaDePartida::Banheiro => "Banheiro",
         }
     }
 }
@@ -1860,10 +2541,150 @@ pub struct PedidoDeInsercao {
     pub puxador: Option<String>,
     /// O pistão da frente basculante (`None` = o motor não coloca o pistão).
     pub pistao: Option<String>,
+    /// O trilho da porta de correr (regra de trilho). Só vale no roupeiro de correr
+    /// ([`PontoDePartida::usa_correr`]); sem ele a inserção sai com a pendência "porta de correr
+    /// sem trilho".
+    pub trilho: Option<String>,
+    /// As roldanas da porta de correr (item sem usinagem), um kit por folha. Só no roupeiro de
+    /// correr.
+    pub roldanas: Option<String>,
     /// A corrediça telescópica das gavetas (decisão F1): **obrigatória** nos pontos de
     /// partida com gaveteiro ([`PontoDePartida::usa_corredica`]) e ignorada nos outros. Quem
     /// monta o pedido a marca com a corrediça que o projeto já usa
     /// ([`Sessao::corredica_do_projeto`](crate::Sessao::corredica_do_projeto)) ou, na falta,
     /// a primeira telescópica do catálogo.
     pub corredica: Option<String>,
+    /// A largura de cada trecho, na ordem (A, B e C), em mm; `None` = a de fábrica do ponto de
+    /// partida. Só vale nos trechos que o ponto tem ([`PontoDePartida::trechos`]). O trecho A
+    /// também pode vir pela `medidas` da inserção (o diálogo passa a largura por lá): o que vier
+    /// digitado ali prevalece sobre `larguras[0]`.
+    pub larguras: [Option<Medida>; 3],
+}
+
+#[cfg(test)]
+mod testes_dos_vaos_largos {
+    use super::*;
+    use modelo::{Base, Caixa, ConstrucaoDoGaveteiro, Sobreposicao, Tampo};
+
+    fn mm(v: f64) -> Medida {
+        Medida::de_mm(v).unwrap()
+    }
+
+    fn receita(interior: Vao, frentes: Vec<Frente>, proximo_no: u32) -> Receita {
+        let caixa = Caixa {
+            largura: mm(900.0),
+            altura: mm(720.0),
+            profundidade: mm(560.0),
+            material_caixa: Id::novo(),
+            material_fundo: Id::novo(),
+            material_frente: Id::novo(),
+            material_fita_caixa: None,
+            material_fita_frente: None,
+            tampo: Tampo::Inteiro,
+            base: Base::Chao,
+            lateral_a_vista: [false, false],
+        };
+        Receita::um_trecho(
+            chapas::VERSAO_MOTOR,
+            caixa,
+            interior,
+            frentes,
+            modelo::PadraoConstrutivo::default(),
+            proximo_no,
+        )
+    }
+
+    fn porta(no: u32, cobre: Vec<u32>, lado: LadoPorta) -> Frente {
+        Frente {
+            no,
+            cobre,
+            tipo: TipoFrente::Porta { lado },
+            sobreposicao: Sobreposicao::Total,
+            dobradica: None,
+            puxador: None,
+            pistao: None,
+            correr: None,
+        }
+    }
+
+    fn livre(no: u32, itens: Vec<Item>) -> Vao {
+        Vao {
+            no,
+            conteudo: Conteudo::Livre(itens),
+        }
+    }
+
+    #[test]
+    fn prateleira_fixa_copia_a_mesma_altura_para_cada_parte() {
+        let altura = Tamanho::Fixo(mm(300.0));
+        let interior = livre(0, vec![Item::PrateleiraFixa { no: 1, altura }]);
+        let mut r = receita(interior, vec![porta(2, vec![0], LadoPorta::Esquerda)], 3);
+        let nos = dividir_vao_largo(&mut r, 0, 2, Some(false)).unwrap();
+        assert_eq!(nos, vec![3, 5]);
+        assert_eq!(r.proximo_no, 9, "3 e 4, 5 e 6, frentes 7 e 8");
+        let Conteudo::Dividido { partes, .. } = &r.trechos[0].interior.conteudo else {
+            panic!("o vão devia estar dividido");
+        };
+        for parte in partes {
+            assert_eq!(parte.tamanho, Tamanho::Proporcao(1));
+            let Conteudo::Livre(itens) = &parte.vao.conteudo else {
+                panic!("a parte devia ser livre");
+            };
+            assert_eq!(itens.len(), 1);
+            assert!(matches!(itens[0], Item::PrateleiraFixa { altura: a, .. } if a == altura));
+        }
+    }
+
+    #[test]
+    fn vao_com_gaveteiro_devolve_vao_ocupado_e_nao_gasta_no() {
+        let gaveteiro = Item::Gaveteiro {
+            no: 1,
+            frentes: vec![Tamanho::Proporcao(1)],
+            corredica: Id::novo(),
+            puxador: None,
+            construcao: ConstrucaoDoGaveteiro::default(),
+        };
+        let mut r = receita(livre(0, vec![gaveteiro]), vec![], 2);
+        let antes = r.clone();
+        let erro = dividir_vao_largo(&mut r, 0, 2, None).unwrap_err();
+        assert_eq!(
+            erro,
+            ErroEdicao::VaoOcupado {
+                no: 0,
+                motivo: "tem gaveteiro; tire-o antes de dividir",
+            }
+        );
+        assert_eq!(r, antes, "nada muda e nenhum nó é gasto");
+    }
+
+    #[test]
+    fn frente_de_vao_sem_frente_propria_devolve_frente_inexistente_e_nao_gasta_no() {
+        let mut r = receita(livre(0, vec![]), vec![], 1);
+        let antes = r.clone();
+        let erro = dividir_vao_largo(&mut r, 0, 2, Some(false)).unwrap_err();
+        assert_eq!(erro, ErroEdicao::FrenteInexistente(0));
+        assert_eq!(r, antes);
+    }
+
+    #[test]
+    fn par_na_frente_do_vao_sem_frente_propria_devolve_frente_inexistente() {
+        let mut r = receita(livre(0, vec![]), vec![], 1);
+        let antes = r.clone();
+        let erro = par_na_frente_do_vao(&mut r, 0).unwrap_err();
+        assert_eq!(erro, ErroEdicao::FrenteInexistente(0));
+        assert_eq!(r, antes, "nada muda");
+    }
+
+    #[test]
+    fn par_na_frente_do_vao_troca_a_porta_unica_e_mantem_o_resto() {
+        let mut r = receita(
+            livre(0, vec![]),
+            vec![porta(1, vec![0], LadoPorta::Direita)],
+            2,
+        );
+        par_na_frente_do_vao(&mut r, 0).unwrap();
+        assert_eq!(r.trechos[0].frentes[0].tipo, TipoFrente::ParDePortas);
+        assert_eq!(r.trechos[0].frentes[0].cobre, vec![0]);
+        assert_eq!(r.proximo_no, 2, "nenhum nó novo");
+    }
 }

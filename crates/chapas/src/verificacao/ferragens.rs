@@ -8,7 +8,7 @@
 //! ordem das regras de furação. Para não depender só da ordem (uma ferragem gravada à mão pode
 //! vir ao contrário), a porta da dobradiça é a chapa de papel de frente (`Porta`,
 //! `FrenteFixa`, `FrenteGaveta`); se nenhuma ou as duas forem de frente, vale a ordem do motor
-//! (ver [`porta_e_lateral`]). Quantidade: puxador **1**, todos os outros modelos **2**, duas
+//! (ver [`porta_e_lateral`]). Quantidade: puxador e item sem usinagem **1**, todos os outros modelos **2**, duas
 //! chapas diferentes.
 //!
 //! # O que cada regra confere na espessura
@@ -26,6 +26,8 @@
 //! | Corrediça | furo entra demais | furo entra demais |
 //! | Suporte de prateleira | furo entra demais | — |
 //! | Puxador | — | — |
+//! | Trilho | furo ou canal entra demais | — |
+//! | Sem usinagem (roldanas) | — | — |
 
 use modelo::{Chapa, FerragemAplicada, Id, Medida, Papel, RefObjeto, RegraFuracao};
 
@@ -112,7 +114,7 @@ pub(super) fn porta_e_lateral<'a>(
 /// Quantas chapas o modelo de regra une.
 const fn chapas_esperadas(regra: &RegraFuracao) -> usize {
     match regra {
-        RegraFuracao::Puxador(_) => 1,
+        RegraFuracao::Puxador(_) | RegraFuracao::SemUsinagem => 1,
         _ => 2,
     }
 }
@@ -256,7 +258,21 @@ fn problemas_de_espessura(
                 ));
             }
         }
-        RegraFuracao::Puxador(_) => {}
+        RegraFuracao::Trilho(r) => {
+            // O furo (ou o rasgo) é na peça que recebe o trilho, a primeira.
+            if let Some(peca) = primeira {
+                let (nome, prof) = match r.fixacao {
+                    modelo::FixacaoTrilho::Parafusos { profundidade, .. } => {
+                        ("furo de parafuso do trilho", profundidade)
+                    }
+                    modelo::FixacaoTrilho::Canal { profundidade, .. } => {
+                        ("canal do trilho", profundidade)
+                    }
+                };
+                p.extend(profundidade_entra_demais(nome, prof, peca));
+            }
+        }
+        RegraFuracao::Puxador(_) | RegraFuracao::SemUsinagem => {}
     }
     p
 }

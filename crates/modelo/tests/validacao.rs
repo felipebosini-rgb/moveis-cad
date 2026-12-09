@@ -450,6 +450,79 @@ fn nos_da_receita_unicos_e_menores_que_o_contador() {
 }
 
 /// Segundo trecho mínimo: vão livre vazio com o nó `no`, sem frentes.
+fn canto(virada: Lado, passa: Passa) -> Canto {
+    Canto {
+        virada,
+        passa,
+        tipo: TipoDeCanto::Cego,
+        regua: Medida::ZERO,
+    }
+}
+
+/// Os cantos de um L e de um U: o número, o trecho que passa e os lados.
+#[test]
+fn cantos_de_l_e_u_sao_validados() {
+    let motivo = |e: Erro| match e {
+        Erro::CantoInvalido { motivo, .. } => motivo,
+        outro => panic!("erro inesperado: {outro:?}"),
+    };
+    // Um trecho não leva canto.
+    let e =
+        recusa(|tx| alterar_receita(tx, |r| r.cantos.push(canto(Lado::Direita, Passa::Primeiro))));
+    assert!(motivo(e).contains("não leva canto"));
+    // Dois trechos sem canto.
+    let e = recusa(|tx| {
+        alterar_receita(tx, |r| {
+            let t = trecho_vazio(r, 2);
+            r.trechos.push(t);
+        })
+    });
+    assert!(motivo(e).contains("precisa de um canto"));
+    // U: o do meio tem que passar nos dois.
+    let e = recusa(|tx| {
+        alterar_receita(tx, |r| {
+            for no in 10..12 {
+                let t = trecho_vazio(r, no);
+                r.trechos.push(t);
+            }
+            r.cantos = vec![
+                canto(Lado::Esquerda, Passa::Primeiro),
+                canto(Lado::Direita, Passa::Primeiro),
+            ];
+            r.proximo_no = 12;
+        })
+    });
+    assert!(motivo(e).contains("passar nos dois"));
+    // U: os dois lados iguais.
+    let e = recusa(|tx| {
+        alterar_receita(tx, |r| {
+            for no in 10..12 {
+                let t = trecho_vazio(r, no);
+                r.trechos.push(t);
+            }
+            r.cantos = vec![
+                canto(Lado::Esquerda, Passa::Segundo),
+                canto(Lado::Esquerda, Passa::Primeiro),
+            ];
+            r.proximo_no = 12;
+        })
+    });
+    assert!(motivo(e).contains("lados diferentes"));
+    // Régua fora da faixa.
+    let e = recusa(|tx| {
+        alterar_receita(tx, |r| {
+            let t = trecho_vazio(r, 2);
+            r.trechos.push(t);
+            r.cantos = vec![Canto {
+                regua: Medida::de_mm(301.0).unwrap(),
+                ..canto(Lado::Direita, Passa::Primeiro)
+            }];
+            r.proximo_no = 3;
+        })
+    });
+    assert!(motivo(e).contains("régua"));
+}
+
 fn trecho_vazio(r: &Receita, no: u32) -> Trecho {
     Trecho {
         caixa: r.trechos[0].caixa.clone(),
@@ -473,6 +546,7 @@ fn receita_de_1_a_3_trechos() {
                 let t = trecho_vazio(r, no);
                 r.trechos.push(t);
             }
+            r.cantos = vec![canto(Lado::Esquerda, Passa::Segundo); 3];
             r.proximo_no = 13;
         })
     });
@@ -491,6 +565,10 @@ fn receita_de_1_a_3_trechos() {
                 let t = trecho_vazio(r, no);
                 r.trechos.push(t);
             }
+            r.cantos = vec![
+                canto(Lado::Esquerda, Passa::Segundo),
+                canto(Lado::Direita, Passa::Primeiro),
+            ];
             r.proximo_no = 12;
         })
     });
@@ -515,6 +593,7 @@ fn nos_unicos_no_movel_inteiro_e_frente_so_cobre_vao_do_proprio_trecho() {
         alterar_receita(tx, |r| {
             let t = trecho_vazio(r, 2);
             r.trechos.push(t);
+            r.cantos.push(canto(Lado::Direita, Passa::Primeiro));
         })
     });
     assert_eq!(
@@ -529,6 +608,7 @@ fn nos_unicos_no_movel_inteiro_e_frente_so_cobre_vao_do_proprio_trecho() {
         alterar_receita(tx, |r| {
             let t = trecho_vazio(r, 10);
             r.trechos.push(t);
+            r.cantos.push(canto(Lado::Direita, Passa::Primeiro));
             r.proximo_no = 11;
             r.trechos[0].frentes[0].cobre = vec![2, 10];
         })
@@ -2001,4 +2081,31 @@ fn regra_do_pistao_diametro_positivo_e_distancias_nao_negativas() {
 fn frente_com_pistao_que_nao_existe_e_recusada() {
     let e = recusa(|tx| alterar_receita(tx, |r| r.trechos[0].frentes[0].pistao = Some(id(FALTA))));
     referencia_inexistente(&e, "receita.trechos[0].frentes[0].pistao");
+}
+
+#[test]
+fn regua_de_canto_do_padrao_fora_de_0_a_300_e_recusada() {
+    // A régua do padrão tem a mesma faixa da régua do canto (0 a 300 mm).
+    for valor in [-5.0, 350.0] {
+        let e = recusa(|tx| alterar_receita(tx, |r| r.padrao.regua_de_canto = mm(valor)));
+        assert!(
+            matches!(&e, Erro::ForaDaFaixa { campo, .. } if campo == "receita.padrao.regua_de_canto"),
+            "{e}"
+        );
+    }
+}
+
+#[test]
+fn reforco_de_canto_do_padrao_fora_de_0_a_300_e_recusada() {
+    // O reforço do padrão tem a mesma faixa da régua do canto (0 a 300 mm); os limites passam.
+    for valor in [-5.0, 350.0] {
+        let e = recusa(|tx| alterar_receita(tx, |r| r.padrao.reforco_de_canto = mm(valor)));
+        assert!(
+            matches!(&e, Erro::ForaDaFaixa { campo, .. } if campo == "receita.padrao.reforco_de_canto"),
+            "{e}"
+        );
+    }
+    for valor in [0.0, 300.0] {
+        let _ = aceita(|tx| alterar_receita(tx, |r| r.padrao.reforco_de_canto = mm(valor)));
+    }
 }

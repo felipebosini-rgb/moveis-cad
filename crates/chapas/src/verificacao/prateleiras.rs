@@ -3,9 +3,12 @@
 //!
 //! # Leituras escolhidas
 //!
-//! - **Vão livre** = comprimento da prateleira no eixo X do móvel (a largura do armário),
-//!   isto é, o vão entre as laterais ou divisórias que a seguram. Vale a caixa envolvente da
-//!   chapa no espaço do móvel, então não importa como a chapa está girada.
+//! - **Vão livre** = comprimento da prateleira no eixo X do **trecho** dela (a largura do
+//!   trecho), isto é, o vão entre as laterais ou divisórias que a seguram. Esse eixo, no espaço
+//!   do móvel, é o X do trecho levado pela transformação dele (`Receita::transformacao_do_trecho`):
+//!   o X do móvel para um trecho sem rotação (móvel de um trecho, o trecho que passa) e para
+//!   chapa sem chave (manual). Vale a caixa envolvente da chapa no espaço do móvel, então não
+//!   importa como a chapa está girada.
 //! - **Limite** = `Limites::vao_maximo_para(espessura)`: o da maior espessura listada que não
 //!   passa da espessura da prateleira. Espessura menor que todas as listadas: sem limite,
 //!   não avalia.
@@ -18,12 +21,12 @@
 //!   Erro, e não aviso, porque a peça montada não fica de pé e a correção é simples (mover o
 //!   suporte). Só chapas do mesmo móvel a 90°.
 
-use modelo::{OrigemUsinagem, Papel, RefObjeto, RegraFuracao, Usinagem};
+use modelo::{Chapa, OrigemUsinagem, Papel, RefObjeto, RegraFuracao, Usinagem};
 
 use crate::geometria::{ChapaNoEspaco, Eixo};
 
 use super::achado::Codigo;
-use super::espaco::{caixa_da_chapa, um_de_mm};
+use super::espaco::{caixa_da_chapa, eixo_dominante, um_de_mm};
 use super::saida::{Ocorrencias, Saida};
 use super::texto::{mm, mm_um, rotulo};
 use super::vista::{Conferencia, Vista, chapa_com_medidas_validas};
@@ -118,7 +121,7 @@ fn vao_grande(vista: &Vista<'_>, saida: &mut Saida<'_>) {
         let Some(caixa) = caixa_da_chapa(chapa) else {
             continue;
         };
-        let vao = um_de_mm(caixa.extensao(0));
+        let vao = um_de_mm(caixa.extensao(eixo_do_vao(vista, chapa)));
         if vao > i64::from(limite.um()) {
             ocorrencias.adicionar(
                 vec![RefObjeto::Chapa(id)],
@@ -138,4 +141,17 @@ fn vao_grande(vista: &Vista<'_>, saida: &mut Saida<'_>) {
         vista.id,
         "Reduza o vão com uma divisória, use chapa mais grossa ou aceite o aviso.",
     );
+}
+
+/// O eixo do móvel (0 = X, 1 = Y, 2 = Z) em que fica o vão da prateleira: o X do trecho dela,
+/// levado ao móvel. Sem receita ou sem chave, o X do móvel.
+fn eixo_do_vao(vista: &Vista<'_>, chapa: &Chapa) -> usize {
+    match (vista.receita, chapa.chave()) {
+        (Some(receita), Some(k)) => eixo_dominante(
+            receita
+                .transformacao_do_trecho(usize::from(k.trecho))
+                .aplicar_vetor([1.0, 0.0, 0.0]),
+        ),
+        _ => 0,
+    }
 }

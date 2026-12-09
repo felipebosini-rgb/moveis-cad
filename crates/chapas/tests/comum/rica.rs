@@ -206,6 +206,7 @@ fn montar_vao(v: &VaoRico, no: &mut u32, vaos: &mut Vec<u32>, folhas: &mut Vec<u
                                 frentes,
                                 corredica: id(CORREDICA),
                                 puxador: puxador.then(|| id(PUXADOR)),
+                                construcao: Default::default(),
                             }
                         }
                     }
@@ -313,6 +314,7 @@ pub fn montar_rica(g: &ReceitaRica) -> Receita {
                 })),
                 puxador: f.puxador.then(|| id(PUXADOR)),
                 pistao: None,
+                correr: None,
             })
         })
         .collect();

@@ -79,6 +79,8 @@ fn catalogo() -> CatalogoDaEmpresa {
             item("PUX-128", RegraFuracao::puxador()),
             item("COR-45", RegraFuracao::corredica_telescopica()),
             item("PIS-80", RegraFuracao::pistao()),
+            item("TRILHO-2", RegraFuracao::trilho()),
+            item("ROLDANA", RegraFuracao::sem_usinagem()),
         ],
         ..CatalogoDaEmpresa::default()
     }
@@ -102,6 +104,9 @@ fn pedido(partida: PontoDePartida) -> PedidoDeInsercao {
         puxador: Some("PUX-128".into()),
         pistao: Some("PIS-80".into()),
         corredica: Some("COR-45".into()),
+        trilho: Some("TRILHO-2".into()),
+        roldanas: Some("ROLDANA".into()),
+        larguras: [None; 3],
     }
 }
 
@@ -120,6 +125,19 @@ fn movel_receita(s: &Sessao, m: Id<Movel>) -> modelo::Receita {
 }
 
 // ------------------------------------------------------------------ inserir
+
+/// A inserção com as três medidas de antes: a largura do trecho A vai no pedido (o caminho único
+/// da largura), a altura e a profundidade nas medidas.
+fn inserir_com_tres(
+    s: &mut Sessao,
+    pedido: &PedidoDeInsercao,
+    c: &CatalogoDaEmpresa,
+    [largura, altura, profundidade]: [Option<Medida>; 3],
+) -> Result<(Id<Movel>, editor::ResultadoDaEdicao), ErroEdicao> {
+    let mut com_largura = pedido.clone();
+    com_largura.larguras[0] = largura;
+    s.inserir_movel_com_medidas(&com_largura, c, [altura, profundidade])
+}
 
 #[test]
 fn inserir_o_balcao_gera_chapas_ferragens_e_e_um_passo_so() {
@@ -1676,17 +1694,17 @@ fn inserir_com_medidas_usa_as_medidas_num_passo_so() {
     let c = catalogo();
     let mut s = Sessao::nova();
     let passos = s.historico().passos_desfazer();
-    let (m, r) = s
-        .inserir_movel_com_medidas(
-            &pedido(PontoDePartida::Balcao),
-            &c,
-            [
-                Some(Medida::de_decimos(12000)),
-                None,
-                Some(Medida::de_decimos(6000)),
-            ],
-        )
-        .unwrap();
+    let (m, r) = inserir_com_tres(
+        &mut s,
+        &pedido(PontoDePartida::Balcao),
+        &c,
+        [
+            Some(Medida::de_decimos(12000)),
+            None,
+            Some(Medida::de_decimos(6000)),
+        ],
+    )
+    .unwrap();
     assert!(r.pendencias().is_empty());
     assert_eq!(s.mensagem(), "Inserido: Balcão");
     let p = s.parametros_do_movel(m).unwrap();
@@ -1714,13 +1732,13 @@ fn altura_digitada_ao_inserir_e_a_total_com_os_pes() {
     let c = catalogo();
     // Balcão (pés de 100 mm): 870 total → caixa de 770 e o topo a 870 do piso.
     let mut s = Sessao::nova();
-    let (m, r) = s
-        .inserir_movel_com_medidas(
-            &pedido(PontoDePartida::Balcao),
-            &c,
-            [None, Some(Medida::de_decimos(8700)), None],
-        )
-        .unwrap();
+    let (m, r) = inserir_com_tres(
+        &mut s,
+        &pedido(PontoDePartida::Balcao),
+        &c,
+        [None, Some(Medida::de_decimos(8700)), None],
+    )
+    .unwrap();
     assert!(r.pendencias().is_empty());
     let p = s.parametros_do_movel(m).unwrap();
     assert_eq!(p.altura, Medida::de_decimos(7700), "a caixa");
@@ -1749,13 +1767,13 @@ fn altura_digitada_ao_inserir_e_a_total_com_os_pes() {
         (PontoDePartida::AereoBasculante, 1800.0),
     ] {
         let mut s = Sessao::nova();
-        let (m, _) = s
-            .inserir_movel_com_medidas(
-                &pedido(partida),
-                &c,
-                [None, Some(Medida::de_decimos(4000)), None],
-            )
-            .unwrap();
+        let (m, _) = inserir_com_tres(
+            &mut s,
+            &pedido(partida),
+            &c,
+            [None, Some(Medida::de_decimos(4000)), None],
+        )
+        .unwrap();
         let p = s.parametros_do_movel(m).unwrap();
         assert_eq!(
             (p.altura.mm(), p.altura_total.mm()),
@@ -1766,37 +1784,37 @@ fn altura_digitada_ao_inserir_e_a_total_com_os_pes() {
     }
     // O topo do basculante continua a 2200 com qualquer altura digitada.
     let mut s = Sessao::nova();
-    let (m, _) = s
-        .inserir_movel_com_medidas(
-            &pedido(PontoDePartida::AereoBasculante),
-            &c,
-            [None, Some(Medida::de_decimos(4000)), None],
-        )
-        .unwrap();
+    let (m, _) = inserir_com_tres(
+        &mut s,
+        &pedido(PontoDePartida::AereoBasculante),
+        &c,
+        [None, Some(Medida::de_decimos(4000)), None],
+    )
+    .unwrap();
     assert_eq!(topo_do_movel(&s, m), 2200.0);
 
     // A torre (pés): 2000 total → caixa de 1900.
     let mut s = Sessao::nova();
-    let (m, _) = s
-        .inserir_movel_com_medidas(
-            &pedido(PontoDePartida::Torre),
-            &c,
-            [None, Some(Medida::de_decimos(20000)), None],
-        )
-        .unwrap();
+    let (m, _) = inserir_com_tres(
+        &mut s,
+        &pedido(PontoDePartida::Torre),
+        &c,
+        [None, Some(Medida::de_decimos(20000)), None],
+    )
+    .unwrap();
     assert_eq!(s.parametros_do_movel(m).unwrap().altura.mm(), 1900.0);
 
     // Altura total que não passa dos pés não deixa caixa: recusada sem mudar nada.
     let mut s = Sessao::nova();
     let antes = s.projeto().clone();
     for total in [1000, 500] {
-        let erro = s
-            .inserir_movel_com_medidas(
-                &pedido(PontoDePartida::Balcao),
-                &c,
-                [None, Some(Medida::de_decimos(total)), None],
-            )
-            .unwrap_err();
+        let erro = inserir_com_tres(
+            &mut s,
+            &pedido(PontoDePartida::Balcao),
+            &c,
+            [None, Some(Medida::de_decimos(total)), None],
+        )
+        .unwrap_err();
         assert!(matches!(erro, ErroEdicao::MedidaInvalida(_)), "{erro:?}");
     }
     assert_eq!(*s.projeto(), antes);
@@ -1827,8 +1845,7 @@ fn inserir_recusa_medida_abaixo_de_50_mm_ou_maior_que_a_chapa_sem_mudar_nada() {
     let mut s = Sessao::nova();
     let antes = s.projeto().clone();
     let tentar = |s: &mut Sessao, medidas: [Option<Medida>; 3]| {
-        s.inserir_movel_com_medidas(&pedido(PontoDePartida::Balcao), &c, medidas)
-            .unwrap_err()
+        inserir_com_tres(s, &pedido(PontoDePartida::Balcao), &c, medidas).unwrap_err()
     };
     let mm = |v: i32| Some(Medida::de_decimos(v * 10));
 
@@ -1873,13 +1890,13 @@ fn inserir_recusa_medida_abaixo_de_50_mm_ou_maior_que_a_chapa_sem_mudar_nada() {
     assert_eq!(*s.projeto(), antes, "nenhuma recusa muda o projeto");
 
     // Os limites em si passam: 50 mm e o maior lado da chapa.
-    let (m, _) = s
-        .inserir_movel_com_medidas(
-            &pedido(PontoDePartida::Balcao),
-            &c,
-            [mm(2750), mm(150), mm(50)],
-        )
-        .unwrap();
+    let (m, _) = inserir_com_tres(
+        &mut s,
+        &pedido(PontoDePartida::Balcao),
+        &c,
+        [mm(2750), mm(150), mm(50)],
+    )
+    .unwrap();
     let p = s.parametros_do_movel(m).unwrap();
     assert_eq!(
         (p.largura.mm(), p.altura.mm(), p.profundidade.mm()),
@@ -1894,9 +1911,7 @@ fn a_chapa_do_fundo_limita_a_largura_e_a_altura_so_quando_ha_fundo() {
     com_fundo.material_fundo = "MDF-F".into();
     let mm = |v: i32| Some(Medida::de_decimos(v * 10));
     let mut s = Sessao::nova();
-    let e = s
-        .inserir_movel_com_medidas(&com_fundo, &c, [mm(2500), None, None])
-        .unwrap_err();
+    let e = inserir_com_tres(&mut s, &com_fundo, &c, [mm(2500), None, None]).unwrap_err();
     assert_eq!(
         e,
         ErroEdicao::ForaDosLimites(
@@ -1904,14 +1919,11 @@ fn a_chapa_do_fundo_limita_a_largura_e_a_altura_so_quando_ha_fundo() {
         )
     );
     // A profundidade não é lado do fundo.
-    s.inserir_movel_com_medidas(&com_fundo, &c, [None, None, mm(2500)])
-        .unwrap();
+    inserir_com_tres(&mut s, &com_fundo, &c, [None, None, mm(2500)]).unwrap();
     // O balcão de pia não tem fundo: só a chapa da caixa limita.
     let mut pia = pedido(PontoDePartida::BalcaoDePia);
     pia.material_fundo = "MDF-F".into();
-    let (m, _) = s
-        .inserir_movel_com_medidas(&pia, &c, [mm(2500), None, None])
-        .unwrap();
+    let (m, _) = inserir_com_tres(&mut s, &pia, &c, [mm(2500), None, None]).unwrap();
     assert_eq!(s.parametros_do_movel(m).unwrap().largura.mm(), 2500.0);
 }
 
@@ -2080,9 +2092,8 @@ fn inserir_com_medidas_recusa_medida_zero_ou_negativa_sem_mudar_nada() {
         for i in 0..3 {
             let mut medidas = [None; 3];
             medidas[i] = Some(ruim);
-            let erro = s
-                .inserir_movel_com_medidas(&pedido(PontoDePartida::Balcao), &c, medidas)
-                .unwrap_err();
+            let erro =
+                inserir_com_tres(&mut s, &pedido(PontoDePartida::Balcao), &c, medidas).unwrap_err();
             assert!(matches!(erro, ErroEdicao::MedidaInvalida(_)), "{erro:?}");
         }
     }
@@ -2094,13 +2105,13 @@ fn inserir_com_medidas_que_geram_pendencia_mostra_as_pendencias() {
     let c = catalogo();
     let mut s = Sessao::nova();
     // O gaveteiro com 150 mm de altura: as frentes saem baixas demais para a caixa da gaveta.
-    let (m, r) = s
-        .inserir_movel_com_medidas(
-            &pedido(PontoDePartida::Gaveteiro),
-            &c,
-            [None, Some(Medida::de_decimos(1500)), None],
-        )
-        .unwrap();
+    let (m, r) = inserir_com_tres(
+        &mut s,
+        &pedido(PontoDePartida::Gaveteiro),
+        &c,
+        [None, Some(Medida::de_decimos(1500)), None],
+    )
+    .unwrap();
     assert!(!r.pendencias().is_empty());
     let n = r.pendencias().len();
     assert_eq!(
@@ -2359,6 +2370,12 @@ fn com_balcao_de_dois_trechos() -> (Sessao, Id<Movel>) {
             t.frentes[0].no = base + 2;
             t.frentes[0].cobre = vec![base];
             r.trechos.push(t);
+            r.cantos.push(modelo::Canto {
+                virada: modelo::Lado::Direita,
+                passa: modelo::Passa::Primeiro,
+                tipo: modelo::TipoDeCanto::Cego,
+                regua: modelo::Medida::ZERO,
+            });
             r.proximo_no = base + 3;
         })
     })
@@ -2624,6 +2641,12 @@ fn frente_que_pede_vaos_de_dois_trechos_e_recusada() {
     let vao_b = b.interior.no;
     r.proximo_no += 1;
     r.trechos.push(b);
+    r.cantos.push(modelo::Canto {
+        virada: modelo::Lado::Direita,
+        passa: modelo::Passa::Primeiro,
+        tipo: modelo::TipoDeCanto::Cego,
+        regua: modelo::Medida::ZERO,
+    });
     let antes = r.clone();
     let erro = editor::movel::aplicar(
         &mut r,
@@ -2697,24 +2720,24 @@ fn basculante_entra_com_o_topo_a_2200_com_a_altura_de_fabrica_e_com_a_digitada()
 
     // Com a altura digitada na inserção, o topo continua a 2200.
     let mut s = Sessao::nova();
-    let (m, _) = s
-        .inserir_movel_com_medidas(
-            &pedido(PontoDePartida::AereoBasculante),
-            &c,
-            [None, Some(Medida::de_decimos(4000)), None],
-        )
-        .unwrap();
+    let (m, _) = inserir_com_tres(
+        &mut s,
+        &pedido(PontoDePartida::AereoBasculante),
+        &c,
+        [None, Some(Medida::de_decimos(4000)), None],
+    )
+    .unwrap();
     assert_eq!(s.parametros_do_movel(m).unwrap().altura.mm(), 400.0);
     assert_eq!(altura_da_base(&s, m), 1800.0);
 
     // O aéreo comum com a altura digitada mantém a base a 1500 (muda o topo).
-    let (m, _) = s
-        .inserir_movel_com_medidas(
-            &pedido(PontoDePartida::Aereo),
-            &c,
-            [None, Some(Medida::de_decimos(9000)), None],
-        )
-        .unwrap();
+    let (m, _) = inserir_com_tres(
+        &mut s,
+        &pedido(PontoDePartida::Aereo),
+        &c,
+        [None, Some(Medida::de_decimos(9000)), None],
+    )
+    .unwrap();
     assert_eq!(altura_da_base(&s, m), 1500.0);
 }
 
@@ -3007,4 +3030,179 @@ fn trocar_a_frente_basculante_por_outro_tipo_tira_o_pistao_no_mesmo_passo() {
         Some(item)
     );
     assert_eq!(pistoes(&s), 2);
+}
+
+// ------------------------------------------------------------------ régua e parte cega (M1)
+
+/// Ajusta a régua de canto do padrão da empresa (a que os pontos em L e U põem nos cantos).
+fn com_regua(s: &mut Sessao, mm: f64) {
+    let padrao = modelo::PadraoConstrutivo {
+        regua_de_canto: modelo::Medida::de_mm(mm).unwrap(),
+        ..modelo::PadraoConstrutivo::default()
+    };
+    s.definir_padrao_da_empresa(padrao);
+}
+
+/// Faixa em X (mm, no espaço do móvel) de cada chapa do móvel com o papel e o trecho dados.
+fn faixas_em_x(s: &Sessao, m: Id<Movel>, papel: Papel, trecho: u8) -> Vec<(f64, f64)> {
+    s.projeto()
+        .chapas_do_movel(m)
+        .filter(|(_, c)| c.papel == papel && c.chave().is_some_and(|k| k.trecho == trecho))
+        .map(|(_, c)| {
+            let b = caixa_envolvente(c).unwrap();
+            (b.min[0].mm(), b.max[0].mm())
+        })
+        .collect()
+}
+
+/// A única faixa em X de um papel num trecho.
+fn faixa_unica(s: &Sessao, m: Id<Movel>, papel: Papel, trecho: u8) -> (f64, f64) {
+    let v = faixas_em_x(s, m, papel.clone(), trecho);
+    assert_eq!(v.len(), 1, "{papel:?} do trecho {trecho}: {v:?}");
+    v[0]
+}
+
+fn assert_mm(obtido: f64, esperado: f64, qual: &str) {
+    assert!(
+        (obtido - esperado).abs() < 0.05,
+        "{qual}: obtido {obtido} mm, esperado {esperado} mm"
+    );
+}
+
+#[test]
+fn balcao_em_l_divisoria_fica_rente_a_regua_e_a_porta_do_a_nao_passa_dela() {
+    let c = catalogo();
+    let mut s = Sessao::nova();
+    com_regua(&mut s, 50.0);
+    let m = s
+        .inserir_movel_de_partida(&pedido(PontoDePartida::BalcaoEmL), &c)
+        .unwrap();
+    // A divisória do A (X 904 a 922) encosta na régua do B (X 922 a 940): não há vão de 18 mm.
+    let (div_min, div_max) = faixa_unica(&s, m, Papel::Divisoria, 0);
+    let (regua_min, _) = faixa_unica(&s, m, Papel::Regua, 1);
+    assert_mm(div_min, 904.0, "divisória do A, início");
+    assert_mm(div_max, 922.0, "divisória do A, fim");
+    assert_mm(regua_min, 922.0, "régua do B, início");
+    // A porta do A entra na metade da divisória e para antes da régua.
+    let porta_max = faixas_em_x(&s, m, Papel::Porta, 0)
+        .iter()
+        .map(|f| f.1)
+        .fold(f64::MIN, f64::max);
+    assert!(porta_max <= regua_min + 0.05, "porta do A até {porta_max}");
+    assert!(
+        porta_max > div_min,
+        "porta do A até {porta_max}, antes da divisória"
+    );
+    assert!(
+        achados_do_movel(&s, m)
+            .iter()
+            .all(|a| a.codigo != chapas::verificacao::Codigo::ChapasSeAtravessam),
+        "{:?}",
+        achados_do_movel(&s, m)
+    );
+}
+
+#[test]
+fn roupeiro_em_u_divisorias_do_b_ficam_rente_as_reguas_de_a_e_c() {
+    let c = catalogo();
+    let mut s = Sessao::nova();
+    com_regua(&mut s, 50.0);
+    let m = s
+        .inserir_movel_de_partida(&pedido(PontoDePartida::RoupeiroEmU), &c)
+        .unwrap();
+    // O roupeiro em U nasce aberto (F2c-1), e aberto não tem régua. Este teste é do canto cego
+    // com régua 50: troca os cantos para cego antes de conferir.
+    let cego: Vec<modelo::Canto> = s
+        .projeto()
+        .obter(m)
+        .unwrap()
+        .receita
+        .as_ref()
+        .unwrap()
+        .cantos
+        .iter()
+        .map(|c| modelo::Canto {
+            tipo: modelo::TipoDeCanto::Cego,
+            ..*c
+        })
+        .collect();
+    s.editar_movel(m, editor::EdicaoDoMovel::Cantos(cego))
+        .unwrap();
+    // Divisórias do B nas duas pontas, cada uma rente à régua do trecho de fora (A à esquerda,
+    // C à direita): nenhuma fresta de 18 mm entre elas.
+    let mut divisorias = faixas_em_x(&s, m, Papel::Divisoria, 1);
+    divisorias.sort_by(|a, b| a.0.total_cmp(&b.0));
+    assert_eq!(divisorias.len(), 2, "{divisorias:?}");
+    let (regua_a_min, regua_a_max) = faixa_unica(&s, m, Papel::Regua, 0);
+    let (regua_c_min, regua_c_max) = faixa_unica(&s, m, Papel::Regua, 2);
+    assert_mm(
+        divisorias[0].0,
+        regua_a_max,
+        "divisória esquerda do B, rente à régua do A",
+    );
+    assert_mm(
+        divisorias[1].1,
+        regua_c_min,
+        "divisória direita do B, rente à régua do C",
+    );
+    assert_mm(regua_a_min, 600.0, "régua do A, início");
+    assert_mm(regua_c_max, 1200.0, "régua do C, fim");
+    // As portas do B não passam das réguas.
+    for (min, max) in faixas_em_x(&s, m, Papel::Porta, 1) {
+        assert!(min >= regua_a_max - 0.05, "porta do B começa em {min}");
+        assert!(max <= regua_c_min + 0.05, "porta do B acaba em {max}");
+    }
+    assert!(
+        achados_do_movel(&s, m)
+            .iter()
+            .all(|a| a.codigo != chapas::verificacao::Codigo::ChapasSeAtravessam),
+        "{:?}",
+        achados_do_movel(&s, m)
+    );
+}
+
+#[test]
+fn balcao_em_l_com_regua_zero_divisoria_do_a_fica_como_com_regua_e_sem_peca_nem_achado() {
+    let c = catalogo();
+    let mut s = Sessao::nova();
+    com_regua(&mut s, 0.0);
+    let m = s
+        .inserir_movel_de_partida(&pedido(PontoDePartida::BalcaoEmL), &c)
+        .unwrap();
+    // A parte cega do A tem a mesma conta de com régua (d_S + e_fr - e_caixa): a divisória fica
+    // em X 904 a 922, como no teste com régua 50.
+    let (div_min, div_max) = faixa_unica(&s, m, Papel::Divisoria, 0);
+    assert_mm(div_min, 904.0, "divisória do A, início");
+    assert_mm(div_max, 922.0, "divisória do A, fim");
+    // Sem régua de canto: nenhuma peça de régua, nenhuma pendência do motor e nenhum achado.
+    assert_eq!(chapas_do_papel(&s, m, Papel::Regua), 0);
+    let pendencias = pendencias_do_motor(&mut s, m);
+    assert!(pendencias.is_empty(), "{pendencias:?}");
+    let achados = achados_do_movel(&s, m);
+    assert!(achados.is_empty(), "{achados:?}");
+}
+
+#[test]
+fn roupeiro_em_u_com_regua_zero_divisorias_do_b_ficam_como_com_regua_e_sem_peca_nem_achado() {
+    let c = catalogo();
+    let mut s = Sessao::nova();
+    com_regua(&mut s, 0.0);
+    let m = s
+        .inserir_movel_de_partida(&pedido(PontoDePartida::RoupeiroEmU), &c)
+        .unwrap();
+    let mut divisorias = faixas_em_x(&s, m, Papel::Divisoria, 1);
+    divisorias.sort_by(|a, b| a.0.total_cmp(&b.0));
+    assert_eq!(divisorias.len(), 2, "{divisorias:?}");
+    // As mesmas posições de com régua 50: a régua de A ocupa X 600 a 618 e a divisória do B
+    // começa em 618; a de C ocupa X 1182 a 1200 e a divisória do B acaba em 1182.
+    assert_mm(divisorias[0].0, 618.0, "divisória esquerda do B, início");
+    assert_mm(divisorias[0].1, 636.0, "divisória esquerda do B, fim");
+    assert_mm(divisorias[1].0, 1164.0, "divisória direita do B, início");
+    assert_mm(divisorias[1].1, 1182.0, "divisória direita do B, fim");
+    // Sem régua de canto: nenhuma peça de régua, nenhuma pendência do motor e nenhum achado.
+    assert_eq!(chapas_do_papel(&s, m, Papel::Regua), 0);
+    let pendencias = pendencias_do_motor(&mut s, m);
+    assert!(pendencias.is_empty(), "{pendencias:?}");
+    let achados = achados_do_movel(&s, m);
+    assert!(achados.is_empty(), "{achados:?}");
 }

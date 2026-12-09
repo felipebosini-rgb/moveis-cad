@@ -356,6 +356,7 @@ fn movel_aleatorio() -> BoxedStrategy<Movel> {
                     vao_maximo: vao,
                 }];
                 let receita = Receita {
+                    cantos: Vec::new(),
                     motor: 0,
                     trechos: vec![Trecho {
                         caixa: Caixa {
@@ -389,6 +390,7 @@ fn movel_aleatorio() -> BoxedStrategy<Movel> {
                             dobradica: Some(id(DOBRADICA)),
                             puxador: None,
                             pistao: None,
+                            correr: None,
                         }],
                     }],
                     padrao,

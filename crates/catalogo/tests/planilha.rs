@@ -827,3 +827,127 @@ fn pistao_com_campo_que_nao_existe_diz_quais_existem() {
     assert!(texto.contains("distancia_topo_lateral"), "{texto}");
     assert!(texto.contains("distancia_topo_frente"), "{texto}");
 }
+
+// ------------------------------------------------------------------ trilho e roldanas (porta de correr)
+
+fn planilha_de_correr() -> Vec<u8> {
+    planilha_de(
+        vec![cab_chapas()],
+        vec![cab_fitas()],
+        vec![
+            cab_ferragens(),
+            vec![
+                t("TRI-2P"),
+                t("Trilho de correr 2 planos (a conferir)"),
+                t("trilho"),
+                t("jogo"),
+                t("trilho"),
+                t("largura=50; desconto_altura=35; distancia_entre_planos=24; planos=2"),
+                n("2"),
+                vazio(),
+            ],
+            vec![
+                t("ROL-2"),
+                t("Kit de roldanas (a conferir)"),
+                t("roldana"),
+                t("kit"),
+                t("sem usinagem"),
+                vazio(),
+                vazio(),
+                vazio(),
+            ],
+        ],
+    )
+}
+
+#[test]
+fn a_planilha_aceita_o_trilho_e_o_item_sem_usinagem() {
+    let r = planilha::ler(&planilha_de_correr(), &CatalogoDaEmpresa::default()).unwrap();
+    assert!(r.avisos.is_empty(), "{:?}", r.avisos);
+    let c = r.catalogo;
+    let RegraFuracao::Trilho(t) = &c.item("TRI-2P").unwrap().regra else {
+        panic!("{:?}", c.item("TRI-2P"))
+    };
+    assert_eq!(t.largura, Medida::de_decimos(500));
+    assert_eq!(t.desconto_altura, Medida::de_decimos(350));
+    assert_eq!(t.distancia_entre_planos, Medida::de_decimos(240));
+    assert_eq!(t.planos, 2);
+    // O que a planilha não diz fica no valor inicial (a fixação por parafusos).
+    let RegraFuracao::Trilho(inicial) = RegraFuracao::trilho() else {
+        unreachable!()
+    };
+    assert_eq!(t.fixacao, inicial.fixacao);
+    assert_eq!(c.item("TRI-2P").unwrap().pecas_por_unidade, 2);
+    assert_eq!(c.item("ROL-2").unwrap().regra, RegraFuracao::sem_usinagem());
+    c.validar().unwrap();
+}
+
+#[test]
+fn trilho_e_roldanas_ida_e_volta_pela_exportacao() {
+    let c = lido(&planilha_de_correr(), &CatalogoDaEmpresa::default());
+    let (bytes, avisos) = exportar(&c);
+    assert!(avisos.is_empty(), "{avisos:?}");
+    assert_eq!(lido(&bytes, &c), c);
+}
+
+#[test]
+fn trilho_com_largura_que_nao_cabe_os_planos_e_recusado() {
+    // 3 planos a 22 mm pedem pelo menos 44 mm: com 30 mm de largura o modelo recusa.
+    let bytes = planilha_de(
+        vec![cab_chapas()],
+        vec![cab_fitas()],
+        vec![
+            cab_ferragens(),
+            vec![
+                t("TRI-3P"),
+                t("Trilho de 3 planos"),
+                t("trilho"),
+                t("jogo"),
+                t("trilho"),
+                t("planos=3; largura=30"),
+                vazio(),
+                vazio(),
+            ],
+        ],
+    );
+    let resultado = planilha::ler(&bytes, &CatalogoDaEmpresa::default());
+    let recusou = match resultado {
+        Err(_) => true,
+        Ok(r) => r.catalogo.validar().is_err(),
+    };
+    assert!(recusou);
+}
+
+/// N5 da revisão: o trilho do motor é um conjunto de duas metades; com "Peças por unidade"
+/// diferente de 2 a lista de compras sairia com o dobro (ou a metade): a importação avisa.
+#[test]
+fn trilho_com_pecas_por_unidade_diferente_de_2_avisa() {
+    for pecas in [vazio(), n("1"), n("4")] {
+        let bytes = planilha_de(
+            vec![cab_chapas()],
+            vec![cab_fitas()],
+            vec![
+                cab_ferragens(),
+                vec![
+                    t("TRI-2P"),
+                    t("Trilho de correr 2 planos (a conferir)"),
+                    t("trilho"),
+                    t("jogo"),
+                    t("trilho"),
+                    vazio(),
+                    pecas,
+                    vazio(),
+                ],
+            ],
+        );
+        let r = planilha::ler(&bytes, &CatalogoDaEmpresa::default()).unwrap();
+        assert_eq!(r.avisos.len(), 1, "{:?}", r.avisos);
+        assert!(
+            r.avisos[0].contains("conjunto de 2 peças") && r.avisos[0].contains("linha"),
+            "{:?}",
+            r.avisos
+        );
+        // O item entra mesmo assim (é aviso, não erro).
+        assert!(r.catalogo.item("TRI-2P").is_some());
+    }
+}

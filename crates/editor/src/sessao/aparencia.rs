@@ -1,0 +1,301 @@
+//! A aparência do acervo nas peças e nos revestimentos (PR 3): troca a aparência do material do
+//! projeto que as peças selecionadas usam, e põe material do acervo no piso e no forro de um cômodo.
+//!
+//! O acervo só muda a **aparência** (ver [`crate::materiais_do_acervo`]): medida, código, preço, fita
+//! e fabricação não mudam. Cada pedido é **um passo de desfazer** (uma transação): os recursos de
+//! imagem novos entram na mesma transação, então desfazer tira os recursos junto. O material continua
+//! com o mesmo id, código e revisão; a cópia do catálogo continua sendo reaproveitada depois disso
+//! (ver `mesma_copia_do_catalogo`).
+
+use std::collections::BTreeSet;
+
+use acervo::Acervo;
+use modelo::{Comodo, Forro, Id, Material, Objeto, Piso, Tabela, Tx};
+
+use super::Sessao;
+use crate::materiais_do_acervo::{
+    self, ImagensDoItem, ImagensPendentes, aplicar_imagens, copia_existente, ler_imagens,
+};
+use crate::movel::ErroEdicao;
+use crate::selecao::Item;
+
+/// Um material que as peças selecionadas usam: o nome e quantas peças do projeto o usam (a troca de
+/// aparência vale para todas elas, não só para as selecionadas).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MaterialDaSelecao {
+    pub material: Id<Material>,
+    pub nome: String,
+    pub pecas: usize,
+}
+
+/// O que um pedido de aparência do acervo mudou.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AplicacaoDoAcervo {
+    /// Quantos materiais do projeto trocaram de aparência.
+    pub materiais: usize,
+    /// Quantas peças do projeto usam esses materiais.
+    pub pecas: usize,
+}
+
+/// Um item do acervo que vai virar aparência: tem de existir e ser material (com imagem de cor).
+fn material_do_acervo_escolhido<'a>(
+    acervo: &'a Acervo,
+    id: &str,
+) -> Result<&'a acervo::Item, ErroEdicao> {
+    let item = acervo
+        .item(id)
+        .ok_or_else(|| ErroEdicao::Acervo(format!("não há o item {id:?} no acervo instalado")))?;
+    if !item.categoria.e_material() {
+        return Err(ErroEdicao::Acervo(format!(
+            "o item {id:?} não é material (é de {})",
+            item.categoria.nome()
+        )));
+    }
+    Ok(item)
+}
+
+/// Como a cópia do item entra num passo de transação: a que o projeto já tem (igual a menos da
+/// aparência; nada é lido do acervo) ou a cópia nova, com as imagens lidas agora.
+enum CopiaDoItem {
+    Existente(Id<Material>),
+    Nova {
+        copia: Material,
+        imagens: ImagensDoItem,
+    },
+}
+
+fn copia_para_o_passo(
+    acervo: &Acervo,
+    id: &str,
+    item: &acervo::Item,
+    materiais: &Tabela<Material>,
+) -> Result<CopiaDoItem, ErroEdicao> {
+    let copia = materiais_do_acervo::copia_do_item(id, item);
+    if let Some(existente) = copia_existente(materiais, &copia) {
+        return Ok(CopiaDoItem::Existente(existente));
+    }
+    let imagens = ler_imagens(acervo, id)?;
+    Ok(CopiaDoItem::Nova { copia, imagens })
+}
+
+fn inserir_copia(
+    tx: &mut Tx<'_>,
+    copia: CopiaDoItem,
+    id: &str,
+    pendentes: &mut ImagensPendentes,
+) -> Id<Material> {
+    match copia {
+        CopiaDoItem::Existente(material) => material,
+        CopiaDoItem::Nova { copia, imagens } => {
+            let materializado = aplicar_imagens(tx, copia, &imagens, id, pendentes);
+            tx.inserir(materializado)
+        }
+    }
+}
+
+/// Troca a aparência do material `material` pela do item, dentro da transação: a origem, o tamanho e
+/// os valores do item, com a textura e os mapas como recursos do projeto. Os padrões gerados e o
+/// reflexo que o material tinha saem com a aparência antiga.
+fn trocar_aparencia(
+    tx: &mut Tx<'_>,
+    material: Id<Material>,
+    id: &str,
+    item: &acervo::Item,
+    imagens: &ImagensDoItem,
+    pendentes: &mut ImagensPendentes,
+) -> Result<(), modelo::Erro> {
+    let atual = tx
+        .obter(material)
+        .cloned()
+        .ok_or(modelo::Erro::ObjetoInexistente {
+            objeto: modelo::IdQualquer::de(material),
+        })?;
+    let nova = Material {
+        textura: None,
+        aparencia: Some(materiais_do_acervo::aparencia_do_item(id, item)),
+        ..atual
+    };
+    let novo = aplicar_imagens(tx, nova, imagens, id, pendentes);
+    tx.substituir(material, novo)?;
+    Ok(())
+}
+
+impl Sessao {
+    /// Os materiais que as peças selecionadas usam, sem repetir, por nome. Com cada um, quantas peças
+    /// do projeto o usam. Vazio se a seleção não tem peça.
+    pub fn materiais_das_pecas_selecionadas(&self) -> Vec<MaterialDaSelecao> {
+        let materiais: BTreeSet<Id<Material>> = self
+            .selecao
+            .itens()
+            .filter_map(|item| match item {
+                Item::Chapa(id) => self.projeto.obter(id).map(|chapa| chapa.material),
+                _ => None,
+            })
+            .collect();
+        let mut lista: Vec<MaterialDaSelecao> = materiais
+            .into_iter()
+            .filter_map(|material| {
+                let nome = self.projeto.obter(material)?.nome.clone();
+                let pecas = self
+                    .projeto
+                    .chapas()
+                    .iter()
+                    .filter(|(_, chapa)| chapa.material == material)
+                    .count();
+                Some(MaterialDaSelecao {
+                    material,
+                    nome,
+                    pecas,
+                })
+            })
+            .collect();
+        lista.sort_by(|a, b| a.nome.cmp(&b.nome).then(a.material.cmp(&b.material)));
+        lista
+    }
+
+    /// Aplica a aparência do item `id` do acervo aos materiais que as peças selecionadas usam, num passo
+    /// só de desfazer. Recusa (sem mudar nada) se nenhuma peça está selecionada, se o item não existe ou
+    /// não é material, e se as imagens não conferem com o manifesto.
+    pub fn aplicar_acervo_nas_selecionadas(
+        &mut self,
+        acervo: &Acervo,
+        id: &str,
+    ) -> Result<AplicacaoDoAcervo, ErroEdicao> {
+        if self.somente_leitura {
+            return Err(ErroEdicao::SomenteLeitura);
+        }
+        let item = material_do_acervo_escolhido(acervo, id)?;
+        let selecionados = self.materiais_das_pecas_selecionadas();
+        if selecionados.is_empty() {
+            return Err(ErroEdicao::DaPeca(
+                "selecione as peças cujo material vai mudar de aparência".into(),
+            ));
+        }
+        let imagens = ler_imagens(acervo, id)?;
+        let mut pendentes = ImagensPendentes::new();
+        let ((), registro) = self
+            .projeto
+            .transacao(
+                &format!("Aplicar aparência de {} às peças", item.nome),
+                |tx| {
+                    for m in &selecionados {
+                        trocar_aparencia(tx, m.material, id, item, &imagens, &mut pendentes)?;
+                    }
+                    Ok(())
+                },
+            )
+            .map_err(ErroEdicao::Projeto)?;
+        self.registrar_aplicado(&registro);
+        self.historico.registrar(registro);
+        self.aplicar_imagens_pendentes(pendentes);
+        self.invalidar_cena();
+        let pecas: usize = selecionados.iter().map(|m| m.pecas).sum();
+        self.mensagem = format!(
+            "Aparência de {} aplicada: {} {} em {} {}.",
+            item.nome,
+            pecas,
+            if pecas == 1 { "peça" } else { "peças" },
+            selecionados.len(),
+            if selecionados.len() == 1 {
+                "material"
+            } else {
+                "materiais"
+            }
+        );
+        Ok(AplicacaoDoAcervo {
+            materiais: selecionados.len(),
+            pecas,
+        })
+    }
+
+    /// Põe o material do acervo no piso do cômodo (todos os pisos dele, num passo só de desfazer). O
+    /// material é o do acervo (tipo `Outro`, como em `material_do_acervo`): criado ou reaproveitado no
+    /// mesmo passo. Devolve quantos pisos mudaram.
+    pub fn aplicar_acervo_no_piso(
+        &mut self,
+        acervo: &Acervo,
+        comodo: Id<Comodo>,
+        id: &str,
+    ) -> Result<usize, ErroEdicao> {
+        let pisos: Vec<Id<Piso>> = self.revestimentos_do_comodo(
+            comodo,
+            self.projeto.pisos().iter().map(|(i, p)| (i, p.comodo)),
+        )?;
+        self.revestir(acervo, id, &pisos, |piso: &mut Piso, material| {
+            piso.material = Some(material)
+        })
+    }
+
+    /// O mesmo para o forro do cômodo (ver [`Sessao::aplicar_acervo_no_piso`]).
+    pub fn aplicar_acervo_no_forro(
+        &mut self,
+        acervo: &Acervo,
+        comodo: Id<Comodo>,
+        id: &str,
+    ) -> Result<usize, ErroEdicao> {
+        let forros: Vec<Id<Forro>> = self.revestimentos_do_comodo(
+            comodo,
+            self.projeto.forros().iter().map(|(i, f)| (i, f.comodo)),
+        )?;
+        self.revestir(acervo, id, &forros, |forro: &mut Forro, material| {
+            forro.material = Some(material)
+        })
+    }
+
+    /// Os revestimentos (pisos ou forros) de um cômodo, pelo id do cômodo. Recusa se o cômodo não
+    /// existe ou se não tem nenhum desses revestimentos.
+    fn revestimentos_do_comodo<T>(
+        &self,
+        comodo: Id<Comodo>,
+        todos: impl Iterator<Item = (Id<T>, Id<Comodo>)>,
+    ) -> Result<Vec<Id<T>>, ErroEdicao> {
+        let nome = self
+            .projeto
+            .obter(comodo)
+            .map(|c| c.nome.clone())
+            .ok_or_else(|| ErroEdicao::DaPeca("o cômodo não existe no projeto".into()))?;
+        let achados: Vec<Id<T>> = todos
+            .filter(|(_, c)| *c == comodo)
+            .map(|(id, _)| id)
+            .collect();
+        if achados.is_empty() {
+            return Err(ErroEdicao::DaPeca(format!(
+                "o cômodo {nome} não tem esse revestimento"
+            )));
+        }
+        Ok(achados)
+    }
+
+    /// Põe o material do item do acervo em cada revestimento de `revestimentos`, num passo só. `definir`
+    /// põe o material no revestimento (piso ou forro).
+    fn revestir<T: Objeto>(
+        &mut self,
+        acervo: &Acervo,
+        id: &str,
+        revestimentos: &[Id<T>],
+        definir: fn(&mut T, Id<Material>),
+    ) -> Result<usize, ErroEdicao> {
+        if self.somente_leitura {
+            return Err(ErroEdicao::SomenteLeitura);
+        }
+        let item = material_do_acervo_escolhido(acervo, id)?;
+        let copia = copia_para_o_passo(acervo, id, item, self.projeto.materiais())?;
+        let mut pendentes = ImagensPendentes::new();
+        let (feitos, registro) = self
+            .projeto
+            .transacao(&format!("Aplicar {} ao revestimento", item.nome), |tx| {
+                let material = inserir_copia(tx, copia, id, &mut pendentes);
+                for r in revestimentos {
+                    tx.alterar(*r, |valor| definir(valor, material))?;
+                }
+                Ok(revestimentos.len())
+            })
+            .map_err(ErroEdicao::Projeto)?;
+        self.registrar_aplicado(&registro);
+        self.historico.registrar(registro);
+        self.aplicar_imagens_pendentes(pendentes);
+        self.invalidar_cena();
+        self.mensagem = format!("Revestimento: {} aplicado.", item.nome);
+        Ok(feitos)
+    }
+}

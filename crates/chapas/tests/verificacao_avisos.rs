@@ -279,6 +279,9 @@ fn ch013_porta_mais_larga_que_o_limite_dispara() {
     let a = dispara(&achados, Codigo::PortaLarga, &[chapa(PORTA)]);
     assert!(a.mensagem.contains("600,1 mm"), "{}", a.mensagem);
     assert!(a.mensagem.contains("600,0 mm"), "{}", a.mensagem);
+    // Porta única de móvel reto: a saída é o par de portas, como sempre.
+    assert!(a.mensagem.contains("par de portas"), "{}", a.mensagem);
+    assert!(!a.mensagem.contains("porta de canto"), "{}", a.mensagem);
     // No limite exato, não.
     nao_dispara(&monta(600.0), Codigo::PortaLarga);
 }

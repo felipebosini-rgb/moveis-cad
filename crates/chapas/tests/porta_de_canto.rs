@@ -1046,3 +1046,35 @@ fn u_com_carrossel_em_cada_canto_sai_com_duas_ferragens() {
         "{achados:#?}"
     );
 }
+
+#[test]
+fn porta_de_canto_larga_avisa_com_a_saida_certa_e_continua_aviso() {
+    // A de 1200: a folha da porta de canto passa do limite. O aviso fala da porta de canto (que
+    // não vira par de portas) e segue como aviso, no mesmo código e com os mesmos objetos.
+    let a = trecho_de(1200.0, livre(10, vec![prateleiras(11, 1)]));
+    let b = trecho_de(340.0, livre(20, vec![]));
+    let mut r = receita(vec![a, b], vec![aberto(Lado::Direita, Passa::Primeiro)]);
+    r.trechos[0].frentes = vec![porta_de_canto(30, 10, true)];
+    let (pend, achados) = verificacao_de(r);
+    assert!(pend.is_empty(), "{pend:#?}");
+    let larga: Vec<&Achado> = achados
+        .iter()
+        .filter(|a| a.codigo == Codigo::PortaLarga)
+        .collect();
+    assert!(!larga.is_empty(), "{achados:#?}");
+    for a in &larga {
+        assert_eq!(a.nivel, Nivel::Aviso, "{a:#?}");
+        assert!(a.mensagem.contains("porta de canto"), "{}", a.mensagem);
+        assert!(
+            !a.mensagem.contains("Divida em duas portas"),
+            "{}",
+            a.mensagem
+        );
+    }
+}
+
+#[test]
+fn motor_segue_na_versao_14() {
+    // A onda 2 não mexe no motor: a versão gravada nos projetos continua a mesma.
+    assert_eq!(chapas::VERSAO_MOTOR, 14);
+}

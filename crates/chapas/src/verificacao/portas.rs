@@ -43,11 +43,15 @@ pub(super) fn conferir(conf: &Conferencia<'_>, vista: &Vista<'_>, saida: &mut Sa
 fn largura(vista: &Vista<'_>, saida: &mut Saida<'_>) {
     let limite = vista.padrao.limites.largura_maxima_porta;
     let mut ocorrencias = Ocorrencias::default();
+    // A folha da porta de canto não vira par de portas (a frente não aceita): tem a ação e o
+    // texto próprios. O nível, o código, os objetos e a conta da largura são os mesmos.
+    let mut de_canto = Ocorrencias::default();
     for &(id, chapa) in &vista.chapas {
         if chapa.papel != Papel::Porta || !chapa_com_medidas_validas(chapa) {
             continue;
         }
-        if frente_da_chapa(vista, chapa).is_some_and(|f| f.tipo == TipoFrente::Basculante) {
+        let frente = frente_da_chapa(vista, chapa);
+        if frente.is_some_and(|f| f.tipo == TipoFrente::Basculante) {
             continue;
         }
         if caixa_da_chapa(chapa).is_none() {
@@ -55,15 +59,27 @@ fn largura(vista: &Vista<'_>, saida: &mut Saida<'_>) {
         }
         let largura = um_de_mm(largura_real_da_folha(chapa));
         if largura > i64::from(limite.um()) {
-            ocorrencias.adicionar(
-                vec![RefObjeto::Chapa(id)],
-                format!(
-                    "{}: a porta tem {} de largura e o limite é {}",
-                    rotulo(chapa),
-                    mm_um(largura),
-                    mm(limite)
-                ),
-            );
+            if frente.is_some_and(|f| f.tipo == TipoFrente::PortaDeCanto) {
+                de_canto.adicionar(
+                    vec![RefObjeto::Chapa(id)],
+                    format!(
+                        "{}: a folha da porta de canto tem {} de largura e o limite é {}",
+                        rotulo(chapa),
+                        mm_um(largura),
+                        mm(limite)
+                    ),
+                );
+            } else {
+                ocorrencias.adicionar(
+                    vec![RefObjeto::Chapa(id)],
+                    format!(
+                        "{}: a porta tem {} de largura e o limite é {}",
+                        rotulo(chapa),
+                        mm_um(largura),
+                        mm(limite)
+                    ),
+                );
+            }
         }
     }
     ocorrencias.emitir(
@@ -71,6 +87,12 @@ fn largura(vista: &Vista<'_>, saida: &mut Saida<'_>) {
         Codigo::PortaLarga,
         vista.id,
         "Divida em duas portas (par de portas) ou aceite o aviso.",
+    );
+    de_canto.emitir(
+        saida,
+        Codigo::PortaLarga,
+        vista.id,
+        "A porta de canto não vira par de portas: diminua a largura do trecho dessa folha ou aceite o aviso.",
     );
 }
 

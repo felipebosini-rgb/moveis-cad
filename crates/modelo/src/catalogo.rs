@@ -24,11 +24,14 @@ pub struct Material {
     pub tipo: TipoMaterial,
     /// Cor RGB para a vista, quando não há textura.
     pub cor: Option<[u8; 3]>,
-    /// Foto da chapa (PNG ou JPEG) guardada como recurso do projeto.
+    /// Foto da cor do material (PNG, JPG ou JPEG) guardada como recurso do projeto. É a imagem de
+    /// **cor** do material, seja de uma chapa do catálogo ou de um item do acervo; relevo e
+    /// rugosidade ficam em [`AparenciaMaterial::mapas`].
     pub textura: Option<Id<Recurso>>,
     /// Aparência para o render realista (padrão gerado pelo programa, rugosidade, metal,
-    /// transparência). **Opcional e compatível**: arquivos antigos não têm o campo (vira `None`) e
-    /// um material sem aparência não grava nada, então o arquivo regravado é o mesmo de antes.
+    /// transparência, de onde veio o item do acervo e os mapas de relevo e rugosidade). **Opcional
+    /// e compatível**: arquivos antigos não têm o campo (vira `None`) e um material sem aparência
+    /// não grava nada, então o arquivo regravado é o mesmo de antes.
     /// Um programa **anterior** a este campo ignora a chave ao abrir (campos desconhecidos são
     /// ignorados) e, portanto, a descarta ao regravar: a versão do formato não muda. Ver
     /// [`AparenciaMaterial`].
@@ -41,8 +44,18 @@ pub struct Material {
 ///
 /// **Precedência da textura**: a foto do catálogo (`Material::textura`) vale sobre o `padrao`
 /// gerado; sem nenhuma das duas, vale uma regra pelo nome do material, e sem ela, só a cor.
+///
+/// Os campos `acervo` e `mapas` também entram no formato sem mudar a versão do `.axarq`: arquivo
+/// antigo não os tem, e um programa anterior os descarta ao regravar (a mesma regra de `aparencia`).
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct AparenciaMaterial {
+    /// De onde veio a aparência, quando é um item do acervo (crédito e "há versão nova").
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub acervo: Option<OrigemAcervo>,
+    /// Mapas de relevo (normal map OpenGL) e rugosidade, como recursos do projeto. A imagem de cor
+    /// continua em `Material::textura`. Guardados desde já; o render ainda não os usa.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mapas: Option<MapasMaterial>,
     /// Padrão gerado por código (madeira, pedra, azulejo...), sem arquivo de imagem.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub padrao: Option<PadraoMaterial>,
@@ -62,6 +75,31 @@ pub struct AparenciaMaterial {
     /// 0 = só o reflexo do ambiente, 1 = espelho.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reflexo: Option<f64>,
+}
+
+/// Origem de uma aparência que veio do acervo CC0/Apache-2.0 (ver o `acervo`): o id do item, a
+/// revisão que foi copiada e a licença. O projeto guarda isso para dar o crédito e avisar quando
+/// há uma revisão nova do item no acervo instalado. Não é editável como aparência própria.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct OrigemAcervo {
+    /// `fonte/codigo`, por exemplo `ambientcg/Wood049`.
+    pub id: String,
+    /// Revisão do item no acervo quando foi copiado (1 ou mais).
+    pub revisao: u32,
+    /// Código SPDX da licença: `CC0-1.0` ou `Apache-2.0`.
+    pub licenca: String,
+}
+
+/// Mapas de um material como recursos do projeto (cada um é um recurso de imagem PNG, JPG ou JPEG).
+/// Os dois são opcionais. A imagem de cor não mora aqui, mas em `Material::textura`.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct MapasMaterial {
+    /// Mapa de relevo: normal map em convenção OpenGL (eixo Y para cima).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub relevo: Option<Id<Recurso>>,
+    /// Mapa de rugosidade (tons de cinza).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rugosidade: Option<Id<Recurso>>,
 }
 
 /// Padrão de textura **gerado pelo programa** (sem baixar nada nem pesar no instalador), com os
@@ -1271,5 +1309,58 @@ mod testes {
                 semente: 0
             }
         );
+    }
+
+    #[test]
+    fn aparencia_antiga_sem_acervo_nem_mapas_regrava_o_mesmo_arquivo() {
+        // Arquivo de antes dos campos `acervo` e `mapas`: abre e, regravado, é byte a byte igual.
+        let antigo = r#"{"nome":"MDF Carvalho","codigo":"MDF-CARV","revisao":1,"codigos_externos":{},"tipo":{"tipo":"outro"},"cor":[185,145,101],"textura":null,"aparencia":{"tamanho_mm":[2750.0,1850.0],"rugosidade":0.5}}"#;
+        let m: Material = serde_json::from_str(antigo).expect("abre");
+        let aparencia = m.aparencia.as_ref().expect("aparencia");
+        assert_eq!(aparencia.acervo, None);
+        assert_eq!(aparencia.mapas, None);
+        let json = serde_json::to_string(&m).unwrap();
+        assert!(
+            !json.contains("acervo") && !json.contains("mapas"),
+            "{json}"
+        );
+        assert_eq!(json, antigo);
+    }
+
+    #[test]
+    fn origem_do_acervo_e_mapas_fazem_ida_e_volta() {
+        let relevo = Id::<Recurso>::novo();
+        let rugosidade = Id::<Recurso>::novo();
+        let mut m = material_de_teste();
+        m.aparencia = Some(AparenciaMaterial {
+            acervo: Some(OrigemAcervo {
+                id: "ambientcg/Wood049".into(),
+                revisao: 2,
+                licenca: "CC0-1.0".into(),
+            }),
+            mapas: Some(MapasMaterial {
+                relevo: Some(relevo),
+                rugosidade: Some(rugosidade),
+            }),
+            ..AparenciaMaterial::default()
+        });
+        let json = serde_json::to_string(&m).unwrap();
+        assert!(
+            json.contains(r#""acervo":{"id":"ambientcg/Wood049","revisao":2,"licenca":"CC0-1.0"}"#),
+            "{json}"
+        );
+        let volta: Material = serde_json::from_str(&json).unwrap();
+        assert_eq!(volta, m);
+
+        // Só um dos mapas: o outro não é gravado.
+        let mut so_relevo = m.clone();
+        so_relevo.aparencia.as_mut().unwrap().mapas = Some(MapasMaterial {
+            relevo: Some(relevo),
+            rugosidade: None,
+        });
+        let json = serde_json::to_string(&so_relevo).unwrap();
+        assert!(!json.contains("rugosidade"), "{json}");
+        let volta: Material = serde_json::from_str(&json).unwrap();
+        assert_eq!(volta, so_relevo);
     }
 }

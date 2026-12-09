@@ -88,7 +88,7 @@ pub use apresentacao::{Camera, Cena, Desenho2D, DonoDesenho, Etiqueta, Projecao}
 pub use aviso::{AvisoAceito, RefObjeto};
 pub use catalogo::{
     AparenciaMaterial, Conferencia, FaixaQuantidade, FixacaoDeCanto, FixacaoTrilho, FormaFerragem,
-    ItemFerragem, LadoDeReferencia, Material, PLANOS_MAXIMOS_DO_TRILHO, PLANOS_MINIMOS_DO_TRILHO,
+    ItemFerragem, LadoDeReferencia, MapasMaterial, Material, OrigemAcervo, PLANOS_MAXIMOS_DO_TRILHO, PLANOS_MINIMOS_DO_TRILHO,
     PadraoMaterial, PerfilPuxador, ProfundidadeTambor, ReferenciaDeProfundidade, RegraCavilha,
     RegraCorredicaTelescopica, RegraDobradicaCaneco, RegraDobradicaDeLigacao, RegraFerragemDeCanto,
     RegraFuracao, RegraMinifix, RegraParafusoMontagem, RegraPistao, RegraPuxador,

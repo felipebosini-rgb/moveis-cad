@@ -57,6 +57,7 @@
 //! | `CH028` | Cabideiro com vão livre acima do limite do tubo, sem apoio no meio | Aviso |
 //! | `CH029` | Cabideiro em vão raso ou baixo demais para o tubo | Aviso |
 //! | `CH030` | Cabideiro sem suporte nas laterais | Aviso |
+//! | `CH031` | Lateral à vista coberta por tamponamento | Aviso |
 //!
 //! Os códigos são fixos e **nunca reaproveitados**. De `CH020` em diante são acréscimos à
 //! tabela da especificação, para que "o que não tiver solução vira erro de verificação"
@@ -119,6 +120,7 @@ mod prateleiras;
 mod receita;
 mod saida;
 pub(crate) mod sobreposicao;
+mod tamponamentos;
 mod texto;
 mod uso;
 mod vista;

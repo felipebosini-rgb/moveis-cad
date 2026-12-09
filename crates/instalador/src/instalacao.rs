@@ -6,8 +6,9 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use crate::diario;
 use crate::erro::{Codigo, Erro, Resultado};
-use crate::local::Escopo;
+use crate::local::{Ambiente, Escopo};
 use crate::pacote::{NOME_INSTALACAO, PRODUTO, caminho_no_disco, validar_caminho_relativo};
 
 /// Versão do formato do registro.
@@ -81,6 +82,22 @@ impl Instalacao {
             }
         }
         Ok(())
+    }
+
+    /// Confere os atalhos do registro: só ficam os que são exatamente os atalhos conhecidos do
+    /// programa (Menu Iniciar ou área de trabalho). Os outros são tirados da lista, com aviso, e
+    /// nunca são apagados. Chamada no começo de cada operação que lê o registro.
+    pub fn conferir_atalhos(&mut self, ambiente: &Ambiente, avisos: &mut Vec<String>) {
+        self.atalhos.retain(|atalho| {
+            let conhecido = diario::atalho_conhecido(atalho, ambiente);
+            if !conhecido {
+                avisos.push(format!(
+                    "Ignorei um atalho que não é do programa ({}); ele não foi mexido.",
+                    atalho.display()
+                ));
+            }
+            conhecido
+        });
     }
 
     /// O conteúdo do arquivo, pronto para gravar.

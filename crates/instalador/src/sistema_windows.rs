@@ -13,8 +13,8 @@ use std::ptr;
 
 use windows::Win32::Foundation::RPC_E_CHANGED_MODE;
 use windows::Win32::System::Com::{
-    CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx,
-    CoUninitialize, IPersistFile,
+    CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoCreateInstance,
+    CoInitializeEx, CoUninitialize, IPersistFile,
 };
 use windows::Win32::UI::Shell::{IShellLinkW, ShellLink};
 use windows::core::{Interface, PCWSTR};
@@ -27,13 +27,17 @@ use windows_sys::Win32::Storage::FileSystem::{
 };
 use windows_sys::Win32::System::Registry::{
     HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, KEY_SET_VALUE, KEY_WRITE, REG_DWORD,
-    REG_OPTION_NON_VOLATILE, REG_SZ, RRF_RT_REG_DWORD, RRF_RT_REG_SZ, RegCloseKey, RegCreateKeyExW,
-    RegDeleteTreeW, RegDeleteValueW, RegGetValueW, RegOpenKeyExW, RegSetValueExW,
+    REG_OPTION_NON_VOLATILE, REG_SZ, RRF_NOEXPAND, RRF_RT_REG_DWORD, RRF_RT_REG_EXPAND_SZ,
+    RRF_RT_REG_SZ, RegCloseKey, RegCreateKeyExW, RegDeleteTreeW, RegDeleteValueW, RegGetValueW,
+    RegOpenKeyExW, RegSetValueExW,
 };
 use windows_sys::Win32::UI::Shell::{SHCNE_ASSOCCHANGED, SHCNF_IDLIST, SHChangeNotify};
 
 use crate::local::Escopo;
-use crate::sistema::{Atalho, PROGID, RegistroPrograma, Sistema};
+use crate::sistema::{
+    Atalho, DESCRICAO_TIPO, EstadoAssociacao, EstadoProgid, PROGID, RegistroPrograma, Sistema,
+    comando_do_programa, executavel_do_comando, icone_do_programa, mesmo_caminho,
+};
 
 /// A entrada em "Programas e Recursos" (a chave é nossa; só o instalador a escreve).
 const CHAVE_DESINSTALAR: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\AxiordosArq";
@@ -43,8 +47,6 @@ const CHAVE_CLASSES: &str = r"Software\Classes";
 const CHAVE_VERSAO: &str = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion";
 /// A extensão do projeto.
 const EXTENSAO: &str = ".axarq";
-/// A descrição do tipo de arquivo, como aparece no Explorador.
-const DESCRICAO_TIPO: &str = "Projeto do Axiordos Arq";
 
 /// O sistema real do Windows. Não guarda estado: cada chamada fala direto com o Windows.
 pub struct SistemaWindows;
@@ -150,6 +152,20 @@ impl Sistema for SistemaWindows {
         ler_associacao(raiz(escopo), CHAVE_CLASSES)
     }
 
+    fn associacao_estado(&self, escopo: Escopo) -> io::Result<EstadoAssociacao> {
+        ler_estado_associacao(raiz(escopo), CHAVE_CLASSES)
+    }
+
+    fn associacao_restaurar_estado(
+        &self,
+        escopo: Escopo,
+        estado: &EstadoAssociacao,
+    ) -> io::Result<()> {
+        restaurar_estado_associacao(raiz(escopo), CHAVE_CLASSES, estado)?;
+        avisar_associacao();
+        Ok(())
+    }
+
     fn associacao_gravar(&self, escopo: Escopo, programa: &Path) -> io::Result<()> {
         gravar_associacao(raiz(escopo), CHAVE_CLASSES, programa)?;
         avisar_associacao();
@@ -159,10 +175,10 @@ impl Sistema for SistemaWindows {
     fn associacao_restaurar(
         &self,
         escopo: Escopo,
-        _programa: &Path,
+        programa: &Path,
         anterior: Option<&str>,
     ) -> io::Result<()> {
-        restaurar_associacao(raiz(escopo), CHAVE_CLASSES, anterior)?;
+        restaurar_associacao(raiz(escopo), CHAVE_CLASSES, programa, anterior)?;
         avisar_associacao();
         Ok(())
     }
@@ -311,6 +327,10 @@ fn apagar_arvore(raiz: HKEY, subchave: &str) -> io::Result<()> {
     verificar(rc)
 }
 
+/// Tipos de texto aceitos ao ler: `REG_SZ` e `REG_EXPAND_SZ` (outro programa pode ter gravado a
+/// associação assim). Com `RRF_NOEXPAND` o caminho com `%VAR%` volta como está.
+const TIPOS_DE_TEXTO: u32 = RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ | RRF_NOEXPAND;
+
 /// Lê um valor de texto. `None` se a chave ou o valor não existirem.
 fn ler_texto(raiz: HKEY, subchave: &str, nome: &str) -> io::Result<Option<String>> {
     let sub = wide(subchave);
@@ -322,7 +342,7 @@ fn ler_texto(raiz: HKEY, subchave: &str, nome: &str) -> io::Result<Option<String
             raiz,
             sub.as_ptr(),
             nome.as_ptr(),
-            RRF_RT_REG_SZ,
+            TIPOS_DE_TEXTO,
             ptr::null_mut(),
             ptr::null_mut(),
             &mut tamanho,
@@ -340,7 +360,7 @@ fn ler_texto(raiz: HKEY, subchave: &str, nome: &str) -> io::Result<Option<String
             raiz,
             sub.as_ptr(),
             nome.as_ptr(),
-            RRF_RT_REG_SZ,
+            TIPOS_DE_TEXTO,
             ptr::null_mut(),
             dados.as_mut_ptr().cast(),
             &mut tamanho_lido,
@@ -420,24 +440,102 @@ fn ler_associacao(raiz: HKEY, base: &str) -> io::Result<Option<String>> {
 /// Grava a associação `.axarq` -> ProgID -> comando. O ProgID é gravado antes da extensão, para
 /// que a extensão nunca aponte para um tipo que não existe.
 fn gravar_associacao(raiz: HKEY, base: &str, programa: &Path) -> io::Result<()> {
-    let exe = programa.display().to_string();
     let progid = format!(r"{base}\{PROGID}");
 
     let tipo = criar_chave(raiz, &progid)?;
     gravar_texto(&tipo, "", DESCRICAO_TIPO)?;
     let icone = criar_chave(raiz, &format!(r"{progid}\DefaultIcon"))?;
-    gravar_texto(&icone, "", &format!("\"{exe}\",0"))?;
+    gravar_texto(&icone, "", &icone_do_programa(programa))?;
     let comando = criar_chave(raiz, &format!(r"{progid}\shell\open\command"))?;
-    gravar_texto(&comando, "", &format!("\"{exe}\" \"%1\""))?;
+    gravar_texto(&comando, "", &comando_do_programa(programa))?;
 
     let extensao = criar_chave(raiz, &format!(r"{base}\{EXTENSAO}"))?;
     gravar_texto(&extensao, "", PROGID)?;
     Ok(())
 }
 
+/// O estado atual da associação: o valor de `.axarq` e o ProgID (padrão, ícone e comando), com
+/// `None` para o que não existe. Guardado antes de mexer, para o desfazer voltar exatamente.
+fn ler_estado_associacao(raiz: HKEY, base: &str) -> io::Result<EstadoAssociacao> {
+    let extensao = ler_texto(raiz, &format!(r"{base}\{EXTENSAO}"), "")?;
+    let progid = format!(r"{base}\{PROGID}");
+    let progid = if abrir_chave(raiz, &progid, KEY_READ)?.is_some() {
+        Some(EstadoProgid {
+            descricao: ler_texto(raiz, &progid, "")?,
+            icone: ler_texto(raiz, &format!(r"{progid}\DefaultIcon"), "")?,
+            comando: ler_texto(raiz, &format!(r"{progid}\shell\open\command"), "")?,
+        })
+    } else {
+        None
+    };
+    Ok(EstadoAssociacao { extensao, progid })
+}
+
+/// Volta a associação ao `estado` guardado. A extensão volta primeiro, para que nunca aponte para
+/// um ProgID que já saiu. Um valor que não existia antes é apagado (e a subchave dele também).
+fn restaurar_estado_associacao(
+    raiz: HKEY,
+    base: &str,
+    estado: &EstadoAssociacao,
+) -> io::Result<()> {
+    let extensao = format!(r"{base}\{EXTENSAO}");
+    match &estado.extensao {
+        Some(valor) => gravar_texto(&criar_chave(raiz, &extensao)?, "", valor)?,
+        None => {
+            if let Some(chave) = abrir_chave(raiz, &extensao, KEY_SET_VALUE)? {
+                apagar_valor(&chave, "")?;
+            }
+        }
+    }
+
+    let progid = format!(r"{base}\{PROGID}");
+    let Some(atual) = &estado.progid else {
+        return apagar_arvore(raiz, &progid);
+    };
+    let chave = criar_chave(raiz, &progid)?;
+    match &atual.descricao {
+        Some(valor) => gravar_texto(&chave, "", valor)?,
+        None => apagar_valor(&chave, "")?,
+    }
+    // As subchaves que não existiam antes saem; as que existiam recebem o valor de volta.
+    match &atual.icone {
+        Some(valor) => gravar_texto(
+            &criar_chave(raiz, &format!(r"{progid}\DefaultIcon"))?,
+            "",
+            valor,
+        )?,
+        None => apagar_arvore(raiz, &format!(r"{progid}\DefaultIcon"))?,
+    }
+    match &atual.comando {
+        Some(valor) => gravar_texto(
+            &criar_chave(raiz, &format!(r"{progid}\shell\open\command"))?,
+            "",
+            valor,
+        )?,
+        None => apagar_arvore(raiz, &format!(r"{progid}\shell\open\command"))?,
+    }
+    Ok(())
+}
+
+/// Se o comando do ProgID abre `programa`. Sem ProgID, ou com comando de outro programa, vale
+/// `false`.
+fn progid_abre(raiz: HKEY, base: &str, programa: &Path) -> io::Result<bool> {
+    let comando = ler_texto(raiz, &format!(r"{base}\{PROGID}\shell\open\command"), "")?;
+    Ok(comando
+        .as_deref()
+        .and_then(executavel_do_comando)
+        .is_some_and(|exe| mesmo_caminho(&exe, &programa.display().to_string())))
+}
+
 /// Desfaz a associação, sem mexer no que não é nosso: a extensão só volta ao `anterior` se ainda
-/// apontar para o nosso ProgID; o ProgID só sai se o `anterior` não for ele.
-fn restaurar_associacao(raiz: HKEY, base: &str, anterior: Option<&str>) -> io::Result<()> {
+/// apontar para o nosso ProgID; o ProgID só sai se o `anterior` não for ele e se o comando dele
+/// abrir `programa`.
+fn restaurar_associacao(
+    raiz: HKEY,
+    base: &str,
+    programa: &Path,
+    anterior: Option<&str>,
+) -> io::Result<()> {
     if ler_associacao(raiz, base)?.as_deref() == Some(PROGID) {
         let extensao = format!(r"{base}\{EXTENSAO}");
         match anterior {
@@ -453,7 +551,7 @@ fn restaurar_associacao(raiz: HKEY, base: &str, anterior: Option<&str>) -> io::R
             }
         }
     }
-    if anterior != Some(PROGID) {
+    if anterior != Some(PROGID) && progid_abre(raiz, base, programa)? {
         apagar_arvore(raiz, &format!(r"{base}\{PROGID}"))?;
     }
     Ok(())
@@ -480,7 +578,7 @@ struct ComApartamento {
 impl ComApartamento {
     fn iniciar() -> io::Result<Self> {
         // SAFETY: sem argumento reservado; o retorno diz se o COM foi iniciado por nós.
-        let hr = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+        let hr = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) };
         if hr.is_ok() {
             // S_OK ou S_FALSE (já estava iniciado no mesmo modo): precisa chamar CoUninitialize.
             Ok(ComApartamento { precisa_sair: true })
@@ -529,6 +627,7 @@ fn criar_atalho(atalho: &Atalho) -> windows::core::Result<()> {
 #[cfg(test)]
 mod testes {
     use super::*;
+    use crate::sistema::comando_do_programa;
     use std::os::windows::fs::OpenOptionsExt;
 
     /// Uma subchave de teste própria, apagada ao sair. Nunca toca a instalação real.
@@ -592,7 +691,7 @@ mod testes {
         );
 
         // Restaurar com um anterior: a extensão volta, e o ProgID nosso sai.
-        restaurar_associacao(HKEY_CURRENT_USER, &base, Some("Outro.Programa")).unwrap();
+        restaurar_associacao(HKEY_CURRENT_USER, &base, exe, Some("Outro.Programa")).unwrap();
         assert_eq!(
             ler_associacao(HKEY_CURRENT_USER, &base).unwrap().as_deref(),
             Some("Outro.Programa")
@@ -601,11 +700,56 @@ mod testes {
         assert!(progid.unwrap().is_none());
 
         // Se a extensão já aponta para outro programa, a restauração não a mexe.
-        restaurar_associacao(HKEY_CURRENT_USER, &base, None).unwrap();
+        restaurar_associacao(HKEY_CURRENT_USER, &base, exe, None).unwrap();
         assert_eq!(
             ler_associacao(HKEY_CURRENT_USER, &base).unwrap().as_deref(),
             Some("Outro.Programa")
         );
+    }
+
+    #[test]
+    fn associacao_volta_o_progid_anterior_inteiro() {
+        let teste = SubchaveDeTeste::nova("classes-estado");
+        let base = format!(r"{}\Classes", teste.0);
+        let antigo = Path::new(r"C:\Antiga\axiordos-arq.exe");
+        let novo = Path::new(r"C:\Nova\axiordos-arq.exe");
+
+        gravar_associacao(HKEY_CURRENT_USER, &base, antigo).unwrap();
+        let antes = ler_estado_associacao(HKEY_CURRENT_USER, &base).unwrap();
+        gravar_associacao(HKEY_CURRENT_USER, &base, novo).unwrap();
+        assert_ne!(
+            ler_estado_associacao(HKEY_CURRENT_USER, &base).unwrap(),
+            antes
+        );
+
+        restaurar_estado_associacao(HKEY_CURRENT_USER, &base, &antes).unwrap();
+        assert_eq!(
+            ler_estado_associacao(HKEY_CURRENT_USER, &base).unwrap(),
+            antes
+        );
+        let comando = ler_texto(
+            HKEY_CURRENT_USER,
+            &format!(r"{base}\{PROGID}\shell\open\command"),
+            "",
+        )
+        .unwrap();
+        assert_eq!(
+            comando.as_deref(),
+            Some(comando_do_programa(antigo).as_str())
+        );
+    }
+
+    #[test]
+    fn restaurar_nao_apaga_progid_de_outro_programa() {
+        let teste = SubchaveDeTeste::nova("classes-outro");
+        let base = format!(r"{}\Classes", teste.0);
+        let outro = Path::new(r"C:\Outra\axiordos-arq.exe");
+        let nosso = Path::new(r"C:\Nossa\axiordos-arq.exe");
+
+        gravar_associacao(HKEY_CURRENT_USER, &base, outro).unwrap();
+        restaurar_associacao(HKEY_CURRENT_USER, &base, nosso, None).unwrap();
+        let progid = abrir_chave(HKEY_CURRENT_USER, &format!(r"{base}\{PROGID}"), KEY_READ);
+        assert!(progid.unwrap().is_some());
     }
 
     #[test]

@@ -32,6 +32,16 @@ pub const NOME_INSTALACAO: &str = "instalacao.json";
 /// Prefixo reservado para os arquivos temporários e o diário do instalador.
 pub const PREFIXO_RESERVADO: &str = ".instalador";
 
+/// Extensão dos projetos do usuário. Um `.axarq` nunca é do programa: o pacote o recusa e o motor
+/// nunca move, apaga nem sobrescreve um.
+pub const EXTENSAO_PROJETO: &str = ".axarq";
+
+/// Se o nome (ou o caminho) é de um projeto do usuário: termina em `.axarq`, sem diferenciar
+/// maiúsculas.
+pub fn e_projeto(nome: &str) -> bool {
+    nome.to_ascii_lowercase().ends_with(EXTENSAO_PROJETO)
+}
+
 /// Tamanho máximo do manifesto (JSON).
 pub const MAX_MANIFESTO: u64 = 1 << 20;
 /// Quantidade máxima de arquivos no pacote.
@@ -137,6 +147,9 @@ pub fn validar_caminho_relativo(texto: &str) -> std::result::Result<(), String> 
         }
         if nome_reservado_windows(segmento) {
             return Err("nome reservado pelo Windows".into());
+        }
+        if e_projeto(segmento) {
+            return Err("projeto .axarq não pode ir no pacote".into());
         }
     }
     Ok(())

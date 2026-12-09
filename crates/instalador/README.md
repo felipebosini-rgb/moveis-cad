@@ -1,0 +1,126 @@
+# Instalador do Axiordos Arq (núcleo)
+
+O crate `instalador` tem a parte do instalador que não depende da interface: o pacote do
+programa, a transação (instalar, atualizar, reparar e desinstalar), o diário que desfaz o que
+ficou pela metade e o acesso ao Windows atrás de um trait. Ele tem dois binários:
+
+- `axiordos-arq-instalador`: a linha de comando de teste do instalador. Neste PR é só um jeito
+  de testar o núcleo à mão. A interface do PR 2 vai substituí-la.
+- `empacotar`: gera o pacote do programa (um ZIP com `manifesto.json`) a partir da pasta do
+  build.
+
+## Gerar o instalador final no Windows
+
+O `axiordos-arq-instalador` embute o pacote do programa dentro do próprio `.exe`. Por isso a
+ordem importa: primeiro o pacote, depois o instalador.
+
+1. Gerar o programa em modo de lançamento:
+
+   ```bat
+   cargo build --release -p app
+   ```
+
+   O binário sai em `target\release\axiordos-arq.exe`.
+
+2. Preparar uma pasta só com os arquivos do programa. O empacotador leva **tudo** que estiver
+   dentro da pasta, então não aponte para `target\release` inteiro (ali há arquivos de build que
+   não fazem parte do programa). Crie uma pasta vazia e copie para ela o `axiordos-arq.exe` e os
+   outros arquivos que o programa precisar (se houver). O `axiordos-arq.exe` é obrigatório.
+
+3. Gerar o pacote (use caminhos absolutos):
+
+   ```bat
+   cargo run --release -p instalador --bin empacotar -- --programa C:\dist\programa --versao 1.2.3 --saida C:\dist\pacote.zip
+   ```
+
+   Opções: `--programa <pasta>` (obrigatória), `--cycles <pasta>` (componente opcional, só se
+   existir), `--versao <X>` (obrigatória) e `--saida <pacote.zip>` (obrigatória). O empacotador
+   relê o ZIP que acabou de gerar e confere com a mesma validação do instalador.
+
+4. Apontar a variável para o pacote, com caminho absoluto. O `build.rs` lê o caminho na hora de
+   compilar.
+
+   ```bat
+   set AXARQ_PACOTE_INSTALADOR=C:\dist\pacote.zip
+   ```
+
+   No PowerShell: `$env:AXARQ_PACOTE_INSTALADOR = "C:\dist\pacote.zip"`.
+
+5. Compilar o instalador:
+
+   ```bat
+   cargo build --release -p instalador
+   ```
+
+   O resultado é `target\release\axiordos-arq-instalador.exe`, com o pacote embutido. Para o
+   instalador final, a assinatura digital do `.exe` deve ser feita depois deste passo.
+
+Sem a variável, o `build.rs` embute um ZIP vazio: é o "instalador de desenvolvimento". Ele só
+funciona com `--pacote <zip>`.
+
+Para conferir um pacote sem instalar nada:
+
+```bat
+axiordos-arq-instalador info --pacote C:\dist\pacote.zip
+```
+
+## Formato do pacote
+
+Um ZIP com `manifesto.json` na raiz e os arquivos dos componentes. O manifesto tem:
+
+```json
+{
+  "formato": 1,
+  "produto": "Axiordos Arq",
+  "versao": "1.2.3",
+  "componentes": [
+    {
+      "id": "programa",
+      "obrigatorio": true,
+      "arquivos": [
+        { "caminho": "axiordos-arq.exe", "tamanho": 12345, "sha256": "<hex minúsculo>" }
+      ]
+    }
+  ]
+}
+```
+
+- `formato` é `1`; `produto` é `Axiordos Arq`.
+- O componente `programa` é obrigatório e precisa ter `axiordos-arq.exe`. Outros componentes
+  (como `cycles`) são opcionais.
+- Cada arquivo tem o caminho relativo à pasta do componente, o tamanho em bytes e o SHA-256.
+  O instalador confere os três antes de instalar.
+- Limites: 1 MiB para o manifesto, 20 000 arquivos e 4 GiB no total.
+- O pacote não pode ter caminhos com `..`, nomes reservados pelo Windows (como `CON` ou `NUL`)
+  nem os nomes que o instalador usa para si mesmo (`.instalador-*` e `instalacao.json`).
+
+## Linha de comando
+
+```text
+axiordos-arq-instalador instalar --pasta <dir> [--todos] [--todos-usuarios] [--atalho-area] [--sem-axarq] [--pacote <zip>]
+axiordos-arq-instalador reparar [--pasta <dir>] [--pacote <zip>]
+axiordos-arq-instalador atualizar [--pasta <dir>] [--todos] [--pacote <zip>]
+axiordos-arq-instalador desinstalar [--pasta <dir>] [--apagar-config]
+axiordos-arq-instalador --acao <reparar|desinstalar> [--pasta <dir>]
+axiordos-arq-instalador info [--pacote <zip>]
+```
+
+- `--todos` inclui os componentes opcionais.
+- `--todos-usuarios` escolhe o escopo de todos os usuários (registro em HKLM). Sem ele, a
+  instalação é só para o usuário atual (HKCU).
+- `--acao` é a forma que o Windows grava em "Programas e Recursos" (`UninstallString` e
+  `ModifyPath`). Sem `--pasta`, reparar, atualizar e desinstalar usam a pasta do próprio
+  executável, desde que ela tenha o `instalacao.json`.
+
+## Testes
+
+No Linux (o instalador só compila ali para testes; o acesso ao Windows usa a implementação em
+memória):
+
+```bash
+cargo test -p instalador --lib --bins
+cargo clippy -p instalador --all-targets -- -D warnings
+cargo clippy -p instalador --target x86_64-pc-windows-gnu --all-targets -- -D warnings
+```
+
+Os testes de `sistema_windows` (registro, associação, atalhos e COM) só rodam no Windows.

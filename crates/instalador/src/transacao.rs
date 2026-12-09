@@ -15,13 +15,13 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use crate::diario::{self, Diario, PASTA_ANTERIOR, PASTA_NOVO, Passo};
+use crate::diario::{self, Diario, PASTA_ANTERIOR, PASTA_NOVO, Passo, Trava};
 use crate::erro::{Codigo, Erro, Resultado};
 use crate::instalacao::{ArquivoInstalado, AssociacaoInstalada, Instalacao};
 use crate::local::{self, Ambiente, Escopo};
 use crate::pacote::{
     self, NOME_INSTALACAO, NOME_INSTALADOR, NOME_PROGRAMA, PRODUTO, Pacote, caminho_no_disco,
-    sha256_hex,
+    e_projeto, sha256_hex,
 };
 use crate::registro_de_eventos::RegistroDeEventos;
 use crate::sistema::{Atalho, PROGID, RegistroPrograma, Sistema};
@@ -179,6 +179,9 @@ impl<'m, 'a> Motor<'m, 'a> {
     }
 
     fn criar_pasta(&mut self, pasta: &Path) -> Resultado<()> {
+        if pasta.starts_with(&self.pasta) {
+            conferir_sem_links(&self.pasta, pasta)?;
+        }
         if pasta.is_dir() {
             return Ok(());
         }
@@ -214,6 +217,8 @@ impl<'m, 'a> Motor<'m, 'a> {
 
     /// Cria um arquivo novo (nunca sobrescreve). Quem chama já confere que o caminho está livre.
     fn criar_arquivo(&mut self, caminho: &Path, bytes: &[u8]) -> Resultado<()> {
+        conferir_sem_links(&self.pasta, caminho)?;
+        conferir_nao_e_projeto(caminho)?;
         if let Some(pai) = caminho.parent() {
             self.criar_pasta(pai)?;
         }
@@ -242,6 +247,10 @@ impl<'m, 'a> Motor<'m, 'a> {
 
     /// Move um arquivo para um lugar livre (nunca sobrescreve).
     fn mover(&mut self, de: &Path, para: &Path) -> Resultado<()> {
+        for caminho in [de, para] {
+            conferir_sem_links(&self.pasta, caminho)?;
+            conferir_nao_e_projeto(caminho)?;
+        }
         if para.exists() {
             return Err(Erro::new(
                 Codigo::ArquivoDoUsuario,
@@ -270,6 +279,8 @@ impl<'m, 'a> Motor<'m, 'a> {
 
     /// Tira o arquivo do lugar (vai para uma cópia de segurança), se ele existir.
     fn tirar_do_lugar(&mut self, destino: &Path) -> Resultado<()> {
+        conferir_sem_links(&self.pasta, destino)?;
+        conferir_nao_e_projeto(destino)?;
         if destino.exists() {
             let copia = self.proxima_copia();
             self.mover(destino, &copia)?;
@@ -452,6 +463,73 @@ impl<'m, 'a> Motor<'m, 'a> {
     }
 }
 
+/// Se o componente é link simbólico ou ponto de reparse (junção, por exemplo). No Windows, o bit
+/// `FILE_ATTRIBUTE_REPARSE_POINT` cobre junções e outros reparse points que o `is_symlink` do Rust
+/// pode não reconhecer.
+fn e_link(meta: &fs::Metadata) -> bool {
+    if meta.file_type().is_symlink() {
+        return true;
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+        if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            return true;
+        }
+    }
+    false
+}
+
+/// Confere, com `symlink_metadata`, a raiz da instalação e cada componente de `caminho` abaixo
+/// dela. Recusa (sem tocar em nada) se algum for link ou ponto de reparse, para que nenhuma
+/// operação apague, mova ou escreva fora da pasta por meio de um link. O que ainda não existe
+/// não é problema.
+pub(crate) fn conferir_sem_links(raiz: &Path, caminho: &Path) -> Resultado<()> {
+    let Ok(relativo) = caminho.strip_prefix(raiz) else {
+        return Err(Erro::new(
+            Codigo::CaminhoNaoPermitido,
+            "Caminho fora da pasta do programa.",
+        )
+        .em(caminho));
+    };
+    let mut atual = raiz.to_path_buf();
+    verificar_componente(&atual)?;
+    for parte in relativo.components() {
+        atual.push(parte);
+        verificar_componente(&atual)?;
+    }
+    Ok(())
+}
+
+fn verificar_componente(p: &Path) -> Resultado<()> {
+    match fs::symlink_metadata(p) {
+        Ok(meta) if e_link(&meta) => Err(Erro::new(
+            Codigo::CaminhoNaoPermitido,
+            "Há um link ou atalho de pasta dentro da pasta do programa. Não mexi nele.",
+        )
+        .em(p)),
+        Ok(_) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(Erro::arquivo(p, &e)),
+    }
+}
+
+/// Recusa mexer num projeto `.axarq`, pelo nome, sem diferenciar maiúsculas.
+fn conferir_nao_e_projeto(caminho: &Path) -> Resultado<()> {
+    let projeto = caminho
+        .file_name()
+        .is_some_and(|n| e_projeto(&n.to_string_lossy()));
+    if projeto {
+        return Err(Erro::new(
+            Codigo::ArquivoDoUsuario,
+            "Projeto .axarq do usuário: a operação não mexe nele.",
+        )
+        .em(caminho));
+    }
+    Ok(())
+}
+
 /// Apaga as cópias de segurança e a pasta de preparação, só o que o diário listou. Erros são só
 /// avisos: depois da confirmação, a operação já deu certo.
 fn limpar_copias(pasta: &Path, passos: &[Passo], avisos: &mut Vec<String>) {
@@ -463,6 +541,13 @@ fn limpar_copias(pasta: &Path, passos: &[Passo], avisos: &mut Vec<String>) {
             Passo::Criar { caminho } if caminho.parent() == Some(novo.as_path()) => caminho,
             _ => continue,
         };
+        if conferir_sem_links(pasta, alvo).is_err() {
+            avisos.push(format!(
+                "Não mexi na cópia {}: há um link no caminho.",
+                alvo.display()
+            ));
+            continue;
+        }
         if alvo.is_file()
             && let Err(e) = fs::remove_file(alvo)
         {
@@ -478,30 +563,134 @@ fn limpar_copias(pasta: &Path, passos: &[Passo], avisos: &mut Vec<String>) {
 
 /// Recupera uma operação interrompida, se houver diário na pasta. Diário confirmado só termina a
 /// limpeza; diário não confirmado é desfeito. Devolve `true` se havia o que recuperar.
+///
+/// Esta função não confere os atalhos do diário (não recebe o ambiente). Quem roda uma operação ou
+/// [`recuperar_se_preciso`] já confere; use esta só se souber o que está no diário.
 pub fn recuperar_com(pasta: &Path, sistema: &dyn Sistema) -> Resultado<bool> {
-    // Um temporário de diário sobrado de uma queda de energia não vale nada: sai primeiro.
+    recuperar_no(pasta, sistema, None)
+}
+
+/// Recupera com o sistema deste computador, conferindo também os atalhos do diário contra as
+/// pastas de atalho deste computador.
+pub fn recuperar_se_preciso(pasta: &Path) -> Resultado<bool> {
+    let sistema = crate::sistema::padrao();
+    let ambiente = Ambiente::do_sistema();
+    recuperar_no(pasta, sistema.as_ref(), Some(&ambiente))
+}
+
+/// A recuperação de verdade. A pasta vira absoluta; o diário é lido e conferido (formato, pasta,
+/// caminhos e, com `ambiente`, atalhos) antes de qualquer passo. Diário inválido é erro, e nada
+/// é tocado (nem o temporário do diário).
+fn recuperar_no(
+    pasta: &Path,
+    sistema: &dyn Sistema,
+    ambiente: Option<&Ambiente>,
+) -> Resultado<bool> {
+    let pasta = absoluta(pasta)?;
     if !pasta.is_dir() {
         return Ok(false);
     }
-    diario::apagar_temporario(pasta)?;
-    let Some(diario) = diario::ler(pasta)? else {
+    let Some(diario) = diario::ler(&pasta)? else {
+        // Sem diário: um temporário sobrado de uma queda de energia não vale nada e sai.
+        diario::apagar_temporario(&pasta)?;
         return Ok(false);
     };
+    if let Some(ambiente) = ambiente {
+        diario::conferir_atalhos(&diario, ambiente)?;
+    }
+    diario::apagar_temporario(&pasta)?;
     if diario.confirmada {
         let mut avisos = Vec::new();
-        limpar_copias(pasta, &diario.passos, &mut avisos);
-        diario::apagar(pasta)?;
+        limpar_copias(&pasta, &diario.passos, &mut avisos);
+        diario::apagar(&pasta)?;
     } else {
         let pastas = diario::desfazer(&diario, sistema)?;
-        diario::encerrar(pasta, &pastas)?;
+        diario::encerrar(&pasta, &pastas)?;
     }
     Ok(true)
 }
 
-/// Recupera com o sistema deste computador. Chamada antes de qualquer outra coisa.
-pub fn recuperar_se_preciso(pasta: &Path) -> Resultado<bool> {
-    let sistema = crate::sistema::padrao();
-    recuperar_com(pasta, sistema.as_ref())
+/// A forma absoluta da pasta, sem seguir links. É a que vai para o diário e para o registro, para
+/// que uma recuperação feita de outro diretório ainda encontre tudo.
+fn absoluta(pasta: &Path) -> Resultado<PathBuf> {
+    std::path::absolute(pasta).map_err(|e| Erro::arquivo(pasta, &e))
+}
+
+/// Cria as pastas que faltam até `pasta` (só na instalação) e devolve as que criou, de fora para
+/// dentro. Se uma falha no meio, as que já criou saem.
+fn criar_faltantes(pasta: &Path) -> Resultado<Vec<PathBuf>> {
+    let mut faltam = Vec::new();
+    let mut atual = pasta.to_path_buf();
+    while !atual.exists() {
+        faltam.push(atual.clone());
+        if !atual.pop() {
+            break;
+        }
+    }
+    let mut criadas = Vec::new();
+    for c in faltam.iter().rev() {
+        if let Err(e) = fs::create_dir(c) {
+            limpar_criadas(&criadas);
+            return Err(Erro::arquivo(c, &e));
+        }
+        criadas.push(c.clone());
+    }
+    Ok(criadas)
+}
+
+/// Tira as pastas criadas pela operação que ficaram vazias (de dentro para fora).
+fn limpar_criadas(criadas: &[PathBuf]) {
+    for c in criadas.iter().rev() {
+        let _ = fs::remove_dir(c);
+    }
+}
+
+/// Antes de qualquer passo: a pasta é conferida, a instalação cria o que falta, a trava é tomada
+/// e só então se recupera um diário interrompido. Qualquer recusa acontece antes de mexer em
+/// arquivo nenhum; a única coisa criada é a pasta da instalação, e ela sai se a recusa vier.
+fn preparar_pasta(
+    ctx: &Contexto,
+    pasta: &Path,
+    operacao: &str,
+    registro: &mut RegistroDeEventos,
+) -> Resultado<(Option<Trava>, Vec<PathBuf>)> {
+    local::validar_pasta(pasta, ctx.ambiente)?;
+    let criadas = if operacao == "instalar" {
+        criar_faltantes(pasta)?
+    } else {
+        Vec::new()
+    };
+    match tomar_trava_e_recuperar(ctx, pasta, registro) {
+        Ok(trava) => Ok((trava, criadas)),
+        Err(e) => {
+            limpar_criadas(&criadas);
+            Err(e)
+        }
+    }
+}
+
+/// Toma a trava (se a pasta existe) e recupera um diário interrompido, na ordem.
+fn tomar_trava_e_recuperar(
+    ctx: &Contexto,
+    pasta: &Path,
+    registro: &mut RegistroDeEventos,
+) -> Resultado<Option<Trava>> {
+    if !pasta.is_dir() {
+        return Ok(None);
+    }
+    let trava = Trava::tomar(pasta)?;
+    match recuperar_no(pasta, ctx.sistema, Some(ctx.ambiente)) {
+        Ok(recuperou) => {
+            if recuperou {
+                registro.escrever("diário de uma operação anterior tratado antes de começar");
+            }
+            Ok(Some(trava))
+        }
+        Err(e) => {
+            registro.escrever(&format!("falha na recuperação: {}", e.detalhes()));
+            Err(e)
+        }
+    }
 }
 
 fn sem_registro(pasta: &Path) -> Erro {
@@ -526,18 +715,22 @@ fn executar(
     let caminho_do_registro = registro.caminho().to_path_buf();
     registro.escrever(&format!("início: {operacao} em {}", pasta.display()));
     registro.escrever(&format!("Windows: {}", ctx.sistema.versao_do_windows()));
-    match recuperar_com(pasta, ctx.sistema) {
-        Ok(true) => registro.escrever("diário de uma operação anterior tratado antes de começar"),
-        Ok(false) => {}
-        Err(e) => {
-            registro.escrever(&format!("falha na recuperação: {}", e.detalhes()));
-            return Err(e.com_registro(caminho_do_registro));
-        }
-    }
+    // A pasta é conferida e a trava tomada antes da recuperação (que confere o diário).
+    let (trava, criadas) = match preparar_pasta(ctx, pasta, operacao, &mut registro) {
+        Ok(preparado) => preparado,
+        Err(e) => return Err(e.com_registro(caminho_do_registro)),
+    };
+    // As pastas que a preparação criou entram no diário como passos `CriarPasta`: se a operação
+    // cair ou for desfeita, a recuperação e o desfazer as tiram (só se ficarem vazias).
+    let mut diario = Diario::novo(operacao, pasta);
+    diario.passos = criadas
+        .iter()
+        .map(|c| Passo::CriarPasta { caminho: c.clone() })
+        .collect();
     let mut m = Motor {
         ctx,
         pasta: pasta.to_path_buf(),
-        diario: Diario::novo(operacao, pasta),
+        diario,
         passos: 0,
         copias: 0,
         registro,
@@ -547,7 +740,7 @@ fn executar(
     let resultado = f(&mut m);
     let log = m.registro.caminho().to_path_buf();
     let avisos = std::mem::take(&mut m.avisos);
-    match resultado {
+    let saida = match resultado {
         Ok(resumo) => {
             m.registro.escrever("concluído");
             Ok(Relatorio {
@@ -563,29 +756,42 @@ fn executar(
             m.registro
                 .escrever(&format!("erro: {}", e.detalhes().replace('\n', " | ")));
             if e.codigo == Codigo::MorteSimulada || m.confirmada {
-                return Err(e.com_registro(log));
-            }
-            match m.desfazer() {
-                Ok(()) => {
-                    m.registro.escrever("tudo desfeito");
-                    Err(e.com_registro(log))
-                }
-                Err(e2) => {
-                    m.registro.escrever(&format!(
-                        "não consegui desfazer: {}",
-                        e2.detalhes().replace('\n', " | ")
-                    ));
-                    Err(Erro {
-                        codigo: Codigo::Recuperacao,
-                        mensagem: "A operação falhou e não consegui desfazer tudo. Ao abrir o instalador de novo, ele tenta desfazer o resto.".into(),
-                        caminho: Some(pasta.to_path_buf()),
-                        do_sistema: Some(format!("{}; {}", e.detalhes().replace('\n', " | "), e2.detalhes().replace('\n', " | "))),
-                        registro: Some(log),
-                    })
+                Err(e.com_registro(log))
+            } else {
+                match m.desfazer() {
+                    Ok(()) => {
+                        m.registro.escrever("tudo desfeito");
+                        Err(e.com_registro(log))
+                    }
+                    Err(e2) => {
+                        m.registro.escrever(&format!(
+                            "não consegui desfazer: {}",
+                            e2.detalhes().replace('\n', " | ")
+                        ));
+                        Err(Erro {
+                            codigo: Codigo::Recuperacao,
+                            mensagem: "A operação falhou e não consegui desfazer tudo. Ao abrir o instalador de novo, ele tenta desfazer o resto.".into(),
+                            caminho: Some(pasta.to_path_buf()),
+                            do_sistema: Some(format!("{}; {}", e.detalhes().replace('\n', " | "), e2.detalhes().replace('\n', " | "))),
+                            registro: Some(log),
+                        })
+                    }
                 }
             }
         }
+    };
+    // A trava sai antes da limpeza da pasta (ela é o único arquivo que sobra na pasta). Em erro, as
+    // pastas criadas já saíram pelo desfazer (ou ficaram no diário, para a recuperação).
+    drop(trava);
+    match &saida {
+        // Só sai se estiver vazia: a desinstalação já tirou o que era dela.
+        Ok(_) => {
+            let _ = fs::remove_dir(pasta);
+        }
+        // O desfazer não consegue tirar as pastas enquanto a trava está lá; tiram-se agora.
+        Err(_) => limpar_criadas(&criadas),
     }
+    saida
 }
 
 /// Os componentes escolhidos: o obrigatório, os opcionais (se `todos`) e os que já estavam
@@ -646,6 +852,7 @@ fn conferir_conflitos(
 ) -> Resultado<()> {
     for p in plano {
         let destino = caminho_no_disco(pasta, &p.relativo);
+        conferir_sem_links(pasta, &destino)?;
         if destino.is_dir() {
             return Err(Erro::new(
                 Codigo::ArquivoDoUsuario,
@@ -785,13 +992,13 @@ pub fn instalar(
     pacote: &mut Pacote,
     copia: &Path,
 ) -> Resultado<Relatorio> {
-    let pasta = pedido.pasta.clone();
+    let pasta = absoluta(&pedido.pasta)?;
     let ambiente = ctx.ambiente;
     executar(ctx, &pasta, "instalar", |m| {
         m.etapa("Conferindo o computador", 0.0);
         let sistema = m.ctx.sistema;
         conferir_64_bits(sistema)?;
-        local::validar_pasta(&pasta, ambiente)?;
+        conferir_sem_links(&pasta, &pasta)?;
         if Instalacao::ler(&pasta)?.is_some() {
             return Err(Erro::new(
                 Codigo::Versao,
@@ -799,15 +1006,13 @@ pub fn instalar(
             )
             .em(&pasta));
         }
-        if pasta.exists() {
-            let mut entradas = fs::read_dir(&pasta).map_err(|e| Erro::arquivo(&pasta, &e))?;
-            if entradas.next().is_some() {
-                return Err(Erro::new(
-                    Codigo::PastaOcupada,
-                    "Escolha uma pasta vazia: esta já tem arquivos.",
-                )
-                .em(&pasta));
-            }
+        // A trava do próprio instalador não conta como arquivo da pasta.
+        if pasta.exists() && !diario::so_tem_a_trava(&pasta)? {
+            return Err(Erro::new(
+                Codigo::PastaOcupada,
+                "Escolha uma pasta vazia: esta já tem arquivos.",
+            )
+            .em(&pasta));
         }
         let escolhidos = componentes_escolhidos(pacote, pedido.todos_componentes, &[]);
         let plano = planejar(pacote, &escolhidos, copia)?;
@@ -875,13 +1080,15 @@ pub fn atualizar(
     pacote: &mut Pacote,
     copia: &Path,
 ) -> Resultado<Relatorio> {
-    let pasta = pedido.pasta.clone();
+    let pasta = absoluta(&pedido.pasta)?;
     let ambiente = ctx.ambiente;
     executar(ctx, &pasta, "atualizar", |m| {
         m.etapa("Conferindo o computador", 0.0);
         let sistema = m.ctx.sistema;
         conferir_64_bits(sistema)?;
-        let antigo = Instalacao::ler(&pasta)?.ok_or_else(|| sem_registro(&pasta))?;
+        conferir_sem_links(&pasta, &pasta)?;
+        let mut antigo = Instalacao::ler(&pasta)?.ok_or_else(|| sem_registro(&pasta))?;
+        antigo.conferir_atalhos(ambiente, &mut m.avisos);
         conferir_em_uso(sistema, &pasta, copia, &[NOME_PROGRAMA, NOME_INSTALADOR])?;
         let escolhidos =
             componentes_escolhidos(pacote, pedido.todos_componentes, &antigo.componentes);
@@ -901,6 +1108,9 @@ pub fn atualizar(
             .filter(|a| !novos.contains(&a.caminho.to_lowercase()))
             .cloned()
             .collect();
+        for a in &saem {
+            conferir_sem_links(&pasta, &Instalacao::no_disco(&pasta, a))?;
+        }
 
         m.etapa("Copiando arquivos", 0.05);
         let preparados = m.extrair(pacote, &plano)?;
@@ -911,6 +1121,11 @@ pub fn atualizar(
             m.mover(preparado, &destino)?;
         }
         for a in &saem {
+            if e_projeto(&a.caminho) {
+                m.avisos
+                    .push(format!("Não mexi em {}: é um projeto seu.", a.caminho));
+                continue;
+            }
             let caminho = Instalacao::no_disco(&pasta, a);
             if caminho.is_file() {
                 m.tirar_do_lugar(&caminho)?;
@@ -1009,11 +1224,13 @@ pub fn reparar(
     pacote: &mut Pacote,
     copia: &Path,
 ) -> Resultado<Relatorio> {
-    let pasta = pedido.pasta.clone();
+    let pasta = absoluta(&pedido.pasta)?;
     executar(ctx, &pasta, "reparar", |m| {
         m.etapa("Conferindo o computador", 0.0);
         let sistema = m.ctx.sistema;
-        let antigo = Instalacao::ler(&pasta)?.ok_or_else(|| sem_registro(&pasta))?;
+        conferir_sem_links(&pasta, &pasta)?;
+        let mut antigo = Instalacao::ler(&pasta)?.ok_or_else(|| sem_registro(&pasta))?;
+        antigo.conferir_atalhos(m.ctx.ambiente, &mut m.avisos);
         if pacote.manifesto.versao != antigo.versao {
             return Err(Erro::new(
                 Codigo::Versao,
@@ -1028,6 +1245,11 @@ pub fn reparar(
         let mut conserto: Vec<Planejado> = Vec::new();
         for a in &antigo.arquivos {
             let caminho = Instalacao::no_disco(&pasta, a);
+            // Um projeto do usuário nunca é reposto nem tocado; um link no caminho recusa tudo.
+            if e_projeto(&a.caminho) {
+                continue;
+            }
+            conferir_sem_links(&pasta, &caminho)?;
             if caminho.is_dir() {
                 return Err(Erro::new(
                     Codigo::ArquivoDoUsuario,
@@ -1137,19 +1359,25 @@ pub fn reparar(
 /// Desinstala: remove só o que está no registro (nunca um `.axarq`), a entrada do Windows, a
 /// associação e os atalhos. A pasta sai só se ficou vazia.
 pub fn desinstalar(ctx: &mut Contexto, pedido: &PedidoDesinstalar) -> Resultado<Relatorio> {
-    let pasta = pedido.pasta.clone();
+    let pasta = absoluta(&pedido.pasta)?;
     let ambiente = ctx.ambiente;
     executar(ctx, &pasta, "desinstalar", |m| {
         m.etapa("Conferindo o computador", 0.0);
         let sistema = m.ctx.sistema;
-        let antigo = Instalacao::ler(&pasta)?.ok_or_else(|| sem_registro(&pasta))?;
+        conferir_sem_links(&pasta, &pasta)?;
+        let mut antigo = Instalacao::ler(&pasta)?.ok_or_else(|| sem_registro(&pasta))?;
+        antigo.conferir_atalhos(ambiente, &mut m.avisos);
         // O instalador que roda pode ser a própria cópia dentro da pasta: só o programa conta.
         conferir_em_uso(sistema, &pasta, Path::new(""), &[NOME_PROGRAMA])?;
+        // Antes de mexer em qualquer coisa: um link no caminho de algum arquivo recusa tudo.
+        for a in &antigo.arquivos {
+            conferir_sem_links(&pasta, &Instalacao::no_disco(&pasta, a))?;
+        }
 
         m.etapa("Removendo arquivos", 0.2);
         let mut removidos = Vec::new();
         for a in &antigo.arquivos {
-            if a.caminho.to_lowercase().ends_with(".axarq") {
+            if e_projeto(&a.caminho) {
                 m.avisos
                     .push(format!("Não mexi em {}: é um projeto seu.", a.caminho));
                 continue;
@@ -1173,26 +1401,25 @@ pub fn desinstalar(ctx: &mut Contexto, pedido: &PedidoDesinstalar) -> Resultado<
         }
         m.etapa("Concluindo", 0.8);
         m.tirar_do_lugar(&pasta.join(NOME_INSTALACAO))?;
+        // Os atalhos saem depois do último passo e logo antes da confirmação. Uma queda antes da
+        // confirmação desfaz os arquivos e o registro, e um reparo repõe os atalhos que faltarem;
+        // depois da confirmação nenhum atalho fica órfão.
+        m.etapa("Removendo atalhos", 0.78);
+        for atalho in &antigo.atalhos {
+            if atalho.is_file() {
+                fs::remove_file(atalho).map_err(|e| Erro::arquivo(atalho, &e))?;
+            }
+        }
         m.confirmar()?;
 
         // Depois da confirmação não há mais volta: o que sobra é best-effort.
         m.etapa("Concluindo", 0.95);
-        for atalho in &antigo.atalhos {
-            if atalho.is_file()
-                && let Err(e) = fs::remove_file(atalho)
-            {
-                m.avisos.push(format!(
-                    "Não consegui apagar o atalho {}: {e}",
-                    atalho.display()
-                ));
-            }
-        }
         if pedido.apagar_config {
             limpar_configuracao(ambiente, &mut m.avisos);
         }
         let pastas = pastas_de(&pasta, &removidos);
         m.finalizar(&pastas);
-        if pasta.exists() {
+        if pasta.exists() && !diario::so_tem_a_trava(&pasta)? {
             m.avisos.push(format!(
                 "A pasta {} ficou com arquivos que não são do programa; mantive a pasta.",
                 pasta.display()

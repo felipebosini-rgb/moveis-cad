@@ -90,8 +90,10 @@ fn chave(texto: &str) -> String {
 }
 
 /// Confere a pasta escolhida para a instalação. Recusa: relativa, raiz de unidade, rede (UNC),
-/// caminho com `..` ou com `:` (fluxo alternativo), e a própria pasta do Windows, de Arquivos de
-/// Programas, do usuário, da área de trabalho ou dos documentos (sem subpasta).
+/// caminho com `..` ou com `:` (fluxo alternativo), segmento com ponto ou espaço no fim, nome
+/// reservado pelo Windows, e a própria pasta do Windows, de Arquivos de Programas, dos usuários,
+/// do usuário, da área de trabalho, dos documentos, de dados do aplicativo ou de dados comuns
+/// (sem subpasta). Os nomes são comparados como texto (ver também a pendência sobre nomes 8.3).
 pub fn validar_pasta(pasta: &Path, ambiente: &Ambiente) -> Resultado<()> {
     let texto = pasta.to_str().ok_or_else(|| {
         Erro::new(
@@ -127,6 +129,22 @@ pub fn validar_pasta(pasta: &Path, ambiente: &Ambiente) -> Resultado<()> {
     if segmentos.iter().any(|x| *x == "." || *x == "..") {
         return Err(recusa("o caminho não pode ter \".\" ou \"..\""));
     }
+    if segmentos
+        .iter()
+        .any(|x| x.ends_with('.') || x.ends_with(' '))
+    {
+        return Err(recusa(
+            "um nome de pasta não pode terminar com ponto ou espaço",
+        ));
+    }
+    if segmentos
+        .iter()
+        .any(|x| crate::pacote::nome_reservado_windows(x))
+    {
+        return Err(recusa(
+            "um nome de pasta é reservado pelo Windows (CON, NUL, COM1, LPT1 e parecidos)",
+        ));
+    }
     if resto.contains(':') {
         return Err(recusa("o caminho não pode ter \":\""));
     }
@@ -153,6 +171,18 @@ pub fn validar_pasta(pasta: &Path, ambiente: &Ambiente) -> Resultado<()> {
             .valor("USERPROFILE")
             .map(|u| chave(&format!("{u}\\{pasta}")))
     }))
+    .chain(
+        ["LOCALAPPDATA", "APPDATA", "ProgramData", "PUBLIC"]
+            .iter()
+            .filter_map(|nome| ambiente.valor(nome))
+            .map(chave),
+    )
+    .chain(
+        ambiente
+            .valor("USERPROFILE")
+            .and_then(|u| Path::new(u).parent())
+            .map(|p| chave(&p.display().to_string())),
+    )
     .collect();
     if protegidas.contains(&atual) {
         return Err(recusa(

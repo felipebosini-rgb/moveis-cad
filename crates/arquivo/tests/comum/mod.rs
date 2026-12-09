@@ -777,6 +777,92 @@ pub fn projeto_completo_v14() -> Projeto {
     p
 }
 
+/// O projeto do exemplo da versão 16 (o [`projeto_completo_v15`] mais dois móveis de um trecho
+/// com arremate, contra a parede): um com o arremate esquerdo (folga 40 mm) e o superior (folga
+/// 180 mm), com a sobra e o retorno de fábrica; e um com o arremate direito (folga 25 mm) de
+/// material próprio (o do fundo), sobra 0 e retorno 0.
+pub fn projeto_completo_v16() -> Projeto {
+    use modelo::{Acabamentos, Arremate, Conteudo, Id, Medida, Movel, Receita, Vao};
+    fn fixo<T>(n: u128) -> Id<T> {
+        Id::de_uuid(Uuid::from_u128(n))
+    }
+    let mut p = projeto_completo_v15();
+    let origem = p
+        .obter(fixo::<Movel>(0x79))
+        .expect("o cabideiro existe")
+        .clone();
+    let receita_origem = origem.receita.as_ref().expect("o cabideiro tem receita");
+    let caixa = receita_origem.trechos[0].caixa.clone();
+    let com_arremate = |nome: &str, arremates: [Option<Arremate>; 3]| {
+        let acabamentos = Acabamentos {
+            arremate: arremates,
+            ..Default::default()
+        };
+        let mut receita = Receita::um_trecho(
+            receita_origem.motor,
+            caixa.clone(),
+            Vao {
+                no: 0,
+                conteudo: Conteudo::Livre(Vec::new()),
+            },
+            Vec::new(),
+            receita_origem.padrao.clone(),
+            1,
+        );
+        receita.trechos[0].acabamentos = acabamentos;
+        let mut movel: Movel = origem.clone();
+        movel.nome = nome.into();
+        movel.ajustes = Vec::new();
+        movel.encostado_em = None;
+        movel.receita = Some(receita);
+        movel
+    };
+    let roupeiro = com_arremate(
+        "Roupeiro com arremate",
+        [
+            Some(Arremate {
+                folga: Medida::de_decimos(400),
+                sobra: None,
+                retorno: None,
+                material: None,
+            }),
+            None,
+            Some(Arremate {
+                folga: Medida::de_decimos(1800),
+                sobra: None,
+                retorno: None,
+                material: None,
+            }),
+        ],
+    );
+    let proprio = com_arremate(
+        "Arremate de material próprio",
+        [
+            None,
+            Some(Arremate {
+                folga: Medida::de_decimos(250),
+                sobra: Some(Medida::ZERO),
+                retorno: Some(Medida::ZERO),
+                material: Some(caixa.material_fundo),
+            }),
+            None,
+        ],
+    );
+    p.transacao("móveis com arremate", |tx| {
+        for (n, mut movel) in [(0x7c, roupeiro), (0x7d, proprio)] {
+            movel.numero = tx.alterar_meta(|m| {
+                let numero = m.proximo_numero_movel.max(1);
+                m.proximo_numero_movel = numero.saturating_add(1);
+                numero
+            });
+            tx.inserir_com_id(fixo(n), movel)?;
+        }
+        Ok(())
+    })
+    .expect("os móveis com arremate entram no exemplo v16");
+    p
+}
+
 /// O projeto do exemplo da versão 15: o da 14 (com o aéreo de tamponamento) mais um móvel em L com
 /// canto diagonal (`TipoDeCanto::Diagonal`, cópia da torre `0x78` só com os dois primeiros trechos,
 /// a porta de canto e a ferragem de canto da versão 12) e uma fita no recorte de uma chapa da torre

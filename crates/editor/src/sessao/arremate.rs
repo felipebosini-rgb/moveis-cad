@@ -1,0 +1,161 @@
+//! O arremate contra parede e teto na sessão (motor 13): marcar e tirar um lado, mudar a folga de
+//! um lado, e a sobra, o retorno e o material comuns a todos os lados marcados do trecho. Cada
+//! ação é **um passo** de desfazer ([`EdicaoDoMovel::Arremate`] e [`EdicaoDoMovel::ArremateDoTrecho`]).
+//! A tela pergunta antes com [`Sessao::arremates_do_trecho`], que diz o que pode ser marcado e por
+//! quê; a validação do modelo recusa de novo o que sobrar (com a mesma frase).
+
+use modelo::{Arremate, Id, LadoDoArremate, Material, Medida, Movel, recusa_do_arremate};
+
+use super::Sessao;
+use crate::movel::{EdicaoDoMovel, ErroEdicao, ResultadoDaEdicao};
+
+/// A folga com que um lado novo nasce, em mm (a que a tela mostra antes de a pessoa mudar).
+pub const FOLGA_PADRAO_DO_ARREMATE_MM: f64 = 30.0;
+
+/// Um lado do trecho, como a tela o mostra.
+#[derive(Clone, Debug, PartialEq)]
+pub struct EstadoDoArremate {
+    pub lado: LadoDoArremate,
+    /// O trecho tem o arremate nesse lado.
+    pub marcado: bool,
+    /// A folga do lado, se ele está marcado (`None` se não está).
+    pub folga: Option<Medida>,
+    /// Pode ser marcado (falso no lado que encosta no canto, no superior do canto diagonal e no
+    /// superior de quem passa num canto com o que para mais alto).
+    pub permitido: bool,
+    /// Por que não pode ser marcado (a frase do modelo); `None` se pode.
+    pub motivo: Option<String>,
+}
+
+impl Sessao {
+    /// Os três lados do trecho `trecho` do móvel `movel` (esquerdo, direito, superior), com o que
+    /// está marcado e o que pode ser. `None` se o móvel não tem receita ou o trecho não existe.
+    pub fn arremates_do_trecho(
+        &self,
+        movel: Id<Movel>,
+        trecho: usize,
+    ) -> Option<[EstadoDoArremate; 3]> {
+        let r = self.projeto.obter(movel)?.receita.as_ref()?;
+        let t = r.trechos.get(trecho)?;
+        let materiais = self.projeto.materiais();
+        let espessura_de = |id: Id<Material>| {
+            materiais
+                .obter(id)
+                .filter(|m| m.e_chapa())
+                .and_then(|m| m.espessura())
+        };
+        Some(LadoDoArremate::TODOS.map(|lado| {
+            let recusa = recusa_do_arremate(r, trecho, lado, &espessura_de);
+            let arremate = t.acabamentos.arremate_do_lado(lado);
+            EstadoDoArremate {
+                lado,
+                marcado: arremate.is_some(),
+                folga: arremate.map(|a| a.folga),
+                permitido: recusa.is_none(),
+                motivo: recusa.map(|x| x.to_string()),
+            }
+        }))
+    }
+
+    /// Marca o lado (com a folga dada, ou a padrão de 30 mm se `folga` é `None`, e a sobra, o retorno
+    /// e o material comuns do trecho) ou, se ele já está marcado, tira (a folga é ignorada). Um
+    /// passo de desfazer. Recusa, sem mudar nada, o lado que não pode ser marcado.
+    pub fn alternar_arremate(
+        &mut self,
+        movel: Id<Movel>,
+        trecho: usize,
+        lado: LadoDoArremate,
+        folga: Option<Medida>,
+    ) -> Result<ResultadoDaEdicao, ErroEdicao> {
+        let estado = self
+            .arremates_do_trecho(movel, trecho)
+            .ok_or(ErroEdicao::TrechoInexistente(trecho))?[lado.indice()]
+        .clone();
+        // O lado novo leva a sobra, o retorno e o material de um lado já marcado do trecho (o que
+        // a tela mostra), para não sair com outra sobra ou outra chapa que os outros.
+        let comum = self
+            .projeto
+            .obter(movel)
+            .and_then(|m| m.receita.as_ref())
+            .and_then(|r| r.trechos.get(trecho))
+            .and_then(|t| t.acabamentos.primeiro_arremate_marcado());
+        let arremate = if estado.marcado {
+            None
+        } else {
+            if let Some(motivo) = estado.motivo {
+                return Err(ErroEdicao::Arremate(motivo));
+            }
+            let folga = match folga {
+                Some(f) => f,
+                None => Medida::de_mm(FOLGA_PADRAO_DO_ARREMATE_MM).ok_or(ErroEdicao::Arremate(
+                    "a folga padrão do arremate não cabe".into(),
+                ))?,
+            };
+            Some(Arremate {
+                folga,
+                sobra: comum.and_then(|a| a.sobra),
+                retorno: comum.and_then(|a| a.retorno),
+                material: comum.and_then(|a| a.material),
+            })
+        };
+        self.editar_movel(
+            movel,
+            EdicaoDoMovel::Arremate {
+                trecho,
+                lado,
+                arremate,
+            },
+        )
+    }
+
+    /// Muda a folga de um lado marcado, em mm. A faixa (0,1 a 300 mm na lateral, 600 no superior)
+    /// é a do modelo: a recusa vem da validação com a frase dele. Um passo de desfazer.
+    pub fn mudar_folga_do_arremate(
+        &mut self,
+        movel: Id<Movel>,
+        trecho: usize,
+        lado: LadoDoArremate,
+        folga_mm: f64,
+    ) -> Result<ResultadoDaEdicao, ErroEdicao> {
+        let atual = self
+            .projeto
+            .obter(movel)
+            .and_then(|m| m.receita.as_ref())
+            .and_then(|r| r.trechos.get(trecho))
+            .and_then(|t| t.acabamentos.arremate_do_lado(lado))
+            .ok_or(ErroEdicao::SemAlvo("o lado não tem arremate marcado"))?;
+        let folga = Medida::de_mm(folga_mm).ok_or(ErroEdicao::Arremate(
+            "a folga do arremate precisa ser um número de mm".into(),
+        ))?;
+        self.editar_movel(
+            movel,
+            EdicaoDoMovel::Arremate {
+                trecho,
+                lado,
+                arremate: Some(Arremate { folga, ..atual }),
+            },
+        )
+    }
+
+    /// Muda a sobra (`None` = o padrão), o retorno (`None` = o padrão; `Some(0)` = sem retorno) e
+    /// o material (`None` = o da frente) de **todos** os lados marcados do trecho, num passo de
+    /// desfazer. Recusa, sem mudar nada, se nenhum lado está marcado.
+    pub fn aplicar_arremate_do_trecho(
+        &mut self,
+        movel: Id<Movel>,
+        trecho: usize,
+        material: Option<Id<Material>>,
+        sobra: Option<Medida>,
+        retorno: Option<Medida>,
+    ) -> Result<ResultadoDaEdicao, ErroEdicao> {
+        self.editar_movel(
+            movel,
+            EdicaoDoMovel::ArremateDoTrecho {
+                trecho,
+                material,
+                sobra,
+                retorno,
+            },
+        )
+    }
+}

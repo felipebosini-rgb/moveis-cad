@@ -19,9 +19,10 @@ use editor::{
     PapelDaFita, PapelDoMaterial, ParametrosDoMovel, Sessao, ler_medida,
 };
 use modelo::{
-    Base, Canto, Fundo, Id, ItemFerragem, JuncaoCaixa, Lado, LadoDoTamponamento, LadoPorta,
-    Material, Medida, Movel, PadraoConstrutivo, Parede, Passa, RegraFuracao, Sentido, Sobreposicao,
-    Tamanho, Tampo, Tamponamento, TipoDeCanto, TipoFrente, Transformacao, nome_do_trecho,
+    Arremate, Base, Canto, Fundo, Id, ItemFerragem, JuncaoCaixa, Lado, LadoDoArremate,
+    LadoDoTamponamento, LadoPorta, Material, Medida, Movel, PadraoConstrutivo, Parede, Passa,
+    RegraFuracao, Sentido, Sobreposicao, Tamanho, Tampo, Tamponamento, TipoDeCanto, TipoFrente,
+    Transformacao, nome_do_trecho,
 };
 
 use crate::formato;
@@ -111,6 +112,24 @@ pub enum Acao {
     /// O avanço do tamponamento dos lados marcados (campo em mm; vazio = o padrão). O material
     /// que já está lá fica.
     TamponamentoDoAvanco,
+    /// Marca ou tira o arremate do lado do trecho que o painel mostra (um passo de desfazer).
+    Arremate {
+        lado: LadoDoArremate,
+    },
+    /// A folga do arremate do lado marcado (campo em mm; obrigatória).
+    ArremateDaFolga {
+        lado: LadoDoArremate,
+    },
+    /// O material do arremate de todos os lados marcados do trecho (`None` = o da frente). A
+    /// sobra e o retorno que já estão lá ficam.
+    ArremateDoMaterial {
+        codigo: Option<String>,
+    },
+    /// A sobra do arremate dos lados marcados (campo em mm; vazio = o padrão de 10 mm).
+    ArremateDaSobra,
+    /// O retorno do arremate dos lados marcados (campo em mm; vazio = o padrão de 50 mm; 0 =
+    /// sem retorno).
+    ArremateDoRetorno,
     /// Sem canto de parede para encaixar: o botão fica apagado e o clique só explica.
     CantoAberto,
     /// Encaixa o móvel no canto que é a identidade do encaixe: a parede do fundo e a do lado
@@ -262,6 +281,43 @@ fn tamponamento_do_primeiro_marcado(
 ) -> Option<Tamponamento> {
     let r = sessao.projeto().obter(movel)?.receita.as_ref()?;
     r.trechos.get(trecho)?.acabamentos.primeiro_marcado()
+}
+
+/// O arremate do lado `lado` do trecho, se ele está marcado.
+fn arremate_do_lado_do_trecho(
+    sessao: &Sessao,
+    movel: Id<Movel>,
+    trecho: usize,
+    lado: LadoDoArremate,
+) -> Option<Arremate> {
+    let r = sessao.projeto().obter(movel)?.receita.as_ref()?;
+    r.trechos.get(trecho)?.acabamentos.arremate_do_lado(lado)
+}
+
+/// O arremate do primeiro lado marcado do trecho: a sobra, o retorno e o material que o painel
+/// mostra para os lados marcados.
+fn arremate_do_primeiro_marcado(
+    sessao: &Sessao,
+    movel: Id<Movel>,
+    trecho: usize,
+) -> Option<Arremate> {
+    let r = sessao.projeto().obter(movel)?.receita.as_ref()?;
+    r.trechos
+        .get(trecho)?
+        .acabamentos
+        .primeiro_arremate_marcado()
+}
+
+/// A sobra ou o retorno digitados: vazio = o padrão (`None`), zero = sem (`Some(0)`), senão a
+/// medida em mm.
+fn medida_de_arremate_opcional(texto: &str) -> Result<Option<Medida>, String> {
+    if texto.trim().is_empty() {
+        return Ok(None);
+    }
+    if e_zero_digitado(texto) {
+        return Ok(Some(Medida::ZERO));
+    }
+    medida_positiva(texto).map(Some)
 }
 
 fn nome_do_tipo(t: TipoFrente) -> &'static str {
@@ -612,6 +668,97 @@ pub fn montar(sessao: &Sessao, catalogo: &CatalogoDaEmpresa, movel: Id<Movel>) -
             }
             secoes.push(SecaoDoPainel {
                 titulo: "TAMPONAMENTO".into(),
+                linhas,
+            });
+        }
+
+        // Arremate por trecho (motor 13): um botão por lado (esquerdo, direito, superior). Cada
+        // lado marcado tem a sua folga; sobra, retorno e material valem para todos os marcados.
+        if let Some(estados) = sessao.arremates_do_trecho(movel, p.trecho) {
+            let rotulos = ["Esq.", "Dir.", "Sup."];
+            // Um motivo por lado recusado, numa linha só.
+            let motivo = estados
+                .iter()
+                .filter_map(|e| {
+                    Some(format!(
+                        "{}: {}",
+                        rotulos[e.lado.indice()],
+                        e.motivo.as_deref()?
+                    ))
+                })
+                .collect::<Vec<_>>()
+                .join(" · ");
+            let b = estados
+                .iter()
+                .map(|e| {
+                    c.botao_com(
+                        rotulos[e.lado.indice()],
+                        e.marcado,
+                        e.permitido || e.marcado,
+                        Acao::Arremate { lado: e.lado },
+                    )
+                })
+                .collect();
+            let mut linhas = Construtor::linhas("Arremate", &motivo, 0, b);
+            if estados.iter().any(|e| e.marcado) {
+                for e in estados.iter().filter(|e| e.marcado) {
+                    let folga = arremate_do_lado_do_trecho(sessao, movel, p.trecho, e.lado)
+                        .map_or(String::new(), |a| medida_em_mm(a.folga));
+                    linhas.push(c.campo(
+                        &format!("Folga {} (mm)", rotulos[e.lado.indice()]),
+                        "da face de fora do móvel até a parede ou o teto",
+                        0,
+                        folga,
+                        Acao::ArremateDaFolga { lado: e.lado },
+                    ));
+                }
+                let atual = arremate_do_primeiro_marcado(sessao, movel, p.trecho);
+                let material = atual.and_then(|a| a.material);
+                let nome_do_material = material
+                    .and_then(|id| projeto.obter(id))
+                    .map_or("o da frente".to_owned(), |m| m.nome.clone());
+                let codigo_atual = material
+                    .and_then(|id| projeto.obter(id))
+                    .map(|m| m.codigo.clone());
+                let mut b = vec![c.botao(
+                    "o da frente",
+                    material.is_none(),
+                    Acao::ArremateDoMaterial { codigo: None },
+                )];
+                b.extend(catalogo.chapas().take(MAXIMO_DE_OPCOES).map(|m| {
+                    let ativo = codigo_atual.as_deref() == Some(m.codigo.as_str());
+                    c.botao(
+                        m.codigo.clone(),
+                        ativo,
+                        Acao::ArremateDoMaterial {
+                            codigo: Some(m.codigo.clone()),
+                        },
+                    )
+                }));
+                linhas.extend(Construtor::linhas("Material", &nome_do_material, 0, b));
+                let sobra = atual
+                    .and_then(|a| a.sobra)
+                    .map_or(String::new(), medida_em_mm);
+                linhas.push(c.campo(
+                    "Sobra (mm)",
+                    "vazio = 10; a sobra vai só na peça da frente",
+                    0,
+                    sobra,
+                    Acao::ArremateDaSobra,
+                ));
+                let retorno = atual
+                    .and_then(|a| a.retorno)
+                    .map_or(String::new(), medida_em_mm);
+                linhas.push(c.campo(
+                    "Retorno (mm)",
+                    "vazio = 50; 0 = sem retorno",
+                    0,
+                    retorno,
+                    Acao::ArremateDoRetorno,
+                ));
+            }
+            secoes.push(SecaoDoPainel {
+                titulo: "ARREMATE".into(),
                 linhas,
             });
         }
@@ -1350,6 +1497,36 @@ fn executar_e_deixar_copias(
                 .map_err(|e| e.to_string());
         }
         Acao::TamponamentoDoAvanco => return Err("Informe o avanço no campo.".into()),
+        Acao::Arremate { lado } => {
+            return sessao
+                .alternar_arremate(movel, trecho, *lado, None)
+                .map(|r| r.pendencias().iter().map(ToString::to_string).collect())
+                .map_err(|e| e.to_string());
+        }
+        Acao::ArremateDoMaterial { codigo } => {
+            let material = match codigo {
+                Some(c) => Some(
+                    sessao
+                        .trazer_material_do_catalogo(catalogo, c)
+                        .map_err(|e| e.to_string())?,
+                ),
+                None => None,
+            };
+            let atual = arremate_do_primeiro_marcado(sessao, movel, trecho);
+            return sessao
+                .aplicar_arremate_do_trecho(
+                    movel,
+                    trecho,
+                    material,
+                    atual.and_then(|a| a.sobra),
+                    atual.and_then(|a| a.retorno),
+                )
+                .map(|r| r.pendencias().iter().map(ToString::to_string).collect())
+                .map_err(|e| e.to_string());
+        }
+        Acao::ArremateDaFolga { .. } | Acao::ArremateDaSobra | Acao::ArremateDoRetorno => {
+            return Err("Informe o valor no campo.".into());
+        }
         Acao::Gaveteiro { no, gavetas } => {
             let corredica = ferragem(sessao, catalogo, "corrediça", e_corredica)?;
             let puxador = ferragem(sessao, catalogo, "puxador", e_puxador).ok();
@@ -1571,6 +1748,29 @@ pub(crate) fn executar_campo(
                 tamponamento_do_primeiro_marcado(sessao, movel, trecho).and_then(|t| t.material);
             return sessao
                 .aplicar_tamponamento_do_trecho(movel, trecho, material, avanco)
+                .map(|r| r.pendencias().iter().map(ToString::to_string).collect())
+                .map_err(|e| e.to_string());
+        }
+        Acao::ArremateDaFolga { lado } => {
+            let trecho = sessao.parametros_do_movel(movel).map_or(0, |p| p.trecho);
+            let folga = medida(texto)?;
+            return sessao
+                .mudar_folga_do_arremate(movel, trecho, *lado, folga.mm())
+                .map(|r| r.pendencias().iter().map(ToString::to_string).collect())
+                .map_err(|e| e.to_string());
+        }
+        Acao::ArremateDaSobra | Acao::ArremateDoRetorno => {
+            let trecho = sessao.parametros_do_movel(movel).map_or(0, |p| p.trecho);
+            let digitado = medida_de_arremate_opcional(texto)?;
+            let atual = arremate_do_primeiro_marcado(sessao, movel, trecho);
+            let (sobra, retorno) = if matches!(acao, Acao::ArremateDaSobra) {
+                (digitado, atual.and_then(|a| a.retorno))
+            } else {
+                (atual.and_then(|a| a.sobra), digitado)
+            };
+            let material = atual.and_then(|a| a.material);
+            return sessao
+                .aplicar_arremate_do_trecho(movel, trecho, material, sobra, retorno)
                 .map(|r| r.pendencias().iter().map(ToString::to_string).collect())
                 .map_err(|e| e.to_string());
         }
@@ -2083,6 +2283,8 @@ pub(crate) mod testes {
                 "TAMPO",
                 "LATERAL À VISTA",
                 "TAMPONAMENTO",
+                // O arremate vem logo depois do tamponamento, como ele (motor 13).
+                "ARREMATE",
                 "MATERIAIS",
                 "VÃOS",
                 "FRENTES"
@@ -3894,5 +4096,65 @@ pub(crate) mod testes {
         assert_eq!(linha(&depois).detalhe, "nenhum vão largo");
         let b = botao(&depois, "VÃOS", "Vãos largos", "Dividir vãos largos");
         assert!(!b.habilitado);
+    }
+
+    #[test]
+    fn arremate_fica_abaixo_do_tamponamento_e_os_campos_mudam_o_modelo() {
+        use modelo::{LadoDoArremate, Medida};
+        let c = catalogo();
+        let mut s = Sessao::nova();
+        let m = s
+            .inserir_movel_de_partida(&pedido_do_ponto(PontoDePartida::Balcao), &c)
+            .unwrap();
+        let p = montar(&s, &c, m).unwrap();
+        let titulos: Vec<&str> = p.secoes.iter().map(|s| s.titulo.as_str()).collect();
+        let posicao = |t: &str| titulos.iter().position(|x| *x == t);
+        assert!(posicao("ARREMATE") > posicao("TAMPONAMENTO"), "{titulos:?}");
+
+        // Marcar o esquerdo: aparecem a folga do lado, a sobra e o retorno (vazios = o padrão).
+        let b = botao(&p, "ARREMATE", "Arremate", "Esq.").clone();
+        clicar(&mut s, &c, m, &p, &b);
+        let p = montar(&s, &c, m).unwrap();
+        let campo = |p: &Painel, titulo: &str| {
+            p.secoes
+                .iter()
+                .flat_map(|s| s.linhas.iter())
+                .find(|l| l.titulo == titulo)
+                .and_then(|l| l.campo.clone())
+                .unwrap_or_else(|| panic!("campo {titulo}"))
+        };
+        let folga = campo(&p, "Folga Esq. (mm)");
+        assert_eq!(folga.1, "30");
+        executar_campo(&mut s, &c, m, &p.acoes[folga.0], "40").unwrap();
+        let sobra = campo(&p, "Sobra (mm)");
+        assert_eq!(sobra.1, "");
+        executar_campo(&mut s, &c, m, &p.acoes[sobra.0], "25").unwrap();
+        let retorno = campo(&p, "Retorno (mm)");
+        assert_eq!(retorno.1, "");
+        executar_campo(&mut s, &c, m, &p.acoes[retorno.0], "0").unwrap();
+
+        let arremate = |s: &Sessao| {
+            s.projeto()
+                .obter(m)
+                .unwrap()
+                .receita
+                .as_ref()
+                .unwrap()
+                .trechos[0]
+                .acabamentos
+                .arremate_do_lado(LadoDoArremate::Esquerdo)
+                .unwrap()
+        };
+        let a = arremate(&s);
+        assert_eq!(a.folga, Medida::de_mm(40.0).unwrap());
+        assert_eq!(a.sobra, Some(Medida::de_mm(25.0).unwrap()));
+        assert_eq!(a.retorno, Some(Medida::ZERO), "0 = sem retorno");
+
+        // Campo vazio volta ao padrão: sem sobra no modelo (o padrão é 10 mm).
+        let p = montar(&s, &c, m).unwrap();
+        let sobra = campo(&p, "Sobra (mm)");
+        assert_eq!(sobra.1, "25");
+        executar_campo(&mut s, &c, m, &p.acoes[sobra.0], "").unwrap();
+        assert_eq!(arremate(&s).sobra, None);
     }
 }

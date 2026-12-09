@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use crate::catalogo::{ItemFerragem, Material};
 use crate::geometria::Transformacao;
 use crate::id::Id;
-use crate::medida::Medida;
+use crate::medida::{Medida, UM_POR_MM};
 use crate::padrao::PadraoConstrutivo;
 
 /// Quantos níveis a árvore de vãos de uma receita pode ter (o vão da raiz conta 1). A
@@ -175,7 +175,8 @@ pub struct Trecho {
     pub acabamentos: Acabamentos,
 }
 
-/// Os lados de um trecho que levam tamponamento (chapa de acabamento por fora da caixa). Ver
+/// Os lados de um trecho que levam chapa de acabamento por fora da caixa: o tamponamento (a
+/// chapa inteira do lado) e o arremate (a régua que fecha a folga até a parede ou o teto). Ver
 /// [`Trecho::acabamentos`].
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct Acabamentos {
@@ -183,12 +184,21 @@ pub struct Acabamentos {
     /// [`LadoDoTamponamento::indice`]).
     #[serde(default)]
     pub tamponamento: [Option<Tamponamento>; 4],
+    /// Esquerdo, direito, superior (a posição de cada lado é [`LadoDoArremate::indice`]). Sem
+    /// arremate nenhum, a chave não é gravada: o arquivo de quem não usa o arremate sai igual.
+    #[serde(default, skip_serializing_if = "sem_arremate")]
+    pub arremate: [Option<Arremate>; 3],
+}
+
+/// Se nenhum lado tem arremate (o campo então não é gravado).
+fn sem_arremate(arremate: &[Option<Arremate>; 3]) -> bool {
+    arremate.iter().all(Option::is_none)
 }
 
 impl Acabamentos {
-    /// Se nenhum lado tem tamponamento (então o trecho não grava nada disto).
+    /// Se nenhum lado tem tamponamento nem arremate (então o trecho não grava nada disto).
     pub fn e_vazio(&self) -> bool {
-        self.tamponamento.iter().all(Option::is_none)
+        self.tamponamento.iter().all(Option::is_none) && sem_arremate(&self.arremate)
     }
 
     /// O tamponamento do lado `lado`, se há um.
@@ -202,6 +212,19 @@ impl Acabamentos {
         LadoDoTamponamento::TODOS
             .iter()
             .find_map(|lado| self.do_lado(*lado))
+    }
+
+    /// O arremate do lado `lado`, se há um.
+    pub fn arremate_do_lado(&self, lado: LadoDoArremate) -> Option<Arremate> {
+        self.arremate[lado.indice()]
+    }
+
+    /// O arremate do primeiro lado marcado (na ordem de [`LadoDoArremate::TODOS`]), se há um: a
+    /// sobra, o retorno e o material comuns que a tela mostra para o trecho.
+    pub fn primeiro_arremate_marcado(&self) -> Option<Arremate> {
+        LadoDoArremate::TODOS
+            .iter()
+            .find_map(|lado| self.arremate_do_lado(*lado))
     }
 }
 
@@ -272,6 +295,95 @@ pub struct Tamponamento {
 
 /// Maior avanço frontal aceito para um tamponamento, em mm (ver [`Tamponamento::avanco_frontal`]).
 pub const AVANCO_FRONTAL_MAXIMO_MM: f64 = 100.0;
+
+/// Um dos três lados que o arremate pode fechar: a régua entre o móvel e a parede (esquerda e
+/// direita) ou o teto (superior). Não há arremate inferior (fica para depois).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LadoDoArremate {
+    Esquerdo,
+    Direito,
+    Superior,
+}
+
+impl LadoDoArremate {
+    /// Os três lados, na ordem de [`LadoDoArremate::indice`].
+    pub const TODOS: [LadoDoArremate; 3] = [
+        LadoDoArremate::Esquerdo,
+        LadoDoArremate::Direito,
+        LadoDoArremate::Superior,
+    ];
+
+    /// Posição do lado no array de [`Acabamentos::arremate`]: 0 esquerdo, 1 direito, 2 superior.
+    pub const fn indice(self) -> usize {
+        match self {
+            LadoDoArremate::Esquerdo => 0,
+            LadoDoArremate::Direito => 1,
+            LadoDoArremate::Superior => 2,
+        }
+    }
+
+    /// O lado da posição `indice` do array, se existe.
+    pub const fn de_indice(indice: usize) -> Option<LadoDoArremate> {
+        match indice {
+            0 => Some(LadoDoArremate::Esquerdo),
+            1 => Some(LadoDoArremate::Direito),
+            2 => Some(LadoDoArremate::Superior),
+            _ => None,
+        }
+    }
+
+    /// Nome do lado para a pessoa ("esquerdo", "direito", "superior").
+    pub const fn descricao(self) -> &'static str {
+        match self {
+            LadoDoArremate::Esquerdo => "esquerdo",
+            LadoDoArremate::Direito => "direito",
+            LadoDoArremate::Superior => "superior",
+        }
+    }
+}
+
+/// Um arremate: a régua de acabamento que fecha a folga entre o móvel e a parede (ou o teto). Vai
+/// no plano da frente, com um retorno escondido que a prende no móvel. Ver
+/// [`Acabamentos::arremate`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct Arremate {
+    /// Folga medida em obra: da face de fora do móvel (contando o tamponamento) até a parede/teto.
+    pub folga: Medida,
+    /// Sobra para recorte em obra, somada só à peça da frente; `None` = padrão
+    /// ([`SOBRA_PADRAO_DO_ARREMATE`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sobra: Option<Medida>,
+    /// Largura do retorno; `None` = padrão ([`RETORNO_PADRAO_DO_ARREMATE`]); `Some(0)` = sem
+    /// retorno.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retorno: Option<Medida>,
+    /// Chapa do arremate; `None` = o material da frente do trecho.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub material: Option<Id<Material>>,
+}
+
+/// A sobra padrão do arremate, quando a receita não diz outra: 10 mm, somada só à peça da frente
+/// (o recorte em obra), nunca à medida externa do móvel.
+pub const SOBRA_PADRAO_DO_ARREMATE: Medida = Medida::de_um(10 * UM_POR_MM);
+
+/// O retorno padrão do arremate, quando a receita não diz outro: 50 mm.
+pub const RETORNO_PADRAO_DO_ARREMATE: Medida = Medida::de_um(50 * UM_POR_MM);
+
+/// Menor folga aceita para um arremate, em mm (zero não fecha folga nenhuma).
+pub const FOLGA_MINIMA_DO_ARREMATE_MM: f64 = 0.1;
+
+/// Maior folga aceita para um arremate lateral (esquerdo ou direito), em mm.
+pub const FOLGA_MAXIMA_DO_ARREMATE_LATERAL_MM: f64 = 300.0;
+
+/// Maior folga aceita para um arremate superior, em mm.
+pub const FOLGA_MAXIMA_DO_ARREMATE_SUPERIOR_MM: f64 = 600.0;
+
+/// Maior sobra aceita, em mm.
+pub const SOBRA_MAXIMA_DO_ARREMATE_MM: f64 = 50.0;
+
+/// Maior retorno aceito, em mm.
+pub const RETORNO_MAXIMO_DO_ARREMATE_MM: f64 = 150.0;
 
 /// Os dois lados de um trecho que encostam num canto, `[esquerdo, direito]`. O trecho que
 /// **para** num canto encosta pela lateral dada por `virada` do outro (virada `Direita` → lado
@@ -444,6 +556,135 @@ pub fn recusa_do_tamponamento(
         }
     }
     None
+}
+
+/// Por que um lado do trecho não pode levar arremate nesta receita. A frase é o `Display`: a
+/// validação, o motor (pendência) e o editor (motivo) dizem a mesma coisa.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RecusaDoArremate {
+    /// O lado (esquerdo ou direito) encosta no canto: a outra peça do canto ocupa a face.
+    NoCanto { trecho: usize, lado: LadoDoArremate },
+    /// O superior do trecho que passa num canto, quando o que para nele é mais alto: a régua do
+    /// que passa atravessaria a caixa do que para.
+    AlturaNoCanto { trecho: usize, vizinho: usize },
+    /// O superior de um trecho que está num canto diagonal (o que passa ou o que para). O canto
+    /// diagonal ainda não tem arremate superior: a régua não sairia contra a parede certa.
+    CantoDiagonal { trecho: usize },
+}
+
+impl fmt::Display for RecusaDoArremate {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match *self {
+            RecusaDoArremate::NoCanto { trecho, lado } => write!(
+                f,
+                "o lado {} do trecho {} encosta no canto e não leva arremate",
+                lado.descricao(),
+                nome_do_trecho(trecho)
+            ),
+            RecusaDoArremate::CantoDiagonal { .. } => {
+                write!(f, "o canto diagonal ainda não leva arremate superior")
+            }
+            RecusaDoArremate::AlturaNoCanto { trecho, vizinho } => write!(
+                f,
+                "o trecho {} é mais alto que o {} no canto: o arremate superior do {} \
+                 atravessaria o {}",
+                nome_do_trecho(vizinho),
+                nome_do_trecho(trecho),
+                nome_do_trecho(trecho),
+                nome_do_trecho(vizinho)
+            ),
+        }
+    }
+}
+
+/// Se o trecho participa de um canto diagonal, seja o que passa, seja o que para. O canto `i` liga
+/// os trechos `i` e `i + 1` (como em [`lados_de_canto`]).
+fn no_canto_diagonal(receita: &Receita, trecho: usize) -> bool {
+    receita
+        .cantos
+        .iter()
+        .enumerate()
+        .any(|(i, c)| matches!(c.tipo, TipoDeCanto::Diagonal) && (trecho == i || trecho == i + 1))
+}
+
+/// Por que o lado `lado` do trecho `trecho` não pode levar arremate nesta receita, ou `None` se
+/// pode. É a regra que a validação, o motor e o editor usam:
+///
+/// - lado de canto (esquerdo ou direito, ver [`lados_de_canto`]), a mesma regra do tamponamento;
+/// - superior de qualquer trecho de um canto diagonal: o canto diagonal ainda não leva arremate
+///   superior;
+/// - superior do trecho que passa num canto, quando o trecho que para nele tem o topo mais alto.
+///   O topo é a face de cima da caixa mais a espessura do tamponamento superior que sai (ver
+///   `topo_com_tamponamento`); a chapa do arremate não entra na conta. `espessura_de` dá a
+///   espessura de um material de chapa (`None` se não é chapa ou não existe: conta zero).
+///   Topos iguais não recusam: o que para encosta no que passa, sem colidir.
+pub fn recusa_do_arremate(
+    receita: &Receita,
+    trecho: usize,
+    lado: LadoDoArremate,
+    espessura_de: &dyn Fn(Id<Material>) -> Option<Medida>,
+) -> Option<RecusaDoArremate> {
+    receita.trechos.get(trecho)?;
+    let [no_esquerdo, no_direito] = lados_de_canto(receita, trecho);
+    let no_canto = match lado {
+        LadoDoArremate::Esquerdo => no_esquerdo,
+        LadoDoArremate::Direito => no_direito,
+        LadoDoArremate::Superior => false,
+    };
+    if no_canto {
+        return Some(RecusaDoArremate::NoCanto { trecho, lado });
+    }
+    if lado != LadoDoArremate::Superior {
+        return None;
+    }
+    if no_canto_diagonal(receita, trecho) {
+        return Some(RecusaDoArremate::CantoDiagonal { trecho });
+    }
+    for (k, canto) in receita.cantos.iter().enumerate() {
+        let (passa, para) = match canto.passa {
+            Passa::Primeiro => (k, k + 1),
+            Passa::Segundo => (k + 1, k),
+        };
+        if passa != trecho {
+            continue;
+        }
+        if receita.trechos.get(para).is_none() {
+            continue;
+        }
+        let (topo_v, topo_t) = (
+            topo_com_tamponamento(receita, para, espessura_de),
+            topo_com_tamponamento(receita, trecho, espessura_de),
+        );
+        if topo_v > topo_t {
+            return Some(RecusaDoArremate::AlturaNoCanto {
+                trecho,
+                vizinho: para,
+            });
+        }
+    }
+    None
+}
+
+/// O topo do trecho `indice` para a regra do arremate: a face de cima da caixa mais a espessura
+/// do tamponamento superior, se ele sai (existe, não é recusado e o material é chapa). Material
+/// que `espessura_de` não dá conta como zero. Sem receita no índice, zero.
+fn topo_com_tamponamento(
+    receita: &Receita,
+    indice: usize,
+    espessura_de: &dyn Fn(Id<Material>) -> Option<Medida>,
+) -> Medida {
+    let Some(t) = receita.trechos.get(indice) else {
+        return Medida::ZERO;
+    };
+    let espessura = match t.acabamentos.do_lado(LadoDoTamponamento::Superior) {
+        Some(tamp)
+            if recusa_do_tamponamento(receita, indice, LadoDoTamponamento::Superior).is_none() =>
+        {
+            espessura_de(tamp.material.unwrap_or(t.caixa.material_frente)).unwrap_or(Medida::ZERO)
+        }
+        _ => Medida::ZERO,
+    };
+    t.face_de_cima() + espessura
 }
 
 impl Base {

@@ -14,7 +14,7 @@ use crate::malha::Recurso;
 use crate::medida::Medida;
 use crate::movel::{FerragemAplicada, Movel};
 use crate::objeto::IdQualquer;
-use crate::receita::{LadoDoTamponamento, RecusaDoTamponamento};
+use crate::receita::{LadoDoArremate, LadoDoTamponamento, RecusaDoArremate, RecusaDoTamponamento};
 
 /// Por que a camada atual de um desenho 2D não vale.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -265,6 +265,21 @@ pub enum Erro {
         vizinho: usize,
         lado: LadoDoTamponamento,
     },
+    /// Arremate num lado (esquerdo ou direito) do trecho que encosta em canto: a outra peça do
+    /// canto ocupa a face.
+    ArremateNoCanto {
+        movel: Id<Movel>,
+        trecho: usize,
+        lado: LadoDoArremate,
+    },
+    /// Arremate superior do trecho que passa num canto quando o que para nele é mais alto.
+    ArremateAlturaNoCanto {
+        movel: Id<Movel>,
+        trecho: usize,
+        vizinho: usize,
+    },
+    /// Arremate superior de um trecho que está num canto diagonal (ainda sem arremate superior).
+    ArremateCantoDiagonal { movel: Id<Movel>, trecho: usize },
     /// Usinagem extra de um ajuste com origem diferente de
     /// [`OrigemUsinagem::Manual`](crate::OrigemUsinagem::Manual).
     UsinagemExtraNaoManual { objeto: IdQualquer, campo: String },
@@ -465,6 +480,27 @@ impl RecusaDoTamponamento {
                 vizinho,
                 lado,
             },
+        }
+    }
+}
+
+impl RecusaDoArremate {
+    /// O erro da validação para esta recusa, no móvel `movel`.
+    pub(crate) fn para_erro(self, movel: Id<Movel>) -> Erro {
+        match self {
+            RecusaDoArremate::NoCanto { trecho, lado } => Erro::ArremateNoCanto {
+                movel,
+                trecho,
+                lado,
+            },
+            RecusaDoArremate::AlturaNoCanto { trecho, vizinho } => Erro::ArremateAlturaNoCanto {
+                movel,
+                trecho,
+                vizinho,
+            },
+            RecusaDoArremate::CantoDiagonal { trecho } => {
+                Erro::ArremateCantoDiagonal { movel, trecho }
+            }
         }
     }
 }
@@ -755,6 +791,35 @@ impl fmt::Display for Erro {
                     trecho: *trecho,
                     vizinho: *vizinho,
                     lado: *lado,
+                }
+            ),
+            Erro::ArremateNoCanto {
+                movel,
+                trecho,
+                lado,
+            } => write!(
+                f,
+                "móvel {movel}: {}",
+                RecusaDoArremate::NoCanto {
+                    trecho: *trecho,
+                    lado: *lado
+                }
+            ),
+            Erro::ArremateCantoDiagonal { movel, trecho } => write!(
+                f,
+                "móvel {movel}: {}",
+                RecusaDoArremate::CantoDiagonal { trecho: *trecho }
+            ),
+            Erro::ArremateAlturaNoCanto {
+                movel,
+                trecho,
+                vizinho,
+            } => write!(
+                f,
+                "móvel {movel}: {}",
+                RecusaDoArremate::AlturaNoCanto {
+                    trecho: *trecho,
+                    vizinho: *vizinho,
                 }
             ),
             Erro::UsinagemExtraNaoManual { objeto, campo } => write!(

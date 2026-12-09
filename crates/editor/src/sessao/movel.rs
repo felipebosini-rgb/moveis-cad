@@ -2817,6 +2817,10 @@ impl Sessao {
         let mut z = (f64::INFINITY, f64::NEG_INFINITY);
         let mut por_trecho: BTreeMap<u8, (Faixa, Faixa)> = BTreeMap::new();
         for (_, chapa) in self.projeto.chapas_do_movel(movel) {
+            // O arremate não entra na caixa do encaixe (a sobra mudaria a medida do móvel).
+            if !chapa.conta_na_caixa_do_movel() {
+                continue;
+            }
             let Ok(c) = caixa_envolvente(chapa) else {
                 continue;
             };

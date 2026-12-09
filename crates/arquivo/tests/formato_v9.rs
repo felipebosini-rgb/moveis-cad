@@ -242,12 +242,12 @@ fn exemplo_v9_tem_o_que_a_versao_traz() {
 }
 
 #[test]
-fn versao_15_e_recusada_com_o_aviso_de_versao_mais_nova() {
+fn versao_17_e_recusada_com_o_aviso_de_versao_mais_nova() {
     let mut entradas = ler_pasta(&dados("v9"));
     for e in &mut entradas {
         if e.nome == "manifesto.json" {
             let mut m: serde_json::Value = serde_json::from_slice(&e.bytes).unwrap();
-            m["versao_formato"] = serde_json::json!(16);
+            m["versao_formato"] = serde_json::json!(17);
             e.bytes = serde_json::to_vec_pretty(&m).unwrap();
         }
     }
@@ -256,14 +256,14 @@ fn versao_15_e_recusada_com_o_aviso_de_versao_mais_nova() {
         matches!(
             erro,
             ErroPacote::VersaoMaisNova {
-                arquivo: 16,
-                programa: 15
+                arquivo: 17,
+                programa: 16
             }
         ),
         "{erro:?}"
     );
     assert!(
-        erro.to_string().contains("versão 16") && erro.to_string().contains("mais nova"),
+        erro.to_string().contains("versão 17") && erro.to_string().contains("mais nova"),
         "{erro}"
     );
 }

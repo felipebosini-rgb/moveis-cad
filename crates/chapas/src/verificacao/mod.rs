@@ -58,6 +58,8 @@
 //! | `CH029` | Cabideiro em vão raso ou baixo demais para o tubo | Aviso |
 //! | `CH030` | Cabideiro sem suporte nas laterais | Aviso |
 //! | `CH031` | Lateral à vista coberta por tamponamento | Aviso |
+//! | `CH032` | Arremate lateral com folga acima de 150 mm (régua larga empena) | Aviso |
+//! | `CH033` | Arremate com folga menor que a espessura da chapa: sai sem retorno | Aviso |
 //!
 //! Os códigos são fixos e **nunca reaproveitados**. De `CH020` em diante são acréscimos à
 //! tabela da especificação, para que "o que não tiver solução vira erro de verificação"
@@ -97,6 +99,7 @@
 
 mod achado;
 mod afetados;
+mod arremates;
 mod atravessam;
 mod cabideiros;
 mod conferencia;

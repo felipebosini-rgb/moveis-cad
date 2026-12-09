@@ -133,6 +133,13 @@ impl Chapa {
         )
     }
 
+    /// Se a chapa conta na caixa do móvel (encaixe na parede, planta, vistas e cotas). A chapa de
+    /// arremate (`Papel::Fechamento`) fica de fora: a sobra e a folga dela não mudam a medida do
+    /// móvel, que é a da caixa e da frente.
+    pub fn conta_na_caixa_do_movel(&self) -> bool {
+        self.papel != Papel::Fechamento
+    }
+
     /// Nome para a etiqueta e a lista de corte: o dado pelo usuário ou o do papel.
     pub fn nome_exibido(&self) -> &str {
         self.nome

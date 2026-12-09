@@ -29,6 +29,7 @@
 
 pub mod ajustes;
 pub mod arranjo;
+pub mod arremate;
 pub mod caixa;
 pub mod canto;
 pub mod chaves;

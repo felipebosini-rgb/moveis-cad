@@ -438,8 +438,11 @@ fn desenhar_trechos(
     for i in 0..receita.trechos.len() {
         // As prateleiras não entram na caixa do trecho: a prateleira de canto é peça do trecho
         // que passa, mas fica dentro do vão do que para (F2c-1, seção 5).
+        // O arremate também fica de fora: o contorno da planta é o do móvel sem a sobra.
         let Some(caixa) = caixa_das_chapas(projeto, id, |ch| {
-            ch.chave().is_some_and(|k| usize::from(k.trecho) == i) && !ch.e_prateleira()
+            ch.chave().is_some_and(|k| usize::from(k.trecho) == i)
+                && !ch.e_prateleira()
+                && ch.conta_na_caixa_do_movel()
         }) else {
             return false;
         };

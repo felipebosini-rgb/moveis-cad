@@ -84,4 +84,6 @@ pub use verificacao::{Achado, verificar, verificar_moveis};
 /// - 12: canto diagonal ([`TipoDeCanto::Diagonal`](modelo::TipoDeCanto)): base e tampo do trecho
 ///   que para em trapézio, prateleira de canto até a diagonal e porta girada a 45°. Receitas sem
 ///   ele geram o mesmo de antes.
-pub const VERSAO_MOTOR: u32 = 12;
+/// - 13: arremate contra parede e teto (`Acabamentos::arremate`). Receitas sem ele geram o mesmo
+///   de antes.
+pub const VERSAO_MOTOR: u32 = 13;

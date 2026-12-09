@@ -12,6 +12,7 @@ use crate::catalogo::{Catalogo, dados_chapa};
 use crate::geometria::{Aabb, ChapaNoEspaco, Direcao, Eixo, Faixas, Orientacao};
 use crate::medidas::{arredondar, metade};
 use crate::motor::ErroGeracao;
+use crate::motor::arremate;
 use crate::motor::canto;
 use crate::motor::conflitos::{self, Ignorado};
 use crate::motor::correr::PlanoDeCorrer;
@@ -355,6 +356,8 @@ pub(crate) fn construir(
     }
     // O tamponamento (motor 11) depois de todos: a emenda de canto usa o trecho que passa.
     tamponamento::tamponamentos(&mut construcoes, receita);
+    // O arremate (motor 13) logo depois: precisa das faces de fora e do avanço do tamponamento.
+    arremate::arremates(&mut construcoes, receita);
     canto::prateleiras_de_canto(&mut construcoes, receita);
     canto::portas_de_canto(&mut construcoes, receita);
     let mut giros = BTreeMap::new();

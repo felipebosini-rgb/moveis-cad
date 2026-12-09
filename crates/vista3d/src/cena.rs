@@ -26,8 +26,8 @@ use std::sync::Arc;
 
 use importador::Cena as CenaImportada;
 use modelo::{
-    Chapa, Id, ImpressaoDaParte, Material, Medida, Movel, ObjetoMalha, PadraoMaterial,
-    ParteDaMalha, Projeto, Recurso, TipoMaterial, Transformacao, Usinagem, Veio,
+    Chapa, FerragemAplicada, Id, ImpressaoDaParte, Material, Medida, Movel, ObjetoMalha,
+    PadraoMaterial, ParteDaMalha, Projeto, Recurso, TipoMaterial, Transformacao, Usinagem, Veio,
 };
 
 use crate::realista::texturas::TexturaCena;
@@ -79,6 +79,13 @@ pub enum ReferenciaObjeto {
     /// Uma ferragem de um móvel desenhada como peça simples (o tubo do cabideiro do vão `no`).
     /// Não é chapa: nenhuma lista de peças, plano, etiqueta, DXF ou orçamento sai daqui.
     Ferragem { movel: Id<Movel>, no: u32 },
+    /// Uma ferragem de móvel desenhada a partir dos furos dela (dobradiça, corrediça, puxador;
+    /// ver [`CenaVista::acrescentar_ferragens_desenhadas`]). É peça do móvel como o tubo: clicar
+    /// seleciona o móvel e nenhuma lista de chapas, etiqueta, DXF ou orçamento sai daqui.
+    FerragemDesenhada {
+        movel: Id<Movel>,
+        ferragem: Id<FerragemAplicada>,
+    },
 }
 
 /// Uma ferragem de móvel para a cena (ver [`CenaVista::acrescentar_ferragens`]): uma caixa
@@ -95,6 +102,23 @@ pub struct FerragemNaCena {
     pub local: Transformacao,
     /// Comprimento (X), largura (Y) e altura (Z) da caixa, em mm.
     pub tamanho: V3,
+}
+
+/// Um desenho 3D de ferragem de móvel (dobradiça, corrediça ou puxador), já em triângulos no
+/// sistema do **móvel** (mm). Quem monta é o editor, a partir da furação das chapas (ver
+/// `chapas::forma3d::desenhar_ferragens`): a vista só desenha e não conhece as regras de furação.
+/// Ver [`CenaVista::acrescentar_ferragens_desenhadas`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct FerragemDesenhadaNaCena {
+    pub movel: Id<Movel>,
+    pub ferragem: Id<FerragemAplicada>,
+    /// A chapa que "carrega" o desenho (a porta na dobradiça e no puxador, a lateral da gaveta na
+    /// corrediça): a vista move e oculta o desenho junto com ela.
+    pub portadora: Option<Id<Chapa>>,
+    /// Nome do item do catálogo.
+    pub nome: String,
+    /// Os triângulos, no sistema do móvel.
+    pub triangulos: Vec<[[f64; 3]; 3]>,
 }
 
 /// O que um objeto é, para os passes da IA ([`crate::exportacao`]): decide, com as regras de
@@ -1102,6 +1126,11 @@ pub struct ObjetoVista {
     /// Medidas **reais** da peça, em mm, no sistema local dela: chapa = `[comprimento, largura,
     /// espessura]`. `None` = só vale a caixa do mundo ([`caixa`](Self::caixa)).
     pub dimensoes_mm: Option<[f64; 3]>,
+    /// A chapa que "carrega" o objeto, quando ele se move ou se oculta junto com ela (o puxador e
+    /// o desenho da dobradiça com a porta, o da corrediça com a lateral da gaveta; ver
+    /// [`CenaVista::acrescentar_ferragens_desenhadas`]). `None` nos outros objetos. Campo próprio,
+    /// e não um mapa na cena, porque o `filtrada` copia os objetos com o campo sem renumerar nada.
+    pub portadora: Option<Id<Chapa>>,
 }
 
 /// Todos os objetos desenháveis. O id de cada um é a posição na lista mais 1.
@@ -1141,8 +1170,69 @@ impl CenaVista {
             caixa,
             papel: None,
             dimensoes_mm: None,
+            portadora: None,
         });
         id
+    }
+
+    /// Acrescenta o desenho 3D das ferragens: cada desenho vira um objeto próprio
+    /// ([`ReferenciaObjeto::FerragemDesenhada`]), com a aparência metálica das ferragens,
+    /// levado ao mundo pela posição do móvel. Ele entra no grupo das chapas do móvel e como peça
+    /// de móvel para os passes da IA (`TipoIa::Chapa`), e guarda a chapa portadora. Desenho de
+    /// ferragem de móvel que não está no projeto, ou sem triângulos, é ignorado.
+    pub fn acrescentar_ferragens_desenhadas(
+        &mut self,
+        projeto: &Projeto,
+        desenhos: &[FerragemDesenhadaNaCena],
+    ) {
+        if desenhos.is_empty() {
+            return;
+        }
+        let aparencia = self.aparencia_metal();
+        let cor = [COR_METAL[0], COR_METAL[1], COR_METAL[2], 255];
+        for d in desenhos {
+            let Some(movel) = projeto.obter(d.movel) else {
+                continue;
+            };
+            if d.triangulos.is_empty() {
+                continue;
+            }
+            let t = &movel.posicao;
+            let sopa = d.triangulos.iter().map(|tri| {
+                let v = tri.map(|p| t.aplicar(p));
+                (v, cor, aparencia)
+            });
+            let malha = MalhaMundo::de_sopa_com_aparencia(sopa);
+            let grupo = self
+                .objetos
+                .iter()
+                .find_map(|o| match (o.referencia, &o.papel) {
+                    (ReferenciaObjeto::Chapa { movel: m, .. }, Some(p)) if m == d.movel => {
+                        Some(p.grupo.clone())
+                    }
+                    _ => None,
+                })
+                .unwrap_or_else(|| movel.nome.clone());
+            let nome = format!("Ferragem: {}", d.nome);
+            let id = self.adicionar(
+                ReferenciaObjeto::FerragemDesenhada {
+                    movel: d.movel,
+                    ferragem: d.ferragem,
+                },
+                nome,
+                malha,
+            );
+            if let Some(o) = self.objetos.get_mut(id as usize - 1) {
+                o.portadora = d.portadora;
+            }
+            self.definir_papel(
+                id,
+                PapelIa {
+                    grupo,
+                    tipo: TipoIa::Chapa,
+                },
+            );
+        }
     }
 
     /// Define o papel (grupo e tipo) de um objeto nos passes da IA.
@@ -1169,6 +1259,16 @@ impl CenaVista {
     pub fn adicionar_aparencia(&mut self, aparencia: Aparencia) -> IdAparencia {
         self.aparencias.push(aparencia);
         self.aparencias.len() as IdAparencia
+    }
+
+    /// A aparência metálica das ferragens: a que já está na cena, se há uma igual, ou uma nova.
+    /// Assim o tubo do cabideiro e os desenhos compartilham a mesma.
+    fn aparencia_metal(&mut self) -> IdAparencia {
+        let metal = Aparencia::opaca("Metal", COR_METAL, 0.35, 1.0);
+        match self.aparencias.iter().position(|a| *a == metal) {
+            Some(indice) => indice as IdAparencia + 1,
+            None => self.adicionar_aparencia(metal),
+        }
     }
 
     /// Acrescenta uma textura e devolve o índice dela (a partir de 0) para [`Aparencia::textura_cor`].
@@ -1216,7 +1316,9 @@ impl CenaVista {
         self.filtrada(|o| {
             matches!(
                 o.referencia,
-                ReferenciaObjeto::Chapa { movel: m, .. } | ReferenciaObjeto::Ferragem { movel: m, .. }
+                ReferenciaObjeto::Chapa { movel: m, .. }
+                    | ReferenciaObjeto::Ferragem { movel: m, .. }
+                    | ReferenciaObjeto::FerragemDesenhada { movel: m, .. }
                     if m == movel
             )
         })
@@ -1227,11 +1329,10 @@ impl CenaVista {
     /// ([`ReferenciaObjeto::Ferragem`]), no grupo das chapas do móvel e como peça de móvel para
     /// os passes da IA. Ferragem de móvel que não está no projeto é ignorada.
     pub fn acrescentar_ferragens(&mut self, projeto: &Projeto, ferragens: &[FerragemNaCena]) {
-        const COR: [u8; 3] = [200, 200, 205];
         if ferragens.is_empty() {
             return;
         }
-        let aparencia = self.adicionar_aparencia(Aparencia::opaca("Metal", COR, 0.35, 1.0));
+        let aparencia = self.aparencia_metal();
         for f in ferragens {
             let Some(movel) = projeto.obter(f.movel) else {
                 continue;
@@ -1239,8 +1340,14 @@ impl CenaVista {
             let (c, l, e) = (f.tamanho[0], f.tamanho[1], f.tamanho[2]);
             // Como as chapas: a caixa vai ao móvel (`f.local`) e o móvel ao mundo.
             let t = movel.posicao.compor(&f.local);
-            let malha = MalhaMundo::caixa_orientada(&t, c, l, e, [COR[0], COR[1], COR[2], 255])
-                .com_aparencia(aparencia);
+            let malha = MalhaMundo::caixa_orientada(
+                &t,
+                c,
+                l,
+                e,
+                [COR_METAL[0], COR_METAL[1], COR_METAL[2], 255],
+            )
+            .com_aparencia(aparencia);
             // O grupo é o das chapas do móvel (o rótulo já é único na cena); sem chapa, o nome.
             let grupo = self
                 .objetos
@@ -1778,6 +1885,10 @@ fn cor_da_chapa(projeto: &Projeto, chapa: &Chapa) -> [u8; 4] {
 }
 
 const COR_PADRAO_CHAPA: [u8; 4] = [214, 184, 140, 255];
+
+/// A cor das ferragens de metal (o tubo do cabideiro e os desenhos das dobradiças, corrediças e
+/// puxadores): uma aparência só, a "Metal", criada na primeira vez.
+const COR_METAL: [u8; 3] = [200, 200, 205];
 
 /// Tom de madeira estável a partir de um nome (para materiais sem cor).
 fn cor_de_nome(nome: &str) -> [u8; 4] {

@@ -322,6 +322,9 @@ pub struct Sessao {
     cena: Option<Arc<CenaVista>>,
     /// A cena do projeto inteiro (para o que não é vista: lugar de inserir, por exemplo).
     cena_completa: Option<Arc<CenaVista>>,
+    /// Avisos do desenho 3D das ferragens da última montagem de [`Sessao::cena_da_obra`] (ver
+    /// [`Sessao::avisos_das_ferragens_3d`]).
+    avisos_das_ferragens_3d: Vec<String>,
     versao_cena: u64,
     /// A câmera de antes de abrir a edição do móvel, para devolver ao sair.
     camera_antes_da_edicao: Option<Camera>,
@@ -428,6 +431,7 @@ impl Sessao {
             reenquadrar_ao_mudar_o_tamanho: false,
             cena: None,
             cena_completa: None,
+            avisos_das_ferragens_3d: Vec::new(),
             versao_cena: 0,
             camera_antes_da_edicao: None,
             mensagem: String::new(),
@@ -693,6 +697,13 @@ impl Sessao {
         Arc::clone(self.cena.as_ref().expect("cena montada acima"))
     }
 
+    /// Avisos do desenho 3D das ferragens (dobradiça, corrediça, puxador) que saíram como caixa
+    /// de reserva ou sem desenho, da última montagem da cena do projeto. Vazio até a cena ser
+    /// montada por [`Sessao::cena_da_obra`]. Sem interface neste PR: só o acessor.
+    pub fn avisos_das_ferragens_3d(&self) -> &[String] {
+        &self.avisos_das_ferragens_3d
+    }
+
     /// A cena do projeto **inteiro**, mesmo com a edição do móvel aberta (nunca isolada).
     pub fn cena_da_obra(&mut self) -> Arc<CenaVista> {
         if self.cena_completa.is_none() {
@@ -701,6 +712,12 @@ impl Sessao {
                 &self.projeto,
                 &crate::edicao_movel::ferragens_para_cena(&self.projeto),
             );
+            let desenhos = chapas::forma3d::desenhar_ferragens(&self.projeto);
+            cena.acrescentar_ferragens_desenhadas(
+                &self.projeto,
+                &crate::edicao_movel::ferragens_desenhadas_para_cena(&desenhos.desenhos),
+            );
+            self.avisos_das_ferragens_3d = desenhos.avisos;
             self.cena_completa = Some(Arc::new(cena));
         }
         Arc::clone(self.cena_completa.as_ref().expect("cena montada acima"))
@@ -1282,7 +1299,8 @@ impl Sessao {
             match (o.referencia, self.selecao.contexto()) {
                 (
                     ReferenciaObjeto::Chapa { movel, .. }
-                    | ReferenciaObjeto::Ferragem { movel, .. },
+                    | ReferenciaObjeto::Ferragem { movel, .. }
+                    | ReferenciaObjeto::FerragemDesenhada { movel, .. },
                     Contexto::Raiz,
                 ) => {
                     moveis.entry(movel).or_default().extend(parte);
@@ -1302,7 +1320,9 @@ impl Sessao {
                     });
                 }
                 (
-                    ReferenciaObjeto::Decoracao { .. } | ReferenciaObjeto::Ferragem { .. },
+                    ReferenciaObjeto::Decoracao { .. }
+                    | ReferenciaObjeto::Ferragem { .. }
+                    | ReferenciaObjeto::FerragemDesenhada { .. },
                     Contexto::Movel(_),
                 ) => {}
             }

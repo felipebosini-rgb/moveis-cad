@@ -44,6 +44,7 @@ fn fita(codigo: &str) -> Material {
 
 fn item(codigo: &str, regra: RegraFuracao) -> ItemFerragem {
     ItemFerragem {
+        forma: Default::default(),
         nome: codigo.into(),
         codigo: codigo.into(),
         revisao: 1,
@@ -320,16 +321,33 @@ fn chapas_do_movel(s: &Sessao, m: Id<Movel>) -> usize {
     s.projeto().chapas_do_movel(m).count()
 }
 
-fn so_do_movel(cena: &vista3d::CenaVista, m: Id<Movel>) -> bool {
-    cena.objetos
+/// Os itens do móvel na cena da obra: as chapas e os desenhos das ferragens dele (dobradiça,
+/// corrediça, puxador), que a cena também leva.
+fn itens_do_movel(s: &mut Sessao, m: Id<Movel>) -> usize {
+    let desenhos = s
+        .cena_da_obra()
+        .objetos
         .iter()
-        .all(|o| matches!(o.referencia, ReferenciaObjeto::Chapa { movel, .. } if movel == m))
+        .filter(|o| {
+            matches!(o.referencia, ReferenciaObjeto::FerragemDesenhada { movel, .. } if movel == m)
+        })
+        .count();
+    chapas_do_movel(s, m) + desenhos
+}
+
+/// Se a cena só tem coisas do móvel `m` (chapas e os desenhos das ferragens dele).
+fn so_do_movel(cena: &vista3d::CenaVista, m: Id<Movel>) -> bool {
+    cena.objetos.iter().all(|o| match o.referencia {
+        ReferenciaObjeto::Chapa { movel, .. }
+        | ReferenciaObjeto::FerragemDesenhada { movel, .. } => movel == m,
+        _ => false,
+    })
 }
 
 #[test]
 fn com_a_edicao_aberta_a_cena_da_vista_so_tem_o_movel_e_a_da_obra_tem_tudo() {
     let (mut s, m1, m2) = com_dois_moveis();
-    let (n1, n2) = (chapas_do_movel(&s, m1), chapas_do_movel(&s, m2));
+    let (n1, n2) = (itens_do_movel(&mut s, m1), itens_do_movel(&mut s, m2));
     assert_eq!(s.cena().objetos.len(), n1 + n2);
     let v0 = s.versao_da_cena();
     let chapa = s.projeto().chapas_do_movel(m2).next().unwrap().0;
@@ -350,11 +368,15 @@ fn com_a_edicao_aberta_a_cena_da_vista_so_tem_o_movel_e_a_da_obra_tem_tudo() {
     assert_eq!(obra.objetos.len(), n1 + n2);
     assert!(cena.caixa().max[0] - cena.caixa().min[0] < obra.caixa().max[0] - obra.caixa().min[0]);
     assert!(s.versao_da_cena() > v0);
-    // O clique no 3D só acha chapa do móvel: o id vira referência dele.
+    // O clique no 3D só acha coisa do móvel (chapa ou desenho de ferragem dele): o id vira
+    // referência dele.
     for o in &cena.objetos {
         assert!(matches!(
             s.objeto_do_id(o.id),
-            Some(ReferenciaObjeto::Chapa { movel, .. }) if movel == m2
+            Some(
+                ReferenciaObjeto::Chapa { movel, .. }
+                    | ReferenciaObjeto::FerragemDesenhada { movel, .. }
+            ) if movel == m2
         ));
     }
     // Sair devolve a cena inteira e sobe a versão de novo.
@@ -426,7 +448,7 @@ fn trocar_de_movel_refaz_a_cena_e_desfazer_que_remove_o_movel_volta_a_inteira() 
     // Desfazer a inserção do segundo móvel fecha a edição e devolve a câmera original.
     assert!(s.desfazer().is_some());
     assert!(s.edicao_do_movel().is_none());
-    assert_eq!(s.cena().objetos.len(), chapas_do_movel(&s, m1));
+    assert_eq!(s.cena().objetos.len(), itens_do_movel(&mut s, m1));
     assert_eq!(*s.camera(), antes);
 }
 

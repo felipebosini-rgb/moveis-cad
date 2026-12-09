@@ -38,10 +38,15 @@
 //!   alfabética de caminho, com data fixa (1980-01-01) e permissões fixas. Mesma entrada, mesmos bytes.
 //!   Imagens e GLB vão sem compressão (`Stored`); JSON, comprimido (`Deflated`).
 //!
-//! Em caso de erro, a saída pode ficar com arquivos parciais: rode de novo depois de corrigir a entrada.
+//! A conferência roda antes de gravar: se a lista ou a entrada forem recusadas, nada é gravado. Um erro de
+//! disco durante a gravação pode deixar arquivos parciais: rode de novo depois de corrigir.
+//!
+//! Limites de leitura: `lista.json` e `valores.json` até 4 MiB; imagem, céu e objeto até os limites de
+//! `acervo::ARQUIVO_MAXIMO_BYTES` e de 3 MiB (GLB). Só arquivo comum é lido: pasta, FIFO e dispositivo não.
 
+use std::collections::HashSet;
 use std::fs::{self, File};
-use std::io::{self, Read};
+use std::io::{self, Cursor, Read, Write};
 use std::path::{Path, PathBuf};
 
 use image::{
@@ -54,7 +59,8 @@ use sha2::{Digest, Sha256};
 use crate::erro::ErroAcervo;
 use crate::manifesto::{
     ARQUIVO_MAXIMO_BYTES, ArquivoDoItem, Categoria, FORMATO, Item, MANIFESTO_MAXIMO_BYTES,
-    Manifesto, Papel, Valores, hexadecimal, sha256_hex, validar_id, validar_manifesto,
+    Manifesto, Papel, Valores, hexadecimal, sha256_hex, validar_caminho_arquivo, validar_id,
+    validar_manifesto,
 };
 use crate::pasta::caminho_no_disco;
 
@@ -65,6 +71,8 @@ const QUALIDADE_RELEVO: u8 = 95;
 const QUALIDADE_RUGOSIDADE: u8 = 90;
 const QUALIDADE_MINIATURA: u8 = 85;
 const OBJETO_MAXIMO_BYTES: u64 = 3 * 1024 * 1024;
+/// `valores.json` tem o mesmo limite do `acervo.json`.
+const VALORES_MAXIMO_BYTES: u64 = MANIFESTO_MAXIMO_BYTES as u64;
 
 /// Lista de metadados lida de `lista.json`.
 #[derive(Debug, Deserialize)]
@@ -107,19 +115,22 @@ pub struct Resumo {
 }
 
 /// Cura o acervo: lê a lista e a entrada, grava a saída (`acervo.json` e o ZIP) e devolve o resumo.
+///
+/// Tudo é conferido antes de gravar: cada item monta seus arquivos em memória, o manifesto inteiro passa
+/// por [`validar_manifesto`], e só então os arquivos vão para o disco. Se algo for recusado, nada é gravado.
 pub fn curar(lista_caminho: &Path, entrada: &Path, saida: &Path) -> Result<Resumo, ErroAcervo> {
     let bytes = ler_original(lista_caminho, MANIFESTO_MAXIMO_BYTES as u64, "lista.json")?;
     let lista: Lista = serde_json::from_slice(&bytes)
         .map_err(|erro| curadoria(format!("lista.json inválida: {erro}")))?;
 
-    fs::create_dir_all(saida).map_err(|erro| ErroAcervo::io(saida, erro))?;
+    let mut plano = Plano::default();
     let mut itens = Vec::with_capacity(lista.itens.len());
     for item in lista.itens {
         validar_id(&item.id)
             .map_err(|motivo| curadoria(format!("id \"{}\": {motivo}", item.id)))?;
         let pasta_entrada = entrada.join(item.id.replace('/', "__"));
         let originais = encontrar_originais(&pasta_entrada, &item.id)?;
-        itens.push(processar_item(item, originais, saida)?);
+        itens.push(processar_item(item, originais, &mut plano)?);
     }
 
     let manifesto = Manifesto {
@@ -130,11 +141,16 @@ pub fn curar(lista_caminho: &Path, entrada: &Path, saida: &Path) -> Result<Resum
     validar_manifesto(&manifesto)?;
     let texto = serde_json::to_string_pretty(&manifesto)
         .map_err(|erro| curadoria(format!("não foi possível gerar o acervo.json: {erro}")))?;
+
+    fs::create_dir_all(saida).map_err(|erro| ErroAcervo::io(saida, erro))?;
+    for arquivo in &plano.arquivos {
+        gravar_arquivo(saida, arquivo)?;
+    }
     let caminho_manifesto = saida.join("acervo.json");
     fs::write(&caminho_manifesto, format!("{texto}\n"))
         .map_err(|erro| ErroAcervo::io(&caminho_manifesto, erro))?;
 
-    let (zip, zip_sha256, zip_bytes) = gravar_zip(saida, &manifesto)?;
+    let (zip, zip_sha256, zip_bytes) = gravar_zip(saida, &manifesto, &plano.arquivos)?;
     Ok(Resumo {
         manifesto,
         zip,
@@ -143,13 +159,57 @@ pub fn curar(lista_caminho: &Path, entrada: &Path, saida: &Path) -> Result<Resum
     })
 }
 
+/// Um arquivo da saída com os bytes já prontos em memória (ainda não gravado).
+struct Planejado {
+    caminho: String,
+    bytes: Vec<u8>,
+}
+
+/// Tudo o que a curadoria vai gravar, montado antes de tocar no disco.
+#[derive(Default)]
+struct Plano {
+    arquivos: Vec<Planejado>,
+    /// Caminhos já usados, em minúsculas: repetição é recusada sem diferenciar caixa.
+    caminhos: HashSet<String>,
+}
+
+impl Plano {
+    /// Registra um arquivo da saída. O caminho passa pelas mesmas regras do manifesto, e repetição
+    /// (sem diferenciar caixa) é recusada logo, sem esperar a validação final.
+    fn planejar(
+        &mut self,
+        relativo: &str,
+        papel: Papel,
+        bytes: Vec<u8>,
+    ) -> Result<ArquivoDoItem, ErroAcervo> {
+        validar_caminho_arquivo(relativo)
+            .map_err(|motivo| curadoria(format!("caminho {relativo}: {motivo}")))?;
+        if !self.caminhos.insert(relativo.to_ascii_lowercase()) {
+            return Err(curadoria(format!(
+                "caminho repetido (sem diferenciar maiúsculas): {relativo}"
+            )));
+        }
+        let registro = ArquivoDoItem {
+            caminho: relativo.to_string(),
+            papel,
+            sha256: sha256_hex(&bytes),
+            bytes: bytes.len() as u64,
+        };
+        self.arquivos.push(Planejado {
+            caminho: relativo.to_string(),
+            bytes,
+        });
+        Ok(registro)
+    }
+}
+
 /// Um original da entrada: o papel que ele tem e o caminho do arquivo.
 type Original = (Papel, PathBuf);
 
 fn processar_item(
     item: ItemDaLista,
     originais: Vec<Original>,
-    saida: &Path,
+    plano: &mut Plano,
 ) -> Result<Item, ErroAcervo> {
     let (fonte, codigo) = item
         .id
@@ -169,11 +229,10 @@ fn processar_item(
             Papel::Cor if material => {
                 let (bytes, descricao, cor) =
                     converter_imagem(&origem, "cor", false, QUALIDADE_COR)?;
-                arquivos.push(gravar(
-                    saida,
+                arquivos.push(plano.planejar(
                     &format!("{pasta_material}/cor.jpg"),
                     Papel::Cor,
-                    &bytes,
+                    bytes,
                 )?);
                 descricoes.push(descricao);
 
@@ -187,11 +246,10 @@ fn processar_item(
                     ExtendedColorType::Rgb8,
                     QUALIDADE_MINIATURA,
                 )?;
-                arquivos.push(gravar(
-                    saida,
+                arquivos.push(plano.planejar(
                     &format!("{pasta_material}/miniatura.jpg"),
                     Papel::Miniatura,
-                    &bytes,
+                    bytes,
                 )?);
                 descricoes.push(format!(
                     "miniatura: {largura} px no lado maior, JPEG {QUALIDADE_MINIATURA}"
@@ -200,22 +258,20 @@ fn processar_item(
             Papel::Relevo if material => {
                 let (bytes, descricao, _) =
                     converter_imagem(&origem, "relevo", false, QUALIDADE_RELEVO)?;
-                arquivos.push(gravar(
-                    saida,
+                arquivos.push(plano.planejar(
                     &format!("{pasta_material}/relevo.jpg"),
                     Papel::Relevo,
-                    &bytes,
+                    bytes,
                 )?);
                 descricoes.push(descricao);
             }
             Papel::Rugosidade if material => {
                 let (bytes, descricao, _) =
                     converter_imagem(&origem, "rugosidade", true, QUALIDADE_RUGOSIDADE)?;
-                arquivos.push(gravar(
-                    saida,
+                arquivos.push(plano.planejar(
                     &format!("{pasta_material}/rugosidade.jpg"),
                     Papel::Rugosidade,
-                    &bytes,
+                    bytes,
                 )?);
                 descricoes.push(descricao);
             }
@@ -227,7 +283,7 @@ fn processar_item(
                     )));
                 }
                 let caminho = format!("ceus/{}.hdr", codigo.to_lowercase());
-                arquivos.push(gravar(saida, &caminho, Papel::Ceu, &bytes)?);
+                arquivos.push(plano.planejar(&caminho, Papel::Ceu, bytes)?);
                 descricoes.push("sem alteração".into());
             }
             Papel::Objeto if item.categoria == Categoria::Objeto => {
@@ -235,23 +291,21 @@ fn processar_item(
                 if !bytes.starts_with(b"glTF") {
                     return Err(curadoria(format!("{nome}: não é um GLB (cabeçalho glTF)")));
                 }
-                arquivos.push(gravar(
-                    saida,
+                arquivos.push(plano.planejar(
                     &format!("objetos/{codigo}.glb"),
                     Papel::Objeto,
-                    &bytes,
+                    bytes,
                 )?);
                 descricoes.push("sem alteração".into());
             }
             Papel::Valores if item.categoria == Categoria::Valores => {
-                let bytes = ler_original(&origem, ARQUIVO_MAXIMO_BYTES, &nome)?;
+                let bytes = ler_original(&origem, VALORES_MAXIMO_BYTES, &nome)?;
                 serde_json::from_slice::<serde::de::IgnoredAny>(&bytes)
                     .map_err(|erro| curadoria(format!("{nome}: JSON inválido ({erro})")))?;
-                arquivos.push(gravar(
-                    saida,
+                arquivos.push(plano.planejar(
                     &format!("valores/{codigo}.json"),
                     Papel::Valores,
-                    &bytes,
+                    bytes,
                 )?);
                 descricoes.push("sem alteração".into());
             }
@@ -390,10 +444,16 @@ fn converter_imagem(
     Ok((bytes, descricao, imagem))
 }
 
-/// Lê uma imagem PNG ou JPEG (pelo conteúdo, não pelo nome). Outro formato é erro.
+/// Lê uma imagem PNG ou JPEG (pelo conteúdo, não pelo nome), com o limite de `ARQUIVO_MAXIMO_BYTES`.
+/// Outro formato é erro.
 fn ler_imagem(origem: &Path) -> Result<DynamicImage, ErroAcervo> {
-    let leitor = ImageReader::open(origem)
-        .and_then(|leitor| leitor.with_guessed_format())
+    let nome = origem
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let bytes = ler_original(origem, ARQUIVO_MAXIMO_BYTES, &nome)?;
+    let leitor = ImageReader::new(Cursor::new(bytes))
+        .with_guessed_format()
         .map_err(|erro| ErroAcervo::io(origem, erro))?;
     if !matches!(leitor.format(), Some(ImageFormat::Jpeg | ImageFormat::Png)) {
         return Err(curadoria(format!(
@@ -429,54 +489,52 @@ fn gravar_jpeg(
     Ok(bytes)
 }
 
-/// Lê um original inteiro, recusando o que passa de `maximo` bytes antes de ler.
+/// Lê um original inteiro, com limite de `maximo` bytes. Só arquivo comum: pasta, FIFO e dispositivo são
+/// recusados antes de abrir (um `/dev/zero` daria tamanho 0), e a leitura para em `maximo`+1.
 fn ler_original(caminho: &Path, maximo: u64, nome: &str) -> Result<Vec<u8>, ErroAcervo> {
-    let tamanho = fs::metadata(caminho)
-        .map_err(|erro| ErroAcervo::io(caminho, erro))?
-        .len();
-    if tamanho > maximo {
+    let meta = fs::metadata(caminho).map_err(|erro| ErroAcervo::io(caminho, erro))?;
+    if !meta.is_file() {
+        return Err(curadoria(format!("{nome} não é um arquivo comum")));
+    }
+    let arquivo = File::open(caminho).map_err(|erro| ErroAcervo::io(caminho, erro))?;
+    let mut bytes = Vec::new();
+    arquivo
+        .take(maximo.saturating_add(1))
+        .read_to_end(&mut bytes)
+        .map_err(|erro| ErroAcervo::io(caminho, erro))?;
+    if bytes.len() as u64 > maximo {
         return Err(curadoria(format!(
-            "{nome} tem {tamanho} bytes, acima do limite de {maximo}"
+            "{nome} passa do limite de {maximo} bytes"
         )));
     }
-    fs::read(caminho).map_err(|erro| ErroAcervo::io(caminho, erro))
+    Ok(bytes)
 }
 
-/// Grava um arquivo da saída e devolve o registro dele (sha256 e tamanho do que foi gravado).
-fn gravar(
-    saida: &Path,
-    relativo: &str,
-    papel: Papel,
-    bytes: &[u8],
-) -> Result<ArquivoDoItem, ErroAcervo> {
-    let caminho = saida.join(caminho_no_disco(relativo));
+/// Grava um arquivo planejado na saída (cria as pastas que faltam).
+fn gravar_arquivo(saida: &Path, arquivo: &Planejado) -> Result<(), ErroAcervo> {
+    let caminho = saida.join(caminho_no_disco(&arquivo.caminho));
     if let Some(pai) = caminho.parent() {
         fs::create_dir_all(pai).map_err(|erro| ErroAcervo::io(pai, erro))?;
     }
-    fs::write(&caminho, bytes).map_err(|erro| ErroAcervo::io(&caminho, erro))?;
-    Ok(ArquivoDoItem {
-        caminho: relativo.to_string(),
-        papel,
-        sha256: sha256_hex(bytes),
-        bytes: bytes.len() as u64,
-    })
+    fs::write(&caminho, &arquivo.bytes).map_err(|erro| ErroAcervo::io(&caminho, erro))
 }
 
 /// Grava o ZIP da release: arquivos do manifesto menos `acervo.json` e `LICENCAS`, em ordem alfabética,
 /// com data e permissões fixas, para que a mesma entrada dê os mesmos bytes.
-fn gravar_zip(saida: &Path, manifesto: &Manifesto) -> Result<(PathBuf, String, u64), ErroAcervo> {
-    let mut arquivos: Vec<&ArquivoDoItem> = manifesto
-        .itens
-        .iter()
-        .flat_map(|item| item.arquivos.iter())
-        .collect();
-    arquivos.sort_by(|a, b| a.caminho.cmp(&b.caminho));
+fn gravar_zip(
+    saida: &Path,
+    manifesto: &Manifesto,
+    arquivos: &[Planejado],
+) -> Result<(PathBuf, String, u64), ErroAcervo> {
+    // Os bytes vêm da memória: o que foi conferido é exatamente o que entra no ZIP.
+    let mut ordem: Vec<&Planejado> = arquivos.iter().collect();
+    ordem.sort_by(|a, b| a.caminho.cmp(&b.caminho));
 
     let caminho_zip = saida.join(format!("{}.zip", manifesto.versao));
     let destino = File::create(&caminho_zip).map_err(|erro| ErroAcervo::io(&caminho_zip, erro))?;
     let data = zip::DateTime::from_date_and_time(1980, 1, 1, 0, 0, 0).map_err(erro_zip)?;
     let mut zip = zip::ZipWriter::new(destino);
-    for arquivo in arquivos {
+    for arquivo in ordem {
         let metodo = if arquivo.caminho.ends_with(".json") {
             zip::CompressionMethod::Deflated
         } else {
@@ -488,9 +546,8 @@ fn gravar_zip(saida: &Path, manifesto: &Manifesto) -> Result<(PathBuf, String, u
             .unix_permissions(0o644);
         zip.start_file(arquivo.caminho.as_str(), opcoes)
             .map_err(erro_zip)?;
-        let origem = saida.join(caminho_no_disco(&arquivo.caminho));
-        let mut leitura = File::open(&origem).map_err(|erro| ErroAcervo::io(&origem, erro))?;
-        io::copy(&mut leitura, &mut zip).map_err(|erro| ErroAcervo::io(&origem, erro))?;
+        zip.write_all(&arquivo.bytes)
+            .map_err(|erro| ErroAcervo::io(&caminho_zip, erro))?;
     }
     zip.finish().map_err(erro_zip)?;
 

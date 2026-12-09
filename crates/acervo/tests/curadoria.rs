@@ -347,3 +347,99 @@ fn id_com_caminho_perigoso_e_recusado_antes_de_tocar_no_disco() {
     let erro = curar_em(raiz.path(), "saida", &lista, &raiz.path().join("entrada")).unwrap_err();
     assert!(erro.to_string().contains("id"), "{erro}");
 }
+
+/// PNG pequeno (64 x 32): para os casos de recusa, que não precisam de imagem grande.
+fn png_pequeno(caminho: &Path) {
+    fs::create_dir_all(caminho.parent().expect("tem pasta")).expect("pasta");
+    RgbImage::from_pixel(64, 32, image::Rgb([10, 20, 30]))
+        .save_with_format(caminho, ImageFormat::Png)
+        .expect("grava o PNG pequeno");
+}
+
+fn item_material_da_lista(id: &str) -> Value {
+    json!({
+        "id": id, "revisao": 1, "nome": "Mat", "categoria": "madeira", "fonte": "Teste",
+        "url": "https://exemplo.org/m", "autor": "Teste", "licenca": "CC0-1.0",
+        "obtido_em": "2026-12-05", "tamanho_mm": [600.0, 600.0]
+    })
+}
+
+#[test]
+fn item_recusado_no_fim_nao_deixa_arquivo_gravado() {
+    // O primeiro item é bom; o segundo tem um nome reservado (CON). Nada pode ter sido gravado.
+    let raiz = TempDir::new().expect("pasta temporária");
+    let entrada = raiz.path().join("entrada");
+    png_pequeno(&entrada.join("ambientcg__Wood049/cor.png"));
+    png_pequeno(&entrada.join("ambientcg__Wood049/rugosidade.png"));
+    let objeto = entrada.join("teste__CON");
+    fs::create_dir_all(&objeto).expect("pasta do objeto");
+    fs::write(objeto.join("objeto.glb"), b"glTF\x02\0\0\0").expect("grava o GLB");
+    let lista = escrever_lista(
+        raiz.path(),
+        &json!({
+            "versao": "acervo-v1",
+            "itens": [
+                item_material_da_lista("ambientcg/Wood049"),
+                {
+                    "id": "teste/CON", "revisao": 1, "nome": "Obj", "categoria": "objeto",
+                    "fonte": "Teste", "url": "https://exemplo.org/o", "autor": "Teste",
+                    "licenca": "CC0-1.0", "obtido_em": "2026-12-05"
+                }
+            ]
+        }),
+    );
+    let saida = raiz.path().join("saida");
+    let erro = curar(&lista, &entrada, &saida).unwrap_err();
+    assert!(erro.to_string().contains("CON"), "{erro}");
+    assert!(!saida.join("materiais/ambientcg-wood049/cor.jpg").exists());
+    assert!(!saida.join("objetos/CON.glb").exists());
+    assert!(!saida.join("acervo.json").exists());
+}
+
+#[test]
+fn caminho_repetido_sem_diferenciar_caixa_nao_grava_nada() {
+    // Dois ids que dão a mesma pasta de material (`a-b-c`): recusa antes de sobrescrever o primeiro.
+    let raiz = TempDir::new().expect("pasta temporária");
+    let entrada = raiz.path().join("entrada");
+    for pasta in ["a-b__c", "a__b-c"] {
+        png_pequeno(&entrada.join(pasta).join("cor.png"));
+        png_pequeno(&entrada.join(pasta).join("rugosidade.png"));
+    }
+    let lista = escrever_lista(
+        raiz.path(),
+        &json!({
+            "versao": "acervo-v1",
+            "itens": [item_material_da_lista("a-b/c"), item_material_da_lista("a/b-c")]
+        }),
+    );
+    let saida = raiz.path().join("saida");
+    let erro = curar(&lista, &entrada, &saida).unwrap_err();
+    assert!(erro.to_string().contains("repetido"), "{erro}");
+    assert!(!saida.join("materiais/a-b-c/cor.jpg").exists());
+    assert!(!saida.join("acervo.json").exists());
+}
+
+#[test]
+fn valores_json_acima_do_limite_e_recusado() {
+    // valores.json tem limite de 4 MiB (como a lista): 5 MiB de espaços depois do JSON é recusado.
+    let raiz = TempDir::new().expect("pasta temporária");
+    let entrada = raiz.path().join("entrada");
+    let pasta = entrada.join("teste__vals");
+    fs::create_dir_all(&pasta).expect("pasta");
+    let mut conteudo = br#"{"ferro": {"metal": 1.0}}"#.to_vec();
+    conteudo.resize(5 * 1024 * 1024, b' ');
+    fs::write(pasta.join("valores.json"), &conteudo).expect("grava");
+    let lista = escrever_lista(
+        raiz.path(),
+        &json!({
+            "versao": "acervo-v1",
+            "itens": [{
+                "id": "teste/vals", "revisao": 1, "nome": "Valores", "categoria": "valores",
+                "fonte": "Teste", "url": "https://exemplo.org/v", "autor": "Teste",
+                "licenca": "CC0-1.0", "obtido_em": "2026-12-05"
+            }]
+        }),
+    );
+    let erro = curar(&lista, &entrada, &raiz.path().join("saida")).unwrap_err();
+    assert!(erro.to_string().contains("valores.json"), "{erro}");
+}

@@ -572,7 +572,7 @@ fn pasta_do_papel(categoria: Categoria, papel: Papel) -> Option<&'static str> {
 
 /// Regras de caminho de arquivo: relativo, com `/`, sem nomes perigosos para Windows nem para o disco.
 /// Copia a ideia de `instalador::pacote::validar_caminho_relativo`, sem depender do instalador.
-fn validar_caminho_arquivo(caminho: &str) -> Result<(), String> {
+pub(crate) fn validar_caminho_arquivo(caminho: &str) -> Result<(), String> {
     if caminho.is_empty() {
         return Err("caminho vazio".into());
     }

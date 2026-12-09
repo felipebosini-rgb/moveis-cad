@@ -88,8 +88,8 @@ pub use peca::{
 };
 pub use selecao::{Contexto, Item, ModoSelecao, Retangulo, Selecao};
 pub use sessao::{
-    ArquivosDoRecurso, AvisoAoAbrir, ErroImportar, EstadoDoTamponamento,
-    FRASE_AVANCO_FORA_DA_FAIXA, Ferramenta, LimitesDeDecoracao, PIXELS_POR_PASSO_DE_ZOOM,
-    PainelDoCabideiro, Sessao,
+    ArquivosDoRecurso, AvisoAoAbrir, ErroImportar, EstadoDoArremate, EstadoDoTamponamento,
+    FOLGA_PADRAO_DO_ARREMATE_MM, FRASE_AVANCO_FORA_DA_FAIXA, Ferramenta, LimitesDeDecoracao,
+    PIXELS_POR_PASSO_DE_ZOOM, PainelDoCabideiro, Sessao,
 };
 pub use vaos_largos::{VaoLargo, vaos_largos};

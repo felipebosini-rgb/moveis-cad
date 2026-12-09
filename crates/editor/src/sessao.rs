@@ -68,8 +68,10 @@ pub const PIXELS_POR_PASSO_DE_ZOOM: f64 = 40.0;
 const TOLERANCIA_DO_EIXO: f64 = 0.05;
 
 mod cabideiro;
+pub use arremate::{EstadoDoArremate, FOLGA_PADRAO_DO_ARREMATE_MM};
 pub use cabideiro::PainelDoCabideiro;
 pub use tamponamento::{EstadoDoTamponamento, FRASE_AVANCO_FORA_DA_FAIXA};
+mod arremate;
 mod correr;
 mod elevacao;
 mod gaveteiro;

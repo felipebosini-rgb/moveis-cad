@@ -353,6 +353,27 @@ pub fn papel_e_da_estrutura(p: &Papel) -> bool {
 /// O nome legível da peça: o papel, mais o número e o nó quando há várias do mesmo papel, e a
 /// letra do trecho quando o móvel tem mais de um.
 pub fn nome_da_peca(chave: &Chave, trechos: usize) -> String {
+    // O arremate se nomeia pelo lado (o `indice` é `lado * 2`, o retorno é o ímpar), sem o nó:
+    // "Arremate esquerdo" e "Retorno do arremate esquerdo".
+    let lado_do_arremate = if chave.papel == Papel::Fechamento {
+        modelo::LadoDoArremate::de_indice(usize::from(chave.indice / 2))
+    } else {
+        None
+    };
+    if let Some(lado) = lado_do_arremate {
+        let mut nome = if chave.indice.is_multiple_of(2) {
+            format!("Arremate {}", lado.descricao())
+        } else {
+            format!("Retorno do arremate {}", lado.descricao())
+        };
+        if trechos > 1 {
+            nome.push_str(&format!(
+                " — trecho {}",
+                modelo::nome_do_trecho(usize::from(chave.trecho))
+            ));
+        }
+        return nome;
+    }
     // O tamponamento se nomeia pelo lado (o `indice`), sem o nó: "Tamponamento esquerdo".
     if chave.papel == Papel::Tamponamento {
         let mut nome = match modelo::LadoDoTamponamento::de_indice(usize::from(chave.indice)) {

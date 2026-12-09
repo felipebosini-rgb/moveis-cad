@@ -24,11 +24,12 @@ use crate::edicao_movel::insercao::{
     ItensDoVao, conferir_contra_as_prateleiras, conferir_o_destino_dos_itens,
 };
 use modelo::{
-    Ajuste, Alvo, Base, Caixa, Campo, Canto, Chave, ConstrucaoDoGaveteiro, Conteudo,
-    FolhasDeCorrer, Frente, Fundo, Id, Item, ItemFerragem, JuncaoCaixa, Lado, LadoDoTamponamento,
-    LadoPorta, Material, Medida, Movel, Mudanca, PROFUNDIDADE_MAXIMA_VAOS, Parte, Passa, Projeto,
-    Receita, RegraFuracao, Sentido, Sobreposicao, Tamanho, Tampo, Tamponamento, TipoDeCanto,
-    TipoFerragemDeCanto, TipoFrente, Trecho, Vao, motivo_de_canto_invalido,
+    Ajuste, Alvo, Arremate, Base, Caixa, Campo, Canto, Chave, ConstrucaoDoGaveteiro, Conteudo,
+    FolhasDeCorrer, Frente, Fundo, Id, Item, ItemFerragem, JuncaoCaixa, Lado, LadoDoArremate,
+    LadoDoTamponamento, LadoPorta, Material, Medida, Movel, Mudanca, PROFUNDIDADE_MAXIMA_VAOS,
+    Parte, Passa, Projeto, Receita, RegraFuracao, Sentido, Sobreposicao, Tamanho, Tampo,
+    Tamponamento, TipoDeCanto, TipoFerragemDeCanto, TipoFrente, Trecho, Vao,
+    motivo_de_canto_invalido,
 };
 
 /// Quantas partes uma divisão de vão pode ter (de 2 até este número).
@@ -140,6 +141,23 @@ pub enum EdicaoDoMovel {
         trecho: usize,
         material: Option<Id<Material>>,
         avanco_frontal: Option<Medida>,
+    },
+    /// Põe, troca (`Some`) ou tira (`None`) o arremate do lado `lado` do trecho `trecho`. Um passo
+    /// de desfazer ("Mudar arremate de"). A validação do modelo recusa o lado que encosta no canto
+    /// e o superior que para num canto ([`ErroEdicao::Projeto`]).
+    Arremate {
+        trecho: usize,
+        lado: LadoDoArremate,
+        arremate: Option<Arremate>,
+    },
+    /// A sobra, o retorno e o material do arremate que valem para **todos** os lados marcados do
+    /// trecho, num passo só (`None` = o padrão ou o da frente). A folga de cada lado não muda.
+    /// Sem lado marcado, é recusada ([`ErroEdicao::SemAlvo`]).
+    ArremateDoTrecho {
+        trecho: usize,
+        material: Option<Id<Material>>,
+        sobra: Option<Medida>,
+        retorno: Option<Medida>,
     },
     /// Como as peças da caixa se unem (a cópia do padrão que o móvel guarda).
     Juncao(JuncaoCaixa),
@@ -454,6 +472,9 @@ impl EdicaoDoMovel {
             EdicaoDoMovel::Tamponamento { .. } | EdicaoDoMovel::TamponamentoDoTrecho { .. } => {
                 "Mudar tamponamento de"
             }
+            EdicaoDoMovel::Arremate { .. } | EdicaoDoMovel::ArremateDoTrecho { .. } => {
+                "Mudar arremate de"
+            }
             EdicaoDoMovel::Juncao(_) => "Mudar junção de",
             EdicaoDoMovel::Fundo(_) => "Mudar fundo de",
             EdicaoDoMovel::Cantos(_) => "Mudar canto de",
@@ -562,6 +583,9 @@ pub enum ErroEdicao {
     /// O tamponamento não pode ser marcado no lado pedido (lado de canto, inferior fora de móvel
     /// suspenso). A frase diz o porquê; é a mesma que a tela mostra antes de tentar.
     Tamponamento(String),
+    /// O arremate não pode ser marcado no lado pedido (lado que encosta no canto, superior que
+    /// para num canto). A frase diz o porquê; é a de `recusa_do_arremate`.
+    Arremate(String),
     /// A edição das portas de correr não vale (a frente não é de correr, quantidade de folhas
     /// fora do limite, trilho ou roldanas que não servem) ou faria a frente sair pior (folha
     /// estreita demais, largura fixa que não cabe). A frase diz o porquê.
@@ -659,7 +683,8 @@ impl fmt::Display for ErroEdicao {
             ErroEdicao::GaveteiroNaoCabe(m)
             | ErroEdicao::PortasDeCorrer(m)
             | ErroEdicao::Cabideiro(m)
-            | ErroEdicao::Tamponamento(m) => f.write_str(m),
+            | ErroEdicao::Tamponamento(m)
+            | ErroEdicao::Arremate(m) => f.write_str(m),
             ErroEdicao::FrenteSemVao => f.write_str("a frente precisa cobrir pelo menos um vão"),
             ErroEdicao::ForaDosLimites(m) => f.write_str(m),
             ErroEdicao::LoteSoDeVaos { posicao } => write!(
@@ -1317,6 +1342,42 @@ fn aplicar_na_copia(
                     material: *material,
                     avanco_frontal: *avanco_frontal,
                 });
+            }
+        }
+        EdicaoDoMovel::Arremate {
+            trecho,
+            lado,
+            arremate,
+        } => {
+            let t = r
+                .trecho_mut(*trecho)
+                .ok_or(ErroEdicao::TrechoInexistente(*trecho))?;
+            t.acabamentos.arremate[lado.indice()] = *arremate;
+        }
+        EdicaoDoMovel::ArremateDoTrecho {
+            trecho,
+            material,
+            sobra,
+            retorno,
+        } => {
+            let t = r
+                .trecho_mut(*trecho)
+                .ok_or(ErroEdicao::TrechoInexistente(*trecho))?;
+            let marcados: Vec<LadoDoArremate> = LadoDoArremate::TODOS
+                .into_iter()
+                .filter(|lado| t.acabamentos.arremate_do_lado(*lado).is_some())
+                .collect();
+            if marcados.is_empty() {
+                return Err(ErroEdicao::SemAlvo(
+                    "nenhum lado do trecho está com arremate marcado",
+                ));
+            }
+            for lado in marcados {
+                if let Some(a) = t.acabamentos.arremate[lado.indice()].as_mut() {
+                    a.material = *material;
+                    a.sobra = *sobra;
+                    a.retorno = *retorno;
+                }
             }
         }
         EdicaoDoMovel::Juncao(j) => r.padrao.juncao = *j,

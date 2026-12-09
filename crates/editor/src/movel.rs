@@ -1755,6 +1755,7 @@ pub(crate) fn dividir_vao_largo(
                 puxador: antiga.puxador,
                 pistao: None,
                 correr: None,
+                ligacao: None,
             },
         );
         trecho_r.frentes.splice(posicao..posicao, novas);
@@ -1796,7 +1797,8 @@ fn com_no(item: &Item, no: u32) -> Item {
     match &mut copia {
         Item::PrateleiraFixa { no: n, .. }
         | Item::PrateleirasRegulaveis { no: n, .. }
-        | Item::Gaveteiro { no: n, .. } => *n = no,
+        | Item::Gaveteiro { no: n, .. }
+        | Item::FerragemDeCanto { no: n, .. } => *n = no,
     }
     copia
 }
@@ -2606,6 +2608,7 @@ mod testes_dos_vaos_largos {
             puxador: None,
             pistao: None,
             correr: None,
+            ligacao: None,
         }
     }
 

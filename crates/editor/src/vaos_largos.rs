@@ -189,7 +189,10 @@ fn eh_candidato(receita: &Receita, trecho: usize, no: u32) -> bool {
     let Conteudo::Livre(itens) = &vao.conteudo else {
         return false;
     };
-    if itens.iter().any(|i| matches!(i, Item::Gaveteiro { .. })) {
+    if itens
+        .iter()
+        .any(|i| matches!(i, Item::Gaveteiro { .. } | Item::FerragemDeCanto { .. }))
+    {
         return false;
     }
     let cabe_mais_um_nivel =

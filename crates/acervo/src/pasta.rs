@@ -10,7 +10,9 @@ use std::io::{self, Read};
 use std::path::{Component, Path, PathBuf};
 
 use crate::erro::{ErroAcervo, Problema};
-use crate::manifesto::{Item, MANIFESTO_MAXIMO_BYTES, Manifesto, Papel, ler_manifesto, sha256_hex};
+use crate::manifesto::{
+    ARQUIVO_MAXIMO_BYTES, Item, MANIFESTO_MAXIMO_BYTES, Manifesto, Papel, ler_manifesto, sha256_hex,
+};
 
 /// Arquivos que podem estar na pasta sem constar do manifesto: o próprio `acervo.json`, os textos
 /// de `LICENCAS/*.txt` e os documentos da pasta do repositório (`LEIA-ME.md`, `release.json`).
@@ -29,14 +31,25 @@ pub enum Conferencia {
     Completa,
 }
 
-/// Uma pasta do acervo com o manifesto já lido e validado.
+/// Uma pasta do acervo com o manifesto já lido e validado. Os campos são privados: só [`Acervo::abrir`]
+/// monta um `Acervo`, então quem tem um `Acervo` tem sempre um manifesto validado.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Acervo {
-    pub pasta: PathBuf,
-    pub manifesto: Manifesto,
+    pasta: PathBuf,
+    manifesto: Manifesto,
 }
 
 impl Acervo {
+    /// Pasta do acervo (a que contém `acervo.json`).
+    pub fn pasta(&self) -> &Path {
+        &self.pasta
+    }
+
+    /// Manifesto validado desta pasta.
+    pub fn manifesto(&self) -> &Manifesto {
+        &self.manifesto
+    }
+
     /// Abre a pasta: lê `acervo.json` (com limite de tamanho), valida, e confere que os dois textos
     /// de licença e todo `aviso` citado existem.
     pub fn abrir(pasta: &Path) -> Result<Acervo, ErroAcervo> {
@@ -92,9 +105,12 @@ impl Acervo {
         self.manifesto.itens.iter().find(|item| item.id == id)
     }
 
-    /// Lê o primeiro arquivo do papel. Lê no máximo `bytes`+1 (não confia no tamanho do disco),
+    /// Lê o primeiro arquivo do papel do item `id`. Lê no máximo `bytes`+1 (não confia no tamanho do disco),
     /// e só devolve os bytes se o tamanho e o sha256 baterem com o manifesto.
-    pub fn ler_arquivo(&self, item: &Item, papel: Papel) -> Result<Vec<u8>, ErroAcervo> {
+    pub fn ler_arquivo(&self, id: &str, papel: Papel) -> Result<Vec<u8>, ErroAcervo> {
+        let item = self
+            .item(id)
+            .ok_or_else(|| ErroAcervo::Pasta(format!("não há item \"{id}\" no acervo")))?;
         let arquivo = item
             .arquivos
             .iter()
@@ -106,6 +122,14 @@ impl Acervo {
                     papel.nome()
                 ))
             })?;
+        if arquivo.bytes == 0 || arquivo.bytes > ARQUIVO_MAXIMO_BYTES {
+            return Err(ErroAcervo::Pasta(format!(
+                "{}: tamanho {} fora do aceito (de 1 a {ARQUIVO_MAXIMO_BYTES} bytes)",
+                arquivo.caminho, arquivo.bytes
+            )));
+        }
+        // Entre a conferência do caminho e a abertura há uma janela: quem tem escrita na pasta pode trocar
+        // o arquivo nesse intervalo. O sha256 confere o conteúdo que foi lido, então o arquivo trocado não passa.
         let meta = verificar_caminho(&self.pasta, &arquivo.caminho)
             .map_err(ErroAcervo::Pasta)?
             .ok_or_else(|| ErroAcervo::Pasta(format!("{}: arquivo faltando", arquivo.caminho)))?;
@@ -351,7 +375,7 @@ fn ler_limitado(caminho: &Path, maximo: u64) -> Result<Vec<u8>, ErroAcervo> {
     let arquivo = File::open(caminho).map_err(|erro| ErroAcervo::io(caminho, erro))?;
     let mut bytes = Vec::new();
     arquivo
-        .take(maximo + 1)
+        .take(maximo.saturating_add(1))
         .read_to_end(&mut bytes)
         .map_err(|erro| ErroAcervo::io(caminho, erro))?;
     if bytes.len() as u64 > maximo {
@@ -366,4 +390,55 @@ fn ler_limitado(caminho: &Path, maximo: u64) -> Result<Vec<u8>, ErroAcervo> {
 /// Caminho relativo com `/` convertido para o caminho do sistema.
 pub(crate) fn caminho_no_disco(relativo: &str) -> PathBuf {
     relativo.split('/').collect()
+}
+
+#[cfg(test)]
+mod testes {
+    use super::*;
+    use crate::manifesto::{ArquivoDoItem, Categoria, FORMATO, Item, Manifesto};
+
+    /// Acervo de um só céu cujo manifesto diz `bytes` (só dentro do crate é possível montar isto).
+    fn acervo_com_ceu(bytes: u64, pasta: &Path) -> Acervo {
+        let item = Item {
+            id: "polyhaven/quarry_01".into(),
+            revisao: 1,
+            nome: "Céu".into(),
+            categoria: Categoria::Ceu,
+            fonte: "Poly Haven".into(),
+            url: "https://polyhaven.com/a/quarry_01".into(),
+            autor: "Poly Haven".into(),
+            licenca: "CC0-1.0".into(),
+            aviso: None,
+            obtido_em: "2026-12-05".into(),
+            arquivos: vec![ArquivoDoItem {
+                caminho: "quarry.hdr".into(),
+                papel: Papel::Ceu,
+                sha256: "0".repeat(64),
+                bytes,
+            }],
+            tamanho_mm: None,
+            valores: None,
+            alterado: "sem alteração".into(),
+        };
+        Acervo {
+            pasta: pasta.to_path_buf(),
+            manifesto: Manifesto {
+                formato: FORMATO,
+                versao: "acervo-v1".into(),
+                itens: vec![item],
+            },
+        }
+    }
+
+    #[test]
+    fn ler_arquivo_com_bytes_u64_max_e_recusado_sem_panico() {
+        let raiz = tempfile::TempDir::new().expect("pasta temporária");
+        fs::write(raiz.path().join("quarry.hdr"), b"#?RADIANCE\n").expect("grava");
+        let acervo = acervo_com_ceu(u64::MAX, raiz.path());
+        assert!(
+            acervo
+                .ler_arquivo("polyhaven/quarry_01", Papel::Ceu)
+                .is_err()
+        );
+    }
 }

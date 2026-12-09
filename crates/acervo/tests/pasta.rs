@@ -117,7 +117,7 @@ fn arquivo_faltando_e_apontado_nos_dois_modos() {
     let (_raiz, acervo) = abrir_montada();
     fs::remove_file(
         acervo
-            .pasta
+            .pasta()
             .join("materiais/ambientcg-wood049/rugosidade.jpg"),
     )
     .expect("remove");
@@ -134,7 +134,7 @@ fn arquivo_faltando_e_apontado_nos_dois_modos() {
 #[test]
 fn tamanho_diferente_e_apontado_nos_dois_modos() {
     let (_raiz, acervo) = abrir_montada();
-    let caminho = acervo.pasta.join("ceus/quarry.hdr");
+    let caminho = acervo.pasta().join("ceus/quarry.hdr");
     let mut bytes = CEU.to_vec();
     bytes.push(b'\n');
     fs::write(&caminho, bytes).expect("grava");
@@ -151,7 +151,7 @@ fn hash_diferente_com_o_mesmo_tamanho_so_aparece_no_modo_completo() {
     let alterado: Vec<u8> = COR.iter().map(|b| b.to_ascii_uppercase()).collect();
     assert_eq!(alterado.len(), COR.len());
     fs::write(
-        acervo.pasta.join("materiais/ambientcg-wood049/cor.jpg"),
+        acervo.pasta().join("materiais/ambientcg-wood049/cor.jpg"),
         &alterado,
     )
     .expect("grava");
@@ -166,12 +166,12 @@ fn hash_diferente_com_o_mesmo_tamanho_so_aparece_no_modo_completo() {
 fn arquivo_solto_e_apontado_mas_os_permitidos_sem_registro_passam() {
     let (_raiz, acervo) = abrir_montada();
     escreve(
-        &acervo.pasta,
+        acervo.pasta(),
         "materiais/ambientcg-wood049/sobra.jpg",
         b"sobra",
     );
-    escreve(&acervo.pasta, "LICENCAS/nota-extra.txt", b"pode");
-    escreve(&acervo.pasta, "LEIA-ME.md", b"pode");
+    escreve(acervo.pasta(), "LICENCAS/nota-extra.txt", b"pode");
+    escreve(acervo.pasta(), "LEIA-ME.md", b"pode");
     for problemas in todos_os_modos(&acervo) {
         assert_eq!(problemas.len(), 1, "{problemas:?}");
         assert_eq!(
@@ -185,7 +185,7 @@ fn arquivo_solto_e_apontado_mas_os_permitidos_sem_registro_passam() {
 #[test]
 fn pasta_nao_listada_com_mais_niveis_que_o_limite_para_com_um_problema() {
     let (_raiz, acervo) = abrir_montada();
-    let mut dentro = acervo.pasta.clone();
+    let mut dentro = acervo.pasta().to_path_buf();
     for nivel in 0..8 {
         dentro = dentro.join(format!("n{nivel}"));
     }
@@ -204,7 +204,7 @@ fn link_simbolico_e_recusado_e_nunca_seguido() {
     let (raiz, acervo) = abrir_montada();
     // Um arquivo fora da pasta do acervo, com o mesmo conteúdo do céu: o link não pode levar até ele.
     escreve(raiz.path(), "fora.hdr", CEU);
-    let caminho = acervo.pasta.join("ceus/quarry.hdr");
+    let caminho = acervo.pasta().join("ceus/quarry.hdr");
     fs::remove_file(&caminho).expect("remove");
     std::os::unix::fs::symlink(raiz.path().join("fora.hdr"), &caminho).expect("cria o link");
 
@@ -212,8 +212,11 @@ fn link_simbolico_e_recusado_e_nunca_seguido() {
         assert_eq!(problemas.len(), 1, "{problemas:?}");
         assert!(problemas[0].descricao.contains("link simbólico"));
     }
-    let item = acervo.item("polyhaven/quarry_01").expect("item do céu");
-    assert!(acervo.ler_arquivo(item, Papel::Ceu).is_err());
+    assert!(
+        acervo
+            .ler_arquivo("polyhaven/quarry_01", Papel::Ceu)
+            .is_err()
+    );
 }
 
 #[cfg(unix)]
@@ -224,9 +227,12 @@ fn pasta_intermediaria_como_link_e_recusada() {
     escreve(&desviada, "cor.jpg", COR);
     escreve(&desviada, "rugosidade.jpg", RUGOSIDADE);
     escreve(&desviada, "miniatura.jpg", MINIATURA);
-    fs::remove_dir_all(acervo.pasta.join("materiais/ambientcg-wood049")).expect("remove");
-    std::os::unix::fs::symlink(&desviada, acervo.pasta.join("materiais/ambientcg-wood049"))
-        .expect("cria o link");
+    fs::remove_dir_all(acervo.pasta().join("materiais/ambientcg-wood049")).expect("remove");
+    std::os::unix::fs::symlink(
+        &desviada,
+        acervo.pasta().join("materiais/ambientcg-wood049"),
+    )
+    .expect("cria o link");
 
     // Três arquivos registrados (um problema cada) e o link da pasta, que é solto (mais um problema).
     let problemas = acervo.conferir(Conferencia::Completa);
@@ -241,8 +247,9 @@ fn pasta_intermediaria_como_link_e_recusada() {
 #[test]
 fn ler_arquivo_devolve_os_bytes_quando_bate() {
     let (_raiz, acervo) = abrir_montada();
-    let item = acervo.item("ambientcg/Wood049").expect("item do material");
-    let bytes = acervo.ler_arquivo(item, Papel::Cor).expect("lê a cor");
+    let bytes = acervo
+        .ler_arquivo("ambientcg/Wood049", Papel::Cor)
+        .expect("lê a cor");
     assert_eq!(bytes, COR);
 }
 
@@ -251,12 +258,13 @@ fn ler_arquivo_recusa_o_arquivo_adulterado() {
     let (_raiz, acervo) = abrir_montada();
     let alterado: Vec<u8> = COR.iter().map(|b| b.to_ascii_uppercase()).collect();
     fs::write(
-        acervo.pasta.join("materiais/ambientcg-wood049/cor.jpg"),
+        acervo.pasta().join("materiais/ambientcg-wood049/cor.jpg"),
         &alterado,
     )
     .expect("grava");
-    let item = acervo.item("ambientcg/Wood049").expect("item do material");
-    let erro = acervo.ler_arquivo(item, Papel::Cor).unwrap_err();
+    let erro = acervo
+        .ler_arquivo("ambientcg/Wood049", Papel::Cor)
+        .unwrap_err();
     assert!(erro.to_string().contains("hash diferente"), "{erro}");
 }
 
@@ -266,20 +274,18 @@ fn ler_arquivo_recusa_arquivo_maior_que_o_manifesto() {
     let mut maior = COR.to_vec();
     maior.extend_from_slice(b"a mais");
     fs::write(
-        acervo.pasta.join("materiais/ambientcg-wood049/cor.jpg"),
+        acervo.pasta().join("materiais/ambientcg-wood049/cor.jpg"),
         &maior,
     )
     .expect("grava");
-    let item = acervo.item("ambientcg/Wood049").expect("item do material");
-    assert!(acervo.ler_arquivo(item, Papel::Cor).is_err());
+    assert!(acervo.ler_arquivo("ambientcg/Wood049", Papel::Cor).is_err());
 }
 
 #[test]
 fn ler_arquivo_de_papel_que_o_item_nao_tem_e_erro() {
     let (_raiz, acervo) = abrir_montada();
-    let item = acervo.item("ambientcg/Wood049").expect("item do material");
     assert!(matches!(
-        acervo.ler_arquivo(item, Papel::Relevo),
+        acervo.ler_arquivo("ambientcg/Wood049", Papel::Relevo),
         Err(ErroAcervo::Pasta(_))
     ));
 }

@@ -124,7 +124,9 @@ pub fn ler(pasta: &Path, ambiente: &Ambiente) -> Resultado<Option<Diario>> {
 ///
 /// Regras: formato conhecido; pasta gravada absoluta e igual à pedida; cada passo dentro da pasta
 /// (`Criar`, `Mover`, `CriarPasta`), ou um ancestral da pasta ou de um atalho conhecido (para
-/// `CriarPasta`); e cada `Atalho` é exatamente um dos atalhos conhecidos do programa.
+/// `CriarPasta`); e cada `Atalho` é exatamente um dos atalhos conhecidos do programa. Diário de
+/// "Todos os usuários" (ver [`e_de_todos_usuarios`]): a pasta fica em Arquivos de Programas e os
+/// atalhos conferidos são só os públicos.
 fn conferir_diario(
     diario: &Diario,
     pasta: &Path,
@@ -142,7 +144,21 @@ fn conferir_diario(
     if pedida != gravada {
         return Err(format!("ele é de outra pasta ({})", diario.pasta.display()));
     }
-    let conhecidos = atalhos_conhecidos(ambiente);
+    // Diário de "Todos os usuários": a pasta tem de estar em Arquivos de Programas (I3) e os
+    // atalhos conferidos são só os públicos (I2). Assim a recuperação não depende de APPDATA ou
+    // USERPROFILE, que podem ser de outra conta (UAC com outro administrador).
+    let todos = e_de_todos_usuarios(diario, ambiente);
+    if todos && !local::dentro_de_arquivos_de_programas(&diario.pasta, ambiente) {
+        return Err(format!(
+            "é de uma instalação para todos os usuários, fora de Arquivos de Programas ({})",
+            diario.pasta.display()
+        ));
+    }
+    let conhecidos = if todos {
+        atalhos_publicos(ambiente)
+    } else {
+        atalhos_conhecidos(ambiente)
+    };
     diario
         .passos
         .iter()
@@ -235,6 +251,32 @@ fn limpo(caminho: &Path) -> bool {
         && !caminho
             .components()
             .any(|c| matches!(c, Component::ParentDir | Component::CurDir))
+}
+
+/// `true` se o diário é de uma instalação para todos os usuários. O diário não grava o escopo, então
+/// ele vem dos passos: um registro ou associação de "Todos os usuários", ou um atalho público. Como a
+/// instalação grava o registro antes de qualquer atalho, o marcador existe sempre que há atalho.
+/// Limite: um diário parado antes do registro não tem marcador e vale como "só para mim".
+pub fn e_de_todos_usuarios(diario: &Diario, ambiente: &Ambiente) -> bool {
+    let publicos = atalhos_publicos(ambiente);
+    diario.passos.iter().any(|passo| match passo {
+        Passo::Registro { escopo, .. } | Passo::Associacao { escopo, .. } => {
+            *escopo == Escopo::TodosUsuarios
+        }
+        Passo::Atalho { caminho } => publicos.contains(caminho),
+        Passo::CriarPasta { .. } | Passo::Criar { .. } | Passo::Mover { .. } => false,
+    })
+}
+
+/// Os atalhos de todos os usuários (`%ProgramData%` e `%PUBLIC%`). Não dependem de APPDATA nem de
+/// USERPROFILE.
+pub fn atalhos_publicos(ambiente: &Ambiente) -> Vec<PathBuf> {
+    let atalhos = local::atalhos(Escopo::TodosUsuarios, ambiente);
+    atalhos
+        .menu
+        .into_iter()
+        .chain(atalhos.area_de_trabalho)
+        .collect()
 }
 
 /// Os atalhos que o instalador pode criar neste computador: o do Menu Iniciar e o da área de
@@ -548,4 +590,143 @@ pub fn so_tem_a_trava(pasta: &Path) -> Resultado<bool> {
         }
     }
     Ok(true)
+}
+
+#[cfg(test)]
+mod testes {
+    use super::*;
+    use crate::sistema::SistemaEmMemoria;
+    use crate::transacao::recuperar_com;
+    use tempfile::TempDir;
+
+    /// Um ambiente de outra conta: sem APPDATA nem USERPROFILE, só as pastas comuns (e, se
+    /// `com_appdata`, o APPDATA de quem fala). `ProgramFiles` fica em `base`.
+    fn ambiente(base: &Path, com_appdata: bool) -> Ambiente {
+        let pf = base.join("Program Files").to_string_lossy().into_owned();
+        let pd = base.join("ProgramData").to_string_lossy().into_owned();
+        let publico = base.join("Public").to_string_lossy().into_owned();
+        let appdata = base.join("appdata").to_string_lossy().into_owned();
+        let mut pares = vec![
+            ("ProgramFiles", pf.as_str()),
+            ("ProgramData", pd.as_str()),
+            ("PUBLIC", publico.as_str()),
+        ];
+        if com_appdata {
+            pares.push(("APPDATA", appdata.as_str()));
+        }
+        Ambiente::de(&pares)
+    }
+
+    fn diario_de(pasta: &Path, passos: Vec<Passo>) -> Diario {
+        let mut d = Diario::novo("instalar", pasta);
+        d.passos = passos;
+        d
+    }
+
+    fn registro_todos() -> Passo {
+        Passo::Registro {
+            escopo: Escopo::TodosUsuarios,
+            anterior: None,
+        }
+    }
+
+    #[test]
+    fn todos_usuarios_le_o_diario_so_com_os_atalhos_publicos() {
+        let dir = TempDir::new().unwrap();
+        let amb = ambiente(dir.path(), false);
+        let pasta = dir
+            .path()
+            .join("Program Files")
+            .join("Axiordos")
+            .join("Arq");
+        fs::create_dir_all(&pasta).unwrap();
+        let menu = local::atalhos(Escopo::TodosUsuarios, &amb).menu.unwrap();
+        let d = diario_de(
+            &pasta,
+            vec![
+                registro_todos(),
+                Passo::CriarPasta {
+                    caminho: pasta.clone(),
+                },
+                Passo::Atalho {
+                    caminho: menu.clone(),
+                },
+            ],
+        );
+        gravar(&d).unwrap();
+        assert!(e_de_todos_usuarios(&d, &amb));
+        let lido = ler(&pasta, &amb).unwrap().expect("o diário gravado");
+        assert_eq!(lido, d);
+        assert!(atalhos_publicos(&amb).contains(&menu));
+    }
+
+    #[test]
+    fn todos_usuarios_recusa_atalho_do_usuario_mesmo_com_appdata() {
+        let dir = TempDir::new().unwrap();
+        let amb = ambiente(dir.path(), true);
+        let pasta = dir
+            .path()
+            .join("Program Files")
+            .join("Axiordos")
+            .join("Arq");
+        fs::create_dir_all(&pasta).unwrap();
+        let do_usuario = local::atalhos(Escopo::SoParaMim, &amb).menu.unwrap();
+        let d = diario_de(
+            &pasta,
+            vec![
+                registro_todos(),
+                Passo::Atalho {
+                    caminho: do_usuario,
+                },
+            ],
+        );
+        gravar(&d).unwrap();
+        let e = ler(&pasta, &amb).unwrap_err();
+        assert_eq!(e.codigo, Codigo::Recuperacao);
+    }
+
+    #[test]
+    fn todos_usuarios_recusa_pasta_fora_de_arquivos_de_programas() {
+        let dir = TempDir::new().unwrap();
+        let amb = ambiente(dir.path(), false);
+        let pasta = dir.path().join("dados").join("Arq");
+        fs::create_dir_all(&pasta).unwrap();
+        let d = diario_de(&pasta, vec![registro_todos()]);
+        gravar(&d).unwrap();
+        assert_eq!(ler(&pasta, &amb).unwrap_err().codigo, Codigo::Recuperacao);
+
+        // Só para mim não tem essa regra: o mesmo diário numa pasta comum é lido.
+        let so_para_mim = diario_de(
+            &pasta,
+            vec![Passo::Registro {
+                escopo: Escopo::SoParaMim,
+                anterior: None,
+            }],
+        );
+        gravar(&so_para_mim).unwrap();
+        assert!(ler(&pasta, &amb).unwrap().is_some());
+    }
+
+    #[test]
+    fn recuperacao_recusada_nao_apaga_arquivo_do_usuario() {
+        let dir = TempDir::new().unwrap();
+        let amb = ambiente(dir.path(), false);
+        let pasta = dir.path().join("dados").join("Arq");
+        fs::create_dir_all(&pasta).unwrap();
+        let arquivo = pasta.join("arquivo.txt");
+        fs::write(&arquivo, "do usuário").unwrap();
+        let d = diario_de(
+            &pasta,
+            vec![
+                registro_todos(),
+                Passo::Criar {
+                    caminho: arquivo.clone(),
+                },
+            ],
+        );
+        gravar(&d).unwrap();
+        let sistema = SistemaEmMemoria::default();
+        assert!(recuperar_com(&pasta, &sistema, &amb).is_err());
+        assert_eq!(fs::read_to_string(&arquivo).unwrap(), "do usuário");
+    }
 }

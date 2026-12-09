@@ -1,5 +1,5 @@
-//! Linha de comando de teste do instalador. Neste PR é só um jeito de testar o núcleo à mão; o
-//! PR 2 troca isto pelas telas do desenho.
+//! Instalador do Axiordos Arq. Sem argumentos, abre a janela (ver `telas`). Com um subcomando
+//! (ou `--acao`), roda como linha de comando, sem janela: útil para TI e testes.
 //!
 //! ```text
 //! axiordos-arq-instalador instalar --pasta <dir> [--todos] [--todos-usuarios] [--atalho-area] [--sem-axarq] [--pacote <zip>]
@@ -10,17 +10,31 @@
 //! ```
 //!
 //! `--acao` é a forma que o Windows usa em "Programas e Recursos" (`UninstallString` e
-//! `ModifyPath`). Para reparar, atualizar e desinstalar, sem `--pasta` a pasta é a do próprio
-//! executável, que fica dentro da instalação.
+//! `ModifyPath`). `--acao reparar` e `--acao desinstalar` abrem a janela na tela de manutenção
+//! (a desinstalação já na confirmação); as outras linhas com `--acao` e os subcomandos rodam na
+//! linha de comando, sem janela. Para reparar, atualizar e desinstalar, sem `--pasta` a pasta é a
+//! do próprio executável, que fica dentro da instalação.
 //!
 //! `--todos` inclui os componentes opcionais; `--todos-usuarios` escolhe o escopo de todos os
 //! usuários (registro em HKLM). Sem ele, a instalação é só para o usuário atual.
+//!
+//! Uma opção dada duas vezes é erro de uso, e a janela e a linha de comando leem os argumentos
+//! com o mesmo parser. Um processo elevado (ou administrador) não aceita `--pacote`: usa só o
+//! pacote que vem dentro do próprio executável.
+
+// Subsistema de janela: nada de janela preta de console atrás do instalador. A linha de comando
+// reanexa-se ao terminal que a chamou (ver `processo::anexar_ao_terminal`).
+#![cfg_attr(windows, windows_subsystem = "windows")]
+
+mod telas;
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use instalador::local::{Ambiente, Escopo};
+use instalador::fluxo::Operacao;
+use instalador::local::{self, Ambiente, Escopo};
 use instalador::pacote::NOME_INSTALACAO;
+use instalador::processo;
 use instalador::sistema;
 use instalador::transacao::{
     Andamento, Contexto, Injecao, PedidoAtualizar, PedidoDesinstalar, PedidoInstalar,
@@ -36,8 +50,13 @@ const AJUDA: &str = "Uso:
   axiordos-arq-instalador --acao <reparar|desinstalar> [--pasta <dir>]
   axiordos-arq-instalador info [--pacote <zip>]";
 
+/// As opções lidas da linha de comando. A janela e a linha de comando usam este mesmo parser.
 #[derive(Default, Debug)]
 struct Opcoes {
+    /// O comando: o primeiro argumento (`instalar`, `info`...) ou o valor de `--acao`.
+    comando: Option<String>,
+    /// O valor de `--acao`, a forma que "Programas e Recursos" grava.
+    acao: Option<String>,
     pasta: Option<PathBuf>,
     pacote: Option<PathBuf>,
     todos: bool,
@@ -45,6 +64,10 @@ struct Opcoes {
     atalho_area: bool,
     sem_axarq: bool,
     apagar_config: bool,
+    /// `--elevado`: o filho elevado de um relançamento.
+    elevado: bool,
+    /// `--copia-temporaria`: a cópia de %TEMP% que desinstala e se apaga ao fim.
+    copia_temporaria: bool,
 }
 
 enum Falha {
@@ -58,36 +81,111 @@ impl From<Erro> for Falha {
     }
 }
 
-/// Interpreta a linha de comando. O comando vem como primeiro argumento (`instalar`, `info`...)
-/// ou como `--acao <comando>`, a forma que o Windows grava em "Programas e Recursos".
-fn interpretar(argumentos: &[String]) -> Result<(String, Opcoes), Falha> {
-    let mut iter = argumentos.iter();
-    let mut comando: Option<String> = None;
+impl Opcoes {
+    /// A ação que abre a janela direto na manutenção: `--acao reparar` ou `--acao desinstalar`, as
+    /// duas que "Programas e Recursos" grava. Outra ação de `--acao` segue para a linha de comando.
+    fn acao_da_janela(&self) -> Option<Operacao> {
+        match self.acao.as_deref()? {
+            "reparar" => Some(Operacao::Reparar),
+            "desinstalar" => Some(Operacao::Desinstalar),
+            _ => None,
+        }
+    }
+
+    /// `true` quando não há nada além de `--pacote` (ou nada): a janela abre sem ação.
+    fn so_pacote_ou_nada(&self) -> bool {
+        self.comando.is_none()
+            && !self.elevado
+            && !self.copia_temporaria
+            && self.pasta.is_none()
+            && !self.todos
+            && !self.todos_usuarios
+            && !self.atalho_area
+            && !self.sem_axarq
+            && !self.apagar_config
+    }
+
+    /// `true` quando a linha pede a janela: é um relançamento (`--elevado` ou `--copia-temporaria`),
+    /// uma ação de "Programas e Recursos", ou não tem nada além de `--pacote`. Qualquer outra coisa
+    /// (subcomando) segue para a linha de comando.
+    fn modo_janela(&self) -> bool {
+        self.elevado
+            || self.copia_temporaria
+            || self.acao_da_janela().is_some()
+            || self.so_pacote_ou_nada()
+    }
+}
+
+/// Interpreta a linha de comando, para a janela e para a linha de comando (N1). Opção repetida é
+/// erro de uso: `--pasta` duas vezes não diz qual pasta vale. Há um comando só: o primeiro
+/// argumento ou `--acao`, não os dois.
+fn interpretar(argumentos: &[String]) -> Result<Opcoes, Falha> {
     let mut o = Opcoes::default();
+    let mut vistas: Vec<&str> = Vec::new();
+    let mut iter = argumentos.iter();
     while let Some(arg) = iter.next() {
-        let mut valor = |nome: &str| {
-            iter.next()
-                .cloned()
-                .ok_or_else(|| Falha::Uso(format!("{nome} pede um valor.")))
-        };
-        match arg.as_str() {
-            "--acao" => comando = Some(valor("--acao")?),
-            "--ajuda" | "-h" => comando = Some(arg.clone()),
-            "--pasta" => o.pasta = Some(PathBuf::from(valor("--pasta")?)),
-            "--pacote" => o.pacote = Some(PathBuf::from(valor("--pacote")?)),
-            "--todos" => o.todos = true,
-            "--todos-usuarios" => o.todos_usuarios = true,
-            "--atalho-area" => o.atalho_area = true,
-            "--sem-axarq" => o.sem_axarq = true,
-            "--apagar-config" => o.apagar_config = true,
-            outro if comando.is_none() && !outro.starts_with("--") => {
-                comando = Some(outro.to_string());
+        let nome = arg.as_str();
+        match nome {
+            "--acao" | "--pasta" | "--pacote" => {
+                registrar(&mut vistas, nome)?;
+                let valor = iter
+                    .next()
+                    .ok_or_else(|| Falha::Uso(format!("{nome} pede um valor.")))?;
+                match nome {
+                    "--acao" => {
+                        definir_comando(&mut o, valor.clone())?;
+                        o.acao = Some(valor.clone());
+                    }
+                    "--pasta" => o.pasta = Some(PathBuf::from(valor)),
+                    _ => o.pacote = Some(PathBuf::from(valor)),
+                }
             }
+            "--todos"
+            | "--todos-usuarios"
+            | "--atalho-area"
+            | "--sem-axarq"
+            | "--apagar-config"
+            | processo::OPCAO_ELEVADO
+            | processo::OPCAO_COPIA_TEMPORARIA => {
+                registrar(&mut vistas, nome)?;
+                match nome {
+                    "--todos" => o.todos = true,
+                    "--todos-usuarios" => o.todos_usuarios = true,
+                    "--atalho-area" => o.atalho_area = true,
+                    "--sem-axarq" => o.sem_axarq = true,
+                    "--apagar-config" => o.apagar_config = true,
+                    processo::OPCAO_ELEVADO => o.elevado = true,
+                    _ => o.copia_temporaria = true,
+                }
+            }
+            "--ajuda" | "-h" => {
+                registrar(&mut vistas, nome)?;
+                definir_comando(&mut o, nome.to_string())?;
+            }
+            outro if !outro.starts_with("--") => definir_comando(&mut o, outro.to_string())?,
             outro => return Err(Falha::Uso(format!("Opção desconhecida: {outro}"))),
         }
     }
-    let comando = comando.ok_or_else(|| Falha::Uso("Diga o que fazer.".into()))?;
-    Ok((comando, o))
+    Ok(o)
+}
+
+/// Marca uma opção como vista; a segunda vez é erro de uso.
+fn registrar<'a>(vistas: &mut Vec<&'a str>, nome: &'a str) -> Result<(), Falha> {
+    if vistas.contains(&nome) {
+        return Err(Falha::Uso(format!("{nome} foi dado mais de uma vez.")));
+    }
+    vistas.push(nome);
+    Ok(())
+}
+
+fn definir_comando(o: &mut Opcoes, comando: String) -> Result<(), Falha> {
+    if let Some(ja_dado) = &o.comando {
+        return Err(Falha::Uso(format!(
+            "Diga uma ação só: já vi {ja_dado} e agora {comando}."
+        )));
+    }
+    o.comando = Some(comando);
+    Ok(())
 }
 
 fn pasta_obrigatoria(o: &Opcoes) -> Result<PathBuf, Falha> {
@@ -145,8 +243,11 @@ fn mostrar(relatorio: &Relatorio) {
     );
 }
 
-fn executar(argumentos: &[String]) -> Result<(), Falha> {
-    let (comando, o) = interpretar(argumentos)?;
+fn executar(o: &Opcoes) -> Result<(), Falha> {
+    let comando = o
+        .comando
+        .as_deref()
+        .ok_or_else(|| Falha::Uso("Diga o que fazer.".into()))?;
     let ambiente = Ambiente::do_sistema();
     let sistema = sistema::padrao();
     let pasta_de_log = std::env::temp_dir();
@@ -165,10 +266,10 @@ fn executar(argumentos: &[String]) -> Result<(), Falha> {
         andamento: &mut andamento,
         injecao: Injecao::default(),
     };
-    let relatorio = match comando.as_str() {
+    let relatorio = match comando {
         "instalar" => {
-            let pasta = pasta_obrigatoria(&o)?;
-            let mut pacote = carregar_pacote(&o)?;
+            let pasta = pasta_obrigatoria(o)?;
+            let mut pacote = carregar_pacote(o)?;
             let pedido = PedidoInstalar {
                 pasta,
                 escopo: if o.todos_usuarios {
@@ -183,8 +284,8 @@ fn executar(argumentos: &[String]) -> Result<(), Falha> {
             instalador::transacao::instalar(&mut ctx, &pedido, &mut pacote, &copia_de_si()?)?
         }
         "atualizar" => {
-            let pasta = pasta_da_manutencao(&o)?;
-            let mut pacote = carregar_pacote(&o)?;
+            let pasta = pasta_da_manutencao(o)?;
+            let mut pacote = carregar_pacote(o)?;
             let pedido = PedidoAtualizar {
                 pasta,
                 todos_componentes: o.todos,
@@ -192,13 +293,13 @@ fn executar(argumentos: &[String]) -> Result<(), Falha> {
             instalador::transacao::atualizar(&mut ctx, &pedido, &mut pacote, &copia_de_si()?)?
         }
         "reparar" => {
-            let pasta = pasta_da_manutencao(&o)?;
-            let mut pacote = carregar_pacote(&o)?;
+            let pasta = pasta_da_manutencao(o)?;
+            let mut pacote = carregar_pacote(o)?;
             let pedido = PedidoReparar { pasta };
             instalador::transacao::reparar(&mut ctx, &pedido, &mut pacote, &copia_de_si()?)?
         }
         "desinstalar" => {
-            let pasta = pasta_da_manutencao(&o)?;
+            let pasta = pasta_da_manutencao(o)?;
             let pedido = PedidoDesinstalar {
                 pasta,
                 apagar_config: o.apagar_config,
@@ -206,7 +307,7 @@ fn executar(argumentos: &[String]) -> Result<(), Falha> {
             instalador::transacao::desinstalar(&mut ctx, &pedido)?
         }
         "info" => {
-            let pacote = carregar_pacote(&o)?;
+            let pacote = carregar_pacote(o)?;
             println!("Produto: {}", pacote.manifesto.produto);
             println!("Versão do pacote: {}", pacote.manifesto.versao);
             for c in pacote.componentes() {
@@ -237,18 +338,177 @@ fn local_padrao(ambiente: &Ambiente) -> Option<PathBuf> {
     instalador::local::pasta_padrao(Escopo::SoParaMim, ambiente)
 }
 
+/// As opções do relançamento elevado ou da cópia temporária, para a janela começar sozinha.
+fn automatico(o: &Opcoes) -> Result<telas::Automatico, Falha> {
+    let comando = o
+        .comando
+        .as_deref()
+        .ok_or_else(|| Falha::Uso("Diga o que fazer.".into()))?;
+    let operacao = match comando {
+        "instalar" => Operacao::Instalar,
+        "atualizar" => Operacao::Atualizar,
+        "reparar" => Operacao::Reparar,
+        "desinstalar" => Operacao::Desinstalar,
+        outro => return Err(Falha::Uso(format!("Comando desconhecido: {outro}"))),
+    };
+    Ok(telas::Automatico {
+        operacao,
+        pasta: o.pasta.clone(),
+        escopo: if o.todos_usuarios {
+            Escopo::TodosUsuarios
+        } else {
+            Escopo::SoParaMim
+        },
+        todos_componentes: o.todos,
+        atalho_area: o.atalho_area,
+        associar: !o.sem_axarq,
+        apagar_config: o.apagar_config,
+        copia_temporaria: o.copia_temporaria,
+        elevado: o.elevado,
+    })
+}
+
+/// A pasta que a janela recebe. Processo elevado ou administrador: a que `conferir_processo_elevado`
+/// conferiu (a de `--pasta`, ou a do exe se tiver `instalacao.json`), e só ela (R2). Os outros: a de
+/// `--pasta`.
+fn pasta_da_janela(o: &Opcoes, administrador: bool) -> Option<PathBuf> {
+    if o.elevado || administrador {
+        pasta_do_processo_elevado(
+            o.elevado,
+            administrador,
+            o.pasta.clone(),
+            pasta_do_proprio_exe(std::env::current_exe().ok().as_deref()),
+        )
+        .ok()
+        .flatten()
+    } else {
+        o.pasta.clone()
+    }
+}
+
+fn inicio_da_janela(o: &Opcoes, administrador: bool) -> Result<telas::Inicio, Falha> {
+    let automatico = if o.elevado || o.copia_temporaria {
+        Some(automatico(o)?)
+    } else {
+        None
+    };
+    Ok(telas::Inicio {
+        pacote: o.pacote.clone(),
+        pasta: pasta_da_janela(o, administrador),
+        acao: o.acao_da_janela(),
+        automatico,
+    })
+}
+
+/// A pasta que um processo elevado confere (B3). `None` quando não é elevado ou não há pasta de
+/// instalação (instalar do zero, em que a pasta ainda vai ser escolhida). Sem o `--elevado` e sem
+/// ser administrador, nada a conferir.
+fn pasta_do_processo_elevado(
+    elevado: bool,
+    administrador: bool,
+    do_relancamento: Option<PathBuf>,
+    do_exe: Option<PathBuf>,
+) -> Result<Option<PathBuf>, Erro> {
+    if !elevado && !administrador {
+        return Ok(None);
+    }
+    match do_relancamento.or(do_exe) {
+        Some(pasta) => Ok(Some(pasta)),
+        None if elevado => Err(Erro::new(
+            Codigo::Uso,
+            "O processo elevado precisa da pasta da instalação (--pasta).",
+        )),
+        None => Ok(None),
+    }
+}
+
+/// Um processo elevado (ou administrador) não aceita `--pacote`: instala só o pacote que vem
+/// dentro do próprio executável (N5). Função pura.
+fn conferir_pacote(elevado: bool, administrador: bool, pacote: Option<&Path>) -> Result<(), Erro> {
+    if (elevado || administrador) && pacote.is_some() {
+        return Err(Erro::new(
+            Codigo::Uso,
+            "Processo elevado não aceita --pacote: ele usa só o pacote que vem dentro do instalador.",
+        ));
+    }
+    Ok(())
+}
+
+/// Um processo elevado só trabalha em pasta dentro de %ProgramFiles% (B3). A pasta conferida é a
+/// mesma que a operação vai usar (a de `--pasta` ou a do próprio exe), e a conferência roda antes
+/// de qualquer recuperação, trava ou leitura de diário (N1).
+fn conferir_pasta(
+    elevado: bool,
+    administrador: bool,
+    pasta_da_linha: Option<PathBuf>,
+    pasta_do_exe: Option<PathBuf>,
+    ambiente: &Ambiente,
+) -> Result<(), Erro> {
+    match pasta_do_processo_elevado(elevado, administrador, pasta_da_linha, pasta_do_exe)? {
+        Some(pasta) => local::conferir_pasta_do_escopo(&pasta, Escopo::TodosUsuarios, ambiente),
+        None => Ok(()),
+    }
+}
+
+/// As duas conferências do processo elevado, antes de qualquer coisa.
+fn conferir_processo_elevado(
+    o: &Opcoes,
+    administrador: bool,
+    ambiente: &Ambiente,
+) -> Result<(), Erro> {
+    conferir_pacote(o.elevado, administrador, o.pacote.as_deref())?;
+    conferir_pasta(
+        o.elevado,
+        administrador,
+        o.pasta.clone(),
+        pasta_do_proprio_exe(std::env::current_exe().ok().as_deref()),
+        ambiente,
+    )
+}
+
 fn main() -> ExitCode {
+    // Antes de qualquer DLL: só System32 para as cargas dinâmicas (B2).
+    processo::endurecer_busca_de_dlls();
     let argumentos: Vec<String> = std::env::args_os()
         .skip(1)
         .map(|a| a.to_string_lossy().into_owned())
         .collect();
-    match executar(&argumentos) {
+    let opcoes = match interpretar(&argumentos) {
+        Ok(o) => o,
+        Err(falha) => return sair_com_falha(falha),
+    };
+    // Fora do Windows, o stub de `sou_administrador` diz que sim (é o modo de teste). A regra de
+    // administrador só vale no Windows.
+    let administrador = cfg!(windows) && processo::sou_administrador();
+    if let Err(erro) = conferir_processo_elevado(&opcoes, administrador, &Ambiente::do_sistema()) {
+        processo::mostrar_erro(&erro.detalhes());
+        return ExitCode::FAILURE;
+    }
+    if opcoes.modo_janela() {
+        return match inicio_da_janela(&opcoes, administrador) {
+            Ok(inicio) => {
+                let codigo = telas::abrir(inicio);
+                // A cópia do `manutencao.exe` que saiu da instalação (N4) se apaga ao fim.
+                processo::apagar_copia_movida();
+                codigo
+            }
+            Err(falha) => sair_com_falha(falha),
+        };
+    }
+    processo::anexar_ao_terminal();
+    match executar(&opcoes) {
         Ok(()) => ExitCode::SUCCESS,
-        Err(Falha::Uso(mensagem)) => {
+        Err(falha) => sair_com_falha(falha),
+    }
+}
+
+fn sair_com_falha(falha: Falha) -> ExitCode {
+    match falha {
+        Falha::Uso(mensagem) => {
             eprintln!("{mensagem}\n\n{AJUDA}");
             ExitCode::from(2)
         }
-        Err(Falha::Erro(e)) => {
+        Falha::Erro(e) => {
             eprintln!("{}", e.detalhes());
             ExitCode::FAILURE
         }
@@ -287,36 +547,90 @@ mod testes {
         partes
     }
 
-    fn ok(argumentos: &[&str]) -> (String, Opcoes) {
-        let args: Vec<String> = argumentos.iter().map(|a| a.to_string()).collect();
-        interpretar(&args).ok().expect("a linha deve ser aceita")
+    fn args(lista: &[&str]) -> Vec<String> {
+        lista.iter().map(|a| a.to_string()).collect()
+    }
+
+    fn ler(lista: &[&str]) -> Opcoes {
+        interpretar(&args(lista))
+            .ok()
+            .expect("a linha deve ser aceita")
+    }
+
+    fn e_uso(lista: &[&str]) -> bool {
+        matches!(interpretar(&args(lista)), Err(Falha::Uso(_)))
+    }
+
+    fn amb_pf() -> Ambiente {
+        Ambiente::de(&[("ProgramFiles", "C:\\Program Files")])
     }
 
     #[test]
     fn acao_do_windows_sem_pasta_e_aceita() {
-        let (comando, o) = ok(&["--acao", "desinstalar"]);
-        assert_eq!(comando, "desinstalar");
+        let o = ler(&["--acao", "desinstalar"]);
+        assert_eq!(o.comando.as_deref(), Some("desinstalar"));
         assert!(o.pasta.is_none());
-        let (comando, _) = ok(&["--acao", "reparar"]);
-        assert_eq!(comando, "reparar");
+        assert_eq!(
+            ler(&["--acao", "reparar"]).comando.as_deref(),
+            Some("reparar")
+        );
     }
 
     #[test]
     fn forma_posicional_continua_valendo() {
-        let (comando, o) = ok(&["instalar", "--pasta", "C:\\X", "--todos"]);
-        assert_eq!(comando, "instalar");
+        let o = ler(&["instalar", "--pasta", "C:\\X", "--todos"]);
+        assert_eq!(o.comando.as_deref(), Some("instalar"));
         assert_eq!(o.pasta, Some(PathBuf::from("C:\\X")));
         assert!(o.todos);
     }
 
     #[test]
-    fn sem_comando_ou_com_opcao_desconhecida_e_uso() {
-        let vazio: Vec<String> = Vec::new();
-        assert!(matches!(interpretar(&vazio), Err(Falha::Uso(_))));
-        let args = vec!["--acao".to_string()];
-        assert!(matches!(interpretar(&args), Err(Falha::Uso(_))));
-        let args = vec!["desinstalar".to_string(), "--nao-existe".to_string()];
-        assert!(matches!(interpretar(&args), Err(Falha::Uso(_))));
+    fn sem_valor_ou_com_opcao_desconhecida_e_uso() {
+        assert!(ler(&[]).comando.is_none());
+        assert!(e_uso(&["--acao"]));
+        assert!(e_uso(&["desinstalar", "--nao-existe"]));
+    }
+
+    /// N1: opção repetida é erro de uso, em qualquer ordem e para qualquer opção.
+    #[test]
+    fn opcao_repetida_e_uso_nas_duas_ordens() {
+        assert!(e_uso(&[
+            "--elevado",
+            "--acao",
+            "reparar",
+            "--pasta",
+            "C:\\A",
+            "--pasta",
+            "C:\\B"
+        ]));
+        assert!(e_uso(&[
+            "--elevado",
+            "--acao",
+            "reparar",
+            "--pasta",
+            "C:\\B",
+            "--pasta",
+            "C:\\A"
+        ]));
+        assert!(e_uso(&[
+            "desinstalar",
+            "--pasta",
+            "C:\\A",
+            "--pasta",
+            "C:\\B"
+        ]));
+        assert!(e_uso(&["--acao", "reparar", "--acao", "reparar"]));
+        assert!(e_uso(&["--pacote", "a.zip", "--pacote", "b.zip"]));
+        assert!(e_uso(&["instalar", "--todos", "--todos"]));
+        assert!(e_uso(&["--elevado", "--elevado", "--acao", "reparar"]));
+    }
+
+    /// N1: um comando só, pelo primeiro argumento ou por `--acao`.
+    #[test]
+    fn dois_comandos_sao_uso() {
+        assert!(e_uso(&["instalar", "--acao", "reparar"]));
+        assert!(e_uso(&["desinstalar", "instalar"]));
+        assert!(e_uso(&["--ajuda", "--acao", "reparar"]));
     }
 
     #[test]
@@ -325,10 +639,13 @@ mod testes {
         for linha in [&valores.desinstalar, &valores.modificar] {
             let partes = dividir(linha);
             assert!(partes[0].ends_with("manutencao.exe"), "{partes:?}");
-            let (comando, o) = interpretar(&partes[1..])
+            let o = interpretar(&partes[1..])
                 .ok()
                 .expect("a linha gravada deve ser aceita");
-            assert!(matches!(comando.as_str(), "desinstalar" | "reparar"));
+            assert!(matches!(
+                o.comando.as_deref(),
+                Some("desinstalar" | "reparar")
+            ));
             assert!(o.pasta.is_none());
         }
     }
@@ -343,5 +660,178 @@ mod testes {
             pasta_do_proprio_exe(Some(&exe)),
             Some(pasta.path().to_path_buf())
         );
+    }
+
+    #[test]
+    fn sem_argumentos_ou_so_com_pacote_abre_a_janela() {
+        assert!(ler(&[]).modo_janela());
+        assert!(ler(&["--pacote", "C:\\dist\\pacote.zip"]).modo_janela());
+    }
+
+    #[test]
+    fn subcomando_e_acao_que_nao_e_manutencao_ficam_na_linha_de_comando() {
+        assert!(!ler(&["instalar", "--pasta", "C:\\X"]).modo_janela());
+        assert!(!ler(&["desinstalar", "--pasta", "C:\\X"]).modo_janela());
+        assert!(!ler(&["info"]).modo_janela());
+        assert!(!ler(&["--acao", "atualizar", "--pasta", "C:\\X"]).modo_janela());
+        assert!(!ler(&["--todos"]).modo_janela());
+    }
+
+    #[test]
+    fn acao_de_programas_e_recursos_abre_a_janela_na_manutencao() {
+        assert_eq!(
+            ler(&["--acao", "reparar", "--pasta", "C:\\X"]).acao_da_janela(),
+            Some(Operacao::Reparar)
+        );
+        assert_eq!(
+            ler(&["--acao", "desinstalar"]).acao_da_janela(),
+            Some(Operacao::Desinstalar)
+        );
+        assert!(ler(&["--acao", "desinstalar"]).modo_janela());
+        assert!(ler(&["--acao", "reparar", "--pasta", "C:\\X"]).modo_janela());
+    }
+
+    #[test]
+    fn acao_da_janela_so_vale_para_reparar_e_desinstalar() {
+        assert_eq!(ler(&["desinstalar"]).acao_da_janela(), None);
+        assert_eq!(ler(&["--acao", "instalar"]).acao_da_janela(), None);
+        assert_eq!(ler(&[]).acao_da_janela(), None);
+    }
+
+    #[test]
+    fn inicio_da_janela_leva_a_acao_e_a_pasta() {
+        let o = ler(&[
+            "--acao",
+            "desinstalar",
+            "--pasta",
+            "C:\\Program Files\\Axiordos\\Arq",
+            "--apagar-config",
+        ]);
+        let inicio = inicio_da_janela(&o, false)
+            .ok()
+            .expect("a ação de Programas e Recursos deve ser aceita");
+        assert_eq!(inicio.acao, Some(Operacao::Desinstalar));
+        assert_eq!(
+            inicio.pasta,
+            Some(PathBuf::from("C:\\Program Files\\Axiordos\\Arq"))
+        );
+        assert!(inicio.automatico.is_none());
+    }
+
+    #[test]
+    fn relancamento_abre_a_janela_com_a_operacao() {
+        let o = ler(&[
+            "--elevado",
+            "--acao",
+            "instalar",
+            "--pasta",
+            "C:\\Program Files\\Axiordos\\Arq",
+            "--todos-usuarios",
+            "--sem-axarq",
+        ]);
+        assert!(o.modo_janela());
+        let auto = automatico(&o).ok().expect("o relançamento deve ser aceito");
+        assert_eq!(auto.operacao, Operacao::Instalar);
+        assert!(auto.elevado);
+        assert!(!auto.copia_temporaria);
+        assert_eq!(auto.escopo, Escopo::TodosUsuarios);
+        assert!(!auto.associar);
+        assert!(!auto.atalho_area);
+    }
+
+    #[test]
+    fn processo_elevado_confere_a_pasta_do_relancamento_ou_do_exe() {
+        let exe = Some(PathBuf::from("C:\\Program Files\\Axiordos\\Arq"));
+        let rel = Some(PathBuf::from("D:\\Marcenaria"));
+        // Sem elevação e sem ser administrador: nada a conferir.
+        assert_eq!(
+            pasta_do_processo_elevado(false, false, rel.clone(), exe.clone()).ok(),
+            Some(None)
+        );
+        // Elevado: a pasta do relançamento vem primeiro.
+        assert_eq!(
+            pasta_do_processo_elevado(true, false, rel.clone(), exe.clone()).ok(),
+            Some(rel)
+        );
+        // Administrador sem relançamento: a pasta do próprio exe.
+        assert_eq!(
+            pasta_do_processo_elevado(false, true, None, exe.clone()).ok(),
+            Some(exe)
+        );
+        // Elevado sem pasta nenhuma: erro, nada de recuperar às cegas.
+        assert!(pasta_do_processo_elevado(true, false, None, None).is_err());
+        // Administrador sem pasta (instalar do zero): sem o que conferir.
+        assert_eq!(
+            pasta_do_processo_elevado(false, true, None, None).ok(),
+            Some(None)
+        );
+    }
+
+    /// N1 (B3): a pasta conferida é a pasta da operação. Com `--pasta` repetido nada chega a ser
+    /// conferido, porque a linha já é recusada.
+    #[test]
+    fn processo_elevado_so_opera_em_arquivos_de_programas_a_mesma_pasta() {
+        let amb = amb_pf();
+        let fora = ler(&[
+            "--elevado",
+            "--acao",
+            "reparar",
+            "--pasta",
+            "C:\\Users\\comum\\Arq",
+        ]);
+        assert!(conferir_processo_elevado(&fora, false, &amb).is_err());
+        let dentro = ler(&[
+            "--elevado",
+            "--acao",
+            "reparar",
+            "--pasta",
+            "C:\\Program Files\\Axiordos\\Arq",
+        ]);
+        assert!(conferir_processo_elevado(&dentro, false, &amb).is_ok());
+        // Administrador também: a mesma regra.
+        let admin_fora = ler(&["--acao", "desinstalar", "--pasta", "C:\\Users\\comum\\Arq"]);
+        assert!(conferir_processo_elevado(&admin_fora, true, &amb).is_err());
+        // Sem elevação e sem administrador, a pasta não é conferida (o usuário comum).
+        assert!(conferir_processo_elevado(&admin_fora, false, &amb).is_ok());
+    }
+
+    /// N5: processo elevado ou administrador recusa `--pacote`.
+    #[test]
+    fn processo_elevado_ou_administrador_recusa_pacote() {
+        let pacote = Some(Path::new("C:\\Users\\comum\\x.zip"));
+        assert!(conferir_pacote(true, false, pacote).is_err());
+        assert!(conferir_pacote(false, true, pacote).is_err());
+        assert!(conferir_pacote(false, false, pacote).is_ok());
+        assert!(conferir_pacote(true, false, None).is_ok());
+        let o = ler(&[
+            "--elevado",
+            "--acao",
+            "atualizar",
+            "--pasta",
+            "C:\\Program Files\\Axiordos\\Arq",
+            "--todos-usuarios",
+            "--pacote",
+            "C:\\Users\\comum\\x.zip",
+        ]);
+        assert!(conferir_processo_elevado(&o, false, &amb_pf()).is_err());
+    }
+
+    #[test]
+    fn copia_temporaria_marca_a_cópia_para_apagar() {
+        let copia = args(&[
+            "--copia-temporaria",
+            "--acao",
+            "desinstalar",
+            "--pasta",
+            "C:\\X",
+            "--apagar-config",
+        ]);
+        let o = interpretar(&copia).ok().expect("a cópia deve ser aceita");
+        assert!(o.modo_janela());
+        let auto = automatico(&o).ok().expect("a cópia deve ser aceita");
+        assert_eq!(auto.operacao, Operacao::Desinstalar);
+        assert!(auto.copia_temporaria);
+        assert!(auto.apagar_config);
+        assert!(!auto.elevado);
     }
 }

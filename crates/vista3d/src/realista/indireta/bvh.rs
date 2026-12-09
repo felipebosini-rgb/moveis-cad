@@ -825,7 +825,7 @@ pub fn montar_cancelavel(
     };
     let vies_mm = (0.05f64.max(extensao * 2e-6)) as f32;
 
-    // 2. Os triângulos planos (sem vidro, sem degenerados).
+    // 2. Os triângulos planos (o vidro incluído, sem degenerados).
     let vidro: Vec<bool> = cena
         .aparencias
         .iter()

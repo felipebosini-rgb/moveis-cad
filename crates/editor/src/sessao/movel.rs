@@ -10,14 +10,15 @@ use chapas::pontos_de_partida::{
     balcao_misto, gaveteiro, nicho, roupeiro_de_correr, torre,
 };
 use chapas::{
-    CodigoPendencia, Entrada, Geracao, IdsAleatorios, IdsSequenciais, Pendencia, gerar,
-    recalcular_movel,
+    CatalogoMapa, CodigoPendencia, Entrada, Geracao, IdsAleatorios, IdsSequenciais, Pendencia,
+    gerar, recalcular_movel,
 };
 use modelo::{
     Alvo, Ambiente, Canto, Chapa, Chave, Conteudo, FOLHAS_MAXIMAS, FOLHAS_MINIMAS, FolhasDeCorrer,
     Frente, Fundo, Id, ItemFerragem, Lado, LadoPorta, Material, Medida, Movel, Mudanca, Papel,
-    Parte, Passa, Projeto, Receita, Registro, RegraFuracao, Sentido, Sobreposicao, Tamanho, Tampo,
-    TipoDeCanto, TipoFerragemDeCanto, TipoFrente, Transformacao, Trecho, Vao,
+    Parte, Passa, Projeto, Receita, Registro, RegraFerragemDeCanto, RegraFuracao, Sentido,
+    Sobreposicao, Tamanho, Tampo, TipoDeCanto, TipoFerragemDeCanto, TipoFrente, Transformacao,
+    Trecho, Vao,
 };
 
 use super::Sessao;
@@ -1269,13 +1270,88 @@ fn receita_com_dados(partida: PontoDePartida, dados: &DadosDoPonto) -> Receita {
         fita_caixa: None,
         fita_frente: None,
     };
+    receita_com_materiais(partida, &m, dados)
+}
+
+/// A receita do ponto com os materiais dados (ids que o chamador resolve) e as medidas dadas, sem
+/// as ferragens do projeto. Ver [`receita_com_dados`].
+fn receita_com_materiais(
+    partida: PontoDePartida,
+    m: &MateriaisPartida,
+    dados: &DadosDoPonto,
+) -> Receita {
     receita_do_ponto(
         partida,
-        &m,
+        m,
         &FerragensPartida::default(),
         partida.usa_corredica().then(Id::novo),
         dados,
     )
+}
+
+/// O nome da ferragem de canto de cada tipo, como as mensagens o citam.
+fn nome_da_ferragem_de_canto(tipo: TipoFerragemDeCanto) -> &'static str {
+    match tipo {
+        TipoFerragemDeCanto::Carrossel => "o carrossel",
+        TipoFerragemDeCanto::MeiaLua => "a meia-lua",
+        TipoFerragemDeCanto::CantoMagico => "o canto mágico",
+    }
+}
+
+/// Uma medida em mm sem a unidade, com vírgula nos decimais. Arredonda para baixo (uma casa), para
+/// que o número que sai de um vão recusado seja sempre menor que o mínimo.
+fn numero_em_mm(m: Medida) -> String {
+    let mm = (m.mm() * 10.0 + 1e-6).floor() / 10.0;
+    format!("{mm}").replace('.', ",")
+}
+
+/// Confere o vão de A, onde a ferragem de canto entra, antes de tocar no projeto. A área livre é a
+/// que a receita de tentativa gera (`chapas::geometria_dos_vaos`, a conta do próprio motor): largura
+/// (X), profundidade (Y) e altura (Z) do vão têm de passar do mínimo da regra. Se não cabem, o
+/// motor deixaria a ferragem de fora do móvel, só com uma pendência; a recusa diz as medidas que o
+/// vão ficaria. `materiais` são a caixa, o fundo e a frente (a espessura deles entra no vão).
+fn conferir_vao_da_ferragem_de_canto(
+    partida: PontoDePartida,
+    dados: &DadosDoPonto,
+    materiais: [&Material; 3],
+    regra: &RegraFerragemDeCanto,
+) -> Result<(), ErroEdicao> {
+    let mut mapa = CatalogoMapa::default();
+    let mut ids = Vec::with_capacity(materiais.len());
+    for material in materiais {
+        let id = Id::<Material>::novo();
+        mapa.materiais.insert(id, material.clone());
+        ids.push(id);
+    }
+    let m = MateriaisPartida {
+        caixa: ids[0],
+        fundo: ids[1],
+        frente: ids[2],
+        fita_caixa: None,
+        fita_frente: None,
+    };
+    let receita = receita_com_materiais(partida, &m, dados);
+    let vaos = chapas::geometria_dos_vaos(&receita, &mapa)
+        .map_err(|e| ErroEdicao::Canto(format!("o vão do A não pôde ser medido: {e}")))?;
+    let raiz = receita.trechos[0].interior.no;
+    let vao = vaos
+        .iter()
+        .find(|v| v.no == raiz)
+        .ok_or_else(|| ErroEdicao::Canto("o vão do A não foi gerado".into()))?;
+    let (lx, ly, lz) = (vao.x.1 - vao.x.0, vao.y.1 - vao.y.0, vao.z.1 - vao.z.0);
+    if lx < regra.largura_minima || ly < regra.profundidade_minima || lz < regra.altura_minima {
+        return Err(ErroEdicao::Canto(format!(
+            "{} pede um vão de pelo menos {} × {} × {} mm; com estas medidas o vão fica com {} × {} × {}",
+            nome_da_ferragem_de_canto(regra.tipo),
+            numero_em_mm(regra.largura_minima),
+            numero_em_mm(regra.profundidade_minima),
+            numero_em_mm(regra.altura_minima),
+            numero_em_mm(lx),
+            numero_em_mm(ly),
+            numero_em_mm(lz),
+        )));
+    }
+    Ok(())
 }
 
 /// O vão mínimo da porta do trecho que passa, além das partes cegas e das divisórias: é onde
@@ -1358,6 +1434,11 @@ fn trecho_que_para(cantos: &[Canto], indice: usize) -> bool {
 /// com a divisória, a porta do resto e as laterais. O trecho que para num canto cego, sem parte
 /// cega, precisa de `LARGURA_MINIMA_DO_TRECHO_QUE_PARA`. O reto não tem canto e não entra. Recusa
 /// com a frase de qual trecho e de quanto.
+///
+/// Caso da porta em L (`partida.usa_ligacao()`, canto aberto com [`TipoFrente::PortaDeCanto`]): o
+/// trecho que para não leva a parte de canto, porque a folha dele é da porta de canto, que cobre o
+/// vão do canto. Por isso ele conta como o trecho que para num canto cego (só a largura mínima
+/// dele, `LARGURA_MINIMA_DO_TRECHO_QUE_PARA`), e não como o canto aberto comum.
 fn conferir_larguras_do_canto(
     receita: &Receita,
     d: &DadosDoPonto,
@@ -2333,14 +2414,10 @@ impl Sessao {
         let ferragem_de_canto = match pedido.partida.ferragem_de_canto() {
             None => None,
             Some(tipo) => {
-                let quem = match tipo {
-                    TipoFerragemDeCanto::Carrossel => "o carrossel",
-                    TipoFerragemDeCanto::MeiaLua => "a meia-lua",
-                    TipoFerragemDeCanto::CantoMagico => "o canto mágico",
-                };
                 let codigo = pedido.ferragem_de_canto.as_deref().ok_or_else(|| {
                     ErroEdicao::Catalogo(format!(
-                        "escolha {quem} para inserir este módulo; cadastre um no catálogo se não há"
+                        "escolha {} para inserir este módulo; cadastre um no catálogo se não há",
+                        nome_da_ferragem_de_canto(tipo)
                     ))
                 })?;
                 let i = catalogo.item(codigo).ok_or_else(|| {
@@ -2461,6 +2538,12 @@ impl Sessao {
         };
         // Antes de tocar no projeto: cada largura de canto tem de caber as partes cegas (M5).
         conferir_larguras_do_canto(&receita_com_dados(partida, &dados), &dados, partida)?;
+        // O vão de A da ferragem de canto (carrossel, canto mágico) tem de caber a área livre dela.
+        if let Some(RegraFuracao::FerragemDeCanto(regra)) =
+            ferragem_de_canto.as_ref().map(|i| &i.regra)
+        {
+            conferir_vao_da_ferragem_de_canto(partida, &dados, [&caixa, &fundo, &frente], regra)?;
+        }
         // O que vai no projeto: os materiais e as ferragens copiados do catálogo, e o móvel com a
         // receita. `pares` são os nós das frentes que levam par de portas.
         let inserir_no = |projeto: &mut Projeto, pares: &[u32]| {

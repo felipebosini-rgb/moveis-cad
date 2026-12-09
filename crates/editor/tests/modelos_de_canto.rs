@@ -5,10 +5,13 @@
 //! recusado antes de tocar no projeto; e as medidas digitadas valem.
 
 use catalogo::CatalogoDaEmpresa;
-use editor::{PedidoDeInsercao, PontoDePartida, Sessao};
+use editor::{
+    AlteracaoDeFrente, EdicaoDoMovel, ErroEdicao, PedidoDeInsercao, PontoDePartida, Sessao,
+};
 use modelo::{
-    Chapa, Chave, Conteudo, FerragemAplicada, Id, Item, ItemFerragem, Material, Medida, Movel,
-    OrigemUsinagem, Papel, Receita, RegraFuracao, TipoDeCanto, TipoFrente, TipoMaterial, Usinagem,
+    Chapa, Chave, Conteudo, FerragemAplicada, Id, Item, ItemFerragem, LadoPorta, Material, Medida,
+    Movel, OrigemUsinagem, Papel, Receita, RegraFuracao, TipoDeCanto, TipoFrente, TipoMaterial,
+    Usinagem,
 };
 
 /// Os quatro pontos novos, na ordem de `PontoDePartida::TODOS`.
@@ -218,6 +221,73 @@ fn furos_das_ferragens(s: &Sessao, m: Id<Movel>, serve: fn(&RegraFuracao) -> boo
         .sum()
 }
 
+/// Os furos das ferragens com a regra dada que caem nas chapas do móvel escolhidas por `onde`.
+fn furos_das_ferragens_nas_chapas(
+    s: &Sessao,
+    m: Id<Movel>,
+    serve: fn(&RegraFuracao) -> bool,
+    onde: impl Fn(&Chapa) -> bool,
+) -> usize {
+    let ids: Vec<Id<FerragemAplicada>> = s
+        .projeto()
+        .ferragens_do_movel(m)
+        .filter(|(_, f)| {
+            s.projeto()
+                .itens_ferragem()
+                .iter()
+                .any(|(id, i)| id == f.item && serve(&i.regra))
+        })
+        .map(|(id, _)| id)
+        .collect();
+    s.projeto()
+        .chapas_do_movel(m)
+        .filter(|(_, c)| onde(c))
+        .map(|(_, c)| {
+            c.usinagens
+                .iter()
+                .filter(|u| {
+                    matches!(u, Usinagem::Furo { origem: OrigemUsinagem::Ferragem(f), .. } if ids.contains(f))
+                })
+                .count()
+        })
+        .sum()
+}
+
+/// Insere o pedido com as medidas dadas, que tem de ser recusado: devolve a mensagem do erro de
+/// canto e confere que o projeto não mudou (móveis, itens e materiais).
+fn recusado(
+    partida: PontoDePartida,
+    larguras: [Option<Medida>; 3],
+    medidas: [Option<Medida>; 2],
+) -> String {
+    let c = catalogo();
+    let mut s = Sessao::nova();
+    let antes = (
+        s.projeto().moveis().len(),
+        s.projeto().itens_ferragem().len(),
+        s.projeto().materiais().len(),
+    );
+    let e = match s.inserir_movel_com_medidas(&pedido_com(partida, larguras), &c, medidas) {
+        Err(e) => e,
+        Ok(_) => panic!("{}: o pedido devia ser recusado", partida.nome()),
+    };
+    let depois = (
+        s.projeto().moveis().len(),
+        s.projeto().itens_ferragem().len(),
+        s.projeto().materiais().len(),
+    );
+    assert_eq!(
+        antes,
+        depois,
+        "{}: o projeto não pode mudar",
+        partida.nome()
+    );
+    match e {
+        ErroEdicao::Canto(mensagem) => mensagem,
+        outro => panic!("{}: erro de canto esperado, veio {outro:?}", partida.nome()),
+    }
+}
+
 /// A inserção com o pedido de fábrica não deixa pendência nem achado de erro. Os avisos saem
 /// listados no teste (ver abaixo).
 #[test]
@@ -284,7 +354,8 @@ fn balcao_de_canto_com_porta_em_l_tem_duas_folhas_e_ligacoes() {
 
 /// A folha 0 do balcão de canto vai da borda esquerda até X_c − 18 − folga, com X_c = 900 − 560 =
 /// 340 (a profundidade de S, 560, é tirada da largura de P, 900); a folha 1 fica entre X_c e a
-/// borda, em Y de −18 a 0 e além.
+/// borda, em X de 322 a 340 (a espessura da porta, 18, antes de X_c), e em Y da largura de B (340)
+/// menos a borda externa de cada lado: de −(340 − borda) a −borda.
 #[test]
 fn balcao_de_canto_porta_em_l_tem_folha_0_ate_o_canto() {
     let (s, m) = inserido(PontoDePartida::BalcaoDeCantoPortaEmL);
@@ -304,9 +375,30 @@ fn balcao_de_canto_porta_em_l_tem_folha_0_ate_o_canto() {
         (caixa.min[1].mm() - -18.0).abs() < 0.2,
         "folha 0 em Y −18..0"
     );
+    // A folha 1 (a de S, presa pelas ligações): X de 322 a 340 e Y da largura de B (340) menos a
+    // borda externa de cada lado.
+    let borda = r.padrao.folgas.borda_externa.mm();
+    let folha1 = folhas.iter().find(|(_, k)| k.indice == 1).unwrap().0;
+    let c1 = s.projeto().obter(folha1).unwrap();
+    let caixa1 = chapas::geometria::caixa_envolvente(c1).unwrap();
+    assert!(
+        (caixa1.min[0].mm() - 322.0).abs() < 0.2 && (caixa1.max[0].mm() - 340.0).abs() < 0.2,
+        "folha 1 de X 322 a 340; saiu de {} a {}",
+        caixa1.min[0].mm(),
+        caixa1.max[0].mm()
+    );
+    assert!(
+        (caixa1.min[1].mm() - (-(340.0 - borda))).abs() < 0.2
+            && (caixa1.max[1].mm() - (-borda)).abs() < 0.2,
+        "folha 1 de Y −(340 − {borda}) a −{borda}; saiu de {} a {}",
+        caixa1.min[1].mm(),
+        caixa1.max[1].mm()
+    );
 }
 
-/// O aéreo de canto fica suspenso com a base a 1500 mm do piso, como o aéreo em L.
+/// O aéreo de canto fica suspenso com a base a 1500 mm do piso, como o aéreo em L. Tem as duas
+/// folhas da porta em L (0 e 1) e as duas ligações, com o caneco na folha 1 e os furos de base na
+/// folha 0.
 #[test]
 fn aereo_de_canto_com_porta_em_l_fica_com_a_base_a_1500() {
     let (s, m) = inserido(PontoDePartida::AereoDeCantoPortaEmL);
@@ -316,6 +408,32 @@ fn aereo_de_canto_com_porta_em_l_fica_com_a_base_a_1500() {
     assert_eq!(
         PontoDePartida::AereoDeCantoPortaEmL.altura_de_instalacao(700.0),
         1500.0
+    );
+    let folhas = chapas_do_trecho(&s, m, 0, Papel::Porta);
+    let mut indices: Vec<u16> = folhas.iter().map(|(_, k)| k.indice).collect();
+    indices.sort_unstable();
+    assert_eq!(indices, vec![0, 1], "as duas folhas do A");
+    assert_eq!(
+        ferragens_com(&s, m, |r| matches!(r, RegraFuracao::DobradicaDeLigacao(_))),
+        2,
+        "duas ligações"
+    );
+    let caneco_na_folha_1 = furos_das_ferragens_nas_chapas(
+        &s,
+        m,
+        |r| matches!(r, RegraFuracao::DobradicaDeLigacao(_)),
+        |c| c.papel == Papel::Porta && c.chave().is_some_and(|k| k.indice == 1),
+    );
+    let base_na_folha_0 = furos_das_ferragens_nas_chapas(
+        &s,
+        m,
+        |r| matches!(r, RegraFuracao::DobradicaDeLigacao(_)),
+        |c| c.papel == Papel::Porta && c.chave().is_some_and(|k| k.indice == 0),
+    );
+    assert_eq!(caneco_na_folha_1, 2, "um caneco por ligação na folha 1");
+    assert_eq!(
+        base_na_folha_0, 4,
+        "dois furos de base por ligação na folha 0"
     );
     // A em 2 prateleiras, sob a porta de canto.
     let r = receita_de(&s, m);
@@ -329,8 +447,8 @@ fn aereo_de_canto_com_porta_em_l_fica_com_a_base_a_1500() {
     assert_eq!(prateleiras, Some(2));
 }
 
-/// O carrossel: o A tem a ferragem de canto no lugar da prateleira, com 3 furos na base e 3 no
-/// tampo (6 furos de ferragem no A), sem prateleira, e a ligação e as folhas como o balcão.
+/// O carrossel: o A tem a ferragem de canto no lugar da prateleira, sem prateleira em A, e 3 furos
+/// na base e 3 no tampo (6 furos de ferragem no total, separados pela chapa que recebe cada um).
 #[test]
 fn balcao_de_canto_com_carrossel_tem_a_ferragem_no_lugar_da_prateleira() {
     let (s, m) = inserido(PontoDePartida::BalcaoDeCantoComCarrossel);
@@ -356,10 +474,21 @@ fn balcao_de_canto_com_carrossel_tem_a_ferragem_no_lugar_da_prateleira() {
             .any(|i| matches!(i, Item::PrateleirasRegulaveis { .. })),
         "sem prateleira em A"
     );
+    let carrossel = |r: &RegraFuracao| matches!(r, RegraFuracao::FerragemDeCanto(_));
     assert_eq!(
-        furos_das_ferragens(&s, m, |r| matches!(r, RegraFuracao::FerragemDeCanto(_))),
+        furos_das_ferragens_nas_chapas(&s, m, carrossel, |c| c.papel == Papel::Base),
+        3,
+        "3 furos na base"
+    );
+    assert_eq!(
+        furos_das_ferragens_nas_chapas(&s, m, carrossel, |c| c.papel == Papel::Tampo),
+        3,
+        "3 furos no tampo"
+    );
+    assert_eq!(
+        furos_das_ferragens(&s, m, carrossel),
         6,
-        "3 furos na base e 3 no tampo"
+        "6 furos de ferragem no total"
     );
 }
 
@@ -460,6 +589,87 @@ fn os_pontos_novos_estao_na_cozinha_em_l() {
             partida.nome()
         );
     }
+}
+
+/// Trocar a porta de canto (em L) para porta ou aberto passa sem erro e tira a dobradiça de
+/// ligação, no mesmo passo (a ligação só é da porta de canto).
+#[test]
+fn trocar_a_porta_em_l_para_outro_tipo_tira_a_ligacao() {
+    for novo in [
+        TipoFrente::Porta {
+            lado: LadoPorta::Esquerda,
+        },
+        TipoFrente::Aberto,
+    ] {
+        let (mut s, m) = inserido(PontoDePartida::BalcaoDeCantoPortaEmL);
+        let no = receita_de(&s, m).trechos[0].frentes[0].no;
+        assert!(
+            receita_de(&s, m).trechos[0].frentes[0].ligacao.is_some(),
+            "a porta em L começa com a ligação"
+        );
+        s.editar_movel(
+            m,
+            EdicaoDoMovel::Frente {
+                no,
+                alteracao: AlteracaoDeFrente::Tipo(novo),
+            },
+        )
+        .unwrap_or_else(|e| panic!("{novo:?}: a troca não podia falhar: {e}"));
+        let frente = &receita_de(&s, m).trechos[0].frentes[0];
+        assert_eq!(frente.tipo, novo, "o tipo trocado");
+        assert!(frente.ligacao.is_none(), "{novo:?}: a ligação some");
+    }
+}
+
+/// O carrossel pede um vão de A de pelo menos 800 × 500 × 600. Com A = 800 o vão fica com 764 mm
+/// de largura: a inserção é recusada antes de tocar no projeto, e a mensagem diz as medidas.
+#[test]
+fn carrossel_com_a_800_nao_cabe_e_o_projeto_nao_muda() {
+    let msg = recusado(
+        PontoDePartida::BalcaoDeCantoComCarrossel,
+        [Some(mm(800.0)), None, None],
+        [None; 2],
+    );
+    assert!(
+        msg.starts_with(
+            "o carrossel pede um vão de pelo menos 800 × 500 × 600 mm; com estas medidas o vão fica com 764 × "
+        ),
+        "{msg}"
+    );
+}
+
+/// O carrossel com profundidade 500 (o vão fica com menos de 500 de profundidade) é recusado com o
+/// projeto intacto.
+#[test]
+fn carrossel_com_profundidade_500_nao_cabe_e_o_projeto_nao_muda() {
+    let msg = recusado(
+        PontoDePartida::BalcaoDeCantoComCarrossel,
+        [None; 3],
+        [None, Some(mm(500.0))],
+    );
+    assert!(
+        msg.starts_with(
+            "o carrossel pede um vão de pelo menos 800 × 500 × 600 mm; com estas medidas o vão fica com 864 × 475,8 × "
+        ),
+        "{msg}"
+    );
+}
+
+/// O canto mágico pede um vão de A de pelo menos 900 × 480 × 550. Com A = 900 o vão fica com 864 mm
+/// e a inserção é recusada com o projeto intacto (a conferência de larguras de canto passava).
+#[test]
+fn canto_magico_com_a_900_nao_cabe_e_o_projeto_nao_muda() {
+    let msg = recusado(
+        PontoDePartida::BalcaoCegoComCantoMagico,
+        [Some(mm(900.0)), None, None],
+        [None; 2],
+    );
+    assert!(
+        msg.starts_with(
+            "o canto mágico pede um vão de pelo menos 900 × 480 × 550 mm; com estas medidas o vão fica com 864 × "
+        ),
+        "{msg}"
+    );
 }
 
 fn mm(v: f64) -> Medida {

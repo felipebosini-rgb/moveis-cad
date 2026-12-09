@@ -1606,6 +1606,11 @@ fn aplicar_na_copia(
                     if *t != TipoFrente::Basculante {
                         f.pistao = None;
                     }
+                    // A dobradiça de ligação é só da porta de canto: trocar para outro tipo a tira,
+                    // no mesmo passo, como o pistão (senão a validação recusa a troca).
+                    if *t != TipoFrente::PortaDeCanto {
+                        f.ligacao = None;
+                    }
                     // As folhas são só da frente de correr: nascem ao trocar para ela (sem
                     // dobradiça nem pistão) e somem ao trocar para outro tipo. Quem já era de
                     // correr e continua mantém as dela.

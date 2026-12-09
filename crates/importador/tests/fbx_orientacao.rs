@@ -75,10 +75,10 @@ fn canhoto_e_destro_dao_as_mesmas_medidas() {
     }
 }
 
-/// Z para cima no arquivo (UpAxis = 2, FrontAxis = 1): a caixa de 200 × 100 × 50 cm tem a
-/// altura de 50 cm, então sai com 500 mm de altura, base no piso e 2000 × 1000 mm no chão.
-#[test]
-fn arquivo_com_z_para_cima_mantem_a_altura_no_eixo_certo() {
+/// Um arquivo com Z para cima (UpAxis = 2, FrontAxis = 1) e o sinal da frente dado. Com
+/// `FrontAxisSign = +1` a base de eixos é canhota; com `-1`, destra (o caso do 3ds Max, como a
+/// revisão registrou).
+fn caixa_z_para_cima(sinal_da_frente: i32) -> Vec<u8> {
     let texto = String::from_utf8(caixa_ascii(200.0, 100.0, 50.0, Some(1.0))).unwrap();
     let z_para_cima = texto
         .replace(
@@ -88,15 +88,42 @@ fn arquivo_com_z_para_cima_mantem_a_altura_no_eixo_certo() {
         .replace(
             "\"FrontAxis\", \"int\", \"Integer\", \"\",2",
             "\"FrontAxis\", \"int\", \"Integer\", \"\",1",
+        )
+        .replace(
+            "\"FrontAxisSign\", \"int\", \"Integer\", \"\",1",
+            &format!("\"FrontAxisSign\", \"int\", \"Integer\", \"\",{sinal_da_frente}"),
         );
     assert_ne!(z_para_cima, texto);
-    let cena = ler(z_para_cima.as_bytes()).expect("z para cima");
+    z_para_cima.into_bytes()
+}
+
+/// Z para cima, canhoto (`FrontAxisSign = +1`): a caixa de 200 × 100 × 50 cm tem a altura de
+/// 50 cm, então sai com 500 mm de altura, base no piso e 2000 × 1000 mm no chão.
+#[test]
+fn arquivo_canhoto_com_z_para_cima_mantem_a_altura_no_eixo_certo() {
+    let cena = ler(&caixa_z_para_cima(1)).expect("z para cima, canhoto");
     let (minimo, maximo) = caixa_no_mundo_mm(&cena, 0);
     assert_perto(minimo[2], 0.0, "base no piso");
     assert_perto(maximo[2], 500.0, "altura de 50 cm");
     let [x, y, _] = extensoes_mm(&cena);
     assert_perto(x, 2000.0, "x");
     assert_perto(y, 1000.0, "y");
+}
+
+/// Z para cima, destro (`FrontAxisSign = -1`): a mesma caixa, com a mesma base no piso e as
+/// mesmas medidas. Garante que o caso destro com Z para cima não fica espelhado nem de cabeça
+/// para baixo.
+#[test]
+fn arquivo_destro_com_z_para_cima_mantem_a_altura_no_eixo_certo() {
+    let cena = ler(&caixa_z_para_cima(-1)).expect("z para cima, destro");
+    let (minimo, maximo) = caixa_no_mundo_mm(&cena, 0);
+    assert_perto(minimo[0], 0.0, "x mínimo");
+    assert_perto(minimo[2], 0.0, "base no piso");
+    assert_perto(maximo[2], 500.0, "altura de 50 cm");
+    let [x, y, z] = extensoes_mm(&cena);
+    assert_perto(x, 2000.0, "x");
+    assert_perto(y, 1000.0, "y");
+    assert_perto(z, 500.0, "z");
 }
 
 /// Escala negativa num eixo (espelho) não muda as medidas. A caixa 60 × 40 × 1,8 cm (Y para

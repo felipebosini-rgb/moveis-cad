@@ -160,3 +160,33 @@ fn uv_por_canto_bate_com_o_vertice() {
         );
     }
 }
+
+/// Um material Phong translúcido (cor branca e fator 0,25, que dariam alfa 0,75) com a
+/// propriedade `Opacity` dada. Se o leitor ignorasse `Opacity`, o alfa seria 0,75.
+fn phong_com_opacity(id: i64, nome: &str, opacidade: f64) -> String {
+    format!(
+        "\tMaterial: {id}, \"Material::{nome}\", \"\" {{\n\t\tVersion: 102\n\
+         \t\tShadingModel: \"phong\"\n\t\tMultiLayer: 0\n\t\tProperties70:  {{\n\
+         \t\t\tP: \"DiffuseColor\", \"Color\", \"\", \"A\",0.5,0.5,0.5\n\
+         \t\t\tP: \"TransparentColor\", \"Color\", \"\", \"A\",1,1,1\n\
+         \t\t\tP: \"TransparencyFactor\", \"Number\", \"\", \"A\",0.25\n\
+         \t\t\tP: \"Opacity\", \"Number\", \"\", \"A\",{opacidade}\n\
+         \t\t}}\n\t}}\n"
+    )
+}
+
+/// M-d: a propriedade `Opacity` vale como alfa (0,3 sai 0,3, e não o 0,75 da cor transparente).
+#[test]
+fn opacity_do_material_vale_como_alfa() {
+    let cena = ler(&arquivo_com_material(phong_com_opacity(300, "Vidro", 0.3))).expect("vidro");
+    let cor = cor_do_primeiro_material(&cena);
+    assert!((cor[3] - 0.3).abs() < 1e-6, "alfa com Opacity 0,3: {}", cor[3]);
+}
+
+/// M-d: `Opacity` acima de 1 fica em 1 (opaco), e não passa do limite nem cai no fator.
+#[test]
+fn opacity_acima_de_um_fica_opaca() {
+    let cena = ler(&arquivo_com_material(phong_com_opacity(300, "Vidro", 2.0))).expect("vidro");
+    let cor = cor_do_primeiro_material(&cena);
+    assert!((cor[3] - 1.0).abs() < 1e-6, "alfa com Opacity 2: {}", cor[3]);
+}

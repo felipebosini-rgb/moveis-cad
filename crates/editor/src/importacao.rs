@@ -46,6 +46,25 @@ pub const UNIDADES: [(&str, f64); 4] = [("mm", 1.0), ("cm", 10.0), ("m", 1000.0)
 /// A unidade que o importador assume em OBJ e 3DS quando ninguém escolhe (milímetro).
 pub const MM_POR_UNIDADE_PADRAO: f64 = 1.0;
 
+/// A unidade que vale no FBX sem `UnitScaleFactor`: centímetro, que é o padrão do próprio FBX
+/// (e o que o ufbx assume). A pessoa pode trocá-la como no OBJ.
+pub const MM_POR_UNIDADE_PADRAO_FBX: f64 = 10.0;
+
+/// As opções de leitura de um formato, com a unidade escolhida (se houver) ou a padrão do
+/// formato: o FBX sem `UnitScaleFactor` vale [`MM_POR_UNIDADE_PADRAO_FBX`], os outros, a de
+/// [`MM_POR_UNIDADE_PADRAO`]. É o que a primeira leitura e a releitura do projeto usam, para
+/// que a unidade gravada e a relida batam.
+pub(crate) fn opcoes_de_leitura(formato: Formato, mm_por_unidade: Option<f64>) -> Opcoes {
+    let padrao = match formato {
+        Formato::Fbx => MM_POR_UNIDADE_PADRAO_FBX,
+        _ => MM_POR_UNIDADE_PADRAO,
+    };
+    Opcoes {
+        mm_por_unidade_padrao: mm_por_unidade.unwrap_or(padrao),
+        ..Opcoes::default()
+    }
+}
+
 /// Tamanho da chapa inteira dos materiais provisórios (proposta do programador, por ser o
 /// tamanho comercial mais comum: 2750 × 1850 mm).
 const COMPRIMENTO_DA_CHAPA_PROVISORIA_MM: i32 = 2750;
@@ -270,6 +289,7 @@ impl Importacao {
             Formato::Obj => "Wavefront OBJ (.obj)",
             Formato::Collada => "Collada (.dae)",
             Formato::TresDs => "3D Studio (.3ds)",
+            Formato::Fbx => "Autodesk FBX (.fbx)",
             _ => "modelo 3D",
         }
     }
@@ -399,16 +419,18 @@ impl Importacao {
         self.cena.unidade_informada
     }
 
-    /// Se a pessoa pode trocar a unidade: só em OBJ e 3DS, que não dizem a unidade e em que
-    /// trocá-la relê o arquivo. No glTF a unidade vem do arquivo; no Collada, do arquivo ou,
-    /// sem `<unit>`, 1 metro pela especificação ([`Importacao::unidade_e_padrao_do_formato`]):
-    /// trocar não teria efeito nenhum, então a tela só mostra.
+    /// Se a pessoa pode trocar a unidade: só em OBJ, 3DS e FBX, que podem não dizer a unidade
+    /// e em que trocá-la relê o arquivo. No glTF a unidade vem do arquivo; no Collada, do
+    /// arquivo ou, sem `<unit>`, 1 metro pela especificação
+    /// ([`Importacao::unidade_e_padrao_do_formato`]): trocar não teria efeito nenhum, então a
+    /// tela só mostra.
     pub fn pode_trocar_unidade(&self) -> bool {
-        matches!(self.formato, Formato::Obj | Formato::TresDs) && !self.cena.unidade_informada
+        matches!(self.formato, Formato::Obj | Formato::TresDs | Formato::Fbx)
+            && !self.cena.unidade_informada
     }
 
     /// A unidade não veio do arquivo, mas é a que o **formato** manda (o Collada sem `<unit>`
-    /// vale 1 metro): a tela mostra "1 m, padrão do Collada" só para conferir.
+    /// vale 1 metro): a tela mostra "1 m, padrão do formato" só para conferir.
     pub fn unidade_e_padrao_do_formato(&self) -> bool {
         !self.cena.unidade_informada && !self.pode_trocar_unidade()
     }
@@ -452,10 +474,7 @@ impl Importacao {
         for (nome, conteudo) in &self.arquivos.externos {
             fonte = fonte.com(nome, conteudo.clone());
         }
-        let opcoes = Opcoes {
-            mm_por_unidade_padrao: mm_por_unidade,
-            ..Opcoes::default()
-        };
+        let opcoes = opcoes_de_leitura(self.formato, Some(mm_por_unidade));
         let cena = ler_bytes(self.formato, &self.arquivos.principal, &fonte, &opcoes)
             .map_err(ErroImportar::Arquivo)?;
         let antiga = std::mem::replace(&mut self.cena, cena);

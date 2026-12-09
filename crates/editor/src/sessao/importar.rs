@@ -5,7 +5,7 @@ use std::cell::RefCell;
 use std::collections::BTreeMap;
 
 use importador::recursos::{ErroRecurso, Recursos};
-use importador::{ErroImportacao, Formato, Opcoes, ler_bytes};
+use importador::{ErroImportacao, Formato, ler_bytes};
 use modelo::{
     Ambiente, Chapa, Fitas, Id, Medida, Movel, ObjetoMalha, Origem, PadraoConstrutivo, Papel,
     ParteDaMalha, Recurso, Transformacao,
@@ -15,7 +15,7 @@ use vista3d::ChaveCena;
 use super::{ArquivosDoRecurso, ErroImportar, Sessao, extensao_do_formato};
 use crate::importacao::{
     ComoEntra, Importacao, LimitesDeEspessura, PedidoDeMaterial, ResultadoDaImportacao,
-    materiais_provisorios,
+    materiais_provisorios, opcoes_de_leitura,
 };
 use crate::recurso_arquivo::hash_sha256;
 use crate::selecao::Item;
@@ -95,8 +95,13 @@ impl Sessao {
             interno: recursos,
             lidos: RefCell::new(BTreeMap::new()),
         };
-        let cena = ler_bytes(formato, bytes, &registrador, &Opcoes::default())
-            .map_err(ErroImportar::Arquivo)?;
+        let cena = ler_bytes(
+            formato,
+            bytes,
+            &registrador,
+            &opcoes_de_leitura(formato, None),
+        )
+        .map_err(ErroImportar::Arquivo)?;
         let arquivos = ArquivosDoRecurso {
             nome_arquivo: caminho.file_name().map_or_else(
                 || nome_arquivo.to_string(),

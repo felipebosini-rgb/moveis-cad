@@ -677,7 +677,7 @@ async fn escolher_modelo() -> Option<PathBuf> {
     }
     rfd::AsyncFileDialog::new()
         .set_title("Importar modelo 3D")
-        .add_filter("Modelos 3D", &["glb", "gltf", "obj", "dae", "3ds"])
+        .add_filter("Modelos 3D", &["glb", "gltf", "obj", "dae", "3ds", "fbx"])
         .pick_file()
         .await
         .map(|arquivo| arquivo.path().to_path_buf())

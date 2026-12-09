@@ -1,0 +1,198 @@
+//! Importação de FBX pelo editor, de ponta a ponta: preparar, trocar a unidade (no FBX sem
+//! `UnitScaleFactor` a unidade padrão é o centímetro e a pessoa pode trocá-la), confirmar,
+//! gravar e reabrir. Também a extensão `.fbx` do recurso gravado e o nome do formato.
+
+use std::collections::BTreeMap;
+
+use editor::{ComoEntra, ErroImportar, Sessao};
+use importador::recursos::RecursosEmMemoria;
+
+#[path = "../../importador/tests/fbx_comum/mod.rs"]
+#[allow(unused_imports)]
+mod fbx_comum;
+use fbx_comum::{caixa_ascii, caixa_binaria};
+
+/// Uma caixa de 60 × 40 × 1,8 unidades (cm, se o arquivo disser isso) sem `UnitScaleFactor`.
+fn painel_sem_unidade() -> Vec<u8> {
+    caixa_ascii(60.0, 40.0, 1.8, None)
+}
+
+/// O que o programa grava: os recursos do pacote `arquivo`, por nome.
+fn recursos_do_arquivo(s: &Sessao) -> BTreeMap<String, Vec<u8>> {
+    s.arquivos_dos_recursos()
+        .iter()
+        .map(|(hash, a)| {
+            (
+                format!("{hash}.{}", a.extensao_no_arquivo()),
+                a.conteudo_no_arquivo().into_owned(),
+            )
+        })
+        .collect()
+}
+
+fn perto(valor: f64, esperado: f64, contexto: &str) {
+    assert!(
+        (valor - esperado).abs() < 1e-6,
+        "{contexto}: {valor} (esperado {esperado})"
+    );
+}
+
+/// D5: sem `UnitScaleFactor`, o FBX é medido em centímetros (600 × 400 × 18 mm), a pessoa pode
+/// trocar a unidade e a tela não diz que é o padrão "do Collada". O nome do formato é o do FBX.
+#[test]
+fn fbx_sem_unidade_mede_em_centimetros_e_pode_trocar() {
+    let mut s = Sessao::nova();
+    let i = s
+        .preparar_importacao(
+            &painel_sem_unidade(),
+            "painel.fbx",
+            &RecursosEmMemoria::novo(),
+        )
+        .expect("o FBX sem UnitScaleFactor importa");
+    assert!(!i.unidade_informada());
+    assert!(i.pode_trocar_unidade(), "o FBX sem unidade deixa trocar");
+    assert!(!i.unidade_e_padrao_do_formato());
+    assert_eq!(i.mm_por_unidade(), 10.0);
+    assert_eq!(i.unidade_escolhida(), Some(10.0));
+    assert_eq!(i.nome_da_unidade(), Some("cm"));
+    assert_eq!(i.nome_do_formato(), "Autodesk FBX (.fbx)");
+    let [x, y, z] = i.tamanho_total_mm().expect("tem medida");
+    let mut medidas = [x, y, z];
+    medidas.sort_by(f64::total_cmp);
+    perto(medidas[0], 18.0, "espessura");
+    perto(medidas[1], 400.0, "lado menor");
+    perto(medidas[2], 600.0, "lado maior");
+}
+
+/// D5: trocar a unidade para milímetros relê o FBX: a caixa passa a medir 60 × 40 × 1,8 mm.
+#[test]
+fn fbx_trocar_a_unidade_relê_o_arquivo() {
+    let mut s = Sessao::nova();
+    let mut i = s
+        .preparar_importacao(
+            &painel_sem_unidade(),
+            "painel.fbx",
+            &RecursosEmMemoria::novo(),
+        )
+        .unwrap();
+    i.definir_unidade(1.0)
+        .expect("o FBX sem unidade aceita a troca");
+    assert_eq!(i.mm_por_unidade(), 1.0);
+    assert_eq!(i.nome_da_unidade(), Some("mm"));
+    assert_eq!(
+        i.unidade_escolhida(),
+        None,
+        "milímetro é a padrão do editor"
+    );
+    let mut medidas = i.tamanho_total_mm().expect("medida");
+    medidas.sort_by(f64::total_cmp);
+    perto(medidas[2], 60.0, "o lado maior, em mm");
+}
+
+/// D5: com `UnitScaleFactor`, a unidade vem do arquivo: não se troca, e o editor não grava uma
+/// unidade escolhida.
+#[test]
+fn fbx_com_unitscalefactor_nao_deixa_trocar_a_unidade() {
+    let mut s = Sessao::nova();
+    let arquivo = caixa_ascii(60.0, 40.0, 1.8, Some(1.0));
+    let mut i = s
+        .preparar_importacao(&arquivo, "painel.fbx", &RecursosEmMemoria::novo())
+        .expect("importa");
+    assert!(i.unidade_informada());
+    assert!(!i.pode_trocar_unidade());
+    assert_eq!(i.unidade_escolhida(), None);
+    assert!(matches!(
+        i.definir_unidade(10.0),
+        Err(ErroImportar::UnidadeInformadaNoArquivo)
+    ));
+}
+
+/// FBX binário com `UnitScaleFactor` (centímetro): a unidade vem do arquivo.
+#[test]
+fn fbx_binario_com_unidade_informada_le_a_unidade_do_arquivo() {
+    let mut s = Sessao::nova();
+    let i = s
+        .preparar_importacao(
+            &caixa_binaria(60.0, 40.0, 1.8, 1.0),
+            "painel.fbx",
+            &RecursosEmMemoria::novo(),
+        )
+        .expect("binário importa");
+    assert!(i.unidade_informada());
+    assert_eq!(i.mm_por_unidade(), 10.0);
+    assert!(!i.pode_trocar_unidade());
+}
+
+/// Preparar, confirmar, gravar e reabrir: a unidade escolhida (centímetro, a padrão do FBX
+/// sem unidade) é gravada no projeto e relida igual, e o recurso sai com extensão `.fbx`.
+#[test]
+fn fbx_confirmar_gravar_e_reabrir_mantem_a_unidade() {
+    let mut s = Sessao::nova();
+    let i = s
+        .preparar_importacao(
+            &painel_sem_unidade(),
+            "painel.fbx",
+            &RecursosEmMemoria::novo(),
+        )
+        .unwrap();
+    // Como decoração: a peça vira um objeto de malha, que é onde a unidade fica gravada.
+    s.confirmar_importacao(&i, ComoEntra::Decoracao)
+        .expect("confirma");
+    let (_, m) = s.projeto().malhas().iter().next().expect("uma malha");
+    assert_eq!(m.mm_por_unidade, Some(10.0));
+
+    let json = serde_json::to_string(s.projeto()).unwrap();
+    let projeto: modelo::Projeto = serde_json::from_str(&json).unwrap();
+    let recursos = recursos_do_arquivo(&s);
+    assert!(
+        !recursos.is_empty() && recursos.keys().all(|nome| nome.ends_with(".fbx")),
+        "recursos do projeto: {:?}",
+        recursos.keys().collect::<Vec<_>>()
+    );
+    let (s2, avisos) = Sessao::de_arquivo(projeto, &recursos);
+    assert!(avisos.is_empty(), "{avisos:?}");
+    assert_eq!(s2.cenas_importadas().len(), 1);
+    let (_, m2) = s2.projeto().malhas().iter().next().expect("uma malha");
+    assert_eq!(m2.mm_por_unidade, Some(10.0));
+}
+
+/// Uma unidade escolhida outra (metro) também sobrevive a gravar e reabrir.
+#[test]
+fn fbx_unidade_escolhida_sobrevive_a_gravar_e_reabrir() {
+    let mut s = Sessao::nova();
+    let mut i = s
+        .preparar_importacao(
+            &painel_sem_unidade(),
+            "painel.fbx",
+            &RecursosEmMemoria::novo(),
+        )
+        .unwrap();
+    i.definir_unidade(1000.0).unwrap();
+    s.confirmar_importacao(&i, ComoEntra::ChapasLivres).unwrap();
+
+    let json = serde_json::to_string(s.projeto()).unwrap();
+    let projeto: modelo::Projeto = serde_json::from_str(&json).unwrap();
+    let recursos = recursos_do_arquivo(&s);
+    let (s2, avisos) = Sessao::de_arquivo(projeto, &recursos);
+    assert!(avisos.is_empty(), "{avisos:?}");
+    let (_, m2) = s2.projeto().malhas().iter().next().expect("uma malha");
+    assert_eq!(m2.mm_por_unidade, Some(1000.0));
+}
+
+/// R4: uma decoração importada de FBX grava o recurso com a extensão `.fbx` (e não `.bin`).
+#[test]
+fn decoracao_de_fbx_grava_o_recurso_com_extensao_fbx() {
+    let mut s = Sessao::nova();
+    s.importar_decoracao(
+        &caixa_binaria(60.0, 40.0, 1.8, 1.0),
+        "painel.fbx",
+        &RecursosEmMemoria::novo(),
+    )
+    .expect("decoração de FBX");
+    let recursos = recursos_do_arquivo(&s);
+    assert!(
+        !recursos.is_empty() && recursos.keys().all(|nome| nome.ends_with(".fbx")),
+        "recursos: {:?}",
+        recursos.keys().collect::<Vec<_>>()
+    );
+}

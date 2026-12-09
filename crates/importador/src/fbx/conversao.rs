@@ -274,10 +274,9 @@ impl<'a> Malhas<'a> {
             .iter()
             .map(|m| m.element.element_id)
             .collect();
-        if let Some(indice) = canonica {
-            if ids_do_no.is_empty() || ids_do_no == ids_da_malha {
-                return Ok(indice);
-            }
+        let mesmos_materiais = ids_do_no.is_empty() || ids_do_no == ids_da_malha;
+        if let (Some(indice), true) = (canonica, mesmos_materiais) {
+            return Ok(indice);
         }
         if let Some(indice) = self.copias.get(&(id, ids_do_no.clone())) {
             return Ok(*indice);

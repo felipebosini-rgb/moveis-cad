@@ -17,6 +17,7 @@ use crate::motor::conflitos::{self, Ignorado};
 use crate::motor::correr::PlanoDeCorrer;
 use crate::motor::intencao::Intencao;
 use crate::motor::interior::{GeometriaDoVao, VaoGeo};
+use crate::motor::tamponamento;
 use crate::pendencia::{CodigoPendencia, Pendencia};
 
 /// Chapa gerada e o que o motor precisa lembrar dela.
@@ -47,12 +48,16 @@ pub(crate) struct Medidas {
 }
 
 /// Como as bordas de uma peça recebem fita.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub(crate) enum Fita {
     Regra(BordasComFita, Option<Id<Material>>),
     /// Peça em pé sem borda de frente (rodapé, peças da caixa da gaveta): bordas pela regra
     /// de painel ("cima" é a borda de normal +Z; as "pontas", as de normal horizontal).
     Painel(BordasDePainel, Option<Id<Material>>),
+    /// Fita nas faces dadas (direções do trecho, traduzidas pela orientação da peça). Para
+    /// o que não cabe numa regra: o tamponamento, que não tem a traseira e as pontas que
+    /// encostam em outra peça.
+    Faces(Vec<Direcao>, Option<Id<Material>>),
     Nenhuma,
 }
 
@@ -271,6 +276,13 @@ impl<'a> Construcao<'a> {
                     fitas.definir(b, f);
                 }
             }
+            Fita::Faces(faces, f) => {
+                for d in faces {
+                    if let Some(b) = g.face_com_normal(d).borda() {
+                        fitas.definir(b, f);
+                    }
+                }
+            }
             Fita::Nenhuma => {}
         }
         let tem_veio = dados_chapa(self.catalogo, material).is_some_and(|(_, v)| v);
@@ -344,6 +356,8 @@ pub(crate) fn construir(
             .map_err(|erro| erro_do_trecho(receita, i, erro))?;
         construcoes.push(c);
     }
+    // O tamponamento (motor 11) depois de todos: a emenda de canto usa o trecho que passa.
+    tamponamento::tamponamentos(&mut construcoes, receita);
     canto::prateleiras_de_canto(&mut construcoes, receita);
     canto::portas_de_canto(&mut construcoes, receita);
 

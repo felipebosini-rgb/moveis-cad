@@ -693,7 +693,7 @@ impl Construcao<'_> {
                 self.trecho.caixa.material_frente,
                 (x, (y0, y0 + efr), z),
                 ori::FRENTE,
-                fita,
+                fita.clone(),
                 Eixo::Z,
             );
             if !ok {

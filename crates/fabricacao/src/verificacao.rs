@@ -1444,6 +1444,7 @@ mod testes {
                 .map(|(x, y)| Ponto2::novo(med(*x), med(*y)))
                 .collect(),
             origem: OrigemUsinagem::Manual,
+            fita: None,
         }
     }
 

@@ -588,7 +588,10 @@ fn usinagem(d: &Dados, objeto: IdQualquer, u: &Usinagem, chapa: Option<Id<Chapa>
             nao_negativa(objeto, "profundidade", *profundidade)?;
             origem
         }
-        Usinagem::Recorte { origem, .. } => origem,
+        Usinagem::Recorte { origem, fita, .. } => {
+            fita_opcional(d, objeto, "fita", *fita)?;
+            origem
+        }
     };
     match origem {
         OrigemUsinagem::Ferragem(f) => {

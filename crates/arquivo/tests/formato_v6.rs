@@ -321,12 +321,12 @@ fn programa_da_versao_5_recusa_o_arquivo_v6_sem_perda() {
 /// Um arquivo gravado por uma versão mais nova que a deste programa (aqui a 10) é recusado com o
 /// aviso de versão mais nova, antes de tentar ler o resto.
 #[test]
-fn versao_14_e_recusada_com_o_aviso_de_versao_mais_nova() {
+fn versao_15_e_recusada_com_o_aviso_de_versao_mais_nova() {
     let mut entradas = ler_pasta(&dados("v6"));
     for e in &mut entradas {
         if e.nome == "manifesto.json" {
             let mut m: serde_json::Value = serde_json::from_slice(&e.bytes).unwrap();
-            m["versao_formato"] = serde_json::json!(14);
+            m["versao_formato"] = serde_json::json!(15);
             e.bytes = serde_json::to_vec_pretty(&m).unwrap();
         }
     }
@@ -335,14 +335,14 @@ fn versao_14_e_recusada_com_o_aviso_de_versao_mais_nova() {
         matches!(
             erro,
             ErroPacote::VersaoMaisNova {
-                arquivo: 14,
-                programa: 13
+                arquivo: 15,
+                programa: 14
             }
         ),
         "{erro:?}"
     );
     assert!(
-        erro.to_string().contains("versão 14") && erro.to_string().contains("mais nova"),
+        erro.to_string().contains("versão 15") && erro.to_string().contains("mais nova"),
         "{erro}"
     );
 }

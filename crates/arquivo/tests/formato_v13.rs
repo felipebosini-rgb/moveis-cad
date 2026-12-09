@@ -1,16 +1,15 @@
 //! O exemplo da versão 13 do formato (um cabideiro, `Item::Cabideiro`, no vão livre de um móvel
 //! novo do exemplo, com o tubo e o suporte do catálogo e a distância do topo de 100 mm, junto da
-//! porta de canto e da ferragem de canto da versão 12) abre, é igual ao esperado, faz ida e volta
-//! sem perda; e um programa da versão 13 recusa o arquivo v14 (ele não conhece o que vier depois e
-//! perderia os dados ao regravar). Os exemplos anteriores ficam em `formato_v12`, `formato_v11` e
-//! `formato_v10` e abrem pelas conversões até a atual.
+//! porta de canto e da ferragem de canto da versão 12) é histórico: abre pelas conversões até a
+//! atual (13 → 14 por último) e avisa da primeira gravação. O exemplo da versão atual é o de
+//! `formato_v14`. Os exemplos anteriores ficam em `formato_v12`, `formato_v11` e `formato_v10`.
 //!
 //! O exemplo são as **entradas** do pacote, soltas em `tests/dados/v13/`, e o arquivo ZIP real
-//! `tests/dados/exemplo-v13.axarq` (gravado pelo programa de hoje e **nunca mais regravado**). O
-//! projeto é o [`projeto_completo_v13`].
+//! `tests/dados/exemplo-v13.axarq` (gravado pelo programa da versão 13 e **nunca mais regravado**).
+//! O projeto é o [`projeto_completo_v13`].
 //!
-//! Para gravar (só ao criar o exemplo; recusa se já existe):
-//! `GRAVAR_EXEMPLO=1 cargo test -p arquivo --test formato_v13 -- --ignored`.
+//! Para gravar (só ao criar o exemplo; recusa se já existe), agora só a versão atual: ver
+//! `formato_v14`.
 
 mod comum;
 
@@ -90,21 +89,7 @@ fn exemplo_v13_abre_e_e_igual_ao_esperado() {
     assert_eq!(lido, esperado());
     assert_eq!(lido.manifesto.versao_formato, VERSAO_FORMATO);
 
-    // Gravar hoje dá os mesmos bytes do exemplo (no JSON, fora a troca de fim de linha que o git
-    // pode fazer ao baixar no Windows): ida e volta sem perda.
-    let mut gravado = esperado().para_entradas().unwrap();
-    gravado.sort_by(|a, b| a.nome.cmp(&b.nome));
-    let sem_cr = |v: Vec<Entrada>| -> Vec<Entrada> {
-        v.into_iter()
-            .map(|mut e| {
-                if e.nome.ends_with(".json") {
-                    e.bytes.retain(|&b| b != b'\r');
-                }
-                e
-            })
-            .collect()
-    };
-    assert_eq!(gravado, sem_cr(entradas));
+    // Regravar hoje (com a versão 14) é conferido no `formato_v14`: este exemplo nunca é regravado.
 }
 
 #[test]
@@ -115,7 +100,11 @@ fn exemplo_v13_abre_como_documento() {
     fs::write(&caminho, em_bytes(&ler_pasta(&dados("v13")))).unwrap();
     let a = aberto(Documento::abrir(&caminho, configuracao(&relogio)).unwrap());
     assert_eq!(a.projeto, projeto_completo_v13());
-    assert!(a.avisos.is_empty(), "{:?}", a.avisos);
+    assert!(
+        matches!(a.avisos.as_slice(), [Aviso::ArquivoDeVersaoAnterior { .. }]),
+        "{:?}",
+        a.avisos
+    );
     assert_eq!(a.documento.id_projeto(), manifesto_fixo().id_projeto);
     assert_eq!(a.documento.miniatura(), Some(MINIATURA));
     assert_eq!(a.documento.recursos(), &esperado().recursos);
@@ -168,7 +157,11 @@ fn exemplo_v13_axarq_abre_como_documento_e_regrava() {
     cfg.conteiner = std::sync::Arc::new(ConteinerZip);
     let a = aberto(Documento::abrir(&caminho, cfg.clone()).unwrap());
     assert_eq!(a.projeto, projeto_completo_v13());
-    assert!(a.avisos.is_empty(), "{:?}", a.avisos);
+    assert!(
+        matches!(a.avisos.as_slice(), [Aviso::ArquivoDeVersaoAnterior { .. }]),
+        "{:?}",
+        a.avisos
+    );
     // Regravado pelo programa de hoje, ainda é o mesmo projeto, com a mesma régua.
     let mut doc = a.documento;
     doc.salvar(&a.projeto).unwrap();
@@ -192,7 +185,7 @@ fn exemplo_v13_tem_o_cabideiro_no_vao() {
     let projeto = entradas.iter().find(|e| e.nome == "projeto.json").unwrap();
     let texto = String::from_utf8(projeto.bytes.clone()).unwrap();
     let json: serde_json::Value = serde_json::from_str(&texto).unwrap();
-    assert_eq!(json["meta"]["versao_formato"], VERSAO_FORMATO);
+    assert_eq!(json["meta"]["versao_formato"], 13);
     // O móvel do cabideiro tem um só vão, livre, com o cabideiro como único item.
     let receita = &json["moveis"]["00000000-0000-0000-0000-000000000079"]["receita"];
     let vao = &receita["trechos"][0]["interior"]["conteudo"];
@@ -228,12 +221,12 @@ fn exemplo_v13_tem_o_cabideiro_no_vao() {
 }
 
 #[test]
-fn versao_14_e_recusada_com_o_aviso_de_versao_mais_nova() {
+fn versao_15_e_recusada_com_o_aviso_de_versao_mais_nova() {
     let mut entradas = ler_pasta(&dados("v13"));
     for e in &mut entradas {
         if e.nome == "manifesto.json" {
             let mut m: serde_json::Value = serde_json::from_slice(&e.bytes).unwrap();
-            m["versao_formato"] = serde_json::json!(14);
+            m["versao_formato"] = serde_json::json!(15);
             e.bytes = serde_json::to_vec_pretty(&m).unwrap();
         }
     }
@@ -242,14 +235,14 @@ fn versao_14_e_recusada_com_o_aviso_de_versao_mais_nova() {
         matches!(
             erro,
             ErroPacote::VersaoMaisNova {
-                arquivo: 14,
-                programa: 13
+                arquivo: 15,
+                programa: 14
             }
         ),
         "{erro:?}"
     );
     assert!(
-        erro.to_string().contains("versão 14") && erro.to_string().contains("mais nova"),
+        erro.to_string().contains("versão 15") && erro.to_string().contains("mais nova"),
         "{erro}"
     );
 }

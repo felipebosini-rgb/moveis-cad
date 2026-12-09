@@ -468,6 +468,7 @@ fn prateleira_de_canto_em(
             .extend(contornos.into_iter().map(|contorno| Usinagem::Recorte {
                 contorno,
                 origem: OrigemUsinagem::Receita,
+                fita: None,
             }));
     }
     feitas.insert(chave, canto.para);

@@ -485,6 +485,7 @@ fn usinagens_variadas() -> Vec<Usinagem> {
                 Ponto2::novo(mm(600.0), mm(400.0)),
             ],
             origem: OrigemUsinagem::Manual,
+            fita: None,
         },
         furo(Face::Principal, 100.0, 200.0, 35.0, 12.5),
     ]
@@ -1102,6 +1103,7 @@ fn rasgo_rebaixo_e_recorte_seguem_a_fita_nos_dois_momentos() {
                 Ponto2::novo(mm(590.0), mm(390.0)),
             ],
             origem: OrigemUsinagem::Manual,
+            fita: None,
         },
     ];
     let pc = peca("A-01-01", (600.0, 400.0), fitas_l1_2_c1_1(), 0.0, projeto);
@@ -1357,6 +1359,7 @@ fn recorte_que_passa_do_contorno_sai_recortado_r1() {
             Ponto2::novo(mm(600.0), mm(400.0)),
         ],
         origem: OrigemUsinagem::Manual,
+        fita: None,
     };
     let pc = peca("A-01-01", (600.0, 400.0), f, 0.0, vec![recorte]);
     let saida = dxf_da_peca(&perfil(), &pc).expect("dxf");

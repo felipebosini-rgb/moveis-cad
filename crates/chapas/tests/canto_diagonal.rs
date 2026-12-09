@@ -4,10 +4,10 @@
 
 mod comum;
 
-use chapas::CodigoPendencia;
+use chapas::motor::FerragemGerada;
 use chapas::pontos_de_partida::MateriaisPartida;
 use chapas::verificacao::{Nivel, verificar};
-use chapas::{Geracao, IdsSequenciais, recalcular_movel};
+use chapas::{CodigoPendencia, Geracao, IdsSequenciais, recalcular_movel};
 use comum::*;
 use modelo::*;
 
@@ -156,23 +156,64 @@ fn porta_tem_477_8_de_largura_e_a_face_de_dentro_cai_sobre_d() {
 }
 
 #[test]
-fn rodape_diagonal_sai_recuado_e_sem_rodapes_retos() {
+fn rodape_diagonal_sai_so_de_a_com_as_pontas_nos_planos_de_fora() {
     let g = gerar_simples(&caso_principal(), &[]);
     assert!(
         chapa_de(&g, Papel::Rodape, 1, 20).is_none(),
         "rodapé reto de B saiu"
     );
     let r = chapa_de(&g, Papel::Rodape, 0, 10).expect("rodapé diagonal de A");
+    // |D| = 480,83; s1 = |D| + r·t/wS = 480,83 + 50 = 530,8; s0 = −50: comprimento 580,8.
     assert!(
-        (r.comprimento.mm() - 462.8).abs() < 0.05,
+        (r.comprimento.mm() - 580.8).abs() < 0.05,
         "comprimento {}",
         r.comprimento.mm()
     );
-    // A face de fora do rodapé (a 68 mm = recuo 50 + espessura 18) de D, no lado de dentro.
-    let q = r.posicao.aplicar([0.0, 0.0, 0.0]);
+    assert!((r.largura.mm() - 100.0).abs() < 0.05);
+    assert!((r.espessura.mm() - 18.0).abs() < 0.05);
+    pontas_do_rodape_nos_planos(r, (0.0, 0.0), (340.0, -340.0), 0.0, -340.0);
+}
+
+/// Confere a face de fora do rodapé (a 50 mm de D, do lado de fora): as duas pontas dela caem nos
+/// planos `x = x_plano` (a face de fora da lateral de P) e `y = y_plano` (a da lateral de S), com
+/// 0,1 mm de tolerância, e os oito cantos ficam na caixa envolvente do móvel (0..900 × −340..560 ×
+/// 0..820). `a → b` é a diagonal D no plano do móvel.
+fn pontas_do_rodape_nos_planos(
+    r: &Chapa,
+    a: (f64, f64),
+    b: (f64, f64),
+    x_plano: f64,
+    y_plano: f64,
+) {
+    let (c, l, e) = (r.comprimento.mm(), r.largura.mm(), r.espessura.mm());
+    let mut cantos = Vec::new();
+    for x in [0.0, c] {
+        for y in [0.0, l] {
+            for z in [0.0, e] {
+                cantos.push(r.posicao.aplicar([x, y, z]));
+            }
+        }
+    }
+    for q in &cantos {
+        assert!(
+            (-0.1..=900.1).contains(&q[0])
+                && (-340.1..=560.1).contains(&q[1])
+                && (-0.1..=820.1).contains(&q[2]),
+            "canto fora da caixa envolvente: {q:?}"
+        );
+    }
+    let de_fora: Vec<&[f64; 3]> = cantos
+        .iter()
+        .filter(|q| (distancia(a, b, **q).abs() - 50.0).abs() < 0.1)
+        .collect();
+    assert_eq!(de_fora.len(), 4, "face de fora: {cantos:?}");
     assert!(
-        (distancia((0.0, 0.0), (340.0, -340.0), q).abs() - 68.0).abs() < 0.01,
-        "{q:?}"
+        de_fora.iter().any(|q| (q[0] - x_plano).abs() < 0.1),
+        "nenhuma ponta de fora no plano x = {x_plano}: {de_fora:?}"
+    );
+    assert!(
+        de_fora.iter().any(|q| (q[1] - y_plano).abs() < 0.1),
+        "nenhuma ponta de fora no plano y = {y_plano}: {de_fora:?}"
     );
 }
 
@@ -208,10 +249,10 @@ fn porta_de_b_sai_no_mesmo_lugar_final() {
     let p2 = chapa_de(&de_b, Papel::Porta, 0, 30).expect("porta com dobradiça em B");
     let a = p1.posicao.aplicar([0.0, 0.0, 0.0]);
     let b = p2.posicao.aplicar([0.0, 0.0, 0.0]);
-    // A diferença de 0,03 mm é a largura W arredondada a 0,1 mm (477,8, e não 477,83), que sobra
-    // no extremo ancorado em S quando a porta gira a partir de S (ver o relatório da onda 3).
+    // A largura W é arredondada a 0,1 mm (477,8, e não 477,83): a sobra de 0,03 mm é dividida
+    // metade em cada ponta, para a porta ancorada em P e a ancorada em B caírem no mesmo lugar.
     assert!(
-        a.iter().zip(b.iter()).all(|(x, y)| (x - y).abs() < 0.05),
+        a.iter().zip(b.iter()).all(|(x, y)| (x - y).abs() < 0.01),
         "{a:?} != {b:?}"
     );
 }
@@ -290,4 +331,459 @@ fn prateleira_de_a_tem_recorte_na_diagonal() {
         .filter(|u| matches!(u, Usinagem::Recorte { .. }))
         .count();
     assert!(recortes >= 1, "{:?}", pr.usinagens);
+}
+
+fn espelhado() -> Receita {
+    receita_em_l(Lado::Esquerda, 340.0, Some(LadoPorta::Direita))
+}
+
+/// O id da chapa gerada com a chave `(trecho, no, papel)`.
+fn id_de(g: &Geracao, papel: Papel, trecho: u8, no: u32) -> Option<Id<Chapa>> {
+    let chave = Chave::no_trecho(trecho, no, papel, 0);
+    g.chapas
+        .iter()
+        .find(|c| c.chapa.chave() == Some(&chave))
+        .map(|c| c.id)
+}
+
+/// Os furos da face principal, em micrômetros (x, y, Ø, profundidade), ordenados.
+fn furos(c: &Chapa) -> Vec<(i64, i64, i64, i64)> {
+    let um = |m: Medida| (m.mm() * 1000.0).round() as i64;
+    let mut v: Vec<_> = c
+        .usinagens
+        .iter()
+        .filter_map(|u| match u {
+            Usinagem::Furo {
+                face: Face::Principal,
+                x,
+                y,
+                diametro,
+                profundidade,
+                ..
+            } => Some((um(*x), um(*y), um(*diametro), um(*profundidade))),
+            _ => None,
+        })
+        .collect();
+    v.sort();
+    v
+}
+
+/// A porta de 477,8 de sobreposição total, com a dobradiça à esquerda, feita reta: a referência
+/// dos furos da porta diagonal. Um trecho de 480,8 dá porta de 477,8 (a folga é 3 mm).
+fn porta_reta_de_477_8() -> Receita {
+    let mut r = molde();
+    r.trechos = vec![trecho(
+        480.8,
+        base_pes(),
+        livre(10, vec![]),
+        vec![porta(LadoPorta::Esquerda)],
+    )];
+    r.cantos.clear();
+    r.proximo_no = 1000;
+    r
+}
+
+fn com_dobradica(g: &Geracao) -> Vec<&FerragemGerada> {
+    g.ferragens
+        .iter()
+        .filter(|f| f.ferragem.item == id::<ItemFerragem>(DOBRADICA))
+        .collect()
+}
+
+#[test]
+fn caso_principal_dobradica_na_lateral_em_q() {
+    // Q é a quina da porta em pp (x = 0): a dobradiça vai na LateralEsquerda de A, com as duas
+    // dobradiças (calços) e a porta. Nada de FrenteInvalida.
+    let g = gerar_simples(&caso_principal(), &[]);
+    let lateral = id_de(&g, Papel::LateralEsquerda, 0, 10).expect("lateral esquerda de A");
+    let porta_id = id_de(&g, Papel::Porta, 0, 30).expect("porta");
+    let dobradicas = com_dobradica(&g);
+    assert_eq!(dobradicas.len(), 2, "{dobradicas:?}");
+    for f in &dobradicas {
+        assert!(
+            f.ferragem.chapas.contains(&lateral),
+            "{:?}",
+            f.ferragem.chapas
+        );
+        assert!(f.ferragem.chapas.contains(&porta_id));
+    }
+    assert!(!codigos(&g).contains(&CodigoPendencia::FrenteInvalida));
+}
+
+#[test]
+fn caso_principal_furos_da_porta_iguais_aos_de_porta_reta() {
+    // Coordenadas locais da porta: caneco (Ø35) a 22,5 da borda da dobradiça, nas alturas 100 e
+    // 617; puxador (Ø5, prof. 18) no lado oposto, a 50 da borda da porta, em y = 427,8. A porta
+    // reta de 477,8 com a dobradiça à esquerda tem exatamente estes mesmos furos.
+    let diagonal = gerar_simples(&caso_principal(), &[]);
+    let reta = gerar_simples(&porta_reta_de_477_8(), &[]);
+    let pd = chapa_de(&diagonal, Papel::Porta, 0, 30).expect("porta diagonal");
+    let pr = chapa_de(&reta, Papel::Porta, 0, 30).expect("porta reta");
+    assert!(
+        (pr.largura.mm() - 477.8).abs() < 0.05,
+        "{}",
+        pr.largura.mm()
+    );
+    assert_eq!(furos(pd), furos(pr));
+    assert!(furos(pd).contains(&(100_000, 22_500, 35_000, 12_500)));
+    assert!(furos(pd).contains(&(617_000, 22_500, 35_000, 12_500)));
+}
+
+#[test]
+fn caso_principal_puxador_do_lado_oposto_a_dobradica() {
+    // O puxador (Ø5, prof. 18) fica no lado oposto ao caneco: y acima da metade da porta (477,8).
+    let g = gerar_simples(&caso_principal(), &[]);
+    let pd = chapa_de(&g, Papel::Porta, 0, 30).expect("porta");
+    let meio = pd.largura.mm() / 2.0;
+    let puxador: Vec<_> = pd
+        .usinagens
+        .iter()
+        .filter_map(|u| match u {
+            Usinagem::Furo {
+                y,
+                diametro,
+                profundidade,
+                ..
+            } if (diametro.mm() - 5.0).abs() < 1e-6 && (profundidade.mm() - 18.0).abs() < 1e-6 => {
+                Some(y.mm())
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(puxador.len(), 2, "{puxador:?}");
+    assert!(
+        puxador.iter().all(|y| *y > meio),
+        "{puxador:?} (meio {meio})"
+    );
+}
+
+#[test]
+fn porta_com_dobradica_em_b_tem_calco_na_lateral_direita_de_b() {
+    let r = receita_em_l(Lado::Direita, 340.0, Some(LadoPorta::Direita));
+    let g = gerar_simples(&r, &[]);
+    let lateral_b = id_de(&g, Papel::LateralDireita, 1, 20).expect("lateral direita de B");
+    let porta_id = id_de(&g, Papel::Porta, 0, 30).expect("porta");
+    let dobradicas = com_dobradica(&g);
+    assert_eq!(dobradicas.len(), 2, "{dobradicas:?}");
+    for f in &dobradicas {
+        assert!(
+            f.ferragem.chapas.contains(&lateral_b),
+            "{:?}",
+            f.ferragem.chapas
+        );
+        assert!(f.ferragem.chapas.contains(&porta_id));
+    }
+    assert!(
+        !codigos(&g).contains(&CodigoPendencia::FrenteInvalida),
+        "{:?}",
+        pends(&g)
+    );
+    let mut projeto = projeto_com(Some(r));
+    let mut ids = IdsSequenciais::novo(1);
+    recalcular_movel(&mut projeto, id(MOVEL), &mut ids).expect("recalcular");
+    assert!(erros(&projeto).is_empty(), "{:?}", erros(&projeto));
+}
+
+#[test]
+fn espelhado_tem_as_peças_do_canto_e_verificacao_sem_erro() {
+    let g = gerar_simples(&espelhado(), &[]);
+    for (papel, trecho, no) in [
+        (Papel::Base, 1, 20),
+        (Papel::Tampo, 1, 20),
+        (Papel::PrateleiraRegulavel, 0, 11),
+        (Papel::Rodape, 0, 10),
+        (Papel::Porta, 0, 30),
+    ] {
+        assert!(
+            id_de(&g, papel.clone(), trecho, no).is_some(),
+            "falta {papel:?} ({trecho}, {no})"
+        );
+    }
+    assert_eq!(com_dobradica(&g).len(), 2);
+    let mut projeto = projeto_com(Some(espelhado()));
+    let mut ids = IdsSequenciais::novo(1);
+    recalcular_movel(&mut projeto, id(MOVEL), &mut ids).expect("recalcular");
+    assert!(erros(&projeto).is_empty(), "{:?}", erros(&projeto));
+}
+
+#[test]
+fn espelhado_rodape_tem_as_pontas_nos_planos_de_fora() {
+    // Com `Esquerda`, P é o trecho à direita: as pontas caem em x = 900 (face de fora da lateral
+    // direita de A) e em y = −340 (a de S).
+    let g = gerar_simples(&espelhado(), &[]);
+    let r = chapa_de(&g, Papel::Rodape, 0, 10).expect("rodapé diagonal espelhado");
+    assert!((r.comprimento.mm() - 580.8).abs() < 0.05);
+    pontas_do_rodape_nos_planos(r, (900.0, 0.0), (560.0, -340.0), 900.0, -340.0);
+}
+
+/// Os pontos (x, y) da prateleira de canto, em coordenadas locais da peça: o retângulo da peça
+/// (`[0, comprimento] × [0, largura]`) e os recortes dela.
+fn recortes_da_prateleira(p: &Chapa) -> Vec<Vec<(f64, f64)>> {
+    p.usinagens
+        .iter()
+        .filter_map(|u| match u {
+            Usinagem::Recorte { contorno, .. } => {
+                Some(contorno.iter().map(|q| (q.x.mm(), q.y.mm())).collect())
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// Se `p` está dentro do polígono (regra par-ímpar, sem contar a borda).
+fn dentro(p: (f64, f64), poligono: &[(f64, f64)]) -> bool {
+    let n = poligono.len();
+    let mut d = false;
+    for i in 0..n {
+        let (x1, y1) = poligono[i];
+        let (x2, y2) = poligono[(i + 1) % n];
+        if (y1 > p.1) != (y2 > p.1) && p.0 < (x2 - x1) * (p.1 - y1) / (y2 - y1) + x1 {
+            d = !d;
+        }
+    }
+    d
+}
+
+/// Confere a prateleira de canto (item 3) numa virada: `ay0 = −(322 − f)`; nenhum ponto restante
+/// da prateleira do lado de fora de D' (o lado de fora da diagonal, deslocada `y0` para dentro); os
+/// recortes sem área comum; e os vértices de D' a `y0` da face de dentro da porta.
+fn confere_prateleira_de_canto(g: &Geracao, receita: &Receita, virada: Lado) {
+    let p = chapa_de(g, Papel::PrateleiraRegulavel, 0, 11).expect("prateleira de A");
+    let (c, l) = (p.comprimento.mm(), p.largura.mm());
+    let em_movel = |x: f64, y: f64| {
+        let q = p.posicao.aplicar([x, y, 0.0]);
+        (q[0], q[1])
+    };
+    // ay0: a menor Y da caixa da peça no móvel.
+    let ay0 = [(0.0, 0.0), (c, 0.0), (c, l), (0.0, l)]
+        .into_iter()
+        .map(|(x, y)| em_movel(x, y).1)
+        .fold(f64::INFINITY, f64::min);
+    let f = receita.padrao.prateleira.lateral.mm();
+    assert!((ay0 + (322.0 - f)).abs() < 0.1, "ay0 {ay0}, f {f}");
+    // Os pontos de D e D' (y0 = 20, a frente da prateleira): u = versor de pp a ps, normal para
+    // dentro sinal·(−u_y, u_x).
+    let (pp, ps, sinal) = match virada {
+        Lado::Direita => ((0.0, 0.0), (340.0, -340.0), 1.0),
+        Lado::Esquerda => ((900.0, 0.0), (560.0, -340.0), -1.0),
+    };
+    let dist_dentro = |q: (f64, f64)| {
+        let (dx, dy): (f64, f64) = (ps.0 - pp.0, ps.1 - pp.1);
+        let n = dx.hypot(dy);
+        let (nx, ny) = (sinal * -dy / n, sinal * dx / n);
+        (q.0 - pp.0) * nx + (q.1 - pp.1) * ny
+    };
+    let recortes = recortes_da_prateleira(p);
+    let em_recorte = |q: (f64, f64)| recortes.iter().any(|r| dentro(q, r));
+    // Os pontos da peça que sobram (fora dos recortes) estão do lado de dentro de D' (≥ y0 − 0,1).
+    let passo = 0.5;
+    let mut sobrando = 0;
+    let mut area_comum = 0;
+    let mut x = passo / 2.0;
+    while x < c {
+        let mut y = passo / 2.0;
+        while y < l {
+            let q = em_movel(x, y);
+            if !em_recorte((x, y)) {
+                sobrando += 1;
+                assert!(
+                    dist_dentro(q) >= 20.0 - 0.1,
+                    "ponto restante do lado de fora de D': {q:?} ({})",
+                    dist_dentro(q)
+                );
+            }
+            let nos_dois = recortes.len() == 2 && recortes.iter().all(|r| dentro((x, y), r));
+            if nos_dois {
+                area_comum += 1;
+            }
+            y += passo;
+        }
+        x += passo;
+    }
+    assert!(sobrando > 0);
+    assert_eq!(area_comum, 0, "recortes com área comum");
+    // A frente da prateleira é D': os vértices dos recortes que não são canto da peça, na faixa de
+    // distância de 15 a 25 mm da diagonal, estão a 20 mm (± 0,1) da face de dentro da porta.
+    let mut na_frente = 0;
+    for r in &recortes {
+        for &(x, y) in r {
+            let canto = [(0.0, 0.0), (c, 0.0), (c, l), (0.0, l)]
+                .into_iter()
+                .any(|(cx, cy)| (x - cx).abs() < 1e-6 && (y - cy).abs() < 1e-6);
+            let dist = dist_dentro(em_movel(x, y));
+            if !canto && (15.0..=25.0).contains(&dist) {
+                na_frente += 1;
+                assert!(
+                    (dist - 20.0).abs() < 0.1,
+                    "vértice a {dist} da porta: {:?}",
+                    em_movel(x, y)
+                );
+            }
+        }
+    }
+    assert!(na_frente >= 2, "a frente de D' não aparece nos recortes");
+}
+
+#[test]
+fn prateleira_de_canto_direita_e_espelhada_seguem_o_triangulo_do_lado_certo() {
+    let g = gerar_simples(&caso_principal(), &[]);
+    confere_prateleira_de_canto(&g, &caso_principal(), Lado::Direita);
+    let g = gerar_simples(&espelhado(), &[]);
+    confere_prateleira_de_canto(&g, &espelhado(), Lado::Esquerda);
+}
+
+#[test]
+fn espelhado_passa_na_verificacao_sem_aviso_de_atravessamento() {
+    let mut projeto = projeto_com(Some(espelhado()));
+    let mut ids = IdsSequenciais::novo(1);
+    recalcular_movel(&mut projeto, id(MOVEL), &mut ids).expect("recalcular");
+    let achados = verificar(&projeto);
+    assert!(
+        !achados
+            .iter()
+            .any(|a| format!("{:?}", a.codigo).contains("Atravess")),
+        "{:?}",
+        achados
+            .iter()
+            .map(|a| format!("{:?}", a.codigo))
+            .collect::<Vec<_>>()
+    );
+    assert!(erros(&projeto).is_empty(), "{:?}", erros(&projeto));
+}
+
+#[test]
+fn caso_principal_e_espelhado_sem_falso_positivo_de_furo_nem_fita() {
+    // CH010 (furo de caneco perto da borda) e CH015 (borda à vista sem fita) não saem: o caneco
+    // da porta diagonal é isento e a C1 da base e do tampo de B é tomada pelo recorte.
+    for r in [caso_principal(), espelhado()] {
+        let mut projeto = projeto_com(Some(r));
+        let mut ids = IdsSequenciais::novo(1);
+        recalcular_movel(&mut projeto, id(MOVEL), &mut ids).expect("recalcular");
+        let achados = verificar(&projeto);
+        let codigos_achados: Vec<String> =
+            achados.iter().map(|a| format!("{:?}", a.codigo)).collect();
+        assert!(
+            !codigos_achados
+                .iter()
+                .any(|c| c.contains("FuroPertoDaBorda") || c.contains("BordaAVistaSemFita")),
+            "{codigos_achados:?}"
+        );
+    }
+}
+
+#[test]
+fn comparar_movel_fica_vazio_depois_de_recalcular_o_caso_principal() {
+    let mut projeto = projeto_com(Some(caso_principal()));
+    let mut ids = IdsSequenciais::novo(1);
+    recalcular_movel(&mut projeto, id(MOVEL), &mut ids).expect("recalcular");
+    let dif = chapas::comparar_movel(&projeto, id(MOVEL)).expect("comparar");
+    assert!(dif.e_vazio());
+}
+
+#[test]
+fn porta_diagonal_com_dobradica_pede_dobradica_de_angulo() {
+    let g = gerar_simples(&caso_principal(), &[]);
+    let pendencia = g
+        .pendencias
+        .iter()
+        .find(|p| p.mensagem.contains("porta a 45°"))
+        .expect("pendência de 45°");
+    assert_eq!(pendencia.codigo, CodigoPendencia::ReceitaAdaptada);
+    assert!(pendencia.mensagem.contains("calço angular"));
+    // Sem dobradica na receita, a pendência não sai (a porta sai sem ferragem de dobradiça).
+    let mut r = caso_principal();
+    if let Some(f) = r.trechos[0].frentes.first_mut() {
+        f.dobradica = None;
+    }
+    let g = gerar_simples(&r, &[]);
+    assert!(
+        !g.pendencias
+            .iter()
+            .any(|p| p.mensagem.contains("porta a 45°"))
+    );
+}
+
+fn erros(projeto: &modelo::Projeto) -> Vec<String> {
+    verificar(projeto)
+        .iter()
+        .filter(|a| a.nivel == Nivel::Erro)
+        .map(|a| format!("{:?} {}", a.codigo, a.mensagem))
+        .collect()
+}
+
+fn pends(g: &Geracao) -> Vec<String> {
+    g.pendencias
+        .iter()
+        .map(|p| format!("{:?} | {}", p.codigo, p.mensagem))
+        .collect()
+}
+
+/// Um U com dois cantos diagonais (cada um inválido: o diagonal é só para móvel em L).
+fn receita_em_u() -> Receita {
+    let mut u = caso_principal();
+    let c = trecho(340.0, base_pes(), livre(40, vec![]), vec![]);
+    u.trechos = vec![
+        trecho(340.0, base_pes(), livre(5, vec![]), vec![]),
+        u.trechos[0].clone(),
+        c,
+    ];
+    u.trechos[1].interior = livre(10, vec![]);
+    u.trechos[1].frentes = vec![];
+    u.cantos = vec![
+        Canto {
+            virada: Lado::Esquerda,
+            passa: Passa::Segundo,
+            tipo: TipoDeCanto::Diagonal,
+            regua: mm(0.0),
+        },
+        Canto {
+            virada: Lado::Direita,
+            passa: Passa::Primeiro,
+            tipo: TipoDeCanto::Diagonal,
+            regua: mm(0.0),
+        },
+    ];
+    u
+}
+
+#[test]
+fn u_com_diagonal_cai_em_duas_pendencias_de_em_l() {
+    let g = gerar_simples(&receita_em_u(), &[]);
+    let n = g
+        .pendencias
+        .iter()
+        .filter(|p| p.mensagem.contains("só para móvel em L"))
+        .count();
+    assert_eq!(n, 2, "{:?}", pends(&g));
+}
+
+#[test]
+fn altura_diferente_cai_em_duas_pendencias() {
+    let mut r = caso_principal();
+    r.trechos[1].caixa.altura = mm(700.0);
+    let g = gerar_simples(&r, &[]);
+    let n = g
+        .pendencias
+        .iter()
+        .filter(|p| p.mensagem.contains("canto diagonal") || p.mensagem.contains("mesma altura"))
+        .count();
+    assert_eq!(n, 2, "{:?}", pends(&g));
+    assert!(
+        chapa_de(&g, Papel::LateralEsquerda, 1, 20).is_some(),
+        "lateral de B voltou"
+    );
+}
+
+#[test]
+fn a_com_travessas_pede_tampo_inteiro() {
+    let mut r = caso_principal();
+    r.trechos[0].caixa.tampo = Tampo::Travessas { largura: mm(100.0) };
+    let g = gerar_simples(&r, &[]);
+    assert!(
+        g.pendencias
+            .iter()
+            .any(|p| p.mensagem.contains("tampo inteiro")),
+        "{:?}",
+        pends(&g)
+    );
 }

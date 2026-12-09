@@ -156,6 +156,41 @@ mod testes {
     }
 
     #[test]
+    fn corta_um_trapezio_de_um_retangulo() {
+        // O quadrado 0..100 cortado pela reta de (0, 40) a (100, 70). Do lado de baixo da reta
+        // (valor com sinal ≤ 0) sobra o trapézio (0, 0), (100, 0), (100, 70), (0, 40), de área
+        // (40 + 70) / 2 · 100 = 5500. O de cima é o triângulo (0, 40), (100, 70), (0, 100) e o
+        // resto: 10000 − 5500 = 4500.
+        let baixo = recorte_alem_da_linha(
+            ret(0.0, 100.0, 0.0, 100.0),
+            p(0.0, 40.0),
+            p(100.0, 70.0),
+            Semiplano::Direito,
+        )
+        .expect("há o trapézio");
+        assert_eq!(baixo.len(), 4, "{baixo:?}");
+        assert!(
+            (area(&baixo) - 5500.0).abs() < 1e-6,
+            "área {}",
+            area(&baixo)
+        );
+        for q in &baixo {
+            assert!(
+                valor_da_reta(p(0.0, 40.0), p(100.0, 70.0), (q.x.mm(), q.y.mm())) <= 1e-6,
+                "{q:?}"
+            );
+        }
+        let cima = recorte_alem_da_linha(
+            ret(0.0, 100.0, 0.0, 100.0),
+            p(0.0, 40.0),
+            p(100.0, 70.0),
+            Semiplano::Esquerdo,
+        )
+        .expect("há o resto");
+        assert!((area(&cima) - 4500.0).abs() < 1e-6, "área {}", area(&cima));
+    }
+
+    #[test]
     fn vazio_quando_o_retangulo_esta_todo_do_outro_lado() {
         // A reta x = −10 com o retângulo à direita dela: do lado esquerdo não sobra nada.
         assert_eq!(

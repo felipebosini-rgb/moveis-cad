@@ -1864,6 +1864,74 @@ fn porta_do_canto_diagonal(
 mod testes {
     use super::*;
 
+    /// Um L de A (900, passa, com uma prateleira no vão) e B (340, para, vão vazio), com canto
+    /// diagonal `virada`: o móvel de dois trechos que o motor usa no canto diagonal.
+    fn receita_em_l_diagonal(virada: Lado) -> Receita {
+        use uuid::Uuid;
+        let materiais = crate::pontos_de_partida::MateriaisPartida {
+            caixa: Id::de_uuid(Uuid::from_u128(1)),
+            fundo: Id::de_uuid(Uuid::from_u128(2)),
+            frente: Id::de_uuid(Uuid::from_u128(3)),
+            fita_caixa: None,
+            fita_frente: None,
+        };
+        let mut r = crate::pontos_de_partida::balcao(
+            &materiais,
+            &crate::pontos_de_partida::FerragensPartida::default(),
+        );
+        let mut a = r.trechos[0].clone();
+        a.caixa.largura = Medida::de_mm(900.0).expect("medida");
+        a.caixa.altura = Medida::de_mm(720.0).expect("medida");
+        a.caixa.profundidade = Medida::de_mm(560.0).expect("medida");
+        a.caixa.tampo = Tampo::Inteiro;
+        a.interior = Vao {
+            no: 10,
+            conteudo: Conteudo::Livre(vec![Item::PrateleirasRegulaveis {
+                no: 11,
+                quantidade: 1,
+                recuo: Medida::de_mm(20.0).expect("medida"),
+            }]),
+        };
+        let mut b = a.clone();
+        b.caixa.largura = Medida::de_mm(340.0).expect("medida");
+        b.interior = Vao {
+            no: 20,
+            conteudo: Conteudo::Livre(vec![]),
+        };
+        r.trechos = vec![a, b];
+        r.cantos = vec![Canto {
+            virada,
+            passa: Passa::Primeiro,
+            tipo: TipoDeCanto::Diagonal,
+            regua: Medida::ZERO,
+        }];
+        r
+    }
+
+    #[test]
+    fn pp_e_ps_de_s_levados_pela_transformacao_de_s_dao_pp_e_ps() {
+        // Nas duas viradas, as pontas da diagonal no sistema reto de S (pp_s, ps_s), levadas pela
+        // transformação de S, são pp e ps no móvel.
+        for virada in [Lado::Direita, Lado::Esquerda] {
+            let r = receita_em_l_diagonal(virada);
+            let d = geometria_do_diagonal(&r, 0).expect("diagonal válido");
+            let t_s = r.transformacao_do_trecho(1);
+            let leva = |p: Ponto2| {
+                let q = t_s.aplicar([p.x.mm(), p.y.mm(), 0.0]);
+                (q[0], q[1])
+            };
+            for (de_s, no_movel) in [(d.pp_s, d.pp), (d.ps_s, d.ps)] {
+                let (x, y) = leva(de_s);
+                assert!(
+                    (x - no_movel.x.mm()).abs() < 1e-6 && (y - no_movel.y.mm()).abs() < 1e-6,
+                    "{virada:?}: ({x}, {y}) != ({}, {})",
+                    no_movel.x.mm(),
+                    no_movel.y.mm()
+                );
+            }
+        }
+    }
+
     #[test]
     fn girar_leva_a_frente_de_s_para_fora_do_canto() {
         // Frente da folha de S (`FRENTE`) com o trecho que para virado para `Direita`: a face

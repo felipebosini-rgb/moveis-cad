@@ -235,3 +235,40 @@ fn bordas_exigidas(chapa: &Chapa, exigencia: BordasComFita, frente: [f64; 3]) ->
             .collect(),
     }
 }
+
+#[cfg(test)]
+mod testes {
+    use super::segmento_coberto;
+
+    #[test]
+    fn borda_inteira_dentro_de_um_recorte_some() {
+        // A C1 (y = 0, de x 0 a 322) toda no contorno (0,0), (322,0), (322,322): a borda não existe.
+        let triangulo = vec![(0.0, 0.0), (322.0, 0.0), (322.0, 322.0)];
+        assert!(segmento_coberto((0.0, 0.0), (322.0, 0.0), &[triangulo]));
+    }
+
+    #[test]
+    fn metade_da_borda_tomada_continua_sendo_avaliada() {
+        // O recorte toma só x de 0 a 161 da C1: a metade de x 161 a 322 segue sendo borda.
+        let metade = vec![(0.0, 0.0), (161.0, 0.0), (161.0, 322.0)];
+        assert!(!segmento_coberto((0.0, 0.0), (322.0, 0.0), &[metade]));
+    }
+
+    #[test]
+    fn a_borda_pode_ser_coberta_por_mais_de_um_recorte() {
+        let esquerda = vec![(0.0, 0.0), (161.0, 0.0), (161.0, 50.0), (0.0, 50.0)];
+        let direita = vec![(161.0, 0.0), (322.0, 0.0), (322.0, 50.0), (161.0, 50.0)];
+        assert!(segmento_coberto(
+            (0.0, 0.0),
+            (322.0, 0.0),
+            &[esquerda, direita]
+        ));
+    }
+
+    #[test]
+    fn borda_fora_do_recorte_nao_some() {
+        // A L1 (x = 0) não toca o triângulo que começa em x = 10.
+        let longe = vec![(10.0, 0.0), (100.0, 0.0), (100.0, 100.0)];
+        assert!(!segmento_coberto((0.0, 0.0), (0.0, 100.0), &[longe]));
+    }
+}

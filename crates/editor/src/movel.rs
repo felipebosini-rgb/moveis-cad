@@ -67,7 +67,6 @@ pub enum AlteracaoDeFrente {
     Pistao(Option<Id<ItemFerragem>>),
 }
 
-/// Uma mudança que a pessoa pede ao móvel.
 /// Um campo do cabideiro de um vão (ver [`EdicaoDoMovel::CampoDoCabideiro`]).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum CampoDoCabideiro {
@@ -79,6 +78,7 @@ pub enum CampoDoCabideiro {
     DistanciaDoTopo(Option<Medida>),
 }
 
+/// Uma mudança que a pessoa pede ao móvel.
 #[derive(Clone, Debug, PartialEq)]
 pub enum EdicaoDoMovel {
     /// O nome do móvel (vale também para móvel livre).
@@ -1719,6 +1719,18 @@ pub(crate) fn folhas_iniciais(padrao: &modelo::PadraoConstrutivo) -> FolhasDeCor
     }
 }
 
+/// Recusa a divisão de vão com cabideiro, como a da elevação: o tubo e os suportes são do vão
+/// inteiro, e não há regra para dizer em qual parte eles ficam.
+fn conferir_sem_cabideiro(no: u32, itens: &[Item]) -> Result<(), ErroEdicao> {
+    if itens.iter().any(|i| matches!(i, Item::Cabideiro { .. })) {
+        return Err(ErroEdicao::VaoOcupado {
+            no,
+            motivo: "tem cabideiro; tire-o antes de dividir",
+        });
+    }
+    Ok(())
+}
+
 /// Divide o vão livre `no` em partes de `tamanhos` (da primeira à última). Confere antes de
 /// mudar qualquer coisa e de gastar números de nó. Os itens do vão ficam na primeira parte
 /// (na horizontal, a de cima): é o comportamento do painel, que não pede a posição da divisória.
@@ -1768,6 +1780,8 @@ pub(crate) fn dividir_vao_largo(
             motivo: "tem gaveteiro; tire-o antes de dividir",
         });
     }
+    // Cada parte receberia uma cópia do cabideiro: recusa, como a divisão do painel.
+    conferir_sem_cabideiro(no, &itens)?;
     // Sem frente própria, o erro leva o nó do vão (não o da frente, que não existe). É um erro
     // interno: a sessão só pede `Some` para o vão que já tem frente própria, então só reprova a
     // tentativa, sem chegar à pessoa.
@@ -1917,6 +1931,7 @@ fn dividir_vao_em(
                 motivo: "tem gaveteiro; tire-o antes de dividir",
             });
         }
+        conferir_sem_cabideiro(no, itens)?;
         // A parte que recebe os itens (a da esquerda na vertical; as reguláveis, a de baixo na
         // horizontal) tem de comportá-los: sem isso eles viram peças de poucos milímetros.
         let lidos = ItensDoVao::dos_itens(itens, espessura);
@@ -1984,6 +1999,7 @@ fn dividir_vao_distribuindo(
     }
     // Confere antes de gastar números de nó.
     let itens = vao_livre(r, no)?.clone();
+    conferir_sem_cabideiro(no, &itens)?;
     let por_parte = distribuir(itens)?;
     debug_assert_eq!(por_parte.len(), tamanhos.len());
     let numeros: Vec<u32> = tamanhos.iter().map(|_| novo_no(r)).collect();
@@ -2074,7 +2090,6 @@ pub enum ConteudoDoVao {
     },
 }
 
-/// Uma linha da árvore de vãos.
 /// O texto da linha do item de cabideiro no painel do vão.
 pub const TEXTO_DO_CABIDEIRO: &str = "Cabideiro";
 
@@ -2088,6 +2103,7 @@ pub struct CabideiroDaLinha {
     pub distancia_topo: Option<Medida>,
 }
 
+/// Uma linha da árvore de vãos.
 #[derive(Clone, Debug, PartialEq)]
 pub struct LinhaDeVao {
     pub no: u32,

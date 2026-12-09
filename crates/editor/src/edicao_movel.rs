@@ -701,9 +701,11 @@ fn tubos_do_cabideiro(
         let eixo = g.z.1 - distancia_topo.unwrap_or(regra.distancia_topo);
         let meio = regra.altura_secao.mm() / 2.0;
         let (z_min, z_max) = (eixo.mm() - meio, eixo.mm() + meio);
+        // O tubo tem o comprimento real (com o desconto da regra), não a largura do vão.
+        let (x0, x1) = chapas::motor::interior::trecho_do_tubo((g.x.0, g.x.1), regra);
         tubos.push(cad2d::vistas::TuboNaFrontal {
-            min: (g.x.0.mm() - origem.0, z_min - origem.1),
-            max: (g.x.1.mm() - origem.0, z_max - origem.1),
+            min: (x0.mm() - origem.0, z_min - origem.1),
+            max: (x1.mm() - origem.0, z_max - origem.1),
         });
     }
     tubos

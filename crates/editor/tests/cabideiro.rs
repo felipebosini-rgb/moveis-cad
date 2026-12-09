@@ -325,6 +325,33 @@ fn vao_dividido_nao_recebe_cabideiro_e_dividir_com_cabideiro_e_recusado() {
 }
 
 #[test]
+fn dividir_pelo_painel_recusa_vao_com_cabideiro_nos_dois_sentidos() {
+    // O `DividirVao` do painel (que põe os itens na primeira parte) recusa vão com cabideiro,
+    // como a elevação: nada muda e nenhum passo de desfazer é gasto.
+    let (mut s, m) = torre_vazia();
+    s.alternar_cabideiro(0).unwrap();
+    for sentido in [Sentido::Vertical, Sentido::Horizontal] {
+        let n = passos(&s);
+        let erro = s
+            .editar_movel(
+                m,
+                EdicaoDoMovel::DividirVao {
+                    no: 0,
+                    sentido,
+                    partes: 2,
+                },
+            )
+            .unwrap_err();
+        assert!(
+            matches!(erro, ErroEdicao::VaoOcupado { no: 0, .. }),
+            "{erro:?}"
+        );
+        assert_eq!(cabideiros(&receita(&s, m)).len(), 1);
+        assert_eq!(passos(&s), n);
+    }
+}
+
+#[test]
 fn closet_em_l_traz_o_cabideiro_quando_o_projeto_tem_tubo() {
     let mut s = Sessao::nova();
     let m = s
@@ -394,10 +421,11 @@ fn elevacao_desenha_o_tubo_no_vao_na_altura_do_eixo() {
     assert_eq!(frontal.tubos.len(), 1);
     let t = &frontal.tubos[0];
     // A torre de fábrica (600 de largura, caixa de 2100 com pés): o vão vai de 18 a 582 mm em X,
-    // e de 118 a 2182 mm em Z. O tubo tem 15 mm de altura, centrado no eixo, 60 mm abaixo do topo.
+    // e de 118 a 2182 mm em Z. O tubo tem o comprimento real: 564 de vão menos o desconto de 4
+    // (2 de cada lado), ou seja, 560. Tem 15 mm de altura, centrado no eixo, 60 mm abaixo do topo.
     let largura = t.max.0 - t.min.0;
     let altura = t.max.1 - t.min.1;
-    assert!((largura - 564.0).abs() < 1e-6, "{t:?}");
+    assert!((largura - 560.0).abs() < 1e-6, "{t:?}");
     assert!((altura - 15.0).abs() < 1e-6, "{t:?}");
     let eixo = (t.max.1 + t.min.1) / 2.0 + frontal.origem.1;
     assert!((eixo - 2122.0).abs() < 1e-6, "{eixo}");

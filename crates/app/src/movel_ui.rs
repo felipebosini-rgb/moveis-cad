@@ -904,16 +904,15 @@ fn linhas_do_vao(
                     },
                 ));
             }
-            // O cabideiro põe-se só em vão vazio, e tira-se do que o tem.
-            if !coberto {
-                let tem = v.cabideiro.is_some();
-                b.push(c.botao_com(
-                    "Cabideiro",
-                    tem,
-                    itens.is_empty() || tem,
-                    Acao::Cabideiro { no: v.no },
-                ));
-            }
+            // O cabideiro põe-se só em vão vazio, e tira-se do que o tem. Vale também com porta
+            // (de abrir ou de correr) na frente do vão: o tubo fica atrás dela.
+            let tem = v.cabideiro.is_some();
+            b.push(c.botao_com(
+                "Cabideiro",
+                tem,
+                itens.is_empty() || tem,
+                Acao::Cabideiro { no: v.no },
+            ));
             if !coberto {
                 b.push(c.botao("Porta", false, Acao::PortaNoVao { no: v.no }));
             }
@@ -2080,9 +2079,6 @@ pub(crate) mod testes {
         let vao = s.parametros_do_movel(m).unwrap().vaos[0].clone();
         let no = vao.no;
         let titulo = format!("Vão {no} (inteiro)");
-        // A porta do balcão cobre o vão: sem ela, o vão é livre e o cabideiro cabe.
-        s.editar_movel(m, EdicaoDoMovel::RemoverFrente { no: 2 })
-            .unwrap();
         if let editor::movel::ConteudoDoVao::Livre(itens) = &vao.conteudo {
             for (n, _) in itens {
                 s.editar_movel(m, EdicaoDoMovel::RemoverItem { no: *n })
@@ -2093,6 +2089,13 @@ pub(crate) mod testes {
         s.trazer_item_do_catalogo(&c, "SUP-CAB").unwrap();
         // O cabideiro age na elevação aberta: a edição do móvel tem de estar aberta.
         assert!(s.entrar_na_edicao_do_movel());
+        // Com a porta do balcão cobrindo o vão, o botão existe e põe (o vão está vazio).
+        let painel = montar(&s, &c, m).unwrap();
+        let b = botao(&painel, "VÃOS", &titulo, "Cabideiro");
+        assert!(b.habilitado && !b.ativo);
+        // Sem a porta, o vão é livre e o cabideiro continua a pôr-se.
+        s.editar_movel(m, EdicaoDoMovel::RemoverFrente { no: 2 })
+            .unwrap();
         // Sem cabideiro, o botão põe (e está habilitado no vão vazio).
         let painel = montar(&s, &c, m).unwrap();
         let b = botao(&painel, "VÃOS", &titulo, "Cabideiro");

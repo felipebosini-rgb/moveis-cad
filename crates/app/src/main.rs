@@ -1969,11 +1969,9 @@ fn depois_da_planta(app: &Janela, e: &mut Estado) {
     }
 }
 
-/// O gancho de captura (só `debug_assertions`): insere o móvel de partida (balcão com portas),
-/// entra na edição e, conforme `modo`, escolhe uma chapa e oculta as frentes.
-#[cfg(debug_assertions)]
 /// `AXIORDOS_TESTE_EDITAR_MOVEL=cabideiro`: põe o tubo e o suporte do catálogo no projeto (se ele
 /// não os tem) e um cabideiro no primeiro vão livre vazio da edição, para a captura da tela.
+#[cfg(debug_assertions)]
 fn gancho_do_cabideiro(e: &mut Estado) {
     let cat = e.catalogo.catalogo();
     let codigos: Vec<String> = cat
@@ -2006,6 +2004,9 @@ fn gancho_do_cabideiro(e: &mut Estado) {
     }
 }
 
+/// O gancho de captura (só `debug_assertions`): insere o móvel de partida (balcão com portas),
+/// entra na edição e, conforme `modo`, escolhe uma chapa e oculta as frentes.
+#[cfg(debug_assertions)]
 fn gancho_editar_movel(e: &mut Estado, modo: &str) {
     // Os modos `gaveteiro*` procuram o móvel com gaveteiro (frente de gaveta) em vez do com porta.
     let de_gaveteiro = modo.starts_with("gaveteiro");

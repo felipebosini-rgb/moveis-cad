@@ -1813,7 +1813,7 @@ impl Sessao {
                     )
                 };
                 self.mensagem = match aviso {
-                    Some(a) => format!("{mensagem} . {a}"),
+                    Some(a) => format!("{mensagem}. {a}"),
                     None => mensagem,
                 };
             }

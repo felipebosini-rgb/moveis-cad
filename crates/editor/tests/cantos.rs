@@ -1524,3 +1524,200 @@ fn portas_do_roupeiro_em_l_de_fabrica_diferem_no_maximo_40_mm_e_saem_sem_pendenc
     assert!(pendencias_do_motor(&mut s, m).is_empty());
     assert!(achados_de(&s, m).is_empty(), "{:?}", achados_de(&s, m));
 }
+
+/// As frentes de porta das partes proporcionais (o meio) do trecho, da esquerda para a direita.
+fn lados_do_meio(r: &modelo::Receita, trecho: usize) -> Vec<modelo::LadoPorta> {
+    let t = &r.trechos[trecho];
+    partes_de(t)
+        .iter()
+        .filter(|p| p.tamanho == Tamanho::Proporcao(1))
+        .map(|p| {
+            let frente = t
+                .frentes
+                .iter()
+                .find(|f| f.cobre.contains(&p.vao.no))
+                .expect("a parte do meio tem frente");
+            match frente.tipo {
+                modelo::TipoFrente::Porta { lado } => lado,
+                outro => panic!("parte do meio com {outro:?}"),
+            }
+        })
+        .collect()
+}
+
+/// Os tipos das frentes do trecho.
+fn tipos_das_frentes(r: &modelo::Receita, trecho: usize) -> Vec<modelo::TipoFrente> {
+    r.trechos[trecho].frentes.iter().map(|f| f.tipo).collect()
+}
+
+#[test]
+fn roupeiro_em_l_de_fabrica_virado_a_esquerda_tem_as_portas_do_meio_com_dobradica_nas_pontas() {
+    use modelo::LadoPorta::{Direita, Esquerda};
+    let (mut s, m, _c) = roupeiro_em_l_inserido();
+    let original = receita_de(&s, m);
+    assert_eq!(lados_do_meio(&original, 0), vec![Esquerda, Direita]);
+    // Virado à esquerda: a parte cega vai para a esquerda e as duas portas do meio de A
+    // continuam com as dobradiças nas pontas do vão (E à esquerda, D à direita).
+    let r = s
+        .editar_movel(
+            m,
+            EdicaoDoMovel::Cantos(com_viradas_trocadas(&cantos_de(&s, m))),
+        )
+        .unwrap();
+    assert!(r.pendencias().is_empty(), "{:?}", r.pendencias());
+    assert!(achados_de(&s, m).is_empty(), "{:?}", achados_de(&s, m));
+    assert_eq!(
+        lados_do_meio(&receita_de(&s, m), 0),
+        vec![Esquerda, Direita]
+    );
+    // Ida e volta: a receita de fábrica volta igual.
+    s.editar_movel(
+        m,
+        EdicaoDoMovel::Cantos(com_viradas_trocadas(&cantos_de(&s, m))),
+    )
+    .unwrap();
+    assert_eq!(receita_de(&s, m), original);
+}
+
+#[test]
+fn roupeiro_em_l_com_b_de_1300_virado_a_esquerda_mantem_as_portas_do_meio_de_b() {
+    use modelo::LadoPorta::{Direita, Esquerda};
+    // B para no canto aberto e tem o vão de canto e duas portas no resto: ao trocar a virada,
+    // as duas portas do resto continuam com E à esquerda e D à direita.
+    let c = catalogo();
+    let mut s = Sessao::nova();
+    let mut p = pedido(PontoDePartida::RoupeiroEmL);
+    p.larguras = [None, Some(Medida::de_mm(1300.0).unwrap()), None];
+    let m = s.inserir_movel_de_partida(&p, &c).unwrap();
+    let original = receita_de(&s, m);
+    assert_eq!(lados_do_meio(&original, 1), vec![Esquerda, Direita]);
+    let r = s
+        .editar_movel(
+            m,
+            EdicaoDoMovel::Cantos(com_viradas_trocadas(&cantos_de(&s, m))),
+        )
+        .unwrap();
+    assert!(r.pendencias().is_empty(), "{:?}", r.pendencias());
+    assert_eq!(
+        lados_do_meio(&receita_de(&s, m), 1),
+        vec![Esquerda, Direita]
+    );
+    s.editar_movel(
+        m,
+        EdicaoDoMovel::Cantos(com_viradas_trocadas(&cantos_de(&s, m))),
+    )
+    .unwrap();
+    assert_eq!(receita_de(&s, m), original);
+}
+
+#[test]
+fn roupeiro_em_l_com_a_de_1850_tem_3_portas_no_meio_e_nenhum_par() {
+    let c = catalogo();
+    let mut s = Sessao::nova();
+    let mut p = pedido(PontoDePartida::RoupeiroEmL);
+    p.larguras = [Some(Medida::de_mm(1850.0).unwrap()), None, None];
+    let m = s.inserir_movel_de_partida(&p, &c).unwrap();
+    let r = receita_de(&s, m);
+    assert_eq!(
+        lados_do_meio(&r, 0).len(),
+        3,
+        "{:?}",
+        tipos_das_frentes(&r, 0)
+    );
+    assert!(
+        !tipos_das_frentes(&r, 0).contains(&modelo::TipoFrente::ParDePortas),
+        "{:?}",
+        tipos_das_frentes(&r, 0)
+    );
+    assert!(pendencias_do_motor(&mut s, m).is_empty());
+}
+
+#[test]
+fn roupeiro_em_l_com_b_de_1300_tem_vao_de_canto_de_409_3_e_duas_portas_sem_par() {
+    let c = catalogo();
+    let mut s = Sessao::nova();
+    let mut p = pedido(PontoDePartida::RoupeiroEmL);
+    p.larguras = [None, Some(Medida::de_mm(1300.0).unwrap()), None];
+    let m = s.inserir_movel_de_partida(&p, &c).unwrap();
+    let r = receita_de(&s, m);
+    // Três partes iguais (k = 3): o vão de canto e duas portas, de (1300 − 2·18 − 2·18)/3 mm.
+    let b = partes_de(&r.trechos[1]);
+    assert_eq!(b.len(), 3, "{b:?}");
+    assert_eq!(b[0].tamanho, Tamanho::Fixo(Medida::de_decimos(4093)));
+    assert!(vazio(&b[0].vao));
+    assert_eq!(b[1].tamanho, Tamanho::Proporcao(1));
+    assert_eq!(b[2].tamanho, Tamanho::Proporcao(1));
+    assert!(
+        !tipos_das_frentes(&r, 1).contains(&modelo::TipoFrente::ParDePortas),
+        "{:?}",
+        tipos_das_frentes(&r, 1)
+    );
+    assert!(pendencias_do_motor(&mut s, m).is_empty());
+}
+
+#[test]
+fn roupeiro_em_u_com_a_e_c_de_1300_nao_tem_par_de_portas_em_nenhum_dos_dois() {
+    let c = catalogo();
+    let mut s = Sessao::nova();
+    let mut p = pedido(PontoDePartida::RoupeiroEmU);
+    p.larguras = [
+        Some(Medida::de_mm(1300.0).unwrap()),
+        None,
+        Some(Medida::de_mm(1300.0).unwrap()),
+    ];
+    let m = s.inserir_movel_de_partida(&p, &c).unwrap();
+    let r = receita_de(&s, m);
+    for t in [0, 2] {
+        assert!(
+            !tipos_das_frentes(&r, t).contains(&modelo::TipoFrente::ParDePortas),
+            "trecho {t}: {:?}",
+            tipos_das_frentes(&r, t)
+        );
+    }
+    assert!(pendencias_do_motor(&mut s, m).is_empty());
+}
+
+#[test]
+fn b_do_roupeiro_em_l_de_494_1_a_1850_nunca_vira_par_de_portas() {
+    // Varredura de B: de 494,1 mm (o menor aceito, 4941 décimos) até 1850 mm, de 25 em 25 mm.
+    let c = catalogo();
+    let mut larguras: Vec<i32> = (4941..=18500).step_by(250).collect();
+    larguras.push(18500);
+    for decimos in larguras {
+        let mut s = Sessao::nova();
+        let mut p = pedido(PontoDePartida::RoupeiroEmL);
+        p.larguras = [None, Some(Medida::de_decimos(decimos)), None];
+        let m = s.inserir_movel_de_partida(&p, &c).unwrap();
+        let r = receita_de(&s, m);
+        assert!(
+            !tipos_das_frentes(&r, 1).contains(&modelo::TipoFrente::ParDePortas),
+            "B de {decimos} décimos: {:?}",
+            tipos_das_frentes(&r, 1)
+        );
+        let pendencias = pendencias_do_motor(&mut s, m);
+        assert!(
+            pendencias.is_empty(),
+            "B de {decimos} décimos: {pendencias:?}"
+        );
+    }
+}
+
+#[test]
+fn roupeiro_em_l_recusa_b_de_494_e_aceita_494_1_sem_pendencia() {
+    let c = catalogo();
+    let mut s = Sessao::nova();
+    let antes = s.projeto().clone();
+    let mut p = pedido(PontoDePartida::RoupeiroEmL);
+    p.larguras = [None, Some(Medida::de_decimos(4940)), None];
+    match s.inserir_movel_de_partida(&p, &c) {
+        Err(ErroEdicao::Canto(frase)) => assert_eq!(
+            frase,
+            "a largura B precisa passar de 494 mm para caber o canto aberto"
+        ),
+        outro => panic!("devia recusar: {outro:?}"),
+    }
+    assert_eq!(*s.projeto(), antes);
+    p.larguras[1] = Some(Medida::de_decimos(4941));
+    let m = s.inserir_movel_de_partida(&p, &c).unwrap();
+    assert!(pendencias_do_motor(&mut s, m).is_empty());
+}

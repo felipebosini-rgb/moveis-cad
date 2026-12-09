@@ -180,8 +180,9 @@ impl Montagem<'_> {
     /// Um trecho de `largura`. `cega_esq` e `cega_dir` são a largura livre e as prateleiras da
     /// parte cega de cada lado (`None` = sem parte cega ali; é o trecho que passa). `canto_de_s` é
     /// a virada do canto aberto em que o trecho para (`None` = não para em canto aberto): a parte
-    /// de canto (vão de `vao_do_canto`, vazio, com a porta própria de dobradiças do lado oposto ao
-    /// canto) fica na ponta do canto. O vão livre do meio vira uma ou mais portas (`portas_do_meio`).
+    /// de canto (vão de `divisao_do_canto`, vazio, com a porta própria de dobradiças do lado
+    /// oposto ao canto) fica na ponta do canto. O vão livre do meio vira uma ou mais portas
+    /// (`portas_do_meio`); no trecho de canto, o resto se divide em `divisao_do_canto` portas.
     /// Sem nada disso, o trecho é o de um ponto reto: um vão com prateleiras e a frente sobre ele.
     fn trecho(
         &mut self,
@@ -208,22 +209,24 @@ impl Montagem<'_> {
             };
         }
         let e = self.d.espessura_caixa;
+        // O vão de canto (se o trecho para num canto aberto) e quantas portas vão no resto dele.
+        let canto = canto_de_s.map(|_| divisao_do_canto(largura, e, self.dividir_meio));
         // O que sobra para o meio: sem as laterais, as divisórias das partes cegas e a de canto.
         let mut livre = largura - e - e;
         for (w, _) in [cega_esq, cega_dir].into_iter().flatten() {
             livre -= w + e;
         }
-        if canto_de_s.is_some() {
-            livre -= vao_do_canto(largura, e) + e;
+        if let Some((vao_canto, _)) = canto {
+            livre -= vao_canto + e;
         }
         let mut partes = Vec::new();
         if let Some((w, q)) = cega_esq {
             partes.push(self.parte_cega(w, q));
         }
-        let n = if self.dividir_meio {
-            portas_do_meio(livre, e)
-        } else {
-            1
+        let n = match canto {
+            Some((_, portas)) => portas,
+            None if self.dividir_meio => portas_do_meio(livre, e),
+            None => 1,
         };
         let mut frentes = Vec::new();
         for i in 0..n {
@@ -248,7 +251,7 @@ impl Montagem<'_> {
         if let Some((w, q)) = cega_dir {
             partes.push(self.parte_cega(w, q));
         }
-        if let Some(virada) = canto_de_s {
+        if let (Some(virada), Some((vao_canto, _))) = (canto_de_s, canto) {
             // O trecho que para não é o que passa: não tem parte cega, e a parte de canto entra
             // na ponta do canto (`Direita`: a primeira; `Esquerda`: a última), como o motor a acha.
             let no_canto = self.no();
@@ -258,7 +261,7 @@ impl Montagem<'_> {
             };
             frentes.push(self.frente_com(vec![no_canto], lado));
             let parte = Parte::nova(
-                Tamanho::Fixo(vao_do_canto(largura, e)),
+                Tamanho::Fixo(vao_canto),
                 Vao {
                     no: no_canto,
                     conteudo: Conteudo::Livre(Vec::new()),
@@ -578,36 +581,51 @@ const VAO_MINIMO_PORTA: Medida = Medida::de_decimos(400);
 /// O vão mínimo do canto do trecho que para num canto aberto (F2c-1, seção 6): 400 mm livres,
 /// vazio, com a própria porta. A prateleira de canto do trecho que passa entra nesse vão (seção
 /// 3.3 do motor), que tem de estar vazio para ela caber. Quando o trecho é largo, o vão de canto
-/// cresce até ficar igual ao vão do resto (`vao_do_canto`).
+/// cresce até ficar igual ao vão do resto (`divisao_do_canto`).
 const VAO_DO_CANTO_DO_QUE_PARA: Medida = Medida::de_decimos(4000);
 
 /// A largura-alvo de uma porta do vão livre do meio (1.2): o meio é dividido em tantas portas
-/// quanto cabem perto desta largura. 500 mm fica bem abaixo do limite de 600 mm em que a porta
-/// única vira par; por isso um vão de 946 mm (A do roupeiro em L) vira duas portas de 464 mm.
+/// quanto cabem perto desta largura. Com 500 mm, um vão de 946 mm (A do roupeiro em L) vira duas
+/// portas de 464 mm.
 const ALVO_DA_PORTA: Medida = Medida::de_decimos(5000);
+
+/// O maior vão de uma porta única (C2): a porta de 600 mm máx. do padrão menos as sobreposições
+/// das bordas (uns 24 mm, que o motor soma ao vão). Acima disso a porta vira par, então o
+/// número de portas do meio sobe até nenhuma passar daqui.
+const VAO_MAXIMO_DA_PORTA: Medida = Medida::de_decimos(5600);
 
 /// Prateleiras da parte cega do lado de um canto aberto (1.3). Nesse canto a parte cega vira as
 /// prateleiras em L, que se alcançam só pela porta do vão de canto do outro trecho: duas bastam.
 /// No canto cego a parte cega segue com as prateleiras do móvel.
 const PRATELEIRAS_DO_CANTO_ABERTO: u8 = 2;
 
-/// O vão de canto do trecho que para num canto aberto, para a largura `largura` do trecho (1.1):
-/// a metade do que sobra depois das laterais e das divisórias (`largura − 3·e`), arredondada
-/// para baixo a 0,1 mm, mas nunca menos que `VAO_DO_CANTO_DO_QUE_PARA`. Assim o vão de canto e o
-/// vão do resto do trecho ficam iguais (B de 1000 mm: 473 e 473).
-fn vao_do_canto(largura: Medida, e: Medida) -> Medida {
-    let sobra = largura - e - e - e;
-    // `um / 200` é a metade em décimos de mm (um décimo são 100 µm), truncada para baixo.
-    let metade = Medida::de_decimos(sobra.um() / 200);
-    VAO_DO_CANTO_DO_QUE_PARA.max(metade)
+/// As partes do trecho que para num canto aberto, para a largura `largura` (1.1 e C2): o vão de
+/// canto e quantas portas vão no resto. Com `dividir` (roupeiro), o trecho inteiro tem `k` partes
+/// iguais: o vão de canto e `k − 1` portas, com `k = max(2, portas_do_meio(largura − 2·e))`. O
+/// vão de canto é `⌊(largura − 2·e − (k − 1)·e) / k⌋` (truncado a 0,1 mm), nunca menos que
+/// `VAO_DO_CANTO_DO_QUE_PARA`. Sem `dividir` (balcão), `k = 2`: a metade do que sobra depois das
+/// laterais e da divisória, como antes (B de 1000 mm: 473 e 473).
+fn divisao_do_canto(largura: Medida, e: Medida, dividir: bool) -> (Medida, usize) {
+    let k = if dividir {
+        portas_do_meio(largura - e - e, e).max(2)
+    } else {
+        2
+    };
+    let sobra = largura - e - e - e * (k - 1) as i32;
+    // `um / k / 100`: a parte de cada uma em décimos de mm (um décimo são 100 µm), truncada.
+    let parte = Medida::de_decimos(sobra.um() / k as i32 / 100);
+    (VAO_DO_CANTO_DO_QUE_PARA.max(parte), k - 1)
 }
 
-/// Quantas portas o vão livre do meio pede (1.2): `n = round((livre + e) / (ALVO_DA_PORTA + e))`,
-/// pelo menos uma. Com `n` portas e `n - 1` divisórias, cada porta mais uma divisória ocupa
-/// `(livre + e) / n`; a conta põe esse valor perto de `ALVO_DA_PORTA + e`.
+/// Quantas portas o vão livre do meio pede (1.2 e C2): pelo menos uma, e tantas que cada porta
+/// fique perto de `ALVO_DA_PORTA` e nenhuma passe de `VAO_MAXIMO_DA_PORTA` (a porta única que
+/// passa disso vira par). Com `n` portas e `n - 1` divisórias, cada porta mais uma divisória
+/// ocupa `(livre + e) / n`.
 fn portas_do_meio(livre: Medida, e: Medida) -> usize {
-    let n = ((livre.mm() + e.mm()) / (ALVO_DA_PORTA.mm() + e.mm())).round();
-    n.max(1.0) as usize
+    let com_divisoria = livre.mm() + e.mm();
+    let perto_do_alvo = (com_divisoria / (ALVO_DA_PORTA.mm() + e.mm())).round();
+    let ate_o_maximo = (com_divisoria / (VAO_MAXIMO_DA_PORTA.mm() + e.mm())).ceil();
+    perto_do_alvo.max(ate_o_maximo).max(1.0) as usize
 }
 
 /// A largura mínima do trecho que para no canto (sem parte cega, com a porta inteira). Medido com

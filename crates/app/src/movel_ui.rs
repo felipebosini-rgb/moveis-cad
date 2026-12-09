@@ -2917,6 +2917,31 @@ pub(crate) mod testes {
             detalhe(&p)
         );
         assert!(botao_do_canto(&p, "Cego").ativo);
+        // A régua gravada e o valor que o campo do cego mostra, antes de ir ao aberto (C3).
+        let regua_do_canto = |s: &Sessao| {
+            s.projeto()
+                .obter(m)
+                .unwrap()
+                .receita
+                .as_ref()
+                .unwrap()
+                .cantos[0]
+                .regua
+        };
+        let campo_da_regua = |p: &Painel| {
+            p.secoes
+                .iter()
+                .find(|s| s.titulo == "CANTO")
+                .unwrap()
+                .linhas
+                .iter()
+                .find(|l| l.titulo == "Régua")
+                .and_then(|l| l.campo.as_ref())
+                .map(|c| c.1.clone())
+        };
+        let regua_antes = regua_do_canto(&s);
+        let campo_antes = campo_da_regua(&p);
+        assert!(campo_antes.is_some(), "no cego, o campo da régua");
         // De volta ao aberto, pelo botão "Aberto" (que antes vinha apagado). No aberto não há
         // linha "Régua"; no cego há, com o detalhe de 0 a 300.
         let b = botao_do_canto(&p, "Aberto").clone();
@@ -2938,6 +2963,13 @@ pub(crate) mod testes {
             .find(|l| l.titulo == "Régua")
             .expect("no canto cego, o campo da régua");
         assert_eq!(regua.detalhe, "mm, de 0 a 300 (0 = sem régua)");
+        // A ida e a volta ao aberto não mexem na régua gravada nem no valor do campo.
+        assert_eq!(regua_do_canto(&s), regua_antes, "a régua gravada não mudou");
+        assert_eq!(
+            campo_da_regua(&p),
+            campo_antes,
+            "o campo mostra o mesmo valor"
+        );
     }
 
     #[test]

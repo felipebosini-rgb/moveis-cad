@@ -4,7 +4,10 @@
 //! A tela pergunta antes com [`Sessao::arremates_do_trecho`], que diz o que pode ser marcado e por
 //! quê; a validação do modelo recusa de novo o que sobrar (com a mesma frase).
 
-use modelo::{Arremate, Id, LadoDoArremate, Material, Medida, Movel, recusa_do_arremate};
+use chapas::geometria::caixa_envolvente;
+use modelo::{
+    Ambiente, Arremate, Fase, Id, LadoDoArremate, Material, Medida, Movel, recusa_do_arremate,
+};
 
 use super::Sessao;
 use crate::movel::{EdicaoDoMovel, ErroEdicao, ResultadoDaEdicao};
@@ -157,5 +160,59 @@ impl Sessao {
                 retorno,
             },
         )
+    }
+}
+
+impl Sessao {
+    /// A folga superior que o ambiente do móvel dá ao trecho: o pé-direito do ambiente menos o topo
+    /// do trecho no mundo (a altura da posição mais o topo das chapas que contam na caixa do
+    /// trecho, já com o tamponamento superior; a chapa do arremate não entra). Só sugere: o botão
+    /// "Usar a do ambiente" preenche o campo, e nada é gravado aqui. `None` se o pé-direito é zero
+    /// ou ausente, se o móvel está fora do prumo, se o ambiente tem forro (cômodo ligado a ele com
+    /// forro que não é demolido), ou se o resultado não cabe em (0, 600] mm.
+    pub fn folga_superior_pelo_ambiente(&self, movel: Id<Movel>, trecho: usize) -> Option<Medida> {
+        const MAXIMA_MM: f64 = 600.0;
+        let m = self.projeto.obter(movel)?;
+        let ambiente: &Ambiente = self.projeto.obter(m.ambiente)?;
+        if ambiente.pe_direito <= 0.0 || self.ambiente_tem_forro(m.ambiente) {
+            return None;
+        }
+        let p = &m.posicao;
+        let vertical = p.aplicar_vetor([0.0, 0.0, 1.0]);
+        if vertical[0].abs() > 1e-9 || vertical[1].abs() > 1e-9 || (vertical[2] - 1.0).abs() > 1e-9
+        {
+            return None;
+        }
+        let trecho_do_chapa = u8::try_from(trecho).ok()?;
+        let mut topo_local: Option<f64> = None;
+        for (_, chapa) in self.projeto.chapas_do_movel(movel) {
+            if !chapa.conta_na_caixa_do_movel()
+                || chapa.chave().map_or(0, |k| k.trecho) != trecho_do_chapa
+            {
+                continue;
+            }
+            let Ok(c) = caixa_envolvente(chapa) else {
+                continue;
+            };
+            let topo = c.max[2].mm();
+            topo_local = Some(topo_local.map_or(topo, |t| t.max(topo)));
+        }
+        let topo_no_mundo = p.aplicar([0.0, 0.0, topo_local?])[2];
+        let folga = ambiente.pe_direito - topo_no_mundo;
+        if folga <= 0.0 || folga > MAXIMA_MM {
+            return None;
+        }
+        Medida::de_mm(folga)
+    }
+
+    /// Se algum cômodo ligado a este ambiente tem forro que não é demolido.
+    fn ambiente_tem_forro(&self, ambiente: Id<Ambiente>) -> bool {
+        self.projeto.forros().iter().any(|(_, f)| {
+            f.fase != Fase::Demolir
+                && self
+                    .projeto
+                    .obter(f.comodo)
+                    .is_some_and(|c| c.ambiente == Some(ambiente))
+        })
     }
 }

@@ -16,8 +16,8 @@ use chapas::{
 use modelo::{
     ANGULO_MAXIMO_DA_FRENTE_DIAGONAL, ANGULO_MINIMO_DA_FRENTE_DIAGONAL, Alvo, Ambiente, Canto,
     Chapa, Chave, Conteudo, FOLHAS_MAXIMAS, FOLHAS_MINIMAS, FolhasDeCorrer, Frente, Fundo, Id,
-    ItemFerragem, LARGURA_MINIMA_DO_DIAGONAL_QUE_PARA, Lado, LadoPorta, Material, Medida, Movel,
-    Mudanca, Papel, Parte, Passa, Projeto, Receita, RecusaDoDiagonal, Registro,
+    ItemFerragem, LARGURA_MINIMA_DO_DIAGONAL_QUE_PARA, Lado, LadoDoArremate, LadoPorta, Material,
+    Medida, Movel, Mudanca, Papel, Parte, Passa, Projeto, Receita, RecusaDoDiagonal, Registro,
     RegraFerragemDeCanto, RegraFuracao, Sentido, Sobreposicao, T_MINIMO_DO_DIAGONAL, Tamanho,
     Tampo, TipoDeCanto, TipoFerragemDeCanto, TipoFrente, Transformacao, Trecho, Vao,
     recusa_do_diagonal,
@@ -3037,6 +3037,9 @@ fn manter_o_topo_do_aereo_basculante(atual: &Movel, novo: &mut Movel) {
 
 // ------------------------------------------------------------------ encaixe no canto (F2b-2, §3)
 
+/// A faixa das chapas de cada trecho, por número do trecho: `((x0, x1), (y0, y1))`.
+type FaixasDosTrechos = BTreeMap<u8, ((f64, f64), (f64, f64))>;
+
 impl Sessao {
     /// A caixa do móvel para o encaixe no canto (F2b-2, §3): a união das chapas em X, Y e Z, e a
     /// faixa em X e em Y de cada trecho. As prateleiras ficam fora da faixa de cada trecho (F2c-1,
@@ -3116,13 +3119,64 @@ impl Sessao {
             .filter(|r| r.trechos.len() == 2)
             .and_then(|r| r.cantos.first())
             .map(|c| c.virada);
+        let folga_lateral = self.folga_lateral_do_encaixe(movel, x, &por_trecho);
         Some(crate::encaixe::CaixaDoMovel {
             x,
             y,
             trechos,
             virada_do_l,
             z,
+            folga_lateral,
         })
+    }
+
+    /// A folga que o arremate lateral deixa em cada lado da caixa, `(esquerda, direita)`, para o
+    /// encaixe (ver [`crate::encaixe::CaixaDoMovel::folga_lateral`]). Conta só o arremate marcado
+    /// e não recusado cuja face sai em X e termina na face de fora da caixa (`x`): o lado de canto
+    /// de L e de U é recusado, então não entra. Vem da receita, sem vínculo vivo com o móvel.
+    fn folga_lateral_do_encaixe(
+        &self,
+        movel: Id<Movel>,
+        x: (f64, f64),
+        faixas: &FaixasDosTrechos,
+    ) -> (f64, f64) {
+        /// Folga, em mm, para tomar uma face como a de fora da caixa.
+        const TOLERANCIA_MM: f64 = 0.5;
+        let Some(r) = self.projeto.obter(movel).and_then(|m| m.receita.as_ref()) else {
+            return (0.0, 0.0);
+        };
+        let mut folga = (0.0_f64, 0.0_f64);
+        for (trecho, ((x0, x1), _)) in faixas {
+            let indice = usize::from(*trecho);
+            let Some(estados) = self.arremates_do_trecho(movel, indice) else {
+                continue;
+            };
+            let transformacao = r.transformacao_do_trecho(indice);
+            for estado in &estados {
+                // Esquerdo olha para -X do trecho, direito para +X; o superior não entra.
+                let sinal = match estado.lado {
+                    LadoDoArremate::Esquerdo => -1.0,
+                    LadoDoArremate::Direito => 1.0,
+                    LadoDoArremate::Superior => continue,
+                };
+                let Some(folga_do_lado) = estado.folga.filter(|_| estado.permitido) else {
+                    continue;
+                };
+                let normal = transformacao.aplicar_vetor([sinal, 0.0, 0.0]);
+                if normal[0].abs() < 0.5 {
+                    continue;
+                }
+                let mm = folga_do_lado.mm();
+                if normal[0] < 0.0 {
+                    if (x0 - x.0).abs() <= TOLERANCIA_MM {
+                        folga.0 = folga.0.max(mm);
+                    }
+                } else if (x1 - x.1).abs() <= TOLERANCIA_MM {
+                    folga.1 = folga.1.max(mm);
+                }
+            }
+        }
+        folga
     }
 
     /// Os encaixes do móvel nos cantos de parede (F2b-2, §3.3), em ordem de distância do centro

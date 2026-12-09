@@ -22,14 +22,15 @@
 //! do tamponamento de S vai até a frente do de P: estende `R − A_P` além da ponta da caixa de S
 //! (`R` é a régua do canto; se `R − A_P` é negativo, encurta). Essa ponta não leva fita.
 //!
-//! Lado de canto marcado, ou inferior fora de móvel suspenso, viram pendência
-//! ([`CodigoPendencia::ReceitaEmConflito`]) e a chapa não sai; material que não é chapa, ou que
-//! não existe, vira pendência de item ausente. Os ajustes manuais (material, medida, deslocar,
+//! Lado que a regra do modelo recusa ([`recusa_do_tamponamento`]: lado de canto, inferior fora de
+//! móvel suspenso, superior ou inferior do trecho que passa quando o que para nele é mais alto
+//! ou tem a base mais baixa) vira pendência ([`CodigoPendencia::ReceitaEmConflito`]) e a chapa não
+//! sai; material que não é chapa, ou que não existe, vira pendência de item ausente. Os ajustes manuais (material, medida, deslocar,
 //! suprimir) atuam pela chave `Papel::Tamponamento` no trecho, como as outras peças.
 
 use modelo::{
     Base, Canto, Chave, Id, LadoDoTamponamento, Material, Medida, Papel, Passa, Receita,
-    Tamponamento, lados_de_canto, nome_do_trecho,
+    Tamponamento, lados_de_canto, nome_do_trecho, recusa_do_tamponamento,
 };
 
 use crate::geometria::{Direcao, Eixo, Orientacao};
@@ -105,7 +106,6 @@ impl Construcao<'_> {
         let m = self.m;
         let suspenso = matches!(caixa.base, Base::Suspenso);
         let letra = nome_do_trecho(i);
-        let lados_canto = lados_de_canto(receita, i);
         let fita = caixa.material_fita_frente;
         let (indice, raiz) = (self.indice, trecho.interior.no);
         let chave_de = |lado: LadoDoTamponamento| {
@@ -118,27 +118,11 @@ impl Construcao<'_> {
             let Some(tamp) = trecho.acabamentos.do_lado(lado) else {
                 continue;
             };
-            let no_canto = match lado {
-                LadoDoTamponamento::Esquerdo => lados_canto[0],
-                LadoDoTamponamento::Direito => lados_canto[1],
-                LadoDoTamponamento::Superior | LadoDoTamponamento::Inferior => false,
-            };
-            if no_canto {
+            if let Some(recusa) = recusa_do_tamponamento(receita, i, lado) {
                 self.pendencia(
                     CodigoPendencia::ReceitaEmConflito,
                     Some(chave_de(lado)),
-                    format!(
-                        "o lado {} do trecho {letra} encosta no canto; o tamponamento não foi gerado",
-                        lado.descricao()
-                    ),
-                );
-                continue;
-            }
-            if lado == LadoDoTamponamento::Inferior && !suspenso {
-                self.pendencia(
-                    CodigoPendencia::ReceitaEmConflito,
-                    Some(chave_de(lado)),
-                    "tamponamento inferior só em móvel suspenso; não foi gerado".into(),
+                    format!("{recusa}; a chapa não foi gerada"),
                 );
                 continue;
             }
@@ -253,6 +237,10 @@ impl Construcao<'_> {
         };
         let trecho_p = receita.trechos.get(p)?;
         let tamp_p = trecho_p.acabamentos.do_lado(lado)?;
+        // Se a chapa de P não sai (canto, base, altura), a ponta de S não tem onde parar.
+        if recusa_do_tamponamento(receita, p, lado).is_some() {
+            return None;
+        }
         let e_p = espessura(
             self.catalogo,
             "acabamentos.tamponamento.material",

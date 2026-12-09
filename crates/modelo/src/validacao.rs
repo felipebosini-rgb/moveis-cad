@@ -53,7 +53,7 @@ use crate::receita::{
     AVANCO_FRONTAL_MAXIMO_MM, Base, Caixa, ConstrucaoDoGaveteiro, Conteudo, FOLHAS_MAXIMAS,
     FOLHAS_MINIMAS, Item, LadoDoTamponamento, MEDIDA_MAXIMA_DA_CONSTRUCAO_DO_GAVETEIRO,
     PROFUNDIDADE_MAXIMA_VAOS, REGUA_MAXIMA_MM, Receita, TRECHOS_MAXIMOS, Tamanho, Tampo,
-    TipoFrente, Vao, lados_de_canto, motivo_de_canto_invalido,
+    TipoFrente, Vao, motivo_de_canto_invalido, recusa_do_tamponamento,
 };
 use crate::usinagem::{OrigemUsinagem, Usinagem};
 use crate::vista::{MAX_CARACTERES_DO_NOME, MAX_VISTAS, TipoDaVista};
@@ -1314,33 +1314,18 @@ impl Validador<'_> {
     }
 
     /// Os tamponamentos dos trechos: o material, se dado, é chapa; o avanço fica entre 0 e
-    /// [`AVANCO_FRONTAL_MAXIMO_MM`]; o lado não pode encostar em canto; o inferior só vale em
-    /// móvel suspenso (com pés ou rodapé o rodapé ocupa o lugar, e no chão não há espaço).
+    /// [`AVANCO_FRONTAL_MAXIMO_MM`]; o lado marcado tem que ser permitido pela regra do modelo
+    /// ([`recusa_do_tamponamento`]: canto, inferior fora de suspenso e altura no canto).
     fn tamponamentos(&self, movel: Id<Movel>, r: &Receita) -> R {
         let d = self.d;
         for (t, trecho) in r.trechos.iter().enumerate() {
             let o = IdQualquer::de(movel);
-            let lados_de_canto = lados_de_canto(r, t);
             for lado in LadoDoTamponamento::TODOS {
                 let Some(tamp) = trecho.acabamentos.do_lado(lado) else {
                     continue;
                 };
-                let no_canto = match lado {
-                    LadoDoTamponamento::Esquerdo => lados_de_canto[0],
-                    LadoDoTamponamento::Direito => lados_de_canto[1],
-                    LadoDoTamponamento::Superior | LadoDoTamponamento::Inferior => false,
-                };
-                if no_canto {
-                    return Err(Erro::TamponamentoNoCanto {
-                        movel,
-                        trecho: t,
-                        lado,
-                    });
-                }
-                if lado == LadoDoTamponamento::Inferior
-                    && !matches!(trecho.caixa.base, Base::Suspenso)
-                {
-                    return Err(Erro::TamponamentoInferiorSemSuspenso { movel, trecho: t });
+                if let Some(recusa) = recusa_do_tamponamento(r, t, lado) {
+                    return Err(recusa.para_erro(movel));
                 }
                 let campo = format!("acabamentos.tamponamento[{}]", lado.indice());
                 if let Some(m) = tamp.material {

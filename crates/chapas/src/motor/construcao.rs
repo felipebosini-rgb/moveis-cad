@@ -126,10 +126,7 @@ pub(crate) fn espessura(
 /// Altura da base (pés ou rodapé), onde a caixa começa: zero em chão e suspenso. É também a
 /// base de comparação do canto aberto (ver [`canto`](crate::motor::canto)).
 pub(crate) fn altura_da_base(base: &Base) -> Medida {
-    match base {
-        Base::Pes { altura, .. } | Base::Rodape { altura, .. } => arredondar(*altura),
-        Base::Chao | Base::Suspenso => Medida::ZERO,
-    }
+    base.altura_da_base()
 }
 
 impl Medidas {

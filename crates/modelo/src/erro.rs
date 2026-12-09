@@ -14,7 +14,7 @@ use crate::malha::Recurso;
 use crate::medida::Medida;
 use crate::movel::{FerragemAplicada, Movel};
 use crate::objeto::IdQualquer;
-use crate::receita::LadoDoTamponamento;
+use crate::receita::{LadoDoTamponamento, RecusaDoTamponamento};
 
 /// Por que a camada atual de um desenho 2D não vale.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -257,6 +257,14 @@ pub enum Erro {
     /// Tamponamento inferior num trecho que não é suspenso (com pés ou rodapé o rodapé ocupa o
     /// lugar; no chão não há espaço).
     TamponamentoInferiorSemSuspenso { movel: Id<Movel>, trecho: usize },
+    /// Tamponamento do trecho que passa num canto quando o que para nele é mais alto (superior)
+    /// ou tem a base mais baixa (inferior): a chapa bateria nele.
+    TamponamentoAlturaNoCanto {
+        movel: Id<Movel>,
+        trecho: usize,
+        vizinho: usize,
+        lado: LadoDoTamponamento,
+    },
     /// Usinagem extra de um ajuste com origem diferente de
     /// [`OrigemUsinagem::Manual`](crate::OrigemUsinagem::Manual).
     UsinagemExtraNaoManual { objeto: IdQualquer, campo: String },
@@ -432,6 +440,32 @@ impl Erro {
             _ => {}
         }
         self
+    }
+}
+
+impl RecusaDoTamponamento {
+    /// O erro da validação para esta recusa, no móvel `movel`.
+    pub(crate) fn para_erro(self, movel: Id<Movel>) -> Erro {
+        match self {
+            RecusaDoTamponamento::NoCanto { trecho, lado } => Erro::TamponamentoNoCanto {
+                movel,
+                trecho,
+                lado,
+            },
+            RecusaDoTamponamento::InferiorSemSuspenso { trecho } => {
+                Erro::TamponamentoInferiorSemSuspenso { movel, trecho }
+            }
+            RecusaDoTamponamento::AlturaNoCanto {
+                trecho,
+                vizinho,
+                lado,
+            } => Erro::TamponamentoAlturaNoCanto {
+                movel,
+                trecho,
+                vizinho,
+                lado,
+            },
+        }
     }
 }
 
@@ -698,13 +732,30 @@ impl fmt::Display for Erro {
                 lado,
             } => write!(
                 f,
-                "móvel {movel}: o lado {} do trecho {} encosta no canto e não leva tamponamento",
-                lado.descricao(),
-                crate::nome_do_trecho(*trecho)
+                "móvel {movel}: {}",
+                RecusaDoTamponamento::NoCanto {
+                    trecho: *trecho,
+                    lado: *lado
+                }
             ),
-            Erro::TamponamentoInferiorSemSuspenso { movel, .. } => write!(
+            Erro::TamponamentoInferiorSemSuspenso { movel, trecho } => write!(
                 f,
-                "móvel {movel}: tamponamento inferior só em móvel suspenso (aéreo); tire-o antes de mudar a base"
+                "móvel {movel}: {}; tire-o antes de mudar a base",
+                RecusaDoTamponamento::InferiorSemSuspenso { trecho: *trecho }
+            ),
+            Erro::TamponamentoAlturaNoCanto {
+                movel,
+                trecho,
+                vizinho,
+                lado,
+            } => write!(
+                f,
+                "móvel {movel}: {}",
+                RecusaDoTamponamento::AlturaNoCanto {
+                    trecho: *trecho,
+                    vizinho: *vizinho,
+                    lado: *lado,
+                }
             ),
             Erro::UsinagemExtraNaoManual { objeto, campo } => write!(
                 f,

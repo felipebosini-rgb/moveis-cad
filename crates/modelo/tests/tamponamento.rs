@@ -222,7 +222,7 @@ fn inferior_so_em_movel_suspenso() {
     );
     assert!(
         erro.to_string()
-            .contains("tamponamento inferior só em móvel suspenso (aéreo)"),
+            .contains("o tamponamento inferior do trecho A só vai em móvel suspenso (aéreo)"),
         "{erro}"
     );
     // Suspenso: aceito.
@@ -370,4 +370,67 @@ fn u_recusa_o_meio_nos_dois_lados_e_aceita_o_superior() {
         em_u(tx)?;
         marcar(tx, 1, LadoDoTamponamento::Superior)
     });
+}
+
+#[test]
+fn superior_de_quem_passa_e_recusado_se_o_que_para_e_mais_alto() {
+    // A passa e B para nele pelo canto esquerdo. B tem 100 mm a mais de altura: a chapa superior
+    // de A (no topo da caixa dele) bateria na parte de B que sobe além dela. Recusado, com a frase.
+    let erro = recusa(|tx| {
+        em_l(tx, Lado::Esquerda, Passa::Primeiro)?;
+        alterar_trecho(tx, 1, |t| t.caixa.altura += mm(100.0))?;
+        marcar(tx, 0, LadoDoTamponamento::Superior)
+    });
+    assert!(
+        matches!(
+            erro,
+            Erro::TamponamentoAlturaNoCanto {
+                trecho: 0,
+                vizinho: 1,
+                lado: LadoDoTamponamento::Superior,
+                ..
+            }
+        ),
+        "{erro}"
+    );
+    assert!(
+        erro.to_string().contains(
+            "o trecho B é mais alto que o A no canto: o tamponamento superior do A bateria nele"
+        ),
+        "{erro}"
+    );
+}
+
+#[test]
+fn superior_de_quem_passa_sai_com_alturas_iguais_ou_com_o_que_para_mais_baixo() {
+    aceita(|tx| {
+        em_l(tx, Lado::Esquerda, Passa::Primeiro)?;
+        marcar(tx, 0, LadoDoTamponamento::Superior)
+    });
+    aceita(|tx| {
+        em_l(tx, Lado::Esquerda, Passa::Primeiro)?;
+        alterar_trecho(tx, 1, |t| t.caixa.altura -= mm(100.0))?;
+        marcar(tx, 0, LadoDoTamponamento::Superior)
+    });
+}
+
+#[test]
+fn mudar_a_altura_que_cria_o_conflito_no_canto_e_recusado() {
+    // Com as alturas iguais, o superior de A sai. Subir B 100 mm depois é recusado, e o projeto
+    // não muda.
+    let mut p = aceita(|tx| {
+        em_l(tx, Lado::Esquerda, Passa::Primeiro)?;
+        marcar(tx, 0, LadoDoTamponamento::Superior)
+    });
+    let antes = format!("{:?}", p);
+    let erro = p
+        .transacao("subir B", |tx| {
+            alterar_trecho(tx, 1, |t| t.caixa.altura += mm(100.0))
+        })
+        .expect_err("subir o vizinho do canto é recusado");
+    assert!(
+        matches!(erro, Erro::TamponamentoAlturaNoCanto { trecho: 0, .. }),
+        "{erro}"
+    );
+    assert_eq!(format!("{:?}", p), antes);
 }

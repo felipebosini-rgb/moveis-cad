@@ -5,8 +5,8 @@
 //! validação do modelo recusa de novo o que sobrar (com a mesma frase, de outro jeito).
 
 use modelo::{
-    Base, Id, LadoDoTamponamento, Material, Medida, Movel, Receita, Tamponamento, lados_de_canto,
-    nome_do_trecho,
+    Id, LadoDoTamponamento, Material, Medida, Movel, RecusaDoTamponamento, Tamponamento,
+    recusa_do_tamponamento,
 };
 
 use super::Sessao;
@@ -20,34 +20,11 @@ pub struct EstadoDoTamponamento {
     pub marcado: bool,
     /// Pode ser marcado (falso no lado de canto e no inferior fora de móvel suspenso).
     pub permitido: bool,
-    /// Por que não pode ser marcado (a frase); `None` se pode.
+    /// Por que não pode ser marcado (a frase do modelo); `None` se pode.
     pub motivo: Option<String>,
-}
-
-/// Por que o lado `lado` do trecho `trecho` não pode levar tamponamento, se não pode.
-fn motivo_do_lado(r: &Receita, trecho: usize, lado: LadoDoTamponamento) -> Option<String> {
-    let t = r.trechos.get(trecho)?;
-    let canto = lados_de_canto(r, trecho);
-    let no_canto = match lado {
-        LadoDoTamponamento::Esquerdo => canto[0],
-        LadoDoTamponamento::Direito => canto[1],
-        LadoDoTamponamento::Superior | LadoDoTamponamento::Inferior => false,
-    };
-    if no_canto {
-        return Some(format!(
-            "o lado {} do trecho {} encosta no canto e não leva tamponamento",
-            lado.descricao(),
-            nome_do_trecho(trecho)
-        ));
-    }
-    if lado == LadoDoTamponamento::Inferior && !matches!(t.caixa.base, Base::Suspenso) {
-        return Some(
-            "o tamponamento inferior só vai em móvel suspenso (aéreo); \
-             com pés ou rodapé, o rodapé ocupa o lugar"
-                .into(),
-        );
-    }
-    None
+    /// O motivo em poucas palavras, para a linha de lados ("canto", "só em aéreo"); `None` se
+    /// pode.
+    pub resumo: Option<&'static str>,
 }
 
 impl Sessao {
@@ -62,12 +39,13 @@ impl Sessao {
         let r = self.projeto.obter(movel)?.receita.as_ref()?;
         let t = r.trechos.get(trecho)?;
         Some(LadoDoTamponamento::TODOS.map(|lado| {
-            let motivo = motivo_do_lado(r, trecho, lado);
+            let recusa = recusa_do_tamponamento(r, trecho, lado);
             EstadoDoTamponamento {
                 lado,
                 marcado: t.acabamentos.do_lado(lado).is_some(),
-                permitido: motivo.is_none(),
-                motivo,
+                permitido: recusa.is_none(),
+                motivo: recusa.map(|x| x.to_string()),
+                resumo: recusa.map(RecusaDoTamponamento::resumo),
             }
         }))
     }

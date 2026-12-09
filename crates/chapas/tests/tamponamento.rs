@@ -316,6 +316,31 @@ fn no_u_o_trecho_do_meio_nao_leva_os_dois_lados_de_canto() {
 }
 
 #[test]
+fn superior_de_quem_passa_nao_sai_se_o_que_para_e_mais_alto_e_vira_pendencia() {
+    // Receita do disco (sem validação): B, que para no canto, tem 100 mm a mais de altura. O
+    // superior de A (que passa) não sai, e a pendência diz por quê. Com as alturas iguais, sai.
+    let mut r = aereos_em_l(Lado::Esquerda, 50.0, true, false);
+    r.trechos[1].caixa.altura += mm(100.0);
+    let g = gerar_simples(&r, &[]);
+    assert!(tamponamento_de(&g, 0, LadoDoTamponamento::Superior).is_none());
+    assert_eq!(pendencias(&g, CodigoPendencia::ReceitaEmConflito), 1);
+
+    let igual = gerar_simples(&aereos_em_l(Lado::Esquerda, 50.0, true, false), &[]);
+    assert!(tamponamento_de(&igual, 0, LadoDoTamponamento::Superior).is_some());
+    assert_eq!(pendencias(&igual, CodigoPendencia::ReceitaEmConflito), 0);
+
+    // Com só 10 mm a mais, as faixas Z de A e B se cruzam, mas A não tem superior: a ponta de B
+    // não se emenda num superior que não existe. Fica a de sem emenda (R − A_P não entra).
+    let mut r = aereos_em_l(Lado::Esquerda, 50.0, true, true);
+    r.trechos[1].caixa.altura += mm(10.0);
+    let g = gerar_simples(&r, &[]);
+    assert!(tamponamento_de(&g, 0, LadoDoTamponamento::Superior).is_none());
+    let s = tamponamento_de(&g, 1, LadoDoTamponamento::Superior).expect("superior de S");
+    confere(faixas(s)[1], (-850.0, -50.0), "y de S sem emenda");
+    assert_eq!(pendencias(&g, CodigoPendencia::ReceitaEmConflito), 1);
+}
+
+#[test]
 fn inferior_com_pes_nao_sai_e_vira_pendencia() {
     // Balcão com pés (não suspenso): o inferior não sai e a pendência diz por quê.
     let mut r = balcao_18();

@@ -141,9 +141,9 @@ pub use receita::{
     AVANCO_FRONTAL_MAXIMO_MM, Acabamentos, Base, Caixa, Canto, ConstrucaoDoGaveteiro,
     ConstrucaoEfetiva, Conteudo, FOLHAS_MAXIMAS, FOLHAS_MINIMAS, FolhasDeCorrer, Frente, Item,
     Lado, LadoDoTamponamento, LadoPorta, MEDIDA_MAXIMA_DA_CONSTRUCAO_DO_GAVETEIRO, MontagemCorrer,
-    PROFUNDIDADE_MAXIMA_VAOS, Parte, Passa, REGUA_MAXIMA_MM, Receita, Sentido, Sobreposicao,
-    TRECHOS_MAXIMOS, Tamanho, Tampo, Tamponamento, TipoDeCanto, TipoFrente, Trecho, Vao,
-    lados_de_canto, motivo_de_canto_invalido, nome_do_trecho,
+    PROFUNDIDADE_MAXIMA_VAOS, Parte, Passa, REGUA_MAXIMA_MM, Receita, RecusaDoTamponamento,
+    Sentido, Sobreposicao, TRECHOS_MAXIMOS, Tamanho, Tampo, Tamponamento, TipoDeCanto, TipoFrente,
+    Trecho, Vao, lados_de_canto, motivo_de_canto_invalido, nome_do_trecho, recusa_do_tamponamento,
 };
 pub use registro::{Entrada, Registro};
 pub use tabela::Tabela;

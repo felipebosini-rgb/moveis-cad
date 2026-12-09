@@ -287,7 +287,7 @@ fn mudar_base_para_pes_com_inferior_marcado_e_recusado_com_a_frase() {
     };
     let texto = erro.to_string();
     assert!(
-        texto.contains("tamponamento inferior só em móvel suspenso"),
+        texto.contains("o tamponamento inferior do trecho A só vai em móvel suspenso"),
         "{texto}"
     );
     assert_eq!(receita(&s, m), antes, "nada muda");

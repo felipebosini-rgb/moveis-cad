@@ -103,12 +103,10 @@ fn triangulos_demais_por_objeto_e_no_total_param_a_geometria() {
         triangulos_maximos_por_objeto: 2,
         ..opcoes(true)
     };
+    // Com 2 triângulos de teto, a biblioteca recusa pela memória do objeto (teto de 2 × 252 bytes)
+    // antes de a conta de triângulos ser feita; ver `memoria_do_objeto.rs`.
     let erro = ler_bytes(bytes.clone(), &por_objeto).unwrap_err();
-    assert_eq!(
-        limite_de(&erro),
-        Some(Limite::TriangulosPorObjeto),
-        "{erro:?}"
-    );
+    assert_eq!(limite_de(&erro), Some(Limite::MemoriaPorObjeto), "{erro:?}");
     let total = Opcoes {
         triangulos_maximos_total: 10,
         ..opcoes(true)

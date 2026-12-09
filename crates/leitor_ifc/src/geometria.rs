@@ -2,19 +2,25 @@
 //! a API pública entrega [`MalhaLida`], com posições em milímetros (f32, já somadas a origem em
 //! f64) e a caixa em f64.
 //!
-//! Os elementos são processados um a um, **sequencialmente, na thread de leitura**. A biblioteca
-//! usa o pool do rayon só para as faces de `IfcFacetedBrep` (um `par_iter`); esse pool propaga
-//! o panic para quem chamou, e a proteção da leitura (`catch_unwind` na thread) o pega. Ver
-//! `docs/leitor-ifc-etapa0.md`.
+//! Os elementos são processados um a um, **sequencialmente, na thread de leitura**, e cada um
+//! roda dentro de uma [`ExecutionAccount`] própria: o teto de memória do objeto (triângulos por
+//! objeto convertidos em bytes, ver [`BYTES_POR_TRIANGULO_CONTA`]) é conferido pela biblioteca no
+//! meio da montagem, e o cancelamento da leitura chega até ela por `cancel()`. A biblioteca usa o
+//! pool do rayon só para as faces de `IfcFacetedBrep` (um `par_iter`, com o estado de recursos
+//! escondido); esse pool propaga o panic para quem chamou, e a proteção da leitura
+//! (`catch_unwind` na thread) o pega. Ver `docs/leitor-ifc-etapa0.md`.
 
-use ifc_lite_core::EntityDecoder;
+use ifc_lite_core::{DecodedEntity, EntityDecoder, resolve_length_unit};
+use ifc_lite_geometry::resource::{
+    Dimension, ExecutionAccount, ExecutionPolicy, ProgramStop, ResourceLimits,
+};
 use ifc_lite_geometry::{GeometryRouter, Mesh};
 
 use crate::Controle;
 use crate::erro::{Erro, Limite};
-use crate::escaneio::Escaneio;
-use crate::formato::{conteudo_entre_parenteses, dividir_argumentos};
-use crate::opcoes::Opcoes;
+use crate::escaneio::{Escaneio, Registro, para_cada_referencia};
+use crate::formato::{conteudo_entre_parenteses, dividir_argumentos, texto_de_argumento};
+use crate::opcoes::{BYTES_POR_TRIANGULO_CONTA, Opcoes};
 use crate::relatorio::{Caixa, Relatorio};
 
 /// Malha de um elemento de construção, pronta para o programa.
@@ -46,28 +52,81 @@ impl MalhaLida {
 /// Fator de metros para milímetros (a biblioteca entrega em metros).
 const MM_POR_METRO: f64 = 1000.0;
 
-/// Nome e escala da unidade de comprimento do projeto (`IFCSIUNITT` com `.LENGTHUNIT.`).
-/// Sem a unidade declarada, vale o metro (padrão do STEP/IFC).
+/// Memória de pico por triângulo montado, para a estimativa de `Relatorio::memoria_estimada`: 420
+/// bytes. Medido no arquivo sintético de 235 MB (`tests/arquivo_grande.rs`): o pico do processo
+/// cresce 408 bytes por triângulo com a geometria sem vazios (o maior dos dois casos medidos, com
+/// e sem vazios), arredondado para cima. É um teto de calibração, não uma garantia.
+pub(crate) const MEMORIA_POR_TRIANGULO_ESTIMADA: u64 = 420;
+
+/// Escala de metros por unidade do projeto, como a biblioteca de geometria a calcula: a unidade
+/// declarada em `IFCPROJECT`, ou NaN quando o fator declarado não é utilizável (a geometria recusa
+/// em vez de adivinhar). Sem projeto legível, vale 1.
+///
+/// É esta função, e não `GeometryRouter::with_units`, que monta o roteador: `with_units` arma o
+/// cache de deduplicação de conteúdo, que a biblioteca não contabiliza. Com uma conta limitada,
+/// esse cache recusa quase todo elemento (`UnsupportedCoverage`: 114 de 216 no Duplex da revisão).
+fn escala_de_geometria(decodificador: &mut EntityDecoder) -> f64 {
+    let Some(projeto) = decodificador.project_id() else {
+        return 1.0;
+    };
+    match resolve_length_unit(decodificador, projeto) {
+        Ok(unidade) => unidade.for_geometry().unwrap_or(f64::NAN),
+        Err(_) => 1.0,
+    }
+}
+
+/// Nome da unidade de comprimento do projeto, como está no arquivo (ex.: `MILLIMETRE`, `inch`). A
+/// escala é a da biblioteca (`Relatorio::escala_metros`). Segue o `IFCUNITASSIGNMENT` (o do
+/// projeto): a primeira unidade de comprimento da lista dele. Sem atribuição, vale `METRE`.
 pub(crate) fn unidade_de_comprimento(texto: &[u8], escaneio: &Escaneio) -> String {
-    for registro in escaneio.registros.iter().filter(|r| r.tipo == "IFCSIUNITT") {
-        let trecho = &texto[registro.inicio..registro.fim];
-        let Ok(s) = std::str::from_utf8(trecho) else {
+    let Some(atribuicao) = escaneio
+        .registros
+        .iter()
+        .find(|r| r.tipo == "IFCUNITASSIGNMENT")
+    else {
+        return "METRE".to_string();
+    };
+    let mut unidades = Vec::new();
+    para_cada_referencia(&texto[atribuicao.inicio..atribuicao.fim], |id| {
+        unidades.push(id)
+    });
+    for id in unidades {
+        let Some(unidade) = escaneio.registros.iter().find(|r| r.id == id) else {
             continue;
         };
-        if !s.contains(".LENGTHUNIT.") {
-            continue;
-        }
-        if let Some(args) = conteudo_entre_parenteses(trecho) {
-            let partes = dividir_argumentos(args);
-            if partes.len() >= 4 {
-                let prefixo = partes[2].trim_matches('.');
-                let prefixo = if partes[2] == "$" { "" } else { prefixo };
-                let nome = partes[3].trim_matches('.');
-                return format!("{prefixo}{nome}");
-            }
+        if let Some(nome) = nome_de_comprimento(texto, unidade) {
+            return nome;
         }
     }
     "METRE".to_string()
+}
+
+/// Nome de uma unidade de comprimento: `IFCSIUNIT(*, .LENGTHUNIT., prefixo, nome)` vira o prefixo
+/// mais o nome (`MILLIMETRE`); `IFCCONVERSIONBASEDUNIT(dimensões, .LENGTHUNIT., nome, fator)`
+/// vira o próprio nome. `None` se não for unidade de comprimento.
+fn nome_de_comprimento(texto: &[u8], registro: &Registro) -> Option<String> {
+    if registro.tipo != "IFCSIUNIT" && registro.tipo != "IFCCONVERSIONBASEDUNIT" {
+        return None;
+    }
+    let args = conteudo_entre_parenteses(&texto[registro.inicio..registro.fim])?;
+    let partes = dividir_argumentos(args);
+    if partes.get(1).copied() != Some(".LENGTHUNIT.") {
+        return None;
+    }
+    if registro.tipo == "IFCSIUNIT" {
+        // `$` no prefixo quer dizer sem prefixo.
+        if partes.len() < 4 {
+            return None;
+        }
+        let prefixo = if partes[2] == "$" {
+            ""
+        } else {
+            partes[2].trim_matches('.')
+        };
+        Some(format!("{prefixo}{}", partes[3].trim_matches('.')))
+    } else {
+        texto_de_argumento(partes.get(2)?)
+    }
 }
 
 /// Nome da aplicação (`ApplicationFullName`) do primeiro `IFCAPPLICATION`, se houver.
@@ -78,7 +137,7 @@ pub(crate) fn aplicativo(texto: &[u8], escaneio: &Escaneio) -> Option<String> {
         .find(|r| r.tipo == "IFCAPPLICATION")?;
     let args = conteudo_entre_parenteses(&texto[registro.inicio..registro.fim])?;
     let partes = dividir_argumentos(args);
-    crate::formato::texto_de_argumento(partes.get(2)?)
+    texto_de_argumento(partes.get(2)?)
 }
 
 fn registrar_falha(relatorio: &mut Relatorio, tipo: &str, motivo: &str) {
@@ -90,8 +149,9 @@ fn registrar_falha(relatorio: &mut Relatorio, tipo: &str, motivo: &str) {
         .or_default() += 1;
 }
 
-/// Gera as malhas de todos os elementos de construção. Confere os limites de triângulos a cada
-/// elemento e o controle (tempo e cancelamento) antes de cada um.
+/// Gera as malhas de todos os elementos de construção. Cada elemento tem a sua conta (teto de
+/// memória do objeto), e a geometria confere o tempo e o cancelamento antes de cada um e o teto de
+/// triângulos (por objeto e total) depois. Um limite estourado vira erro do arquivo inteiro.
 pub(crate) fn gerar(
     texto: &[u8],
     escaneio: &Escaneio,
@@ -100,7 +160,15 @@ pub(crate) fn gerar(
     relatorio: &mut Relatorio,
 ) -> Result<Vec<MalhaLida>, Erro> {
     let mut decodificador = EntityDecoder::new(texto);
-    let roteador = GeometryRouter::with_units(&texto, &mut decodificador);
+    let roteador = GeometryRouter::with_scale(escala_de_geometria(&mut decodificador));
+    // Vazios (aberturas) por elemento hospedeiro, como o `IfcRelVoidsElement` manda; sem vazios,
+    // a malha é a do corpo (ver `Opcoes::aplicar_vazios`).
+    let vazios = opcoes
+        .aplicar_vazios
+        .then(|| ifc_lite_geometry::void_index_from_content(texto, &mut decodificador));
+    let teto_conta = opcoes
+        .triangulos_maximos_por_objeto
+        .saturating_mul(BYTES_POR_TRIANGULO_CONTA);
     let mut malhas = Vec::new();
     let mut triangulos_total: u64 = 0;
     let mut caixa_total: Option<Caixa> = None;
@@ -117,15 +185,36 @@ pub(crate) fn gerar(
                 continue;
             }
         };
-        let partes = match roteador.process_element_parts(&entidade, &mut decodificador) {
+        let conta = ExecutionAccount::new(ExecutionPolicy::Bounded(ResourceLimits {
+            live_bytes: Some(teto_conta),
+            output_bytes: Some(teto_conta),
+            work: None,
+            copy_bytes: None,
+            occurrences: None,
+        }));
+        controle.cancelamento.ligar_conta(conta.clone());
+        let resultado = conta.scope(|| match &vazios {
+            Some(indice_vazios) => roteador.process_element_with_voids_parts(
+                &entidade,
+                &mut decodificador,
+                indice_vazios,
+            ),
+            None => roteador.process_element_parts(&entidade, &mut decodificador),
+        });
+        controle.cancelamento.desligar_conta();
+        // Antes de olhar o resultado: a recusa (ou o cancelamento) fica na conta mesmo que a
+        // biblioteca tenha engolido o erro e devolvido uma malha parcial.
+        if let Err(parada) = conta.check() {
+            return Err(erro_da_parada(parada, teto_conta, controle));
+        }
+        let partes = match resultado {
             Ok(partes) => partes,
             Err(e) => {
                 registrar_falha(relatorio, &registro.tipo, &e.to_string());
                 continue;
             }
         };
-        let malha = juntar(&partes, registro.id, &entidade, &registro.tipo);
-        let Some((malha, caixa)) = malha else {
+        let Some((malha, caixa)) = juntar(&partes, registro.id, &entidade, &registro.tipo) else {
             relatorio.elementos_sem_malha += 1;
             continue;
         };
@@ -155,11 +244,32 @@ pub(crate) fn gerar(
     Ok(malhas)
 }
 
+/// Erro do arquivo para uma parada da conta do objeto: cancelamento vira tempo esgotado (quem
+/// chamou já desistiu), e recusa de memória vira `LimiteExcedido` com a demanda do objeto.
+fn erro_da_parada(parada: ProgramStop, teto_conta: u64, controle: &Controle<'_>) -> Erro {
+    match parada {
+        ProgramStop::Cancelled => controle.tempo_esgotado(),
+        ProgramStop::ResourceRefused(falha) if falha.dimension == Dimension::Coverage => {
+            Erro::danificado(format!("recurso sem cobertura na geometria: {falha:?}"))
+        }
+        ProgramStop::ResourceRefused(falha) => Erro::LimiteExcedido {
+            qual: Limite::MemoriaPorObjeto,
+            valor: teto_conta
+                .saturating_sub(falha.remaining)
+                .saturating_add(falha.requested),
+            limite: teto_conta,
+        },
+    }
+}
+
 /// Junta as partes de um elemento numa malha em mm. `None` se não sobrou triângulo.
+///
+/// Um vértice que não vira ponto finito (em f64, ou depois de estreitar para f32) é descartado
+/// junto com os triângulos que o usam; os índices dos outros são remapeados para a nova numeração.
 fn juntar(
     partes: &[Mesh],
     id: u32,
-    entidade: &ifc_lite_core::DecodedEntity,
+    entidade: &DecodedEntity,
     tipo: &str,
 ) -> Option<(MalhaLida, Caixa)> {
     let mut posicoes: Vec<f32> = Vec::new();
@@ -167,15 +277,17 @@ fn juntar(
     let mut indices: Vec<u32> = Vec::new();
     let mut caixa: Option<Caixa> = None;
     for parte in partes {
-        let base = (posicoes.len() / 3) as u32;
-        let vertices = parte.positions.len() / 3;
-        for v in parte.positions.chunks_exact(3) {
+        // Para cada vértice da parte: o índice novo, ou None se ele foi descartado.
+        let mut novo: Vec<Option<u32>> = Vec::with_capacity(parte.positions.len() / 3);
+        for (i, v) in parte.positions.chunks_exact(3).enumerate() {
             let p = [
                 (parte.origin[0] + f64::from(v[0])) * MM_POR_METRO,
                 (parte.origin[1] + f64::from(v[1])) * MM_POR_METRO,
                 (parte.origin[2] + f64::from(v[2])) * MM_POR_METRO,
             ];
-            if !p.iter().all(|c| c.is_finite()) {
+            let p32 = [p[0] as f32, p[1] as f32, p[2] as f32];
+            if !p.iter().all(|c| c.is_finite()) || !p32.iter().all(|c| c.is_finite()) {
+                novo.push(None);
                 continue;
             }
             let c = Caixa {
@@ -183,26 +295,21 @@ fn juntar(
                 maximo: p,
             };
             caixa = Some(Caixa::uniao(caixa, c));
-            posicoes.extend(p.iter().map(|&c| c as f32));
-        }
-        // Normais: mesmo número de vértices (se a biblioteca não der, vão zeros).
-        for i in 0..vertices {
+            novo.push(Some((posicoes.len() / 3) as u32));
+            posicoes.extend_from_slice(&p32);
+            // Normais: uma por vértice (se a biblioteca não der, vão zeros).
             match parte.normals.get(3 * i..3 * i + 3) {
                 Some(n) => normais.extend_from_slice(n),
                 None => normais.extend_from_slice(&[0.0, 0.0, 0.0]),
             }
         }
-        indices.extend(parte.indices.iter().map(|&i| base + i));
-    }
-    // Triângulos com índice fora dos vértices são descartados (não entram na malha).
-    let total_vertices = (posicoes.len() / 3) as u32;
-    let mut validos = Vec::with_capacity(indices.len());
-    for triangulo in indices.chunks_exact(3) {
-        if triangulo.iter().all(|&i| i < total_vertices) {
-            validos.extend_from_slice(triangulo);
+        for t in parte.indices.chunks_exact(3) {
+            let mapeados = [t[0], t[1], t[2]].map(|i| novo.get(i as usize).copied().flatten());
+            if let [Some(a), Some(b), Some(c)] = mapeados {
+                indices.extend_from_slice(&[a, b, c]);
+            }
         }
     }
-    let indices = validos;
     if indices.is_empty() {
         return None;
     }

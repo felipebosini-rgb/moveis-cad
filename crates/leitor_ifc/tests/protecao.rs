@@ -96,3 +96,15 @@ fn leitura_real_cancelada_no_meio_nao_prende_o_chamador() {
         inicio.elapsed()
     );
 }
+
+#[test]
+fn tempo_maximo_enorme_nao_derruba_a_leitura() {
+    // Revisão do PR 85 (M2): `inicio + tempo_maximo` com `Duration::MAX` dava panic de estouro. O
+    // prazo agora é `checked_add` (sem prazo quando não cabe), e a espera no canal também aceita.
+    let opcoes = Opcoes {
+        tempo_maximo: Duration::MAX,
+        ..opcoes(false)
+    };
+    let leitura = leitor_ifc::ler_bytes(ifc_minimo(), &opcoes).expect("ler sem prazo");
+    assert_eq!(leitura.relatorio.entidades_total, 2);
+}

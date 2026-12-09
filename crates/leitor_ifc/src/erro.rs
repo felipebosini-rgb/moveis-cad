@@ -14,8 +14,12 @@ pub enum Limite {
     Entidades,
     /// Níveis de referência encadeada (`#1` aponta para `#2`, que aponta para `#3`...).
     ProfundidadeReferencias,
-    /// Triângulos de um único objeto.
+    /// Triângulos de um único objeto (conferido depois de montar o objeto).
     TriangulosPorObjeto,
+    /// Memória que a biblioteca pede para montar um único objeto. É o teto de triângulos por
+    /// objeto convertido em bytes (ver `geometria.rs`): a recusa para o objeto antes de ele
+    /// ficar pronto, em vez de montá-lo inteiro e conferir depois.
+    MemoriaPorObjeto,
     /// Triângulos do modelo inteiro.
     TriangulosTotal,
     /// Tamanho do conteúdo descompactado (`.ifczip`), declarado ou real.
@@ -29,6 +33,7 @@ impl Limite {
             Self::Entidades => "entidades",
             Self::ProfundidadeReferencias => "profundidade de referências",
             Self::TriangulosPorObjeto => "triângulos por objeto",
+            Self::MemoriaPorObjeto => "memória por objeto",
             Self::TriangulosTotal => "triângulos no total",
             Self::TamanhoDescompactado => "tamanho descompactado",
         }
@@ -206,6 +211,12 @@ impl fmt::Display for Erro {
                 Limite::TriangulosPorObjeto => write!(
                     f,
                     "Um dos objetos tem {valor} triângulos e o limite por objeto é {limite}."
+                ),
+                Limite::MemoriaPorObjeto => write!(
+                    f,
+                    "Um dos objetos da geometria precisa de {} de memória, e o limite por objeto é {}.",
+                    formatar_tamanho(*valor),
+                    formatar_tamanho(*limite)
                 ),
                 Limite::TriangulosTotal => write!(
                     f,

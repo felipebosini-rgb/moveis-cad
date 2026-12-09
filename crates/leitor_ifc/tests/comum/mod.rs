@@ -128,3 +128,139 @@ pub fn encontrar_inicio_dados(texto: &[u8]) -> Option<usize> {
     let p = texto.windows(5).position(|w| w == b"DATA;")?;
     Some(p + 5)
 }
+
+/// Um `.ifc` com um único elemento (`IFCBUILDINGELEMENTPROXY`) cuja representação tem `n`
+/// `IfcMappedItem`, todos apontando para o mesmo mapa: uma grade de `m` por `m` quadrados, com
+/// dois triângulos cada (2·m² triângulos por item). Texto STEP gerado aqui; nada vem de fora.
+pub fn mapeado(n: usize, m: usize) -> Vec<u8> {
+    use std::fmt::Write as _;
+    let mut d = String::new();
+    d.push_str(
+        "#100=IFCPROJECT('0xScRe4drECQ4DMSqUjd6d',$,'p',$,$,$,$,(#201),#301);\n\
+#201=IFCGEOMETRICREPRESENTATIONCONTEXT($,'Model',3,1.0E-5,#210,$);\n\
+#202=IFCGEOMETRICREPRESENTATIONSUBCONTEXT('Body','Model',*,*,*,*,#201,$,.MODEL_VIEW.,$);\n\
+#210=IFCAXIS2PLACEMENT3D(#901,$,$);\n\
+#301=IFCUNITASSIGNMENT((#311));\n\
+#311=IFCSIUNIT(*,.LENGTHUNIT.,.MILLI.,.METRE.);\n\
+#511=IFCLOCALPLACEMENT($,#512);\n#512=IFCAXIS2PLACEMENT3D(#901,$,$);\n\
+#901=IFCCARTESIANPOINT((0.,0.,0.));\n",
+    );
+    let mut pts = String::new();
+    for i in 0..=m {
+        for j in 0..=m {
+            if !pts.is_empty() {
+                pts.push(',');
+            }
+            write!(pts, "({i}.,{j}.,0.)").expect("texto");
+        }
+    }
+    let mut idx = String::new();
+    let linha = m + 1;
+    for i in 0..m {
+        for j in 0..m {
+            let a = i * linha + j + 1;
+            let b = a + 1;
+            let c = a + linha;
+            let dd = c + 1;
+            if !idx.is_empty() {
+                idx.push(',');
+            }
+            write!(idx, "({a},{b},{dd}),({a},{dd},{c})").expect("texto");
+        }
+    }
+    write!(
+        d,
+        "#2000=IFCCARTESIANPOINTLIST3D(({pts}));\n#2001=IFCTRIANGULATEDFACESET(#2000,$,.F.,({idx}),$);\n\
+#2002=IFCSHAPEREPRESENTATION(#202,'Body','Tessellation',(#2001));\n#2003=IFCREPRESENTATIONMAP(#210,#2002);\n\
+#2004=IFCCARTESIANTRANSFORMATIONOPERATOR3D($,$,#901,1.,$);\n"
+    )
+    .expect("texto");
+    let mut itens = String::new();
+    for k in 0..n {
+        let id = 3000 + k;
+        writeln!(d, "#{id}=IFCMAPPEDITEM(#2003,#2004);").expect("texto");
+        if !itens.is_empty() {
+            itens.push(',');
+        }
+        write!(itens, "#{id}").expect("texto");
+    }
+    write!(
+        d,
+        "#1010=IFCPRODUCTDEFINITIONSHAPE($,$,(#1020));\n#1020=IFCSHAPEREPRESENTATION(#202,'Body','MappedRepresentation',({itens}));\n\
+#1000=IFCBUILDINGELEMENTPROXY('1kTvXnbbzCWw8lcMd1dR4o',$,'P',$,$,#511,#1010,$,$);\n"
+    )
+    .expect("texto");
+    format!(
+        "ISO-10303-21;\nHEADER;\nFILE_DESCRIPTION(('ViewDefinition [X]'),'2;1');\nFILE_NAME('mapeado.ifc','2026-01-01T00:00:00',(''),(''),'','Teste','');\nFILE_SCHEMA(('IFC4'));\nENDSEC;\nDATA;\n{d}ENDSEC;\nEND-ISO-10303-21;\n"
+    )
+    .into_bytes()
+}
+
+/// Um `.ifc` com um prisma de base poligonal de `lados` lados como `IfcFacetedBrep`: `lados + 2`
+/// faces (as laterais e as duas tampas). Com 64 faces ou mais, a triangulação das faces passa
+/// pelo caminho paralelo (rayon) da `ifc-lite-geometry` (`PAR_FACE_THRESHOLD = 64`).
+pub fn brep_prisma(lados: usize) -> Vec<u8> {
+    use std::fmt::Write as _;
+    let n = lados;
+    let mut d = String::new();
+    let mut id = 100u32;
+    let mut nova = |d: &mut String, corpo: String| -> u32 {
+        id += 1;
+        writeln!(d, "#{id}={corpo};").expect("texto");
+        id
+    };
+    let mut pontos = Vec::new();
+    for i in 0..2 * n {
+        // Base no plano z = 0 e topo em z = 10, com a base em polígono convexo (círculo).
+        let angulo = (i % n) as f64 / n as f64 * std::f64::consts::TAU;
+        let z = if i < n { 0.0 } else { 10.0 };
+        let v = nova(
+            &mut d,
+            format!(
+                "IFCCARTESIANPOINT(({:.6}E0,{:.6}E0,{z:.1}E0))",
+                1000.0 * angulo.cos(),
+                1000.0 * angulo.sin()
+            ),
+        );
+        pontos.push(v);
+    }
+    let mut faces = Vec::new();
+    let mut face = |d: &mut String, ids: &[u32]| -> u32 {
+        let lista: Vec<String> = ids.iter().map(|i| format!("#{i}")).collect();
+        let loop_ = nova(d, format!("IFCPOLYLOOP(({}))", lista.join(",")));
+        let bound = nova(d, format!("IFCFACEOUTERBOUND(#{loop_},.T.)"));
+        nova(d, format!("IFCFACE((#{bound}))"))
+    };
+    for i in 0..n {
+        let j = (i + 1) % n;
+        faces.push(face(
+            &mut d,
+            &[pontos[i], pontos[j], pontos[n + j], pontos[n + i]],
+        ));
+    }
+    let base: Vec<u32> = (0..n).rev().map(|i| pontos[i]).collect();
+    faces.push(face(&mut d, &base));
+    let topo: Vec<u32> = (0..n).map(|i| pontos[n + i]).collect();
+    faces.push(face(&mut d, &topo));
+    let lista: Vec<String> = faces.iter().map(|i| format!("#{i}")).collect();
+    let casca = nova(&mut d, format!("IFCCLOSEDSHELL(({}))", lista.join(",")));
+    let brep = nova(&mut d, format!("IFCFACETEDBREP(#{casca})"));
+    let mut texto = String::from(
+        "ISO-10303-21;\nHEADER;\nFILE_DESCRIPTION(('ViewDefinition [X]'),'2;1');\nFILE_NAME('brep.ifc','2026-01-01T00:00:00',(''),(''),'','Teste','');\nFILE_SCHEMA(('IFC4'));\nENDSEC;\nDATA;\n\
+#1=IFCSIUNIT(*,.LENGTHUNIT.,.MILLI.,.METRE.);\n\
+#2=IFCUNITASSIGNMENT((#1));\n\
+#3=IFCGEOMETRICREPRESENTATIONCONTEXT($,'Model',3,1.E-5,#4,$);\n\
+#4=IFCAXIS2PLACEMENT3D(#5,$,$);\n\
+#5=IFCCARTESIANPOINT((0.,0.,0.));\n\
+#6=IFCGEOMETRICREPRESENTATIONSUBCONTEXT('Body','Model',*,*,*,*,#3,$,.MODEL_VIEW.,$);\n\
+#7=IFCLOCALPLACEMENT($,#4);\n\
+#8=IFCPROJECT('0YvctVUKr0kugbFTf53O9L',$,'p',$,$,$,$,(#3),#2);\n",
+    );
+    texto.push_str(&d);
+    writeln!(
+        texto,
+        "#9001=IFCSHAPEREPRESENTATION(#6,'Body','Brep',(#{brep}));\n#9002=IFCPRODUCTDEFINITIONSHAPE($,$,(#9001));\n#9003=IFCBUILDINGELEMENTPROXY('1kTvXnbbzCWw8lcMd1dR4o',$,'P',$,$,#7,#9002,$,$);\nENDSEC;\nEND-ISO-10303-21;"
+    )
+    .expect("texto");
+    texto.into_bytes()
+}

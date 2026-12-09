@@ -16,10 +16,13 @@
 //! 4. Quem chama espera com `recv_timeout`; passado [`Opcoes::tempo_maximo`], recebe
 //!    [`Erro::TempoEsgotado`] e a thread é cancelada no próximo ponto de consulta.
 //!
-//! Limite honesto: a biblioteca não tem cancelamento. A thread consulta o cancelamento entre as
-//! etapas nossas (contagem, por lote de entidades, por elemento da geometria); **dentro** da
-//! decodificação de um elemento ela não para. Um elemento caro pode segurar a thread por mais
-//! tempo que o limite, e enquanto ela vive ela ocupa uma vaga em [`leituras_em_andamento`].
+//! Cancelamento: o pedido (por tempo esgotado ou por desistência) vale para as etapas nossas
+//! (contagem, por lote de entidades, por elemento da geometria) e para a conta de recursos do
+//! elemento que está sendo montado (`ExecutionAccount`, da `ifc-lite-geometry`). A conta é
+//! consultada pela própria biblioteca nos pontos de parada dela, então a montagem de um elemento
+//! também para, sem esperar o elemento terminar. O que ainda não é coberto: um laço apertado
+//! dentro de uma etapa que não passa pela conta pode levar mais que o limite para notar o pedido.
+//! Enquanto a thread vive ela ocupa uma vaga em [`leituras_em_andamento`].
 //!
 //! Falta de memória e estouro de pilha abortam o processo e não são pegos por `catch_unwind`.
 
@@ -42,10 +45,11 @@ mod ifczip;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, mpsc};
+use std::sync::{Arc, Mutex, MutexGuard, mpsc};
 use std::time::{Duration, Instant};
 
 use ifc_lite_core::{EntityDecoder, scan_report_events, set_report_sink};
+use ifc_lite_geometry::resource::ExecutionAccount;
 
 /// Diagnósticos de varredura da biblioteca (`[ifc-lite] ...`) não vão para o erro padrão: a
 /// biblioteca os emite por registro estragado, e um arquivo ruim geraria dezenas de milhares de
@@ -90,22 +94,70 @@ impl std::fmt::Debug for Leitura {
     }
 }
 
-/// Controle de uma leitura: o cancelamento (ligado pelo chamador ao desistir) e o prazo.
+/// Pedido de cancelamento de uma leitura. A thread de leitura consulta [`Cancelamento::cancelado`]
+/// entre as etapas nossas. Enquanto um elemento da geometria é montado, a conta dele fica ligada
+/// aqui: [`Cancelamento::cancelar`] também a cancela, e a biblioteca para no próximo ponto de
+/// consulta dela (cada reserva de memória ou de trabalho).
+#[derive(Default)]
+pub(crate) struct Cancelamento {
+    sinal: AtomicBool,
+    conta: Mutex<Option<ExecutionAccount>>,
+}
+
+impl Cancelamento {
+    /// Pede o cancelamento. Vale de qualquer thread: a flag e a conta ligada são compartilhadas.
+    pub(crate) fn cancelar(&self) {
+        self.sinal.store(true, Ordering::SeqCst);
+        if let Some(conta) = self.trava().as_ref() {
+            conta.cancel();
+        }
+    }
+
+    pub(crate) fn cancelado(&self) -> bool {
+        self.sinal.load(Ordering::SeqCst)
+    }
+
+    /// Liga a conta do elemento que está sendo montado. Se o cancelamento já foi pedido, a conta
+    /// nasce cancelada (a trava garante que não há janela entre a conferência e a ligação).
+    pub(crate) fn ligar_conta(&self, conta: ExecutionAccount) {
+        let mut ligada = self.trava();
+        if self.cancelado() {
+            conta.cancel();
+        }
+        *ligada = Some(conta);
+    }
+
+    pub(crate) fn desligar_conta(&self) {
+        *self.trava() = None;
+    }
+
+    fn trava(&self) -> MutexGuard<'_, Option<ExecutionAccount>> {
+        self.conta.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
+/// Controle de uma leitura: o cancelamento (pedido pelo chamador ao desistir) e o prazo.
 pub(crate) struct Controle<'a> {
-    pub(crate) cancelar: &'a AtomicBool,
-    pub(crate) prazo: Instant,
+    pub(crate) cancelamento: &'a Cancelamento,
+    /// `None` quando o prazo não cabe no relógio (tempo máximo muito grande): sem prazo.
+    pub(crate) prazo: Option<Instant>,
     pub(crate) limite: Duration,
 }
 
 impl Controle<'_> {
     /// `Err(TempoEsgotado)` se a leitura foi cancelada ou passou do prazo.
     pub(crate) fn conferir(&self) -> Result<(), Erro> {
-        if self.cancelar.load(Ordering::Relaxed) || Instant::now() > self.prazo {
-            Err(Erro::TempoEsgotado {
-                limite: self.limite,
-            })
+        let passou = self.prazo.is_some_and(|prazo| Instant::now() > prazo);
+        if passou || self.cancelamento.cancelado() {
+            Err(self.tempo_esgotado())
         } else {
             Ok(())
+        }
+    }
+
+    pub(crate) fn tempo_esgotado(&self) -> Erro {
+        Erro::TempoEsgotado {
+            limite: self.limite,
         }
     }
 }
@@ -198,7 +250,7 @@ impl Drop for Vaga {
 /// Função que faz a leitura de verdade. Existe como tipo para os testes injetarem um leitor que
 /// dá panic ou que demora.
 type LeitorInterno =
-    Box<dyn FnOnce(Vec<u8>, Opcoes, Arc<AtomicBool>) -> Result<Leitura, Erro> + Send + 'static>;
+    Box<dyn FnOnce(Vec<u8>, Opcoes, Arc<Cancelamento>) -> Result<Leitura, Erro> + Send + 'static>;
 
 /// Resultado da leitura dentro da thread.
 type Resultado = Result<Leitura, Erro>;
@@ -213,8 +265,8 @@ fn ler_com(bytes: Vec<u8>, opcoes: &Opcoes, leitor: LeitorInterno) -> Resultado 
     // A vaga é reservada aqui e entregue à thread, que a devolve ao terminar.
     let vaga = Vaga::reservar(opcoes.leituras_simultaneas_maximas)?;
 
-    let cancelar = Arc::new(AtomicBool::new(false));
-    let cancelar_thread = Arc::clone(&cancelar);
+    let cancelamento = Arc::new(Cancelamento::default());
+    let cancelamento_thread = Arc::clone(&cancelamento);
     let (envio, recebimento) = mpsc::channel::<Resultado>();
     let opcoes_thread = opcoes.clone();
 
@@ -224,7 +276,7 @@ fn ler_com(bytes: Vec<u8>, opcoes: &Opcoes, leitor: LeitorInterno) -> Resultado 
         .spawn(move || {
             let vaga = vaga;
             let resultado = catch_unwind(AssertUnwindSafe(|| {
-                leitor(bytes, opcoes_thread, cancelar_thread)
+                leitor(bytes, opcoes_thread, cancelamento_thread)
             }))
             .unwrap_or_else(|carga| {
                 Err(Erro::danificado(format!(
@@ -246,7 +298,7 @@ fn ler_com(bytes: Vec<u8>, opcoes: &Opcoes, leitor: LeitorInterno) -> Resultado 
     match recebimento.recv_timeout(opcoes.tempo_maximo) {
         Ok(resultado) => resultado,
         Err(mpsc::RecvTimeoutError::Timeout) => {
-            cancelar.store(true, Ordering::Relaxed);
+            cancelamento.cancelar();
             Err(Erro::TempoEsgotado {
                 limite: opcoes.tempo_maximo,
             })
@@ -258,13 +310,13 @@ fn ler_com(bytes: Vec<u8>, opcoes: &Opcoes, leitor: LeitorInterno) -> Resultado 
 }
 
 /// A leitura de verdade (roda na thread de leitura, com a vaga e o `catch_unwind` de fora).
-fn leitor_real(bytes: Vec<u8>, opcoes: Opcoes, cancelar: Arc<AtomicBool>) -> Resultado {
+fn leitor_real(bytes: Vec<u8>, opcoes: Opcoes, cancelamento: Arc<Cancelamento>) -> Resultado {
     instalar_destino_de_diagnosticos();
     let inicio = Instant::now();
     let diagnosticos_antes = scan_report_events();
     let controle = Controle {
-        cancelar: &cancelar,
-        prazo: inicio + opcoes.tempo_maximo,
+        cancelamento: &cancelamento,
+        prazo: inicio.checked_add(opcoes.tempo_maximo),
         limite: opcoes.tempo_maximo,
     };
     let tamanho_arquivo = bytes.len() as u64;
@@ -329,6 +381,15 @@ fn leitor_real(bytes: Vec<u8>, opcoes: Opcoes, cancelar: Arc<AtomicBool>) -> Res
             "a biblioteca registrou {diagnosticos} diagnóstico(s) de varredura (registros que não puderam ser lidos inteiros): o modelo pode estar incompleto."
         ));
     }
+    if cabecalho.esquema.nome_da_biblioteca().is_none() {
+        relatorio.avisos.push(match cabecalho.esquema {
+            Esquema::Desconhecido => "o arquivo não declara o esquema (FILE_SCHEMA): os elementos de construção não são identificados e a geometria não é gerada.".to_string(),
+            _ => format!(
+                "esquema {} não é IFC2X3, IFC4 nem IFC4X3: os elementos de construção não são identificados e a geometria não é gerada.",
+                cabecalho.esquema.nome()
+            ),
+        });
+    }
     if escaneio.ciclos > 0 {
         relatorio.avisos.push(format!(
             "{} referência(s) circular(es) no modelo; a geometria segue com o que a biblioteca consegue ler.",
@@ -345,14 +406,14 @@ fn leitor_real(bytes: Vec<u8>, opcoes: Opcoes, cancelar: Arc<AtomicBool>) -> Res
         Vec::new()
     };
 
-    // Memória estimada: o texto, um registro por entidade e as malhas (posições e normais em f32,
-    // índices em u32). É uma conta nossa, não a medida do processo.
-    let bytes_malhas: u64 = malhas
-        .iter()
-        .map(|m| (m.posicoes.len() + m.normais.len() + m.indices.len()) as u64 * 4)
-        .sum();
-    relatorio.memoria_estimada =
-        texto.len() as u64 + escaneio.registros.len() as u64 * 96 + bytes_malhas;
+    // Memória estimada: o texto, um registro por entidade e o pico por triângulo da geometria
+    // (ver `MEMORIA_POR_TRIANGULO_ESTIMADA`). É uma conta nossa, calibrada com o arquivo sintético
+    // de 235 MB, não a medida do processo.
+    relatorio.memoria_estimada = memoria_estimada(
+        texto.len() as u64,
+        escaneio.registros.len() as u64,
+        relatorio.triangulos_total,
+    );
     if relatorio.memoria_estimada > opcoes.memoria_aviso {
         relatorio.avisos.push(format!(
             "memória estimada de {} passa do aviso de {}",
@@ -366,6 +427,14 @@ fn leitor_real(bytes: Vec<u8>, opcoes: Opcoes, cancelar: Arc<AtomicBool>) -> Res
         relatorio,
         malhas,
     })
+}
+
+/// Memória estimada de uma leitura: o texto, 96 bytes por registro (a tabela de registros) e
+/// [`geometria::MEMORIA_POR_TRIANGULO_ESTIMADA`] por triângulo montado.
+fn memoria_estimada(texto: u64, registros: u64, triangulos: u64) -> u64 {
+    texto
+        .saturating_add(registros.saturating_mul(96))
+        .saturating_add(triangulos.saturating_mul(geometria::MEMORIA_POR_TRIANGULO_ESTIMADA))
 }
 
 /// Texto de um panic capturado (`&str` ou `String`; qualquer outra carga vira texto fixo).
@@ -412,10 +481,10 @@ pub mod interno_para_testes {
         respeita_cancelamento: bool,
         terminou: Arc<AtomicBool>,
     ) -> Leitor {
-        Leitor(Box::new(move |_, _, cancelar| {
+        Leitor(Box::new(move |_, _, cancelamento| {
             let inicio = Instant::now();
             while inicio.elapsed() < duracao {
-                if respeita_cancelamento && cancelar.load(Ordering::Relaxed) {
+                if respeita_cancelamento && cancelamento.cancelado() {
                     terminou.store(true, Ordering::SeqCst);
                     return Err(Erro::danificado("cancelado"));
                 }
@@ -430,5 +499,16 @@ pub mod interno_para_testes {
     /// chamador).
     pub fn leitor_real() -> Leitor {
         Leitor(Box::new(super::leitor_real))
+    }
+}
+
+#[cfg(test)]
+mod testes {
+    use super::*;
+
+    #[test]
+    fn estimativa_soma_texto_registros_e_triangulos() {
+        assert_eq!(memoria_estimada(1000, 10, 2), 1000 + 960 + 2 * 420);
+        assert_eq!(memoria_estimada(0, 0, 0), 0);
     }
 }

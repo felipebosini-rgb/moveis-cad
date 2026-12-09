@@ -87,12 +87,14 @@ fn main() -> ExitCode {
     let mut geometria = false;
     let mut formato = Formato::Texto;
     let mut com_nomes = false;
+    let mut vazios = true;
     let mut caminhos: Vec<PathBuf> = Vec::new();
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--geometria" => geometria = true,
             "--com-nomes" => com_nomes = true,
+            "--sem-vazios" => vazios = false,
             "--formato" => {
                 formato = match args.next().as_deref() {
                     Some("texto") => Formato::Texto,
@@ -109,13 +111,14 @@ fn main() -> ExitCode {
     }
     if caminhos.is_empty() {
         eprintln!(
-            "uso: relatorio [--geometria] [--formato texto|json|markdown] [--com-nomes] <arquivo ou pasta>..."
+            "uso: relatorio [--geometria] [--sem-vazios] [--formato texto|json|markdown] [--com-nomes] <arquivo ou pasta>..."
         );
         return ExitCode::from(2);
     }
     let lista: Vec<PathBuf> = caminhos.iter().flat_map(arquivos_de).collect();
     let opcoes = Opcoes {
         gerar_geometria: geometria,
+        aplicar_vazios: vazios,
         ..Opcoes::default()
     };
     let mut saidas_json = Vec::new();

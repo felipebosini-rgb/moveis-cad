@@ -3197,6 +3197,106 @@ fn a_gpu_com_quatro_candidatos_de_luz_confere_com_a_cpu_na_cena_da_luz_escondida
     }
 }
 
+/// O piso e uma vidraça **azul** horizontal (z = 700, `x` de -1500 a -100, `y` de -1000 a 1000,
+/// transparência 0,9) sobre o trecho do piso que fica sob a luz forte de `x < 0` (a cena do teste
+/// `a_escolha_entre_candidatos_e_proporcional_a_transmissao...` da CPU).
+fn piso_com_vidraca_azul_sobre_uma_luz() -> CenaVista {
+    let mut cena = CenaVista::vazia();
+    let id = cena.adicionar_aparencia(vista3d::Aparencia::opaca("branco", [220; 3], 0.9, 0.0));
+    let mut v = vista3d::Aparencia::opaca("vidro", [20, 20, 255], 0.05, 0.0);
+    v.transparencia = 0.9;
+    let vidro = cena.adicionar_aparencia(v);
+    let piso = vista3d::MalhaMundo::caixa_orientada(
+        &modelo::Transformacao::translacao(-1.0e5, -1.0e5, -50.0),
+        2.0e5,
+        2.0e5,
+        50.0,
+        [255; 4],
+    )
+    .com_aparencia(id);
+    let vidraca = vista3d::MalhaMundo::de_sopa_com_aparencia([
+        (
+            [
+                [-1500.0, -1000.0, 700.0],
+                [-100.0, -1000.0, 700.0],
+                [-100.0, 1000.0, 700.0],
+            ],
+            [255; 4],
+            vidro,
+        ),
+        (
+            [
+                [-1500.0, -1000.0, 700.0],
+                [-100.0, 1000.0, 700.0],
+                [-1500.0, 1000.0, 700.0],
+            ],
+            [255; 4],
+            vidro,
+        ),
+    ]);
+    // Uma parede branca ao fundo (y = 1500): o rebatimento do piso a atinge, e a luz que ela recebe
+    // (a forte por baixo da vidraça nos pontos baixos, sem vidro nos altos) é o que a imagem mede.
+    let parede = vista3d::MalhaMundo::caixa_orientada(
+        &modelo::Transformacao::translacao(-1.0e5, 1500.0, 0.0),
+        2.0e5,
+        50.0,
+        4000.0,
+        [255; 4],
+    )
+    .com_aparencia(id);
+    for (nome, malha) in [("piso", piso), ("vidraça", vidraca), ("parede", parede)] {
+        cena.adicionar(
+            vista3d::ReferenciaObjeto::Decoracao {
+                malha: modelo::Id::novo(),
+            },
+            nome.into(),
+            malha,
+        );
+    }
+    cena
+}
+
+#[test]
+fn a_gpu_escolhe_o_candidato_proporcional_a_transmissao_com_vidro_colorido_e_2_e_4_candidatos() {
+    // Revisão do PR 67, m1 (W15): o RIS da GPU escolhia o primeiro candidato visível em vez de
+    // sortear proporcional a `τ`. Com `τ` só 0 ou 1 (a cena da luz escondida) as duas escolhas dão a
+    // mesma média; com uma vidraça azul na frente da luz forte e a outra luz ao ar livre, a primeira
+    // visível dá ao vermelho 61 % do certo. A GPU tem de dar a imagem da CPU com 2 e 4 candidatos.
+    let bvh = montar(&piso_com_vidraca_azul_sobre_uma_luz(), None, &opcoes_bvh()).expect("monta");
+    let o = vista3d::realista::OpcoesRealista {
+        luzes: vec![
+            vista3d::realista::Luz::pontual([-400.0, 0.0, 900.0], 100_000.0, 3000.0),
+            vista3d::realista::Luz::pontual([500.0, 0.0, 900.0], 10_000.0, 3000.0),
+        ],
+        ..vista3d::realista::OpcoesRealista::default()
+    };
+    let mut fontes = FontesDeLuz::de_opcoes(&o, bvh.origem, 64);
+    fontes.ceu = vista3d::realista::indireta::TabelaDoCeu::uniforme([0.0; 3]);
+    fontes.sol = None;
+    let camera = CameraVista {
+        olho: [-300.0, -1800.0, 1400.0],
+        alvo: [-300.0, 900.0, 300.0],
+        cima: [0.0, 0.0, 1.0],
+        projecao: vista3d::Projecao::Perspectiva {
+            campo_de_visao: 50.0,
+        },
+        perto: 50.0,
+        longe: 20_000.0,
+    };
+    for candidatos in [2, 4] {
+        estatistica_com_opcoes(
+            &format!("vidro azul, {candidatos} candidatos"),
+            &bvh,
+            &fontes,
+            &camera,
+            OpcoesCaminho {
+                candidatos_de_luz: candidatos,
+                ..OpcoesCaminho::default()
+            },
+        );
+    }
+}
+
 /// MEDIDA (não é teste de regressão): o tempo da GPU (lavapipe, CPU emulando a placa: **não vale
 /// para uma placa real**) com 1, 2 e 4 candidatos de luz. Rode com
 /// `AXIORDOS_EXIGIR_GPU=1 cargo test -p vista3d --release --test indireta_gpu -- --ignored --nocapture medir_o_custo`.

@@ -2624,6 +2624,19 @@ fn direta_do_piso(
     ponto: [f64; 3],
     n: u32,
 ) -> (f64, f64) {
+    direta_do_piso_no_canal(bvh, fontes, candidatos, normal, ponto, n, 1)
+}
+
+/// Como [`direta_do_piso`], no canal `canal` (0 = R, 1 = G, 2 = B).
+fn direta_do_piso_no_canal(
+    bvh: &BvhPlana,
+    fontes: &FontesDeLuz,
+    candidatos: u32,
+    normal: [f32; 3],
+    ponto: [f64; 3],
+    n: u32,
+    canal: usize,
+) -> (f64, f64) {
     let ctx = contexto_do_chao(
         bvh,
         fontes,
@@ -2638,7 +2651,7 @@ fn direta_do_piso(
     let (mut soma, mut soma2) = (0.0f64, 0.0f64);
     for i in 0..n {
         let a = ctx.amostra_do_ponto(ponto, normal, normal, [0.8; 3], 0.9, 0.0, i);
-        let v = f64::from(a.direta[1]);
+        let v = f64::from(a.direta[canal]);
         soma += v;
         soma2 += v * v;
     }
@@ -2649,11 +2662,22 @@ fn direta_do_piso(
 /// A luz direta exata num ponto: a soma da de cada luz sozinha (com uma luz só a escolha é
 /// determinística e a sombra de uma luz pontual também).
 fn direta_exata(bvh: &BvhPlana, luzes: &[Luz], normal: [f32; 3], ponto: [f64; 3]) -> f64 {
+    direta_exata_no_canal(bvh, luzes, normal, ponto, 1)
+}
+
+/// Como [`direta_exata`], no canal `canal`.
+fn direta_exata_no_canal(
+    bvh: &BvhPlana,
+    luzes: &[Luz],
+    normal: [f32; 3],
+    ponto: [f64; 3],
+    canal: usize,
+) -> f64 {
     luzes
         .iter()
         .map(|l| {
             let f = so_as_luzes(vec![l.clone()], bvh.origem);
-            direta_do_piso(bvh, &f, 1, normal, ponto, 1).0
+            direta_do_piso_no_canal(bvh, &f, 1, normal, ponto, 1, canal).0
         })
         .sum()
 }
@@ -2758,6 +2782,100 @@ fn a_fita_que_cruza_o_plano_do_receptor_nao_e_viesada_com_1_2_e_4_candidatos() {
             (media - exata).abs() < 4.0 * erro_padrao + 1e-3 * exata,
             "{candidatos} candidatos: média {media} contra a exata {exata} (erro padrão {erro_padrao})"
         );
+    }
+}
+
+/// O piso (z de -50 a 0) e uma vidraça **azul** horizontal (z = 700, `x` de -1500 a -100, `y` de
+/// -1000 a 1000, transparência `t`) por cima do trecho do piso que fica sob a luz forte do lado de `x < 0`.
+fn piso_com_vidraca_sobre_uma_luz(t: f32) -> CenaVista {
+    let mut cena = CenaVista::vazia();
+    let id = cena.adicionar_aparencia(Aparencia::opaca("branco", [220; 3], 0.9, 0.0));
+    // Vidro **azul**: a transmissão por canal é `t · cor`, então a luminância `τ` (que sorteia o
+    // candidato) e a cor da luz que passa são diferentes.
+    let mut v = Aparencia::opaca("vidro", [20, 20, 255], 0.05, 0.0);
+    v.transparencia = t;
+    let vidro = cena.adicionar_aparencia(v);
+    let piso = MalhaMundo::caixa_orientada(
+        &Transformacao::translacao(-1.0e5, -1.0e5, -50.0),
+        2.0e5,
+        2.0e5,
+        50.0,
+        [255; 4],
+    )
+    .com_aparencia(id);
+    let vidraca = MalhaMundo::de_sopa_com_aparencia([
+        (
+            [
+                [-1500.0, -1000.0, 700.0],
+                [-100.0, -1000.0, 700.0],
+                [-100.0, 1000.0, 700.0],
+            ],
+            [255; 4],
+            vidro,
+        ),
+        (
+            [
+                [-1500.0, -1000.0, 700.0],
+                [-100.0, 1000.0, 700.0],
+                [-1500.0, 1000.0, 700.0],
+            ],
+            [255; 4],
+            vidro,
+        ),
+    ]);
+    for (nome, malha) in [("piso", piso), ("vidraça", vidraca)] {
+        cena.adicionar(
+            ReferenciaObjeto::Decoracao { malha: Id::novo() },
+            nome.into(),
+            malha,
+        );
+    }
+    cena
+}
+
+/// A luz forte sob a vidraça (a de maior `v` e menor `τ`) e uma fraca ao ar livre.
+fn luzes_uma_sob_a_vidraca() -> Vec<Luz> {
+    vec![
+        Luz::pontual([-400.0, 0.0, 900.0], 100_000.0, 3000.0),
+        Luz::pontual([500.0, 0.0, 900.0], 10_000.0, 3000.0),
+    ]
+}
+
+#[test]
+fn a_escolha_entre_candidatos_e_proporcional_a_transmissao_e_nao_a_primeira_visivel() {
+    // Revisão do PR 67, m1 (W15: o RIS escolhe o primeiro candidato visível em vez de sortear
+    // proporcional a `τ`). Na cena da luz escondida `τ` só vale 0 ou 1 e as duas escolhas dão a mesma
+    // média. Com uma vidraça **colorida** (azul: a transmissão por canal difere da luminância `τ`) na
+    // frente da luz forte e a outra luz ao ar livre, escolher o primeiro visível dá a cada canal uma
+    // média diferente da certa (no vermelho −39 % com 2 candidatos: 129 contra 211). A média de muitas
+    // amostras com 2 e 4 candidatos, canal a canal, tem de ser a soma da luz direta de cada luz
+    // sozinha (uma só luz: a escolha é determinística).
+    let bvh = montar(&piso_com_vidraca_sobre_uma_luz(0.9), None, &opcoes_bvh()).expect("monta");
+    let luzes = luzes_uma_sob_a_vidraca();
+    let fontes = so_as_luzes(luzes.clone(), bvh.origem);
+    let normal = [0.0f32, 0.0, 1.0];
+    let ponto = [-300.0, 0.0, 0.0];
+    let n = 40_000;
+    for canal in [0, 2] {
+        let exata = direta_exata_no_canal(&bvh, &luzes, normal, ponto, canal);
+        let sob = direta_exata_no_canal(&bvh, &luzes[..1], normal, ponto, canal);
+        let livre = direta_exata_no_canal(&bvh, &luzes[1..], normal, ponto, canal);
+        eprintln!(
+            "canal {canal}: exata {exata:.3} (sob a vidraça {sob:.3}, ao ar livre {livre:.3})"
+        );
+        assert!(sob > 0.0 && livre > 0.0, "as duas luzes chegam ao ponto");
+        for candidatos in [1, 2, 4] {
+            let (media, var) =
+                direta_do_piso_no_canal(&bvh, &fontes, candidatos, normal, ponto, n, canal);
+            let erro_padrao = (var / f64::from(n)).sqrt();
+            eprintln!(
+                "canal {canal}, {candidatos} candidatos: média {media:.3} (exata {exata:.3}), erro padrão {erro_padrao:.3}"
+            );
+            assert!(
+                (media - exata).abs() < 4.0 * erro_padrao + 1e-3 * exata,
+                "canal {canal}, {candidatos} candidatos: média {media} contra a exata {exata} (erro padrão {erro_padrao})"
+            );
+        }
     }
 }
 

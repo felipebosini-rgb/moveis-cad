@@ -4,3 +4,7 @@ target/
 # pelas variáveis de ambiente dos testes.
 *.skp
 /crates/leitor_skp/reais/
+/acervo/materiais/
+/acervo/ceus/
+/acervo/objetos/
+/acervo/valores/

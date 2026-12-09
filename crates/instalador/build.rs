@@ -54,13 +54,17 @@ fn embutir_manifesto() {
         return;
     }
     match std::env::var("CARGO_CFG_TARGET_ENV").as_deref() {
-        // MSVC: o link.exe aceita o manifesto direto.
+        // MSVC: o link.exe aceita o manifesto direto. `/MANIFESTUAC:NO` impede um `trustInfo`
+        // próprio do linker (o nosso manifesto já tem o nível `asInvoker`). `/DEPENDENTLOADFLAG`
+        // faz as DLLs importadas (d3d12, dxgi, dwmapi...) saírem só de System32 (B2).
         Ok("msvc") => {
             println!("cargo:rustc-link-arg-bins=/MANIFEST:EMBED");
             println!(
                 "cargo:rustc-link-arg-bins=/MANIFESTINPUT:{}",
                 manifesto.display()
             );
+            println!("cargo:rustc-link-arg-bins=/MANIFESTUAC:NO");
+            println!("cargo:rustc-link-arg-bins=/DEPENDENTLOADFLAG:0x800");
         }
         // GNU: o manifesto vai num recurso (tipo 24 = RT_MANIFEST) compilado pelo windres.
         Ok("gnu") => embutir_com_windres(&manifesto),
@@ -68,7 +72,13 @@ fn embutir_manifesto() {
     }
 }
 
+/// Variável que deixa o build de Windows seguir sem o `windres` (só para desenvolvimento). Sem ela,
+/// o `.exe` sairia sem `asInvoker` e o Windows o elevaria pelo nome, o que não pode acontecer num
+/// instalador de release (I10).
+const VAR_SEM_WINDRES: &str = "AXARQ_PERMITIR_SEM_WINDRES";
+
 fn embutir_com_windres(manifesto: &Path) {
+    println!("cargo:rerun-if-env-changed={VAR_SEM_WINDRES}");
     let out_dir = PathBuf::from(std::env::var_os("OUT_DIR").expect("OUT_DIR definido pelo cargo"));
     let rc = out_dir.join("instalador.rc");
     let objeto = out_dir.join("manifesto.o");
@@ -90,10 +100,15 @@ fn embutir_com_windres(manifesto: &Path) {
             .unwrap_or(false)
     });
     let Some(windres) = windres else {
-        println!(
-            "cargo:warning=windres do MinGW não encontrado: o instalador.exe sai sem o manifesto (sem asInvoker)"
+        if std::env::var_os(VAR_SEM_WINDRES).is_some() {
+            println!(
+                "cargo:warning=windres do MinGW não encontrado: o .exe sai sem o manifesto (sem asInvoker); permitido por {VAR_SEM_WINDRES}"
+            );
+            return;
+        }
+        panic!(
+            "windres do MinGW não encontrado: sem ele o instalador.exe sai sem o manifesto (sem asInvoker) e o Windows o eleva pelo nome. Instale o binutils do MinGW, ou defina {VAR_SEM_WINDRES} só para desenvolvimento."
         );
-        return;
     };
 
     let resultado = Command::new(windres)
@@ -106,11 +121,11 @@ fn embutir_com_windres(manifesto: &Path) {
         Ok(saida) if saida.status.success() => {
             println!("cargo:rustc-link-arg-bins={}", objeto.display());
         }
-        Ok(saida) => println!(
-            "cargo:warning=windres falhou ao compilar o manifesto ({}): {}",
+        Ok(saida) => panic!(
+            "windres falhou ao compilar o manifesto ({}): {}",
             saida.status,
             String::from_utf8_lossy(&saida.stderr).trim()
         ),
-        Err(e) => println!("cargo:warning=não foi possível rodar {windres}: {e}"),
+        Err(e) => panic!("não foi possível rodar {windres}: {e}"),
     }
 }

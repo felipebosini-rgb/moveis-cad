@@ -244,14 +244,52 @@ pub fn interpretar_relancamento(args: &[String]) -> Relancamento {
     r
 }
 
+/// Prefixo da pasta privada que a desinstalação elevada cria em `%ProgramFiles%\Axiordos\` para a
+/// cópia do `manutencao.exe` (ver `iniciar_copia_elevada`). Só essa pasta é apagada junto.
+pub const PREFIXO_PASTA_DO_DESINSTALADOR: &str = ".desinstalador-";
+
+/// Nome da pasta privada da cópia elevada, com um número aleatório em hexadecimal.
+pub fn nome_da_pasta_do_desinstalador(semente: u64) -> String {
+    format!("{PREFIXO_PASTA_DO_DESINSTALADOR}{semente:016x}")
+}
+
 /// Os argumentos do `cmd.exe` que apaga o próprio executável depois de uns segundos (o `ping` faz
-/// a espera, porque o programa ainda está aberto quando a linha roda). Vai por `raw_arg`, sem as
-/// aspas que o Rust colocaria.
+/// a espera, porque o programa ainda está aberto quando a linha roda). Se o executável está numa
+/// pasta privada de desinstalação (ver [`PREFIXO_PASTA_DO_DESINSTALADOR`]), a pasta também sai
+/// (`rd` sem `/s`: só sai se estiver vazia). Vai por `raw_arg`, sem as aspas que o Rust colocaria.
 pub fn argumentos_para_apagar_depois(exe: &Path) -> String {
-    format!(
-        "/d /c ping -n 3 127.0.0.1 >nul & del \"{}\"",
-        exe.to_string_lossy()
-    )
+    let texto = exe.to_string_lossy();
+    let mut linha = format!("/d /c ping -n 3 127.0.0.1 >nul & del \"{texto}\"");
+    // Texto, e não `Path::parent`: o caminho é do Windows (`\`), também nos testes do Linux.
+    if let Some((pasta, _)) = texto.rsplit_once(['\\', '/'])
+        && let Some((_, nome)) = pasta.rsplit_once(['\\', '/'])
+        && nome.starts_with(PREFIXO_PASTA_DO_DESINSTALADOR)
+    {
+        linha.push_str(&format!(" & rd \"{pasta}\""));
+    }
+    linha
+}
+
+/// O que o processo faz ao fim de uma operação que pediu para abrir o programa instalado.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AberturaDoPrograma {
+    /// Não é administrador: abre o programa aqui, sem elevação.
+    AbrirAqui,
+    /// É administrador e tem pai (`--elevado`): devolve [`CODIGO_CONCLUIDO_ABRIR_PROGRAMA`] para o
+    /// pai abrir o programa sem elevação.
+    DevolverAoPai,
+    /// É administrador sem pai (rodou como administrador direto): não abre nada.
+    NaoAbrir,
+}
+
+/// Decide como abrir o programa ao fim (I6): nunca como administrador. `administrador` é
+/// `sou_administrador()`; `tem_pai` é `true` no filho elevado relançado pelo pai.
+pub fn decidir_abertura(administrador: bool, tem_pai: bool) -> AberturaDoPrograma {
+    match (administrador, tem_pai) {
+        (false, _) => AberturaDoPrograma::AbrirAqui,
+        (true, true) => AberturaDoPrograma::DevolverAoPai,
+        (true, false) => AberturaDoPrograma::NaoAbrir,
+    }
 }
 
 /// Nome da cópia temporária do `manutencao.exe`, com um número aleatório em hexadecimal.
@@ -324,14 +362,19 @@ mod windows_impl {
     use windows_sys::Win32::Security::{
         GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation,
     };
+    use windows_sys::Win32::Storage::FileSystem::CreateDirectoryW;
+    use windows_sys::Win32::System::Console::{ATTACH_PARENT_PROCESS, AttachConsole};
     use windows_sys::Win32::System::DataExchange::{
         CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData,
     };
-    use windows_sys::Win32::System::LibraryLoader::LoadLibraryW;
+    use windows_sys::Win32::System::LibraryLoader::{
+        LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW, SetDefaultDllDirectories,
+    };
     use windows_sys::Win32::System::Memory::{
         GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock,
     };
     use windows_sys::Win32::System::Ole::CF_UNICODETEXT;
+    use windows_sys::Win32::System::SystemInformation::GetSystemDirectoryW;
     use windows_sys::Win32::System::Threading::{
         CREATE_NO_WINDOW, GetCurrentProcess, GetExitCodeProcess, INFINITE, OpenProcessToken,
         WaitForSingleObject,
@@ -340,13 +383,15 @@ mod windows_impl {
         SEE_MASK_NOASYNC, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW, ShellExecuteExW,
     };
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        SPI_GETCLIENTAREAANIMATION, SW_SHOWNORMAL, SystemParametersInfoW,
+        MB_ICONERROR, MB_OK, MessageBoxW, SPI_GETCLIENTAREAANIMATION, SW_SHOWNORMAL,
+        SystemParametersInfoW,
     };
 
     use super::{
         Adaptador, ErroProcesso, FimDoFilho, Resultado, SuporteGrafico,
         argumentos_para_apagar_depois, escolher_adaptador, falha_io, fim_do_filho,
-        montar_linha_de_comando, nome_da_copia_temporaria, nome_da_placa,
+        montar_linha_de_comando, nome_da_copia_temporaria, nome_da_pasta_do_desinstalador,
+        nome_da_placa,
     };
 
     /// Texto UTF-16 terminado em zero, como o Windows quer.
@@ -449,45 +494,77 @@ mod windows_impl {
         }
     }
 
-    /// Copia este executável para %TEMP% com um nome aleatório e devolve o caminho da cópia.
-    fn copiar_para_temporario() -> io::Result<PathBuf> {
+    /// Copia este executável para `pasta` com um nome aleatório e devolve o caminho da cópia.
+    fn copiar_para(pasta: &Path) -> io::Result<PathBuf> {
         let origem = std::env::current_exe()?;
-        let destino = std::env::temp_dir().join(nome_da_copia_temporaria(semente()));
+        let destino = pasta.join(nome_da_copia_temporaria(semente()));
         fs::copy(&origem, &destino)?;
         Ok(destino)
     }
 
-    /// Autocópia para desinstalar: copia este executável para %TEMP% e o relança com
-    /// `--copia-temporaria --pasta <p> --acao <acao>` e os `extras` (por exemplo, `--apagar-config`),
-    /// sem esperar. Com `elevada`, a cópia sobe pelo verbo `runas` (`--elevado` também entra na
-    /// linha), para o Windows pedir a permissão uma vez só. Quem chama deve sair logo em seguida;
-    /// a cópia faz o trabalho e se apaga ao fim (ver [`apagar_ao_sair`]).
-    pub fn iniciar_copia_temporaria(
-        pasta: &Path,
-        acao: &str,
-        extras: &[String],
-        elevada: bool,
-    ) -> Resultado<()> {
-        let copia = copiar_para_temporario().map_err(falha_io)?;
-        let args = super::argumentos_do_relancamento(acao, pasta, elevada, true, extras);
-        if elevada {
-            let processo = iniciar_elevado(&copia, &args)?;
-            // SAFETY: handle recebido do ShellExecuteExW; a cópia não é esperada, então só se fecha.
-            unsafe { CloseHandle(processo) };
-            return Ok(());
-        }
+    /// Autocópia para desinstalar **sem elevação** (Só para mim): copia este executável para
+    /// %TEMP% e o relança com `--copia-temporaria --acao <acao> --pasta <p>` e os `extras` (por
+    /// exemplo, `--apagar-config`), sem esperar. Quem chama deve sair logo em seguida; a cópia faz
+    /// o trabalho e se apaga ao fim (ver [`apagar_ao_sair`]). Não serve para instalação de todos
+    /// os usuários: essa usa [`iniciar_copia_elevada`], numa pasta protegida.
+    pub fn iniciar_copia_temporaria(pasta: &Path, acao: &str, extras: &[String]) -> Resultado<()> {
+        let temporario = std::env::temp_dir();
+        let copia = copiar_para(&temporario).map_err(falha_io)?;
+        let args = super::argumentos_do_relancamento(acao, pasta, false, true, extras);
         Command::new(&copia)
             .args(&args)
-            .current_dir(copia.parent().unwrap_or(Path::new("\\")))
+            .current_dir(&temporario)
             .spawn()
             .map_err(falha_io)?;
         Ok(())
     }
 
+    /// Desinstalação de todos os usuários, já elevada: cria uma pasta nova ao lado da instalação
+    /// (`%ProgramFiles%\Axiordos\.desinstalador-<aleatório>`, que herda a ACL de só
+    /// administradores), copia este executável para lá e o executa, sem novo aviso do Windows,
+    /// com `--copia-temporaria`. Espera a cópia terminar e devolve o código de saída dela, para o
+    /// pai só remover a configuração quando a desinstalação deu certo. A cópia se apaga ao fim.
+    pub fn iniciar_copia_elevada(pasta: &Path, acao: &str, extras: &[String]) -> Resultado<u32> {
+        let base = pasta.parent().ok_or_else(|| ErroProcesso::Falha {
+            codigo: 0,
+            detalhe: "a pasta da instalação não tem pasta de cima".into(),
+        })?;
+        let privada = base.join(nome_da_pasta_do_desinstalador(semente()));
+        // SAFETY: caminho UTF-16 terminado em zero que vive até a chamada voltar; sem atributos de
+        // segurança próprios, então a pasta herda a ACL da pasta de cima.
+        let criada = unsafe { CreateDirectoryW(caminho_wide(&privada).as_ptr(), ptr::null()) };
+        if criada == 0 {
+            return Err(falha_io(io::Error::last_os_error()));
+        }
+        let copia = copiar_para(&privada).map_err(falha_io)?;
+        let args = super::argumentos_do_relancamento(acao, pasta, false, true, extras);
+        let mut filho = Command::new(&copia)
+            .args(&args)
+            .current_dir(&privada)
+            .spawn()
+            .map_err(falha_io)?;
+        let estado = filho.wait().map_err(falha_io)?;
+        Ok(estado.code().unwrap_or(1) as u32)
+    }
+
+    /// Caminho absoluto do `cmd.exe` (`%SystemRoot%\System32\cmd.exe`), para não buscar um
+    /// `cmd.exe` plantado na pasta do programa ou no PATH.
+    fn cmd_do_sistema() -> io::Result<PathBuf> {
+        let mut pasta = [0u16; 260];
+        // SAFETY: o buffer tem `pasta.len()` UTF-16 e a função devolve o tamanho gravado (sem o
+        // zero final), ou zero em caso de erro.
+        let tamanho = unsafe { GetSystemDirectoryW(pasta.as_mut_ptr(), pasta.len() as u32) };
+        if tamanho == 0 || tamanho as usize >= pasta.len() {
+            return Err(io::Error::other("não achei a pasta System32"));
+        }
+        let texto = String::from_utf16_lossy(&pasta[..tamanho as usize]);
+        Ok(PathBuf::from(texto).join("cmd.exe"))
+    }
+
     /// Agenda o apagamento de `exe` em segundo plano (sem janela) e volta na hora. Se falhar, a
     /// cópia fica em %TEMP%, o que é aceitável.
     pub fn apagar_ao_sair(exe: &Path) -> Resultado<()> {
-        Command::new("cmd.exe")
+        Command::new(cmd_do_sistema().map_err(falha_io)?)
             .raw_arg(argumentos_para_apagar_depois(exe))
             .creation_flags(CREATE_NO_WINDOW)
             .stdin(Stdio::null())
@@ -580,8 +657,10 @@ mod windows_impl {
     fn vulkan_instalado() -> bool {
         let nome = wide("vulkan-1.dll");
         // SAFETY: o nome é UTF-16 terminado em zero; o módulo carregado é liberado logo depois.
+        // Só a pasta System32 é procurada (sem a pasta do exe, que o usuário pode escrever).
         unsafe {
-            let modulo = LoadLibraryW(nome.as_ptr());
+            let modulo =
+                LoadLibraryExW(nome.as_ptr(), ptr::null_mut(), LOAD_LIBRARY_SEARCH_SYSTEM32);
             if modulo.is_null() {
                 return false;
             }
@@ -598,6 +677,39 @@ mod windows_impl {
             adaptador: escolhido.map(|a| a.nome.clone()),
             directx12: escolhido.is_some_and(|a| a.directx12),
             vulkan: vulkan_instalado(),
+        }
+    }
+
+    /// Só carrega DLLs de System32 a partir daqui (o início do `main`). As importações estáticas
+    /// já carregadas antes do `main` ficam de fora: ver o `build.rs` (`/DEPENDENTLOADFLAG`).
+    pub fn endurecer_busca_de_dlls() {
+        // SAFETY: função sem ponteiros; só muda a lista de pastas de busca deste processo.
+        unsafe {
+            SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32);
+        }
+    }
+
+    /// Liga a saída ao terminal que chamou (quando há um), porque o `.exe` é do subsistema de
+    /// janela e não tem console próprio. Sem terminal, não faz nada.
+    pub fn anexar_ao_terminal() {
+        // SAFETY: sem ponteiros; falha (sem terminal pai) só deixa a saída sem console.
+        unsafe {
+            AttachConsole(ATTACH_PARENT_PROCESS);
+        }
+    }
+
+    /// Mostra um erro numa caixa do Windows (o processo de janela não tem console para escrever).
+    pub fn mostrar_erro(texto: &str) {
+        let titulo = wide("Axiordos Arq");
+        let corpo = wide(texto);
+        // SAFETY: os vetores UTF-16 terminados em zero vivem até a chamada voltar; janela nula.
+        unsafe {
+            MessageBoxW(
+                ptr::null_mut(),
+                corpo.as_ptr(),
+                titulo.as_ptr(),
+                MB_OK | MB_ICONERROR,
+            );
         }
     }
 
@@ -620,7 +732,8 @@ mod windows_impl {
 
 #[cfg(windows)]
 pub use windows_impl::{
-    abrir_programa, apagar_ao_sair, copiar_texto, iniciar_copia_temporaria, reduzir_movimento,
+    abrir_programa, anexar_ao_terminal, apagar_ao_sair, copiar_texto, endurecer_busca_de_dlls,
+    iniciar_copia_elevada, iniciar_copia_temporaria, mostrar_erro, reduzir_movimento,
     relancar_elevado, sou_administrador, suporte_grafico,
 };
 
@@ -647,13 +760,28 @@ pub fn relancar_elevado(_args: &[String]) -> Resultado<FimDoFilho> {
 
 /// Stub fora do Windows: não copia nada.
 #[cfg(not(windows))]
-pub fn iniciar_copia_temporaria(
-    _pasta: &Path,
-    _acao: &str,
-    _extras: &[String],
-    _elevada: bool,
-) -> Resultado<()> {
+pub fn iniciar_copia_temporaria(_pasta: &Path, _acao: &str, _extras: &[String]) -> Resultado<()> {
     Err(so_no_windows())
+}
+
+/// Stub fora do Windows: não copia nada.
+#[cfg(not(windows))]
+pub fn iniciar_copia_elevada(_pasta: &Path, _acao: &str, _extras: &[String]) -> Resultado<u32> {
+    Err(so_no_windows())
+}
+
+/// Stub fora do Windows: não há DLLs a endurecer.
+#[cfg(not(windows))]
+pub fn endurecer_busca_de_dlls() {}
+
+/// Stub fora do Windows: a saída já vai para o terminal.
+#[cfg(not(windows))]
+pub fn anexar_ao_terminal() {}
+
+/// Stub fora do Windows: o erro vai para a saída de erro.
+#[cfg(not(windows))]
+pub fn mostrar_erro(texto: &str) {
+    eprintln!("{texto}");
 }
 
 /// Stub fora do Windows: não apaga nada.
@@ -826,6 +954,38 @@ mod testes {
         );
         assert_eq!(fim_do_filho(CODIGO_ERRO), FimDoFilho::Falhou(1));
         assert_eq!(fim_do_filho(99), FimDoFilho::Falhou(99));
+    }
+
+    #[test]
+    fn apagar_depois_leva_a_pasta_privada_de_desinstalacao() {
+        let exe = Path::new(
+            "C:\\Program Files\\Axiordos\\.desinstalador-00000000000000ab\\manutencao.exe",
+        );
+        assert_eq!(
+            argumentos_para_apagar_depois(exe),
+            "/d /c ping -n 3 127.0.0.1 >nul & del \"C:\\Program Files\\Axiordos\\.desinstalador-00000000000000ab\\manutencao.exe\" & rd \"C:\\Program Files\\Axiordos\\.desinstalador-00000000000000ab\""
+        );
+        // Uma pasta comum (ex.: %TEMP%) nunca é apagada junto.
+        let temp = Path::new("C:\\Users\\ana\\AppData\\Local\\Temp\\AxiordosArq-manutencao-1.exe");
+        assert!(!argumentos_para_apagar_depois(temp).contains(" rd "));
+        assert_eq!(
+            nome_da_pasta_do_desinstalador(0xab),
+            ".desinstalador-00000000000000ab"
+        );
+    }
+
+    #[test]
+    fn decidir_abertura_nunca_abre_como_administrador() {
+        assert_eq!(
+            decidir_abertura(false, false),
+            AberturaDoPrograma::AbrirAqui
+        );
+        assert_eq!(decidir_abertura(false, true), AberturaDoPrograma::AbrirAqui);
+        assert_eq!(
+            decidir_abertura(true, true),
+            AberturaDoPrograma::DevolverAoPai
+        );
+        assert_eq!(decidir_abertura(true, false), AberturaDoPrograma::NaoAbrir);
     }
 
     #[test]

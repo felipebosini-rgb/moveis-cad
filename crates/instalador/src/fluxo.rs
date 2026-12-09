@@ -668,6 +668,12 @@ impl Fluxo {
     /// Aplica um clique. Devolve o comando que o `main` deve executar, se houver. Um gesto que
     /// não cabe na tela atual não faz nada e devolve `None`.
     pub fn acionar(&mut self, gesto: Gesto) -> Option<Comando> {
+        // Enquanto há operação ou desfazer em curso, nada que feche o instalador vale (I3). O
+        // Cancelar da própria andamento pede o cancelamento e continua valendo.
+        let fecha = matches!(gesto, Gesto::Fechar | Gesto::Cancelar);
+        if self.em_curso() && fecha && (self.tela, gesto) != (Tela::Andamento, Gesto::Cancelar) {
+            return None;
+        }
         match (self.tela, gesto) {
             (Tela::Boasvindas, Gesto::Comecar) => {
                 if self.comecar_habilitado() {
@@ -751,7 +757,7 @@ impl Fluxo {
                     None
                 }
             }
-            (Tela::Manutencao, Gesto::Fechar) => Some(Comando::Fechar {
+            (Tela::Manutencao | Tela::Erro, Gesto::Fechar) => Some(Comando::Fechar {
                 abrir_programa: None,
             }),
             (Tela::Manutencao, Gesto::EscolherAcao(operacao)) => {
@@ -978,7 +984,12 @@ impl Fluxo {
     pub fn botoes(&self) -> Vec<BotaoVista> {
         match self.tela {
             Tela::Boasvindas => vec![
-                botao(Gesto::Cancelar, "Cancelar", true, Estilo::Secundario),
+                botao(
+                    Gesto::Cancelar,
+                    "Cancelar",
+                    !self.em_curso(),
+                    Estilo::Secundario,
+                ),
                 botao(
                     Gesto::Comecar,
                     "Começar",
@@ -1026,6 +1037,12 @@ impl Fluxo {
                     ));
                 }
                 botoes.push(botao(
+                    Gesto::Fechar,
+                    "Fechar",
+                    !self.em_curso(),
+                    Estilo::Secundario,
+                ));
+                botoes.push(botao(
                     Gesto::TentarDeNovo,
                     "Tentar de novo",
                     self.pode_tentar_de_novo(),
@@ -1034,7 +1051,12 @@ impl Fluxo {
                 botoes
             }
             Tela::Manutencao => vec![
-                botao(Gesto::Fechar, "Fechar", true, Estilo::Secundario),
+                botao(
+                    Gesto::Fechar,
+                    "Fechar",
+                    !self.em_curso(),
+                    Estilo::Secundario,
+                ),
                 botao(Gesto::Continuar, "Continuar", true, Estilo::Primario),
             ],
             Tela::Confirmar => {
@@ -1228,7 +1250,60 @@ impl Fluxo {
     }
 
     fn pode_tentar_de_novo(&self) -> bool {
-        self.ultimo_pedido.is_some() && !self.em_curso()
+        (self.ultimo_pedido.is_some() || self.falha_na_abertura()) && !self.em_curso()
+    }
+
+    /// A tela de erro veio da abertura (recuperação, pacote, pedido sem instalação). Não há
+    /// operação para repetir: "Tentar de novo" refaz a abertura, na janela (ver `telas`).
+    pub fn falha_na_abertura(&self) -> bool {
+        self.tela == Tela::Erro && self.ultimo_pedido.is_none() && self.erro.is_some()
+    }
+
+    /// Título e texto da tela de erro, conforme o tipo da falha e a operação que falhou (I9).
+    pub fn texto_do_erro(&self) -> (&'static str, &'static str) {
+        let Some(erro) = &self.erro else {
+            return ("", "");
+        };
+        match erro.codigo {
+            Codigo::Recuperacao => (
+                "Não foi possível terminar a operação anterior",
+                "Uma operação anterior foi interrompida e não pôde ser desfeita. Parte dos arquivos pode ter ficado pela metade. Tente de novo; se continuar, feche o instalador e tente outra vez depois.",
+            ),
+            Codigo::Windows => (
+                "O Windows não concluiu o pedido",
+                "O Windows recusou ou interrompeu a ação, por exemplo a permissão de administrador. Veja os detalhes abaixo.",
+            ),
+            Codigo::PacoteAusente => (
+                "O programa não está neste instalador",
+                "Este instalador não tem o programa dentro. Use o instalador completo, ou o pacote indicado nos detalhes.",
+            ),
+            Codigo::PastaOcupada | Codigo::ProgramaEmUso => (
+                "A pasta ou o programa está em uso",
+                "Feche o Axiordos Arq e outros programas que usem a pasta, e tente de novo.",
+            ),
+            _ => match self.ultima_operacao {
+                Some(Operacao::Instalar) => (
+                    "A instalação não terminou",
+                    "Não foi possível gravar na pasta escolhida. Nada ficou pela metade: o instalador desfez o que tinha copiado.",
+                ),
+                Some(Operacao::Atualizar) => (
+                    "A atualização não terminou",
+                    "O instalador desfez o que tinha copiado. Veja os detalhes abaixo.",
+                ),
+                Some(Operacao::Reparar) => (
+                    "O reparo não terminou",
+                    "O instalador desfez o que tinha copiado. Veja os detalhes abaixo.",
+                ),
+                Some(Operacao::Desinstalar) => (
+                    "A desinstalação não terminou",
+                    "Nem tudo foi removido. Veja os detalhes abaixo e tente de novo.",
+                ),
+                None => (
+                    "Não foi possível continuar",
+                    "Veja os detalhes abaixo. Tente de novo ou feche o instalador.",
+                ),
+            },
+        }
     }
 
     fn pode_abrir_programa(&self) -> bool {
@@ -1942,17 +2017,91 @@ mod testes {
     }
 
     #[test]
-    fn erro_ao_abrir_desabilita_tentar_de_novo() {
+    fn erro_ao_abrir_tem_tentar_de_novo_e_fechar() {
         let mut f = Fluxo::novo(entrada(10 * GB, None, true));
         f.falha_ao_abrir(Erro::new(Codigo::Registro, "registro"));
         assert_eq!(f.tela(), Tela::Erro);
+        assert!(f.falha_na_abertura());
+        // Não há pedido para repetir: a janela refaz a abertura (`telas::recomecar`).
         assert_eq!(f.acionar(Gesto::TentarDeNovo), None);
         assert_eq!(f.tela(), Tela::Erro);
-        let tentar = f
-            .botoes()
-            .into_iter()
-            .find(|b| b.gesto == Gesto::TentarDeNovo);
-        assert_eq!(tentar.map(|b| b.habilitado), Some(false));
+        let botoes = f.botoes();
+        let tentar = botoes.iter().find(|b| b.gesto == Gesto::TentarDeNovo);
+        assert_eq!(tentar.map(|b| b.habilitado), Some(true));
+        assert!(botoes.iter().any(|b| b.gesto == Gesto::Fechar && b.habilitado));
+        assert!(matches!(
+            f.acionar(Gesto::Fechar),
+            Some(Comando::Fechar { abrir_programa: None })
+        ));
+    }
+
+    /// B1: a tela de erro da abertura tem saída (Fechar) e tentativa (Tentar de novo).
+    #[test]
+    fn erro_da_recuperacao_na_abertura_tem_saida() {
+        let mut f = Fluxo::novo(entrada(10 * GB, Some("1.2.0"), true));
+        f.falha_ao_abrir(Erro::new(Codigo::Recuperacao, "diário pela metade"));
+        assert_eq!(f.tela(), Tela::Erro);
+        let rotulos: Vec<&str> = f.botoes().iter().map(|b| b.rotulo).collect();
+        assert_eq!(rotulos, ["Copiar detalhes", "Fechar", "Tentar de novo"]);
+        assert_eq!(f.texto_do_erro().0, "Não foi possível terminar a operação anterior");
+    }
+
+    /// I9: título e texto conforme a falha e a operação.
+    #[test]
+    fn texto_do_erro_muda_conforme_a_falha_e_a_operacao() {
+        let mut f = ate_local(10 * GB, true);
+        f.acionar(Gesto::Instalar);
+        f.evento(Evento::Falhou(Erro::new(Codigo::Windows, "UAC recusado")));
+        assert_ne!(f.texto_do_erro().1, "Não foi possível gravar na pasta escolhida. Nada ficou pela metade: o instalador desfez o que tinha copiado.");
+        assert_eq!(f.texto_do_erro().0, "O Windows não concluiu o pedido");
+
+        let mut f = ate_local(10 * GB, true);
+        f.acionar(Gesto::Instalar);
+        f.evento(Evento::Falhou(Erro::new(Codigo::Arquivo, "falha")));
+        assert_eq!(f.texto_do_erro().0, "A instalação não terminou");
+
+        let mut f = manutencao_confirmando("1.2.0", Operacao::Desinstalar);
+        f.acionar(Gesto::Confirmar);
+        f.evento(Evento::Falhou(Erro::new(Codigo::Arquivo, "falha")));
+        assert_eq!(f.texto_do_erro().0, "A desinstalação não terminou");
+
+        let mut f = Fluxo::novo(entrada(10 * GB, None, true));
+        f.falha_ao_abrir(Erro::new(Codigo::PacoteAusente, "sem pacote"));
+        assert_eq!(f.texto_do_erro().0, "O programa não está neste instalador");
+    }
+
+    /// I3: com operação em curso, Fechar e Cancelar das boas-vindas e da manutenção não valem.
+    #[test]
+    fn fechar_durante_o_desfazer_nao_e_aceito() {
+        let mut f = manutencao_confirmando("1.2.0", Operacao::Reparar);
+        assert!(f.acionar(Gesto::Confirmar).is_some());
+        assert_eq!(f.acionar(Gesto::Cancelar), Some(Comando::CancelarOperacao));
+        assert!(f.em_curso(), "a operação ainda está desfazendo");
+        assert_eq!(f.tela(), Tela::Manutencao);
+        let fechar = f.botoes().into_iter().find(|b| b.gesto == Gesto::Fechar).unwrap();
+        assert!(!fechar.habilitado);
+        assert_eq!(f.acionar(Gesto::Fechar), None);
+        assert_eq!(f.acionar(Gesto::Cancelar), None);
+        assert!(f.em_curso());
+
+        // Mesmo caminho pela instalação: Cancelar nas boas-vindas não vale.
+        let mut f = ate_local(10 * GB, false);
+        assert!(f.acionar(Gesto::Instalar).is_some());
+        f.acionar(Gesto::Cancelar);
+        f.acionar(Gesto::Voltar);
+        f.acionar(Gesto::Voltar);
+        assert_eq!(f.tela(), Tela::Boasvindas);
+        assert!(f.em_curso());
+        assert_eq!(f.acionar(Gesto::Cancelar), None);
+        let cancelar = f.botoes().into_iter().find(|b| b.gesto == Gesto::Cancelar).unwrap();
+        assert!(!cancelar.habilitado);
+    }
+
+    /// Sem operação, Fechar da manutenção continua valendo (o laço termina).
+    #[test]
+    fn fechar_sem_operacao_fecha() {
+        let mut f = Fluxo::novo(entrada(10 * GB, Some("1.2.0"), false));
+        assert!(matches!(f.acionar(Gesto::Fechar), Some(Comando::Fechar { .. })));
     }
 
     #[test]

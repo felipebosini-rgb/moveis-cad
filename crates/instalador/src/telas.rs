@@ -20,7 +20,8 @@ use instalador::instalacao::Instalacao;
 use instalador::local::{self, Ambiente, Escopo};
 use instalador::pacote::{NOME_PROGRAMA, Pacote};
 use instalador::processo::{
-    self, CODIGO_CONCLUIDO_ABRIR_PROGRAMA, CODIGO_ERRO, ErroProcesso, FimDoFilho,
+    self, AberturaDoPrograma, CODIGO_CONCLUIDO_ABRIR_PROGRAMA, CODIGO_ERRO, ErroProcesso,
+    FimDoFilho,
 };
 use instalador::sistema::{self, Sistema};
 use instalador::transacao::{self, Andamento, Contexto, Injecao, Relatorio};
@@ -87,7 +88,16 @@ struct Ponte {
     codigo: u8,
     /// Mantém o timer da dica vivo enquanto a janela existe.
     _dicas: slint::Timer,
+    /// Número da tela mostrada; muda a cada troca de tela. Os botões levam o número (I4).
+    geracao: i32,
+    /// Tela que a janela mostra agora, para saber quando a geração muda.
+    tela_mostrada: Option<Tela>,
+    /// Quando a tela atual foi mostrada: cliques logo depois da troca são ignorados (I4).
+    trocada_em: std::time::Instant,
 }
+
+/// Cliques nos botões são ignorados por este tempo depois de uma troca de tela (I4).
+const PRAZO_DO_CLIQUE: Duration = Duration::from_millis(300);
 
 thread_local! {
     static PONTE: RefCell<Option<Ponte>> = const { RefCell::new(None) };
@@ -102,18 +112,7 @@ pub fn abrir(inicio: Inicio) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let (entrada, erro_inicial) = montar(&inicio);
-    let mut fluxo = Fluxo::novo(entrada.clone());
-    if let Some(erro) = erro_inicial {
-        fluxo.falha_ao_abrir(erro);
-    } else if let Some(acao) = inicio.acao
-        && !fluxo.abrir_na_acao(acao)
-    {
-        fluxo.falha_ao_abrir(Erro::new(
-            Codigo::Registro,
-            "Não há instalação do Axiordos Arq para esta ação.",
-        ));
-    }
+    let (fluxo, entrada) = fluxo_inicial(&inicio);
     janela.set_versao(versao_da(&entrada).into());
     janela.set_versao_nova(entrada.pacote.versao.clone().into());
     janela.set_animar(!processo::reduzir_movimento());
@@ -128,6 +127,11 @@ pub fn abrir(inicio: Inicio) -> ExitCode {
             .collect(),
     ));
     ligar(&janela);
+    // O X e o Alt+F4 passam por `fechar_pela_janela`: com operação em curso, nada fecha (I2 e I3).
+    janela.window().on_close_requested(|| {
+        fechar_pela_janela();
+        slint::CloseRequestResponse::KeepWindowShown
+    });
 
     let dicas = slint::Timer::default();
     dicas.start(slint::TimerMode::Repeated, INTERVALO_DICA, gesto_da_dica);
@@ -140,6 +144,9 @@ pub fn abrir(inicio: Inicio) -> ExitCode {
             cancelar: None,
             codigo: 0,
             _dicas: dicas,
+            geracao: 0,
+            tela_mostrada: None,
+            trocada_em: std::time::Instant::now(),
         })
     });
     atualizar();
@@ -160,6 +167,41 @@ pub fn abrir(inicio: Inicio) -> ExitCode {
     ExitCode::from(codigo)
 }
 
+/// O fluxo da abertura: a instalação achada, o erro de abertura (se houver) e a ação pedida pela
+/// linha de comando. Também usado por "Tentar de novo" na tela de erro da abertura.
+fn fluxo_inicial(inicio: &Inicio) -> (Fluxo, fluxo::Entrada) {
+    let (entrada, erro_inicial) = montar(inicio);
+    let mut fluxo = Fluxo::novo(entrada.clone());
+    if let Some(erro) = erro_inicial {
+        fluxo.falha_ao_abrir(erro);
+    } else if let Some(acao) = inicio.acao
+        && !fluxo.abrir_na_acao(acao)
+    {
+        fluxo.falha_ao_abrir(Erro::new(
+            Codigo::Registro,
+            "Não há instalação do Axiordos Arq para esta ação.",
+        ));
+    }
+    (fluxo, entrada)
+}
+
+/// "Tentar de novo" numa falha da abertura: refaz a abertura inteira (pacote, recuperação e a
+/// instalação achada) e troca o fluxo da janela.
+fn recomecar() {
+    let Some(inicio) = com_ponte(|p| p.inicio.clone()) else {
+        return;
+    };
+    let (fluxo, entrada) = fluxo_inicial(&inicio);
+    com_ponte(|p| {
+        p.fluxo = fluxo;
+        let _ = p.janela.set_versao(versao_da(&entrada).into());
+        let _ = p
+            .janela
+            .set_versao_nova(entrada.pacote.versao.clone().into());
+    });
+    atualizar();
+}
+
 /// Roda `f` com a ponte da janela. `None` quando a janela já foi fechada.
 ///
 /// Não chame `gesto`, `atualizar` ou outra função deste módulo dentro de `f`: elas também
@@ -170,60 +212,68 @@ fn com_ponte<R>(f: impl FnOnce(&mut Ponte) -> R) -> Option<R> {
 
 /// Copia o estado do `Fluxo` para as propriedades da janela.
 fn atualizar() {
-    com_ponte(|p| atualizar_janela(&p.fluxo, &p.janela));
+    com_ponte(|p| {
+        let tela = p.fluxo.tela();
+        if p.tela_mostrada != Some(tela) {
+            p.tela_mostrada = Some(tela);
+            p.geracao += 1;
+            p.trocada_em = std::time::Instant::now();
+        }
+        atualizar_janela(&p.fluxo, &p.janela, p.geracao);
+    });
 }
 
 /// Copia o estado do `Fluxo` para as propriedades da janela. Não mexe nas propriedades de
 /// configuração (versão, créditos, animação), que são preenchidas uma vez na abertura.
-pub fn atualizar_janela(fluxo: &Fluxo, janela: &JanelaInstalador) {
+pub fn atualizar_janela(fluxo: &Fluxo, janela: &JanelaInstalador, geracao: i32) {
     janela.set_tela(indice_da_tela(fluxo.tela()));
     janela.set_rodape(fluxo.rodape().into());
-    janela.set_passos(modelo(
-        fluxo
-            .passos()
-            .into_iter()
-            .map(|p| Passo {
-                numero: p.numero.into(),
-                nome: p.nome.into(),
-                feito: p.situacao == Situacao::Feita,
-                atual: p.situacao == Situacao::Agora,
-            })
-            .collect(),
-    ));
+    // Os modelos só são trocados quando o conteúdo muda (I5): trocar recria as linhas da janela.
+    let passos = fluxo
+        .passos()
+        .into_iter()
+        .map(|p| Passo {
+            numero: p.numero.into(),
+            nome: p.nome.into(),
+            feito: p.situacao == Situacao::Feita,
+            atual: p.situacao == Situacao::Agora,
+        })
+        .collect();
+    trocar_se_mudou(janela.get_passos(), passos, |m| janela.set_passos(m));
 
     // Boas-vindas.
-    janela.set_requisitos(modelo(
-        fluxo
-            .requisitos()
-            .into_iter()
-            .enumerate()
-            .map(|(i, r)| Requisito {
-                nome: r.nome.into(),
-                valor: r.valor.into(),
-                atende: r.atende,
-                aviso: if r.atende {
-                    "".into()
-                } else {
-                    aviso_do_requisito(i).into()
-                },
-            })
-            .collect(),
-    ));
-    // Barra de baixo: a lista inteira vem do `Fluxo`. O `gesto` de cada item é a posição dele na
-    // lista; `on_botao_clicado` volta a posição para o `Gesto` (ver `ligar`).
-    janela.set_botoes(modelo(
-        fluxo
-            .botoes()
-            .into_iter()
-            .enumerate()
-            .map(|(posicao, b)| BotaoTela {
-                gesto: posicao as i32,
-                texto: b.rotulo.into(),
-                habilitado: b.habilitado,
-                estilo: codigo_do_estilo(b.estilo),
-            })
-            .collect(),
-    ));
+    let requisitos = fluxo
+        .requisitos()
+        .into_iter()
+        .enumerate()
+        .map(|(i, r)| Requisito {
+            nome: r.nome.into(),
+            valor: r.valor.into(),
+            atende: r.atende,
+            aviso: if r.atende {
+                "".into()
+            } else {
+                aviso_do_requisito(i).into()
+            },
+        })
+        .collect();
+    trocar_se_mudou(janela.get_requisitos(), requisitos, |m| {
+        janela.set_requisitos(m);
+    });
+    // Barra de baixo: a lista inteira vem do `Fluxo`. Cada botão leva o código do gesto e a
+    // geração da tela; `on_botao_clicado` só aceita o clique de um botão que ainda existe (I4).
+    let botoes = fluxo
+        .botoes()
+        .into_iter()
+        .map(|b| BotaoTela {
+            gesto: codigo_do_gesto(b.gesto),
+            geracao,
+            texto: b.rotulo.into(),
+            habilitado: b.habilitado,
+            estilo: codigo_do_estilo(b.estilo),
+        })
+        .collect();
+    trocar_se_mudou(janela.get_botoes(), botoes, |m| janela.set_botoes(m));
 
     // Licença.
     janela.set_aba_creditos(fluxo.aba() == Aba::Creditos);
@@ -232,18 +282,17 @@ pub fn atualizar_janela(fluxo: &Fluxo, janela: &JanelaInstalador) {
     // Local.
     janela.set_para_todos(fluxo.escopo() == Escopo::TodosUsuarios);
     janela.set_pasta(fluxo.pasta().display().to_string().into());
-    janela.set_opcoes(modelo(
-        fluxo
-            .opcoes()
-            .into_iter()
-            .map(|o| Opcao {
-                nome: o.nome.into(),
-                nota: o.nota.into(),
-                ligado: o.ligado,
-                habilitada: o.disponivel,
-            })
-            .collect(),
-    ));
+    let opcoes = fluxo
+        .opcoes()
+        .into_iter()
+        .map(|o| Opcao {
+            nome: o.nome.into(),
+            nota: o.nota.into(),
+            ligado: o.ligado,
+            habilitada: o.disponivel,
+        })
+        .collect();
+    trocar_se_mudou(janela.get_opcoes(), opcoes, |m| janela.set_opcoes(m));
 
     atualizar_andamento(fluxo, janela);
 
@@ -275,23 +324,25 @@ pub fn atualizar_janela(fluxo: &Fluxo, janela: &JanelaInstalador) {
                 .map_or_else(String::new, |r| r.display().to_string())
                 .into(),
         );
+        let (titulo, texto) = fluxo.texto_do_erro();
+        janela.set_erro_titulo(titulo.into());
+        janela.set_erro_texto(texto.into());
     }
 
     // Manutenção.
     janela.set_acao(id_da_acao(fluxo.acao()).into());
-    janela.set_acoes(modelo(
-        fluxo
-            .acoes()
-            .into_iter()
-            .map(|a| Acao {
-                id: id_da_acao(a.operacao).into(),
-                nome: a.nome.into(),
-                texto: a.texto.into(),
-                selo: a.selo.unwrap_or_default().into(),
-                icone: icone_da_acao(a.operacao).into(),
-            })
-            .collect(),
-    ));
+    let acoes = fluxo
+        .acoes()
+        .into_iter()
+        .map(|a| Acao {
+            id: id_da_acao(a.operacao).into(),
+            nome: a.nome.into(),
+            texto: a.texto.into(),
+            selo: a.selo.unwrap_or_default().into(),
+            icone: icone_da_acao(a.operacao).into(),
+        })
+        .collect();
+    trocar_se_mudou(janela.get_acoes(), acoes, |m| janela.set_acoes(m));
 
     // Confirmar.
     let confirmacao = fluxo.confirmacao();
@@ -317,17 +368,16 @@ fn atualizar_andamento(fluxo: &Fluxo, janela: &JanelaInstalador) {
     janela.set_andamento_rotulo(andamento.rotulo.into());
     janela.set_progresso(i32::from(andamento.percentual));
     janela.set_etapa_atual(andamento.etapa_atual.into());
-    janela.set_etapas(modelo(
-        andamento
-            .etapas
-            .into_iter()
-            .map(|e| Etapa {
-                nome: e.nome.into(),
-                feita: e.situacao == Situacao::Feita,
-                agora: e.situacao == Situacao::Agora,
-            })
-            .collect(),
-    ));
+    let etapas = andamento
+        .etapas
+        .into_iter()
+        .map(|e| Etapa {
+            nome: e.nome.into(),
+            feita: e.situacao == Situacao::Feita,
+            agora: e.situacao == Situacao::Agora,
+        })
+        .collect();
+    trocar_se_mudou(janela.get_etapas(), etapas, |m| janela.set_etapas(m));
     let com_dicas = andamento.dica.is_some();
     let esperadas = if com_dicas { fluxo::DICAS.len() } else { 0 };
     if janela.get_dicas().row_count() != esperadas {
@@ -356,8 +406,13 @@ fn montar(inicio: &Inicio) -> (fluxo::Entrada, Option<Erro>) {
             .and_then(|exe| exe.parent().map(Path::to_path_buf))
     });
     let instalacao = achar_instalacao(sistema.as_ref(), pasta_preferida.as_deref());
+    // Sem diário, nada é gravado na pasta ao abrir (B1: a trava criaria arquivo ali). Numa pasta
+    // de todos os usuários sem administrador, a recuperação fica para a próxima operação, que
+    // sobe elevada e recupera antes de tudo.
     let mut erro = None;
     if let Some(i) = &instalacao
+        && instalador::diario::caminho_do_diario(&i.pasta).exists()
+        && !precisa_elevar(i.escopo, processo::sou_administrador(), inicio.elevado())
         && let Err(e) = transacao::recuperar_se_preciso(&i.pasta)
     {
         erro = Some(e);
@@ -485,6 +540,8 @@ pub fn roteiro(
     auto: &Automatico,
     espaco_de: &dyn Fn(&Path) -> u64,
 ) -> Option<Comando> {
+    // Desinstalar pela linha de relançamento começa na Confirmação, que `abrir_na_acao` já levou
+    // a ela; o pai já confirmou, então a operação segue daí (I1).
     match auto.operacao {
         Operacao::Instalar => {
             if fluxo.tela() == Tela::Boasvindas {
@@ -518,14 +575,17 @@ pub fn roteiro(
             fluxo.acionar(Gesto::Instalar)
         }
         _ => {
-            if fluxo.tela() != Tela::Manutencao {
+            let na_confirmacao = fluxo.tela() == Tela::Confirmar && fluxo.acao() == auto.operacao;
+            if fluxo.tela() != Tela::Manutencao && !na_confirmacao {
                 return None;
             }
             if !fluxo.acoes().iter().any(|a| a.operacao == auto.operacao) {
                 return None;
             }
-            fluxo.acionar(Gesto::EscolherAcao(auto.operacao));
-            fluxo.acionar(Gesto::Continuar);
+            if !na_confirmacao {
+                fluxo.acionar(Gesto::EscolherAcao(auto.operacao));
+                fluxo.acionar(Gesto::Continuar);
+            }
             if auto.operacao == Operacao::Desinstalar && fluxo.apagar_config() != auto.apagar_config
             {
                 fluxo.acionar(Gesto::AlternarApagarConfig);
@@ -654,24 +714,32 @@ fn iniciar_operacao(comando: Comando) {
         return;
     };
     let exe = std::env::current_exe().unwrap_or_default();
+    // Apagar a configuração é decisão de quem pediu: o pai (sem elevação) a apaga depois que o
+    // filho elevado termina bem. O filho elevado nunca apaga a configuração (I8).
+    let apagar_config = matches!(&comando, Comando::Desinstalar(p) if p.apagar_config);
+    if precisa_elevar(escopo, processo::sou_administrador(), inicio.elevado())
+        && let Some(mut args) =
+            argumentos_de_relancamento(&comando, inicio.copia(), inicio.pacote.as_deref())
+    {
+        args.retain(|a| a != "--apagar-config");
+        elevar(args, comando.pasta().map(Path::to_path_buf), apagar_config);
+        return;
+    }
     if let Comando::Desinstalar(pedido) = &comando
         && !inicio.copia()
         && e_copia_necessaria(&exe, &pedido.pasta)
     {
-        // Com a instalação de todos os usuários, a cópia já sobe elevada (uma permissão só).
-        let elevada = precisa_elevar(escopo, processo::sou_administrador(), inicio.elevado());
         let extras = opcoes_do_comando(&comando);
-        match processo::iniciar_copia_temporaria(&pedido.pasta, "desinstalar", &extras, elevada) {
+        if escopo == Escopo::TodosUsuarios {
+            // Já elevado: a cópia sobe numa pasta protegida, sem novo aviso do Windows (B2).
+            copia_elevada(pedido.pasta.clone(), extras);
+            return;
+        }
+        // Só para mim: a cópia sai de %TEMP% e roda sem elevação, como o próprio usuário.
+        match processo::iniciar_copia_temporaria(&pedido.pasta, "desinstalar", &extras) {
             Ok(()) => sair(None, 0),
             Err(e) => falha(Erro::new(Codigo::Windows, e.to_string())),
         }
-        return;
-    }
-    if precisa_elevar(escopo, processo::sou_administrador(), inicio.elevado())
-        && let Some(args) =
-            argumentos_de_relancamento(&comando, inicio.copia(), inicio.pacote.as_deref())
-    {
-        elevar(args, comando.pasta().map(Path::to_path_buf));
         return;
     }
     iniciar_thread(comando, inicio.pacote);
@@ -742,27 +810,95 @@ fn falha(erro: Erro) {
 }
 
 /// Esconde a janela e espera o filho elevado. O resultado volta por [`fim_elevacao`].
-fn elevar(args: Vec<String>, pasta: Option<PathBuf>) {
+/// `apagar_config` é a escolha de quem pediu a desinstalação: este processo a aplica no fim.
+fn elevar(args: Vec<String>, pasta: Option<PathBuf>, apagar_config: bool) {
     com_ponte(|p| {
         let _ = p.janela.hide();
     });
     std::thread::spawn(move || {
         let resultado = processo::relancar_elevado(&args);
-        let _ = slint::invoke_from_event_loop(move || fim_elevacao(resultado, pasta));
+        let _ =
+            slint::invoke_from_event_loop(move || fim_elevacao(resultado, pasta, apagar_config));
     });
+}
+
+/// Desinstalação de todos os usuários já elevada: a cópia do `manutencao.exe` sobe numa pasta
+/// protegida (ver `processo::iniciar_copia_elevada`). Este processo espera e sai com o código dela.
+fn copia_elevada(pasta: PathBuf, extras: Vec<String>) {
+    com_ponte(|p| {
+        let _ = p.janela.hide();
+    });
+    std::thread::spawn(move || {
+        let resultado = processo::iniciar_copia_elevada(&pasta, "desinstalar", &extras);
+        let _ = slint::invoke_from_event_loop(move || fim_copia_elevada(resultado));
+    });
+}
+
+fn fim_copia_elevada(resultado: Result<u32, ErroProcesso>) {
+    match resultado {
+        Ok(codigo) => sair(None, u8::try_from(codigo).unwrap_or(CODIGO_ERRO as u8)),
+        Err(e) => {
+            com_ponte(|p| {
+                let _ = p.janela.show();
+            });
+            falha(Erro::new(Codigo::Windows, e.to_string()));
+        }
+    }
 }
 
 /// O filho elevado terminou. Com `ConcluidoAbrirPrograma`, quem abre o programa é este processo
 /// (sem elevação). Se o usuário recusou o aviso do Windows, a janela volta com o erro.
-fn fim_elevacao(resultado: Result<FimDoFilho, ErroProcesso>, pasta: Option<PathBuf>) {
+fn fim_elevacao(
+    resultado: Result<FimDoFilho, ErroProcesso>,
+    pasta: Option<PathBuf>,
+    apagar_config: bool,
+) {
     com_ponte(|p| {
         let _ = p.janela.show();
     });
     match resultado {
-        Ok(FimDoFilho::Concluido) => sair(None, 0),
+        Ok(FimDoFilho::Concluido) => {
+            if apagar_config {
+                apagar_configuracao_do_usuario();
+            }
+            sair(None, 0)
+        }
         Ok(FimDoFilho::ConcluidoAbrirPrograma) => sair(pasta, 0),
         Ok(FimDoFilho::Falhou(_)) => sair(None, CODIGO_ERRO as u8),
         Err(e) => falha(Erro::new(Codigo::Windows, e.to_string())),
+    }
+}
+
+/// Apaga a configuração de quem pediu a desinstalação (`%APPDATA%\AxiordosArq`), menos os
+/// projetos `.axarq`. Roda no processo **sem** elevação, para apagar a pasta do usuário certo
+/// (I8). É melhor esforço: o que não sair, fica.
+fn apagar_configuracao_do_usuario() {
+    let ambiente = Ambiente::do_sistema();
+    if let Some(pasta) = local::pasta_de_configuracao(&ambiente) {
+        apagar_configuracao(&pasta);
+        let _ = std::fs::remove_dir(&pasta);
+    }
+}
+
+fn apagar_configuracao(dir: &Path) {
+    let Ok(entradas) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entrada in entradas.flatten() {
+        let caminho = entrada.path();
+        let Ok(meta) = std::fs::symlink_metadata(&caminho) else {
+            continue;
+        };
+        if meta.is_dir() {
+            apagar_configuracao(&caminho);
+            let _ = std::fs::remove_dir(&caminho);
+        } else if meta.is_file()
+            && !caminho
+                .extension()
+                .is_some_and(|x| x.eq_ignore_ascii_case("axarq"))
+        {
+            let _ = std::fs::remove_file(&caminho);
+        }
     }
 }
 
@@ -773,10 +909,15 @@ fn sair(abrir: Option<PathBuf>, codigo: u8) {
         let elevado = p.inicio.elevado();
         let mut codigo_final = codigo;
         if let Some(pasta) = abrir {
-            if elevado {
-                codigo_final = CODIGO_CONCLUIDO_ABRIR_PROGRAMA as u8;
-            } else {
-                let _ = processo::abrir_programa(&pasta.join(NOME_PROGRAMA));
+            // I6: o programa nunca abre como administrador. Elevado, o pai é quem abre.
+            match processo::decidir_abertura(processo::sou_administrador(), elevado) {
+                AberturaDoPrograma::AbrirAqui => {
+                    let _ = processo::abrir_programa(&pasta.join(NOME_PROGRAMA));
+                }
+                AberturaDoPrograma::DevolverAoPai => {
+                    codigo_final = CODIGO_CONCLUIDO_ABRIR_PROGRAMA as u8;
+                }
+                AberturaDoPrograma::NaoAbrir => {}
             }
         }
         if p.inicio.copia()
@@ -792,6 +933,10 @@ fn sair(abrir: Option<PathBuf>, codigo: u8) {
 /// Gesto da tela: aplica no `Fluxo` e executa o comando que ele devolver. Trocar o escopo ou a
 /// pasta muda o espaço livre que vale, então ele é medido de novo.
 fn gesto(gesto: Gesto) {
+    if gesto == Gesto::TentarDeNovo && com_ponte(|p| p.fluxo.falha_na_abertura()) == Some(true) {
+        recomecar();
+        return;
+    }
     let troca_pasta = matches!(gesto, Gesto::EscolherEscopo(_) | Gesto::AlterarPasta);
     let comando = com_ponte(|p| {
         let comando = p.fluxo.acionar(gesto);
@@ -852,15 +997,32 @@ fn ligar(janela: &JanelaInstalador) {
     janela.on_alterar_pasta(|| gesto(Gesto::AlterarPasta));
     // Todos os botões da barra vêm por aqui: `posicao` é o índice em `Fluxo::botoes()` (ver
     // `atualizar_janela`). Só vale o botão habilitado; o gesto sai da lista atual.
-    janela.on_botao_clicado(|posicao| {
+    // O clique vale só se o botão ainda existe na tela de quem o mostrou (mesma geração), está
+    // habilitado e não veio logo depois da troca de tela (I4).
+    janela.on_botao_clicado(|codigo, geracao| {
         let escolhido = com_ponte(|p| {
-            usize::try_from(posicao).ok().and_then(|i| {
-                p.fluxo
-                    .botoes()
-                    .get(i)
-                    .filter(|b| b.habilitado)
-                    .map(|b| b.gesto)
-            })
+            if geracao != p.geracao || p.trocada_em.elapsed() < PRAZO_DO_CLIQUE {
+                return None;
+            }
+            p.fluxo
+                .botoes()
+                .into_iter()
+                .find(|b| b.habilitado && codigo_do_gesto(b.gesto) == codigo)
+                .map(|b| b.gesto)
+        })
+        .flatten();
+        if let Some(g) = escolhido {
+            gesto(g);
+        }
+    });
+    // Esc: Cancelar ou Fechar, o que a tela tiver habilitado.
+    janela.on_esc_pressionado(|| {
+        let escolhido = com_ponte(|p| {
+            p.fluxo
+                .botoes()
+                .into_iter()
+                .find(|b| b.habilitado && matches!(b.gesto, Gesto::Cancelar | Gesto::Fechar))
+                .map(|b| b.gesto)
         })
         .flatten();
         if let Some(g) = escolhido {
@@ -919,6 +1081,42 @@ fn codigo_do_estilo(estilo: fluxo::Estilo) -> i32 {
 
 fn modelo<T: Clone + 'static>(itens: Vec<T>) -> ModelRc<T> {
     ModelRc::new(VecModel::from(itens))
+}
+
+/// Chama `trocar` com um modelo novo só quando o conteúdo atual da janela é outro (I5).
+fn trocar_se_mudou<T: Clone + PartialEq + 'static>(
+    atual: ModelRc<T>,
+    novos: Vec<T>,
+    trocar: impl FnOnce(ModelRc<T>),
+) {
+    let igual = atual.row_count() == novos.len()
+        && novos
+            .iter()
+            .enumerate()
+            .all(|(i, novo)| atual.row_data(i).as_ref() == Some(novo));
+    if !igual {
+        trocar(modelo(novos));
+    }
+}
+
+/// Código estável de cada gesto de botão: vai para a janela e volta no clique (I4). `0` para
+/// quem não é gesto de botão.
+fn codigo_do_gesto(gesto: Gesto) -> i32 {
+    match gesto {
+        Gesto::Comecar => 1,
+        Gesto::Avancar => 2,
+        Gesto::Voltar => 3,
+        Gesto::Cancelar => 4,
+        Gesto::Instalar => 5,
+        Gesto::Concluir => 6,
+        Gesto::Continuar => 7,
+        Gesto::Confirmar => 8,
+        Gesto::Fechar => 9,
+        Gesto::CopiarDetalhes => 10,
+        Gesto::OutraPasta => 11,
+        Gesto::TentarDeNovo => 12,
+        _ => 0,
+    }
 }
 
 fn indice_da_tela(tela: Tela) -> i32 {
@@ -1196,7 +1394,7 @@ mod testes {
             .expect("plataforma de teste");
         let janela = JanelaInstalador::new().expect("janela de teste");
         let fluxo = Fluxo::novo(entrada(None, "1.2.0"));
-        atualizar_janela(&fluxo, &janela);
+        atualizar_janela(&fluxo, &janela, 1);
         assert_eq!(janela.get_tela(), 0);
         assert_eq!(janela.get_passos().row_count(), 5);
         assert_eq!(janela.get_requisitos().row_count(), 3);

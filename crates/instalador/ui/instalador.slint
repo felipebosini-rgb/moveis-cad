@@ -99,11 +99,13 @@ export struct Passo {
     atual: bool,
 }
 
-// Um botão da barra de baixo. `gesto` é a posição do botão na lista (o índice em
-// `Fluxo::botoes()`), que volta em `botao-clicado`; `telas.rs` traduz a posição para o gesto.
+// Um botão da barra de baixo. `gesto` é o código estável do gesto (ver `codigo_do_gesto` em
+// `telas.rs`), e `geracao` é o número da tela que o mostrou: os dois voltam em `botao-clicado`,
+// e `telas.rs` só aceita o clique se a tela ainda for a mesma (I4).
 // `estilo` é 0 (secundário), 1 (primário) ou 2 (perigo). Quem monta a lista é o `Fluxo::botoes()`.
 export struct BotaoTela {
     gesto: int,
+    geracao: int,
     texto: string,
     habilitado: bool,
     estilo: int,
@@ -189,6 +191,7 @@ component Botao inherits Rectangle {
     in property <int> estilo: 0;
     in property <bool> habilitado: true;
     callback clicado();
+    callback escape();
     preferred-width: rotulo.preferred-width + 40px;
     min-width: self.preferred-width;
     height: 44px;
@@ -215,6 +218,32 @@ component Botao inherits Rectangle {
         enabled: root.habilitado;
         mouse-cursor: root.habilitado ? MouseCursor.pointer : MouseCursor.default;
         clicked => { root.clicado(); }
+    }
+    // Teclado: Tab chega ao botão; Enter e Espaço clicam; Esc é repassado (Cancelar/Fechar).
+    teclado := FocusScope {
+        key-pressed(evento) => {
+            if (evento.text == Key.Return || evento.text == Key.Space) {
+                if (root.habilitado) {
+                    root.clicado();
+                }
+                return accept;
+            }
+            if (evento.text == Key.Escape) {
+                root.escape();
+                return accept;
+            }
+            return reject;
+        }
+    }
+    // Contorno de foco do desenho (só com o teclado).
+    if teclado.has-focus : Rectangle {
+        x: -4px;
+        y: -4px;
+        width: parent.width + 8px;
+        height: parent.height + 8px;
+        border-radius: 9px;
+        border-width: 2px;
+        border-color: Cores.petroleo;
     }
 }
 
@@ -637,7 +666,8 @@ export component JanelaInstalador inherits Window {
     callback fechar();
     callback arrastar();
     callback alterar-pasta();
-    callback botao-clicado(int);
+    callback botao-clicado(int, int);
+    callback esc-pressionado();
     callback mudar-aba(bool);
     callback aceite-alterado(bool);
     callback escopo-escolhido(bool);
@@ -1557,14 +1587,17 @@ export component JanelaInstalador inherits Window {
                     barra := HorizontalLayout {
                         x: parent.width - 40px - self.preferred-width;
                         width: self.preferred-width;
-                        height: parent.height;
+                        // Centralizados na faixa de 76 px, como no desenho (align-items: center).
+                        y: (parent.height - self.height) / 2;
+                        height: 44px;
                         spacing: 10px;
                         alignment: end;
                         for b in root.botoes : Botao {
                             texto: b.texto;
                             estilo: b.estilo;
                             habilitado: b.habilitado;
-                            clicado => { root.botao-clicado(b.gesto); }
+                            clicado => { root.botao-clicado(b.gesto, b.geracao); }
+                            escape => { root.esc-pressionado(); }
                         }
                     }
                 }

@@ -18,6 +18,10 @@
 //! `--todos` inclui os componentes opcionais; `--todos-usuarios` escolhe o escopo de todos os
 //! usuários (registro em HKLM). Sem ele, a instalação é só para o usuário atual.
 
+// Subsistema de janela: nada de janela preta de console atrás do instalador. A linha de comando
+// reanexa-se ao terminal que a chamou (ver `processo::anexar_ao_terminal`).
+#![cfg_attr(windows, windows_subsystem = "windows")]
+
 mod telas;
 
 use std::path::{Path, PathBuf};
@@ -340,11 +344,68 @@ fn inicio_da_janela(args: &[String]) -> Result<telas::Inicio, Falha> {
     })
 }
 
+/// A pasta que um processo elevado confere (B3). `None` quando não é elevado ou não há pasta de
+/// instalação (instalar do zero, em que a pasta ainda vai ser escolhida). Sem o `--elevado` e sem
+/// ser administrador, nada a conferir.
+#[cfg(any(windows, test))]
+fn pasta_do_processo_elevado(
+    elevado: bool,
+    administrador: bool,
+    do_relancamento: Option<PathBuf>,
+    do_exe: Option<PathBuf>,
+) -> Result<Option<PathBuf>, Erro> {
+    if !elevado && !administrador {
+        return Ok(None);
+    }
+    match do_relancamento.or(do_exe) {
+        Some(pasta) => Ok(Some(pasta)),
+        None if elevado => Err(Erro::new(
+            Codigo::Uso,
+            "O processo elevado precisa da pasta da instalação (--pasta).",
+        )),
+        None => Ok(None),
+    }
+}
+
+/// Um processo elevado só trabalha em pasta dentro de %ProgramFiles% (B3). Feito antes de
+/// qualquer recuperação, trava ou leitura de diário: fora disso, o processo para aqui.
+#[cfg(windows)]
+fn conferir_processo_elevado(args: &[String]) -> Result<(), Erro> {
+    let relancamento = processo::interpretar_relancamento(args);
+    let do_exe = pasta_do_proprio_exe(std::env::current_exe().ok().as_deref());
+    let pasta = pasta_do_processo_elevado(
+        relancamento.elevado,
+        processo::sou_administrador(),
+        relancamento.pasta,
+        do_exe,
+    )?;
+    match pasta {
+        Some(pasta) => instalador::local::conferir_pasta_do_escopo(
+            &pasta,
+            Escopo::TodosUsuarios,
+            &Ambiente::do_sistema(),
+        ),
+        None => Ok(()),
+    }
+}
+
+/// Fora do Windows não há elevação: nada a conferir.
+#[cfg(not(windows))]
+fn conferir_processo_elevado(_args: &[String]) -> Result<(), Erro> {
+    Ok(())
+}
+
 fn main() -> ExitCode {
+    // Antes de qualquer DLL: só System32 para as cargas dinâmicas (B2).
+    processo::endurecer_busca_de_dlls();
     let argumentos: Vec<String> = std::env::args_os()
         .skip(1)
         .map(|a| a.to_string_lossy().into_owned())
         .collect();
+    if let Err(erro) = conferir_processo_elevado(&argumentos) {
+        processo::mostrar_erro(&erro.detalhes());
+        return ExitCode::FAILURE;
+    }
     if modo_janela(&argumentos) {
         return match inicio_da_janela(&argumentos) {
             Ok(inicio) => telas::abrir(inicio),
@@ -358,6 +419,7 @@ fn main() -> ExitCode {
             }
         };
     }
+    processo::anexar_ao_terminal();
     match executar(&argumentos) {
         Ok(()) => ExitCode::SUCCESS,
         Err(Falha::Uso(mensagem)) => {
@@ -555,6 +617,34 @@ mod testes {
         assert_eq!(auto.escopo, Escopo::TodosUsuarios);
         assert!(!auto.associar);
         assert!(!auto.atalho_area);
+    }
+
+    #[test]
+    fn processo_elevado_confere_a_pasta_do_relancamento_ou_do_exe() {
+        let exe = Some(PathBuf::from("C:\\Program Files\\Axiordos\\Arq"));
+        let rel = Some(PathBuf::from("D:\\Marcenaria"));
+        // Sem elevação e sem ser administrador: nada a conferir.
+        assert_eq!(
+            pasta_do_processo_elevado(false, false, rel.clone(), exe.clone()).ok(),
+            Some(None)
+        );
+        // Elevado: a pasta do relançamento vem primeiro.
+        assert_eq!(
+            pasta_do_processo_elevado(true, false, rel.clone(), exe.clone()).ok(),
+            Some(rel)
+        );
+        // Administrador sem relançamento: a pasta do próprio exe.
+        assert_eq!(
+            pasta_do_processo_elevado(false, true, None, exe.clone()).ok(),
+            Some(exe)
+        );
+        // Elevado sem pasta nenhuma: erro, nada de recuperar às cegas.
+        assert!(pasta_do_processo_elevado(true, false, None, None).is_err());
+        // Administrador sem pasta (instalar do zero): sem o que conferir.
+        assert_eq!(
+            pasta_do_processo_elevado(false, true, None, None).ok(),
+            Some(None)
+        );
     }
 
     #[test]

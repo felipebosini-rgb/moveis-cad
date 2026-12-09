@@ -6,8 +6,9 @@ use catalogo::CatalogoDaEmpresa;
 use chapas::geometria::caixa_envolvente;
 use editor::{ErroEdicao, PedidoDeInsercao, PontoDePartida, Sessao};
 use modelo::{
-    Abertura, Ambiente, Fase, Id, ItemFerragem, LadoReferencia, Material, Medida, Movel, Parede,
-    PontoPlanta, Projeto, RegraFuracao, TipoAbertura, TipoMaterial,
+    Abertura, Ambiente, Fase, Id, ItemFerragem, LadoDoArremate, LadoDoTamponamento, LadoReferencia,
+    Material, Medida, Movel, Parede, PontoPlanta, Projeto, RegraFuracao, TipoAbertura,
+    TipoMaterial,
 };
 
 const TOL: f64 = 1e-6;
@@ -329,6 +330,10 @@ fn caixa_no_mundo(s: &Sessao, m: Id<Movel>) -> (f64, f64, f64, f64) {
         f64::NEG_INFINITY,
     );
     for (_, c) in s.projeto().chapas_do_movel(m) {
+        // O arremate (fora da caixa, na folga) fica de fora: é a caixa do móvel que se mede.
+        if !c.conta_na_caixa_do_movel() {
+            continue;
+        }
         let caixa = caixa_envolvente(c).unwrap();
         for x in [caixa.min[0].mm(), caixa.max[0].mm()] {
             for y in [caixa.min[1].mm(), caixa.max[1].mm()] {
@@ -834,4 +839,271 @@ fn a_largura_do_trecho_a_vem_so_do_pedido() {
     p.larguras[0] = Some(Medida::de_decimos(12000));
     let m = s.inserir_movel_de_partida(&p, &c).unwrap();
     assert_eq!(s.parametros_do_movel(m).unwrap().largura.mm(), 1200.0);
+}
+
+fn mm(v: f64) -> Medida {
+    Medida::de_mm(v).unwrap()
+}
+
+/// As quatro paredes de `sala_centro` (faces de dentro em 0 e 3000 × 0 e 2500).
+fn paredes_de_sala_centro(s: &Sessao) -> (Id<Parede>, Id<Parede>, Id<Parede>) {
+    (
+        parede_entre(s, (-75.0, -75.0), (3075.0, -75.0)),
+        parede_entre(s, (-75.0, 2575.0), (-75.0, -75.0)),
+        parede_entre(s, (3075.0, -75.0), (3075.0, 2575.0)),
+    )
+}
+
+#[test]
+fn arremate_lateral_afasta_o_movel_so_da_parede_do_lado_que_encosta() {
+    // No canto da origem o móvel encosta na parede da esquerda pelo XMax (ele sai no sentido +X):
+    // o arremate que afasta é o direito. O esquerdo, do lado de longe, não muda nada ali.
+    let c = catalogo();
+    let mut longe = sala_centro();
+    let m = longe
+        .inserir_movel_de_partida(&pedido(PontoDePartida::Balcao), &c)
+        .unwrap();
+    let (fundo, esquerda, _) = paredes_de_sala_centro(&longe);
+    longe
+        .alternar_arremate(m, 0, LadoDoArremate::Esquerdo, Some(mm(30.0)))
+        .unwrap();
+    longe.encaixar_no_canto(m, fundo, esquerda).unwrap();
+    let (x0, _, y0, _) = caixa_no_mundo(&longe, m);
+    assert!(
+        perto(x0, 0.0) && perto(y0, 0.0),
+        "{}",
+        bbox((x0, 0.0, y0, 0.0))
+    );
+
+    let mut s = sala_centro();
+    let m = s
+        .inserir_movel_de_partida(&pedido(PontoDePartida::Balcao), &c)
+        .unwrap();
+    let (fundo, esquerda, _) = paredes_de_sala_centro(&s);
+    s.alternar_arremate(m, 0, LadoDoArremate::Direito, Some(mm(30.0)))
+        .unwrap();
+    s.encaixar_no_canto(m, fundo, esquerda).unwrap();
+    let (x0, _, y0, _) = caixa_no_mundo(&s, m);
+    assert!(
+        perto(x0, 30.0) && perto(y0, 0.0),
+        "{}",
+        bbox(caixa_no_mundo(&s, m))
+    );
+    // Mudar a folga depois não move o móvel: a folga não tem vínculo vivo.
+    s.mudar_folga_do_arremate(m, 0, LadoDoArremate::Direito, 50.0)
+        .unwrap();
+    let (x0, _, _, _) = caixa_no_mundo(&s, m);
+    assert!(perto(x0, 30.0), "{x0}");
+
+    // Na parede da direita, o móvel encosta pelo XMin: aí o arremate que afasta é o esquerdo.
+    let mut outra = sala_centro();
+    let m = outra
+        .inserir_movel_de_partida(&pedido(PontoDePartida::Balcao), &c)
+        .unwrap();
+    let (fundo, _, direita) = paredes_de_sala_centro(&outra);
+    outra
+        .alternar_arremate(m, 0, LadoDoArremate::Esquerdo, Some(mm(30.0)))
+        .unwrap();
+    outra.encaixar_no_canto(m, fundo, direita).unwrap();
+    let (_, x1, _, _) = caixa_no_mundo(&outra, m);
+    assert!(perto(x1, 2970.0), "{x1}");
+}
+
+#[test]
+fn tamponamento_direito_com_folga_deixa_a_face_do_tamponamento_a_folga_da_parede() {
+    let c = catalogo();
+    let mut s = sala_centro();
+    let m = s
+        .inserir_movel_de_partida(&pedido(PontoDePartida::Balcao), &c)
+        .unwrap();
+    let (fundo, esquerda, _) = paredes_de_sala_centro(&s);
+    // Na parede x = 0 (à direita de quem olha o móvel de frente) o móvel encosta pelo XMax: o
+    // tamponamento e o arremate são do lado direito. A folga conta da face de fora do tamponamento.
+    s.alternar_tamponamento(m, 0, LadoDoTamponamento::Direito)
+        .unwrap();
+    s.alternar_arremate(m, 0, LadoDoArremate::Direito, Some(mm(30.0)))
+        .unwrap();
+    s.encaixar_no_canto(m, fundo, esquerda).unwrap();
+    let (x0, _, _, _) = caixa_no_mundo(&s, m);
+    assert!(perto(x0, 30.0), "{x0}");
+}
+
+#[test]
+fn tamponamento_esquerdo_com_folga_deixa_a_face_do_tamponamento_a_folga_da_parede() {
+    let c = catalogo();
+    let mut s = sala_centro();
+    let m = s
+        .inserir_movel_de_partida(&pedido(PontoDePartida::Balcao), &c)
+        .unwrap();
+    let (fundo, _, direita) = paredes_de_sala_centro(&s);
+    // Na parede x = 3000 o móvel encosta pelo XMin: o tamponamento e o arremate são do lado
+    // esquerdo. A face de fora do tamponamento fica 30 mm da parede (x = 2970).
+    s.alternar_tamponamento(m, 0, LadoDoTamponamento::Esquerdo)
+        .unwrap();
+    s.alternar_arremate(m, 0, LadoDoArremate::Esquerdo, Some(mm(30.0)))
+        .unwrap();
+    s.encaixar_no_canto(m, fundo, direita).unwrap();
+    let (_, x1, _, _) = caixa_no_mundo(&s, m);
+    assert!(perto(x1, 2970.0), "{x1}");
+}
+
+#[test]
+fn tamponamento_lateral_alarga_a_caixa_do_encaixe_pela_espessura() {
+    let c = catalogo();
+    let mut s = sala_centro();
+    let m = s
+        .inserir_movel_de_partida(&pedido(PontoDePartida::Balcao), &c)
+        .unwrap();
+    let antes = s.caixa_do_encaixe(m).unwrap();
+    s.alternar_tamponamento(m, 0, LadoDoTamponamento::Esquerdo)
+        .unwrap();
+    let depois = s.caixa_do_encaixe(m).unwrap();
+    let espessura = (antes.x.0 - depois.x.0).abs();
+    assert!(espessura > 1.0, "{espessura}");
+    assert!(perto(depois.x.1, antes.x.1));
+    assert!(perto(
+        depois.x.1 - depois.x.0,
+        antes.x.1 - antes.x.0 + espessura
+    ));
+    // O trecho que tem o tamponamento alarga a faixa dele também.
+    assert!(perto(depois.trechos[0].x.0, depois.x.0));
+}
+
+#[test]
+fn arremate_lateral_conta_a_folga_no_aviso_de_trecho_mais_comprido_que_a_parede() {
+    // Parede de fundo com 810 mm entre os cantos: o balcão de 800 cabe; com 30 mm de folga no
+    // lado que encosta, passa de 810 e o aviso sai com largura + folga (830).
+    let c = catalogo();
+    let mut s = sala(&[
+        ((-75.0, -75.0), (885.0, -75.0), LadoReferencia::Centro),
+        ((885.0, -75.0), (885.0, 2575.0), LadoReferencia::Centro),
+        ((885.0, 2575.0), (-75.0, 2575.0), LadoReferencia::Centro),
+        ((-75.0, 2575.0), (-75.0, -75.0), LadoReferencia::Centro),
+    ]);
+    let m = s
+        .inserir_movel_de_partida(&pedido(PontoDePartida::Balcao), &c)
+        .unwrap();
+    let sem_folga = s.encaixes_no_canto(m);
+    assert!(
+        sem_folga.iter().all(|e| e.avisos.is_empty()),
+        "{:?}",
+        sem_folga
+    );
+    s.alternar_arremate(m, 0, LadoDoArremate::Esquerdo, Some(mm(30.0)))
+        .unwrap();
+    let com_folga = s.encaixes_no_canto(m);
+    assert!(
+        com_folga.iter().any(|e| e
+            .avisos
+            .iter()
+            .any(|a| a.contains("(830 mm)") && a.contains("(810 mm)"))),
+        "{:?}",
+        com_folga.iter().map(|e| &e.avisos).collect::<Vec<_>>()
+    );
+}
+
+#[test]
+fn sobra_do_arremate_nao_muda_a_posicao_do_encaixe() {
+    // A sobra é só recorte em obra (a chapa de arremate não conta na caixa): sobra 0 e sobra 25
+    // dão a mesma posição do móvel no canto.
+    let c = catalogo();
+    let mut posicoes = Vec::new();
+    for sobra in [0.0, 25.0] {
+        let mut s = sala_centro();
+        let m = s
+            .inserir_movel_de_partida(&pedido(PontoDePartida::Balcao), &c)
+            .unwrap();
+        let (fundo, esquerda, _) = paredes_de_sala_centro(&s);
+        s.alternar_arremate(m, 0, LadoDoArremate::Direito, Some(mm(30.0)))
+            .unwrap();
+        s.aplicar_arremate_do_trecho(m, 0, None, Some(mm(sobra)), None)
+            .unwrap();
+        s.encaixar_no_canto(m, fundo, esquerda).unwrap();
+        posicoes.push(caixa_no_mundo(&s, m));
+    }
+    assert_eq!(posicoes[0], posicoes[1]);
+}
+
+#[test]
+fn l_com_arremate_no_lado_livre_deixa_o_encaixe_do_canto_igual() {
+    // No L, o lado de canto é recusado; o arremate no lado livre não mexe no encaixe do canto.
+    let c = catalogo();
+    let mut s = sala_centro();
+    let m = s
+        .inserir_movel_de_partida(&pedido(PontoDePartida::BalcaoEmL), &c)
+        .unwrap();
+    let antes = s.encaixes_no_canto(m);
+    for trecho in 0..2 {
+        for lado in [LadoDoArremate::Esquerdo, LadoDoArremate::Direito] {
+            let estado = s.arremates_do_trecho(m, trecho).unwrap();
+            let estado = estado.iter().find(|e| e.lado == lado).unwrap();
+            if estado.permitido {
+                s.alternar_arremate(m, trecho, lado, Some(mm(30.0)))
+                    .unwrap();
+            }
+        }
+    }
+    let depois = s.encaixes_no_canto(m);
+    assert_eq!(antes.len(), depois.len());
+    for a in &antes {
+        let b = depois
+            .iter()
+            .find(|b| {
+                b.parede_do_fundo == a.parede_do_fundo
+                    && b.parede_do_lado == a.parede_do_lado
+                    && b.lado == a.lado
+            })
+            .expect("o mesmo encaixe");
+        assert!(perto(a.posicao.translacao[0], b.posicao.translacao[0]));
+        assert!(perto(a.posicao.translacao[1], b.posicao.translacao[1]));
+    }
+}
+
+#[test]
+fn u_com_arremate_lateral_em_todos_os_lados_permitidos_nao_muda_a_folga_nem_o_encaixe() {
+    // No U as asas giradas têm a normal em Y e o trecho do meio tem os dois lados recusados: o
+    // arremate lateral marcado em todo lado permitido não entra na folga do encaixe, e o encaixe
+    // do canto sai igual ao de antes.
+    let c = catalogo();
+    let mut s = sala_mista();
+    let m = s
+        .inserir_movel_de_partida(&pedido(PontoDePartida::RoupeiroEmU), &c)
+        .unwrap();
+    let antes = s.encaixes_no_canto(m);
+    let trechos = s
+        .projeto()
+        .obter(m)
+        .unwrap()
+        .receita
+        .as_ref()
+        .unwrap()
+        .trechos
+        .len();
+    let mut marcados = 0;
+    for trecho in 0..trechos {
+        for lado in [LadoDoArremate::Esquerdo, LadoDoArremate::Direito] {
+            let estado = s.arremates_do_trecho(m, trecho).unwrap();
+            if estado[lado.indice()].permitido {
+                s.alternar_arremate(m, trecho, lado, Some(mm(30.0)))
+                    .unwrap();
+                marcados += 1;
+            }
+        }
+    }
+    assert!(marcados > 0, "o U tem pelo menos um lateral permitido");
+    assert_eq!(s.caixa_do_encaixe(m).unwrap().folga_lateral, (0.0, 0.0));
+    let depois = s.encaixes_no_canto(m);
+    assert_eq!(antes.len(), depois.len());
+    for a in &antes {
+        let b = depois
+            .iter()
+            .find(|b| {
+                b.parede_do_fundo == a.parede_do_fundo
+                    && b.parede_do_lado == a.parede_do_lado
+                    && b.lado == a.lado
+            })
+            .expect("o mesmo encaixe");
+        assert!(perto(a.posicao.translacao[0], b.posicao.translacao[0]));
+        assert!(perto(a.posicao.translacao[1], b.posicao.translacao[1]));
+    }
 }

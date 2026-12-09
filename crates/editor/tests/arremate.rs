@@ -10,8 +10,9 @@ use editor::{
     Sessao,
 };
 use modelo::{
-    Chave, Id, LadoDoArremate, LadoDoTamponamento, Material, Medida, Movel, Papel, Passa, Receita,
-    RegraFuracao, Tamponamento, TipoDeCanto, TipoMaterial,
+    Chave, Comodo, Fase, Forro, Id, LadoDoArremate, LadoDoTamponamento, Material, Medida, Movel,
+    Nivel, Papel, Passa, PontoPlanta, Receita, RegraFuracao, Tamponamento, TipoDeCanto,
+    TipoMaterial,
 };
 
 fn chapa(codigo: &str, nome: &str, espessura_mm: i32, veio: bool) -> Material {
@@ -437,7 +438,12 @@ fn o_arremate_nao_entra_na_caixa_do_encaixe() {
         "o superior tem que estar marcado"
     );
     let com = s.caixa_do_encaixe(m).expect("caixa com arremate");
-    assert_eq!(sem, com);
+    // A medida da caixa (e os trechos) é a mesma; o que o arremate lateral muda é só a folga,
+    // que afasta o móvel da parede do lado (ver `folga_lateral`).
+    assert_eq!((sem.x, sem.y, sem.z), (com.x, com.y, com.z));
+    assert_eq!(sem.trechos, com.trechos);
+    assert_eq!(sem.folga_lateral, (0.0, 0.0));
+    assert_eq!(com.folga_lateral, (40.0, 0.0));
 }
 
 #[test]
@@ -476,4 +482,183 @@ fn superior_de_quem_passa_e_recusado_pelo_tamponamento_do_que_para() {
     let msg = recusa(s.alternar_arremate(m, passa, LadoDoArremate::Superior, None));
     assert_eq!(msg, frase);
     assert_eq!(receita(&s, m), antes);
+}
+
+/// Um balcão com o pé-direito do ambiente dado e o móvel na altura `z` (o topo do balcão fica 820
+/// mm acima da posição, sem arremate).
+fn balcao_em_altura(pe_direito: f64, z: f64) -> (Sessao, Id<Movel>) {
+    let (s, m) = inserido(PontoDePartida::Balcao);
+    let ambiente = s.projeto().obter(m).unwrap().ambiente;
+    let mut projeto = s.projeto().clone();
+    projeto
+        .transacao("pé-direito e altura do móvel", |tx| {
+            tx.alterar(ambiente, |a| a.pe_direito = pe_direito)?;
+            tx.alterar(m, |movel| movel.posicao.translacao[2] = z)
+        })
+        .expect("a transação de teste é aceita");
+    (Sessao::com_projeto(projeto), m)
+}
+
+#[test]
+fn folga_superior_pelo_ambiente_e_o_pe_direito_menos_o_topo_do_trecho() {
+    // Topo do balcão em 1800 + 820 = 2620: com pé-direito 2700, a folga é 80.
+    let (s, m) = balcao_em_altura(2700.0, 1800.0);
+    let antes = receita(&s, m);
+    assert_eq!(s.folga_superior_pelo_ambiente(m, 0), Some(mm(80.0)));
+    // A sugestão não altera a receita.
+    assert_eq!(receita(&s, m), antes);
+    // Pé-direito zero: nada.
+    let (zero, mz) = balcao_em_altura(0.0, 1800.0);
+    assert_eq!(zero.folga_superior_pelo_ambiente(mz, 0), None);
+    // Topo acima do pé-direito (1900 + 820 = 2720 > 2700): nada.
+    let (acima, ma) = balcao_em_altura(2700.0, 1900.0);
+    assert_eq!(acima.folga_superior_pelo_ambiente(ma, 0), None);
+    // Acima de 600 mm de folga: nada (pé-direito 3500, topo 2620 dá 880).
+    let (alto, mt) = balcao_em_altura(3500.0, 1800.0);
+    assert_eq!(alto.folga_superior_pelo_ambiente(mt, 0), None);
+}
+
+#[test]
+fn folga_superior_pelo_ambiente_some_com_movel_fora_do_prumo() {
+    let (s, m) = balcao_em_altura(2700.0, 1800.0);
+    let mut projeto = s.projeto().clone();
+    projeto
+        .transacao("móvel deitado", |tx| {
+            tx.alterar(m, |movel| {
+                movel.posicao.rotacao = [[1.0, 0.0, 0.0], [0.0, 0.0, -1.0], [0.0, 1.0, 0.0]];
+            })
+        })
+        .expect("a transação de teste é aceita");
+    let deitado = Sessao::com_projeto(projeto);
+    assert_eq!(deitado.folga_superior_pelo_ambiente(m, 0), None);
+}
+
+#[test]
+fn folga_superior_pelo_ambiente_some_com_forro_no_ambiente_mas_nao_com_forro_demolido() {
+    let (s, m) = balcao_em_altura(2700.0, 1800.0);
+    let ambiente = s.projeto().obter(m).unwrap().ambiente;
+    let com = |fase: Fase| {
+        let mut projeto = s.projeto().clone();
+        projeto
+            .transacao("forro do ambiente", |tx| {
+                let nivel = tx.inserir(Nivel {
+                    nome: "Térreo".into(),
+                    elevacao: 0.0,
+                    pe_direito: 2700.0,
+                    ordem: 0,
+                    etiquetas: vec![],
+                });
+                let comodo = tx.inserir(Comodo {
+                    nome: "Cozinha".into(),
+                    nivel,
+                    ambiente: Some(ambiente),
+                    contorno: vec![
+                        PontoPlanta { x: 0.0, y: 0.0 },
+                        PontoPlanta { x: 3000.0, y: 0.0 },
+                        PontoPlanta {
+                            x: 3000.0,
+                            y: 2500.0,
+                        },
+                        PontoPlanta { x: 0.0, y: 2500.0 },
+                    ],
+                    pe_direito: None,
+                    etiquetas: vec![],
+                });
+                tx.inserir(Forro {
+                    comodo,
+                    acabamento: "Gesso liso".into(),
+                    material: None,
+                    altura: 2400.0,
+                    espessura: 10.0,
+                    contorno: None,
+                    fase,
+                    etiquetas: vec![],
+                });
+                Ok(())
+            })
+            .expect("a transação de teste é aceita");
+        Sessao::com_projeto(projeto)
+    };
+    assert_eq!(
+        com(Fase::Existente).folga_superior_pelo_ambiente(m, 0),
+        None
+    );
+    assert_eq!(
+        com(Fase::Demolir).folga_superior_pelo_ambiente(m, 0),
+        Some(mm(80.0))
+    );
+}
+
+#[test]
+fn folga_superior_pelo_ambiente_some_no_trecho_com_o_superior_recusado() {
+    // O trecho que passa no L, com o topo mais alto que o do que para (que tem tamponamento
+    // superior), tem o superior recusado: nenhuma folga a sugerir. Sem o tamponamento do que para,
+    // o mesmo trecho não é recusado e a sugestão sai.
+    let (s0, m) = inserido(PontoDePartida::BalcaoEmL);
+    let passa = match receita(&s0, m).cantos[0].passa {
+        Passa::Primeiro => 0,
+        Passa::Segundo => 1,
+    };
+    let para = 1 - passa;
+    let com_tamponamento_no_para = |com: bool| {
+        let mut projeto = s0.projeto().clone();
+        let ambiente = projeto.obter(m).unwrap().ambiente;
+        projeto
+            .transacao("L com o topo de quem passa mais alto", |tx| {
+                tx.alterar(ambiente, |a| a.pe_direito = 2700.0)?;
+                tx.alterar(m, |movel| {
+                    movel.posicao.translacao[2] = 1800.0;
+                    if let Some(r) = &mut movel.receita {
+                        r.trechos[passa].caixa.altura += mm(10.0);
+                        if com {
+                            r.trechos[para].acabamentos.tamponamento
+                                [LadoDoTamponamento::Superior.indice()] = Some(Tamponamento {
+                                material: None,
+                                avanco_frontal: None,
+                            });
+                        }
+                    }
+                })
+            })
+            .expect("a transação de teste é aceita");
+        Sessao::com_projeto(projeto)
+    };
+
+    let recusado = com_tamponamento_no_para(true);
+    let superior =
+        &recusado.arremates_do_trecho(m, passa).unwrap()[LadoDoArremate::Superior.indice()];
+    assert!(!superior.permitido, "{superior:?}");
+    assert_eq!(recusado.folga_superior_pelo_ambiente(m, passa), None);
+
+    let livre = com_tamponamento_no_para(false);
+    let superior = &livre.arremates_do_trecho(m, passa).unwrap()[LadoDoArremate::Superior.indice()];
+    assert!(superior.permitido, "{superior:?}");
+    assert!(livre.folga_superior_pelo_ambiente(m, passa).is_some());
+}
+
+#[test]
+fn arremate_com_material_que_nao_e_chapa_e_recusado_e_o_encaixe_nao_muda() {
+    // Uma fita no arremate não passa na validação do modelo (o arremate é de chapa), então a
+    // edição é recusada e a folga que o encaixe conta fica como estava. A regra de "sem régua, folga
+    // zero" do encaixe é a defensiva do motor (`arremate_gera_regua`): com um projeto válido, o
+    // lado marcado sempre gera régua.
+    let (mut s, m) = inserido(PontoDePartida::Balcao);
+    s.alternar_arremate(m, 0, LadoDoArremate::Esquerdo, Some(mm(40.0)))
+        .unwrap();
+    let antes = s.caixa_do_encaixe(m).unwrap().folga_lateral;
+    assert_eq!(antes, (40.0, 0.0));
+    let n = passos(&s);
+    let fita = material_id(&s, "FITA-B");
+    let erro = s
+        .aplicar_arremate_do_trecho(m, 0, Some(fita), None, None)
+        .expect_err("a fita não é material de arremate");
+    assert!(
+        matches!(
+            erro,
+            ErroEdicao::Projeto(modelo::Erro::TipoDeMaterialErrado { .. })
+        ),
+        "{erro:?}"
+    );
+    assert_eq!(passos(&s), n, "a recusa não é passo de desfazer");
+    assert_eq!(s.caixa_do_encaixe(m).unwrap().folga_lateral, antes);
 }

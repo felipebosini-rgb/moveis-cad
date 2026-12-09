@@ -130,6 +130,10 @@ pub enum Acao {
     /// O retorno do arremate dos lados marcados (campo em mm; vazio = o padrão de 50 mm; 0 =
     /// sem retorno).
     ArremateDoRetorno,
+    /// "Usar a do ambiente": põe no superior do trecho a folga que o pé-direito dá (ver
+    /// `folga_superior_pelo_ambiente`), como edição desfazível de um passo. Sem sugestão, o botão
+    /// fica apagado e o clique não faz nada.
+    FolgaSuperiorDoAmbiente,
     /// Sem canto de parede para encaixar: o botão fica apagado e o clique só explica.
     CantoAberto,
     /// Encaixa o móvel no canto que é a identidade do encaixe: a parede do fundo e a do lado
@@ -306,6 +310,44 @@ fn arremate_do_primeiro_marcado(
         .get(trecho)?
         .acabamentos
         .primeiro_arremate_marcado()
+}
+
+/// A linha do botão "Usar a do ambiente", logo abaixo da folga do superior marcado. O botão mostra
+/// a folga que o pé-direito dá; fica apagado, com o motivo curto em cima, quando o superior é
+/// recusado (`permitido` falso) ou quando o ambiente não dá sugestão.
+fn linha_da_folga_do_ambiente(
+    c: &mut Construtor,
+    sessao: &Sessao,
+    movel: Id<Movel>,
+    trecho: usize,
+    permitido: bool,
+) -> LinhaDoPainel {
+    let (texto, habilitado, motivo) = match sessao.folga_superior_pelo_ambiente(movel, trecho) {
+        _ if !permitido => (
+            "Usar a do ambiente".to_owned(),
+            false,
+            "superior recusado neste trecho".to_owned(),
+        ),
+        None => (
+            "Usar a do ambiente".to_owned(),
+            false,
+            "sem sugestão: pé-direito, forro ou prumo do móvel".to_owned(),
+        ),
+        Some(sugerida) => (
+            format!("Usar a do ambiente ({} mm)", medida_em_mm(sugerida)),
+            true,
+            String::new(),
+        ),
+    };
+    let botao = c.botao_com(texto, false, habilitado, Acao::FolgaSuperiorDoAmbiente);
+    LinhaDoPainel {
+        titulo: String::new(),
+        detalhe: motivo,
+        nivel: 0,
+        botoes: vec![botao],
+        por_linha: BOTOES_POR_LINHA as i32,
+        campo: None,
+    }
 }
 
 /// A sobra ou o retorno digitados: vazio = o padrão (`None`), zero = sem (`Some(0)`), senão a
@@ -711,6 +753,15 @@ pub fn montar(sessao: &Sessao, catalogo: &CatalogoDaEmpresa, movel: Id<Movel>) -
                         folga,
                         Acao::ArremateDaFolga { lado: e.lado },
                     ));
+                    if e.lado == LadoDoArremate::Superior {
+                        linhas.push(linha_da_folga_do_ambiente(
+                            &mut c,
+                            sessao,
+                            movel,
+                            p.trecho,
+                            e.permitido,
+                        ));
+                    }
                 }
                 let atual = arremate_do_primeiro_marcado(sessao, movel, p.trecho);
                 let material = atual.and_then(|a| a.material);
@@ -1535,6 +1586,17 @@ fn executar_e_deixar_copias(
         }
         Acao::ArremateDaFolga { .. } | Acao::ArremateDaSobra | Acao::ArremateDoRetorno => {
             return Err("Informe o valor no campo.".into());
+        }
+        // A sugestão do ambiente vira a folga do superior pelo mesmo caminho de digitar a folga:
+        // um passo de desfazer.
+        Acao::FolgaSuperiorDoAmbiente => {
+            let sugerida = sessao
+                .folga_superior_pelo_ambiente(movel, trecho)
+                .ok_or("Sem sugestão do ambiente para esse superior.")?;
+            return sessao
+                .mudar_folga_do_arremate(movel, trecho, LadoDoArremate::Superior, sugerida.mm())
+                .map(|r| r.pendencias().iter().map(ToString::to_string).collect())
+                .map_err(|e| e.to_string());
         }
         Acao::Gaveteiro { no, gavetas } => {
             let corredica = ferragem(sessao, catalogo, "corrediça", e_corredica)?;
@@ -4268,5 +4330,108 @@ pub(crate) mod testes {
         assert_eq!(sobra.1, "25");
         executar_campo(&mut s, &c, m, &p.acoes[sobra.0], "").unwrap();
         assert_eq!(arremate(&s).sobra, None);
+    }
+
+    /// A folga do superior do trecho A (`None` se não está marcado).
+    fn folga_do_superior(s: &Sessao, m: Id<Movel>) -> Option<Medida> {
+        s.projeto().obter(m)?.receita.as_ref()?.trechos[0]
+            .acabamentos
+            .arremate_do_lado(LadoDoArremate::Superior)
+            .map(|a| a.folga)
+    }
+
+    /// O botão "Usar a do ambiente" do painel (está na linha abaixo da folga do superior).
+    fn botao_do_ambiente(p: &Painel) -> &BotaoTela {
+        p.secoes
+            .iter()
+            .filter(|s| s.titulo == "ARREMATE")
+            .flat_map(|s| &s.linhas)
+            .flat_map(|l| &l.botoes)
+            .find(|b| b.texto.starts_with("Usar a do ambiente"))
+            .expect("botão do ambiente no arremate do superior")
+    }
+
+    /// O balcão com o pé-direito dado e o topo a 2620 mm do piso (a base do balcão a 1800).
+    fn balcao_com_pe_direito(pe_direito: f64) -> (Sessao, Id<Movel>, CatalogoDaEmpresa) {
+        let c = catalogo();
+        let mut s = Sessao::nova();
+        let m = s
+            .inserir_movel_de_partida(&pedido_do_ponto(PontoDePartida::Balcao), &c)
+            .unwrap();
+        let ambiente = s.projeto().obter(m).unwrap().ambiente;
+        let mut projeto = s.projeto().clone();
+        projeto
+            .transacao("pé-direito e altura do balcão", |tx| {
+                tx.alterar(ambiente, |a| a.pe_direito = pe_direito)?;
+                tx.alterar(m, |movel| movel.posicao.translacao[2] = 1800.0)
+            })
+            .expect("a transação de teste é aceita");
+        (Sessao::com_projeto(projeto), m, c)
+    }
+
+    #[test]
+    fn usar_a_do_ambiente_aplica_a_folga_do_superior_e_o_desfazer_volta() {
+        // Pé-direito 2700 e topo a 820 mm acima da posição (1800): a sugestão é 80 mm.
+        let (mut s, m, c) = balcao_com_pe_direito(2700.0);
+        let p = montar(&s, &c, m).unwrap();
+        clicar(&mut s, &c, m, &p, botao(&p, "ARREMATE", "Arremate", "Sup."));
+        assert_eq!(folga_do_superior(&s, m), Medida::de_mm(30.0));
+
+        let p = montar(&s, &c, m).unwrap();
+        let b = botao_do_ambiente(&p);
+        assert!(b.habilitado, "{b:?}");
+        assert_eq!(b.texto, "Usar a do ambiente (80 mm)");
+        clicar(&mut s, &c, m, &p, b);
+        assert_eq!(folga_do_superior(&s, m), Medida::de_mm(80.0));
+        let p = montar(&s, &c, m).unwrap();
+        let folga = p
+            .secoes
+            .iter()
+            .flat_map(|s| &s.linhas)
+            .find(|l| l.titulo == "Folga Sup. (mm)")
+            .and_then(|l| l.campo.clone())
+            .expect("campo da folga do superior");
+        assert_eq!(folga.1, "80");
+
+        // Um passo de desfazer: a folga volta a de 30 mm (o Sup. continua marcado).
+        assert!(s.desfazer().is_some());
+        assert_eq!(folga_do_superior(&s, m), Medida::de_mm(30.0));
+    }
+
+    #[test]
+    fn usar_a_do_ambiente_fica_apagado_com_motivo_sem_sugestao() {
+        // Pé-direito zero: o ambiente não dá sugestão, e o botão sai apagado com o motivo.
+        let (mut s, m, c) = balcao_com_pe_direito(0.0);
+        let p = montar(&s, &c, m).unwrap();
+        clicar(&mut s, &c, m, &p, botao(&p, "ARREMATE", "Arremate", "Sup."));
+        let p = montar(&s, &c, m).unwrap();
+        let b = botao_do_ambiente(&p);
+        assert!(!b.habilitado);
+        assert_eq!(b.texto, "Usar a do ambiente");
+        let linha = p
+            .secoes
+            .iter()
+            .flat_map(|s| &s.linhas)
+            .find(|l| l.botoes.iter().any(|x| x.acao == b.acao))
+            .expect("a linha do botão");
+        assert_eq!(
+            linha.detalhe,
+            "sem sugestão: pé-direito, forro ou prumo do móvel"
+        );
+        // Se o clique chegar ao Rust, ele recusa e não muda a folga.
+        let antes = folga_do_superior(&s, m);
+        assert!(executar(&mut s, &c, m, &p.acoes[b.acao]).is_err());
+        assert_eq!(folga_do_superior(&s, m), antes);
+    }
+
+    #[test]
+    fn usar_a_do_ambiente_com_superior_recusado_mostra_o_motivo() {
+        // Com o superior recusado a linha não tem sugestão: o motivo curto e o botão apagado.
+        let (s, m, _) = balcao_com_pe_direito(2700.0);
+        let mut acoes = Construtor { acoes: Vec::new() };
+        let linha = linha_da_folga_do_ambiente(&mut acoes, &s, m, 0, false);
+        assert_eq!(linha.detalhe, "superior recusado neste trecho");
+        assert!(!linha.botoes[0].habilitado);
+        assert_eq!(linha.botoes[0].texto, "Usar a do ambiente");
     }
 }

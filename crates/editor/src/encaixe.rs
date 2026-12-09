@@ -46,6 +46,10 @@ pub struct CaixaDoMovel {
     /// `(zmin, zmax)` da união das chapas, no sistema do móvel, em mm (a base e o topo). Com a
     /// altura da posição, dá a faixa de altura que o móvel ocupa (para as aberturas).
     pub z: (f64, f64),
+    /// `(esquerda, direita)`: a folga, em mm, que o arremate lateral deixa entre a face de fora
+    /// do móvel (contando o tamponamento) e a parede do lado. Só vale no lado que encosta na
+    /// parede (`xmin` ou `xmax`); a parede do fundo não muda. Zero onde não há arremate efetivo.
+    pub folga_lateral: (f64, f64),
 }
 
 /// Um trecho no sistema do móvel: a letra (`"A"`), a faixa das chapas dele em X e em Y, e se ele
@@ -292,9 +296,11 @@ pub fn encaixes_no_canto_com_aberturas(
                 continue;
             }
             // O canto da caixa (lado do encosto, ymax, o fundo) vai ao ponto do canto.
+            // A folga do arremate afasta o móvel da parede do lado (o canto da caixa vai para
+            // dentro da folga, no sentido do móvel).
             let xl = match lado {
-                LadoDoMovel::XMin => caixa.x.0,
-                LadoDoMovel::XMax => caixa.x.1,
+                LadoDoMovel::XMin => caixa.x.0 - caixa.folga_lateral.0,
+                LadoDoMovel::XMax => caixa.x.1 + caixa.folga_lateral.1,
             };
             let yl = caixa.y.1;
             let rx = xw[0] * xl + yw[0] * yl;
@@ -414,9 +420,10 @@ fn encostes_do_encaixe<'c>(
     let mut saida = Vec::new();
     for t in &caixa.trechos {
         let (comprimento, parede) = if !t.para_no_canto {
+            // A ponta conta a largura do trecho mais a folga do lado que encosta na parede.
             let ponta = match lado {
-                LadoDoMovel::XMin => t.x.1 - caixa.x.0,
-                LadoDoMovel::XMax => caixa.x.1 - t.x.0,
+                LadoDoMovel::XMin => t.x.1 - caixa.x.0 + caixa.folga_lateral.0,
+                LadoDoMovel::XMax => caixa.x.1 + caixa.folga_lateral.1 - t.x.0,
             };
             (ponta, Some(do_fundo.parede))
         } else if toca_a_parede_do_lado(t, caixa, lado) {
@@ -658,6 +665,7 @@ mod testes {
             trechos: vec![trecho("A", x, y, false)],
             virada_do_l: None,
             z: (0.0, 720.0),
+            folga_lateral: (0.0, 0.0),
         }
     }
 

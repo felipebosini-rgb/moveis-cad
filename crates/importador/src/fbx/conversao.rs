@@ -37,6 +37,11 @@ pub(super) fn ler(bytes: &[u8], opcoes: &Opcoes, memoria: usize) -> Result<Cena,
         geometry_transform_handling: ufbx::GeometryTransformHandling::ModifyGeometry,
         inherit_mode_handling: ufbx::InheritModeHandling::HelperNodes,
         space_conversion: ufbx::SpaceConversion::AdjustTransforms,
+        // Arquivo canhoto (eixos com determinante -1): sem um eixo de espelho, o ufbx
+        // decompõe a matriz de eixos com escala -1 e o modelo sai de cabeça para baixo
+        // (o "para cima" vai para -Z). Com o espelho em X, ele espelha os vértices e a
+        // matriz fica própria. Num arquivo destro não muda nada.
+        handedness_conversion_axis: ufbx::MirrorAxis::X,
         target_axes: ufbx::axes_right_handed_z_up(),
         ..Default::default()
     };

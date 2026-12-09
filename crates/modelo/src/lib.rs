@@ -138,13 +138,16 @@ pub use prancha::{
 };
 pub use projeto::{Meta, Projeto, VERSAO_FORMATO, VistaProjeto};
 pub use receita::{
-    AVANCO_FRONTAL_MAXIMO_MM, Acabamentos, Base, Caixa, Canto, ConstrucaoDoGaveteiro,
-    ConstrucaoEfetiva, Conteudo, FOLHAS_MAXIMAS, FOLHAS_MINIMAS, FolhasDeCorrer, Frente, Item,
-    Lado, LadoDoTamponamento, LadoPorta, MEDIDA_MAXIMA_DA_CONSTRUCAO_DO_GAVETEIRO, MontagemCorrer,
-    PROFUNDIDADE_MAXIMA_VAOS, Parte, Passa, REGUA_MAXIMA_MM, Receita, RecusaDoTamponamento,
-    Sentido, Sobreposicao, TRECHOS_MAXIMOS, Tamanho, Tampo, Tamponamento, TipoDeCanto, TipoFrente,
-    Trecho, Vao, lados_de_canto, lados_de_passagem, motivo_de_canto_invalido, nome_do_trecho,
-    recusa_do_tamponamento,
+    AVANCO_FRONTAL_MAXIMO_MM, Acabamentos, Arremate, Base, Caixa, Canto, ConstrucaoDoGaveteiro,
+    ConstrucaoEfetiva, Conteudo, FOLGA_MAXIMA_DO_ARREMATE_LATERAL_MM,
+    FOLGA_MAXIMA_DO_ARREMATE_SUPERIOR_MM, FOLGA_MINIMA_DO_ARREMATE_MM, FOLHAS_MAXIMAS,
+    FOLHAS_MINIMAS, FolhasDeCorrer, Frente, Item, Lado, LadoDoArremate, LadoDoTamponamento,
+    LadoPorta, MEDIDA_MAXIMA_DA_CONSTRUCAO_DO_GAVETEIRO, MontagemCorrer, PROFUNDIDADE_MAXIMA_VAOS,
+    Parte, Passa, REGUA_MAXIMA_MM, RETORNO_MAXIMO_DO_ARREMATE_MM, RETORNO_PADRAO_DO_ARREMATE,
+    Receita, RecusaDoArremate, RecusaDoTamponamento, SOBRA_MAXIMA_DO_ARREMATE_MM,
+    SOBRA_PADRAO_DO_ARREMATE, Sentido, Sobreposicao, TRECHOS_MAXIMOS, Tamanho, Tampo, Tamponamento,
+    TipoDeCanto, TipoFrente, Trecho, Vao, lados_de_canto, lados_de_passagem,
+    motivo_de_canto_invalido, nome_do_trecho, recusa_do_arremate, recusa_do_tamponamento,
 };
 pub use registro::{Entrada, Registro};
 pub use tabela::Tabela;

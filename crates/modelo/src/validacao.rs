@@ -50,10 +50,13 @@ use crate::prancha::{
 };
 use crate::projeto::{Dados, VERSAO_FORMATO, VistaProjeto};
 use crate::receita::{
-    AVANCO_FRONTAL_MAXIMO_MM, Base, Caixa, ConstrucaoDoGaveteiro, Conteudo, FOLHAS_MAXIMAS,
-    FOLHAS_MINIMAS, Item, LadoDoTamponamento, MEDIDA_MAXIMA_DA_CONSTRUCAO_DO_GAVETEIRO,
-    PROFUNDIDADE_MAXIMA_VAOS, REGUA_MAXIMA_MM, Receita, TRECHOS_MAXIMOS, Tamanho, Tampo,
-    TipoFrente, Vao, motivo_de_canto_invalido, recusa_do_tamponamento,
+    AVANCO_FRONTAL_MAXIMO_MM, Base, Caixa, ConstrucaoDoGaveteiro, Conteudo,
+    FOLGA_MAXIMA_DO_ARREMATE_LATERAL_MM, FOLGA_MAXIMA_DO_ARREMATE_SUPERIOR_MM,
+    FOLGA_MINIMA_DO_ARREMATE_MM, FOLHAS_MAXIMAS, FOLHAS_MINIMAS, Item, LadoDoArremate,
+    LadoDoTamponamento, MEDIDA_MAXIMA_DA_CONSTRUCAO_DO_GAVETEIRO, PROFUNDIDADE_MAXIMA_VAOS,
+    REGUA_MAXIMA_MM, RETORNO_MAXIMO_DO_ARREMATE_MM, Receita, SOBRA_MAXIMA_DO_ARREMATE_MM,
+    TRECHOS_MAXIMOS, Tamanho, Tampo, TipoFrente, Vao, motivo_de_canto_invalido, recusa_do_arremate,
+    recusa_do_tamponamento,
 };
 use crate::usinagem::{OrigemUsinagem, Usinagem};
 use crate::vista::{MAX_CARACTERES_DO_NOME, MAX_VISTAS, TipoDaVista};
@@ -1293,6 +1296,7 @@ impl Validador<'_> {
         }
 
         self.tamponamentos(movel, r)?;
+        self.arremates(movel, r)?;
 
         let p = &r.padrao;
         for (nome, item) in [
@@ -1341,6 +1345,65 @@ impl Validador<'_> {
                         AVANCO_FRONTAL_MAXIMO_MM,
                     )
                     .map_err(|e| e.prefixar_campo(&format!("trechos[{t}]")))?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Os arremates dos trechos: o lado marcado tem que ser permitido pela regra do modelo
+    /// ([`recusa_do_arremate`]: lado de canto e superior do que passa com o que para mais alto); a
+    /// folga fica entre o mínimo e o máximo do lado (300 mm lateral, 600 mm superior), a sobra
+    /// até 50 mm e o retorno até 150 mm; o material, se dado, é chapa.
+    fn arremates(&self, movel: Id<Movel>, r: &Receita) -> R {
+        let d = self.d;
+        for (t, trecho) in r.trechos.iter().enumerate() {
+            let o = IdQualquer::de(movel);
+            for lado in LadoDoArremate::TODOS {
+                let Some(arremate) = trecho.acabamentos.arremate_do_lado(lado) else {
+                    continue;
+                };
+                if let Some(recusa) = recusa_do_arremate(r, t, lado) {
+                    return Err(recusa.para_erro(movel));
+                }
+                let campo = format!("acabamentos.arremate[{}]", lado.indice());
+                let maxima_folga = if lado == LadoDoArremate::Superior {
+                    FOLGA_MAXIMA_DO_ARREMATE_SUPERIOR_MM
+                } else {
+                    FOLGA_MAXIMA_DO_ARREMATE_LATERAL_MM
+                };
+                let em_trecho = |e: Erro| e.prefixar_campo(&format!("trechos[{t}]"));
+                na_faixa(
+                    o,
+                    &format!("{campo}.folga"),
+                    arremate.folga.mm(),
+                    FOLGA_MINIMA_DO_ARREMATE_MM,
+                    maxima_folga,
+                )
+                .map_err(em_trecho)?;
+                if let Some(sobra) = arremate.sobra {
+                    na_faixa(
+                        o,
+                        &format!("{campo}.sobra"),
+                        sobra.mm(),
+                        0.0,
+                        SOBRA_MAXIMA_DO_ARREMATE_MM,
+                    )
+                    .map_err(em_trecho)?;
+                }
+                if let Some(retorno) = arremate.retorno {
+                    na_faixa(
+                        o,
+                        &format!("{campo}.retorno"),
+                        retorno.mm(),
+                        0.0,
+                        RETORNO_MAXIMO_DO_ARREMATE_MM,
+                    )
+                    .map_err(em_trecho)?;
+                }
+                if let Some(m) = arremate.material {
+                    material(d, o, &format!("{campo}.material"), m, TipoEsperado::Chapa)
+                        .map_err(em_trecho)?;
                 }
             }
         }

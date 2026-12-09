@@ -134,6 +134,14 @@ impl Selecao {
         }
     }
 
+    /// O objeto é a ferragem (tubo) do móvel do contexto em que se está.
+    fn e_ferragem_do_contexto(&self, alvo: ReferenciaObjeto) -> bool {
+        matches!(
+            (self.contexto, alvo),
+            (Contexto::Movel(atual), ReferenciaObjeto::Ferragem { movel, .. }) if atual == movel
+        )
+    }
+
     /// Se o objeto fica fora do contexto atual (clicar nele sai do contexto).
     fn fora_do_contexto(&self, alvo: ReferenciaObjeto) -> bool {
         match (self.contexto, alvo) {
@@ -144,8 +152,11 @@ impl Selecao {
         }
     }
 
-    /// Clique simples. `alvo` é o objeto sob o cursor (`None` = fundo).
+    /// Clique simples. `alvo` é o objeto sob o cursor (`None` = fundo). Dentro do próprio móvel
+    /// (a edição aberta), o tubo do cabideiro não é um item selecionável: o clique nele é o clique
+    /// no fundo.
     pub fn clicar(&mut self, alvo: Option<ReferenciaObjeto>, modo: ModoSelecao) {
+        let alvo = alvo.filter(|a| !self.e_ferragem_do_contexto(*a));
         let Some(alvo) = alvo else {
             if modo == ModoSelecao::Substituir {
                 self.itens.clear();
@@ -166,6 +177,9 @@ impl Selecao {
     /// seleciona-a; no fundo, sai do contexto e limpa.
     pub fn duplo_clique(&mut self, alvo: Option<ReferenciaObjeto>) {
         match alvo {
+            // Dentro do próprio móvel, o tubo do cabideiro não é item: o duplo clique só fica no
+            // móvel, sem item selecionado.
+            Some(a) if self.e_ferragem_do_contexto(a) => self.itens.clear(),
             Some(ReferenciaObjeto::Chapa { chapa, movel }) => {
                 self.contexto = Contexto::Movel(movel);
                 self.itens.clear();

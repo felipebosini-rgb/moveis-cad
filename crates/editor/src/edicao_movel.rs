@@ -38,7 +38,7 @@ pub mod visao;
 use std::collections::BTreeSet;
 
 use cad2d::vistas::{FrontalDeEdicao, ParametrosVista, gerar_frontal_de_edicao_do_trecho};
-use modelo::{Chapa, Id, Medida, Movel, Projeto};
+use modelo::{Chapa, Id, Medida, Movel, Projeto, Transformacao};
 
 use insercao::{
     CamposDaElevacao, Entrada, Fantasma, FerramentaDaElevacao, Lado, RealceDeInsercao,
@@ -126,6 +126,11 @@ pub struct EdicaoDaElevacao {
     alvo: Option<Alvo>,
     /// O vão sob o mouse agora.
     ao_vivo: Option<Alvo>,
+    /// O vão livre sob o último clique na elevação (com Selecionar, ou com uma ferramenta de
+    /// inserir). É o que o botão do cabideiro da barra põe ou tira quando não há alvo. **Não**
+    /// muda a seleção das chapas. Some quando o projeto muda (a ação que o muda o refixa) e na
+    /// troca de trecho.
+    vao_escolhido: Option<u32>,
     /// Quando (ms) foi o último movimento do mouse sobre a elevação; `None` depois que ele sai.
     ultimo_movimento_ms: Option<u64>,
     digitado: Option<Entrada>,
@@ -149,6 +154,7 @@ impl EdicaoDaElevacao {
             ferramenta: FerramentaDaElevacao::Selecionar,
             alvo: None,
             ao_vivo: None,
+            vao_escolhido: None,
             ultimo_movimento_ms: None,
             digitado: None,
             escolhidos: BTreeSet::new(),
@@ -183,6 +189,7 @@ impl EdicaoDaElevacao {
             self.ciclo = None;
             // Os vãos são do trecho mostrado: nada do outro vale aqui.
             self.limpar_a_insercao();
+            self.vao_escolhido = None;
             true
         } else {
             false
@@ -255,6 +262,7 @@ impl EdicaoDaElevacao {
         self.versao_vista = Some(versao);
         if mudou {
             self.limpar_a_insercao();
+            self.vao_escolhido = None;
         }
         mudou
     }
@@ -303,6 +311,22 @@ impl EdicaoDaElevacao {
         self.alvo = alvo
             .filter(|(no, _)| vaos.iter().any(|v| v.no == *no))
             .map(|(no, ponto)| Alvo { no, ponto });
+    }
+
+    /// O vão livre escolhido pelo último clique na elevação (ver o campo), se há.
+    pub fn vao_escolhido(&self) -> Option<u32> {
+        self.vao_escolhido
+    }
+
+    /// Guarda o vão sob o clique na elevação (`None`: o clique não caiu num vão livre).
+    pub(crate) fn escolher_vao(&mut self, no: Option<u32>) {
+        self.vao_escolhido = no;
+    }
+
+    /// Depois de uma ação que mudou o projeto: o vão escolhido de antes volta, **se ainda existe**
+    /// (livre) em `vaos`; senão fica sem escolha. Como o `refixar_o_alvo`.
+    pub(crate) fn refixar_o_vao_escolhido(&mut self, no: Option<u32>, vaos: &[VaoNaElevacao]) {
+        self.vao_escolhido = no.filter(|n| vaos.iter().any(|v| v.no == *n));
     }
 
     /// Fixa como alvo o vão que está realçado (o clique, ou a primeira tecla digitada).
@@ -466,10 +490,18 @@ impl EdicaoDaElevacao {
     }
 
     /// O que desenhar por cima da frontal: o vão sob o mouse, os escolhidos e a peça-fantasma.
-    /// Vazio com Selecionar.
+    /// Com Selecionar só se desenha o vão escolhido pelo clique (o contorno do botão do cabideiro).
     pub fn realce(&self, vaos: &[VaoNaElevacao]) -> RealceDeInsercao {
+        let vao_escolhido = self.vao_escolhido.and_then(|no| {
+            vaos.iter()
+                .find(|v| v.no == no)
+                .map(VaoNaElevacao::retangulo)
+        });
         if !self.ferramenta.e_de_insercao() {
-            return RealceDeInsercao::default();
+            return RealceDeInsercao {
+                vao_escolhido,
+                ..RealceDeInsercao::default()
+            };
         }
         let sob_o_mouse = self.ao_vivo.and_then(|a| {
             vaos.iter()
@@ -507,6 +539,7 @@ impl EdicaoDaElevacao {
             escolhidos,
             alvo_fixado,
             fantasma,
+            vao_escolhido,
         }
     }
 
@@ -645,8 +678,10 @@ pub(crate) fn capitalizada(frase: &str) -> String {
         None => String::new(),
     }
 }
-/// Um tubo de cabideiro no sistema do móvel, em mm (X para a direita, Y da frente para o fundo,
-/// Z para cima). O comprimento é o da regra (com o desconto), a seção é a da regra.
+/// Um tubo de cabideiro no sistema **reto** do trecho (o do motor e o da elevação), em mm (X para
+/// a direita, Y da frente para o fundo, Z para cima). O comprimento é o da regra (com o desconto),
+/// a seção é a da regra. Para a cena, o trecho é levado ao móvel por
+/// `Receita::transformacao_do_trecho` (ver [`ferragens_para_cena`]).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct TuboDoMovel {
     /// O nó do vão do cabideiro.
@@ -655,10 +690,10 @@ pub(crate) struct TuboDoMovel {
     pub(crate) max: [f64; 3],
 }
 
-/// Os tubos de cabideiro do trecho `trecho` do móvel, no sistema do móvel. O tubo vai de um lado
-/// a outro do vão (com o desconto da regra), no eixo que fica a `distancia do topo` abaixo da face
-/// de baixo da peça de cima, centrado na profundidade do vão. Sem geometria do vão (a receita que o
-/// motor não gera), não há o que desenhar.
+/// Os tubos de cabideiro do trecho `trecho` do móvel, no sistema reto do trecho (o do motor). O
+/// tubo vai de um lado a outro do vão (com o desconto da regra), no eixo que fica a `distancia do
+/// topo` abaixo da face de baixo da peça de cima, centrado na profundidade do vão. Sem geometria
+/// do vão (a receita que o motor não gera), não há o que desenhar.
 pub(crate) fn tubos_do_movel(
     projeto: &Projeto,
     movel: Id<Movel>,
@@ -742,7 +777,9 @@ fn tubos_do_cabideiro(
 }
 
 /// As ferragens de todos os móveis do projeto para a cena 3D: hoje, o tubo de cada cabideiro, em
-/// todos os trechos. Ver [`vista3d::CenaVista::acrescentar_ferragens`].
+/// todos os trechos. Cada tubo sai reto do motor, no sistema do trecho: a transformação do trecho
+/// (a do L e do U, que gira o trecho até o lugar dele; a identidade no trecho do canto) entra
+/// aqui, como entra nas chapas. Ver [`vista3d::CenaVista::acrescentar_ferragens`].
 pub fn ferragens_para_cena(projeto: &Projeto) -> Vec<vista3d::FerragemNaCena> {
     let mut saida = Vec::new();
     for (movel, m) in projeto.moveis().iter() {
@@ -750,12 +787,18 @@ pub fn ferragens_para_cena(projeto: &Projeto) -> Vec<vista3d::FerragemNaCena> {
             continue;
         };
         for trecho in 0..receita.trechos.len() {
+            let do_trecho = receita.transformacao_do_trecho(trecho);
             for t in tubos_do_movel(projeto, movel, trecho) {
+                let canto = Transformacao::translacao(t.min[0], t.min[1], t.min[2]);
                 saida.push(vista3d::FerragemNaCena {
                     movel,
                     no: t.no,
-                    min: t.min,
-                    max: t.max,
+                    local: do_trecho.compor(&canto),
+                    tamanho: [
+                        t.max[0] - t.min[0],
+                        t.max[1] - t.min[1],
+                        t.max[2] - t.min[2],
+                    ],
                 });
             }
         }

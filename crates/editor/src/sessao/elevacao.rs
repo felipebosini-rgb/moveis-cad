@@ -173,6 +173,13 @@ impl Sessao {
         }
     }
 
+    /// O vão livre sob `ponto` (`(h, v)` do desenho, na `tolerancia` em mm), se há um. O que o
+    /// clique com Selecionar guarda para o botão do cabideiro.
+    pub(super) fn vao_livre_sob(&mut self, ponto: (f64, f64), tolerancia: f64) -> Option<u32> {
+        let vaos = self.vaos_da_elevacao()?;
+        vao_sob(&vaos, ponto, tolerancia).map(|v| v.no)
+    }
+
     /// O clique com uma ferramenta de inserir. Ctrl+clique junta o vão à escolha (ou o tira);
     /// o clique sem Ctrl aplica a ferramenta no vão do clique, na posição do cursor (a medida
     /// arredondada a 1 mm). Clique fora de um vão não faz nada.

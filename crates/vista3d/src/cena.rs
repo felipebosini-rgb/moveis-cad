@@ -81,16 +81,20 @@ pub enum ReferenciaObjeto {
     Ferragem { movel: Id<Movel>, no: u32 },
 }
 
-/// Uma ferragem de móvel para a cena (ver [`CenaVista::acrescentar_ferragens`]): uma caixa no
-/// sistema do próprio móvel, em mm (X para a direita, Y da frente para o fundo, Z para cima).
+/// Uma ferragem de móvel para a cena (ver [`CenaVista::acrescentar_ferragens`]): uma caixa
+/// orientada como as chapas. `local` leva a caixa (o canto mínimo na origem, eixos X, Y e Z) ao
+/// sistema do **móvel**: a transformação do trecho (o trecho em L ou U sai reto e é girado até o
+/// lugar dele) composta com a translação do canto. O móvel leva o sistema do móvel ao mundo
+/// (`movel.posicao`), como faz com as chapas. Em móvel de um trecho só, `local` é só a translação.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct FerragemNaCena {
     pub movel: Id<Movel>,
     /// O nó do vão da ferragem (com o móvel, identifica o objeto).
     pub no: u32,
-    /// O canto mínimo e o máximo da caixa, no sistema do móvel.
-    pub min: V3,
-    pub max: V3,
+    /// Da caixa ao sistema do móvel.
+    pub local: Transformacao,
+    /// Comprimento (X), largura (Y) e altura (Z) da caixa, em mm.
+    pub tamanho: V3,
 }
 
 /// O que um objeto é, para os passes da IA ([`crate::exportacao`]): decide, com as regras de
@@ -1232,13 +1236,9 @@ impl CenaVista {
             let Some(movel) = projeto.obter(f.movel) else {
                 continue;
             };
-            let (c, l, e) = (
-                f.max[0] - f.min[0],
-                f.max[1] - f.min[1],
-                f.max[2] - f.min[2],
-            );
-            let local = Transformacao::translacao(f.min[0], f.min[1], f.min[2]);
-            let t = movel.posicao.compor(&local);
+            let (c, l, e) = (f.tamanho[0], f.tamanho[1], f.tamanho[2]);
+            // Como as chapas: a caixa vai ao móvel (`f.local`) e o móvel ao mundo.
+            let t = movel.posicao.compor(&f.local);
             let malha = MalhaMundo::caixa_orientada(&t, c, l, e, [COR[0], COR[1], COR[2], 255])
                 .com_aparencia(aparencia);
             // O grupo é o das chapas do móvel (o rótulo já é único na cena); sem chapa, o nome.

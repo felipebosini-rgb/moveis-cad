@@ -1131,7 +1131,11 @@ impl Sessao {
         let Some(frontal) = self.frontal_de_edicao() else {
             return;
         };
+        // O vão livre sob o clique fica guardado para o botão do cabideiro; a seleção das chapas
+        // segue como está.
+        let vao = self.vao_livre_sob(ponto, tolerancia);
         if let Some(edicao) = self.edicao_movel.as_mut() {
+            edicao.escolher_vao(vao);
             edicao.clicar(
                 &frontal,
                 ponto,
@@ -1222,8 +1226,14 @@ impl Sessao {
         for item in self.selecao.itens() {
             match item {
                 Item::Movel(m) => {
+                    // As chapas e as ferragens (o tubo do cabideiro) do móvel levam o contorno.
                     ids.extend(cena.objetos.iter().filter_map(|o| match o.referencia {
-                        ReferenciaObjeto::Chapa { movel, .. } if movel == m => Some(o.id),
+                        ReferenciaObjeto::Chapa { movel, .. }
+                        | ReferenciaObjeto::Ferragem { movel, .. }
+                            if movel == m =>
+                        {
+                            Some(o.id)
+                        }
                         _ => None,
                     }))
                 }

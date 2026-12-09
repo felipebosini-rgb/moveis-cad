@@ -266,16 +266,14 @@ fn decoracao_de_fbx_grava_o_recurso_com_extensao_fbx() {
 #[test]
 fn fbx_com_pivo_deslocado_sugere_o_nome_da_peca() {
     let (v, f) = fbx_comum::caixa(60.0, 40.0, 1.8);
-    let pivo = format!(
-        "\tModel: 200, \"Model::Porta esquerda\", \"Mesh\" {{\n\t\tVersion: 232\n\t\tProperties70:  {{\n\
+    let pivo = "\tModel: 200, \"Model::Porta esquerda\", \"Mesh\" {\n\t\tVersion: 232\n\t\tProperties70:  {\n\
          \t\t\tP: \"GeometricTranslation\", \"Vector3D\", \"Vector\", \"\",100.0,0.0,0.0\n\
-         \t\t}}\n\t\tShading: T\n\t\tCulling: \"CullingOff\"\n\t}}\n"
-    );
+         \t\t}\n\t\tShading: T\n\t\tCulling: \"CullingOff\"\n\t}\n";
     let mut arquivo = fbx_comum::Arquivo::novo();
     arquivo
         .objetos
         .push(fbx_comum::geometria(100, "PortaGeo", &v, &f, None, None));
-    arquivo.objetos.push(pivo);
+    arquivo.objetos.push(pivo.to_string());
     arquivo
         .objetos
         .push(fbx_comum::modelo_identidade(201, "Porta direita"));

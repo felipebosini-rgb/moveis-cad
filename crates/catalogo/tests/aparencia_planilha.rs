@@ -265,7 +265,7 @@ fn exportar_e_reler_da_o_mesmo_catalogo() {
         vec![cab_fitas(true), linha_fita("FITA-C", "CARV", None)],
     );
     let antes = ler(&bytes, Some(&manifesto())).unwrap();
-    let (exportada, avisos) = exportar(&antes);
+    let (exportada, avisos) = exportar(&antes, None);
     // A origem no acervo não gera aviso de "aparência que a planilha não carrega".
     assert!(
         !avisos.iter().any(|a| a.contains("aparência do render")),
@@ -294,4 +294,52 @@ fn linha_chapa_sem_coluna(codigo: &str) -> Vec<Celula> {
 
 fn linha_fita_sem_coluna(codigo: &str, combina: &str) -> Vec<Celula> {
     linha_fita(codigo, combina, None)[..7].to_vec()
+}
+
+/// Planilha antiga com texto livre na coluna "Aparência": a recusa diz o que a coluna é agora, e que
+/// pode ser apagada ou renomeada.
+#[test]
+fn coluna_aparencia_com_texto_livre_diz_o_que_a_coluna_e_agora() {
+    let bytes = planilha(
+        vec![cab_chapas(true), linha_chapa("CARV", Some("Carvalho claro"))],
+        vec![cab_fitas(false), linha_fita_sem_coluna("FITA-C", "CARV")],
+    );
+    let erro = ler(&bytes, Some(&manifesto())).unwrap_err();
+    assert!(erro.contains("agora recebe o código de um item do acervo"), "{erro}");
+    assert!(erro.contains("apague ou renomeie a coluna"), "{erro}");
+    let sem_acervo = ler(&bytes, None).unwrap_err();
+    assert!(sem_acervo.contains("apague ou renomeie a coluna"), "{sem_acervo}");
+}
+
+/// Um material do acervo com tamanho ou valor ajustado (diferente do manifesto) avisa na exportação:
+/// a planilha não leva o ajuste. Sem o ajuste, não avisa.
+#[test]
+fn exportar_avisa_ajuste_de_material_do_acervo_que_a_planilha_nao_leva() {
+    let bytes = planilha(
+        vec![cab_chapas(true), linha_chapa("CARV", Some("ambientcg/Wood049"))],
+        vec![cab_fitas(false), linha_fita_sem_coluna("FITA-C", "CARV")],
+    );
+    let mut ajustado = ler(&bytes, Some(&manifesto())).unwrap();
+    ajustado
+        .materiais
+        .iter_mut()
+        .find(|m| m.codigo == "CARV")
+        .unwrap()
+        .aparencia
+        .as_mut()
+        .unwrap()
+        .rugosidade = Some(0.9);
+    let (_, avisos) = exportar(&ajustado, Some(&manifesto()));
+    assert!(
+        avisos
+            .iter()
+            .any(|a| a.contains("\"CARV\"") && a.contains("diferentes dos do acervo")),
+        "{avisos:?}"
+    );
+    let limpo = ler(&bytes, Some(&manifesto())).unwrap();
+    let (_, avisos) = exportar(&limpo, Some(&manifesto()));
+    assert!(
+        !avisos.iter().any(|a| a.contains("diferentes dos do acervo")),
+        "{avisos:?}"
+    );
 }

@@ -270,7 +270,7 @@ fn colunas_pelo_nome_em_qualquer_ordem_e_extras_avisam() {
 #[test]
 fn ida_e_volta_pela_exportacao() {
     let c = lido(&boa(), &CatalogoDaEmpresa::default());
-    let (bytes, avisos) = exportar(&c);
+    let (bytes, avisos) = exportar(&c, None);
     assert!(avisos.is_empty(), "{avisos:?}");
     let de_novo = lido(&bytes, &c);
     assert_eq!(de_novo, c, "exportar e importar de novo não muda nada");
@@ -285,7 +285,7 @@ fn exportacao_avisa_o_que_a_planilha_nao_carrega() {
     };
     d.quantidade.0.truncate(1);
     d.quantidade.0[0].ate = None;
-    let (_, avisos) = exportar(&c);
+    let (_, avisos) = exportar(&c, None);
     assert_eq!(avisos.len(), 1, "{avisos:?}");
     assert!(avisos[0].contains("DOB-35"));
 }
@@ -828,7 +828,7 @@ fn a_planilha_aceita_o_modelo_pistao() {
 #[test]
 fn pistao_ida_e_volta_pela_exportacao() {
     let c = lido(&planilha_de_pistoes(), &CatalogoDaEmpresa::default());
-    let (bytes, avisos) = exportar(&c);
+    let (bytes, avisos) = exportar(&c, None);
     assert!(avisos.is_empty(), "{avisos:?}");
     assert_eq!(lido(&bytes, &c), c);
 }
@@ -915,7 +915,7 @@ fn a_planilha_aceita_o_trilho_e_o_item_sem_usinagem() {
 #[test]
 fn trilho_e_roldanas_ida_e_volta_pela_exportacao() {
     let c = lido(&planilha_de_correr(), &CatalogoDaEmpresa::default());
-    let (bytes, avisos) = exportar(&c);
+    let (bytes, avisos) = exportar(&c, None);
     assert!(avisos.is_empty(), "{avisos:?}");
     assert_eq!(lido(&bytes, &c), c);
 }
@@ -994,7 +994,7 @@ fn a_planilha_aceita_o_tubo_e_o_suporte_do_cabideiro() {
 #[test]
 fn tubo_e_suporte_do_cabideiro_ida_e_volta_pela_exportacao() {
     let c = lido(&planilha_de_cabideiro(), &CatalogoDaEmpresa::default());
-    let (bytes, avisos) = exportar(&c);
+    let (bytes, avisos) = exportar(&c, None);
     assert!(avisos.is_empty(), "{avisos:?}");
     assert_eq!(lido(&bytes, &c), c);
 }
@@ -1154,7 +1154,7 @@ fn a_planilha_aceita_a_dobradica_de_ligacao_e_as_ferragens_de_canto() {
 #[test]
 fn dobradica_de_ligacao_e_ferragens_de_canto_ida_e_volta_pela_exportacao() {
     let c = lido(&planilha_de_canto(), &CatalogoDaEmpresa::default());
-    let (bytes, avisos) = exportar(&c);
+    let (bytes, avisos) = exportar(&c, None);
     assert!(avisos.is_empty(), "{avisos:?}");
     assert_eq!(lido(&bytes, &c), c);
 }

@@ -323,9 +323,11 @@ impl EstadoDoCatalogo {
         modelo_em_branco()
     }
 
-    /// Os bytes do catálogo em uso como planilha, e os avisos do que ela não carrega.
+    /// Os bytes do catálogo em uso como planilha, e os avisos do que ela não carrega. Os avisos dos
+    /// ajustes de aparência conferem o acervo instalado (o mesmo que a leitura usa).
     pub fn exportar(&self) -> (Vec<u8>, Vec<String>) {
-        exportar(&self.atual)
+        let acervo = crate::acervo_app::instalado();
+        exportar(&self.atual, acervo.as_ref().map(|a| a.manifesto()))
     }
 
     pub fn definir_mensagem(&mut self, texto: impl Into<String>) {

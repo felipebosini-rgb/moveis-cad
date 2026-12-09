@@ -28,7 +28,7 @@ chrono.workspace = true
 rfd.workspace = true
 # Interface por software (sem GPU): mesma versão do workspace (~1.19), só as features que a janela usa.
 # Não pode ser `workspace = true`: as features do workspace trazem wgpu e femtovg.
-slint = { version = "~1.19", default-features = false, features = ["std", "compat-1-2", "backend-winit", "renderer-software"] }
+slint = { version = "~1.19", default-features = false, features = ["std", "compat-1-2", "backend-winit", "renderer-software", "unstable-winit-030"] }
 
 [build-dependencies]
 slint-build = "~1.19"
@@ -43,6 +43,7 @@ windows-sys = { version = "0.61", features = [
     "Win32_System_Memory",
     "Win32_System_Ole",
     "Win32_System_Registry",
+    "Win32_Security",
     "Win32_System_Threading",
     "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",

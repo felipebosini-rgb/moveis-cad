@@ -12,6 +12,13 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::Duration;
 
+use instalador::fluxo::{
+    ComponentePacote, Computador, Entrada, Estilo, Evento, Fluxo, Gesto, InstalacaoAtual, Operacao,
+    PacoteInfo,
+};
+use instalador::local::Escopo;
+use instalador::transacao::Relatorio;
+use instalador::{Codigo, Erro};
 use slint::platform::software_renderer::{
     MinimalSoftwareWindow, PremultipliedRgbaColor, RepaintBufferType,
 };
@@ -21,6 +28,9 @@ use slint::{ComponentHandle, LogicalSize, ModelRc, VecModel};
 slint::include_modules!();
 
 const PASTA_PADRAO: &str = "/mnt/project-files/instalador/telas";
+const GB: u64 = 1 << 30;
+const MB: u64 = 1 << 20;
+const PASTA_TODOS_USUARIOS: &str = "C:\\Program Files\\Axiordos\\Arq";
 const LARGURA: u32 = 880;
 const ALTURA: u32 = 560;
 const ESCALA: f32 = 2.0;
@@ -48,6 +58,116 @@ impl Platform for Plataforma {
 
 fn lista<T: Clone + 'static>(itens: Vec<T>) -> ModelRc<T> {
     ModelRc::new(VecModel::from(itens))
+}
+
+/// Entrada do fluxo com espaço de sobra. `manutencao` põe uma instalação 1.1.0 já feita.
+fn entrada(manutencao: bool) -> Entrada {
+    Entrada {
+        computador: Computador {
+            versao_windows: "[versão do Windows]".into(),
+            windows_64: true,
+            placa: Some("[placa encontrada]".into()),
+            placa_atende: true,
+            espaco_livre: 10 * GB,
+        },
+        pacote: PacoteInfo {
+            versao: "1.2.0".into(),
+            componentes: vec![ComponentePacote {
+                id: "programa".into(),
+                tamanho: 100 * MB,
+            }],
+        },
+        instalacao: manutencao.then(|| InstalacaoAtual {
+            versao: "1.1.0".into(),
+            pasta: PASTA_TODOS_USUARIOS.into(),
+            escopo: Escopo::TodosUsuarios,
+        }),
+        pasta_todos: PASTA_TODOS_USUARIOS.into(),
+        pasta_so_mim: "C:\\Users\\ana\\AppData\\Local\\Programs\\Axiordos\\Arq".into(),
+    }
+}
+
+fn andar(fluxo: &mut Fluxo, gestos: &[Gesto]) {
+    for gesto in gestos {
+        fluxo.acionar(*gesto);
+    }
+}
+
+/// O `Fluxo` que a captura mostra, andado pelos mesmos gestos do usuário. Os botões da barra
+/// saem dele, como no programa.
+fn fluxo_da_captura(nome: &str) -> Fluxo {
+    let manutencao = matches!(
+        nome,
+        "08-manutencao"
+            | "09-confirmar-atualizar"
+            | "10-confirmar-desinstalar"
+            | "11-desinstalando"
+    );
+    let mut fluxo = Fluxo::novo(entrada(manutencao));
+    let ate_local = [Gesto::Comecar, Gesto::AlternarAceite, Gesto::Avancar];
+    let atualizar = [Gesto::EscolherAcao(Operacao::Atualizar), Gesto::Continuar];
+    let desinstalar = [Gesto::EscolherAcao(Operacao::Desinstalar), Gesto::Continuar];
+    match nome {
+        "01-boas-vindas" => {}
+        "02-licenca" => andar(&mut fluxo, &[Gesto::Comecar]),
+        "03-licenca-creditos" => andar(&mut fluxo, &[Gesto::Comecar, Gesto::MostrarCreditos]),
+        "04-local" => andar(&mut fluxo, &ate_local),
+        "05-instalando" => {
+            andar(&mut fluxo, &ate_local);
+            andar(&mut fluxo, &[Gesto::Instalar]);
+        }
+        "06-pronto" => {
+            andar(&mut fluxo, &ate_local);
+            andar(&mut fluxo, &[Gesto::Instalar]);
+            fluxo.evento(Evento::Concluido(Relatorio {
+                mensagem: "ok".into(),
+                pasta: PASTA_TODOS_USUARIOS.into(),
+                versao: "1.2.0".into(),
+                arquivos: 3,
+                avisos: Vec::new(),
+                registro_de_eventos: "registro.log".into(),
+            }));
+        }
+        "07-erro" => {
+            andar(&mut fluxo, &ate_local);
+            andar(&mut fluxo, &[Gesto::Instalar]);
+            fluxo.evento(Evento::Falhou(Erro::new(
+                Codigo::Arquivo,
+                "[mensagem do Windows]",
+            )));
+        }
+        "08-manutencao" => {}
+        "09-confirmar-atualizar" => andar(&mut fluxo, &atualizar),
+        "10-confirmar-desinstalar" => andar(&mut fluxo, &desinstalar),
+        "11-desinstalando" => {
+            andar(&mut fluxo, &desinstalar);
+            andar(&mut fluxo, &[Gesto::Confirmar]);
+        }
+        outro => panic!("captura sem estado do fluxo: {outro}"),
+    }
+    fluxo
+}
+
+/// Os botões da barra, do mesmo jeito que `atualizar_janela` (em `src/telas.rs`) preenche:
+/// a posição em `Fluxo::botoes()` volta no clique.
+fn botoes_do(fluxo: &Fluxo) -> ModelRc<BotaoTela> {
+    lista(
+        fluxo
+            .botoes()
+            .into_iter()
+            .enumerate()
+            .map(|(posicao, b)| BotaoTela {
+                gesto: posicao as i32,
+                texto: b.rotulo.into(),
+                habilitado: b.habilitado,
+                estilo: match b.estilo {
+                    Estilo::Secundario => 0,
+                    Estilo::Primario => 1,
+                    Estilo::Perigo => 2,
+                },
+            })
+            .collect(),
+    )
 }
 
 fn passos(nomes: &[&str], atual: usize) -> ModelRc<Passo> {
@@ -210,7 +330,6 @@ fn capturas() -> Vec<(&'static str, Ajuste)> {
             Box::new(|j: &JanelaInstalador| {
                 j.set_tela(0);
                 j.set_requisitos(requisitos());
-                j.set_comecar_habilitado(true);
                 j.set_passos(passos(&NOMES_INSTALAR, 0));
                 j.set_rodape(RODAPE_BOAS_VINDAS.into());
             }),
@@ -416,6 +535,7 @@ fn grava_as_capturas_das_telas() {
             .window()
             .set_size(LogicalSize::new(LARGURA as f32, ALTURA as f32));
         ajuste(&janela);
+        janela.set_botoes(botoes_do(&fluxo_da_captura(nome)));
         janela.show().expect("mostrar a janela de captura");
         passar_tempo(&estado, ESPERA);
 

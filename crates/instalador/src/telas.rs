@@ -198,7 +198,21 @@ pub fn atualizar_janela(fluxo: &Fluxo, janela: &JanelaInstalador) {
             })
             .collect(),
     ));
-    janela.set_comecar_habilitado(habilitado(fluxo, Gesto::Comecar));
+    // Barra de baixo: a lista inteira vem do `Fluxo`. O `gesto` de cada item é a posição dele na
+    // lista; `on_botao_clicado` volta a posição para o `Gesto` (ver `ligar`).
+    janela.set_botoes(modelo(
+        fluxo
+            .botoes()
+            .into_iter()
+            .enumerate()
+            .map(|(posicao, b)| BotaoTela {
+                gesto: posicao as i32,
+                texto: b.rotulo.into(),
+                habilitado: b.habilitado,
+                estilo: codigo_do_estilo(b.estilo),
+            })
+            .collect(),
+    ));
 
     // Licença.
     janela.set_aba_creditos(fluxo.aba() == Aba::Creditos);
@@ -286,6 +300,9 @@ fn atualizar_andamento(fluxo: &Fluxo, janela: &JanelaInstalador) {
     let Some(andamento) = fluxo.andamento() else {
         return;
     };
+    // Dica e esboço são do núcleo (`proxima_dica` pelo timer); a janela só mostra com o fade.
+    janela.set_dica_atual(fluxo.indice_dica() as i32);
+    janela.set_quadro((fluxo.indice_dica() % 3) as i32);
     janela.set_andamento_rotulo(andamento.rotulo.into());
     janela.set_progresso(i32::from(andamento.percentual));
     janela.set_etapa_atual(andamento.etapa_atual.into());
@@ -778,18 +795,24 @@ fn ligar(janela: &JanelaInstalador) {
     // Arrastar a janela pela área vazia exige o backend do winit (não está nesta build); por
     // enquanto o clique não faz nada.
     janela.on_arrastar(|| {});
-    janela.on_comecar(|| gesto(Gesto::Comecar));
-    janela.on_cancelar(|| gesto(Gesto::Cancelar));
-    janela.on_voltar(|| gesto(Gesto::Voltar));
-    janela.on_avancar(|| gesto(Gesto::Avancar));
     janela.on_alterar_pasta(|| gesto(Gesto::AlterarPasta));
-    janela.on_instalar(|| gesto(Gesto::Instalar));
-    janela.on_concluir(|| gesto(Gesto::Concluir));
-    janela.on_copiar_detalhes(|| gesto(Gesto::CopiarDetalhes));
-    janela.on_outra_pasta(|| gesto(Gesto::OutraPasta));
-    janela.on_tentar_de_novo(|| gesto(Gesto::TentarDeNovo));
-    janela.on_continuar(|| gesto(Gesto::Continuar));
-    janela.on_confirmar(|| gesto(Gesto::Confirmar));
+    // Todos os botões da barra vêm por aqui: `posicao` é o índice em `Fluxo::botoes()` (ver
+    // `atualizar_janela`). Só vale o botão habilitado; o gesto sai da lista atual.
+    janela.on_botao_clicado(|posicao| {
+        let escolhido = com_ponte(|p| {
+            usize::try_from(posicao).ok().and_then(|i| {
+                p.fluxo
+                    .botoes()
+                    .get(i)
+                    .filter(|b| b.habilitado)
+                    .map(|b| b.gesto)
+            })
+        })
+        .flatten();
+        if let Some(g) = escolhido {
+            gesto(g);
+        }
+    });
     janela.on_mudar_aba(|creditos| {
         gesto(if creditos {
             Gesto::MostrarCreditos
@@ -831,11 +854,13 @@ fn ligar(janela: &JanelaInstalador) {
     });
 }
 
-fn habilitado(fluxo: &Fluxo, gesto: Gesto) -> bool {
-    fluxo
-        .botoes()
-        .iter()
-        .any(|b| b.gesto == gesto && b.habilitado)
+/// Código do estilo do botão na janela: 0 secundário, 1 primário, 2 perigo (ver `BotaoTela`).
+fn codigo_do_estilo(estilo: fluxo::Estilo) -> i32 {
+    match estilo {
+        fluxo::Estilo::Secundario => 0,
+        fluxo::Estilo::Primario => 1,
+        fluxo::Estilo::Perigo => 2,
+    }
 }
 
 fn modelo<T: Clone + 'static>(itens: Vec<T>) -> ModelRc<T> {
@@ -1154,7 +1179,11 @@ mod testes {
         assert_eq!(janela.get_tela(), 0);
         assert_eq!(janela.get_passos().row_count(), 5);
         assert_eq!(janela.get_requisitos().row_count(), 3);
-        assert!(janela.get_comecar_habilitado());
+        let botoes = janela.get_botoes();
+        assert_eq!(botoes.row_count(), 2);
+        let comecar = botoes.row_data(1).expect("botão Começar");
+        assert_eq!(comecar.texto.as_str(), "Começar");
+        assert!(comecar.habilitado);
         let passos: Vec<PassoPainel> = fluxo.passos();
         assert_eq!(passos[0].situacao, Situacao::Agora);
     }

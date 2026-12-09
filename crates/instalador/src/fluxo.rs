@@ -111,7 +111,7 @@ pub struct Computador {
     pub placa: Option<String>,
     /// A placa tem DirectX 12 (nível 11_0) ou Vulkan.
     pub placa_atende: bool,
-    /// Espaço livre no disco da pasta sugerida, em bytes.
+    /// Espaço livre no disco da pasta de instalação que vale agora, em bytes (medido pela janela).
     pub espaco_livre: u64,
 }
 
@@ -805,9 +805,20 @@ impl Fluxo {
         }
     }
 
-    /// Avança a dica do andamento (o `main` chama a cada 4,2 s).
+    /// Avança a dica do andamento (o `telas` chama a cada 4,2 s).
     pub fn proxima_dica(&mut self) {
         self.dica = (self.dica + 1) % DICAS.len();
+    }
+
+    /// Índice da dica que vale agora (a janela mostra a dica com esse índice).
+    pub fn indice_dica(&self) -> usize {
+        self.dica
+    }
+
+    /// Guarda o espaço livre medido na pasta de instalação que vale agora (o `telas` mede ao
+    /// trocar escopo ou pasta). Afeta o rodapé da tela Local e a habilitação de Começar/Instalar.
+    pub fn definir_espaco_livre(&mut self, bytes: u64) {
+        self.dados.computador.espaco_livre = bytes;
     }
 
     // ----- consultas para a tela -----
@@ -975,7 +986,11 @@ impl Fluxo {
             ],
             Tela::Andamento => vec![botao(
                 Gesto::Cancelar,
-                "Cancelar",
+                if self.cancelando() {
+                    "Cancelando…"
+                } else {
+                    "Cancelar"
+                },
                 !self.cancelando(),
                 Estilo::Secundario,
             )],

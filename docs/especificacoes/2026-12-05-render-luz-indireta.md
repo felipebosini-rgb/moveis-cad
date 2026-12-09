@@ -835,3 +835,9 @@ Cada mutação aplicada à mão, o alvo de teste inteiro rodado (lavapipe, `--te
 | W10 | GPU: o octaedro sem o ramo `z < 0` | `indireta_gpu` | **morta**: 1 (`a_gpu_decodifica_a_normal_geometrica_que_aponta_para_baixo`) |
 | W19 | `fs_gbuffer`: a interpolada como geométrica (`var ng = n`) | `indireta_vista_gpu` (55) | **sobrevive (55/55): mutação equivalente hoje**, porque o `Vertice` do Realista só tem a normal da face; ver M1.2. Fica pendente o teste da malha suavizada para quando houver normais de vértice suavizadas |
 | m5 | CPU sem a virada da geométrica para o observador | `indireta` | **morta**: 1 (`a_geometrica_de_costas_para_o_observador_e_virada_para_ele_como_na_gpu`; verificado tirando a mudança de `caminho.rs`) |
+
+### Testes rodados depois das correções (lavapipe, 4 núcleos; `AXIORDOS_EXIGIR_GPU=1`, `--test-threads=1`)
+
+- `cargo test -p vista3d` (com GPU): **686 passaram, 0 falharam, 13 ignorados** (lib 406; `abertura_gpu` 3; `desenho2d_gpu` 12; `exportacao_gpu` 19; `gpu` 18; `indireta` **43**; `indireta_gpu` **52**; `indireta_meia_gpu` 16; `indireta_vista_gpu` **55**; `pr4_gpu` 13; `realista_gpu` 44; `texturas_gpu` 5). Eram 676: 10 testes novos (`indireta` +4, `indireta_gpu` +5, `indireta_vista_gpu` +1).
+- `cargo clippy -p vista3d --all-targets`: sem avisos. `cargo fmt -p vista3d --check`: limpo.
+- Medida do teto (item B1): `cargo test --release -p vista3d --test indireta medir_o_teto_de_brilho -- --ignored --nocapture`, 83 s.

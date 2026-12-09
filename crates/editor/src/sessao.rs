@@ -73,6 +73,7 @@ mod gaveteiro;
 mod importar;
 mod movel;
 mod peca;
+mod vaos_largos;
 
 /// Por que uma importação falhou.
 #[derive(Debug)]

@@ -57,6 +57,7 @@ pub mod prancha;
 pub mod recurso_arquivo;
 pub mod selecao;
 pub mod sessao;
+mod vaos_largos;
 
 pub use abas::{Aba, AreaDeVistas};
 pub use camera::{Camera, TipoProjecao, VistaPronta};
@@ -89,3 +90,4 @@ pub use sessao::{
     ArquivosDoRecurso, AvisoAoAbrir, ErroImportar, Ferramenta, LimitesDeDecoracao,
     PIXELS_POR_PASSO_DE_ZOOM, Sessao,
 };
+pub use vaos_largos::{VaoLargo, vaos_largos};

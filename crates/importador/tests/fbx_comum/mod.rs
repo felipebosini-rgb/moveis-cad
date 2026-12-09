@@ -16,6 +16,12 @@ pub enum Valor {
     Texto(&'static str),
     ArrF64(Vec<f64>),
     ArrI32(Vec<i32>),
+    /// Array de doubles comprimido em zlib (encoding 1 do FBX binário): `quantidade`
+    /// elementos e `zlib` são os bytes já comprimidos.
+    ArrF64Zlib {
+        quantidade: u32,
+        zlib: Vec<u8>,
+    },
 }
 
 /// Um nó do FBX binário: nome, propriedades e filhos.
@@ -87,6 +93,13 @@ fn escrever_valor(saida: &mut Vec<u8>, v: &Valor) {
                 saida.extend_from_slice(&x.to_le_bytes());
             }
         }
+        Valor::ArrF64Zlib { quantidade, zlib } => {
+            saida.push(b'd');
+            saida.extend_from_slice(&quantidade.to_le_bytes());
+            saida.extend_from_slice(&1u32.to_le_bytes());
+            saida.extend_from_slice(&(zlib.len() as u32).to_le_bytes());
+            saida.extend_from_slice(zlib);
+        }
         Valor::ArrI32(vs) => {
             saida.push(b'i');
             saida.extend_from_slice(&(vs.len() as u32).to_le_bytes());
@@ -97,6 +110,128 @@ fn escrever_valor(saida: &mut Vec<u8>, v: &Valor) {
             }
         }
     }
+}
+
+/// Escritor de bits do deflate: campos (LSB primeiro) e códigos de Huffman (MSB primeiro).
+struct Bits {
+    bytes: Vec<u8>,
+    ocupados: u32,
+}
+
+impl Bits {
+    fn bit(&mut self, b: u32) {
+        if self.ocupados == 0 {
+            self.bytes.push(0);
+        }
+        if let Some(u) = self.bytes.last_mut() {
+            *u |= ((b & 1) as u8) << self.ocupados;
+        }
+        self.ocupados = (self.ocupados + 1) % 8;
+    }
+
+    fn campo(&mut self, valor: u32, n: u32) {
+        for i in 0..n {
+            self.bit((valor >> i) & 1);
+        }
+    }
+
+    fn codigo(&mut self, codigo: u32, n: u32) {
+        for i in (0..n).rev() {
+            self.bit((codigo >> i) & 1);
+        }
+    }
+}
+
+/// Base e bits extras dos códigos de comprimento 257 a 284 do deflate.
+const BASES_DE_COMPRIMENTO: [(u32, u32); 28] = [
+    (3, 0),
+    (4, 0),
+    (5, 0),
+    (6, 0),
+    (7, 0),
+    (8, 0),
+    (9, 0),
+    (10, 0),
+    (11, 1),
+    (13, 1),
+    (15, 1),
+    (17, 1),
+    (19, 2),
+    (23, 2),
+    (27, 2),
+    (31, 2),
+    (35, 3),
+    (43, 3),
+    (51, 3),
+    (59, 3),
+    (67, 4),
+    (83, 4),
+    (99, 4),
+    (115, 4),
+    (131, 5),
+    (163, 5),
+    (195, 5),
+    (227, 5),
+];
+
+/// Uma cópia de `comprimento` bytes à distância 1, com os códigos de Huffman fixos.
+fn copia_de_zeros(bits: &mut Bits, comprimento: u32) {
+    let (codigo, extra_bits, extra) = if comprimento == 258 {
+        (285, 0, 0)
+    } else {
+        let i = BASES_DE_COMPRIMENTO
+            .iter()
+            .rposition(|&(base, _)| base <= comprimento)
+            .expect("comprimento entre 3 e 257");
+        (
+            257 + i as u32,
+            BASES_DE_COMPRIMENTO[i].1,
+            comprimento - BASES_DE_COMPRIMENTO[i].0,
+        )
+    };
+    if codigo < 280 {
+        bits.codigo(codigo - 256, 7);
+    } else {
+        bits.codigo(0xC0 + codigo - 280, 8);
+    }
+    bits.campo(extra, extra_bits);
+    // Distância 1: código 0, sem bits extras.
+    bits.codigo(0, 5);
+}
+
+/// Um fluxo zlib de `n` bytes zero (n >= 1), escrito à mão: um literal, cópias de 258
+/// bytes à distância 1 e uma cópia com o resto. Tem `n / 258` vezes menos bytes que o
+/// original, então um array de 128 MiB cabe em poucos MB: é a "bomba" de descompressão
+/// dos testes de limite de memória.
+pub fn zlib_de_zeros(n: u64) -> Vec<u8> {
+    assert!(n >= 1, "pelo menos um byte");
+    let mut bits = Bits {
+        bytes: Vec::new(),
+        ocupados: 0,
+    };
+    bits.campo(1, 1); // BFINAL
+    bits.campo(1, 2); // BTYPE = 01 (Huffman fixo)
+    bits.codigo(0x30, 8); // literal 0 (códigos de 0 a 143: 0x30 + valor, 8 bits)
+    let restante = n - 1;
+    for _ in 0..restante / 258 {
+        copia_de_zeros(&mut bits, 258);
+    }
+    let resto = (restante % 258) as u32;
+    if resto >= 3 {
+        copia_de_zeros(&mut bits, resto);
+    } else {
+        for _ in 0..resto {
+            bits.codigo(0x30, 8);
+        }
+    }
+    bits.codigo(0, 7); // fim do bloco (código 256)
+    // Cabeçalho zlib (CMF 0x78, FLG 0x01) e adler-32: com só zeros, a soma A fica 1 e B
+    // soma 1 por byte.
+    let adler = ((n % 65_521) << 16) | 1;
+    let mut saida = vec![0x78, 0x01];
+    saida.extend_from_slice(&bits.bytes);
+    saida.extend_from_slice(&(adler as u32).to_be_bytes());
+    saida
 }
 
 /// Um FBX binário (versão 7400) com os nós de topo dados.

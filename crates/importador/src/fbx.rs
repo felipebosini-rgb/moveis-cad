@@ -54,10 +54,13 @@
 //!   externo (`.mtl`, texturas, caches): nem o carregamento está ligado.
 //! - A leitura roda numa thread com pilha folgada. Um pânico dentro da biblioteca vira
 //!   [`ErroFbx::FalhaInterna`], e não derruba o programa.
-//! - A memória da leitura é limitada, no ufbx, por um teto derivado de
-//!   [`crate::cena::Limites::tamanho_max_bytes`] e de
-//!   [`crate::cena::Limites::max_triangulos_lidos`]. `max_nos`, `max_triangulos_lidos` e
-//!   `tamanho_max_bytes` também são conferidos antes da montagem.
+//! - A memória da leitura é limitada, no ufbx, por um teto **por alocador** (o temporário
+//!   e o do resultado têm cada um o seu, então o pico total pode chegar a cerca do dobro).
+//!   O teto sai do tamanho real do arquivo, e não só do máximo permitido: um array comprimido
+//!   em zlib pode crescer cerca de mil vezes. Fórmula em `memoria_da_leitura`:
+//!   `min(tamanho_max_bytes × 8, 64 MiB + 4 × tamanho do arquivo + 256 B × max_triangulos_lidos)`.
+//!   `max_nos`, `max_triangulos_lidos` e `tamanho_max_bytes` também são conferidos antes da
+//!   montagem.
 //! - O crate não usa `unsafe`: só a API segura do ufbx.
 
 mod conversao;
@@ -65,7 +68,6 @@ mod erro;
 
 pub use erro::ErroFbx;
 
-use crate::candidatas::Triangulo;
 use crate::cena::{Cena, Limites, Opcoes};
 use crate::recursos::Recursos;
 use std::panic::AssertUnwindSafe;
@@ -92,7 +94,7 @@ pub fn ler_fbx(bytes: &[u8], _recursos: &dyn Recursos, opcoes: &Opcoes) -> Resul
             motivo: "o arquivo está vazio".to_string(),
         });
     }
-    let memoria = memoria_da_leitura(&limites);
+    let memoria = memoria_da_leitura(&limites, bytes.len());
     let opcoes = *opcoes;
     // Os bytes são emprestados (escopo de thread), então não há cópia do arquivo.
     std::thread::scope(|escopo| {
@@ -110,15 +112,78 @@ pub fn ler_fbx(bytes: &[u8], _recursos: &dyn Recursos, opcoes: &Opcoes) -> Resul
     })
 }
 
-/// Teto de memória para a biblioteca: `tamanho_max_bytes × 8` mais o dobro do espaço de
-/// `max_triangulos_lidos` triângulos (o que a própria cena ocupa). Com os padrões, cerca
-/// de 8 GiB no teto; é um limite de segurança, não uma previsão de uso.
-fn memoria_da_leitura(limites: &Limites) -> usize {
-    let triangulo = std::mem::size_of::<Triangulo>();
-    limites.tamanho_max_bytes.saturating_mul(8).saturating_add(
-        limites
-            .max_triangulos_lidos
-            .saturating_mul(triangulo)
-            .saturating_mul(2),
-    )
+/// Folga fixa do teto de memória, em bytes (64 MiB).
+const FOLGA_DA_MEMORIA: usize = 64 << 20;
+/// Bytes de memória por byte do arquivo: um array comprimido em zlib pode crescer cerca de
+/// 1000 vezes, então a conta usa 4 vezes o tamanho do arquivo como folga para o que a
+/// biblioteca monta a partir dele (nós, nomes e arrays já lidos).
+const MEMORIA_POR_BYTE_DO_ARQUIVO: usize = 4;
+/// Bytes de memória por triângulo permitido (o ufbx gasta cerca de 50 a 80 B por triângulo
+/// e a folga é larga de propósito).
+const MEMORIA_POR_TRIANGULO: usize = 256;
+
+/// Teto de memória de **cada alocador** do ufbx (o temporário e o do resultado têm cada um
+/// o seu, então o pico total pode chegar a cerca do dobro).
+///
+/// Fórmula: `min(tamanho_max_bytes × 8, 64 MiB + 4 × tamanho_do_arquivo + 256 B ×
+/// max_triangulos_lidos)`. O teto sai do **tamanho real do arquivo** (e não só do máximo
+/// permitido): o FBX binário pode trazer arrays comprimidos em zlib, e um arquivo de
+/// poucos KB pode pedir centenas de MB ou GB. Com o teto antigo (proporcional ao máximo),
+/// uma bomba de 2 MB chegava a mais de 2 GB de memória antes de ser recusada.
+fn memoria_da_leitura(limites: &Limites, tamanho_do_arquivo: usize) -> usize {
+    let folga = FOLGA_DA_MEMORIA
+        .saturating_add(tamanho_do_arquivo.saturating_mul(MEMORIA_POR_BYTE_DO_ARQUIVO))
+        .saturating_add(
+            limites
+                .max_triangulos_lidos
+                .saturating_mul(MEMORIA_POR_TRIANGULO),
+        );
+    limites.tamanho_max_bytes.saturating_mul(8).min(folga)
+}
+
+#[cfg(test)]
+mod testes {
+    use super::*;
+
+    const MIB: usize = 1 << 20;
+
+    #[test]
+    fn teto_segue_o_tamanho_do_arquivo_e_nao_so_o_maximo() {
+        let limites = Limites {
+            max_triangulos_lidos: 100_000,
+            ..Limites::default()
+        };
+        // 2 MB de arquivo: 64 MiB de folga, 8 MB do arquivo e 25,6 MB dos triângulos.
+        assert_eq!(
+            memoria_da_leitura(&limites, 2_000_000),
+            FOLGA_DA_MEMORIA + 8_000_000 + 25_600_000
+        );
+        // Um arquivo maior aumenta o teto; um menor não o reduz abaixo da folga.
+        assert!(memoria_da_leitura(&limites, 10_000_000) > memoria_da_leitura(&limites, 2_000_000));
+        assert_eq!(
+            memoria_da_leitura(&limites, 0),
+            FOLGA_DA_MEMORIA + 25_600_000
+        );
+    }
+
+    #[test]
+    fn teto_nunca_passa_de_oito_vezes_o_tamanho_maximo() {
+        let limites = Limites {
+            tamanho_max_bytes: MIB,
+            max_triangulos_lidos: 100_000,
+            ..Limites::default()
+        };
+        // A fórmula daria cerca de 98 MB; o teto do tamanho máximo (8 MiB) é menor.
+        assert_eq!(memoria_da_leitura(&limites, 2_000_000), 8 * MIB);
+    }
+
+    #[test]
+    fn valores_extremos_nao_estouram() {
+        let limites = Limites {
+            tamanho_max_bytes: usize::MAX,
+            max_triangulos_lidos: usize::MAX,
+            ..Limites::default()
+        };
+        assert_eq!(memoria_da_leitura(&limites, usize::MAX), usize::MAX);
+    }
 }

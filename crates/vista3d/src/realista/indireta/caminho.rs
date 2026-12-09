@@ -105,7 +105,8 @@ use crate::realista::materiais::srgb_para_linear;
 
 use super::ambiente::{FontesDeLuz, LuzDaTabela};
 use super::amostragem::{
-    DIM_DIRECAO_U, DIM_DIRECAO_V, DIM_LOBO, DIM_LUZ, DIM_LUZ_V, DIM_PIXEL_X, DIM_PIXEL_Y, DIM_ROLETA, DIM_SOL_U, DIM_SOL_V, Sorteio, cosseno_no_hemisferio, densidade_da_ggx,
+    DIM_DIRECAO_U, DIM_DIRECAO_V, DIM_LOBO, DIM_LUZ, DIM_LUZ_V, DIM_PIXEL_X, DIM_PIXEL_Y,
+    DIM_ROLETA, DIM_SOL_U, DIM_SOL_V, Sorteio, cosseno_no_hemisferio, densidade_da_ggx,
     densidade_do_cosseno, dentro_do_cone, dim_da_escolha, dim_do_ponto_da_luz, meio_vetor_ggx,
 };
 use super::bvh::{Acerto, BvhPlana};
@@ -352,15 +353,8 @@ impl<'a> ContextoDoCaminho<'a> {
         let (mut ind, mut dir, mut ceu) = ([0.0f32; 3], [0.0f32; 3], [0.0f32; 3]);
         let mut invalida = false;
         for i in 0..amostras {
-            let a = self.amostra_do_ponto(
-                p,
-                normal,
-                para_o_observador,
-                base,
-                rugosidade,
-                metalico,
-                i,
-            );
+            let a =
+                self.amostra_do_ponto(p, normal, para_o_observador, base, rugosidade, metalico, i);
             ind = somar(ind, a.indireta);
             dir = somar(dir, a.direta);
             ceu = somar(ceu, a.ceu_visivel);
@@ -726,12 +720,11 @@ impl<'a> ContextoDoCaminho<'a> {
             };
             // Uma luz pontual ou spot repetida entre os candidatos tem o mesmo raio de sombra: o
             // resultado do primeiro é reaproveitado (a fita sorteia um ponto por candidato).
-            if (luzes[k][0][3] + 0.5) as i32 != 2 {
-                if let Some(antes) = (0..c).find(|&a| escolhidas[a].is_some_and(|(ka, _)| ka == k))
-                {
-                    candidatos[c] = candidatos[antes];
-                    continue;
-                }
+            if (luzes[k][0][3] + 0.5) as i32 != 2
+                && let Some(antes) = (0..c).find(|&a| escolhidas[a].is_some_and(|(ka, _)| ka == k))
+            {
+                candidatos[c] = candidatos[antes];
+                continue;
             }
             let p_escolha = peso / soma;
             let Some((l, distancia, lux)) = amostrar_luz(
@@ -867,7 +860,10 @@ pub fn escolher_luzes_do_ponto(
     sorteio: &Sorteio,
     j: u32,
     candidatos: usize,
-) -> ([Option<(usize, f32)>; CANDIDATOS_DE_LUZ_MAXIMOS as usize], f32) {
+) -> (
+    [Option<(usize, f32)>; CANDIDATOS_DE_LUZ_MAXIMOS as usize],
+    f32,
+) {
     let mut escolhidas = [None; CANDIDATOS_DE_LUZ_MAXIMOS as usize];
     let mut soma = 0.0f32;
     for (k, luz) in luzes.iter().enumerate() {

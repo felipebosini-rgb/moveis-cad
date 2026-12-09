@@ -2448,7 +2448,8 @@ fn a_escolha_da_luz_da_gpu_e_a_mesma_da_cpu_com_as_mesmas_dimensoes_do_sorteio()
             pixel: *pixel,
             amostra: *amostra,
         };
-        let (escolhidas, soma_cpu) = escolher_luzes_do_ponto(&fontes.luzes, *p, *n, &sorteio, *j, 4);
+        let (escolhidas, soma_cpu) =
+            escolher_luzes_do_ponto(&fontes.luzes, *p, *n, &sorteio, *j, 4);
         let cpu = escolhidas[*c as usize].map(|(k, peso)| (k, peso, soma_cpu));
         match (cpu, g) {
             (None, None) => iguais += 1,
@@ -3187,7 +3188,10 @@ fn a_gpu_usa_a_normal_geometrica_do_gbuffer_para_o_lado_e_o_vies_da_origem() {
     let virada = [-relevo[0], -relevo[1], -relevo[2]];
     let g = fracao_do_lobulo_acima_do_horizonte(virada);
     let esperado = 1000.0 * g;
-    for (nome, geometrica) in [("com a normal geométrica", Some([0.0f32, 0.0, 1.0])), ("sem ela", None)] {
+    for (nome, geometrica) in [
+        ("com a normal geométrica", Some([0.0f32, 0.0, 1.0])),
+        ("sem ela", None),
+    ] {
         let (prof, normal, base, geo) = gbuffer_sintetico(aberto, 0.0, relevo, geometrica);
         let gb = vista3d::realista::indireta::gpu::GBufferGpu {
             profundidade: &prof,
@@ -3223,7 +3227,10 @@ fn a_gpu_usa_a_normal_geometrica_do_gbuffer_para_o_lado_e_o_vies_da_origem() {
         let m = lido.media_indireta();
         // O albedo do G-buffer é 0,8: a luz do teto é `0,8 · 1000 · g`.
         let media = m.chunks(3).map(|p| f64::from(p[1])).sum::<f64>() / (f64::from(L * A));
-        eprintln!("{nome}: luz do teto {media:.1} (esperado {:.1})", 0.8 * esperado);
+        eprintln!(
+            "{nome}: luz do teto {media:.1} (esperado {:.1})",
+            0.8 * esperado
+        );
         if geometrica.is_some() {
             assert!(
                 (media / (0.8 * esperado) - 1.0).abs() < 0.04,

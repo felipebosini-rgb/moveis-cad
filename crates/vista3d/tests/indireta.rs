@@ -6,7 +6,8 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use modelo::{Id, Transformacao};
 use vista3d::exemplos::{
     APARENCIA_BRANCA, apartamento_com, camera_da_cozinha, camera_do_cornell, cornell_com,
-    cornell_de_teste, cozinha_de_teste, luzes_da_cozinha, opcoes_da_cozinha, opcoes_da_cozinha_noite, opcoes_do_cornell,
+    cornell_de_teste, cozinha_de_teste, luzes_da_cozinha, opcoes_da_cozinha,
+    opcoes_da_cozinha_noite, opcoes_do_cornell,
 };
 use vista3d::realista::indireta::acumulador::{Acumulador, acumular, gravar_png};
 use vista3d::realista::indireta::{
@@ -2621,7 +2622,8 @@ fn a_luz_atras_do_plano_do_receptor_tem_peso_zero_e_nao_gasta_a_escolha() {
     // para a própria luz (cosseno 1). Com ele a luz de trás era a escolhida em mais de 90 % das
     // amostras, todas de contribuição zero: o que o termo geométrico tira.
     let sem_cosseno = |k: usize| {
-        let para = |l: &[[f32; 4]; 4]| normalizar3([l[0][0] - p[0], l[0][1] - p[1], l[0][2] - p[2]]);
+        let para =
+            |l: &[[f32; 4]; 4]| normalizar3([l[0][0] - p[0], l[0][1] - p[1], l[0][2] - p[2]]);
         peso_da_luz(&tabela[k], p, para(&tabela[k]))
     };
     let antes_de_tras = sem_cosseno(0) / (sem_cosseno(0) + sem_cosseno(1));
@@ -2635,8 +2637,14 @@ fn a_luz_atras_do_plano_do_receptor_tem_peso_zero_e_nao_gasta_a_escolha() {
     let (media, var) = direta_do_piso(&bvh, &fontes, 1, normal, ponto, 200);
     let exata = direta_exata(&bvh, &luzes, normal, ponto);
     assert!(exata > 0.5, "a direta exata é {exata}");
-    assert!((media - exata).abs() < 1e-3 * exata, "{media} contra {exata}");
-    assert!(var < 1e-9 * exata * exata, "variância {var}: a escolha oscilou");
+    assert!(
+        (media - exata).abs() < 1e-3 * exata,
+        "{media} contra {exata}"
+    );
+    assert!(
+        var < 1e-9 * exata * exata,
+        "variância {var}: a escolha oscilou"
+    );
 }
 
 fn normalizar3(v: [f32; 3]) -> [f32; 3] {
@@ -2658,7 +2666,14 @@ fn medir_o_reservatorio_de_luzes_com_visibilidade() {
     let (mut base_cv2, mut base_us) = (0.0, 0.0);
     for candidatos in [1, 2, 4] {
         let t = Instant::now();
-        let (m, v) = direta_do_piso(&bvh, &fontes, candidatos, [0.0, 0.0, 1.0], [0.0; 3], 200_000);
+        let (m, v) = direta_do_piso(
+            &bvh,
+            &fontes,
+            candidatos,
+            [0.0, 0.0, 1.0],
+            [0.0; 3],
+            200_000,
+        );
         let us = t.elapsed().as_secs_f64() * 1e6 / 200_000.0;
         let cv2 = v / (m * m);
         if candidatos == 1 {
@@ -2782,8 +2797,14 @@ fn o_vies_da_origem_usa_a_normal_geometrica_e_o_relevo_nao_poe_a_origem_abaixo_d
     let n = 30_000;
     let mut medias = Vec::new();
     for (nome, relevo) in [
-        ("relevo para baixo do plano", normalizar3([0.94, 0.0, -0.34])),
-        ("relevo rasante acima do plano", normalizar3([0.97, 0.0, 0.2])),
+        (
+            "relevo para baixo do plano",
+            normalizar3([0.94, 0.0, -0.34]),
+        ),
+        (
+            "relevo rasante acima do plano",
+            normalizar3([0.97, 0.0, 0.2]),
+        ),
     ] {
         let virada = if relevo[2] < 0.0 {
             [-relevo[0], -relevo[1], -relevo[2]]
@@ -2795,14 +2816,7 @@ fn o_vies_da_origem_usa_a_normal_geometrica_e_o_relevo_nao_poe_a_origem_abaixo_d
         let media: f64 = (0..n)
             .map(|i| {
                 let a = ctx.amostra_do_ponto_com_relevo(
-                    [0.0; 3],
-                    geometrica,
-                    relevo,
-                    observador,
-                    [1.0; 3],
-                    0.9,
-                    0.0,
-                    i,
+                    [0.0; 3], geometrica, relevo, observador, [1.0; 3], 0.9, 0.0, i,
                 );
                 assert!(!a.invalida);
                 f64::from(a.indireta[1])
@@ -2819,5 +2833,9 @@ fn o_vies_da_origem_usa_a_normal_geometrica_e_o_relevo_nao_poe_a_origem_abaixo_d
     }
     // Sem relevo (as duas normais iguais) o ponto vê o teto em todo o hemisfério: 1000.
     let plano = ctx.amostra_do_ponto([0.0; 3], geometrica, observador, [1.0; 3], 0.9, 0.0, 400);
-    assert!((plano.indireta[1] / 1000.0 - 1.0).abs() < 1e-3, "{:?}", plano.indireta);
+    assert!(
+        (plano.indireta[1] / 1000.0 - 1.0).abs() < 1e-3,
+        "{:?}",
+        plano.indireta
+    );
 }

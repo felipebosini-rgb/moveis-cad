@@ -565,14 +565,23 @@ fn o_gbuffer_da_fase_a_grava_a_normal_geometrica_do_triangulo_virada_para_o_olho
         let eixo = (0..3)
             .max_by(|&i, &j| g[i].abs().total_cmp(&g[j].abs()))
             .expect("3 eixos");
-        assert!(g[eixo].abs() > 0.99, "px {px}: a parede não está alinhada: {g:?}");
+        assert!(
+            g[eixo].abs() > 0.99,
+            "px {px}: a parede não está alinhada: {g:?}"
+        );
         eixos[eixo] += 1;
         if g[0] * s[0] + g[1] * s[1] + g[2] * s[2] > 0.99 {
             iguais += 1;
         }
     }
-    assert!(com_geometria > n / 2, "pouca geometria: {com_geometria} de {n}");
-    assert_eq!(iguais, com_geometria, "a geométrica difere da de sombreamento sem relevo");
+    assert!(
+        com_geometria > n / 2,
+        "pouca geometria: {com_geometria} de {n}"
+    );
+    assert_eq!(
+        iguais, com_geometria,
+        "a geométrica difere da de sombreamento sem relevo"
+    );
     assert!(
         eixos.iter().filter(|&&e| e > 0).count() >= 2,
         "o Cornell tem paredes em mais de um eixo: {eixos:?}"
@@ -592,13 +601,15 @@ fn o_gbuffer_da_fase_a_leva_o_relevo_do_mapa_de_normais() {
     let mut cena = CenaVista::vazia();
     let mut ap = Aparencia::opaca("azulejo", [200, 200, 195], 0.55, 0.0);
     // Azulejo com rejunte largo e fundo (0,6 mm): a normal se inclina forte nas bordas dele.
-    ap.textura_cor = Some(cena.adicionar_textura(TexturaCena::gerada(PadraoMaterial::Azulejo {
-        cor_peca: [220, 218, 210],
-        cor_rejunte: [150, 148, 140],
-        peca_mm: [100.0, 100.0],
-        rejunte_mm: 12.0,
-        semente: 21,
-    })));
+    ap.textura_cor = Some(
+        cena.adicionar_textura(TexturaCena::gerada(PadraoMaterial::Azulejo {
+            cor_peca: [220, 218, 210],
+            cor_rejunte: [150, 148, 140],
+            peca_mm: [100.0, 100.0],
+            rejunte_mm: 12.0,
+            semente: 21,
+        })),
+    );
     let id = cena.adicionar_aparencia(ap);
     let malha = MalhaMundo::caixa_orientada(
         &Transformacao::translacao(-500.0, -500.0, 0.0),
@@ -640,8 +651,7 @@ fn o_gbuffer_da_fase_a_leva_o_relevo_do_mapa_de_normais() {
         }
         com_geometria += 1;
         let (s, g) = (c.normal_rugosidade[px], c.normal_geometrica[px]);
-        let desvio =
-            ((s[0] - g[0]).powi(2) + (s[1] - g[1]).powi(2) + (s[2] - g[2]).powi(2)).sqrt();
+        let desvio = ((s[0] - g[0]).powi(2) + (s[1] - g[1]).powi(2) + (s[2] - g[2]).powi(2)).sqrt();
         maior_desvio = maior_desvio.max(desvio);
         // A geométrica é o +z do topo da placa; o relevo do veio a desvia a de sombreamento muito
         // além do erro de f16 (5e-4) e do octaedro.
@@ -650,8 +660,13 @@ fn o_gbuffer_da_fase_a_leva_o_relevo_do_mapa_de_normais() {
             com_relevo += 1;
         }
     }
-    eprintln!("placa de azulejo: {com_geometria} pixels, {com_relevo} com relevo (maior desvio {maior_desvio:.4})");
-    assert!(com_geometria > n / 2, "pouca geometria: {com_geometria} de {n}");
+    eprintln!(
+        "placa de azulejo: {com_geometria} pixels, {com_relevo} com relevo (maior desvio {maior_desvio:.4})"
+    );
+    assert!(
+        com_geometria > n / 2,
+        "pouca geometria: {com_geometria} de {n}"
+    );
     assert!(
         com_relevo * 4 > com_geometria,
         "o G-buffer não leva o relevo: {com_relevo} de {com_geometria} pixels com a normal inclinada"
@@ -706,8 +721,14 @@ fn o_gbuffer_da_fase_a_marca_o_espelho_nao_planar_como_metal_liso() {
         }
     }
     eprintln!("sala do espelho: {planares} pixels de espelho planar, {lisos} de metal liso");
-    assert!(planares > 100, "o espelho planar sumiu do G-buffer: {planares}");
-    assert!(lisos > 50, "o espelho não planar não é metal liso: {lisos} pixels");
+    assert!(
+        planares > 100,
+        "o espelho planar sumiu do G-buffer: {planares}"
+    );
+    assert!(
+        lisos > 50,
+        "o espelho não planar não é metal liso: {lisos} pixels"
+    );
 }
 
 // ---------------------------------------------------------------------------------------------

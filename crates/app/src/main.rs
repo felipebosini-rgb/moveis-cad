@@ -1775,8 +1775,9 @@ fn main() {
         sincronizar(&app, &mut e);
         focar_aba(&app, &e);
     }
-    // Só em compilações de teste: `AXIORDOS_TESTE_CANTO=l|u` põe o balcão em L (ou o roupeiro em U)
-    // encaixado no canto de cima à esquerda da obra, com o móvel selecionado e o painel aberto.
+    // Só em compilações de teste: `AXIORDOS_TESTE_CANTO=l|rl|u` põe o balcão em L, o roupeiro em
+    // L (`rl`) ou o roupeiro em U encaixado no canto da obra, com o móvel selecionado e o painel
+    // aberto.
     #[cfg(debug_assertions)]
     if let Ok(modo) = std::env::var("AXIORDOS_TESTE_CANTO") {
         let mut e = estado.borrow_mut();
@@ -1784,20 +1785,36 @@ fn main() {
         sincronizar(&app, &mut e);
         focar_aba(&app, &e);
     }
+    // Só em compilações de teste: `AXIORDOS_TESTE_CAMERA=selecao` enquadra o móvel selecionado
+    // (o canto de perto, para a captura). Depois de 1,5 s: o primeiro tamanho da vista enquadra a
+    // obra toda e desfaria um enquadramento feito antes.
+    #[cfg(debug_assertions)]
+    if std::env::var("AXIORDOS_TESTE_CAMERA").as_deref() == Ok("selecao") {
+        let (estado_do_tempo, janela) = (Rc::clone(&estado), app.as_weak());
+        slint::Timer::single_shot(Duration::from_millis(1500), move || {
+            if let Some(app) = janela.upgrade() {
+                let mut e = estado_do_tempo.borrow_mut();
+                e.projeto.sessao.enquadrar_selecao();
+                redesenhar(&app, &mut e);
+            }
+        });
+    }
     app.run().expect("Falha ao executar a janela");
     // O X da janela já encerrou o projeto; isto cobre as outras formas de a janela sumir.
     let _ = estado.borrow_mut().projeto.encerrar(false);
     drop(tique);
 }
 
-/// Só em compilações de teste: `gancho_canto(e, "l")` põe um balcão em L e `"u"` um roupeiro em U
-/// no canto de cima à direita da obra (NE, o de maior `x + y`), e a câmera da vista 3D gira para o
-/// azimute 315 (olho em −x, −y), para ver as duas frentes do móvel. Fica encaixado e selecionado
+/// Só em compilações de teste: `gancho_canto(e, "l")` põe um balcão em L, `"rl"` um roupeiro em L
+/// e `"u"` um roupeiro em U no canto de cima à direita da obra (NE, o de maior `x + y`), e a
+/// câmera da vista 3D gira para o azimute 315 (olho em −x, −y), para ver as duas frentes do
+/// móvel. Fica encaixado e selecionado
 /// (o painel dele abre à direita). O canto NE é o que não tem a porta da cozinha na frente.
 #[cfg(debug_assertions)]
 fn gancho_canto(e: &mut Estado, modo: &str) {
     let partida = match modo {
         "l" => editor::PontoDePartida::BalcaoEmL,
+        "rl" => editor::PontoDePartida::RoupeiroEmL,
         "u" => editor::PontoDePartida::RoupeiroEmU,
         _ => return,
     };
@@ -1848,6 +1865,38 @@ fn gancho_canto(e: &mut Estado, modo: &str) {
         e.projeto.sessao.selecionar_chapa(movel, porta);
         e.projeto.sessao.tecla_esc();
     }
+}
+
+/// Só em compilações de teste: `AXIORDOS_TESTE_PORTAS=ocultas` tira da vista 3D as portas (de
+/// abrir e de correr), para ver o que está atrás delas (o canto, a prateleira em L). É só a cena
+/// que o desenho recebe: nada muda no projeto, e a seleção por clique passa a ver os ids
+/// renumerados, então o gancho é para captura, não para usar com o mouse.
+#[cfg(debug_assertions)]
+fn cena_de_teste(
+    cena: std::sync::Arc<vista3d::CenaVista>,
+    projeto: &modelo::Projeto,
+) -> std::sync::Arc<vista3d::CenaVista> {
+    if std::env::var("AXIORDOS_TESTE_PORTAS").as_deref() != Ok("ocultas") {
+        return cena;
+    }
+    let portas = |chapa: modelo::Id<modelo::Chapa>| {
+        projeto
+            .obter(chapa)
+            .is_some_and(|c| matches!(c.papel, modelo::Papel::Porta | modelo::Papel::PortaCorrer))
+    };
+    std::sync::Arc::new(cena.filtrada(|o| match o.referencia {
+        vista3d::ReferenciaObjeto::Chapa { chapa, .. } => !portas(chapa),
+        _ => true,
+    }))
+}
+
+/// Sem o gancho de teste, a cena segue como o editor a montou.
+#[cfg(not(debug_assertions))]
+fn cena_de_teste(
+    cena: std::sync::Arc<vista3d::CenaVista>,
+    _projeto: &modelo::Projeto,
+) -> std::sync::Arc<vista3d::CenaVista> {
+    cena
 }
 
 /// Quem recebe o teclado agora (ver `teclado.rs`).
@@ -2263,7 +2312,7 @@ fn desenhar_quadro(app: &Janela, e: &mut Estado) {
     );
     render.definir_camera_parada(parada);
     if versao != *versao_da_cena {
-        let cena = sessao.cena();
+        let cena = cena_de_teste(sessao.cena(), sessao.projeto());
         render.definir_cena(cena, camera.alvo);
         // A geração de níveis da cena velha (se houver) segue até o fim do objeto em curso se ele
         // ainda está na cena nova, e para entre objetos.

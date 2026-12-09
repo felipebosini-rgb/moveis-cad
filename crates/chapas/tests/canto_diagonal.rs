@@ -986,3 +986,67 @@ fn a_com_travessas_pede_tampo_inteiro() {
         pends(&g)
     );
 }
+
+/// O id da chapa `(papel, trecho, no)` no projeto recalculado.
+fn id_no_projeto(projeto: &Projeto, papel: Papel, trecho: u8, no: u32) -> Id<Chapa> {
+    let chave = Chave::no_trecho(trecho, no, papel, 0);
+    projeto
+        .chapas_do_movel(id(MOVEL))
+        .find(|(_, c)| c.chave() == Some(&chave))
+        .map(|(i, _)| i)
+        .expect("chapa no projeto")
+}
+
+/// Projeto do caso principal, recalculado.
+fn projeto_recalculado(receita: Receita) -> Projeto {
+    let mut projeto = projeto_com(Some(receita));
+    let mut ids = IdsSequenciais::novo(1);
+    recalcular_movel(&mut projeto, id(MOVEL), &mut ids).expect("recalcular");
+    projeto
+}
+
+#[test]
+fn recorte_que_toma_a_borda_sem_fita_acusa_ch015_com_a_borda_inclinada() {
+    // A base de B tem a C1 inteira tomada pelo triângulo: a borda nova (a diagonal) fica à vista.
+    // Sem fita no recorte, a CH015 aparece; com a fita, não.
+    let mut projeto = projeto_recalculado(caso_principal());
+    let base_b = id_no_projeto(&projeto, Papel::Base, 1, 20);
+    projeto
+        .transacao("tirar a fita dos recortes da base de B", |tx| {
+            tx.alterar(base_b, |c| {
+                for u in &mut c.usinagens {
+                    if let Usinagem::Recorte { fita, .. } = u {
+                        *fita = None;
+                    }
+                }
+            })
+        })
+        .expect("transação");
+    let achados = verificar(&projeto);
+    let ch015: Vec<_> = achados
+        .iter()
+        .filter(|a| format!("{:?}", a.codigo).contains("BordaAVistaSemFita"))
+        .collect();
+    assert_eq!(ch015.len(), 1, "{:?}", erros(&projeto));
+    assert!(
+        ch015[0].mensagem.contains("a borda inclinada do recorte"),
+        "{}",
+        ch015[0].mensagem
+    );
+}
+
+#[test]
+fn recorte_que_toma_a_borda_com_fita_nao_acusa_ch015() {
+    let projeto = projeto_recalculado(caso_principal());
+    let achados = verificar(&projeto);
+    assert!(
+        !achados
+            .iter()
+            .any(|a| format!("{:?}", a.codigo).contains("BordaAVistaSemFita")),
+        "{:?}",
+        achados
+            .iter()
+            .map(|a| format!("{:?}", a.codigo))
+            .collect::<Vec<_>>()
+    );
+}

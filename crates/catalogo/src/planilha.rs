@@ -903,6 +903,8 @@ fn regra_inicial(modelo: &str) -> Option<RegraFuracao> {
         "carrossel" => RegraFuracao::carrossel(),
         "meia_lua" => RegraFuracao::meia_lua(),
         "canto_magico" => RegraFuracao::canto_magico(),
+        "tubo_cabideiro" | "cabideiro" => RegraFuracao::tubo_cabideiro(),
+        "suporte_cabideiro" => RegraFuracao::suporte_cabideiro(),
         _ => return None,
     })
 }
@@ -923,6 +925,8 @@ pub const MODELOS_DE_REGRA: &[&str] = &[
     "carrossel",
     "meia_lua",
     "canto_magico",
+    "tubo_cabideiro",
+    "suporte_cabideiro",
 ];
 
 fn chave_normalizada(texto: &str) -> String {

@@ -54,6 +54,9 @@
 //! | `CH025` | Suporte de prateleira fora da projeção da prateleira | Erro |
 //! | `CH026` | A receita pede uma peça ou ferragem que não pôde ser gerada | Erro |
 //! | `CH027` | Móvel alterado e não recalculado | Erro |
+//! | `CH028` | Cabideiro com vão livre acima do limite do tubo, sem apoio no meio | Aviso |
+//! | `CH029` | Cabideiro em vão raso ou baixo demais para o tubo | Aviso |
+//! | `CH030` | Cabideiro sem suporte nas laterais | Aviso |
 //!
 //! Os códigos são fixos e **nunca reaproveitados**. De `CH020` em diante são acréscimos à
 //! tabela da especificação, para que "o que não tiver solução vira erro de verificação"
@@ -94,6 +97,7 @@
 mod achado;
 mod afetados;
 mod atravessam;
+mod cabideiros;
 mod conferencia;
 mod corredicas;
 mod dobradicas;

@@ -101,9 +101,9 @@ const CADEIA: &[Conversao] = &[
 ];
 
 #[test]
-fn lista_real_tem_as_conversoes_de_1_para_2_ate_11_para_12() {
-    assert_eq!(VERSAO_FORMATO, 12);
-    assert_eq!(CONVERSOES.len(), 11);
+fn lista_real_tem_as_conversoes_de_1_para_2_ate_12_para_13() {
+    assert_eq!(VERSAO_FORMATO, 13);
+    assert_eq!(CONVERSOES.len(), 12);
     assert_eq!(CONVERSOES[0].de, 1);
     assert_eq!(CONVERSOES[1].de, 2);
     assert_eq!(CONVERSOES[2].de, 3);
@@ -115,6 +115,7 @@ fn lista_real_tem_as_conversoes_de_1_para_2_ate_11_para_12() {
     assert_eq!(CONVERSOES[8].de, 9);
     assert_eq!(CONVERSOES[9].de, 10);
     assert_eq!(CONVERSOES[10].de, 11);
+    assert_eq!(CONVERSOES[11].de, 12);
     // Uma conversão para cada versão antiga, sem buraco até a atual.
     for versao in 1..VERSAO_FORMATO {
         assert!(
@@ -659,13 +660,13 @@ fn conversao_real_3_para_4_que_falha_vira_erro_do_pacote() {
 
 // ---- Cadeia e conversão real 4 → 5 (só sobe a versão) -----------------------------------
 
-/// A cadeia inteira, de uma versão 1 até a atual, passa pela 11 → 12 por último.
+/// A cadeia inteira, de uma versão 1 até a atual, passa pela 12 → 13 por último.
 #[test]
-fn cadeia_real_1_ate_a_atual_termina_na_versao_12() {
+fn cadeia_real_1_ate_a_atual_termina_na_versao_13() {
     let mut d = dados_v1(projeto_v1_minimo());
     converter_em_cadeia(&mut d, 1, VERSAO_FORMATO, CONVERSOES).unwrap();
-    assert_eq!(d.manifesto["versao_formato"], json!(12));
-    assert_eq!(d.projeto["meta"]["versao_formato"], json!(12));
+    assert_eq!(d.manifesto["versao_formato"], json!(13));
+    assert_eq!(d.projeto["meta"]["versao_formato"], json!(13));
     // Do 3 ao 10, passo a passo e de uma vez, dá o mesmo.
     let mut a = dados_v3();
     let mut b = a.clone();
@@ -1019,6 +1020,12 @@ fn registro_completo_v5_converte_para_o_registro_completo_atual() {
     .unwrap();
     assert_eq!(v, v11);
     arquivo::conversao::de_11_para_12_registro(&mut v).unwrap();
+    let v12: Value = serde_json::from_str(
+        &std::fs::read_to_string(dados("registro-completo-v12.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(v, v12);
+    arquivo::conversao::de_12_para_13_registro(&mut v).unwrap();
     let atual: Value =
         serde_json::from_str(&std::fs::read_to_string(dados("registro-completo.json")).unwrap())
             .unwrap();
@@ -1032,12 +1039,13 @@ fn registro_completo_v5_converte_para_o_registro_completo_atual() {
     assert_eq!(v, antes);
 }
 
-/// O diário completo da versão 4 chega ao registro completo atual pela cadeia 4 → 5 → 6 → 7 → 8 → 9 → 10 → 11:
+/// O diário completo da versão 4 chega ao registro completo atual pela cadeia 4 → 5 → … → 12 → 13:
 /// a 4 → 5 só sobe a versão do `meta` (dá exatamente o `registro-completo-v5.json`), a 5 → 6
 /// acrescenta os `trechos` (dá o `registro-completo-v6.json`), a 6 → 7 e a 7 → 8 só sobem a versão
 /// de novo (dão o `registro-completo-v7.json` e o `registro-completo-v8.json`) e a 8 → 9 acrescenta
 /// os cantos dos móveis com mais de um trecho (dá o `registro-completo-v9.json`), e a 9 → 10 só
-/// sobe a versão do `meta` (dá o `registro-completo-v10.json`), e a 10 → 11 de novo (dá o
+/// sobe a versão do `meta` (dá o `registro-completo-v10.json`), a 10 → 11, a 11 → 12 e a 12 → 13
+/// de novo (dão o `registro-completo-v11.json`, o `registro-completo-v12.json` e o
 /// `registro-completo.json`).
 #[test]
 fn registro_completo_v4_converte_em_cadeia_para_o_registro_completo_atual() {
@@ -1060,6 +1068,8 @@ fn registro_completo_v4_converte_em_cadeia_para_o_registro_completo_atual() {
     arquivo::conversao::de_10_para_11_registro(&mut v).unwrap();
     assert_eq!(v, ler("registro-completo-v11.json"));
     arquivo::conversao::de_11_para_12_registro(&mut v).unwrap();
+    assert_eq!(v, ler("registro-completo-v12.json"));
+    arquivo::conversao::de_12_para_13_registro(&mut v).unwrap();
     assert_eq!(v, ler("registro-completo.json"));
     let lido: modelo::Registro = serde_json::from_value(v).unwrap();
     assert_eq!(lido, registro_completo());
@@ -1209,9 +1219,42 @@ fn de_11_para_12_so_sobe_a_versao_do_projeto() {
     esperado["meta"]["versao_formato"] = json!(12);
     assert_eq!(d.projeto, esperado);
     let atual: Value =
+        serde_json::from_str(&std::fs::read_to_string(dados("projeto-completo-v12.json")).unwrap())
+            .unwrap();
+    assert_eq!(d.projeto, atual);
+}
+
+#[test]
+fn de_12_para_13_so_sobe_a_versao_do_projeto() {
+    let antes: Value =
+        serde_json::from_str(&std::fs::read_to_string(dados("projeto-completo-v12.json")).unwrap())
+            .unwrap();
+    let mut d = arquivo::conversao::DadosJson {
+        manifesto: json!({"versao_formato": 12}),
+        projeto: antes.clone(),
+        desenhos: serde_json::Map::new(),
+    };
+    arquivo::conversao::de_12_para_13(&mut d).unwrap();
+    let mut esperado = antes;
+    esperado["meta"]["versao_formato"] = json!(13);
+    assert_eq!(d.projeto, esperado);
+    let atual: Value =
         serde_json::from_str(&std::fs::read_to_string(dados("projeto-completo.json")).unwrap())
             .unwrap();
     assert_eq!(d.projeto, atual);
+}
+
+#[test]
+fn de_12_para_13_recusa_outra_versao_sem_mexer_em_nada() {
+    let mut d = arquivo::conversao::DadosJson {
+        manifesto: json!({"versao_formato": 12}),
+        projeto: json!({"meta": {"versao_formato": 11}}),
+        desenhos: serde_json::Map::new(),
+    };
+    let antes = d.projeto.clone();
+    let erro = arquivo::conversao::de_12_para_13(&mut d).unwrap_err();
+    assert!(erro.contains("versão 11"), "{erro}");
+    assert_eq!(d.projeto, antes);
 }
 
 #[test]
@@ -1266,13 +1309,33 @@ fn de_11_para_12_base_sobe_a_versao_do_projeto_de_partida_do_diario() {
 }
 
 #[test]
-fn diario_da_versao_11_tem_a_conversao_11_para_12_na_cadeia() {
-    // A cadeia do diário de 11 até a atual é só a 11 → 12; de 10 passa pela 10 → 11 antes dela.
+fn de_12_para_13_base_sobe_a_versao_do_projeto_de_partida_do_diario() {
+    let antes: Value =
+        serde_json::from_str(&std::fs::read_to_string(dados("projeto-completo-v12.json")).unwrap())
+            .unwrap();
+    let mut base = antes.clone();
+    arquivo::conversao::de_12_para_13_base(&mut base).unwrap();
+    let mut esperado = antes;
+    esperado["meta"]["versao_formato"] = json!(13);
+    assert_eq!(base, esperado);
+}
+
+#[test]
+fn diario_da_versao_11_tem_as_conversoes_11_e_12_na_cadeia() {
+    // A cadeia do diário de 11 até a atual é a 11 → 12 e a 12 → 13; de 10 passa pela 10 → 11
+    // antes; de 12, só a 12 → 13.
     let cadeia = arquivo::conversao::cadeia_de_diario(11, VERSAO_FORMATO).expect("há cadeia");
-    assert_eq!(cadeia.len(), 1);
-    assert_eq!(cadeia[0].de, 11);
+    assert_eq!(
+        cadeia.iter().map(|c| c.de).collect::<Vec<_>>(),
+        vec![11, 12]
+    );
     let de_10 = arquivo::conversao::cadeia_de_diario(10, VERSAO_FORMATO).expect("há cadeia");
-    assert_eq!(de_10.iter().map(|c| c.de).collect::<Vec<_>>(), vec![10, 11]);
+    assert_eq!(
+        de_10.iter().map(|c| c.de).collect::<Vec<_>>(),
+        vec![10, 11, 12]
+    );
+    let de_12 = arquivo::conversao::cadeia_de_diario(12, VERSAO_FORMATO).expect("há cadeia");
+    assert_eq!(de_12.iter().map(|c| c.de).collect::<Vec<_>>(), vec![12]);
 }
 
 #[test]

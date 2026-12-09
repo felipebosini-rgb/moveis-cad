@@ -20,6 +20,15 @@ use super::planta::vista_vazia;
 use super::vertical::{e_frente, retangulo};
 use super::{CodigoDeAviso, ParametrosVista, Vista};
 
+/// Um tubo (o do cabideiro) como aparece na frontal: não é chapa, não se escolhe, só se desenha
+/// por cima do vão. `min` e `max` estão em `(h, v)` do desenho, em mm, como os de
+/// [`PecaNaFrontal`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct TuboNaFrontal {
+    pub min: (f64, f64),
+    pub max: (f64, f64),
+}
+
 /// Uma chapa como aparece na frontal.
 #[derive(Clone, Debug, PartialEq)]
 pub struct PecaNaFrontal {
@@ -47,6 +56,8 @@ pub struct FrontalDeEdicao {
     pub origem: (f64, f64),
     /// Da mais à frente para a de trás (por profundidade, depois por `Id`).
     pub pecas: Vec<PecaNaFrontal>,
+    /// Os tubos de cabideiro dos vãos do trecho (vazio sem cabideiro); quem os monta põe aqui.
+    pub tubos: Vec<TuboNaFrontal>,
 }
 
 impl FrontalDeEdicao {
@@ -55,6 +66,7 @@ impl FrontalDeEdicao {
             vista,
             origem: (0.0, 0.0),
             pecas: Vec::new(),
+            tubos: Vec::new(),
         }
     }
 }
@@ -186,5 +198,6 @@ fn gerar(
         vista,
         origem: (caixa.min[0], caixa.min[2]),
         pecas,
+        tubos: Vec::new(),
     }
 }

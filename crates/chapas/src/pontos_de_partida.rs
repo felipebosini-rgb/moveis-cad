@@ -82,6 +82,8 @@ fn receita(m: &MateriaisPartida, f: &FerragensPartida, d: Partida) -> Receita {
             cavilha: f.cavilha,
             parafuso: f.parafuso,
             suporte_prateleira: f.suporte_prateleira,
+            tubo_cabideiro: None,
+            suporte_cabideiro: None,
         },
         ..PadraoConstrutivo::default()
     };

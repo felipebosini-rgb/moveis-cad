@@ -59,6 +59,7 @@ enum TipoVao {
     Regulaveis,
     Gaveteiro,
     FerragemDeCanto,
+    Cabideiro,
 }
 
 fn tipo_do_item(i: &Item) -> TipoVao {
@@ -67,6 +68,7 @@ fn tipo_do_item(i: &Item) -> TipoVao {
         Item::PrateleirasRegulaveis { .. } => TipoVao::Regulaveis,
         Item::Gaveteiro { .. } => TipoVao::Gaveteiro,
         Item::FerragemDeCanto { .. } => TipoVao::FerragemDeCanto,
+        Item::Cabideiro { .. } => TipoVao::Cabideiro,
     }
 }
 
@@ -76,6 +78,7 @@ const fn nome_do_item(i: &Item) -> &'static str {
         Item::PrateleirasRegulaveis { .. } => "prateleiras reguláveis",
         Item::Gaveteiro { .. } => "gaveteiro",
         Item::FerragemDeCanto { .. } => "ferragem de canto",
+        Item::Cabideiro { .. } => "cabideiro",
     }
 }
 
@@ -117,7 +120,24 @@ fn percorrer(v: &Vao, arvore: &mut Arvore, conflitos: &mut Vec<Conflito>) -> BTr
     match &v.conteudo {
         Conteudo::Livre(itens) => {
             let mut tipo: Option<TipoVao> = None;
-            for item in itens {
+            // O cabideiro só vai em vão vazio: com outro item no vão, todos ficam de fora.
+            let com_cabideiro =
+                itens.len() > 1 && itens.iter().any(|i| matches!(i, Item::Cabideiro { .. }));
+            if com_cabideiro {
+                for item in itens {
+                    conflitos.push(Conflito {
+                        ignorado: Ignorado::Item(item.no()),
+                        mensagem: format!(
+                            "o vão do nó {} tem cabideiro e outro item (nó {}): o cabideiro só \
+                             vai em vão vazio; divida o vão ou tire um dos dois",
+                            v.no,
+                            item.no()
+                        ),
+                    });
+                }
+            }
+            let tipos_a_conferir: &[Item] = if com_cabideiro { &[] } else { itens };
+            for item in tipos_a_conferir {
                 let t = tipo_do_item(item);
                 match tipo {
                     None => tipo = Some(t),

@@ -1,17 +1,15 @@
 //! O exemplo da versão 12 do formato (a porta de canto `porta_de_canto` do móvel `0x78` com a
-//! dobradiça de ligação, a ferragem de canto no vão do canto e o reforço de canto de 80 mm) abre, é
-//! igual ao esperado, faz ida e volta sem perda; e um programa da versão 12 recusa o arquivo v13
-//! (ele não conhece o que vier depois e perderia os dados ao regravar). Os exemplos anteriores ficam
-//! em `formato_v11` e `formato_v10` e abrem pelas conversões até a atual.
+//! dobradiça de ligação, a ferragem de canto no vão do canto e o reforço de canto de 80 mm) é
+//! histórico: abre pelas conversões até a atual (12 → 13 por último) e avisa da primeira gravação.
+//! O exemplo da versão atual é o de `formato_v13`.
 //!
 //! O exemplo são as **entradas** do pacote, soltas em `tests/dados/v12/`, e o arquivo ZIP real
-//! `tests/dados/exemplo-v12.axarq` (gravado pelo programa de hoje). O projeto é o
-//! [`projeto_completo_v12`]. Ele foi regravado uma vez na correção da revisão do PR 69: a porta de
-//! canto estava no trecho que para (A), o que dava `FrenteInvalida`; agora está no trecho que passa
-//! (B). O formato não mudou, e a versão 12 ainda não saiu (o PR 69 não foi publicado).
+//! `tests/dados/exemplo-v12.axarq` (gravado pelo programa da versão 12 e **nunca mais regravado**).
+//! O projeto é o [`projeto_completo_v12`]. Ele foi regravado uma vez na correção da revisão do PR
+//! 69: a porta de canto estava no trecho que para (A), o que dava `FrenteInvalida`; agora está no
+//! trecho que passa (B). O formato não mudou (o PR 69 ainda não tinha sido publicado).
 //!
-//! Para gravar (só ao criar o exemplo; recusa se já existe):
-//! `GRAVAR_EXEMPLO=1 cargo test -p arquivo --test formato_v12 -- --ignored`.
+//! Para gravar (só ao criar o exemplo; recusa se já existe), agora só a versão atual: ver `formato_v13`.
 
 mod comum;
 
@@ -23,8 +21,8 @@ use arquivo::*;
 use comum::*;
 use modelo::VERSAO_FORMATO;
 
-/// SHA-256 de `exemplo-v12.axarq`. Se mudar, alguém regravou o arquivo (proibido). Preenchido
-/// depois de gravar o exemplo (a última gravação foi na correção da revisão do PR 69).
+/// SHA-256 de `exemplo-v12.axarq`. Se mudar, alguém regravou o arquivo (proibido). A última
+/// gravação foi na correção da revisão do PR 69.
 const SHA256_DO_EXEMPLO_V12: &str =
     "2f9f58105dcf2ac9650a397573df19ab41c4c0f349c81c683436d4cf27f55b92";
 
@@ -91,21 +89,7 @@ fn exemplo_v12_abre_e_e_igual_ao_esperado() {
     assert_eq!(lido, esperado());
     assert_eq!(lido.manifesto.versao_formato, VERSAO_FORMATO);
 
-    // Gravar hoje dá os mesmos bytes do exemplo (no JSON, fora a troca de fim de linha que o git
-    // pode fazer ao baixar no Windows): ida e volta sem perda.
-    let mut gravado = esperado().para_entradas().unwrap();
-    gravado.sort_by(|a, b| a.nome.cmp(&b.nome));
-    let sem_cr = |v: Vec<Entrada>| -> Vec<Entrada> {
-        v.into_iter()
-            .map(|mut e| {
-                if e.nome.ends_with(".json") {
-                    e.bytes.retain(|&b| b != b'\r');
-                }
-                e
-            })
-            .collect()
-    };
-    assert_eq!(gravado, sem_cr(entradas));
+    // Regravar hoje (com a versão 13) é conferido no `formato_v13`: este exemplo nunca é regravado.
 }
 
 #[test]
@@ -116,7 +100,11 @@ fn exemplo_v12_abre_como_documento() {
     fs::write(&caminho, em_bytes(&ler_pasta(&dados("v12")))).unwrap();
     let a = aberto(Documento::abrir(&caminho, configuracao(&relogio)).unwrap());
     assert_eq!(a.projeto, projeto_completo_v12());
-    assert!(a.avisos.is_empty(), "{:?}", a.avisos);
+    assert!(
+        matches!(a.avisos.as_slice(), [Aviso::ArquivoDeVersaoAnterior { .. }]),
+        "{:?}",
+        a.avisos
+    );
     assert_eq!(a.documento.id_projeto(), manifesto_fixo().id_projeto);
     assert_eq!(a.documento.miniatura(), Some(MINIATURA));
     assert_eq!(a.documento.recursos(), &esperado().recursos);
@@ -169,7 +157,11 @@ fn exemplo_v12_axarq_abre_como_documento_e_regrava() {
     cfg.conteiner = std::sync::Arc::new(ConteinerZip);
     let a = aberto(Documento::abrir(&caminho, cfg.clone()).unwrap());
     assert_eq!(a.projeto, projeto_completo_v12());
-    assert!(a.avisos.is_empty(), "{:?}", a.avisos);
+    assert!(
+        matches!(a.avisos.as_slice(), [Aviso::ArquivoDeVersaoAnterior { .. }]),
+        "{:?}",
+        a.avisos
+    );
     // Regravado pelo programa de hoje, ainda é o mesmo projeto, com a mesma régua.
     let mut doc = a.documento;
     doc.salvar(&a.projeto).unwrap();
@@ -193,7 +185,7 @@ fn exemplo_v12_tem_o_reforco_de_canto_fora_de_fabrica() {
     let projeto = entradas.iter().find(|e| e.nome == "projeto.json").unwrap();
     let texto = String::from_utf8(projeto.bytes.clone()).unwrap();
     let json: serde_json::Value = serde_json::from_str(&texto).unwrap();
-    assert_eq!(json["meta"]["versao_formato"], VERSAO_FORMATO);
+    assert_eq!(json["meta"]["versao_formato"], 12);
     // A porta de canto (com a dobradiça de ligação) e a ferragem de canto estão no trecho B (o
     // que passa pelos dois cantos do U, trecho 1), no vão que vai de um canto ao outro.
     let receita = &json["moveis"]["00000000-0000-0000-0000-000000000078"]["receita"];
@@ -219,33 +211,6 @@ fn exemplo_v12_tem_o_reforco_de_canto_fora_de_fabrica() {
             .moveis()
             .iter()
             .any(|(_, m)| m.receita.as_ref().is_some_and(|r| r.trechos.len() == 3))
-    );
-}
-
-#[test]
-fn versao_13_e_recusada_com_o_aviso_de_versao_mais_nova() {
-    let mut entradas = ler_pasta(&dados("v12"));
-    for e in &mut entradas {
-        if e.nome == "manifesto.json" {
-            let mut m: serde_json::Value = serde_json::from_slice(&e.bytes).unwrap();
-            m["versao_formato"] = serde_json::json!(13);
-            e.bytes = serde_json::to_vec_pretty(&m).unwrap();
-        }
-    }
-    let erro = Pacote::de_entradas(entradas, &Limites::default()).unwrap_err();
-    assert!(
-        matches!(
-            erro,
-            ErroPacote::VersaoMaisNova {
-                arquivo: 13,
-                programa: 12
-            }
-        ),
-        "{erro:?}"
-    );
-    assert!(
-        erro.to_string().contains("versão 13") && erro.to_string().contains("mais nova"),
-        "{erro}"
     );
 }
 

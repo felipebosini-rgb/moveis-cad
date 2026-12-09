@@ -102,12 +102,25 @@ pub(crate) enum Intencao {
         folha: Chave,
         item: Id<ItemFerragem>,
     },
+    /// O cabideiro de um vão livre: o tubo (com `x`, o trecho de X dele) preso por um suporte
+    /// em cada lateral do vão (`esq` e `dir`, a primeira peça de cada lado). `y_centro` e
+    /// `z_eixo` são as coordenadas dos furos do suporte. `vao` é o nó do vão (para a pendência).
+    Cabideiro {
+        vao: u32,
+        tubo: Id<ItemFerragem>,
+        suporte: Option<Id<ItemFerragem>>,
+        esq: Chave,
+        dir: Chave,
+        x: (Medida, Medida),
+        y_centro: Medida,
+        z_eixo: Medida,
+    },
 }
 
 impl Intencao {
     /// Prioridade no desvio de colisão (menor = mais forte): junção da caixa, dobradiça,
     /// dobradiça de ligação, pistão, corrediça, suporte de prateleira, trilho, roldanas, ferragem
-    /// de canto, puxador.
+    /// de canto, puxador, cabideiro.
     pub(crate) const fn prioridade(&self) -> u8 {
         match self {
             Intencao::Juncao { .. } => 0,
@@ -120,6 +133,7 @@ impl Intencao {
             Intencao::Roldana { .. } => 7,
             Intencao::FerragemDeCanto { .. } => 8,
             Intencao::Puxador { .. } => 9,
+            Intencao::Cabideiro { .. } => 10,
         }
     }
 }

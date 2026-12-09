@@ -48,7 +48,7 @@ use std::collections::BTreeMap;
 use modelo::{
     Alvo, Chave, ChaveFerragem, FixacaoDeCanto, Id, ItemFerragem, JuncaoCaixa, LadoDeReferencia,
     Medida, OrigemUsinagem, PadraoConstrutivo, ReferenciaDeProfundidade, RegraFuracao,
-    RegraMinifix, TabelaQuantidade, Usinagem,
+    RegraMinifix, RegraSuporteCabideiro, TabelaQuantidade, Usinagem,
 };
 
 use crate::catalogo::Catalogo;
@@ -220,6 +220,16 @@ impl<'a> Planejador<'a> {
                     geo,
                     canto_x1,
                 } => self.ferragem_de_canto(*vao, *item, pecas, geo, *canto_x1),
+                Intencao::Cabideiro {
+                    vao,
+                    tubo,
+                    suporte,
+                    esq,
+                    dir,
+                    x,
+                    y_centro,
+                    z_eixo,
+                } => self.cabideiro(esq, dir, *tubo, *suporte, *x, (*vao, *y_centro, *z_eixo)),
             }
         }
     }
@@ -920,6 +930,178 @@ impl<'a> Planejador<'a> {
         plano.faixa = faixa;
         plano.eixo = Some(calc.eixo);
         self.planos.push(plano);
+    }
+
+    /// O cabideiro do vão: o tubo entre as duas peças (`x` é o trecho de X dele) e, se o item
+    /// tem suporte, um suporte em cada peça, com os furos na altura do eixo do tubo. As chaves
+    /// levam o nó do vão (`vao`), então dois cabideiros que dividem a mesma peça não se
+    /// confundem. O tubo não desvia (comprimento e eixo fixos).
+    ///
+    /// Divisória entre dois vãos: os dois suportes caem nela, cada um numa face. Quando os furos
+    /// de um encontram os do outro (ver [`Planejador::furos_do_suporte`]), desliza o suporte do
+    /// vão da direita (a peça é o lado esquerdo dele), um passo de `distancia_entre_furos` no
+    /// fundo. Isso depende de o vão da esquerda vir antes na lista de intenções, que é a ordem
+    /// da árvore do interior (o `planejar` ordena só por prioridade, estável).
+    fn cabideiro(
+        &mut self,
+        esq: &Chave,
+        dir: &Chave,
+        tubo: Id<ItemFerragem>,
+        suporte: Option<Id<ItemFerragem>>,
+        x: (Medida, Medida),
+        (vao, y_centro, z_eixo): (u32, Medida, Medida),
+    ) {
+        // A chave leva o nó do vão em u16: um nó maior que isso não tem chave, e nada sai.
+        let Ok(indice_vao) = u16::try_from(vao) else {
+            self.pendencia(
+                CodigoPendencia::RegraNaoServe,
+                None::<Alvo>,
+                format!(
+                    "o nó do vão ({vao}) não cabe no índice das chaves de ferragem; o cabideiro \
+                     não foi colocado"
+                ),
+            );
+            return;
+        };
+        let Some((id, _)) = self.regra_do_item(
+            Some(tubo),
+            "tubo de cabideiro",
+            |r| matches!(r, RegraFuracao::TuboCabideiro(_)),
+            Some(dir),
+        ) else {
+            return;
+        };
+        let (tem_esq, tem_dir) = (self.geos.contains_key(esq), self.geos.contains_key(dir));
+        if !tem_esq || !tem_dir {
+            // Uma peça do vão (ou as duas) saiu por ajuste: o cabideiro não é colocado.
+            if !tem_esq && !tem_dir {
+                self.pendencia(
+                    CodigoPendencia::SuprimidaLevouFerragem,
+                    None::<Alvo>,
+                    format!(
+                        "as duas peças do vão {vao} ({esq} e {dir}) foram suprimidas por ajuste; \
+                         o cabideiro do vão não foi colocado"
+                    ),
+                );
+            }
+            for (falta, fica) in [(esq, dir), (dir, esq)] {
+                if !self.geos.contains_key(falta) && self.geos.contains_key(fica) {
+                    self.pendencia(
+                        CodigoPendencia::SuprimidaLevouFerragem,
+                        Some(fica.clone()),
+                        format!(
+                            "{falta} não está no projeto (suprimida por ajuste); o cabideiro de \
+                             {fica} não foi colocado"
+                        ),
+                    );
+                }
+            }
+            return;
+        }
+        let chave = chave_ferragem(TipoFerragem::TuboCabideiro, esq, Some(dir), indice_vao);
+        let mut plano = self.plano(chave, id, vec![esq.clone(), dir.clone()]);
+        plano.faixa = Some(x);
+        plano.comprimento_nominal = Some(x.1 - x.0);
+        // O tubo não fura nada: só entra na lista de compras e na ficha das peças.
+        self.planos.push(plano);
+        let Some(suporte) = suporte else {
+            return;
+        };
+        let Some((sid, RegraFuracao::SuporteCabideiro(sregra))) = self.regra_do_item(
+            Some(suporte),
+            "suporte de cabideiro",
+            |r| matches!(r, RegraFuracao::SuporteCabideiro(_)),
+            Some(esq),
+        ) else {
+            return;
+        };
+        for peca in [esq, dir] {
+            let chave = chave_ferragem(TipoFerragem::SuporteCabideiro, peca, None, indice_vao);
+            let mut plano = self.plano(chave.clone(), sid, vec![peca.clone()]);
+            plano.posicao = z_eixo;
+            plano.faixa = Some(x);
+            let Some(g) = self.geos.get(peca).copied() else {
+                continue;
+            };
+            // A peça `esq` está à esquerda do vão: o suporte dela é o do vão da direita, o que
+            // desliza quando encontra os furos do outro vão na divisória.
+            let desliza = peca == esq;
+            match self.furos_do_suporte(sregra, g, peca, (z_eixo, y_centro, x), desliza) {
+                Ok((y, deslizou, calc)) => {
+                    if deslizou {
+                        self.pendencia(
+                            CodigoPendencia::ReceitaAdaptada,
+                            Some(chave.clone()),
+                            format!(
+                                "o suporte do cabideiro do vão {vao} na peça {peca} foi deslocado \
+                                 {} no fundo: os furos dele encontrariam os do suporte do outro \
+                                 vão nessa peça",
+                                sregra.distancia_entre_furos
+                            ),
+                        );
+                    }
+                    for (i, u) in &calc.usinagens {
+                        if let Some(c) = plano.chapas.get(*i) {
+                            self.ocupacao.entry(c.clone()).or_default().push(u.clone());
+                        }
+                    }
+                    plano.afastamento = Some(y);
+                    plano.eixo = Some(calc.eixo);
+                    self.planos.push(plano);
+                }
+                Err(motivo) => self.pendencia(
+                    CodigoPendencia::RegraNaoServe,
+                    Some(chave),
+                    format!(
+                        "o suporte do cabideiro não cabe na peça {peca}: {motivo}; ele não foi \
+                         colocado"
+                    ),
+                ),
+            }
+        }
+    }
+
+    /// Os furos de um suporte do cabideiro na peça `peca`, na altura `z_eixo`, no Y do meio do
+    /// vão. Se `desliza` e esses furos colidem com os já planejados na peça, tenta um passo de
+    /// `distancia_entre_furos` mais no fundo (Y crescente). Devolve o Y usado, se deslizou e o
+    /// cálculo; ou o motivo de não caber.
+    fn furos_do_suporte(
+        &self,
+        r: RegraSuporteCabideiro,
+        g: ChapaNoEspaco,
+        peca: &Chave,
+        (z_eixo, y_centro, x): (Medida, Medida, (Medida, Medida)),
+        desliza: bool,
+    ) -> Result<(Medida, bool, Calculo), String> {
+        let regra = RegraFuracao::SuporteCabideiro(r);
+        let ys = if desliza {
+            vec![y_centro, y_centro + r.distancia_entre_furos]
+        } else {
+            vec![y_centro]
+        };
+        for (k, y) in ys.into_iter().enumerate() {
+            let calc = match regras::calcular(
+                &regra,
+                std::slice::from_ref(&g),
+                z_eixo,
+                Some(y),
+                Some(x),
+                OrigemUsinagem::Manual,
+            ) {
+                Ok(c) => c,
+                Err(e) if k == 0 => return Err(e.to_string()),
+                Err(e) => return Err(format!("nem deslocado no fundo cabe ({e})")),
+            };
+            let livre = calc.usinagens.iter().all(|(_, u)| {
+                self.ocupacao
+                    .get(peca)
+                    .is_none_or(|os| os.iter().all(|o| !colidem(u, o, g.dimensoes)))
+            });
+            if livre {
+                return Ok((y, k > 0, calc));
+            }
+        }
+        Err("os furos colidem com os de outra ferragem nessa peça, mesmo deslocados".into())
     }
 
     fn corredica(

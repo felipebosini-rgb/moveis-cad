@@ -38,7 +38,7 @@ fn armario_correto_como_movel_livre_nao_gera_erro() {
 #[test]
 fn codigos_sao_unicos_e_em_ordem_da_tabela() {
     let textos: Vec<&str> = Codigo::TODOS.iter().map(|c| c.as_str()).collect();
-    let esperados: Vec<String> = (1..=27).map(|n| format!("CH{n:03}")).collect();
+    let esperados: Vec<String> = (1..=30).map(|n| format!("CH{n:03}")).collect();
     assert_eq!(
         textos,
         esperados.iter().map(String::as_str).collect::<Vec<_>>()
@@ -58,7 +58,7 @@ fn codigos_sao_unicos_e_em_ordem_da_tabela() {
         .iter()
         .filter(|c| c.nivel() == Nivel::Informacao)
         .count();
-    assert_eq!((erros, avisos, infos), (17, 8, 2));
+    assert_eq!((erros, avisos, infos), (17, 11, 2));
 }
 
 // ---------- aviso aceito ----------

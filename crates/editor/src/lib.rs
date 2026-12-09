@@ -78,8 +78,9 @@ pub use importacao::{
 pub use medida::{ErroMedida, ler_medida};
 pub use mouse::{AcaoCamera, Botoes, EsquemaMouse, Modificadores};
 pub use movel::{
-    AlteracaoDeFrente, EdicaoDoMovel, ErroEdicao, FamiliaDePartida, NaturezaDeAjuste, PapelDaFita,
-    PapelDoMaterial, ParametrosDoMovel, PedidoDeInsercao, PontoDePartida, ResultadoDaEdicao,
+    AlteracaoDeFrente, CampoDoCabideiro, EdicaoDoMovel, ErroEdicao, FamiliaDePartida,
+    NaturezaDeAjuste, PapelDaFita, PapelDoMaterial, ParametrosDoMovel, PedidoDeInsercao,
+    PontoDePartida, ResultadoDaEdicao,
 };
 pub use peca::{
     AjusteNaLista, AjusteOrfao, CampoDaPeca, Comum, MedidasEmY, PainelDaPeca, PecaDoPainel,
@@ -88,6 +89,6 @@ pub use peca::{
 pub use selecao::{Contexto, Item, ModoSelecao, Retangulo, Selecao};
 pub use sessao::{
     ArquivosDoRecurso, AvisoAoAbrir, ErroImportar, Ferramenta, LimitesDeDecoracao,
-    PIXELS_POR_PASSO_DE_ZOOM, Sessao,
+    PIXELS_POR_PASSO_DE_ZOOM, PainelDoCabideiro, Sessao,
 };
 pub use vaos_largos::{VaoLargo, vaos_largos};

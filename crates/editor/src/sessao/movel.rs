@@ -54,6 +54,9 @@ struct DadosDoPonto {
     /// Os nós das frentes que levam par de portas: a porta única que o motor geraria passa do
     /// limite da porta do padrão (ver `frentes_com_porta_larga`).
     pares: Vec<u32>,
+    /// O tubo e o suporte do cabideiro do closet (o do projeto ou o primeiro do catálogo). `None`
+    /// sem tubo no projeto: o vão do cabide sai vazio, como antes.
+    cabideiro: Option<(Id<ItemFerragem>, Option<Id<ItemFerragem>>)>,
 }
 
 impl DadosDoPonto {
@@ -67,6 +70,7 @@ impl DadosDoPonto {
             altura: None,
             profundidade: None,
             pares: Vec::new(),
+            cabideiro: None,
         }
     }
 }
@@ -665,12 +669,29 @@ fn vazio(no: u32) -> Vao {
     }
 }
 
-/// A coluna de cabideiro do closet: maleiro em cima (400, vazio) e o resto (vazio, é o espaço
-/// do cabide; o PR G trará o cabideiro de verdade).
-fn cabideiro(proximo: &mut u32) -> Vao {
+/// A coluna de cabideiro do closet: maleiro em cima (400, vazio) e o resto, o espaço do cabide.
+/// Com `cabide` (tubo e suporte do projeto), o resto leva o `Item::Cabideiro` com a distância
+/// do topo da regra; sem ele, o resto sai vazio.
+fn cabideiro(
+    proximo: &mut u32,
+    cabide: Option<(Id<ItemFerragem>, Option<Id<ItemFerragem>>)>,
+) -> Vao {
     let no = no_novo(proximo);
     let maleiro = Parte::nova(Tamanho::Fixo(mm(400.0)), vazio(no_novo(proximo)));
-    let resto = Parte::nova(Tamanho::Proporcao(1), vazio(no_novo(proximo)));
+    let no_resto = no_novo(proximo);
+    let resto_vazio = match cabide {
+        Some((tubo, suporte)) => Vao {
+            no: no_resto,
+            conteudo: Conteudo::Livre(vec![modelo::Item::Cabideiro {
+                no: no_novo(proximo),
+                tubo,
+                suporte,
+                distancia_topo: None,
+            }]),
+        },
+        None => vazio(no_resto),
+    };
+    let resto = Parte::nova(Tamanho::Proporcao(1), resto_vazio);
     Vao {
         no,
         conteudo: Conteudo::Dividido {
@@ -1047,7 +1068,7 @@ fn closet_em_l(
         tirar_prateleiras(&mut t.interior);
         if i == 0 {
             let segunda = coluna_de_gavetas(&mut proximo, recuo, corredica, f.puxador);
-            let primeira = cabideiro(&mut proximo);
+            let primeira = cabideiro(&mut proximo, d.cabideiro);
             let meio = vao_do_meio(&mut t.interior);
             meio.conteudo = Conteudo::Dividido {
                 sentido: Sentido::Vertical,
@@ -1059,7 +1080,7 @@ fn closet_em_l(
             prateleiras_na_parte_de_canto(&mut t.interior, &mut proximo, 5, recuo);
         } else {
             // Uma coluna só de cabideiro no B (achado 6 da revisão): o meio vira o vão do cabideiro.
-            let coluna = cabideiro(&mut proximo);
+            let coluna = cabideiro(&mut proximo, d.cabideiro);
             vao_do_meio(&mut t.interior).conteudo = coluna.conteudo;
         }
     }
@@ -1625,6 +1646,7 @@ impl Sessao {
         manter_o_topo_do_aereo_basculante(&atual, &mut novo);
         let tem_receita = novo.receita.is_some();
         self.conferir_gaveteiro(movel, &atual, &novo, edicao)?;
+        self.conferir_cabideiro(movel, &atual, &novo, edicao)?;
         // Qualquer edição da receita: a frente de correr não pode ganhar pendência nova (as
         // folhas, o trilho, a montagem, mas também uma porta de abrir ou um gaveteiro que bata
         // no tampo e na base avançados).
@@ -2462,6 +2484,28 @@ impl Sessao {
         // projeto já tem uma corrediça telescópica com o mesmo código, é essa que o móvel usa,
         // mesmo que o catálogo tenha outra revisão dela (ou nem a tenha mais): não se faz uma
         // segunda cópia do mesmo código. Só sem ela no projeto o item vem do catálogo.
+        // O tubo e o suporte do cabideiro do closet: o que o projeto já tem, senão o primeiro do
+        // catálogo com a regra certa (sem tubo nenhum, o vão do cabide sai vazio).
+        let (tubo_do_projeto, suporte_do_projeto) = (
+            self.projeto
+                .itens_ferragem()
+                .iter()
+                .find(|(_, i)| matches!(i.regra, RegraFuracao::TuboCabideiro(_)))
+                .map(|(id, _)| id),
+            self.projeto
+                .itens_ferragem()
+                .iter()
+                .find(|(_, i)| matches!(i.regra, RegraFuracao::SuporteCabideiro(_)))
+                .map(|(id, _)| id),
+        );
+        let tubo_do_catalogo = catalogo
+            .itens
+            .iter()
+            .find(|i| matches!(i.regra, RegraFuracao::TuboCabideiro(_)));
+        let suporte_do_catalogo = catalogo
+            .itens
+            .iter()
+            .find(|i| matches!(i.regra, RegraFuracao::SuporteCabideiro(_)));
         let (corredica_do_projeto, corredica) = if pedido.partida.usa_corredica() {
             let existente = pedido.corredica.as_deref().and_then(|codigo| {
                 self.projeto
@@ -2535,6 +2579,7 @@ impl Sessao {
             altura: altura_da_caixa,
             profundidade,
             pares: Vec::new(),
+            cabideiro: None,
         };
         // Antes de tocar no projeto: cada largura de canto tem de caber as partes cegas (M5).
         conferir_larguras_do_canto(&receita_com_dados(partida, &dados), &dados, partida)?;
@@ -2603,8 +2648,18 @@ impl Sessao {
                 // O item que o projeto já copiou é reaproveitado, não duplicado.
                 let corredica =
                     corredica_do_projeto.or_else(|| corredica.as_ref().map(|i| copiar_item(tx, i)));
+                let cabideiro = (pedido.partida == PontoDePartida::ClosetEmL)
+                    .then(|| {
+                        let tubo = tubo_do_projeto
+                            .or_else(|| tubo_do_catalogo.map(|i| copiar_item(tx, i)))?;
+                        let suporte = suporte_do_projeto
+                            .or_else(|| suporte_do_catalogo.map(|i| copiar_item(tx, i)));
+                        Some((tubo, suporte))
+                    })
+                    .flatten();
                 let dados = DadosDoPonto {
                     pares: pares.to_vec(),
+                    cabideiro,
                     ..dados.clone()
                 };
                 let mut receita = receita_do_ponto(partida, &m, &f, corredica, &dados);

@@ -306,6 +306,10 @@ pub enum RegraFuracao {
     DobradicaDeLigacao(RegraDobradicaDeLigacao),
     /// Ferragem de canto (carrossel, meia-lua ou canto mágico): ver [`RegraFerragemDeCanto`].
     FerragemDeCanto(RegraFerragemDeCanto),
+    /// Tubo do cabideiro: ver [`RegraTuboCabideiro`]. Não fura nada.
+    TuboCabideiro(RegraTuboCabideiro),
+    /// Suporte do tubo do cabideiro: ver [`RegraSuporteCabideiro`].
+    SuporteCabideiro(RegraSuporteCabideiro),
     /// Ferragem que não fura nem rasga peça nenhuma (o kit de roldanas da porta de correr, por
     /// exemplo): entra na lista de compras e na ficha da peça, mas não gera usinagem.
     SemUsinagem,
@@ -359,6 +363,16 @@ impl RegraFuracao {
     /// As medidas do trilho são **proposta, a conferir com a ficha técnica do fabricante**.
     pub fn trilho() -> Self {
         RegraFuracao::Trilho(RegraTrilho::default())
+    }
+    #[doc = doc_valores_iniciais!()]
+    /// As medidas do tubo do cabideiro são **proposta, a conferir com a ficha técnica do fabricante**.
+    pub fn tubo_cabideiro() -> Self {
+        RegraFuracao::TuboCabideiro(RegraTuboCabideiro::default())
+    }
+    #[doc = doc_valores_iniciais!()]
+    /// As medidas do suporte do cabideiro são **proposta, a conferir com a ficha técnica do fabricante**.
+    pub fn suporte_cabideiro() -> Self {
+        RegraFuracao::SuporteCabideiro(RegraSuporteCabideiro::default())
     }
     /// Regra sem furação (o kit de roldanas): não há medida a conferir.
     pub fn sem_usinagem() -> Self {
@@ -878,6 +892,77 @@ impl Default for RegraPistao {
             distancia_frente_borda: d(500),
             distancia_topo_lateral: d(1000),
             distancia_topo_frente: d(1000),
+        }
+    }
+}
+
+/// Tubo do cabideiro: um tubo oblongo de metal preso por suportes nas faces laterais de um vão
+/// livre (item do vão, ver [`Item::Cabideiro`](crate::Item::Cabideiro)). O tubo **não fura**
+/// nada: quem fura é o suporte. Todas as medidas são **proposta, a conferir com a ficha técnica
+/// do fabricante**; nada disto está fixo no motor.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct RegraTuboCabideiro {
+    /// O comprimento do tubo é a largura livre do vão menos este desconto (proposta: 4 mm, 2 mm
+    /// de cada lado).
+    pub comprimento_desconto: Medida,
+    /// Do eixo do tubo até a face de baixo da peça de cima do vão, quando o item do cabideiro não
+    /// diz outra (proposta: 60 mm).
+    pub distancia_topo: Medida,
+    /// Largura da seção do tubo, só para desenhar (proposta: 30 mm).
+    pub largura_secao: Medida,
+    /// Altura da seção do tubo, só para desenhar (proposta: 15 mm).
+    pub altura_secao: Medida,
+    /// Largura livre a partir da qual o tubo pode flechar (aviso CH028) (proposta: 1000 mm).
+    pub largura_maxima_sem_apoio: Medida,
+    /// Profundidade livre mínima do vão para o cabideiro (aviso CH029) (proposta: 500 mm).
+    pub profundidade_minima: Medida,
+    /// Altura livre mínima do vão para o cabideiro (aviso CH029) (proposta: 900 mm).
+    pub altura_minima_livre: Medida,
+}
+
+/// Suporte do tubo do cabideiro: a peça que prende o tubo na face interna de uma lateral (ou
+/// divisória) do vão. Os furos são de face, alinhados na vertical e centrados no eixo do tubo.
+/// Todas as medidas são **proposta, a conferir com a ficha técnica do fabricante**.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct RegraSuporteCabideiro {
+    /// Quantidade de furos do suporte (proposta: 2).
+    pub furos: u8,
+    /// Diâmetro de cada furo (proposta: 3 mm).
+    pub diametro_furo: Medida,
+    /// Profundidade de cada furo (proposta: 10 mm).
+    pub profundidade_furo: Medida,
+    /// Distância entre furos, de eixo a eixo, na vertical (proposta: 32 mm).
+    pub distancia_entre_furos: Medida,
+}
+
+impl Default for RegraTuboCabideiro {
+    #[doc = doc_valores_iniciais!()]
+    /// **Proposta do programador, a conferir com a ficha técnica do fabricante**: tubo de 30 × 15
+    /// mm, 4 mm a menos que o vão, 60 mm do topo, avisos a partir de 1000 mm de vão livre, 500 mm
+    /// de profundidade e 900 mm de altura.
+    fn default() -> Self {
+        RegraTuboCabideiro {
+            comprimento_desconto: d(40),
+            distancia_topo: d(600),
+            largura_secao: d(300),
+            altura_secao: d(150),
+            largura_maxima_sem_apoio: d(10000),
+            profundidade_minima: d(5000),
+            altura_minima_livre: d(9000),
+        }
+    }
+}
+
+impl Default for RegraSuporteCabideiro {
+    #[doc = doc_valores_iniciais!()]
+    /// **Proposta do programador, a conferir com a ficha técnica do fabricante**: 2 furos de
+    /// Ø 3 mm e 10 mm de profundidade, a 32 mm um do outro.
+    fn default() -> Self {
+        RegraSuporteCabideiro {
+            furos: 2,
+            diametro_furo: d(30),
+            profundidade_furo: d(100),
+            distancia_entre_furos: d(320),
         }
     }
 }

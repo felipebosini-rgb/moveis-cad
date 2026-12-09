@@ -67,6 +67,8 @@ pub const PIXELS_POR_PASSO_DE_ZOOM: f64 = 40.0;
 /// largura horizontal de um vão.
 const TOLERANCIA_DO_EIXO: f64 = 0.05;
 
+mod cabideiro;
+pub use cabideiro::PainelDoCabideiro;
 mod correr;
 mod elevacao;
 mod gaveteiro;

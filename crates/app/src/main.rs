@@ -1772,6 +1772,7 @@ fn main() {
     // `gaveteiro_sem_frentes` e `gaveteiro_peca` entram na edição do móvel com gaveteiro (ou inserem um balcão
     // gaveteiro) e abrem o painel do gaveteiro. `correr` entra na edição do móvel com porta de
     // correr (ou insere o roupeiro de correr) e seleciona as folhas: abre o painel das portas.
+    // `cabideiro` põe um cabideiro no primeiro vão livre vazio (ver `gancho_do_cabideiro`).
     #[cfg(debug_assertions)]
     if let Ok(modo) = std::env::var("AXIORDOS_TESTE_EDITAR_MOVEL") {
         let mut e = estado.borrow_mut();
@@ -1970,6 +1971,41 @@ fn depois_da_planta(app: &Janela, e: &mut Estado) {
     }
 }
 
+/// `AXIORDOS_TESTE_EDITAR_MOVEL=cabideiro`: põe o tubo e o suporte do catálogo no projeto (se ele
+/// não os tem) e um cabideiro no primeiro vão livre vazio da edição, para a captura da tela.
+#[cfg(debug_assertions)]
+fn gancho_do_cabideiro(e: &mut Estado) {
+    let cat = e.catalogo.catalogo();
+    let codigos: Vec<String> = cat
+        .itens
+        .iter()
+        .filter(|i| {
+            matches!(
+                i.regra,
+                modelo::RegraFuracao::TuboCabideiro(_) | modelo::RegraFuracao::SuporteCabideiro(_)
+            )
+        })
+        .map(|i| i.codigo.clone())
+        .collect();
+    for codigo in &codigos {
+        let _ = e.projeto.sessao.trazer_item_do_catalogo(cat, codigo);
+    }
+    let Some(movel) = e.projeto.sessao.edicao_do_movel().map(|x| x.movel()) else {
+        return;
+    };
+    let vao = e.projeto.sessao.parametros_do_movel(movel).and_then(|p| {
+        p.vaos
+            .iter()
+            .find(|v| {
+                matches!(&v.conteudo, editor::movel::ConteudoDoVao::Livre(itens) if itens.is_empty())
+            })
+            .map(|v| v.no)
+    });
+    if let Some(no) = vao {
+        let _ = e.projeto.sessao.alternar_cabideiro(no);
+    }
+}
+
 /// O gancho de captura (só `debug_assertions`): insere o móvel de partida (balcão com portas),
 /// entra na edição e, conforme `modo`, escolhe uma chapa e oculta as frentes.
 #[cfg(debug_assertions)]
@@ -2040,6 +2076,9 @@ fn gancho_editar_movel(e: &mut Estado, modo: &str) {
     }
     if de_gaveteiro {
         gancho_do_gaveteiro(e, modo);
+    }
+    if modo == "cabideiro" {
+        gancho_do_cabideiro(e);
     }
     if de_correr && let Some(edicao) = e.projeto.sessao.edicao_do_movel() {
         // As folhas da primeira frente de correr ficam selecionadas: abre o painel das portas.

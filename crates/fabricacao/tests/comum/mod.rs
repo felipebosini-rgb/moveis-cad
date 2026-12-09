@@ -51,7 +51,7 @@ fn fita_mat(nome: &str, esp: f64) -> Material {
     }
 }
 
-fn item(nome: &str, codigo: &str, tipo: &str, regra: RegraFuracao) -> ItemFerragem {
+pub fn item(nome: &str, codigo: &str, tipo: &str, regra: RegraFuracao) -> ItemFerragem {
     ItemFerragem {
         nome: nome.into(),
         codigo: codigo.into(),

@@ -23,7 +23,10 @@
 //! | Sem usinagem (roldanas) | \[folha\] | não usa | não usa |
 //! | Dobradiça de ligação (porta de canto) | [folha de P, folha de S] | altura da folha de S, desde a ponta de menor coordenada | não usa |
 //! | Ferragem de canto | [base, tampo] ou [lateral da abertura] | X do primeiro furo (base e tampo) ou Z do primeiro furo (lateral) | Y dos furos (profundidade do vão) |
+//! | Tubo do cabideiro | [lateral, lateral] (vão) | não usa (a `faixa` é o trecho de X do tubo) | não usa; não fura nada |
+//! | Suporte do cabideiro | \[lateral ou divisória\] | a altura do eixo do tubo (Z) | a coordenada Y do centro dos furos; a `faixa` é o trecho de X do vão |
 
+mod cabideiro;
 mod caixa;
 pub mod colisao;
 mod corredica;
@@ -122,6 +125,8 @@ pub fn nome_do_modelo(regra: &RegraFuracao) -> &'static str {
         RegraFuracao::SemUsinagem => "sem_usinagem",
         RegraFuracao::DobradicaDeLigacao(_) => "dobradica_de_ligacao",
         RegraFuracao::FerragemDeCanto(_) => "ferragem_de_canto",
+        RegraFuracao::TuboCabideiro(_) => "tubo_cabideiro",
+        RegraFuracao::SuporteCabideiro(_) => "suporte_cabideiro",
     }
 }
 
@@ -129,7 +134,9 @@ pub fn nome_do_modelo(regra: &RegraFuracao) -> &'static str {
 /// tampo (duas) ou a lateral da abertura (uma), e confere isso em [`calcular`].
 pub const fn chapas_do_modelo(regra: &RegraFuracao) -> usize {
     match regra {
-        RegraFuracao::Puxador(_) | RegraFuracao::SemUsinagem => 1,
+        RegraFuracao::Puxador(_)
+        | RegraFuracao::SemUsinagem
+        | RegraFuracao::SuporteCabideiro(_) => 1,
         RegraFuracao::FerragemDeCanto(r) => match r.fixacao {
             modelo::FixacaoDeCanto::BaseETampo => 2,
             modelo::FixacaoDeCanto::LateralDaAbertura => 1,
@@ -207,6 +214,26 @@ pub fn calcular(
         RegraFuracao::FerragemDeCanto(r) => {
             ferragem_de_canto::ferragem_de_canto(r, pecas, posicao, afastamento, faixa, origem)
         }
+        // O tubo do cabideiro não fura nada: a conta é só a das chapas que ele une.
+        RegraFuracao::TuboCabideiro(_) => Ok(Calculo {
+            usinagens: Vec::new(),
+            eixo: Eixo::X,
+        }),
+        RegraFuracao::SuporteCabideiro(r) => match pecas {
+            [a] => {
+                let y = afastamento.ok_or(ErroRegra::GeometriaInvalida(
+                    "o suporte do cabideiro precisa da altura dos furos (Y)",
+                ))?;
+                let vao_x = faixa.ok_or(ErroRegra::GeometriaInvalida(
+                    "o suporte do cabideiro precisa do trecho de X do vão",
+                ))?;
+                cabideiro::suporte(r, a, posicao, y, vao_x, origem)
+            }
+            _ => Err(ErroRegra::QuantidadeDeChapas {
+                esperada: 1,
+                recebida: pecas.len(),
+            }),
+        },
         RegraFuracao::Puxador(r) => match pecas {
             [b] => Ok(puxador::puxador(r, b, posicao, afastamento, origem)),
             _ => Err(ErroRegra::QuantidadeDeChapas {

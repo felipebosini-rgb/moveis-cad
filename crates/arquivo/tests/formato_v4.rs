@@ -433,6 +433,7 @@ fn gravar_exemplo() {
 #[test]
 fn abrir_arquivo_de_versao_anterior_avisa_da_primeira_gravacao() {
     for (exemplo, de) in [
+        ("exemplo-v12.axarq", 12),
         ("exemplo-v5.axarq", 5),
         ("exemplo-v4.axarq", 4),
         ("exemplo-v3.axarq", 3),
@@ -468,10 +469,10 @@ fn abrir_arquivo_de_versao_anterior_avisa_da_primeira_gravacao() {
     let relogio = RelogioFalso::novo();
     let caminho = pasta.caminho("obra.axarq");
     assert_eq!(
-        VERSAO_FORMATO, 12,
+        VERSAO_FORMATO, 13,
         "atualizar o exemplo da versão atual abaixo"
     );
-    fs::copy(dados("exemplo-v12.axarq"), &caminho).unwrap();
+    fs::copy(dados("exemplo-v13.axarq"), &caminho).unwrap();
     let mut cfg = configuracao(&relogio);
     cfg.conteiner = std::sync::Arc::new(ConteinerZip);
     let a = aberto(Documento::abrir(&caminho, cfg).unwrap());

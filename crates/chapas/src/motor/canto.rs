@@ -334,7 +334,7 @@ fn prateleira_de_canto(
                         Chave::no_trecho(i_p, *no, Papel::PrateleiraRegulavel, u16::from(i))
                     }));
                 }
-                Item::Gaveteiro { .. } | Item::FerragemDeCanto { .. } => {}
+                Item::Gaveteiro { .. } | Item::FerragemDeCanto { .. } | Item::Cabideiro { .. } => {}
             }
         }
     }

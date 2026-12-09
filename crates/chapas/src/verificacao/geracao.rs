@@ -132,7 +132,9 @@ fn especifico(p: &Pendencia) -> Option<Codigo> {
             | TipoFerragem::Trilho
             | TipoFerragem::Roldana
             | TipoFerragem::DobradicaDeLigacao
-            | TipoFerragem::FerragemDeCanto => None,
+            | TipoFerragem::FerragemDeCanto
+            | TipoFerragem::TuboCabideiro
+            | TipoFerragem::SuporteCabideiro => None,
         },
         Some(Alvo::Chapa(k)) if k.papel == Papel::Porta => Some(Codigo::PortaSemDobradica),
         Some(Alvo::Chapa(_)) => matches!(

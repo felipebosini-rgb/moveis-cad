@@ -260,12 +260,20 @@ pub fn gerar_simples(receita: &Receita, ajustes: &[Ajuste]) -> Geracao {
 
 /// Projeto com o catálogo de teste, um ambiente e um móvel com a receita dada (sem chapas).
 pub fn projeto_com(receita: Option<Receita>) -> Projeto {
+    projeto_com_itens(receita, Vec::new())
+}
+
+/// Como [`projeto_com`], com mais itens de ferragem no catálogo (ids que o `comum` não usa).
+pub fn projeto_com_itens(
+    receita: Option<Receita>,
+    extras: Vec<(Id<ItemFerragem>, ItemFerragem)>,
+) -> Projeto {
     let mut p = Projeto::novo("teste");
     p.transacao("montar", |tx| {
         for (i, m) in materiais() {
             tx.inserir_com_id(i, m)?;
         }
-        for (i, it) in itens() {
+        for (i, it) in itens().into_iter().chain(extras) {
             tx.inserir_com_id(i, it)?;
         }
         tx.inserir_com_id(

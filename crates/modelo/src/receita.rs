@@ -467,6 +467,18 @@ pub enum Item {
     /// item no mesmo vão (prateleiras, gaveteiro) é conflito, e a mensagem diz "a ferragem de
     /// canto pede o vão só para ela". As prateleiras atravessariam a ferragem.
     FerragemDeCanto { no: u32, item: Id<ItemFerragem> },
+    /// Cabideiro: um tubo (oblongo, de metal) preso por suportes nas faces laterais do vão. Só
+    /// cabe num vão folha vazio (é o único item dele). `tubo` e `suporte` são itens do catálogo
+    /// do projeto; `suporte` = `None` é o tubo sem suporte (o motor avisa). `distancia_topo` vai
+    /// do eixo do tubo até a face de baixo da peça de cima do vão; `None` = a da regra do tubo.
+    Cabideiro {
+        no: u32,
+        tubo: Id<ItemFerragem>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        suporte: Option<Id<ItemFerragem>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        distancia_topo: Option<Medida>,
+    },
 }
 
 /// Maior valor aceito em cada medida de [`ConstrucaoDoGaveteiro`] (1 m: nenhuma folga, recuo ou
@@ -560,7 +572,8 @@ impl Item {
             Item::PrateleiraFixa { no, .. }
             | Item::PrateleirasRegulaveis { no, .. }
             | Item::Gaveteiro { no, .. }
-            | Item::FerragemDeCanto { no, .. } => *no,
+            | Item::FerragemDeCanto { no, .. }
+            | Item::Cabideiro { no, .. } => *no,
         }
     }
 }

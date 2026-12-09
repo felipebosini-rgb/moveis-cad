@@ -77,4 +77,6 @@ pub use verificacao::{Achado, verificar, verificar_moveis};
 /// - 9: porta de canto ([`TipoFrente::PortaDeCanto`](modelo::TipoFrente)) com a dobradiça de
 ///   ligação entre as folhas, e ferragem de canto no vão ([`Item::FerragemDeCanto`](modelo::Item)).
 ///   Receitas sem elas geram o mesmo de antes.
-pub const VERSAO_MOTOR: u32 = 9;
+/// - 10: cabideiro no vão ([`Item::Cabideiro`](modelo::Item)): tubo e suportes. Receitas sem ele
+///   geram o mesmo de antes.
+pub const VERSAO_MOTOR: u32 = 10;

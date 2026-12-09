@@ -26,9 +26,9 @@ use crate::edicao_movel::insercao::{
 use modelo::{
     Ajuste, Alvo, Base, Caixa, Campo, Canto, Chave, ConstrucaoDoGaveteiro, Conteudo,
     FolhasDeCorrer, Frente, Fundo, Id, Item, ItemFerragem, JuncaoCaixa, Lado, LadoPorta, Material,
-    Medida, Movel, Mudanca, PROFUNDIDADE_MAXIMA_VAOS, Parte, Passa, Projeto, Receita, Sentido,
-    Sobreposicao, Tamanho, Tampo, TipoDeCanto, TipoFerragemDeCanto, TipoFrente, Trecho, Vao,
-    motivo_de_canto_invalido,
+    Medida, Movel, Mudanca, PROFUNDIDADE_MAXIMA_VAOS, Parte, Passa, Projeto, Receita, RegraFuracao,
+    Sentido, Sobreposicao, Tamanho, Tampo, TipoDeCanto, TipoFerragemDeCanto, TipoFrente, Trecho,
+    Vao, motivo_de_canto_invalido,
 };
 
 /// Quantas partes uma divisão de vão pode ter (de 2 até este número).
@@ -65,6 +65,17 @@ pub enum AlteracaoDeFrente {
     Puxador(Option<Id<ItemFerragem>>),
     /// O pistão (articulador) da frente basculante: um em cada lateral.
     Pistao(Option<Id<ItemFerragem>>),
+}
+
+/// Um campo do cabideiro de um vão (ver [`EdicaoDoMovel::CampoDoCabideiro`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum CampoDoCabideiro {
+    /// O tubo (um item de tubo de cabideiro do projeto).
+    Tubo(Id<ItemFerragem>),
+    /// O suporte (`None` = sem suporte).
+    Suporte(Option<Id<ItemFerragem>>),
+    /// A distância do eixo do tubo até a face de baixo da peça de cima (`None` = a da regra).
+    DistanciaDoTopo(Option<Medida>),
 }
 
 /// Uma mudança que a pessoa pede ao móvel.
@@ -186,6 +197,20 @@ pub enum EdicaoDoMovel {
         gavetas: u8,
         corredica: Id<ItemFerragem>,
         puxador: Option<Id<ItemFerragem>>,
+    },
+    /// Põe um cabideiro no vão livre `no`, que tem de estar vazio: o tubo (`tubo`), o suporte
+    /// (`None` = o tubo sem suporte; o motor avisa) e a distância do topo (`None` = a da regra
+    /// do tubo). Tirar é [`EdicaoDoMovel::RemoverItem`] com o nó do cabideiro.
+    PorCabideiro {
+        no: u32,
+        tubo: Id<ItemFerragem>,
+        suporte: Option<Id<ItemFerragem>>,
+        distancia_topo: Option<Medida>,
+    },
+    /// Muda um campo do cabideiro que o vão livre `no` tem (ver [`CampoDoCabideiro`]).
+    CampoDoCabideiro {
+        no: u32,
+        campo: CampoDoCabideiro,
     },
     /// Uma prateleira fixa no vão livre `no`. `altura` é o **vão livre embaixo** dela (decisão
     /// F6 do dono do produto): do piso do vão até a **face de baixo** da prateleira, de modo
@@ -348,6 +373,8 @@ impl EdicaoDoMovel {
                 | EdicaoDoMovel::Prateleiras { .. }
                 | EdicaoDoMovel::PrateleiraFixa { .. }
                 | EdicaoDoMovel::RemoverItem { .. }
+                | EdicaoDoMovel::PorCabideiro { .. }
+                | EdicaoDoMovel::CampoDoCabideiro { .. }
         )
     }
 
@@ -435,6 +462,8 @@ impl EdicaoDoMovel {
             EdicaoDoMovel::PuxadorDoGaveteiro { .. } => "Trocar puxador da gaveta em",
             EdicaoDoMovel::FolhasDeCorrer { .. } => "Mudar portas de correr de",
             EdicaoDoMovel::RemoverItem { .. } => "Tirar item de",
+            EdicaoDoMovel::PorCabideiro { .. } => "Pôr cabideiro em",
+            EdicaoDoMovel::CampoDoCabideiro { .. } => "Mudar cabideiro de",
             EdicaoDoMovel::AdicionarFrente { .. } => "Pôr frente em",
             EdicaoDoMovel::RemoverFrente { .. } => "Tirar frente de",
             EdicaoDoMovel::Frente { .. } => "Mudar frente de",
@@ -508,6 +537,9 @@ pub enum ErroEdicao {
     /// A edição deixaria o gaveteiro sem gerar as frentes ou as caixas das gavetas, ou com
     /// uma medida diferente da pedida. A frase diz o porquê.
     GaveteiroNaoCabe(String),
+    /// A edição do cabideiro não vale (o vão não tem cabideiro, o tubo não serve, ou a
+    /// edição deixaria uma pendência nova do motor). A frase diz o porquê.
+    Cabideiro(String),
     /// A edição das portas de correr não vale (a frente não é de correr, quantidade de folhas
     /// fora do limite, trilho ou roldanas que não servem) ou faria a frente sair pior (folha
     /// estreita demais, largura fixa que não cabe). A frase diz o porquê.
@@ -602,7 +634,9 @@ impl fmt::Display for ErroEdicao {
             ErroEdicao::GavetaInexistente(i) => {
                 write!(f, "o gaveteiro não tem a gaveta {}", i.saturating_add(1))
             }
-            ErroEdicao::GaveteiroNaoCabe(m) | ErroEdicao::PortasDeCorrer(m) => f.write_str(m),
+            ErroEdicao::GaveteiroNaoCabe(m)
+            | ErroEdicao::PortasDeCorrer(m)
+            | ErroEdicao::Cabideiro(m) => f.write_str(m),
             ErroEdicao::FrenteSemVao => f.write_str("a frente precisa cobrir pelo menos um vão"),
             ErroEdicao::ForaDosLimites(m) => f.write_str(m),
             ErroEdicao::LoteSoDeVaos { posicao } => write!(
@@ -1398,6 +1432,49 @@ fn aplicar_na_copia(
                 }
             }
         }
+        EdicaoDoMovel::PorCabideiro {
+            no,
+            tubo,
+            suporte,
+            distancia_topo,
+        } => {
+            let proximo = r.proximo_no;
+            let itens = vao_livre(r, *no)?;
+            if !itens.is_empty() {
+                return Err(ErroEdicao::VaoOcupado {
+                    no: *no,
+                    motivo: "já tem itens; o cabideiro ocupa o vão inteiro (tire os itens antes)",
+                });
+            }
+            itens.push(Item::Cabideiro {
+                no: proximo,
+                tubo: *tubo,
+                suporte: *suporte,
+                distancia_topo: *distancia_topo,
+            });
+            r.proximo_no = r.proximo_no.saturating_add(1);
+        }
+        EdicaoDoMovel::CampoDoCabideiro { no, campo } => {
+            let itens = vao_livre(r, *no)?;
+            let Some(Item::Cabideiro {
+                tubo,
+                suporte,
+                distancia_topo,
+                ..
+            }) = itens
+                .iter_mut()
+                .find(|i| matches!(i, Item::Cabideiro { .. }))
+            else {
+                return Err(ErroEdicao::Cabideiro(format!(
+                    "o vão {no} não tem cabideiro"
+                )));
+            };
+            match campo {
+                CampoDoCabideiro::Tubo(t) => *tubo = *t,
+                CampoDoCabideiro::Suporte(s) => *suporte = *s,
+                CampoDoCabideiro::DistanciaDoTopo(d) => *distancia_topo = *d,
+            }
+        }
         EdicaoDoMovel::AdicionarGaveteiro {
             no,
             gavetas,
@@ -1647,6 +1724,18 @@ pub(crate) fn folhas_iniciais(padrao: &modelo::PadraoConstrutivo) -> FolhasDeCor
     }
 }
 
+/// Recusa a divisão de vão com cabideiro, como a da elevação: o tubo e os suportes são do vão
+/// inteiro, e não há regra para dizer em qual parte eles ficam.
+fn conferir_sem_cabideiro(no: u32, itens: &[Item]) -> Result<(), ErroEdicao> {
+    if itens.iter().any(|i| matches!(i, Item::Cabideiro { .. })) {
+        return Err(ErroEdicao::VaoOcupado {
+            no,
+            motivo: "tem cabideiro; tire-o antes de dividir",
+        });
+    }
+    Ok(())
+}
+
 /// Divide o vão livre `no` em partes de `tamanhos` (da primeira à última). Confere antes de
 /// mudar qualquer coisa e de gastar números de nó. Os itens do vão ficam na primeira parte
 /// (na horizontal, a de cima): é o comportamento do painel, que não pede a posição da divisória.
@@ -1696,6 +1785,8 @@ pub(crate) fn dividir_vao_largo(
             motivo: "tem gaveteiro; tire-o antes de dividir",
         });
     }
+    // Cada parte receberia uma cópia do cabideiro: recusa, como a divisão do painel.
+    conferir_sem_cabideiro(no, &itens)?;
     // Sem frente própria, o erro leva o nó do vão (não o da frente, que não existe). É um erro
     // interno: a sessão só pede `Some` para o vão que já tem frente própria, então só reprova a
     // tentativa, sem chegar à pessoa.
@@ -1804,7 +1895,8 @@ fn com_no(item: &Item, no: u32) -> Item {
         Item::PrateleiraFixa { no: n, .. }
         | Item::PrateleirasRegulaveis { no: n, .. }
         | Item::Gaveteiro { no: n, .. }
-        | Item::FerragemDeCanto { no: n, .. } => *n = no,
+        | Item::FerragemDeCanto { no: n, .. }
+        | Item::Cabideiro { no: n, .. } => *n = no,
     }
     copia
 }
@@ -1844,6 +1936,7 @@ fn dividir_vao_em(
                 motivo: "tem gaveteiro; tire-o antes de dividir",
             });
         }
+        conferir_sem_cabideiro(no, itens)?;
         // A parte que recebe os itens (a da esquerda na vertical; as reguláveis, a de baixo na
         // horizontal) tem de comportá-los: sem isso eles viram peças de poucos milímetros.
         let lidos = ItensDoVao::dos_itens(itens, espessura);
@@ -1911,6 +2004,7 @@ fn dividir_vao_distribuindo(
     }
     // Confere antes de gastar números de nó.
     let itens = vao_livre(r, no)?.clone();
+    conferir_sem_cabideiro(no, &itens)?;
     let por_parte = distribuir(itens)?;
     debug_assert_eq!(por_parte.len(), tamanhos.len());
     let numeros: Vec<u32> = tamanhos.iter().map(|_| novo_no(r)).collect();
@@ -2001,6 +2095,19 @@ pub enum ConteudoDoVao {
     },
 }
 
+/// O texto da linha do item de cabideiro no painel do vão.
+pub const TEXTO_DO_CABIDEIRO: &str = "Cabideiro";
+
+/// O cabideiro de um vão livre, como o painel do vão o mostra: o nó do item, o tubo e o
+/// suporte escolhidos (`None` = sem suporte) e a distância do topo (`None` = a da regra).
+#[derive(Clone, Debug, PartialEq)]
+pub struct CabideiroDaLinha {
+    pub item: u32,
+    pub tubo: Id<ItemFerragem>,
+    pub suporte: Option<Id<ItemFerragem>>,
+    pub distancia_topo: Option<Medida>,
+}
+
 /// Uma linha da árvore de vãos.
 #[derive(Clone, Debug, PartialEq)]
 pub struct LinhaDeVao {
@@ -2016,6 +2123,8 @@ pub struct LinhaDeVao {
     /// O gaveteiro do vão livre: o número de nó dele e a altura de cada frente de gaveta, de
     /// cima para baixo (`None` se o vão não tem gaveteiro ou está dividido).
     pub frentes_do_gaveteiro: Option<(u32, Vec<Tamanho>)>,
+    /// O cabideiro do vão livre (`None` se não tem ou o vão está dividido).
+    pub cabideiro: Option<CabideiroDaLinha>,
     /// A altura que cada frente de gaveta tem **na peça gerada** (do mesmo tamanho e na mesma
     /// ordem de `frentes_do_gaveteiro`; vazio sem gaveteiro). `None` se a peça não existe
     /// (o motor não a gerou). Difere da pedida quando a medida mudou por outro caminho (a
@@ -2086,6 +2195,10 @@ pub struct ParametrosDoMovel {
     pub juncao: JuncaoCaixa,
     pub fundo: Fundo,
     pub vaos: Vec<LinhaDeVao>,
+    /// Os tubos e os suportes de cabideiro do projeto (para escolher no painel do vão), em ordem
+    /// de nome.
+    pub tubos_de_cabideiro: Vec<(Id<ItemFerragem>, String)>,
+    pub suportes_de_cabideiro: Vec<(Id<ItemFerragem>, String)>,
     pub frentes: Vec<LinhaDeFrente>,
     /// Os cantos da receita, na ordem (`cantos[i]` liga os trechos `i` e `i + 1`); vazio no
     /// móvel de um trecho. A tela (F2b-2) mostra um painel por canto.
@@ -2118,6 +2231,20 @@ fn linhas_de_vao(
 ) {
     match &vao.conteudo {
         Conteudo::Livre(itens) => saida.push(LinhaDeVao {
+            cabideiro: itens.iter().find_map(|i| match i {
+                Item::Cabideiro {
+                    no,
+                    tubo,
+                    suporte,
+                    distancia_topo,
+                } => Some(CabideiroDaLinha {
+                    item: *no,
+                    tubo: *tubo,
+                    suporte: *suporte,
+                    distancia_topo: *distancia_topo,
+                }),
+                _ => None,
+            }),
             no: vao.no,
             trecho,
             nivel,
@@ -2149,6 +2276,7 @@ fn linhas_de_vao(
                                 }
                             ),
                             Item::FerragemDeCanto { .. } => "Ferragem de canto".to_owned(),
+                            Item::Cabideiro { .. } => TEXTO_DO_CABIDEIRO.to_owned(),
                             Item::Gaveteiro { frentes, .. } => format!(
                                 "Gaveteiro de {} {}",
                                 frentes.len(),
@@ -2170,6 +2298,7 @@ fn linhas_de_vao(
                 trecho,
                 nivel,
                 tamanho,
+                cabideiro: None,
                 frentes_do_gaveteiro: None,
                 alturas_geradas: Vec::new(),
                 conteudo: ConteudoDoVao::Dividido {
@@ -2235,9 +2364,21 @@ pub fn parametros_do_trecho(
                 .collect();
         }
     }
+    let com_nome = |pred: fn(&RegraFuracao) -> bool| -> Vec<(Id<ItemFerragem>, String)> {
+        let mut v: Vec<_> = projeto
+            .itens_ferragem()
+            .iter()
+            .filter(|(_, i)| pred(&i.regra))
+            .map(|(id, i)| (id, i.nome.clone()))
+            .collect();
+        v.sort_by(|a, b| a.1.cmp(&b.1));
+        v
+    };
     Some(ParametrosDoMovel {
         movel,
         nome: m.nome.clone(),
+        tubos_de_cabideiro: com_nome(|g| matches!(g, RegraFuracao::TuboCabideiro(_))),
+        suportes_de_cabideiro: com_nome(|g| matches!(g, RegraFuracao::SuporteCabideiro(_))),
         trecho,
         trechos: r.trechos.len(),
         largura: caixa.largura,

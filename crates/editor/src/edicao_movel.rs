@@ -518,13 +518,15 @@ impl EdicaoDaElevacao {
     /// A frontal do trecho escolhido (desenho e tabela de peças), do cad2d: só as peças do
     /// trecho (pela chave; as manuais aparecem no A).
     pub fn frontal(&self, projeto: &Projeto, parametros: &ParametrosVista) -> FrontalDeEdicao {
-        gerar_frontal_de_edicao_do_trecho(
+        let mut f = gerar_frontal_de_edicao_do_trecho(
             projeto,
             self.movel,
             parametros,
             self.ocultar_frentes,
             self.trecho,
-        )
+        );
+        f.tubos = tubos_do_cabideiro(projeto, self.movel, self.trecho, f.origem);
+        f
     }
 
     /// As chapas cujo retângulo, ampliado pela `tolerancia` (mm), contém o `ponto` `(h, v)`, da
@@ -642,6 +644,71 @@ pub(crate) fn capitalizada(frase: &str) -> String {
         Some(c) => c.to_uppercase().chain(letras).collect(),
         None => String::new(),
     }
+}
+/// Os tubos de cabideiro do trecho `trecho` do móvel, em `(h, v)` do desenho (a origem é a da
+/// frontal). O tubo vai de um lado a outro do vão, com a altura da seção da regra, no eixo que
+/// fica a `distancia do topo` abaixo da face de baixo da peça de cima. Sem geometria do vão (a
+/// receita que o motor não gera), não há o que desenhar.
+fn tubos_do_cabideiro(
+    projeto: &Projeto,
+    movel: Id<Movel>,
+    trecho: usize,
+    origem: (f64, f64),
+) -> Vec<cad2d::vistas::TuboNaFrontal> {
+    use modelo::{Conteudo, Item, RegraFuracao, Vao};
+    fn cabideiros(v: &Vao, saida: &mut Vec<(u32, Item)>) {
+        match &v.conteudo {
+            Conteudo::Livre(itens) => saida.extend(
+                itens
+                    .iter()
+                    .filter(|i| matches!(i, Item::Cabideiro { .. }))
+                    .map(|i| (v.no, i.clone())),
+            ),
+            Conteudo::Dividido { partes, .. } => {
+                partes.iter().for_each(|p| cabideiros(&p.vao, saida))
+            }
+        }
+    }
+    let Some(receita) = projeto.obter(movel).and_then(|m| m.receita.as_ref()) else {
+        return Vec::new();
+    };
+    let mut itens = Vec::new();
+    if let Some(t) = receita.trechos.get(trecho) {
+        cabideiros(&t.interior, &mut itens);
+    }
+    if itens.is_empty() {
+        return Vec::new();
+    }
+    let Ok(vaos) = chapas::motor::geometria_dos_vaos(receita, projeto) else {
+        return Vec::new();
+    };
+    let mut tubos = Vec::new();
+    for (no, item) in itens {
+        let Item::Cabideiro {
+            tubo,
+            distancia_topo,
+            ..
+        } = item
+        else {
+            continue;
+        };
+        let Some(RegraFuracao::TuboCabideiro(regra)) = projeto.obter(tubo).map(|i| &i.regra) else {
+            continue;
+        };
+        let Some(g) = vaos.iter().find(|g| g.no == no) else {
+            continue;
+        };
+        let eixo = g.z.1 - distancia_topo.unwrap_or(regra.distancia_topo);
+        let meio = regra.altura_secao.mm() / 2.0;
+        let (z_min, z_max) = (eixo.mm() - meio, eixo.mm() + meio);
+        // O tubo tem o comprimento real (com o desconto da regra), não a largura do vão.
+        let (x0, x1) = chapas::motor::interior::trecho_do_tubo((g.x.0, g.x.1), regra);
+        tubos.push(cad2d::vistas::TuboNaFrontal {
+            min: (x0.mm() - origem.0, z_min - origem.1),
+            max: (x1.mm() - origem.0, z_max - origem.1),
+        });
+    }
+    tubos
 }
 
 #[cfg(test)]

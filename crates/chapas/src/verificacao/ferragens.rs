@@ -118,7 +118,9 @@ pub(super) fn porta_e_lateral<'a>(
 /// só a base (ver `motor::canto::ferragem_de_canto`).
 const fn chapas_esperadas(regra: &RegraFuracao) -> (usize, usize) {
     match regra {
-        RegraFuracao::Puxador(_) | RegraFuracao::SemUsinagem => (1, 1),
+        RegraFuracao::Puxador(_)
+        | RegraFuracao::SemUsinagem
+        | RegraFuracao::SuporteCabideiro(_) => (1, 1),
         RegraFuracao::FerragemDeCanto(r) => match r.fixacao {
             modelo::FixacaoDeCanto::BaseETampo => (1, 2),
             modelo::FixacaoDeCanto::LateralDaAbertura => (1, 1),
@@ -289,7 +291,17 @@ fn problemas_de_espessura(
                 p.extend(profundidade_entra_demais(nome, prof, peca));
             }
         }
-        RegraFuracao::Puxador(_) | RegraFuracao::SemUsinagem => {}
+        RegraFuracao::SuporteCabideiro(r) => {
+            // Os furos são na lateral (ou divisória) que recebe o suporte, a primeira peça.
+            if let Some(peca) = primeira {
+                p.extend(profundidade_entra_demais(
+                    "furo do suporte do cabideiro",
+                    r.profundidade_furo,
+                    peca,
+                ));
+            }
+        }
+        RegraFuracao::TuboCabideiro(_) | RegraFuracao::Puxador(_) | RegraFuracao::SemUsinagem => {}
         RegraFuracao::DobradicaDeLigacao(_) | RegraFuracao::FerragemDeCanto(_) => {}
     }
     p

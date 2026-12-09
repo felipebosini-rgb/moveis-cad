@@ -91,8 +91,9 @@ pub use catalogo::{
     LadoDeReferencia, Material, PLANOS_MAXIMOS_DO_TRILHO, PLANOS_MINIMOS_DO_TRILHO, PadraoMaterial,
     ProfundidadeTambor, ReferenciaDeProfundidade, RegraCavilha, RegraCorredicaTelescopica,
     RegraDobradicaCaneco, RegraDobradicaDeLigacao, RegraFerragemDeCanto, RegraFuracao,
-    RegraMinifix, RegraParafusoMontagem, RegraPistao, RegraPuxador, RegraSuportePrateleira,
-    RegraTrilho, TabelaQuantidade, TipoFerragemDeCanto, TipoMaterial,
+    RegraMinifix, RegraParafusoMontagem, RegraPistao, RegraPuxador, RegraSuporteCabideiro,
+    RegraSuportePrateleira, RegraTrilho, RegraTuboCabideiro, TabelaQuantidade, TipoFerragemDeCanto,
+    TipoMaterial,
 };
 pub use chapa::{Chapa, Fitas, Veio};
 pub use chave::{ChapasDaFerragem, Chave, ChaveFerragem, Origem, Papel, TipoFerragem};

@@ -235,6 +235,17 @@ pub enum Erro {
         campo: String,
         esperada: &'static str,
     },
+    /// O tubo ou o suporte do cabideiro de um vão não tem a regra de furação que o serviço pede
+    /// (`campo` é `tubo` ou `suporte`).
+    ItemDeCabideiroDeOutraRegra {
+        movel: Id<Movel>,
+        no: u32,
+        campo: String,
+        esperada: &'static str,
+    },
+    /// O vão do cabideiro tem outro item (ou outro cabideiro): o cabideiro só vai em vão folha
+    /// vazio.
+    CabideiroComOutroItem { movel: Id<Movel>, no: u32 },
     /// Usinagem extra de um ajuste com origem diferente de
     /// [`OrigemUsinagem::Manual`](crate::OrigemUsinagem::Manual).
     UsinagemExtraNaoManual { objeto: IdQualquer, campo: String },
@@ -656,6 +667,19 @@ impl fmt::Display for Erro {
             } => write!(
                 f,
                 "móvel {movel}: na frente de correr {frente}, o item de {campo} não tem regra de {esperada}"
+            ),
+            Erro::ItemDeCabideiroDeOutraRegra {
+                movel,
+                no,
+                campo,
+                esperada,
+            } => write!(
+                f,
+                "móvel {movel}: no cabideiro do vão {no}, o item de {campo} não tem regra de {esperada}"
+            ),
+            Erro::CabideiroComOutroItem { movel, no } => write!(
+                f,
+                "móvel {movel}: o vão {no} tem cabideiro e outro item; o cabideiro só vai em vão vazio"
             ),
             Erro::UsinagemExtraNaoManual { objeto, campo } => write!(
                 f,

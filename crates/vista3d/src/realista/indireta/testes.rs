@@ -86,7 +86,7 @@ fn raio_aleatorio(r: &mut Lcg, bvh: &BvhPlana) -> (V, V) {
 fn o_layout_plano_tem_os_tamanhos_do_std430() {
     assert_eq!(size_of::<NoBvh>(), 32);
     assert_eq!(size_of::<TrianguloBvh>(), 48);
-    assert_eq!(size_of::<MaterialPlano>(), 32);
+    assert_eq!(size_of::<MaterialPlano>(), 48);
     // Os deslocamentos que o WGSL assume.
     let n = NoBvh {
         minimo: [1.0, 2.0, 3.0],
@@ -357,7 +357,7 @@ fn a_origem_no_plano_da_caixa_com_direcao_paralela_acerta_o_triangulo_da_emenda(
 }
 
 #[test]
-fn vidro_degenerados_e_aparencias_invalidas_ficam_de_fora() {
+fn degenerados_e_aparencias_invalidas_ficam_de_fora_e_o_vidro_entra_marcado() {
     let mut cena = CenaVista::vazia();
     let opaco = cena.adicionar_aparencia(Aparencia::opaca("opaco", [200, 200, 200], 0.5, 0.0));
     let mut v = Aparencia::opaca("vidro", [200, 200, 220], 0.05, 0.0);
@@ -383,10 +383,10 @@ fn vidro_degenerados_e_aparencias_invalidas_ficam_de_fora() {
         malha,
     );
     let bvh = montar(&cena, None, &OpcoesBvh::default()).expect("monta");
-    assert_eq!(bvh.estatisticas.triangulos, 2);
+    // B3b: o vidro está na BVH (3 triângulos: o opaco, o vidro e o sem aparência), marcado.
+    assert_eq!(bvh.estatisticas.triangulos, 3);
     assert_eq!(bvh.estatisticas.triangulos_de_vidro, 1);
     assert_eq!(bvh.estatisticas.triangulos_degenerados, 1);
-    // O vidro não está na BVH: um raio que o atravessa passa.
     let o = bvh.para_a_bvh([20.0, 20.0, 50.0]);
     let a = bvh
         .interseccao(o, [0.0, 0.0, -1.0], 1e30)
@@ -395,8 +395,39 @@ fn vidro_degenerados_e_aparencias_invalidas_ficam_de_fora() {
         bvh.triangulos[a.triangulo as usize].aparencia, 0,
         "99 vale como sem aparência"
     );
+    // De z = 15 para baixo o primeiro acerto é a vidraça (z = 10), e `atravessar` a cruza e acerta o
+    // opaco (z = 0), com a transmissão dela: (1 − F) · 0,9 · cor. O raio primário não multiplica.
+    let o = bvh.para_a_bvh([20.0, 20.0, 15.0]);
+    let a = bvh.interseccao(o, [0.0, 0.0, -1.0], 1e30).expect("vidraça");
+    assert!(bvh.e_vidro(a.triangulo));
+    let (a, t) = bvh.atravessar(o, [0.0, 0.0, -1.0], 1e30, true);
+    let a = a.expect("o opaco depois do vidro");
+    assert!(
+        !bvh.e_vidro(a.triangulo) && (a.t - 15.0).abs() < 1e-3,
+        "{a:?}"
+    );
+    let f = 0.04f32;
+    let cor = |c: u8| crate::realista::materiais::srgb_para_linear(c);
+    assert!((t[0] - 0.9 * cor(200) * (1.0 - f)).abs() < 1e-5, "{t:?}");
+    assert!((t[2] - 0.9 * cor(220) * (1.0 - f)).abs() < 1e-5, "{t:?}");
+    assert_eq!(bvh.atravessar(o, [0.0, 0.0, -1.0], 1e30, false).1, [1.0; 3]);
+    // A sombra: o vidro só atenua; o opaco (z = 20) apaga.
+    let ate_o_ceu = bvh.sombra(o, [0.0, 0.0, 1.0], 1e30);
+    assert_eq!(ate_o_ceu, [0.0; 3], "o opaco de z = 20 está acima");
+    let sob_o_vidro = bvh.sombra(bvh.para_a_bvh([20.0, 20.0, 5.0]), [0.0, 0.0, 1.0], 8.0);
+    assert!(
+        (sob_o_vidro[0] - t[0]).abs() < 1e-5,
+        "{sob_o_vidro:?} contra {t:?}"
+    );
+    assert_eq!(
+        bvh.sombra(o, [0.0, 0.0, -1.0], 3.0),
+        [1.0; 3],
+        "nada no caminho"
+    );
     // Os materiais: o 0 é o padrão e os outros seguem a tabela da cena.
     assert_eq!(bvh.materiais.len(), 3);
+    assert_eq!(bvh.materiais[vidro as usize].vidro, 1.0);
+    assert_eq!(bvh.materiais[opaco as usize].vidro, 0.0);
     assert_eq!(bvh.materiais[0].rugosidade, 0.6);
     assert!((bvh.materiais[opaco as usize].base[0] - 0.578).abs() < 0.01);
 }

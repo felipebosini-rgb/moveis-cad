@@ -65,8 +65,14 @@
 //!
 //! # Vidro e espelho
 //!
-//! O vidro **não está na BVH**: a luz o atravessa sem refração, o raio primário também. O espelho
-//! é metal liso (ver [`MaterialPlano`](super::bvh::MaterialPlano)).
+//! O **vidro** (B3b) está na BVH, marcado no material, e a luz o **atravessa sem refração**
+//! multiplicada pela transmissão dele (`transparência × cor × (1 − F(θ))`, a de `avalia_vidro` da
+//! fase A): os raios de rebatimento ([`BvhPlana::atravessar`]) e os de sombra do sol e das luzes
+//! ([`BvhPlana::sombra`]) que cruzam uma vidraça valem a transmissão dela e seguem. O raio
+//! **primário** (o do G-buffer na vista, o da câmera aqui) ignora o vidro: a fase A o redesenha por
+//! cima da imagem composta, com a transmissão dela. **Não** há o reflexo do vidro na luz indireta
+//! (a metade `F` do Fresnel some, o que dá energia a menos, nunca a mais) nem a sombra da vidraça na
+//! luz direta da fase A. O espelho é metal liso (ver [`MaterialPlano`](super::bvh::MaterialPlano)).
 //!
 //! # Unidades
 //!
@@ -282,7 +288,8 @@ impl<'a> ContextoDoCaminho<'a> {
         let Some((o, d)) = self.gerador.raio(f64::from(x) + jx, f64::from(y) + jy) else {
             return AmostraDoPixel::default();
         };
-        let Some(a) = self.bvh.interseccao(o, d, LONGE) else {
+        // O raio primário atravessa o vidro sem multiplicar: a fase A o redesenha por cima.
+        let Some(a) = self.bvh.atravessar(o, d, LONGE, false).0 else {
             // O fundo: o céu físico (só entra na imagem de inspeção; o da fase A é o dela).
             let direta = if self.opcoes.com_direta {
                 self.fontes.ceu.amostrar(d)
@@ -453,7 +460,10 @@ impl<'a> ContextoDoCaminho<'a> {
                 peso = escalar(peso, 1.0 / q);
             }
             let origem = somar_escalado(s.p, s.n, self.bvh.vies_mm);
-            match self.bvh.interseccao(origem, wi, LONGE) {
+            // O vidro no caminho do raio multiplica o peso (a transmissão de cada vidraça).
+            let (acerto, transmissao) = self.bvh.atravessar(origem, wi, LONGE, true);
+            peso = multiplicar(peso, transmissao);
+            match acerto {
                 None => {
                     // O céu físico (sem `intensidade_ceu`). O raio 1 sai do ponto visível: é o céu
                     // que ele vê direto (canal próprio). Os seguintes são rebatimento.
@@ -578,11 +588,18 @@ impl<'a> ContextoDoCaminho<'a> {
                 sorteio.u(j, DIM_SOL_V),
             );
             let n_l = dot(s.n, l);
-            if n_l > 0.0 && !self.bvh.ocluido(origem, l, LONGE) {
-                total = somar(
-                    total,
-                    multiplicar(self.brdf(l, wo, s.n, &lb), escalar(sol.lux, n_l)),
-                );
+            if n_l > 0.0 {
+                // A transmissão das vidraças entre o ponto e o sol (0 se há algo opaco).
+                let t = self.bvh.sombra(origem, l, LONGE);
+                if t != [0.0; 3] {
+                    total = somar(
+                        total,
+                        multiplicar(
+                            multiplicar(self.brdf(l, wo, s.n, &lb), escalar(sol.lux, n_l)),
+                            t,
+                        ),
+                    );
+                }
             }
         }
         if !self.fontes.luzes.is_empty() {
@@ -622,11 +639,15 @@ impl<'a> ContextoDoCaminho<'a> {
         }
         // O raio de sombra pára um pouco antes da luz.
         let t_max = (distancia * (1.0 - 1e-4) - self.bvh.vies_mm).max(0.0);
-        if t_max <= 0.0 || self.bvh.ocluido(origem, l, t_max) {
+        if t_max <= 0.0 {
+            return [0.0; 3];
+        }
+        let t = self.bvh.sombra(origem, l, t_max);
+        if t == [0.0; 3] {
             return [0.0; 3];
         }
         escalar(
-            multiplicar(self.brdf(l, wo, s.n, lb), escalar(lux, n_l)),
+            multiplicar(multiplicar(self.brdf(l, wo, s.n, lb), escalar(lux, n_l)), t),
             1.0 / p_escolha,
         )
     }

@@ -97,14 +97,20 @@ fn bvh_da_cozinha_confere_com_a_forca_bruta() {
         )
         .expect("monta");
         bvh.validar().expect("estrutura");
-        // O vidro do forno (12 triângulos) fica de fora.
+        // O vidro do forno (12 triângulos) está na BVH, marcado (B3b).
         assert_eq!(bvh.estatisticas.triangulos_de_vidro, 12);
         assert_eq!(
-            bvh.estatisticas.triangulos + 12,
+            bvh.estatisticas.triangulos,
             cena.objetos
                 .iter()
                 .map(|o| o.malha.triangulos.len())
                 .sum::<usize>()
+        );
+        assert_eq!(
+            (0..bvh.triangulos.len() as u32)
+                .filter(|&k| bvh.e_vidro(k))
+                .count(),
+            12
         );
         let acertos = conferir_contra_forca_bruta(&bvh, 3000, 11);
         assert!(
@@ -2130,4 +2136,321 @@ fn medir_o_teto_de_brilho() {
             );
         }
     }
+}
+
+// ---------------------------------------------------------------------------------------------
+// B3b: o vidro com luz indireta
+// ---------------------------------------------------------------------------------------------
+
+/// O que um vidro de transparência `t` deixa passar, na média sobre a direção sorteada por cosseno:
+/// `t · (1 − 2 ∫ F(μ) μ dμ)` com o Fresnel de Schlick de `F0 = 0,04`:
+/// `1 − (0,04 + 0,96 · 2 · B(2, 6)) = 1 − 0,04 − 0,96 / 21 = 0,914286`.
+const FRACAO_MEDIA_DO_VIDRO: f64 = 1.0 - 0.04 - 0.96 / 21.0;
+
+/// Um plano horizontal enorme em `z` (duas triângulos, voltados para cima).
+fn plano_em(z: f64, aparencia: vista3d::IdAparencia) -> MalhaMundo {
+    let l = 1.0e6;
+    MalhaMundo::de_sopa_com_aparencia([
+        ([[-l, -l, z], [l, -l, z], [l, l, z]], [255; 4], aparencia),
+        ([[-l, -l, z], [l, l, z], [-l, l, z]], [255; 4], aparencia),
+    ])
+}
+
+/// Uma cena de planos infinitos: o piso (z = 0, branco), o teto opcional (z = 4000, branco) e a
+/// vidraça opcional (z = 2000, transparência `t`, branca). `emissao_do_piso` e `emissao_do_teto`
+/// em cd/m².
+fn planos_com_vidraca(
+    t: Option<f32>,
+    emissao_do_piso: f32,
+    teto_com_emissao: Option<f32>,
+) -> CenaVista {
+    let mut cena = CenaVista::vazia();
+    let mut piso = Aparencia::opaca("piso", [255; 3], 1.0, 0.0);
+    piso.emissao = [1.0; 3];
+    piso.intensidade_emissao = emissao_do_piso;
+    let piso = cena.adicionar_aparencia(piso);
+    let mut objetos = vec![("piso", plano_em(0.0, piso))];
+    if let Some(le) = teto_com_emissao {
+        let mut a = Aparencia::opaca("teto", [255; 3], 1.0, 0.0);
+        a.emissao = [1.0; 3];
+        a.intensidade_emissao = le;
+        let teto = cena.adicionar_aparencia(a);
+        objetos.push(("teto", plano_em(4000.0, teto)));
+    }
+    if let Some(t) = t {
+        let mut v = Aparencia::opaca("vidro", [255; 3], 0.05, 0.0);
+        v.transparencia = t;
+        let v = cena.adicionar_aparencia(v);
+        objetos.push(("vidro", plano_em(2000.0, v)));
+    }
+    for (nome, malha) in objetos {
+        cena.adicionar(
+            ReferenciaObjeto::Decoracao { malha: Id::novo() },
+            nome.into(),
+            malha,
+        );
+    }
+    cena
+}
+
+fn so_difuso_sem_roleta(rebatimentos: u32) -> OpcoesCaminho {
+    OpcoesCaminho {
+        rebatimentos,
+        roleta_a_partir_de: 99,
+        so_difuso: true,
+        com_direta: true,
+        ..OpcoesCaminho::default()
+    }
+}
+
+#[test]
+fn o_ceu_visto_por_uma_vidraca_escala_pela_transmissao_com_o_fresnel_do_angulo() {
+    // B3b: uma janela (a vidraça acima do piso) sob um céu uniforme de 1000 cd/m². O piso branco
+    // vê o céu **só** pela vidraça: `ceu_visivel = 1000 · t · 0,914` (a média do `1 − F` do ângulo
+    // sorteado por cosseno). Antes do B3b o vidro estava fora da BVH e valia 1000.
+    let fontes = FontesDeLuz {
+        ceu: TabelaDoCeu::uniforme([1000.0; 3]),
+        ..FontesDeLuz::apagada()
+    };
+    let medir = |t: Option<f32>| {
+        let bvh = montar(&planos_com_vidraca(t, 0.0, None), None, &opcoes_bvh()).expect("monta");
+        let ctx = contexto_do_chao(&bvh, &fontes, so_difuso_sem_roleta(2));
+        ctx.amostrar_ponto(
+            [0.0; 3],
+            [0.0, 0.0, 1.0],
+            [0.0, 0.0, 1.0],
+            [1.0; 3],
+            1.0,
+            0.0,
+            100_000,
+        )
+    };
+    let sem = medir(None);
+    assert!(
+        (sem.ceu_visivel[1] - 1000.0).abs() < 1e-2,
+        "{:?}",
+        sem.ceu_visivel
+    );
+    for t in [1.0f32, 0.5, 0.2] {
+        let com = medir(Some(t));
+        let esperado = 1000.0 * f64::from(t) * FRACAO_MEDIA_DO_VIDRO;
+        let obtido = f64::from(com.ceu_visivel[1]);
+        assert!(
+            (obtido / esperado - 1.0).abs() < 0.01,
+            "t = {t}: {obtido} contra {esperado}"
+        );
+        // Sem cor: os três canais iguais.
+        assert!((com.ceu_visivel[0] - com.ceu_visivel[2]).abs() < 1e-3 * com.ceu_visivel[0]);
+        assert_eq!(
+            com.indireta, [0.0; 3],
+            "nada para rebater: o céu é o do ceu_visivel"
+        );
+    }
+}
+
+#[test]
+fn o_vidro_transparente_so_perde_o_fresnel_e_o_raio_que_passa_duas_vezes_perde_duas() {
+    // O mesmo vidro com t = 1: a luz passa **menos o Fresnel do ângulo** (0,914 na média), não 1. E
+    // dois planos emissivos (piso e teto, ρ = 1) com a vidraça no meio: o raio 1 (piso → teto) cruza
+    // a vidraça uma vez e o raio 2 (teto → piso) duas, então com 2 rebatimentos
+    // `L = L_teto · a + L_piso · a²`, `a = t · 0,914` (os dois cossenos são independentes).
+    let (le_teto, le_piso) = (100.0f32, 50.0f32);
+    let fontes = FontesDeLuz::apagada();
+    let medir = |t: Option<f32>| {
+        let bvh = montar(
+            &planos_com_vidraca(t, le_piso, Some(le_teto)),
+            None,
+            &opcoes_bvh(),
+        )
+        .expect("monta");
+        let ctx = contexto_do_chao(&bvh, &fontes, so_difuso_sem_roleta(2));
+        ctx.amostrar_ponto(
+            [0.0; 3],
+            [0.0, 0.0, 1.0],
+            [0.0, 0.0, 1.0],
+            [1.0; 3],
+            1.0,
+            0.0,
+            200_000,
+        )
+        .indireta[1]
+    };
+    // Sem vidraça: 100 + 50 exatos.
+    let sem = medir(None);
+    assert!((sem / 150.0 - 1.0).abs() < 1e-3, "{sem}");
+    for t in [1.0f32, 0.5] {
+        let a = f64::from(t) * FRACAO_MEDIA_DO_VIDRO;
+        let esperado = f64::from(le_teto) * a + f64::from(le_piso) * a * a;
+        let obtido = f64::from(medir(Some(t)));
+        assert!(
+            (obtido / esperado - 1.0).abs() < 0.01,
+            "t = {t}: {obtido} contra {esperado}"
+        );
+    }
+}
+
+#[test]
+fn o_sol_e_a_lampada_atravessam_a_vidraca_com_a_transmissao_dela() {
+    // O raio de sombra que cruza a vidraça vale a transmissão (e não 0 nem 1): o sol de ângulo
+    // conhecido (cosseno 0,9327 com a normal da vidraça) e uma lâmpada pontual a pino sobre o ponto.
+    let sol = SolPlano {
+        direcao: [0.3, 0.2, 0.932_737_9],
+        lux: [50_000.0; 3],
+        cos_raio: 0.999_989_2,
+    };
+    let sem_nada = FontesDeLuz {
+        sol: Some(sol),
+        ..FontesDeLuz::apagada()
+    };
+    let mut opcoes_lampada = opcoes_do_cornell(QualidadeRealista::navegacao());
+    // (Fora da diagonal do quadrado da vidraça: sobre a aresta compartilhada os dois triângulos
+    // contariam.)
+    opcoes_lampada.luzes = vec![Luz::pontual([300.0, 100.0, 3000.0], 12_000.0, 4000.0)];
+    let direta = |t: Option<f32>, lampada: bool, z_da_vidraca_acima: bool| {
+        let mut cena = planos_com_vidraca(t, 0.0, None);
+        if z_da_vidraca_acima && t.is_some() {
+            // Move a vidraça de 2000 para 5000: acima da lâmpada (3000), não está no caminho dela.
+            for o in &mut cena.objetos {
+                if o.nome == "vidro" {
+                    for p in &mut o.malha.posicoes {
+                        p[2] = 5000.0;
+                    }
+                }
+            }
+        }
+        let bvh = montar(&cena, None, &opcoes_bvh()).expect("monta");
+        let fontes = if lampada {
+            let mut f = FontesDeLuz::de_opcoes(&opcoes_lampada, bvh.origem, 64);
+            f.ceu = TabelaDoCeu::uniforme([0.0; 3]);
+            f
+        } else {
+            sem_nada.clone()
+        };
+        let ctx = contexto_do_chao(&bvh, &fontes, so_difuso_sem_roleta(1));
+        ctx.amostrar_ponto(
+            [0.0; 3],
+            [0.0, 0.0, 1.0],
+            [0.0, 0.0, 1.0],
+            [1.0; 3],
+            1.0,
+            0.0,
+            1000,
+        )
+        .direta[1]
+    };
+    let f = |cos: f32| 0.04 + 0.96 * (1.0 - cos).powi(5);
+    // O sol.
+    let sem = direta(None, false, false);
+    assert!(sem > 1000.0, "o sol bate no piso: {sem}");
+    for t in [1.0f32, 0.4] {
+        let com = direta(Some(t), false, false);
+        let esperado = t * (1.0 - f(0.932_737_9));
+        assert!(
+            (com / sem - esperado).abs() < 2e-3,
+            "sol, t = {t}: razão {} contra {esperado}",
+            com / sem
+        );
+    }
+    // A lâmpada: incidência normal, F = 0,04.
+    let sem = direta(None, true, false);
+    assert!(sem > 10.0, "a lâmpada ilumina o piso: {sem}");
+    for t in [1.0f32, 0.4] {
+        let com = direta(Some(t), true, false);
+        assert!(
+            (com / sem - t * 0.96).abs() < 2e-3,
+            "lâmpada, t = {t}: razão {} contra {}",
+            com / sem,
+            t * 0.96
+        );
+    }
+    // A vidraça acima da lâmpada não está entre ela e o piso: a luz passa intacta.
+    let atras = direta(Some(0.4), true, true);
+    assert!((atras / sem - 1.0).abs() < 1e-4, "{atras} contra {sem}");
+}
+
+#[test]
+fn o_raio_primario_ignora_o_vidro_e_o_limite_de_vidracas_absorve_sem_laco_infinito() {
+    // O raio da câmera atravessa a vidraça sem multiplicar (a fase A a redesenha por cima): a
+    // superfície vista é o piso. Doze vidraças empilhadas (acima do limite de 8): o raio de
+    // rebatimento é dado como absorvido (transmissão 0, sem acerto), em tempo finito.
+    use vista3d::realista::indireta::bvh::CRUZAMENTOS_DE_VIDRO_MAXIMOS;
+    let mut cena = planos_com_vidraca(Some(0.9), 0.0, None);
+    let v = cena.adicionar_aparencia({
+        let mut a = Aparencia::opaca("vidro 2", [255; 3], 0.05, 0.0);
+        a.transparencia = 0.9;
+        a
+    });
+    for k in 0..12 {
+        cena.adicionar(
+            ReferenciaObjeto::Decoracao { malha: Id::novo() },
+            format!("vidro {k}"),
+            plano_em(100.0 + 50.0 * f64::from(k), v),
+        );
+    }
+    let bvh = montar(&cena, None, &opcoes_bvh()).expect("monta");
+    let o = bvh.para_a_bvh([0.0, 0.0, 3000.0]);
+    // Do alto para baixo: 13 vidraças (a de 2000 e as doze) até o piso.
+    let (a, t) = bvh.atravessar(o, [0.0, 0.0, -1.0], 1e30, true);
+    assert!(a.is_none() && t == [0.0; 3], "{a:?} {t:?}");
+    // A origem entre a 5ª vidraça e o piso (4 vidraças): chega ao piso com 4 transmissões.
+    let o = bvh.para_a_bvh([0.0, 0.0, 275.0]);
+    let (a, t) = bvh.atravessar(o, [0.0, 0.0, -1.0], 1e30, true);
+    let a = a.expect("o piso");
+    assert!(!bvh.e_vidro(a.triangulo));
+    let m = 0.9f32 * (1.0 - 0.04);
+    assert!((t[1] - m.powi(4)).abs() < 1e-5, "{t:?}");
+    // O limite: exatamente `CRUZAMENTOS_DE_VIDRO_MAXIMOS` vidraças ainda passam.
+    let o = bvh.para_a_bvh([
+        0.0,
+        0.0,
+        100.0 + 50.0 * (CRUZAMENTOS_DE_VIDRO_MAXIMOS as f64 - 1.0) + 25.0,
+    ]);
+    let (a, _) = bvh.atravessar(o, [0.0, 0.0, -1.0], 1e30, true);
+    assert!(a.is_some(), "8 vidraças passam");
+    let o = bvh.para_a_bvh([
+        0.0,
+        0.0,
+        100.0 + 50.0 * CRUZAMENTOS_DE_VIDRO_MAXIMOS as f64 + 25.0,
+    ]);
+    let (a, t) = bvh.atravessar(o, [0.0, 0.0, -1.0], 1e30, true);
+    assert!(a.is_none() && t == [0.0; 3], "a 9ª absorve");
+}
+
+#[test]
+fn o_raio_primario_da_camera_atravessa_o_vidro_sem_multiplicar() {
+    // A câmera (z = 3000) olha para baixo por uma vidraça de t = 0,5 (z = 2000): o ponto primário é
+    // o **piso**, e a luz dele (o céu pela vidraça, 500 · 0,5 · 0,914 = 228,6) tem a transmissão
+    // **uma** vez (a do raio de rebatimento), não duas: o raio primário não multiplica, a fase A
+    // redesenha o vidro por cima. Se o primário parasse na vidraça, o ponto seria o próprio vidro.
+    let camera = CameraVista {
+        olho: [0.0, 0.0, 3000.0],
+        alvo: [0.0, 0.0, 0.0],
+        cima: [0.0, 1.0, 0.0],
+        projecao: Projecao::Perspectiva {
+            campo_de_visao: 4.0,
+        },
+        perto: 50.0,
+        longe: 20_000.0,
+    };
+    let fontes = FontesDeLuz {
+        ceu: TabelaDoCeu::uniforme([500.0; 3]),
+        ..FontesDeLuz::apagada()
+    };
+    let bvh = montar(
+        &planos_com_vidraca(Some(0.5), 0.0, None),
+        None,
+        &opcoes_bvh(),
+    )
+    .expect("monta");
+    let ctx = contexto(&bvh, &fontes, &camera, 3, 3, so_difuso_sem_roleta(1));
+    let n = 20_000;
+    let media: f64 = (0..n)
+        .map(|i| f64::from(ctx.amostra(1, 1, i).ceu_visivel[1]))
+        .sum::<f64>()
+        / f64::from(n);
+    let esperado = 500.0 * 0.5 * FRACAO_MEDIA_DO_VIDRO;
+    assert!(
+        (media / esperado - 1.0).abs() < 0.02,
+        "{media} contra {esperado}"
+    );
 }

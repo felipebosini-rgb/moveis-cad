@@ -10,8 +10,10 @@
 //! [`OpcoesBvh::tolerancia_de_nivel_mm`] (a luz indireta é de baixa frequência: não precisa dos
 //! milhões de triângulos de um sofá, e a BVH de 2,8 milhões ocupa 183 MiB nos buffers planos, com
 //! um pico de ~0,85 GiB só durante a montagem). Sem níveis, a malha
-//! completa. **Vidro** (`transparencia` > [`LIMIAR_VIDRO`]) **não entra**: a fase A não o põe nas
-//! sombras nem na profundidade, e a luz o atravessa sem refração.
+//! completa. **Vidro** (`transparencia` > [`LIMIAR_VIDRO`]) **entra** (B3b), marcado no material
+//! ([`MaterialPlano::vidro`]): a fase A não o põe nas sombras nem na profundidade, mas o caminho de
+//! luz o **atravessa multiplicando** a luz pela transmissão dele (sem refração): ver
+//! [`BvhPlana::atravessar`] e [`BvhPlana::sombra`].
 //!
 //! # Coordenadas
 //!
@@ -29,7 +31,7 @@
 //! |---|---|---|
 //! | [`NoBvh`] | 32 | `minimo: vec3<f32>` (0), `contagem: u32` (12), `maximo: vec3<f32>` (16), `primeiro: u32` (28) |
 //! | [`TrianguloBvh`] | 48 | `v0: vec3<f32>` (0), `aparencia: u32` (12), `e1: vec3<f32>` (16), `cor: u32` (28), `e2: vec3<f32>` (32), `objeto: u32` (44) |
-//! | [`MaterialPlano`] | 32 | `base: vec3<f32>` (0), `rugosidade: f32` (12), `emissao: vec3<f32>` (16), `metalico: f32` (28) |
+//! | [`MaterialPlano`] | 48 | `base: vec3<f32>` (0), `rugosidade: f32` (12), `emissao: vec3<f32>` (16), `metalico: f32` (28), `transmissao: vec3<f32>` (32), `vidro: f32` (44) |
 //!
 //! - **Nó**: `contagem == 0` é um nó **interno**: o filho esquerdo é `nos[primeiro]` e o direito
 //!   `nos[primeiro + 1]` (sempre vizinhos). `contagem > 0` é uma **folha** com `contagem`
@@ -95,6 +97,12 @@ const RUGOSIDADE_SEM_APARENCIA: f32 = 0.6;
 /// Rugosidade máxima de um espelho tratado como metal liso (a do shader da fase A).
 const RUGOSIDADE_DO_ESPELHO: f32 = 0.08;
 
+/// Quantas vidraças um raio de rebatimento atravessa antes de o caminho morrer (B3b): acima disso a
+/// luz é dada como absorvida (energia a menos, nunca a mais). O WGSL tem a mesma constante.
+pub const CRUZAMENTOS_DE_VIDRO_MAXIMOS: u32 = 8;
+/// `F0` do vidro (a fase A usa 0,04 em `avalia_vidro`).
+const F0_DO_VIDRO: f32 = 0.04;
+
 /// Um nó da BVH (32 bytes; ver "O layout plano" no [módulo](self)).
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Pod, Zeroable)]
@@ -125,7 +133,7 @@ pub struct TrianguloBvh {
     pub objeto: u32,
 }
 
-/// O material de uma aparência (32 bytes; ver "O layout plano" no [módulo](self)).
+/// O material de uma aparência (48 bytes; ver "O layout plano" no [módulo](self)).
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Pod, Zeroable)]
 pub struct MaterialPlano {
@@ -135,6 +143,12 @@ pub struct MaterialPlano {
     /// Emissão em cd/m² (cor linear × luminância).
     pub emissao: [f32; 3],
     pub metalico: f32,
+    /// Vidro (B3b): `transparência × cor` (cada canal em `[0, 1]`), a transmissão **no ângulo
+    /// normal, sem o Fresnel**; o `(1 − F)` do ângulo entra em cada travessia
+    /// ([`BvhPlana::transmissao_do_vidro`]). Zero fora do vidro.
+    pub transmissao: [f32; 3],
+    /// 1 = vidro (a luz o atravessa, multiplicada por `transmissao`, sem refração); 0 = opaco.
+    pub vidro: f32,
 }
 
 // O layout que o WGSL (std430) assume, conferido **em tempo de compilação**: se alguém mexer num
@@ -149,9 +163,10 @@ const _: () = {
     assert!(offset_of!(TrianguloBvh, v0) == 0 && offset_of!(TrianguloBvh, aparencia) == 12);
     assert!(offset_of!(TrianguloBvh, e1) == 16 && offset_of!(TrianguloBvh, cor) == 28);
     assert!(offset_of!(TrianguloBvh, e2) == 32 && offset_of!(TrianguloBvh, objeto) == 44);
-    assert!(size_of::<MaterialPlano>() == 32 && align_of::<MaterialPlano>() == 4);
+    assert!(size_of::<MaterialPlano>() == 48 && align_of::<MaterialPlano>() == 4);
     assert!(offset_of!(MaterialPlano, base) == 0 && offset_of!(MaterialPlano, rugosidade) == 12);
     assert!(offset_of!(MaterialPlano, emissao) == 16 && offset_of!(MaterialPlano, metalico) == 28);
+    assert!(offset_of!(MaterialPlano, transmissao) == 32 && offset_of!(MaterialPlano, vidro) == 44);
 };
 
 /// Quanto tempo gastar na árvore (mais tempo, travessia mais rápida).
@@ -239,9 +254,9 @@ impl std::error::Error for ErroBvh {}
 /// O que a montagem mediu.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EstatisticasBvh {
-    /// Triângulos da cena que entraram (sem vidro nem degenerados).
+    /// Triângulos da cena que entraram (o vidro incluído; sem os degenerados).
     pub triangulos: usize,
-    /// Triângulos de vidro deixados de fora.
+    /// Dos que entraram, os de vidro (B3b: a luz os atravessa, ver [`MaterialPlano::vidro`]).
     pub triangulos_de_vidro: usize,
     /// Triângulos degenerados (área nula ou não finitos) deixados de fora.
     pub triangulos_degenerados: usize,
@@ -273,6 +288,17 @@ pub struct BvhPlana {
     /// Folga, em mm, para a origem dos raios secundários (contra a autointerseção).
     pub vies_mm: f32,
     pub estatisticas: EstatisticasBvh,
+}
+
+/// O que a travessia procura.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Modo {
+    /// O acerto mais perto (o vidro é um acerto como outro qualquer).
+    MaisPerto,
+    /// Qualquer acerto (o raio de sombra de geometria pura).
+    Qualquer,
+    /// Qualquer acerto **opaco**: o vidro multiplica a transmissão e a travessia segue.
+    Sombra,
 }
 
 /// Um acerto: distância, triângulo e as coordenadas baricêntricas `(u, v)` do ponto
@@ -328,18 +354,100 @@ impl BvhPlana {
     /// valem até `t <= t_max`; o triângulo, só abaixo: um acerto em `t == t_max` não conta). `direcao` não
     /// precisa ser unitária, mas `t` está na escala dela.
     pub fn interseccao(&self, origem: V, direcao: V, t_max: f32) -> Option<Acerto> {
-        self.percorrer(origem, direcao, t_max, false)
+        self.percorrer(origem, direcao, t_max, Modo::MaisPerto, &mut [1.0; 3])
     }
 
-    /// Há algum triângulo entre `origem` e `origem + t_max · direcao`? (O raio de sombra: a mesma
-    /// travessia, que para no primeiro acerto.)
+    /// Há algum triângulo entre `origem` e `origem + t_max · direcao`? (A mesma travessia, que para
+    /// no primeiro acerto.) **O vidro conta como parede**: é a pergunta de geometria pura; o raio de
+    /// sombra do caminho de luz, que o atravessa, é [`sombra`](Self::sombra).
     pub fn ocluido(&self, origem: V, direcao: V, t_max: f32) -> bool {
-        self.percorrer(origem, direcao, t_max, true).is_some()
+        self.percorrer(origem, direcao, t_max, Modo::Qualquer, &mut [1.0; 3])
+            .is_some()
     }
 
-    /// A travessia (ver "A travessia" no [módulo](self)).
+    /// O raio de sombra do caminho de luz (B3b): a fração da luz que passa de `origem` a
+    /// `origem + t_max · direcao`. `[0; 3]` se algum triângulo **opaco** está no meio; senão o
+    /// produto da transmissão de **cada** vidraça no caminho ([`transmissao_do_vidro`]
+    /// (Self::transmissao_do_vidro): a cor, a transparência e o `1 − F` do ângulo), `[1; 3]` se não
+    /// há nenhuma. Uma travessia só (a que para no primeiro opaco e multiplica as vidraças que vê,
+    /// em qualquer ordem: o produto não depende dela).
+    pub fn sombra(&self, origem: V, direcao: V, t_max: f32) -> V {
+        let mut trans = [1.0; 3];
+        match self.percorrer(origem, direcao, t_max, Modo::Sombra, &mut trans) {
+            Some(_) => [0.0; 3],
+            None => trans,
+        }
+    }
+
+    /// `true` se o triângulo `k` é de vidro (ver [`MaterialPlano::vidro`]).
     #[inline]
-    fn percorrer(&self, o: V, d: V, t_max: f32, qualquer: bool) -> Option<Acerto> {
+    pub fn e_vidro(&self, k: u32) -> bool {
+        self.materiais[self.triangulos[k as usize].aparencia as usize].vidro > 0.5
+    }
+
+    /// A fração da luz que o vidro do triângulo `k` deixa passar para um raio de direção `d`: a
+    /// transmissão do material (`transparência × cor`) vezes `1 − F(cos θ)`, o Fresnel de Schlick com
+    /// `F0 = 0,04` do ângulo entre `d` e a normal da face (a `transmissao` de `avalia_vidro` da fase
+    /// A, que lê o `F` de uma tabela com a rugosidade; a diferença é pequena). Sem refração: o raio
+    /// segue em linha reta. O WGSL repete a conta.
+    pub fn transmissao_do_vidro(&self, k: u32, d: V) -> V {
+        let t = &self.triangulos[k as usize];
+        let n = normalizar(cruz(t.e1, t.e2));
+        let c = dot(n, normalizar(d)).abs().clamp(0.0, 1.0);
+        let f = F0_DO_VIDRO + (1.0 - F0_DO_VIDRO) * (1.0 - c).powi(5);
+        let m = &self.materiais[t.aparencia as usize].transmissao;
+        [m[0] * (1.0 - f), m[1] * (1.0 - f), m[2] * (1.0 - f)]
+    }
+
+    /// O acerto **opaco** mais perto de um raio de rebatimento, atravessando o vidro (B3b): devolve
+    /// o acerto (ou `None`: o raio escapou) e a transmissão acumulada das vidraças que ele cruzou
+    /// **antes** dele. Cada vidraça multiplica `[1; 3]` pela [`transmissao_do_vidro`]
+    /// (Self::transmissao_do_vidro) se `multiplicar` (o raio primário não multiplica: a fase A
+    /// redesenha o vidro por cima da imagem, ver "Vidro"), e o raio recomeça logo depois dela, no
+    /// mesmo sentido. Acima de [`CRUZAMENTOS_DE_VIDRO_MAXIMOS`] vidraças o raio é dado como absorvido
+    /// (`None`, transmissão zero): é limite de laço, não física. `t` do acerto vale desde `origem`.
+    pub fn atravessar(
+        &self,
+        origem: V,
+        direcao: V,
+        t_max: f32,
+        multiplicar: bool,
+    ) -> (Option<Acerto>, V) {
+        let mut trans = [1.0f32; 3];
+        let (mut o, mut restante, mut andado) = (origem, t_max, 0.0f32);
+        for _ in 0..=CRUZAMENTOS_DE_VIDRO_MAXIMOS {
+            let Some(mut a) = self.interseccao(o, direcao, restante) else {
+                return (None, trans);
+            };
+            if !self.e_vidro(a.triangulo) {
+                a.t += andado;
+                return (Some(a), trans);
+            }
+            if multiplicar {
+                let m = self.transmissao_do_vidro(a.triangulo, direcao);
+                trans = [trans[0] * m[0], trans[1] * m[1], trans[2] * m[2]];
+            }
+            // Recomeça depois da vidraça (o viés tira a origem do plano dela).
+            let avanco = a.t + self.vies_mm;
+            o = [
+                o[0] + direcao[0] * avanco,
+                o[1] + direcao[1] * avanco,
+                o[2] + direcao[2] * avanco,
+            ];
+            restante -= avanco;
+            andado += avanco;
+            if restante <= 0.0 {
+                return (None, trans);
+            }
+        }
+        (None, [0.0; 3])
+    }
+
+    /// A travessia (ver "A travessia" no [módulo](self)). Em [`Modo::Sombra`] o vidro não para a
+    /// travessia: multiplica `trans` e segue.
+    #[inline]
+    fn percorrer(&self, o: V, d: V, t_max: f32, modo: Modo, trans: &mut V) -> Option<Acerto> {
+        let qualquer = modo != Modo::MaisPerto;
         if self.nos.is_empty() {
             return None;
         }
@@ -370,6 +478,13 @@ impl BvhPlana {
                         if let Some((t, u, v)) =
                             interseccao_com_triangulo(&self.triangulos[k], o, d, t_melhor)
                         {
+                            if modo == Modo::Sombra && self.e_vidro(k as u32) {
+                                // Atravessa: nem `t_melhor` nem a parada (o produto das vidraças
+                                // não depende da ordem em que a árvore as encontra).
+                                let m = self.transmissao_do_vidro(k as u32, d);
+                                *trans = [trans[0] * m[0], trans[1] * m[1], trans[2] * m[2]];
+                                continue;
+                            }
                             t_melhor = t;
                             melhor = Some(Acerto {
                                 t,
@@ -568,9 +683,12 @@ pub fn materiais_da_cena(
         rugosidade: RUGOSIDADE_SEM_APARENCIA,
         emissao: [0.0; 3],
         metalico: 0.0,
+        transmissao: [0.0; 3],
+        vidro: 0.0,
     });
     for a in aparencias {
         let espelho = a.reflexo > LIMIAR_ESPELHO;
+        let vidro = a.transparencia > LIMIAR_VIDRO;
         let lum = a.intensidade_emissao.max(0.0);
         let media = a
             .textura_cor
@@ -603,6 +721,17 @@ pub fn materiais_da_cena(
             } else {
                 a.metalico.clamp(0.0, 1.0)
             },
+            transmissao: if vidro {
+                let t = a.transparencia.clamp(0.0, 1.0);
+                [
+                    t * base[0].clamp(0.0, 1.0),
+                    t * base[1].clamp(0.0, 1.0),
+                    t * base[2].clamp(0.0, 1.0),
+                ]
+            } else {
+                [0.0; 3]
+            },
+            vidro: f32::from(u8::from(vidro)),
         });
     }
     v
@@ -721,8 +850,8 @@ pub fn montar_cancelavel(
                 0
             };
             if id > 0 && vidro[id as usize - 1] {
+                // O vidro entra na BVH, marcado no material (B3b): o caminho o atravessa.
                 est.triangulos_de_vidro += 1;
-                continue;
             }
             let (Some(a), Some(b), Some(c)) = (
                 m.posicoes.get(t[0] as usize),

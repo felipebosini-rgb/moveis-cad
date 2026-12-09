@@ -183,10 +183,11 @@ fn o_hash_da_gpu_e_igual_ao_da_cpu_bit_a_bit() {
 /// milhares de mm): o erro absoluto de `f32` chega a ~1e-4 mm, mesmo com poucos ulps relativos.
 const TOLERANCIA_ABSOLUTA_DE_T: f32 = 3e-4;
 
-/// O acerto está a menos de 2e-5 de uma aresta (coordenadas baricêntricas): para o raio mirado
-/// num vértice ou numa aresta, `f32` e a contração em FMA decidem de que lado ele cai.
+/// O acerto está a menos de 3e-5 de uma aresta (coordenadas baricêntricas): para o raio mirado
+/// num vértice ou numa aresta, `f32` e a contração em FMA decidem de que lado ele cai. (2e-5 até o
+/// B3b; com o vidro do forno na BVH, triângulos pequenos vistos de longe deram um raio a 2,1e-5.)
 fn na_borda(u: f32, v: f32) -> bool {
-    u.min(v).min(1.0 - u - v) <= 2e-5
+    u.min(v).min(1.0 - u - v) <= 3e-5
 }
 
 fn ulp_de(x: f32) -> f32 {
@@ -920,17 +921,22 @@ fn imagem_da_gpu_com(
 }
 
 fn estatistica(cen: &Cenario) {
-    let (_g, aberto, caminho) = precisa_de_compute!();
     let bvh = montar(&cen.cena, None, &opcoes_bvh()).expect("monta");
     let fontes = FontesDeLuz::de_opcoes(&cen.opcoes, bvh.origem, 512);
-    let ctx = ContextoDoCaminho::novo(&bvh, &fontes, &cen.camera, L, A, OpcoesCaminho::default())
+    estatistica_com(cen.nome, &bvh, &fontes, &cen.camera);
+}
+
+/// A imagem da GPU contra a da CPU para uma BVH, fontes e câmera dadas (ver `estatistica`).
+fn estatistica_com(nome: &str, bvh: &BvhPlana, fontes: &FontesDeLuz, camera: &CameraVista) {
+    let (_g, aberto, caminho) = precisa_de_compute!();
+    let ctx = ContextoDoCaminho::novo(bvh, fontes, camera, L, A, OpcoesCaminho::default())
         .expect("câmera");
     const N: u32 = 96;
     let cpu_a = cpu_amostras(&ctx, N);
     // Uma segunda execução independente da CPU: as amostras N..2N (mesmos pixels, outros sorteios).
     let cpu_ab = cpu_amostras(&ctx, 2 * N);
-    let gpu = imagem_da_gpu(caminho, aberto, &bvh, &fontes, &cen.camera, N, None);
-    assert_eq!(gpu.invalidas, 0, "{}: amostras inválidas", cen.nome);
+    let gpu = imagem_da_gpu(caminho, aberto, bvh, fontes, camera, N, None);
+    assert_eq!(gpu.invalidas, 0, "{nome}: amostras inválidas");
     // cpu_ab = (a + b) / 2  =>  b = 2 · ab - a ; ruído = a - b.
     let b_ind: Vec<[f32; 3]> = cpu_ab
         .indireta
@@ -958,14 +964,14 @@ fn estatistica(cen: &Cenario) {
     let lado = 8;
     let (gi, gc) = (como_rgb(&m_ind), como_rgb(&m_ceu));
     comparar_estatisticamente(
-        &format!("{} indireta", cen.nome),
+        &format!("{nome} indireta"),
         &gi,
         &cpu_a.indireta,
         &ruido(&cpu_a.indireta, &b_ind),
         lado,
     );
     comparar_estatisticamente(
-        &format!("{} ceu_visivel", cen.nome),
+        &format!("{nome} ceu_visivel"),
         &gc,
         &cpu_a.ceu,
         &ruido(&cpu_a.ceu, &b_ceu),
@@ -976,10 +982,10 @@ fn estatistica(cen: &Cenario) {
         v.iter().map(|p| f64::from(p[0] + p[1] + p[2])).sum::<f64>() / v.len() as f64
     };
     assert!(
-        media(&gi) > 1.0,
-        "{}: a indireta da GPU é {}",
-        cen.nome,
-        media(&gi)
+        media(&gi) + media(&gc) > 1.0,
+        "{nome}: a luz da GPU é {} (indireta) + {} (céu)",
+        media(&gi),
+        media(&gc)
     );
 }
 
@@ -2554,4 +2560,308 @@ fn todas_as_variantes_da_pilha_e_do_grupo_dao_a_mesma_travessia_e_a_mesma_imagem
         .executar_raios(&pente64_gpu, &[([0.0; 3], [1.0, 0.0, 0.0], 1e30, false)])
         .expect_err("a pilha de 32 níveis não guarda 64");
     assert!(e.contains("64 níveis") && e.contains("grupo32"), "{e}");
+}
+
+// ---------------------------------------------------------------------------------------------
+// Vidro (B3b): a luz atravessa a vidraça multiplicada pela transmissão dela
+// ---------------------------------------------------------------------------------------------
+
+const FRACAO_MEDIA_DO_VIDRO: f64 = 1.0 - 0.04 - 0.96 / 21.0;
+
+/// Um plano horizontal quadrado de meio lado `l` em `z` (dois triângulos, voltados para cima).
+fn plano_com_lado(z: f64, l: f64, aparencia: vista3d::IdAparencia) -> vista3d::MalhaMundo {
+    vista3d::MalhaMundo::de_sopa_com_aparencia([
+        ([[-l, -l, z], [l, -l, z], [l, l, z]], [255; 4], aparencia),
+        ([[-l, -l, z], [l, l, z], [-l, l, z]], [255; 4], aparencia),
+    ])
+}
+
+/// Um plano horizontal enorme em `z`.
+fn plano_em(z: f64, aparencia: vista3d::IdAparencia) -> vista3d::MalhaMundo {
+    plano_com_lado(z, 1.0e6, aparencia)
+}
+
+/// O piso branco (z = 0), a vidraça opcional (z = 2000, transparência `t`) e o teto opaco opcional
+/// (z = 4000), todos planos infinitos.
+fn planos_com_vidraca(t: Option<f32>, com_teto: bool) -> CenaVista {
+    planos_com_vidraca_e_piso(t, com_teto, 1.0e6)
+}
+
+/// Como [`planos_com_vidraca`], com o piso de meio lado `lado_do_piso` mm.
+fn planos_com_vidraca_e_piso(t: Option<f32>, com_teto: bool, lado_do_piso: f64) -> CenaVista {
+    use vista3d::{Aparencia, ReferenciaObjeto};
+    let mut cena = CenaVista::vazia();
+    let piso = cena.adicionar_aparencia(Aparencia::opaca("piso", [255; 3], 1.0, 0.0));
+    let mut objetos = vec![("piso", plano_com_lado(0.0, lado_do_piso, piso))];
+    if com_teto {
+        let teto = cena.adicionar_aparencia(Aparencia::opaca("teto", [255; 3], 1.0, 0.0));
+        objetos.push(("teto", plano_em(4000.0, teto)));
+    }
+    if let Some(t) = t {
+        let mut v = Aparencia::opaca("vidro", [255; 3], 0.05, 0.0);
+        v.transparencia = t;
+        let v = cena.adicionar_aparencia(v);
+        objetos.push(("vidro", plano_em(2000.0, v)));
+    }
+    for (nome, malha) in objetos {
+        cena.adicionar(
+            ReferenciaObjeto::Decoracao {
+                malha: modelo::Id::novo(),
+            },
+            nome.into(),
+            malha,
+        );
+    }
+    cena
+}
+
+/// Uma câmera acima da vidraça olhando o piso: o raio primário cruza a vidraça (sem multiplicar) e
+/// o céu, o sol e a lâmpada (todos acima da vidraça) chegam ao piso só através dela.
+fn camera_acima_da_vidraca() -> CameraVista {
+    CameraVista {
+        olho: [0.0, 0.0, 3500.0],
+        alvo: [0.0, 0.0, 0.0],
+        cima: [0.0, 1.0, 0.0],
+        projecao: vista3d::Projecao::Perspectiva {
+            campo_de_visao: 4.0,
+        },
+        perto: 50.0,
+        longe: 20_000.0,
+    }
+}
+
+fn sol_obliquo() -> vista3d::realista::indireta::SolPlano {
+    vista3d::realista::indireta::SolPlano {
+        direcao: [0.3, 0.2, 0.932_737_9],
+        lux: [50_000.0; 3],
+        cos_raio: 0.999_989_2,
+    }
+}
+
+/// Céu uniforme de 1000, o sol oblíquo e uma lâmpada pontual acima da vidraça.
+fn fontes_acima_da_vidraca(bvh: &BvhPlana) -> FontesDeLuz {
+    let mut opcoes = opcoes_do_cornell(QualidadeRealista::navegacao());
+    opcoes.luzes = vec![vista3d::realista::Luz::pontual(
+        [300.0, 100.0, 3000.0],
+        12_000.0,
+        4000.0,
+    )];
+    let mut f = FontesDeLuz::de_opcoes(&opcoes, bvh.origem, 64);
+    f.ceu = vista3d::realista::indireta::TabelaDoCeu::uniforme([1000.0; 3]);
+    f.sol = Some(sol_obliquo());
+    f
+}
+
+#[test]
+fn a_imagem_da_gpu_confere_estatisticamente_com_a_da_cpu_atras_de_uma_vidraca() {
+    // O céu, o sol e a lâmpada só chegam ao piso pela vidraça (t = 0,5): a janela da GPU contra a
+    // da CPU (transmissão no raio de sombra, no céu do rebatimento e o raio primário que a cruza).
+    let bvh = montar(&planos_com_vidraca(Some(0.5), false), None, &opcoes_bvh()).expect("monta");
+    let fontes = fontes_acima_da_vidraca(&bvh);
+    estatistica_com("janela de vidro", &bvh, &fontes, &camera_acima_da_vidraca());
+}
+
+#[test]
+fn a_gpu_atravessa_a_vidraca_com_a_transmissao_dela_e_o_sol_e_o_ceu_valem_menos() {
+    // A razão entre o piso atrás da vidraça e o piso a céu aberto (mesma GPU, mesmas fontes): o céu
+    // vale `t · 0,914` e o céu visível some do que o vidro não deixa passar. Mata o vidro tratado
+    // como parede (razão 0) e como ar (razão 1).
+    let (_g, aberto, caminho) = precisa_de_compute!();
+    let t = 0.5f32;
+    let camera = camera_acima_da_vidraca();
+    let ler = |t: Option<f32>| {
+        let bvh = montar(&planos_com_vidraca(t, false), None, &opcoes_bvh()).expect("monta");
+        let fontes = fontes_acima_da_vidraca(&bvh);
+        let l = imagem_da_gpu(caminho, aberto, &bvh, &fontes, &camera, 48, None);
+        assert_eq!(l.invalidas, 0);
+        l
+    };
+    let soma = |v: &[f32]| v.iter().map(|x| f64::from(*x)).sum::<f64>();
+    let (aberto_l, vidro_l) = (ler(None), ler(Some(t)));
+    let (c_aberto, c_vidro) = (
+        soma(&aberto_l.media_ceu_visivel()),
+        soma(&vidro_l.media_ceu_visivel()),
+    );
+    assert!(c_aberto > 1.0, "o céu chega ao piso aberto: {c_aberto}");
+    let razao = c_vidro / c_aberto;
+    let esperado = f64::from(t) * FRACAO_MEDIA_DO_VIDRO;
+    assert!(
+        (razao / esperado - 1.0).abs() < 0.02,
+        "céu visível: razão {razao} contra {esperado}"
+    );
+}
+
+#[test]
+fn o_raio_de_sombra_da_gpu_multiplica_as_vidracas_e_para_no_opaco_como_a_cpu() {
+    let (_g, aberto, caminho) = precisa_de_compute!();
+    // (a) Analítico: a vidraça (z = 2000, t = 0,4) e o teto opaco (z = 4000).
+    let bvh = montar(&planos_com_vidraca(Some(0.4), true), None, &opcoes_bvh()).expect("monta");
+    let na_gpu = BvhNaGpu::enviar(
+        &aberto.dispositivo,
+        &bvh,
+        LimitesDeEnvio::do_dispositivo(&aberto.dispositivo),
+    )
+    .expect("cabe");
+    let o = bvh.para_a_bvh([0.0, 0.0, 100.0]);
+    let d = [0.3f32, 0.2, 0.932_737_9];
+    let cos = 0.932_737_9f32;
+    let f = 0.04 + 0.96 * (1.0 - cos).powi(5);
+    let raios = [
+        // Pára antes da vidraça (z = 100 + 0,93 t < 2000): a luz passa inteira.
+        (o, d, 1000.0f32),
+        // Cruza a vidraça e acaba antes do teto: só a vidraça.
+        (o, d, 3000.0),
+        // Passa da vidraça e bate no teto: sombra.
+        (o, d, 6000.0),
+        // Vertical, só a vidraça: incidência normal (F = 0,04). Fora da diagonal do quadrado (sobre a
+        // aresta compartilhada os dois triângulos contariam).
+        (bvh.para_a_bvh([0.0, 50.0, 100.0]), [0.0, 0.0, 1.0], 3000.0),
+    ];
+    let r = caminho.executar_sombras(&na_gpu, &raios).expect("GPU");
+    assert_eq!(r[0], ([1.0; 3], None));
+    for c in 0..3 {
+        assert!((r[1].0[c] - 0.4 * (1.0 - f)).abs() < 1e-4, "{:?}", r[1]);
+        assert!((r[3].0[c] - 0.4 * 0.96).abs() < 1e-4, "{:?}", r[3]);
+    }
+    assert!(r[1].1.is_none() && r[3].1.is_none());
+    assert!(r[2].1.is_some(), "o teto opaco pára o raio: {:?}", r[2]);
+    // A GPU e a CPU concordam nos quatro.
+    for (g, (o, d, t)) in r.iter().zip(&raios) {
+        let cpu = bvh.sombra(*o, *d, *t);
+        if g.1.is_some() {
+            assert_eq!(cpu, [0.0; 3]);
+        } else {
+            for c in 0..3 {
+                assert!(
+                    (g.0[c] - cpu[c]).abs() <= 1e-5 + 1e-4 * cpu[c],
+                    "{g:?} {cpu:?}"
+                );
+            }
+        }
+    }
+
+    // (b) Raios aleatórios na cozinha (que tem o vidro do forno): a GPU acha o mesmo que a CPU.
+    let bvh = montar(&cozinha_de_teste(), None, &opcoes_bvh()).expect("monta");
+    assert!(
+        (0..bvh.triangulos.len() as u32).any(|k| bvh.e_vidro(k)),
+        "a cozinha tem vidro na BVH"
+    );
+    let na_gpu = BvhNaGpu::enviar(
+        &aberto.dispositivo,
+        &bvh,
+        LimitesDeEnvio::do_dispositivo(&aberto.dispositivo),
+    )
+    .expect("cabe");
+    let (mn, mx) = (bvh.para_a_bvh(bvh.caixa.min), bvh.para_a_bvh(bvh.caixa.max));
+    let mut rng = Lcg(77);
+    let mut raios = Vec::new();
+    for _ in 0..8000 {
+        let o: [f32; 3] =
+            std::array::from_fn(|e| rng.entre(f64::from(mn[e]), f64::from(mx[e])) as f32);
+        let v: [f32; 3] = std::array::from_fn(|_| rng.entre(-1.0, 1.0) as f32);
+        let c = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt().max(1e-6);
+        let t = rng.entre(100.0, 6000.0) as f32;
+        raios.push((o, [v[0] / c, v[1] / c, v[2] / c], t));
+    }
+    // Mais 8000 raios que cruzam uma vidraça: nascem a até 300 mm de um ponto sorteado dela, em
+    // qualquer direção, e vão até um pouco antes dela, nela ou até 400 mm além.
+    let vidros: Vec<u32> = (0..bvh.triangulos.len() as u32)
+        .filter(|k| bvh.e_vidro(*k))
+        .collect();
+    for _ in 0..8000 {
+        let [a, b, c] = bvh.vertices(vidros[(rng.u32() as usize) % vidros.len()]);
+        let (u, v) = (
+            rng.proximo() as f32 * 0.8 + 0.05,
+            rng.proximo() as f32 * 0.1 + 0.05,
+        );
+        let alvo: [f32; 3] = std::array::from_fn(|e| a[e] + u * (b[e] - a[e]) + v * (c[e] - a[e]));
+        let w: [f32; 3] = std::array::from_fn(|_| rng.entre(-1.0, 1.0) as f32);
+        let n = (w[0] * w[0] + w[1] * w[1] + w[2] * w[2]).sqrt().max(1e-6);
+        let d = [w[0] / n, w[1] / n, w[2] / n];
+        let dist = rng.entre(20.0, 300.0) as f32;
+        let o = [
+            alvo[0] - d[0] * dist,
+            alvo[1] - d[1] * dist,
+            alvo[2] - d[2] * dist,
+        ];
+        let t = dist + rng.entre(-0.1 * f64::from(dist), 400.0) as f32;
+        raios.push((o, d, t));
+    }
+    let r = caminho.executar_sombras(&na_gpu, &raios).expect("GPU");
+    let (mut livres, mut parciais, mut bloqueados, mut ruins) = (0, 0, 0, Vec::new());
+    for (g, (o, d, t)) in r.iter().zip(&raios) {
+        let cpu = bvh.sombra(*o, *d, *t);
+        let cpu_bloqueado = cpu == [0.0; 3];
+        let igual = if g.1.is_some() {
+            cpu_bloqueado
+        } else {
+            !cpu_bloqueado && (0..3).all(|c| (g.0[c] - cpu[c]).abs() <= 1e-5 + 1e-4 * cpu[c].abs())
+        };
+        if !igual {
+            ruins.push(format!("o={o:?} d={d:?} t={t}: gpu {g:?} cpu {cpu:?}"));
+        }
+        if cpu_bloqueado {
+            bloqueados += 1;
+        } else if cpu == [1.0; 3] {
+            livres += 1;
+        } else {
+            parciais += 1;
+        }
+    }
+    // Raios que passam rente à borda de um triângulo podem divergir (`f32` na GPU): no máximo 0,3 %.
+    assert!(
+        ruins.len() <= raios.len() * 3 / 1000,
+        "{} divergências em {}, por exemplo\n{}",
+        ruins.len(),
+        raios.len(),
+        ruins.iter().take(4).cloned().collect::<Vec<_>>().join("\n")
+    );
+    assert!(
+        livres > 100 && parciais > 100 && bloqueados > 100,
+        "o sorteio cobre os três casos: {livres} livres, {parciais} pelo vidro, {bloqueados} opacos"
+    );
+}
+
+#[test]
+fn a_luz_que_cruza_a_vidraca_ate_o_teto_confere_com_a_cpu_na_gpu() {
+    // O sol e a lâmpada chegam ao **teto** (o rebatimento do piso) pela vidraça: a sombra de cada um
+    // multiplica a transmissão (`E_SOL_VOLTOU` e `E_LUZ`). O sol vem de baixo da vidraça (direção
+    // para o sol com z < 0) e cai fora do piso pequeno, que o taparia; a lâmpada está entre o piso e
+    // a vidraça. Sem a multiplicação a GPU daria a luz inteira, não a da CPU.
+    let bvh = montar(
+        &planos_com_vidraca_e_piso(Some(0.3), true, 500.0),
+        None,
+        &opcoes_bvh(),
+    )
+    .expect("monta");
+    let mut opcoes = opcoes_do_cornell(QualidadeRealista::navegacao());
+    opcoes.luzes = vec![vista3d::realista::Luz::pontual(
+        [300.0, 100.0, 1000.0],
+        12_000.0,
+        4000.0,
+    )];
+    let mut fontes = FontesDeLuz::de_opcoes(&opcoes, bvh.origem, 64);
+    fontes.ceu = vista3d::realista::indireta::TabelaDoCeu::uniforme([0.0; 3]);
+    // Só a lâmpada (o sol, mais forte, esconderia a conta dela).
+    fontes.sol = None;
+    estatistica_com(
+        "teto atrás da vidraça, só a lâmpada",
+        &bvh,
+        &fontes,
+        &camera_acima_da_vidraca(),
+    );
+    // Só o sol.
+    fontes.luzes.clear();
+    let n = (0.9f32 * 0.9 + 0.43 * 0.43).sqrt();
+    fontes.sol = Some(vista3d::realista::indireta::SolPlano {
+        direcao: [0.9 / n, 0.0, -0.43 / n],
+        lux: [50_000.0; 3],
+        cos_raio: 0.999_989_2,
+    });
+    estatistica_com(
+        "teto atrás da vidraça, só o sol",
+        &bvh,
+        &fontes,
+        &camera_acima_da_vidraca(),
+    );
 }

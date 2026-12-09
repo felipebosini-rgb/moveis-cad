@@ -1713,17 +1713,50 @@ impl CaminhoGpu {
             .collect())
     }
 
-    /// A travessia da BVH na GPU para cada raio `(origem, direção, t_max, qualquer)`.
+    /// A travessia da BVH na GPU para cada raio `(origem, direção, t_max, qualquer)`. O vidro é um
+    /// triângulo como outro qualquer (a geometria pura; o raio de sombra do caminho é
+    /// [`executar_sombras`](Self::executar_sombras)).
     pub fn executar_raios(
         &self,
         bvh: &BvhNaGpu,
         raios: &[([f32; 3], [f32; 3], f32, bool)],
     ) -> Result<Vec<RespostaDeRaio>, String> {
+        let modos: Vec<_> = raios
+            .iter()
+            .map(|(o, d, t, q)| (*o, *d, *t, if *q { 1.0 } else { 0.0 }))
+            .collect();
+        self.executar_raios_no_modo(bvh, &modos)
+    }
+
+    /// O raio de sombra do caminho de luz na GPU (B3b), para cada `(origem, direção, t_max)`: a
+    /// transmissão acumulada das vidraças e o triângulo opaco que o parou (`None` se a luz passa).
+    /// A conta é `BvhPlana::sombra` da CPU.
+    #[allow(clippy::type_complexity)]
+    pub fn executar_sombras(
+        &self,
+        bvh: &BvhNaGpu,
+        raios: &[([f32; 3], [f32; 3], f32)],
+    ) -> Result<Vec<([f32; 3], Option<u32>)>, String> {
+        let modos: Vec<_> = raios.iter().map(|(o, d, t)| (*o, *d, *t, 2.0)).collect();
+        Ok(self
+            .executar_raios_no_modo(bvh, &modos)?
+            .into_iter()
+            .map(|r| ([r.t, r.u, r.v], r.triangulo))
+            .collect())
+    }
+
+    /// `modo` (o `w` da direção): 0 = o mais perto, 1 = qualquer, 2 = sombra (o vidro multiplica; a
+    /// resposta traz a transmissão em `t`, `u` e `v`).
+    fn executar_raios_no_modo(
+        &self,
+        bvh: &BvhNaGpu,
+        raios: &[([f32; 3], [f32; 3], f32, f32)],
+    ) -> Result<Vec<RespostaDeRaio>, String> {
         self.confere_a_pilha(bvh)?;
         let mut dados: Vec<[f32; 4]> = Vec::with_capacity(raios.len() * 2);
         for (o, d, t, q) in raios {
             dados.push([o[0], o[1], o[2], *t]);
-            dados.push([d[0], d[1], d[2], if *q { 1.0 } else { 0.0 }]);
+            dados.push([d[0], d[1], d[2], *q]);
         }
         let pipeline = self.pipeline_de_teste("raios_teste")?;
         let ent = self.buffer_de_entrada(&dados);
@@ -1755,6 +1788,10 @@ impl CaminhoGpu {
                 wgpu::BindGroupEntry {
                     binding: 3,
                     resource: bvh.tris_b.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 4,
+                    resource: bvh.materiais.as_entire_binding(),
                 },
                 wgpu::BindGroupEntry {
                     binding: 11,

@@ -99,6 +99,9 @@ struct Material {
     rugosidade: f32,
     emissao: vec3<f32>,
     metalico: f32,
+    // Vidro (B3b): transparência x cor (sem o Fresnel) e 1 = vidro (a luz o atravessa).
+    transmissao: vec3<f32>,
+    vidro: f32,
 };
 
 // Uma passada. Os campos que mudam de uma passada para outra (só `dims.z`, a amostra) vão num
@@ -295,7 +298,22 @@ struct Acerto {
     triangulo: u32,
     u: f32,
     v: f32,
+    // Só no raio de sombra (`percorrer` com `qualquer` e `transparente`): o produto da transmissão das
+    // vidraças que ele cruzou. [1, 1, 1] nos outros.
+    trans: vec3<f32>,
 };
+
+// A quantas vidraças um raio de rebatimento atravessa (`CRUZAMENTOS_DE_VIDRO_MAXIMOS` da CPU).
+const CRUZAMENTOS_DE_VIDRO_MAXIMOS: u32 = 8u;
+const F0_DO_VIDRO: f32 = 0.04;
+
+// `BvhPlana::transmissao_do_vidro`: a transmissão do material vezes `1 - F(cos θ)` (Schlick, F0 0,04).
+fn transmissao_do_vidro(tri: Tri, m: Material, d: vec3<f32>) -> vec3<f32> {
+    let n = normalizar(cross(tri.e1, tri.e2));
+    let c = clamp(abs(dot(n, normalizar(d))), 0.0, 1.0);
+    let f = F0_DO_VIDRO + (1.0 - F0_DO_VIDRO) * pow(1.0 - c, 5.0);
+    return m.transmissao * (1.0 - f);
+}
 
 // `interseccao_com_triangulo` (Möller-Trumbore, as duas faces). `t < 0` = não acertou.
 fn interseccao_com_triangulo(tri: Tri, o: vec3<f32>, d: vec3<f32>, t_max: f32) -> vec4<f32> {
@@ -328,12 +346,17 @@ fn interseccao_com_triangulo(tri: Tri, o: vec3<f32>, d: vec3<f32>, t_max: f32) -
 // que o da pilha com `f32` da CPU). O nó corrente fica **numa variável**: ao descer, o filho que
 // ganhou já foi lido para o teste da caixa e não é lido de novo; ao desempilhar, o nó é lido uma
 // vez só (o teste da caixa e o processamento usam a mesma leitura).
-fn percorrer(o: vec3<f32>, d: vec3<f32>, t_max: f32, qualquer: bool) -> Acerto {
+//
+// `transparente` (B3b): com `qualquer` (o raio de sombra), o vidro não pára a travessia: multiplica
+// `trans` pela transmissão dele e segue (`Modo::Sombra` da CPU); só um triângulo opaco encerra. Sem
+// `transparente`, o vidro é um triângulo como outro qualquer (os testes de geometria).
+fn percorrer(o: vec3<f32>, d: vec3<f32>, t_max: f32, qualquer: bool, transparente: bool) -> Acerto {
     var r: Acerto;
     r.t = t_max;
     r.triangulo = SEM_ACERTO;
     r.u = 0.0;
     r.v = 0.0;
+    r.trans = vec3<f32>(1.0);
     if (P.ceu.w == 0u) {
         return r;
     }
@@ -349,8 +372,16 @@ fn percorrer(o: vec3<f32>, d: vec3<f32>, t_max: f32, qualquer: bool) -> Acerto {
         if (t_no <= r.t) {
             if (n.contagem > 0u) {
                 for (var k = n.primeiro; k < n.primeiro + n.contagem; k = k + 1u) {
-                    let h = interseccao_com_triangulo(tri_em(k), o, d, r.t);
+                    let tri = tri_em(k);
+                    let h = interseccao_com_triangulo(tri, o, d, r.t);
                     if (h.x >= 0.0) {
+                        if (qualquer && transparente) {
+                            let m = materiais[tri.aparencia];
+                            if (m.vidro > 0.5) {
+                                r.trans = r.trans * transmissao_do_vidro(tri, m, d);
+                                continue;
+                            }
+                        }
                         r.t = h.x;
                         r.triangulo = k;
                         r.u = h.y;
@@ -862,8 +893,16 @@ fn caminho(s0: Sup, wo0: vec3<f32>, pixel: u32, amostra: u32, vies0: f32) -> Can
     // A luz direta da superfície atual e a contribuição do raio de sombra em voo.
     var direta = vec3<f32>(0.0);
     var pendente = vec3<f32>(0.0);
+    // O vidro (B3b): quantas vidraças o raio de rebatimento em voo já cruzou, e se o laço volta
+    // direto ao ponto de travessia com o mesmo raio, recomeçado depois da vidraça.
+    var cruzamentos = 0u;
+    var retomar = false;
     loop {
         var lancar = false;
+        if (retomar) {
+            retomar = false;
+            lancar = true;
+        } else {
         if (etapa == E_FIM) {
             let c = peso * (s.emissao + direta);
             indireta = indireta + limitar(c, k);
@@ -893,6 +932,7 @@ fn caminho(s0: Sup, wo0: vec3<f32>, pixel: u32, amostra: u32, vies0: f32) -> Can
             t_max = LONGE;
             qualquer = false;
             lancar = true;
+            cruzamentos = 0u;
             etapa = E_ACHOU;
         }
         if (etapa == E_SOL) {
@@ -931,13 +971,32 @@ fn caminho(s0: Sup, wo0: vec3<f32>, pixel: u32, amostra: u32, vies0: f32) -> Can
                 }
             }
         }
+        }
         if (!lancar) {
             continue;
         }
-        // O único ponto de travessia do caminho.
-        let a = percorrer(o, d, t_max, qualquer);
+        // O único ponto de travessia do caminho (o vidro dos raios de sombra a cruza dentro dela).
+        let a = percorrer(o, d, t_max, qualquer, true);
         let acertou = a.triangulo != SEM_ACERTO;
         if (etapa == E_ACHOU) {
+            if (acertou) {
+                // Vidraça: multiplica o peso pela transmissão e relança o mesmo raio dali
+                // (`BvhPlana::atravessar`); acima do limite o raio é dado como absorvido.
+                let tri_v = tri_em(a.triangulo);
+                let m_v = materiais[tri_v.aparencia];
+                if (m_v.vidro > 0.5) {
+                    if (cruzamentos >= CRUZAMENTOS_DE_VIDRO_MAXIMOS) {
+                        break;
+                    }
+                    cruzamentos = cruzamentos + 1u;
+                    peso = peso * transmissao_do_vidro(tri_v, m_v, d);
+                    let avanco = a.t + P.desloc.w;
+                    o = o + d * avanco;
+                    t_max = t_max - avanco;
+                    retomar = true;
+                    continue;
+                }
+            }
             if (!acertou) {
                 let c = peso * ceu_na_direcao(d);
                 if (k >= 2u) {
@@ -957,12 +1016,12 @@ fn caminho(s0: Sup, wo0: vec3<f32>, pixel: u32, amostra: u32, vies0: f32) -> Can
             etapa = E_SOL;
         } else if (etapa == E_SOL_VOLTOU) {
             if (!acertou) {
-                direta = direta + pendente;
+                direta = direta + pendente * a.trans;
             }
             etapa = E_LUZ;
         } else {
             if (!acertou) {
-                direta = direta + pendente;
+                direta = direta + pendente * a.trans;
             }
             etapa = E_FIM;
         }
@@ -1023,8 +1082,18 @@ fn caminho_camera(
     if (!finito3(d)) {
         return;
     }
-    let a = percorrer(perto, d, LONGE, false);
-    if (a.triangulo == SEM_ACERTO) {
+    // O raio primário atravessa o vidro sem multiplicar (`BvhPlana::atravessar` com `multiplicar`
+    // falso): a fase A o redesenha por cima.
+    var o_primario = perto;
+    var a = percorrer(o_primario, d, LONGE, false, false);
+    for (var i = 0u; i < CRUZAMENTOS_DE_VIDRO_MAXIMOS; i = i + 1u) {
+        if (a.triangulo == SEM_ACERTO || materiais[tri_em(a.triangulo).aparencia].vidro < 0.5) {
+            break;
+        }
+        o_primario = o_primario + d * (a.t + P.desloc.w);
+        a = percorrer(o_primario, d, LONGE, false, false);
+    }
+    if (a.triangulo == SEM_ACERTO || materiais[tri_em(a.triangulo).aparencia].vidro > 0.5) {
         return;
     }
     let s = superficie_de(a, d);
@@ -1179,7 +1248,13 @@ fn raios_teste(
     }
     let a = t_in_f[2u * i];
     let b = t_in_f[2u * i + 1u];
-    let r = percorrer(a.xyz, b.xyz, a.w, b.w > 0.5);
+    // `b.w`: 0 = o mais perto, 1 = qualquer (geometria pura, o vidro é parede), 2 = a sombra do
+    // caminho (o vidro multiplica `trans`, devolvido no lugar de `t`, `u` e `v`).
+    let r = percorrer(a.xyz, b.xyz, a.w, b.w > 0.5, b.w > 1.5);
+    if (b.w > 1.5) {
+        t_saida[i] = vec4<u32>(bitcast<u32>(r.trans.x), r.triangulo, bitcast<u32>(r.trans.y), bitcast<u32>(r.trans.z));
+        return;
+    }
     t_saida[i] = vec4<u32>(bitcast<u32>(r.t), r.triangulo, bitcast<u32>(r.u), bitcast<u32>(r.v));
 }
 

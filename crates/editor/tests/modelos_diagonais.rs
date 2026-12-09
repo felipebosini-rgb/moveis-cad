@@ -539,6 +539,7 @@ fn larguras_do_diagonal_pedem_t_de_150_e_frente_entre_30_e_60_graus() {
             [Some(mm(560.04)), None, None],
             "precisa passar da profundidade",
         ),
+        ([Some(mm(709.9)), Some(mm(340.0)), None], "em só 149,9 mm"),
     ];
     for (larguras, frase) in recusados {
         let mut s = Sessao::nova();
@@ -832,8 +833,8 @@ fn porta_larga_mede_a_folha_real_da_porta_girada() {
     );
 }
 
-/// m4: a fronteira de 30° com B 340. Com A = t + 560 (a profundidade de B), t 588,8 (30,0005°) vale
-/// e t 588,9 (29,9998°) é recusado pela frente. A fronteira exata é t = 340 / tan 30° ≈ 588,897.
+/// m4: a fronteira de 30° com B 340. Com A = t + 560 (a profundidade de B), t 588,8 (30,0041°) vale
+/// e t 588,9 (29,9999°) é recusado pela frente. A fronteira exata é t = 340 / tan 30° ≈ 588,897.
 #[test]
 fn fronteira_de_30_graus_com_b_340() {
     let com_a = |a: f64| {
@@ -960,6 +961,46 @@ fn diagonal_legado_fora_da_regra_aceita_as_edicoes_que_nao_o_pioram() {
         TipoDeCanto::Diagonal,
         "ainda diagonal"
     );
+}
+
+/// I3-b: o legado a 68,2° está fora só pelo ângulo, e o motor ainda o gera como diagonal. As edições
+/// que o motor derrubaria para aberto (uma medida fora da regra) são recusadas, com a frase da
+/// medida, e a receita fica como estava: A 700 (t 140), A 600 (t 40), B 100 (abaixo de 120) e a
+/// troca de `passa` para Segundo (wP 500 não passa de dS 560).
+#[test]
+fn diagonal_legado_a_68_graus_recusa_a_edicao_que_sai_da_medida() {
+    let (mut s, m) = sessao_com_diagonal_legado();
+    let antes = receita_de(&s, m);
+    let dimensoes = |trecho: usize, largura: f64| EdicaoDoMovel::Dimensoes {
+        trecho,
+        largura: Some(mm(largura)),
+        altura: None,
+        profundidade: None,
+    };
+    let mut passa_segundo = antes.cantos.clone();
+    passa_segundo[0].passa = Passa::Segundo;
+    let casos = [
+        (dimensoes(0, 700.0), "em só 140 mm"),
+        (dimensoes(0, 600.0), "em só 40 mm"),
+        (dimensoes(1, 100.0), "pelo menos 120 mm"),
+        (
+            EdicaoDoMovel::Cantos(passa_segundo),
+            "precisa passar da profundidade",
+        ),
+    ];
+    for (edicao, frase) in casos {
+        match s.editar_movel(m, edicao) {
+            Err(ErroEdicao::Canto(texto)) => {
+                assert!(
+                    texto.contains(frase),
+                    "a frase devia ter {frase:?}: {texto}"
+                );
+            }
+            Err(outro) => panic!("erro de canto esperado ({frase:?}), saiu {outro:?}"),
+            Ok(_) => panic!("a edição devia ser recusada ({frase:?})"),
+        }
+        assert_eq!(receita_de(&s, m), antes, "{frase:?}: a receita mudou");
+    }
 }
 
 /// m4: com P no trecho B (`Passa::Segundo`) e a virada Direita, a dobradiça do diagonal fica só na

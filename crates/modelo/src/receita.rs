@@ -803,7 +803,9 @@ pub fn motivo_de_canto_invalido(trechos: usize, cantos: &[Canto]) -> Option<&'st
 /// não cabem. Vale para a inserção, para a troca pelo painel e para o motor (que recusa o canto).
 pub const T_MINIMO_DO_DIAGONAL: Medida = Medida::de_decimos(1500);
 
-/// A largura mínima do trecho que para (S) no canto diagonal.
+/// A largura mínima do trecho que para (S) no canto diagonal. Também é o mínimo do trecho que para
+/// num canto cego, sem parte cega (`conferir_larguras_do_canto`, no editor): se este valor mudar,
+/// o desse caso muda junto.
 pub const LARGURA_MINIMA_DO_DIAGONAL_QUE_PARA: Medida = Medida::de_decimos(1200);
 
 /// O ângulo da frente do canto diagonal, `atan2(wS, t)`, em graus: entre estes dois limites (I2).

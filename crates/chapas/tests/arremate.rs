@@ -761,7 +761,7 @@ fn receitas_sem_arremate() -> [(&'static str, Receita); 5] {
 /// `tests/dados/sem_arremate/`: a receita (`<nome>.receita.json`, regravada com
 /// `ATUALIZAR_DADOS=1` quando o construtor mudar de propósito) e a geração que o motor 12 deu a
 /// ela no commit 49f3281, antes do arremate (`<nome>.json`). Este teste **não** regrava a geração:
-/// ela é a referência do motor de antes, e o motor 13 tem que sair igual.
+/// ela é a referência do motor de antes, e o motor 14 tem que sair igual.
 #[test]
 fn receitas_sem_arremate_saem_bit_a_bit_como_no_motor_12() {
     let dados = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/dados/sem_arremate");

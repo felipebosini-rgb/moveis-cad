@@ -212,10 +212,11 @@ pub(crate) fn diagonal_valido(
         Some(recusa) => return Err(motivo_da_recusa_do_diagonal(recusa, &a, &b)),
     }
     // O rodapé do trecho que passa, com a face de fora recuada `r` e a espessura da frente `efr`,
-    // tem que caber nas plantas de P e de S (I2 do PR A). As pontas são `(r + efr)·|D|/t` em P e
-    // `(r + efr)·|D|/wS` em S, com |D| = √(t² + wS²) (ver `rodape_do_canto_diagonal`). A diagonal
-    // da caixa (wP × wS) não é esse critério: recusava diagonais que cabem. Com t e wS dentro da
-    // regra, só recusa com o recuo grande.
+    // tem que caber nas plantas de P e de S (I2 do PR A). O rodapé é cortado em esquadro, então
+    // as pontas são `r·|D|/t + efr·t/|D|` em P e `r·|D|/wS + efr·wS/|D|` em S, com
+    // |D| = √(t² + wS²) (ver `rodape_do_canto_diagonal`). A diagonal da caixa (wP × wS) não é
+    // esse critério: recusava diagonais que cabem. Com t e wS dentro da regra, só recusa com o
+    // recuo grande.
     let recuo = match p.caixa.base {
         modelo::Base::Pes { recuo_rodape, .. } => Some(recuo_rodape),
         modelo::Base::Rodape { recuo, .. } => Some(recuo),
@@ -231,8 +232,8 @@ pub(crate) fn diagonal_valido(
         let d_s = arredondar(s.caixa.profundidade).mm();
         let r = arredondar(recuo).mm();
         let comprimento_d = t.hypot(w_s);
-        let ponta_em_p = (r + efr) * comprimento_d / t;
-        let ponta_em_s = (r + efr) * comprimento_d / w_s;
+        let ponta_em_p = r * comprimento_d / t + efr * t / comprimento_d;
+        let ponta_em_s = r * comprimento_d / w_s + efr * w_s / comprimento_d;
         let cabe = t > 0.0 && w_s > 0.0 && ponta_em_p <= d_p && ponta_em_s <= d_s;
         if !cabe {
             return Err(format!(
@@ -2108,5 +2109,17 @@ mod testes {
         assert_eq!(g.x, Direcao::MAIS_Z);
         assert_eq!(g.y, Direcao::MENOS_Y);
         assert!(g.e_valida());
+    }
+
+    #[test]
+    fn frase_do_t_pequeno_com_decimo_usa_virgula() {
+        // m1: t de 149,9 mm sai com o décimo e a vírgula, e o mínimo de 150 mm sem ",0".
+        let recusa = modelo::RecusaDoDiagonal::TPequeno {
+            t: Medida::de_decimos(1499),
+            profundidade_s: Medida::de_mm(560.0).expect("medida"),
+        };
+        let frase = motivo_da_recusa_do_diagonal(recusa, "A", "B");
+        assert!(frase.contains("em só 149,9 mm"), "{frase}");
+        assert!(frase.contains("pelo menos 150 mm"), "{frase}");
     }
 }

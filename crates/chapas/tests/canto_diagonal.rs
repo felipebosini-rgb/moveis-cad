@@ -1112,10 +1112,28 @@ fn balcao_raso_com_recuo_100_continua_diagonal() {
     assert!(chapa_de(&g, Papel::Rodape, 0, 10).is_some());
 }
 
-/// I2: a 75° com recuo 150 (A 710, B 560) o rodapé sairia pelas costas de P (a ponta entra
-/// `(150 + 18)·|D|/t` = 649 mm, e P tem 560): o canto cai no aberto com a pendência.
+/// I2: o balcão raso com recuo 140 também continua diagonal. A ponta em P, `r·|D|/t + efr·t/|D|`,
+/// dá 288 mm (P tem 300); com a fórmula sem o recuo do canto ela passaria de 300 e cairia no aberto.
+#[test]
+fn balcao_raso_com_recuo_140_continua_diagonal() {
+    let g = gerar_simples(&em_l_com_profundidade(450.0, 259.0, 300.0, 140.0), &[]);
+    assert!(!saiu_aberto(&g), "{:?}", pends(&g));
+    assert!(chapa_de(&g, Papel::Porta, 0, 30).is_some());
+    assert!(chapa_de(&g, Papel::Rodape, 0, 10).is_some());
+}
+
+/// I2: a 75° com recuo 150 (A 710, B 560) o rodapé sairia pelas costas de P: a ponta em P é
+/// `r·|D|/t + efr·t/|D|` = 584,4 mm, e P tem 560. O canto cai no aberto, e a pendência fala do
+/// rodapé.
 #[test]
 fn rodape_que_sai_pelas_costas_a_75_graus_cai_no_aberto() {
     let g = gerar_simples(&em_l_com_profundidade(710.0, 560.0, 560.0, 150.0), &[]);
     assert!(saiu_aberto(&g), "{:?}", pends(&g));
+    assert!(
+        g.pendencias
+            .iter()
+            .any(|p| p.mensagem.contains("rodapé do trecho A no canto diagonal")),
+        "a pendência devia falar do rodapé: {:?}",
+        pends(&g)
+    );
 }

@@ -1710,7 +1710,7 @@ fn conferir_larguras_do_diagonal(receita: &Receita) -> Result<(), ErroEdicao> {
     let graus = f64::atan2(w_s.mm(), t.mm()).to_degrees();
     if !(ANGULO_MINIMO_DA_FRENTE_DIAGONAL..=ANGULO_MAXIMO_DA_FRENTE_DIAGONAL).contains(&graus) {
         return Err(ErroEdicao::Canto(format!(
-            "a frente do canto diagonal ficaria a {}°; use larguras que deem entre {} e {}° (45° \
+            "a frente do canto diagonal ficaria a {}°; use larguras que deem entre {}° e {}° (45° \
              com B = A − profundidade)",
             format!("{graus:.1}").replace('.', ","),
             ANGULO_MINIMO_DA_FRENTE_DIAGONAL.round() as i64,

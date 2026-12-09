@@ -20,12 +20,13 @@
 //!   lugar entra o reforço de canto ([`canto`](crate::motor::canto)), que fecha o lado do vão
 //!   da raiz e recebe as junções com a base e o tampo como a lateral faria.
 
-use modelo::{Base, Chave, Fundo, Lado, Medida, Papel, Tampo};
+use modelo::{Base, Chave, Fundo, Lado, Medida, OrigemUsinagem, Papel, Ponto2, Tampo, Usinagem};
 
 use crate::geometria::Eixo;
 use crate::medidas::{arredondar, mm};
 use crate::motor::canto;
 use crate::motor::construcao::{Construcao, Fita};
+use crate::motor::diagonal::{self, Semiplano};
 use crate::motor::intencao::Intencao;
 use crate::motor::interior::{Limite, VaoGeo};
 use crate::motor::orientacoes as ori;
@@ -61,16 +62,34 @@ impl Construcao<'_> {
         // Canto aberto compatível (F2c): a lateral da ponta de canto deste trecho sai e, no lugar,
         // entra o reforço de canto. Canto aberto incompatível: a lateral fica e a receita é
         // adaptada (pendência). Cego e sem canto: as laterais de sempre.
-        let sem_lateral = match canto::aberto_que_para(r, usize::from(self.indice)) {
-            Some((_, virada, true)) => Some(virada),
-            Some((i, virada, false)) => {
-                self.canto_aberto_fechado(i, virada);
-                None
-            }
-            None => None,
+        // Canto diagonal válido (onda 3, 2.3): a ponta de canto de S não tem lateral nem reforço.
+        // Diagonal inválido: o canto sai aberto, com a pendência dele (uma vez, na construção de S).
+        let diagonal = canto::diagonal_que_para(r, usize::from(self.indice));
+        if let Some((i, motivo)) = canto::diagonal_invalido_que_para(r, usize::from(self.indice)) {
+            let (a, b) = (modelo::nome_do_trecho(i), modelo::nome_do_trecho(i + 1));
+            self.pendencia(
+                CodigoPendencia::ReceitaAdaptada,
+                None,
+                format!("canto diagonal entre {a} e {b}: {motivo}; o canto saiu aberto"),
+            );
+        }
+        let sem_lateral = match diagonal {
+            Some(d) => Some(d.virada),
+            None => match canto::aberto_que_para(r, usize::from(self.indice)) {
+                Some((_, virada, true)) => Some(virada),
+                Some((i, virada, false)) => {
+                    self.canto_aberto_fechado(i, virada);
+                    None
+                }
+                None => None,
+            },
         };
         let esq = if sem_lateral == Some(Lado::Direita) {
-            self.reforco_de_canto(Papel::LateralEsquerda, (mm(0), e))
+            if diagonal.is_some() {
+                None
+            } else {
+                self.reforco_de_canto(Papel::LateralEsquerda, (mm(0), e))
+            }
         } else {
             let c = k(Papel::LateralEsquerda);
             let ok = self.nova_peca(
@@ -84,7 +103,11 @@ impl Construcao<'_> {
             ok.then_some(c)
         };
         let dir = if sem_lateral == Some(Lado::Esquerda) {
-            self.reforco_de_canto(Papel::LateralDireita, (l - e, l))
+            if diagonal.is_some() {
+                None
+            } else {
+                self.reforco_de_canto(Papel::LateralDireita, (l - e, l))
+            }
         } else {
             let c = k(Papel::LateralDireita);
             let ok = self.nova_peca(
@@ -100,12 +123,19 @@ impl Construcao<'_> {
         let laterais: Vec<Chave> = esq.iter().chain(dir.iter()).cloned().collect();
 
         let entre = (e, l - e);
-        let deitada = |s: &mut Self, papel: Papel, y: (_, _), z: (_, _)| {
+        // A base e o tampo de S no canto diagonal vão da ponta de canto até a lateral de fora (a
+        // faixa `entre` só do lado de fora), como o interior da caixa; no resto, a faixa é `entre`.
+        let x_da_peca = match diagonal.map(|d| d.virada) {
+            Some(Lado::Direita) => (mm(0), l - e),
+            Some(Lado::Esquerda) => (e, l),
+            None => entre,
+        };
+        let deitada = |s: &mut Self, papel: Papel, x: (_, _), y: (_, _), z: (_, _)| {
             let chave = k(papel);
             let ok = s.nova_peca(
                 chave.clone(),
                 mat,
-                (entre, y, z),
+                (x, y, z),
                 ori::DEITADA,
                 Fita::Regra(pd.fita.caixa, fita),
                 Eixo::X,
@@ -133,11 +163,21 @@ impl Construcao<'_> {
         // negativo) para receber o trilho; o fundo e as laterais ficam onde estão, e as junções
         // são medidas pelo contato com as laterais (de 0 a `pc`), que não muda.
         let y_avanco = (-self.avanco_frontal, pc);
-        let base = deitada(self, Papel::Base, y_avanco, (z0, z0 + e));
+        // No canto diagonal a base e o tampo de S avançam `t` para a frente (até a frente de P).
+        let y_da_peca = diagonal.map_or(y_avanco, |d| (-d.t, pc));
+        let base = deitada(self, Papel::Base, x_da_peca, y_da_peca, (z0, z0 + e));
+        if let (Some(d), Some(chave)) = (diagonal, &base) {
+            self.recorte_do_triangulo(chave, &d, x_da_peca, y_da_peca);
+            self.pendencia_da_base_do_diagonal(&d, chave);
+        }
         let mut cima = Vec::new();
         let topo_interno = match cx.tampo {
             Tampo::Inteiro => {
-                cima.extend(deitada(self, Papel::Tampo, y_avanco, (z1 - e, z1)));
+                let tampo = deitada(self, Papel::Tampo, x_da_peca, y_da_peca, (z1 - e, z1));
+                if let (Some(d), Some(chave)) = (diagonal, &tampo) {
+                    self.recorte_do_triangulo(chave, &d, x_da_peca, y_da_peca);
+                }
+                cima.extend(tampo);
                 z1 - e
             }
             Tampo::Travessas { largura } => {
@@ -145,12 +185,14 @@ impl Construcao<'_> {
                 cima.extend(deitada(
                     self,
                     Papel::TravessaFrontal,
+                    entre,
                     (mm(0), lt),
                     (z1 - e, z1),
                 ));
                 cima.extend(deitada(
                     self,
                     Papel::TravessaTraseira,
+                    entre,
                     (pc - lt, pc),
                     (z1 - e, z1),
                 ));
@@ -178,6 +220,83 @@ impl Construcao<'_> {
             cima: externo(cima, z1),
             recuado: false,
         })
+    }
+
+    /// O recorte do triângulo da frente de S (onda 3, 2.3): a parte da base ou do tampo do lado de
+    /// fora da diagonal sai. A borda da frente (C1) passa a sem fita quando o recorte a toma
+    /// inteira, e o recorte leva a fita que C1 tinha pela regra.
+    fn recorte_do_triangulo(
+        &mut self,
+        chave: &Chave,
+        d: &canto::Diagonal,
+        x: (Medida, Medida),
+        y: (Medida, Medida),
+    ) {
+        // O lado de fora é o do canto de S que fica longe de P: a ponta de canto fica do outro lado.
+        let x_de_fora = match d.virada {
+            Lado::Direita => x.1,
+            Lado::Esquerda => x.0,
+        };
+        let valor =
+            |p: (Medida, Medida)| diagonal::valor_da_reta(d.pp_s, d.ps_s, (p.0.mm(), p.1.mm()));
+        let lado = if valor((x_de_fora, y.0)) >= 0.0 {
+            Semiplano::Esquerdo
+        } else {
+            Semiplano::Direito
+        };
+        let Some(contorno) =
+            diagonal::recorte_alem_da_linha([x.0, x.1, y.0, y.1], d.pp_s, d.ps_s, lado)
+        else {
+            return;
+        };
+        // No sistema local da peça deitada: x = X − x0, y = Y − y0.
+        let contorno: Vec<Ponto2> = contorno
+            .into_iter()
+            .map(|p| Ponto2::novo(p.x - x.0, p.y - y.0))
+            .collect();
+        // A frente (C1) é a aresta em y = y0: o recorte a toma inteira quando as duas pontas dela
+        // ficam do lado de fora da diagonal (a diagonal começa na quina da frente).
+        let frente_toda = [(x.0, y.0), (x.1, y.0)]
+            .into_iter()
+            .all(|p| diagonal::no_lado(valor(p), lado));
+        let Some(peca) = self.pecas.get_mut(chave) else {
+            return;
+        };
+        let fita = peca.chapa.fitas.c1;
+        if frente_toda {
+            peca.chapa.fitas.c1 = None;
+        }
+        peca.chapa.usinagens.push(Usinagem::Recorte {
+            contorno,
+            origem: OrigemUsinagem::Receita,
+            fita,
+        });
+    }
+
+    /// As pendências do canto diagonal que a base de S carrega: a união com a base de P na ponta
+    /// de canto (não há lateral nem reforço para ligar) e a frente fora de 45° (a dobradiça). Num
+    /// móvel de dois trechos (o único que tem canto diagonal), P é o outro trecho.
+    fn pendencia_da_base_do_diagonal(&mut self, d: &canto::Diagonal, base: &Chave) {
+        let s = modelo::nome_do_trecho(usize::from(self.indice));
+        let p = modelo::nome_do_trecho(if self.indice == 0 { 1 } else { 0 });
+        let graus = f64::atan2(d.w_s.mm(), d.t.mm()).to_degrees();
+        if (graus - 45.0).abs() > 0.5 {
+            self.pendencia(
+                CodigoPendencia::ReceitaAdaptada,
+                None,
+                format!(
+                    "a frente do canto diagonal ficou a {graus:.1}° (não 45°): confira a dobradiça"
+                ),
+            );
+        }
+        self.pendencia(
+            CodigoPendencia::ReceitaAdaptada,
+            Some(base.clone()),
+            format!(
+                "canto diagonal: a base e o tampo de {s} não têm ligação com os de {p} na ponta de \
+                 canto; confira a união (cavilhas) na montagem"
+            ),
+        );
     }
 
     fn fundo(&mut self, z0: Medida, z1: Medida) {
@@ -240,6 +359,11 @@ impl Construcao<'_> {
     }
 
     fn rodape(&mut self) {
+        // No canto diagonal, o rodapé reto de P e o de S não saem: o de P vira o rodapé diagonal
+        // (2.4), no passo `canto::portas_diagonais`.
+        if canto::trecho_no_canto_diagonal(self.receita, usize::from(self.indice)) {
+            return;
+        }
         let r = self.receita;
         let m = self.m;
         let recuo = match self.trecho.caixa.base {

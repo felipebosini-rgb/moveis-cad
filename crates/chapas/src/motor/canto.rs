@@ -28,13 +28,22 @@
 //! `regua` entre a frente de P e a ponta de S, com a mesma peça [`Papel::Regua`] (a coluna). Ela
 //! ocupa a folga ao lado do reforço de canto; ver a especificação da coluna de canto,
 //! seção 3.1.
+//!
+//! **Canto diagonal (onda 3, motor 11).** Módulo de canto com frente a 45°
+//! ([`TipoDeCanto::Diagonal`](modelo::TipoDeCanto)), só em móvel em L com P e S de mesma altura
+//! e base, tampo inteiro e vãos que cabem ([`diagonal_valido`]). A ponta de canto de S não tem
+//! lateral nem reforço; a base e o tampo de S são trapézios (recorte do lado de fora da diagonal,
+//! [`diagonal`](crate::motor::diagonal)); as prateleiras de P viram uma só, que entra no vão de S
+//! e no triângulo; a porta é uma só, girada no plano da diagonal, com a montagem reta no quadro
+//! da lateral das dobradiças e o giro final em [`Montagem::giros`](crate::motor::construcao).
+//! O diagonal inválido não quebra: cai no aberto, com a pendência. A régua não vale nele.
 
 use std::collections::BTreeMap;
 
 use modelo::{
-    Canto, Chave, Conteudo, FixacaoDeCanto, Frente, Id, Item, ItemFerragem, Lado, Medida,
-    OrigemUsinagem, Papel, Passa, Ponto2, Receita, RegraFuracao, Sentido, Sobreposicao, Tampo,
-    TipoDeCanto, TipoFrente, Transformacao, Usinagem, Vao,
+    Canto, Chave, Conteudo, FixacaoDeCanto, Frente, Id, Item, ItemFerragem, Lado, LadoPorta,
+    Medida, OrigemUsinagem, Papel, Passa, Ponto2, Receita, RegraFuracao, Sentido, Sobreposicao,
+    Tampo, TipoDeCanto, TipoFrente, Transformacao, Usinagem, Vao,
 };
 
 use crate::catalogo::Catalogo;
@@ -42,8 +51,9 @@ use crate::geometria::{Aabb, Direcao, Eixo, Orientacao, caixa_envolvente};
 use crate::medidas::arredondar;
 use crate::motor::conflitos::Ignorado;
 use crate::motor::construcao::{Construcao, Fita, altura_da_base};
+use crate::motor::diagonal;
 use crate::motor::frentes::{CaixaFrente, LimitesFrente};
-use crate::motor::intencao::{Intencao, LadoDobradica};
+use crate::motor::intencao::{AlvoPuxador, Intencao, LadoDobradica};
 use crate::motor::interior::VaoGeo;
 use crate::motor::orientacoes as ori;
 use crate::pendencia::CodigoPendencia;
@@ -128,7 +138,172 @@ fn tem_travessas_de_s(receita: &Receita, indice_do_canto: usize) -> bool {
 pub(crate) fn aberto_que_para(receita: &Receita, indice: usize) -> Option<(usize, Lado, bool)> {
     let i = indice_do_canto_que_para(receita, indice)?;
     let canto = receita.cantos.get(i)?;
-    (canto.tipo == TipoDeCanto::Aberto).then(|| (i, canto.virada, aberto_compativel(receita, i)))
+    (tipo_efetivo(receita, i) == TipoDeCanto::Aberto)
+        .then(|| (i, canto.virada, aberto_compativel(receita, i)))
+}
+
+/// O tipo que o motor usa no canto `indice`: o diagonal só vale se [`diagonal_valido`]; senão ele
+/// se comporta como aberto (com as regras e as pendências dele, e régua zero). Os outros tipos
+/// valem como estão.
+pub(crate) fn tipo_efetivo(receita: &Receita, indice: usize) -> TipoDeCanto {
+    match receita.cantos.get(indice).map(|c| c.tipo) {
+        Some(TipoDeCanto::Diagonal) if diagonal_valido(receita, indice).is_ok() => {
+            TipoDeCanto::Diagonal
+        }
+        Some(TipoDeCanto::Diagonal) => TipoDeCanto::Aberto,
+        Some(tipo) => tipo,
+        None => TipoDeCanto::Cego,
+    }
+}
+
+/// Por que o canto `indice` não pode ser diagonal, ou `Ok` se pode (seção 2.1 da onda 3): móvel
+/// em L, o canto aberto compatível, tampo inteiro nos dois trechos, o trecho que passa com um vão
+/// só (prateleiras ou cabideiro), o que para com um vão vazio e a medida `t = wP − dS` positiva.
+pub(crate) fn diagonal_valido(receita: &Receita, indice: usize) -> Result<(), String> {
+    let Some(canto) = receita.cantos.get(indice) else {
+        return Err("o canto não existe".into());
+    };
+    if receita.trechos.len() != 2 {
+        return Err("o canto diagonal é só para móvel em L".into());
+    }
+    if !aberto_compativel(receita, indice) {
+        return Err(motivo_do_aberto(receita, indice));
+    }
+    let (passa, para) = par_do_canto(canto, indice);
+    let (Some(p), Some(s)) = (receita.trecho(passa), receita.trecho(para)) else {
+        return Err("o canto não liga dois trechos do móvel".into());
+    };
+    if !matches!(p.caixa.tampo, Tampo::Inteiro) || !matches!(s.caixa.tampo, Tampo::Inteiro) {
+        return Err("o canto diagonal pede tampo inteiro nos dois trechos".into());
+    }
+    let (a, b) = (modelo::nome_do_trecho(passa), modelo::nome_do_trecho(para));
+    if !vao_so_com_prateleiras(&p.interior) {
+        return Err(format!(
+            "o canto diagonal pede o trecho {a} com um vão só, com prateleiras ou cabideiro"
+        ));
+    }
+    if !vao_vazio(&s.interior) {
+        return Err(format!(
+            "o vão de {b} fica dentro do canto diagonal: deixe-o vazio, sem divisões"
+        ));
+    }
+    let t = arredondar(p.caixa.largura) - arredondar(s.caixa.profundidade);
+    if t <= Medida::ZERO || arredondar(s.caixa.largura) <= Medida::ZERO {
+        return Err(format!(
+            "o trecho {a} precisa ser mais largo que a profundidade de {b}"
+        ));
+    }
+    Ok(())
+}
+
+/// Um vão livre cujos itens são só prateleiras e cabideiro (o trecho que passa, no diagonal).
+fn vao_so_com_prateleiras(vao: &Vao) -> bool {
+    match &vao.conteudo {
+        Conteudo::Livre(itens) => itens.iter().all(|it| {
+            matches!(
+                it,
+                Item::PrateleiraFixa { .. }
+                    | Item::PrateleirasRegulaveis { .. }
+                    | Item::Cabideiro { .. }
+            )
+        }),
+        Conteudo::Dividido { .. } => false,
+    }
+}
+
+/// Um vão livre sem nada dentro (o trecho que para, no diagonal).
+fn vao_vazio(vao: &Vao) -> bool {
+    matches!(&vao.conteudo, Conteudo::Livre(itens) if itens.is_empty())
+}
+
+/// O motivo de o canto `indice` não ser aberto compatível: a altura ou a base diferentes, ou as
+/// travessas do trecho que para (o mesmo texto da pendência do canto aberto fechado).
+pub(crate) fn motivo_do_aberto(receita: &Receita, indice: usize) -> String {
+    let para = receita
+        .cantos
+        .get(indice)
+        .map_or(indice + 1, |c| par_do_canto(c, indice).1);
+    let s = modelo::nome_do_trecho(para);
+    if mesma_altura_e_base(receita, indice) {
+        format!(
+            "o trecho {s} tem travessas no lugar do tampo, e a travessa de trás ficaria solta no \
+             canto"
+        )
+    } else {
+        "os dois trechos precisam ter a mesma altura e a mesma base".to_string()
+    }
+}
+
+/// A geometria do canto diagonal `indice` (seção 2.2), se ele vale. As pontas `pp` e `ps` estão
+/// no sistema do móvel (o de P, que é o do trecho que passa); `pp_s` e `ps_s` são as mesmas
+/// pontas no sistema reto de S.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Diagonal {
+    pub(crate) virada: Lado,
+    /// `t = wP − dS`: quanto a base e o tampo de S avançam para a frente.
+    pub(crate) t: Medida,
+    /// Largura de S (`wS`).
+    pub(crate) w_s: Medida,
+    pub(crate) pp: Ponto2,
+    pub(crate) ps: Ponto2,
+    pub(crate) pp_s: Ponto2,
+    pub(crate) ps_s: Ponto2,
+}
+
+/// A geometria do canto diagonal `indice`, se ele vale (ver [`diagonal_valido`]).
+pub(crate) fn geometria_do_diagonal(receita: &Receita, indice: usize) -> Option<Diagonal> {
+    diagonal_valido(receita, indice).ok()?;
+    let canto = receita.cantos.get(indice)?;
+    let (passa, para) = par_do_canto(canto, indice);
+    let w_p = arredondar(receita.trecho(passa)?.caixa.largura);
+    let d_s = arredondar(receita.trecho(para)?.caixa.profundidade);
+    let w_s = arredondar(receita.trecho(para)?.caixa.largura);
+    let t = w_p - d_s;
+    let z = Medida::ZERO;
+    let (pp, ps, pp_s, ps_s) = match canto.virada {
+        Lado::Direita => (
+            Ponto2::novo(z, z),
+            Ponto2::novo(t, -w_s),
+            Ponto2::novo(z, -t),
+            Ponto2::novo(w_s, z),
+        ),
+        Lado::Esquerda => (
+            Ponto2::novo(w_p, z),
+            Ponto2::novo(d_s, -w_s),
+            Ponto2::novo(w_s, -t),
+            Ponto2::novo(z, z),
+        ),
+    };
+    Some(Diagonal {
+        virada: canto.virada,
+        t,
+        w_s,
+        pp,
+        ps,
+        pp_s,
+        ps_s,
+    })
+}
+
+/// O canto diagonal válido em que o trecho `indice` é o que para (S), com a geometria dele.
+pub(crate) fn diagonal_que_para(receita: &Receita, indice: usize) -> Option<Diagonal> {
+    let i = indice_do_canto_que_para(receita, indice)?;
+    (tipo_efetivo(receita, i) == TipoDeCanto::Diagonal)
+        .then(|| geometria_do_diagonal(receita, i))
+        .flatten()
+}
+
+/// O motivo por que o canto diagonal em que o trecho `indice` para saiu aberto, se saiu.
+pub(crate) fn diagonal_invalido_que_para(
+    receita: &Receita,
+    indice: usize,
+) -> Option<(usize, String)> {
+    let i = indice_do_canto_que_para(receita, indice)?;
+    let canto = receita.cantos.get(i)?;
+    if canto.tipo != TipoDeCanto::Diagonal {
+        return None;
+    }
+    diagonal_valido(receita, i).err().map(|motivo| (i, motivo))
 }
 
 /// A lateral da ponta de canto do trecho que para: com `virada = Direita` é a de x = 0 (a
@@ -238,14 +413,7 @@ impl Construcao<'_> {
             lateral_da_ponta(virada),
             0,
         );
-        let motivo = if mesma_altura_e_base(self.receita, canto) {
-            format!(
-                "o trecho {s} tem travessas no lugar do tampo, e a travessa de trás ficaria solta \
-                 no canto"
-            )
-        } else {
-            "os dois trechos precisam ter a mesma altura e a mesma base".to_string()
-        };
+        let motivo = motivo_do_aberto(self.receita, canto);
         self.pendencia(
             CodigoPendencia::ReceitaAdaptada,
             Some(chave),
@@ -280,17 +448,38 @@ pub(crate) fn prateleiras_de_canto(construcoes: &mut [Construcao<'_>], receita: 
     // duas vezes: o segundo canto acusa a pendência, em vez de ignorar a prateleira em silêncio.
     let mut feitas = BTreeMap::new();
     for (i, canto) in receita.cantos.iter().enumerate() {
-        if canto.tipo != TipoDeCanto::Aberto || !aberto_compativel(receita, i) {
-            continue;
-        }
         let (passa, para) = par_do_canto(canto, i);
         let canto = CantoAberto {
             virada: canto.virada,
             passa,
             para,
         };
-        prateleira_de_canto(construcoes, receita, canto, &mut feitas);
+        match tipo_efetivo(receita, i) {
+            TipoDeCanto::Aberto if aberto_compativel(receita, i) => {
+                prateleira_de_canto(construcoes, receita, canto, None, &mut feitas);
+            }
+            TipoDeCanto::Diagonal => {
+                prateleiras_de_canto_diagonal(construcoes, receita, i, canto, &mut feitas);
+            }
+            _ => {}
+        }
     }
+}
+
+/// A prateleira de canto no canto diagonal válido `i` (onda 3, 2.5): as prateleiras de P no vão
+/// do canto viram uma só, que entra no vão de S e no triângulo (ver
+/// [`prateleira_diagonal_em`]). Mesmo laço do aberto, com a montagem da diagonal.
+fn prateleiras_de_canto_diagonal(
+    construcoes: &mut [Construcao<'_>],
+    receita: &Receita,
+    i: usize,
+    canto: CantoAberto,
+    feitas: &mut BTreeMap<Chave, usize>,
+) {
+    let Some(d) = geometria_do_diagonal(receita, i) else {
+        return;
+    };
+    prateleira_de_canto(construcoes, receita, canto, Some(&d), feitas);
 }
 
 /// Os passos do canto (3.3, a e b) e a transformação de cada prateleira de P no vão do canto.
@@ -298,6 +487,7 @@ fn prateleira_de_canto(
     construcoes: &mut [Construcao<'_>],
     receita: &Receita,
     canto: CantoAberto,
+    diagonal: Option<&Diagonal>,
     feitas: &mut BTreeMap<Chave, usize>,
 ) {
     let nome_p = modelo::nome_do_trecho(canto.passa);
@@ -377,7 +567,15 @@ fn prateleira_de_canto(
             );
             continue;
         }
-        prateleira_de_canto_em(construcoes, receita, canto, &g_s, chave, caixa, feitas);
+        prateleira_de_canto_em(
+            construcoes,
+            receita,
+            canto,
+            &g_s,
+            (chave, caixa),
+            diagonal,
+            feitas,
+        );
     }
 }
 
@@ -389,10 +587,15 @@ fn prateleira_de_canto_em(
     receita: &Receita,
     canto: CantoAberto,
     g_s: &VaoGeo,
-    chave: Chave,
-    caixa: Aabb,
+    alvo: (Chave, Aabb),
+    diagonal: Option<&Diagonal>,
     feitas: &mut BTreeMap<Chave, usize>,
 ) {
+    if let Some(d) = diagonal {
+        prateleira_diagonal_em(construcoes, receita, canto, d, g_s, alvo, feitas);
+        return;
+    }
+    let (chave, caixa) = alvo;
     let pd = &receita.padrao;
     let f = arredondar(pd.prateleira.lateral);
     let l_r = arredondar(pd.reforco_de_canto);
@@ -470,6 +673,138 @@ fn prateleira_de_canto_em(
                 origem: OrigemUsinagem::Receita,
                 fita: None,
             }));
+    }
+    feitas.insert(chave, canto.para);
+}
+
+/// A prateleira de P no canto diagonal (onda 3, 2.5): a caixa da prateleira de P com a aba que
+/// entra no vão de S, como no aberto, mas sem o reforço (a aba começa na frente do vão de S). Os
+/// recortes são o retângulo do lado de fora da aba (como no aberto) e a parte da prateleira do lado
+/// de fora da diagonal D deslocada para dentro `y0` (a frente da prateleira). Não há o retângulo do
+/// lado de dentro: ali é o triângulo, que agora é prateleira. Se a parte que fica não sobra, não
+/// cabe.
+fn prateleira_diagonal_em(
+    construcoes: &mut [Construcao<'_>],
+    receita: &Receita,
+    canto: CantoAberto,
+    d: &Diagonal,
+    g_s: &VaoGeo,
+    alvo: (Chave, Aabb),
+    feitas: &mut BTreeMap<Chave, usize>,
+) {
+    let (chave, caixa) = alvo;
+    let pd = &receita.padrao;
+    let f = arredondar(pd.prateleira.lateral);
+    let (x0, x1) = caixa.faixa(Eixo::X);
+    let (y0, y1) = caixa.faixa(Eixo::Y);
+    let (z0, z1) = caixa.faixa(Eixo::Z);
+    let w_s = construcoes[canto.para].m.l;
+    // A aba em S, no sistema de S: sem reforço, da frente do vão (`g_s.y.0 + f`) ao fundo, e no
+    // comprimento da ponta de canto até o fim do vão menos a folga.
+    let y_s = (g_s.y.0 + f, g_s.y.1);
+    let x_s = match canto.virada {
+        Lado::Direita => (Medida::ZERO, g_s.x.1 - f),
+        Lado::Esquerda => (g_s.x.0 + f, w_s),
+    };
+    if x_s.1 <= x_s.0 || y_s.1 <= y_s.0 {
+        nao_cabe(construcoes, canto, &chave);
+        return;
+    }
+    let t_s = receita.transformacao_do_trecho(canto.para);
+    let cantos = [
+        (x_s.0, y_s.0),
+        (x_s.1, y_s.0),
+        (x_s.1, y_s.1),
+        (x_s.0, y_s.1),
+    ];
+    let Some(no_movel) = cantos
+        .into_iter()
+        .map(|(x, y)| ponto_no_movel(&t_s, x, y))
+        .collect::<Option<Vec<_>>>()
+    else {
+        construcoes[canto.passa].pendencia(
+            CodigoPendencia::RegraNaoServe,
+            Some(chave.clone()),
+            "a transformação do trecho não leva a aba ao móvel".into(),
+        );
+        return;
+    };
+    let ax0 = no_movel.iter().map(|p| p.0).min().unwrap_or(Medida::ZERO);
+    let ax1 = no_movel.iter().map(|p| p.0).max().unwrap_or(Medida::ZERO);
+    let ay0 = no_movel.iter().map(|p| p.1).min().unwrap_or(Medida::ZERO);
+    let aba_x = (ax0.max(x0), ax1.min(x1));
+    if aba_x.1 <= aba_x.0 || ay0 >= y0 {
+        nao_cabe(construcoes, canto, &chave);
+        return;
+    }
+    // D' = D deslocada para dentro `y0` (a frente da prateleira). O lado de dentro é o que contém
+    // o fundo da prateleira (o meio da frente de trás): o de fora, do outro lado, é o triângulo
+    // que sai.
+    let dp = Ponto2::novo(d.pp.x, d.pp.y + y0);
+    let ds = Ponto2::novo(d.ps.x, d.ps.y + y0);
+    let fundo = (((x0.mm() + x1.mm()) / 2.0), y1.mm());
+    let dentro = if diagonal::valor_da_reta(dp, ds, fundo) >= 0.0 {
+        diagonal::Semiplano::Esquerdo
+    } else {
+        diagonal::Semiplano::Direito
+    };
+    let fora = match dentro {
+        diagonal::Semiplano::Esquerdo => diagonal::Semiplano::Direito,
+        diagonal::Semiplano::Direito => diagonal::Semiplano::Esquerdo,
+    };
+    let caixa_da_peca = [x0, x1, ay0, y1];
+    // O que fica da prateleira: se a diagonal come a peça inteira, não cabe.
+    if diagonal::recorte_alem_da_linha(caixa_da_peca, dp, ds, dentro).is_none() {
+        nao_cabe(construcoes, canto, &chave);
+        return;
+    }
+    // (a) A aba fora de `aba_x`, só no lado de dentro de D' (o lado de fora já sai em (b)).
+    let rect_a = [aba_x.1, x1, ay0, y0];
+    let contorno_a = if aba_x.1 < x1 {
+        diagonal::recorte_alem_da_linha(rect_a, dp, ds, dentro)
+    } else {
+        None
+    };
+    // (b) A parte da peça do lado de fora de D'.
+    let contorno_b = diagonal::recorte_alem_da_linha(caixa_da_peca, dp, ds, fora);
+    let trecho_p = construcoes[canto.passa].trecho;
+    let material = trecho_p.caixa.material_caixa;
+    let fita = Fita::Regra(pd.fita.caixa, trecho_p.caixa.material_fita_caixa);
+    let saiu = construcoes[canto.passa].nova_peca(
+        chave.clone(),
+        material,
+        ((x0, x1), (ay0, y1), (z0, z1)),
+        ori::DEITADA,
+        fita,
+        Eixo::X,
+    );
+    if !saiu {
+        return;
+    }
+    let Some(peca) = construcoes[canto.passa].pecas.get_mut(&chave) else {
+        return;
+    };
+    let fita_c1 = peca.chapa.fitas.c1;
+    // Os contornos saem em coordenadas locais da peça deitada: x = X − x0, y = Y − ay0.
+    let local = |contorno: Vec<Ponto2>| -> Vec<Ponto2> {
+        contorno
+            .into_iter()
+            .map(|q| Ponto2::novo(q.x - x0, q.y - ay0))
+            .collect()
+    };
+    if let Some(c) = contorno_a {
+        peca.chapa.usinagens.push(Usinagem::Recorte {
+            contorno: local(c),
+            origem: OrigemUsinagem::Receita,
+            fita: None,
+        });
+    }
+    if let Some(c) = contorno_b {
+        peca.chapa.usinagens.push(Usinagem::Recorte {
+            contorno: local(c),
+            origem: OrigemUsinagem::Receita,
+            fita: fita_c1,
+        });
     }
     feitas.insert(chave, canto.para);
 }
@@ -636,6 +971,7 @@ pub(crate) fn portas_de_canto(construcoes: &mut [Construcao<'_>], receita: &Rece
             .filter(|f| {
                 f.tipo == TipoFrente::PortaDeCanto
                     && !construcoes[t].ignorados.contains(&Ignorado::Frente(f.no))
+                    && !frente_no_canto_diagonal(&construcoes[t], f)
             })
             .cloned()
             .collect();
@@ -762,7 +1098,7 @@ fn porta_de_canto(construcoes: &mut [Construcao<'_>], receita: &Receita, t: usiz
     }
 
     // Folha de S: só no canto aberto compatível sem régua. No cego, sai só a folha de P.
-    if canto.tipo != TipoDeCanto::Aberto || !aberto_compativel(receita, i) {
+    if tipo_efetivo(receita, i) != TipoDeCanto::Aberto || !aberto_compativel(receita, i) {
         return;
     }
     if arredondar(canto.regua_efetiva()) > Medida::ZERO {
@@ -1056,6 +1392,413 @@ impl Construcao<'_> {
             canto_x1,
         });
     }
+}
+
+/// Os vãos de P que o canto diagonal `d` encosta: os que têm a borda de X no canto de P (`pp.x`).
+fn vaos_do_canto_diagonal_de_p(c: &Construcao<'_>, d: &Diagonal) -> Vec<u32> {
+    // O vão começa (ou acaba) na face de dentro da lateral: a folga entre a face de fora, onde
+    // está a quina de D, e o vão é a espessura da lateral (`m.e`), com 1 mm de tolerância.
+    let tol = c.m.e.mm() + 1.0;
+    let x_canto = d.pp.x.mm();
+    c.vaos
+        .iter()
+        .filter(|(_, g)| {
+            if x_canto < 1.0 {
+                g.x.0.mm() <= tol
+            } else {
+                g.x.1.mm() >= x_canto - tol
+            }
+        })
+        .map(|(no, _)| *no)
+        .collect()
+}
+
+/// O canto diagonal em que o trecho `t` é o que passa (`P`) e a geometria dele, se vale.
+fn diagonais_que_passam(receita: &Receita, t: usize) -> Vec<(usize, usize, Diagonal)> {
+    (0..receita.cantos.len())
+        .filter(|i| tipo_efetivo(receita, *i) == TipoDeCanto::Diagonal)
+        .filter_map(|i| {
+            let (passa, para) = par_do_canto(&receita.cantos[i], i);
+            (passa == t).then(|| geometria_do_diagonal(receita, i).map(|d| (i, para, d)))?
+        })
+        .collect()
+}
+
+/// A frente `f` do trecho `c` fica no canto diagonal (onda 3, 2.6): cobre um vão de P no canto
+/// (que sai como porta diagonal ou vira pendência) ou o vão de S junto do canto. Essas frentes não
+/// saem pelo caminho comum do trecho (`Construcao::frentes`).
+pub(crate) fn frente_no_canto_diagonal(c: &Construcao<'_>, f: &Frente) -> bool {
+    let t = usize::from(c.indice);
+    let receita = c.receita;
+    for (_, _, d) in diagonais_que_passam(receita, t) {
+        let de_p = vaos_do_canto_diagonal_de_p(c, &d);
+        if f.cobre.iter().any(|n| de_p.contains(n)) {
+            return true;
+        }
+    }
+    for i in 0..receita.cantos.len() {
+        if tipo_efetivo(receita, i) != TipoDeCanto::Diagonal {
+            continue;
+        }
+        let (passa, para) = par_do_canto(&receita.cantos[i], i);
+        if para != t || passa >= receita.trechos.len() {
+            continue;
+        }
+        let Ok(Some(g)) = vao_do_canto_de_s(c, receita.cantos[i].virada, ("", "")) else {
+            continue;
+        };
+        if f.cobre
+            .iter()
+            .any(|n| c.vaos.get(n).is_some_and(|v| sobrepoe(v, &g)))
+        {
+            return true;
+        }
+    }
+    false
+}
+
+/// O trecho `t` está num canto diagonal válido (ele passa ou para): o rodapé reto dele não sai, e
+/// o rodapé diagonal (2.4) sai só no trecho que passa (ver [`rodape_do_canto_diagonal`]).
+pub(crate) fn trecho_no_canto_diagonal(receita: &Receita, t: usize) -> bool {
+    (0..receita.cantos.len()).any(|i| {
+        tipo_efetivo(receita, i) == TipoDeCanto::Diagonal && {
+            let (passa, para) = par_do_canto(&receita.cantos[i], i);
+            (passa == t || para == t) && geometria_do_diagonal(receita, i).is_some()
+        }
+    })
+}
+
+/// O rodapé diagonal do trecho que passa (onda 3, 2.4): paralelo a D, recuado `recuo` para dentro,
+/// com a altura, o material, a fita e o veio do rodapé reto. Monta-se reto no quadro de P, com X
+/// de `−recuo` até `|D|`, e gira em torno de `pp` pelo ângulo de D (o giro vai para `giros`).
+fn rodape_do_canto_diagonal(
+    construcoes: &mut [Construcao<'_>],
+    receita: &Receita,
+    d: &Diagonal,
+    passa: usize,
+    giros: &mut BTreeMap<Chave, Transformacao>,
+) {
+    let c = &mut construcoes[passa];
+    let recuo = match c.trecho.caixa.base {
+        modelo::Base::Pes { recuo_rodape, .. } => arredondar(recuo_rodape),
+        modelo::Base::Rodape { recuo, .. } => arredondar(recuo),
+        modelo::Base::Chao | modelo::Base::Suspenso => return,
+    };
+    if c.m.zb <= Medida::ZERO {
+        return;
+    }
+    // Ao longo de D, do plano da face de fora da lateral de P (X = −recuo, a quina de dentro do
+    // rodapé cai ali) até o fim: a quina de fora do rodapé (recuada `recuo + efr`) fica no plano da
+    // face de fora da lateral de S, sem passar dele. Comprimento = |D| − efr.
+    let hipotenusa = (d.ps.x.mm() - d.pp.x.mm()).hypot(d.ps.y.mm() - d.pp.y.mm());
+    let fim = arredondar(Medida::de_mm(hipotenusa - c.m.efr.mm()).unwrap_or(Medida::ZERO)) - recuo;
+    let chave = Chave::no_trecho(c.indice, c.trecho.interior.no, Papel::Rodape, 0);
+    let material = c.trecho.caixa.material_frente;
+    let fita = Fita::Painel(
+        receita.padrao.fita.rodape,
+        c.trecho.caixa.material_fita_frente,
+    );
+    let zb = c.m.zb;
+    let efr = c.m.efr;
+    let ok = c.nova_peca(
+        chave.clone(),
+        material,
+        ((-recuo, fim), (recuo, recuo + efr), (Medida::ZERO, zb)),
+        ori::PAINEL_FRONTAL,
+        fita,
+        Eixo::X,
+    );
+    if !ok {
+        return;
+    }
+    let (qx, qy) = (d.pp.x.mm(), d.pp.y.mm());
+    let theta = (d.ps.y.mm() - qy).atan2(d.ps.x.mm() - qx).to_degrees();
+    let r = Transformacao::translacao(qx, qy, 0.0)
+        .compor(&Transformacao::rotacao_z(theta))
+        .compor(&Transformacao::translacao(-qx, -qy, 0.0));
+    giros.insert(chave, r);
+}
+
+/// As portas do canto diagonal válido (onda 3, 2.6): a porta de P (`Porta` do lado de P ou
+/// `PortaDeCanto`) sai reta no quadro F e gira para o plano de D. As demais frentes do canto
+/// seguem a regra do 2.6. Roda depois de [`portas_de_canto`] e grava o giro final em `giros`.
+pub(crate) fn portas_diagonais(
+    construcoes: &mut [Construcao<'_>],
+    receita: &Receita,
+    giros: &mut BTreeMap<Chave, Transformacao>,
+) {
+    for (i, canto) in receita.cantos.iter().enumerate() {
+        if tipo_efetivo(receita, i) != TipoDeCanto::Diagonal {
+            continue;
+        }
+        let Some(d) = geometria_do_diagonal(receita, i) else {
+            continue;
+        };
+        let (passa, para) = par_do_canto(canto, i);
+        if passa >= construcoes.len() || para >= construcoes.len() {
+            continue;
+        }
+        let nome_p = modelo::nome_do_trecho(passa);
+        let nome_s = modelo::nome_do_trecho(para);
+        rodape_do_canto_diagonal(construcoes, receita, &d, passa, giros);
+        let de_p = vaos_do_canto_diagonal_de_p(&construcoes[passa], &d);
+        let frentes_p: Vec<Frente> = construcoes[passa]
+            .trecho
+            .frentes
+            .iter()
+            .filter(|f| f.cobre.iter().any(|n| de_p.contains(n)))
+            .filter(|f| {
+                !construcoes[passa]
+                    .ignorados
+                    .contains(&Ignorado::Frente(f.no))
+            })
+            .cloned()
+            .collect();
+        for f in &frentes_p {
+            match f.tipo {
+                TipoFrente::Aberto => {}
+                TipoFrente::Porta { .. } | TipoFrente::PortaDeCanto => {
+                    porta_do_canto_diagonal(construcoes, receita, i, &d, (passa, para), f, giros);
+                }
+                _ => {
+                    construcoes[passa].pendencia(
+                        CodigoPendencia::FrenteInvalida,
+                        Some(Chave::no_trecho(
+                            construcoes[passa].indice,
+                            f.no,
+                            Papel::Porta,
+                            0,
+                        )),
+                        "no canto diagonal a frente é uma porta de abrir; ela não foi gerada"
+                            .into(),
+                    );
+                }
+            }
+        }
+        // Frentes de S que cobrem o vão de S junto do canto: nada sai (a porta do canto cobre).
+        let g_s = vao_do_canto_de_s(&construcoes[para], canto.virada, (&nome_p, &nome_s));
+        if let Ok(Some(g)) = g_s {
+            let frentes_s: Vec<Frente> = construcoes[para]
+                .trecho
+                .frentes
+                .iter()
+                .filter(|f| {
+                    f.tipo != TipoFrente::Aberto
+                        && !construcoes[para]
+                            .ignorados
+                            .contains(&Ignorado::Frente(f.no))
+                        && f.cobre.iter().any(|n| {
+                            construcoes[para]
+                                .vaos
+                                .get(n)
+                                .is_some_and(|v| sobrepoe(v, &g))
+                        })
+                })
+                .cloned()
+                .collect();
+            for f in &frentes_s {
+                construcoes[para].pendencia(
+                    CodigoPendencia::FrenteInvalida,
+                    Some(Chave::no_trecho(
+                        construcoes[para].indice,
+                        f.no,
+                        Papel::Porta,
+                        0,
+                    )),
+                    format!(
+                        "o vão de {nome_s} fica atrás da porta do canto diagonal; a frente não sai"
+                    ),
+                );
+            }
+        }
+    }
+}
+
+/// Uma porta do canto diagonal `i` (2.6): a folha reta no quadro F, a dobradiça, o puxador e o
+/// giro final `T_F ∘ R(Q, θ)` (que vai para `giros`).
+fn porta_do_canto_diagonal(
+    construcoes: &mut [Construcao<'_>],
+    receita: &Receita,
+    i: usize,
+    d: &Diagonal,
+    (passa, para): (usize, usize),
+    f: &Frente,
+    giros: &mut BTreeMap<Chave, Transformacao>,
+) {
+    let i_t = construcoes[passa].indice;
+    let chave = Chave::no_trecho(i_t, f.no, Papel::Porta, 0);
+    let virada = receita.cantos[i].virada;
+    let frente_invalida = |c: &mut Construcao<'_>, msg: &str| {
+        c.pendencia(
+            CodigoPendencia::FrenteInvalida,
+            Some(chave.clone()),
+            msg.to_string(),
+        );
+    };
+    if f.sobreposicao != Sobreposicao::Total {
+        frente_invalida(
+            &mut construcoes[passa],
+            "a porta do canto diagonal é de sobreposição total; ela não foi gerada",
+        );
+        return;
+    }
+    let [no] = f.cobre.as_slice() else {
+        frente_invalida(
+            &mut construcoes[passa],
+            "a porta do canto diagonal cobre um só vão; ela não foi gerada",
+        );
+        return;
+    };
+    let Some(g_p) = construcoes[passa].vaos.get(no).cloned() else {
+        frente_invalida(
+            &mut construcoes[passa],
+            "a porta do canto diagonal cobre um vão que não foi gerado",
+        );
+        return;
+    };
+    // Dobradiças do lado de P: a porta de `Porta { lado }` que é o lado de P (Dir: esquerdo; Esq:
+    // direito), e sempre a `PortaDeCanto`. A `ligacao` da `PortaDeCanto` não existe no diagonal.
+    let lado_de_p = match virada {
+        Lado::Direita => LadoPorta::Esquerda,
+        Lado::Esquerda => LadoPorta::Direita,
+    };
+    let do_lado_de_p = match f.tipo {
+        TipoFrente::Porta { lado } => lado == lado_de_p,
+        _ => true,
+    };
+    if f.tipo == TipoFrente::PortaDeCanto && f.ligacao.is_some() {
+        construcoes[passa].pendencia(
+            CodigoPendencia::ReceitaAdaptada,
+            Some(chave.clone()),
+            "a porta do canto diagonal não usa dobradiça de ligação".into(),
+        );
+    }
+    // Quadro F: P (a folha de P no seu quadro), ou S (no quadro de S, com a ponta `ps_s`).
+    let (f_idx, g_f, q, sinal, outra) = if do_lado_de_p {
+        (
+            passa,
+            g_p,
+            d.pp,
+            if matches!(virada, Lado::Direita) {
+                1.0
+            } else {
+                -1.0
+            },
+            d.ps,
+        )
+    } else {
+        let (nome_p, nome_s) = (modelo::nome_do_trecho(passa), modelo::nome_do_trecho(para));
+        let g_s = match vao_do_canto_de_s(&construcoes[para], virada, (&nome_p, &nome_s)) {
+            Ok(Some(g)) => g,
+            _ => {
+                frente_invalida(
+                    &mut construcoes[passa],
+                    &format!(
+                        "o vão de {nome_s} junto do canto não foi gerado; a porta do canto \
+                         diagonal não saiu"
+                    ),
+                );
+                return;
+            }
+        };
+        (
+            para,
+            g_s,
+            d.ps_s,
+            if matches!(virada, Lado::Direita) {
+                -1.0
+            } else {
+                1.0
+            },
+            d.pp_s,
+        )
+    };
+    let efr = construcoes[passa].m.efr;
+    let Some(cf) = construcoes[passa].caixa_da_frente(&[&g_f], Sobreposicao::Total) else {
+        return;
+    };
+    // W = |D| − 2·borda_externa, ao longo de v (o eixo que sai de Q para dentro do quadro F).
+    let comprimento_d = (d.pp.x.mm() - d.ps.x.mm()).hypot(d.pp.y.mm() - d.ps.y.mm());
+    let borda = arredondar(receita.padrao.folgas.borda_externa);
+    let w = arredondar(Medida::de_mm(comprimento_d - 2.0 * borda.mm()).unwrap_or(Medida::ZERO));
+    if w <= Medida::ZERO {
+        construcoes[passa].pendencia(
+            CodigoPendencia::MedidaImpossivel,
+            Some(chave.clone()),
+            format!(
+                "a porta do canto diagonal sairia com {} mm de comprimento; o canto é curto \
+                 demais para ela",
+                w.mm()
+            ),
+        );
+        return;
+    }
+    let (a, b) = if sinal > 0.0 {
+        (q.x + borda, q.x + borda + w)
+    } else {
+        (q.x - borda - w, q.x - borda)
+    };
+    let x_porta = (a.min(b), a.max(b));
+    let y_porta = (-efr, Medida::ZERO);
+    let saiu = construcoes[passa].nova_peca(
+        chave.clone(),
+        construcoes[passa].trecho.caixa.material_frente,
+        (x_porta, y_porta, cf.z),
+        ori::FRENTE,
+        Fita::Regra(
+            receita.padrao.fita.frentes,
+            construcoes[passa].trecho.caixa.material_fita_frente,
+        ),
+        Eixo::Z,
+    );
+    if !saiu {
+        return;
+    }
+    // Dobradiça na lateral de fora de F: a lateral mais longe de Q no quadro F.
+    let lim = LimitesFrente::de(&[&g_f]);
+    let centro = (g_f.x.0.mm() + g_f.x.1.mm()) / 2.0;
+    let (lado_dobradica, lateral) = if q.x.mm() <= centro {
+        (LadoDobradica::Direita, lim.dir.first().cloned())
+    } else {
+        (LadoDobradica::Esquerda, lim.esq.first().cloned())
+    };
+    if let Some(item) = f.dobradica {
+        match lateral {
+            Some(lateral) => construcoes[passa].intencoes.push(Intencao::Dobradica {
+                lateral,
+                porta: chave.clone(),
+                item,
+                sobreposicao: f.sobreposicao,
+            }),
+            None => construcoes[passa].pendencia(
+                CodigoPendencia::FrenteInvalida,
+                Some(chave.clone()),
+                "não há peça do lado das dobradiças para recebê-las".into(),
+            ),
+        }
+    }
+    if let Some(item) = f.puxador {
+        let em_baixo = matches!(construcoes[passa].trecho.caixa.base, modelo::Base::Suspenso);
+        construcoes[passa].intencoes.push(Intencao::Puxador {
+            frente: chave.clone(),
+            item,
+            alvo: AlvoPuxador::Porta {
+                dobradica: lado_dobradica,
+                em_baixo,
+            },
+        });
+    }
+    // Giro: leva v (+X ou −X, do quadro F) para a direção de D a partir de Q. A face de dentro
+    // (y = 0) cai sobre D.
+    let ang_v = if sinal > 0.0 { 0.0 } else { 180.0 };
+    let (ux, uy) = (outra.x.mm() - q.x.mm(), outra.y.mm() - q.y.mm());
+    let theta = uy.atan2(ux).to_degrees() - ang_v;
+    let (qx, qy) = (q.x.mm(), q.y.mm());
+    let r = Transformacao::translacao(qx, qy, 0.0)
+        .compor(&Transformacao::rotacao_z(theta))
+        .compor(&Transformacao::translacao(-qx, -qy, 0.0));
+    let t_f = receita.transformacao_do_trecho(f_idx);
+    giros.insert(chave, t_f.compor(&r));
 }
 
 #[cfg(test)]

@@ -79,4 +79,7 @@ pub use verificacao::{Achado, verificar, verificar_moveis};
 ///   Receitas sem elas geram o mesmo de antes.
 /// - 10: cabideiro no vão ([`Item::Cabideiro`](modelo::Item)): tubo e suportes. Receitas sem ele
 ///   geram o mesmo de antes.
-pub const VERSAO_MOTOR: u32 = 10;
+/// - 11: canto diagonal ([`TipoDeCanto::Diagonal`](modelo::TipoDeCanto)): base e tampo do trecho
+///   que para em trapézio, prateleira de canto até a diagonal e porta girada a 45°. Receitas sem
+///   ele geram o mesmo de antes.
+pub const VERSAO_MOTOR: u32 = 11;

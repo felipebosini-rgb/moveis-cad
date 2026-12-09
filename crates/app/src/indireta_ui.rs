@@ -4,8 +4,8 @@
 use std::time::{Duration, Instant};
 
 use slint::ComponentHandle;
-use vista3d::CameraVista;
 use vista3d::realista::{DiagnosticoDaIndireta, EstadoDaIndireta, OrigemDaMedida};
+use vista3d::{CameraVista, ModoVista};
 
 use crate::{Estado, Janela};
 
@@ -253,10 +253,21 @@ pub fn atualizar_texto(app: &Janela, e: &Estado) {
     );
 }
 
+/// O relógio da luz indireta só vale no modo Realista, com a opção ligada e a placa capaz: nos
+/// outros modos nada da indireta roda, então a parada da câmera não pede quadro extra nem o texto
+/// do botão precisa de atualização a cada tique.
+pub fn relogio_ativo(luz_indireta: bool, disponivel: bool, modo: ModoVista) -> bool {
+    luz_indireta && disponivel && modo == ModoVista::Realista
+}
+
 /// O relógio: dá a câmera por parada depois de [`PARADA_APOS`] sem mexer, pede o quadro que
 /// começa a acumular e acompanha a montagem da BVH.
 pub fn tique(app: &Janela, e: &mut Estado) {
-    if !e.realista.luz_indireta || !e.indireta_disponivel {
+    if !relogio_ativo(
+        e.realista.luz_indireta,
+        e.indireta_disponivel,
+        e.projeto.sessao.modo_vista(),
+    ) {
         return;
     }
     let pede = e.render.as_ref().is_some_and(|r| r.pede_novo_quadro());
@@ -406,6 +417,32 @@ mod testes {
             ),
             ""
         );
+    }
+
+    #[test]
+    fn o_relogio_da_indireta_so_corre_no_modo_realista_com_a_opcao_ligada_e_a_placa_capaz() {
+        // Revisão do PR 65, A2: com o padrão ligado, os modos que não são o Realista não pedem quadro
+        // extra a cada parada de câmera nem atualizam o texto a cada tique.
+        let todos = [
+            ModoVista::Sombreado,
+            ModoVista::SombreadoComArestas,
+            ModoVista::RaioX,
+            ModoVista::SoArestas,
+            ModoVista::Maquete {
+                variante: Default::default(),
+            },
+            ModoVista::Realista,
+        ];
+        for modo in todos {
+            assert_eq!(
+                relogio_ativo(true, true, modo),
+                modo == ModoVista::Realista,
+                "{modo:?}"
+            );
+            // Opção desligada ou placa sem compute: o relógio não corre em modo nenhum.
+            assert!(!relogio_ativo(false, true, modo), "{modo:?}");
+            assert!(!relogio_ativo(true, false, modo), "{modo:?}");
+        }
     }
 
     #[test]

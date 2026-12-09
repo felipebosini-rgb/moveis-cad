@@ -111,8 +111,14 @@ fn usinagem() -> BoxedStrategy<Usinagem> {
             profundidade,
             origem,
         });
-    let recorte = (prop::collection::vec(ponto(), 0..5), origem())
-        .prop_map(|(contorno, origem)| Usinagem::Recorte { contorno, origem });
+    let recorte =
+        (prop::collection::vec(ponto(), 0..5), origem()).prop_map(|(contorno, origem)| {
+            Usinagem::Recorte {
+                contorno,
+                origem,
+                fita: None,
+            }
+        });
     prop_oneof![4 => furo, 2 => rasgo, 1 => rebaixo, 1 => recorte].boxed()
 }
 

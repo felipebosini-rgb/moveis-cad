@@ -96,7 +96,7 @@ fn manifesto_tem_os_campos_combinados() {
         m,
         serde_json::json!({
             "formato": "axiordos-arq-projeto",
-            "versao_formato": 14,
+            "versao_formato": 15,
             "versao_programa": "0.1.0",
             "criado_em": "2026-11-30T00:53:20Z",
             "gravado_em": "2026-12-04T13:45:10Z",
@@ -186,8 +186,8 @@ fn versao_mais_nova_e_recusada_com_as_duas_versoes() {
         outro => panic!("{outro:?}"),
     }
     let texto = erro.to_string();
-    assert!(texto.contains("versão 15"), "{erro}");
-    assert!(texto.contains("(14)"), "{erro}");
+    assert!(texto.contains("versão 16"), "{erro}");
+    assert!(texto.contains("(15)"), "{erro}");
     assert!(texto.contains("atualize o programa"), "{erro}");
 }
 

@@ -402,7 +402,11 @@ fn prateleiras_das_cegas(cantos: &[Canto], indice: usize, prateleiras: u8) -> (u
             continue;
         }
         let quantidade = match c.tipo {
-            TipoDeCanto::Aberto => prateleiras.min(PRATELEIRAS_DO_CANTO_ABERTO),
+            // O diagonal (onda 3) ainda não tem tela própria: conta como o aberto, que é onde cai
+            // quando o motor o recusa. A tela do diagonal é do PR 2.
+            TipoDeCanto::Aberto | TipoDeCanto::Diagonal => {
+                prateleiras.min(PRATELEIRAS_DO_CANTO_ABERTO)
+            }
             TipoDeCanto::Cego => prateleiras,
         };
         match c.virada {

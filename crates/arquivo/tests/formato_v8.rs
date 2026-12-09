@@ -342,7 +342,7 @@ fn versao_15_e_recusada_com_o_aviso_de_versao_mais_nova() {
     for e in &mut entradas {
         if e.nome == "manifesto.json" {
             let mut m: serde_json::Value = serde_json::from_slice(&e.bytes).unwrap();
-            m["versao_formato"] = serde_json::json!(15);
+            m["versao_formato"] = serde_json::json!(16);
             e.bytes = serde_json::to_vec_pretty(&m).unwrap();
         }
     }
@@ -351,14 +351,14 @@ fn versao_15_e_recusada_com_o_aviso_de_versao_mais_nova() {
         matches!(
             erro,
             ErroPacote::VersaoMaisNova {
-                arquivo: 15,
-                programa: 14
+                arquivo: 16,
+                programa: 15
             }
         ),
         "{erro:?}"
     );
     assert!(
-        erro.to_string().contains("versão 15") && erro.to_string().contains("mais nova"),
+        erro.to_string().contains("versão 16") && erro.to_string().contains("mais nova"),
         "{erro}"
     );
 }

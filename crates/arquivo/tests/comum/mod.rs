@@ -777,6 +777,60 @@ pub fn projeto_completo_v14() -> Projeto {
     p
 }
 
+/// O projeto do exemplo da versão 15: o da 14 (com o aéreo de tamponamento) mais um móvel em L com
+/// canto diagonal (`TipoDeCanto::Diagonal`, cópia da torre `0x78` só com os dois primeiros trechos,
+/// a porta de canto e a ferragem de canto da versão 12) e uma fita no recorte de uma chapa da torre
+/// `0x78` (a fita branca, material `0x0c`), para que o exemplo v15 leve os dois itens novos gravados
+/// no arquivo.
+pub fn projeto_completo_v15() -> Projeto {
+    use modelo::{Id, Medida, Movel, OrigemUsinagem, Ponto2, TipoDeCanto, Usinagem};
+    fn fixo<T>(n: u128) -> Id<T> {
+        Id::de_uuid(Uuid::from_u128(n))
+    }
+    fn mm(v: f64) -> Medida {
+        Medida::de_mm(v).expect("medida")
+    }
+    let mut p = projeto_completo_v14();
+    let mut diagonal: Movel = p
+        .obter(fixo::<Movel>(0x78))
+        .expect("o móvel 0x78 existe")
+        .clone();
+    diagonal.nome = "Canto diagonal".into();
+    diagonal.ajustes = Vec::new();
+    diagonal.encostado_em = None;
+    // Um L: sem o terceiro trecho (o U da torre), o canto entre os dois primeiros é o diagonal.
+    let receita = diagonal.receita.as_mut().expect("o móvel 0x78 tem receita");
+    receita.trechos.truncate(2);
+    receita.cantos.truncate(1);
+    receita.cantos[0].tipo = TipoDeCanto::Diagonal;
+    let chapa: Id<modelo::Chapa> = p
+        .chapas_do_movel(fixo(0x78))
+        .next()
+        .map(|(id, _)| id)
+        .expect("a torre 0x78 tem chapas");
+    p.transacao("canto diagonal e fita do recorte", |tx| {
+        diagonal.numero = tx.alterar_meta(|m| {
+            let numero = m.proximo_numero_movel.max(1);
+            m.proximo_numero_movel = numero.saturating_add(1);
+            numero
+        });
+        tx.inserir_com_id(fixo(0x7b), diagonal)?;
+        tx.alterar(chapa, |c| {
+            c.usinagens.push(Usinagem::Recorte {
+                contorno: vec![
+                    Ponto2::novo(mm(0.0), mm(0.0)),
+                    Ponto2::novo(mm(100.0), mm(0.0)),
+                    Ponto2::novo(mm(100.0), mm(100.0)),
+                ],
+                origem: OrigemUsinagem::Receita,
+                fita: Some(fixo(0x0c)),
+            });
+        })
+    })
+    .expect("o canto diagonal e a fita do recorte entram no exemplo v15");
+    p
+}
+
 pub fn projeto_completo_v4() -> Projeto {
     use modelo::{
         DefinicaoDeVista, DirecaoCardeal, EscalaDaVista, EscopoDaVista, FormatoDaPrancha, Id,

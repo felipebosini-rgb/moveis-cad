@@ -38,7 +38,7 @@
 //!   móvel com rotação de 90° exata (geometria inteira de [`crate::geometria`]).
 //! - Distância exatamente igual ao limite não é aviso.
 
-use modelo::{Borda, Chapa, Face, Id, Medida, OrigemUsinagem, RegraFuracao, Usinagem};
+use modelo::{Borda, Chapa, Face, Id, Medida, OrigemUsinagem, Papel, RegraFuracao, Usinagem};
 
 use crate::geometria::{ChapaNoEspaco, Direcao, Eixo, sinal_centros};
 
@@ -73,14 +73,16 @@ pub(super) fn conferir(conf: &Conferencia<'_>, vista: &Vista<'_>, saida: &mut Sa
                 if let Some(texto) = furo_de_borda_fino(chapa, *face, *y, *diametro, sobra) {
                     finos.adicionar(objetos_da_usinagem(id, u), texto);
                 }
-            } else if let Some(texto) = furo_perto(
-                chapa,
-                *face,
-                (*x, *y, *diametro),
-                limite,
-                &eixos_cobertos(conf, id, chapa, *origem, *face, *x, *y),
-                isencao_do_caneco(conf, id, chapa, *origem, *diametro),
-            ) {
+            } else if !caneco_de_porta_diagonal(conf, chapa, *face, *origem, *diametro)
+                && let Some(texto) = furo_perto(
+                    chapa,
+                    *face,
+                    (*x, *y, *diametro),
+                    limite,
+                    &eixos_cobertos(conf, id, chapa, *origem, *face, *x, *y),
+                    isencao_do_caneco(conf, id, chapa, *origem, *diametro),
+                )
+            {
                 perto.adicionar(objetos_da_usinagem(id, u), texto);
             }
         }
@@ -206,6 +208,39 @@ fn isencao_do_caneco(
     let borda = porta.face_com_normal(lado).borda()?;
     let afastamento = ferragem.afastamento.unwrap_or(distancia_caneco_borda);
     Some((borda, dobro(afastamento) - i64::from(diametro.um())))
+}
+
+/// O caneco de uma dobradiça numa porta que não está a múltiplos de 90° (o canto diagonal): a
+/// geometria da chapa não fecha no quadro do móvel ([`ChapaNoEspaco::de_chapa`] falha), então não
+/// dá para achar a borda do lado das dobradiças. Isenta o furo de caneco (o diâmetro da regra) na
+/// face principal de uma porta cuja ferragem é `DobradicaCaneco`. Porta reta não entra aqui: segue
+/// [`isencao_do_caneco`].
+fn caneco_de_porta_diagonal(
+    conf: &Conferencia<'_>,
+    chapa: &Chapa,
+    face: Face,
+    origem: OrigemUsinagem,
+    diametro: Medida,
+) -> bool {
+    if chapa.papel != Papel::Porta || face != Face::Principal {
+        return false;
+    }
+    if ChapaNoEspaco::de_chapa(chapa).is_ok() {
+        return false;
+    }
+    let OrigemUsinagem::Ferragem(f) = origem else {
+        return false;
+    };
+    let Some(ferragem) = conf.projeto.ferragens().obter(f) else {
+        return false;
+    };
+    matches!(
+        conf.item(ferragem),
+        Some(item) if matches!(
+            &item.regra,
+            RegraFuracao::DobradicaCaneco(r) if r.diametro_caneco == diametro
+        )
+    )
 }
 
 /// As bordas da chapa cobertas por outra chapa da mesma ferragem: as de normal no eixo da

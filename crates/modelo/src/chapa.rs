@@ -290,6 +290,7 @@ mod testes {
         Usinagem::Recorte {
             contorno: pontos.iter().map(|&(x, y)| ponto(x, y)).collect(),
             origem: OrigemUsinagem::Receita,
+            fita: None,
         }
     }
 

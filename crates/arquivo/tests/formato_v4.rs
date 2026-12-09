@@ -470,10 +470,10 @@ fn abrir_arquivo_de_versao_anterior_avisa_da_primeira_gravacao() {
     let relogio = RelogioFalso::novo();
     let caminho = pasta.caminho("obra.axarq");
     assert_eq!(
-        VERSAO_FORMATO, 14,
+        VERSAO_FORMATO, 15,
         "atualizar o exemplo da versão atual abaixo"
     );
-    fs::copy(dados("exemplo-v14.axarq"), &caminho).unwrap();
+    fs::copy(dados("exemplo-v15.axarq"), &caminho).unwrap();
     let mut cfg = configuracao(&relogio);
     cfg.conteiner = std::sync::Arc::new(ConteinerZip);
     let a = aberto(Documento::abrir(&caminho, cfg).unwrap());

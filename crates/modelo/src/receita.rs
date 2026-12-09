@@ -519,6 +519,10 @@ pub enum Passa {
 pub enum TipoDeCanto {
     Cego,
     Aberto,
+    /// Módulo de canto com frente a 45° (uma porta girada que liga a quina de fora de P à quina
+    /// de fora de S). Sem régua: a régua gravada não vale ([`Canto::regua_efetiva`]). O motor é
+    /// que confere se o móvel serve; quando não serve, o canto sai como aberto, com pendência.
+    Diagonal,
 }
 
 /// Maior folga de régua de um canto, em mm (ver [`Canto::regua`]).
@@ -571,17 +575,21 @@ pub struct Canto {
     pub tipo: TipoDeCanto,
     /// Folga entre a frente do que passa e o que para (0 = encostado). Entre 0 e
     /// [`REGUA_MAXIMA_MM`]. No canto aberto é a coluna de canto: a mesma folga e a mesma peça do
-    /// cego ([`Canto::regua_efetiva`]). Fica gravada nos dois tipos (voltar a cego recupera o
-    /// valor).
+    /// cego ([`Canto::regua_efetiva`]). No canto diagonal não vale (a régua efetiva é zero).
+    /// Fica gravada nos três tipos (voltar a cego ou aberto recupera o valor).
     pub regua: Medida,
 }
 
 impl Canto {
-    /// A folga que vale na geometria: `regua` nos dois tipos de canto (no aberto é a coluna de
-    /// canto, a mesma folga e a mesma peça do cego, ao lado do reforço).
+    /// A folga que vale na geometria: `regua` no cego e no aberto (no aberto é a coluna de canto,
+    /// a mesma folga e a mesma peça do cego, ao lado do reforço); zero no diagonal, que não tem
+    /// régua (a frente a 45° encosta na quina).
     #[must_use]
     pub fn regua_efetiva(&self) -> Medida {
-        self.regua
+        match self.tipo {
+            TipoDeCanto::Cego | TipoDeCanto::Aberto => self.regua,
+            TipoDeCanto::Diagonal => Medida::ZERO,
+        }
     }
 }
 

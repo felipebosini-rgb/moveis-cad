@@ -33,6 +33,7 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::catalogo::Material;
 use crate::id::Id;
 use crate::medida::{Medida, Ponto2, Ponto3};
 use crate::movel::FerragemAplicada;
@@ -216,6 +217,10 @@ pub enum Usinagem {
     Recorte {
         contorno: Vec<Ponto2>,
         origem: OrigemUsinagem,
+        /// Fita das arestas que o recorte cria na borda da peça (as arestas do contorno que não
+        /// ficam sobre o retângulo da chapa); `None` sem fita.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        fita: Option<Id<Material>>,
     },
 }
 

@@ -21,6 +21,7 @@ use modelo::{Chave, Frente, LadoPorta, Medida, Papel, Sobreposicao, Tamanho, Tip
 
 use crate::geometria::{Eixo, Faixas};
 use crate::medidas::{arredondar, dividir, meio, metade, mm};
+use crate::motor::canto;
 use crate::motor::construcao::{Construcao, Fita};
 use crate::motor::intencao::{AlvoPuxador, Intencao, LadoDobradica};
 use crate::motor::interior::{Limite, VaoGeo};
@@ -113,8 +114,8 @@ impl Construcao<'_> {
                 continue;
             }
             // A porta de canto sai no passo do canto (`canto::portas_de_canto`), depois das
-            // prateleiras de canto.
-            if f.tipo == TipoFrente::PortaDeCanto {
+            // prateleiras de canto. Frente no canto diagonal sai no passo `portas_diagonais`.
+            if f.tipo == TipoFrente::PortaDeCanto || canto::frente_no_canto_diagonal(self, f) {
                 continue;
             }
             let chave_frente = Chave::no_trecho(self.indice, f.no, Papel::Porta, 0);

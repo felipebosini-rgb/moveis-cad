@@ -402,8 +402,8 @@ fn prateleiras_das_cegas(cantos: &[Canto], indice: usize, prateleiras: u8) -> (u
             continue;
         }
         let quantidade = match c.tipo {
-            // O diagonal (onda 3) ainda não tem tela própria: conta como o aberto, que é onde cai
-            // quando o motor o recusa. A tela do diagonal é do PR 2.
+            // O diagonal que o motor recusa cai no aberto, e as prateleiras das partes cegas
+            // seguem essa regra.
             TipoDeCanto::Aberto | TipoDeCanto::Diagonal => {
                 prateleiras.min(PRATELEIRAS_DO_CANTO_ABERTO)
             }
@@ -1034,6 +1034,139 @@ fn balcao_cego_com_canto_magico(
     r
 }
 
+/// Um módulo de canto diagonal (onda 3): A passa e tem o interior de `prateleiras` prateleiras
+/// reguláveis, coberto por uma porta de uma folha (`Porta { Esquerda }`, com a dobradiça e o
+/// puxador de `f`, sem dobradiça de ligação); B para, é uma raiz livre, vazia e sem frente. O canto
+/// é `Diagonal` com régua 0, e os dois trechos têm tampo inteiro (exigido pelo diagonal). Os nós
+/// saem de 0, como em [`modulo_de_porta_em_l`].
+fn modulo_diagonal(
+    molde: &Receita,
+    f: &FerragensPartida,
+    d: &DadosDoPonto,
+    dims: Dimensoes,
+    prateleiras: u8,
+) -> Receita {
+    let mut padrao = molde.padrao.clone();
+    padrao.regua_de_canto = d.regua;
+    let mut proximo = 0;
+    let mut trechos = Vec::new();
+    for (i, largura) in dims.larguras.iter().enumerate() {
+        let mut caixa = molde.trechos[0].caixa.clone();
+        caixa.largura = *largura;
+        caixa.altura = dims.altura;
+        caixa.profundidade = dims.profundidade;
+        caixa.tampo = Tampo::Inteiro;
+        let raiz = no_novo(&mut proximo);
+        let (itens, frentes) = if i == 0 {
+            let mut itens = Vec::new();
+            if prateleiras > 0 {
+                itens.push(modelo::Item::PrateleirasRegulaveis {
+                    no: no_novo(&mut proximo),
+                    quantidade: prateleiras,
+                    recuo: molde.padrao.recuo_prateleira,
+                });
+            }
+            let frente = Frente {
+                no: no_novo(&mut proximo),
+                cobre: vec![raiz],
+                tipo: TipoFrente::Porta {
+                    lado: LadoPorta::Esquerda,
+                },
+                sobreposicao: Sobreposicao::Total,
+                dobradica: f.dobradica,
+                puxador: f.puxador,
+                pistao: None,
+                ligacao: None,
+                correr: None,
+            };
+            (itens, vec![frente])
+        } else {
+            (Vec::new(), Vec::new())
+        };
+        trechos.push(Trecho {
+            acabamentos: Default::default(),
+            caixa,
+            interior: Vao {
+                no: raiz,
+                conteudo: Conteudo::Livre(itens),
+            },
+            frentes,
+        });
+    }
+    Receita {
+        motor: chapas::VERSAO_MOTOR,
+        trechos,
+        cantos: vec![Canto {
+            virada: Lado::Direita,
+            passa: Passa::Primeiro,
+            tipo: TipoDeCanto::Diagonal,
+            regua: Medida::ZERO,
+        }],
+        padrao,
+        proximo_no: proximo,
+    }
+}
+
+/// Balcão de canto diagonal (onda 3): A 900 passa e B 340 para, de balcão de 720 × 560, a 45°
+/// (B = A − profundidade). Ver [`modulo_diagonal`].
+fn balcao_diagonal(m: &MateriaisPartida, f: &FerragensPartida, d: &DadosDoPonto) -> Receita {
+    let [largura_a, largura_b, _] = d.larguras;
+    modulo_diagonal(
+        &balcao(m, f),
+        f,
+        d,
+        Dimensoes {
+            larguras: vec![
+                largura_a.unwrap_or(mm(900.0)),
+                largura_b.unwrap_or(mm(340.0)),
+            ],
+            altura: d.altura.unwrap_or(mm(720.0)),
+            profundidade: d.profundidade.unwrap_or(mm(560.0)),
+        },
+        1,
+    )
+}
+
+/// Aéreo de canto diagonal (onda 3): A 600 passa e B 250 para, de aéreo de 700 × 350 a 45°,
+/// suspenso com a base a 1500 mm. A tem 2 prateleiras sob a porta. Ver [`modulo_diagonal`].
+fn aereo_diagonal(m: &MateriaisPartida, f: &FerragensPartida, d: &DadosDoPonto) -> Receita {
+    let [largura_a, largura_b, _] = d.larguras;
+    modulo_diagonal(
+        &aereo(m, f),
+        f,
+        d,
+        Dimensoes {
+            larguras: vec![
+                largura_a.unwrap_or(mm(600.0)),
+                largura_b.unwrap_or(mm(250.0)),
+            ],
+            altura: d.altura.unwrap_or(mm(700.0)),
+            profundidade: d.profundidade.unwrap_or(mm(350.0)),
+        },
+        2,
+    )
+}
+
+/// Roupeiro de canto diagonal (onda 3): A 1000 passa e B 400 para, de torre de 2200 × 600 a 45°.
+/// A tem 4 prateleiras sob a porta. Ver [`modulo_diagonal`].
+fn roupeiro_diagonal(m: &MateriaisPartida, f: &FerragensPartida, d: &DadosDoPonto) -> Receita {
+    let [largura_a, largura_b, _] = d.larguras;
+    modulo_diagonal(
+        &torre(m, f),
+        f,
+        d,
+        Dimensoes {
+            larguras: vec![
+                largura_a.unwrap_or(mm(1000.0)),
+                largura_b.unwrap_or(mm(400.0)),
+            ],
+            altura: d.altura.unwrap_or(mm(2200.0)),
+            profundidade: d.profundidade.unwrap_or(mm(600.0)),
+        },
+        4,
+    )
+}
+
 /// Closet em L sem portas (onda 1): A 1600 passa, B 1200 para, de torre, com canto aberto. Sem
 /// frentes. O meio do A vira duas colunas: a de cabideiro e a de gavetas (a de cabideiro com
 /// maleiro, e a de gavetas com maleiro, 2 prateleiras e o gaveteiro de 3 gavetas embaixo, a
@@ -1236,6 +1369,9 @@ fn receita_do_ponto(
             balcao_de_canto_com_carrossel(m, f, dados)
         }
         (PontoDePartida::BalcaoCegoComCantoMagico, _) => balcao_cego_com_canto_magico(m, f, dados),
+        (PontoDePartida::BalcaoDiagonal, _) => balcao_diagonal(m, f, dados),
+        (PontoDePartida::AereoDiagonal, _) => aereo_diagonal(m, f, dados),
+        (PontoDePartida::RoupeiroDiagonal, _) => roupeiro_diagonal(m, f, dados),
         (PontoDePartida::ClosetEmL, Some(i)) => closet_em_l(m, f, i, dados),
         (PontoDePartida::EstanteEmL, _) => estante_em_l(m, f, dados),
         (PontoDePartida::BancadaBanheiroEmL, _) => bancada_banheiro_em_l(m, f, dados),
@@ -1472,6 +1608,9 @@ fn conferir_larguras_do_canto(
     d: &DadosDoPonto,
     partida: PontoDePartida,
 ) -> Result<(), ErroEdicao> {
+    if partida.diagonal() {
+        return conferir_larguras_do_diagonal(receita);
+    }
     let e = d.espessura_caixa;
     for (i, trecho) in receita.trechos.iter().enumerate() {
         let (esq, dir) = cegas_do_trecho(
@@ -1508,6 +1647,39 @@ fn conferir_larguras_do_canto(
                 minimo.mm().round() as i64
             )));
         }
+    }
+    Ok(())
+}
+
+/// As larguras do canto diagonal (onda 3): o trecho que passa (A) tem de passar da profundidade do
+/// que para (t = wA − dB > 0), e o que para (B) tem de ter pelo menos
+/// `LARGURA_MINIMA_DO_TRECHO_QUE_PARA`. Não há parte cega no diagonal, então a regra do canto
+/// aberto e a do cego não valem aqui. Recusa com a frase de qual trecho e de quanto.
+fn conferir_larguras_do_diagonal(receita: &Receita) -> Result<(), ErroEdicao> {
+    let Some(canto) = receita.cantos.first() else {
+        return Ok(());
+    };
+    let (passa, para) = match canto.passa {
+        Passa::Primeiro => (0, 1),
+        Passa::Segundo => (1, 0),
+    };
+    let (Some(p), Some(s)) = (receita.trechos.get(passa), receita.trechos.get(para)) else {
+        return Ok(());
+    };
+    let profundidade_de_s = s.caixa.profundidade.mm().round() as i64;
+    if p.caixa.largura <= s.caixa.profundidade {
+        return Err(ErroEdicao::Canto(format!(
+            "a largura {} precisa passar da profundidade ({profundidade_de_s} mm) para o canto \
+             diagonal",
+            modelo::nome_do_trecho(passa)
+        )));
+    }
+    if s.caixa.largura < LARGURA_MINIMA_DO_TRECHO_QUE_PARA {
+        return Err(ErroEdicao::Canto(format!(
+            "a largura {} precisa ter pelo menos {} mm para o canto diagonal",
+            modelo::nome_do_trecho(para),
+            LARGURA_MINIMA_DO_TRECHO_QUE_PARA.mm().round() as i64
+        )));
     }
     Ok(())
 }
@@ -2706,8 +2878,9 @@ impl Sessao {
         };
         // Porta única ou par: a que o motor gera mais larga que o limite vira par. A conta roda num
         // projeto de tentativa, com a porta única em todas as frentes; o real recebe só os pares.
-        // Só L e U têm trechos com canto; o reto não usa `pares`, então não gasta a tentativa.
-        let pares = if partida.trechos() > 1 {
+        // Só L e U têm trechos com canto; o reto não usa `pares`, então não gasta a tentativa. O
+        // diagonal (onda 3) tem uma porta só por desenho: não passa pelo par.
+        let pares = if partida.trechos() > 1 && !partida.diagonal() {
             let mut tentativa = self.projeto.clone();
             match inserir_no(&mut tentativa, &[]) {
                 Ok((movel_t, _)) => frentes_com_porta_larga(&mut tentativa, movel_t),

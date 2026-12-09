@@ -2657,10 +2657,22 @@ pub enum PontoDePartida {
     /// coberta pela porta de canto (só a folha de A; no cego não há dobradiça de ligação). B é o
     /// trecho do balcão em L, com 1 prateleira e portas.
     BalcaoCegoComCantoMagico,
+    /// Balcão de canto diagonal (onda 3): A 900 passa, B 340 para à direita, de balcão de 720 × 560
+    /// com canto diagonal a 45°. A tem 1 prateleira regulável coberta por uma porta de uma folha
+    /// (dobradiça e puxador); B é uma raiz livre, vazia e sem frente. Ver `modulo_diagonal`.
+    BalcaoDiagonal,
+    /// Aéreo de canto diagonal (onda 3): A 600 passa, B 250 para à direita, de aéreo de 700 × 350
+    /// suspenso com a base a 1500 mm. A tem 2 prateleiras reguláveis, coberta por uma porta de uma
+    /// folha; B é vazio e sem frente. Ver `modulo_diagonal`.
+    AereoDiagonal,
+    /// Roupeiro de canto diagonal (onda 3): A 1000 passa, B 400 para à direita, de torre de 2200 ×
+    /// 600 com canto diagonal a 45°. A tem 4 prateleiras reguláveis, coberta por uma porta de uma
+    /// folha; B é vazio e sem frente. Ver `modulo_diagonal`.
+    RoupeiroDiagonal,
 }
 
 impl PontoDePartida {
-    pub const TODOS: [PontoDePartida; 22] = [
+    pub const TODOS: [PontoDePartida; 25] = [
         PontoDePartida::Balcao,
         PontoDePartida::Aereo,
         PontoDePartida::Torre,
@@ -2683,6 +2695,9 @@ impl PontoDePartida {
         PontoDePartida::AereoDeCantoPortaEmL,
         PontoDePartida::BalcaoDeCantoComCarrossel,
         PontoDePartida::BalcaoCegoComCantoMagico,
+        PontoDePartida::BalcaoDiagonal,
+        PontoDePartida::AereoDiagonal,
+        PontoDePartida::RoupeiroDiagonal,
     ];
 
     /// Quantos trechos o ponto de partida monta: 1 para os retos, 2 para o L e 3 para o U (F2b).
@@ -2699,7 +2714,10 @@ impl PontoDePartida {
             | Self::BalcaoDeCantoPortaEmL
             | Self::AereoDeCantoPortaEmL
             | Self::BalcaoDeCantoComCarrossel
-            | Self::BalcaoCegoComCantoMagico => 2,
+            | Self::BalcaoCegoComCantoMagico
+            | Self::BalcaoDiagonal
+            | Self::AereoDiagonal
+            | Self::RoupeiroDiagonal => 2,
             Self::RoupeiroEmU => 3,
             _ => 1,
         }
@@ -2714,6 +2732,16 @@ impl PontoDePartida {
                 | Self::Nicho
                 | Self::AereoEmL
                 | Self::AereoDeCantoPortaEmL
+                | Self::AereoDiagonal
+        )
+    }
+
+    /// É um dos pontos de canto diagonal (onda 3): o canto a 45° (ou o da régua fora de 45°,
+    /// que dá a pendência do ângulo). Os três são em L.
+    pub fn diagonal(self) -> bool {
+        matches!(
+            self,
+            Self::BalcaoDiagonal | Self::AereoDiagonal | Self::RoupeiroDiagonal
         )
     }
 
@@ -2723,9 +2751,11 @@ impl PontoDePartida {
     /// seja, 2200 − altura (1850 com os 350 de fábrica).
     pub fn altura_de_instalacao(self, altura_da_caixa: f64) -> f64 {
         match self {
-            Self::Aereo | Self::Nicho | Self::AereoEmL | Self::AereoDeCantoPortaEmL => {
-                ALTURA_DA_BASE_DO_AEREO
-            }
+            Self::Aereo
+            | Self::Nicho
+            | Self::AereoEmL
+            | Self::AereoDeCantoPortaEmL
+            | Self::AereoDiagonal => ALTURA_DA_BASE_DO_AEREO,
             // Uma caixa mais alta que 2200 mm não afunda no piso: fica apoiada nele.
             Self::AereoBasculante => (TOPO_DOS_AEREOS - altura_da_caixa).max(0.0),
             _ => 0.0,
@@ -2766,6 +2796,9 @@ impl PontoDePartida {
             PontoDePartida::AereoDeCantoPortaEmL => "Aéreo de canto com porta em L",
             PontoDePartida::BalcaoDeCantoComCarrossel => "Balcão de canto com carrossel",
             PontoDePartida::BalcaoCegoComCantoMagico => "Balcão cego com canto mágico",
+            PontoDePartida::BalcaoDiagonal => "Balcão de canto diagonal",
+            PontoDePartida::AereoDiagonal => "Aéreo de canto diagonal",
+            PontoDePartida::RoupeiroDiagonal => "Roupeiro de canto diagonal",
         }
     }
 
@@ -2807,12 +2840,15 @@ impl PontoDePartida {
             | PontoDePartida::BalcaoDeCantoPortaEmL
             | PontoDePartida::AereoDeCantoPortaEmL
             | PontoDePartida::BalcaoDeCantoComCarrossel
-            | PontoDePartida::BalcaoCegoComCantoMagico => CozinhaEmL,
+            | PontoDePartida::BalcaoCegoComCantoMagico
+            | PontoDePartida::BalcaoDiagonal
+            | PontoDePartida::AereoDiagonal => CozinhaEmL,
             PontoDePartida::RoupeiroDeCorrer
             | PontoDePartida::RoupeiroEmL
             | PontoDePartida::RoupeiroEmU
             | PontoDePartida::RoupeiroEmLDeCorrer
-            | PontoDePartida::ClosetEmL => Dormitorio,
+            | PontoDePartida::ClosetEmL
+            | PontoDePartida::RoupeiroDiagonal => Dormitorio,
             PontoDePartida::Nicho | PontoDePartida::EstanteEmL => SalaEEscritorio,
             PontoDePartida::BancadaBanheiroEmL => Banheiro,
         }

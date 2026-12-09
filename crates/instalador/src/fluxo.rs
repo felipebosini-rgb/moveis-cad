@@ -15,6 +15,7 @@ use std::path::{Path, PathBuf};
 
 use crate::erro::{Codigo, Erro};
 use crate::local::{Escopo, MARGEM_DE_ESPACO};
+use crate::processo::{CODIGO_CONCLUIDO, CODIGO_ERRO, CODIGO_FECHADO_SEM_CONCLUIR};
 use crate::pacote::COMPONENTE_OBRIGATORIO;
 use crate::transacao::{
     Andamento, PedidoAtualizar, PedidoDesinstalar, PedidoInstalar, PedidoReparar, Relatorio,
@@ -898,6 +899,20 @@ impl Fluxo {
     /// Há operação rodando (ou sendo desfeita depois de um cancelamento).
     pub fn em_curso(&self) -> bool {
         self.execucao.is_some()
+    }
+
+    /// Código de saída do processo ao fechar (N2). Só a última operação concluída vale 0 (o pai
+    /// então pode apagar a configuração, se a desinstalação pediu); a tela de erro sai com
+    /// `CODIGO_ERRO`; o resto (Cancelar, Fechar sem operação, X fora de operação) sai com
+    /// `CODIGO_FECHADO_SEM_CONCLUIR`.
+    pub fn codigo_de_saida(&self) -> u32 {
+        if self.relatorio.is_some() {
+            CODIGO_CONCLUIDO
+        } else if self.tela == Tela::Erro {
+            CODIGO_ERRO
+        } else {
+            CODIGO_FECHADO_SEM_CONCLUIR
+        }
     }
 
     pub fn cancelando(&self) -> bool {
@@ -2292,6 +2307,56 @@ mod testes {
                 abrir_programa: None
             })
         );
+    }
+
+    /// N2 (antes, sonda n1): Fechar na tela de Erro da desinstalação não pode sair com sucesso.
+    #[test]
+    fn fechar_no_erro_da_desinstalacao_sai_com_codigo_de_erro() {
+        let mut f = manutencao_confirmando("1.2.0", Operacao::Desinstalar);
+        assert!(matches!(f.acionar(Gesto::Confirmar), Some(Comando::Desinstalar(_))));
+        f.evento(Evento::Falhou(Erro::new(Codigo::Arquivo, "falha")));
+        assert_eq!(f.tela(), Tela::Erro);
+        assert_eq!(
+            f.acionar(Gesto::Fechar),
+            Some(Comando::Fechar {
+                abrir_programa: None
+            })
+        );
+        assert_eq!(f.codigo_de_saida(), CODIGO_ERRO);
+    }
+
+    /// N2 (antes, sonda n1b): Cancelar, esperar o desfazer e Fechar não contam como sucesso.
+    #[test]
+    fn cancelar_e_fechar_depois_saem_com_codigo_de_fechado() {
+        let mut f = manutencao_confirmando("1.2.0", Operacao::Desinstalar);
+        assert!(matches!(f.acionar(Gesto::Confirmar), Some(Comando::Desinstalar(_))));
+        assert_eq!(f.acionar(Gesto::Cancelar), Some(Comando::CancelarOperacao));
+        f.evento(Evento::Falhou(Erro::new(Codigo::Cancelado, "cancelado")));
+        assert!(!f.em_curso());
+        assert_eq!(f.tela(), Tela::Manutencao);
+        assert!(matches!(f.acionar(Gesto::Fechar), Some(Comando::Fechar { .. })));
+        assert_eq!(f.codigo_de_saida(), CODIGO_FECHADO_SEM_CONCLUIR);
+    }
+
+    /// N2: só a operação concluída sai com 0 (e então o pai pode apagar a configuração).
+    #[test]
+    fn so_desinstalacao_concluida_sai_com_codigo_de_sucesso() {
+        let mut f = manutencao_confirmando("1.2.0", Operacao::Desinstalar);
+        assert_eq!(f.codigo_de_saida(), CODIGO_FECHADO_SEM_CONCLUIR);
+        assert!(f.acionar(Gesto::Confirmar).is_some());
+        assert_eq!(f.codigo_de_saida(), CODIGO_FECHADO_SEM_CONCLUIR);
+        f.evento(Evento::Concluido(relatorio()));
+        assert_eq!(f.tela(), Tela::Fim);
+        assert_eq!(f.codigo_de_saida(), CODIGO_CONCLUIDO);
+    }
+
+    /// N2: Fechar sem operação (Manutenção ou boas-vindas) não é sucesso.
+    #[test]
+    fn fechar_sem_operacao_sai_com_codigo_de_fechado() {
+        let f = Fluxo::novo(entrada(10 * GB, Some("1.2.0"), true));
+        assert_eq!(f.codigo_de_saida(), CODIGO_FECHADO_SEM_CONCLUIR);
+        let f = Fluxo::novo(entrada(10 * GB, None, true));
+        assert_eq!(f.codigo_de_saida(), CODIGO_FECHADO_SEM_CONCLUIR);
     }
 
     #[test]

@@ -18,9 +18,10 @@ use std::time::Duration;
 use instalador::fluxo::{self, Aba, Comando, Evento, Fluxo, Gesto, Operacao, Situacao, Tela};
 use instalador::instalacao::Instalacao;
 use instalador::local::{self, Ambiente, Escopo};
-use instalador::pacote::{NOME_PROGRAMA, Pacote};
+use instalador::pacote::{NOME_INSTALADOR, NOME_PROGRAMA, Pacote};
 use instalador::processo::{
-    self, AberturaDoPrograma, CODIGO_CONCLUIDO_ABRIR_PROGRAMA, CODIGO_ERRO, ErroProcesso,
+    self, AberturaDoPrograma, CODIGO_CONCLUIDO_ABRIR_PROGRAMA, CODIGO_ERRO,
+    CODIGO_FECHADO_SEM_CONCLUIR, ErroProcesso,
     FimDoFilho,
 };
 use instalador::sistema::{self, Sistema};
@@ -194,9 +195,8 @@ fn recomecar() {
     let (fluxo, entrada) = fluxo_inicial(&inicio);
     com_ponte(|p| {
         p.fluxo = fluxo;
-        let _ = p.janela.set_versao(versao_da(&entrada).into());
-        let _ = p
-            .janela
+        p.janela.set_versao(versao_da(&entrada).into());
+        p.janela
             .set_versao_nova(entrada.pacote.versao.clone().into());
     });
     atualizar();
@@ -673,12 +673,9 @@ pub fn opcoes_do_comando(comando: &Comando) -> Vec<String> {
 }
 
 /// Os argumentos do relançamento elevado de uma operação: `--elevado --acao <op> --pasta <p>`
-/// e as opções que a operação usa. `copia` indica que o processo é a cópia temporária.
-pub fn argumentos_de_relancamento(
-    comando: &Comando,
-    copia: bool,
-    pacote: Option<&Path>,
-) -> Option<Vec<String>> {
+/// e as opções que a operação usa. O filho elevado não leva `--pacote`: usa o pacote que vem
+/// dentro do próprio executável (N5), e o `main` recusa `--pacote` num processo elevado.
+pub fn argumentos_de_relancamento(comando: &Comando) -> Option<Vec<String>> {
     let acao = match comando {
         Comando::Instalar(_) => "instalar",
         Comando::Atualizar(_) => "atualizar",
@@ -687,13 +684,9 @@ pub fn argumentos_de_relancamento(
         _ => return None,
     };
     let pasta = comando.pasta()?;
-    let mut extras = opcoes_do_comando(comando);
-    if let Some(caminho) = pacote {
-        extras.push("--pacote".into());
-        extras.push(caminho.to_string_lossy().into_owned());
-    }
+    let extras = opcoes_do_comando(comando);
     Some(processo::argumentos_do_relancamento(
-        acao, pasta, true, copia, &extras,
+        acao, pasta, true, false, &extras,
     ))
 }
 
@@ -749,7 +742,7 @@ fn executar_comando(comando: Comando) {
         Comando::CopiarDetalhes(texto) => {
             let _ = processo::copiar_texto(&texto);
         }
-        Comando::Fechar { abrir_programa } => sair(abrir_programa, 0),
+        Comando::Fechar { abrir_programa } => sair(abrir_programa, codigo_do_fluxo()),
         operacao => iniciar_operacao(operacao),
     }
 }
@@ -784,33 +777,75 @@ fn iniciar_operacao(comando: Comando) {
     // Apagar a configuração é decisão de quem pediu: o pai (sem elevação) a apaga depois que o
     // filho elevado termina bem. O filho elevado nunca apaga a configuração (I8).
     let apagar_config = matches!(&comando, Comando::Desinstalar(p) if p.apagar_config);
-    if precisa_elevar(escopo, processo::sou_administrador(), inicio.elevado())
-        && let Some(mut args) =
-            argumentos_de_relancamento(&comando, inicio.copia(), inicio.pacote.as_deref())
+    let administrador = processo::sou_administrador();
+    let elevado = inicio.elevado() || administrador;
+    // B3 no ponto de uso: o processo elevado (ou administrador) só opera em pasta de Arquivos de
+    // Programas, a mesma pasta que a operação vai usar (N1).
+    if elevado
+        && escopo == Escopo::TodosUsuarios
+        && let Some(pasta) = comando.pasta()
+        && let Err(erro) =
+            local::conferir_pasta_do_escopo(pasta, Escopo::TodosUsuarios, &Ambiente::do_sistema())
     {
-        args.retain(|a| a != "--apagar-config");
-        elevar(args, comando.pasta().map(Path::to_path_buf), apagar_config);
+        falha(erro);
         return;
     }
     if let Comando::Desinstalar(pedido) = &comando
         && !inicio.copia()
         && e_copia_necessaria(&exe, &pedido.pasta)
     {
-        let extras = opcoes_do_comando(&comando);
-        if escopo == Escopo::TodosUsuarios {
-            // Já elevado: a cópia sobe numa pasta protegida, sem novo aviso do Windows (B2). A
-            // configuração é apagada pelo pai, não pela cópia elevada (I8).
-            copia_elevada(pedido.pasta.clone(), sem_apagar_config(extras));
+        if escopo == Escopo::TodosUsuarios && elevado {
+            // O executável está dentro da pasta da instalação: sai de lá antes de desinstalar, para
+            // nenhum processo com imagem dentro dela ficar vivo quando os arquivos saem (N4).
+            match processo::mover_para_privada(&pedido.pasta) {
+                Ok(()) => iniciar_thread(comando, inicio.pacote),
+                Err(e) => falha(Erro::new(Codigo::Windows, e.to_string())),
+            }
             return;
         }
-        // Só para mim: a cópia sai de %TEMP% e roda sem elevação, como o próprio usuário.
+        // Sem elevação (só para mim, ou todos os usuários antes do UAC): a cópia temporária sai de
+        // %TEMP%, pede a elevação e espera. Este processo sai já, sem segurar a pasta (N4). A
+        // configuração é apagada por quem pediu, em quem espera a cópia.
+        let extras = opcoes_do_comando(&comando);
         match processo::iniciar_copia_temporaria(&pedido.pasta, "desinstalar", &extras) {
             Ok(()) => sair(None, 0),
             Err(e) => falha(Erro::new(Codigo::Windows, e.to_string())),
         }
         return;
     }
+    if precisa_elevar(escopo, administrador, inicio.elevado())
+        && let Some(args) = argumentos_de_relancamento(&comando)
+    {
+        let args = sem_apagar_config(args);
+        match exe_do_relancamento(comando.pasta(), inicio.copia(), &Ambiente::do_sistema()) {
+            Ok(exe) => elevar(
+                exe,
+                args,
+                comando.pasta().map(Path::to_path_buf),
+                apagar_config,
+            ),
+            Err(erro) => falha(erro),
+        }
+        return;
+    }
     iniciar_thread(comando, inicio.pacote);
+}
+
+/// O executável que um relançamento elevado sobe. Fora da cópia temporária, é o próprio. A cópia
+/// (que está em %TEMP%) não sobe: sobe o `manutencao.exe` da pasta da instalação, e só se essa
+/// pasta for de Arquivos de Programas, para não elevar código que o usuário pode trocar (B2).
+fn exe_do_relancamento(
+    pasta: Option<&Path>,
+    copia: bool,
+    ambiente: &Ambiente,
+) -> Result<PathBuf, Erro> {
+    if !copia {
+        return std::env::current_exe()
+            .map_err(|e| Erro::new(Codigo::Arquivo, format!("não sei onde estou: {e}")));
+    }
+    let pasta = pasta.ok_or_else(|| Erro::new(Codigo::Uso, "Falta a pasta da instalação."))?;
+    local::conferir_pasta_do_escopo(pasta, Escopo::TodosUsuarios, ambiente)?;
+    Ok(pasta.join(NOME_INSTALADOR))
 }
 
 /// Roda a operação numa thread. O andamento e o fim voltam pelo laço de eventos.
@@ -877,41 +912,18 @@ fn falha(erro: Erro) {
     receber(Evento::Falhou(erro));
 }
 
-/// Esconde a janela e espera o filho elevado. O resultado volta por [`fim_elevacao`].
-/// `apagar_config` é a escolha de quem pediu a desinstalação: este processo a aplica no fim.
-fn elevar(args: Vec<String>, pasta: Option<PathBuf>, apagar_config: bool) {
+/// Esconde a janela e espera o filho elevado, que sobe `exe`. O resultado volta por
+/// [`fim_elevacao`]. `apagar_config` é a escolha de quem pediu a desinstalação: este processo a
+/// aplica no fim.
+fn elevar(exe: PathBuf, args: Vec<String>, pasta: Option<PathBuf>, apagar_config: bool) {
     com_ponte(|p| {
         let _ = p.janela.hide();
     });
     std::thread::spawn(move || {
-        let resultado = processo::relancar_elevado(&args);
+        let resultado = processo::relancar_elevado(&exe, &args);
         let _ =
             slint::invoke_from_event_loop(move || fim_elevacao(resultado, pasta, apagar_config));
     });
-}
-
-/// Desinstalação de todos os usuários já elevada: a cópia do `manutencao.exe` sobe numa pasta
-/// protegida (ver `processo::iniciar_copia_elevada`). Este processo espera e sai com o código dela.
-fn copia_elevada(pasta: PathBuf, extras: Vec<String>) {
-    com_ponte(|p| {
-        let _ = p.janela.hide();
-    });
-    std::thread::spawn(move || {
-        let resultado = processo::iniciar_copia_elevada(&pasta, "desinstalar", &extras);
-        let _ = slint::invoke_from_event_loop(move || fim_copia_elevada(resultado));
-    });
-}
-
-fn fim_copia_elevada(resultado: Result<u32, ErroProcesso>) {
-    match resultado {
-        Ok(codigo) => sair(None, u8::try_from(codigo).unwrap_or(CODIGO_ERRO as u8)),
-        Err(e) => {
-            com_ponte(|p| {
-                let _ = p.janela.show();
-            });
-            falha(Erro::new(Codigo::Windows, e.to_string()));
-        }
-    }
 }
 
 /// O filho elevado terminou. Com `ConcluidoAbrirPrograma`, quem abre o programa é este processo
@@ -932,6 +944,7 @@ fn fim_elevacao(
             sair(None, 0)
         }
         Ok(FimDoFilho::ConcluidoAbrirPrograma) => sair(pasta, 0),
+        Ok(FimDoFilho::FechadoSemConcluir) => sair(None, CODIGO_FECHADO_SEM_CONCLUIR as u8),
         Ok(FimDoFilho::Falhou(_)) => sair(None, CODIGO_ERRO as u8),
         Err(e) => falha(Erro::new(Codigo::Windows, e.to_string())),
     }
@@ -1035,18 +1048,20 @@ fn gesto_da_dica() {
 /// Clique no X da janela. Durante uma operação o X é ignorado (não se abandona a instalação
 /// pela metade). Na tela de erro, o código de saída informa a falha.
 fn fechar_pela_janela() {
-    let Some((em_curso, tela)) = com_ponte(|p| (p.fluxo.em_curso(), p.fluxo.tela())) else {
+    let Some(em_curso) = com_ponte(|p| p.fluxo.em_curso()) else {
         return;
     };
     if em_curso {
         return;
     }
-    let codigo = if tela == Tela::Erro {
-        CODIGO_ERRO as u8
-    } else {
-        0
-    };
-    sair(None, codigo);
+    sair(None, codigo_do_fluxo());
+}
+
+/// Código de saída que o `Fluxo` dá ao fechar (N2): 0 só depois de uma operação concluída.
+fn codigo_do_fluxo() -> u8 {
+    com_ponte(|p| p.fluxo.codigo_de_saida())
+        .and_then(|c| u8::try_from(c).ok())
+        .unwrap_or(CODIGO_ERRO as u8)
 }
 
 fn ligar(janela: &JanelaInstalador) {
@@ -1415,12 +1430,8 @@ mod testes {
             atalho_area: false,
             associar: false,
         };
-        let args = argumentos_de_relancamento(
-            &Comando::Instalar(pedido),
-            false,
-            Some(Path::new("C:\\dist\\pacote.zip")),
-        )
-        .expect("instalar tem argumentos");
+        let args = argumentos_de_relancamento(&Comando::Instalar(pedido))
+            .expect("instalar tem argumentos");
         for esperado in [
             "--elevado",
             "--acao",
@@ -1429,15 +1440,29 @@ mod testes {
             "--todos-usuarios",
             "--todos",
             "--sem-axarq",
-            "--pacote",
         ] {
             assert!(
                 args.iter().any(|a| a == esperado),
                 "falta {esperado}: {args:?}"
             );
         }
+        // N5: o filho elevado nunca leva `--pacote` (usa o pacote embutido).
+        assert!(!args.iter().any(|a| a == "--pacote"), "{args:?}");
+        assert!(!args.iter().any(|a| a == "--copia-temporaria"), "{args:?}");
         assert!(!args.iter().any(|a| a == "--atalho-area"));
         assert!(!args.iter().any(|a| a == "--copia-temporaria"));
+    }
+
+    #[test]
+    fn copia_temporaria_eleva_o_manutencao_da_instalacao_so_em_arquivos_de_programas() {
+        let amb = Ambiente::de(&[("ProgramFiles", "C:\\Program Files")]);
+        let pasta = Path::new("C:\\Program Files\\Axiordos\\Arq");
+        let exe = exe_do_relancamento(Some(pasta), true, &amb).ok().expect("PF");
+        assert_eq!(exe, pasta.join(NOME_INSTALADOR));
+        // A pasta do usuário não é elevada, nem a cópia que está em %TEMP%.
+        let usuario = Path::new("C:\\Users\\ana\\Arq");
+        assert!(exe_do_relancamento(Some(usuario), true, &amb).is_err());
+        assert!(exe_do_relancamento(None, true, &amb).is_err());
     }
 
     #[test]

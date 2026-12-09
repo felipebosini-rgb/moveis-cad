@@ -221,6 +221,9 @@ component Botao inherits Rectangle {
     }
     // Teclado: Tab chega ao botão; Enter e Espaço clicam; Esc é repassado (Cancelar/Fechar).
     teclado := FocusScope {
+        // N3: o primeiro clique tem de valer. Sem isso o FocusScope aceita o Pressed para pegar o
+        // foco e o TouchArea do botão não recebe o clique.
+        focus-on-click: false;
         key-pressed(evento) => {
             if (evento.text == Key.Return || evento.text == Key.Space) {
                 if (root.habilitado) {
@@ -587,6 +590,19 @@ export component JanelaInstalador inherits Window {
     width: 880px;
     height: 560px;
     title: "Instalador do Axiordos Arq";
+    // Esc com a janela focada (N3/menor 4): o foco da janela vai para este FocusScope, e o
+    // clique do mouse não o desloca (um clique = um gesto).
+    forward-focus: teclado-janela;
+    teclado-janela := FocusScope {
+        focus-on-click: false;
+        key-pressed(evento) => {
+            if (evento.text == Key.Escape) {
+                root.esc-pressionado();
+                return accept;
+            }
+            return reject;
+        }
+    }
 
     // ---- o que a janela mostra (o núcleo preenche)
     in property <int> tela: 0;

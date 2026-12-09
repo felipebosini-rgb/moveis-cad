@@ -31,6 +31,9 @@ pub const CODIGO_CONCLUIDO: u32 = 0;
 pub const CODIGO_CONCLUIDO_ABRIR_PROGRAMA: u32 = 10;
 /// Código de saída do filho: falhou (a mensagem já foi mostrada na tela do filho).
 pub const CODIGO_ERRO: u32 = 1;
+/// Código de saída do filho: fechou sem a operação concluir (Cancelar, Fechar sem operação ou o
+/// X fora de uma operação). O pai não apaga nada e não abre o programa.
+pub const CODIGO_FECHADO_SEM_CONCLUIR: u32 = 2;
 
 /// Erro de processo do Windows. A recusa do UAC é um caso próprio, porque não é falha: quem chama
 /// volta à tela anterior e mostra um aviso.
@@ -77,6 +80,8 @@ pub enum FimDoFilho {
     Concluido,
     /// Concluiu; o pai abre o programa (sem elevação).
     ConcluidoAbrirPrograma,
+    /// Fechou sem a operação concluir (nada foi apagado nem aberto).
+    FechadoSemConcluir,
     /// Falhou, com o código de saída.
     Falhou(u32),
 }
@@ -86,6 +91,7 @@ pub fn fim_do_filho(codigo: u32) -> FimDoFilho {
     match codigo {
         CODIGO_CONCLUIDO => FimDoFilho::Concluido,
         CODIGO_CONCLUIDO_ABRIR_PROGRAMA => FimDoFilho::ConcluidoAbrirPrograma,
+        CODIGO_FECHADO_SEM_CONCLUIR => FimDoFilho::FechadoSemConcluir,
         outro => FimDoFilho::Falhou(outro),
     }
 }
@@ -244,11 +250,12 @@ pub fn interpretar_relancamento(args: &[String]) -> Relancamento {
     r
 }
 
-/// Prefixo da pasta privada que a desinstalação elevada cria em `%ProgramFiles%\Axiordos\` para a
-/// cópia do `manutencao.exe` (ver `iniciar_copia_elevada`). Só essa pasta é apagada junto.
+/// Prefixo da pasta privada que a desinstalação elevada cria em `%ProgramFiles%\Axiordos\` para o
+/// `manutencao.exe` sair da pasta da instalação (ver `mover_para_privada`). Só essa pasta é
+/// apagada junto.
 pub const PREFIXO_PASTA_DO_DESINSTALADOR: &str = ".desinstalador-";
 
-/// Nome da pasta privada da cópia elevada, com um número aleatório em hexadecimal.
+/// Nome da pasta privada, com um número aleatório em hexadecimal.
 pub fn nome_da_pasta_do_desinstalador(semente: u64) -> String {
     format!("{PREFIXO_PASTA_DO_DESINSTALADOR}{semente:016x}")
 }
@@ -350,6 +357,7 @@ mod windows_impl {
     use std::path::{Path, PathBuf};
     use std::process::{Command, Stdio};
     use std::ptr;
+    use std::sync::OnceLock;
 
     use windows::Win32::Graphics::Direct3D::D3D_FEATURE_LEVEL_11_0;
     use windows::Win32::Graphics::Direct3D12::{D3D12CreateDevice, ID3D12Device};
@@ -362,7 +370,7 @@ mod windows_impl {
     use windows_sys::Win32::Security::{
         GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation,
     };
-    use windows_sys::Win32::Storage::FileSystem::CreateDirectoryW;
+    use windows_sys::Win32::Storage::FileSystem::{CreateDirectoryW, MoveFileExW};
     use windows_sys::Win32::System::Console::{ATTACH_PARENT_PROCESS, AttachConsole};
     use windows_sys::Win32::System::DataExchange::{
         CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData,
@@ -452,11 +460,12 @@ mod windows_impl {
         Ok(info.hProcess)
     }
 
-    /// Relança este executável elevado com os argumentos dados, espera o filho terminar e devolve
-    /// como ele terminou. Recusa do UAC vira [`ErroProcesso::UacRecusado`].
-    pub fn relancar_elevado(args: &[String]) -> Resultado<FimDoFilho> {
-        let exe = std::env::current_exe().map_err(falha_io)?;
-        let processo = iniciar_elevado(&exe, args)?;
+    /// Relança `exe` elevado com os argumentos dados, espera o filho terminar e devolve como ele
+    /// terminou. Quem chama passa o executável a elevar (o da própria pasta de instalação, quando
+    /// o processo que pede é uma cópia temporária). Recusa do UAC vira
+    /// [`ErroProcesso::UacRecusado`].
+    pub fn relancar_elevado(exe: &Path, args: &[String]) -> Resultado<FimDoFilho> {
+        let processo = iniciar_elevado(exe, args)?;
         let mut codigo: u32 = 0;
         // SAFETY: o handle veio do ShellExecuteExW e é fechado logo abaixo.
         unsafe {
@@ -519,12 +528,17 @@ mod windows_impl {
         Ok(())
     }
 
-    /// Desinstalação de todos os usuários, já elevada: cria uma pasta nova ao lado da instalação
-    /// (`%ProgramFiles%\Axiordos\.desinstalador-<aleatório>`, que herda a ACL de só
-    /// administradores), copia este executável para lá e o executa, sem novo aviso do Windows,
-    /// com `--copia-temporaria`. Espera a cópia terminar e devolve o código de saída dela, para o
-    /// pai só remover a configuração quando a desinstalação deu certo. A cópia se apaga ao fim.
-    pub fn iniciar_copia_elevada(pasta: &Path, acao: &str, extras: &[String]) -> Resultado<u32> {
+    /// Guarda o caminho do `manutencao.exe` que [`mover_para_privada`] tirou da instalação.
+    static COPIA_MOVIDA: OnceLock<PathBuf> = OnceLock::new();
+
+    /// Desinstalação de todos os usuários, já elevada e com este executável **dentro** da pasta da
+    /// instalação: move o próprio executável para `%ProgramFiles%\Axiordos\.desinstalador-<aleatório>\`
+    /// (pasta que herda a ACL de só administradores) e a desinstalação segue daí. Assim nenhum
+    /// processo com imagem dentro da pasta da instalação fica vivo quando os arquivos saem; o
+    /// processo elevado continua e devolve o código de saída ao pai, sem cópia nem espera por filho.
+    /// O Windows deixa renomear um executável em uso (o mesmo que a transação faz). A pasta e o
+    /// executável saem em [`apagar_copia_movida`], no fim do processo.
+    pub fn mover_para_privada(pasta: &Path) -> Resultado<()> {
         let base = pasta.parent().ok_or_else(|| ErroProcesso::Falha {
             codigo: 0,
             detalhe: "a pasta da instalação não tem pasta de cima".into(),
@@ -536,20 +550,38 @@ mod windows_impl {
         if criada == 0 {
             return Err(falha_io(io::Error::last_os_error()));
         }
-        let copia = copiar_para(&privada).map_err(falha_io)?;
-        let args = super::argumentos_do_relancamento(acao, pasta, false, true, extras);
-        let mut filho = Command::new(&copia)
-            .args(&args)
-            .current_dir(&privada)
-            .spawn()
-            .map_err(falha_io)?;
-        let estado = filho.wait().map_err(falha_io)?;
-        Ok(estado.code().unwrap_or(1) as u32)
+        let origem = std::env::current_exe().map_err(falha_io)?;
+        let destino = privada.join(crate::pacote::NOME_INSTALADOR);
+        // SAFETY: os dois caminhos UTF-16 terminados em zero vivem até a chamada voltar.
+        let movida = unsafe {
+            MoveFileExW(
+                caminho_wide(&origem).as_ptr(),
+                caminho_wide(&destino).as_ptr(),
+                0,
+            )
+        };
+        if movida == 0 {
+            let erro = io::Error::last_os_error();
+            // A pasta foi criada agora e está vazia: `remove_dir` só sai se estiver.
+            let _ = std::fs::remove_dir(&privada);
+            return Err(falha_io(erro));
+        }
+        let _ = COPIA_MOVIDA.set(destino);
+        Ok(())
     }
 
-    /// Caminho absoluto do `cmd.exe` (`%SystemRoot%\System32\cmd.exe`), para não buscar um
-    /// `cmd.exe` plantado na pasta do programa ou no PATH.
-    fn cmd_do_sistema() -> io::Result<PathBuf> {
+    /// Agenda o apagamento da cópia que [`mover_para_privada`] tirou da instalação. Quem chama é o
+    /// `main`, depois que a janela fecha: o executável ainda está aberto até lá.
+    pub fn apagar_copia_movida() {
+        if let Some(exe) = COPIA_MOVIDA.get() {
+            let _ = apagar_ao_sair(exe);
+        }
+    }
+
+    /// Caminho absoluto da pasta System32 (`%SystemRoot%\System32`), para não buscar um `cmd.exe`
+    /// plantado na pasta do programa ou no PATH, e para a pasta de trabalho do `cmd` não ser a
+    /// pasta que ele vai apagar.
+    fn pasta_do_sistema() -> io::Result<PathBuf> {
         let mut pasta = [0u16; 260];
         // SAFETY: o buffer tem `pasta.len()` UTF-16 e a função devolve o tamanho gravado (sem o
         // zero final), ou zero em caso de erro.
@@ -557,14 +589,18 @@ mod windows_impl {
         if tamanho == 0 || tamanho as usize >= pasta.len() {
             return Err(io::Error::other("não achei a pasta System32"));
         }
-        let texto = String::from_utf16_lossy(&pasta[..tamanho as usize]);
-        Ok(PathBuf::from(texto).join("cmd.exe"))
+        Ok(PathBuf::from(String::from_utf16_lossy(
+            &pasta[..tamanho as usize],
+        )))
     }
 
-    /// Agenda o apagamento de `exe` em segundo plano (sem janela) e volta na hora. Se falhar, a
-    /// cópia fica em %TEMP%, o que é aceitável.
+    /// Agenda o apagamento de `exe` em segundo plano (sem janela) e volta na hora. O `cmd` roda da
+    /// System32: assim o `rd` da pasta privada funciona (o `cmd` não segura a pasta que apaga). Se
+    /// falhar, a cópia fica em %TEMP% ou na pasta privada, o que é aceitável.
     pub fn apagar_ao_sair(exe: &Path) -> Resultado<()> {
-        Command::new(cmd_do_sistema().map_err(falha_io)?)
+        let sistema = pasta_do_sistema().map_err(falha_io)?;
+        Command::new(sistema.join("cmd.exe"))
+            .current_dir(&sistema)
             .raw_arg(argumentos_para_apagar_depois(exe))
             .creation_flags(CREATE_NO_WINDOW)
             .stdin(Stdio::null())
@@ -732,9 +768,9 @@ mod windows_impl {
 
 #[cfg(windows)]
 pub use windows_impl::{
-    abrir_programa, anexar_ao_terminal, apagar_ao_sair, copiar_texto, endurecer_busca_de_dlls,
-    iniciar_copia_elevada, iniciar_copia_temporaria, mostrar_erro, reduzir_movimento,
-    relancar_elevado, sou_administrador, suporte_grafico,
+    abrir_programa, anexar_ao_terminal, apagar_ao_sair, apagar_copia_movida, copiar_texto,
+    endurecer_busca_de_dlls, iniciar_copia_temporaria, mostrar_erro, mover_para_privada,
+    reduzir_movimento, relancar_elevado, sou_administrador, suporte_grafico,
 };
 
 #[cfg(not(windows))]
@@ -754,7 +790,7 @@ pub fn sou_administrador() -> bool {
 
 /// Stub fora do Windows: relançar elevado não acontece (devolve erro).
 #[cfg(not(windows))]
-pub fn relancar_elevado(_args: &[String]) -> Resultado<FimDoFilho> {
+pub fn relancar_elevado(_exe: &Path, _args: &[String]) -> Resultado<FimDoFilho> {
     Err(so_no_windows())
 }
 
@@ -764,11 +800,15 @@ pub fn iniciar_copia_temporaria(_pasta: &Path, _acao: &str, _extras: &[String]) 
     Err(so_no_windows())
 }
 
-/// Stub fora do Windows: não copia nada.
+/// Stub fora do Windows: não move nada.
 #[cfg(not(windows))]
-pub fn iniciar_copia_elevada(_pasta: &Path, _acao: &str, _extras: &[String]) -> Resultado<u32> {
+pub fn mover_para_privada(_pasta: &Path) -> Resultado<()> {
     Err(so_no_windows())
 }
+
+/// Stub fora do Windows: não há cópia movida para apagar.
+#[cfg(not(windows))]
+pub fn apagar_copia_movida() {}
 
 /// Stub fora do Windows: não há DLLs a endurecer.
 #[cfg(not(windows))]
@@ -951,6 +991,10 @@ mod testes {
         assert_eq!(
             fim_do_filho(CODIGO_CONCLUIDO_ABRIR_PROGRAMA),
             FimDoFilho::ConcluidoAbrirPrograma
+        );
+        assert_eq!(
+            fim_do_filho(CODIGO_FECHADO_SEM_CONCLUIR),
+            FimDoFilho::FechadoSemConcluir
         );
         assert_eq!(fim_do_filho(CODIGO_ERRO), FimDoFilho::Falhou(1));
         assert_eq!(fim_do_filho(99), FimDoFilho::Falhou(99));

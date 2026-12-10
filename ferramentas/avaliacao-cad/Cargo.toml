@@ -1,0 +1,29 @@
+[package]
+name = "avaliacao-cad"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.97"
+publish = false
+description = "Ferramenta fora do programa: avalia bibliotecas de leitura de Rhino 3DM e STEP (não entra no workspace)."
+
+# Projeto próprio (workspace raiz próprio): o `cargo build --workspace` do programa não o enxerga.
+[workspace]
+
+[features]
+default = ["cadmpeg-3dm", "cadmpeg-step", "step-io"]
+# Codecs principais (cadmpeg, Apache-2.0). Sem a feature, a ferramenta não tem leitor de 3DM/STEP principal.
+cadmpeg-3dm = ["dep:cadmpeg-codec-rhino", "dep:cadmpeg-ir", "dep:cadmpeg-core"]
+cadmpeg-step = ["dep:cadmpeg-codec-step", "dep:cadmpeg-tessellate", "dep:cadmpeg-ir", "dep:cadmpeg-core"]
+# Reserva do STEP (step-io, MIT OU Apache-2.0), só para comparação lado a lado.
+step-io = ["dep:step-io"]
+
+[dependencies]
+importador = { path = "../../crates/importador" }
+# Já presente no Cargo.lock (vem pelo importador): só para ler o JSON dos processos filhos.
+serde_json = "1"
+cadmpeg-codec-rhino = { version = "=0.7.1", optional = true, default-features = false }
+cadmpeg-codec-step = { version = "=0.7.1", optional = true, default-features = false }
+cadmpeg-tessellate = { version = "=0.7.1", optional = true, default-features = false }
+cadmpeg-core = { version = "=0.7.1", optional = true, default-features = false }
+cadmpeg-ir = { version = "=0.7.1", optional = true, default-features = false }
+step-io = { version = "=0.4.0", optional = true, default-features = false }

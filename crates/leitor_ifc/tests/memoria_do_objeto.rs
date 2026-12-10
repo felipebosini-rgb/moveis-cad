@@ -18,23 +18,30 @@ fn tem_falha_na_categoria(relatorio: &leitor_ifc::Relatorio, categoria: &str) ->
 
 #[test]
 fn mapeado_grande_demais_vira_falha_do_objeto_e_depressa() {
-    // 1000 itens de 20.000 triângulos: 20 milhões num único objeto. A conta de saída (linear) ou o
-    // orçamento de trabalho (cresce com o quadrado dos itens) recusa no meio da montagem.
-    let inicio = Instant::now();
-    let leitura = ler_bytes(mapeado(1000, 100), &opcoes(true)).expect("o arquivo segue");
-    let tempo = inicio.elapsed();
-    assert!(leitura.malhas.is_empty());
-    assert_eq!(leitura.relatorio.elementos_com_falha, 1);
-    let falha = &leitura.relatorio.falhas_de_elementos[0];
-    assert_eq!(falha.tipo, "IFCBUILDINGELEMENTPROXY");
-    assert_eq!(falha.global_id, "1kTvXnbbzCWw8lcMd1dR4o");
-    assert!(
-        tem_falha_na_categoria(&leitura.relatorio, "memória por objeto")
-            || tem_falha_na_categoria(&leitura.relatorio, "trabalho por objeto"),
-        "{:?}",
-        leitura.relatorio.falhas
-    );
-    assert!(tempo < Duration::from_secs(10), "recusa levou {tempo:?}");
+    // Revisão do PR 85, B1: 1.000 e 10.000 itens de 20.000 triângulos (20 milhões e 200 milhões
+    // num único objeto). A conta de saída (linear) ou o orçamento de trabalho (cresce com o
+    // quadrado dos itens) recusa no meio da montagem: o objeto vira falha dele, sem derrubar o
+    // arquivo e sem estourar a memória. Medido (release): ~4 s e pico de ~373 MB nos dois casos.
+    for itens in [1000, 10_000] {
+        let inicio = Instant::now();
+        let leitura = ler_bytes(mapeado(itens, 100), &opcoes(true)).expect("o arquivo segue");
+        let tempo = inicio.elapsed();
+        assert!(leitura.malhas.is_empty(), "{itens} itens");
+        assert_eq!(leitura.relatorio.elementos_com_falha, 1, "{itens} itens");
+        let falha = &leitura.relatorio.falhas_de_elementos[0];
+        assert_eq!(falha.tipo, "IFCBUILDINGELEMENTPROXY");
+        assert_eq!(falha.global_id, "1kTvXnbbzCWw8lcMd1dR4o");
+        assert!(
+            tem_falha_na_categoria(&leitura.relatorio, "memória por objeto")
+                || tem_falha_na_categoria(&leitura.relatorio, "trabalho por objeto"),
+            "{itens} itens: {:?}",
+            leitura.relatorio.falhas
+        );
+        assert!(
+            tempo < Duration::from_secs(10),
+            "{itens} itens: recusa levou {tempo:?}"
+        );
+    }
 }
 
 #[test]

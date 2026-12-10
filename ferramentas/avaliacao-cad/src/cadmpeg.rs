@@ -94,7 +94,7 @@ pub fn analisar(ir: &CadIr, perdas: Vec<String>, opcoes: &Opcoes) -> Analise {
 
     etapa("analisar: início (triangulação dos alvos)");
     let mut triangulador = Triangulador::new(ir, &indice, opcoes.teto_vertices);
-    let (mut de_render, mut brep, mut solta) = (0usize, 0usize, 0usize);
+    let (mut de_render, mut brep, mut solta, mut sem_corpo) = (0usize, 0usize, 0usize, 0usize);
     for colocacao in &percurso.colocacoes {
         analise.solidos += 1;
         match triangulador.triangulos(colocacao.alvo) {
@@ -106,6 +106,7 @@ pub fn analisar(ir: &CadIr, perdas: Vec<String>, opcoes: &Opcoes) -> Analise {
                         Rota::MalhaDeRender => de_render += 1,
                         Rota::Brep => brep += 1,
                         Rota::MalhaSolta => solta += 1,
+                        Rota::RenderSemCorpo => sem_corpo += 1,
                     }
                     analise.objetos.push(Objeto { triangulos });
                 }
@@ -128,7 +129,7 @@ pub fn analisar(ir: &CadIr, perdas: Vec<String>, opcoes: &Opcoes) -> Analise {
         }
     }
     analise.observacoes.push(format!(
-        "origem dos sólidos montados (por ocorrência): malha de render guardada x{de_render}, triangulado pelo cadmpeg-tessellate x{brep}, malha solta x{solta}"
+        "origem dos sólidos montados (por ocorrência): malha de render guardada x{de_render}, triangulado pelo cadmpeg-tessellate x{brep}, malha solta x{solta}, malha de render sem corpo x{sem_corpo}"
     ));
     analise
 }
@@ -482,27 +483,27 @@ mod testes {
             ),
         ];
         let analise = analisar(&ir, Vec::new(), &Opcoes::default());
+        // Corpo (com a malha de render do cubo) + malha solta + malha de render órfã (R1).
+        // A malha de render do cubo e a de análise não contam como objeto a mais.
         assert_eq!(
-            analise.solidos, 2,
-            "corpo + malha solta; render, análise e órfã não contam"
+            analise.solidos, 3,
+            "corpo + malha solta + render órfã; render do cubo e análise não contam"
         );
-        assert_eq!(analise.convertidos, 2, "motivos: {:?}", analise.motivos);
+        assert_eq!(analise.convertidos, 3, "motivos: {:?}", analise.motivos);
         assert_eq!(
             analise.objetos[0].triangulos.len(),
             4,
             "o corpo usa a malha de render"
         );
         assert_eq!(analise.objetos[1].triangulos.len(), 1, "a malha solta");
+        assert_eq!(analise.objetos[2].triangulos.len(), 4, "a render órfã");
         assert!(analise.motivos.is_empty(), "motivos: {:?}", analise.motivos);
         let obs = analise.observacoes.join(" | ");
         assert!(
             obs.contains("malha de análise do Brep (ignorada, não é exibição) x1"),
             "{obs}"
         );
-        assert!(
-            obs.contains("malha de render sem corpo no IR (ignorada) x1"),
-            "{obs}"
-        );
+        assert!(obs.contains("malha de render sem corpo"), "{obs}");
         assert!(obs.contains("malha de render guardada x1"), "{obs}");
     }
 
@@ -599,6 +600,38 @@ mod testes {
             "motivos: {:?}",
             analise.motivos
         );
+    }
+
+    /// R1: Brep cuja topologia não monta (`free_carrier_fallback` do codec) perde corpo, região,
+    /// casca e face, mas mantém superfície e malha de render. A malha de render entra como objeto,
+    /// com o motivo no texto, em vez de sumir da conta.
+    #[test]
+    fn brep_em_fallback_com_malha_de_render_entra_com_motivo() {
+        let mut ir = cadmpeg_ir::examples::unit_cube().expect("cubo");
+        ligar_superficies(&mut ir, "cubo#1");
+        ir.geometry.bodies.clear();
+        ir.geometry.regions.clear();
+        ir.geometry.shells.clear();
+        ir.geometry.faces.clear();
+        for definicao in &mut ir.model.product_definitions {
+            definicao.bodies.clear();
+        }
+        let raiz = ProductDefinitionId::mint("teste:montagem:definicao#raiz").expect("id");
+        let (vertices, triangulos) = tetraedro();
+        ir.model.tessellations = vec![malha(
+            "rhino:object:tessellation#cubo.render-0",
+            Meshed::Display { definition: raiz },
+            Some(origem("cubo#1", Vec::new())),
+            vertices,
+            triangulos,
+        )];
+        let analise = analisar(&ir, Vec::new(), &Opcoes::default());
+        assert_eq!(analise.solidos, 1, "motivos: {:?}", analise.motivos);
+        assert_eq!(analise.convertidos, 1, "motivos: {:?}", analise.motivos);
+        assert!(analise.motivos.is_empty(), "motivos: {:?}", analise.motivos);
+        assert_eq!(analise.objetos[0].triangulos.len(), 4, "a malha de render");
+        let obs = analise.observacoes.join(" | ");
+        assert!(obs.contains("malha de render sem corpo"), "{obs}");
     }
 
     /// DEFEITO-2: sem malha de render, o Brep é triangulado pelo tessellate (a rota do cubo).

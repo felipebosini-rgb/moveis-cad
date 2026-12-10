@@ -21,6 +21,8 @@ const PROFUNDIDADE_MAXIMA: usize = 64;
 pub enum Alvo<'a> {
     Corpo(&'a BodyId),
     Malha(&'a Tessellation),
+    /// Malha de render guardada sem corpo no IR (R1): Brep cuja topologia não monta.
+    RenderSemCorpo(&'a Tessellation),
 }
 
 /// Uma colocação do alvo no modelo: o alvo mais a transformação acumulada (`None` é identidade).
@@ -111,6 +113,15 @@ pub fn percorrer<'a>(ir: &'a CadIr, indice: &Indice<'a>) -> Percurso<'a> {
         });
         na_raiz_malhas += 1;
     }
+    // R1: malha de render sem corpo (Brep em fallback, ou extrusão só com malha de cache).
+    let mut na_raiz_renders = 0usize;
+    for &malha in &indice.renders_sem_corpo {
+        caminhada.percurso.colocacoes.push(Colocacao {
+            alvo: Alvo::RenderSemCorpo(malha),
+            transformacao: None,
+        });
+        na_raiz_renders += 1;
+    }
 
     let mut percurso = caminhada.percurso;
     if caminhada.suprimidas > 0 {
@@ -127,6 +138,11 @@ pub fn percorrer<'a>(ir: &'a CadIr, indice: &Indice<'a>) -> Percurso<'a> {
     if na_raiz_malhas > 0 {
         percurso.observacoes.push(format!(
             "malhas soltas fora da estrutura de produtos, montadas na raiz: {na_raiz_malhas}"
+        ));
+    }
+    if na_raiz_renders > 0 {
+        percurso.observacoes.push(format!(
+            "malhas de render sem corpo no IR (Brep sem topologia montada, ou extrusão só com malha de cache), montadas na raiz: {na_raiz_renders}"
         ));
     }
     percurso

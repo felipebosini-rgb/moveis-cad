@@ -28,6 +28,8 @@ pub enum Rota {
     MalhaDeRender,
     Brep,
     MalhaSolta,
+    /// Malha de render sem corpo no IR (R1): objeto próprio, separado da malha solta na origem.
+    RenderSemCorpo,
 }
 
 /// Resultado da triangulação de um alvo: a rota e os triângulos, na frame da definição.
@@ -127,12 +129,15 @@ impl<'a, 'i> Triangulador<'a, 'i> {
     pub fn triangulos(&mut self, alvo: Alvo<'a>) -> &Resultado {
         let chave = match alvo {
             Alvo::Corpo(corpo) => format!("corpo:{}", corpo.as_str()),
-            Alvo::Malha(malha) => format!("malha:{}", malha.id.as_str()),
+            Alvo::Malha(malha) | Alvo::RenderSemCorpo(malha) => {
+                format!("malha:{}", malha.id.as_str())
+            }
         };
         if !self.cache.contains_key(&chave) {
             let resultado = match alvo {
                 Alvo::Corpo(corpo) => self.triangula_corpo(corpo),
                 Alvo::Malha(malha) => triangula_malha_solta(malha),
+                Alvo::RenderSemCorpo(malha) => triangula_render_sem_corpo(malha),
             };
             self.cache.insert(chave.clone(), resultado);
         }
@@ -314,6 +319,14 @@ fn triangula_malha_solta(malha: &Tessellation) -> Resultado {
         return Err("malha solta sem triângulos".to_string());
     }
     Ok((Rota::MalhaSolta, triangulos))
+}
+
+fn triangula_render_sem_corpo(malha: &Tessellation) -> Resultado {
+    let triangulos = triangulos_da_malha(malha)?;
+    if triangulos.is_empty() {
+        return Err("malha de render sem corpo sem triângulos".to_string());
+    }
+    Ok((Rota::RenderSemCorpo, triangulos))
 }
 
 #[cfg(test)]

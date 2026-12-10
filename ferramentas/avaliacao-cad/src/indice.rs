@@ -51,6 +51,8 @@ pub struct Indice<'a> {
     pub soltas: Vec<(&'a Tessellation, &'a ProductDefinitionId)>,
     /// Malhas sem dono no IR (papel não estabelecido), na ordem do IR: montadas na raiz.
     pub nao_estabelecidas: Vec<&'a Tessellation>,
+    /// Malhas de render cujo corpo (ou Brep) não está no IR, na ordem do IR (R1): montadas na raiz.
+    pub renders_sem_corpo: Vec<&'a Tessellation>,
     /// Definições de produto por identificador.
     pub definicoes: HashMap<&'a ProductDefinitionId, &'a ProductDefinition>,
     /// Ocorrências (instâncias) por identificador.
@@ -134,14 +136,16 @@ impl<'a> Indice<'a> {
             }
         }
 
-        // Malha de render cujo Brep não existe no IR: não é objeto solto (seria contar em dobro
-        // ou inventar objeto), fica de fora com o motivo.
+        // R1: malha de render cujo corpo não está no IR (Brep em fallback do codec, ou extrusão
+        // com só a malha de cache). A malha é a geometria que o arquivo mostra: entra como objeto,
+        // na ordem do IR, e não some da conta.
         let usadas: HashSet<&ChaveOrigem> = chaves_do_corpo.values().flatten().collect();
-        for (chave, malhas) in &malhas_de_render {
-            if !usadas.contains(chave) {
-                *ignoradas
-                    .entry("malha de render sem corpo no IR (ignorada)".to_string())
-                    .or_insert(0) += malhas.len();
+        let mut renders_sem_corpo = Vec::new();
+        for malha in &ir.model.tessellations {
+            if let Papel::Render(chave) = papel_da_malha(malha) {
+                if !usadas.contains(&chave) {
+                    renders_sem_corpo.push(malha);
+                }
             }
         }
 
@@ -165,6 +169,7 @@ impl<'a> Indice<'a> {
             malhas_de_definicao,
             soltas,
             nao_estabelecidas,
+            renders_sem_corpo,
             definicoes: ir
                 .model
                 .product_definitions

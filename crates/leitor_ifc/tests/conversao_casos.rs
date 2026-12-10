@@ -130,7 +130,9 @@ impl Fixture {
         // Vão horizontal: o perfil fica no plano da parede e a extrusão segue a normal (eixo Z
         // local do vão = normal da parede; Y local = -Z do mundo).
         let vao = if self.vao_horizontal {
-            "#70=IFCCARTESIANPOINT((0.,0.,1200.));\n#71=IFCDIRECTION((0.,1.,0.));\n#72=IFCDIRECTION((1.,0.,0.));\n\
+            // A origem do vão está na face de -100 mm da parede (espessura 200): a extrusão de 600 mm
+            // atravessa a parede inteira. Com a origem no meio (y = 0), seria um recesso.
+            "#70=IFCCARTESIANPOINT((0.,-100.,1200.));\n#71=IFCDIRECTION((0.,1.,0.));\n#72=IFCDIRECTION((1.,0.,0.));\n\
 #73=IFCAXIS2PLACEMENT3D(#70,#71,#72);\n#74=IFCLOCALPLACEMENT(#38,#73);\n\
 #75=IFCRECTANGLEPROFILEDEF(.AREA.,$,#61,800.,1000.);\n\
 #76=IFCEXTRUDEDAREASOLID(#75,#5,#40,600.);\n\
@@ -352,17 +354,80 @@ fn coordenada_acima_do_limite_e_recusada() {
 }
 
 #[test]
+fn vao_que_nao_atravessa_a_parede_vai_para_referencia() {
+    // A mesma fixture, com a origem do vão no meio da parede: o vão vai só até a face de fora.
+    let f = Fixture {
+        vao_horizontal: true,
+        ..Fixture::padrao(Unidade::Milimetro)
+    };
+    let meio = f.ifc().replace(
+        "#70=IFCCARTESIANPOINT((0.,-100.,1200.));",
+        "#70=IFCCARTESIANPOINT((0.,0.,1200.));",
+    );
+    let c = converter_texto(meio, &opcoes_conversao());
+    assert!(c.aberturas.is_empty(), "recesso não vira abertura passante");
+    assert!(
+        motivos(&c).contains(&MotivoReferencia::VaoNaoAtravessa),
+        "{:?}",
+        motivos(&c)
+    );
+    // A parede ficou nativa com um vão de referência: ela vai inteira para referência (I1).
+    assert!(
+        c.paredes.is_empty(),
+        "parede com vão não nativo sai da nativa"
+    );
+    assert!(motivos(&c).contains(&MotivoReferencia::VaoNaoNativoNaParede));
+}
+
+#[test]
 fn deslocamento_leva_o_projeto_para_perto_da_origem() {
+    // Pavimento georreferenciado (a 1,5 km e 2 km da origem, como um site); a parede é local.
+    let f = Fixture {
+        pavimento: ([1_500_000.0, 2_000_000.0, 0.0], 0.0),
+        ..Fixture::padrao(Unidade::Milimetro)
+    };
+    let c = converter_texto(f.ifc(), &opcoes_conversao());
+    assert_eq!(c.paredes.len(), 1);
+    assert_eq!(c.relatorio.deslocamento_mm, (1_500_000.0, 2_000_000.0));
+    assert_eq!(c.relatorio.origem_do_deslocamento, "IfcBuildingStorey");
+    let p = &c.paredes[0].1;
+    assert!(
+        perto(p.inicio.x, -1500.0) && perto(p.inicio.y, 0.0),
+        "{:?}",
+        p.inicio
+    );
+    assert!(perto(p.fim.x, 1500.0) && perto(p.fim.y, 0.0), "{:?}", p.fim);
+}
+
+#[test]
+fn obra_longe_da_origem_sem_pavimento_no_zero_nao_desloca() {
+    // Pavimento na origem e a parede a 1,5 km: a origem do arquivo não pede deslocamento, e a
+    // coordenada (abaixo de 1e9 mm) segue como está.
     let f = Fixture {
         origem: [1_500_000.0, 2_000_000.0, 0.0],
         ..Fixture::padrao(Unidade::Milimetro)
     };
     let c = converter_texto(f.ifc(), &opcoes_conversao());
     assert_eq!(c.paredes.len(), 1);
-    let (dx, dy) = c.relatorio.deslocamento_mm;
-    assert!(dx != 0.0 || dy != 0.0, "deslocamento aplicado");
-    let p = &c.paredes[0].1;
-    assert!(p.inicio.x.abs() < 1_000_000.0 && p.inicio.y.abs() < 1_000_000.0);
+    assert_eq!(c.relatorio.deslocamento_mm, (0.0, 0.0));
+}
+
+#[test]
+fn zero_vertical_e_o_pavimento_do_edificio() {
+    // Pavimento a 3 m de altura no mundo: a cota vira zero, e a parede sai na cota 0.
+    let f = Fixture {
+        pavimento: ([0.0, 0.0, 3000.0], 0.0),
+        ..Fixture::padrao(Unidade::Milimetro)
+    };
+    let c = converter_texto(f.ifc(), &opcoes_conversao());
+    assert_eq!(c.relatorio.zero_vertical_mm, 3000.0);
+    assert_eq!(c.niveis.len(), 1);
+    assert!(
+        perto(c.niveis[0].1.elevacao, 0.0),
+        "{}",
+        c.niveis[0].1.elevacao
+    );
+    assert_eq!(c.paredes.len(), 1);
 }
 
 #[test]

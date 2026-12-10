@@ -4,7 +4,7 @@
 
 mod comum;
 
-use comum::{exportar_exemplo, opcoes};
+use comum::{aplicar_e_validar, exportar_exemplo, opcoes};
 use leitor_ifc::{Conversao, OpcoesConversao, converter_bytes};
 use modelo::{Id, PontoPlanta, Projeto};
 
@@ -211,4 +211,99 @@ fn campos_que_nao_voltam_estao_listados_no_relatorio() {
     );
     assert!(c.pisos.iter().all(|(_, p)| p.material.is_none()));
     assert!(c.forros.iter().all(|(_, f)| f.material.is_none()));
+}
+
+#[test]
+fn ida_e_volta_aplicada_passa_na_validacao() {
+    let mut falhas = Vec::new();
+    for indice in [0, 1] {
+        let (ifc, _, _, _) = exportar_exemplo(indice);
+        let c = converter_bytes(ifc, &opcoes(false), &opcoes_conversao()).expect("converter");
+        if let Err(e) = aplicar_e_validar(&format!("perfil {indice}"), &c) {
+            falhas.push(e);
+        }
+    }
+    assert!(falhas.is_empty(), "{falhas:#?}");
+}
+
+#[test]
+fn ida_e_volta_campos_que_o_teste_do_pr_nao_compara() {
+    let mut falhas = Vec::new();
+    for indice in [0, 1] {
+        let (ifc, original, _, _) = exportar_exemplo(indice);
+        let c = converter_bytes(ifc, &opcoes(false), &opcoes_conversao()).expect("converter");
+        let nome_amb_conv = |id| {
+            c.ambientes
+                .iter()
+                .find(|(i, _)| *i == id)
+                .map(|(_, a)| a.nome.clone())
+        };
+        for (id, p) in original.paredes().iter() {
+            let Some((_, l)) = c.paredes.iter().find(|(i, _)| *i == id) else {
+                continue;
+            };
+            let orig = original.obter(p.ambiente).map(|a| a.nome.clone());
+            if nome_amb_conv(l.ambiente) != orig {
+                falhas.push(format!(
+                    "perfil {indice}: ambiente da parede {id:?}: {:?} vs {:?}",
+                    nome_amb_conv(l.ambiente),
+                    orig
+                ));
+            }
+        }
+        for (id, a) in original.aberturas().iter() {
+            if let Some((_, l)) = c.aberturas.iter().find(|(i, _)| *i == id)
+                && l.fase != a.fase
+            {
+                falhas.push(format!("perfil {indice}: fase da abertura {id:?}"));
+            }
+        }
+        for (id, co) in original.comodos().iter() {
+            let Some((_, l)) = c.comodos.iter().find(|(i, _)| *i == id) else {
+                continue;
+            };
+            if l.nivel != co.nivel {
+                falhas.push(format!("perfil {indice}: nível do cômodo {id:?}"));
+            }
+            let pe_o = original.pe_direito_efetivo(id);
+            let pe_l = l.pe_direito.or_else(|| {
+                c.niveis
+                    .iter()
+                    .find(|(i, _)| *i == l.nivel)
+                    .map(|(_, n)| n.pe_direito)
+            });
+            if !matches!((pe_o, pe_l), (Some(a), Some(b)) if perto(a, b)) {
+                falhas.push(format!(
+                    "perfil {indice}: pé-direito efetivo do cômodo {id:?}: {pe_o:?} vs {pe_l:?}"
+                ));
+            }
+        }
+        for (id, p) in original.pisos().iter() {
+            let Some((_, l)) = c.pisos.iter().find(|(i, _)| *i == id) else {
+                continue;
+            };
+            if l.fase != p.fase {
+                falhas.push(format!("perfil {indice}: fase do piso {id:?}"));
+            }
+            if p.contorno.is_some() != l.contorno.is_some() {
+                falhas.push(format!(
+                    "perfil {indice}: contorno do piso {id:?}: {:?} vs {:?}",
+                    p.contorno, l.contorno
+                ));
+            }
+        }
+        for (id, f) in original.forros().iter() {
+            let Some((_, l)) = c.forros.iter().find(|(i, _)| *i == id) else {
+                continue;
+            };
+            if l.fase != f.fase {
+                falhas.push(format!("perfil {indice}: fase do forro {id:?}"));
+            }
+            if f.contorno.is_some() != l.contorno.is_some() {
+                falhas.push(format!("perfil {indice}: contorno do forro {id:?}"));
+            }
+        }
+    }
+    println!("{falhas:#?}");
+    assert!(falhas.is_empty(), "{falhas:#?}");
 }

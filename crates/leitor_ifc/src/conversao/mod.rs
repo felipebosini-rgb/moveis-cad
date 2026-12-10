@@ -47,9 +47,6 @@ use contexto::Contexto;
 use espacos::RevestimentoLido;
 use tipos::AvisoIfc as Aviso;
 
-/// Limite de deslocamento: um ponto além de 1 km (1e6 mm) da origem liga o deslocamento.
-const LIMITE_SEM_DESLOCAMENTO_MM: f64 = 1.0e6;
-
 /// Converte um modelo já lido. Roda protegida (ver a documentação do módulo).
 pub fn converter(leitura: &Leitura, opcoes: &OpcoesConversao) -> Result<Conversao, Erro> {
     let texto = Arc::clone(&leitura.texto);
@@ -114,7 +111,9 @@ fn converter_no_texto(
     }
     let mut cx = Contexto::novo(texto, opcoes, controle)?;
     cx.ler_unidade();
-    cx.ler_relacoes();
+    cx.ler_relacoes()?;
+    // Antes de qualquer geometria: o deslocamento vale para todos os placements.
+    cx.calcular_deslocamento();
 
     let niveis = cx.ler_niveis()?;
     let nivel_de: HashMap<u32, usize> = niveis
@@ -123,8 +122,10 @@ fn converter_no_texto(
         .map(|(i, n)| (n.express, i))
         .collect();
 
-    let paredes = cx.ler_paredes(&niveis, &nivel_de)?;
-    let resultado_vaos = cx.ler_aberturas(&paredes)?;
+    let mut paredes = cx.ler_paredes(&niveis, &nivel_de)?;
+    let mut resultado_vaos = cx.ler_aberturas(&paredes)?;
+    // Parede nativa com vão que não virou nativo: a parede inteira vai para referência.
+    cx.rebaixar_paredes_com_vao_nao_nativo(&mut paredes, &mut resultado_vaos)?;
     cx.contar_preenchedores(&resultado_vaos)?;
 
     let comodos = cx.ler_comodos(&niveis, &nivel_de)?;
@@ -145,6 +146,7 @@ fn converter_no_texto(
     let mut ambiente_da_parede: Vec<Id<Ambiente>> = Vec::with_capacity(paredes.len());
     let mut grupos: HashMap<(usize, String), Id<Ambiente>> = HashMap::new();
     for p in &paredes {
+        cx.conferir_tempo()?;
         let nome = match &p.ambiente_nome {
             Some(n) => n.clone(),
             None if niveis_com_paredes.len() > 1 => {
@@ -179,6 +181,7 @@ fn converter_no_texto(
 
     let mut paredes_saida: Vec<(Id<Parede>, Parede)> = Vec::with_capacity(paredes.len());
     for (p, ambiente) in paredes.iter().zip(&ambiente_da_parede) {
+        cx.conferir_tempo()?;
         let g = p.geo;
         paredes_saida.push((
             p.id,
@@ -219,6 +222,7 @@ fn converter_no_texto(
     let mut pisos: Vec<(Id<Piso>, Piso)> = Vec::new();
     let mut forros: Vec<(Id<Forro>, Forro)> = Vec::new();
     for r in revestimentos {
+        cx.conferir_tempo()?;
         match r {
             RevestimentoLido::Piso(id, p) => pisos.push((id, p)),
             RevestimentoLido::Forro(id, f) => forros.push((id, f)),
@@ -227,24 +231,22 @@ fn converter_no_texto(
 
     let mut comodos_saida: Vec<(Id<Comodo>, Comodo)> = Vec::with_capacity(comodos.len());
     for c in &comodos {
+        cx.conferir_tempo()?;
         comodos_saida.push((c.id, c.comodo.clone()));
     }
     let mut niveis_saida: Vec<(Id<Nivel>, Nivel)> = Vec::with_capacity(niveis.len());
     for n in &niveis {
+        cx.conferir_tempo()?;
         niveis_saida.push((n.id, n.nivel.clone()));
     }
-
-    let deslocamento = deslocamento_do_conjunto(
-        &mut paredes_saida,
-        &mut comodos_saida,
-        &mut pisos,
-        &mut forros,
-    );
 
     let relatorio = RelatorioConversao {
         unidade: cx.unidade.clone(),
         mm_por_unidade: cx.mm,
-        deslocamento_mm: deslocamento,
+        deslocamento_mm: (cx.deslocamento.x, cx.deslocamento.y),
+        zero_vertical_mm: cx.deslocamento.z,
+        altitude_do_site_mm: cx.altitude_do_site,
+        origem_do_deslocamento: cx.origem_do_deslocamento,
         tempo: inicio.elapsed(),
         contagens: cx.contagens.clone(),
     };
@@ -278,126 +280,11 @@ fn vazia(inicio: Instant, avisos: Vec<Aviso>) -> Conversao {
             unidade: "METRE".to_string(),
             mm_por_unidade: 1000.0,
             deslocamento_mm: (0.0, 0.0),
+            zero_vertical_mm: 0.0,
+            altitude_do_site_mm: None,
+            origem_do_deslocamento: "nenhuma",
             tempo: inicio.elapsed(),
             contagens: BTreeMap::new(),
         },
-    }
-}
-
-/// O deslocamento horizontal do arquivo: zero quando a obra inteira está a menos de 1 km da
-/// origem; senão o centro da caixa dos objetos nativos, arredondado ao metro, é subtraído de
-/// todas as coordenadas planas (paredes, cômodos, pisos e forros). Elevações não se deslocam.
-fn deslocamento_do_conjunto(
-    paredes: &mut [(Id<Parede>, Parede)],
-    comodos: &mut [(Id<Comodo>, Comodo)],
-    pisos: &mut [(Id<Piso>, Piso)],
-    forros: &mut [(Id<Forro>, Forro)],
-) -> (f64, f64) {
-    let mut pontos: Vec<(f64, f64)> = Vec::new();
-    for (_, p) in paredes.iter() {
-        pontos.push((p.inicio.x, p.inicio.y));
-        pontos.push((p.fim.x, p.fim.y));
-    }
-    for (_, c) in comodos.iter() {
-        pontos.extend(c.contorno.iter().map(|q| (q.x, q.y)));
-    }
-    for (_, p) in pisos.iter() {
-        if let Some(c) = &p.contorno {
-            pontos.extend(c.iter().map(|q| (q.x, q.y)));
-        }
-    }
-    for (_, f) in forros.iter() {
-        if let Some(c) = &f.contorno {
-            pontos.extend(c.iter().map(|q| (q.x, q.y)));
-        }
-    }
-    if pontos.is_empty()
-        || pontos.iter().all(|(x, y)| {
-            x.abs() <= LIMITE_SEM_DESLOCAMENTO_MM && y.abs() <= LIMITE_SEM_DESLOCAMENTO_MM
-        })
-    {
-        return (0.0, 0.0);
-    }
-    let minx = pontos.iter().map(|p| p.0).fold(f64::INFINITY, f64::min);
-    let maxx = pontos.iter().map(|p| p.0).fold(f64::NEG_INFINITY, f64::max);
-    let miny = pontos.iter().map(|p| p.1).fold(f64::INFINITY, f64::min);
-    let maxy = pontos.iter().map(|p| p.1).fold(f64::NEG_INFINITY, f64::max);
-    let arredondar = |v: f64| (v / 1000.0).round() * 1000.0;
-    let dx = arredondar((minx + maxx) / 2.0);
-    let dy = arredondar((miny + maxy) / 2.0);
-    for (_, p) in paredes.iter_mut() {
-        p.inicio.x -= dx;
-        p.inicio.y -= dy;
-        p.fim.x -= dx;
-        p.fim.y -= dy;
-    }
-    let deslocar = |pts: &mut Vec<modelo::PontoPlanta>| {
-        for q in pts.iter_mut() {
-            q.x -= dx;
-            q.y -= dy;
-        }
-    };
-    for (_, c) in comodos.iter_mut() {
-        deslocar(&mut c.contorno);
-    }
-    for (_, p) in pisos.iter_mut() {
-        if let Some(c) = &mut p.contorno {
-            deslocar(c);
-        }
-    }
-    for (_, f) in forros.iter_mut() {
-        if let Some(c) = &mut f.contorno {
-            deslocar(c);
-        }
-    }
-    (dx, dy)
-}
-
-#[cfg(test)]
-mod testes {
-    use super::*;
-
-    #[test]
-    fn deslocamento_fica_zero_perto_da_origem() {
-        let mut paredes = vec![(
-            Id::novo(),
-            Parede {
-                ambiente: Id::novo(),
-                inicio: modelo::PontoPlanta::novo(0.0, 0.0),
-                fim: modelo::PontoPlanta::novo(999_000.0, 0.0),
-                espessura: 100.0,
-                altura: 2700.0,
-                lado_referencia: modelo::LadoReferencia::Centro,
-                fase: modelo::Fase::Existente,
-                etiquetas: vec![],
-            },
-        )];
-        assert_eq!(
-            deslocamento_do_conjunto(&mut paredes, &mut [], &mut [], &mut []),
-            (0.0, 0.0)
-        );
-    }
-
-    #[test]
-    fn deslocamento_arredonda_ao_metro_e_desloca_tudo() {
-        let p = |x: f64, y: f64| modelo::PontoPlanta::novo(x, y);
-        let parede = |i: modelo::PontoPlanta, f: modelo::PontoPlanta| Parede {
-            ambiente: Id::novo(),
-            inicio: i,
-            fim: f,
-            espessura: 100.0,
-            altura: 2700.0,
-            lado_referencia: modelo::LadoReferencia::Centro,
-            fase: modelo::Fase::Existente,
-            etiquetas: vec![],
-        };
-        let mut paredes = vec![(
-            Id::novo(),
-            parede(p(6_590_000.0, 2_000_000.0), p(6_592_600.0, 2_000_000.0)),
-        )];
-        let (dx, dy) = deslocamento_do_conjunto(&mut paredes, &mut [], &mut [], &mut []);
-        assert_eq!((dx, dy), (6_591_000.0, 2_000_000.0));
-        assert_eq!(paredes[0].1.inicio, p(-1000.0, 0.0));
-        assert_eq!(paredes[0].1.fim, p(1600.0, 0.0));
     }
 }

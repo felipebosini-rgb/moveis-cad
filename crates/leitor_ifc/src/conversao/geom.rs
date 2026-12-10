@@ -16,6 +16,10 @@ pub(crate) const TOLERANCIA_ELEVACAO_MM: f64 = 1.0;
 /// são ambas no máximo esse valor. Maior que o erro de arredondamento do texto (16 casas), menor
 /// que qualquer inclinação de projeto.
 pub(crate) const TOLERANCIA_ANGULAR: f64 = 1e-4;
+/// Teto de espessura de parede, em milímetros (10 m): acima disso a parede vai para referência.
+pub(crate) const TETO_ESPESSURA_MM: f64 = 10_000.0;
+/// Teto de altura de parede, em milímetros (100 m): acima disso a parede vai para referência.
+pub(crate) const TETO_ALTURA_MM: f64 = 100_000.0;
 
 /// Transformação rígida (rotação e translação) em milímetros, no sistema do mundo do arquivo.
 /// `aplicar(p)` dá `r · p + t`.
@@ -116,6 +120,62 @@ pub(crate) fn e_vertical_unitario(v: [f64; 3]) -> bool {
 /// Se dois números de medida de obra (mm) coincidem dentro de [`TOLERANCIA_MM`].
 pub(crate) fn proximo(a: f64, b: f64) -> bool {
     (a - b).abs() <= TOLERANCIA_MM
+}
+
+/// Limite de sanidade das coordenadas **antes** do deslocamento: 1e12 mm. A origem de um
+/// placement que passa disso é recusada. Depois do deslocamento vale o limite do modelo
+/// (`modelo::COORDENADA_MAXIMA`, 1e9 mm).
+pub(crate) const LIMITE_DE_SANIDADE_MM: f64 = 1.0e12;
+
+/// Além disto, na origem do arquivo (edifício, site ou pavimento), o plano é deslocado (1 km).
+pub(crate) const LIMITE_SEM_DESLOCAMENTO_MM: f64 = 1.0e6;
+
+/// Deslocamento do arquivo: subtraído das coordenadas do plano (x, y) e da cota (z) de todos os
+/// placements, antes de qualquer conferência de limite. Calculado uma vez, a partir da origem do
+/// edifício (`IfcBuilding`), do site ou do primeiro pavimento, no mundo do arquivo. O PR 3 usa o
+/// mesmo deslocamento nas malhas de referência (`MalhaLida` tem `origem_mm`).
+///
+/// Regra: x e y são arredondados ao metro e ficam em zero enquanto a origem está a até 1 km do
+/// zero (no plano). z é a cota da origem, sem arredondar: é o zero vertical, então as elevações
+/// dos pavimentos são medidas a partir do edifício.
+#[derive(Clone, Copy, Debug, PartialEq, Default)]
+pub(crate) struct Deslocamento {
+    pub x: f64,
+    pub y: f64,
+    pub z: f64,
+}
+
+impl Deslocamento {
+    /// Deslocamento a partir da origem (mm, no mundo do arquivo). `None` se a origem não é finita
+    /// ou passa do limite de sanidade.
+    pub(crate) fn da_origem(origem: [f64; 3]) -> Option<Deslocamento> {
+        if !origem
+            .iter()
+            .all(|v| v.is_finite() && v.abs() <= LIMITE_DE_SANIDADE_MM)
+        {
+            return None;
+        }
+        let no_metro = |v: f64| {
+            if v.abs() > LIMITE_SEM_DESLOCAMENTO_MM {
+                (v / 1000.0).round() * 1000.0
+            } else {
+                0.0
+            }
+        };
+        Some(Deslocamento {
+            x: no_metro(origem[0]),
+            y: no_metro(origem[1]),
+            z: origem[2],
+        })
+    }
+
+    /// Leva uma transformação do mundo do arquivo para o mundo deslocado (só a translação muda).
+    pub(crate) fn trasladar(&self, mut m: Transformacao) -> Transformacao {
+        m.t[0] -= self.x;
+        m.t[1] -= self.y;
+        m.t[2] -= self.z;
+        m
+    }
 }
 
 /// Transformação de um placement de eixos 3D (`IfcAxis2Placement3D`): origem, direção de Z e
@@ -229,5 +289,41 @@ mod testes {
     fn vertical_aceita_so_o_que_passa_da_tolerancia_angular() {
         assert!(e_vertical_unitario([0.0, 0.0, -1.0]));
         assert!(!e_vertical_unitario([0.02, 0.0, 0.9998]));
+    }
+
+    #[test]
+    fn deslocamento_fica_zero_no_plano_perto_da_origem() {
+        // A origem a até 1 km do zero não desloca x nem y; a cota z é o zero vertical, sempre.
+        let d = Deslocamento::da_origem([999_000.0, -999_000.0, 14_300.0]).unwrap();
+        assert_eq!((d.x, d.y, d.z), (0.0, 0.0, 14_300.0));
+    }
+
+    #[test]
+    fn deslocamento_arredonda_ao_metro_quando_a_origem_esta_longe() {
+        let d = Deslocamento::da_origem([538_451_170.0, 6_591_615_320.0, 14_300.0]).unwrap();
+        assert_eq!((d.x, d.y, d.z), (538_451_000.0, 6_591_615_000.0, 14_300.0));
+    }
+
+    #[test]
+    fn origem_fora_da_sanidade_ou_nao_finita_nao_desloca() {
+        assert!(Deslocamento::da_origem([2.0e12, 0.0, 0.0]).is_none());
+        assert!(Deslocamento::da_origem([0.0, f64::NAN, 0.0]).is_none());
+        assert!(Deslocamento::da_origem([0.0, 0.0, f64::INFINITY]).is_none());
+    }
+
+    #[test]
+    fn trasladar_so_mexe_na_translacao() {
+        let d = Deslocamento {
+            x: 1000.0,
+            y: 2000.0,
+            z: 300.0,
+        };
+        let m = Transformacao {
+            r: [[0.0, -1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]],
+            t: [1500.0, 2500.0, 800.0],
+        };
+        let t = d.trasladar(m);
+        assert_eq!(t.t, [500.0, 500.0, 500.0]);
+        assert_eq!(t.r, m.r);
     }
 }

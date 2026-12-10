@@ -5,9 +5,12 @@
 //! confere o que precisa (vertical no mundo, base no piso, retângulo alinhado ao eixo).
 
 use ifc_lite_core::DecodedEntity;
+use modelo::{COORDENADA_MAXIMA, PontoPlanta, poligono_simples};
 
 use super::contexto::Contexto;
-use super::geom::{Transformacao, e_vertical_unitario, proximo, unitario};
+use super::geom::{
+    TOLERANCIA_ANGULAR, TOLERANCIA_MM, Transformacao, e_vertical_unitario, proximo, unitario,
+};
 use super::tipos::MotivoReferencia;
 
 /// Uma extrusão vertical de um perfil, no referencial do produto.
@@ -137,6 +140,9 @@ impl Contexto<'_> {
         if profundidade <= 0.0 {
             return Err(MotivoReferencia::DimensaoNula);
         }
+        if profundidade > COORDENADA_MAXIMA {
+            return Err(MotivoReferencia::CoordenadaForaDoLimite);
+        }
         let perfil_id = e
             .get_ref(0)
             .ok_or_else(|| MotivoReferencia::PerfilNaoSuportado("sem perfil".into()))?;
@@ -168,6 +174,9 @@ impl Contexto<'_> {
                 if x <= 0.0 || y <= 0.0 {
                     return Err(MotivoReferencia::DimensaoNula);
                 }
+                if x > COORDENADA_MAXIMA || y > COORDENADA_MAXIMA {
+                    return Err(MotivoReferencia::CoordenadaForaDoLimite);
+                }
                 let posicao = match e.get_ref(2) {
                     Some(p) => self.eixos_2d(p)?,
                     None => Transformacao::IDENTIDADE,
@@ -196,6 +205,9 @@ impl Contexto<'_> {
                 let mut pontos = Vec::with_capacity(ids.len());
                 for p in ids {
                     let ponto = self.ponto_2d(p).ok_or(MotivoReferencia::ValorNaoFinito)?;
+                    if ponto.iter().any(|v| v.abs() > COORDENADA_MAXIMA) {
+                        return Err(MotivoReferencia::CoordenadaForaDoLimite);
+                    }
                     pontos.push([ponto[0], ponto[1], 0.0]);
                 }
                 if pontos.len() >= 2 && pontos.first() == pontos.last() {
@@ -268,6 +280,64 @@ pub(super) fn retangulo_alinhado(pontos: &[[f64; 3]]) -> Result<Retangulo, Motiv
     } else {
         Err(MotivoReferencia::PerfilNaoRetangular)
     }
+}
+
+/// Perfil de quatro pontos com duas faces horizontais (paralelas ao X do placement) e pontas em
+/// ângulo: trapézio ou paralelogramo, que o ArchiCAD grava em meia-esquadria. Devolve o retângulo
+/// equivalente: as faces em `y0` e `y1`, e o eixo do ponto médio de uma ponta ao da outra, na linha
+/// do meio. `None` se o perfil não é esse caso, se as faces não são o lado longo (o eixo tem de
+/// ser mais comprido que a espessura) ou se o contorno se cruza.
+///
+/// Horizontal: comprimento acima de 0,1 mm e desvio angular até `TOLERANCIA_ANGULAR`. Exatamente
+/// duas arestas horizontais, opostas, são as faces; as outras duas são as pontas.
+pub(super) fn retangulo_de_pontas_em_angulo(pontos: &[[f64; 3]]) -> Option<Retangulo> {
+    if pontos.len() != 4 {
+        return None;
+    }
+    let z0 = pontos[0][2];
+    if !pontos.iter().all(|p| proximo(p[2], z0)) {
+        return None;
+    }
+    // Aresta i: do ponto i ao ponto i+1 (módulo 4).
+    let aresta = |i: usize| (pontos[i % 4], pontos[(i + 1) % 4]);
+    let horizontal = |i: usize| {
+        let (a, b) = aresta(i);
+        let dx = (b[0] - a[0]).abs();
+        dx > TOLERANCIA_MM && (b[1] - a[1]).abs() <= TOLERANCIA_ANGULAR * dx
+    };
+    let horizontais: Vec<usize> = (0..4).filter(|&i| horizontal(i)).collect();
+    let (a, b) = match horizontais.as_slice() {
+        // Com a lista em ordem, duas arestas opostas diferem de 2.
+        [a, b] if b - a == 2 => (*a, *b),
+        _ => return None,
+    };
+    let y_face_a = {
+        let (p, q) = aresta(a);
+        (p[1] + q[1]) / 2.0
+    };
+    let y_face_b = {
+        let (p, q) = aresta(b);
+        (p[1] + q[1]) / 2.0
+    };
+    let meio_ponta = |i: usize| {
+        let (p, q) = aresta(i);
+        (p[0] + q[0]) / 2.0
+    };
+    let (m1, m2) = (meio_ponta(a + 1), meio_ponta(a + 3));
+    let (x0, x1) = (m1.min(m2), m1.max(m2));
+    let (y0, y1) = (y_face_a.min(y_face_b), y_face_a.max(y_face_b));
+    let espessura = y1 - y0;
+    if espessura <= TOLERANCIA_MM || x1 - x0 <= espessura {
+        return None;
+    }
+    let planta: Vec<PontoPlanta> = pontos
+        .iter()
+        .map(|p| PontoPlanta::novo(p[0], p[1]))
+        .collect();
+    if poligono_simples(&planta).is_err() {
+        return None;
+    }
+    Some(Retangulo { x0, x1, y0, y1 })
 }
 
 /// Se os quatro pontos formam um retângulo (lados consecutivos perpendiculares, lados opostos
@@ -354,5 +424,68 @@ mod testes {
     fn largura_nula_e_dimensao_nula() {
         let pontos = [p(0.0, 0.0), p(0.0, 75.0), p(0.0, 75.0), p(0.0, 0.0)];
         assert!(retangulo_alinhado(&pontos).is_err());
+    }
+
+    #[test]
+    fn trapezio_de_pontas_em_angulo_vira_retangulo_pela_linha_do_meio() {
+        // Faces em y = -100 e y = 100; pontas de (0,-100)-(200,100) e de (3000,-100)-(2800,100).
+        let t = [
+            p(0.0, -100.0),
+            p(3000.0, -100.0),
+            p(2800.0, 100.0),
+            p(200.0, 100.0),
+        ];
+        let r = retangulo_de_pontas_em_angulo(&t).expect("trapézio");
+        // Eixo: do ponto médio da ponta esquerda (100, 0) ao da direita (2900, 0).
+        assert_eq!((r.x0, r.x1, r.y0, r.y1), (100.0, 2900.0, -100.0, 100.0));
+    }
+
+    #[test]
+    fn paralelogramo_entra_pela_mesma_regra() {
+        let pl = [
+            p(0.0, -100.0),
+            p(3000.0, -100.0),
+            p(3200.0, 100.0),
+            p(200.0, 100.0),
+        ];
+        let r = retangulo_de_pontas_em_angulo(&pl).expect("paralelogramo");
+        assert_eq!((r.x0, r.x1, r.y0, r.y1), (100.0, 3100.0, -100.0, 100.0));
+    }
+
+    #[test]
+    fn quadrilatero_sem_faces_paralelas_e_recusado() {
+        let q = [
+            p(0.0, -100.0),
+            p(3000.0, -100.0),
+            p(2500.0, 200.0),
+            p(300.0, 100.0),
+        ];
+        assert!(retangulo_de_pontas_em_angulo(&q).is_none());
+    }
+
+    #[test]
+    fn pontas_que_se_cruzam_sao_recusadas() {
+        // Duas faces horizontais, mas as pontas se cruzam: o eixo sai de comprimento zero.
+        let cruzado = [
+            p(0.0, -100.0),
+            p(3000.0, -100.0),
+            p(0.0, 100.0),
+            p(3000.0, 100.0),
+        ];
+        assert!(retangulo_de_pontas_em_angulo(&cruzado).is_none());
+    }
+
+    #[test]
+    fn retangulo_alinhado_e_trapezio_nao_se_confundem() {
+        let r = [p(0.0, 0.0), p(3000.0, 0.0), p(3000.0, 200.0), p(0.0, 200.0)];
+        // Retângulo alinhado: a rotina de retângulo é quem decide; esta rotina não o reclama.
+        assert!(retangulo_alinhado(&r).is_ok());
+        let t = [
+            p(0.0, -100.0),
+            p(3000.0, -100.0),
+            p(2800.0, 100.0),
+            p(200.0, 100.0),
+        ];
+        assert!(retangulo_alinhado(&t).is_err());
     }
 }

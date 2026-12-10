@@ -11,7 +11,8 @@ pub mod projetos_ifc;
 use std::io::{Cursor, Write};
 use std::path::{Path, PathBuf};
 
-use leitor_ifc::Opcoes;
+use leitor_ifc::{Conversao, Opcoes};
+use modelo::Projeto;
 
 /// Instante fixo para a exportação (o mesmo do exemplo do exportador).
 pub const INSTANTE: i64 = 1_796_434_386;
@@ -318,4 +319,16 @@ pub fn parede_com_aberturas_deslocada(n: usize, ox: f64, oy: f64) -> Vec<u8> {
         "ISO-10303-21;\nHEADER;\nFILE_DESCRIPTION(('ViewDefinition [X]'),'2;1');\nFILE_NAME('parede.ifc','2026-01-01T00:00:00',(''),(''),'','Teste','');\nFILE_SCHEMA(('IFC4'));\nENDSEC;\nDATA;\n{d}ENDSEC;\nEND-ISO-10303-21;\n"
     )
     .into_bytes()
+}
+
+/// Aplica a conversão num projeto vazio e valida o resultado com o modelo (teste 9 do briefing):
+/// `Err` com o rótulo e o motivo se a aplicação ou a validação recusar.
+pub fn aplicar_e_validar(rotulo: &str, c: &Conversao) -> Result<(), String> {
+    let mut projeto = Projeto::novo("teste");
+    match projeto.transacao("importar IFC", |tx| c.aplicar(tx)) {
+        Ok(_) => projeto
+            .validar()
+            .map_err(|e| format!("{rotulo}: validar depois de aplicar: {e:?}")),
+        Err(e) => Err(format!("{rotulo}: aplicar a transação: {e:?}")),
+    }
 }

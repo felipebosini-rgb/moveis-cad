@@ -10,11 +10,17 @@
 
 use std::collections::HashMap;
 
-use modelo::{Ambiente, Comodo, Forro, Id, Piso, poligono_simples};
+use modelo::{Ambiente, COORDENADA_MAXIMA, Comodo, Forro, Id, Piso, poligono_simples};
 
 use super::contexto::{Contexto, Desfecho};
 use super::forma::{contorno_no_mundo, cota_no_mundo};
-use super::geom::{Transformacao, proximo};
+use super::geom::{TOLERANCIA_ELEVACAO_MM, Transformacao, proximo};
+
+/// Quanto a base de um `IfcSpace` pode ficar acima ou abaixo do piso do nível e o cômodo ainda
+/// ser nativo (com aviso IR019). O cômodo é só um contorno no piso: o Revit sobe a base do
+/// espaço alguns milímetros (19 mm no Duplex_A); acima disto o espaço é outra coisa (mezanino,
+/// nível mal atribuído) e vai para referência.
+pub(crate) const DESNIVEL_MAXIMO_DO_COMODO_MM: f64 = 300.0;
 use super::guid::id_deterministico;
 use super::niveis::NivelLido;
 use super::paredes::{dentro_do_limite, pontos_planta};
@@ -103,7 +109,17 @@ impl Contexto<'_> {
                     self.contar(TIPO, Desfecho::Referencia);
                     self.pendente(id, &guid, TIPO, &nome, motivo);
                 }
-                Ok((nivel, contorno, pe_direito)) => {
+                Ok((nivel, contorno, pe_direito, desnivel)) => {
+                    if desnivel.abs() > TOLERANCIA_ELEVACAO_MM {
+                        self.aviso(
+                            "IR019",
+                            Some(&guid),
+                            Some(&nome),
+                            format!(
+                                "base do cômodo {desnivel:.1} mm fora do piso do nível: o contorno foi posto no piso"
+                            ),
+                        );
+                    }
                     let nivel_id = niveis[nivel].id;
                     let pe_efetivo = pe_direito.unwrap_or(niveis[nivel].pe_direito);
                     let comodo_id = self.id_novo_ou_do_guid::<Comodo>(id, &guid, Some(&nome));
@@ -148,7 +164,7 @@ impl Contexto<'_> {
         e: &ifc_lite_core::DecodedEntity,
         niveis: &[NivelLido],
         nivel_idx: Option<usize>,
-    ) -> Result<(usize, Vec<[f64; 2]>, Option<f64>), MotivoReferencia> {
+    ) -> Result<(usize, Vec<[f64; 2]>, Option<f64>, f64), MotivoReferencia> {
         let nivel = nivel_idx.ok_or(MotivoReferencia::SemPavimento)?;
         let placement_id = e.get_ref(5).ok_or(MotivoReferencia::PlacementAusente)?;
         let m = self.placement_do_mundo(placement_id)?;
@@ -157,6 +173,14 @@ impl Contexto<'_> {
         }
         let item = self.item_do_corpo(e)?;
         let extrusao = self.extrusao(item)?;
+        // A base do cômodo tem de estar no piso do pavimento, como a da parede (1 mm). Sem isso, o
+        // cômodo viraria nativo no piso e a altura do forro sairia de uma referência errada.
+        let base = cota_no_mundo(&m, extrusao.z).min(cota_no_mundo(&m, extrusao.z_topo()));
+        let topo = cota_no_mundo(&m, extrusao.z).max(cota_no_mundo(&m, extrusao.z_topo()));
+        let desnivel = base - niveis[nivel].elevacao;
+        if desnivel.abs() > DESNIVEL_MAXIMO_DO_COMODO_MM {
+            return Err(MotivoReferencia::BaseForaDoPisoDoNivel);
+        }
         let contorno = contorno_no_mundo(&extrusao.pontos, &m);
         if !dentro_do_limite(&contorno) {
             return Err(MotivoReferencia::CoordenadaForaDoLimite);
@@ -167,14 +191,19 @@ impl Contexto<'_> {
         if let Err(defeito) = poligono_simples(&pontos_planta(&contorno)) {
             return Err(MotivoReferencia::ContornoNaoSimples(format!("{defeito:?}")));
         }
-        let pe = extrusao.profundidade;
+        // O cômodo é um contorno no piso do nível: o pé-direito conta do piso do nível até o topo
+        // do espaço (o Revit costuma subir a base do espaço alguns milímetros acima do piso).
+        let pe = topo - niveis[nivel].elevacao;
+        if !(pe > 0.0) {
+            return Err(MotivoReferencia::BaseForaDoPisoDoNivel);
+        }
         let pe_nivel = niveis[nivel].pe_direito;
         let pe_direito = if proximo(pe, pe_nivel) {
             None
         } else {
             Some(pe)
         };
-        Ok((nivel, contorno, pe_direito))
+        Ok((nivel, contorno, pe_direito, desnivel))
     }
 
     /// Lê pisos e forros ligados a cômodos nativos.
@@ -312,6 +341,9 @@ impl Contexto<'_> {
             }
         };
         let altura = base_z - nivel.elevacao;
+        if altura.abs() > COORDENADA_MAXIMA {
+            return Err(MotivoReferencia::CoordenadaForaDoLimite);
+        }
         let acabamento = self
             .propriedade_texto(id, "Axiordos", "Acabamento")
             .map(str::to_string)

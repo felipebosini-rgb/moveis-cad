@@ -50,7 +50,7 @@ println!("{} paredes, {} para referência", c.paredes.len(), c.pendentes_de_refe
 let resumo = projeto.transacao("importar IFC", |tx| c.aplicar(tx))?.0;
 ```
 
-- `Conversao` traz as listas, `pendentes_de_referencia` (com o motivo), `avisos` (`IR001`...`IR014`) e `relatorio`
+- `Conversao` traz as listas, `pendentes_de_referencia` (com o motivo), `avisos` (`IR001`...`IR018`) e `relatorio`
   (contagens por tipo; `lidos = nativos + referência + ignorados`).
 - A conversão roda na mesma proteção da leitura (thread, tempo máximo, panic vira `Danificado`, mesma vaga).
 - Ids: GlobalId do IFC quando válido e único; senão um Id determinístico pelo registro. `aplicar` duas vezes cria Ids novos
@@ -84,13 +84,21 @@ Testes que precisam de arquivos grandes ou demorados ficam `#[ignore]`:
 - `reais`: lê a pasta indicada em `LEITOR_IFC_REAIS` (ex.: `/mnt/project-files/leitor-ifc/reais/`, que ainda não existe).
   Sem a variável, passa sem ler nada.
 - `conversao_corpus`, teste `corpus_grande_mede_e_confere_a_meta`: converte Duplex_A, Clinic_Architectural e Esplanades_AR
-  (com `LEITOR_IFC_CORPUS`), imprime a tabela e confere a meta de 80% de paredes nativas. A meta não é atingida hoje (ver
+  (com `LEITOR_IFC_CORPUS`), imprime a tabela, confere que cada arquivo aplica e valida e que as paredes nativas ficam no piso do
+  arquivo (Clinic 80%, Duplex 60%, Esplanades 62%). A meta de 80% do plano só é atingida pelo Clinic (ver
   `docs/leitor-ifc-conversao.md`).
+- `conversao_corpus`, teste `corpus_grande_sem_pontas_em_angulo_mede_a_opcao`: mede o corpus com `aceitar_pontas_em_angulo`
+  desligada, só para comparação.
 - `georreferencia`, teste `esplanades_caixas_com_e_sem_vazios_e_vertices_dentro_da_caixa`: precisa de `LEITOR_IFC_CORPUS`
   com o `Esplanades_AR.ifc`. Os sintéticos deslocados (km) rodam no `cargo test` normal.
 
 O corpus pequeno versionado fica em `tests/dados/publico/`, com a atribuição em `ATRIBUICAO.md` (CC BY 4.0). No `.gitattributes`
 da raiz, esses arquivos têm `-text`, para o git não converter as quebras de linha.
+
+Os testes da correção do PR 2 rodam no `cargo test` normal: `regressoes_geometria` (unidades, placements, vãos, níveis,
+cômodos, tetos de medida), `conversao_ida_e_volta` (teste 9: aplicado e validado pelo `modelo`) e `propriedades_memoria` (pico de
+memória das propriedades, medido com `VmHWM`). `tempo_esgotado` e `ocupado` ficam em binário próprio porque a vaga de leitura é do
+processo.
 
 Os testes dos limites de memória e de trabalho por objeto, do teto total de bytes, das aberturas por elemento e do
 cancelamento na montagem e no recorte rodam no `cargo test` normal. O do caminho paralelo do rayon (`tests/paralelo.rs`) é

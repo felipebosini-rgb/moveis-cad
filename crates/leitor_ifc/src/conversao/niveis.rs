@@ -1,14 +1,18 @@
 //! Pavimentos: `IfcBuildingStorey` vira `Nivel`.
 //!
-//! - Elevação: a cota Z do placement no mundo. Se o atributo `Elevation` diverge mais de 1 mm,
-//!   vale o placement e há aviso (IR002).
+//! - Elevação: a cota Z do placement no mundo, medida a partir do **zero do edifício** (o zero
+//!   vertical do deslocamento, ver `geom::Deslocamento`). Se o atributo `Elevation` diverge mais de
+//!   1 mm dessa cota, vale o placement e há aviso (IR002). Sem placement válido, vale o atributo, com
+//!   aviso (IR016). Sem nenhum dos dois, o pavimento é ignorado (IR009).
+//! - Elevação e pé-direito têm de ser finitos e até 1e9 mm. Fora disso, o pavimento é ignorado
+//!   (IR016) e o que estiver nele vai para referência como "sem pavimento".
 //! - Pé-direito: o conjunto `Axiordos` com `PeDireito` (o nosso exportador grava assim, e é o
 //!   valor do arquivo); sem ele, a distância até o próximo pavimento de elevação maior; o último
 //!   pavimento sem seguinte leva 2.800 mm, com aviso (IR003).
 //! - Ordem: pela elevação (e pelo nome, e pelo número do registro, para o resultado ser o mesmo
 //!   em qualquer máquina).
 
-use modelo::{Id, Nivel};
+use modelo::{COORDENADA_MAXIMA, Id, Nivel};
 
 use super::contexto::{Contexto, Desfecho};
 use super::geom::TOLERANCIA_ELEVACAO_MM;
@@ -26,18 +30,25 @@ pub(super) struct NivelLido {
     pub nivel: Nivel,
 }
 
+/// Se um número de cota ou de medida de pavimento é finito e cabe no limite do modelo.
+fn cabe(v: f64) -> bool {
+    v.is_finite() && v.abs() <= COORDENADA_MAXIMA
+}
+
+/// Um pavimento com elevação conferida, antes da ordem e do pé-direito derivado.
+struct Bruto {
+    express: u32,
+    guid: String,
+    nome: String,
+    elevacao: f64,
+    pe_pset: Option<f64>,
+}
+
 impl Contexto<'_> {
-    /// Lê os pavimentos, em ordem de elevação. Os que não podem ser lidos (sem placement nem
-    /// `Elevation`) ficam de fora com aviso e entram na contagem de ignorados.
+    /// Lê os pavimentos, em ordem de elevação. Os que não podem ser lidos (sem elevação válida, ou
+    /// com pé-direito inválido) ficam de fora com aviso e entram na contagem de ignorados.
     pub(super) fn ler_niveis(&mut self) -> Result<Vec<NivelLido>, Erro> {
         const TIPO: &str = "IFCBUILDINGSTOREY";
-        struct Bruto {
-            express: u32,
-            guid: String,
-            nome: String,
-            elevacao: f64,
-            pe_pset: Option<f64>,
-        }
         let mut brutos: Vec<Bruto> = Vec::new();
         for id in self.ids_do_tipo(TIPO) {
             self.conferir_tempo()?;
@@ -58,41 +69,108 @@ impl Contexto<'_> {
                 .or_else(|| e.get_string(7).filter(|s| !s.trim().is_empty()))
                 .unwrap_or("Nível sem nome")
                 .to_string();
-            let elevacao_atributo = e.get_float(9).map(|v| v * self.mm);
-            let placement = e.get_ref(5).and_then(|p| self.placement_do_mundo(p).ok());
-            let elevacao = match (placement, elevacao_atributo) {
-                (Some(t), attr) => {
-                    let cota = t.t[2];
-                    if let Some(a) = attr
-                        && (a - cota).abs() > TOLERANCIA_ELEVACAO_MM
-                    {
-                        self.aviso(
-                                "IR002",
-                                Some(&guid),
-                                Some(&nome),
-                                format!(
-                                    "elevação do atributo ({a:.1} mm) diverge do placement ({cota:.1} mm) em mais de 1 mm: vale o placement"
-                                ),
-                            );
-                    }
-                    cota
+
+            // Cota do placement (no mundo, já sem a altitude do zero do edifício).
+            let mut falha_do_placement: Option<String> = None;
+            let cota = match e.get_ref(5).map(|p| self.placement_do_mundo(p)) {
+                Some(Ok(t)) if cabe(t.t[2]) => Some(t.t[2]),
+                Some(Ok(t)) => {
+                    falha_do_placement = Some(format!(
+                        "cota {:.1} mm não é finita ou passa de 1.000 km",
+                        t.t[2]
+                    ));
+                    None
                 }
-                (None, Some(a)) => a,
-                (None, None) => {
-                    self.contar(TIPO, Desfecho::Ignorado);
+                Some(Err(motivo)) => {
+                    falha_do_placement = Some(motivo.to_string());
+                    None
+                }
+                None => None,
+            };
+
+            let atributo = match e.get_float(9).map(|v| v * self.mm) {
+                Some(a) if cabe(a) => Some(a),
+                Some(a) => {
                     self.aviso(
-                        "IR009",
+                        "IR016",
                         Some(&guid),
                         Some(&nome),
-                        "pavimento sem placement nem elevação: ignorado",
+                        format!("atributo Elevation inválido ({a}): não é usado"),
                     );
+                    None
+                }
+                None => None,
+            };
+
+            let elevacao = match (cota, atributo) {
+                (Some(c), a) => {
+                    if let Some(a) = a
+                        && (a - c).abs() > TOLERANCIA_ELEVACAO_MM
+                    {
+                        self.aviso(
+                            "IR002",
+                            Some(&guid),
+                            Some(&nome),
+                            format!(
+                                "elevação do atributo ({a:.1} mm) diverge da cota do placement ({c:.1} mm, a partir do zero do edifício) em mais de 1 mm: vale o placement"
+                            ),
+                        );
+                    }
+                    c
+                }
+                (None, Some(a)) => {
+                    if let Some(falha) = &falha_do_placement {
+                        self.aviso(
+                            "IR016",
+                            Some(&guid),
+                            Some(&nome),
+                            format!(
+                                "placement do pavimento não serve ({falha}): usada a elevação do atributo"
+                            ),
+                        );
+                    }
+                    a
+                }
+                (None, None) => {
+                    self.contar(TIPO, Desfecho::Ignorado);
+                    match falha_do_placement {
+                        Some(falha) => self.aviso(
+                            "IR016",
+                            Some(&guid),
+                            Some(&nome),
+                            format!(
+                                "placement do pavimento não serve ({falha}) e não há elevação válida: pavimento ignorado"
+                            ),
+                        ),
+                        None => self.aviso(
+                            "IR009",
+                            Some(&guid),
+                            Some(&nome),
+                            "pavimento sem placement nem elevação válida: ignorado",
+                        ),
+                    }
                     continue;
                 }
             };
-            let pe_pset = self
-                .propriedade_numero(id, "Axiordos", "PeDireito")
-                .map(|v| v * self.mm)
-                .filter(|v| v.is_finite() && *v > 0.0);
+
+            let pe_pset = match self.propriedade_numero(id, "Axiordos", "PeDireito") {
+                None => None,
+                Some(v) => {
+                    let mm = v * self.mm;
+                    if mm.is_finite() && mm > 0.0 && mm <= COORDENADA_MAXIMA {
+                        Some(mm)
+                    } else {
+                        self.contar(TIPO, Desfecho::Ignorado);
+                        self.aviso(
+                            "IR016",
+                            Some(&guid),
+                            Some(&nome),
+                            format!("pé-direito Axiordos.PeDireito inválido ({mm} mm): pavimento ignorado"),
+                        );
+                        continue;
+                    }
+                }
+            };
             brutos.push(Bruto {
                 express: id,
                 guid,
@@ -107,13 +185,36 @@ impl Contexto<'_> {
                 .then_with(|| a.nome.cmp(&b.nome))
                 .then_with(|| a.express.cmp(&b.express))
         });
+
+        // Pé-direito derivado: a distância até o próximo pavimento de elevação maior. As elevações
+        // já estão em ordem, então o "próximo" anda com um índice só (uma passada, sem busca).
         let elevacoes: Vec<f64> = brutos.iter().map(|b| b.elevacao).collect();
-        let mut niveis = Vec::with_capacity(brutos.len());
-        for (ordem, b) in brutos.into_iter().enumerate() {
-            let proxima = elevacoes.iter().copied().find(|&c| c > b.elevacao);
-            let pe_direito = match (b.pe_pset, proxima) {
+        let n = elevacoes.len();
+        let mut proximo = 0;
+        let mut niveis: Vec<NivelLido> = Vec::with_capacity(n);
+        for (i, b) in brutos.into_iter().enumerate() {
+            self.conferir_tempo()?;
+            while proximo < n && elevacoes[proximo] <= elevacoes[i] {
+                proximo += 1;
+            }
+            let pe_direito = match (b.pe_pset, elevacoes.get(proximo)) {
                 (Some(pe), _) => pe,
-                (None, Some(c)) => c - b.elevacao,
+                (None, Some(&c)) => {
+                    let pe = c - b.elevacao;
+                    if !cabe(pe) {
+                        self.contar(TIPO, Desfecho::Ignorado);
+                        self.aviso(
+                            "IR016",
+                            Some(&b.guid),
+                            Some(&b.nome),
+                            format!(
+                                "distância até o próximo pavimento inválida ({pe:.1} mm): pavimento ignorado"
+                            ),
+                        );
+                        continue;
+                    }
+                    pe
+                }
                 (None, None) => {
                     self.aviso(
                         "IR003",
@@ -137,7 +238,7 @@ impl Contexto<'_> {
                     nome: b.nome,
                     elevacao: b.elevacao,
                     pe_direito,
-                    ordem: ordem as u32,
+                    ordem: niveis.len() as u32,
                     etiquetas: Vec::new(),
                 },
             });

@@ -12,10 +12,12 @@
 use std::collections::{HashMap, HashSet};
 
 use ifc_lite_core::DecodedEntity;
-use modelo::{Abertura, Fase, Id, LadoReferencia, Parede, PontoPlanta, TipoAbertura};
+use modelo::{
+    Abertura, COORDENADA_MAXIMA, Fase, Id, LadoReferencia, Parede, PontoPlanta, TipoAbertura,
+};
 
-use super::contexto::{Contexto, Desfecho};
-use super::forma::{Extrusao, cota_no_mundo, retangulo_alinhado};
+use super::contexto::{Contexto, Desfecho, TIPOS_JANELA, TIPOS_PAREDE, TIPOS_PORTA, TIPOS_VAO};
+use super::forma::{Extrusao, cota_no_mundo, retangulo_alinhado, retangulo_de_pontas_em_angulo};
 use super::geom::{
     TOLERANCIA_ANGULAR, TOLERANCIA_ELEVACAO_MM, TOLERANCIA_MM, Transformacao, e_vertical_unitario,
     proximo, unitario,
@@ -49,6 +51,10 @@ pub(super) struct ParedeGeo {
 pub(super) struct ParedeLida {
     pub express: u32,
     pub id: Id<Parede>,
+    /// Tipo IFC (ex.: `IFCWALLSTANDARDCASE`), para contar de novo se a parede for rebaixada.
+    pub tipo: &'static str,
+    pub global_id: String,
+    pub nome: String,
     /// Pavimento (índice em `Contexto` niveis).
     pub nivel: usize,
     pub geo: ParedeGeo,
@@ -117,12 +123,29 @@ impl Contexto<'_> {
         }
         let item = self.item_do_corpo(e)?;
         let extrusao = self.extrusao(item)?;
-        let r = retangulo_alinhado(&extrusao.pontos)?;
+        // Retângulo alinhado; senão, perfil de pontas em ângulo (trapézio ou paralelogramo), se a
+        // opção estiver ligada. O resto continua referência, com o motivo do retângulo.
+        let r = match retangulo_alinhado(&extrusao.pontos) {
+            Ok(r) => r,
+            Err(motivo) => match retangulo_de_pontas_em_angulo(&extrusao.pontos) {
+                Some(r) if self.opcoes.aceitar_pontas_em_angulo => r,
+                _ => return Err(motivo),
+            },
+        };
         let comprimento = r.x1 - r.x0;
         let espessura = r.y1 - r.y0;
         let altura = extrusao.profundidade;
         if !(comprimento > 0.0 && espessura > 0.0 && altura > 0.0) {
             return Err(MotivoReferencia::DimensaoNula);
+        }
+        if [comprimento, espessura, altura]
+            .iter()
+            .any(|v| *v > COORDENADA_MAXIMA)
+        {
+            return Err(MotivoReferencia::CoordenadaForaDoLimite);
+        }
+        if espessura > super::geom::TETO_ESPESSURA_MM || altura > super::geom::TETO_ALTURA_MM {
+            return Err(MotivoReferencia::MedidaAcimaDoTeto);
         }
         let base_z = cota_no_mundo(&m, extrusao.z).min(cota_no_mundo(&m, extrusao.z_topo()));
         if (base_z - cota_do_nivel).abs() > TOLERANCIA_ELEVACAO_MM {
@@ -268,6 +291,10 @@ impl Contexto<'_> {
         if n1 < parede.lo - TOLERANCIA_MM || n0 > parede.hi + TOLERANCIA_MM {
             return Err(MotivoReferencia::AberturaSaiDaParede);
         }
+        // Tem de atravessar a espessura inteira: um recesso não é furo passante.
+        if n0 > parede.lo + TOLERANCIA_MM || n1 < parede.hi - TOLERANCIA_MM {
+            return Err(MotivoReferencia::VaoNaoAtravessa);
+        }
         let base = cota_no_mundo(&m, extrusao.z).min(cota_no_mundo(&m, extrusao.z_topo()));
         let topo = cota_no_mundo(&m, extrusao.z).max(cota_no_mundo(&m, extrusao.z_topo()));
         let largura = s1 - s0;
@@ -284,7 +311,7 @@ impl Contexto<'_> {
         if sai {
             return Err(MotivoReferencia::AberturaSaiDaParede);
         }
-        Ok((posicao, largura, altura, peitoril))
+        prender_no_vao(parede, (posicao, largura, altura, peitoril))
     }
 
     /// Tipo da abertura pelo que a preenche. Sem preenchimento: vão. Porta e janela: o tipo do
@@ -302,8 +329,8 @@ impl Contexto<'_> {
             return Ok((TipoAbertura::Vao, None));
         };
         match self.tipo_de(p).as_deref() {
-            Some("IFCDOOR") => Ok((TipoAbertura::Porta, Some(p))),
-            Some("IFCWINDOW") => Ok((TipoAbertura::Janela, Some(p))),
+            Some(t) if TIPOS_PORTA.contains(&t) => Ok((TipoAbertura::Porta, Some(p))),
+            Some(t) if TIPOS_JANELA.contains(&t) => Ok((TipoAbertura::Janela, Some(p))),
             outro => Err(MotivoReferencia::PreenchimentoDeOutroTipo(
                 outro.unwrap_or("desconhecido").to_string(),
             )),
@@ -358,15 +385,15 @@ pub(super) struct ResultadoAberturas {
 }
 
 impl Contexto<'_> {
-    /// Lê as paredes (`IfcWall` e `IfcWallStandardCase`), em ordem de arquivo.
+    /// Lê as paredes (`IfcWall`, `IfcWallStandardCase` e `IfcWallElementedCase`), em ordem de arquivo.
     pub(super) fn ler_paredes(
         &mut self,
         niveis: &[NivelLido],
         nivel_de: &HashMap<u32, usize>,
     ) -> Result<Vec<ParedeLida>, Erro> {
         let mut ids: Vec<(u32, &'static str)> = Vec::new();
-        for tipo in ["IFCWALL", "IFCWALLSTANDARDCASE"] {
-            ids.extend(self.ids_do_tipo(tipo).into_iter().map(|id| (id, tipo)));
+        for tipo in TIPOS_PAREDE {
+            ids.extend(self.ids_do_tipo(tipo).into_iter().map(|id| (id, *tipo)));
         }
         ids.sort_by_key(|(id, _)| *id);
         let limite = self.opcoes.aberturas_maximas_por_parede;
@@ -455,6 +482,9 @@ impl Contexto<'_> {
             lidas.push(ParedeLida {
                 express: id,
                 id: id_parede,
+                tipo,
+                global_id: guid,
+                nome,
                 nivel,
                 geo,
                 fase,
@@ -464,22 +494,28 @@ impl Contexto<'_> {
         Ok(lidas)
     }
 
-    /// Lê os vãos (`IfcOpeningElement`) das paredes nativas e conta o que cada um virou.
+    /// Lê os vãos (`IfcOpeningElement` e o `StandardCase`) das paredes nativas e conta o que cada um
+    /// virou, pelo próprio tipo. Vão citado por `IfcRelVoidsElement` de tipo que a conversão não lê
+    /// vai como ignorado, com aviso IR013: a relação não some calada.
     pub(super) fn ler_aberturas(
         &mut self,
         paredes: &[ParedeLida],
     ) -> Result<ResultadoAberturas, Erro> {
-        const TIPO: &str = "IFCOPENINGELEMENT";
         let indice: HashMap<u32, usize> = paredes
             .iter()
             .enumerate()
             .map(|(i, p)| (p.express, i))
             .collect();
         let mut res = ResultadoAberturas::default();
-        for id in self.ids_do_tipo(TIPO) {
+        let mut ids: Vec<(u32, &'static str)> = Vec::new();
+        for tipo in TIPOS_VAO {
+            ids.extend(self.ids_do_tipo(tipo).into_iter().map(|id| (id, *tipo)));
+        }
+        ids.sort_by_key(|(id, _)| *id);
+        for (id, tipo) in ids {
             self.conferir_tempo()?;
             let Some(e) = self.decodificar(id) else {
-                self.contar(TIPO, Desfecho::Ignorado);
+                self.contar(tipo, Desfecho::Ignorado);
                 self.aviso("IR009", None, None, format!("vão #{id} ilegível: ignorado"));
                 res.desfecho_do_vao.insert(id, Desfecho::Ignorado);
                 continue;
@@ -487,7 +523,7 @@ impl Contexto<'_> {
             let guid = e.get_string(0).unwrap_or("").to_string();
             let nome = e.get_string(2).unwrap_or("").to_string();
             let Some(parede_express) = self.relacoes.parede_da_abertura.get(&id).copied() else {
-                self.contar(TIPO, Desfecho::Ignorado);
+                self.contar(tipo, Desfecho::Ignorado);
                 self.aviso(
                     "IR013",
                     Some(&guid),
@@ -498,11 +534,11 @@ impl Contexto<'_> {
                 continue;
             };
             let Some(&idx) = indice.get(&parede_express) else {
-                self.contar(TIPO, Desfecho::Referencia);
+                self.contar(tipo, Desfecho::Referencia);
                 self.pendente(
                     id,
                     &guid,
-                    TIPO,
+                    tipo,
                     &nome,
                     MotivoReferencia::ParedeHospedeiraNaoNativa,
                 );
@@ -513,8 +549,8 @@ impl Contexto<'_> {
             let (tipo_vao, preenchedor) = match self.tipo_do_vao(id) {
                 Ok(x) => x,
                 Err(motivo) => {
-                    self.contar(TIPO, Desfecho::Referencia);
-                    self.pendente(id, &guid, TIPO, &nome, motivo);
+                    self.contar(tipo, Desfecho::Referencia);
+                    self.pendente(id, &guid, tipo, &nome, motivo);
                     res.desfecho_do_vao.insert(id, Desfecho::Referencia);
                     continue;
                 }
@@ -528,9 +564,16 @@ impl Contexto<'_> {
                             Some(&nome),
                             "o vão sai da parede: vai para referência",
                         );
+                    } else if motivo == MotivoReferencia::VaoNaoAtravessa {
+                        self.aviso(
+                            "IR007",
+                            Some(&guid),
+                            Some(&nome),
+                            "o vão não atravessa a espessura da parede (recesso): vai para referência",
+                        );
                     }
-                    self.contar(TIPO, Desfecho::Referencia);
-                    self.pendente(id, &guid, TIPO, &nome, motivo);
+                    self.contar(tipo, Desfecho::Referencia);
+                    self.pendente(id, &guid, tipo, &nome, motivo);
                     res.desfecho_do_vao.insert(id, Desfecho::Referencia);
                 }
                 Ok((posicao, largura, altura, peitoril)) => {
@@ -560,7 +603,7 @@ impl Contexto<'_> {
                             "sentido de abertura não lido: a convenção de lado do IFC não foi confirmada",
                         );
                     }
-                    self.contar(TIPO, Desfecho::Nativo);
+                    self.contar(tipo, Desfecho::Nativo);
                     res.desfecho_do_vao.insert(id, Desfecho::Nativo);
                     if let Some(p) = preenchedor {
                         res.preenchedor_escolhido.insert(p);
@@ -579,60 +622,199 @@ impl Contexto<'_> {
                 }
             }
         }
+        // Vãos citados por IfcRelVoidsElement que não são de nenhum tipo lido: ignorados, com aviso.
+        let mut citados: Vec<u32> = self
+            .relacoes
+            .parede_da_abertura
+            .keys()
+            .copied()
+            .filter(|v| !res.desfecho_do_vao.contains_key(v))
+            .collect();
+        citados.sort_unstable();
+        for id in citados {
+            self.conferir_tempo()?;
+            let tipo = self
+                .tipo_de(id)
+                .unwrap_or_else(|| "DESCONHECIDO".to_string());
+            let (guid, nome) = self
+                .decodificar(id)
+                .map(|e| {
+                    (
+                        e.get_string(0).unwrap_or("").to_string(),
+                        e.get_string(2).unwrap_or("").to_string(),
+                    )
+                })
+                .unwrap_or_default();
+            self.contar_extra(&tipo, Desfecho::Ignorado);
+            self.aviso(
+                "IR013",
+                Some(&guid),
+                Some(&nome),
+                format!("vão de tipo {tipo}, que a conversão não lê: ignorado"),
+            );
+            res.desfecho_do_vao.insert(id, Desfecho::Ignorado);
+        }
         Ok(res)
     }
 
-    /// Conta portas e janelas pelo que o vão delas virou: o preenchedor escolhido de um vão nativo
-    /// é nativo; os outros, e os de vão não nativo, vão para referência; sem vão, ignorados.
-    pub(super) fn contar_preenchedores(&mut self, res: &ResultadoAberturas) -> Result<(), Erro> {
-        for tipo in ["IFCDOOR", "IFCWINDOW"] {
-            for id in self.ids_do_tipo(tipo) {
-                self.conferir_tempo()?;
-                let Some(e) = self.decodificar(id) else {
-                    self.contar(tipo, Desfecho::Ignorado);
-                    self.aviso(
-                        "IR009",
-                        None,
-                        None,
-                        format!("elemento #{id} ilegível: ignorado"),
+    /// Uma parede nativa com um vão que não virou nativo vai inteira para referência (motivo
+    /// `VaoNaoNativoNaParede`, aviso IR018 com o nome). Os vãos nativos dela também vão, com
+    /// `ParedeHospedeiraNaoNativa`: sem a parede nativa, nenhum vão tem onde furar. Assim nenhuma
+    /// parede fica nativa sem o furo de uma porta ou janela que a atravessa.
+    pub(super) fn rebaixar_paredes_com_vao_nao_nativo(
+        &mut self,
+        paredes: &mut Vec<ParedeLida>,
+        res: &mut ResultadoAberturas,
+    ) -> Result<(), Erro> {
+        let mut mantidas = Vec::with_capacity(paredes.len());
+        for p in std::mem::take(paredes) {
+            self.conferir_tempo()?;
+            let vaos = self
+                .relacoes
+                .aberturas_da_parede
+                .get(&p.express)
+                .cloned()
+                .unwrap_or_default();
+            let algum_nao_nativo = vaos
+                .iter()
+                .any(|v| res.desfecho_do_vao.get(v) != Some(&Desfecho::Nativo));
+            if !algum_nao_nativo {
+                mantidas.push(p);
+                continue;
+            }
+            self.trocar_desfecho(p.tipo, Desfecho::Nativo, Desfecho::Referencia);
+            self.pendente(
+                p.express,
+                &p.global_id,
+                p.tipo,
+                &p.nome,
+                MotivoReferencia::VaoNaoNativoNaParede,
+            );
+            self.aviso(
+                "IR018",
+                Some(&p.global_id),
+                Some(&p.nome),
+                "parede com vão que não virou nativo: a parede inteira vai para referência",
+            );
+            for v in vaos {
+                if res.desfecho_do_vao.get(&v) == Some(&Desfecho::Nativo) {
+                    let tipo_vao = self
+                        .tipo_de(v)
+                        .unwrap_or_else(|| "IFCOPENINGELEMENT".to_string());
+                    let (guid, nome) = self
+                        .decodificar(v)
+                        .map(|e| {
+                            (
+                                e.get_string(0).unwrap_or("").to_string(),
+                                e.get_string(2).unwrap_or("").to_string(),
+                            )
+                        })
+                        .unwrap_or_default();
+                    self.trocar_desfecho(&tipo_vao, Desfecho::Nativo, Desfecho::Referencia);
+                    self.pendente(
+                        v,
+                        &guid,
+                        &tipo_vao,
+                        &nome,
+                        MotivoReferencia::ParedeHospedeiraNaoNativa,
                     );
-                    continue;
-                };
-                let guid = e.get_string(0).unwrap_or("").to_string();
-                let nome = e.get_string(2).unwrap_or("").to_string();
-                let Some(vao) = self.relacoes.abertura_do_preenchimento.get(&id).copied() else {
+                    res.desfecho_do_vao.insert(v, Desfecho::Referencia);
+                }
+            }
+            res.aberturas.retain(|a| a.parede != p.id);
+        }
+        *paredes = mantidas;
+        Ok(())
+    }
+
+    /// Conta portas e janelas (e os `StandardCase`) pelo que o vão delas virou: o preenchedor
+    /// escolhido de um vão nativo é nativo; os outros, e os de vão não nativo, vão para referência;
+    /// sem vão, ignorados. Preenchedor de outro tipo, citado por `IfcRelFillsElement`: ignorado,
+    /// com aviso IR013.
+    pub(super) fn contar_preenchedores(&mut self, res: &ResultadoAberturas) -> Result<(), Erro> {
+        let mut ids: Vec<(u32, &'static str)> = Vec::new();
+        for tipo in TIPOS_PORTA.iter().chain(TIPOS_JANELA) {
+            ids.extend(self.ids_do_tipo(tipo).into_iter().map(|id| (id, *tipo)));
+        }
+        ids.sort_by_key(|(id, _)| *id);
+        let lidos: HashSet<u32> = ids.iter().map(|(id, _)| *id).collect();
+        for (id, tipo) in ids {
+            self.conferir_tempo()?;
+            let Some(e) = self.decodificar(id) else {
+                self.contar(tipo, Desfecho::Ignorado);
+                self.aviso(
+                    "IR009",
+                    None,
+                    None,
+                    format!("elemento #{id} ilegível: ignorado"),
+                );
+                continue;
+            };
+            let guid = e.get_string(0).unwrap_or("").to_string();
+            let nome = e.get_string(2).unwrap_or("").to_string();
+            let Some(vao) = self.relacoes.abertura_do_preenchimento.get(&id).copied() else {
+                self.contar(tipo, Desfecho::Ignorado);
+                self.aviso(
+                    "IR013",
+                    Some(&guid),
+                    Some(&nome),
+                    "porta ou janela sem vão: ignorada",
+                );
+                continue;
+            };
+            match res.desfecho_do_vao.get(&vao).copied() {
+                Some(Desfecho::Nativo) if res.preenchedor_escolhido.contains(&id) => {
+                    self.contar(tipo, Desfecho::Nativo);
+                }
+                Some(Desfecho::Nativo) => {
+                    self.contar(tipo, Desfecho::Referencia);
+                    self.pendente(id, &guid, tipo, &nome, MotivoReferencia::PreenchimentoExtra);
+                }
+                Some(Desfecho::Referencia) => {
+                    self.contar(tipo, Desfecho::Referencia);
+                    self.pendente(id, &guid, tipo, &nome, MotivoReferencia::VaoNaoNativo);
+                }
+                _ => {
                     self.contar(tipo, Desfecho::Ignorado);
                     self.aviso(
                         "IR013",
                         Some(&guid),
                         Some(&nome),
-                        "porta ou janela sem vão: ignorada",
+                        "porta ou janela cujo vão ficou de fora: ignorada",
                     );
-                    continue;
-                };
-                match res.desfecho_do_vao.get(&vao).copied() {
-                    Some(Desfecho::Nativo) if res.preenchedor_escolhido.contains(&id) => {
-                        self.contar(tipo, Desfecho::Nativo);
-                    }
-                    Some(Desfecho::Nativo) => {
-                        self.contar(tipo, Desfecho::Referencia);
-                        self.pendente(id, &guid, tipo, &nome, MotivoReferencia::PreenchimentoExtra);
-                    }
-                    Some(Desfecho::Referencia) => {
-                        self.contar(tipo, Desfecho::Referencia);
-                        self.pendente(id, &guid, tipo, &nome, MotivoReferencia::VaoNaoNativo);
-                    }
-                    _ => {
-                        self.contar(tipo, Desfecho::Ignorado);
-                        self.aviso(
-                            "IR013",
-                            Some(&guid),
-                            Some(&nome),
-                            "porta ou janela cujo vão ficou de fora: ignorada",
-                        );
-                    }
                 }
             }
+        }
+        // Preenchedores de outro tipo (citados por IfcRelFillsElement): ignorados, com aviso.
+        let mut outros: Vec<u32> = self
+            .relacoes
+            .abertura_do_preenchimento
+            .keys()
+            .copied()
+            .filter(|p| !lidos.contains(p))
+            .collect();
+        outros.sort_unstable();
+        for id in outros {
+            self.conferir_tempo()?;
+            let tipo = self
+                .tipo_de(id)
+                .unwrap_or_else(|| "DESCONHECIDO".to_string());
+            let (guid, nome) = self
+                .decodificar(id)
+                .map(|e| {
+                    (
+                        e.get_string(0).unwrap_or("").to_string(),
+                        e.get_string(2).unwrap_or("").to_string(),
+                    )
+                })
+                .unwrap_or_default();
+            self.contar_extra(&tipo, Desfecho::Ignorado);
+            self.aviso(
+                "IR013",
+                Some(&guid),
+                Some(&nome),
+                format!("preenchimento de tipo {tipo}, que a conversão não lê: ignorado"),
+            );
         }
         Ok(())
     }
@@ -704,6 +886,9 @@ fn vao_na_espessura(
     if n1 < parede.lo - TOLERANCIA_MM || n0 > parede.hi + TOLERANCIA_MM {
         return Err(MotivoReferencia::AberturaSaiDaParede);
     }
+    if n0 > parede.lo + TOLERANCIA_MM || n1 < parede.hi - TOLERANCIA_MM {
+        return Err(MotivoReferencia::VaoNaoAtravessa);
+    }
     let peitoril = z0 - parede.base_z;
     let sai = s0 < -TOLERANCIA_ABERTURA_MM
         || s0 + largura > parede.comprimento + TOLERANCIA_ABERTURA_MM
@@ -712,7 +897,25 @@ fn vao_na_espessura(
     if sai {
         return Err(MotivoReferencia::AberturaSaiDaParede);
     }
-    Ok((s0, largura, altura, peitoril))
+    prender_no_vao(parede, (s0, largura, altura, peitoril))
+}
+
+/// Prende a medida do vão à faixa do modelo depois da tolerância de 0,1 mm: posição e peitoril não
+/// negativos (o modelo recusa número negativo, e o ruído do arquivo chega a -1e-12), e o vão dentro
+/// do comprimento e da altura da parede. Só mexe no que a tolerância deixou passar. Largura ou
+/// altura que não sobra positiva depois disso: o vão está fora da parede.
+fn prender_no_vao(
+    parede: &ParedeGeo,
+    (posicao, largura, altura, peitoril): (f64, f64, f64, f64),
+) -> Result<(f64, f64, f64, f64), MotivoReferencia> {
+    let posicao = posicao.max(0.0);
+    let peitoril = peitoril.max(0.0);
+    let largura = largura.min(parede.comprimento - posicao);
+    let altura = altura.min(parede.altura - peitoril);
+    if !(largura > 0.0 && altura > 0.0) {
+        return Err(MotivoReferencia::AberturaSaiDaParede);
+    }
+    Ok((posicao, largura, altura, peitoril))
 }
 
 /// Pontos do plano (mm) como `PontoPlanta`, na mesma ordem.

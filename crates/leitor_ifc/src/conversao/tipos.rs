@@ -39,6 +39,12 @@ pub struct OpcoesConversao {
     /// Aberturas de uma parede. Passado disso, a parede inteira vai para referência (aviso
     /// IR014), porque as aberturas não cabem no conjunto nativo sem conferência.
     pub aberturas_maximas_por_parede: usize,
+    /// Aceita como parede nativa o perfil de quatro pontos com duas faces horizontais (paralelas
+    /// ao X do placement) e pontas em ângulo: trapézio ou paralelogramo, como o ArchiCAD grava as
+    /// paredes em meia-esquadria. O eixo vai do ponto médio de uma ponta ao da outra, na linha do
+    /// meio. Desligado, esses perfis vão para referência (`PerfilNaoRetangular`). Padrão: ligado
+    /// (decisão em `docs/leitor-ifc-conversao.md`).
+    pub aceitar_pontas_em_angulo: bool,
 }
 
 impl Default for OpcoesConversao {
@@ -49,6 +55,7 @@ impl Default for OpcoesConversao {
             profundidade_maxima_placement: PROFUNDIDADE_MAXIMA_REFERENCIAS,
             pontos_maximos_polilinha: PONTOS_MAXIMOS_POLILINHA,
             aberturas_maximas_por_parede: ABERTURAS_MAXIMAS_POR_PAREDE,
+            aceitar_pontas_em_angulo: true,
         }
     }
 }
@@ -108,8 +115,10 @@ pub enum MotivoReferencia {
     PolilinhaComPontosDemais,
     /// O contorno não é um polígono simples (o texto do motivo diz qual defeito).
     ContornoNaoSimples(String),
-    /// Uma coordenada passa de 1.000 km (`COORDENADA_MAXIMA`).
+    /// Uma coordenada ou medida passa de 1.000 km (`COORDENADA_MAXIMA`, depois do deslocamento;
+    /// antes dele, a origem do placement passa do limite de sanidade de 1e12 mm).
     CoordenadaForaDoLimite,
+    MedidaAcimaDoTeto,
     /// Um número do arquivo não é finito (NaN ou infinito).
     ValorNaoFinito,
     /// O elemento não está em nenhum pavimento do arquivo.
@@ -120,6 +129,9 @@ pub enum MotivoReferencia {
     ParedeHospedeiraNaoNativa,
     /// A abertura sai da parede (posição, largura, altura ou peitoril fora do vão).
     AberturaSaiDaParede,
+    /// A abertura não atravessa a espessura inteira da parede (um recesso, um nicho): não é um
+    /// furo passante, então não vira abertura nativa.
+    VaoNaoAtravessa,
     /// A abertura não tem a direção da parede (não é um retângulo alinhado ao eixo).
     AberturaNaoAlinhada,
     /// O elemento que preenche o vão não é porta nem janela (o tipo dele está no motivo).
@@ -128,6 +140,9 @@ pub enum MotivoReferencia {
     PreenchimentoExtra,
     /// O vão (ou a porta) fica para referência porque o vão dele não virou nativo.
     VaoNaoNativo,
+    /// A parede tem um vão que não virou nativo: a parede inteira vai para referência (sem furo
+    /// nativo, a malha dela é que tem os furos).
+    VaoNaoNativoNaParede,
     /// O revestimento não é de piso nem de forro (`PredefinedType` diferente).
     TipoDeRevestimentoNaoConvertido(String),
     /// O revestimento não está ligado a um cômodo nativo.
@@ -166,12 +181,17 @@ impl fmt::Display for MotivoReferencia {
             DimensaoNula => f.write_str("comprimento, espessura, altura ou profundidade nula"),
             PolilinhaComPontosDemais => f.write_str("polilinha com pontos demais"),
             ContornoNaoSimples(defeito) => write!(f, "contorno não é polígono simples ({defeito})"),
-            CoordenadaForaDoLimite => f.write_str("coordenada acima de 1.000 km"),
+            CoordenadaForaDoLimite => f.write_str("coordenada ou medida acima de 1.000 km"),
+            MedidaAcimaDoTeto => f.write_str("espessura acima de 10 m ou altura acima de 100 m"),
             ValorNaoFinito => f.write_str("valor numérico não finito"),
             SemPavimento => f.write_str("fora de qualquer pavimento do arquivo"),
             AberturasDemaisNaParede => f.write_str("parede com aberturas demais"),
             ParedeHospedeiraNaoNativa => f.write_str("abertura de parede que não é nativa"),
             AberturaSaiDaParede => f.write_str("abertura sai da parede"),
+            VaoNaoAtravessa => {
+                f.write_str("abertura não atravessa a espessura da parede (recesso)")
+            }
+            VaoNaoNativoNaParede => f.write_str("parede com abertura que não virou nativa"),
             AberturaNaoAlinhada => f.write_str("abertura não alinhada à parede"),
             PreenchimentoDeOutroTipo(tipo) => write!(f, "vão preenchido por {tipo}"),
             PreenchimentoExtra => f.write_str("vão com mais de um preenchimento"),
@@ -224,8 +244,17 @@ pub struct RelatorioConversao {
     /// Milímetros por unidade do arquivo.
     pub mm_por_unidade: f64,
     /// Deslocamento horizontal (x, y), em mm, subtraído de todas as coordenadas nativas. `(0, 0)`
-    /// quando a obra está perto da origem (regra em `docs/leitor-ifc-conversao.md`).
+    /// quando a origem do arquivo está perto da origem (regra em `docs/leitor-ifc-conversao.md`).
     pub deslocamento_mm: (f64, f64),
+    /// Cota, em mm do mundo do arquivo, do zero vertical: a altura do `IfcBuilding` (ou do site,
+    /// ou do primeiro pavimento, na falta dele). Subtraída de todas as elevações, então o
+    /// pavimento de referência do edifício fica em zero. `0` quando não há origem usável.
+    pub zero_vertical_mm: f64,
+    /// Altitude do `IfcSite` no mundo do arquivo, em mm (só informa; não entra nas medidas).
+    pub altitude_do_site_mm: Option<f64>,
+    /// De qual objeto veio a origem do deslocamento: `IfcBuilding`, `IfcSite`,
+    /// `IfcBuildingStorey` ou `nenhuma`.
+    pub origem_do_deslocamento: &'static str,
     /// Tempo da conversão (thread de conversão, sem a leitura do disco).
     pub tempo: Duration,
     /// Contagens por tipo IFC, em ordem alfabética.

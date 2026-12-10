@@ -406,8 +406,8 @@ impl ProjetoAberto {
         Some((aberto, textos))
     }
 
-    #[cfg(test)]
     /// Abre um arquivo para edição.
+    #[cfg(test)]
     pub fn abrir(caminho: &Path, cfg: &Configuracao) -> Result<Aberta, Erro> {
         Self::abrir_acompanhado(caminho, cfg, &Acompanhamento::default()).map(sem_cancelamento)
     }
@@ -419,13 +419,17 @@ impl ProjetoAberto {
         cfg: &Configuracao,
         acomp: &Acompanhamento,
     ) -> Result<Option<Aberta>, Erro> {
+        // Cancelado antes de começar, nem o arquivo é aberto: a trava não é pega.
+        if acomp.cancelado() {
+            return Ok(None);
+        }
         acomp.etapa("Lendo o arquivo", 0);
         let abertura = Documento::abrir(caminho, cfg.clone())?;
         Ok(Self::da_abertura_acompanhada(abertura, cfg, acomp))
     }
 
-    #[cfg(test)]
     /// Assume a trava de outra sessão (pedido explícito da pessoa) e abre.
+    #[cfg(test)]
     pub fn assumir(
         caminho: &Path,
         mostrada: &TravaAlheia,
@@ -442,6 +446,9 @@ impl ProjetoAberto {
         cfg: &Configuracao,
         acomp: &Acompanhamento,
     ) -> Result<Option<Aberta>, Erro> {
+        if acomp.cancelado() {
+            return Ok(None);
+        }
         acomp.etapa("Lendo o arquivo", 0);
         let abertura = Documento::assumir_trava(caminho, mostrada, cfg.clone())?;
         Ok(Self::da_abertura_acompanhada(abertura, cfg, acomp))
@@ -460,8 +467,8 @@ impl ProjetoAberto {
         }
     }
 
-    #[cfg(test)]
     /// Abre só para leitura (sem trava, sem recuperação).
+    #[cfg(test)]
     pub fn abrir_somente_leitura(
         caminho: &Path,
         cfg: &Configuracao,
@@ -476,6 +483,9 @@ impl ProjetoAberto {
         cfg: &Configuracao,
         acomp: &Acompanhamento,
     ) -> Result<Option<(Self, Vec<String>)>, Erro> {
+        if acomp.cancelado() {
+            return Ok(None);
+        }
         acomp.etapa("Lendo o arquivo", 0);
         let aberto = Documento::abrir_somente_leitura(caminho, cfg.clone())?;
         Ok(Self::de_aberto_acompanhado(aberto, cfg, acomp))
@@ -521,8 +531,8 @@ impl ProjetoAberto {
         }
     }
 
-    #[cfg(test)]
     /// Descarta a recuperação pendente e abre o projeto como está gravado.
+    #[cfg(test)]
     pub fn descartar_recuperacao(
         pendente: RecuperacaoPendente,
         cfg: &Configuracao,
@@ -1338,6 +1348,69 @@ mod testes {
         let (mut final_, _) = pronta(ProjetoAberto::abrir(&destino, &pasta.cfg()));
         assert_eq!(vermelho_das_decoracoes(&mut final_), vec![0, 255]);
         final_.encerrar(false).unwrap();
+    }
+
+    /// Um projeto com uma queda depois da gravação: a recuperação (dois passos de importação) fica
+    /// no disco. Devolve o arquivo; a trava e a recuperação estão soltas quando devolve.
+    fn queda_com_recuperacao(pasta: &Pasta) -> PathBuf {
+        let destino = pasta.arquivo("obra.axarq");
+        let mut p = novo(pasta);
+        importar_com_mtl(&mut p, "primeira.obj", true);
+        p.salvar_como(&destino).unwrap();
+        importar_com_mtl(&mut p, "segunda.obj", false);
+        // As alterações chegam à recuperação pelo `drenar`; sem ele a queda não deixa nada.
+        assert!(p.drenar().is_empty());
+        drop(p);
+        destino
+    }
+
+    #[test]
+    fn recuperar_cancelada_antes_de_aplicar_nao_toca_a_recuperacao() {
+        let pasta = Pasta::nova();
+        let destino = queda_com_recuperacao(&pasta);
+        let Aberta::Recuperacao(pendente) = ProjetoAberto::abrir(&destino, &pasta.cfg()).unwrap()
+        else {
+            panic!("devia oferecer a recuperação");
+        };
+        let passos = pendente.passos();
+        let cancelado = Acompanhamento::default();
+        cancelado.cancelar();
+        assert!(matches!(
+            ProjetoAberto::recuperar_acompanhado(*pendente, &pasta.cfg(), &cancelado),
+            Ok(None)
+        ));
+        // Nada foi aplicado: a recuperação continua no disco, com os mesmos passos.
+        let Aberta::Recuperacao(de_novo) = ProjetoAberto::abrir(&destino, &pasta.cfg()).unwrap()
+        else {
+            panic!("a recuperação devia continuar pendente");
+        };
+        assert_eq!(de_novo.passos(), passos);
+    }
+
+    #[test]
+    fn cancelar_depois_de_aplicar_a_recuperacao_a_devolve_para_oferecer_de_novo() {
+        let pasta = Pasta::nova();
+        let destino = queda_com_recuperacao(&pasta);
+        let Aberta::Recuperacao(pendente) = ProjetoAberto::abrir(&destino, &pasta.cfg()).unwrap()
+        else {
+            panic!("devia oferecer a recuperação");
+        };
+        let passos = pendente.passos();
+        // A recuperação é aplicada (o `Aberto` sai do pendente) e a pessoa cancela na releitura dos
+        // modelos: `de_aberto_acompanhado` devolve None e o `Aberto` é solto (a trava some).
+        let aberto = match (*pendente).aplicar() {
+            Ok(aberto) => aberto,
+            Err(_) => panic!("a recuperação devia aplicar"),
+        };
+        let cancelado = Acompanhamento::default();
+        cancelado.cancelar();
+        assert!(ProjetoAberto::de_aberto_acompanhado(aberto, &pasta.cfg(), &cancelado).is_none());
+        // Sem perda: a recuperação volta a ser oferecida, com os mesmos passos.
+        let Aberta::Recuperacao(de_novo) = ProjetoAberto::abrir(&destino, &pasta.cfg()).unwrap()
+        else {
+            panic!("a recuperação devia ser oferecida de novo");
+        };
+        assert_eq!(de_novo.passos(), passos);
     }
 
     #[test]

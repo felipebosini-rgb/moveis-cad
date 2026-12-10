@@ -14,6 +14,7 @@
 use std::io;
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use arquivo::{Configuracao, Erro, RecuperacaoPendente, TravaAlheia};
 use importador::{Acompanhamento, Progresso};
@@ -75,12 +76,36 @@ pub enum AoAbrir {
     Descartar { descartar: bool, ao_iniciar: bool },
 }
 
+impl AoAbrir {
+    /// Se a abertura veio da abertura do programa (a recuperação que o programa oferece ao iniciar).
+    pub fn ao_iniciar(&self) -> bool {
+        matches!(
+            self,
+            AoAbrir::Recuperar {
+                ao_iniciar: true,
+                ..
+            } | AoAbrir::Descartar {
+                ao_iniciar: true,
+                ..
+            }
+        )
+    }
+}
+
 /// O que o tique recebe de uma abertura em curso.
 pub enum Evento {
     /// A leitura segue: o painel mostra o texto e a fração da barra.
     Progresso { texto: String, fracao: f32 },
     /// A leitura terminou (ou foi cancelada).
     Fim(Desfecho),
+}
+
+/// A abertura que não começou: a thread não subiu. A tarefa e o pedido voltam para quem chamou,
+/// que decide o que mostrar (uma recuperação pendente volta ao diálogo, e não some).
+pub struct FalhaAoIniciar {
+    pub erro: io::Error,
+    pub tarefa: Tarefa,
+    pub ao_abrir: AoAbrir,
 }
 
 /// Uma abertura lendo em segundo plano.
@@ -93,29 +118,49 @@ pub struct AberturaEmCurso {
 
 impl AberturaEmCurso {
     /// Começa a tarefa numa thread de trabalho. `nome` é o do arquivo, para o painel e as mensagens.
+    /// Se a thread não sobe, a tarefa volta em [`FalhaAoIniciar`] (a tarefa é guardada num campo
+    /// compartilhado: a thread a retira dele, e se não chegou a subir, quem chamou a retira).
     pub fn iniciar(
         nome: String,
         tarefa: Tarefa,
         ao_abrir: AoAbrir,
         cfg: Configuracao,
-    ) -> io::Result<Self> {
+    ) -> Result<Self, FalhaAoIniciar> {
         let acomp = Acompanhamento::default();
         let (enviar, resposta) = mpsc::channel();
         let acomp_da_thread = acomp.clone();
-        std::thread::Builder::new()
+        let guarda = Arc::new(Mutex::new(Some(tarefa)));
+        let guarda_da_thread = Arc::clone(&guarda);
+        let subiu = std::thread::Builder::new()
             .name("abertura-projeto".into())
             .spawn(move || {
-                let desfecho = executar(tarefa, &cfg, &acomp_da_thread);
+                let desfecho = match trava(&guarda_da_thread).take() {
+                    Some(tarefa) => executar(tarefa, &cfg, &acomp_da_thread),
+                    None => Desfecho::Interrompida,
+                };
                 // Se a janela já não espera (fechou, ou a abertura foi abandonada), o resultado
                 // é descartado, e com ele o projeto que se leu.
                 let _ = enviar.send(desfecho);
-            })?;
-        Ok(Self {
-            nome,
-            ao_abrir,
-            acomp,
-            resposta,
-        })
+            });
+        match subiu {
+            Ok(_) => Ok(Self {
+                nome,
+                ao_abrir,
+                acomp,
+                resposta,
+            }),
+            Err(erro) => {
+                // Com a thread que não subiu, o closure nunca rodou: a tarefa ainda está na guarda.
+                let tarefa = trava(&guarda)
+                    .take()
+                    .expect("a tarefa fica na guarda quando a thread não sobe");
+                Err(FalhaAoIniciar {
+                    erro,
+                    tarefa,
+                    ao_abrir,
+                })
+            }
+        }
     }
 
     /// Se a parada já foi pedida.
@@ -159,21 +204,29 @@ impl AberturaEmCurso {
     }
 }
 
-/// O painel da abertura: "Abrindo «nome»…", e embaixo a etapa e a porcentagem (sem fração, só a
-/// etapa). Sem etapa ainda, diz que se lê o arquivo.
+/// O painel da abertura: "Abrindo «nome»…"; depois, se há, o rótulo do que está sendo lido ("Lendo
+/// modelo 2 de 5: cozinha.skp"); e por último a etapa e a porcentagem (sem porcentagem, só a etapa).
+/// Sem etapa ainda, diz que se lê o arquivo.
 pub fn texto_do_painel(nome: &str, progresso: &Progresso) -> String {
     let etapa = if progresso.etapa.is_empty() {
         "Lendo o arquivo"
     } else {
         progresso.etapa.as_str()
     };
-    match progresso.fracao.filter(|f| f.is_finite()) {
-        Some(fracao) => format!(
-            "Abrindo «{nome}»…\n{etapa} · {:.0}%",
-            fracao.clamp(0.0, 1.0) * 100.0
-        ),
-        None => format!("Abrindo «{nome}»…\n{etapa}"),
+    let linha_da_etapa = match progresso.fracao.filter(|f| f.is_finite()) {
+        Some(fracao) => format!("{etapa} · {:.0}%", fracao.clamp(0.0, 1.0) * 100.0),
+        None => etapa.to_owned(),
+    };
+    if progresso.rotulo.is_empty() {
+        format!("Abrindo «{nome}»…\n{linha_da_etapa}")
+    } else {
+        format!("Abrindo «{nome}»…\n{}\n{linha_da_etapa}", progresso.rotulo)
     }
+}
+
+/// Trava de um campo compartilhado; envenenada por um panic de outra thread, ainda se lê.
+fn trava<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|p| p.into_inner())
 }
 
 /// Executa a tarefa (na thread de trabalho, ou direto nos testes). Se a parada foi pedida no
@@ -349,7 +402,7 @@ mod testes {
             },
             pasta.cfg(),
         )
-        .expect("a thread de abertura");
+        .unwrap_or_else(|falha| panic!("a thread de abertura: {}", falha.erro));
         let (mut em_fundo, textos_fundo) = pronta(esperar(&abertura));
 
         assert_eq!(em_fundo.sessao.projeto(), &projeto_sincrono);
@@ -376,7 +429,7 @@ mod testes {
             },
             pasta.cfg(),
         )
-        .expect("a thread de abertura");
+        .unwrap_or_else(|falha| panic!("a thread de abertura: {}", falha.erro));
         abertura.cancelar();
         assert!(matches!(esperar(&abertura), Desfecho::Cancelada));
 
@@ -392,15 +445,40 @@ mod testes {
     }
 
     #[test]
-    fn cancelar_com_a_tarefa_pronta_antes_de_executar_nao_le_nada() {
+    fn cancelar_antes_de_abrir_nao_olha_o_arquivo() {
+        // O caminho não existe: se a leitura começasse, daria erro. Cancelada prova que ela não
+        // começou (nem leu o pacote, nem pegou a trava).
         let pasta = Pasta::nova();
-        let destino = pasta.arquivo("obra.axarq");
-        gravar_projeto_com_decoracao(&pasta, &destino);
+        let inexistente = pasta.arquivo("nao-existe.axarq");
         let acomp = Acompanhamento::default();
         acomp.cancelar();
+        let desfecho = executar(Tarefa::Abrir(inexistente.clone()), &pasta.cfg(), &acomp);
+        assert!(matches!(desfecho, Desfecho::Cancelada));
+        let (_dono, alheia) = travada_de_teste(&pasta);
+        assert!(matches!(
+            executar(
+                Tarefa::SomenteLeitura(inexistente.clone()),
+                &pasta.cfg(),
+                &acomp
+            ),
+            Desfecho::Cancelada
+        ));
+        assert!(matches!(
+            executar(
+                Tarefa::Assumir {
+                    caminho: inexistente.clone(),
+                    alheia: Box::new(alheia),
+                },
+                &pasta.cfg(),
+                &acomp
+            ),
+            Desfecho::Cancelada
+        ));
+        // E o arquivo de verdade continua abrível, sem trava presa.
+        let destino = pasta.arquivo("obra.axarq");
+        gravar_projeto_com_decoracao(&pasta, &destino);
         let desfecho = executar(Tarefa::Abrir(destino.clone()), &pasta.cfg(), &acomp);
         assert!(matches!(desfecho, Desfecho::Cancelada));
-        // O arquivo continua abrível (nada ficou preso).
         let (p, _) = pronta(
             match ProjetoAberto::abrir(&destino, &pasta.cfg()).unwrap() {
                 Aberta::Pronta(p, t) => Desfecho::Pronta(p, t),
@@ -408,6 +486,145 @@ mod testes {
             },
         );
         drop(p);
+    }
+
+    /// Um arquivo com a trava tomada por um projeto aberto (o dono, devolvido para ficar vivo
+    /// enquanto o teste precisa da trava), e a trava vista por quem chega depois (para o `Assumir`).
+    fn travada_de_teste(pasta: &Pasta) -> (ProjetoAberto, TravaAlheia) {
+        let destino = pasta.arquivo("travada.axarq");
+        gravar_projeto_com_decoracao(pasta, &destino);
+        let (dono, _) = pronta(
+            match ProjetoAberto::abrir(&destino, &pasta.cfg()).unwrap() {
+                Aberta::Pronta(p, t) => Desfecho::Pronta(p, t),
+                _ => panic!("devia abrir o dono da trava"),
+            },
+        );
+        match ProjetoAberto::abrir(&destino, &pasta.cfg()).unwrap() {
+            Aberta::Travada(t) => (dono, *t),
+            _ => panic!("devia estar travado"),
+        }
+    }
+
+    /// Uma abertura com o desfecho já pronto no canal (a thread não roda): o caso "o resultado
+    /// chegou e a pessoa cancelou antes de o tique ver".
+    fn abertura_com_desfecho(desfecho: Desfecho, acomp: Acompanhamento) -> AberturaEmCurso {
+        let (enviar, resposta) = mpsc::channel();
+        enviar.send(desfecho).expect("o canal da abertura de teste");
+        AberturaEmCurso {
+            nome: "obra.axarq".into(),
+            ao_abrir: AoAbrir::Abrir {
+                caminho: PathBuf::from("obra.axarq"),
+                descartar: false,
+            },
+            acomp,
+            resposta,
+        }
+    }
+
+    #[test]
+    fn cancelar_depois_de_montada_solta_o_projeto_e_a_trava() {
+        let pasta = Pasta::nova();
+        let destino = pasta.arquivo("obra.axarq");
+        gravar_projeto_com_decoracao(&pasta, &destino);
+        let (p, textos) = pronta(
+            match ProjetoAberto::abrir(&destino, &pasta.cfg()).unwrap() {
+                Aberta::Pronta(p, t) => Desfecho::Pronta(p, t),
+                _ => panic!("devia abrir"),
+            },
+        );
+        // O projeto já montado chega ao tique, e a pessoa cancela antes de ele ver.
+        let abertura = abertura_com_desfecho(
+            Desfecho::Pronta(Box::new(p), textos),
+            Acompanhamento::default(),
+        );
+        abertura.cancelar();
+        assert!(matches!(abertura.passo(), Evento::Fim(Desfecho::Cancelada)));
+        // O projeto cancelado foi solto: o arquivo reabre direto, com a decoração e sem recuperação.
+        let (mut depois, _) = pronta(
+            match ProjetoAberto::abrir(&destino, &pasta.cfg()).unwrap() {
+                Aberta::Pronta(p, t) => Desfecho::Pronta(p, t),
+                _ => panic!("a trava devia estar solta, sem recuperação"),
+            },
+        );
+        assert_eq!(decoracoes(&mut depois), 1);
+        depois.encerrar(false).unwrap();
+    }
+
+    #[test]
+    fn cancelar_a_recuperacao_depois_de_montada_a_oferece_de_novo() {
+        let pasta = Pasta::nova();
+        let destino = pasta.arquivo("obra.axarq");
+        gravar_projeto_com_decoracao(&pasta, &destino);
+        // Alteração depois da gravação, e queda: o programa some sem fechar (a trava solta, a
+        // recuperação fica no disco).
+        let (mut p, _) = pronta(
+            match ProjetoAberto::abrir(&destino, &pasta.cfg()).unwrap() {
+                Aberta::Pronta(p, t) => Desfecho::Pronta(p, t),
+                _ => panic!("devia abrir"),
+            },
+        );
+        p.sessao
+            .importar_decoracao(OBJ.as_bytes(), "outra.obj", &SemRecursos)
+            .expect("alterar o projeto");
+        // As alterações chegam ao arquivo de recuperação pelo `drenar` (como na queda do teste de
+        // `projeto_aberto`); sem isso não há o que oferecer.
+        assert!(p.drenar().is_empty());
+        drop(p);
+        let Aberta::Recuperacao(pendente) = ProjetoAberto::abrir(&destino, &pasta.cfg()).unwrap()
+        else {
+            panic!("devia oferecer a recuperação");
+        };
+        let passos = pendente.passos();
+        let (recuperado, textos) = match ProjetoAberto::recuperar(*pendente, &pasta.cfg()) {
+            Ok(par) => par,
+            Err(_) => panic!("a recuperação devia aplicar"),
+        };
+        assert!(textos.is_empty(), "{textos:?}");
+        // Cancelada depois de montada: o projeto é solto, e a recuperação volta com os mesmos passos.
+        let abertura = abertura_com_desfecho(
+            Desfecho::Pronta(Box::new(recuperado), textos),
+            Acompanhamento::default(),
+        );
+        abertura.cancelar();
+        assert!(matches!(abertura.passo(), Evento::Fim(Desfecho::Cancelada)));
+        let Aberta::Recuperacao(de_novo) = ProjetoAberto::abrir(&destino, &pasta.cfg()).unwrap()
+        else {
+            panic!("a recuperação devia ser oferecida de novo");
+        };
+        assert_eq!(de_novo.passos(), passos, "os mesmos passos");
+        drop(de_novo);
+    }
+
+    #[test]
+    fn o_painel_mostra_o_rotulo_do_modelo_e_a_barra_geral() {
+        let pasta = Pasta::nova();
+        let destino = pasta.arquivo("obra.axarq");
+        gravar_projeto_com_decoracao(&pasta, &destino);
+        let acomp = Acompanhamento::default();
+        // Segundo de cinco modelos, a meio caminho do modelo: o rótulo fica mesmo com a etapa
+        // trocada pelo leitor, e a barra é a do total (2 de 5 mais a metade de um).
+        acomp.rotulo("Lendo modelo 2 de 5: cozinha.skp");
+        acomp.trecho(0.2, 0.4);
+        acomp.etapa("Analisando peças", 4);
+        acomp.avancar(2);
+        let (_envia, resposta) = mpsc::channel::<Desfecho>();
+        let abertura = AberturaEmCurso {
+            nome: "obra.axarq".into(),
+            ao_abrir: AoAbrir::Abrir {
+                caminho: destino,
+                descartar: false,
+            },
+            acomp,
+            resposta,
+        };
+        let Evento::Progresso { texto, fracao } = abertura.passo() else {
+            panic!("a leitura segue: devia haver progresso");
+        };
+        assert_eq!(
+            texto,
+            "Abrindo «obra.axarq»…\nLendo modelo 2 de 5: cozinha.skp\nAnalisando peças · 30%"
+        );
+        assert!((fracao - 0.3).abs() < 1e-6, "fração geral: {fracao}");
     }
 
     #[test]
@@ -423,27 +640,38 @@ mod testes {
             },
             pasta.cfg(),
         )
-        .expect("a thread de abertura");
+        .unwrap_or_else(|falha| panic!("a thread de abertura: {}", falha.erro));
         assert!(matches!(esperar(&abertura), Desfecho::Erro(_)));
     }
 
     #[test]
     fn o_painel_diz_o_arquivo_a_etapa_e_a_porcentagem() {
         let com_fracao = Progresso {
-            etapa: "Lendo modelo 2 de 5: cozinha.skp".into(),
+            etapa: "Lendo o .skp".into(),
+            rotulo: "Lendo modelo 2 de 5: cozinha.skp".into(),
             fracao: Some(0.4),
         };
         assert_eq!(
             texto_do_painel("obra.axarq", &com_fracao),
-            "Abrindo «obra.axarq»…\nLendo modelo 2 de 5: cozinha.skp · 40%"
+            "Abrindo «obra.axarq»…\nLendo modelo 2 de 5: cozinha.skp\nLendo o .skp · 40%"
         );
         let sem_fracao = Progresso {
             etapa: String::new(),
+            rotulo: String::new(),
             fracao: None,
         };
         assert_eq!(
             texto_do_painel("obra.axarq", &sem_fracao),
             "Abrindo «obra.axarq»…\nLendo o arquivo"
+        );
+        let sem_rotulo = Progresso {
+            etapa: "Lendo o .skp".into(),
+            rotulo: String::new(),
+            fracao: None,
+        };
+        assert_eq!(
+            texto_do_painel("obra.axarq", &sem_rotulo),
+            "Abrindo «obra.axarq»…\nLendo o .skp"
         );
     }
 

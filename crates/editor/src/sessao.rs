@@ -486,6 +486,9 @@ impl Sessao {
     /// `arquivo` (nome `<hash>.<extensao>` → bytes). As decorações importadas voltam à cena;
     /// as que o arquivo não tem (o pacote já avisa) ficam de fora, e as que não se deixam ler
     /// vêm nos avisos.
+    ///
+    /// Sem prazo e sem cancelamento: serve aos testes e à recuperação vazia (sem recursos). A
+    /// interface abre pela [`Sessao::de_arquivo_acompanhado`], que pode ser cancelada.
     pub fn de_arquivo(
         projeto: Projeto,
         recursos: &BTreeMap<String, Vec<u8>>,
@@ -494,10 +497,14 @@ impl Sessao {
             .expect("sem Acompanhamento que cancele, a abertura sempre termina")
     }
 
-    /// Como [`Sessao::de_arquivo`], com progresso e cancelamento (a abertura em segundo plano): a
-    /// etapa diz "Lendo modelo k de n: nome" e a fração anda por modelo. Cancelada devolve `None`
-    /// e nada se monta. Os modelos são lidos **sem prazo** (`Duration::MAX`, como na tela de
-    /// importação): quem abre pode cancelar, e um .skp grande não dá "tempo esgotado" ao abrir.
+    /// Como [`Sessao::de_arquivo`], com progresso e cancelamento (a abertura em segundo plano). O
+    /// rótulo do acompanhamento diz "Lendo modelo k de n: nome" enquanto o modelo k é lido, e o
+    /// trecho põe a fração de cada modelo dentro do total (a barra geral não volta a zero). Cancelada
+    /// devolve `None` e nada se monta.
+    ///
+    /// Decisão (prazo): os modelos são lidos **sem prazo** (`Duration::MAX`, como na tela de
+    /// importação). Quem abre pode cancelar; um .skp grande não dá "tempo esgotado". Cancelar é
+    /// tudo ou nada: a alternativa, um botão "Pular este modelo", fica como pendência.
     pub fn de_arquivo_acompanhado(
         projeto: Projeto,
         recursos: &BTreeMap<String, Vec<u8>>,
@@ -522,16 +529,16 @@ impl Sessao {
             let Some(bytes) = recursos.get(&nome_no_arquivo) else {
                 continue;
             };
-            acomp.etapa(
-                &format!(
-                    "Lendo modelo {} de {}: {}",
-                    k + 1,
-                    total,
-                    nome_do_recurso(&recurso)
-                ),
-                total as u64,
-            );
-            acomp.avancar(k as u64);
+            // O rótulo e o trecho são do modelo k; a etapa é a do leitor, que a troca a cada passo
+            // (por isso o rótulo não vem nela).
+            acomp.rotulo(&format!(
+                "Lendo modelo {} de {}: {}",
+                k + 1,
+                total,
+                nome_do_recurso(&recurso)
+            ));
+            acomp.trecho(k as f64 / total as f64, (k + 1) as f64 / total as f64);
+            acomp.etapa("Preparando o modelo", 0);
             // Uma cena por unidade que os objetos de malha deste recurso usam (o mesmo arquivo
             // pode ter sido importado mais de uma vez, em unidades diferentes); sem objeto, a
             // do arquivo.
@@ -568,6 +575,8 @@ impl Sessao {
                 }),
             }
         }
+        acomp.rotulo("");
+        acomp.trecho(0.0, 1.0);
         // As partes ocultas cuja impressão não bate com a leitura de hoje ficam à mostra: avisa.
         for (_, objeto) in s.projeto.malhas().iter() {
             let Some(cena) = s.importadas.get(&ChaveCena::do_objeto(objeto)) else {

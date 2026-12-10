@@ -461,8 +461,10 @@ fn abrir_caminho(app: &Janela, e: &mut Estado, caminho: &Path, descartar: bool) 
 fn comecar_abertura(app: &Janela, e: &mut Estado, tarefa: Tarefa, ao_abrir: AoAbrir, nome: String) {
     if e.abertura_em_curso.is_some() {
         e.faixa = TEXTO_ABERTURA_EM_CURSO.into();
+        devolver_recuperacao(app, e, tarefa, &ao_abrir, None);
     } else if e.leitura_em_curso.is_some() {
         e.faixa = "Espere a importação terminar ou cancele-a antes de abrir um projeto.".into();
+        devolver_recuperacao(app, e, tarefa, &ao_abrir, None);
     } else {
         match AberturaEmCurso::iniciar(nome.clone(), tarefa, ao_abrir, e.cfg.clone()) {
             Ok(abertura) => {
@@ -471,17 +473,55 @@ fn comecar_abertura(app: &Janela, e: &mut Estado, tarefa: Tarefa, ao_abrir: AoAb
                 app.set_fracao_abrindo(0.0);
                 e.abertura_em_curso = Some(abertura);
             }
-            Err(erro) => {
-                let d = dialogo_mensagem(
-                    &format!("Não foi possível abrir «{nome}»"),
-                    &erro.to_string(),
-                    "",
-                );
-                abrir_dialogo(app, e, d);
+            Err(falha) => {
+                let motivo = falha.erro.to_string();
+                if !devolver_recuperacao(
+                    app,
+                    e,
+                    falha.tarefa,
+                    &falha.ao_abrir,
+                    Some(motivo.clone()),
+                ) {
+                    let d =
+                        dialogo_mensagem(&format!("Não foi possível abrir «{nome}»"), &motivo, "");
+                    abrir_dialogo(app, e, d);
+                }
             }
         }
     }
     redesenhar(app, e);
+}
+
+/// Uma recuperação cuja abertura não começou (recusada, ou sem thread) volta ao diálogo de
+/// recuperar, com o motivo. Ela continua no disco, mas sumir da tela sem dizer nada deixaria a
+/// pessoa sem saber. `false` se a tarefa não é de recuperação (quem chamou mostra o que couber).
+fn devolver_recuperacao(
+    app: &Janela,
+    e: &mut Estado,
+    tarefa: Tarefa,
+    ao_abrir: &AoAbrir,
+    motivo: Option<String>,
+) -> bool {
+    let (pendente, descartar, ao_iniciar) = match (tarefa, ao_abrir) {
+        (
+            Tarefa::Recuperar(p),
+            AoAbrir::Recuperar {
+                descartar,
+                ao_iniciar,
+            },
+        )
+        | (
+            Tarefa::Descartar(p),
+            AoAbrir::Descartar {
+                descartar,
+                ao_iniciar,
+            },
+        ) => (p, *descartar, *ao_iniciar),
+        _ => return false,
+    };
+    let d = dialogo_recuperar(*pendente, descartar, ao_iniciar, motivo);
+    abrir_dialogo(app, e, d);
+    true
 }
 
 /// O botão Cancelar do painel de abertura: pede a parada. O tique diz "Abertura cancelada" e o
@@ -531,20 +571,14 @@ fn fim_da_abertura(app: &Janela, e: &mut Estado, ao_abrir: AoAbrir, desfecho: De
         AoAbrir::Recuperar {
             descartar,
             ao_iniciar,
-        } => {
-            match desfecho {
-                Desfecho::Pronta(novo, textos) => substituir(app, e, *novo, descartar, textos),
-                Desfecho::FalhaRecuperacao(FalhaRecuperacao::Disco { pendente, erro }) => {
-                    let d =
-                        dialogo_recuperar(*pendente, descartar, ao_iniciar, Some(erro.to_string()));
-                    abrir_dialogo(app, e, d);
-                }
-                outro => falha_da_recuperacao(app, e, outro),
+        } => match desfecho {
+            Desfecho::Pronta(novo, textos) => substituir(app, e, *novo, descartar, textos),
+            Desfecho::FalhaRecuperacao(FalhaRecuperacao::Disco { pendente, erro }) => {
+                let d = dialogo_recuperar(*pendente, descartar, ao_iniciar, Some(erro.to_string()));
+                abrir_dialogo(app, e, d);
             }
-            if ao_iniciar {
-                iniciar_recuperacoes(app, e);
-            }
-        }
+            outro => falha_da_recuperacao(app, e, outro),
+        },
         AoAbrir::Descartar {
             descartar,
             ao_iniciar,
@@ -566,9 +600,6 @@ fn fim_da_abertura(app: &Janela, e: &mut Estado, ao_abrir: AoAbrir, desfecho: De
                     abrir_dialogo(app, e, d);
                 }
                 outro => falha_da_recuperacao(app, e, outro),
-            }
-            if ao_iniciar {
-                iniciar_recuperacoes(app, e);
             }
         }
     }
@@ -990,7 +1021,7 @@ pub fn tique(app: &Janela, e: &mut Estado) {
         // A perda guardada era do arquivo anterior (um "salvar como" deu trava nova).
         e.trava_perdida_pendente = None;
     }
-    if e.dialogo.is_none()
+    if pode_mostrar_aviso(e.dialogo.is_some(), e.abertura_em_curso.is_some())
         && let Some(dono) = e.trava_perdida_pendente.take()
     {
         let d = dialogo_trava_perdida(&e.projeto, dono, None);
@@ -1030,13 +1061,28 @@ fn tratar_abertura(app: &Janela, e: &mut Estado) {
                 return;
             };
             app.set_abrindo(false);
+            // As recuperações que esperaram a abertura são oferecidas aqui, uma vez só: a que a
+            // abertura trouxe (do início do programa) entra junto, a menos que a pessoa tenha
+            // cancelado (aí ela fica para a próxima abertura do programa, como antes).
+            let adiadas = std::mem::take(&mut e.recuperacoes_adiadas);
+            let cancelada = matches!(desfecho, abertura_fundo::Desfecho::Cancelada);
+            let ao_iniciar = abertura.ao_abrir.ao_iniciar();
             fim_da_abertura(app, e, abertura.ao_abrir, desfecho);
-            if std::mem::take(&mut e.recuperacoes_adiadas) {
+            if adiadas || (ao_iniciar && !cancelada) {
                 iniciar_recuperacoes(app, e);
             }
+            // O foco volta à vista (o painel tomou as teclas); o do campo por baixo não fica.
+            app.invoke_focar_vista();
             redesenhar(app, e);
         }
     }
+}
+
+/// O aviso sobre o projeto atual (trava perdida) só aparece com a tela livre: nem diálogo, nem
+/// abertura em curso. Uma abertura que termina troca o projeto, e o aviso sobre o que saiu não pode
+/// cair no projeto novo; por isso ele espera (`trava_perdida_pendente`).
+fn pode_mostrar_aviso(tem_dialogo: bool, tem_abertura: bool) -> bool {
+    !tem_dialogo && !tem_abertura
 }
 
 /// Mostra o que a entrega ao arquivo e a thread de trabalho descobriram.
@@ -1045,11 +1091,13 @@ pub fn tratar_eventos(app: &Janela, e: &mut Estado, eventos: Vec<Evento>) {
         match evento {
             Evento::TravaPerdida { dono } => {
                 let dono = dono.as_ref().map(texto_de_quem);
-                if e.dialogo.is_none() {
+                if pode_mostrar_aviso(e.dialogo.is_some(), e.abertura_em_curso.is_some()) {
                     let d = dialogo_trava_perdida(&e.projeto, dono, None);
                     abrir_dialogo(app, e, d);
                 } else {
-                    // Há outro diálogo na tela: o aviso vem quando ele fechar.
+                    // Há outro diálogo na tela, ou uma abertura: o aviso sobre o projeto atual vem
+                    // quando eles acabarem (uma abertura que termina troca o projeto, e o aviso
+                    // não pode cair no projeto novo).
                     e.trava_perdida_pendente = Some(dono);
                 }
             }
@@ -1316,6 +1364,17 @@ fn dialogo_trava_perdida(
 #[cfg(test)]
 mod testes {
     use super::*;
+
+    #[test]
+    fn aviso_da_trava_perdida_so_aparece_com_a_tela_livre() {
+        assert!(pode_mostrar_aviso(false, false));
+        assert!(
+            !pode_mostrar_aviso(true, false),
+            "um diálogo na tela: o aviso espera"
+        );
+        // Com uma abertura, o aviso espera: ela pode trocar o projeto, e o aviso é do que saiu.
+        assert!(!pode_mostrar_aviso(false, true));
+    }
 
     #[test]
     fn o_cartao_cresce_com_o_texto_e_com_o_detalhe() {

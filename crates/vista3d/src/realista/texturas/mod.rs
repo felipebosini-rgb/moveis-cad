@@ -229,15 +229,15 @@ pub struct FotoNaGpu {
 /// rugosidade do material (`rugosidade = base × alfa / 128`, ver `carrega_material`). Um mapa que
 /// não decodifica fica de fora sem aviso (a foto segue com o neutro).
 ///
-/// **Relevo**: a imagem reamostrada entra na camada de normais em convenção OpenGL (RGB = `n × 0,5
-/// + 0,5`: verde alto = a normal aponta para o **topo do arquivo**, a linha 0; vermelho alto = para
-/// a **direita** da imagem). Só que `perturba_normal` (shader) tira o referencial tangente com T =
-/// −∇u e B = −∇v, então a camada guarda o vermelho **invertido** (`255 − R`): a convenção interna é
-/// x para −u e y para −v. O verde já sai certo assim; sem a inversão, o relevo sai espelhado em x
-/// (corrigir o shader em vez disso é a raiz, e muda os procedurais: fica para outra decisão).
-/// Verificado pelos testes de rampa (verde e vermelho) de `tests/relevo_fotos_gpu.rs`. O shader
-/// normaliza e, no mipmap, o passe `fs_mip_normal` renormaliza. Um relevo que não decodifica não tem
-/// camada de normais.
+/// **Relevo**: a imagem reamostrada entra na camada de normais em convenção OpenGL, com
+/// RGB = `n` vezes 0,5, mais 0,5. Verde alto quer dizer normal para o **topo do arquivo** (a linha
+/// 0); vermelho alto, para a **direita** da imagem. Só que `perturba_normal` (shader) tira o
+/// referencial tangente com T = −∇u e B = −∇v, então a camada guarda o vermelho **invertido**
+/// (`255 − R`): a convenção interna é x para −u e y para −v. O verde já sai certo assim; sem a
+/// inversão, o relevo sai espelhado em x. Corrigir o shader em vez disso é a raiz, e muda os
+/// procedurais: fica para outra decisão. Verificado pelos testes de rampa (verde e vermelho) de
+/// `tests/relevo_fotos_gpu.rs`. O shader normaliza e, no mipmap, o passe `fs_mip_normal`
+/// renormaliza. Um relevo que não decodifica não tem camada de normais.
 pub fn foto_para_gpu(
     imagem: &ImagemDoCatalogo,
     mapas: &MapasFoto,

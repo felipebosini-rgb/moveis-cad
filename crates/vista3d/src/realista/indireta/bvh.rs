@@ -4,8 +4,8 @@
 //! # De onde vem a geometria
 //!
 //! Da **mesma malha que o Realista desenha**: a [`CenaVista`] que o `Renderizador` devolve em
-//! `cena_desenhada()` (a do app, já sem as decorações que ficaram de fora pelo limite do buffer da
-//! placa; ver [`crate::limite_de_malha`]). Para decorações pesadas, com os níveis de detalhe do
+//! `cena_desenhada()` (a do app, já sem as decorações que ficaram de fora pelo teto total de
+//! triângulos; ver [`crate::limite_de_malha`]). Para decorações pesadas, com os níveis de detalhe do
 //! PR 37 ([`NiveisDaCena`]) a BVH usa o nível mais grosso cujo erro cabe em
 //! [`OpcoesBvh::tolerancia_de_nivel_mm`] (a luz indireta é de baixa frequência: não precisa dos
 //! milhões de triângulos de um sofá, e a BVH de 2,8 milhões ocupa 183 MiB nos buffers planos, com

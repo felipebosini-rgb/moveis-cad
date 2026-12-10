@@ -310,7 +310,7 @@ pub struct Renderizador {
     niveis: Option<Arc<NiveisDaCena>>,
     /// Onde cada objeto está nos buffers (e os níveis dele).
     layout: Arc<LayoutDeMalhas>,
-    /// A cena não coube nos buffers da placa: o que ficou de fora do desenho (ver
+    /// A cena passou do teto total de triângulos: o que ficou de fora do desenho (ver
     /// [`crate::limite_de_malha`]).
     excesso: Option<ExcessoDeMalha>,
     /// Quantas vezes a malha completa subiu para a GPU (a medida do trabalho de `definir_cena`).
@@ -754,14 +754,14 @@ impl Renderizador {
     }
 
     /// A cena como o renderizador a desenha: a cena dada a `definir_cena` sem os objetos deixados
-    /// de fora pelo limite da placa (malha vazia; ver [`crate::limite_de_malha`]). Os níveis de
+    /// de fora pelo teto total de triângulos (malha vazia; ver [`crate::limite_de_malha`]). Os níveis de
     /// detalhe devem ser gerados a partir dela, não da cena inteira. `None` antes da primeira cena.
     pub fn cena_desenhada(&self) -> Option<Arc<CenaVista>> {
         self.cena.clone()
     }
 
-    /// A cena não coube nos buffers da placa (`max_buffer_size`): o que ficou de fora do desenho.
-    /// `None` = a cena inteira é desenhada. O app deve avisar a pessoa (o `Display` do aviso já é
+    /// A cena passou do teto total de triângulos ([`crate::limite_de_malha::TETO_TOTAL_TRIANGULOS`]):
+    /// o que ficou de fora do desenho. `None` = a cena inteira é desenhada. O app deve avisar a pessoa (o `Display` do aviso já é
     /// a mensagem).
     pub fn malha_acima_do_limite(&self) -> Option<&ExcessoDeMalha> {
         self.excesso.as_ref()

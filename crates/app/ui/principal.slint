@@ -189,8 +189,8 @@ export component Janela inherits Window {
     in property <bool> pode-salvar;
     in property <bool> somente-leitura;
     in property <string> faixa-aviso;
-    // Aviso fixo da vista 3D: a cena passa do que a placa de vídeo aceita e decorações ficaram de
-    // fora do desenho. Dura enquanto a condição durar (não é dispensável); vazio = sem aviso.
+    // Aviso fixo da vista 3D: a cena passa do teto total de triângulos do desenho e decorações ficaram
+    // de fora dele. Dura enquanto a condição durar (não é dispensável); vazio = sem aviso.
     in property <string> aviso-cena;
     // diálogo de arquivo (travado, recuperação, salvar alterações, erros)
     in property <bool> dlg-visivel;
@@ -953,7 +953,7 @@ export component Janela inherits Window {
             }
         }
 
-        // ---- aviso fixo da cena acima do limite da placa: fica enquanto a condição durar
+        // ---- aviso fixo da cena acima do teto total de triângulos: fica enquanto a condição durar
         if root.aviso-cena != "": Rectangle {
             background: Paleta.ambar-fundo;
             accessible-role: text;

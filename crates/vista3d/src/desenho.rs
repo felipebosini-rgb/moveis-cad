@@ -3,13 +3,16 @@
 //!
 //! # Layout
 //!
-//! O buffer de vértices do [`Renderizador`](crate::Renderizador) guarda os objetos um depois do
-//! outro (3 vértices por triângulo, na ordem de [`crate::montagem::montar_vertices`]), então cada
-//! objeto é um **intervalo** de vértices. [`LayoutDeMalhas`] guarda esses intervalos, a caixa de
-//! cada objeto e (para os objetos pesados) os intervalos dos níveis simplificados, que ficam num
-//! segundo buffer. Cenas com vidro desenham os triângulos opacos e os de vidro por listas de
-//! índices (ver [`crate::realista::materiais::indices_opacos_e_vidro`]); o layout guarda também os
-//! intervalos de cada objeto nessas listas.
+//! A malha do [`Renderizador`](crate::Renderizador) vai em **blocos** de GPU ([`crate::blocos`]),
+//! cada um com o seu buffer de vértices (3 vértices por triângulo, na ordem de
+//! [`crate::montagem::montar_vertices`]). Um objeto é um **intervalo** de triângulos da sequência
+//! inteira, que pode cair em mais de um bloco (um objeto maior que o bloco é partido em
+//! fronteiras de triângulo). [`LayoutDeMalhas`] guarda esses intervalos, a caixa de cada objeto e
+//! (para os objetos pesados) os intervalos dos níveis simplificados, que ficam nos blocos de níveis
+//! (um conjunto à parte). Cada intervalo do plano carrega o índice do bloco e o intervalo local
+//! dentro dele. Cenas com vidro desenham os triângulos opacos e os de vidro por listas de índices
+//! (ver [`crate::realista::materiais::indices_opacos_e_vidro`]), uma lista por bloco; o layout guarda
+//! também os intervalos de cada objeto nessas listas.
 //!
 //! # Recorte
 //!

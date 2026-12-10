@@ -891,8 +891,8 @@ fn desenhar_previa(app: &Janela, e: &mut Estado) {
     if *versao_da_previa != tela.versao_da_cena() {
         render.definir_cena(tela.cena(), camera.alvo);
         *versao_da_previa = tela.versao_da_cena();
-        // Um arquivo acima do que a placa aceita (mais de ~2,8 milhões de triângulos num objeto só)
-        // aparece sem a parte pesada: a prévia diz o que ficou de fora em vez de sair vazia.
+        // Um arquivo acima do teto total de triângulos do desenho (8 milhões) aparece sem a parte
+        // mais pesada: a prévia diz o que ficou de fora em vez de sair vazia.
         ui.set_previa_aviso(
             render
                 .malha_acima_do_limite()
@@ -2437,8 +2437,8 @@ fn desenhar_quadro(app: &Janela, e: &mut Estado) {
         // A geração de níveis da cena velha (se houver) segue até o fim do objeto em curso se ele
         // ainda está na cena nova, e para entre objetos.
         *versao_da_cena = versao;
-        // Uma cena maior que o buffer que a placa aceita: a decoração mais pesada não é desenhada
-        // (o programa segue funcionando). O aviso é uma faixa fixa, com o nome do que ficou de
+        // Uma cena acima do teto total de triângulos do desenho (8 milhões): a decoração mais pesada
+        // não é desenhada (o programa segue funcionando). O aviso é uma faixa fixa, com o nome do que ficou de
         // fora, que dura enquanto a condição durar: não é a mensagem do rodapé, que a troca de
         // ferramenta, a fita e as mensagens das edições apagam.
         app.set_aviso_cena(
@@ -2453,7 +2453,7 @@ fn desenhar_quadro(app: &Janela, e: &mut Estado) {
     // (os outros modos não os desenham): ao entrar nele com a cena que mudou nesse meio tempo, o
     // pedido sai agora; ao sair, a geração em curso é cancelada.
     // Os níveis saem da cena que o renderizador **desenha**, sem as decorações deixadas de fora
-    // pelo limite da placa (simplificá-las seria CPU jogada fora).
+    // pelo teto total de triângulos (simplificá-las seria CPU jogada fora).
     niveis.atualizar(
         app,
         sessao.modo_vista() == ModoVista::Realista,

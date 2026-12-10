@@ -32,7 +32,7 @@ use crate::blocos::{TETO_DO_BLOCO_BYTES, cortar_em_intervalos, vertices_de_linha
 use crate::camera::{CameraVista, camera_isometrica_para};
 use crate::cena::{CenaVista, CenasImportadas};
 use crate::desenho::{LayoutDeMalhas, PlanoDeDesenho, Planos, Volume};
-use crate::limite_de_malha::{ExcessoDeMalha, ajustar_ao_limite};
+use crate::limite_de_malha::{ExcessoDeMalha, TETO_TOTAL_TRIANGULOS, ajustar_ao_limite};
 use crate::maquete::{
     FATOR_DO_TRACO, FUNDO_MINIATURA, LIMITE_CONTRA_A_LUZ, LIMITE_ILUMINADA, LIMITE_POR_BAIXO,
     LUZ_MAQUETE, VarianteMaquete, grupos_da_cena,
@@ -620,12 +620,14 @@ impl Renderizador {
     /// Troca a cena desenhada. A malha sobe para a GPU relativa a `origem` (use o **alvo** da
     /// câmera, [`crate::montagem::origem_para`]); o renderizador a refaz sozinho se o alvo se afastar demais.
     ///
-    /// Uma cena maior que o `max_buffer_size` da placa **não derruba o programa**: os objetos mais
-    /// pesados (decorações primeiro) ficam de fora do desenho e [`malha_acima_do_limite`]
-    /// (Self::malha_acima_do_limite) diz quais (ver [`crate::limite_de_malha`]). A exportação de
-    /// imagem recusa uma cena assim (o render tem de ser fiel ao modelo).
+    /// A malha vai em blocos de GPU, cada um dentro do `max_buffer_size` da placa (ver
+    /// [`crate::blocos`]): uma cena grande não derruba o programa. Só passando do teto total de
+    /// triângulos ([`crate::limite_de_malha::TETO_TOTAL_TRIANGULOS`]) os objetos mais pesados
+    /// (decorações primeiro) ficam de fora do desenho, e [`malha_acima_do_limite`]
+    /// (Self::malha_acima_do_limite) diz quais. A exportação de imagem recusa uma cena assim (o render
+    /// tem de ser fiel ao modelo).
     pub fn definir_cena(&mut self, cena: Arc<CenaVista>, origem: V3) {
-        let (cena, excesso) = ajustar_ao_limite(cena, self.device.limits().max_buffer_size);
+        let (cena, excesso) = ajustar_ao_limite(cena, TETO_TOTAL_TRIANGULOS);
         self.excesso = excesso;
         self.grupos = grupos_da_cena(&cena);
         // Os níveis de antes só valem para os objetos que não mudaram.

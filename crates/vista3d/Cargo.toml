@@ -71,3 +71,9 @@ required-features = ["exemplos"]
 [[test]]
 name = "indireta_meia_gpu"
 required-features = ["exemplos"]
+
+# Os testes de GPU da malha em blocos (a imagem não muda com o tamanho do bloco) usam a cozinha e o
+# apartamento de teste.
+[[test]]
+name = "blocos_gpu"
+required-features = ["exemplos"]

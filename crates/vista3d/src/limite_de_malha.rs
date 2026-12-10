@@ -1,37 +1,39 @@
-//! O que cabe nos buffers da placa: uma cena maior que o `max_buffer_size` do dispositivo.
+//! O que cabe no desenho: o teto **total** de triângulos que a cena pode ter desenhada de uma vez.
 //!
-//! A malha completa sobe para a GPU num buffer só, sem índice (96 bytes por triângulo: três
-//! vértices de 32 bytes), e as arestas noutro. Nos limites do Slint (`downlevel_webgl2`) um buffer
-//! tem no máximo 256 MiB, ou **2 796 202 triângulos** na cena inteira; o importador aceita até 4
-//! milhões de triângulos por arquivo. Criar um buffer acima do limite não é um erro que o
-//! programa possa tratar depois: dentro de `create_buffer_init` o wgpu entra em pânico.
+//! A malha da cena não cabe, em cenas grandes, num buffer só da placa (`max_buffer_size` é 256 MiB nos
+//! limites do Slint, ou 2 796 202 triângulos de 96 B). Por isso ela é repartida em **blocos** de GPU
+//! ([`crate::blocos`]), cada um com o seu buffer, e o desenho cabe em qualquer placa que aceite um bloco.
+//! O que limita a cena agora é o **orçamento de desenho**: [`TETO_TOTAL_TRIANGULOS`] triângulos, a meta de
+//! desempenho numa integrada (notebook com Intel UHD, memória compartilhada). Passando dele, os objetos
+//! mais pesados ficam de fora do desenho (decorações primeiro, da maior para a menor; chapas só em último
+//! caso).
 //!
-//! Por isso a conta é feita **antes** de criar qualquer buffer ([`ajustar_ao_limite`]). Se a cena
-//! não cabe, os objetos mais pesados são deixados de fora do desenho, **decorações primeiro**
-//! (chapas só em último caso), do maior para o menor número de triângulos, até caber. Os ids dos
-//! objetos não mudam (o objeto de fora continua na cena, com a malha vazia, para a seleção e a
-//! medida da CPU, que usam a `CenaVista` do app) e o [`ExcessoDeMalha`] diz o que ficou de fora
-//! (ids e nomes), para o app avisar a pessoa. Repartir a malha em vários buffers (para desenhar tudo) é pendência
-//! documentada na especificação (R2).
+//! A conta é feita **antes** de qualquer buffer ([`ajustar_ao_limite`]). Os ids dos objetos não mudam (o
+//! objeto de fora continua na cena, com a malha vazia, para a seleção e a medida da CPU, que usam a
+//! `CenaVista` do app) e o [`ExcessoDeMalha`] diz o que ficou de fora (ids e nomes), para o app avisar a
+//! pessoa. A exportação de imagem recusa uma cena com excesso (o render tem de ser fiel ao modelo).
 
 use std::collections::HashSet;
 use std::fmt;
 use std::sync::Arc;
 
 use crate::cena::{CenaVista, MalhaMundo, ObjetoVista, ReferenciaObjeto};
-use crate::montagem::{Vertice, VerticeLinha};
+use crate::montagem::Vertice;
 
 /// Bytes de um triângulo no buffer de vértices (três vértices, sem índice).
 pub const BYTES_POR_TRIANGULO: u64 = 3 * size_of::<Vertice>() as u64;
-/// Bytes de uma aresta no buffer de linhas (dois vértices).
-pub const BYTES_POR_ARESTA: u64 = 2 * size_of::<VerticeLinha>() as u64;
+
+/// O teto total de triângulos desenhados de uma vez (8 milhões). É uma meta de desempenho, não um limite
+/// da placa: a malha vai em blocos ([`crate::blocos`]), então uma cena até este teto cabe em qualquer
+/// placa que aceite um bloco. Acima dele, o [`ajustar_ao_limite`] deixa de fora as decorações mais pesadas.
+pub const TETO_TOTAL_TRIANGULOS: u64 = 8_000_000;
 
 /// O que ficou de fora do desenho porque a cena não cabe nos buffers da placa.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ExcessoDeMalha {
     /// Triângulos da cena inteira.
     pub triangulos: u64,
-    /// Triângulos que cabem num buffer desta placa (`max_buffer_size / 96`).
+    /// O teto total de triângulos desenhados (ver [`TETO_TOTAL_TRIANGULOS`]).
     pub limite_de_triangulos: u64,
     /// Ids dos objetos que não são desenhados (a cena do app continua com eles).
     pub omitidos: Vec<u32>,
@@ -103,7 +105,7 @@ impl ExcessoDeMalha {
         let n = self.omitidos.len();
         write!(
             f,
-            "A cena tem {}, acima do que a placa de vídeo aceita ({}). ",
+            "A cena tem {}, acima do que o desenho aceita ({}). ",
             triangulos_em_texto(self.triangulos),
             triangulos_em_texto(self.limite_de_triangulos),
         )?;
@@ -148,32 +150,20 @@ impl fmt::Display for ExcessoDeMalha {
     }
 }
 
-/// Os maiores buffers que a cena pede, em bytes: o de vértices e o de arestas (os dados por
-/// vértice do Realista, 36 B por triângulo, e as listas de índices, 12 B, são menores que o de
-/// vértices).
-fn maiores_buffers(triangulos: u64, arestas: u64) -> u64 {
-    (triangulos * BYTES_POR_TRIANGULO).max(arestas * BYTES_POR_ARESTA)
-}
-
-/// A cena como a GPU vai desenhá-la com `limite_bytes` por buffer: a própria cena se cabe (nada é
-/// copiado), senão uma cópia em que os objetos mais pesados ficam com a malha vazia (ver o
+/// A cena como o desenho a recebe com um teto de `limite_triangulos` triângulos: a própria cena se
+/// cabe (nada é copiado), senão uma cópia em que os objetos mais pesados ficam com a malha vazia (ver o
 /// módulo), e o aviso do que ficou de fora. Determinística: a ordem de saída é do maior número de
 /// triângulos para o menor, o índice do objeto desempata.
 pub fn ajustar_ao_limite(
     cena: Arc<CenaVista>,
-    limite_bytes: u64,
+    limite_triangulos: u64,
 ) -> (Arc<CenaVista>, Option<ExcessoDeMalha>) {
     let triangulos: u64 = cena
         .objetos
         .iter()
         .map(|o| o.malha.triangulos.len() as u64)
         .sum();
-    let arestas: u64 = cena
-        .objetos
-        .iter()
-        .map(|o| o.malha.arestas.len() as u64)
-        .sum();
-    if maiores_buffers(triangulos, arestas) <= limite_bytes {
+    if triangulos <= limite_triangulos {
         return (cena, None);
     }
     // Candidatos à saída: decorações antes das chapas, do maior para o menor.
@@ -185,22 +175,20 @@ pub fn ajustar_ao_limite(
         let e_decoracao = matches!(o.referencia, ReferenciaObjeto::Decoracao { .. });
         (!e_decoracao, std::cmp::Reverse(o.malha.triangulos.len()), i)
     });
-    let (mut restam_t, mut restam_a) = (triangulos, arestas);
+    let mut restam = triangulos;
     let mut fora: HashSet<usize> = HashSet::new();
     let mut omitidos = Vec::new();
     let mut nomes = Vec::new();
     for i in ordem {
-        if maiores_buffers(restam_t, restam_a) <= limite_bytes {
+        if restam <= limite_triangulos {
             break;
         }
-        let m = &cena.objetos[i].malha;
-        restam_t -= m.triangulos.len() as u64;
-        restam_a -= m.arestas.len() as u64;
+        restam -= cena.objetos[i].malha.triangulos.len() as u64;
         fora.insert(i);
         omitidos.push(cena.objetos[i].id);
         nomes.push(cena.objetos[i].nome.clone());
     }
-    let triangulos_omitidos = triangulos - restam_t;
+    let triangulos_omitidos = triangulos - restam;
     let decoracoes_omitidas = fora
         .iter()
         .filter(|&&i| {
@@ -239,7 +227,7 @@ pub fn ajustar_ao_limite(
         Arc::new(ajustada),
         Some(ExcessoDeMalha {
             triangulos,
-            limite_de_triangulos: limite_bytes / BYTES_POR_TRIANGULO,
+            limite_de_triangulos: limite_triangulos,
             omitidos,
             nomes,
             triangulos_omitidos,
@@ -282,7 +270,7 @@ mod testes {
     #[test]
     fn cena_que_cabe_volta_a_mesma_sem_copia() {
         let c = Arc::new(cena(&[(false, 100), (true, 300)]));
-        let (r, excesso) = ajustar_ao_limite(Arc::clone(&c), 400 * BYTES_POR_TRIANGULO);
+        let (r, excesso) = ajustar_ao_limite(Arc::clone(&c), 400);
         assert!(excesso.is_none());
         assert!(Arc::ptr_eq(&c, &r));
     }
@@ -291,7 +279,7 @@ mod testes {
     fn cena_acima_do_limite_deixa_de_fora_a_maior_decoracao_e_guarda_os_ids() {
         // 100 (chapa) + 300 + 150 (decorações) = 550; o limite é 420.
         let c = Arc::new(cena(&[(false, 100), (true, 300), (true, 150)]));
-        let (r, excesso) = ajustar_ao_limite(Arc::clone(&c), 420 * BYTES_POR_TRIANGULO);
+        let (r, excesso) = ajustar_ao_limite(Arc::clone(&c), 420);
         let e = excesso.expect("a cena não cabe");
         assert_eq!(e.triangulos, 550);
         assert_eq!(e.limite_de_triangulos, 420);
@@ -312,10 +300,10 @@ mod testes {
     fn deixa_de_fora_so_o_necessario_e_chapa_so_em_ultimo_caso() {
         // Uma chapa enorme e duas decorações: as decorações saem primeiro, depois a chapa.
         let c = Arc::new(cena(&[(false, 500), (true, 100), (true, 80)]));
-        let (r, e) = ajustar_ao_limite(Arc::clone(&c), 600 * BYTES_POR_TRIANGULO);
+        let (r, e) = ajustar_ao_limite(Arc::clone(&c), 600);
         assert_eq!(e.expect("não cabe").omitidos, vec![2]);
         assert_eq!(r.objetos[0].malha.triangulos.len(), 500);
-        let (r, e) = ajustar_ao_limite(c, 450 * BYTES_POR_TRIANGULO);
+        let (r, e) = ajustar_ao_limite(c, 450);
         let e = e.expect("não cabe");
         assert_eq!(e.omitidos, vec![2, 3, 1]);
         assert_eq!(e.decoracoes_omitidas, 2);
@@ -325,21 +313,25 @@ mod testes {
     #[test]
     fn a_escolha_e_deterministica_e_o_empate_vai_pelo_indice() {
         let c = Arc::new(cena(&[(true, 200), (true, 200), (true, 200)]));
-        let a = ajustar_ao_limite(Arc::clone(&c), 450 * BYTES_POR_TRIANGULO).1;
-        let b = ajustar_ao_limite(c, 450 * BYTES_POR_TRIANGULO).1;
+        let a = ajustar_ao_limite(Arc::clone(&c), 450).1;
+        let b = ajustar_ao_limite(c, 450).1;
         assert_eq!(a, b);
         assert_eq!(a.expect("não cabe").omitidos, vec![1]);
     }
 
     #[test]
-    fn as_arestas_tambem_entram_na_conta() {
+    fn as_arestas_nao_entram_no_teto_do_desenho_elas_vao_em_blocos() {
         let mut c = cena(&[(true, 10), (true, 10)]);
-        // 10 triângulos cabem folgados; as arestas é que passam do limite.
-        c.objetos[0].malha.arestas = vec![[0, 1]; 1000];
-        let limite = 500 * BYTES_POR_ARESTA;
-        let (r, e) = ajustar_ao_limite(Arc::new(c), limite);
-        assert_eq!(e.expect("não cabe").omitidos, vec![1]);
-        assert!(r.objetos[0].malha.arestas.is_empty());
+        c.objetos[0].malha.arestas = vec![[0, 1]; 100_000];
+        let (r, e) = ajustar_ao_limite(Arc::new(c), 20);
+        assert!(e.is_none());
+        assert_eq!(r.objetos[0].malha.arestas.len(), 100_000);
+    }
+
+    #[test]
+    fn o_teto_padrao_deixa_passar_uma_decoracao_de_4_milhoes() {
+        let c = Arc::new(cena(&[(true, 4_000_000)]));
+        assert!(ajustar_ao_limite(c, TETO_TOTAL_TRIANGULOS).1.is_none());
     }
 
     #[test]
@@ -355,7 +347,7 @@ mod testes {
         let t = e.to_string();
         assert_eq!(
             t,
-            "A cena tem 3,2 milhões de triângulos, acima do que a placa de vídeo aceita \
+            "A cena tem 3,2 milhões de triângulos, acima do que o desenho aceita \
              (2,8 milhões de triângulos). Ficaram de fora do desenho: Escultura da sala e Sofá \
              importado (1,3 milhão de triângulos no total). Oculte ou troque as decorações \
              mais pesadas para ver a cena inteira."
@@ -435,7 +427,7 @@ mod testes {
     #[test]
     fn os_nomes_dos_omitidos_vem_da_cena() {
         let c = Arc::new(cena(&[(false, 100), (true, 300), (true, 150)]));
-        let (_, e) = ajustar_ao_limite(c, 420 * BYTES_POR_TRIANGULO);
+        let (_, e) = ajustar_ao_limite(c, 420);
         assert_eq!(e.expect("não cabe").nomes, vec!["obj1".to_string()]);
     }
 }

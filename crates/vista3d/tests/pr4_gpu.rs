@@ -10,7 +10,7 @@ use vista3d::exemplos::{
     camera_do_quarto_do_apartamento, cozinha_de_teste, opcoes_da_cozinha,
     opcoes_da_sala_do_espelho, opcoes_do_apartamento, sala_do_espelho,
 };
-use vista3d::exportacao::{ErroExportacao, PedidoExportacao};
+use vista3d::exportacao::PedidoExportacao;
 use vista3d::realista::{Capacidades, ModoCompatibilidade};
 use vista3d::simplificacao::{CacheDeNiveis, ConfigNiveis, NiveisDaCena};
 use vista3d::wgpu as wgpu_;
@@ -423,10 +423,10 @@ fn trocar_a_cena_descarta_os_niveis_do_que_mudou() {
 }
 
 // ---------------------------------------------------------------------------------------------
-// O1: cena maior que o `max_buffer_size` da placa
+// O1: cena maior que o buffer da placa (vai em blocos)
 // ---------------------------------------------------------------------------------------------
 
-/// Um dispositivo com um limite de buffer pequeno (como uma placa fraca), para a cena não caber.
+/// Um dispositivo com um limite de buffer pequeno (como uma placa fraca): a malha não cabe num buffer só.
 fn criar_dispositivo_com_buffer_pequeno(bytes: u64) -> Option<(wgpu_::Device, wgpu_::Queue)> {
     let instancia =
         wgpu_::Instance::new(wgpu_::InstanceDescriptor::new_without_display_handle_from_env());
@@ -444,13 +444,12 @@ fn criar_dispositivo_com_buffer_pequeno(bytes: u64) -> Option<(wgpu_::Device, wg
     .ok()
 }
 
-/// Uma cena acima do limite do buffer não derruba o programa: nada é criado acima do limite, o
-/// aviso diz o que ficou de fora (a decoração pesada, não a mobília), todos os modos desenham, a
-/// seleção continua com os ids da cena inteira e a exportação recusa em vez de entregar uma
-/// imagem incompleta. Com a cena dentro do limite o aviso some. (Sem o ajuste, o `create_buffer_init`
-/// do wgpu entra em pânico: conferido.)
+/// Uma cena maior que o buffer da placa não cabe num buffer só, mas vai em blocos (ver `vista3d::blocos`):
+/// nada é omitido (a cena cabe no teto total), todos os modos desenham sem erro de validação e a
+/// malha ocupa a soma dos blocos. A imagem não depende do tamanho do bloco: com um teto pequeno, a
+/// mesma cena partida em muitos blocos sai igual, byte a byte.
 #[test]
-fn uma_cena_acima_do_max_buffer_size_nao_derruba_e_avisa_o_que_ficou_de_fora() {
+fn uma_cena_maior_que_o_buffer_da_placa_vai_em_blocos_e_nao_omite_nada() {
     let _guarda = trava_de_gpu();
     let Some((device, queue)) = criar_dispositivo_com_buffer_pequeno(4 << 20) else {
         if exigir_gpu() {
@@ -459,8 +458,7 @@ fn uma_cena_acima_do_max_buffer_size_nao_derruba_e_avisa_o_que_ficou_de_fora() {
         eprintln!("AVISO: sem adaptador wgpu; teste de GPU ignorado");
         return;
     };
-    let limite_de_triangulos = (4u64 << 20) / vista3d::limite_de_malha::BYTES_POR_TRIANGULO;
-    // 12 decorações de 5000 triângulos mais a mobília: ~61 mil, e só 43 690 cabem.
+    // 12 decorações de 5000 triângulos mais a mobília: ~61 mil. Um bloco de 4 MiB tem 43 690.
     let cena = Arc::new(apartamento_com(12 * 5000));
     let total: u64 = cena
         .objetos
@@ -468,11 +466,11 @@ fn uma_cena_acima_do_max_buffer_size_nao_derruba_e_avisa_o_que_ficou_de_fora() {
         .map(|o| o.malha.triangulos.len() as u64)
         .sum();
     assert!(
-        total > limite_de_triangulos,
-        "a cena precisa passar do limite"
+        total * vista3d::limite_de_malha::BYTES_POR_TRIANGULO > 4 << 20,
+        "a cena precisa passar do buffer da placa"
     );
-    let antes = (*cena).clone();
     let camera = camera_do_apartamento();
+    let opcoes = opcoes_do_apartamento(QualidadeRealista::navegacao());
     let mut r = Renderizador::novo(&device, &queue);
     let (_, erro) = r.capturar_erros_de_gpu(|r| {
         r.definir_cena(cena.clone(), camera.alvo);
@@ -492,85 +490,34 @@ fn uma_cena_acima_do_max_buffer_size_nao_derruba_e_avisa_o_que_ficou_de_fora() {
                 90,
             );
         }
-        let opcoes = opcoes_do_apartamento(QualidadeRealista::navegacao());
         desenhar(r, &camera, &opcoes, 160, 90);
     });
     assert_eq!(erro, None, "erro da placa com a cena grande");
-    let e = r
-        .malha_acima_do_limite()
-        .expect("o aviso de que a cena não coube")
-        .clone();
-    assert_eq!(e.triangulos, total);
-    assert_eq!(e.limite_de_triangulos, limite_de_triangulos);
-    assert!(!e.omitidos.is_empty());
-    assert!(e.triangulos_omitidos >= total - limite_de_triangulos);
-    // Só decoração pesada ficou de fora, e o buffer da malha cabe no limite.
-    assert_eq!(e.decoracoes_omitidas, e.omitidos.len());
-    // O aviso diz **quais** pelo nome.
-    assert_eq!(e.nomes.len(), e.omitidos.len());
-    for id in &e.omitidos {
-        let nome = &cena.objeto(*id).unwrap().nome;
-        assert!(e.nomes.contains(nome), "{nome} não está em {:?}", e.nomes);
-    }
-    assert!(e.to_string().contains(&e.nomes[0]), "{e}");
-    assert!(r.memoria_da_malha() > 0 && r.memoria_da_malha() <= 4 << 20);
-    for id in &e.omitidos {
-        assert!(matches!(
-            cena.objeto(*id).unwrap().referencia,
-            vista3d::ReferenciaObjeto::Decoracao { .. }
-        ));
-    }
-    // A mobília continua desenhada: a imagem de ids ainda tem objetos, e nenhum é um omitido.
-    let ids = r.ler_imagem_id().expect("ids");
-    assert!(ids.dados.iter().any(|&i| i != 0));
-    assert!(ids.dados.iter().all(|i| !e.omitidos.contains(i)));
-    // A cena do app (seleção, medida) é a mesma: nada foi esvaziado nela.
-    assert!(*cena == antes);
-    // A cena desenhada (a de que saem os níveis de detalhe) não tem os objetos deixados de fora.
-    let desenhada = r.cena_desenhada().expect("cena desenhada");
-    assert_eq!(desenhada.objetos.len(), cena.objetos.len());
-    for o in &desenhada.objetos {
-        assert_eq!(
-            o.malha.triangulos.is_empty(),
-            e.omitidos.contains(&o.id),
-            "{}: só os omitidos ficam sem malha",
-            o.nome
-        );
-    }
-    let config = vista3d::simplificacao::ConfigNiveis {
-        triangulos_minimos: 1000,
-        ..Default::default()
-    };
-    assert!(
-        vista3d::simplificacao::triangulos_de_decoracao_pesada(&desenhada, &config)
-            < vista3d::simplificacao::triangulos_de_decoracao_pesada(&cena, &config)
-    );
-    // A exportação não entrega uma imagem sem a decoração.
-    let opcoes = opcoes_do_apartamento(QualidadeRealista::navegacao());
-    match r.exportar_imagem(&camera, &PedidoExportacao::nova(160, 90, &opcoes), None) {
-        Err(ErroExportacao::CenaAcimaDoLimite(x)) => assert_eq!(x, e),
-        outro => panic!(
-            "esperava recusar a exportação, veio {:?}",
-            outro.map(|i| i.blocos)
-        ),
-    }
-    // A miniatura (que troca a cena por um instante) devolve o aviso como estava.
-    let projeto = modelo::Projeto::novo("teste");
-    let _ = r.desenhar_miniatura_com(&projeto, &vista3d::CenasImportadas::default(), 32, 32);
-    assert_eq!(r.malha_acima_do_limite(), Some(&e));
-    // Uma cena que cabe tira o aviso, e a exportação volta a funcionar.
-    let pequena = Arc::new(cozinha_de_teste());
-    r.definir_cena(pequena, camera_da_cozinha().alvo);
+    // Nada foi omitido: a cena cabe no teto total, e a malha inteira está nos blocos.
     assert!(r.malha_acima_do_limite().is_none());
-    let o = opcoes_da_cozinha_rapida(15.5, QualidadeRealista::navegacao());
-    r.exportar_imagem(
-        &camera_da_cozinha(),
-        &PedidoExportacao::nova(64, 36, &o),
-        None,
-    )
-    .expect("exportação da cena que cabe");
+    assert_eq!(
+        r.memoria_da_malha(),
+        total * vista3d::limite_de_malha::BYTES_POR_TRIANGULO
+    );
+    assert!(*r.cena_desenhada().expect("cena desenhada") == *cena);
+    // A imagem é a mesma com blocos de mil triângulos (a cena fica partida em muitos blocos, e
+    // decorações partidas no meio).
+    let grande = desenhar(&mut r, &camera, &opcoes, 160, 90);
+    let ids_grandes = r.ler_imagem_id().expect("ids").dados;
+    r.definir_teto_do_bloco(1000 * vista3d::limite_de_malha::BYTES_POR_TRIANGULO);
+    let pequena = desenhar(&mut r, &camera, &opcoes, 160, 90);
+    let ids_pequenos = r.ler_imagem_id().expect("ids").dados;
+    assert!(grande == pequena, "a imagem muda com o tamanho do bloco");
+    assert!(
+        ids_grandes == ids_pequenos,
+        "os ids mudam com o tamanho do bloco"
+    );
+    // A exportação também sai (a cena não tem objeto de fora).
+    r.exportar_imagem(&camera, &PedidoExportacao::nova(160, 90, &opcoes), None)
+        .expect("exportação da cena em blocos");
 }
 
+// ---------------------------------------------------------------------------------------------
 // ---------------------------------------------------------------------------------------------
 // O2: os níveis só existem na GPU no Realista
 // ---------------------------------------------------------------------------------------------

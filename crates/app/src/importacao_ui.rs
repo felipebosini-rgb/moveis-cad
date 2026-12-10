@@ -8,7 +8,7 @@
 
 use std::sync::Arc;
 
-use editor::importacao::{LinhaDaArvore, Sugestao, UNIDADES, texto_mm};
+use editor::importacao::{Escopo, LinhaDaArvore, Sugestao, UNIDADES, texto_mm};
 use editor::{ComoEntra, ErroImportar, Importacao, ResultadoDaImportacao, Sessao};
 use modelo::{ParteDaMalha, Projecao, Veio};
 use vista3d::{CameraVista, CenaVista, Linha3d};
@@ -70,6 +70,18 @@ pub struct DetalheTela {
     pub motivo: String,
     /// Aviso da peça que continua marcável: maior que a chapa inteira provisória. Vazio = nada.
     pub aviso: String,
+}
+
+/// Quais botões de marcar em lote têm efeito agora. Os sem efeito ficam desabilitados.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Lotes {
+    pub marcar_todas: bool,
+    pub desmarcar_todas: bool,
+    /// "Marcar todas deste material" (da peça selecionada).
+    pub marcar_material: bool,
+    /// "Marcar este grupo" (a linha selecionada e o que está embaixo dela).
+    pub marcar_grupo: bool,
+    pub desmarcar_grupo: bool,
 }
 
 /// O que a prévia pede a quem tem a GPU depois de um movimento do mouse.
@@ -436,6 +448,74 @@ impl TelaDeImportacao {
         let girou = self.importacao.girar_veio_do_material(material);
         self.refazer_anotacoes();
         girou
+    }
+
+    /// Marca ou desmarca todas as sugestões do modelo. Devolve quantas mudaram.
+    pub fn marcar_todas(&mut self, marcada: bool) -> usize {
+        let mudaram = self.importacao.marcar_todas(marcada);
+        self.refazer_anotacoes();
+        mudaram
+    }
+
+    /// Marca todas as sugestões do material da peça selecionada (as sem material, se ela não
+    /// tem). Devolve quantas mudaram; zero se a seleção não é uma peça.
+    pub fn marcar_do_material(&mut self, marcada: bool) -> usize {
+        let Some(material) = self.material_da_selecionada() else {
+            return 0;
+        };
+        let mudaram = self.importacao.marcar_do_material(Some(material), marcada);
+        self.refazer_anotacoes();
+        mudaram
+    }
+
+    /// Marca ou desmarca a linha selecionada e tudo que está embaixo dela na árvore. Devolve
+    /// quantas sugestões mudaram.
+    pub fn marcar_do_grupo(&mut self, marcada: bool) -> usize {
+        let Some(parte) = self.parte_selecionada() else {
+            return 0;
+        };
+        let mudaram = self.importacao.marcar_do_ramo(parte, marcada);
+        self.refazer_anotacoes();
+        mudaram
+    }
+
+    /// Quais botões de marcar em lote têm efeito agora (os sem efeito ficam desabilitados).
+    pub fn lotes(&self) -> Lotes {
+        let imp = &self.importacao;
+        let tem_efeito = |escopo: Option<Escopo>, marcada: bool| {
+            escopo.is_some_and(|e| imp.mudariam_ao_marcar(e, marcada) > 0)
+        };
+        let material = self
+            .material_da_selecionada()
+            .map(|m| Escopo::Material(Some(m)));
+        let grupo = self.parte_selecionada().map(Escopo::Ramo);
+        Lotes {
+            marcar_todas: tem_efeito(Some(Escopo::Todas), true),
+            desmarcar_todas: tem_efeito(Some(Escopo::Todas), false),
+            marcar_material: tem_efeito(material, true),
+            marcar_grupo: tem_efeito(grupo, true),
+            desmarcar_grupo: tem_efeito(grupo, false),
+        }
+    }
+
+    /// Quantas sugestões estão marcadas e quantas há, em texto ("3 de 20 marcadas").
+    pub fn contagem_de_marcadas(&self) -> String {
+        let total = self.importacao.sugestoes().len();
+        if total == 0 {
+            return String::new();
+        }
+        format!("{} de {total} marcadas", self.marcadas())
+    }
+
+    /// A parte da linha selecionada (um nó ou um corpo).
+    fn parte_selecionada(&self) -> Option<ParteDaMalha> {
+        self.linhas.get(self.selecionada?).map(|l| l.parte)
+    }
+
+    /// O material (pela identidade no modelo) da peça selecionada. `None` se a seleção não tem
+    /// sugestão ou se a peça não tem material: não há "este material" para marcar.
+    fn material_da_selecionada(&self) -> Option<usize> {
+        self.sugestao_selecionada()?.indice_do_material
     }
 
     /// Troca a unidade (OBJ e 3DS): relê o arquivo e refaz a prévia, mantendo a seleção na
@@ -1328,5 +1408,110 @@ mod testes {
             TelaDeImportacao::nomes_das_unidades(),
             ["mm", "cm", "m", "pol"]
         );
+    }
+
+    /// Os botões de lote e o contador seguem a marcação: "Marcar todas" só habilita com algo
+    /// desmarcado (e sem contar as travadas), e o contador diz "N de M".
+    #[test]
+    fn marcar_todas_habilita_os_botoes_certos_e_conta() {
+        let (_, mut tela) = tela(&painel_e_vidro());
+        tela.definir_como(ComoEntra::ChapasLivres);
+        assert_eq!(tela.contagem_de_marcadas(), "1 de 3 marcadas");
+        let lotes = tela.lotes();
+        assert!(
+            !lotes.marcar_todas,
+            "a Lateral já está marcada; as outras são travadas"
+        );
+        assert!(lotes.desmarcar_todas);
+
+        assert_eq!(tela.marcar_todas(false), 1);
+        assert_eq!(tela.contagem_de_marcadas(), "0 de 3 marcadas");
+        let lotes = tela.lotes();
+        assert!(lotes.marcar_todas && !lotes.desmarcar_todas);
+        assert_eq!(tela.marcar_todas(true), 1, "as travadas não entram");
+        assert_eq!(tela.contagem_de_marcadas(), "1 de 3 marcadas");
+    }
+
+    /// "Marcar este grupo" vale para a linha selecionada e o que está embaixo dela; "Marcar todas
+    /// deste material" usa o material da peça selecionada e não existe sem material.
+    #[test]
+    fn grupo_e_material_seguem_a_selecao() {
+        let (_, mut tela) = tela_gltf();
+        tela.definir_como(ComoEntra::ChapasLivres);
+        // Linha 0: o Armário (sem sugestão), com as duas peças de baixo.
+        tela.selecionar(0);
+        let lotes = tela.lotes();
+        assert!(!lotes.marcar_grupo && lotes.desmarcar_grupo);
+        assert!(!lotes.marcar_material, "o armário não tem material");
+        assert_eq!(tela.marcar_do_grupo(false), 2);
+        assert_eq!(tela.contagem_de_marcadas(), "1 de 3 marcadas");
+        assert_eq!(tela.marcar_do_grupo(false), 0, "já desmarcado");
+        assert!(!tela.lotes().desmarcar_grupo);
+
+        // O glTF não tem material: a peça não tem "este material" para marcar.
+        tela.selecionar(1);
+        assert!(!tela.lotes().marcar_material);
+        assert_eq!(tela.marcar_do_material(true), 0);
+        assert!(tela.lotes().marcar_grupo);
+    }
+
+    #[test]
+    fn marcar_todas_deste_material_pega_as_do_mesmo_material() {
+        let (_, mut tela) = tela(&[
+            ("A", 600.0, 400.0, 18.0),
+            ("B", 600.0, 400.0, 18.0),
+            ("C", 600.0, 400.0, 18.0),
+        ]);
+        tela.definir_como(ComoEntra::ChapasLivres);
+        assert!(tela.marcar(1, false));
+        tela.selecionar(0);
+        assert!(
+            tela.lotes().marcar_material,
+            "B desmarcada, do mesmo material"
+        );
+        assert_eq!(tela.marcar_do_material(true), 1);
+        assert_eq!(tela.contagem_de_marcadas(), "3 de 3 marcadas");
+        assert!(!tela.lotes().marcar_material);
+    }
+
+    /// Medida (não prova): 20 mil sugestões, marcar todas e montar a árvore da tela. Em release
+    /// tem de ficar abaixo de 100 ms (o teste só afirma isso em release).
+    #[test]
+    fn marcar_todas_e_redesenhar_a_arvore_em_vinte_mil_pecas_e_rapido_em_release() {
+        use std::time::Instant;
+        let nomes: Vec<(String, f64, f64, f64)> = (0..20_000)
+            .map(|k| (format!("P{k}"), 600.0, 400.0, 18.0))
+            .collect();
+        let caixas: Vec<(&str, f64, f64, f64)> = nomes
+            .iter()
+            .map(|(n, c, l, e)| (n.as_str(), *c, *l, *e))
+            .collect();
+        let (_, mut tela) = tela(&caixas);
+        tela.definir_como(ComoEntra::ChapasLivres);
+        assert_eq!(tela.importacao().sugestoes().len(), 20_000);
+
+        let t = Instant::now();
+        assert_eq!(tela.marcar_todas(false), 20_000);
+        let linhas = tela.linhas_tela();
+        let lotes = tela.lotes();
+        let contagem = tela.contagem_de_marcadas();
+        let desmarcar = t.elapsed();
+        let t = Instant::now();
+        assert_eq!(tela.marcar_todas(true), 20_000);
+        let _ = tela.linhas_tela();
+        let _ = tela.lotes();
+        let marcar = t.elapsed();
+        println!(
+            "tela 20 mil: desmarcar + árvore {desmarcar:?}; marcar + árvore {marcar:?} ({} linhas; {contagem}; {lotes:?})",
+            linhas.len()
+        );
+        assert_eq!(contagem, "0 de 20000 marcadas");
+        if !cfg!(debug_assertions) {
+            assert!(marcar < std::time::Duration::from_millis(100), "{marcar:?}");
+            assert!(
+                desmarcar < std::time::Duration::from_millis(100),
+                "{desmarcar:?}"
+            );
+        }
     }
 }

@@ -56,6 +56,14 @@ export global ImportacaoUi {
     // 0 = decoração, 1 = chapas livres.
     in property <int> entrar-como: 0;
     in property <int> marcadas: 0;
+    // "3 de 20 marcadas" (vazio quando não há sugestão).
+    in property <string> contagem-marcadas;
+    // Marcar em lote: cada botão só habilita quando teria efeito.
+    in property <bool> pode-marcar-todas: false;
+    in property <bool> pode-desmarcar-todas: false;
+    in property <bool> pode-marcar-material: false;
+    in property <bool> pode-marcar-grupo: false;
+    in property <bool> pode-desmarcar-grupo: false;
     // Recusa da confirmação (a tela continua aberta).
     in property <string> erro;
 
@@ -63,6 +71,9 @@ export global ImportacaoUi {
     callback marcar(int, bool);
     callback girar-veio();
     callback girar-veio-do-material();
+    callback marcar-todas(bool);
+    callback marcar-do-material();
+    callback marcar-do-grupo(bool);
     callback escolher-unidade(int);
     callback escolher-como(int);
     callback cancelar();
@@ -496,13 +507,60 @@ export component TelaImportacao inherits Dialogo {
                         VerticalLayout {
                             padding: 8px;
                             spacing: 6px;
-                            RotuloGrupo { text: "PEÇAS DO MODELO"; font-size: 11px; }
+                            HorizontalLayout {
+                                spacing: 8px;
+                                RotuloGrupo { text: "PEÇAS DO MODELO"; font-size: 11px; }
+                                Rectangle { horizontal-stretch: 1; }
+                                Text {
+                                    text: ImportacaoUi.contagem-marcadas;
+                                    font-family: Paleta.mono;
+                                    font-size: 12px;
+                                    color: Paleta.texto-suave;
+                                    vertical-alignment: center;
+                                    accessible-label: "Peças marcadas";
+                                }
+                            }
                             if ImportacaoUi.entrar-como == 0: Text {
                                 text: "Em \"Decoração\" nada vira chapa. Para marcar peças, escolha \"Chapas livres\".";
                                 font-family: Paleta.sans;
                                 font-size: 12px;
                                 color: Paleta.texto-suave;
                                 wrap: word-wrap;
+                            }
+                            // Marcar em lote (só em "Chapas livres": em "Decoração" nada vira chapa).
+                            if ImportacaoUi.entrar-como == 1: HorizontalLayout {
+                                spacing: 6px;
+                                height: 34px;
+                                Botao {
+                                    texto: "Marcar todas";
+                                    altura: 34px;
+                                    habilitado: ImportacaoUi.pode-marcar-todas;
+                                    clicado => { ImportacaoUi.marcar-todas(true); }
+                                }
+                                Botao {
+                                    texto: "Desmarcar todas";
+                                    altura: 34px;
+                                    habilitado: ImportacaoUi.pode-desmarcar-todas;
+                                    clicado => { ImportacaoUi.marcar-todas(false); }
+                                }
+                                Rectangle { horizontal-stretch: 1; }
+                            }
+                            if ImportacaoUi.entrar-como == 1: HorizontalLayout {
+                                spacing: 6px;
+                                height: 34px;
+                                Botao {
+                                    texto: "Marcar este grupo";
+                                    altura: 34px;
+                                    habilitado: ImportacaoUi.pode-marcar-grupo;
+                                    clicado => { ImportacaoUi.marcar-do-grupo(true); }
+                                }
+                                Botao {
+                                    texto: "Desmarcar este grupo";
+                                    altura: 34px;
+                                    habilitado: ImportacaoUi.pode-desmarcar-grupo;
+                                    clicado => { ImportacaoUi.marcar-do-grupo(false); }
+                                }
+                                Rectangle { horizontal-stretch: 1; }
                             }
                             ArvoreRolavel { }
                         }
@@ -513,8 +571,11 @@ export component TelaImportacao inherits Dialogo {
                         border-radius: 8px;
                         border-width: 1px;
                         border-color: Paleta.borda;
-                        // Mais alto só quando o aviso da peça aparece.
-                        height: (!ImportacaoUi.det-travada && ImportacaoUi.det-aviso != "") ? 296px : 244px;
+                        // Mais alto quando o aviso da peça aparece, e em "Chapas livres" (a linha de
+                        // marcar o material).
+                        height: 244px
+                            + ((!ImportacaoUi.det-travada && ImportacaoUi.det-aviso != "") ? 52px : 0px)
+                            + ((!ImportacaoUi.det-travada && ImportacaoUi.entrar-como == 1) ? 42px : 0px);
                         if !ImportacaoUi.tem-detalhe: Text {
                             x: 12px;
                             width: parent.width - 24px;
@@ -592,6 +653,16 @@ export component TelaImportacao inherits Dialogo {
                                     altura: 34px;
                                     habilitado: ImportacaoUi.det-pode-girar-material;
                                     clicado => { ImportacaoUi.girar-veio-do-material(); }
+                                }
+                            }
+                            if !ImportacaoUi.det-travada && ImportacaoUi.entrar-como == 1: HorizontalLayout {
+                                height: 34px;
+                                alignment: end;
+                                Botao {
+                                    texto: "Marcar todas deste material";
+                                    altura: 34px;
+                                    habilitado: ImportacaoUi.pode-marcar-material;
+                                    clicado => { ImportacaoUi.marcar-do-material(); }
                                 }
                             }
                             if !ImportacaoUi.det-travada && ImportacaoUi.det-aviso != "": Rectangle {

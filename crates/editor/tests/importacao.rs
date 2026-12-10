@@ -3,6 +3,7 @@
 
 use std::collections::BTreeMap;
 
+use editor::importacao::Escopo;
 use editor::{ComoEntra, ErroImportar, Importacao, Sessao};
 use importador::recursos::{RecursosEmMemoria, SemRecursos};
 use modelo::{Id, Material, Medida, Origem, Papel, ParteDaMalha, TipoMaterial, Veio};
@@ -1696,4 +1697,215 @@ fn as_linhas_de_veio_aparecem_so_nas_sugestoes_marcadas_com_veio() {
     // Desmarcada: sem linhas.
     i.marcar(parte(0), false);
     assert!(i.linhas_de_veio().is_empty());
+}
+
+// ---------------------------------------------------------------- marcar em lote
+
+/// Dois materiais: Madeira e Metal (sem textura, para não haver veio a deduzir).
+const MTL_DOIS: &str = "newmtl Madeira\nKd 0.5 0.25 0.125\nnewmtl Metal\nKd 0.5 0.5 0.5\n";
+
+#[test]
+fn marcar_todas_conta_as_mudancas_e_as_travadas_ficam_fora() {
+    let mut s = Sessao::nova();
+    let obj = Obj::novo()
+        .objeto("A")
+        .caixa([0.0; 3], 600.0, 400.0, 18.0)
+        .objeto("B")
+        .caixa([1000.0, 0.0, 0.0], 600.0, 400.0, 18.0)
+        .objeto("C")
+        .caixa([2000.0, 0.0, 0.0], 180.0, 180.0, 180.0);
+    let mut i = preparar(&mut s, &obj);
+    assert_eq!(i.sugestoes().len(), 3);
+    assert_eq!(i.marcadas(), 2);
+    assert_eq!(i.mudariam_ao_marcar(Escopo::Todas, true), 0);
+    assert_eq!(
+        i.marcar_todas(true),
+        0,
+        "A e B já estão marcadas; C é travada"
+    );
+    assert_eq!(i.mudariam_ao_marcar(Escopo::Todas, false), 2);
+    assert_eq!(i.marcar_todas(false), 2);
+    assert_eq!(i.marcadas(), 0);
+    assert_eq!(i.marcar_todas(false), 0, "nada mais a desmarcar");
+    assert_eq!(i.marcar_todas(true), 2);
+    assert_eq!(i.marcadas(), 2);
+    assert!(!i.sugestoes()[2].marcada, "a travada não entra");
+    assert!(i.sugestoes()[2].travada);
+}
+
+#[test]
+fn marcar_do_material_so_mexe_nas_pecas_daquele_material() {
+    let mut s = Sessao::nova();
+    let mut obj = Obj::novo().objeto("A").caixa([0.0; 3], 600.0, 400.0, 18.0);
+    obj = obj.objeto("B");
+    obj.texto += "usemtl Metal\n";
+    obj = obj.caixa([1000.0, 0.0, 0.0], 600.0, 400.0, 18.0);
+    obj = obj
+        .objeto("C")
+        .caixa([2000.0, 0.0, 0.0], 600.0, 400.0, 18.0);
+    let mut i = preparar_com_mtl(&mut s, &obj, MTL_DOIS);
+    assert_eq!(i.marcadas(), 3);
+    let madeira = i.sugestoes()[0].indice_do_material;
+    let metal = i.sugestoes()[1].indice_do_material;
+    assert_ne!(madeira, metal, "dois materiais");
+
+    assert_eq!(
+        i.marcar_do_material(madeira, false),
+        2,
+        "A e C são de madeira"
+    );
+    assert_eq!(i.marcadas(), 1);
+    assert!(i.sugestoes()[1].marcada, "B, de metal, continua marcada");
+    assert_eq!(i.marcar_do_material(madeira, false), 0);
+    assert_eq!(i.marcar_do_material(madeira, true), 2);
+    assert_eq!(i.marcadas(), 3);
+    assert_eq!(i.marcar_do_material(metal, false), 1);
+    // Material que não existe no modelo: ninguém.
+    assert_eq!(i.marcar_do_material(Some(99), false), 0);
+    assert_eq!(i.marcadas(), 2);
+}
+
+#[test]
+fn marcar_do_ramo_pega_o_no_e_os_nos_de_baixo_e_nao_os_de_cima() {
+    let mut s = Sessao::nova();
+    // Armário (sem malha) → Lateral (malha) e Grupo → caixa (malha, com outro desenho).
+    let bytes = glb(
+        &[
+            json!({"name": "Armario", "children": [1, 2]}),
+            json!({"name": "Lateral", "mesh": 0}),
+            json!({"name": "Grupo", "children": [3]}),
+            json!({"mesh": 0, "translation": [1.0, 0.0, 0.0]}),
+        ],
+        &[0],
+    );
+    let mut i = s
+        .preparar_importacao(&bytes, "arm.glb", &SemRecursos)
+        .unwrap();
+    assert_eq!(i.sugestoes().len(), 2);
+    assert_eq!(i.marcadas(), 2);
+
+    // O Grupo leva o filho dele (nó 3), não a Lateral.
+    assert_eq!(i.marcar_do_ramo(parte(2), false), 1);
+    assert!(i.sugestoes()[0].marcada, "Lateral fica de fora do Grupo");
+    assert!(!i.sugestoes()[1].marcada);
+    // O Armário (raiz) pega tudo que está embaixo dele.
+    assert_eq!(
+        i.marcar_do_ramo(parte(0), true),
+        1,
+        "a Lateral já estava marcada"
+    );
+    assert_eq!(i.marcadas(), 2);
+    assert_eq!(i.marcar_do_ramo(parte(0), false), 2);
+    assert_eq!(i.marcadas(), 0);
+    // Nó que não existe: nada.
+    assert_eq!(i.marcar_do_ramo(parte(42), true), 0);
+    assert_eq!(i.marcadas(), 0);
+}
+
+#[test]
+fn marcar_do_ramo_de_um_corpo_solto_so_mexe_nele() {
+    let mut s = Sessao::nova();
+    // Três caixas num objeto só: três corpos soltos no nó 0.
+    let obj = Obj::novo()
+        .objeto("Armario")
+        .caixa([0.0; 3], 600.0, 400.0, 18.0)
+        .caixa([1000.0, 0.0, 0.0], 600.0, 400.0, 18.0)
+        .caixa([2000.0, 0.0, 0.0], 600.0, 400.0, 18.0);
+    let mut i = preparar(&mut s, &obj);
+    assert_eq!(i.cena().nos[0].corpos.len(), 3);
+    assert_eq!(i.marcar_do_ramo(corpo(0, 1), false), 1);
+    assert_eq!(i.marcadas(), 2);
+    assert!(i.sugestao_de(corpo(0, 0)).unwrap().marcada);
+    assert!(!i.sugestao_de(corpo(0, 1)).unwrap().marcada);
+    assert!(i.sugestao_de(corpo(0, 2)).unwrap().marcada);
+}
+
+#[test]
+fn escolhas_em_lote_sobrevivem_a_troca_de_unidade() {
+    let mut s = Sessao::nova();
+    // Arquivo em cm: 60 × 40 × 1,8 vira 600 × 400 × 18 mm. Em mm as três peças são travadas.
+    let mut obj = Obj::novo().objeto("A").caixa([0.0; 3], 60.0, 40.0, 1.8);
+    obj = obj.objeto("B");
+    obj.texto += "usemtl Metal\n";
+    obj = obj.caixa([100.0, 0.0, 0.0], 60.0, 40.0, 1.8);
+    obj = obj.objeto("C").caixa([200.0, 0.0, 0.0], 60.0, 40.0, 1.8);
+    let mut i = preparar_com_mtl(&mut s, &obj, MTL_DOIS);
+    i.definir_unidade(10.0).unwrap();
+    assert_eq!(i.marcadas(), 3);
+    let madeira = i.sugestoes()[0].indice_do_material;
+    assert_eq!(i.marcar_do_material(madeira, false), 2);
+
+    i.definir_unidade(1.0).unwrap();
+    assert_eq!(i.marcadas(), 0, "em mm todas são travadas");
+    i.definir_unidade(10.0).unwrap();
+    assert!(!i.sugestoes()[0].marcada, "A continua desmarcada");
+    assert!(i.sugestoes()[1].marcada, "B, de metal, não foi tocada");
+    assert!(!i.sugestoes()[2].marcada, "C continua desmarcada");
+    assert_eq!(i.marcadas(), 1);
+
+    // Desmarcar tudo em lote e voltar: continua tudo desmarcado.
+    assert_eq!(i.marcar_todas(false), 1);
+    i.definir_unidade(1.0).unwrap();
+    i.definir_unidade(10.0).unwrap();
+    assert_eq!(i.marcadas(), 0);
+}
+
+#[test]
+fn marcar_em_lote_com_corpos_do_mesmo_no_grava_cada_escolha() {
+    let mut s = Sessao::nova();
+    let obj = Obj::novo()
+        .objeto("Armario")
+        .caixa([0.0; 3], 600.0, 400.0, 18.0)
+        .caixa([1000.0, 0.0, 0.0], 600.0, 400.0, 18.0)
+        .caixa([2000.0, 0.0, 0.0], 600.0, 400.0, 18.0);
+    let mut i = preparar(&mut s, &obj);
+    assert_eq!(i.marcar_todas(false), 3);
+    assert_eq!(i.marcar_do_ramo(corpo(0, 0), true), 1);
+    assert_eq!(i.marcadas(), 1);
+    assert!(i.sugestao_de(corpo(0, 0)).unwrap().marcada);
+    assert!(!i.sugestao_de(corpo(0, 1)).unwrap().marcada);
+    assert!(!i.sugestao_de(corpo(0, 2)).unwrap().marcada);
+}
+
+#[test]
+fn marcar_em_lote_em_vinte_mil_sugestoes_e_rapido_em_release() {
+    use std::time::Instant;
+    let mut obj = Obj::novo();
+    for k in 0..20_000 {
+        obj = obj.objeto(&format!("P{k}")).caixa(
+            [f64::from(k) * 700.0, 0.0, 0.0],
+            600.0,
+            400.0,
+            18.0,
+        );
+    }
+    let mut s = Sessao::nova();
+    let mut i = preparar_com_mtl(&mut s, &obj, MTL_LISO);
+    assert_eq!(i.sugestoes().len(), 20_000);
+    assert_eq!(i.marcadas(), 20_000);
+
+    let t = Instant::now();
+    assert_eq!(i.marcar_todas(false), 20_000);
+    let desmarcar = t.elapsed();
+    let t = Instant::now();
+    assert_eq!(i.marcar_todas(true), 20_000);
+    let marcar = t.elapsed();
+    let t = Instant::now();
+    let linhas = i.linhas();
+    let arvore = t.elapsed();
+    let t = Instant::now();
+    assert_eq!(i.marcar_do_ramo(parte(0), false), 1);
+    let ramo = t.elapsed();
+    println!(
+        "lote 20 mil: desmarcar todas {desmarcar:?}; marcar todas {marcar:?}; \
+         árvore ({} linhas) {arvore:?}; ramo de um nó {ramo:?}",
+        linhas.len()
+    );
+    if !cfg!(debug_assertions) {
+        assert!(marcar < std::time::Duration::from_millis(100), "{marcar:?}");
+        assert!(
+            desmarcar < std::time::Duration::from_millis(100),
+            "{desmarcar:?}"
+        );
+    }
 }

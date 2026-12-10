@@ -176,6 +176,27 @@ impl Sugestao {
     }
 }
 
+/// Quais sugestões uma marcação em lote alcança (ver [`Importacao::marcar_todas`] e irmãs).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Escopo {
+    /// Todas as sugestões do modelo.
+    Todas,
+    /// As sugestões de um material do modelo (`None` = as sem material).
+    Material(Option<usize>),
+    /// A parte da árvore e, se é um nó, tudo que está embaixo dela (ver `marcar_do_ramo`).
+    Ramo(ParteDaMalha),
+}
+
+/// Se a sugestão está no escopo. `ramo` é a máscara dos nós da subárvore (só para `Ramo` de nó).
+fn alcanca(escopo: Escopo, ramo: Option<&[bool]>, s: &Sugestao) -> bool {
+    match escopo {
+        Escopo::Todas => true,
+        Escopo::Material(material) => s.indice_do_material == material,
+        Escopo::Ramo(parte) if parte.corpo.is_some() => s.alvo == parte,
+        Escopo::Ramo(_) => ramo.is_some_and(|nos| nos.get(s.alvo.no).copied().unwrap_or(false)),
+    }
+}
+
 /// O que a pessoa mudou numa sugestão (guardado pela identidade do corpo, para sobreviver à
 /// troca de unidade).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -570,6 +591,86 @@ impl Importacao {
             self.escolhas.entry(id).or_default().marcada = Some(marcada);
         }
         true
+    }
+
+    /// Marca ou desmarca **todas** as sugestões (as travadas não viram marcadas). Devolve quantas
+    /// mudaram. Cada uma grava a escolha, como [`Importacao::marcar`].
+    pub fn marcar_todas(&mut self, marcada: bool) -> usize {
+        self.marcar_no_escopo(Escopo::Todas, marcada)
+    }
+
+    /// Marca ou desmarca as sugestões de um material do modelo (`None` = as sem material), pela
+    /// identidade do material. Devolve quantas mudaram.
+    pub fn marcar_do_material(&mut self, material: Option<usize>, marcada: bool) -> usize {
+        self.marcar_no_escopo(Escopo::Material(material), marcada)
+    }
+
+    /// Marca ou desmarca a parte `no` e tudo que está embaixo dela na árvore: se é um nó, os nós
+    /// descendentes e os corpos de todos eles; se é um corpo solto, só esse corpo. Devolve quantas
+    /// mudaram.
+    pub fn marcar_do_ramo(&mut self, no: ParteDaMalha, marcada: bool) -> usize {
+        self.marcar_no_escopo(Escopo::Ramo(no), marcada)
+    }
+
+    /// Quantas sugestões do escopo mudariam com `marcar_*(…, marcada)`: a tela usa para desabilitar
+    /// os botões sem efeito. Não muda nada.
+    pub fn mudariam_ao_marcar(&self, escopo: Escopo, marcada: bool) -> usize {
+        let ramo = self.ramo_do_escopo(escopo);
+        self.sugestoes
+            .iter()
+            .filter(|s| {
+                alcanca(escopo, ramo.as_deref(), s)
+                    && !(marcada && s.travada)
+                    && s.marcada != marcada
+            })
+            .count()
+    }
+
+    /// O núcleo das marcações em lote: uma passada pelas sugestões (sem `marcar` em laço, que
+    /// procura a sugestão linha a linha).
+    fn marcar_no_escopo(&mut self, escopo: Escopo, marcada: bool) -> usize {
+        let ramo = self.ramo_do_escopo(escopo);
+        let mut mudaram = 0;
+        for s in self
+            .sugestoes
+            .iter_mut()
+            .filter(|s| alcanca(escopo, ramo.as_deref(), s))
+        {
+            if marcada && s.travada {
+                continue;
+            }
+            if s.marcada != marcada {
+                s.marcada = marcada;
+                mudaram += 1;
+            }
+            if let Some(id) = identidade_do_alvo(&self.cena, s.alvo) {
+                self.escolhas.entry(id).or_default().marcada = Some(marcada);
+            }
+        }
+        mudaram
+    }
+
+    /// Para um escopo `Ramo` de um nó (não de um corpo), a máscara dos nós da subárvore, pelo
+    /// índice do nó em [`Cena::nos`]. `None` nos outros casos.
+    fn ramo_do_escopo(&self, escopo: Escopo) -> Option<Vec<bool>> {
+        let Escopo::Ramo(parte) = escopo else {
+            return None;
+        };
+        if parte.corpo.is_some() {
+            return None;
+        }
+        let mut nos = vec![false; self.cena.nos.len()];
+        let mut pilha = vec![parte.no];
+        while let Some(i) = pilha.pop() {
+            let Some(visto) = nos.get_mut(i) else {
+                continue;
+            };
+            if std::mem::replace(visto, true) {
+                continue;
+            }
+            pilha.extend(self.cena.nos[i].filhos.iter().copied());
+        }
+        Some(nos)
     }
 
     /// Gira o veio da sugestão em 90° (Comprimento e Largura trocam). `Indiferente` não muda:

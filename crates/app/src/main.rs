@@ -858,6 +858,13 @@ fn espelhar_importacao(app: &Janela, e: &mut Estado, erro: &str) {
         ComoEntra::ChapasLivres => 1,
     });
     ui.set_marcadas(tela.marcadas() as i32);
+    ui.set_contagem_marcadas(tela.contagem_de_marcadas().into());
+    let lotes = tela.lotes();
+    ui.set_pode_marcar_todas(lotes.marcar_todas);
+    ui.set_pode_desmarcar_todas(lotes.desmarcar_todas);
+    ui.set_pode_marcar_material(lotes.marcar_material);
+    ui.set_pode_marcar_grupo(lotes.marcar_grupo);
+    ui.set_pode_desmarcar_grupo(lotes.desmarcar_grupo);
 }
 
 /// Desenha a prévia 3D da tela de importação (o segundo `Renderizador`), se ela está aberta e
@@ -951,6 +958,21 @@ fn ligar_importacao(app: &Janela, estado: &Compartilhado) {
     ligar_imp!(on_girar_veio_do_material, |app, e| {
         mudar_importacao(&app, e, |t| {
             t.girar_veio_do_material();
+        });
+    });
+    ligar_imp!(on_marcar_todas, |app, e, marcada| {
+        mudar_importacao(&app, e, |t| {
+            t.marcar_todas(marcada);
+        });
+    });
+    ligar_imp!(on_marcar_do_material, |app, e| {
+        mudar_importacao(&app, e, |t| {
+            t.marcar_do_material(true);
+        });
+    });
+    ligar_imp!(on_marcar_do_grupo, |app, e, marcada| {
+        mudar_importacao(&app, e, |t| {
+            t.marcar_do_grupo(marcada);
         });
     });
     ligar_imp!(on_escolher_unidade, |app, e, i| {

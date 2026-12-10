@@ -231,13 +231,19 @@ pub struct MalhaMundo {
     /// Aparência de cada triângulo ([`IdAparencia`]). Pode ficar **vazio** (ou mais curto que
     /// `triangulos`): triângulo sem entrada vale 0, "só a cor".
     pub aparencias: Vec<IdAparencia>,
-    /// Coordenadas de textura **em mm** de cada canto de cada triângulo (`[u, v]`, com `u` ao longo
-    /// do veio), no sistema local da peça. Pode ficar **vazio**: o Realista usa então a projeção
-    /// por caixa ([`projecao_por_caixa`]).
+    /// Coordenadas de textura de cada canto de cada triângulo (`[u, v]`, com `u` ao longo do veio),
+    /// no sistema local da peça. Nas chapas são **em mm**. Nas decorações importadas com textura são
+    /// **normalizadas** (1 = uma imagem), e a textura delas cobre 1 mm (`tamanho_mm` = `[1, 1]`), então
+    /// o desenho divide pelo mesmo número nos dois casos (veja [`CenaVista::montar_com_imagens`]).
+    /// Pode ficar **vazio**: o Realista usa então a projeção por caixa ([`projecao_por_caixa`]).
     pub uvs: Vec<[[f32; 2]; 3]>,
     /// Arestas de contorno e de quina, por índice de vértice.
     pub arestas: Vec<[u32; 2]>,
 }
+
+/// Um triângulo da sopa de [`MalhaMundo::de_sopa_com_uvs`]: posições, cor, aparência e os UV de cada
+/// canto (`None` = sem UV).
+pub type TrianguloDeSopa = ([V3; 3], [u8; 4], IdAparencia, Option<[[f32; 2]; 3]>);
 
 /// Um eixo do sistema local de uma peça.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -721,10 +727,18 @@ impl MalhaMundo {
     pub fn de_sopa_com_aparencia(
         sopa: impl IntoIterator<Item = ([V3; 3], [u8; 4], IdAparencia)>,
     ) -> Self {
+        Self::de_sopa_com_uvs(sopa.into_iter().map(|(t, c, a)| (t, c, a, None)))
+    }
+
+    /// Como [`de_sopa_com_aparencia`](Self::de_sopa_com_aparencia), com as coordenadas de textura de
+    /// cada triângulo (`None` = sem UV). Se algum triângulo tem UV, a malha guarda [`uvs`](Self::uvs)
+    /// para todos (os sem UV levam zeros: a aparência deles não é texturizada).
+    pub fn de_sopa_com_uvs(sopa: impl IntoIterator<Item = TrianguloDeSopa>) -> Self {
         let mut m = MalhaMundo::default();
         let mut indice: HashMap<[i64; 3], u32> = HashMap::new();
         let mut normais: Vec<V3> = Vec::new();
-        for (tri, cor, aparencia) in sopa {
+        let mut uvs: Vec<Option<[[f32; 2]; 3]>> = Vec::new();
+        for (tri, cor, aparencia, uv) in sopa {
             if tri.iter().any(|p| p.iter().any(|c| !c.is_finite())) {
                 continue;
             }
@@ -750,10 +764,17 @@ impl MalhaMundo {
             m.triangulos.push(ids);
             m.cores.push(cor);
             m.aparencias.push(aparencia);
+            uvs.push(uv);
             normais.push(normalizar(n));
         }
         if m.aparencias.iter().all(|a| *a == 0) {
             m.aparencias.clear();
+        }
+        if uvs.iter().any(Option::is_some) {
+            m.uvs = uvs
+                .into_iter()
+                .map(|uv| uv.unwrap_or([[0.0; 2]; 3]))
+                .collect();
         }
         m.arestas = arestas_de(&m.triangulos, &normais);
         m
@@ -1634,7 +1655,12 @@ impl CenaVista {
                 );
             }
         }
-        let mut por_cor: HashMap<(Id<Recurso>, Option<usize>), IdAparencia> = HashMap::new();
+        // Aparências das decorações, por (recurso, material, textura da imagem): um triângulo com UV
+        // e material com imagem que se lê usa a textura; os demais, só a cor. Cada imagem do modelo
+        // vira **uma** textura da cena (por recurso e índice), por mais cópias que existam.
+        type ChaveDaDecoracao = (Id<Recurso>, Option<usize>, Option<usize>);
+        let mut por_cor: HashMap<ChaveDaDecoracao, IdAparencia> = HashMap::new();
+        let mut texturas_do_modelo: HashMap<(Id<Recurso>, usize), u32> = HashMap::new();
         for (id_malha, objeto) in projeto.malhas().iter() {
             let Some(importada) = importadas.get(&ChaveCena::do_objeto(objeto)) else {
                 continue;
@@ -1645,19 +1671,48 @@ impl CenaVista {
                 importada,
                 &objeto.posicao,
                 &partes.validas,
-                &mut |material, cor| {
-                    *por_cor.entry((recurso, material)).or_insert_with(|| {
-                        let nome = material
+                &mut |material, cor, com_uv| {
+                    let textura = if com_uv {
+                        material
                             .and_then(|i| importada.materiais.get(i))
-                            .and_then(|m| m.nome.as_deref())
-                            .unwrap_or("Decoração");
-                        cena.adicionar_aparencia(Aparencia::opaca(
-                            nome,
-                            [cor[0], cor[1], cor[2]],
-                            RUGOSIDADE_PADRAO_DECORACAO,
-                            0.0,
-                        ))
-                    })
+                            .and_then(|m| m.textura_cor_base)
+                            .filter(|&t| {
+                                importada.texturas.get(t).is_some_and(|t| t.bytes.is_some())
+                            })
+                    } else {
+                        None
+                    };
+                    let id = *por_cor
+                        .entry((recurso, material, textura))
+                        .or_insert_with(|| {
+                            let nome = material
+                                .and_then(|i| importada.materiais.get(i))
+                                .and_then(|m| m.nome.as_deref())
+                                .unwrap_or("Decoração");
+                            let mut aparencia = Aparencia::opaca(
+                                nome,
+                                [cor[0], cor[1], cor[2]],
+                                RUGOSIDADE_PADRAO_DECORACAO,
+                                0.0,
+                            );
+                            let imagem = textura.and_then(|t| {
+                                let bytes = importada.texturas.get(t)?.bytes.as_ref()?;
+                                Some((t, bytes))
+                            });
+                            if let Some((t, bytes)) = imagem {
+                                // A imagem cobre 1 mm: os UV normalizados da malha valem como estão.
+                                aparencia.textura_cor = Some(
+                                    *texturas_do_modelo.entry((recurso, t)).or_insert_with(|| {
+                                        cena.adicionar_textura(TexturaCena::foto(
+                                            Arc::clone(bytes),
+                                            [1.0, 1.0],
+                                        ))
+                                    }),
+                                );
+                            }
+                            cena.adicionar_aparencia(aparencia)
+                        });
+                    (id, textura.is_some())
                 },
             );
             if malha.triangulos.is_empty() {
@@ -1947,7 +2002,13 @@ pub fn rotacao_do_eixo_para_cima(importada: &CenaImportada) -> [[f64; 3]; 3] {
 /// ficaria com a transformação identidade). Serve para assentar a decoração no piso e ao
 /// lado da obra. Vazia se o modelo não tem triângulos.
 pub fn caixa_da_decoracao(importada: &CenaImportada) -> Caixa3 {
-    malha_da_decoracao(importada, &Transformacao::identidade(), &[], &mut |_, _| 0).caixa()
+    malha_da_decoracao(
+        importada,
+        &Transformacao::identidade(),
+        &[],
+        &mut |_, _, _| (0, false),
+    )
+    .caixa()
 }
 
 /// Uma parte de um modelo importado (um nó com malha, ou um corpo solto dele) já em
@@ -2149,17 +2210,20 @@ impl Ocultas {
 }
 
 /// A malha da decoração em coordenadas do mundo, sem as `ocultas`: um nó oculto (`corpo:
-/// None`) some inteiro; um corpo oculto tira só os triângulos dele. `aparencia_de(material, cor)`
-/// dá o [`IdAparencia`] de um material do arquivo importado (`None` = triângulo sem material).
+/// None`) some inteiro; um corpo oculto tira só os triângulos dele. `aparencia_de(material, cor,
+/// com_uv)` dá a [`IdAparencia`] de um triângulo e se ela é texturizada: recebe o material do arquivo
+/// importado (`None` = sem material), a cor dele e se o triângulo tem coordenadas de textura. Só os
+/// triângulos texturizados levam `uvs` (normalizadas: 1 = uma imagem; com a origem em cima, como a
+/// cena guarda).
 fn malha_da_decoracao(
     importada: &CenaImportada,
     posicao: &Transformacao,
     ocultas: &[ParteDaMalha],
-    aparencia_de: &mut dyn FnMut(Option<usize>, [u8; 4]) -> IdAparencia,
+    aparencia_de: &mut dyn FnMut(Option<usize>, [u8; 4], bool) -> (IdAparencia, bool),
 ) -> MalhaMundo {
     let eixo = matriz_de_unidade_e_eixo(importada);
     let ocultas = Ocultas::de(ocultas);
-    let mut sopa: Vec<([V3; 3], [u8; 4], IdAparencia)> = Vec::new();
+    let mut sopa: Vec<TrianguloDeSopa> = Vec::new();
     for (i, no) in importada.nos.iter().enumerate() {
         let Some(malha) = no.malha.and_then(|m| importada.malhas.get(m)) else {
             continue;
@@ -2181,10 +2245,15 @@ fn malha_da_decoracao(
                 continue;
             }
             let (v, cor) = triangulo_em_mundo(importada, tri, &m, posicao);
-            sopa.push((v, cor, aparencia_de(tri.material, cor)));
+            let (aparencia, texturizado) = aparencia_de(tri.material, cor, tri.uvs.is_some());
+            let uv = tri
+                .uvs
+                .filter(|_| texturizado)
+                .map(|uvs| uvs.map(|[u, v]| [u as f32, v as f32]));
+            sopa.push((v, cor, aparencia, uv));
         }
     }
-    MalhaMundo::de_sopa_com_aparencia(sopa)
+    MalhaMundo::de_sopa_com_uvs(sopa)
 }
 
 const COR_PADRAO_MALHA: [u8; 4] = [190, 192, 200, 255];
@@ -2335,7 +2404,7 @@ f 9 11 10\nf 9 12 11\nf 13 14 15\nf 13 15 16\nf 9 10 14\nf 9 14 13\nf 12 15 11\n
         assert_eq!(cena.nos.len(), 1);
         assert_eq!(cena.nos[0].corpos.len(), 2);
         let id = Transformacao::identidade();
-        let inteira = malha_da_decoracao(&cena, &id, &[], &mut |_, _| 0);
+        let inteira = malha_da_decoracao(&cena, &id, &[], &mut |_, _, _| (0, false));
         assert_eq!(inteira.triangulos.len(), 24);
         // OBJ é Y para cima: o y do arquivo vira z, e o z do arquivo vira -y.
         assert_eq!(inteira.caixa().max, [300.0, 0.0, 100.0]);
@@ -2347,7 +2416,7 @@ f 9 11 10\nf 9 12 11\nf 13 14 15\nf 13 15 16\nf 9 10 14\nf 9 14 13\nf 12 15 11\n
                 no: 0,
                 corpo: Some(0),
             }],
-            &mut |_, _| 0,
+            &mut |_, _, _| (0, false),
         );
         assert_eq!(sem_o_primeiro.triangulos.len(), 12);
         // A caixa (e portanto a seleção e a fita) só enxerga o corpo que sobrou.
@@ -2357,7 +2426,7 @@ f 9 11 10\nf 9 12 11\nf 13 14 15\nf 13 15 16\nf 9 10 14\nf 9 14 13\nf 12 15 11\n
             &cena,
             &id,
             &[ParteDaMalha { no: 0, corpo: None }],
-            &mut |_, _| 0,
+            &mut |_, _, _| (0, false),
         );
         assert!(sem_o_no.triangulos.is_empty());
 
@@ -2372,7 +2441,7 @@ f 9 11 10\nf 9 12 11\nf 13 14 15\nf 13 15 16\nf 9 10 14\nf 9 14 13\nf 12 15 11\n
                     corpo: Some(7),
                 },
             ],
-            &mut |_, _| 0,
+            &mut |_, _, _| (0, false),
         );
         assert_eq!(sem_efeito.triangulos.len(), 24);
     }
@@ -3940,5 +4009,148 @@ f 9 11 10\nf 9 12 11\nf 13 14 15\nf 13 15 16\nf 9 10 14\nf 9 14 13\nf 12 15 11\n
         for canal in &cor[..3] {
             assert!((i32::from(*canal) - 128).abs() <= 1, "canal {canal}");
         }
+    }
+}
+
+/// As texturas de decorações importadas (a imagem do modelo, vinda do importador): uma textura por
+/// imagem, a aparência com `textura_cor`, os UV normalizados e a cor do material como reserva.
+#[cfg(test)]
+mod testes_texturas_de_decoracao {
+    use super::*;
+    use importador::recursos::RecursosEmMemoria;
+    use importador::{Formato, Opcoes, ler_bytes};
+    use modelo::{Ambiente, Recurso};
+
+    /// Um quadrado de 600 x 400 mm com material "Madeira" (cor 0,5 / 0,25 / 0,125) e imagem
+    /// `madeira.jpg`. O `vt` do vértice de baixo é 0,2: com `v` invertido, a cena guarda 0,8.
+    const OBJ_TEXTURIZADO: &str = "mtllib m.mtl\nusemtl Madeira\n\
+        v 0 0 0\nv 600 0 0\nv 600 400 0\nv 0 400 0\n\
+        vt 0 0.2\nvt 1 0.2\nvt 1 1\nvt 0 1\n\
+        f 1/1 2/2 3/3\nf 1/1 3/3 4/4\n";
+    const MTL_TEXTURIZADO: &str = "newmtl Madeira\nKd 0.5 0.25 0.125\nmap_Kd madeira.jpg\n";
+    /// Assinatura de JPEG: o importador só confere o formato; o desenho é que decodifica.
+    const JPEG: &[u8] = b"\xFF\xD8\xFF\xE0imagem de teste";
+
+    fn importada(com_imagem: bool) -> CenaImportada {
+        let mut recursos = RecursosEmMemoria::novo().com("m.mtl", MTL_TEXTURIZADO);
+        if com_imagem {
+            recursos = recursos.com("madeira.jpg", JPEG);
+        }
+        ler_bytes(
+            Formato::Obj,
+            OBJ_TEXTURIZADO.as_bytes(),
+            &recursos,
+            &Opcoes::default(),
+        )
+        .unwrap()
+    }
+
+    /// Um projeto com `quantas` decorações do mesmo recurso (sem mm próprio: a cena do arquivo).
+    fn projeto_com_decoracoes(quantas: usize) -> (Projeto, Vec<Id<ObjetoMalha>>, Id<Recurso>) {
+        let mut projeto = Projeto::novo("p");
+        let (ids, recurso) = projeto
+            .transacao("decoracoes", |tx| {
+                let recurso = tx.inserir(Recurso {
+                    hash: "h".into(),
+                    extensao: "obj".into(),
+                    nome_original: "madeira.obj".into(),
+                });
+                let ambiente = tx.inserir(Ambiente {
+                    codigo: 0,
+                    nome: "A".into(),
+                    pe_direito: 2700.0,
+                    ordem: 0,
+                    nivel: None,
+                    etiquetas: vec![],
+                });
+                let ids: Vec<Id<ObjetoMalha>> = (0..quantas)
+                    .map(|i| {
+                        tx.inserir(ObjetoMalha {
+                            ambiente,
+                            recurso,
+                            nome: format!("cópia {i}"),
+                            posicao: Transformacao::identidade(),
+                            dicas: None,
+                            etiquetas: vec![],
+                            partes_ocultas: vec![],
+                            mm_por_unidade: None,
+                            impressoes_das_partes: vec![],
+                        })
+                    })
+                    .collect();
+                Ok((ids, recurso))
+            })
+            .unwrap()
+            .0;
+        (projeto, ids, recurso)
+    }
+
+    fn cenas_com(recurso: Id<Recurso>, importada: CenaImportada) -> CenasImportadas {
+        let mut cenas = CenasImportadas::new();
+        cenas.insert(ChaveCena::nova(recurso, None), importada);
+        cenas
+    }
+
+    #[test]
+    fn decoracao_com_imagem_vira_aparencia_com_textura_e_uv_normalizado() {
+        let (projeto, _, recurso) = projeto_com_decoracoes(1);
+        let cenas = cenas_com(recurso, importada(true));
+        let cena = CenaVista::montar(&projeto, &cenas);
+        assert_eq!(cena.objetos.len(), 1);
+        assert_eq!(cena.texturas.len(), 1, "uma imagem, uma textura");
+        assert_eq!(cena.texturas[0].tamanho_mm, [1.0, 1.0]);
+        let malha = &cena.objetos[0].malha;
+        assert_eq!(malha.uvs.len(), malha.triangulos.len());
+        for i in 0..malha.triangulos.len() {
+            let a = cena.aparencia(malha.aparencia_do_triangulo(i)).unwrap();
+            assert_eq!(a.textura_cor, Some(0), "triângulo {i}");
+        }
+        // Normalizado: cada canto entre 0 e 1, e o `v` de baixo (0,2 no arquivo) virou 0,8.
+        let cantos: Vec<[f32; 2]> = malha.uvs.iter().flatten().copied().collect();
+        assert!(
+            cantos
+                .iter()
+                .all(|uv| (0.0..=1.0).contains(&uv[0]) && (0.0..=1.0).contains(&uv[1]))
+        );
+        assert!(
+            cantos
+                .iter()
+                .any(|uv| (uv[0] - 0.0).abs() < 1e-6 && (uv[1] - 0.8).abs() < 1e-6)
+        );
+        // O `vt 1 1` (canto de cima à direita) vira (1, 0).
+        assert!(
+            cantos
+                .iter()
+                .any(|uv| (uv[0] - 1.0).abs() < 1e-6 && (uv[1] - 0.0).abs() < 1e-6)
+        );
+    }
+
+    #[test]
+    fn duas_copias_da_mesma_imagem_usam_uma_textura() {
+        let (projeto, _, recurso) = projeto_com_decoracoes(2);
+        let cenas = cenas_com(recurso, importada(true));
+        let cena = CenaVista::montar(&projeto, &cenas);
+        assert_eq!(cena.objetos.len(), 2);
+        assert_eq!(cena.texturas.len(), 1, "as cópias dividem a imagem");
+        for objeto in &cena.objetos {
+            let a = cena
+                .aparencia(objeto.malha.aparencia_do_triangulo(0))
+                .unwrap();
+            assert_eq!(a.textura_cor, Some(0));
+        }
+    }
+
+    #[test]
+    fn imagem_que_falta_fica_so_com_a_cor_do_material() {
+        let (projeto, _, recurso) = projeto_com_decoracoes(1);
+        let cenas = cenas_com(recurso, importada(false));
+        let cena = CenaVista::montar(&projeto, &cenas);
+        assert!(cena.texturas.is_empty());
+        let malha = &cena.objetos[0].malha;
+        assert!(malha.uvs.is_empty(), "sem textura, a malha não carrega UV");
+        let a = cena.aparencia(malha.aparencia_do_triangulo(0)).unwrap();
+        assert_eq!(a.textura_cor, None);
+        // A cor do material (0,5 / 0,25 / 0,125 em sRGB) é a que aparece.
+        assert_eq!(a.cor_base, [128, 64, 32, 255]);
     }
 }

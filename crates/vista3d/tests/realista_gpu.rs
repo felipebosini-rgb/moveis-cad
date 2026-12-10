@@ -2557,3 +2557,82 @@ fn a_luz_de_alcance_curto_que_so_o_reflexo_enxerga_acende_a_face_no_espelho() {
         "a face acesa no reflexo: {no_espelho}, vista direto: {vista_direto} (a luz falta na grade do espelho)"
     );
 }
+
+/// PNG de 256 x 256 em xadrez de um texel (3,9 mm na decoração de 1 m): o detalhe que a textura
+/// tem que mostrar na tela.
+fn png_xadrez() -> Vec<u8> {
+    let img = image::RgbaImage::from_fn(256, 256, |x, y| {
+        let c = if (x + y) % 2 == 0 { 255 } else { 0 };
+        image::Rgba([c, c, c, 255])
+    });
+    let mut bytes = std::io::Cursor::new(Vec::new());
+    img.write_to(&mut bytes, image::ImageFormat::Png)
+        .expect("PNG de teste");
+    bytes.into_inner()
+}
+
+/// Uma decoração importada de 1 m no chão, com a aparência de `textura` (ou só a cor) e os UV
+/// normalizados de um quadrado (0 a 1 em cada eixo): é a forma que a montagem da cena dá a uma
+/// decoração com imagem.
+fn cena_da_decoracao(textura: Option<Vec<u8>>) -> Arc<CenaVista> {
+    let mut c = CenaVista::vazia();
+    let mut a = Aparencia::opaca(
+        "madeira",
+        [128, 128, 128],
+        vista3d::RUGOSIDADE_PADRAO_DECORACAO,
+        0.0,
+    );
+    let com_uv = textura.is_some();
+    if let Some(bytes) = textura {
+        a.textura_cor = Some(
+            c.adicionar_textura(vista3d::realista::texturas::TexturaCena::foto(
+                bytes,
+                [1.0, 1.0],
+            )),
+        );
+    }
+    let id = c.adicionar_aparencia(a);
+    let p = |x: f64, y: f64| [x, y, 0.0];
+    let uv = |cantos: [[f32; 2]; 3]| com_uv.then_some(cantos);
+    let sopa = [
+        (
+            [p(-500.0, -500.0), p(500.0, -500.0), p(500.0, 500.0)],
+            [128, 128, 128, 255],
+            id,
+            uv([[0.0, 0.0], [1.0, 0.0], [1.0, 1.0]]),
+        ),
+        (
+            [p(-500.0, -500.0), p(500.0, 500.0), p(-500.0, 500.0)],
+            [128, 128, 128, 255],
+            id,
+            uv([[0.0, 0.0], [1.0, 1.0], [0.0, 1.0]]),
+        ),
+    ];
+    let malha = MalhaMundo::de_sopa_com_uvs(sopa);
+    c.adicionar(
+        ReferenciaObjeto::Decoracao { malha: Id::novo() },
+        "decoracao".into(),
+        malha,
+    );
+    Arc::new(c)
+}
+
+#[test]
+fn a_imagem_da_decoracao_importada_aparece_na_malha_e_sem_ela_fica_lisa() {
+    let (_guarda, device, queue) = precisa_de_gpu!();
+    let camera = camera_de_cima();
+    let opcoes = opcoes_de_textura();
+    let (l, a) = (256, 256);
+    let desenhar = |cena: Arc<CenaVista>| {
+        let mut r = Renderizador::novo(&device, &queue);
+        r.definir_cena(cena, camera.alvo);
+        desenhar_realista(&mut r, &camera, &opcoes, l, a)
+    };
+    let com = desenhar(cena_da_decoracao(Some(png_xadrez())));
+    let sem = desenhar(cena_da_decoracao(None));
+    // No miolo do quadrado: o xadrez da imagem dá muito contraste; sem a imagem, a cor é lisa.
+    let (cx, cy, lado) = (96, 96, 64);
+    let (gx, gy) = gradientes(&com, cx, cy, lado);
+    let (sx, sy) = gradientes(&sem, cx, cy, lado);
+    assert!(gx + gy > 8.0 * (sx + sy), "com {gx}+{gy}, sem {sx}+{sy}");
+}

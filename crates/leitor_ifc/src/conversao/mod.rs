@@ -32,9 +32,11 @@ mod guid;
 mod niveis;
 mod paredes;
 mod referencias;
+mod reimportacao;
 mod tipos;
 
 pub use geom::Deslocamento;
+pub use reimportacao::{Comparacao, TipoObjeto};
 pub use tipos::{
     ABERTURAS_MAXIMAS_POR_PAREDE, AvisoIfc, Contagem, Conversao, ErroAplicacao, MotivoReferencia,
     OpcoesConversao, PE_DIREITO_DO_ULTIMO_NIVEL_MM, PONTOS_MAXIMOS_POLILINHA, PendenteDeReferencia,
@@ -176,7 +178,8 @@ fn converter_no_texto(
         *grupos.entry((nivel, nome.clone())).or_insert_with(|| {
             let (chave, pe_direito, id_do_nivel) = match nivel {
                 Some(i) => (
-                    format!("ambiente-parede#{}#{nome}", niveis[i].express),
+                    // O Id do nível (GlobalId, ou determinístico pelo número express só sem GlobalId válido).
+                    format!("ambiente-parede#{}#{nome}", niveis[i].id),
                     niveis[i].pe_direito,
                     Some(niveis[i].id),
                 ),

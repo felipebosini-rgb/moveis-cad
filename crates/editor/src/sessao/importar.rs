@@ -288,7 +288,12 @@ impl Sessao {
             .find(|(_, r)| r.hash == hash)
             .map(|(id, _)| id);
         if precisa_decoracao && recurso_existente.is_none() {
-            self.conferir_limites_de_decoracao(&arquivos.nome_arquivo, &hash, tamanho_no_arquivo)?;
+            self.conferir_limites_de_decoracao(
+                &arquivos.nome_arquivo,
+                &hash,
+                tamanho_no_arquivo,
+                0,
+            )?;
         }
         let ambiente_existente = self
             .projeto

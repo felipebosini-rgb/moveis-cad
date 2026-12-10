@@ -1,9 +1,15 @@
 //! Aplicação da conversão ao projeto: `Conversao::aplicar`, dentro de uma transação do chamador.
 //!
 //! Insere na ordem de dependência (níveis, ambientes, cômodos, paredes, aberturas, pisos, forros e
-//! objetos de malha de referência), com `inserir_com_id`. Se um Id já existe no projeto (o mesmo IFC
-//! importado de novo), esse objeto entra com `Id::novo()`, as referências a ele são remapeadas e sai
-//! o aviso IR012: a reimportação de verdade (atualizar o que já existe) é a etapa 2.
+//! objetos de malha de referência), com `inserir_com_id`.
+//!
+//! Duas formas de aplicar (ver `docs/leitor-ifc-conversao.md`, "Reimportação"):
+//! - [`Conversao::aplicar`]: o projeto não tem o arquivo. Se um Id já existe no projeto, esse objeto
+//!   entra com `Id::novo()`, as referências a ele são remapeadas e sai o aviso IR012.
+//! - [`Conversao::aplicar_reimportacao`]: o mesmo IFC de novo. O Id (GlobalId) é a chave: o objeto
+//!   que já existe é atualizado no lugar (`substituir`), o igual fica como está, o que não existe
+//!   entra. Os campos que são do projeto (etiquetas, código, ambiente de um objeto reagrupado pela
+//!   pessoa) são preservados; ver `reimportacao::preservar_*`.
 //!
 //! Os .glb das referências passam por `registrar`, uma vez por conteúdo distinto (ver
 //! `docs/leitor-ifc-conversao.md`, "Referências"); cada `ObjetoMalha` aponta para o `Recurso` do seu.
@@ -14,6 +20,10 @@ use modelo::{
     Abertura, Ambiente, Comodo, Forro, Id, Nivel, Objeto, ObjetoMalha, Parede, Piso, Recurso, Tx,
 };
 
+use super::reimportacao::{
+    preservar_abertura, preservar_ambiente, preservar_comodo, preservar_forro, preservar_malha,
+    preservar_nivel, preservar_parede, preservar_piso,
+};
 use super::tipos::{AvisoIfc, Conversao, ErroAplicacao, ResumoAplicacao};
 
 /// O registrador de .glb que `Conversao::aplicar` recebe: (bytes, nome do arquivo) -> `Recurso`.
@@ -31,11 +41,12 @@ struct Mapas {
 /// Um Id escolhido para um objeto: o do arquivo, ou um novo (com aviso) se ele já existe.
 fn escolher<T: Objeto>(
     tx: &Tx<'_>,
+    reimportar: bool,
     id: Id<T>,
     nome: Option<&str>,
     resumo: &mut ResumoAplicacao,
 ) -> Id<T> {
-    if tx.obter(id).is_none() {
+    if reimportar || tx.obter(id).is_none() {
         return id;
     }
     resumo.reatribuidos += 1;
@@ -43,9 +54,36 @@ fn escolher<T: Objeto>(
         codigo: "IR012",
         global_id: None,
         nome: nome.map(str::to_string),
-        texto: "objeto já existe no projeto: entrou com outro identificador (reimportar de verdade é a etapa 2)".into(),
+        texto: "objeto já existe no projeto: entrou com outro identificador (para atualizar o que já existe, use a reimportação)".into(),
     });
     Id::novo()
+}
+
+/// Grava `valor` no Id dado. Na aplicação comum, insere (o Id já foi escolhido livre). Na
+/// reimportação, o que já existe com o mesmo conteúdo (depois de `preservar`) não é tocado, o
+/// que existe e mudou é trocado no lugar, e o que não existe é inserido.
+fn gravar<T: Objeto>(
+    tx: &mut Tx<'_>,
+    id: Id<T>,
+    mut valor: T,
+    reimportar: bool,
+    preservar: fn(&mut T, &T),
+    resumo: &mut ResumoAplicacao,
+) -> Result<(), modelo::Erro> {
+    if !reimportar {
+        return tx.inserir_com_id(id, valor);
+    }
+    let Some(atual) = tx.obter(id).cloned() else {
+        return tx.inserir_com_id(id, valor);
+    };
+    preservar(&mut valor, &atual);
+    if valor == atual {
+        resumo.mantidos += 1;
+        return Ok(());
+    }
+    tx.substituir(id, valor)?;
+    resumo.atualizados += 1;
+    Ok(())
 }
 
 impl Conversao {
@@ -60,71 +98,99 @@ impl Conversao {
         tx: &mut Tx<'_>,
         registrar: &mut Registrador<'_, E>,
     ) -> Result<ResumoAplicacao, ErroAplicacao<E>> {
+        self.aplicar_com(tx, registrar, false)
+    }
+
+    /// Reimporta a conversão sobre um projeto que já tem o arquivo (mesmos GlobalIds, mesmos Ids).
+    /// Não cria Ids novos nem emite IR012. Objetos iguais ficam como estão; os que mudaram são
+    /// trocados no lugar, com os campos do projeto preservados; os novos entram. Tudo na transação
+    /// `tx`, então um desfazer volta ao estado anterior. Ver [`Conversao::comparar`] para a prévia.
+    pub fn aplicar_reimportacao<E>(
+        &self,
+        tx: &mut Tx<'_>,
+        registrar: &mut Registrador<'_, E>,
+    ) -> Result<ResumoAplicacao, ErroAplicacao<E>> {
+        self.aplicar_com(tx, registrar, true)
+    }
+
+    fn aplicar_com<E>(
+        &self,
+        tx: &mut Tx<'_>,
+        registrar: &mut Registrador<'_, E>,
+        reimportar: bool,
+    ) -> Result<ResumoAplicacao, ErroAplicacao<E>> {
         let mut resumo = ResumoAplicacao::default();
         let mut mapas = Mapas::default();
 
         for (id, nivel) in &self.niveis {
-            let novo = escolher(tx, *id, Some(&nivel.nome), &mut resumo);
-            tx.inserir_com_id(novo, nivel.clone())?;
+            let novo = escolher(tx, reimportar, *id, Some(&nivel.nome), &mut resumo);
+            gravar(
+                tx,
+                novo,
+                nivel.clone(),
+                reimportar,
+                preservar_nivel,
+                &mut resumo,
+            )?;
             mapas.niveis.insert(*id, novo);
             resumo.niveis += 1;
         }
 
         for (id, ambiente) in &self.ambientes {
-            let novo = escolher(tx, *id, Some(&ambiente.nome), &mut resumo);
+            let novo = escolher(tx, reimportar, *id, Some(&ambiente.nome), &mut resumo);
             let mut a = ambiente.clone();
             a.nivel = a.nivel.map(|n| mapas.niveis.get(&n).copied().unwrap_or(n));
-            tx.inserir_com_id(novo, a)?;
+            gravar(tx, novo, a, reimportar, preservar_ambiente, &mut resumo)?;
             mapas.ambientes.insert(*id, novo);
             resumo.ambientes += 1;
         }
 
         for (id, comodo) in &self.comodos {
-            let novo = escolher(tx, *id, Some(&comodo.nome), &mut resumo);
+            let novo = escolher(tx, reimportar, *id, Some(&comodo.nome), &mut resumo);
             let mut c = comodo.clone();
             c.nivel = mapas.niveis.get(&c.nivel).copied().unwrap_or(c.nivel);
             c.ambiente = c
                 .ambiente
                 .map(|a| mapas.ambientes.get(&a).copied().unwrap_or(a));
-            tx.inserir_com_id(novo, c)?;
+            gravar(tx, novo, c, reimportar, preservar_comodo, &mut resumo)?;
             mapas.comodos.insert(*id, novo);
             resumo.comodos += 1;
         }
 
         for (id, parede) in &self.paredes {
-            let novo = escolher(tx, *id, None, &mut resumo);
+            let novo = escolher(tx, reimportar, *id, None, &mut resumo);
             let mut p = parede.clone();
             p.ambiente = mapas
                 .ambientes
                 .get(&p.ambiente)
                 .copied()
                 .unwrap_or(p.ambiente);
-            tx.inserir_com_id(novo, p)?;
+            gravar(tx, novo, p, reimportar, preservar_parede, &mut resumo)?;
             mapas.paredes.insert(*id, novo);
             resumo.paredes += 1;
         }
 
         for (id, abertura) in &self.aberturas {
-            let novo = escolher(tx, *id, None, &mut resumo);
+            let novo = escolher(tx, reimportar, *id, None, &mut resumo);
             let mut a: Abertura = abertura.clone();
             a.parede = mapas.paredes.get(&a.parede).copied().unwrap_or(a.parede);
-            tx.inserir_com_id(novo, a)?;
+            gravar(tx, novo, a, reimportar, preservar_abertura, &mut resumo)?;
             resumo.aberturas += 1;
         }
 
         for (id, piso) in &self.pisos {
-            let novo = escolher(tx, *id, None, &mut resumo);
+            let novo = escolher(tx, reimportar, *id, None, &mut resumo);
             let mut p: Piso = piso.clone();
             p.comodo = mapas.comodos.get(&p.comodo).copied().unwrap_or(p.comodo);
-            tx.inserir_com_id(novo, p)?;
+            gravar(tx, novo, p, reimportar, preservar_piso, &mut resumo)?;
             resumo.pisos += 1;
         }
 
         for (id, forro) in &self.forros {
-            let novo = escolher(tx, *id, None, &mut resumo);
+            let novo = escolher(tx, reimportar, *id, None, &mut resumo);
             let mut f: Forro = forro.clone();
             f.comodo = mapas.comodos.get(&f.comodo).copied().unwrap_or(f.comodo);
-            tx.inserir_com_id(novo, f)?;
+            gravar(tx, novo, f, reimportar, preservar_forro, &mut resumo)?;
             resumo.forros += 1;
         }
 
@@ -157,13 +223,14 @@ impl Conversao {
                     id
                 }
             };
-            let novo = escolher(tx, r.id, Some(&r.nome), &mut resumo);
+            let novo = escolher(tx, reimportar, r.id, Some(&r.nome), &mut resumo);
             let ambiente = mapas
                 .ambientes
                 .get(&r.ambiente)
                 .copied()
                 .unwrap_or(r.ambiente);
-            tx.inserir_com_id(
+            gravar(
+                tx,
                 novo,
                 ObjetoMalha {
                     ambiente,
@@ -176,6 +243,9 @@ impl Conversao {
                     mm_por_unidade: None,
                     impressoes_das_partes: Vec::new(),
                 },
+                reimportar,
+                preservar_malha,
+                &mut resumo,
             )?;
             resumo.referencias += 1;
         }

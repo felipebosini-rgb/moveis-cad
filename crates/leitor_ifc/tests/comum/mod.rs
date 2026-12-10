@@ -321,19 +321,20 @@ pub fn parede_com_aberturas_deslocada(n: usize, ox: f64, oy: f64) -> Vec<u8> {
     .into_bytes()
 }
 
-/// Registrador de .glb em memória (o do teste): o hash é o FNV-1a do conteúdo, e o recurso leva a
+/// Registrador de .glb em memória (o do teste): o hash é o SHA-256 do conteúdo, e o recurso leva a
 /// extensão `glb` e o nome do arquivo. No app, o registrador é `Documento::adicionar_recurso`.
 pub fn registrar_em_memoria(
     bytes: &[u8],
     nome: &str,
 ) -> Result<modelo::Recurso, std::convert::Infallible> {
-    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
-    for &b in bytes {
-        h ^= u64::from(b);
-        h = h.wrapping_mul(0x0100_0000_01b3);
-    }
+    use sha2::{Digest, Sha256};
+    // SHA-256 em hexadecimal minúsculo, como o pacote `arquivo` (a reimportação compara com ele).
+    let hash: String = Sha256::digest(bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
     Ok(modelo::Recurso {
-        hash: format!("{h:016x}"),
+        hash,
         extensao: "glb".into(),
         nome_original: nome.into(),
     })

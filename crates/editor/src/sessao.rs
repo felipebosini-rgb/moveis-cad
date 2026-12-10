@@ -84,12 +84,14 @@ use crate::materiais_do_acervo;
 pub use aparencia::{AplicacaoDoAcervo, MaterialDaSelecao};
 pub use arremate::{EstadoDoArremate, FOLGA_PADRAO_DO_ARREMATE_MM};
 pub use cabideiro::PainelDoCabideiro;
+pub use ifc::ler_ifc;
 pub use importar::PedidoDeImportacao;
 pub use tamponamento::{EstadoDoTamponamento, FRASE_AVANCO_FORA_DA_FAIXA};
 mod arremate;
 mod correr;
 mod elevacao;
 mod gaveteiro;
+mod ifc;
 mod importar;
 mod movel;
 mod peca;
@@ -1616,11 +1618,13 @@ impl Sessao {
     /// O conteúdo gravado de uma decoração nova (`tamanho` bytes) cabe no arquivo? A soma conta
     /// as decorações que a tabela `recursos` do projeto cita agora e as que o arquivo retém
     /// ([`Sessao::definir_retidos_no_arquivo`]), cada hash uma vez.
+    /// `ja_somados`: bytes de outros .glb que a mesma importação já vai gravar (antes deste).
     fn conferir_limites_de_decoracao(
         &self,
         nome: &str,
         hash: &str,
         tamanho: u64,
+        ja_somados: u64,
     ) -> Result<(), ErroImportar> {
         let Some(limites) = self.limites_de_decoracao else {
             return Ok(());
@@ -1656,7 +1660,9 @@ impl Sessao {
             .filter(|(h, _)| !citados.contains(h.as_str()))
             .map(|(_, n)| *n)
             .sum();
-        let presente = em_uso.saturating_add(retidas_sem_uso);
+        let presente = em_uso
+            .saturating_add(retidas_sem_uso)
+            .saturating_add(ja_somados);
         // O arquivo já retém estes bytes (uma importação desfeita do mesmo modelo): reimportar
         // não acrescenta nada ao que ele guarda, então não soma de novo.
         let a_somar = if self.retidos_no_arquivo.contains_key(hash) {

@@ -1449,7 +1449,9 @@ dependencies = [
  "cad2d",
  "catalogo",
  "chapas",
+ "ifc",
  "importador",
+ "leitor_ifc",
  "leitor_skp",
  "modelo",
  "openskp",
@@ -3128,6 +3130,7 @@ dependencies = [
  "modelo",
  "proptest",
  "serde_json",
+ "sha2",
  "zip",
 ]
 

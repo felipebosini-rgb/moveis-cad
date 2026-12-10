@@ -518,3 +518,18 @@ LEITOR_IFC_CORPUS=/mnt/project-files/leitor-ifc/corpus-publico/ \
 O teste do corpus grande imprime a tabela (uma linha por arquivo) e falha se algum arquivo não aplicar e validar, se o invariante
 não fechar, ou se as paredes nativas ficarem abaixo do piso do arquivo. O teste `corpus_grande_sem_pontas_em_angulo_mede_a_opcao`
 imprime as paredes nativas com a opção de trapézio desligada. Os IFC do corpus grande ficam fora do repositório.
+
+## Reimportação (etapa 2, PR 4)
+
+Quando o arquivo já foi importado e a pessoa importa a versão nova, a comparação é pelo Id, que é o UUID do GlobalId (ver "Regra de Ids"). Código: `crates/leitor_ifc/src/conversao/reimportacao.rs`.
+
+- **Prévia**: `Conversao::comparar(&projeto)` devolve, por tipo, quantos objetos **entram** (o Id não existe no projeto) e quantos **mudam**; e quantos ficam **iguais**. Não muda o projeto.
+- **Campos do projeto que não voltam do arquivo**: etiquetas (de todos os tipos); código e ordem do ambiente e ordem do nível; ambiente do cômodo, da parede e da malha (a pessoa pode reagrupar); material de piso e forro; dicas, partes ocultas e mm por unidade da malha. Os demais campos vêm do arquivo. Um objeto que só difere nesses campos conta como **igual**.
+- **Malha de referência**: muda se o nome, a posição ou o conteúdo do .glb mudam (SHA-256 do conteúdo contra o hash do recurso do projeto).
+- **Aplicação**: `Conversao::aplicar_reimportacao(tx, registrar)`, numa transação só (um desfazer). Igual: não é tocado. Mudou: trocado no lugar (`substituir`). Entrou: inserido com o mesmo Id. Não há IR012 nem Id novo nesse caminho.
+- **Ambiente**: o Id do ambiente do cômodo sai do Id do cômodo, e o do grupo "Importado do IFC" do Id do nível (ambos do GlobalId, não do número express). Nome e pé-direito do ambiente são do projeto depois da importação: se o arquivo muda a altura do pavimento, o nível muda e o ambiente não. Decisão tomada na revisão; quem quiser o ambiente acompanhando o arquivo precisa desligar essa preservação.
+- **Fase de parede e abertura**: o arquivo sem `Status` vira "Existente" e sobrescreve a fase marcada no programa. Pendente (precisa a conversão guardar se a fase foi lida).
+- **Não há "saiu"**: o que está no projeto e não está no arquivo novo fica como está. Mostrar o que saiu exige guardar de qual arquivo IFC cada objeto veio, o que muda o formato `.axarq`. Decisão pendente com o Felipe (card da etapa 2).
+- **Escolha de níveis**: `Conversao::so_niveis(&[Id<Nivel>])` mantém os níveis escolhidos; um ambiente sem nível fica; cômodo, parede, abertura, piso, forro e malha seguem o que os contém. Os avisos e o relatório continuam os do arquivo inteiro.
+- **App**: a tela de IFC (`crates/app/src/ifc_ui.rs`, `crates/app/ui/ifc.slint`) lê o arquivo numa thread, mostra o resumo, a comparação, os avisos e os níveis, e aplica com `Sessao::aplicar_ifc` (em `crates/editor/src/sessao/ifc.rs`). Importar e Abrir aceitam `.ifc` e `.ifczip`.
+- **Crédito**: a tela Sobre cita a ifc-lite (LTplus AG), licença MPL-2.0, e o endereço do código-fonte (ver `docs/leitor-ifc-licencas.md`).

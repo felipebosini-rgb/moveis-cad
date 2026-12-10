@@ -30,7 +30,7 @@ use modelo::{
     PadraoMaterial, ParteDaMalha, Projeto, Recurso, TipoMaterial, Transformacao, Usinagem, Veio,
 };
 
-use crate::realista::texturas::TexturaCena;
+use crate::realista::texturas::{ImagemDoCatalogo, TexturaCena, fnv1a64};
 
 use crate::matematica::{Caixa3, Mat4, V3, cruz, dot, normalizar, subtrair, transformar_ponto};
 
@@ -1484,6 +1484,18 @@ impl CenaVista {
         importadas: &CenasImportadas,
         imagens: &ImagensDoCatalogo,
     ) -> Self {
+        Self::montar_com_cache(projeto, importadas, imagens, &mut ChavesDasTexturas::new())
+    }
+
+    /// Como [`montar_com_imagens`](Self::montar_com_imagens), guardando em `chaves` a chave de cada
+    /// imagem do modelo importado: quem refaz a cena a cada edição (a sessão) passa o mesmo `chaves`
+    /// e não recalcula o FNV dos bytes. Ver [`ChavesDasTexturas`].
+    pub fn montar_com_cache(
+        projeto: &Projeto,
+        importadas: &CenasImportadas,
+        imagens: &ImagensDoCatalogo,
+        chaves: &mut ChavesDasTexturas,
+    ) -> Self {
         let mut cena = CenaVista::vazia();
         // Uma aparência por material do catálogo (e uma para "sem material").
         let mut por_material: HashMap<Option<Id<Material>>, IdAparencia> = HashMap::new();
@@ -1703,8 +1715,11 @@ impl CenaVista {
                                 // A imagem cobre 1 mm: os UV normalizados da malha valem como estão.
                                 aparencia.textura_cor = Some(
                                     *texturas_do_modelo.entry((recurso, t)).or_insert_with(|| {
-                                        cena.adicionar_textura(TexturaCena::foto(
-                                            Arc::clone(bytes),
+                                        let chave = chave_da_imagem(chaves, recurso, t, bytes);
+                                        let imagem =
+                                            ImagemDoCatalogo::com_chave(Arc::clone(bytes), chave);
+                                        cena.adicionar_textura(TexturaCena::de_imagem(
+                                            imagem,
                                             [1.0, 1.0],
                                         ))
                                     }),
@@ -1757,6 +1772,31 @@ fn rotulo_unico(nome: &str, padrao: &str, usados: &mut HashSet<String>) -> Strin
 
 /// Fotos do catálogo: os bytes (PNG ou JPEG) de cada recurso de textura.
 pub type ImagensDoCatalogo = BTreeMap<Id<Recurso>, Arc<[u8]>>;
+
+/// A chave de conteúdo (FNV-1a) de cada imagem de modelo importado, por (recurso, índice da textura),
+/// guardada entre montagens da cena. Calcular a chave é uma passada nos bytes (~1 ns por byte) e a
+/// cena é refeita a cada edição, então a sessão guarda esta tabela. A entrada vale enquanto o `Arc`
+/// dos bytes for o mesmo ([`Arc::ptr_eq`]): um reimporte que troca a imagem cria outro `Arc` e a
+/// chave é refeita.
+pub type ChavesDasTexturas = HashMap<(Id<Recurso>, usize), (Arc<[u8]>, u64)>;
+
+/// A chave da imagem `t` do recurso, da tabela `chaves` se o `Arc` ainda for o mesmo; senão calcula
+/// e guarda.
+fn chave_da_imagem(
+    chaves: &mut ChavesDasTexturas,
+    recurso: Id<Recurso>,
+    t: usize,
+    bytes: &Arc<[u8]>,
+) -> u64 {
+    if let Some((guardado, chave)) = chaves.get(&(recurso, t))
+        && Arc::ptr_eq(guardado, bytes)
+    {
+        return *chave;
+    }
+    let chave = fnv1a64(bytes);
+    chaves.insert((recurso, t), (Arc::clone(bytes), chave));
+    chave
+}
 
 /// Tamanho físico padrão, em mm, que a foto de um material cobre: a **chapa inteira**
 /// (`[comprimento, largura]`, com o veio ao longo do comprimento); a fita, `[1000, largura]`;
@@ -4138,6 +4178,37 @@ mod testes_texturas_de_decoracao {
                 .unwrap();
             assert_eq!(a.textura_cor, Some(0));
         }
+    }
+
+    /// A chave (FNV) da imagem da primeira textura da cena.
+    fn chave_da_primeira_textura(cena: &CenaVista) -> u64 {
+        match &cena.texturas[0].fonte {
+            crate::realista::texturas::FonteTextura::Imagem(i) => i.chave,
+            outra => panic!("textura que não é foto: {outra:?}"),
+        }
+    }
+
+    #[test]
+    fn a_chave_da_imagem_nao_se_recalcula_entre_montagens() {
+        let (projeto, _, recurso) = projeto_com_decoracoes(1);
+        let mut chaves = ChavesDasTexturas::new();
+        let cenas = cenas_com(recurso, importada(true));
+        let primeira =
+            CenaVista::montar_com_cache(&projeto, &cenas, &ImagensDoCatalogo::new(), &mut chaves);
+        assert_eq!(chave_da_primeira_textura(&primeira), fnv1a64(JPEG));
+        // Um valor sentinela no lugar da chave: a segunda montagem com a mesma imagem tem de usá-lo,
+        // ou seja, não recalcula o FNV dos bytes.
+        for (_, k) in chaves.values_mut() {
+            *k = 42;
+        }
+        let segunda =
+            CenaVista::montar_com_cache(&projeto, &cenas, &ImagensDoCatalogo::new(), &mut chaves);
+        assert_eq!(chave_da_primeira_textura(&segunda), 42);
+        // Outra imagem (outro `Arc`, mesmo recurso): a chave é refeita.
+        let trocada = cenas_com(recurso, importada(true));
+        let terceira =
+            CenaVista::montar_com_cache(&projeto, &trocada, &ImagensDoCatalogo::new(), &mut chaves);
+        assert_eq!(chave_da_primeira_textura(&terceira), fnv1a64(JPEG));
     }
 
     #[test]

@@ -48,6 +48,12 @@ impl ImagemDoCatalogo {
         let chave = fnv1a64(&bytes);
         ImagemDoCatalogo { bytes, chave }
     }
+
+    /// Com a chave já calculada (por quem guarda a imagem entre montagens: ver `ChavesDasTexturas`
+    /// em `cena`). A chave tem de ser a de `bytes` (`fnv1a64`).
+    pub fn com_chave(bytes: Arc<[u8]>, chave: u64) -> Self {
+        ImagemDoCatalogo { bytes, chave }
+    }
 }
 
 impl PartialEq for ImagemDoCatalogo {
@@ -107,8 +113,13 @@ impl TexturaCena {
 
     /// Foto do catálogo cobrindo `tamanho_mm`.
     pub fn foto(bytes: impl Into<Arc<[u8]>>, tamanho_mm: [f32; 2]) -> Self {
+        Self::de_imagem(ImagemDoCatalogo::nova(bytes), tamanho_mm)
+    }
+
+    /// Uma imagem já pronta (com a chave), cobrindo `tamanho_mm`.
+    pub fn de_imagem(imagem: ImagemDoCatalogo, tamanho_mm: [f32; 2]) -> Self {
         TexturaCena {
-            fonte: FonteTextura::Imagem(ImagemDoCatalogo::nova(bytes)),
+            fonte: FonteTextura::Imagem(imagem),
             tamanho_mm,
         }
     }

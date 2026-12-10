@@ -42,8 +42,8 @@ pub mod simplificacao;
 
 pub use camera::{CameraVista, Raio, camera_isometrica, camera_isometrica_para, projetar_com};
 pub use cena::{
-    ANGULO_ARESTA_GRAUS, Aparencia, CenaVista, CenasImportadas, ChaveCena, EixoLocal,
-    FerragemDesenhadaNaCena, FerragemNaCena, IdAparencia, ImagensDoCatalogo, MalhaMundo,
+    ANGULO_ARESTA_GRAUS, Aparencia, CenaVista, CenasImportadas, ChaveCena, ChavesDasTexturas,
+    EixoLocal, FerragemDesenhadaNaCena, FerragemNaCena, IdAparencia, ImagensDoCatalogo, MalhaMundo,
     ObjetoVista, PapelIa, ParteImportada, PartesOcultas, RUGOSIDADE_PADRAO_CHAPA,
     RUGOSIDADE_PADRAO_DECORACAO, ReferenciaObjeto, TipoIa, VeioAparencia, caixa_da_decoracao,
     impressao_confere, impressao_da_parte, partes_da_importada, partes_ocultas_validas,

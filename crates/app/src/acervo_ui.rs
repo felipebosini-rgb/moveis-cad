@@ -316,13 +316,19 @@ pub fn ligar(ctx: &Ctx) {
                     atualizar(app, e);
                     return;
                 };
-                // A sessão já escreve a mensagem (sucesso ou motivo da recusa); a tela só a leva.
+                // A sessão já escreve a mensagem (sucesso ou motivo da recusa). Com sucesso, a tela fecha
+                // (o modal cobriria o objeto que entrou) e a mensagem fica na barra principal; com erro,
+                // a tela segue aberta com o motivo.
                 let resultado = e
                     .projeto
                     .sessao
                     .inserir_objeto_do_acervo(&acervo, &id, None);
-                e.acervo.mensagem = e.projeto.sessao.mensagem().to_owned();
-                e.acervo.mensagem_aviso = resultado.is_err();
+                if resultado.is_ok() {
+                    e.acervo.fechar();
+                } else {
+                    e.acervo.mensagem = e.projeto.sessao.mensagem().to_owned();
+                    e.acervo.mensagem_aviso = true;
+                }
                 atualizar(app, e);
                 crate::redesenhar(app, e);
             });
@@ -611,6 +617,7 @@ fn espelhar(app: &Janela, e: &mut EstadoDoAcervo, sessao: &Sessao) {
     let motivo = acervo_app::motivo_sem_acervo();
     let tela = acervo_tela::estado_da_tela(acervo.as_deref(), motivo.as_deref(), e.aba, &e.busca);
     ui.set_instalado(tela.instalado);
+    ui.set_cabecalho(acervo_tela::texto_do_cabecalho(e.aba).into());
     ui.set_titulo_sem_acervo(tela.titulo.as_str().into());
     ui.set_motivo(tela.motivo.as_str().into());
     ui.set_resumo(tela.resumo.as_str().into());

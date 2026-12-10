@@ -35,6 +35,7 @@ mod catalogo_ui;
 mod ceu_ui;
 mod configuracao_disco;
 mod correr_ui;
+mod decoracao_ui;
 mod edicao_movel_ui;
 mod exportacao_ui;
 mod formato;
@@ -331,7 +332,10 @@ fn sincronizar_bandejas(app: &Janela, e: &mut Estado) {
         return;
     }
     let (projeto, selecao) = (e.projeto.sessao.projeto(), e.projeto.sessao.selecao());
-    let resumo = bandejas::resumo_da_selecao(projeto, selecao);
+    let sessao = &e.projeto.sessao;
+    let resumo =
+        bandejas::resumo_da_selecao_com(projeto, selecao, |id| sessao.posicao_da_decoracao(id));
+    decoracao_ui::espelhar(app, resumo.posicao_da_decoracao);
     app.set_sel_tipo(match resumo.tipo {
         TipoSelecao::Nada => 0,
         TipoSelecao::Movel => 1,
@@ -1272,6 +1276,7 @@ fn main() {
     correr_ui::ligar(&ctx);
     inserir_ui::ligar(&ctx);
     acervo_ui::ligar(&ctx);
+    decoracao_ui::ligar(&ctx);
     ceu_ui::ligar(&ctx);
     imagem_ui::ligar(&ctx);
     ligar!(on_ponteiro, |app,

@@ -46,6 +46,8 @@ export global AcervoUi {
     in-out property <string> busca;
     in property <[ItemAcervoUi]> itens;
     in property <string> resumo;
+    // O que o botão de ação da aba faz (muda com a aba: aparência, céu ou inserção).
+    in property <string> cabecalho;
     // Resultado da última ação e avisos (a barra de baixo da tela).
     in property <string> mensagem;
     in property <bool> mensagem-aviso: false;
@@ -206,7 +208,7 @@ export component TelaAcervo inherits Dialogo {
                         color: Paleta.petroleo;
                     }
                     Text {
-                        text: "Aplicar muda só a aparência: medida, código, preço, fita e fabricação não mudam.";
+                        text: AcervoUi.cabecalho;
                         font-family: Paleta.sans;
                         font-size: 13px;
                         color: Paleta.texto-suave;

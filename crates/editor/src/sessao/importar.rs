@@ -3,6 +3,7 @@
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use importador::recursos::{ErroRecurso, Recursos, SemRecursos};
 use importador::{Acompanhamento, ErroImportacao, Formato};
@@ -59,9 +60,21 @@ impl PedidoDeImportacao {
         recursos: &dyn Recursos,
         acomp: &Acompanhamento,
     ) -> Result<Importacao, ErroImportar> {
+        self.preparar_compartilhado(Arc::from(bytes), nome_arquivo, recursos, acomp)
+    }
+
+    /// Como [`Self::preparar`], compartilhando um buffer [`Arc<[u8]>`] sem copiar um `.skp`
+    /// grande na memória.
+    pub fn preparar_compartilhado(
+        self,
+        bytes: Arc<[u8]>,
+        nome_arquivo: &str,
+        recursos: &dyn Recursos,
+        acomp: &Acompanhamento,
+    ) -> Result<Importacao, ErroImportar> {
         let caminho = std::path::Path::new(nome_arquivo);
         let extensao = caminho.extension().and_then(|e| e.to_str());
-        let formato = Formato::detectar(extensao, bytes).ok_or_else(|| {
+        let formato = Formato::detectar(extensao, &bytes).ok_or_else(|| {
             ErroImportar::Arquivo(ErroImportacao::FormatoDesconhecido {
                 extensao: extensao.map(str::to_string),
             })
@@ -72,9 +85,9 @@ impl PedidoDeImportacao {
         };
         // A importação pela tela não tem prazo para o .skp: quem a pede pode cancelar (o `acomp`), e
         // a leitura de um .skp grande é o trabalho todo.
-        let cena = leitura_de_modelo::ler_com_prazo(
+        let cena = leitura_de_modelo::ler_com_prazo_compartilhado(
             formato,
-            bytes,
+            Arc::clone(&bytes),
             &registrador,
             &opcoes_de_leitura(formato, None),
             acomp,
@@ -87,7 +100,7 @@ impl PedidoDeImportacao {
                 |n| n.to_string_lossy().into_owned(),
             ),
             extensao_do_formato: extensao_do_formato(formato).to_string(),
-            principal: bytes.to_vec(),
+            principal: bytes,
             externos: registrador.lidos.into_inner(),
         };
         let nome = caminho

@@ -2,8 +2,9 @@
 //! texturas) e montagem final com [`montar_acompanhado`].
 
 use super::ErroFbx;
+use crate::Acompanhamento;
 use crate::candidatas::Triangulo;
-use crate::cena::{CenaBruta, Eixo, Formato, Malha, Material, NoBruto, Opcoes, Textura};
+use crate::cena::{CenaBruta, Eixo, ErroCena, Formato, Malha, Material, NoBruto, Opcoes, Textura};
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -26,9 +27,28 @@ struct Contagens {
 /// Lê a cena com o ufbx e a converte, até a [`CenaBruta`] (sem a montagem, que fica com quem
 /// chama: os arquivos externos das texturas são lidos na thread de quem chama, porque o
 /// `Recursos` não sai dela). `memoria` é o teto de memória da biblioteca.
-pub(super) fn ler(bytes: &[u8], opcoes: &Opcoes, memoria: usize) -> Result<CenaBruta, ErroFbx> {
-    let cena_ufbx = ufbx::load_memory(bytes, opcoes_de_carga(memoria))
+pub(super) fn ler(
+    bytes: &[u8],
+    opcoes: &Opcoes,
+    memoria: usize,
+    acomp: &Acompanhamento,
+) -> Result<CenaBruta, ErroFbx> {
+    if acomp.cancelado() {
+        return Err(ErroCena::Cancelado.into());
+    }
+    acomp.etapa("Lendo o arquivo", 0);
+    let cancelar = |_: &ufbx::Progress| {
+        if acomp.cancelado() {
+            ufbx::ProgressResult::Cancel
+        } else {
+            ufbx::ProgressResult::Continue
+        }
+    };
+    let cena_ufbx = ufbx::load_memory(bytes, opcoes_de_carga(memoria, &cancelar))
         .map_err(|erro| erro_do_ufbx(erro, memoria))?;
+    if acomp.cancelado() {
+        return Err(ErroCena::Cancelado.into());
+    }
     let cena: &ufbx::Scene = &cena_ufbx;
     let limites = &opcoes.limites;
 
@@ -65,7 +85,12 @@ pub(super) fn ler(bytes: &[u8], opcoes: &Opcoes, memoria: usize) -> Result<CenaB
     }
 
     let mut biblioteca = Malhas::novas(&mapa_materiais, limites.max_triangulos_lidos);
-    for malha in &cena.meshes {
+    acomp.etapa("Lendo malhas", cena.meshes.count as u64);
+    for (i, malha) in cena.meshes.iter().enumerate() {
+        if acomp.cancelado() {
+            return Err(ErroCena::Cancelado.into());
+        }
+        acomp.avancar(i as u64);
         let malha: &ufbx::Mesh = malha;
         if malha.skin_deformers.count > 0 {
             contagens.malhas_com_esqueleto += 1;
@@ -76,7 +101,7 @@ pub(super) fn ler(bytes: &[u8], opcoes: &Opcoes, memoria: usize) -> Result<CenaB
         // A malha canônica usa os materiais da própria malha; as instâncias com materiais
         // diferentes ganham cópias em `Malhas::da_instancia`.
         let materiais: Vec<&ufbx::Material> = malha.materials.iter().map(|m| &**m).collect();
-        let nova = malha_de(malha, &materiais, &mapa_materiais, &mut contagens);
+        let nova = malha_de(malha, &materiais, &mapa_materiais, &mut contagens, acomp)?;
         let indice = biblioteca.adicionar(nova)?;
         biblioteca
             .canonicas
@@ -101,7 +126,7 @@ pub(super) fn ler(bytes: &[u8], opcoes: &Opcoes, memoria: usize) -> Result<CenaB
         })
         .count();
 
-    let nos = nos_da_cena(cena, &mut biblioteca, limites.max_nos)?;
+    let nos = nos_da_cena(cena, &mut biblioteca, limites.max_nos, acomp)?;
     let mut malhas = biblioteca.lista;
     // O FBX põe a origem da textura embaixo; a cena usa a do glTF (em cima).
     crate::cena::inverter_v_dos_uvs(&mut malhas);
@@ -143,7 +168,10 @@ fn recusar_arquivo_externo(_: &str, _: &ufbx::OpenFileInfo) -> Option<ufbx::Stre
 /// As opções de carga do ufbx. O formato é forçado para FBX (um OBJ, por exemplo, não é
 /// lido pelo leitor OBJ dele), nenhum arquivo externo é carregado e nenhum é aberto
 /// (`open_file_cb` recusa tudo). A memória vale para cada alocador (veja `memoria_da_leitura`).
-fn opcoes_de_carga(memoria: usize) -> ufbx::LoadOpts<'static> {
+fn opcoes_de_carga<'a>(
+    memoria: usize,
+    cancelar: &'a dyn Fn(&ufbx::Progress) -> ufbx::ProgressResult,
+) -> ufbx::LoadOpts<'a> {
     ufbx::LoadOpts {
         temp_allocator: ufbx::AllocatorOpts {
             memory_limit: memoria,
@@ -156,6 +184,8 @@ fn opcoes_de_carga(memoria: usize) -> ufbx::LoadOpts<'static> {
         file_format: ufbx::FileFormat::Fbx,
         load_external_files: false,
         open_file_cb: ufbx::OpenFileCb::Ref(&recusar_arquivo_externo),
+        progress_cb: ufbx::ProgressCb::Ref(cancelar),
+        progress_interval_hint: 65536,
         geometry_transform_handling: ufbx::GeometryTransformHandling::ModifyGeometry,
         inherit_mode_handling: ufbx::InheritModeHandling::HelperNodes,
         space_conversion: ufbx::SpaceConversion::AdjustTransforms,
@@ -261,6 +291,7 @@ impl<'a> Malhas<'a> {
         &mut self,
         malha: &ufbx::Mesh,
         materiais_do_no: &[&ufbx::Material],
+        acomp: &Acompanhamento,
     ) -> Result<usize, ErroFbx> {
         let id = malha.element.element_id;
         let canonica = self.canonicas.get(&id).copied();
@@ -283,7 +314,13 @@ impl<'a> Malhas<'a> {
         // Os erros de triângulo e UV já foram contados na malha canônica: a cópia não
         // conta de novo.
         let mut ignorados = Contagens::default();
-        let copia = malha_de(malha, materiais_do_no, self.mapa_materiais, &mut ignorados);
+        let copia = malha_de(
+            malha,
+            materiais_do_no,
+            self.mapa_materiais,
+            &mut ignorados,
+            acomp,
+        )?;
         let indice = self.adicionar(copia)?;
         self.copias.insert((id, ids_do_no), indice);
         Ok(indice)
@@ -293,13 +330,21 @@ impl<'a> Malhas<'a> {
 /// Os nós em pré-ordem: cada nó do FBX vira um nó com a malha dele. Um modelo com mais de
 /// uma geometria (`all_attribs`) ganha um nó filho, com a matriz identidade, para cada
 /// geometria a mais; assim nenhuma malha fica sem nó.
-fn nos_da_cena(cena: &ufbx::Scene, malhas: &mut Malhas, max_nos: usize) -> Result<Nos, ErroFbx> {
+fn nos_da_cena(
+    cena: &ufbx::Scene,
+    malhas: &mut Malhas,
+    max_nos: usize,
+    acomp: &Acompanhamento,
+) -> Result<Nos, ErroFbx> {
     let mut nos: Vec<NoBruto> = Vec::new();
     let mut raizes: Vec<usize> = Vec::new();
     let raiz: &ufbx::Node = &cena.root_node;
     let mut pilha: Vec<(&ufbx::Node, Option<usize>)> =
         raiz.children.iter().rev().map(|f| (&**f, None)).collect();
     while let Some((no, pai)) = pilha.pop() {
+        if acomp.cancelado() {
+            return Err(ErroCena::Cancelado.into());
+        }
         if nos.len() >= max_nos {
             return Err(ErroFbx::LimiteExcedido {
                 limite: "o número de nós",
@@ -320,7 +365,7 @@ fn nos_da_cena(cena: &ufbx::Scene, malhas: &mut Malhas, max_nos: usize) -> Resul
         let principal = no.mesh.as_ref().map(|m| m.element.element_id);
         if let Some(m) = no.mesh.as_ref() {
             let m: &ufbx::Mesh = m;
-            indices_de_malhas.push(malhas.da_instancia(m, &materiais_do_no)?);
+            indices_de_malhas.push(malhas.da_instancia(m, &materiais_do_no, acomp)?);
         }
         for attrib in &no.all_attribs {
             if Some(attrib.element_id) == principal {
@@ -328,7 +373,7 @@ fn nos_da_cena(cena: &ufbx::Scene, malhas: &mut Malhas, max_nos: usize) -> Resul
             }
             // Cada geometria extra usa os materiais do modelo, como a principal (D3).
             if let Some(m) = ufbx::as_mesh(attrib) {
-                indices_de_malhas.push(malhas.da_instancia(m, &materiais_do_no)?);
+                indices_de_malhas.push(malhas.da_instancia(m, &materiais_do_no, acomp)?);
             }
         }
         let indice = nos.len();
@@ -384,7 +429,8 @@ fn malha_de(
     materiais: &[&ufbx::Material],
     mapa_materiais: &HashMap<u32, usize>,
     contagens: &mut Contagens,
-) -> Malha {
+    acomp: &Acompanhamento,
+) -> Result<Malha, ErroFbx> {
     let nome = (!malha.element.name.is_empty()).then(|| malha.element.name.to_string());
     let vazia = Malha {
         nome: nome.clone(),
@@ -392,7 +438,7 @@ fn malha_de(
         extras: None,
     };
     if !malha.vertex_position.exists {
-        return vazia;
+        return Ok(vazia);
     }
 
     // Por material local da malha: o índice global e o fluxo de UV que o material usa.
@@ -409,6 +455,9 @@ fn malha_de(
     let mut triangulos = Vec::with_capacity(malha.num_triangles);
     let mut buffer: Vec<u32> = Vec::new();
     for (indice_face, face) in malha.faces.iter().enumerate() {
+        if indice_face & 4095 == 0 && acomp.cancelado() {
+            return Err(ErroCena::Cancelado.into());
+        }
         let n = face.num_indices as usize;
         if n < 3 {
             contagens.faces_sem_poligono += 1;
@@ -453,11 +502,11 @@ fn malha_de(
             });
         }
     }
-    Malha {
+    Ok(Malha {
         nome,
         triangulos,
         extras: None,
-    }
+    })
 }
 
 /// O mapa da cor base do material (e o fator dele): o PBR, quando tem valor, senão a cor
@@ -741,6 +790,7 @@ fn traduzir_erro(tipo: ufbx::ErrorType, descricao: &str, memoria: usize) -> Erro
         }
     };
     match tipo {
+        ufbx::ErrorType::Cancelled => ErroFbx::Cena(ErroCena::Cancelado),
         ufbx::ErrorType::EmptyFile => ErroFbx::ArquivoInvalido {
             motivo: "o arquivo está vazio".to_string(),
         },
@@ -815,11 +865,18 @@ mod testes {
 
         let erro = traduzir_erro(ufbx::ErrorType::Unknown, "Not an FBX file", 1 << 20);
         assert!(matches!(erro, ErroFbx::ArquivoInvalido { .. }), "{erro:?}");
+
+        let erro = traduzir_erro(ufbx::ErrorType::Cancelled, "cancelled", 1 << 20);
+        assert!(
+            matches!(erro, ErroFbx::Cena(ErroCena::Cancelado)),
+            "{erro:?}"
+        );
     }
 
     #[test]
     fn opcoes_de_carga_nao_abrem_arquivos_externos_e_leem_so_fbx() {
-        let carga = opcoes_de_carga(1 << 20);
+        let continuar = |_: &ufbx::Progress| ufbx::ProgressResult::Continue;
+        let carga = opcoes_de_carga(1 << 20, &continuar);
         assert!(!carga.load_external_files);
         assert_eq!(carga.file_format, ufbx::FileFormat::Fbx);
         assert!(matches!(carga.open_file_cb, ufbx::OpenFileCb::Ref(_)));

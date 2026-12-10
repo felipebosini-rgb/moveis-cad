@@ -540,9 +540,9 @@ impl Importacao {
             fonte = fonte.com(nome, conteudo.clone());
         }
         let opcoes = opcoes_de_leitura(self.formato, Some(mm_por_unidade));
-        let cena = crate::leitura_de_modelo::ler(
+        let cena = crate::leitura_de_modelo::ler_compartilhado(
             self.formato,
-            &self.arquivos.principal,
+            std::sync::Arc::clone(&self.arquivos.principal),
             &fonte,
             &opcoes,
             &Acompanhamento::default(),
@@ -1391,7 +1391,7 @@ mod testes {
         let arquivos = ArquivosDoRecurso {
             nome_arquivo: "c.obj".into(),
             extensao_do_formato: "obj".into(),
-            principal: CAIXA_OBJ.as_bytes().to_vec(),
+            principal: std::sync::Arc::from(CAIXA_OBJ.as_bytes()),
             externos: BTreeMap::new(),
         };
         let limites = LimitesDeEspessura {
@@ -1446,7 +1446,7 @@ f 1 3 2\nf 1 4 3\nf 5 6 7\nf 5 7 8\nf 1 2 6\nf 1 6 5\nf 4 7 3\nf 4 8 7\nf 1 5 8\
         let arquivos = ArquivosDoRecurso {
             nome_arquivo: "c.obj".into(),
             extensao_do_formato: "obj".into(),
-            principal: CAIXA_OBJ.as_bytes().to_vec(),
+            principal: std::sync::Arc::from(CAIXA_OBJ.as_bytes()),
             externos: BTreeMap::new(),
         };
         let limites = LimitesDeEspessura {
@@ -1556,7 +1556,7 @@ f 1 3 2\nf 1 4 3\nf 5 6 7\nf 5 7 8\nf 1 2 6\nf 1 6 5\nf 4 7 3\nf 4 8 7\nf 1 5 8\
         let arquivos = ArquivosDoRecurso {
             nome_arquivo: "t.obj".into(),
             extensao_do_formato: "obj".into(),
-            principal: texto.into_bytes(),
+            principal: std::sync::Arc::from(texto.into_bytes()),
             externos: BTreeMap::new(),
         };
         let limites = LimitesDeEspessura {

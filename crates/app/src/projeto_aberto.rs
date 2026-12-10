@@ -31,7 +31,7 @@ use arquivo::{
     Aberto, Abertura, Aviso, Configuracao, DadosTrava, DataHora, Documento, Erro, FalhaAoRecuperar,
     RecuperacaoPendente, SituacaoRecuperacao, TravaAlheia, Vida,
 };
-use editor::{LimitesDeDecoracao, Sessao};
+use editor::{LimitesDeDecoracao, PuloDeModelo, Sessao};
 use importador::Acompanhamento;
 use modelo::Projeto;
 
@@ -372,6 +372,7 @@ impl ProjetoAberto {
         aberto: Aberto,
         cfg: &Configuracao,
         acomp: &Acompanhamento,
+        pular: Option<&PuloDeModelo>,
     ) -> Option<(Self, Vec<String>)> {
         let Aberto {
             documento,
@@ -379,14 +380,32 @@ impl ProjetoAberto {
             recuperacao,
             avisos,
         } = aberto;
-        let (mut sessao, avisos_do_editor) =
-            Sessao::de_arquivo_acompanhado(projeto, documento.recursos(), acomp)?;
+        let (sessao, avisos_do_editor) =
+            Sessao::de_arquivo_com_pulo(projeto, documento.recursos(), acomp, pular)?;
+        Some(Self::montar_de_sessao(
+            sessao,
+            avisos_do_editor,
+            documento,
+            &recuperacao,
+            &avisos,
+            cfg,
+        ))
+    }
+
+    fn montar_de_sessao(
+        mut sessao: Sessao,
+        avisos_do_editor: Vec<editor::AvisoAoAbrir>,
+        documento: Documento,
+        recuperacao: &arquivo::SituacaoRecuperacao,
+        avisos: &[arquivo::Aviso],
+        cfg: &Configuracao,
+    ) -> (Self, Vec<String>) {
         if documento.alterado() {
             sessao.marcar_como_alterado();
         }
         let mut textos: Vec<String> = avisos.iter().map(texto_do_aviso).collect();
         textos.extend(avisos_do_editor.iter().map(ToString::to_string));
-        if let Some(t) = texto_da_recuperacao(&recuperacao) {
+        if let Some(t) = texto_da_recuperacao(recuperacao) {
             textos.push(t);
         }
         let entregues = documento
@@ -399,26 +418,28 @@ impl ProjetoAberto {
         // agora, para a exportação para a fábrica não recusar o projeto (FB012).
         if aberto.sessao.numerar_pendentes() > 0 {
             textos.push(
-                "Este arquivo é de uma versão anterior: ambientes, móveis e peças receberam a \
-                 numeração fixa que vai nas etiquetas. Salve o projeto para guardá-la."
+                "Este arquivo é de uma versão anterior: ambientes, móveis e peças receberam a                  numeração fixa que vai nas etiquetas. Salve o projeto para guardá-la."
                     .to_owned(),
             );
         }
-        Some((aberto, textos))
+        (aberto, textos)
     }
 
     /// Abre um arquivo para edição.
     #[cfg(test)]
     pub fn abrir(caminho: &Path, cfg: &Configuracao) -> Result<Aberta, Erro> {
-        Self::abrir_acompanhado(caminho, cfg, &Acompanhamento::default()).map(sem_cancelamento)
+        Self::abrir_acompanhado_com_pulo(caminho, cfg, &Acompanhamento::default(), None)
+            .map(sem_cancelamento)
     }
 
     /// Como [`ProjetoAberto::abrir`], com progresso e cancelamento (a abertura em segundo plano).
     /// `Ok(None)`: cancelada; o que já se leu é solto e a trava some.
-    pub fn abrir_acompanhado(
+    /// Como [`ProjetoAberto::abrir_acompanhado`], aceitando [`PuloDeModelo`].
+    pub fn abrir_acompanhado_com_pulo(
         caminho: &Path,
         cfg: &Configuracao,
         acomp: &Acompanhamento,
+        pular: Option<&PuloDeModelo>,
     ) -> Result<Option<Aberta>, Erro> {
         // Cancelado antes de começar, nem o arquivo é aberto: a trava não é pega.
         if acomp.cancelado() {
@@ -426,7 +447,7 @@ impl ProjetoAberto {
         }
         acomp.etapa("Lendo o arquivo", 0);
         let abertura = Documento::abrir(caminho, cfg.clone())?;
-        Ok(Self::da_abertura_acompanhada(abertura, cfg, acomp))
+        Ok(Self::da_abertura_acompanhada(abertura, cfg, acomp, pular))
     }
 
     /// Assume a trava de outra sessão (pedido explícito da pessoa) e abre.
@@ -436,32 +457,73 @@ impl ProjetoAberto {
         mostrada: &TravaAlheia,
         cfg: &Configuracao,
     ) -> Result<Aberta, Erro> {
-        Self::assumir_acompanhado(caminho, mostrada, cfg, &Acompanhamento::default())
+        Self::assumir_acompanhado_com_pulo(caminho, mostrada, cfg, &Acompanhamento::default(), None)
             .map(sem_cancelamento)
     }
 
     /// Como [`ProjetoAberto::assumir`], com progresso e cancelamento.
-    pub fn assumir_acompanhado(
+    ///
+    /// Os modelos 3D são lidos **antes** de tomar a trava da outra sessão: se o usuário cancelar
+    /// durante a abertura, a trava da outra sessão permanece intacta no disco em vez de ser
+    /// tomada e apagada em seguida.
+    /// Como [`ProjetoAberto::assumir_acompanhado`], aceitando [`PuloDeModelo`].
+    pub fn assumir_acompanhado_com_pulo(
         caminho: &Path,
         mostrada: &TravaAlheia,
         cfg: &Configuracao,
         acomp: &Acompanhamento,
+        pular: Option<&PuloDeModelo>,
     ) -> Result<Option<Aberta>, Erro> {
         if acomp.cancelado() {
             return Ok(None);
         }
         acomp.etapa("Lendo o arquivo", 0);
+        let aberto_sl = Documento::abrir_somente_leitura(caminho, cfg.clone())?;
+        let id_gravacao_sl = aberto_sl.documento.id_gravacao();
+        let Some((sessao, avisos_do_editor)) = Sessao::de_arquivo_com_pulo(
+            aberto_sl.projeto,
+            aberto_sl.documento.recursos(),
+            acomp,
+            pular,
+        ) else {
+            return Ok(None);
+        };
+        drop(aberto_sl.documento);
+        if acomp.cancelado() {
+            return Ok(None);
+        }
         let abertura = Documento::assumir_trava(caminho, mostrada, cfg.clone())?;
-        Ok(Self::da_abertura_acompanhada(abertura, cfg, acomp))
+        Ok(match abertura {
+            Abertura::Aberto(a) => {
+                if a.documento.id_gravacao() == id_gravacao_sl {
+                    let (p, textos) = Self::montar_de_sessao(
+                        sessao,
+                        avisos_do_editor,
+                        a.documento,
+                        &a.recuperacao,
+                        &a.avisos,
+                        cfg,
+                    );
+                    Some(Aberta::Pronta(Box::new(p), textos))
+                } else {
+                    drop(sessao);
+                    Self::de_aberto_acompanhado(*a, cfg, acomp, pular)
+                        .map(|(p, textos)| Aberta::Pronta(Box::new(p), textos))
+                }
+            }
+            Abertura::Recuperacao(r) => Some(Aberta::Recuperacao(r)),
+            Abertura::Travado(t) => Some(Aberta::Travada(Box::new(t))),
+        })
     }
 
     fn da_abertura_acompanhada(
         abertura: Abertura,
         cfg: &Configuracao,
         acomp: &Acompanhamento,
+        pular: Option<&PuloDeModelo>,
     ) -> Option<Aberta> {
         match abertura {
-            Abertura::Aberto(a) => Self::de_aberto_acompanhado(*a, cfg, acomp)
+            Abertura::Aberto(a) => Self::de_aberto_acompanhado(*a, cfg, acomp, pular)
                 .map(|(p, textos)| Aberta::Pronta(Box::new(p), textos)),
             Abertura::Recuperacao(r) => Some(Aberta::Recuperacao(r)),
             Abertura::Travado(t) => Some(Aberta::Travada(Box::new(t))),
@@ -474,22 +536,29 @@ impl ProjetoAberto {
         caminho: &Path,
         cfg: &Configuracao,
     ) -> Result<(Self, Vec<String>), Erro> {
-        Self::abrir_somente_leitura_acompanhado(caminho, cfg, &Acompanhamento::default())
-            .map(sem_cancelamento)
+        Self::abrir_somente_leitura_acompanhado_com_pulo(
+            caminho,
+            cfg,
+            &Acompanhamento::default(),
+            None,
+        )
+        .map(sem_cancelamento)
     }
 
     /// Como [`ProjetoAberto::abrir_somente_leitura`], com progresso e cancelamento.
-    pub fn abrir_somente_leitura_acompanhado(
+    /// Como [`ProjetoAberto::abrir_somente_leitura_acompanhado`], aceitando [`PuloDeModelo`].
+    pub fn abrir_somente_leitura_acompanhado_com_pulo(
         caminho: &Path,
         cfg: &Configuracao,
         acomp: &Acompanhamento,
+        pular: Option<&PuloDeModelo>,
     ) -> Result<Option<(Self, Vec<String>)>, Erro> {
         if acomp.cancelado() {
             return Ok(None);
         }
         acomp.etapa("Lendo o arquivo", 0);
         let aberto = Documento::abrir_somente_leitura(caminho, cfg.clone())?;
-        Ok(Self::de_aberto_acompanhado(aberto, cfg, acomp))
+        Ok(Self::de_aberto_acompanhado(aberto, cfg, acomp, pular))
     }
 
     /// Aplica a recuperação pendente. Se um passo dela não aplica, o projeto abre com o que foi
@@ -509,12 +578,22 @@ impl ProjetoAberto {
         cfg: &Configuracao,
         acomp: &Acompanhamento,
     ) -> Result<Option<(Self, Vec<String>)>, FalhaRecuperacao> {
+        Self::recuperar_acompanhado_com_pulo(pendente, cfg, acomp, None)
+    }
+
+    /// Como [`ProjetoAberto::recuperar_acompanhado`], aceitando [`PuloDeModelo`].
+    pub fn recuperar_acompanhado_com_pulo(
+        pendente: RecuperacaoPendente,
+        cfg: &Configuracao,
+        acomp: &Acompanhamento,
+        pular: Option<&PuloDeModelo>,
+    ) -> Result<Option<(Self, Vec<String>)>, FalhaRecuperacao> {
         if acomp.cancelado() {
             return Ok(None);
         }
         acomp.etapa("Aplicando a recuperação", 0);
         match pendente.aplicar() {
-            Ok(aberto) => Ok(Self::de_aberto_acompanhado(aberto, cfg, acomp)),
+            Ok(aberto) => Ok(Self::de_aberto_acompanhado(aberto, cfg, acomp, pular)),
             Err(FalhaAoRecuperar::Disco { pendente, erro }) => {
                 Err(FalhaRecuperacao::Disco { pendente, erro })
             }
@@ -523,7 +602,7 @@ impl ProjetoAberto {
                 passo,
                 aplicados,
                 erro,
-            }) => Ok(Self::de_aberto_acompanhado(*aberto, cfg, acomp).map(|(p, mut textos)| {
+            }) => Ok(Self::de_aberto_acompanhado(*aberto, cfg, acomp, pular).map(|(p, mut textos)| {
                 textos.push(format!(
                     "A recuperação parou no passo {passo} ({aplicados} aplicados): {erro}. O arquivo de recuperação original foi guardado de lado."
                 ));
@@ -538,28 +617,35 @@ impl ProjetoAberto {
         pendente: RecuperacaoPendente,
         cfg: &Configuracao,
     ) -> Result<(Self, Vec<String>), FalhaRecuperacao> {
-        Self::descartar_recuperacao_acompanhado(pendente, cfg, &Acompanhamento::default())
-            .map(sem_cancelamento)
+        Self::descartar_recuperacao_acompanhado_com_pulo(
+            pendente,
+            cfg,
+            &Acompanhamento::default(),
+            None,
+        )
+        .map(sem_cancelamento)
     }
 
     /// Como [`ProjetoAberto::descartar_recuperacao`], com progresso e cancelamento. O arquivo de
     /// recuperação já foi renomeado de lado (`.descartada-<data>`) quando a leitura é cancelada.
-    pub fn descartar_recuperacao_acompanhado(
+    /// Como [`ProjetoAberto::descartar_recuperacao_acompanhado`], aceitando [`PuloDeModelo`].
+    pub fn descartar_recuperacao_acompanhado_com_pulo(
         pendente: RecuperacaoPendente,
         cfg: &Configuracao,
         acomp: &Acompanhamento,
+        pular: Option<&PuloDeModelo>,
     ) -> Result<Option<(Self, Vec<String>)>, FalhaRecuperacao> {
         if acomp.cancelado() {
             return Ok(None);
         }
         acomp.etapa("Descartando a recuperação", 0);
         match pendente.descartar() {
-            Ok(aberto) => Ok(Self::de_aberto_acompanhado(aberto, cfg, acomp)),
+            Ok(aberto) => Ok(Self::de_aberto_acompanhado(aberto, cfg, acomp, pular)),
             Err(FalhaAoRecuperar::Disco { pendente, erro }) => {
                 Err(FalhaRecuperacao::Disco { pendente, erro })
             }
             Err(FalhaAoRecuperar::PassoNaoAplicou { aberto, .. }) => {
-                Ok(Self::de_aberto_acompanhado(*aberto, cfg, acomp))
+                Ok(Self::de_aberto_acompanhado(*aberto, cfg, acomp, pular))
             }
         }
     }
@@ -1714,7 +1800,9 @@ mod testes {
         };
         let cancelado = Acompanhamento::default();
         cancelado.cancelar();
-        assert!(ProjetoAberto::de_aberto_acompanhado(aberto, &pasta.cfg(), &cancelado).is_none());
+        assert!(
+            ProjetoAberto::de_aberto_acompanhado(aberto, &pasta.cfg(), &cancelado, None).is_none()
+        );
         // Sem perda: a recuperação volta a ser oferecida, com os mesmos passos.
         let Aberta::Recuperacao(de_novo) = ProjetoAberto::abrir(&destino, &pasta.cfg()).unwrap()
         else {

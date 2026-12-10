@@ -26,6 +26,8 @@
 use super::avisos::{Avisos, plural};
 use super::erro::ErroCollada;
 use super::xml::{self, atributo_usize, filho, filhos, id_local, indices, nome_local, numeros};
+use crate::Acompanhamento;
+use crate::cena::ErroCena;
 use crate::triangular::triangular;
 use roxmltree::Node;
 use std::collections::HashMap;
@@ -92,26 +94,31 @@ struct Pulados {
 }
 
 /// Contadores dos limites que valem para todas as geometrias do arquivo.
-pub(super) struct Orcamento {
+pub(super) struct Orcamento<'a> {
     max_triangulos: usize,
     /// Triângulos lidos de geometrias.
     pub lidos_geometrias: usize,
     /// Triângulos já copiados para malhas.
     pub lidos_malhas: usize,
     trabalho_poligonos: u64,
+    acomp: &'a Acompanhamento,
 }
 
-impl Orcamento {
-    pub(super) fn novo(max_triangulos: usize) -> Self {
+impl<'a> Orcamento<'a> {
+    pub(super) fn novo(max_triangulos: usize, acomp: &'a Acompanhamento) -> Self {
         Self {
             max_triangulos,
             lidos_geometrias: 0,
             lidos_malhas: 0,
             trabalho_poligonos: 0,
+            acomp,
         }
     }
 
     fn triangulo(&mut self) -> Result<(), ErroCollada> {
+        if self.lidos_geometrias & 4095 == 0 && self.acomp.cancelado() {
+            return Err(ErroCollada::Cena(ErroCena::Cancelado));
+        }
         self.lidos_geometrias += 1;
         if self.lidos_geometrias > self.max_triangulos {
             return Err(ErroCollada::limite(
@@ -153,9 +160,12 @@ impl Orcamento {
 /// Lê a geometria. `None` se ela é de um tipo que não é lido (com aviso).
 pub(super) fn ler_geometria(
     geometria: Node<'_, '_>,
-    orcamento: &mut Orcamento,
+    orcamento: &mut Orcamento<'_>,
     avisos: &mut Avisos,
 ) -> Result<Option<GeometriaLida>, ErroCollada> {
+    if orcamento.acomp.cancelado() {
+        return Err(ErroCollada::Cena(ErroCena::Cancelado));
+    }
     let onde = xml::descrever(geometria);
     if let Some(malha) = filho(geometria, "mesh") {
         return ler_mesh(geometria, malha, orcamento, avisos).map(Some);
@@ -221,7 +231,7 @@ struct Malha<'a, 'i> {
 fn ler_mesh<'a, 'i: 'a>(
     geometria: Node<'a, 'i>,
     mesh: Node<'a, 'i>,
-    orcamento: &mut Orcamento,
+    orcamento: &mut Orcamento<'_>,
     avisos: &mut Avisos,
 ) -> Result<GeometriaLida, ErroCollada> {
     let mut malha = Malha {
@@ -503,7 +513,7 @@ impl Leitor<'_> {
         b: &Vertice,
         c: &Vertice,
         saida: &mut Vec<TrianguloLido>,
-        orcamento: &mut Orcamento,
+        orcamento: &mut Orcamento<'_>,
     ) -> Result<(), ErroCollada> {
         orcamento.triangulo()?;
         let uvs = match (a.uv, b.uv, c.uv) {
@@ -536,7 +546,7 @@ impl Leitor<'_> {
         p: &[u32],
         k: [usize; 3],
         saida: &mut Vec<TrianguloLido>,
-        orcamento: &mut Orcamento,
+        orcamento: &mut Orcamento<'_>,
     ) -> Result<(), ErroCollada> {
         let a = self.vertice(p, k[0])?;
         let b = self.vertice(p, k[1])?;
@@ -551,7 +561,7 @@ impl Leitor<'_> {
         inicio: usize,
         lados: usize,
         saida: &mut Vec<TrianguloLido>,
-        orcamento: &mut Orcamento,
+        orcamento: &mut Orcamento<'_>,
         pulados: &mut Pulados,
     ) -> Result<(), ErroCollada> {
         if lados < 3 {
@@ -598,7 +608,7 @@ fn ler_primitiva<'a, 'i: 'a>(
     primitiva: Node<'a, 'i>,
     tipo: &str,
     lida: &mut GeometriaLida,
-    orcamento: &mut Orcamento,
+    orcamento: &mut Orcamento<'_>,
     pulados: &mut Pulados,
 ) -> Result<(), ErroCollada> {
     let onde = format!("{} ({tipo})", malha.onde);

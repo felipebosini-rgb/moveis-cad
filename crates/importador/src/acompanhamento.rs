@@ -33,6 +33,9 @@ struct Estado {
 #[derive(Debug, Clone, Default)]
 pub struct Acompanhamento {
     cancelar: Arc<AtomicBool>,
+    /// Sinal do acompanhamento pai quando este é um filho com cancelamento local (por exemplo,
+    /// para "Pular este modelo" sem desligar o "Cancelar" geral).
+    pai: Option<Arc<AtomicBool>>,
     estado: Arc<Estado>,
 }
 
@@ -55,6 +58,17 @@ impl Acompanhamento {
     pub fn com_sinal(&self, sinal: Arc<AtomicBool>) -> Self {
         Self {
             cancelar: sinal,
+            pai: None,
+            estado: Arc::clone(&self.estado),
+        }
+    }
+
+    /// Um acompanhamento filho: compartilha o progresso deste e cancela quando `sinal_local`
+    /// **ou** este acompanhamento pai é cancelado. Ligar `sinal_local` não cancela o pai.
+    pub fn derivado(&self, sinal_local: Arc<AtomicBool>) -> Self {
+        Self {
+            cancelar: sinal_local,
+            pai: Some(Arc::clone(&self.cancelar)),
             estado: Arc::clone(&self.estado),
         }
     }
@@ -67,6 +81,7 @@ impl Acompanhamento {
     /// Se alguém pediu o cancelamento.
     pub fn cancelado(&self) -> bool {
         self.cancelar.load(Ordering::SeqCst)
+            || self.pai.as_ref().is_some_and(|p| p.load(Ordering::SeqCst))
     }
 
     /// Começa uma etapa: põe o nome, o total de passos (0 se não se sabe) e zera o avanço.
@@ -210,6 +225,23 @@ mod testes {
         assert!(!acomp.cancelado());
         acomp.cancelar();
         assert!(acomp.cancelado());
+    }
+
+    #[test]
+    fn derivado_cancela_pelo_sinal_local_ou_pelo_pai() {
+        let pai = Acompanhamento::default();
+        let local = Arc::new(AtomicBool::new(false));
+        let filho = pai.derivado(Arc::clone(&local));
+        assert!(!filho.cancelado());
+        local.store(true, Ordering::SeqCst);
+        assert!(filho.cancelado());
+        assert!(!pai.cancelado());
+
+        let local2 = Arc::new(AtomicBool::new(false));
+        let filho2 = pai.derivado(local2);
+        assert!(!filho2.cancelado());
+        pai.cancelar();
+        assert!(filho2.cancelado());
     }
 
     #[test]

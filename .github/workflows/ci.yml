@@ -68,6 +68,12 @@ jobs:
         if: runner.os == 'Linux'
         run: cargo fmt --all --check
 
+      # Ferramenta de avaliação de leitores 3DM/STEP, fora do workspace (`ferramentas/avaliacao-cad`, com Cargo.lock próprio). Só o
+      # `cargo check` sem features, no Linux: pega quebra de API do importador e do próprio código da ferramenta, sem trazer o cadmpeg.
+      - name: Avaliação de leitores (cargo check sem features)
+        if: runner.os == 'Linux'
+        run: cargo check --manifest-path ferramentas/avaliacao-cad/Cargo.toml --no-default-features --locked
+
       - name: Clippy
         run: cargo clippy --workspace --all-targets --locked --exclude openskp -- -D warnings
 

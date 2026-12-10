@@ -240,14 +240,13 @@ fn desenhar(
 fn foto_com_mapas(
     cor: Vec<u8>,
     relevo: Option<Vec<u8>>,
-    rugosidade: Option<(Vec<u8>, f32)>,
+    rugosidade: Option<Vec<u8>>,
 ) -> TexturaCena {
     let mut t = TexturaCena::foto(cor, [1000.0, 1000.0]);
     t.mapas = MapasFoto {
         relevo: relevo.map(ImagemDoCatalogo::nova),
-        rugosidade: rugosidade.map(|(bytes, base)| MapaDeRugosidade {
+        rugosidade: rugosidade.map(|bytes| MapaDeRugosidade {
             imagem: ImagemDoCatalogo::nova(bytes),
-            base,
         }),
     };
     t
@@ -280,7 +279,7 @@ fn com_a_opcao_desligada_o_relevo_e_a_rugosidade_nao_mudam_a_imagem() {
     let com_mapas = foto_com_mapas(
         foto_colorida(),
         Some(relevo_rampa(0.5)),
-        Some((rugosidade_cinza(0.1), 0.55)),
+        Some(rugosidade_cinza(0.1)),
     );
     let mut opcoes = opcoes_do_sol(0.0, 25.0);
     opcoes.relevo_das_fotos = false;
@@ -469,7 +468,7 @@ fn o_mapa_de_rugosidade_preto_brilha_mais_que_o_branco() {
         o
     };
     let pico_do_reflexo = |v: f32| {
-        let foto = foto_com_mapas(foto_cinza(128), None, Some((rugosidade_cinza(v), 0.55)));
+        let foto = foto_com_mapas(foto_cinza(128), None, Some(rugosidade_cinza(v)));
         let (img, _) = desenhar(&device, &queue, cena_da_placa(Some(foto), 0.0), &opcoes);
         luminancia_na_janela_maxima(&img, 212, 128, 6)
     };
@@ -506,7 +505,7 @@ fn mapa_que_nao_decodifica_fica_de_fora_e_a_imagem_e_a_da_so_cor() {
     let ruins = foto_com_mapas(
         foto_colorida(),
         Some(b"relevo quebrado".to_vec()),
-        Some((b"rugosidade quebrada".to_vec(), 0.55)),
+        Some(b"rugosidade quebrada".to_vec()),
     );
     let (antes, _) = desenhar(&device, &queue, cena_da_placa(Some(so_cor), 0.0), &opcoes);
     let (depois, r) = desenhar(&device, &queue, cena_da_placa(Some(ruins), 0.0), &opcoes);

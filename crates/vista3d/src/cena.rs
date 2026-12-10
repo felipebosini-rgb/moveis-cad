@@ -1808,8 +1808,8 @@ pub fn padrao_pelo_nome(nome: &str, cor: [u8; 3]) -> Option<(PadraoMaterial, boo
 }
 
 /// Os mapas de relevo e de rugosidade de uma foto do material, com os bytes do catálogo. Um mapa
-/// sem bytes fica de fora (a foto segue com os outros). A rugosidade do material (`base`) é a que a
-/// aparência vai ter: a da chapa por padrão ([`RUGOSIDADE_PADRAO_CHAPA`]).
+/// sem bytes fica de fora (a foto segue com os outros). Com mapa de rugosidade, o valor do mapa é
+/// a rugosidade da foto: a do material (`rugosidade`) não se aplica a ela.
 fn mapas_da_foto(ap: Option<&modelo::AparenciaMaterial>, imagens: &ImagensDoCatalogo) -> MapasFoto {
     let Some(mapas) = ap.and_then(|x| x.mapas.as_ref()) else {
         return MapasFoto::default();
@@ -1818,12 +1818,9 @@ fn mapas_da_foto(ap: Option<&modelo::AparenciaMaterial>, imagens: &ImagensDoCata
         r.and_then(|r| imagens.get(&r))
             .map(|b| ImagemDoCatalogo::nova(Arc::clone(b)))
     };
-    let base = ap
-        .and_then(|x| x.rugosidade)
-        .map_or(RUGOSIDADE_PADRAO_CHAPA, |v| (v as f32).clamp(0.0, 1.0));
     MapasFoto {
         relevo: bytes(mapas.relevo),
-        rugosidade: bytes(mapas.rugosidade).map(|imagem| MapaDeRugosidade { imagem, base }),
+        rugosidade: bytes(mapas.rugosidade).map(|imagem| MapaDeRugosidade { imagem }),
     }
 }
 
@@ -3495,23 +3492,13 @@ f 9 11 10\nf 9 12 11\nf 13 14 15\nf 13 15 16\nf 9 10 14\nf 9 14 13\nf 12 15 11\n
         assert_eq!(&*r.bytes, b"relevo");
         let m = mapas.rugosidade.as_ref().expect("rugosidade");
         assert_eq!(&*m.imagem.bytes, b"rugosidade");
-        // A base do mapa é a rugosidade da aparência (0,4 aqui).
-        assert_eq!(m.base, 0.4);
+        // A rugosidade da aparência (0,4 aqui) não vai para a foto: o mapa é a rugosidade dela.
         // Mapa sem os bytes no catálogo fica de fora; o outro segue.
         imagens.remove(&relevo);
         let mapas = mapas_da_foto(Some(&ap), &imagens);
         assert!(mapas.relevo.is_none());
         assert!(mapas.rugosidade.is_some());
-        // Sem rugosidade na aparência, a base é a da chapa (0,55); sem mapas, nada.
-        let sem_rugosidade = AparenciaMaterial {
-            rugosidade: None,
-            ..ap.clone()
-        };
-        let mapas = mapas_da_foto(Some(&sem_rugosidade), &imagens);
-        assert_eq!(
-            mapas.rugosidade.map(|m| m.base),
-            Some(RUGOSIDADE_PADRAO_CHAPA)
-        );
+        // Sem mapas, nada.
         assert!(mapas_da_foto(None, &imagens).e_vazio());
         assert!(mapas_da_foto(Some(&AparenciaMaterial::default()), &imagens).e_vazio());
     }

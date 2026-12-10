@@ -378,7 +378,6 @@ fn cozinha_com_fotos(n: usize) -> CenaVista {
             relevo: Some(ImagemDoCatalogo::nova(relevo_de(k))),
             rugosidade: Some(MapaDeRugosidade {
                 imagem: ImagemDoCatalogo::nova(rugosidade_de(k)),
-                base: 0.55,
             }),
         };
         let indice = c.adicionar_textura(t);

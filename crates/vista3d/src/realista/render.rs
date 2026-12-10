@@ -1389,6 +1389,7 @@ impl RenderRealista {
                     por_fonte[i] = Some(CamadasDaTextura {
                         cor: n_cor,
                         normal: Some(n_normal),
+                        rugosidade_absoluta: false,
                     });
                     n_cor += 1;
                     n_normal += 1;
@@ -1404,7 +1405,18 @@ impl RenderRealista {
                             n_normal += 1;
                             n_normal - 1
                         });
-                        por_fonte[i] = Some(CamadasDaTextura { cor: n_cor, normal });
+                        // A rugosidade do mapa vai absoluta no alfa só se ele decodifica (senão a
+                        // foto fica com o alfa neutro, e a convenção é a do material).
+                        let rugosidade_absoluta = t.mapas.rugosidade.as_ref().is_some_and(|m| {
+                            self.imagens
+                                .obter_com(&m.imagem, texturas::Codificacao::Dados)
+                                .is_ok()
+                        });
+                        por_fonte[i] = Some(CamadasDaTextura {
+                            cor: n_cor,
+                            normal,
+                            rugosidade_absoluta,
+                        });
                         n_cor += 1;
                     }
                     Err(e) => erros.push((i, e.to_string())),

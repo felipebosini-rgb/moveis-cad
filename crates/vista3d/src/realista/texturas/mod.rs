@@ -105,7 +105,7 @@ pub struct TexturaCena {
 pub struct MapasFoto {
     /// Relevo: normal map em convenção OpenGL (ver [`foto_para_gpu`]).
     pub relevo: Option<ImagemDoCatalogo>,
-    /// Rugosidade em tons de cinza, com a rugosidade do material a que ela se aplica.
+    /// Rugosidade em tons de cinza (o valor é a rugosidade da superfície, ver [`foto_para_gpu`]).
     pub rugosidade: Option<MapaDeRugosidade>,
 }
 
@@ -116,11 +116,11 @@ impl MapasFoto {
     }
 }
 
-/// O mapa de rugosidade de uma foto e a rugosidade (`base`, em [0, 1]) do material dela.
+/// O mapa de rugosidade de uma foto. O valor de cada pixel (tons de cinza, canal R) **é** a
+/// rugosidade da superfície, em [0, 1]: com mapa, a rugosidade do material não se aplica à foto.
 #[derive(Clone, Debug, PartialEq)]
 pub struct MapaDeRugosidade {
     pub imagem: ImagemDoCatalogo,
-    pub base: f32,
 }
 
 impl TexturaCena {
@@ -144,7 +144,8 @@ impl TexturaCena {
     }
 
     /// Chave de conteúdo da textura para a GPU: a da fonte, e também a dos mapas quando há
-    /// algum (duas fotos iguais com rugosidades de material diferentes são camadas diferentes).
+    /// algum. A rugosidade do material não entra: com mapa de rugosidade ela não se aplica, então
+    /// a mesma foto com o mesmo mapa é a mesma camada, em qualquer material.
     pub fn chave(&self) -> u64 {
         let base = self.fonte.chave();
         if self.mapas.e_vazio() {
@@ -163,7 +164,6 @@ impl TexturaCena {
             Some(m) => {
                 bytes.push(1);
                 bytes.extend_from_slice(&m.imagem.chave.to_le_bytes());
-                bytes.extend_from_slice(&m.base.to_bits().to_le_bytes());
             }
             None => bytes.push(0),
         }
@@ -222,11 +222,12 @@ pub struct FotoNaGpu {
 
 /// A foto com os mapas dela, para `lado` × `lado`.
 ///
-/// **Rugosidade**: o alfa da cor é o fator que o shader multiplica pela rugosidade do material
-/// (`rugosidade = base × alfa / 128`, ver `carrega_material`). Para que a rugosidade final seja o
-/// próprio mapa `v` (em [0, 1]), o alfa é `128 × v / base`, limitado a 255: com `base` = 0,55 (a
-/// das chapas) o intervalo inteiro cabe; com `base` menor, o mapa satura em `255 × base / 128`.
-/// Um mapa que não decodifica fica de fora sem aviso (a foto segue com a rugosidade neutra).
+/// **Rugosidade**: com um mapa que decodifica, o alfa da cor é a **própria rugosidade** do mapa
+/// (`alfa = R` do mapa, lido pela média de dados). O shader usa esse alfa direto, sem multiplicar
+/// pela rugosidade do material: a tabela de materiais marca a camada com o sinal de `t3.x`
+/// (`texels_da_tabela`). Sem mapa, o alfa é o neutro de antes (128), que o shader multiplica pela
+/// rugosidade do material (`rugosidade = base × alfa / 128`, ver `carrega_material`). Um mapa que
+/// não decodifica fica de fora sem aviso (a foto segue com o neutro).
 ///
 /// **Relevo**: a imagem reamostrada entra na camada de normais em convenção OpenGL (RGB = `n × 0,5
 /// + 0,5`: verde alto = a normal aponta para o **topo do arquivo**, a linha 0; vermelho alto = para
@@ -246,25 +247,16 @@ pub fn foto_para_gpu(
     let lado = lado_da_foto(lado);
     let decodificada = imagens.obter(imagem)?;
     let mut cor = self::imagem::reamostrar(&decodificada, lado, lado);
-    let rugosidade = mapas.rugosidade.as_ref().and_then(|m| {
-        imagens
-            .obter_com(&m.imagem, Codificacao::Dados)
-            .ok()
-            .map(|i| (i, m.base))
-    });
+    let rugosidade = mapas
+        .rugosidade
+        .as_ref()
+        .and_then(|m| imagens.obter_com(&m.imagem, Codificacao::Dados).ok());
     match rugosidade {
-        Some((mapa, base)) => {
-            // Uma base que não é número vira 0,5 (qualquer valor no meio serve).
-            let base = if base.is_finite() {
-                base.clamp(0.05, 1.0)
-            } else {
-                0.5
-            };
+        Some(mapa) => {
             let r = self::imagem::reamostrar_com(&mapa, lado, lado, Codificacao::Dados);
             for (p, m) in cor.dados.chunks_mut(4).zip(r.dados.chunks_exact(4)) {
-                // Tons de cinza: o canal vermelho é o valor.
-                let v = f32::from(m[0]) / 255.0;
-                p[3] = (128.0 * v / base).round().clamp(0.0, 255.0) as u8;
+                // Tons de cinza: o canal vermelho é a rugosidade, sem conversão.
+                p[3] = m[0];
             }
         }
         None => {
@@ -449,32 +441,31 @@ mod testes {
     }
 
     #[test]
-    fn a_rugosidade_da_foto_e_o_mapa_pelo_fator_do_material() {
-        // O shader faz rugosidade = base × alfa / 128. Com o alfa de `foto_para_gpu`, o resultado
-        // é o próprio mapa (até a resolução de 1/128 da base), para a base de uma chapa (0,55).
-        let base = 0.55_f32;
-        for v in [0u8, 40, 64, 128, 200, 255] {
-            let mut imagens = CacheImagens::default();
+    fn a_rugosidade_do_mapa_vai_inteira_para_o_alfa() {
+        // Com mapa, o alfa é a própria rugosidade (sem a base do material): cada tom de cinza cai
+        // no alfa com a precisão de 1/255 e nenhum valor satura (antes, com base 0,4, o mapa
+        // acima de 0,8 saturava).
+        for v in [0u8, 1, 40, 127, 128, 200, 254, 255] {
             let mapas = MapasFoto {
                 relevo: None,
                 rugosidade: Some(MapaDeRugosidade {
                     imagem: ImagemDoCatalogo::nova(png_cinza(8, 8, v)),
-                    base,
                 }),
             };
             let f = foto_para_gpu(
                 &ImagemDoCatalogo::nova(png_cinza(8, 8, 200)),
                 &mapas,
                 64,
-                &mut imagens,
+                &mut CacheImagens::default(),
             )
             .unwrap();
-            let alfa = f.cor.dados[3];
-            let final_ = base * f32::from(alfa) / 128.0;
-            let alvo = f32::from(v) / 255.0;
             assert!(
-                (final_ - alvo).abs() <= base / 128.0 / 2.0 + 1e-4,
-                "mapa {alvo} -> alfa {alfa} -> rugosidade {final_}"
+                f.cor
+                    .dados
+                    .chunks(4)
+                    .all(|p| (i32::from(p[3]) - i32::from(v)).abs() <= 1),
+                "mapa {v} -> alfa {:?}",
+                &f.cor.dados[..4]
             );
             // A cor não muda com o mapa (a reamostragem de uma imagem lisa pode arredondar 1).
             assert!(
@@ -497,33 +488,26 @@ mod testes {
     }
 
     #[test]
-    fn a_base_da_rugosidade_satura_so_com_material_muito_liso() {
-        // Com base 0,55 o mapa inteiro cabe (255 → alfa 233, rugosidade 1,0); com base 0,4 o
-        // mapa acima de ~0,8 satura. É a limitação documentada de `foto_para_gpu`.
-        let mut imagens = CacheImagens::default();
-        let mapas = |base| MapasFoto {
-            relevo: None,
-            rugosidade: Some(MapaDeRugosidade {
-                imagem: ImagemDoCatalogo::nova(png_cinza(8, 8, 255)),
-                base,
-            }),
+    fn a_chave_com_mapa_de_rugosidade_depende_do_mapa_so() {
+        // Sem a base na chave, a mesma foto com o mesmo mapa é uma camada só; outro mapa, outra
+        // camada; e com mapa é outra camada que a foto sem mapa.
+        let foto = png_cinza(8, 8, 200);
+        let com = |v: u8| {
+            let mut t = TexturaCena::foto(foto.clone(), [600.0, 600.0]);
+            t.mapas = MapasFoto {
+                relevo: None,
+                rugosidade: Some(MapaDeRugosidade {
+                    imagem: ImagemDoCatalogo::nova(png_cinza(8, 8, v)),
+                }),
+            };
+            t
         };
-        let chapa = foto_para_gpu(
-            &ImagemDoCatalogo::nova(png_cinza(8, 8, 200)),
-            &mapas(0.55),
-            64,
-            &mut imagens,
-        )
-        .unwrap();
-        assert!(chapa.cor.dados[3] < 255);
-        let liso = foto_para_gpu(
-            &ImagemDoCatalogo::nova(png_cinza(8, 8, 200)),
-            &mapas(0.4),
-            64,
-            &mut imagens,
-        )
-        .unwrap();
-        assert_eq!(liso.cor.dados[3], 255);
+        assert_eq!(com(10).chave(), com(10).chave());
+        assert_ne!(com(10).chave(), com(200).chave());
+        assert_ne!(
+            com(10).chave(),
+            TexturaCena::foto(foto.clone(), [600.0, 600.0]).chave()
+        );
     }
 
     #[test]
@@ -532,10 +516,7 @@ mod testes {
         let ruim = ImagemDoCatalogo::nova(b"lixo".to_vec());
         let mapas = MapasFoto {
             relevo: Some(ruim.clone()),
-            rugosidade: Some(MapaDeRugosidade {
-                imagem: ruim,
-                base: 0.55,
-            }),
+            rugosidade: Some(MapaDeRugosidade { imagem: ruim }),
         };
         let f = foto_para_gpu(
             &ImagemDoCatalogo::nova(png_cinza(8, 8, 200)),

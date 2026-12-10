@@ -279,7 +279,13 @@ impl Construtor<'_> {
             let base = *id.uuid().as_bytes();
             let guid = guid_ifc(base);
 
-            // O vazio na parede.
+            // O vazio na parede. Vão sem folha: o vazio é o próprio vão, então leva o Id dele
+            // (o GlobalId da abertura). Porta e janela: o vazio tem GlobalId derivado, e a folha
+            // leva o da abertura.
+            let guid_do_vazio = match ab.tipo {
+                modelo::TipoAbertura::Vao => guid.clone(),
+                _ => guid_derivado(base, "vazio"),
+            };
             let eixo_vazio = self.eixo3([s0, 0.0, ab.peitoril], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
             let colocacao_vazio = self.colocacao(Some(parede.colocacao), eixo_vazio);
             let perfil_vazio = self.perfil_retangulo(largura / 2.0, centro_y, largura, espessura);
@@ -288,7 +294,7 @@ impl Construtor<'_> {
             let nome_do_vazio = expandir(&self.perfil.nomes.vazio, &[("{objeto}", &nome)]);
             let vazio = self.e.nova(format!(
                 "IFCOPENINGELEMENT('{}',{},{},$,$,{colocacao_vazio},{corpo_vazio},$,.OPENING.)",
-                guid_derivado(base, "vazio"),
+                guid_do_vazio,
                 self.dono,
                 rotulo(&nome_do_vazio)
             ));

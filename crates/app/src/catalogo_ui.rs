@@ -173,7 +173,9 @@ impl EstadoDoCatalogo {
     pub fn ler_planilha(&mut self, nome_do_arquivo: &str, bytes: &[u8]) {
         self.pendente = None;
         self.erros.clear();
-        match planilha::ler(bytes, &self.atual) {
+        // O acervo instalado (lido uma vez por processo): a coluna "Aparência" confere os ids nele.
+        let acervo = crate::acervo_app::instalado();
+        match planilha::ler(bytes, &self.atual, acervo.as_ref().map(|a| a.manifesto())) {
             Ok(lida) => {
                 let previa = Previa::entre(&self.atual, &lida.catalogo);
                 self.mensagem = if previa.e_vazia() {
@@ -321,9 +323,11 @@ impl EstadoDoCatalogo {
         modelo_em_branco()
     }
 
-    /// Os bytes do catálogo em uso como planilha, e os avisos do que ela não carrega.
+    /// Os bytes do catálogo em uso como planilha, e os avisos do que ela não carrega. Os avisos dos
+    /// ajustes de aparência conferem o acervo instalado (o mesmo que a leitura usa).
     pub fn exportar(&self) -> (Vec<u8>, Vec<String>) {
-        exportar(&self.atual)
+        let acervo = crate::acervo_app::instalado();
+        exportar(&self.atual, acervo.as_ref().map(|a| a.manifesto()))
     }
 
     pub fn definir_mensagem(&mut self, texto: impl Into<String>) {

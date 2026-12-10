@@ -11,8 +11,10 @@
 //! [`Sessao::passo_do_historico`], para adaptar a um retorno diferente num lugar só.
 
 use std::borrow::Cow;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
+
+use acervo::Acervo;
 
 use importador::recursos::RecursosEmMemoria;
 use importador::{Acompanhamento, ErroImportacao, Formato};
@@ -76,15 +78,20 @@ pub const PIXELS_POR_PASSO_DE_ZOOM: f64 = 40.0;
 /// largura horizontal de um vão.
 const TOLERANCIA_DO_EIXO: f64 = 0.05;
 
+mod aparencia;
 mod cabideiro;
+use crate::materiais_do_acervo;
+pub use aparencia::{AplicacaoDoAcervo, MaterialDaSelecao};
 pub use arremate::{EstadoDoArremate, FOLGA_PADRAO_DO_ARREMATE_MM};
 pub use cabideiro::PainelDoCabideiro;
+pub use ifc::ler_ifc;
 pub use importar::PedidoDeImportacao;
 pub use tamponamento::{EstadoDoTamponamento, FRASE_AVANCO_FORA_DA_FAIXA};
 mod arremate;
 mod correr;
 mod elevacao;
 mod gaveteiro;
+mod ifc;
 mod importar;
 mod movel;
 mod peca;
@@ -192,17 +199,29 @@ impl std::fmt::Display for ErroImportar {
 
 impl std::error::Error for ErroImportar {}
 
-/// A extensão que o recurso tem no projeto quando o conteúdo é o arquivo principal.
-/// Se o registro só insere materiais ou itens de ferragem: as cópias do catálogo para o projeto.
+/// Se o registro só insere materiais, itens de ferragem e recursos, e ao menos um material ou item de
+/// ferragem: uma cópia do catálogo que ficou só na fila (fora do histórico). Os recursos são as imagens
+/// da cópia do acervo, que entram no mesmo registro e saem com ela quando a ação é recusada. Uma cópia
+/// trazida num passo que deu certo (ou fora de um passo) está no histórico e se desfaz como qualquer
+/// edição; esta função só decide o que `desfazendo_copias_se_falhar` tira da fila.
 fn e_copia_do_catalogo(registro: &Registro) -> bool {
-    !registro.e_vazio()
-        && registro.alteracoes.iter().all(|a| match a {
-            Alteracao::Materiais(e) => e.antes.is_none() && e.depois.is_some(),
-            Alteracao::ItensFerragem(e) => e.antes.is_none() && e.depois.is_some(),
-            _ => false,
-        })
+    let mut tem_material_ou_ferragem = false;
+    for alteracao in &registro.alteracoes {
+        let (so_insercao, e_copia) = match alteracao {
+            Alteracao::Materiais(e) => (e.antes.is_none() && e.depois.is_some(), true),
+            Alteracao::ItensFerragem(e) => (e.antes.is_none() && e.depois.is_some(), true),
+            Alteracao::Recursos(e) => (e.antes.is_none() && e.depois.is_some(), false),
+            _ => return false,
+        };
+        if !so_insercao {
+            return false;
+        }
+        tem_material_ou_ferragem |= e_copia;
+    }
+    tem_material_ou_ferragem
 }
 
+/// A extensão que o recurso tem no projeto quando o conteúdo é o arquivo principal.
 fn extensao_do_formato(formato: Formato) -> &'static str {
     match formato {
         Formato::Glb => "glb",
@@ -367,6 +386,13 @@ pub struct Sessao {
     limites_de_decoracao: Option<LimitesDeDecoracao>,
     /// Bytes que o arquivo retém por hash de recurso (o que já recebeu, citado ou não).
     retidos_no_arquivo: BTreeMap<String, u64>,
+    /// Fotos dos materiais (cor, e os mapas de relevo e rugosidade quando há), por recurso do projeto,
+    /// para a cena e para o arquivo. Vêm do arquivo ao abrir ou do acervo ao trazer um material.
+    /// **Nunca encolhe**, como `arquivos`: desfazer não as apaga.
+    imagens: vista3d::ImagensDoCatalogo,
+    /// O acervo instalado, se houver (ver [`Sessao::definir_acervo`]): a inserção de móvel copia as
+    /// imagens dos materiais do acervo por ele.
+    acervo: Option<Arc<Acervo>>,
     /// O padrão construtivo da empresa: de onde vêm, por enquanto, os limites de espessura
     /// de chapa da importação.
     padrao_da_empresa: PadraoConstrutivo,
@@ -391,6 +417,9 @@ pub struct Sessao {
     /// O material copiado pelo painel da peça (a área de transferência da sessão, não a do
     /// sistema).
     material_copiado: Option<Id<modelo::Material>>,
+    /// Os registros de um passo que está sendo montado por [`Sessao::passo_unico`]: já aplicados ao
+    /// projeto, mas ainda fora do histórico (entram num passo só se a ação der certo). `None` fora dele.
+    passo_em_montagem: Option<Vec<Registro>>,
     /// O painel do gaveteiro já montado, com a chave `(versão do projeto, móvel, item)`: o
     /// motor roda uma vez por mudança, não por quadro.
     gaveteiro_em_cache: Option<(ChaveDoGaveteiro, crate::gaveteiro::PainelDoGaveteiro)>,
@@ -411,6 +440,20 @@ type ChaveDosVaos = (u64, Id<modelo::Movel>, usize);
 /// O que a frontal de edição depende: a versão do projeto, o móvel, as frentes ocultas e o
 /// trecho escolhido.
 type ChaveDaFrontal = (u64, Id<modelo::Movel>, bool, usize);
+
+/// Os recursos que o projeto cita como imagem de um material (cor, relevo ou rugosidade): os que um
+/// material cita por `textura` ou por `aparencia.mapas`. Não passam pelo importador ao abrir.
+fn recursos_de_imagem_citados(projeto: &Projeto) -> BTreeSet<Id<Recurso>> {
+    let mut citados = BTreeSet::new();
+    for (_, m) in projeto.materiais().iter() {
+        citados.extend(m.textura);
+        if let Some(mapas) = m.aparencia.as_ref().and_then(|a| a.mapas.as_ref()) {
+            citados.extend(mapas.relevo);
+            citados.extend(mapas.rugosidade);
+        }
+    }
+    citados
+}
 
 /// Dá desenho a toda prancha que veio sem (um arquivo montado por fora): **na hora de abrir**, antes
 /// de existir histórico, para que abrir a aba Prancha não grave passo no desfazer nem marque o
@@ -466,6 +509,8 @@ impl Sessao {
             somente_leitura: false,
             limites_de_decoracao: None,
             retidos_no_arquivo: BTreeMap::new(),
+            imagens: vista3d::ImagensDoCatalogo::new(),
+            acervo: None,
             padrao_da_empresa: PadraoConstrutivo::default(),
             planta: crate::planta::Planta::nova(),
             prancha: crate::prancha::EstadoDaPrancha::novo(),
@@ -477,6 +522,7 @@ impl Sessao {
             gaveteiro_em_cache: None,
             correr_em_cache: None,
             material_copiado: None,
+            passo_em_montagem: None,
         };
         s.enquadrar_tudo();
         s
@@ -520,6 +566,7 @@ impl Sessao {
             .filter(|(_, r)| recursos.contains_key(&format!("{}.{}", r.hash, r.extensao)))
             .map(|(id, r)| (id, r.clone()))
             .collect();
+        let imagens_citadas = recursos_de_imagem_citados(&s.projeto);
         let total = linhas.len();
         for (k, (id, recurso)) in linhas.into_iter().enumerate() {
             if acomp.cancelado() {
@@ -529,6 +576,25 @@ impl Sessao {
             let Some(bytes) = recursos.get(&nome_no_arquivo) else {
                 continue;
             };
+            // Imagem (png, jpg ou jpeg) que nenhum material cita: sobra de uma troca de aparência, ou
+            // de um arquivo antigo. Não é decoração (nenhum importador de decoração aceita esses
+            // formatos), então não vira aviso nem cena. Fica na tabela: não se apaga ao abrir.
+            let e_imagem = ["png", "jpg", "jpeg"]
+                .iter()
+                .any(|ext| recurso.extensao.eq_ignore_ascii_case(ext));
+            if e_imagem && !imagens_citadas.contains(&id) {
+                continue;
+            }
+            // Foto de material (cor, relevo ou rugosidade): é imagem, não modelo 3D. Não passa pelo
+            // importador; os bytes vão para o mapa de imagens da sessão.
+            // Caso conhecido, só em arquivo montado por fora: um recurso citado como imagem (textura
+            // ou mapa) e também por um objeto de malha vai só para as imagens, e a malha fica sem cena
+            // e sem aviso. O programa não produz esse caso (a validação de malha não confere a
+            // extensão, e o programa só põe imagens nos campos de imagem); os dados não se perdem.
+            if imagens_citadas.contains(&id) {
+                s.imagens.insert(id, Arc::from(bytes.as_slice()));
+                continue;
+            }
             // O rótulo e o trecho são do modelo k; a etapa é a do leitor, que a troca a cada passo
             // (por isso o rótulo não vem nela).
             acomp.rotulo(&format!(
@@ -732,6 +798,38 @@ impl Sessao {
         &self.arquivos
     }
 
+    /// As fotos dos materiais (cor, relevo e rugosidade), por recurso do projeto, com os bytes. Vêm do
+    /// arquivo ao abrir e do acervo ao trazer um material; o app as entrega ao documento ao salvar
+    /// (ver `entregar_recursos`). **Nunca encolhe**, como [`arquivos_dos_recursos`](Self::arquivos_dos_recursos).
+    pub fn imagens_dos_materiais(&self) -> &vista3d::ImagensDoCatalogo {
+        &self.imagens
+    }
+
+    /// Define o acervo instalado (ou nenhum). É com ele que a inserção de móvel copia as imagens dos
+    /// materiais do acervo. O app chama uma vez, na inicialização, e a cada sessão que abre.
+    pub fn definir_acervo(&mut self, acervo: Option<Arc<Acervo>>) {
+        self.acervo = acervo;
+    }
+
+    /// O acervo que a sessão está usando (ver [`Sessao::definir_acervo`]).
+    pub fn acervo(&self) -> Option<Arc<Acervo>> {
+        self.acervo.clone()
+    }
+
+    /// Põe no mapa de imagens os bytes das imagens que a transação recém-aplicada guardou, achando o
+    /// id de cada recurso pelo hash. Chamada depois de a transação dar certo (nunca antes).
+    fn aplicar_imagens_pendentes(&mut self, pendentes: materiais_do_acervo::ImagensPendentes) {
+        if pendentes.is_empty() {
+            return;
+        }
+        for (hash, bytes) in pendentes {
+            if let Some((id, _)) = self.projeto.recursos().iter().find(|(_, r)| r.hash == hash) {
+                self.imagens.insert(id, bytes);
+            }
+        }
+        self.invalidar_cena();
+    }
+
     /// A cena **da vista**, para desenhar e para os cliques (refeita quando o projeto muda ou
     /// quando muda o estado de vista das portas de correr). A imagem e o render também saem dela,
     /// como a vista está.
@@ -781,7 +879,7 @@ impl Sessao {
             let mut cena = CenaVista::montar_com_cache(
                 &self.projeto,
                 &self.importadas,
-                &vista3d::ImagensDoCatalogo::new(),
+                &self.imagens,
                 &mut self.chaves_das_texturas,
             );
             cena.acrescentar_ferragens(
@@ -1581,11 +1679,13 @@ impl Sessao {
     /// O conteúdo gravado de uma decoração nova (`tamanho` bytes) cabe no arquivo? A soma conta
     /// as decorações que a tabela `recursos` do projeto cita agora e as que o arquivo retém
     /// ([`Sessao::definir_retidos_no_arquivo`]), cada hash uma vez.
+    /// `ja_somados`: bytes de outros .glb que a mesma importação já vai gravar (antes deste).
     fn conferir_limites_de_decoracao(
         &self,
         nome: &str,
         hash: &str,
         tamanho: u64,
+        ja_somados: u64,
     ) -> Result<(), ErroImportar> {
         let Some(limites) = self.limites_de_decoracao else {
             return Ok(());
@@ -1621,7 +1721,9 @@ impl Sessao {
             .filter(|(h, _)| !citados.contains(h.as_str()))
             .map(|(_, n)| *n)
             .sum();
-        let presente = em_uso.saturating_add(retidas_sem_uso);
+        let presente = em_uso
+            .saturating_add(retidas_sem_uso)
+            .saturating_add(ja_somados);
         // O arquivo já retém estes bytes (uma importação desfeita do mesmo modelo): reimportar
         // não acrescenta nada ao que ele guarda, então não soma de novo.
         let a_somar = if self.retidos_no_arquivo.contains_key(hash) {
@@ -1651,15 +1753,91 @@ impl Sessao {
         self.versao_do_projeto += 1;
     }
 
+    /// Anota um passo que **já foi aplicado** ao projeto. Fora de um passo único, vai para a fila
+    /// para o arquivo e para o histórico agora. Dentro de [`Sessao::passo_unico`], o contador de
+    /// alterações sobe agora, mas a fila e o histórico recebem o registro só quando o passo fecha
+    /// (se ele falhar, o projeto volta ao que era, e nada chega ao arquivo nem ao histórico).
+    fn registrar_passo(&mut self, registro: Registro) {
+        if registro.e_vazio() {
+            return;
+        }
+        match self.passo_em_montagem.as_mut() {
+            Some(registros) => {
+                self.versao_do_projeto += 1;
+                registros.push(registro);
+            }
+            None => {
+                self.registrar_aplicado(&registro);
+                self.historico.registrar(registro);
+            }
+        }
+    }
+
+    /// Roda `f` e junta **o que ele aplicar ao projeto como um passo só de desfazer**: uma edição
+    /// que traz a cópia de um material do catálogo e depois a edita (o painel do móvel) vira um
+    /// passo, com o nome da última alteração (a edição pedida). Se `f` der certo, o passo entra no
+    /// histórico e na fila para o arquivo. Se falhar, nada entra em nenhum dos dois: o que `f`
+    /// aplicou deste passo é desfeito pelo inverso (do último para o primeiro). As ferragens trazidas
+    /// (fora do histórico) continuam na fila, e [`Sessao::desfazendo_copias_se_falhar`] as tira.
+    /// Dentro de outro `passo_unico`, junta-se ao de fora.
+    pub fn passo_unico<T, E>(&mut self, f: impl FnOnce(&mut Self) -> Result<T, E>) -> Result<T, E> {
+        if self.passo_em_montagem.is_some() {
+            return f(self);
+        }
+        self.passo_em_montagem = Some(Vec::new());
+        let resultado = f(self);
+        let registros = self.passo_em_montagem.take().unwrap_or_default();
+        if resultado.is_ok() {
+            self.fechar_passo(registros);
+        } else {
+            self.desfazer_passo_recusado(&registros);
+        }
+        resultado
+    }
+
+    /// Põe os registros de um passo que deu certo na fila para o arquivo e no histórico, como um passo
+    /// só (fundidos pelo grupo do histórico). Se um registro não continua o anterior, o que já fundiu
+    /// fica como passo e os seguintes viram passos próprios, na mesma ordem (o projeto já mudou; nada
+    /// se perde).
+    fn fechar_passo(&mut self, registros: Vec<Registro>) {
+        let Some(ultimo) = registros.last() else {
+            return;
+        };
+        self.historico.iniciar_grupo(ultimo.nome.clone());
+        for registro in registros {
+            self.registros_aplicados.push(registro.clone());
+            if self.historico.registrar_no_grupo(registro.clone()).is_err() {
+                self.historico.encerrar_grupo();
+                self.historico.registrar(registro);
+            }
+        }
+        self.historico.encerrar_grupo();
+    }
+
+    /// Desfaz, pelo inverso e do último para o primeiro, o que um passo recusado aplicou ao projeto. Não
+    /// passa pela fila nem pelo histórico: o passo nunca chegou a nenhum dos dois.
+    fn desfazer_passo_recusado(&mut self, registros: &[Registro]) {
+        for registro in registros.iter().rev() {
+            let desfeito = self.projeto.aplicar(&registro.inverso());
+            debug_assert!(
+                desfeito.is_ok(),
+                "o inverso de um passo recusado não confere"
+            );
+        }
+    }
+
     /// Roda `f` e, se ela falhar, desfaz o que ela deixou no projeto **fora do histórico**: as
-    /// cópias trazidas do catálogo ([`Sessao::trazer_item_do_catalogo`] e
-    /// [`Sessao::trazer_material_do_catalogo`]) antes de uma edição que acabou recusada. O
-    /// programa usa isso nas ações do painel do móvel, que trazem a ferragem do catálogo para
-    /// só então editar: uma recusa não pode deixar a cópia no projeto. Se `f` der certo, nada
-    /// muda.
+    /// cópias de ferragem trazidas do catálogo ([`Sessao::trazer_item_do_catalogo`]). O programa
+    /// usa isso nas ações do painel do móvel, que trazem a ferragem do catálogo para só então
+    /// editar: uma recusa não pode deixar a cópia no projeto. Se `f` der certo, nada muda.
     ///
-    /// Só saem os registros que são **inserção de material ou de item de ferragem** (as
-    /// cópias), na ordem inversa, e da fila de registros a entregar ao arquivo; o contador de
+    /// Uma cópia de material trazida **fora** de um passo único entra no histórico como qualquer
+    /// edição (passo "Trazer … do catálogo"): nesse caso a falha não a tira, e ela se desfaz com
+    /// Desfazer.
+    ///
+    /// Só saem os registros que são **inserção de material ou de item de ferragem, com as imagens
+    /// dessa cópia** (os recursos inseridos no mesmo registro; ver `e_copia_do_catalogo`), na ordem
+    /// inversa, e da fila de registros a entregar ao arquivo; o contador de
     /// alterações volta ao que era quando nada fica. Se o histórico de desfazer mudou durante
     /// `f` (uma edição aceita antes do erro), **nada é revertido**: a cópia pode estar em uso
     /// por essa edição, e tirá-la travaria o desfazer ("o registro não confere"). Os registros

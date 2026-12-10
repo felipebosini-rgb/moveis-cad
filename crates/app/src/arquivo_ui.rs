@@ -141,8 +141,9 @@ async fn escolher_projeto_para_abrir() -> Option<PathBuf> {
         return Some(c);
     }
     rfd::AsyncFileDialog::new()
-        .set_title("Abrir projeto")
+        .set_title("Abrir projeto ou IFC")
         .add_filter("Projeto Axiordos Arq", &[EXTENSAO])
+        .add_filter("IFC", &["ifc", "ifczip", "IFC", "IFCZIP"])
         .pick_file()
         .await
         .map(|a| a.path().to_path_buf())
@@ -249,8 +250,17 @@ pub fn pedir_abrir(ctx: &Ctx) {
     let lancado = slint::spawn_local(async move {
         let escolhido = escolher_projeto_para_abrir().await;
         ctx2.ocupado.set(false);
-        if let Some(caminho) = escolhido {
-            pedir(&ctx2, Depois::Abrir(caminho));
+        // Um IFC aberto por aqui entra no projeto atual, como na importação (o .axarq abre o projeto).
+        match escolhido {
+            Some(caminho) if crate::ifc_ui::e_ifc(&caminho) => {
+                ctx2.com_estado_e_janela(|app, e| {
+                    if !e.ifc.ocupado() && e.importacao.is_none() && e.leitura_em_curso.is_none() {
+                        crate::ifc_ui::comecar(app, e, caminho);
+                    }
+                });
+            }
+            Some(caminho) => pedir(&ctx2, Depois::Abrir(caminho)),
+            None => {}
         }
     });
     if lancado.is_err() {
@@ -462,7 +472,7 @@ fn comecar_abertura(app: &Janela, e: &mut Estado, tarefa: Tarefa, ao_abrir: AoAb
     if e.abertura_em_curso.is_some() {
         e.faixa = TEXTO_ABERTURA_EM_CURSO.into();
         devolver_recuperacao(app, e, tarefa, &ao_abrir, None);
-    } else if e.leitura_em_curso.is_some() {
+    } else if e.leitura_em_curso.is_some() || e.ifc.ocupado() {
         e.faixa = "Espere a importação terminar ou cancele-a antes de abrir um projeto.".into();
         devolver_recuperacao(app, e, tarefa, &ao_abrir, None);
     } else {

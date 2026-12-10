@@ -1063,6 +1063,108 @@ fn aparencia_do_material_valida_aceita_e_grava_um_arquivo_que_abre() {
     grava_e_abre_igual(&p);
 }
 
+/// Origem do acervo: licença só CC0-1.0 ou Apache-2.0, revisão 1 ou mais, id não vazio.
+#[test]
+fn origem_do_acervo_recusa_licenca_revisao_e_id_ruins() {
+    let origem = |id: &str, revisao: u32, licenca: &str| OrigemAcervo {
+        id: id.into(),
+        revisao,
+        licenca: licenca.into(),
+    };
+    let e = recusa(|tx| {
+        com_aparencia(tx, |a| {
+            a.acervo = Some(origem("ambientcg/Wood049", 1, "CC-BY-4.0"))
+        })
+    });
+    assert!(
+        matches!(&e, Erro::TextoInvalido { campo, .. } if campo == "aparencia.acervo.licenca"),
+        "{e}"
+    );
+    let e = recusa(|tx| {
+        com_aparencia(tx, |a| {
+            a.acervo = Some(origem("ambientcg/Wood049", 0, "CC0-1.0"))
+        })
+    });
+    assert!(
+        matches!(&e, Erro::ForaDaFaixa { campo, .. } if campo == "aparencia.acervo.revisao"),
+        "{e}"
+    );
+    let e = recusa(|tx| com_aparencia(tx, |a| a.acervo = Some(origem("", 1, "CC0-1.0"))));
+    assert!(
+        matches!(&e, Erro::TextoInvalido { campo, .. } if campo == "aparencia.acervo.id"),
+        "{e}"
+    );
+    let longo = "a".repeat(101);
+    let e = recusa(|tx| com_aparencia(tx, |a| a.acervo = Some(origem(&longo, 1, "CC0-1.0"))));
+    assert!(
+        matches!(&e, Erro::TextoInvalido { campo, .. } if campo == "aparencia.acervo.id"),
+        "{e}"
+    );
+    // As duas licenças do acervo são aceitas.
+    for licenca in ["CC0-1.0", "Apache-2.0"] {
+        aceita(|tx| {
+            com_aparencia(tx, |a| {
+                a.acervo = Some(origem("ambientcg/Wood049", 1, licenca))
+            })
+        });
+    }
+}
+
+/// Mapas de relevo e rugosidade citam recursos do projeto: a referência é conferida como a textura,
+/// e o recurso tem de ser imagem (png, jpg ou jpeg).
+#[test]
+fn mapas_do_material_conferem_referencia_e_extensao() {
+    let mapas = |relevo: Option<u128>, rugosidade: Option<u128>| MapasMaterial {
+        relevo: relevo.map(id::<Recurso>),
+        rugosidade: rugosidade.map(id::<Recurso>),
+    };
+    // Recurso inexistente no relevo e na rugosidade.
+    let e = recusa(|tx| com_aparencia(tx, |a| a.mapas = Some(mapas(Some(FALTA), None))));
+    referencia_inexistente(&e, "aparencia.mapas.relevo");
+    let e = recusa(|tx| com_aparencia(tx, |a| a.mapas = Some(mapas(None, Some(FALTA)))));
+    referencia_inexistente(&e, "aparencia.mapas.rugosidade");
+    // Recurso que é modelo 3D (glb), não imagem.
+    let e = recusa(|tx| com_aparencia(tx, |a| a.mapas = Some(mapas(Some(MALHA_GLB), None))));
+    assert!(
+        matches!(&e, Erro::RecursoNaoEImagem { campo, extensao, .. } if campo == "aparencia.mapas.relevo" && extensao == "glb"),
+        "{e}"
+    );
+    // A cor do material (textura) também não pode ser um glb.
+    let e = recusa(|tx| {
+        tx.alterar(id::<Material>(MDF15), |m| m.textura = Some(id(MALHA_GLB)))
+            .map(drop)
+    });
+    assert!(
+        matches!(&e, Erro::RecursoNaoEImagem { campo, .. } if campo == "textura"),
+        "{e}"
+    );
+    // Relevo e rugosidade como png (e jpg/jpeg valem igual): aceitos e o arquivo abre de novo.
+    let p = aceita(|tx| {
+        com_aparencia(tx, |a| {
+            a.acervo = Some(origem_de_teste());
+            a.mapas = Some(mapas(Some(TEXTURA), Some(TEXTURA)));
+        })
+    });
+    let m = p
+        .materiais()
+        .obter(id::<Material>(MDF15))
+        .expect("material");
+    assert_eq!(
+        m.aparencia.as_ref().and_then(|a| a.mapas.clone()),
+        Some(mapas(Some(TEXTURA), Some(TEXTURA)))
+    );
+    grava_e_abre_igual(&p);
+}
+
+/// A origem de teste: um item CC0 da revisão 2.
+fn origem_de_teste() -> OrigemAcervo {
+    OrigemAcervo {
+        id: "ambientcg/Wood049".into(),
+        revisao: 2,
+        licenca: "CC0-1.0".into(),
+    }
+}
+
 /// Confere o erro de medida de obra negativa, o objeto e o campo.
 fn numero_negativo(erro: &Erro, objeto_esperado: IdQualquer, campo_esperado: &str) {
     match erro {

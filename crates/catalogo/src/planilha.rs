@@ -42,8 +42,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
+use acervo::{Item, Manifesto};
 use modelo::{
-    FormaFerragem, ItemFerragem, Material, Medida, PerfilPuxador, RegraFuracao, TipoMaterial,
+    AparenciaMaterial, FormaFerragem, ItemFerragem, Material, Medida, OrigemAcervo, PerfilPuxador,
+    RegraFuracao, TipoMaterial,
 };
 use serde_json::Value;
 
@@ -180,6 +182,8 @@ const COLUNAS_CHAPAS: &[Coluna] = &[
         &["codigo no marcenaria app", "codigo marcenaria app"],
         false,
     ),
+    // Opcional: o id de um item do acervo (ex.: `ambientcg/Wood049`). Sem a coluna, nada muda.
+    col("aparência", &["aparencia"], false),
 ];
 
 const COLUNAS_FITAS: &[Coluna] = &[
@@ -206,6 +210,8 @@ const COLUNAS_FITAS: &[Coluna] = &[
         &["codigo no marcenaria app", "codigo marcenaria app"],
         false,
     ),
+    // Opcional: o id de um item do acervo. Fita sem a sua herda a da chapa com que combina.
+    col("aparência", &["aparencia"], false),
 ];
 
 const COLUNAS_FERRAGENS: &[Coluna] = &[
@@ -538,8 +544,13 @@ fn ler_mm(celula: &Celula) -> Result<f64, String> {
 // ------------------------------------------------------------------ leitura das abas
 
 /// Lê a planilha e devolve o catálogo novo (as revisões e as conferências já calculadas contra
-/// `atual`), ou a recusa inteira.
-pub fn ler(bytes: &[u8], atual: &CatalogoDaEmpresa) -> Result<PlanilhaLida, ErroPlanilha> {
+/// `atual`), ou a recusa inteira. `acervo` é o manifesto do acervo instalado (`None` se não há): a
+/// coluna "Aparência" precisa dele para conferir os ids.
+pub fn ler(
+    bytes: &[u8],
+    atual: &CatalogoDaEmpresa,
+    acervo: Option<&Manifesto>,
+) -> Result<PlanilhaLida, ErroPlanilha> {
     let pasta = xlsx::ler(bytes, &Limites::default())?;
     let aba_chapas = pasta
         .aba(ABA_CHAPAS)
@@ -610,6 +621,7 @@ pub fn ler(bytes: &[u8], atual: &CatalogoDaEmpresa) -> Result<PlanilhaLida, Erro
         let refilo = l.medida(6, 0.0, 100.0, true).or(Some(Medida::ZERO));
         let cor = l.cor(7);
         let externos = l.codigos_externos(8);
+        let aparencia = aparencia_do_acervo(&mut l, 9, acervo);
         for (c, v) in [(2, espessura), (3, comprimento), (4, largura)] {
             if v.is_none() && l.celula(c).is_none() {
                 l.erro(c, "está vazia");
@@ -635,7 +647,7 @@ pub fn ler(bytes: &[u8], atual: &CatalogoDaEmpresa) -> Result<PlanilhaLida, Erro
                 },
                 cor,
                 textura: None,
-                aparencia: None,
+                aparencia: aparencia.flatten().map(aparencia_de_item),
             },
         ));
     }
@@ -662,6 +674,7 @@ pub fn ler(bytes: &[u8], atual: &CatalogoDaEmpresa) -> Result<PlanilhaLida, Erro
         let cor = l.cor(4);
         let combina = l.texto(5, false);
         let externos = l.codigos_externos(6);
+        let aparencia = aparencia_do_acervo(&mut l, 7, acervo);
         for (c, v) in [(2, largura), (3, espessura)] {
             if v.is_none() && l.celula(c).is_none() {
                 l.erro(c, "está vazia");
@@ -685,7 +698,7 @@ pub fn ler(bytes: &[u8], atual: &CatalogoDaEmpresa) -> Result<PlanilhaLida, Erro
                 },
                 cor,
                 textura: None,
-                aparencia: None,
+                aparencia: aparencia.flatten().map(aparencia_de_item),
             },
         ));
     }
@@ -774,6 +787,26 @@ pub fn ler(bytes: &[u8], atual: &CatalogoDaEmpresa) -> Result<PlanilhaLida, Erro
         ));
     }
 
+    // Fita sem aparência própria herda a da chapa com que combina, quando a chapa tem a do acervo.
+    let aparencias_das_chapas: BTreeMap<String, AparenciaMaterial> = materiais
+        .iter()
+        .filter(|(_, _, m)| m.e_chapa())
+        .filter_map(|(_, _, m)| m.aparencia.clone().map(|a| (m.codigo.clone(), a)))
+        .collect();
+    for (_, _, m) in &mut materiais {
+        if m.aparencia.is_some() {
+            continue;
+        }
+        if let TipoMaterial::Fita {
+            combina_com: Some(chapa),
+            ..
+        } = &m.tipo
+            && let Some(a) = aparencias_das_chapas.get(chapa)
+        {
+            m.aparencia = Some(a.clone());
+        }
+    }
+
     // Códigos repetidos, fita sem chapa, e a conferência do modelo do projeto (medidas das
     // regras). Só depois de ler tudo: o erro de uma linha não esconde o das outras.
     let mut vistos: BTreeMap<&str, usize> = BTreeMap::new();
@@ -852,6 +885,77 @@ pub fn ler(bytes: &[u8], atual: &CatalogoDaEmpresa) -> Result<PlanilhaLida, Erro
     };
     herdar_do_atual(&mut catalogo, atual);
     Ok(PlanilhaLida { catalogo, avisos })
+}
+
+/// O que a recusa de uma célula "Aparência" com texto livre diz à pessoa (planilha antiga).
+const AVISO_COLUNA_APARENCIA: &str = "a coluna \"Aparência\" agora recebe o código de um item do \
+     acervo (ex.: ambientcg/Wood049); se esta planilha é antiga e a coluna tem outro texto, \
+     apague ou renomeie a coluna";
+
+/// A coluna "Aparência": o id de um item do acervo. Célula vazia: `Some(None)` (sem aparência do
+/// acervo). Preenchida: tem de existir no manifesto instalado e ser de categoria de material; senão a
+/// linha é recusada (`None`, com o erro anotado). Sem acervo instalado, a coluna preenchida é erro.
+fn aparencia_do_acervo<'m>(
+    l: &mut Linha<'_>,
+    coluna: usize,
+    acervo: Option<&'m Manifesto>,
+) -> Option<Option<&'m Item>> {
+    let Some(id) = l.texto(coluna, false) else {
+        return Some(None);
+    };
+    // Texto sem a forma `fonte/codigo` é, quase sempre, a coluna "Aparência" de uma planilha antiga
+    // (de antes de ela receber o código do acervo): a mensagem diz o que a coluna é agora.
+    let sem_forma_de_codigo = !id.contains('/');
+    let Some(manifesto) = acervo else {
+        let motivo = if sem_forma_de_codigo {
+            format!("o acervo não está instalado; {AVISO_COLUNA_APARENCIA}")
+        } else {
+            "o acervo não está instalado".to_owned()
+        };
+        l.erro(coluna, motivo);
+        return None;
+    };
+    match manifesto.itens.iter().find(|item| item.id == id) {
+        None => {
+            let motivo = if sem_forma_de_codigo {
+                format!("{id:?} não é código de item do acervo; {AVISO_COLUNA_APARENCIA}")
+            } else {
+                format!("aparência {id:?} não existe no acervo instalado")
+            };
+            l.erro(coluna, motivo);
+            None
+        }
+        Some(item) if !item.categoria.e_material() => {
+            l.erro(
+                coluna,
+                format!(
+                    "aparência {id:?} não é de material (é {}); só material tem aparência",
+                    item.categoria.nome()
+                ),
+            );
+            None
+        }
+        Some(item) => Some(Some(item)),
+    }
+}
+
+/// A aparência que uma cópia do catálogo leva do item do acervo: a origem (id, revisão e licença), o
+/// tamanho físico e os valores (rugosidade, metal, transparência). As imagens não vêm aqui: só entram
+/// no projeto ao copiar o material.
+fn aparencia_de_item(item: &Item) -> AparenciaMaterial {
+    let valores = item.valores;
+    AparenciaMaterial {
+        acervo: Some(OrigemAcervo {
+            id: item.id.clone(),
+            revisao: item.revisao,
+            licenca: item.licenca.clone(),
+        }),
+        tamanho_mm: item.tamanho_mm,
+        rugosidade: valores.and_then(|v| v.rugosidade),
+        metalico: valores.and_then(|v| v.metal),
+        transparencia: valores.and_then(|v| v.transparencia),
+        ..AparenciaMaterial::default()
+    }
 }
 
 /// Revisão e conferência: o que já existe no catálogo atual com o mesmo código fica com a
@@ -1259,8 +1363,8 @@ fn cabecalho(colunas: &[Coluna]) -> Vec<Celula> {
     colunas.iter().map(|c| txt(c.titulo)).collect()
 }
 
-const LARGURAS_CHAPAS: &[f64] = &[16.0, 28.0, 15.0, 17.0, 14.0, 18.0, 12.0, 26.0, 24.0];
-const LARGURAS_FITAS: &[f64] = &[16.0, 28.0, 14.0, 15.0, 26.0, 30.0, 24.0];
+const LARGURAS_CHAPAS: &[f64] = &[16.0, 28.0, 15.0, 17.0, 14.0, 18.0, 12.0, 26.0, 24.0, 22.0];
+const LARGURAS_FITAS: &[f64] = &[16.0, 28.0, 14.0, 15.0, 26.0, 30.0, 24.0, 22.0];
 const LARGURAS_FERRAGENS: &[f64] = &[16.0, 28.0, 16.0, 10.0, 24.0, 48.0, 30.0, 18.0, 24.0];
 
 fn montar(chapas: &[Vec<Celula>], fitas: &[Vec<Celula>], ferragens: &[Vec<Celula>]) -> Vec<u8> {
@@ -1420,10 +1524,61 @@ pub fn modelo_em_branco() -> Vec<u8> {
     montar(&chapas, &fitas, &ferragens)
 }
 
+/// A célula "Aparência" do material: o id do item do acervo, quando a cópia tem origem nele.
+fn aparencia_celula(m: &Material) -> Celula {
+    m.aparencia
+        .as_ref()
+        .and_then(|a| a.acervo.as_ref())
+        .map(|origem| txt(&origem.id))
+        .unwrap_or_default()
+}
+
+/// A célula "Aparência" de uma fita. Fica vazia quando a aparência da fita é a mesma da chapa com
+/// que ela combina: a leitura só herda essa aparência quando a célula está vazia, então preencher
+/// a célula congelaria a herança (a mudança de aparência da chapa deixaria de chegar à fita).
+fn aparencia_celula_da_fita(
+    catalogo: &CatalogoDaEmpresa,
+    m: &Material,
+    combina_com: Option<&str>,
+) -> Celula {
+    let herdada = combina_com
+        .and_then(|codigo| catalogo.materiais.iter().find(|c| c.codigo == codigo))
+        .is_some_and(|chapa| chapa.aparencia.is_some() && chapa.aparencia == m.aparencia);
+    if herdada {
+        Celula::default()
+    } else {
+        aparencia_celula(m)
+    }
+}
+
+/// Se o material tem tamanho ou valores (rugosidade, metal, transparência) diferentes dos que o
+/// item do acervo instalado daria. A planilha não leva esses valores: ao reler, valem os do acervo.
+fn ajustado_fora_do_acervo(m: &Material, acervo: Option<&Manifesto>) -> bool {
+    let (Some(aparencia), Some(manifesto)) = (&m.aparencia, acervo) else {
+        return false;
+    };
+    let Some(origem) = &aparencia.acervo else {
+        return false;
+    };
+    let Some(item) = manifesto.itens.iter().find(|item| item.id == origem.id) else {
+        return false;
+    };
+    let do_acervo = aparencia_de_item(item);
+    aparencia.tamanho_mm != do_acervo.tamanho_mm
+        || aparencia.rugosidade != do_acervo.rugosidade
+        || aparencia.metalico != do_acervo.metalico
+        || aparencia.transparencia != do_acervo.transparencia
+}
+
 /// O catálogo atual como planilha (para editar e importar de novo). O segundo valor lista o
 /// que a planilha **não** consegue carregar (tabelas de regra diferentes do valor inicial,
-/// textura por arquivo, aparência do render): importar essa planilha devolveria o valor inicial.
-pub fn exportar(catalogo: &CatalogoDaEmpresa) -> (Vec<u8>, Vec<String>) {
+/// textura por arquivo, aparência do render, ajustes de tamanho e valores em relação ao acervo):
+/// importar essa planilha devolveria o valor inicial. `acervo` é o manifesto instalado (`None` se
+/// não há), para avisar dos ajustes.
+pub fn exportar(
+    catalogo: &CatalogoDaEmpresa,
+    acervo: Option<&Manifesto>,
+) -> (Vec<u8>, Vec<String>) {
     let mut avisos = Vec::new();
     let mut chapas = vec![cabecalho(COLUNAS_CHAPAS)];
     let mut fitas = vec![cabecalho(COLUNAS_FITAS)];
@@ -1434,10 +1589,25 @@ pub fn exportar(catalogo: &CatalogoDaEmpresa) -> (Vec<u8>, Vec<String>) {
                 m.codigo
             ));
         }
-        if m.aparencia.is_some() {
+        // A origem no acervo vai na coluna "Aparência"; o resto (tamanho e valores) vem do manifesto
+        // ao reler. Só o que a planilha não diz (padrão, reflexo, mapas, ou aparência sem origem) avisa.
+        if let Some(a) = &m.aparencia
+            && (a.acervo.is_none()
+                || a.padrao.is_some()
+                || a.reflexo.is_some()
+                || a.mapas.is_some())
+        {
             avisos.push(format!(
                 "O material {:?} tem aparência do render (padrão, rugosidade, metal), que a \
                  planilha não carrega",
+                m.codigo
+            ));
+        }
+        if !matches!(m.tipo, TipoMaterial::Outro) && ajustado_fora_do_acervo(m, acervo) {
+            avisos.push(format!(
+                "O material {:?} tem tamanho ou valores de aparência (rugosidade, metal, \
+                 transparência) diferentes dos do acervo instalado: a planilha não os leva, e ao \
+                 reler valem os do acervo",
                 m.codigo
             ));
         }
@@ -1458,6 +1628,7 @@ pub fn exportar(catalogo: &CatalogoDaEmpresa) -> (Vec<u8>, Vec<String>) {
                 num(mm_texto(*refilo)),
                 cor_texto(m.cor),
                 externo(&m.codigos_externos),
+                aparencia_celula(m),
             ]),
             TipoMaterial::Fita {
                 largura,
@@ -1471,6 +1642,7 @@ pub fn exportar(catalogo: &CatalogoDaEmpresa) -> (Vec<u8>, Vec<String>) {
                 cor_texto(m.cor),
                 combina_com.as_deref().map(txt).unwrap_or_default(),
                 externo(&m.codigos_externos),
+                aparencia_celula_da_fita(catalogo, m, combina_com.as_deref()),
             ]),
             TipoMaterial::Outro => avisos.push(format!(
                 "O material {:?} não é chapa nem fita e não vai para a planilha",
@@ -1527,6 +1699,71 @@ mod testes {
         assert_eq!(normalizar("Tem veio (sim/não)"), "tem veio");
         assert_eq!(normalizar("Peças por unidade"), "pecas por unidade");
         assert_eq!(normalizar("Dobradiça-caneco"), "dobradica caneco");
+    }
+
+    #[test]
+    fn fita_que_so_herda_a_aparencia_da_chapa_deixa_a_celula_vazia() {
+        let origem = || OrigemAcervo {
+            id: "ambientcg/Wood049".into(),
+            revisao: 1,
+            licenca: "CC0-1.0".into(),
+        };
+        let aparencia_da_chapa = AparenciaMaterial {
+            acervo: Some(origem()),
+            ..AparenciaMaterial::default()
+        };
+        let material =
+            |codigo: &str, tipo: TipoMaterial, aparencia: Option<AparenciaMaterial>| Material {
+                nome: codigo.into(),
+                codigo: codigo.into(),
+                revisao: 1,
+                codigos_externos: BTreeMap::new(),
+                tipo,
+                cor: None,
+                textura: None,
+                aparencia,
+            };
+        let chapa = material(
+            "CARV",
+            TipoMaterial::Chapa {
+                espessura: Medida::de_mm(18.0).unwrap(),
+                comprimento: Medida::de_mm(2750.0).unwrap(),
+                largura: Medida::de_mm(1830.0).unwrap(),
+                tem_veio: true,
+                refilo: Medida::de_mm(0.0).unwrap(),
+            },
+            Some(aparencia_da_chapa.clone()),
+        );
+        let fita_herdada = material(
+            "FITA-C",
+            TipoMaterial::Fita {
+                largura: Medida::de_mm(22.0).unwrap(),
+                espessura: Medida::de_mm(1.0).unwrap(),
+                combina_com: Some("CARV".into()),
+            },
+            Some(aparencia_da_chapa.clone()),
+        );
+        // A fita tem aparência própria (rugosidade diferente): a célula leva o id, para não herdar.
+        let aparencia_propria = AparenciaMaterial {
+            rugosidade: Some(0.2),
+            ..aparencia_da_chapa.clone()
+        };
+        let fita_propria = material(
+            "FITA-P",
+            TipoMaterial::Fita {
+                largura: Medida::de_mm(22.0).unwrap(),
+                espessura: Medida::de_mm(1.0).unwrap(),
+                combina_com: Some("CARV".into()),
+            },
+            Some(aparencia_propria.clone()),
+        );
+        let catalogo = CatalogoDaEmpresa {
+            materiais: vec![chapa, fita_herdada.clone(), fita_propria.clone()],
+            ..CatalogoDaEmpresa::default()
+        };
+        let com_chapa = |m: &Material| aparencia_celula_da_fita(&catalogo, m, Some("CARV"));
+        assert_eq!(com_chapa(&fita_herdada), Celula::default());
+        assert_eq!(com_chapa(&fita_propria), txt("ambientcg/Wood049"));
     }
 
     fn mm(texto: &str, e_texto: bool) -> Result<f64, String> {

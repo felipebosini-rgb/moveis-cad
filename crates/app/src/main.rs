@@ -19,6 +19,13 @@
 
 mod abertura_fundo;
 mod abertura_gpu;
+#[cfg(test)]
+mod acervo_aparencia_teste;
+mod acervo_app;
+mod acervo_tela;
+#[cfg(test)]
+mod acervo_teste;
+mod acervo_ui;
 mod arquivo_ui;
 #[cfg(test)]
 mod cabideiro_teste;
@@ -32,6 +39,7 @@ mod edicao_movel_ui;
 mod exportacao_ui;
 mod formato;
 mod gaveteiro_ui;
+mod ifc_ui;
 mod imagem_ui;
 mod importacao_fundo;
 mod importacao_ui;
@@ -134,6 +142,8 @@ struct Estado {
     trava_perdida_pendente: Option<Option<String>>,
     /// A tela de importação aberta (o modelo já lido e medido; o projeto ainda não mudou).
     importacao: Option<TelaDeImportacao>,
+    /// A importação de IFC (leitura em segundo plano e a tela de níveis e diferenças).
+    ifc: ifc_ui::EstadoIfc,
     /// O segundo `Renderizador`, o da prévia 3D da tela de importação.
     render_previa: Option<Renderizador>,
     /// Versão da cena da prévia que o `render_previa` tem (0 = nenhuma).
@@ -155,6 +165,8 @@ struct Estado {
     recuperacoes_adiadas: bool,
     /// O catálogo da empresa em uso e a tela dele.
     catalogo: catalogo_ui::EstadoDoCatalogo,
+    /// A tela do acervo e os créditos (PR 3).
+    acervo: acervo_ui::EstadoDoAcervo,
     /// O painel "Propriedades do móvel" da bandeja direita.
     painel_movel: movel_ui::EstadoDoPainel,
     painel_peca: peca_ui::EstadoDaPeca,
@@ -475,6 +487,8 @@ fn redesenhar(app: &Janela, e: &mut Estado) {
     let eventos = e.projeto.drenar();
     arquivo_ui::tratar_eventos(app, e, eventos);
     sincronizar(app, e);
+    // O que se pode aplicar na tela do acervo depende do projeto: um desfazer ou refazer muda isso.
+    acervo_ui::atualizar_se_aberta(app, e);
     app.window().request_redraw();
 }
 
@@ -689,13 +703,15 @@ async fn escolher_modelo() -> Option<PathBuf> {
     // O .skp entra no filtro só com a feature `skp` (o leitor de .skp, ver `Cargo.toml`).
     // "FBX" em maiúsculo: o filtro do GTK diferencia maiúsculas fora do Windows, e arquivos
     // vindos do Windows costumam ter a extensão em maiúsculo. A detecção já ignora o caso.
-    let mut extensoes = vec!["glb", "gltf", "obj", "dae", "3ds", "fbx", "FBX"];
+    let mut extensoes = vec![
+        "glb", "gltf", "obj", "dae", "3ds", "fbx", "FBX", "ifc", "IFC", "ifczip", "IFCZIP",
+    ];
     if cfg!(feature = "skp") {
         extensoes.extend(["skp", "SKP"]);
     }
     rfd::AsyncFileDialog::new()
-        .set_title("Importar modelo 3D")
-        .add_filter("Modelos 3D", extensoes.as_slice())
+        .set_title("Importar modelo 3D ou IFC")
+        .add_filter("Modelos 3D e IFC", extensoes.as_slice())
         .pick_file()
         .await
         .map(|arquivo| arquivo.path().to_path_buf())
@@ -705,6 +721,11 @@ async fn escolher_modelo() -> Option<PathBuf> {
 /// projeto** até a pessoa confirmar a tela: um erro de leitura (ou do arquivo) vai para a barra
 /// de status e a tela não abre.
 fn abrir_importacao(app: &Janela, e: &mut Estado, caminho: PathBuf) {
+    // Um IFC não é modelo 3D: tem a própria tela (níveis, o que entra e o que muda).
+    if ifc_ui::e_ifc(&caminho) {
+        ifc_ui::comecar(app, e, caminho);
+        return;
+    }
     // A leitura e a medição rodam numa thread de trabalho (ver `importacao_fundo`): a janela segue
     // respondendo, e o tique abre a tela de importação quando a leitura termina. Os limites de
     // espessura de chapa vêm do padrão construtivo da sessão (`Sessao::padrao_da_empresa`).
@@ -934,6 +955,40 @@ fn desenhar_previa(app: &Janela, e: &mut Estado) {
     *previa_suja = false;
 }
 
+/// Liga os callbacks da tela de importação de IFC.
+fn ligar_ifc(app: &Janela, estado: &Compartilhado) {
+    {
+        let estado = Rc::clone(estado);
+        let fraco = app.as_weak();
+        app.global::<IfcUi>().on_alternar_nivel(move |i| {
+            if let Some(app) = fraco.upgrade() {
+                let mut e = estado.borrow_mut();
+                ifc_ui::alternar_nivel(&app, &mut e, i.max(0) as usize);
+            }
+        });
+    }
+    {
+        let estado = Rc::clone(estado);
+        let fraco = app.as_weak();
+        app.global::<IfcUi>().on_confirmar(move || {
+            if let Some(app) = fraco.upgrade() {
+                let mut e = estado.borrow_mut();
+                ifc_ui::confirmar(&app, &mut e);
+            }
+        });
+    }
+    {
+        let estado = Rc::clone(estado);
+        let fraco = app.as_weak();
+        app.global::<IfcUi>().on_cancelar(move || {
+            if let Some(app) = fraco.upgrade() {
+                let mut e = estado.borrow_mut();
+                ifc_ui::cancelar(&app, &mut e);
+            }
+        });
+    }
+}
+
 /// Liga os callbacks da tela de importação.
 fn ligar_importacao(app: &Janela, estado: &Compartilhado) {
     macro_rules! ligar_imp {
@@ -1098,6 +1153,7 @@ fn main() {
         renovada_em: Instant::now(),
         trava_perdida_pendente: None,
         importacao: None,
+        ifc: ifc_ui::EstadoIfc::default(),
         render_previa: None,
         versao_da_previa: 0,
         previa_suja: false,
@@ -1105,14 +1161,19 @@ fn main() {
         leitura_em_curso: None,
         abertura_em_curso: None,
         recuperacoes_adiadas: false,
-        catalogo: catalogo_ui::EstadoDoCatalogo::carregar(
-            configuracao_disco::pasta_de_configuracao().as_deref(),
-        ),
+        // O acervo é lido uma vez, aqui; quem precisa (a sessão, a planilha) pede a mesma cópia.
+        catalogo: {
+            let _ = acervo_app::instalado();
+            catalogo_ui::EstadoDoCatalogo::carregar(
+                configuracao_disco::pasta_de_configuracao().as_deref(),
+            )
+        },
         painel_movel: movel_ui::EstadoDoPainel::default(),
         painel_peca: peca_ui::EstadoDaPeca::default(),
         gaveteiro: gaveteiro_ui::EstadoDoGaveteiro::default(),
         correr: correr_ui::EstadoDoCorrer::default(),
         insercao: inserir_ui::EstadoDeInsercao::default(),
+        acervo: acervo_ui::EstadoDoAcervo::default(),
         imagem: imagem_ui::EstadoDaImagem::default(),
         niveis: niveis_ui::EstadoDosNiveis::default(),
         planta: planta_ui::EstadoDaPlanta::default(),
@@ -1217,12 +1278,14 @@ fn main() {
     }
 
     ligar_importacao(&app, &estado);
+    ligar_ifc(&app, &estado);
     catalogo_ui::ligar(&ctx);
     movel_ui::ligar(&ctx);
     peca_ui::ligar(&ctx);
     gaveteiro_ui::ligar(&ctx);
     correr_ui::ligar(&ctx);
     inserir_ui::ligar(&ctx);
+    acervo_ui::ligar(&ctx);
     imagem_ui::ligar(&ctx);
     ligar!(on_ponteiro, |app,
                          e,
@@ -1585,6 +1648,14 @@ fn main() {
             ctx.com_estado_e_janela(indireta_ui::tique);
         });
     }
+    // A leitura de IFC em segundo plano: a tela abre quando a leitura termina.
+    let tique_do_ifc = slint::Timer::default();
+    {
+        let ctx = ctx.clone();
+        tique_do_ifc.start(slint::TimerMode::Repeated, ifc_ui::TIQUE, move || {
+            ctx.com_estado_e_janela(ifc_ui::tique);
+        });
+    }
     // A importação em segundo plano: o painel de progresso e o resultado chegam por este tique.
     let tique_da_importacao = slint::Timer::default();
     {
@@ -1674,6 +1745,7 @@ fn main() {
                         || e.importacao.is_some()
                         || e.leitura_em_curso.is_some()
                         || e.abertura_em_curso.is_some()
+                        || e.ifc.ocupado()
                 })
                 .unwrap_or(true)
                 || ctx.ocupado.replace(true)
@@ -2318,7 +2390,10 @@ fn tratar_tecla(
     // exportação aberta, o editor por trás não recebe teclas (nem Ctrl+N/O/Z).
     if ctx
         .com_estado(|e| {
-            e.dialogo.is_some() || e.importacao.is_some() || e.abertura_em_curso.is_some()
+            e.dialogo.is_some()
+                || e.importacao.is_some()
+                || e.abertura_em_curso.is_some()
+                || e.ifc.ocupado()
         })
         .unwrap_or(true)
         || ctx

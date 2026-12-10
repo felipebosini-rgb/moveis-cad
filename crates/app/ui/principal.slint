@@ -11,8 +11,10 @@ import {
 import { Exportacao, TelaExportacao } from "exportacao.slint";
 export { Exportacao, LinhaExportacao, EdicaoPerfil } from "exportacao.slint";
 import { TelaImportacao, ImportacaoUi, LinhaImpUi } from "importacao.slint";
+import { TelaIfc, IfcUi, NivelIfcUi } from "ifc.slint";
 import { TelaCatalogo, CatalogoUi, LinhaCatUi } from "catalogo.slint";
 import { TelaInserir, InserirUi, CampoInserirUi } from "inserir.slint";
+import { TelaAcervo, TelaCreditos, AcervoUi, ItemAcervoUi, DetalheAcervoUi, CreditosUi, LinhaCreditoUi } from "acervo.slint";
 import { TelaElevacao } from "edicao_movel.slint";
 import {
     PranchaUi, LinhaPranchaUi, LinhaVistaUi, CampoCarimboUi, LinhaTabelaUi, LinhaPenaUi, LinhaMarcaUi,
@@ -28,7 +30,7 @@ import { PainelDoGaveteiro, GaveteiroUi, OpcaoGaveteiroUi, CampoGaveteiroUi, Fre
 // A tela de importação conversa com o Rust por esta global.
 export { CorrerUi, OpcaoCorrerUi, FolhaCorrerUi }
 export { GaveteiroUi, OpcaoGaveteiroUi, CampoGaveteiroUi, FrenteGaveteiroUi, MaterialGaveteiroUi, LinhaMedidasGaveteiroUi }
-export { PecaUi, OpcaoPecaUi, CampoPecaUi, InserirUi, CampoInserirUi, ImportacaoUi, LinhaImpUi, CatalogoUi, LinhaCatUi, MovelUi, BotaoMovelUi, LinhaMovelUi, SecaoMovelUi }
+export { IfcUi, NivelIfcUi, PecaUi, OpcaoPecaUi, CampoPecaUi, InserirUi, CampoInserirUi, ImportacaoUi, LinhaImpUi, CatalogoUi, LinhaCatUi, AcervoUi, ItemAcervoUi, DetalheAcervoUi, CreditosUi, LinhaCreditoUi, MovelUi, BotaoMovelUi, LinhaMovelUi, SecaoMovelUi }
 export { PranchaUi, LinhaPranchaUi, LinhaVistaUi, CampoCarimboUi, LinhaTabelaUi, LinhaPenaUi, LinhaMarcaUi, LinhaCampoImportadoUi }
 
 export struct CampoUi {
@@ -638,6 +640,7 @@ export component Janela inherits Window {
                         ItemMenu { texto: "Chapa avulsa"; atalho: "U"; habilitado: false; }
                         SeparadorMenu { }
                         ItemMenu { texto: "Catálogo da empresa…"; ativado => { CatalogoUi.abrir-tela(); } }
+                        ItemMenu { texto: "Acervo de materiais…"; ativado => { AcervoUi.abrir-tela(); } }
                     }
                     MenuCab {
                         titulo: "Fabricação";
@@ -2108,8 +2111,10 @@ export component Janela inherits Window {
     // POR CIMA da tela de importação, senão ficam abertos e invisíveis atrás dela. Há um teste
     // que fixa esta ordem (`contratos_da_interface_no_slint`, em importacao_ui.rs).
     if ImportacaoUi.aberta: TelaImportacao { }
+    if IfcUi.aberta: TelaIfc { }
     if CatalogoUi.aberta: TelaCatalogo { }
     if InserirUi.aberta: TelaInserir { }
+    if AcervoUi.aberta: TelaAcervo { }
 
     // ---- diálogos da aba Prancha (nova prancha, exportar PDF, imprimir, tabelas de penas)
     if PranchaUi.nova-aberta: TelaNovaPrancha { }
@@ -2296,7 +2301,7 @@ export component Janela inherits Window {
     if root.mostrar-sobre: Dialogo {
         largura: 480px;
         // Com o leitor de .skp, a linha de crédito da OpenSKP e o AboutSlint pedem mais altura.
-        altura: root.leitor-skp-presente ? 480px : 440px;
+        altura: root.leitor-skp-presente ? 540px : 500px;
         Text {
             text: "Axiordos Arq";
             font-family: Paleta.titulo;
@@ -2317,6 +2322,12 @@ export component Janela inherits Window {
             wrap: word-wrap;
         }
         Text {
+            text: "Leitura de arquivos IFC pela biblioteca ifc-lite (LTplus AG), licença MPL-2.0. Código-fonte: github.com/LTplus-AG/ifc-lite.";
+            font-size: 13px;
+            color: Paleta.texto-suave;
+            wrap: word-wrap;
+        }
+        Text {
             text: "Interface construída com Slint (slint.dev), usada sob a licença Slint Royalty-free.";
             font-size: 14px;
             color: Paleta.texto-suave;
@@ -2331,9 +2342,13 @@ export component Janela inherits Window {
         AboutSlint { }
         HorizontalLayout {
             alignment: start;
+            spacing: 8px;
+            Botao { texto: "Créditos do acervo"; clicado => { CreditosUi.abrir(); } }
             Botao { texto: "Fechar"; clicado => { root.mostrar-sobre = false; } }
         }
     }
+    // Os créditos ficam por cima do Sobre (a ordem no Slint é a de desenho).
+    if CreditosUi.aberta: TelaCreditos { }
 
     // ---- exportar imagem (Realista): tamanho e passes para a IA
     if root.imagem-dialogo: Dialogo {

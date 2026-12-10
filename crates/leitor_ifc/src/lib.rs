@@ -39,6 +39,7 @@ compile_error!(
     "leitor_ifc precisa de panic = \"unwind\": a proteção contra panic da leitura usa catch_unwind"
 );
 
+pub mod conversao;
 pub mod erro;
 pub mod opcoes;
 pub mod relatorio;
@@ -63,13 +64,18 @@ use ifc_lite_geometry::resource::ExecutionAccount;
 fn descartar_diagnosticos(_mensagem: &str) {}
 
 /// Instala o destino dos diagnósticos uma vez no processo (a biblioteca aceita um só).
-fn instalar_destino_de_diagnosticos() {
+pub(crate) fn instalar_destino_de_diagnosticos() {
     static UMA_VEZ: std::sync::Once = std::sync::Once::new();
     UMA_VEZ.call_once(|| {
         set_report_sink(descartar_diagnosticos);
     });
 }
 
+pub use conversao::{
+    AvisoIfc, Comparacao, Contagem, Conversao, ErroAplicacao, MotivoReferencia, OpcoesConversao,
+    PendenteDeReferencia, ReferenciaLida, RelatorioConversao, ResumoAplicacao, TipoObjeto,
+    converter, converter_arquivo, converter_bytes,
+};
 pub use erro::{Erro, Limite};
 pub use geometria::MalhaLida;
 pub use opcoes::Opcoes;
@@ -268,28 +274,45 @@ fn ler_com(bytes: Vec<u8>, opcoes: &Opcoes, leitor: LeitorInterno) -> Resultado 
             limite: opcoes.tamanho_maximo_arquivo,
         });
     }
+    let opcoes_thread = opcoes.clone();
+    executar_protegido(
+        "leitura",
+        opcoes.leituras_simultaneas_maximas,
+        opcoes.tempo_maximo,
+        Box::new(move |cancelamento| leitor(bytes, opcoes_thread, cancelamento)),
+    )
+}
+
+/// Roda `tarefa` numa thread própria, com a mesma proteção da leitura: uma vaga do contador
+/// global (ou `Err(Ocupado)`), `catch_unwind` (panic vira `Danificado` com o texto guardado), e
+/// tempo máximo (passado ele, o chamador recebe `TempoEsgotado` e o `Cancelamento` é pedido, para
+/// a tarefa parar no próximo ponto de consulta). A conversão de [`conversao`] usa esta mesma
+/// função, então leitura e conversão dividem a vaga.
+pub(crate) fn executar_protegido<T: Send + 'static>(
+    rotulo: &'static str,
+    leituras_simultaneas_maximas: usize,
+    tempo_maximo: Duration,
+    tarefa: Box<dyn FnOnce(Arc<Cancelamento>) -> Result<T, Erro> + Send + 'static>,
+) -> Result<T, Erro> {
     // A vaga é reservada aqui e entregue à thread, que a devolve ao terminar.
-    let vaga = Vaga::reservar(opcoes.leituras_simultaneas_maximas)?;
+    let vaga = Vaga::reservar(leituras_simultaneas_maximas)?;
 
     let cancelamento = Arc::new(Cancelamento::default());
     let cancelamento_thread = Arc::clone(&cancelamento);
-    let (envio, recebimento) = mpsc::channel::<Resultado>();
-    let opcoes_thread = opcoes.clone();
+    let (envio, recebimento) = mpsc::channel::<Result<T, Erro>>();
 
     let thread = std::thread::Builder::new()
         .name("leitor_ifc".to_string())
         .stack_size(PILHA_THREAD)
         .spawn(move || {
             let vaga = vaga;
-            let resultado = catch_unwind(AssertUnwindSafe(|| {
-                leitor(bytes, opcoes_thread, cancelamento_thread)
-            }))
-            .unwrap_or_else(|carga| {
-                Err(Erro::danificado(format!(
-                    "panic na leitura: {}",
-                    texto_do_panic(carga.as_ref())
-                )))
-            });
+            let resultado = catch_unwind(AssertUnwindSafe(|| tarefa(cancelamento_thread)))
+                .unwrap_or_else(|carga| {
+                    Err(Erro::danificado(format!(
+                        "panic na {rotulo}: {}",
+                        texto_do_panic(carga.as_ref())
+                    )))
+                });
             // A vaga é devolvida ANTES de entregar o resultado.
             drop(vaga);
             // O chamador pode ter desistido (tempo esgotado): sem receptor, o resultado some.
@@ -297,21 +320,21 @@ fn ler_com(bytes: Vec<u8>, opcoes: &Opcoes, leitor: LeitorInterno) -> Resultado 
         });
     if let Err(e) = thread {
         return Err(Erro::danificado(format!(
-            "não foi possível criar a thread de leitura: {e}"
+            "não foi possível criar a thread de {rotulo}: {e}"
         )));
     }
 
-    match recebimento.recv_timeout(opcoes.tempo_maximo) {
+    match recebimento.recv_timeout(tempo_maximo) {
         Ok(resultado) => resultado,
         Err(mpsc::RecvTimeoutError::Timeout) => {
             cancelamento.cancelar();
             Err(Erro::TempoEsgotado {
-                limite: opcoes.tempo_maximo,
+                limite: tempo_maximo,
             })
         }
-        Err(mpsc::RecvTimeoutError::Disconnected) => Err(Erro::danificado(
-            "a thread de leitura terminou sem devolver resultado",
-        )),
+        Err(mpsc::RecvTimeoutError::Disconnected) => Err(Erro::danificado(format!(
+            "a thread de {rotulo} terminou sem devolver resultado"
+        ))),
     }
 }
 
@@ -484,6 +507,16 @@ pub mod interno_para_testes {
     /// Leitor que dá panic com este texto.
     pub fn leitor_com_panic(texto: &'static str) -> Leitor {
         Leitor(Box::new(move |_, _, _| panic!("{texto}")))
+    }
+
+    /// Conversão que dá panic com este texto, dentro da mesma proteção da conversão real.
+    pub fn converter_com_panic(texto: &'static str) -> Result<conversao::Conversao, Erro> {
+        executar_protegido(
+            "conversão",
+            usize::MAX,
+            Duration::from_secs(60),
+            Box::new(move |_| -> Result<conversao::Conversao, Erro> { panic!("{texto}") }),
+        )
     }
 
     /// Leitor que dá panic com uma carga que não é texto.

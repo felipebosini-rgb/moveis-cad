@@ -337,7 +337,7 @@ pub struct Sessao {
     projeto: Projeto,
     historico: Historico,
     importadas: BTreeMap<ChaveCena, importador::Cena>,
-    /// Chave de cada imagem das decorações importadas, entre montagens da cena (o FNV não se refaz).
+    /// Chave de cada imagem das decorações importadas e das fotos e mapas do catálogo, entre montagens da cena (o FNV não se refaz).
     chaves_das_texturas: vista3d::ChavesDasTexturas,
     arquivos: BTreeMap<String, ArquivosDoRecurso>,
     camera: Camera,

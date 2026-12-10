@@ -517,6 +517,7 @@ mod testes {
             };
             let f =
                 foto_para_gpu(&ImagemDoCatalogo::nova(png_cinza(8, 8, 200)), &mapas, 64).unwrap();
+            assert!(f.rugosidade_absoluta);
             assert!(
                 f.cor
                     .dados
@@ -542,6 +543,7 @@ mod testes {
         .unwrap();
         assert!(f.cor.dados.chunks(4).all(|p| p[3] == 128));
         assert!(f.relevo.is_none());
+        assert!(!f.rugosidade_absoluta);
     }
 
     #[test]
@@ -576,6 +578,7 @@ mod testes {
         };
         let f = foto_para_gpu(&ImagemDoCatalogo::nova(png_cinza(8, 8, 200)), &mapas, 64).unwrap();
         assert!(f.relevo.is_none());
+        assert!(!f.rugosidade_absoluta);
         assert!(f.cor.dados.chunks(4).all(|p| p[3] == 128));
         // A própria foto ruim continua sendo erro (a textura cai na cor do material).
         let foto_ruim = ImagemDoCatalogo::nova(b"lixo".to_vec());

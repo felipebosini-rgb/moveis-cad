@@ -8,10 +8,10 @@
 //!   referência, só com o `centro` deslocado pela diferença de translação. Matriz diferente é outra
 //!   medição.
 //! - **Orçamento, não erro.** `max_triangulos_medidos` conta o trabalho de medição (os triângulos
-//!   medidos de fato) e a saída (os índices de corpos que cada nó recebe, cópias inclusive). Cópia
-//!   de corpo único custa zero. O custo mínimo de uma malha confere antes da transformação e da
-//!   separação. Ao estourar, a medição para: o nó que não coube e os seguintes com malha ficam sem
-//!   candidata, e a cena sai com [`MedicaoIncompleta`].
+//!   medidos de fato) e a saída (os índices de corpos que cada nó recebe, cópias inclusive, mais
+//!   [`CUSTO_POR_CORPO`] por corpo). Cópia de corpo único custa zero. O custo mínimo de uma malha
+//!   confere antes da transformação e da separação. Ao estourar, a medição para: o nó que não
+//!   coube e os seguintes com malha ficam sem candidata, e a cena sai com [`MedicaoIncompleta`].
 //! - **Cancelamento e progresso.** Cada nó com malha confere o cancelamento e avança o progresso
 //!   (etapa "Analisando peças").
 
@@ -27,6 +27,13 @@ const ETAPA: &str = "Analisando peças";
 /// bits exatos, para que só matrizes idênticas casem).
 type Chave = (usize, u64, [u64; 9]);
 
+/// Custo fixo, em unidades do orçamento, de cada [`Corpo`] guardado, além dos seus índices. Um
+/// corpo ocupa cerca de 224 bytes fixos (o `Vec` de índices, a candidata e a alocação); uma
+/// unidade é um índice de 8 bytes. Com 32, um corpo de um triângulo só custa 33 unidades (~264
+/// bytes), e o orçamento deixa de crescer só pela contagem de índices, que deixava corpos
+/// minúsculos repetidos em muitos nós sem teto de memória.
+const CUSTO_POR_CORPO: usize = 32;
+
 /// O que se mediu de um nó: a referência que as cópias reaproveitam.
 struct Medido {
     /// Translação da matriz global do nó de referência (unidades do arquivo).
@@ -35,8 +42,9 @@ struct Medido {
     candidata: Option<Candidata>,
     /// Os corpos (índices dos triângulos e medição), quando são dois ou mais.
     corpos: Vec<(Vec<usize>, Option<Candidata>)>,
-    /// Quantos índices de triângulos os corpos ocupam (zero com um corpo só). Cada nó que recebe
-    /// esta medição paga isto do orçamento, cópia do cache inclusive.
+    /// Quanto os corpos custam no orçamento: cada índice de triângulo mais [`CUSTO_POR_CORPO`] por
+    /// corpo (zero com um corpo só). Cada nó que recebe esta medição paga isto, cópia do cache
+    /// inclusive.
     atribuidos: usize,
 }
 
@@ -137,13 +145,16 @@ fn parada_no(
     }
 }
 
-/// Quantos índices de triângulos os corpos de uma separação ocupam (zero com um corpo só, que
-/// não guarda índices).
+/// Quanto os corpos de uma separação custam no orçamento: cada índice de triângulo mais
+/// [`CUSTO_POR_CORPO`] por corpo (zero com um corpo só, que não guarda corpos).
 fn atribuidos_dos_grupos(grupos: &[Vec<usize>]) -> usize {
     if grupos.len() < 2 {
         0
     } else {
-        grupos.iter().map(Vec::len).sum()
+        grupos
+            .iter()
+            .map(|indices| indices.len() + CUSTO_POR_CORPO)
+            .sum()
     }
 }
 
@@ -168,6 +179,7 @@ fn medir_grupos(
         };
     }
     // Com vários corpos a malha inteira não é uma peça: só valem os corpos.
+    let atribuidos = atribuidos_dos_grupos(&grupos);
     let corpos: Vec<(Vec<usize>, Option<Candidata>)> = grupos
         .into_iter()
         .map(|indices| {
@@ -179,7 +191,6 @@ fn medir_grupos(
             (indices, candidata)
         })
         .collect();
-    let atribuidos: usize = corpos.iter().map(|(indices, _)| indices.len()).sum();
     Medido {
         translacao,
         candidata: None,
@@ -513,8 +524,9 @@ mod testes {
         triangulos.extend(caixa(1000.0, 500.0, 300.0, 15.0));
         let malhas = [malha(triangulos)];
         let mut opcoes = Opcoes::default();
-        // 24 triângulos na primeira conta; 48 contando os corpos.
-        opcoes.limites.max_triangulos_medidos = 47;
+        // 24 triângulos medidos na primeira conta; mais 2 corpos de (12 índices + 32 do custo fixo
+        // do corpo) = 112 no total.
+        opcoes.limites.max_triangulos_medidos = 111;
         let mut nos = [no_com_malha(0)];
         let incompleta = medir_nos_com(
             &mut nos,
@@ -528,7 +540,7 @@ mod testes {
         .unwrap();
         assert_eq!(incompleta.nos_sem_medir, 1);
         assert!(nos[0].corpos.is_empty());
-        opcoes.limites.max_triangulos_medidos = 48;
+        opcoes.limites.max_triangulos_medidos = 112;
         let inteira = medir_nos_com(
             &mut nos,
             &malhas,
@@ -568,12 +580,27 @@ mod testes {
             .collect()
     }
 
+    /// Um triângulo pequeno e isolado, em `(x, 0, 0)` (1 mm de lado).
+    fn triangulo_pequeno(i: usize) -> Triangulo {
+        let x = i as f64 * 10.0;
+        Triangulo {
+            posicoes: [[x, 0.0, 0.0], [x + 1.0, 0.0, 0.0], [x, 1.0, 0.0]],
+            uvs: None,
+            material: None,
+        }
+    }
+
+    /// Separação de triângulos soltos: cada triângulo é um corpo.
+    fn triangulos_soltos(triangulos: &[Triangulo], _: &Tolerancias) -> Vec<Vec<usize>> {
+        (0..triangulos.len()).map(|i| vec![i]).collect()
+    }
+
     #[test]
-    fn copias_de_malha_com_muitos_corpos_gastam_orcamento_e_param_sem_estourar_memoria() {
+    fn copias_de_malha_com_muitos_corpos_gastam_orcamento_e_param_com_corpos_contados() {
         // Probe do parecer: 400 peças soltas (4.800 triângulos) em 5.000 nós com a mesma rotação.
-        // Cada cópia recebe os índices dos 400 corpos, então o orçamento de 20 M de triângulos
-        // acaba antes do fim. A medição tem de parar com `medicao_incompleta`, sem erro, e o total
-        // de índices guardados nos nós não passa do orçamento.
+        // Cada cópia recebe os 400 corpos (com o custo fixo de cada um), então o orçamento de 20
+        // milhões acaba antes do fim. A medição tem de parar com `medicao_incompleta`, sem erro, e
+        // o número de corpos guardados nos nós não passa do que o orçamento paga.
         let mut triangulos = Vec::new();
         for i in 0..400 {
             triangulos.extend(caixa(i as f64 * 1000.0, 600.0, 400.0, 18.0));
@@ -591,17 +618,46 @@ mod testes {
             caixas_soltas,
         )
         .unwrap()
-        .expect("o orçamento de triângulos tem de parar a medição");
+        .expect("o orçamento tem de parar a medição");
         assert_eq!(incompleta.limite, limite);
-        let guardados: usize = nos
-            .iter()
-            .flat_map(|n| n.corpos.iter())
-            .map(|c| c.triangulos.len())
-            .sum();
-        assert!(guardados <= limite, "{guardados} índices guardados");
+        // Cada corpo custa pelo menos 33 unidades (1 índice + 32 do custo fixo).
+        let corpos: usize = nos.iter().map(|n| n.corpos.len()).sum();
+        assert!(corpos * 33 <= limite, "{corpos} corpos guardados");
         let medidos = nos.iter().filter(|n| !n.corpos.is_empty()).count();
         assert_eq!(incompleta.nos_sem_medir, 5000 - medidos);
         assert!(medidos > 0 && medidos < 5000);
+    }
+
+    #[test]
+    fn triangulos_soltos_em_muitos_nos_param_com_corpos_limitados() {
+        // Caso do parecer (N1): 200 triângulos soltos, um corpo cada, em 100 mil nós com a mesma
+        // rotação (um glTF de poucos MB). Sem o custo fixo por corpo, a conta dava 20 milhões de
+        // índices e cerca de 20 milhões de corpos (4,5 GB de memória). Agora a medição para cedo,
+        // com `medicao_incompleta`, e o número de corpos guardados fica dentro do orçamento: cada
+        // corpo de um triângulo custa 33 unidades (1 índice + 32 do custo fixo), então no máximo
+        // 20 milhões / 33 corpos, cerca de 606 mil.
+        let triangulos: Vec<Triangulo> = (0..200).map(triangulo_pequeno).collect();
+        let malhas = [malha(triangulos)];
+        let mut nos: Vec<No> = (0..100_000).map(|_| no_com_malha(0)).collect();
+        let opcoes = Opcoes::default();
+        let limite = opcoes.limites.max_triangulos_medidos;
+        let incompleta = medir_nos_com(
+            &mut nos,
+            &malhas,
+            1.0,
+            &opcoes,
+            &Acompanhamento::default(),
+            triangulos_soltos,
+        )
+        .unwrap()
+        .expect("o orçamento tem de parar a medição");
+        assert_eq!(incompleta.limite, limite);
+        let corpos: usize = nos.iter().map(|n| n.corpos.len()).sum();
+        assert!(corpos * 33 <= limite, "{corpos} corpos guardados");
+        assert!(corpos > 0 && corpos <= 606_060);
+        let medidos = nos.iter().filter(|n| !n.corpos.is_empty()).count();
+        assert!(medidos > 0 && medidos < 100_000);
+        assert_eq!(incompleta.nos_sem_medir, 100_000 - medidos);
     }
 
     #[test]

@@ -14,7 +14,7 @@ use std::time::Duration;
 
 use instalador::fluxo::{
     ComponentePacote, Computador, Entrada, Estilo, Evento, Fluxo, Gesto, InstalacaoAtual, Operacao,
-    PacoteInfo,
+    PacoteInfo, TEXTO_RODAPE_CREDITOS,
 };
 use instalador::local::Escopo;
 use instalador::transacao::Relatorio;
@@ -354,7 +354,7 @@ fn capturas() -> Vec<(&'static str, Ajuste)> {
                 j.set_creditos(creditos());
                 j.set_aceite(false);
                 j.set_passos(passos(&NOMES_INSTALAR, 1));
-                j.set_rodape("Lista completa com o texto de cada licença em Ajuda › Sobre".into());
+                j.set_rodape(TEXTO_RODAPE_CREDITOS.into());
             }),
         ),
         (

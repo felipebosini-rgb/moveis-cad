@@ -99,14 +99,17 @@ pub struct Limites {
     /// conta uma vez). Padrão: 4 milhões. O mesmo valor limita o total de elementos
     /// de acessores esparsos verificados na leitura (contados a cada acessor aberto).
     pub max_triangulos_lidos: usize,
-    /// Orçamento de trabalho e de saída da medição de chapas, em triângulos. Conta duas coisas:
-    /// os triângulos de cada medição feita de fato (a malha do nó, na medição da peça inteira) e
-    /// os índices de triângulos que cada nó recebe nos seus corpos soltos. Um nó com um corpo só
-    /// não guarda índices, então a cópia dele pelo cache custa zero; uma cópia de malha com
-    /// vários corpos paga os índices de novo, porque cada nó guarda os seus. Um nó com mais de um
-    /// corpo solto conta duas vezes (na medição da malha inteira e na dos corpos). Passar do
-    /// orçamento **não é erro**: a medição para e a cena sai com
-    /// [`Cena::medicao_incompleta`]. Padrão: 20 milhões.
+    /// Orçamento de trabalho e de saída da medição de chapas, em unidades (um triângulo medido
+    /// ou um índice de triângulo guardado valem 1; cada [`Corpo`] guardado vale mais 32, pelo
+    /// custo fixo do próprio corpo). Conta três coisas: os triângulos de cada medição feita de
+    /// fato (a malha do nó, na medição da peça inteira), os índices de triângulos que cada nó
+    /// recebe nos seus corpos soltos e o custo fixo desses corpos. Um nó com um corpo só não
+    /// guarda corpos, então a cópia dele pelo cache custa zero; uma cópia de malha com vários
+    /// corpos paga tudo de novo, porque cada nó guarda os seus. Um nó com mais de um corpo solto
+    /// conta duas vezes (na medição da malha inteira e na dos corpos). Passar do orçamento
+    /// **não é erro**: a medição para e a cena sai com [`Cena::medicao_incompleta`]. Com o padrão,
+    /// a saída da medição é estimada em cerca de 160 MB no pior caso (8 bytes por unidade).
+    /// Padrão: 20 milhões.
     pub max_triangulos_medidos: usize,
 }
 

@@ -1657,7 +1657,8 @@ mod testes {
     }
 
     #[test]
-    fn creditos_tem_os_seis_do_desenho() {
+    fn creditos_tem_os_sete_do_desenho() {
+        // Confere a lista de dados; a tela mostra os sete (a captura `03-licenca-creditos` confere).
         assert_eq!(CREDITOS.len(), 7);
         assert_eq!(CREDITOS[0].nome, "Slint");
         assert_eq!(CREDITOS[5].nome, "serde_json");

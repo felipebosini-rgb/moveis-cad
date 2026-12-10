@@ -57,7 +57,8 @@ ordem importa: primeiro o pacote, depois o instalador.
    outros arquivos que o programa precisar (se houver). O `axiordos-arq.exe` é obrigatório.
    **Licença da OpenSKP (leitura de .skp, MIT):** copie também `third_party\openskp\LICENSE` para a
    pasta com o nome `LICENSE-OpenSKP.txt`. É ele que leva o aviso de copyright e o texto da licença
-   junto com o programa (a MIT exige isso nas cópias). Sem o arquivo, o pacote sai sem o aviso.
+   junto com o programa (a MIT exige isso nas cópias). Sem o arquivo, o empacotador recusa a pasta
+   e não gera o pacote.
 
 3. Gerar o pacote (use caminhos absolutos):
 

@@ -543,7 +543,9 @@ impl LimitesSaida {
 /// O que a thread precisa além dos bytes.
 struct Contexto {
     modo: Modo,
-    /// O acompanhamento de quem chamou: a montagem da cena confere o cancelamento nele e avança o progresso.
+    /// O acompanhamento de quem chamou: a thread avança o progresso nele. O cancelamento que a
+    /// montagem confere é o sinal interno (`com_sinal`), que liga com o cancelamento de quem chama,
+    /// com o prazo e com `opcoes.cancelamento`.
     acomp: Acompanhamento,
     cancelar: Arc<AtomicBool>,
     avisos: AvisosCompartilhados,

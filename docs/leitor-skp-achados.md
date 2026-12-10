@@ -280,9 +280,9 @@ Cada item do briefing, com a decisão e o número medido. Os testes e os comando
 
 - **Cache de medição.** A chave é o índice da malha, o mm por unidade (bits) e a matriz 3×3 linear (bits). Um nó que repete a malha com a mesma matriz reaproveita a medição, deslocada pelo centro.
 - **Medição de 20.000 nós** (2.000 chapas únicas de 948 triângulos, sintético, `crates/importador/tests/medicao_grande.rs`, `#[ignore]`): antes 58,14 s; depois 5,96 s (5,77 s na primeira repetição). Pico de memória de 294 MB para 301 MB, incluindo cerca de 270 MB da cena sintética.
-- **Orçamento de triângulos medidos.** Estourar `max_triangulos_medidos` não é erro: a cena traz `medicao_incompleta` (`nos_sem_medir`, `limite`). O orçamento conta os triângulos medidos de fato e os índices de corpos que cada nó recebe, cópias do cache inclusive (correção B1; cópia de corpo único não gasta, pois não guarda índices). O custo mínimo da malha confere antes da transformação e da separação (M1).
+- **Orçamento de triângulos medidos.** Estourar `max_triangulos_medidos` não é erro: a cena traz `medicao_incompleta` (`nos_sem_medir`, `limite`). O orçamento conta os triângulos medidos de fato, os índices de corpos que cada nó recebe (cópias do cache inclusive) e um custo fixo de 32 unidades por corpo (`CUSTO_POR_CORPO`, correção N1 da segunda revisão). Cópia de corpo único não gasta, pois não guarda corpos (correção B1). O custo mínimo da malha confere antes da transformação e da separação (M1).
   - Sonda da revisão (release, `/tmp/rev2-sonda`, reexecutada depois da correção): 24.200 nós de corpo único: sucesso em 5,61 s, `medicao_incompleta` None, pico de 291 MB. Na main, o mesmo caso dá `ERRO`.
-  - 400 peças soltas (4.800 triângulos) em 5.000 nós: para em 0,28 s com 835 nós sem medir, 19.992.000 índices guardados, pico de 504 MB. Em 20.000 nós: para em 0,28 s com 15.835 sem medir, pico de 516 MB. Antes da correção, o mesmo caso de 20.000 nós chegava a 2.401 MB.
+  - 400 peças soltas (4.800 triângulos) em 5.000 nós: para em 0,28 s com 835 nós sem medir, 19.992.000 índices guardados, pico de 504 MB. Em 20.000 nós: para em 0,28 s com 15.835 sem medir, pico de 516 MB. Antes da correção, o mesmo caso de 20.000 nós chegava a 2.401 MB. (Números medidos antes do custo fixo por corpo; com ele, o orçamento para antes em corpos.)
   - A tela de importação mostra o aviso (`Importacao::avisos`, "Modelo grande: …"). Ao reabrir um projeto não há aviso (pendência).
 - **Cor em sRGB (decisão revista).** `cor_base` vai em sRGB nos dois formatos. A OpenSKP guarda sRGB (byte / 255). O glTF guarda o fator linear, e o importador o converte para sRGB na leitura. Assim um cinza que é 128 em sRGB sai 128 no .skp e no glTF, no editor, na vista e no importador. Isto revoga a decisão da etapa 1 ("linear, como o glTF"). Testes atualizados: `gltf_montado.rs` (verdes em sRGB) e `gltf_exemplo.rs` (240/255).
 
@@ -316,18 +316,26 @@ Cada item do briefing, com a decisão e o número medido. Os testes e os comando
 - O filtro "Modelos 3D" inclui `skp` com a feature `skp` do app (`default = ["skp"]`, `skp = ["editor/skp"]`).
 - Sobre: "CAD de móveis sob medida." (sem a frase da etapa 1) e a linha de crédito da OpenSKP, com licença MIT, só com a feature. A frase de engenharia reversa **não está no programa** (a afirmação anterior era falsa). O item jurídico segue pendente de parecer; ver `docs/leitor-skp-licencas.md`.
 - **Não verificado:** a tela não foi vista em execução (sem captura de tela nesta etapa). A lógica tem testes em `crates/app/src/importacao_fundo.rs`.
-- **Correção I3 (instalador):** o instalador existe (`crates/instalador`). A OpenSKP entrou em `CREDITOS` (licença MIT, no fim da lista). O `LICENSE` vai na pasta do programa como `LICENSE-OpenSKP.txt`, passo 2 do README do instalador, que é o mecanismo do pacote. O rodapé da aba Créditos foi trocado por uma frase verdadeira. Não há seção "Licenças de terceiros" na tela Sobre.
+- **Correção I3 (instalador):** o instalador existe (`crates/instalador`). A OpenSKP entrou em `CREDITOS` (licença MIT, no fim da lista). O `LICENSE` vai na pasta do programa como `LICENSE-OpenSKP.txt` (passo 2 do README do instalador); desde a segunda revisão o empacotador recusa a pasta sem ele. O rodapé da aba Créditos foi trocado por uma frase verdadeira. Não há seção "Licenças de terceiros" na tela Sobre.
 - **Não verificado:** o pacote real não foi gerado nem instalado nesta etapa (sem Windows). Não foi feita captura de tela da tela Sobre nem da aba Créditos.
 
 ### Correções da revisão da etapa 2
 
-- **B1, M1:** o orçamento inclui os índices dos corpos de cada nó (cópias inclusive), e o custo mínimo da malha confere antes do trabalho caro. Teste: `copias_de_malha_com_muitos_corpos_gastam_orcamento_e_param_sem_estourar_memoria` (400 corpos em 5.000 nós) e `orcamento_confere_o_custo_minimo_antes_de_separar`.
+- **B1, M1:** o orçamento inclui os índices dos corpos de cada nó (cópias inclusive), e o custo mínimo da malha confere antes do trabalho caro. Teste: `copias_de_malha_com_muitos_corpos_gastam_orcamento_e_param_com_corpos_contados` (400 corpos em 5.000 nós) e `orcamento_confere_o_custo_minimo_antes_de_separar`.
 - **B2:** o aviso "Modelo grande: N peças não foram analisadas para virar chapa (limite de M triângulos)." vem primeiro na lista de `Importacao::avisos` (com "1 peça não foi analisada" no singular). Testes em `editor/src/importacao.rs`.
 - **I1:** veja o item 4 e o item 5 acima.
 - **I2:** veja o item 6 acima.
 - **I3:** veja o item 6 acima.
 - **I4:** esta seção e as de licenças e do leitor corrigidas; a frase de engenharia reversa e a falta de instalador deixaram de ser afirmações.
 - **M3, M4, M5, M6:** ver as decisões no código e no README da feature (cores e verso).
+
+### Correções da segunda revisão (N1 a N5)
+
+- **N1 (orçamento e corpos pequenos):** cada corpo guardado custa 32 unidades além dos seus índices (`CUSTO_POR_CORPO` em `medir.rs`). Uma unidade vale cerca de 8 bytes (um índice), então o padrão de 20 milhões fica perto de 160 MB de saída no pior caso (estimativa). Caso do parecer (200 triângulos soltos, um corpo cada, em 100 mil nós com a mesma rotação): antes, 19.999.800 corpos e cerca de 4,5 GB; agora a medição para com `medicao_incompleta`, com no máximo 606.060 corpos guardados. O pico do processo de teste em release é de 192 MB (os 100 mil nós entram nessa conta). Testes: `triangulos_soltos_em_muitos_nos_param_com_corpos_limitados` (novo) e `copias_de_malha_com_muitos_corpos_gastam_orcamento_e_param_com_corpos_contados` (renomeado; antes o nome prometia memória, e o teste só conferia índices). Os testes de orçamento exato de dois corpos passaram a 111 (para parar) e 112 (para medir). Mutação: com `CUSTO_POR_CORPO = 0`, o teste novo falha (19.999.800 corpos). O resultado sem estouro não mudou: `medir_uma_vez_por_malha_da_o_mesmo_que_medir_cada_no` continua igual.
+- **N2 (créditos na tela):** a caixa da aba Créditos (`instalador.slint`) passa a 318 px (52 px do cabeçalho e 7 linhas de 38 px) e a lista fica num `ScrollView`, que rola se a lista crescer. A captura `03-licenca-creditos` mostra os sete itens, incluindo serde_json e OpenSKP, e a caixa do aceite fica acima da linha do rodapé.
+- **N3 (LICENSE no pacote):** o empacotador (`empacotar.rs`) recusa a pasta do componente `programa` sem `LICENSE-OpenSKP.txt`, com erro `PacoteInvalido`. Não foi a leitura do pacote que mudou: pacotes antigos continuam abrindo. Testes: `pasta_do_programa_sem_licenca_openskp_nao_vira_pacote`, `pasta_do_programa_com_licenca_openskp_leva_o_arquivo_no_pacote` e `componente_que_nao_e_o_programa_nao_precisa_da_licenca`. O README (passo 2) diz isso. O rodapé "vem na pasta do programa" passa a ser verdadeiro para todo pacote gerado pelo empacotador.
+- **N4 (captura):** o teste de capturas usa `TEXTO_RODAPE_CREDITOS`, o mesmo rodapé do programa.
+- **N5 (textos e nomes):** a doc de `Contexto::acomp` (leitor_skp) descreve o sinal interno (`com_sinal`); o teste `creditos_tem_os_seis_do_desenho` virou `creditos_tem_os_sete_do_desenho`.
 
 ### Pendências que continuam
 
@@ -336,6 +344,9 @@ Cada item do briefing, com a decisão e o número medido. Os testes e os comando
 - **M7:** reabrir projeto com decoração .skp roda na thread da interface, com prazo de 30 s por recurso. Um .skp grande congela a abertura e, se passar do prazo, a decoração fica "ilegível".
 - **M8:** o teste de salvar e abrir o .skp não grava nem lê um `.axarq` de verdade. Os .skp de 2021 em diante já são zip e não estão em `JA_COMPRIMIDAS`, então são recomprimidos à toa.
 - **M9:** cópias do arquivo inteiro na memória: `leitura_de_modelo.rs` (`bytes.to_vec()` para o leitor), `ArquivosDoRecurso::principal` e os bytes da thread do app. Num .skp de 300 MB são três cópias.
+- **N6 (registrar):** a vaga do leitor volta cerca de 145 ms depois do prazo ou do cancelamento (a thread desmonta o modelo antes de soltar a vaga). Uma leitura de .skp que começa nesse intervalo recebe "Uma leitura anterior de .skp ainda está terminando…". Só acontece se a pessoa cancelar e importar outro .skp no mesmo instante (`crates/leitor_skp/src/lib.rs`, perto de 455-470).
+- **N7 (registrar):** o teste `prazo_no_meio_da_leitura_libera_a_vaga_e_a_leitura_seguinte_funciona` (`leitor_skp/tests/acompanhamento.rs`) passa com e sem a correção de prazo, porque o prazo de 300 ms cai na leitura da OpenSKP. A montagem é provada pelo teste de `opcoes.cancelamento`. Falta um teste de prazo que caia na montagem.
+- **Licenças sem texto no pacote:** Apache-2.0 (Cycles, Open Image Denoise), MIT (serde_json) e as outras da lista de créditos não têm texto empacotado. O rodapé só fala da OpenSKP. Item próprio.
 - Tela Sobre com seção "Licenças de terceiros" (texto da licença), se for o caminho escolhido em vez do arquivo no pacote.
 - Item jurídico: frase de engenharia reversa do .skp, pendente de parecer jurídico. Não foi acrescentada ao programa.
 - Gerador `SketchUp (versão X)` nos textos (etapa 1, item 3).

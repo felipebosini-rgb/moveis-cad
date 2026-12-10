@@ -276,7 +276,7 @@ impl TelaDeImportacao {
                 None => format!("{} mm por unidade", texto_mm(mm)),
             };
             return format!(
-                "Unidade: {valor}, padrão do Collada (o arquivo não diz a unidade). Confira o tamanho total."
+                "Unidade: {valor}, padrão do formato (o arquivo não diz a unidade). Confira o tamanho total."
             );
         }
         let nome = match self.importacao.nome_da_unidade() {
@@ -989,7 +989,7 @@ mod testes {
             "a tela não pode mostrar o seletor"
         );
         let texto = tela.texto_da_unidade_informada();
-        assert!(texto.contains("1 m, padrão do Collada"), "{texto}");
+        assert!(texto.contains("1 m, padrão do formato"), "{texto}");
         assert_eq!(tela.indice_da_unidade(), Some(2));
         assert!(tela.definir_unidade(0).is_err());
         assert_eq!(tela.indice_da_unidade(), Some(2));

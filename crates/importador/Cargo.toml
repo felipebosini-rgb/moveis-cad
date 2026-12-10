@@ -10,3 +10,7 @@ description = "Importador de modelos 3D do Axiordos Arq: sugere quais peças sã
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["float_roundtrip"] }
 roxmltree = "0.21"
+
+# O ufbx (FBX) só nas plataformas nativas: no wasm32 a leitura de FBX devolve um erro claro.
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+ufbx = "=0.11.7"

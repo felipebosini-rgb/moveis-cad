@@ -10,7 +10,7 @@
 use modelo::{FerragemAplicada, Id, RegraSuportePrateleira};
 
 use super::peca::Peca;
-use super::primitivas::{Vetor, caixa_orientada, cilindro, cruz, escala, unitario};
+use super::primitivas::{Vetor, caixa_orientada, cilindro, cruz, unitario};
 use super::{Desenho, Detalhe, medida_util};
 
 /// Quanto o pino passa para fora da face da lateral (mm).
@@ -54,11 +54,12 @@ pub(crate) fn desenhar(
     }
 
     // Calço: sob a face de baixo da prateleira (dois milímetros), na linha da coluna, saindo da
-    // face da lateral para dentro do vão.
+    // face da lateral para dentro do vão. `saida_movel` aponta para fora da lateral, isto é, para o
+    // vão (a face furada olha para o vão): o calço vai nesse sentido, e não para dentro da madeira.
     let (minimo, _) = prateleira.caixa_movel();
-    let para_dentro = escala(lateral.saida_movel(primeiro.face), -1.0);
+    let para_o_vao = lateral.saida_movel(primeiro.face);
     let eixo_w = [0.0, 0.0, 1.0];
-    let eixo_v = unitario(cruz(eixo_w, para_dentro))
+    let eixo_v = unitario(cruz(eixo_w, para_o_vao))
         .ok_or_else(|| "a lateral do suporte não é vertical".to_owned())?;
     let boca = lateral.boca_movel(primeiro);
     let origem: Vetor = [
@@ -68,7 +69,7 @@ pub(crate) fn desenhar(
     ];
     triangulos.extend(caixa_orientada(
         origem,
-        para_dentro,
+        para_o_vao,
         eixo_v,
         eixo_w,
         [

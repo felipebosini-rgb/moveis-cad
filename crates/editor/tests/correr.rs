@@ -8,8 +8,8 @@ use editor::{
 };
 use modelo::{
     Chave, Conteudo, FolhasDeCorrer, Frente, Id, ItemFerragem, LadoPorta, Material, Medida,
-    MontagemCorrer, Movel, Papel, Parte, RegraFuracao, Sentido, Sobreposicao, Tamanho, TipoFrente,
-    TipoMaterial, Vao,
+    MontagemCorrer, Movel, Papel, Parte, Projeto, RegraFuracao, Sentido, Sobreposicao, Tamanho,
+    TipoFrente, TipoMaterial, Vao,
 };
 use vista3d::{CenaVista, ReferenciaObjeto};
 
@@ -1009,36 +1009,45 @@ fn vista_das_portas_volta_ao_normal_ao_sair_e_entrar_de_novo() {
     assert_eq!(folhas_na_vista(&mut s), fechadas);
 }
 
-/// O nome do objeto do puxador do roupeiro na cena (ver `vista3d`: "Ferragem: {nome do item}").
-const NOME_DO_PUXADOR_NA_CENA: &str = "Ferragem: PUX-128";
-
 fn eh_ferragem_do_movel(o: &vista3d::ObjetoVista, movel: Id<Movel>) -> bool {
     matches!(o.referencia, ReferenciaObjeto::FerragemDesenhada { movel: m, .. } if m == movel)
 }
 
-/// Quantos puxadores (ferragem desenhada) o móvel tem na cena. O trilho e as ferragens internas
-/// (o grupo "Ferragens internas") também são ferragens desenhadas, mas não são puxadores.
-fn puxadores_desenhados(cena: &CenaVista, movel: Id<Movel>) -> usize {
+/// Se o objeto é uma ferragem desenhada do móvel que uma folha de correr carrega: a portadora dele
+/// é uma chapa com a chave `PortaCorrer`. O trilho (carregado pelo tampo) e as ferragens internas
+/// (sem portadora) ficam de fora. Não depende do nome do item do catálogo.
+fn carregada_por_folha(p: &Projeto, o: &vista3d::ObjetoVista, movel: Id<Movel>) -> bool {
+    eh_ferragem_do_movel(o, movel)
+        && o.portadora
+            .and_then(|c| p.obter(c))
+            .is_some_and(|c| c.chave().is_some_and(|k| k.papel == Papel::PortaCorrer))
+}
+
+/// Quantos puxadores (ferragem desenhada que uma folha carrega) o móvel tem na cena.
+fn puxadores_desenhados(s: &Sessao, cena: &CenaVista, movel: Id<Movel>) -> usize {
     cena.objetos
         .iter()
-        .filter(|o| o.nome == NOME_DO_PUXADOR_NA_CENA && eh_ferragem_do_movel(o, movel))
+        .filter(|o| carregada_por_folha(s.projeto(), o, movel))
         .count()
 }
 
 #[test]
 fn puxador_desenhado_do_roupeiro_esta_na_obra_e_na_vista_isolada() {
     let (mut s, m, _c) = com_roupeiro();
+    let obra = s.cena_da_obra();
     assert!(
-        puxadores_desenhados(&s.cena_da_obra(), m) > 0,
+        puxadores_desenhados(&s, &obra, m) > 0,
         "o puxador aparece na obra"
     );
     let (mut s, m, _c) = na_edicao_do_roupeiro();
+    let obra = s.cena_da_obra();
     assert!(
-        puxadores_desenhados(&s.cena_da_obra(), m) > 0,
+        puxadores_desenhados(&s, &obra, m) > 0,
         "a obra inteira segue com ele"
     );
+    let isolada = s.cena();
     assert!(
-        puxadores_desenhados(&s.cena(), m) > 0,
+        puxadores_desenhados(&s, &isolada, m) > 0,
         "a vista isolada também"
     );
 }
@@ -1052,7 +1061,7 @@ fn vista_abrir_leva_o_puxador_desenhado_junto_com_a_folha() {
     let puxadores: Vec<_> = antes
         .objetos
         .iter()
-        .filter(|o| o.nome == NOME_DO_PUXADOR_NA_CENA && eh_ferragem_do_movel(o, m))
+        .filter(|o| carregada_por_folha(s.projeto(), o, m))
         .collect();
     assert!(!puxadores.is_empty(), "o roupeiro tem puxador desenhado");
     // Uma folha que já cobre o vão não anda (ver `posicoes_abertas`): o puxador dela também não.
@@ -1084,9 +1093,12 @@ fn vista_abrir_leva_o_puxador_desenhado_junto_com_a_folha() {
 #[test]
 fn vista_ocultar_tira_o_puxador_desenhado_junto_com_as_folhas() {
     let (mut s, m, _c) = na_edicao_do_roupeiro();
-    assert!(puxadores_desenhados(&s.cena(), m) > 0);
+    let isolada = s.cena();
+    assert!(puxadores_desenhados(&s, &isolada, m) > 0);
     s.alternar_portas_de_correr_ocultas();
-    assert_eq!(puxadores_desenhados(&s.cena(), m), 0);
+    let isolada = s.cena();
+    assert_eq!(puxadores_desenhados(&s, &isolada, m), 0);
     // A obra inteira não muda: o projeto segue com o puxador.
-    assert!(puxadores_desenhados(&s.cena_da_obra(), m) > 0);
+    let obra = s.cena_da_obra();
+    assert!(puxadores_desenhados(&s, &obra, m) > 0);
 }

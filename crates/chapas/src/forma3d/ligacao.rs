@@ -8,6 +8,11 @@
 //! Desvio: o braço é um cilindro de 10 mm de diâmetro, e não a barra de 15 × 10 da dobradiça de
 //! caneco. A barra passaria dos 5 mm de folga da caixa de tolerância na quina das duas folhas
 //! (as folhas se encontram em ângulo reto, e a barra é larga de lado).
+//!
+//! Limitação M1 (revisão do PR 8, não corrigida aqui): o braço pode atravessar a madeira das folhas
+//! em alguns ângulos, e o aro de 2 mm da frente fixa vizinha pode ficar dentro da folga. Corrigir
+//! exige uma caixa de tolerância maior para esta ferragem, o que é uma decisão de produto e não
+//! cabe nesta correção. Os testes de `tests/ferragens_3d_geometria.rs` não afirmam o M1.
 
 use modelo::{FerragemAplicada, Id, RegraDobradicaDeLigacao};
 

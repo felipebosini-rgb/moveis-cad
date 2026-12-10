@@ -35,6 +35,10 @@ const SOBREPOSICOES_TESTADAS: usize = 42;
 /// triângulos (`dobradica.rs`, o cilindro do caneco vem antes da caixa e das barras).
 const TRIANGULOS_DO_CANECO: usize = 48;
 
+/// A coluna do cesto de canto é o primeiro cilindro do desenho, com 12 lados no completo: 4
+/// triângulos por lado.
+const TRIANGULOS_DA_COLUNA: usize = 4 * 12;
+
 fn chapa_m(codigo: &str, nome: &str, espessura_mm: i32, veio: bool) -> Material {
     Material {
         nome: nome.into(),
@@ -354,10 +358,10 @@ fn conferir(nome_caso: &str, p: &Projeto, conf: &mut Conferencia) {
             RegraFuracao::Cavilha(r) => conferir_cavilha(nome_caso, x, r, &chs, conf),
             RegraFuracao::ParafusoMontagem(r) => conferir_parafuso(nome_caso, x, r, &chs, conf),
             RegraFuracao::SuportePrateleira(_) => conferir_suporte(nome_caso, x, &chs, conf),
-            RegraFuracao::Pistao(_) => conferir_pistao(nome_caso, x, &chs, conf),
-            RegraFuracao::Trilho(r) => conferir_trilho(nome_caso, x, r, &chs, conf),
-            RegraFuracao::FerragemDeCanto(_) => conferir_canto(nome_caso, p, x, f, &chs, conf),
-            // A ligação só tem o desenho conferido pelo teste de cima (sem reserva, sem aviso).
+            RegraFuracao::Pistao(_) => conferir_pistao(nome_caso, p, x, &chs, conf),
+            RegraFuracao::Trilho(r) => conferir_trilho(nome_caso, p, x, r, &chs, conf),
+            RegraFuracao::FerragemDeCanto(r) => conferir_canto(nome_caso, p, x, r, &chs, conf),
+            RegraFuracao::DobradicaDeLigacao(_) => conferir_ligacao(nome_caso, x, &chs, conf),
             _ => {}
         }
     }
@@ -650,6 +654,216 @@ fn puxador_numa_frente_com_a_face_principal_para_dentro_sai_do_lado_de_fora() {
     assert!(conf.problemas.is_empty(), "{}", conf.problemas.join("\n"));
 }
 
+/// Os desenhos (um por ferragem) de canto de um projeto, no detalhe dado.
+fn desenhos_de_canto(p: &Projeto, detalhe: Detalhe) -> Vec<DesenhoFerragem> {
+    desenhar_ferragens(p, detalhe)
+        .individuais
+        .into_iter()
+        .filter(|x| {
+            p.obter(x.ferragem)
+                .and_then(|f| p.obter(f.item))
+                .is_some_and(|i| matches!(i.regra, RegraFuracao::FerragemDeCanto(_)))
+        })
+        .collect()
+}
+
+/// O canto mágico do balcão cego (o caso do B1 da revisão): as bandejas ficam no vão do trecho,
+/// encostadas na lateral furada, sem sair pela frente nem atravessar a lateral do outro trecho.
+#[test]
+fn canto_magico_do_balcao_cego_fica_no_vao_do_trecho() {
+    let mut s = Sessao::nova();
+    s.inserir_movel_com_medidas(
+        &pedido_com(PontoDePartida::BalcaoCegoComCantoMagico, "TRILHO-2"),
+        &catalogo(),
+        [None; 2],
+    )
+    .expect("inserir o balcão cego");
+    let p = s.projeto().clone();
+    let mut conf = Conferencia::default();
+    conferir("balcão cego com canto mágico", &p, &mut conf);
+    assert!(conf.problemas.is_empty(), "{}", conf.problemas.join("\n"));
+    assert_eq!(
+        desenhos_de_canto(&p, Detalhe::Completo).len(),
+        1,
+        "o balcão cego tem um canto mágico desenhado"
+    );
+}
+
+/// O mesmo projeto com a ferragem de canto trocada pelo item `codigo` (a furação é a do carrossel,
+/// que é a da meia-lua: base e tampo com os furos na mesma posição). A inserção não aceita um item
+/// de outro tipo no ponto de partida, por isso a troca é feita depois.
+fn com_item_de_canto(s: &mut Sessao, codigo: &str) -> Projeto {
+    let item = s
+        .trazer_item_do_catalogo(&catalogo(), codigo)
+        .expect("trazer o item de canto do catálogo");
+    let mut q = s.projeto().clone();
+    let canto = q
+        .ferragens()
+        .iter()
+        .find(|(_, f)| {
+            q.obter(f.item)
+                .is_some_and(|i| matches!(i.regra, RegraFuracao::FerragemDeCanto(_)))
+        })
+        .map(|(i, _)| i)
+        .expect("a ferragem de canto");
+    q.transacao("trocar o item do canto", |tx| {
+        tx.alterar(canto, |f| f.item = item)?;
+        Ok(())
+    })
+    .expect("trocar o item da ferragem de canto");
+    q
+}
+
+/// O carrossel e a meia-lua (fixação na base e no tampo): o cesto é um disco no vão, centrado na
+/// coluna, que passa pelos furos da base e do tampo. A meia-lua não tem ponto de partida próprio:
+/// entra no balcão de canto com carrossel, com o item da meia-lua.
+#[test]
+fn carrossel_e_meia_lua_ficam_no_vao_com_a_coluna_nos_furos() {
+    let mut conf = Conferencia::default();
+    let mut s = Sessao::nova();
+    s.inserir_movel_com_medidas(
+        &pedido_com(PontoDePartida::BalcaoDeCantoComCarrossel, "TRILHO-2"),
+        &catalogo(),
+        [None; 2],
+    )
+    .expect("inserir o balcão de canto");
+    for (rotulo, codigo) in [("carrossel", "CARROSSEL"), ("meia-lua", "MEIA-LUA")] {
+        let p = if codigo == "CARROSSEL" {
+            s.projeto().clone()
+        } else {
+            com_item_de_canto(&mut s, codigo)
+        };
+        conferir(rotulo, &p, &mut conf);
+        let cestos = desenhos_de_canto(&p, Detalhe::Completo);
+        assert_eq!(cestos.len(), 1, "{rotulo}: um cesto de canto desenhado");
+        let codigo_do_cesto = cestos
+            .first()
+            .and_then(|x| p.obter(x.ferragem))
+            .and_then(|f| p.obter(f.item))
+            .map(|i| i.codigo.clone());
+        assert_eq!(
+            codigo_do_cesto.as_deref(),
+            Some(codigo),
+            "{rotulo}: o cesto veio do item errado"
+        );
+    }
+    assert!(conf.problemas.is_empty(), "{}", conf.problemas.join("\n"));
+}
+
+/// O disco e a coluna do canto seguem os lados do detalhe: 6 na maquete e 12 (coluna) e 16 (discos)
+/// no completo. Cada cilindro tem 4 triângulos por lado.
+#[test]
+fn disco_do_canto_segue_os_lados_do_detalhe() {
+    let mut s = Sessao::nova();
+    s.inserir_movel_com_medidas(
+        &pedido_com(PontoDePartida::BalcaoDeCantoComCarrossel, "TRILHO-2"),
+        &catalogo(),
+        [None; 2],
+    )
+    .expect("inserir o balcão de canto");
+    let p = s.projeto().clone();
+    // A coluna e os dois discos: três cilindros.
+    assert_eq!(
+        desenhos_de_canto(&p, Detalhe::Simplificado)
+            .first()
+            .map(|x| x.triangulos.len()),
+        Some(3 * 4 * 6),
+        "maquete: coluna e discos de 6 lados"
+    );
+    assert_eq!(
+        desenhos_de_canto(&p, Detalhe::Completo)
+            .first()
+            .map(|x| x.triangulos.len()),
+        Some(4 * 12 + 2 * 4 * 16),
+        "completo: coluna de 12 lados e discos de 16"
+    );
+}
+
+/// Copia o projeto com a forma do item de código `codigo` mudada por `mudar`.
+fn com_forma_do_item(p: &Projeto, codigo: &str, mudar: impl FnOnce(&mut FormaFerragem)) -> Projeto {
+    let mut q = p.clone();
+    let item = q
+        .itens_ferragem()
+        .iter()
+        .find(|(_, it)| it.codigo == codigo)
+        .map(|(i, _)| i)
+        .expect("o item no projeto");
+    q.transacao("forma", |tx| {
+        tx.alterar(item, |it| mudar(&mut it.forma))?;
+        Ok(())
+    })
+    .expect("trocar a forma do item");
+    q
+}
+
+/// A soma das três medidas (mm) da caixa do primeiro desenho cuja regra satisfaz `regra`. No
+/// detalhe simplificado, sem as bases do pistão (30 mm), que fixariam a medida em Z.
+fn tamanho_do(p: &Projeto, regra: impl Fn(&RegraFuracao) -> bool) -> f64 {
+    let d = desenhar_ferragens(p, Detalhe::Simplificado);
+    let x = d
+        .individuais
+        .iter()
+        .find(|x| {
+            p.obter(x.ferragem)
+                .and_then(|f| p.obter(f.item))
+                .is_some_and(|i| regra(&i.regra))
+        })
+        .expect("a ferragem desenhada");
+    assert!(
+        x.desenhado,
+        "{}: saiu como reserva, não como desenho",
+        x.nome
+    );
+    let vs: Vec<V> = x.triangulos.iter().flatten().copied().collect();
+    let (lo, hi) = caixa_de_vertices(&vs);
+    (0..3).map(|k| hi[k] - lo[k]).sum()
+}
+
+/// A forma do item muda o tamanho do desenho (a pendência 3 da revisão): o diâmetro do pistão e a
+/// largura do trilho de canal entram na medida do desenho, para mais e para menos.
+#[test]
+fn forma_do_item_muda_o_tamanho_do_desenho() {
+    // Pistão: o diâmetro da forma (16 mm no catálogo de teste, 30 mm depois).
+    let mut s = Sessao::nova();
+    s.inserir_movel_com_medidas(
+        &pedido(PontoDePartida::AereoBasculante),
+        &catalogo(),
+        [None; 2],
+    )
+    .expect("inserir o aéreo basculante");
+    let p = s.projeto().clone();
+    let pistao = |r: &RegraFuracao| matches!(r, RegraFuracao::Pistao(_));
+    let antes = tamanho_do(&p, pistao);
+    let grosso = com_forma_do_item(&p, "PIS-80", |f| {
+        f.diametro = Some(Medida::de_mm(30.0).expect("medida"));
+    });
+    let depois = tamanho_do(&grosso, pistao);
+    assert!(
+        depois > antes + 5.0,
+        "o pistão de 30 mm não cresce em relação ao de 16 mm ({antes:.1} -> {depois:.1})"
+    );
+
+    // Trilho de canal: a largura da forma (40 mm no catálogo de teste, 30 mm depois).
+    let mut s = Sessao::nova();
+    s.inserir_movel_com_medidas(
+        &pedido_com(PontoDePartida::RoupeiroDeCorrer, "TRILHO-CANAL"),
+        &catalogo(),
+        [None; 2],
+    )
+    .expect("inserir o roupeiro de correr");
+    let p = s.projeto().clone();
+    let trilho = |r: &RegraFuracao| matches!(r, RegraFuracao::Trilho(_));
+    let largo = tamanho_do(&p, trilho);
+    let estreito = com_forma_do_item(&p, "TRILHO-CANAL", |f| {
+        f.largura = Some(Medida::de_mm(30.0).expect("medida"));
+    });
+    let menor = tamanho_do(&estreito, trilho);
+    assert!(
+        largo > menor + 5.0,
+        "o trilho de 40 mm não é maior que o de 30 mm ({largo:.1} e {menor:.1})"
+    );
+}
+
 // ---------------------------------------------------------------- conferências por modelo
 
 /// A tolerância (mm) das conferências de posição.
@@ -736,6 +950,130 @@ fn tem_anel(tris: &[[V; 3]], centro: V, eixo: V, raio: f64) -> bool {
     })
 }
 
+/// O produto vetorial.
+fn cruz(a: V, b: V) -> V {
+    [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ]
+}
+
+/// O vetor de mesma direção, de tamanho 1.
+fn unit(a: V) -> V {
+    esc(a, 1.0 / norma(a))
+}
+
+/// O eixo Z local da chapa, no sistema do móvel (a normal dela).
+fn normal_z(c: &Chapa) -> V {
+    unit(c.posicao.aplicar_vetor([0.0, 0.0, 1.0]))
+}
+
+/// O eixo X local da chapa, no sistema do móvel.
+fn eixo_x(c: &Chapa) -> V {
+    unit(c.posicao.aplicar_vetor([1.0, 0.0, 0.0]))
+}
+
+/// A média de uma lista de pontos.
+fn media(vs: &[V]) -> V {
+    esc(
+        vs.iter().fold([0.0; 3], |a, b| soma(a, *b)),
+        1.0 / vs.len() as f64,
+    )
+}
+
+/// Pontos ao longo de cada aresta dos triângulos (com as pontas). Uma aresta pode atravessar uma
+/// chapa sem que nenhum vértice entre nela: por isso a penetração olha as arestas.
+fn pontos_das_arestas(tris: &[[V; 3]]) -> Vec<V> {
+    let mut pontos = Vec::with_capacity(tris.len() * 15);
+    for t in tris {
+        for i in 0..3 {
+            let (a, b) = (t[i], t[(i + 1) % 3]);
+            for k in 0..=4u8 {
+                let f = f64::from(k) / 4.0;
+                pontos.push(soma(esc(a, 1.0 - f), esc(b, f)));
+            }
+        }
+    }
+    pontos
+}
+
+/// A caixa (mínimo, máximo) de uma lista de pontos.
+fn caixa_de_vertices(pontos: &[V]) -> (V, V) {
+    let mut lo = [f64::INFINITY; 3];
+    let mut hi = [f64::NEG_INFINITY; 3];
+    for v in pontos {
+        for e in 0..3 {
+            lo[e] = lo[e].min(v[e]);
+            hi[e] = hi[e].max(v[e]);
+        }
+    }
+    (lo, hi)
+}
+
+/// Quanto o ponto `v` entra na chapa `c` (mm): a menor distância às faces, para dentro. Positivo
+/// quer dizer que está dentro.
+fn entra_em(c: &Chapa, v: V) -> f64 {
+    let l = c.posicao.inversa().aplicar(v);
+    let d = dims(c);
+    (0..3)
+        .map(|k| l[k].min(d[k] - l[k]))
+        .fold(f64::INFINITY, f64::min)
+}
+
+/// Pior penetração (mm) dos pontos nas chapas do móvel que não são as da ferragem (`chs`), e o
+/// papel da chapa que a sofre. Só entram as chapas cuja caixa encosta nos pontos (1 mm).
+fn pior_penetracao(p: &Projeto, chs: &[&Chapa], pontos: &[V]) -> (f64, String) {
+    let Some(primeira) = chs.first() else {
+        return (0.0, String::new());
+    };
+    let (lo, hi) = caixa_de_vertices(pontos);
+    let mut pior = (0.0_f64, String::new());
+    for (_, c) in p.chapas_do_movel(primeira.movel) {
+        if chs.iter().any(|x| std::ptr::eq(*x, c)) {
+            continue;
+        }
+        let (cmin, cmax) = caixa(c, &Transformacao::identidade());
+        if (0..3).any(|k| cmax[k] < lo[k] - 1.0 || cmin[k] > hi[k] + 1.0) {
+            continue;
+        }
+        for v in pontos {
+            let e = entra_em(c, *v);
+            if e > pior.0 {
+                pior = (e, format!("{:?}", c.papel));
+            }
+        }
+    }
+    pior
+}
+
+/// Quanto (mm) os pontos saem da caixa das chapas do mesmo trecho da chapa `c0`, no sistema do
+/// trecho (0 quer dizer que cabem). A caixa é a do trecho, e não a do móvel inteiro.
+fn saida_do_trecho(p: &Projeto, c0: &Chapa, pontos: &[V]) -> f64 {
+    let k = c0.chave().map(|ch| ch.trecho).unwrap_or(0);
+    let inv = trecho_de(p, c0).inversa();
+    let mut lo = [f64::INFINITY; 3];
+    let mut hi = [f64::NEG_INFINITY; 3];
+    for (_, c) in p.chapas_do_movel(c0.movel) {
+        if c.chave().map(|ch| ch.trecho).unwrap_or(0) != k {
+            continue;
+        }
+        let (mn, mx) = caixa(c, &inv);
+        for e in 0..3 {
+            lo[e] = lo[e].min(mn[e]);
+            hi[e] = hi[e].max(mx[e]);
+        }
+    }
+    let mut pior = 0.0_f64;
+    for v in pontos {
+        let q = inv.aplicar(*v);
+        for e in 0..3 {
+            pior = pior.max(lo[e] - q[e]).max(q[e] - hi[e]);
+        }
+    }
+    pior
+}
+
 fn conferir_minifix(
     nome_caso: &str,
     x: &DesenhoFerragem,
@@ -797,24 +1135,70 @@ fn conferir_cavilha(
         return;
     };
     let eixo = fb.para_dentro;
-    let meio = esc(soma(fa.boca, fb.boca), 0.5);
-    let comprimento = r.comprimento.mm();
-    // Metade do comprimento em cada lado do plano da junção, ±1 mm: as duas bocas estão no plano.
+    // Os furos estão na mesma junção (as bocas a ±1 mm do mesmo plano).
     if dot(sub(fa.boca, fb.boca), eixo).abs() > 1.0 {
         conf.problemas.push(format!(
             "{nome_caso}: os furos da cavilha não estão na mesma junção"
         ));
     }
-    let ponta_a = sub(meio, esc(eixo, comprimento / 2.0));
-    let ponta_b = soma(meio, esc(eixo, comprimento / 2.0));
-    if !(tem_vertice(&x.triangulos, ponta_a) && tem_vertice(&x.triangulos, ponta_b)) {
+    // O fundo de cada furo, cada um dentro da sua peça: a cavilha vai de um ao outro, com 0,5 mm
+    // de folga em cada ponta, e no máximo o comprimento da regra.
+    let fundo_a = soma(fa.boca, esc(fa.para_dentro, fa.profundidade));
+    let fundo_b = soma(fb.boca, esc(fb.para_dentro, fb.profundidade));
+    let entre = dot(sub(fundo_b, fundo_a), eixo);
+    let esperado = r.comprimento.mm().min(entre - 1.0);
+    let centro = esc(soma(fundo_a, fundo_b), 0.5);
+    let ao_longo: Vec<f64> = x
+        .triangulos
+        .iter()
+        .flatten()
+        .map(|v| dot(sub(*v, centro), eixo))
+        .collect();
+    let (lo, hi) = ao_longo
+        .iter()
+        .fold((f64::INFINITY, f64::NEG_INFINITY), |(a0, a1), s| {
+            (a0.min(*s), a1.max(*s))
+        });
+    if ((hi - lo) - esperado).abs() > TOL || ((hi + lo) / 2.0).abs() > TOL {
         conf.problemas.push(format!(
-            "{nome_caso}: a cavilha não atravessa a junção (metade em cada peça)"
+            "{nome_caso}: a cavilha não vai de fundo a fundo (ocupa {:.2} mm, centro a {:.2} do meio; esperado {esperado:.2} mm)",
+            hi - lo,
+            (hi + lo) / 2.0
         ));
     }
-    if !tem_anel(&x.triangulos, ponta_a, eixo, r.diametro.mm() / 2.0) {
+    // O raio é o do furo da borda.
+    let raio = r.diametro.mm() / 2.0;
+    if !tem_anel(
+        &x.triangulos,
+        esc(soma(centro, esc(eixo, lo)), 1.0),
+        eixo,
+        raio,
+    ) {
         conf.problemas
             .push(format!("{nome_caso}: a cavilha tem o raio errado"));
+    }
+    // Nenhuma ponta passa do fundo do próprio furo (0,01 mm), e a cavilha não chega à face externa
+    // da peça da face (a sobra é a espessura menos a entrada).
+    let pontos: Vec<V> = x.triangulos.iter().flatten().copied().collect();
+    let entra = |m: &Medido| {
+        pontos
+            .iter()
+            .map(|v| dot(sub(*v, m.boca), m.para_dentro))
+            .fold(f64::NEG_INFINITY, f64::max)
+    };
+    let (dentro_a, dentro_b) = (entra(&fa), entra(&fb));
+    if dentro_a > fa.profundidade + TOL || dentro_b > fb.profundidade + TOL {
+        conf.problemas.push(format!(
+            "{nome_caso}: a cavilha passa do fundo do furo ({dentro_a:.2} de {} na face; {dentro_b:.2} de {} na borda)",
+            fa.profundidade, fb.profundidade
+        ));
+    }
+    let sobra = dims(a)[2] - dentro_a;
+    if sobra < 0.5 {
+        conf.problemas.push(format!(
+            "{nome_caso}: a cavilha chega à face externa de {:?} (sobra {sobra:.2} mm)",
+            a.papel
+        ));
     }
 }
 
@@ -892,9 +1276,59 @@ fn conferir_suporte(nome_caso: &str, x: &DesenhoFerragem, chs: &[&Chapa], conf: 
             ));
         }
     }
+    // O calço: a caixa de 10 × 8 × 2 mm, que são os últimos 12 triângulos do desenho.
+    let Some(prateleira) = chs.get(1) else {
+        conf.problemas
+            .push(format!("{nome_caso}: suporte sem a prateleira"));
+        return;
+    };
+    if x.triangulos.len() < 12 {
+        conf.problemas
+            .push(format!("{nome_caso}: suporte sem o calço"));
+        return;
+    }
+    let calco: Vec<[V; 3]> = x.triangulos[x.triangulos.len() - 12..].to_vec();
+    let vertices: Vec<V> = calco.iter().flatten().copied().collect();
+    let pontos = pontos_das_arestas(&calco);
+    // O topo do calço encosta na face de baixo da prateleira.
+    let (pmin, _) = caixa(prateleira, &Transformacao::identidade());
+    let topo = vertices
+        .iter()
+        .map(|v| v[2])
+        .fold(f64::NEG_INFINITY, f64::max);
+    if (topo - pmin[2]).abs() > 0.01 {
+        conf.problemas.push(format!(
+            "{nome_caso}: o calço não encosta sob a prateleira (topo {topo:.2}, prateleira {:.2})",
+            pmin[2]
+        ));
+    }
+    // Ele sai da lateral para o vão: do mesmo lado da lateral em que está a prateleira.
+    let n = normal_z(lateral);
+    let lado = dot(sub(centro(prateleira), centro(lateral)), n).signum();
+    if dot(sub(media(&vertices), centro(lateral)), n).signum() != lado {
+        conf.problemas.push(format!(
+            "{nome_caso}: o calço está do lado de fora da lateral"
+        ));
+    }
+    // E não entra na lateral nem na prateleira.
+    let entra = pontos
+        .iter()
+        .map(|v| entra_em(lateral, *v).max(entra_em(prateleira, *v)))
+        .fold(f64::NEG_INFINITY, f64::max);
+    if entra > 0.5 {
+        conf.problemas.push(format!(
+            "{nome_caso}: o calço entra {entra:.1} mm na lateral ou na prateleira"
+        ));
+    }
 }
 
-fn conferir_pistao(nome_caso: &str, x: &DesenhoFerragem, chs: &[&Chapa], conf: &mut Conferencia) {
+fn conferir_pistao(
+    nome_caso: &str,
+    p: &Projeto,
+    x: &DesenhoFerragem,
+    chs: &[&Chapa],
+    conf: &mut Conferencia,
+) {
     let (Some(lateral), Some(frente)) = (chs.first(), chs.get(1)) else {
         conf.problemas
             .push(format!("{nome_caso}: pistão sem as duas chapas"));
@@ -913,10 +1347,32 @@ fn conferir_pistao(nome_caso: &str, x: &DesenhoFerragem, chs: &[&Chapa], conf: &
         conf.problemas
             .push(format!("{nome_caso}: o pistão não liga a lateral à frente"));
     }
+    // Do lado certo, pela outra peça: o corpo fica do lado da lateral em relação à frente, e do
+    // lado da frente em relação à lateral.
+    let vs: Vec<V> = x.triangulos.iter().flatten().copied().collect();
+    let m = media(&vs);
+    let (nl, nf) = (normal_z(lateral), normal_z(frente));
+    let ok_l = dot(sub(m, centro(lateral)), nl).signum()
+        == dot(sub(centro(frente), centro(lateral)), nl).signum();
+    let ok_f = dot(sub(m, centro(frente)), nf).signum()
+        == dot(sub(centro(lateral), centro(frente)), nf).signum();
+    if !(ok_l && ok_f) {
+        conf.problemas.push(format!(
+            "{nome_caso}: pistão do lado errado (lateral ok={ok_l}, frente ok={ok_f})"
+        ));
+    }
+    let pontos = pontos_das_arestas(&x.triangulos);
+    let (pior, qual) = pior_penetracao(p, chs, &pontos);
+    if pior > 1.0 {
+        conf.problemas.push(format!(
+            "{nome_caso}: o pistão entra {pior:.1} mm em {qual}"
+        ));
+    }
 }
 
 fn conferir_trilho(
     nome_caso: &str,
+    p: &Projeto,
     x: &DesenhoFerragem,
     r: &RegraTrilho,
     chs: &[&Chapa],
@@ -970,65 +1426,148 @@ fn conferir_trilho(
             "{nome_caso}: trilho fora do comprimento dos furos/rasgos ({tmin:.1}..{tmax:.1} contra {lo:.1}..{hi:.1})"
         ));
     }
-    // Dentro do vão: a união das chapas da ferragem, com a folga de 5 mm.
-    let t = Transformacao::identidade();
-    let caixas: Vec<(V, V)> = chs.iter().map(|c| caixa(c, &t)).collect();
-    let (min_v, max_v) = caixas.iter().fold(
-        ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]),
-        |(lo, hi), (mn, mx)| {
-            (
-                [lo[0].min(mn[0]), lo[1].min(mn[1]), lo[2].min(mn[2])],
-                [hi[0].max(mx[0]), hi[1].max(mx[1]), hi[2].max(mx[2])],
-            )
-        },
-    );
-    let fora = x
-        .triangulos
-        .iter()
-        .flatten()
-        .any(|v| (0..3).any(|k| v[k] < min_v[k] - 5.0 - TOL || v[k] > max_v[k] + 5.0 + TOL));
-    if fora {
-        conf.problemas
-            .push(format!("{nome_caso}: trilho sai da caixa do vão"));
+    // Do lado da folha em relação ao tampo/base, pelo centro da outra peça. O perfil corre na
+    // direção dos furos e dos rasgos, e a folha 0 cai dentro da largura do perfil.
+    let verts: Vec<V> = x.triangulos.iter().flatten().copied().collect();
+    let n = normal_z(a);
+    let ex = eixo_x(a);
+    if let Some(fo) = chs.get(1) {
+        let m = media(&verts);
+        if dot(sub(m, centro(a)), n).signum() != dot(sub(centro(fo), centro(a)), n).signum() {
+            conf.problemas
+                .push(format!("{nome_caso}: trilho do lado de fora do tampo/base"));
+        }
+        let mut direcoes: Vec<V> = pontas_dos_rasgos(a, x.ferragem)
+            .chunks(2)
+            .filter(|par| par.len() == 2)
+            .map(|par| sub(par[1], par[0]))
+            .collect();
+        let bocas: Vec<V> = medidos(a, x.ferragem).iter().map(|m| m.boca).collect();
+        if bocas.len() >= 2 {
+            direcoes.push(sub(bocas[bocas.len() - 1], bocas[0]));
+        }
+        if let Some(sen) = direcoes
+            .iter()
+            .map(|d| norma(cruz(unit(*d), ex)))
+            .find(|sen| *sen > 1e-6)
+        {
+            conf.problemas.push(format!(
+                "{nome_caso}: o eixo do trilho não é o dos furos e dos rasgos (seno {sen:.3})"
+            ));
+        }
+        let ey = unit(cruz(n, ex));
+        let (lo_y, hi_y) = verts
+            .iter()
+            .map(|v| dot(*v, ey))
+            .fold((f64::INFINITY, f64::NEG_INFINITY), |(a0, a1), s| {
+                (a0.min(s), a1.max(s))
+            });
+        let folha0 = dot(centro(fo), ey);
+        if folha0 < lo_y - 0.5 || folha0 > hi_y + 0.5 {
+            conf.problemas.push(format!(
+                "{nome_caso}: a folha 0 ({folha0:.1}) fica fora da largura do perfil ({lo_y:.1}..{hi_y:.1})"
+            ));
+        }
+    }
+    // E o perfil não atravessa chapa do móvel que não é da ferragem (pelas arestas).
+    let pontos_das_bordas = pontos_das_arestas(&x.triangulos);
+    let (pior, qual) = pior_penetracao(p, chs, &pontos_das_bordas);
+    if pior > 1.0 {
+        conf.problemas.push(format!(
+            "{nome_caso}: o trilho entra {pior:.1} mm em {qual}"
+        ));
     }
 }
 
-/// O cesto fica dentro do vão: a união das duas chapas (base e tampo), ou a caixa do móvel quando
-/// a ferragem tem uma chapa só (a lateral da abertura), com a folga de 5 mm.
+/// O cesto de canto, conferido pela verdade das chapas: (1) cabe na caixa do **trecho** (não na do
+/// móvel inteiro, que foi o B1 da revisão); (2) não atravessa chapa do móvel que não é da ferragem,
+/// pelas arestas; (3) a coluna cai sobre os furos: no centro (X, Y) dos furos da base e do tampo,
+/// ou 12 mm para dentro do vão, na linha dos furos da lateral da abertura (o I2 da revisão).
 fn conferir_canto(
     nome_caso: &str,
     p: &Projeto,
     x: &DesenhoFerragem,
-    f: &FerragemAplicada,
+    r: &RegraFerragemDeCanto,
     chs: &[&Chapa],
     conf: &mut Conferencia,
 ) {
-    let t = Transformacao::identidade();
-    let caixas: Vec<(V, V)> = if chs.len() >= 2 {
-        chs.iter().map(|c| caixa(c, &t)).collect()
-    } else {
-        p.chapas_do_movel(f.movel)
-            .map(|(_, c)| caixa(c, &t))
-            .collect()
-    };
-    let Some((min_v, max_v)) = caixas.iter().copied().reduce(|(a, b), (c, d)| {
-        (
-            [a[0].min(c[0]), a[1].min(c[1]), a[2].min(c[2])],
-            [b[0].max(d[0]), b[1].max(d[1]), b[2].max(d[2])],
-        )
-    }) else {
-        conf.problemas
-            .push(format!("{nome_caso}: canto sem caixa de vão"));
+    let Some(primeira) = chs.first() else {
+        conf.problemas.push(format!("{nome_caso}: canto sem chapa"));
         return;
     };
-    let fora = x
+    let pontos = pontos_das_arestas(&x.triangulos);
+    let sai = saida_do_trecho(p, primeira, &pontos);
+    if sai > 0.5 {
+        conf.problemas.push(format!(
+            "{nome_caso}: o cesto do canto sai {sai:.1} mm da caixa do trecho"
+        ));
+    }
+    let (pior, qual) = pior_penetracao(p, chs, &pontos);
+    if pior > 1.0 {
+        conf.problemas.push(format!(
+            "{nome_caso}: o cesto do canto entra {pior:.1} mm em {qual}"
+        ));
+    }
+    let Some(coluna) = x.triangulos.get(..TRIANGULOS_DA_COLUNA) else {
+        conf.problemas
+            .push(format!("{nome_caso}: o cesto do canto não tem a coluna"));
+        return;
+    };
+    let eixo = media(&coluna.iter().flatten().copied().collect::<Vec<V>>());
+    let bocas: Vec<V> = chs
+        .iter()
+        .flat_map(|c| medidos(c, x.ferragem))
+        .map(|m| m.boca)
+        .collect();
+    if !bocas.is_empty() {
+        let cf = media(&bocas);
+        let dxy = ((eixo[0] - cf[0]).powi(2) + (eixo[1] - cf[1]).powi(2)).sqrt();
+        let esperado = if matches!(r.fixacao, FixacaoDeCanto::LateralDaAbertura) {
+            12.0
+        } else {
+            0.0
+        };
+        if (dxy - esperado).abs() > 1.0 {
+            conf.problemas.push(format!(
+                "{nome_caso}: a coluna do cesto fica a {dxy:.1} mm (em planta) dos furos, e o esperado é {esperado:.0} mm"
+            ));
+        }
+    }
+}
+
+/// A dobradiça de ligação da porta de canto: o braço não sai pela frente das duas folhas (0,05 mm
+/// de tolerância). O braço atravessar a madeira das folhas não é conferido aqui: é a limitação M1
+/// da revisão, registrada em `chapas::forma3d::ligacao`.
+fn conferir_ligacao(nome_caso: &str, x: &DesenhoFerragem, chs: &[&Chapa], conf: &mut Conferencia) {
+    let (Some(folha_p), Some(folha_s)) = (chs.first(), chs.get(1)) else {
+        conf.problemas
+            .push(format!("{nome_caso}: ligação sem as duas folhas"));
+        return;
+    };
+    let (Some(calco), Some(caneco)) = (
+        medidos(folha_p, x.ferragem).first().copied(),
+        medidos(folha_s, x.ferragem).first().copied(),
+    ) else {
+        conf.problemas.push(format!(
+            "{nome_caso}: ligação sem os furos do calço e do caneco"
+        ));
+        return;
+    };
+    let (ep, es) = (dims(folha_p)[2], dims(folha_s)[2]);
+    let pior = x
         .triangulos
         .iter()
         .flatten()
-        .any(|v| (0..3).any(|k| v[k] < min_v[k] - 5.0 - TOL || v[k] > max_v[k] + 5.0 + TOL));
-    if fora {
-        conf.problemas
-            .push(format!("{nome_caso}: cesto do canto sai do vão"));
+        .map(|v| {
+            let dp = dot(sub(*v, calco.boca), esc(calco.para_dentro, -1.0));
+            let ds = dot(sub(*v, caneco.boca), esc(caneco.para_dentro, -1.0));
+            (-ep - dp).min(-es - ds)
+        })
+        .fold(f64::NEG_INFINITY, f64::max);
+    if pior > 0.05 {
+        conf.problemas.push(format!(
+            "{nome_caso}: o braço da ligação sai {pior:.2} mm pelo lado de fora da porta de canto"
+        ));
     }
 }
 

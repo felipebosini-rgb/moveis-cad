@@ -1,16 +1,21 @@
-//! Cavilha: um cilindro de diâmetro da regra, de `comprimento` da regra, ao longo do eixo do furo
-//! da borda, com metade em cada peça.
+//! Cavilha: um cilindro de diâmetro da regra, ao longo do eixo do furo da borda, do fundo do furo
+//! de face ao fundo do furo de borda, com 0,5 mm de folga em cada fundo, e no máximo o
+//! comprimento da regra.
 //!
-//! `pecas` = [lateral (a que recebe o furo de face), peça que chega (o furo de borda)]. O eixo é
-//! o do furo da borda (perpendicular à junção); o centro do cilindro fica no plano de contato, o
-//! meio da junção. Assim a cavilha atravessa a junção, com metade em cada peça.
+//! `pecas` = [lateral (a que recebe o furo de face), peça que chega (o furo de borda)]. Os dois
+//! furos são coaxiais na junção, e cada fundo fica dentro da própria peça: a cavilha vai de um ao
+//! outro, com o centro no meio. Assim ela não passa de nenhum dos dois fundos, e não chega à face
+//! externa da lateral (a profundidade do furo de face é menor que a espessura da lateral).
 
 use modelo::{FerragemAplicada, Id, RegraCavilha};
 
 use super::juncao::furo_unico;
 use super::peca::Peca;
-use super::primitivas::{cilindro, escala, soma, subtrai, unitario};
+use super::primitivas::{cilindro, escala, produto, soma, subtrai, unitario};
 use super::{Desenho, Detalhe, medida_util};
+
+/// Folga (mm) entre a ponta da cavilha e o fundo de cada furo.
+const FOLGA_NO_FUNDO_MM: f64 = 0.5;
 
 /// Desenha a cavilha. `pecas` = [lateral, peça que chega].
 pub(crate) fn desenhar(
@@ -36,18 +41,24 @@ pub(crate) fn desenhar(
     let furo_b = furo_unico(&furos_b, diametro, false, "lado da borda")?;
 
     let raio = medida_util("o diâmetro da cavilha", furo_b.diametro)? / 2.0;
-    let comprimento = medida_util("o comprimento da cavilha", regra.comprimento.mm())?;
-    // O eixo é o do furo da borda; o centro fica no meio das duas bocas, que são a mesma junção.
+    // O eixo é o do furo da borda, para dentro da peça que chega.
     let eixo = unitario(escala(b.saida_movel(furo_b.face), -1.0))
         .ok_or_else(|| "o furo da borda da cavilha não tem direção".to_owned())?;
-    let meio = escala(soma(a.boca_movel(&furo_a), b.boca_movel(&furo_b)), 0.5);
-    let inicio = subtrai(meio, escala(eixo, comprimento / 2.0));
-    let segmentos = detalhe.segmentos();
+    // Os fundos dos dois furos, cada um dentro da sua peça. A folga deixa a ponta a 0,5 mm de cada.
+    let fundo_a = a.fundo_movel(&furo_a);
+    let fundo_b = b.fundo_movel(&furo_b);
+    let entre_os_fundos = produto(subtrai(fundo_b, fundo_a), eixo) - 2.0 * FOLGA_NO_FUNDO_MM;
+    let comprimento = medida_util(
+        "o comprimento da cavilha",
+        regra.comprimento.mm().min(entre_os_fundos),
+    )?;
+    let centro = escala(soma(fundo_a, fundo_b), 0.5);
+    let inicio = subtrai(centro, escala(eixo, comprimento / 2.0));
     Ok(Desenho::de(cilindro(
         inicio,
         eixo,
         raio,
         comprimento,
-        segmentos,
+        detalhe.segmentos(),
     )))
 }

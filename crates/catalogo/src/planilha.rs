@@ -1121,7 +1121,9 @@ fn forma_da_planilha(texto: &str) -> Result<FormaFerragem, String> {
             "espessura" => forma.espessura = Some(medida),
             "largura" => forma.largura = Some(medida),
             "diametro" => forma.diametro = Some(medida),
-            _ => unreachable!("o nome já foi conferido em CAMPOS_DA_FORMA"),
+            // O nome já foi conferido em `CAMPOS_DA_FORMA`; um campo novo ali sem destino aqui
+            // recusa a linha em vez de derrubar o programa.
+            outro => return Err(format!("o campo {outro:?} não tem destino na forma")),
         }
     }
     Ok(forma)

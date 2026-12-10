@@ -147,6 +147,8 @@ pub fn desenhar_ferragens(projeto: &Projeto, detalhe: Detalhe) -> DesenhosDasFer
     // As caixas das chapas de cada móvel, montadas uma vez por móvel (o puxador e a ferragem de
     // canto usam as outras).
     let mut caixas_por_movel: HashMap<Id<Movel>, CaixasDoMovel> = HashMap::new();
+    // Os vãos livres de cada móvel (o motor os calcula uma vez por móvel), para o canto.
+    let mut vaos_por_movel: HashMap<Id<Movel>, Vec<VaoDoMovel>> = HashMap::new();
     // O índice, em `saida.desenhos`, do objeto "Ferragens internas" de cada móvel.
     let mut grupos: HashMap<Id<Movel>, usize> = HashMap::new();
     for (id, ferragem) in projeto.ferragens().iter() {
@@ -183,15 +185,17 @@ pub fn desenhar_ferragens(projeto: &Projeto, detalhe: Detalhe) -> DesenhosDasFer
             ));
             continue;
         }
-        // A caixa de tolerância: a união das chapas da ferragem. A ferragem de canto com uma só
-        // chapa (a lateral da abertura) não tem o vão inteiro: vale a caixa do móvel.
-        let caixa = if matches!(item.regra, RegraFuracao::FerragemDeCanto(_)) && pecas.len() < 2 {
-            let caixas = caixas_por_movel
-                .entry(ferragem.movel)
-                .or_insert_with(|| caixas_das_chapas_do_movel(projeto, ferragem.movel));
-            uniao_das_caixas(caixas.iter().map(|(_, caixa)| *caixa))
-        } else {
-            caixa_das_pecas(&pecas)
+        // A caixa de tolerância: a união das chapas da ferragem. No canto, é o vão real do trecho
+        // onde o cesto fica (o motor dá o vão), e não a caixa do móvel (ver `caixa_do_canto`).
+        let caixa = match &item.regra {
+            RegraFuracao::FerragemDeCanto(r) => {
+                let vaos = vaos_por_movel
+                    .entry(ferragem.movel)
+                    .or_insert_with(|| vaos_do_movel(projeto, ferragem.movel));
+                caixa_do_canto(projeto, ferragem.movel, vaos, r, &pecas, id)
+                    .or_else(|| caixa_das_pecas(&pecas))
+            }
+            _ => caixa_das_pecas(&pecas),
         };
         let (indice_portadora, resultado) = match &item.regra {
             RegraFuracao::DobradicaCaneco(r) => (
@@ -351,6 +355,118 @@ fn caixas_das_chapas_do_movel(projeto: &Projeto, movel: Id<Movel>) -> CaixasDoMo
         .chapas_do_movel(movel)
         .map(|(c, ch)| (c, Peca::nova(c, ch).caixa_movel()))
         .collect()
+}
+
+/// Um vão livre de um móvel: o trecho a que pertence e a caixa dele, no sistema do móvel (mm).
+struct VaoDoMovel {
+    trecho: usize,
+    caixa: (Vetor, Vetor),
+}
+
+/// Os vãos livres do móvel, como o motor os calcula (`geometria_dos_vaos`), no sistema do móvel.
+/// Vazio se o móvel não tem receita ou o motor não gera o vão.
+fn vaos_do_movel(projeto: &Projeto, movel: Id<Movel>) -> Vec<VaoDoMovel> {
+    let Some(receita) = projeto.obter(movel).and_then(|m| m.receita.as_ref()) else {
+        return Vec::new();
+    };
+    let Ok(geometrias) = crate::geometria_dos_vaos(receita, projeto) else {
+        return Vec::new();
+    };
+    geometrias
+        .iter()
+        .filter(|g| g.livre)
+        .map(|g| {
+            let t = receita.transformacao_do_trecho(g.trecho);
+            let (x, y, z) = (
+                (g.x.0.mm(), g.x.1.mm()),
+                (g.y.0.mm(), g.y.1.mm()),
+                (g.z.0.mm(), g.z.1.mm()),
+            );
+            // A caixa do vão no sistema do móvel: as oito quinas levadas pela receita do trecho.
+            let quinas: Vec<Vetor> = (0..8)
+                .map(|i| {
+                    t.aplicar([
+                        if i & 1 == 1 { x.1 } else { x.0 },
+                        if i & 2 == 2 { y.1 } else { y.0 },
+                        if i & 4 == 4 { z.1 } else { z.0 },
+                    ])
+                })
+                .collect();
+            VaoDoMovel {
+                trecho: g.trecho,
+                caixa: caixa_de_pontos(&quinas),
+            }
+        })
+        .collect()
+}
+
+/// A caixa (mínimo, máximo) de uma lista de pontos.
+fn caixa_de_pontos(pontos: &[Vetor]) -> (Vetor, Vetor) {
+    let mut min = [f64::INFINITY; 3];
+    let mut max = [f64::NEG_INFINITY; 3];
+    for p in pontos {
+        for k in 0..3 {
+            min[k] = min[k].min(p[k]);
+            max[k] = max[k].max(p[k]);
+        }
+    }
+    (min, max)
+}
+
+/// O trecho de uma chapa (0 = "A"; sem chave, o primeiro).
+fn trecho_da_chapa(chapa: &modelo::Chapa) -> usize {
+    chapa.chave().map(|k| usize::from(k.trecho)).unwrap_or(0)
+}
+
+/// Se o papel é de frente (porta, frente de gaveta ou fixa, porta de correr): a frente fica por
+/// fora do vão, e o cesto não pode entrar nela.
+fn e_frente(papel: &modelo::Papel) -> bool {
+    matches!(
+        papel,
+        modelo::Papel::Porta
+            | modelo::Papel::FrenteGaveta
+            | modelo::Papel::FrenteFixa
+            | modelo::Papel::PortaCorrer
+    )
+}
+
+/// A caixa do vão real onde a ferragem de canto fica: o vão livre do trecho da primeira chapa que
+/// contém o ponto de referência (um milímetro para dentro do vão, a partir do primeiro furo). Se o
+/// motor não dá esse vão, a lateral da abertura usa as chapas do trecho, sem as frentes (a base e o
+/// tampo, sem vão, usam a união das chapas: `None`).
+fn caixa_do_canto(
+    projeto: &Projeto,
+    movel: Id<Movel>,
+    vaos: &[VaoDoMovel],
+    regra: &modelo::RegraFerragemDeCanto,
+    pecas: &[Peca],
+    id: Id<FerragemAplicada>,
+) -> Option<(Vetor, Vetor)> {
+    let primeira = pecas.first()?;
+    let trecho = trecho_da_chapa(primeira.chapa);
+    if let Some(ponto) = canto::ponto_no_vao(primeira, id) {
+        let achado = vaos.iter().find(|v| {
+            v.trecho == trecho
+                && (0..3).all(|k| {
+                    ponto[k] >= v.caixa.0[k] - TOLERANCIA_MM
+                        && ponto[k] <= v.caixa.1[k] + TOLERANCIA_MM
+                })
+        });
+        if let Some(v) = achado {
+            return Some(v.caixa);
+        }
+    }
+    match regra.fixacao {
+        modelo::FixacaoDeCanto::LateralDaAbertura => {
+            let caixas: Vec<(Vetor, Vetor)> = projeto
+                .chapas_do_movel(movel)
+                .filter(|(_, c)| trecho_da_chapa(c) == trecho && !e_frente(&c.papel))
+                .map(|(c, ch)| Peca::nova(c, ch).caixa_movel())
+                .collect();
+            uniao_das_caixas(caixas.into_iter())
+        }
+        modelo::FixacaoDeCanto::BaseETampo => None,
+    }
 }
 
 /// A direção "para fora" da frente, no sistema do móvel: a da frente do **trecho** da própria

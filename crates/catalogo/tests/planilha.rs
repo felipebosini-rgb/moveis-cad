@@ -1240,7 +1240,7 @@ fn largura_e_diametro_da_forma_voltam_na_planilha() {
     assert_eq!(forma.diametro, Some(Medida::de_mm(16.0).unwrap()));
     assert!(forma.altura.is_none(), "o que não vem fica ausente");
 
-    let (exportada, avisos) = exportar(&c);
+    let (exportada, avisos) = exportar(&c, None);
     assert!(avisos.is_empty(), "{avisos:?}");
     let pasta = catalogo::xlsx::ler(&exportada, &Default::default()).unwrap();
     let celula = &pasta.aba(ABA_FERRAGENS).unwrap().linhas[1][6].valor;

@@ -203,6 +203,15 @@ fn perto(a: f64, b: f64) -> bool {
     (a - b).abs() <= 0.1
 }
 
+/// O motivo de não ser nativo: o da lista de pendentes, ou o que sai no aviso IR020 quando o
+/// elemento não tem malha de referência (o aviso carrega o motivo no texto).
+fn motivo_ou_aviso(c: &Conversao, motivo: &MotivoReferencia) -> bool {
+    motivos(c).contains(motivo)
+        || c.avisos
+            .iter()
+            .any(|a| a.codigo == "IR020" && a.texto.contains(&motivo.to_string()))
+}
+
 fn motivos(c: &Conversao) -> Vec<MotivoReferencia> {
     c.pendentes_de_referencia
         .iter()
@@ -302,7 +311,7 @@ fn recusas_por_motivo_sem_parede_nativa() {
         let c = converter_texto(f.ifc(), &opcoes_conversao());
         assert!(c.paredes.is_empty(), "{nome}: não deveria virar nativa");
         assert!(
-            motivos(&c).contains(&esperado),
+            motivo_ou_aviso(&c, &esperado),
             "{nome}: motivos {:?}",
             motivos(&c)
         );
@@ -317,7 +326,8 @@ fn recusas_por_motivo_sem_parede_nativa() {
             n.nativos + n.para_referencia + n.ignorados,
             "{nome}"
         );
-        assert_eq!(n.para_referencia, 1, "{nome}");
+        // Sem malha de referência, o elemento sai como ignorado com o motivo no aviso IR020.
+        assert_eq!(n.para_referencia + n.ignorados, 1, "{nome}");
     }
 }
 
@@ -347,7 +357,7 @@ fn coordenada_acima_do_limite_e_recusada() {
     let c = converter_texto(f.ifc(), &opcoes_conversao());
     assert!(c.paredes.is_empty());
     assert!(
-        motivos(&c).contains(&MotivoReferencia::CoordenadaForaDoLimite),
+        motivo_ou_aviso(&c, &MotivoReferencia::CoordenadaForaDoLimite),
         "{:?}",
         motivos(&c)
     );
@@ -367,7 +377,7 @@ fn vao_que_nao_atravessa_a_parede_vai_para_referencia() {
     let c = converter_texto(meio, &opcoes_conversao());
     assert!(c.aberturas.is_empty(), "recesso não vira abertura passante");
     assert!(
-        motivos(&c).contains(&MotivoReferencia::VaoNaoAtravessa),
+        motivo_ou_aviso(&c, &MotivoReferencia::VaoNaoAtravessa),
         "{:?}",
         motivos(&c)
     );
@@ -438,13 +448,13 @@ fn aplicar_duas_vezes_cria_ids_novos_com_aviso_e_projeto_valido() {
     );
     let mut projeto = Projeto::novo("teste");
     let primeira = projeto
-        .transacao("aplicar", |tx| c.aplicar(tx))
+        .transacao("aplicar", |tx| comum::aplicar_em_memoria(&c, tx))
         .expect("primeira aplicação")
         .0;
     assert_eq!(primeira.paredes, 1);
     assert!(primeira.avisos.iter().all(|a| a.codigo != "IR012"));
     let segunda = projeto
-        .transacao("aplicar", |tx| c.aplicar(tx))
+        .transacao("aplicar", |tx| comum::aplicar_em_memoria(&c, tx))
         .expect("segunda aplicação")
         .0;
     assert_eq!(segunda.paredes, 1);
@@ -522,5 +532,114 @@ fn panic_na_conversao_vira_danificado_com_o_texto_guardado() {
     assert!(
         !erro.to_string().contains("falha de teste"),
         "a tela não recebe o texto técnico"
+    );
+}
+
+#[test]
+fn parede_rebaixada_leva_o_id_do_globalid_sem_ir004() {
+    // A parede com vão de recesso vai para referência (IR018). O GlobalId dela volta a ficar livre,
+    // então a referência ganha o Id do GlobalId, sem o IR004 de "GlobalId repetido".
+    let f = Fixture {
+        vao_horizontal: true,
+        ..Fixture::padrao(Unidade::Milimetro)
+    };
+    let meio = f.ifc().replace(
+        "#70=IFCCARTESIANPOINT((0.,-100.,1200.));",
+        "#70=IFCCARTESIANPOINT((0.,0.,1200.));",
+    );
+    let guid = "2O2Fr$t4X7Zf8NOew3FLTF";
+    assert!(meio.contains(guid), "a fixture tem a parede");
+    let c = converter_texto(meio, &opcoes_conversao());
+    let parede = c
+        .referencias
+        .iter()
+        .find(|r| r.global_id == guid)
+        .expect("a parede rebaixada é referência");
+    assert_eq!(
+        *parede.id.uuid().as_bytes(),
+        ifc::bytes_do_guid(guid).expect("GlobalId válido"),
+        "o Id da referência é o UUID do GlobalId"
+    );
+    assert!(
+        !c.avisos.iter().any(|a| a.codigo == "IR004"),
+        "nenhum GlobalId repetido: {:?}",
+        c.avisos
+            .iter()
+            .filter(|a| a.codigo == "IR004")
+            .map(|a| a.global_id.clone())
+            .collect::<Vec<_>>()
+    );
+}
+
+#[test]
+fn parede_com_mais_de_256_aberturas_avisa_os_furos_que_faltam() {
+    // 300 vãos: a malha da parede sai com o corpo cheio (sem os furos). O aviso diz isso, e nenhuma
+    // abertura diz que o furo está na malha.
+    let c = converter_bytes(
+        comum::parede_com_aberturas(300),
+        &opcoes(false),
+        &opcoes_conversao(),
+    )
+    .expect("converter");
+    let parede = "1kTvXnbbzCWw8lcMd1dR4o";
+    assert!(
+        c.avisos
+            .iter()
+            .any(|a| a.codigo == "IR022" && a.global_id.as_deref() == Some(parede)),
+        "IR022 na parede"
+    );
+    assert!(
+        c.avisos
+            .iter()
+            .any(|a| a.codigo == "IR022" && a.texto.contains("saíram da malha sem os vazios")),
+        "o aviso da etapa 0 (malha sem os vazios) foi repassado"
+    );
+    assert!(
+        !c.avisos
+            .iter()
+            .any(|a| a.codigo == "IR020" && a.texto.contains("o furo fica na malha")),
+        "nenhuma abertura diz que o furo está na malha da parede"
+    );
+    let sem_furo = c
+        .avisos
+        .iter()
+        .filter(|a| a.codigo == "IR020" && a.texto.contains("mais aberturas que a malha aplica"))
+        .count();
+    assert_eq!(sem_furo, 300, "cada abertura diz a causa certa");
+}
+
+#[test]
+fn sem_aplicar_os_furos_o_vao_fica_de_fora_com_aviso_proprio() {
+    // Com `aplicar_vazios = false`, a parede não tem furo, e a abertura não vira caixa sólida de
+    // referência: sai ignorada, com o aviso de que os furos não foram aplicados.
+    let f = Fixture {
+        vao_horizontal: true,
+        ..Fixture::padrao(Unidade::Milimetro)
+    };
+    let meio = f.ifc().replace(
+        "#70=IFCCARTESIANPOINT((0.,-100.,1200.));",
+        "#70=IFCCARTESIANPOINT((0.,0.,1200.));",
+    );
+    let mut oc = opcoes_conversao();
+    oc.geometria.aplicar_vazios = false;
+    let c = converter_texto(meio, &oc);
+    assert!(
+        c.referencias
+            .iter()
+            .all(|r| r.tipo_ifc != "IFCOPENINGELEMENT"),
+        "nenhuma abertura vira referência"
+    );
+    assert!(
+        c.avisos
+            .iter()
+            .any(|a| a.codigo == "IR020" && a.texto.contains("os furos não foram aplicados")),
+        "aviso próprio: {:?}",
+        c.avisos
+    );
+    assert!(
+        !c.avisos
+            .iter()
+            .any(|a| a.texto.contains("o furo fica na malha")),
+        "sem o texto do furo na malha"
     );
 }

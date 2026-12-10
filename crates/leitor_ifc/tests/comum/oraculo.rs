@@ -167,9 +167,14 @@ pub fn esperados(
                 }
             }
             let (mn, mx) = vazio.caixa().expect("vazio");
+            // Vão sem folha: o vazio leva o GlobalId da própria abertura (o Id dela).
+            let guid_do_vazio = match ab.tipo {
+                modelo::TipoAbertura::Vao => guid_ifc(*id.uuid().as_bytes()),
+                _ => guid_derivado(*id.uuid().as_bytes(), "vazio"),
+            };
             saida.push(Esperado {
                 tipo: "IFCOPENINGELEMENT",
-                global_id: guid_derivado(*id.uuid().as_bytes(), "vazio"),
+                global_id: guid_do_vazio,
                 minimo: mn,
                 maximo: mx,
             });

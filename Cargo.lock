@@ -3124,6 +3124,7 @@ dependencies = [
  "ifc",
  "ifc-lite-core",
  "ifc-lite-geometry",
+ "importador",
  "modelo",
  "proptest",
  "serde_json",

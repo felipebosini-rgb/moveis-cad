@@ -76,6 +76,9 @@ pub(super) struct ParedeLida {
 pub(super) struct AberturaLida {
     pub express: u32,
     pub id: Id<Abertura>,
+    /// O GlobalId que `id` tomou (o da porta ou janela, ou o do próprio vão): solto se a parede
+    /// for para referência (`rebaixar_paredes_com_vao_nao_nativo`).
+    pub guid: String,
     pub parede: Id<Parede>,
     pub tipo: TipoAbertura,
     pub posicao: f64,
@@ -647,7 +650,8 @@ impl Contexto<'_> {
                 }
                 Ok((posicao, largura, altura, peitoril)) => {
                     // A abertura leva o Id do preenchedor (porta ou janela); o vão sem folha leva o
-                    // do próprio vazio (pendência do PR 3: esse Id não volta ao original).
+                    // do próprio vazio, que o exportador grava como GlobalId (`guid_ifc`), então o
+                    // Id volta ao original.
                     let (guid_do_objeto, nome_do_objeto) = match preenchedor {
                         Some(p) => match self.decodificar(p) {
                             Some(e_p) => (
@@ -680,6 +684,7 @@ impl Contexto<'_> {
                     res.aberturas.push(AberturaLida {
                         express: id,
                         id: id_abertura,
+                        guid: guid_do_objeto,
                         parede: parede.id,
                         tipo: tipo_vao,
                         posicao,
@@ -715,6 +720,7 @@ impl Contexto<'_> {
                 })
                 .unwrap_or_default();
             self.contar_extra(&tipo, Desfecho::Ignorado);
+            self.ja_contados.insert(id);
             self.aviso(
                 "IR013",
                 Some(&guid),
@@ -753,6 +759,9 @@ impl Contexto<'_> {
                 continue;
             }
             self.trocar_desfecho(p.tipo, Desfecho::Nativo, Desfecho::Referencia);
+            // A parede e os vãos nativos dela perdem o objeto nativo: o GUID volta ao conjunto livre,
+            // e a referência da parede (e da porta, que é a dona do GUID do vão) ganha o Id dele.
+            self.liberar_guid(&p.global_id, p.express);
             self.pendente(
                 p.express,
                 &p.global_id,
@@ -793,8 +802,18 @@ impl Contexto<'_> {
             }
             rebaixadas.insert(p.id);
         }
-        // Uma passada só para tirar as aberturas das paredes rebaixadas (não uma por parede).
+        // Uma passada só para tirar as aberturas das paredes rebaixadas (não uma por parede). Antes,
+        // soltam-se os GUIDs que elas tomaram (o da porta ou janela, no caso de vão com preenchedor).
         if !rebaixadas.is_empty() {
+            let soltos: Vec<(String, u32)> = res
+                .aberturas
+                .iter()
+                .filter(|a| rebaixadas.contains(&a.parede))
+                .map(|a| (a.guid.clone(), a.express))
+                .collect();
+            for (guid, express) in soltos {
+                self.liberar_guid(&guid, express);
+            }
             res.aberturas.retain(|a| !rebaixadas.contains(&a.parede));
         }
         *paredes = mantidas;
@@ -802,9 +821,9 @@ impl Contexto<'_> {
     }
 
     /// Conta portas e janelas (e os `StandardCase`) pelo que o vão delas virou: o preenchedor
-    /// escolhido de um vão nativo é nativo; os outros, e os de vão não nativo, vão para referência;
-    /// sem vão, ignorados. Preenchedor de outro tipo, citado por `IfcRelFillsElement`: ignorado,
-    /// com aviso IR013.
+    /// escolhido de um vão nativo é nativo; os outros, os de vão não nativo, e os sem vão (ou de
+    /// vão que ficou de fora) vão para referência, com a própria malha. Preenchedor de outro tipo,
+    /// citado por `IfcRelFillsElement`, também vai para referência (`PreenchimentoDeOutroTipo`).
     pub(super) fn contar_preenchedores(&mut self, res: &ResultadoAberturas) -> Result<(), Erro> {
         let mut ids: Vec<(u32, &'static str)> = Vec::new();
         for tipo in TIPOS_PORTA.iter().chain(TIPOS_JANELA) {
@@ -826,13 +845,16 @@ impl Contexto<'_> {
             };
             let guid = e.get_string(0).unwrap_or("").to_string();
             let nome = e.get_string(2).unwrap_or("").to_string();
+            // Porta ou janela sem vão, ou cujo vão não ficou nativo (ou ficou de fora): tem corpo, então
+            // vai para referência com a própria malha, sem furo, em vez de sumir.
             let Some(vao) = self.relacoes.abertura_do_preenchimento.get(&id).copied() else {
-                self.contar(tipo, Desfecho::Ignorado);
-                self.aviso(
-                    "IR013",
-                    Some(&guid),
-                    Some(&nome),
-                    "porta ou janela sem vão: ignorada",
+                self.contar(tipo, Desfecho::Referencia);
+                self.pendente(
+                    id,
+                    &guid,
+                    tipo,
+                    &nome,
+                    MotivoReferencia::PortaOuJanelaSemVao,
                 );
                 continue;
             };
@@ -844,18 +866,9 @@ impl Contexto<'_> {
                     self.contar(tipo, Desfecho::Referencia);
                     self.pendente(id, &guid, tipo, &nome, MotivoReferencia::PreenchimentoExtra);
                 }
-                Some(Desfecho::Referencia) => {
+                Some(Desfecho::Referencia) | Some(Desfecho::Ignorado) | None => {
                     self.contar(tipo, Desfecho::Referencia);
                     self.pendente(id, &guid, tipo, &nome, MotivoReferencia::VaoNaoNativo);
-                }
-                _ => {
-                    self.contar(tipo, Desfecho::Ignorado);
-                    self.aviso(
-                        "IR013",
-                        Some(&guid),
-                        Some(&nome),
-                        "porta ou janela cujo vão ficou de fora: ignorada",
-                    );
                 }
             }
         }
@@ -882,12 +895,16 @@ impl Contexto<'_> {
                     )
                 })
                 .unwrap_or_default();
-            self.contar_extra(&tipo, Desfecho::Ignorado);
-            self.aviso(
-                "IR013",
-                Some(&guid),
-                Some(&nome),
-                format!("preenchimento de tipo {tipo}, que a conversão não lê: ignorado"),
+            // Com corpo, vai para referência (com a malha dele); sem corpo, sai como IR020 em
+            // `montar_referencias`. Não some calado.
+            self.contar_extra(&tipo, Desfecho::Referencia);
+            self.ja_contados.insert(id);
+            self.pendente(
+                id,
+                &guid,
+                &tipo,
+                &nome,
+                MotivoReferencia::PreenchimentoDeOutroTipo(tipo.clone()),
             );
         }
         Ok(())

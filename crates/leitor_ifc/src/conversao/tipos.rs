@@ -3,11 +3,14 @@
 
 use std::collections::BTreeMap;
 use std::fmt;
+use std::sync::Arc;
 use std::time::Duration;
 
-use modelo::{Abertura, Ambiente, Comodo, Forro, Id, Nivel, Parede, Piso};
+use modelo::{
+    Abertura, Ambiente, Comodo, Forro, Id, Nivel, ObjetoMalha, Parede, Piso, Transformacao,
+};
 
-use crate::opcoes::PROFUNDIDADE_MAXIMA_REFERENCIAS;
+use crate::opcoes::{Opcoes, PROFUNDIDADE_MAXIMA_REFERENCIAS};
 
 /// Pontos de uma polilinha de contorno (cômodo, cobertura, perfil): o teto do modelo.
 pub const PONTOS_MAXIMOS_POLILINHA: usize = modelo::MAX_PONTOS_CONTORNO;
@@ -45,6 +48,10 @@ pub struct OpcoesConversao {
     /// meio. Desligado, esses perfis vão para referência (`PerfilNaoRetangular`). Padrão: ligado
     /// (decisão em `docs/leitor-ifc-conversao.md`).
     pub aceitar_pontas_em_angulo: bool,
+    /// Limites da geração das malhas de referência (padrão: os da leitura, `Opcoes::default()`).
+    /// Teto de memória do modelo (`bytes_maximos_malhas`, 800 MB), de triângulos e de trabalho por
+    /// objeto. `gerar_geometria` não vale aqui: a conversão gera malha só para os pendentes.
+    pub geometria: Opcoes,
 }
 
 impl Default for OpcoesConversao {
@@ -56,6 +63,7 @@ impl Default for OpcoesConversao {
             pontos_maximos_polilinha: PONTOS_MAXIMOS_POLILINHA,
             aberturas_maximas_por_parede: ABERTURAS_MAXIMAS_POR_PAREDE,
             aceitar_pontas_em_angulo: true,
+            geometria: Opcoes::default(),
         }
     }
 }
@@ -123,6 +131,9 @@ pub enum MotivoReferencia {
     ValorNaoFinito,
     /// O elemento não está em nenhum pavimento do arquivo.
     SemPavimento,
+    /// O tipo do elemento (lajes, pilares, vigas, escadas, móveis...) não é convertido para objeto
+    /// nativo: ele vai para referência com malha (o tipo IFC dele está no motivo).
+    TipoNaoConvertido(String),
     /// A parede tem mais aberturas que `aberturas_maximas_por_parede`.
     AberturasDemaisNaParede,
     /// A abertura está numa parede que não virou nativa.
@@ -140,6 +151,9 @@ pub enum MotivoReferencia {
     PreenchimentoExtra,
     /// O vão (ou a porta) fica para referência porque o vão dele não virou nativo.
     VaoNaoNativo,
+    /// Porta ou janela sem `IfcRelFillsElement` para um vão: não há furo a que ela pertença, mas
+    /// ela tem corpo e vai para referência com a própria malha.
+    PortaOuJanelaSemVao,
     /// A parede tem um vão que não virou nativo: a parede inteira vai para referência (sem furo
     /// nativo, a malha dela é que tem os furos).
     VaoNaoNativoNaParede,
@@ -188,6 +202,7 @@ impl fmt::Display for MotivoReferencia {
             MedidaAcimaDoTeto => f.write_str("espessura acima de 10 m ou altura acima de 100 m"),
             ValorNaoFinito => f.write_str("valor numérico não finito"),
             SemPavimento => f.write_str("fora de qualquer pavimento do arquivo"),
+            TipoNaoConvertido(tipo) => write!(f, "tipo {tipo} não é convertido para objeto nativo"),
             AberturasDemaisNaParede => f.write_str("parede com aberturas demais"),
             ParedeHospedeiraNaoNativa => f.write_str("abertura de parede que não é nativa"),
             AberturaSaiDaParede => f.write_str("abertura sai da parede"),
@@ -200,6 +215,7 @@ impl fmt::Display for MotivoReferencia {
             PreenchimentoDeOutroTipo(tipo) => write!(f, "vão preenchido por {tipo}"),
             PreenchimentoExtra => f.write_str("vão com mais de um preenchimento"),
             VaoNaoNativo => f.write_str("vão que não é nativo"),
+            PortaOuJanelaSemVao => f.write_str("porta ou janela sem vão"),
             TipoDeRevestimentoNaoConvertido(tipo) => {
                 write!(f, "revestimento do tipo {tipo} não é piso nem forro")
             }
@@ -265,6 +281,28 @@ pub struct RelatorioConversao {
     pub contagens: BTreeMap<String, Contagem>,
 }
 
+/// Um objeto de referência pronto para virar `ObjetoMalha`: o Id (do GlobalId), o nome, o ambiente,
+/// a posição (translação em mm, relativa ao nível do ambiente) e o .glb da malha. O .glb é compartilhado: dois
+/// objetos com o mesmo conteúdo (mesma malha e mesmo nome) apontam para o mesmo `Arc`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ReferenciaLida {
+    /// Id do objeto de malha: o UUID do GlobalId (ou determinístico, com aviso IR004).
+    pub id: Id<ObjetoMalha>,
+    /// Nome: o `Name` do elemento, ou "<Tipo> sem nome", com o tipo IFC entre parênteses.
+    pub nome: String,
+    /// Tipo IFC do elemento (ex.: `IFCSLAB`).
+    pub tipo_ifc: String,
+    /// GlobalId do elemento, como está no arquivo.
+    pub global_id: String,
+    /// Ambiente: o do cômodo que contém o elemento, senão o "Importado do IFC" do pavimento.
+    pub ambiente: Id<Ambiente>,
+    /// Posição: a translação da malha (a malha guarda as coordenadas locais), relativa ao nível do
+    /// ambiente (o z é a cota do mundo menos a elevação desse nível, como no `Movel`). Rotação identidade.
+    pub posicao: Transformacao,
+    /// O .glb da malha, em coordenadas locais, compartilhado pelo conteúdo.
+    pub glb: Arc<[u8]>,
+}
+
 /// O resultado da conversão: os objetos prontos, com Id já escolhido, o que ficou para referência,
 /// os avisos e o relatório. Não tem nada da `ifc-lite`.
 #[derive(Debug, Clone, PartialEq)]
@@ -283,12 +321,25 @@ pub struct Conversao {
     pub pisos: Vec<(Id<Piso>, Piso)>,
     /// Forros.
     pub forros: Vec<(Id<Forro>, Forro)>,
-    /// O que não virou nativo: para a malha de referência (PR 3).
+    /// O que não virou nativo e não ficou sem malha: cada um tem uma `ReferenciaLida` (mesma ordem).
     pub pendentes_de_referencia: Vec<PendenteDeReferencia>,
+    /// Objetos de malha de referência, com o .glb de cada um (ver `ReferenciaLida`).
+    pub referencias: Vec<ReferenciaLida>,
     /// Avisos, em ordem de descoberta.
     pub avisos: Vec<AvisoIfc>,
     /// Contagens, deslocamento, unidade e tempo.
     pub relatorio: RelatorioConversao,
+}
+
+impl Conversao {
+    /// Quantos .glb distintos as referências usam (a deduplicação: cópias iguais dividem o arquivo).
+    pub fn glbs_distintos(&self) -> usize {
+        let mut vistos = std::collections::HashSet::new();
+        for r in &self.referencias {
+            vistos.insert(r.glb.as_ptr() as usize);
+        }
+        vistos.len()
+    }
 }
 
 /// O que `Conversao::aplicar` fez no projeto.
@@ -302,8 +353,28 @@ pub struct ResumoAplicacao {
     pub aberturas: usize,
     pub pisos: usize,
     pub forros: usize,
+    /// Objetos de malha de referência inseridos.
+    pub referencias: usize,
+    /// Recursos (.glb) inseridos: um por conteúdo distinto.
+    pub recursos: usize,
     /// Objetos que já existiam no projeto e entraram com Id novo (aviso IR012).
     pub reatribuidos: usize,
     /// Os avisos da aplicação (só o IR012).
     pub avisos: Vec<AvisoIfc>,
+}
+
+/// Falha de `Conversao::aplicar`: o modelo recusou um objeto, ou o registrador de recurso (o
+/// `E` de quem chamou) recusou um .glb.
+#[derive(Debug)]
+pub enum ErroAplicacao<E> {
+    /// O projeto recusou a inserção (`modelo::Erro`).
+    Modelo(modelo::Erro),
+    /// O registrador de recurso recusou um .glb.
+    Registro(E),
+}
+
+impl<E> From<modelo::Erro> for ErroAplicacao<E> {
+    fn from(erro: modelo::Erro) -> Self {
+        ErroAplicacao::Modelo(erro)
+    }
 }

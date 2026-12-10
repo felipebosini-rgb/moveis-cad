@@ -63,9 +63,17 @@ fn perfis_de_fabrica_voltam_com_as_contagens_do_exemplo() {
         assert_eq!(c.comodos.len(), 3, "perfil {indice}: cômodos");
         assert_eq!(c.pisos.len(), 4, "perfil {indice}: pisos");
         assert_eq!(c.forros.len(), 3, "perfil {indice}: forros");
+        // Só chapas e móveis vão para referência: cada um volta como objeto de malha.
         assert!(
-            c.pendentes_de_referencia.is_empty(),
-            "perfil {indice}: o exportador não gera nada de referência"
+            c.pendentes_de_referencia
+                .iter()
+                .all(|p| matches!(p.tipo_ifc.as_str(), "IFCPLATE" | "IFCFURNITURE")),
+            "perfil {indice}: só chapas e móveis são de referência"
+        );
+        assert_eq!(
+            c.referencias.len(),
+            c.pendentes_de_referencia.len(),
+            "perfil {indice}: cada referência tem o seu objeto de malha"
         );
     }
 }
@@ -98,23 +106,13 @@ fn ids_e_campos_de_cada_objeto_voltam_iguais() {
         }
 
         for (id, abertura) in original.aberturas().iter() {
-            // O vão sem folha ganha o GlobalId do vazio do exportador, que não guarda o Id do
-            // vão: nesse caso a abertura é achada pela parede e pela posição (pendência do PR 3).
-            let (_, lida) = if abertura.tipo == modelo::TipoAbertura::Vao {
-                c.aberturas
-                    .iter()
-                    .find(|(_, a)| {
-                        a.parede == abertura.parede
-                            && a.tipo == abertura.tipo
-                            && perto(a.posicao, abertura.posicao)
-                    })
-                    .unwrap_or_else(|| panic!("perfil {indice}: vão {id:?} não voltou"))
-            } else {
-                c.aberturas
-                    .iter()
-                    .find(|(i, _)| *i == id)
-                    .unwrap_or_else(|| panic!("perfil {indice}: abertura {id:?} não voltou"))
-            };
+            // Todas as aberturas voltam com o mesmo Id, o vão sem folha também: o exportador grava no
+            // vazio o GlobalId da abertura, então o Id volta ao original (sem achar pela posição).
+            let (_, lida) = c
+                .aberturas
+                .iter()
+                .find(|(i, _)| *i == id)
+                .unwrap_or_else(|| panic!("perfil {indice}: abertura {id:?} não voltou"));
             assert_eq!(lida.parede, abertura.parede, "parede da abertura {id:?}");
             assert_eq!(lida.tipo, abertura.tipo, "tipo {id:?}");
             assert!(perto(lida.posicao, abertura.posicao), "posição {id:?}");

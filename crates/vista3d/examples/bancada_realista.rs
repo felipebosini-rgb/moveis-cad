@@ -37,6 +37,9 @@
 //!                        planar, luzes limitadas e, sem float renderizável, alvos de 8 bits)
 //!   --sem-float          simula uma placa que não desenha em ponto flutuante (alvos de 8 bits): o
 //!                        modo de compatibilidade é forçado, como no WebGL2 sem `EXT_color_buffer_float`
+//!   --fotos-com-relevo N  a cozinha com N materiais de foto (cor, relevo e rugosidade, gerados por
+//!                        código), cada qualidade medida com o relevo desligado e ligado; no fim,
+//!                        a comparação (tempo médio e memória) com a regra dos 10 %
 //!   --exportar           mede a EXPORTAÇÃO de imagem (PR 3) em vez dos quadros: uma exportação fria e N
 //!                        com a cena parada, no tamanho de --largura/--altura (a cena de --cena, a
 //!                        qualidade final); mostra o número de blocos, o pico de memória do processo
@@ -74,11 +77,14 @@ use vista3d::exemplos::{
 };
 use vista3d::realista::ModoCompatibilidade;
 use vista3d::realista::materiais::triangulos_de_vidro;
-use vista3d::realista::texturas::camadas_necessarias;
+use vista3d::realista::texturas::{
+    ImagemDoCatalogo, MapaDeRugosidade, MapasFoto, TexturaCena, camadas_necessarias,
+    texturas_efetivas,
+};
 use vista3d::realista::{Ceu, ConteudoDaCena, ler_hdr, memoria_estimada_completa};
 use vista3d::simplificacao::{CacheDeNiveis, ConfigNiveis, NiveisDaCena};
 use vista3d::{
-    CameraVista, CenaVista, ModoVista, OpcoesDesenho, OpcoesRealista, OrigemDoSol,
+    Aparencia, CameraVista, CenaVista, ModoVista, OpcoesDesenho, OpcoesRealista, OrigemDoSol,
     QualidadeRealista, Renderizador, VarianteMaquete, wgpu,
 };
 
@@ -106,6 +112,7 @@ struct Args {
     triangulos: usize,
     compatibilidade: ModoCompatibilidade,
     sem_float: bool,
+    fotos_com_relevo: usize,
 }
 
 fn ler_args() -> Args {
@@ -128,6 +135,7 @@ fn ler_args() -> Args {
         triangulos: TRIANGULOS_DO_APARTAMENTO,
         compatibilidade: ModoCompatibilidade::Automatico,
         sem_float: false,
+        fotos_com_relevo: 0,
     };
     let argumentos: Vec<String> = std::env::args().skip(1).collect();
     // Sem argumentos: aberto por duplo clique (ou pelo atalho). Espera o Enter no fim.
@@ -151,6 +159,7 @@ fn ler_args() -> Args {
             "--exportar" => a.exportar = true,
             "--passes" => a.passes = true,
             "--sem-float" => a.sem_float = true,
+            "--fotos-com-relevo" => a.fotos_com_relevo = v().parse().unwrap_or(0),
             "--triangulos" => {
                 a.triangulos = v().parse().unwrap_or(TRIANGULOS_DO_APARTAMENTO).max(12)
             }
@@ -295,6 +304,105 @@ fn novo_renderizador(args: &Args, d: &Dispositivo) -> Renderizador {
     }
 }
 
+/// Lado das fotos geradas pela bancada (`--fotos-com-relevo`), em texels.
+const LADO_DAS_FOTOS_DA_BANCADA: u32 = 1024;
+
+fn png_da_bancada(img: image::RgbaImage) -> Vec<u8> {
+    let mut s = std::io::Cursor::new(Vec::new());
+    img.write_to(&mut s, image::ImageFormat::Png)
+        .expect("PNG da bancada");
+    s.into_inner()
+}
+
+/// A foto de cor do material `k`: um veio ondulado com tons que mudam com `k`.
+fn foto_de_cor(k: usize) -> Vec<u8> {
+    let lado = LADO_DAS_FOTOS_DA_BANCADA;
+    let mut img = image::RgbaImage::new(lado, lado);
+    for (x, y, p) in img.enumerate_pixels_mut() {
+        let (fx, fy) = (x as f32, y as f32);
+        let t = ((fy / 9.0 + (fx / 90.0).sin() * 2.0 + k as f32 * 0.37).sin() * 0.5) + 0.5;
+        *p = image::Rgba([
+            (200.0 - 60.0 * t) as u8,
+            (150.0 - 50.0 * t) as u8,
+            (100.0 - 40.0 * t) as u8,
+            255,
+        ]);
+    }
+    png_da_bancada(img)
+}
+
+/// O relevo do material `k` (normal map OpenGL, RGB = n x 0,5 + 0,5): ondas suaves.
+fn relevo_de(k: usize) -> Vec<u8> {
+    let lado = LADO_DAS_FOTOS_DA_BANCADA as usize;
+    let altura = |x: usize, y: usize| {
+        let (fx, fy) = (x as f32 * 0.05, y as f32 * 0.05);
+        0.5 * (fx + k as f32).sin() * fy.cos()
+    };
+    let mut img = image::RgbaImage::new(lado as u32, lado as u32);
+    for (x, y, p) in img.enumerate_pixels_mut() {
+        let (x, y) = (x as usize, y as usize);
+        let xa = x.saturating_sub(1);
+        let xb = (x + 1).min(lado - 1);
+        let ya = y.saturating_sub(1);
+        let yb = (y + 1).min(lado - 1);
+        let dx = (altura(xb, y) - altura(xa, y)) * 4.0;
+        let dy = (altura(x, yb) - altura(x, ya)) * 4.0;
+        let c = (dx * dx + dy * dy + 1.0).sqrt();
+        // OpenGL (+Y para cima): a linha da imagem cresce para baixo, então n_y = +dh/d(linha).
+        let n = [-dx / c, dy / c, 1.0 / c];
+        let cod = |v: f32| ((v * 0.5 + 0.5) * 255.0).round().clamp(0.0, 255.0) as u8;
+        *p = image::Rgba([cod(n[0]), cod(n[1]), cod(n[2]), 255]);
+    }
+    png_da_bancada(img)
+}
+
+/// A rugosidade do material `k` (tons de cinza, de 0,3 a 0,7).
+fn rugosidade_de(k: usize) -> Vec<u8> {
+    let lado = LADO_DAS_FOTOS_DA_BANCADA;
+    let mut img = image::RgbaImage::new(lado, lado);
+    for (x, y, p) in img.enumerate_pixels_mut() {
+        let t = 0.5 + 0.5 * ((x as f32 / 70.0 + y as f32 / 130.0 + k as f32).sin());
+        let v = ((0.3 + 0.4 * t) * 255.0) as u8;
+        *p = image::Rgba([v, v, v, 255]);
+    }
+    png_da_bancada(img)
+}
+
+/// A cozinha de teste com `n` materiais de foto (cor, relevo e rugosidade). Cada material vai
+/// para um objeto da cozinha (em ordem; a geometria não muda).
+fn cozinha_com_fotos(n: usize) -> CenaVista {
+    let mut c = cozinha_de_teste();
+    let objetos = c.objetos.len();
+    for k in 0..n {
+        let mut t = TexturaCena::foto(foto_de_cor(k), [600.0, 600.0]);
+        t.mapas = MapasFoto {
+            relevo: Some(ImagemDoCatalogo::nova(relevo_de(k))),
+            rugosidade: Some(MapaDeRugosidade {
+                imagem: ImagemDoCatalogo::nova(rugosidade_de(k)),
+            }),
+        };
+        let indice = c.adicionar_textura(t);
+        let mut a = Aparencia::opaca(&format!("Foto {}", k + 1), [128, 128, 128], 0.55, 0.0);
+        a.textura_cor = Some(indice);
+        let id = c.adicionar_aparencia(a);
+        if objetos > 0 {
+            let i = k % objetos;
+            let malha = c.objetos[i].malha.clone().com_aparencia(id);
+            c.objetos[i].malha = malha;
+        }
+    }
+    c
+}
+
+/// O rótulo do relevo numa linha de medição.
+fn rotulo_do_relevo(r: Option<bool>) -> &'static str {
+    match r {
+        None => "",
+        Some(false) => " · relevo desligado",
+        Some(true) => " · relevo ligado",
+    }
+}
+
 fn mib(bytes: u64) -> f64 {
     bytes as f64 / 1_048_576.0
 }
@@ -309,7 +417,16 @@ struct Cenario {
     pesada: bool,
 }
 
-fn cenarios(qual: &str, triangulos_de_decoracao: usize) -> Vec<Cenario> {
+fn cenarios(qual: &str, triangulos_de_decoracao: usize, fotos: usize) -> Vec<Cenario> {
+    if fotos > 0 {
+        return vec![Cenario {
+            nome: "cozinha com fotos",
+            cena: Arc::new(cozinha_com_fotos(fotos)),
+            camera: camera_da_cozinha(),
+            opcoes: opcoes_da_cozinha,
+            pesada: false,
+        }];
+    }
     let cozinha = || Cenario {
         nome: "cozinha",
         cena: Arc::new(cozinha_de_teste()),
@@ -360,6 +477,8 @@ struct Resultado {
     /// backend não informa.
     driver_mib: Option<f64>,
     pesada: bool,
+    /// Com `--fotos-com-relevo`: o relevo das fotos desta medição (`None` sem o modo).
+    relevo: Option<bool>,
 }
 
 fn executar(saida: &mut Saida, args: &Args) -> Result<Vec<Resultado>, String> {
@@ -442,8 +561,18 @@ fn executar(saida: &mut Saida, args: &Args) -> Result<Vec<Resultado>, String> {
             ("imagem final", QualidadeRealista::imagem_final()),
         ],
     };
-    let todos = cenarios(&args.cena, args.triangulos);
+    let todos = cenarios(&args.cena, args.triangulos, args.fotos_com_relevo);
     let camera = todos[0].camera;
+    // Com fotos, cada qualidade é medida com o relevo desligado e ligado (mesma cena e câmera).
+    let relevos: Vec<Option<bool>> = if args.fotos_com_relevo > 0 {
+        vec![Some(false), Some(true)]
+    } else {
+        vec![None]
+    };
+    let combinacoes: Vec<(&'static str, QualidadeRealista, Option<bool>)> = qualidades
+        .iter()
+        .flat_map(|(n, q)| relevos.iter().map(move |r| (*n, *q, *r)))
+        .collect();
     let mut resultados = Vec::new();
     for cenario in &todos {
         let Cenario { cena, camera, .. } = cenario;
@@ -467,7 +596,7 @@ fn executar(saida: &mut Saida, args: &Args) -> Result<Vec<Resultado>, String> {
         );
         // Cena pesada: gera os níveis de detalhe uma vez (como o app faz, fora do quadro) e mede.
         let niveis = cenario.pesada.then(|| gerar_niveis_medindo(saida, cena));
-        for (nome, qualidade) in qualidades.clone() {
+        for (nome, qualidade, relevo) in combinacoes.clone() {
             // Um `Renderizador` novo para cada qualidade: o primeiro quadro é sempre **frio**
             // (pipelines, céu e texturas feitos agora), como o primeiro clique em "imagem final".
             r = novo_renderizador(args, &d);
@@ -475,6 +604,9 @@ fn executar(saida: &mut Saida, args: &Args) -> Result<Vec<Resultado>, String> {
             let mut opcoes: OpcoesRealista = (cenario.opcoes)(args.hora, qualidade);
             opcoes.ceu = ceu.clone();
             opcoes.compatibilidade = args.compatibilidade;
+            if let Some(b) = relevo {
+                opcoes.relevo_das_fotos = b;
+            }
             if let Some(ev) = args.ev {
                 opcoes.exposicao_ev = ev;
             }
@@ -501,7 +633,7 @@ fn executar(saida: &mut Saida, args: &Args) -> Result<Vec<Resultado>, String> {
                 t.elapsed().as_secs_f64() * 1000.0
             };
             linha!(saida, "");
-            linha!(saida, "== Qualidade: {nome} ==");
+            linha!(saida, "== Qualidade: {nome}{} ==", rotulo_do_relevo(relevo));
             let primeiro = desenhar(&opcoes);
             linha!(
                 saida,
@@ -538,7 +670,7 @@ fn executar(saida: &mut Saida, args: &Args) -> Result<Vec<Resultado>, String> {
                     triangulos,
                     aparencias: cena.aparencias.len(),
                     texturas: camadas_necessarias(
-                        &cena.texturas,
+                        &texturas_efetivas(&cena.texturas, opcoes.relevo_das_fotos),
                         vista3d::realista::render::CAMADAS_MAXIMAS_TEXTURA,
                     ),
                     com_espelho: cenario.nome == "espelho",
@@ -647,7 +779,41 @@ fn executar(saida: &mut Saida, args: &Args) -> Result<Vec<Resultado>, String> {
                 memoria_mib: alocada.total_mib(),
                 driver_mib: driver_mib_depois,
                 pesada: cenario.pesada,
+                relevo,
             });
+        }
+    }
+
+    if args.fotos_com_relevo > 0 {
+        linha!(saida, "");
+        linha!(
+            saida,
+            "== Relevo das texturas (fotos): ligado contra desligado =="
+        );
+        for q in ["navegação", "imagem final"] {
+            let desligado = resultados
+                .iter()
+                .find(|x| x.nome == q && x.relevo == Some(false));
+            let ligado = resultados
+                .iter()
+                .find(|x| x.nome == q && x.relevo == Some(true));
+            if let (Some(a), Some(b)) = (desligado, ligado) {
+                let dt = (b.media_ms / a.media_ms - 1.0) * 100.0;
+                let dm = (b.memoria_mib / a.memoria_mib - 1.0) * 100.0;
+                let veredito = if dt > 10.0 || dm > 10.0 {
+                    "piora acima de 10 %: o padrão RELEVO_DAS_FOTOS_PADRAO vira false"
+                } else {
+                    "dentro da regra dos 10 %"
+                };
+                linha!(
+                    saida,
+                    "{q}: tempo médio {:.1} -> {:.1} ms ({dt:+.1} %) | memória {:.1} -> {:.1} MiB ({dm:+.1} %) | {veredito}",
+                    a.media_ms,
+                    b.media_ms,
+                    a.memoria_mib,
+                    b.memoria_mib
+                );
+            }
         }
     }
 
@@ -949,6 +1115,7 @@ fn exportar_bancada(
             &args.cena
         },
         args.triangulos,
+        args.fotos_com_relevo,
     )
     .into_iter()
     .next()
@@ -961,7 +1128,7 @@ fn exportar_bancada(
         triangulos,
         aparencias: cena.aparencias.len(),
         texturas: camadas_necessarias(
-            &cena.texturas,
+            &texturas_efetivas(&cena.texturas, opcoes.relevo_das_fotos),
             vista3d::realista::render::CAMADAS_MAXIMAS_TEXTURA,
         ),
         com_espelho: cenario.nome == "espelho",

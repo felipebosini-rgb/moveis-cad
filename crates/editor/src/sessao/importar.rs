@@ -4,11 +4,11 @@
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 
-use importador::recursos::{ErroRecurso, Recursos};
+use importador::recursos::{ErroRecurso, Recursos, SemRecursos};
 use importador::{Acompanhamento, ErroImportacao, Formato};
 use modelo::{
     Ambiente, Chapa, Fitas, Id, Medida, Movel, ObjetoMalha, Origem, PadraoConstrutivo, Papel,
-    ParteDaMalha, Recurso, Transformacao,
+    ParteDaMalha, PontoPlanta, Recurso, Transformacao,
 };
 use vista3d::ChaveCena;
 
@@ -183,6 +183,71 @@ impl Sessao {
         })
     }
 
+    /// Insere no projeto, como decoração, um objeto do acervo (o arquivo `.glb` do papel
+    /// `Objeto` do item `id`), **numa transação desfazível só**. O arquivo é lido com a conferência
+    /// de tamanho e sha256 do acervo: se não bate, nada muda no projeto e o erro diz por quê.
+    ///
+    /// O objeto leva o nome do item (em português) e fica selecionado; o passo de desfazer se chama
+    /// "Inserir <nome> do acervo". `posicao`: `Some` põe o centro do modelo na planta nesse ponto;
+    /// `None` segue a regra da importação (ao lado da obra).
+    /// Em qualquer caso a base fica no piso. Desfazer tira o objeto; o recurso sai junto só se esta
+    /// inserção o criou (se o mesmo arquivo já estava no projeto, ele fica).
+    pub fn inserir_objeto_do_acervo(
+        &mut self,
+        acervo: &acervo::Acervo,
+        id: &str,
+        posicao: Option<PontoPlanta>,
+    ) -> Result<Id<ObjetoMalha>, ErroImportar> {
+        let resultado = self.inserir_objeto_do_acervo_sem_mensagem(acervo, id, posicao);
+        match &resultado {
+            Ok(_) => {
+                let nome = acervo.item(id).map_or(id, |i| i.nome.as_str());
+                self.mensagem = format!("Inserido do acervo: {nome} (decoração, base no piso)");
+            }
+            Err(e) => {
+                let nome = acervo.item(id).map_or(id, |i| i.nome.as_str());
+                self.mensagem = format!("Não foi possível inserir {nome}: {e}");
+            }
+        }
+        resultado
+    }
+
+    fn inserir_objeto_do_acervo_sem_mensagem(
+        &mut self,
+        acervo: &acervo::Acervo,
+        id: &str,
+        posicao: Option<PontoPlanta>,
+    ) -> Result<Id<ObjetoMalha>, ErroImportar> {
+        if self.somente_leitura {
+            return Err(ErroImportar::SomenteLeitura);
+        }
+        let item = acervo.item(id).ok_or_else(|| {
+            ErroImportar::Acervo(format!("não há o item {id:?} no acervo instalado"))
+        })?;
+        if item.categoria != acervo::Categoria::Objeto {
+            return Err(ErroImportar::Acervo(format!(
+                "o item {id:?} não é um objeto (é de {})",
+                item.categoria.nome()
+            )));
+        }
+        let bytes = acervo
+            .ler_arquivo(id, acervo::Papel::Objeto)
+            .map_err(|e| ErroImportar::Acervo(e.to_string()))?;
+        // O nome do arquivo (e do recurso guardado) traz o id do acervo, sem barras.
+        let nome_arquivo = format!("{}.glb", id.replace('/', "__"));
+        let mut importacao = self.preparar_importacao(&bytes, &nome_arquivo, &SemRecursos)?;
+        importacao.definir_nome(item.nome.clone());
+        let passo = format!("Inserir {} do acervo", item.nome);
+        let resultado =
+            self.confirmar_sem_mensagem(&importacao, ComoEntra::Decoracao, posicao, Some(&passo))?;
+        self.sair_da_edicao_do_movel();
+        resultado.decoracao.ok_or_else(|| {
+            ErroImportar::Projeto(modelo::Erro::Recusado(
+                "a inserção do acervo não criou a decoração".into(),
+            ))
+        })
+    }
+
     /// Põe a importação no projeto, **numa transação desfazível só**, chamada
     /// "Importar <nome>".
     ///
@@ -204,7 +269,7 @@ impl Sessao {
         como: ComoEntra,
     ) -> Result<ResultadoDaImportacao, ErroImportar> {
         let nome_arquivo = importacao.nome_do_arquivo().to_owned();
-        let resultado = self.confirmar_sem_mensagem(importacao, como);
+        let resultado = self.confirmar_sem_mensagem(importacao, como, None, None);
         match &resultado {
             Ok(r) if r.chapas.is_empty() => {
                 self.mensagem = format!("Importado: {nome_arquivo}");
@@ -227,10 +292,15 @@ impl Sessao {
         resultado
     }
 
+    /// `posicao_pedida`: se `Some`, a decoração vai com o centro da caixa do modelo na planta
+    /// nesse ponto (a base no piso); se `None`, a regra da importação (ao lado da obra).
+    /// `passo`: o nome do passo de desfazer; `None` = "Importar <nome>".
     fn confirmar_sem_mensagem(
         &mut self,
         importacao: &Importacao,
         como: ComoEntra,
+        posicao_pedida: Option<PontoPlanta>,
+        passo: Option<&str>,
     ) -> Result<ResultadoDaImportacao, ErroImportar> {
         if self.somente_leitura {
             return Err(ErroImportar::SomenteLeitura);
@@ -262,7 +332,19 @@ impl Sessao {
         // do próprio modelo (um glTF centrado na origem não invade a obra nem afunda no piso).
         let obra = self.cena_da_obra().caixa();
         let modelo_caixa = importacao.caixa_do_modelo();
-        let posicao = if modelo_caixa.e_vazia() {
+        let posicao = if let Some(ponto) = posicao_pedida {
+            // Centro da caixa do modelo na planta no ponto pedido; base no piso.
+            let (cx, cy, base) = if modelo_caixa.e_vazia() {
+                (0.0, 0.0, 0.0)
+            } else {
+                (
+                    (modelo_caixa.min[0] + modelo_caixa.max[0]) / 2.0,
+                    (modelo_caixa.min[1] + modelo_caixa.max[1]) / 2.0,
+                    modelo_caixa.min[2],
+                )
+            };
+            Transformacao::translacao(ponto.x - cx, ponto.y - cy, -base)
+        } else if modelo_caixa.e_vazia() {
             Transformacao::identidade()
         } else if obra.e_vazia() {
             Transformacao::translacao(0.0, 0.0, -modelo_caixa.min[2])
@@ -322,9 +404,10 @@ impl Sessao {
             })
             .collect();
 
+        let nome_do_passo = passo.map_or_else(|| format!("Importar {nome}"), str::to_owned);
         let ((resultado, recurso), registro) = self
             .projeto
-            .transacao(&format!("Importar {nome}"), |tx| {
+            .transacao(&nome_do_passo, |tx| {
                 let ambiente = match ambiente_existente {
                     Some(id) => id,
                     None => tx.inserir(Ambiente {

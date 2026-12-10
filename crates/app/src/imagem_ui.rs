@@ -51,7 +51,7 @@ use vista3d::exportacao::{
 };
 use vista3d::realista::compat::opcoes_efetivas;
 use vista3d::realista::materiais::triangulos_de_vidro;
-use vista3d::realista::texturas::camadas_necessarias;
+use vista3d::realista::texturas::{camadas_necessarias, texturas_efetivas};
 use vista3d::realista::{Capacidades, ConteudoDaCena};
 use vista3d::wgpu;
 use vista3d::{CameraVista, CenaVista, OpcoesRealista, QualidadeRealista, Renderizador};
@@ -108,7 +108,7 @@ pub fn resumo(
         triangulos,
         aparencias: cena.aparencias.len(),
         texturas: camadas_necessarias(
-            &cena.texturas,
+            &texturas_efetivas(&cena.texturas, opcoes.relevo_das_fotos),
             vista3d::realista::render::CAMADAS_MAXIMAS_TEXTURA,
         ),
         com_espelho: false,
@@ -190,6 +190,10 @@ struct Trabalho {
     destino: PathBuf,
     parar: Arc<AtomicBool>,
 }
+
+/// O aviso de que o céu escolhido ainda não tinha chegado quando a exportação começou.
+const AVISO_DO_CEU_CARREGANDO: &str =
+    "O céu escolhido ainda está carregando; a imagem usa o céu anterior.";
 
 /// Roda a exportação (na thread própria) e grava os arquivos. Devolve a mensagem final.
 fn executar(t: &Trabalho, janela: &slint::Weak<Janela>) -> Result<String, String> {
@@ -454,6 +458,7 @@ fn iniciar(app: &Janela, e: &mut crate::Estado, destino: PathBuf, tamanho: (i32,
     let (largura, altura) = tamanho_escolhido(indice, da_vista, vista);
     let mut opcoes = e.realista.clone();
     opcoes.qualidade = QualidadeRealista::imagem_final();
+    let aviso_do_ceu = crate::ceu_ui::carregando(e).then_some(AVISO_DO_CEU_CARREGANDO);
     let trabalho = Trabalho {
         device,
         queue,
@@ -470,7 +475,14 @@ fn iniciar(app: &Janela, e: &mut crate::Estado, destino: PathBuf, tamanho: (i32,
     e.imagem.ocupada.store(true, Ordering::Relaxed);
     app.set_imagem_exportando(true);
     app.set_imagem_andamento(0.0);
-    app.set_imagem_faixa(format!("Exportando imagem {largura} × {altura}…").into());
+    let inicio = format!("Exportando imagem {largura} × {altura}…");
+    app.set_imagem_faixa(
+        match aviso_do_ceu {
+            Some(aviso) => format!("{inicio} {aviso}"),
+            None => inicio,
+        }
+        .into(),
+    );
     let ocupada = Arc::clone(&e.imagem.ocupada);
     let janela = app.as_weak();
     let lancada = std::thread::Builder::new()
@@ -482,6 +494,11 @@ fn iniciar(app: &Janela, e: &mut crate::Estado, destino: PathBuf, tamanho: (i32,
                     &ocupada,
                     || executar(&trabalho, &janela),
                     |texto| {
+                        // A mensagem final repete o aviso: a faixa já passou pelo andamento.
+                        let texto = match aviso_do_ceu {
+                            Some(aviso) => format!("{texto} {aviso}"),
+                            None => texto,
+                        };
                         let _ = janela.upgrade_in_event_loop(move |app| {
                             app.set_imagem_exportando(false);
                             app.set_imagem_faixa(texto.into());

@@ -226,7 +226,18 @@ pub struct OpcoesRealista {
     /// CPU ([`OpcoesCaminho::default`](super::indireta::OpcoesCaminho)), a bancada `--gpu` e os testes
     /// GPU × CPU não dependem desta opção.
     pub rebatimentos_da_previa: u32,
+    /// Relevo e rugosidade das **fotos** do catálogo (os mapas `relevo` e `rugosidade` dos
+    /// materiais). Desligado, cada foto é só a cor, com a rugosidade neutra de antes (a imagem sai
+    /// igual à de sem os mapas). Ver [`RELEVO_DAS_FOTOS_PADRAO`].
+    pub relevo_das_fotos: bool,
 }
+
+/// O padrão de [`OpcoesRealista::relevo_das_fotos`]: **desligado**. Ligado, o relevo põe uma camada
+/// de normais em cada foto com relevo, e essa memória a mais (+55,7 % das texturas na bancada com
+/// 30 fotos; +40 MiB fixos na cena de 30 fotos na navegação) reprova a regra dos 10 % em qualquer
+/// máquina, do mesmo jeito. O botão "Relevo das texturas" liga para quem quiser. Para ligar por
+/// padrão, a regra precisa mudar (decisão humana); ver o relatório de correções do PR 5.
+pub const RELEVO_DAS_FOTOS_PADRAO: bool = false;
 
 /// Teto das amostras por pixel da luz indireta.
 pub const AMOSTRAS_INDIRETA_MAXIMAS: u32 = 1024;
@@ -319,6 +330,7 @@ impl Default for OpcoesRealista {
             amostras_indireta_maximas: AMOSTRAS_INDIRETA_MAXIMAS,
             resolucao_da_indireta: ResolucaoDaIndireta::PADRAO,
             rebatimentos_da_previa: REBATIMENTOS_DA_PREVIA,
+            relevo_das_fotos: RELEVO_DAS_FOTOS_PADRAO,
         }
     }
 }

@@ -78,7 +78,7 @@ pub use importacao::{
     ResultadoDaImportacao, Sugestao, UNIDADES,
 };
 pub use leitor_ifc::{Comparacao, Conversao, ResumoAplicacao, TipoObjeto};
-pub use medida::{ErroMedida, ler_medida};
+pub use medida::{ErroMedida, ler_medida, ler_posicao};
 pub use mouse::{AcaoCamera, Botoes, EsquemaMouse, Modificadores};
 pub use movel::{
     AlteracaoDeFrente, CampoDoCabideiro, EdicaoDoMovel, ErroEdicao, FamiliaDePartida,
@@ -92,8 +92,9 @@ pub use peca::{
 pub use selecao::{Contexto, Item, ModoSelecao, Retangulo, Selecao};
 pub use sessao::ler_ifc;
 pub use sessao::{
-    ArquivosDoRecurso, AvisoAoAbrir, ErroImportar, EstadoDoArremate, EstadoDoTamponamento,
-    FOLGA_PADRAO_DO_ARREMATE_MM, FRASE_AVANCO_FORA_DA_FAIXA, Ferramenta, LimitesDeDecoracao,
-    PIXELS_POR_PASSO_DE_ZOOM, PainelDoCabideiro, PedidoDeImportacao, Sessao,
+    ArquivosDoRecurso, AvisoAoAbrir, ErroDecoracao, ErroImportar, EstadoDoArremate,
+    EstadoDoTamponamento, FOLGA_PADRAO_DO_ARREMATE_MM, FRASE_AVANCO_FORA_DA_FAIXA, Ferramenta,
+    LIMITE_DE_POSICAO_MM, LimitesDeDecoracao, PIXELS_POR_PASSO_DE_ZOOM, PainelDoCabideiro,
+    PedidoDeImportacao, Sessao,
 };
 pub use vaos_largos::{VaoLargo, vaos_largos};

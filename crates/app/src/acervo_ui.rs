@@ -12,7 +12,7 @@ use std::rc::Rc;
 use std::sync::{Arc, mpsc};
 use std::time::Duration;
 
-use acervo::{Acervo, Item};
+use acervo::{Acervo, Categoria, Item};
 use editor::{ModoSelecao, Sessao};
 use slint::{
     ComponentHandle, Model, ModelRc, Rgba8Pixel, SharedPixelBuffer, SharedString, Timer, TimerMode,
@@ -256,6 +256,78 @@ pub fn ligar(ctx: &Ctx) {
                         e.acervo.mensagem = format!("Não foi possível aplicar {nome}: {erro}");
                         e.acervo.mensagem_aviso = true;
                     }
+                }
+                atualizar(app, e);
+                crate::redesenhar(app, e);
+            });
+        });
+    }
+
+    {
+        let ctx = ctx.clone();
+        ui.on_usar_ceu(move || {
+            ctx.com_estado_e_janela(|app, e: &mut Estado| {
+                let Some(id) = e.acervo.selecionado.clone() else {
+                    return;
+                };
+                let Some(acervo) = acervo_app::instalado() else {
+                    return;
+                };
+                let nome = acervo.item(&id).map(|i| i.nome.clone()).unwrap_or_default();
+                let rotacao = e
+                    .projeto
+                    .sessao
+                    .ceu_realista()
+                    .map_or(0.0, |c| c.rotacao_graus);
+                match crate::ceu_ui::gravar_escolha(
+                    app,
+                    e,
+                    crate::ceu_ui::pedido_de(Some(id), rotacao),
+                ) {
+                    Ok(()) => {
+                        e.acervo.mensagem =
+                            format!("Céu {nome} escolhido para o Realista deste projeto.");
+                        e.acervo.mensagem_aviso = false;
+                    }
+                    Err(motivo) => {
+                        e.acervo.mensagem = format!("Não foi possível usar {nome}: {motivo}");
+                        e.acervo.mensagem_aviso = true;
+                    }
+                }
+                atualizar(app, e);
+                crate::redesenhar(app, e);
+            });
+        });
+    }
+
+    {
+        let ctx = ctx.clone();
+        ui.on_inserir(move || {
+            ctx.com_estado_e_janela(|app, e: &mut Estado| {
+                let Some(id) = e.acervo.selecionado.clone() else {
+                    return;
+                };
+                let Some(acervo) = acervo_app::instalado() else {
+                    // Sem acervo, a tela não oferece o botão; se chegou aqui, diz o motivo.
+                    let motivo = acervo_app::motivo_sem_acervo()
+                        .unwrap_or_else(|| acervo_tela::SEM_ACERVO.to_owned());
+                    e.acervo.mensagem = format!("Não foi possível inserir {id}: {motivo}");
+                    e.acervo.mensagem_aviso = true;
+                    atualizar(app, e);
+                    return;
+                };
+                // A sessão já escreve a mensagem (sucesso ou motivo da recusa). Com sucesso, a tela fecha
+                // (o modal cobriria o objeto que entrou) e a mensagem fica na barra principal; com erro,
+                // a tela segue aberta com o motivo.
+                let resultado = e
+                    .projeto
+                    .sessao
+                    .inserir_objeto_do_acervo(&acervo, &id, None);
+                if resultado.is_ok() {
+                    e.acervo.fechar();
+                } else {
+                    e.acervo.mensagem = e.projeto.sessao.mensagem().to_owned();
+                    e.acervo.mensagem_aviso = true;
                 }
                 atualizar(app, e);
                 crate::redesenhar(app, e);
@@ -545,12 +617,15 @@ fn espelhar(app: &Janela, e: &mut EstadoDoAcervo, sessao: &Sessao) {
     let motivo = acervo_app::motivo_sem_acervo();
     let tela = acervo_tela::estado_da_tela(acervo.as_deref(), motivo.as_deref(), e.aba, &e.busca);
     ui.set_instalado(tela.instalado);
+    ui.set_cabecalho(acervo_tela::texto_do_cabecalho(e.aba).into());
     ui.set_titulo_sem_acervo(tela.titulo.as_str().into());
     ui.set_motivo(tela.motivo.as_str().into());
     ui.set_resumo(tela.resumo.as_str().into());
     let Some(arc) = acervo.as_ref() else {
         ui.set_itens(ModelRc::new(VecModel::from(Vec::<ItemAcervoUi>::new())));
         ui.set_tem_detalhe(false);
+        ui.set_pode_usar_ceu(false);
+        ui.set_mostra_inserir(false);
         e.grade = None;
         e.ids_da_grade.clear();
         return;
@@ -582,7 +657,19 @@ fn espelhar(app: &Janela, e: &mut EstadoDoAcervo, sessao: &Sessao) {
     e.ids_da_grade = ids;
     pedir_miniaturas(e, arc, a_pedir);
 
-    match e.selecionado.as_deref().and_then(|id| arc.item(id)) {
+    let escolhido = e.selecionado.as_deref().and_then(|id| arc.item(id));
+    // "Usar este céu" só na aba dos céus, com um céu escolhido (o Realista do projeto é o que muda).
+    ui.set_pode_usar_ceu(
+        e.aba == Aba::Ceus && escolhido.is_some_and(|i| i.categoria == Categoria::Ceu),
+    );
+    // "Aplicar às peças" só faz sentido para as abas de material (não para céus nem objetos).
+    ui.set_mostra_aplicar(matches!(e.aba, Aba::Categoria(_)));
+    // "Inserir no projeto" só na aba dos objetos, com um objeto escolhido.
+    ui.set_mostra_inserir(acervo_tela::pode_inserir_no_projeto(
+        e.aba,
+        escolhido.map(|i| i.categoria),
+    ));
+    match escolhido {
         Some(item) => {
             ui.set_tem_detalhe(true);
             ui.set_detalhe(detalhe_de(item));

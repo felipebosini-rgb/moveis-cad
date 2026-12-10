@@ -32,8 +32,10 @@ mod cabideiro_teste;
 mod capturas_canto_teste;
 mod carimbo_disco;
 mod catalogo_ui;
+mod ceu_ui;
 mod configuracao_disco;
 mod correr_ui;
+mod decoracao_ui;
 mod edicao_movel_ui;
 mod exportacao_ui;
 mod formato;
@@ -160,6 +162,8 @@ struct Estado {
     catalogo: catalogo_ui::EstadoDoCatalogo,
     /// A tela do acervo e os créditos (PR 3).
     acervo: acervo_ui::EstadoDoAcervo,
+    /// O céu do Realista escolhido do acervo (PR 4): o HDR na memória e a leitura em curso.
+    ceu: ceu_ui::EstadoDoCeu,
     /// O painel "Propriedades do móvel" da bandeja direita.
     painel_movel: movel_ui::EstadoDoPainel,
     painel_peca: peca_ui::EstadoDaPeca,
@@ -220,6 +224,15 @@ fn hora_em_texto(o: &OpcoesRealista) -> String {
             format!("{:02}:{:02}", minutos / 60, minutos % 60)
         }
         OrigemDoSol::Manual { .. } => "manual".to_string(),
+    }
+}
+
+/// O texto do botão do relevo das fotos (a opção `relevo_das_fotos` do Realista).
+fn relevo_em_texto(ligado: bool) -> &'static str {
+    if ligado {
+        "Relevo das texturas: ligado"
+    } else {
+        "Relevo das texturas: desligado"
     }
 }
 
@@ -319,7 +332,10 @@ fn sincronizar_bandejas(app: &Janela, e: &mut Estado) {
         return;
     }
     let (projeto, selecao) = (e.projeto.sessao.projeto(), e.projeto.sessao.selecao());
-    let resumo = bandejas::resumo_da_selecao(projeto, selecao);
+    let sessao = &e.projeto.sessao;
+    let resumo =
+        bandejas::resumo_da_selecao_com(projeto, selecao, |id| sessao.posicao_da_decoracao(id));
+    decoracao_ui::espelhar(app, resumo.posicao_da_decoracao);
     app.set_sel_tipo(match resumo.tipo {
         TipoSelecao::Nada => 0,
         TipoSelecao::Movel => 1,
@@ -448,6 +464,8 @@ fn sincronizar(app: &Janela, e: &mut Estado) {
     app.set_realista_hora(hora_em_texto(&e.realista).into());
     app.set_realista_norte(format!("{}°", e.realista.sol.norte_graus.round() as i32).into());
     app.set_realista_compat(compatibilidade_em_texto(e.realista.compatibilidade).into());
+    app.set_realista_relevo(relevo_em_texto(e.realista.relevo_das_fotos).into());
+    ceu_ui::espelhar(app, e);
     indireta_ui::atualizar_texto(app, e);
     app.set_aba_ativa(match s.abas().ativa() {
         editor::Aba::Planta => 0,
@@ -479,6 +497,8 @@ fn redesenhar(app: &Janela, e: &mut Estado) {
     // esperar: se a thread de trabalho está com o documento, fica para o próximo tique.
     let eventos = e.projeto.drenar();
     arquivo_ui::tratar_eventos(app, e, eventos);
+    // O céu do Realista segue o projeto (escolha, giro, desfazer, abrir): antes da tela, que o mostra.
+    ceu_ui::sincronizar(e);
     sincronizar(app, e);
     // O que se pode aplicar na tela do acervo depende do projeto: um desfazer ou refazer muda isso.
     acervo_ui::atualizar_se_aberta(app, e);
@@ -1143,6 +1163,7 @@ fn main() {
         correr: correr_ui::EstadoDoCorrer::default(),
         insercao: inserir_ui::EstadoDeInsercao::default(),
         acervo: acervo_ui::EstadoDoAcervo::default(),
+        ceu: ceu_ui::EstadoDoCeu::default(),
         imagem: imagem_ui::EstadoDaImagem::default(),
         niveis: niveis_ui::EstadoDosNiveis::default(),
         planta: planta_ui::EstadoDaPlanta::default(),
@@ -1255,6 +1276,8 @@ fn main() {
     correr_ui::ligar(&ctx);
     inserir_ui::ligar(&ctx);
     acervo_ui::ligar(&ctx);
+    decoracao_ui::ligar(&ctx);
+    ceu_ui::ligar(&ctx);
     imagem_ui::ligar(&ctx);
     ligar!(on_ponteiro, |app,
                          e,
@@ -1637,6 +1660,14 @@ fn main() {
             },
         );
     }
+    // O céu do Realista (do acervo): a leitura do HDR chega por este tique, fora da interface.
+    let tique_do_ceu = slint::Timer::default();
+    {
+        let ctx = ctx.clone();
+        tique_do_ceu.start(slint::TimerMode::Repeated, ceu_ui::TIQUE, move || {
+            ctx.com_estado_e_janela(ceu_ui::tique);
+        });
+    }
     ligar!(on_escolher_ferramenta, |app, e, id| {
         // As ferramentas que ainda não existem aparecem desabilitadas e não chegam aqui.
         if let Some(f) = formato::ferramenta_do_id(id.as_str()) {
@@ -1673,6 +1704,12 @@ fn main() {
     });
     ligar!(on_alternar_indireta, |app, e| {
         indireta_ui::alternar(&app, e);
+        redesenhar(&app, e);
+    });
+    ligar!(on_alternar_relevo, |app, e| {
+        e.realista.relevo_das_fotos = !e.realista.relevo_das_fotos;
+        app.set_realista_relevo(relevo_em_texto(e.realista.relevo_das_fotos).into());
+        indireta_ui::marcar_movimento(e);
         redesenhar(&app, e);
     });
     ligar!(on_alternar_compatibilidade, |app, e| {
@@ -1914,6 +1951,7 @@ fn main() {
     let _ = estado.borrow_mut().projeto.encerrar(false);
     drop(tique);
     drop(tique_da_importacao);
+    drop(tique_do_ceu);
 }
 
 /// Só em compilações de teste: `gancho_canto(e, "l")` põe um balcão em L, `"rl"` um roupeiro em L

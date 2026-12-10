@@ -423,10 +423,10 @@ fn trocar_a_cena_descarta_os_niveis_do_que_mudou() {
 }
 
 // ---------------------------------------------------------------------------------------------
-// O1: cena maior que o `max_buffer_size` da placa
+// O1: cena maior que o buffer da placa (vai em blocos)
 // ---------------------------------------------------------------------------------------------
 
-/// Um dispositivo com um limite de buffer pequeno (como uma placa fraca), para a cena não caber.
+/// Um dispositivo com um limite de buffer pequeno (como uma placa fraca): a malha não cabe num buffer só.
 fn criar_dispositivo_com_buffer_pequeno(bytes: u64) -> Option<(wgpu_::Device, wgpu_::Queue)> {
     let instancia =
         wgpu_::Instance::new(wgpu_::InstanceDescriptor::new_without_display_handle_from_env());
@@ -444,13 +444,12 @@ fn criar_dispositivo_com_buffer_pequeno(bytes: u64) -> Option<(wgpu_::Device, wg
     .ok()
 }
 
-/// Uma cena acima do limite do buffer não derruba o programa: nada é criado acima do limite, o
-/// aviso diz o que ficou de fora (a decoração pesada, não a mobília), todos os modos desenham, a
-/// seleção continua com os ids da cena inteira e a exportação recusa em vez de entregar uma
-/// imagem incompleta. Com a cena dentro do limite o aviso some. (Sem o ajuste, o `create_buffer_init`
-/// do wgpu entra em pânico: conferido.)
+/// Uma cena maior que o buffer da placa não cabe num buffer só, mas vai em blocos (ver `vista3d::blocos`):
+/// nada é omitido (a cena cabe no teto total), todos os modos desenham sem erro de validação e a
+/// malha ocupa a soma dos blocos. A imagem não depende do tamanho do bloco: com um teto pequeno, a
+/// mesma cena partida em muitos blocos sai igual, byte a byte.
 #[test]
-fn uma_cena_acima_do_max_buffer_size_nao_derruba_e_avisa_o_que_ficou_de_fora() {
+fn uma_cena_maior_que_o_buffer_da_placa_vai_em_blocos_e_nao_omite_nada() {
     let _guarda = trava_de_gpu();
     let Some((device, queue)) = criar_dispositivo_com_buffer_pequeno(4 << 20) else {
         if exigir_gpu() {
@@ -459,8 +458,7 @@ fn uma_cena_acima_do_max_buffer_size_nao_derruba_e_avisa_o_que_ficou_de_fora() {
         eprintln!("AVISO: sem adaptador wgpu; teste de GPU ignorado");
         return;
     };
-    let limite_de_triangulos = (4u64 << 20) / vista3d::limite_de_malha::BYTES_POR_TRIANGULO;
-    // 12 decorações de 5000 triângulos mais a mobília: ~61 mil, e só 43 690 cabem.
+    // 12 decorações de 5000 triângulos mais a mobília: ~61 mil. Um bloco de 4 MiB tem 43 690.
     let cena = Arc::new(apartamento_com(12 * 5000));
     let total: u64 = cena
         .objetos
@@ -468,12 +466,86 @@ fn uma_cena_acima_do_max_buffer_size_nao_derruba_e_avisa_o_que_ficou_de_fora() {
         .map(|o| o.malha.triangulos.len() as u64)
         .sum();
     assert!(
-        total > limite_de_triangulos,
-        "a cena precisa passar do limite"
+        total * vista3d::limite_de_malha::BYTES_POR_TRIANGULO > 4 << 20,
+        "a cena precisa passar do buffer da placa"
     );
+    let camera = camera_do_apartamento();
+    let opcoes = opcoes_do_apartamento(QualidadeRealista::navegacao());
+    let mut r = Renderizador::novo(&device, &queue);
+    let (_, erro) = r.capturar_erros_de_gpu(|r| {
+        r.definir_cena(cena.clone(), camera.alvo);
+        for modo in [
+            ModoVista::default(),
+            ModoVista::Maquete {
+                variante: vista3d::VarianteMaquete::Colorida,
+            },
+        ] {
+            r.desenhar(
+                &camera,
+                &OpcoesDesenho {
+                    modo,
+                    ..OpcoesDesenho::default()
+                },
+                160,
+                90,
+            );
+        }
+        desenhar(r, &camera, &opcoes, 160, 90);
+    });
+    assert_eq!(erro, None, "erro da placa com a cena grande");
+    // Nada foi omitido: a cena cabe no teto total, e a malha inteira está nos blocos.
+    assert!(r.malha_acima_do_limite().is_none());
+    assert_eq!(
+        r.memoria_da_malha(),
+        total * vista3d::limite_de_malha::BYTES_POR_TRIANGULO
+    );
+    assert!(*r.cena_desenhada().expect("cena desenhada") == *cena);
+    // A imagem é a mesma com blocos de mil triângulos (a cena fica partida em muitos blocos, e
+    // decorações partidas no meio).
+    let grande = desenhar(&mut r, &camera, &opcoes, 160, 90);
+    let ids_grandes = r.ler_imagem_id().expect("ids").dados;
+    r.definir_teto_do_bloco(1000 * vista3d::limite_de_malha::BYTES_POR_TRIANGULO);
+    let pequena = desenhar(&mut r, &camera, &opcoes, 160, 90);
+    let ids_pequenos = r.ler_imagem_id().expect("ids").dados;
+    assert!(grande == pequena, "a imagem muda com o tamanho do bloco");
+    assert!(
+        ids_grandes == ids_pequenos,
+        "os ids mudam com o tamanho do bloco"
+    );
+    // A exportação também sai (a cena não tem objeto de fora).
+    r.exportar_imagem(&camera, &PedidoExportacao::nova(160, 90, &opcoes), None)
+        .expect("exportação da cena em blocos");
+}
+
+/// Uma cena acima do teto total de triângulos não derruba o programa: o que passa do teto fica de fora
+/// do desenho (as decorações mais pesadas), o aviso diz quais, a seleção continua com os ids da cena
+/// inteira, a `CenaVista` do app não muda e a exportação recusa em vez de entregar uma imagem
+/// incompleta. Com a cena dentro do teto o aviso some. O teto é posto pelo gancho de teste em 43 690
+/// triângulos (o que cabe num buffer de 4 MiB), e a cena tem ~61 mil. (Restaurado: o PR de blocos o
+/// tinha tirado, e ele era a única cobertura do caminho de excesso.)
+#[test]
+fn uma_cena_acima_do_teto_total_nao_derruba_e_avisa_o_que_ficou_de_fora() {
+    let _guarda = trava_de_gpu();
+    let Some((device, queue)) = criar_dispositivo_com_buffer_pequeno(4 << 20) else {
+        if exigir_gpu() {
+            panic!("sem adaptador wgpu, e AXIORDOS_EXIGIR_GPU=1 pede um");
+        }
+        eprintln!("AVISO: sem adaptador wgpu; teste de GPU ignorado");
+        return;
+    };
+    let teto = (4u64 << 20) / vista3d::limite_de_malha::BYTES_POR_TRIANGULO;
+    // 12 decorações de 5000 triângulos mais a mobília: ~61 mil, e só 43 690 cabem no teto.
+    let cena = Arc::new(apartamento_com(12 * 5000));
+    let total: u64 = cena
+        .objetos
+        .iter()
+        .map(|o| o.malha.triangulos.len() as u64)
+        .sum();
+    assert!(total > teto, "a cena precisa passar do teto");
     let antes = (*cena).clone();
     let camera = camera_do_apartamento();
     let mut r = Renderizador::novo(&device, &queue);
+    r.definir_teto_total_de_triangulos(teto);
     let (_, erro) = r.capturar_erros_de_gpu(|r| {
         r.definir_cena(cena.clone(), camera.alvo);
         for modo in [
@@ -501,10 +573,10 @@ fn uma_cena_acima_do_max_buffer_size_nao_derruba_e_avisa_o_que_ficou_de_fora() {
         .expect("o aviso de que a cena não coube")
         .clone();
     assert_eq!(e.triangulos, total);
-    assert_eq!(e.limite_de_triangulos, limite_de_triangulos);
+    assert_eq!(e.limite_de_triangulos, teto);
     assert!(!e.omitidos.is_empty());
-    assert!(e.triangulos_omitidos >= total - limite_de_triangulos);
-    // Só decoração pesada ficou de fora, e o buffer da malha cabe no limite.
+    assert!(e.triangulos_omitidos >= total - teto);
+    // Só decoração pesada ficou de fora, e a malha que sobrou cabe no teto.
     assert_eq!(e.decoracoes_omitidas, e.omitidos.len());
     // O aviso diz **quais** pelo nome.
     assert_eq!(e.nomes.len(), e.omitidos.len());
@@ -571,6 +643,7 @@ fn uma_cena_acima_do_max_buffer_size_nao_derruba_e_avisa_o_que_ficou_de_fora() {
     .expect("exportação da cena que cabe");
 }
 
+// ---------------------------------------------------------------------------------------------
 // ---------------------------------------------------------------------------------------------
 // O2: os níveis só existem na GPU no Realista
 // ---------------------------------------------------------------------------------------------

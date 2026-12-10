@@ -28,20 +28,25 @@ use std::sync::Arc;
 use bytemuck::{Pod, Zeroable, cast_slice};
 use wgpu::util::DeviceExt as _;
 
+use crate::blocos::{TETO_DO_BLOCO_BYTES, cortar_em_intervalos, vertices_de_linha_por_bloco};
 use crate::camera::{CameraVista, camera_isometrica_para};
 use crate::cena::{CenaVista, CenasImportadas};
 use crate::desenho::{LayoutDeMalhas, PlanoDeDesenho, Planos, Volume};
-use crate::limite_de_malha::{ExcessoDeMalha, ajustar_ao_limite};
+use crate::limite_de_malha::{
+    ExcessoDeMalha, TETO_TOTAL_TRIANGULOS, ajustar_ao_teto_de_triangulos,
+};
 use crate::maquete::{
     FATOR_DO_TRACO, FUNDO_MINIATURA, LIMITE_CONTRA_A_LUZ, LIMITE_ILUMINADA, LIMITE_POR_BAIXO,
     LUZ_MAQUETE, VarianteMaquete, grupos_da_cena,
 };
 use crate::matematica::{V3, normalizar, para_f32};
 use crate::montagem::{
-    Linha3d, Vertice, VerticeLinha, montar_anotacoes, montar_arestas, montar_vertices,
-    montar_vertices_dos_niveis, origem_para, origem_precisa_mudar,
+    Linha3d, Vertice, VerticeLinha, montar_anotacoes, montar_arestas, origem_para,
+    origem_precisa_mudar, para_cada_vertice_do_intervalo,
+    para_cada_vertice_dos_niveis_do_intervalo,
 };
 use crate::realista::janela::{JanelaImagem, com_janela};
+use crate::realista::materiais::{DadosVertice, para_cada_dados_dos_niveis_do_intervalo};
 use crate::realista::render::{ContextoRealista, NiveisParaDesenho, RenderRealista};
 use crate::realista::{Capacidades, MemoriaRealista, OpcoesRealista};
 use crate::simplificacao::NiveisDaCena;
@@ -176,17 +181,101 @@ struct Alvos {
 }
 
 struct Geometria {
-    triangulos: Option<(wgpu::Buffer, u32)>,
-    arestas: Option<(wgpu::Buffer, u32)>,
+    /// A malha completa, bloco a bloco (ver [`crate::blocos`]); vazia se a cena não tem triângulos.
+    blocos: Vec<BlocoNaGpu>,
+    /// As arestas, em pedaços de no máximo um bloco (cada um com a sua contagem de vértices).
+    arestas: Vec<(wgpu::Buffer, u32)>,
     /// Os níveis simplificados dos objetos pesados (só o Realista na navegação os desenha).
     niveis: Option<NiveisNaGpu>,
 }
 
-/// Os vértices dos níveis simplificados (32 bytes, como o buffer principal) e os dados por vértice
-/// do Realista deles. Criados no primeiro quadro do Realista na navegação e soltos ao sair dele.
+/// Um bloco da malha completa na GPU: o buffer de vértices (32 bytes por vértice, sem índice) e
+/// quantos vértices ele tem. Os dados por vértice do Realista e as listas de índices dele estão em
+/// [`crate::realista::render`], no mesmo índice do bloco.
+pub struct BlocoNaGpu {
+    pub(crate) vertices: wgpu::Buffer,
+    pub(crate) n: u32,
+}
+
+/// Um bloco dos níveis simplificados: os vértices (32 bytes) e os dados por vértice do Realista.
+pub struct BlocoDeNivelNaGpu {
+    pub(crate) vertices: wgpu::Buffer,
+    pub(crate) dados: wgpu::Buffer,
+}
+
+/// Os níveis simplificados de todos os blocos (ver [`crate::blocos`]). Criados no primeiro quadro do
+/// Realista na navegação e soltos ao sair dele.
 pub(crate) struct NiveisNaGpu {
-    pub vertices: wgpu::Buffer,
-    pub dados: Option<wgpu::Buffer>,
+    pub(crate) blocos: Vec<BlocoDeNivelNaGpu>,
+}
+
+/// Cria um buffer de vértices com estes bytes (um pedaço de arestas).
+fn criar_buffer_de_vertices(device: &wgpu::Device, nome: &str, dados: &[u8]) -> wgpu::Buffer {
+    device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+        label: Some(nome),
+        contents: dados,
+        usage: wgpu::BufferUsages::VERTEX,
+    })
+}
+
+/// Itens de um pedaço na escrita de um buffer mapeado (ver [`criar_buffer_de_faixa`]).
+const ITENS_POR_PEDACO: usize = 4096;
+
+/// Cria um buffer de `n` elementos e o enche com o que `produzir` emite, **direto no buffer mapeado**
+/// e em pedaços de [`ITENS_POR_PEDACO`]: a faixa de um bloco nunca fica inteira na RAM (o pico é um
+/// pedaço, não o bloco). Um bloco da malha, dos níveis ou dos dados do Realista é montado assim (ver
+/// [`crate::blocos`]). O mapeamento do wgpu 30 só escreve (`WriteOnly`), por isso o pedaço é copiado.
+pub(crate) fn criar_buffer_de_faixa<T: bytemuck::Pod>(
+    device: &wgpu::Device,
+    nome: &str,
+    n: usize,
+    produzir: impl FnOnce(&mut dyn FnMut(T)),
+) -> wgpu::Buffer {
+    let bytes_do_buffer = (n * size_of::<T>()) as u64;
+    let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some(nome),
+        size: bytes_do_buffer,
+        usage: wgpu::BufferUsages::VERTEX,
+        mapped_at_creation: true,
+    });
+    {
+        let mut mapeado = buffer
+            .slice(..)
+            .get_mapped_range_mut()
+            .expect("o buffer recém-criado está mapeado");
+        let mut pedaco: Vec<T> = Vec::with_capacity(ITENS_POR_PEDACO);
+        let mut posicao = 0usize;
+        produzir(&mut |x: T| {
+            pedaco.push(x);
+            if pedaco.len() == ITENS_POR_PEDACO {
+                escrever_pedaco(&mut mapeado, &mut posicao, &mut pedaco);
+            }
+        });
+        escrever_pedaco(&mut mapeado, &mut posicao, &mut pedaco);
+        debug_assert_eq!(
+            posicao as u64, bytes_do_buffer,
+            "faixa com o número previsto"
+        );
+    }
+    buffer.unmap();
+    buffer
+}
+
+/// Copia o pedaço para a posição (em bytes) do buffer mapeado e o esvazia.
+fn escrever_pedaco<T: bytemuck::Pod>(
+    mapeado: &mut wgpu::BufferViewMut,
+    posicao: &mut usize,
+    pedaco: &mut Vec<T>,
+) {
+    if pedaco.is_empty() {
+        return;
+    }
+    let bytes: &[u8] = bytemuck::cast_slice(pedaco);
+    mapeado
+        .slice(*posicao..*posicao + bytes.len())
+        .copy_from_slice(bytes);
+    *posicao += bytes.len();
+    pedaco.clear();
 }
 
 /// Desenha a cena. Ver o [módulo](self).
@@ -208,6 +297,12 @@ pub struct Renderizador {
     /// Grupo de cada objeto (índice = id), para a silhueta do modo Maquete.
     grupos: Vec<u32>,
     geometria: Geometria,
+    /// Teto, em bytes, de cada buffer de bloco (o menor entre ele e `max_buffer_size` vale; ver
+    /// [`crate::blocos`]).
+    teto_do_bloco: u64,
+    /// Teto total de triângulos desenhados de uma vez (ver [`crate::limite_de_malha`]); o padrão é
+    /// [`TETO_TOTAL_TRIANGULOS`]. Só muda nos testes, pelo gancho de `cfg(feature = "exemplos")`.
+    teto_total: u64,
     cena: Option<Arc<CenaVista>>,
     /// Os níveis de detalhe das decorações pesadas como foram dados (a cena pode ter mudado) e,
     /// em `niveis`, só os que ainda valem para a cena atual.
@@ -215,7 +310,7 @@ pub struct Renderizador {
     niveis: Option<Arc<NiveisDaCena>>,
     /// Onde cada objeto está nos buffers (e os níveis dele).
     layout: Arc<LayoutDeMalhas>,
-    /// A cena não coube nos buffers da placa: o que ficou de fora do desenho (ver
+    /// A cena passou do teto total de triângulos: o que ficou de fora do desenho (ver
     /// [`crate::limite_de_malha`]).
     excesso: Option<ExcessoDeMalha>,
     /// Quantas vezes a malha completa subiu para a GPU (a medida do trabalho de `definir_cena`).
@@ -536,10 +631,12 @@ impl Renderizador {
             marcas_linhas: 1,
             grupos: vec![0],
             geometria: Geometria {
-                triangulos: None,
-                arestas: None,
+                blocos: Vec::new(),
+                arestas: Vec::new(),
                 niveis: None,
             },
+            teto_do_bloco: TETO_DO_BLOCO_BYTES,
+            teto_total: TETO_TOTAL_TRIANGULOS,
             cena: None,
             niveis_dados: None,
             niveis: None,
@@ -591,12 +688,14 @@ impl Renderizador {
     /// Troca a cena desenhada. A malha sobe para a GPU relativa a `origem` (use o **alvo** da
     /// câmera, [`crate::montagem::origem_para`]); o renderizador a refaz sozinho se o alvo se afastar demais.
     ///
-    /// Uma cena maior que o `max_buffer_size` da placa **não derruba o programa**: os objetos mais
-    /// pesados (decorações primeiro) ficam de fora do desenho e [`malha_acima_do_limite`]
-    /// (Self::malha_acima_do_limite) diz quais (ver [`crate::limite_de_malha`]). A exportação de
-    /// imagem recusa uma cena assim (o render tem de ser fiel ao modelo).
+    /// A malha vai em blocos de GPU, cada um dentro do `max_buffer_size` da placa (ver
+    /// [`crate::blocos`]): uma cena grande não derruba o programa. Só passando do teto total de
+    /// triângulos ([`crate::limite_de_malha::TETO_TOTAL_TRIANGULOS`]) os objetos mais pesados
+    /// (decorações primeiro) ficam de fora do desenho, e [`malha_acima_do_limite`]
+    /// (Self::malha_acima_do_limite) diz quais. A exportação de imagem recusa uma cena assim (o render
+    /// tem de ser fiel ao modelo).
     pub fn definir_cena(&mut self, cena: Arc<CenaVista>, origem: V3) {
-        let (cena, excesso) = ajustar_ao_limite(cena, self.device.limits().max_buffer_size);
+        let (cena, excesso) = ajustar_ao_teto_de_triangulos(cena, self.teto_total);
         self.excesso = excesso;
         self.grupos = grupos_da_cena(&cena);
         // Os níveis de antes só valem para os objetos que não mudaram.
@@ -607,9 +706,34 @@ impl Renderizador {
         self.cena = Some(cena);
         self.refazer_layout();
         if let (Some(r), Some(c)) = (self.realista.as_mut(), self.cena.as_ref()) {
-            r.definir_cena(Arc::clone(c));
+            r.definir_cena(Arc::clone(c), &self.layout.blocos);
         }
         self.reenviar(origem);
+    }
+
+    /// Muda o teto total de triângulos desenhados (o padrão é [`TETO_TOTAL_TRIANGULOS`]). Vale a
+    /// partir da próxima [`definir_cena`](Self::definir_cena): o teste põe o teto antes da cena e
+    /// confere o aviso, a exportação e a cena do app com uma cena pequena (ver `tests/pr4_gpu.rs`).
+    /// Gancho só de teste: existe com a feature `exemplos` (a dos testes e da bancada), não no app.
+    #[cfg(feature = "exemplos")]
+    pub fn definir_teto_total_de_triangulos(&mut self, triangulos: u64) {
+        self.teto_total = triangulos.max(1);
+    }
+
+    /// Muda o teto de cada buffer de bloco (em bytes; vale o menor entre ele e `max_buffer_size`) e
+    /// refaz os blocos da cena atual. Os testes usam um teto pequeno para forçar cenas pequenas em
+    /// vários blocos; a bancada e o programa não mexem nele. Gancho só de teste (feature
+    /// `exemplos`), como [`definir_teto_total_de_triangulos`](Self::definir_teto_total_de_triangulos).
+    #[cfg(feature = "exemplos")]
+    pub fn definir_teto_do_bloco(&mut self, bytes: u64) {
+        self.teto_do_bloco = bytes.max(1);
+        if self.cena.is_some() {
+            self.refazer_layout();
+            if let (Some(r), Some(c)) = (self.realista.as_mut(), self.cena.as_ref()) {
+                r.definir_cena(Arc::clone(c), &self.layout.blocos);
+            }
+            self.reenviar(self.origem);
+        }
     }
 
     /// Define os níveis de detalhe das decorações pesadas (ver [`crate::simplificacao`]; gerados
@@ -630,14 +754,14 @@ impl Renderizador {
     }
 
     /// A cena como o renderizador a desenha: a cena dada a `definir_cena` sem os objetos deixados
-    /// de fora pelo limite da placa (malha vazia; ver [`crate::limite_de_malha`]). Os níveis de
+    /// de fora pelo teto total de triângulos (malha vazia; ver [`crate::limite_de_malha`]). Os níveis de
     /// detalhe devem ser gerados a partir dela, não da cena inteira. `None` antes da primeira cena.
     pub fn cena_desenhada(&self) -> Option<Arc<CenaVista>> {
         self.cena.clone()
     }
 
-    /// A cena não coube nos buffers da placa (`max_buffer_size`): o que ficou de fora do desenho.
-    /// `None` = a cena inteira é desenhada. O app deve avisar a pessoa (o `Display` do aviso já é
+    /// A cena passou do teto total de triângulos ([`crate::limite_de_malha::TETO_TOTAL_TRIANGULOS`]):
+    /// o que ficou de fora do desenho. `None` = a cena inteira é desenhada. O app deve avisar a pessoa (o `Display` do aviso já é
     /// a mensagem).
     pub fn malha_acima_do_limite(&self) -> Option<&ExcessoDeMalha> {
         self.excesso.as_ref()
@@ -688,9 +812,18 @@ impl Renderizador {
             .count()
     }
 
+    /// Os triângulos que cabem num bloco (o menor entre `max_buffer_size` e o teto do bloco).
+    fn triangulos_por_bloco(&self) -> u32 {
+        crate::blocos::triangulos_por_bloco(
+            self.device.limits().max_buffer_size,
+            self.teto_do_bloco,
+        )
+    }
+
     fn refazer_layout(&mut self) {
+        let por_bloco = self.triangulos_por_bloco();
         self.layout = Arc::new(match &self.cena {
-            Some(c) => LayoutDeMalhas::novo(c, self.niveis.as_deref()),
+            Some(c) => LayoutDeMalhas::novo(c, self.niveis.as_deref(), por_bloco),
             None => LayoutDeMalhas::default(),
         });
     }
@@ -700,8 +833,9 @@ impl Renderizador {
         self.origem
     }
 
-    /// Sobe a malha completa e as arestas para a GPU, relativas a `origem`. Os níveis simplificados
-    /// **não** sobem aqui: só o Realista na navegação os usa, e eles são criados nesse quadro
+    /// Sobe a malha completa e as arestas para a GPU, relativas a `origem`, em blocos (ver
+    /// [`crate::blocos`]): cada bloco do layout vira um buffer. Os níveis simplificados **não**
+    /// sobem aqui: só o Realista na navegação os usa, e eles são criados nesse quadro
     /// ([`garantir_niveis_na_gpu`](Self::garantir_niveis_na_gpu)).
     fn reenviar(&mut self, origem: V3) {
         self.origem = origem;
@@ -709,79 +843,87 @@ impl Renderizador {
             return;
         };
         self.envios_da_malha += 1;
-        let limite = self.device.limits().max_buffer_size;
-        let v = montar_vertices(cena, origem);
-        let a = montar_arestas(cena, origem);
-        // Nunca cria um buffer acima do limite da placa (o wgpu entraria em pânico dentro de
-        // `create_buffer_init`): a cena já foi ajustada em `definir_cena`, isto é a segunda trava.
-        let buffer = |nome: &str, dados: &[u8], n: usize| {
-            (n > 0 && dados.len() as u64 <= limite).then(|| {
-                self.device
-                    .create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                        label: Some(nome),
-                        contents: dados,
-                        usage: wgpu::BufferUsages::VERTEX,
-                    })
+        // Cada bloco monta só a sua faixa de triângulos: o pico de memória da CPU no envio é de um
+        // bloco (no máximo 128 MiB), não da cena inteira.
+        let device = &self.device;
+        let blocos = self
+            .layout
+            .blocos
+            .iter()
+            .map(|r| {
+                let n = 3 * r.len();
+                let vertices =
+                    criar_buffer_de_faixa(device, "triangulos", n, |f: &mut dyn FnMut(Vertice)| {
+                        para_cada_vertice_do_intervalo(cena, origem, r.clone(), f);
+                    });
+                BlocoNaGpu {
+                    vertices,
+                    n: n as u32,
+                }
             })
-        };
-        let triangulos = buffer("triangulos", cast_slice(&v), v.len()).map(|b| (b, v.len() as u32));
-        let arestas = buffer("arestas", cast_slice(&a), a.len()).map(|b| (b, a.len() as u32));
-        drop((v, a));
+            .collect();
+        let limite = self.device.limits().max_buffer_size;
+        let a = montar_arestas(cena, origem);
+        let por_bloco = vertices_de_linha_por_bloco(limite, self.teto_do_bloco);
+        let arestas = cortar_em_intervalos(a.len(), por_bloco)
+            .into_iter()
+            .map(|r| {
+                let fatia = &a[r];
+                (
+                    criar_buffer_de_vertices(device, "arestas", cast_slice(fatia)),
+                    fatia.len() as u32,
+                )
+            })
+            .collect();
+        drop(a);
         self.geometria = Geometria {
-            triangulos,
+            blocos,
             arestas,
             niveis: None,
         };
     }
 
-    /// Cria o buffer de vértices dos níveis e os dados por vértice do Realista (aparência e UV),
-    /// se ainda não existem. Só o Realista na navegação chama (ver `desenhar_em_janela`): nos
-    /// outros modos os níveis não ocupam nada na GPU. Um buffer acima do `max_buffer_size` não é
-    /// criado (a navegação desenha então a malha completa).
+    /// Cria os buffers de vértices dos níveis e os dados por vértice do Realista (aparência e UV), em
+    /// blocos (os mesmos do layout dos níveis), se ainda não existem. Só o Realista na navegação
+    /// chama (ver `desenhar_em_janela`): nos outros modos os níveis não ocupam nada na GPU.
     fn garantir_niveis_na_gpu(&mut self) {
-        use wgpu::util::DeviceExt as _;
         if self.geometria.niveis.is_some() || !self.layout.tem_niveis() {
             return;
         }
         let (Some(cena), Some(niveis)) = (self.cena.as_ref(), self.niveis.as_ref()) else {
             return;
         };
-        let limite = self.device.limits().max_buffer_size;
-        let n_vertices: u64 = niveis
-            .por_objeto
+        // Como a malha completa: cada bloco dos níveis monta só a sua faixa.
+        let origem = self.origem;
+        let device = &self.device;
+        let blocos = self
+            .layout
+            .blocos_niveis
             .iter()
-            .flatten()
-            .map(|n| {
-                n.niveis
-                    .iter()
-                    .map(|k| k.malha.triangulos.len() as u64 * 3)
-                    .sum::<u64>()
+            .map(|r| {
+                let n = 3 * r.len();
+                let vertices =
+                    criar_buffer_de_faixa(device, "niveis", n, |f: &mut dyn FnMut(Vertice)| {
+                        para_cada_vertice_dos_niveis_do_intervalo(
+                            cena,
+                            niveis,
+                            origem,
+                            r.clone(),
+                            f,
+                        );
+                    });
+                let dados = criar_buffer_de_faixa(
+                    device,
+                    "niveis dados por vertice",
+                    n,
+                    |f: &mut dyn FnMut(DadosVertice)| {
+                        para_cada_dados_dos_niveis_do_intervalo(cena, niveis, r.clone(), f);
+                    },
+                );
+                BlocoDeNivelNaGpu { vertices, dados }
             })
-            .sum();
-        if n_vertices == 0 || n_vertices * size_of::<Vertice>() as u64 > limite {
-            return;
-        }
-        let nv = montar_vertices_dos_niveis(cena, niveis, self.origem);
-        let dados = crate::realista::materiais::dados_por_vertice_dos_niveis(cena, niveis);
-        debug_assert_eq!(dados.len(), nv.len());
-        let vertices = self
-            .device
-            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some("niveis"),
-                contents: cast_slice(&nv),
-                usage: wgpu::BufferUsages::VERTEX,
-            });
-        let dados_gpu = self
-            .device
-            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some("niveis dados por vertice"),
-                contents: cast_slice(&dados),
-                usage: wgpu::BufferUsages::VERTEX,
-            });
-        self.geometria.niveis = Some(NiveisNaGpu {
-            vertices,
-            dados: Some(dados_gpu),
-        });
+            .collect();
+        self.geometria.niveis = Some(NiveisNaGpu { blocos });
     }
 
     fn garantir_alvos(&mut self, largura: u32, altura: u32) {
@@ -864,7 +1006,7 @@ impl Renderizador {
         if opcoes.modo == ModoVista::Realista && self.realista.is_none() {
             let mut r = RenderRealista::novo(&self.device, &self.queue, &self.capacidades);
             if let Some(c) = &self.cena {
-                r.definir_cena(Arc::clone(c));
+                r.definir_cena(Arc::clone(c), &self.layout.blocos);
             }
             self.realista = Some(r);
         }
@@ -1081,20 +1223,31 @@ impl Renderizador {
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
-            if let Some((buf, n)) = &self.geometria.triangulos {
+            if !self.geometria.blocos.is_empty() {
                 p.set_pipeline(&self.pipeline_id);
                 p.set_bind_group(0, &self.grupo_globais, &[]);
-                p.set_vertex_buffer(0, buf.slice(..));
                 // A imagem de id é sempre da malha completa (a seleção por clique não pode errar
                 // por causa de um nível simplificado); no Realista ela só deixa de fora o que a
                 // câmera não vê.
                 match &plano_id {
                     Some(plano) => {
-                        for r in &plano.completo {
-                            p.draw(r.clone(), 0..1);
+                        // Um bloco só é religado quando muda (o último ligado fica no passe).
+                        let mut ligado = None;
+                        for f in &plano.completo {
+                            let b = &self.geometria.blocos[f.bloco as usize];
+                            if ligado != Some(f.bloco) {
+                                p.set_vertex_buffer(0, b.vertices.slice(..));
+                                ligado = Some(f.bloco);
+                            }
+                            p.draw(f.intervalo.clone(), 0..1);
                         }
                     }
-                    None => p.draw(0..*n, 0..1),
+                    None => {
+                        for b in &self.geometria.blocos {
+                            p.set_vertex_buffer(0, b.vertices.slice(..));
+                            p.draw(0..b.n, 0..1);
+                        }
+                    }
                 }
             }
         }
@@ -1108,18 +1261,14 @@ impl Renderizador {
                 .as_ref()
                 .map(|c| c.caixa())
                 .unwrap_or(crate::matematica::Caixa3::VAZIA);
-            let geometria = self.geometria.triangulos.as_ref().map(|(b, n)| (b, *n));
+            let geometria =
+                (!self.geometria.blocos.is_empty()).then_some(self.geometria.blocos.as_slice());
             let niveis = self
                 .geometria
                 .niveis
                 .as_ref()
                 .filter(|_| usa_niveis)
-                .and_then(|n| {
-                    n.dados.as_ref().map(|d| NiveisParaDesenho {
-                        vertices: &n.vertices,
-                        dados: d,
-                    })
-                });
+                .map(|n| NiveisParaDesenho { blocos: &n.blocos });
             if let Some(r) = self.realista.as_mut() {
                 r.definir_camera_parada(self.camera_parada);
                 #[cfg(feature = "exemplos")]
@@ -1181,25 +1330,27 @@ impl Renderizador {
             });
             p.set_bind_group(0, &self.grupo_globais, &[]);
             let raio_x = opcoes.modo == ModoVista::RaioX;
-            if let Some((buf, n)) = &self.geometria.triangulos {
+            if !self.geometria.blocos.is_empty() {
                 p.set_pipeline(if raio_x {
                     &self.pipeline_faces_translucidas
                 } else {
                     &self.pipeline_faces
                 });
-                p.set_vertex_buffer(0, buf.slice(..));
-                p.draw(0..*n, 0..1);
+                for b in &self.geometria.blocos {
+                    p.set_vertex_buffer(0, b.vertices.slice(..));
+                    p.draw(0..b.n, 0..1);
+                }
             }
-            if opcoes.modo != ModoVista::Sombreado
-                && let Some((buf, n)) = &self.geometria.arestas
-            {
+            if opcoes.modo != ModoVista::Sombreado && !self.geometria.arestas.is_empty() {
                 p.set_pipeline(if raio_x {
                     &self.pipeline_linhas_sobrepostas
                 } else {
                     &self.pipeline_linhas
                 });
-                p.set_vertex_buffer(0, buf.slice(..));
-                p.draw(0..*n, 0..1);
+                for (buf, n) in &self.geometria.arestas {
+                    p.set_vertex_buffer(0, buf.slice(..));
+                    p.draw(0..*n, 0..1);
+                }
             }
         }
 
@@ -1326,7 +1477,8 @@ impl Renderizador {
             .as_ref()
             .map(|c| c.caixa())
             .unwrap_or(crate::matematica::Caixa3::VAZIA);
-        let geometria = self.geometria.triangulos.as_ref().map(|(b, n)| (b, *n));
+        let geometria =
+            (!self.geometria.blocos.is_empty()).then_some(self.geometria.blocos.as_slice());
         // O `ContextoRealista` pede um destino de cor, mas os passes não desenham nele.
         let destino = self.device.create_texture(&wgpu::TextureDescriptor {
             label: Some("destino dos passes (não usado)"),
@@ -1657,7 +1809,10 @@ impl Renderizador {
     /// como o buffer de vértices completo, e somam ao alocador do driver.
     pub fn memoria_dos_niveis(&self) -> u64 {
         self.geometria.niveis.as_ref().map_or(0, |n| {
-            n.vertices.size() + n.dados.as_ref().map_or(0, wgpu::Buffer::size)
+            n.blocos
+                .iter()
+                .map(|b| b.vertices.size() + b.dados.size())
+                .sum()
         })
     }
 
@@ -1670,9 +1825,10 @@ impl Renderizador {
     /// Bytes do buffer de vértices da malha completa.
     pub fn memoria_da_malha(&self) -> u64 {
         self.geometria
-            .triangulos
-            .as_ref()
-            .map_or(0, |(b, _)| b.size())
+            .blocos
+            .iter()
+            .map(|b| b.vertices.size())
+            .sum()
     }
 
     /// Quantos conjuntos de textura o modo Realista gerou na GPU (os guardados que voltaram a
@@ -1817,8 +1973,8 @@ impl Renderizador {
                 self.cena = None;
                 self.grupos = vec![0];
                 self.geometria = Geometria {
-                    triangulos: None,
-                    arestas: None,
+                    blocos: Vec::new(),
+                    arestas: Vec::new(),
                     niveis: None,
                 };
                 self.layout = Arc::new(LayoutDeMalhas::default());

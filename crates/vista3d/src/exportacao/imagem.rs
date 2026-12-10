@@ -223,7 +223,7 @@ impl Renderizador {
         pedido: &PedidoExportacao<'_>,
         progresso: Option<&mut dyn FnMut(usize, usize) -> bool>,
     ) -> Result<ImagemExportada, ErroExportacao> {
-        // Uma cena que não coube nos buffers da placa tem objetos fora do desenho: a imagem (e o
+        // Uma cena acima do teto total de triângulos tem objetos fora do desenho: a imagem (e o
         // JSON de medidas) ficariam incompletos, então a exportação recusa em vez de entregar um
         // arquivo infiel.
         if let Some(excesso) = self.malha_acima_do_limite() {

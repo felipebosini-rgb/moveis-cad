@@ -275,15 +275,11 @@ impl RenderRealista {
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
-            if let (Some((buf, n)), Some(a)) = (
-                c.geometria,
-                self.cena.as_ref().and_then(|m| m.aparencias.as_ref()),
-            ) {
+            if let Some(blocos) = c.geometria {
+                let recursos = self.cena.as_ref().map_or(&[][..], |m| m.blocos.as_slice());
                 p.set_pipeline(pipeline);
                 p.set_bind_group(0, &self.grupo_globais, &[]);
                 p.set_bind_group(1, &grupo, &[]);
-                p.set_vertex_buffer(0, buf.slice(..));
-                p.set_vertex_buffer(1, a.slice(..));
                 // Sempre a malha completa (os passes são os dados exatos para a IA). O recorte
                 // pela visão só deixa de fora o que a câmera não vê, sem mudar um byte.
                 match c.layout {
@@ -304,11 +300,32 @@ impl RenderRealista {
                         } else {
                             l.tudo()
                         };
-                        for r in &plano.completo {
-                            p.draw(r.clone(), 0..1);
+                        // Um bloco só é religado quando muda (`None` = nada ligado, ou o último
+                        // `ligar_bloco` falhou e deixou o vértice dele no passe).
+                        let mut ligado = None;
+                        for f in &plano.completo {
+                            let (Some(bloco), Some(r)) =
+                                (blocos.get(f.bloco as usize), recursos.get(f.bloco as usize))
+                            else {
+                                continue;
+                            };
+                            if ligado != Some(f.bloco) {
+                                ligado = None;
+                                if !super::ligar_bloco(&mut p, bloco, r, true) {
+                                    continue;
+                                }
+                                ligado = Some(f.bloco);
+                            }
+                            p.draw(f.intervalo.clone(), 0..1);
                         }
                     }
-                    None => p.draw(0..n, 0..1),
+                    None => {
+                        for (bloco, r) in blocos.iter().zip(recursos) {
+                            if super::ligar_bloco(&mut p, bloco, r, true) {
+                                p.draw(0..bloco.n, 0..1);
+                            }
+                        }
+                    }
                 }
             }
         }

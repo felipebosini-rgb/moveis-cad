@@ -75,6 +75,7 @@
 use std::borrow::Borrow;
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BinaryHeap};
+use std::ops::Range;
 use std::sync::{Arc, Mutex};
 
 use crate::camera::CameraVista;
@@ -1865,6 +1866,38 @@ impl NiveisDaCena {
                 if let Some(m) = n.malha_do_nivel(k, o.caixa.min) {
                     f(i, k, &m);
                 }
+            }
+        }
+    }
+
+    /// Como [`para_cada_nivel`](Self::para_cada_nivel), só para os triângulos dos níveis no intervalo
+    /// `tris` da sequência dos níveis (contada em triângulos, na mesma ordem do
+    /// [`LayoutDeMalhas`](crate::desenho::LayoutDeMalhas)). `f` recebe o objeto, a malha do nível e o
+    /// intervalo, dentro dessa malha, dos triângulos que caem em `tris`. Um nível que não cruza o
+    /// intervalo não é copiado: montar um bloco custa só os níveis que ele ocupa.
+    pub fn para_cada_nivel_no_intervalo(
+        &self,
+        cena: &CenaVista,
+        tris: Range<u32>,
+        mut f: impl FnMut(usize, &MalhaMundo, Range<usize>),
+    ) {
+        let mut inicio = 0u32;
+        for (i, o) in cena.objetos.iter().enumerate() {
+            let Some(Some(n)) = self.por_objeto.get(i) else {
+                continue;
+            };
+            for k in 1..=n.niveis.len() {
+                if inicio >= tris.end {
+                    return;
+                }
+                let fim = inicio + n.niveis[k - 1].malha.triangulos.len() as u32;
+                let (de, ate) = (tris.start.max(inicio), tris.end.min(fim));
+                if de < ate
+                    && let Some(m) = n.malha_do_nivel(k, o.caixa.min)
+                {
+                    f(i, &m, (de - inicio) as usize..(ate - inicio) as usize);
+                }
+                inicio = fim;
             }
         }
     }

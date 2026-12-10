@@ -4,9 +4,10 @@
 //! [`crate::matematica::relativo_f32`]). Os triângulos saem sem índice (três vértices por
 //! triângulo, com a normal da face), o que dá sombreado por face e um id por vértice.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::ops::Range;
 
-use crate::cena::CenaVista;
+use crate::cena::{CenaVista, ObjetoVista};
 use crate::matematica::{V3, distancia, relativo_f32};
 use crate::simplificacao::NiveisDaCena;
 
@@ -43,44 +44,83 @@ pub struct Linha3d {
     pub cor: [u8; 4],
 }
 
-/// Triângulos da cena, relativos a `origem`.
-pub fn montar_vertices(cena: &CenaVista, origem: V3) -> Vec<Vertice> {
-    let total: usize = cena.objetos.iter().map(|o| o.malha.triangulos.len()).sum();
-    let mut v = Vec::with_capacity(total * 3);
+/// Chama `f(objeto, triângulo do objeto, triângulo global)` para cada triângulo de `tris`, na sequência
+/// da cena (objeto a objeto, triângulo a triângulo: a ordem de [`montar_vertices`] e dos blocos de
+/// [`crate::blocos`]). Os objetos fora do intervalo não são tocados: montar um bloco custa o que ele
+/// tem, não a cena inteira.
+pub fn para_cada_triangulo_no_intervalo(
+    cena: &CenaVista,
+    tris: Range<u32>,
+    mut f: impl FnMut(&ObjetoVista, usize, u32),
+) {
+    let mut inicio = 0u32;
     for o in &cena.objetos {
-        for (i, t) in o.malha.triangulos.iter().enumerate() {
-            let n = o.malha.normal_do_triangulo(i);
-            let normal = [n[0] as f32, n[1] as f32, n[2] as f32];
-            for k in t {
-                v.push(Vertice {
-                    posicao: relativo_f32(o.malha.posicoes[*k as usize], origem),
-                    normal,
-                    cor: o.malha.cores[i],
-                    id: o.id,
-                });
-            }
+        if inicio >= tris.end {
+            break;
         }
+        let fim = inicio + o.malha.triangulos.len() as u32;
+        for t in tris.start.max(inicio)..tris.end.min(fim) {
+            f(o, (t - inicio) as usize, t);
+        }
+        inicio = fim;
     }
+}
+
+/// Chama `f` com os vértices (3 por triângulo, na ordem de [`montar_vertices`]) dos triângulos `tris` da
+/// cena, relativos a `origem`: a faixa que um bloco de GPU ocupa. Sem `Vec`: o renderizador escreve os
+/// vértices direto no buffer do bloco, e a cena inteira nunca fica montada na RAM.
+pub fn para_cada_vertice_do_intervalo(
+    cena: &CenaVista,
+    origem: V3,
+    tris: Range<u32>,
+    mut f: impl FnMut(Vertice),
+) {
+    para_cada_triangulo_no_intervalo(cena, tris, |o, i, _| {
+        let n = o.malha.normal_do_triangulo(i);
+        let normal = [n[0] as f32, n[1] as f32, n[2] as f32];
+        for k in o.malha.triangulos[i] {
+            f(Vertice {
+                posicao: relativo_f32(o.malha.posicoes[k as usize], origem),
+                normal,
+                cor: o.malha.cores[i],
+                id: o.id,
+            });
+        }
+    });
+}
+
+/// Triângulos da cena inteira, relativos a `origem` (o renderizador monta bloco a bloco, com
+/// [`para_cada_vertice_do_intervalo`]).
+pub fn montar_vertices(cena: &CenaVista, origem: V3) -> Vec<Vertice> {
+    let total = cena
+        .objetos
+        .iter()
+        .map(|o| o.malha.triangulos.len() as u32)
+        .sum();
+    let mut v = Vec::new();
+    para_cada_vertice_do_intervalo(cena, origem, 0..total, |x| v.push(x));
     v
 }
 
-/// Vértices dos níveis simplificados, relativos a `origem`, na ordem de
-/// [`NiveisDaCena::para_cada_nivel`] (a do [`crate::desenho::LayoutDeMalhas`]). Os `niveis` já
-/// devem ter passado por [`NiveisDaCena::validar`].
-pub fn montar_vertices_dos_niveis(
+/// Chama `f` com os vértices dos níveis simplificados nos triângulos `tris` da sequência dos níveis,
+/// relativos a `origem` (a faixa de um bloco dos níveis; ver
+/// [`NiveisDaCena::para_cada_nivel_no_intervalo`], na ordem do [`crate::desenho::LayoutDeMalhas`]). Os
+/// `niveis` já devem ter passado por [`NiveisDaCena::validar`].
+pub fn para_cada_vertice_dos_niveis_do_intervalo(
     cena: &CenaVista,
     niveis: &NiveisDaCena,
     origem: V3,
-) -> Vec<Vertice> {
-    let mut v = Vec::new();
-    niveis.para_cada_nivel(cena, |i, _, malha| {
+    tris: Range<u32>,
+    mut f: impl FnMut(Vertice),
+) {
+    niveis.para_cada_nivel_no_intervalo(cena, tris, |i, malha, dentro| {
         let id = cena.objetos[i].id;
-        for (t, tri) in malha.triangulos.iter().enumerate() {
+        for t in dentro {
             let n = malha.normal_do_triangulo(t);
             let normal = [n[0] as f32, n[1] as f32, n[2] as f32];
-            for k in tri {
-                v.push(Vertice {
-                    posicao: relativo_f32(malha.posicoes[*k as usize], origem),
+            for k in malha.triangulos[t] {
+                f(Vertice {
+                    posicao: relativo_f32(malha.posicoes[k as usize], origem),
                     normal,
                     cor: malha.cores[t],
                     id,
@@ -88,7 +128,6 @@ pub fn montar_vertices_dos_niveis(
             }
         }
     });
-    v
 }
 
 /// Arestas da cena como pares de vértices (lista de linhas), relativas a `origem`. Cada
@@ -97,13 +136,29 @@ pub fn montar_arestas(cena: &CenaVista, origem: V3) -> Vec<VerticeLinha> {
     let total: usize = cena.objetos.iter().map(|o| o.malha.arestas.len()).sum();
     let mut v = Vec::with_capacity(total * 2);
     for o in &cena.objetos {
+        // Um objeto sem arestas não paga nada (antes o mapa de cores era montado para todos os
+        // triângulos, mesmo sem arestas: ~200 MB de pico num objeto de 4 milhões).
+        if o.malha.arestas.is_empty() {
+            continue;
+        }
+        // Só as arestas do objeto recebem cor: o mapa tem uma entrada por aresta, não por triângulo.
+        // A cor é a do primeiro triângulo que usa a aresta (a ordem dos triângulos é a mesma).
+        let procuradas: HashSet<(u32, u32)> = o
+            .malha
+            .arestas
+            .iter()
+            .map(|a| (a[0].min(a[1]), a[0].max(a[1])))
+            .collect();
         let mut cor_da_aresta: HashMap<(u32, u32), [u8; 4]> =
-            HashMap::with_capacity(o.malha.triangulos.len() * 3);
+            HashMap::with_capacity(procuradas.len());
         for (i, t) in o.malha.triangulos.iter().enumerate() {
             let cor = o.malha.cores[i];
             for k in 0..3 {
                 let (a, b) = (t[k], t[(k + 1) % 3]);
-                cor_da_aresta.entry((a.min(b), a.max(b))).or_insert(cor);
+                let chave = (a.min(b), a.max(b));
+                if procuradas.contains(&chave) {
+                    cor_da_aresta.entry(chave).or_insert(cor);
+                }
             }
         }
         for a in &o.malha.arestas {

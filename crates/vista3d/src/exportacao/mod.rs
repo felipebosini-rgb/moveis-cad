@@ -48,7 +48,7 @@ pub enum ErroExportacao {
     MemoriaInsuficiente(String),
     /// O chamador mandou parar (o `progresso` devolveu `false`).
     Cancelada,
-    /// A cena não cabe nos buffers da placa e parte dela não é desenhada: a imagem final não seria
+    /// A cena passa do teto total de triângulos e parte dela não é desenhada: a imagem final não seria
     /// fiel ao modelo, então não é gerada (ver [`crate::limite_de_malha`]).
     CenaAcimaDoLimite(crate::ExcessoDeMalha),
 }

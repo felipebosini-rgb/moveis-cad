@@ -8,7 +8,7 @@
 //! exportação, na seleção e na medida) desenha a malha completa.
 //!
 //! - Uma só thread de geração por vez, sobre a cena que o `Renderizador` **desenha** (sem as
-//!   decorações que ficaram de fora pelo limite da placa: simplificá-las seria CPU jogada fora).
+//!   decorações que ficaram de fora pelo teto total de triângulos: simplificá-las seria CPU jogada fora).
 //! - Dois motivos de parada. **Imediatos** (outro projeto, a vista saiu do Realista): uma época
 //!   atômica conferida a cada fatia de trabalho. **Cena nova** (uma edição): a geração só para
 //!   **entre objetos**, e o objeto em curso só é abandonado se a chave dele não está mais na cena

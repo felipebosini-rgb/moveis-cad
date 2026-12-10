@@ -734,11 +734,31 @@ impl MalhaMundo {
     /// cada triângulo (`None` = sem UV). Se algum triângulo tem UV, a malha guarda [`uvs`](Self::uvs)
     /// para todos (os sem UV levam zeros: a aparência deles não é texturizada).
     pub fn de_sopa_com_uvs(sopa: impl IntoIterator<Item = TrianguloDeSopa>) -> Self {
+        let mut lista: Vec<([V3; 3], [u8; 4], IdAparencia)> = Vec::new();
+        let mut uvs: Option<Vec<[[f32; 2]; 3]>> = None;
+        for (tri, cor, aparencia, uv) in sopa {
+            if uv.is_some() {
+                uvs.get_or_insert_with(|| vec![[[0.0; 2]; 3]; lista.len()]);
+            }
+            if let Some(l) = uvs.as_mut() {
+                l.push(uv.unwrap_or([[0.0; 2]; 3]));
+            }
+            lista.push((tri, cor, aparencia));
+        }
+        Self::de_sopa_alinhada(lista, uvs)
+    }
+
+    /// A sopa com a lista de UV alinhada por índice (`uvs[i]` é o do triângulo `i`; `None` = a malha
+    /// não tem UV). Quem monta a sopa só cria a lista de UV quando aparece o primeiro triângulo
+    /// texturizado, então uma decoração sem textura não paga nada por ela.
+    fn de_sopa_alinhada(
+        sopa: Vec<([V3; 3], [u8; 4], IdAparencia)>,
+        uvs: Option<Vec<[[f32; 2]; 3]>>,
+    ) -> Self {
         let mut m = MalhaMundo::default();
         let mut indice: HashMap<[i64; 3], u32> = HashMap::new();
         let mut normais: Vec<V3> = Vec::new();
-        let mut uvs: Vec<Option<[[f32; 2]; 3]>> = Vec::new();
-        for (tri, cor, aparencia, uv) in sopa {
+        for (i, (tri, cor, aparencia)) in sopa.into_iter().enumerate() {
             if tri.iter().any(|p| p.iter().any(|c| !c.is_finite())) {
                 continue;
             }
@@ -764,17 +784,13 @@ impl MalhaMundo {
             m.triangulos.push(ids);
             m.cores.push(cor);
             m.aparencias.push(aparencia);
-            uvs.push(uv);
+            if let Some(l) = uvs.as_ref() {
+                m.uvs.push(l.get(i).copied().unwrap_or([[0.0; 2]; 3]));
+            }
             normais.push(normalizar(n));
         }
         if m.aparencias.iter().all(|a| *a == 0) {
             m.aparencias.clear();
-        }
-        if uvs.iter().any(Option::is_some) {
-            m.uvs = uvs
-                .into_iter()
-                .map(|uv| uv.unwrap_or([[0.0; 2]; 3]))
-                .collect();
         }
         m.arestas = arestas_de(&m.triangulos, &normais);
         m
@@ -2260,7 +2276,10 @@ fn malha_da_decoracao(
 ) -> MalhaMundo {
     let eixo = matriz_de_unidade_e_eixo(importada);
     let ocultas = Ocultas::de(ocultas);
-    let mut sopa: Vec<TrianguloDeSopa> = Vec::new();
+    let mut sopa: Vec<([V3; 3], [u8; 4], IdAparencia)> = Vec::new();
+    // As UV só dos triângulos texturizados: a lista nasce no primeiro deles (os anteriores levam
+    // zeros), e sem textura nenhuma ela não existe (ver `de_sopa_alinhada`).
+    let mut uvs: Option<Vec<[[f32; 2]; 3]>> = None;
     for (i, no) in importada.nos.iter().enumerate() {
         let Some(malha) = no.malha.and_then(|m| importada.malhas.get(m)) else {
             continue;
@@ -2287,10 +2306,16 @@ fn malha_da_decoracao(
                 .uvs
                 .filter(|_| texturizado)
                 .map(|uvs| uvs.map(|[u, v]| [u as f32, v as f32]));
-            sopa.push((v, cor, aparencia, uv));
+            if uv.is_some() && uvs.is_none() {
+                uvs = Some(vec![[[0.0; 2]; 3]; sopa.len()]);
+            }
+            if let Some(l) = uvs.as_mut() {
+                l.push(uv.unwrap_or([[0.0; 2]; 3]));
+            }
+            sopa.push((v, cor, aparencia));
         }
     }
-    MalhaMundo::de_sopa_com_uvs(sopa)
+    MalhaMundo::de_sopa_alinhada(sopa, uvs)
 }
 
 const COR_PADRAO_MALHA: [u8; 4] = [190, 192, 200, 255];
@@ -4175,6 +4200,27 @@ mod testes_texturas_de_decoracao {
                 .unwrap();
             assert_eq!(a.textura_cor, Some(0));
         }
+    }
+
+    #[test]
+    fn a_lista_de_uv_so_existe_com_textura_e_fica_alinhada_aos_triangulos() {
+        let tri = |x: f64| [[x, 0.0, 0.0], [x + 1.0, 0.0, 0.0], [x, 1.0, 0.0]];
+        let uv = [[0.1, 0.2], [0.3, 0.4], [0.5, 0.6]];
+        let sem = MalhaMundo::de_sopa_com_uvs([
+            (tri(0.0), [1, 2, 3, 255], 0, None),
+            (tri(10.0), [1, 2, 3, 255], 0, None),
+        ]);
+        assert!(sem.uvs.is_empty(), "sem textura, nenhuma lista de UV");
+        // O do meio é o único texturizado: os outros dois levam zeros, na ordem dos triângulos.
+        let com = MalhaMundo::de_sopa_com_uvs([
+            (tri(0.0), [1, 2, 3, 255], 0, None),
+            (tri(10.0), [1, 2, 3, 255], 0, Some(uv)),
+            (tri(20.0), [1, 2, 3, 255], 0, None),
+        ]);
+        assert_eq!(com.uvs.len(), com.triangulos.len());
+        assert_eq!(com.uvs[0], [[0.0; 2]; 3]);
+        assert_eq!(com.uvs[1], uv);
+        assert_eq!(com.uvs[2], [[0.0; 2]; 3]);
     }
 
     /// A chave (FNV) da imagem da primeira textura da cena.

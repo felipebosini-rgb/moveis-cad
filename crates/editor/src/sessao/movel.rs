@@ -1946,8 +1946,7 @@ impl Sessao {
                 }
             }
         }
-        self.registrar_aplicado(&registro);
-        self.historico.registrar(registro);
+        self.registrar_passo(registro);
         self.invalidar_cena();
         self.selecao.manter_so(|i| match i {
             Item::Movel(m) => self.projeto.moveis().contem(m),
@@ -2462,9 +2461,10 @@ impl Sessao {
     /// Sem acervo (`None`), ou com o item ausente ou de outra revisão, a cópia nova vai sem
     /// imagens e a função devolve o aviso no segundo item do retorno; a inserção nunca falha por isso.
     ///
-    /// **Não entra no desfazer**: a cópia sozinha não muda nada que se veja, e desfazer uma
-    /// edição que a usou deixa a cópia (sem uso) no projeto, sem prejuízo. O arquivo recebe o
-    /// registro como qualquer outro.
+    /// A cópia entra no histórico como um passo **"Trazer <nome> do catálogo"**, como qualquer edição:
+    /// desfazer tira a cópia (e os recursos de imagem que só ela usava), refazer a traz de volta. Quando
+    /// a ação é "trazer e editar" (o painel do móvel), o passo é juntado ao da edição (ver
+    /// [`Sessao::passo_unico`]). Uma cópia que o projeto já tem não gera passo.
     pub fn trazer_material_do_catalogo(
         &mut self,
         catalogo: &CatalogoDaEmpresa,
@@ -2499,7 +2499,7 @@ impl Sessao {
                 Ok(tx.inserir(copia))
             })
             .map_err(ErroEdicao::Projeto)?;
-        self.registrar_aplicado(&registro);
+        self.registrar_passo(registro);
         self.aplicar_imagens_pendentes(pendentes);
         Ok((id, avisos))
     }
@@ -2509,7 +2509,8 @@ impl Sessao {
     /// imagens (cor, relevo e rugosidade) como recursos do projeto. Um item que não está no `acervo`,
     /// ou cujas imagens não conferem com o manifesto, é recusado: aqui o pedido é explícito.
     ///
-    /// Como o trazer do catálogo, **não entra no desfazer**.
+    /// Como o trazer do catálogo, a cópia entra no histórico como um passo **"Trazer <nome> do
+    /// acervo"**, e desfazer a tira.
     pub fn material_do_acervo(
         &mut self,
         acervo: &Acervo,
@@ -2535,12 +2536,14 @@ impl Sessao {
                 Ok(tx.inserir(materializado))
             })
             .map_err(ErroEdicao::Projeto)?;
-        self.registrar_aplicado(&registro);
+        self.registrar_passo(registro);
         self.aplicar_imagens_pendentes(pendentes);
         Ok(achado)
     }
 
-    /// O mesmo para um item de ferragem do catálogo.
+    /// O mesmo para um item de ferragem do catálogo. Diferente do material, a cópia de ferragem **não
+    /// entra no histórico**: ela fica na fila e sai com [`Sessao::desfazendo_copias_se_falhar`] se a
+    /// ação que a trouxe for recusada.
     pub fn trazer_item_do_catalogo(
         &mut self,
         catalogo: &CatalogoDaEmpresa,
@@ -3067,8 +3070,7 @@ impl Sessao {
                 return Err(ErroEdicao::Recalculo(e));
             }
         };
-        self.registrar_aplicado(&registro);
-        self.historico.registrar(registro);
+        self.registrar_passo(registro);
         self.invalidar_cena();
         self.selecao.selecionar_so(Item::Movel(movel));
         Ok((
@@ -3375,8 +3377,7 @@ impl Sessao {
                 Ok(())
             })
             .map_err(ErroEdicao::Projeto)?;
-        self.registrar_aplicado(&registro);
-        self.historico.registrar(registro);
+        self.registrar_passo(registro);
         self.invalidar_cena();
         self.mensagem = nome_do_passo;
         Ok(encaixe)

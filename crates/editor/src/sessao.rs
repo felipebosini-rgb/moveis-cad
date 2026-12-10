@@ -188,8 +188,10 @@ impl std::fmt::Display for ErroImportar {
 impl std::error::Error for ErroImportar {}
 
 /// Se o registro só insere materiais, itens de ferragem e recursos, e ao menos um material ou item de
-/// ferragem: as cópias do catálogo para o projeto. Os recursos são as imagens da cópia do acervo, que
-/// entram no mesmo registro e saem com ela quando a edição é recusada.
+/// ferragem: uma cópia do catálogo que ficou só na fila (fora do histórico). Os recursos são as imagens
+/// da cópia do acervo, que entram no mesmo registro e saem com ela quando a ação é recusada. Uma cópia
+/// trazida num passo que deu certo (ou fora de um passo) está no histórico e se desfaz como qualquer
+/// edição; esta função só decide o que `desfazendo_copias_se_falhar` tira da fila.
 fn e_copia_do_catalogo(registro: &Registro) -> bool {
     let mut tem_material_ou_ferragem = false;
     for alteracao in &registro.alteracoes {
@@ -390,6 +392,9 @@ pub struct Sessao {
     /// O material copiado pelo painel da peça (a área de transferência da sessão, não a do
     /// sistema).
     material_copiado: Option<Id<modelo::Material>>,
+    /// Os registros de um passo que está sendo montado por [`Sessao::passo_unico`]: já aplicados ao
+    /// projeto, mas ainda fora do histórico (entram num passo só se a ação der certo). `None` fora dele.
+    passo_em_montagem: Option<Vec<Registro>>,
     /// O painel do gaveteiro já montado, com a chave `(versão do projeto, móvel, item)`: o
     /// motor roda uma vez por mudança, não por quadro.
     gaveteiro_em_cache: Option<(ChaveDoGaveteiro, crate::gaveteiro::PainelDoGaveteiro)>,
@@ -491,6 +496,7 @@ impl Sessao {
             gaveteiro_em_cache: None,
             correr_em_cache: None,
             material_copiado: None,
+            passo_em_montagem: None,
         };
         s.enquadrar_tudo();
         s
@@ -518,6 +524,15 @@ impl Sessao {
             let Some(bytes) = recursos.get(&nome_no_arquivo) else {
                 continue;
             };
+            // Imagem (png, jpg ou jpeg) que nenhum material cita: sobra de uma troca de aparência, ou
+            // de um arquivo antigo. Não é decoração (nenhum importador de decoração aceita esses
+            // formatos), então não vira aviso nem cena. Fica na tabela: não se apaga ao abrir.
+            let e_imagem = ["png", "jpg", "jpeg"]
+                .iter()
+                .any(|ext| recurso.extensao.eq_ignore_ascii_case(ext));
+            if e_imagem && !imagens_citadas.contains(&id) {
+                continue;
+            }
             // Foto de material (cor, relevo ou rugosidade): é imagem, não modelo 3D. Não passa pelo
             // importador; os bytes vão para o mapa de imagens da sessão.
             // Caso conhecido, só em arquivo montado por fora: um recurso citado como imagem (textura
@@ -1648,12 +1663,87 @@ impl Sessao {
         self.versao_do_projeto += 1;
     }
 
+    /// Anota um passo que **já foi aplicado** ao projeto. Fora de um passo único, vai para a fila
+    /// para o arquivo e para o histórico agora. Dentro de [`Sessao::passo_unico`], o contador de
+    /// alterações sobe agora, mas a fila e o histórico recebem o registro só quando o passo fecha
+    /// (se ele falhar, o projeto volta ao que era, e nada chega ao arquivo nem ao histórico).
+    fn registrar_passo(&mut self, registro: Registro) {
+        if registro.e_vazio() {
+            return;
+        }
+        match self.passo_em_montagem.as_mut() {
+            Some(registros) => {
+                self.versao_do_projeto += 1;
+                registros.push(registro);
+            }
+            None => {
+                self.registrar_aplicado(&registro);
+                self.historico.registrar(registro);
+            }
+        }
+    }
+
+    /// Roda `f` e junta **o que ele aplicar ao projeto como um passo só de desfazer**: uma edição
+    /// que traz a cópia de um material do catálogo e depois a edita (o painel do móvel) vira um
+    /// passo, com o nome da última alteração (a edição pedida). Se `f` der certo, o passo entra no
+    /// histórico e na fila para o arquivo. Se falhar, nada entra em nenhum dos dois: o que `f`
+    /// aplicou deste passo é desfeito pelo inverso (do último para o primeiro). As ferragens trazidas
+    /// (fora do histórico) continuam na fila, e [`Sessao::desfazendo_copias_se_falhar`] as tira.
+    /// Dentro de outro `passo_unico`, junta-se ao de fora.
+    pub fn passo_unico<T, E>(&mut self, f: impl FnOnce(&mut Self) -> Result<T, E>) -> Result<T, E> {
+        if self.passo_em_montagem.is_some() {
+            return f(self);
+        }
+        self.passo_em_montagem = Some(Vec::new());
+        let resultado = f(self);
+        let registros = self.passo_em_montagem.take().unwrap_or_default();
+        if resultado.is_ok() {
+            self.fechar_passo(registros);
+        } else {
+            self.desfazer_passo_recusado(&registros);
+        }
+        resultado
+    }
+
+    /// Põe os registros de um passo que deu certo na fila para o arquivo e no histórico, como um passo
+    /// só (fundidos pelo grupo do histórico). Se um registro não continua o anterior, o que já fundiu
+    /// fica como passo e os seguintes viram passos próprios, na mesma ordem (o projeto já mudou; nada
+    /// se perde).
+    fn fechar_passo(&mut self, registros: Vec<Registro>) {
+        let Some(ultimo) = registros.last() else {
+            return;
+        };
+        self.historico.iniciar_grupo(ultimo.nome.clone());
+        for registro in registros {
+            self.registros_aplicados.push(registro.clone());
+            if self.historico.registrar_no_grupo(registro.clone()).is_err() {
+                self.historico.encerrar_grupo();
+                self.historico.registrar(registro);
+            }
+        }
+        self.historico.encerrar_grupo();
+    }
+
+    /// Desfaz, pelo inverso e do último para o primeiro, o que um passo recusado aplicou ao projeto. Não
+    /// passa pela fila nem pelo histórico: o passo nunca chegou a nenhum dos dois.
+    fn desfazer_passo_recusado(&mut self, registros: &[Registro]) {
+        for registro in registros.iter().rev() {
+            let desfeito = self.projeto.aplicar(&registro.inverso());
+            debug_assert!(
+                desfeito.is_ok(),
+                "o inverso de um passo recusado não confere"
+            );
+        }
+    }
+
     /// Roda `f` e, se ela falhar, desfaz o que ela deixou no projeto **fora do histórico**: as
-    /// cópias trazidas do catálogo ([`Sessao::trazer_item_do_catalogo`] e
-    /// [`Sessao::trazer_material_do_catalogo`]) antes de uma edição que acabou recusada. O
-    /// programa usa isso nas ações do painel do móvel, que trazem a ferragem do catálogo para
-    /// só então editar: uma recusa não pode deixar a cópia no projeto. Se `f` der certo, nada
-    /// muda.
+    /// cópias de ferragem trazidas do catálogo ([`Sessao::trazer_item_do_catalogo`]). O programa
+    /// usa isso nas ações do painel do móvel, que trazem a ferragem do catálogo para só então
+    /// editar: uma recusa não pode deixar a cópia no projeto. Se `f` der certo, nada muda.
+    ///
+    /// Uma cópia de material trazida **fora** de um passo único entra no histórico como qualquer
+    /// edição (passo "Trazer … do catálogo"): nesse caso a falha não a tira, e ela se desfaz com
+    /// Desfazer.
     ///
     /// Só saem os registros que são **inserção de material ou de item de ferragem, com as imagens
     /// dessa cópia** (os recursos inseridos no mesmo registro; ver `e_copia_do_catalogo`), na ordem

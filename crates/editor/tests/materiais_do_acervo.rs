@@ -420,11 +420,39 @@ fn trazer_sem_acervo_depois_de_com_acervo_reaproveita_a_copia() {
     s.projeto().validar().expect("o projeto valida");
 }
 
-/// Uma edição recusada depois de trazer a cópia do acervo não deixa a cópia nem as três imagens no
-/// projeto: as imagens entram no mesmo registro da cópia e saem com ela.
+/// Uma ação recusada (o painel do móvel: trazer a cópia e depois editar) não deixa a cópia nem as três
+/// imagens no projeto, nem passo no histórico: a ação inteira é um passo único, e a recusa o descarta.
 #[test]
 fn edicao_recusada_depois_de_trazer_do_acervo_nao_deixa_copia_nem_imagens() {
     let pasta = Pasta::nova("recusa");
+    let acervo = montar_acervo(&pasta.0.join("acervo"));
+    let c = catalogo(vec![copia_do_catalogo(
+        "Carvalho",
+        "CARV",
+        "ambientcg/Wood049",
+        2,
+    )]);
+    let mut s = Sessao::nova();
+    let passos = s.historico().passos_desfazer();
+    let _ = s.desfazendo_copias_se_falhar(|sessao| -> Result<(), String> {
+        sessao.passo_unico(|sessao| {
+            sessao
+                .trazer_material_do_catalogo(&c, "CARV", Some(&acervo))
+                .unwrap();
+            Err("recusada".into())
+        })
+    });
+    assert_eq!(s.projeto().materiais().iter().count(), 0, "a cópia ficou");
+    assert_eq!(s.projeto().recursos().len(), 0, "as imagens ficaram");
+    assert_eq!(s.historico().passos_desfazer(), passos, "um passo ficou");
+    assert!(!s.tem_registros_pendentes());
+}
+
+/// Fora de um passo único, trazer a cópia do acervo é um passo do histórico ("Trazer … do catálogo"):
+/// uma falha depois dela não a tira, e desfazer tira a cópia com as imagens.
+#[test]
+fn trazer_do_acervo_fora_de_passo_entra_no_historico() {
+    let pasta = Pasta::nova("fora-do-passo");
     let acervo = montar_acervo(&pasta.0.join("acervo"));
     let c = catalogo(vec![copia_do_catalogo(
         "Carvalho",
@@ -439,7 +467,41 @@ fn edicao_recusada_depois_de_trazer_do_acervo_nao_deixa_copia_nem_imagens() {
             .unwrap();
         Err("recusada".into())
     });
-    assert_eq!(s.projeto().materiais().iter().count(), 0, "a cópia ficou");
-    assert_eq!(s.projeto().recursos().len(), 0, "as imagens ficaram");
-    assert!(!s.tem_registros_pendentes());
+    assert_eq!(s.projeto().materiais().iter().count(), 1, "a cópia fica");
+    assert_eq!(s.historico().passos_desfazer(), 1);
+
+    assert_eq!(s.desfazer().as_deref(), Some("Trazer Carvalho do catálogo"));
+    assert_eq!(s.projeto().materiais().iter().count(), 0);
+    assert_eq!(s.projeto().recursos().len(), 0, "as imagens saem com ela");
+    s.projeto().validar().expect("o projeto confere");
+}
+
+/// Duas cópias trazidas numa ação só (`passo_unico`) são um passo de desfazer, com o nome da última.
+#[test]
+fn passo_unico_junta_os_trazeres_num_passo_so() {
+    let pasta = Pasta::nova("passo-unico");
+    let acervo = montar_acervo(&pasta.0.join("acervo"));
+    let c = catalogo(vec![
+        copia_do_catalogo("Carvalho", "CARV", "ambientcg/Wood049", 2),
+        copia_do_catalogo("Pedra", "PEDRA", "ambientcg/Stone001", 1),
+    ]);
+    let mut s = Sessao::nova();
+    let passos = s.historico().passos_desfazer();
+    let r: Result<(), String> = s.passo_unico(|sessao| {
+        sessao
+            .trazer_material_do_catalogo(&c, "CARV", Some(&acervo))
+            .map_err(|e| e.to_string())?;
+        sessao
+            .trazer_material_do_catalogo(&c, "PEDRA", Some(&acervo))
+            .map_err(|e| e.to_string())?;
+        Ok(())
+    });
+    assert!(r.is_ok());
+    assert_eq!(s.historico().passos_desfazer(), passos + 1, "um passo só");
+
+    assert_eq!(s.desfazer().as_deref(), Some("Trazer Pedra do catálogo"));
+    assert_eq!(s.projeto().materiais().iter().count(), 0, "as duas saem");
+    assert_eq!(s.projeto().recursos().len(), 0);
+    assert!(s.desfazer().is_none(), "não sobra passo");
+    s.projeto().validar().expect("o projeto confere");
 }

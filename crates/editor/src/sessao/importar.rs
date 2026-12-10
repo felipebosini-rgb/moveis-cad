@@ -346,8 +346,7 @@ impl Sessao {
                 Ok((resultado, recurso_da_decoracao))
             })
             .map_err(ErroImportar::Projeto)?;
-        self.registrar_aplicado(&registro);
-        self.historico.registrar(registro);
+        self.registrar_passo(registro);
         if let Some(recurso) = recurso {
             // Mesmo hash e mesma unidade = mesmo conteúdo: a cena lida é a mesma, e a que já
             // está na sessão (talvez a que o refazer vai reinserir) fica como está.

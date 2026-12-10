@@ -3,14 +3,15 @@
 //!
 //! O acervo só muda a **aparência** (ver [`crate::materiais_do_acervo`]): medida, código, preço, fita
 //! e fabricação não mudam. Cada pedido é **um passo de desfazer** (uma transação): os recursos de
-//! imagem novos entram na mesma transação, então desfazer tira os recursos junto. O material continua
+//! imagem novos entram na mesma transação, e os recursos de imagem que a troca soltou (nenhum material
+//! nem malha os cita mais) saem nela também; desfazer os recoloca com os mesmos ids. O material continua
 //! com o mesmo id, código e revisão; a cópia do catálogo continua sendo reaproveitada depois disso
 //! (ver `mesma_copia_do_catalogo`).
 
 use std::collections::BTreeSet;
 
 use acervo::Acervo;
-use modelo::{Comodo, Forro, Id, Material, Objeto, Piso, Tabela, Tx};
+use modelo::{Comodo, Forro, Id, Material, Objeto, Piso, Recurso, Tabela, Tx};
 
 use super::Sessao;
 use crate::materiais_do_acervo::{
@@ -96,9 +97,43 @@ fn inserir_copia(
     }
 }
 
+/// Os recursos de imagem que um material cita (a cor e os mapas de relevo e rugosidade).
+fn recursos_de_imagem(material: &Material) -> Vec<Id<Recurso>> {
+    let mut citados: Vec<Id<Recurso>> = material.textura.into_iter().collect();
+    if let Some(mapas) = material.aparencia.as_ref().and_then(|a| a.mapas.as_ref()) {
+        citados.extend(mapas.relevo);
+        citados.extend(mapas.rugosidade);
+    }
+    citados
+}
+
+/// Tira da transação os recursos de `candidatos` que nada mais cita (nenhum material por cor ou mapa,
+/// nenhuma malha). Os que ainda são usados ficam; um candidato repetido sai uma vez só.
+fn remover_recursos_sem_uso(
+    tx: &mut Tx<'_>,
+    candidatos: &[Id<Recurso>],
+) -> Result<(), modelo::Erro> {
+    let citados: BTreeSet<Id<Recurso>> = {
+        let projeto = tx.projeto();
+        projeto
+            .materiais()
+            .iter()
+            .flat_map(|(_, m)| recursos_de_imagem(m))
+            .chain(projeto.malhas().iter().map(|(_, m)| m.recurso))
+            .collect()
+    };
+    for recurso in candidatos {
+        if !citados.contains(recurso) && tx.projeto().recursos().contem(*recurso) {
+            tx.remover(*recurso)?;
+        }
+    }
+    Ok(())
+}
+
 /// Troca a aparência do material `material` pela do item, dentro da transação: a origem, o tamanho e
-/// os valores do item, com a textura e os mapas como recursos do projeto. Os padrões gerados e o
-/// reflexo que o material tinha saem com a aparência antiga.
+/// os valores do item, com a textura e os mapas como recursos do projeto. Substitui a aparência atual
+/// do material (padrão e reflexo incluídos): o padrão gerado e o reflexo saem, e desfazer os devolve.
+/// Devolve os recursos de imagem que o material citava antes (quem chama vê se sobraram sem uso).
 fn trocar_aparencia(
     tx: &mut Tx<'_>,
     material: Id<Material>,
@@ -106,13 +141,14 @@ fn trocar_aparencia(
     item: &acervo::Item,
     imagens: &ImagensDoItem,
     pendentes: &mut ImagensPendentes,
-) -> Result<(), modelo::Erro> {
+) -> Result<Vec<Id<Recurso>>, modelo::Erro> {
     let atual = tx
         .obter(material)
         .cloned()
         .ok_or(modelo::Erro::ObjetoInexistente {
             objeto: modelo::IdQualquer::de(material),
         })?;
+    let antigos = recursos_de_imagem(&atual);
     let nova = Material {
         textura: None,
         aparencia: Some(materiais_do_acervo::aparencia_do_item(id, item)),
@@ -120,7 +156,7 @@ fn trocar_aparencia(
     };
     let novo = aplicar_imagens(tx, nova, imagens, id, pendentes);
     tx.substituir(material, novo)?;
-    Ok(())
+    Ok(antigos)
 }
 
 impl Sessao {
@@ -157,8 +193,10 @@ impl Sessao {
     }
 
     /// Aplica a aparência do item `id` do acervo aos materiais que as peças selecionadas usam, num passo
-    /// só de desfazer. Recusa (sem mudar nada) se nenhuma peça está selecionada, se o item não existe ou
-    /// não é material, e se as imagens não conferem com o manifesto.
+    /// só de desfazer. Substitui a aparência atual desses materiais (padrão e reflexo incluídos); os
+    /// recursos de imagem que a troca soltou saem na mesma transação, e desfazer os devolve com os mesmos
+    /// ids. Recusa (sem mudar nada) se nenhuma peça está selecionada, se o item não existe ou não é
+    /// material, e se as imagens não conferem com o manifesto.
     pub fn aplicar_acervo_nas_selecionadas(
         &mut self,
         acervo: &Acervo,
@@ -181,15 +219,22 @@ impl Sessao {
             .transacao(
                 &format!("Aplicar aparência de {} às peças", item.nome),
                 |tx| {
+                    let mut soltos = Vec::new();
                     for m in &selecionados {
-                        trocar_aparencia(tx, m.material, id, item, &imagens, &mut pendentes)?;
+                        soltos.extend(trocar_aparencia(
+                            tx,
+                            m.material,
+                            id,
+                            item,
+                            &imagens,
+                            &mut pendentes,
+                        )?);
                     }
-                    Ok(())
+                    remover_recursos_sem_uso(tx, &soltos)
                 },
             )
             .map_err(ErroEdicao::Projeto)?;
-        self.registrar_aplicado(&registro);
-        self.historico.registrar(registro);
+        self.registrar_passo(registro);
         self.aplicar_imagens_pendentes(pendentes);
         self.invalidar_cena();
         let pecas: usize = selecionados.iter().map(|m| m.pecas).sum();
@@ -294,8 +339,7 @@ impl Sessao {
                 Ok(revestimentos.len())
             })
             .map_err(ErroEdicao::Projeto)?;
-        self.registrar_aplicado(&registro);
-        self.historico.registrar(registro);
+        self.registrar_passo(registro);
         self.aplicar_imagens_pendentes(pendentes);
         self.invalidar_cena();
         self.mensagem = format!("Revestimento: {} aplicado.", item.nome);

@@ -3,6 +3,7 @@
 //! catálogo reaproveitada e o piso e o forro de um cômodo. Acervo de teste montado numa pasta
 //! temporária, com PNGs pequenos gerados aqui e os textos de licença do próprio `acervo/LICENCAS`.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -11,8 +12,9 @@ use catalogo::CatalogoDaEmpresa;
 use editor::movel::ErroEdicao;
 use editor::{ModoSelecao, PedidoDeInsercao, PontoDePartida, Sessao};
 use modelo::{
-    Chapa, Comodo, Fase, Forro, Id, ItemFerragem, Material, Medida, Movel, Nivel, Piso,
-    PontoPlanta, Projeto, Recurso, RegraFuracao, TipoMaterial,
+    AparenciaMaterial, Chapa, Comodo, Fase, Forro, Id, ItemFerragem, Material, Medida, Movel,
+    Nivel, OrigemAcervo, PadraoMaterial, Piso, PontoPlanta, Projeto, Recurso, RegraFuracao,
+    TipoMaterial,
 };
 use serde_json::json;
 
@@ -710,4 +712,234 @@ fn revestimento_recusa_comodo_inexistente_ou_sem_aquele_revestimento() {
     );
     assert!(s.projeto().materiais().is_empty());
     assert!(s.projeto().recursos().is_empty());
+}
+
+// ---------------------------------------------------------------- histórico: trazer, trocar e recursos
+
+/// Os recursos que alguma coisa do projeto cita: a cor e os mapas dos materiais e a malha dos objetos.
+fn recursos_citados(s: &Sessao) -> BTreeSet<Id<Recurso>> {
+    let mut citados = BTreeSet::new();
+    for (_, m) in s.projeto().materiais().iter() {
+        citados.extend(m.textura);
+        if let Some(mapas) = m.aparencia.as_ref().and_then(|a| a.mapas.as_ref()) {
+            citados.extend(mapas.relevo);
+            citados.extend(mapas.rugosidade);
+        }
+    }
+    for (_, malha) in s.projeto().malhas().iter() {
+        citados.insert(malha.recurso);
+    }
+    citados
+}
+
+/// Os ids dos recursos do projeto (para ver se desfazer devolve os mesmos).
+fn ids_dos_recursos(s: &Sessao) -> BTreeSet<Id<Recurso>> {
+    s.projeto().recursos().iter().map(|(id, _)| id).collect()
+}
+
+/// Regressão (revisão do PR 3, achado 2, sonda S1): aplicar a aparência e depois trazer do acervo uma
+/// cópia que usa as mesmas imagens não trava o desfazer, e o refazer traz os dois passos de volta.
+#[test]
+fn desfazer_depois_de_trazer_do_acervo_nao_trava() {
+    let pasta = Pasta::nova("trava-s1");
+    let acervo = montar_acervo(&pasta.0.join("acervo"));
+    let (mut s, m, _c) = com_balcao();
+    let frentes = chapas_do_material(&s, m, "MDF-M18");
+    let recursos_antes = hashes(&s);
+    s.selecionar_chapas(m, &frentes, ModoSelecao::Substituir);
+    s.aplicar_acervo_nas_selecionadas(&acervo, "ambientcg/Wood049")
+        .unwrap();
+    let copia = s.material_do_acervo(&acervo, "ambientcg/Wood049").unwrap();
+
+    assert_eq!(
+        s.desfazer().as_deref(),
+        Some("Trazer Carvalho de teste do acervo")
+    );
+    assert!(
+        s.projeto().obter(copia).is_none(),
+        "a cópia sai com o desfazer"
+    );
+    s.projeto().validar().expect("o projeto confere");
+
+    assert_eq!(
+        s.desfazer().as_deref(),
+        Some("Aplicar aparência de Carvalho de teste às peças")
+    );
+    assert_eq!(
+        hashes(&s),
+        recursos_antes,
+        "as três imagens saem com a aparência"
+    );
+    s.projeto().validar().expect("o projeto confere");
+
+    assert!(s.refazer().is_some());
+    assert!(s.refazer().is_some());
+    assert!(s.projeto().obter(copia).is_some(), "o refazer traz a cópia");
+    assert_eq!(hashes(&s).len(), recursos_antes.len() + 3);
+    s.projeto().validar().expect("o projeto confere");
+}
+
+/// Regressão (achado 2, sonda S1b): o mesmo com um material do catálogo que tem aparência do acervo.
+#[test]
+fn desfazer_depois_de_trazer_do_catalogo_com_aparencia_do_acervo_nao_trava() {
+    let pasta = Pasta::nova("trava-s1b");
+    let acervo = montar_acervo(&pasta.0.join("acervo"));
+    let (mut s, m, mut c) = com_balcao();
+    let mut carv = chapa("CARV-AC", "Carvalho do acervo", 18, true);
+    carv.aparencia = Some(AparenciaMaterial {
+        acervo: Some(OrigemAcervo {
+            id: "ambientcg/Wood049".into(),
+            revisao: 2,
+            licenca: "CC0-1.0".into(),
+        }),
+        ..Default::default()
+    });
+    c.materiais.push(carv);
+    let frentes = chapas_do_material(&s, m, "MDF-M18");
+    s.selecionar_chapas(m, &frentes, ModoSelecao::Substituir);
+    s.aplicar_acervo_nas_selecionadas(&acervo, "ambientcg/Wood049")
+        .unwrap();
+    let (id, avisos) = s
+        .trazer_material_do_catalogo(&c, "CARV-AC", Some(&acervo))
+        .unwrap();
+    assert!(avisos.is_empty(), "{avisos:?}");
+
+    assert_eq!(
+        s.desfazer().as_deref(),
+        Some("Trazer Carvalho do acervo do catálogo")
+    );
+    assert!(s.projeto().obter(id).is_none());
+    s.projeto().validar().expect("o projeto confere");
+    assert!(s.desfazer().is_some(), "o aplicar ainda se desfaz");
+    s.projeto().validar().expect("o projeto confere");
+}
+
+/// Regressão (achado 2, sonda S6): aplicar, desfazer, trazer de novo (o recurso volta com o mesmo
+/// hash) e tentar refazer. O trazer novo limpa a pilha de refazer e nada trava.
+#[test]
+fn refazer_depois_de_trazer_de_novo_nao_trava() {
+    let pasta = Pasta::nova("trava-s6");
+    let acervo = montar_acervo(&pasta.0.join("acervo"));
+    let (mut s, m, _c) = com_balcao();
+    let frentes = chapas_do_material(&s, m, "MDF-M18");
+    s.selecionar_chapas(m, &frentes, ModoSelecao::Substituir);
+    s.aplicar_acervo_nas_selecionadas(&acervo, "ambientcg/Wood049")
+        .unwrap();
+    assert!(s.desfazer().is_some());
+    let copia = s.material_do_acervo(&acervo, "ambientcg/Wood049").unwrap();
+
+    assert!(s.refazer().is_none(), "o trazer limpou o refazer");
+    assert!(s.projeto().obter(copia).is_some());
+    s.projeto().validar().expect("o projeto confere");
+    assert_eq!(
+        s.desfazer().as_deref(),
+        Some("Trazer Carvalho de teste do acervo")
+    );
+    assert!(s.desfazer().is_some());
+    s.projeto().validar().expect("o projeto confere");
+}
+
+/// Regressão (achado 2, sonda S7): trocar a aparência duas vezes não deixa as imagens da primeira sem
+/// citação, e desfazer a segunda devolve as da primeira com os mesmos ids.
+#[test]
+fn trocar_duas_vezes_nao_deixa_imagens_sem_uso() {
+    let pasta = Pasta::nova("sem-uso");
+    let acervo = montar_acervo(&pasta.0.join("acervo"));
+    let (mut s, m, _c) = com_balcao();
+    let frentes = chapas_do_material(&s, m, "MDF-M18");
+    s.selecionar_chapas(m, &frentes, ModoSelecao::Substituir);
+    s.aplicar_acervo_nas_selecionadas(&acervo, "ambientcg/Wood049")
+        .unwrap();
+    let ids_da_madeira = ids_dos_recursos(&s);
+    assert_eq!(ids_da_madeira.len(), 3);
+
+    s.aplicar_acervo_nas_selecionadas(&acervo, "ambientcg/Stone001")
+        .unwrap();
+    assert_eq!(
+        s.projeto().recursos().len(),
+        3,
+        "as imagens da madeira saem"
+    );
+    assert_eq!(ids_dos_recursos(&s), recursos_citados(&s));
+    s.projeto().validar().expect("o projeto confere");
+
+    assert!(s.desfazer().is_some());
+    assert_eq!(ids_dos_recursos(&s), ids_da_madeira, "mesmos ids de volta");
+    assert_eq!(ids_dos_recursos(&s), recursos_citados(&s));
+    s.projeto().validar().expect("o projeto confere");
+}
+
+/// Achado 6: a aparência do acervo substitui a atual, então o padrão gerado e o reflexo do material
+/// saem; desfazer os devolve.
+#[test]
+fn trocar_aparencia_tira_padrao_e_reflexo_e_desfazer_devolve() {
+    let pasta = Pasta::nova("padrao");
+    let acervo = montar_acervo(&pasta.0.join("acervo"));
+    let mut c = catalogo();
+    let m18 = c
+        .materiais
+        .iter_mut()
+        .find(|x| x.codigo == "MDF-M18")
+        .unwrap();
+    m18.aparencia = Some(AparenciaMaterial {
+        padrao: Some(PadraoMaterial::Madeira {
+            cor_clara: [230, 200, 150],
+            cor_escura: [120, 80, 40],
+            espacamento_mm: 40.0,
+            semente: 7,
+        }),
+        reflexo: Some(0.6),
+        ..Default::default()
+    });
+    let mut s = Sessao::nova();
+    let m = s
+        .inserir_movel_de_partida(&pedido(), &c)
+        .expect("o balcão entra");
+    let frentes = chapas_do_material(&s, m, "MDF-M18");
+    let material = material_da_chapa(&s, frentes[0]);
+    let antes = s.projeto().obter(material).unwrap().aparencia.clone();
+    assert!(
+        antes
+            .as_ref()
+            .is_some_and(|a| a.padrao.is_some() && a.reflexo.is_some())
+    );
+
+    s.selecionar_chapas(m, &frentes, ModoSelecao::Substituir);
+    s.aplicar_acervo_nas_selecionadas(&acervo, "ambientcg/Wood049")
+        .unwrap();
+    let depois = s
+        .projeto()
+        .obter(material)
+        .unwrap()
+        .aparencia
+        .clone()
+        .unwrap();
+    assert!(depois.padrao.is_none(), "o padrão gerado sai");
+    assert!(depois.reflexo.is_none(), "o reflexo sai");
+
+    assert!(s.desfazer().is_some());
+    assert_eq!(s.projeto().obter(material).unwrap().aparencia, antes);
+}
+
+/// Achado 2, defesa na abertura: uma imagem png que nenhum material cita não vira aviso de decoração
+/// ilegível e fica na tabela (não é apagada ao abrir).
+#[test]
+fn imagem_sem_citacao_nao_vira_aviso_ao_abrir() {
+    let mut projeto = Projeto::novo("sobra");
+    projeto
+        .transacao("Sobra de imagem", |tx| {
+            tx.inserir(Recurso {
+                hash: "aa".into(),
+                extensao: "png".into(),
+                nome_original: "ambientcg/Wood049/cor.png".into(),
+            });
+            Ok::<(), modelo::Erro>(())
+        })
+        .expect("a sobra entra no projeto");
+    let mut recursos = BTreeMap::new();
+    recursos.insert("aa.png".to_string(), png(7));
+
+    let (s, avisos) = Sessao::de_arquivo(projeto, &recursos);
+    assert!(avisos.is_empty(), "{avisos:?}");
+    assert_eq!(s.projeto().recursos().len(), 1, "a imagem fica na tabela");
 }

@@ -1480,8 +1480,9 @@ fn e_pistao(r: &RegraFuracao) -> bool {
 /// Faz o que o botão pede. Devolve as pendências do motor (frases) ou a recusa em texto; a
 /// sessão deixa a mensagem da barra de status.
 ///
-/// As ferragens e materiais trazidos do catálogo para a ação só ficam no projeto se a edição
-/// passar: numa recusa, as cópias saem de novo (elas não entram no histórico).
+/// O material trazido do catálogo para a ação e a edição que o usa são **um passo só** de desfazer
+/// (ver `Sessao::passo_unico`). Se a edição for recusada, nada entra no histórico, e as ferragens
+/// trazidas do catálogo (que não entram no histórico) saem de novo.
 pub fn executar(
     sessao: &mut Sessao,
     catalogo: &CatalogoDaEmpresa,
@@ -1492,7 +1493,9 @@ pub fn executar(
     let acervo = sessao.acervo();
     let mut avisos = Vec::new();
     let pendencias = sessao.desfazendo_copias_se_falhar(|s| {
-        executar_e_deixar_copias(s, catalogo, movel, acao, acervo.as_deref(), &mut avisos)
+        s.passo_unico(|s| {
+            executar_e_deixar_copias(s, catalogo, movel, acao, acervo.as_deref(), &mut avisos)
+        })
     })?;
     avisos.extend(pendencias);
     Ok(avisos)

@@ -150,6 +150,7 @@ mod testes {
     use cadmpeg_ir::math::Point3;
     use cadmpeg_ir::products::{Occurrence, ProductDefinition, Storage};
     use cadmpeg_ir::tessellation::{Meshed, Tessellation, TessellationId, TessellationMesh};
+    use cadmpeg_ir::topology::EdgeCarrier;
     use cadmpeg_ir::transform::Transform;
 
     /// O bloco de 600 x 400 x 18 mm escrito à mão (AP214), corrigido: a face de baixo tem o laço
@@ -736,6 +737,116 @@ mod testes {
         ir.geometry.surfaces[0] = serde_json::from_value(json).expect("superfície admitida");
         let analise = analisar(&ir, Vec::new(), &Opcoes::default());
         assert_eq!(analise.convertidos, 0);
+        assert!(
+            analise
+                .motivos
+                .keys()
+                .any(|m| m.starts_with("corpo recusado antes de triangular: geometria do Brep")),
+            "motivos: {:?}",
+            analise.motivos
+        );
+    }
+
+    /// Raiz → sub (com a transformação `sub`) → bloco (com a transformação `bloco`), em dois níveis.
+    fn cubo_em_dois_niveis(sub: Transform, bloco: Transform) -> CadIr {
+        let mut ir = cadmpeg_ir::examples::unit_cube().expect("cubo");
+        let corpo = ir.geometry.bodies[0].id.clone();
+        let id_bloco = ProductDefinitionId::mint("teste:montagem:definicao#bloco").expect("id");
+        let id_sub = ProductDefinitionId::mint("teste:montagem:definicao#sub").expect("id");
+        let id_raiz = ProductDefinitionId::mint("teste:montagem:definicao#raiz").expect("id");
+        let mut def_bloco = ProductDefinition::new(id_bloco.clone(), Storage::Embedded);
+        def_bloco.bodies = vec![corpo];
+        let mut def_sub = ProductDefinition::new(id_sub.clone(), Storage::Embedded);
+        let occ_bloco = OccurrenceId::mint("teste:montagem:ocorrencia#bloco").expect("id");
+        def_sub.occurrences.push(occ_bloco.clone());
+        ir.model
+            .occurrences
+            .push(Occurrence::new(occ_bloco, id_bloco, Some(bloco)));
+        let mut def_raiz = ProductDefinition::new(id_raiz, Storage::Embedded);
+        let occ_sub = OccurrenceId::mint("teste:montagem:ocorrencia#sub").expect("id");
+        def_raiz.occurrences.push(occ_sub.clone());
+        ir.model
+            .occurrences
+            .push(Occurrence::new(occ_sub, id_sub, Some(sub)));
+        ir.model.product_definitions = vec![def_raiz, def_sub, def_bloco];
+        ir
+    }
+
+    /// M3: a composição de dois níveis é pai * filho (o bloco primeiro, na frame da sub; depois a
+    /// sub). A sub gira 90° e está em (1000, 0, 0); o bloco está em (100, 0, 0) dentro dela. Com
+    /// a ordem invertida a caixa sai em x 1090..1100, e o certo é x 990..1000 e y 100..110.
+    #[test]
+    fn montagem_em_dois_niveis_compoe_na_ordem_certa() {
+        let sub = Transform::affine([
+            [0.0, -1.0, 0.0, 1000.0],
+            [1.0, 0.0, 0.0, 0.0],
+            [0.0, 0.0, 1.0, 0.0],
+        ])
+        .expect("sub afim");
+        let ir = cubo_em_dois_niveis(sub, translacao(100.0, 0.0, 0.0));
+        let analise = analisar(&ir, Vec::new(), &Opcoes::default());
+        assert_eq!(analise.convertidos, 1, "motivos: {:?}", analise.motivos);
+        let caixa = caixa_de(&analise);
+        assert!(perto(caixa[0], 990.0, 1e-6), "x mín {}", caixa[0]);
+        assert!(perto(caixa[3], 1000.0, 1e-6), "x máx {}", caixa[3]);
+        assert!(perto(caixa[1], 100.0, 1e-6), "y mín {}", caixa[1]);
+        assert!(perto(caixa[4], 110.0, 1e-6), "y máx {}", caixa[4]);
+    }
+
+    /// Troca o `x` de todo ponto `{x, y, …}` do JSON por `novo`, menos os vetores `direction`
+    /// (têm comprimento unitário, e o admissor da curva recusa um vetor fora disso). Devolve se
+    /// achou algum ponto.
+    fn troca_todos_x(valor: &mut serde_json::Value, novo: f64) -> bool {
+        match valor {
+            serde_json::Value::Object(mapa) => {
+                let mut achou = false;
+                if mapa.contains_key("x") && mapa.contains_key("y") {
+                    mapa.insert("x".to_string(), serde_json::json!(novo));
+                    achou = true;
+                }
+                for (chave, filho) in mapa.iter_mut() {
+                    if chave != "direction" {
+                        achou |= troca_todos_x(filho, novo);
+                    }
+                }
+                achou
+            }
+            serde_json::Value::Array(itens) => {
+                let mut achou = false;
+                for item in itens {
+                    achou |= troca_todos_x(item, novo);
+                }
+                achou
+            }
+            _ => false,
+        }
+    }
+
+    /// M8: um polo absurdo numa curva de aresta (o caso real dos 4 arquivos 3DM, num polo NURBS
+    /// e não num vértice) recusa o corpo antes do tessellate, com o motivo do Brep.
+    #[test]
+    fn polo_absurdo_em_curva_de_aresta_recusa_o_corpo_antes_de_triangular() {
+        let mut ir = cadmpeg_ir::examples::unit_cube().expect("cubo");
+        let curva_id = ir
+            .geometry
+            .edges
+            .iter()
+            .find_map(|aresta| match &aresta.carrier {
+                EdgeCarrier::Curve(id) | EdgeCarrier::Bounded(id, _) => Some(id.clone()),
+                _ => None,
+            })
+            .expect("uma aresta com curva");
+        let curva = ir
+            .geometry
+            .curves
+            .iter_mut()
+            .find(|curva| curva.id == curva_id)
+            .expect("a curva da aresta");
+        let mut json = serde_json::to_value(&*curva).expect("json da curva");
+        assert!(troca_todos_x(&mut json, 1.0e20), "a curva tem pontos");
+        *curva = serde_json::from_value(json).expect("curva admitida");
+        let analise = analisar(&ir, Vec::new(), &Opcoes::default());
+        assert_eq!(analise.convertidos, 0, "motivos: {:?}", analise.motivos);
         assert!(
             analise
                 .motivos

@@ -34,7 +34,7 @@ use std::sync::Arc;
 use modelo::PadraoMaterial;
 
 pub use geradas::{LADO_MAXIMO, LADO_MINIMO, MapasBase, gerar, tamanho_padrao_mm};
-pub use imagem::{ErroImagem, ImagemRgba8};
+pub use imagem::{Codificacao, ErroImagem, ImagemRgba8};
 
 /// Os bytes de uma imagem do catálogo (PNG ou JPEG) com uma chave de conteúdo (FNV-1a de 64 bits,
 /// calculada uma vez) para o cache.
@@ -246,10 +246,12 @@ pub fn foto_para_gpu(
     let lado = lado_da_foto(lado);
     let decodificada = imagens.obter(imagem)?;
     let mut cor = self::imagem::reamostrar(&decodificada, lado, lado);
-    let rugosidade = mapas
-        .rugosidade
-        .as_ref()
-        .and_then(|m| imagens.obter(&m.imagem).ok().map(|i| (i, m.base)));
+    let rugosidade = mapas.rugosidade.as_ref().and_then(|m| {
+        imagens
+            .obter_com(&m.imagem, Codificacao::Dados)
+            .ok()
+            .map(|i| (i, m.base))
+    });
     match rugosidade {
         Some((mapa, base)) => {
             // Uma base que não é número vira 0,5 (qualquer valor no meio serve).
@@ -258,7 +260,7 @@ pub fn foto_para_gpu(
             } else {
                 0.5
             };
-            let r = self::imagem::reamostrar(&mapa, lado, lado);
+            let r = self::imagem::reamostrar_com(&mapa, lado, lado, Codificacao::Dados);
             for (p, m) in cor.dados.chunks_mut(4).zip(r.dados.chunks_exact(4)) {
                 // Tons de cinza: o canal vermelho é o valor.
                 let v = f32::from(m[0]) / 255.0;
@@ -274,9 +276,9 @@ pub fn foto_para_gpu(
     let relevo = mapas
         .relevo
         .as_ref()
-        .and_then(|r| imagens.obter(r).ok())
+        .and_then(|r| imagens.obter_com(r, Codificacao::Normal).ok())
         .map(|i| {
-            let mut n = self::imagem::reamostrar(&i, lado, lado);
+            let mut n = self::imagem::reamostrar_com(&i, lado, lado, Codificacao::Normal);
             for p in n.dados.chunks_mut(4) {
                 // Vermelho invertido: ver a doc de `foto_para_gpu`.
                 p[0] = 255 - p[0];
@@ -286,23 +288,34 @@ pub fn foto_para_gpu(
     Ok(FotoNaGpu { cor, relevo })
 }
 
-/// Imagens do catálogo já decodificadas (≤ 2048 de lado), por chave.
+/// Imagens do catálogo já decodificadas (≤ 2048 de lado), por chave **e codificação**: a mesma
+/// foto pode ser cor e, em outro uso, mapa, e a redução de cada uma é outra (ver [`Codificacao`]).
 #[derive(Default)]
 pub struct CacheImagens {
-    mapa: HashMap<u64, Result<Arc<ImagemRgba8>, ErroImagem>>,
+    mapa: HashMap<(u64, Codificacao), Result<Arc<ImagemRgba8>, ErroImagem>>,
 }
 
 impl CacheImagens {
+    /// A imagem como cor (sRGB).
     pub fn obter(&mut self, i: &ImagemDoCatalogo) -> Result<Arc<ImagemRgba8>, ErroImagem> {
+        self.obter_com(i, Codificacao::Cor)
+    }
+
+    /// A imagem decodificada e reduzida com a média de `cod`.
+    pub fn obter_com(
+        &mut self,
+        i: &ImagemDoCatalogo,
+        cod: Codificacao,
+    ) -> Result<Arc<ImagemRgba8>, ErroImagem> {
         self.mapa
-            .entry(i.chave)
-            .or_insert_with(|| imagem::decodificar(&i.bytes).map(Arc::new))
+            .entry((i.chave, cod))
+            .or_insert_with(|| imagem::decodificar_com(&i.bytes, cod).map(Arc::new))
             .clone()
     }
 
-    /// Deixa só as imagens de `em_uso`.
+    /// Deixa só as imagens de `em_uso` (chaves de conteúdo, em qualquer codificação).
     pub fn podar(&mut self, em_uso: &[u64]) {
-        self.mapa.retain(|k, _| em_uso.contains(k));
+        self.mapa.retain(|(k, _), _| em_uso.contains(k));
     }
 
     pub fn bytes(&self) -> u64 {
@@ -578,9 +591,14 @@ mod testes {
     #[test]
     fn o_vermelho_do_relevo_entra_invertido_e_o_verde_nao() {
         // Sem a inversão o vermelho 40 chegaria como 40; com ela, 255 − 40 = 215. O verde (200) e
-        // o azul (255) não mudam. A foto é a cor só (sem mapa de rugosidade).
+        // o azul (185) não mudam. A cor (40, 200, 185) é um vetor unitário (a redução renormaliza a
+        // média, então um vetor fora do módulo 1 não sai igual). A foto é só a cor.
         let mapas = MapasFoto {
-            relevo: Some(ImagemDoCatalogo::nova(png_de_cor(8, 8, [40, 200, 255, 255]))),
+            relevo: Some(ImagemDoCatalogo::nova(png_de_cor(
+                8,
+                8,
+                [40, 200, 185, 255],
+            ))),
             rugosidade: None,
         };
         let f = foto_para_gpu(
@@ -594,8 +612,46 @@ mod testes {
         for p in relevo.dados.chunks(4) {
             assert!((i32::from(p[0]) - 215).abs() <= 1, "R {}", p[0]);
             assert!((i32::from(p[1]) - 200).abs() <= 1, "G {}", p[1]);
-            assert!((i32::from(p[2]) - 255).abs() <= 1, "B {}", p[2]);
+            assert!((i32::from(p[2]) - 185).abs() <= 1, "B {}", p[2]);
         }
+    }
+
+    #[test]
+    fn normais_opostas_reduzidas_no_relevo_da_foto_viram_a_normal_plana() {
+        // Xadrez de normais opostas (±0,6 em x, −x em y, z = 0,8) de 128 para 64 (2×). A média dos
+        // vetores é (0, 0, 0,8), renormalizada (0, 0, 1): bytes (128, 128, 255). Com o vermelho
+        // invertido na camada, o R sai 127.
+        let s = 0.6_f32;
+        let z = (1.0 - s * s).sqrt();
+        let cod = |c: f32| ((c * 0.5 + 0.5) * 255.0).round() as u8;
+        let mut img = image::RgbaImage::new(128, 128);
+        for (x, y, p) in img.enumerate_pixels_mut() {
+            let sx = if (x + y) % 2 == 0 { s } else { -s };
+            *p = image::Rgba([cod(sx), cod(-sx), cod(z), 255]);
+        }
+        let mut bytes = std::io::Cursor::new(Vec::new());
+        img.write_to(&mut bytes, image::ImageFormat::Png).unwrap();
+        let mapas = MapasFoto {
+            relevo: Some(ImagemDoCatalogo::nova(bytes.into_inner())),
+            rugosidade: None,
+        };
+        let f = foto_para_gpu(
+            &ImagemDoCatalogo::nova(png_cinza(8, 8, 200)),
+            &mapas,
+            64,
+            &mut CacheImagens::default(),
+        )
+        .unwrap();
+        let relevo = f.relevo.expect("o relevo lê");
+        assert!(
+            relevo.dados.chunks(4).all(|p| {
+                (i32::from(p[0]) - 127).abs() <= 1
+                    && (i32::from(p[1]) - 128).abs() <= 1
+                    && p[2] >= 254
+            }),
+            "{:?}",
+            &relevo.dados[..4]
+        );
     }
 
     #[test]

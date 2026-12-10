@@ -1395,11 +1395,11 @@ impl RenderRealista {
                 }
                 FonteTextura::Imagem(im) => match self.imagens.obter(im) {
                     Ok(_) => {
-                        let relevo_legivel = t
-                            .mapas
-                            .relevo
-                            .as_ref()
-                            .is_some_and(|r| self.imagens.obter(r).is_ok());
+                        let relevo_legivel = t.mapas.relevo.as_ref().is_some_and(|r| {
+                            self.imagens
+                                .obter_com(r, texturas::Codificacao::Normal)
+                                .is_ok()
+                        });
                         let normal = relevo_legivel.then(|| {
                             n_normal += 1;
                             n_normal - 1

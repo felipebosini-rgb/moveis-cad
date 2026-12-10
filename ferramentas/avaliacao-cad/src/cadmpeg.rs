@@ -5,7 +5,7 @@
 use crate::analise::{Analise, Objeto, Opcoes};
 use crate::estrutura::percorrer;
 use crate::indice::Indice;
-use crate::triangular::{Rota, Triangulador, transforma};
+use crate::triangular::{Rota, Triangulador, transforma, verifica_pontos};
 use cadmpeg_core::ReadSeek;
 use cadmpeg_core::decode::DecodeDepth;
 use cadmpeg_ir::CadIr;
@@ -99,7 +99,11 @@ pub fn analisar(ir: &CadIr, perdas: Vec<String>, opcoes: &Opcoes) -> Analise {
         analise.solidos += 1;
         match triangulador.triangulos(colocacao.alvo) {
             Err(motivo) => analise.motivo(motivo.clone()),
-            Ok((rota, base)) => match transforma(colocacao.transformacao, base) {
+            // R2: a checagem de faixa vem depois da transformação: a ocorrência pode levar a peça
+            // para fora de ±1e7 mm mesmo com a geometria de origem certa.
+            Ok((rota, base)) => match transforma(colocacao.transformacao, base)
+                .and_then(|t| verifica_pontos(t.iter().flatten().copied()).map(|()| t))
+            {
                 Ok(triangulos) => {
                     analise.convertidos += 1;
                     match rota {
@@ -682,6 +686,41 @@ mod testes {
             serde_json::Value::Array(itens) => itens.iter_mut().any(|f| troca_origem_x(f, novo)),
             _ => false,
         }
+    }
+
+    /// R2: uma ocorrência com transformação que leva a peça para x = 1e20 é recusada depois de
+    /// transformar, com o motivo da faixa. Antes saía como sólido convertido, com caixa em 1e20.
+    #[test]
+    fn ocorrencia_com_transformacao_fora_da_faixa_e_recusada() {
+        let ir = cubo_em_montagem(&[translacao(1.0e20, 0.0, 0.0)]);
+        let analise = analisar(&ir, Vec::new(), &Opcoes::default());
+        assert_eq!(analise.solidos, 1);
+        assert_eq!(analise.convertidos, 0, "motivos: {:?}", analise.motivos);
+        assert!(
+            analise
+                .motivos
+                .keys()
+                .any(|m| m.contains("fora da faixa de ±1e7 mm")),
+            "motivos: {:?}",
+            analise.motivos
+        );
+    }
+
+    /// R2 no caminho STEP: a mesma ocorrência em x = 1e20, lida de uma montagem AP214.
+    #[test]
+    fn montagem_step_com_ocorrencia_em_1e20_e_recusada() {
+        let texto = montagem_step(&[(1.0e20, 0.0, 0.0, [1.0, 0.0])]);
+        let analise = crate::step::processar(texto.as_bytes(), &Opcoes::default())
+            .expect("montagem STEP abre");
+        assert_eq!(analise.convertidos, 0, "motivos: {:?}", analise.motivos);
+        assert!(
+            analise
+                .motivos
+                .keys()
+                .any(|m| m.contains("fora da faixa de ±1e7 mm")),
+            "motivos: {:?}",
+            analise.motivos
+        );
     }
 
     /// Item 4, caso real: uma origem de superfície absurda (a corrupção não aparece nos vértices)

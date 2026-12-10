@@ -1,0 +1,200 @@
+//! O painel numérico da decoração selecionada (PR 6b do acervo), na bandeja direita: X, Y e altura da
+//! base (mm) e o giro em Z (graus), com os botões −90° e +90°.
+//!
+//! A conta (o centro da caixa do modelo como referência, o giro e a translação) mora no `editor`
+//! (`Sessao::posicionar_decoracao`). Aqui se lê o texto digitado, se monta o espelho na interface e se
+//! traduz cada Enter ou clique de giro numa chamada da sessão. Cada Enter aplica um campo, num passo de
+//! desfazer ("Mover <nome>"); o campo digitado e não aplicado fica até o valor mudar por fora.
+
+use editor::{Item, Sessao, ler_posicao};
+use modelo::{Id, ObjetoMalha};
+use slint::ComponentHandle;
+
+use crate::arquivo_ui::Ctx;
+use crate::{DecoracaoUi, Estado, Janela};
+
+/// Os campos do painel, pelo número que o Slint manda (`campo` em `decoracao.slint`).
+const CAMPO_X: i32 = 0;
+const CAMPO_Y: i32 = 1;
+const CAMPO_BASE: i32 = 2;
+const CAMPO_GIRO: i32 = 3;
+
+const SEM_DECORACAO: &str = "Selecione uma decoração com modelo.";
+
+/// Liga os callbacks do painel (Enter num campo e os botões de giro).
+pub fn ligar(ctx: &Ctx) {
+    let Some(app) = ctx.app.upgrade() else { return };
+    let ui = app.global::<DecoracaoUi>();
+    {
+        let ctx = ctx.clone();
+        ui.on_aplicar(move |campo, texto| {
+            ctx.com_estado_e_janela(|app, e| {
+                let resultado = aplicar_campo(&mut e.projeto.sessao, campo, texto.as_str());
+                concluir(app, e, resultado);
+            });
+        });
+    }
+    {
+        let ctx = ctx.clone();
+        ui.on_girar(move |graus| {
+            ctx.com_estado_e_janela(|app, e| {
+                let resultado = girar(&mut e.projeto.sessao, f64::from(graus));
+                concluir(app, e, resultado);
+            });
+        });
+    }
+}
+
+/// Uma recusa vai para a barra de status (a sessão já não mudou nada); o desenho segue.
+fn concluir(app: &Janela, e: &mut Estado, resultado: Result<(), String>) {
+    if let Err(motivo) = resultado {
+        e.projeto
+            .sessao
+            .definir_mensagem(format!("Não foi possível mover a decoração: {motivo}"));
+    }
+    crate::redesenhar(app, e);
+}
+
+/// A decoração selecionada, se é só uma.
+fn decoracao_unica(s: &Sessao) -> Option<Id<ObjetoMalha>> {
+    let mut itens = s.selecao().itens();
+    match (itens.next(), itens.next()) {
+        (Some(Item::Decoracao(id)), None) => Some(id),
+        _ => None,
+    }
+}
+
+/// Aplica o texto digitado num campo (X, Y e altura da base em mm, ou o giro em graus). Os outros
+/// valores ficam como a decoração já os tem. Recusa, sem mudar nada, o texto que não é número.
+pub fn aplicar_campo(s: &mut Sessao, campo: i32, texto: &str) -> Result<(), String> {
+    let id = decoracao_unica(s).ok_or(SEM_DECORACAO)?;
+    let (mut x, mut y, mut base, mut giro) = s
+        .posicao_da_decoracao(id)
+        .ok_or("o modelo não está no projeto aberto")?;
+    let valor = match campo {
+        CAMPO_GIRO => ler_graus(texto)?,
+        CAMPO_X | CAMPO_Y | CAMPO_BASE => {
+            let nome = nome_do_campo(campo);
+            ler_posicao(texto).map_err(|e| format!("{nome}: {e}"))?
+        }
+        _ => return Err("campo desconhecido".into()),
+    };
+    match campo {
+        CAMPO_X => x = valor,
+        CAMPO_Y => y = valor,
+        CAMPO_BASE => base = valor,
+        _ => giro = valor,
+    }
+    s.posicionar_decoracao(id, x, y, base, giro)
+        .map_err(|e| e.to_string())
+}
+
+/// Gira a decoração selecionada em `graus` (somados ao giro atual) em torno do centro da caixa.
+pub fn girar(s: &mut Sessao, graus: f64) -> Result<(), String> {
+    let id = decoracao_unica(s).ok_or(SEM_DECORACAO)?;
+    let (x, y, base, giro) = s
+        .posicao_da_decoracao(id)
+        .ok_or("o modelo não está no projeto aberto")?;
+    s.posicionar_decoracao(id, x, y, base, giro + graus)
+        .map_err(|e| e.to_string())
+}
+
+/// Espelha o painel: com a posição da decoração selecionada (`Some`), mostra os campos; sem ela
+/// (nada selecionado, ou a decoração sem modelo), o painel fica desligado. Os textos só mudam quando
+/// o valor muda: um campo digitado e ainda não aplicado não é apagado a cada desenho.
+pub fn espelhar(app: &Janela, posicao: Option<(f64, f64, f64, f64)>) {
+    let ui = app.global::<DecoracaoUi>();
+    let ativa = posicao.is_some();
+    let (x, y, base, giro) = match posicao {
+        Some((x, y, base, giro)) => (
+            numero_do_campo(x),
+            numero_do_campo(y),
+            numero_do_campo(base),
+            numero_do_campo(giro),
+        ),
+        None => Default::default(),
+    };
+    let atuais = [ui.get_x(), ui.get_y(), ui.get_base(), ui.get_giro()];
+    let novos = [x, y, base, giro];
+    let mudou = ui.get_ativa() != ativa
+        || atuais
+            .iter()
+            .zip(&novos)
+            .any(|(atual, novo)| atual.as_str() != novo.as_str());
+    if !mudou {
+        return;
+    }
+    ui.set_ativa(ativa);
+    let [x, y, base, giro] = novos;
+    ui.set_x(x.into());
+    ui.set_y(y.into());
+    ui.set_base(base.into());
+    ui.set_giro(giro.into());
+    ui.set_versao(ui.get_versao().wrapping_add(1));
+}
+
+fn nome_do_campo(campo: i32) -> &'static str {
+    match campo {
+        CAMPO_X => "X",
+        CAMPO_Y => "Y",
+        _ => "altura da base",
+    }
+}
+
+/// O texto de um campo: milímetros ou graus, sem separador de milhar (`ler_medida` não lê `1.000`),
+/// com vírgula e um decimal no máximo.
+fn numero_do_campo(valor: f64) -> String {
+    let decimos = (valor * 10.0).round() as i64;
+    if decimos % 10 == 0 {
+        format!("{}", decimos / 10)
+    } else {
+        format!("{}", decimos as f64 / 10.0).replace('.', ",")
+    }
+}
+
+/// Um giro em graus digitado (com ou sem o sinal de grau, com vírgula ou ponto).
+fn ler_graus(texto: &str) -> Result<f64, String> {
+    let limpo = texto.trim().trim_end_matches('°').trim().replace(',', ".");
+    limpo
+        .parse::<f64>()
+        .ok()
+        .filter(|g| g.is_finite())
+        .ok_or_else(|| format!("giro: \"{}\" não é um número de graus", texto.trim()))
+}
+
+#[cfg(test)]
+mod testes {
+    use super::*;
+
+    #[test]
+    fn o_texto_do_campo_e_o_que_o_enter_le_de_volta() {
+        for v in [0.0, 3000.0, 1500.5, -250.0, 0.04, 89.96] {
+            let texto = numero_do_campo(v);
+            assert!(!texto.contains('.'), "sem ponto de milhar: {texto}");
+            let lido = ler_posicao(&texto).expect("o texto do campo lê de volta");
+            assert!((lido - v).abs() < 0.051, "{v} → {texto} → {lido}");
+        }
+        assert_eq!(numero_do_campo(3000.0), "3000");
+        assert_eq!(numero_do_campo(1500.5), "1500,5");
+    }
+
+    #[test]
+    fn giro_aceita_grau_virgula_e_ponto_e_recusa_o_que_nao_e_numero() {
+        assert_eq!(ler_graus("90"), Ok(90.0));
+        assert_eq!(ler_graus(" 12,5° "), Ok(12.5));
+        assert_eq!(ler_graus("-90"), Ok(-90.0));
+        assert!(ler_graus("abc").is_err());
+        assert!(ler_graus("").is_err());
+        assert!(ler_graus("NaN").is_err());
+        assert!(ler_graus("inf").is_err());
+    }
+
+    #[test]
+    fn sem_decoracao_selecionada_o_painel_recusa_sem_mudar_nada() {
+        let mut s = Sessao::nova();
+        let erro = aplicar_campo(&mut s, CAMPO_X, "10").expect_err("nada selecionado");
+        assert!(erro.contains("Selecione uma decoração"), "{erro}");
+        assert!(girar(&mut s, 90.0).is_err());
+        assert!(!s.tem_registros_pendentes());
+    }
+}

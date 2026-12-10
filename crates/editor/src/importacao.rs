@@ -327,6 +327,12 @@ impl Importacao {
         &self.nome
     }
 
+    /// Troca o nome do modelo: o objeto do acervo leva o nome do item (em português), não o do
+    /// arquivo `.glb` (que traz o id do acervo).
+    pub(crate) fn definir_nome(&mut self, nome: String) {
+        self.nome = nome;
+    }
+
     pub fn formato(&self) -> Formato {
         self.formato
     }

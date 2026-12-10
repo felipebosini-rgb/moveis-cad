@@ -47,7 +47,7 @@ fn registro(arquivos: &[Arquivo], caminho: &str) -> String {
 /// Um item do manifesto em JSON. `extra` leva os campos opcionais (`tamanho_mm`, `valores`,
 /// `aviso`), já com a vírgula inicial quando houver.
 #[allow(clippy::too_many_arguments)]
-fn item(
+pub(crate) fn item(
     id: &str,
     revisao: u32,
     nome: &str,
@@ -280,6 +280,45 @@ pub fn montar_acervo_de_teste(pasta: &Path) -> Acervo {
     );
     fs::write(pasta.join("acervo.json"), manifesto).unwrap();
     Acervo::abrir(pasta).expect("o acervo de teste abre")
+}
+
+/// Um acervo de teste só com céus (PR 4): cada `(id, nome, bytes)` vira um item de categoria `ceu`, com
+/// o arquivo `ceus/<última parte do id>.hdr` (papel `ceu`, sha256 e tamanho conferidos). Os textos de
+/// licença entram como em `montar_acervo_de_teste`, para o acervo abrir.
+pub fn montar_acervo_com_ceus(pasta: &Path, ceus: &[(&str, &str, Vec<u8>)]) -> Acervo {
+    for dir in ["ceus", "LICENCAS"] {
+        fs::create_dir_all(pasta.join(dir)).expect("cria a pasta do acervo de teste");
+    }
+    fs::write(
+        pasta.join("LICENCAS/CC0-1.0.txt"),
+        include_bytes!("../../../acervo/LICENCAS/CC0-1.0.txt"),
+    )
+    .unwrap();
+    fs::write(
+        pasta.join("LICENCAS/Apache-2.0.txt"),
+        include_bytes!("../../../acervo/LICENCAS/Apache-2.0.txt"),
+    )
+    .unwrap();
+    let itens: Vec<String> = ceus
+        .iter()
+        .map(|(id, nome, bytes)| {
+            let nome_do_arquivo = id.rsplit('/').next().unwrap_or(id);
+            let caminho = format!("ceus/{nome_do_arquivo}.hdr");
+            fs::write(pasta.join(&caminho), bytes).expect("grava o céu de teste");
+            let registro = format!(
+                r#"{{"caminho":"{caminho}","papel":"ceu","sha256":"{}","bytes":{}}}"#,
+                sha256_hex(bytes),
+                bytes.len()
+            );
+            item(id, 1, nome, "ceu", "Poly Haven", "CC0-1.0", &[registro], "")
+        })
+        .collect();
+    let manifesto = format!(
+        r#"{{"formato":1,"versao":"acervo-v1","itens":[{}]}}"#,
+        itens.join(",")
+    );
+    fs::write(pasta.join("acervo.json"), manifesto).unwrap();
+    Acervo::abrir(pasta).expect("o acervo de céus de teste abre")
 }
 
 /// Pasta temporária única para um teste, apagada ao sair.

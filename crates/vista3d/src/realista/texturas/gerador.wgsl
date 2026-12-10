@@ -9,7 +9,8 @@
 //   fs_normal      o mapa de normais do nível 0 a partir das alturas (diferenças centrais com volta);
 //   fs_mip_cor     um nível de mipmap da cor (média 2x2 em luz linear: amostrar sRGB e gravar em
 //                  sRGB faz a conversão sozinho; a rugosidade, no alfa, é média simples);
-//   fs_mip_normal  um nível de mipmap das normais (média dos vetores, renormalizada).
+//   fs_mip_normal  um nível de mipmap das normais (média dos vetores, renormalizada; a plana, (0, 0, 1),
+//                  quando a média se anula).
 
 struct Parametros {
     // x: tipo; y: lado; z: semente; w: reservado.
@@ -368,6 +369,12 @@ fn fs_mip_normal(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     let d = textureLoad(anterior, b + vec2<i32>(0, 1), l, 0).rgb * 2.0 - vec3<f32>(1.0);
     let e = textureLoad(anterior, b + vec2<i32>(1, 1), l, 0).rgb * 2.0 - vec3<f32>(1.0);
     let soma = a + c + d + e;
-    let comp = max(length(soma), 1.0e-6);
+    // Normais que se anulam: a média é ruído de arredondamento (abaixo de dois degraus de 8 bits).
+    // Então a normal plana, e não uma inclinada escolhida pelo ruído. O mesmo limiar de
+    // `mips::MEDIA_NULA_DE_NORMAL`.
+    let comp = length(soma);
+    if (comp * 0.25 < 0.02) {
+        return vec4<f32>(0.5, 0.5, 1.0, 1.0);
+    }
     return vec4<f32>(soma / comp * 0.5 + vec3<f32>(0.5), 1.0);
 }

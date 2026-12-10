@@ -26,6 +26,27 @@ pub const SEM_ACERVO: &str = "O acervo não está instalado.";
 pub const NOTA_DA_TROCA: &str =
     "Substitui a aparência atual do material (padrão e reflexo incluídos).";
 
+/// O texto de cima da tela nas abas de material: o que "Aplicar" muda.
+pub const TEXTO_DO_CABECALHO_DE_MATERIAL: &str =
+    "Aplicar muda só a aparência: medida, código, preço, fita e fabricação não mudam.";
+
+/// O texto de cima da tela na aba Céus: o que "Usar este céu" muda (só o céu do Realista do projeto).
+pub const TEXTO_DO_CABECALHO_DOS_CEUS: &str =
+    "Usar este céu troca o céu do Realista deste projeto; peças, medidas e preços não mudam.";
+
+/// O texto de cima da tela na aba Objetos: o que "Inserir" faz.
+pub const TEXTO_DO_CABECALHO_DOS_OBJETOS: &str =
+    "Inserir coloca uma cópia do objeto no projeto, como decoração.";
+
+/// O texto de cima da tela para a aba escolhida (o que o botão de ação da aba faz).
+pub fn texto_do_cabecalho(aba: Aba) -> &'static str {
+    match aba {
+        Aba::Categoria(_) => TEXTO_DO_CABECALHO_DE_MATERIAL,
+        Aba::Ceus => TEXTO_DO_CABECALHO_DOS_CEUS,
+        Aba::Objetos => TEXTO_DO_CABECALHO_DOS_OBJETOS,
+    }
+}
+
 /// Os textos de licença que a pasta sempre tem.
 const TEXTOS_DE_LICENCA: [(&str, &str); 2] = [
     ("CC0-1.0", "LICENCAS/CC0-1.0.txt"),
@@ -447,9 +468,48 @@ pub fn tamanho_do_item(item: &Item) -> Option<String> {
         .map(|[largura, altura]| format!("{:.0} × {:.0} mm", largura, altura))
 }
 
+/// Se a tela oferece "Inserir no projeto": só na aba dos objetos, com um objeto escolhido (a
+/// categoria do item escolhido, se há um).
+pub fn pode_inserir_no_projeto(aba: Aba, categoria_escolhida: Option<Categoria>) -> bool {
+    aba == Aba::Objetos && categoria_escolhida == Some(Categoria::Objeto)
+}
+
 #[cfg(test)]
 mod testes {
     use super::*;
+
+    #[test]
+    fn o_texto_de_cima_segue_a_aba() {
+        assert_eq!(
+            texto_do_cabecalho(Aba::Categoria(Categoria::Madeira)),
+            TEXTO_DO_CABECALHO_DE_MATERIAL
+        );
+        assert!(texto_do_cabecalho(Aba::Categoria(Categoria::Madeira)).starts_with("Aplicar muda"));
+        assert_eq!(
+            texto_do_cabecalho(Aba::Objetos),
+            TEXTO_DO_CABECALHO_DOS_OBJETOS
+        );
+        assert!(TEXTO_DO_CABECALHO_DOS_OBJETOS.starts_with("Inserir coloca uma cópia"));
+        assert_eq!(texto_do_cabecalho(Aba::Ceus), TEXTO_DO_CABECALHO_DOS_CEUS);
+        assert!(TEXTO_DO_CABECALHO_DOS_CEUS.contains("céu do Realista"));
+        // A aba Objetos não fala de aplicar (o texto de material contradizia a inserção).
+        assert!(!TEXTO_DO_CABECALHO_DOS_OBJETOS.contains("Aplicar"));
+    }
+
+    #[test]
+    fn inserir_no_projeto_so_na_aba_objetos_com_um_objeto_escolhido() {
+        assert!(pode_inserir_no_projeto(
+            Aba::Objetos,
+            Some(Categoria::Objeto)
+        ));
+        assert!(!pode_inserir_no_projeto(Aba::Objetos, None));
+        assert!(!pode_inserir_no_projeto(Aba::Objetos, Some(Categoria::Ceu)));
+        assert!(!pode_inserir_no_projeto(Aba::Ceus, Some(Categoria::Ceu)));
+        assert!(!pode_inserir_no_projeto(
+            Aba::Categoria(Categoria::Madeira),
+            Some(Categoria::Madeira)
+        ));
+    }
 
     #[test]
     fn busca_sem_diferenciar_caixa_nem_acento() {

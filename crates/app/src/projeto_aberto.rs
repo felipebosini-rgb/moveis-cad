@@ -1469,6 +1469,92 @@ mod testes {
         de_novo.encerrar(false).unwrap();
     }
 
+    /// Acervo de teste com um objeto de verdade (o `.glb` dado) numa subpasta da `pasta`.
+    fn acervo_com_objeto(pasta: &Pasta, glb: &[u8]) -> acervo::Acervo {
+        let raiz = pasta.arquivo("pasta-do-acervo-com-objeto");
+        std::fs::create_dir_all(raiz.join("objetos")).unwrap();
+        std::fs::create_dir_all(raiz.join("LICENCAS")).unwrap();
+        std::fs::write(
+            raiz.join("LICENCAS/CC0-1.0.txt"),
+            include_bytes!("../../../acervo/LICENCAS/CC0-1.0.txt"),
+        )
+        .unwrap();
+        std::fs::write(
+            raiz.join("LICENCAS/Apache-2.0.txt"),
+            include_bytes!("../../../acervo/LICENCAS/Apache-2.0.txt"),
+        )
+        .unwrap();
+        std::fs::write(raiz.join("objetos/Armario01.glb"), glb).unwrap();
+        let manifesto = format!(
+            r#"{{"formato":1,"versao":"acervo-v1","itens":[{{"id":"quaternius/Armario01","revisao":1,"nome":"Armário de teste","categoria":"objeto","fonte":"Quaternius","url":"https://exemplo.invalido/armario","autor":"Quaternius","licenca":"CC0-1.0","obtido_em":"2026-12-05","arquivos":[{{"caminho":"objetos/Armario01.glb","papel":"objeto","sha256":"{}","bytes":{}}}],"alterado":"sem alteração"}}]}}"#,
+            acervo::sha256_hex(glb),
+            glb.len()
+        );
+        std::fs::write(raiz.join("acervo.json"), manifesto).unwrap();
+        acervo::Acervo::abrir(&raiz).expect("o acervo de teste abre")
+    }
+
+    /// Mínimo e máximo (em mm) da decoração `malha` na cena da sessão.
+    fn caixa_da_decoracao(
+        p: &mut ProjetoAberto,
+        malha: modelo::Id<modelo::ObjetoMalha>,
+    ) -> ([f64; 3], [f64; 3]) {
+        let cena = p.sessao.cena();
+        let o = cena
+            .objetos
+            .iter()
+            .find(|o| o.referencia == vista3d::ReferenciaObjeto::Decoracao { malha })
+            .expect("decoração na cena");
+        (o.caixa.min, o.caixa.max)
+    }
+
+    #[test]
+    fn objeto_do_acervo_salvar_e_reabrir_sem_a_pasta_do_acervo_fica_no_mesmo_lugar() {
+        let pasta = Pasta::nova();
+        let destino = pasta.arquivo("obra.axarq");
+        let pasta_do_acervo = pasta.arquivo("pasta-do-acervo-com-objeto");
+        // O armário de exemplo do importador: um .glb de verdade, lido como qualquer modelo.
+        let glb: &[u8] = include_bytes!("../../importador/tests/dados/exemplo.glb");
+        let acervo = acervo_com_objeto(&pasta, glb);
+        let mut p = novo(&pasta);
+        let id = p
+            .sessao
+            .inserir_objeto_do_acervo(
+                &acervo,
+                "quaternius/Armario01",
+                Some(modelo::PontoPlanta::novo(2000.0, 1000.0)),
+            )
+            .expect("insere o armário");
+        let malha_antes = p.sessao.projeto().obter(id).unwrap().clone();
+        assert_eq!(malha_antes.nome, "Armário de teste");
+        let caixa_antes = caixa_da_decoracao(&mut p, id);
+        p.salvar_como(&destino).unwrap();
+        p.encerrar(false).unwrap();
+
+        // Sem a pasta do acervo, o projeto abre igual: o .glb foi copiado para dentro do arquivo.
+        std::fs::remove_dir_all(&pasta_do_acervo).unwrap();
+        let (mut reaberto, textos) = pronta(ProjetoAberto::abrir(&destino, &pasta.cfg()));
+        assert!(textos.is_empty(), "{textos:?}");
+        assert_eq!(reaberto.sessao.projeto().malhas().len(), 1);
+        assert_eq!(reaberto.sessao.projeto().recursos().len(), 1);
+        let (id_reaberto, malha) = reaberto.sessao.projeto().malhas().iter().next().unwrap();
+        assert_eq!(*malha, malha_antes);
+        assert_eq!(caixa_da_decoracao(&mut reaberto, id_reaberto), caixa_antes);
+        let recurso = reaberto
+            .sessao
+            .projeto()
+            .recursos()
+            .iter()
+            .next()
+            .unwrap()
+            .1;
+        let guardado = reaberto.sessao.arquivos_dos_recursos()[&recurso.hash]
+            .conteudo_no_arquivo()
+            .into_owned();
+        assert_eq!(guardado, glb);
+        reaberto.encerrar(false).unwrap();
+    }
+
     fn importar_decoracao_simples(p: &mut ProjetoAberto) {
         p.sessao
             .importar_decoracao(OBJ_SIMPLES.as_bytes(), "simples.obj", &SemRecursos)

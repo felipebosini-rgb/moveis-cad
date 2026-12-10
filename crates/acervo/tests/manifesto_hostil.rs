@@ -407,9 +407,9 @@ fn bytes_zero_ou_acima_do_limite_sao_recusados() {
 
 #[test]
 fn soma_acima_do_teto_e_recusada() {
-    // Sete céus de 60 MiB cada: cada um cabe no limite de arquivo, a soma (420 MiB) não cabe no teto de 400 MiB.
+    // Onze céus de 60 MiB cada: cada um cabe no limite de arquivo, a soma (660 MiB) não cabe no teto de 600 MiB.
     let sessenta_mib = 60 * 1024 * 1024;
-    let itens: Vec<Value> = (0..7)
+    let itens: Vec<Value> = (0..11)
         .map(|i| {
             let mut it = item_ceu(&format!("fonte/c{i}"), &format!("ceus/c{i}.hdr"));
             it["arquivos"] = json!([arq(&format!("ceus/c{i}.hdr"), "ceu", sessenta_mib)]);

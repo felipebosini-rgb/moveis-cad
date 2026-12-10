@@ -26,10 +26,12 @@ import { PainelDaPeca, PecaUi, OpcaoPecaUi, CampoPecaUi } from "peca.slint";
 import { PainelDoMovel, MovelUi, BotaoMovelUi, LinhaMovelUi, SecaoMovelUi } from "movel.slint";
 import { PainelDasPortasDeCorrer, CorrerUi, OpcaoCorrerUi, FolhaCorrerUi } from "correr.slint";
 import { PainelDoGaveteiro, GaveteiroUi, OpcaoGaveteiroUi, CampoGaveteiroUi, FrenteGaveteiroUi, MaterialGaveteiroUi, LinhaMedidasGaveteiroUi } from "gaveteiro.slint";
+import { PainelDaDecoracao, DecoracaoUi } from "decoracao.slint";
 
 // A tela de importação conversa com o Rust por esta global.
 export { CorrerUi, OpcaoCorrerUi, FolhaCorrerUi }
 export { GaveteiroUi, OpcaoGaveteiroUi, CampoGaveteiroUi, FrenteGaveteiroUi, MaterialGaveteiroUi, LinhaMedidasGaveteiroUi }
+export { DecoracaoUi }
 export { IfcUi, NivelIfcUi, PecaUi, OpcaoPecaUi, CampoPecaUi, InserirUi, CampoInserirUi, ImportacaoUi, LinhaImpUi, CatalogoUi, LinhaCatUi, AcervoUi, ItemAcervoUi, DetalheAcervoUi, CreditosUi, LinhaCreditoUi, MovelUi, BotaoMovelUi, LinhaMovelUi, SecaoMovelUi }
 export { PranchaUi, LinhaPranchaUi, LinhaVistaUi, CampoCarimboUi, LinhaTabelaUi, LinhaPenaUi, LinhaMarcaUi, LinhaCampoImportadoUi }
 
@@ -84,6 +86,25 @@ export struct BotaoPlantaUi {
     ativo: bool,
 }
 
+// Rótulo de uma linha de controles sobre a vista: o mesmo fundo e a mesma borda dos botões, para o texto
+// não sumir sobre um céu claro.
+component RotuloSobreAVista inherits Rectangle {
+    in property <string> texto;
+    width: rotulo.preferred-width + 16px;
+    height: 32px;
+    background: Paleta.papel;
+    border-radius: 6px;
+    border-width: 1px;
+    border-color: Paleta.borda-forte;
+    rotulo := Text {
+        text: root.texto;
+        font-size: 13px;
+        color: Paleta.texto-suave;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+}
+
 export component Janela inherits Window {
     title: root.titulo-janela;
     preferred-width: 1440px;
@@ -103,10 +124,14 @@ export component Janela inherits Window {
     // Realista: hora local do sol ("15:30") e ângulo do norte do projeto ("90°").
     in property <string> realista-hora: "15:00";
     in property <string> realista-norte: "0°";
+    in property <string> realista-ceu: "Calculado (sol)";
+    in property <string> realista-giro-ceu: "0°";
     // Realista: o modo de compatibilidade ("Compat.: auto", "Compat.: normal" ou "Compat.: ligado").
     in property <string> realista-compat: "Compat.: auto";
     // Realista: a luz indireta ("Luz indireta: desligada", "...: 128/1024", ...).
     in property <string> realista-indireta: "Luz indireta: desligada";
+    // Realista: o relevo e a rugosidade das fotos dos materiais ("Relevo das texturas: ligado" ou "...: desligado").
+    in property <string> realista-relevo: "Relevo das texturas: ligado";
     // Diagnóstico discreto da acumulação (de onde veio a medida do custo, ms por passada, amostras
     // por segundo); vazio fora da acumulação.
     in property <string> realista-diagnostico: "";
@@ -298,10 +323,15 @@ export component Janela inherits Window {
     // Realista: soma horas à hora do sol / graus ao norte do projeto.
     callback ajustar-hora(float);
     callback ajustar-norte(float);
+    // Realista: passa à próxima escolha do céu (calculado, padrão e os do acervo); soma graus ao giro do céu.
+    callback ciclar-ceu();
+    callback ajustar-giro-ceu(float);
     // Realista: troca o modo de compatibilidade (automático, normal, compatível).
     callback alternar-compatibilidade();
     // Realista: liga e desliga a luz indireta (a câmera parada acumula amostras na GPU).
     callback alternar-indireta();
+    // Realista: liga e desliga o relevo e a rugosidade das fotos (a sessão; não grava na configuração).
+    callback alternar-relevo();
     // Exportar imagem: abrir o diálogo, recalcular o resumo, confirmar (abre o "Salvar como"),
     // parar a exportação em andamento e dispensar a faixa.
     callback imagem-abrir();
@@ -1739,10 +1769,39 @@ export component Janela inherits Window {
                         Rectangle { width: 4px; }
                         Botao {
                             altura: 32px;
+                            texto: root.realista-relevo;
+                            clicado => { root.alternar-relevo(); }
+                        }
+                        Rectangle { width: 4px; }
+                        Botao {
+                            altura: 32px;
                             texto: "Exportar imagem";
                             habilitado: !root.imagem-exportando;
                             clicado => { root.imagem-abrir(); }
                         }
+                    }
+                    // O céu do Realista escolhido do acervo e o giro dele: a segunda linha, sob a da hora e do norte.
+                    if root.em-realista: HorizontalLayout {
+                        width: self.preferred-width;
+                        height: 32px;
+                        x: parent.width - self.width - 12px;
+                        y: parent.width < 760px ? 84px : 46px;
+                        spacing: 4px;
+                        RotuloSobreAVista { texto: "Céu"; }
+                        Botao { altura: 32px; texto: root.realista-ceu; clicado => { root.ciclar-ceu(); } }
+                        Rectangle { width: 10px; }
+                        RotuloSobreAVista { texto: "Giro"; }
+                        Botao { altura: 32px; texto: "−"; clicado => { root.ajustar-giro-ceu(-15); } }
+                        Text {
+                            text: root.realista-giro-ceu;
+                            font-family: Paleta.mono;
+                            font-size: 13px;
+                            color: Paleta.texto;
+                            vertical-alignment: center;
+                            horizontal-alignment: center;
+                            min-width: 44px;
+                        }
+                        Botao { altura: 32px; texto: "+"; clicado => { root.ajustar-giro-ceu(15); } }
                     }
                     Text {
                         x: 12px;
@@ -1890,6 +1949,9 @@ export component Janela inherits Window {
                                     }
                                 }
                             }
+                            // O painel numérico da decoração (X, Y, altura da base e giro), só com uma decoração
+                            // com modelo selecionada (decoracao_ui.rs).
+                            if DecoracaoUi.ativa: PainelDaDecoracao { }
                         }
 
                         // O painel do gaveteiro toma o lugar dos da peça e do móvel enquanto

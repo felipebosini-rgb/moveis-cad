@@ -13,7 +13,7 @@
 use std::fmt;
 use std::io::Cursor;
 
-use super::mips::{linear_para_srgb8, srgb8_para_linear};
+use super::mips::{MEDIA_NULA_DE_NORMAL, linear_para_srgb8, srgb8_para_linear};
 
 /// Maior lado guardado de uma imagem do catálogo (depois da redução).
 pub const LADO_MAXIMO_IMAGEM: u32 = 2048;
@@ -91,8 +91,26 @@ pub fn dimensoes(bytes: &[u8]) -> Result<(u32, u32), ErroImagem> {
     Ok((largura, altura))
 }
 
-/// Decodifica PNG ou JPEG e reduz para no máximo [`LADO_MAXIMO_IMAGEM`] no maior lado.
+/// Como os canais de uma imagem são médios quando ela é reduzida (ver [`reamostrar_com`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Codificacao {
+    /// Cor sRGB: a média é feita em luz linear.
+    Cor,
+    /// Dado linear (rugosidade, máscara): a média é a dos bytes, sem transferência.
+    Dados,
+    /// Normal codificada (RGB = vetor × 0,5 + 0,5): a média é a dos vetores, renormalizada.
+    Normal,
+}
+
+/// Decodifica uma imagem como cor (sRGB), ver [`decodificar_com`].
 pub fn decodificar(bytes: &[u8]) -> Result<ImagemRgba8, ErroImagem> {
+    decodificar_com(bytes, Codificacao::Cor)
+}
+
+/// Decodifica PNG ou JPEG e reduz para no máximo [`LADO_MAXIMO_IMAGEM`] no maior lado, com a média
+/// da redução feita como `cod` manda. A regra de transparência (`ComTransparencia`) vale só para a
+/// **cor**: o alfa de um mapa (relevo, rugosidade) não é cor e não recusa a imagem.
+pub fn decodificar_com(bytes: &[u8], cod: Codificacao) -> Result<ImagemRgba8, ErroImagem> {
     // As dimensões vêm do cabeçalho: a imagem grande demais é recusada antes de decodificar.
     let (largura, altura) = dimensoes(bytes)?;
     let mut leitor = leitor_de(bytes)?;
@@ -119,20 +137,20 @@ pub fn decodificar(bytes: &[u8]) -> Result<ImagemRgba8, ErroImagem> {
     let com_transparencia = |raw: &[u8]| raw.chunks_exact(4).any(|p| p[3] < 255);
     Ok(match img {
         image::DynamicImage::ImageRgb8(i) => {
-            reamostrar_de(i.as_raw(), 3, (largura, altura), (l, a))
+            reamostrar_de(i.as_raw(), 3, (largura, altura), (l, a), cod)
         }
         image::DynamicImage::ImageRgba8(i) => {
-            if com_transparencia(i.as_raw()) {
+            if cod == Codificacao::Cor && com_transparencia(i.as_raw()) {
                 return Err(ErroImagem::ComTransparencia);
             }
-            reamostrar_de(i.as_raw(), 4, (largura, altura), (l, a))
+            reamostrar_de(i.as_raw(), 4, (largura, altura), (l, a), cod)
         }
         outra => {
             let rgba = outra.to_rgba8();
-            if com_transparencia(rgba.as_raw()) {
+            if cod == Codificacao::Cor && com_transparencia(rgba.as_raw()) {
                 return Err(ErroImagem::ComTransparencia);
             }
-            reamostrar_de(rgba.as_raw(), 4, (largura, altura), (l, a))
+            reamostrar_de(rgba.as_raw(), 4, (largura, altura), (l, a), cod)
         }
     })
 }
@@ -168,9 +186,21 @@ fn pesos(origem: u32, destino: u32) -> Vec<(u32, Vec<f32>)> {
         .collect()
 }
 
-/// Reamostra para `largura × altura` (média por área ao reduzir, bilinear ao ampliar), **em luz
-/// linear**. O alfa é média simples.
+/// Reamostra uma imagem de **cor** para `largura × altura` (média por área ao reduzir, bilinear ao
+/// ampliar), **em luz linear**. O alfa é média simples. Para mapas, ver [`reamostrar_com`].
 pub fn reamostrar(origem: &ImagemRgba8, largura: u32, altura: u32) -> ImagemRgba8 {
+    reamostrar_com(origem, largura, altura, Codificacao::Cor)
+}
+
+/// Reamostra para `largura × altura` com a média de `cod`: cor em luz linear; dado linear pela
+/// média dos bytes (rugosidade); normal pela média dos vetores, renormalizada. O alfa é sempre a
+/// média simples.
+pub fn reamostrar_com(
+    origem: &ImagemRgba8,
+    largura: u32,
+    altura: u32,
+    cod: Codificacao,
+) -> ImagemRgba8 {
     let (largura, altura) = (largura.max(1), altura.max(1));
     if origem.largura == largura && origem.altura == altura {
         return origem.clone();
@@ -180,18 +210,20 @@ pub fn reamostrar(origem: &ImagemRgba8, largura: u32, altura: u32) -> ImagemRgba
         4,
         (origem.largura, origem.altura),
         (largura, altura),
+        cod,
     )
 }
 
 /// A reamostragem sobre os bytes de uma imagem de 3 (RGB, alfa 255) ou 4 canais. Duas passadas por
 /// linha de destino: cada linha da origem é reduzida na horizontal para um buffer de **uma linha**
 /// (`largura × 4` floats) e somada, com o peso vertical, na linha de destino; nenhuma cópia da
-/// imagem inteira em ponto flutuante.
+/// imagem inteira em ponto flutuante. Na saída, a média de cada canal volta a bytes conforme `cod`.
 fn reamostrar_de(
     dados: &[u8],
     canais: usize,
     (sw, sh): (u32, u32),
     (dw, dh): (u32, u32),
+    cod: Codificacao,
 ) -> ImagemRgba8 {
     let (sw, sh, dw, dh) = (
         sw as usize,
@@ -200,13 +232,19 @@ fn reamostrar_de(
         dh.max(1) as usize,
     );
     let (px, py) = (pesos(sw as u32, dw as u32), pesos(sh as u32, dh as u32));
+    // O valor de um canal de cor no espaço em que a média é feita.
+    let entrada = |b: u8| match cod {
+        Codificacao::Cor => srgb8_para_linear(b),
+        Codificacao::Dados => f32::from(b),
+        Codificacao::Normal => f32::from(b) / 255.0 * 2.0 - 1.0,
+    };
     let linha_horizontal = |y: usize, saida: &mut [f32]| {
         for (x, (i0, w)) in px.iter().enumerate() {
             let mut acc = [0.0f32; 4];
             for (k, peso) in w.iter().enumerate() {
                 let i = (y * sw + *i0 as usize + k) * canais;
                 for (c, a) in acc.iter_mut().enumerate().take(3) {
-                    *a += srgb8_para_linear(dados[i + c]) * peso;
+                    *a += entrada(dados[i + c]) * peso;
                 }
                 acc[3] += if canais == 4 {
                     f32::from(dados[i + 3])
@@ -236,10 +274,33 @@ fn reamostrar_de(
         }
         for x in 0..dw {
             let o = (y * dw + x) * 4;
-            for c in 0..3 {
-                saida[o + c] = linear_para_srgb8(soma[x * 4 + c]);
+            let s = &soma[x * 4..x * 4 + 4];
+            match cod {
+                Codificacao::Cor => {
+                    for c in 0..3 {
+                        saida[o + c] = linear_para_srgb8(s[c]);
+                    }
+                }
+                Codificacao::Dados => {
+                    for c in 0..3 {
+                        saida[o + c] = (s[c] + 0.5).clamp(0.0, 255.0) as u8;
+                    }
+                }
+                Codificacao::Normal => {
+                    // Vetores que se anulam (a média é quase zero) viram a normal plana (0, 0, 1),
+                    // e não uma inclinada escolhida pelo ruído da conta.
+                    let comp = (s[0] * s[0] + s[1] * s[1] + s[2] * s[2]).sqrt();
+                    let n = if comp > MEDIA_NULA_DE_NORMAL {
+                        [s[0] / comp, s[1] / comp, s[2] / comp]
+                    } else {
+                        [0.0, 0.0, 1.0]
+                    };
+                    for c in 0..3 {
+                        saida[o + c] = ((n[c] * 0.5 + 0.5) * 255.0 + 0.5).clamp(0.0, 255.0) as u8;
+                    }
+                }
             }
-            saida[o + 3] = (soma[x * 4 + 3] + 0.5).clamp(0.0, 255.0) as u8;
+            saida[o + 3] = (s[3] + 0.5).clamp(0.0, 255.0) as u8;
         }
     }
     ImagemRgba8 {
@@ -486,5 +547,103 @@ mod testes {
         assert!(v.windows(2).all(|w| w[0] <= w[1]), "{v:?}");
         assert_eq!(v[0], 0);
         assert_eq!(v[3], 255);
+    }
+
+    #[test]
+    fn a_media_de_dados_e_linear_e_a_de_cor_nao() {
+        // 64 e 191 reduzidos a um pixel: média dos bytes 127,5 → 128. Em cor (luz linear) dá 146.
+        let par = ImagemRgba8 {
+            largura: 2,
+            altura: 1,
+            dados: vec![64, 64, 64, 255, 191, 191, 191, 255],
+        };
+        let d = reamostrar_com(&par, 1, 1, Codificacao::Dados);
+        assert!((i32::from(d.dados[0]) - 128).abs() <= 1, "{:?}", d.dados);
+        assert_eq!(d.dados[3], 255);
+        let c = reamostrar(&par, 1, 1);
+        assert!((i32::from(c.dados[0]) - 146).abs() <= 1, "{:?}", c.dados);
+    }
+
+    #[test]
+    fn a_normal_reduzida_e_a_media_dos_vetores_renormalizada() {
+        // Xadrez de normais opostas (±0,6 em x, −x em y, z = 0,8) de 64 × 64 para 16 × 16. Cada bloco
+        // 4 × 4 tem a média (0, 0, 0,8), que renormalizada é (0, 0, 1): bytes (128, 128, 255). Com
+        // a média em luz linear sobre os bytes, a normal saía inclinada ~14 graus.
+        let s = 0.6f32;
+        let z = (1.0 - s * s).sqrt();
+        let cod = |c: f32| ((c * 0.5 + 0.5) * 255.0).round() as u8;
+        let mut dados = Vec::with_capacity(64 * 64 * 4);
+        for y in 0..64u32 {
+            for x in 0..64u32 {
+                let sx = if (x + y) % 2 == 0 { s } else { -s };
+                dados.extend([cod(sx), cod(-sx), cod(z), 255]);
+            }
+        }
+        let img = ImagemRgba8 {
+            largura: 64,
+            altura: 64,
+            dados,
+        };
+        let r = reamostrar_com(&img, 16, 16, Codificacao::Normal);
+        assert!(
+            r.dados.chunks(4).all(|p| {
+                (i32::from(p[0]) - 128).abs() <= 1
+                    && (i32::from(p[1]) - 128).abs() <= 1
+                    && p[2] >= 254
+                    && p[3] == 255
+            }),
+            "{:?}",
+            &r.dados[..8]
+        );
+    }
+
+    #[test]
+    fn a_rugosidade_em_xadrez_0_1_reduzida_da_meio() {
+        // Xadrez 0/255 reduzido 4×: 127,5 → 128 (0,5 da rugosidade). Em luz linear daria 0,73.
+        let mut dados = Vec::with_capacity(64 * 64 * 4);
+        for y in 0..64u32 {
+            for x in 0..64u32 {
+                let v = if (x + y) % 2 == 0 { 0 } else { 255 };
+                dados.extend([v, v, v, 255]);
+            }
+        }
+        let img = ImagemRgba8 {
+            largura: 64,
+            altura: 64,
+            dados,
+        };
+        let r = reamostrar_com(&img, 16, 16, Codificacao::Dados);
+        assert!(
+            r.dados
+                .chunks(4)
+                .all(|p| (i32::from(p[0]) - 128).abs() <= 1),
+            "{:?}",
+            &r.dados[..8]
+        );
+    }
+
+    #[test]
+    fn decodificar_com_reduz_o_mapa_pela_media_de_dados() {
+        // PNG de 4096 × 2 com xadrez 0/255 em x: reduzido a 2048 × 1 (a redução da leitura), cada
+        // pixel é 127,5 → 128 como dado. Como cor, o mesmo PNG dá 188 (média em luz linear).
+        let png = png_de(4096, 2, |x, _| {
+            let v = if x % 2 == 0 { 0 } else { 255 };
+            [v, v, v, 255]
+        });
+        let d = decodificar_com(&png, Codificacao::Dados).unwrap();
+        assert_eq!((d.largura, d.altura), (2048, 1));
+        assert!(
+            d.dados
+                .chunks(4)
+                .all(|p| (i32::from(p[0]) - 128).abs() <= 1),
+            "{:?}",
+            &d.dados[..8]
+        );
+        let c = decodificar(&png).unwrap();
+        assert!(
+            (i32::from(c.dados[0]) - 188).abs() <= 1,
+            "{:?}",
+            &c.dados[..4]
+        );
     }
 }

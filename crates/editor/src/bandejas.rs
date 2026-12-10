@@ -5,7 +5,7 @@
 
 use std::collections::BTreeMap;
 
-use modelo::{Chapa, Id, Material, Movel, Papel, Projeto, TipoMaterial, Veio};
+use modelo::{Chapa, Id, Material, Movel, ObjetoMalha, Papel, Projeto, TipoMaterial, Veio};
 
 use crate::selecao::{Contexto, Item, Selecao};
 
@@ -44,6 +44,9 @@ pub struct ResumoSelecao {
     pub ajustes_manuais: usize,
     /// Quantos objetos estão selecionados.
     pub quantidade: usize,
+    /// Só numa decoração selecionada com modelo: X, Y e altura da base (mm) e o giro em Z (graus),
+    /// como o painel de decoração mostra (ver [`crate::Sessao::posicao_da_decoracao`]).
+    pub posicao_da_decoracao: Option<(f64, f64, f64, f64)>,
 }
 
 /// Uma linha da tabela "Chapas geradas".
@@ -182,8 +185,19 @@ fn dimensoes_do_movel(projeto: &Projeto, movel: Id<Movel>) -> Option<[f64; 3]> {
     algum.then(|| [max[0] - min[0], max[1] - min[1], max[2] - min[2]])
 }
 
-/// Resumo da seleção atual.
+/// Resumo da seleção atual, sem a posição das decorações (o painel de decoração fica desligado).
 pub fn resumo_da_selecao(projeto: &Projeto, selecao: &Selecao) -> ResumoSelecao {
+    resumo_da_selecao_com(projeto, selecao, |_| None)
+}
+
+/// Resumo da seleção atual. `posicao_da_decoracao` dá a posição de uma decoração para o painel
+/// (a sessão sabe, pois a cena importada é dela); o resumo a leva só quando a decoração é a única
+/// selecionada.
+pub fn resumo_da_selecao_com(
+    projeto: &Projeto,
+    selecao: &Selecao,
+    posicao_da_decoracao: impl Fn(Id<ObjetoMalha>) -> Option<(f64, f64, f64, f64)>,
+) -> ResumoSelecao {
     let vazio = |tipo, titulo: &str| ResumoSelecao {
         tipo,
         titulo: titulo.into(),
@@ -192,6 +206,7 @@ pub fn resumo_da_selecao(projeto: &Projeto, selecao: &Selecao) -> ResumoSelecao 
         materiais: Vec::new(),
         ajustes_manuais: 0,
         quantidade: selecao.len(),
+        posicao_da_decoracao: None,
     };
     if selecao.e_vazia() {
         return vazio(TipoSelecao::Nada, "Nada selecionado");
@@ -203,6 +218,7 @@ pub fn resumo_da_selecao(projeto: &Projeto, selecao: &Selecao) -> ResumoSelecao 
         {
             return ResumoSelecao {
                 selo: "Decoração".into(),
+                posicao_da_decoracao: posicao_da_decoracao(d),
                 ..vazio(TipoSelecao::Decoracao, &o.nome)
             };
         }

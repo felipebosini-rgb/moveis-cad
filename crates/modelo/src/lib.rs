@@ -137,7 +137,9 @@ pub use prancha::{
     OrigemDoCampo, PAPEL_LADO_MAXIMO, PAPEL_LADO_MINIMO, Prancha, SerieDePapel, data_valida,
     valores_automaticos, vistas_da_prancha,
 };
-pub use projeto::{Meta, Projeto, VERSAO_FORMATO, VistaProjeto};
+pub use projeto::{
+    CeuDoProjeto, MAX_CARACTERES_DO_CEU, Meta, Projeto, VERSAO_FORMATO, VistaProjeto,
+};
 pub use receita::{
     ANGULO_MAXIMO_DA_FRENTE_DIAGONAL, ANGULO_MINIMO_DA_FRENTE_DIAGONAL, AVANCO_FRONTAL_MAXIMO_MM,
     Acabamentos, Arremate, Base, Caixa, Canto, ConstrucaoDoGaveteiro, ConstrucaoEfetiva, Conteudo,

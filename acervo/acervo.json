@@ -14,13 +14,5445 @@
       "obtido_em": "2026-12-05",
       "arquivos": [
         {
-          "caminho": "ceus/quarry_01_1k.hdr",
+          "caminho": "ceus/quarry_01.hdr",
           "papel": "ceu",
           "sha256": "a3101f0ae89ed847dbed88da3ffa3ddb17b5acf8063099b26ceae08f640eea9b",
           "bytes": 1477951
         }
       ],
-      "alterado": "sem alteração; cópia de 1K (1024 x 512) obtida do repositório mrdoob/three.js"
+      "alterado": "cópia de 1K (1024 x 512) obtida do repositório mrdoob/three.js; a mesma do céu embutido na vista 3D"
+    },
+    {
+      "id": "polyhaven/kloofendal_48d_partly_cloudy_puresky",
+      "revisao": 1,
+      "nome": "Céu parcialmente nublado",
+      "categoria": "ceu",
+      "fonte": "Poly Haven",
+      "url": "https://polyhaven.com/a/kloofendal_48d_partly_cloudy_puresky",
+      "autor": "Greg Zaal, Jarod Guest",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-10",
+      "arquivos": [
+        {
+          "caminho": "ceus/kloofendal_48d_partly_cloudy_puresky.hdr",
+          "papel": "ceu",
+          "sha256": "5244534e9cf5b606f2ff513aa00ddb161b0a4826ffd88a0d3bd03ac29247d198",
+          "bytes": 5451493
+        }
+      ],
+      "alterado": "versão 2K (2048 x 1024) baixada pela API oficial da Poly Haven"
+    },
+    {
+      "id": "polyhaven/meadow_2",
+      "revisao": 1,
+      "nome": "Campo aberto, sol",
+      "categoria": "ceu",
+      "fonte": "Poly Haven",
+      "url": "https://polyhaven.com/a/meadow_2",
+      "autor": "Sergej Majboroda",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-10",
+      "arquivos": [
+        {
+          "caminho": "ceus/meadow_2.hdr",
+          "papel": "ceu",
+          "sha256": "18155b1114a567d3abcae29a89a4e8c12cb56fcda1edbb107fa79137f9a673f2",
+          "bytes": 6280107
+        }
+      ],
+      "alterado": "versão 2K (2048 x 1024) baixada pela API oficial da Poly Haven"
+    },
+    {
+      "id": "polyhaven/noon_grass",
+      "revisao": 1,
+      "nome": "Gramado ao meio-dia",
+      "categoria": "ceu",
+      "fonte": "Poly Haven",
+      "url": "https://polyhaven.com/a/noon_grass",
+      "autor": "Greg Zaal",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-10",
+      "arquivos": [
+        {
+          "caminho": "ceus/noon_grass.hdr",
+          "papel": "ceu",
+          "sha256": "cddea890d57b7af3a8fac35a06285d7efc810a12cac521a4e0f286fdcaaca87c",
+          "bytes": 6367923
+        }
+      ],
+      "alterado": "versão 2K (2048 x 1024) baixada pela API oficial da Poly Haven"
+    },
+    {
+      "id": "polyhaven/autumn_field_puresky",
+      "revisao": 1,
+      "nome": "Céu limpo de outono",
+      "categoria": "ceu",
+      "fonte": "Poly Haven",
+      "url": "https://polyhaven.com/a/autumn_field_puresky",
+      "autor": "Jarod Guest, Sergej Majboroda",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-10",
+      "arquivos": [
+        {
+          "caminho": "ceus/autumn_field_puresky.hdr",
+          "papel": "ceu",
+          "sha256": "c54d0b38c90417419f83ed695c56f47675565536b0d3aa9a023a7472a70ed844",
+          "bytes": 4374736
+        }
+      ],
+      "alterado": "versão 2K (2048 x 1024) baixada pela API oficial da Poly Haven"
+    },
+    {
+      "id": "polyhaven/symmetrical_garden_02",
+      "revisao": 1,
+      "nome": "Jardim, dia claro",
+      "categoria": "ceu",
+      "fonte": "Poly Haven",
+      "url": "https://polyhaven.com/a/symmetrical_garden_02",
+      "autor": "Dimitrios Savva, Jarod Guest",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-10",
+      "arquivos": [
+        {
+          "caminho": "ceus/symmetrical_garden_02.hdr",
+          "papel": "ceu",
+          "sha256": "f14afaeb4ddd5ed4624b459a87f44cfc8215d4346fac0bb72304348c9a15dec7",
+          "bytes": 6782916
+        }
+      ],
+      "alterado": "versão 2K (2048 x 1024) baixada pela API oficial da Poly Haven"
+    },
+    {
+      "id": "polyhaven/brown_photostudio_02",
+      "revisao": 1,
+      "nome": "Estúdio de fotografia marrom",
+      "categoria": "ceu",
+      "fonte": "Poly Haven",
+      "url": "https://polyhaven.com/a/brown_photostudio_02",
+      "autor": "Sergej Majboroda",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-10",
+      "arquivos": [
+        {
+          "caminho": "ceus/brown_photostudio_02.hdr",
+          "papel": "ceu",
+          "sha256": "153ca0cb899575c00f5b23065958d250a0f73e8789c8cf5957ccea313baf2bb6",
+          "bytes": 6492863
+        }
+      ],
+      "alterado": "versão 2K (2048 x 1024) baixada pela API oficial da Poly Haven"
+    },
+    {
+      "id": "polyhaven/studio_small_09",
+      "revisao": 1,
+      "nome": "Estúdio pequeno",
+      "categoria": "ceu",
+      "fonte": "Poly Haven",
+      "url": "https://polyhaven.com/a/studio_small_09",
+      "autor": "Sergej Majboroda",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-10",
+      "arquivos": [
+        {
+          "caminho": "ceus/studio_small_09.hdr",
+          "papel": "ceu",
+          "sha256": "36724313c0fc66dab126ff90f081b85a0b1ef47be65eda1417bd20b033f0573f",
+          "bytes": 6312947
+        }
+      ],
+      "alterado": "versão 2K (2048 x 1024) baixada pela API oficial da Poly Haven"
+    },
+    {
+      "id": "polyhaven/cayley_interior",
+      "revisao": 1,
+      "nome": "Interior com janelas, fim de tarde",
+      "categoria": "ceu",
+      "fonte": "Poly Haven",
+      "url": "https://polyhaven.com/a/cayley_interior",
+      "autor": "Greg Zaal",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-10",
+      "arquivos": [
+        {
+          "caminho": "ceus/cayley_interior.hdr",
+          "papel": "ceu",
+          "sha256": "848a809b90358a52cb89fb2a327fb1c16eb1783a759c58e89c1e7b5fd5b49246",
+          "bytes": 6693660
+        }
+      ],
+      "alterado": "versão 2K (2048 x 1024) baixada pela API oficial da Poly Haven"
+    },
+    {
+      "id": "polyhaven/lebombo",
+      "revisao": 1,
+      "nome": "Interior com luz natural",
+      "categoria": "ceu",
+      "fonte": "Poly Haven",
+      "url": "https://polyhaven.com/a/lebombo",
+      "autor": "Greg Zaal",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-10",
+      "arquivos": [
+        {
+          "caminho": "ceus/lebombo.hdr",
+          "papel": "ceu",
+          "sha256": "d9581004963990b0e740e26f6468b87903bc2b79c1efd54adfbac985fbf7ec1b",
+          "bytes": 6010815
+        }
+      ],
+      "alterado": "versão 2K (2048 x 1024) baixada pela API oficial da Poly Haven"
+    },
+    {
+      "id": "polyhaven/artist_workshop",
+      "revisao": 1,
+      "nome": "Ateliê com luz natural",
+      "categoria": "ceu",
+      "fonte": "Poly Haven",
+      "url": "https://polyhaven.com/a/artist_workshop",
+      "autor": "Oliksiy Yakovlyev",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-10",
+      "arquivos": [
+        {
+          "caminho": "ceus/artist_workshop.hdr",
+          "papel": "ceu",
+          "sha256": "09e871a2f2bb34395a6c21c9bea78b0e5d9cd3abff4d6da47c547da373342159",
+          "bytes": 6756758
+        }
+      ],
+      "alterado": "versão 2K (2048 x 1024) baixada pela API oficial da Poly Haven"
+    },
+    {
+      "id": "polyhaven/veranda",
+      "revisao": 1,
+      "nome": "Varanda",
+      "categoria": "ceu",
+      "fonte": "Poly Haven",
+      "url": "https://polyhaven.com/a/veranda",
+      "autor": "Greg Zaal",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-10",
+      "arquivos": [
+        {
+          "caminho": "ceus/veranda.hdr",
+          "papel": "ceu",
+          "sha256": "354a98778439031d13228d4ef84c09211721c68033aaea74bbc923c2b13dcb62",
+          "bytes": 6783845
+        }
+      ],
+      "alterado": "versão 2K (2048 x 1024) baixada pela API oficial da Poly Haven"
+    },
+    {
+      "id": "polyhaven/plywood",
+      "revisao": 1,
+      "nome": "Compensado",
+      "categoria": "madeira",
+      "fonte": "Poly Haven",
+      "url": "https://polyhaven.com/a/plywood",
+      "autor": "Rob Tuytel",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-10",
+      "arquivos": [
+        {
+          "caminho": "materiais/polyhaven-plywood/cor.jpg",
+          "papel": "cor",
+          "sha256": "46cef0571d706b9491238473185a3646eb2c56fb998ee422e614c68b12306aa2",
+          "bytes": 1911585
+        },
+        {
+          "caminho": "materiais/polyhaven-plywood/miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "74761e5282dcc9e63da37bf0ef7ef00904cc1a4dbfa421b00f1b91fa0a455662",
+          "bytes": 12176
+        },
+        {
+          "caminho": "materiais/polyhaven-plywood/relevo.jpg",
+          "papel": "relevo",
+          "sha256": "1b350e8b35cdedc5e65ca8dd2da83a530672b5f4bf37db06710e40391ab2437e",
+          "bytes": 1688304
+        },
+        {
+          "caminho": "materiais/polyhaven-plywood/rugosidade.jpg",
+          "papel": "rugosidade",
+          "sha256": "d25fc15d77f4ed145b1cfe39bb7f0d916a1e8d5038b0b09a8a9d5ae7d4edc705",
+          "bytes": 1565342
+        }
+      ],
+      "tamanho_mm": [
+        500.0,
+        500.0
+      ],
+      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90"
+    },
+    {
+      "id": "polyhaven/wood_table_001",
+      "revisao": 1,
+      "nome": "Madeira de mesa",
+      "categoria": "madeira",
+      "fonte": "Poly Haven",
+      "url": "https://polyhaven.com/a/wood_table_001",
+      "autor": "Dimitrios Savva, Rico Cilliers",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-10",
+      "arquivos": [
+        {
+          "caminho": "materiais/polyhaven-wood_table_001/cor.jpg",
+          "papel": "cor",
+          "sha256": "74f059fd1c1d8b841cab8690c8b4122ca984ef8f5454c7ee9f9aac16b4e9b2b3",
+          "bytes": 1331975
+        },
+        {
+          "caminho": "materiais/polyhaven-wood_table_001/miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "d3206b578c00ec17e01d4c145aafdac07951e3870298caf6d5b30fd3d79d9c7e",
+          "bytes": 14391
+        },
+        {
+          "caminho": "materiais/polyhaven-wood_table_001/relevo.jpg",
+          "papel": "relevo",
+          "sha256": "76edeaa399db94acdaea3065589ea28fca0c7f03932896819e1c73644a2a1608",
+          "bytes": 782172
+        },
+        {
+          "caminho": "materiais/polyhaven-wood_table_001/rugosidade.jpg",
+          "papel": "rugosidade",
+          "sha256": "f61ddd9408d52e1b4817ad9396e9a5d3cc36e87e3c7c6de0c2946a110dc23436",
+          "bytes": 1122242
+        }
+      ],
+      "tamanho_mm": [
+        1500.0,
+        1500.0
+      ],
+      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90"
+    },
+    {
+      "id": "polyhaven/oak_veneer_01",
+      "revisao": 1,
+      "nome": "Lâmina de carvalho",
+      "categoria": "madeira",
+      "fonte": "Poly Haven",
+      "url": "https://polyhaven.com/a/oak_veneer_01",
+      "autor": "Jenelle van Heerden",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-10",
+      "arquivos": [
+        {
+          "caminho": "materiais/polyhaven-oak_veneer_01/cor.jpg",
+          "papel": "cor",
+          "sha256": "1d353b5a14e1fb418c9b987c379a2e46e9aabcdde3e165dce3ef2beff564a142",
+          "bytes": 1160952
+        },
+        {
+          "caminho": "materiais/polyhaven-oak_veneer_01/miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "7f6332c147e27fff259af84b7b6a8ebe343d903b5c8161c61b6ce0e3842d7f78",
+          "bytes": 11938
+        },
+        {
+          "caminho": "materiais/polyhaven-oak_veneer_01/relevo.jpg",
+          "papel": "relevo",
+          "sha256": "22d3a50a561e59dfafa1bbcb13b7a24c3826610c652e5587663b22ac78fd76a0",
+          "bytes": 1337728
+        },
+        {
+          "caminho": "materiais/polyhaven-oak_veneer_01/rugosidade.jpg",
+          "papel": "rugosidade",
+          "sha256": "ac3685190fcffb8c31332015c794fd6449c02ceffeb795d906b4cce729d81a2a",
+          "bytes": 2002146
+        }
+      ],
+      "tamanho_mm": [
+        1830.0,
+        1830.0
+      ],
+      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90"
+    },
+    {
+      "id": "polyhaven/dark_wood",
+      "revisao": 1,
+      "nome": "Madeira escura",
+      "categoria": "madeira",
+      "fonte": "Poly Haven",
+      "url": "https://polyhaven.com/a/dark_wood",
+      "autor": "Dario Barresi, Dimitrios Savva, Rico Cilliers",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-10",
+      "arquivos": [
+        {
+          "caminho": "materiais/polyhaven-dark_wood/cor.jpg",
+          "papel": "cor",
+          "sha256": "177c22c69c43572b183bed9f17c0192104796bc3839ffb27eaf3d487f42e573b",
+          "bytes": 1205532
+        },
+        {
+          "caminho": "materiais/polyhaven-dark_wood/miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "6a5c5748d07d322484cc51eea46a69eb2d54beeb5ded2f3b1de8a3e159379c0b",
+          "bytes": 15817
+        },
+        {
+          "caminho": "materiais/polyhaven-dark_wood/relevo.jpg",
+          "papel": "relevo",
+          "sha256": "150699d1a1241023a3f37a9272356291d127e54d291b21d93029c4a35fa29c94",
+          "bytes": 842635
+        },
+        {
+          "caminho": "materiais/polyhaven-dark_wood/rugosidade.jpg",
+          "papel": "rugosidade",
+          "sha256": "75cc7bcfbdbb30b9d0935c70be5acf4aab9b9c6e193358aaf1be9d18c2de240b",
+          "bytes": 869642
+        }
+      ],
+      "tamanho_mm": [
+        2000.0,
+        2000.0
+      ],
+      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90"
+    },
+    {
+      "id": "polyhaven/kitchen_wood",
+      "revisao": 1,
+      "nome": "Madeira clara de cozinha",
+      "categoria": "madeira",
+      "fonte": "Poly Haven",
+      "url": "https://polyhaven.com/a/kitchen_wood",
+      "autor": "Rob Tuytel",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-10",
+      "arquivos": [
+        {
+          "caminho": "materiais/polyhaven-kitchen_wood/cor.jpg",
+          "papel": "cor",
+          "sha256": "2f7303c4dd573c1fb8794705c98421f18a0f5a2d896c0751a39ec9ffe855d70f",
+          "bytes": 1653237
+        },
+        {
+          "caminho": "materiais/polyhaven-kitchen_wood/miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "6e854e863fe0fcd55411a17f293bf569b188c26b9ac1918c589e5dff59673bfa",
+          "bytes": 16688
+        },
+        {
+          "caminho": "materiais/polyhaven-kitchen_wood/relevo.jpg",
+          "papel": "relevo",
+          "sha256": "09620a566d61e142614b2177c650be4a1594b6fa90ea8973c3e29d50ae47a1bf",
+          "bytes": 1704439
+        },
+        {
+          "caminho": "materiais/polyhaven-kitchen_wood/rugosidade.jpg",
+          "papel": "rugosidade",
+          "sha256": "936430ddf174e03e5ac6763b3858ed31ea5125fa0e1d25bca1f660264dd438a7",
+          "bytes": 1707538
+        }
+      ],
+      "tamanho_mm": [
+        600.0,
+        600.0
+      ],
+      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90"
+    },
+    {
+      "id": "polyhaven/rosewood_veneer1",
+      "revisao": 1,
+      "nome": "Lâmina de jacarandá",
+      "categoria": "madeira",
+      "fonte": "Poly Haven",
+      "url": "https://polyhaven.com/a/rosewood_veneer1",
+      "autor": "Jenelle van Heerden",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-10",
+      "arquivos": [
+        {
+          "caminho": "materiais/polyhaven-rosewood_veneer1/cor.jpg",
+          "papel": "cor",
+          "sha256": "30554e7142a8bb94d27ed26dcf0920b5a676861a5e60327eded3502ac29497d8",
+          "bytes": 1480025
+        },
+        {
+          "caminho": "materiais/polyhaven-rosewood_veneer1/miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "7d283e91f8342103cb6f593820b246fad8d22b076eb7cabd04df7434dee7e892",
+          "bytes": 14925
+        },
+        {
+          "caminho": "materiais/polyhaven-rosewood_veneer1/relevo.jpg",
+          "papel": "relevo",
+          "sha256": "07e82bc216fe7f7015c96538be2bdb86dcaf764894deb7cf48e1e83f5c9f61a2",
+          "bytes": 765766
+        },
+        {
+          "caminho": "materiais/polyhaven-rosewood_veneer1/rugosidade.jpg",
+          "papel": "rugosidade",
+          "sha256": "d6a572fd112ab282d63b0c0ccf81a7b812be939088cb4b4909409dd494446bb0",
+          "bytes": 219409
+        }
+      ],
+      "tamanho_mm": [
+        2430.0,
+        2430.0
+      ],
+      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90"
+    },
+    {
+      "id": "polyhaven/wood_planks",
+      "revisao": 1,
+      "nome": "Tábuas de madeira",
+      "categoria": "madeira",
+      "fonte": "Poly Haven",
+      "url": "https://polyhaven.com/a/wood_planks",
+      "autor": "Amal Kumar",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-10",
+      "arquivos": [
+        {
+          "caminho": "materiais/polyhaven-wood_planks/cor.jpg",
+          "papel": "cor",
+          "sha256": "392915cff212b9e616d3136d3fbab822dfe42b73e4d8b6c64b76dae96d6141cd",
+          "bytes": 886132
+        },
+        {
+          "caminho": "materiais/polyhaven-wood_planks/miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "2d75d6c2debcbce52dc16cd590c920424cde75d7d2c8825a0f1a7775ba95a56f",
+          "bytes": 12836
+        },
+        {
+          "caminho": "materiais/polyhaven-wood_planks/relevo.jpg",
+          "papel": "relevo",
+          "sha256": "0824d702168cba0af599d47330d50d561af7189681f0d25227ff6405ac9ba54f",
+          "bytes": 1714580
+        },
+        {
+          "caminho": "materiais/polyhaven-wood_planks/rugosidade.jpg",
+          "papel": "rugosidade",
+          "sha256": "4ad9ed2304adea63578cce3c89547fa9752560a41b26effa8ff9fb062e13d0cc",
+          "bytes": 324261
+        }
+      ],
+      "tamanho_mm": [
+        1500.0,
+        1500.0
+      ],
+      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90"
+    },
+    {
+      "id": "polyhaven/laminate_floor_02",
+      "revisao": 1,
+      "nome": "Piso laminado claro",
+      "categoria": "piso",
+      "fonte": "Poly Haven",
+      "url": "https://polyhaven.com/a/laminate_floor_02",
+      "autor": "Dario Barresi, Charlotte Baglioni",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-10",
+      "arquivos": [
+        {
+          "caminho": "materiais/polyhaven-laminate_floor_02/cor.jpg",
+          "papel": "cor",
+          "sha256": "ccf8a41d9310572125131e5f4adb7c70d8bf3847ca562cca37fbe5a163eb1d22",
+          "bytes": 1377291
+        },
+        {
+          "caminho": "materiais/polyhaven-laminate_floor_02/miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "c4ef3a8ecc81080556288a7ece2a5c97829fedc7bd49e897d3759f176e298682",
+          "bytes": 10103
+        },
+        {
+          "caminho": "materiais/polyhaven-laminate_floor_02/relevo.jpg",
+          "papel": "relevo",
+          "sha256": "9ed79aff9fa5770c11577db41a5881d073ee12ff25ee173a80e1e6999ccd0cda",
+          "bytes": 1384590
+        },
+        {
+          "caminho": "materiais/polyhaven-laminate_floor_02/rugosidade.jpg",
+          "papel": "rugosidade",
+          "sha256": "d26b836de326949ed4a632743655687b9420117b0446e194352caf4995ac6614",
+          "bytes": 998719
+        }
+      ],
+      "tamanho_mm": [
+        1700.0,
+        1700.0
+      ],
+      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90"
+    },
+    {
+      "id": "polyhaven/wood_floor",
+      "revisao": 1,
+      "nome": "Assoalho de madeira",
+      "categoria": "piso",
+      "fonte": "Poly Haven",
+      "url": "https://polyhaven.com/a/wood_floor",
+      "autor": "Dimitrios Savva",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-10",
+      "arquivos": [
+        {
+          "caminho": "materiais/polyhaven-wood_floor/cor.jpg",
+          "papel": "cor",
+          "sha256": "d6820161a06e347fd8f3f79d68e5b3239cd778396899c2beae2aa55b887b619c",
+          "bytes": 1300169
+        },
+        {
+          "caminho": "materiais/polyhaven-wood_floor/miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "ed7cff81fe39df5f6158e1d485b59a74a49093029f92e8d122c30a7428d5a50f",
+          "bytes": 11278
+        },
+        {
+          "caminho": "materiais/polyhaven-wood_floor/relevo.jpg",
+          "papel": "relevo",
+          "sha256": "3085903d3dd78c595eb1b5b64124ade88b5f6eda74dd3509d3a750b7ee092698",
+          "bytes": 1037866
+        },
+        {
+          "caminho": "materiais/polyhaven-wood_floor/rugosidade.jpg",
+          "papel": "rugosidade",
+          "sha256": "9e42d1e1a41fac0ada7dc5b022ac0c736a89ac43c3b152a2fb4f05972a88a89b",
+          "bytes": 902225
+        }
+      ],
+      "tamanho_mm": [
+        1700.0,
+        1700.0
+      ],
+      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90"
+    },
+    {
+      "id": "polyhaven/laminate_floor_03",
+      "revisao": 1,
+      "nome": "Piso laminado",
+      "categoria": "piso",
+      "fonte": "Poly Haven",
+      "url": "https://polyhaven.com/a/laminate_floor_03",
+      "autor": "Dario Barresi, Charlotte Baglioni",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-10",
+      "arquivos": [
+        {
+          "caminho": "materiais/polyhaven-laminate_floor_03/cor.jpg",
+          "papel": "cor",
+          "sha256": "430daf317e49220057663a75bb88ed82dd935554f20c46deef5b36bb1ac3baf3",
+          "bytes": 1287287
+        },
+        {
+          "caminho": "materiais/polyhaven-laminate_floor_03/miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "94231354ba53f9b3d8f3a4d7f41a6e711b6f890ea5f37b911b3624d06730dbfe",
+          "bytes": 11925
+        },
+        {
+          "caminho": "materiais/polyhaven-laminate_floor_03/relevo.jpg",
+          "papel": "relevo",
+          "sha256": "1221ab81f55b8ab8b3ee4675ee9175be2890d2689c9b6f9c83cf50f735276061",
+          "bytes": 1074738
+        },
+        {
+          "caminho": "materiais/polyhaven-laminate_floor_03/rugosidade.jpg",
+          "papel": "rugosidade",
+          "sha256": "92c946855ce77c7bea0cbcb04af0107697ddbd3e12ba96f420bbe5a849e935e4",
+          "bytes": 447345
+        }
+      ],
+      "tamanho_mm": [
+        2080.0,
+        2080.0
+      ],
+      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90"
+    },
+    {
+      "id": "polyhaven/laminate_floor",
+      "revisao": 1,
+      "nome": "Piso laminado amadeirado",
+      "categoria": "piso",
+      "fonte": "Poly Haven",
+      "url": "https://polyhaven.com/a/laminate_floor",
+      "autor": "Dario Barresi, Dimitrios Savva",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-10",
+      "arquivos": [
+        {
+          "caminho": "materiais/polyhaven-laminate_floor/cor.jpg",
+          "papel": "cor",
+          "sha256": "4367728b07e2907a01cc72fae7dec6621e73d0c77a221a93fc3dd56adec3cc4f",
+          "bytes": 778169
+        },
+        {
+          "caminho": "materiais/polyhaven-laminate_floor/miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "85e3837d91249236504d98815a5c76fa7b7266ba992f00f7322ffcf6e1e9a3a3",
+          "bytes": 10673
+        },
+        {
+          "caminho": "materiais/polyhaven-laminate_floor/relevo.jpg",
+          "papel": "relevo",
+          "sha256": "db2f68a71da94aa2a9d2ea4f2cce84325cbab7a9f911218ea1413c259f6abaf4",
+          "bytes": 961722
+        },
+        {
+          "caminho": "materiais/polyhaven-laminate_floor/rugosidade.jpg",
+          "papel": "rugosidade",
+          "sha256": "b76f4625c098ac2d29b4200ce01e7afa33d882e56c13aedb9321a1be07a03c26",
+          "bytes": 761470
+        }
+      ],
+      "tamanho_mm": [
+        2000.0,
+        2000.0
+      ],
+      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90"
+    },
+    {
+      "id": "polyhaven/herringbone_parquet",
+      "revisao": 1,
+      "nome": "Taco espinha de peixe",
+      "categoria": "piso",
+      "fonte": "Poly Haven",
+      "url": "https://polyhaven.com/a/herringbone_parquet",
+      "autor": "Jenelle van Heerden, Sergej Majboroda",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-10",
+      "arquivos": [
+        {
+          "caminho": "materiais/polyhaven-herringbone_parquet/cor.jpg",
+          "papel": "cor",
+          "sha256": "da69709bc462ef7e61978b9d0580deb7a6e5e3ad9f61353871d701fc4802a90b",
+          "bytes": 1510843
+        },
+        {
+          "caminho": "materiais/polyhaven-herringbone_parquet/miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "fc8f1fe9a5ee9f792f8816e2ed46a22c850f2ef4304e6fac728b815a10592936",
+          "bytes": 16418
+        },
+        {
+          "caminho": "materiais/polyhaven-herringbone_parquet/relevo.jpg",
+          "papel": "relevo",
+          "sha256": "5980ef6757d2406ea2255322741134f0e0e9f7ca1b9834214dfd5def47566e0f",
+          "bytes": 847103
+        },
+        {
+          "caminho": "materiais/polyhaven-herringbone_parquet/rugosidade.jpg",
+          "papel": "rugosidade",
+          "sha256": "6ffbd07940e0dc57e0e25321bd4058735c5b5ded6d26a7f895f1f42235d6ff00",
+          "bytes": 817547
+        }
+      ],
+      "tamanho_mm": [
+        3400.0,
+        3400.0
+      ],
+      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90"
+    },
+    {
+      "id": "polyhaven/plank_flooring_04",
+      "revisao": 1,
+      "nome": "Assoalho de tábuas",
+      "categoria": "piso",
+      "fonte": "Poly Haven",
+      "url": "https://polyhaven.com/a/plank_flooring_04",
+      "autor": "Dimitrios Savva",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-10",
+      "arquivos": [
+        {
+          "caminho": "materiais/polyhaven-plank_flooring_04/cor.jpg",
+          "papel": "cor",
+          "sha256": "ad60df6320e122059b30208af13d105920da9b5820221203331ba16cc0294dc2",
+          "bytes": 929844
+        },
+        {
+          "caminho": "materiais/polyhaven-plank_flooring_04/miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "e67c10c9a713cad10d25f66e4d2ba5de58981d63c8c6bcd2813cd5b792cb9c14",
+          "bytes": 12769
+        },
+        {
+          "caminho": "materiais/polyhaven-plank_flooring_04/relevo.jpg",
+          "papel": "relevo",
+          "sha256": "cd59779b772390dcb74e18a7e75c0a57ab0f0a47f665d28a96a24170b2c4a897",
+          "bytes": 421305
+        },
+        {
+          "caminho": "materiais/polyhaven-plank_flooring_04/rugosidade.jpg",
+          "papel": "rugosidade",
+          "sha256": "22259824141804403b59d864a5faec8945113c83af739eca36e85e60859c9fa7",
+          "bytes": 1287347
+        }
+      ],
+      "tamanho_mm": [
+        2000.0,
+        2000.0
+      ],
+      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90"
+    },
+    {
+      "id": "polyhaven/floor_tiles_06",
+      "revisao": 1,
+      "nome": "Piso cerâmico",
+      "categoria": "piso",
+      "fonte": "Poly Haven",
+      "url": "https://polyhaven.com/a/floor_tiles_06",
+      "autor": "Rob Tuytel",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-10",
+      "arquivos": [
+        {
+          "caminho": "materiais/polyhaven-floor_tiles_06/cor.jpg",
+          "papel": "cor",
+          "sha256": "a5ddc988e27ff39104c6808a86f8c785fc3b6b9f59b16c6b1cf3aa59ddbb4e07",
+          "bytes": 1004342
+        },
+        {
+          "caminho": "materiais/polyhaven-floor_tiles_06/miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "00fb47b819df6a4e4735d826187446d0dd64ffc3dee0c16ae8243e607cc8d0fa",
+          "bytes": 13973
+        },
+        {
+          "caminho": "materiais/polyhaven-floor_tiles_06/relevo.jpg",
+          "papel": "relevo",
+          "sha256": "2b7c680c23f291aa2e4ed8bf580de4b64bf7c94a453dab68373d55afaf8e8d82",
+          "bytes": 1054034
+        },
+        {
+          "caminho": "materiais/polyhaven-floor_tiles_06/rugosidade.jpg",
+          "papel": "rugosidade",
+          "sha256": "c6ba2ff49eb56cf85a89efa2177eb4e6189790e8b70e467cd1b31fdc1d90a5e2",
+          "bytes": 325611
+        }
+      ],
+      "tamanho_mm": [
+        3000.0,
+        3000.0
+      ],
+      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90"
+    },
+    {
+      "id": "polyhaven/interior_tiles",
+      "revisao": 1,
+      "nome": "Revestimento cerâmico de interior",
+      "categoria": "piso",
+      "fonte": "Poly Haven",
+      "url": "https://polyhaven.com/a/interior_tiles",
+      "autor": "Charlotte Baglioni",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-10",
+      "arquivos": [
+        {
+          "caminho": "materiais/polyhaven-interior_tiles/cor.jpg",
+          "papel": "cor",
+          "sha256": "284cdf5fd2c3ccee68efa3731be5b247d372492ae9ff0f9d6da273fa7a14cf43",
+          "bytes": 1146374
+        },
+        {
+          "caminho": "materiais/polyhaven-interior_tiles/miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "b3462ec36777e5bdaa7baa89d618e8483866e98e74b812c7f1be4b6f3ee17631",
+          "bytes": 15829
+        },
+        {
+          "caminho": "materiais/polyhaven-interior_tiles/relevo.jpg",
+          "papel": "relevo",
+          "sha256": "000df122d4608aac1742182332c74771592266ea5d664d939471aeae5a1b3607",
+          "bytes": 942390
+        },
+        {
+          "caminho": "materiais/polyhaven-interior_tiles/rugosidade.jpg",
+          "papel": "rugosidade",
+          "sha256": "1c48d83b34919c552fafd222a7b954998eb7712d7a5488d81381ab1e5223131b",
+          "bytes": 794929
+        }
+      ],
+      "tamanho_mm": [
+        1900.0,
+        1900.0
+      ],
+      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90"
+    },
+    {
+      "id": "polyhaven/long_white_tiles",
+      "revisao": 1,
+      "nome": "Revestimento branco retangular",
+      "categoria": "piso",
+      "fonte": "Poly Haven",
+      "url": "https://polyhaven.com/a/long_white_tiles",
+      "autor": "Jenelle van Heerden, Sergej Majboroda",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-10",
+      "arquivos": [
+        {
+          "caminho": "materiais/polyhaven-long_white_tiles/cor.jpg",
+          "papel": "cor",
+          "sha256": "cae17812a596334e8a1c0fa27c419041327e9fd2e14fb0fe6fbedf1376c7d91d",
+          "bytes": 942237
+        },
+        {
+          "caminho": "materiais/polyhaven-long_white_tiles/miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "9601cf90b5d6c3b6debf33b6f61450b457936dd9df96fdfc462c5144ff3fce01",
+          "bytes": 22365
+        },
+        {
+          "caminho": "materiais/polyhaven-long_white_tiles/relevo.jpg",
+          "papel": "relevo",
+          "sha256": "93c67ab2e796974afdee3b976f55d22f6b3aeb5a75c8bb22ea9801be71b684bb",
+          "bytes": 1572891
+        },
+        {
+          "caminho": "materiais/polyhaven-long_white_tiles/rugosidade.jpg",
+          "papel": "rugosidade",
+          "sha256": "d331a3b99d8acd593e02ce222df36670928815ddbdc7e4019072d53b79c2ca4b",
+          "bytes": 697022
+        }
+      ],
+      "tamanho_mm": [
+        1270.0,
+        1270.0
+      ],
+      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90"
+    },
+    {
+      "id": "polyhaven/slab_tiles",
+      "revisao": 1,
+      "nome": "Placas de pedra",
+      "categoria": "piso",
+      "fonte": "Poly Haven",
+      "url": "https://polyhaven.com/a/slab_tiles",
+      "autor": "Dario Barresi, Dimitrios Savva",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-10",
+      "arquivos": [
+        {
+          "caminho": "materiais/polyhaven-slab_tiles/cor.jpg",
+          "papel": "cor",
+          "sha256": "cee49557bb430d77911f9e2f3a5620e4f20c20cb6f42223c07d96f21c42f98bf",
+          "bytes": 655513
+        },
+        {
+          "caminho": "materiais/polyhaven-slab_tiles/miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "b01270c16e73bb70d9c0fe6aa0bd5de289472eb9d28f561984ad0d53645d8a5a",
+          "bytes": 10946
+        },
+        {
+          "caminho": "materiais/polyhaven-slab_tiles/relevo.jpg",
+          "papel": "relevo",
+          "sha256": "b73efbe27cb412c8c33a9c1dee3c7fa0296bbf74b3d4389812b6dc65d2b3bef2",
+          "bytes": 1266871
+        },
+        {
+          "caminho": "materiais/polyhaven-slab_tiles/rugosidade.jpg",
+          "papel": "rugosidade",
+          "sha256": "422c10462b4f63b335b3bb9247c35ea0304732a784d290a5dacfdea31e808f8b",
+          "bytes": 1203931
+        }
+      ],
+      "tamanho_mm": [
+        2370.0,
+        2370.0
+      ],
+      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90"
+    },
+    {
+      "id": "polyhaven/marble_01",
+      "revisao": 1,
+      "nome": "Mármore claro",
+      "categoria": "pedra",
+      "fonte": "Poly Haven",
+      "url": "https://polyhaven.com/a/marble_01",
+      "autor": "Rob Tuytel",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-10",
+      "arquivos": [
+        {
+          "caminho": "materiais/polyhaven-marble_01/cor.jpg",
+          "papel": "cor",
+          "sha256": "aef12ea1f3ceca5e7070a2851ddeff53030924210acefd6cfcc2a04914533748",
+          "bytes": 916246
+        },
+        {
+          "caminho": "materiais/polyhaven-marble_01/miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "1d344e8f411394b2bea881ae97fe04498a7052f6977a6bfd4038b24494142cb3",
+          "bytes": 8513
+        },
+        {
+          "caminho": "materiais/polyhaven-marble_01/relevo.jpg",
+          "papel": "relevo",
+          "sha256": "82c5d1ba595367071736b7255437802bcc56479af2489beb31d3c3bed558b4b6",
+          "bytes": 410600
+        },
+        {
+          "caminho": "materiais/polyhaven-marble_01/rugosidade.jpg",
+          "papel": "rugosidade",
+          "sha256": "0a72220ed9a5c7495cb24f8600813e63263f2c9c9f7c73cdb0925cb23cfedcdb",
+          "bytes": 194179
+        }
+      ],
+      "tamanho_mm": [
+        1500.0,
+        1500.0
+      ],
+      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90"
+    },
+    {
+      "id": "polyhaven/granite_tile",
+      "revisao": 1,
+      "nome": "Granito em placas",
+      "categoria": "pedra",
+      "fonte": "Poly Haven",
+      "url": "https://polyhaven.com/a/granite_tile",
+      "autor": "Charlotte Baglioni",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-10",
+      "arquivos": [
+        {
+          "caminho": "materiais/polyhaven-granite_tile/cor.jpg",
+          "papel": "cor",
+          "sha256": "7cbbbaf3ec0ff6a8b5b13924f7989029c7cbf1f2fbcff6aad7116ab0b8f9c047",
+          "bytes": 1221188
+        },
+        {
+          "caminho": "materiais/polyhaven-granite_tile/miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "a65a634ee2ff34e682d8f37372aec512b1fc25c51886437a82d86350217d20e7",
+          "bytes": 9982
+        },
+        {
+          "caminho": "materiais/polyhaven-granite_tile/relevo.jpg",
+          "papel": "relevo",
+          "sha256": "76b0836e0eb34e9b7f6a1a8995e61c5bdf89edc8fec7075151450db326cecb71",
+          "bytes": 1420638
+        },
+        {
+          "caminho": "materiais/polyhaven-granite_tile/rugosidade.jpg",
+          "papel": "rugosidade",
+          "sha256": "4dab6f15b47881bd1e7979fc99d595053972621dc80b2a83b9c4c2265f1de2f3",
+          "bytes": 1143126
+        }
+      ],
+      "tamanho_mm": [
+        2300.0,
+        2300.0
+      ],
+      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90"
+    },
+    {
+      "id": "polyhaven/plastered_wall",
+      "revisao": 1,
+      "nome": "Parede rebocada",
+      "categoria": "parede",
+      "fonte": "Poly Haven",
+      "url": "https://polyhaven.com/a/plastered_wall",
+      "autor": "Amal Kumar",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-10",
+      "arquivos": [
+        {
+          "caminho": "materiais/polyhaven-plastered_wall/cor.jpg",
+          "papel": "cor",
+          "sha256": "1ebc8b9859105bdecfbd5e0c43e70999cd8b493cd433ab122ad28f245c78e81e",
+          "bytes": 920011
+        },
+        {
+          "caminho": "materiais/polyhaven-plastered_wall/miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "6b3d51c5a2f0709480ae24b56aa8c649b2a54287a7d0b56a4c9bc4cdcb6159f9",
+          "bytes": 7932
+        },
+        {
+          "caminho": "materiais/polyhaven-plastered_wall/relevo.jpg",
+          "papel": "relevo",
+          "sha256": "7f5bf09526608f2e57eef6b5cb0c09946a1a9369053757e82c3549c8ed9e9b9f",
+          "bytes": 3259166
+        },
+        {
+          "caminho": "materiais/polyhaven-plastered_wall/rugosidade.jpg",
+          "papel": "rugosidade",
+          "sha256": "3403b95a2beeb91441c2b77231109e0cbf6e1b0b32d2bbffa9aee3b7bdd6d846",
+          "bytes": 426175
+        }
+      ],
+      "tamanho_mm": [
+        2000.0,
+        2000.0
+      ],
+      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90"
+    },
+    {
+      "id": "polyhaven/plastered_wall_04",
+      "revisao": 1,
+      "nome": "Parede rebocada lisa",
+      "categoria": "parede",
+      "fonte": "Poly Haven",
+      "url": "https://polyhaven.com/a/plastered_wall_04",
+      "autor": "Rob Tuytel",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-10",
+      "arquivos": [
+        {
+          "caminho": "materiais/polyhaven-plastered_wall_04/cor.jpg",
+          "papel": "cor",
+          "sha256": "868ed30d8e5e2b0277205b3e7d4cf9ed5ad048f285ce836717bbbcedfe0413c6",
+          "bytes": 323442
+        },
+        {
+          "caminho": "materiais/polyhaven-plastered_wall_04/miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "d363f686bba4d8378d95331bdd09d26ea1bd84607414161f68c9ad2920e6c25e",
+          "bytes": 3915
+        },
+        {
+          "caminho": "materiais/polyhaven-plastered_wall_04/relevo.jpg",
+          "papel": "relevo",
+          "sha256": "1ccfb5a33d481f4b1d65ac404eac49c5e6eaac3bedff2a71b4736396afd462bd",
+          "bytes": 932715
+        },
+        {
+          "caminho": "materiais/polyhaven-plastered_wall_04/rugosidade.jpg",
+          "papel": "rugosidade",
+          "sha256": "52020e585e8a7672dd2fed8b8574eafbad934f7a4d04ef084fae1e891fd94217",
+          "bytes": 206331
+        }
+      ],
+      "tamanho_mm": [
+        3200.0,
+        3200.0
+      ],
+      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90"
+    },
+    {
+      "id": "polyhaven/plastered_wall_03",
+      "revisao": 1,
+      "nome": "Reboco claro",
+      "categoria": "parede",
+      "fonte": "Poly Haven",
+      "url": "https://polyhaven.com/a/plastered_wall_03",
+      "autor": "Rob Tuytel",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-10",
+      "arquivos": [
+        {
+          "caminho": "materiais/polyhaven-plastered_wall_03/cor.jpg",
+          "papel": "cor",
+          "sha256": "b35ff8eb1351c4147aa8509ba5347ef3688810455e67c198dcba36f3013f86c7",
+          "bytes": 818933
+        },
+        {
+          "caminho": "materiais/polyhaven-plastered_wall_03/miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "ce2ffe2ca0804361c45757c6b31a5e48c8f8eb96e4a3d5786522d6edd52a5a95",
+          "bytes": 9391
+        },
+        {
+          "caminho": "materiais/polyhaven-plastered_wall_03/relevo.jpg",
+          "papel": "relevo",
+          "sha256": "f4d2dc5475277479af33323cc0467e04962e5669c080a90d60ff820a89e3a555",
+          "bytes": 1258331
+        },
+        {
+          "caminho": "materiais/polyhaven-plastered_wall_03/rugosidade.jpg",
+          "papel": "rugosidade",
+          "sha256": "ccd32c566bdcebc4951f5de9970514d38da0a4f14d96a1434726facb1ca3b927",
+          "bytes": 295858
+        }
+      ],
+      "tamanho_mm": [
+        4000.0,
+        4000.0
+      ],
+      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90"
+    },
+    {
+      "id": "polyhaven/painted_concrete",
+      "revisao": 1,
+      "nome": "Concreto pintado",
+      "categoria": "parede",
+      "fonte": "Poly Haven",
+      "url": "https://polyhaven.com/a/painted_concrete",
+      "autor": "Dario Barresi, Dimitrios Savva",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-10",
+      "arquivos": [
+        {
+          "caminho": "materiais/polyhaven-painted_concrete/cor.jpg",
+          "papel": "cor",
+          "sha256": "e4eabca70314ecfc3e69f821b8768b02f44bd83e0856bfa4ae3b579aeab37120",
+          "bytes": 1900007
+        },
+        {
+          "caminho": "materiais/polyhaven-painted_concrete/miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "c38b50baa780299407e2514db09fc552ca3fed7cfd349aca7f130e7c6c95895e",
+          "bytes": 21947
+        },
+        {
+          "caminho": "materiais/polyhaven-painted_concrete/relevo.jpg",
+          "papel": "relevo",
+          "sha256": "6539352f447a96f913846ecc02a5385bfbc12c50a45657e4bc68c442cb9f4968",
+          "bytes": 1572363
+        },
+        {
+          "caminho": "materiais/polyhaven-painted_concrete/rugosidade.jpg",
+          "papel": "rugosidade",
+          "sha256": "2fd7f4e496f772e100f8d4d010b3c28a7c41f2322750eb72827786f4a560f74c",
+          "bytes": 585297
+        }
+      ],
+      "tamanho_mm": [
+        2000.0,
+        2000.0
+      ],
+      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90"
+    },
+    {
+      "id": "polyhaven/concrete_layers_02",
+      "revisao": 1,
+      "nome": "Concreto em camadas",
+      "categoria": "parede",
+      "fonte": "Poly Haven",
+      "url": "https://polyhaven.com/a/concrete_layers_02",
+      "autor": "Rob Tuytel",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-10",
+      "arquivos": [
+        {
+          "caminho": "materiais/polyhaven-concrete_layers_02/cor.jpg",
+          "papel": "cor",
+          "sha256": "a658f2b6939a022c3e0739f21d28adce84aa41b55b9fc9f915d6d29efd06cafd",
+          "bytes": 967548
+        },
+        {
+          "caminho": "materiais/polyhaven-concrete_layers_02/miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "3fac831ed419efdf79204cccc4171d461bb66129f0fc9e6df765f7d202e4d4bf",
+          "bytes": 9902
+        },
+        {
+          "caminho": "materiais/polyhaven-concrete_layers_02/relevo.jpg",
+          "papel": "relevo",
+          "sha256": "1b3315ca10d3a469728086c1c8301f4a4791add21e62e9e9588edb355326465f",
+          "bytes": 2132422
+        },
+        {
+          "caminho": "materiais/polyhaven-concrete_layers_02/rugosidade.jpg",
+          "papel": "rugosidade",
+          "sha256": "e8e409ee5ad74dc9d0a16ec9e778ba443ed232393b40f0ccbda2ef3cd179d806",
+          "bytes": 574015
+        }
+      ],
+      "tamanho_mm": [
+        2000.0,
+        2000.0
+      ],
+      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90"
+    },
+    {
+      "id": "polyhaven/rough_concrete",
+      "revisao": 1,
+      "nome": "Concreto aparente",
+      "categoria": "parede",
+      "fonte": "Poly Haven",
+      "url": "https://polyhaven.com/a/rough_concrete",
+      "autor": "Dimitrios Savva",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-10",
+      "arquivos": [
+        {
+          "caminho": "materiais/polyhaven-rough_concrete/cor.jpg",
+          "papel": "cor",
+          "sha256": "46bc43ca1aba356b9fcdea8ff8b23bbc0d164fb50f243efac4cabcaea81a9a1b",
+          "bytes": 2115611
+        },
+        {
+          "caminho": "materiais/polyhaven-rough_concrete/miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "b774d6dfea0c53d0646581f29cff7feaed7aee9c22522f92fd736c9519771bcc",
+          "bytes": 19161
+        },
+        {
+          "caminho": "materiais/polyhaven-rough_concrete/relevo.jpg",
+          "papel": "relevo",
+          "sha256": "735cef905e8de665794fcdcf5912bcadd92bc92a0928a0c3f54b997d401cb172",
+          "bytes": 4247900
+        },
+        {
+          "caminho": "materiais/polyhaven-rough_concrete/rugosidade.jpg",
+          "papel": "rugosidade",
+          "sha256": "062aa0899f892ac4444ae68cce323f259ab3a8e1b52f8f18c9621b3ad73e8af8",
+          "bytes": 846322
+        }
+      ],
+      "tamanho_mm": [
+        1230.0,
+        1230.0
+      ],
+      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90"
+    },
+    {
+      "id": "polyhaven/red_brick",
+      "revisao": 1,
+      "nome": "Tijolo aparente",
+      "categoria": "parede",
+      "fonte": "Poly Haven",
+      "url": "https://polyhaven.com/a/red_brick",
+      "autor": "Rob Tuytel",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-10",
+      "arquivos": [
+        {
+          "caminho": "materiais/polyhaven-red_brick/cor.jpg",
+          "papel": "cor",
+          "sha256": "7a42a3711b03c1d73a30f670307ed9d8900514a4ae9d70351822a152ffb85159",
+          "bytes": 1286411
+        },
+        {
+          "caminho": "materiais/polyhaven-red_brick/miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "bf63999e94659f8671506dd1c0e14d5a2751b69fa056d0fbe49ea12358181bd1",
+          "bytes": 21297
+        },
+        {
+          "caminho": "materiais/polyhaven-red_brick/relevo.jpg",
+          "papel": "relevo",
+          "sha256": "26acd2ba95a7b89bd7e7d7f07928170e11b9eab3d93ed7362ecb99f79c3ff58b",
+          "bytes": 3105948
+        },
+        {
+          "caminho": "materiais/polyhaven-red_brick/rugosidade.jpg",
+          "papel": "rugosidade",
+          "sha256": "e66a27ca2eb145b47d05c00ad5e0a781e661b75ae8775c8dc42d9f0d62dc65a7",
+          "bytes": 149615
+        }
+      ],
+      "tamanho_mm": [
+        1400.0,
+        1400.0
+      ],
+      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90"
+    },
+    {
+      "id": "polyhaven/fabric_pattern_07",
+      "revisao": 1,
+      "nome": "Tecido estampado",
+      "categoria": "tecido",
+      "fonte": "Poly Haven",
+      "url": "https://polyhaven.com/a/fabric_pattern_07",
+      "autor": "Rob Tuytel",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-10",
+      "arquivos": [
+        {
+          "caminho": "materiais/polyhaven-fabric_pattern_07/cor.jpg",
+          "papel": "cor",
+          "sha256": "c9d3073cfabd6a500cfca66abbb6a8f750d83eecb16d227d9a5839e1ec00f6a0",
+          "bytes": 2049483
+        },
+        {
+          "caminho": "materiais/polyhaven-fabric_pattern_07/miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "905d1338e011bebb2e88d5c8a9b8a4a91ed6e2dc17c81539e67719354025225a",
+          "bytes": 38112
+        },
+        {
+          "caminho": "materiais/polyhaven-fabric_pattern_07/relevo.jpg",
+          "papel": "relevo",
+          "sha256": "7129c39675b5c60c3e78bf3e066386a52c5b7cd3371b9f2df943f835c78afede",
+          "bytes": 2671201
+        },
+        {
+          "caminho": "materiais/polyhaven-fabric_pattern_07/rugosidade.jpg",
+          "papel": "rugosidade",
+          "sha256": "19e7c4ecb6dfea0c82a74710c07d68697bb952ea8fd5aff862d384b6dc4672f4",
+          "bytes": 1297498
+        }
+      ],
+      "tamanho_mm": [
+        400.0,
+        400.0
+      ],
+      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90"
+    },
+    {
+      "id": "polyhaven/fabric_pattern_05",
+      "revisao": 1,
+      "nome": "Tecido de algodão",
+      "categoria": "tecido",
+      "fonte": "Poly Haven",
+      "url": "https://polyhaven.com/a/fabric_pattern_05",
+      "autor": "Rob Tuytel",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-10",
+      "arquivos": [
+        {
+          "caminho": "materiais/polyhaven-fabric_pattern_05/cor.jpg",
+          "papel": "cor",
+          "sha256": "92e3a88f9ef51233737cbfd9e98efa0eb48beaeb9f30df29eb027b08fd2a2b31",
+          "bytes": 2372699
+        },
+        {
+          "caminho": "materiais/polyhaven-fabric_pattern_05/miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "c1d152425d36f2fcb24b78732c3533ebb44c4add8e9c62a3ec1e7ef51dd6a998",
+          "bytes": 19093
+        },
+        {
+          "caminho": "materiais/polyhaven-fabric_pattern_05/relevo.jpg",
+          "papel": "relevo",
+          "sha256": "6801da10a524aa10b0e5978ee8a5df078ebe346758c23c748c761f1064bbd3f1",
+          "bytes": 3053969
+        },
+        {
+          "caminho": "materiais/polyhaven-fabric_pattern_05/rugosidade.jpg",
+          "papel": "rugosidade",
+          "sha256": "a40444516f66aca14b42daf266f06e65f6b6693c662dfa95bfa5cb3aaf38e261",
+          "bytes": 1409577
+        }
+      ],
+      "tamanho_mm": [
+        500.0,
+        500.0
+      ],
+      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90"
+    },
+    {
+      "id": "polyhaven/leather_red_02",
+      "revisao": 1,
+      "nome": "Couro vermelho",
+      "categoria": "tecido",
+      "fonte": "Poly Haven",
+      "url": "https://polyhaven.com/a/leather_red_02",
+      "autor": "Rob Tuytel",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-10",
+      "arquivos": [
+        {
+          "caminho": "materiais/polyhaven-leather_red_02/cor.jpg",
+          "papel": "cor",
+          "sha256": "e151bc7d7ed669b72c108a604d1053cfc1a5dcff3c51d595d3395e7283a45384",
+          "bytes": 1974519
+        },
+        {
+          "caminho": "materiais/polyhaven-leather_red_02/miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "e33f81a8107467b0f93a8b2a184f6eb302905ddc3760e5339610a2d7f95ea923",
+          "bytes": 13158
+        },
+        {
+          "caminho": "materiais/polyhaven-leather_red_02/relevo.jpg",
+          "papel": "relevo",
+          "sha256": "cd8d44d9573224f1537d64bc24b0818e08a5663db74d35e752657566c69851ee",
+          "bytes": 3157054
+        },
+        {
+          "caminho": "materiais/polyhaven-leather_red_02/rugosidade.jpg",
+          "papel": "rugosidade",
+          "sha256": "90b6d50cc0d2f3f4f72068837deb5da73f325e9446e0931e3f44a4cf54830c77",
+          "bytes": 1702667
+        }
+      ],
+      "tamanho_mm": [
+        600.0,
+        600.0
+      ],
+      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90"
+    },
+    {
+      "id": "polyhaven/brown_leather",
+      "revisao": 1,
+      "nome": "Couro marrom",
+      "categoria": "tecido",
+      "fonte": "Poly Haven",
+      "url": "https://polyhaven.com/a/brown_leather",
+      "autor": "Rob Tuytel",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-10",
+      "arquivos": [
+        {
+          "caminho": "materiais/polyhaven-brown_leather/cor.jpg",
+          "papel": "cor",
+          "sha256": "1b3cebe6abb62d72792c3e2c02e561881b2d8706019c00dc944b8d1b89bb07f3",
+          "bytes": 1565753
+        },
+        {
+          "caminho": "materiais/polyhaven-brown_leather/miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "4a2ac51c71d17e4de4e6bd2ca0a1a315bb623caa4b0ed3154a9b127d1cdb7eab",
+          "bytes": 11042
+        },
+        {
+          "caminho": "materiais/polyhaven-brown_leather/relevo.jpg",
+          "papel": "relevo",
+          "sha256": "e5d05782b3b61f0e4d312cd9d9b91d397e5b7869bffc2c3ab2f48caed86fe048",
+          "bytes": 3135300
+        },
+        {
+          "caminho": "materiais/polyhaven-brown_leather/rugosidade.jpg",
+          "papel": "rugosidade",
+          "sha256": "a16f65b39cc19002ebc3b3dde965ac2b4f3336caa9f97a2f97cf77152bcea721",
+          "bytes": 2314333
+        }
+      ],
+      "tamanho_mm": [
+        400.0,
+        400.0
+      ],
+      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90"
+    },
+    {
+      "id": "polyhaven/leather_white",
+      "revisao": 1,
+      "nome": "Couro branco",
+      "categoria": "tecido",
+      "fonte": "Poly Haven",
+      "url": "https://polyhaven.com/a/leather_white",
+      "autor": "Rob Tuytel",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-10",
+      "arquivos": [
+        {
+          "caminho": "materiais/polyhaven-leather_white/cor.jpg",
+          "papel": "cor",
+          "sha256": "a92fb8d2a890edcb6ed32a652a47d02ce9f75260dd1f353e99fb440ff3863074",
+          "bytes": 1584614
+        },
+        {
+          "caminho": "materiais/polyhaven-leather_white/miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "3a4189f248d5ff6abc22e9829654a307628675531dde13a5b9d0c7f9eb90c17c",
+          "bytes": 6748
+        },
+        {
+          "caminho": "materiais/polyhaven-leather_white/relevo.jpg",
+          "papel": "relevo",
+          "sha256": "98ab08b83c1d28e87d95ec58d7ebf70bd876357ffdc86070c130f8c7ebcfb102",
+          "bytes": 1940010
+        },
+        {
+          "caminho": "materiais/polyhaven-leather_white/rugosidade.jpg",
+          "papel": "rugosidade",
+          "sha256": "d50c188a3972c791fa9e208f8fa2909072b9270e3888467cefacebc572510971",
+          "bytes": 1463123
+        }
+      ],
+      "tamanho_mm": [
+        300.0,
+        300.0
+      ],
+      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90"
+    },
+    {
+      "id": "polyhaven/denim_fabric",
+      "revisao": 1,
+      "nome": "Jeans",
+      "categoria": "tecido",
+      "fonte": "Poly Haven",
+      "url": "https://polyhaven.com/a/denim_fabric",
+      "autor": "Rob Tuytel",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-10",
+      "arquivos": [
+        {
+          "caminho": "materiais/polyhaven-denim_fabric/cor.jpg",
+          "papel": "cor",
+          "sha256": "0b07879dfe18f0aeacf2cd9258589b8eeba86ddf977ee92c0c38e56edb94f0aa",
+          "bytes": 3216628
+        },
+        {
+          "caminho": "materiais/polyhaven-denim_fabric/miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "4e0170731d5baa3d93a15dcd2df17e4462033250288d7ca95ca7435cc3d460fa",
+          "bytes": 15840
+        },
+        {
+          "caminho": "materiais/polyhaven-denim_fabric/relevo.jpg",
+          "papel": "relevo",
+          "sha256": "4faf460675c99f8b971c8d4263e0f74c0d97cacf579cae537377a1800fa4b0e4",
+          "bytes": 2171896
+        },
+        {
+          "caminho": "materiais/polyhaven-denim_fabric/rugosidade.jpg",
+          "papel": "rugosidade",
+          "sha256": "2992dd2972733ee24e84b31b8fe91cc388ac84fbfdbce066dc8aa96fce65b7e7",
+          "bytes": 1737930
+        }
+      ],
+      "tamanho_mm": [
+        100.0,
+        100.0
+      ],
+      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90"
+    },
+    {
+      "id": "polyhaven/velour_velvet",
+      "revisao": 1,
+      "nome": "Veludo",
+      "categoria": "tecido",
+      "fonte": "Poly Haven",
+      "url": "https://polyhaven.com/a/velour_velvet",
+      "autor": "colormass, Rico Cilliers",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-10",
+      "arquivos": [
+        {
+          "caminho": "materiais/polyhaven-velour_velvet/cor.jpg",
+          "papel": "cor",
+          "sha256": "b68fdb70d4b6ace263008812b4856a32a1cb33515c0b6304c50005bd06c17ab6",
+          "bytes": 1309037
+        },
+        {
+          "caminho": "materiais/polyhaven-velour_velvet/miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "a83c719ce07216f14f34c41dfaa2ca977891dcfdbb105f5f89d39fcf1a28a44c",
+          "bytes": 6498
+        },
+        {
+          "caminho": "materiais/polyhaven-velour_velvet/relevo.jpg",
+          "papel": "relevo",
+          "sha256": "6415a0591949aa051cff2e474a27db280372899a2df5998103830f00c6b2f724",
+          "bytes": 1621655
+        },
+        {
+          "caminho": "materiais/polyhaven-velour_velvet/rugosidade.jpg",
+          "papel": "rugosidade",
+          "sha256": "b2501a8aa5ef886af2b9e867e66d7f187d3c051e8a0a630e530dfb7ee74a419c",
+          "bytes": 1987364
+        }
+      ],
+      "tamanho_mm": [
+        284.2,
+        273.5
+      ],
+      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90"
+    },
+    {
+      "id": "polyhaven/rough_linen",
+      "revisao": 1,
+      "nome": "Linho",
+      "categoria": "tecido",
+      "fonte": "Poly Haven",
+      "url": "https://polyhaven.com/a/rough_linen",
+      "autor": "colormass, Rico Cilliers",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-10",
+      "arquivos": [
+        {
+          "caminho": "materiais/polyhaven-rough_linen/cor.jpg",
+          "papel": "cor",
+          "sha256": "38cb4fde42132e2612f7060683e767bbce76a0f95a460fcc429ea5eb4323a553",
+          "bytes": 1529810
+        },
+        {
+          "caminho": "materiais/polyhaven-rough_linen/miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "16bc2b5667727901bd9a509c2aeb8fa62536a8140ae2e4b4dee71569e6290ddc",
+          "bytes": 5072
+        },
+        {
+          "caminho": "materiais/polyhaven-rough_linen/relevo.jpg",
+          "papel": "relevo",
+          "sha256": "c86fa9ad01424f20d798d1336bc87607940e2c1cc34e5683d9cd6f476971dbe9",
+          "bytes": 2693771
+        },
+        {
+          "caminho": "materiais/polyhaven-rough_linen/rugosidade.jpg",
+          "papel": "rugosidade",
+          "sha256": "d74d3877235d6e597e80e91b4f921c00ee18a3c2e91d46a3a48dd513ec2481cb",
+          "bytes": 2327690
+        }
+      ],
+      "tamanho_mm": [
+        270.7,
+        271.3
+      ],
+      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90"
+    },
+    {
+      "id": "polyhaven/metal_plate_02",
+      "revisao": 1,
+      "nome": "Chapa metálica",
+      "categoria": "metal",
+      "fonte": "Poly Haven",
+      "url": "https://polyhaven.com/a/metal_plate_02",
+      "autor": "Rob Tuytel",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-10",
+      "arquivos": [
+        {
+          "caminho": "materiais/polyhaven-metal_plate_02/cor.jpg",
+          "papel": "cor",
+          "sha256": "0dff4507d830512bbe384436d27e097de6bd6b65bc7e35f3713fc0f26d25abd4",
+          "bytes": 993647
+        },
+        {
+          "caminho": "materiais/polyhaven-metal_plate_02/miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "37141f3cc773ef330d79dba85688d5ee1e294b032fcae835f332f4e3027293e2",
+          "bytes": 11878
+        },
+        {
+          "caminho": "materiais/polyhaven-metal_plate_02/relevo.jpg",
+          "papel": "relevo",
+          "sha256": "5abe0c81e02643c756db77b08854901d3a5510826ac5317bff521c6338305fb1",
+          "bytes": 404138
+        },
+        {
+          "caminho": "materiais/polyhaven-metal_plate_02/rugosidade.jpg",
+          "papel": "rugosidade",
+          "sha256": "f7c618e8ad2f096ebba345ada598ec15d6019e97b03e26f635344a66700fddba",
+          "bytes": 1901620
+        }
+      ],
+      "tamanho_mm": [
+        2000.0,
+        2000.0
+      ],
+      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90"
+    },
+    {
+      "id": "ambientcg/Wood099",
+      "revisao": 1,
+      "nome": "Madeira com desenho",
+      "categoria": "madeira",
+      "fonte": "ambientCG",
+      "url": "https://ambientcg.com/a/Wood099",
+      "autor": "ambientCG",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-10",
+      "arquivos": [
+        {
+          "caminho": "materiais/ambientcg-wood099/cor.jpg",
+          "papel": "cor",
+          "sha256": "cdb23116547478d608bafbd2886d21ad3dd40424683a075d2b414530c6eaf7ea",
+          "bytes": 321531
+        },
+        {
+          "caminho": "materiais/ambientcg-wood099/miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "5414aa09410ecd356e6dfb98b5812ebb77826d8ba4affc9fda2646369042fb6a",
+          "bytes": 7328
+        },
+        {
+          "caminho": "materiais/ambientcg-wood099/relevo.jpg",
+          "papel": "relevo",
+          "sha256": "92df1b0fafb19256ba0ce5d67360abb5756410c79bff6987416742dc0043b11b",
+          "bytes": 216887
+        },
+        {
+          "caminho": "materiais/ambientcg-wood099/rugosidade.jpg",
+          "papel": "rugosidade",
+          "sha256": "767487f9653ed2e89a4a68a086f36e70f868b436b40bfe93b806fb49e481c7f2",
+          "bytes": 271850
+        }
+      ],
+      "tamanho_mm": [
+        1000.0,
+        1000.0
+      ],
+      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90; tamanho físico estimado pela categoria (a fonte não informa)"
+    },
+    {
+      "id": "ambientcg/Wood098",
+      "revisao": 1,
+      "nome": "Madeira com nós",
+      "categoria": "madeira",
+      "fonte": "ambientCG",
+      "url": "https://ambientcg.com/a/Wood098",
+      "autor": "ambientCG",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-10",
+      "arquivos": [
+        {
+          "caminho": "materiais/ambientcg-wood098/cor.jpg",
+          "papel": "cor",
+          "sha256": "b55a88765e5be2e99eebc2ca04068cae79d2ad3388967d9b6b82df46c093fd22",
+          "bytes": 745221
+        },
+        {
+          "caminho": "materiais/ambientcg-wood098/miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "e8272d887352a24a003a2f7b14bd1bc775304ffcdc7d8c9a710649ab95852eb7",
+          "bytes": 9735
+        },
+        {
+          "caminho": "materiais/ambientcg-wood098/relevo.jpg",
+          "papel": "relevo",
+          "sha256": "7b1b259b535e522e7b31e03b384ec0992e8fd95cf6472801f4e9fb71ba847d5f",
+          "bytes": 684989
+        },
+        {
+          "caminho": "materiais/ambientcg-wood098/rugosidade.jpg",
+          "papel": "rugosidade",
+          "sha256": "d2be204c1c3d1cab76531078e9a200d0aa2f89d01fa65966ec0fcd2cfbd173b9",
+          "bytes": 962227
+        }
+      ],
+      "tamanho_mm": [
+        1000.0,
+        1000.0
+      ],
+      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90; tamanho físico estimado pela categoria (a fonte não informa)"
+    },
+    {
+      "id": "ambientcg/Wood097",
+      "revisao": 1,
+      "nome": "Madeira lisa",
+      "categoria": "madeira",
+      "fonte": "ambientCG",
+      "url": "https://ambientcg.com/a/Wood097",
+      "autor": "ambientCG",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-10",
+      "arquivos": [
+        {
+          "caminho": "materiais/ambientcg-wood097/cor.jpg",
+          "papel": "cor",
+          "sha256": "046a932ce9ef2ed6c463ace98cc009bedf7138c0b0d0cf2553f7e3a2045fae95",
+          "bytes": 722177
+        },
+        {
+          "caminho": "materiais/ambientcg-wood097/miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "68f6093a4b8c1ad553cda18ab409f0a82d9fca4d7114f3856c8558b291f50eb6",
+          "bytes": 8900
+        },
+        {
+          "caminho": "materiais/ambientcg-wood097/relevo.jpg",
+          "papel": "relevo",
+          "sha256": "c204e564a235b00b43e22cf0d2f0fdfb4b87a5b6738d5340a5c8e02a42d7b114",
+          "bytes": 640896
+        },
+        {
+          "caminho": "materiais/ambientcg-wood097/rugosidade.jpg",
+          "papel": "rugosidade",
+          "sha256": "87067807fb7349ceda21baa771d8355a2d4e6dbeb4d9d7e7475942caa25ff3c6",
+          "bytes": 509938
+        }
+      ],
+      "tamanho_mm": [
+        1000.0,
+        1000.0
+      ],
+      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90; tamanho físico estimado pela categoria (a fonte não informa)"
+    },
+    {
+      "id": "ambientcg/Wood096",
+      "revisao": 1,
+      "nome": "Madeira bege natural",
+      "categoria": "madeira",
+      "fonte": "ambientCG",
+      "url": "https://ambientcg.com/a/Wood096",
+      "autor": "ambientCG",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-10",
+      "arquivos": [
+        {
+          "caminho": "materiais/ambientcg-wood096/cor.jpg",
+          "papel": "cor",
+          "sha256": "7e286f43fe17a7e0cc890b7e56a9c947a680ce7d690b988edf11781b5a452291",
+          "bytes": 733082
+        },
+        {
+          "caminho": "materiais/ambientcg-wood096/miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "124cccd550fdf12daafda12baf6858b18efe94d0b8b18121ad49c1b8ad7dcde2",
+          "bytes": 10275
+        },
+        {
+          "caminho": "materiais/ambientcg-wood096/relevo.jpg",
+          "papel": "relevo",
+          "sha256": "0725290fa6c53d8f80f3951463699c0c9041de7ff2ac46813d063a6d0bb1b7ba",
+          "bytes": 1275966
+        },
+        {
+          "caminho": "materiais/ambientcg-wood096/rugosidade.jpg",
+          "papel": "rugosidade",
+          "sha256": "ae6c5d7ca692983afc72be5158a7963ba5cd3fc45974978e799967344af9255c",
+          "bytes": 1237378
+        }
+      ],
+      "tamanho_mm": [
+        500.0,
+        500.0
+      ],
+      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90"
+    },
+    {
+      "id": "ambientcg/Wood095",
+      "revisao": 1,
+      "nome": "Madeira clara minimalista",
+      "categoria": "madeira",
+      "fonte": "ambientCG",
+      "url": "https://ambientcg.com/a/Wood095",
+      "autor": "ambientCG",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-10",
+      "arquivos": [
+        {
+          "caminho": "materiais/ambientcg-wood095/cor.jpg",
+          "papel": "cor",
+          "sha256": "0fa9c80969bd27bb88031d921d4ef2aa66e100f1a22a541140df2401b122affc",
+          "bytes": 466792
+        },
+        {
+          "caminho": "materiais/ambientcg-wood095/miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "30527ce97d5ebf42ea5c30766c06dcd6bd2ec21cb16eb4064ca73a4ac306aca9",
+          "bytes": 4640
+        },
+        {
+          "caminho": "materiais/ambientcg-wood095/relevo.jpg",
+          "papel": "relevo",
+          "sha256": "8832c22ba874791f7921d92a20fdf59db643ae611cc7edf8c599daf6e686b389",
+          "bytes": 1492993
+        },
+        {
+          "caminho": "materiais/ambientcg-wood095/rugosidade.jpg",
+          "papel": "rugosidade",
+          "sha256": "fd005fd6e5b65e800c8a877b232391796e4e64c79e3d4d31b388fd58ffdb3c3a",
+          "bytes": 361164
+        }
+      ],
+      "tamanho_mm": [
+        1000.0,
+        1000.0
+      ],
+      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90; tamanho físico estimado pela categoria (a fonte não informa)"
+    },
+    {
+      "id": "ambientcg/Wood094",
+      "revisao": 1,
+      "nome": "Madeira marrom lisa",
+      "categoria": "madeira",
+      "fonte": "ambientCG",
+      "url": "https://ambientcg.com/a/Wood094",
+      "autor": "ambientCG",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-10",
+      "arquivos": [
+        {
+          "caminho": "materiais/ambientcg-wood094/cor.jpg",
+          "papel": "cor",
+          "sha256": "5313eaeb3749fc5f57f9d8ca5d05eb556f12d5b4ad0fda66e8515c6083ae133c",
+          "bytes": 727002
+        },
+        {
+          "caminho": "materiais/ambientcg-wood094/miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "8645089fa0ed354705ef097ab8dfa944844c946cd205429781a19363fa758f63",
+          "bytes": 8896
+        },
+        {
+          "caminho": "materiais/ambientcg-wood094/relevo.jpg",
+          "papel": "relevo",
+          "sha256": "c580a4cd286b18d05f76ac8a5ca2688feb0a08729bee555327cc8aa0170ff95d",
+          "bytes": 586648
+        },
+        {
+          "caminho": "materiais/ambientcg-wood094/rugosidade.jpg",
+          "papel": "rugosidade",
+          "sha256": "a6db8abb2a831190d8fd0541c628d72f8b39a919acf4f2e6f77db3ecb38d5ace",
+          "bytes": 232146
+        }
+      ],
+      "tamanho_mm": [
+        1000.0,
+        1000.0
+      ],
+      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90; tamanho físico estimado pela categoria (a fonte não informa)"
+    },
+    {
+      "id": "ambientcg/Wood092",
+      "revisao": 1,
+      "nome": "Madeira alaranjada fina",
+      "categoria": "madeira",
+      "fonte": "ambientCG",
+      "url": "https://ambientcg.com/a/Wood092",
+      "autor": "ambientCG",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-10",
+      "arquivos": [
+        {
+          "caminho": "materiais/ambientcg-wood092/cor.jpg",
+          "papel": "cor",
+          "sha256": "5602aa2b114dd3b0226f1a26d63db3908ccc6cadea5de0758354f9e834f96461",
+          "bytes": 730012
+        },
+        {
+          "caminho": "materiais/ambientcg-wood092/miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "025eceb04c6fbd54629bac5bf7c84edf91f9c29868f01ba0768747cd90c8e3b3",
+          "bytes": 8666
+        },
+        {
+          "caminho": "materiais/ambientcg-wood092/relevo.jpg",
+          "papel": "relevo",
+          "sha256": "3ad918c9cde57d7fd85ffe25bdeb2aed59979e058e833b7994b3ca752072855b",
+          "bytes": 1313377
+        },
+        {
+          "caminho": "materiais/ambientcg-wood092/rugosidade.jpg",
+          "papel": "rugosidade",
+          "sha256": "f04432b9b81bff0ca901bc86905dbb664bc2d6ac3bce8c6b5577b6ba0a609445",
+          "bytes": 476466
+        }
+      ],
+      "tamanho_mm": [
+        800.0,
+        800.0
+      ],
+      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90"
+    },
+    {
+      "id": "ambientcg/Wood051",
+      "revisao": 1,
+      "nome": "Madeira café",
+      "categoria": "madeira",
+      "fonte": "ambientCG",
+      "url": "https://ambientcg.com/a/Wood051",
+      "autor": "ambientCG",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-10",
+      "arquivos": [
+        {
+          "caminho": "materiais/ambientcg-wood051/cor.jpg",
+          "papel": "cor",
+          "sha256": "8e9ca28d349e6ec1f15bb04a340abead2810757dcf2883c3bdaef077ff216868",
+          "bytes": 734328
+        },
+        {
+          "caminho": "materiais/ambientcg-wood051/miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "eed33498459e01f10fa837a375822399334febee2a21601499bc19830d46b659",
+          "bytes": 11482
+        },
+        {
+          "caminho": "materiais/ambientcg-wood051/relevo.jpg",
+          "papel": "relevo",
+          "sha256": "82d6a5d2650d0d621170e3a6dfad1924652eeb4d03cd617d36e918b5f6f8cab4",
+          "bytes": 2864234
+        },
+        {
+          "caminho": "materiais/ambientcg-wood051/rugosidade.jpg",
+          "papel": "rugosidade",
+          "sha256": "293c8509b0d8033dae1caf2fae19e8f4074da675e2dfb6d7d2e35fa1db3f9594",
+          "bytes": 1291994
+        }
+      ],
+      "tamanho_mm": [
+        800.0,
+        800.0
+      ],
+      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90"
+    },
+    {
+      "id": "ambientcg/Wood049",
+      "revisao": 1,
+      "nome": "Madeira de móvel, veio horizontal",
+      "categoria": "madeira",
+      "fonte": "ambientCG",
+      "url": "https://ambientcg.com/a/Wood049",
+      "autor": "ambientCG",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-10",
+      "arquivos": [
+        {
+          "caminho": "materiais/ambientcg-wood049/cor.jpg",
+          "papel": "cor",
+          "sha256": "afb4afc110309618b0f43f507cb151fe0283a353aa68d75930808ba9cdb970be",
+          "bytes": 879872
+        },
+        {
+          "caminho": "materiais/ambientcg-wood049/miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "7ec0a82ff2cde83ccfdb50a934b0fe918838ded0cd0230646480b83de55a1d6e",
+          "bytes": 13529
+        },
+        {
+          "caminho": "materiais/ambientcg-wood049/relevo.jpg",
+          "papel": "relevo",
+          "sha256": "f72f1048ba93514c82aeb96a83d1cee91b500b63270f7346d1d9cd7dbd4ebced",
+          "bytes": 2713984
+        },
+        {
+          "caminho": "materiais/ambientcg-wood049/rugosidade.jpg",
+          "papel": "rugosidade",
+          "sha256": "70bdc79f190fc2c813ca1f6be582a4d2f887558f95bd1cdfcd2ac161a0fcd6bb",
+          "bytes": 1397665
+        }
+      ],
+      "tamanho_mm": [
+        800.0,
+        800.0
+      ],
+      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90"
+    },
+    {
+      "id": "ambientcg/Wood066",
+      "revisao": 1,
+      "nome": "Madeira marrom",
+      "categoria": "madeira",
+      "fonte": "ambientCG",
+      "url": "https://ambientcg.com/a/Wood066",
+      "autor": "ambientCG",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-10",
+      "arquivos": [
+        {
+          "caminho": "materiais/ambientcg-wood066/cor.jpg",
+          "papel": "cor",
+          "sha256": "2801dd18231f0ea966f3ca4506e104abd8794df372fe8b1a365c2c2dfb73501b",
+          "bytes": 2098998
+        },
+        {
+          "caminho": "materiais/ambientcg-wood066/miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "873151067bc4a53acfd983a926abdff6283561ff2f6f001a480de321168c0ac3",
+          "bytes": 16364
+        },
+        {
+          "caminho": "materiais/ambientcg-wood066/relevo.jpg",
+          "papel": "relevo",
+          "sha256": "6e6137c86dc08ccdf726df20f9dddf476a9eb0407c547d4503ae3d81078f7fdf",
+          "bytes": 1462944
+        },
+        {
+          "caminho": "materiais/ambientcg-wood066/rugosidade.jpg",
+          "papel": "rugosidade",
+          "sha256": "f28bf0fa8dfc92ed321d88e0088243cf3844317a30c1100831fac6382b74b473",
+          "bytes": 515653
+        }
+      ],
+      "tamanho_mm": [
+        400.0,
+        400.0
+      ],
+      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90"
+    },
+    {
+      "id": "ambientcg/PaintedWood008C",
+      "revisao": 1,
+      "nome": "Madeira pintada escura",
+      "categoria": "madeira",
+      "fonte": "ambientCG",
+      "url": "https://ambientcg.com/a/PaintedWood008C",
+      "autor": "ambientCG",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-10",
+      "arquivos": [
+        {
+          "caminho": "materiais/ambientcg-paintedwood008c/cor.jpg",
+          "papel": "cor",
+          "sha256": "4cdda3bdf697137b0f13b167797a65ba3d5b84feece1d68c7cdf6a8a971fe835",
+          "bytes": 1247001
+        },
+        {
+          "caminho": "materiais/ambientcg-paintedwood008c/miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "676a8ee09ca314f565dd10b1bdd693c061408641f84fdedeffa3302dd0e1c0f1",
+          "bytes": 13697
+        },
+        {
+          "caminho": "materiais/ambientcg-paintedwood008c/relevo.jpg",
+          "papel": "relevo",
+          "sha256": "63150d73335e46f6e74bb8ad106961dd33a1f669e50ced286d1d0de922c1f93b",
+          "bytes": 4135114
+        },
+        {
+          "caminho": "materiais/ambientcg-paintedwood008c/rugosidade.jpg",
+          "papel": "rugosidade",
+          "sha256": "8ab8b92cc0c126babc47ed03217457d11291e0c6d89a694a1eb070e913ae2b50",
+          "bytes": 725805
+        }
+      ],
+      "tamanho_mm": [
+        1000.0,
+        1000.0
+      ],
+      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90; tamanho físico estimado pela categoria (a fonte não informa)"
+    },
+    {
+      "id": "ambientcg/PaintedWood006C",
+      "revisao": 1,
+      "nome": "Madeira pintada bege",
+      "categoria": "madeira",
+      "fonte": "ambientCG",
+      "url": "https://ambientcg.com/a/PaintedWood006C",
+      "autor": "ambientCG",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-10",
+      "arquivos": [
+        {
+          "caminho": "materiais/ambientcg-paintedwood006c/cor.jpg",
+          "papel": "cor",
+          "sha256": "f7c4a95b80023011d415e4b80b8d6042404978d755bdb39910fcbdccdaed4c2a",
+          "bytes": 1261879
+        },
+        {
+          "caminho": "materiais/ambientcg-paintedwood006c/miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "706b3f36f6acd23a77b8a37e6f628179902c6a1faf22b9852a0a2cf80640ce56",
+          "bytes": 14064
+        },
+        {
+          "caminho": "materiais/ambientcg-paintedwood006c/relevo.jpg",
+          "papel": "relevo",
+          "sha256": "f00b07074e3c61530f9f093816cfd23cc8443f3c5f0da876bbd2e0d9bdd5f094",
+          "bytes": 3847607
+        },
+        {
+          "caminho": "materiais/ambientcg-paintedwood006c/rugosidade.jpg",
+          "papel": "rugosidade",
+          "sha256": "5573aad8d6c47f31c2e67ecf4e2db0bbc189b205722ebcf6193c135a73623217",
+          "bytes": 718340
+        }
+      ],
+      "tamanho_mm": [
+        1000.0,
+        1000.0
+      ],
+      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90; tamanho físico estimado pela categoria (a fonte não informa)"
+    },
+    {
+      "id": "ambientcg/Chipboard004",
+      "revisao": 1,
+      "nome": "Aglomerado",
+      "categoria": "madeira",
+      "fonte": "ambientCG",
+      "url": "https://ambientcg.com/a/Chipboard004",
+      "autor": "ambientCG",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-10",
+      "arquivos": [
+        {
+          "caminho": "materiais/ambientcg-chipboard004/cor.jpg",
+          "papel": "cor",
+          "sha256": "50868fc393a5f86270612834d492f6bd5062602a648759c02e164c3de1c8eb24",
+          "bytes": 1395504
+        },
+        {
+          "caminho": "materiais/ambientcg-chipboard004/miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "e0104a7d5918f592c4c76f90409cb84af9262591ad8d4091a20e566edb779cac",
+          "bytes": 21485
+        },
+        {
+          "caminho": "materiais/ambientcg-chipboard004/relevo.jpg",
+          "papel": "relevo",
+          "sha256": "97f299466fb48e35003fe92ab5be36dce7acd46d3c5ad7474880d7ee483a537a",
+          "bytes": 4940312
+        },
+        {
+          "caminho": "materiais/ambientcg-chipboard004/rugosidade.jpg",
+          "papel": "rugosidade",
+          "sha256": "930a7c5a5b2e9cf4a8a6fd4fb580797c3eacba67b7e5f72a0ab77baf833322ca",
+          "bytes": 725522
+        }
+      ],
+      "tamanho_mm": [
+        1000.0,
+        1000.0
+      ],
+      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90; tamanho físico estimado pela categoria (a fonte não informa)"
+    },
+    {
+      "id": "ambientcg/Chipboard005",
+      "revisao": 1,
+      "nome": "Aglomerado grosso",
+      "categoria": "madeira",
+      "fonte": "ambientCG",
+      "url": "https://ambientcg.com/a/Chipboard005",
+      "autor": "ambientCG",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-10",
+      "arquivos": [
+        {
+          "caminho": "materiais/ambientcg-chipboard005/cor.jpg",
+          "papel": "cor",
+          "sha256": "cb8b9d27432c7d16be63825129977e41d0e7f542c8f2c9609f2f6be5c5ebf804",
+          "bytes": 1281235
+        },
+        {
+          "caminho": "materiais/ambientcg-chipboard005/miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "2970474e6c37e4f6409494f131a5b22efec36e48846e752651d3b4d659140f4d",
+          "bytes": 16868
+        },
+        {
+          "caminho": "materiais/ambientcg-chipboard005/relevo.jpg",
+          "papel": "relevo",
+          "sha256": "fc196bd9551d8ba3a5c32e258cc99b1a9aa433e8b44b032133c8d2faf2467abb",
+          "bytes": 4845810
+        },
+        {
+          "caminho": "materiais/ambientcg-chipboard005/rugosidade.jpg",
+          "papel": "rugosidade",
+          "sha256": "01303bee0a30b53d069a4e9ea2ea1f13bec46d45993198ec4af610ffdc471901",
+          "bytes": 637634
+        }
+      ],
+      "tamanho_mm": [
+        1000.0,
+        1000.0
+      ],
+      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90; tamanho físico estimado pela categoria (a fonte não informa)"
+    },
+    {
+      "id": "ambientcg/Cork003",
+      "revisao": 1,
+      "nome": "Cortiça",
+      "categoria": "madeira",
+      "fonte": "ambientCG",
+      "url": "https://ambientcg.com/a/Cork003",
+      "autor": "ambientCG",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-10",
+      "arquivos": [
+        {
+          "caminho": "materiais/ambientcg-cork003/cor.jpg",
+          "papel": "cor",
+          "sha256": "79f54a1dc4c695bf9f9d68cb403948c1af0e43a91acb62f1a021b79e758eb058",
+          "bytes": 1390768
+        },
+        {
+          "caminho": "materiais/ambientcg-cork003/miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "9349a30ae20b4ff69b7aa65d1299e5163d61ecd35143e1a3c0e9b97d0163e03a",
+          "bytes": 25590
+        },
+        {
+          "caminho": "materiais/ambientcg-cork003/relevo.jpg",
+          "papel": "relevo",
+          "sha256": "c5d3f8dfd5677f2bd4b7f812fcfca0b3c2d8aa2929d6167127a20b6f42b750d5",
+          "bytes": 3089202
+        },
+        {
+          "caminho": "materiais/ambientcg-cork003/rugosidade.jpg",
+          "papel": "rugosidade",
+          "sha256": "438bec81ee55072d231f9479cb196ddcdea16946a49bbe0e0d73cd58f0a8dc2a",
+          "bytes": 477162
+        }
+      ],
+      "tamanho_mm": [
+        1000.0,
+        1000.0
+      ],
+      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90; tamanho físico estimado pela categoria (a fonte não informa)"
+    },
+    {
+      "id": "ambientcg/WoodFloor051",
+      "revisao": 1,
+      "nome": "Assoalho claro",
+      "categoria": "piso",
+      "fonte": "ambientCG",
+      "url": "https://ambientcg.com/a/WoodFloor051",
+      "autor": "ambientCG",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-10",
+      "arquivos": [
+        {
+          "caminho": "materiais/ambientcg-woodfloor051/cor.jpg",
+          "papel": "cor",
+          "sha256": "6f57dac35fdaa6596abe94598233f8e4ac4aaad933a0709bd3fe1f19b70d2746",
+          "bytes": 985942
+        },
+        {
+          "caminho": "materiais/ambientcg-woodfloor051/miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "00b7686c72af3ef0bccc165e8f03696c1ae609947094396f353fafee6867eac6",
+          "bytes": 11946
+        },
+        {
+          "caminho": "materiais/ambientcg-woodfloor051/relevo.jpg",
+          "papel": "relevo",
+          "sha256": "5858e51cbb9ae9d009d4b7a7a94df2233453d79682d0efc6bdb23b5fc96a4473",
+          "bytes": 1181221
+        },
+        {
+          "caminho": "materiais/ambientcg-woodfloor051/rugosidade.jpg",
+          "papel": "rugosidade",
+          "sha256": "35d5dc98046219527b63c019b84b9c5b863c6fc3cd989f4f3dea52f4e3deed46",
+          "bytes": 607264
+        }
+      ],
+      "tamanho_mm": [
+        1800.0,
+        1800.0
+      ],
+      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90"
+    },
+    {
+      "id": "ambientcg/WoodFloor064",
+      "revisao": 1,
+      "nome": "Parquete escuro",
+      "categoria": "piso",
+      "fonte": "ambientCG",
+      "url": "https://ambientcg.com/a/WoodFloor064",
+      "autor": "ambientCG",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-10",
+      "arquivos": [
+        {
+          "caminho": "materiais/ambientcg-woodfloor064/cor.jpg",
+          "papel": "cor",
+          "sha256": "551643cf651ce40b383741fe537731447160da211bfe61377b78506d21260cfe",
+          "bytes": 743607
+        },
+        {
+          "caminho": "materiais/ambientcg-woodfloor064/miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "f79c78bbb9cdcf256bdd4d45a408958d291280eee617c95a855cb31b387db721",
+          "bytes": 10868
+        },
+        {
+          "caminho": "materiais/ambientcg-woodfloor064/relevo.jpg",
+          "papel": "relevo",
+          "sha256": "9e7859f601f7df5fe34c4e1db8bb661b03abf002a40aea85f2ce1ae0cd1f014a",
+          "bytes": 594817
+        },
+        {
+          "caminho": "materiais/ambientcg-woodfloor064/rugosidade.jpg",
+          "papel": "rugosidade",
+          "sha256": "a6ce3c351b0cd82cad92f0c1a5b0948ded7b2d7df0a0dcc0051eea14e09dd4b5",
+          "bytes": 458242
+        }
+      ],
+      "tamanho_mm": [
+        2000.0,
+        2000.0
+      ],
+      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90; tamanho físico estimado pela categoria (a fonte não informa)"
+    },
+    {
+      "id": "ambientcg/WoodFloor070",
+      "revisao": 1,
+      "nome": "Assoalho bege",
+      "categoria": "piso",
+      "fonte": "ambientCG",
+      "url": "https://ambientcg.com/a/WoodFloor070",
+      "autor": "ambientCG",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-10",
+      "arquivos": [
+        {
+          "caminho": "materiais/ambientcg-woodfloor070/cor.jpg",
+          "papel": "cor",
+          "sha256": "35d4f0a30a5ce72b27bbb9ac61463b87789857220dbd8e3ffbabb15cf03fa5c5",
+          "bytes": 916478
+        },
+        {
+          "caminho": "materiais/ambientcg-woodfloor070/miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "d4f0ec520c7b65d0bd5bee6f5e0b4e08143095b490d95f21fb41c89052e96071",
+          "bytes": 13318
+        },
+        {
+          "caminho": "materiais/ambientcg-woodfloor070/relevo.jpg",
+          "papel": "relevo",
+          "sha256": "c6b907d3757d9c076fe656666076c5e6e30c2ab574ff0b04fee4d4efd09ea402",
+          "bytes": 476510
+        },
+        {
+          "caminho": "materiais/ambientcg-woodfloor070/rugosidade.jpg",
+          "papel": "rugosidade",
+          "sha256": "702010ddb8bb7b31dce754a482949c2a2f09d49fcdcd7cd8c3909087952c0aaf",
+          "bytes": 707961
+        }
+      ],
+      "tamanho_mm": [
+        2000.0,
+        2000.0
+      ],
+      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90; tamanho físico estimado pela categoria (a fonte não informa)"
+    },
+    {
+      "id": "ambientcg/WoodFloor043",
+      "revisao": 1,
+      "nome": "Parquete",
+      "categoria": "piso",
+      "fonte": "ambientCG",
+      "url": "https://ambientcg.com/a/WoodFloor043",
+      "autor": "ambientCG",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-10",
+      "arquivos": [
+        {
+          "caminho": "materiais/ambientcg-woodfloor043/cor.jpg",
+          "papel": "cor",
+          "sha256": "85030bef7d9ea538fe89da0eb3a59c774c5de341f46226c574cf98e8733fe6d0",
+          "bytes": 714570
+        },
+        {
+          "caminho": "materiais/ambientcg-woodfloor043/miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "71bb10befd9cacaf8f117a46394e10d63f29480642eba67cfd828feb4e325733",
+          "bytes": 7643
+        },
+        {
+          "caminho": "materiais/ambientcg-woodfloor043/relevo.jpg",
+          "papel": "relevo",
+          "sha256": "7a6da69a2d0ab6e41153f67d8df44d1911ce1400553509c96aeee0fbb603ab99",
+          "bytes": 572430
+        },
+        {
+          "caminho": "materiais/ambientcg-woodfloor043/rugosidade.jpg",
+          "papel": "rugosidade",
+          "sha256": "08ce39ec85b982bcc43c1b9bdb36360b95d162dfcab828b0208e33b7119f1c49",
+          "bytes": 282217
+        }
+      ],
+      "tamanho_mm": [
+        1300.0,
+        650.0
+      ],
+      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90"
+    },
+    {
+      "id": "ambientcg/WoodFloor040",
+      "revisao": 1,
+      "nome": "Parquete em tacos",
+      "categoria": "piso",
+      "fonte": "ambientCG",
+      "url": "https://ambientcg.com/a/WoodFloor040",
+      "autor": "ambientCG",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-10",
+      "arquivos": [
+        {
+          "caminho": "materiais/ambientcg-woodfloor040/cor.jpg",
+          "papel": "cor",
+          "sha256": "6beaccef359971499887c49a88b490b6622a7801753b0e803c806a93f51b4b75",
+          "bytes": 971662
+        },
+        {
+          "caminho": "materiais/ambientcg-woodfloor040/miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "6893cde5d7a99dc491bb30eefc8573cfbb4a7a84c81edff470f629c7d40ba4a9",
+          "bytes": 11425
+        },
+        {
+          "caminho": "materiais/ambientcg-woodfloor040/relevo.jpg",
+          "papel": "relevo",
+          "sha256": "879c13aa722ad47a435ad0074705769bb5b630675f068cd95a6bf9900105cca4",
+          "bytes": 2066716
+        },
+        {
+          "caminho": "materiais/ambientcg-woodfloor040/rugosidade.jpg",
+          "papel": "rugosidade",
+          "sha256": "ede8dbca94541be450b727f1f5a5d4c8cfaff4b8c32071c371d09d112523480d",
+          "bytes": 438894
+        }
+      ],
+      "tamanho_mm": [
+        1900.0,
+        1900.0
+      ],
+      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90"
+    },
+    {
+      "id": "ambientcg/WoodFloor062",
+      "revisao": 1,
+      "nome": "Parquete bege",
+      "categoria": "piso",
+      "fonte": "ambientCG",
+      "url": "https://ambientcg.com/a/WoodFloor062",
+      "autor": "ambientCG",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-10",
+      "arquivos": [
+        {
+          "caminho": "materiais/ambientcg-woodfloor062/cor.jpg",
+          "papel": "cor",
+          "sha256": "bbc107034c7cf664b83a8ce9d6376617022251e5fc2a29a802c2877dc4ceb1e7",
+          "bytes": 788969
+        },
+        {
+          "caminho": "materiais/ambientcg-woodfloor062/miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "683a249498c25484a65efe8638dd81bcbfebbfb47a416d7fe223fa51acb6d4fd",
+          "bytes": 9872
+        },
+        {
+          "caminho": "materiais/ambientcg-woodfloor062/relevo.jpg",
+          "papel": "relevo",
+          "sha256": "14dced3bbc25f8cf69f85f55327cca1b9715acf249103c140e5194dc1ae71da4",
+          "bytes": 1025377
+        },
+        {
+          "caminho": "materiais/ambientcg-woodfloor062/rugosidade.jpg",
+          "papel": "rugosidade",
+          "sha256": "5d50a9360543b2b8c84ad99b37719fa0e6c478ba926d2e1621fb9acae5677c32",
+          "bytes": 609365
+        }
+      ],
+      "tamanho_mm": [
+        2000.0,
+        2000.0
+      ],
+      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90; tamanho físico estimado pela categoria (a fonte não informa)"
+    },
+    {
+      "id": "ambientcg/Tiles143",
+      "revisao": 1,
+      "nome": "Piso de pedra calcária",
+      "categoria": "piso",
+      "fonte": "ambientCG",
+      "url": "https://ambientcg.com/a/Tiles143",
+      "autor": "ambientCG",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-10",
+      "arquivos": [
+        {
+          "caminho": "materiais/ambientcg-tiles143/cor.jpg",
+          "papel": "cor",
+          "sha256": "8e5b57b5b9a2b696fe320f4e1ad4f023af7769146cb464daca78dc990d6380b7",
+          "bytes": 1290984
+        },
+        {
+          "caminho": "materiais/ambientcg-tiles143/miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "1de5183d1dd1691ebd670a5de97bd87236ae57146130a395977a1a31a2420628",
+          "bytes": 16824
+        },
+        {
+          "caminho": "materiais/ambientcg-tiles143/relevo.jpg",
+          "papel": "relevo",
+          "sha256": "7a2b3e100c758c49a797a6c368ac1bd2db2219d08b163ab0ee388d39236046a5",
+          "bytes": 482709
+        },
+        {
+          "caminho": "materiais/ambientcg-tiles143/rugosidade.jpg",
+          "papel": "rugosidade",
+          "sha256": "05239cdfdfd6302ece5dace209e96b73749860e88a15806466ebb53b9ba5906c",
+          "bytes": 804709
+        }
+      ],
+      "tamanho_mm": [
+        2000.0,
+        2000.0
+      ],
+      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90"
+    },
+    {
+      "id": "ambientcg/Tiles142",
+      "revisao": 1,
+      "nome": "Piso bege de banheiro",
+      "categoria": "piso",
+      "fonte": "ambientCG",
+      "url": "https://ambientcg.com/a/Tiles142",
+      "autor": "ambientCG",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-10",
+      "arquivos": [
+        {
+          "caminho": "materiais/ambientcg-tiles142/cor.jpg",
+          "papel": "cor",
+          "sha256": "6dac809c4bf8416d38324e60d89159665db796fae2af525cfdb5f93a9d7d76d0",
+          "bytes": 1283780
+        },
+        {
+          "caminho": "materiais/ambientcg-tiles142/miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "cdda58920d508636f53f9f3c3b72e6ff006e1af940413194cba6ab1b73ae522b",
+          "bytes": 16649
+        },
+        {
+          "caminho": "materiais/ambientcg-tiles142/relevo.jpg",
+          "papel": "relevo",
+          "sha256": "4c7b7a8eb5121e72cfdce23abf0a6448203d27a7f0ac33a5700f7daf508d5945",
+          "bytes": 480788
+        },
+        {
+          "caminho": "materiais/ambientcg-tiles142/rugosidade.jpg",
+          "papel": "rugosidade",
+          "sha256": "b26da0bad28c1b35e321063d7b961feca0e7536c806177f56b62a071fcedc80c",
+          "bytes": 793784
+        }
+      ],
+      "tamanho_mm": [
+        2000.0,
+        2000.0
+      ],
+      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90"
+    },
+    {
+      "id": "ambientcg/Tiles107",
+      "revisao": 1,
+      "nome": "Azulejo branco",
+      "categoria": "piso",
+      "fonte": "ambientCG",
+      "url": "https://ambientcg.com/a/Tiles107",
+      "autor": "ambientCG",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-10",
+      "arquivos": [
+        {
+          "caminho": "materiais/ambientcg-tiles107/cor.jpg",
+          "papel": "cor",
+          "sha256": "0384cdbc3b15168ebb2c698856182c5eadc31e7e5e32636af9fe8ca45e7c3401",
+          "bytes": 291802
+        },
+        {
+          "caminho": "materiais/ambientcg-tiles107/miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "de2824edc2da9e2a7f704215b10b7241bb9fd8b84e549f1748e770a3fd638880",
+          "bytes": 12270
+        },
+        {
+          "caminho": "materiais/ambientcg-tiles107/relevo.jpg",
+          "papel": "relevo",
+          "sha256": "1759fb073d7c1affc9c07867f6e646cfd4b390a244bde84b53368de074751d73",
+          "bytes": 698856
+        },
+        {
+          "caminho": "materiais/ambientcg-tiles107/rugosidade.jpg",
+          "papel": "rugosidade",
+          "sha256": "0af2bbf0aa4b52e774190bdb6ad4f2b90b8060673638d32f8634c53b3cf61fc2",
+          "bytes": 239864
+        }
+      ],
+      "tamanho_mm": [
+        1000.0,
+        1000.0
+      ],
+      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90"
+    },
+    {
+      "id": "ambientcg/Tiles133A",
+      "revisao": 1,
+      "nome": "Revestimento de cozinha moderno",
+      "categoria": "piso",
+      "fonte": "ambientCG",
+      "url": "https://ambientcg.com/a/Tiles133A",
+      "autor": "ambientCG",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-10",
+      "arquivos": [
+        {
+          "caminho": "materiais/ambientcg-tiles133a/cor.jpg",
+          "papel": "cor",
+          "sha256": "38ae819dd1255530bd6473eb530d813f0f321ce829d4306ea3bebf11e2971347",
+          "bytes": 432777
+        },
+        {
+          "caminho": "materiais/ambientcg-tiles133a/miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "a625fb7511023c358be0aa8e2f333f265c08605c19d74416a2c2492fc6a323af",
+          "bytes": 17047
+        },
+        {
+          "caminho": "materiais/ambientcg-tiles133a/relevo.jpg",
+          "papel": "relevo",
+          "sha256": "55467eb0408c2303fe1998e2edc31189567f664463aa148d111bd811b2e798f1",
+          "bytes": 1366206
+        },
+        {
+          "caminho": "materiais/ambientcg-tiles133a/rugosidade.jpg",
+          "papel": "rugosidade",
+          "sha256": "cecf663fbc8ed657cec23f297e913bf4be957fb97736bafa1491e01cc98f3948",
+          "bytes": 643637
+        }
+      ],
+      "tamanho_mm": [
+        2000.0,
+        2000.0
+      ],
+      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90; tamanho físico estimado pela categoria (a fonte não informa)"
+    },
+    {
+      "id": "ambientcg/Tiles074",
+      "revisao": 1,
+      "nome": "Piso de mármore em placas",
+      "categoria": "piso",
+      "fonte": "ambientCG",
+      "url": "https://ambientcg.com/a/Tiles074",
+      "autor": "ambientCG",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-10",
+      "arquivos": [
+        {
+          "caminho": "materiais/ambientcg-tiles074/cor.jpg",
+          "papel": "cor",
+          "sha256": "ee02ef49ef7ce08ef597191cede323ca1cdd1dd541d54aa099952d7e2ea981e7",
+          "bytes": 1161842
+        },
+        {
+          "caminho": "materiais/ambientcg-tiles074/miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "9b8a6327cf25f8b57a54766184ba593cf9f9c18486a5cbba1d1848e1eaf6b5ef",
+          "bytes": 15674
+        },
+        {
+          "caminho": "materiais/ambientcg-tiles074/relevo.jpg",
+          "papel": "relevo",
+          "sha256": "e1335caf9bcf2779d0ca3637459dc7f55167323b64a9350b8f498c779b860f71",
+          "bytes": 209099
+        },
+        {
+          "caminho": "materiais/ambientcg-tiles074/rugosidade.jpg",
+          "papel": "rugosidade",
+          "sha256": "a69c0ff3e855a6bec9f67254ebf8cc8e314ef1de6be4697f9828dedc98330a7a",
+          "bytes": 566075
+        }
+      ],
+      "tamanho_mm": [
+        2100.0,
+        2100.0
+      ],
+      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90"
+    },
+    {
+      "id": "ambientcg/Tiles132A",
+      "revisao": 1,
+      "nome": "Pastilha azul",
+      "categoria": "piso",
+      "fonte": "ambientCG",
+      "url": "https://ambientcg.com/a/Tiles132A",
+      "autor": "ambientCG",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-10",
+      "arquivos": [
+        {
+          "caminho": "materiais/ambientcg-tiles132a/cor.jpg",
+          "papel": "cor",
+          "sha256": "873173b710f4848215df78c1e8573c5748b5a3c5eee19220683a4552260ddf76",
+          "bytes": 595085
+        },
+        {
+          "caminho": "materiais/ambientcg-tiles132a/miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "75128a773b04f24bcf4932aefcfd5014b3003a6fcd0d98d5df12ba6942e597b9",
+          "bytes": 24140
+        },
+        {
+          "caminho": "materiais/ambientcg-tiles132a/relevo.jpg",
+          "papel": "relevo",
+          "sha256": "82d49460eec0419622a12203dbe8cb416ef3c7f5317e53b75c170899e8410258",
+          "bytes": 1385589
+        },
+        {
+          "caminho": "materiais/ambientcg-tiles132a/rugosidade.jpg",
+          "papel": "rugosidade",
+          "sha256": "d93b8fa033b3bedd0f2e02726c1c539d87f4b8b5e5268a836b65f212517d2db6",
+          "bytes": 712866
+        }
+      ],
+      "tamanho_mm": [
+        2000.0,
+        2000.0
+      ],
+      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90; tamanho físico estimado pela categoria (a fonte não informa)"
+    },
+    {
+      "id": "ambientcg/Tiles138",
+      "revisao": 1,
+      "nome": "Piso de pedra preta",
+      "categoria": "piso",
+      "fonte": "ambientCG",
+      "url": "https://ambientcg.com/a/Tiles138",
+      "autor": "ambientCG",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-10",
+      "arquivos": [
+        {
+          "caminho": "materiais/ambientcg-tiles138/cor.jpg",
+          "papel": "cor",
+          "sha256": "e93475946f34f22305f6cddfe4c4e3c8be4a06fc5e3fabf90f0adb6ad8541cb6",
+          "bytes": 1563569
+        },
+        {
+          "caminho": "materiais/ambientcg-tiles138/miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "52432b786a7e0088b0581cf32b9480736fd86c80cae9a3c7c2d25851ce29428c",
+          "bytes": 12670
+        },
+        {
+          "caminho": "materiais/ambientcg-tiles138/relevo.jpg",
+          "papel": "relevo",
+          "sha256": "d5769ac5126449beb69f614cf975266ce64c1260ace5828f1a58fa2b23fbb405",
+          "bytes": 1763783
+        },
+        {
+          "caminho": "materiais/ambientcg-tiles138/rugosidade.jpg",
+          "papel": "rugosidade",
+          "sha256": "8c0945bac979e252de908e4ef49d66182f23e1396599b116c1ce0e7fd887399a",
+          "bytes": 967284
+        }
+      ],
+      "tamanho_mm": [
+        2000.0,
+        2000.0
+      ],
+      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90; tamanho físico estimado pela categoria (a fonte não informa)"
+    },
+    {
+      "id": "ambientcg/Carpet016",
+      "revisao": 1,
+      "nome": "Carpete bege",
+      "categoria": "piso",
+      "fonte": "ambientCG",
+      "url": "https://ambientcg.com/a/Carpet016",
+      "autor": "ambientCG",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-10",
+      "arquivos": [
+        {
+          "caminho": "materiais/ambientcg-carpet016/cor.jpg",
+          "papel": "cor",
+          "sha256": "2adcbca56f9f7b6dd5870ec1d08b7c0a6a9e77024fe9b6ac16585b7269700070",
+          "bytes": 1070989
+        },
+        {
+          "caminho": "materiais/ambientcg-carpet016/miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "be60ce8d0db0b25daff6b7d3029e23606b1692c0e1e9b4fe5e642834dc78df0a",
+          "bytes": 12043
+        },
+        {
+          "caminho": "materiais/ambientcg-carpet016/relevo.jpg",
+          "papel": "relevo",
+          "sha256": "684a515542f77dd4f839377abb04e00a7eda73095b88fe6ecd59ea782ef2edd3",
+          "bytes": 4813926
+        },
+        {
+          "caminho": "materiais/ambientcg-carpet016/rugosidade.jpg",
+          "papel": "rugosidade",
+          "sha256": "303d95943bc51d4bbce7f962f947c12e04dce7348c7d6296fef9a1fbcdb6a3cb",
+          "bytes": 977875
+        }
+      ],
+      "tamanho_mm": [
+        1700.0,
+        1700.0
+      ],
+      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90"
+    },
+    {
+      "id": "ambientcg/Carpet001",
+      "revisao": 1,
+      "nome": "Carpete cinza",
+      "categoria": "piso",
+      "fonte": "ambientCG",
+      "url": "https://ambientcg.com/a/Carpet001",
+      "autor": "ambientCG",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-10",
+      "arquivos": [
+        {
+          "caminho": "materiais/ambientcg-carpet001/cor.jpg",
+          "papel": "cor",
+          "sha256": "c95b85893bc74f489de19878f236095658a7c8b9d57c16491af62dc9ac54bf68",
+          "bytes": 1769156
+        },
+        {
+          "caminho": "materiais/ambientcg-carpet001/miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "04fc2eba5b64216e5c5610d60c070101469e7c82755faa6dd521f53f14c92779",
+          "bytes": 8376
+        },
+        {
+          "caminho": "materiais/ambientcg-carpet001/relevo.jpg",
+          "papel": "relevo",
+          "sha256": "277a8afbe391c510cd48f379b854202ea3d6214b3ce66decd33bf23461c67375",
+          "bytes": 4876428
+        },
+        {
+          "caminho": "materiais/ambientcg-carpet001/rugosidade.jpg",
+          "papel": "rugosidade",
+          "sha256": "8e66d85f65813301443eb2e3b9773c97e091c525a9507af107a8c2a9e8e1b477",
+          "bytes": 936997
+        }
+      ],
+      "tamanho_mm": [
+        2000.0,
+        2000.0
+      ],
+      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90; tamanho físico estimado pela categoria (a fonte não informa)"
+    },
+    {
+      "id": "ambientcg/Marble012",
+      "revisao": 1,
+      "nome": "Mármore cinza",
+      "categoria": "pedra",
+      "fonte": "ambientCG",
+      "url": "https://ambientcg.com/a/Marble012",
+      "autor": "ambientCG",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-10",
+      "arquivos": [
+        {
+          "caminho": "materiais/ambientcg-marble012/cor.jpg",
+          "papel": "cor",
+          "sha256": "029148f4d40e7c28d676d544a2ebd9a4b60ab0dbe670a01a8185b1952f713d81",
+          "bytes": 1643992
+        },
+        {
+          "caminho": "materiais/ambientcg-marble012/miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "5fc78287fabb747dc6ede9d936c3e8c117e813201ed8c4b7dbfcd5fe2657d21c",
+          "bytes": 15807
+        },
+        {
+          "caminho": "materiais/ambientcg-marble012/relevo.jpg",
+          "papel": "relevo",
+          "sha256": "76472ada21edfc451865345622adac8f92fc0413233ff860f78c3c51c1ffa58f",
+          "bytes": 161415
+        },
+        {
+          "caminho": "materiais/ambientcg-marble012/rugosidade.jpg",
+          "papel": "rugosidade",
+          "sha256": "72163ce4c99dc7c254a42ba02934215c7ceb70670734f84abc183847ad286e8b",
+          "bytes": 740704
+        }
+      ],
+      "tamanho_mm": [
+        1000.0,
+        1000.0
+      ],
+      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90; tamanho físico estimado pela categoria (a fonte não informa)"
+    },
+    {
+      "id": "ambientcg/Marble016",
+      "revisao": 1,
+      "nome": "Mármore preto",
+      "categoria": "pedra",
+      "fonte": "ambientCG",
+      "url": "https://ambientcg.com/a/Marble016",
+      "autor": "ambientCG",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-10",
+      "arquivos": [
+        {
+          "caminho": "materiais/ambientcg-marble016/cor.jpg",
+          "papel": "cor",
+          "sha256": "5d98d6b59084e5cb232a6995566f5aed71c458c95d0d632dc33d89166a174ee3",
+          "bytes": 1390187
+        },
+        {
+          "caminho": "materiais/ambientcg-marble016/miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "6a87dbc55c723d47bab4d86b05b955748a053943ce7c6b066f29d3f7c2d2a989",
+          "bytes": 22735
+        },
+        {
+          "caminho": "materiais/ambientcg-marble016/relevo.jpg",
+          "papel": "relevo",
+          "sha256": "4d5985207a1a8cff88b820a43c6ab8d3e69d9df35ec051dbd864656fdfc82acd",
+          "bytes": 203863
+        },
+        {
+          "caminho": "materiais/ambientcg-marble016/rugosidade.jpg",
+          "papel": "rugosidade",
+          "sha256": "5bced12c8610f63773ca5828fc14c99fed304a82173c3d7d1230153f467f4d81",
+          "bytes": 322592
+        }
+      ],
+      "tamanho_mm": [
+        1000.0,
+        1000.0
+      ],
+      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90; tamanho físico estimado pela categoria (a fonte não informa)"
+    },
+    {
+      "id": "ambientcg/Marble021",
+      "revisao": 1,
+      "nome": "Mármore branco",
+      "categoria": "pedra",
+      "fonte": "ambientCG",
+      "url": "https://ambientcg.com/a/Marble021",
+      "autor": "ambientCG",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-10",
+      "arquivos": [
+        {
+          "caminho": "materiais/ambientcg-marble021/cor.jpg",
+          "papel": "cor",
+          "sha256": "477a40f01172859ddccc137e80b0fd280e2604292e3de00be960aea1ef67d543",
+          "bytes": 767403
+        },
+        {
+          "caminho": "materiais/ambientcg-marble021/miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "d0212e15ad769f7ac4b6fb8f3d44f3f308d2f50a5ec1bcc6c7c8511851baab96",
+          "bytes": 11143
+        },
+        {
+          "caminho": "materiais/ambientcg-marble021/relevo.jpg",
+          "papel": "relevo",
+          "sha256": "da6b1d8c693d92e0d55e3b105d3645179e5ab4374bb5d7fb896f9d7ad03a4107",
+          "bytes": 204891
+        },
+        {
+          "caminho": "materiais/ambientcg-marble021/rugosidade.jpg",
+          "papel": "rugosidade",
+          "sha256": "813302f54f5885f599e5168dba6155e13421b47958eecca4d9eee5b110c54b51",
+          "bytes": 336985
+        }
+      ],
+      "tamanho_mm": [
+        1000.0,
+        1000.0
+      ],
+      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90; tamanho físico estimado pela categoria (a fonte não informa)"
+    },
+    {
+      "id": "ambientcg/Marble006",
+      "revisao": 1,
+      "nome": "Mármore grafite",
+      "categoria": "pedra",
+      "fonte": "ambientCG",
+      "url": "https://ambientcg.com/a/Marble006",
+      "autor": "ambientCG",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-10",
+      "arquivos": [
+        {
+          "caminho": "materiais/ambientcg-marble006/cor.jpg",
+          "papel": "cor",
+          "sha256": "2dc6296c65b31d82289d41064a82a973267e560f4c7872cbdd8ba7675a6f69c2",
+          "bytes": 1641584
+        },
+        {
+          "caminho": "materiais/ambientcg-marble006/miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "aeb2451309770421a67c7c09d2721b8bd9c2eaa25ef8a701361f3336a863e1f3",
+          "bytes": 17518
+        },
+        {
+          "caminho": "materiais/ambientcg-marble006/relevo.jpg",
+          "papel": "relevo",
+          "sha256": "f1240d3a85e1926b67277baa00a7b03578ebed931d98c84f6ff408a28f7d40b1",
+          "bytes": 164108
+        },
+        {
+          "caminho": "materiais/ambientcg-marble006/rugosidade.jpg",
+          "papel": "rugosidade",
+          "sha256": "3c78c0a8373d99e03c323faff69379b863bfc7dfa5c8ef0cdc7c87d6986f69f9",
+          "bytes": 697460
+        }
+      ],
+      "tamanho_mm": [
+        1000.0,
+        1000.0
+      ],
+      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90; tamanho físico estimado pela categoria (a fonte não informa)"
+    },
+    {
+      "id": "ambientcg/Marble014",
+      "revisao": 1,
+      "nome": "Mármore bege",
+      "categoria": "pedra",
+      "fonte": "ambientCG",
+      "url": "https://ambientcg.com/a/Marble014",
+      "autor": "ambientCG",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-10",
+      "arquivos": [
+        {
+          "caminho": "materiais/ambientcg-marble014/cor.jpg",
+          "papel": "cor",
+          "sha256": "deac6959ca7acac6a4a24bc1652a1ce3c29c911b5d1af0b590e6effb60c834dd",
+          "bytes": 1368410
+        },
+        {
+          "caminho": "materiais/ambientcg-marble014/miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "fb81fb089dd1af1a3b532e99e7987705e576a562c7af306f6d05ad369037af88",
+          "bytes": 12846
+        },
+        {
+          "caminho": "materiais/ambientcg-marble014/relevo.jpg",
+          "papel": "relevo",
+          "sha256": "cac83bf5cb666bd86f30748157289a5ab1b8e6b2606e58f5845599dc3ecbbcbe",
+          "bytes": 161703
+        },
+        {
+          "caminho": "materiais/ambientcg-marble014/rugosidade.jpg",
+          "papel": "rugosidade",
+          "sha256": "ad0151493b950002b2a445a2db676ddf23fa26ad8a970b58aebd5ec44ad18505",
+          "bytes": 779176
+        }
+      ],
+      "tamanho_mm": [
+        1000.0,
+        1000.0
+      ],
+      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90; tamanho físico estimado pela categoria (a fonte não informa)"
+    },
+    {
+      "id": "ambientcg/Granite002A",
+      "revisao": 1,
+      "nome": "Granito de bancada",
+      "categoria": "pedra",
+      "fonte": "ambientCG",
+      "url": "https://ambientcg.com/a/Granite002A",
+      "autor": "ambientCG",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-10",
+      "arquivos": [
+        {
+          "caminho": "materiais/ambientcg-granite002a/cor.jpg",
+          "papel": "cor",
+          "sha256": "b0195684c62cb24a971844cbd4948ae8340c348db4ce94c7d010be425219b4b3",
+          "bytes": 1946423
+        },
+        {
+          "caminho": "materiais/ambientcg-granite002a/miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "84b2fcf5ecfa603a3686bee6a2e856278d2ccd2d4209b5cb826b2f76d053d10b",
+          "bytes": 31501
+        },
+        {
+          "caminho": "materiais/ambientcg-granite002a/relevo.jpg",
+          "papel": "relevo",
+          "sha256": "89759a10caa9a8362f6ebe66c77d5e920556c1d56ddd3aea390945761484358f",
+          "bytes": 204178
+        },
+        {
+          "caminho": "materiais/ambientcg-granite002a/rugosidade.jpg",
+          "papel": "rugosidade",
+          "sha256": "b643228523fba8017c72b8b7006ebbd21cd8339e5a4e19a54b716a4957787ba8",
+          "bytes": 568394
+        }
+      ],
+      "tamanho_mm": [
+        1000.0,
+        1000.0
+      ],
+      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90; tamanho físico estimado pela categoria (a fonte não informa)"
+    },
+    {
+      "id": "ambientcg/Granite001A",
+      "revisao": 1,
+      "nome": "Granito claro de bancada",
+      "categoria": "pedra",
+      "fonte": "ambientCG",
+      "url": "https://ambientcg.com/a/Granite001A",
+      "autor": "ambientCG",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-10",
+      "arquivos": [
+        {
+          "caminho": "materiais/ambientcg-granite001a/cor.jpg",
+          "papel": "cor",
+          "sha256": "41abda1d91553f606ac27c4e9d9a73367ad9fc639510ba416437d77870c885d0",
+          "bytes": 2683541
+        },
+        {
+          "caminho": "materiais/ambientcg-granite001a/miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "55b10766d3acde7270bd123f86379f2ddb04325845fe330d83cc0984b67d4043",
+          "bytes": 33991
+        },
+        {
+          "caminho": "materiais/ambientcg-granite001a/relevo.jpg",
+          "papel": "relevo",
+          "sha256": "71028a4902917096e4993f0be27cb33d7705b491b8360de521ee96bea3106b79",
+          "bytes": 214640
+        },
+        {
+          "caminho": "materiais/ambientcg-granite001a/rugosidade.jpg",
+          "papel": "rugosidade",
+          "sha256": "3d111fb8a811c18db6d0ba0c94511a05da09cce0d6a23dec422e1d53e1dc37e5",
+          "bytes": 928887
+        }
+      ],
+      "tamanho_mm": [
+        1000.0,
+        1000.0
+      ],
+      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90; tamanho físico estimado pela categoria (a fonte não informa)"
+    },
+    {
+      "id": "ambientcg/Granite005A",
+      "revisao": 1,
+      "nome": "Granito escuro de bancada",
+      "categoria": "pedra",
+      "fonte": "ambientCG",
+      "url": "https://ambientcg.com/a/Granite005A",
+      "autor": "ambientCG",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-10",
+      "arquivos": [
+        {
+          "caminho": "materiais/ambientcg-granite005a/cor.jpg",
+          "papel": "cor",
+          "sha256": "0959f3cfb993bd85c9133e704506f30bd670bdb699c9f400f8a5cbb6e56e1510",
+          "bytes": 3195414
+        },
+        {
+          "caminho": "materiais/ambientcg-granite005a/miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "58db42abf4aea1d22f7337114e750af9602609e611d0d372260cfb93b4dc5485",
+          "bytes": 30136
+        },
+        {
+          "caminho": "materiais/ambientcg-granite005a/relevo.jpg",
+          "papel": "relevo",
+          "sha256": "4aaea4003155f35dd6b32569060f113f93c87806cad9267983af1ac7213a71fe",
+          "bytes": 231981
+        },
+        {
+          "caminho": "materiais/ambientcg-granite005a/rugosidade.jpg",
+          "papel": "rugosidade",
+          "sha256": "a14278d1da515e8ffd9b5ddd0dcedfb4c33ab6fcd1d18fa769aee5cfccf56ac5",
+          "bytes": 849953
+        }
+      ],
+      "tamanho_mm": [
+        1000.0,
+        1000.0
+      ],
+      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90; tamanho físico estimado pela categoria (a fonte não informa)"
+    },
+    {
+      "id": "ambientcg/Terrazzo005",
+      "revisao": 1,
+      "nome": "Granilite preto",
+      "categoria": "pedra",
+      "fonte": "ambientCG",
+      "url": "https://ambientcg.com/a/Terrazzo005",
+      "autor": "ambientCG",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-10",
+      "arquivos": [
+        {
+          "caminho": "materiais/ambientcg-terrazzo005/cor.jpg",
+          "papel": "cor",
+          "sha256": "0097600a2faa1886321c41b470bf526c24d72e7f038998203bd265667f272eb5",
+          "bytes": 1880324
+        },
+        {
+          "caminho": "materiais/ambientcg-terrazzo005/miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "bf1573889df537d42b7aa3ab827ecb9d2b71ae6a9af3641a7cb53627c3eb916a",
+          "bytes": 37034
+        },
+        {
+          "caminho": "materiais/ambientcg-terrazzo005/relevo.jpg",
+          "papel": "relevo",
+          "sha256": "eed5948a387b70a42389436add5d0fc0f33cb7f74b6d775d7fb00b6c5faed9b4",
+          "bytes": 1935657
+        },
+        {
+          "caminho": "materiais/ambientcg-terrazzo005/rugosidade.jpg",
+          "papel": "rugosidade",
+          "sha256": "e71a3101f552b3e78228a9ccaab9a3ebcb325084c5902e5831a68ae1b802f780",
+          "bytes": 665331
+        }
+      ],
+      "tamanho_mm": [
+        1000.0,
+        1000.0
+      ],
+      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90; tamanho físico estimado pela categoria (a fonte não informa)"
+    },
+    {
+      "id": "ambientcg/Terrazzo004",
+      "revisao": 1,
+      "nome": "Granilite branco",
+      "categoria": "pedra",
+      "fonte": "ambientCG",
+      "url": "https://ambientcg.com/a/Terrazzo004",
+      "autor": "ambientCG",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-10",
+      "arquivos": [
+        {
+          "caminho": "materiais/ambientcg-terrazzo004/cor.jpg",
+          "papel": "cor",
+          "sha256": "e3865ba7f36256746d8678f298b29aa2faee98e13970ec86f0b7321b0867638a",
+          "bytes": 1344592
+        },
+        {
+          "caminho": "materiais/ambientcg-terrazzo004/miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "c163df5c9194fc5752a563e7211d10c2feaeefce228f88c3021d404db3a0c85f",
+          "bytes": 22944
+        },
+        {
+          "caminho": "materiais/ambientcg-terrazzo004/relevo.jpg",
+          "papel": "relevo",
+          "sha256": "9cdca5645b6c6b1979e39d6b28211770b4953fac3c16a349b4a9d3eb93bce535",
+          "bytes": 1854933
+        },
+        {
+          "caminho": "materiais/ambientcg-terrazzo004/rugosidade.jpg",
+          "papel": "rugosidade",
+          "sha256": "5cb557a946a22f3ef22e21a5d2c4134bd8fa42def30dbe29de3cbf20c0e8b04e",
+          "bytes": 822349
+        }
+      ],
+      "tamanho_mm": [
+        1000.0,
+        1000.0
+      ],
+      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90; tamanho físico estimado pela categoria (a fonte não informa)"
+    },
+    {
+      "id": "ambientcg/Onyx015",
+      "revisao": 1,
+      "nome": "Ônix branco",
+      "categoria": "pedra",
+      "fonte": "ambientCG",
+      "url": "https://ambientcg.com/a/Onyx015",
+      "autor": "ambientCG",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-10",
+      "arquivos": [
+        {
+          "caminho": "materiais/ambientcg-onyx015/cor.jpg",
+          "papel": "cor",
+          "sha256": "4384e43d41cda80db0e17487921c3990cef7b2b2fcde528cb32355a3f5c84fc5",
+          "bytes": 1056331
+        },
+        {
+          "caminho": "materiais/ambientcg-onyx015/miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "41bd408bf1deb458271566ac563f7078af3313984f3e25cedd019b87c8476b83",
+          "bytes": 17161
+        },
+        {
+          "caminho": "materiais/ambientcg-onyx015/relevo.jpg",
+          "papel": "relevo",
+          "sha256": "0625a59d2c94c65d42a2a51df5d84921bf612887577d62d59926598cf710dfb5",
+          "bytes": 167015
+        },
+        {
+          "caminho": "materiais/ambientcg-onyx015/rugosidade.jpg",
+          "papel": "rugosidade",
+          "sha256": "44489bf329b41b6f820ccc07e48b3532fb98455f3a1c0d42865bc4ee8c72adf5",
+          "bytes": 223346
+        }
+      ],
+      "tamanho_mm": [
+        1000.0,
+        1000.0
+      ],
+      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90; tamanho físico estimado pela categoria (a fonte não informa)"
+    },
+    {
+      "id": "ambientcg/Travertine009",
+      "revisao": 1,
+      "nome": "Travertino claro",
+      "categoria": "pedra",
+      "fonte": "ambientCG",
+      "url": "https://ambientcg.com/a/Travertine009",
+      "autor": "ambientCG",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-10",
+      "arquivos": [
+        {
+          "caminho": "materiais/ambientcg-travertine009/cor.jpg",
+          "papel": "cor",
+          "sha256": "8850707d4a8e5532608bae4617f94786babf804aafcece607018a1a7e061c3ff",
+          "bytes": 854015
+        },
+        {
+          "caminho": "materiais/ambientcg-travertine009/miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "ca0e9390e60fba1ba0feefd53e0f8c2cbaf13320ef1ec2fda18a92db0db79985",
+          "bytes": 11194
+        },
+        {
+          "caminho": "materiais/ambientcg-travertine009/relevo.jpg",
+          "papel": "relevo",
+          "sha256": "5a7ca39f3f8edf81f21278c021a33a6cb06619241837705f942642387d20a981",
+          "bytes": 184997
+        },
+        {
+          "caminho": "materiais/ambientcg-travertine009/rugosidade.jpg",
+          "papel": "rugosidade",
+          "sha256": "7e0ad5d79ad1435d43b4274d6645719404fcfc306f0409ac625b8dc05ce55afa",
+          "bytes": 263731
+        }
+      ],
+      "tamanho_mm": [
+        1200.0,
+        1200.0
+      ],
+      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90"
+    },
+    {
+      "id": "ambientcg/Travertine004",
+      "revisao": 1,
+      "nome": "Travertino acinzentado",
+      "categoria": "pedra",
+      "fonte": "ambientCG",
+      "url": "https://ambientcg.com/a/Travertine004",
+      "autor": "ambientCG",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-10",
+      "arquivos": [
+        {
+          "caminho": "materiais/ambientcg-travertine004/cor.jpg",
+          "papel": "cor",
+          "sha256": "0d5ad235571a57078207197d30ae7b07463e5cad8a001f0e52048deb8691dfed",
+          "bytes": 1134424
+        },
+        {
+          "caminho": "materiais/ambientcg-travertine004/miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "3ba2a85ce0cf7d7b9c5fad1643daa19d0b1e668856bcd9f20817615f398c14f2",
+          "bytes": 17039
+        },
+        {
+          "caminho": "materiais/ambientcg-travertine004/relevo.jpg",
+          "papel": "relevo",
+          "sha256": "cf7d20da9f21e808607b3574ba49a823a3a7cbc50adbf4adf3d2f756d9e037de",
+          "bytes": 184598
+        },
+        {
+          "caminho": "materiais/ambientcg-travertine004/rugosidade.jpg",
+          "papel": "rugosidade",
+          "sha256": "2700e0f6fe09e968d14f9f3698a0803f7c130335fa9c7385f87263a7f3b3c2ca",
+          "bytes": 188253
+        }
+      ],
+      "tamanho_mm": [
+        1200.0,
+        1200.0
+      ],
+      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90"
+    },
+    {
+      "id": "ambientcg/Concrete048",
+      "revisao": 1,
+      "nome": "Concreto bege",
+      "categoria": "parede",
+      "fonte": "ambientCG",
+      "url": "https://ambientcg.com/a/Concrete048",
+      "autor": "ambientCG",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-10",
+      "arquivos": [
+        {
+          "caminho": "materiais/ambientcg-concrete048/cor.jpg",
+          "papel": "cor",
+          "sha256": "03c844850ab08fde6c1b194e260449b06226b41174570df2983a694e5b1cc648",
+          "bytes": 1301950
+        },
+        {
+          "caminho": "materiais/ambientcg-concrete048/miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "18abadfc610afbadb0732813bcc06e6ed732690745116682f1caea1ec04f3ec5",
+          "bytes": 10728
+        },
+        {
+          "caminho": "materiais/ambientcg-concrete048/relevo.jpg",
+          "papel": "relevo",
+          "sha256": "cd6a61bca34e13d7768c482ebd582d7a1ce02ec9333b869748d12121030460b1",
+          "bytes": 3505783
+        },
+        {
+          "caminho": "materiais/ambientcg-concrete048/rugosidade.jpg",
+          "papel": "rugosidade",
+          "sha256": "1680e4d883b86b33ce95ffd54d4deacab93b7c4a1d4dfdf9d94183738c7637e9",
+          "bytes": 1564898
+        }
+      ],
+      "tamanho_mm": [
+        2000.0,
+        2000.0
+      ],
+      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90; tamanho físico estimado pela categoria (a fonte não informa)"
+    },
+    {
+      "id": "ambientcg/Concrete034",
+      "revisao": 1,
+      "nome": "Concreto liso claro",
+      "categoria": "parede",
+      "fonte": "ambientCG",
+      "url": "https://ambientcg.com/a/Concrete034",
+      "autor": "ambientCG",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-10",
+      "arquivos": [
+        {
+          "caminho": "materiais/ambientcg-concrete034/cor.jpg",
+          "papel": "cor",
+          "sha256": "b348297207c73af6e8b269b3089267e599cca3e1c396ae35cbbe8ebdb680219e",
+          "bytes": 425869
+        },
+        {
+          "caminho": "materiais/ambientcg-concrete034/miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "16b7cf9d94e8837303f6e61df56dd8dd8a7e83abc8d92b8a89d856d195394764",
+          "bytes": 4433
+        },
+        {
+          "caminho": "materiais/ambientcg-concrete034/relevo.jpg",
+          "papel": "relevo",
+          "sha256": "d5358775f2970781a642bc19c9b622a2eaa30ca7fa7b00e06fe8a14bc693a4fe",
+          "bytes": 1344258
+        },
+        {
+          "caminho": "materiais/ambientcg-concrete034/rugosidade.jpg",
+          "papel": "rugosidade",
+          "sha256": "357cea31c0f5fe714e84a74eadb6ae17f927a7e17faced24bef410dd1ae84223",
+          "bytes": 244920
+        }
+      ],
+      "tamanho_mm": [
+        1100.0,
+        550.0
+      ],
+      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90"
+    },
+    {
+      "id": "ambientcg/Concrete046",
+      "revisao": 1,
+      "nome": "Concreto cinza liso",
+      "categoria": "parede",
+      "fonte": "ambientCG",
+      "url": "https://ambientcg.com/a/Concrete046",
+      "autor": "ambientCG",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-10",
+      "arquivos": [
+        {
+          "caminho": "materiais/ambientcg-concrete046/cor.jpg",
+          "papel": "cor",
+          "sha256": "068a9e39b291c2a8f2fccafc688968c84153cf3245fe6776d66849c2e0322773",
+          "bytes": 1187348
+        },
+        {
+          "caminho": "materiais/ambientcg-concrete046/miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "9147b98de8326dd542677677fa285c29c480f768d2aa14dbf0344976fc7e2f6b",
+          "bytes": 10456
+        },
+        {
+          "caminho": "materiais/ambientcg-concrete046/relevo.jpg",
+          "papel": "relevo",
+          "sha256": "600cc45250b3c1499af1cd425379163ea63f59d078c04d87e5ebdc701af8d6ec",
+          "bytes": 1858942
+        },
+        {
+          "caminho": "materiais/ambientcg-concrete046/rugosidade.jpg",
+          "papel": "rugosidade",
+          "sha256": "78578b1e9338ba6fe38c4fe16bca23146250811de9838f32fea082c28a4d6137",
+          "bytes": 1348525
+        }
+      ],
+      "tamanho_mm": [
+        2400.0,
+        2400.0
+      ],
+      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90"
+    },
+    {
+      "id": "ambientcg/PaintedPlaster017",
+      "revisao": 1,
+      "nome": "Reboco pintado branco",
+      "categoria": "parede",
+      "fonte": "ambientCG",
+      "url": "https://ambientcg.com/a/PaintedPlaster017",
+      "autor": "ambientCG",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-10",
+      "arquivos": [
+        {
+          "caminho": "materiais/ambientcg-paintedplaster017/cor.jpg",
+          "papel": "cor",
+          "sha256": "480795f9e2cbce35ea1584d871d3bfabe18817989243316af355d16edd000dc7",
+          "bytes": 433846
+        },
+        {
+          "caminho": "materiais/ambientcg-paintedplaster017/miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "6885456dbfd1bd68a2746ae6f4f4c3e6c86ceade116042a479f5830e849d779e",
+          "bytes": 2201
+        },
+        {
+          "caminho": "materiais/ambientcg-paintedplaster017/relevo.jpg",
+          "papel": "relevo",
+          "sha256": "3064f227b15f9922dd046a94bd3a7044050278f14272e51f75bb1c8f98a89611",
+          "bytes": 2893299
+        },
+        {
+          "caminho": "materiais/ambientcg-paintedplaster017/rugosidade.jpg",
+          "papel": "rugosidade",
+          "sha256": "811cdd9b2abba818df562345282948c1f4cce60b81b6b03fc126ffee00a9b037",
+          "bytes": 271139
+        }
+      ],
+      "tamanho_mm": [
+        2000.0,
+        2000.0
+      ],
+      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90; tamanho físico estimado pela categoria (a fonte não informa)"
+    },
+    {
+      "id": "ambientcg/PaintedPlaster004",
+      "revisao": 1,
+      "nome": "Reboco pintado amarelo",
+      "categoria": "parede",
+      "fonte": "ambientCG",
+      "url": "https://ambientcg.com/a/PaintedPlaster004",
+      "autor": "ambientCG",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-10",
+      "arquivos": [
+        {
+          "caminho": "materiais/ambientcg-paintedplaster004/cor.jpg",
+          "papel": "cor",
+          "sha256": "9dff73d4fa476077b690247517f588a13a2de8367354ed0c499f01f9855209c6",
+          "bytes": 1179329
+        },
+        {
+          "caminho": "materiais/ambientcg-paintedplaster004/miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "572bca6b7a09b95233219d9805f087cfdfcd3853cec100f94ea59572484362b5",
+          "bytes": 13241
+        },
+        {
+          "caminho": "materiais/ambientcg-paintedplaster004/relevo.jpg",
+          "papel": "relevo",
+          "sha256": "277a3c4ad3d17f032e9899b02cae4b63274647bd85d756c207b4cf8610d29d52",
+          "bytes": 2449623
+        },
+        {
+          "caminho": "materiais/ambientcg-paintedplaster004/rugosidade.jpg",
+          "papel": "rugosidade",
+          "sha256": "38a0c5abdbc45c4d4d6a1d560f79e9f2337ecdf27eb9c3e9103f06c80b7f8a8b",
+          "bytes": 837828
+        }
+      ],
+      "tamanho_mm": [
+        2000.0,
+        2000.0
+      ],
+      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90; tamanho físico estimado pela categoria (a fonte não informa)"
+    },
+    {
+      "id": "ambientcg/Plaster001",
+      "revisao": 1,
+      "nome": "Reboco fosco",
+      "categoria": "parede",
+      "fonte": "ambientCG",
+      "url": "https://ambientcg.com/a/Plaster001",
+      "autor": "ambientCG",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-10",
+      "arquivos": [
+        {
+          "caminho": "materiais/ambientcg-plaster001/cor.jpg",
+          "papel": "cor",
+          "sha256": "cf363e8b88a62cd101fee9366d5c1a6ec49e95db0017ca580786f52800b3da4b",
+          "bytes": 852106
+        },
+        {
+          "caminho": "materiais/ambientcg-plaster001/miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "7acc59a648be64f509a0b191d2e77ded5059221fbd602ab0469cfac9dd533e55",
+          "bytes": 5933
+        },
+        {
+          "caminho": "materiais/ambientcg-plaster001/relevo.jpg",
+          "papel": "relevo",
+          "sha256": "a63a02471484d19b4b519f3815d7c107931b99012202308cd75ba1a0cc00b701",
+          "bytes": 5502719
+        },
+        {
+          "caminho": "materiais/ambientcg-plaster001/rugosidade.jpg",
+          "papel": "rugosidade",
+          "sha256": "093e2ed1673e9c199dcc3e8a82ccc9e4b3071834089e747fad734795a32f3950",
+          "bytes": 365670
+        }
+      ],
+      "tamanho_mm": [
+        2000.0,
+        2000.0
+      ],
+      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90; tamanho físico estimado pela categoria (a fonte não informa)"
+    },
+    {
+      "id": "ambientcg/Plaster002",
+      "revisao": 1,
+      "nome": "Reboco branco",
+      "categoria": "parede",
+      "fonte": "ambientCG",
+      "url": "https://ambientcg.com/a/Plaster002",
+      "autor": "ambientCG",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-10",
+      "arquivos": [
+        {
+          "caminho": "materiais/ambientcg-plaster002/cor.jpg",
+          "papel": "cor",
+          "sha256": "336fef882f8f6ecfd093c17477e628ca1ee68675f03d472c6a247e61d7b86ff6",
+          "bytes": 1221008
+        },
+        {
+          "caminho": "materiais/ambientcg-plaster002/miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "4a19c678ae419bf664356fa735a010d1888e5116416c283e4fd36d6ea40c585b",
+          "bytes": 9113
+        },
+        {
+          "caminho": "materiais/ambientcg-plaster002/relevo.jpg",
+          "papel": "relevo",
+          "sha256": "199f05b2ccace930ec26c4b72ccbb38fd96870f9e0345ba4dc4c9e7c16508187",
+          "bytes": 4840666
+        },
+        {
+          "caminho": "materiais/ambientcg-plaster002/rugosidade.jpg",
+          "papel": "rugosidade",
+          "sha256": "6e319a04835313875b8f47c8e152d3c07de014f4b40d9c1a597565b3d265ed45",
+          "bytes": 572010
+        }
+      ],
+      "tamanho_mm": [
+        2000.0,
+        2000.0
+      ],
+      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90; tamanho físico estimado pela categoria (a fonte não informa)"
+    },
+    {
+      "id": "ambientcg/Wallpaper001A",
+      "revisao": 1,
+      "nome": "Papel de parede texturizado",
+      "categoria": "parede",
+      "fonte": "ambientCG",
+      "url": "https://ambientcg.com/a/Wallpaper001A",
+      "autor": "ambientCG",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-10",
+      "arquivos": [
+        {
+          "caminho": "materiais/ambientcg-wallpaper001a/cor.jpg",
+          "papel": "cor",
+          "sha256": "b0480eadc8f9d101b7b1f193c348063b39b941ca1bf75d71cb04bffa0b9cf62c",
+          "bytes": 495580
+        },
+        {
+          "caminho": "materiais/ambientcg-wallpaper001a/miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "ab8f80ff45f4b0ac07fa9fda4822452433f42bfa1e28fb1df9fd895f15e4d2c6",
+          "bytes": 3304
+        },
+        {
+          "caminho": "materiais/ambientcg-wallpaper001a/relevo.jpg",
+          "papel": "relevo",
+          "sha256": "1e75756852c6c4e40f08cfe1aaf8f579e16a3afe701beed3c022553ae56ab377",
+          "bytes": 2759643
+        },
+        {
+          "caminho": "materiais/ambientcg-wallpaper001a/rugosidade.jpg",
+          "papel": "rugosidade",
+          "sha256": "3d828c4d3a8307bdb2bdcd151d6d1ac09e1ff6c3c2a8e77bc91110aa1a9b86f4",
+          "bytes": 546345
+        }
+      ],
+      "tamanho_mm": [
+        2000.0,
+        2000.0
+      ],
+      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90; tamanho físico estimado pela categoria (a fonte não informa)"
+    },
+    {
+      "id": "ambientcg/Fabric087",
+      "revisao": 1,
+      "nome": "Tecido 087",
+      "categoria": "tecido",
+      "fonte": "ambientCG",
+      "url": "https://ambientcg.com/a/Fabric087",
+      "autor": "ambientCG",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-10",
+      "arquivos": [
+        {
+          "caminho": "materiais/ambientcg-fabric087/cor.jpg",
+          "papel": "cor",
+          "sha256": "536d6d2fd1ea8ba8f3eddb46de83782870f9667305df2f532543dd84eb695319",
+          "bytes": 1972417
+        },
+        {
+          "caminho": "materiais/ambientcg-fabric087/miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "09979b61c5aecf8e00b921fccf440af9411afe25d69d8fd8002e786a07fd9d0b",
+          "bytes": 20059
+        },
+        {
+          "caminho": "materiais/ambientcg-fabric087/relevo.jpg",
+          "papel": "relevo",
+          "sha256": "b0cf35e88d0d5d4b8967708a8e6e72912a62b693fc9a4aec7fd5811be66effe8",
+          "bytes": 4612654
+        },
+        {
+          "caminho": "materiais/ambientcg-fabric087/rugosidade.jpg",
+          "papel": "rugosidade",
+          "sha256": "554f6138016045887fc5225faf8cffa8ab9e13a058c774e6f3016fcb609a2ca7",
+          "bytes": 1234474
+        }
+      ],
+      "tamanho_mm": [
+        500.0,
+        500.0
+      ],
+      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90; tamanho físico estimado pela categoria (a fonte não informa)"
+    },
+    {
+      "id": "ambientcg/Fabric086",
+      "revisao": 1,
+      "nome": "Tecido 086",
+      "categoria": "tecido",
+      "fonte": "ambientCG",
+      "url": "https://ambientcg.com/a/Fabric086",
+      "autor": "ambientCG",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-10",
+      "arquivos": [
+        {
+          "caminho": "materiais/ambientcg-fabric086/cor.jpg",
+          "papel": "cor",
+          "sha256": "0709e33610e9550c27f1a0cb220b70a886a70aae892098bb5222e92940d8e30e",
+          "bytes": 1111319
+        },
+        {
+          "caminho": "materiais/ambientcg-fabric086/miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "b727f409f68e2e757c0ee09d7d758a4a605ad224f708807ada5dc4c46649ece9",
+          "bytes": 6713
+        },
+        {
+          "caminho": "materiais/ambientcg-fabric086/relevo.jpg",
+          "papel": "relevo",
+          "sha256": "3b2f1dc00f1ce036af185cb3212a594bac604817012b3a50d2abbed38db63d4d",
+          "bytes": 2753285
+        },
+        {
+          "caminho": "materiais/ambientcg-fabric086/rugosidade.jpg",
+          "papel": "rugosidade",
+          "sha256": "d2b1014324688c6f87738769cb4fb21090cf230405ec5f064741bb6d52bd6336",
+          "bytes": 891314
+        }
+      ],
+      "tamanho_mm": [
+        500.0,
+        500.0
+      ],
+      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90; tamanho físico estimado pela categoria (a fonte não informa)"
+    },
+    {
+      "id": "ambientcg/Fabric085",
+      "revisao": 1,
+      "nome": "Lã vermelha",
+      "categoria": "tecido",
+      "fonte": "ambientCG",
+      "url": "https://ambientcg.com/a/Fabric085",
+      "autor": "ambientCG",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-10",
+      "arquivos": [
+        {
+          "caminho": "materiais/ambientcg-fabric085/cor.jpg",
+          "papel": "cor",
+          "sha256": "9b7a549a56a4274689ebfe9aa7796388894f169571d8d058369582b43464d937",
+          "bytes": 1502487
+        },
+        {
+          "caminho": "materiais/ambientcg-fabric085/miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "af0d58755f4013bbb97ec8a48afc4c884f1759b3f74c07a95dcba10e290b6cd7",
+          "bytes": 16263
+        },
+        {
+          "caminho": "materiais/ambientcg-fabric085/relevo.jpg",
+          "papel": "relevo",
+          "sha256": "91f4f8b3aa9c46d964fade1bac6805431632ea249945e94e0440b97fd7e517bb",
+          "bytes": 4981452
+        },
+        {
+          "caminho": "materiais/ambientcg-fabric085/rugosidade.jpg",
+          "papel": "rugosidade",
+          "sha256": "6b3384f1273be79cf7b6c876977cc3d8e74e4643d8b42ec4b6b31ac5e97220e2",
+          "bytes": 1020875
+        }
+      ],
+      "tamanho_mm": [
+        300.0,
+        300.0
+      ],
+      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90"
+    },
+    {
+      "id": "ambientcg/Fabric084",
+      "revisao": 1,
+      "nome": "Microfibra azul",
+      "categoria": "tecido",
+      "fonte": "ambientCG",
+      "url": "https://ambientcg.com/a/Fabric084",
+      "autor": "ambientCG",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-10",
+      "arquivos": [
+        {
+          "caminho": "materiais/ambientcg-fabric084/cor.jpg",
+          "papel": "cor",
+          "sha256": "12fdd7ce96898dc8b124ce8303d6601a7b21f7ee6776a14ea23ae1f4f55c8793",
+          "bytes": 605094
+        },
+        {
+          "caminho": "materiais/ambientcg-fabric084/miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "ba68302c20b8b5be31ece53a8e1b39a587089dcaccc9594c18cbe125614a7019",
+          "bytes": 4559
+        },
+        {
+          "caminho": "materiais/ambientcg-fabric084/relevo.jpg",
+          "papel": "relevo",
+          "sha256": "a163557404f947b2db6c9fc6d27efd39db8b1d279c2381ed3806f051afe8ddbe",
+          "bytes": 5170101
+        },
+        {
+          "caminho": "materiais/ambientcg-fabric084/rugosidade.jpg",
+          "papel": "rugosidade",
+          "sha256": "12a5fa513ad850cc5096358cf66f574f164f572479a3d7f19f72d64f118e11b3",
+          "bytes": 1303484
+        }
+      ],
+      "tamanho_mm": [
+        300.0,
+        300.0
+      ],
+      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90"
+    },
+    {
+      "id": "ambientcg/Fabric083",
+      "revisao": 1,
+      "nome": "Tecido xadrez cinza",
+      "categoria": "tecido",
+      "fonte": "ambientCG",
+      "url": "https://ambientcg.com/a/Fabric083",
+      "autor": "ambientCG",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-10",
+      "arquivos": [
+        {
+          "caminho": "materiais/ambientcg-fabric083/cor.jpg",
+          "papel": "cor",
+          "sha256": "3b61d7c2eda03ab7eb95e14fa16d9fd64cf93b29106e175997ac1a25dbf77f54",
+          "bytes": 1975704
+        },
+        {
+          "caminho": "materiais/ambientcg-fabric083/miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "41da5deb08eb63cd27f9c0bc68e304da75a3d3161c489bd8e4c4e68a063b30d7",
+          "bytes": 32930
+        },
+        {
+          "caminho": "materiais/ambientcg-fabric083/relevo.jpg",
+          "papel": "relevo",
+          "sha256": "9f0cd6a3962f08527ec5e5afbd4de2733518010c4d749110e113e88fb2abad29",
+          "bytes": 2648345
+        },
+        {
+          "caminho": "materiais/ambientcg-fabric083/rugosidade.jpg",
+          "papel": "rugosidade",
+          "sha256": "b3dd0d089d4a58d3ac6be63b88f36259016265d98cc888d98be3f2b6ac190b5b",
+          "bytes": 553646
+        }
+      ],
+      "tamanho_mm": [
+        500.0,
+        500.0
+      ],
+      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90; tamanho físico estimado pela categoria (a fonte não informa)"
+    },
+    {
+      "id": "ambientcg/Fabric061",
+      "revisao": 1,
+      "nome": "Tecido rústico",
+      "categoria": "tecido",
+      "fonte": "ambientCG",
+      "url": "https://ambientcg.com/a/Fabric061",
+      "autor": "ambientCG",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-10",
+      "arquivos": [
+        {
+          "caminho": "materiais/ambientcg-fabric061/cor.jpg",
+          "papel": "cor",
+          "sha256": "f25fc0a2034a19d4389e4fa97f77d30d86929b7c90359d3df69f50e6c9e8ae04",
+          "bytes": 1940794
+        },
+        {
+          "caminho": "materiais/ambientcg-fabric061/miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "5a703539c2b711e7bfb3bb18c925d78db85abb8c523ff20a32be4ab2d944f9f0",
+          "bytes": 27640
+        },
+        {
+          "caminho": "materiais/ambientcg-fabric061/relevo.jpg",
+          "papel": "relevo",
+          "sha256": "68f102a935b2f17c4bff7ac4087222fa70be0be1a2279abdfd837e5daa5e9177",
+          "bytes": 5011775
+        },
+        {
+          "caminho": "materiais/ambientcg-fabric061/rugosidade.jpg",
+          "papel": "rugosidade",
+          "sha256": "36b7e8415e77ca90cb97a3b564e8f7e271bd035ca1b95057a8b03e8ecc5974e9",
+          "bytes": 864608
+        }
+      ],
+      "tamanho_mm": [
+        400.0,
+        400.0
+      ],
+      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90"
+    },
+    {
+      "id": "ambientcg/Leather037",
+      "revisao": 1,
+      "nome": "Couro marrom escuro",
+      "categoria": "tecido",
+      "fonte": "ambientCG",
+      "url": "https://ambientcg.com/a/Leather037",
+      "autor": "ambientCG",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-10",
+      "arquivos": [
+        {
+          "caminho": "materiais/ambientcg-leather037/cor.jpg",
+          "papel": "cor",
+          "sha256": "8375d4ba819bf42d3105a045b6013c259a5d5571839ace325e0c6733005b1dd0",
+          "bytes": 282610
+        },
+        {
+          "caminho": "materiais/ambientcg-leather037/miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "2062b9d05a9fd47a04bfa400aeb06a68b9720576aabc7b49a225325aac8c774c",
+          "bytes": 2534
+        },
+        {
+          "caminho": "materiais/ambientcg-leather037/relevo.jpg",
+          "papel": "relevo",
+          "sha256": "ba7172e4b84b35160caa6fea35d6c48b18cb8d23cd1413ba0d3f6d4e4b9d23f9",
+          "bytes": 2442876
+        },
+        {
+          "caminho": "materiais/ambientcg-leather037/rugosidade.jpg",
+          "papel": "rugosidade",
+          "sha256": "876f98b2ce9658be06ce1f9c7237862b5d7e205b11b725e38c6311d69a3ad034",
+          "bytes": 1021585
+        }
+      ],
+      "tamanho_mm": [
+        500.0,
+        500.0
+      ],
+      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90; tamanho físico estimado pela categoria (a fonte não informa)"
+    },
+    {
+      "id": "ambientcg/Leather038",
+      "revisao": 1,
+      "nome": "Couro caramelo",
+      "categoria": "tecido",
+      "fonte": "ambientCG",
+      "url": "https://ambientcg.com/a/Leather038",
+      "autor": "ambientCG",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-10",
+      "arquivos": [
+        {
+          "caminho": "materiais/ambientcg-leather038/cor.jpg",
+          "papel": "cor",
+          "sha256": "8dc30f26f373061e8b9b17dd964167f586db82c0f6957e13e3571696b5d56d57",
+          "bytes": 1247855
+        },
+        {
+          "caminho": "materiais/ambientcg-leather038/miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "a112d6a42363279ceb3a37e433c94858fabf386160b45f2afd9de4d16e6c8f06",
+          "bytes": 6613
+        },
+        {
+          "caminho": "materiais/ambientcg-leather038/relevo.jpg",
+          "papel": "relevo",
+          "sha256": "7d7400e750c47f29cee17be71d292d19c379d2f38b8cd0c35d1fd95062ded450",
+          "bytes": 3043489
+        },
+        {
+          "caminho": "materiais/ambientcg-leather038/rugosidade.jpg",
+          "papel": "rugosidade",
+          "sha256": "368580d7fd57fbce1d330084768a0c00bba3ca74201edd8c0ff16f908696a367",
+          "bytes": 1479915
+        }
+      ],
+      "tamanho_mm": [
+        500.0,
+        500.0
+      ],
+      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90; tamanho físico estimado pela categoria (a fonte não informa)"
+    },
+    {
+      "id": "ambientcg/Leather030",
+      "revisao": 1,
+      "nome": "Couro marrom",
+      "categoria": "tecido",
+      "fonte": "ambientCG",
+      "url": "https://ambientcg.com/a/Leather030",
+      "autor": "ambientCG",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-10",
+      "arquivos": [
+        {
+          "caminho": "materiais/ambientcg-leather030/cor.jpg",
+          "papel": "cor",
+          "sha256": "beab4e98c2555e57c8af672584a3256f15af29d46be0eb64ff476908d84a3ba7",
+          "bytes": 1532571
+        },
+        {
+          "caminho": "materiais/ambientcg-leather030/miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "423b1427fd806fcd9b7387726cc567f25d2ac1d00aacc74d3c0516c1ceb551ef",
+          "bytes": 10881
+        },
+        {
+          "caminho": "materiais/ambientcg-leather030/relevo.jpg",
+          "papel": "relevo",
+          "sha256": "81f183dbdced9d725ba985cbdd9e5c37676e853c6b10f11e59893ccafe75a746",
+          "bytes": 3490103
+        },
+        {
+          "caminho": "materiais/ambientcg-leather030/rugosidade.jpg",
+          "papel": "rugosidade",
+          "sha256": "e79a7d0aba6c55e00de9d8daa40734a8b8f2c94a96efa261a1bc6088e63e5d4b",
+          "bytes": 2562950
+        }
+      ],
+      "tamanho_mm": [
+        450.0,
+        450.0
+      ],
+      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90"
+    },
+    {
+      "id": "ambientcg/Leather026",
+      "revisao": 1,
+      "nome": "Couro preto",
+      "categoria": "tecido",
+      "fonte": "ambientCG",
+      "url": "https://ambientcg.com/a/Leather026",
+      "autor": "ambientCG",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-10",
+      "arquivos": [
+        {
+          "caminho": "materiais/ambientcg-leather026/cor.jpg",
+          "papel": "cor",
+          "sha256": "39f02ee72437b2ec9e5e3047ba75e60ff823afaf3d237bca4da1c172b729e1e2",
+          "bytes": 451516
+        },
+        {
+          "caminho": "materiais/ambientcg-leather026/miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "17bf0ce8aaf85b5dddc8cb431393161bcc4a9c07291bc26ec4d2fb63866aeaab",
+          "bytes": 7079
+        },
+        {
+          "caminho": "materiais/ambientcg-leather026/relevo.jpg",
+          "papel": "relevo",
+          "sha256": "1d83ca4f514f0438d237002072db86ec7514c8700d50d0a7ddc5f9643697c601",
+          "bytes": 3464718
+        },
+        {
+          "caminho": "materiais/ambientcg-leather026/rugosidade.jpg",
+          "papel": "rugosidade",
+          "sha256": "5f2810c23e5535f87166bc1bd89e281eeb6556d11f4e9d979c32c7834a0a39e7",
+          "bytes": 815313
+        }
+      ],
+      "tamanho_mm": [
+        500.0,
+        500.0
+      ],
+      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90; tamanho físico estimado pela categoria (a fonte não informa)"
+    },
+    {
+      "id": "ambientcg/Wicker010A",
+      "revisao": 1,
+      "nome": "Palha clara",
+      "categoria": "tecido",
+      "fonte": "ambientCG",
+      "url": "https://ambientcg.com/a/Wicker010A",
+      "autor": "ambientCG",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-10",
+      "arquivos": [
+        {
+          "caminho": "materiais/ambientcg-wicker010a/cor.jpg",
+          "papel": "cor",
+          "sha256": "7dc4491de55ff34f3044f555d87cc850076f64bc140db22a2f41a704239452fa",
+          "bytes": 813853
+        },
+        {
+          "caminho": "materiais/ambientcg-wicker010a/miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "72f41e98877bcdd07c50b0c939934c4bf702bc9fd3ad24fdd0edfbdc98416545",
+          "bytes": 22537
+        },
+        {
+          "caminho": "materiais/ambientcg-wicker010a/relevo.jpg",
+          "papel": "relevo",
+          "sha256": "a867a4fe6da51e76ddd437938f8670ab01f93bd891723853ebe09cd9edc4f64d",
+          "bytes": 2852915
+        },
+        {
+          "caminho": "materiais/ambientcg-wicker010a/rugosidade.jpg",
+          "papel": "rugosidade",
+          "sha256": "4450760c35bd03e45bcf5e5909cf717d2ec0b998a8fd896afa397da08b0c1926",
+          "bytes": 604465
+        }
+      ],
+      "tamanho_mm": [
+        500.0,
+        500.0
+      ],
+      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90; tamanho físico estimado pela categoria (a fonte não informa)"
+    },
+    {
+      "id": "ambientcg/Wicker013",
+      "revisao": 1,
+      "nome": "Palhinha trançada",
+      "categoria": "tecido",
+      "fonte": "ambientCG",
+      "url": "https://ambientcg.com/a/Wicker013",
+      "autor": "ambientCG",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-10",
+      "arquivos": [
+        {
+          "caminho": "materiais/ambientcg-wicker013/cor.jpg",
+          "papel": "cor",
+          "sha256": "b3183acdadf2a71d06d0c2f8e3b712f6e83e243684f5c5ae6282eadf8038d429",
+          "bytes": 1380334
+        },
+        {
+          "caminho": "materiais/ambientcg-wicker013/miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "88c729bac5415b871ab0475be35717eb7c24558f3cbe7a7c95a2a485e56a354f",
+          "bytes": 17711
+        },
+        {
+          "caminho": "materiais/ambientcg-wicker013/relevo.jpg",
+          "papel": "relevo",
+          "sha256": "471266fe493229f06c9987df74a58bbafcd6862f2900cacb393e7540224e4987",
+          "bytes": 3042709
+        },
+        {
+          "caminho": "materiais/ambientcg-wicker013/rugosidade.jpg",
+          "papel": "rugosidade",
+          "sha256": "74ed67409e4ad69f6252987c56384ef6055c0ce3e5143ee39c3deddd4a5c31e1",
+          "bytes": 741376
+        }
+      ],
+      "tamanho_mm": [
+        500.0,
+        500.0
+      ],
+      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90"
+    },
+    {
+      "id": "ambientcg/Metal049A",
+      "revisao": 1,
+      "nome": "Metal prateado",
+      "categoria": "metal",
+      "fonte": "ambientCG",
+      "url": "https://ambientcg.com/a/Metal049A",
+      "autor": "ambientCG",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-10",
+      "arquivos": [
+        {
+          "caminho": "materiais/ambientcg-metal049a/cor.jpg",
+          "papel": "cor",
+          "sha256": "50085bb40c28b8034d2c1cc488c8a6e9827e480d105c79c86e0128e623e1439f",
+          "bytes": 370054
+        },
+        {
+          "caminho": "materiais/ambientcg-metal049a/miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "32769d16280b49b6f999e124f24693433f1b51bb0f9caf2ce2a63951dd0982da",
+          "bytes": 3324
+        },
+        {
+          "caminho": "materiais/ambientcg-metal049a/relevo.jpg",
+          "papel": "relevo",
+          "sha256": "6f8019a4fbc1b8f0264e0310162ca6dd09a39b37be0eb4d351f047a2a5b77872",
+          "bytes": 192603
+        },
+        {
+          "caminho": "materiais/ambientcg-metal049a/rugosidade.jpg",
+          "papel": "rugosidade",
+          "sha256": "afc610ca428de06312217b93abb3b828a8f6b43a992aebf0aa94a2c35764a53b",
+          "bytes": 294373
+        }
+      ],
+      "tamanho_mm": [
+        1000.0,
+        1000.0
+      ],
+      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90; tamanho físico estimado pela categoria (a fonte não informa)"
+    },
+    {
+      "id": "ambientcg/Metal048A",
+      "revisao": 1,
+      "nome": "Metal dourado",
+      "categoria": "metal",
+      "fonte": "ambientCG",
+      "url": "https://ambientcg.com/a/Metal048A",
+      "autor": "ambientCG",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-10",
+      "arquivos": [
+        {
+          "caminho": "materiais/ambientcg-metal048a/cor.jpg",
+          "papel": "cor",
+          "sha256": "2af09dd78450bc6f53f6fb3e6919cdef2584221247b76b2f27c61ee5c84ba061",
+          "bytes": 405793
+        },
+        {
+          "caminho": "materiais/ambientcg-metal048a/miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "c5a77441f45be4ff765d608d616adc10df88bfca3cf4c5a0c5140aa822001c43",
+          "bytes": 3526
+        },
+        {
+          "caminho": "materiais/ambientcg-metal048a/relevo.jpg",
+          "papel": "relevo",
+          "sha256": "dbdd0bc5642d8c82ba6374b0b296ab65e1771cd877a1d215adf4b101607d3ef8",
+          "bytes": 221023
+        },
+        {
+          "caminho": "materiais/ambientcg-metal048a/rugosidade.jpg",
+          "papel": "rugosidade",
+          "sha256": "ea41defa6435fe7d63c8428140449ab3b17b11b99f6a0cfb445bb39cfabe7bea",
+          "bytes": 111690
+        }
+      ],
+      "tamanho_mm": [
+        1000.0,
+        1000.0
+      ],
+      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90; tamanho físico estimado pela categoria (a fonte não informa)"
+    },
+    {
+      "id": "ambientcg/Metal032",
+      "revisao": 1,
+      "nome": "Metal cinza liso",
+      "categoria": "metal",
+      "fonte": "ambientCG",
+      "url": "https://ambientcg.com/a/Metal032",
+      "autor": "ambientCG",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-10",
+      "arquivos": [
+        {
+          "caminho": "materiais/ambientcg-metal032/cor.jpg",
+          "papel": "cor",
+          "sha256": "0900b069c4aaa73bbe936908e90c05ee195778a3487908f8c0cbef4b76406e36",
+          "bytes": 773717
+        },
+        {
+          "caminho": "materiais/ambientcg-metal032/miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "08922e56d5efd209dbe838c729ca39b1bb6a692b7d9511359d771e49118ada0a",
+          "bytes": 3083
+        },
+        {
+          "caminho": "materiais/ambientcg-metal032/relevo.jpg",
+          "papel": "relevo",
+          "sha256": "59aa0962e33fc1c42c533c1c0266b5e7549651540a24b1feeda15fab5570ab85",
+          "bytes": 155046
+        },
+        {
+          "caminho": "materiais/ambientcg-metal032/rugosidade.jpg",
+          "papel": "rugosidade",
+          "sha256": "a1b1d01c2b0cc1f22f23a223ca1731a079edd533819d0fbcb5ffbb7fcf237680",
+          "bytes": 670204
+        }
+      ],
+      "tamanho_mm": [
+        1000.0,
+        1000.0
+      ],
+      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90; tamanho físico estimado pela categoria (a fonte não informa)"
+    },
+    {
+      "id": "ambientcg/Metal050A",
+      "revisao": 1,
+      "nome": "Alumínio",
+      "categoria": "metal",
+      "fonte": "ambientCG",
+      "url": "https://ambientcg.com/a/Metal050A",
+      "autor": "ambientCG",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-10",
+      "arquivos": [
+        {
+          "caminho": "materiais/ambientcg-metal050a/cor.jpg",
+          "papel": "cor",
+          "sha256": "88950b7db5e532b54e501c9f7d371321c78bfb456218ba536cf0bc3c655d7c3a",
+          "bytes": 436768
+        },
+        {
+          "caminho": "materiais/ambientcg-metal050a/miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "c53b150eac2d09104a615223a5608ecfc5700d72437b00aa0127e70c96d2ad18",
+          "bytes": 3751
+        },
+        {
+          "caminho": "materiais/ambientcg-metal050a/relevo.jpg",
+          "papel": "relevo",
+          "sha256": "a5186b4469d77054f9279c9c3c178312fa952d0cd296f13d530bbc6cbd386eb3",
+          "bytes": 193800
+        },
+        {
+          "caminho": "materiais/ambientcg-metal050a/rugosidade.jpg",
+          "papel": "rugosidade",
+          "sha256": "b98f22ff4005aa6d0452b827b2d602934709c2029347280cee97faaf756e78ef",
+          "bytes": 298099
+        }
+      ],
+      "tamanho_mm": [
+        1000.0,
+        1000.0
+      ],
+      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90; tamanho físico estimado pela categoria (a fonte não informa)"
+    },
+    {
+      "id": "ambientcg/Metal041A",
+      "revisao": 1,
+      "nome": "Ferro limpo",
+      "categoria": "metal",
+      "fonte": "ambientCG",
+      "url": "https://ambientcg.com/a/Metal041A",
+      "autor": "ambientCG",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-10",
+      "arquivos": [
+        {
+          "caminho": "materiais/ambientcg-metal041a/cor.jpg",
+          "papel": "cor",
+          "sha256": "fee9b2408365015cdd9aa7b641886669c006db4135350ed94acfdd0c8774c42d",
+          "bytes": 495919
+        },
+        {
+          "caminho": "materiais/ambientcg-metal041a/miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "e0278cf54e15fea5f8b1cae7ab31fc0e268324208bc51e1ed59b48c34d12a4ba",
+          "bytes": 6334
+        },
+        {
+          "caminho": "materiais/ambientcg-metal041a/relevo.jpg",
+          "papel": "relevo",
+          "sha256": "4d4379b91987c484b6ddcb3f48fb638185dd3631024b2560c0eea027eb7009c2",
+          "bytes": 692902
+        },
+        {
+          "caminho": "materiais/ambientcg-metal041a/rugosidade.jpg",
+          "papel": "rugosidade",
+          "sha256": "87e3ab550bde5b13b29814cbb9827e1171992aacb46a338b07dece1a498dd59b",
+          "bytes": 333259
+        }
+      ],
+      "tamanho_mm": [
+        1000.0,
+        1000.0
+      ],
+      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90; tamanho físico estimado pela categoria (a fonte não informa)"
+    },
+    {
+      "id": "ambientcg/Plastic013A",
+      "revisao": 1,
+      "nome": "Plástico branco",
+      "categoria": "plastico",
+      "fonte": "ambientCG",
+      "url": "https://ambientcg.com/a/Plastic013A",
+      "autor": "ambientCG",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-10",
+      "arquivos": [
+        {
+          "caminho": "materiais/ambientcg-plastic013a/cor.jpg",
+          "papel": "cor",
+          "sha256": "a0c15726c1f9f3eaea40abab29e14ac5f84fd348fe43d99fbc1f209a2ad96498",
+          "bytes": 730669
+        },
+        {
+          "caminho": "materiais/ambientcg-plastic013a/miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "050d0a49d782e94af6af7052d847dfd86aa802d0d17e7ca7a127d15331445ad5",
+          "bytes": 2931
+        },
+        {
+          "caminho": "materiais/ambientcg-plastic013a/relevo.jpg",
+          "papel": "relevo",
+          "sha256": "4536ec779619e360639db3ee868205d958ffef1e2202c06870bf91dfccbb2e1d",
+          "bytes": 4446716
+        },
+        {
+          "caminho": "materiais/ambientcg-plastic013a/rugosidade.jpg",
+          "papel": "rugosidade",
+          "sha256": "cac804121e30d10799227ceac19b998cbc0d6619f05d2d72daaa02b81682fb93",
+          "bytes": 1282769
+        }
+      ],
+      "tamanho_mm": [
+        1000.0,
+        1000.0
+      ],
+      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90; tamanho físico estimado pela categoria (a fonte não informa)"
+    },
+    {
+      "id": "ambientcg/Plastic006",
+      "revisao": 1,
+      "nome": "Plástico preto brilhante",
+      "categoria": "plastico",
+      "fonte": "ambientCG",
+      "url": "https://ambientcg.com/a/Plastic006",
+      "autor": "ambientCG",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-10",
+      "arquivos": [
+        {
+          "caminho": "materiais/ambientcg-plastic006/cor.jpg",
+          "papel": "cor",
+          "sha256": "371f325b52f49a8d641718a9e56ad9aa29e47cb5a325a3b51decad942746e843",
+          "bytes": 629911
+        },
+        {
+          "caminho": "materiais/ambientcg-plastic006/miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "2057d818c236480bfa478b1a9083c7fd9a31bde2c0c10cae08c88e4e1aae50a7",
+          "bytes": 5637
+        },
+        {
+          "caminho": "materiais/ambientcg-plastic006/relevo.jpg",
+          "papel": "relevo",
+          "sha256": "571f8c9895f61f78255b0a080d511d797da443b6819931b99bc9ae483dd47eba",
+          "bytes": 883366
+        },
+        {
+          "caminho": "materiais/ambientcg-plastic006/rugosidade.jpg",
+          "papel": "rugosidade",
+          "sha256": "1612eeb42b7588138bc15cf947533bf48032a448e938e5b6dac61035009e7a07",
+          "bytes": 631750
+        }
+      ],
+      "tamanho_mm": [
+        1000.0,
+        1000.0
+      ],
+      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90; tamanho físico estimado pela categoria (a fonte não informa)"
+    },
+    {
+      "id": "ambientcg/Plastic015A",
+      "revisao": 1,
+      "nome": "Plástico azul",
+      "categoria": "plastico",
+      "fonte": "ambientCG",
+      "url": "https://ambientcg.com/a/Plastic015A",
+      "autor": "ambientCG",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-10",
+      "arquivos": [
+        {
+          "caminho": "materiais/ambientcg-plastic015a/cor.jpg",
+          "papel": "cor",
+          "sha256": "67b2684f6a67ed7fe3ffba5ca569b30d4c3c7fcfcbc8f4893f35e56b747c203f",
+          "bytes": 438534
+        },
+        {
+          "caminho": "materiais/ambientcg-plastic015a/miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "8dd09ba3680ef306aa55203b0bc95d54a5b5deebb4c424c7a814e4a592bc2982",
+          "bytes": 2926
+        },
+        {
+          "caminho": "materiais/ambientcg-plastic015a/relevo.jpg",
+          "papel": "relevo",
+          "sha256": "ab056df88492614c6eaac66ef86962fd7f0afb830c116f5a9cb6fac0cf2af0ea",
+          "bytes": 1235653
+        },
+        {
+          "caminho": "materiais/ambientcg-plastic015a/rugosidade.jpg",
+          "papel": "rugosidade",
+          "sha256": "afd1b374942974734a2d6d5b3edcef80c12ad7f63f11ef6d7489a8162f767e6f",
+          "bytes": 735588
+        }
+      ],
+      "tamanho_mm": [
+        1000.0,
+        1000.0
+      ],
+      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90; tamanho físico estimado pela categoria (a fonte não informa)"
+    },
+    {
+      "id": "polyhaven/brass_vase_03",
+      "revisao": 1,
+      "nome": "Vaso de latão",
+      "categoria": "objeto",
+      "fonte": "Poly Haven",
+      "url": "https://polyhaven.com/a/brass_vase_03",
+      "autor": "Rico Cilliers",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-10",
+      "arquivos": [
+        {
+          "caminho": "objetos/brass_vase_03.glb",
+          "papel": "objeto",
+          "sha256": "23add21d8308006e8037c0e9169d4079ffdd3c36e47f481d5f09f37d37850dca",
+          "bytes": 1580648
+        }
+      ],
+      "alterado": "glTF 1K da API oficial empacotado em GLB (malha sem mudança)"
+    },
+    {
+      "id": "polyhaven/antique_ceramic_vase_01",
+      "revisao": 1,
+      "nome": "Vaso de cerâmica antigo",
+      "categoria": "objeto",
+      "fonte": "Poly Haven",
+      "url": "https://polyhaven.com/a/antique_ceramic_vase_01",
+      "autor": "James Ray Cock",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-10",
+      "arquivos": [
+        {
+          "caminho": "objetos/antique_ceramic_vase_01.glb",
+          "papel": "objeto",
+          "sha256": "d422a0c48e1e3bea13f8615f367c8a49b25dc659b03df174f6c5a3470e369f7c",
+          "bytes": 524936
+        }
+      ],
+      "alterado": "glTF 1K da API oficial empacotado em GLB (malha sem mudança)"
+    },
+    {
+      "id": "polyhaven/ceramic_vase_01",
+      "revisao": 1,
+      "nome": "Vaso de cerâmica",
+      "categoria": "objeto",
+      "fonte": "Poly Haven",
+      "url": "https://polyhaven.com/a/ceramic_vase_01",
+      "autor": "James Ray Cock",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-10",
+      "arquivos": [
+        {
+          "caminho": "objetos/ceramic_vase_01.glb",
+          "papel": "objeto",
+          "sha256": "87084135ff033291b7f2958d00e5a4f963706d393eed1b2039a8712ed7de2f71",
+          "bytes": 417476
+        }
+      ],
+      "alterado": "glTF 1K da API oficial empacotado em GLB (malha sem mudança)"
+    },
+    {
+      "id": "polyhaven/ceramic_vase_02",
+      "revisao": 1,
+      "nome": "Vaso de cerâmica alto",
+      "categoria": "objeto",
+      "fonte": "Poly Haven",
+      "url": "https://polyhaven.com/a/ceramic_vase_02",
+      "autor": "James Ray Cock",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-10",
+      "arquivos": [
+        {
+          "caminho": "objetos/ceramic_vase_02.glb",
+          "papel": "objeto",
+          "sha256": "42651a0726d5105a9ff88e86eac38548eaee955eec68e82b89d7f1fedee2f1ad",
+          "bytes": 749176
+        }
+      ],
+      "alterado": "glTF 1K da API oficial empacotado em GLB (malha sem mudança)"
+    },
+    {
+      "id": "polyhaven/ceramic_vase_04",
+      "revisao": 1,
+      "nome": "Vaso de cerâmica baixo",
+      "categoria": "objeto",
+      "fonte": "Poly Haven",
+      "url": "https://polyhaven.com/a/ceramic_vase_04",
+      "autor": "James Ray Cock",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-10",
+      "arquivos": [
+        {
+          "caminho": "objetos/ceramic_vase_04.glb",
+          "papel": "objeto",
+          "sha256": "94900c00ee8691b08eafd5753f604e9fa5ea282c264a2f941f931370cca7e8ef",
+          "bytes": 595064
+        }
+      ],
+      "alterado": "glTF 1K da API oficial empacotado em GLB (malha sem mudança)"
+    },
+    {
+      "id": "polyhaven/planter_pot_clay",
+      "revisao": 1,
+      "nome": "Vaso de barro",
+      "categoria": "objeto",
+      "fonte": "Poly Haven",
+      "url": "https://polyhaven.com/a/planter_pot_clay",
+      "autor": "Amal Kumar",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-10",
+      "arquivos": [
+        {
+          "caminho": "objetos/planter_pot_clay.glb",
+          "papel": "objeto",
+          "sha256": "c1b9d03b3906a707010b2a15cf22fd91280594d105c5c810d3441685dde64174",
+          "bytes": 1796136
+        }
+      ],
+      "alterado": "glTF 1K da API oficial empacotado em GLB (malha sem mudança)"
+    },
+    {
+      "id": "polyhaven/potted_plant_02",
+      "revisao": 1,
+      "nome": "Planta em vaso grande",
+      "categoria": "objeto",
+      "fonte": "Poly Haven",
+      "url": "https://polyhaven.com/a/potted_plant_02",
+      "autor": "Rico Cilliers",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-10",
+      "arquivos": [
+        {
+          "caminho": "objetos/potted_plant_02.glb",
+          "papel": "objeto",
+          "sha256": "dd9a5dc288f57a07ecd8eda2c98a6c1ee8d548344f1a4bba4f08b2e3bee894fe",
+          "bytes": 2632208
+        }
+      ],
+      "alterado": "glTF 1K da API oficial empacotado em GLB (malha sem mudança)"
+    },
+    {
+      "id": "polyhaven/potted_plant_04",
+      "revisao": 1,
+      "nome": "Planta em vaso pequena",
+      "categoria": "objeto",
+      "fonte": "Poly Haven",
+      "url": "https://polyhaven.com/a/potted_plant_04",
+      "autor": "James Ray Cock",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-10",
+      "arquivos": [
+        {
+          "caminho": "objetos/potted_plant_04.glb",
+          "papel": "objeto",
+          "sha256": "104cd8408f19e69855bc2d2302326b381d657874ed684a4cf1bfdbf5d98b86ee",
+          "bytes": 2119832
+        }
+      ],
+      "alterado": "glTF 1K da API oficial empacotado em GLB (malha sem mudança)"
+    },
+    {
+      "id": "polyhaven/anthurium_botany_01",
+      "revisao": 1,
+      "nome": "Antúrio",
+      "categoria": "objeto",
+      "fonte": "Poly Haven",
+      "url": "https://polyhaven.com/a/anthurium_botany_01",
+      "autor": "Rob Tuytel, Rico Cilliers",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-10",
+      "arquivos": [
+        {
+          "caminho": "objetos/anthurium_botany_01.glb",
+          "papel": "objeto",
+          "sha256": "4fdb84110d13cf5e9fdad75fa9de53d1fa9996c5c81c29fe0cc649dd9d9e0dfd",
+          "bytes": 2102044
+        }
+      ],
+      "alterado": "glTF 1K da API oficial empacotado em GLB (malha sem mudança); texturas regravadas em JPEG 85"
+    },
+    {
+      "id": "polyhaven/modern_ceiling_lamp_01",
+      "revisao": 1,
+      "nome": "Luminária de teto moderna",
+      "categoria": "objeto",
+      "fonte": "Poly Haven",
+      "url": "https://polyhaven.com/a/modern_ceiling_lamp_01",
+      "autor": "James Ray Cock",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-10",
+      "arquivos": [
+        {
+          "caminho": "objetos/modern_ceiling_lamp_01.glb",
+          "papel": "objeto",
+          "sha256": "1b70a7376a7fc5235a550056b684a5ca7833d57231a0ad67d9d1f20572a353c1",
+          "bytes": 433620
+        }
+      ],
+      "alterado": "glTF 1K da API oficial empacotado em GLB (malha sem mudança)"
+    },
+    {
+      "id": "polyhaven/desk_lamp_arm_01",
+      "revisao": 1,
+      "nome": "Luminária de mesa articulada",
+      "categoria": "objeto",
+      "fonte": "Poly Haven",
+      "url": "https://polyhaven.com/a/desk_lamp_arm_01",
+      "autor": "Yann Kervran, Kuutti Siitonen",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-10",
+      "arquivos": [
+        {
+          "caminho": "objetos/desk_lamp_arm_01.glb",
+          "papel": "objeto",
+          "sha256": "a53eeb902e0b5cdbb8cffa5cec038ce55d39c2c6ff8d789c15522ce4d8deb4d3",
+          "bytes": 2874264
+        }
+      ],
+      "alterado": "glTF 1K da API oficial empacotado em GLB (malha sem mudança)"
+    },
+    {
+      "id": "polyhaven/brass_candleholders",
+      "revisao": 1,
+      "nome": "Castiçais de latão",
+      "categoria": "objeto",
+      "fonte": "Poly Haven",
+      "url": "https://polyhaven.com/a/brass_candleholders",
+      "autor": "Tina",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-10",
+      "arquivos": [
+        {
+          "caminho": "objetos/brass_candleholders.glb",
+          "papel": "objeto",
+          "sha256": "e481fe1fb0e41efd4c7878ad6613d80741d6d47a5c3eb60d9376c5da711a01de",
+          "bytes": 1841624
+        }
+      ],
+      "alterado": "glTF 1K da API oficial empacotado em GLB (malha sem mudança); texturas reduzidas para 512 px (JPEG 80)"
+    },
+    {
+      "id": "polyhaven/book_encyclopedia_set_01",
+      "revisao": 1,
+      "nome": "Coleção de livros",
+      "categoria": "objeto",
+      "fonte": "Poly Haven",
+      "url": "https://polyhaven.com/a/book_encyclopedia_set_01",
+      "autor": "John Malcolm",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-10",
+      "arquivos": [
+        {
+          "caminho": "objetos/book_encyclopedia_set_01.glb",
+          "papel": "objeto",
+          "sha256": "babc4ee7ffcb77efb62f85981c72968d2064392b9f44d52fc3d5fc5a5f8fa986",
+          "bytes": 2748652
+        }
+      ],
+      "alterado": "glTF 1K da API oficial empacotado em GLB (malha sem mudança); texturas reduzidas para 512 px (JPEG 80)"
+    },
+    {
+      "id": "polyhaven/alarm_clock_01",
+      "revisao": 1,
+      "nome": "Despertador",
+      "categoria": "objeto",
+      "fonte": "Poly Haven",
+      "url": "https://polyhaven.com/a/alarm_clock_01",
+      "autor": "Yann Kervran, James Ray Cock",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-10",
+      "arquivos": [
+        {
+          "caminho": "objetos/alarm_clock_01.glb",
+          "papel": "objeto",
+          "sha256": "d73e0d70d91d8d159c7978630eb86d659055ec1d5fb2046ecda83f4456430e9a",
+          "bytes": 3016920
+        }
+      ],
+      "alterado": "glTF 1K da API oficial empacotado em GLB (malha sem mudança)"
+    },
+    {
+      "id": "polyhaven/wall_clock",
+      "revisao": 1,
+      "nome": "Relógio de parede",
+      "categoria": "objeto",
+      "fonte": "Poly Haven",
+      "url": "https://polyhaven.com/a/wall_clock",
+      "autor": "PierreB3D",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-10",
+      "arquivos": [
+        {
+          "caminho": "objetos/wall_clock.glb",
+          "papel": "objeto",
+          "sha256": "a6802cad0fef74f0a98de12c454e8c35b7a8b779459599a0b9166ff008e5fee9",
+          "bytes": 1561340
+        }
+      ],
+      "alterado": "glTF 1K da API oficial empacotado em GLB (malha sem mudança)"
+    },
+    {
+      "id": "polyhaven/fancy_picture_frame_01",
+      "revisao": 1,
+      "nome": "Quadro com moldura",
+      "categoria": "objeto",
+      "fonte": "Poly Haven",
+      "url": "https://polyhaven.com/a/fancy_picture_frame_01",
+      "autor": "Rob Tuytel, Rico Cilliers",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-10",
+      "arquivos": [
+        {
+          "caminho": "objetos/fancy_picture_frame_01.glb",
+          "papel": "objeto",
+          "sha256": "6105b2380247135956841abccdaefc13751a8fe162d0b910e07dd810c4e2c9ca",
+          "bytes": 739640
+        }
+      ],
+      "alterado": "glTF 1K da API oficial empacotado em GLB (malha sem mudança)"
+    },
+    {
+      "id": "polyhaven/hanging_picture_frame_02",
+      "revisao": 1,
+      "nome": "Quadro pendurado",
+      "categoria": "objeto",
+      "fonte": "Poly Haven",
+      "url": "https://polyhaven.com/a/hanging_picture_frame_02",
+      "autor": "James Ray Cock",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-10",
+      "arquivos": [
+        {
+          "caminho": "objetos/hanging_picture_frame_02.glb",
+          "papel": "objeto",
+          "sha256": "68c17c69c769a1859d94e34d592df97c7d585d1dd6fad773c924c3afb22d523f",
+          "bytes": 693588
+        }
+      ],
+      "alterado": "glTF 1K da API oficial empacotado em GLB (malha sem mudança)"
+    },
+    {
+      "id": "polyhaven/ornate_mirror_01",
+      "revisao": 1,
+      "nome": "Espelho com moldura",
+      "categoria": "objeto",
+      "fonte": "Poly Haven",
+      "url": "https://polyhaven.com/a/ornate_mirror_01",
+      "autor": "James Ray Cock",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-10",
+      "arquivos": [
+        {
+          "caminho": "objetos/ornate_mirror_01.glb",
+          "papel": "objeto",
+          "sha256": "788db0343d5625d152ab1aa559017fb0387b3cbd85b58b58bb96478b30503329",
+          "bytes": 676260
+        }
+      ],
+      "alterado": "glTF 1K da API oficial empacotado em GLB (malha sem mudança)"
+    },
+    {
+      "id": "polyhaven/tea_set_01",
+      "revisao": 1,
+      "nome": "Jogo de chá",
+      "categoria": "objeto",
+      "fonte": "Poly Haven",
+      "url": "https://polyhaven.com/a/tea_set_01",
+      "autor": "James Ray Cock, Rico Cilliers, Jurita Burger",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-10",
+      "arquivos": [
+        {
+          "caminho": "objetos/tea_set_01.glb",
+          "papel": "objeto",
+          "sha256": "bf7c644dd27e34d53966e227633a9817f5cb48be884b03a05c2931d2784d60ca",
+          "bytes": 2276156
+        }
+      ],
+      "alterado": "glTF 1K da API oficial empacotado em GLB (malha sem mudança)"
+    },
+    {
+      "id": "polyhaven/wooden_bowl_01",
+      "revisao": 1,
+      "nome": "Tigela de madeira",
+      "categoria": "objeto",
+      "fonte": "Poly Haven",
+      "url": "https://polyhaven.com/a/wooden_bowl_01",
+      "autor": "Oliver Harries",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-10",
+      "arquivos": [
+        {
+          "caminho": "objetos/wooden_bowl_01.glb",
+          "papel": "objeto",
+          "sha256": "bed92e3f2c4d9ba5cf31b0c314f5c05be98304b66f4aeb0d50aea33089141434",
+          "bytes": 1822228
+        }
+      ],
+      "alterado": "glTF 1K da API oficial empacotado em GLB (malha sem mudança)"
+    },
+    {
+      "id": "polyhaven/jug_01",
+      "revisao": 1,
+      "nome": "Jarra",
+      "categoria": "objeto",
+      "fonte": "Poly Haven",
+      "url": "https://polyhaven.com/a/jug_01",
+      "autor": "Kuutti Siitonen",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-10",
+      "arquivos": [
+        {
+          "caminho": "objetos/jug_01.glb",
+          "papel": "objeto",
+          "sha256": "1acb0d85d57956816df1b09b778676ce938959b2eace51991a0d3c5d0952bebb",
+          "bytes": 1226796
+        }
+      ],
+      "alterado": "glTF 1K da API oficial empacotado em GLB (malha sem mudança)"
+    },
+    {
+      "id": "polyhaven/wine_bottles_01",
+      "revisao": 1,
+      "nome": "Garrafas de vinho",
+      "categoria": "objeto",
+      "fonte": "Poly Haven",
+      "url": "https://polyhaven.com/a/wine_bottles_01",
+      "autor": "Rico Cilliers, Jurita Burger",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-10",
+      "arquivos": [
+        {
+          "caminho": "objetos/wine_bottles_01.glb",
+          "papel": "objeto",
+          "sha256": "6b1c7aebdc767d673e4c7ba657d9e1b27d9cd3994b867476fd9ab5149b0f2fc2",
+          "bytes": 1784220
+        }
+      ],
+      "alterado": "glTF 1K da API oficial empacotado em GLB (malha sem mudança); texturas regravadas em JPEG 85"
+    },
+    {
+      "id": "polyhaven/food_apple_01",
+      "revisao": 1,
+      "nome": "Maçã",
+      "categoria": "objeto",
+      "fonte": "Poly Haven",
+      "url": "https://polyhaven.com/a/food_apple_01",
+      "autor": "Oliver Harries",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-10",
+      "arquivos": [
+        {
+          "caminho": "objetos/food_apple_01.glb",
+          "papel": "objeto",
+          "sha256": "28b29cef98e0668a78db890860c7c2a1b6933187280b17fee40e8258839670f5",
+          "bytes": 472828
+        }
+      ],
+      "alterado": "glTF 1K da API oficial empacotado em GLB (malha sem mudança)"
+    },
+    {
+      "id": "polyhaven/wicker_basket_01",
+      "revisao": 1,
+      "nome": "Cesto de vime",
+      "categoria": "objeto",
+      "fonte": "Poly Haven",
+      "url": "https://polyhaven.com/a/wicker_basket_01",
+      "autor": "Kuutti Siitonen",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-10",
+      "arquivos": [
+        {
+          "caminho": "objetos/wicker_basket_01.glb",
+          "papel": "objeto",
+          "sha256": "15fbeb2939bd186d35dd300ee0e763a346928d0d437ff77edce4154df317735b",
+          "bytes": 2729144
+        }
+      ],
+      "alterado": "glTF 1K da API oficial empacotado em GLB (malha sem mudança)"
+    },
+    {
+      "id": "polyhaven/wooden_cutting_board",
+      "revisao": 1,
+      "nome": "Tábua de corte",
+      "categoria": "objeto",
+      "fonte": "Poly Haven",
+      "url": "https://polyhaven.com/a/wooden_cutting_board",
+      "autor": "Kuutti Siitonen",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-10",
+      "arquivos": [
+        {
+          "caminho": "objetos/wooden_cutting_board.glb",
+          "papel": "objeto",
+          "sha256": "b8e0fbece1cbbc37125ab2820298ddc2b50dca5a5a3f61d9776cd8b86a2809f7",
+          "bytes": 1964736
+        }
+      ],
+      "alterado": "glTF 1K da API oficial empacotado em GLB (malha sem mudança)"
+    },
+    {
+      "id": "polyhaven/sofa_02",
+      "revisao": 1,
+      "nome": "Sofá",
+      "categoria": "objeto",
+      "fonte": "Poly Haven",
+      "url": "https://polyhaven.com/a/sofa_02",
+      "autor": "Kirill Sannikov",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-10",
+      "arquivos": [
+        {
+          "caminho": "objetos/sofa_02.glb",
+          "papel": "objeto",
+          "sha256": "db2bdf259b54a229cd8da123f6003bd46a2dbd36d846e39f80d53b2835d8bad6",
+          "bytes": 425580
+        }
+      ],
+      "alterado": "glTF 1K da API oficial empacotado em GLB (malha sem mudança)"
+    },
+    {
+      "id": "polyhaven/sofa_03",
+      "revisao": 1,
+      "nome": "Sofá de três lugares",
+      "categoria": "objeto",
+      "fonte": "Poly Haven",
+      "url": "https://polyhaven.com/a/sofa_03",
+      "autor": "Fran Calvente",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-10",
+      "arquivos": [
+        {
+          "caminho": "objetos/sofa_03.glb",
+          "papel": "objeto",
+          "sha256": "282b3aa21416bba114c1adef0cdb90d45b4dc6afdf41cec900599c9db946790d",
+          "bytes": 818172
+        }
+      ],
+      "alterado": "glTF 1K da API oficial empacotado em GLB (malha sem mudança)"
+    },
+    {
+      "id": "polyhaven/modern_arm_chair_01",
+      "revisao": 1,
+      "nome": "Poltrona moderna",
+      "categoria": "objeto",
+      "fonte": "Poly Haven",
+      "url": "https://polyhaven.com/a/modern_arm_chair_01",
+      "autor": "Vibrant Nordic",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-10",
+      "arquivos": [
+        {
+          "caminho": "objetos/modern_arm_chair_01.glb",
+          "papel": "objeto",
+          "sha256": "48d734dc771d461a8b0b15227ba79d2b97a95d6d86b9e9a14c5d6bb02010555f",
+          "bytes": 2696208
+        }
+      ],
+      "alterado": "glTF 1K da API oficial empacotado em GLB (malha sem mudança)"
+    },
+    {
+      "id": "polyhaven/mid_century_lounge_chair",
+      "revisao": 1,
+      "nome": "Poltrona anos 50",
+      "categoria": "objeto",
+      "fonte": "Poly Haven",
+      "url": "https://polyhaven.com/a/mid_century_lounge_chair",
+      "autor": "Kuutti Siitonen",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-10",
+      "arquivos": [
+        {
+          "caminho": "objetos/mid_century_lounge_chair.glb",
+          "papel": "objeto",
+          "sha256": "0758be30dd704bd61d2e3d1d3005048aee8247df05b135b2942a0d0fefaef8e1",
+          "bytes": 2085980
+        }
+      ],
+      "alterado": "glTF 1K da API oficial empacotado em GLB (malha sem mudança)"
+    },
+    {
+      "id": "polyhaven/Ottoman_01",
+      "revisao": 1,
+      "nome": "Pufe",
+      "categoria": "objeto",
+      "fonte": "Poly Haven",
+      "url": "https://polyhaven.com/a/Ottoman_01",
+      "autor": "Caspian Fortune",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-10",
+      "arquivos": [
+        {
+          "caminho": "objetos/ottoman_01.glb",
+          "papel": "objeto",
+          "sha256": "d4bb5d83e18fa8df94a03ec1c45a66117e9a5fa3e808bde8ad5cec0f04c09603",
+          "bytes": 651156
+        }
+      ],
+      "alterado": "glTF 1K da API oficial empacotado em GLB (malha sem mudança)"
+    },
+    {
+      "id": "polyhaven/dining_chair_02",
+      "revisao": 1,
+      "nome": "Cadeira de jantar",
+      "categoria": "objeto",
+      "fonte": "Poly Haven",
+      "url": "https://polyhaven.com/a/dining_chair_02",
+      "autor": "James Ray Cock",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-10",
+      "arquivos": [
+        {
+          "caminho": "objetos/dining_chair_02.glb",
+          "papel": "objeto",
+          "sha256": "3b548b21fb89defc5708db46c0e9a048497b014329d510cbf8e7eb3ce1bbffa3",
+          "bytes": 920096
+        }
+      ],
+      "alterado": "glTF 1K da API oficial empacotado em GLB (malha sem mudança)"
+    },
+    {
+      "id": "polyhaven/wooden_stool_02",
+      "revisao": 1,
+      "nome": "Banqueta de madeira",
+      "categoria": "objeto",
+      "fonte": "Poly Haven",
+      "url": "https://polyhaven.com/a/wooden_stool_02",
+      "autor": "Kuutti Siitonen",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-10",
+      "arquivos": [
+        {
+          "caminho": "objetos/wooden_stool_02.glb",
+          "papel": "objeto",
+          "sha256": "3bfeec30ab533798dc8ef87be176b46f5301a19f222c9e01dfdfec21238a3360",
+          "bytes": 2654476
+        }
+      ],
+      "alterado": "glTF 1K da API oficial empacotado em GLB (malha sem mudança)"
+    },
+    {
+      "id": "polyhaven/coffee_table_round_01",
+      "revisao": 1,
+      "nome": "Mesa de centro redonda",
+      "categoria": "objeto",
+      "fonte": "Poly Haven",
+      "url": "https://polyhaven.com/a/coffee_table_round_01",
+      "autor": "Ulan Cabanilla",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-10",
+      "arquivos": [
+        {
+          "caminho": "objetos/coffee_table_round_01.glb",
+          "papel": "objeto",
+          "sha256": "4360a774f7460f665e0aac19e6a80e5d3386d8fd6ac4a677434a3ecd6f211cb5",
+          "bytes": 1562152
+        }
+      ],
+      "alterado": "glTF 1K da API oficial empacotado em GLB (malha sem mudança)"
+    },
+    {
+      "id": "polyhaven/modern_coffee_table_01",
+      "revisao": 1,
+      "nome": "Mesa de centro moderna",
+      "categoria": "objeto",
+      "fonte": "Poly Haven",
+      "url": "https://polyhaven.com/a/modern_coffee_table_01",
+      "autor": "Amin",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-10",
+      "arquivos": [
+        {
+          "caminho": "objetos/modern_coffee_table_01.glb",
+          "papel": "objeto",
+          "sha256": "3afe8a9cc9d80281265fee265e3704e1ebe555b56ddd6fef041ec62d7548250f",
+          "bytes": 1330284
+        }
+      ],
+      "alterado": "glTF 1K da API oficial empacotado em GLB (malha sem mudança)"
+    },
+    {
+      "id": "polyhaven/side_table_01",
+      "revisao": 1,
+      "nome": "Mesa lateral",
+      "categoria": "objeto",
+      "fonte": "Poly Haven",
+      "url": "https://polyhaven.com/a/side_table_01",
+      "autor": "James Ray Cock",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-10",
+      "arquivos": [
+        {
+          "caminho": "objetos/side_table_01.glb",
+          "papel": "objeto",
+          "sha256": "397ed7c2df3d003750a0074300b1949f15bdb87466568a937d34f78e56565dca",
+          "bytes": 504300
+        }
+      ],
+      "alterado": "glTF 1K da API oficial empacotado em GLB (malha sem mudança)"
+    },
+    {
+      "id": "polyhaven/Television_01",
+      "revisao": 1,
+      "nome": "Televisor",
+      "categoria": "objeto",
+      "fonte": "Poly Haven",
+      "url": "https://polyhaven.com/a/Television_01",
+      "autor": "Gabriel Radić",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-10",
+      "arquivos": [
+        {
+          "caminho": "objetos/television_01.glb",
+          "papel": "objeto",
+          "sha256": "2a81892e16bd16c0b8a4125e712b54450929f91d8b51d6fef4ee8f12bf9652ba",
+          "bytes": 530224
+        }
+      ],
+      "alterado": "glTF 1K da API oficial empacotado em GLB (malha sem mudança)"
+    },
+    {
+      "id": "polyhaven/classic_laptop",
+      "revisao": 1,
+      "nome": "Notebook",
+      "categoria": "objeto",
+      "fonte": "Poly Haven",
+      "url": "https://polyhaven.com/a/classic_laptop",
+      "autor": "Arrangemonk",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-10",
+      "arquivos": [
+        {
+          "caminho": "objetos/classic_laptop.glb",
+          "papel": "objeto",
+          "sha256": "d6b854aff5c1b24cad8917e035a23ac60fdf986ec61c61c080825d79f103abfb",
+          "bytes": 2181136
+        }
+      ],
+      "alterado": "glTF 1K da API oficial empacotado em GLB (malha sem mudança)"
+    },
+    {
+      "id": "physicallybased/materiais",
+      "revisao": 1,
+      "nome": "Valores físicos de materiais",
+      "categoria": "valores",
+      "fonte": "Physically Based",
+      "url": "https://physicallybased.info",
+      "autor": "Anton Palmqvist (Physically Based)",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-10",
+      "arquivos": [
+        {
+          "caminho": "valores/materiais.json",
+          "papel": "valores",
+          "sha256": "3926e7f4ea4b2b6787dd18ca5d4d4778836462f7c96330576ee7d9925a7b1047",
+          "bytes": 69037
+        }
+      ],
+      "alterado": "resposta da API oficial (api.physicallybased.info/materials) gravada sem mudança"
     }
   ]
 }

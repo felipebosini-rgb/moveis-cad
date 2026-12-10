@@ -62,6 +62,31 @@ pub struct Meta {
     /// quando não há.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub responsavel: Option<String>,
+    /// Céu do modo Realista escolhido do acervo. Ausente: o padrão do programa. Ausente no JSON
+    /// quando o projeto não escolheu nada, então um projeto sem céu grava o mesmo JSON de antes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ceu_realista: Option<CeuDoProjeto>,
+}
+
+/// O céu do modo Realista que o projeto guarda: só o id do item do acervo (a imagem do céu não vai
+/// para o arquivo, são uns 6 MB por céu) e o giro. Se o acervo não tiver o item, o Realista usa o céu
+/// embutido e avisa.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct CeuDoProjeto {
+    /// Id do item do acervo (categoria `ceu`, ex.: `polyhaven/quarry_01`), ou `None` para o céu
+    /// calculado pelo sol (o modelo procedural).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub acervo: Option<String>,
+    /// Giro do céu em graus, sentido horário, de 0 a 360 (sem incluir 360). Ausente vale 0.
+    #[serde(default, skip_serializing_if = "rotacao_zero")]
+    pub rotacao_graus: f64,
+}
+
+/// Quantos caracteres cabem no id de um céu do acervo.
+pub const MAX_CARACTERES_DO_CEU: usize = 100;
+
+fn rotacao_zero(rotacao: &f64) -> bool {
+    *rotacao == 0.0
 }
 
 fn contador_inicial_de_moveis() -> u32 {
@@ -128,6 +153,7 @@ impl Projeto {
                     proximo_codigo_ambiente: contador_inicial_de_moveis(),
                     endereco: None,
                     responsavel: None,
+                    ceu_realista: None,
                 },
                 niveis: Tabela::default(),
                 ambientes: Tabela::default(),

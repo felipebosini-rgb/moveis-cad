@@ -30,7 +30,9 @@
 //!   (JPEG 95), `rugosidade.jpg` (tons de cinza, JPEG 90) e `miniatura.jpg` (256 px, JPEG 85).
 //!   Imagens com lado maior que 2048 px são reduzidas (Lanczos3); nunca são ampliadas.
 //! - Céu: `ceus/<codigo em minúsculas>.hdr`, copiado sem mudar (confere só o cabeçalho Radiance).
-//! - Objeto: `objetos/<codigo>.glb`, copiado sem mudar (até 3 MiB, cabeçalho `glTF`).
+//!   Em céu, objeto e valores, `alterado` diz "sem alteração" só quando não há `alterado_extra`: o texto
+//!   extra descreve o que a curadoria anterior (fora desta ferramenta) mudou no original.
+//! - Objeto: `objetos/<codigo em minúsculas>.glb`, copiado sem mudar (até 3 MiB, cabeçalho `glTF`).
 //! - Valores: `valores/<codigo>.json`, copiado sem mudar (JSON válido).
 //! - `acervo.json`: o manifesto, já validado antes de ser gravado. Os textos de `LICENCAS/` não são
 //!   gerados aqui: ficam no Git.
@@ -284,7 +286,9 @@ fn processar_item(
                 }
                 let caminho = format!("ceus/{}.hdr", codigo.to_lowercase());
                 arquivos.push(plano.planejar(&caminho, Papel::Ceu, bytes)?);
-                descricoes.push("sem alteração".into());
+                if item.alterado_extra.is_none() {
+                    descricoes.push("sem alteração".into());
+                }
             }
             Papel::Objeto if item.categoria == Categoria::Objeto => {
                 let bytes = ler_original(&origem, OBJETO_MAXIMO_BYTES, &nome)?;
@@ -292,11 +296,13 @@ fn processar_item(
                     return Err(curadoria(format!("{nome}: não é um GLB (cabeçalho glTF)")));
                 }
                 arquivos.push(plano.planejar(
-                    &format!("objetos/{codigo}.glb"),
+                    &format!("objetos/{}.glb", codigo.to_lowercase()),
                     Papel::Objeto,
                     bytes,
                 )?);
-                descricoes.push("sem alteração".into());
+                if item.alterado_extra.is_none() {
+                    descricoes.push("sem alteração".into());
+                }
             }
             Papel::Valores if item.categoria == Categoria::Valores => {
                 let bytes = ler_original(&origem, VALORES_MAXIMO_BYTES, &nome)?;
@@ -307,7 +313,9 @@ fn processar_item(
                     Papel::Valores,
                     bytes,
                 )?);
-                descricoes.push("sem alteração".into());
+                if item.alterado_extra.is_none() {
+                    descricoes.push("sem alteração".into());
+                }
             }
             _ => {
                 return Err(curadoria(format!(

@@ -25,7 +25,7 @@ objetos **não vão para o Git**: ficam no ZIP anexado a uma release do GitHub (
 - Poly Haven: só pela API oficial. Raspar o site é proibido pelos termos deles.
 - Nada de nome de marca de chapa (fabricante ou linha de produto) em item, arquivo ou pasta.
 - Objetos GLB: até 3 MiB cada.
-- Teto total: 400 MiB. Um arquivo: 64 MiB.
+- Teto total: 600 MiB. Um arquivo: 64 MiB.
 - A vista usa a versão 1K (mip) dos céus e materiais; a exportação usa a versão 2K (2048 px no lado maior).
 
 O programa só **lê** esta pasta. Ela fica ao lado do executável (ou, em depuração, aqui no repositório).
@@ -57,12 +57,44 @@ gravar, recusa destino com link simbólico ou junction (não grava fora de `acer
 regras de caminho do `acervo.json` e do `release.json`. Testes:
 `python3 -I -m unittest discover -s scripts/acervo -p "test_*.py"` (a partir da raiz do repositório).
 
-**Ainda não há release**: o arquivo `release.json` ainda não existe, então o script sai com a mensagem
-"o acervo ainda não foi publicado" (código 2). Quando o ZIP for publicado, este arquivo é criado na pasta,
-com o formato:
+O arquivo `release.json` aponta para o ZIP anexado à release `acervo-v1` do GitHub e fixa o seu sha256 e o
+tamanho: o download que não bater com ele é recusado. Formato:
 
 ```json
 { "versao": "acervo-v1", "arquivo": "acervo-v1.zip", "url": "https://...", "sha256": "...", "bytes": 0 }
 ```
 
-Ele fixa o hash do ZIP: o download que não bater com ele é recusado.
+## Conteúdo do acervo-v1 (10/12/2026)
+
+156 itens, todos CC0-1.0, 474 arquivos, ZIP de 535.817.529 bytes (sha256 em `release.json`):
+
+- 106 materiais (35 da Poly Haven, 71 da ambientCG): madeira 22, piso 25, pedra 15, parede 15, tecido 20, metal 6,
+  plástico 3. Cor, relevo e rugosidade em 2K (Felipe escolheu por card, em 10/12/2026, tudo em 2K com o teto
+  subindo de 400 para 600 MiB). Quando a fonte não informa o tamanho físico, ele é estimado pela categoria e o
+  campo `alterado` diz isso.
+- 12 céus da Poly Haven: 11 em 2K e o Quarry 01 em 1K (a mesma cópia do céu embutido na vista 3D).
+- 37 objetos de decoração da Poly Haven: glTF 1K da API empacotado em GLB, até 3 MiB (texturas regravadas ou
+  reduzidas quando preciso, registrado em `alterado`).
+- 1 item de valores físicos (Physically Based, CC0).
+
+Ficaram fora do v1: AMD MaterialX Library (site fora do ar na curadoria), Kenney e Quaternius (objetos de baixo
+polígono para o modo Maquete; os downloads do Quaternius ficam no Google Drive), e o `potted_plant_01`
+(acima de 3 MiB mesmo com texturas de 512 px).
+
+## Refazer a curadoria
+
+Os scripts em `scripts/acervo/curadoria/` refazem o pacote a partir das fontes oficiais (precisam de rede e do
+Pillow, só na máquina de quem cura; o programa não usa Python):
+
+```
+python3 -I scripts/acervo/curadoria/baixar.py <baixados>          # API Poly Haven, ambientCG, Physically Based
+QUARRY_1K=crates/vista3d/ativos/quarry_01_1k.hdr \
+  python3 -I scripts/acervo/curadoria/montar.py <baixados> <trabalho>
+cargo run -p acervo --release --features curadoria --bin curadoria-acervo -- \
+  <trabalho>/lista.json <trabalho>/entrada <trabalho>/saida
+python3 -I scripts/acervo/curadoria/conferir.py <trabalho>/saida/acervo.json <trabalho>/saida/acervo-v1.zip
+```
+
+A seleção de itens fica em `selecao.py`. `baixar.py` confere o md5 e o tamanho de cada arquivo da Poly Haven e o
+tamanho de cada ZIP da ambientCG. A data `obtido_em` é a do download, então refazer em outro dia muda o
+`acervo.json` e o ZIP: uma release nova leva versão nova.

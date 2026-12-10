@@ -40,6 +40,9 @@ pub enum ErroImagem {
     GrandeDemais { largura: u32, altura: u32 },
     /// Sem pixels.
     Vazia,
+    /// Tem pixels transparentes. O Realista não recorta (a textura é opaca): sem a cor, a
+    /// transparência apareceria como retângulo com a cor dos pixels escondidos.
+    ComTransparencia,
 }
 
 impl fmt::Display for ErroImagem {
@@ -55,6 +58,9 @@ impl fmt::Display for ErroImagem {
                 "imagem grande demais ({largura} x {altura}; o máximo é {LADO_MAXIMO_LIDO} de lado)"
             ),
             Self::Vazia => f.write_str("imagem sem pixels"),
+            Self::ComTransparencia => {
+                f.write_str("imagem com transparência, que o Realista não recorta")
+            }
         }
     }
 }
@@ -110,15 +116,22 @@ pub fn decodificar(bytes: &[u8]) -> Result<ImagemRgba8, ErroImagem> {
     let a = ((altura as f32 * f).round() as u32).clamp(1, LADO_MAXIMO_IMAGEM);
     // RGB e RGBA 8 bits são lidos direto (sem cópia); outros formatos (cinza, 16 bits) passam por
     // uma conversão que só acontece em imagens que já são pequenas ou raras.
+    let com_transparencia = |raw: &[u8]| raw.chunks_exact(4).any(|p| p[3] < 255);
     Ok(match img {
         image::DynamicImage::ImageRgb8(i) => {
             reamostrar_de(i.as_raw(), 3, (largura, altura), (l, a))
         }
         image::DynamicImage::ImageRgba8(i) => {
+            if com_transparencia(i.as_raw()) {
+                return Err(ErroImagem::ComTransparencia);
+            }
             reamostrar_de(i.as_raw(), 4, (largura, altura), (l, a))
         }
         outra => {
             let rgba = outra.to_rgba8();
+            if com_transparencia(rgba.as_raw()) {
+                return Err(ErroImagem::ComTransparencia);
+            }
             reamostrar_de(rgba.as_raw(), 4, (largura, altura), (l, a))
         }
     })
@@ -261,6 +274,25 @@ mod testes {
         let mut saida = Cursor::new(Vec::new());
         img.write_to(&mut saida, image::ImageFormat::Png).unwrap();
         saida.into_inner()
+    }
+
+    #[test]
+    fn imagem_com_pixel_transparente_nao_vira_textura_opaca() {
+        // Opaca (alfa 255 em todo lugar): usa-se como antes.
+        let opaca = png_de(4, 4, |_, _| [10, 200, 30, 255]);
+        assert!(decodificar(&opaca).is_ok());
+        // Um pixel transparente basta para a imagem cair na cor (com aviso, sem retângulo).
+        let recorte = png_de(4, 4, |x, _| {
+            if x == 0 {
+                [0, 0, 0, 0]
+            } else {
+                [10, 200, 30, 255]
+            }
+        });
+        assert_eq!(
+            decodificar(&recorte).unwrap_err(),
+            ErroImagem::ComTransparencia
+        );
     }
 
     #[test]

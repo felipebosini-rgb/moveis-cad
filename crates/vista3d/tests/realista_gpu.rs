@@ -2807,3 +2807,106 @@ fn as_decoracoes_nao_tiram_a_resolucao_das_chapas() {
         vista3d::realista::texturas::bytes_dos_arrays(512, 9, 6)
     );
 }
+
+/// PNG de 4 quadrantes, com a origem em cima (como a imagem é vista): vermelho em cima à esquerda,
+/// verde em cima à direita, azul embaixo à esquerda, amarelo embaixo à direita.
+fn png_quadrantes() -> Vec<u8> {
+    let img = image::RgbaImage::from_fn(64, 64, |x, y| {
+        let c = match (x < 32, y < 32) {
+            (true, true) => [230, 20, 20],
+            (false, true) => [20, 230, 20],
+            (true, false) => [20, 20, 230],
+            (false, false) => [230, 230, 20],
+        };
+        image::Rgba([c[0], c[1], c[2], 255])
+    });
+    let mut bytes = std::io::Cursor::new(Vec::new());
+    img.write_to(&mut bytes, image::ImageFormat::Png).unwrap();
+    bytes.into_inner()
+}
+
+/// Média RGB de um bloco `(2r+1)²` em torno de `(x, y)`.
+fn cor_media_do_bloco(img: &ImagemCor, x: u32, y: u32, r: u32) -> [f32; 3] {
+    let mut soma = [0.0f32; 3];
+    let mut n = 0.0f32;
+    for yy in y - r..=y + r {
+        for xx in x - r..=x + r {
+            let i = ((yy * img.largura + xx) * 4) as usize;
+            for k in 0..3 {
+                soma[k] += f32::from(img.dados[i + k]);
+            }
+            n += 1.0;
+        }
+    }
+    soma.map(|s| s / n)
+}
+
+/// A orientação da imagem na decoração: a origem da imagem (em cima à esquerda) cai em cima à esquerda
+/// da tela, sem espelho nem V invertido. Os quatro quadrantes têm de sair nos quatro cantos certos.
+#[test]
+fn a_decoracao_com_imagem_sai_com_a_orientacao_da_imagem() {
+    let (_guarda, device, queue) = precisa_de_gpu!();
+    let camera = camera_de_cima();
+    let opcoes = opcoes_de_textura();
+    let mut c = CenaVista::vazia();
+    let mut a = Aparencia::opaca(
+        "quadro",
+        [128, 128, 128],
+        vista3d::RUGOSIDADE_PADRAO_DECORACAO,
+        0.0,
+    );
+    a.textura_cor = Some(c.adicionar_textura(
+        vista3d::realista::texturas::TexturaCena::de_decoracao(
+            vista3d::realista::texturas::ImagemDoCatalogo::nova(png_quadrantes()),
+        ),
+    ));
+    let id = c.adicionar_aparencia(a);
+    // Quadrado de 1 m. Mundo: +Y para cima na tela. UV (0, 0) é o canto de cima à esquerda da imagem.
+    let (se, sd, ie, id_) = (
+        [-500.0, 500.0, 0.0],
+        [500.0, 500.0, 0.0],
+        [-500.0, -500.0, 0.0],
+        [500.0, -500.0, 0.0],
+    );
+    let sopa = [
+        (
+            [se, ie, id_],
+            [128, 128, 128, 255],
+            id,
+            Some([[0.0, 0.0], [0.0, 1.0], [1.0, 1.0]]),
+        ),
+        (
+            [se, id_, sd],
+            [128, 128, 128, 255],
+            id,
+            Some([[0.0, 0.0], [1.0, 1.0], [1.0, 0.0]]),
+        ),
+    ];
+    c.adicionar(
+        ReferenciaObjeto::Decoracao { malha: Id::novo() },
+        "quadro".into(),
+        MalhaMundo::de_sopa_com_uvs(sopa),
+    );
+    let mut r = Renderizador::novo(&device, &queue);
+    r.definir_cena(Arc::new(c), camera.alvo);
+    let img = desenhar_realista(&mut r, &camera, &opcoes, 256, 256);
+    let cores = [
+        ("em cima à esquerda", (64, 64), [230.0, 20.0, 20.0]),
+        ("em cima à direita", (192, 64), [20.0, 230.0, 20.0]),
+        ("embaixo à esquerda", (64, 192), [20.0, 20.0, 230.0]),
+        ("embaixo à direita", (192, 192), [230.0, 230.0, 20.0]),
+    ];
+    // Os canais fortes (os de pelo menos 3/4 do maior) dizem a cor: vermelho, verde, azul ou amarelo.
+    let fortes = |m: [f32; 3]| -> Vec<usize> {
+        let maior = m.iter().copied().fold(0.0, f32::max);
+        (0..3).filter(|&k| m[k] >= 0.75 * maior).collect()
+    };
+    for (nome, (x, y), esperado) in cores {
+        let m = cor_media_do_bloco(&img, x, y, 4);
+        assert_eq!(
+            fortes(m),
+            fortes(esperado),
+            "{nome}: medido {m:?}, esperado {esperado:?}"
+        );
+    }
+}

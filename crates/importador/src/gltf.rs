@@ -467,7 +467,7 @@ fn imagens_do_arquivo(
                         "A imagem embutida \"{nome}\" não pôde ser lida (o trecho do buffer é inválido ou está comprimido); o material fica só com a cor."
                     ));
                 }
-                return bytes.map(Arc::from);
+                return bytes;
             }
             let uri = imagem.uri.as_deref()?;
             match interpretar(uri) {
@@ -498,14 +498,15 @@ fn bytes_do_bufferview(
     raiz: &json::Raiz,
     visao: usize,
     buffers: &[Option<&[u8]>],
-) -> Option<Vec<u8>> {
+) -> Option<Arc<[u8]>> {
     let v = raiz.buffer_views.get(visao)?;
     if v.extensions.is_some() {
         return None;
     }
     let buffer = (*buffers.get(v.buffer)?)?;
     let fim = v.byte_offset.checked_add(v.byte_length)?;
-    buffer.get(v.byte_offset..fim).map(<[u8]>::to_vec)
+    // Uma cópia só: o `Arc` sai direto do trecho do buffer.
+    buffer.get(v.byte_offset..fim).map(Arc::from)
 }
 
 /// O `baseColorFactor` é linear (especificação do glTF). A cena guarda a cor como se vê na

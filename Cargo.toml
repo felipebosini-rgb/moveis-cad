@@ -10,6 +10,7 @@ members = [
     "crates/catalogo",
     "crates/cad2d",
     "crates/leitor_dwg",
+    "crates/leitor_ifc",
     "third_party/openskp",
     "crates/leitor_skp",
     "crates/vista3d",
@@ -40,6 +41,7 @@ quantitativos = { path = "crates/quantitativos" }
 ifc = { path = "crates/ifc" }
 importador = { path = "crates/importador" }
 leitor_dwg = { path = "crates/leitor_dwg" }
+leitor_ifc = { path = "crates/leitor_ifc" }
 # Leitor de .skp (SketchUp, etapa 0, só leitura). `openskp` é uma cópia FIXA da OpenSKP 1.8.0 (MIT, Rust puro, sem
 # dependências) em `third_party/openskp`: origem e commit em `third_party/openskp/VENDORED.md`, e o `src/` NÃO se edita.
 # É engenharia reversa do formato .skp feita por terceiro: parecer jurídico antes de vender com o leitor ligado
@@ -93,6 +95,14 @@ sha2 = { version = "0.11", default-features = false }
 # controlam), `render` (wgpu, fontdue, image: o app já tem o wgpu 30 do Slint e não pode ganhar uma segunda versão), `import`
 # e `export` (quick-xml, serde_json, GLB: conversões de formatos que não usamos), `serde`.
 acadrust = { version = "=0.6.9", default-features = false }
+# Leitor de IFC (etapa 0, só leitura): a biblioteca ifc-lite (MPL-2.0), fixada em `=33.0.0` como a acadrust: é uma biblioteca
+# jovem, com API que muda a cada versão; subir de versão é uma decisão, com a bateria de `crates/leitor_ifc` rodada de novo.
+# Só o núcleo (`ifc-lite-core`: leitor STEP) e a geometria (`ifc-lite-geometry`, malhas por elemento). Sem features opcionais:
+# `observability` (tracing), `retained-runtime` e `wasm_source_capture` (wasm), `csg_capture`, `test-support`, `debug_geometry`,
+# `triangulation-alt` (earcut) e as de diagnóstico: nada disso entra no programa. A geometria traz rayon (o `par_iter` das
+# faces de IfcFacetedBrep): ver `docs/leitor-ifc-etapa0.md` sobre a proteção contra panic nesse caminho.
+ifc-lite-core = { version = "=33.0.0", default-features = false }
+ifc-lite-geometry = { version = "=33.0.0", default-features = false }
 # Leitor de fontes TrueType (MIT/Apache-2.0), puro Rust, sem `unsafe` e sem alocação na leitura de medidas. Usado pelo `cad2d` para
 # tirar da própria fonte embutida (Liberation Sans) o avanço e o contorno das letras. Sem as features opcionais (layout OpenType,
 # nomes de glifos, fontes variáveis): só `std`.
@@ -118,4 +128,11 @@ pdf-writer = { version = "0.15", default-features = false }
 # pilha reduzida), o 1 sai perdendo lá, e no Windows o ganho líquido é pequeno; o 2 fica. A compilação lenta do Windows foi
 # resolvida tirando o `leitor_dwg` do `cargo test --workspace` (job próprio no CI).
 [profile.dev.package.acadrust]
+opt-level = 2
+
+# Leitor de IFC: a `ifc-lite` em debug é lenta demais para o fuzz de `crates/leitor_ifc` (medido na etapa 0; ver
+# docs/leitor-ifc-etapa0.md). O código dela fica otimizado também no `cargo test`; o nosso continua em debug.
+[profile.dev.package.ifc-lite-core]
+opt-level = 2
+[profile.dev.package.ifc-lite-geometry]
 opt-level = 2

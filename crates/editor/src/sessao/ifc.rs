@@ -38,6 +38,7 @@ impl Sessao {
         }
         // Os limites de decoração (o mesmo teto da importação de modelo), antes de mexer no projeto.
         let mut conferidos: BTreeSet<String> = BTreeSet::new();
+        let mut ja_somados: u64 = 0;
         for referencia in &conversao.referencias {
             let hash = hash_sha256(&referencia.glb);
             if !conferidos.insert(hash.clone())
@@ -45,11 +46,14 @@ impl Sessao {
             {
                 continue;
             }
+            let tamanho = referencia.glb.len() as u64;
             self.conferir_limites_de_decoracao(
                 &format!("{}.glb", referencia.nome),
                 &hash,
-                referencia.glb.len() as u64,
+                tamanho,
+                ja_somados,
             )?;
+            ja_somados = ja_somados.saturating_add(tamanho);
         }
         // Um .glb por conteúdo: (hash, bytes), para a cena da vista 3D e para o pacote `arquivo`.
         let mut glbs: Vec<(String, Vec<u8>)> = Vec::new();

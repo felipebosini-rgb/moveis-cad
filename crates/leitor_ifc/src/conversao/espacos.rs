@@ -152,16 +152,10 @@ impl Contexto<'_> {
                     let nivel_id = niveis[nivel].id;
                     let pe_efetivo = pe_direito.unwrap_or(niveis[nivel].pe_direito);
                     let comodo_id = self.id_novo_ou_do_guid::<Comodo>(id, &guid, Some(&nome));
-                    // Pela chave estável (GlobalId do espaço), não pelo número express: o número muda
-                    // quando o programa renumera o arquivo, e a reimportação tem de achar o mesmo ambiente.
-                    let chave_do_espaco = if guid.is_empty() {
-                        id.to_string()
-                    } else {
-                        guid.clone()
-                    };
-                    let ambiente_id = id_deterministico::<Ambiente>(&format!(
-                        "ambiente-comodo#{chave_do_espaco}"
-                    ));
+                    // Pelo Id do cômodo (GlobalId, já desambiguado para GlobalId repetido), não pelo
+                    // número express: o número muda quando o programa renumera o arquivo.
+                    let ambiente_id =
+                        id_deterministico::<Ambiente>(&format!("ambiente-comodo#{comodo_id}"));
                     let ambiente = Ambiente {
                         nome: nome.clone(),
                         pe_direito: niveis[nivel].pe_direito,

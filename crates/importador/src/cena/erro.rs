@@ -51,6 +51,8 @@ pub enum ErroCena {
         /// Quantos itens existem.
         total: usize,
     },
+    /// A leitura foi cancelada por quem pediu (veja [`crate::Acompanhamento`]).
+    Cancelado,
 }
 
 impl fmt::Display for ErroCena {
@@ -87,6 +89,7 @@ impl fmt::Display for ErroCena {
                 f,
                 "O arquivo referencia {o_que} de número {indice}, mas só existem {total}."
             ),
+            Self::Cancelado => write!(f, "Importação cancelada."),
         }
     }
 }

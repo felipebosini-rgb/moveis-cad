@@ -22,10 +22,10 @@ use modelo::{Face, FerragemAplicada, FormaFerragem, Id, PerfilPuxador};
 
 use super::peca::{Furo, Peca};
 use super::primitivas::{
-    SEGMENTOS, Triangulo, Vetor, caixa_orientada, cilindro, cruz, escala, norma, produto, soma,
-    subtrai, unitario,
+    Triangulo, Vetor, caixa_orientada, cilindro, cruz, escala, norma, produto, soma, subtrai,
+    unitario,
 };
-use super::{Desenho, medida_util, ou_padrao};
+use super::{Desenho, Detalhe, medida_util, ou_padrao};
 
 const AFASTAMENTO_BARRA_MM: f64 = 30.0;
 const AFASTAMENTO_BOTAO_MM: f64 = 25.0;
@@ -46,7 +46,9 @@ pub(crate) fn desenhar(
     para_fora: Option<Vetor>,
     caixa_das_outras: Option<(Vetor, Vetor)>,
     id: Id<FerragemAplicada>,
+    detalhe: Detalhe,
 ) -> Result<Desenho, String> {
+    let segmentos = detalhe.segmentos();
     let Some(frente) = pecas.first() else {
         return Err("o puxador precisa da chapa da frente".to_owned());
     };
@@ -117,13 +119,13 @@ pub(crate) fn desenhar(
     let triangulos: Vec<Triangulo> = match perfil {
         PerfilPuxador::Botao => {
             // O pé sai da boca e o disco fica no afastamento.
-            let mut t = cilindro(centro, normal, raio_da_barra, afastamento, SEGMENTOS);
+            let mut t = cilindro(centro, normal, raio_da_barra, afastamento, segmentos);
             t.extend(cilindro(
                 soma(centro, escala(normal, afastamento)),
                 normal,
                 RAIO_DO_DISCO_MM,
                 ALTURA_DO_DISCO_MM,
-                SEGMENTOS,
+                segmentos,
             ));
             t
         }
@@ -144,7 +146,7 @@ pub(crate) fn desenhar(
                     normal,
                     raio_da_barra,
                     afastamento,
-                    SEGMENTOS,
+                    segmentos,
                 ));
             }
             let no_afastamento = soma(centro, escala(normal, afastamento));
@@ -154,7 +156,7 @@ pub(crate) fn desenhar(
                 eixo_x,
                 raio_da_barra,
                 comprimento,
-                SEGMENTOS,
+                segmentos,
             ));
             t
         }

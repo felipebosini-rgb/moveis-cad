@@ -806,7 +806,8 @@ pub fn ferragens_para_cena(projeto: &Projeto) -> Vec<vista3d::FerragemNaCena> {
     saida
 }
 
-/// Os desenhos 3D das ferragens de móvel (dobradiça, corrediça, puxador) para a cena: o editor
+/// Os desenhos 3D das ferragens de móvel (dobradiça, corrediça, puxador, minifix, trilho e as
+/// demais) para a cena: o editor
 /// converte o que `chapas::forma3d::desenhar_ferragens` devolve, porque a vista não depende da
 /// furação. Ver [`vista3d::CenaVista::acrescentar_ferragens_desenhadas`].
 pub fn ferragens_desenhadas_para_cena(

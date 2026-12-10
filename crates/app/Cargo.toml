@@ -11,8 +11,16 @@ build = "build.rs"
 name = "axiordos-arq"
 path = "src/main.rs"
 
+[features]
+default = ["skp"]
+# Leitura de arquivos .skp (SketchUp) pelo `leitor_skp`, repassada ao `editor`. Sem ela, o filtro
+# do diálogo não traz .skp e o programa não credita a OpenSKP na tela Sobre.
+skp = ["editor/skp"]
+
 [dependencies]
-editor.workspace = true
+# Sem os padrões do `editor`: a feature `skp` é a do app (repassada acima). Por caminho, e não
+# por `workspace = true`, porque o workspace não deixa o membro mudar os padrões.
+editor = { path = "../editor", default-features = false }
 modelo.workspace = true
 arquivo.workspace = true
 vista3d.workspace = true

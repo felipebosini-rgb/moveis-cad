@@ -1229,6 +1229,29 @@ fn coluna_forma_entra_no_item_e_a_exportacao_escreve_de_volta() {
     );
 }
 
+#[test]
+fn largura_e_diametro_da_forma_voltam_na_planilha() {
+    // Os dois campos que o desenho 3D usa (largura do trilho e do pistão, diâmetro do pistão) entram
+    // no item e saem na exportação, na ordem dos campos, e importar de novo dá o mesmo item.
+    let bytes = planilha_com_forma("largura=40; diametro=16");
+    let c = lido(&bytes, &CatalogoDaEmpresa::default());
+    let forma = &c.item("PUX-1").unwrap().forma;
+    assert_eq!(forma.largura, Some(Medida::de_mm(40.0).unwrap()));
+    assert_eq!(forma.diametro, Some(Medida::de_mm(16.0).unwrap()));
+    assert!(forma.altura.is_none(), "o que não vem fica ausente");
+
+    let (exportada, avisos) = exportar(&c);
+    assert!(avisos.is_empty(), "{avisos:?}");
+    let pasta = catalogo::xlsx::ler(&exportada, &Default::default()).unwrap();
+    let celula = &pasta.aba(ABA_FERRAGENS).unwrap().linhas[1][6].valor;
+    assert_eq!(celula, "largura=40; diametro=16");
+    assert_eq!(
+        lido(&exportada, &c),
+        c,
+        "exportar e importar de novo não muda nada"
+    );
+}
+
 /// A planilha de antes da coluna `forma`: o mesmo puxador, sem a coluna.
 fn planilha_sem_coluna_forma() -> Vec<u8> {
     planilha_de(

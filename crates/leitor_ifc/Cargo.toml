@@ -1,0 +1,19 @@
+[package]
+name = "leitor_ifc"
+description = "Leitor de IFC somente leitura (etapa 0): embrulha a biblioteca ifc-lite com limites, tempo máximo e proteção contra panic, e mede o que ela entrega."
+edition.workspace = true
+rust-version.workspace = true
+version.workspace = true
+publish.workspace = true
+
+[dependencies]
+ifc-lite-core.workspace = true
+ifc-lite-geometry.workspace = true
+zip.workspace = true
+
+[dev-dependencies]
+chapas.workspace = true
+ifc.workspace = true
+modelo.workspace = true
+proptest.workspace = true
+serde_json.workspace = true

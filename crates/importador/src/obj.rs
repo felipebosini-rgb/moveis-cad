@@ -76,6 +76,7 @@ mod mtl;
 
 pub use erro::ErroObj;
 
+use crate::Acompanhamento;
 use crate::cena::{Cena, Opcoes};
 use crate::recursos::Recursos;
 
@@ -88,5 +89,15 @@ use crate::recursos::Recursos;
 /// [`Limites`](crate::cena::Limites) e pelo tamanho do arquivo; quem lê arquivo não
 /// confiável deve apertar os limites.
 pub fn ler_obj(bytes: &[u8], recursos: &dyn Recursos, opcoes: &Opcoes) -> Result<Cena, ErroObj> {
-    leitor::ler(bytes, recursos, opcoes)
+    leitor::ler(bytes, recursos, opcoes, &Acompanhamento::default())
+}
+
+/// Como [`ler_obj`], com cancelamento e progresso de `acomp` (veja [`crate::Acompanhamento`]).
+pub fn ler_obj_acompanhado(
+    bytes: &[u8],
+    recursos: &dyn Recursos,
+    opcoes: &Opcoes,
+    acomp: &Acompanhamento,
+) -> Result<Cena, ErroObj> {
+    leitor::ler(bytes, recursos, opcoes, acomp)
 }

@@ -46,6 +46,7 @@ pub mod exemplo;
 pub mod fita;
 pub mod gaveteiro;
 pub mod importacao;
+pub mod leitura_de_modelo;
 pub mod limites;
 pub mod materiais_do_acervo;
 pub mod medida;
@@ -91,6 +92,6 @@ pub use selecao::{Contexto, Item, ModoSelecao, Retangulo, Selecao};
 pub use sessao::{
     ArquivosDoRecurso, AvisoAoAbrir, ErroImportar, EstadoDoArremate, EstadoDoTamponamento,
     FOLGA_PADRAO_DO_ARREMATE_MM, FRASE_AVANCO_FORA_DA_FAIXA, Ferramenta, LimitesDeDecoracao,
-    PIXELS_POR_PASSO_DE_ZOOM, PainelDoCabideiro, Sessao,
+    PIXELS_POR_PASSO_DE_ZOOM, PainelDoCabideiro, PedidoDeImportacao, Sessao,
 };
 pub use vaos_largos::{VaoLargo, vaos_largos};

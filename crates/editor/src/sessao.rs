@@ -17,7 +17,7 @@ use std::sync::Arc;
 use acervo::Acervo;
 
 use importador::recursos::RecursosEmMemoria;
-use importador::{ErroImportacao, Formato, Opcoes, ler_bytes};
+use importador::{Acompanhamento, ErroImportacao, Formato};
 use modelo::{Alteracao, Historico, Id, PadraoConstrutivo, Projeto, Recurso, Registro};
 use vista3d::matematica::{Caixa3, somar as add_ou};
 use vista3d::{CameraVista, CenaVista, ChaveCena, Linha3d, ModoVista, ReferenciaObjeto};
@@ -38,6 +38,15 @@ use crate::selecao::{
     selecionar_por_caixa,
 };
 use cad2d::vistas::{FrontalDeEdicao, ParametrosVista};
+
+/// O detalhe do desenho 3D das ferragens para um modo da vista: a maquete usa o simplificado (sem
+/// as ferragens internas e as peças pequenas, com cilindros mais leves); os outros, o completo.
+fn detalhe_da_vista(modo: ModoVista) -> chapas::forma3d::Detalhe {
+    match modo {
+        ModoVista::Maquete { .. } => chapas::forma3d::Detalhe::Simplificado,
+        _ => chapas::forma3d::Detalhe::Completo,
+    }
+}
 
 /// A ferramenta ativa.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -75,6 +84,7 @@ use crate::materiais_do_acervo;
 pub use aparencia::{AplicacaoDoAcervo, MaterialDaSelecao};
 pub use arremate::{EstadoDoArremate, FOLGA_PADRAO_DO_ARREMATE_MM};
 pub use cabideiro::PainelDoCabideiro;
+pub use importar::PedidoDeImportacao;
 pub use tamponamento::{EstadoDoTamponamento, FRASE_AVANCO_FORA_DA_FAIXA};
 mod arremate;
 mod correr;
@@ -217,6 +227,7 @@ fn extensao_do_formato(formato: Formato) -> &'static str {
         Formato::Obj => "obj",
         Formato::Collada => "dae",
         Formato::TresDs => "3ds",
+        Formato::Fbx => "fbx",
         Formato::Skp => "skp",
         _ => "bin",
     }
@@ -625,12 +636,15 @@ impl Sessao {
         }
         let mut cenas = Vec::with_capacity(unidades.len());
         for unidade in unidades {
-            let mut opcoes = Opcoes::default();
-            if let Some(u) = unidade {
-                opcoes.mm_por_unidade_padrao = *u;
-            }
-            let cena =
-                ler_bytes(formato, &principal, &fonte, &opcoes).map_err(|e| e.to_string())?;
+            let opcoes = crate::importacao::opcoes_de_leitura(formato, *unidade);
+            let cena = crate::leitura_de_modelo::ler(
+                formato,
+                &principal,
+                &fonte,
+                &opcoes,
+                &Acompanhamento::default(),
+            )
+            .map_err(|e| e.to_string())?;
             cenas.push((*unidade, cena));
         }
         let extensao_do_formato = if recurso.extensao == EXTENSAO_PACOTE {
@@ -809,7 +823,10 @@ impl Sessao {
                 &self.projeto,
                 &crate::edicao_movel::ferragens_para_cena(&self.projeto),
             );
-            let desenhos = chapas::forma3d::desenhar_ferragens(&self.projeto);
+            let desenhos = chapas::forma3d::desenhar_ferragens(
+                &self.projeto,
+                detalhe_da_vista(self.modo_vista),
+            );
             cena.acrescentar_ferragens_desenhadas(
                 &self.projeto,
                 &crate::edicao_movel::ferragens_desenhadas_para_cena(&desenhos.desenhos),
@@ -880,8 +897,14 @@ impl Sessao {
 
     // ------------------------------------------------------------ vista
 
+    /// Troca o modo da vista. A cena só se refaz quando o detalhe do desenho das ferragens muda
+    /// (entrar ou sair da maquete): trocar entre sombreado, raio X e os outros não muda a cena.
     pub fn definir_modo_vista(&mut self, modo: ModoVista) {
+        let detalhe_antes = detalhe_da_vista(self.modo_vista);
         self.modo_vista = modo;
+        if detalhe_da_vista(modo) != detalhe_antes {
+            self.invalidar_cena();
+        }
     }
 
     pub fn definir_vista(&mut self, vista: VistaPronta) {

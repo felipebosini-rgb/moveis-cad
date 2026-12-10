@@ -17,8 +17,13 @@
 //! - **Não inverte faces**: um colapso só vale se, em todo triângulo que sobra em volta, a normal
 //!   nova faz com a antiga um ângulo menor que ~78 graus ([`COS_MINIMO_DA_DOBRA`]) e a área não
 //!   some. Também vale a condição de elo (não cria aresta não manifold).
-//! - A cor e a aparência de cada triângulo sobrevivente são as dele; os UV por canto, quando a malha
-//!   os tem, ficam os do canto (costura de UV é restrição).
+//! - A cor e a aparência de cada triângulo sobrevivente são as dele.
+//! - **UV por canto** (malha texturizada): o colapso é de meia-aresta, com a posição de um dos dois
+//!   extremos (nunca a posição ótima), e cada canto que troca de vértice recebe o UV do sobrevivente
+//!   tirado de uma face da aresta. Um vértice de corrente (restrito dos dois lados) não colapsa,
+//!   porque o leque dele tem costura e não há UV único para o sobrevivente. Com isso todo par
+//!   (posição, UV) da saída já existe na entrada: a textura não desliza sobre a superfície (defeito
+//!   B1 da revisão do PR B). O custo é menos redução que na malha só de cor.
 //!
 //! # O erro
 //!
@@ -499,6 +504,8 @@ impl Simplificador {
 
     /// Avalia o colapso da aresta `(a, b)`: `None` se ele é proibido.
     fn avaliar(&self, a: u32, b: u32) -> Option<Avaliacao> {
+        // Com UV (ver "O que preserva"): meia-aresta, e vértice de corrente não colapsa.
+        let texturizada = self.uvs.is_some();
         if a == b || !self.vivo[a as usize] || !self.vivo[b as usize] {
             return None;
         }
@@ -528,25 +535,29 @@ impl Simplificador {
 
         let (sobrevive, some, posicao) = match (ka, kb) {
             (false, false) => {
-                let meio = [
-                    0.5 * (pa[0] + pb[0]),
-                    0.5 * (pa[1] + pb[1]),
-                    0.5 * (pa[2] + pb[2]),
-                ];
                 let mut melhor = (a, b, pa, erro2_em(pa));
-                for (s, r, p) in [(b, a, pb), (a, b, meio)] {
-                    let e = erro2_em(p);
-                    if e < melhor.3 {
-                        melhor = (s, r, p, e);
-                    }
+                let e = erro2_em(pb);
+                if e < melhor.3 {
+                    melhor = (b, a, pb, e);
                 }
-                if let Some(p) = minimo_da_quadrica(&q) {
-                    let aresta = distancia(pa, pb);
-                    // Longe demais do segmento = sistema mal condicionado; fica nos candidatos fixos.
-                    if distancia(p, meio) <= 2.0 * aresta {
-                        let e = erro2_em(p);
-                        if e < melhor.3 {
-                            melhor = (a, b, p, e);
+                if !texturizada {
+                    let meio = [
+                        0.5 * (pa[0] + pb[0]),
+                        0.5 * (pa[1] + pb[1]),
+                        0.5 * (pa[2] + pb[2]),
+                    ];
+                    let e = erro2_em(meio);
+                    if e < melhor.3 {
+                        melhor = (a, b, meio, e);
+                    }
+                    if let Some(p) = minimo_da_quadrica(&q) {
+                        let aresta = distancia(pa, pb);
+                        // Longe demais do segmento = sistema mal condicionado; fica nos candidatos fixos.
+                        if distancia(p, meio) <= 2.0 * aresta {
+                            let e = erro2_em(p);
+                            if e < melhor.3 {
+                                melhor = (a, b, p, e);
+                            }
                         }
                     }
                 }
@@ -555,7 +566,7 @@ impl Simplificador {
             (true, false) => (a, b, pa),
             (false, true) => (b, a, pb),
             (true, true) => {
-                if !ra.contains(&b) {
+                if texturizada || !ra.contains(&b) {
                     return None;
                 }
                 // Só some um vértice "de corrente" (exatamente duas arestas restritas).
@@ -681,6 +692,13 @@ impl Simplificador {
 
     fn colapsar(&mut self, av: &Avaliacao) {
         let (s, r) = (av.sobrevive, av.some);
+        // UV do sobrevivente numa face da aresta `(s, r)`: a aresta não é costura (`avaliar` só
+        // colapsa `r` sem restrição), então o UV de `s` é o mesmo em todas as faces de `s` do lado de `r`.
+        let uv_de_s: Option<[f32; 2]> = self.uvs.as_ref().and_then(|uvs| {
+            let t = *self.triangulos_da_aresta(s, r).first()? as usize;
+            let k = self.tri[t].iter().position(|x| *x == s)?;
+            Some(uvs[t][k])
+        });
         let triangulos_de_r = std::mem::take(&mut self.estrela[r as usize]);
         for t in triangulos_de_r {
             let ti = t as usize;
@@ -698,9 +716,12 @@ impl Simplificador {
                 }
                 self.estrela[s as usize].retain(|x| *x != t);
             } else {
-                for v in self.tri[ti].iter_mut() {
+                for (k, v) in self.tri[ti].iter_mut().enumerate() {
                     if *v == r {
                         *v = s;
+                        if let (Some(uvs), Some(uv)) = (self.uvs.as_mut(), uv_de_s) {
+                            uvs[ti][k] = uv;
+                        }
                     }
                 }
                 self.estrela[s as usize].push(t);

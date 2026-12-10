@@ -1,0 +1,26 @@
+{
+  "formato": 1,
+  "versao": "acervo-v1",
+  "itens": [
+    {
+      "id": "polyhaven/quarry_01",
+      "revisao": 1,
+      "nome": "Pedreira (céu de dia)",
+      "categoria": "ceu",
+      "fonte": "Poly Haven",
+      "url": "https://polyhaven.com/a/quarry_01",
+      "autor": "Poly Haven",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-05",
+      "arquivos": [
+        {
+          "caminho": "ceus/quarry_01_1k.hdr",
+          "papel": "ceu",
+          "sha256": "a3101f0ae89ed847dbed88da3ffa3ddb17b5acf8063099b26ceae08f640eea9b",
+          "bytes": 1477951
+        }
+      ],
+      "alterado": "sem alteração; cópia de 1K (1024 x 512) obtida do repositório mrdoob/three.js"
+    }
+  ]
+}

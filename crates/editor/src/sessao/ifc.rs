@@ -95,7 +95,12 @@ impl Sessao {
             if self.importadas.contains_key(&ChaveCena::nova(id, None)) {
                 continue;
             }
-            match self.ler_recurso_do_arquivo(&recurso, &bytes, &[None]) {
+            match self.ler_recurso_do_arquivo(
+                &recurso,
+                &bytes,
+                &[None],
+                &importador::Acompanhamento::default(),
+            ) {
                 Ok((cenas, arquivos)) => {
                     for (unidade, cena) in cenas {
                         self.importadas.insert(ChaveCena::nova(id, unidade), cena);

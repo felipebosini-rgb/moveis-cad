@@ -194,7 +194,7 @@ impl Contexto<'_> {
         // O cômodo é um contorno no piso do nível: o pé-direito conta do piso do nível até o topo
         // do espaço (o Revit costuma subir a base do espaço alguns milímetros acima do piso).
         let pe = topo - niveis[nivel].elevacao;
-        if !(pe > 0.0) {
+        if pe.is_nan() || pe <= 0.0 {
             return Err(MotivoReferencia::BaseForaDoPisoDoNivel);
         }
         let pe_nivel = niveis[nivel].pe_direito;

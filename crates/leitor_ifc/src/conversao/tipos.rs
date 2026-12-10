@@ -151,6 +151,9 @@ pub enum MotivoReferencia {
     PreenchimentoExtra,
     /// O vão (ou a porta) fica para referência porque o vão dele não virou nativo.
     VaoNaoNativo,
+    /// Porta ou janela sem `IfcRelFillsElement` para um vão: não há furo a que ela pertença, mas
+    /// ela tem corpo e vai para referência com a própria malha.
+    PortaOuJanelaSemVao,
     /// A parede tem um vão que não virou nativo: a parede inteira vai para referência (sem furo
     /// nativo, a malha dela é que tem os furos).
     VaoNaoNativoNaParede,
@@ -212,6 +215,7 @@ impl fmt::Display for MotivoReferencia {
             PreenchimentoDeOutroTipo(tipo) => write!(f, "vão preenchido por {tipo}"),
             PreenchimentoExtra => f.write_str("vão com mais de um preenchimento"),
             VaoNaoNativo => f.write_str("vão que não é nativo"),
+            PortaOuJanelaSemVao => f.write_str("porta ou janela sem vão"),
             TipoDeRevestimentoNaoConvertido(tipo) => {
                 write!(f, "revestimento do tipo {tipo} não é piso nem forro")
             }
@@ -278,7 +282,7 @@ pub struct RelatorioConversao {
 }
 
 /// Um objeto de referência pronto para virar `ObjetoMalha`: o Id (do GlobalId), o nome, o ambiente,
-/// a posição (translação em mm, no mundo do programa) e o .glb da malha. O .glb é compartilhado: dois
+/// a posição (translação em mm, relativa ao nível do ambiente) e o .glb da malha. O .glb é compartilhado: dois
 /// objetos com o mesmo conteúdo (mesma malha e mesmo nome) apontam para o mesmo `Arc`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ReferenciaLida {
@@ -292,7 +296,8 @@ pub struct ReferenciaLida {
     pub global_id: String,
     /// Ambiente: o do cômodo que contém o elemento, senão o "Importado do IFC" do pavimento.
     pub ambiente: Id<Ambiente>,
-    /// Posição: a translação da malha (a malha guarda as coordenadas locais). Rotação identidade.
+    /// Posição: a translação da malha (a malha guarda as coordenadas locais), relativa ao nível do
+    /// ambiente (o z é a cota do mundo menos a elevação desse nível, como no `Movel`). Rotação identidade.
     pub posicao: Transformacao,
     /// O .glb da malha, em coordenadas locais, compartilhado pelo conteúdo.
     pub glb: Arc<[u8]>,

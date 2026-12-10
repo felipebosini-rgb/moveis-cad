@@ -232,3 +232,98 @@ fn corpus_grande_sem_pontas_em_angulo_mede_a_opcao() {
         println!("sem aceitar_pontas_em_angulo | {nome_arquivo}: nativas {nativas} de {lidas}");
     }
 }
+
+/// Os GlobalIds dos objetos do texto: o primeiro argumento de cada entidade de elemento, com 22
+/// caracteres entre apóstrofos, na ordem do arquivo. Ficam de fora os tipos que não são objetos do
+/// modelo (propriedades, materiais, estilos e relações): um nome de propriedade repetido não é um
+/// GlobalId repetido.
+fn guids_do_texto(texto: &str) -> Vec<String> {
+    const FORA: [&str; 5] = [
+        "IFCPROPERTY",
+        "IFCMATERIAL",
+        "IFCSURFACE",
+        "IFCREL",
+        "IFCQUANTITY",
+    ];
+    texto
+        .lines()
+        .filter(|l| l.starts_with('#'))
+        .filter_map(|l| {
+            let tipo = &l[l.find('=')? + 1..l.find('(')?];
+            if FORA.iter().any(|f| tipo.starts_with(f)) {
+                return None;
+            }
+            let resto = &l[l.find("=IFC")?..];
+            let depois = &resto[resto.find("('")? + 2..];
+            let guid = &depois[..depois.find('\'')?];
+            (guid.len() == 22).then(|| guid.to_string())
+        })
+        .collect()
+}
+
+/// Corpo grande, PR 3: o IR004 (GlobalId repetido ou inválido) é o número real de repetidos do
+/// arquivo (sem a regra de soltar o GUID, saía 40 em Clinic_Architectural e 183 em Esplanades, falsos);
+/// todo Id de referência é o UUID do GlobalId; e nenhum objeto fica sem nível por causa de agregação.
+#[test]
+#[ignore = "corpus grande: rodar com LEITOR_IFC_CORPUS=/mnt/project-files/leitor-ifc/corpus-publico/"]
+fn corpus_grande_ids_e_niveis_das_referencias() {
+    let Some(pasta) = std::env::var_os("LEITOR_IFC_CORPUS") else {
+        eprintln!("LEITOR_IFC_CORPUS não definido: nada a medir");
+        return;
+    };
+    let pasta = PathBuf::from(pasta);
+    let mut falhas: Vec<String> = Vec::new();
+    for nome in [
+        "Duplex_A.ifc",
+        "Clinic_Architectural.ifc",
+        "Clinic_Structural.ifc",
+        "Esplanades_AR.ifc",
+    ] {
+        let caminho = pasta.join(nome);
+        if !caminho.exists() {
+            falhas.push(format!("{nome}: não encontrado"));
+            continue;
+        }
+        let texto = std::fs::read_to_string(&caminho).expect("ler o IFC");
+        let guids = guids_do_texto(&texto);
+        let unicos: std::collections::BTreeSet<&String> = guids.iter().collect();
+        let repetidos_de_fato = guids.len() - unicos.len();
+        let c = converter(&caminho);
+        let ir004 = c.avisos.iter().filter(|a| a.codigo == "IR004").count();
+        let ids_errados = c
+            .referencias
+            .iter()
+            .filter(|r| {
+                ifc::bytes_do_guid(&r.global_id).is_none_or(|b| *r.id.uuid().as_bytes() != b)
+            })
+            .count();
+        let sem_nivel = c
+            .referencias
+            .iter()
+            .filter(|r| {
+                c.ambientes
+                    .iter()
+                    .find(|(id, _)| *id == r.ambiente)
+                    .is_none_or(|(_, a)| a.nivel.is_none())
+            })
+            .count();
+        println!(
+            "{nome}: referências {} | IR004 {ir004} (GlobalIds repetidos de fato no arquivo: {repetidos_de_fato}) | Id != UUID(GlobalId): {ids_errados} | referências sem nível: {sem_nivel}",
+            c.referencias.len()
+        );
+        if ir004 != repetidos_de_fato {
+            falhas.push(format!(
+                "{nome}: IR004 {ir004} != repetidos {repetidos_de_fato}"
+            ));
+        }
+        if ids_errados > 0 {
+            falhas.push(format!(
+                "{nome}: {ids_errados} Ids de referência fora do GlobalId"
+            ));
+        }
+        if sem_nivel > 0 {
+            falhas.push(format!("{nome}: {sem_nivel} referências sem nível"));
+        }
+    }
+    assert!(falhas.is_empty(), "{falhas:#?}");
+}

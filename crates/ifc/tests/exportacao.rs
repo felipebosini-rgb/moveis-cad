@@ -155,6 +155,63 @@ fn globalid_vem_do_identificador_do_objeto_e_nao_muda_com_outras_edicoes() {
     assert_eq!(todos_depois.len() - todos_antes.len(), 1 + 3 * 2);
 }
 
+/// Um GlobalId no formato do IFC: 22 caracteres do alfabeto, entre apóstrofos.
+fn e_global_id(argumento: &str) -> bool {
+    argumento.len() == 24
+        && argumento.starts_with('\'')
+        && argumento.ends_with('\'')
+        && argumento[1..23]
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'$')
+}
+
+#[test]
+fn vao_sem_folha_leva_o_globalid_da_abertura_e_nenhum_globalid_se_repete() {
+    // O vão sem folha (`TipoAbertura::Vao`) é o próprio vazio: o `IfcOpeningElement` dele leva o
+    // GlobalId da abertura (`guid_ifc`), e assim volta com o Id original. Vale para os dois perfis.
+    let projeto = projeto_completo();
+    let vaos: BTreeSet<String> = projeto
+        .aberturas()
+        .iter()
+        .filter(|(_, a)| a.tipo == TipoAbertura::Vao)
+        .map(|(id, _)| ifc::guid_ifc(*id.uuid().as_bytes()))
+        .collect();
+    assert!(!vaos.is_empty(), "o projeto de exemplo tem vão sem folha");
+    for perfil in perfis_de_fabrica() {
+        let (texto, _) = exportar_texto(&projeto, &perfil);
+        let step = Step::ler(&texto);
+        let guids_dos_vazios = guids_de(&step, "IFCOPENINGELEMENT");
+        assert!(
+            vaos.is_subset(&guids_dos_vazios),
+            "{}: vão sem folha sem o GlobalId da abertura: {:?}",
+            perfil.identificacao.nome,
+            vaos.difference(&guids_dos_vazios).collect::<Vec<_>>()
+        );
+        // Nenhum GlobalId repetido no arquivo, entre todas as entidades que o trazem como primeiro
+        // argumento (elementos, relações, conjuntos e o resto).
+        let mut vistos: BTreeSet<String> = BTreeSet::new();
+        for e in &step.entidades {
+            let argumentos = step.argumentos_de(e);
+            let Some(primeiro) = argumentos.first() else {
+                continue;
+            };
+            if e_global_id(primeiro) {
+                assert!(
+                    vistos.insert(primeiro.clone()),
+                    "{}: GlobalId repetido {primeiro} (#{} {})",
+                    perfil.identificacao.nome,
+                    e.numero,
+                    e.tipo
+                );
+            }
+        }
+        assert!(
+            vistos.len() > 100,
+            "o arquivo tem os GlobalIds dos elementos"
+        );
+    }
+}
+
 #[test]
 fn fase_vira_o_status_do_ifc() {
     let (texto, _) = exportar_texto(&projeto_completo(), &perfil_completo());

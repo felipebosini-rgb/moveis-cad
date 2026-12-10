@@ -4,6 +4,7 @@
 //! Nada aqui varre o arquivo por elemento: cada relação é decodificada uma vez, e os mapas que
 //! ela alimenta (`Relacoes`, `propriedades`) são consultados por id.
 
+use std::collections::hash_map::Entry;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use ifc_lite_core::{DecodedEntity, EntityDecoder};
@@ -130,8 +131,6 @@ pub(super) const TIPOS_VAO: &[&str] = &["IFCOPENINGELEMENT", "IFCOPENINGSTANDARD
 /// Tipos de porta, e de janela, que preenchem um vão.
 pub(super) const TIPOS_PORTA: &[&str] = &["IFCDOOR", "IFCDOORSTANDARDCASE"];
 pub(super) const TIPOS_JANELA: &[&str] = &["IFCWINDOW", "IFCWINDOWSTANDARDCASE"];
-/// Estrutura espacial que não é elemento físico: não vira objeto de malha.
-pub(super) const TIPOS_ESPACIAIS: &[&str] = &["IFCPROJECT", "IFCSITE", "IFCBUILDING"];
 
 /// Contexto de uma conversão. Vive dentro da thread de conversão.
 pub(super) struct Contexto<'a> {
@@ -170,7 +169,10 @@ pub(super) struct Contexto<'a> {
     /// Altitude do `IfcSite` no mundo, em mm (informativo).
     pub altitude_do_site: Option<f64>,
     pub avisos: Vec<AvisoIfc>,
-    pub guids_usados: HashSet<String>,
+    /// GlobalId já usado como Id de um objeto, com o número do registro que o tomou. Quem tomou um
+    /// GUID e depois vai para referência (ou é ignorado) o solta (`liberar_guid`), para que o
+    /// objeto que o recebe na referência ganhe o mesmo Id sem IR004.
+    pub guids_usados: HashMap<String, u32>,
     pub contagens: BTreeMap<String, Contagem>,
     pub pendentes: Vec<PendenteDeReferencia>,
     /// Elementos já contados fora dos tipos lidos (vão ou preenchedor de outro tipo, com IR013), para
@@ -237,7 +239,7 @@ impl<'a> Contexto<'a> {
             origem_do_deslocamento: "nenhuma",
             altitude_do_site: None,
             avisos: Vec::new(),
-            guids_usados: HashSet::new(),
+            guids_usados: HashMap::new(),
             contagens,
             pendentes: Vec::new(),
             ja_contados: HashSet::new(),
@@ -626,7 +628,8 @@ impl<'a> Contexto<'a> {
     }
 
     /// O Id do objeto a partir do GlobalId. Se o GUID é inválido ou repetido, o objeto entra com
-    /// um Id determinístico pelo número do registro (`express`), com aviso IR004.
+    /// um Id determinístico pelo número do registro (`express`), com aviso IR004. O GUID fica
+    /// com o `express` que o tomou (ver `liberar_guid`).
     pub(super) fn id_novo_ou_do_guid<T>(
         &mut self,
         express: u32,
@@ -636,10 +639,12 @@ impl<'a> Contexto<'a> {
         let de_registro =
             || id_deterministico::<T>(&format!("{}#{express}", std::any::type_name::<T>()));
         match id_do_guid::<T>(guid) {
-            Some(id) => {
-                if self.guids_usados.insert(guid.to_string()) {
+            Some(id) => match self.guids_usados.entry(guid.to_string()) {
+                Entry::Vacant(vaga) => {
+                    vaga.insert(express);
                     id
-                } else {
+                }
+                Entry::Occupied(_) => {
                     self.aviso(
                         "IR004",
                         Some(guid),
@@ -648,7 +653,7 @@ impl<'a> Contexto<'a> {
                     );
                     de_registro()
                 }
-            }
+            },
             None => {
                 self.aviso(
                     "IR004",
@@ -658,6 +663,16 @@ impl<'a> Contexto<'a> {
                 );
                 de_registro()
             }
+        }
+    }
+
+    /// Solta o GlobalId que o registro `express` tomou em `id_novo_ou_do_guid`. Usado quando o
+    /// objeto vai para referência (ou some) e outro objeto do mesmo GUID vai ganhar o Id dele, como
+    /// a parede rebaixada e a porta do vão que ela tinha. Só solta se o próprio `express` for o dono:
+    /// um GUID repetido de verdade continua com o primeiro que o tomou.
+    pub(super) fn liberar_guid(&mut self, guid: &str, express: u32) {
+        if self.guids_usados.get(guid) == Some(&express) {
+            self.guids_usados.remove(guid);
         }
     }
 

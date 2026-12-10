@@ -128,7 +128,10 @@ impl Conversao {
             resumo.forros += 1;
         }
 
-        // Referências: um Recurso por .glb distinto (a chave é o endereço compartilhado do `Arc`).
+        // Referências: um Recurso por conteúdo. Por .glb distinto (a chave é o endereço compartilhado
+        // do `Arc`) chama-se o registrador; se o projeto já tem um Recurso com o mesmo hash (outra
+        // aplicação, ou outro .glb de igual conteúdo), ele é reaproveitado e nada entra de novo. Assim
+        // a segunda aplicação no mesmo projeto não repete o recurso (`RecursoRepetido`).
         let mut recursos: HashMap<*const u8, Id<Recurso>> = HashMap::new();
         for r in &self.referencias {
             let chave = r.glb.as_ptr();
@@ -137,9 +140,20 @@ impl Conversao {
                 None => {
                     let registrado = registrar(&r.glb, &format!("{}.glb", r.nome))
                         .map_err(ErroAplicacao::Registro)?;
-                    let id = tx.inserir(registrado);
+                    let existente = tx
+                        .projeto()
+                        .recursos()
+                        .iter()
+                        .find(|(_, outro)| outro.hash == registrado.hash)
+                        .map(|(id, _)| id);
+                    let id = match existente {
+                        Some(id) => id,
+                        None => {
+                            resumo.recursos += 1;
+                            tx.inserir(registrado)
+                        }
+                    };
                     recursos.insert(chave, id);
-                    resumo.recursos += 1;
                     id
                 }
             };

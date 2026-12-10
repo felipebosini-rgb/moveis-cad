@@ -245,28 +245,55 @@ pub(crate) fn gerar(
         produtos: &escaneio.produtos_com_representacao,
         esquema: &esquema,
     };
-    let (malhas, _) = gerar_interno(texto, &elementos, opcoes, controle, relatorio, None)?;
-    Ok(malhas)
+    let geracao = gerar_interno(texto, &elementos, opcoes, controle, relatorio, None)?;
+    Ok(geracao.malhas)
+}
+
+/// O que a geração das malhas dos pendentes entrega (ver [`gerar_de_elementos`]).
+pub(crate) struct MalhasDeElementos {
+    /// As malhas que saíram, uma por elemento.
+    pub malhas: Vec<MalhaLida>,
+    /// O motivo de cada elemento que falhou (por número de registro).
+    pub falhas: HashMap<u32, String>,
+    /// Elementos com mais aberturas que `aberturas_maximas_por_hospedeiro`: a malha deles saiu com
+    /// o corpo cheio, sem os furos.
+    pub sem_vazios: HashSet<u32>,
+    /// Os avisos do relatório da geração (o da etapa 0), para a conversão repassar.
+    pub avisos: Vec<String>,
 }
 
 /// Malhas só dos elementos de `ids` (os pendentes da conversão), com as mesmas contas, limites,
 /// cancelamento e teto de memória de [`gerar`]. Devolve também o motivo de cada elemento que
-/// falhou (por número de registro): o que a biblioteca recusou, ou o limite que passou.
+/// falhou (por número de registro), quais saíram sem os furos, e os avisos do relatório da geração.
 pub(crate) fn gerar_de_elementos(
     texto: &[u8],
     elementos: &Elementos<'_>,
     opcoes: &Opcoes,
     controle: &Controle<'_>,
     ids: &HashSet<u32>,
-) -> Result<(Vec<MalhaLida>, HashMap<u32, String>), Erro> {
-    gerar_interno(
+) -> Result<MalhasDeElementos, Erro> {
+    let mut relatorio = Relatorio::default();
+    let geracao = gerar_interno(
         texto,
         elementos,
         opcoes,
         controle,
-        &mut Relatorio::default(),
+        &mut relatorio,
         Some(ids),
-    )
+    )?;
+    Ok(MalhasDeElementos {
+        malhas: geracao.malhas,
+        falhas: geracao.falhas,
+        sem_vazios: geracao.sem_vazios,
+        avisos: relatorio.avisos,
+    })
+}
+
+/// O que a geração de malhas produz, além do relatório.
+struct Geracao {
+    malhas: Vec<MalhaLida>,
+    falhas: HashMap<u32, String>,
+    sem_vazios: HashSet<u32>,
 }
 
 /// A geração de malhas. `filtro` (quando há) restringe os elementos aos de `filtro`; sem ele, são
@@ -278,8 +305,9 @@ fn gerar_interno(
     controle: &Controle<'_>,
     relatorio: &mut Relatorio,
     filtro: Option<&HashSet<u32>>,
-) -> Result<(Vec<MalhaLida>, HashMap<u32, String>), Erro> {
+) -> Result<Geracao, Erro> {
     let mut falhas: HashMap<u32, String> = HashMap::new();
+    let mut saiu_sem_vazios: HashSet<u32> = HashSet::new();
     let mut decodificador = EntityDecoder::new(texto);
     let escala = escala_de_geometria(&mut decodificador);
     let rtc = rtc_do_modelo(texto, escala, &mut decodificador);
@@ -334,6 +362,7 @@ fn gerar_interno(
         if sem_vazios {
             relatorio.elementos_sem_vazios += 1;
             maior_abertura = maior_abertura.max(aberturas);
+            saiu_sem_vazios.insert(registro.id);
         }
         let conta = ExecutionAccount::new(ExecutionPolicy::Bounded(ResourceLimits {
             live_bytes: Some(orcamento),
@@ -432,7 +461,11 @@ fn gerar_interno(
     relatorio.maior_saida_de_objeto = maior_saida;
     relatorio.caixa_modelo_mm = caixa_total;
     relatorio.escala_metros = decodificador.length_unit_scale();
-    Ok((malhas, falhas))
+    Ok(Geracao {
+        malhas,
+        falhas,
+        sem_vazios: saiu_sem_vazios,
+    })
 }
 
 /// Categoria (para o resumo) e motivo (para o detalhe) de um objeto que a conta recusou. A demanda

@@ -58,14 +58,16 @@ let resumo = projeto.transacao("importar IFC", |tx| {
   (o nome passado é `<nome>.glb`). Devolve `Result<ResumoAplicacao, ErroAplicacao<E>>`: `Modelo` (do `modelo`) ou `Registro` (do
   registrador). Na etapa 2, o registrador é `Documento::adicionar_recurso(bytes, "glb", nome)`.
 - `Conversao` traz as listas, `pendentes_de_referencia` (com o motivo), `referencias` (`ReferenciaLida`: Id, nome, tipo IFC,
-  GlobalId, ambiente, `posicao` e o .glb compartilhado), `avisos` (`IR001`...`IR021`) e `relatorio` (contagens por tipo;
+  GlobalId, ambiente, `posicao` e o .glb compartilhado), `avisos` (`IR001`...`IR022`) e `relatorio` (contagens por tipo;
   `lidos = nativos + referência + ignorados`, onde referência só conta o que virou `ObjetoMalha`).
 - Referências: a malha é gerada só para os pendentes, com os limites da leitura (`Opcoes::geometria`). A malha guarda posições
-  locais em mm; a translação do objeto (`posicao`) é `origem_mm` menos o deslocamento do arquivo. O .glb sai em metros e com Y
-  para cima. Os .glb iguais (mesma forma, mesmo tipo IFC) são guardados uma vez (`Arc<[u8]>`).
+  locais em mm; a translação do objeto (`posicao`) é `origem_mm` menos o deslocamento do arquivo, e o z é relativo ao nível do
+  ambiente (como o `Movel`: o nível do ambiente é subtraído). O .glb sai em metros e com Y para cima. Os .glb iguais (mesma forma,
+  mesmo tipo IFC) são guardados uma vez (`Arc<[u8]>`). Aberturas não têm malha própria: o furo é da malha da parede.
 - A conversão roda na mesma proteção da leitura (thread, tempo máximo, panic vira `Danificado`, mesma vaga).
 - Ids: GlobalId do IFC quando válido e único; senão um Id determinístico pelo registro. `aplicar` duas vezes cria Ids novos
-  onde já há objeto (aviso `IR012`).
+  onde já há objeto (aviso `IR012`). Os .glb já presentes no projeto (mesmo hash) são reaproveitados: a segunda aplicação não
+  repete recursos.
 - O que não volta no round-trip (sentido de abertura, material de piso e forro) e a regra de deslocamento estão em
   `docs/leitor-ifc-conversao.md`, junto com a seção "Referências (PR 3)", a tabela de motivos e de avisos e os números do corpus.
 
@@ -107,8 +109,12 @@ O corpus pequeno versionado fica em `tests/dados/publico/`, com a atribuição e
 da raiz, esses arquivos têm `-text`, para o git não converter as quebras de linha.
 
 Os testes de referências (PR 3) rodam no `cargo test` normal: `referencias` (caixa do .glb lida pelo `importador` a 0,5 mm,
-dedup, georreferenciado a 6,6 km, registrador chamado uma vez por .glb). A ida e volta do PR 3 e o fuzz de 2.000 casos pela
-conversão também.
+dedup, georreferenciado a 6,6 km, registrador chamado uma vez por .glb; cota relativa ao nível, pavimento de elemento agregado,
+ciclo de agregação, porta sem vão, terreno com corpo, aplicar duas vezes com referências). `conversao_casos`: parede rebaixada
+com o Id do GlobalId sem `IR004`, parede com 300 aberturas (`IR022`), `aplicar_vazios = false`. A ida e volta do PR 3 (com o
+mesmo Id do vão sem folha) e o fuzz de 2.000 casos pela conversão também.
+- `conversao_corpus`, teste `corpus_grande_ids_e_niveis_das_referencias` (ignorado, com `LEITOR_IFC_CORPUS`): `IR004` igual
+  aos GlobalIds repetidos do arquivo, todo Id de referência é o UUID do GlobalId, e nenhuma referência sem pavimento.
 
 Os testes da correção do PR 2 rodam no `cargo test` normal: `regressoes_geometria` (unidades, placements, vãos, níveis,
 cômodos, tetos de medida), `conversao_ida_e_volta` (teste 9: aplicado e validado pelo `modelo`) e `propriedades_memoria` (pico de

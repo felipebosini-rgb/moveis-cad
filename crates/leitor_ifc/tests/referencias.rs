@@ -9,8 +9,10 @@ use std::fmt::Write as _;
 
 use comum::oraculo::{Esperado, esperados};
 use comum::{aplicar_e_validar, exportar_exemplo, opcoes, registrar_em_memoria};
-use leitor_ifc::{Conversao, ErroAplicacao, OpcoesConversao, ReferenciaLida, converter_bytes};
-use modelo::{Projeto, Recurso};
+use leitor_ifc::{
+    Conversao, ErroAplicacao, MotivoReferencia, OpcoesConversao, ReferenciaLida, converter_bytes,
+};
+use modelo::{Id, Nivel, Projeto, Recurso};
 
 /// Tolerância da caixa, em mm (o critério do PR 3).
 const TOLERANCIA_MM: f64 = 0.5;
@@ -375,4 +377,421 @@ fn aplicar_chama_o_registrador_uma_vez_por_glb_distinto() {
     assert_eq!(resumo.recursos, 1);
     assert_eq!(resumo.referencias, 3);
     projeto.validar().expect("o projeto passa na validação");
+}
+
+/// Um objeto de `ifc_de_pavimentos`: um cubo de `lado` mm (uma porta, se `tipo` for `IFCDOOR`), no
+/// pavimento de índice `pavimento`, com a origem dada no pavimento. Com `agregado_a` (índice de outro
+/// objeto), o objeto é agregado a ele (`IfcRelAggregates`) e não contido no pavimento.
+struct Objeto {
+    nome: &'static str,
+    tipo: &'static str,
+    pavimento: usize,
+    origem: [f64; 3],
+    agregado_a: Option<usize>,
+}
+
+/// Um objeto contido no pavimento (sem agregação).
+fn objeto(nome: &'static str, tipo: &'static str, pavimento: usize, origem: [f64; 3]) -> Objeto {
+    Objeto {
+        nome,
+        tipo,
+        pavimento,
+        origem,
+        agregado_a: None,
+    }
+}
+
+/// Um IFC com um pavimento por `(nome, elevação em mm)`, um terreno (`IfcSite` com o mesmo cubo como
+/// corpo, se `terreno`) e os objetos. Cada pavimento tem o placement na própria elevação, e os
+/// objetos têm o placement do pavimento deles (um objeto agregado também, para a origem ficar
+/// explícita). Todos os cubos são o mesmo `IfcFacetedBrep` de `lado` mm.
+fn ifc_de_pavimentos(
+    lado: f64,
+    pavimentos: &[(&str, f64)],
+    terreno: bool,
+    objetos: &[Objeto],
+) -> Vec<u8> {
+    let mut t = String::from(
+        "ISO-10303-21;\nHEADER;\nFILE_DESCRIPTION(('ViewDefinition [X]'),'2;1');\nFILE_NAME('pavimentos.ifc','2026-01-01T00:00:00',(''),(''),'','Teste','');\nFILE_SCHEMA(('IFC4'));\nENDSEC;\nDATA;\n\
+#1=IFCSIUNIT(*,.LENGTHUNIT.,.MILLI.,.METRE.);\n\
+#2=IFCUNITASSIGNMENT((#1));\n\
+#3=IFCGEOMETRICREPRESENTATIONCONTEXT($,'Model',3,1.E-5,#4,$);\n\
+#4=IFCAXIS2PLACEMENT3D(#5,$,$);\n\
+#5=IFCCARTESIANPOINT((0.,0.,0.));\n\
+#6=IFCGEOMETRICREPRESENTATIONSUBCONTEXT('Body','Model',*,*,*,*,#3,$,.MODEL_VIEW.,$);\n\
+#8=IFCPROJECT('0YvctVUKr0kugbFTf53O9L',$,'p',$,$,$,$,(#3),#2);\n\
+#20=IFCCARTESIANPOINT((0.,0.,0.));\n#21=IFCAXIS2PLACEMENT3D(#20,$,$);\n#22=IFCLOCALPLACEMENT($,#21);\n",
+    );
+    // Forma do cubo (as mesmas 8 pontas e 6 faces de `ifc_de_cubos`), nos ids 100..303.
+    let cantos = [
+        [0, 0, 0],
+        [1, 0, 0],
+        [1, 1, 0],
+        [0, 1, 0],
+        [0, 0, 1],
+        [1, 0, 1],
+        [1, 1, 1],
+        [0, 1, 1],
+    ];
+    for (i, c) in cantos.iter().enumerate() {
+        writeln!(
+            t,
+            "#{}=IFCCARTESIANPOINT(({:.6}E0,{:.6}E0,{:.6}E0));",
+            100 + i,
+            c[0] as f64 * lado,
+            c[1] as f64 * lado,
+            c[2] as f64 * lado
+        )
+        .expect("texto");
+    }
+    let faces = [
+        [0, 3, 2, 1],
+        [4, 5, 6, 7],
+        [0, 1, 5, 4],
+        [1, 2, 6, 5],
+        [2, 3, 7, 6],
+        [3, 0, 4, 7],
+    ];
+    let mut ids_faces = Vec::new();
+    for (f, face) in faces.iter().enumerate() {
+        let base = 200 + 3 * f as u32;
+        let lista: Vec<String> = face.iter().map(|i| format!("#{}", 100 + i)).collect();
+        writeln!(t, "#{base}=IFCPOLYLOOP(({}));", lista.join(",")).expect("texto");
+        writeln!(t, "#{}=IFCFACEOUTERBOUND(#{base},.T.);", base + 1).expect("texto");
+        writeln!(t, "#{}=IFCFACE((#{}));", base + 2, base + 1).expect("texto");
+        ids_faces.push(format!("#{}", base + 2));
+    }
+    writeln!(
+        t,
+        "#300=IFCCLOSEDSHELL(({}));\n#301=IFCFACETEDBREP(#300);\n#302=IFCSHAPEREPRESENTATION(#6,'Body','Brep',(#301));\n#303=IFCPRODUCTDEFINITIONSHAPE($,$,(#302));",
+        ids_faces.join(",")
+    )
+    .expect("texto");
+    // Pavimentos: placement em (0, 0, elevação), e o `IfcBuildingStorey` (ids 2000 + 10 * i).
+    for (i, (nome, elevacao)) in pavimentos.iter().enumerate() {
+        let p = 2000 + 10 * i as u32;
+        writeln!(
+            t,
+            "#{p}=IFCCARTESIANPOINT((0.,0.,{elevacao:.6}E0));\n#{}=IFCAXIS2PLACEMENT3D(#{p},$,$);\n#{}=IFCLOCALPLACEMENT($,#{});\n#{}=IFCBUILDINGSTOREY('{}',$,'{nome}',$,$,#{},$,$,.ELEMENT.,{elevacao:.6}E0);",
+            p + 1,
+            p + 2,
+            p + 1,
+            p + 3,
+            guid(i as u32, "2Pav"),
+            p + 2,
+        )
+        .expect("texto");
+    }
+    if terreno {
+        writeln!(
+            t,
+            "#900=IFCSITE('{}',$,'Terreno',$,$,#22,#303,$,.ELEMENT.,$,$,$,$,$);",
+            guid(0, "2Ter")
+        )
+        .expect("texto");
+    }
+    // Objetos: o placement fica no do pavimento (relativo a ele), e o produto usa o cubo.
+    let mut produtos = Vec::new();
+    for (i, o) in objetos.iter().enumerate() {
+        let n = 400 + 8 * i as u32;
+        let pavimento_pl = 2000 + 10 * o.pavimento as u32 + 2;
+        let [x, y, z] = o.origem;
+        let produto = if o.tipo == "IFCDOOR" {
+            format!(
+                "{}('{}',$,'{}',$,$,#{},#303,$,$,$,$,$,$)",
+                o.tipo,
+                guid(1 + i as u32, "2Obj"),
+                o.nome,
+                n + 2
+            )
+        } else {
+            format!(
+                "{}('{}',$,'{}',$,$,#{},#303,$,$)",
+                o.tipo,
+                guid(1 + i as u32, "2Obj"),
+                o.nome,
+                n + 2
+            )
+        };
+        writeln!(
+            t,
+            "#{n}=IFCCARTESIANPOINT(({x:.6}E0,{y:.6}E0,{z:.6}E0));\n#{}=IFCAXIS2PLACEMENT3D(#{n},$,$);\n#{}=IFCLOCALPLACEMENT(#{pavimento_pl},#{});\n#{}={produto};",
+            n + 1,
+            n + 2,
+            n + 1,
+            n + 3,
+        )
+        .expect("texto");
+        produtos.push(n + 3);
+    }
+    // Contenção no pavimento (só os que não são agregados), e agregação (filho -> pai).
+    for p in 0..pavimentos.len() {
+        let contidos: Vec<String> = objetos
+            .iter()
+            .enumerate()
+            .filter(|(_, o)| o.pavimento == p && o.agregado_a.is_none())
+            .map(|(i, _)| format!("#{}", produtos[i]))
+            .collect();
+        if !contidos.is_empty() {
+            writeln!(
+                t,
+                "#{}=IFCRELCONTAINEDINSPATIALSTRUCTURE('{}',$,$,$,({}),#{});",
+                3000 + p,
+                guid(p as u32, "2Con"),
+                contidos.join(","),
+                2000 + 10 * p as u32 + 3
+            )
+            .expect("texto");
+        }
+    }
+    for (i, o) in objetos.iter().enumerate() {
+        if let Some(pai) = o.agregado_a {
+            writeln!(
+                t,
+                "#{}=IFCRELAGGREGATES('{}',$,$,$,#{},(#{}));",
+                3100 + i,
+                guid(i as u32, "2Agr"),
+                produtos[pai],
+                produtos[i]
+            )
+            .expect("texto");
+        }
+    }
+    t.push_str("ENDSEC;\nEND-ISO-10303-21;\n");
+    t.into_bytes()
+}
+
+/// O nível (Id e elevação, em mm) do ambiente, se ele tem um.
+fn nivel_do_ambiente(c: &Conversao, ambiente: Id<modelo::Ambiente>) -> Option<(Id<Nivel>, f64)> {
+    let nivel = c
+        .ambientes
+        .iter()
+        .find(|(id, _)| *id == ambiente)?
+        .1
+        .nivel?;
+    let (_, n) = c.niveis.iter().find(|(id, _)| *id == nivel)?;
+    Some((nivel, n.elevacao))
+}
+
+/// O Id do nível de nome `nome` no conversão.
+fn id_do_nivel(c: &Conversao, nome: &str) -> Id<Nivel> {
+    c.niveis
+        .iter()
+        .find(|(_, n)| n.nome == nome)
+        .unwrap_or_else(|| panic!("nível {nome} não achado"))
+        .0
+}
+
+/// A referência cujo nome começa por `nome` (o nome leva o tipo IFC entre parênteses).
+fn referencia_nomeada<'a>(c: &'a Conversao, nome: &str) -> &'a ReferenciaLida {
+    c.referencias
+        .iter()
+        .find(|r| r.nome.starts_with(nome))
+        .unwrap_or_else(|| panic!("referência {nome} não achada"))
+}
+
+#[test]
+fn cota_da_referencia_e_relativa_ao_nivel_do_ambiente() {
+    // O cubo do pavimento de 3000 mm tem a cota do mundo em 3000 mm, e `posicao.z` em 0: relativa
+    // ao nível, como o `Movel`. Somada a elevação do nível, a caixa cai na cota certa.
+    let ifc = ifc_de_pavimentos(
+        500.0,
+        &[("Térreo", 0.0), ("Superior", 3000.0)],
+        false,
+        &[
+            objeto("Terreo", "IFCBUILDINGELEMENTPROXY", 0, [0.0, 0.0, 0.0]),
+            objeto("Superior", "IFCBUILDINGELEMENTPROXY", 1, [1000.0, 0.0, 0.0]),
+        ],
+    );
+    let c = converter_bytes(ifc, &opcoes(false), &opcoes_conversao()).expect("converter");
+    let superior = referencia_nomeada(&c, "Superior");
+    let (nivel, elevacao) =
+        nivel_do_ambiente(&c, superior.ambiente).expect("o ambiente tem o nível Superior");
+    assert_eq!(nivel, id_do_nivel(&c, "Superior"));
+    assert!(
+        (elevacao - 3000.0).abs() < TOLERANCIA_MM,
+        "elevação {elevacao}"
+    );
+    // A `posicao` é o centro da malha: o cubo de 500 mm, com a base no piso do pavimento, tem o centro
+    // em z = 250 mm relativo ao nível (e x = 1000 + 250).
+    let t = superior.posicao.translacao;
+    assert!(
+        (t[2] - 250.0).abs() < TOLERANCIA_MM,
+        "cota relativa ao nível: z = {}",
+        t[2]
+    );
+    assert!((t[0] - 1250.0).abs() < TOLERANCIA_MM, "x = {}", t[0]);
+    // A base do cubo, relativa ao nível, está em 0; no mundo, com a elevação do nível, em 3000 mm.
+    let (minimo, _) = caixa_lida(superior);
+    assert!(
+        minimo[2].abs() < TOLERANCIA_MM,
+        "base relativa: {}",
+        minimo[2]
+    );
+    assert!(
+        (minimo[2] + elevacao - 3000.0).abs() < TOLERANCIA_MM,
+        "no mundo, a base do cubo está em 3000 mm: {}",
+        minimo[2] + elevacao
+    );
+    // O térreo, na elevação zero, não muda (centro em 250 mm).
+    assert!((referencia_nomeada(&c, "Terreo").posicao.translacao[2] - 250.0).abs() < TOLERANCIA_MM);
+}
+
+#[test]
+fn elemento_agregado_sobe_ao_pavimento_do_pai() {
+    // Um montante só agregado a um pai contido no pavimento Superior: não está em pavimento nenhum
+    // por conta própria, e tem de achar o do pai (antes da correção, ficava sem nível).
+    let ifc = ifc_de_pavimentos(
+        500.0,
+        &[("Térreo", 0.0), ("Superior", 3000.0)],
+        false,
+        &[
+            objeto("Pai", "IFCBUILDINGELEMENTPROXY", 1, [0.0, 0.0, 0.0]),
+            Objeto {
+                nome: "Montante",
+                tipo: "IFCMEMBER",
+                pavimento: 1,
+                origem: [500.0, 0.0, 0.0],
+                agregado_a: Some(0),
+            },
+        ],
+    );
+    let c = converter_bytes(ifc, &opcoes(false), &opcoes_conversao()).expect("converter");
+    let montante = referencia_nomeada(&c, "Montante");
+    let (nivel, elevacao) =
+        nivel_do_ambiente(&c, montante.ambiente).expect("o montante agregado tem pavimento");
+    assert_eq!(nivel, id_do_nivel(&c, "Superior"));
+    assert!((elevacao - 3000.0).abs() < TOLERANCIA_MM);
+    // Centro do montante de 500 mm no pavimento: x = 500 + 250, z = 250 (relativos ao nível).
+    assert!((montante.posicao.translacao[2] - 250.0).abs() < TOLERANCIA_MM);
+    assert!((montante.posicao.translacao[0] - 750.0).abs() < TOLERANCIA_MM);
+}
+
+#[test]
+fn ciclo_de_agregacao_termina_e_fica_sem_pavimento() {
+    // Dois elementos agregados um ao outro, sem pavimento: a subida pela estrutura para num ciclo.
+    let ifc = ifc_de_pavimentos(
+        500.0,
+        &[("Térreo", 0.0)],
+        false,
+        &[
+            Objeto {
+                nome: "A",
+                tipo: "IFCMEMBER",
+                pavimento: 0,
+                origem: [0.0, 0.0, 0.0],
+                agregado_a: Some(1),
+            },
+            Objeto {
+                nome: "B",
+                tipo: "IFCMEMBER",
+                pavimento: 0,
+                origem: [2000.0, 0.0, 0.0],
+                agregado_a: Some(0),
+            },
+        ],
+    );
+    let c = converter_bytes(ifc, &opcoes(false), &opcoes_conversao()).expect("converter");
+    assert_eq!(c.referencias.len(), 2);
+    for r in &c.referencias {
+        assert!(
+            nivel_do_ambiente(&c, r.ambiente).is_none(),
+            "{}: sem pavimento",
+            r.nome
+        );
+    }
+}
+
+#[test]
+fn porta_sem_vao_vai_para_referencia_com_a_propria_malha() {
+    let ifc = ifc_de_pavimentos(
+        500.0,
+        &[("Térreo", 0.0)],
+        false,
+        &[objeto("Porta", "IFCDOOR", 0, [0.0, 0.0, 0.0])],
+    );
+    let c = converter_bytes(ifc, &opcoes(false), &opcoes_conversao()).expect("converter");
+    assert_eq!(c.referencias.len(), 1, "a porta tem corpo: vira referência");
+    assert_eq!(c.referencias[0].tipo_ifc, "IFCDOOR");
+    assert!(
+        c.pendentes_de_referencia
+            .iter()
+            .any(|p| p.motivo == MotivoReferencia::PortaOuJanelaSemVao),
+        "motivo PortaOuJanelaSemVao"
+    );
+    let porta = c.relatorio.contagens.get("IFCDOOR").expect("contagem");
+    assert_eq!(
+        (porta.lidos, porta.para_referencia, porta.ignorados),
+        (1, 1, 0)
+    );
+    assert!(
+        !c.avisos.iter().any(|a| a.codigo == "IR013"),
+        "não sai como ignorada"
+    );
+}
+
+#[test]
+fn terreno_com_corpo_vai_para_referencia_e_nao_some() {
+    let ifc = ifc_de_pavimentos(
+        500.0,
+        &[("Térreo", 0.0)],
+        true,
+        &[objeto(
+            "Caixa",
+            "IFCBUILDINGELEMENTPROXY",
+            0,
+            [2000.0, 0.0, 0.0],
+        )],
+    );
+    let c = converter_bytes(ifc, &opcoes(false), &opcoes_conversao()).expect("converter");
+    assert_eq!(c.referencias.len(), 2, "o terreno e a caixa");
+    let terreno = c
+        .relatorio
+        .contagens
+        .get("IFCSITE")
+        .expect("contagem do terreno");
+    assert_eq!(
+        (terreno.lidos, terreno.para_referencia, terreno.ignorados),
+        (1, 1, 0)
+    );
+    referencia_nomeada(&c, "Terreno");
+}
+
+#[test]
+fn aplicar_duas_vezes_com_referencias_nao_repete_o_recurso() {
+    // O exemplo do exportador e um arquivo do corpus pequeno: a segunda aplicação no mesmo projeto
+    // reaproveita os recursos (nenhum novo), e o projeto segue válido.
+    let pequeno = std::fs::read(comum::pasta_publica().join("ifc4-building-structural.ifc"))
+        .expect("arquivo do corpus pequeno");
+    let casos = [
+        ("exemplo do exportador", exportar_exemplo(0).0),
+        ("corpus pequeno", pequeno),
+    ];
+    for (rotulo, ifc) in casos {
+        let c = converter_bytes(ifc, &opcoes(false), &opcoes_conversao()).expect("converter");
+        assert!(!c.referencias.is_empty(), "{rotulo}: tem referências");
+        let mut projeto = Projeto::novo("teste");
+        let primeira = projeto
+            .transacao("importar IFC", |tx| comum::aplicar_em_memoria(&c, tx))
+            .expect("primeira aplicação")
+            .0;
+        let recursos = projeto.recursos().iter().count();
+        assert_eq!(
+            primeira.recursos, recursos,
+            "{rotulo}: recursos da primeira"
+        );
+        let segunda = projeto
+            .transacao("importar IFC", |tx| comum::aplicar_em_memoria(&c, tx))
+            .expect("segunda aplicação (antes: RecursoRepetido)")
+            .0;
+        assert_eq!(segunda.recursos, 0, "{rotulo}: nenhum recurso novo");
+        assert_eq!(
+            projeto.recursos().iter().count(),
+            recursos,
+            "{rotulo}: nenhum recurso repetido"
+        );
+        projeto
+            .validar()
+            .expect("projeto válido depois de duas aplicações");
+    }
 }

@@ -9,23 +9,27 @@
 //! - **Coordenadas:** o mundo do elemento é `origem_mm + posicao` (f64); subtrai-se o **mesmo**
 //!   `Deslocamento` das paredes (horizontal e zero vertical). A translação do objeto é esse centro,
 //!   e a malha guarda só as posições relativas a ele.
-//! - **Sem malha** (a ifc-lite falhou, estourou um limite, ou é uma abertura, cujo furo já está na
-//!   malha da parede): o elemento sai de `pendentes_de_referencia`, conta como ignorado e leva o
-//!   aviso IR020 com o motivo.
+//! - **Sem malha** (a ifc-lite falhou ou estourou um limite): o elemento sai de
+//!   `pendentes_de_referencia`, conta como ignorado e leva o aviso IR020 com o motivo.
+//! - **Aberturas** (`IfcOpeningElement`) nunca têm malha própria: o furo é da malha da parede. Sem
+//!   o furo (a parede tem mais aberturas que a malha aplica, ou `aplicar_vazios = false`), a abertura
+//!   sai com IR020 com o motivo certo, e a parede sai com IR022 (malha sem os furos).
 //! - **Id:** o UUID do GlobalId (`id_novo_ou_do_guid`), como o dos nativos.
 //! - **Ambiente:** o do cômodo nativo que contém o elemento; senão o do pavimento (decidido na
 //!   conversão, em `mod.rs`).
+//! - **Cota:** a `posicao` é relativa ao nível do ambiente, como a do `Movel` (a conversão subtrai a
+//!   elevação; ver `mod.rs`).
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use modelo::{COORDENADA_MAXIMA, Id, ObjetoMalha, Transformacao};
 
-use super::contexto::{Contexto, Desfecho, TIPOS_ESPACIAIS, TIPOS_LIDOS, TIPOS_VAO};
+use super::contexto::{Contexto, Desfecho, TIPOS_LIDOS, TIPOS_VAO};
 use super::glb;
 use super::tipos::{MotivoReferencia, PendenteDeReferencia};
 use crate::erro::Erro;
-use crate::geometria::{self, Elementos, MalhaLida};
+use crate::geometria::{self, Elementos, MalhaLida, MalhasDeElementos};
 
 /// Níveis de estrutura espacial que se sobem para achar o pavimento de um elemento.
 const PROFUNDIDADE_DA_ESTRUTURA: u32 = 8;
@@ -44,17 +48,17 @@ pub(super) struct Pronta {
 }
 
 impl Contexto<'_> {
-    /// Os produtos com corpo que a conversão não lê (lajes, pilares, vigas, escadas, móveis...) viram
-    /// pendentes, com o motivo `TipoNaoConvertido`. Os tipos lidos e a estrutura espacial ficam de fora,
-    /// e o que já foi contado como vão ou preenchedor (IR013) também.
+    /// Os produtos com corpo que a conversão não lê (lajes, pilares, vigas, escadas, móveis, o terreno
+    /// `IfcSite` com corpo...) viram pendentes, com o motivo `TipoNaoConvertido`. Os tipos lidos e o
+    /// que já foi contado como vão ou preenchedor (IR013) ficam de fora. Sem corpo, o produto nem
+    /// está em `produtos` (e a estrutura espacial sem corpo, como o `IfcSite` sem terreno, não conta).
     pub(super) fn ler_outros_produtos(&mut self) -> Result<(), Erro> {
         let mut outros: Vec<(u32, String)> = Vec::new();
         for &indice in &self.produtos {
             let registro = &self.registros[indice];
             let tipo = registro.tipo.to_ascii_uppercase();
-            let ja_tratado = TIPOS_LIDOS.contains(&tipo.as_str())
-                || TIPOS_ESPACIAIS.contains(&tipo.as_str())
-                || self.ja_contados.contains(&registro.id);
+            let ja_tratado =
+                TIPOS_LIDOS.contains(&tipo.as_str()) || self.ja_contados.contains(&registro.id);
             if !ja_tratado {
                 outros.push((registro.id, tipo));
             }
@@ -97,8 +101,20 @@ impl Contexto<'_> {
         if pendentes.is_empty() {
             return Ok(prontas);
         }
-        let ids: HashSet<u32> = pendentes.iter().map(|p| p.id_express).collect();
-        let (malhas, falhas) = {
+        // Aberturas ficam de fora da geração: o furo é da malha da parede, e uma malha própria taparia
+        // o furo (com `aplicar_vazios = false`, o furo nem é aplicado: ver `causa_do_vao`).
+        let ids: HashSet<u32> = pendentes
+            .iter()
+            .filter(|p| !TIPOS_VAO.contains(&p.tipo_ifc.as_str()))
+            .map(|p| p.id_express)
+            .collect();
+        let furos_aplicados = self.opcoes.geometria.aplicar_vazios;
+        let MalhasDeElementos {
+            malhas,
+            falhas,
+            sem_vazios,
+            avisos,
+        } = {
             let elementos = Elementos {
                 registros: &self.registros,
                 produtos: &self.produtos,
@@ -112,8 +128,24 @@ impl Contexto<'_> {
                 &ids,
             )?
         };
+        // O relatório da geração (etapa 0) não se perde: cada aviso dele vai para a conversão.
+        for texto in avisos {
+            self.aviso("IR022", None, None, texto);
+        }
         let mut por_registro: HashMap<u32, MalhaLida> =
             malhas.into_iter().map(|m| (m.id_express, m)).collect();
+        // Hospedeiros com malha: os que têm os furos, e os que saíram sem eles (mais aberturas que o
+        // limite da malha). Só para dizer a causa certa a cada abertura.
+        let com_furos: HashSet<u32> = por_registro
+            .keys()
+            .filter(|k| !sem_vazios.contains(k))
+            .copied()
+            .collect();
+        let sem_furos: HashSet<u32> = por_registro
+            .keys()
+            .filter(|k| sem_vazios.contains(k))
+            .copied()
+            .collect();
         let mut biblioteca = glb::Biblioteca::default();
         let deslocamento = self.deslocamento;
 
@@ -123,13 +155,21 @@ impl Contexto<'_> {
                 let causa = match falhas.get(&p.id_express) {
                     Some(motivo) => motivo.clone(),
                     None if TIPOS_VAO.contains(&p.tipo_ifc.as_str()) => {
-                        "a abertura não tem malha própria: o furo fica na malha da parede".into()
+                        self.causa_do_vao(&p, furos_aplicados, &com_furos, &sem_furos)
                     }
                     None => "a ifc-lite não gerou malha para o elemento".into(),
                 };
                 self.desistir_da_referencia(&p, &causa);
                 continue;
             };
+            if sem_furos.contains(&p.id_express) {
+                let limite = self.opcoes.geometria.aberturas_maximas_por_hospedeiro;
+                let texto = format!(
+                    "referência sem os furos: o elemento tem mais de {limite} aberturas, e a malha dele sai com o corpo cheio (as aberturas dele não viram referência)"
+                );
+                let nome = (!p.nome.is_empty()).then_some(p.nome.as_str());
+                self.aviso("IR022", Some(&p.global_id), nome, texto);
+            }
             let origem = malha.origem_mm;
             let translacao = [
                 origem[0] - deslocamento.x,
@@ -195,21 +235,63 @@ impl Contexto<'_> {
         );
     }
 
-    /// O pavimento do elemento: o que o contém, ou o que contém a estrutura que o contém.
+    /// O pavimento do elemento: sobe a cadeia de estrutura espacial a partir dele. Cada passo vai ao
+    /// que o contém (`IfcRelContainedInSpatialStructure`) ou, se não há, ao que o agrega
+    /// (`IfcRelAggregates`): assim a cortina de vidro de um pavimento leva os montantes que só são
+    /// agregados a ela, e um elemento contido num espaço chega ao pavimento do espaço. Com limite de
+    /// profundidade e proteção contra ciclo.
     pub(super) fn nivel_do_elemento(
         &self,
         express: u32,
         nivel_de: &HashMap<u32, usize>,
     ) -> Option<usize> {
-        let mut atual = self.relacoes.contido_em.get(&express).copied();
+        let mut atual = express;
+        let mut visitados: HashSet<u32> = HashSet::new();
+        visitados.insert(atual);
         for _ in 0..PROFUNDIDADE_DA_ESTRUTURA {
-            let estrutura = atual?;
-            if let Some(&i) = nivel_de.get(&estrutura) {
+            let pai = self
+                .relacoes
+                .contido_em
+                .get(&atual)
+                .or_else(|| self.relacoes.agregado_em.get(&atual))
+                .copied()?;
+            if let Some(&i) = nivel_de.get(&pai) {
                 return Some(i);
             }
-            atual = self.relacoes.agregado_em.get(&estrutura).copied();
+            if !visitados.insert(pai) {
+                return None;
+            }
+            atual = pai;
         }
         None
+    }
+
+    /// A causa de uma abertura sem malha. Com `aplicar_vazios = false` o furo não foi aplicado, e a
+    /// abertura fica fora do modelo. Com os furos, a causa depende da parede hospedeira: se ela tem
+    /// malha com os furos, eles estão lá; se saiu sem eles, a abertura não tem onde ser vista.
+    fn causa_do_vao(
+        &self,
+        p: &PendenteDeReferencia,
+        furos_aplicados: bool,
+        com_furos: &HashSet<u32>,
+        sem_furos: &HashSet<u32>,
+    ) -> String {
+        if !furos_aplicados {
+            return "os furos não foram aplicados (aplicar_vazios = false): a abertura fica fora do modelo"
+                .into();
+        }
+        match self.relacoes.parede_da_abertura.get(&p.id_express) {
+            Some(parede) if com_furos.contains(parede) => {
+                "a abertura não tem malha própria: o furo fica na malha da parede".into()
+            }
+            Some(parede) if sem_furos.contains(parede) => format!(
+                "a parede tem mais aberturas que a malha aplica ({}): a malha dela sai sem os furos, e a abertura não tem malha própria",
+                self.opcoes.geometria.aberturas_maximas_por_hospedeiro
+            ),
+            _ => {
+                "a parede hospedeira não virou referência com malha: a abertura fica de fora".into()
+            }
+        }
     }
 
     /// O cômodo nativo que contém o elemento (`IfcRelContainedInSpatialStructure` para um `IfcSpace`).

@@ -187,8 +187,9 @@ impl Sessao {
     /// `Objeto` do item `id`), **numa transação desfazível só**. O arquivo é lido com a conferência
     /// de tamanho e sha256 do acervo: se não bate, nada muda no projeto e o erro diz por quê.
     ///
-    /// O objeto leva o nome do item (em português) e fica selecionado. `posicao`: `Some` põe o
-    /// centro do modelo na planta nesse ponto; `None` segue a regra da importação (ao lado da obra).
+    /// O objeto leva o nome do item (em português) e fica selecionado; o passo de desfazer se chama
+    /// "Inserir <nome> do acervo". `posicao`: `Some` põe o centro do modelo na planta nesse ponto;
+    /// `None` segue a regra da importação (ao lado da obra).
     /// Em qualquer caso a base fica no piso. Desfazer tira o objeto; o recurso sai junto só se esta
     /// inserção o criou (se o mesmo arquivo já estava no projeto, ele fica).
     pub fn inserir_objeto_do_acervo(
@@ -236,7 +237,9 @@ impl Sessao {
         let nome_arquivo = format!("{}.glb", id.replace('/', "__"));
         let mut importacao = self.preparar_importacao(&bytes, &nome_arquivo, &SemRecursos)?;
         importacao.definir_nome(item.nome.clone());
-        let resultado = self.confirmar_sem_mensagem(&importacao, ComoEntra::Decoracao, posicao)?;
+        let passo = format!("Inserir {} do acervo", item.nome);
+        let resultado =
+            self.confirmar_sem_mensagem(&importacao, ComoEntra::Decoracao, posicao, Some(&passo))?;
         self.sair_da_edicao_do_movel();
         resultado.decoracao.ok_or_else(|| {
             ErroImportar::Projeto(modelo::Erro::Recusado(
@@ -266,7 +269,7 @@ impl Sessao {
         como: ComoEntra,
     ) -> Result<ResultadoDaImportacao, ErroImportar> {
         let nome_arquivo = importacao.nome_do_arquivo().to_owned();
-        let resultado = self.confirmar_sem_mensagem(importacao, como, None);
+        let resultado = self.confirmar_sem_mensagem(importacao, como, None, None);
         match &resultado {
             Ok(r) if r.chapas.is_empty() => {
                 self.mensagem = format!("Importado: {nome_arquivo}");
@@ -291,11 +294,13 @@ impl Sessao {
 
     /// `posicao_pedida`: se `Some`, a decoração vai com o centro da caixa do modelo na planta
     /// nesse ponto (a base no piso); se `None`, a regra da importação (ao lado da obra).
+    /// `passo`: o nome do passo de desfazer; `None` = "Importar <nome>".
     fn confirmar_sem_mensagem(
         &mut self,
         importacao: &Importacao,
         como: ComoEntra,
         posicao_pedida: Option<PontoPlanta>,
+        passo: Option<&str>,
     ) -> Result<ResultadoDaImportacao, ErroImportar> {
         if self.somente_leitura {
             return Err(ErroImportar::SomenteLeitura);
@@ -399,9 +404,10 @@ impl Sessao {
             })
             .collect();
 
+        let nome_do_passo = passo.map_or_else(|| format!("Importar {nome}"), str::to_owned);
         let ((resultado, recurso), registro) = self
             .projeto
-            .transacao(&format!("Importar {nome}"), |tx| {
+            .transacao(&nome_do_passo, |tx| {
                 let ambiente = match ambiente_existente {
                     Some(id) => id,
                     None => tx.inserir(Ambiente {

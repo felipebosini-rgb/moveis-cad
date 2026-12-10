@@ -44,8 +44,24 @@ impl fmt::Display for ErroMedida {
 
 impl std::error::Error for ErroMedida {}
 
-/// Lê uma medida e devolve milímetros.
+/// Lê uma medida e devolve milímetros. Zero e negativo não são medida: recusa com
+/// [`ErroMedida::NaoPositiva`].
 pub fn ler_medida(texto: &str) -> Result<f64, ErroMedida> {
+    let mm = ler_milimetros(texto)?;
+    if mm <= 0.0 {
+        return Err(ErroMedida::NaoPositiva);
+    }
+    Ok(mm)
+}
+
+/// Lê uma posição em milímetros (X, Y, altura da base): a mesma leitura de [`ler_medida`], com as
+/// mesmas unidades e a mesma recusa de milhar ambíguo, mas zero e negativo valem (uma posição pode
+/// estar na origem ou abaixo dela).
+pub fn ler_posicao(texto: &str) -> Result<f64, ErroMedida> {
+    ler_milimetros(texto)
+}
+
+fn ler_milimetros(texto: &str) -> Result<f64, ErroMedida> {
     let t = texto.trim().to_lowercase();
     if t.is_empty() {
         return Err(ErroMedida::Vazia);
@@ -78,9 +94,6 @@ pub fn ler_medida(texto: &str) -> Result<f64, ErroMedida> {
     let mm = valor * fator;
     if !mm.is_finite() {
         return Err(ErroMedida::Invalida);
-    }
-    if mm <= 0.0 {
-        return Err(ErroMedida::NaoPositiva);
     }
     Ok(mm)
 }
@@ -117,6 +130,15 @@ pub fn formatar_mm(mm: f64) -> String {
 #[cfg(test)]
 mod testes {
     use super::*;
+
+    #[test]
+    fn posicao_aceita_zero_e_negativo_e_recusa_o_milhar_ambiguo() {
+        assert_eq!(ler_posicao("0"), Ok(0.0));
+        assert_eq!(ler_posicao("-250"), Ok(-250.0));
+        assert_eq!(ler_posicao("-1,5m"), Ok(-1500.0));
+        assert_eq!(ler_posicao("1.200"), Err(ErroMedida::Ambigua));
+        assert_eq!(ler_medida("0"), Err(ErroMedida::NaoPositiva));
+    }
 
     #[test]
     fn numero_puro_e_milimetro() {

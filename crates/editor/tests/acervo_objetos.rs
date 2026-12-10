@@ -211,7 +211,7 @@ fn inserir_cria_um_recurso_glb_e_um_objeto_com_o_nome_do_item_e_seleciona() {
     s.projeto().validar().unwrap();
     assert!(s.mensagem().contains("Cadeira de teste"));
     let registro = s.tomar_registros().pop().unwrap();
-    assert_eq!(registro.nome, "Importar Cadeira de teste");
+    assert_eq!(registro.nome, "Inserir Cadeira de teste do acervo");
 }
 
 #[test]
@@ -311,6 +311,59 @@ fn duas_insercoes_do_mesmo_item_dao_dois_objetos_e_um_recurso() {
     assert_ne!(a, b);
     assert_eq!(s.projeto().malhas().len(), 2);
     assert_eq!(s.projeto().recursos().len(), 1);
+    s.projeto().validar().unwrap();
+}
+
+#[test]
+fn desfazer_a_segunda_insercao_do_mesmo_item_mantem_o_objeto_e_o_recurso_da_primeira() {
+    let glb = glb_caixa(1.0, 0.5, 0.4, [0.0; 3]);
+    let (_pasta, acervo) = acervo_de_teste("dedupe-desfazer", &glb);
+    let mut s = Sessao::nova();
+    let primeira = s.inserir_objeto_do_acervo(&acervo, CADEIRA, None).unwrap();
+    let depois_da_primeira = s.projeto().clone();
+
+    let segunda = s.inserir_objeto_do_acervo(&acervo, CADEIRA, None).unwrap();
+    assert_ne!(primeira, segunda);
+    assert_eq!(s.projeto().malhas().len(), 2);
+    assert_eq!(s.projeto().recursos().len(), 1);
+
+    // Desfazer só a segunda: sobra um objeto e um recurso (o da primeira), e o projeto volta ao de antes.
+    assert_eq!(
+        s.desfazer().as_deref(),
+        Some("Inserir Cadeira de teste do acervo")
+    );
+    assert_eq!(s.projeto().malhas().len(), 1);
+    assert_eq!(s.projeto().recursos().len(), 1);
+    assert!(s.projeto().obter(primeira).is_some());
+    assert!(s.projeto().obter(segunda).is_none());
+    assert_eq!(*s.projeto(), depois_da_primeira);
+    s.projeto().validar().unwrap();
+}
+
+#[test]
+fn o_objeto_do_acervo_pode_ser_movido_e_o_movimento_se_desfaz() {
+    let glb = glb_caixa(1.0, 0.5, 0.4, [0.0; 3]);
+    let (_pasta, acervo) = acervo_de_teste("mover", &glb);
+    let mut s = Sessao::nova();
+    let id = s.inserir_objeto_do_acervo(&acervo, CADEIRA, None).unwrap();
+    let inserida = caixa_na_cena(&mut s, id);
+    s.tomar_registros();
+    s.posicionar_decoracao(id, 2000.0, 1000.0, 0.0, 90.0)
+        .expect("move a cadeira do acervo");
+    let (min, max) = caixa_na_cena(&mut s, id);
+    assert!(((min[0] + max[0]) / 2.0 - 2000.0).abs() < 1e-3);
+    assert!(((min[1] + max[1]) / 2.0 - 1000.0).abs() < 1e-3);
+    assert!(min[2].abs() < 1e-3);
+
+    // Dois passos na história: a inserção e o movimento.
+    assert_eq!(s.desfazer().as_deref(), Some("Mover Cadeira de teste"));
+    // Desfazer o movimento devolve a caixa exatamente ao lugar da inserção.
+    assert_eq!(caixa_na_cena(&mut s, id), inserida);
+    assert_eq!(
+        s.desfazer().as_deref(),
+        Some("Inserir Cadeira de teste do acervo")
+    );
+    assert_eq!(s.projeto().malhas().len(), 0);
     s.projeto().validar().unwrap();
 }
 

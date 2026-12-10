@@ -25,16 +25,17 @@
 //!   editam pela planilha: ficam com o valor inicial do modelo.
 //! - **Ferragem conferida continua conferida** se nenhuma medida da regra mudou; mudou, a
 //!   conferência com a ficha técnica se apaga (como no modelo).
-//! - **Forma (opcional, só do desenho 3D).** A coluna `forma` da aba Ferragens traz as medidas
-//!   de [`FormaFerragem`] no mesmo formato de `medidas`: `perfil=barra; comprimento=160;
-//!   secao=12`. Chaves são os nomes dos campos (`perfil`, `comprimento`, `secao`,
-//!   `afastamento`, `comprimento_braco`, `altura`, `espessura`); o perfil é `barra`, `alca`,
-//!   `concha` ou `botao`; medidas são em mm, com ponto ou vírgula, e maiores que zero. Chave
-//!   desconhecida, repetida, valor que não é número, valor zero ou negativo e perfil inválido
-//!   recusam a linha, com a coluna `forma`. Mudar só a forma sobe a revisão, mas **não** apaga a
-//!   conferência (a furação não muda). Sem a coluna, os itens ficam **sem forma**: a planilha é a
-//!   fonte do catálogo, então uma planilha antiga reimportada apaga a forma que o catálogo tinha
-//!   (e sobe a revisão). A conferência fica, como em todo campo que a planilha não mudou.
+//! - **Forma (opcional, só do desenho 3D).** A coluna `forma` da aba Ferragens traz as medidas de
+//!   [`FormaFerragem`] no mesmo formato de `medidas`: `perfil=barra; comprimento=160; secao=12`.
+//!   Chaves são os nomes dos campos (`perfil`, `comprimento`, `secao`, `afastamento`,
+//!   `comprimento_braco`, `altura`, `espessura`, `largura`, `diametro`); o perfil é `barra`,
+//!   `alca`, `concha` ou `botao`; medidas são em mm, com ponto ou vírgula, e maiores que zero.
+//!   Chave desconhecida, repetida, valor que não é número, valor zero ou negativo e perfil
+//!   inválido recusam a linha, com a coluna `forma`. Mudar só a forma sobe a revisão, mas **não**
+//!   apaga a conferência (a furação não muda). Sem a coluna, os itens ficam **sem forma**: a
+//!   planilha é a fonte do catálogo, então uma planilha antiga reimportada apaga a forma que o
+//!   catálogo tinha (e sobe a revisão). A conferência fica, como em todo campo que a planilha não
+//!   mudou.
 //! - Linha cujo código começa com `EXEMPLO` é a linha de exemplo do modelo de planilha: é
 //!   ignorada, com um aviso.
 
@@ -1071,6 +1072,8 @@ const CAMPOS_DA_FORMA: &[&str] = &[
     "comprimento_braco",
     "altura",
     "espessura",
+    "largura",
+    "diametro",
 ];
 
 /// Lê a coluna `forma`: pares `campo=valor` separados por ponto e vírgula, como as `medidas`.
@@ -1115,7 +1118,12 @@ fn forma_da_planilha(texto: &str) -> Result<FormaFerragem, String> {
             "afastamento" => forma.afastamento = Some(medida),
             "comprimento_braco" => forma.comprimento_braco = Some(medida),
             "altura" => forma.altura = Some(medida),
-            _ => forma.espessura = Some(medida),
+            "espessura" => forma.espessura = Some(medida),
+            "largura" => forma.largura = Some(medida),
+            "diametro" => forma.diametro = Some(medida),
+            // O nome já foi conferido em `CAMPOS_DA_FORMA`; um campo novo ali sem destino aqui
+            // recusa a linha em vez de derrubar o programa.
+            outro => return Err(format!("o campo {outro:?} não tem destino na forma")),
         }
     }
     Ok(forma)
@@ -1150,6 +1158,8 @@ fn forma_texto(forma: &FormaFerragem) -> String {
         ("comprimento_braco", forma.comprimento_braco),
         ("altura", forma.altura),
         ("espessura", forma.espessura),
+        ("largura", forma.largura),
+        ("diametro", forma.diametro),
     ];
     for (nome, valor) in medidas {
         if let Some(m) = valor {

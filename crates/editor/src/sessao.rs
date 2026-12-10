@@ -37,6 +37,15 @@ use crate::selecao::{
 };
 use cad2d::vistas::{FrontalDeEdicao, ParametrosVista};
 
+/// O detalhe do desenho 3D das ferragens para um modo da vista: a maquete usa o simplificado (sem
+/// as ferragens internas e as peças pequenas, com cilindros mais leves); os outros, o completo.
+fn detalhe_da_vista(modo: ModoVista) -> chapas::forma3d::Detalhe {
+    match modo {
+        ModoVista::Maquete { .. } => chapas::forma3d::Detalhe::Simplificado,
+        _ => chapas::forma3d::Detalhe::Completo,
+    }
+}
+
 /// A ferramenta ativa.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Ferramenta {
@@ -710,7 +719,10 @@ impl Sessao {
                 &self.projeto,
                 &crate::edicao_movel::ferragens_para_cena(&self.projeto),
             );
-            let desenhos = chapas::forma3d::desenhar_ferragens(&self.projeto);
+            let desenhos = chapas::forma3d::desenhar_ferragens(
+                &self.projeto,
+                detalhe_da_vista(self.modo_vista),
+            );
             cena.acrescentar_ferragens_desenhadas(
                 &self.projeto,
                 &crate::edicao_movel::ferragens_desenhadas_para_cena(&desenhos.desenhos),
@@ -781,8 +793,14 @@ impl Sessao {
 
     // ------------------------------------------------------------ vista
 
+    /// Troca o modo da vista. A cena só se refaz quando o detalhe do desenho das ferragens muda
+    /// (entrar ou sair da maquete): trocar entre sombreado, raio X e os outros não muda a cena.
     pub fn definir_modo_vista(&mut self, modo: ModoVista) {
+        let detalhe_antes = detalhe_da_vista(self.modo_vista);
         self.modo_vista = modo;
+        if detalhe_da_vista(modo) != detalhe_antes {
+            self.invalidar_cena();
+        }
     }
 
     pub fn definir_vista(&mut self, vista: VistaPronta) {

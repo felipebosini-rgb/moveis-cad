@@ -5,7 +5,7 @@
 mod comum;
 
 use chapas::forma3d::{
-    DesenhoFerragem, DesenhosDasFerragens, TRIANGULOS_MAXIMOS, desenhar_ferragens,
+    DesenhoFerragem, DesenhosDasFerragens, Detalhe, TRIANGULOS_MAXIMOS, desenhar_ferragens,
 };
 use chapas::pontos_de_partida::{balcao, gaveteiro};
 use chapas::{IdsSequenciais, recalcular_movel};
@@ -33,17 +33,22 @@ fn recalcular(p: &mut Projeto) {
 }
 
 fn desenhos_do(p: &Projeto) -> DesenhosDasFerragens {
-    desenhar_ferragens(p)
+    desenhar_ferragens(p, Detalhe::Completo)
 }
 
 fn com_nome<'a>(d: &'a DesenhosDasFerragens, nome: &str) -> Vec<&'a DesenhoFerragem> {
     d.desenhos.iter().filter(|x| x.nome == nome).collect()
 }
 
-/// Todos os vértices são finitos e cada desenho tem no máximo o teto de triângulos.
+/// Todos os vértices são finitos e cada desenho tem no máximo o teto de triângulos (vezes o número
+/// de ferragens do objeto: o grupo "Ferragens internas" junta várias).
 fn confere_limites(d: &DesenhosDasFerragens) {
     for x in &d.desenhos {
-        assert!(x.triangulos.len() <= TRIANGULOS_MAXIMOS, "{}", x.nome);
+        assert!(
+            x.triangulos.len() <= TRIANGULOS_MAXIMOS * x.quantidade,
+            "{}",
+            x.nome
+        );
         assert!(
             x.triangulos
                 .iter()
@@ -130,10 +135,13 @@ fn balcao_tem_dobradicas_e_puxadores_desenhados_sem_aviso() {
     let puxadores = com_nome(&d, "puxador");
     assert!(dobradicas.len() >= 2, "{}", dobradicas.len());
     assert_eq!(puxadores.len(), 2, "um puxador por porta");
+    // As ferragens internas (o grupo "Ferragens internas") ficam paradas no móvel: sem portadora.
     for x in d.desenhos.iter() {
         assert!(x.desenhado, "{} saiu como reserva", x.nome);
-        assert!(x.chapa.is_some(), "{} sem chapa portadora", x.nome);
         assert!(!x.triangulos.is_empty());
+        if x.nome != chapas::forma3d::NOME_DAS_FERRAGENS_INTERNAS {
+            assert!(x.chapa.is_some(), "{} sem chapa portadora", x.nome);
+        }
     }
 }
 
@@ -462,17 +470,18 @@ fn afastamento_zero_e_comprimento_nominal_absurdo_nao_dao_panico() {
 #[test]
 fn ferragem_sem_furos_nao_tem_desenho_e_tem_aviso() {
     let mut p = projeto_balcao();
-    // Só as ferragens com desenho nesta parte (dobradiça, corrediça, puxador) dão aviso.
+    // Só as ferragens com desenho dão aviso (todas, menos o tubo, o suporte do cabideiro e as
+    // roldanas, que não têm furo para desenhar).
     let n_com_desenho = p
         .ferragens()
         .iter()
         .filter(|(_, f)| {
             p.obter(f.item).is_some_and(|i| {
-                matches!(
+                !matches!(
                     i.regra,
-                    RegraFuracao::DobradicaCaneco(_)
-                        | RegraFuracao::CorredicaTelescopica(_)
-                        | RegraFuracao::Puxador(_)
+                    RegraFuracao::TuboCabideiro(_)
+                        | RegraFuracao::SuporteCabideiro(_)
+                        | RegraFuracao::SemUsinagem
                 )
             })
         })
@@ -513,4 +522,40 @@ fn chapa_girada_45_graus_nao_da_panico() {
     let d = desenhos_do(&p);
     confere_limites(&d);
     assert!(!d.desenhos.is_empty());
+}
+
+/// Projeto com um balcão cuja junção é por parafuso de montagem (a do padrão construtivo da receita,
+/// que o pedido de inserção não escolhe).
+fn projeto_balcao_com_parafuso() -> Projeto {
+    let mut r = balcao(&materiais_partida(), &ferragens_partida());
+    r.padrao.juncao = JuncaoCaixa::Parafuso;
+    let mut p = projeto_com(Some(r));
+    recalcular(&mut p);
+    p
+}
+
+#[test]
+fn juncao_por_parafuso_desenha_o_parafuso_de_montagem_nas_chapas() {
+    let p = projeto_balcao_com_parafuso();
+    let d = desenhos_do(&p);
+    confere_limites(&d);
+    assert!(d.avisos.is_empty(), "{:?}", d.avisos);
+    let parafusos: Vec<&DesenhoFerragem> = d
+        .individuais
+        .iter()
+        .filter(|x| x.nome == "parafuso")
+        .collect();
+    assert!(
+        !parafusos.is_empty(),
+        "a junção por parafuso não desenhou parafuso nenhum"
+    );
+    for x in parafusos {
+        assert!(x.desenhado, "parafuso saiu como reserva");
+        assert!(!x.triangulos.is_empty());
+        // Ferragem interna: fica parada no móvel, sem portadora.
+        assert!(
+            x.chapa.is_none(),
+            "parafuso interno não deveria ter portadora"
+        );
+    }
 }

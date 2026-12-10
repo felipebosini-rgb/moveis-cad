@@ -237,7 +237,9 @@ pub struct Conferencia {
 ///
 /// - puxador: `perfil`, `comprimento`, `secao`, `afastamento`;
 /// - dobradiça de caneco: `comprimento_braco` (quanto o braço corre na lateral);
-/// - corrediça telescópica: `altura` (altura do perfil) e `espessura`.
+/// - corrediça telescópica: `altura` (altura do perfil) e `espessura`;
+/// - trilho: `largura` (profundidade que o perfil ocupa) e `altura`;
+/// - pistão: `diametro` (diâmetro do corpo).
 ///
 /// Campos de outro tipo de item são guardados mas ignorados pelo desenho. Medida presente tem
 /// de ser maior que zero (a validação do modelo recusa o resto).
@@ -265,6 +267,12 @@ pub struct FormaFerragem {
     /// Corrediça: espessura do perfil.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub espessura: Option<Medida>,
+    /// Trilho: largura do perfil (no sentido da profundidade do vão). Padrão: a `largura` da regra.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub largura: Option<Medida>,
+    /// Pistão: diâmetro do corpo (o raio do desenho é a metade). Padrão: 18 mm.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub diametro: Option<Medida>,
 }
 
 /// Perfil de um puxador, para o desenho 3D. Na planilha e no JSON, em minúsculas
@@ -292,6 +300,8 @@ impl FormaFerragem {
             && self.comprimento_braco.is_none()
             && self.altura.is_none()
             && self.espessura.is_none()
+            && self.largura.is_none()
+            && self.diametro.is_none()
     }
 }
 

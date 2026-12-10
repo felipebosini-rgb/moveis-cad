@@ -48,6 +48,7 @@ pub mod gaveteiro;
 pub mod importacao;
 pub mod leitura_de_modelo;
 pub mod limites;
+pub mod materiais_do_acervo;
 pub mod medida;
 pub mod mouse;
 pub mod movel;

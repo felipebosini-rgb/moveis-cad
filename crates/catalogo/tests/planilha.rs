@@ -155,12 +155,14 @@ fn boa() -> Vec<u8> {
 }
 
 fn lido(bytes: &[u8], atual: &CatalogoDaEmpresa) -> CatalogoDaEmpresa {
-    planilha::ler(bytes, atual).expect("planilha boa").catalogo
+    planilha::ler(bytes, atual, None)
+        .expect("planilha boa")
+        .catalogo
 }
 
 #[test]
 fn importa_chapas_fitas_e_ferragens() {
-    let r = planilha::ler(&boa(), &CatalogoDaEmpresa::default()).unwrap();
+    let r = planilha::ler(&boa(), &CatalogoDaEmpresa::default(), None).unwrap();
     assert!(r.avisos.is_empty(), "{:?}", r.avisos);
     let c = r.catalogo;
     assert_eq!(c.materiais.len(), 3);
@@ -258,7 +260,7 @@ fn colunas_pelo_nome_em_qualquer_ordem_e_extras_avisam() {
         vec![cab_fitas()],
         vec![cab_ferragens()],
     );
-    let r = planilha::ler(&bytes, &CatalogoDaEmpresa::default()).unwrap();
+    let r = planilha::ler(&bytes, &CatalogoDaEmpresa::default(), None).unwrap();
     let m = r.catalogo.material("MDF-15").unwrap();
     assert_eq!(m.nome, "MDF 15");
     assert_eq!(r.avisos.len(), 1, "{:?}", r.avisos);
@@ -268,7 +270,7 @@ fn colunas_pelo_nome_em_qualquer_ordem_e_extras_avisam() {
 #[test]
 fn ida_e_volta_pela_exportacao() {
     let c = lido(&boa(), &CatalogoDaEmpresa::default());
-    let (bytes, avisos) = exportar(&c);
+    let (bytes, avisos) = exportar(&c, None);
     assert!(avisos.is_empty(), "{avisos:?}");
     let de_novo = lido(&bytes, &c);
     assert_eq!(de_novo, c, "exportar e importar de novo não muda nada");
@@ -283,14 +285,14 @@ fn exportacao_avisa_o_que_a_planilha_nao_carrega() {
     };
     d.quantidade.0.truncate(1);
     d.quantidade.0[0].ate = None;
-    let (_, avisos) = exportar(&c);
+    let (_, avisos) = exportar(&c, None);
     assert_eq!(avisos.len(), 1, "{avisos:?}");
     assert!(avisos[0].contains("DOB-35"));
 }
 
 #[test]
 fn modelo_em_branco_importa_so_as_genericas_e_avisa_dos_exemplos() {
-    let r = planilha::ler(&modelo_em_branco(), &CatalogoDaEmpresa::default()).unwrap();
+    let r = planilha::ler(&modelo_em_branco(), &CatalogoDaEmpresa::default(), None).unwrap();
     assert!(r.catalogo.materiais.is_empty(), "nenhuma chapa nem fita");
     // As 7 genéricas, todas sem conferência (a planilha não tem essa coluna); a linha EXEMPLO
     // da aba Ferragens não entra.
@@ -517,7 +519,7 @@ fn o_que_some_da_planilha_sai_do_catalogo_e_aparece_na_previa() {
 }
 
 fn erros_de(bytes: &[u8]) -> Vec<planilha::ErroDeLinha> {
-    match planilha::ler(bytes, &CatalogoDaEmpresa::default()) {
+    match planilha::ler(bytes, &CatalogoDaEmpresa::default(), None) {
         Err(ErroPlanilha::Linhas { erros, .. }) => erros,
         outro => panic!("esperava erros de linha, veio {outro:?}"),
     }
@@ -694,7 +696,7 @@ fn aba_ou_coluna_que_falta() {
         larguras: &[],
     }]);
     assert_eq!(
-        planilha::ler(&so_chapas, &CatalogoDaEmpresa::default()),
+        planilha::ler(&so_chapas, &CatalogoDaEmpresa::default(), None),
         Err(ErroPlanilha::AbaAusente("Fitas"))
     );
     let sem_largura = planilha_de(
@@ -702,7 +704,7 @@ fn aba_ou_coluna_que_falta() {
         vec![cab_fitas()],
         vec![cab_ferragens()],
     );
-    let erro = planilha::ler(&sem_largura, &CatalogoDaEmpresa::default()).unwrap_err();
+    let erro = planilha::ler(&sem_largura, &CatalogoDaEmpresa::default(), None).unwrap_err();
     assert!(matches!(
         erro,
         ErroPlanilha::ColunaAusente {
@@ -715,7 +717,7 @@ fn aba_ou_coluna_que_falta() {
 
 #[test]
 fn arquivo_que_nao_e_planilha() {
-    let erro = planilha::ler(b"codigo;nome\nA;B", &CatalogoDaEmpresa::default()).unwrap_err();
+    let erro = planilha::ler(b"codigo;nome\nA;B", &CatalogoDaEmpresa::default(), None).unwrap_err();
     assert!(matches!(erro, ErroPlanilha::Arquivo(_)));
     assert!(erro.to_string().contains(".xlsx"), "{erro}");
 }
@@ -800,7 +802,7 @@ fn planilha_de_pistoes() -> Vec<u8> {
 
 #[test]
 fn a_planilha_aceita_o_modelo_pistao() {
-    let r = planilha::ler(&planilha_de_pistoes(), &CatalogoDaEmpresa::default()).unwrap();
+    let r = planilha::ler(&planilha_de_pistoes(), &CatalogoDaEmpresa::default(), None).unwrap();
     assert!(r.avisos.is_empty(), "{:?}", r.avisos);
     let c = r.catalogo;
     // Sem medidas, o valor inicial do modelo.
@@ -826,7 +828,7 @@ fn a_planilha_aceita_o_modelo_pistao() {
 #[test]
 fn pistao_ida_e_volta_pela_exportacao() {
     let c = lido(&planilha_de_pistoes(), &CatalogoDaEmpresa::default());
-    let (bytes, avisos) = exportar(&c);
+    let (bytes, avisos) = exportar(&c, None);
     assert!(avisos.is_empty(), "{avisos:?}");
     assert_eq!(lido(&bytes, &c), c);
 }
@@ -850,7 +852,7 @@ fn pistao_com_campo_que_nao_existe_diz_quais_existem() {
             ],
         ],
     );
-    let e = planilha::ler(&bytes, &CatalogoDaEmpresa::default()).unwrap_err();
+    let e = planilha::ler(&bytes, &CatalogoDaEmpresa::default(), None).unwrap_err();
     let texto = format!("{e:?}");
     assert!(texto.contains("distancia_topo_lateral"), "{texto}");
     assert!(texto.contains("distancia_topo_frente"), "{texto}");
@@ -890,7 +892,7 @@ fn planilha_de_correr() -> Vec<u8> {
 
 #[test]
 fn a_planilha_aceita_o_trilho_e_o_item_sem_usinagem() {
-    let r = planilha::ler(&planilha_de_correr(), &CatalogoDaEmpresa::default()).unwrap();
+    let r = planilha::ler(&planilha_de_correr(), &CatalogoDaEmpresa::default(), None).unwrap();
     assert!(r.avisos.is_empty(), "{:?}", r.avisos);
     let c = r.catalogo;
     let RegraFuracao::Trilho(t) = &c.item("TRI-2P").unwrap().regra else {
@@ -913,7 +915,7 @@ fn a_planilha_aceita_o_trilho_e_o_item_sem_usinagem() {
 #[test]
 fn trilho_e_roldanas_ida_e_volta_pela_exportacao() {
     let c = lido(&planilha_de_correr(), &CatalogoDaEmpresa::default());
-    let (bytes, avisos) = exportar(&c);
+    let (bytes, avisos) = exportar(&c, None);
     assert!(avisos.is_empty(), "{avisos:?}");
     assert_eq!(lido(&bytes, &c), c);
 }
@@ -960,7 +962,12 @@ fn planilha_de_cabideiro() -> Vec<u8> {
 
 #[test]
 fn a_planilha_aceita_o_tubo_e_o_suporte_do_cabideiro() {
-    let r = planilha::ler(&planilha_de_cabideiro(), &CatalogoDaEmpresa::default()).unwrap();
+    let r = planilha::ler(
+        &planilha_de_cabideiro(),
+        &CatalogoDaEmpresa::default(),
+        None,
+    )
+    .unwrap();
     assert!(r.avisos.is_empty(), "{:?}", r.avisos);
     let c = r.catalogo;
     assert_eq!(
@@ -987,7 +994,7 @@ fn a_planilha_aceita_o_tubo_e_o_suporte_do_cabideiro() {
 #[test]
 fn tubo_e_suporte_do_cabideiro_ida_e_volta_pela_exportacao() {
     let c = lido(&planilha_de_cabideiro(), &CatalogoDaEmpresa::default());
-    let (bytes, avisos) = exportar(&c);
+    let (bytes, avisos) = exportar(&c, None);
     assert!(avisos.is_empty(), "{avisos:?}");
     assert_eq!(lido(&bytes, &c), c);
 }
@@ -1012,7 +1019,7 @@ fn trilho_com_largura_que_nao_cabe_os_planos_e_recusado() {
             ],
         ],
     );
-    let resultado = planilha::ler(&bytes, &CatalogoDaEmpresa::default());
+    let resultado = planilha::ler(&bytes, &CatalogoDaEmpresa::default(), None);
     let recusou = match resultado {
         Err(_) => true,
         Ok(r) => r.catalogo.validar().is_err(),
@@ -1042,7 +1049,7 @@ fn trilho_com_pecas_por_unidade_diferente_de_2_avisa() {
                 ],
             ],
         );
-        let r = planilha::ler(&bytes, &CatalogoDaEmpresa::default()).unwrap();
+        let r = planilha::ler(&bytes, &CatalogoDaEmpresa::default(), None).unwrap();
         assert_eq!(r.avisos.len(), 1, "{:?}", r.avisos);
         assert!(
             r.avisos[0].contains("conjunto de 2 peças") && r.avisos[0].contains("linha"),
@@ -1118,7 +1125,7 @@ fn planilha_de_canto() -> Vec<u8> {
 
 #[test]
 fn a_planilha_aceita_a_dobradica_de_ligacao_e_as_ferragens_de_canto() {
-    let r = planilha::ler(&planilha_de_canto(), &CatalogoDaEmpresa::default()).unwrap();
+    let r = planilha::ler(&planilha_de_canto(), &CatalogoDaEmpresa::default(), None).unwrap();
     assert!(r.avisos.is_empty(), "{:?}", r.avisos);
     let c = r.catalogo;
     assert_eq!(
@@ -1147,7 +1154,7 @@ fn a_planilha_aceita_a_dobradica_de_ligacao_e_as_ferragens_de_canto() {
 #[test]
 fn dobradica_de_ligacao_e_ferragens_de_canto_ida_e_volta_pela_exportacao() {
     let c = lido(&planilha_de_canto(), &CatalogoDaEmpresa::default());
-    let (bytes, avisos) = exportar(&c);
+    let (bytes, avisos) = exportar(&c, None);
     assert!(avisos.is_empty(), "{avisos:?}");
     assert_eq!(lido(&bytes, &c), c);
 }
@@ -1207,7 +1214,7 @@ fn coluna_forma_entra_no_item_e_a_exportacao_escreve_de_volta() {
 
     // Exportar escreve a forma só com o que está presente, na ordem dos campos, e importar de
     // novo dá o mesmo item (ida e volta).
-    let (exportada, avisos) = exportar(&c);
+    let (exportada, avisos) = exportar(&c, None);
     assert!(avisos.is_empty(), "{avisos:?}");
     let pasta = catalogo::xlsx::ler(&exportada, &Default::default()).unwrap();
     let celula = &pasta.aba(ABA_FERRAGENS).unwrap().linhas[1][6].valor;
@@ -1233,7 +1240,7 @@ fn largura_e_diametro_da_forma_voltam_na_planilha() {
     assert_eq!(forma.diametro, Some(Medida::de_mm(16.0).unwrap()));
     assert!(forma.altura.is_none(), "o que não vem fica ausente");
 
-    let (exportada, avisos) = exportar(&c);
+    let (exportada, avisos) = exportar(&c, None);
     assert!(avisos.is_empty(), "{avisos:?}");
     let pasta = catalogo::xlsx::ler(&exportada, &Default::default()).unwrap();
     let celula = &pasta.aba(ABA_FERRAGENS).unwrap().linhas[1][6].valor;
@@ -1296,7 +1303,7 @@ fn sem_a_coluna_forma_a_reimportacao_apaga_a_forma_e_sobe_a_revisao() {
 fn coluna_forma_vazia_e_forma_padrao_e_a_exportacao_deixa_a_celula_em_branco() {
     let c = lido(&planilha_com_forma(""), &CatalogoDaEmpresa::default());
     assert!(c.item("PUX-1").unwrap().forma.e_vazia());
-    let (exportada, _) = exportar(&c);
+    let (exportada, _) = exportar(&c, None);
     let pasta = catalogo::xlsx::ler(&exportada, &Default::default()).unwrap();
     assert_eq!(pasta.aba(ABA_FERRAGENS).unwrap().linhas[1][6].valor, "");
 }
@@ -1379,6 +1386,6 @@ fn planilha_sem_a_coluna_forma_importa_igual_e_sem_forma() {
     // coluna vazia e importa de volta igual.
     let c = lido(&boa(), &CatalogoDaEmpresa::default());
     assert!(c.itens.iter().all(|i| i.forma.e_vazia()));
-    let (exportada, _) = exportar(&c);
+    let (exportada, _) = exportar(&c, None);
     assert_eq!(lido(&exportada, &c), c);
 }

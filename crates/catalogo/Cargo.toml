@@ -8,6 +8,8 @@ publish.workspace = true
 
 [dependencies]
 modelo.workspace = true
+# Pacote interno do acervo (só leitura): a coluna "Aparência" da planilha confere os ids.
+acervo = { path = "../acervo" }
 serde.workspace = true
 serde_json.workspace = true
 zip.workspace = true

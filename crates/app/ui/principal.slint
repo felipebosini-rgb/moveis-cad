@@ -13,6 +13,7 @@ export { Exportacao, LinhaExportacao, EdicaoPerfil } from "exportacao.slint";
 import { TelaImportacao, ImportacaoUi, LinhaImpUi } from "importacao.slint";
 import { TelaCatalogo, CatalogoUi, LinhaCatUi } from "catalogo.slint";
 import { TelaInserir, InserirUi, CampoInserirUi } from "inserir.slint";
+import { TelaAcervo, TelaCreditos, AcervoUi, ItemAcervoUi, DetalheAcervoUi, CreditosUi, LinhaCreditoUi } from "acervo.slint";
 import { TelaElevacao } from "edicao_movel.slint";
 import {
     PranchaUi, LinhaPranchaUi, LinhaVistaUi, CampoCarimboUi, LinhaTabelaUi, LinhaPenaUi, LinhaMarcaUi,
@@ -28,7 +29,7 @@ import { PainelDoGaveteiro, GaveteiroUi, OpcaoGaveteiroUi, CampoGaveteiroUi, Fre
 // A tela de importação conversa com o Rust por esta global.
 export { CorrerUi, OpcaoCorrerUi, FolhaCorrerUi }
 export { GaveteiroUi, OpcaoGaveteiroUi, CampoGaveteiroUi, FrenteGaveteiroUi, MaterialGaveteiroUi, LinhaMedidasGaveteiroUi }
-export { PecaUi, OpcaoPecaUi, CampoPecaUi, InserirUi, CampoInserirUi, ImportacaoUi, LinhaImpUi, CatalogoUi, LinhaCatUi, MovelUi, BotaoMovelUi, LinhaMovelUi, SecaoMovelUi }
+export { PecaUi, OpcaoPecaUi, CampoPecaUi, InserirUi, CampoInserirUi, ImportacaoUi, LinhaImpUi, CatalogoUi, LinhaCatUi, AcervoUi, ItemAcervoUi, DetalheAcervoUi, CreditosUi, LinhaCreditoUi, MovelUi, BotaoMovelUi, LinhaMovelUi, SecaoMovelUi }
 export { PranchaUi, LinhaPranchaUi, LinhaVistaUi, CampoCarimboUi, LinhaTabelaUi, LinhaPenaUi, LinhaMarcaUi, LinhaCampoImportadoUi }
 
 export struct CampoUi {
@@ -632,6 +633,7 @@ export component Janela inherits Window {
                         ItemMenu { texto: "Chapa avulsa"; atalho: "U"; habilitado: false; }
                         SeparadorMenu { }
                         ItemMenu { texto: "Catálogo da empresa…"; ativado => { CatalogoUi.abrir-tela(); } }
+                        ItemMenu { texto: "Acervo de materiais…"; ativado => { AcervoUi.abrir-tela(); } }
                     }
                     MenuCab {
                         titulo: "Fabricação";
@@ -2104,6 +2106,7 @@ export component Janela inherits Window {
     if ImportacaoUi.aberta: TelaImportacao { }
     if CatalogoUi.aberta: TelaCatalogo { }
     if InserirUi.aberta: TelaInserir { }
+    if AcervoUi.aberta: TelaAcervo { }
 
     // ---- diálogos da aba Prancha (nova prancha, exportar PDF, imprimir, tabelas de penas)
     if PranchaUi.nova-aberta: TelaNovaPrancha { }
@@ -2274,9 +2277,13 @@ export component Janela inherits Window {
         AboutSlint { }
         HorizontalLayout {
             alignment: start;
+            spacing: 8px;
+            Botao { texto: "Créditos do acervo"; clicado => { CreditosUi.abrir(); } }
             Botao { texto: "Fechar"; clicado => { root.mostrar-sobre = false; } }
         }
     }
+    // Os créditos ficam por cima do Sobre (a ordem no Slint é a de desenho).
+    if CreditosUi.aberta: TelaCreditos { }
 
     // ---- exportar imagem (Realista): tamanho e passes para a IA
     if root.imagem-dialogo: Dialogo {

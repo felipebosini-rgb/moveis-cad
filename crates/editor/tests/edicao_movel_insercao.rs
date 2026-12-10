@@ -1597,7 +1597,10 @@ fn horizontal_no_trecho_b_com_espessura_diferente_da_do_a_mantem_as_prateleiras(
     let (mut s, m) = com_dois_trechos();
     // O trecho B com chapa de 25 mm (o A segue com 18).
     let c = catalogo();
-    let mat = s.trazer_material_do_catalogo(&c, "MDF-B25").unwrap();
+    let mat = s
+        .trazer_material_do_catalogo(&c, "MDF-B25", None)
+        .unwrap()
+        .0;
     s.editar_movel(
         m,
         EdicaoDoMovel::Material {

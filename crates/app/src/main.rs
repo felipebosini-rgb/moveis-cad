@@ -18,6 +18,13 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod abertura_gpu;
+#[cfg(test)]
+mod acervo_aparencia_teste;
+mod acervo_app;
+mod acervo_tela;
+#[cfg(test)]
+mod acervo_teste;
+mod acervo_ui;
 mod arquivo_ui;
 #[cfg(test)]
 mod cabideiro_teste;
@@ -148,6 +155,8 @@ struct Estado {
     leitura_em_curso: Option<importacao_fundo::LeituraEmCurso>,
     /// O catálogo da empresa em uso e a tela dele.
     catalogo: catalogo_ui::EstadoDoCatalogo,
+    /// A tela do acervo e os créditos (PR 3).
+    acervo: acervo_ui::EstadoDoAcervo,
     /// O painel "Propriedades do móvel" da bandeja direita.
     painel_movel: movel_ui::EstadoDoPainel,
     painel_peca: peca_ui::EstadoDaPeca,
@@ -468,6 +477,8 @@ fn redesenhar(app: &Janela, e: &mut Estado) {
     let eventos = e.projeto.drenar();
     arquivo_ui::tratar_eventos(app, e, eventos);
     sincronizar(app, e);
+    // O que se pode aplicar na tela do acervo depende do projeto: um desfazer ou refazer muda isso.
+    acervo_ui::atualizar_se_aberta(app, e);
     app.window().request_redraw();
 }
 
@@ -1074,14 +1085,19 @@ fn main() {
         previa_suja: false,
         linhas_importacao: None,
         leitura_em_curso: None,
-        catalogo: catalogo_ui::EstadoDoCatalogo::carregar(
-            configuracao_disco::pasta_de_configuracao().as_deref(),
-        ),
+        // O acervo é lido uma vez, aqui; quem precisa (a sessão, a planilha) pede a mesma cópia.
+        catalogo: {
+            let _ = acervo_app::instalado();
+            catalogo_ui::EstadoDoCatalogo::carregar(
+                configuracao_disco::pasta_de_configuracao().as_deref(),
+            )
+        },
         painel_movel: movel_ui::EstadoDoPainel::default(),
         painel_peca: peca_ui::EstadoDaPeca::default(),
         gaveteiro: gaveteiro_ui::EstadoDoGaveteiro::default(),
         correr: correr_ui::EstadoDoCorrer::default(),
         insercao: inserir_ui::EstadoDeInsercao::default(),
+        acervo: acervo_ui::EstadoDoAcervo::default(),
         imagem: imagem_ui::EstadoDaImagem::default(),
         niveis: niveis_ui::EstadoDosNiveis::default(),
         planta: planta_ui::EstadoDaPlanta::default(),
@@ -1192,6 +1208,7 @@ fn main() {
     gaveteiro_ui::ligar(&ctx);
     correr_ui::ligar(&ctx);
     inserir_ui::ligar(&ctx);
+    acervo_ui::ligar(&ctx);
     imagem_ui::ligar(&ctx);
     ligar!(on_ponteiro, |app,
                          e,

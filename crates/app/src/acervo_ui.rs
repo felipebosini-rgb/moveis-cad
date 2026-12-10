@@ -2,9 +2,10 @@
 //! créditos, textos, miniaturas) mora em `acervo_tela`; aqui se guarda o que é da tela (a aba, a
 //! busca, o item escolhido, o cache das miniaturas) e se leva tudo para a janela.
 //!
-//! As miniaturas são lidas numa thread de trabalho (decodificar uma foto de 2K não pode travar a
-//! interface). A thread manda cada miniatura por um canal, e um temporizador da janela as põe no
-//! cache e na grade, na thread da interface: o `slint::Image` só existe nela.
+//! As miniaturas são lidas numa única thread de trabalho (decodificar uma foto de 2K não pode travar a
+//! interface, e uma thread por troca de aba acumularia decodificações). A thread manda cada miniatura por
+//! um canal, e um temporizador da janela as põe no cache e na grade, na thread da interface: o
+//! `slint::Image` só existe nela. O temporizador só roda enquanto há miniatura pendente.
 
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
@@ -19,18 +20,21 @@ use slint::{
 };
 
 use crate::acervo_app;
-use crate::acervo_tela::{self, Aba, LinhaDeCredito, Miniatura, TextoDeLicenca};
+use crate::acervo_tela::{self, Aba, EstadoDosCreditos, Miniatura, NOTA_DA_TROCA, TextoDeLicenca};
 use crate::arquivo_ui::Ctx;
 use crate::{AcervoUi, CreditosUi, DetalheAcervoUi, Estado, ItemAcervoUi, Janela, LinhaCreditoUi};
 
 /// Quantas miniaturas cabem numa linha da grade (a largura da grade na tela).
 const COLUNAS: usize = 4;
 
-/// De quanto em quanto tempo a interface recebe as miniaturas que chegaram.
+/// De quanto em quanto tempo a interface recebe as miniaturas que chegaram (só enquanto há pendentes).
 const INTERVALO: Duration = Duration::from_millis(40);
 
+/// Quantas miniaturas ficam no cache da tela; passando disso sai a menos usada recentemente.
+const LIMITE_DO_CACHE: usize = 300;
+
 /// O que a tela do acervo e os créditos guardam. Quem lê e escreve é a janela (na thread da
-/// interface); as miniaturas chegam pelo canal, lidas em outra thread.
+/// interface); as miniaturas chegam pelo canal, lidas na thread de trabalho.
 pub struct EstadoDoAcervo {
     pub aberta: bool,
     aba: Aba,
@@ -40,21 +44,28 @@ pub struct EstadoDoAcervo {
     mensagem_aviso: bool,
     creditos_aberta: bool,
     texto_atual: usize,
-    /// As miniaturas prontas, por id do item (só na thread da interface).
-    miniaturas: HashMap<String, slint::Image>,
+    /// As miniaturas prontas por id do item, com o número do último uso (só na thread da interface).
+    miniaturas: HashMap<String, (slint::Image, u64)>,
+    /// Contador de usos do cache (para a menos usada recentemente).
+    uso: u64,
+    /// O quadro cinza das imagens que não servem: uma só, pequena, compartilhada.
+    cinza: Option<slint::Image>,
     /// Os ids cuja miniatura já foi pedida e ainda não chegou (para não pedir de novo).
     em_voo: HashSet<String>,
-    envio: mpsc::Sender<(String, Miniatura)>,
-    chegadas: mpsc::Receiver<(String, Miniatura)>,
+    envio: mpsc::Sender<(String, Option<Miniatura>)>,
+    chegadas: mpsc::Receiver<(String, Option<Miniatura>)>,
+    /// Os pedidos para a thread de trabalho (criada no primeiro pedido; uma só).
+    pedidos: Option<mpsc::Sender<(Arc<Acervo>, String)>>,
     /// O modelo da grade que a janela mostra, e o id de cada linha dele.
     grade: Option<Rc<VecModel<ItemAcervoUi>>>,
     ids_da_grade: Vec<String>,
     /// Os créditos e os textos integrais, lidos ao abrir os créditos (não a cada quadro).
-    linhas_creditos: Vec<LinhaDeCredito>,
-    textos: Vec<TextoDeLicenca>,
-    fontes: String,
-    /// O temporizador que leva as miniaturas chegadas para a tela (guardado para continuar vivo).
+    creditos: EstadoDosCreditos,
+    /// O temporizador que leva as miniaturas chegadas para a tela, e se ele está ligado agora.
     relogio: Option<Timer>,
+    relogio_ligado: bool,
+    /// O contexto da janela, que o temporizador usa ao ser ligado.
+    ctx: Option<Ctx>,
 }
 
 impl Default for EstadoDoAcervo {
@@ -70,15 +81,18 @@ impl Default for EstadoDoAcervo {
             creditos_aberta: false,
             texto_atual: 0,
             miniaturas: HashMap::new(),
+            uso: 0,
+            cinza: None,
             em_voo: HashSet::new(),
             envio,
             chegadas,
+            pedidos: None,
             grade: None,
             ids_da_grade: Vec::new(),
-            linhas_creditos: Vec::new(),
-            textos: Vec::new(),
-            fontes: String::new(),
+            creditos: EstadoDosCreditos::default(),
             relogio: None,
+            relogio_ligado: false,
+            ctx: None,
         }
     }
 }
@@ -93,42 +107,82 @@ impl EstadoDoAcervo {
         self.mensagem_aviso = false;
     }
 
+    /// Fecha a tela e os créditos, e solta as miniaturas (o acervo pode mudar até a próxima abertura).
     fn fechar(&mut self) {
         self.aberta = false;
         self.creditos_aberta = false;
+        self.miniaturas.clear();
     }
 
     /// Abre os créditos: lê a lista e os textos do acervo instalado (uma vez, ao abrir).
     fn abrir_creditos(&mut self) {
         self.creditos_aberta = true;
         self.texto_atual = 0;
-        match acervo_app::instalado() {
-            Some(acervo) => {
-                self.linhas_creditos = acervo_tela::creditos(&acervo);
-                self.textos = acervo_tela::textos_de_licenca(&acervo);
-                self.fontes = acervo_tela::frase_das_fontes(&acervo);
-            }
-            None => {
-                self.linhas_creditos.clear();
-                self.textos.clear();
-                self.fontes.clear();
+        let acervo = acervo_app::instalado();
+        let motivo = acervo_app::motivo_sem_acervo();
+        self.creditos = acervo_tela::estado_dos_creditos(acervo.as_deref(), motivo.as_deref());
+    }
+
+    /// O quadro cinza compartilhado (criado na primeira vez, na thread da interface).
+    fn cinza(&mut self) -> slint::Image {
+        self.cinza.get_or_insert_with(imagem_cinza).clone()
+    }
+
+    /// A miniatura do cache, marcando-a como usada agora.
+    fn miniatura_em_cache(&mut self, id: &str) -> Option<slint::Image> {
+        self.uso += 1;
+        let agora = self.uso;
+        self.miniaturas.get_mut(id).map(|(imagem, ultimo)| {
+            *ultimo = agora;
+            imagem.clone()
+        })
+    }
+
+    /// Guarda uma miniatura pronta. Passando do limite, sai a que foi usada há mais tempo.
+    fn guardar_miniatura(&mut self, id: String, imagem: slint::Image) {
+        if !self.miniaturas.contains_key(&id) && self.miniaturas.len() >= LIMITE_DO_CACHE {
+            let menos_usada = self
+                .miniaturas
+                .iter()
+                .min_by_key(|(_, (_, ultimo))| *ultimo)
+                .map(|(chave, _)| chave.clone());
+            if let Some(chave) = menos_usada {
+                self.miniaturas.remove(&chave);
             }
         }
+        self.uso += 1;
+        self.miniaturas.insert(id, (imagem, self.uso));
+    }
+
+    /// Liga o temporizador das miniaturas, se ele não está ligado e há pedido pendente.
+    fn armar_relogio(&mut self) {
+        if self.relogio_ligado || self.em_voo.is_empty() {
+            return;
+        }
+        let (Some(ctx), Some(relogio)) = (self.ctx.clone(), self.relogio.as_ref()) else {
+            return;
+        };
+        relogio.start(TimerMode::Repeated, INTERVALO, move || drenar(&ctx));
+        self.relogio_ligado = true;
+    }
+
+    /// Desliga o temporizador: nada pendente, nada a levar para a tela.
+    fn desarmar_relogio(&mut self) {
+        if let Some(relogio) = &self.relogio {
+            relogio.stop();
+        }
+        self.relogio_ligado = false;
     }
 }
 
-/// Liga a tela do acervo e os créditos às janelas, e liga o temporizador das miniaturas.
+/// Liga a tela do acervo e os créditos às janelas, e guarda o que o temporizador das miniaturas precisa.
 pub fn ligar(ctx: &Ctx) {
     let Some(app) = ctx.app.upgrade() else { return };
     let ui = app.global::<AcervoUi>();
 
-    {
-        let relogio_ctx = ctx.clone();
-        let relogio = Timer::default();
-        relogio.start(TimerMode::Repeated, INTERVALO, move || drenar(&relogio_ctx));
-        if let Ok(mut e) = ctx.estado.try_borrow_mut() {
-            e.acervo.relogio = Some(relogio);
-        }
+    if let Ok(mut e) = ctx.estado.try_borrow_mut() {
+        e.acervo.relogio = Some(Timer::default());
+        e.acervo.ctx = Some(ctx.clone());
     }
 
     {
@@ -233,7 +287,7 @@ pub fn ligar(ctx: &Ctx) {
         creditos.on_escolher_texto(move |indice| {
             ctx.com_estado_e_janela(|app, e| {
                 if let Ok(i) = usize::try_from(indice)
-                    && i < e.acervo.textos.len()
+                    && i < e.acervo.creditos.textos.len()
                 {
                     e.acervo.texto_atual = i;
                 }
@@ -310,7 +364,16 @@ fn atualizar(app: &Janela, e: &mut Estado) {
     espelhar(app, &mut e.acervo, &e.projeto.sessao);
 }
 
-/// As miniaturas que chegaram da thread de trabalho: vão para o cache e para a linha da grade.
+/// Atualiza a tela do acervo se ela está aberta: o que se pode aplicar depende da seleção e do projeto,
+/// e um desfazer ou um refazer muda os dois sem passar pela tela.
+pub fn atualizar_se_aberta(app: &Janela, e: &mut Estado) {
+    if e.acervo.aberta {
+        atualizar(app, e);
+    }
+}
+
+/// As miniaturas que chegaram da thread de trabalho: vão para o cache e para a linha da grade. Quando
+/// nada mais está pendente, o temporizador se desliga.
 fn drenar(ctx: &Ctx) {
     let Ok(mut e) = ctx.estado.try_borrow_mut() else {
         return;
@@ -318,7 +381,10 @@ fn drenar(ctx: &Ctx) {
     let estado = &mut *e;
     while let Ok((id, miniatura)) = estado.acervo.chegadas.try_recv() {
         estado.acervo.em_voo.remove(&id);
-        let imagem = imagem_de(&miniatura);
+        let imagem = match &miniatura {
+            Some(m) => imagem_de(m),
+            None => estado.acervo.cinza(),
+        };
         if let (Some(i), Some(grade)) = (
             estado.acervo.ids_da_grade.iter().position(|x| *x == id),
             estado.acervo.grade.as_ref(),
@@ -328,7 +394,10 @@ fn drenar(ctx: &Ctx) {
             linha.tem_miniatura = true;
             grade.set_row_data(i, linha);
         }
-        estado.acervo.miniaturas.insert(id, imagem);
+        estado.acervo.guardar_miniatura(id, imagem);
+    }
+    if estado.acervo.em_voo.is_empty() {
+        estado.acervo.desarmar_relogio();
     }
 }
 
@@ -342,8 +411,17 @@ fn imagem_de(m: &Miniatura) -> slint::Image {
     ))
 }
 
-/// Pede em segundo plano as miniaturas que ainda não estão no cache nem a caminho. Cada uma é
-/// lida, reduzida e enviada; a imagem grande é descartada antes da próxima.
+/// O quadro cinza das imagens que não servem: uma imagem de 1 px, esticada pela miniatura.
+fn imagem_cinza() -> slint::Image {
+    slint::Image::from_rgba8(SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(
+        &[0x8a, 0x8a, 0x8a, 0xff],
+        1,
+        1,
+    ))
+}
+
+/// Pede em segundo plano as miniaturas que ainda não estão no cache nem a caminho. Os pedidos entram na
+/// fila da única thread de trabalho, e o temporizador é ligado enquanto houver pendentes.
 fn pedir_miniaturas(e: &mut EstadoDoAcervo, acervo: &Arc<Acervo>, ids: Vec<String>) {
     let ids: Vec<String> = ids
         .into_iter()
@@ -352,16 +430,32 @@ fn pedir_miniaturas(e: &mut EstadoDoAcervo, acervo: &Arc<Acervo>, ids: Vec<Strin
     if ids.is_empty() {
         return;
     }
-    let acervo = Arc::clone(acervo);
-    let envio = e.envio.clone();
-    std::thread::spawn(move || {
+    if e.pedidos.is_none() {
+        e.pedidos = Some(iniciar_trabalhador(e.envio.clone()));
+    }
+    if let Some(pedidos) = &e.pedidos {
         for id in ids {
-            let miniatura = acervo_tela::miniatura_do_item(&acervo, &id);
+            let _ = pedidos.send((Arc::clone(acervo), id));
+        }
+    }
+    e.armar_relogio();
+}
+
+/// A única thread de trabalho das miniaturas: lê e reduz uma por vez, na ordem dos pedidos, e manda cada
+/// uma para a interface. Vive enquanto a tela existir (até o programa fechar).
+fn iniciar_trabalhador(
+    envio: mpsc::Sender<(String, Option<Miniatura>)>,
+) -> mpsc::Sender<(Arc<Acervo>, String)> {
+    let (pedidos, fila) = mpsc::channel::<(Arc<Acervo>, String)>();
+    std::thread::spawn(move || {
+        for (acervo, id) in fila {
+            let miniatura = acervo_tela::miniatura_ou_nada(&acervo, &id);
             if envio.send((id, miniatura)).is_err() {
                 break;
             }
         }
     });
+    pedidos
 }
 
 /// O índice, em `textos`, do aviso de um item (`-1` se não tem).
@@ -377,12 +471,12 @@ fn espelhar_creditos(app: &Janela, e: &EstadoDoAcervo) {
     if !e.creditos_aberta {
         return;
     }
-    let instalado = acervo_app::instalado().is_some();
-    ui.set_instalado(instalado);
-    ui.set_motivo(acervo_app::motivo_sem_acervo().unwrap_or_default().into());
-    ui.set_fontes(e.fontes.as_str().into());
+    ui.set_instalado(e.creditos.instalado);
+    ui.set_motivo(e.creditos.motivo.as_str().into());
+    ui.set_fontes(e.creditos.fontes.as_str().into());
     let linhas: Vec<LinhaCreditoUi> = e
-        .linhas_creditos
+        .creditos
+        .linhas
         .iter()
         .map(|l| LinhaCreditoUi {
             nome: l.nome.as_str().into(),
@@ -391,18 +485,23 @@ fn espelhar_creditos(app: &Janela, e: &EstadoDoAcervo) {
             licenca: l.licenca.as_str().into(),
             url: l.url.as_str().into(),
             tem_aviso: l.aviso.is_some(),
-            aviso_indice: indice_do_aviso(&e.textos, l.aviso.as_deref()),
+            aviso_indice: indice_do_aviso(&e.creditos.textos, l.aviso.as_deref()),
         })
         .collect();
     ui.set_linhas(ModelRc::new(VecModel::from(linhas)));
     let titulos: Vec<SharedString> = e
+        .creditos
         .textos
         .iter()
         .map(|t| SharedString::from(t.titulo.as_str()))
         .collect();
     ui.set_titulos(ModelRc::new(VecModel::from(titulos)));
     ui.set_texto_atual(e.texto_atual as i32);
-    let texto = e.textos.get(e.texto_atual).map_or("", |t| t.texto.as_str());
+    let texto = e
+        .creditos
+        .textos
+        .get(e.texto_atual)
+        .map_or("", |t| t.texto.as_str());
     ui.set_texto(texto.into());
 }
 
@@ -424,6 +523,7 @@ fn espelhar(app: &Janela, e: &mut EstadoDoAcervo, sessao: &Sessao) {
     ui.set_busca(e.busca.as_str().into());
     ui.set_mensagem(e.mensagem.as_str().into());
     ui.set_mensagem_aviso(e.mensagem_aviso);
+    ui.set_nota_da_troca(NOTA_DA_TROCA.into());
 
     let materiais = sessao.materiais_das_pecas_selecionadas();
     ui.set_pode_aplicar(!materiais.is_empty());
@@ -441,26 +541,26 @@ fn espelhar(app: &Janela, e: &mut EstadoDoAcervo, sessao: &Sessao) {
             .collect::<Vec<_>>(),
     )));
 
-    let Some(acervo) = acervo_app::instalado() else {
-        ui.set_instalado(false);
-        ui.set_motivo(acervo_app::motivo_sem_acervo().unwrap_or_default().into());
-        ui.set_resumo("".into());
+    let acervo = acervo_app::instalado();
+    let motivo = acervo_app::motivo_sem_acervo();
+    let tela = acervo_tela::estado_da_tela(acervo.as_deref(), motivo.as_deref(), e.aba, &e.busca);
+    ui.set_instalado(tela.instalado);
+    ui.set_titulo_sem_acervo(tela.titulo.as_str().into());
+    ui.set_motivo(tela.motivo.as_str().into());
+    ui.set_resumo(tela.resumo.as_str().into());
+    let Some(arc) = acervo.as_ref() else {
         ui.set_itens(ModelRc::new(VecModel::from(Vec::<ItemAcervoUi>::new())));
         ui.set_tem_detalhe(false);
         e.grade = None;
         e.ids_da_grade.clear();
         return;
     };
-    ui.set_instalado(true);
-    ui.set_motivo("".into());
-    ui.set_resumo(format!("{} itens no acervo", acervo.manifesto().itens.len()).into());
 
-    let itens: Vec<&Item> = acervo_tela::itens_da_aba(&acervo, e.aba, &e.busca);
-    let mut linhas = Vec::with_capacity(itens.len());
-    let mut ids = Vec::with_capacity(itens.len());
+    let mut linhas = Vec::with_capacity(tela.itens.len());
+    let mut ids = Vec::with_capacity(tela.itens.len());
     let mut a_pedir = Vec::new();
-    for (i, item) in itens.iter().enumerate() {
-        let miniatura = e.miniaturas.get(&item.id).cloned();
+    for (i, item) in tela.itens.iter().enumerate() {
+        let miniatura = e.miniatura_em_cache(&item.id);
         if miniatura.is_none() {
             a_pedir.push(item.id.clone());
         }
@@ -480,9 +580,9 @@ fn espelhar(app: &Janela, e: &mut EstadoDoAcervo, sessao: &Sessao) {
     ui.set_itens(ModelRc::new(grade.clone()));
     e.grade = Some(grade);
     e.ids_da_grade = ids;
-    pedir_miniaturas(e, &acervo, a_pedir);
+    pedir_miniaturas(e, arc, a_pedir);
 
-    match e.selecionado.as_deref().and_then(|id| acervo.item(id)) {
+    match e.selecionado.as_deref().and_then(|id| arc.item(id)) {
         Some(item) => {
             ui.set_tem_detalhe(true);
             ui.set_detalhe(detalhe_de(item));

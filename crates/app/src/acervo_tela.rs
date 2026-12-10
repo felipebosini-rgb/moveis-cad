@@ -19,6 +19,13 @@ pub const LADO_DA_MINIATURA: u32 = 256;
 /// texto é grande demais em vez de carregar o arquivo inteiro.
 pub const LIMITE_DO_TEXTO: u64 = 1024 * 1024;
 
+/// O título do quadro da tela (e dos créditos) quando o acervo não está instalado. O motivo vem depois.
+pub const SEM_ACERVO: &str = "O acervo não está instalado.";
+
+/// A nota da troca de aparência, sob o botão "Aplicar": o que sai com a aparência antiga.
+pub const NOTA_DA_TROCA: &str =
+    "Substitui a aparência atual do material (padrão e reflexo incluídos).";
+
 /// Os textos de licença que a pasta sempre tem.
 const TEXTOS_DE_LICENCA: [(&str, &str); 2] = [
     ("CC0-1.0", "LICENCAS/CC0-1.0.txt"),
@@ -103,6 +110,8 @@ pub fn normalizar_busca(texto: &str) -> String {
         .chars()
         .flat_map(char::to_lowercase)
         .map(sem_acento)
+        // Acento decomposto (NFD: a letra seguida do acento combinante, U+0300 a U+036F) sai também.
+        .filter(|c| !('\u{300}'..='\u{36f}').contains(c))
         .collect::<String>()
         .split_whitespace()
         .collect::<Vec<_>>()
@@ -277,6 +286,72 @@ fn ler_texto(pasta: &Path, relativo: &str) -> String {
     }
 }
 
+/// O que a tela do acervo mostra: se o acervo está instalado (e, se não está, o título e o motivo), o
+/// resumo e os itens da aba escolhida que a busca aceita. Função pura: a janela só leva o resultado.
+pub struct EstadoDaTela<'a> {
+    pub instalado: bool,
+    /// O título do quadro de "sem acervo" ([`SEM_ACERVO`]), ou vazio quando o acervo está instalado.
+    pub titulo: String,
+    /// Por que o acervo não abriu (vazio quando não há o que dizer).
+    pub motivo: String,
+    pub resumo: String,
+    pub itens: Vec<&'a Item>,
+}
+
+/// O estado da tela a partir do acervo instalado (`None` = não instalado, com o `motivo`).
+pub fn estado_da_tela<'a>(
+    acervo: Option<&'a Acervo>,
+    motivo: Option<&str>,
+    aba: Aba,
+    busca: &str,
+) -> EstadoDaTela<'a> {
+    match acervo {
+        None => EstadoDaTela {
+            instalado: false,
+            titulo: SEM_ACERVO.to_owned(),
+            motivo: motivo.unwrap_or_default().to_owned(),
+            resumo: String::new(),
+            itens: Vec::new(),
+        },
+        Some(acervo) => EstadoDaTela {
+            instalado: true,
+            titulo: String::new(),
+            motivo: String::new(),
+            resumo: format!("{} itens no acervo", acervo.manifesto().itens.len()),
+            itens: itens_da_aba(acervo, aba, busca),
+        },
+    }
+}
+
+/// O que a tela dos créditos mostra: a lista, os textos e a frase das fontes (vazios sem acervo), e
+/// se o acervo está instalado (com o motivo quando não está).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct EstadoDosCreditos {
+    pub instalado: bool,
+    pub motivo: String,
+    pub linhas: Vec<LinhaDeCredito>,
+    pub textos: Vec<TextoDeLicenca>,
+    pub fontes: String,
+}
+
+/// Os créditos a partir do acervo instalado (`None` = não instalado, com o `motivo`).
+pub fn estado_dos_creditos(acervo: Option<&Acervo>, motivo: Option<&str>) -> EstadoDosCreditos {
+    match acervo {
+        None => EstadoDosCreditos {
+            instalado: false,
+            motivo: motivo.unwrap_or_default().to_owned(),
+            ..EstadoDosCreditos::default()
+        },
+        Some(acervo) => EstadoDosCreditos {
+            instalado: true,
+            motivo: String::new(),
+            linhas: creditos(acervo),
+            textos: textos_de_licenca(acervo),
+            fontes: frase_das_fontes(acervo),
+        },
+    }
+}
+
 /// Uma miniatura pronta para a tela: largura, altura e os pixels RGBA de 8 bits.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Miniatura {
@@ -285,25 +360,19 @@ pub struct Miniatura {
     pub rgba: Vec<u8>,
 }
 
-/// A miniatura de um item: o arquivo de papel `Miniatura` se o item tem um; senão, a cor reduzida.
-/// Uma imagem que não decodifica vira um quadro cinza (nunca pânico). Quem chama descarta a imagem
-/// grande logo depois: só a miniatura de 256 px fica.
-pub fn miniatura_do_item(acervo: &Acervo, id: &str) -> Miniatura {
-    let Some(item) = acervo.item(id) else {
-        return quadro_cinza();
-    };
+/// A miniatura de um item: o arquivo de papel `Miniatura` se o item tem um; senão, a cor reduzida, sempre
+/// com no máximo 256 px no maior lado. `None` quando a imagem não serve (o item não existe, o arquivo não
+/// lê ou não decodifica): quem chama mostra o quadro cinza compartilhado. Nunca dá pânico.
+pub fn miniatura_ou_nada(acervo: &Acervo, id: &str) -> Option<Miniatura> {
+    let item = acervo.item(id)?;
     let papel = if item.arquivos.iter().any(|a| a.papel == Papel::Miniatura) {
         Papel::Miniatura
     } else {
         Papel::Cor
     };
-    let Ok(bytes) = acervo.ler_arquivo(id, papel) else {
-        return quadro_cinza();
-    };
-    match decodificar(&bytes) {
-        Ok(imagem) => reduzir(&imagem, LADO_DA_MINIATURA),
-        Err(_) => quadro_cinza(),
-    }
+    let bytes = acervo.ler_arquivo(id, papel).ok()?;
+    let imagem = decodificar(&bytes).ok()?;
+    Some(reduzir(&imagem, LADO_DA_MINIATURA))
 }
 
 /// Uma miniatura cinza de `LADO_DA_MINIATURA` (o que a tela mostra quando a imagem não serve).
@@ -388,6 +457,56 @@ mod testes {
         assert_eq!(normalizar_busca("PLASTICO"), normalizar_busca("plástico"));
         assert_eq!(normalizar_busca("Carvalhão"), "carvalhao");
         assert_eq!(normalizar_busca(""), "");
+    }
+
+    /// Acento decomposto (NFD: a letra e o combinante) busca igual ao acento precomposto.
+    #[test]
+    fn busca_trata_o_acento_decomposto_nfd() {
+        assert_eq!(normalizar_busca("Pla\u{301}stico"), "plastico");
+        assert_eq!(
+            normalizar_busca("Pla\u{301}stico"),
+            normalizar_busca("Plástico")
+        );
+        assert_eq!(normalizar_busca("Cafe\u{301}"), normalizar_busca("café"));
+        assert_eq!(normalizar_busca("C\u{327}a"), "ca");
+    }
+
+    /// Sem acervo, a tela diz que o acervo não está instalado e leva o motivo; não há itens nem resumo.
+    #[test]
+    fn sem_acervo_a_tela_diz_que_nao_esta_instalado_com_o_motivo() {
+        let e = estado_da_tela(
+            None,
+            Some("a pasta do acervo não foi encontrada"),
+            Aba::TODAS[0],
+            "",
+        );
+        assert!(!e.instalado);
+        assert_eq!(e.titulo, "O acervo não está instalado.");
+        assert_eq!(e.motivo, "a pasta do acervo não foi encontrada");
+        assert!(e.itens.is_empty());
+        assert!(e.resumo.is_empty());
+        let sem_motivo = estado_da_tela(None, None, Aba::Objetos, "céu");
+        assert!(!sem_motivo.instalado);
+        assert_eq!(sem_motivo.motivo, "");
+    }
+
+    /// Sem acervo, os créditos também não listam nada e levam o motivo.
+    #[test]
+    fn sem_acervo_os_creditos_levam_o_motivo_e_nao_listam_nada() {
+        let c = estado_dos_creditos(None, Some("o manifesto está estragado"));
+        assert!(!c.instalado);
+        assert_eq!(c.motivo, "o manifesto está estragado");
+        assert!(c.linhas.is_empty() && c.textos.is_empty());
+        assert!(c.fontes.is_empty());
+    }
+
+    /// A nota da troca diz o que sai com a aparência antiga (padrão e reflexo), como a tela mostra.
+    #[test]
+    fn a_nota_da_troca_diz_o_que_sai_com_a_aparencia_antiga() {
+        assert_eq!(
+            NOTA_DA_TROCA,
+            "Substitui a aparência atual do material (padrão e reflexo incluídos)."
+        );
     }
 
     #[test]
@@ -562,19 +681,20 @@ mod testes {
         let raiz = pasta.caminho().join("acervo");
         let acervo = montar_acervo_de_teste(&raiz);
         // A da pedra vem do arquivo Miniatura (32 px); a da madeira, da cor (64 px). Nenhuma passa de 256.
-        let pedra = miniatura_do_item(&acervo, "ambientcg/Stone001");
+        let pedra =
+            miniatura_ou_nada(&acervo, "ambientcg/Stone001").expect("a pedra tem miniatura");
         assert_eq!((pedra.largura, pedra.altura), (32, 32));
-        let madeira = miniatura_do_item(&acervo, "ambientcg/Wood049");
+        let madeira =
+            miniatura_ou_nada(&acervo, "ambientcg/Wood049").expect("a madeira tem miniatura");
         assert_eq!((madeira.largura, madeira.altura), (64, 64));
-        // Um arquivo trocado depois do manifesto (sha256 diferente) não é lido: vira quadro cinza.
+        // Um arquivo trocado depois do manifesto (sha256 diferente) não é lido: não há miniatura (a tela
+        // mostra o quadro cinza compartilhado, sem guardar 256 px por item).
         fs::write(raiz.join("materiais/Metal034_cor.png"), b"nao e png").unwrap();
-        let metal = miniatura_do_item(&acervo, "ambientcg/Metal034");
-        assert_eq!(metal, quadro_cinza());
-        // Item que não existe: também cinza, sem pânico.
-        assert_eq!(
-            miniatura_do_item(&acervo, "ambientcg/NaoExiste"),
-            quadro_cinza()
-        );
+        assert!(miniatura_ou_nada(&acervo, "ambientcg/Metal034").is_none());
+        // Item que não existe: também sem miniatura, sem pânico.
+        assert!(miniatura_ou_nada(&acervo, "ambientcg/NaoExiste").is_none());
+        // E a miniatura de quem falha, quando é preciso uma, é o quadro cinza de 256 px.
+        assert_eq!(quadro_cinza().largura, LADO_DA_MINIATURA);
     }
 
     #[test]

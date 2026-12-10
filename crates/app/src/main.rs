@@ -473,6 +473,8 @@ fn redesenhar(app: &Janela, e: &mut Estado) {
     let eventos = e.projeto.drenar();
     arquivo_ui::tratar_eventos(app, e, eventos);
     sincronizar(app, e);
+    // O que se pode aplicar na tela do acervo depende do projeto: um desfazer ou refazer muda isso.
+    acervo_ui::atualizar_se_aberta(app, e);
     app.window().request_redraw();
 }
 

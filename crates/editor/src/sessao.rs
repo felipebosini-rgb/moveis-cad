@@ -270,6 +270,16 @@ impl ArquivosDoRecurso {
     }
 }
 
+/// O nome de um recurso para a tela: o do arquivo original, sem a pasta.
+fn nome_do_recurso(recurso: &Recurso) -> String {
+    std::path::Path::new(&recurso.nome_original)
+        .file_name()
+        .map_or_else(
+            || recurso.nome_original.clone(),
+            |n| n.to_string_lossy().into(),
+        )
+}
+
 /// Algo que não deu certo ao refazer a sessão a partir de um projeto aberto.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum AvisoAoAbrir {
@@ -480,19 +490,48 @@ impl Sessao {
         projeto: Projeto,
         recursos: &BTreeMap<String, Vec<u8>>,
     ) -> (Self, Vec<AvisoAoAbrir>) {
+        Self::de_arquivo_acompanhado(projeto, recursos, &Acompanhamento::default())
+            .expect("sem Acompanhamento que cancele, a abertura sempre termina")
+    }
+
+    /// Como [`Sessao::de_arquivo`], com progresso e cancelamento (a abertura em segundo plano): a
+    /// etapa diz "Lendo modelo k de n: nome" e a fração anda por modelo. Cancelada devolve `None`
+    /// e nada se monta. Os modelos são lidos **sem prazo** (`Duration::MAX`, como na tela de
+    /// importação): quem abre pode cancelar, e um .skp grande não dá "tempo esgotado" ao abrir.
+    pub fn de_arquivo_acompanhado(
+        projeto: Projeto,
+        recursos: &BTreeMap<String, Vec<u8>>,
+        acomp: &Acompanhamento,
+    ) -> Option<(Self, Vec<AvisoAoAbrir>)> {
         let mut s = Self::com_projeto(projeto);
         let mut avisos = Vec::new();
+        // Só os recursos que o arquivo tem (os outros já são avisados pelo pacote).
         let linhas: Vec<(Id<Recurso>, Recurso)> = s
             .projeto
             .recursos()
             .iter()
+            .filter(|(_, r)| recursos.contains_key(&format!("{}.{}", r.hash, r.extensao)))
             .map(|(id, r)| (id, r.clone()))
             .collect();
-        for (id, recurso) in linhas {
+        let total = linhas.len();
+        for (k, (id, recurso)) in linhas.into_iter().enumerate() {
+            if acomp.cancelado() {
+                return None;
+            }
             let nome_no_arquivo = format!("{}.{}", recurso.hash, recurso.extensao);
             let Some(bytes) = recursos.get(&nome_no_arquivo) else {
                 continue;
             };
+            acomp.etapa(
+                &format!(
+                    "Lendo modelo {} de {}: {}",
+                    k + 1,
+                    total,
+                    nome_do_recurso(&recurso)
+                ),
+                total as u64,
+            );
+            acomp.avancar(k as u64);
             // Uma cena por unidade que os objetos de malha deste recurso usam (o mesmo arquivo
             // pode ter sido importado mais de uma vez, em unidades diferentes); sem objeto, a
             // do arquivo.
@@ -512,7 +551,11 @@ impl Sessao {
                 .into_iter()
                 .map(|u| u.map(f64::from_bits))
                 .collect();
-            match s.ler_recurso_do_arquivo(&recurso, bytes, &unidades) {
+            let lido = s.ler_recurso_do_arquivo(&recurso, bytes, &unidades, acomp);
+            if acomp.cancelado() {
+                return None;
+            }
+            match lido {
                 Ok((cenas, arquivos)) => {
                     for (unidade, cena) in cenas {
                         s.importadas.insert(ChaveCena::nova(id, unidade), cena);
@@ -540,7 +583,7 @@ impl Sessao {
         }
         s.invalidar_cena();
         s.enquadrar_tudo();
-        (s, avisos)
+        Some((s, avisos))
     }
 
     /// Lê o conteúdo de um recurso do arquivo, uma cena por unidade pedida (`None` = a do
@@ -551,6 +594,7 @@ impl Sessao {
         recurso: &Recurso,
         bytes: &[u8],
         unidades: &[Option<f64>],
+        acomp: &Acompanhamento,
     ) -> Result<(Vec<(Option<f64>, importador::Cena)>, ArquivosDoRecurso), String> {
         let (nome_arquivo, principal, externos) = if recurso.extensao == EXTENSAO_PACOTE {
             desempacotar(bytes).map_err(|e| e.to_string())?
@@ -576,12 +620,13 @@ impl Sessao {
         let mut cenas = Vec::with_capacity(unidades.len());
         for unidade in unidades {
             let opcoes = crate::importacao::opcoes_de_leitura(formato, *unidade);
-            let cena = crate::leitura_de_modelo::ler(
+            let cena = crate::leitura_de_modelo::ler_com_prazo(
                 formato,
                 &principal,
                 &fonte,
                 &opcoes,
-                &Acompanhamento::default(),
+                acomp,
+                std::time::Duration::MAX,
             )
             .map_err(|e| e.to_string())?;
             cenas.push((*unidade, cena));

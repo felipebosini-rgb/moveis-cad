@@ -17,6 +17,7 @@
 // No Windows, a versão de release é um programa de janela (sem a janela de console atrás).
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
+mod abertura_fundo;
 mod abertura_gpu;
 mod arquivo_ui;
 #[cfg(test)]
@@ -146,6 +147,12 @@ struct Estado {
     /// A importação lendo em segundo plano (ver `importacao_fundo`). Enquanto há uma, o botão
     /// Importar fica desligado e o painel de progresso aparece.
     leitura_em_curso: Option<importacao_fundo::LeituraEmCurso>,
+    /// A abertura de um projeto lendo em segundo plano (ver `abertura_fundo`). Enquanto há uma, o
+    /// painel modal de abertura está na tela e nada troca nem grava o projeto.
+    abertura_em_curso: Option<abertura_fundo::AberturaEmCurso>,
+    /// A recuperação do início do programa espera a abertura em curso terminar (ver
+    /// `arquivo_ui::iniciar_recuperacoes`).
+    recuperacoes_adiadas: bool,
     /// O catálogo da empresa em uso e a tela dele.
     catalogo: catalogo_ui::EstadoDoCatalogo,
     /// O painel "Propriedades do móvel" da bandeja direita.
@@ -1096,6 +1103,8 @@ fn main() {
         previa_suja: false,
         linhas_importacao: None,
         leitura_em_curso: None,
+        abertura_em_curso: None,
+        recuperacoes_adiadas: false,
         catalogo: catalogo_ui::EstadoDoCatalogo::carregar(
             configuracao_disco::pasta_de_configuracao().as_deref(),
         ),
@@ -1661,7 +1670,10 @@ fn main() {
         app.on_importar(move || {
             if ctx
                 .com_estado(|e| {
-                    e.dialogo.is_some() || e.importacao.is_some() || e.leitura_em_curso.is_some()
+                    e.dialogo.is_some()
+                        || e.importacao.is_some()
+                        || e.leitura_em_curso.is_some()
+                        || e.abertura_em_curso.is_some()
                 })
                 .unwrap_or(true)
                 || ctx.ocupado.replace(true)
@@ -1684,6 +1696,10 @@ fn main() {
     }
     ligar!(on_cancelar_importacao, |app, e| {
         importacao_fundo::cancelar_em_curso(e);
+        redesenhar(&app, e);
+    });
+    ligar!(on_cancelar_abertura, |app, e| {
+        arquivo_ui::cancelar_abertura(e);
         redesenhar(&app, e);
     });
     ligar!(on_desfazer, |app, e| {
@@ -2301,7 +2317,9 @@ fn tratar_tecla(
     // Com um diálogo aberto o teclado é dele (e ele só responde ao mouse); com a tela de
     // exportação aberta, o editor por trás não recebe teclas (nem Ctrl+N/O/Z).
     if ctx
-        .com_estado(|e| e.dialogo.is_some() || e.importacao.is_some())
+        .com_estado(|e| {
+            e.dialogo.is_some() || e.importacao.is_some() || e.abertura_em_curso.is_some()
+        })
         .unwrap_or(true)
         || ctx
             .app

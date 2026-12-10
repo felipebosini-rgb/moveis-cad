@@ -311,10 +311,16 @@ export component Janela inherits Window {
     callback alternar-divisao();
     callback importar();
     callback cancelar-importacao();
+    callback cancelar-abertura();
     // A importação lendo em segundo plano: o painel de progresso (com Cancelar) e o texto dele.
     in-out property <bool> importando: false;
     in-out property <string> texto-importando;
     in-out property <float> fracao-importando: 0;
+    // Abrindo um projeto em segundo plano: o painel é modal (bloqueia a edição) até a abertura
+    // terminar ou ser cancelada; o projeto atual segue aberto até lá.
+    in-out property <bool> abrindo: false;
+    in-out property <string> texto-abrindo;
+    in-out property <float> fracao-abrindo: 0;
     // O programa leva o leitor de .skp (feature `skp`): a tela Sobre credita a OpenSKP.
     in-out property <bool> leitor-skp-presente: false;
     // Devolve o teclado à vista 3D (depois de fechar a tela de importação).
@@ -2232,6 +2238,34 @@ export component Janela inherits Window {
         HorizontalLayout {
             alignment: start;
             Botao { texto: "Cancelar"; clicado => { root.cancelar-importacao(); } }
+        }
+    }
+
+    // ---- abrindo um projeto em segundo plano: Cancelar mantém o projeto atual
+    if root.abrindo: Dialogo {
+        largura: 480px;
+        altura: 210px;
+        Text {
+            text: root.texto-abrindo;
+            font-size: 15px;
+            color: Paleta.texto;
+            wrap: word-wrap;
+        }
+        Rectangle {
+            height: 8px;
+            border-radius: 4px;
+            background: Paleta.campo;
+            Rectangle {
+                x: 0;
+                width: parent.width * root.fracao-abrindo;
+                height: parent.height;
+                border-radius: 4px;
+                background: Paleta.petroleo;
+            }
+        }
+        HorizontalLayout {
+            alignment: start;
+            Botao { texto: "Cancelar"; clicado => { root.cancelar-abertura(); } }
         }
     }
 

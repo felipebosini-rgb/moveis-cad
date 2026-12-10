@@ -206,6 +206,13 @@ pub fn comecar(app: &Janela, e: &mut Estado, caminho: PathBuf) {
         redesenhar(app, e);
         return;
     }
+    if e.abertura_em_curso.is_some() {
+        e.projeto.sessao.definir_mensagem(
+            "Há um projeto abrindo; espere ele abrir ou cancele a abertura.".to_string(),
+        );
+        redesenhar(app, e);
+        return;
+    }
     let nome = nome_do_arquivo(&caminho);
     let resultado = e
         .projeto

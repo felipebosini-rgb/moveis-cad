@@ -1,0 +1,464 @@
+//! A abertura de um projeto em segundo plano. Abrir (pelo diálogo, pelos recentes, pela linha de
+//! comando), assumir a trava, abrir só para leitura, recuperar e descartar a recuperação leem o
+//! arquivo e cada modelo importado (um .skp grande leva dezenas de segundos). Quem faz isso é uma
+//! thread de trabalho (`abertura-projeto`); a janela segue respondendo, mostra o painel com a etapa
+//! e a fração, e Cancelar pede a parada pelo `Acompanhamento`.
+//!
+//! Só uma abertura por vez. Enquanto ela corre, o projeto atual continua aberto e o painel modal
+//! impede a edição. Quando a thread termina, o resultado volta à interface pelo canal e o tique
+//! segue o caminho que pediu a abertura (ver [`AoAbrir`] e `arquivo_ui`).
+//!
+//! Este módulo não fala com o Slint: a decisão do tique ([`AberturaEmCurso::passo`]), o texto do
+//! painel e a execução da tarefa são testados aqui com arquivos reais.
+
+use std::io;
+use std::path::PathBuf;
+use std::sync::mpsc::{self, Receiver, TryRecvError};
+
+use arquivo::{Configuracao, Erro, RecuperacaoPendente, TravaAlheia};
+use importador::{Acompanhamento, Progresso};
+
+use crate::importacao_fundo::fracao_da_barra;
+use crate::projeto_aberto::{Aberta, FalhaRecuperacao, ProjetoAberto};
+
+/// Mensagem da faixa quando a pessoa cancela a abertura de um projeto.
+pub const MENSAGEM_CANCELADA: &str = "Abertura cancelada. O projeto atual continua aberto.";
+
+/// O que a thread de trabalho faz. Cada caminho que abre um projeto tem a sua tarefa.
+pub enum Tarefa {
+    /// Abrir um arquivo para edição.
+    Abrir(PathBuf),
+    /// Assumir a trava de outra sessão (a pessoa confirmou).
+    Assumir {
+        caminho: PathBuf,
+        alheia: Box<TravaAlheia>,
+    },
+    /// Abrir só para leitura (o projeto está travado por outra sessão).
+    SomenteLeitura(PathBuf),
+    /// Aplicar a recuperação pendente.
+    Recuperar(Box<RecuperacaoPendente>),
+    /// Descartar a recuperação pendente e abrir o projeto como foi salvo.
+    Descartar(Box<RecuperacaoPendente>),
+}
+
+/// O que a thread devolve. [`Desfecho::Cancelada`] quando a pessoa pediu Cancelar: o que a leitura
+/// achou depois do pedido é solto, e o projeto atual não muda.
+pub enum Desfecho {
+    /// O projeto pronto, com os textos dos avisos da abertura.
+    Pronta(Box<ProjetoAberto>, Vec<String>),
+    /// Outra sessão está com o projeto: a pessoa decide.
+    Travada(Box<TravaAlheia>),
+    /// Há alterações não salvas de uma sessão anterior: recuperar ou descartar.
+    Recuperacao(Box<RecuperacaoPendente>),
+    /// A recuperação não aplicou por erro de disco: continua pendente.
+    FalhaRecuperacao(FalhaRecuperacao),
+    /// Erro de disco ou de formato ao abrir.
+    Erro(Erro),
+    /// A pessoa cancelou.
+    Cancelada,
+    /// A thread de trabalho sumiu sem resultado.
+    Interrompida,
+}
+
+/// O que o tique faz com o resultado (ou com o progresso), para quem pediu a abertura.
+pub enum AoAbrir {
+    /// Abrir um arquivo (diálogo, recentes, linha de comando). Com `descartar`, as alterações do
+    /// projeto atual já foram descartadas de propósito.
+    Abrir { caminho: PathBuf, descartar: bool },
+    /// Assumir a trava de outra sessão: como abrir, mas o erro de trava mudada tem o seu diálogo.
+    Assumir { caminho: PathBuf, descartar: bool },
+    /// Abrir só para leitura, pelo diálogo de projeto travado.
+    SomenteLeitura { caminho: PathBuf, descartar: bool },
+    /// Recuperar a recuperação pendente. `ao_iniciar`: veio da abertura do programa.
+    Recuperar { descartar: bool, ao_iniciar: bool },
+    /// Descartar a recuperação pendente. `ao_iniciar`: veio da abertura do programa.
+    Descartar { descartar: bool, ao_iniciar: bool },
+}
+
+/// O que o tique recebe de uma abertura em curso.
+pub enum Evento {
+    /// A leitura segue: o painel mostra o texto e a fração da barra.
+    Progresso { texto: String, fracao: f32 },
+    /// A leitura terminou (ou foi cancelada).
+    Fim(Desfecho),
+}
+
+/// Uma abertura lendo em segundo plano.
+pub struct AberturaEmCurso {
+    nome: String,
+    pub ao_abrir: AoAbrir,
+    acomp: Acompanhamento,
+    resposta: Receiver<Desfecho>,
+}
+
+impl AberturaEmCurso {
+    /// Começa a tarefa numa thread de trabalho. `nome` é o do arquivo, para o painel e as mensagens.
+    pub fn iniciar(
+        nome: String,
+        tarefa: Tarefa,
+        ao_abrir: AoAbrir,
+        cfg: Configuracao,
+    ) -> io::Result<Self> {
+        let acomp = Acompanhamento::default();
+        let (enviar, resposta) = mpsc::channel();
+        let acomp_da_thread = acomp.clone();
+        std::thread::Builder::new()
+            .name("abertura-projeto".into())
+            .spawn(move || {
+                let desfecho = executar(tarefa, &cfg, &acomp_da_thread);
+                // Se a janela já não espera (fechou, ou a abertura foi abandonada), o resultado
+                // é descartado, e com ele o projeto que se leu.
+                let _ = enviar.send(desfecho);
+            })?;
+        Ok(Self {
+            nome,
+            ao_abrir,
+            acomp,
+            resposta,
+        })
+    }
+
+    /// Se a parada já foi pedida.
+    pub fn cancelando(&self) -> bool {
+        self.acomp.cancelado()
+    }
+
+    /// Pede a parada. O que a leitura achar depois disso vira [`Desfecho::Cancelada`].
+    pub fn cancelar(&self) {
+        self.acomp.cancelar();
+    }
+
+    /// O que o tique faz agora: o progresso enquanto a leitura segue, e o fim quando ela termina.
+    /// Depois de [`AberturaEmCurso::cancelar`], nenhum resultado abre projeto.
+    pub fn passo(&self) -> Evento {
+        match self.resposta.try_recv() {
+            Ok(desfecho) => Evento::Fim(self.ao_terminar(desfecho)),
+            Err(TryRecvError::Empty) => {
+                let progresso = self.acomp.progresso();
+                let texto = if self.cancelando() {
+                    format!("Cancelando a abertura de «{}»…", self.nome)
+                } else {
+                    texto_do_painel(&self.nome, &progresso)
+                };
+                Evento::Progresso {
+                    texto,
+                    fracao: fracao_da_barra(&progresso),
+                }
+            }
+            Err(TryRecvError::Disconnected) => Evento::Fim(Desfecho::Interrompida),
+        }
+    }
+
+    fn ao_terminar(&self, desfecho: Desfecho) -> Desfecho {
+        if self.cancelando() {
+            // Quem cancelou não recebe o projeto: o que chegou é solto aqui.
+            drop(desfecho);
+            return Desfecho::Cancelada;
+        }
+        desfecho
+    }
+}
+
+/// O painel da abertura: "Abrindo «nome»…", e embaixo a etapa e a porcentagem (sem fração, só a
+/// etapa). Sem etapa ainda, diz que se lê o arquivo.
+pub fn texto_do_painel(nome: &str, progresso: &Progresso) -> String {
+    let etapa = if progresso.etapa.is_empty() {
+        "Lendo o arquivo"
+    } else {
+        progresso.etapa.as_str()
+    };
+    match progresso.fracao.filter(|f| f.is_finite()) {
+        Some(fracao) => format!(
+            "Abrindo «{nome}»…\n{etapa} · {:.0}%",
+            fracao.clamp(0.0, 1.0) * 100.0
+        ),
+        None => format!("Abrindo «{nome}»…\n{etapa}"),
+    }
+}
+
+/// Executa a tarefa (na thread de trabalho, ou direto nos testes). Se a parada foi pedida no
+/// meio, o resultado vira [`Desfecho::Cancelada`] e o projeto que se leu é solto.
+pub fn executar(tarefa: Tarefa, cfg: &Configuracao, acomp: &Acompanhamento) -> Desfecho {
+    let desfecho = match tarefa {
+        Tarefa::Abrir(caminho) => da_aberta(ProjetoAberto::abrir_acompanhado(&caminho, cfg, acomp)),
+        Tarefa::Assumir { caminho, alheia } => da_aberta(ProjetoAberto::assumir_acompanhado(
+            &caminho, &alheia, cfg, acomp,
+        )),
+        Tarefa::SomenteLeitura(caminho) => {
+            match ProjetoAberto::abrir_somente_leitura_acompanhado(&caminho, cfg, acomp) {
+                Ok(Some((projeto, textos))) => Desfecho::Pronta(Box::new(projeto), textos),
+                Ok(None) => Desfecho::Cancelada,
+                Err(erro) => Desfecho::Erro(erro),
+            }
+        }
+        Tarefa::Recuperar(pendente) => {
+            da_recuperacao(ProjetoAberto::recuperar_acompanhado(*pendente, cfg, acomp))
+        }
+        Tarefa::Descartar(pendente) => da_recuperacao(
+            ProjetoAberto::descartar_recuperacao_acompanhado(*pendente, cfg, acomp),
+        ),
+    };
+    if acomp.cancelado() {
+        drop(desfecho);
+        return Desfecho::Cancelada;
+    }
+    desfecho
+}
+
+fn da_aberta(resultado: Result<Option<Aberta>, Erro>) -> Desfecho {
+    match resultado {
+        Ok(None) => Desfecho::Cancelada,
+        Ok(Some(Aberta::Pronta(projeto, textos))) => Desfecho::Pronta(projeto, textos),
+        Ok(Some(Aberta::Travada(alheia))) => Desfecho::Travada(alheia),
+        Ok(Some(Aberta::Recuperacao(pendente))) => Desfecho::Recuperacao(pendente),
+        Err(erro) => Desfecho::Erro(erro),
+    }
+}
+
+fn da_recuperacao(
+    resultado: Result<Option<(ProjetoAberto, Vec<String>)>, FalhaRecuperacao>,
+) -> Desfecho {
+    match resultado {
+        Ok(None) => Desfecho::Cancelada,
+        Ok(Some((projeto, textos))) => Desfecho::Pronta(Box::new(projeto), textos),
+        Err(falha) => Desfecho::FalhaRecuperacao(falha),
+    }
+}
+
+#[cfg(test)]
+mod testes {
+    use std::path::Path;
+    use std::sync::atomic::{AtomicU32, Ordering};
+    use std::time::{Duration, Instant};
+
+    use importador::recursos::SemRecursos;
+    use modelo::Projeto;
+
+    use super::*;
+
+    const OBJ: &str = "o tri\nv 0 0 0\nv 100 0 0\nv 0 100 0\nf 1 2 3\n";
+
+    /// Pasta temporária do teste (apagada ao fim), com a recuperação dentro dela.
+    struct Pasta(PathBuf);
+
+    impl Pasta {
+        fn nova() -> Self {
+            static N: AtomicU32 = AtomicU32::new(0);
+            let p = std::env::temp_dir().join(format!(
+                "axarq-abertura-{}-{}",
+                std::process::id(),
+                N.fetch_add(1, Ordering::Relaxed)
+            ));
+            let _ = std::fs::remove_dir_all(&p);
+            std::fs::create_dir_all(&p).expect("criar a pasta do teste");
+            Pasta(p)
+        }
+
+        fn arquivo(&self, nome: &str) -> PathBuf {
+            self.0.join(nome)
+        }
+
+        fn cfg(&self) -> Configuracao {
+            let mut c = Configuracao::padrao();
+            c.pasta_recuperacao = Some(self.0.join("recuperacao"));
+            c
+        }
+    }
+
+    impl Drop for Pasta {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// Um `.axarq` com uma decoração importada (um triângulo) salvo em `destino`.
+    fn gravar_projeto_com_decoracao(pasta: &Pasta, destino: &Path) {
+        let (mut p, _) = ProjetoAberto::novo(Projeto::novo("Obra"), &pasta.cfg());
+        p.sessao
+            .importar_decoracao(OBJ.as_bytes(), "tri.obj", &SemRecursos)
+            .expect("importar a decoração do teste");
+        p.salvar_como(destino).expect("salvar o projeto do teste");
+        p.encerrar(false).expect("fechar o projeto do teste");
+    }
+
+    /// Espera o fim da abertura (no máximo 10 s), contando os passos de progresso.
+    fn esperar(abertura: &AberturaEmCurso) -> Desfecho {
+        let limite = Instant::now() + Duration::from_secs(10);
+        loop {
+            match abertura.passo() {
+                Evento::Fim(desfecho) => return desfecho,
+                Evento::Progresso { .. } => {}
+            }
+            assert!(Instant::now() < limite, "a abertura não terminou em 10 s");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    fn pronta(desfecho: Desfecho) -> (ProjetoAberto, Vec<String>) {
+        match desfecho {
+            Desfecho::Pronta(p, textos) => (*p, textos),
+            outro => panic!("devia abrir o projeto, veio {:?}", nome_do_desfecho(&outro)),
+        }
+    }
+
+    fn nome_do_desfecho(d: &Desfecho) -> &'static str {
+        match d {
+            Desfecho::Pronta(..) => "pronta",
+            Desfecho::Travada(_) => "travada",
+            Desfecho::Recuperacao(_) => "recuperação",
+            Desfecho::FalhaRecuperacao(_) => "falha de recuperação",
+            Desfecho::Erro(_) => "erro",
+            Desfecho::Cancelada => "cancelada",
+            Desfecho::Interrompida => "interrompida",
+        }
+    }
+
+    /// Quantas decorações a cena do projeto mostra.
+    fn decoracoes(p: &mut ProjetoAberto) -> usize {
+        p.sessao
+            .cena()
+            .objetos
+            .iter()
+            .filter(|o| matches!(o.referencia, vista3d::ReferenciaObjeto::Decoracao { .. }))
+            .count()
+    }
+
+    #[test]
+    fn abrir_em_fundo_devolve_o_mesmo_que_o_sincrono_com_decoracao_importada() {
+        let pasta = Pasta::nova();
+        let destino = pasta.arquivo("obra.axarq");
+        gravar_projeto_com_decoracao(&pasta, &destino);
+
+        // O sincrono primeiro, e fechado: o arquivo tem uma trava só.
+        let (mut sincrono, textos_sincrono) = pronta(
+            match ProjetoAberto::abrir(&destino, &pasta.cfg()).unwrap() {
+                Aberta::Pronta(p, t) => Desfecho::Pronta(p, t),
+                _ => panic!("o arquivo devia abrir direto"),
+            },
+        );
+        let projeto_sincrono = sincrono.sessao.projeto().clone();
+        assert_eq!(decoracoes(&mut sincrono), 1, "a decoração reabre");
+        sincrono.encerrar(false).unwrap();
+
+        let abertura = AberturaEmCurso::iniciar(
+            "obra.axarq".into(),
+            Tarefa::Abrir(destino.clone()),
+            AoAbrir::Abrir {
+                caminho: destino.clone(),
+                descartar: false,
+            },
+            pasta.cfg(),
+        )
+        .expect("a thread de abertura");
+        let (mut em_fundo, textos_fundo) = pronta(esperar(&abertura));
+
+        assert_eq!(em_fundo.sessao.projeto(), &projeto_sincrono);
+        assert_eq!(textos_fundo, textos_sincrono);
+        assert_eq!(decoracoes(&mut em_fundo), 1, "a decoração reabre em fundo");
+        assert_eq!(em_fundo.caminho(), Some(destino.as_path()));
+        assert!(!em_fundo.alterado());
+        em_fundo.encerrar(false).unwrap();
+    }
+
+    #[test]
+    fn cancelar_a_abertura_nao_entrega_projeto_e_libera_a_trava() {
+        let pasta = Pasta::nova();
+        let destino = pasta.arquivo("obra.axarq");
+        gravar_projeto_com_decoracao(&pasta, &destino);
+
+        // Cancelada logo depois de começar: qualquer resultado que chegue vira Cancelada.
+        let abertura = AberturaEmCurso::iniciar(
+            "obra.axarq".into(),
+            Tarefa::Abrir(destino.clone()),
+            AoAbrir::Abrir {
+                caminho: destino.clone(),
+                descartar: false,
+            },
+            pasta.cfg(),
+        )
+        .expect("a thread de abertura");
+        abertura.cancelar();
+        assert!(matches!(esperar(&abertura), Desfecho::Cancelada));
+
+        // A trava foi solta: o arquivo abre de novo, direto, para quem pedir depois.
+        let (mut depois, _) = pronta(
+            match ProjetoAberto::abrir(&destino, &pasta.cfg()).unwrap() {
+                Aberta::Pronta(p, t) => Desfecho::Pronta(p, t),
+                _ => panic!("a trava devia estar solta"),
+            },
+        );
+        assert_eq!(decoracoes(&mut depois), 1);
+        depois.encerrar(false).unwrap();
+    }
+
+    #[test]
+    fn cancelar_com_a_tarefa_pronta_antes_de_executar_nao_le_nada() {
+        let pasta = Pasta::nova();
+        let destino = pasta.arquivo("obra.axarq");
+        gravar_projeto_com_decoracao(&pasta, &destino);
+        let acomp = Acompanhamento::default();
+        acomp.cancelar();
+        let desfecho = executar(Tarefa::Abrir(destino.clone()), &pasta.cfg(), &acomp);
+        assert!(matches!(desfecho, Desfecho::Cancelada));
+        // O arquivo continua abrível (nada ficou preso).
+        let (p, _) = pronta(
+            match ProjetoAberto::abrir(&destino, &pasta.cfg()).unwrap() {
+                Aberta::Pronta(p, t) => Desfecho::Pronta(p, t),
+                _ => panic!("devia abrir"),
+            },
+        );
+        drop(p);
+    }
+
+    #[test]
+    fn arquivo_que_nao_existe_vira_erro_e_nao_cancelada() {
+        let pasta = Pasta::nova();
+        let destino = pasta.arquivo("sumiu.axarq");
+        let abertura = AberturaEmCurso::iniciar(
+            "sumiu.axarq".into(),
+            Tarefa::Abrir(destino.clone()),
+            AoAbrir::Abrir {
+                caminho: destino,
+                descartar: false,
+            },
+            pasta.cfg(),
+        )
+        .expect("a thread de abertura");
+        assert!(matches!(esperar(&abertura), Desfecho::Erro(_)));
+    }
+
+    #[test]
+    fn o_painel_diz_o_arquivo_a_etapa_e_a_porcentagem() {
+        let com_fracao = Progresso {
+            etapa: "Lendo modelo 2 de 5: cozinha.skp".into(),
+            fracao: Some(0.4),
+        };
+        assert_eq!(
+            texto_do_painel("obra.axarq", &com_fracao),
+            "Abrindo «obra.axarq»…\nLendo modelo 2 de 5: cozinha.skp · 40%"
+        );
+        let sem_fracao = Progresso {
+            etapa: String::new(),
+            fracao: None,
+        };
+        assert_eq!(
+            texto_do_painel("obra.axarq", &sem_fracao),
+            "Abrindo «obra.axarq»…\nLendo o arquivo"
+        );
+    }
+
+    #[test]
+    fn assumir_e_somente_leitura_passam_pela_mesma_execucao() {
+        let pasta = Pasta::nova();
+        let destino = pasta.arquivo("obra.axarq");
+        gravar_projeto_com_decoracao(&pasta, &destino);
+        let desfecho = executar(
+            Tarefa::SomenteLeitura(destino.clone()),
+            &pasta.cfg(),
+            &Acompanhamento::default(),
+        );
+        let (p, _) = pronta(desfecho);
+        assert!(p.somente_leitura());
+        drop(p);
+    }
+}

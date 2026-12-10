@@ -16,12 +16,13 @@ use std::time::{Duration, Instant};
 use arquivo::{EXTENSAO, RecuperacaoPendente, Vida};
 use slint::{ModelRc, SharedString, VecModel};
 
+use crate::abertura_fundo::{self, AberturaEmCurso, AoAbrir, Desfecho, Tarefa};
 use crate::projeto_aberto::{
-    Aberta, ErroAoSalvar, Evento, FalhaRecuperacao, ProjetoAberto, data_da_recuperacao,
-    pode_assumir, quantos, recuperacoes_sem_arquivo_esperando, texto_da_data, texto_de_quem,
-    texto_do_aviso, texto_do_dono, texto_ha,
+    ErroAoSalvar, Evento, FalhaRecuperacao, ProjetoAberto, data_da_recuperacao, pode_assumir,
+    quantos, recuperacoes_sem_arquivo_esperando, texto_da_data, texto_de_quem, texto_do_aviso,
+    texto_do_dono, texto_ha,
 };
-use crate::{Estado, Janela};
+use crate::{Estado, Janela, redesenhar};
 
 /// De quanto em quanto tempo o tique roda.
 pub const TIQUE: Duration = Duration::from_millis(250);
@@ -208,11 +209,20 @@ pub fn pedir(ctx: &Ctx, depois: Depois) {
         return;
     }
     ctx.com(|app, e| {
+        if e.abertura_em_curso.is_some() {
+            e.faixa = TEXTO_ABERTURA_EM_CURSO.into();
+            return;
+        }
         if e.dialogo.is_none() {
             iniciar(app, e, depois);
         }
     });
 }
+
+/// A faixa quando a pessoa pede uma troca de projeto, gravação ou abertura com uma abertura em
+/// curso (o painel modal impede a maior parte, mas o teclado chega antes do painel na pilha).
+const TEXTO_ABERTURA_EM_CURSO: &str =
+    "Espere o projeto abrir ou cancele a abertura: o projeto atual segue aberto até lá.";
 
 /// O `.axarq` pedido na linha de comando (`axiordos-arq.exe "C:\...\obra.axarq"`, o comando que a
 /// associação de arquivos usa). `args` é o que o sistema entrega, com o nome do programa na frente:
@@ -228,7 +238,11 @@ pub fn arquivo_da_linha_de_comando(args: impl Iterator<Item = OsString>) -> Opti
 
 /// Abrir: primeiro escolhe o arquivo; só depois pergunta sobre as alterações do projeto atual.
 pub fn pedir_abrir(ctx: &Ctx) {
-    if ctx.com(|_, e| e.dialogo.is_some()).unwrap_or(true) || ctx.ocupado.replace(true) {
+    if ctx
+        .com(|_, e| e.dialogo.is_some() || e.abertura_em_curso.is_some())
+        .unwrap_or(true)
+        || ctx.ocupado.replace(true)
+    {
         return;
     }
     let ctx2 = ctx.clone();
@@ -248,7 +262,7 @@ pub fn pedir_abrir(ctx: &Ctx) {
 pub fn pedir_salvar(ctx: &Ctx) {
     let precisa_de_nome = ctx
         .com(|app, e| {
-            if e.dialogo.is_some() {
+            if e.dialogo.is_some() || e.abertura_em_curso.is_some() {
                 return false;
             }
             if e.projeto.somente_leitura() {
@@ -276,7 +290,11 @@ pub fn pedir_salvar(ctx: &Ctx) {
 /// Ctrl+Shift+S, o item Salvar como… e o botão dos diálogos de erro. `depois`: o que fazer
 /// quando gravar.
 pub fn pedir_salvar_como(ctx: &Ctx, depois: Option<Depois>) {
-    if ctx.com(|_, e| e.dialogo.is_some()).unwrap_or(true) || ctx.ocupado.replace(true) {
+    if ctx
+        .com(|_, e| e.dialogo.is_some() || e.abertura_em_curso.is_some())
+        .unwrap_or(true)
+        || ctx.ocupado.replace(true)
+    {
         return;
     }
     let ctx2 = ctx.clone();
@@ -310,6 +328,11 @@ pub fn janela_pode_fechar(ctx: &Ctx) -> bool {
     }
     ctx.com(|app, e| {
         if e.dialogo.is_some() {
+            return false;
+        }
+        // Um projeto abrindo em segundo plano não se fecha: a pessoa cancela a abertura primeiro.
+        if e.abertura_em_curso.is_some() {
+            e.faixa = TEXTO_ABERTURA_EM_CURSO.into();
             return false;
         }
         // Última chance das tabelas de penas que ainda não gravaram.
@@ -421,28 +444,155 @@ fn abrir_caminho(app: &Janela, e: &mut Estado, caminho: &Path, descartar: bool) 
         abrir_dialogo(app, e, d);
         return;
     }
-    let resultado = ProjetoAberto::abrir(caminho, &e.cfg);
-    depois_de_abrir(app, e, caminho, descartar, resultado);
+    comecar_abertura(
+        app,
+        e,
+        Tarefa::Abrir(caminho.to_path_buf()),
+        AoAbrir::Abrir {
+            caminho: caminho.to_path_buf(),
+            descartar,
+        },
+        nome_do(caminho),
+    );
 }
 
-fn depois_de_abrir(
+/// Começa a abertura em segundo plano (ver `abertura_fundo`): o painel aparece, o projeto atual
+/// segue aberto e o resultado chega pelo tique. Uma abertura, ou uma importação, por vez.
+fn comecar_abertura(app: &Janela, e: &mut Estado, tarefa: Tarefa, ao_abrir: AoAbrir, nome: String) {
+    if e.abertura_em_curso.is_some() {
+        e.faixa = TEXTO_ABERTURA_EM_CURSO.into();
+    } else if e.leitura_em_curso.is_some() {
+        e.faixa = "Espere a importação terminar ou cancele-a antes de abrir um projeto.".into();
+    } else {
+        match AberturaEmCurso::iniciar(nome.clone(), tarefa, ao_abrir, e.cfg.clone()) {
+            Ok(abertura) => {
+                app.set_abrindo(true);
+                app.set_texto_abrindo(format!("Abrindo «{nome}»…\nLendo o arquivo").into());
+                app.set_fracao_abrindo(0.0);
+                e.abertura_em_curso = Some(abertura);
+            }
+            Err(erro) => {
+                let d = dialogo_mensagem(
+                    &format!("Não foi possível abrir «{nome}»"),
+                    &erro.to_string(),
+                    "",
+                );
+                abrir_dialogo(app, e, d);
+            }
+        }
+    }
+    redesenhar(app, e);
+}
+
+/// O botão Cancelar do painel de abertura: pede a parada. O tique diz "Abertura cancelada" e o
+/// projeto atual segue como estava.
+pub fn cancelar_abertura(e: &Estado) {
+    if let Some(abertura) = e.abertura_em_curso.as_ref() {
+        abertura.cancelar();
+    }
+}
+
+/// O resultado de uma abertura em segundo plano segue o caminho que a pediu: o projeto abre no
+/// lugar do atual, ou a pessoa é perguntada (projeto travado, recuperação, erro).
+fn fim_da_abertura(app: &Janela, e: &mut Estado, ao_abrir: AoAbrir, desfecho: Desfecho) {
+    if matches!(desfecho, Desfecho::Cancelada) {
+        // O projeto atual não mudou. Recuperar cancelada deixa a recuperação no disco; descartar
+        // cancelada já a guardou de lado (é o que o descarte faz).
+        e.faixa = match ao_abrir {
+            AoAbrir::Recuperar { .. } => {
+                "Recuperação cancelada. As alterações não salvas continuam guardadas e serão oferecidas de novo.".into()
+            }
+            AoAbrir::Descartar { .. } => {
+                "Abertura cancelada. As alterações descartadas ficaram guardadas de lado.".into()
+            }
+            _ => abertura_fundo::MENSAGEM_CANCELADA.into(),
+        };
+        return;
+    }
+    match ao_abrir {
+        AoAbrir::Abrir { caminho, descartar } => {
+            resultado_de_abrir(app, e, &caminho, descartar, desfecho);
+        }
+        AoAbrir::Assumir { caminho, descartar } => {
+            if let Desfecho::Erro(arquivo::Erro::TravaMudou) = desfecho {
+                let d = dialogo_mensagem(
+                    "A trava mudou",
+                    "Enquanto você decidia, o projeto foi aberto ou fechado por outra pessoa. Tente abrir de novo.",
+                    "",
+                );
+                abrir_dialogo(app, e, d);
+            } else {
+                resultado_de_abrir(app, e, &caminho, descartar, desfecho);
+            }
+        }
+        AoAbrir::SomenteLeitura { caminho, descartar } => {
+            resultado_de_abrir(app, e, &caminho, descartar, desfecho);
+        }
+        AoAbrir::Recuperar {
+            descartar,
+            ao_iniciar,
+        } => {
+            match desfecho {
+                Desfecho::Pronta(novo, textos) => substituir(app, e, *novo, descartar, textos),
+                Desfecho::FalhaRecuperacao(FalhaRecuperacao::Disco { pendente, erro }) => {
+                    let d =
+                        dialogo_recuperar(*pendente, descartar, ao_iniciar, Some(erro.to_string()));
+                    abrir_dialogo(app, e, d);
+                }
+                outro => falha_da_recuperacao(app, e, outro),
+            }
+            if ao_iniciar {
+                iniciar_recuperacoes(app, e);
+            }
+        }
+        AoAbrir::Descartar {
+            descartar,
+            ao_iniciar,
+        } => {
+            match desfecho {
+                Desfecho::Pronta(mut novo, textos) => {
+                    if ao_iniciar {
+                        // Projeto que nunca foi gravado e foi descartado: não há o que abrir, a
+                        // janela segue com o projeto que já tinha.
+                        let _ = novo.encerrar(false);
+                        e.faixa = "As alterações descartadas ficaram guardadas de lado.".into();
+                    } else {
+                        substituir(app, e, *novo, descartar, textos);
+                    }
+                }
+                Desfecho::FalhaRecuperacao(FalhaRecuperacao::Disco { pendente, erro }) => {
+                    let d =
+                        dialogo_recuperar(*pendente, descartar, ao_iniciar, Some(erro.to_string()));
+                    abrir_dialogo(app, e, d);
+                }
+                outro => falha_da_recuperacao(app, e, outro),
+            }
+            if ao_iniciar {
+                iniciar_recuperacoes(app, e);
+            }
+        }
+    }
+}
+
+/// Um resultado de abertura de arquivo que não abriu o projeto: o diálogo certo para ele.
+fn resultado_de_abrir(
     app: &Janela,
     e: &mut Estado,
     caminho: &Path,
     descartar: bool,
-    resultado: Result<Aberta, arquivo::Erro>,
+    desfecho: Desfecho,
 ) {
-    match resultado {
-        Ok(Aberta::Pronta(novo, textos)) => substituir(app, e, *novo, descartar, textos),
-        Ok(Aberta::Travada(alheia)) => {
+    match desfecho {
+        Desfecho::Pronta(novo, textos) => substituir(app, e, *novo, descartar, textos),
+        Desfecho::Travada(alheia) => {
             let d = dialogo_travado(caminho, alheia, descartar);
             abrir_dialogo(app, e, d);
         }
-        Ok(Aberta::Recuperacao(pendente)) => {
+        Desfecho::Recuperacao(pendente) => {
             let d = dialogo_recuperar(*pendente, descartar, false, None);
             abrir_dialogo(app, e, d);
         }
-        Err(erro) => {
+        Desfecho::Erro(erro) => {
             let d = dialogo_mensagem(
                 &format!("Não foi possível abrir «{}»", nome_do(caminho)),
                 &erro.to_string(),
@@ -450,6 +600,39 @@ fn depois_de_abrir(
             );
             abrir_dialogo(app, e, d);
         }
+        outro => {
+            let d = dialogo_mensagem(
+                &format!("Não foi possível abrir «{}»", nome_do(caminho)),
+                &format!(
+                    "A leitura do arquivo não terminou ({}).",
+                    texto_do_desfecho(&outro)
+                ),
+                "",
+            );
+            abrir_dialogo(app, e, d);
+        }
+    }
+}
+
+/// Uma recuperação que não abriu o projeto (erro, ou um desfecho que não cabe a ela).
+fn falha_da_recuperacao(app: &Janela, e: &mut Estado, desfecho: Desfecho) {
+    let texto = match desfecho {
+        Desfecho::Erro(erro) => erro.to_string(),
+        outro => format!("A leitura não terminou ({}).", texto_do_desfecho(&outro)),
+    };
+    let d = dialogo_mensagem("Não foi possível abrir a recuperação", &texto, "");
+    abrir_dialogo(app, e, d);
+}
+
+fn texto_do_desfecho(desfecho: &Desfecho) -> &'static str {
+    match desfecho {
+        Desfecho::Pronta(..) => "o projeto abriu",
+        Desfecho::Travada(_) => "o projeto está travado",
+        Desfecho::Recuperacao(_) => "há uma recuperação pendente",
+        Desfecho::FalhaRecuperacao(_) => "a recuperação falhou",
+        Desfecho::Erro(_) => "erro",
+        Desfecho::Cancelada => "cancelada",
+        Desfecho::Interrompida => "a thread de leitura parou",
     }
 }
 
@@ -623,6 +806,15 @@ pub fn botao_do_dialogo(ctx: &Ctx, i: usize) {
     }
 }
 
+/// O nome de um projeto de uma recuperação, para o painel: o do arquivo, ou o de um projeto que
+/// nunca foi salvo.
+fn nome_da_recuperacao(pendente: &RecuperacaoPendente) -> String {
+    pendente
+        .documento()
+        .caminho()
+        .map_or_else(|| "projeto não salvo".to_owned(), nome_do)
+}
+
 /// `Some(depois)`: falta abrir o diálogo de "salvar como", para depois seguir com `depois`.
 fn tratar(app: &Janela, e: &mut Estado, tipo: Tipo, acao: Acao) -> Option<Option<Depois>> {
     match (tipo, acao) {
@@ -647,18 +839,15 @@ fn tratar(app: &Janela, e: &mut Estado, tipo: Tipo, acao: Acao) -> Option<Option
             },
             Acao::AbrirSoLeitura,
         ) => {
-            match ProjetoAberto::abrir_somente_leitura(&caminho, &e.cfg) {
-                Ok((novo, textos)) => substituir(app, e, novo, descartar, textos),
-                Err(erro) => {
-                    let d = dialogo_mensagem(
-                        &format!("Não foi possível abrir «{}»", nome_do(&caminho)),
-                        &erro.to_string(),
-                        "",
-                    );
-                    abrir_dialogo(app, e, d);
-                }
-            }
             drop(alheia);
+            let nome = nome_do(&caminho);
+            comecar_abertura(
+                app,
+                e,
+                Tarefa::SomenteLeitura(caminho.clone()),
+                AoAbrir::SomenteLeitura { caminho, descartar },
+                nome,
+            );
             None
         }
         (
@@ -681,18 +870,17 @@ fn tratar(app: &Janela, e: &mut Estado, tipo: Tipo, acao: Acao) -> Option<Option
             },
             Acao::ConfirmarAssumir,
         ) => {
-            let resultado = ProjetoAberto::assumir(&caminho, &alheia, &e.cfg);
-            match resultado {
-                Err(arquivo::Erro::TravaMudou) => {
-                    let d = dialogo_mensagem(
-                        "A trava mudou",
-                        "Enquanto você decidia, o projeto foi aberto ou fechado por outra pessoa. Tente abrir de novo.",
-                        "",
-                    );
-                    abrir_dialogo(app, e, d);
-                }
-                outro => depois_de_abrir(app, e, &caminho, descartar, outro),
-            }
+            let nome = nome_do(&caminho);
+            comecar_abertura(
+                app,
+                e,
+                Tarefa::Assumir {
+                    caminho: caminho.clone(),
+                    alheia,
+                },
+                AoAbrir::Assumir { caminho, descartar },
+                nome,
+            );
             None
         }
         (
@@ -703,17 +891,17 @@ fn tratar(app: &Janela, e: &mut Estado, tipo: Tipo, acao: Acao) -> Option<Option
             },
             Acao::Recuperar,
         ) => {
-            match ProjetoAberto::recuperar(*pendente, &e.cfg) {
-                Ok((novo, textos)) => substituir(app, e, novo, descartar, textos),
-                Err(FalhaRecuperacao::Disco { pendente, erro }) => {
-                    let d =
-                        dialogo_recuperar(*pendente, descartar, ao_iniciar, Some(erro.to_string()));
-                    abrir_dialogo(app, e, d);
-                }
-            }
-            if ao_iniciar {
-                iniciar_recuperacoes(app, e);
-            }
+            let nome = nome_da_recuperacao(&pendente);
+            comecar_abertura(
+                app,
+                e,
+                Tarefa::Recuperar(pendente),
+                AoAbrir::Recuperar {
+                    descartar,
+                    ao_iniciar,
+                },
+                nome,
+            );
             None
         }
         (
@@ -724,26 +912,17 @@ fn tratar(app: &Janela, e: &mut Estado, tipo: Tipo, acao: Acao) -> Option<Option
             },
             Acao::Descartar,
         ) => {
-            match ProjetoAberto::descartar_recuperacao(*pendente, &e.cfg) {
-                Ok((mut novo, textos)) => {
-                    if ao_iniciar {
-                        // Projeto que nunca foi gravado e foi descartado: não há o que abrir,
-                        // a janela segue com o projeto que já tinha.
-                        let _ = novo.encerrar(false);
-                        e.faixa = "As alterações descartadas ficaram guardadas de lado.".into();
-                    } else {
-                        substituir(app, e, novo, descartar, textos);
-                    }
-                }
-                Err(FalhaRecuperacao::Disco { pendente, erro }) => {
-                    let d =
-                        dialogo_recuperar(*pendente, descartar, ao_iniciar, Some(erro.to_string()));
-                    abrir_dialogo(app, e, d);
-                }
-            }
-            if ao_iniciar {
-                iniciar_recuperacoes(app, e);
-            }
+            let nome = nome_da_recuperacao(&pendente);
+            comecar_abertura(
+                app,
+                e,
+                Tarefa::Descartar(pendente),
+                AoAbrir::Descartar {
+                    descartar,
+                    ao_iniciar,
+                },
+                nome,
+            );
             None
         }
         (Tipo::Recuperar { ao_iniciar, .. }, Acao::Cancelar) => {
@@ -765,6 +944,12 @@ fn tratar(app: &Janela, e: &mut Estado, tipo: Tipo, acao: Acao) -> Option<Option
 /// deixou para trás; oferece o primeiro. Roda ao iniciar e depois de cada decisão (para quando
 /// uma recuperação foi aplicada: ver abaixo).
 pub fn iniciar_recuperacoes(app: &Janela, e: &mut Estado) {
+    // Com um projeto abrindo em segundo plano, a recuperação espera o projeto abrir (o tique a
+    // chama de novo, ver `tratar_abertura`).
+    if e.abertura_em_curso.is_some() {
+        e.recuperacoes_adiadas = true;
+        return;
+    }
     // Com um projeto alterado na janela (o que acabou de ser recuperado, por exemplo), recuperar
     // o próximo o fecharia sem perguntar e a recuperação dele ficaria no disco, para ser
     // oferecida de novo sem fim. A cadeia para aqui: as que sobram vêm na próxima abertura.
@@ -797,6 +982,7 @@ pub fn iniciar_recuperacoes(app: &Janela, e: &mut Estado) {
 
 /// Roda a cada [`TIQUE`].
 pub fn tique(app: &Janela, e: &mut Estado) {
+    tratar_abertura(app, e);
     let mut eventos = e.projeto.drenar();
     eventos.extend(e.projeto.tomar_eventos());
     tratar_eventos(app, e, eventos);
@@ -825,6 +1011,32 @@ pub fn tique(app: &Janela, e: &mut Estado) {
     e.prancha
         .gravar_tabelas_pendentes(&mut e.projeto.sessao, false);
     espelhar(app, e);
+}
+
+/// Mostra o progresso da abertura em segundo plano e, quando ela termina, segue o caminho que a
+/// pediu. Depois, a recuperação que esperou a abertura (a do início do programa) é oferecida.
+fn tratar_abertura(app: &Janela, e: &mut Estado) {
+    let evento = match e.abertura_em_curso.as_ref() {
+        Some(abertura) => abertura.passo(),
+        None => return,
+    };
+    match evento {
+        abertura_fundo::Evento::Progresso { texto, fracao } => {
+            app.set_texto_abrindo(texto.into());
+            app.set_fracao_abrindo(fracao);
+        }
+        abertura_fundo::Evento::Fim(desfecho) => {
+            let Some(abertura) = e.abertura_em_curso.take() else {
+                return;
+            };
+            app.set_abrindo(false);
+            fim_da_abertura(app, e, abertura.ao_abrir, desfecho);
+            if std::mem::take(&mut e.recuperacoes_adiadas) {
+                iniciar_recuperacoes(app, e);
+            }
+            redesenhar(app, e);
+        }
+    }
 }
 
 /// Mostra o que a entrega ao arquivo e a thread de trabalho descobriram.

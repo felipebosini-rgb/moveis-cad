@@ -27,6 +27,9 @@ enum Papel<'a> {
     Render(ChaveOrigem),
     /// Malha solta: é geometria de uma definição (objeto de malha do arquivo).
     Definicao(&'a ProductDefinitionId),
+    /// Malha sem dono no IR (`Meshed::Unresolved`, p. ex. STEP AP242 sem corpo que a declare):
+    /// é geometria solta, montada na raiz.
+    NaoEstabelecida,
     /// Malha que não é geometria de exibição de nenhum corpo: fica de fora, com o motivo.
     Ignorada(&'static str),
 }
@@ -46,6 +49,8 @@ pub struct Indice<'a> {
     pub malhas_de_definicao: HashMap<&'a ProductDefinitionId, Vec<&'a Tessellation>>,
     /// Todas as malhas soltas, com a definição (na ordem do IR).
     pub soltas: Vec<(&'a Tessellation, &'a ProductDefinitionId)>,
+    /// Malhas sem dono no IR (papel não estabelecido), na ordem do IR: montadas na raiz.
+    pub nao_estabelecidas: Vec<&'a Tessellation>,
     /// Definições de produto por identificador.
     pub definicoes: HashMap<&'a ProductDefinitionId, &'a ProductDefinition>,
     /// Ocorrências (instâncias) por identificador.
@@ -112,6 +117,7 @@ impl<'a> Indice<'a> {
         let mut malhas_de_definicao: HashMap<&ProductDefinitionId, Vec<&Tessellation>> =
             HashMap::new();
         let mut soltas = Vec::new();
+        let mut nao_estabelecidas = Vec::new();
         for malha in &ir.model.tessellations {
             match papel_da_malha(malha) {
                 Papel::Corpo(corpo) => malhas_do_corpo.entry(corpo).or_default().push(malha),
@@ -123,6 +129,7 @@ impl<'a> Indice<'a> {
                         .push(malha);
                     soltas.push((malha, definicao));
                 }
+                Papel::NaoEstabelecida => nao_estabelecidas.push(malha),
                 Papel::Ignorada(motivo) => *ignoradas.entry(motivo.to_string()).or_insert(0) += 1,
             }
         }
@@ -157,6 +164,7 @@ impl<'a> Indice<'a> {
             malhas_de_render,
             malhas_de_definicao,
             soltas,
+            nao_estabelecidas,
             definicoes: ir
                 .model
                 .product_definitions
@@ -255,7 +263,7 @@ fn papel_da_malha(malha: &Tessellation) -> Papel<'_> {
         Meshed::Presentation { .. } => {
             Papel::Ignorada("malha de apresentação (PMI), não é geometria")
         }
-        Meshed::Unresolved => Papel::Ignorada("malha de papel não estabelecido (ignorada)"),
+        Meshed::Unresolved => Papel::NaoEstabelecida,
     }
 }
 

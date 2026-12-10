@@ -103,6 +103,14 @@ pub fn percorrer<'a>(ir: &'a CadIr, indice: &Indice<'a>) -> Percurso<'a> {
         });
         na_raiz_malhas += 1;
     }
+    // D1: malha sem dono (`Meshed::Unresolved`, STEP AP242 só tesselado) é geometria solta na raiz.
+    for &malha in &indice.nao_estabelecidas {
+        caminhada.percurso.colocacoes.push(Colocacao {
+            alvo: Alvo::Malha(malha),
+            transformacao: None,
+        });
+        na_raiz_malhas += 1;
+    }
 
     let mut percurso = caminhada.percurso;
     if caminhada.suprimidas > 0 {

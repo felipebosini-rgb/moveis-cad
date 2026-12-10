@@ -506,6 +506,28 @@ mod testes {
         assert!(obs.contains("malha de render guardada x1"), "{obs}");
     }
 
+    /// D1: malha STEP sem dono (papel não estabelecido, `Meshed::Unresolved`) conta como malha
+    /// solta na raiz. Antes era descartada em silêncio (200 mm² viravam 50 mm² e "100%").
+    #[test]
+    fn malha_de_papel_nao_estabelecido_entra_na_raiz() {
+        let mut ir = cadmpeg_ir::examples::unit_cube().expect("cubo");
+        let (vertices, triangulos) = tetraedro();
+        ir.model.tessellations = vec![malha(
+            "teste:malha:sem-dono#ap242",
+            Meshed::Unresolved,
+            None,
+            vertices,
+            triangulos,
+        )];
+        let analise = analisar(&ir, Vec::new(), &Opcoes::default());
+        assert_eq!(analise.solidos, 2, "cubo + malha sem dono");
+        assert_eq!(analise.convertidos, 2, "motivos: {:?}", analise.motivos);
+        assert!(analise.motivos.is_empty(), "motivos: {:?}", analise.motivos);
+        assert_eq!(analise.objetos[1].triangulos.len(), 4, "a malha inteira");
+        let obs = analise.observacoes.join(" | ");
+        assert!(!obs.contains("ignorada"), "{obs}");
+    }
+
     /// DEFEITO-2: sem malha de render, o Brep é triangulado pelo tessellate (a rota do cubo).
     #[test]
     fn sem_malha_de_render_o_brep_e_triangulado() {

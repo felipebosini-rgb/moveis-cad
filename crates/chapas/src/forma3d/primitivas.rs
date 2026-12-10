@@ -14,6 +14,9 @@ pub type Triangulo = [Vetor; 3];
 /// tela e custa pouco em triângulos).
 pub const SEGMENTOS: usize = 12;
 
+/// Segmentos do cilindro no detalhe simplificado (a maquete): metade dos completos.
+pub const SEGMENTOS_SIMPLIFICADOS: usize = 6;
+
 /// Abaixo disto um vetor é tratado como nulo (sem direção).
 const NULO: f64 = 1e-9;
 

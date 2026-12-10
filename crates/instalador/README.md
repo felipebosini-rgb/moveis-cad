@@ -55,6 +55,10 @@ ordem importa: primeiro o pacote, depois o instalador.
    dentro da pasta, então não aponte para `target\release` inteiro (ali há arquivos de build que
    não fazem parte do programa). Crie uma pasta vazia e copie para ela o `axiordos-arq.exe` e os
    outros arquivos que o programa precisar (se houver). O `axiordos-arq.exe` é obrigatório.
+   **Licença da OpenSKP (leitura de .skp, MIT):** copie também `third_party\openskp\LICENSE` para a
+   pasta com o nome `LICENSE-OpenSKP.txt`. É ele que leva o aviso de copyright e o texto da licença
+   junto com o programa (a MIT exige isso nas cópias). Sem o arquivo, o empacotador recusa a pasta
+   e não gera o pacote.
 
 3. Gerar o pacote (use caminhos absolutos):
 
@@ -163,3 +167,11 @@ cargo clippy -p instalador --target x86_64-pc-windows-gnu --all-targets -- -D wa
 ```
 
 Os testes de `sistema_windows` (registro, associação, atalhos e COM) só rodam no Windows.
+
+## Pacote sem o leitor de .skp
+
+`cargo build --workspace --no-default-features` **não** desliga o leitor de .skp: o `render-cena`
+depende do `editor` com os padrões (`crates/render-cena/Cargo.toml`), e a feature `skp` volta a ligar
+no app. Para um programa sem o leitor, compile o app sozinho: `cargo build -p app --no-default-features`.
+Sem a feature, o filtro de arquivos não traz `.skp` e um .skp aberto dá o erro de programa sem o leitor.
+Esta é a pendência de unificação de features registrada na doc (`docs/leitor-skp-achados.md`).

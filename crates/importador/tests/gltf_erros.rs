@@ -4,6 +4,7 @@
 mod gltf_comum;
 use gltf_comum::*;
 
+use importador::cena::MedicaoIncompleta;
 use importador::gltf::ProblemaHierarquia;
 use serde_json::{Value, json};
 
@@ -238,17 +239,17 @@ fn buffer_diferente_de_zero_sem_uri_nao_tem_dados() {
 
 #[test]
 fn extensao_obrigatoria() {
+    // Draco tem mensagem própria; uma extensão obrigatória desconhecida continua recusada.
+    // (EXT_meshopt_compression e KHR_mesh_quantization agora são suportadas: ver
+    // gltf_meshopt.rs.)
     let mut doc = doc_valido();
     doc.raiz["extensionsRequired"] = json!(["KHR_draco_mesh_compression"]);
-    assert_eq!(
-        erro_de(&mut doc),
-        ErroGltf::ExtensaoObrigatoriaNaoSuportada("KHR_draco_mesh_compression".to_string())
-    );
+    assert_eq!(erro_de(&mut doc), ErroGltf::DracoNaoSuportado);
     let mut doc = doc_valido();
-    doc.raiz["extensionsRequired"] = json!(["EXT_meshopt_compression", "KHR_mesh_quantization"]);
+    doc.raiz["extensionsRequired"] = json!(["EXT_extensao_inexistente"]);
     assert_eq!(
         erro_de(&mut doc),
-        ErroGltf::ExtensaoObrigatoriaNaoSuportada("EXT_meshopt_compression".to_string())
+        ErroGltf::ExtensaoObrigatoriaNaoSuportada("EXT_extensao_inexistente".to_string())
     );
 }
 
@@ -715,20 +716,27 @@ fn limite_de_triangulos_lidos() {
 }
 
 #[test]
-fn limite_de_triangulos_medidos_conta_uma_vez_por_no() {
-    // Uma malha de 12 triângulos usada por 3 nós: 36 medições.
+fn limite_de_triangulos_medidos_e_orcamento_nao_erro() {
+    // Uma malha de 12 triângulos usada por 3 nós com a mesma matriz: a medição sai uma vez (as
+    // cópias saem do cache e não gastam orçamento). Com 12 cabe tudo; com 11 nada é medido, mas
+    // a leitura não dá erro: a cena traz a informação de que a medição ficou incompleta.
     let mut doc = Doc::novo();
     let m = doc.malha_caixa(600.0, 500.0, 18.0);
     let nos: Vec<usize> = (0..3).map(|_| doc.no(json!({"mesh": m}))).collect();
     doc.raizes(&nos);
     let bytes = doc.glb();
-    let ok = limites(|l| l.max_triangulos_medidos = 36);
-    assert!(com_limites(&bytes, ok).is_ok());
-    let apertado = limites(|l| l.max_triangulos_medidos = 35);
-    assert_eq!(limite(com_limites(&bytes, apertado).unwrap_err()), (36, 35));
-    // A malha lida uma vez (12) cabe no limite de lidos mais apertado.
-    let so_lidos = limites(|l| l.max_triangulos_lidos = 12);
-    assert!(com_limites(&bytes, so_lidos).is_ok());
+    let ok = com_limites(&bytes, limites(|l| l.max_triangulos_medidos = 12)).unwrap();
+    assert_eq!(ok.medicao_incompleta, None);
+    assert!(ok.nos.iter().all(|n| n.candidata.is_some()));
+    let apertado = com_limites(&bytes, limites(|l| l.max_triangulos_medidos = 11)).unwrap();
+    assert_eq!(
+        apertado.medicao_incompleta,
+        Some(MedicaoIncompleta {
+            nos_sem_medir: 3,
+            limite: 11,
+        })
+    );
+    assert!(apertado.nos.iter().all(|n| n.candidata.is_none()));
 }
 
 #[test]

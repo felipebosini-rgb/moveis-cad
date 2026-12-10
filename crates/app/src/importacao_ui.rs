@@ -245,12 +245,9 @@ impl TelaDeImportacao {
     /// Os avisos do importador e, depois de uma troca de unidade, os das escolhas que não se
     /// puderam manter.
     pub fn avisos(&self) -> Vec<String> {
-        self.importacao
-            .avisos()
-            .iter()
-            .chain(self.importacao.avisos_das_escolhas())
-            .cloned()
-            .collect()
+        let mut avisos = self.importacao.avisos();
+        avisos.extend(self.importacao.avisos_das_escolhas().iter().cloned());
+        avisos
     }
 
     /// Os nomes das unidades, na ordem de [`UNIDADES`].
@@ -276,7 +273,7 @@ impl TelaDeImportacao {
                 None => format!("{} mm por unidade", texto_mm(mm)),
             };
             return format!(
-                "Unidade: {valor}, padrão do Collada (o arquivo não diz a unidade). Confira o tamanho total."
+                "Unidade: {valor}, padrão do formato (o arquivo não diz a unidade). Confira o tamanho total."
             );
         }
         let nome = match self.importacao.nome_da_unidade() {
@@ -989,7 +986,7 @@ mod testes {
             "a tela não pode mostrar o seletor"
         );
         let texto = tela.texto_da_unidade_informada();
-        assert!(texto.contains("1 m, padrão do Collada"), "{texto}");
+        assert!(texto.contains("1 m, padrão do formato"), "{texto}");
         assert_eq!(tela.indice_da_unidade(), Some(2));
         assert!(tela.definir_unidade(0).is_err());
         assert_eq!(tela.indice_da_unidade(), Some(2));

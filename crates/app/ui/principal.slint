@@ -13,6 +13,7 @@ export { Exportacao, LinhaExportacao, EdicaoPerfil } from "exportacao.slint";
 import { TelaImportacao, ImportacaoUi, LinhaImpUi } from "importacao.slint";
 import { TelaCatalogo, CatalogoUi, LinhaCatUi } from "catalogo.slint";
 import { TelaInserir, InserirUi, CampoInserirUi } from "inserir.slint";
+import { TelaAcervo, TelaCreditos, AcervoUi, ItemAcervoUi, DetalheAcervoUi, CreditosUi, LinhaCreditoUi } from "acervo.slint";
 import { TelaElevacao } from "edicao_movel.slint";
 import {
     PranchaUi, LinhaPranchaUi, LinhaVistaUi, CampoCarimboUi, LinhaTabelaUi, LinhaPenaUi, LinhaMarcaUi,
@@ -28,7 +29,7 @@ import { PainelDoGaveteiro, GaveteiroUi, OpcaoGaveteiroUi, CampoGaveteiroUi, Fre
 // A tela de importação conversa com o Rust por esta global.
 export { CorrerUi, OpcaoCorrerUi, FolhaCorrerUi }
 export { GaveteiroUi, OpcaoGaveteiroUi, CampoGaveteiroUi, FrenteGaveteiroUi, MaterialGaveteiroUi, LinhaMedidasGaveteiroUi }
-export { PecaUi, OpcaoPecaUi, CampoPecaUi, InserirUi, CampoInserirUi, ImportacaoUi, LinhaImpUi, CatalogoUi, LinhaCatUi, MovelUi, BotaoMovelUi, LinhaMovelUi, SecaoMovelUi }
+export { PecaUi, OpcaoPecaUi, CampoPecaUi, InserirUi, CampoInserirUi, ImportacaoUi, LinhaImpUi, CatalogoUi, LinhaCatUi, AcervoUi, ItemAcervoUi, DetalheAcervoUi, CreditosUi, LinhaCreditoUi, MovelUi, BotaoMovelUi, LinhaMovelUi, SecaoMovelUi }
 export { PranchaUi, LinhaPranchaUi, LinhaVistaUi, CampoCarimboUi, LinhaTabelaUi, LinhaPenaUi, LinhaMarcaUi, LinhaCampoImportadoUi }
 
 export struct CampoUi {
@@ -310,6 +311,13 @@ export component Janela inherits Window {
     callback escolher-aba(int);
     callback alternar-divisao();
     callback importar();
+    callback cancelar-importacao();
+    // A importação lendo em segundo plano: o painel de progresso (com Cancelar) e o texto dele.
+    in-out property <bool> importando: false;
+    in-out property <string> texto-importando;
+    in-out property <float> fracao-importando: 0;
+    // O programa leva o leitor de .skp (feature `skp`): a tela Sobre credita a OpenSKP.
+    in-out property <bool> leitor-skp-presente: false;
     // Devolve o teclado à vista 3D (depois de fechar a tela de importação).
     public function focar-vista() {
         root.focar-area();
@@ -457,8 +465,10 @@ export component Janela inherits Window {
                         }
                         SeparadorMenu {}
                         ItemMenu {
-                            texto: "Importar modelo 3D… (glTF, OBJ, Collada, 3DS)";
-                            habilitado: !root.somente-leitura;
+                            texto: root.leitor-skp-presente
+                                ? "Importar modelo 3D… (glTF, OBJ, Collada, 3DS, SKP)"
+                                : "Importar modelo 3D… (glTF, OBJ, Collada, 3DS)";
+                            habilitado: !root.somente-leitura && !root.importando;
                             ativado => { root.importar(); }
                         }
                         SeparadorMenu {}
@@ -623,6 +633,7 @@ export component Janela inherits Window {
                         ItemMenu { texto: "Chapa avulsa"; atalho: "U"; habilitado: false; }
                         SeparadorMenu { }
                         ItemMenu { texto: "Catálogo da empresa…"; ativado => { CatalogoUi.abrir-tela(); } }
+                        ItemMenu { texto: "Acervo de materiais…"; ativado => { AcervoUi.abrir-tela(); } }
                     }
                     MenuCab {
                         titulo: "Fabricação";
@@ -2095,6 +2106,7 @@ export component Janela inherits Window {
     if ImportacaoUi.aberta: TelaImportacao { }
     if CatalogoUi.aberta: TelaCatalogo { }
     if InserirUi.aberta: TelaInserir { }
+    if AcervoUi.aberta: TelaAcervo { }
 
     // ---- diálogos da aba Prancha (nova prancha, exportar PDF, imprimir, tabelas de penas)
     if PranchaUi.nova-aberta: TelaNovaPrancha { }
@@ -2198,10 +2210,39 @@ export component Janela inherits Window {
         }
     }
 
+    // ---- importando um modelo em segundo plano: a janela segue respondendo; Cancelar pede a parada
+    if root.importando: Dialogo {
+        largura: 480px;
+        altura: 190px;
+        Text {
+            text: root.texto-importando;
+            font-size: 15px;
+            color: Paleta.texto;
+            wrap: word-wrap;
+        }
+        Rectangle {
+            height: 8px;
+            border-radius: 4px;
+            background: Paleta.campo;
+            Rectangle {
+                x: 0;
+                width: parent.width * root.fracao-importando;
+                height: parent.height;
+                border-radius: 4px;
+                background: Paleta.petroleo;
+            }
+        }
+        HorizontalLayout {
+            alignment: start;
+            Botao { texto: "Cancelar"; clicado => { root.cancelar-importacao(); } }
+        }
+    }
+
     // ---- sobre (o crédito ao Slint é exigência da licença royalty-free)
     if root.mostrar-sobre: Dialogo {
         largura: 480px;
-        altura: 440px;
+        // Com o leitor de .skp, a linha de crédito da OpenSKP e o AboutSlint pedem mais altura.
+        altura: root.leitor-skp-presente ? 480px : 440px;
         Text {
             text: "Axiordos Arq";
             font-family: Paleta.titulo;
@@ -2210,8 +2251,14 @@ export component Janela inherits Window {
             color: Paleta.petroleo;
         }
         Text {
-            text: "CAD de móveis sob medida. Esta etapa traz a vista 3D e a interface.";
+            text: "CAD de móveis sob medida.";
             font-size: 14px;
+            color: Paleta.texto-suave;
+            wrap: word-wrap;
+        }
+        if root.leitor-skp-presente: Text {
+            text: "Leitura de arquivos .skp pela biblioteca OpenSKP (Ahsan Mehmood), licença MIT.";
+            font-size: 13px;
             color: Paleta.texto-suave;
             wrap: word-wrap;
         }
@@ -2230,9 +2277,13 @@ export component Janela inherits Window {
         AboutSlint { }
         HorizontalLayout {
             alignment: start;
+            spacing: 8px;
+            Botao { texto: "Créditos do acervo"; clicado => { CreditosUi.abrir(); } }
             Botao { texto: "Fechar"; clicado => { root.mostrar-sobre = false; } }
         }
     }
+    // Os créditos ficam por cima do Sobre (a ordem no Slint é a de desenho).
+    if CreditosUi.aberta: TelaCreditos { }
 
     // ---- exportar imagem (Realista): tamanho e passes para a IA
     if root.imagem-dialogo: Dialogo {

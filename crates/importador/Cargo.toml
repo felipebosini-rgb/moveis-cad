@@ -10,3 +10,13 @@ description = "Importador de modelos 3D do Axiordos Arq: sugere quais peças sã
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["float_roundtrip"] }
 roxmltree = "0.21"
+
+# O ufbx (FBX) só nas plataformas nativas: no wasm32 a leitura de FBX devolve um erro claro.
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+ufbx = "=0.11.7"
+
+[dev-dependencies]
+# Codificador de referência do meshopt (versão fixa, aprovada para o PR 2). Só para os testes:
+# gera os arquivos comprimidos e serve de comparação (o que o C++ decodifica, o nosso decodifica
+# igual). O decodificador do crate é Rust puro, sem esta dependência.
+meshopt = "=0.7.0"

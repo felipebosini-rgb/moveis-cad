@@ -5,8 +5,8 @@
 
 mod comum;
 
-use chapas::forma3d::{TRIANGULOS_MAXIMOS, desenhar_ferragens};
-use chapas::pontos_de_partida::{balcao, gaveteiro};
+use chapas::forma3d::{Detalhe, TRIANGULOS_MAXIMOS, desenhar_ferragens};
+use chapas::pontos_de_partida::{aereo_basculante, balcao, gaveteiro, roupeiro_de_correr};
 use chapas::{IdsSequenciais, recalcular_movel};
 use comum::*;
 use modelo::*;
@@ -103,7 +103,7 @@ enum Esperado {
 }
 
 fn resumir(q: &Projeto) -> Resumo {
-    let d = desenhar_ferragens(q);
+    let d = desenhar_ferragens(q, Detalhe::Completo);
     Resumo {
         reservas: d.desenhos.iter().filter(|x| !x.desenhado).count(),
         vazios: d
@@ -118,8 +118,9 @@ fn resumir(q: &Projeto) -> Resumo {
                 .flatten()
                 .all(|c| c.is_finite())
         }),
+        // Por ferragem (`individuais`): o objeto "Ferragens internas" junta várias.
         max_triangulos: d
-            .desenhos
+            .individuais
             .iter()
             .map(|x| x.triangulos.len())
             .max()
@@ -423,6 +424,159 @@ fn forma_e_furos_hostis_nao_dao_panico_e_o_que_abre_fica_dentro_do_limite() {
 
     // 23 casos: os 23 da sonda do revisor (`sonda_pr7_json.rs`).
     assert_eq!(linhas.len(), 23, "os casos foram todos rodados");
+    let falhas: Vec<&String> = linhas.iter().filter(|l| l.starts_with(FALHA)).collect();
+    assert!(
+        falhas.is_empty(),
+        "{} caso(s) fora do esperado:\n{}",
+        falhas.len(),
+        falhas
+            .iter()
+            .map(|l| l.as_str())
+            .collect::<Vec<_>>()
+            .join("\n")
+    );
+}
+
+/// Projeto com a receita dada (um móvel do `chapas`) já gerado.
+fn com_receita(r: Receita) -> Projeto {
+    let mut p = projeto_com(Some(r));
+    let mut ids = IdsSequenciais::novo(INICIO_IDS);
+    recalcular_movel(&mut p, id(MOVEL), &mut ids).expect("recalcular");
+    p
+}
+
+#[test]
+fn largura_diametro_e_os_modelos_novos_com_forma_hostil_nao_dao_panico() {
+    let m = materiais_partida();
+    let f = ferragens_partida();
+    let aereo = com_receita(aereo_basculante(&m, &f));
+    let correr = com_receita(roupeiro_de_correr(&m, &f));
+    let mut de_parafuso = balcao(&m, &f);
+    de_parafuso.padrao.juncao = JuncaoCaixa::Parafuso;
+    let parafuso = com_receita(de_parafuso);
+
+    let trilho = item_por_regra(&correr, |r| matches!(r, RegraFuracao::Trilho(_)));
+    let pistao = item_por_regra(&aereo, |r| matches!(r, RegraFuracao::Pistao(_)));
+    let (fp, _) = ferragem_por_regra(&parafuso, |r| {
+        matches!(r, RegraFuracao::ParafusoMontagem(_))
+    });
+    let (ft, _) = ferragem_por_regra(&correr, |r| matches!(r, RegraFuracao::Trilho(_)));
+    let mut linhas = Vec::new();
+
+    // Largura do trilho (o perfil no sentido da profundidade do vão).
+    linhas.push(caso(
+        "trilho largura negativa",
+        &correr,
+        Esperado::Recusa,
+        |v| {
+            v["itens_ferragem"][&trilho]["forma"] = json!({"largura": -5});
+        },
+    ));
+    linhas.push(caso(
+        "trilho largura 1e12",
+        &correr,
+        Esperado::Recusa,
+        |v| {
+            v["itens_ferragem"][&trilho]["forma"] = json!({"largura": 1e12});
+        },
+    ));
+    linhas.push(caso(
+        "trilho largura texto",
+        &correr,
+        Esperado::Recusa,
+        |v| {
+            v["itens_ferragem"][&trilho]["forma"] = json!({"largura": "muito"});
+        },
+    ));
+    linhas.push(caso(
+        "trilho largura 2999",
+        &correr,
+        Esperado::Qualquer,
+        |v| {
+            v["itens_ferragem"][&trilho]["forma"] = json!({"largura": 2999});
+        },
+    ));
+    linhas.push(caso(
+        "trilho largura 0.0001",
+        &correr,
+        Esperado::Qualquer,
+        |v| {
+            v["itens_ferragem"][&trilho]["forma"] = json!({"largura": 0.0001, "altura": 0.0001});
+        },
+    ));
+    linhas.push(caso(
+        "trilho sem chapas",
+        &correr,
+        Esperado::Qualquer,
+        |v| {
+            v["ferragens"][&ft]["chapas"] = json!([]);
+        },
+    ));
+
+    // Diâmetro do pistão (o pino de articulação).
+    linhas.push(caso(
+        "pistão diâmetro negativo",
+        &aereo,
+        Esperado::Recusa,
+        |v| {
+            v["itens_ferragem"][&pistao]["forma"] = json!({"diametro": -3});
+        },
+    ));
+    linhas.push(caso(
+        "pistão diâmetro 1e12",
+        &aereo,
+        Esperado::Recusa,
+        |v| {
+            v["itens_ferragem"][&pistao]["forma"] = json!({"diametro": 1e12});
+        },
+    ));
+    linhas.push(caso(
+        "pistão diâmetro 2999",
+        &aereo,
+        Esperado::Qualquer,
+        |v| {
+            v["itens_ferragem"][&pistao]["forma"] = json!({"diametro": 2999});
+        },
+    ));
+    linhas.push(caso(
+        "pistão diâmetro 0.0001",
+        &aereo,
+        Esperado::Qualquer,
+        |v| {
+            v["itens_ferragem"][&pistao]["forma"] = json!({"diametro": 0.0001});
+        },
+    ));
+
+    // Parafuso de montagem (junção por parafuso).
+    linhas.push(caso(
+        "parafuso com chapa inexistente",
+        &parafuso,
+        Esperado::Recusa,
+        |v| {
+            v["ferragens"][&fp]["chapas"][0] = json!("00000000-0000-0000-0000-00000000dead");
+        },
+    ));
+    linhas.push(caso(
+        "parafuso com chapas invertidas",
+        &parafuso,
+        Esperado::Qualquer,
+        |v| {
+            v["ferragens"][&fp]["chapas"]
+                .as_array_mut()
+                .expect("chapas")
+                .reverse();
+        },
+    ));
+    linhas.push(caso(
+        "parafuso com chapas vazias",
+        &parafuso,
+        Esperado::Qualquer,
+        |v| {
+            v["ferragens"][&fp]["chapas"] = json!([]);
+        },
+    ));
+
+    assert_eq!(linhas.len(), 13, "os casos foram todos rodados");
     let falhas: Vec<&String> = linhas.iter().filter(|l| l.starts_with(FALHA)).collect();
     assert!(
         falhas.is_empty(),

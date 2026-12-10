@@ -39,6 +39,8 @@ pub enum ErroGltf {
     },
     /// O arquivo exige uma extensão que ainda não é suportada.
     ExtensaoObrigatoriaNaoSuportada(String),
+    /// A geometria está comprimida com `KHR_draco_mesh_compression`, ainda não suportado.
+    DracoNaoSuportado,
     /// O buffer é um arquivo ou dado externo (`uri`), ainda não suportado.
     BufferExternoNaoSuportado {
         /// Índice do buffer.
@@ -102,6 +104,8 @@ pub enum ErroGltf {
         /// Valor máximo permitido.
         maximo: u64,
     },
+    /// A leitura foi cancelada por quem pediu (veja [`crate::Acompanhamento`]).
+    Cancelado,
 }
 
 impl fmt::Display for ErroGltf {
@@ -135,6 +139,10 @@ impl fmt::Display for ErroGltf {
             Self::ExtensaoObrigatoriaNaoSuportada(nome) => write!(
                 f,
                 "O arquivo exige a extensão \"{nome}\", que ainda não é suportada."
+            ),
+            Self::DracoNaoSuportado => write!(
+                f,
+                "Arquivo comprimido com Draco, ainda não suportado; exporte sem Draco (ou com meshopt)."
             ),
             Self::BufferExternoNaoSuportado { buffer } => write!(
                 f,
@@ -186,6 +194,7 @@ impl fmt::Display for ErroGltf {
                 "O arquivo é grande ou complexo demais: {limite} chega a {valor}, e o máximo \
                  permitido é {maximo}."
             ),
+            Self::Cancelado => write!(f, "Importação cancelada."),
         }
     }
 }
@@ -224,6 +233,7 @@ impl From<ErroCena> for ErroGltf {
                 indice,
                 total,
             },
+            ErroCena::Cancelado => Self::Cancelado,
         }
     }
 }

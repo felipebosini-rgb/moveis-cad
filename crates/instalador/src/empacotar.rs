@@ -2,7 +2,8 @@
 //!
 //! O mesmo `validar_manifesto` do leitor confere o resultado, então o empacotador nunca gera um
 //! pacote que o instalador recusaria. Os arquivos do componente `programa` precisam incluir o
-//! `axiordos-arq.exe`.
+//! `axiordos-arq.exe` (confere o `validar_manifesto`) e o `LICENSE-OpenSKP.txt` (confere só este
+//! empacotador: pacotes antigos sem ele continuam sendo lidos pelo instalador).
 
 use std::io::{Cursor, Write};
 use std::path::{Path, PathBuf};
@@ -12,9 +13,13 @@ use zip::write::SimpleFileOptions;
 
 use crate::erro::{Codigo, Erro, Resultado};
 use crate::pacote::{
-    ArquivoDoPacote, Componente, FORMATO, Manifesto, NOME_MANIFESTO, PRODUTO, Pacote, sha256_hex,
-    validar_caminho_relativo, validar_manifesto,
+    ArquivoDoPacote, COMPONENTE_OBRIGATORIO, Componente, FORMATO, Manifesto, NOME_MANIFESTO,
+    PRODUTO, Pacote, sha256_hex, validar_caminho_relativo, validar_manifesto,
 };
+
+/// O arquivo com a licença MIT da OpenSKP (leitura de .skp), que vai junto do programa: a MIT pede
+/// o aviso de copyright e o texto nas cópias. A pasta do programa sem ele não vira pacote.
+pub const NOME_LICENCA_OPENSKP: &str = "LICENSE-OpenSKP.txt";
 
 /// Uma pasta de componente a empacotar.
 #[derive(Clone, Debug)]
@@ -38,6 +43,17 @@ pub fn empacotar(versao: &str, componentes: &[OrigemDeComponente]) -> Resultado<
         let mut encontrados = Vec::new();
         colher(&origem.pasta, &origem.pasta, &mut encontrados)?;
         encontrados.sort();
+        if origem.id == COMPONENTE_OBRIGATORIO
+            && !encontrados.iter().any(|r| r == NOME_LICENCA_OPENSKP)
+        {
+            return Err(Erro::new(
+                Codigo::PacoteInvalido,
+                format!(
+                    "a pasta do programa precisa ter {NOME_LICENCA_OPENSKP} (a licença MIT da OpenSKP, \
+                     leitura de .skp): copie third_party\\openskp\\LICENSE para ela com esse nome"
+                ),
+            ));
+        }
         for relativo in encontrados {
             let caminho = origem.pasta.join(relativo_no_disco(&relativo));
             let bytes = std::fs::read(&caminho).map_err(|e| Erro::arquivo(&caminho, &e))?;
@@ -136,4 +152,72 @@ fn colher(raiz: &Path, pasta: &Path, saida: &mut Vec<String>) -> Resultado<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod testes {
+    use super::*;
+    use crate::erro::Codigo;
+    use tempfile::TempDir;
+
+    /// Uma pasta de programa com o `axiordos-arq.exe` e, se `com_licenca`, o `LICENSE-OpenSKP.txt`.
+    fn pasta_do_programa(com_licenca: bool) -> TempDir {
+        let dir = TempDir::new().expect("pasta temporária");
+        std::fs::write(dir.path().join("axiordos-arq.exe"), b"EXE").unwrap();
+        if com_licenca {
+            std::fs::write(dir.path().join(NOME_LICENCA_OPENSKP), b"MIT").unwrap();
+        }
+        dir
+    }
+
+    fn origem(dir: &TempDir) -> Vec<OrigemDeComponente> {
+        vec![OrigemDeComponente {
+            id: COMPONENTE_OBRIGATORIO.to_string(),
+            obrigatorio: true,
+            pasta: dir.path().to_path_buf(),
+        }]
+    }
+
+    #[test]
+    fn pasta_do_programa_sem_licenca_openskp_nao_vira_pacote() {
+        let dir = pasta_do_programa(false);
+        let e = empacotar("1.0.0", &origem(&dir)).expect_err("devia recusar a pasta");
+        assert_eq!(e.codigo, Codigo::PacoteInvalido);
+        assert!(e.mensagem.contains(NOME_LICENCA_OPENSKP), "{}", e.mensagem);
+    }
+
+    #[test]
+    fn pasta_do_programa_com_licenca_openskp_leva_o_arquivo_no_pacote() {
+        let dir = pasta_do_programa(true);
+        let bytes = empacotar("1.0.0", &origem(&dir)).expect("devia empacotar");
+        let pacote = Pacote::abrir(bytes).expect("o pacote tem de abrir");
+        let programa = pacote
+            .manifesto
+            .componentes
+            .iter()
+            .find(|c| c.id == COMPONENTE_OBRIGATORIO)
+            .expect("componente programa");
+        assert!(
+            programa
+                .arquivos
+                .iter()
+                .any(|a| a.caminho == NOME_LICENCA_OPENSKP),
+            "a licença tem de estar no componente programa"
+        );
+    }
+
+    #[test]
+    fn componente_que_nao_e_o_programa_nao_precisa_da_licenca() {
+        // Só o `programa` carrega a licença; um componente opcional sem ela empacota normal.
+        let dir = pasta_do_programa(true);
+        let extra = TempDir::new().expect("pasta temporária");
+        std::fs::write(extra.path().join("dados.bin"), b"x").unwrap();
+        let mut componentes = origem(&dir);
+        componentes.push(OrigemDeComponente {
+            id: "cycles".to_string(),
+            obrigatorio: false,
+            pasta: extra.path().to_path_buf(),
+        });
+        assert!(empacotar("1.0.0", &componentes).is_ok());
+    }
 }

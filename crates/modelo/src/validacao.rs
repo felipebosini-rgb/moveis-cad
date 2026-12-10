@@ -26,8 +26,8 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use crate::ajuste::{Alvo, Mudanca, Valor};
 use crate::apresentacao::Desenho2D;
 use crate::catalogo::{
-    AparenciaMaterial, FixacaoTrilho, Material, PLANOS_MAXIMOS_DO_TRILHO, PLANOS_MINIMOS_DO_TRILHO,
-    PadraoMaterial, RegraFuracao, TabelaQuantidade, TipoMaterial,
+    AparenciaMaterial, FixacaoTrilho, Material, OrigemAcervo, PLANOS_MAXIMOS_DO_TRILHO,
+    PLANOS_MINIMOS_DO_TRILHO, PadraoMaterial, RegraFuracao, TabelaQuantidade, TipoMaterial,
 };
 use crate::chapa::Chapa;
 use crate::chave::{Chave, ChaveFerragem};
@@ -374,6 +374,61 @@ fn na_faixa(objeto: IdQualquer, campo: &str, valor: f64, minimo: f64, maximo: f6
     }
 }
 
+/// Licenças que o acervo aceita (as mesmas do pacote `acervo`).
+const LICENCAS_DO_ACERVO: [&str; 2] = ["CC0-1.0", "Apache-2.0"];
+/// Extensões de imagem aceitas para cor, relevo e rugosidade (minúsculas, como o `arquivo` grava).
+const EXTENSOES_DE_IMAGEM: [&str; 3] = ["png", "jpg", "jpeg"];
+
+/// Imagem do material (cor em `textura`, ou relevo e rugosidade em `mapas`): o recurso tem de
+/// existir e ser png, jpg ou jpeg. A referência inexistente sai como nos outros campos.
+fn imagem_do_material(
+    d: &Dados,
+    objeto: IdQualquer,
+    campo: &str,
+    id: Id<crate::malha::Recurso>,
+) -> R {
+    referencia(d, objeto, campo, id)?;
+    if let Some(recurso) = d.recursos.obter(id)
+        && !EXTENSOES_DE_IMAGEM.contains(&recurso.extensao.as_str())
+    {
+        return Err(Erro::RecursoNaoEImagem {
+            objeto,
+            campo: campo.to_owned(),
+            extensao: recurso.extensao.clone(),
+        });
+    }
+    Ok(())
+}
+
+/// Origem de uma aparência do acervo: id não vazio e de até 100 caracteres, revisão 1 ou mais, e
+/// licença CC0-1.0 ou Apache-2.0.
+fn origem_do_acervo(o: IdQualquer, origem: &OrigemAcervo) -> R {
+    let id_valido = !origem.id.is_empty() && origem.id.chars().count() <= 100;
+    if !id_valido {
+        return Err(Erro::TextoInvalido {
+            objeto: o,
+            campo: "aparencia.acervo.id".to_owned(),
+            motivo: "o id do item do acervo não pode ficar vazio nem passar de 100 caracteres",
+        });
+    }
+    if origem.revisao == 0 {
+        return Err(Erro::ForaDaFaixa {
+            objeto: o,
+            campo: "aparencia.acervo.revisao".to_owned(),
+            minimo: 1.0,
+            maximo: f64::from(u32::MAX),
+        });
+    }
+    if !LICENCAS_DO_ACERVO.contains(&origem.licenca.as_str()) {
+        return Err(Erro::TextoInvalido {
+            objeto: o,
+            campo: "aparencia.acervo.licenca".to_owned(),
+            motivo: "a licença do acervo precisa ser CC0-1.0 ou Apache-2.0",
+        });
+    }
+    Ok(())
+}
+
 /// Menor e maior tamanho físico (mm) aceitos para uma textura ou para a peça de um padrão: de
 /// 0,01 mm (rejunte fino) a 1000 m. O que passar disso não é uma medida de marcenaria.
 const TAMANHO_MIN_MM: f64 = 0.01;
@@ -397,6 +452,9 @@ fn tamanhos_fisicos(objeto: IdQualquer, campo: &str, valores: [f64; 2]) -> R {
 fn aparencia_do_material(o: IdQualquer, a: &AparenciaMaterial) -> R {
     if let Some(t) = a.tamanho_mm {
         tamanhos_fisicos(o, "aparencia.tamanho_mm", t)?;
+    }
+    if let Some(origem) = &a.acervo {
+        origem_do_acervo(o, origem)?;
     }
     for (campo, valor) in [
         ("aparencia.rugosidade", a.rugosidade),
@@ -490,6 +548,8 @@ fn forma_da_ferragem(o: IdQualquer, forma: &crate::FormaFerragem) -> R {
         ("comprimento_braco", forma.comprimento_braco),
         ("altura", forma.altura),
         ("espessura", forma.espessura),
+        ("largura", forma.largura),
+        ("diametro", forma.diametro),
     ];
     for (nome, valor) in medidas {
         if let Some(valor) = valor {
@@ -1929,10 +1989,18 @@ impl Validador<'_> {
                 TipoMaterial::Outro => {}
             }
             if let Some(textura) = m.textura {
-                referencia(d, o, "textura", textura)?;
+                imagem_do_material(d, o, "textura", textura)?;
             }
             if let Some(aparencia) = &m.aparencia {
                 aparencia_do_material(o, aparencia)?;
+                if let Some(mapas) = &aparencia.mapas {
+                    if let Some(relevo) = mapas.relevo {
+                        imagem_do_material(d, o, "aparencia.mapas.relevo", relevo)?;
+                    }
+                    if let Some(rugosidade) = mapas.rugosidade {
+                        imagem_do_material(d, o, "aparencia.mapas.rugosidade", rugosidade)?;
+                    }
+                }
             }
         }
         Ok(())

@@ -8,6 +8,8 @@ publish.workspace = true
 
 [dependencies]
 modelo.workspace = true
+# Pacote interno do acervo (só leitura): as imagens dos materiais do acervo.
+acervo = { path = "../acervo" }
 chapas.workspace = true
 importador.workspace = true
 catalogo.workspace = true
@@ -16,7 +18,17 @@ cad2d.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
+# Leitor de .skp (SketchUp). Atrás da feature `skp`, ligada por padrão: o parecer jurídico sobre a
+# engenharia reversa vem antes de vender com o leitor ligado (ver `docs/leitor-skp-licencas.md`).
+leitor_skp = { workspace = true, optional = true }
+
+[features]
+default = ["skp"]
+# Lê arquivos .skp (pelo `leitor_skp`). Sem ela, um .skp dá o erro "compilado sem o leitor de .skp".
+skp = ["dep:leitor_skp"]
 
 [dev-dependencies]
 # Só no teste de GPU das imagens de comparação (`tests/imagens_maquete.rs`).
 pollster.workspace = true
+# Só nos testes do .skp: gera um .skp pequeno em memória (o escritor da OpenSKP).
+openskp.workspace = true

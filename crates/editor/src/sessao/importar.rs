@@ -5,7 +5,7 @@ use std::cell::RefCell;
 use std::collections::BTreeMap;
 
 use importador::recursos::{ErroRecurso, Recursos};
-use importador::{ErroImportacao, Formato, Opcoes, ler_bytes};
+use importador::{Acompanhamento, ErroImportacao, Formato};
 use modelo::{
     Ambiente, Chapa, Fitas, Id, Medida, Movel, ObjetoMalha, Origem, PadraoConstrutivo, Papel,
     ParteDaMalha, Recurso, Transformacao,
@@ -15,8 +15,9 @@ use vista3d::ChaveCena;
 use super::{ArquivosDoRecurso, ErroImportar, Sessao, extensao_do_formato};
 use crate::importacao::{
     ComoEntra, Importacao, LimitesDeEspessura, PedidoDeMaterial, ResultadoDaImportacao,
-    materiais_provisorios,
+    materiais_provisorios, opcoes_de_leitura,
 };
+use crate::leitura_de_modelo;
 use crate::recurso_arquivo::hash_sha256;
 use crate::selecao::Item;
 
@@ -39,6 +40,78 @@ impl Recursos for Registrador<'_> {
         Ok(bytes)
     }
 }
+
+/// O pedido de uma importação, sem a sessão: é `Send`, então a leitura e a medição podem rodar
+/// numa thread de trabalho. Vem de [`Sessao::pedido_de_importacao`].
+pub struct PedidoDeImportacao {
+    limites: LimitesDeEspessura,
+}
+
+impl PedidoDeImportacao {
+    /// Lê e mede o modelo de `bytes`, como [`Sessao::preparar_importacao`], mas sem a sessão.
+    /// `nome_arquivo` dá o formato (pela extensão, ou pelo conteúdo) e o nome da decoração;
+    /// `recursos` dá os arquivos externos; `acomp` mostra o progresso e cancela a leitura
+    /// (cancelada, dá [`ErroImportacao::Cancelado`]).
+    pub fn preparar(
+        self,
+        bytes: &[u8],
+        nome_arquivo: &str,
+        recursos: &dyn Recursos,
+        acomp: &Acompanhamento,
+    ) -> Result<Importacao, ErroImportar> {
+        let caminho = std::path::Path::new(nome_arquivo);
+        let extensao = caminho.extension().and_then(|e| e.to_str());
+        let formato = Formato::detectar(extensao, bytes).ok_or_else(|| {
+            ErroImportar::Arquivo(ErroImportacao::FormatoDesconhecido {
+                extensao: extensao.map(str::to_string),
+            })
+        })?;
+        let registrador = Registrador {
+            interno: recursos,
+            lidos: RefCell::new(BTreeMap::new()),
+        };
+        // A importação pela tela não tem prazo para o .skp: quem a pede pode cancelar (o `acomp`), e
+        // a leitura de um .skp grande é o trabalho todo.
+        let cena = leitura_de_modelo::ler_com_prazo(
+            formato,
+            bytes,
+            &registrador,
+            &opcoes_de_leitura(formato, None),
+            acomp,
+            std::time::Duration::MAX,
+        )
+        .map_err(ErroImportar::Arquivo)?;
+        let arquivos = ArquivosDoRecurso {
+            nome_arquivo: caminho.file_name().map_or_else(
+                || nome_arquivo.to_string(),
+                |n| n.to_string_lossy().into_owned(),
+            ),
+            extensao_do_formato: extensao_do_formato(formato).to_string(),
+            principal: bytes.to_vec(),
+            externos: registrador.lidos.into_inner(),
+        };
+        let nome = caminho
+            .file_stem()
+            .and_then(|n| n.to_str())
+            .filter(|n| !n.is_empty())
+            .unwrap_or("Decoração")
+            .to_string();
+        Ok(Importacao::nova(
+            arquivos,
+            nome,
+            formato,
+            cena,
+            self.limites,
+        ))
+    }
+}
+
+/// Verificação de compilação (em toda build): a importação e o pedido podem ir para outra thread.
+const _: fn() = || {
+    fn exige_send<T: Send>() {}
+    exige_send::<Importacao>();
+    exige_send::<PedidoDeImportacao>();
+};
 
 impl Sessao {
     /// O padrão construtivo da empresa. Por enquanto vale [`PadraoConstrutivo::default`]; a
@@ -68,55 +141,28 @@ impl Sessao {
         nome_arquivo: &str,
         recursos: &dyn Recursos,
     ) -> Result<Importacao, ErroImportar> {
-        let resultado = self.preparar_sem_mensagem(bytes, nome_arquivo, recursos);
+        let resultado = self.pedido_de_importacao().and_then(|pedido| {
+            pedido.preparar(bytes, nome_arquivo, recursos, &Acompanhamento::default())
+        });
         if let Err(e) = &resultado {
             self.mensagem = format!("Não foi possível importar {nome_arquivo}: {e}");
         }
         resultado
     }
 
-    fn preparar_sem_mensagem(
-        &self,
-        bytes: &[u8],
-        nome_arquivo: &str,
-        recursos: &dyn Recursos,
-    ) -> Result<Importacao, ErroImportar> {
+    /// O que a preparação de uma importação precisa da sessão, copiado: o [`PedidoDeImportacao`]
+    /// roda fora da sessão (por exemplo, numa thread de trabalho enquanto a tela segue
+    /// respondendo). Em sessão somente leitura, dá [`ErroImportar::SomenteLeitura`].
+    pub fn pedido_de_importacao(&self) -> Result<PedidoDeImportacao, ErroImportar> {
         if self.somente_leitura {
             return Err(ErroImportar::SomenteLeitura);
         }
-        let caminho = std::path::Path::new(nome_arquivo);
-        let extensao = caminho.extension().and_then(|e| e.to_str());
-        let formato = Formato::detectar(extensao, bytes).ok_or_else(|| {
-            ErroImportar::Arquivo(ErroImportacao::FormatoDesconhecido {
-                extensao: extensao.map(str::to_string),
-            })
-        })?;
-        let registrador = Registrador {
-            interno: recursos,
-            lidos: RefCell::new(BTreeMap::new()),
-        };
-        let cena = ler_bytes(formato, bytes, &registrador, &Opcoes::default())
-            .map_err(ErroImportar::Arquivo)?;
-        let arquivos = ArquivosDoRecurso {
-            nome_arquivo: caminho.file_name().map_or_else(
-                || nome_arquivo.to_string(),
-                |n| n.to_string_lossy().into_owned(),
-            ),
-            extensao_do_formato: extensao_do_formato(formato).to_string(),
-            principal: bytes.to_vec(),
-            externos: registrador.lidos.into_inner(),
-        };
-        let nome = caminho
-            .file_stem()
-            .and_then(|n| n.to_str())
-            .filter(|n| !n.is_empty())
-            .unwrap_or("Decoração")
-            .to_string();
-        let limites = LimitesDeEspessura {
-            minima: self.padrao_da_empresa.limites.espessura_minima_chapa,
-            maxima: self.padrao_da_empresa.limites.espessura_maxima_chapa,
-        };
-        Ok(Importacao::nova(arquivos, nome, formato, cena, limites))
+        Ok(PedidoDeImportacao {
+            limites: LimitesDeEspessura {
+                minima: self.padrao_da_empresa.limites.espessura_minima_chapa,
+                maxima: self.padrao_da_empresa.limites.espessura_maxima_chapa,
+            },
+        })
     }
 
     /// Importa um modelo 3D como decoração: atalho de [`Sessao::preparar_importacao`] seguido
@@ -346,8 +392,7 @@ impl Sessao {
                 Ok((resultado, recurso_da_decoracao))
             })
             .map_err(ErroImportar::Projeto)?;
-        self.registrar_aplicado(&registro);
-        self.historico.registrar(registro);
+        self.registrar_passo(registro);
         if let Some(recurso) = recurso {
             // Mesmo hash e mesma unidade = mesmo conteúdo: a cena lida é a mesma, e a que já
             // está na sessão (talvez a que o refazer vai reinserir) fica como está.

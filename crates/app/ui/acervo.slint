@@ -1,0 +1,590 @@
+// Tela do acervo de materiais (CC0-1.0 e Apache-2.0): abas por categoria, busca, grade de miniaturas,
+// o item escolhido e "Aplicar às peças selecionadas"; e os créditos do acervo (a partir do Sobre).
+// A lógica mora em `acervo_tela.rs` e a ligação em `acervo_ui.rs`; aqui só se desenha.
+
+import { Paleta, Botao, Dialogo, RotuloGrupo, Aba, CampoLeitura } from "estilo.slint";
+
+export struct ItemAcervoUi {
+    id: string,
+    nome: string,
+    detalhe: string,
+    miniatura: image,
+    tem-miniatura: bool,
+    linha: int,
+    coluna: int,
+    selecionado: bool,
+}
+
+export struct DetalheAcervoUi {
+    nome: string,
+    fonte: string,
+    url: string,
+    autor: string,
+    licenca: string,
+    tamanho: string,
+}
+
+export struct LinhaCreditoUi {
+    nome: string,
+    fonte: string,
+    autor: string,
+    licenca: string,
+    url: string,
+    tem-aviso: bool,
+    // Índice do aviso em `CreditosUi.titulos` (-1 quando o item não tem aviso).
+    aviso-indice: int,
+}
+
+export global AcervoUi {
+    in property <bool> aberta: false;
+    in property <bool> instalado: true;
+    // Por que o acervo não abriu (vazio quando não há motivo a dizer), e o título desse quadro.
+    in property <string> motivo;
+    in property <string> titulo-sem-acervo;
+    in property <[string]> abas;
+    in property <int> aba-atual: 0;
+    in-out property <string> busca;
+    in property <[ItemAcervoUi]> itens;
+    in property <string> resumo;
+    // Resultado da última ação e avisos (a barra de baixo da tela).
+    in property <string> mensagem;
+    in property <bool> mensagem-aviso: false;
+    in property <bool> tem-detalhe: false;
+    in property <DetalheAcervoUi> detalhe;
+    // Há peças selecionadas: sem elas, o botão fica desligado.
+    in property <bool> pode-aplicar: false;
+    // O que a troca de aparência muda: um texto por material, com as peças que ele tem.
+    in property <[string]> linhas-aplicar;
+    // A nota sob o botão "Aplicar": o que sai com a aparência antiga (padrão e reflexo).
+    in property <string> nota-da-troca;
+
+    callback abrir-tela();
+    callback fechar();
+    callback escolher-aba(int);
+    callback buscar(string);
+    callback escolher-item(string);
+    callback aplicar();
+    // Cada fechamento dos créditos soma um: a tela do acervo devolve o foco quando ele muda.
+    in-out property <int> pedidos-de-foco: 0;
+}
+
+export global CreditosUi {
+    in property <bool> aberta: false;
+    in property <bool> instalado: true;
+    in property <string> motivo;
+    // A linha geral: as fontes que o manifesto tem, com a licença.
+    in property <string> fontes;
+    in property <[LinhaCreditoUi]> linhas;
+    // Os textos integrais: CC0-1.0, Apache-2.0 e cada aviso.
+    in property <[string]> titulos;
+    in property <int> texto-atual: 0;
+    in property <string> texto;
+
+    callback abrir();
+    callback fechar();
+    callback escolher-texto(int);
+}
+
+// Uma aba da tela do acervo: do tamanho do rótulo (não estica), com a cor de fundo quando é a ativa.
+// Compacta de propósito: dez abas precisam caber na largura do diálogo (1080 px menos as margens).
+component AbaDoAcervo inherits Rectangle {
+    in property <string> texto;
+    in property <bool> ativa: false;
+    callback clicado();
+    preferred-width: linha.preferred-width;
+    min-width: self.preferred-width;
+    height: 44px;
+    background: root.ativa ? Paleta.papel : transparent;
+    accessible-role: tab;
+    accessible-label: root.texto;
+    linha := HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 12px;
+        Text {
+            text: root.texto;
+            font-family: Paleta.sans;
+            font-size: 14px;
+            font-weight: root.ativa ? 600 : 500;
+            color: root.ativa || area.has-hover ? Paleta.petroleo : Paleta.rotulo;
+            vertical-alignment: center;
+        }
+    }
+    area := TouchArea {
+        mouse-cursor: MouseCursor.pointer;
+        clicked => { root.clicado(); }
+    }
+}
+
+// Um cartão da grade: a miniatura (ou um quadro cinza) e o nome.
+component CartaoAcervo inherits Rectangle {
+    in property <ItemAcervoUi> item;
+    callback clicado();
+    width: 150px;
+    height: 176px;
+    border-radius: 6px;
+    border-width: root.item.selecionado ? 2px : 1px;
+    border-color: root.item.selecionado ? Paleta.petroleo : Paleta.borda;
+    background: root.item.selecionado ? Paleta.hover : (area.has-hover ? Paleta.campo : Paleta.papel);
+    VerticalLayout {
+        padding: 8px;
+        spacing: 6px;
+        Rectangle {
+            height: 112px;
+            border-radius: 4px;
+            clip: true;
+            background: #d9d2c4;
+            Image {
+                width: parent.width;
+                height: parent.height;
+                source: root.item.miniatura;
+                image-fit: contain;
+                visible: root.item.tem-miniatura;
+            }
+        }
+        Text {
+            text: root.item.nome;
+            font-family: Paleta.sans;
+            font-size: 13px;
+            font-weight: 500;
+            color: Paleta.texto;
+            overflow: elide;
+        }
+        Text {
+            text: root.item.detalhe;
+            font-family: Paleta.sans;
+            font-size: 11px;
+            color: Paleta.texto-suave;
+            overflow: elide;
+        }
+    }
+    area := TouchArea {
+        mouse-cursor: MouseCursor.pointer;
+        clicked => { root.clicado(); }
+    }
+}
+
+export component TelaAcervo inherits Dialogo {
+    largura: 1080px;
+    // 800 px: o painel do item, com as linhas de aplicar, o botão e a nota, cabe sem rolar.
+    altura: 800px;
+    // Os créditos abertos daqui levam o foco; quando fecham, ele volta para a tela do acervo.
+    property <int> pedido-de-foco: AcervoUi.pedidos-de-foco;
+    changed pedido-de-foco => { esc.focus(); }
+
+    esc := FocusScope {
+        height: root.altura-util;
+        init => { self.focus(); }
+        key-pressed(ev) => {
+            if (ev.text == Key.Escape) {
+                AcervoUi.fechar();
+                return accept;
+            }
+            reject
+        }
+        VerticalLayout {
+            spacing: 12px;
+
+            // ---- cabeçalho: o título, a contagem, a busca (sempre à vista) e os botões
+            HorizontalLayout {
+                spacing: 12px;
+                VerticalLayout {
+                    spacing: 2px;
+                    horizontal-stretch: 1;
+                    Text {
+                        text: "Acervo de materiais";
+                        font-family: Paleta.titulo;
+                        font-size: 22px;
+                        font-weight: 600;
+                        color: Paleta.petroleo;
+                    }
+                    Text {
+                        text: "Aplicar muda só a aparência: medida, código, preço, fita e fabricação não mudam.";
+                        font-family: Paleta.sans;
+                        font-size: 13px;
+                        color: Paleta.texto-suave;
+                        wrap: word-wrap;
+                    }
+                    Text {
+                        text: AcervoUi.resumo;
+                        font-family: Paleta.mono;
+                        font-size: 12px;
+                        color: Paleta.texto-suave;
+                    }
+                }
+                if AcervoUi.instalado: VerticalLayout {
+                    alignment: center;
+                    Rectangle {
+                        width: 240px;
+                        height: 34px;
+                        border-width: 1px;
+                        border-radius: 6px;
+                        border-color: busca-entrada.has-focus ? Paleta.petroleo : Paleta.borda;
+                        background: Paleta.campo;
+                        Text {
+                            x: 8px;
+                            text: "Buscar pelo nome";
+                            visible: busca-entrada.text == "";
+                            vertical-alignment: center;
+                            color: Paleta.rotulo;
+                            font-family: Paleta.sans;
+                            font-size: 13px;
+                        }
+                        busca-entrada := TextInput {
+                            x: 8px;
+                            width: parent.width - 16px;
+                            height: parent.height;
+                            single-line: true;
+                            font-family: Paleta.sans;
+                            font-size: 14px;
+                            color: Paleta.texto;
+                            vertical-alignment: center;
+                            text <=> AcervoUi.busca;
+                            edited => { AcervoUi.buscar(self.text); }
+                        }
+                    }
+                }
+                Botao {
+                    texto: "Créditos do acervo";
+                    altura: 40px;
+                    clicado => { CreditosUi.abrir(); }
+                }
+                Botao {
+                    texto: "Fechar";
+                    altura: 40px;
+                    clicado => { AcervoUi.fechar(); }
+                }
+            }
+
+            // ---- sem acervo: a tela diz por quê
+            if !AcervoUi.instalado: Rectangle {
+                vertical-stretch: 1;
+                border-radius: 8px;
+                border-width: 1px;
+                border-color: Paleta.borda;
+                background: Paleta.creme;
+                VerticalLayout {
+                    padding: 24px;
+                    spacing: 8px;
+                    alignment: start;
+                    Text {
+                        text: AcervoUi.titulo-sem-acervo;
+                        font-family: Paleta.titulo;
+                        font-size: 18px;
+                        font-weight: 600;
+                        color: Paleta.petroleo;
+                    }
+                    Text {
+                        text: AcervoUi.motivo;
+                        font-family: Paleta.sans;
+                        font-size: 14px;
+                        color: Paleta.texto-suave;
+                        wrap: word-wrap;
+                    }
+                }
+            }
+
+            // ---- abas (só elas nesta linha: a busca está no cabeçalho); sem esticar, cabem no diálogo
+            if AcervoUi.instalado: HorizontalLayout {
+                spacing: 2px;
+                height: 44px;
+                alignment: start;
+                for rotulo[i] in AcervoUi.abas: AbaDoAcervo {
+                    texto: rotulo;
+                    ativa: i == AcervoUi.aba-atual;
+                    clicado => { AcervoUi.escolher-aba(i); }
+                }
+            }
+
+            // ---- grade e o item escolhido
+            if AcervoUi.instalado: HorizontalLayout {
+                spacing: 12px;
+                vertical-stretch: 1;
+                Rectangle {
+                    horizontal-stretch: 1;
+                    border-radius: 8px;
+                    border-width: 1px;
+                    border-color: Paleta.borda;
+                    clip: true;
+                    if AcervoUi.itens.length == 0: Text {
+                        x: 16px;
+                        y: 16px;
+                        text: AcervoUi.busca == "" ? "Nenhum item nesta aba." : "Nenhum item com esse nome nesta aba.";
+                        font-family: Paleta.sans;
+                        font-size: 13px;
+                        color: Paleta.texto-suave;
+                    }
+                    Flickable {
+                        x: 0px;
+                        y: 0px;
+                        width: parent.width;
+                        height: parent.height;
+                        content-height: grade.preferred-height + 16px;
+                        grade := GridLayout {
+                            x: 8px;
+                            y: 8px;
+                            spacing: 10px;
+                            for item in AcervoUi.itens: CartaoAcervo {
+                                item: item;
+                                row: item.linha;
+                                col: item.coluna;
+                                clicado => { AcervoUi.escolher-item(item.id); }
+                            }
+                        }
+                    }
+                }
+                Rectangle {
+                    width: 300px;
+                    border-radius: 8px;
+                    border-width: 1px;
+                    border-color: Paleta.borda;
+                    background: Paleta.creme;
+                    clip: true;
+                    // Rolável: o detalhe e as linhas de aplicação podem passar da altura do diálogo.
+                    Flickable {
+                        x: 0px;
+                        y: 0px;
+                        width: parent.width;
+                        height: parent.height;
+                        content-height: detalhe.preferred-height + 28px;
+                        detalhe := VerticalLayout {
+                        x: 14px;
+                        y: 14px;
+                        width: parent.width - 28px;
+                        spacing: 8px;
+                        alignment: start;
+                        if !AcervoUi.tem-detalhe: Text {
+                            text: "Escolha um item da grade para ver o crédito e aplicar às peças.";
+                            font-family: Paleta.sans;
+                            font-size: 13px;
+                            color: Paleta.texto-suave;
+                            wrap: word-wrap;
+                        }
+                        if AcervoUi.tem-detalhe: Text {
+                            text: AcervoUi.detalhe.nome;
+                            font-family: Paleta.titulo;
+                            font-size: 18px;
+                            font-weight: 600;
+                            color: Paleta.petroleo;
+                            wrap: word-wrap;
+                        }
+                        if AcervoUi.tem-detalhe: CampoLeitura { rotulo: "Fonte"; valor: AcervoUi.detalhe.fonte; }
+                        if AcervoUi.tem-detalhe: CampoLeitura { rotulo: "Autor"; valor: AcervoUi.detalhe.autor; }
+                        if AcervoUi.tem-detalhe: CampoLeitura { rotulo: "Licença"; valor: AcervoUi.detalhe.licenca; }
+                        if AcervoUi.tem-detalhe: CampoLeitura { rotulo: "Tamanho físico"; valor: AcervoUi.detalhe.tamanho; }
+                        // O link da fonte: texto que a pessoa pode selecionar e copiar.
+                        if AcervoUi.tem-detalhe: TextInput {
+                            read-only: true;
+                            // Quebra a URL longa em mais de uma linha (sem espaços, ela não cabe numa só).
+                            wrap: char-wrap;
+                            text: AcervoUi.detalhe.url;
+                            font-family: Paleta.mono;
+                            font-size: 12px;
+                            color: Paleta.petroleo;
+                        }
+                        // O bloco de aplicar só existe com um item escolhido (sem ele, não há o que aplicar).
+                        if AcervoUi.tem-detalhe: Rectangle { height: 8px; }
+                        if AcervoUi.tem-detalhe: VerticalLayout {
+                            spacing: 8px;
+                            RotuloGrupo { text: "APLICAR ÀS PEÇAS SELECIONADAS"; font-size: 11px; }
+                            for linha in AcervoUi.linhas-aplicar: Text {
+                                text: linha;
+                                font-family: Paleta.sans;
+                                font-size: 13px;
+                                color: Paleta.texto;
+                                wrap: word-wrap;
+                            }
+                            Botao {
+                                texto: "Aplicar às peças selecionadas";
+                                habilitado: AcervoUi.pode-aplicar;
+                                clicado => { AcervoUi.aplicar(); }
+                            }
+                            Text {
+                                text: AcervoUi.nota-da-troca;
+                                font-family: Paleta.sans;
+                                font-size: 12px;
+                                color: Paleta.texto-suave;
+                                wrap: word-wrap;
+                            }
+                            if !AcervoUi.pode-aplicar: Text {
+                                text: "Selecione as peças no 3D ou na Planta para aplicar.";
+                                font-family: Paleta.sans;
+                                font-size: 12px;
+                                color: Paleta.texto-suave;
+                                wrap: word-wrap;
+                            }
+                        }
+                        }
+                    }
+                }
+            }
+
+            // ---- barra de status: resultado e avisos
+            if AcervoUi.mensagem != "": Rectangle {
+                border-radius: 6px;
+                border-width: 1px;
+                border-color: AcervoUi.mensagem-aviso ? Paleta.ambar-borda : Paleta.borda;
+                background: AcervoUi.mensagem-aviso ? Paleta.ambar-fundo : Paleta.creme;
+                height: barra.preferred-height + 16px;
+                barra := Text {
+                    x: 10px;
+                    y: 8px;
+                    width: parent.width - 20px;
+                    text: AcervoUi.mensagem;
+                    font-family: Paleta.sans;
+                    font-size: 13px;
+                    color: AcervoUi.mensagem-aviso ? Paleta.ambar-texto : Paleta.texto;
+                    wrap: word-wrap;
+                }
+            }
+        }
+    }
+}
+
+// Créditos do acervo: a lista de todos os itens (fonte, autor, licença e url), e os textos integrais
+// da licença e dos avisos, um de cada vez.
+export component TelaCreditos inherits Dialogo {
+    largura: 900px;
+    altura: 660px;
+
+    esc := FocusScope {
+        height: root.altura-util;
+        init => { self.focus(); }
+        key-pressed(ev) => {
+            if (ev.text == Key.Escape) {
+                CreditosUi.fechar();
+                AcervoUi.pedidos-de-foco += 1;
+                return accept;
+            }
+            reject
+        }
+        VerticalLayout {
+            spacing: 10px;
+
+            HorizontalLayout {
+                spacing: 12px;
+                VerticalLayout {
+                    spacing: 2px;
+                    horizontal-stretch: 1;
+                    Text {
+                        text: "Créditos do acervo";
+                        font-family: Paleta.titulo;
+                        font-size: 22px;
+                        font-weight: 600;
+                        color: Paleta.petroleo;
+                    }
+                    Text {
+                        text: CreditosUi.fontes;
+                        font-family: Paleta.sans;
+                        font-size: 13px;
+                        color: Paleta.texto-suave;
+                        wrap: word-wrap;
+                    }
+                }
+                Botao {
+                    texto: "Fechar";
+                    altura: 40px;
+                    clicado => { CreditosUi.fechar(); AcervoUi.pedidos-de-foco += 1; }
+                }
+            }
+
+            if !CreditosUi.instalado: Text {
+                text: "O acervo não está instalado." + (CreditosUi.motivo == "" ? "" : " " + CreditosUi.motivo);
+                font-family: Paleta.sans;
+                font-size: 14px;
+                color: Paleta.texto-suave;
+                wrap: word-wrap;
+            }
+
+            // ---- a lista de todos os itens do manifesto
+            if CreditosUi.instalado: Rectangle {
+                vertical-stretch: 1;
+                border-radius: 8px;
+                border-width: 1px;
+                border-color: Paleta.borda;
+                clip: true;
+                Flickable {
+                    width: parent.width;
+                    height: parent.height;
+                    content-height: lista.preferred-height + 16px;
+                    lista := VerticalLayout {
+                        x: 12px;
+                        y: 8px;
+                        width: parent.width - 24px;
+                        spacing: 8px;
+                        alignment: start;
+                        for linha in CreditosUi.linhas: VerticalLayout {
+                            spacing: 2px;
+                            Text {
+                                text: linha.nome;
+                                font-family: Paleta.sans;
+                                font-size: 14px;
+                                font-weight: 600;
+                                color: Paleta.texto;
+                                wrap: word-wrap;
+                            }
+                            TextInput {
+                                read-only: true;
+                                single-line: true;
+                                text: "Fonte: " + linha.fonte + " · Autor: " + linha.autor + " · Licença: " + linha.licenca;
+                                font-family: Paleta.sans;
+                                font-size: 12px;
+                                color: Paleta.texto-suave;
+                            }
+                            TextInput {
+                                read-only: true;
+                                single-line: true;
+                                text: linha.url;
+                                font-family: Paleta.mono;
+                                font-size: 12px;
+                                color: Paleta.petroleo;
+                            }
+                            if linha.tem-aviso: Botao {
+                                texto: "Ver o aviso deste item";
+                                altura: 30px;
+                                clicado => { CreditosUi.escolher-texto(linha.aviso-indice); }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // ---- os textos integrais
+            if CreditosUi.instalado: RotuloGrupo { text: "TEXTOS DE LICENÇA E AVISOS"; font-size: 11px; }
+            if CreditosUi.instalado: HorizontalLayout {
+                spacing: 6px;
+                height: 36px;
+                for titulo[i] in CreditosUi.titulos: Botao {
+                    texto: titulo;
+                    altura: 36px;
+                    ativo: i == CreditosUi.texto-atual;
+                    clicado => { CreditosUi.escolher-texto(i); }
+                }
+                Rectangle { horizontal-stretch: 1; }
+            }
+            if CreditosUi.instalado: Rectangle {
+                vertical-stretch: 1;
+                border-radius: 8px;
+                border-width: 1px;
+                border-color: Paleta.borda;
+                background: Paleta.papel;
+                clip: true;
+                Flickable {
+                    width: parent.width;
+                    height: parent.height;
+                    content-height: texto-integral.preferred-height + 16px;
+                    texto-integral := TextInput {
+                        x: 12px;
+                        y: 8px;
+                        width: parent.width - 24px;
+                        read-only: true;
+                        wrap: word-wrap;
+                        text: CreditosUi.texto;
+                        font-family: Paleta.mono;
+                        font-size: 12px;
+                        color: Paleta.texto;
+                    }
+                }
+            }
+        }
+    }
+}

@@ -631,6 +631,9 @@ pub enum ErroEdicao {
     SemAlvo(&'static str),
     /// O pedido não bate com o catálogo da empresa (código que não existe, tipo errado).
     Catalogo(String),
+    /// O item do acervo não pôde ser usado (não está instalado, não existe, ou um arquivo não confere
+    /// com o manifesto). A frase diz o porquê.
+    Acervo(String),
     /// O recálculo das chapas falhou (nada mudou).
     Recalculo(ErroAplicacao),
     /// O modelo do projeto recusou a mudança (nada mudou).
@@ -710,6 +713,7 @@ impl fmt::Display for ErroEdicao {
             ErroEdicao::MedidaDigitada(e) => write!(f, "{e}"),
             ErroEdicao::SemAlvo(m) => f.write_str(m),
             ErroEdicao::Catalogo(m) => write!(f, "o pedido não bate com o catálogo: {m}"),
+            ErroEdicao::Acervo(m) => write!(f, "o acervo: {m}"),
             ErroEdicao::Recalculo(e) => write!(f, "não foi possível recalcular as chapas: {e}"),
             ErroEdicao::Projeto(e) => write!(f, "o projeto recusou a mudança: {e}"),
         }
@@ -723,6 +727,9 @@ impl std::error::Error for ErroEdicao {}
 pub struct ResultadoDaEdicao {
     /// O que o recálculo mudou nas chapas e ferragens.
     pub resumo: ResumoGeracao,
+    /// Materiais do acervo que a inserção copiou sem as imagens (ver `materiais_do_acervo`): a frase
+    /// para a barra de status. Vazio quando todas as imagens foram copiadas.
+    pub avisos_do_acervo: Vec<String>,
 }
 
 impl ResultadoDaEdicao {

@@ -28,6 +28,10 @@ use crate::edicao_movel::insercao::{
     FerramentaDaElevacao, ItensDoVao, VaoNaElevacao, conferir_posicao,
 };
 use crate::limites::{LimitesDaCaixa, MEDIDA_MINIMA};
+use crate::materiais_do_acervo::{
+    self, ImagensLidas, ImagensPendentes, aplicar_imagens, copia_existente, ler_imagens,
+    materializar,
+};
 use crate::movel::{
     EdicaoDoMovel, ErroEdicao, ParametrosDoMovel, PedidoDeInsercao, PontoDePartida,
     ResultadoDaEdicao, altura_dos_pes, aplicar, aplicar_nos_ajustes, aviso_da_troca_de_canto,
@@ -35,6 +39,7 @@ use crate::movel::{
 };
 use crate::peca::{chapa_no_sistema_do_trecho, nome_da_peca};
 use crate::selecao::Item;
+use acervo::Acervo;
 
 /// Folga entre a obra existente e o móvel inserido, em mm.
 const FOLGA_DA_INSERCAO: f64 = 100.0;
@@ -1941,8 +1946,7 @@ impl Sessao {
                 }
             }
         }
-        self.registrar_aplicado(&registro);
-        self.historico.registrar(registro);
+        self.registrar_passo(registro);
         self.invalidar_cena();
         self.selecao.manter_so(|i| match i {
             Item::Movel(m) => self.projeto.moveis().contem(m),
@@ -1951,7 +1955,10 @@ impl Sessao {
         });
         // O que a inserção pela elevação guardava (vãos escolhidos, alvo) era do projeto de antes.
         self.sincronizar_edicao_do_movel();
-        Ok(ResultadoDaEdicao { resumo })
+        Ok(ResultadoDaEdicao {
+            resumo,
+            avisos_do_acervo: Vec::new(),
+        })
     }
 
     /// Aplica uma edição de ajuste (ver [`EdicaoDoMovel::e_de_ajuste`]) à lista de ajustes do
@@ -2447,34 +2454,96 @@ impl Sessao {
     /// Traz um material do catálogo da empresa para o projeto (a cópia com a revisão) e
     /// devolve o id da cópia; se o projeto já tem uma cópia igual, devolve a dele.
     ///
-    /// **Não entra no desfazer**: a cópia sozinha não muda nada que se veja, e desfazer uma
-    /// edição que a usou deixa a cópia (sem uso) no projeto, sem prejuízo. O arquivo recebe o
-    /// registro como qualquer outro.
+    /// Se o projeto já tem a cópia (a mesma, ignorando a aparência: ver `copia_existente`), ela é
+    /// reaproveitada e nada é lido do acervo; a aparência que o projeto trocou nela fica. Senão, a
+    /// cópia nova é materializada: se ela tem origem no acervo (`aparencia.acervo`), as imagens do
+    /// item são lidas do `acervo` e postas no projeto como recursos (ver `materiais_do_acervo`).
+    /// Sem acervo (`None`), ou com o item ausente ou de outra revisão, a cópia nova vai sem
+    /// imagens e a função devolve o aviso no segundo item do retorno; a inserção nunca falha por isso.
+    ///
+    /// A cópia entra no histórico como um passo **"Trazer <nome> do catálogo"**, como qualquer edição:
+    /// desfazer tira a cópia (e os recursos de imagem que só ela usava), refazer a traz de volta. Quando
+    /// a ação é "trazer e editar" (o painel do móvel), o passo é juntado ao da edição (ver
+    /// [`Sessao::passo_unico`]). Uma cópia que o projeto já tem não gera passo.
     pub fn trazer_material_do_catalogo(
         &mut self,
         catalogo: &CatalogoDaEmpresa,
         codigo: &str,
-    ) -> Result<Id<Material>, ErroEdicao> {
+        acervo: Option<&Acervo>,
+    ) -> Result<(Id<Material>, Vec<String>), ErroEdicao> {
         if self.somente_leitura {
             return Err(ErroEdicao::SomenteLeitura);
         }
         let m = catalogo.material(codigo).ok_or_else(|| {
             ErroEdicao::Catalogo(format!("o código {codigo:?} não está no catálogo"))
         })?;
-        if let Some((id, _)) = self.projeto.materiais().iter().find(|(_, x)| *x == m) {
-            return Ok(id);
+        // A cópia que o projeto já tem, igual a menos das imagens, é reaproveitada sem ler o acervo:
+        // só a cópia nova é materializada, e só ela ganha recursos (nada fica órfão no projeto).
+        if let Some(existente) = copia_existente(self.projeto.materiais(), m) {
+            return Ok((existente, Vec::new()));
         }
+        let mut pendentes = ImagensPendentes::new();
+        let mut lidas = ImagensLidas::new();
+        let mut avisos = Vec::new();
         let (id, registro) = self
             .projeto
             .transacao(&format!("Trazer {} do catálogo", m.nome), |tx| {
-                Ok(tx.inserir(m.clone()))
+                let copia = materializar(
+                    tx,
+                    m.clone(),
+                    acervo,
+                    &mut lidas,
+                    &mut pendentes,
+                    &mut avisos,
+                );
+                Ok(tx.inserir(copia))
             })
             .map_err(ErroEdicao::Projeto)?;
-        self.registrar_aplicado(&registro);
-        Ok(id)
+        self.registrar_passo(registro);
+        self.aplicar_imagens_pendentes(pendentes);
+        Ok((id, avisos))
     }
 
-    /// O mesmo para um item de ferragem do catálogo.
+    /// Cria (ou reaproveita) no projeto um material `Outro` direto do acervo, sem passar pelo
+    /// catálogo: nome e revisão do item, código `acervo:<id>`, tamanho e valores do manifesto, e as
+    /// imagens (cor, relevo e rugosidade) como recursos do projeto. Um item que não está no `acervo`,
+    /// ou cujas imagens não conferem com o manifesto, é recusado: aqui o pedido é explícito.
+    ///
+    /// Como o trazer do catálogo, a cópia entra no histórico como um passo **"Trazer <nome> do
+    /// acervo"**, e desfazer a tira.
+    pub fn material_do_acervo(
+        &mut self,
+        acervo: &Acervo,
+        id: &str,
+    ) -> Result<Id<Material>, ErroEdicao> {
+        if self.somente_leitura {
+            return Err(ErroEdicao::SomenteLeitura);
+        }
+        let item = acervo.item(id).ok_or_else(|| {
+            ErroEdicao::Acervo(format!("não há o item {id:?} no acervo instalado"))
+        })?;
+        let copia = materiais_do_acervo::copia_do_item(id, item);
+        // A cópia que o projeto já tem (igual a menos da aparência) é reaproveitada sem ler os arquivos.
+        if let Some(existente) = copia_existente(self.projeto.materiais(), &copia) {
+            return Ok(existente);
+        }
+        let imagens = ler_imagens(acervo, id)?;
+        let mut pendentes = ImagensPendentes::new();
+        let (achado, registro) = self
+            .projeto
+            .transacao(&format!("Trazer {} do acervo", item.nome), |tx| {
+                let materializado = aplicar_imagens(tx, copia, &imagens, id, &mut pendentes);
+                Ok(tx.inserir(materializado))
+            })
+            .map_err(ErroEdicao::Projeto)?;
+        self.registrar_passo(registro);
+        self.aplicar_imagens_pendentes(pendentes);
+        Ok(achado)
+    }
+
+    /// O mesmo para um item de ferragem do catálogo. Diferente do material, a cópia de ferragem **não
+    /// entra no histórico**: ela fica na fila e sai com [`Sessao::desfazendo_copias_se_falhar`] se a
+    /// ação que a trouxe for recusada.
     pub fn trazer_item_do_catalogo(
         &mut self,
         catalogo: &CatalogoDaEmpresa,
@@ -2548,6 +2617,9 @@ impl Sessao {
                         if n == 1 { "pendência" } else { "pendências" }
                     )
                 };
+                if !r.avisos_do_acervo.is_empty() {
+                    self.mensagem = format!("{} {}", self.mensagem, r.avisos_do_acervo.join(" "));
+                }
                 // O móvel novo fica ao lado da obra, fora do móvel isolado da edição: sai da
                 // edição para a pessoa ver o que inseriu.
                 self.sair_da_edicao_do_movel();
@@ -2842,22 +2914,42 @@ impl Sessao {
             conferir_vao_da_ferragem_de_canto(partida, &dados, [&caixa, &fundo, &frente], regra)?;
         }
         // O que vai no projeto: os materiais e as ferragens copiados do catálogo, e o móvel com a
-        // receita. `pares` são os nós das frentes que levam par de portas.
-        let inserir_no = |projeto: &mut Projeto, pares: &[u32]| {
+        // receita. `pares` são os nós das frentes que levam par de portas. Os materiais com origem
+        // no acervo levam as imagens junto (ver `materiais_do_acervo`); os bytes e os avisos saem
+        // daqui só da chamada que vai para o projeto de verdade.
+        let acervo = self.acervo.clone();
+        let mut pendentes = ImagensPendentes::new();
+        // Os itens lidos do acervo valem para a tentativa e para a de verdade (é o mesmo acervo).
+        let mut lidas = ImagensLidas::new();
+        let mut avisos: Vec<String> = Vec::new();
+        let mut inserir_no = |projeto: &mut Projeto, pares: &[u32]| {
+            // Cada chamada começa sem bytes nem avisos: a tentativa não deixa nada para a de verdade.
+            pendentes.clear();
+            avisos.clear();
             projeto.transacao(&nome_do_passo, |tx| {
                 let mut materiais: BTreeMap<String, Id<Material>> = BTreeMap::new();
                 let mut copiar_material = |tx: &mut modelo::Tx<'_>, m: &Material| -> Id<Material> {
                     if let Some(&id) = materiais.get(&m.codigo) {
                         return id;
                     }
-                    // Reaproveita a cópia que o projeto já tem do mesmo item na mesma revisão.
-                    let existente = tx
-                        .projeto()
-                        .materiais()
-                        .iter()
-                        .find(|(_, x)| *x == m)
-                        .map(|(id, _)| id);
-                    let id = existente.unwrap_or_else(|| tx.inserir(m.clone()));
+                    // A cópia que o projeto já tem do mesmo item e revisão é reaproveitada, mesmo
+                    // sem as imagens (acervo ausente ou de outra revisão). Só a cópia nova é
+                    // materializada, e só ela entra com recursos.
+                    let existente = copia_existente(tx.projeto().materiais(), m);
+                    let id = match existente {
+                        Some(id) => id,
+                        None => {
+                            let copia = materializar(
+                                tx,
+                                m.clone(),
+                                acervo.as_deref(),
+                                &mut lidas,
+                                &mut pendentes,
+                                &mut avisos,
+                            );
+                            tx.inserir(copia)
+                        }
+                    };
                     materiais.insert(m.codigo.clone(), id);
                     id
                 };
@@ -2964,6 +3056,7 @@ impl Sessao {
         };
         let (movel, mut registro) =
             inserir_no(&mut self.projeto, &pares).map_err(ErroEdicao::Projeto)?;
+        self.aplicar_imagens_pendentes(pendentes);
         let resumo = match recalcular_movel(&mut self.projeto, movel, &mut IdsAleatorios) {
             Ok((resumo, registro_chapas)) => {
                 if let Err(e) = registro.fundir(registro_chapas) {
@@ -2977,11 +3070,16 @@ impl Sessao {
                 return Err(ErroEdicao::Recalculo(e));
             }
         };
-        self.registrar_aplicado(&registro);
-        self.historico.registrar(registro);
+        self.registrar_passo(registro);
         self.invalidar_cena();
         self.selecao.selecionar_so(Item::Movel(movel));
-        Ok((movel, ResultadoDaEdicao { resumo }))
+        Ok((
+            movel,
+            ResultadoDaEdicao {
+                resumo,
+                avisos_do_acervo: avisos,
+            },
+        ))
     }
 }
 
@@ -3279,8 +3377,7 @@ impl Sessao {
                 Ok(())
             })
             .map_err(ErroEdicao::Projeto)?;
-        self.registrar_aplicado(&registro);
-        self.historico.registrar(registro);
+        self.registrar_passo(registro);
         self.invalidar_cena();
         self.mensagem = nome_do_passo;
         Ok(encaixe)

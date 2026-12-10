@@ -3,10 +3,12 @@
 use super::ErroObj;
 use super::linhas::{Linhas, aparar, tokens};
 use super::mtl::{DefMaterial, ler_mtl};
+use crate::Acompanhamento;
 use crate::candidatas::Triangulo;
 use crate::cena::matriz::IDENTIDADE;
 use crate::cena::{
-    Cena, CenaBruta, Eixo, ErroCena, Formato, Malha, Material, NoBruto, Opcoes, Textura, montar,
+    Cena, CenaBruta, Eixo, ErroCena, Formato, Malha, Material, NoBruto, Opcoes, Textura,
+    montar_acompanhado,
 };
 use crate::recursos::{ErroRecurso, Recursos};
 use crate::triangular::{ErroPoligono, MAX_VERTICES, triangular};
@@ -117,6 +119,8 @@ fn recurso_nao_suportado(diretiva: &[u8]) -> Option<String> {
 struct Leitor<'a> {
     recursos: &'a dyn Recursos,
     opcoes: &'a Opcoes,
+    /// Cancelamento e progresso da leitura.
+    acomp: &'a Acompanhamento,
     /// Bytes que ainda podem ser lidos de arquivos externos.
     orcamento: usize,
 
@@ -152,7 +156,12 @@ struct Leitor<'a> {
 }
 
 /// Lê o arquivo OBJ e monta a cena.
-pub(super) fn ler(bytes: &[u8], recursos: &dyn Recursos, opcoes: &Opcoes) -> Result<Cena, ErroObj> {
+pub(super) fn ler(
+    bytes: &[u8],
+    recursos: &dyn Recursos,
+    opcoes: &Opcoes,
+    acomp: &Acompanhamento,
+) -> Result<Cena, ErroObj> {
     let limites = &opcoes.limites;
     if bytes.len() > limites.tamanho_max_bytes {
         return Err(ErroCena::LimiteExcedido {
@@ -169,6 +178,7 @@ pub(super) fn ler(bytes: &[u8], recursos: &dyn Recursos, opcoes: &Opcoes) -> Res
     let mut leitor = Leitor {
         recursos,
         opcoes,
+        acomp,
         orcamento: limites.tamanho_max_bytes - bytes.len(),
         posicoes: Vec::new(),
         uvs: Vec::new(),
@@ -623,6 +633,6 @@ impl Leitor<'_> {
             gerador: self.gerador,
             extras: None,
         };
-        Ok(montar(bruta, self.opcoes)?)
+        Ok(montar_acompanhado(bruta, self.opcoes, self.acomp)?)
     }
 }

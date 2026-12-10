@@ -370,7 +370,18 @@ fn material_completo_e_padroes() {
     let cena = doc.ler_ok();
     let verde = &cena.materiais[0];
     assert_eq!(verde.nome.as_deref(), Some("Verde"));
-    assert_eq!(verde.cor_base, [0.1, 0.2, 0.3, 0.5]);
+    // O fator do arquivo é linear (0,1; 0,2; 0,3): a cena guarda sRGB, e o alfa não muda.
+    for (k, esperado) in [
+        0.349_190_212_628_293_8,
+        0.484_529_204_481_706_9,
+        0.583_831_490_060_257_5,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        assert!((verde.cor_base[k] - esperado).abs() < 1e-12, "canal {k}");
+    }
+    assert_eq!(verde.cor_base[3], 0.5);
     assert_eq!(verde.textura_cor_base, Some(0));
     assert_eq!(verde.extras, Some(json!({"codigo": 7})));
     let vazio = &cena.materiais[1];
@@ -869,7 +880,7 @@ fn khr_texture_transform_que_muda_a_direcao_tira_os_uvs() {
         ("rotação", json!({"rotation": 0.5})),
         ("escala negativa", json!({"scale": [-1.0, 1.0]})),
         ("escala negativa em V", json!({"scale": [1.0, -1.0]})),
-        ("escalas diferentes", json!({"scale": [2.0, 1.0]})),
+        ("escala zero", json!({"scale": [0.0, 1.0]})),
         ("texCoord sobrescrito", json!({"texCoord": 1})),
         ("conteúdo que não é objeto", json!(5)),
         ("tipos errados", json!({"rotation": "x"})),
@@ -896,6 +907,10 @@ fn khr_texture_transform_identidade_ou_so_deslocamento_mantem_os_uvs() {
         json!({}),
         json!({"offset": [0.25, 0.5]}),
         json!({"offset": [0.25, 0.5], "scale": [2.0, 2.0], "rotation": 0.0}),
+        // Escala positiva não uniforme não muda a direção em que U cresce: o veio vale.
+        json!({"scale": [2.0, 1.0]}),
+        // O caso típico do gltfpack para UVs quantizadas: [faixa_u, faixa_v].
+        json!({"scale": [2.0 / 4095.0, 1.0 / 4095.0]}),
     ];
     for transformacao in casos {
         let mut doc = Doc::novo();
@@ -1002,4 +1017,26 @@ fn texturas_vem_do_nome_da_textura_ou_da_imagem() {
         (t[5].nome.as_deref(), t[5].arquivo.as_deref()),
         (None, None)
     );
+}
+
+#[test]
+fn material_cinza_de_srgb_meio_aparece_como_128() {
+    // O glTF guarda o fator linear: 0,5 em sRGB é 0,214041 em linear. A cena tem de voltar a 0,5
+    // (que é 128 na tela).
+    let linear_de_meio_srgb = 0.214_041_140_482_232_55;
+    let mut doc = Doc::novo();
+    doc.material(json!({
+        "name": "Cinza",
+        "pbrMetallicRoughness": {
+            "baseColorFactor": [linear_de_meio_srgb, linear_de_meio_srgb, linear_de_meio_srgb, 1.0]
+        }
+    }));
+    let cena = doc.ler_ok();
+    for canal in &cena.materiais[0].cor_base[..3] {
+        assert!(
+            ((canal * 255.0).round() - 128.0).abs() <= 1.0,
+            "canal {canal}"
+        );
+    }
+    assert_eq!(cena.materiais[0].cor_base[3], 1.0);
 }

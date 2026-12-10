@@ -462,3 +462,91 @@ fn faces_proprias_com_uv_padrao_do_mesmo_nome_perdem_o_veio() {
     let skp = &direto.cena.malhas[0].extras.as_ref().expect("extras")["skp"];
     assert_eq!(skp["veio_nao_confiavel"], true);
 }
+
+#[test]
+fn material_cinza_de_srgb_meio_aparece_como_128_no_importador() {
+    // Um material cinza 128 (sRGB) numa chapa: a cena do importador tem de guardar o mesmo sRGB
+    // (0,5), e o consumidor que multiplica por 255 vê 128.
+    let mut b = create();
+    let cinza = b
+        .add_material("Cinza", [128u8, 128, 128], None)
+        .expect("material cinza");
+    let (c, l, e) = (24.0, 12.0, 0.75);
+    let topo = [[0.0, 0.0, e], [c, 0.0, e], [c, l, e], [0.0, l, e]];
+    let base = [[0.0, 0.0, 0.0], [c, 0.0, 0.0], [c, l, 0.0], [0.0, l, 0.0]];
+    for quad in [topo, base] {
+        b.add_face(
+            &quad,
+            &FaceOptions {
+                material: Some(cinza),
+                back_material: Some(cinza),
+                ..Default::default()
+            },
+        )
+        .expect("face cinza");
+    }
+    let bytes = b.to_bytes().expect("bytes do modelo");
+    let lido = leitor_skp::ler_como_cena(bytes, &comum::opcoes_padrao()).expect("lê o modelo");
+    let cor = lido
+        .cena
+        .materiais
+        .iter()
+        .find(|m| m.nome.as_deref() == Some("Cinza"))
+        .expect("o material cinza chega à cena")
+        .cor_base;
+    for canal in &cor[..3] {
+        assert!(
+            ((canal * 255.0).round() - 128.0).abs() <= 1.0,
+            "canal {canal}"
+        );
+    }
+}
+
+#[test]
+fn chapa_com_frente_sem_pintura_e_verso_pintado_leva_o_material_do_verso() {
+    // Revisão da etapa 2 (M4): uma chapa de duas faces grandes, frente sem pintura e verso pintado.
+    // A OpenSKP emite os triângulos de verso; o gêmeo da frente leva o material do verso, e a
+    // chapa medida tem de sair com "Madeira" (e não sem material).
+    let mut b = create();
+    let madeira = b
+        .add_material("Madeira", [200u8, 150, 90], None)
+        .expect("material madeira");
+    let (c, l, e) = (600.0, 400.0, 18.0);
+    let topo = [[0.0, 0.0, e], [c, 0.0, e], [c, l, e], [0.0, l, e]];
+    let base = [[0.0, 0.0, 0.0], [c, 0.0, 0.0], [c, l, 0.0], [0.0, l, 0.0]];
+    // As quatro laterais fecham a caixa fina: sem elas não há chapa a medir.
+    let lados = [
+        [[0.0, 0.0, 0.0], [0.0, l, 0.0], [0.0, l, e], [0.0, 0.0, e]],
+        [[c, 0.0, 0.0], [c, l, 0.0], [c, l, e], [c, 0.0, e]],
+        [[0.0, 0.0, 0.0], [c, 0.0, 0.0], [c, 0.0, e], [0.0, 0.0, e]],
+        [[0.0, l, 0.0], [c, l, 0.0], [c, l, e], [0.0, l, e]],
+    ];
+    for quad in [topo, base].into_iter().chain(lados) {
+        b.add_face(
+            &quad,
+            &FaceOptions {
+                material: None,
+                back_material: Some(madeira),
+                ..Default::default()
+            },
+        )
+        .expect("face com verso pintado");
+    }
+    let bytes = b.to_bytes().expect("bytes do modelo");
+    let lido = leitor_skp::ler_como_cena(bytes, &comum::opcoes_padrao()).expect("lê o modelo");
+
+    assert!(
+        lido.cena
+            .avisos
+            .iter()
+            .any(|a| a.contains("pintados só no verso")),
+        "avisos: {:?}",
+        lido.cena.avisos
+    );
+    let candidatas: Vec<_> = lido.cena.nos.iter().filter_map(|n| n.candidata).collect();
+    assert_eq!(candidatas.len(), 1, "a chapa tem de ser medida");
+    let indice = candidatas[0]
+        .material
+        .expect("a chapa tem de sair com material, o do verso");
+    assert_eq!(lido.cena.materiais[indice].nome.as_deref(), Some("Madeira"));
+}

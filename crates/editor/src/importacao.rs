@@ -290,6 +290,7 @@ impl Importacao {
             Formato::Collada => "Collada (.dae)",
             Formato::TresDs => "3D Studio (.3ds)",
             Formato::Fbx => "Autodesk FBX (.fbx)",
+            Formato::Skp => "SketchUp (.skp)",
             _ => "modelo 3D",
         }
     }

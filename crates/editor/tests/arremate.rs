@@ -53,6 +53,7 @@ fn fita(codigo: &str) -> Material {
 
 fn item(codigo: &str, regra: RegraFuracao) -> modelo::ItemFerragem {
     modelo::ItemFerragem {
+        forma: Default::default(),
         nome: codigo.into(),
         codigo: codigo.into(),
         revisao: 1,

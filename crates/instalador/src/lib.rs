@@ -11,9 +11,11 @@
 pub mod diario;
 pub mod empacotar;
 pub mod erro;
+pub mod fluxo;
 pub mod instalacao;
 pub mod local;
 pub mod pacote;
+pub mod processo;
 pub mod registro_de_eventos;
 pub mod sistema;
 #[cfg(windows)]

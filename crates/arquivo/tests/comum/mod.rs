@@ -385,6 +385,7 @@ pub fn projeto_completo_v8() -> Projeto {
     p.transacao("porta de correr", |tx| {
         let item =
             |nome: &str, codigo: &str, tipo: &str, regra: RegraFuracao, por: u32| ItemFerragem {
+                forma: Default::default(),
                 nome: nome.into(),
                 codigo: codigo.into(),
                 revisao: 1,
@@ -593,6 +594,7 @@ pub fn projeto_completo_v12() -> Projeto {
     let movel: Id<Movel> = fixo(0x78);
     p.transacao("porta de canto e ferragem de canto", |tx| {
         let item = |nome: &str, codigo: &str, tipo: &str, regra: RegraFuracao| ItemFerragem {
+            forma: Default::default(),
             nome: nome.into(),
             codigo: codigo.into(),
             revisao: 1,
@@ -677,6 +679,7 @@ pub fn projeto_completo_v13() -> Projeto {
         }]),
     };
     let item = |nome: &str, codigo: &str, regra: RegraFuracao, tipo: &str| ItemFerragem {
+        forma: Default::default(),
         nome: nome.into(),
         codigo: codigo.into(),
         revisao: 1,

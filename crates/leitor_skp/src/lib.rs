@@ -1,0 +1,924 @@
+//! Leitor de arquivos .skp somente leitura: abre o arquivo com a biblioteca OpenSKP, embrulhada com
+//! limites, tempo máximo, cancelamento e proteção contra panic, e leva o modelo à
+//! [`importador::Cena`] (etapa 1). `ler_como_cena` faz a conversão **direta** (ver o módulo
+//! `conversao`): sem GLB, preserva nomes, etiquetas, atributos, ocultos e a separação de frente e
+//! verso. `ler_como_cena_pelo_glb` é o caminho antigo, só para comparação e diagnóstico.
+//!
+//! Como a leitura é protegida:
+//!
+//! 1. O arquivo é lido **inteiro** para um `Vec<u8>`, depois de conferir que é um arquivo comum e o
+//!    tamanho pelos metadados contra [`Opcoes::tamanho_maximo_arquivo`]. A leitura do disco acontece
+//!    na thread de quem chamou e **não entra** no [`Opcoes::tempo_maximo`].
+//! 2. O cabeçalho é conferido (`FF FE FF 0E`) antes de criar a thread. Num VFF (o ZIP dentro do
+//!    arquivo), a soma dos tamanhos **declarados** das entradas é conferida contra
+//!    [`Opcoes::bytes_descomprimidos_maximos`]: uma bomba de descompressão é recusada antes de a
+//!    OpenSKP descomprimir qualquer coisa. O que não passa disso nem chega à thread.
+//! 3. A OpenSKP roda numa thread própria (pilha de [`Opcoes::tamanho_pilha`]), dentro de
+//!    `catch_unwind`. Um panic vira [`Erro::FalhaInterna`] com o texto do panic; o processo segue.
+//!    Vale **só para panic**: falta de memória e estouro de pilha abortam o processo.
+//! 4. Quem chamou espera em fatias de 25 ms. Passado [`Opcoes::tempo_maximo`], devolve
+//!    [`Erro::TempoEsgotado`]; se [`Opcoes::cancelamento`] for ligado, devolve [`Erro::Cancelado`].
+//!    Nos dois casos a thread recebe o sinal e para no próximo ponto de consulta (ver "Cancelamento").
+//! 5. Quando a OpenSKP termina, confere os limites de saída (triângulos, instâncias, definições,
+//!    texturas) e monta o [`Relatorio`]. Para `ler_como_cena`, a conversão direta e o importador
+//!    rodam na mesma thread, com pontos de consulta de cancelamento antes e depois da conversão.
+//!
+//! # Cancelamento e pontos de consulta
+//!
+//! A OpenSKP não tem sinalizador de cancelamento. A thread confere o cancelamento em três lugares:
+//!
+//! - **No progresso da OpenSKP.** A OpenSKP relata progresso a cada 500 registros na varredura do
+//!   VFF (`TlvWalk`), uma vez ao fim da leitura do formato clássico (`LegacyDefs`) e a cada 500
+//!   instâncias na montagem da cena (`BuildScene`). O callback consulta o `AtomicBool` e, cancelado,
+//!   **sai por `resume_unwind`** (não passa pelo panic hook, não imprime nada). A OpenSKP não usa
+//!   `catch_unwind`, então o sinal chega até o `catch_unwind` deste pacote.
+//! - **Na conversão direta.** A cada mil nós e malhas (`conversao`), e antes e depois da conversão.
+//! - **Entre as etapas**, antes de montar a cena do importador.
+//!
+//! **Limite:** entre dois pontos de consulta a thread não olha nada. Isso inclui a descompressão de
+//! um bloco grande e **todo o trabalho de montar a cena do importador** (medição de chapas): nesses
+//! trechos, quem chamou larga a espera, mas a thread só para no ponto seguinte. A vaga da leitura
+//! continua ocupada até lá (ver "Memória e leituras soltas").
+//!
+//! # Limite de instâncias durante a montagem
+//!
+//! O mesmo callback de progresso confere [`Opcoes::instancias_maximas`] na montagem: ao passar do
+//! limite, a thread sai com [`Erro::LimiteDuranteLeitura`] e não monta o resto. Sem isso, um
+//! arquivo de poucos KB que a OpenSKP expande em milhões de instâncias ocuparia gigabytes antes de
+//! a conferência final. A conferência final (exata) continua valendo depois da leitura.
+//!
+//! # Memória e leituras soltas
+//!
+//! Um contador global ([`leituras_em_andamento`]) limita quantas threads de leitura existem ao mesmo
+//! tempo: com a conta cheia ([`Opcoes::leituras_simultaneas_maximas`], padrão 1), as leituras devolvem
+//! [`Erro::Ocupado`]. A vaga é devolvida quando a thread termina, inclusive as que foram abandonadas.
+//! Numa thread abandonada, os bytes do arquivo e o resultado são soltos **antes** da vaga, para que
+//! uma leitura nova não comece enquanto a memória da anterior ainda está ocupada.
+//!
+//! # Panic
+//!
+//! Nenhum panic hook é instalado ou trocado. Isto exige `panic = "unwind"` (o padrão do Cargo).
+
+#![forbid(unsafe_code)]
+
+#[cfg(panic = "abort")]
+compile_error!(
+    "leitor_skp precisa de panic = \"unwind\": a proteção contra panic da leitura usa catch_unwind"
+);
+
+pub mod erro;
+pub mod opcoes;
+pub mod relatorio;
+
+mod conversao;
+
+use std::io::Read;
+use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, mpsc};
+use std::time::{Duration, Instant};
+
+use importador::Formato;
+use importador::recursos::SemRecursos;
+use openskp::instanced_glb::{InstancedGlbOptions, to_instanced_glb};
+use openskp::internal::vff;
+use openskp::observability::{
+    LogFn, LogLevel, ParseOptions, ParseProgress, ParseStage, ProgressFn,
+};
+use openskp::{InstancedScene, SkpParseError};
+
+pub use erro::{Erro, Grandeza};
+pub use opcoes::Opcoes;
+pub use relatorio::Relatorio;
+
+use interno_para_testes::Etapa;
+
+/// Um modelo lido da OpenSKP (com instâncias preservadas) e o relatório do que a leitura encontrou.
+pub struct Leitura {
+    /// A cena da OpenSKP: hierarquia com instâncias, definições de geometria, materiais e texturas.
+    pub cena: InstancedScene,
+    /// Contagens, avisos e tempos.
+    pub relatorio: Relatorio,
+}
+
+// `Debug` à mão: a cena despeja milhares de linhas de vértices.
+impl std::fmt::Debug for Leitura {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Leitura")
+            .field("cena", &"InstancedScene { .. }")
+            .field("relatorio", &self.relatorio)
+            .finish()
+    }
+}
+
+/// Um modelo lido e a cena que o importador de modelos 3D montou a partir dele.
+pub struct LeituraCena {
+    /// A leitura da OpenSKP (como [`Leitura`]).
+    pub leitura: Leitura,
+    /// A cena do importador: nós, malhas, materiais e medições de chapa (`importador::Cena`).
+    pub cena: importador::Cena,
+}
+
+// `Debug` à mão, pelo mesmo motivo de [`Leitura`].
+impl std::fmt::Debug for LeituraCena {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LeituraCena")
+            .field("leitura", &self.leitura)
+            .field("cena", &"importador::Cena { .. }")
+            .finish()
+    }
+}
+
+/// Lê um arquivo .skp do disco (leitura protegida, ver a documentação do crate).
+pub fn ler_arquivo(caminho: impl AsRef<Path>, opcoes: &Opcoes) -> Result<Leitura, Erro> {
+    let (bytes, tempo_disco) = ler_do_disco(caminho.as_ref(), opcoes)?;
+    let mut leitura = ler_com(bytes, opcoes, Modo::Leitura, Injecao::default())?.leitura;
+    leitura.relatorio.tempo_disco = Some(tempo_disco);
+    Ok(leitura)
+}
+
+/// Lê um .skp que já está na memória (aceita `Vec<u8>`, sem cópia, ou `&[u8]`).
+pub fn ler_bytes(bytes: impl Into<Vec<u8>>, opcoes: &Opcoes) -> Result<Leitura, Erro> {
+    ler_com(bytes.into(), opcoes, Modo::Leitura, Injecao::default()).map(|saida| saida.leitura)
+}
+
+/// Lê um .skp da memória e leva o modelo à [`importador::Cena`] pela conversão direta (sem GLB), com
+/// os mesmos limites de [`ler_bytes`] e a conversão dentro da mesma thread.
+pub fn ler_como_cena(bytes: impl Into<Vec<u8>>, opcoes: &Opcoes) -> Result<LeituraCena, Erro> {
+    ler_com(bytes.into(), opcoes, Modo::Cena, Injecao::default()).map(Saida::em_cena)
+}
+
+/// Lê um .skp do disco e leva o modelo à [`importador::Cena`] pela conversão direta (ver
+/// [`ler_como_cena`]).
+pub fn ler_arquivo_como_cena(
+    caminho: impl AsRef<Path>,
+    opcoes: &Opcoes,
+) -> Result<LeituraCena, Erro> {
+    let (bytes, tempo_disco) = ler_do_disco(caminho.as_ref(), opcoes)?;
+    let mut saida = ler_com(bytes, opcoes, Modo::Cena, Injecao::default())?;
+    saida.leitura.relatorio.tempo_disco = Some(tempo_disco);
+    Ok(Saida::em_cena(saida))
+}
+
+/// Caminho antigo da etapa 0: monta um GLB com texturas e o lê de volta pelo importador. Perde nomes,
+/// etiquetas, atributos, ocultos e a separação de frente e verso (ver o módulo `conversao`). Só para
+/// comparação e diagnóstico: o programa usa [`ler_como_cena`].
+pub fn ler_como_cena_pelo_glb(
+    bytes: impl Into<Vec<u8>>,
+    opcoes: &Opcoes,
+) -> Result<LeituraCena, Erro> {
+    ler_com(bytes.into(), opcoes, Modo::CenaPeloGlb, Injecao::default()).map(Saida::em_cena)
+}
+
+/// Leituras da OpenSKP ativas agora no processo: as que o chamador ainda espera e as que ele
+/// abandonou (tempo esgotado ou cancelamento), mas cuja thread ainda não terminou. Com a conta
+/// cheia ([`Opcoes::leituras_simultaneas_maximas`]), novas leituras devolvem [`Erro::Ocupado`].
+pub fn leituras_em_andamento() -> usize {
+    LEITURAS_ATIVAS.load(Ordering::SeqCst)
+}
+
+/// Contador global (um por processo: a memória que as leituras soltas seguram também é do processo).
+static LEITURAS_ATIVAS: AtomicUsize = AtomicUsize::new(0);
+
+/// Marcador do cancelamento (carga do `resume_unwind`).
+struct Cancelado;
+
+/// Marcador da montagem que passou de `instancias_maximas` (carga do `resume_unwind`). Leva a
+/// contagem mínima vista quando a montagem parou.
+struct InstanciasDemais(u64);
+
+/// Modo da leitura: só a OpenSKP, a OpenSKP mais a conversão direta para o importador, ou a OpenSKP
+/// mais o GLB (caminho antigo, para comparação).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Modo {
+    Leitura,
+    Cena,
+    CenaPeloGlb,
+}
+
+/// O que a leitura entrega: a leitura da OpenSKP e, no modo `Cena`, a cena do importador.
+struct Saida {
+    leitura: Leitura,
+    importada: Option<importador::Cena>,
+}
+
+impl Saida {
+    fn em_cena(self) -> LeituraCena {
+        LeituraCena {
+            leitura: self.leitura,
+            cena: self
+                .importada
+                .expect("o modo Cena sempre monta a cena do importador"),
+        }
+    }
+}
+
+/// Uma vaga no contador. Vive dentro da thread de leitura e devolve a vaga no `Drop`, qualquer
+/// que seja o jeito de a thread acabar (resultado, erro, panic, cancelamento).
+struct Vaga;
+
+impl Vaga {
+    /// Reserva uma vaga, ou `Err(Ocupado)` se já houver `maximo` leituras ativas.
+    fn reservar(maximo: usize) -> Result<Self, Erro> {
+        LEITURAS_ATIVAS
+            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |ativas| {
+                (ativas < maximo).then_some(ativas + 1)
+            })
+            .map(|_| Self)
+            .map_err(|_| Erro::Ocupado)
+    }
+}
+
+impl Drop for Vaga {
+    fn drop(&mut self) {
+        LEITURAS_ATIVAS.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+/// Lê o arquivo do disco com as mesmas recusas do `leitor_dwg`: não é arquivo comum, está
+/// ocupado, passa do limite de tamanho, ou muda durante a leitura. Devolve os bytes e o tempo do disco.
+fn ler_do_disco(caminho: &Path, opcoes: &Opcoes) -> Result<(Vec<u8>, Duration), Erro> {
+    let inicio = Instant::now();
+    let nao_abriu = |e: std::io::Error| Erro::NaoAbriu { tipo: e.kind() };
+    // Antes do `open`: abrir um FIFO bloquearia para sempre.
+    if !std::fs::metadata(caminho).map_err(nao_abriu)?.is_file() {
+        return Err(Erro::NaoEArquivo);
+    }
+    // Com a conta de leituras cheia não adianta gastar disco.
+    if leituras_em_andamento() >= opcoes.leituras_simultaneas_maximas {
+        return Err(Erro::Ocupado);
+    }
+    let mut arquivo = std::fs::File::open(caminho).map_err(nao_abriu)?;
+    let metadados = arquivo.metadata().map_err(nao_abriu)?;
+    if !metadados.is_file() {
+        return Err(Erro::NaoEArquivo);
+    }
+    let tamanho = metadados.len();
+    let limite = opcoes.tamanho_maximo_arquivo;
+    if tamanho > limite {
+        return Err(Erro::ArquivoGrande { tamanho, limite });
+    }
+    let mut bytes = Vec::new();
+    bytes
+        .try_reserve_exact(usize::try_from(tamanho).unwrap_or(usize::MAX))
+        .map_err(|_| Erro::ArquivoGrande { tamanho, limite })?;
+    // `take(limite + 1)`: protege a memória mesmo que o arquivo cresça depois dos metadados.
+    (&mut arquivo)
+        .take(limite.saturating_add(1))
+        .read_to_end(&mut bytes)
+        .map_err(nao_abriu)?;
+    let lidos = bytes.len() as u64;
+    if lidos > limite {
+        return Err(Erro::ArquivoGrande {
+            tamanho: lidos,
+            limite,
+        });
+    }
+    if lidos != tamanho {
+        return Err(Erro::ArquivoMudou);
+    }
+    Ok((bytes, inicio.elapsed()))
+}
+
+/// Função que interpreta os bytes: a OpenSKP de verdade, ou um leitor injetado pelos testes.
+/// Recebe as opções da OpenSKP (com o progresso que consulta o cancelamento) e a bandeira de cancelamento.
+type Interpretar = Box<
+    dyn FnOnce(&[u8], &ParseOptions, Arc<AtomicBool>) -> Result<InstancedScene, SkpParseError>
+        + Send
+        + 'static,
+>;
+
+/// Gancho chamado depois de cada etapa da conversão (só os testes o usam).
+type Observador = Arc<dyn Fn(Etapa) + Send + Sync>;
+
+/// Peças que só os testes injetam em [`ler_com`]: um leitor no lugar da OpenSKP e um observador
+/// das etapas da conversão.
+#[derive(Default)]
+struct Injecao {
+    leitor: Option<Interpretar>,
+    depois_da_etapa: Option<Observador>,
+}
+
+/// Avisos da OpenSKP, compartilhados entre a thread e quem monta o relatório.
+type AvisosCompartilhados = Arc<Mutex<relatorio::Avisos>>;
+
+fn ler_com(bytes: Vec<u8>, opcoes: &Opcoes, modo: Modo, injecao: Injecao) -> Result<Saida, Erro> {
+    if bytes.len() as u64 > opcoes.tamanho_maximo_arquivo {
+        return Err(Erro::ArquivoGrande {
+            tamanho: bytes.len() as u64,
+            limite: opcoes.tamanho_maximo_arquivo,
+        });
+    }
+    if !vff::valid_header(&bytes) {
+        return Err(Erro::ArquivoInvalido {
+            detalhe: "cabeçalho .skp ausente (arquivo vazio, lixo ou outro formato)".into(),
+        });
+    }
+    // Bomba de descompressão: o VFF declara quanto cada entrada ocupa ao ser descomprimida. A
+    // conferência é pelo declarado, antes de qualquer descompressão (ver `bytes_descomprimidos_declarados`).
+    let limite_descomprimido = opcoes.bytes_descomprimidos_maximos;
+    if !vff::is_legacy(&bytes)
+        && let Some(declarado) = bytes_descomprimidos_declarados(&bytes)
+        && declarado > limite_descomprimido
+    {
+        return Err(Erro::LimiteExcedido {
+            grandeza: Grandeza::BytesDescomprimidos,
+            quantidade: declarado,
+            limite: limite_descomprimido,
+        });
+    }
+    let (versao, classico) = descrever_versao(&bytes);
+    let numero_versao = numero_da_versao(&bytes);
+    let tamanho_arquivo = bytes.len() as u64;
+
+    // A vaga é reservada aqui e entregue à thread, que a devolve ao terminar.
+    let vaga = Vaga::reservar(opcoes.leituras_simultaneas_maximas)?;
+    let cancelar = Arc::new(AtomicBool::new(false));
+    let avisos: AvisosCompartilhados = Arc::new(Mutex::new(relatorio::Avisos::default()));
+    let limites = LimitesSaida::de(opcoes);
+    let (envio, recebimento) = mpsc::channel::<Result<Saida, Erro>>();
+
+    let cancelar_da_thread = Arc::clone(&cancelar);
+    let cancelar_no_fim = Arc::clone(&cancelar);
+    let avisos_thread = Arc::clone(&avisos);
+    let thread = std::thread::Builder::new()
+        .name("leitor_skp".to_string())
+        .stack_size(opcoes.tamanho_pilha)
+        .spawn(move || {
+            let vaga = vaga;
+            let resultado = catch_unwind(AssertUnwindSafe(|| {
+                trabalhar(
+                    &bytes,
+                    Contexto {
+                        modo,
+                        cancelar: cancelar_da_thread,
+                        avisos: avisos_thread,
+                        limites,
+                        versao,
+                        numero_versao,
+                        classico,
+                        tamanho_arquivo,
+                        injecao,
+                    },
+                )
+            }))
+            .unwrap_or_else(|carga| {
+                if carga.is::<Cancelado>() {
+                    Err(Erro::Cancelado)
+                } else if let Some(InstanciasDemais(minima)) = carga.downcast_ref() {
+                    Err(Erro::LimiteDuranteLeitura {
+                        grandeza: Grandeza::Instancias,
+                        quantidade_minima: *minima,
+                        limite: limites.instancias,
+                    })
+                } else {
+                    Err(Erro::FalhaInterna {
+                        detalhe: format!("panic na leitura: {}", texto_do_panic(carga.as_ref())),
+                    })
+                }
+            });
+            // Os bytes do arquivo (até 200 MB) saem antes da vaga: a vaga libera a próxima leitura,
+            // e ela não pode começar enquanto esta ainda segura a memória.
+            drop(bytes);
+            if cancelar_no_fim.load(Ordering::SeqCst) {
+                // Abandonada: ninguém espera o resultado, então ele sai da memória antes da vaga.
+                drop(resultado);
+                drop(vaga);
+            } else {
+                // Caminho feliz: a vaga volta antes da entrega, para quem recebe e já lê de novo.
+                drop(vaga);
+                // Se o chamador desistiu nesse instante, o resultado sai aqui, depois da vaga (raro).
+                let _ = envio.send(resultado);
+            }
+        });
+    if let Err(e) = thread {
+        return Err(Erro::FalhaInterna {
+            detalhe: format!("não foi possível criar a thread de leitura: {e}"),
+        });
+    }
+
+    // A espera é em fatias curtas: o cancelamento de quem chamou é visto em até 25 ms, e o prazo
+    // do tempo máximo é conferido a cada fatia. `Duration::MAX` estoura o `Instant`: vira sem prazo.
+    let prazo = Instant::now().checked_add(opcoes.tempo_maximo);
+    loop {
+        if opcoes
+            .cancelamento
+            .as_ref()
+            .is_some_and(|c| c.load(Ordering::SeqCst))
+        {
+            cancelar.store(true, Ordering::SeqCst);
+            return Err(Erro::Cancelado);
+        }
+        let agora = Instant::now();
+        let fatia = match prazo {
+            Some(prazo) => {
+                if agora >= prazo {
+                    cancelar.store(true, Ordering::SeqCst);
+                    return Err(Erro::TempoEsgotado {
+                        limite: opcoes.tempo_maximo,
+                    });
+                }
+                (prazo - agora).min(Duration::from_millis(25))
+            }
+            None => Duration::from_millis(25),
+        };
+        match recebimento.recv_timeout(fatia) {
+            Ok(resultado) => return resultado,
+            Err(mpsc::RecvTimeoutError::Timeout) => continue,
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                return Err(Erro::FalhaInterna {
+                    detalhe: "a thread de leitura terminou sem devolver resultado".into(),
+                });
+            }
+        }
+    }
+}
+
+/// Limites de saída, copiados das opções para a thread.
+#[derive(Clone, Copy)]
+struct LimitesSaida {
+    triangulos: u64,
+    instancias: u64,
+    definicoes: u64,
+    texturas: u64,
+    bytes_texturas: u64,
+}
+
+impl LimitesSaida {
+    fn de(opcoes: &Opcoes) -> Self {
+        Self {
+            triangulos: opcoes.triangulos_maximos,
+            instancias: opcoes.instancias_maximas,
+            definicoes: opcoes.definicoes_maximas,
+            texturas: opcoes.texturas_maximas,
+            bytes_texturas: opcoes.bytes_texturas_maximos,
+        }
+    }
+}
+
+/// O que a thread precisa além dos bytes.
+struct Contexto {
+    modo: Modo,
+    cancelar: Arc<AtomicBool>,
+    avisos: AvisosCompartilhados,
+    limites: LimitesSaida,
+    versao: String,
+    /// Só o número da versão (`21.0.1`), para o gerador da cena; `None` sem número no cabeçalho.
+    numero_versao: Option<String>,
+    classico: bool,
+    tamanho_arquivo: u64,
+    injecao: Injecao,
+}
+
+/// O trabalho da thread: interpreta, confere os limites e, nos modos de cena, leva ao importador.
+fn trabalhar(bytes: &[u8], contexto: Contexto) -> Result<Saida, Erro> {
+    let Contexto {
+        modo,
+        cancelar,
+        avisos,
+        limites,
+        versao,
+        numero_versao,
+        classico,
+        tamanho_arquivo,
+        injecao,
+    } = contexto;
+    let Injecao {
+        leitor,
+        depois_da_etapa,
+    } = injecao;
+
+    let opcoes_skp = ParseOptions {
+        progress: Some(progresso_que_vigia(
+            Arc::clone(&cancelar),
+            limites.instancias,
+        )),
+        log: Some(registro_de_avisos(Arc::clone(&avisos))),
+        ..ParseOptions::default()
+    };
+    let inicio = Instant::now();
+    let cena = match leitor {
+        Some(interpretar) => interpretar(bytes, &opcoes_skp, Arc::clone(&cancelar)),
+        None => openskp::parser::build_instanced_scene(bytes, &opcoes_skp),
+    }
+    .map_err(erro_da_openskp)?;
+    let tempo_leitura = inicio.elapsed();
+
+    let mut relatorio = Relatorio {
+        tamanho_arquivo,
+        versao,
+        classico,
+        tempo_leitura,
+        ..Relatorio::default()
+    };
+    relatorio.contar(&cena);
+    conferir_limites(&relatorio, limites)?;
+    {
+        let guardados = avisos.lock().unwrap_or_else(|p| p.into_inner());
+        relatorio.avisos = guardados.guardados.clone();
+        relatorio.avisos_omitidos = guardados.omitidos;
+    }
+
+    if modo == Modo::Leitura {
+        return Ok(Saida {
+            leitura: Leitura { cena, relatorio },
+            importada: None,
+        });
+    }
+
+    if modo == Modo::Cena {
+        // Ponto de consulta antes da conversão: se a leitura já foi abandonada, ela nem começa.
+        conferir_cancelamento(&cancelar)?;
+        let inicio_conversao = Instant::now();
+        let bruta = conversao::cena_bruta(&cena, numero_versao.as_deref(), &cancelar)?;
+        avisar(&depois_da_etapa, Etapa::Conversao);
+        // Ponto de consulta antes de montar: a medição de chapas (`montar`) não tem consulta dentro.
+        conferir_cancelamento(&cancelar)?;
+        let importada = importador::cena::montar(bruta, &importador::Opcoes::default())
+            .map_err(conversao::erro_da_montagem)?;
+        avisar(&depois_da_etapa, Etapa::Importador);
+        relatorio.tempo_conversao = Some(inicio_conversao.elapsed());
+        relatorio.contar_importador(&importada);
+        return Ok(Saida {
+            leitura: Leitura { cena, relatorio },
+            importada: Some(importada),
+        });
+    }
+
+    // Caminho pelo GLB (só `ler_como_cena_pelo_glb`). Ponto de consulta antes do GLB: se a leitura
+    // já foi abandonada, a conversão nem começa.
+    conferir_cancelamento(&cancelar)?;
+    let inicio_conversao = Instant::now();
+    let glb = to_instanced_glb(
+        &cena,
+        &InstancedGlbOptions {
+            textures: true,
+            log: None,
+            image_codec: None,
+        },
+    )
+    .map_err(|e| Erro::Conversao {
+        detalhe: e.to_string(),
+    })?;
+    avisar(&depois_da_etapa, Etapa::Glb);
+    // Ponto de consulta antes do importador (o trecho mais longo da conversão, sem consulta lá dentro).
+    conferir_cancelamento(&cancelar)?;
+    let importada = importador::ler_bytes(
+        Formato::Glb,
+        &glb,
+        &SemRecursos,
+        &importador::Opcoes::default(),
+    )
+    .map_err(Erro::Importador)?;
+    avisar(&depois_da_etapa, Etapa::Importador);
+    relatorio.tempo_conversao = Some(inicio_conversao.elapsed());
+    relatorio.contar_importador(&importada);
+    Ok(Saida {
+        leitura: Leitura { cena, relatorio },
+        importada: Some(importada),
+    })
+}
+
+/// Ponto de consulta: devolve [`Erro::Cancelado`] se quem chamou já desistiu.
+fn conferir_cancelamento(cancelar: &AtomicBool) -> Result<(), Erro> {
+    if cancelar.load(Ordering::SeqCst) {
+        Err(Erro::Cancelado)
+    } else {
+        Ok(())
+    }
+}
+
+/// Chama o observador de testes, se houver, depois de uma etapa da conversão.
+fn avisar(depois_da_etapa: &Option<Observador>, etapa: Etapa) {
+    if let Some(observador) = depois_da_etapa {
+        observador(etapa);
+    }
+}
+
+/// Confere os limites de saída, na ordem: definições, triângulos, instâncias, texturas, bytes.
+fn conferir_limites(relatorio: &Relatorio, limites: LimitesSaida) -> Result<(), Erro> {
+    let verificar = |grandeza: Grandeza, quantidade: u64, limite: u64| {
+        if quantidade > limite {
+            Err(Erro::LimiteExcedido {
+                grandeza,
+                quantidade,
+                limite,
+            })
+        } else {
+            Ok(())
+        }
+    };
+    verificar(
+        Grandeza::Definicoes,
+        relatorio.definicoes as u64,
+        limites.definicoes,
+    )?;
+    verificar(
+        Grandeza::Triangulos,
+        relatorio.triangulos,
+        limites.triangulos,
+    )?;
+    verificar(
+        Grandeza::Instancias,
+        relatorio.instancias as u64,
+        limites.instancias,
+    )?;
+    verificar(
+        Grandeza::Texturas,
+        relatorio.texturas as u64,
+        limites.texturas,
+    )?;
+    verificar(
+        Grandeza::BytesTextura,
+        relatorio.bytes_texturas,
+        limites.bytes_texturas,
+    )
+}
+
+/// Soma dos tamanhos descomprimidos **declarados** no ZIP interno de um VFF, ou `None` quando não
+/// há ZIP que a OpenSKP vá abrir (a OpenSKP recusa esses casos pelo próprio caminho).
+///
+/// A procura do ZIP é a mesma da OpenSKP (`PK\3\4` nos primeiros 4096 bytes). O declarado é só o
+/// que o diretório central diz, mas basta: a OpenSKP limita a saída de cada entrada ao tamanho
+/// declarado (`inflate_raw`) e recusa a extração se o tamanho não bater. Somar o que cada entrada
+/// **pode** ocupar limita a memória da leitura inteira. A soma satura em `u64::MAX`.
+fn bytes_descomprimidos_declarados(bytes: &[u8]) -> Option<u64> {
+    let inicio = (0..bytes.len().saturating_sub(3).min(4096))
+        .find(|&i| &bytes[i..i + 4] == b"PK\x03\x04")?;
+    let zip = openskp::zip::ZipArchive::new(&bytes[inicio..]).ok()?;
+    let total = (0..zip.len() as u32)
+        .filter_map(|i| zip.stat(i).ok())
+        .fold(0u64, |soma, entrada| {
+            soma.saturating_add(entrada.uncomp_size)
+        });
+    Some(total)
+}
+
+/// Traduz o erro da OpenSKP. As recusas de tamanho e de estrutura (aninhamento, instâncias demais,
+/// bloco ZIP que se expande de forma anormal) são [`Erro::EstruturaRecusada`]: o arquivo é válido,
+/// só passa dos limites da biblioteca. Os demais são [`Erro::ArquivoInvalido`].
+fn erro_da_openskp(erro: SkpParseError) -> Erro {
+    // Textos fixos da OpenSKP (versão 1.8.0, ver `third_party/openskp/src/scene_build.rs` e
+    // `internal/core.rs`). Uma troca de versão pede rever esta lista (há teste para cada caso).
+    const RECUSAS_DE_ESTRUTURA: [&str; 3] = [
+        "nesting depth exceeds",
+        "instance count exceeds",
+        "declares",
+    ];
+    let texto = erro.message();
+    let detalhe = erro.to_string();
+    if RECUSAS_DE_ESTRUTURA
+        .iter()
+        .any(|trecho| texto.contains(trecho))
+    {
+        Erro::EstruturaRecusada { detalhe }
+    } else {
+        Erro::ArquivoInvalido { detalhe }
+    }
+}
+
+/// Só o número da versão do cabeçalho (`21.0.1`), ou `None` quando o cabeçalho não traz um.
+/// O número da versão do cabeçalho (ex.: `21.0.1`), se é um texto curto de dígitos e pontos. O cabeçalho
+/// é lido com dados ruins: o que não tem essa forma (ou passa de 64 caracteres) vira `None`.
+fn numero_da_versao(bytes: &[u8]) -> Option<String> {
+    versao_valida(&vff::extract_version(bytes))
+}
+
+/// `texto` sem as chaves, se tem só dígitos e pontos, é não vazio e tem até 64 caracteres.
+fn versao_valida(texto: &str) -> Option<String> {
+    let numero = texto.trim_matches(|c| c == '{' || c == '}');
+    let valido = !numero.is_empty()
+        && numero.len() <= 64
+        && numero.bytes().all(|b| b.is_ascii_digit() || b == b'.');
+    valido.then(|| numero.to_string())
+}
+
+#[cfg(test)]
+mod testes_versao {
+    use super::versao_valida;
+
+    #[test]
+    fn so_aceita_numero_de_versao_curto() {
+        assert_eq!(versao_valida("21.0.1").as_deref(), Some("21.0.1"));
+        assert_eq!(versao_valida("{21.0.1}").as_deref(), Some("21.0.1"));
+        assert_eq!(versao_valida("unknown"), None);
+        assert_eq!(versao_valida(""), None);
+        assert_eq!(versao_valida("21.0\u{7}\u{1b}[2J"), None, "controle e lixo");
+        assert_eq!(versao_valida("21.0 beta"), None);
+        assert_eq!(
+            versao_valida(&"1.".repeat(33)),
+            None,
+            "passa de 64 caracteres"
+        );
+        assert!(
+            versao_valida(&"1.".repeat(32)).is_some(),
+            "64 caracteres cabem"
+        );
+    }
+}
+
+/// Descreve a versão do arquivo a partir do cabeçalho: `(texto, é clássico)`.
+fn descrever_versao(bytes: &[u8]) -> (String, bool) {
+    let classico = vff::is_legacy(bytes);
+    // `extract_version` devolve o número entre chaves (`{17.0.1}`); no texto, vai sem elas.
+    let numero = vff::extract_version(bytes);
+    let numero = numero.trim_matches(|c| c == '{' || c == '}');
+    if numero == "unknown" {
+        // Sem número no cabeçalho, a OpenSKP trata o arquivo como VFF (não é clássico).
+        return (
+            "versão não informada no cabeçalho (tratado como VFF)".to_string(),
+            classico,
+        );
+    }
+    let nome = if classico {
+        "clássico (até a versão 2020)"
+    } else {
+        "VFF (versão 2021 ou mais nova)"
+    };
+    (format!("{nome}, versão {numero}"), classico)
+}
+
+/// Callback de progresso da OpenSKP. Quando o chamador pediu o cancelamento, sai por `resume_unwind`
+/// (não passa pelo panic hook e não imprime nada); o `catch_unwind` da thread transforma isso em
+/// [`Erro::Cancelado`]. Na montagem da cena (`BuildScene`, em que `current` é o número de instâncias
+/// já montadas), sai também ao passar de `instancias_maximas`, com [`Erro::LimiteDuranteLeitura`].
+fn progresso_que_vigia(cancelar: Arc<AtomicBool>, instancias_maximas: u64) -> Arc<ProgressFn> {
+    Arc::new(move |progresso: &ParseProgress| {
+        if cancelar.load(Ordering::Relaxed) {
+            resume_unwind(Box::new(Cancelado));
+        }
+        if progresso.stage == ParseStage::BuildScene && progresso.current > instancias_maximas {
+            resume_unwind(Box::new(InstanciasDemais(progresso.current)));
+        }
+    })
+}
+
+/// Guarda os avisos da OpenSKP (só o nível de aviso: depuração e informação de rotina não entram
+/// no relatório).
+fn registro_de_avisos(avisos: AvisosCompartilhados) -> Arc<LogFn> {
+    Arc::new(move |nivel: LogLevel, mensagem: &str| {
+        if nivel == LogLevel::Warning {
+            avisos
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .anotar(mensagem);
+        }
+    })
+}
+
+/// Texto de um panic capturado (`&str` ou `String`; qualquer outra carga vira texto fixo).
+fn texto_do_panic(carga: &(dyn std::any::Any + Send)) -> String {
+    carga
+        .downcast_ref::<String>()
+        .cloned()
+        .or_else(|| carga.downcast_ref::<&str>().map(|s| (*s).to_string()))
+        .unwrap_or_else(|| "panic sem texto".to_string())
+}
+
+/// Peças para os testes de `tests/` injetarem leitores que dão panic ou demoram, e ganchos nas
+/// etapas da conversão. Não faz parte da API: pode mudar sem aviso.
+#[doc(hidden)]
+pub mod interno_para_testes {
+    use super::*;
+
+    /// Leitor injetado no lugar da OpenSKP.
+    pub struct Leitor(Interpretar);
+
+    /// Etapas da conversão para o importador, para os ganchos de teste.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum Etapa {
+        /// A conversão direta acabou: a `CenaBruta` está pronta, antes de `montar` (conversão direta).
+        Conversao,
+        /// O GLB acabou de ser montado (caminho pelo GLB).
+        Glb,
+        /// O importador acabou de ler a cena (`montar` no caminho direto; `ler_bytes` no caminho pelo GLB).
+        Importador,
+    }
+
+    /// Ganchos de [`ler_como_cena_com_ganchos`] e [`ler_como_cena_pelo_glb_com_ganchos`].
+    #[derive(Default)]
+    pub struct Ganchos {
+        /// Troca a OpenSKP por este leitor.
+        pub leitor: Option<Leitor>,
+        /// Chamado logo depois de cada etapa, **antes** da conferência de cancelamento seguinte.
+        pub depois_da_etapa: Option<Arc<dyn Fn(Etapa) + Send + Sync>>,
+    }
+
+    /// Lê como [`ler_como_cena`] (conversão direta), com os ganchos de teste.
+    pub fn ler_como_cena_com_ganchos(
+        bytes: impl Into<Vec<u8>>,
+        opcoes: &Opcoes,
+        ganchos: Ganchos,
+    ) -> Result<LeituraCena, Erro> {
+        ler_com_ganchos(bytes, opcoes, Modo::Cena, ganchos)
+    }
+
+    /// Lê como [`ler_como_cena_pelo_glb`], com os ganchos de teste.
+    pub fn ler_como_cena_pelo_glb_com_ganchos(
+        bytes: impl Into<Vec<u8>>,
+        opcoes: &Opcoes,
+        ganchos: Ganchos,
+    ) -> Result<LeituraCena, Erro> {
+        ler_com_ganchos(bytes, opcoes, Modo::CenaPeloGlb, ganchos)
+    }
+
+    fn ler_com_ganchos(
+        bytes: impl Into<Vec<u8>>,
+        opcoes: &Opcoes,
+        modo: Modo,
+        ganchos: Ganchos,
+    ) -> Result<LeituraCena, Erro> {
+        let injecao = Injecao {
+            leitor: ganchos.leitor.map(|l| l.0),
+            depois_da_etapa: ganchos.depois_da_etapa,
+        };
+        ler_com(bytes.into(), opcoes, modo, injecao).map(Saida::em_cena)
+    }
+
+    /// Lê como [`ler_bytes`], mas com o leitor injetado no lugar da OpenSKP.
+    pub fn ler_bytes_com_leitor(
+        bytes: impl Into<Vec<u8>>,
+        opcoes: &Opcoes,
+        leitor: Leitor,
+    ) -> Result<Leitura, Erro> {
+        let injecao = Injecao {
+            leitor: Some(leitor.0),
+            depois_da_etapa: None,
+        };
+        ler_com(bytes.into(), opcoes, Modo::Leitura, injecao).map(|s| s.leitura)
+    }
+
+    /// Leitor que dá panic com este texto.
+    pub fn leitor_com_panic(texto: &'static str) -> Leitor {
+        Leitor(Box::new(move |_, _, _| panic!("{texto}")))
+    }
+
+    /// Leitor que dá panic com uma carga que não é texto.
+    pub fn leitor_com_panic_sem_texto() -> Leitor {
+        Leitor(Box::new(|_, _, _| std::panic::panic_any(42u8)))
+    }
+
+    /// Leitor lento: espera `duracao` em passos de 5 ms. Se `respeita_cancelamento`, sai assim que o
+    /// chamador desiste. Ao terminar (de qualquer jeito) liga `terminou`.
+    pub fn leitor_lento(
+        duracao: Duration,
+        respeita_cancelamento: bool,
+        terminou: Arc<AtomicBool>,
+    ) -> Leitor {
+        Leitor(Box::new(move |_, _, cancelar| {
+            let inicio = Instant::now();
+            while inicio.elapsed() < duracao {
+                if respeita_cancelamento && cancelar.load(Ordering::Relaxed) {
+                    terminou.store(true, Ordering::SeqCst);
+                    return Err(SkpParseError::new("cancelado"));
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            terminou.store(true, Ordering::SeqCst);
+            Err(SkpParseError::new("leitor lento terminou"))
+        }))
+    }
+
+    /// Leitor que relata progresso de montagem (`BuildScene`, a cada 500 instâncias, como a OpenSKP
+    /// real) `passos` vezes, com `pausa` entre um relato e outro. Não confere nada por conta própria:
+    /// só o progresso pode interrompê-lo. Liga `terminou` quando a função sai, por qualquer caminho
+    /// (inclusive o `resume_unwind` do progresso), pelo `Drop` de `AoSair`.
+    pub fn leitor_que_relata(passos: u64, pausa: Duration, terminou: Arc<AtomicBool>) -> Leitor {
+        Leitor(Box::new(move |_, opcoes, _| {
+            let _ao_sair = AoSair(terminou);
+            for passo in 1..=passos {
+                if let Some(progresso) = &opcoes.progress {
+                    progresso(&ParseProgress {
+                        stage: ParseStage::BuildScene,
+                        current: passo * 500,
+                        total: passos * 500,
+                    });
+                }
+                std::thread::sleep(pausa);
+            }
+            Err(SkpParseError::new("leitor que relata terminou"))
+        }))
+    }
+
+    /// Leitor de verdade (a OpenSKP) que, depois de ler, liga o sinal de **quem chama** e espera
+    /// `espera` antes de devolver. A espera dá tempo a quem chama de largar a leitura (até ~25 ms),
+    /// como numa desistência real: a thread então encontra o cancelamento no ponto de consulta.
+    pub fn leitor_real_que_cancela(sinal: Arc<AtomicBool>, espera: Duration) -> Leitor {
+        Leitor(Box::new(move |bytes, opcoes, _| {
+            let cena = openskp::parser::build_instanced_scene(bytes, opcoes);
+            sinal.store(true, Ordering::SeqCst);
+            std::thread::sleep(espera);
+            cena
+        }))
+    }
+
+    /// Liga a bandeira ao sair de escopo (também durante um panic).
+    struct AoSair(Arc<AtomicBool>);
+
+    impl Drop for AoSair {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::SeqCst);
+        }
+    }
+}

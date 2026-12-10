@@ -140,6 +140,9 @@ pub enum Formato {
     TresDs,
     /// Autodesk FBX, binário ou ASCII (`.fbx`).
     Fbx,
+    /// SketchUp (`.skp`). Este pacote não lê o formato: quem lê é o pacote `leitor_skp`
+    /// (que depende deste). [`crate::ler_bytes`] recusa com [`crate::ErroImportacao::SkpPeloLeitorSkp`].
+    Skp,
 }
 
 /// Resultado da leitura de um arquivo: a cena com as medições.
@@ -248,6 +251,10 @@ pub struct Material {
     /// Nome do material.
     pub nome: Option<String>,
     /// Cor base (RGBA, 0 a 1); `[1, 1, 1, 1]` se o arquivo não informa.
+    ///
+    /// Em `Formato::Skp` (leitor de .skp), a cor é **linear**, como o glTF, e não é multiplicador da
+    /// textura: com `textura_cor_base`, `cor_base` é a cor do material (a textura leva a imagem). Quem
+    /// desenha não deve multiplicar uma pela outra. Quem mostra na tela tem de converter para sRGB antes.
     pub cor_base: [f64; 4],
     /// Índice (em [`Cena::texturas`]) da textura de cor base.
     pub textura_cor_base: Option<usize>,

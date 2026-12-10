@@ -1,2 +1,11 @@
 target/
 /render-cycles/build/
+# Arquivos .skp de clientes ou de usuários (leitor_skp) nunca entram no repositório: só são lidos das pastas indicadas
+# pelas variáveis de ambiente dos testes.
+*.skp
+/crates/leitor_skp/reais/
+/acervo/materiais/
+/acervo/ceus/
+/acervo/objetos/
+/acervo/valores/
+__pycache__/

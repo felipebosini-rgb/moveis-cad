@@ -141,7 +141,9 @@ pub fn grupos_da_cena(cena: &CenaVista) -> Vec<u32> {
     let mut proximo = 1u32;
     for o in &cena.objetos {
         grupos[o.id as usize] = match o.referencia {
-            ReferenciaObjeto::Chapa { movel, .. } | ReferenciaObjeto::Ferragem { movel, .. } => {
+            ReferenciaObjeto::Chapa { movel, .. }
+            | ReferenciaObjeto::Ferragem { movel, .. }
+            | ReferenciaObjeto::FerragemDesenhada { movel, .. } => {
                 *por_movel.entry(movel).or_insert_with(|| {
                     proximo += 1;
                     proximo - 1

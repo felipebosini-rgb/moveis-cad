@@ -42,6 +42,10 @@ pub enum ErroImportacao {
     /// Falha ao abrir ou ler o arquivo principal (não existe, sem permissão, não é um
     /// arquivo comum...). Traz a mensagem, em português.
     Es(String),
+    /// O arquivo é um SketchUp (`.skp`), que este importador não lê. Quem lê é o pacote
+    /// `leitor_skp`, que depende do importador (por isso o erro é desta forma, e não uma leitura
+    /// aqui dentro).
+    SkpPeloLeitorSkp,
 }
 
 impl fmt::Display for ErroImportacao {
@@ -69,6 +73,11 @@ impl fmt::Display for ErroImportacao {
                 "O arquivo é grande demais: tem {tamanho} bytes e o máximo permitido é {maximo}."
             ),
             Self::Es(mensagem) => write!(f, "Não foi possível ler o arquivo: {mensagem}."),
+            Self::SkpPeloLeitorSkp => write!(
+                f,
+                "Arquivos .skp são lidos pelo leitor de .skp, e não pelo importador de modelos \
+                 3D."
+            ),
         }
     }
 }
@@ -81,9 +90,10 @@ impl std::error::Error for ErroImportacao {
             Self::Collada(erro) => Some(erro),
             Self::TresDs(erro) => Some(erro),
             Self::Fbx(erro) => Some(erro),
-            Self::FormatoDesconhecido { .. } | Self::ArquivoGrandeDemais { .. } | Self::Es(_) => {
-                None
-            }
+            Self::FormatoDesconhecido { .. }
+            | Self::ArquivoGrandeDemais { .. }
+            | Self::Es(_)
+            | Self::SkpPeloLeitorSkp => None,
         }
     }
 }

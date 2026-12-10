@@ -152,6 +152,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "acervo"
+version = "0.1.0"
+dependencies = [
+ "image",
+ "proptest",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "zip",
+]
+
+[[package]]
 name = "adler2"
 version = "2.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2712,9 +2725,13 @@ name = "instalador"
 version = "0.1.0"
 dependencies = [
  "chrono",
+ "image",
+ "rfd",
  "serde",
  "serde_json",
  "sha2",
+ "slint",
+ "slint-build",
  "tempfile",
  "windows",
  "windows-sys 0.61.2",
@@ -2920,6 +2937,15 @@ dependencies = [
  "modelo",
  "proptest",
  "serde_json",
+]
+
+[[package]]
+name = "leitor_skp"
+version = "0.1.0"
+dependencies = [
+ "importador",
+ "openskp",
+ "proptest",
 ]
 
 [[package]]
@@ -3679,6 +3705,10 @@ name = "oorandom"
 version = "11.1.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d6790f58c7ff633d8771f42965289203411a5e5c68388703c06e14f24770b41e"
+
+[[package]]
+name = "openskp"
+version = "1.8.0"
 
 [[package]]
 name = "orbclient"
@@ -4749,6 +4779,7 @@ dependencies = [
  "i-slint-backend-android-activity",
  "i-slint-backend-linuxkms",
  "i-slint-backend-selector",
+ "i-slint-backend-winit",
  "i-slint-common",
  "i-slint-core",
  "i-slint-core-macros",

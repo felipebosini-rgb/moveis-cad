@@ -1,0 +1,20 @@
+# Cópia FIXA da biblioteca OpenSKP (MIT), port Rust puro, sem dependências.
+# Origem e versão exatas em VENDORED.md. NÃO editar os arquivos de src/: qualquer correção nossa
+# vai no pacote crates/leitor_skp ou, se for inevitável, entra como patch registrado em VENDORED.md.
+[package]
+name = "openskp"
+version = "1.8.0"
+edition = "2021"
+rust-version = "1.88"
+description = "Cópia fixa da OpenSKP 1.8.0 (leitor de .skp em Rust puro, MIT), usada só pelo crates/leitor_skp."
+license = "MIT"
+publish = false
+
+[lib]
+path = "src/lib.rs"
+# Os testes internos da OpenSKP dependem das fixtures do repositório original (não copiadas).
+# A bateria original (906 testes) foi rodada na versão copiada; a nossa bateria fica em crates/leitor_skp.
+test = false
+doctest = false
+
+[dependencies]

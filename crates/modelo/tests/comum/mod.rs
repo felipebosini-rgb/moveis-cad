@@ -534,6 +534,7 @@ pub fn fita() -> Material {
 
 pub fn item(nome: &str, codigo: &str, regra: RegraFuracao) -> ItemFerragem {
     ItemFerragem {
+        forma: Default::default(),
         nome: nome.into(),
         codigo: codigo.into(),
         revisao: 2,

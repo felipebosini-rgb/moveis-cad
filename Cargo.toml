@@ -10,11 +10,14 @@ members = [
     "crates/catalogo",
     "crates/cad2d",
     "crates/leitor_dwg",
+    "third_party/openskp",
+    "crates/leitor_skp",
     "crates/vista3d",
     "crates/editor",
     "crates/app",
     "crates/render-cena",
     "crates/instalador",
+    "crates/acervo",
 ]
 resolver = "3"
 
@@ -37,6 +40,12 @@ quantitativos = { path = "crates/quantitativos" }
 ifc = { path = "crates/ifc" }
 importador = { path = "crates/importador" }
 leitor_dwg = { path = "crates/leitor_dwg" }
+# Leitor de .skp (SketchUp, etapa 0, só leitura). `openskp` é uma cópia FIXA da OpenSKP 1.8.0 (MIT, Rust puro, sem
+# dependências) em `third_party/openskp`: origem e commit em `third_party/openskp/VENDORED.md`, e o `src/` NÃO se edita.
+# É engenharia reversa do formato .skp feita por terceiro: parecer jurídico antes de vender com o leitor ligado
+# (ver `docs/leitor-skp-licencas.md`). Subir de versão ou recopiar é decisão, com a bateria de `crates/leitor_skp` rodada de novo.
+openskp = { path = "third_party/openskp" }
+leitor_skp = { path = "crates/leitor_skp" }
 # Sem a feature `exemplos` (cozinha de teste): só os testes e a bancada do próprio vista3d a usam.
 vista3d = { path = "crates/vista3d", default-features = false }
 editor = { path = "crates/editor" }

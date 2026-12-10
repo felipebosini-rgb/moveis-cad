@@ -74,7 +74,13 @@ pub fn reduzir_cor(origem: &[u8], lado: u32) -> Vec<u8> {
     saida
 }
 
-/// Um nível de mip de normais (RGB = vetor × 0,5 + 0,5), renormalizando a média.
+/// Abaixo deste comprimento, a **média** de normais é ruído de arredondamento (dois degraus de 8
+/// bits): a redução devolve a normal plana (0, 0, 1). É o limiar de `fs_mip_normal` (gerador) e de
+/// `reamostrar_com` (normal).
+pub const MEDIA_NULA_DE_NORMAL: f32 = 0.02;
+
+/// Um nível de mip de normais (RGB = vetor × 0,5 + 0,5), renormalizando a média. Quando a média é
+/// quase nula (normais que se anulam), a saída é a plana (0, 0, 1).
 pub fn reduzir_normal(origem: &[u8], lado: u32) -> Vec<u8> {
     let (l, n) = (lado as usize, (lado / 2).max(1) as usize);
     let mut saida = vec![255u8; n * n * 4];
@@ -87,10 +93,16 @@ pub fn reduzir_normal(origem: &[u8], lado: u32) -> Vec<u8> {
                     v[k] += f32::from(origem[i + k]) / 255.0 * 2.0 - 1.0;
                 }
             }
-            let comp = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt().max(1e-6);
+            // A soma de 4 vetores: a média tem comprimento `comp / 4`.
+            let comp = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
+            let d = if comp * 0.25 < MEDIA_NULA_DE_NORMAL {
+                [0.0, 0.0, 1.0]
+            } else {
+                [v[0] / comp, v[1] / comp, v[2] / comp]
+            };
             let o = (y * n + x) * 4;
             for k in 0..3 {
-                saida[o + k] = ((v[k] / comp * 0.5 + 0.5) * 255.0 + 0.5).clamp(0.0, 255.0) as u8;
+                saida[o + k] = ((d[k] * 0.5 + 0.5) * 255.0 + 0.5).clamp(0.0, 255.0) as u8;
             }
         }
     }
@@ -147,6 +159,17 @@ mod testes {
         }
         let r = reduzir_normal(&n, 4);
         assert_eq!(r.len(), 2 * 2 * 4);
+        assert_eq!(&r[..4], &[128, 128, 255, 255]);
+    }
+
+    #[test]
+    fn normais_que_se_anulam_no_mip_viram_a_plana() {
+        // Quatro normais em +x, −x, +y e −y: a média é zero. Em bytes, cada zero é 128 (o resíduo
+        // de arredondamento é menor que o limiar), e a saída é a plana (0, 0, 1) = (128, 128, 255).
+        let origem = vec![
+            255, 128, 128, 255, 0, 128, 128, 255, 128, 255, 128, 255, 128, 0, 128, 255,
+        ];
+        let r = reduzir_normal(&origem, 2);
         assert_eq!(&r[..4], &[128, 128, 255, 255]);
     }
 

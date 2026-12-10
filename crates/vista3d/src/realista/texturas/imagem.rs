@@ -13,7 +13,7 @@
 use std::fmt;
 use std::io::Cursor;
 
-use super::mips::{linear_para_srgb8, srgb8_para_linear};
+use super::mips::{MEDIA_NULA_DE_NORMAL, linear_para_srgb8, srgb8_para_linear};
 
 /// Maior lado guardado de uma imagem do catálogo (depois da redução).
 pub const LADO_MAXIMO_IMAGEM: u32 = 2048;
@@ -268,7 +268,7 @@ fn reamostrar_de(
                     // Vetores que se anulam (a média é quase zero) viram a normal plana (0, 0, 1),
                     // e não uma inclinada escolhida pelo ruído da conta.
                     let comp = (s[0] * s[0] + s[1] * s[1] + s[2] * s[2]).sqrt();
-                    let n = if comp > 1e-3 {
+                    let n = if comp > MEDIA_NULA_DE_NORMAL {
                         [s[0] / comp, s[1] / comp, s[2] / comp]
                     } else {
                         [0.0, 0.0, 1.0]

@@ -13,7 +13,10 @@
 
 use std::collections::HashMap;
 
-use modelo::{Ambiente, COORDENADA_MAXIMA, Comodo, Fase, Forro, Id, Piso, poligono_simples};
+use modelo::{
+    Ambiente, COORDENADA_MAXIMA, Comodo, Fase, Forro, Id, Piso, poligono_contido_em,
+    poligono_simples,
+};
 
 use super::contexto::{Contexto, Desfecho};
 use super::forma::{contorno_no_mundo, cota_no_mundo};
@@ -357,7 +360,11 @@ impl Contexto<'_> {
                 {
                     None
                 } else {
-                    Some(pontos_planta(&pontos))
+                    let regiao = pontos_planta(&pontos);
+                    if !poligono_contido_em(&regiao, &comodo.comodo.contorno) {
+                        return Err(MotivoReferencia::ContornoForaDoComodo);
+                    }
+                    Some(regiao)
                 };
                 (x.profundidade, base, contorno_do_revestimento)
             }

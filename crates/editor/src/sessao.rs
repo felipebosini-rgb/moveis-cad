@@ -88,6 +88,7 @@ pub use decoracao::{ErroDecoracao, LIMITE_DE_POSICAO_MM};
 pub use ifc::ler_ifc;
 pub use importar::PedidoDeImportacao;
 pub use tamponamento::{EstadoDoTamponamento, FRASE_AVANCO_FORA_DA_FAIXA};
+mod arquitetura;
 mod arremate;
 mod ceu;
 mod correr;

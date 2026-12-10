@@ -338,14 +338,21 @@ fn area_efetiva_do_piso_e_do_forro() {
     assert!(perto(p.area_efetiva_piso(id(PISO)).unwrap(), do_comodo));
     assert!(perto(p.area_efetiva_forro(id(FORRO)).unwrap(), do_comodo));
     p.transacao("regiões", |tx| {
-        tx.alterar(id::<Piso>(PISO), |x| x.contorno = Some(retangulo()))?;
+        tx.alterar(id::<Piso>(PISO), |x| {
+            x.contorno = Some(pts(&[
+                (0.0, 0.0),
+                (2000.0, 0.0),
+                (2000.0, 1500.0),
+                (0.0, 1500.0),
+            ]))
+        })?;
         tx.alterar(id::<Forro>(FORRO), |x| {
             x.contorno = Some(pts(&[(0.0, 0.0), (1000.0, 0.0), (0.0, 1000.0)]))
         })?;
         Ok(())
     })
     .unwrap();
-    assert!(perto(p.area_efetiva_piso(id(PISO)).unwrap(), 12_000_000.0));
+    assert!(perto(p.area_efetiva_piso(id(PISO)).unwrap(), 3_000_000.0));
     assert!(perto(p.area_efetiva_forro(id(FORRO)).unwrap(), 500_000.0));
     assert_eq!(p.area_efetiva_piso(id(FALTA)), None);
     assert_eq!(p.vista().area_efetiva_forro(id(FALTA)), None);
@@ -368,6 +375,62 @@ fn piso_e_forro_com_contorno_proprio_invalido_sao_recusados() {
         matches!(&e, Erro::ContornoComPoucosPontos { quantidade: 0, .. }),
         "{e}"
     );
+}
+
+#[test]
+fn piso_e_forro_com_contorno_fora_do_comodo_sao_recusados() {
+    // O retângulo 4000×3000 ultrapassa o cômodo em L (3200,5×2000 + braço 1000×1500).
+    let e = recusa(|tx| {
+        tx.alterar(id::<Piso>(PISO), |p| p.contorno = Some(retangulo()))
+            .map(drop)
+    });
+    assert!(
+        matches!(&e, Erro::RegiaoForaDoComodo { objeto, comodo }
+            if *objeto == IdQualquer::de(id::<Piso>(PISO)) && *comodo == id::<Comodo>(COMODO)),
+        "{e}"
+    );
+    assert!(e.to_string().contains("sai do contorno do cômodo"), "{e}");
+
+    // Forro inteiramente fora do cômodo também é recusado.
+    let fora = pts(&[
+        (5000.0, 0.0),
+        (6000.0, 0.0),
+        (6000.0, 1000.0),
+        (5000.0, 1000.0),
+    ]);
+    let e = recusa(|tx| {
+        let f_contorno = fora.clone();
+        tx.alterar(id::<Forro>(FORRO), |f| f.contorno = Some(f_contorno))
+            .map(drop)
+    });
+    assert!(
+        matches!(&e, Erro::RegiaoForaDoComodo { objeto, comodo }
+            if *objeto == IdQualquer::de(id::<Forro>(FORRO)) && *comodo == id::<Comodo>(COMODO)),
+        "{e}"
+    );
+
+    // Região igual ao contorno do cômodo (ou na borda) é aceita; encolher o cômodo depois
+    // deixando a região de fora é recusado.
+    let mut proj = aceita(|tx| {
+        tx.alterar(id::<Piso>(PISO), |p| {
+            p.contorno = Some(pts(&[
+                (0.0, 0.0),
+                (2000.0, 0.0),
+                (2000.0, 1500.0),
+                (0.0, 1500.0),
+            ]))
+        })
+        .map(drop)
+    });
+    let e = proj
+        .transacao("encolhe cômodo", |tx| {
+            tx.alterar(id::<Comodo>(COMODO), |c| {
+                c.contorno = pts(&[(0.0, 0.0), (1500.0, 0.0), (1500.0, 1500.0), (0.0, 1500.0)])
+            })
+            .map(drop)
+        })
+        .expect_err("deveria recusar cômodo menor que o piso");
+    assert!(matches!(&e, Erro::RegiaoForaDoComodo { .. }), "{e}");
 }
 
 #[test]

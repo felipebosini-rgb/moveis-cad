@@ -123,6 +123,8 @@ pub enum MotivoReferencia {
     PolilinhaComPontosDemais,
     /// O contorno não é um polígono simples (o texto do motivo diz qual defeito).
     ContornoNaoSimples(String),
+    /// A região do piso ou do forro sai do contorno do cômodo.
+    ContornoForaDoComodo,
     /// Uma coordenada ou medida passa de 1.000 km (`COORDENADA_MAXIMA`, depois do deslocamento;
     /// antes dele, a origem do placement passa do limite de sanidade de 1e12 mm).
     CoordenadaForaDoLimite,
@@ -198,6 +200,9 @@ impl fmt::Display for MotivoReferencia {
             DimensaoNula => f.write_str("comprimento, espessura, altura ou profundidade nula"),
             PolilinhaComPontosDemais => f.write_str("polilinha com pontos demais"),
             ContornoNaoSimples(defeito) => write!(f, "contorno não é polígono simples ({defeito})"),
+            ContornoForaDoComodo => {
+                f.write_str("a região do revestimento sai do contorno do cômodo")
+            }
             CoordenadaForaDoLimite => f.write_str("coordenada ou medida acima de 1.000 km"),
             MedidaAcimaDoTeto => f.write_str("espessura acima de 10 m ou altura acima de 100 m"),
             ValorNaoFinito => f.write_str("valor numérico não finito"),

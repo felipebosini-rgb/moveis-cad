@@ -67,7 +67,7 @@ pub enum DefeitoPoligono {
     SemArea,
 }
 
-fn ponto_a_segmento(p: PontoPlanta, a: PontoPlanta, b: PontoPlanta) -> f64 {
+pub(crate) fn ponto_a_segmento(p: PontoPlanta, a: PontoPlanta, b: PontoPlanta) -> f64 {
     let (dx, dy) = (b.x - a.x, b.y - a.y);
     let comprimento2 = dx * dx + dy * dy;
     let t = if comprimento2 == 0.0 {
@@ -84,7 +84,7 @@ fn encontra(distancia: f64) -> bool {
     distancia.is_nan() || distancia <= TOLERANCIA_POLIGONO
 }
 
-fn orientacao(a: PontoPlanta, b: PontoPlanta, c: PontoPlanta) -> f64 {
+pub(crate) fn orientacao(a: PontoPlanta, b: PontoPlanta, c: PontoPlanta) -> f64 {
     (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x)
 }
 
@@ -110,7 +110,7 @@ fn distancia_entre_segmentos(
 ///
 /// Subtrai o primeiro ponto de todos antes de calcular: coordenadas grandes (UTM em mm) fariam
 /// cada produto perder dígitos e a soma, que se cancela quase toda, sairia com erro enorme.
-fn area_com_sinal(pontos: &[PontoPlanta]) -> f64 {
+pub(crate) fn area_com_sinal(pontos: &[PontoPlanta]) -> f64 {
     let n = pontos.len();
     let Some(&o) = pontos.first() else {
         return 0.0;
@@ -234,6 +234,101 @@ pub fn poligono_simples(pontos: &[PontoPlanta]) -> Result<(), DefeitoPoligono> {
         return Err(DefeitoPoligono::SemArea);
     }
     Ok(())
+}
+
+/// Se um ponto `p` está dentro ou sobre a borda do polígono `poligono` (com tolerância
+/// [`TOLERANCIA_POLIGONO`]). As coordenadas já devem estar relativas à mesma origem.
+fn ponto_dentro_ou_na_borda(p: PontoPlanta, poligono: &[PontoPlanta]) -> bool {
+    let n = poligono.len();
+    if n < 3 {
+        return false;
+    }
+    let mut dentro = false;
+    for i in 0..n {
+        let a = poligono[i];
+        let b = poligono[(i + 1) % n];
+        if ponto_a_segmento(p, a, b) <= TOLERANCIA_POLIGONO {
+            return true;
+        }
+        let cruza_y = (a.y > p.y) != (b.y > p.y);
+        if cruza_y {
+            let x_inter = a.x + (p.y - a.y) * (b.x - a.x) / (b.y - a.y);
+            if p.x < x_inter {
+                dentro = !dentro;
+            }
+        }
+    }
+    dentro
+}
+
+/// Confere se o polígono simples `interno` está contido dentro (ou sobre a borda) do polígono
+/// simples `externo`, com tolerância [`TOLERANCIA_POLIGONO`]. Os cálculos usam coordenadas
+/// relativas ao primeiro ponto de `externo` para preservar precisão longe da origem.
+pub fn poligono_contido_em(interno: &[PontoPlanta], externo: &[PontoPlanta]) -> bool {
+    if interno.len() < 3 || externo.len() < 3 {
+        return false;
+    }
+    let origem = externo[0];
+    let rel = |p: PontoPlanta| PontoPlanta::novo(p.x - origem.x, p.y - origem.y);
+    let ext: Vec<PontoPlanta> = externo.iter().copied().map(rel).collect();
+    let int: Vec<PontoPlanta> = interno.iter().copied().map(rel).collect();
+
+    for &v in &int {
+        if !ponto_dentro_ou_na_borda(v, &ext) {
+            return false;
+        }
+    }
+
+    let n_int = int.len();
+    let n_ext = ext.len();
+    for i in 0..n_int {
+        let a = int[i];
+        let b = int[(i + 1) % n_int];
+        let (dx, dy) = (b.x - a.x, b.y - a.y);
+        let len2 = dx * dx + dy * dy;
+        if len2 <= 0.0 {
+            return false;
+        }
+        // Interseção própria no interior de uma aresta de `externo` significa que a aresta cruza
+        // a fronteira e sai do polígono externo.
+        for j in 0..n_ext {
+            let c = ext[j];
+            let d = ext[(j + 1) % n_ext];
+            let (o1, o2) = (orientacao(a, b, c), orientacao(a, b, d));
+            let (o3, o4) = (orientacao(c, d, a), orientacao(c, d, b));
+            if o1 * o2 < 0.0 && o3 * o4 < 0.0 {
+                // Só conta como cruzamento real se as pontas não estão dentro da tolerância da
+                // outra aresta (evita falso positivo por ruído numérico na borda).
+                let na_borda = ponto_a_segmento(a, c, d) <= TOLERANCIA_POLIGONO
+                    || ponto_a_segmento(b, c, d) <= TOLERANCIA_POLIGONO
+                    || ponto_a_segmento(c, a, b) <= TOLERANCIA_POLIGONO
+                    || ponto_a_segmento(d, a, b) <= TOLERANCIA_POLIGONO;
+                if !na_borda {
+                    return false;
+                }
+            }
+        }
+        // Divide a aresta nos vértices de `externo` que a tocam e confere o ponto médio de cada
+        // subsegmento: pega arestas que cortam uma concavidade passando por fora sem cruzar aresta.
+        let mut divisoes = vec![0.0_f64, 1.0_f64];
+        for &w in &ext {
+            if ponto_a_segmento(w, a, b) <= TOLERANCIA_POLIGONO {
+                let t = (((w.x - a.x) * dx + (w.y - a.y) * dy) / len2).clamp(0.0, 1.0);
+                divisoes.push(t);
+            }
+        }
+        divisoes.sort_by(f64::total_cmp);
+        for par in divisoes.windows(2) {
+            if par[1] - par[0] > 1e-9 {
+                let tm = (par[0] + par[1]) * 0.5;
+                let medio = PontoPlanta::novo(a.x + tm * dx, a.y + tm * dy);
+                if !ponto_dentro_ou_na_borda(medio, &ext) {
+                    return false;
+                }
+            }
+        }
+    }
+    true
 }
 
 /// Translação seguida de rotação, em milímetros, com o eixo Z para cima.
@@ -454,5 +549,55 @@ mod testes {
         assert_eq!(Transformacao::default(), Transformacao::identidade());
         assert!(Transformacao::identidade().e_finita());
         assert!(!Transformacao::translacao(f64::NAN, 0.0, 0.0).e_finita());
+    }
+
+    #[test]
+    fn poligono_contido_em_cobre_interior_borda_e_concavidade() {
+        let quadrado = vec![
+            PontoPlanta::novo(0.0, 0.0),
+            PontoPlanta::novo(1000.0, 0.0),
+            PontoPlanta::novo(1000.0, 1000.0),
+            PontoPlanta::novo(0.0, 1000.0),
+        ];
+        let menor = vec![
+            PontoPlanta::novo(100.0, 100.0),
+            PontoPlanta::novo(900.0, 100.0),
+            PontoPlanta::novo(900.0, 900.0),
+            PontoPlanta::novo(100.0, 900.0),
+        ];
+        assert!(poligono_contido_em(&menor, &quadrado));
+        assert!(poligono_contido_em(&quadrado, &quadrado));
+
+        let encostado_na_borda = vec![
+            PontoPlanta::novo(0.0, 0.0),
+            PontoPlanta::novo(500.0, 0.0),
+            PontoPlanta::novo(500.0, 1000.0),
+            PontoPlanta::novo(0.0, 1000.0),
+        ];
+        assert!(poligono_contido_em(&encostado_na_borda, &quadrado));
+
+        let sai_um_mm = vec![
+            PontoPlanta::novo(100.0, 100.0),
+            PontoPlanta::novo(1001.0, 100.0),
+            PontoPlanta::novo(1001.0, 900.0),
+            PontoPlanta::novo(100.0, 900.0),
+        ];
+        assert!(!poligono_contido_em(&sai_um_mm, &quadrado));
+
+        // Cômodo em L: triângulo ligando as duas pontas internas corta o vão vazio por fora.
+        let em_l = vec![
+            PontoPlanta::novo(0.0, 0.0),
+            PontoPlanta::novo(1000.0, 0.0),
+            PontoPlanta::novo(1000.0, 500.0),
+            PontoPlanta::novo(500.0, 500.0),
+            PontoPlanta::novo(500.0, 1000.0),
+            PontoPlanta::novo(0.0, 1000.0),
+        ];
+        let corta_concavidade = vec![
+            PontoPlanta::novo(0.0, 0.0),
+            PontoPlanta::novo(1000.0, 500.0),
+            PontoPlanta::novo(500.0, 1000.0),
+        ];
+        assert!(!poligono_contido_em(&corta_concavidade, &em_l));
     }
 }

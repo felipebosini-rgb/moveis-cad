@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 use crate::ambiente::Ambiente;
 use crate::apresentacao::Etiqueta;
 use crate::catalogo::Material;
+use crate::comodo_de_paredes::detectar_contornos_de_paredes;
 use crate::geometria::{PontoPlanta, area_poligono, perimetro_poligono};
 use crate::id::Id;
 use crate::projeto::{Projeto, VistaProjeto};
@@ -92,8 +93,7 @@ pub struct Piso {
     /// Espessura em mm (não negativa).
     pub espessura: f64,
     /// `None`: o piso cobre o contorno do cômodo inteiro. `Some`: uma região, com as mesmas
-    /// regras de polígono do cômodo. (Pendência: conferir que a região está dentro do
-    /// cômodo.)
+    /// regras de polígono do cômodo e contida nele.
     pub contorno: Option<Vec<PontoPlanta>>,
     pub fase: Fase,
     pub etiquetas: Vec<Id<Etiqueta>>,
@@ -146,6 +146,18 @@ impl VistaProjeto<'_> {
         let c = self.obter(comodo)?;
         Some(area_poligono(regiao.unwrap_or(&c.contorno)))
     }
+
+    /// Detecta os contornos fechados de cômodos delimitados pelas paredes ativas
+    /// (`fase != Fase::Demolir`) de um [`Ambiente`].
+    pub fn detectar_contornos_de_ambiente(self, ambiente: Id<Ambiente>) -> Vec<Vec<PontoPlanta>> {
+        let segmentos: Vec<(PontoPlanta, PontoPlanta)> = self
+            .paredes()
+            .iter()
+            .filter(|(_, p)| p.ambiente == ambiente && p.fase != Fase::Demolir)
+            .map(|(_, p)| (p.inicio, p.fim))
+            .collect();
+        detectar_contornos_de_paredes(&segmentos)
+    }
 }
 
 impl Projeto {
@@ -162,5 +174,11 @@ impl Projeto {
     /// Área efetiva do forro em mm² (ver [`VistaProjeto::area_efetiva_forro`]).
     pub fn area_efetiva_forro(&self, forro: Id<Forro>) -> Option<f64> {
         self.vista().area_efetiva_forro(forro)
+    }
+
+    /// Detecta os contornos fechados de cômodos pelas paredes de um [`Ambiente`] (ver
+    /// [`VistaProjeto::detectar_contornos_de_ambiente`]).
+    pub fn detectar_contornos_de_ambiente(&self, ambiente: Id<Ambiente>) -> Vec<Vec<PontoPlanta>> {
+        self.vista().detectar_contornos_de_ambiente(ambiente)
     }
 }

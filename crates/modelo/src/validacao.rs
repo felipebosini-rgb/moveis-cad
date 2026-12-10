@@ -34,6 +34,7 @@ use crate::chave::{Chave, ChaveFerragem};
 use crate::desenho2d::{Documento2D, Entidade2D, Forma2D, mesmo_nome};
 use crate::diferenca::{AlteracaoDesenho, DiferencaDocumento, DiferencaLista};
 use crate::erro::{Erro, MotivoCamadaAtual, TipoEsperado};
+use crate::geometria::poligono_contido_em;
 use crate::geometria::{
     COORDENADA_MAXIMA, DefeitoPoligono, PontoPlanta, Transformacao, poligono_simples,
 };
@@ -1168,6 +1169,14 @@ impl Validador<'_> {
             obra(o, "espessura", p.espessura)?;
             if let Some(pontos) = &p.contorno {
                 contorno(o, "contorno", pontos)?;
+                if let Some(comodo) = d.comodos.obter(p.comodo)
+                    && !poligono_contido_em(pontos, &comodo.contorno)
+                {
+                    return Err(Erro::RegiaoForaDoComodo {
+                        objeto: o,
+                        comodo: p.comodo,
+                    });
+                }
             }
             referencias(d, o, "etiquetas", &p.etiquetas)?;
         }
@@ -1186,6 +1195,14 @@ impl Validador<'_> {
             obra(o, "espessura", f.espessura)?;
             if let Some(pontos) = &f.contorno {
                 contorno(o, "contorno", pontos)?;
+                if let Some(comodo) = d.comodos.obter(f.comodo)
+                    && !poligono_contido_em(pontos, &comodo.contorno)
+                {
+                    return Err(Erro::RegiaoForaDoComodo {
+                        objeto: o,
+                        comodo: f.comodo,
+                    });
+                }
             }
             referencias(d, o, "etiquetas", &f.etiquetas)?;
             // O comodo e o nivel dele já foram conferidos (cômodos antes de forros).

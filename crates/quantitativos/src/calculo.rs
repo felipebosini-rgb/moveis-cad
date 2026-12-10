@@ -3378,6 +3378,13 @@ mod testes {
         // bits conforme o sorteio dos ids. Cada rodada monta o projeto de novo (ids novos).
         let rodada = || {
             let mut s = sala_simples(Contorno::NoEixo);
+            s.projeto
+                .transacao("amplia cômodo", |tx| {
+                    tx.alterar(s.comodo, |c: &mut modelo::Comodo| {
+                        c.contorno = retangulo(0.0, 0.0, 2.0e8, 2.0e8);
+                    })
+                })
+                .unwrap();
             let areas = [
                 (1.0e8, 1.0e8),
                 (3.0, 3.0),

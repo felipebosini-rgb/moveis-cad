@@ -124,7 +124,5 @@ diário de outra versão do formato continua sendo guardado ao lado, intacto, e 
 
 ## Pendências
 
-- Detectar o cômodo a partir das paredes (hoje o contorno é desenhado à mão).
-- Conferir que a região própria de piso e forro está dentro do cômodo (hoje só vale como polígono simples).
 - Laje, cobertura, escada, pilar e viga.
 - Ligar parede (e abertura) a um nível: hoje a parede só pertence ao ambiente.

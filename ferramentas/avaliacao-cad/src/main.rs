@@ -10,18 +10,24 @@ mod analise;
 mod avaliar;
 #[cfg(any(feature = "cadmpeg-3dm", feature = "cadmpeg-step"))]
 mod cadmpeg;
+#[cfg(any(feature = "cadmpeg-3dm", feature = "cadmpeg-step"))]
+mod estrutura;
 mod filho;
 mod fuzz;
-mod medida;
-mod processo;
 #[cfg(feature = "cadmpeg-3dm")]
 mod gerador;
+#[cfg(any(feature = "cadmpeg-3dm", feature = "cadmpeg-step"))]
+mod indice;
+mod medida;
+mod processo;
 #[cfg(feature = "cadmpeg-3dm")]
 mod rhino;
 #[cfg(feature = "cadmpeg-step")]
 mod step;
 #[cfg(feature = "step-io")]
 mod step_io;
+#[cfg(any(feature = "cadmpeg-3dm", feature = "cadmpeg-step"))]
+mod triangular;
 
 use std::process::ExitCode;
 

@@ -45,7 +45,11 @@ pub fn medir(objetos: &[Objeto]) -> Medida {
             let (a, b, c) = (tri[0], tri[1], tri[2]);
             let u = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
             let v = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
-            let cx = [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]];
+            let cx = [
+                u[1] * v[2] - u[2] * v[1],
+                u[2] * v[0] - u[0] * v[2],
+                u[0] * v[1] - u[1] * v[0],
+            ];
             medida.area_mm2 += 0.5 * (cx[0] * cx[0] + cx[1] * cx[1] + cx[2] * cx[2]).sqrt();
             medida.volume_mm3 += (a[0] * (b[1] * c[2] - b[2] * c[1])
                 + a[1] * (b[2] * c[0] - b[0] * c[2])
@@ -98,12 +102,16 @@ pub fn medir(objetos: &[Objeto]) -> Medida {
             for no in &cena.nos {
                 if no.corpos.is_empty() {
                     if let Some(c) = &no.candidata {
-                        medida.chapas.push([c.comprimento_mm, c.largura_mm, c.espessura_mm]);
+                        medida
+                            .chapas
+                            .push([c.comprimento_mm, c.largura_mm, c.espessura_mm]);
                     }
                 } else {
                     for corpo in &no.corpos {
                         if let Some(c) = &corpo.candidata {
-                            medida.chapas.push([c.comprimento_mm, c.largura_mm, c.espessura_mm]);
+                            medida
+                                .chapas
+                                .push([c.comprimento_mm, c.largura_mm, c.espessura_mm]);
                         }
                     }
                 }

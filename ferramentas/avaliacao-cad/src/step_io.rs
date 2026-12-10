@@ -75,7 +75,9 @@ fn triangula_poligono(pts: &[[f64; 3]]) -> Option<Vec<[usize; 3]>> {
                     return false;
                 }
                 let p = p2[j];
-                cruz(a, b, p) * s >= -1e-12 && cruz(b, c, p) * s >= -1e-12 && cruz(c, a, p) * s >= -1e-12
+                cruz(a, b, p) * s >= -1e-12
+                    && cruz(b, c, p) * s >= -1e-12
+                    && cruz(c, a, p) * s >= -1e-12
             });
             if dentro {
                 continue;
@@ -148,7 +150,11 @@ fn triangulos_da_face(face: &Face<'_>, mm_por_unidade: f64) -> Result<Vec<Tri>, 
             u[0] * v[1] - u[1] * v[0],
         ];
         let dot = n[0] * normal[0] + n[1] * normal[1] + n[2] * normal[2];
-        let (b, c) = if (dot < 0.0) != inverter_face { (c, b) } else { (b, c) };
+        let (b, c) = if (dot < 0.0) != inverter_face {
+            (c, b)
+        } else {
+            (b, c)
+        };
         saida.push([mm(a), mm(b), mm(c)]);
     }
     Ok(saida)
@@ -199,7 +205,10 @@ pub fn processar(bytes: &[u8]) -> Result<Analise, String> {
     let mut grupos_soltos = Vec::new();
     for grupo in cena.all_mesh_groups() {
         match grupo.solid() {
-            Some(solido) => grupos_por_solido.entry(solido.key()).or_default().push(grupo),
+            Some(solido) => grupos_por_solido
+                .entry(solido.key())
+                .or_default()
+                .push(grupo),
             None => grupos_soltos.push(grupo),
         }
     }
@@ -232,12 +241,10 @@ pub fn processar(bytes: &[u8]) -> Result<Analise, String> {
                 if cascas.is_empty() {
                     Err("sólido sem casca".to_string())
                 } else {
-                    cascas
-                        .iter()
-                        .try_fold(Vec::new(), |mut acc, casca| {
-                            acc.extend(triangulos_das_faces(casca.faces(), mm_por_unidade)?);
-                            Ok(acc)
-                        })
+                    cascas.iter().try_fold(Vec::new(), |mut acc, casca| {
+                        acc.extend(triangulos_das_faces(casca.faces(), mm_por_unidade)?);
+                        Ok(acc)
+                    })
                 }
             }
         };
@@ -290,16 +297,25 @@ mod testes {
 
     #[test]
     fn quadrado_vira_dois_triangulos() {
-        let q = [[0.0, 0.0, 0.0], [10.0, 0.0, 0.0], [10.0, 10.0, 0.0], [0.0, 10.0, 0.0]];
+        let q = [
+            [0.0, 0.0, 0.0],
+            [10.0, 0.0, 0.0],
+            [10.0, 10.0, 0.0],
+            [0.0, 10.0, 0.0],
+        ];
         let t = triangula_poligono(&q).expect("quadrado");
         assert_eq!(t.len(), 2);
     }
 
     #[test]
-    fn contorno_em_L_vira_quatro_triangulos() {
+    fn contorno_em_l_vira_quatro_triangulos() {
         let l = [
-            [0.0, 0.0, 0.0], [20.0, 0.0, 0.0], [20.0, 10.0, 0.0],
-            [10.0, 10.0, 0.0], [10.0, 20.0, 0.0], [0.0, 20.0, 0.0],
+            [0.0, 0.0, 0.0],
+            [20.0, 0.0, 0.0],
+            [20.0, 10.0, 0.0],
+            [10.0, 10.0, 0.0],
+            [10.0, 20.0, 0.0],
+            [0.0, 20.0, 0.0],
         ];
         let t = triangula_poligono(&l).expect("L");
         assert_eq!(t.len(), 4);

@@ -21,8 +21,8 @@ const MEMORIA_KB_PADRAO: u64 = 2 * 1024 * 1024;
 const TEMPO_LIMITE_CASO_S_PADRAO: u64 = 30;
 
 const INTERESSANTES: &[u8] = &[
-    0x00, 0x01, 0x7f, 0x80, 0xff, b'(', b')', b'\'', b';', b'#', b'$', b'*', b'.', b'=', b',', b'-',
-    b'0', b'9', b'e', b'\n', b'\\', b'"', b'<', b'>', b'/',
+    0x00, 0x01, 0x7f, 0x80, 0xff, b'(', b')', b'\'', b';', b'#', b'$', b'*', b'.', b'=', b',',
+    b'-', b'0', b'9', b'e', b'\n', b'\\', b'"', b'<', b'>', b'/',
 ];
 const NUMEROS: &[&str] = &[
     "99999999999999999999",
@@ -58,7 +58,11 @@ impl Lcg {
         self.0 >> 33
     }
     fn ate(&mut self, n: usize) -> usize {
-        if n == 0 { 0 } else { (self.proximo() % n as u64) as usize }
+        if n == 0 {
+            0
+        } else {
+            (self.proximo() % n as u64) as usize
+        }
     }
 }
 
@@ -154,7 +158,7 @@ impl Categoria {
 /// Roda o caso `i` no processo atual (usado pelo filho do fuzz e pelos testes).
 fn rodar_caso(biblioteca: &str, bytes: &[u8]) -> Categoria {
     match catch_unwind(AssertUnwindSafe(|| {
-        let analise = processar(biblioteca, bytes)?;
+        let analise = processar(biblioteca, bytes, &crate::analise::Opcoes::default())?;
         let _ = medir(&analise.objetos);
         Ok::<(), String>(())
     })) {
@@ -246,7 +250,9 @@ impl Contagem {
 
 pub fn cmd_fuzz(args: &[String]) -> ExitCode {
     let (Some(arquivo), Some(n_txt)) = (args.first(), args.get(1)) else {
-        eprintln!("uso: fuzz <arquivo> <n> --biblioteca <nome> [--lote N] [--tempo-limite-caso-s N] [--memoria-mb N] [--achados DIR]");
+        eprintln!(
+            "uso: fuzz <arquivo> <n> --biblioteca <nome> [--lote N] [--tempo-limite-caso-s N] [--memoria-mb N] [--achados DIR]"
+        );
         return ExitCode::from(2);
     };
     let Ok(n) = n_txt.parse::<u64>() else {
@@ -301,7 +307,10 @@ pub fn cmd_fuzz(args: &[String]) -> ExitCode {
             fim.to_string(),
         ];
         let mut comando: Command = crate::processo::comando_limitado(&exe, &args_filho, memoria_kb);
-        comando.stdout(Stdio::piped()).stderr(Stdio::null()).stdin(Stdio::null());
+        comando
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .stdin(Stdio::null());
         let mut filho = match comando.spawn() {
             Ok(f) => f,
             Err(e) => {
@@ -350,7 +359,13 @@ pub fn cmd_fuzz(args: &[String]) -> ExitCode {
                         if let Some(i) = anunciado.take() {
                             contagem.registra(Categoria::TempoLimite, i, limite.as_micros());
                             proximo = i + 1;
-                            guardar_achado(&achados, biblioteca.as_str(), &semente, i, Categoria::TempoLimite);
+                            guardar_achado(
+                                &achados,
+                                biblioteca.as_str(),
+                                &semente,
+                                i,
+                                Categoria::TempoLimite,
+                            );
                         } else {
                             proximo = ultimo_ok.map_or(proximo, |i| i + 1);
                         }
@@ -398,15 +413,25 @@ pub fn cmd_fuzz(args: &[String]) -> ExitCode {
             proximo = fim;
         }
         let feitos = proximo.min(n);
-        eprintln!("progresso: {feitos}/{n} casos em {:.1} s", inicio_total.elapsed().as_secs_f64());
+        eprintln!(
+            "progresso: {feitos}/{n} casos em {:.1} s",
+            inicio_total.elapsed().as_secs_f64()
+        );
     }
     let total_s = inicio_total.elapsed().as_secs_f64();
     let total: u64 = contagem.por_categoria.values().sum();
-    println!("fuzz biblioteca={biblioteca} casos={total} tempo_s={total_s:.1} casos_por_s={:.1}", total as f64 / total_s.max(1e-9));
+    println!(
+        "fuzz biblioteca={biblioteca} casos={total} tempo_s={total_s:.1} casos_por_s={:.1}",
+        total as f64 / total_s.max(1e-9)
+    );
     for (cat, qtd) in &contagem.por_categoria {
         println!("  {}: {qtd}", cat.nome());
     }
-    println!("  maior_caso_ms: {:.1} (caso {})", contagem.max_us as f64 / 1000.0, contagem.max_caso);
+    println!(
+        "  maior_caso_ms: {:.1} (caso {})",
+        contagem.max_us as f64 / 1000.0,
+        contagem.max_caso
+    );
     println!("  casos_acima_de_1s: {}", contagem.acima_de_1s);
     if !contagem.lentos.is_empty() {
         println!("  lentos (caso, ms): {:?}", contagem.lentos);

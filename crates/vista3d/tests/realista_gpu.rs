@@ -2832,8 +2832,8 @@ fn cor_media_do_bloco(img: &ImagemCor, x: u32, y: u32, r: u32) -> [f32; 3] {
     for yy in y - r..=y + r {
         for xx in x - r..=x + r {
             let i = ((yy * img.largura + xx) * 4) as usize;
-            for k in 0..3 {
-                soma[k] += f32::from(img.dados[i + k]);
+            for (acumulado, valor) in soma.iter_mut().zip(&img.dados[i..i + 3]) {
+                *acumulado += f32::from(*valor);
             }
             n += 1.0;
         }

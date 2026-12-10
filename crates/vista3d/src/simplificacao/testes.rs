@@ -1411,10 +1411,9 @@ fn grade_plana_texturizada_simplificada_mantem_a_uv_colada_na_posicao() {
     let mut pior = 0.0f64;
     for i in 0..saida.triangulos.len() {
         let v = saida.vertices_do_triangulo(i);
-        for k in 0..3 {
-            let uv = saida.uvs[i][k];
-            let du = (f64::from(uv[0]) - v[k][0] / 1000.0).abs();
-            let dv = (f64::from(uv[1]) - v[k][1] / 1000.0).abs();
+        for (p, uv) in v.iter().zip(saida.uvs[i]) {
+            let du = (f64::from(uv[0]) - p[0] / 1000.0).abs();
+            let dv = (f64::from(uv[1]) - p[1] / 1000.0).abs();
             pior = pior.max(du).max(dv);
         }
     }

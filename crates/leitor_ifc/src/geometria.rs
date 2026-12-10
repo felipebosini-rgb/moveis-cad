@@ -12,6 +12,8 @@
 //! escondido); esse pool propaga o panic para quem chamou, e a proteção da leitura
 //! (`catch_unwind` na thread) o pega. Ver `docs/leitor-ifc-etapa0.md`.
 
+use std::collections::{HashMap, HashSet};
+
 use ifc_lite_core::{
     DecodedEntity, EntityDecoder, RtcVerdict, is_subtype_of_for_schema, resolve_length_unit,
 };
@@ -211,6 +213,16 @@ fn registrar_falha(
     }
 }
 
+/// Os elementos de construção de um modelo escaneado: o que a geração de malhas percorre.
+pub(crate) struct Elementos<'a> {
+    /// Registros do arquivo, na ordem do arquivo.
+    pub registros: &'a [Registro],
+    /// Índices (em `registros`) dos elementos de construção.
+    pub produtos: &'a [usize],
+    /// Nome do esquema da biblioteca (`IFC2X3`, `IFC4`, `IFC4X3`).
+    pub esquema: &'a str,
+}
+
 /// Gera as malhas de todos os elementos de construção. Cada elemento tem a sua conta, com o teto de
 /// memória de saída (`output_bytes`) e o orçamento de trabalho (`live_bytes` e `copy_bytes`). Um
 /// elemento que passa de algum teto, ou que a biblioteca não sabe montar, vira falha dele no
@@ -223,6 +235,51 @@ pub(crate) fn gerar(
     controle: &Controle<'_>,
     relatorio: &mut Relatorio,
 ) -> Result<Vec<MalhaLida>, Erro> {
+    let esquema = relatorio
+        .esquema
+        .nome_da_biblioteca()
+        .unwrap_or("IFC4")
+        .to_string();
+    let elementos = Elementos {
+        registros: &escaneio.registros,
+        produtos: &escaneio.produtos_com_representacao,
+        esquema: &esquema,
+    };
+    let (malhas, _) = gerar_interno(texto, &elementos, opcoes, controle, relatorio, None)?;
+    Ok(malhas)
+}
+
+/// Malhas só dos elementos de `ids` (os pendentes da conversão), com as mesmas contas, limites,
+/// cancelamento e teto de memória de [`gerar`]. Devolve também o motivo de cada elemento que
+/// falhou (por número de registro): o que a biblioteca recusou, ou o limite que passou.
+pub(crate) fn gerar_de_elementos(
+    texto: &[u8],
+    elementos: &Elementos<'_>,
+    opcoes: &Opcoes,
+    controle: &Controle<'_>,
+    ids: &HashSet<u32>,
+) -> Result<(Vec<MalhaLida>, HashMap<u32, String>), Erro> {
+    gerar_interno(
+        texto,
+        elementos,
+        opcoes,
+        controle,
+        &mut Relatorio::default(),
+        Some(ids),
+    )
+}
+
+/// A geração de malhas. `filtro` (quando há) restringe os elementos aos de `filtro`; sem ele, são
+/// todos os produtos com representação.
+fn gerar_interno(
+    texto: &[u8],
+    elementos: &Elementos<'_>,
+    opcoes: &Opcoes,
+    controle: &Controle<'_>,
+    relatorio: &mut Relatorio,
+    filtro: Option<&HashSet<u32>>,
+) -> Result<(Vec<MalhaLida>, HashMap<u32, String>), Erro> {
+    let mut falhas: HashMap<u32, String> = HashMap::new();
     let mut decodificador = EntityDecoder::new(texto);
     let escala = escala_de_geometria(&mut decodificador);
     let rtc = rtc_do_modelo(texto, escala, &mut decodificador);
@@ -238,17 +295,20 @@ pub(crate) fn gerar(
     let orcamento = opcoes.trabalho_maximo_por_objeto;
     let mut maior_abertura = 0usize;
     let mut maior_saida: u64 = 0;
-    let esquema = relatorio.esquema.nome_da_biblioteca().unwrap_or("IFC4");
+    let esquema = elementos.esquema;
     let mut malhas = Vec::new();
     let mut triangulos_total: u64 = 0;
     let mut bytes_total: u64 = 0;
     let mut caixa_total: Option<Caixa> = None;
 
-    for (feitos, &indice) in escaneio.produtos_com_representacao.iter().enumerate() {
+    for (feitos, &indice) in elementos.produtos.iter().enumerate() {
         if feitos % 16 == 0 {
             controle.conferir()?;
         }
-        let registro = &escaneio.registros[indice];
+        let registro = &elementos.registros[indice];
+        if filtro.is_some_and(|ids| !ids.contains(&registro.id)) {
+            continue;
+        }
         // Com vazios, a abertura não vira malha: o furo já está no hospedeiro, e a caixa da abertura
         // taparia o furo. Sem vazios, ela é uma malha como as outras (ver `Opcoes::aplicar_vazios`).
         if opcoes.aplicar_vazios
@@ -261,6 +321,7 @@ pub(crate) fn gerar(
             Ok(e) => e,
             Err(e) => {
                 let motivo = e.to_string();
+                falhas.insert(registro.id, motivo.clone());
                 registrar_falha(relatorio, texto, registro, &motivo, motivo.clone());
                 continue;
             }
@@ -301,6 +362,7 @@ pub(crate) fn gerar(
                 ProgramStop::Cancelled => return Err(controle.tempo_esgotado()),
                 ProgramStop::ResourceRefused(falha) => {
                     let (categoria, motivo) = recusa_do_objeto(&falha, teto_saida, orcamento);
+                    falhas.insert(registro.id, motivo.clone());
                     registrar_falha(relatorio, texto, registro, categoria, motivo);
                     continue;
                 }
@@ -310,6 +372,7 @@ pub(crate) fn gerar(
             Ok(partes) => partes,
             Err(e) => {
                 let motivo = e.to_string();
+                falhas.insert(registro.id, motivo.clone());
                 registrar_falha(relatorio, texto, registro, &motivo, motivo.clone());
                 continue;
             }
@@ -317,6 +380,10 @@ pub(crate) fn gerar(
         let Some((malha, caixa)) = juntar(&partes, registro.id, &entidade, &registro.tipo, rtc)
         else {
             relatorio.elementos_sem_malha += 1;
+            falhas.insert(
+                registro.id,
+                "a geometria do elemento não tem triângulos".into(),
+            );
             continue;
         };
         let triangulos = malha.triangulos() as u64;
@@ -330,6 +397,7 @@ pub(crate) fn gerar(
                 limite: opcoes.triangulos_maximos_por_objeto,
             }
             .to_string();
+            falhas.insert(registro.id, motivo.clone());
             registrar_falha(
                 relatorio,
                 texto,
@@ -364,7 +432,7 @@ pub(crate) fn gerar(
     relatorio.maior_saida_de_objeto = maior_saida;
     relatorio.caixa_modelo_mm = caixa_total;
     relatorio.escala_metros = decodificador.length_unit_scale();
-    Ok(malhas)
+    Ok((malhas, falhas))
 }
 
 /// Categoria (para o resumo) e motivo (para o detalhe) de um objeto que a conta recusou. A demanda

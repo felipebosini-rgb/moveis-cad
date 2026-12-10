@@ -130,9 +130,17 @@ pub(super) const TIPOS_VAO: &[&str] = &["IFCOPENINGELEMENT", "IFCOPENINGSTANDARD
 /// Tipos de porta, e de janela, que preenchem um vão.
 pub(super) const TIPOS_PORTA: &[&str] = &["IFCDOOR", "IFCDOORSTANDARDCASE"];
 pub(super) const TIPOS_JANELA: &[&str] = &["IFCWINDOW", "IFCWINDOWSTANDARDCASE"];
+/// Estrutura espacial que não é elemento físico: não vira objeto de malha.
+pub(super) const TIPOS_ESPACIAIS: &[&str] = &["IFCPROJECT", "IFCSITE", "IFCBUILDING"];
 
 /// Contexto de uma conversão. Vive dentro da thread de conversão.
 pub(super) struct Contexto<'a> {
+    /// O texto do arquivo (a geração de malhas das referências lê direto dele).
+    pub texto: &'a [u8],
+    /// Nome do esquema da biblioteca (`IFC2X3`, `IFC4`, `IFC4X3_ADD2`), para a geração de malhas.
+    pub esquema: &'static str,
+    /// Índices (em `registros`) dos produtos com representação (`IfcProduct` com `Representation`).
+    pub produtos: Vec<usize>,
     pub dec: EntityDecoder<'a>,
     pub opcoes: OpcoesConversao,
     pub controle: Controle<'a>,
@@ -165,6 +173,9 @@ pub(super) struct Contexto<'a> {
     pub guids_usados: HashSet<String>,
     pub contagens: BTreeMap<String, Contagem>,
     pub pendentes: Vec<PendenteDeReferencia>,
+    /// Elementos já contados fora dos tipos lidos (vão ou preenchedor de outro tipo, com IR013), para
+    /// não contar de novo como produto sem conversão (`ler_outros_produtos`).
+    pub ja_contados: HashSet<u32>,
 }
 
 impl<'a> Contexto<'a> {
@@ -172,11 +183,13 @@ impl<'a> Contexto<'a> {
     /// a leitura já recusou); o resto vira aviso.
     pub(super) fn novo(
         texto: &'a [u8],
+        esquema: &'static str,
         opcoes: OpcoesConversao,
         controle: Controle<'a>,
     ) -> Result<Self, Erro> {
         let cabecalho = formato::ler_cabecalho(texto)?;
         let escaneio = escaneio::escanear(texto, cabecalho, &Opcoes::default(), &controle)?;
+        let produtos = escaneio.produtos_com_representacao;
         let registros = escaneio.registros;
         let mut indice_registro = HashMap::with_capacity(registros.len());
         let mut por_tipo: HashMap<String, Vec<u32>> = HashMap::new();
@@ -203,6 +216,9 @@ impl<'a> Contexto<'a> {
             );
         }
         Ok(Self {
+            texto,
+            esquema,
+            produtos,
             dec: EntityDecoder::new(texto),
             opcoes,
             controle,
@@ -224,6 +240,7 @@ impl<'a> Contexto<'a> {
             guids_usados: HashSet::new(),
             contagens,
             pendentes: Vec::new(),
+            ja_contados: HashSet::new(),
         })
     }
 

@@ -203,6 +203,15 @@ fn perto(a: f64, b: f64) -> bool {
     (a - b).abs() <= 0.1
 }
 
+/// O motivo de não ser nativo: o da lista de pendentes, ou o que sai no aviso IR020 quando o
+/// elemento não tem malha de referência (o aviso carrega o motivo no texto).
+fn motivo_ou_aviso(c: &Conversao, motivo: &MotivoReferencia) -> bool {
+    motivos(c).contains(motivo)
+        || c.avisos
+            .iter()
+            .any(|a| a.codigo == "IR020" && a.texto.contains(&motivo.to_string()))
+}
+
 fn motivos(c: &Conversao) -> Vec<MotivoReferencia> {
     c.pendentes_de_referencia
         .iter()
@@ -302,7 +311,7 @@ fn recusas_por_motivo_sem_parede_nativa() {
         let c = converter_texto(f.ifc(), &opcoes_conversao());
         assert!(c.paredes.is_empty(), "{nome}: não deveria virar nativa");
         assert!(
-            motivos(&c).contains(&esperado),
+            motivo_ou_aviso(&c, &esperado),
             "{nome}: motivos {:?}",
             motivos(&c)
         );
@@ -317,7 +326,8 @@ fn recusas_por_motivo_sem_parede_nativa() {
             n.nativos + n.para_referencia + n.ignorados,
             "{nome}"
         );
-        assert_eq!(n.para_referencia, 1, "{nome}");
+        // Sem malha de referência, o elemento sai como ignorado com o motivo no aviso IR020.
+        assert_eq!(n.para_referencia + n.ignorados, 1, "{nome}");
     }
 }
 
@@ -347,7 +357,7 @@ fn coordenada_acima_do_limite_e_recusada() {
     let c = converter_texto(f.ifc(), &opcoes_conversao());
     assert!(c.paredes.is_empty());
     assert!(
-        motivos(&c).contains(&MotivoReferencia::CoordenadaForaDoLimite),
+        motivo_ou_aviso(&c, &MotivoReferencia::CoordenadaForaDoLimite),
         "{:?}",
         motivos(&c)
     );
@@ -367,7 +377,7 @@ fn vao_que_nao_atravessa_a_parede_vai_para_referencia() {
     let c = converter_texto(meio, &opcoes_conversao());
     assert!(c.aberturas.is_empty(), "recesso não vira abertura passante");
     assert!(
-        motivos(&c).contains(&MotivoReferencia::VaoNaoAtravessa),
+        motivo_ou_aviso(&c, &MotivoReferencia::VaoNaoAtravessa),
         "{:?}",
         motivos(&c)
     );
@@ -438,13 +448,13 @@ fn aplicar_duas_vezes_cria_ids_novos_com_aviso_e_projeto_valido() {
     );
     let mut projeto = Projeto::novo("teste");
     let primeira = projeto
-        .transacao("aplicar", |tx| c.aplicar(tx))
+        .transacao("aplicar", |tx| comum::aplicar_em_memoria(&c, tx))
         .expect("primeira aplicação")
         .0;
     assert_eq!(primeira.paredes, 1);
     assert!(primeira.avisos.iter().all(|a| a.codigo != "IR012"));
     let segunda = projeto
-        .transacao("aplicar", |tx| c.aplicar(tx))
+        .transacao("aplicar", |tx| comum::aplicar_em_memoria(&c, tx))
         .expect("segunda aplicação")
         .0;
     assert_eq!(segunda.paredes, 1);

@@ -321,11 +321,41 @@ pub fn parede_com_aberturas_deslocada(n: usize, ox: f64, oy: f64) -> Vec<u8> {
     .into_bytes()
 }
 
+/// Registrador de .glb em memória (o do teste): o hash é o FNV-1a do conteúdo, e o recurso leva a
+/// extensão `glb` e o nome do arquivo. No app, o registrador é `Documento::adicionar_recurso`.
+pub fn registrar_em_memoria(
+    bytes: &[u8],
+    nome: &str,
+) -> Result<modelo::Recurso, std::convert::Infallible> {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for &b in bytes {
+        h ^= u64::from(b);
+        h = h.wrapping_mul(0x0100_0000_01b3);
+    }
+    Ok(modelo::Recurso {
+        hash: format!("{h:016x}"),
+        extensao: "glb".into(),
+        nome_original: nome.into(),
+    })
+}
+
+/// `Conversao::aplicar` com o registrador de memória; o erro do registro não existe aqui.
+pub fn aplicar_em_memoria(
+    c: &Conversao,
+    tx: &mut modelo::Tx<'_>,
+) -> Result<leitor_ifc::ResumoAplicacao, modelo::Erro> {
+    c.aplicar(tx, &mut registrar_em_memoria)
+        .map_err(|e| match e {
+            leitor_ifc::ErroAplicacao::Modelo(m) => m,
+            leitor_ifc::ErroAplicacao::Registro(nunca) => match nunca {},
+        })
+}
+
 /// Aplica a conversão num projeto vazio e valida o resultado com o modelo (teste 9 do briefing):
 /// `Err` com o rótulo e o motivo se a aplicação ou a validação recusar.
 pub fn aplicar_e_validar(rotulo: &str, c: &Conversao) -> Result<(), String> {
     let mut projeto = Projeto::novo("teste");
-    match projeto.transacao("importar IFC", |tx| c.aplicar(tx)) {
+    match projeto.transacao("importar IFC", |tx| aplicar_em_memoria(c, tx)) {
         Ok(_) => projeto
             .validar()
             .map_err(|e| format!("{rotulo}: validar depois de aplicar: {e:?}")),

@@ -1,8 +1,8 @@
-# Conversão de IFC para objetos nativos (etapa 1 do leitor de IFC, PR 2)
+# Conversão de IFC para objetos nativos (etapa 1 do leitor de IFC, PRs 2 e 3)
 
-Pacote `crates/leitor_ifc`, módulo `conversao`. Pega o arquivo que a leitura protegida da etapa 0 já abriu e entrega os objetos nativos do `modelo` (`Nivel`, `Ambiente`, `Comodo`, `Parede`, `Abertura`, `Piso`, `Forro`), mais um relatório de tudo o que entrou, ficou para referência ou foi ignorado. Não gera malha, não altera o modelo, o formato `.axarq`, o app nem a tela: quem decide gravar é quem chama `aplicar`.
+Pacote `crates/leitor_ifc`, módulo `conversao`. Pega o arquivo que a leitura protegida da etapa 0 já abriu e entrega os objetos nativos do `modelo` (`Nivel`, `Ambiente`, `Comodo`, `Parede`, `Abertura`, `Piso`, `Forro`), as referências com malha (`ObjetoMalha`, com o .glb da forma, PR 3) e um relatório de tudo o que entrou, ficou para referência ou foi ignorado. Não altera o modelo, o formato `.axarq`, o app nem a tela: quem decide gravar é quem chama `aplicar`.
 
-Este documento foi atualizado na correção do PR 2 (revisão do PR 2 e briefing de correções). O que mudou está em "Decisões técnicas" e nas tabelas de motivos e avisos.
+Este documento foi atualizado na correção do PR 2 (revisão do PR 2 e briefing de correções) e no PR 3 (referências com malha, seção "Referências (PR 3)"). O que mudou está em "Decisões técnicas" e nas tabelas de motivos e avisos.
 
 ## API
 
@@ -18,21 +18,29 @@ let c = converter_bytes(bytes, &Opcoes::default(), &OpcoesConversao::default())?
 // Ou, com uma Leitura que você já tem:
 let c = leitor_ifc::converter(&leitura, &OpcoesConversao::default())?;
 
-// Gravar no projeto (uma transação, dentro de Projeto::transacao):
-let resumo = projeto.transacao("importar IFC", |tx| c.aplicar(tx))?.0;
+// Trecho de esquema para a etapa 2 (os tipos de erro se ajustam então).
+// Gravar no projeto, numa transação. O registrador grava cada .glb distinto no documento e devolve o Recurso.
+// Documento::adicionar_recurso(bytes: Vec<u8>, extensao: &str, nome_original: &str) -> Result<Recurso, Erro>
+let resumo = projeto.transacao("importar IFC", |tx| {
+    c.aplicar(tx, &mut |bytes, nome| documento.adicionar_recurso(bytes.to_vec(), "glb", nome))
+})?.0;
 ```
 
-- `Conversao { niveis, ambientes, comodos, paredes, aberturas, pisos, forros, pendentes_de_referencia, avisos, relatorio }`.
+- `Conversao { niveis, ambientes, comodos, paredes, aberturas, pisos, forros, pendentes_de_referencia, referencias, avisos, relatorio }`.
+  `referencias` são os `ReferenciaLida` (Id, nome, tipo IFC, GlobalId, ambiente, posição e o .glb compartilhado por conteúdo);
+  `glbs_distintos()` diz quantos .glb a conversão tem.
   As listas são `Vec<(Id<T>, T)>`, na ordem do arquivo (níveis por elevação).
 - `RelatorioConversao { unidade, mm_por_unidade, deslocamento_mm, zero_vertical_mm, altitude_do_site_mm, origem_do_deslocamento, tempo, contagens }`.
   `contagens` é um `BTreeMap` por tipo IFC com `Contagem { lidos, nativos, para_referencia, ignorados }`. O deslocamento
   (x, y) e o zero vertical (z) estão em "Regra de deslocamento".
-- `AvisoIfc { codigo, global_id, nome, texto }`: o código `IR001`...`IR019` (tabela abaixo), o objeto e o texto em português.
+- `AvisoIfc { codigo, global_id, nome, texto }`: o código `IR001`...`IR021` (tabela abaixo), o objeto e o texto em português.
 - `PendenteDeReferencia { id_express, global_id, tipo_ifc, nome, motivo }`: o que não virou objeto nativo, e por quê.
-- `ResumoAplicacao { niveis, ambientes, comodos, paredes, aberturas, pisos, forros, reatribuidos, avisos }`.
+- `ResumoAplicacao { niveis, ambientes, comodos, paredes, aberturas, pisos, forros, referencias, recursos, reatribuidos, avisos }`.
+  `aplicar(tx, registrar)` devolve `ErroAplicacao<E>`: `Modelo(modelo::Erro)` ou `Registro(E)`, o erro do registrador.
 - `OpcoesConversao` tem o tempo máximo (`tempo_maximo`, o da leitura), a trava de leituras simultâneas (a mesma vaga da leitura),
   a profundidade de placements (64), os pontos de polilinha (`modelo::MAX_PONTOS_CONTORNO`, 5000), as aberturas por parede (256) e
-  `aceitar_pontas_em_angulo` (padrão `true`, ver "Critérios de nativo").
+  `aceitar_pontas_em_angulo` (padrão `true`, ver "Critérios de nativo"). `geometria` (`Opcoes`) são os limites da malha das
+  referências (padrão: os da leitura); `gerar_geometria` não vale aqui, porque a malha é gerada só para os pendentes.
 
 ## Garantias
 
@@ -49,8 +57,8 @@ let resumo = projeto.transacao("importar IFC", |tx| c.aplicar(tx))?.0;
 2. **Relatório fecha.** Para cada tipo IFC lido, `lidos = nativos + para_referencia + ignorados`. O número de
    `pendentes_de_referencia` é igual à soma de `para_referencia`. Os testes `conversao_corpus` conferem as duas igualdades em
    todos os arquivos.
-3. **Sem geração de malha.** A conversão não cria `MalhaLida` nem geometria. Entrega o que dá para ler como objeto nativo e manda
-   o resto para referência, com o motivo.
+3. **Malha só para as referências.** O nativo sai só dos números do texto. O que não vira nativo e tem malha vira `ReferenciaLida`
+   (ver "Referências (PR 3)"); o que não tem malha sai com o aviso `IR020` e conta como ignorado. Nada some calado.
 4. **Mesmo resultado com ou sem geometria.** `converter` lê o texto do arquivo, não as malhas: com `gerar_geometria` ligado ou
    desligado, o resultado é idêntico (teste `converter_sem_geometria_da_o_mesmo_resultado`).
 5. **Mesmo resultado a cada chamada.** Os Ids vêm do GlobalId do IFC ou, quando o GlobalId é inválido ou repetido, de um hash
@@ -75,6 +83,8 @@ let resumo = projeto.transacao("importar IFC", |tx| c.aplicar(tx))?.0;
 | `IfcOpeningElement` / `IfcOpeningStandardCase` + `IfcDoor` / `IfcWindow` (e os `StandardCase`) | `Abertura` (`Porta`, `Janela`) | Porta e janela levam o Id do GlobalId da própria porta ou janela. Vão (abertura sem folha) vira `Vao`. |
 | `IfcCovering` (`FLOORING`) | `Piso` | Base do cômodo; espessura da extrusão; acabamento em `Axiordos.Acabamento`, senão o material, senão o nome. |
 | `IfcCovering` (`CEILING`) | `Forro` | Altura = cota − elevação do nível. Espessura zero (sem corpo) é aceita com aviso `IR008`. |
+| Demais `IfcProduct` com corpo (lajes, pilares, vigas, escadas, coberturas, guarda-corpos, móveis, chapas...) | `ObjetoMalha` (referência) | Motivo `TipoNaoConvertido`. A malha vem da ifc-lite (PR 3). |
+| `IfcSpace`, `IfcCovering`, paredes e vãos não nativos | `ObjetoMalha` (referência) | Mesma regra: viram referência quando têm malha (PR 3). |
 
 Ambientes: o cômodo ganha um `Ambiente` com o próprio nome. Paredes sem `Axiordos.Ambiente` vão para um ambiente "Importado do IFC"
 (com o nível no nome quando o arquivo tem mais de um nível com paredes). Um `Axiordos.Ambiente` agrupa as paredes que o trazem.
@@ -147,6 +157,7 @@ Cada objeto que não vira nativo entra em `pendentes_de_referencia` com um deste
 | `AlturaDoForroNaoCabe` | Forro mais espessura passa do pé-direito efetivo do cômodo em mais de 0,1 mm |
 | `VaoCitadoPorMaisDeUmaParede` | Vão citado por mais de uma parede (`IfcRelVoidsElement` 1:1 violado): vai para referência, com as paredes que o citam (`IR013`, `IR018`) |
 | `AlturaNaoPositiva` | Altura do forro não positiva |
+| `TipoNaoConvertido(...)` | Produto com corpo de tipo que a conversão não lê (laje, pilar, viga, escada, móvel...): vai para referência com malha |
 | `EixoNaoIdentificado` | As faces da parede (medidas no eixo) não batem com Esquerdo, Direito nem Centro |
 
 ## Códigos de aviso
@@ -172,6 +183,8 @@ Cada objeto que não vira nativo entra em `pendentes_de_referencia` com um deste
 | `IR017` | Conjunto de propriedades passou do limite de leitura (256 por conjunto, 2 milhões no arquivo): o resto é ignorado |
 | `IR018` | Parede com vão que não virou nativo: a parede inteira vai para referência (`VaoNaoNativoNaParede`) |
 | `IR019` | Base do cômodo entre 1 e 300 mm fora do piso do nível: o cômodo segue nativo com o contorno no piso (acima de 300 mm vai para referência, `BaseForaDoPisoDoNivel`) |
+| `IR020` | Elemento que não é nativo e não tem malha de referência (a ifc-lite não gerou, passou de um limite, ou é um `IfcOpeningElement`, cujo furo já está na malha da parede): ignorado, com o motivo de não ser nativo e o da falta de malha |
+| `IR021` | Móvel exportado pelo Axiordos (`IfcFurniture` com o conjunto `Axiordos`): importado como referência; para editar, use o .axarq |
 
 ## Regra de Ids
 
@@ -211,8 +224,8 @@ O teste `ida_e_volta` (`tests/conversao_ida_e_volta.rs`) exporta o projeto de ex
 - **Sentido de abertura** (`SentidoAbertura`): não é lido. A convenção de lado do IFC não foi confirmada, e a conversão não chuta
   (aviso `IR006`). Todo vão volta com `sentido: None`.
 - **Material de piso e de forro**: `None`. O acabamento volta por `Axiordos.Acabamento`, senão pelo material ou nome.
-- **Id do vão sem folha** (`Vao`): o exportador grava o vazio com um GlobalId derivado, que não guarda o Id do vão. O vão volta
-  com o Id do GlobalId do vazio (pendência do PR 3); o teste acha o vão pela parede e pela posição.
+- **Id do vão sem folha** (`Vao`): resolvido no PR 3. O exportador passou a dar ao vazio o GlobalId da própria abertura, então
+  o vão volta com o Id original (o teste de ida e volta confere o Id).
 - **Pavimento extra**: o exportador cria o `IfcBuildingStorey` "Sem nível (elevação 0)" para objetos sem nível. A conversão lê
   como nível (um a mais que o projeto de origem).
 - **Forro de espessura zero**: sai sem corpo (IFC4); volta com espessura zero e aviso `IR008`.
@@ -221,6 +234,85 @@ O teste `ida_e_volta` (`tests/conversao_ida_e_volta.rs`) exporta o projeto de ex
 
 Os campos que o teste do PR não comparava (ambiente da parede, fase de abertura, piso, forro, contorno, nível e pé-direito do
 cômodo) são conferidos em `ida_e_volta_campos_que_o_teste_do_pr_nao_compara`.
+
+## Referências (PR 3)
+
+O que não vira nativo (`pendentes_de_referencia`) ganha uma malha: cada elemento com malha vira um `ObjetoMalha` de referência
+(`Conversao::referencias`, `ReferenciaLida`), com um .glb da forma. `aplicar` grava o `ObjetoMalha` e um `Recurso` por .glb
+distinto. A malha é gerada **só para os pendentes** (`geometria::gerar_de_elementos`), com as mesmas contas por objeto, limites,
+cancelamento e teto de 800 MB da leitura. Os nativos não pedem geometria.
+
+### Regras
+
+- Todo pendente com malha vira referência: paredes não nativas, lajes, pilares, vigas, escadas, coberturas, guarda-corpos,
+  cortinas, móveis, chapas, cômodos e revestimentos não nativos, e os demais `IfcProduct` com corpo (`TipoNaoConvertido`).
+- Sem malha (a ifc-lite falhou, passou de um limite, ou é um `IfcOpeningElement`): sai de `pendentes_de_referencia`, conta como
+  ignorado e leva o aviso `IR020` com o motivo de não ser nativo e o da falta de malha.
+- **Vão não nativo:** o furo já está na malha da parede hospedeira (a parede inteira vai para referência, `IR018`). Por isso o
+  `IfcOpeningElement` não ganha malha própria: fica ignorado com `IR020`. Decisão para confirmar (pendência 17).
+- **Móvel do Axiordos** (`IfcFurniture` com o conjunto `Axiordos`): referência, com o aviso `IR021`.
+- Pavimento: o do elemento (ou o do pavimento que contém a estrutura dele). Sem pavimento: grupo "Importado do IFC" sem
+  pavimento, com pé-direito de 2800 mm (`PE_DIREITO_DO_ULTIMO_NIVEL_MM`).
+
+### Coordenadas e posição
+
+- O mundo do elemento é `origem_mm + posicao` da malha (f64). Subtrai-se o **mesmo** `Deslocamento` das paredes (horizontal e
+  zero vertical).
+- A translação do objeto (`ObjetoMalha::posicao.translacao`, em mm do programa) é esse centro. A malha guarda só as posições
+  relativas a ele, em mm do IFC (Z para cima), convertidas para o glTF. A rotação de `posicao` é a identidade.
+- O .glb é em metros, com Y para cima: `(x, y, z) mm -> (x, z, -y) / 1000`, a mesma passagem de `render-cena` (`para_gltf`). O
+  `importador` faz a volta pela matriz de `vista3d` (`matriz_de_unidade_e_eixo`, eixo Y) e aplica a posição depois.
+- Precisão: as posições locais saem numa grade de 0,01 mm antes do f32 (erro de até 0,005 mm). Medido em
+  `tests/referencias.rs`: a caixa lida pelo `importador` a partir do .glb e da posição bate com a caixa do modelo a 0,5 mm ou
+  menos (chapas e móveis do exemplo de fábrica); um elemento a 6,6 km da origem cai junto do vizinho, com a mesma precisão.
+
+### Deduplicação
+
+- `Biblioteca` guarda cada .glb distinto uma vez (FNV-1a como índice, com comparação byte a byte). Duas referências com o mesmo
+  conteúdo compartilham o `Arc<[u8]>` (`ReferenciaLida::glb`), e a conversão não duplica a memória.
+- O conteúdo é a forma (posições na grade, normais, índices), o material (cinza neutro, porque a etapa 0 não lê a cor da ifc-lite)
+  e o nó, que leva o **tipo IFC** (ver "Decisões técnicas"). Duas peças com a mesma forma e o mesmo tipo dão um .glb só, com
+  duas posições.
+- `aplicar` chama o registrador **uma vez por .glb distinto** e cria um `Recurso` para cada um. `glbs_distintos()` diz quantos são.
+
+### Ids e nomes
+
+- Id do `ObjetoMalha` = UUID do GlobalId (mesma regra dos nativos; `IR004` se o GlobalId for inválido ou repetido). `guid_ifc`
+  do `ifc` devolve o GlobalId de volta.
+- Nome: o `Name` do elemento, senão "<Tipo IFC> sem nome"; com nome, o tipo IFC vai entre parênteses (ex.: "Laje 01 (IfcSlab)").
+  Os tipos comuns saem na caixa IFC (`IfcSlab`); os demais, em maiúsculas, como estão no arquivo (o STEP não guarda a caixa).
+- Ambiente: o do cômodo nativo que contém o elemento (`IfcRelContainedInSpatialStructure` para um `IfcSpace` nativo); senão o
+  "Importado do IFC" do pavimento, criado se não existir. Com mais de um pavimento com paredes ou referências, o nome leva o
+  pavimento, como nas paredes.
+
+### Exportador (crates/ifc)
+
+- O `IfcOpeningElement` de um vão sem folha tem o GlobalId da própria abertura (`guid_ifc(base)`), em vez do derivado "vazio".
+  Porta e janela não mudam: o vazio delas segue derivado, e a folha leva o GlobalId da abertura, como antes.
+
+### Números (release, medidos neste PR)
+
+Conversão = thread de conversão (`relatorio.tempo`), com as malhas, sem a leitura do disco. VmHWM = pico do processo, com um
+arquivo por processo, incluindo a leitura. Os tempos do PR 2 (sem malha) estão na coluna ao lado. Onde há duas faixas, são duas
+execuções; a variação entre execuções chega a cerca de 15%. Clinic_Structural não foi repetido, e o tempo do PR 2 não foi medido.
+
+| Arquivo | Referências | .glb distintos | Ignorados (dos quais IR020) | Conversão PR 2 (s) | Conversão PR 3 (s) | VmHWM (MB) |
+|---|---|---|---|---|---|---|
+| Duplex_A.ifc | 167 | 141 | 34 (34) | 0,025 | 0,09 | 23,5 |
+| Clinic_Architectural.ifc | 1.393 | 956 | 131 (121) | 0,18 | 0,49 a 0,56 | 86,6 a 87,0 |
+| Clinic_Structural.ifc | 1.070 | 460 | 7 (7) | não medido | 0,54 | 115,5 |
+| Esplanades_AR.ifc | 1.685 | 574 | 596 (596) | 0,14 | 3,70 a 3,78 | 82,9 a 83,0 |
+
+- Bytes dos .glb: Duplex 1,32 MB distintos (1,59 MB sem deduplicar); Clinic Architectural 9,1 MB (10,0 MB); Clinic Structural
+  4,2 MB (18,5 MB); Esplanades 2,8 MB (8,7 MB).
+- Tipos IFC lidos (medidos): Esplanades: IfcWindow 297, IfcDoor 206, IfcSpace 285, IfcBuildingElementProxy 200, IfcRailing 200,
+  IfcWallStandardCase 194, IfcRoof 78, IfcBeam 37, IfcColumn 37. Clinic_Architectural: IfcMember 534, IfcCovering 250, IfcPlate 172,
+  IfcFurnishingElement 118, IfcFlowTerminal 102, IfcWallStandardCase 140.
+- Ignorados com `IR020` e a causa "a abertura não tem malha própria" (`IfcOpeningElement`): 34 em Duplex, 121 em
+  Clinic_Architectural e 595 em Esplanades. Fora isso: 1 em Esplanades sem triângulos ("a geometria do elemento não tem
+  triângulos"), e 10 em Clinic_Architectural sem `IR020` (pendência 18).
+- Esplanades subiu de 0,14 s para cerca de 3,7 s: é o custo da geração de malha de 1.685 elementos. Fica dentro do tempo máximo de
+  120 s, mas a montagem do índice de vazios da ifc-lite não responde ao cancelamento (pendência 16).
 
 ## Números do corpus
 
@@ -280,12 +372,11 @@ Motivos das paredes em referência por arquivo:
 - **Esplanades_AR: 65,4%, piso de regressão de 62% (folga de 3 pontos).** A meta de 80% **não** é atingida: 182 paredes vão para
   referência pelos vãos, 68 por mapeamento, 19 por booleano, 12 por base fora do piso e 12 por extrusão inclinada.
 
-## Pendências (para o PR 3 ou para decisão)
+## Pendências
 
 1. **Origem georreferenciada (Esplanades_AR):** resolvida pelo deslocamento antes do limite (B2). As paredes entram como nativas.
-2. **Malhas:** `IFCFACETEDBREP`, `IFCTRIANGULATEDFACESET`, `IFCFACEBASEDSURFACEMODEL` vão para referência. O PR 3 leva a malha dos
-   pendentes para o modelo, com o mesmo deslocamento.
-3. **Id do vão sem folha:** o Id do vão volta como o do GlobalId do vazio, que não é o Id original (ver acima).
+2. **Malhas:** resolvida no PR 3 (ver "Referências (PR 3)").
+3. **Id do vão sem folha:** resolvida no PR 3 (o exportador dá ao vazio o GlobalId da abertura).
 4. **Sentido de abertura:** falta confirmar a convenção de lado do IFC para porta e janela (`IfcDoor.OperationType`/lado).
 5. **Material de piso e forro:** a conversão não cria `Material` (fica `None`).
 6. **Perfis não retangulares:** trapézio e paralelogramo de pontas em ângulo são nativos pela opção `aceitar_pontas_em_angulo`. Os
@@ -313,6 +404,16 @@ Motivos das paredes em referência por arquivo:
     briefing da segunda revisão falava em "zero = 0"; a regra escolhida mantém o teste `zero_vertical_e_o_pavimento_do_edificio`
     (pavimento a 3000 com `Elevation` 0 dá zero 3000) e corrige o subsolo (`Elevation` -3000 dá zero 0). Confirmar com um arquivo
     real sem edifício.
+16. **Cancelamento na montagem de vazios (PR 3):** a ifc-lite monta o índice de vazios numa chamada que não responde ao
+    cancelamento antes do fim. Os testes de `tempo_esgotado` passam, mas um arquivo maior pode passar do tempo máximo antes de
+    a conversão parar. Decidir se o trabalho por elemento ganha um ponto de checagem.
+17. **Vão sem folha sem malha própria (PR 3):** o `IfcOpeningElement` fica ignorado (`IR020`), porque a parede inteira já vai
+    como referência com o furo. Confirmar com o usuário se basta ou se o vão precisa de malha separada.
+18. **Ignorados sem `IR020` em Clinic_Architectural (PR 3):** 10 elementos ficam ignorados sem aviso de malha. Investigar a causa
+    antes da etapa 2.
+19. **Ordem da gravação (etapa 2):** `Documento::adicionar_recurso` precisa ser chamado antes da gravação, e o recurso precisa
+    estar citado pelo `ObjetoMalha` da mesma transação (o documento só entrega recursos que o projeto cita). Conferir ao ligar o app.
+20. **Próximos passos da etapa 2:** a tela de referências, a reimportação por GlobalId e o crédito da ifc-lite (licença MPL).
 
 ## Decisões técnicas
 

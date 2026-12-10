@@ -63,9 +63,17 @@ fn perfis_de_fabrica_voltam_com_as_contagens_do_exemplo() {
         assert_eq!(c.comodos.len(), 3, "perfil {indice}: cômodos");
         assert_eq!(c.pisos.len(), 4, "perfil {indice}: pisos");
         assert_eq!(c.forros.len(), 3, "perfil {indice}: forros");
+        // Só chapas e móveis vão para referência: cada um volta como objeto de malha.
         assert!(
-            c.pendentes_de_referencia.is_empty(),
-            "perfil {indice}: o exportador não gera nada de referência"
+            c.pendentes_de_referencia
+                .iter()
+                .all(|p| matches!(p.tipo_ifc.as_str(), "IFCPLATE" | "IFCFURNITURE")),
+            "perfil {indice}: só chapas e móveis são de referência"
+        );
+        assert_eq!(
+            c.referencias.len(),
+            c.pendentes_de_referencia.len(),
+            "perfil {indice}: cada referência tem o seu objeto de malha"
         );
     }
 }

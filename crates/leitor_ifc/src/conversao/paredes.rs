@@ -715,6 +715,7 @@ impl Contexto<'_> {
                 })
                 .unwrap_or_default();
             self.contar_extra(&tipo, Desfecho::Ignorado);
+            self.ja_contados.insert(id);
             self.aviso(
                 "IR013",
                 Some(&guid),
@@ -883,6 +884,7 @@ impl Contexto<'_> {
                 })
                 .unwrap_or_default();
             self.contar_extra(&tipo, Desfecho::Ignorado);
+            self.ja_contados.insert(id);
             self.aviso(
                 "IR013",
                 Some(&guid),

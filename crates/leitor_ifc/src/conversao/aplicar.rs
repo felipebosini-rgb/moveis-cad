@@ -1,15 +1,23 @@
 //! Aplicação da conversão ao projeto: `Conversao::aplicar`, dentro de uma transação do chamador.
 //!
-//! Insere na ordem de dependência (níveis, ambientes, cômodos, paredes, aberturas, pisos, forros),
-//! com `inserir_com_id`. Se um Id já existe no projeto (o mesmo IFC importado de novo), esse
-//! objeto entra com `Id::novo()`, as referências a ele são remapeadas e sai o aviso IR012: a
-//! reimportação de verdade (atualizar o que já existe) é a etapa 2.
+//! Insere na ordem de dependência (níveis, ambientes, cômodos, paredes, aberturas, pisos, forros e
+//! objetos de malha de referência), com `inserir_com_id`. Se um Id já existe no projeto (o mesmo IFC
+//! importado de novo), esse objeto entra com `Id::novo()`, as referências a ele são remapeadas e sai
+//! o aviso IR012: a reimportação de verdade (atualizar o que já existe) é a etapa 2.
+//!
+//! Os .glb das referências passam por `registrar`, uma vez por conteúdo distinto (ver
+//! `docs/leitor-ifc-conversao.md`, "Referências"); cada `ObjetoMalha` aponta para o `Recurso` do seu.
 
 use std::collections::HashMap;
 
-use modelo::{Abertura, Ambiente, Comodo, Forro, Id, Nivel, Objeto, Parede, Piso, Tx};
+use modelo::{
+    Abertura, Ambiente, Comodo, Forro, Id, Nivel, Objeto, ObjetoMalha, Parede, Piso, Recurso, Tx,
+};
 
-use super::tipos::{AvisoIfc, Conversao, ResumoAplicacao};
+use super::tipos::{AvisoIfc, Conversao, ErroAplicacao, ResumoAplicacao};
+
+/// O registrador de .glb que `Conversao::aplicar` recebe: (bytes, nome do arquivo) -> `Recurso`.
+pub type Registrador<'a, E> = dyn FnMut(&[u8], &str) -> Result<Recurso, E> + 'a;
 
 /// Quem remapeou: o Id novo de cada objeto do arquivo, por tipo.
 #[derive(Default)]
@@ -43,7 +51,15 @@ fn escolher<T: Objeto>(
 impl Conversao {
     /// Insere a conversão no projeto, dentro da transação `tx`. Não valida o projeto: quem
     /// fecha a transação (`Projeto::transacao`) valida, e reverte se o projeto não passar.
-    pub fn aplicar(&self, tx: &mut Tx<'_>) -> Result<ResumoAplicacao, modelo::Erro> {
+    ///
+    /// `registrar` recebe o .glb de uma referência e o nome do arquivo, e devolve o `Recurso` que
+    /// o projeto guardou (no app, `Documento::adicionar_recurso`). É chamado **uma vez por conteúdo
+    /// distinto**; o `Recurso` é inserido em `tx` e cada `ObjetoMalha` aponta para o seu.
+    pub fn aplicar<E>(
+        &self,
+        tx: &mut Tx<'_>,
+        registrar: &mut Registrador<'_, E>,
+    ) -> Result<ResumoAplicacao, ErroAplicacao<E>> {
         let mut resumo = ResumoAplicacao::default();
         let mut mapas = Mapas::default();
 
@@ -110,6 +126,44 @@ impl Conversao {
             f.comodo = mapas.comodos.get(&f.comodo).copied().unwrap_or(f.comodo);
             tx.inserir_com_id(novo, f)?;
             resumo.forros += 1;
+        }
+
+        // Referências: um Recurso por .glb distinto (a chave é o endereço compartilhado do `Arc`).
+        let mut recursos: HashMap<*const u8, Id<Recurso>> = HashMap::new();
+        for r in &self.referencias {
+            let chave = r.glb.as_ptr();
+            let recurso = match recursos.get(&chave) {
+                Some(id) => *id,
+                None => {
+                    let registrado = registrar(&r.glb, &format!("{}.glb", r.nome))
+                        .map_err(ErroAplicacao::Registro)?;
+                    let id = tx.inserir(registrado);
+                    recursos.insert(chave, id);
+                    resumo.recursos += 1;
+                    id
+                }
+            };
+            let novo = escolher(tx, r.id, Some(&r.nome), &mut resumo);
+            let ambiente = mapas
+                .ambientes
+                .get(&r.ambiente)
+                .copied()
+                .unwrap_or(r.ambiente);
+            tx.inserir_com_id(
+                novo,
+                ObjetoMalha {
+                    ambiente,
+                    recurso,
+                    nome: r.nome.clone(),
+                    posicao: r.posicao,
+                    dicas: None,
+                    etiquetas: Vec::new(),
+                    partes_ocultas: Vec::new(),
+                    mm_por_unidade: None,
+                    impressoes_das_partes: Vec::new(),
+                },
+            )?;
+            resumo.referencias += 1;
         }
 
         Ok(resumo)

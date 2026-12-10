@@ -381,7 +381,7 @@ fn elevacao_nao_finita_nao_derruba_a_importacao() {
     let c = s.converter();
     println!("niveis {:?}", c.niveis);
     let mut projeto = Projeto::novo("sonda");
-    let r = projeto.transacao("importar", |tx| c.aplicar(tx));
+    let r = projeto.transacao("importar", |tx| comum::aplicar_em_memoria(&c, tx));
     assert!(r.is_ok(), "importação caiu: {:?}", r.err());
 }
 
@@ -401,7 +401,7 @@ fn peitoril_negativo_minusculo_nao_derruba_a_importacao() {
     assert_eq!(c.aberturas.len(), 1, "{:?}", motivos(&c));
     println!("abertura {:?}", c.aberturas[0].1);
     let mut projeto = Projeto::novo("sonda");
-    let r = projeto.transacao("importar", |tx| c.aplicar(tx));
+    let r = projeto.transacao("importar", |tx| comum::aplicar_em_memoria(&c, tx));
     assert!(r.is_ok(), "importação caiu: {:?}", r.err());
 }
 
@@ -576,7 +576,7 @@ fn invariante(c: &Conversao) {
 /// Aplica a conversão num projeto e valida (o que o modelo aceita).
 fn validar(c: &Conversao) -> Result<(), String> {
     let mut projeto = Projeto::novo("teste");
-    match projeto.transacao("importar", |tx| c.aplicar(tx)) {
+    match projeto.transacao("importar", |tx| comum::aplicar_em_memoria(c, tx)) {
         Ok(_) => projeto.validar().map_err(|e| format!("{e:?}")),
         Err(e) => Err(format!("{e:?}")),
     }
@@ -954,10 +954,16 @@ fn vao_citado_por_duas_paredes_leva_as_duas_para_referencia() {
         motivos(&c)
     );
     assert!(c.aberturas.is_empty());
+    // O vão (um IfcOpeningElement) não tem malha própria: o motivo sai no aviso IR020.
     assert!(
         motivos(&c)
             .iter()
-            .any(|(_, m)| *m == MotivoReferencia::VaoCitadoPorMaisDeUmaParede),
+            .any(|(_, m)| *m == MotivoReferencia::VaoCitadoPorMaisDeUmaParede)
+            || c.avisos.iter().any(|a| {
+                a.codigo == "IR020"
+                    && a.texto
+                        .contains(&MotivoReferencia::VaoCitadoPorMaisDeUmaParede.to_string())
+            }),
         "{:?}",
         motivos(&c)
     );

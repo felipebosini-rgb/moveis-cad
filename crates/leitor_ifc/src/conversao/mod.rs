@@ -6,11 +6,14 @@
 //! - **Objeto nativo quando a geometria cabe exatamente no modelo do programa**; o que não cabe
 //!   vai para `pendentes_de_referencia` (malha, no PR 3). Nunca se inventa medida: se o dado não
 //!   está no arquivo, o objeto não vira nativo, ou vira com aviso.
+//! - **Referência com malha**: o que não vira nativo e tem malha vira um objeto de malha
+//!   (`referencias`, com o .glb da forma; ver `referencias.rs` e `glb.rs`). Sem malha, sai com aviso
+//!   IR020 e conta como ignorado. A malha é gerada **só para os pendentes**.
 //! - **Nada some calado**: para cada tipo lido, `lidos = nativos + para_referencia + ignorados`
 //!   (`RelatorioConversao::contagens`). Ignorado sempre tem aviso.
 //! - **Avisos nunca bloqueiam**; só um arquivo inválido bloqueia (`Erro`).
-//! - **Não gera malha**: a conversão usa só os números do texto. Para converter, basta ler com
-//!   `Opcoes { gerar_geometria: false, .. }` (teste `converter_sem_geometria_da_o_mesmo`).
+//! - **Os nativos usam só os números do texto**: o resultado não depende de `gerar_geometria` na
+//!   leitura (teste `converter_sem_geometria_da_o_mesmo`).
 //! - **Protegida**: a conversão roda na mesma máquina da leitura (thread própria, `catch_unwind`,
 //!   tempo máximo, cancelamento entre elementos, mesma vaga de leitura simultânea). Panic vira
 //!   `Erro::Danificado` com detalhe `panic na conversão: ...`.
@@ -24,23 +27,27 @@ mod contexto;
 mod espacos;
 mod forma;
 mod geom;
+mod glb;
 mod guid;
 mod niveis;
 mod paredes;
+mod referencias;
 mod tipos;
 
 pub use geom::Deslocamento;
 pub use tipos::{
-    ABERTURAS_MAXIMAS_POR_PAREDE, AvisoIfc, Contagem, Conversao, MotivoReferencia, OpcoesConversao,
-    PE_DIREITO_DO_ULTIMO_NIVEL_MM, PONTOS_MAXIMOS_POLILINHA, PendenteDeReferencia,
-    RelatorioConversao, ResumoAplicacao, TEMPO_MAXIMO_CONVERSAO,
+    ABERTURAS_MAXIMAS_POR_PAREDE, AvisoIfc, Contagem, Conversao, ErroAplicacao, MotivoReferencia,
+    OpcoesConversao, PE_DIREITO_DO_ULTIMO_NIVEL_MM, PONTOS_MAXIMOS_POLILINHA, PendenteDeReferencia,
+    ReferenciaLida, RelatorioConversao, ResumoAplicacao, TEMPO_MAXIMO_CONVERSAO,
 };
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 use std::time::Instant;
 
-use modelo::{Abertura, Ambiente, Comodo, Forro, Id, Nivel, Parede, Piso, SentidoAbertura};
+use modelo::{
+    Abertura, Ambiente, Comodo, Forro, Id, Nivel, Parede, Piso, PontoPlanta, SentidoAbertura,
+};
 
 use crate::erro::Erro;
 use crate::{Controle, Leitura, Opcoes, executar_protegido, ler_arquivo, ler_bytes};
@@ -51,7 +58,7 @@ use tipos::AvisoIfc as Aviso;
 /// Converte um modelo já lido. Roda protegida (ver a documentação do módulo).
 pub fn converter(leitura: &Leitura, opcoes: &OpcoesConversao) -> Result<Conversao, Erro> {
     let texto = Arc::clone(&leitura.texto);
-    let esquema_convertivel = leitura.relatorio.esquema.nome_da_biblioteca().is_some();
+    let esquema = leitura.relatorio.esquema.nome_da_biblioteca();
     let opcoes_thread = opcoes.clone();
     executar_protegido(
         "conversão",
@@ -65,7 +72,7 @@ pub fn converter(leitura: &Leitura, opcoes: &OpcoesConversao) -> Result<Conversa
                 prazo: inicio.checked_add(opcoes_thread.tempo_maximo),
                 limite: opcoes_thread.tempo_maximo,
             };
-            converter_no_texto(&texto, esquema_convertivel, opcoes_thread, controle, inicio)
+            converter_no_texto(&texto, esquema, opcoes_thread, controle, inicio)
         }),
     )
 }
@@ -92,12 +99,12 @@ pub fn converter_bytes(
 
 fn converter_no_texto(
     texto: &[u8],
-    esquema_convertivel: bool,
+    esquema: Option<&'static str>,
     opcoes: OpcoesConversao,
     controle: Controle<'_>,
     inicio: Instant,
 ) -> Result<Conversao, Erro> {
-    if !esquema_convertivel {
+    let Some(esquema) = esquema else {
         return Ok(vazia(
             inicio,
             vec![Aviso {
@@ -109,8 +116,8 @@ fn converter_no_texto(
                         .into(),
             }],
         ));
-    }
-    let mut cx = Contexto::novo(texto, opcoes, controle)?;
+    };
+    let mut cx = Contexto::novo(texto, esquema, opcoes, controle)?;
     cx.ler_unidade();
     cx.ler_relacoes()?;
     // Antes de qualquer geometria: o deslocamento vale para todos os placements.
@@ -138,45 +145,87 @@ fn converter_no_texto(
         .map(|(i, c)| (c.express, i))
         .collect();
     let revestimentos = cx.ler_revestimentos(&niveis, &comodos, &comodo_de)?;
+    // Referências: as malhas dos pendentes (só eles). O que não tem malha sai daqui como ignorado,
+    // e `cx.pendentes` passa a ter só os que viraram objeto de malha.
+    cx.ler_outros_produtos()?;
+    let prontas = cx.montar_referencias(&nivel_de, &comodos, &comodo_de)?;
 
-    // Ambientes: um por cômodo, e para as paredes um por (nível, nome) pedido pelo arquivo ou
-    // "Importado do IFC" (com o nível no nome quando há mais de um nível com paredes).
+    // Ambientes: um por cômodo, e para as paredes e as referências um por (pavimento, nome) pedido
+    // pelo arquivo ou "Importado do IFC" (com o pavimento no nome quando há mais de um pavimento com
+    // paredes ou referências).
     let mut ambientes: Vec<(Id<Ambiente>, Ambiente)> = comodos
         .iter()
         .map(|c| (c.ambiente_id, c.ambiente.clone()))
         .collect();
-    let niveis_com_paredes: BTreeSet<usize> = paredes.iter().map(|p| p.nivel).collect();
-    let mut ambiente_da_parede: Vec<Id<Ambiente>> = Vec::with_capacity(paredes.len());
-    let mut grupos: HashMap<(usize, String), Id<Ambiente>> = HashMap::new();
-    for p in &paredes {
-        cx.conferir_tempo()?;
-        let nome = match &p.ambiente_nome {
-            Some(n) => n.clone(),
-            None if niveis_com_paredes.len() > 1 => {
-                format!("Importado do IFC ({})", niveis[p.nivel].nivel.nome)
+    let niveis_com_paredes: BTreeSet<usize> = paredes
+        .iter()
+        .map(|p| p.nivel)
+        .chain(prontas.iter().filter_map(|r| r.nivel))
+        .collect();
+    let nome_do_grupo = |nivel: Option<usize>, pedido: Option<&String>| -> String {
+        match (pedido, nivel) {
+            (Some(nome), _) => nome.clone(),
+            (None, Some(i)) if niveis_com_paredes.len() > 1 => {
+                format!("Importado do IFC ({})", niveis[i].nivel.nome)
             }
-            None => "Importado do IFC".to_string(),
-        };
-        let id = *grupos.entry((p.nivel, nome.clone())).or_insert_with(|| {
-            let id = guid::id_deterministico::<Ambiente>(&format!(
-                "ambiente-parede#{}#{nome}",
-                niveis[p.nivel].express
-            ));
-            let nivel = &niveis[p.nivel];
+            (None, _) => "Importado do IFC".to_string(),
+        }
+    };
+    let mut grupos: HashMap<(Option<usize>, String), Id<Ambiente>> = HashMap::new();
+    let mut ambiente_do_grupo = |nivel: Option<usize>, nome: String| -> Id<Ambiente> {
+        *grupos.entry((nivel, nome.clone())).or_insert_with(|| {
+            let (chave, pe_direito, id_do_nivel) = match nivel {
+                Some(i) => (
+                    format!("ambiente-parede#{}#{nome}", niveis[i].express),
+                    niveis[i].pe_direito,
+                    Some(niveis[i].id),
+                ),
+                None => (
+                    format!("ambiente-parede#sem-pavimento#{nome}"),
+                    PE_DIREITO_DO_ULTIMO_NIVEL_MM,
+                    None,
+                ),
+            };
+            let id = guid::id_deterministico::<Ambiente>(&chave);
             ambientes.push((
                 id,
                 Ambiente {
                     nome,
-                    pe_direito: nivel.pe_direito,
+                    pe_direito,
                     ordem: 0,
-                    nivel: Some(nivel.id),
+                    nivel: id_do_nivel,
                     etiquetas: Vec::new(),
                     codigo: 0,
                 },
             ));
             id
+        })
+    };
+    let mut ambiente_da_parede: Vec<Id<Ambiente>> = Vec::with_capacity(paredes.len());
+    for p in &paredes {
+        cx.conferir_tempo()?;
+        let nome = nome_do_grupo(Some(p.nivel), p.ambiente_nome.as_ref());
+        ambiente_da_parede.push(ambiente_do_grupo(Some(p.nivel), nome));
+    }
+    let mut referencias: Vec<ReferenciaLida> = Vec::with_capacity(prontas.len());
+    for r in &prontas {
+        cx.conferir_tempo()?;
+        let ambiente = match r.ambiente_do_comodo {
+            Some(a) => a,
+            None => {
+                let nome = nome_do_grupo(r.nivel, None);
+                ambiente_do_grupo(r.nivel, nome)
+            }
+        };
+        referencias.push(ReferenciaLida {
+            id: r.id,
+            nome: r.nome.clone(),
+            tipo_ifc: r.pendente.tipo_ifc.clone(),
+            global_id: r.pendente.global_id.clone(),
+            ambiente,
+            posicao: r.posicao,
+            glb: Arc::clone(&r.glb),
         });
-        ambiente_da_parede.push(id);
     }
     for (ordem, (_, a)) in ambientes.iter_mut().enumerate() {
         a.ordem = ordem as u32;
@@ -190,8 +239,8 @@ fn converter_no_texto(
             p.id,
             Parede {
                 ambiente: *ambiente,
-                inicio: modelo::PontoPlanta::novo(g.inicio[0], g.inicio[1]),
-                fim: modelo::PontoPlanta::novo(g.fim[0], g.fim[1]),
+                inicio: PontoPlanta::novo(g.inicio[0], g.inicio[1]),
+                fim: PontoPlanta::novo(g.fim[0], g.fim[1]),
                 espessura: g.espessura,
                 altura: g.altura,
                 lado_referencia: g.lado,
@@ -262,6 +311,7 @@ fn converter_no_texto(
         pisos,
         forros,
         pendentes_de_referencia: cx.pendentes,
+        referencias,
         avisos: cx.avisos,
         relatorio,
     })
@@ -278,6 +328,7 @@ fn vazia(inicio: Instant, avisos: Vec<Aviso>) -> Conversao {
         pisos: Vec::new(),
         forros: Vec::new(),
         pendentes_de_referencia: Vec::new(),
+        referencias: Vec::new(),
         avisos,
         relatorio: RelatorioConversao {
             unidade: "METRE".to_string(),

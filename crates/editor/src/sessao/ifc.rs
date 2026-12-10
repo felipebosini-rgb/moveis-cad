@@ -1,0 +1,93 @@
+//! A importação de um IFC na sessão: a conversão do `leitor_ifc` entra no projeto numa transação
+//! só (um desfazer), e as malhas de referência ganham a cena para a vista 3D. A leitura
+//! ([`ler_ifc`]) é pesada: quem chama põe numa thread de trabalho, como a importação de modelos.
+
+use std::convert::Infallible;
+
+use leitor_ifc::{Conversao, ErroAplicacao, OpcoesConversao, ResumoAplicacao};
+use modelo::Recurso;
+use vista3d::ChaveCena;
+
+use super::{ErroImportar, Sessao};
+use crate::recurso_arquivo::hash_sha256;
+
+/// Lê um IFC (ou .ifczip) e o converte para os objetos do modelo, com os limites e o prazo do
+/// leitor. Não mexe em projeto nenhum: quem aplica é [`Sessao::aplicar_ifc`].
+pub fn ler_ifc(bytes: Vec<u8>) -> Result<Conversao, leitor_ifc::Erro> {
+    leitor_ifc::converter_bytes(
+        bytes,
+        &leitor_ifc::Opcoes::default(),
+        &OpcoesConversao::default(),
+    )
+}
+
+impl Sessao {
+    /// Aplica a conversão ao projeto, numa transação só. `reimportar` = o arquivo já foi
+    /// importado antes: os objetos com o mesmo GlobalId são atualizados no lugar, em vez de
+    /// entrar de novo (ver `Conversao::aplicar_reimportacao`). Recusa, sem mudar nada, se a sessão
+    /// é só de leitura ou se o projeto não aceita a mudança.
+    pub fn aplicar_ifc(
+        &mut self,
+        conversao: &Conversao,
+        reimportar: bool,
+        nome: &str,
+    ) -> Result<ResumoAplicacao, ErroImportar> {
+        if self.somente_leitura {
+            return Err(ErroImportar::SomenteLeitura);
+        }
+        // Um .glb por conteúdo: (hash, bytes), para a cena da vista 3D e para o pacote `arquivo`.
+        let mut glbs: Vec<(String, Vec<u8>)> = Vec::new();
+        let resultado = self.projeto.transacao(&format!("Importar {nome}"), |tx| {
+            let mut registrar = |bytes: &[u8], nome_glb: &str| -> Result<Recurso, Infallible> {
+                let hash = hash_sha256(bytes);
+                if !glbs.iter().any(|(h, _)| *h == hash) {
+                    glbs.push((hash.clone(), bytes.to_vec()));
+                }
+                Ok(Recurso {
+                    hash,
+                    extensao: "glb".into(),
+                    nome_original: nome_glb.to_string(),
+                })
+            };
+            let aplicado = if reimportar {
+                conversao.aplicar_reimportacao(tx, &mut registrar)
+            } else {
+                conversao.aplicar(tx, &mut registrar)
+            };
+            aplicado.map_err(|e| match e {
+                ErroAplicacao::Modelo(m) => m,
+                ErroAplicacao::Registro(nunca) => match nunca {},
+            })
+        });
+        let (resumo, registro) = resultado.map_err(ErroImportar::Projeto)?;
+        self.registrar_passo(registro);
+        for (hash, bytes) in glbs {
+            let Some((id, recurso)) = self
+                .projeto
+                .recursos()
+                .iter()
+                .find(|(_, r)| r.hash == hash)
+                .map(|(id, r)| (id, r.clone()))
+            else {
+                continue;
+            };
+            if self.importadas.contains_key(&ChaveCena::nova(id, None)) {
+                continue;
+            }
+            match self.ler_recurso_do_arquivo(&recurso, &bytes, &[None]) {
+                Ok((cenas, arquivos)) => {
+                    for (unidade, cena) in cenas {
+                        self.importadas.insert(ChaveCena::nova(id, unidade), cena);
+                    }
+                    self.arquivos.entry(hash).or_insert(arquivos);
+                }
+                Err(motivo) => {
+                    self.mensagem = format!("Malha de referência de {nome} ilegível: {motivo}");
+                }
+            }
+        }
+        self.invalidar_cena();
+        self.mensagem = format!("Importado: {nome}");
+        Ok(resumo)
+    }
+}

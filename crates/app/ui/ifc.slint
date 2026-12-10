@@ -1,0 +1,91 @@
+// Tela de importação de IFC: o que entra e o que muda no projeto (comparação por GlobalId), os
+// avisos e os níveis a trazer. Toda a conta mora no `editor` e em `ifc_ui.rs`; aqui só se desenha
+// o que o Rust manda e se devolvem os cliques.
+
+import { Paleta, Botao, Dialogo } from "estilo.slint";
+import { CheckBox } from "std-widgets.slint";
+
+export struct NivelIfcUi {
+    nome: string,
+    marcado: bool,
+}
+
+export global IfcUi {
+    in property <bool> aberta: false;
+    // Enquanto o arquivo é lido em segundo plano: a tela mostra só o nome e o botão Cancelar.
+    in property <bool> lendo: false;
+    in property <string> titulo;
+    in property <string> resumo;
+    in property <string> diferencas;
+    in property <string> avisos;
+    in property <[NivelIfcUi]> niveis;
+    in property <bool> pode-importar: false;
+    in property <string> mensagem;
+    callback alternar-nivel(int);
+    callback confirmar();
+    callback cancelar();
+}
+
+export component TelaIfc inherits Dialogo {
+    largura: 640px;
+    altura: 620px;
+    VerticalLayout {
+        spacing: 10px;
+        Text {
+            text: IfcUi.titulo;
+            font-size: 18px;
+            font-weight: 600;
+            color: Paleta.petroleo;
+            wrap: word-wrap;
+        }
+        Text {
+            text: IfcUi.resumo;
+            font-size: 14px;
+            color: Paleta.texto-suave;
+            wrap: word-wrap;
+        }
+        Text {
+            text: IfcUi.diferencas;
+            font-size: 14px;
+            color: Paleta.texto-suave;
+            wrap: word-wrap;
+        }
+        if !IfcUi.lendo && IfcUi.niveis.length > 0: VerticalLayout {
+            spacing: 4px;
+            Text {
+                text: "Níveis a trazer";
+                font-size: 13px;
+                font-weight: 600;
+                color: Paleta.rotulo;
+            }
+            for nivel[i] in IfcUi.niveis: CheckBox {
+                text: nivel.nome;
+                checked: nivel.marcado;
+                toggled => { IfcUi.alternar-nivel(i); }
+            }
+        }
+        if IfcUi.avisos != "": Text {
+            text: IfcUi.avisos;
+            font-size: 13px;
+            color: Paleta.rotulo;
+            wrap: word-wrap;
+        }
+        Text {
+            text: IfcUi.mensagem;
+            font-size: 13px;
+            color: Paleta.rotulo;
+            wrap: word-wrap;
+        }
+        HorizontalLayout {
+            alignment: start;
+            spacing: 8px;
+            Botao {
+                texto: "Importar";
+                ativo: true;
+                habilitado: IfcUi.pode-importar;
+                clicado => { IfcUi.confirmar(); }
+            }
+            Botao { texto: "Cancelar"; clicado => { IfcUi.cancelar(); } }
+        }
+    }
+}

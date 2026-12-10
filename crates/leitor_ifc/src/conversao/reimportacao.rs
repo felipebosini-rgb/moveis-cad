@@ -1,0 +1,308 @@
+//! Reimportação de um IFC sobre um projeto que já o tem: a comparação por GlobalId (prévia) e os
+//! campos que são do projeto e não voltam do arquivo (ver `docs/leitor-ifc-conversao.md`,
+//! "Reimportação").
+//!
+//! O Id de cada objeto é o UUID do GlobalId, então a chave da comparação é o próprio Id. Para cada
+//! objeto que a conversão produz: se o projeto não tem o Id, ele **entra**; se tem, os campos do
+//! projeto são copiados para o objeto novo (`preservar_*`) e, se o resultado é igual ao que está no
+//! projeto, ele **fica como está**; se é diferente, ele **muda** (é trocado no lugar na aplicação).
+//!
+//! Não há "saiu": o que estava no projeto e não está no arquivo novo continua lá. Não dá para
+//! distinguir um objeto que veio do IFC de um desenhado pela pessoa sem guardar a origem no
+//! arquivo, e essa mudança de formato ainda não foi aprovada.
+
+use std::collections::{BTreeMap, HashSet};
+
+use modelo::{
+    Abertura, Ambiente, Comodo, Forro, Id, Nivel, Objeto, ObjetoMalha, Parede, Piso, Projeto,
+};
+use sha2::{Digest, Sha256};
+
+use super::tipos::{Conversao, ReferenciaLida};
+
+/// Os tipos de objeto que a conversão produz, na ordem de dependência.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum TipoObjeto {
+    Nivel,
+    Ambiente,
+    Comodo,
+    Parede,
+    Abertura,
+    Piso,
+    Forro,
+    /// Malha de referência (laje, pilar, móvel de outro programa...).
+    Referencia,
+}
+
+impl TipoObjeto {
+    /// O nome do tipo no plural, em português, para a tela.
+    pub fn nome_plural(self) -> &'static str {
+        match self {
+            TipoObjeto::Nivel => "níveis",
+            TipoObjeto::Ambiente => "ambientes",
+            TipoObjeto::Comodo => "cômodos",
+            TipoObjeto::Parede => "paredes",
+            TipoObjeto::Abertura => "portas, janelas e vãos",
+            TipoObjeto::Piso => "pisos",
+            TipoObjeto::Forro => "forros",
+            TipoObjeto::Referencia => "objetos de referência",
+        }
+    }
+}
+
+/// O resultado da comparação de uma conversão com um projeto: quantos objetos entram, quantos
+/// mudam, por tipo, e quantos ficam iguais. Não tem nada do projeto.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Comparacao {
+    /// Objetos que não existem no projeto (Id novo no arquivo), por tipo.
+    pub entram: BTreeMap<TipoObjeto, usize>,
+    /// Objetos que existem no projeto e mudaram, por tipo.
+    pub mudam: BTreeMap<TipoObjeto, usize>,
+    /// Objetos que existem no projeto e não mudaram (de todos os tipos).
+    pub mantidos: usize,
+}
+
+impl Comparacao {
+    /// Quantos objetos entram, somando os tipos.
+    pub fn total_entram(&self) -> usize {
+        self.entram.values().sum()
+    }
+
+    /// Quantos objetos mudam, somando os tipos.
+    pub fn total_mudam(&self) -> usize {
+        self.mudam.values().sum()
+    }
+
+    /// Não há nada a aplicar: nenhum objeto entra nem muda.
+    pub fn nada_a_aplicar(&self) -> bool {
+        self.total_entram() == 0 && self.total_mudam() == 0
+    }
+
+    fn registrar_entrada(&mut self, tipo: TipoObjeto) {
+        *self.entram.entry(tipo).or_default() += 1;
+    }
+
+    fn registrar_mudanca(&mut self, tipo: TipoObjeto) {
+        *self.mudam.entry(tipo).or_default() += 1;
+    }
+}
+
+/// Campos do projeto que a reimportação não troca: a etiqueta é da pessoa, e o código e a ordem
+/// são numeração do projeto. Para os que o arquivo traz (nome, geometria, nível), vale o arquivo.
+pub(crate) fn preservar_nivel(novo: &mut Nivel, atual: &Nivel) {
+    novo.etiquetas = atual.etiquetas.clone();
+    novo.ordem = atual.ordem;
+}
+
+pub(crate) fn preservar_ambiente(novo: &mut Ambiente, atual: &Ambiente) {
+    novo.codigo = atual.codigo;
+    novo.ordem = atual.ordem;
+    novo.etiquetas = atual.etiquetas.clone();
+}
+
+/// O cômodo pode ter sido reagrupado pela pessoa em outro ambiente: o ambiente é o do projeto.
+pub(crate) fn preservar_comodo(novo: &mut Comodo, atual: &Comodo) {
+    novo.ambiente = atual.ambiente;
+    novo.etiquetas = atual.etiquetas.clone();
+}
+
+/// Como o cômodo: a parede pode ter sido levada para outro ambiente.
+pub(crate) fn preservar_parede(novo: &mut Parede, atual: &Parede) {
+    novo.ambiente = atual.ambiente;
+    novo.etiquetas = atual.etiquetas.clone();
+}
+
+pub(crate) fn preservar_abertura(novo: &mut Abertura, atual: &Abertura) {
+    novo.etiquetas = atual.etiquetas.clone();
+}
+
+/// O material do piso e do forro pode ter sido escolhido no programa: fica o do projeto.
+pub(crate) fn preservar_piso(novo: &mut Piso, atual: &Piso) {
+    novo.material = atual.material;
+    novo.etiquetas = atual.etiquetas.clone();
+}
+
+pub(crate) fn preservar_forro(novo: &mut Forro, atual: &Forro) {
+    novo.material = atual.material;
+    novo.etiquetas = atual.etiquetas.clone();
+}
+
+/// A malha de referência: o ambiente, as dicas de chapa e as partes ocultas são da pessoa; a
+/// posição e o nome vêm do arquivo. O recurso (.glb) é trocado só quando o conteúdo muda (ver
+/// `Conversao::comparar`).
+pub(crate) fn preservar_malha(novo: &mut ObjetoMalha, atual: &ObjetoMalha) {
+    novo.ambiente = atual.ambiente;
+    novo.dicas = atual.dicas.clone();
+    novo.etiquetas = atual.etiquetas.clone();
+    novo.partes_ocultas = atual.partes_ocultas.clone();
+    novo.mm_por_unidade = atual.mm_por_unidade;
+    novo.impressoes_das_partes = atual.impressoes_das_partes.clone();
+}
+
+/// SHA-256 do conteúdo, em hexadecimal minúsculo: o mesmo `hash` que o pacote `arquivo` grava nos
+/// recursos.
+fn hash_do_conteudo(bytes: &[u8]) -> String {
+    const DIGITOS: &[u8; 16] = b"0123456789abcdef";
+    let mut texto = String::with_capacity(64);
+    for b in Sha256::digest(bytes) {
+        texto.push(DIGITOS[(b >> 4) as usize] as char);
+        texto.push(DIGITOS[(b & 0x0f) as usize] as char);
+    }
+    texto
+}
+
+/// Situa um objeto que não é malha: entra, muda ou fica igual (depois de preservar os campos do
+/// projeto).
+fn situar<T: Objeto>(
+    projeto: &Projeto,
+    id: Id<T>,
+    mut valor: T,
+    preservar: fn(&mut T, &T),
+    tipo: TipoObjeto,
+    comparacao: &mut Comparacao,
+) {
+    match projeto.obter(id) {
+        None => comparacao.registrar_entrada(tipo),
+        Some(atual) => {
+            preservar(&mut valor, atual);
+            if valor == *atual {
+                comparacao.mantidos += 1;
+            } else {
+                comparacao.registrar_mudanca(tipo);
+            }
+        }
+    }
+}
+
+/// Situa uma malha de referência. Compara o objeto (sem o recurso) e o conteúdo do .glb com o
+/// hash do recurso que o projeto já tem.
+fn situar_malha(projeto: &Projeto, referencia: &ReferenciaLida, comparacao: &mut Comparacao) {
+    let tipo = TipoObjeto::Referencia;
+    let Some(atual) = projeto.obter(referencia.id) else {
+        comparacao.registrar_entrada(tipo);
+        return;
+    };
+    let mut esperado = ObjetoMalha {
+        ambiente: referencia.ambiente,
+        recurso: atual.recurso,
+        nome: referencia.nome.clone(),
+        posicao: referencia.posicao,
+        dicas: None,
+        etiquetas: Vec::new(),
+        partes_ocultas: Vec::new(),
+        mm_por_unidade: None,
+        impressoes_das_partes: Vec::new(),
+    };
+    preservar_malha(&mut esperado, atual);
+    let conteudo_mudou = projeto
+        .obter(atual.recurso)
+        .is_none_or(|recurso| recurso.hash != hash_do_conteudo(&referencia.glb));
+    if esperado == *atual && !conteudo_mudou {
+        comparacao.mantidos += 1;
+    } else {
+        comparacao.registrar_mudanca(tipo);
+    }
+}
+
+impl Conversao {
+    /// Compara esta conversão com o projeto, pelo Id (GlobalId): o que entra, o que muda e o que
+    /// fica igual. Não muda o projeto. É a prévia da reimportação; a aplicação é
+    /// [`Conversao::aplicar_reimportacao`].
+    pub fn comparar(&self, projeto: &Projeto) -> Comparacao {
+        let mut c = Comparacao::default();
+        for (id, nivel) in &self.niveis {
+            situar(
+                projeto,
+                *id,
+                nivel.clone(),
+                preservar_nivel,
+                TipoObjeto::Nivel,
+                &mut c,
+            );
+        }
+        for (id, ambiente) in &self.ambientes {
+            situar(
+                projeto,
+                *id,
+                ambiente.clone(),
+                preservar_ambiente,
+                TipoObjeto::Ambiente,
+                &mut c,
+            );
+        }
+        for (id, comodo) in &self.comodos {
+            situar(
+                projeto,
+                *id,
+                comodo.clone(),
+                preservar_comodo,
+                TipoObjeto::Comodo,
+                &mut c,
+            );
+        }
+        for (id, parede) in &self.paredes {
+            situar(
+                projeto,
+                *id,
+                parede.clone(),
+                preservar_parede,
+                TipoObjeto::Parede,
+                &mut c,
+            );
+        }
+        for (id, abertura) in &self.aberturas {
+            situar(
+                projeto,
+                *id,
+                abertura.clone(),
+                preservar_abertura,
+                TipoObjeto::Abertura,
+                &mut c,
+            );
+        }
+        for (id, piso) in &self.pisos {
+            situar(
+                projeto,
+                *id,
+                piso.clone(),
+                preservar_piso,
+                TipoObjeto::Piso,
+                &mut c,
+            );
+        }
+        for (id, forro) in &self.forros {
+            situar(
+                projeto,
+                *id,
+                forro.clone(),
+                preservar_forro,
+                TipoObjeto::Forro,
+                &mut c,
+            );
+        }
+        for referencia in &self.referencias {
+            situar_malha(projeto, referencia, &mut c);
+        }
+        c
+    }
+
+    /// A conversão só com os níveis escolhidos (os Ids de `niveis`). Um ambiente sem nível fica. Um
+    /// cômodo, parede, abertura, piso, forro ou referência fica se o que o contém também fica. O
+    /// relatório e os avisos continuam os do arquivo inteiro.
+    pub fn so_niveis(&self, niveis: &[Id<Nivel>]) -> Conversao {
+        let mut c = self.clone();
+        c.niveis.retain(|(id, _)| niveis.contains(id));
+        c.ambientes
+            .retain(|(_, a)| a.nivel.is_none_or(|n| niveis.contains(&n)));
+        let ambientes: HashSet<Id<Ambiente>> = c.ambientes.iter().map(|(id, _)| *id).collect();
+        c.comodos.retain(|(_, k)| niveis.contains(&k.nivel));
+        let comodos: HashSet<Id<Comodo>> = c.comodos.iter().map(|(id, _)| *id).collect();
+        c.paredes.retain(|(_, p)| ambientes.contains(&p.ambiente));
+        let paredes: HashSet<Id<Parede>> = c.paredes.iter().map(|(id, _)| *id).collect();
+        c.aberturas.retain(|(_, a)| paredes.contains(&a.parede));
+        c.pisos.retain(|(_, p)| comodos.contains(&p.comodo));
+        c.forros.retain(|(_, f)| comodos.contains(&f.comodo));
+        c.referencias.retain(|r| ambientes.contains(&r.ambiente));
+        c
+    }
+}

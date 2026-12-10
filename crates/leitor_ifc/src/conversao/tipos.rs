@@ -359,6 +359,10 @@ pub struct ResumoAplicacao {
     pub recursos: usize,
     /// Objetos que já existiam no projeto e entraram com Id novo (aviso IR012).
     pub reatribuidos: usize,
+    /// Só na reimportação: objetos que já existiam e foram trocados no lugar.
+    pub atualizados: usize,
+    /// Só na reimportação: objetos que já existiam e estavam iguais (não foram tocados).
+    pub mantidos: usize,
     /// Os avisos da aplicação (só o IR012).
     pub avisos: Vec<AvisoIfc>,
 }

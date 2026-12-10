@@ -12,6 +12,8 @@ ifc-lite-geometry.workspace = true
 modelo.workspace = true
 serde_json.workspace = true
 zip.workspace = true
+# SHA-256 do conteúdo das malhas de referência, para comparar a reimportação com o recurso do projeto.
+sha2.workspace = true
 
 [dev-dependencies]
 chapas.workspace = true

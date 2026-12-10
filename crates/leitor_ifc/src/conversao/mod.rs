@@ -32,9 +32,11 @@ mod guid;
 mod niveis;
 mod paredes;
 mod referencias;
+mod reimportacao;
 mod tipos;
 
 pub use geom::Deslocamento;
+pub use reimportacao::{Comparacao, TipoObjeto};
 pub use tipos::{
     ABERTURAS_MAXIMAS_POR_PAREDE, AvisoIfc, Contagem, Conversao, ErroAplicacao, MotivoReferencia,
     OpcoesConversao, PE_DIREITO_DO_ULTIMO_NIVEL_MM, PONTOS_MAXIMOS_POLILINHA, PendenteDeReferencia,

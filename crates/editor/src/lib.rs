@@ -77,6 +77,7 @@ pub use importacao::{
     ComoEntra, IdentidadeDaParte, Importacao, LimitesDeEspessura, LinhaDaArvore, PreviaDoModelo,
     ResultadoDaImportacao, Sugestao, UNIDADES,
 };
+pub use leitor_ifc::{Comparacao, Conversao, ResumoAplicacao, TipoObjeto};
 pub use medida::{ErroMedida, ler_medida};
 pub use mouse::{AcaoCamera, Botoes, EsquemaMouse, Modificadores};
 pub use movel::{
@@ -89,6 +90,7 @@ pub use peca::{
     PedidoDoPainel, ResultadoDaPeca,
 };
 pub use selecao::{Contexto, Item, ModoSelecao, Retangulo, Selecao};
+pub use sessao::ler_ifc;
 pub use sessao::{
     ArquivosDoRecurso, AvisoAoAbrir, ErroImportar, EstadoDoArremate, EstadoDoTamponamento,
     FOLGA_PADRAO_DO_ARREMATE_MM, FRASE_AVANCO_FORA_DA_FAIXA, Ferramenta, LimitesDeDecoracao,

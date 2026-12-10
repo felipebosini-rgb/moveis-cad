@@ -13,7 +13,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use acervo::{Acervo, Categoria, Papel};
 use modelo::CeuDoProjeto;
@@ -29,8 +29,41 @@ use crate::{Estado, Janela, indireta_ui, redesenhar};
 /// sem ler o acervo nem decodificar nada.
 pub const ID_DO_QUARRY: &str = "polyhaven/quarry_01";
 
-/// De quanto em quanto tempo a janela pergunta se a leitura do céu terminou (só importa com uma em curso).
+/// De quanto em quanto tempo a janela pergunta se a leitura do céu terminou (e se a próxima pode começar).
 pub const TIQUE: Duration = Duration::from_millis(100);
+
+/// Quanto tempo um pedido de leitura espera antes de começar: percorrer o seletor não lê os céus do meio.
+/// Conta a partir do último pedido.
+pub const ATRASO_DA_LEITURA: Duration = Duration::from_millis(300);
+
+/// O que a leitura entrega: o HDR decodificado, ou o motivo em português.
+pub type Resultado = Result<ImagemHdr, String>;
+
+/// Como o HDR do acervo é lido em segundo plano. Em produção é [`LeitorDaThread`]; nos testes, um leitor
+/// falso que conta as leituras.
+pub trait Leitor {
+    /// Começa a ler `id` do acervo. O resultado chega pelo canal devolvido. `Err` quando a leitura nem
+    /// começou (o motivo vai para a falha do céu).
+    fn iniciar(&self, acervo: &Arc<Acervo>, id: &str) -> Result<Receiver<Resultado>, String>;
+}
+
+/// A leitura numa thread com nome: o arquivo, o sha256 e a decodificação saem da thread da interface.
+pub struct LeitorDaThread;
+
+impl Leitor for LeitorDaThread {
+    fn iniciar(&self, acervo: &Arc<Acervo>, id: &str) -> Result<Receiver<Resultado>, String> {
+        let (enviar, resposta) = mpsc::channel();
+        let acervo = Arc::clone(acervo);
+        let id = id.to_owned();
+        std::thread::Builder::new()
+            .name("ceu-do-acervo".into())
+            .spawn(move || {
+                let _ = enviar.send(ler_do_acervo(&acervo, &id));
+            })
+            .map(|_| resposta)
+            .map_err(|erro| format!("a thread de leitura não abriu: {erro}"))
+    }
+}
 
 /// Uma escolha do seletor: o céu calculado (`id` `None`), o embutido ou um céu do acervo.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -196,7 +229,9 @@ pub fn ler_do_acervo(acervo: &Acervo, id: &str) -> Result<ImagemHdr, String> {
     ler_hdr(&bytes).map_err(|erro| erro.to_string())
 }
 
-/// O estado do céu do Realista: o pedido já aplicado, o HDR na memória, as falhas e a leitura em curso.
+/// O estado do céu do Realista: o pedido já aplicado, o HDR na memória, as falhas e a leitura. A decisão
+/// mora aqui, sem janela nem relógio próprio: [`EstadoDoCeu::pedir`] e [`EstadoDoCeu::tique`] recebem o
+/// leitor e o instante por parâmetro, e os testes os trocam por um leitor falso.
 #[derive(Default)]
 pub struct EstadoDoCeu {
     /// O pedido do projeto que já está aplicado ao Realista (`None`: nada aplicado ainda).
@@ -204,51 +239,170 @@ pub struct EstadoDoCeu {
     /// O aviso que está na barra de status (para não repetir enquanto o céu é o mesmo substituto).
     avisado: Option<String>,
     cache: CacheDoCeu,
-    /// Ids cuja leitura falhou nesta sessão (não se tenta de novo), com o motivo.
+    /// Ids cuja leitura falhou, com o motivo. Só uma escolha explícita tenta de novo ([`Self::escolhido`]).
     falhas: HashMap<String, String>,
-    /// A leitura em curso: o id e onde chega o resultado.
-    em_curso: Option<(String, Receiver<Result<ImagemHdr, String>>)>,
+    /// O id do acervo que o pedido atual precisa e ainda não chegou (`None` quando o céu pedido não
+    /// depende de leitura, ou já chegou).
+    quero: Option<String>,
+    /// A leitura em curso: o id e onde chega o resultado. Uma só por vez, mesmo quando o pedido já mudou
+    /// (o resultado então é descartado ao chegar).
+    em_curso: Option<(String, Receiver<Resultado>)>,
+    /// O pedido de leitura que ainda não começou: o id e quando foi pedido (o atraso conta dali).
+    proximo: Option<(String, Instant)>,
 }
 
-/// Leva ao Realista o céu que o projeto pede. Chamada a cada quadro de estado (no `redesenhar`), mas só
-/// faz trabalho quando o pedido do projeto mudou (escolha, giro, desfazer, abrir um projeto).
+/// O que a janela faz depois de [`EstadoDoCeu::pedir`]: aplicar este céu ao Realista e, se é a primeira vez
+/// que este substituto aparece, mostrar o aviso na barra de status.
+#[derive(Debug)]
+pub struct Mudanca {
+    pub ceu: Ceu,
+    pub aviso: Option<String>,
+}
+
+impl EstadoDoCeu {
+    /// Leva o pedido do projeto até o Realista. Com o pedido já aplicado não faz nada. Com um céu que
+    /// precisa de leitura, só o registra: a leitura começa no tique, depois do atraso, e só uma por vez.
+    /// Devolve o céu a aplicar agora, quando há um.
+    pub fn pedir(
+        &mut self,
+        pedido: Option<CeuDoProjeto>,
+        acervo: Option<&Arc<Acervo>>,
+        agora: Instant,
+    ) -> Option<Mudanca> {
+        if self.aplicado.as_ref() == Some(&pedido) {
+            self.deixar_de_querer();
+            return None;
+        }
+        match passo(
+            pedido.as_ref(),
+            acervo.map(Arc::as_ref),
+            &self.cache,
+            &self.falhas,
+        ) {
+            Passo::Aplicar(ceu) => {
+                self.deixar_de_querer();
+                self.avisado = None;
+                self.aplicado = Some(pedido);
+                Some(Mudanca { ceu, aviso: None })
+            }
+            Passo::Substituir { ceu, aviso } => {
+                self.deixar_de_querer();
+                let novo = self.avisado.as_deref() != Some(aviso.as_str());
+                self.aplicado = Some(pedido);
+                let aviso = if novo {
+                    self.avisado = Some(aviso.clone());
+                    Some(aviso)
+                } else {
+                    None
+                };
+                Some(Mudanca { ceu, aviso })
+            }
+            Passo::Ler(id) => {
+                if self
+                    .em_curso
+                    .as_ref()
+                    .is_some_and(|(atual, _)| *atual == id)
+                {
+                    // Já está sendo lido: não há o que agendar.
+                    self.proximo = None;
+                } else if self.proximo.as_ref().map(|(p, _)| p.as_str()) != Some(id.as_str()) {
+                    self.proximo = Some((id.clone(), agora));
+                }
+                self.quero = Some(id);
+                None
+            }
+        }
+    }
+
+    /// O pedido não quer mais leitura nenhuma. Uma leitura já em curso segue até o fim, mas o resultado é
+    /// descartado ao chegar (não se aplica nem se guarda).
+    fn deixar_de_querer(&mut self) {
+        self.quero = None;
+        self.proximo = None;
+    }
+
+    /// O tique (a cada [`TIQUE`], sem janela): recebe a leitura que terminou, se ela ainda é o pedido, e
+    /// começa a próxima leitura pedida quando o atraso passou. Devolve `true` quando um céu chegou e pede
+    /// redesenho.
+    pub fn tique(
+        &mut self,
+        acervo: Option<&Arc<Acervo>>,
+        leitor: &dyn Leitor,
+        agora: Instant,
+    ) -> bool {
+        let mut redesenhar = false;
+        if let Some((id, resposta)) = self.em_curso.take() {
+            match resposta.try_recv() {
+                Err(TryRecvError::Empty) => self.em_curso = Some((id, resposta)),
+                recebido => {
+                    let recebido =
+                        recebido.unwrap_or_else(|_| Err("a leitura parou antes do fim".to_owned()));
+                    if self.quero.as_deref() == Some(id.as_str()) {
+                        self.quero = None;
+                        match recebido {
+                            Ok(imagem) => self.cache.guardar(id, Arc::new(imagem)),
+                            Err(motivo) => {
+                                self.falhas.insert(id, motivo);
+                            }
+                        }
+                        self.aplicado = None;
+                        redesenhar = true;
+                    }
+                    // Senão o pedido já mudou: o resultado é descartado (não se aplica nem se guarda).
+                }
+            }
+        }
+        if self.em_curso.is_none()
+            && let Some((id, pedida_em)) = self.proximo.take()
+        {
+            if agora.saturating_duration_since(pedida_em) < ATRASO_DA_LEITURA {
+                self.proximo = Some((id, pedida_em));
+            } else {
+                redesenhar |= self.comecar(id, acervo, leitor);
+            }
+        }
+        redesenhar
+    }
+
+    /// Começa a leitura de `id`. Sem como começar (acervo ausente, thread que não abre), o céu cai no
+    /// embutido com o motivo, como uma leitura que falhou. Devolve `true` quando o céu precisa ser
+    /// reaplicado.
+    fn comecar(&mut self, id: String, acervo: Option<&Arc<Acervo>>, leitor: &dyn Leitor) -> bool {
+        let motivo = match acervo {
+            None => "o acervo não está instalado".to_owned(),
+            Some(acervo) => match leitor.iniciar(acervo, &id) {
+                Ok(resposta) => {
+                    self.em_curso = Some((id, resposta));
+                    return false;
+                }
+                Err(motivo) => motivo,
+            },
+        };
+        self.falhas.insert(id, motivo);
+        self.quero = None;
+        self.aplicado = None;
+        true
+    }
+
+    /// Uma escolha explícita (o seletor ou "Usar este céu"): um céu que falhou antes é tentado de novo.
+    pub fn escolhido(&mut self, id: Option<&str>) {
+        if let Some(id) = id {
+            self.falhas.remove(id);
+        }
+        self.aplicado = None;
+    }
+}
+
+/// Leva ao Realista o céu que o projeto pede. Chamada a cada quadro de estado (no `redesenhar`); a decisão
+/// está em [`EstadoDoCeu::pedir`], que não faz nada quando o pedido do projeto não mudou.
 pub fn sincronizar(e: &mut Estado) {
     let pedido = e.projeto.sessao.ceu_realista().cloned();
     e.realista.rotacao_ceu_graus = pedido.as_ref().map_or(0.0, |c| c.rotacao_graus);
-    if e.ceu.aplicado.as_ref() == Some(&pedido) {
-        return;
-    }
     let acervo = acervo_app::instalado();
-    match passo(
-        pedido.as_ref(),
-        acervo.as_deref(),
-        &e.ceu.cache,
-        &e.ceu.falhas,
-    ) {
-        Passo::Aplicar(ceu) => {
-            aplicar_ao_realista(e, ceu);
-            e.ceu.avisado = None;
-            e.ceu.aplicado = Some(pedido);
-        }
-        Passo::Substituir { ceu, aviso } => {
-            aplicar_ao_realista(e, ceu);
-            if e.ceu.avisado.as_deref() != Some(aviso.as_str()) {
-                e.projeto.sessao.definir_mensagem(aviso.as_str());
-                e.ceu.avisado = Some(aviso);
-            }
-            e.ceu.aplicado = Some(pedido);
-        }
-        Passo::Ler(id) => {
-            if e.ceu
-                .em_curso
-                .as_ref()
-                .is_some_and(|(atual, _)| *atual == id)
-            {
-                return;
-            }
-            if let Some(acervo) = acervo {
-                comecar_leitura(&mut e.ceu, acervo, id);
-            }
+    if let Some(mudanca) = e.ceu.pedir(pedido, acervo.as_ref(), Instant::now()) {
+        aplicar_ao_realista(e, mudanca.ceu);
+        if let Some(aviso) = mudanca.aviso {
+            e.projeto.sessao.definir_mensagem(aviso);
         }
     }
 }
@@ -258,47 +412,15 @@ fn aplicar_ao_realista(e: &mut Estado, ceu: Ceu) {
     indireta_ui::marcar_movimento(e);
 }
 
-/// Começa a ler o HDR `id` numa thread com nome. O resultado chega pelo canal, e o tique o recebe.
-fn comecar_leitura(estado: &mut EstadoDoCeu, acervo: Arc<Acervo>, id: String) {
-    let (enviar, resposta) = mpsc::channel();
-    let da_thread = id.clone();
-    let criada = std::thread::Builder::new()
-        .name("ceu-do-acervo".into())
-        .spawn(move || {
-            let _ = enviar.send(ler_do_acervo(&acervo, &da_thread));
-        });
-    match criada {
-        Ok(_) => estado.em_curso = Some((id, resposta)),
-        Err(erro) => {
-            estado
-                .falhas
-                .insert(id, format!("a thread de leitura não abriu: {erro}"));
-            estado.aplicado = None;
-        }
-    }
-}
-
-/// Recebe a leitura do céu quando ela termina: guarda o HDR (ou a falha) e leva o céu ao Realista.
+/// O tique da janela: recebe a leitura que terminou e começa a próxima, se o atraso passou. Redesenha
+/// quando um céu chegou.
 pub fn tique(app: &Janela, e: &mut Estado) {
-    let Some((id, resposta)) = e.ceu.em_curso.take() else {
-        return;
-    };
-    let recebido = match resposta.try_recv() {
-        Ok(recebido) => recebido,
-        Err(TryRecvError::Empty) => {
-            e.ceu.em_curso = Some((id, resposta));
-            return;
-        }
-        Err(TryRecvError::Disconnected) => Err("a leitura parou antes do fim".to_owned()),
-    };
-    match recebido {
-        Ok(imagem) => e.ceu.cache.guardar(id, Arc::new(imagem)),
-        Err(motivo) => {
-            e.ceu.falhas.insert(id, motivo);
-        }
+    let acervo = acervo_app::instalado();
+    if e.ceu
+        .tique(acervo.as_ref(), &LeitorDaThread, Instant::now())
+    {
+        redesenhar(app, e);
     }
-    e.ceu.aplicado = None;
-    redesenhar(app, e);
 }
 
 /// O texto do seletor e do giro na barra do Realista.
@@ -328,6 +450,18 @@ pub fn gravar(app: &Janela, e: &mut Estado, pedido: Option<CeuDoProjeto>) -> Res
     resultado
 }
 
+/// Grava uma escolha feita pela pessoa (o seletor ou "Usar este céu"). Diferente de [`gravar`], um céu que
+/// tinha falhado nesta sessão é tentado de novo.
+pub fn gravar_escolha(
+    app: &Janela,
+    e: &mut Estado,
+    pedido: Option<CeuDoProjeto>,
+) -> Result<(), String> {
+    e.ceu
+        .escolhido(pedido.as_ref().and_then(|c| c.acervo.as_deref()));
+    gravar(app, e, pedido)
+}
+
 /// O seletor: passa para a próxima escolha, com o giro que já estava.
 fn ciclar(app: &Janela, e: &mut Estado) {
     let acervo = acervo_app::instalado();
@@ -335,7 +469,7 @@ fn ciclar(app: &Janela, e: &mut Estado) {
     let id_atual = atual.as_ref().and_then(|c| c.acervo.clone());
     let proximo = proximo_id(id_atual.as_deref(), &opcoes(acervo.as_deref()));
     let rotacao = atual.map_or(0.0, |c| c.rotacao_graus);
-    let _ = gravar(app, e, pedido_de(proximo, rotacao));
+    let _ = gravar_escolha(app, e, pedido_de(proximo, rotacao));
 }
 
 /// Os botões de giro (−15° e +15°), como o norte.
@@ -369,6 +503,8 @@ pub fn ligar(ctx: &Ctx) {
 mod testes {
     use super::*;
     use crate::acervo_teste::{PastaDeTeste, montar_acervo_com_ceus};
+    use std::cell::RefCell;
+    use std::sync::mpsc::Sender;
 
     const SKY: &str = "ambientcg/Sky01";
 
@@ -603,5 +739,252 @@ mod testes {
         let pasta = PastaDeTeste::nova("ceu_inexistente");
         let acervo = montar_acervo_com_ceus(pasta.caminho(), &[(SKY, "Céu", hdr_de_teste(4, 2))]);
         assert!(ler_do_acervo(&acervo, "nao/existe").is_err());
+    }
+
+    /// Um leitor falso: conta as leituras pedidas, e cada uma só termina quando o teste a entrega.
+    #[derive(Default)]
+    struct LeitorFalso {
+        pedidos: RefCell<Vec<String>>,
+        em_curso: RefCell<Vec<Sender<Resultado>>>,
+    }
+
+    impl LeitorFalso {
+        fn lidos(&self) -> Vec<String> {
+            self.pedidos.borrow().clone()
+        }
+
+        /// Entrega o resultado à leitura mais antiga que ainda está em curso.
+        fn entregar(&self, resultado: Resultado) {
+            let envio = self.em_curso.borrow_mut().remove(0);
+            let _ = envio.send(resultado);
+        }
+
+        fn entregar_ok(&self) {
+            self.entregar(Ok(imagem_de_teste()));
+        }
+    }
+
+    impl Leitor for LeitorFalso {
+        fn iniciar(&self, _acervo: &Arc<Acervo>, id: &str) -> Result<Receiver<Resultado>, String> {
+            self.pedidos.borrow_mut().push(id.to_owned());
+            let (enviar, resposta) = mpsc::channel();
+            self.em_curso.borrow_mut().push(enviar);
+            Ok(resposta)
+        }
+    }
+
+    fn imagem_de_teste() -> ImagemHdr {
+        ImagemHdr {
+            largura: 4,
+            altura: 2,
+            pixels: vec![[0.5; 3]; 8],
+        }
+    }
+
+    /// Um acervo de teste com os céus `ids` (HDR 4×2 cada), na pasta `nome`.
+    fn acervo_com(nome: &str, ids: &[&str]) -> (PastaDeTeste, Arc<Acervo>) {
+        let pasta = PastaDeTeste::nova(nome);
+        let ceus: Vec<(&str, &str, Vec<u8>)> = ids
+            .iter()
+            .map(|id| (*id, "Céu", hdr_de_teste(4, 2)))
+            .collect();
+        let acervo = montar_acervo_com_ceus(pasta.caminho(), &ceus);
+        (pasta, Arc::new(acervo))
+    }
+
+    const SKY_C: &str = "ambientcg/Sky00";
+    const SKY_B: &str = "ambientcg/Sky02";
+
+    #[test]
+    fn percorrer_onze_ceus_rapido_le_so_o_ultimo() {
+        let nomes: Vec<String> = (0..11).map(|i| format!("ambientcg/Sky{i:02}")).collect();
+        let ids: Vec<&str> = nomes.iter().map(String::as_str).collect();
+        let (_pasta, acervo) = acervo_com("ceu_onze", &ids);
+        let leitor = LeitorFalso::default();
+        let mut estado = EstadoDoCeu::default();
+        let t0 = Instant::now();
+        // Onze pedidos em 100 ms, como um percurso rápido pelo seletor.
+        for (i, id) in ids.iter().copied().enumerate() {
+            let agora = t0 + Duration::from_millis(10 * i as u64);
+            assert!(
+                estado
+                    .pedir(Some(ceu(Some(id), 0.0)), Some(&acervo), agora)
+                    .is_none()
+            );
+            estado.tique(Some(&acervo), &leitor, agora);
+        }
+        // Antes do atraso, nenhuma leitura começa.
+        estado.tique(Some(&acervo), &leitor, t0 + Duration::from_millis(200));
+        assert!(leitor.lidos().is_empty());
+        // Passado o atraso, só o último pedido é lido.
+        estado.tique(Some(&acervo), &leitor, t0 + Duration::from_millis(400));
+        assert_eq!(leitor.lidos(), [ids[10].to_owned()]);
+        leitor.entregar_ok();
+        assert!(estado.tique(Some(&acervo), &leitor, t0 + Duration::from_millis(410)));
+        let mudanca = estado
+            .pedir(Some(ceu(Some(ids[10]), 0.0)), Some(&acervo), t0)
+            .expect("o último céu chegou e aplica");
+        assert!(matches!(mudanca.ceu, Ceu::Hdr(_)), "{mudanca:?}");
+    }
+
+    #[test]
+    fn so_uma_leitura_por_vez_e_a_antiga_que_nao_e_o_pedido_e_descartada() {
+        let (_pasta, acervo) = acervo_com("ceu_uma_vez", &[SKY, SKY_B]);
+        let leitor = LeitorFalso::default();
+        let mut estado = EstadoDoCeu::default();
+        let t0 = Instant::now();
+        estado.pedir(Some(ceu(Some(SKY), 0.0)), Some(&acervo), t0);
+        estado.tique(Some(&acervo), &leitor, t0 + Duration::from_millis(400));
+        assert_eq!(leitor.lidos(), [SKY]);
+        // Pede B enquanto A é lida: B espera, sem abrir outra leitura.
+        let t1 = t0 + Duration::from_millis(400);
+        estado.pedir(Some(ceu(Some(SKY_B), 0.0)), Some(&acervo), t1);
+        estado.tique(Some(&acervo), &leitor, t1 + Duration::from_millis(600));
+        assert_eq!(leitor.lidos(), [SKY]);
+        // A termina: como o pedido já é B, o resultado de A é descartado e a leitura de B começa.
+        leitor.entregar_ok();
+        assert!(!estado.tique(Some(&acervo), &leitor, t1 + Duration::from_millis(600)));
+        assert_eq!(leitor.lidos(), [SKY, SKY_B]);
+        assert!(estado.cache.com_id(SKY).is_none());
+        leitor.entregar_ok();
+        assert!(estado.tique(Some(&acervo), &leitor, t1 + Duration::from_millis(700)));
+        assert!(estado.cache.com_id(SKY_B).is_some());
+    }
+
+    #[test]
+    fn a_depois_calculado_descarta_o_resultado_e_o_cache_fica() {
+        let (_pasta, acervo) = acervo_com("ceu_descarta", &[SKY_C, SKY]);
+        let leitor = LeitorFalso::default();
+        let mut estado = EstadoDoCeu::default();
+        let t0 = Instant::now();
+        // C lido e aplicado: fica no cache.
+        estado.pedir(Some(ceu(Some(SKY_C), 0.0)), Some(&acervo), t0);
+        estado.tique(Some(&acervo), &leitor, t0 + Duration::from_millis(400));
+        leitor.entregar_ok();
+        assert!(estado.tique(Some(&acervo), &leitor, t0 + Duration::from_millis(400)));
+        assert!(
+            estado
+                .pedir(Some(ceu(Some(SKY_C), 0.0)), Some(&acervo), t0)
+                .is_some()
+        );
+        // A começa a ser lido; depois o pedido vira o calculado.
+        let t1 = t0 + Duration::from_millis(500);
+        estado.pedir(Some(ceu(Some(SKY), 0.0)), Some(&acervo), t1);
+        estado.tique(Some(&acervo), &leitor, t1 + Duration::from_millis(400));
+        assert_eq!(leitor.lidos(), [SKY_C, SKY]);
+        let calculado = estado
+            .pedir(None, Some(&acervo), t1)
+            .expect("o calculado aplica na hora");
+        assert!(matches!(calculado.ceu, Ceu::Procedural { .. }));
+        // A chega: não se aplica (o pedido é o calculado) nem se guarda; C continua no cache.
+        leitor.entregar_ok();
+        assert!(!estado.tique(Some(&acervo), &leitor, t1 + Duration::from_millis(500)));
+        assert!(estado.cache.com_id(SKY).is_none());
+        assert!(estado.cache.com_id(SKY_C).is_some());
+        assert_eq!(leitor.lidos(), [SKY_C, SKY]);
+    }
+
+    #[test]
+    fn c_aplicado_escolher_a_e_desfazer_segue_com_c_sem_nova_leitura() {
+        let (_pasta, acervo) = acervo_com("ceu_desfazer", &[SKY_C, SKY]);
+        let leitor = LeitorFalso::default();
+        let mut estado = EstadoDoCeu::default();
+        let t0 = Instant::now();
+        estado.pedir(Some(ceu(Some(SKY_C), 0.0)), Some(&acervo), t0);
+        estado.tique(Some(&acervo), &leitor, t0 + Duration::from_millis(400));
+        leitor.entregar_ok();
+        assert!(estado.tique(Some(&acervo), &leitor, t0 + Duration::from_millis(400)));
+        let aplicado = estado
+            .pedir(Some(ceu(Some(SKY_C), 0.0)), Some(&acervo), t0)
+            .expect("C aplica do cache");
+        assert!(matches!(aplicado.ceu, Ceu::Hdr(_)));
+        // Escolhe A e desfaz antes do atraso: o pedido volta a C, que segue aplicado sem nada a fazer.
+        let t1 = t0 + Duration::from_millis(500);
+        assert!(
+            estado
+                .pedir(Some(ceu(Some(SKY), 0.0)), Some(&acervo), t1)
+                .is_none()
+        );
+        assert!(
+            estado
+                .pedir(Some(ceu(Some(SKY_C), 0.0)), Some(&acervo), t1)
+                .is_none()
+        );
+        assert!(!estado.tique(Some(&acervo), &leitor, t1 + Duration::from_millis(500)));
+        assert_eq!(leitor.lidos(), [SKY_C]);
+    }
+
+    #[test]
+    fn voltar_ao_ceu_que_ja_esta_sendo_lido_nao_le_de_novo() {
+        let (_pasta, acervo) = acervo_com("ceu_voltar", &[SKY, SKY_B]);
+        let leitor = LeitorFalso::default();
+        let mut estado = EstadoDoCeu::default();
+        let t0 = Instant::now();
+        estado.pedir(Some(ceu(Some(SKY), 0.0)), Some(&acervo), t0);
+        estado.tique(Some(&acervo), &leitor, t0 + Duration::from_millis(400));
+        // Pede B e volta a A enquanto A ainda é lida: A é a leitura em curso, e não se abre outra.
+        estado.pedir(
+            Some(ceu(Some(SKY_B), 0.0)),
+            Some(&acervo),
+            t0 + Duration::from_millis(410),
+        );
+        estado.pedir(
+            Some(ceu(Some(SKY), 0.0)),
+            Some(&acervo),
+            t0 + Duration::from_millis(420),
+        );
+        estado.tique(Some(&acervo), &leitor, t0 + Duration::from_millis(1000));
+        assert_eq!(leitor.lidos(), [SKY]);
+        leitor.entregar_ok();
+        assert!(estado.tique(Some(&acervo), &leitor, t0 + Duration::from_millis(1000)));
+        let mudanca = estado
+            .pedir(Some(ceu(Some(SKY), 0.0)), Some(&acervo), t0)
+            .expect("A chegou e aplica");
+        assert!(matches!(mudanca.ceu, Ceu::Hdr(_)));
+        assert_eq!(leitor.lidos(), [SKY]);
+    }
+
+    #[test]
+    fn falha_e_nova_escolha_tenta_de_novo() {
+        let (_pasta, acervo) = acervo_com("ceu_falha", &[SKY]);
+        let leitor = LeitorFalso::default();
+        let mut estado = EstadoDoCeu::default();
+        let t0 = Instant::now();
+        estado.pedir(Some(ceu(Some(SKY), 0.0)), Some(&acervo), t0);
+        estado.tique(Some(&acervo), &leitor, t0 + Duration::from_millis(400));
+        leitor.entregar(Err("arquivo preso".to_owned()));
+        assert!(estado.tique(Some(&acervo), &leitor, t0 + Duration::from_millis(500)));
+        let substituto = estado
+            .pedir(Some(ceu(Some(SKY), 0.0)), Some(&acervo), t0)
+            .expect("o embutido aplica com aviso");
+        assert!(matches!(substituto.ceu, Ceu::HdrEmbutido));
+        assert!(substituto.aviso.is_some());
+        // Sem nova escolha, a falha não é tentada de novo.
+        assert!(
+            estado
+                .pedir(Some(ceu(Some(SKY), 0.0)), Some(&acervo), t0)
+                .is_none()
+        );
+        estado.tique(Some(&acervo), &leitor, t0 + Duration::from_millis(900));
+        assert_eq!(leitor.lidos(), [SKY]);
+        // Escolher o mesmo céu de novo tenta a leitura outra vez.
+        estado.escolhido(Some(SKY));
+        assert!(
+            estado
+                .pedir(
+                    Some(ceu(Some(SKY), 0.0)),
+                    Some(&acervo),
+                    t0 + Duration::from_millis(1000)
+                )
+                .is_none()
+        );
+        estado.tique(Some(&acervo), &leitor, t0 + Duration::from_millis(1400));
+        assert_eq!(leitor.lidos(), [SKY, SKY]);
+        leitor.entregar_ok();
+        assert!(estado.tique(Some(&acervo), &leitor, t0 + Duration::from_millis(1400)));
+        let mudanca = estado
+            .pedir(Some(ceu(Some(SKY), 0.0)), Some(&acervo), t0)
+            .expect("a segunda leitura chegou");
+        assert!(matches!(mudanca.ceu, Ceu::Hdr(_)));
     }
 }

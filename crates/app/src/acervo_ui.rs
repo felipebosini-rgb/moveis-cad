@@ -279,7 +279,11 @@ pub fn ligar(ctx: &Ctx) {
                     .sessao
                     .ceu_realista()
                     .map_or(0.0, |c| c.rotacao_graus);
-                match crate::ceu_ui::gravar(app, e, crate::ceu_ui::pedido_de(Some(id), rotacao)) {
+                match crate::ceu_ui::gravar_escolha(
+                    app,
+                    e,
+                    crate::ceu_ui::pedido_de(Some(id), rotacao),
+                ) {
                     Ok(()) => {
                         e.acervo.mensagem =
                             format!("Céu {nome} escolhido para o Realista deste projeto.");

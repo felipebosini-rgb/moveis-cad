@@ -17,6 +17,7 @@
 // No Windows, a versão de release é um programa de janela (sem a janela de console atrás).
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
+mod abertura_fundo;
 mod abertura_gpu;
 #[cfg(test)]
 mod acervo_aparencia_teste;
@@ -158,6 +159,12 @@ struct Estado {
     /// A importação lendo em segundo plano (ver `importacao_fundo`). Enquanto há uma, o botão
     /// Importar fica desligado e o painel de progresso aparece.
     leitura_em_curso: Option<importacao_fundo::LeituraEmCurso>,
+    /// A abertura de um projeto lendo em segundo plano (ver `abertura_fundo`). Enquanto há uma, o
+    /// painel modal de abertura está na tela e nada troca nem grava o projeto.
+    abertura_em_curso: Option<abertura_fundo::AberturaEmCurso>,
+    /// A recuperação do início do programa espera a abertura em curso terminar (ver
+    /// `arquivo_ui::iniciar_recuperacoes`).
+    recuperacoes_adiadas: bool,
     /// O catálogo da empresa em uso e a tela dele.
     catalogo: catalogo_ui::EstadoDoCatalogo,
     /// A tela do acervo e os créditos (PR 3).
@@ -899,6 +906,13 @@ fn espelhar_importacao(app: &Janela, e: &mut Estado, erro: &str) {
         ComoEntra::ChapasLivres => 1,
     });
     ui.set_marcadas(tela.marcadas() as i32);
+    ui.set_contagem_marcadas(tela.contagem_de_marcadas().into());
+    let lotes = tela.lotes();
+    ui.set_pode_marcar_todas(lotes.marcar_todas);
+    ui.set_pode_desmarcar_todas(lotes.desmarcar_todas);
+    ui.set_pode_marcar_material(lotes.marcar_material);
+    ui.set_pode_marcar_grupo(lotes.marcar_grupo);
+    ui.set_pode_desmarcar_grupo(lotes.desmarcar_grupo);
 }
 
 /// Desenha a prévia 3D da tela de importação (o segundo `Renderizador`), se ela está aberta e
@@ -1028,6 +1042,21 @@ fn ligar_importacao(app: &Janela, estado: &Compartilhado) {
             t.girar_veio_do_material();
         });
     });
+    ligar_imp!(on_marcar_todas, |app, e, marcada| {
+        mudar_importacao(&app, e, |t| {
+            t.marcar_todas(marcada);
+        });
+    });
+    ligar_imp!(on_marcar_do_material, |app, e| {
+        mudar_importacao(&app, e, |t| {
+            t.marcar_do_material(true);
+        });
+    });
+    ligar_imp!(on_marcar_do_grupo, |app, e, marcada| {
+        mudar_importacao(&app, e, |t| {
+            t.marcar_do_grupo(marcada);
+        });
+    });
     ligar_imp!(on_escolher_unidade, |app, e, i| {
         let mut erro = String::new();
         if let Some(t) = e.importacao.as_mut()
@@ -1150,6 +1179,8 @@ fn main() {
         previa_suja: false,
         linhas_importacao: None,
         leitura_em_curso: None,
+        abertura_em_curso: None,
+        recuperacoes_adiadas: false,
         // O acervo é lido uma vez, aqui; quem precisa (a sessão, a planilha) pede a mesma cópia.
         catalogo: {
             let _ = acervo_app::instalado();
@@ -1750,6 +1781,7 @@ fn main() {
                     e.dialogo.is_some()
                         || e.importacao.is_some()
                         || e.leitura_em_curso.is_some()
+                        || e.abertura_em_curso.is_some()
                         || e.ifc.ocupado()
                 })
                 .unwrap_or(true)
@@ -1773,6 +1805,10 @@ fn main() {
     }
     ligar!(on_cancelar_importacao, |app, e| {
         importacao_fundo::cancelar_em_curso(e);
+        redesenhar(&app, e);
+    });
+    ligar!(on_cancelar_abertura, |app, e| {
+        arquivo_ui::cancelar_abertura(e);
         redesenhar(&app, e);
     });
     ligar!(on_desfazer, |app, e| {
@@ -2391,7 +2427,12 @@ fn tratar_tecla(
     // Com um diálogo aberto o teclado é dele (e ele só responde ao mouse); com a tela de
     // exportação aberta, o editor por trás não recebe teclas (nem Ctrl+N/O/Z).
     if ctx
-        .com_estado(|e| e.dialogo.is_some() || e.importacao.is_some() || e.ifc.ocupado())
+        .com_estado(|e| {
+            e.dialogo.is_some()
+                || e.importacao.is_some()
+                || e.abertura_em_curso.is_some()
+                || e.ifc.ocupado()
+        })
         .unwrap_or(true)
         || ctx
             .app

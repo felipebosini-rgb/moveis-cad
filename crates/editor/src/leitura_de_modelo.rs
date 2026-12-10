@@ -46,13 +46,39 @@ pub fn ler_com_prazo(
     ler_bytes_acompanhado(formato, bytes, recursos, opcoes, acomp)
 }
 
+/// De quanto em quanto tempo a espera pela vaga do leitor de .skp confere o cancelamento.
+#[cfg(feature = "skp")]
+const PASSO_DA_ESPERA: Duration = Duration::from_millis(25);
+
+/// Espera a vaga do leitor de .skp (uma leitura por vez no processo). Um cancelamento anterior
+/// pode ainda estar terminando (a descompressão de um bloco grande não tem ponto de consulta), e
+/// sem esperar o próximo .skp sairia "ocupado", como decoração ilegível. A espera confere o
+/// cancelamento a cada passo: cancelar também sai daqui.
+#[cfg(feature = "skp")]
+fn esperar_a_vaga(acomp: &Acompanhamento) -> Result<(), ErroImportacao> {
+    let maximo = leitor_skp::Opcoes::default().leituras_simultaneas_maximas;
+    if leitor_skp::leituras_em_andamento() < maximo {
+        return Ok(());
+    }
+    acomp.etapa("Esperando a leitura anterior terminar", 0);
+    while leitor_skp::leituras_em_andamento() >= maximo {
+        if acomp.cancelado() {
+            return Err(ErroImportacao::Cancelado);
+        }
+        std::thread::sleep(PASSO_DA_ESPERA);
+    }
+    Ok(())
+}
+
 /// O .skp pelo `leitor_skp`. Cancelado vira [`ErroImportacao::Cancelado`]; o resto, a mensagem do leitor.
+/// Antes de ler, espera a vaga do leitor (ver [`esperar_a_vaga`]).
 #[cfg(feature = "skp")]
 fn ler_skp(
     bytes: &[u8],
     acomp: &Acompanhamento,
     tempo_maximo: Duration,
 ) -> Result<Cena, ErroImportacao> {
+    esperar_a_vaga(acomp)?;
     let opcoes = leitor_skp::Opcoes {
         tempo_maximo,
         ..leitor_skp::Opcoes::default()

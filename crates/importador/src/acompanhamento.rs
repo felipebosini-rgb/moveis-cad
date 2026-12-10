@@ -6,6 +6,12 @@
 //! [`Acompanhamento::etapa`] e [`Acompanhamento::avancar`]. Quem está na interface lê com
 //! [`Acompanhamento::progresso`] e, para parar, chama [`Acompanhamento::cancelar`].
 //!
+//! Além da etapa, há o **rótulo** ([`Acompanhamento::rotulo`]) e o **trecho** ([`Acompanhamento::trecho`]).
+//! O rótulo diz o que está sendo lido ("Lendo modelo 2 de 5: cozinha.skp") e não é apagado por
+//! [`Acompanhamento::etapa`], que o leitor de cada formato chama sozinho. O trecho diz em que
+//! parte do total a leitura atual cai (um modelo de cada vez), para a barra geral não voltar a
+//! zero a cada modelo.
+//!
 //! `Acompanhamento::default()` nunca cancela e ninguém olha: é o que as funções sem `_acompanhado`
 //! usam. Clonar é barato e os clones compartilham o estado.
 
@@ -18,6 +24,9 @@ struct Estado {
     feitos: AtomicU64,
     total: AtomicU64,
     etapa: Mutex<String>,
+    rotulo: Mutex<String>,
+    /// Quando definido: a fração da etapa vai de `inicio` a `fim` do total (de 0 a 1).
+    trecho: Mutex<Option<(f64, f64)>>,
 }
 
 /// Sinal de cancelar e progresso de uma leitura. Veja a doc do módulo.
@@ -32,7 +41,9 @@ pub struct Acompanhamento {
 pub struct Progresso {
     /// Etapa atual, em texto curto e em português (vazio antes da primeira etapa).
     pub etapa: String,
-    /// Fração de 0 a 1 da etapa, quando o total é conhecido; `None` se não é.
+    /// O que está sendo lido, para quem vê de fora (vazio se ninguém pôs). Não muda com a etapa.
+    pub rotulo: String,
+    /// Fração de 0 a 1 do total (com o trecho, do total inteiro), quando se sabe; `None` se não.
     pub fracao: Option<f64>,
 }
 
@@ -60,7 +71,7 @@ impl Acompanhamento {
 
     /// Começa uma etapa: põe o nome, o total de passos (0 se não se sabe) e zera o avanço.
     pub fn etapa(&self, nome: &str, total: u64) {
-        *self.etapa_guardada() = nome.to_string();
+        *trava(&self.estado.etapa) = nome.to_string();
         self.estado.total.store(total, Ordering::SeqCst);
         self.estado.feitos.store(0, Ordering::SeqCst);
     }
@@ -70,19 +81,42 @@ impl Acompanhamento {
         self.estado.feitos.store(feitos, Ordering::SeqCst);
     }
 
-    /// O progresso atual (etapa e fração).
+    /// Põe (ou troca) o rótulo: o que está sendo lido. A etapa não o mexe, e [`Acompanhamento::etapa`]
+    /// não o apaga; só este método o troca. Vazio para tirar.
+    pub fn rotulo(&self, texto: &str) {
+        *trava(&self.estado.rotulo) = texto.to_string();
+    }
+
+    /// Diz que a leitura atual é a parte de `inicio` a `fim` do total (ambos de 0 a 1): a fração
+    /// da etapa passa a ser a fração dessa parte. Quem lê vários itens chama isto antes de cada um,
+    /// e a barra geral anda sem voltar a zero. Sem trecho, a fração é a da etapa.
+    pub fn trecho(&self, inicio: f64, fim: f64) {
+        *trava(&self.estado.trecho) = Some((inicio.clamp(0.0, 1.0), fim.clamp(0.0, 1.0)));
+    }
+
+    /// O progresso atual (etapa, rótulo e fração).
     pub fn progresso(&self) -> Progresso {
         let total = self.estado.total.load(Ordering::SeqCst);
         let feitos = self.estado.feitos.load(Ordering::SeqCst).min(total);
+        let local = (total > 0).then(|| feitos as f64 / total as f64);
+        let trecho = *trava(&self.estado.trecho);
+        let fracao = match (trecho, local) {
+            (Some((inicio, fim)), Some(f)) => Some(inicio + f * (fim - inicio)),
+            // Sem fração da etapa, a barra fica no começo do trecho (não volta a zero).
+            (Some((inicio, _)), None) => Some(inicio),
+            (None, f) => f,
+        };
         Progresso {
-            etapa: self.etapa_guardada().clone(),
-            fracao: (total > 0).then(|| feitos as f64 / total as f64),
+            etapa: trava(&self.estado.etapa).clone(),
+            rotulo: trava(&self.estado.rotulo).clone(),
+            fracao,
         }
     }
+}
 
-    fn etapa_guardada(&self) -> MutexGuard<'_, String> {
-        self.estado.etapa.lock().unwrap_or_else(|p| p.into_inner())
-    }
+/// Trava de um campo de texto; um campo envenenado por um panic de outra thread ainda se lê.
+fn trava<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|p| p.into_inner())
 }
 
 #[cfg(test)]
@@ -105,9 +139,47 @@ mod testes {
             acomp.progresso(),
             Progresso {
                 etapa: String::new(),
+                rotulo: String::new(),
                 fracao: None,
             }
         );
+    }
+
+    #[test]
+    fn o_rotulo_sobrevive_a_troca_de_etapa() {
+        let acomp = Acompanhamento::default();
+        acomp.rotulo("Lendo modelo 2 de 5: cozinha.skp");
+        acomp.etapa("Lendo o .skp", 0);
+        acomp.etapa("Analisando peças", 4);
+        let progresso = acomp.progresso();
+        assert_eq!(progresso.rotulo, "Lendo modelo 2 de 5: cozinha.skp");
+        assert_eq!(progresso.etapa, "Analisando peças");
+        acomp.rotulo("");
+        assert_eq!(acomp.progresso().rotulo, "");
+    }
+
+    #[test]
+    fn o_trecho_poe_a_fracao_da_etapa_dentro_do_total() {
+        let acomp = Acompanhamento::default();
+        // Segundo de três modelos: a etapa vai de 0 a 1, mas a barra geral vai de 1/3 a 2/3.
+        acomp.trecho(1.0 / 3.0, 2.0 / 3.0);
+        acomp.etapa("Analisando peças", 4);
+        assert!((acomp.progresso().fracao.unwrap() - 1.0 / 3.0).abs() < 1e-9);
+        acomp.avancar(2);
+        assert!((acomp.progresso().fracao.unwrap() - 0.5).abs() < 1e-9);
+        // Sem fração da etapa (total 0), a barra fica no começo do trecho, e não volta a zero.
+        acomp.etapa("Lendo o .skp", 0);
+        assert!((acomp.progresso().fracao.unwrap() - 1.0 / 3.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn sem_trecho_a_fracao_e_a_da_etapa() {
+        let acomp = Acompanhamento::default();
+        acomp.etapa("Lendo o .skp", 0);
+        assert_eq!(acomp.progresso().fracao, None);
+        acomp.etapa("x", 4);
+        acomp.avancar(1);
+        assert_eq!(acomp.progresso().fracao, Some(0.25));
     }
 
     #[test]

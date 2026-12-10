@@ -206,6 +206,13 @@ pub fn comecar(app: &Janela, e: &mut Estado, caminho: PathBuf) {
         redesenhar(app, e);
         return;
     }
+    if e.abertura_em_curso.is_some() {
+        e.projeto.sessao.definir_mensagem(
+            "Há um projeto abrindo; espere ele abrir ou cancele a abertura.".to_string(),
+        );
+        redesenhar(app, e);
+        return;
+    }
     let nome = nome_do_arquivo(&caminho);
     let resultado = e
         .projeto
@@ -362,6 +369,7 @@ mod testes {
     fn texto_do_painel_mostra_a_etapa_e_a_porcentagem() {
         let progresso = Progresso {
             etapa: "Lendo o .skp".into(),
+            rotulo: String::new(),
             fracao: Some(0.4),
         };
         assert_eq!(
@@ -374,6 +382,7 @@ mod testes {
     fn texto_do_painel_sem_fracao_so_mostra_a_etapa() {
         let progresso = Progresso {
             etapa: "Montando a cena".into(),
+            rotulo: String::new(),
             fracao: None,
         };
         assert_eq!(
@@ -386,6 +395,7 @@ mod testes {
     fn texto_do_painel_sem_etapa_diz_que_se_le_o_modelo() {
         let progresso = Progresso {
             etapa: String::new(),
+            rotulo: String::new(),
             fracao: None,
         };
         assert_eq!(
@@ -398,6 +408,7 @@ mod testes {
     fn fracao_da_barra_fica_entre_zero_e_um() {
         let com = |fracao| Progresso {
             etapa: String::new(),
+            rotulo: String::new(),
             fracao,
         };
         assert_eq!(fracao_da_barra(&com(None)), 0.0);

@@ -32,7 +32,9 @@ use crate::blocos::{TETO_DO_BLOCO_BYTES, cortar_em_intervalos, vertices_de_linha
 use crate::camera::{CameraVista, camera_isometrica_para};
 use crate::cena::{CenaVista, CenasImportadas};
 use crate::desenho::{LayoutDeMalhas, PlanoDeDesenho, Planos, Volume};
-use crate::limite_de_malha::{ExcessoDeMalha, TETO_TOTAL_TRIANGULOS, ajustar_ao_limite};
+use crate::limite_de_malha::{
+    ExcessoDeMalha, TETO_TOTAL_TRIANGULOS, ajustar_ao_teto_de_triangulos,
+};
 use crate::maquete::{
     FATOR_DO_TRACO, FUNDO_MINIATURA, LIMITE_CONTRA_A_LUZ, LIMITE_ILUMINADA, LIMITE_POR_BAIXO,
     LUZ_MAQUETE, VarianteMaquete, grupos_da_cena,
@@ -236,6 +238,9 @@ pub struct Renderizador {
     /// Teto, em bytes, de cada buffer de bloco (o menor entre ele e `max_buffer_size` vale; ver
     /// [`crate::blocos`]).
     teto_do_bloco: u64,
+    /// Teto total de triângulos desenhados de uma vez (ver [`crate::limite_de_malha`]); o padrão é
+    /// [`TETO_TOTAL_TRIANGULOS`]. Só muda nos testes, pelo gancho de `cfg(feature = "exemplos")`.
+    teto_total: u64,
     cena: Option<Arc<CenaVista>>,
     /// Os níveis de detalhe das decorações pesadas como foram dados (a cena pode ter mudado) e,
     /// em `niveis`, só os que ainda valem para a cena atual.
@@ -569,6 +574,7 @@ impl Renderizador {
                 niveis: None,
             },
             teto_do_bloco: TETO_DO_BLOCO_BYTES,
+            teto_total: TETO_TOTAL_TRIANGULOS,
             cena: None,
             niveis_dados: None,
             niveis: None,
@@ -627,7 +633,7 @@ impl Renderizador {
     /// (Self::malha_acima_do_limite) diz quais. A exportação de imagem recusa uma cena assim (o render
     /// tem de ser fiel ao modelo).
     pub fn definir_cena(&mut self, cena: Arc<CenaVista>, origem: V3) {
-        let (cena, excesso) = ajustar_ao_limite(cena, TETO_TOTAL_TRIANGULOS);
+        let (cena, excesso) = ajustar_ao_teto_de_triangulos(cena, self.teto_total);
         self.excesso = excesso;
         self.grupos = grupos_da_cena(&cena);
         // Os níveis de antes só valem para os objetos que não mudaram.
@@ -643,9 +649,20 @@ impl Renderizador {
         self.reenviar(origem);
     }
 
+    /// Muda o teto total de triângulos desenhados (o padrão é [`TETO_TOTAL_TRIANGULOS`]). Vale a
+    /// partir da próxima [`definir_cena`](Self::definir_cena): o teste põe o teto antes da cena e
+    /// confere o aviso, a exportação e a cena do app com uma cena pequena (ver `tests/pr4_gpu.rs`).
+    /// Gancho só de teste: existe com a feature `exemplos` (a dos testes e da bancada), não no app.
+    #[cfg(feature = "exemplos")]
+    pub fn definir_teto_total_de_triangulos(&mut self, triangulos: u64) {
+        self.teto_total = triangulos.max(1);
+    }
+
     /// Muda o teto de cada buffer de bloco (em bytes; vale o menor entre ele e `max_buffer_size`) e
     /// refaz os blocos da cena atual. Os testes usam um teto pequeno para forçar cenas pequenas em
-    /// vários blocos; a bancada e o programa não mexem nele.
+    /// vários blocos; a bancada e o programa não mexem nele. Gancho só de teste (feature
+    /// `exemplos`), como [`definir_teto_total_de_triangulos`](Self::definir_teto_total_de_triangulos).
+    #[cfg(feature = "exemplos")]
     pub fn definir_teto_do_bloco(&mut self, bytes: u64) {
         self.teto_do_bloco = bytes.max(1);
         if self.cena.is_some() {

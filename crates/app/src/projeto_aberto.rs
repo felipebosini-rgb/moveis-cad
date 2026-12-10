@@ -293,6 +293,7 @@ impl ProjetoAberto {
             renovar_cada: INTERVALO_TRAVA,
         };
         p.sessao.definir_somente_leitura(somente_leitura);
+        p.sessao.definir_acervo(crate::acervo_app::instalado());
         p.sessao
             .definir_limites_de_decoracao(Some(limites_de_decoracao(cfg)));
         p.informar_retidos();
@@ -768,40 +769,48 @@ fn entregar_recursos(
     entregues: &mut HashMap<String, u64>,
 ) -> Vec<(String, String)> {
     let mut falhas = Vec::new();
-    for (_, linha) in sessao.projeto().recursos().iter() {
+    for (id, linha) in sessao.projeto().recursos().iter() {
         let nome = format!("{}.{}", linha.hash, linha.extensao);
         if entregues.contains_key(&nome) {
             continue;
         }
-        // Sem os bytes na sessão: o arquivo não tinha o recurso (o pacote já avisou).
-        let Some(a) = sessao.arquivos_dos_recursos().get(&linha.hash) else {
-            continue;
-        };
-        match d.adicionar_recurso(
-            a.conteudo_no_arquivo().into_owned(),
-            &linha.extensao,
-            &a.nome_arquivo,
-        ) {
+        // O conteúdo do recurso: uma decoração (importada, com o nome do arquivo de origem) ou a foto
+        // de um material (cor, relevo ou rugosidade), que leva o nome original da linha. Sem os bytes
+        // na sessão, o arquivo não tinha o recurso (o pacote já avisou).
+        let (conteudo, nome_arquivo, tamanho) =
+            if let Some(a) = sessao.arquivos_dos_recursos().get(&linha.hash) {
+                (
+                    a.conteudo_no_arquivo().into_owned(),
+                    a.nome_arquivo.clone(),
+                    a.tamanho_no_arquivo(),
+                )
+            } else if let Some(bytes) = sessao.imagens_dos_materiais().get(&id) {
+                (
+                    bytes.to_vec(),
+                    linha.nome_original.clone(),
+                    bytes.len() as u64,
+                )
+            } else {
+                continue;
+            };
+        match d.adicionar_recurso(conteudo, &linha.extensao, &nome_arquivo) {
             Ok(recurso) if recurso.hash == linha.hash => {
-                entregues.insert(nome, a.tamanho_no_arquivo());
+                entregues.insert(nome, tamanho);
             }
             Ok(recurso) => {
-                // Defeito do programa (os dois SHA-256 divergem), não do usuário: não grava uma
-                // decoração que a reabertura não acharia.
+                // Defeito do programa (os dois SHA-256 divergem), não do usuário: não grava um
+                // recurso que a reabertura não acharia.
                 falhas.push((
                     linha.hash.clone(),
                     format!(
-                        "a decoração {} ficou com dois hashes diferentes ({} e {})",
-                        a.nome_arquivo, linha.hash, recurso.hash
+                        "o recurso {} ficou com dois hashes diferentes ({} e {})",
+                        nome_arquivo, linha.hash, recurso.hash
                     ),
                 ));
             }
             Err(e) => falhas.push((
                 linha.hash.clone(),
-                format!(
-                    "a decoração {} não foi guardada no arquivo: {e}",
-                    a.nome_arquivo
-                ),
+                format!("o recurso {nome_arquivo} não foi guardado no arquivo: {e}"),
             )),
         }
     }
@@ -1116,6 +1125,221 @@ mod testes {
             .collect();
         cores.sort_unstable();
         cores
+    }
+
+    /// Acervo de teste numa subpasta da `pasta`: um material com cor, relevo e rugosidade (bytes que o
+    /// pacote confere pelo tamanho e pelo sha256; não são imagens decodificadas, e não precisam ser).
+    fn acervo_de_teste(pasta: &Pasta) -> acervo::Acervo {
+        let raiz = pasta.arquivo("pasta-do-acervo");
+        std::fs::create_dir_all(raiz.join("materiais")).unwrap();
+        std::fs::create_dir_all(raiz.join("LICENCAS")).unwrap();
+        std::fs::write(
+            raiz.join("LICENCAS/CC0-1.0.txt"),
+            include_bytes!("../../../acervo/LICENCAS/CC0-1.0.txt"),
+        )
+        .unwrap();
+        std::fs::write(
+            raiz.join("LICENCAS/Apache-2.0.txt"),
+            include_bytes!("../../../acervo/LICENCAS/Apache-2.0.txt"),
+        )
+        .unwrap();
+        let arquivos: [(&str, &str, &[u8]); 3] = [
+            ("materiais/Carv_cor.png", "cor", b"cor-do-carvalho"),
+            ("materiais/Carv_relevo.png", "relevo", b"relevo-do-carvalho"),
+            (
+                "materiais/Carv_rugosidade.png",
+                "rugosidade",
+                b"rugosidade-do-carvalho",
+            ),
+        ];
+        let mut registros = Vec::new();
+        for (caminho, papel, bytes) in arquivos {
+            std::fs::write(raiz.join(caminho), bytes).unwrap();
+            registros.push(format!(
+                r#"{{"caminho":"{caminho}","papel":"{papel}","sha256":"{}","bytes":{}}}"#,
+                acervo::sha256_hex(bytes),
+                bytes.len()
+            ));
+        }
+        let manifesto = format!(
+            r#"{{"formato":1,"versao":"acervo-v1","itens":[{{"id":"ambientcg/Carv","revisao":1,"nome":"Carvalho de teste","categoria":"madeira","fonte":"ambientCG","url":"https://ambientcg.com/view?id=Carv","autor":"ambientCG","licenca":"CC0-1.0","obtido_em":"2026-12-05","arquivos":[{}],"tamanho_mm":[2750.0,1850.0],"alterado":"sem alteração"}}]}}"#,
+            registros.join(",")
+        );
+        std::fs::write(raiz.join("acervo.json"), manifesto).unwrap();
+        acervo::Acervo::abrir(&raiz).expect("o acervo de teste abre")
+    }
+
+    /// Um móvel com a cópia do acervo, e um segundo móvel inserido **sem** o acervo: a cópia que o
+    /// projeto já tem é reaproveitada (um material só, com as imagens), e a fabricação (peças, chapas
+    /// e orçamento) é a mesma que a da inserção com o acervo nas duas vezes.
+    #[test]
+    fn insercao_sem_acervo_depois_de_com_acervo_nao_muda_a_fabricacao() {
+        use modelo::{Medida, RegraFuracao};
+        let catalogo = {
+            let chapa = |codigo: &str, com_acervo: bool| modelo::Material {
+                nome: if com_acervo {
+                    "Carvalho de teste"
+                } else {
+                    "MDF"
+                }
+                .into(),
+                codigo: codigo.into(),
+                revisao: 1,
+                codigos_externos: Default::default(),
+                tipo: modelo::TipoMaterial::Chapa {
+                    espessura: Medida::de_decimos(180),
+                    comprimento: Medida::de_decimos(27500),
+                    largura: Medida::de_decimos(18500),
+                    tem_veio: false,
+                    refilo: Medida::ZERO,
+                },
+                cor: (!com_acervo).then_some([200, 200, 200]),
+                textura: None,
+                aparencia: com_acervo.then(|| modelo::AparenciaMaterial {
+                    acervo: Some(modelo::OrigemAcervo {
+                        id: "ambientcg/Carv".into(),
+                        revisao: 1,
+                        licenca: "CC0-1.0".into(),
+                    }),
+                    tamanho_mm: Some([2750.0, 1850.0]),
+                    ..modelo::AparenciaMaterial::default()
+                }),
+            };
+            let item = |codigo: &str, regra: RegraFuracao| modelo::ItemFerragem {
+                nome: codigo.into(),
+                codigo: codigo.into(),
+                revisao: 1,
+                tipo: "ferragem".into(),
+                unidade: "un".into(),
+                pecas_por_unidade: 1,
+                codigos_externos: Default::default(),
+                regra,
+                conferido_em: None,
+                forma: Default::default(),
+            };
+            catalogo::CatalogoDaEmpresa {
+                materiais: vec![
+                    chapa("CARV", true),
+                    chapa("MDF-B06", false),
+                    chapa("MDF-B18", false),
+                ],
+                itens: vec![
+                    item("MINIFIX", RegraFuracao::minifix()),
+                    item("CAVILHA", RegraFuracao::cavilha()),
+                    item("DOB-35", RegraFuracao::dobradica_caneco()),
+                ],
+                ..catalogo::CatalogoDaEmpresa::default()
+            }
+        };
+        let pedido = editor::PedidoDeInsercao {
+            partida: editor::PontoDePartida::Balcao,
+            nome: None,
+            ambiente: None,
+            material_caixa: "CARV".into(),
+            material_fundo: "MDF-B06".into(),
+            material_frente: "MDF-B18".into(),
+            fita_caixa: None,
+            fita_frente: None,
+            minifix: Some("MINIFIX".into()),
+            cavilha: Some("CAVILHA".into()),
+            parafuso: None,
+            suporte_prateleira: None,
+            dobradica: Some("DOB-35".into()),
+            puxador: None,
+            pistao: None,
+            corredica: None,
+            trilho: None,
+            ligacao: None,
+            ferragem_de_canto: None,
+            roldanas: None,
+            larguras: [None; 3],
+        };
+        let perfil = fabricacao::perfis_de_fabrica().remove(0);
+        let pasta = Pasta::nova();
+        let acervo = std::sync::Arc::new(acervo_de_teste(&pasta));
+        // Com `segunda_com_acervo`, a segunda inserção também tem o acervo (o controle).
+        let medir = |segunda_com_acervo: bool| {
+            let mut s = editor::Sessao::nova();
+            s.definir_acervo(Some(acervo.clone()));
+            s.inserir_movel_com_medidas(&pedido, &catalogo, [None; 2])
+                .unwrap();
+            if !segunda_com_acervo {
+                s.definir_acervo(None);
+            }
+            s.inserir_movel_com_medidas(&pedido, &catalogo, [None; 2])
+                .unwrap();
+            let materiais_carv = s
+                .projeto()
+                .materiais()
+                .iter()
+                .filter(|(_, m)| m.codigo == "CARV")
+                .count();
+            let pecas = fabricacao::pecas_do_projeto(s.projeto(), &perfil);
+            let ferragens = fabricacao::ferragens_do_projeto(s.projeto(), &perfil);
+            let plano = fabricacao::planejar(s.projeto(), &perfil, &pecas).unwrap();
+            let do_carvalho = || {
+                plano
+                    .por_material
+                    .iter()
+                    .filter(|m| m.nome_material.contains("Carvalho"))
+            };
+            let grupos = do_carvalho().count();
+            let chapas: usize = do_carvalho().map(|m| m.chapas).sum();
+            let linhas = fabricacao::lista::linhas_do_orcamento(&pecas, &ferragens);
+            (materiais_carv, grupos, chapas, linhas)
+        };
+        let controle = medir(true);
+        let caso = medir(false);
+        assert_eq!(caso.0, 1, "devia haver um material CARV só");
+        assert_eq!(
+            controle, caso,
+            "a disponibilidade do acervo mudou a fabricação"
+        );
+    }
+
+    /// Um material do acervo (cor, relevo e rugosidade) salvo no arquivo e reaberto **sem** a pasta do
+    /// acervo: as três imagens voltam do arquivo, iguais, sem aviso de decoração ilegível.
+    #[test]
+    fn material_do_acervo_salvo_reabre_com_as_imagens_sem_a_pasta_do_acervo() {
+        let pasta = Pasta::nova();
+        let destino = pasta.arquivo("obra.axarq");
+        let acervo = acervo_de_teste(&pasta);
+        let mut p = novo(&pasta);
+        let material = p
+            .sessao
+            .material_do_acervo(&acervo, "ambientcg/Carv")
+            .expect("traz o material do acervo");
+        assert!(p.drenar().is_empty());
+        let avisos = p.salvar_como(&destino).unwrap();
+        assert!(avisos.is_empty(), "{avisos:?}");
+        p.encerrar(false).unwrap();
+
+        // Reabre com a pasta do acervo apagada: as imagens têm de vir do próprio arquivo.
+        std::fs::remove_dir_all(pasta.arquivo("pasta-do-acervo")).unwrap();
+        let (reaberto, textos) = pronta(ProjetoAberto::abrir(&destino, &pasta.cfg()));
+        assert!(textos.is_empty(), "{textos:?}");
+        let m = reaberto
+            .sessao
+            .projeto()
+            .obter(material)
+            .expect("o material");
+        let textura = m.textura.expect("a cor");
+        let mapas = m
+            .aparencia
+            .as_ref()
+            .and_then(|a| a.mapas.clone())
+            .expect("mapas");
+        let imagens = reaberto.sessao.imagens_dos_materiais();
+        assert_eq!(imagens.len(), 3);
+        assert_eq!(imagens[&textura].as_ref(), b"cor-do-carvalho");
+        assert_eq!(
+            imagens[&mapas.relevo.expect("relevo")].as_ref(),
+            b"relevo-do-carvalho"
+        );
+        assert_eq!(
+            imagens[&mapas.rugosidade.expect("rugosidade")].as_ref(),
+            b"rugosidade-do-carvalho"
+        );
     }
 
     #[test]

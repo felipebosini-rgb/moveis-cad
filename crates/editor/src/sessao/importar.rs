@@ -288,7 +288,12 @@ impl Sessao {
             .find(|(_, r)| r.hash == hash)
             .map(|(id, _)| id);
         if precisa_decoracao && recurso_existente.is_none() {
-            self.conferir_limites_de_decoracao(&arquivos.nome_arquivo, &hash, tamanho_no_arquivo)?;
+            self.conferir_limites_de_decoracao(
+                &arquivos.nome_arquivo,
+                &hash,
+                tamanho_no_arquivo,
+                0,
+            )?;
         }
         let ambiente_existente = self
             .projeto
@@ -392,8 +397,7 @@ impl Sessao {
                 Ok((resultado, recurso_da_decoracao))
             })
             .map_err(ErroImportar::Projeto)?;
-        self.registrar_aplicado(&registro);
-        self.historico.registrar(registro);
+        self.registrar_passo(registro);
         if let Some(recurso) = recurso {
             // Mesmo hash e mesma unidade = mesmo conteúdo: a cena lida é a mesma, e a que já
             // está na sessão (talvez a que o refazer vai reinserir) fica como está.

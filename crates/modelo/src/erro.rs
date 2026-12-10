@@ -299,6 +299,13 @@ pub enum Erro {
         objeto: IdQualquer,
         igual_a: Id<Recurso>,
     },
+    /// Imagem de material (cor, relevo, rugosidade) que é um recurso de outro tipo: só png, jpg
+    /// e jpeg. `campo` é o caminho do campo que cita o recurso.
+    RecursoNaoEImagem {
+        objeto: IdQualquer,
+        campo: String,
+        extensao: String,
+    },
     /// Duas entidades do mesmo desenho 2D com o mesmo identificador.
     EntidadeRepetida {
         desenho: Id<Desenho2D>,
@@ -443,6 +450,7 @@ impl Erro {
             | Erro::ListaGrandeDemais { campo, .. }
             | Erro::ElementoRepetido { campo, .. }
             | Erro::TextoInvalido { campo, .. }
+            | Erro::RecursoNaoEImagem { campo, .. }
             | Erro::RotacaoInvalida { campo, .. }
             | Erro::UsinagemExtraNaoManual { campo, .. }
             | Erro::UsinagemForaDaFerragem { campo, .. } => {
@@ -841,6 +849,14 @@ impl fmt::Display for Erro {
             Erro::RecursoRepetido { objeto, igual_a } => write!(
                 f,
                 "{objeto} tem o mesmo conteúdo (hash) do recurso {igual_a}"
+            ),
+            Erro::RecursoNaoEImagem {
+                objeto,
+                campo,
+                extensao,
+            } => write!(
+                f,
+                "{objeto}: o campo {campo} cita um recurso .{extensao}, mas a imagem precisa ser png, jpg ou jpeg"
             ),
             Erro::EntidadeRepetida { desenho, entidade } => write!(
                 f,

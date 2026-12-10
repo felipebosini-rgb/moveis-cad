@@ -2241,31 +2241,54 @@ export component Janela inherits Window {
         }
     }
 
-    // ---- abrindo um projeto em segundo plano: Cancelar mantém o projeto atual
-    if root.abrindo: Dialogo {
+    // ---- abrindo um projeto em segundo plano: Cancelar (ou Esc) mantém o projeto atual. O painel
+    // leva o foco: o campo que estava com ele, por baixo, não recebe as teclas.
+    if root.abrindo: painel-abrindo := Dialogo {
         largura: 480px;
-        altura: 210px;
-        Text {
-            text: root.texto-abrindo;
-            font-size: 15px;
-            color: Paleta.texto;
-            wrap: word-wrap;
-        }
-        Rectangle {
-            height: 8px;
-            border-radius: 4px;
-            background: Paleta.campo;
-            Rectangle {
-                x: 0;
-                width: parent.width * root.fracao-abrindo;
-                height: parent.height;
-                border-radius: 4px;
-                background: Paleta.petroleo;
+        altura: 250px;
+        esc-abrindo := FocusScope {
+            height: painel-abrindo.altura-util;
+            init => { self.focus(); }
+            key-pressed(ev) => {
+                if (ev.text == Key.Escape) {
+                    root.cancelar-abertura();
+                    return accept;
+                }
+                reject
             }
-        }
-        HorizontalLayout {
-            alignment: start;
-            Botao { texto: "Cancelar"; clicado => { root.cancelar-abertura(); } }
+            VerticalLayout {
+                spacing: 12px;
+                Text {
+                    text: root.texto-abrindo;
+                    font-size: 15px;
+                    color: Paleta.texto;
+                    wrap: word-wrap;
+                }
+                Rectangle {
+                    height: 8px;
+                    border-radius: 4px;
+                    background: Paleta.campo;
+                    Rectangle {
+                        x: 0;
+                        width: parent.width * root.fracao-abrindo;
+                        height: parent.height;
+                        border-radius: 4px;
+                        background: Paleta.petroleo;
+                    }
+                }
+                // Enquanto a abertura corre, a janela não fecha nem troca de projeto: a linha diz
+                // o que fazer, aqui e não na faixa (que fica atrás deste painel).
+                Text {
+                    text: "Para fechar o programa ou abrir outro projeto, cancele esta abertura antes. Esc também cancela.";
+                    font-size: 12px;
+                    color: Paleta.texto-suave;
+                    wrap: word-wrap;
+                }
+                HorizontalLayout {
+                    alignment: start;
+                    Botao { texto: "Cancelar"; clicado => { root.cancelar-abertura(); } }
+                }
+            }
         }
     }
 

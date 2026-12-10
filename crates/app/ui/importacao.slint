@@ -511,7 +511,9 @@ export component TelaImportacao inherits Dialogo {
                                 spacing: 8px;
                                 RotuloGrupo { text: "PEÇAS DO MODELO"; font-size: 11px; }
                                 Rectangle { horizontal-stretch: 1; }
-                                Text {
+                                // Só em "Chapas livres", como os botões de marcar: em "Decoração"
+                                // nada vira chapa, e a contagem não se aplica.
+                                if ImportacaoUi.entrar-como == 1: Text {
                                     text: ImportacaoUi.contagem-marcadas;
                                     font-family: Paleta.mono;
                                     font-size: 12px;

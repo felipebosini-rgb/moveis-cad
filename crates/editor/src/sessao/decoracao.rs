@@ -198,7 +198,13 @@ fn diferenca_de_graus(a: f64, b: f64) -> f64 {
 
 /// O giro em Z da rotação, em graus em [0, 360): `R = Rz(θ)·Q` com `Q[1][0] = 0`, então
 /// `θ = atan2(R[1][0], R[0][0])`. Exato nos múltiplos de 90° (a matriz de [`Transformacao::rotacao_z`]).
+///
+/// Quando o eixo X do modelo fica (quase) vertical, `R[0][0]` e `R[1][0]` somem e o ângulo não
+/// sai deles: lê pela coluna Y, `θ = atan2(−R[0][1], R[1][1])`.
 fn angulo_em_z(r: &Matriz) -> f64 {
+    if r[1][0].hypot(r[0][0]) < 1e-6 {
+        return normalizar_graus((-r[0][1]).atan2(r[1][1]).to_degrees());
+    }
     normalizar_graus(r[1][0].atan2(r[0][0]).to_degrees())
 }
 
@@ -277,6 +283,20 @@ mod testes {
     fn giro_sem_inclinacao_e_a_matriz_exata() {
         let r = girar_em_z(&Transformacao::identidade().rotacao, 90.0);
         assert_eq!(r, Transformacao::rotacao_z(90.0).rotacao);
+    }
+
+    #[test]
+    fn eixo_x_vertical_le_o_giro_pela_coluna_y() {
+        // Q = Ry(90°) (o eixo X do modelo fica vertical); o giro em Z tem de ser lido mesmo assim.
+        let ry90: Matriz = [[0.0, 0.0, 1.0], [0.0, 1.0, 0.0], [-1.0, 0.0, 0.0]];
+        assert!(perto(angulo_em_z(&ry90), 0.0));
+        let girada = girar_em_z(&ry90, 90.0);
+        assert!(perto(angulo_em_z(&girada), 90.0));
+        // Pedir 90° de novo não gira mais.
+        let de_novo = girar_em_z(&girada, 90.0);
+        for (a, b) in girada.iter().flatten().zip(de_novo.iter().flatten()) {
+            assert!(perto(*a, *b), "girou de novo: {a} vs {b}");
+        }
     }
 
     fn rotacao_x(graus: f64) -> Matriz {

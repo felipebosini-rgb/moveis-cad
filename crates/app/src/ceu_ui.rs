@@ -113,7 +113,8 @@ pub fn pedido_de(id: Option<String>, rotacao_graus: f64) -> Option<CeuDoProjeto>
     }
 }
 
-/// O HDR do acervo guardado na memória. Só o último: um céu 2K decodificado ocupa uns 6 MB.
+/// O HDR do acervo guardado na memória. Só o último: um céu 2K decodificado ocupa ≈ 24 MiB (2048×1024 RGB
+/// em f32; o arquivo `.hdr` tem ≈ 6 MB).
 #[derive(Default)]
 pub struct CacheDoCeu {
     atual: Option<(String, Arc<ImagemHdr>)>,

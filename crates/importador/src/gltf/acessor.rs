@@ -10,12 +10,24 @@ use super::erro::ErroGltf;
 use super::json::{AcessorJson, EsparsoJson, Raiz, VisaoJson};
 use std::cell::Cell;
 
+/// Como cada bufferView é lido: direto do próprio buffer; já descomprimido (os bytes do
+/// bufferView, que começam no primeiro elemento); ou não lido (comprimido, mas sem acessor lido
+/// que o use: não é descomprimido, e nunca se lê o comprimido como se fosse o descomprimido).
+#[derive(Debug)]
+pub(super) enum Visao {
+    Direta,
+    Descomprimida(Vec<u8>),
+    NaoLida,
+}
+
 /// Dados disponíveis para os acessores: o JSON e os bytes de cada buffer.
 pub(super) struct Dados<'a> {
     pub raiz: &'a Raiz,
     /// Os bytes de cada buffer do arquivo, na ordem dele; `None` para o buffer que não
     /// tem dados (sem `uri` e sem bloco BIN do `.glb` para ele).
     pub buffers: Vec<Option<&'a [u8]>>,
+    /// Por bufferView (na ordem do arquivo): como ele é lido (ver [`Visao`]).
+    pub descomprimidas: &'a [Visao],
     /// Total de elementos esparsos que podem ser verificados em todas as aberturas de
     /// acessor. Sem isso, um arquivo com milhões de primitivas apontando para o mesmo
     /// acessor esparso enorme faria a verificação ser repetida sem fim.
@@ -67,15 +79,30 @@ impl Componente {
 
     /// Converte os bytes (little-endian) de um componente. `None` se faltam bytes.
     fn converter(self, bytes: &[u8], normalizado: bool) -> Option<f64> {
+        // Inteiros normalizados seguem a regra do glTF (`max(c/127, -1)`, `c/255`,
+        // `max(c/32767, -1)`, `c/65535`); os não normalizados valem o próprio inteiro.
+        // Os chamadores só pedem `normalizado` para inteiros de 8 e 16 bits.
         let v = match self {
-            // Só u8 e u16 são lidos normalizados (coordenadas de textura): o leitor
-            // só é usado com f32 e inteiros sem sinal, que os chamadores conferem.
-            Self::I8 => f64::from(i8::from_le_bytes(bytes.try_into().ok()?)),
+            Self::I8 => {
+                let v = f64::from(i8::from_le_bytes(bytes.try_into().ok()?));
+                if normalizado {
+                    (v / 127.0).max(-1.0)
+                } else {
+                    v
+                }
+            }
             Self::U8 => {
                 let v = f64::from(u8::from_le_bytes(bytes.try_into().ok()?));
                 if normalizado { v / 255.0 } else { v }
             }
-            Self::I16 => f64::from(i16::from_le_bytes(bytes.try_into().ok()?)),
+            Self::I16 => {
+                let v = f64::from(i16::from_le_bytes(bytes.try_into().ok()?));
+                if normalizado {
+                    (v / 32767.0).max(-1.0)
+                } else {
+                    v
+                }
+            }
             Self::U16 => {
                 let v = f64::from(u16::from_le_bytes(bytes.try_into().ok()?));
                 if normalizado { v / 65535.0 } else { v }
@@ -169,6 +196,32 @@ impl<'a> Dados<'a> {
     ) -> Result<&'a [u8], ErroGltf> {
         let invalido = |motivo: String| ErroGltf::AcessorInvalido { acessor, motivo };
         let v = self.visao(visao)?;
+        match self.descomprimidas.get(visao) {
+            Some(Visao::Descomprimida(descomprimida)) => {
+                // bufferView comprimido: os bytes já estão descomprimidos e começam no seu
+                // primeiro elemento (o byteOffset do bufferView só localiza o reserva).
+                let bytes: &'a [u8] = descomprimida;
+                let inicio = deslocamento;
+                let fim = match tamanho {
+                    Some(t) => inicio.checked_add(t),
+                    None => Some(bytes.len()),
+                };
+                return fim
+                    .filter(|fim| *fim <= bytes.len())
+                    .and_then(|fim| bytes.get(inicio..fim))
+                    .ok_or_else(|| {
+                        invalido(format!("{o_que} passa do fim do bufferView {visao}"))
+                    });
+            }
+            Some(Visao::NaoLida) => {
+                // Não deveria acontecer: o conjunto de bufferViews lidos cobre todo acessor
+                // que o leitor abre. Nunca se lê o comprimido como se fosse o descomprimido.
+                return Err(invalido(format!(
+                    "o bufferView {visao} é comprimido e não foi descomprimido (uso interno)"
+                )));
+            }
+            Some(Visao::Direta) | None => {}
+        }
         let buffer = self.buffer(v.buffer)?;
         let fim_visao = v
             .byte_offset
@@ -275,6 +328,8 @@ impl<'a> Leitor<'a> {
             acessor: indice,
             motivo,
         };
+        // O layout dos dados (descomprimidos ou não) é o do bufferView core: sem byteStride ali,
+        // os elementos ficam juntos, e o byteStride da extensão só serve para decodificar.
         let v = dados.visao(visao)?;
         let passo = match v.byte_stride {
             Some(passo) if passo < tamanho_elemento => {

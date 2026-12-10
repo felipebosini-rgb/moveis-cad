@@ -869,7 +869,7 @@ fn khr_texture_transform_que_muda_a_direcao_tira_os_uvs() {
         ("rotação", json!({"rotation": 0.5})),
         ("escala negativa", json!({"scale": [-1.0, 1.0]})),
         ("escala negativa em V", json!({"scale": [1.0, -1.0]})),
-        ("escalas diferentes", json!({"scale": [2.0, 1.0]})),
+        ("escala zero", json!({"scale": [0.0, 1.0]})),
         ("texCoord sobrescrito", json!({"texCoord": 1})),
         ("conteúdo que não é objeto", json!(5)),
         ("tipos errados", json!({"rotation": "x"})),
@@ -896,6 +896,10 @@ fn khr_texture_transform_identidade_ou_so_deslocamento_mantem_os_uvs() {
         json!({}),
         json!({"offset": [0.25, 0.5]}),
         json!({"offset": [0.25, 0.5], "scale": [2.0, 2.0], "rotation": 0.0}),
+        // Escala positiva não uniforme não muda a direção em que U cresce: o veio vale.
+        json!({"scale": [2.0, 1.0]}),
+        // O caso típico do gltfpack para UVs quantizadas: [faixa_u, faixa_v].
+        json!({"scale": [2.0 / 4095.0, 1.0 / 4095.0]}),
     ];
     for transformacao in casos {
         let mut doc = Doc::novo();

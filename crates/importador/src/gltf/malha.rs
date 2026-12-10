@@ -2,7 +2,7 @@
 
 use super::acessor::{Componente, Dados, Leitor};
 use super::erro::ErroGltf;
-use super::json::PrimitivaJson;
+use super::json::{PrimitivaJson, Raiz};
 use super::{Limites, Malha};
 use crate::candidatas::Triangulo;
 
@@ -64,28 +64,26 @@ fn ler_primitiva(
         return Ok(()); // sem posições não há o que desenhar
     };
 
+    // Com KHR_mesh_quantization declarada, POSITION e TEXCOORD podem ser inteiros de 8 ou
+    // 16 bits (normalizados ou não); sem ela, só FLOAT (e, para TEXCOORD, u8/u16 normalizado).
+    let quantizado = dados.raiz.declara("KHR_mesh_quantization");
     let posicoes = Leitor::abrir(dados, indice_posicao)?;
-    if posicoes.tipo != Componente::F32 || posicoes.componentes != 3 {
-        return Err(acessor_invalido(
-            indice_posicao,
-            "POSITION deve ser FLOAT VEC3",
-        ));
+    let posicao_valida = posicoes.componentes == 3
+        && (posicoes.tipo == Componente::F32
+            || (quantizado && inteiro_de_8_ou_16_bits(posicoes.tipo)));
+    if !posicao_valida {
+        let motivo = if quantizado {
+            "POSITION deve ser FLOAT VEC3 ou VEC3 de inteiros de 8 ou 16 bits"
+        } else {
+            "POSITION deve ser FLOAT VEC3"
+        };
+        return Err(acessor_invalido(indice_posicao, motivo));
     }
     // UVs só servem para o veio da textura: só entram quando o material da primitiva
     // tem textura de cor base, do `TEXCOORD_n` pedido por ela, e sem transformação que
     // mude a direção de U.
-    let textura = primitiva
-        .material
-        .and_then(|m| dados.raiz.materials.get(m))
-        .and_then(|m| m.pbr_metallic_roughness.as_ref())
-        .and_then(|p| p.base_color_texture.as_ref())
-        .filter(|t| t.uvs_sao_confiaveis());
-    let uvs = match textura.and_then(|t| {
-        primitiva
-            .attributes
-            .get(&format!("TEXCOORD_{}", t.tex_coord))
-    }) {
-        Some(&indice) => Some(abrir_uvs(dados, indice, posicoes.contagem)?),
+    let uvs = match uv_da_primitiva(dados.raiz, primitiva) {
+        Some(indice) => Some(abrir_uvs(dados, indice, posicoes.contagem, quantizado)?),
         None => None,
     };
     let indices = match primitiva.indices {
@@ -189,24 +187,97 @@ fn acessor_invalido(acessor: usize, motivo: &str) -> ErroGltf {
     }
 }
 
+/// É inteiro de 8 ou 16 bits (os tipos que KHR_mesh_quantization admite para POSITION e
+/// TEXCOORD).
+fn inteiro_de_8_ou_16_bits(tipo: Componente) -> bool {
+    matches!(
+        tipo,
+        Componente::I8 | Componente::U8 | Componente::I16 | Componente::U16
+    )
+}
+
+/// O acessor das UVs que o veio da primitiva usa: o `TEXCOORD_n` pedido pela textura de cor
+/// base do material, quando as UVs dessa textura são confiáveis (ver `uvs_sao_confiaveis`).
+fn uv_da_primitiva(raiz: &Raiz, primitiva: &PrimitivaJson) -> Option<usize> {
+    let textura = primitiva
+        .material
+        .and_then(|m| raiz.materials.get(m))
+        .and_then(|m| m.pbr_metallic_roughness.as_ref())
+        .and_then(|p| p.base_color_texture.as_ref())
+        .filter(|t| t.uvs_sao_confiaveis())?;
+    primitiva
+        .attributes
+        .get(&format!("TEXCOORD_{}", textura.tex_coord))
+        .copied()
+}
+
+/// Por bufferView (na ordem do arquivo), se algum acessor que o leitor abre o usa: dado,
+/// índices, UVs do veio ou os bufferViews de um acessor esparso. Só esses são descomprimidos
+/// (ver `meshopt`). Acompanha `ler_primitiva`: primitivas de pontos e linhas não abrem nada.
+pub(super) fn visoes_lidas(raiz: &Raiz) -> Vec<bool> {
+    let mut lidas = vec![false; raiz.buffer_views.len()];
+    for malha in &raiz.meshes {
+        for primitiva in &malha.primitives {
+            if matches!(primitiva.mode, Some(0..=3)) {
+                continue;
+            }
+            let Some(&posicao) = primitiva.attributes.get("POSITION") else {
+                continue;
+            };
+            marcar_acessor(raiz, posicao, &mut lidas);
+            if let Some(uvs) = uv_da_primitiva(raiz, primitiva) {
+                marcar_acessor(raiz, uvs, &mut lidas);
+            }
+            if let Some(indices) = primitiva.indices {
+                marcar_acessor(raiz, indices, &mut lidas);
+            }
+        }
+    }
+    lidas
+}
+
+fn marcar_acessor(raiz: &Raiz, indice: usize, lidas: &mut [bool]) {
+    let Some(acessor) = raiz.accessors.get(indice) else {
+        return;
+    };
+    let mut marcar = |visao: usize| {
+        if let Some(lida) = lidas.get_mut(visao) {
+            *lida = true;
+        }
+    };
+    if let Some(visao) = acessor.buffer_view {
+        marcar(visao);
+    }
+    if let Some(esparso) = &acessor.sparse {
+        marcar(esparso.indices.buffer_view);
+        marcar(esparso.values.buffer_view);
+    }
+}
+
 /// Abre `TEXCOORD_0`: FLOAT VEC2, ou u8/u16 normalizado VEC2, com um elemento por vértice.
+/// Com KHR_mesh_quantization (`quantizado`), também inteiros de 8 ou 16 bits, normalizados
+/// ou não.
 fn abrir_uvs<'a>(
     dados: &Dados<'a>,
     indice: usize,
     vertices: usize,
+    quantizado: bool,
 ) -> Result<Leitor<'a>, ErroGltf> {
     let leitor = Leitor::abrir(dados, indice)?;
     let formato_valido = leitor.componentes == 2
         && match leitor.tipo {
             Componente::F32 => true,
-            Componente::U8 | Componente::U16 => leitor.normalizado,
+            Componente::U8 | Componente::U16 => leitor.normalizado || quantizado,
+            Componente::I8 | Componente::I16 => quantizado,
             _ => false,
         };
     if !formato_valido {
-        return Err(acessor_invalido(
-            indice,
-            "as coordenadas de textura devem ser FLOAT VEC2 ou u8/u16 VEC2 normalizado",
-        ));
+        let motivo = if quantizado {
+            "as coordenadas de textura devem ser FLOAT VEC2 ou inteiros de 8 ou 16 bits VEC2"
+        } else {
+            "as coordenadas de textura devem ser FLOAT VEC2 ou u8/u16 VEC2 normalizado"
+        };
+        return Err(acessor_invalido(indice, motivo));
     }
     if leitor.contagem != vertices {
         return Err(acessor_invalido(

@@ -39,6 +39,8 @@ pub enum ErroGltf {
     },
     /// O arquivo exige uma extensão que ainda não é suportada.
     ExtensaoObrigatoriaNaoSuportada(String),
+    /// A geometria está comprimida com `KHR_draco_mesh_compression`, ainda não suportado.
+    DracoNaoSuportado,
     /// O buffer é um arquivo ou dado externo (`uri`), ainda não suportado.
     BufferExternoNaoSuportado {
         /// Índice do buffer.
@@ -135,6 +137,10 @@ impl fmt::Display for ErroGltf {
             Self::ExtensaoObrigatoriaNaoSuportada(nome) => write!(
                 f,
                 "O arquivo exige a extensão \"{nome}\", que ainda não é suportada."
+            ),
+            Self::DracoNaoSuportado => write!(
+                f,
+                "Arquivo comprimido com Draco, ainda não suportado; exporte sem Draco (ou com meshopt)."
             ),
             Self::BufferExternoNaoSuportado { buffer } => write!(
                 f,

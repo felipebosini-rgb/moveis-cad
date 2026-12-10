@@ -238,17 +238,17 @@ fn buffer_diferente_de_zero_sem_uri_nao_tem_dados() {
 
 #[test]
 fn extensao_obrigatoria() {
+    // Draco tem mensagem própria; uma extensão obrigatória desconhecida continua recusada.
+    // (EXT_meshopt_compression e KHR_mesh_quantization agora são suportadas: ver
+    // gltf_meshopt.rs.)
     let mut doc = doc_valido();
     doc.raiz["extensionsRequired"] = json!(["KHR_draco_mesh_compression"]);
-    assert_eq!(
-        erro_de(&mut doc),
-        ErroGltf::ExtensaoObrigatoriaNaoSuportada("KHR_draco_mesh_compression".to_string())
-    );
+    assert_eq!(erro_de(&mut doc), ErroGltf::DracoNaoSuportado);
     let mut doc = doc_valido();
-    doc.raiz["extensionsRequired"] = json!(["EXT_meshopt_compression", "KHR_mesh_quantization"]);
+    doc.raiz["extensionsRequired"] = json!(["EXT_extensao_inexistente"]);
     assert_eq!(
         erro_de(&mut doc),
-        ErroGltf::ExtensaoObrigatoriaNaoSuportada("EXT_meshopt_compression".to_string())
+        ErroGltf::ExtensaoObrigatoriaNaoSuportada("EXT_extensao_inexistente".to_string())
     );
 }
 

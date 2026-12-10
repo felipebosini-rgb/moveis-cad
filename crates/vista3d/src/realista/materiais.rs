@@ -14,6 +14,8 @@
 //! Cada **vértice** leva o índice da aparência (`u32`, 0 = "só a cor do vértice") e o UV em mm
 //! ([`DadosVertice`], 12 bytes); os índices acima da capacidade da textura viram 0.
 
+use std::ops::Range;
+
 use crate::cena::CenaVista;
 
 /// Onde uma textura da cena ficou nos arrays da GPU (camadas), ou `None` se não pôde ser usada
@@ -165,6 +167,14 @@ pub const LIMIAR_VIDRO: f32 = 0.02;
 /// Reflexo a partir do qual uma superfície plana é espelho.
 pub const LIMIAR_ESPELHO: f32 = 0.5;
 
+/// O triângulo (de aparência `id`) é de vidro? Mesmo critério de [`indices_opacos_e_vidro`].
+fn vidro_do_triangulo(cena: &CenaVista, id: u32) -> bool {
+    let id = id as usize;
+    id > 0
+        && id <= cena.aparencias.len().min(CAPACIDADE)
+        && cena.aparencias[id - 1].transparencia > LIMIAR_VIDRO
+}
+
 /// Os índices (de vértice, na ordem de [`dados_por_vertice`]) dos triângulos opacos e dos de
 /// vidro (`transparencia` > [`LIMIAR_VIDRO`]). O vidro não entra nos passes de profundidade nem de
 /// sombra: não esconde o que está atrás e não projeta sombra (aproximação documentada).
@@ -173,16 +183,39 @@ pub fn indices_opacos_e_vidro(cena: &CenaVista) -> (Vec<u32>, Vec<u32>) {
     let mut base = 0u32;
     for o in &cena.objetos {
         for i in 0..o.malha.triangulos.len() {
-            let id = o.malha.aparencia_do_triangulo(i) as usize;
-            let e_vidro = id > 0
-                && id <= cena.aparencias.len().min(CAPACIDADE)
-                && cena.aparencias[id - 1].transparencia > LIMIAR_VIDRO;
-            let destino = if e_vidro { &mut vidro } else { &mut opacos };
+            let destino = if vidro_do_triangulo(cena, o.malha.aparencia_do_triangulo(i)) {
+                &mut vidro
+            } else {
+                &mut opacos
+            };
             destino.extend_from_slice(&[base, base + 1, base + 2]);
             base += 3;
         }
     }
     (opacos, vidro)
+}
+
+/// Os índices opacos e de vidro de cada bloco (ver [`crate::blocos`]), na mesma ordem de
+/// [`indices_opacos_e_vidro`], mas **locais ao bloco**: o vértice `v` da cena vira `v` menos o primeiro
+/// vértice do bloco (cada triângulo está inteiro num bloco). `blocos` são intervalos de triângulos
+/// contíguos cobrindo a cena.
+pub fn indices_por_bloco(cena: &CenaVista, blocos: &[Range<u32>]) -> Vec<(Vec<u32>, Vec<u32>)> {
+    let mut saida: Vec<(Vec<u32>, Vec<u32>)> = vec![(Vec::new(), Vec::new()); blocos.len()];
+    let mut t = 0u32;
+    for o in &cena.objetos {
+        for i in 0..o.malha.triangulos.len() {
+            let k = crate::blocos::bloco_de(blocos, t);
+            let base = 3 * (t - blocos[k].start);
+            let destino = if vidro_do_triangulo(cena, o.malha.aparencia_do_triangulo(i)) {
+                &mut saida[k].1
+            } else {
+                &mut saida[k].0
+            };
+            destino.extend_from_slice(&[base, base + 1, base + 2]);
+            t += 1;
+        }
+    }
+    saida
 }
 
 /// Quantos triângulos da cena são de vidro.

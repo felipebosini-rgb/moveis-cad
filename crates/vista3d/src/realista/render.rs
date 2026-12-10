@@ -32,7 +32,9 @@ use bytemuck::{Pod, Zeroable, cast_slice};
 use crate::camera::CameraVista;
 use crate::cena::CenaVista;
 use crate::desenho::{EstatisticasDeDesenho, LayoutDeMalhas, PlanoDeDesenho, Planos, Volume};
+use crate::gpu::{BlocoDeNivelNaGpu, BlocoNaGpu};
 use crate::matematica::{Caixa3, Mat4, V3, inversa, para_f32};
+use std::ops::Range;
 
 use super::cascatas::{self, Cascata, ConfigCascatas};
 use super::ceu::{self, Ceu, CeuPreetham, NITS_POR_UNIDADE_HDR, TURBIDEZ_PADRAO};
@@ -47,8 +49,8 @@ use super::janela::{JanelaImagem, com_janela};
 use super::luzes::{self, SombraSpot};
 use super::luzes_gpu::{self, RecursosLuzes};
 use super::materiais::{
-    CamadasDaTextura, DadosVertice, dados_por_vertice, dimensoes_da_textura,
-    indices_opacos_e_vidro, texels_da_tabela,
+    CamadasDaTextura, DadosVertice, dados_por_vertice, dimensoes_da_textura, indices_por_bloco,
+    texels_da_tabela,
 };
 use super::memoria::{
     BYTES_MATERIAIS_VAZIOS, BYTES_PROFUNDIDADE, BYTES_RG16F, BYTES_RGBA16F, BYTES_RGBA32F,
@@ -231,18 +233,43 @@ struct AlvosRealista {
 }
 
 struct CenaGpu {
-    aparencias: Option<wgpu::Buffer>,
+    /// Os recursos do Realista de cada bloco da malha (o mesmo índice do bloco de vértices).
+    blocos: Vec<BlocoRealista>,
+    /// Vértices de todos os blocos (para a memória estimada).
     n_vertices: u32,
     /// Há triângulos de vidro: os passes opacos desenham só os índices opacos.
     com_vidro: bool,
     /// Os planos de espelho da cena (calculados uma vez, ao receber a cena).
     planos_espelho: Vec<PlanoEspelho>,
-    /// Só com vidro na cena: os índices dos triângulos opacos (profundidade, sombras, sombreamento)
-    /// e dos de vidro (passe transparente), com a quantidade de índices de cada um.
-    indices_opacos: Option<(wgpu::Buffer, u32)>,
-    indices_vidro: Option<(wgpu::Buffer, u32)>,
     vista_materiais: wgpu::TextureView,
     bytes_materiais: u64,
+}
+
+/// Os recursos do Realista de um bloco da malha (ver [`crate::blocos`]): os dados por vértice (aparência
+/// e UV) e, com vidro na cena, as listas de índices dos triângulos opacos e de vidro **do bloco**, com a
+/// quantidade de índices de cada uma. Os vértices vêm de [`BlocoNaGpu`], no mesmo índice.
+struct BlocoRealista {
+    aparencias: Option<wgpu::Buffer>,
+    indices_opacos: Option<(wgpu::Buffer, u32)>,
+    indices_vidro: Option<(wgpu::Buffer, u32)>,
+}
+
+/// Liga a malha de um bloco para um desenho: os vértices (buffer 0) e, se `com_aparencias`, os dados
+/// por vértice do Realista (buffer 1). `false` se o bloco não tem os dados e não se desenha.
+fn ligar_bloco(
+    p: &mut wgpu::RenderPass<'_>,
+    bloco: &BlocoNaGpu,
+    recursos: &BlocoRealista,
+    com_aparencias: bool,
+) -> bool {
+    p.set_vertex_buffer(0, bloco.vertices.slice(..));
+    if com_aparencias {
+        match &recursos.aparencias {
+            Some(a) => p.set_vertex_buffer(1, a.slice(..)),
+            None => return false,
+        }
+    }
+    true
 }
 
 /// Os arrays de textura dos materiais (cor + rugosidade, normais) e o que se sabe deles.
@@ -298,8 +325,9 @@ pub struct ContextoRealista<'a> {
     pub origem: V3,
     /// Caixa da cena (para o alcance das cascatas).
     pub caixa: Caixa3,
-    /// Buffer de vértices do passe de cor (32 bytes por vértice) e a quantidade de vértices.
-    pub geometria: Option<(&'a wgpu::Buffer, u32)>,
+    /// Os blocos de vértices do passe de cor (32 bytes por vértice, ver [`crate::blocos`]); `None` se a
+    /// cena não tem triângulos.
+    pub geometria: Option<&'a [BlocoNaGpu]>,
     /// Onde cada objeto está no buffer (para o recorte pela visão e os níveis); `None` = desenha
     /// tudo de uma vez.
     pub layout: Option<&'a LayoutDeMalhas>,
@@ -318,12 +346,11 @@ pub struct ContextoRealista<'a> {
     pub exportando: bool,
 }
 
-/// Os buffers dos níveis simplificados: vértices (como o buffer principal) e os dados por vértice
-/// do Realista (aparência e UV).
+/// Os blocos dos níveis simplificados: vértices (como o buffer principal) e os dados por vértice do
+/// Realista (aparência e UV) de cada bloco.
 #[derive(Clone, Copy)]
 pub struct NiveisParaDesenho<'a> {
-    pub vertices: &'a wgpu::Buffer,
-    pub dados: &'a wgpu::Buffer,
+    pub blocos: &'a [BlocoDeNivelNaGpu],
 }
 
 impl ContextoRealista<'_> {
@@ -1068,52 +1095,53 @@ impl RenderRealista {
     /// Prepara a cena (dados por vértice: aparência e UV). A tabela de materiais e as texturas são
     /// montadas no próximo quadro, quando a qualidade (e com ela a resolução das texturas) é
     /// conhecida; as texturas já geradas vêm do cache.
-    pub fn definir_cena(&mut self, cena: Arc<CenaVista>) {
+    pub fn definir_cena(&mut self, cena: Arc<CenaVista>, blocos: &[Range<u32>]) {
         use wgpu::util::DeviceExt as _;
         let por_vertice = dados_por_vertice(&cena);
-        let aparencias = (!por_vertice.is_empty()).then(|| {
-            self.device
-                .create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                    label: Some("realista dados por vertice"),
-                    contents: cast_slice(&por_vertice),
-                    usage: wgpu::BufferUsages::VERTEX,
-                })
-        });
         let (largura, altura) = dimensoes_da_textura(cena.aparencias.len());
         // Tabela provisória (sem texturas); refeita em `garantir_texturas`.
         let vista_materiais = self.escrever_tabela(&cena, &[]);
-        let (opacos, vidro) = indices_opacos_e_vidro(&cena);
-        let buffer_de_indices = |nome: &str, v: &[u32]| {
-            (!v.is_empty()).then(|| {
-                (
-                    self.device
-                        .create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                            label: Some(nome),
-                            contents: cast_slice(v),
-                            usage: wgpu::BufferUsages::INDEX,
-                        }),
-                    v.len() as u32,
-                )
+        // Sem vidro, desenha-se tudo de uma vez (sem índices). Com vidro, cada bloco tem as suas
+        // listas de índices (locais ao bloco) e uma lista só é criada se não está vazia.
+        let listas = indices_por_bloco(&cena, blocos);
+        let com_vidro = listas.iter().any(|(_, vidro)| !vidro.is_empty());
+        let buffer = |nome: &str, dados: &[u8], uso: wgpu::BufferUsages| {
+            self.device
+                .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                    label: Some(nome),
+                    contents: dados,
+                    usage: uso,
+                })
+        };
+        let blocos_realista = blocos
+            .iter()
+            .zip(listas)
+            .map(|(r, (opacos, vidro))| {
+                let (a, b) = (3 * r.start as usize, 3 * r.end as usize);
+                let indices = |nome: &str, v: &[u32]| {
+                    (com_vidro && !v.is_empty()).then(|| {
+                        (
+                            buffer(nome, cast_slice(v), wgpu::BufferUsages::INDEX),
+                            v.len() as u32,
+                        )
+                    })
+                };
+                BlocoRealista {
+                    aparencias: Some(buffer(
+                        "realista dados por vertice",
+                        cast_slice(&por_vertice[a..b]),
+                        wgpu::BufferUsages::VERTEX,
+                    )),
+                    indices_opacos: indices("realista indices opacos", &opacos),
+                    indices_vidro: indices("realista indices vidro", &vidro),
+                }
             })
-        };
-        // Sem vidro, desenha-se tudo de uma vez (sem índices). Com vidro, cada lista que não está
-        // vazia ganha o seu buffer (um buffer vazio não é criado).
-        let com_vidro = !vidro.is_empty();
-        let (indices_opacos, indices_vidro) = if com_vidro {
-            (
-                buffer_de_indices("realista indices opacos", &opacos),
-                buffer_de_indices("realista indices vidro", &vidro),
-            )
-        } else {
-            (None, None)
-        };
+            .collect();
         self.cena = Some(CenaGpu {
-            aparencias,
+            blocos: blocos_realista,
             n_vertices: por_vertice.len() as u32,
             com_vidro,
             planos_espelho: espelhos::planos_da_cena(&cena),
-            indices_opacos,
-            indices_vidro,
             vista_materiais,
             bytes_materiais: bytes_de_textura(largura, altura, 1, 1, BYTES_RGBA32F),
         });
@@ -1532,13 +1560,13 @@ impl RenderRealista {
         }
         if let Some(c) = &self.cena {
             m.materiais += c.bytes_materiais;
+            let indices =
+                |i: &Option<(wgpu::Buffer, u32)>| i.as_ref().map_or(0, |(_, n)| u64::from(*n) * 4);
             m.geometria = u64::from(c.n_vertices) * super::memoria::BYTES_POR_VERTICE
-                + c.indices_opacos
-                    .as_ref()
-                    .map_or(0, |(_, n)| u64::from(*n) * 4)
-                + c.indices_vidro
-                    .as_ref()
-                    .map_or(0, |(_, n)| u64::from(*n) * 4);
+                + c.blocos
+                    .iter()
+                    .map(|b| indices(&b.indices_opacos) + indices(&b.indices_vidro))
+                    .sum::<u64>();
         }
         m
     }
@@ -2483,59 +2511,74 @@ impl RenderRealista {
         });
 
         let geometria = c.geometria;
-        let aparencias = materiais.and_then(|m| m.aparencias.as_ref());
+        let recursos: &[BlocoRealista] = materiais.map_or(&[][..], |m| m.blocos.as_slice());
         let com_vidro = materiais.is_some_and(|m| m.com_vidro);
-        let indices_opacos = materiais.and_then(|m| m.indices_opacos.as_ref());
-        let indices_vidro = materiais.and_then(|m| m.indices_vidro.as_ref());
         let niveis_gpu = c.niveis;
         // `vidro`: só os triângulos de vidro; senão, os opacos (todos, se a cena não tem vidro).
         // `plano`: o que o passe desenha (recorte e níveis); `None` = tudo, como antes do recorte.
+        // Cada bloco liga o seu buffer de vértices, o seu de dados e as suas listas de índices.
         let desenhar_malha_de = |p: &mut wgpu::RenderPass<'_>,
                                  plano: Option<&PlanoDeDesenho>,
                                  com_aparencias: bool,
                                  vidro: bool| {
-            let Some((buf, n)) = geometria else {
+            let Some(blocos) = geometria else {
                 return;
             };
-            p.set_vertex_buffer(0, buf.slice(..));
-            if com_aparencias {
-                if let Some(a) = aparencias {
-                    p.set_vertex_buffer(1, a.slice(..));
-                } else {
-                    // Cena sem tabela: o índice 0 de um buffer zerado não existe; desenha sem
-                    // aparência é impossível (o layout pede o buffer), então não desenha.
-                    return;
-                }
-            }
+            let usa_indices = vidro || com_vidro;
             let Some(plano) = plano else {
-                if vidro || com_vidro {
-                    let lista = if vidro { indices_vidro } else { indices_opacos };
-                    if let Some((ind, k)) = lista {
-                        p.set_index_buffer(ind.slice(..), wgpu::IndexFormat::Uint32);
-                        p.draw_indexed(0..*k, 0, 0..1);
+                for (i, bloco) in blocos.iter().enumerate() {
+                    let Some(r) = recursos.get(i) else {
+                        continue;
+                    };
+                    if !ligar_bloco(p, bloco, r, com_aparencias) {
+                        continue;
                     }
-                } else {
-                    p.draw(0..n, 0..1);
+                    if usa_indices {
+                        let lista = if vidro {
+                            &r.indices_vidro
+                        } else {
+                            &r.indices_opacos
+                        };
+                        if let Some((ind, k)) = lista {
+                            p.set_index_buffer(ind.slice(..), wgpu::IndexFormat::Uint32);
+                            p.draw_indexed(0..*k, 0, 0..1);
+                        }
+                    } else {
+                        p.draw(0..bloco.n, 0..1);
+                    }
                 }
                 return;
             };
-            if vidro || com_vidro {
-                let (lista, intervalos) = if vidro {
-                    (indices_vidro, &plano.vidro)
-                } else {
-                    (indices_opacos, &plano.opacos)
-                };
-                if let Some((ind, _)) = lista
-                    && !intervalos.is_empty()
-                {
-                    p.set_index_buffer(ind.slice(..), wgpu::IndexFormat::Uint32);
-                    for r in intervalos {
-                        p.draw_indexed(r.clone(), 0, 0..1);
+            if usa_indices {
+                let intervalos = if vidro { &plano.vidro } else { &plano.opacos };
+                for f in intervalos {
+                    let (Some(bloco), Some(r)) =
+                        (blocos.get(f.bloco as usize), recursos.get(f.bloco as usize))
+                    else {
+                        continue;
+                    };
+                    let lista = if vidro {
+                        &r.indices_vidro
+                    } else {
+                        &r.indices_opacos
+                    };
+                    if let Some((ind, _)) = lista
+                        && ligar_bloco(p, bloco, r, com_aparencias)
+                    {
+                        p.set_index_buffer(ind.slice(..), wgpu::IndexFormat::Uint32);
+                        p.draw_indexed(f.intervalo.clone(), 0, 0..1);
                     }
                 }
             } else {
-                for r in &plano.completo {
-                    p.draw(r.clone(), 0..1);
+                for f in &plano.completo {
+                    let (Some(bloco), Some(r)) =
+                        (blocos.get(f.bloco as usize), recursos.get(f.bloco as usize))
+                    else {
+                        continue;
+                    };
+                    if ligar_bloco(p, bloco, r, com_aparencias) {
+                        p.draw(f.intervalo.clone(), 0..1);
+                    }
                 }
             }
             // Os objetos pesados em nível simplificado (nunca vidro: não ganham níveis).
@@ -2543,12 +2586,15 @@ impl RenderRealista {
                 && !plano.niveis.is_empty()
                 && let Some(nv) = niveis_gpu
             {
-                p.set_vertex_buffer(0, nv.vertices.slice(..));
-                if com_aparencias {
-                    p.set_vertex_buffer(1, nv.dados.slice(..));
-                }
-                for r in &plano.niveis {
-                    p.draw(r.clone(), 0..1);
+                for f in &plano.niveis {
+                    let Some(nb) = nv.blocos.get(f.bloco as usize) else {
+                        continue;
+                    };
+                    p.set_vertex_buffer(0, nb.vertices.slice(..));
+                    if com_aparencias {
+                        p.set_vertex_buffer(1, nb.dados.slice(..));
+                    }
+                    p.draw(f.intervalo.clone(), 0..1);
                 }
             }
         };
@@ -2608,7 +2654,7 @@ impl RenderRealista {
         let limpa = wgpu::LoadOp::Clear(wgpu::Color::BLACK);
 
         let passe_vidro = |enc: &mut wgpu::CommandEncoder| {
-            if indices_vidro.is_some() {
+            if recursos.iter().any(|r| r.indices_vidro.is_some()) {
                 let mut p = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
                     label: Some("vidro"),
                     color_attachments: &[Some(wgpu::RenderPassColorAttachment {

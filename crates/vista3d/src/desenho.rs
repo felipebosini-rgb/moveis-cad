@@ -22,89 +22,166 @@
 //! planos laterais (um objeto fora deles não escreve em nenhum texel do mapa, qualquer que seja a
 //! profundidade).
 //!
-//! Os intervalos vizinhos são **fundidos** num `draw` só: sem recorte e sem níveis, a lista de um
-//! quadro é exatamente `0..n`, a chamada de antes.
+//! Os intervalos vizinhos do **mesmo bloco** são **fundidos** num `draw` só: sem recorte, sem níveis
+//! e com a cena num bloco só, a lista de um quadro é exatamente `0..n`, a chamada de antes.
+//!
+//! # Blocos
+//!
+//! A malha não cabe, em cenas grandes, num buffer só (ver [`crate::blocos`]). Os triângulos são
+//! repartidos em **blocos** contíguos, cada um com o seu buffer: um objeto que cabe num bloco fica
+//! inteiro nele, um maior é partido em fronteira de triângulo e vira um [`Pedaco`] por bloco que ocupa.
+//! Cada intervalo que o plano devolve ([`Faixa`]) diz em **qual bloco** ele está e o intervalo
+//! **local** do bloco, então um passe desenha com o buffer certo.
 
 use std::ops::Range;
 
+use crate::blocos::{bloco_de, planejar};
 use crate::cena::CenaVista;
 use crate::matematica::{Caixa3, Mat4, V3, recortar};
 use crate::realista::materiais::{CAPACIDADE, LIMIAR_VIDRO};
 use crate::simplificacao::NiveisDaCena;
 
-/// Onde um objeto está nos buffers.
+/// Um pedaço de um objeto (ou de um nível) dentro de um bloco. Os intervalos são **locais** ao
+/// bloco (no buffer dele).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Pedaco {
+    /// O bloco (índice em [`LayoutDeMalhas::blocos`], ou em [`LayoutDeMalhas::blocos_niveis`] para
+    /// os níveis).
+    pub bloco: u32,
+    /// Vértices (3 por triângulo) no buffer do bloco.
+    pub vertices: Range<u32>,
+    /// Posições na lista de índices opacos do bloco (só a malha completa; vazio nos níveis).
+    pub opacos: Range<u32>,
+    /// Posições na lista de índices de vidro do bloco (só a malha completa; vazio nos níveis).
+    pub vidro: Range<u32>,
+}
+
+/// Um intervalo de um bloco, o que um passe desenha numa chamada.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Faixa {
+    /// O bloco em que o intervalo está.
+    pub bloco: u32,
+    /// O intervalo, local ao bloco.
+    pub intervalo: Range<u32>,
+}
+
+/// Onde um objeto está nos blocos.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ObjetoNoLayout {
     /// Caixa no mundo.
     pub caixa: Caixa3,
-    /// Vértices da malha completa no buffer principal.
-    pub vertices: Range<u32>,
-    /// Intervalo do objeto na lista de índices opacos (só cenas com vidro).
-    pub opacos: Range<u32>,
-    /// Intervalo do objeto na lista de índices de vidro (só cenas com vidro).
-    pub vidro: Range<u32>,
-    /// Vértices de cada nível (`[0]` = o nível 1, o mais fino) no buffer de níveis.
-    pub niveis: Vec<Range<u32>>,
+    /// Os pedaços da malha completa, na ordem dos triângulos (um por bloco que o objeto ocupa).
+    pub pedacos: Vec<Pedaco>,
+    /// Os pedaços de cada nível (`[0]` = o nível 1, o mais fino) no buffer de níveis.
+    pub niveis: Vec<Vec<Pedaco>>,
     /// Erro (mm) de cada nível, na mesma ordem.
     pub erros_mm: Vec<f64>,
 }
 
-/// Os intervalos de todos os objetos de uma cena.
+/// Os intervalos de todos os objetos de uma cena, repartidos em blocos.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct LayoutDeMalhas {
     pub objetos: Vec<ObjetoNoLayout>,
-    /// Vértices do buffer principal.
+    /// Os triângulos de cada bloco da malha completa (intervalos **globais**, contíguos, cobrindo a
+    /// cena). Bloco `k` = os vértices `3·início..3·fim` da sequência da cena.
+    pub blocos: Vec<Range<u32>>,
+    /// Os triângulos de cada bloco dos níveis (intervalos globais na ordem dos níveis).
+    pub blocos_niveis: Vec<Range<u32>>,
+    /// Vértices do buffer principal (todos os blocos).
     pub total_vertices: u32,
-    /// Vértices do buffer de níveis.
+    /// Vértices do buffer de níveis (todos os blocos).
     pub total_vertices_niveis: u32,
     /// Alguma aparência da cena é de vidro (os passes usam listas de índices).
     pub com_vidro: bool,
 }
 
+/// Quantos índices opacos e de vidro (em triângulos) já foram postos em cada bloco.
+type Contadores = Vec<(u32, u32)>;
+
 impl LayoutDeMalhas {
-    /// Monta o layout da cena e dos níveis (se há). Os níveis já devem ter passado por
-    /// [`NiveisDaCena::validar`] (aqui valem como estão).
-    pub fn novo(cena: &CenaVista, niveis: Option<&NiveisDaCena>) -> Self {
+    /// Monta o layout da cena e dos níveis (se há), com no máximo `triangulos_por_bloco` triângulos
+    /// por bloco (ver [`crate::blocos::triangulos_por_bloco`]; `u32::MAX` = um bloco só). Os níveis
+    /// já devem ter passado por [`NiveisDaCena::validar`] (aqui valem como estão).
+    pub fn novo(
+        cena: &CenaVista,
+        niveis: Option<&NiveisDaCena>,
+        triangulos_por_bloco: u32,
+    ) -> Self {
         let vidro_de = |id: u32| {
             let id = id as usize;
             id > 0
                 && id <= cena.aparencias.len().min(CAPACIDADE)
                 && cena.aparencias[id - 1].transparencia > LIMIAR_VIDRO
         };
-        let mut l = LayoutDeMalhas::default();
-        let (mut base, mut opacos, mut vidro, mut base_niveis) = (0u32, 0u32, 0u32, 0u32);
-        for (i, o) in cena.objetos.iter().enumerate() {
-            let n = o.malha.triangulos.len() as u32;
-            let n_vidro = (0..o.malha.triangulos.len())
-                .filter(|t| vidro_de(o.malha.aparencia_do_triangulo(*t)))
-                .count() as u32;
-            l.com_vidro |= n_vidro > 0;
-            let mut obj = ObjetoNoLayout {
-                caixa: o.caixa,
-                vertices: base..base + 3 * n,
-                opacos: opacos..opacos + 3 * (n - n_vidro),
-                vidro: vidro..vidro + 3 * n_vidro,
-                niveis: Vec::new(),
-                erros_mm: Vec::new(),
-            };
-            base += 3 * n;
-            opacos += 3 * (n - n_vidro);
-            vidro += 3 * n_vidro;
-            if let Some(nv) = niveis
+        let niveis_do = |i: usize| {
+            niveis
                 .and_then(|v| v.por_objeto.get(i))
                 .and_then(|n| n.as_ref())
-            {
+        };
+        // Os blocos da malha completa e dos níveis, cada um na sua sequência.
+        let blocos = planejar(
+            cena.objetos.iter().map(|o| o.malha.triangulos.len() as u32),
+            triangulos_por_bloco,
+        );
+        let blocos_niveis = planejar(
+            (0..cena.objetos.len()).flat_map(|i| {
+                niveis_do(i)
+                    .into_iter()
+                    .flat_map(|n| n.niveis.iter().map(|k| k.malha.triangulos.len() as u32))
+            }),
+            triangulos_por_bloco,
+        );
+        let mut l = LayoutDeMalhas {
+            total_vertices: 3 * blocos.last().map_or(0, |r| r.end),
+            total_vertices_niveis: 3 * blocos_niveis.last().map_or(0, |r| r.end),
+            blocos,
+            blocos_niveis,
+            ..LayoutDeMalhas::default()
+        };
+        let mut cont = vec![(0, 0); l.blocos.len()];
+        let mut cont_niveis = vec![(0, 0); l.blocos_niveis.len()];
+        let (mut t_global, mut t_nivel) = (0u32, 0u32);
+        for (i, o) in cena.objetos.iter().enumerate() {
+            let n = o.malha.triangulos.len() as u32;
+            let mut pedacos = Vec::new();
+            for t in 0..n {
+                let vidro = vidro_de(o.malha.aparencia_do_triangulo(t as usize));
+                l.com_vidro |= vidro;
+                acrescentar(
+                    &mut pedacos,
+                    &l.blocos,
+                    &mut cont,
+                    t_global + t,
+                    Some(vidro),
+                );
+            }
+            t_global += n;
+            let mut niveis_do_objeto = Vec::new();
+            let mut erros_mm = Vec::new();
+            if let Some(nv) = niveis_do(i) {
                 for nivel in &nv.niveis {
-                    let k = 3 * nivel.malha.triangulos.len() as u32;
-                    obj.niveis.push(base_niveis..base_niveis + k);
-                    obj.erros_mm.push(nivel.erro_mm);
-                    base_niveis += k;
+                    let mut pedacos_do_nivel = Vec::new();
+                    for t in 0..nivel.malha.triangulos.len() as u32 {
+                        acrescentar(
+                            &mut pedacos_do_nivel,
+                            &l.blocos_niveis,
+                            &mut cont_niveis,
+                            t_nivel + t,
+                            None,
+                        );
+                    }
+                    t_nivel += nivel.malha.triangulos.len() as u32;
+                    niveis_do_objeto.push(pedacos_do_nivel);
+                    erros_mm.push(nivel.erro_mm);
                 }
             }
-            l.objetos.push(obj);
+            l.objetos.push(ObjetoNoLayout {
+                caixa: o.caixa,
+                pedacos,
+                niveis: niveis_do_objeto,
+                erros_mm,
+            });
         }
-        l.total_vertices = base;
-        l.total_vertices_niveis = base_niveis;
         l
     }
 
@@ -118,7 +195,7 @@ impl LayoutDeMalhas {
     pub fn listar(&self, escolhas: &[u8], visivel: &dyn Fn(&Caixa3) -> bool) -> PlanoDeDesenho {
         let mut p = PlanoDeDesenho::default();
         for (i, o) in self.objetos.iter().enumerate() {
-            if o.vertices.is_empty() && o.niveis.is_empty() {
+            if o.pedacos.is_empty() && o.niveis.is_empty() {
                 continue;
             }
             if !visivel(&o.caixa) {
@@ -128,17 +205,21 @@ impl LayoutDeMalhas {
             let nivel = escolhas.get(i).copied().unwrap_or(0) as usize;
             p.objetos += 1;
             if nivel > 0
-                && let Some(r) = o.niveis.get(nivel - 1)
+                && let Some(pedacos) = o.niveis.get(nivel - 1)
             {
-                juntar(&mut p.niveis, r.clone());
-                p.vertices += r.end - r.start;
+                for q in pedacos {
+                    juntar(&mut p.niveis, q.bloco, q.vertices.clone());
+                    p.vertices += q.vertices.end - q.vertices.start;
+                }
                 p.com_nivel += 1;
                 continue;
             }
-            juntar(&mut p.completo, o.vertices.clone());
-            juntar(&mut p.opacos, o.opacos.clone());
-            juntar(&mut p.vidro, o.vidro.clone());
-            p.vertices += o.vertices.end - o.vertices.start;
+            for q in &o.pedacos {
+                juntar(&mut p.completo, q.bloco, q.vertices.clone());
+                juntar(&mut p.opacos, q.bloco, q.opacos.clone());
+                juntar(&mut p.vidro, q.bloco, q.vidro.clone());
+                p.vertices += q.vertices.end - q.vertices.start;
+            }
         }
         p
     }
@@ -149,30 +230,97 @@ impl LayoutDeMalhas {
     }
 }
 
-fn juntar(lista: &mut Vec<Range<u32>>, r: Range<u32>) {
+/// Põe o triângulo `g` (global na sequência do seu conjunto de blocos) no pedaço certo: no último
+/// pedaço, se for do mesmo bloco e vier logo depois; senão num pedaço novo. `vidro` é `None` para
+/// os níveis (que não têm listas de índices).
+fn acrescentar(
+    pedacos: &mut Vec<Pedaco>,
+    blocos: &[Range<u32>],
+    cont: &mut Contadores,
+    g: u32,
+    vidro: Option<bool>,
+) {
+    let k = bloco_de(blocos, g);
+    // Posição do triângulo no bloco (em triângulos) e no bloco de índices (opacos ou de vidro).
+    let local = g - blocos[k].start;
+    let (opacos, vidros) = &mut cont[k];
+    let vai_para_vidro = vidro == Some(true);
+    let posicao = if vai_para_vidro { *vidros } else { *opacos };
+    let k = k as u32;
+    let continua = pedacos
+        .last()
+        .is_some_and(|p| p.bloco == k && p.vertices.end == 3 * local);
+    if continua {
+        let p = pedacos.last_mut().expect("há um pedaço");
+        p.vertices.end += 3;
+        if vidro.is_some() {
+            let lista = if vai_para_vidro {
+                &mut p.vidro
+            } else {
+                &mut p.opacos
+            };
+            if lista.start == lista.end {
+                *lista = 3 * posicao..3 * posicao + 3;
+            } else {
+                lista.end = 3 * posicao + 3;
+            }
+        }
+    } else {
+        let mut p = Pedaco {
+            bloco: k,
+            vertices: 3 * local..3 * local + 3,
+            opacos: 0..0,
+            vidro: 0..0,
+        };
+        if vidro.is_some() {
+            let lista = if vai_para_vidro {
+                &mut p.vidro
+            } else {
+                &mut p.opacos
+            };
+            *lista = 3 * posicao..3 * posicao + 3;
+        }
+        pedacos.push(p);
+    }
+    if vidro.is_some() {
+        if vai_para_vidro {
+            *vidros += 1;
+        } else {
+            *opacos += 1;
+        }
+    }
+}
+
+/// Põe um intervalo de um bloco na lista, fundido com o último se for do mesmo bloco e vier logo
+/// depois.
+fn juntar(lista: &mut Vec<Faixa>, bloco: u32, r: Range<u32>) {
     if r.is_empty() {
         return;
     }
     if let Some(ultimo) = lista.last_mut()
-        && ultimo.end == r.start
+        && ultimo.bloco == bloco
+        && ultimo.intervalo.end == r.start
     {
-        ultimo.end = r.end;
+        ultimo.intervalo.end = r.end;
         return;
     }
-    lista.push(r);
+    lista.push(Faixa {
+        bloco,
+        intervalo: r,
+    });
 }
 
 /// O que um passe desenha, em intervalos fundidos.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct PlanoDeDesenho {
-    /// Intervalos de vértices do buffer principal (cenas sem vidro; desenho sem índices).
-    pub completo: Vec<Range<u32>>,
+    /// Intervalos de vértices da malha completa (cenas sem vidro; desenho sem índices).
+    pub completo: Vec<Faixa>,
     /// Intervalos da lista de índices opacos (cenas com vidro).
-    pub opacos: Vec<Range<u32>>,
+    pub opacos: Vec<Faixa>,
     /// Intervalos da lista de índices de vidro.
-    pub vidro: Vec<Range<u32>>,
-    /// Intervalos de vértices do buffer de níveis.
-    pub niveis: Vec<Range<u32>>,
+    pub vidro: Vec<Faixa>,
+    /// Intervalos de vértices dos níveis.
+    pub niveis: Vec<Faixa>,
     /// Objetos desenhados.
     pub objetos: u32,
     /// Objetos que o recorte tirou.

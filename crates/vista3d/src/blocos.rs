@@ -200,7 +200,10 @@ mod testes {
     fn quatro_milhoes_de_triangulos_numa_decoracao_so_cabem_em_blocos_do_teto() {
         // Uma decoração de 4 milhões de triângulos: nenhum bloco passa do teto de 128 MiB e nenhum
         // triângulo se perde.
-        let blocos = planejar([4_000_000], triangulos_por_bloco(u64::MAX, TETO_DO_BLOCO_BYTES));
+        let blocos = planejar(
+            [4_000_000],
+            triangulos_por_bloco(u64::MAX, TETO_DO_BLOCO_BYTES),
+        );
         let por_bloco = triangulos_por_bloco(u64::MAX, TETO_DO_BLOCO_BYTES);
         assert!(cobre_sem_buracos(&blocos, 4_000_000));
         assert_eq!(blocos.len(), 3);

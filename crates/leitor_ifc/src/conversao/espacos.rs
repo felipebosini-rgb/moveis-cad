@@ -11,11 +11,11 @@
 //!   (`altura + espessura <= pé-direito efetivo`, com tolerância de 0,1 mm: ver `prender_forro`).
 //!   Contorno `None` quando é o do cômodo.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 use modelo::{
-    Ambiente, COORDENADA_MAXIMA, Comodo, Fase, Forro, Id, Piso, poligono_contido_em,
-    poligono_simples,
+    Ambiente, COORDENADA_MAXIMA, Comodo, Fase, Forro, Id, Material, Piso, TipoMaterial,
+    poligono_contido_em, poligono_simples,
 };
 
 use super::contexto::{Contexto, Desfecho};
@@ -89,6 +89,9 @@ fn mesmo_contorno(a: &[[f64; 2]], b: &[[f64; 2]]) -> bool {
     a.iter().all(|p| b.iter().any(|q| perto(*p, *q)))
         && b.iter().all(|q| a.iter().any(|p| perto(*p, *q)))
 }
+
+/// Revestimentos lidos e materiais extraídos deles.
+pub(super) type RevestimentosLidos = (Vec<RevestimentoLido>, Vec<(Id<Material>, Material)>);
 
 impl Contexto<'_> {
     /// Lê os cômodos. `nivel_de` leva o registro do pavimento ao índice em `niveis`.
@@ -240,15 +243,17 @@ impl Contexto<'_> {
         Ok((nivel, contorno, pe_direito, desnivel))
     }
 
-    /// Lê pisos e forros ligados a cômodos nativos.
+    /// Lê pisos e forros ligados a cômodos nativos (por relação ou contenção geométrica).
     pub(super) fn ler_revestimentos(
         &mut self,
         niveis: &[NivelLido],
+        nivel_de: &HashMap<u32, usize>,
         comodos: &[ComodoLido],
         comodo_de: &HashMap<u32, usize>,
-    ) -> Result<Vec<RevestimentoLido>, Erro> {
+    ) -> Result<RevestimentosLidos, Erro> {
         const TIPO: &str = "IFCCOVERING";
         let mut lidos = Vec::new();
+        let mut materiais: BTreeMap<Id<Material>, Material> = BTreeMap::new();
         for id in self.ids_do_tipo(TIPO) {
             self.conferir_tempo()?;
             let Some(e) = self.decodificar(id) else {
@@ -284,8 +289,10 @@ impl Contexto<'_> {
                 &predefinido,
                 placement_id,
                 niveis,
+                nivel_de,
                 comodos,
                 comodo_de,
+                &mut materiais,
             );
             match resultado {
                 Ok(r) => {
@@ -298,7 +305,7 @@ impl Contexto<'_> {
                 }
             }
         }
-        Ok(lidos)
+        Ok((lidos, materiais.into_iter().collect()))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -309,29 +316,16 @@ impl Contexto<'_> {
         predefinido: &str,
         placement_id: u32,
         niveis: &[NivelLido],
+        nivel_de: &HashMap<u32, usize>,
         comodos: &[ComodoLido],
         comodo_de: &HashMap<u32, usize>,
+        materiais: &mut BTreeMap<Id<Material>, Material>,
     ) -> Result<RevestimentoLido, MotivoReferencia> {
         if predefinido != "FLOORING" && predefinido != "CEILING" {
             return Err(MotivoReferencia::TipoDeRevestimentoNaoConvertido(
                 predefinido.to_string(),
             ));
         }
-        // Cômodo: o que o revestimento cobre, ou o cômodo que o contém.
-        let espacos = self.relacoes.cobre.get(&id).cloned().unwrap_or_default();
-        let espaco = match espacos.as_slice() {
-            [unico] => *unico,
-            [] => match self.relacoes.contido_em.get(&id).copied() {
-                Some(c) if self.tipo_de(c).as_deref() == Some("IFCSPACE") => c,
-                _ => return Err(MotivoReferencia::SemComodoNativo),
-            },
-            _ => return Err(MotivoReferencia::SemComodoNativo),
-        };
-        let indice = *comodo_de
-            .get(&espaco)
-            .ok_or(MotivoReferencia::SemComodoNativo)?;
-        let comodo = &comodos[indice];
-        let nivel = &niveis[comodo.nivel];
         let m: Transformacao = self.placement_do_mundo(placement_id)?;
         if !m.e_vertical() {
             return Err(MotivoReferencia::PlacementInclinado);
@@ -346,7 +340,7 @@ impl Contexto<'_> {
             Some(itens) if itens.len() == 1 => Some(self.extrusao(itens[0])?),
             Some(_) => return Err(MotivoReferencia::VariosItensNoCorpo),
         };
-        let (espessura, base_z, contorno) = match &corpo {
+        let geom = match &corpo {
             Some(x) => {
                 let base = cota_no_mundo(&m, x.z).min(cota_no_mundo(&m, x.z_topo()));
                 let pontos = contorno_no_mundo(&x.pontos, &m);
@@ -356,6 +350,37 @@ impl Contexto<'_> {
                 if let Err(defeito) = poligono_simples(&pontos_planta(&pontos)) {
                     return Err(MotivoReferencia::ContornoNaoSimples(format!("{defeito:?}")));
                 }
+                Some((x.profundidade, base, pontos))
+            }
+            None => None,
+        };
+
+        // Cômodo: relação explícita (`IfcRelCoversSpaces` ou `IfcSpace`), ou contenção geométrica
+        // quando não há relação direta com o espaço.
+        let espacos = self.relacoes.cobre.get(&id).cloned().unwrap_or_default();
+        let indice = match espacos.as_slice() {
+            [unico] => *comodo_de
+                .get(unico)
+                .ok_or(MotivoReferencia::SemComodoNativo)?,
+            [] => match self.relacoes.contido_em.get(&id).copied() {
+                Some(c) if self.tipo_de(c).as_deref() == Some("IFCSPACE") => {
+                    *comodo_de.get(&c).ok_or(MotivoReferencia::SemComodoNativo)?
+                }
+                contido => {
+                    let Some((_, base_z, pontos)) = geom.as_ref() else {
+                        return Err(MotivoReferencia::SemComodoNativo);
+                    };
+                    let nivel_filtro = contido.and_then(|c| nivel_de.get(&c).copied());
+                    comodo_por_geometria(comodos, niveis, nivel_filtro, pontos, *base_z)
+                        .ok_or(MotivoReferencia::SemComodoNativo)?
+                }
+            },
+            _ => return Err(MotivoReferencia::SemComodoNativo),
+        };
+        let comodo = &comodos[indice];
+        let nivel = &niveis[comodo.nivel];
+        let (espessura, base_z, contorno) = match geom {
+            Some((profundidade, base, pontos)) => {
                 let contorno_do_revestimento = if mesmo_contorno(&pontos, &comodo_contorno(comodo))
                 {
                     None
@@ -366,7 +391,7 @@ impl Contexto<'_> {
                     }
                     Some(regiao)
                 };
-                (x.profundidade, base, contorno_do_revestimento)
+                (profundidade, base, contorno_do_revestimento)
             }
             None => {
                 self.aviso(
@@ -382,10 +407,29 @@ impl Contexto<'_> {
         if altura.abs() > COORDENADA_MAXIMA {
             return Err(MotivoReferencia::CoordenadaForaDoLimite);
         }
+        let nome_mat = self
+            .nome_do_material(id)
+            .map(|m| m.trim().to_string())
+            .filter(|m| !m.is_empty());
+        let material = nome_mat.as_ref().map(|m_nome| {
+            let id_mat =
+                id_deterministico::<Material>(&format!("material#{}", m_nome.to_lowercase()));
+            materiais.entry(id_mat).or_insert_with(|| Material {
+                nome: m_nome.clone(),
+                codigo: String::new(),
+                revisao: 0,
+                codigos_externos: BTreeMap::new(),
+                tipo: TipoMaterial::Outro,
+                cor: None,
+                textura: None,
+                aparencia: None,
+            });
+            id_mat
+        });
         let acabamento = self
             .propriedade_texto(id, "Axiordos", "Acabamento")
             .map(str::to_string)
-            .or_else(|| self.nome_do_material(id))
+            .or_else(|| nome_mat.clone())
             .filter(|s| !s.trim().is_empty())
             .unwrap_or_else(|| {
                 if nome.trim().is_empty() {
@@ -414,7 +458,7 @@ impl Contexto<'_> {
                 Forro {
                     comodo: comodo.id,
                     acabamento,
-                    material: None,
+                    material,
                     altura,
                     espessura,
                     contorno,
@@ -430,7 +474,7 @@ impl Contexto<'_> {
                 Piso {
                     comodo: comodo.id,
                     acabamento,
-                    material: None,
+                    material,
                     espessura,
                     contorno,
                     fase,
@@ -460,4 +504,55 @@ impl Contexto<'_> {
 /// O contorno do cômodo, em pontos do plano (para comparar com o do revestimento).
 fn comodo_contorno(comodo: &ComodoLido) -> Vec<[f64; 2]> {
     comodo.comodo.contorno.iter().map(|p| [p.x, p.y]).collect()
+}
+
+fn ponto_no_poligono(x: f64, y: f64, poligono: &[modelo::PontoPlanta]) -> bool {
+    let n = poligono.len();
+    if n < 3 {
+        return false;
+    }
+    let mut dentro = false;
+    let mut j = n - 1;
+    for i in 0..n {
+        let pi = poligono[i];
+        let pj = poligono[j];
+        if ((pi.y > y) != (pj.y > y)) && (x < (pj.x - pi.x) * (y - pi.y) / (pj.y - pi.y) + pi.x) {
+            dentro = !dentro;
+        }
+        j = i;
+    }
+    dentro
+}
+
+fn comodo_por_geometria(
+    comodos: &[ComodoLido],
+    niveis: &[NivelLido],
+    nivel_filtro: Option<usize>,
+    pontos: &[[f64; 2]],
+    base_z: f64,
+) -> Option<usize> {
+    if pontos.is_empty() {
+        return None;
+    }
+    let cx = pontos.iter().map(|p| p[0]).sum::<f64>() / (pontos.len() as f64);
+    let cy = pontos.iter().map(|p| p[1]).sum::<f64>() / (pontos.len() as f64);
+    let mut melhor: Option<(f64, usize)> = None;
+    for (i, c) in comodos.iter().enumerate() {
+        if let Some(nf) = nivel_filtro
+            && c.nivel != nf
+        {
+            continue;
+        }
+        let elev = niveis[c.nivel].elevacao;
+        if base_z < elev - 50.0 || base_z > elev + c.pe_efetivo + 50.0 {
+            continue;
+        }
+        if ponto_no_poligono(cx, cy, &c.comodo.contorno) {
+            let dist = (base_z - elev).abs();
+            if melhor.is_none_or(|(d, _)| dist < d) {
+                melhor = Some((dist, i));
+            }
+        }
+    }
+    melhor.map(|(_, i)| i)
 }

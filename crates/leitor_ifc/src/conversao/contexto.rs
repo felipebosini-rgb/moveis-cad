@@ -53,6 +53,8 @@ pub(super) struct Relacoes {
     pub cobre: HashMap<u32, Vec<u32>>,
     /// Elemento → entidade do material associado.
     pub material: HashMap<u32, u32>,
+    /// Elemento → entidade de tipo associada (`IfcRelDefinesByType`).
+    pub tipo_do_elemento: HashMap<u32, u32>,
     /// Vãos citados por mais de uma parede (`IfcRelVoidsElement` deveria ser 1:1). Vão assim não é
     /// de nenhuma parede só: vai para referência (ver `ler_aberturas`).
     pub vaos_citados_por_mais_de_uma_parede: HashSet<u32>,
@@ -480,6 +482,16 @@ impl<'a> Contexto<'a> {
             {
                 for obj in e.get_refs(4).unwrap_or_default() {
                     rel.material.entry(obj).or_insert(material);
+                }
+            }
+        }
+        for id in self.ids_do_tipo("IFCRELDEFINESBYTYPE") {
+            self.conferir_tempo()?;
+            if let Some(e) = self.decodificar(id)
+                && let Some(tipo) = e.get_ref(5)
+            {
+                for obj in e.get_refs(4).unwrap_or_default() {
+                    rel.tipo_do_elemento.entry(obj).or_insert(tipo);
                 }
             }
         }

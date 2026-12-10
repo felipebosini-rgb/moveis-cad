@@ -17,8 +17,8 @@
 use std::collections::HashMap;
 
 use modelo::{
-    Abertura, Ambiente, Comodo, Forro, Id, Laje, Nivel, Objeto, ObjetoMalha, Parede, Pilar, Piso,
-    Recurso, Tx, Viga,
+    Abertura, Ambiente, Comodo, Forro, Id, Laje, Material, Nivel, Objeto, ObjetoMalha, Parede,
+    Pilar, Piso, Recurso, Tx, Viga,
 };
 
 use super::reimportacao::{
@@ -38,6 +38,7 @@ struct Mapas {
     ambientes: HashMap<Id<Ambiente>, Id<Ambiente>>,
     comodos: HashMap<Id<Comodo>, Id<Comodo>>,
     paredes: HashMap<Id<Parede>, Id<Parede>>,
+    materiais: HashMap<Id<Material>, Id<Material>>,
 }
 
 /// Um Id escolhido para um objeto: o do arquivo, ou um novo (com aviso) se ele já existe.
@@ -204,10 +205,35 @@ impl Conversao {
             resumo.aberturas += 1;
         }
 
+        for (id, mat) in &self.materiais {
+            if tx.obter(*id).is_some() {
+                mapas.materiais.insert(*id, *id);
+                continue;
+            }
+            let existente = tx
+                .projeto()
+                .materiais()
+                .iter()
+                .find(|(_, outro)| outro.nome.eq_ignore_ascii_case(&mat.nome))
+                .map(|(m_id, _)| m_id);
+            let destino = match existente {
+                Some(m_id) => m_id,
+                None => {
+                    tx.inserir_com_id(*id, mat.clone())?;
+                    resumo.materiais += 1;
+                    *id
+                }
+            };
+            mapas.materiais.insert(*id, destino);
+        }
+
         for (id, piso) in &self.pisos {
             let novo = escolher(tx, reimportar, *id, None, &mut resumo);
             let mut p: Piso = piso.clone();
             p.comodo = mapas.comodos.get(&p.comodo).copied().unwrap_or(p.comodo);
+            p.material = p
+                .material
+                .map(|m| mapas.materiais.get(&m).copied().unwrap_or(m));
             gravar(
                 tx,
                 novo,
@@ -228,6 +254,9 @@ impl Conversao {
             let novo = escolher(tx, reimportar, *id, None, &mut resumo);
             let mut f: Forro = forro.clone();
             f.comodo = mapas.comodos.get(&f.comodo).copied().unwrap_or(f.comodo);
+            f.material = f
+                .material
+                .map(|m| mapas.materiais.get(&m).copied().unwrap_or(m));
             gravar(
                 tx,
                 novo,

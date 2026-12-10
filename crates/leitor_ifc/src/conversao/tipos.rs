@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use modelo::{
-    Abertura, Ambiente, Comodo, Forro, Id, Laje, Nivel, ObjetoMalha, Parede, Pilar, Piso,
+    Abertura, Ambiente, Comodo, Forro, Id, Laje, Material, Nivel, ObjetoMalha, Parede, Pilar, Piso,
     Transformacao, Viga,
 };
 
@@ -323,6 +323,8 @@ pub struct Conversao {
     pub paredes: Vec<(Id<Parede>, Parede)>,
     /// Portas, janelas e vãos.
     pub aberturas: Vec<(Id<Abertura>, Abertura)>,
+    /// Materiais lidos de revestimentos (pisos e forros).
+    pub materiais: Vec<(Id<Material>, Material)>,
     /// Pisos.
     pub pisos: Vec<(Id<Piso>, Piso)>,
     /// Forros.
@@ -372,6 +374,7 @@ pub struct ResumoAplicacao {
     pub comodos: usize,
     pub paredes: usize,
     pub aberturas: usize,
+    pub materiais: usize,
     pub pisos: usize,
     pub forros: usize,
     pub pilares: usize,

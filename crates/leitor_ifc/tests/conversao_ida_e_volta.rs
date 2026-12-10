@@ -207,8 +207,9 @@ fn campos_que_nao_voltam_estao_listados_no_relatorio() {
         c.avisos.iter().any(|a| a.codigo == "IR008"),
         "o forro de espessura zero, sem corpo, gera aviso IR008"
     );
-    assert!(c.pisos.iter().all(|(_, p)| p.material.is_none()));
+    assert!(c.pisos.iter().any(|(_, p)| p.material.is_some()));
     assert!(c.forros.iter().all(|(_, f)| f.material.is_none()));
+    assert!(!c.materiais.is_empty());
 }
 
 #[test]

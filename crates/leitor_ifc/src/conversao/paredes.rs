@@ -14,7 +14,8 @@ use std::collections::{HashMap, HashSet};
 
 use ifc_lite_core::DecodedEntity;
 use modelo::{
-    Abertura, COORDENADA_MAXIMA, Fase, Id, LadoReferencia, Parede, PontoPlanta, TipoAbertura,
+    Abertura, COORDENADA_MAXIMA, Fase, Id, LadoPorta, LadoReferencia, Parede, PontoPlanta,
+    SentidoAbertura, TipoAbertura,
 };
 
 use super::contexto::{Contexto, Desfecho, TIPOS_JANELA, TIPOS_PAREDE, TIPOS_PORTA, TIPOS_VAO};
@@ -85,6 +86,7 @@ pub(super) struct AberturaLida {
     pub largura: f64,
     pub altura: f64,
     pub peitoril: f64,
+    pub sentido: Option<SentidoAbertura>,
     pub fase: Option<Fase>,
 }
 
@@ -265,84 +267,43 @@ impl Contexto<'_> {
     ) -> Result<(f64, f64, f64, f64), MotivoReferencia> {
         let placement_id = e.get_ref(5).ok_or(MotivoReferencia::PlacementAusente)?;
         let m = self.placement_do_mundo(placement_id)?;
-        let item = self.item_do_corpo(e)?;
-        let extrusao = self.extrusao_livre(item)?;
-        let dir_mundo = m.girar(extrusao.direcao);
-        if !e_vertical_unitario(dir_mundo) {
-            // Extrusão ao longo da espessura (normal da parede, como o Revit grava os vãos): a
-            // planta do vão sai do perfil no plano (s, z) da parede. Qualquer outra direção é
-            // inclinada.
-            let ao_longo_da_espessura = dir_mundo[2].abs() <= TOLERANCIA_ANGULAR
-                && (dir_mundo[0] * parede.u[0] + dir_mundo[1] * parede.u[1]).abs()
-                    <= TOLERANCIA_ANGULAR;
-            if ao_longo_da_espessura {
-                return vao_na_espessura(&m, &extrusao, parede);
-            }
-            return Err(MotivoReferencia::ExtrusaoInclinada);
+        let itens = self
+            .itens_da_representacao(e, "Body")?
+            .ok_or(MotivoReferencia::SemRepresentacaoDeCorpo)?;
+        if itens.is_empty() {
+            return Err(MotivoReferencia::SemRepresentacaoDeCorpo);
         }
-        if !m.e_vertical() {
-            return Err(MotivoReferencia::PlacementInclinado);
-        }
-        if !e_vertical_unitario(extrusao.normal_do_perfil) {
-            return Err(MotivoReferencia::PlanoDoPerfilInclinado);
-        }
-        let r = retangulo_alinhado(&extrusao.pontos)?;
-        // Cantos da planta da abertura, no sistema (s, n) da parede: s ao longo do eixo a partir do
-        // início, n ao longo da normal à esquerda.
-        let nl = [-parede.u[1], parede.u[0]];
-        let cantos = [(r.x0, r.y0), (r.x1, r.y0), (r.x1, r.y1), (r.x0, r.y1)];
-        let mut sn: Vec<(f64, f64)> = Vec::with_capacity(4);
-        for (x, y) in cantos {
-            let p = plano(&m, [x, y, 0.0]);
-            let d = [p[0] - parede.inicio[0], p[1] - parede.inicio[1]];
-            sn.push((
-                d[0] * parede.u[0] + d[1] * parede.u[1],
-                d[0] * nl[0] + d[1] * nl[1],
-            ));
-        }
-        let s0 = sn.iter().map(|c| c.0).fold(f64::INFINITY, f64::min);
-        let s1 = sn.iter().map(|c| c.0).fold(f64::NEG_INFINITY, f64::max);
-        let n0 = sn.iter().map(|c| c.1).fold(f64::INFINITY, f64::min);
-        let n1 = sn.iter().map(|c| c.1).fold(f64::NEG_INFINITY, f64::max);
-        let mut ocupados = [false; 4];
-        for (s, n) in &sn {
-            let cs = if proximo(*s, s0) {
-                0
-            } else if proximo(*s, s1) {
-                1
-            } else {
-                return Err(MotivoReferencia::AberturaNaoAlinhada);
-            };
-            let cn = if proximo(*n, n0) {
-                0
-            } else if proximo(*n, n1) {
-                1
-            } else {
-                return Err(MotivoReferencia::AberturaNaoAlinhada);
-            };
-            let canto = cn * 2 + cs;
-            if ocupados[canto] {
-                return Err(MotivoReferencia::AberturaNaoAlinhada);
-            }
-            ocupados[canto] = true;
+        let mut s0_uni = f64::INFINITY;
+        let mut s1_uni = f64::NEG_INFINITY;
+        let mut n0_uni = f64::INFINITY;
+        let mut n1_uni = f64::NEG_INFINITY;
+        let mut z0_uni = f64::INFINITY;
+        let mut z1_uni = f64::NEG_INFINITY;
+        for item in itens {
+            let extrusao = self.extrusao_livre(item)?;
+            let (s0, s1, n0, n1, z0, z1) = caixa_da_extrusao_do_vao(&m, &extrusao, parede)?;
+            s0_uni = s0_uni.min(s0);
+            s1_uni = s1_uni.max(s1);
+            n0_uni = n0_uni.min(n0);
+            n1_uni = n1_uni.max(n1);
+            z0_uni = z0_uni.min(z0);
+            z1_uni = z1_uni.max(z1);
         }
         // Dentro da espessura da parede (com tolerância): senão a abertura não está nesta parede.
-        if n1 < parede.lo - TOLERANCIA_MM || n0 > parede.hi + TOLERANCIA_MM {
+        if n1_uni < parede.lo - TOLERANCIA_MM || n0_uni > parede.hi + TOLERANCIA_MM {
             return Err(MotivoReferencia::AberturaSaiDaParede);
         }
         // Tem de atravessar a espessura inteira: um recesso não é furo passante.
-        if n0 > parede.lo + TOLERANCIA_MM || n1 < parede.hi - TOLERANCIA_MM {
+        if n0_uni > parede.lo + TOLERANCIA_MM || n1_uni < parede.hi - TOLERANCIA_MM {
             return Err(MotivoReferencia::VaoNaoAtravessa);
         }
-        let base = cota_no_mundo(&m, extrusao.z).min(cota_no_mundo(&m, extrusao.z_topo()));
-        let topo = cota_no_mundo(&m, extrusao.z).max(cota_no_mundo(&m, extrusao.z_topo()));
-        let largura = s1 - s0;
-        let altura = topo - base;
+        let largura = s1_uni - s0_uni;
+        let altura = z1_uni - z0_uni;
         if !(largura > 0.0 && altura > 0.0) {
             return Err(MotivoReferencia::DimensaoNula);
         }
-        let posicao = s0;
-        let peitoril = base - parede.base_z;
+        let posicao = s0_uni;
+        let peitoril = z0_uni - parede.base_z;
         let sai = posicao < -TOLERANCIA_ABERTURA_MM
             || posicao + largura > parede.comprimento + TOLERANCIA_ABERTURA_MM
             || peitoril < -TOLERANCIA_ABERTURA_MM
@@ -671,7 +632,11 @@ impl Contexto<'_> {
                         Some(&nome_do_objeto),
                     );
                     let fase = self.fase_do_elemento(preenchedor.unwrap_or(id));
-                    if matches!(tipo_vao, TipoAbertura::Porta | TipoAbertura::Janela) {
+                    let sentido =
+                        preenchedor.and_then(|p| self.ler_sentido_abertura(p, &parede.geo));
+                    if sentido.is_none()
+                        && matches!(tipo_vao, TipoAbertura::Porta | TipoAbertura::Janela)
+                    {
                         self.aviso(
                             "IR006",
                             Some(&guid_do_objeto),
@@ -694,6 +659,7 @@ impl Contexto<'_> {
                         largura,
                         altura,
                         peitoril,
+                        sentido,
                         fase,
                     });
                 }
@@ -914,14 +880,128 @@ impl Contexto<'_> {
     }
 }
 
-/// Vão extrudado ao longo da espessura da parede (a direção da extrusão é a normal da parede): a
-/// planta do vão é o retângulo (s, z) do perfil, e a espessura é o trecho em n. Devolve a mesma
-/// tupla de `ler_geometria_da_abertura`: (posição, largura, altura, peitoril).
-fn vao_na_espessura(
+impl Contexto<'_> {
+    fn ler_sentido_abertura(
+        &mut self,
+        preenchedor: u32,
+        parede: &ParedeGeo,
+    ) -> Option<SentidoAbertura> {
+        let e = self.decodificar(preenchedor)?;
+        let mut op = e
+            .get(11)
+            .and_then(|v| v.as_enum())
+            .or_else(|| e.get(10).and_then(|v| v.as_enum()))
+            .map(str::to_ascii_uppercase);
+        if op.is_none()
+            && let Some(tipo_id) = self.relacoes.tipo_do_elemento.get(&preenchedor).copied()
+            && let Some(et) = self.decodificar(tipo_id)
+        {
+            let tipo_nome = self.tipo_de(tipo_id).unwrap_or_default();
+            let idx = if tipo_nome.ends_with("STYLE") { 8 } else { 10 };
+            op = et
+                .get(idx)
+                .and_then(|v| v.as_enum())
+                .map(str::to_ascii_uppercase);
+        }
+        let dobradica = match op.as_deref()? {
+            "SINGLE_SWING_LEFT" | "DOUBLE_DOOR_SINGLE_SWING" | "SLIDING_TO_LEFT" => {
+                LadoPorta::Esquerda
+            }
+            "SINGLE_SWING_RIGHT" | "SLIDING_TO_RIGHT" => LadoPorta::Direita,
+            _ => return None,
+        };
+        let abre_para_referencia = if let Some(pl) = e.get_ref(5)
+            && let Ok(m) = self.placement_do_mundo(pl)
+        {
+            let y_mundo = m.girar([0.0, 1.0, 0.0]);
+            let nl = [-parede.u[1], parede.u[0]];
+            let nl_ref = if parede.lado == LadoReferencia::Direito {
+                [-nl[0], -nl[1]]
+            } else {
+                nl
+            };
+            y_mundo[0] * nl_ref[0] + y_mundo[1] * nl_ref[1] >= 0.0
+        } else {
+            true
+        };
+        Some(SentidoAbertura {
+            dobradica,
+            abre_para_referencia,
+        })
+    }
+}
+
+fn caixa_da_extrusao_do_vao(
     m: &Transformacao,
     extrusao: &Extrusao,
     parede: &ParedeGeo,
-) -> Result<(f64, f64, f64, f64), MotivoReferencia> {
+) -> Result<(f64, f64, f64, f64, f64, f64), MotivoReferencia> {
+    let dir_mundo = m.girar(extrusao.direcao);
+    if !e_vertical_unitario(dir_mundo) {
+        let ao_longo_da_espessura = dir_mundo[2].abs() <= TOLERANCIA_ANGULAR
+            && (dir_mundo[0] * parede.u[0] + dir_mundo[1] * parede.u[1]).abs()
+                <= TOLERANCIA_ANGULAR;
+        if ao_longo_da_espessura {
+            return caixa_vao_na_espessura(m, extrusao, parede);
+        }
+        return Err(MotivoReferencia::ExtrusaoInclinada);
+    }
+    if !m.e_vertical() {
+        return Err(MotivoReferencia::PlacementInclinado);
+    }
+    if !e_vertical_unitario(extrusao.normal_do_perfil) {
+        return Err(MotivoReferencia::PlanoDoPerfilInclinado);
+    }
+    let r = retangulo_alinhado(&extrusao.pontos)?;
+    let nl = [-parede.u[1], parede.u[0]];
+    let cantos = [(r.x0, r.y0), (r.x1, r.y0), (r.x1, r.y1), (r.x0, r.y1)];
+    let mut sn: Vec<(f64, f64)> = Vec::with_capacity(4);
+    for (x, y) in cantos {
+        let p = plano(m, [x, y, 0.0]);
+        let d = [p[0] - parede.inicio[0], p[1] - parede.inicio[1]];
+        sn.push((
+            d[0] * parede.u[0] + d[1] * parede.u[1],
+            d[0] * nl[0] + d[1] * nl[1],
+        ));
+    }
+    let s0 = sn.iter().map(|c| c.0).fold(f64::INFINITY, f64::min);
+    let s1 = sn.iter().map(|c| c.0).fold(f64::NEG_INFINITY, f64::max);
+    let n0 = sn.iter().map(|c| c.1).fold(f64::INFINITY, f64::min);
+    let n1 = sn.iter().map(|c| c.1).fold(f64::NEG_INFINITY, f64::max);
+    let mut ocupados = [false; 4];
+    for (s, n) in &sn {
+        let cs = if proximo(*s, s0) {
+            0
+        } else if proximo(*s, s1) {
+            1
+        } else {
+            return Err(MotivoReferencia::AberturaNaoAlinhada);
+        };
+        let cn = if proximo(*n, n0) {
+            0
+        } else if proximo(*n, n1) {
+            1
+        } else {
+            return Err(MotivoReferencia::AberturaNaoAlinhada);
+        };
+        let canto = cn * 2 + cs;
+        if ocupados[canto] {
+            return Err(MotivoReferencia::AberturaNaoAlinhada);
+        }
+        ocupados[canto] = true;
+    }
+    let base = cota_no_mundo(m, extrusao.z).min(cota_no_mundo(m, extrusao.z_topo()));
+    let topo = cota_no_mundo(m, extrusao.z).max(cota_no_mundo(m, extrusao.z_topo()));
+    Ok((s0, s1, n0, n1, base, topo))
+}
+
+/// Vão extrudado ao longo da espessura da parede (a direção da extrusão é a normal da parede): a
+/// planta do vão é o retângulo (s, z) do perfil, e a espessura é o trecho em n.
+fn caixa_vao_na_espessura(
+    m: &Transformacao,
+    extrusao: &Extrusao,
+    parede: &ParedeGeo,
+) -> Result<(f64, f64, f64, f64, f64, f64), MotivoReferencia> {
     if extrusao.pontos.len() != 4 {
         return Err(MotivoReferencia::PerfilNaoRetangular);
     }
@@ -972,26 +1052,7 @@ fn vao_na_espessura(
         }
         ocupados[canto] = true;
     }
-    let largura = s1 - s0;
-    let altura = z1 - z0;
-    if !(largura > 0.0 && altura > 0.0) {
-        return Err(MotivoReferencia::DimensaoNula);
-    }
-    if n1 < parede.lo - TOLERANCIA_MM || n0 > parede.hi + TOLERANCIA_MM {
-        return Err(MotivoReferencia::AberturaSaiDaParede);
-    }
-    if n0 > parede.lo + TOLERANCIA_MM || n1 < parede.hi - TOLERANCIA_MM {
-        return Err(MotivoReferencia::VaoNaoAtravessa);
-    }
-    let peitoril = z0 - parede.base_z;
-    let sai = s0 < -TOLERANCIA_ABERTURA_MM
-        || s0 + largura > parede.comprimento + TOLERANCIA_ABERTURA_MM
-        || peitoril < -TOLERANCIA_ABERTURA_MM
-        || peitoril + altura > parede.altura + TOLERANCIA_ABERTURA_MM;
-    if sai {
-        return Err(MotivoReferencia::AberturaSaiDaParede);
-    }
-    prender_no_vao(parede, (s0, largura, altura, peitoril))
+    Ok((s0, s1, n0, n1, z0, z1))
 }
 
 /// Prende a medida do vão à faixa do modelo depois da tolerância de 0,1 mm: posição e peitoril não

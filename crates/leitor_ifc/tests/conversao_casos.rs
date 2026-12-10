@@ -790,3 +790,121 @@ fn pilar_viga_e_laje_fazem_ida_e_volta_pelo_ifc() {
 
     comum::aplicar_e_validar("estruturais-ida-e-volta", &conv).unwrap();
 }
+
+#[test]
+fn revestimento_sem_relacao_associa_por_geometria_e_cria_material() {
+    let ifc = [
+        "ISO-10303-21;",
+        "HEADER;",
+        "FILE_DESCRIPTION(('ViewDefinition [CoordinationView]'),'2;1');",
+        "FILE_NAME('m.ifc','2026-12-10T00:00:00',('a'),('o'),'x','x','');",
+        "FILE_SCHEMA(('IFC4'));",
+        "ENDSEC;",
+        "DATA;",
+        "#1=IFCPROJECT('0000000000000000000001',$,'P',$,$,$,$,(#2),#3);",
+        "#2=IFCGEOMETRICREPRESENTATIONCONTEXT($,'Model',3,1.E-5,#4,$);",
+        "#3=IFCUNITASSIGNMENT((#5));",
+        "#4=IFCAXIS2PLACEMENT3D(#6,$,$);",
+        "#5=IFCSIUNIT(*,.LENGTHUNIT.,.MILLI.,.METRE.);",
+        "#6=IFCCARTESIANPOINT((0.,0.,0.));",
+        "#7=IFCAXIS2PLACEMENT3D(#6,#8,#9);",
+        "#8=IFCDIRECTION((0.,0.,1.));",
+        "#9=IFCDIRECTION((1.,0.,0.));",
+        "#10=IFCBUILDINGSTOREY('0000000000000000000010',$,'Terreo',$,$,#11,$,$,.ELEMENT.,0.);",
+        "#11=IFCLOCALPLACEMENT($,#7);",
+        "#12=IFCSPACE('0000000000000000000012',$,'Sala',$,$,#13,#14,$,.ELEMENT.,.INTERNAL.,$);",
+        "#13=IFCLOCALPLACEMENT(#11,#7);",
+        "#14=IFCPRODUCTDEFINITIONSHAPE($,$,(#15));",
+        "#15=IFCSHAPEREPRESENTATION(#2,'Body','SweptSolid',(#16));",
+        "#16=IFCEXTRUDEDAREASOLID(#17,#7,#8,3000.);",
+        "#17=IFCRECTANGLEPROFILEDEF(.AREA.,$,#18,4000.,4000.);",
+        "#18=IFCAXIS2PLACEMENT2D(#19,$);",
+        "#19=IFCCARTESIANPOINT((2000.,2000.));",
+        "#20=IFCRELAGGREGATES('0000000000000000000020',$,$,$,#10,(#12));",
+        "#30=IFCCOVERING('0000000000000000000030',$,'Piso Sala',$,$,#31,#32,$,.FLOORING.);",
+        "#31=IFCLOCALPLACEMENT(#11,#7);",
+        "#32=IFCPRODUCTDEFINITIONSHAPE($,$,(#33));",
+        "#33=IFCSHAPEREPRESENTATION(#2,'Body','SweptSolid',(#34));",
+        "#34=IFCEXTRUDEDAREASOLID(#35,#7,#8,20.);",
+        "#35=IFCRECTANGLEPROFILEDEF(.AREA.,$,#18,4000.,4000.);",
+        "#36=IFCRELCONTAINEDINSPATIALSTRUCTURE('0000000000000000000036',$,$,$,(#30),#10);",
+        "#37=IFCMATERIAL('Porcelanato Cinza',$,$);",
+        "#38=IFCRELASSOCIATESMATERIAL('0000000000000000000038',$,$,$,(#30),#37);",
+        "ENDSEC;",
+        "END-ISO-10303-21;",
+    ]
+    .join("\n");
+    let c = converter_texto(ifc, &opcoes_conversao());
+    assert_eq!(c.comodos.len(), 1);
+    assert_eq!(c.pisos.len(), 1);
+    assert_eq!(c.materiais.len(), 1);
+    assert_eq!(c.materiais[0].1.nome, "Porcelanato Cinza");
+    assert_eq!(c.pisos[0].1.material, Some(c.materiais[0].0));
+    assert_eq!(c.pisos[0].1.comodo, c.comodos[0].0);
+}
+
+#[test]
+fn porta_com_operation_type_le_sentido_e_vao_com_dois_itens_vira_nativo() {
+    let ifc = [
+        "ISO-10303-21;",
+        "HEADER;",
+        "FILE_DESCRIPTION(('ViewDefinition [CoordinationView]'),'2;1');",
+        "FILE_NAME('p.ifc','2026-12-10T00:00:00',('a'),('o'),'x','x','');",
+        "FILE_SCHEMA(('IFC4'));",
+        "ENDSEC;",
+        "DATA;",
+        "#1=IFCPROJECT('0000000000000000000001',$,'P',$,$,$,$,(#2),#3);",
+        "#2=IFCGEOMETRICREPRESENTATIONCONTEXT($,'Model',3,1.E-5,#4,$);",
+        "#3=IFCUNITASSIGNMENT((#5));",
+        "#4=IFCAXIS2PLACEMENT3D(#6,$,$);",
+        "#5=IFCSIUNIT(*,.LENGTHUNIT.,.MILLI.,.METRE.);",
+        "#6=IFCCARTESIANPOINT((0.,0.,0.));",
+        "#7=IFCAXIS2PLACEMENT3D(#6,#8,#9);",
+        "#8=IFCDIRECTION((0.,0.,1.));",
+        "#9=IFCDIRECTION((1.,0.,0.));",
+        "#10=IFCBUILDINGSTOREY('0000000000000000000010',$,'Terreo',$,$,#11,$,$,.ELEMENT.,0.);",
+        "#11=IFCLOCALPLACEMENT($,#7);",
+        "#20=IFCWALLSTANDARDCASE('0000000000000000000020',$,'P1',$,$,#21,#22,$,.STANDARD.);",
+        "#21=IFCLOCALPLACEMENT(#11,#7);",
+        "#22=IFCPRODUCTDEFINITIONSHAPE($,$,(#23));",
+        "#23=IFCSHAPEREPRESENTATION(#2,'Body','SweptSolid',(#24));",
+        "#24=IFCEXTRUDEDAREASOLID(#25,#7,#8,3000.);",
+        "#25=IFCRECTANGLEPROFILEDEF(.AREA.,$,#26,4000.,200.);",
+        "#26=IFCAXIS2PLACEMENT2D(#27,$);",
+        "#27=IFCCARTESIANPOINT((2000.,0.));",
+        "#28=IFCRELCONTAINEDINSPATIALSTRUCTURE('0000000000000000000028',$,$,$,(#20),#10);",
+        "#30=IFCOPENINGELEMENT('0000000000000000000030',$,'V1',$,$,#31,#32,$,.OPENING.);",
+        "#31=IFCLOCALPLACEMENT(#21,#7);",
+        "#32=IFCPRODUCTDEFINITIONSHAPE($,$,(#33));",
+        "#33=IFCSHAPEREPRESENTATION(#2,'Body','SweptSolid',(#34,#35));",
+        "#34=IFCEXTRUDEDAREASOLID(#36,#7,#8,1050.);",
+        "#35=IFCEXTRUDEDAREASOLID(#37,#38,#8,1050.);",
+        "#36=IFCRECTANGLEPROFILEDEF(.AREA.,$,#39,800.,220.);",
+        "#37=IFCRECTANGLEPROFILEDEF(.AREA.,$,#39,800.,220.);",
+        "#38=IFCAXIS2PLACEMENT3D(#40,#8,#9);",
+        "#39=IFCAXIS2PLACEMENT2D(#41,$);",
+        "#40=IFCCARTESIANPOINT((0.,0.,1050.));",
+        "#41=IFCCARTESIANPOINT((1400.,0.));",
+        "#42=IFCRELVOIDSELEMENT('0000000000000000000042',$,$,$,#20,#30);",
+        "#50=IFCDOOR('0000000000000000000050',$,'Porta 1',$,$,#51,$,$,2100.,800.,.DOOR.,.SINGLE_SWING_LEFT.,$);",
+        "#51=IFCLOCALPLACEMENT(#31,#7);",
+        "#52=IFCRELFILLSELEMENT('0000000000000000000052',$,$,$,#30,#50);",
+        "ENDSEC;",
+        "END-ISO-10303-21;",
+    ]
+    .join("\n");
+    let c = converter_texto(ifc, &opcoes_conversao());
+    assert_eq!(c.paredes.len(), 1);
+    assert_eq!(c.aberturas.len(), 1);
+    let ab = &c.aberturas[0].1;
+    assert!((ab.altura - 2100.0).abs() < 1e-6);
+    assert!((ab.largura - 800.0).abs() < 1e-6);
+    assert_eq!(
+        ab.sentido,
+        Some(modelo::SentidoAbertura {
+            dobradica: modelo::LadoPorta::Esquerda,
+            abre_para_referencia: true,
+        })
+    );
+    assert!(!c.avisos.iter().any(|a| a.codigo == "IR006"));
+}

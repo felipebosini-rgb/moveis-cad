@@ -48,9 +48,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Instant;
 
-use modelo::{
-    Abertura, Ambiente, Comodo, Fase, Forro, Id, Nivel, Parede, Piso, PontoPlanta, SentidoAbertura,
-};
+use modelo::{Abertura, Ambiente, Comodo, Fase, Forro, Id, Nivel, Parede, Piso, PontoPlanta};
 
 use crate::erro::Erro;
 use crate::{Controle, Leitura, Opcoes, executar_protegido, ler_arquivo, ler_bytes};
@@ -147,7 +145,8 @@ fn converter_no_texto(
         .enumerate()
         .map(|(i, c)| (c.express, i))
         .collect();
-    let revestimentos = cx.ler_revestimentos(&niveis, &comodos, &comodo_de)?;
+    let (revestimentos, materiais) =
+        cx.ler_revestimentos(&niveis, &nivel_de, &comodos, &comodo_de)?;
     let pilares = cx.ler_pilares(&niveis, &nivel_de)?;
     let vigas = cx.ler_vigas(&niveis, &nivel_de)?;
     let lajes = cx.ler_lajes(&niveis, &nivel_de)?;
@@ -296,7 +295,7 @@ fn converter_no_texto(
                     largura: a.largura,
                     altura: a.altura,
                     peitoril: a.peitoril,
-                    sentido: None::<SentidoAbertura>,
+                    sentido: a.sentido,
                     fase: a.fase.unwrap_or(Fase::Existente),
                     etiquetas: Vec::new(),
                 },
@@ -353,6 +352,7 @@ fn converter_no_texto(
         comodos: comodos_saida,
         paredes: paredes_saida,
         aberturas,
+        materiais,
         pisos,
         forros,
         pilares,
@@ -377,6 +377,7 @@ fn vazia(inicio: Instant, avisos: Vec<Aviso>) -> Conversao {
         comodos: Vec::new(),
         paredes: Vec::new(),
         aberturas: Vec::new(),
+        materiais: Vec::new(),
         pisos: Vec::new(),
         forros: Vec::new(),
         pilares: Vec::new(),

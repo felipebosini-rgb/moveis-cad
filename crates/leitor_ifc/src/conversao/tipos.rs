@@ -1,0 +1,276 @@
+//! Tipos públicos da conversão: opções, avisos, motivos de referência, relatório e o resultado.
+//! Nenhum tipo da `ifc-lite` aparece aqui: a API só fala a linguagem do programa.
+
+use std::collections::BTreeMap;
+use std::fmt;
+use std::time::Duration;
+
+use modelo::{Abertura, Ambiente, Comodo, Forro, Id, Nivel, Parede, Piso};
+
+use crate::opcoes::PROFUNDIDADE_MAXIMA_REFERENCIAS;
+
+/// Pontos de uma polilinha de contorno (cômodo, cobertura, perfil): o teto do modelo.
+pub const PONTOS_MAXIMOS_POLILINHA: usize = modelo::MAX_PONTOS_CONTORNO;
+/// Aberturas por parede até as quais a parede pode ser nativa: 256, o mesmo teto por hospedeiro
+/// da geometria (`Opcoes::aberturas_maximas_por_hospedeiro`).
+pub const ABERTURAS_MAXIMAS_POR_PAREDE: usize = 256;
+/// Pé-direito dado ao último pavimento quando o arquivo não diz qual é: 2.800 mm (aviso IR003).
+pub const PE_DIREITO_DO_ULTIMO_NIVEL_MM: f64 = 2800.0;
+/// Tempo máximo padrão da conversão, o mesmo da leitura.
+pub const TEMPO_MAXIMO_CONVERSAO: Duration = crate::opcoes::TEMPO_MAXIMO;
+
+/// Opções da conversão. O padrão traz os limites do produto.
+///
+/// Os limites de entidades e de tamanho já foram conferidos pela leitura (`ler_arquivo`); a
+/// conversão só mede o que é dela (placements, polilinhas, aberturas por parede).
+#[derive(Debug, Clone, PartialEq)]
+pub struct OpcoesConversao {
+    /// Tempo máximo da conversão, depois que o texto está na memória. Passado disso, a
+    /// conversão para no próximo elemento e devolve `Erro::TempoEsgotado`.
+    pub tempo_maximo: Duration,
+    /// Quantas leituras e conversões podem estar ativas ao mesmo tempo (a mesma vaga da leitura).
+    pub leituras_simultaneas_maximas: usize,
+    /// Níveis de referência encadeada de placements (`IfcLocalPlacement` dentro de outro).
+    /// Passado disso, o elemento vai para referência com motivo `PlacementProfundo`.
+    pub profundidade_maxima_placement: u32,
+    /// Pontos de uma polilinha de perfil ou de contorno. Passado disso, o elemento vai para
+    /// referência.
+    pub pontos_maximos_polilinha: usize,
+    /// Aberturas de uma parede. Passado disso, a parede inteira vai para referência (aviso
+    /// IR014), porque as aberturas não cabem no conjunto nativo sem conferência.
+    pub aberturas_maximas_por_parede: usize,
+}
+
+impl Default for OpcoesConversao {
+    fn default() -> Self {
+        Self {
+            tempo_maximo: TEMPO_MAXIMO_CONVERSAO,
+            leituras_simultaneas_maximas: crate::opcoes::LEITURAS_SIMULTANEAS_MAXIMAS,
+            profundidade_maxima_placement: PROFUNDIDADE_MAXIMA_REFERENCIAS,
+            pontos_maximos_polilinha: PONTOS_MAXIMOS_POLILINHA,
+            aberturas_maximas_por_parede: ABERTURAS_MAXIMAS_POR_PAREDE,
+        }
+    }
+}
+
+/// Um aviso da conversão: código (`IR001`...), o objeto (GlobalId e nome, quando há) e o texto em
+/// português. Avisos nunca bloqueiam: só o arquivo inválido bloqueia (via `Erro`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AvisoIfc {
+    /// Código do aviso (tabela em `docs/leitor-ifc-conversao.md`).
+    pub codigo: &'static str,
+    /// GlobalId do objeto do arquivo, quando o aviso é sobre um objeto.
+    pub global_id: Option<String>,
+    /// Nome do objeto, quando há.
+    pub nome: Option<String>,
+    /// Texto em português, para o log e para a tela.
+    pub texto: String,
+}
+
+/// Por que um elemento não virou objeto nativo. Ele segue para `pendentes_de_referencia`, e no
+/// PR 3 vira malha. Nada some calado: cada motivo tem texto.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MotivoReferencia {
+    /// A representação de corpo tem mais de um item.
+    VariosItensNoCorpo,
+    /// O elemento tem representação, mas nenhuma de corpo (`Body`).
+    SemRepresentacaoDeCorpo,
+    /// O corpo é um resultado booleano (corte, vazio) que o conversor não desfaz.
+    ItemBooleano,
+    /// O corpo é um item mapeado (`IfcMappedItem`, um tipo reutilizado).
+    ItemMapeado,
+    /// Item do corpo que não é extrusão (o tipo dele está no motivo).
+    GeometriaNaoSuportada(String),
+    /// Perfil de tipo que o conversor não lê (o tipo dele está no motivo).
+    PerfilNaoSuportado(String),
+    /// A direção de extrusão não é vertical no mundo.
+    ExtrusaoInclinada,
+    /// O plano do perfil não é horizontal no mundo.
+    PlanoDoPerfilInclinado,
+    /// O perfil não é um retângulo (em L, triângulo, arco...).
+    PerfilNaoRetangular,
+    /// O retângulo existe, mas gira em relação ao placement do elemento (a parede não tem um eixo
+    /// alinhado ao X do placement).
+    RetanguloGiradoNoPlacement,
+    /// O placement do elemento tem eixo X ou Z fora da horizontal ou da vertical.
+    PlacementInclinado,
+    /// O elemento não tem placement.
+    PlacementAusente,
+    /// A cadeia de placements passa de `profundidade_maxima_placement` níveis.
+    PlacementProfundo,
+    /// A cadeia de placements volta sobre si mesma.
+    PlacementCiclico,
+    /// A base da parede não está no piso do pavimento (mais de 1 mm).
+    BaseForaDoPisoDoNivel,
+    /// Comprimento, espessura, altura ou profundidade não positivos.
+    DimensaoNula,
+    /// A polilinha tem mais pontos que o limite.
+    PolilinhaComPontosDemais,
+    /// O contorno não é um polígono simples (o texto do motivo diz qual defeito).
+    ContornoNaoSimples(String),
+    /// Uma coordenada passa de 1.000 km (`COORDENADA_MAXIMA`).
+    CoordenadaForaDoLimite,
+    /// Um número do arquivo não é finito (NaN ou infinito).
+    ValorNaoFinito,
+    /// O elemento não está em nenhum pavimento do arquivo.
+    SemPavimento,
+    /// A parede tem mais aberturas que `aberturas_maximas_por_parede`.
+    AberturasDemaisNaParede,
+    /// A abertura está numa parede que não virou nativa.
+    ParedeHospedeiraNaoNativa,
+    /// A abertura sai da parede (posição, largura, altura ou peitoril fora do vão).
+    AberturaSaiDaParede,
+    /// A abertura não tem a direção da parede (não é um retângulo alinhado ao eixo).
+    AberturaNaoAlinhada,
+    /// O elemento que preenche o vão não é porta nem janela (o tipo dele está no motivo).
+    PreenchimentoDeOutroTipo(String),
+    /// O vão tem mais de um preenchimento: só o primeiro vira porta ou janela.
+    PreenchimentoExtra,
+    /// O vão (ou a porta) fica para referência porque o vão dele não virou nativo.
+    VaoNaoNativo,
+    /// O revestimento não é de piso nem de forro (`PredefinedType` diferente).
+    TipoDeRevestimentoNaoConvertido(String),
+    /// O revestimento não está ligado a um cômodo nativo.
+    SemComodoNativo,
+    /// A altura do forro mais a espessura passam do pé-direito efetivo do cômodo.
+    AlturaDoForroNaoCabe,
+    /// A altura do forro não é positiva (a face de baixo está no piso do pavimento ou abaixo).
+    AlturaNaoPositiva,
+    /// Os lados de referência não casam com o eixo lido (caso que não deveria acontecer).
+    EixoNaoIdentificado,
+}
+
+impl fmt::Display for MotivoReferencia {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        use MotivoReferencia::*;
+        match self {
+            VariosItensNoCorpo => f.write_str("a representação de corpo tem mais de um item"),
+            SemRepresentacaoDeCorpo => f.write_str("não tem representação de corpo"),
+            ItemBooleano => f.write_str("corpo com corte ou vazio booleano"),
+            ItemMapeado => f.write_str("corpo com item mapeado (tipo reutilizado)"),
+            GeometriaNaoSuportada(tipo) => write!(f, "geometria {tipo} não é extrusão"),
+            PerfilNaoSuportado(tipo) => write!(f, "perfil {tipo} não é lido pelo conversor"),
+            ExtrusaoInclinada => f.write_str("extrusão inclinada (não vertical)"),
+            PlanoDoPerfilInclinado => f.write_str("perfil em plano inclinado"),
+            PerfilNaoRetangular => f.write_str("perfil não retangular"),
+            RetanguloGiradoNoPlacement => {
+                f.write_str("retângulo girado em relação ao placement do elemento")
+            }
+            PlacementInclinado => {
+                f.write_str("placement com eixo fora da horizontal ou da vertical")
+            }
+            PlacementAusente => f.write_str("sem placement"),
+            PlacementProfundo => f.write_str("cadeia de placements longa demais"),
+            PlacementCiclico => f.write_str("cadeia de placements circular"),
+            BaseForaDoPisoDoNivel => f.write_str("base fora do piso do pavimento"),
+            DimensaoNula => f.write_str("comprimento, espessura, altura ou profundidade nula"),
+            PolilinhaComPontosDemais => f.write_str("polilinha com pontos demais"),
+            ContornoNaoSimples(defeito) => write!(f, "contorno não é polígono simples ({defeito})"),
+            CoordenadaForaDoLimite => f.write_str("coordenada acima de 1.000 km"),
+            ValorNaoFinito => f.write_str("valor numérico não finito"),
+            SemPavimento => f.write_str("fora de qualquer pavimento do arquivo"),
+            AberturasDemaisNaParede => f.write_str("parede com aberturas demais"),
+            ParedeHospedeiraNaoNativa => f.write_str("abertura de parede que não é nativa"),
+            AberturaSaiDaParede => f.write_str("abertura sai da parede"),
+            AberturaNaoAlinhada => f.write_str("abertura não alinhada à parede"),
+            PreenchimentoDeOutroTipo(tipo) => write!(f, "vão preenchido por {tipo}"),
+            PreenchimentoExtra => f.write_str("vão com mais de um preenchimento"),
+            VaoNaoNativo => f.write_str("vão que não é nativo"),
+            TipoDeRevestimentoNaoConvertido(tipo) => {
+                write!(f, "revestimento do tipo {tipo} não é piso nem forro")
+            }
+            SemComodoNativo => f.write_str("revestimento sem cômodo nativo"),
+            AlturaDoForroNaoCabe => f.write_str("forro mais espessura passa do pé-direito"),
+            AlturaNaoPositiva => f.write_str("altura do forro não positiva"),
+            EixoNaoIdentificado => f.write_str("eixo da parede não identificado"),
+        }
+    }
+}
+
+/// Um elemento que não virou objeto nativo: vai para a malha de referência (PR 3).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PendenteDeReferencia {
+    /// Número do registro no arquivo (`#n`).
+    pub id_express: u32,
+    /// GlobalId do elemento, como está no arquivo.
+    pub global_id: String,
+    /// Tipo IFC (ex.: `IFCWALL`).
+    pub tipo_ifc: String,
+    /// Nome do elemento (`Name`, ou vazio).
+    pub nome: String,
+    /// Por que não virou nativo.
+    pub motivo: MotivoReferencia,
+}
+
+/// Contagem de um tipo IFC. `lidos = nativos + para_referencia + ignorados` (o invariante do
+/// PR 2, testado em todos os casos).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Contagem {
+    /// Elementos do tipo no arquivo.
+    pub lidos: usize,
+    /// Viraram objeto nativo.
+    pub nativos: usize,
+    /// Foram para `pendentes_de_referencia`.
+    pub para_referencia: usize,
+    /// Ficaram de fora (sem geometria, registro ilegível ou sem relação), com aviso.
+    pub ignorados: usize,
+}
+
+/// O que a conversão fez: unidade, deslocamento, contagens por tipo e tempo.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RelatorioConversao {
+    /// Nome da unidade de comprimento, como está no arquivo (ou `METRE` quando não declarada).
+    pub unidade: String,
+    /// Milímetros por unidade do arquivo.
+    pub mm_por_unidade: f64,
+    /// Deslocamento horizontal (x, y), em mm, subtraído de todas as coordenadas nativas. `(0, 0)`
+    /// quando a obra está perto da origem (regra em `docs/leitor-ifc-conversao.md`).
+    pub deslocamento_mm: (f64, f64),
+    /// Tempo da conversão (thread de conversão, sem a leitura do disco).
+    pub tempo: Duration,
+    /// Contagens por tipo IFC, em ordem alfabética.
+    pub contagens: BTreeMap<String, Contagem>,
+}
+
+/// O resultado da conversão: os objetos prontos, com Id já escolhido, o que ficou para referência,
+/// os avisos e o relatório. Não tem nada da `ifc-lite`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Conversao {
+    /// Pavimentos, em ordem de elevação.
+    pub niveis: Vec<(Id<Nivel>, Nivel)>,
+    /// Ambientes criados para cômodos e para as paredes (ver `docs/leitor-ifc-conversao.md`).
+    pub ambientes: Vec<(Id<Ambiente>, Ambiente)>,
+    /// Cômodos (espaços do IFC).
+    pub comodos: Vec<(Id<Comodo>, Comodo)>,
+    /// Paredes retas com corpo retangular.
+    pub paredes: Vec<(Id<Parede>, Parede)>,
+    /// Portas, janelas e vãos.
+    pub aberturas: Vec<(Id<Abertura>, Abertura)>,
+    /// Pisos.
+    pub pisos: Vec<(Id<Piso>, Piso)>,
+    /// Forros.
+    pub forros: Vec<(Id<Forro>, Forro)>,
+    /// O que não virou nativo: para a malha de referência (PR 3).
+    pub pendentes_de_referencia: Vec<PendenteDeReferencia>,
+    /// Avisos, em ordem de descoberta.
+    pub avisos: Vec<AvisoIfc>,
+    /// Contagens, deslocamento, unidade e tempo.
+    pub relatorio: RelatorioConversao,
+}
+
+/// O que `Conversao::aplicar` fez no projeto.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ResumoAplicacao {
+    /// Objetos inseridos, por tipo.
+    pub niveis: usize,
+    pub ambientes: usize,
+    pub comodos: usize,
+    pub paredes: usize,
+    pub aberturas: usize,
+    pub pisos: usize,
+    pub forros: usize,
+    /// Objetos que já existiam no projeto e entraram com Id novo (aviso IR012).
+    pub reatribuidos: usize,
+    /// Os avisos da aplicação (só o IR012).
+    pub avisos: Vec<AvisoIfc>,
+}

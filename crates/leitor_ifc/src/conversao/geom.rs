@@ -1,0 +1,233 @@
+//! Matemática do conversor, em `f64`: transformações rígidas (placements), vetores e as
+//! tolerâncias do conversor. Tudo aqui é puro (não toca o arquivo).
+//!
+//! As medidas entram já em milímetros (o conversor multiplica pelo fator da unidade do arquivo
+//! antes de montar a transformação), e as direções são adimensionais.
+
+/// Tolerância das medidas de obra, em milímetros: 0,1 mm, a mesma de [`modelo::TOLERANCIA_POLIGONO`]
+/// com folga para o arredondamento do texto STEP.
+pub(crate) const TOLERANCIA_MM: f64 = 0.1;
+
+/// Tolerância para dizer que uma elevação do pavimento confere com o placement (1 mm).
+pub(crate) const TOLERANCIA_ELEVACAO_MM: f64 = 1.0;
+
+/// Tolerância angular, como a componente máxima que uma direção pode ter fora do eixo (1e-4
+/// rad, ou 0,006°). Um vetor é "vertical" quando as componentes X e Y, depois de normalizado,
+/// são ambas no máximo esse valor. Maior que o erro de arredondamento do texto (16 casas), menor
+/// que qualquer inclinação de projeto.
+pub(crate) const TOLERANCIA_ANGULAR: f64 = 1e-4;
+
+/// Transformação rígida (rotação e translação) em milímetros, no sistema do mundo do arquivo.
+/// `aplicar(p)` dá `r · p + t`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Transformacao {
+    /// Matriz de rotação por linhas: as colunas são os eixos locais X, Y e Z no mundo.
+    pub r: [[f64; 3]; 3],
+    /// Origem do sistema local, no mundo, em mm.
+    pub t: [f64; 3],
+}
+
+impl Transformacao {
+    pub(crate) const IDENTIDADE: Transformacao = Transformacao {
+        r: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+        t: [0.0, 0.0, 0.0],
+    };
+
+    /// Leva um ponto do sistema local para o mundo.
+    pub(crate) fn aplicar(&self, p: [f64; 3]) -> [f64; 3] {
+        let r = &self.r;
+        [
+            r[0][0] * p[0] + r[0][1] * p[1] + r[0][2] * p[2] + self.t[0],
+            r[1][0] * p[0] + r[1][1] * p[1] + r[1][2] * p[2] + self.t[1],
+            r[2][0] * p[0] + r[2][1] * p[1] + r[2][2] * p[2] + self.t[2],
+        ]
+    }
+
+    /// `self ∘ interna`: primeiro a transformação interna, depois esta. É como um placement
+    /// filho (relativo ao pai) vira coordenadas do mundo.
+    pub(crate) fn compor(&self, interna: &Transformacao) -> Transformacao {
+        let mut r = [[0.0; 3]; 3];
+        for (i, linha) in r.iter_mut().enumerate() {
+            for (j, c) in linha.iter_mut().enumerate() {
+                *c = (0..3).map(|k| self.r[i][k] * interna.r[k][j]).sum();
+            }
+        }
+        Transformacao {
+            r,
+            t: self.aplicar(interna.t),
+        }
+    }
+
+    /// O eixo Z local aponta para cima ou para baixo, e o X e o Y ficam na horizontal. Só
+    /// assim um corpo de sistema local vira prisma vertical no mundo.
+    pub(crate) fn e_vertical(&self) -> bool {
+        self.r[2][0].abs() <= TOLERANCIA_ANGULAR && self.r[2][1].abs() <= TOLERANCIA_ANGULAR
+    }
+
+    /// Todos os números são finitos.
+    pub(crate) fn finita(&self) -> bool {
+        self.r.iter().flatten().all(|v| v.is_finite()) && self.t.iter().all(|v| v.is_finite())
+    }
+
+    /// Coluna `j` da rotação: o eixo local `j` no mundo.
+    pub(crate) fn eixo(&self, j: usize) -> [f64; 3] {
+        [self.r[0][j], self.r[1][j], self.r[2][j]]
+    }
+
+    /// Gira um vetor (sem a translação): `r · v`.
+    pub(crate) fn girar(&self, v: [f64; 3]) -> [f64; 3] {
+        let r = &self.r;
+        [
+            r[0][0] * v[0] + r[0][1] * v[1] + r[0][2] * v[2],
+            r[1][0] * v[0] + r[1][1] * v[1] + r[1][2] * v[2],
+            r[2][0] * v[0] + r[2][1] * v[1] + r[2][2] * v[2],
+        ]
+    }
+}
+
+/// Produto escalar.
+pub(crate) fn produto(a: [f64; 3], b: [f64; 3]) -> f64 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+
+/// Produto vetorial.
+pub(crate) fn cruzado(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+    [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ]
+}
+
+/// Vetor unitário, ou `None` se o vetor é nulo ou não finito.
+pub(crate) fn unitario(v: [f64; 3]) -> Option<[f64; 3]> {
+    let m = produto(v, v).sqrt();
+    if !(m.is_finite() && m > 0.0) {
+        return None;
+    }
+    Some([v[0] / m, v[1] / m, v[2] / m])
+}
+
+/// Se a direção (unitária) é vertical, dentro de [`TOLERANCIA_ANGULAR`].
+pub(crate) fn e_vertical_unitario(v: [f64; 3]) -> bool {
+    v[0].abs() <= TOLERANCIA_ANGULAR && v[1].abs() <= TOLERANCIA_ANGULAR
+}
+
+/// Se dois números de medida de obra (mm) coincidem dentro de [`TOLERANCIA_MM`].
+pub(crate) fn proximo(a: f64, b: f64) -> bool {
+    (a - b).abs() <= TOLERANCIA_MM
+}
+
+/// Transformação de um placement de eixos 3D (`IfcAxis2Placement3D`): origem, direção de Z e
+/// direção de X, já com o fator de mm. Sem Z, vale `(0,0,1)`. Sem X: é a projeção do X global
+/// sobre o plano perpendicular a Z (o X de um Z vertical é `(1,0,0)`); se Z for paralelo ao X
+/// global, a projeção do Y. Nenhum desses valores é chute: é a regra do IFC para quando o atributo
+/// vem vazio.
+pub(crate) fn de_eixos_3d(
+    origem: [f64; 3],
+    eixo_z: Option<[f64; 3]>,
+    ref_x: Option<[f64; 3]>,
+) -> Option<Transformacao> {
+    let z = unitario(eixo_z.unwrap_or([0.0, 0.0, 1.0]))?;
+    let x_bruto = match ref_x {
+        Some(x) => x,
+        None => {
+            let projecao = [1.0, 0.0, 0.0];
+            let c = produto(projecao, z);
+            let p = [
+                projecao[0] - c * z[0],
+                projecao[1] - c * z[1],
+                projecao[2] - c * z[2],
+            ];
+            if produto(p, p) > 1e-12 {
+                p
+            } else {
+                [0.0, 1.0, 0.0]
+            }
+        }
+    };
+    // Ortogonaliza o X contra Z (o RefDirection do arquivo pode não ser perpendicular).
+    let c = produto(x_bruto, z);
+    let x = unitario([
+        x_bruto[0] - c * z[0],
+        x_bruto[1] - c * z[1],
+        x_bruto[2] - c * z[2],
+    ])?;
+    let y = cruzado(z, x);
+    Some(Transformacao {
+        r: [[x[0], y[0], z[0]], [x[1], y[1], z[1]], [x[2], y[2], z[2]]],
+        t: origem,
+    })
+}
+
+/// Transformação de um placement 2D (`IfcAxis2Placement2D`) no plano XY (Z zero).
+pub(crate) fn de_eixos_2d(origem: [f64; 2], ref_x: Option<[f64; 2]>) -> Option<Transformacao> {
+    let ref_x = ref_x.unwrap_or([1.0, 0.0]);
+    let x = unitario([ref_x[0], ref_x[1], 0.0])?;
+    let y = [-x[1], x[0], 0.0];
+    Some(Transformacao {
+        r: [[x[0], y[0], 0.0], [x[1], y[1], 0.0], [0.0, 0.0, 1.0]],
+        t: [origem[0], origem[1], 0.0],
+    })
+}
+
+#[cfg(test)]
+mod testes {
+    use super::*;
+
+    fn perto(a: [f64; 3], b: [f64; 3]) -> bool {
+        (0..3).all(|i| (a[i] - b[i]).abs() < 1e-9)
+    }
+
+    #[test]
+    fn composicao_aplica_o_filho_antes_do_pai() {
+        // Pai: gira 90° em torno de Z e anda (1000, 0, 0). Filho: anda (100, 0, 0).
+        let pai = Transformacao {
+            r: [[0.0, -1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]],
+            t: [1000.0, 0.0, 0.0],
+        };
+        let filho = Transformacao {
+            t: [100.0, 0.0, 0.0],
+            ..Transformacao::IDENTIDADE
+        };
+        // O filho leva a origem para (100,0,0); o pai gira para (0,100,0) e soma (1000,0,0).
+        let mundo = pai.compor(&filho);
+        assert!(perto(mundo.aplicar([0.0, 0.0, 0.0]), [1000.0, 100.0, 0.0]));
+        assert!(perto(
+            pai.aplicar(filho.aplicar([0.0, 0.0, 0.0])),
+            mundo.aplicar([0.0, 0.0, 0.0])
+        ));
+    }
+
+    #[test]
+    fn eixos_3d_sem_x_usam_a_projecao_do_x_global() {
+        // Z inclinado: o X sai da projeção de (1,0,0) no plano perpendicular a Z.
+        let t = de_eixos_3d([0.0; 3], Some([0.0, 0.0, 2.0]), None).unwrap();
+        assert!(perto(t.eixo(2), [0.0, 0.0, 1.0]));
+        assert!(perto(t.eixo(0), [1.0, 0.0, 0.0]));
+        assert!(perto(t.eixo(1), [0.0, 1.0, 0.0]));
+        // Z paralelo a X: o X sai do Y global.
+        let t = de_eixos_3d([0.0; 3], Some([1.0, 0.0, 0.0]), None).unwrap();
+        assert!(perto(t.eixo(0), [0.0, 1.0, 0.0]));
+    }
+
+    #[test]
+    fn eixos_3d_ortogonaliza_o_x_do_arquivo() {
+        // RefDirection com uma parcela em Z: o X fica só na horizontal.
+        let t = de_eixos_3d([0.0; 3], None, Some([1.0, 0.0, 1.0])).unwrap();
+        assert!(perto(t.eixo(0), [1.0, 0.0, 0.0]));
+        assert!(perto(t.eixo(2), [0.0, 0.0, 1.0]));
+    }
+
+    #[test]
+    fn direcao_nula_nao_vira_placement() {
+        assert!(de_eixos_3d([0.0; 3], Some([0.0, 0.0, 0.0]), None).is_none());
+        assert!(unitario([f64::NAN, 0.0, 1.0]).is_none());
+    }
+
+    #[test]
+    fn vertical_aceita_so_o_que_passa_da_tolerancia_angular() {
+        assert!(e_vertical_unitario([0.0, 0.0, -1.0]));
+        assert!(!e_vertical_unitario([0.02, 0.0, 0.9998]));
+    }
+}

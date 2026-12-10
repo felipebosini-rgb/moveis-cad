@@ -16,7 +16,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use comum::{arquivos_publicos, exportar_exemplo, opcoes};
-use leitor_ifc::{Erro, Opcoes, ler_bytes};
+use leitor_ifc::{Erro, Opcoes, OpcoesConversao, ler_bytes};
 use proptest::prelude::*;
 use proptest::test_runner::RngSeed;
 
@@ -254,7 +254,9 @@ fn bases() -> Vec<(String, Vec<u8>)> {
     lista
 }
 
-fn roda(casos: u32, nome: &str) {
+/// Roda `casos` mutações. Com `converter`, cada arquivo que a leitura aceita também passa pela
+/// conversão: panic ou tempo esgotado na conversão reprovam o caso.
+fn roda(casos: u32, nome: &str, converter: bool) {
     silenciar_panics_da_leitura();
     let bases = bases();
     let semente = semente();
@@ -287,6 +289,28 @@ fn roda(casos: u32, nome: &str) {
             tempo < TEMPO_POR_CASO + Duration::from_secs(5),
             "demorou {tempo:?}"
         );
+        if converter && let Ok(leitura) = &r {
+            let opcoes_conversao = OpcoesConversao {
+                tempo_maximo: TEMPO_POR_CASO,
+                leituras_simultaneas_maximas: usize::MAX,
+                ..OpcoesConversao::default()
+            };
+            let inicio_conversao = Instant::now();
+            let resultado = leitor_ifc::converter(leitura, &opcoes_conversao);
+            let tempo_conversao = inicio_conversao.elapsed();
+            match resultado {
+                Err(Erro::Danificado { detalhe }) if detalhe.contains("panic na conversão") => {
+                    prop_assert!(false, "panic na conversão: {detalhe}");
+                }
+                Err(Erro::TempoEsgotado { .. }) => {
+                    prop_assert!(
+                        false,
+                        "conversão passou do tempo máximo ({tempo_conversao:?})"
+                    );
+                }
+                _ => {}
+            }
+        }
         Ok(())
     });
     let g = |c: &AtomicU64| c.load(Ordering::Relaxed);
@@ -316,11 +340,16 @@ fn roda(casos: u32, nome: &str) {
 
 #[test]
 fn fuzz_modelos_estragados() {
-    roda(casos(), "normal");
+    roda(casos(), "normal", false);
+}
+
+#[test]
+fn fuzz_conversao_2000() {
+    roda(2000, "conversão 2000", true);
 }
 
 #[test]
 #[ignore = "100 mil casos: rodar localmente com --ignored --nocapture (ver docs)"]
 fn fuzz_100_mil() {
-    roda(100_000, "100 mil");
+    roda(100_000, "100 mil", false);
 }

@@ -43,8 +43,8 @@ use std::fmt;
 
 use acervo::{Item, Manifesto};
 use modelo::{
-    AparenciaMaterial, FormaFerragem, ItemFerragem, Material, Medida, OrigemAcervo, PerfilPuxador, RegraFuracao,
-    TipoMaterial,
+    AparenciaMaterial, FormaFerragem, ItemFerragem, Material, Medida, OrigemAcervo, PerfilPuxador,
+    RegraFuracao, TipoMaterial,
 };
 use serde_json::Value;
 

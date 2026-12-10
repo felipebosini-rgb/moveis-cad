@@ -223,6 +223,7 @@ fn item(codigo: &str, regra: RegraFuracao) -> ItemFerragem {
         codigos_externos: Default::default(),
         regra,
         conferido_em: None,
+        forma: Default::default(),
     }
 }
 

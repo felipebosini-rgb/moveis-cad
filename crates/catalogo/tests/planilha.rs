@@ -1214,7 +1214,7 @@ fn coluna_forma_entra_no_item_e_a_exportacao_escreve_de_volta() {
 
     // Exportar escreve a forma só com o que está presente, na ordem dos campos, e importar de
     // novo dá o mesmo item (ida e volta).
-    let (exportada, avisos) = exportar(&c);
+    let (exportada, avisos) = exportar(&c, None);
     assert!(avisos.is_empty(), "{avisos:?}");
     let pasta = catalogo::xlsx::ler(&exportada, &Default::default()).unwrap();
     let celula = &pasta.aba(ABA_FERRAGENS).unwrap().linhas[1][6].valor;
@@ -1280,7 +1280,7 @@ fn sem_a_coluna_forma_a_reimportacao_apaga_a_forma_e_sobe_a_revisao() {
 fn coluna_forma_vazia_e_forma_padrao_e_a_exportacao_deixa_a_celula_em_branco() {
     let c = lido(&planilha_com_forma(""), &CatalogoDaEmpresa::default());
     assert!(c.item("PUX-1").unwrap().forma.e_vazia());
-    let (exportada, _) = exportar(&c);
+    let (exportada, _) = exportar(&c, None);
     let pasta = catalogo::xlsx::ler(&exportada, &Default::default()).unwrap();
     assert_eq!(pasta.aba(ABA_FERRAGENS).unwrap().linhas[1][6].valor, "");
 }
@@ -1363,6 +1363,6 @@ fn planilha_sem_a_coluna_forma_importa_igual_e_sem_forma() {
     // coluna vazia e importa de volta igual.
     let c = lido(&boa(), &CatalogoDaEmpresa::default());
     assert!(c.itens.iter().all(|i| i.forma.e_vazia()));
-    let (exportada, _) = exportar(&c);
+    let (exportada, _) = exportar(&c, None);
     assert_eq!(lido(&exportada, &c), c);
 }

@@ -147,6 +147,7 @@ fn item(codigo: &str, regra: RegraFuracao) -> modelo::ItemFerragem {
         codigos_externos: Default::default(),
         regra,
         conferido_em: None,
+        forma: Default::default(),
     }
 }
 

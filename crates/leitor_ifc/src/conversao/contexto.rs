@@ -121,6 +121,13 @@ pub(super) const TIPOS_LIDOS: &[&str] = &[
     "IFCWINDOWSTANDARDCASE",
     "IFCSPACE",
     "IFCCOVERING",
+    "IFCCOLUMN",
+    "IFCCOLUMNSTANDARDCASE",
+    "IFCBEAM",
+    "IFCBEAMSTANDARDCASE",
+    "IFCSLAB",
+    "IFCSLABSTANDARDCASE",
+    "IFCSLABELEMENTEDCASE",
 ];
 
 /// Tipos de parede convertidos (o `StandardCase` e o `ElementedCase` são paredes).

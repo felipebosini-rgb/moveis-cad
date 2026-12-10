@@ -17,12 +17,14 @@
 use std::collections::HashMap;
 
 use modelo::{
-    Abertura, Ambiente, Comodo, Forro, Id, Nivel, Objeto, ObjetoMalha, Parede, Piso, Recurso, Tx,
+    Abertura, Ambiente, Comodo, Forro, Id, Laje, Nivel, Objeto, ObjetoMalha, Parede, Pilar, Piso,
+    Recurso, Tx, Viga,
 };
 
 use super::reimportacao::{
-    preservar_abertura, preservar_ambiente, preservar_comodo, preservar_forro, preservar_malha,
-    preservar_nivel, preservar_parede, preservar_piso,
+    preservar_abertura, preservar_ambiente, preservar_comodo, preservar_forro, preservar_laje,
+    preservar_malha, preservar_nivel, preservar_parede, preservar_pilar, preservar_piso,
+    preservar_viga,
 };
 use super::tipos::{AvisoIfc, Conversao, ErroAplicacao, ResumoAplicacao};
 
@@ -240,6 +242,39 @@ impl Conversao {
                 &mut resumo,
             )?;
             resumo.forros += 1;
+        }
+
+        for (id, pilar) in &self.pilares {
+            let novo = escolher(tx, reimportar, *id, Some(&pilar.nome), &mut resumo);
+            let mut pl: Pilar = pilar.clone();
+            pl.nivel = mapas.niveis.get(&pl.nivel).copied().unwrap_or(pl.nivel);
+            pl.ambiente = pl
+                .ambiente
+                .map(|a| mapas.ambientes.get(&a).copied().unwrap_or(a));
+            gravar(tx, novo, pl, reimportar, preservar_pilar, &mut resumo)?;
+            resumo.pilares += 1;
+        }
+
+        for (id, viga) in &self.vigas {
+            let novo = escolher(tx, reimportar, *id, Some(&viga.nome), &mut resumo);
+            let mut v: Viga = viga.clone();
+            v.nivel = mapas.niveis.get(&v.nivel).copied().unwrap_or(v.nivel);
+            v.ambiente = v
+                .ambiente
+                .map(|a| mapas.ambientes.get(&a).copied().unwrap_or(a));
+            gravar(tx, novo, v, reimportar, preservar_viga, &mut resumo)?;
+            resumo.vigas += 1;
+        }
+
+        for (id, laje) in &self.lajes {
+            let novo = escolher(tx, reimportar, *id, Some(&laje.nome), &mut resumo);
+            let mut l: Laje = laje.clone();
+            l.nivel = mapas.niveis.get(&l.nivel).copied().unwrap_or(l.nivel);
+            l.ambiente = l
+                .ambiente
+                .map(|a| mapas.ambientes.get(&a).copied().unwrap_or(a));
+            gravar(tx, novo, l, reimportar, preservar_laje, &mut resumo)?;
+            resumo.lajes += 1;
         }
 
         // Referências: um Recurso por conteúdo. Por .glb distinto (a chave é o endereço compartilhado

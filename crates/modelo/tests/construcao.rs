@@ -904,3 +904,166 @@ fn parede_com_nivel_direto_valida_herda_e_nao_grava_quando_none() {
         "{e}"
     );
 }
+
+#[test]
+fn pilar_viga_e_laje_fazem_ida_e_volta_e_omitem_vazios() {
+    let p_vazio = Projeto::novo("Vazio");
+    let json_vazio = serde_json::to_string(&p_vazio).unwrap();
+    assert!(!json_vazio.contains("\"pilares\""), "{json_vazio}");
+    assert!(!json_vazio.contains("\"vigas\""), "{json_vazio}");
+    assert!(!json_vazio.contains("\"lajes\""), "{json_vazio}");
+
+    let mut p = exemplo();
+    let mut h = Historico::novo(10);
+    let ((pilar_id, viga_id, laje_id), registro) = p
+        .transacao("estruturais", |tx| {
+            let pilar_id = tx.inserir(Pilar {
+                nome: "P1".to_owned(),
+                nivel: id(NIVEL),
+                ambiente: None,
+                material: None,
+                perfil: PerfilPilar::Retangular {
+                    centro: PontoPlanta::novo(1000.0, 1000.0),
+                    largura: 200.0,
+                    profundidade: 400.0,
+                    angulo_graus: 90.0,
+                },
+                altura: 2800.0,
+                elevacao_base: 0.0,
+                fase: Fase::Existente,
+                etiquetas: Vec::new(),
+            });
+            let viga_id = tx.inserir(Viga {
+                nome: "V1".to_owned(),
+                nivel: id(NIVEL),
+                ambiente: None,
+                material: None,
+                inicio: PontoPlanta::novo(0.0, 1000.0),
+                fim: PontoPlanta::novo(4000.0, 1000.0),
+                largura: 200.0,
+                altura: 400.0,
+                elevacao_base: 2400.0,
+                fase: Fase::Construir,
+                etiquetas: Vec::new(),
+            });
+            let laje_id = tx.inserir(Laje {
+                nome: "L1".to_owned(),
+                nivel: id(NIVEL),
+                ambiente: None,
+                material: None,
+                contorno: pts(&[(0.0, 0.0), (5000.0, 0.0), (5000.0, 4000.0), (0.0, 4000.0)]),
+                aberturas: vec![pts(&[
+                    (1000.0, 1000.0),
+                    (2000.0, 1000.0),
+                    (2000.0, 2000.0),
+                    (1000.0, 2000.0),
+                ])],
+                elevacao_topo: 2800.0,
+                espessura: 120.0,
+                fase: Fase::Construir,
+                etiquetas: Vec::new(),
+            });
+            Ok((pilar_id, viga_id, laje_id))
+        })
+        .unwrap();
+    h.registrar(registro);
+
+    let pilar = p.obter(pilar_id).unwrap();
+    assert!((pilar.area_secao() - 80_000.0).abs() < 1e-6);
+    assert!((pilar.volume() - 224_000_000.0).abs() < 1e-3);
+    assert!(pilar.cantos_retangulo().is_some());
+
+    let viga = p.obter(viga_id).unwrap();
+    assert!((viga.comprimento() - 4000.0).abs() < 1e-6);
+    assert!(viga.cantos_planta().is_some());
+
+    let laje = p.obter(laje_id).unwrap();
+    assert!((laje.area_m2() - 19.0).abs() < 1e-6);
+
+    let json = serde_json::to_string(&p).unwrap();
+    let lido: Projeto = serde_json::from_str(&json).unwrap();
+    assert_eq!(lido.pilares().len(), 1);
+    assert_eq!(lido.vigas().len(), 1);
+    assert_eq!(lido.lajes().len(), 1);
+
+    h.desfazer(&mut p).unwrap().expect("havia o que desfazer");
+    assert!(p.pilares().is_empty());
+    assert!(p.vigas().is_empty());
+    assert!(p.lajes().is_empty());
+}
+
+#[test]
+fn validacao_recusa_estruturais_invalidos() {
+    let e = recusa(|tx| {
+        tx.inserir(Pilar {
+            nome: "P".to_owned(),
+            nivel: id(NIVEL),
+            ambiente: None,
+            material: None,
+            perfil: PerfilPilar::Circular {
+                centro: PontoPlanta::novo(0.0, 0.0),
+                raio: 0.0,
+            },
+            altura: 2800.0,
+            elevacao_base: 0.0,
+            fase: Fase::Existente,
+            etiquetas: Vec::new(),
+        });
+        Ok(())
+    });
+    assert!(matches!(e, Erro::NumeroNaoPositivo { .. }), "{e}");
+
+    let e = recusa(|tx| {
+        tx.inserir(Viga {
+            nome: "V".to_owned(),
+            nivel: id(NIVEL),
+            ambiente: None,
+            material: None,
+            inicio: PontoPlanta::novo(100.0, 100.0),
+            fim: PontoPlanta::novo(100.0, 100.0),
+            largura: 200.0,
+            altura: 400.0,
+            elevacao_base: 2400.0,
+            fase: Fase::Existente,
+            etiquetas: Vec::new(),
+        });
+        Ok(())
+    });
+    assert!(matches!(e, Erro::NumeroNaoPositivo { .. }), "{e}");
+
+    let e = recusa(|tx| {
+        tx.inserir(Laje {
+            nome: "L".to_owned(),
+            nivel: id(NIVEL),
+            ambiente: None,
+            material: None,
+            contorno: retangulo(),
+            aberturas: vec![pts(&[(0.0, 0.0), (100.0, 0.0)])],
+            elevacao_topo: 0.0,
+            espessura: 120.0,
+            fase: Fase::Existente,
+            etiquetas: Vec::new(),
+        });
+        Ok(())
+    });
+    assert!(matches!(e, Erro::ContornoComPoucosPontos { .. }), "{e}");
+
+    let e = recusa(|tx| {
+        tx.inserir(Pilar {
+            nome: "P".to_owned(),
+            nivel: id(9999),
+            ambiente: None,
+            material: None,
+            perfil: PerfilPilar::Circular {
+                centro: PontoPlanta::novo(0.0, 0.0),
+                raio: 150.0,
+            },
+            altura: 2800.0,
+            elevacao_base: 0.0,
+            fase: Fase::Existente,
+            etiquetas: Vec::new(),
+        });
+        Ok(())
+    });
+    assert!(matches!(e, Erro::ReferenciaInexistente { .. }), "{e}");
+}

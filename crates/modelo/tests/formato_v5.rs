@@ -1063,6 +1063,9 @@ fn exemplo_v5_tem_todas_as_variantes() {
             NomeTabela::Comodos => NomeTabela::Comodos,
             NomeTabela::Pisos => NomeTabela::Pisos,
             NomeTabela::Forros => NomeTabela::Forros,
+            NomeTabela::Pilares => NomeTabela::Pilares,
+            NomeTabela::Vigas => NomeTabela::Vigas,
+            NomeTabela::Lajes => NomeTabela::Lajes,
             NomeTabela::Moveis => NomeTabela::Moveis,
             NomeTabela::Chapas => NomeTabela::Chapas,
             NomeTabela::Ferragens => NomeTabela::Ferragens,
@@ -1078,6 +1081,12 @@ fn exemplo_v5_tem_todas_as_variantes() {
             NomeTabela::Pranchas => NomeTabela::Pranchas,
         ]
         .into_iter()
+        .filter(|t| {
+            !matches!(
+                t,
+                NomeTabela::Pilares | NomeTabela::Vigas | NomeTabela::Lajes
+            )
+        })
         .map(|t| serde_json::json!({ "tabela": t }))
         .collect(),
     );

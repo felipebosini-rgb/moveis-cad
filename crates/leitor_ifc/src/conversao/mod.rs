@@ -25,6 +25,7 @@
 mod aplicar;
 mod contexto;
 mod espacos;
+mod estrutura;
 mod forma;
 mod geom;
 mod glb;
@@ -147,6 +148,9 @@ fn converter_no_texto(
         .map(|(i, c)| (c.express, i))
         .collect();
     let revestimentos = cx.ler_revestimentos(&niveis, &comodos, &comodo_de)?;
+    let pilares = cx.ler_pilares(&niveis, &nivel_de)?;
+    let vigas = cx.ler_vigas(&niveis, &nivel_de)?;
+    let lajes = cx.ler_lajes(&niveis, &nivel_de)?;
     // Referências: as malhas dos pendentes (só eles). O que não tem malha sai daqui como ignorado,
     // e `cx.pendentes` passa a ter só os que viraram objeto de malha.
     cx.ler_outros_produtos()?;
@@ -351,6 +355,9 @@ fn converter_no_texto(
         aberturas,
         pisos,
         forros,
+        pilares,
+        vigas,
+        lajes,
         pendentes_de_referencia: cx.pendentes,
         referencias,
         avisos: cx.avisos,
@@ -372,6 +379,9 @@ fn vazia(inicio: Instant, avisos: Vec<Aviso>) -> Conversao {
         aberturas: Vec::new(),
         pisos: Vec::new(),
         forros: Vec::new(),
+        pilares: Vec::new(),
+        vigas: Vec::new(),
+        lajes: Vec::new(),
         pendentes_de_referencia: Vec::new(),
         referencias: Vec::new(),
         avisos,

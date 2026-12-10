@@ -7,7 +7,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use modelo::{
-    Abertura, Ambiente, Comodo, Forro, Id, Nivel, ObjetoMalha, Parede, Piso, Transformacao,
+    Abertura, Ambiente, Comodo, Forro, Id, Laje, Nivel, ObjetoMalha, Parede, Pilar, Piso,
+    Transformacao, Viga,
 };
 
 use crate::opcoes::{Opcoes, PROFUNDIDADE_MAXIMA_REFERENCIAS};
@@ -326,6 +327,12 @@ pub struct Conversao {
     pub pisos: Vec<(Id<Piso>, Piso)>,
     /// Forros.
     pub forros: Vec<(Id<Forro>, Forro)>,
+    /// Pilares.
+    pub pilares: Vec<(Id<Pilar>, Pilar)>,
+    /// Vigas.
+    pub vigas: Vec<(Id<Viga>, Viga)>,
+    /// Lajes.
+    pub lajes: Vec<(Id<Laje>, Laje)>,
     /// O que não virou nativo e não ficou sem malha: cada um tem uma `ReferenciaLida` (mesma ordem).
     pub pendentes_de_referencia: Vec<PendenteDeReferencia>,
     /// Objetos de malha de referência, com o .glb de cada um (ver `ReferenciaLida`).
@@ -367,6 +374,9 @@ pub struct ResumoAplicacao {
     pub aberturas: usize,
     pub pisos: usize,
     pub forros: usize,
+    pub pilares: usize,
+    pub vigas: usize,
+    pub lajes: usize,
     /// Objetos de malha de referência inseridos.
     pub referencias: usize,
     /// Recursos (.glb) inseridos: um por conteúdo distinto.

@@ -31,6 +31,7 @@ use crate::catalogo::{
 };
 use crate::chapa::Chapa;
 use crate::chave::{Chave, ChaveFerragem};
+use crate::construcao::PerfilPilar;
 use crate::desenho2d::{Documento2D, Entidade2D, Forma2D, mesmo_nome};
 use crate::diferenca::{AlteracaoDesenho, DiferencaDocumento, DiferencaLista};
 use crate::erro::{Erro, MotivoCamadaAtual, TipoEsperado};
@@ -104,6 +105,9 @@ fn validar_com(d: &Dados, tocados: Option<&[DesenhoTocado<'_>]>) -> R {
     v.comodos()?;
     v.pisos()?;
     v.forros()?;
+    v.pilares()?;
+    v.vigas()?;
+    v.lajes()?;
     v.moveis()?;
     v.chapas()?;
     v.ferragens()?;
@@ -1248,6 +1252,86 @@ impl Validador<'_> {
                 referencia(self.d, o, "nivel", nivel)?;
             }
             referencias(self.d, o, "etiquetas", &a.etiquetas)?;
+        }
+        Ok(())
+    }
+
+    fn pilares(&self) -> R {
+        let d = self.d;
+        for (id, p) in d.pilares.iter() {
+            let o = IdQualquer::de(id);
+            referencia(d, o, "nivel", p.nivel)?;
+            if let Some(a) = p.ambiente {
+                referencia(d, o, "ambiente", a)?;
+            }
+            if let Some(m) = p.material {
+                referencia(d, o, "material", m)?;
+            }
+            match p.perfil {
+                PerfilPilar::Retangular {
+                    centro,
+                    largura,
+                    profundidade,
+                    angulo_graus,
+                } => {
+                    finitos(o, "perfil.centro", &[centro.x, centro.y])?;
+                    obra_positiva(o, "perfil.largura", largura)?;
+                    obra_positiva(o, "perfil.profundidade", profundidade)?;
+                    finito(o, "perfil.angulo_graus", angulo_graus)?;
+                }
+                PerfilPilar::Circular { centro, raio } => {
+                    finitos(o, "perfil.centro", &[centro.x, centro.y])?;
+                    obra_positiva(o, "perfil.raio", raio)?;
+                }
+            }
+            finito(o, "elevacao_base", p.elevacao_base)?;
+            obra_positiva(o, "altura", p.altura)?;
+            referencias(d, o, "etiquetas", &p.etiquetas)?;
+        }
+        Ok(())
+    }
+
+    fn vigas(&self) -> R {
+        let d = self.d;
+        for (id, v) in d.vigas.iter() {
+            let o = IdQualquer::de(id);
+            referencia(d, o, "nivel", v.nivel)?;
+            if let Some(a) = v.ambiente {
+                referencia(d, o, "ambiente", a)?;
+            }
+            if let Some(m) = v.material {
+                referencia(d, o, "material", m)?;
+            }
+            finitos(o, "inicio", &[v.inicio.x, v.inicio.y])?;
+            finitos(o, "fim", &[v.fim.x, v.fim.y])?;
+            let comp = (v.fim.x - v.inicio.x).hypot(v.fim.y - v.inicio.y);
+            obra_positiva(o, "comprimento", comp)?;
+            obra_positiva(o, "largura", v.largura)?;
+            obra_positiva(o, "altura", v.altura)?;
+            finito(o, "elevacao_base", v.elevacao_base)?;
+            referencias(d, o, "etiquetas", &v.etiquetas)?;
+        }
+        Ok(())
+    }
+
+    fn lajes(&self) -> R {
+        let d = self.d;
+        for (id, l) in d.lajes.iter() {
+            let o = IdQualquer::de(id);
+            referencia(d, o, "nivel", l.nivel)?;
+            if let Some(a) = l.ambiente {
+                referencia(d, o, "ambiente", a)?;
+            }
+            if let Some(m) = l.material {
+                referencia(d, o, "material", m)?;
+            }
+            contorno(o, "contorno", &l.contorno)?;
+            for (i, ab) in l.aberturas.iter().enumerate() {
+                contorno(o, &format!("aberturas[{i}]"), ab)?;
+            }
+            finito(o, "elevacao_topo", l.elevacao_topo)?;
+            obra_positiva(o, "espessura", l.espessura)?;
+            referencias(d, o, "etiquetas", &l.etiquetas)?;
         }
         Ok(())
     }

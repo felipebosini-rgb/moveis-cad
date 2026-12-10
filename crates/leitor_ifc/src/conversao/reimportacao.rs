@@ -14,7 +14,8 @@
 use std::collections::{BTreeMap, HashSet};
 
 use modelo::{
-    Abertura, Ambiente, Comodo, Forro, Id, Nivel, Objeto, ObjetoMalha, Parede, Piso, Projeto,
+    Abertura, Ambiente, Comodo, Forro, Id, Laje, Nivel, Objeto, ObjetoMalha, Parede, Pilar, Piso,
+    Projeto, Viga,
 };
 use sha2::{Digest, Sha256};
 
@@ -30,6 +31,9 @@ pub enum TipoObjeto {
     Abertura,
     Piso,
     Forro,
+    Pilar,
+    Viga,
+    Laje,
     /// Malha de referência (laje, pilar, móvel de outro programa...).
     Referencia,
 }
@@ -45,6 +49,9 @@ impl TipoObjeto {
             TipoObjeto::Abertura => "portas, janelas e vãos",
             TipoObjeto::Piso => "pisos",
             TipoObjeto::Forro => "forros",
+            TipoObjeto::Pilar => "pilares",
+            TipoObjeto::Viga => "vigas",
+            TipoObjeto::Laje => "lajes",
             TipoObjeto::Referencia => "objetos de referência",
         }
     }
@@ -129,6 +136,24 @@ pub(crate) fn preservar_piso(novo: &mut Piso, atual: &Piso) {
 }
 
 pub(crate) fn preservar_forro(novo: &mut Forro, atual: &Forro) {
+    novo.material = atual.material;
+    novo.etiquetas = atual.etiquetas.clone();
+}
+
+pub(crate) fn preservar_pilar(novo: &mut Pilar, atual: &Pilar) {
+    novo.ambiente = atual.ambiente;
+    novo.material = atual.material;
+    novo.etiquetas = atual.etiquetas.clone();
+}
+
+pub(crate) fn preservar_viga(novo: &mut Viga, atual: &Viga) {
+    novo.ambiente = atual.ambiente;
+    novo.material = atual.material;
+    novo.etiquetas = atual.etiquetas.clone();
+}
+
+pub(crate) fn preservar_laje(novo: &mut Laje, atual: &Laje) {
+    novo.ambiente = atual.ambiente;
     novo.material = atual.material;
     novo.etiquetas = atual.etiquetas.clone();
 }
@@ -306,6 +331,36 @@ impl Conversao {
                 &mut c,
             );
         }
+        for (id, pilar) in &self.pilares {
+            situar(
+                projeto,
+                *id,
+                pilar.clone(),
+                preservar_pilar,
+                TipoObjeto::Pilar,
+                &mut c,
+            );
+        }
+        for (id, viga) in &self.vigas {
+            situar(
+                projeto,
+                *id,
+                viga.clone(),
+                preservar_viga,
+                TipoObjeto::Viga,
+                &mut c,
+            );
+        }
+        for (id, laje) in &self.lajes {
+            situar(
+                projeto,
+                *id,
+                laje.clone(),
+                preservar_laje,
+                TipoObjeto::Laje,
+                &mut c,
+            );
+        }
         for referencia in &self.referencias {
             situar_malha(projeto, referencia, &mut c);
         }
@@ -328,6 +383,9 @@ impl Conversao {
         c.aberturas.retain(|(_, a)| paredes.contains(&a.parede));
         c.pisos.retain(|(_, p)| comodos.contains(&p.comodo));
         c.forros.retain(|(_, f)| comodos.contains(&f.comodo));
+        c.pilares.retain(|(_, p)| niveis.contains(&p.nivel));
+        c.vigas.retain(|(_, v)| niveis.contains(&v.nivel));
+        c.lajes.retain(|(_, l)| niveis.contains(&l.nivel));
         c.referencias.retain(|r| ambientes.contains(&r.ambiente));
         c
     }

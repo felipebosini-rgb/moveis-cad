@@ -136,7 +136,7 @@ fn movel_da_selecao(projeto: &Projeto, selecao: &Selecao) -> Option<Id<Movel>> {
         let este = match item {
             Item::Movel(m) => m,
             Item::Chapa(c) => projeto.obter(c)?.movel,
-            Item::Decoracao(_) => return None,
+            Item::Decoracao(_) | Item::Pilar(_) | Item::Viga(_) | Item::Laje(_) => return None,
         };
         match dono {
             None => dono = Some(este),
@@ -212,15 +212,39 @@ pub fn resumo_da_selecao_com(
         return vazio(TipoSelecao::Nada, "Nada selecionado");
     }
     let Some(movel_id) = movel_da_selecao(projeto, selecao) else {
-        if selecao.len() == 1
-            && let Some(Item::Decoracao(d)) = selecao.itens().next()
-            && let Some(o) = projeto.obter(d)
-        {
-            return ResumoSelecao {
-                selo: "Decoração".into(),
-                posicao_da_decoracao: posicao_da_decoracao(d),
-                ..vazio(TipoSelecao::Decoracao, &o.nome)
-            };
+        if selecao.len() == 1 {
+            match selecao.itens().next() {
+                Some(Item::Decoracao(d)) if projeto.obter(d).is_some() => {
+                    let o = projeto.obter(d).expect("verificado");
+                    return ResumoSelecao {
+                        selo: "Decoração".into(),
+                        posicao_da_decoracao: posicao_da_decoracao(d),
+                        ..vazio(TipoSelecao::Decoracao, &o.nome)
+                    };
+                }
+                Some(Item::Pilar(p)) if projeto.obter(p).is_some() => {
+                    let o = projeto.obter(p).expect("verificado");
+                    return ResumoSelecao {
+                        selo: "Pilar".into(),
+                        ..vazio(TipoSelecao::Varios, &o.nome)
+                    };
+                }
+                Some(Item::Viga(v)) if projeto.obter(v).is_some() => {
+                    let o = projeto.obter(v).expect("verificado");
+                    return ResumoSelecao {
+                        selo: "Viga".into(),
+                        ..vazio(TipoSelecao::Varios, &o.nome)
+                    };
+                }
+                Some(Item::Laje(l)) if projeto.obter(l).is_some() => {
+                    let o = projeto.obter(l).expect("verificado");
+                    return ResumoSelecao {
+                        selo: "Laje".into(),
+                        ..vazio(TipoSelecao::Varios, &o.nome)
+                    };
+                }
+                _ => {}
+            }
         }
         return vazio(
             TipoSelecao::Varios,

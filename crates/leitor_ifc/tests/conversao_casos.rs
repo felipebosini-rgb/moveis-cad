@@ -643,3 +643,150 @@ fn sem_aplicar_os_furos_o_vao_fica_de_fora_com_aviso_proprio() {
         "sem o texto do furo na malha"
     );
 }
+
+#[test]
+fn pilar_viga_e_laje_fazem_ida_e_volta_pelo_ifc() {
+    use ifc::{NOME_DO_IFC, exportar};
+    use modelo::{Fase, Laje, Nivel, PerfilPilar, Pilar, PontoPlanta, Projeto, Viga};
+
+    let mut projeto = Projeto::novo("Estruturais");
+    let ((nivel_id, p1_id, p2_id, v1_id, l1_id), _) = projeto
+        .transacao("estruturais", |tx| {
+            let nivel_id = tx.inserir(Nivel {
+                nome: "Térreo".to_owned(),
+                elevacao: 0.0,
+                pe_direito: 3000.0,
+                ordem: 0,
+                etiquetas: Vec::new(),
+            });
+            let p1_id = tx.inserir(Pilar {
+                nome: "P1".to_owned(),
+                nivel: nivel_id,
+                ambiente: None,
+                material: None,
+                perfil: PerfilPilar::Retangular {
+                    centro: PontoPlanta::novo(1000.0, 2000.0),
+                    largura: 200.0,
+                    profundidade: 400.0,
+                    angulo_graus: 30.0,
+                },
+                altura: 3000.0,
+                elevacao_base: 0.0,
+                fase: Fase::Existente,
+                etiquetas: Vec::new(),
+            });
+            let p2_id = tx.inserir(Pilar {
+                nome: "P2".to_owned(),
+                nivel: nivel_id,
+                ambiente: None,
+                material: None,
+                perfil: PerfilPilar::Circular {
+                    centro: PontoPlanta::novo(5000.0, 2000.0),
+                    raio: 150.0,
+                },
+                altura: 3000.0,
+                elevacao_base: 0.0,
+                fase: Fase::Construir,
+                etiquetas: Vec::new(),
+            });
+            let v1_id = tx.inserir(Viga {
+                nome: "V1".to_owned(),
+                nivel: nivel_id,
+                ambiente: None,
+                material: None,
+                inicio: PontoPlanta::novo(1000.0, 2000.0),
+                fim: PontoPlanta::novo(5000.0, 2000.0),
+                largura: 200.0,
+                altura: 500.0,
+                elevacao_base: 2500.0,
+                fase: Fase::Construir,
+                etiquetas: Vec::new(),
+            });
+            let l1_id = tx.inserir(Laje {
+                nome: "L1".to_owned(),
+                nivel: nivel_id,
+                ambiente: None,
+                material: None,
+                contorno: vec![
+                    PontoPlanta::novo(0.0, 0.0),
+                    PontoPlanta::novo(6000.0, 0.0),
+                    PontoPlanta::novo(6000.0, 4000.0),
+                    PontoPlanta::novo(0.0, 4000.0),
+                ],
+                aberturas: vec![vec![
+                    PontoPlanta::novo(2000.0, 1000.0),
+                    PontoPlanta::novo(3000.0, 1000.0),
+                    PontoPlanta::novo(3000.0, 2000.0),
+                    PontoPlanta::novo(2000.0, 2000.0),
+                ]],
+                elevacao_topo: 3000.0,
+                espessura: 150.0,
+                fase: Fase::Demolir,
+                etiquetas: Vec::new(),
+            });
+            Ok((nivel_id, p1_id, p2_id, v1_id, l1_id))
+        })
+        .unwrap();
+
+    let perfil = ifc::perfis_de_fabrica().into_iter().next().unwrap();
+    let exp = exportar(&projeto, &perfil, 1_700_000_000).unwrap();
+    let ifc_bytes = exp.arquivos.get(NOME_DO_IFC).unwrap().clone();
+
+    let conv = leitor_ifc::converter_bytes(ifc_bytes, &opcoes(false), &opcoes_conversao()).unwrap();
+    assert!(
+        conv.pendentes_de_referencia.is_empty(),
+        "{:?}",
+        conv.pendentes_de_referencia
+    );
+    assert_eq!(conv.pilares.len(), 2);
+    assert_eq!(conv.vigas.len(), 1);
+    assert_eq!(conv.lajes.len(), 1);
+
+    let (_, p1) = conv.pilares.iter().find(|(id, _)| *id == p1_id).unwrap();
+    assert_eq!(p1.nivel, nivel_id);
+    assert_eq!(p1.fase, Fase::Existente);
+    assert!((p1.altura - 3000.0).abs() < 0.1);
+    match p1.perfil {
+        PerfilPilar::Retangular {
+            centro,
+            largura,
+            profundidade,
+            angulo_graus,
+        } => {
+            assert!((centro.x - 1000.0).abs() < 0.1);
+            assert!((centro.y - 2000.0).abs() < 0.1);
+            assert!((largura - 200.0).abs() < 0.1);
+            assert!((profundidade - 400.0).abs() < 0.1);
+            assert!((angulo_graus - 30.0).abs() < 0.1);
+        }
+        _ => panic!("esperava retangular"),
+    }
+
+    let (_, p2) = conv.pilares.iter().find(|(id, _)| *id == p2_id).unwrap();
+    assert_eq!(p2.fase, Fase::Construir);
+    match p2.perfil {
+        PerfilPilar::Circular { centro, raio } => {
+            assert!((centro.x - 5000.0).abs() < 0.1);
+            assert!((centro.y - 2000.0).abs() < 0.1);
+            assert!((raio - 150.0).abs() < 0.1);
+        }
+        _ => panic!("esperava circular"),
+    }
+
+    let (_, v1) = conv.vigas.iter().find(|(id, _)| *id == v1_id).unwrap();
+    assert!((v1.inicio.x - 1000.0).abs() < 0.1);
+    assert!((v1.fim.x - 5000.0).abs() < 0.1);
+    assert!((v1.largura - 200.0).abs() < 0.1);
+    assert!((v1.altura - 500.0).abs() < 0.1);
+    assert!((v1.elevacao_base - 2500.0).abs() < 0.1);
+
+    let (_, l1) = conv.lajes.iter().find(|(id, _)| *id == l1_id).unwrap();
+    assert_eq!(l1.fase, Fase::Demolir);
+    assert_eq!(l1.contorno.len(), 4);
+    assert_eq!(l1.aberturas.len(), 1);
+    assert!((l1.elevacao_topo - 3000.0).abs() < 0.1);
+    assert!((l1.espessura - 150.0).abs() < 0.1);
+    assert!((l1.area_m2() - 23.0).abs() < 1e-3);
+
+    comum::aplicar_e_validar("estruturais-ida-e-volta", &conv).unwrap();
+}

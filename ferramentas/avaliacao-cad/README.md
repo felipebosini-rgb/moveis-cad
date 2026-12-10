@@ -8,6 +8,9 @@ enxerga e nenhum codec do cadmpeg entra no programa por ela.
 Estado: **ADIADO** (2026-12-10). Ver "Resultado da avaliação de 2026-12-10" abaixo. A ferramenta
 fica guardada para reavaliar com os arquivos reais.
 
+Roda **só no Linux**: `avaliar.rs` usa `std::os::unix`, o processo filho roda com `sh -c` e
+`ulimit`, e a medida lê `/proc`. Portar para Windows é trabalho pendente.
+
 ## Dependências
 
 - `importador` (por caminho): a mesma função de medição de chapa que o programa usa.
@@ -21,6 +24,16 @@ Features: `cadmpeg-3dm`, `cadmpeg-step`, `step-io` (todas ligadas por padrão). 
 `--no-default-features` a ferramenta só tem o `importador`, e serve para medir o que os codecs
 acrescentam.
 
+## Licenças
+
+- Codecs principais do cadmpeg (`cadmpeg-codec-rhino`, `cadmpeg-codec-step`, `cadmpeg-tessellate`,
+  `cadmpeg-ir`, `cadmpeg-core`, `cadmpeg-container`): **Apache-2.0**. O texto da Apache-2.0 vai
+  junto com a ferramenta, no arquivo `LICENSE-APACHE` desta pasta. Os crates publicados não trazem
+  arquivo de licença; o texto é o padrão da Apache-2.0, copiado do `self_cell`, que o distribui.
+- `self_cell` 1.3.0 (dependência do `cadmpeg-core`): declara "Apache-2.0 OR GPL-2.0-only". Escolhida
+  a **Apache-2.0**, a mesma do cadmpeg, para não trazer GPL à ferramenta.
+- `step-io` 0.4.0 (reserva STEP): MIT OU Apache-2.0.
+
 ## Como rodar
 
 ```
@@ -32,19 +45,22 @@ python3 -I scripts/gerar_blocos_step.py <saida.step> <n>   # blocos 60x40x18 mm,
 cargo test                                                 # só este projeto; nunca `cargo test --workspace` na raiz
 ```
 
-Dentro do repositório, usar `CARGO_TARGET_DIR=/home/claude/wt-avaliacao/target` e `-j 3`
+Dentro do repositório, usar `CARGO_TARGET_DIR=<raiz-do-repositório>/target` e `-j 3`
 (máquina de 4 núcleos, 15 GB de RAM).
 
 `avaliar` não é recursivo: ele lê só os arquivos da pasta dada. Os sintéticos e os arquivos
 de terceiros ficam em subpastas; rodar `avaliar` em cada uma.
 
+Os achados do `fuzz` vão para `target/avaliacao-fuzz-achados` (relativo ao diretório de trabalho,
+ignorado pelo git), ou para o que `--achados DIR` indicar. A pasta é criada na entrada do comando;
+se não der para criar, o comando para.
+
 ## Onde ficam os arquivos (nunca no GitHub)
 
-- Arquivos de teste públicos (com `FONTES.md`: URL, licença e data): `/mnt/project-files/leitores-cad/publicos/`.
-- Arquivos reais do Felipe: `/mnt/project-files/leitores-cad/reais/`.
-- Sintéticos de bloco à mão: `/mnt/project-files/leitores-cad/publicos/sinteticos/`.
-- Relatório da avaliação: `/mnt/project-files/leitores-cad/relatorio-avaliacao-3dm-step.md`.
-- Revisão independente: `/mnt/project-files/leitores-cad/revisao-avaliacao-3dm-step.md`.
+Os arquivos reais e os de terceiros ficam na pasta `leitores-cad/` do armazenamento de arquivos do
+projeto, fora do GitHub. Dentro dela: os públicos (com `FONTES.md`, com URL, licença e data), os
+sintéticos de bloco à mão, os reais, e os relatórios da avaliação e da revisão. Nenhum deles entra
+no repositório.
 
 O repositório não guarda nenhum arquivo de terceiros. A única fixture no repositório é
 `tests/fixtures/bloco-600x400x18-mm-ap214.step`, que é nossa (sintética, corrigida), e os testes
@@ -61,20 +77,27 @@ três sólidos. Ocorrências suprimidas na fonte não entram (contadas em observ
 nenhuma definição lista entra uma vez na raiz, com observação.
 
 **Triangulação de um corpo, nesta ordem:**
-1. malha de render guardada no arquivo (a que o IR liga ao corpo, ou a malha de render do Brep pela
-   chave de origem: `object_id` e caminho de instâncias). A malha de análise não conta;
-2. o Brep, triangulado pelo `cadmpeg-tessellate`;
+1. malha de render guardada no arquivo: a que o IR liga ao corpo, ou a malha de render do Brep pela
+   chave de origem (`object_id` e caminho de instâncias). Na extrusão do Rhino, a malha de cache
+   (`….cache-N`) tem a mesma chave e é a malha guardada. A malha de análise não conta;
+2. o Brep, triangulado pelo `cadmpeg-tessellate`. Um corpo de extrusão só com tampas (`….caps`,
+   sem malha guardada) é recusado com o motivo "extrusão sem malha guardada: só tampas": a lateral
+   é superfície procedural sem face no IR, e o tessellate triangula só faces do IR;
 3. senão, recusado com motivo.
 
-Malhas de render e de análise nunca viram objeto solto. Malha de render sem corpo no IR fica
-de fora, com observação. Malha de PMI (apresentação) não é geometria e fica de fora.
+Malha de render cujo corpo não está no IR (Brep em fallback do codec, ou extrusão só com cache)
+entra como objeto próprio, com observação. Malha sem dono no IR (`Unresolved`, p. ex. STEP AP242
+só tesselado) entra como malha solta na raiz. Malha de PMI (apresentação) não é geometria e fica
+de fora.
 
 **Limites de segurança, antes de triangular:**
 - a geometria do Brep é verificada antes do tessellate: superfícies, pcurves dos laços e curvas
   das arestas. Qualquer objeto `{x, y, z}` (ponto, origem ou polo) com coordenada não finita ou
   com |c| > 1e7 mm recusa o corpo com o motivo "geometria do Brep". Os vértices dos laços também
   são conferidos;
-- coordenada não finita, ou com |c| > 1e7 mm, recusa a malha de render ou solta com motivo;
+- coordenada não finita, ou com |c| > 1e7 mm, recusa a malha de render ou solta com motivo. A
+  faixa também é conferida depois da transformação de cada ocorrência (uma montagem pode levar a
+  peça para fora da faixa);
 - desvio de corda não finito recusa a malha da face;
 - teto de vértices por face: `--teto-vertices N` (padrão 20 000). O padrão da biblioteca são
   200 000, e com coordenada absurda cada face leva minutos.
@@ -83,8 +106,10 @@ de fora, com observação. Malha de PMI (apresentação) não é geometria e fic
 mais os registros que o censo do codec relata como não transferidos (`object.record-census`,
 `decoded X/Y`). Assim a % conta também o que o codec deixou cair.
 
-**Desempenho.** Cada linha do TSV traz `threads` (`CADMPEG_THREADS` se definida, senão as threads
-da máquina) e `cpu_ms` (utime + stime do processo, em ticks de 1/100 s).
+**Desempenho.** Cada linha do TSV traz `threads` e `cpu_ms`. O cadmpeg usa `CADMPEG_THREADS` quando
+definida (lida uma vez por processo, em `cadmpeg-core`); senão, as threads da máquina. A coluna
+`threads` registra esse valor. `cpu_ms` é utime + stime do processo, em ms: o Linux conta em ticks
+de 1/100 s, então a resolução é de 10 ms.
 
 **Unidade e eixo.** Coordenadas saem em mm (o IR do cadmpeg já normaliza). Eixo Z para cima.
 
@@ -97,9 +122,13 @@ observacao`. Linhas sem JSON (tempo limite, falha do filho) têm `-` nas medidas
 ## Testes
 
 - `cadmpeg.rs`: montagem em memória e montagem STEP (3 ocorrências = 3 sólidos, caixa conferida);
-  render do Brep substitui a triangulação e não vira objeto solto; malha de análise e malha
-  órfã ficam de fora; coordenada absurda recusa antes de triangular; censo entra no denominador;
-  cubo 3DM sem malha triangula pelo Brep; bloco à mão em z = 100 com volume 4 320 000 mm³ (0,01%).
+  montagem em dois níveis (ordem de composição); render do Brep substitui a triangulação e não vira
+  objeto solto; malha de análise fica de fora; render sem corpo entra com observação (Brep em
+  fallback); malha STEP sem dono entra na raiz; extrusão: cache conta como render, tampas sem
+  cache são recusadas; coordenada absurda recusa antes de triangular, também na ocorrência e no
+  polo de curva de aresta; censo entra no denominador; cubo 3DM sem malha triangula pelo Brep;
+  bloco à mão em z = 100 com volume 4 320 000 mm³ (0,01%).
+- `fuzz.rs`: a pasta padrão dos achados é relativa.
 - `triangular.rs`: validação de pontos (não finito, faixa), desvio não finito, teto chegando ao tessellate.
 - `avaliar.rs`: cada linha do TSV tem o mesmo número de colunas do cabeçalho; threads e CPU nas colunas certas.
 - `processo.rs`, `analise.rs`: leitura de `/proc/self/stat` e de `--teto-vertices`.
@@ -111,8 +140,9 @@ Veredito: **adiar** os dois formatos (3DM e STEP). Números da revisão independ
 - Build do programa (`cargo build --release -p app`): 568 s sem o cadmpeg, 1 001 s com ele
   (+76%; meta +50%). Binário com strip: 63,3 MB para 105,5 MB (+42,3 MB; meta +30 MB). Nenhuma
   combinação de features passa as duas metas; o gargalo é `cadmpeg-ir` (396 s).
-- Ferragem STEP com curvas: 1 MB abre em 1,4 s (4 threads), 5 MB em 6,2 s. Meta: menos de 1 s.
-  A decodificação domina em arquivo plano (24 a 28 bytes de RAM por byte do arquivo).
+- STEP com curvas, em chapas com furos sintéticas (não são ferragens reais): 1 MB abre em 1,4 s
+  (4 threads), 5 MB em 6,2 s. Meta: menos de 1 s. É uma estimativa por baixo. A decodificação domina
+  em arquivo plano (24 a 28 bytes de RAM por byte do arquivo).
 - `cadmpeg-codec-step` não compila em `wasm32-unknown-unknown` (assert de tamanho de `Value`).
   O CI `wasm.yml` roda `cargo check` no importador; se o cadmpeg entrar, fica atrás de
   `cfg(not(target_arch = "wasm32"))`.
@@ -123,13 +153,20 @@ Veredito: **adiar** os dois formatos (3DM e STEP). Números da revisão independ
   motivo (3,2e178; 1,3e155; 5,5e303 mm). A coordenada está num polo de curva NURBS de aresta,
   não num vértice: por isso a checagem cobre a geometria inteira, não só os vértices.
 
-Os defeitos da ferramenta que a revisão achou (montagens e blocos ignorados, malha de render
-contada em dobro, face invertida no bloco à mão) estão corrigidos. Ver a seção "Correções" do
-relatório.
+Correções da segunda revisão (com teste; ver "Correções da segunda revisão" no relatório):
+
+- Corrigidos: montagens (3 ocorrências = 3 sólidos, também em dois níveis, no IR e no STEP); malha
+  de render do Brep e malha de cache da extrusão, que não contam em dobro; face invertida no bloco
+  à mão; malha STEP sem dono, que entra na raiz; Brep com topologia que não monta, que conta pela
+  malha de render; coordenada absurda também depois da transformação da ocorrência.
+- Não corrigido: extrusão do Rhino sem malha guardada ("Salvar pequeno") é recusada com motivo,
+  não triangulada. Extrusão sem tampa e sem cache não aparece no resultado. O step-io dá 1 sólido em
+  montagem, então a reserva não serve para comparar montagens. SubD como gaiola continua sem
+  tratamento.
 
 ## O que reavaliar
 
-1. Com os arquivos reais do Felipe (`reais/`), em 3DM de Rhino 7 e 8: arquivo normal com malha
+1. Com os arquivos reais (`reais/`), em 3DM de Rhino 7 e 8: arquivo normal com malha
    de render, o mesmo com "Salvar pequeno", blocos, polegada, SubD, arquivo grande (50 MB ou mais).
 2. STEP: ferragens reais (dobradiça, corrediça, puxador, 0,5 a 5 MB) e painéis com furação.
    Tempo e pico em 1 e 4 threads, na tolerância que mantém a chapa reconhecida.

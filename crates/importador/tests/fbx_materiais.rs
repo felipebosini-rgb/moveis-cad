@@ -151,12 +151,13 @@ fn uv_por_canto_bate_com_o_vertice() {
             .iter()
             .position(|v| (v[0] - posicao[0]).abs() < 1e-9 && (v[1] - posicao[1]).abs() < 1e-9)
             .expect("canto de um dos vértices");
+        // O FBX põe a origem da textura embaixo; a cena a quer em cima: `v` vira `1 - v`.
+        let esperado = [uvs_de_entrada[vertice][0], 1.0 - uvs_de_entrada[vertice][1]];
         assert!(
-            (uvs[k][0] - uvs_de_entrada[vertice][0]).abs() < 1e-9
-                && (uvs[k][1] - uvs_de_entrada[vertice][1]).abs() < 1e-9,
+            (uvs[k][0] - esperado[0]).abs() < 1e-9 && (uvs[k][1] - esperado[1]).abs() < 1e-9,
             "canto {k} (vértice {vertice}): UV {:?}, esperado {:?}",
             uvs[k],
-            uvs_de_entrada[vertice]
+            esperado
         );
     }
 }

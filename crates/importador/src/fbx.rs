@@ -128,7 +128,7 @@ pub fn ler_fbx(bytes: &[u8], recursos: &dyn Recursos, opcoes: &Opcoes) -> Result
 #[cfg(not(target_arch = "wasm32"))]
 pub fn ler_fbx_acompanhado(
     bytes: &[u8],
-    _recursos: &dyn Recursos,
+    recursos: &dyn Recursos,
     opcoes: &Opcoes,
     acomp: &Acompanhamento,
 ) -> Result<Cena, ErroFbx> {
@@ -148,19 +148,29 @@ pub fn ler_fbx_acompanhado(
     let memoria = memoria_da_leitura(&limites, bytes.len());
     let opcoes = *opcoes;
     // Os bytes são emprestados (escopo de thread), então não há cópia do arquivo.
-    std::thread::scope(|escopo| {
+    let mut bruta = std::thread::scope(|escopo| {
         let tarefa = std::thread::Builder::new()
             .name("leitor-fbx".to_string())
             .stack_size(PILHA_DA_LEITURA)
             .spawn_scoped(escopo, move || {
                 std::panic::catch_unwind(AssertUnwindSafe(|| {
-                    conversao::ler(bytes, &opcoes, memoria, acomp)
+                    conversao::ler(bytes, &opcoes, memoria)
                 }))
                 .unwrap_or(Err(ErroFbx::FalhaInterna))
             })
             .map_err(|_| ErroFbx::FalhaInterna)?;
         tarefa.join().unwrap_or(Err(ErroFbx::FalhaInterna))
-    })
+    })?;
+    // Fora da thread de leitura (o `Recursos` não sai dela): as imagens externas das texturas e
+    // a montagem (a medição, que é a parte lenta, com o progresso de `acomp`).
+    let mut orcamento = limites.tamanho_max_bytes.saturating_sub(bytes.len());
+    crate::imagens::carregar_arquivos(
+        &mut bruta.texturas,
+        recursos,
+        &mut orcamento,
+        &mut bruta.avisos,
+    );
+    Ok(crate::cena::montar_acompanhado(bruta, &opcoes, acomp)?)
 }
 
 /// No wasm32 não há a biblioteca do ufbx (ela é só para as plataformas nativas): a

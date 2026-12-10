@@ -94,7 +94,7 @@ fn completo() -> Vec<u8> {
 
 #[test]
 fn o_arquivo_completo_sem_alteracao_e_lido() {
-    let cena = ler_ok(&completo());
+    let cena = ler_ok_com_madeira(&completo());
     assert_eq!(cena.nos.len(), 3);
     assert!(cena.avisos.is_empty(), "{:?}", cena.avisos);
 }

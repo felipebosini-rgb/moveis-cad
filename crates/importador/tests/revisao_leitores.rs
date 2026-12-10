@@ -684,7 +684,7 @@ mod collada {
         let cena = ler_ok(&xml);
         assert_eq!(
             cena.malhas[0].triangulos[0].uvs,
-            Some([[0.0, 0.0], [1.0, 0.0], [1.0, 1.0]]),
+            Some([[0.0, 1.0], [1.0, 1.0], [1.0, 0.0]]),
             "devia usar o set 1"
         );
         // E o set 0, se é o que a ligação pede.
@@ -694,7 +694,7 @@ mod collada {
         let cena = ler_ok(&xml);
         assert_eq!(
             cena.malhas[0].triangulos[0].uvs,
-            Some([[0.0, 0.0], [0.0, 1.0], [1.0, 1.0]])
+            Some([[0.0, 1.0], [0.0, 0.0], [1.0, 0.0]])
         );
     }
 
@@ -854,8 +854,8 @@ mod collada {
             t.posicoes,
             [[0.0, 0.0, 0.0], [600.0, 0.0, 0.0], [600.0, 400.0, 0.0]]
         );
-        // (T, S) no arquivo: o UV lido é (S, T).
-        assert_eq!(t.uvs, Some([[0.75, 0.25], [0.75, 0.5], [1.0, 0.5]]));
+        // (T, S) no arquivo: o UV lido é (S, T), com `v` invertido (a origem da textura em cima).
+        assert_eq!(t.uvs, Some([[0.75, 0.75], [0.75, 0.5], [1.0, 0.5]]));
     }
 
     #[test]

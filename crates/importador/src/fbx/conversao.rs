@@ -3,10 +3,9 @@
 
 use super::ErroFbx;
 use crate::candidatas::Triangulo;
-use crate::cena::{
-    Cena, CenaBruta, Eixo, Formato, Malha, Material, NoBruto, Opcoes, Textura, montar_acompanhado,
-};
+use crate::cena::{CenaBruta, Eixo, Formato, Malha, Material, NoBruto, Opcoes, Textura};
 use std::collections::HashMap;
+use std::sync::Arc;
 
 /// Quantas faces, triângulos e atributos ficaram de fora, para os avisos.
 #[derive(Default)]
@@ -24,13 +23,10 @@ struct Contagens {
     animacao: bool,
 }
 
-/// Lê a cena com o ufbx e a converte. `memoria` é o teto de memória da biblioteca.
-pub(super) fn ler(
-    bytes: &[u8],
-    opcoes: &Opcoes,
-    memoria: usize,
-    acomp: &crate::Acompanhamento,
-) -> Result<Cena, ErroFbx> {
+/// Lê a cena com o ufbx e a converte, até a [`CenaBruta`] (sem a montagem, que fica com quem
+/// chama: os arquivos externos das texturas são lidos na thread de quem chama, porque o
+/// `Recursos` não sai dela). `memoria` é o teto de memória da biblioteca.
+pub(super) fn ler(bytes: &[u8], opcoes: &Opcoes, memoria: usize) -> Result<CenaBruta, ErroFbx> {
     let cena_ufbx = ufbx::load_memory(bytes, opcoes_de_carga(memoria))
         .map_err(|erro| erro_do_ufbx(erro, memoria))?;
     let cena: &ufbx::Scene = &cena_ufbx;
@@ -106,7 +102,9 @@ pub(super) fn ler(
         .count();
 
     let nos = nos_da_cena(cena, &mut biblioteca, limites.max_nos)?;
-    let malhas = biblioteca.lista;
+    let mut malhas = biblioteca.lista;
+    // O FBX põe a origem da textura embaixo; a cena usa a do glTF (em cima).
+    crate::cena::inverter_v_dos_uvs(&mut malhas);
     let tem_triangulos = malhas.iter().any(|m| !m.triangulos.is_empty());
     let superficies = contagens.superficies;
     if superficies > 0 && !tem_triangulos {
@@ -134,7 +132,7 @@ pub(super) fn ler(
         gerador: gerador_de(cena),
         extras: None,
     };
-    Ok(montar_acompanhado(bruta, opcoes, acomp)?)
+    Ok(bruta)
 }
 
 /// Recusa todo arquivo externo que o ufbx peça. O FBX é lido só dos bytes em memória.
@@ -568,27 +566,29 @@ fn material_de(material: &ufbx::Material, mapa_texturas: &HashMap<u32, usize>) -
     }
 }
 
-/// A textura como o arquivo a escreve: o caminho relativo (ou o nome do arquivo). Textura
-/// embutida não tem arquivo: `arquivo` fica `None`.
+/// A textura como o arquivo a escreve: o caminho relativo (ou o nome do arquivo), ou, se o
+/// conteúdo vem embutido no FBX, os bytes dele (sem arquivo). Um arquivo externo é lido depois,
+/// por `recursos` (veja `fbx.rs`).
 fn textura_de(textura: &ufbx::Texture) -> Textura {
     // `has_file` vale também para arquivos externos: só o conteúdo embutido conta aqui.
-    let embutida = !textura.content.is_empty()
-        || textura
-            .video
-            .as_deref()
-            .is_some_and(|v| !v.content.is_empty());
-    let arquivo = if embutida {
-        None
-    } else if !textura.relative_filename.is_empty() {
-        Some(textura.relative_filename.to_string())
-    } else if !textura.filename.is_empty() {
-        Some(textura.filename.to_string())
+    let embutido: &[u8] = if !textura.content.is_empty() {
+        &textura.content
     } else {
-        None
+        textura.video.as_deref().map_or(&[][..], |v| &v.content)
+    };
+    let (arquivo, bytes) = if !embutido.is_empty() {
+        (None, Some(Arc::from(embutido)))
+    } else if !textura.relative_filename.is_empty() {
+        (Some(textura.relative_filename.to_string()), None)
+    } else if !textura.filename.is_empty() {
+        (Some(textura.filename.to_string()), None)
+    } else {
+        (None, None)
     };
     Textura {
         nome: (!textura.element.name.is_empty()).then(|| textura.element.name.to_string()),
         arquivo,
+        bytes,
     }
 }
 

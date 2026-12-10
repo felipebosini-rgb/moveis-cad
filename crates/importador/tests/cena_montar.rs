@@ -129,6 +129,7 @@ fn copia_os_campos_comuns() {
     b.texturas = vec![Textura {
         nome: None,
         arquivo: Some("a.png".to_string()),
+        bytes: None,
     }];
     let cena = montar(b, &Opcoes::default()).unwrap();
     assert_eq!(cena.formato, Formato::TresDs);

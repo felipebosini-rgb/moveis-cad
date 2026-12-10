@@ -94,8 +94,8 @@ use std::collections::HashMap;
 
 /// Lê um arquivo 3DS (3D Studio) a partir dos seus bytes.
 ///
-/// `recursos` não é usado hoje: as texturas não são abertas (só o nome do arquivo vai
-/// em [`Cena::texturas`]). Devolve a cena com a medição de chapa de cada nó com malha
+/// `recursos` dá as imagens das texturas (pelo nome que o arquivo traz, em
+/// [`Cena::texturas`]); sem a imagem, o material vale só a cor. Devolve a cena com a medição de chapa de cada nó com malha
 /// (e dos corpos soltos). Para bytes corrompidos o resultado é um [`Erro3ds`], não um
 /// pânico. Veja os detalhes e decisões na documentação do módulo.
 pub fn ler_3ds(bytes: &[u8], recursos: &dyn Recursos, opcoes: &Opcoes) -> Result<Cena, Erro3ds> {
@@ -105,7 +105,7 @@ pub fn ler_3ds(bytes: &[u8], recursos: &dyn Recursos, opcoes: &Opcoes) -> Result
 /// Como [`ler_3ds`], com cancelamento e progresso de `acomp` (veja [`crate::Acompanhamento`]).
 pub fn ler_3ds_acompanhado(
     bytes: &[u8],
-    _recursos: &dyn Recursos,
+    recursos: &dyn Recursos,
     opcoes: &Opcoes,
     acomp: &Acompanhamento,
 ) -> Result<Cena, Erro3ds> {
@@ -182,6 +182,7 @@ pub fn ler_3ds_acompanhado(
             texturas.push(Textura {
                 nome: None,
                 arquivo: Some(arquivo.clone()),
+                bytes: None,
             });
             texturas.len() - 1
         });
@@ -344,6 +345,11 @@ pub fn ler_3ds_acompanhado(
              ignorados."
         )),
     }
+
+    // O 3DS põe a origem da textura embaixo; a cena usa a do glTF (em cima).
+    crate::cena::inverter_v_dos_uvs(&mut malhas);
+    let mut orcamento = limites.tamanho_max_bytes.saturating_sub(bytes.len());
+    crate::imagens::carregar_arquivos(&mut texturas, recursos, &mut orcamento, &mut avisos);
 
     let bruta = CenaBruta {
         formato: Formato::TresDs,

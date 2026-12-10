@@ -36,6 +36,7 @@ pub mod collada;
 mod erro;
 pub mod fbx;
 pub mod gltf;
+mod imagens;
 pub mod obj;
 pub mod recursos;
 pub mod tres_ds;

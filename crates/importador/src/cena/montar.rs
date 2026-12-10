@@ -72,7 +72,7 @@ pub fn montar_acompanhado(
         raizes: raizes_brutas,
         malhas,
         materiais,
-        texturas,
+        mut texturas,
         mm_por_unidade,
         unidade_informada,
         eixo_para_cima,
@@ -80,6 +80,9 @@ pub fn montar_acompanhado(
         gerador,
         extras,
     } = bruta;
+    // As imagens das texturas (de qualquer formato) passam pela mesma conferência de tamanho e
+    // formato. O que não passa vira um aviso e a textura fica sem bytes.
+    crate::imagens::validar(&mut texturas, &mut avisos);
 
     if nos_brutos.len() > opcoes.limites.max_nos {
         return Err(ErroCena::LimiteExcedido {

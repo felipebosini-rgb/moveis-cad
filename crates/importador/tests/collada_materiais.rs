@@ -189,9 +189,10 @@ fn textura_1_4_com_surface_e_sampler_da_veio() {
     );
     assert_eq!(cena.materiais[0].textura_cor_base, Some(0));
     assert_eq!(cena.materiais[0].cor_base, [1.0; 4]);
+    // O Collada põe a origem da textura embaixo; a cena a quer em cima (v invertido).
     let t = &cena.malhas[0].triangulos;
-    assert_eq!(t[0].uvs, Some([[0.0, 0.0], [1.0, 0.0], [1.0, 1.0]]));
-    assert_eq!(t[1].uvs, Some([[0.0, 0.0], [1.0, 1.0], [0.0, 1.0]]));
+    assert_eq!(t[0].uvs, Some([[0.0, 1.0], [1.0, 1.0], [1.0, 0.0]]));
+    assert_eq!(t[1].uvs, Some([[0.0, 1.0], [1.0, 0.0], [0.0, 0.0]]));
 }
 
 #[test]
@@ -300,7 +301,7 @@ fn texcoord_escolhido_pelo_bind_vertex_input_pode_vir_dentro_de_vertices() {
     let cena = ler_ok(&xml);
     assert_eq!(
         cena.malhas[0].triangulos[0].uvs,
-        Some([[0.0, 0.0], [1.0, 0.0], [1.0, 1.0]])
+        Some([[0.0, 1.0], [1.0, 1.0], [1.0, 0.0]])
     );
 }
 
@@ -409,7 +410,7 @@ fn textura_com_rotacao_ou_escala_diferente_em_u_e_v_fica_sem_uv_com_aviso() {
             ),
             &format!("<node>{}</node>", instancia(&[("s", "mat")])),
         );
-        let cena = ler_ok(&xml);
+        let cena = ler_ok_com_png(&xml);
         assert_eq!(cena.materiais[0].textura_cor_base, Some(0), "{extra}");
         assert!(
             cena.malhas[0].triangulos.iter().all(|t| t.uvs.is_none()),
@@ -434,9 +435,49 @@ fn textura_com_transformacao_neutra_mantem_o_uv() {
         ),
         &format!("<node>{}</node>", instancia(&[("s", "mat")])),
     );
-    let cena = ler_ok(&xml);
+    let cena = ler_ok_com_png(&xml);
     assert!(cena.malhas[0].triangulos.iter().all(|t| t.uvs.is_some()));
     assert!(cena.avisos.is_empty());
+}
+
+#[test]
+fn imagem_do_arquivo_vira_os_bytes_da_textura() {
+    let xml = documento_com(
+        &retangulo_com_uv("s"),
+        &format!(
+            "<library_images><image id=\"img\"><init_from>a.png</init_from></image>\
+             </library_images><library_effects>{}</library_effects>\
+             <library_materials>{}</library_materials>",
+            efeito_textura_14("ef", "img", ""),
+            material("mat", "M", "ef")
+        ),
+        &format!("<node>{}</node>", instancia(&[("s", "mat")])),
+    );
+    let cena = ler_ok_com_png(&xml);
+    assert_eq!(cena.texturas.len(), 1);
+    assert_eq!(cena.texturas[0].bytes.as_deref(), Some(PNG_MINIMO));
+    assert!(cena.avisos.is_empty());
+}
+
+#[test]
+fn imagem_que_nao_e_png_nem_jpeg_fica_sem_bytes_com_aviso() {
+    let xml = documento_com(
+        &retangulo_com_uv("s"),
+        &format!(
+            "<library_images><image id=\"img\"><init_from>a.png</init_from></image>\
+             </library_images><library_effects>{}</library_effects>\
+             <library_materials>{}</library_materials>",
+            efeito_textura_14("ef", "img", ""),
+            material("mat", "M", "ef")
+        ),
+        &format!("<node>{}</node>", instancia(&[("s", "mat")])),
+    );
+    let recursos = importador::recursos::RecursosEmMemoria::novo().com("a.png", b"BM\x00\x00lixo");
+    let cena = ler_collada(xml.as_bytes(), &recursos, &Opcoes::default()).unwrap();
+    assert!(cena.texturas[0].bytes.is_none());
+    assert_eq!(cena.materiais[0].textura_cor_base, Some(0));
+    assert_eq!(cena.avisos.len(), 1);
+    assert!(cena.avisos[0].contains("a.png") && cena.avisos[0].contains("PNG"));
 }
 
 #[test]

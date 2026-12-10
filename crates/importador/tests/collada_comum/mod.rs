@@ -47,6 +47,16 @@ pub fn ler(xml: &str) -> Result<Cena, ErroCollada> {
     ler_com(xml, &Opcoes::default())
 }
 
+/// Assinatura de PNG seguida de lixo: o suficiente para o importador (que não decodifica).
+pub const PNG_MINIMO: &[u8] = b"\x89PNG\r\n\x1a\nimagem de teste";
+
+/// Lê com `a.png` (um PNG de teste) na pasta do modelo, e espera sucesso.
+pub fn ler_ok_com_png(xml: &str) -> Cena {
+    let recursos = importador::recursos::RecursosEmMemoria::novo().com("a.png", PNG_MINIMO);
+    ler_collada(xml.as_bytes(), &recursos, &Opcoes::default())
+        .unwrap_or_else(|e| panic!("a leitura devia dar certo, mas deu erro: {e}"))
+}
+
 /// Lê e espera sucesso (mostra a mensagem do erro se falhar).
 pub fn ler_ok(xml: &str) -> Cena {
     ler(xml).unwrap_or_else(|e| panic!("a leitura devia dar certo, mas deu erro: {e}"))

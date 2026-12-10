@@ -569,6 +569,7 @@ impl Leitor<'_> {
                         texturas.push(Textura {
                             nome: None,
                             arquivo: Some(arquivo.clone()),
+                            bytes: None,
                         });
                         texturas.len() - 1
                     })
@@ -591,6 +592,15 @@ impl Leitor<'_> {
                 }
             }
         }
+        // O OBJ põe a origem da textura embaixo; a cena usa a do glTF (em cima).
+        crate::cena::inverter_v_dos_uvs(&mut self.malhas);
+        // As imagens: o arquivo de cada textura (`map_Kd`) é lido pelo mesmo `Recursos` do `.mtl`.
+        crate::imagens::carregar_arquivos(
+            &mut texturas,
+            self.recursos,
+            &mut self.orcamento,
+            &mut self.avisos,
+        );
 
         if self.faces_invalidas > 0 {
             let n = self.faces_invalidas;

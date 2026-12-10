@@ -42,8 +42,20 @@ fn painel(mtl: &str, material: &str) -> String {
     texto
 }
 
+/// Uma imagem de teste (assinatura de JPEG): o importador não decodifica, só confere o formato.
+const IMAGEM: &[u8] = b"\xFF\xD8\xFF\xE0imagem de teste";
+
+/// Os arquivos de textura que os `.mtl` destes testes citam, na pasta do modelo.
+fn recursos_com_imagens(mtl: &str) -> RecursosEmMemoria {
+    RecursosEmMemoria::novo()
+        .com("m.mtl", mtl)
+        .com("madeira.jpg", IMAGEM)
+        .com("a.jpg", IMAGEM)
+        .com("pasta/madeira clara.jpg", IMAGEM)
+}
+
 fn ler_com_mtl(obj: &str, mtl: &str) -> Cena {
-    let recursos = RecursosEmMemoria::novo().com("m.mtl", mtl);
+    let recursos = recursos_com_imagens(mtl);
     ler_obj(obj.as_bytes(), &recursos, &Opcoes::default()).expect("leitura")
 }
 
@@ -104,7 +116,7 @@ fn mtl_sem_o_material_pedido_deixa_so_o_nome() {
 
 #[test]
 fn mtl_em_subpasta_e_procurado_so_pelo_nome_do_arquivo() {
-    let recursos = RecursosEmMemoria::novo().com("m.mtl", MTL_MADEIRA);
+    let recursos = recursos_com_imagens(MTL_MADEIRA);
     for caminho in ["materiais/m.mtl", "..\\materiais\\m.mtl", "../m.mtl"] {
         let cena = ler_obj(
             painel(caminho, "Madeira").as_bytes(),
@@ -218,8 +230,9 @@ fn so_o_material_de_escala_ruim_perde_as_uvs() {
     let cena = ler_com_mtl(texto, mtl);
     // As duas usam o mesmo arquivo: uma textura só.
     assert_eq!(cena.texturas.len(), 1);
+    // O OBJ põe a origem da textura embaixo; a cena a quer em cima (`v` vira `1 - v`).
     let t = &cena.malhas[0].triangulos;
-    assert_eq!(t[0].uvs, Some([[0.0, 0.0], [1.0, 0.0], [1.0, 1.0]]));
+    assert_eq!(t[0].uvs, Some([[0.0, 1.0], [1.0, 1.0], [1.0, 0.0]]));
     assert_eq!(t[1].uvs, None);
 }
 
@@ -279,4 +292,32 @@ fn o_mesmo_mtllib_repetido_so_e_lido_uma_vez() {
     let cena = ler_obj(texto.as_bytes(), &recursos, &Opcoes::default()).unwrap();
     assert_eq!(cena.avisos.len(), 1, "{:?}", cena.avisos);
     assert_eq!(cena.materiais[0].cor_base, [1.0, 0.0, 0.0, 1.0]);
+}
+
+#[test]
+fn textura_do_mtl_vira_bytes_e_materiais_com_o_mesmo_arquivo_dividem_a_imagem() {
+    let mtl = "newmtl A\nmap_Kd madeira.jpg\nnewmtl B\nmap_Kd madeira.jpg\n";
+    let texto = "mtllib m.mtl\nv 0 0 0\nv 1 0 0\nv 1 1 0\nvt 0 0\nvt 1 0\nvt 1 1\n\
+                 usemtl A\nf 1/1 2/2 3/3\nusemtl B\nf 1/1 2/2 3/3\n";
+    let cena = ler_com_mtl(texto, mtl);
+    // Um arquivo, uma textura, uma imagem (o mesmo `Arc`).
+    assert_eq!(cena.texturas.len(), 1);
+    assert_eq!(cena.texturas[0].bytes.as_deref(), Some(IMAGEM));
+    assert!(cena.avisos.is_empty(), "{:?}", cena.avisos);
+}
+
+#[test]
+fn textura_que_falta_fica_so_com_a_cor_e_avisa() {
+    let mtl = "newmtl Madeira\nKd 0.5 0.25 0.125\nmap_Kd nao-existe.jpg\n";
+    let recursos = RecursosEmMemoria::novo().com("m.mtl", mtl);
+    let cena = ler_obj(
+        painel("m.mtl", "Madeira").as_bytes(),
+        &recursos,
+        &Opcoes::default(),
+    )
+    .unwrap();
+    assert_eq!(cena.texturas.len(), 1);
+    assert!(cena.texturas[0].bytes.is_none());
+    assert_eq!(cena.materiais[0].textura_cor_base, Some(0));
+    assert!(cena.avisos.iter().any(|a| a.contains("nao-existe.jpg")));
 }

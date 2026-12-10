@@ -61,6 +61,9 @@ pub(super) struct TexturaJson {
 pub(super) struct ImagemJson {
     pub name: Option<String>,
     pub uri: Option<String>,
+    /// Índice do bufferView da imagem (imagem embutida no buffer, como no `.glb`).
+    #[serde(rename = "bufferView")]
+    pub buffer_view: Option<usize>,
 }
 
 #[derive(Debug, Default, Deserialize)]

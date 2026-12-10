@@ -318,9 +318,13 @@ fn painel_com_textura(mapa: &[Vec<u8>]) -> Vec<u8> {
 
 #[test]
 fn uv_mais_textura_da_veio() {
-    let cena = ler_ok(&painel_com_textura(&[]));
+    let cena = ler_ok_com_madeira(&painel_com_textura(&[]));
     assert_eq!(cena.texturas.len(), 1);
     assert_eq!(cena.texturas[0].arquivo.as_deref(), Some("madeira.jpg"));
+    assert!(
+        cena.texturas[0].bytes.is_some(),
+        "a imagem do recursos entra"
+    );
     assert_eq!(cena.materiais[0].textura_cor_base, Some(0));
     assert!(cena.malhas[0].triangulos.iter().all(|t| t.uvs.is_some()));
     let c = cena.nos[0].candidata.unwrap();

@@ -23,6 +23,7 @@
 #![forbid(unsafe_code)]
 
 pub mod abertura;
+pub mod blocos;
 pub mod camera;
 pub mod cena;
 pub mod desenho;

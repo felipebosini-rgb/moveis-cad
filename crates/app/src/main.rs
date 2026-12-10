@@ -227,6 +227,15 @@ fn hora_em_texto(o: &OpcoesRealista) -> String {
 }
 
 /// O texto do botão do modo de compatibilidade do Realista.
+/// O texto do botão do relevo das fotos (a opção `relevo_das_fotos` do Realista).
+fn relevo_em_texto(ligado: bool) -> &'static str {
+    if ligado {
+        "Relevo das texturas: ligado"
+    } else {
+        "Relevo das texturas: desligado"
+    }
+}
+
 fn compatibilidade_em_texto(m: ModoCompatibilidade) -> &'static str {
     match m {
         ModoCompatibilidade::Automatico => "Compat.: auto",
@@ -451,6 +460,7 @@ fn sincronizar(app: &Janela, e: &mut Estado) {
     app.set_realista_hora(hora_em_texto(&e.realista).into());
     app.set_realista_norte(format!("{}°", e.realista.sol.norte_graus.round() as i32).into());
     app.set_realista_compat(compatibilidade_em_texto(e.realista.compatibilidade).into());
+    app.set_realista_relevo(relevo_em_texto(e.realista.relevo_das_fotos).into());
     ceu_ui::espelhar(app, e);
     indireta_ui::atualizar_texto(app, e);
     app.set_aba_ativa(match s.abas().ativa() {
@@ -1689,6 +1699,12 @@ fn main() {
     });
     ligar!(on_alternar_indireta, |app, e| {
         indireta_ui::alternar(&app, e);
+        redesenhar(&app, e);
+    });
+    ligar!(on_alternar_relevo, |app, e| {
+        e.realista.relevo_das_fotos = !e.realista.relevo_das_fotos;
+        app.set_realista_relevo(relevo_em_texto(e.realista.relevo_das_fotos).into());
+        indireta_ui::marcar_movimento(e);
         redesenhar(&app, e);
     });
     ligar!(on_alternar_compatibilidade, |app, e| {

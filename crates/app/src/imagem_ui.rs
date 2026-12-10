@@ -51,7 +51,7 @@ use vista3d::exportacao::{
 };
 use vista3d::realista::compat::opcoes_efetivas;
 use vista3d::realista::materiais::triangulos_de_vidro;
-use vista3d::realista::texturas::camadas_necessarias;
+use vista3d::realista::texturas::{camadas_necessarias, texturas_efetivas};
 use vista3d::realista::{Capacidades, ConteudoDaCena};
 use vista3d::wgpu;
 use vista3d::{CameraVista, CenaVista, OpcoesRealista, QualidadeRealista, Renderizador};
@@ -108,7 +108,7 @@ pub fn resumo(
         triangulos,
         aparencias: cena.aparencias.len(),
         texturas: camadas_necessarias(
-            &cena.texturas,
+            &texturas_efetivas(&cena.texturas, opcoes.relevo_das_fotos),
             vista3d::realista::render::CAMADAS_MAXIMAS_TEXTURA,
         ),
         com_espelho: false,

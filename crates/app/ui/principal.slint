@@ -128,6 +128,8 @@ export component Janela inherits Window {
     in property <string> realista-compat: "Compat.: auto";
     // Realista: a luz indireta ("Luz indireta: desligada", "...: 128/1024", ...).
     in property <string> realista-indireta: "Luz indireta: desligada";
+    // Realista: o relevo e a rugosidade das fotos dos materiais ("Relevo das texturas: ligado" ou "...: desligado").
+    in property <string> realista-relevo: "Relevo das texturas: ligado";
     // Diagnóstico discreto da acumulação (de onde veio a medida do custo, ms por passada, amostras
     // por segundo); vazio fora da acumulação.
     in property <string> realista-diagnostico: "";
@@ -326,6 +328,8 @@ export component Janela inherits Window {
     callback alternar-compatibilidade();
     // Realista: liga e desliga a luz indireta (a câmera parada acumula amostras na GPU).
     callback alternar-indireta();
+    // Realista: liga e desliga o relevo e a rugosidade das fotos (a sessão; não grava na configuração).
+    callback alternar-relevo();
     // Exportar imagem: abrir o diálogo, recalcular o resumo, confirmar (abre o "Salvar como"),
     // parar a exportação em andamento e dispensar a faixa.
     callback imagem-abrir();
@@ -1753,6 +1757,12 @@ export component Janela inherits Window {
                             altura: 32px;
                             texto: root.realista-indireta;
                             clicado => { root.alternar-indireta(); }
+                        }
+                        Rectangle { width: 4px; }
+                        Botao {
+                            altura: 32px;
+                            texto: root.realista-relevo;
+                            clicado => { root.alternar-relevo(); }
                         }
                         Rectangle { width: 4px; }
                         Botao {

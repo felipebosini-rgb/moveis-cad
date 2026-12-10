@@ -2353,7 +2353,7 @@ fn tratar_tecla(
     // Com um diálogo aberto o teclado é dele (e ele só responde ao mouse); com a tela de
     // exportação aberta, o editor por trás não recebe teclas (nem Ctrl+N/O/Z).
     if ctx
-        .com_estado(|e| e.dialogo.is_some() || e.importacao.is_some())
+        .com_estado(|e| e.dialogo.is_some() || e.importacao.is_some() || e.ifc.ocupado())
         .unwrap_or(true)
         || ctx
             .app

@@ -198,3 +198,73 @@ fn so_niveis_mantem_so_o_que_esta_nos_niveis_escolhidos() {
         .expect("aplicar o filtro");
     projeto.validar().expect("o filtro passa na validação");
 }
+
+/// O mesmo IFC com todos os números express somados a 1000 (o programa renumerou o arquivo): o
+/// conteúdo é o mesmo, então a reimportação não pode criar nada novo.
+fn renumerar(ifc: &[u8]) -> Vec<u8> {
+    let texto = String::from_utf8(ifc.to_vec()).expect("IFC em texto");
+    let mut saida = String::with_capacity(texto.len() + 1024);
+    let mut digitos = String::new();
+    let mut apos_hash = false;
+    for c in texto.chars() {
+        if apos_hash && c.is_ascii_digit() {
+            digitos.push(c);
+            continue;
+        }
+        if apos_hash {
+            let n: u64 = digitos.parse().expect("número express");
+            saida.push_str(&(n + 1000).to_string());
+            digitos.clear();
+            apos_hash = false;
+        }
+        if c == '#' {
+            apos_hash = true;
+            saida.push('#');
+            continue;
+        }
+        saida.push(c);
+    }
+    saida.into_bytes()
+}
+
+#[test]
+fn renumerar_o_arquivo_nao_cria_objetos_novos_na_reimportacao() {
+    let (ifc, _, _, _) = exportar_exemplo(0);
+    let original = converter_bytes(
+        ifc.clone(),
+        &opcoes(false),
+        &OpcoesConversao {
+            leituras_simultaneas_maximas: usize::MAX,
+            ..OpcoesConversao::default()
+        },
+    )
+    .expect("converter o original");
+    let renumerado = converter_bytes(
+        renumerar(&ifc),
+        &opcoes(false),
+        &OpcoesConversao {
+            leituras_simultaneas_maximas: usize::MAX,
+            ..OpcoesConversao::default()
+        },
+    )
+    .expect("converter o renumerado");
+    let mut projeto = Projeto::novo("teste");
+    projeto
+        .transacao("importar", |tx| {
+            original
+                .aplicar(tx, &mut |bytes, nome| {
+                    comum::registrar_em_memoria(bytes, nome)
+                })
+                .map_err(|e| match e {
+                    leitor_ifc::ErroAplicacao::Modelo(m) => m,
+                    leitor_ifc::ErroAplicacao::Registro(nunca) => match nunca {},
+                })
+        })
+        .expect("primeira importação");
+    let ambientes_antes = projeto.ambientes().len();
+    let comparacao = renumerado.comparar(&projeto);
+    assert_eq!(comparacao.total_entram(), 0, "{comparacao:?}");
+    assert_eq!(comparacao.total_mudam(), 0, "{comparacao:?}");
+    reimportar(&mut projeto, &renumerado);
+    assert_eq!(projeto.ambientes().len(), ambientes_antes);
+}

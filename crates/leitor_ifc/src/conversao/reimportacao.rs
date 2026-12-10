@@ -94,7 +94,11 @@ pub(crate) fn preservar_nivel(novo: &mut Nivel, atual: &Nivel) {
     novo.ordem = atual.ordem;
 }
 
+/// O nome e o pé-direito do ambiente são do projeto depois da importação: a pessoa pode ter
+/// renomeado o ambiente ou ajustado o pé-direito.
 pub(crate) fn preservar_ambiente(novo: &mut Ambiente, atual: &Ambiente) {
+    novo.nome = atual.nome.clone();
+    novo.pe_direito = atual.pe_direito;
     novo.codigo = atual.codigo;
     novo.ordem = atual.ordem;
     novo.etiquetas = atual.etiquetas.clone();
@@ -112,7 +116,9 @@ pub(crate) fn preservar_parede(novo: &mut Parede, atual: &Parede) {
     novo.etiquetas = atual.etiquetas.clone();
 }
 
+/// O sentido de abertura (dobradiça e lado) não vem do IFC hoje (IR006): o que a pessoa definiu fica.
 pub(crate) fn preservar_abertura(novo: &mut Abertura, atual: &Abertura) {
+    novo.sentido = atual.sentido;
     novo.etiquetas = atual.etiquetas.clone();
 }
 

@@ -2,6 +2,7 @@
 //! só (um desfazer), e as malhas de referência ganham a cena para a vista 3D. A leitura
 //! ([`ler_ifc`]) é pesada: quem chama põe numa thread de trabalho, como a importação de modelos.
 
+use std::collections::BTreeSet;
 use std::convert::Infallible;
 
 use leitor_ifc::{Conversao, ErroAplicacao, OpcoesConversao, ResumoAplicacao};
@@ -35,6 +36,21 @@ impl Sessao {
         if self.somente_leitura {
             return Err(ErroImportar::SomenteLeitura);
         }
+        // Os limites de decoração (o mesmo teto da importação de modelo), antes de mexer no projeto.
+        let mut conferidos: BTreeSet<String> = BTreeSet::new();
+        for referencia in &conversao.referencias {
+            let hash = hash_sha256(&referencia.glb);
+            if !conferidos.insert(hash.clone())
+                || self.projeto.recursos().iter().any(|(_, r)| r.hash == hash)
+            {
+                continue;
+            }
+            self.conferir_limites_de_decoracao(
+                &format!("{}.glb", referencia.nome),
+                &hash,
+                referencia.glb.len() as u64,
+            )?;
+        }
         // Um .glb por conteúdo: (hash, bytes), para a cena da vista 3D e para o pacote `arquivo`.
         let mut glbs: Vec<(String, Vec<u8>)> = Vec::new();
         let resultado = self.projeto.transacao(&format!("Importar {nome}"), |tx| {
@@ -61,6 +77,7 @@ impl Sessao {
         });
         let (resumo, registro) = resultado.map_err(ErroImportar::Projeto)?;
         self.registrar_passo(registro);
+        let mut erro_de_cena: Option<String> = None;
         for (hash, bytes) in glbs {
             let Some((id, recurso)) = self
                 .projeto
@@ -81,13 +98,14 @@ impl Sessao {
                     }
                     self.arquivos.entry(hash).or_insert(arquivos);
                 }
-                Err(motivo) => {
-                    self.mensagem = format!("Malha de referência de {nome} ilegível: {motivo}");
-                }
+                Err(motivo) => erro_de_cena = Some(motivo),
             }
         }
         self.invalidar_cena();
-        self.mensagem = format!("Importado: {nome}");
+        self.mensagem = match erro_de_cena {
+            Some(motivo) => format!("Malha de referência de {nome} ilegível: {motivo}"),
+            None => format!("Importado: {nome}"),
+        };
         Ok(resumo)
     }
 }

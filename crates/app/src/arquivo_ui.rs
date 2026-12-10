@@ -240,7 +240,7 @@ pub fn pedir_abrir(ctx: &Ctx) {
         match escolhido {
             Some(caminho) if crate::ifc_ui::e_ifc(&caminho) => {
                 ctx2.com_estado_e_janela(|app, e| {
-                    if !e.ifc.ocupado() {
+                    if !e.ifc.ocupado() && e.importacao.is_none() && e.leitura_em_curso.is_none() {
                         crate::ifc_ui::comecar(app, e, caminho);
                     }
                 });

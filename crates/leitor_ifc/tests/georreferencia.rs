@@ -12,6 +12,9 @@ use leitor_ifc::{MalhaLida, Opcoes, ler_arquivo, ler_bytes};
 
 /// Tolerância das caixas, em mm (a mesma da ida e volta).
 const TOLERANCIA_MM: f64 = 0.1;
+/// Caixa do modelo deslocado a km: 0,05 mm. Com a RTC, o erro medido é de ~0,01 mm; sem ela, o
+/// controle dá 0,098 mm, que passaria na tolerância de 0,1 mm. Por isso este teste é mais apertado.
+const TOLERANCIA_DESLOCADO_MM: f64 = 0.05;
 /// Um vértice pode sair da caixa do objeto só por arredondamento: 1 mm.
 const FOLGA_VERTICE_MM: f64 = 1.0;
 
@@ -103,6 +106,17 @@ fn tesselado_em_coordenadas_grandes_sai_com_a_caixa_certa_a_um_decimo_de_milimet
         );
     }
     let saida = maior_saida_da_caixa(malha);
+    let erro_caixa = (0..3)
+        .flat_map(|k| {
+            [
+                (c.minimo[k] - esperada_min[k]).abs(),
+                (c.maximo[k] - esperada_max[k]).abs(),
+            ]
+        })
+        .fold(0.0, f64::max);
+    eprintln!(
+        "tesselado a 6,59 km: maior erro da caixa {erro_caixa:.4} mm; pior saída de vértice {saida:.4} mm"
+    );
     assert!(saida <= FOLGA_VERTICE_MM, "vértice sai {saida} mm da caixa");
 }
 
@@ -147,11 +161,19 @@ fn modelo_deslocado_km_mantem_as_caixas_e_os_vertices_dentro_delas() {
         ];
         for (l, e) in lida.iter().zip(esperada) {
             assert!(
-                (l - e).abs() <= TOLERANCIA_MM,
+                (l - e).abs() <= TOLERANCIA_DESLOCADO_MM,
                 "vazios {vazios}: caixa {lida:?}, esperada {esperada:?}"
             );
         }
         let saida = maior_saida_da_caixa(malha);
+        let erro_caixa = lida
+            .iter()
+            .zip(esperada)
+            .map(|(l, e)| (l - e).abs())
+            .fold(0.0, f64::max);
+        eprintln!(
+            "modelo deslocado (vazios {vazios}): maior erro da caixa {erro_caixa:.4} mm; pior saída de vértice {saida:.4} mm"
+        );
         assert!(
             saida <= FOLGA_VERTICE_MM,
             "vazios {vazios}: vértice sai {saida} mm da caixa"

@@ -282,11 +282,20 @@ pub(super) fn retangulo_alinhado(pontos: &[[f64; 3]]) -> Result<Retangulo, Motiv
     }
 }
 
+/// Maior ângulo entre uma ponta e a normal das faces, em graus. Acima disso o perfil não é uma
+/// parede em meia-esquadria: é uma faixa inclinada, e o retângulo equivalente inventaria a parede.
+pub(super) const ANGULO_MAXIMO_DA_PONTA_GRAUS: f64 = 60.0;
+
 /// Perfil de quatro pontos com duas faces horizontais (paralelas ao X do placement) e pontas em
 /// ângulo: trapézio ou paralelogramo, que o ArchiCAD grava em meia-esquadria. Devolve o retângulo
 /// equivalente: as faces em `y0` e `y1`, e o eixo do ponto médio de uma ponta ao da outra, na linha
-/// do meio. `None` se o perfil não é esse caso, se as faces não são o lado longo (o eixo tem de
-/// ser mais comprido que a espessura) ou se o contorno se cruza.
+/// do meio. `None` se o perfil não é esse caso, ou se não é uma parede desse tipo:
+///
+/// - as faces são o lado longo: o eixo tem de ser mais comprido que a espessura, e cada face tem
+///   de ter pelo menos a espessura de comprimento;
+/// - as faces se sobrepõem em X (sem sobreposição, o perfil é uma faixa diagonal);
+/// - cada ponta faz no máximo `ANGULO_MAXIMO_DA_PONTA_GRAUS` com a normal das faces;
+/// - o contorno não se cruza.
 ///
 /// Horizontal: comprimento acima de 0,1 mm e desvio angular até `TOLERANCIA_ANGULAR`. Exatamente
 /// duas arestas horizontais, opostas, são as faces; as outras duas são as pontas.
@@ -328,6 +337,25 @@ pub(super) fn retangulo_de_pontas_em_angulo(pontos: &[[f64; 3]]) -> Option<Retan
     let (y0, y1) = (y_face_a.min(y_face_b), y_face_a.max(y_face_b));
     let espessura = y1 - y0;
     if espessura <= TOLERANCIA_MM || x1 - x0 <= espessura {
+        return None;
+    }
+    // Intervalo em X de cada face (a aresta `a` e a `b`).
+    let intervalo = |i: usize| {
+        let (p, q) = aresta(i);
+        (p[0].min(q[0]), p[0].max(q[0]))
+    };
+    let (fa0, fa1) = intervalo(a);
+    let (fb0, fb1) = intervalo(b);
+    let faces_longas = fa1 - fa0 >= espessura && fb1 - fb0 >= espessura;
+    let sobrepoem = fa0.max(fb0) + TOLERANCIA_MM < fa1.min(fb1);
+    // Pontas em no máximo 60° com a normal: o deslocamento em X de cada ponta, sobre a espessura,
+    // é no máximo tan(60°) = √3.
+    let limite_em_x = espessura * ANGULO_MAXIMO_DA_PONTA_GRAUS.to_radians().tan();
+    let pontas_inclinadas_ok = [a + 1, a + 3].into_iter().all(|i| {
+        let (p, q) = aresta(i);
+        (q[0] - p[0]).abs() <= limite_em_x
+    });
+    if !(faces_longas && sobrepoem && pontas_inclinadas_ok) {
         return None;
     }
     let planta: Vec<PontoPlanta> = pontos
@@ -473,6 +501,37 @@ mod testes {
             p(3000.0, 100.0),
         ];
         assert!(retangulo_de_pontas_em_angulo(&cruzado).is_none());
+    }
+
+    #[test]
+    fn ponta_acima_de_60_graus_e_recusada() {
+        // Ponta de (4000,0) a (3000,200): dx 1000 sobre espessura 200, a 79° da normal.
+        let faixa = [
+            p(0.0, 0.0),
+            p(4000.0, 0.0),
+            p(3000.0, 200.0),
+            p(200.0, 200.0),
+        ];
+        assert!(retangulo_de_pontas_em_angulo(&faixa).is_none());
+    }
+
+    #[test]
+    fn ponta_ate_60_graus_e_aceita() {
+        // Ponta com dx 340 sobre espessura 200 (até √3·200 ≈ 346): 59,5°.
+        let t = [
+            p(0.0, 0.0),
+            p(4000.0, 0.0),
+            p(3660.0, 200.0),
+            p(340.0, 200.0),
+        ];
+        assert!(retangulo_de_pontas_em_angulo(&t).is_some());
+    }
+
+    #[test]
+    fn faces_sem_sobreposicao_em_x_sao_recusadas() {
+        // Faces de 300 mm em X ([0,300] e [310,610]), pontas de 310 mm: nenhuma sobreposição.
+        let diagonal = [p(0.0, 0.0), p(300.0, 0.0), p(610.0, 200.0), p(310.0, 200.0)];
+        assert!(retangulo_de_pontas_em_angulo(&diagonal).is_none());
     }
 
     #[test]

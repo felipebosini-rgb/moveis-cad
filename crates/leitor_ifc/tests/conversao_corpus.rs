@@ -150,21 +150,14 @@ fn corpus_grande_mede_e_confere_a_meta() {
         if let Err(e) = aplicar_e_validar(nome_arquivo, &c) {
             falhas.push(e);
         }
-        let parede = c
-            .relatorio
-            .contagens
-            .get("IFCWALL")
-            .cloned()
-            .unwrap_or_default();
-        let parede_std = c
-            .relatorio
-            .contagens
-            .get("IFCWALLSTANDARDCASE")
-            .cloned()
-            .unwrap_or_default();
-        let lidas = parede.lidos + parede_std.lidos;
-        let nativas = parede.nativos + parede_std.nativos;
-        let referencia = parede.para_referencia + parede_std.para_referencia;
+        // As três paredes lidas: IFCWALL, StandardCase e ElementedCase.
+        let (lidas, nativas, referencia) =
+            ["IFCWALL", "IFCWALLSTANDARDCASE", "IFCWALLELEMENTEDCASE"]
+                .iter()
+                .filter_map(|t| c.relatorio.contagens.get(*t))
+                .fold((0, 0, 0), |(l, n, r), k| {
+                    (l + k.lidos, n + k.nativos, r + k.para_referencia)
+                });
         let motivos = c
             .pendentes_de_referencia
             .iter()
@@ -232,22 +225,10 @@ fn corpus_grande_sem_pontas_em_angulo_mede_a_opcao() {
         let c = converter_arquivo(&caminho, &opcoes(false), &sem_opcao)
             .unwrap_or_else(|e| panic!("{nome_arquivo}: {e:?}"));
         conferir_invariante(&caminho, &c);
-        let parede = c
-            .relatorio
-            .contagens
-            .get("IFCWALL")
-            .cloned()
-            .unwrap_or_default();
-        let std_ = c
-            .relatorio
-            .contagens
-            .get("IFCWALLSTANDARDCASE")
-            .cloned()
-            .unwrap_or_default();
-        println!(
-            "sem aceitar_pontas_em_angulo | {nome_arquivo}: nativas {} de {}",
-            parede.nativos + std_.nativos,
-            parede.lidos + std_.lidos
-        );
+        let (lidas, nativas) = ["IFCWALL", "IFCWALLSTANDARDCASE", "IFCWALLELEMENTEDCASE"]
+            .iter()
+            .filter_map(|t| c.relatorio.contagens.get(*t))
+            .fold((0, 0), |(l, n), k| (l + k.lidos, n + k.nativos));
+        println!("sem aceitar_pontas_em_angulo | {nome_arquivo}: nativas {nativas} de {lidas}");
     }
 }

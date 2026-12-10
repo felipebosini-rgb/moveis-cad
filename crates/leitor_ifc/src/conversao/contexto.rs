@@ -22,7 +22,14 @@ use modelo::Id;
 /// IR017 quando o limite corta).
 pub(super) const PROPRIEDADES_MAXIMAS_POR_CONJUNTO: usize = 256;
 /// Propriedades decodificadas no arquivo inteiro. Passado disso, as restantes são ignoradas (IR017).
+/// O limite conta **todas** as propriedades decodificadas, não só as que `interessa`: ele limita o
+/// trabalho de decodificação, que é o que pode estourar o tempo num arquivo hostil. A consequência
+/// honesta, num arquivo grande e legítimo, é que o `Status` ou o `Axiordos.*` de um objeto que vem
+/// depois do limite se perde (com o aviso IR017, uma vez). Os três arquivos do corpus ficam longe
+/// do limite (6,6 mil a 32 mil propriedades).
 pub(super) const PROPRIEDADES_MAXIMAS_NO_ARQUIVO: usize = 2_000_000;
+/// Registros entre duas conferências de tempo na indexação (`Contexto::novo`).
+const REGISTROS_ENTRE_CONFERENCIAS: usize = 4096;
 /// Níveis de referência encadeada de unidades (`IfcConversionBasedUnit` dentro de outra).
 const PROFUNDIDADE_MAXIMA_UNIDADES: u32 = 8;
 
@@ -45,6 +52,9 @@ pub(super) struct Relacoes {
     pub cobre: HashMap<u32, Vec<u32>>,
     /// Elemento → entidade do material associado.
     pub material: HashMap<u32, u32>,
+    /// Vãos citados por mais de uma parede (`IfcRelVoidsElement` deveria ser 1:1). Vão assim não é
+    /// de nenhuma parede só: vai para referência (ver `ler_aberturas`).
+    pub vaos_citados_por_mais_de_uma_parede: HashSet<u32>,
 }
 
 /// Valor de uma propriedade (de um conjunto `IfcPropertySet`).
@@ -171,6 +181,10 @@ impl<'a> Contexto<'a> {
         let mut indice_registro = HashMap::with_capacity(registros.len());
         let mut por_tipo: HashMap<String, Vec<u32>> = HashMap::new();
         for (i, r) in registros.iter().enumerate() {
+            // Um arquivo pode ter dezenas de milhões de registros: o tempo é conferido aqui também.
+            if i % REGISTROS_ENTRE_CONFERENCIAS == 0 {
+                controle.conferir()?;
+            }
             indice_registro.insert(r.id, i);
             por_tipo
                 .entry(r.tipo.to_ascii_uppercase())
@@ -223,9 +237,16 @@ impl<'a> Contexto<'a> {
         self.controle.conferir()
     }
 
-    /// Decodifica um registro. `None` se ele não existe ou não pode ser lido.
-    pub(super) fn decodificar(&mut self, id: u32) -> Option<DecodedEntity> {
-        self.dec.decode_by_id(id).ok()
+    /// Decodifica um registro pelo índice que a conversão já tem (`indice_registro`). `None` se ele
+    /// não existe ou não pode ser lido.
+    ///
+    /// Não usa `decode_by_id` da ifc-lite: esse monta o índice do arquivo inteiro na primeira
+    /// chamada (uma varredura que nenhuma conferência de tempo interrompe), e guarda em cachê toda
+    /// entidade que decodifica, que cresce com o arquivo e só sai no fim. `decode_at_uncached` lê
+    /// o registro pelo mesmo texto e não guarda nada.
+    pub(super) fn decodificar(&self, id: u32) -> Option<DecodedEntity> {
+        let r = self.registros.get(*self.indice_registro.get(&id)?)?;
+        self.dec.decode_at_uncached(r.inicio, r.fim).ok()
     }
 
     /// Tipo IFC de um registro, em maiúsculas.
@@ -371,7 +392,15 @@ impl<'a> Contexto<'a> {
                     .entry(parede)
                     .or_default()
                     .push(abertura);
-                rel.parede_da_abertura.entry(abertura).or_insert(parede);
+                match rel.parede_da_abertura.get(&abertura) {
+                    None => {
+                        rel.parede_da_abertura.insert(abertura, parede);
+                    }
+                    Some(&outra) if outra != parede => {
+                        rel.vaos_citados_por_mais_de_uma_parede.insert(abertura);
+                    }
+                    Some(_) => {}
+                }
             }
         }
         for id in self.ids_do_tipo("IFCRELFILLSELEMENT") {
@@ -678,6 +707,11 @@ impl<'a> Contexto<'a> {
     /// o `IfcSite`, senão o primeiro `IfcBuildingStorey`, todos com o placement no mundo. Se o
     /// escolhido não serve (origem não finita ou fora do limite de sanidade), aviso IR015 e sem
     /// deslocamento. Chamado uma vez, depois de `ler_unidade` e antes de qualquer geometria.
+    ///
+    /// Sem `IfcBuilding` nem `IfcSite`, o zero vertical é o zero do edifício que o pavimento declara:
+    /// a cota do placement menos o atributo `Elevation` dele (sem `Elevation`, zero). Assim o primeiro
+    /// pavimento do arquivo (pode ser o subsolo, com Elevation -3000) não vira zero e deixa os outros
+    /// deslocados; e a elevação dele sai como o arquivo diz.
     pub(super) fn calcular_deslocamento(&mut self) {
         if let Some(site) = self.ids_do_tipo("IFCSITE").first().copied()
             && let Ok(t) = self.placement_bruto_do_produto(site)
@@ -693,12 +727,23 @@ impl<'a> Contexto<'a> {
             let Some(produto) = self.ids_do_tipo(tipo).first().copied() else {
                 continue;
             };
-            let Some(placement) = self.decodificar(produto).and_then(|e| e.get_ref(5)) else {
+            let Some(e) = self.decodificar(produto) else {
                 continue;
             };
+            let Some(placement) = e.get_ref(5) else {
+                continue;
+            };
+            // Elevação declarada do pavimento (atributo 9), em mm: só o pavimento usa.
+            let elevacao_declarada = e.get_float(9).map(|v| v * self.mm);
             match self.placement_bruto(placement) {
                 Ok(t) => match Deslocamento::da_origem(t.t) {
-                    Some(d) => {
+                    Some(mut d) => {
+                        if nome == "IfcBuildingStorey" {
+                            d.z = match elevacao_declarada {
+                                Some(e) if e.is_finite() => t.t[2] - e,
+                                _ => 0.0,
+                            };
+                        }
                         self.deslocamento = d;
                         self.origem_do_deslocamento = nome;
                     }

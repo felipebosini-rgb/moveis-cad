@@ -29,6 +29,7 @@ mod niveis;
 mod paredes;
 mod tipos;
 
+pub use geom::Deslocamento;
 pub use tipos::{
     ABERTURAS_MAXIMAS_POR_PAREDE, AvisoIfc, Contagem, Conversao, MotivoReferencia, OpcoesConversao,
     PE_DIREITO_DO_ULTIMO_NIVEL_MM, PONTOS_MAXIMOS_POLILINHA, PendenteDeReferencia,
@@ -126,6 +127,8 @@ fn converter_no_texto(
     let mut resultado_vaos = cx.ler_aberturas(&paredes)?;
     // Parede nativa com vão que não virou nativo: a parede inteira vai para referência.
     cx.rebaixar_paredes_com_vao_nao_nativo(&mut paredes, &mut resultado_vaos)?;
+    // O aviso de eixo (IR005) só para as paredes que ficaram nativas.
+    cx.avisar_eixos_divergentes(&paredes);
     cx.contar_preenchedores(&resultado_vaos)?;
 
     let comodos = cx.ler_comodos(&niveis, &nivel_de)?;

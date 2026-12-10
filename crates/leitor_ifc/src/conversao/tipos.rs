@@ -143,6 +143,9 @@ pub enum MotivoReferencia {
     /// A parede tem um vão que não virou nativo: a parede inteira vai para referência (sem furo
     /// nativo, a malha dela é que tem os furos).
     VaoNaoNativoNaParede,
+    /// O vão é citado por mais de uma parede (`IfcRelVoidsElement` 1:1 violado): não é de nenhuma
+    /// delas só, então vai para referência, com as paredes que o citam.
+    VaoCitadoPorMaisDeUmaParede,
     /// O revestimento não é de piso nem de forro (`PredefinedType` diferente).
     TipoDeRevestimentoNaoConvertido(String),
     /// O revestimento não está ligado a um cômodo nativo.
@@ -192,6 +195,7 @@ impl fmt::Display for MotivoReferencia {
                 f.write_str("abertura não atravessa a espessura da parede (recesso)")
             }
             VaoNaoNativoNaParede => f.write_str("parede com abertura que não virou nativa"),
+            VaoCitadoPorMaisDeUmaParede => f.write_str("vão citado por mais de uma parede"),
             AberturaNaoAlinhada => f.write_str("abertura não alinhada à parede"),
             PreenchimentoDeOutroTipo(tipo) => write!(f, "vão preenchido por {tipo}"),
             PreenchimentoExtra => f.write_str("vão com mais de um preenchimento"),

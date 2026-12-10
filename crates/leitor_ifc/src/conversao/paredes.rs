@@ -5,9 +5,10 @@
 //! de um retângulo alinhado ao X do placement, com extrusão vertical; não há booleano nem item
 //! mapeado; a base está no piso do pavimento (1 mm); comprimento, espessura e altura são positivos.
 //!
-//! **Eixo e lado**: o eixo é a linha X do placement (a origem do placement) quando ela coincide com
-//! uma face ou com a linha do meio do retângulo; senão, a linha do meio (lado `Centro`). O lado é
-//! medido ao longo da normal à esquerda do sentido início→fim, como em `EixoDeParede::faixa`.
+//! **Eixo e lado**: no retângulo, o eixo é a linha X do placement (a origem do placement) quando ela
+//! coincide com uma face ou com a linha do meio; senão, a linha do meio (lado `Centro`). No trapézio
+//! e no paralelogramo, o eixo é sempre a linha do meio (lado `Centro`). O lado é medido ao longo da
+//! normal à esquerda do sentido início→fim, como em `EixoDeParede::faixa`.
 
 use std::collections::{HashMap, HashSet};
 
@@ -44,6 +45,10 @@ pub(super) struct ParedeGeo {
     /// Cota (Z do mundo) da base da parede.
     pub base_z: f64,
     pub lado: LadoReferencia,
+    /// Se a parede veio de um perfil de pontas em ângulo (trapézio ou paralelogramo). O eixo dela
+    /// é sempre o da linha do meio, e o `Axis` do arquivo vai de canto a canto da face: a conferência
+    /// do eixo (`IR005`) é pela reta, não pelas pontas.
+    pub em_angulo: bool,
 }
 
 /// Uma parede nativa, pronta para virar `Parede` (falta só o ambiente).
@@ -61,6 +66,9 @@ pub(super) struct ParedeLida {
     pub fase: Fase,
     /// Nome do ambiente que o arquivo pede (conjunto `Axiordos`, `Ambiente`), se houver.
     pub ambiente_nome: Option<String>,
+    /// O `Axis` do arquivo não confere com o eixo lido. O aviso (`IR005`) só sai se a parede
+    /// ficar nativa (ver `avisar_eixos_divergentes`).
+    pub eixo_diverge: bool,
 }
 
 /// Uma abertura nativa.
@@ -125,10 +133,10 @@ impl Contexto<'_> {
         let extrusao = self.extrusao(item)?;
         // Retângulo alinhado; senão, perfil de pontas em ângulo (trapézio ou paralelogramo), se a
         // opção estiver ligada. O resto continua referência, com o motivo do retângulo.
-        let r = match retangulo_alinhado(&extrusao.pontos) {
-            Ok(r) => r,
+        let (r, em_angulo) = match retangulo_alinhado(&extrusao.pontos) {
+            Ok(r) => (r, false),
             Err(motivo) => match retangulo_de_pontas_em_angulo(&extrusao.pontos) {
-                Some(r) if self.opcoes.aceitar_pontas_em_angulo => r,
+                Some(r) if self.opcoes.aceitar_pontas_em_angulo => (r, true),
                 _ => return Err(motivo),
             },
         };
@@ -151,10 +159,13 @@ impl Contexto<'_> {
         if (base_z - cota_do_nivel).abs() > TOLERANCIA_ELEVACAO_MM {
             return Err(MotivoReferencia::BaseForaDoPisoDoNivel);
         }
-        // Eixo: a linha X do placement, se ela casa com uma face ou com o meio; senão, o meio.
+        // Eixo. Retângulo: a linha X do placement, se ela casa com uma face ou com o meio; senão, o
+        // meio. Trapézio ou paralelogramo: sempre o meio (decisão do usuário: parede editável pelo
+        // eixo do meio). As pontas caem nos pontos médios delas, e a esquadria de dois cantos só se
+        // junta se as duas paredes usam o mesmo tipo de linha (o cad2d junta até 1 mm).
         let sigma = m.r[2][2];
         let meio = (r.y0 + r.y1) / 2.0;
-        let a = if [r.y0, r.y1, meio].iter().any(|v| v.abs() <= TOLERANCIA_MM) {
+        let a = if !em_angulo && [r.y0, r.y1, meio].iter().any(|v| v.abs() <= TOLERANCIA_MM) {
             0.0
         } else {
             meio
@@ -182,6 +193,7 @@ impl Contexto<'_> {
                 hi,
                 base_z,
                 lado,
+                em_angulo,
             },
             m,
         ))
@@ -189,6 +201,11 @@ impl Contexto<'_> {
 
     /// Confere o eixo da representação `Axis` (uma polilinha de dois pontos) com o eixo lido. `None`
     /// se o elemento não tem essa representação; `Some(false)` se discorda.
+    ///
+    /// Parede de retângulo: as pontas do `Axis` têm de casar com as do eixo lido. Parede de
+    /// trapézio ou paralelogramo (`em_angulo`): o `Axis` do ArchiCAD vai de canto a canto da face,
+    /// e o eixo lido vai de meio a meio das pontas. Então só se confere a reta: o `Axis` tem de
+    /// estar sobre uma das faces ou sobre a linha do meio, com a direção da parede.
     pub(super) fn confere_eixo_axis(
         &mut self,
         e: &DecodedEntity,
@@ -208,6 +225,25 @@ impl Contexto<'_> {
         let a = self.ponto_2d(ids[0])?;
         let b = self.ponto_2d(ids[1])?;
         let (pa, pb) = (plano(m, [a[0], a[1], 0.0]), plano(m, [b[0], b[1], 0.0]));
+        if geo.em_angulo {
+            // Coordenadas (s, n) de cada ponta no sistema da parede: s ao longo do eixo, n na normal.
+            let nl = [-geo.u[1], geo.u[0]];
+            let sn = |p: [f64; 2]| {
+                let d = [p[0] - geo.inicio[0], p[1] - geo.inicio[1]];
+                (
+                    d[0] * geo.u[0] + d[1] * geo.u[1],
+                    d[0] * nl[0] + d[1] * nl[1],
+                )
+            };
+            let (sa, na) = sn(pa);
+            let (sb, nb) = sn(pb);
+            let meio = (geo.lo + geo.hi) / 2.0;
+            let na_reta = [geo.lo, meio, geo.hi]
+                .iter()
+                .any(|k| (na - k).abs() <= TOLERANCIA_MM);
+            let mesma_reta = (na - nb).abs() <= TOLERANCIA_MM && (sa - sb).abs() > TOLERANCIA_MM;
+            return Some(na_reta && mesma_reta);
+        }
         let direto = |p: [f64; 2], q: [f64; 2]| {
             (p[0] - q[0]).abs() <= TOLERANCIA_MM && (p[1] - q[1]).abs() <= TOLERANCIA_MM
         };
@@ -464,14 +500,7 @@ impl Contexto<'_> {
                 );
                 continue;
             }
-            if self.confere_eixo_axis(&e, &m, &geo) == Some(false) {
-                self.aviso(
-                    "IR005",
-                    Some(&guid),
-                    Some(&nome),
-                    "o eixo da representação Axis não coincide com o eixo lido do corpo: vale o corpo",
-                );
-            }
+            let eixo_diverge = self.confere_eixo_axis(&e, &m, &geo) == Some(false);
             let fase = self.fase_do_elemento(id);
             let ambiente_nome = self
                 .propriedade_texto(id, "Axiordos", "Ambiente")
@@ -489,9 +518,24 @@ impl Contexto<'_> {
                 geo,
                 fase,
                 ambiente_nome,
+                eixo_diverge,
             });
         }
         Ok(lidas)
+    }
+
+    /// `IR005` para as paredes que ficaram nativas: o `Axis` do arquivo não confere com o eixo do
+    /// corpo, e vale o corpo. Chamado depois de `rebaixar_paredes_com_vao_nao_nativo`: a parede que
+    /// vai para referência não recebe o aviso (o volume de avisos não é desalinhamento do arquivo).
+    pub(super) fn avisar_eixos_divergentes(&mut self, paredes: &[ParedeLida]) {
+        for p in paredes.iter().filter(|p| p.eixo_diverge) {
+            self.aviso(
+                "IR005",
+                Some(&p.global_id),
+                Some(&p.nome),
+                "o eixo da representação Axis não coincide com o eixo lido do corpo: vale o corpo",
+            );
+        }
     }
 
     /// Lê os vãos (`IfcOpeningElement` e o `StandardCase`) das paredes nativas e conta o que cada um
@@ -522,6 +566,31 @@ impl Contexto<'_> {
             };
             let guid = e.get_string(0).unwrap_or("").to_string();
             let nome = e.get_string(2).unwrap_or("").to_string();
+            // Um vão citado por duas paredes (IfcRelVoidsElement é 1:1) não é de nenhuma delas só: vai
+            // para referência, e as duas paredes que o citam vão junto (IR018, pela regra de vão que
+            // não virou nativo). Sem isso, a abertura ficaria numa parede e a contagem na outra.
+            if self
+                .relacoes
+                .vaos_citados_por_mais_de_uma_parede
+                .contains(&id)
+            {
+                self.contar(tipo, Desfecho::Referencia);
+                self.aviso(
+                    "IR013",
+                    Some(&guid),
+                    Some(&nome),
+                    "vão citado por mais de uma parede (IfcRelVoidsElement deveria ser 1:1): vai para referência, com as paredes que o citam",
+                );
+                self.pendente(
+                    id,
+                    &guid,
+                    tipo,
+                    &nome,
+                    MotivoReferencia::VaoCitadoPorMaisDeUmaParede,
+                );
+                res.desfecho_do_vao.insert(id, Desfecho::Referencia);
+                continue;
+            }
             let Some(parede_express) = self.relacoes.parede_da_abertura.get(&id).copied() else {
                 self.contar(tipo, Desfecho::Ignorado);
                 self.aviso(
@@ -667,6 +736,7 @@ impl Contexto<'_> {
         res: &mut ResultadoAberturas,
     ) -> Result<(), Erro> {
         let mut mantidas = Vec::with_capacity(paredes.len());
+        let mut rebaixadas: HashSet<Id<Parede>> = HashSet::new();
         for p in std::mem::take(paredes) {
             self.conferir_tempo()?;
             let vaos = self
@@ -721,7 +791,11 @@ impl Contexto<'_> {
                     res.desfecho_do_vao.insert(v, Desfecho::Referencia);
                 }
             }
-            res.aberturas.retain(|a| a.parede != p.id);
+            rebaixadas.insert(p.id);
+        }
+        // Uma passada só para tirar as aberturas das paredes rebaixadas (não uma por parede).
+        if !rebaixadas.is_empty() {
+            res.aberturas.retain(|a| !rebaixadas.contains(&a.parede));
         }
         *paredes = mantidas;
         Ok(())

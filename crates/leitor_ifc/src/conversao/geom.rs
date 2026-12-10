@@ -132,23 +132,30 @@ pub(crate) const LIMITE_SEM_DESLOCAMENTO_MM: f64 = 1.0e6;
 
 /// Deslocamento do arquivo: subtraído das coordenadas do plano (x, y) e da cota (z) de todos os
 /// placements, antes de qualquer conferência de limite. Calculado uma vez, a partir da origem do
-/// edifício (`IfcBuilding`), do site ou do primeiro pavimento, no mundo do arquivo. O PR 3 usa o
-/// mesmo deslocamento nas malhas de referência (`MalhaLida` tem `origem_mm`).
+/// edifício (`IfcBuilding`), do site ou do primeiro pavimento, no mundo do arquivo.
+///
+/// Para o PR 3: é `pub` e reexportado em `conversao::Deslocamento`. As malhas de referência
+/// (`MalhaLida`, com `origem_mm`) recebem o mesmo deslocamento: `ponto_mm(i) - (x, y, z)` cai sobre
+/// a parede nativa. O relatório traz os mesmos números em `deslocamento_mm` e `zero_vertical_mm`.
 ///
 /// Regra: x e y são arredondados ao metro e ficam em zero enquanto a origem está a até 1 km do
 /// zero (no plano). z é a cota da origem, sem arredondar: é o zero vertical, então as elevações
-/// dos pavimentos são medidas a partir do edifício.
+/// dos pavimentos são medidas a partir do edifício. Sem `IfcBuilding` nem `IfcSite`, o z é 0 (ver
+/// `Contexto::calcular_deslocamento`).
 #[derive(Clone, Copy, Debug, PartialEq, Default)]
-pub(crate) struct Deslocamento {
+pub struct Deslocamento {
+    /// Deslocamento do plano em X, em mm (múltiplo de 1000, ou zero).
     pub x: f64,
+    /// Deslocamento do plano em Y, em mm (múltiplo de 1000, ou zero).
     pub y: f64,
+    /// Zero vertical, em mm no mundo do arquivo (cota da origem, ou zero).
     pub z: f64,
 }
 
 impl Deslocamento {
     /// Deslocamento a partir da origem (mm, no mundo do arquivo). `None` se a origem não é finita
     /// ou passa do limite de sanidade.
-    pub(crate) fn da_origem(origem: [f64; 3]) -> Option<Deslocamento> {
+    pub fn da_origem(origem: [f64; 3]) -> Option<Deslocamento> {
         if !origem
             .iter()
             .all(|v| v.is_finite() && v.abs() <= LIMITE_DE_SANIDADE_MM)

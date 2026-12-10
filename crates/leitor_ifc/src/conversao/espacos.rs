@@ -2,11 +2,14 @@
 //! ligado a um cômodo vira `Piso` (FLOORING) ou `Forro` (CEILING).
 //!
 //! - Cômodo: o contorno é o perfil da extrusão levado ao plano do mundo; precisa ser polígono
-//!   simples com até 5.000 pontos. Nome: `LongName`, senão `Name`. Pé-direito: a profundidade da
-//!   extrusão, ou `None` se igual ao do pavimento (0,1 mm).
+//!   simples com até 5.000 pontos. Nome: `LongName`, senão `Name`. Base até 300 mm acima ou abaixo
+//!   do piso do nível (`DESNIVEL_MAXIMO_DO_COMODO_MM`; acima de 1 mm sai `IR019`, e o contorno
+//!   vai para o piso). Pé-direito: do piso do nível até o topo do espaço, `None` se igual ao do
+//!   nível (0,1 mm).
 //! - Piso e forro: espessura é a profundidade da extrusão (zero, sem corpo: lido o que há, com
 //!   aviso IR008). Forro: altura é a cota da face de baixo menos a cota do pavimento; deve caber
-//!   (`altura + espessura <= pé-direito efetivo`). Contorno `None` quando é o do cômodo.
+//!   (`altura + espessura <= pé-direito efetivo`, com tolerância de 0,1 mm: ver `prender_forro`).
+//!   Contorno `None` quando é o do cômodo.
 
 use std::collections::HashMap;
 
@@ -14,18 +17,20 @@ use modelo::{Ambiente, COORDENADA_MAXIMA, Comodo, Forro, Id, Piso, poligono_simp
 
 use super::contexto::{Contexto, Desfecho};
 use super::forma::{contorno_no_mundo, cota_no_mundo};
-use super::geom::{TOLERANCIA_ELEVACAO_MM, Transformacao, proximo};
+use super::geom::{TOLERANCIA_ELEVACAO_MM, TOLERANCIA_MM, Transformacao, proximo};
 
-/// Quanto a base de um `IfcSpace` pode ficar acima ou abaixo do piso do nível e o cômodo ainda
-/// ser nativo (com aviso IR019). O cômodo é só um contorno no piso: o Revit sobe a base do
-/// espaço alguns milímetros (19 mm no Duplex_A); acima disto o espaço é outra coisa (mezanino,
-/// nível mal atribuído) e vai para referência.
-pub(crate) const DESNIVEL_MAXIMO_DO_COMODO_MM: f64 = 300.0;
 use super::guid::id_deterministico;
 use super::niveis::NivelLido;
 use super::paredes::{dentro_do_limite, pontos_planta};
 use super::tipos::MotivoReferencia;
 use crate::erro::Erro;
+
+/// Quanto a base de um `IfcSpace` pode ficar acima ou abaixo do piso do nível e o cômodo ainda
+/// ser nativo (com aviso IR019). O cômodo é só um contorno no piso: o Revit sobe a base do
+/// espaço alguns milímetros (13 e 19 mm no Duplex_A); acima disto o espaço é outra coisa (mezanino,
+/// nível mal atribuído) e vai para referência. Não é a regra de 1 mm da parede (ver a
+/// `BaseForaDoPisoDoNivel` das paredes em `docs/leitor-ifc-conversao.md`).
+pub(crate) const DESNIVEL_MAXIMO_DO_COMODO_MM: f64 = 300.0;
 
 /// Um cômodo nativo, com o ambiente que ele cria.
 #[derive(Debug, Clone)]
@@ -46,6 +51,30 @@ pub(super) struct ComodoLido {
 pub(super) enum RevestimentoLido {
     Piso(Id<Piso>, Piso),
     Forro(Id<Forro>, Forro),
+}
+
+/// Prende a altura e a espessura de um forro ao pé-direito efetivo do cômodo. A validação do modelo
+/// recusa `altura + espessura > pé-direito` sem tolerância, então um excesso de até 0,1 mm (ruído
+/// do arquivo, como 1e-9 mm no topo) é cortado: primeiro na espessura, e na altura só se a altura
+/// passar do pé-direito. Excesso maior: `None` (o forro não cabe). Com a soma em `f64` na mesma
+/// ordem da validação, o resultado sempre passa nela.
+fn prender_forro(altura: f64, espessura: f64, pe: f64) -> Option<(f64, f64)> {
+    if altura + espessura <= pe {
+        return Some((altura, espessura));
+    }
+    if altura + espessura - pe > TOLERANCIA_MM {
+        return None;
+    }
+    if altura >= pe {
+        return Some((pe, 0.0));
+    }
+    // altura < pe: a maior espessura que cabe. O arredondamento pode deixar a soma um ulp acima,
+    // então desce a espessura um ulp de cada vez (ela é positiva aqui).
+    let mut e = pe - altura;
+    while altura + e > pe {
+        e = f64::from_bits(e.to_bits() - 1);
+    }
+    Some((altura, e))
 }
 
 /// Duas listas de pontos são o mesmo contorno (mesmos vértices, qualquer ordem, dentro de 0,1 mm).
@@ -173,8 +202,8 @@ impl Contexto<'_> {
         }
         let item = self.item_do_corpo(e)?;
         let extrusao = self.extrusao(item)?;
-        // A base do cômodo tem de estar no piso do pavimento, como a da parede (1 mm). Sem isso, o
-        // cômodo viraria nativo no piso e a altura do forro sairia de uma referência errada.
+        // A base do cômodo tem de estar até `DESNIVEL_MAXIMO_DO_COMODO_MM` do piso do pavimento. Sem
+        // isso, um espaço de outro nível (mezanino) viraria cômodo nativo no piso.
         let base = cota_no_mundo(&m, extrusao.z).min(cota_no_mundo(&m, extrusao.z_topo()));
         let topo = cota_no_mundo(&m, extrusao.z).max(cota_no_mundo(&m, extrusao.z_topo()));
         let desnivel = base - niveis[nivel].elevacao;
@@ -365,9 +394,10 @@ impl Contexto<'_> {
             if altura <= 0.0 {
                 return Err(MotivoReferencia::AlturaNaoPositiva);
             }
-            if altura + espessura > comodo.pe_efetivo {
+            let Some((altura, espessura)) = prender_forro(altura, espessura, comodo.pe_efetivo)
+            else {
                 return Err(MotivoReferencia::AlturaDoForroNaoCabe);
-            }
+            };
             let id_forro = self.id_novo_ou_do_guid::<Forro>(id, &guid, Some(&nome));
             Ok(RevestimentoLido::Forro(
                 id_forro,

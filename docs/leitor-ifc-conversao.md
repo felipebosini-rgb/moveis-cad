@@ -39,9 +39,13 @@ let resumo = projeto.transacao("importar IFC", |tx| c.aplicar(tx))?.0;
 1. **Proteção igual à da leitura.** A conversão roda numa thread própria (`executar_protegido`, a mesma função da leitura): o chamador
    espera no máximo `tempo_maximo`; passado o prazo, recebe `TempoEsgotado` e o cancelamento é pedido. Panic vira
    `Erro::Danificado` com detalhe `panic na conversão: ...`. A conversão confere o tempo e o cancelamento a cada elemento
-   (`conferir_tempo`, em todos os laços: níveis, relações, paredes, aberturas, ambientes, cômodos, revestimentos), então para no
-   próximo elemento e a thread solta a vaga logo depois do `TempoEsgotado` (teste `tests/tempo_esgotado.rs`). Leitura e conversão
-   dividem a vaga (`Ocupado` quando estão cheias).
+   (`conferir_tempo`, em todos os laços: indexação dos registros, níveis, relações, paredes, aberturas, ambientes, cômodos,
+   revestimentos), então para no próximo elemento e a thread solta a vaga logo depois do `TempoEsgotado`. Os testes são
+   `tests/tempo_esgotado.rs` (60 mil pavimentos, limite de 1 ms) e `tests/tempo_esgotado_arquivo_grande.rs` (400 mil pavimentos,
+   ~40 MB, limite em metade da conversão inteira, `#[ignore]`): a vaga sai em 56 ms depois da devolução do `TempoEsgotado`
+   (medido em release). Com o decodificador antigo (`decode_by_id`), a mesma vaga ficava presa 595 ms. A conversão não usa o
+   índice nem o cachê da ifc-lite: decodifica cada registro pelo índice que ela mesma já monta (`decode_at_uncached`). Leitura e
+   conversão dividem a vaga (`Ocupado` quando estão cheias).
 2. **Relatório fecha.** Para cada tipo IFC lido, `lidos = nativos + para_referencia + ignorados`. O número de
    `pendentes_de_referencia` é igual à soma de `para_referencia`. Os testes `conversao_corpus` conferem as duas igualdades em
    todos os arquivos.
@@ -85,15 +89,27 @@ entra na contagem usa o próprio nome, então o `StandardCase` de vão, porta, j
   `MedidaAcimaDoTeto`). O perfil é um retângulo alinhado (o último ponto pode repetir o primeiro) ou, com
   `aceitar_pontas_em_angulo` ligada (padrão), um trapézio ou paralelogramo de pontas em ângulo: quatro vértices com duas arestas
   horizontais opostas (faces, paralelas dentro de 1e-4 rad), espessura = distância entre as faces, eixo = segmento entre os pontos
-  médios das pontas. Qualquer outra forma vai para referência.
-  Se a representação `Axis` não bate com o eixo do corpo, vale o corpo (`IR005`).
+  médios das pontas, **sempre na linha do meio** (lado `Centro`; decisão do usuário: parede editável pelo eixo do meio). Para ser
+  parede, o perfil precisa de: cada face com comprimento de pelo menos a espessura; as duas faces sobrepostas em X (senão é uma
+  faixa diagonal); e cada ponta com no máximo **60° com a normal das faces** (deslocamento em X da ponta até √3 × espessura).
+  Qualquer outra forma vai para referência (`PerfilNaoRetangular`). Só o retângulo exato usa a regra da linha X do placement (na
+  face ou no meio, senão o meio).
+  Se a representação `Axis` não bate com o eixo do corpo, vale o corpo (`IR005`). No trapézio o `Axis` do ArchiCAD vai de canto a
+  canto da face, então a conferência é pela reta: o `Axis` tem de estar sobre uma face ou sobre o meio, com a direção da parede.
+  O `IR005` só sai para parede que fica nativa.
 - **Abertura:** vazio com placement e extrusão. Vertical, com o perfil no plano horizontal da parede; ou extrudada ao longo da
   espessura (direção = normal da parede, como o Revit grava), com o perfil no plano da parede. Dentro da parede hospedeira, com a
   posição dentro do comprimento e a faixa **atravessando a espessura inteira** (tolerância de 0,1 mm). Recesso que não atravessa
   vai para referência (`VaoNaoAtravessa`, `IR007`).
 - **Parede com vão não nativo:** se um vão da parede não virou nativo, a parede inteira também vai para referência
   (`VaoNaoNativoNaParede`, `IR018`). Parede nativa sem o furo é pior que parede em referência, então a parede não fica nativa calada.
-- **Cômodo:** `IfcSpace` com footprint simples (`poligono_simples`) e base no piso do nível.
+- **Vão citado por duas paredes** (`IfcRelVoidsElement` deveria ser 1:1): o vão não é de nenhuma parede só. Vai para referência
+  (`VaoCitadoPorMaisDeUmaParede`, `IR013`), e as duas paredes que o citam vão junto (`IR018`). A contagem fecha.
+- **Cômodo:** `IfcSpace` com footprint simples (`poligono_simples`) e base até 300 mm do piso do nível (`DESNIVEL_MAXIMO_DO_COMODO_MM`;
+  acima de 1 mm sai `IR019`). O pé-direito conta do piso do nível até o topo do espaço.
+- **Forro:** `IfcCovering` `CEILING` cabe se `altura + espessura` não passa do pé-direito efetivo do cômodo, com tolerância de
+  0,1 mm (a mesma soma da validação do modelo, que não tem tolerância). Excesso de até 0,1 mm: a espessura é presa ao pé-direito
+  (e a altura, se passar dele). Excesso maior: `AlturaDoForroNaoCabe`.
 - **Piso e forro:** `IfcCovering` com nível e cômodo identificados.
 
 ## Motivos de referência
@@ -109,11 +125,11 @@ Cada objeto que não vira nativo entra em `pendentes_de_referencia` com um deste
 | `PerfilNaoSuportado(tipo)` | Perfil que não é retângulo nem polilinha fechada (`IfcCompositeCurve`...) |
 | `ExtrusaoInclinada` | Direção da extrusão não é vertical (parede) ou não é a normal da parede (vão) |
 | `PlanoDoPerfilInclinado` | Plano do perfil não é horizontal (parede) |
-| `PerfilNaoRetangular` | Perfil com outra forma que não retângulo alinhado, nem trapézio/paralelogramo aceito |
+| `PerfilNaoRetangular` | Perfil com outra forma que não retângulo alinhado, nem trapézio/paralelogramo aceito (faces curtas, sem sobreposição em X, ponta acima de 60°) |
 | `RetanguloGiradoNoPlacement` | Retângulo girado em relação ao placement |
 | `PlacementInclinado` / `PlacementAusente` | Placement não vertical, ou ausente |
 | `PlacementProfundo` / `PlacementCiclico` | Cadeia de placements passa do limite, ou volta sobre si |
-| `BaseForaDoPisoDoNivel` | Base da parede ou do cômodo a mais de 1 mm da cota do nível |
+| `BaseForaDoPisoDoNivel` | Base da parede a mais de 1 mm da cota do nível, ou base do cômodo a mais de 300 mm |
 | `DimensaoNula` | Largura, altura ou espessura nula |
 | `PolilinhaComPontosDemais` / `ContornoNaoSimples(...)` | Polilinha acima do limite, ou contorno que se cruza |
 | `CoordenadaForaDoLimite` / `ValorNaoFinito` | Coordenada ou medida acima de 1e9 mm, ou NaN/infinito |
@@ -128,7 +144,8 @@ Cada objeto que não vira nativo entra em `pendentes_de_referencia` com um deste
 | `VaoNaoNativo` | Porta ou janela cujo vão ficou para referência |
 | `TipoDeRevestimentoNaoConvertido(...)` | `IfcCovering` que não é piso nem forro |
 | `SemComodoNativo` | Revestimento sem cômodo nativo: nenhum `IfcRelCoversSpaces` liga a um cômodo convertido |
-| `AlturaDoForroNaoCabe` | Forro mais espessura passa do pé-direito efetivo do cômodo |
+| `AlturaDoForroNaoCabe` | Forro mais espessura passa do pé-direito efetivo do cômodo em mais de 0,1 mm |
+| `VaoCitadoPorMaisDeUmaParede` | Vão citado por mais de uma parede (`IfcRelVoidsElement` 1:1 violado): vai para referência, com as paredes que o citam (`IR013`, `IR018`) |
 | `AlturaNaoPositiva` | Altura do forro não positiva |
 | `EixoNaoIdentificado` | As faces da parede (medidas no eixo) não batem com Esquerdo, Direito nem Centro |
 
@@ -140,7 +157,7 @@ Cada objeto que não vira nativo entra em `pendentes_de_referencia` com um deste
 | `IR002` | Elevação do atributo do `IfcBuildingStorey` diverge da cota do placement (medida a partir do zero do edifício) em mais de 1 mm: vale o placement |
 | `IR003` | Pé-direito do último nível não é conhecido: 2800 mm |
 | `IR004` | GlobalId inválido ou repetido: o objeto entra com Id determinístico |
-| `IR005` | Eixo da representação `Axis` não coincide com o eixo do corpo: vale o corpo |
+| `IR005` | Eixo da representação `Axis` não coincide com o eixo do corpo: vale o corpo. Só para parede que fica nativa; no trapézio, conferido pela reta |
 | `IR006` | Sentido de abertura de porta ou janela não lido (ver "Campos que não voltam") |
 | `IR007` | Vão sai da parede ou não atravessa a espessura: vai para referência |
 | `IR008` | Revestimento sem corpo: espessura zero, como o arquivo traz |
@@ -148,13 +165,13 @@ Cada objeto que não vira nativo entra em `pendentes_de_referencia` com um deste
 | `IR010` | Esquema que a conversão não lê (só IFC2X3, IFC4 e IFC4X3): nada é convertido |
 | `IR011` | Parede ou cômodo sem representação: ignorado |
 | `IR012` | Id já existente no projeto ao aplicar: o objeto entrou com Id novo |
-| `IR013` | Vão sem parede hospedeira, porta/janela sem vão, ou preenchedor de outro tipo: ignorado |
+| `IR013` | Vão sem parede hospedeira, porta/janela sem vão, ou preenchedor de outro tipo: ignorado. Vão citado por duas paredes: vai para referência |
 | `IR014` | Parede com mais aberturas que o limite (256): a parede inteira vai para referência |
 | `IR015` | Origem do `IfcBuilding`/`IfcSite`/`IfcBuildingStorey` fora do limite de sanidade ou não serve: sem deslocamento |
-| `IR016` | Atributo `Elevation` inválido: não é usado (vale o placement; se nenhum placement serve, o pavimento é ignorado). Pé-direito `Axiordos.PeDireito` inválido: o pavimento é ignorado |
+| `IR016` | Atributo `Elevation` inválido: não é usado (vale o placement; se nenhum placement serve, o pavimento é ignorado). Pavimento sem placement: vale o atributo, com aviso. Pé-direito `Axiordos.PeDireito` inválido: o pavimento é ignorado |
 | `IR017` | Conjunto de propriedades passou do limite de leitura (256 por conjunto, 2 milhões no arquivo): o resto é ignorado |
 | `IR018` | Parede com vão que não virou nativo: a parede inteira vai para referência (`VaoNaoNativoNaParede`) |
-| `IR019` | Base do cômodo entre 1 e 300 mm fora do piso do nível: o cômodo segue nativo com o contorno no piso |
+| `IR019` | Base do cômodo entre 1 e 300 mm fora do piso do nível: o cômodo segue nativo com o contorno no piso (acima de 300 mm vai para referência, `BaseForaDoPisoDoNivel`) |
 
 ## Regra de Ids
 
@@ -169,19 +186,23 @@ Cada objeto que não vira nativo entra em `pendentes_de_referencia` com um deste
 
 A conversão calcula o deslocamento antes de ler qualquer geometria (`calcular_deslocamento`, uma vez):
 
-- **Origem:** o placement do primeiro `IfcBuilding`; sem ele, o do primeiro `IfcSite`; sem ele, o do primeiro `IfcBuildingStorey`.
+- **Origem:** o placement do primeiro `IfcBuilding`; sem ele, o do primeiro `IfcSite`; sem ele, o do primeiro `IfcBuildingStorey`
+  (só o x e o y vêm dele; ver z abaixo).
   O relatório diz qual foi usada em `origem_do_deslocamento` (`"nenhuma"` se nenhuma serve). Sanidade antes de usar: a origem
   com valor não finito ou acima de 1e12 mm não é usada (`IR015`).
 - **x e y:** se a origem passa de 1 km (1e6 mm), é arredondada ao metro; abaixo disso, fica 0. O resultado vai para
   `relatorio.deslocamento_mm`.
-- **z:** o zero vertical é a cota da origem, sem arredondar (decisão I7 da revisão). As elevações dos níveis são medidas a partir dele,
-  então o Esplanades não sai com níveis 14 m acima do zero. Vai para `relatorio.zero_vertical_mm`. A altitude do `IfcSite`, quando há,
-  vai para `relatorio.altitude_do_site_mm`.
+- **z:** com `IfcBuilding` ou `IfcSite`, o zero vertical é a cota da origem, sem arredondar (decisão I7 da revisão). As elevações dos
+  níveis são medidas a partir dele, então o Esplanades não sai com níveis 14 m acima do zero. Sem nenhum dos dois, o zero é o do
+  pavimento declarado: cota do placement menos o atributo `Elevation` dele (sem `Elevation`, zero). Assim o primeiro pavimento do
+  arquivo (pode ser o subsolo) não vira zero. Vai para `relatorio.zero_vertical_mm`. A altitude do `IfcSite`, quando há, vai para
+  `relatorio.altitude_do_site_mm`.
 - **Limite:** o deslocamento é subtraído antes de `dentro_do_limite` e de `poligono_simples`; só então vale o limite de 1e9 mm do modelo.
 - **Para voltar ao sistema original:** some `deslocamento_mm` (x, y) e `zero_vertical_mm` (z).
 
-A estrutura `Deslocamento` (em `geom.rs`) e a função `trasladar` são reaproveitáveis: o PR 3 aplica o mesmo deslocamento às malhas
-(a `MalhaLida` da etapa 0 tem `origem_mm`).
+A estrutura `Deslocamento` (em `geom.rs`, reexportada como `conversao::Deslocamento`, `pub`) e a função `da_origem` são
+reaproveitáveis: o PR 3 aplica o mesmo deslocamento às malhas (a `MalhaLida` da etapa 0 tem `origem_mm`). `trasladar` fica
+`pub(crate)`, porque recebe o tipo interno `Transformacao`.
 
 ## Campos que não voltam no round-trip
 
@@ -210,11 +231,14 @@ IFC4X3) dão o mesmo resultado: 1 nível, 2 cômodos nativos, 4 paredes em refer
 Corpus grande (`/mnt/project-files/leitor-ifc/corpus-publico/`, `#[ignore]`, `LEITOR_IFC_CORPUS`). Medido com o código desta correção,
 com `aceitar_pontas_em_angulo` ligada (padrão). Os três arquivos aplicam e validam; o invariante fecha.
 
-| Arquivo | Paredes lidas | Nativas | Referência | Aberturas | Cômodos | Tempo | Piso de regressão |
+| Arquivo | Paredes lidas | Nativas | Referência | Aberturas | Cômodos | Tempo (release) | Piso de regressão |
 |---|---|---|---|---|---|---|---|
-| Duplex_A.ifc | 57 | 36 (63,2%) | 21 | 16 | 1 | 0,16 s | 60% |
-| Clinic_Architectural.ifc | 1080 | 925 (85,6%) | 155 | 282 | 260 | 0,95 s | 80% (meta do plano) |
-| Esplanades_AR.ifc | 846 | 553 (65,4%) | 293 | 8 | 0 | 0,86 s | 62% |
+| Duplex_A.ifc | 57 | 36 (63,2%) | 21 | 16 | 17 | 0,025 s | 60% |
+| Clinic_Architectural.ifc | 1080 | 925 (85,6%) | 155 | 282 | 260 | 0,18 s | 80% (meta do plano) |
+| Esplanades_AR.ifc | 846 | 553 (65,4%) | 293 | 8 | 0 | 0,14 s | 62% |
+
+Os pisos de regressão não mudaram nesta correção: as contagens de paredes são as mesmas da rodada anterior. O tempo caiu porque a
+conversão deixou de montar o índice da ifc-lite e o cachê de entidades (D3).
 
 Sem `aceitar_pontas_em_angulo` (medido com a opção desligada): Duplex 36 de 57 (sem mudança); Clinic 921 de 1080 (4 paredes a menos);
 Esplanades **154** de 846 (18,2%). Ou seja, a opção de trapézio e paralelogramo responde por quase todo o ganho do Esplanades
@@ -222,22 +246,26 @@ Esplanades **154** de 846 (18,2%). Ou seja, a opção de trapézio e paralelogra
 
 Motivos das paredes em referência por arquivo:
 
-- **Duplex_A** (21): `BaseForaDoPisoDoNivel` 12, `ItemBooleano` 4, `PerfilNaoRetangular` 4, `IFCFACEBASEDSURFACEMODEL` 1. As 12 de base
-  estão no mesmo caso conferido antes: a parede está em Level 1 (cota 0), mas a base dela fica em z = 2,612 m. Os 16 cômodos
-  que passaram a ir para referência têm o mesmo padrão (`BaseForaDoPisoDoNivel` 16, `ExtrusaoInclinada` 2,
-  `IFCFACEBASEDSURFACEMODEL` 2). Antes da regra I6, o Duplex tinha 17 cômodos nativos; agora tem 1. É a mesma
-  inconsistência do arquivo que as paredes já tinham, não um erro novo; ver pendência 7.
+- **Duplex_A** (21 paredes): `BaseForaDoPisoDoNivel` 12, `ItemBooleano` 4, `PerfilNaoRetangular` 4, `IFCFACEBASEDSURFACEMODEL` 1.
+  As 12 de base estão todas a 2612 mm acima do piso do nível (Furring e Partition acima do forro, em Level 1 e Level 2). Cômodos:
+  **17 nativos**, dos quais 16 com `IR019`: base a 13 mm (8 cômodos) ou a 19 mm (8) do piso do nível, dentro da regra de 300 mm;
+  o 17º está no piso. Pé-direito contado do piso do nível (ex.: base +19 mm e altura 2600 dá 2619 mm).
 - **Clinic_Architectural** (155): `BaseForaDoPisoDoNivel` 68, `ItemBooleano` 26, `PerfilNaoRetangular` 21,
   `IFCFACEBASEDSURFACEMODEL` 15, `VaoNaoNativoNaParede` 23, `IFCCOMPOSITECURVE` 2. A parede com vão que não virou nativo é a
-  consequência de I1 (IR018); os 23 vãos correspondentes estão em `VaoNaoAtravessa` (20) e nos demais motivos de vão.
+  consequência de I1 (IR018); os 23 vãos correspondentes estão em `VaoNaoAtravessa` (20) e nos demais motivos de vão. As 68 de
+  base: 61 estão de fato fora do piso (divisórias de sanitário, platibandas, paredes acima do forro); 7 são desníveis pequenos (28,4
+  e 120 mm). A regra de paredes não muda por isso (ver pendência 7). Além disso, 4 `IfcSpace` de cobertura e de casa de máquinas vão
+  para referência pela mesma regra de base.
 - **Esplanades_AR** (293): `VaoNaoNativoNaParede` 182, `ItemMapeado` 68, `ItemBooleano` 19, `BaseForaDoPisoDoNivel` 12,
-  `ExtrusaoInclinada` 12. Além das paredes, 285 cômodos em `IFCFACETEDBREP` (malha, PR 3). Os trapézios e paralelogramos que
-  antes eram `PerfilNaoRetangular` (523 perfis) agora entram como nativos pela opção (ver a medida sem a opção acima). Os vãos
-  continuam em referência: a causa principal medida antes desta rodada foi `VariosItensNoCorpo` (440 vãos).
-- **Esplanades e IR005** (562 avisos): o eixo `Axis` e o corpo de uma parede medida (`ARVUND-02`, GlobalId `3Zr7ZRXnl4r2SdGg8pLmP7`)
-  não batem: o `Axis` vai de x = 0 até 3714,68 mm, e o corpo, de x = 200 até 3714,68 mm, no mesmo referencial do placement. O
-  aviso está certo para o arquivo (a divergência existe) e a regra "vale o corpo" é a que o desenho pede. O volume alto vem de o
-  arquivo ter esse desalinhamento em muitas paredes; não foi conferido parede a parede (pendência 10).
+  `ExtrusaoInclinada` 12. Além das paredes, 285 cômodos em `IFCFACETEDBREP` (malha, PR 3). Os 399 trapézios e paralelogramos
+  nativos (`PerfilNaoRetangular` antes) estão todos com lado `Centro` (antes, 392 saíam com lado Direito ou Esquerdo, e as pontas
+  não se juntavam no canto). Os vãos continuam em referência: a causa principal medida antes desta rodada foi `VariosItensNoCorpo`
+  (440 vãos).
+- **Esplanades e IR005** (45 avisos, com e sem a opção de trapézio): antes desta correção eram 562 com a opção, e 507 desses eram
+  artefato do próprio trapézio (o `Axis` de canto a canto da face era comparado com o eixo do meio). Agora o trapézio é conferido
+  pela reta, e os 45 que sobram são paredes nativas com o `Axis` de fato fora do corpo (pendência 10). Ex. medido antes desta
+  correção: `ARVUND-02` (GlobalId `3Zr7ZRXnl4r2SdGg8pLmP7`), `Axis` de x = 0 a 3714,68 mm e corpo de x = 200 a 3714,68 mm.
+  Clinic_Architectural: 18 avisos, com e sem a opção. Duplex_A: nenhum.
 - **Pisos e forros** (Duplex_A, Clinic_Architectural, Esplanades_AR): zero nativos nos três. Duplex tem 13 `IfcCovering` e Clinic
   tem 250, com motivo `SemComodoNativo`. Os dois arquivos não têm nenhum `IfcRelCoversSpaces`. Os revestimentos aparecem ligados
   ao pavimento por `IfcRelContainedInSpatialStructure` (conferido em um revestimento do Duplex_A). Sem a relação com o cômodo, a
@@ -262,15 +290,16 @@ Motivos das paredes em referência por arquivo:
 5. **Material de piso e forro:** a conversão não cria `Material` (fica `None`).
 6. **Perfis não retangulares:** trapézio e paralelogramo de pontas em ângulo são nativos pela opção `aceitar_pontas_em_angulo`. Os
    demais (L, perfis compostos, mapeados) continuam em referência.
-7. **Base fora do piso (`BaseForaDoPisoDoNivel`):** a regra de 1 mm vale para parede e cômodo (I6). No Duplex, as paredes e os
-   cômodos com base 2,6 m acima do nível de que dependem caem nessa regra. Confirmar com o arquivo (e com o produto) se esses
-   elementos são do pavimento de cima que não tem nível próprio, ou se a cota do nível está errada.
+7. **Base fora do piso (`BaseForaDoPisoDoNivel`):** a regra é de 1 mm para a parede e de 300 mm para o cômodo (IR019 acima de 1 mm).
+   No Duplex, as 12 paredes de base 2612 mm estão no forro (fora do piso). Confirmar com o arquivo (e com o produto) se esses
+   elementos são do pavimento de cima que não tem nível próprio, ou se a cota do nível está errada. Uma tolerância de ~30 mm para
+   paredes pegaria só a de 28,4 mm do Clinic; a decisão é de produto.
 8. **Divergência de elevação (`IR002`):** agora medida a partir do zero do edifício (I7). Confirmar a regra com um arquivo que tenha
    o `IfcBuilding` em cota diferente de zero.
 9. **Revestimentos sem `IfcRelCoversSpaces`** (Duplex_A: 13; Clinic_Architectural: 250): hoje ficam `SemComodoNativo`. Para
    ligá-los, seria preciso achar o cômodo que contém o revestimento pela geometria, o que é decisão de produto.
-10. **Esplanades e `IR005`:** 562 avisos de eixo. Uma parede conferida. Decidir se o aviso deve ser agregado por arquivo, e se o
-    `Axis` do arquivo deve ser tratado como dado (ele é mais longo que o corpo em 200 mm numa ponta).
+10. **Esplanades e `IR005`:** 45 avisos de eixo, em paredes nativas (com e sem a opção de trapézio). Parede a parede, só uma foi
+    conferida. Decidir se o aviso deve ser agregado por arquivo, e se o `Axis` do arquivo deve ser tratado como dado.
 11. **Vãos do Esplanades:** 182 paredes com vão que não virou nativo (IR018). A causa principal é `VariosItensNoCorpo` nos vãos.
     Ler vãos com mais de um item no corpo é do PR 3 ou de uma etapa própria.
 12. **Menores da revisão não atendidos nesta correção:** M3 (a `Leitura` não guarda as `Opcoes`; o escaneio usa `Opcoes::default`),
@@ -280,6 +309,10 @@ Motivos das paredes em referência por arquivo:
 13. **Aplicar não roda protegido:** `aplicar` não passa por `executar_protegido`, então não tem tempo máximo nem vaga própria.
 14. **Pendências de conversão (I8 da revisão):** sentido de abertura (IR006), material de piso e forro `None`,
     `IfcMaterialLayerSetUsage` não confere eixo (só `Axis`), e Ids determinísticos por registro (ver "Regra de Ids").
+15. **Zero vertical sem `IfcBuilding` nem `IfcSite` (D6):** o zero é a cota do pavimento declarado menos o `Elevation` dele. O
+    briefing da segunda revisão falava em "zero = 0"; a regra escolhida mantém o teste `zero_vertical_e_o_pavimento_do_edificio`
+    (pavimento a 3000 com `Elevation` 0 dá zero 3000) e corrige o subsolo (`Elevation` -3000 dá zero 0). Confirmar com um arquivo
+    real sem edifício.
 
 ## Decisões técnicas
 
@@ -294,17 +327,22 @@ Motivos das paredes em referência por arquivo:
 - **Vão extrudado na espessura** (padrão do Revit): o perfil fica no plano da parede e a extrusão segue a normal. A planta é o
   retângulo (s, z) do perfil; a espessura é o trecho em n. O vão vertical continua pelo caminho antigo.
 - **Trapézio e paralelogramo** (`aceitar_pontas_em_angulo`, padrão `true`): o perfil de 4 vértices com duas faces horizontais
-  opostas vira parede nativa. Espessura = distância entre as faces; eixo = segmento entre os pontos médios das pontas. A opção
-  desligada volta ao comportamento anterior (medida no corpus acima). Teste próprio em `forma.rs`.
+  opostas vira parede nativa. Espessura = distância entre as faces; eixo = segmento entre os pontos médios das pontas, sempre na
+  linha do meio (lado `Centro`). Limites de forma: 60° nas pontas, faces mais longas que a espessura e sobrepostas em X (ver
+  "Critérios de nativo"). A opção desligada volta ao comportamento anterior (medida no corpus acima). Testes em `forma.rs` e em
+  `regressoes_geometria.rs`.
 - **Recesso não é vão** (`VaoNaoAtravessa`): o vão só é nativo se atravessar a espessura inteira; a parede hospedeira então
   também vai para referência (IR018), para não ficar nativa sem furo.
 - **Tetos de medida:** espessura de 10 m e altura de 100 m para parede (`MedidaAcimaDoTeto`). Além disso vale o limite de 1e9 mm do
   modelo. Os valores são arbitrários, mas largos o bastante para qualquer parede real.
 - **Zero vertical e altitude** (decisão I7): as elevações são medidas a partir do zero do edifício; a altitude do site vai para o
-  relatório. Ver "Regra de deslocamento".
+  relatório. Sem edifício nem site, o zero é o do pavimento declarado (ver "Regra de deslocamento").
+- **Vão citado por duas paredes** (D7): vai para referência com as duas paredes, em vez de ficar nativo numa e contado na outra.
 - **Propriedades por referência** (B3): os conjuntos ficam indexados por Id e cada objeto guarda só os Ids dos conjuntos que o citam.
   Só `Status` (conjuntos `Pset_*Common`) e `Axiordos.*` são lidos, sob demanda. Limites: 256 propriedades por conjunto e 2 milhões
-  no arquivo (IR017). Medido com o arquivo hostil de 2000 objetos x 2000 propriedades: pico de 1,9 MB (teste
+  no arquivo (IR017). O limite do arquivo conta **todas** as propriedades decodificadas, e não só as que interessam (D9): ele limita
+  o trabalho de decodificação. A consequência, num arquivo grande e legítimo, é que o `Status` de quem vem depois se perde, com um
+  IR017 só. Os três arquivos do corpus ficam entre 6,6 mil e 32 mil propriedades, longe do limite. Medido com o arquivo hostil de 2000 objetos x 2000 propriedades: pico de 1,9 MB (teste
   `propriedades_memoria.rs`, limite de 50 MB). A versão anterior copiava o conjunto para cada objeto.
 - **Sentido de abertura não lido** (desvio do briefing, que pedia o sentido): nunca chutar. Aviso `IR006`.
 - **Material de piso e forro `None`, e `MaterialLayerSetUsage` não usado** para confirmar eixo de parede: só `Axis` (`IR005`).
@@ -314,8 +352,11 @@ Motivos das paredes em referência por arquivo:
   2700). Pé-direito de Pset inválido (não finito, não positivo ou acima de 1e9 mm) faz o pavimento ser ignorado, com `IR016`.
 - **Pé sobre polegada** (M1): o fator de unidade é encadeado (`IfcConversionBasedUnit` sobre outra unidade). Pé = 12 polegadas =
   304,8 mm (teste `pe_definido_sobre_polegada`).
-- **Limite de tempo por elemento**: `conferir_tempo` roda em cada laço (níveis, relações, paredes, aberturas, cômodos, revestimentos).
-  A busca quadrática de pavimentos com a mesma elevação foi removida (I5).
+- **Limite de tempo por elemento**: `conferir_tempo` roda em cada laço (níveis, relações, paredes, aberturas, cômodos, revestimentos)
+  e a cada 4096 registros na indexação. A busca quadrática de pavimentos com a mesma elevação foi removida (I5).
+- **Decodificação sem cachê** (D3): `Contexto::decodificar` lê o registro pelo índice da conversão (`decode_at_uncached`). Não usa
+  `decode_by_id`, porque esse monta o índice do arquivo inteiro na primeira chamada (uma varredura que não conferia o tempo) e guarda
+  em cachê toda entidade decodificada. O cachê de placements próprio continua.
 
 ## Como rodar
 

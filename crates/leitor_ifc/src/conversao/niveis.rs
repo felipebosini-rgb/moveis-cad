@@ -119,16 +119,14 @@ impl Contexto<'_> {
                     c
                 }
                 (None, Some(a)) => {
-                    if let Some(falha) = &falha_do_placement {
-                        self.aviso(
-                            "IR016",
-                            Some(&guid),
-                            Some(&nome),
-                            format!(
-                                "placement do pavimento não serve ({falha}): usada a elevação do atributo"
-                            ),
-                        );
-                    }
+                    // Sem placement válido (ou sem placement nenhum), vale o atributo, com aviso.
+                    let texto = match &falha_do_placement {
+                        Some(falha) => format!(
+                            "placement do pavimento não serve ({falha}): usada a elevação do atributo"
+                        ),
+                        None => "pavimento sem placement: usada a elevação do atributo".to_string(),
+                    };
+                    self.aviso("IR016", Some(&guid), Some(&nome), texto);
                     a
                 }
                 (None, None) => {

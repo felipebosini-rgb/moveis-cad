@@ -1,7 +1,8 @@
 # Leitor de IFC, etapa 0: relatório
 
 Status: implementado e testado localmente, em commits locais na branch `claude/project-thread-axa24r`. Sem push e sem PR.
-Esta versão responde à revisão do PR 85 (B1, I1 a I7, M1 a M13; M14 fora do escopo). O item a item está na seção 15.
+Esta versão responde à revisão do PR 85 (B1, I1 a I7, M1 a M13; M14 fora do escopo). O item a item da primeira revisão está
+na seção 15. A **segunda revisão** (N1 a N3, M-a a M-f) está na seção 16, com os números medidos nela.
 Dois itens do critério ficam **PENDENTE** (ver a seção 13): o arquivo de 200 MB no notebook do Felipe e os arquivos reais.
 O panic dentro do rayon ficou **PARCIAL** (seção 8).
 
@@ -23,12 +24,15 @@ O panic dentro do rayon ficou **PARCIAL** (seção 8).
 - Formatos: STEP (`.ifc`, com ou sem BOM, com CRLF ou LF), `.ifczip` (um único `.ifc` dentro de um zip).
   Um IFC5 em JSON (`{"header": {"ifcxVersion": ...}}`) é recusado com `FormatoNaoSuportado`, com a mensagem explicando o motivo.
 - Esquemas reconhecidos no cabeçalho: IFC2X3, IFC4, IFC4X3 (e `Outro`/`Desconhecido` para o resto).
-- Malhas em mm, em `f32` por triângulo, com a origem do objeto somada em `f64` antes da conversão (`juntar()` em
-  `crates/leitor_ifc/src/geometria.rs`).
+- Malhas em mm: as posições são `f32` **relativas** ao centro da caixa do objeto (`MalhaLida::origem_mm`, em `f64`), e a
+  RTC do modelo é subtraída em `f64` pela biblioteca antes de estreitar (`juntar()` em `crates/leitor_ifc/src/geometria.rs`;
+  seção 16, N3).
 - Erros em português, sem termos técnicos da biblioteca na mensagem (há um teste que confere isso).
 - Limites configuráveis em `Opcoes` (padrões): tempo 120 s, 20 milhões de entidades, profundidade de referências 64,
-  2 milhões de triângulos por objeto, 10 milhões no total (840 MB de saída a 84 bytes por triângulo), razão de compressão
-  1000:1, aviso de memória em 1,5 GiB. O teto por objeto é aplicado pela conta de memória do elemento (seção 15, B1).
+  2 milhões de triângulos por objeto, 800 MB guardados nas malhas do modelo (`bytes_maximos_malhas`, seção 16, M-e), 256
+  aberturas por elemento (seção 16, N2), 252 bytes de saída e 8 GiB de trabalho por objeto (contabilidade da biblioteca,
+  seção 16, N1), razão de compressão 1000:1, aviso de memória em 1,5 GiB. Um objeto que passa de um teto de objeto vira
+  falha dele no relatório; só o teto de bytes das malhas e o tempo param a leitura.
   A geometria é opcional (`gerar_geometria`, padrão desligado).
 - Leitura protegida: a leitura roda numa thread própria (`leitor_ifc`, 64 MB de pilha) com `catch_unwind`, `recv_timeout`
   e cancelamento compartilhado (`Cancelamento`), que vale entre as etapas e para a conta de recursos de cada elemento da
@@ -115,25 +119,31 @@ Totais da tabela (sem vazios): 8.665 elementos de construção, 926.832 triângu
 `Esplanades_AR.ifc` (2.847 elementos, 2.846 com malha). Não investiguei qual é (pendência). O arquivo de referência
 `column-straight-rectangle-tessellation` usa escala 0,0254 (polegadas) e foi lido com essa escala.
 
-Arquivos grandes do LFS, com e sem aberturas (`relatorio --geometria`, com e sem `--sem-vazios`, release, uma execução cada):
+Arquivos grandes do LFS, com e sem aberturas (`relatorio --geometria`, com e sem `--sem-vazios`, release, uma execução cada,
+versão da segunda revisão):
 
-| Arquivo | Triângulos sem vazios | Triângulos com vazios (padrão) | Geometria sem vazios (s) | Geometria com vazios (s) | Total com vazios (s) |
-|---|---:|---:|---:|---:|---:|
-| `Clinic_Architectural.ifc` | 187.353 | 193.777 | 0,27 | 0,46 | 0,64 |
-| `Clinic_Structural.ifc` | 373.866 | 374.403 | 0,43 | 0,39 | 0,72 |
-| `Duplex_A.ifc` | 27.573 | 28.413 | 0,06 | 0,11 | 0,14 |
-| `Esplanades_AR.ifc` | 162.862 | 172.416 | 1,17 | 4,51 | 4,66 |
+| Arquivo | Triângulos sem vazios | Triângulos com vazios (padrão) | Geometria sem vazios (s) | Geometria com vazios (s) | Total com vazios (s) | Elementos com malha (sem / com) |
+|---|---:|---:|---:|---:|---:|---:|
+| `Clinic_Architectural.ifc` | 187.353 | 183.253 | 0,23 | 0,51 | 0,65 | 3.258 / 2.855 |
+| `Clinic_Structural.ifc` | 373.866 | 373.943 | 0,38 | 0,41 | 0,72 | 1.085 / 1.078 |
+| `Duplex_A.ifc` | 27.573 | 27.533 | 0,06 | 0,09 | 0,11 | 286 / 236 |
+| `Esplanades_AR.ifc` | 162.862 | 156.108 | 0,97 | 4,23 | 4,36 | 2.846 / 2.243 |
 
-As aberturas mudam a malha (mais triângulos nos cortes) e o custo sobe no `Esplanades_AR` (de 1,2 s para 4,5 s na geometria).
-Continua dentro das metas. Em `Clinic_Structural` a diferença de tempo fica dentro do ruído de uma execução. Em todos os casos
-o número de elementos com malha é o mesmo com e sem vazios (o único sem triângulos no `Esplanades_AR` aparece nos dois).
+Com vazios, os `IfcOpeningElement` não viram malha (seção 16, M-a): o número de elementos com malha cai pelo número de
+aberturas (403, 7, 50 e 603 nos quatro arquivos). Os triângulos com vazios ficam abaixo dos sem vazios em três dos quatro
+(o furo tira triângulos da parede, e a abertura não entra mais como malha); em `Clinic_Structural` sobem 77. O custo com
+vazios sobe no `Esplanades_AR` (de 0,97 s para 4,23 s na geometria), dentro das metas. Em `Clinic_Structural` a diferença de
+tempo fica dentro do ruído de uma execução. No `Esplanades_AR`, há 1 elemento sem triângulos nos dois modos.
+
+Os picos e os tempos da primeira rodada (tabela acima) são de outra execução e de outro estado da máquina; para a estimativa de
+memória dos quatro arquivos, ver a seção 16, M-c.
 
 ### Corpus pequeno: testes obrigatórios
 
 - `tests/corpus.rs`: 3 testes. Todos os arquivos pequenos abrem com geometria e sem falha. Arquitetura tem paredes,
   espaços e andares. `wall-with-opening-and-window` tem **1 parede, 1 abertura e 1 janela**, com 3 malhas.
 - `tests/corpus_completo.rs` (`#[ignore]`): rodado com `LEITOR_IFC_CORPUS` apontando para
-  `/mnt/project-files/leitor-ifc/corpus-publico/` e para as três pastas `Simple-Scene` do bsi. **Passou** em 6,84 s
+  `/mnt/project-files/leitor-ifc/corpus-publico/` e para as três pastas `Simple-Scene` do bsi. **Passou** em 6,17 s (segunda revisão, mesma configuração)
   (release, com vazios aplicados, 34 arquivos, 0 falhas). A pasta `bsi` na raiz não basta: o teste lê só os arquivos diretos
   de cada pasta indicada, então é preciso apontar para as três subpastas `Simple-Scene`.
 
@@ -145,18 +155,24 @@ GlobalId, tolerância de 0,1 mm.
 
 | Perfil | Elementos esperados | Malhas lidas | Maior diferença | Sem corpo no modelo | Avisos do exportador |
 |---|---:|---:|---:|---|---:|
-| Coordenação (completo) | 47 | 47 | 0,000381 mm (`IFCWALL`) | forro de espessura zero: 1 | 2 |
-| Leve (corpo único) | 31 | 31 | 0,000381 mm (`IFCWALL`) | forro de espessura zero: 1 | 2 |
+| Coordenação (completo), sem vazios | 47 | 47 | 0,000381 mm (`IFCWALL`) | forro de espessura zero: 1 | 2 |
+| Leve (corpo único), sem vazios | 31 | 31 | 0,000381 mm (`IFCWALL`) | forro de espessura zero: 1 | 2 |
+| Coordenação (completo), com vazios (padrão) | 47 | 41 (+ 6 aberturas sem malha, M-a) | 0,000381 mm (`IFCWALL`) | forro de espessura zero: 1 | 2 |
+| Leve (corpo único), com vazios (padrão) | 31 | 25 (+ 6 aberturas sem malha, M-a) | 0,000381 mm (`IFCWALL`) | forro de espessura zero: 1 | 2 |
 
-- Nenhum elemento sumiu. O único que não gera malha é o **forro de espessura zero**, que o exportador já avisa (IF004).
+Na segunda revisão (M-a), com vazios os `IfcOpeningElement` não viram malha; o teste confere que as aberturas que faltam são
+exatamente as 6 de cada perfil.
+
+- Nenhum elemento sumiu. Sem vazios, o único que não gera malha é o **forro de espessura zero**, que o exportador já avisa
+  (IF004). Com vazios, somam-se as 6 aberturas de cada perfil, que não viram malha (M-a, seção 16).
   O teste agora confere que os elementos sem corpo batem exatamente com os avisos IF004 (M7).
 - **Controle negativo:** `comparador_acusa_desvio_de_um_milimetro` confirma que o comparador pega um desvio de 1 mm, então a
   tolerância de 0,1 mm está sendo aplicada de verdade.
-- **f32:** as posições são guardadas em `f32` em metros, relativas à origem do objeto (que vai em `f64`). A precisão do `f32`
-  é de ~9,5e-7 m (~0,00095 mm) para coordenadas entre 8 e 16 m, e cresce com a distância da origem local: a 0,5 a 1 km, a
-  resolução do `f32` é ~0,06 a 0,12 mm, perto da tolerância. O projeto de exemplo está a alguns metros da origem, então o erro
-  medido (0,00038 mm) fica bem abaixo de 0,1 mm. Para modelos com coordenadas locais muito grandes, a tolerância pode
-  precisar de revisão. Registro como risco, não como defeito do teste.
+- **f32:** as posições são `f32` em mm, **relativas** ao centro da caixa do objeto (a origem, em `f64`, fica em
+  `MalhaLida::origem_mm`). A resolução do `f32` depende do tamanho do valor guardado, que é metade do objeto, e não da
+  coordenada do modelo: ~0,004 mm a 50 m do centro, ~0,03 mm a 500 m e ~0,06 mm a 1 km. O projeto de exemplo está a alguns
+  metros da origem, e o erro medido (0,00038 mm) fica bem abaixo de 0,1 mm. Para o modelo longe da origem (seção 16, N3),
+  a RTC é pedida à biblioteca, e o erro ficou em 0,0007 mm no Esplanades.
 
 ## 5. Fuzz (proptest, semente fixa)
 
@@ -170,7 +186,7 @@ Cada caso roda numa thread e conta `panic` pego e `tempo esgotado`. O teste repr
 | Execução | Casos | Ok | Err | Panics pegos | Tempo esgotado | Maior tempo | Tempo total |
 |---|---:|---:|---:|---:|---:|---:|---:|
 | `fuzz_modelos_estragados` (normal) | 3.000 | 2.902 | 98 | **0** | **0** | 0,04 s | 21,8 s (debug, uma execução) |
-| `fuzz_100_mil` (`#[ignore]`, release) | 100.000 | 97.086 | 2.914 | **0** | **0** | 0,04 s | 227,22 s |
+| `fuzz_100_mil` (`#[ignore]`, release) | 100.000 | 97.086 | 2.914 | **0** | **0** | 0,10 s | 240,73 s |
 
 A contagem mudou em relação à rodada anterior (97.459 Ok e 2.541 Err), porque as bases mudaram (M4): agora são 14 arquivos do
 corpus público além do exportador, e o aninhamento de 5.000 parênteses entra em `IFCBUILDINGELEMENTPROXY` e
@@ -197,10 +213,28 @@ um ajuste pequeno.
   prende quem chamou (200.000 registros extras).
 - `tests/cancelamento.rs` (1 teste, Linux): `TempoEsgotado` e a thread `leitor_ifc` termina.
 - `tests/ocupado.rs` (1 teste): a vaga fica ocupada até a thread terminar; depois, `Ocupado` some.
-- `tests/limites.rs` (7 testes): arquivo maior que o limite (`ArquivoGrande`) é recusado antes de ler o conteúdo; pasta no
+- `tests/limites.rs` (9 testes): arquivo maior que o limite (`ArquivoGrande`) é recusado antes de ler o conteúdo; pasta no
   lugar de arquivo é recusada; entidades demais param antes da geometria; cadeia de referências de 100 contra limite de 30
-  (recusada); referências circulares não prendem a leitura (com aviso); triângulos demais por objeto e no total param a
-  geometria; memória estimada acima do aviso fica no relatório.
+  (recusada); referências circulares não prendem a leitura (com aviso); triângulos demais por objeto viram falha do objeto
+  pelo ramo de triângulos (`mapeado(6, 100)` com teto de 110.000, e um faceset direto de 1.000 com teto de 900; M-b); bytes
+  demais nas malhas recusam o arquivo inteiro (`MemoriaDasMalhas`, M-e); memória estimada acima do aviso fica no relatório.
+- `tests/aberturas.rs` (3 testes, N2): 256 aberturas recebem os vazios; 300 saem sem vazios, com aviso, em menos de 10 s
+  (medido: 2 ms); o teto é configurável (`aberturas_maximas_por_hospedeiro`).
+- `tests/cancelamento_aberturas.rs` (1 teste, N2): tempo esgotado no recorte de 256 aberturas (o maior que ainda recebe os
+  vazios). O chamador recebe `TempoEsgotado` no prazo, e a vaga volta depois do fim do elemento (seção 16).
+- `tests/georreferencia.rs` (3 testes, N3, e 1 `#[ignore]`): um tesselado de 3 km e 6,59 km do projeto, com a caixa a 0,1 mm
+  e os vértices a 1 mm dela; o modelo de parede deslocado, com e sem vazios; e o Esplanades (`#[ignore]`, com
+  `LEITOR_IFC_CORPUS`), com caixas com e sem vazios batendo a 0,1 mm e vértices dentro da caixa a 1 mm (seção 16).
+- `tests/cancelamento_geometria.rs` (1 teste, Linux): cancelamento pela conta na montagem de um objeto grande (I6). O chamador
+  recebe `TempoEsgotado` em 300 ms e a thread termina 25,6 ms depois (release; 20,7 ms em debug). Sem o `cancel()` da conta, o
+  mesmo teste leva 17,6 s para a thread parar e falha (controle, em debug, rodado antes da correção).
+- `tests/memoria_do_objeto.rs` (6 testes, B1 e N1): `mapeado(1000, 100)` e `mapeado(10000, 100)` são recusados como falha do
+  objeto (trabalho por objeto, ~4 s e pico de ~373 MB em release, seção 16); `mapeado(1000, 3)` (18.000 triângulos),
+  `mapeado(200, 16)` (102.400) e `mapeado(30, 100)` (600.000) passam; `mapeado(5, 100)` entrega 100.000 triângulos; um
+  orçamento de trabalho pequeno recusa com a mensagem de cópias; e o teto de memória de saída recusa só o objeto do exemplo.
+- `tests/geometria.rs` (4 testes): M3 (vértice que não vira f32 finito), I2 (unidade do arquivo: mm, polegada e metro), M-d
+  (a unidade vem da atribuição do `IFCPROJECT`, não da primeira do arquivo) e I5 (vazios mudam a malha, e a caixa do elemento
+  não muda).
 - `tests/cancelamento_geometria.rs` (1 teste, Linux): cancelamento pela conta na montagem de um objeto grande (I6). O chamador
   recebe `TempoEsgotado` em 300 ms e a thread termina 25,6 ms depois (release; 20,7 ms em debug). Sem o `cancel()` da conta, o
   mesmo teste leva 17,6 s para a thread parar e falha (controle, em debug, rodado antes da correção).
@@ -230,7 +264,8 @@ um ajuste pequeno.
 3. **Cancelamento pela conta do elemento.** A ifc-lite não tem flag própria, mas `ExecutionAccount::cancel()` é consultado pela
    biblioteca nos pontos de parada da montagem. A conta de cada elemento está ligada ao cancelamento compartilhado
    (`Cancelamento`), então a desistência ou o tempo esgotado param também a montagem de um objeto (I6). Medido: 25,6 ms (release)
-   entre a desistência e o fim da thread, contra 17,6 s sem o `cancel()` (controle). Não cobre um laço apertado de uma etapa que
+   entre a desistência e o fim da thread, contra 17,6 s sem o `cancel()` (controle). Não cobre o recorte de um elemento com
+   vazios (`process_element_with_voids_parts` não passa pela conta, seção 16, N2) nem um laço apertado de uma etapa que
    não passa pela conta.
 4. **Um panic derruba a leitura inteira.** Não há isolamento por elemento: um panic ao decodificar um único objeto vira
    `Danificado` para o arquivo todo, com o texto guardado.
@@ -246,25 +281,25 @@ um ajuste pequeno.
 | Versão e licença da ifc-lite registradas | PASSOU | 33.0.0, MPL-2.0, `docs/leitor-ifc-licencas.md` |
 | Corpus pequeno: todos abrem, sem falha, com geometria | PASSOU | `tests/corpus.rs` (3), 14 arquivos do repositório |
 | Contagens mínimas (wall-with-opening: 1 parede, 1 abertura, 1 janela) | PASSOU | `parede_com_abertura_e_janela_tem_uma_de_cada` |
-| Corpus completo (34 arquivos: 4 do LFS e 30 do bsi) | PASSOU | `corpus_completo` (`#[ignore]`), 6,84 s em release, 0 falhas, com vazios |
-| Ida e volta: caixa dentro de 0,1 mm, sem elemento sumido | PASSOU | 47 e 31 elementos; maior diferença 0,000381 mm; o forro é o único sem malha, e o exportador avisa |
+| Corpus completo (34 arquivos: 4 do LFS e 30 do bsi) | PASSOU | `corpus_completo` (`#[ignore]`), 6,17 s em release, 0 falhas, com vazios |
+| Ida e volta: caixa dentro de 0,1 mm, sem elemento sumido | PASSOU | 47 e 31 elementos sem vazios; com vazios, 41 e 25 malhas (as 6 aberturas de cada perfil não viram malha, M-a); maior diferença 0,000381 mm; o forro é o único sem malha, e o exportador avisa |
 | Controle negativo (desvio de 1 mm é acusado) | PASSOU | `comparador_acusa_desvio_de_um_milimetro` |
 | Fuzz normal (2 a 5 mil casos) | PASSOU | 3.000 casos, 0 panic, 0 tempo esgotado |
-| Fuzz de 100 mil: nenhuma queda que escape | PASSOU | 100.000 casos (97.086 Ok, 2.914 Err), 0 panic, 0 tempo esgotado, 227,22 s |
+| Fuzz de 100 mil: nenhuma queda que escape | PASSOU | 100.000 casos (97.086 Ok, 2.914 Err), 0 panic, 0 tempo esgotado, 240,73 s |
 | `.ifczip` malicioso (bomba, `..`, caminho absoluto, várias, nenhuma, truncado, vazio) | PASSOU | `zip_malicioso` (4) e `formatos` (10) |
 | Proteção: panic vira `Danificado`; demora vira `TempoEsgotado`; vaga devolvida | PASSOU | `protecao` (4), `cancelamento` (1), `ocupado` (1) |
 | Panic dentro do rayon | **PARCIAL** | Caminho paralelo provado por `tests/paralelo.rs`; propagação do panic pela sonda `diversos.rs`; sem panic real provocável (achado 2) |
-| Limites: `ArquivoGrande`, entidades, triângulos sem ler tudo | PASSOU | `limites` (7) |
+| Limites: `ArquivoGrande`, entidades, triângulos sem ler tudo | PASSOU | `limites` (9) |
 | Pilha de 512 KiB (`RUST_MIN_STACK`) | PASSOU | Suíte inteira com `RUST_MIN_STACK=524288` |
-| Arquivo grande de ~200 MB: < 60 s e < 2 GB (referência do contêiner) | PASSOU na referência | 235,5 MB; 10,1 s com geometria sem vazios e 26,5 s com vazios; pico 1.637 MB com vazios (seção 10) |
+| Arquivo grande de ~200 MB: < 60 s e < 2 GB (referência do contêiner) | PASSOU na referência | 235,5 MB; 9,7 s com geometria sem vazios e 25,9 s com vazios; pico 1.607 MB com vazios (seção 10) |
 | Arquivo grande de ~200 MB no notebook do Felipe (medida oficial) | **PENDENTE** | Só com o notebook dele |
 | Arquivos reais do Felipe (`/mnt/project-files/leitor-ifc/reais/`) | **PENDENTE** | A pasta não existe ainda. `tests/reais.rs` (`#[ignore]`) está pronto |
 | Job `leitor_ifc` no CI | Escrito, **não executado** | O Actions está parado por cobrança |
 | `cargo fmt --all --check` | PASSOU | |
 | `cargo clippy -p leitor_ifc --all-targets -- -D warnings` | PASSOU | |
 | `cargo clippy --workspace --all-targets -- -D warnings` | PASSOU | Saída 0, sem aviso (seção 11) |
-| `cargo test -p leitor_ifc` (normal) | PASSOU | 61 testes, 4 `#[ignore]` |
-| `RUST_MIN_STACK=524288 cargo test -p leitor_ifc --lib --tests` | PASSOU | 61 testes, 4 `#[ignore]` |
+| `cargo test -p leitor_ifc` (normal) | PASSOU | 75 testes, 5 `#[ignore]` (segunda revisão) |
+| `RUST_MIN_STACK=524288 cargo test -p leitor_ifc --lib --tests` | PASSOU | 75 testes, 5 `#[ignore]` (segunda revisão) |
 | `cargo test -p ifc` | PASSOU | 19 + 27 (1 `#[ignore]`) + 1 |
 
 A meta de tempo e memória do arquivo de 200 MB só fica fechada de verdade com a medida no notebook do Felipe. Este
@@ -272,39 +307,84 @@ contêiner tem 4 vCPU; a meta de 60 s e 2 GB é cumprida com folga aqui, mas iss
 
 ## 10. Arquivo grande sintético (`#[ignore]`)
 
-`tests/arquivo_grande.rs`: o exemplo de referência repetido em grade (3.547 cópias), gerado em `temp`, nunca no repo.
+`tests/arquivo_grande.rs`: o exemplo de referência repetido em grade (3.547 cópias na última rodada), gerado em `temp`, nunca no
+repo. Medido na segunda revisão, em release, com `cargo test --release -p leitor_ifc --test arquivo_grande -- --ignored --nocapture`:
 
-| Modo | Tempo | Entidades | Elementos | Com malha | Triângulos | Escanear | Geometria | Pico VmHWM | Memória estimada |
-|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| Sem geometria | 3,1 s | 3.617.940 | 166.709 | 0 | 0 | 1,7 s | 0,0 s | 729 MB | 567 MB |
-| Geometria sem vazios | 10,1 s | 3.617.940 | 166.709 | 166.709 | 2.000.508 | 1,5 s | 6,2 s | 1.545 MB | 1.368 MB |
-| Geometria com vazios (padrão) | 26,5 s | 3.617.940 | 166.709 | 166.709 | 2.419.054 | 1,6 s | 22,5 s | 1.637 MB | 1.536 MB |
+| Modo | Tempo | Entidades | Elementos | Com malha | Triângulos | Bytes das malhas | Escanear | Geometria | Pico VmHWM | Memória estimada |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| Sem geometria | 2,9 s | 3.617.940 | 166.709 | 0 | 0 | 0 MB | 1,7 s | 0,0 s | 730 MB | 1.133 MB |
+| Geometria sem vazios | 9,7 s | 3.617.940 | 166.709 | 166.709 | 2.000.508 | 114 MB | 1,4 s | 6,6 s | 1.549 MB | 1.248 MB |
+| Geometria com vazios (padrão) | 25,9 s | 3.617.940 | 166.709 | 145.427 | 2.163.670 | 138 MB | 1,4 s | 22,3 s | 1.607 MB | 1.272 MB |
 
-Arquivo de 235,5 MB. Medido em release com `cargo test --release -p leitor_ifc --test arquivo_grande -- --ignored`, que confere
-as metas (entidades acima de 1 milhão, elementos acima de zero, sem falhas, menos de 60 s e pico abaixo de 2.048 MB). O teste
-inteiro levou 41,3 s. Os tempos são de uma execução. Numa rodada anterior, sem vazios e antes dos ajustes da revisão, a
-leitura com geometria levou 9,1 s e o pico foi de 1.407 MB. Com vazios, a geometria custa cerca de 2,4 vezes mais, e as
-duas configurações cabem nas metas. A memória estimada com vazios (1.536 MB) fica a 94% do pico medido (1.637 MB). Na estimativa antiga ela era cerca de metade do pico (M10).
+Arquivo de 235,5 MB. O teste confere as metas (entidades acima de 1 milhão, elementos acima de zero, sem falhas, menos de 60 s
+e pico abaixo de 2.048 MB) e passa nos três modos. O teste inteiro levou 40,0 s. Os tempos são de uma execução.
+
+- Os bytes das malhas (M-e) ficam em 114 a 138 MB, ou 14% a 17% do teto de 800 MB.
+- Com vazios, 21.282 aberturas (166.709 − 145.427) não viram malha (M-a), e os 2,16 milhões de triângulos são menos
+  que os 2,42 milhões da primeira rodada (que tinham as aberturas como malha e não limitavam as aberturas por elemento).
+- **Desvio (M-c):** a memória estimada não cobre o pico neste arquivo. Sem geometria, ela passa do pico em 55% (1.133 contra
+  730 MB, porque o fator 2 foi calibrado no corpus pequeno). Com geometria, fica 19% a 21% abaixo do pico (1.248 e 1.272
+  contra 1.549 e 1.607 MB). Com a constante atual, o aviso de 1,5 GiB (1.536 MB) **não dispara** para este arquivo com
+  geometria, embora o pico medido passe disso. Não mudei a fórmula nesta revisão (ver a seção 13, pendência 11).
+- O número de cópias do exemplo mudou entre duas execuções sem mudança no código (3.546 na primeira, 3.547 na segunda); o
+  tamanho do texto gerado não é o mesmo a cada rodada (ver a seção 13, pendência 12).
 
 ## 11. Comandos rodados
 
-- `cargo fmt --all --check`: sem diferenças (depois de `cargo fmt -p leitor_ifc`, que reformatou só o crate).
-- `cargo clippy -p leitor_ifc --all-targets --locked -- -D warnings`: limpo (`Finished`, saída 0).
-- `cargo clippy --workspace --all-targets --locked -- -D warnings`: limpo (saída 0, 1 min 36 s).
-- `cargo test -p leitor_ifc --locked`: 61 passaram, 0 falharam, 4 ignorados (`arquivo_grande`, `corpus_completo`, `fuzz_100_mil`, `reais`).
-- `RUST_MIN_STACK=524288 cargo test -p leitor_ifc --lib --tests --locked`: 61 passaram, 4 ignorados.
+Segunda revisão (código final desta rodada; release quando dito):
+
+- `cargo fmt --all --check`: saída 0, sem diferenças.
+- `cargo clippy -p leitor_ifc --all-targets --locked -- -D warnings`: saída 0, sem aviso.
+- `cargo test -p leitor_ifc --locked`: 75 passaram, 0 falharam, 5 ignorados (`arquivo_grande`, `corpus_completo`,
+  `fuzz_100_mil`, `reais` e `georreferencia::esplanades...`).
+- `RUST_MIN_STACK=524288 cargo test -p leitor_ifc --locked --lib --tests`: 75 passaram, 5 ignorados.
 - `cargo test -p ifc --locked`: 19 + 27 + 1 passaram, 1 ignorado.
-- Ignorados em release (`cargo test --release --locked`):
+- Ignorados em release (`cargo test -p leitor_ifc --release --locked -- --ignored --nocapture`):
   - `corpus_completo`, com `LEITOR_IFC_CORPUS` apontando para `/mnt/project-files/leitor-ifc/corpus-publico/` e para as três
-    pastas `Simple-Scene` do bsi: 34 arquivos, 0 falhas, 6,84 s.
-  - `fuzz_100_mil`: 100.000 casos, semente 34480265764902, 0 panic, 0 tempo esgotado, maior tempo 0,04 s, 227,22 s.
-  - `arquivo_grande`: 41,3 s no total (seção 10).
-  - `reais`: não rodado com dados. `LEITOR_IFC_REAIS` não está definida e `/mnt/project-files/leitor-ifc/reais/` não existe.
-    Sem a variável, o teste passa sem ler nada (pendência 2).
-- Sondas do revisor, recompiladas contra o código corrigido (fora do repo, em `/tmp/trabalho-pr85/sonda`):
-  - `mapeado 1000 100`: `LimiteExcedido { qual: MemoriaPorObjeto, valor: 504001480, limite: 504000000 }` em 0,20 s, pico 89 MB
-    (antes: 2,3 GB).
-  - `mapeado 10000 100`: a mesma recusa em 0,18 s, pico 95 MB (antes: o processo abortava por falta de memória).
+    pastas `Simple-Scene` do bsi: 34 arquivos, 0 falhas, 6,17 s. Os 4 arquivos do LFS, com vazios: 2.855, 1.078, 236 e 2.243
+    elementos com malha (de 3.258, 1.085, 286 e 2.847).
+  - `georreferencia::esplanades_caixas_com_e_sem_vazios_e_vertices_dentro_da_caixa`, com o mesmo `LEITOR_IFC_CORPUS`: 2.243
+    malhas com vazios, 2.846 sem, 2.243 pareadas; maior diferença entre caixas 0,0172 mm; pior vértice fora da caixa 0,0007 mm.
+  - `fuzz_100_mil`: 100.000 casos, semente 34480265764902, 97.086 Ok e 2.914 Err, 0 panic, 0 tempo esgotado, maior tempo
+    0,10 s, 240,73 s.
+  - `arquivo_grande`: 40,0 s no total (seção 10), as três metas passam.
+  - `reais`: não rodado com dados. `LEITOR_IFC_REAIS` não está definida e `/mnt/project-files/leitor-ifc/reais/` não existe
+    (pendência 2).
+- Sondas do revisor (`sondas-pr85-2`, copiadas para `/tmp/trabalho-pr85-2/sonda` e compiladas em release contra o código
+  final; `s2 mapeado N M 1` e `s2 aberturas K 1` geram o `.ifc` e leem):
+
+| Caso | Resultado | Tempo | Pico (VmHWM do processo) |
+|---|---|---:|---:|
+| `mapeado 1000 3` (1.000 itens de 18 triângulos) | OK, 18.000 triângulos | 0,08 s | 13 MB |
+| `mapeado 200 16` (200 itens de 512) | OK, 102.400 triângulos | 0,25 s | 27 MB |
+| `mapeado 30 100` (30 itens de 20 mil) | OK, 600.000 triângulos | 0,50 s | 119 MB |
+| `mapeado 5 100` | OK, 100.000 triângulos | 0,06 s | 45 MB |
+| `mapeado 1000 100` | falha do objeto: trabalho por objeto, arquivo segue | 4,45 s | 373 MB |
+| `mapeado 10000 100` | falha do objeto: trabalho por objeto, arquivo segue | 3,92 s | 373 MB |
+| `aberturas 256` (parede com 256 aberturas, com vazios) | OK, 2.588 triângulos, sem aviso | 1,75 s | 37 MB |
+| `aberturas 300` | OK, sem os vazios, com aviso (o maior tinha 300) | 0,002 s | 9 MB |
+| `aberturas 500` | OK, sem os vazios, com aviso (o maior tinha 500) | 0,005 s | 10 MB |
+
+- `uso2` (o que a conta registra, um elemento por vez, sem teto de saída nem de trabalho): `mapeado 30 100`: saída 102,5 MB para
+  600.000 triângulos (171 bytes por triângulo), `live_bytes` 833 MB; `mapeado 1000 3`: saída 3,0 MB, `live_bytes` 758 MB;
+  parede com 300 aberturas com vazios: recorte de 3,37 s sem o teto de aberturas (é por isso que o teto existe).
+- Medição de saída por triângulo (`ler_arquivo` com geometria, `maior_saida_de_objeto` / triângulos): faceset direto 168
+  (de 20 a 20.000 triângulos); `mapeado 1 100` (um item) 252; `mapeado 5 100` 185; `mapeado 6 100` 182; `mapeado 30 100` 171;
+  `mapeado 200 16` 168; `mapeado 1000 3` 168.
+- `cancelamento_aberturas` (release, `--nocapture`): recorte de 256 aberturas com tempo máximo de 200 ms: o chamador recebeu
+  `TempoEsgotado` em 200,5 ms, e a vaga voltou 851,8 ms depois, quando o elemento terminou.
+- `ida_e_volta` (release): perfil completo, sem vazios, 47 malhas, maior diferença 0,000381 mm; com vazios, 41 malhas e 6
+  aberturas sem malha. Perfil leve, sem vazios, 31 malhas; com vazios, 25 malhas e 6 aberturas sem malha. Mesma diferença
+  máxima nos quatro casos (0,000381 mm, `IFCWALL`).
+- `georreferencia` (release, `--nocapture`): tesselado a 6,59 km, maior erro da caixa 0,0008 mm, pior vértice fora 0,0000 mm;
+  modelo deslocado com vazios, 0,0098 mm; sem vazios, 0,0036 mm. Controle sem a RTC (feito e desfeito, não commitado): o
+  tesselado sai com 0,19 mm e 0,28 mm de erro e o teste falha; o modelo deslocado sai com 0,098 mm.
+- Relatório dos quatro arquivos do LFS (`target/release/examples/relatorio --geometria`, um processo por arquivo): estimativa e
+  pico medido estão na seção 16, M-c.
+
+Primeira revisão (mantido como histórico; estes itens não foram rodados de novo nesta rodada, exceto onde dito acima):
+
+  - `zipsonda comp_mentiroso`: `ZipBomba { razao: 1024, limite: 1000 }`.
   - `zipsonda comp_mentiroso`: `ZipBomba { razao: 1024, limite: 1000 }`.
   - `zipsonda declarado_mentiroso`: `ZipInvalido` com "File is larger than its declared uncompressed size" (a crate `zip` recusa).
   - `sonda esquema_outro IFC2X2_FINAL`: Ok sem malha e com o aviso de esquema não reconhecido.
@@ -326,17 +406,21 @@ duas configurações cabem nas metas. A memória estimada com vazios (1.536 MB) 
 - **Trailer de commit:** o briefing pede `Co-Authored-By: Claude Opus 5.5`. A atribuição do sistema desta sessão é
   **Claude Haiku 5.5** (modelo real desta execução). Usei a do sistema e deixo o conflito para você decidir. É o M14 da
   revisão, fora do escopo desta correção.
-- **`with_scale` em vez de `with_units`** (B1): `with_units` arma um cache de deduplicação que não passa pela conta. Com a
-  conta limitada, ele recusava elementos válidos (114 de 216 no Duplex). Uso `GeometryRouter::with_scale(escala)`, com a escala
-  calculada a partir do projeto (`escala_de_geometria`, que replica o cálculo da biblioteca).
-- **Teto total padrão de 10 milhões** (M13) em vez de 50 milhões: 840 MB de saída a 84 bytes por triângulo.
-- **Nova variante `Limite::MemoriaPorObjeto`** (B1): o teto de triângulos por objeto agora é aplicado pela conta de memória do
-  elemento, então a recusa sai com essa variante (valor e limite em bytes, inteiros). `tests/limites.rs` foi ajustado para
-  esperar isso.
+- **`with_scale_and_rtc` em vez de `with_units`** (B1 e N3): `with_units` arma um cache de deduplicação que não passa pela
+  conta. Com a conta limitada, ele recusava elementos válidos (114 de 216 no Duplex). Uso `GeometryRouter::with_scale_and_rtc`,
+  com a escala calculada a partir do projeto (`escala_de_geometria`, que replica o cálculo da biblioteca) e a RTC do modelo
+  (`rtc_do_modelo`, da biblioteca).
+- **Teto total em bytes das malhas, 800 MB** (M-e, segunda revisão), no lugar do teto de triângulos do modelo (10 milhões na
+  primeira revisão). Motivo: um triângulo ocupa de 13 a 84 bytes conforme os vértices são compartilhados, então um teto de
+  triângulos não limitava a memória. Ver a seção 16.
+- **Novas variantes `Limite::MemoriaPorObjeto` e `Limite::TrabalhoPorObjeto`** (B1 e N1): a memória de saída e o trabalho de
+  montagem de um objeto são conferidos pela conta do elemento, e a recusa sai com a variante (valor e limite em bytes,
+  inteiros). Um objeto recusado vira falha dele; o arquivo segue. `tests/limites.rs` e `tests/memoria_do_objeto.rs` esperam isso.
 - **Vazios ligados por padrão** (I5): `Opcoes::aplicar_vazios = true`, com a flag `--sem-vazios` no relatório. O briefing não
   definiu o padrão. O custo está medido na seção 3 e na seção 10.
-- **Calibração da conta:** 252 bytes de conta por triângulo (3 × 84 de saída), medidos com um item mapeado e com malha
-  triangulada direta. A memória medida por triângulo é de 408 bytes, e a constante de estimativa é 420 (M10).
+- **Calibração da conta:** 252 bytes de conta por triângulo, o pior caso medido (um item mapeado único). Malha direta e
+  mapeado com vários itens dão 168 a 185 (seção 16, M-b). A estimativa de memória usa os bytes reais das malhas e a saída do
+  maior objeto, no lugar da constante 420 da primeira revisão (seção 16, M-c).
 - **Teste de diagnóstico** (string sem fim gerando aviso): não foi adicionado. O fuzz cobre a string sem fim, mas não há
   asserção específica do aviso.
 - **Script de download não executado** (`baixar-corpus.sh`/`.ps1`): só conferi a sintaxe do `.sh` com `bash -n`. O `.ps1` não
@@ -359,6 +443,17 @@ duas configurações cabem nas metas. A memória estimada com vazios (1.536 MB) 
    leitor entrar num binário distribuído.
 9. Investigar o elemento sem malha em `Esplanades_AR.ifc`.
 10. Pico de memória por leitura: hoje é do processo (VmHWM). Se for preciso um número por leitura, medir com alocador próprio.
+11. **Estimativa de memória (M-c) não é um limite.** No arquivo sintético de 235 MB, a estimativa fica 19% a 21% abaixo do pico com
+    geometria (1.248 e 1.272 contra 1.549 e 1.607 MB), e 55% acima sem geometria. Com a geometria, o aviso de 1,5 GiB não dispara
+    para este arquivo. A fórmula (`2 × (texto + registros × 96)`, calibrada no corpus pequeno) precisa de uma decisão: outra
+    calibração, ou o aviso pelo pico medido. Não mudei nesta rodada.
+12. O arquivo sintético do teste de arquivo grande teve 3.546 cópias numa execução e 3.547 noutra, sem mudança de código. Não
+    investiguei: pode ser ordem de iteração no exportador (que afetaria a ida e volta) ou no gerador do teste.
+13. Um objeto recusado por trabalho (`mapeado 1000 100`) chega a 373 MB de pico real, antes de o teto de saída (504 MB) ser
+    atingido. O teto de 8 GiB de trabalho é uma conta da biblioteca, não memória (ver a seção 16, N1). Se quiser um teto de memória
+    menor para esse caso, é uma decisão de orçamento.
+14. I7 (M-f): aceito como parcial, como a revisão pediu. Continuam pendentes o item 2 (arquivos reais) e o item 3 (panic no rayon).
+
 
 ## 14. Rascunho de issue para a ifc-lite (em inglês, NÃO publicado)
 
@@ -374,11 +469,12 @@ Environment: ifc-lite-core and ifc-lite-geometry 33.0.0, Linux, Rust 1.97.
 
 ## 15. Revisão do PR 85: item a item
 
-Revisão de referência: `/mnt/project-files/leitor-ifc/revisao-pr85.md`. Estado após esta correção.
+Revisão de referência: `/mnt/project-files/leitor-ifc/revisao-pr85.md`. Estado após a primeira correção. A segunda revisão
+(`revisao-pr85-segunda.md`) está na seção 16.
 
 | Item | Situação | O que mudou | Evidência |
 |---|---|---|---|
-| B1 | Corrigido | Cada elemento roda numa `ExecutionAccount` limitada (252 bytes de conta por triângulo, 84 de saída). `with_scale` evita o cache de `with_units`. Nova recusa `MemoriaPorObjeto`. | `mapeado_que_passa_do_teto_do_objeto_e_recusado_depressa`, `mapeado_dentro_do_teto_e_lido_com_todos_os_triangulos`, `tests/memoria_do_objeto.rs`; sonda `mapeado 1000 100` (0,20 s, 89 MB; antes 2,3 GB) e `mapeado 10000 100` (0,18 s, 95 MB; antes abortava) |
+| B1 | Corrigido (revisado na segunda, N1 e §16) | Cada elemento roda numa `ExecutionAccount` limitada (252 bytes de conta por triângulo, 84 de saída). `with_scale` evita o cache de `with_units`. Nova recusa `MemoriaPorObjeto`. | `mapeado_que_passa_do_teto_do_objeto_e_recusado_depressa`, `mapeado_dentro_do_teto_e_lido_com_todos_os_triangulos`, `tests/memoria_do_objeto.rs`; sonda `mapeado 1000 100` (0,20 s, 89 MB; antes 2,3 GB) e `mapeado 10000 100` (0,18 s, 95 MB; antes abortava) |
 | I1 | Corrigido | Razão da zip bomba usa `bytes.len()` do `.ifczip` como denominador | `compactado_mentiroso_nao_esconde_a_zip_bomba`; sonda `zipsonda comp_mentiroso` (razão 1024) |
 | I2 | Corrigido | Unidade segue IFCUNITASSIGNMENT; trata IFCSIUNIT e IFCCONVERSIONBASEDUNIT | `unidade_de_comprimento_sai_do_arquivo_e_a_escala_acompanha` (mm, polegada 0,0254, metro) |
 | I3 | Corrigido | `encontrar_token_data`: DATA precedido por início, espaço, tab, LF, CR ou `;` | `token_data_aceita_linha_unica_e_so_cr`, `secao_de_dados_em_linha_unica_ou_so_com_cr_abre`; sonda `data_mesma_linha` |
@@ -395,8 +491,145 @@ Revisão de referência: `/mnt/project-files/leitor-ifc/revisao-pr85.md`. Estado
 | M7 | Corrigido | Elementos sem corpo conferidos contra os avisos IF004; controle negativo pelo `conferir` | `tests/ida_e_volta.rs`, `comparador_acusa_desvio_de_um_milimetro` |
 | M8 | Corrigido | Profundidade conferida ao empilhar, não só na volta | `conferir_pilha` (teste unitário em `escaneio.rs`) |
 | M9 | Registrado, não corrigido | Sink global de diagnósticos continua; efeito colateral na seção 8, achado 1 | seção 8 |
-| M10 | Corrigido | `memoria_estimada = texto + registros×96 + triângulos×420` (medido 408 bytes por triângulo) | `memoria_estimada`, `memoria_estimada_passa_do_aviso_e_fica_no_relatorio`; arquivo grande: estimada 1.368 MB para pico de 1.545 MB |
+| M10 | Corrigido na primeira revisão; **superado na segunda (M-c, §16)** | A estimativa de memória passou a usar os bytes reais das malhas e a saída do maior objeto; a constante 420 saiu. | `memoria_estimada`, `memoria_estimada_passa_do_aviso_e_fica_no_relatorio`; seção 16 |
 | M11 | Corrigido | `.gitattributes` com `crates/leitor_ifc/tests/dados/** -text` | diff de `.gitattributes` |
 | M12 | Corrigido | Metadados do macOS (`__MACOSX/`, `._*`) não contam como IFC | `ifczip_do_macos_nao_conta_como_ifc`, `metadados_do_macos_nao_contam` |
-| M13 | Corrigido | Teto total padrão de 10 milhões (840 MB de saída a 84 bytes por triângulo) | `TRIANGULOS_MAXIMOS_TOTAL` em `opcoes.rs`; `teto_total_de_triangulos_recusa_o_modelo_mesmo_com_um_objeto_dentro_do_teto` |
+| M13 | Corrigido na primeira revisão; **superado na segunda (M-e, §16)** | O teto de triângulos do modelo saiu; entrou o teto de 800 MB das malhas guardadas (`bytes_maximos_malhas`) | `bytes_demais_nas_malhas_recusam_o_arquivo` (`tests/limites.rs`); seção 16 |
 | M14 | Fora do escopo | Trailer de commit (seção 12) | |
+
+## 16. Segunda revisão do PR 85: item a item
+
+Revisão de referência: `/mnt/project-files/leitor-ifc/revisao-pr85-segunda.md`. Commits desta rodada, em ordem: `ab7fa64` (M-d),
+`e253dcd` (N1, M-b e M-e: teto por bytes; a primeira parte de cada item), `7151519` (N2), `bdbb956` (M-a), `6b0d42e` (N3),
+`725a313` (M-c), `06aa88b` (teste de N1 com 10.000 itens), `858b10d` (M-b: caso de faceset direto), `ec72943` (N3: tolerância e
+erros impressos), `36414ae` (M-e: bytes no teste de arquivo grande) e `993a86f` (README). Os números são desta rodada, em
+release, na máquina do contêiner (4 vCPU), salvo onde dito. Os comandos estão na seção 11.
+
+| Item | Situação | O que mudou | Evidência |
+|---|---|---|---|
+| N1 | Corrigido, com um desvio (abaixo) | O teto de memória do objeto é a saída da conta da biblioteca (`output_bytes` = triângulos × 252, linear). O de trabalho (`live_bytes` e `copy_bytes`) tem orçamento de 8 GiB, que é um teto de tempo e não de memória. Objeto que passa de um deles é falha dele no relatório, e o arquivo segue. A mensagem antiga ("precisa de 480,7 MB, limite 480,7 MB") saiu. | `tests/memoria_do_objeto.rs` (6 testes: `mapeado(1000,3)`, `mapeado(200,16)`, `mapeado(30,100)`, `mapeado(1000,100)` e `mapeado(10000,100)`, e o orçamento pequeno); tabela abaixo |
+| N2 | Corrigido | `Opcoes::aberturas_maximas_por_hospedeiro` (padrão 256). Acima disso, o elemento sai da malha sem os vazios, conta em `elementos_sem_vazios` e gera um aviso com o maior número de aberturas. A doc de `lib.rs` diz o que o cancelamento não alcança (o recorte com vazios). | `tests/aberturas.rs` (3), `tests/cancelamento_aberturas.rs` (1); tabela abaixo |
+| N3 | Corrigido | `MalhaLida` ganha `origem_mm: [f64; 3]` (centro da caixa do objeto), e as posições são `f32` relativas a ela. A RTC do modelo é pedida à biblioteca (`with_scale_and_rtc`), que a subtrai em `f64` antes de estreitar. `MalhaLida::ponto_mm` devolve o ponto do mundo em `f64`. A §4 foi corrigida. | `tests/georreferencia.rs` (3 e 1 `#[ignore]`); números abaixo |
+| M-a | Corrigido | Com vazios ligados, `IfcOpeningElement` não vira malha; é contado em `aberturas_nao_geradas`. Sem vazios, vira malha como os outros. O contrato está na doc de `Opcoes::aplicar_vazios`. | `tests/ida_e_volta.rs` (as aberturas são conferidas: 6 por perfil com vazios, 0 sem); corpus com vazios: 403, 7, 50 e 603 aberturas sem malha (seção 3) |
+| M-b | Corrigido: o ramo é alcançável, não foi removido | O teto de triângulos por objeto pega antes do de memória quando a conta de saída dá menos de 252 bytes por triângulo: faceset direto (168), mapeado com vários itens (168 a 185). No padrão, isso vale entre 2 e ~3 milhões de triângulos. Para o mapeado de um único item (252), o de memória pega primeiro. O teste em `limites.rs` confere a mensagem de triângulos. | `tests/limites.rs`: `triangulos_demais_por_objeto_viram_falha_do_objeto_e_o_arquivo_segue` (mapeado de 120 mil) e `faceset_direto_acima_do_teto_de_triangulos_vira_falha_por_triangulos` (1.000 com teto de 900 recusa; com teto de 1.000 passa) |
+| M-c | Corrigido, com desvio (abaixo) | A estimativa usa os bytes reais das malhas e a saída do maior objeto: `2 × (texto + registros × 96) + bytes das malhas + maior saída de um objeto`. A constante 420 por triângulo saiu. | `tests/limites.rs` (aviso), `src/lib.rs` (teste unitário da fórmula); corpus e arquivo grande abaixo |
+| M-d | Corrigido | A unidade de comprimento segue o `IFCPROJECT` (argumento `UnitsInContext`), como a biblioteca faz para a escala. Antes, era a primeira `IFCUNITASSIGNMENT` do arquivo. | `tests/geometria.rs::unidade_vem_da_atribuicao_do_projeto_e_nao_da_primeira_do_arquivo` (duas atribuições, a do projeto em mm) |
+| M-e | Corrigido: teto total em bytes | `Opcoes::bytes_maximos_malhas` (padrão 800 MB), no lugar do teto de triângulos do modelo. Motivo: um triângulo ocupa de 13 a 84 bytes guardados (conforme os vértices são compartilhados), então o número de triângulos não media a memória. Passou disso, a leitura falha com `LimiteExcedido` (`MemoriaDasMalhas`). | `tests/limites.rs::bytes_demais_nas_malhas_recusam_o_arquivo`; corpus e arquivo grande abaixo |
+| M-f | Aceito como parcial (I7) | Sem mudança. Continua a pendência 3 da seção 13 (panic real dentro do rayon não provocável). | seção 8, achado 2 |
+
+Decisões registradas:
+
+- **Vazios continuam ligados por padrão** (`aplicar_vazios = true`), agora que o N2 (teto de aberturas) e o M-a (aberturas
+  sem malha) estão feitos, como a revisão pediu.
+- **Teto total por bytes** (800 MB) em vez de por triângulos. Mantive o teto de triângulos por objeto (2 milhões), para o
+  caso de um objeto único grande, e a memória de saída por objeto (252 bytes por triângulo) como a rede de segurança.
+- **Teto de saída de 252 bytes por triângulo** é conservador: o maior caso medido (mapeado de um único item). Os outros
+  casos medidos dão 168 a 185 (ver a medição abaixo). Não mudei o valor.
+
+### N1: números
+
+Sondas `s2 mapeado N M 1` (um elemento, release; "pico" é o VmHWM do processo inteiro, com ~10 MB de base):
+
+| Caso | Resultado | Tempo | Pico |
+|---|---|---:|---:|
+| 1.000 itens de 18 triângulos | OK, 18.000 | 0,08 s | 13 MB |
+| 200 itens de 512 triângulos | OK, 102.400 | 0,25 s | 27 MB |
+| 30 itens de 20 mil triângulos | OK, 600.000 | 0,50 s | 119 MB |
+| 1.000 itens de 100 (20 milhões) | falha do objeto (trabalho), arquivo segue | 4,45 s | 373 MB |
+| 10.000 itens de 100 (200 milhões) | falha do objeto (trabalho), arquivo segue | 3,92 s | 373 MB |
+
+Antes (primeira revisão, do revisor): `mapeado 1000 100` recusado com pico de 534 MB em 9 s, e 10.000 abortava o processo. O
+pico caiu para 373 MB, e o tempo para 4 s.
+
+- **Desvio:** a revisão esperava que o `mapeado 1000 100` fosse recusado por memória (`MemoriaPorObjeto`). Aqui, o orçamento
+  de trabalho (8 GiB de cópias contabilizadas) estoura antes de a saída chegar a 504 MB. A recusa sai como
+  `TrabalhoPorObjeto` ("trabalho por objeto"). O teste aceita as duas categorias. O pico real (373 MB) fica abaixo do teto de
+  saída, e não é um teto de memória: é o custo real dos itens copiados até a recusa.
+- `uso2` (o que a conta registra, sem teto de saída nem de trabalho): `mapeado 30 100` tem saída de 102,5 MB e `live_bytes` de
+  833 MB; `mapeado 1000 3` tem saída de 3,0 MB e `live_bytes` de 758 MB. O `live_bytes` soma cada cópia e não desconta, e
+  cresce com o quadrado do número de itens: por isso ele é orçamento de trabalho e não de memória.
+
+### N2: números
+
+- `s2 aberturas K 1` (parede com K aberturas, com vazios, release): 256 aberturas, 2.588 triângulos, 1,75 s no total do
+  leitor, 37 MB de pico. 300 aberturas: sem os vazios, com aviso, 12 triângulos, 2 ms. 500: sem os vazios, 5 ms.
+- Sem o teto, `uso2` (o recorte direto de uma parede com 300 aberturas) leva 3,37 s. Isso mostra o motivo do teto.
+- Cancelamento (`tests/cancelamento_aberturas.rs`, 256 aberturas, tempo máximo de 200 ms): o chamador recebe `TempoEsgotado` em
+  200,5 ms; a vaga volta 851,8 ms depois, quando o recorte termina. Ou seja, o recorte de 256 aberturas leva cerca de 1,05 s.
+  A thread não para antes disso, porque o recorte com vazios não passa pela conta (ver a doc de `lib.rs`, em "O que o cancelamento não alcança").
+
+### N3: números
+
+Antes (primeira correção, commit `6b0d42e`): Esplanades, com e sem vazios, diferia 249 mm nas caixas; o pior vértice saía 255 mm
+da própria caixa.
+
+| Medida (release) | Com a RTC | Controle sem a RTC |
+|---|---:|---:|
+| Esplanades: maior diferença entre caixas com e sem vazios (2.243 malhas pareadas) | 0,0172 mm | não medido nesta rodada (o commit 6b0d42e mediu 249 mm) |
+| Esplanades: pior vértice fora da própria caixa | 0,0007 mm | (commit 6b0d42e: 255 mm) |
+| Tesselado a 6,59 km (sintético, no repositório): maior erro da caixa | 0,0008 mm | 0,19 mm e 0,28 mm (o teste falha) |
+| Modelo de parede deslocado a 3.000 km e 6.590 km (vazios ligados): maior erro da caixa | 0,0098 mm | 0,098 mm |
+| Modelo deslocado, sem vazios | 0,0036 mm | não medido |
+
+- O controle sem a RTC foi feito num arquivo de trabalho e desfeito. O teste do modelo deslocado tinha tolerância de 0,1 mm, e
+  o controle (0,098 mm) passava. Por isso a tolerância desses testes foi a 0,05 mm (commit `ec72943`).
+- `Esplanades` é `#[ignore]`: precisa de `LEITOR_IFC_CORPUS`. Rodado com ele, passou (ver a seção 11).
+
+### M-a: números
+
+Com vazios, as aberturas que não viram malha (corpus, relatório com geometria):
+`Clinic_Architectural` 3.258 → 2.855 elementos com malha (403 aberturas); `Clinic_Structural` 1.085 → 1.078 (7);
+`Duplex_A` 286 → 236 (50); `Esplanades_AR` 2.846 → 2.243 (603). A ida e volta confere as 6 aberturas de cada perfil:
+com vazios, 41 de 47 malhas (completo) e 25 de 31 (leve); sem vazios, 47 e 31. Maior diferença 0,000381 mm nos quatro casos.
+
+### M-b: medição de saída por triângulo
+
+`ler_arquivo` com geometria, `maior_saida_de_objeto / triângulos` (um processo por caso, versão desta rodada):
+
+| Caso | Bytes de saída por triângulo |
+|---|---:|
+| faceset direto (1.000 triângulos; o mesmo de 20 a 20.000) | 168 |
+| mapeado, 1 item de 20 mil | 252 |
+| mapeado, 5 itens de 20 mil | 185 |
+| mapeado, 6 itens de 20 mil | 182 |
+| mapeado, 30 itens de 20 mil | 171 |
+| mapeado, 200 itens de 512 | 168 |
+| mapeado, 1.000 itens de 18 | 168 |
+
+A primeira revisão dizia que a malha direta dava 252. Não reproduzo isso: dá 168. O 252 é o caso do item mapeado único.
+
+### M-c: números
+
+Estimativa e pico, cada arquivo do corpus em um processo (`relatorio --geometria`, com vazios):
+
+| Arquivo | Estimada | Pico do processo | Estimada / (pico − 10 MB) − 1 |
+|---|---:|---:|---:|
+| `Clinic_Architectural` | 74,2 MB | 86,0 MB | −2% |
+| `Clinic_Structural` | 111,3 MB | 100,9 MB | +22% |
+| `Duplex_A` | 13,3 MB | 21,0 MB | +21% |
+| `Esplanades_AR` | 65,1 MB | 75,8 MB | −1% |
+
+O "pico − 10 MB" tira a base do processo (~11 MB em uma leitura pequena), como no commit `725a313`. Sem essa correção, o erro
+cai para −37% a +10%, porque a base pesa nos arquivos pequenos.
+
+Arquivo sintético de 235,5 MB (seção 10): sem geometria, estimada 1.133 MB contra pico de 730 MB (+55%); com geometria sem
+vazios, 1.248 contra 1.549 MB (−19%); com vazios, 1.272 contra 1.607 MB (−21%). **O aviso de 1,5 GiB não dispara para este arquivo
+com geometria**, embora o pico passe dele. É o desvio da seção 13, pendência 11: a fórmula não serve como limite neste caso, e a
+decisão fica para depois.
+
+### M-e: números
+
+- Corpus (relatório com geometria, com vazios): malhas guardadas de `Clinic_Architectural` 10,7 MB, `Clinic_Structural` 16,7 MB,
+  `Duplex_A` 1,5 MB e `Esplanades_AR` 7,1 MB. Todos muito abaixo de 800 MB. Os 34 arquivos do `corpus_completo` abrem sem falha.
+- Arquivo sintético de 235,5 MB: 114 MB (sem vazios) e 138 MB (com vazios), ou 14% a 17% do teto.
+- O caso da revisão (sopa de 9,9 milhões de triângulos, num objeto) **não foi rodado nesta rodada**. Pela regra por objeto, ele
+  seria recusado como falha do objeto pelo teto de memória de saída (168 bytes por triângulo: ~1,7 GB, acima de 504 MB).
+- O teto de bytes pega o modelo inteiro com muitos objetos dentro do teto por objeto: a 84 bytes por triângulo (o pior caso,
+  sem vértices compartilhados), 800 MB são cerca de 10 milhões de triângulos. Testado em `bytes_demais_nas_malhas_recusam_o_arquivo`
+  com 1.000 bytes de teto.
+
+### Pendências desta rodada
+
+Estão na seção 13: pendência 11 (estimativa de memória não é limite no arquivo de 235 MB), 12 (número de cópias do
+arquivo sintético variou entre execuções, sem mudança de código), 13 (objeto recusado por trabalho chega a 373 MB) e 14 (I7
+parcial aceito). Não foram rodados: o `reais` (sem dados), o `cargo clippy --workspace` (só o crate) e a sopa de 9,9 milhões.

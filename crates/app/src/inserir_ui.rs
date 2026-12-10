@@ -757,6 +757,7 @@ mod testes {
 
     fn item(codigo: &str, regra: RegraFuracao) -> ItemFerragem {
         ItemFerragem {
+            forma: Default::default(),
             nome: codigo.into(),
             codigo: codigo.into(),
             revisao: 1,

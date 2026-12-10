@@ -31,6 +31,7 @@
 
 pub mod aplicacao;
 pub mod catalogo;
+pub mod forma3d;
 pub mod geometria;
 pub mod ids;
 pub mod livre;

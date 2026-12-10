@@ -213,6 +213,11 @@ pub struct ItemFerragem {
     /// isso sozinha). Ausente no JSON vale `None`, e `None` não é gravado.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub conferido_em: Option<Conferencia>,
+    /// Medidas de forma do item, só para o desenho 3D (ver [`FormaFerragem`]). Nunca entram na
+    /// furação. Ausente no JSON (e não gravada quando vazia), para que arquivo antigo abra e
+    /// regrave igual.
+    #[serde(default, skip_serializing_if = "FormaFerragem::e_vazia")]
+    pub forma: FormaFerragem,
 }
 
 /// Conferência da regra de furação de um item de ferragem com a ficha técnica.
@@ -222,6 +227,72 @@ pub struct Conferencia {
     pub data: String,
     /// Quem conferiu (nome livre).
     pub por: String,
+}
+
+/// Medidas de forma de um item de ferragem: só para o desenho 3D. Nunca entram na furação, e
+/// mudar uma delas NÃO apaga a conferência da regra.
+///
+/// Cada campo é opcional; o desenho usa um valor padrão quando ele falta (ver o módulo
+/// `forma3d` do pacote `chapas`). Quem usa o campo de cada tipo de item:
+///
+/// - puxador: `perfil`, `comprimento`, `secao`, `afastamento`;
+/// - dobradiça de caneco: `comprimento_braco` (quanto o braço corre na lateral);
+/// - corrediça telescópica: `altura` (altura do perfil) e `espessura`.
+///
+/// Campos de outro tipo de item são guardados mas ignorados pelo desenho. Medida presente tem
+/// de ser maior que zero (a validação do modelo recusa o resto).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct FormaFerragem {
+    /// Puxador: o perfil (barra, alça, concha ou botão).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub perfil: Option<PerfilPuxador>,
+    /// Puxador: comprimento total da peça.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub comprimento: Option<Medida>,
+    /// Puxador: diâmetro (ou lado) da barra.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub secao: Option<Medida>,
+    /// Puxador: distância da face da frente até a barra.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub afastamento: Option<Medida>,
+    /// Dobradiça de caneco: quanto o braço corre na lateral, medido a partir da face interna da
+    /// porta.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub comprimento_braco: Option<Medida>,
+    /// Corrediça: altura do perfil.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub altura: Option<Medida>,
+    /// Corrediça: espessura do perfil.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub espessura: Option<Medida>,
+}
+
+/// Perfil de um puxador, para o desenho 3D. Na planilha e no JSON, em minúsculas
+/// (`barra`, `alca`, `concha`, `botao`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PerfilPuxador {
+    /// Barra cilíndrica sobre dois pés (o mais comum, com dois furos).
+    Barra,
+    /// Alça: barra como a de barra, com as pontas encostadas nos pés.
+    Alca,
+    /// Concha: caixa rasa sobre a face.
+    Concha,
+    /// Botão: um pé e um disco (um furo).
+    Botao,
+}
+
+impl FormaFerragem {
+    /// Verdadeira quando nenhum campo de forma está preenchido.
+    pub const fn e_vazia(&self) -> bool {
+        self.perfil.is_none()
+            && self.comprimento.is_none()
+            && self.secao.is_none()
+            && self.afastamento.is_none()
+            && self.comprimento_braco.is_none()
+            && self.altura.is_none()
+            && self.espessura.is_none()
+    }
 }
 
 fn um_por_unidade() -> u32 {

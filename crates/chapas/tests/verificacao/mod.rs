@@ -99,6 +99,7 @@ pub fn material_chapa(nome: &str, codigo: &str, espessura: f64, tem_veio: bool) 
 
 pub fn item(nome: &str, codigo: &str, regra: RegraFuracao) -> ItemFerragem {
     ItemFerragem {
+        forma: Default::default(),
         nome: nome.into(),
         codigo: codigo.into(),
         revisao: 2,

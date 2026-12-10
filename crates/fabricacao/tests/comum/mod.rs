@@ -53,6 +53,7 @@ fn fita_mat(nome: &str, esp: f64) -> Material {
 
 pub fn item(nome: &str, codigo: &str, tipo: &str, regra: RegraFuracao) -> ItemFerragem {
     ItemFerragem {
+        forma: Default::default(),
         nome: nome.into(),
         codigo: codigo.into(),
         revisao: 1,
@@ -173,6 +174,7 @@ pub fn exemplo() -> Exemplo {
             ));
             // Corrediça vendida em par: 2 aplicadas (uma por lado) = 1 unidade de compra.
             let corredica = tx.inserir(ItemFerragem {
+                forma: Default::default(),
                 unidade: "par".into(),
                 pecas_por_unidade: 2,
                 ..item(

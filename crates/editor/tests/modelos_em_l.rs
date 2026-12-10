@@ -12,6 +12,7 @@ use modelo::{
     Chapa, Conteudo, Fundo, Id, Item, ItemFerragem, Material, Medida, Movel, Papel, Receita,
     RegraFuracao, Sentido, Tamanho, Tampo, TipoDeCanto, TipoMaterial, Trecho, Usinagem, Vao,
 };
+use vista3d::ReferenciaObjeto;
 
 /// Os seis pontos da onda 1, na ordem de `PontoDePartida::TODOS`.
 const NOVOS: [PontoDePartida; 6] = [
@@ -61,6 +62,7 @@ fn fita(codigo: &str) -> Material {
 
 fn item(codigo: &str, regra: RegraFuracao) -> ItemFerragem {
     ItemFerragem {
+        forma: Default::default(),
         nome: codigo.into(),
         codigo: codigo.into(),
         revisao: 1,
@@ -549,4 +551,40 @@ fn larguras_digitadas_saem_sem_pendencia_e_com_as_chapas_medidas() {
 
 fn mm(v: f64) -> Medida {
     Medida::de_mm(v).unwrap()
+}
+
+/// As ferragens desenhadas em 3D dos móveis em L (trecho girado) saem da obra sem pânico e com a
+/// geometria finita: dobradiça, corrediça e puxador no canto.
+#[test]
+fn ferragens_3d_dos_moveis_em_l_saem_finitas_sem_panico() {
+    let em_l = [
+        PontoDePartida::AereoEmL,
+        PontoDePartida::BalcaoEmLAberto,
+        PontoDePartida::ClosetEmL,
+        PontoDePartida::RoupeiroEmLDeCorrer,
+    ];
+    for (i, partida) in em_l.into_iter().enumerate() {
+        let (mut s, m) = inserido(partida);
+        let cena = s.cena_da_obra();
+        let desenhadas: Vec<_> = cena
+            .objetos
+            .iter()
+            .filter(|o| {
+                matches!(o.referencia, ReferenciaObjeto::FerragemDesenhada { movel, .. } if movel == m)
+            })
+            .collect();
+        assert!(
+            !desenhadas.is_empty(),
+            "ponto {i}: o móvel em L tem ferragem desenhada"
+        );
+        for o in desenhadas {
+            let finito = o
+                .caixa
+                .min
+                .iter()
+                .chain(o.caixa.max.iter())
+                .all(|v| v.is_finite());
+            assert!(finito, "ponto {i}: a caixa da ferragem é finita");
+        }
+    }
 }

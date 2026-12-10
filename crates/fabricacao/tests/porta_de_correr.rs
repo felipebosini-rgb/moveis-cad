@@ -33,6 +33,7 @@ fn folha(movel: Id<Movel>, material: Id<Material>, fita: Id<Material>) -> Chapa 
 
 fn item(nome: &str, codigo: &str, tipo: &str, unidade: &str, regra: RegraFuracao) -> ItemFerragem {
     ItemFerragem {
+        forma: Default::default(),
         nome: nome.into(),
         codigo: codigo.into(),
         revisao: 1,

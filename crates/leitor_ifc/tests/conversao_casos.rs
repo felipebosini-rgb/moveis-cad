@@ -1,0 +1,526 @@
+//! Casos da conversão com arquivos pequenos gerados aqui (texto STEP): unidades, placements
+//! encadeados e rotacionados, recusas por motivo, aplicação no projeto, limites, coordenadas
+//! fora do modelo, deslocamento e a proteção contra panic da conversão.
+
+mod comum;
+
+use comum::opcoes;
+use leitor_ifc::interno_para_testes::converter_com_panic;
+use leitor_ifc::{Conversao, Erro, MotivoReferencia, OpcoesConversao, converter_bytes};
+use modelo::{Projeto, TipoAbertura};
+
+/// Unidade de comprimento do arquivo de teste. As medidas da fixture são sempre em mm e viram a
+/// unidade do arquivo na escrita.
+#[derive(Clone, Copy)]
+enum Unidade {
+    Milimetro,
+    Metro,
+    Pe,
+}
+
+/// Corpo da parede: o que muda entre os casos de recusa.
+#[derive(Clone, Copy)]
+enum Corpo {
+    /// Retângulo vertical: a parede nativa padrão.
+    Retangulo,
+    /// Extrusão horizontal (inclinada em relação ao piso).
+    ExtrusaoHorizontal,
+    /// Perfil em L (não retangular).
+    PerfilL,
+    /// Recorte booleano (`IfcBooleanClippingResult`).
+    Recorte,
+}
+
+struct Fixture {
+    unidade: Unidade,
+    /// Origem do pavimento (mm) e ângulo do eixo X do pavimento (rad).
+    pavimento: ([f64; 3], f64),
+    /// Origem da parede no pavimento (mm), ângulo do eixo local (rad).
+    origem: [f64; 3],
+    angulo: f64,
+    comprimento: f64,
+    espessura: f64,
+    altura: f64,
+    corpo: Corpo,
+    /// Profundidade extra de placement (cadeias mais longas), para o teste de limite.
+    placement_extra: bool,
+    /// Um vão extrudado ao longo da espessura da parede (800 x 1000 mm, centro em s = 1500 e
+    /// z = 1200 mm), como o Revit grava as aberturas.
+    vao_horizontal: bool,
+}
+
+impl Fixture {
+    fn padrao(unidade: Unidade) -> Self {
+        Self {
+            unidade,
+            pavimento: ([0.0, 0.0, 0.0], 0.0),
+            origem: [0.0, 0.0, 0.0],
+            angulo: 0.0,
+            comprimento: 3000.0,
+            espessura: 200.0,
+            altura: 2700.0,
+            corpo: Corpo::Retangulo,
+            placement_extra: false,
+            vao_horizontal: false,
+        }
+    }
+
+    /// Texto STEP (IFC4) com um pavimento em nível 0 e uma parede.
+    fn ifc(&self) -> String {
+        let fator = match self.unidade {
+            Unidade::Milimetro => 1.0,
+            Unidade::Metro => 1.0 / 1000.0,
+            Unidade::Pe => 1.0 / 304.8,
+        };
+        let m = |v: f64| format!("{:.10}", v * fator);
+        let unidades = match self.unidade {
+            Unidade::Milimetro => "#20=IFCSIUNIT(*,.LENGTHUNIT.,.MILLI.,.METRE.);\n".to_string(),
+            Unidade::Metro => "#20=IFCSIUNIT(*,.LENGTHUNIT.,$,.METRE.);\n".to_string(),
+            Unidade::Pe => "#21=IFCDIMENSIONALEXPONENTS(1,0,0,0,0,0,0);\n\
+#22=IFCSIUNIT(*,.LENGTHUNIT.,$,.METRE.);\n\
+#23=IFCMEASUREWITHUNIT(IFCLENGTHMEASURE(0.3048),#22);\n\
+#20=IFCCONVERSIONBASEDUNIT(#21,.LENGTHUNIT.,'FOOT',#23);\n"
+                .to_string(),
+        };
+        let (p, a_p) = self.pavimento;
+        let (o, a) = (self.origem, self.angulo);
+        let perfil_retangular = |dir: u32| {
+            format!(
+                "#60=IFCRECTANGLEPROFILEDEF(.AREA.,$,#61,{},{});\n\
+#61=IFCAXIS2PLACEMENT2D(#62,$);\n#62=IFCCARTESIANPOINT((0.,0.));\n\
+#63=IFCEXTRUDEDAREASOLID(#60,#5,#{dir},{});\n",
+                m(self.comprimento),
+                m(self.espessura),
+                m(self.altura)
+            )
+        };
+        let (corpo_parede, item) = match self.corpo {
+            Corpo::Retangulo => (perfil_retangular(40), 63),
+            Corpo::ExtrusaoHorizontal => (perfil_retangular(41), 63),
+            Corpo::Recorte => (
+                format!(
+                    "{}#64=IFCBOOLEANCLIPPINGRESULT(.DIFFERENCE.,#63,#63);\n",
+                    perfil_retangular(40)
+                ),
+                64,
+            ),
+            Corpo::PerfilL => {
+                let (c, e) = (self.comprimento, self.espessura);
+                let pts = [(0.0, 0.0), (c, 0.0), (c, e), (e, e), (e, c), (0.0, c)];
+                let mut texto = String::new();
+                let mut ids = Vec::new();
+                for (i, (x, y)) in pts.iter().enumerate() {
+                    let id = 70 + i;
+                    texto.push_str(&format!(
+                        "#{id}=IFCCARTESIANPOINT(({},{}));\n",
+                        m(*x),
+                        m(*y)
+                    ));
+                    ids.push(format!("#{id}"));
+                }
+                texto.push_str(&format!(
+                    "#77=IFCPOLYLINE(({}));\n#78=IFCARBITRARYCLOSEDPROFILEDEF(.AREA.,$,#77);\n\
+#63=IFCEXTRUDEDAREASOLID(#78,#5,#40,{});\n",
+                    ids.join(","),
+                    m(self.altura)
+                ));
+                (texto, 63)
+            }
+        };
+        // Vão horizontal: o perfil fica no plano da parede e a extrusão segue a normal (eixo Z
+        // local do vão = normal da parede; Y local = -Z do mundo).
+        let vao = if self.vao_horizontal {
+            // A origem do vão está na face de -100 mm da parede (espessura 200): a extrusão de 600 mm
+            // atravessa a parede inteira. Com a origem no meio (y = 0), seria um recesso.
+            "#70=IFCCARTESIANPOINT((0.,-100.,1200.));\n#71=IFCDIRECTION((0.,1.,0.));\n#72=IFCDIRECTION((1.,0.,0.));\n\
+#73=IFCAXIS2PLACEMENT3D(#70,#71,#72);\n#74=IFCLOCALPLACEMENT(#38,#73);\n\
+#75=IFCRECTANGLEPROFILEDEF(.AREA.,$,#61,800.,1000.);\n\
+#76=IFCEXTRUDEDAREASOLID(#75,#5,#40,600.);\n\
+#77=IFCSHAPEREPRESENTATION(#3,'Body','SweptSolid',(#76));\n#78=IFCPRODUCTDEFINITIONSHAPE($,$,(#77));\n\
+#79=IFCOPENINGELEMENT('2kTvXnbbzCWw8lcMd1dR4o',$,'V',$,$,#74,#78,$,.OPENING.);\n\
+#80=IFCRELVOIDSELEMENT('3kTvXnbbzCWw8lcMd1dR4o',$,$,$,#90,#79);\n".to_string()
+        } else {
+            String::new()
+        };
+        // Com `placement_extra`, a parede fica um degrau abaixo na cadeia (#39 -> #38 -> #33).
+        let (degrau, pl_parede) = if self.placement_extra {
+            (
+                "#39=IFCLOCALPLACEMENT(#38,#94);\n#94=IFCAXIS2PLACEMENT3D(#95,$,$);\n#95=IFCCARTESIANPOINT((0.,0.,0.));\n".to_string(),
+                39,
+            )
+        } else {
+            (String::new(), 38)
+        };
+        format!(
+            "ISO-10303-21;\nHEADER;\nFILE_DESCRIPTION(('ViewDefinition [CoordinationView]'),'2;1');\n\
+FILE_NAME('teste.ifc','2026-01-01T00:00:00',(''),(''),'','Teste','');\nFILE_SCHEMA(('IFC4'));\nENDSEC;\nDATA;\n\
+#1=IFCPROJECT('0YvctVUKr0kugbFTf53O9L',$,'p',$,$,$,$,(#3),#2);\n\
+#2=IFCUNITASSIGNMENT((#20));\n\
+{unidades}\
+#3=IFCGEOMETRICREPRESENTATIONCONTEXT($,'Model',3,1.E-5,#5,$);\n\
+#5=IFCAXIS2PLACEMENT3D(#6,$,$);\n#6=IFCCARTESIANPOINT((0.,0.,0.));\n\
+#40=IFCDIRECTION((0.,0.,1.));\n#41=IFCDIRECTION((0.,1.,0.));\n\
+#30=IFCCARTESIANPOINT(({},{},{}));\n#31=IFCDIRECTION(({},{},0.));\n\
+#32=IFCAXIS2PLACEMENT3D(#30,$,#31);\n#33=IFCLOCALPLACEMENT($,#32);\n\
+#34=IFCBUILDINGSTOREY('1xS3BCk291UvhgP2dvNMKI',$,'Térreo',$,$,#33,$,$,.ELEMENT.,0.);\n\
+#35=IFCCARTESIANPOINT(({},{},{}));\n#36=IFCDIRECTION(({},{},0.));\n\
+#37=IFCAXIS2PLACEMENT3D(#35,$,#36);\n#38=IFCLOCALPLACEMENT(#33,#37);\n\
+{degrau}\
+{corpo_parede}\
+#50=IFCSHAPEREPRESENTATION(#3,'Body','SweptSolid',(#{item}));\n\
+#51=IFCPRODUCTDEFINITIONSHAPE($,$,(#50));\n\
+#90=IFCWALLSTANDARDCASE('2O2Fr$t4X7Zf8NOew3FLTF',$,'Parede',$,$,#{pl_parede},#51,$,$);\n\
+#91=IFCRELCONTAINEDINSPATIALSTRUCTURE('1OnF7j$Fj2cP4Xy3mK4kIj',$,$,$,(#90),#34);\n\
+{vao}\
+ENDSEC;\nEND-ISO-10303-21;\n",
+            m(p[0]),
+            m(p[1]),
+            m(p[2]),
+            a_p.cos(),
+            a_p.sin(),
+            m(o[0]),
+            m(o[1]),
+            m(o[2]),
+            a.cos(),
+            a.sin(),
+            vao = vao,
+        )
+    }
+}
+
+fn converter_texto(texto: String, oc: &OpcoesConversao) -> Conversao {
+    converter_bytes(texto.into_bytes(), &opcoes(false), oc).expect("converter o arquivo de teste")
+}
+
+fn opcoes_conversao() -> OpcoesConversao {
+    OpcoesConversao {
+        leituras_simultaneas_maximas: usize::MAX,
+        ..OpcoesConversao::default()
+    }
+}
+
+fn perto(a: f64, b: f64) -> bool {
+    (a - b).abs() <= 0.1
+}
+
+fn motivos(c: &Conversao) -> Vec<MotivoReferencia> {
+    c.pendentes_de_referencia
+        .iter()
+        .map(|p| p.motivo.clone())
+        .collect()
+}
+
+#[test]
+fn unidades_metro_milimetro_e_pe_dao_as_mesmas_medidas_em_mm() {
+    let mut saidas = Vec::new();
+    for unidade in [Unidade::Milimetro, Unidade::Metro, Unidade::Pe] {
+        let c = converter_texto(Fixture::padrao(unidade).ifc(), &opcoes_conversao());
+        assert_eq!(c.paredes.len(), 1, "parede nativa");
+        saidas.push(c);
+    }
+    let base = &saidas[0];
+    for c in &saidas[1..] {
+        let (a, b) = (&base.paredes[0].1, &c.paredes[0].1);
+        assert!(
+            perto(a.inicio.x, b.inicio.x) && perto(a.inicio.y, b.inicio.y),
+            "início"
+        );
+        assert!(perto(a.fim.x, b.fim.x) && perto(a.fim.y, b.fim.y), "fim");
+        assert!(perto(a.espessura, b.espessura), "espessura");
+        assert!(perto(a.altura, b.altura), "altura");
+    }
+    let p = &base.paredes[0].1;
+    assert!(perto(p.fim.x - p.inicio.x, 3000.0), "comprimento em mm");
+    assert!(perto(p.espessura, 200.0));
+    assert!(perto(p.altura, 2700.0));
+    assert_eq!(saidas[1].relatorio.unidade, "METRE");
+}
+
+#[test]
+fn placements_encadeados_e_rotacionados_30_graus() {
+    let ang = 30f64.to_radians();
+    let mut f = Fixture::padrao(Unidade::Milimetro);
+    f.pavimento = ([1000.0, 2000.0, 0.0], ang);
+    f.comprimento = 4000.0;
+    let c = converter_texto(f.ifc(), &opcoes_conversao());
+    assert_eq!(c.paredes.len(), 1);
+    let p = &c.paredes[0].1;
+    // Eixo da parede em pé no pavimento (origem (1000, 2000), girado 30°): de -2000 a +2000 ao
+    // longo do eixo girado.
+    let esperado_inicio = (1000.0 - 2000.0 * ang.cos(), 2000.0 - 2000.0 * ang.sin());
+    let esperado_fim = (1000.0 + 2000.0 * ang.cos(), 2000.0 + 2000.0 * ang.sin());
+    assert!(
+        perto(p.inicio.x, esperado_inicio.0) && perto(p.inicio.y, esperado_inicio.1),
+        "{:?}",
+        p.inicio
+    );
+    assert!(
+        perto(p.fim.x, esperado_fim.0) && perto(p.fim.y, esperado_fim.1),
+        "{:?}",
+        p.fim
+    );
+    assert!(perto(p.espessura, 200.0));
+}
+
+#[test]
+fn recusas_por_motivo_sem_parede_nativa() {
+    let casos: [(&str, Fixture, MotivoReferencia); 4] = [
+        (
+            "extrusão horizontal",
+            Fixture {
+                corpo: Corpo::ExtrusaoHorizontal,
+                ..Fixture::padrao(Unidade::Milimetro)
+            },
+            MotivoReferencia::ExtrusaoInclinada,
+        ),
+        (
+            "perfil em L",
+            Fixture {
+                corpo: Corpo::PerfilL,
+                ..Fixture::padrao(Unidade::Milimetro)
+            },
+            MotivoReferencia::PerfilNaoRetangular,
+        ),
+        (
+            "recorte booleano",
+            Fixture {
+                corpo: Corpo::Recorte,
+                ..Fixture::padrao(Unidade::Milimetro)
+            },
+            MotivoReferencia::ItemBooleano,
+        ),
+        (
+            "base fora do piso",
+            Fixture {
+                origem: [0.0, 0.0, 500.0],
+                ..Fixture::padrao(Unidade::Milimetro)
+            },
+            MotivoReferencia::BaseForaDoPisoDoNivel,
+        ),
+    ];
+    for (nome, f, esperado) in casos {
+        let c = converter_texto(f.ifc(), &opcoes_conversao());
+        assert!(c.paredes.is_empty(), "{nome}: não deveria virar nativa");
+        assert!(
+            motivos(&c).contains(&esperado),
+            "{nome}: motivos {:?}",
+            motivos(&c)
+        );
+        let n = c
+            .relatorio
+            .contagens
+            .get("IFCWALLSTANDARDCASE")
+            .cloned()
+            .unwrap_or_default();
+        assert_eq!(
+            n.lidos,
+            n.nativos + n.para_referencia + n.ignorados,
+            "{nome}"
+        );
+        assert_eq!(n.para_referencia, 1, "{nome}");
+    }
+}
+
+#[test]
+fn vao_com_extrusao_ao_longo_da_espessura_vira_abertura_nativa() {
+    let f = Fixture {
+        vao_horizontal: true,
+        ..Fixture::padrao(Unidade::Milimetro)
+    };
+    let c = converter_texto(f.ifc(), &opcoes_conversao());
+    assert_eq!(c.paredes.len(), 1);
+    assert_eq!(c.aberturas.len(), 1, "motivos {:?}", motivos(&c));
+    let a = &c.aberturas[0].1;
+    assert_eq!(a.tipo, TipoAbertura::Vao);
+    assert!(perto(a.posicao, 1100.0), "posição {}", a.posicao);
+    assert!(perto(a.largura, 800.0), "largura {}", a.largura);
+    assert!(perto(a.altura, 1000.0), "altura {}", a.altura);
+    assert!(perto(a.peitoril, 700.0), "peitoril {}", a.peitoril);
+}
+
+#[test]
+fn coordenada_acima_do_limite_e_recusada() {
+    let f = Fixture {
+        origem: [2.0e9, 0.0, 0.0],
+        ..Fixture::padrao(Unidade::Milimetro)
+    };
+    let c = converter_texto(f.ifc(), &opcoes_conversao());
+    assert!(c.paredes.is_empty());
+    assert!(
+        motivos(&c).contains(&MotivoReferencia::CoordenadaForaDoLimite),
+        "{:?}",
+        motivos(&c)
+    );
+}
+
+#[test]
+fn vao_que_nao_atravessa_a_parede_vai_para_referencia() {
+    // A mesma fixture, com a origem do vão no meio da parede: o vão vai só até a face de fora.
+    let f = Fixture {
+        vao_horizontal: true,
+        ..Fixture::padrao(Unidade::Milimetro)
+    };
+    let meio = f.ifc().replace(
+        "#70=IFCCARTESIANPOINT((0.,-100.,1200.));",
+        "#70=IFCCARTESIANPOINT((0.,0.,1200.));",
+    );
+    let c = converter_texto(meio, &opcoes_conversao());
+    assert!(c.aberturas.is_empty(), "recesso não vira abertura passante");
+    assert!(
+        motivos(&c).contains(&MotivoReferencia::VaoNaoAtravessa),
+        "{:?}",
+        motivos(&c)
+    );
+    // A parede ficou nativa com um vão de referência: ela vai inteira para referência (I1).
+    assert!(
+        c.paredes.is_empty(),
+        "parede com vão não nativo sai da nativa"
+    );
+    assert!(motivos(&c).contains(&MotivoReferencia::VaoNaoNativoNaParede));
+}
+
+#[test]
+fn deslocamento_leva_o_projeto_para_perto_da_origem() {
+    // Pavimento georreferenciado (a 1,5 km e 2 km da origem, como um site); a parede é local.
+    let f = Fixture {
+        pavimento: ([1_500_000.0, 2_000_000.0, 0.0], 0.0),
+        ..Fixture::padrao(Unidade::Milimetro)
+    };
+    let c = converter_texto(f.ifc(), &opcoes_conversao());
+    assert_eq!(c.paredes.len(), 1);
+    assert_eq!(c.relatorio.deslocamento_mm, (1_500_000.0, 2_000_000.0));
+    assert_eq!(c.relatorio.origem_do_deslocamento, "IfcBuildingStorey");
+    let p = &c.paredes[0].1;
+    assert!(
+        perto(p.inicio.x, -1500.0) && perto(p.inicio.y, 0.0),
+        "{:?}",
+        p.inicio
+    );
+    assert!(perto(p.fim.x, 1500.0) && perto(p.fim.y, 0.0), "{:?}", p.fim);
+}
+
+#[test]
+fn obra_longe_da_origem_sem_pavimento_no_zero_nao_desloca() {
+    // Pavimento na origem e a parede a 1,5 km: a origem do arquivo não pede deslocamento, e a
+    // coordenada (abaixo de 1e9 mm) segue como está.
+    let f = Fixture {
+        origem: [1_500_000.0, 2_000_000.0, 0.0],
+        ..Fixture::padrao(Unidade::Milimetro)
+    };
+    let c = converter_texto(f.ifc(), &opcoes_conversao());
+    assert_eq!(c.paredes.len(), 1);
+    assert_eq!(c.relatorio.deslocamento_mm, (0.0, 0.0));
+}
+
+#[test]
+fn zero_vertical_e_o_pavimento_do_edificio() {
+    // Pavimento a 3 m de altura no mundo: a cota vira zero, e a parede sai na cota 0.
+    let f = Fixture {
+        pavimento: ([0.0, 0.0, 3000.0], 0.0),
+        ..Fixture::padrao(Unidade::Milimetro)
+    };
+    let c = converter_texto(f.ifc(), &opcoes_conversao());
+    assert_eq!(c.relatorio.zero_vertical_mm, 3000.0);
+    assert_eq!(c.niveis.len(), 1);
+    assert!(
+        perto(c.niveis[0].1.elevacao, 0.0),
+        "{}",
+        c.niveis[0].1.elevacao
+    );
+    assert_eq!(c.paredes.len(), 1);
+}
+
+#[test]
+fn aplicar_duas_vezes_cria_ids_novos_com_aviso_e_projeto_valido() {
+    let c = converter_texto(
+        Fixture::padrao(Unidade::Milimetro).ifc(),
+        &opcoes_conversao(),
+    );
+    let mut projeto = Projeto::novo("teste");
+    let primeira = projeto
+        .transacao("aplicar", |tx| c.aplicar(tx))
+        .expect("primeira aplicação")
+        .0;
+    assert_eq!(primeira.paredes, 1);
+    assert!(primeira.avisos.iter().all(|a| a.codigo != "IR012"));
+    let segunda = projeto
+        .transacao("aplicar", |tx| c.aplicar(tx))
+        .expect("segunda aplicação")
+        .0;
+    assert_eq!(segunda.paredes, 1);
+    assert!(segunda.reatribuidos >= 1, "Ids já existentes viram novos");
+    assert!(
+        segunda.avisos.iter().any(|a| a.codigo == "IR012"),
+        "aviso IR012"
+    );
+    assert_eq!(projeto.paredes().iter().count(), 2);
+    projeto.validar().expect("projeto válido");
+}
+
+#[test]
+fn converter_sem_geometria_da_o_mesmo_resultado() {
+    let texto = Fixture::padrao(Unidade::Milimetro).ifc().into_bytes();
+    let com = converter_bytes(texto.clone(), &comum::opcoes(true), &opcoes_conversao())
+        .expect("com geometria");
+    let sem = converter_bytes(texto, &opcoes(false), &opcoes_conversao()).expect("sem geometria");
+    assert_eq!(format!("{:?}", com.paredes), format!("{:?}", sem.paredes));
+    assert_eq!(
+        format!("{:?}", com.pendentes_de_referencia),
+        format!("{:?}", sem.pendentes_de_referencia)
+    );
+}
+
+#[test]
+fn limite_de_aberturas_por_parede_gera_aviso_ir014() {
+    let (ifc, _, _, _) = comum::exportar_exemplo(0);
+    let completo =
+        converter_bytes(ifc.clone(), &opcoes(false), &opcoes_conversao()).expect("converter");
+    let limitado = converter_bytes(
+        ifc,
+        &opcoes(false),
+        &OpcoesConversao {
+            aberturas_maximas_por_parede: 1,
+            ..opcoes_conversao()
+        },
+    )
+    .expect("converter com limite");
+    assert!(limitado.aberturas.len() < completo.aberturas.len());
+    assert!(
+        limitado.avisos.iter().any(|a| a.codigo == "IR014"),
+        "aviso IR014"
+    );
+}
+
+#[test]
+fn limite_de_profundidade_de_placement_recusa_a_cadeia() {
+    let f = Fixture {
+        placement_extra: true,
+        ..Fixture::padrao(Unidade::Milimetro)
+    };
+    let c = converter_texto(
+        f.ifc(),
+        &OpcoesConversao {
+            profundidade_maxima_placement: 1,
+            ..opcoes_conversao()
+        },
+    );
+    assert!(c.paredes.is_empty());
+    assert!(
+        motivos(&c).contains(&MotivoReferencia::PlacementProfundo),
+        "{:?}",
+        motivos(&c)
+    );
+}
+
+#[test]
+fn panic_na_conversao_vira_danificado_com_o_texto_guardado() {
+    let erro = converter_com_panic("falha de teste na conversão").unwrap_err();
+    assert!(matches!(erro, Erro::Danificado { .. }), "{erro:?}");
+    let detalhe = erro.detalhe_tecnico().expect("detalhe técnico");
+    assert!(detalhe.contains("falha de teste na conversão"), "{detalhe}");
+    assert!(detalhe.contains("conversão"), "{detalhe}");
+    assert!(
+        !erro.to_string().contains("falha de teste"),
+        "a tela não recebe o texto técnico"
+    );
+}

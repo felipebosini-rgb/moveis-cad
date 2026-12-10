@@ -40,6 +40,7 @@ fn sala() -> Sessao {
         for (a, b, lado) in paredes {
             tx.inserir(Parede {
                 ambiente,
+                nivel: None,
                 inicio: PontoPlanta::novo(a.0, a.1),
                 fim: PontoPlanta::novo(b.0, b.1),
                 espessura: 150.0,

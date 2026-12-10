@@ -1336,3 +1336,18 @@ fn revestimento_fora_do_comodo_vira_referencia_sem_falhar_aplicacao() {
     );
     validar(&c).unwrap();
 }
+
+#[test]
+fn parede_importada_do_ifc_leva_nivel_direto() {
+    let mut s = S::novo();
+    let (_st, st_lp) = s.pavimento([0.0; 3], [1.0, 0.0, 0.0], "0.");
+    let ax = s.ax3([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+    let lp = s.lp(Some(st_lp), ax);
+    let f = s.caixa([1500.0, 0.0], 3000.0, 200.0, [0.0, 0.0, 1.0], 2700.0);
+    let parede = s.elemento("IFCWALL", lp, f, "");
+    s.conter(&[parede], _st);
+    let c = s.converter();
+    assert_eq!(c.paredes.len(), 1);
+    assert_eq!(c.paredes[0].1.nivel, Some(c.niveis[0].0));
+    validar(&c).unwrap();
+}

@@ -3613,6 +3613,7 @@ pub(crate) mod testes {
             for (a, b, lado) in trechos {
                 tx.inserir(Parede {
                     ambiente,
+                    nivel: None,
                     inicio: PontoPlanta::novo(a.0, a.1),
                     fim: PontoPlanta::novo(b.0, b.1),
                     espessura: 150.0,
@@ -4213,6 +4214,7 @@ pub(crate) mod testes {
             for (a, b, lado) in trechos {
                 tx.inserir(Parede {
                     ambiente,
+                    nivel: None,
                     inicio: PontoPlanta::novo(a.0, a.1),
                     fim: PontoPlanta::novo(b.0, b.1),
                     espessura: 150.0,

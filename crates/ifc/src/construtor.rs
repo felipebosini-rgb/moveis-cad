@@ -364,6 +364,13 @@ impl<'a> Construtor<'a> {
     }
 
     /// O nível de um ambiente (cria o nível implícito na primeira vez que alguém precisa).
+    pub fn chave_do_nivel_da_parede(&mut self, parede: &modelo::Parede) -> ChaveNivel {
+        match parede.nivel {
+            Some(id) => ChaveNivel::Real(id),
+            None => self.chave_do_nivel(parede.ambiente),
+        }
+    }
+
     pub fn chave_do_nivel(&mut self, ambiente: Id<Ambiente>) -> ChaveNivel {
         let dados = self.projeto.obter(ambiente);
         match dados.and_then(|a| a.nivel) {

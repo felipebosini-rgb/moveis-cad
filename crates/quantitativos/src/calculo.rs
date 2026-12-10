@@ -379,7 +379,9 @@ pub fn calcular(projeto: &Projeto, perfil: &PerfilQuantitativos) -> Quantitativo
         };
         let eixo = EixoDeParede::de(parede);
         // Só cômodos do mesmo nível da parede (ambiente sem nível: qualquer nível).
-        let nivel_da_parede = projeto.obter(parede.ambiente).and_then(|amb| amb.nivel);
+        let nivel_da_parede = parede
+            .nivel
+            .or_else(|| projeto.obter(parede.ambiente).and_then(|amb| amb.nivel));
         let recebe = comodos
             .iter()
             .enumerate()
@@ -542,7 +544,8 @@ pub fn calcular(projeto: &Projeto, perfil: &PerfilQuantitativos) -> Quantitativo
         })
         .map(|(_, w)| {
             (
-                projeto.obter(w.ambiente).and_then(|a| a.nivel),
+                w.nivel
+                    .or_else(|| projeto.obter(w.ambiente).and_then(|a| a.nivel)),
                 EixoDeParede::de(w),
                 w.altura,
             )
@@ -3404,6 +3407,45 @@ mod testes {
         for _ in 0..12 {
             assert_eq!(rodada(), primeira);
         }
+    }
+
+    #[test]
+    fn parede_com_nivel_proprio_prevalece_sobre_o_nivel_do_ambiente() {
+        let mut s = sala_simples(Contorno::NoEixo);
+        // Coloca o ambiente e o cômodo no nível 1, mas move uma parede diretamente para o nível 2.
+        let p_sul = s.paredes[0];
+        let p_leste = s.paredes[1];
+        let amb = s.projeto.obter(p_sul).unwrap().ambiente;
+        s.projeto
+            .transacao("dois níveis", |tx| {
+                let n1 = tx.inserir(modelo::Nivel {
+                    nome: "Térreo".into(),
+                    elevacao: 0.0,
+                    pe_direito: 2700.0,
+                    ordem: 0,
+                    etiquetas: vec![],
+                });
+                let n2 = tx.inserir(modelo::Nivel {
+                    nome: "Superior".into(),
+                    elevacao: 3000.0,
+                    pe_direito: 2700.0,
+                    ordem: 1,
+                    etiquetas: vec![],
+                });
+                tx.alterar(amb, |a: &mut modelo::Ambiente| a.nivel = Some(n1))?;
+                tx.alterar(s.comodo, |c: &mut modelo::Comodo| c.nivel = n1)?;
+                // Move a parede leste diretamente para n2: ela deixa de cobrir o cômodo de n1.
+                tx.alterar(p_leste, |w: &mut modelo::Parede| w.nivel = Some(n2))?;
+                Ok(())
+            })
+            .unwrap();
+        let res = calcular(&s.projeto, &perfil_exato());
+        // A parede leste agora está em n2 e não cobre o cômodo em n1 -> gera QT007.
+        assert!(
+            res.avisos.iter().any(|a| a.codigo == "QT007"),
+            "{:?}",
+            res.avisos
+        );
     }
 
     #[test]

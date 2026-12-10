@@ -263,6 +263,7 @@ fn converter_no_texto(
             p.id,
             Parede {
                 ambiente: *ambiente,
+                nivel: Some(niveis[p.nivel].id),
                 inicio: PontoPlanta::novo(g.inicio[0], g.inicio[1]),
                 fim: PontoPlanta::novo(g.fim[0], g.fim[1]),
                 espessura: g.espessura,

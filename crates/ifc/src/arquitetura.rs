@@ -78,7 +78,7 @@ impl Construtor<'_> {
                 continue;
             }
             let base = *id.uuid().as_bytes();
-            let nivel = self.chave_do_nivel(parede.ambiente);
+            let nivel = self.chave_do_nivel_da_parede(parede);
             let eixo = EixoDeParede::de(parede);
             let comprimento = eixo.comprimento();
             let faixa = eixo.faixa();

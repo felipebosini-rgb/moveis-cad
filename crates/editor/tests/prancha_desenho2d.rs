@@ -43,6 +43,7 @@ fn cenario() -> (Sessao, Id<Prancha>, [Id<modelo::Entidade2D>; 2]) {
         &mut projeto,
         Parede {
             ambiente: amb,
+            nivel: None,
             inicio: PontoPlanta::novo(0.0, 0.0),
             fim: PontoPlanta::novo(5000.0, 0.0),
             espessura: 150.0,

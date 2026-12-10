@@ -35,6 +35,7 @@ fn sala(paredes: &[Trecho]) -> Sessao {
         for (a, b, lado) in paredes {
             tx.inserir(Parede {
                 ambiente,
+                nivel: None,
                 inicio: PontoPlanta::novo(a.0, a.1),
                 fim: PontoPlanta::novo(b.0, b.1),
                 espessura: 150.0,
@@ -86,6 +87,7 @@ fn sala_com_abertura(abertura: impl Fn(Id<Parede>) -> Abertura) -> Sessao {
         for (a, b, lado) in paredes {
             let id = tx.inserir(Parede {
                 ambiente,
+                nivel: None,
                 inicio: PontoPlanta::novo(a.0, a.1),
                 fim: PontoPlanta::novo(b.0, b.1),
                 espessura: 150.0,
@@ -711,6 +713,7 @@ fn encaixe_com_paredes_de_outro_ambiente_nao_grava_o_encosto() {
             ] {
                 tx.inserir(Parede {
                     ambiente: sala,
+                    nivel: None,
                     inicio: PontoPlanta::novo(a.0, a.1),
                     fim: PontoPlanta::novo(b.0, b.1),
                     espessura: 150.0,

@@ -48,6 +48,9 @@ pub enum LadoReferencia {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Parede {
     pub ambiente: Id<Ambiente>,
+    /// Nível onde a parede está. `None`: herda o nível do [`Ambiente`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nivel: Option<Id<Nivel>>,
     pub inicio: PontoPlanta,
     pub fim: PontoPlanta,
     pub espessura: f64,

@@ -125,4 +125,3 @@ diário de outra versão do formato continua sendo guardado ao lado, intacto, e 
 ## Pendências
 
 - Laje, cobertura, escada, pilar e viga.
-- Ligar parede (e abertura) a um nível: hoje a parede só pertence ao ambiente.

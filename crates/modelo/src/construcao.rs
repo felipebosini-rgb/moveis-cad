@@ -8,7 +8,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::ambiente::Ambiente;
+use crate::ambiente::{Ambiente, Parede};
 use crate::apresentacao::Etiqueta;
 use crate::catalogo::Material;
 use crate::comodo_de_paredes::detectar_contornos_de_paredes;
@@ -158,6 +158,21 @@ impl VistaProjeto<'_> {
             .collect();
         detectar_contornos_de_paredes(&segmentos)
     }
+
+    /// Nível efetivo da parede: o próprio [`Parede::nivel`] ou, se `None`, o do seu
+    /// [`Ambiente`]. `None` se a parede (ou o ambiente) não existir ou estiver no nível
+    /// implícito.
+    pub fn nivel_efetivo_parede(self, parede: Id<Parede>) -> Option<Id<Nivel>> {
+        let p = self.obter(parede)?;
+        self.nivel_da_parede(p)
+    }
+
+    /// Nível efetivo de uma [`Parede`] (próprio ou herdado do ambiente).
+    pub fn nivel_da_parede(self, parede: &Parede) -> Option<Id<Nivel>> {
+        parede
+            .nivel
+            .or_else(|| self.obter(parede.ambiente).and_then(|a| a.nivel))
+    }
 }
 
 impl Projeto {
@@ -180,5 +195,10 @@ impl Projeto {
     /// [`VistaProjeto::detectar_contornos_de_ambiente`]).
     pub fn detectar_contornos_de_ambiente(&self, ambiente: Id<Ambiente>) -> Vec<Vec<PontoPlanta>> {
         self.vista().detectar_contornos_de_ambiente(ambiente)
+    }
+
+    /// Nível efetivo da parede (ver [`VistaProjeto::nivel_efetivo_parede`]).
+    pub fn nivel_efetivo_parede(&self, parede: Id<Parede>) -> Option<Id<Nivel>> {
+        self.vista().nivel_efetivo_parede(parede)
     }
 }

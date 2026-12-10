@@ -858,3 +858,49 @@ fn area_longe_da_origem_mantem_a_precisao() {
         Err(DefeitoPoligono::ArestasSeTocam { a: 0, b: 2 })
     ));
 }
+
+#[test]
+fn parede_com_nivel_direto_valida_herda_e_nao_grava_quando_none() {
+    let p = exemplo();
+    // Quando `nivel` é None, herda o do ambiente e não grava o campo no JSON.
+    let pid = id::<Parede>(PAREDE);
+    let nivel_amb = p.obter(id::<Ambiente>(COZINHA)).unwrap().nivel;
+    assert_eq!(p.nivel_efetivo_parede(pid), nivel_amb);
+    let json_sem = serde_json::to_value(p.obter(pid).unwrap()).unwrap();
+    assert!(json_sem.get("nivel").is_none());
+
+    // Recusa nível inexistente.
+    let e = recusa(|tx| tx.alterar(pid, |w| w.nivel = Some(id(FALTA))).map(drop));
+    assert!(
+        matches!(&e, Erro::ReferenciaInexistente { campo, .. } if campo == "nivel"),
+        "{e}"
+    );
+
+    // Cria um segundo nível e aponta a parede para ele, mesmo com o ambiente em outro nível.
+    let mut p2 = exemplo();
+    let (novo_nivel, _) = p2
+        .transacao("segundo nível", |tx| {
+            let n2 = tx.inserir(Nivel {
+                nome: "Superior".into(),
+                elevacao: 3000.0,
+                pe_direito: 2700.0,
+                ordem: 1,
+                etiquetas: vec![],
+            });
+            tx.alterar(pid, |w| w.nivel = Some(n2))?;
+            Ok(n2)
+        })
+        .unwrap();
+    assert_eq!(p2.nivel_efetivo_parede(pid), Some(novo_nivel));
+    let json_com = serde_json::to_value(p2.obter(pid).unwrap()).unwrap();
+    assert!(json_com.get("nivel").is_some());
+
+    // Remover o nível referenciado por Parede::nivel é recusado.
+    let e = p2
+        .transacao("apagar nível", |tx| tx.remover(novo_nivel).map(drop))
+        .expect_err("não pode remover nível usado por parede");
+    assert!(
+        matches!(&e, Erro::ObjetoReferenciado { campo, .. } if campo == "nivel"),
+        "{e}"
+    );
+}

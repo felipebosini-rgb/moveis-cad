@@ -1257,6 +1257,9 @@ impl Validador<'_> {
         for (id, p) in d.paredes.iter() {
             let o = IdQualquer::de(id);
             referencia(d, o, "ambiente", p.ambiente)?;
+            if let Some(nivel) = p.nivel {
+                referencia(d, o, "nivel", nivel)?;
+            }
             finitos(o, "inicio", &[p.inicio.x, p.inicio.y])?;
             finitos(o, "fim", &[p.fim.x, p.fim.y])?;
             obra(o, "espessura", p.espessura)?;

@@ -142,10 +142,10 @@ impl<'a> Indice<'a> {
         let usadas: HashSet<&ChaveOrigem> = chaves_do_corpo.values().flatten().collect();
         let mut renders_sem_corpo = Vec::new();
         for malha in &ir.model.tessellations {
-            if let Papel::Render(chave) = papel_da_malha(malha) {
-                if !usadas.contains(&chave) {
-                    renders_sem_corpo.push(malha);
-                }
+            if let Papel::Render(chave) = papel_da_malha(malha)
+                && !usadas.contains(&chave)
+            {
+                renders_sem_corpo.push(malha);
             }
         }
 

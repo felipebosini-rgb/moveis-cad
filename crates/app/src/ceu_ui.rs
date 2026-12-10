@@ -384,6 +384,11 @@ impl EstadoDoCeu {
         true
     }
 
+    /// Se o céu do acervo que o pedido quer ainda não chegou (lendo, ou esperando a leitura).
+    pub fn carregando(&self) -> bool {
+        self.quero.is_some()
+    }
+
     /// Uma escolha explícita (o seletor ou "Usar este céu"): um céu que falhou antes é tentado de novo.
     pub fn escolhido(&mut self, id: Option<&str>) {
         if let Some(id) = id {
@@ -410,6 +415,12 @@ pub fn sincronizar(e: &mut Estado) {
 fn aplicar_ao_realista(e: &mut Estado, ceu: Ceu) {
     e.realista.ceu = ceu;
     indireta_ui::marcar_movimento(e);
+}
+
+/// Se o céu do acervo que o projeto pede ainda está carregando: a imagem exportada agora usaria o céu
+/// anterior (a exportação avisa nesse caso).
+pub fn carregando(e: &Estado) -> bool {
+    e.ceu.carregando()
 }
 
 /// O tique da janela: recebe a leitura que terminou e começa a próxima, se o atraso passou. Redesenha
@@ -912,6 +923,24 @@ mod testes {
         );
         assert!(!estado.tique(Some(&acervo), &leitor, t1 + Duration::from_millis(500)));
         assert_eq!(leitor.lidos(), [SKY_C]);
+    }
+
+    #[test]
+    fn carregando_so_enquanto_o_ceu_do_acervo_nao_chegou() {
+        let (_pasta, acervo) = acervo_com("ceu_carregando", &[SKY]);
+        let leitor = LeitorFalso::default();
+        let mut estado = EstadoDoCeu::default();
+        let t0 = Instant::now();
+        assert!(!estado.carregando());
+        estado.pedir(Some(ceu(Some(SKY), 0.0)), Some(&acervo), t0);
+        assert!(estado.carregando());
+        estado.tique(Some(&acervo), &leitor, t0 + Duration::from_millis(400));
+        leitor.entregar_ok();
+        assert!(estado.tique(Some(&acervo), &leitor, t0 + Duration::from_millis(400)));
+        assert!(!estado.carregando());
+        // Sem céu do acervo no pedido, nada carrega.
+        estado.pedir(None, Some(&acervo), t0);
+        assert!(!estado.carregando());
     }
 
     #[test]

@@ -19,10 +19,11 @@
 //!   `posicao_mm`, `atributos_dinamicos` (o dicionário `dynamic_attributes`, que a OpenSKP já guarda
 //!   em `InstancedNode::properties`) e `dicionarios` (os demais, em `attribute_dictionaries`).
 //!   Ocultos e etiquetas ocultas **entram** na cena, marcados; quem decide mostrar é a tela.
-//! - Um material por material da OpenSKP, na mesma ordem. `cor_base` é a cor do material **em linear**,
-//!   como o glTF espera (a OpenSKP guarda sRGB; o GLB converte do mesmo jeito). Diferença: para material
-//!   com textura, o GLB põe fator branco e a textura carrega a cor; aqui `cor_base` fica com a cor do
-//!   material e `textura_cor_base` diz qual imagem desenhar. Por isso, com textura, `cor_base` **não** é
+//! - Um material por material da OpenSKP, na mesma ordem. `cor_base` é a cor do material em **sRGB**,
+//!   como se vê na tela (a OpenSKP guarda `byte / 255` de sRGB, e a cena também guarda sRGB em todos os
+//!   formatos). Diferença com o GLB: para material com textura, o GLB põe fator branco e a textura
+//!   carrega a cor; aqui `cor_base` fica com a cor do material e `textura_cor_base` diz qual imagem
+//!   desenhar. Por isso, com textura, `cor_base` **não** é
 //!   multiplicador da imagem: quem desenha não deve multiplicar uma pela outra (escureceria duas vezes).
 //! - Uma [`Textura`] por imagem da OpenSKP, com o nome do arquivo. Os bytes continuam em
 //!   [`crate::Leitura::cena`].
@@ -32,8 +33,14 @@
 //! A OpenSKP emite o verso de uma face à parte, em `LocalPrimitive::back_triangles` (índices de
 //! triângulo da primitiva). Medir frente e verso juntos põe cada chapa duas vezes, com normal
 //! oposta. Por isso [`Malha::triangulos`] leva **só a frente**, e o verso vai para
-//! `extras.skp.verso` da malha, como uma lista de `{material, triangulos}` por primitiva. O material
-//! do verso é o da primitiva: a OpenSKP só põe triângulos de verso no grupo com o mesmo material.
+//! `extras.skp.verso` da malha, como uma lista de `{material, triangulos, unpainted_back}` por primitiva.
+//! O material do verso é o da primitiva: a OpenSKP só põe triângulos de verso no grupo com o mesmo
+//! material.
+//!
+//! **Face invertida pintada só no verso** (achado I4 da revisão): a frente sai sem pintura, e o verso,
+//! com a pintura. Quando o triângulo de frente não tem pintura e o gêmeo do verso (as mesmas três
+//! posições, em qualquer ordem) tem, a frente leva o material e o UV do verso. O veio é um eixo, então
+//! o sentido do UV não importa. O aviso conta os triângulos assim (`verso_usado`).
 //!
 //! # Veio
 //!
@@ -101,6 +108,7 @@ struct Contagens {
     descartados_indice: u64,
     descartados_nao_finitos: u64,
     sem_uv_valida: u64,
+    verso_usado: u64,
     indices_sobrando: u64,
     matrizes_invalidas: u64,
     malhas_ausentes: u64,
@@ -193,8 +201,11 @@ pub(crate) fn cena_bruta(
 
 /// Traduz o erro de [`importador::cena::montar`] para o erro do leitor.
 pub(crate) fn erro_da_montagem(erro: ErroCena) -> Erro {
-    Erro::Conversao {
-        detalhe: erro.to_string(),
+    match erro {
+        ErroCena::Cancelado => Erro::Cancelado,
+        outro => Erro::Conversao {
+            detalhe: outro.to_string(),
+        },
     }
 }
 
@@ -207,6 +218,8 @@ fn malha_de(
     let herdado = material_herdado(&recurso.variant_key);
     let texturas = cena.textures.len();
     let mut triangulos = Vec::new();
+    // Os triângulos de verso com pintura, para o verso pintado (ver `aplicar_verso_pintado`).
+    let mut costas = Vec::new();
     let mut verso = Vec::new();
     let mut veio_nao_confiavel = false;
 
@@ -226,17 +239,27 @@ fn malha_de(
         let indice_material = (primitiva.material_index < cena.gltf_materials.len())
             .then_some(primitiva.material_index);
 
-        let (frente, verso_da_primitiva, sem_veio) =
-            triangulos_da_primitiva(primitiva, indice_material, com_textura, herdada, contagens);
-        veio_nao_confiavel |= sem_veio;
-        triangulos.extend(frente);
-        if verso_da_primitiva > 0 {
+        let pintado_no_verso = !sem_pintura(indice_material, &cena.gltf_materials);
+        let partes = triangulos_da_primitiva(
+            primitiva,
+            indice_material,
+            com_textura,
+            herdada,
+            pintado_no_verso,
+            contagens,
+        );
+        veio_nao_confiavel |= partes.sem_veio_herdado;
+        triangulos.extend(partes.frente);
+        costas.extend(partes.costas);
+        if partes.verso > 0 {
             verso.push(objeto(vec![
                 ("material", opcional_indice(indice_material)),
-                ("triangulos", Value::from(verso_da_primitiva)),
+                ("triangulos", Value::from(partes.verso)),
+                ("unpainted_back", Value::Bool(primitiva.unpainted_back)),
             ]));
         }
     }
+    aplicar_verso_pintado(&mut triangulos, &costas, &cena.gltf_materials, contagens);
 
     if veio_nao_confiavel {
         contagens.malhas_com_veio_herdado += 1;
@@ -263,9 +286,18 @@ fn malha_de(
     }
 }
 
-/// Os triângulos de frente de uma primitiva, a contagem dos de verso (os válidos) e se algum triângulo
-/// herdado saiu sem UV. Triângulos com índice fora do intervalo ou coordenada não finita são descartados
-/// e contados.
+/// O que sai de uma primitiva: os triângulos de frente, a contagem dos de verso (os válidos), os
+/// triângulos de verso com pintura (só se `pintado_no_verso`, para o verso pintado) e se algum triângulo
+/// herdado saiu sem UV.
+struct PartesDaPrimitiva {
+    frente: Vec<Triangulo>,
+    verso: u64,
+    costas: Vec<Triangulo>,
+    sem_veio_herdado: bool,
+}
+
+/// Os triângulos de frente de uma primitiva, a contagem dos de verso e os de verso com pintura. Triângulos
+/// com índice fora do intervalo ou coordenada não finita são descartados e contados.
 ///
 /// Com `com_textura`, o UV vem da OpenSKP. Numa primitiva `herdada`, o UV que é a projeção padrão sai
 /// (e o triângulo fica sem veio); o UV posto pelo usuário fica (ver [`uv_e_padrao`]).
@@ -274,8 +306,9 @@ fn triangulos_da_primitiva(
     material: Option<usize>,
     com_textura: bool,
     herdada: bool,
+    pintado_no_verso: bool,
     contagens: &mut Contagens,
-) -> (Vec<Triangulo>, u64, bool) {
+) -> PartesDaPrimitiva {
     let indices = &primitiva.indices;
     let total = indices.len() / 3;
     contagens.indices_sobrando += (indices.len() % 3) as u64;
@@ -290,6 +323,7 @@ fn triangulos_da_primitiva(
 
     let vertices = primitiva.positions.len() / 3;
     let mut frente = Vec::with_capacity(total);
+    let mut costas = Vec::new();
     let mut verso = 0u64;
     let mut sem_veio_herdado = false;
     for t in 0..total {
@@ -315,6 +349,19 @@ fn triangulos_da_primitiva(
         }
         if em_verso[t] {
             verso += 1;
+            if pintado_no_verso {
+                let uvs = if com_textura {
+                    uvs_do_triangulo(primitiva, ids)
+                        .filter(|uvs| !herdada || !uv_e_padrao(&posicoes, uvs))
+                } else {
+                    None
+                };
+                costas.push(Triangulo {
+                    posicoes,
+                    uvs,
+                    material,
+                });
+            }
             continue;
         }
         let uvs = if !com_textura {
@@ -340,7 +387,76 @@ fn triangulos_da_primitiva(
             material,
         });
     }
-    (frente, verso, sem_veio_herdado)
+    PartesDaPrimitiva {
+        frente,
+        verso,
+        costas,
+        sem_veio_herdado,
+    }
+}
+
+/// Se o material (pelo índice) não tem pintura: sem material, material ausente, ou sem nome e sem
+/// textura (é o que a OpenSKP põe no lado sem pintura de uma face).
+fn sem_pintura(material: Option<usize>, materiais: &[GltfMaterial]) -> bool {
+    match material.and_then(|i| materiais.get(i)) {
+        None => true,
+        Some(m) => m.name.is_empty() && m.pbr_metallic_roughness.base_color_texture.is_none(),
+    }
+}
+
+/// Coordenada quantizada (micrômetros, a OpenSKP guarda em metros): duas cópias do mesmo vértice dão a
+/// mesma chave.
+fn chave_do_ponto(p: [f64; 3]) -> [i64; 3] {
+    p.map(|x| (x * 1e6).round() as i64)
+}
+
+/// Chave de um triângulo com as três posições em ordem: vale para qualquer ordem dos vértices.
+fn chave_do_triangulo(posicoes: &[[f64; 3]; 3]) -> [[i64; 3]; 3] {
+    let mut chaves = posicoes.map(chave_do_ponto);
+    chaves.sort_unstable();
+    chaves
+}
+
+/// Verso pintado com a frente sem pintura (achado I4): o triângulo de frente sem pintura que tem um gêmeo
+/// de verso (mesmas três posições, em qualquer ordem) com pintura leva o material e o UV do gêmeo. Cada
+/// vértice da frente pega o UV do vértice de verso na mesma posição. Conta em `verso_usado`.
+fn aplicar_verso_pintado(
+    frente: &mut [Triangulo],
+    costas: &[Triangulo],
+    materiais: &[GltfMaterial],
+    contagens: &mut Contagens,
+) {
+    if costas.is_empty() {
+        return;
+    }
+    let mut gemeos: HashMap<[[i64; 3]; 3], usize> = HashMap::new();
+    for (i, costa) in costas.iter().enumerate() {
+        gemeos
+            .entry(chave_do_triangulo(&costa.posicoes))
+            .or_insert(i);
+    }
+    for triangulo in frente.iter_mut() {
+        if !sem_pintura(triangulo.material, materiais) {
+            continue;
+        }
+        let Some(&i) = gemeos.get(&chave_do_triangulo(&triangulo.posicoes)) else {
+            continue;
+        };
+        let gemeo = &costas[i];
+        let chaves_do_verso = gemeo.posicoes.map(chave_do_ponto);
+        triangulo.uvs = gemeo.uvs.and_then(|uvs_do_verso| {
+            let mut saida = [[0.0; 2]; 3];
+            for (k, p) in triangulo.posicoes.iter().enumerate() {
+                let j = chaves_do_verso
+                    .iter()
+                    .position(|c| *c == chave_do_ponto(*p))?;
+                saida[k] = uvs_do_verso[j];
+            }
+            Some(saida)
+        });
+        triangulo.material = gemeo.material;
+        contagens.verso_usado += 1;
+    }
 }
 
 /// Se o UV do triângulo é o da projeção padrão da OpenSKP, para a normal do próprio triângulo.
@@ -557,9 +673,9 @@ fn material_de(material: &GltfMaterial, texturas: usize) -> Material {
     Material {
         nome: opcional_texto(&material.name),
         cor_base: [
-            linear(r),
-            linear(g),
-            linear(b),
+            cor_srgb(r),
+            cor_srgb(g),
+            cor_srgb(b),
             if a.is_finite() {
                 a.clamp(0.0, 1.0)
             } else {
@@ -699,6 +815,12 @@ fn avisos_de(contagens: &Contagens, entidades_nao_lidas: usize) -> Vec<String> {
             contagens.sem_uv_valida
         ));
     }
+    if contagens.verso_usado > 0 {
+        avisos.push(format!(
+            "{} triângulo(s) de face invertida pintados só no verso: usado o material do verso.",
+            contagens.verso_usado
+        ));
+    }
     if contagens.indices_sobrando > 0 {
         avisos.push(format!(
             "{} índice(s) que não formam triângulo foram ignorados.",
@@ -758,16 +880,12 @@ fn herda(material: &GltfMaterial, resto: &str) -> bool {
     }
 }
 
-/// Cor sRGB (0 a 1) para linear, como o glTF espera. Valor não finito vira branco.
-fn linear(c: f64) -> f64 {
-    if !c.is_finite() {
-        return 1.0;
-    }
-    let c = c.clamp(0.0, 1.0);
-    if c <= 0.04045 {
-        c / 12.92
+/// Cor sRGB (0 a 1), como a OpenSKP entrega e como a cena guarda. Valor não finito vira branco.
+fn cor_srgb(c: f64) -> f64 {
+    if c.is_finite() {
+        c.clamp(0.0, 1.0)
     } else {
-        ((c + 0.055) / 1.055).powf(2.4)
+        1.0
     }
 }
 
@@ -1142,15 +1260,15 @@ mod testes {
     }
 
     #[test]
-    fn material_converte_a_cor_para_linear() {
+    fn material_leva_a_cor_srgb_sem_converter() {
         let cena = cena_com(
             Vec::new(),
             vec![material("Cinza", None)],
             no("ROOT", None, vec![]),
         );
         let importada = converter(&cena);
-        // sRGB 0,5 vira linear 0,2140 (o glTF espera linear; o GLB converte do mesmo jeito).
-        assert!((importada.materiais[0].cor_base[0] - 0.214_04).abs() < 1e-4);
+        // sRGB 0,5 fica 0,5 (a cena é sRGB em todos os formatos; quem mostra multiplica por 255).
+        assert!((importada.materiais[0].cor_base[0] - 0.5).abs() < 1e-12);
         assert_eq!(importada.materiais[0].cor_base[3], 1.0);
         assert_eq!(importada.materiais[0].nome.as_deref(), Some("Cinza"));
     }
@@ -1407,5 +1525,138 @@ mod testes {
         let cancelar = AtomicBool::new(true);
         let erro = cena_bruta(&cena, None, &cancelar).expect_err("deveria cancelar");
         assert_eq!(erro, Erro::Cancelado);
+    }
+
+    /// Um triângulo (0,0,0), (1,0,0), (1,1,0) numa primitiva, com `material` e, se `uvs`, UV por vértice.
+    fn triangulo_com_uv(
+        material: usize,
+        posicoes: [[f32; 3]; 3],
+        uvs: Option<[[f32; 2]; 3]>,
+        verso: bool,
+    ) -> LocalPrimitive {
+        LocalPrimitive {
+            positions: posicoes.iter().flatten().copied().collect(),
+            uvs: uvs.map_or_else(Vec::new, |u| u.iter().flatten().copied().collect()),
+            indices: vec![0, 1, 2],
+            material_index: material,
+            back_triangles: if verso { vec![0] } else { Vec::new() },
+            ..LocalPrimitive::default()
+        }
+    }
+
+    #[test]
+    fn face_sem_pintura_na_frente_leva_o_material_e_o_uv_do_verso() {
+        // Frente sem pintura (nome vazio). O verso é o mesmo triângulo, com os vértices em outra ordem,
+        // pintado de "Madeira" com textura e UV próprio. A frente fica com a madeira, e o UV de cada
+        // vértice é o do verso na mesma posição.
+        let sem = material("", None);
+        let madeira = material("Madeira", Some(0));
+        let mut cena = cena_com(
+            vec![recurso(
+                "mesh_0",
+                "ROOT|1,2,3",
+                vec![
+                    triangulo_com_uv(
+                        0,
+                        [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [1.0, 1.0, 0.0]],
+                        None,
+                        false,
+                    ),
+                    triangulo_com_uv(
+                        1,
+                        [[1.0, 1.0, 0.0], [0.0, 0.0, 0.0], [1.0, 0.0, 0.0]],
+                        Some([[0.9, 0.1], [0.2, 0.3], [0.4, 0.5]]),
+                        true,
+                    ),
+                ],
+            )],
+            vec![sem, madeira],
+            no("ROOT", None, vec![no("a", Some("mesh_0"), vec![])]),
+        );
+        cena.textures.push(SceneTexture::default());
+        let importada = converter(&cena);
+        let frente = &importada.malhas[0].triangulos;
+        assert_eq!(frente.len(), 1, "só a frente vai para a malha");
+        assert_eq!(frente[0].material, Some(1), "leva a madeira do verso");
+        let uvs = frente[0].uvs.expect("leva o UV do verso");
+        // (0,0,0) é o vértice 1 do verso; (1,0,0), o 2; (1,1,0), o 0.
+        for (k, esperado) in [[0.2, 0.3], [0.4, 0.5], [0.9, 0.1]].iter().enumerate() {
+            assert!(
+                (uvs[k][0] - esperado[0]).abs() < 1e-6 && (uvs[k][1] - esperado[1]).abs() < 1e-6,
+                "vértice {k}: {uvs:?}"
+            );
+        }
+        assert!(
+            importada
+                .avisos
+                .iter()
+                .any(|a| a.starts_with("1 triângulo(s) de face invertida pintados só no verso")),
+            "avisos: {:?}",
+            importada.avisos
+        );
+        // O verso continua contado nos extras, com o material da primitiva de verso.
+        assert_eq!(
+            extras_skp(&importada.malhas[0].extras)["verso"][0]["material"],
+            1
+        );
+    }
+
+    #[test]
+    fn face_sem_pintura_sem_gemeo_pintado_fica_como_estava() {
+        // Só a frente, sem pintura, e um verso também sem pintura: nada a copiar, nenhum aviso.
+        let sem = material("", None);
+        let cena = cena_com(
+            vec![recurso(
+                "mesh_0",
+                "ROOT|1,2,3",
+                vec![triangulo_com_uv(
+                    0,
+                    [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [1.0, 1.0, 0.0]],
+                    None,
+                    false,
+                )],
+            )],
+            vec![sem],
+            no("ROOT", None, vec![no("a", Some("mesh_0"), vec![])]),
+        );
+        let importada = converter(&cena);
+        assert_eq!(importada.malhas[0].triangulos[0].material, Some(0));
+        assert!(
+            !importada
+                .avisos
+                .iter()
+                .any(|a| a.contains("pintados só no verso"))
+        );
+    }
+
+    #[test]
+    fn face_pintada_na_frente_nao_troca_pelo_material_do_verso() {
+        // A frente tem pintura própria: o verso pintado de outra cor não a substitui.
+        let frente_pintada = material("Pinho", None);
+        let verso_pintado = material("Madeira", None);
+        let cena = cena_com(
+            vec![recurso(
+                "mesh_0",
+                "ROOT|1,2,3",
+                vec![
+                    triangulo_com_uv(
+                        0,
+                        [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [1.0, 1.0, 0.0]],
+                        None,
+                        false,
+                    ),
+                    triangulo_com_uv(
+                        1,
+                        [[1.0, 1.0, 0.0], [0.0, 0.0, 0.0], [1.0, 0.0, 0.0]],
+                        None,
+                        true,
+                    ),
+                ],
+            )],
+            vec![frente_pintada, verso_pintado],
+            no("ROOT", None, vec![no("a", Some("mesh_0"), vec![])]),
+        );
+        let importada = converter(&cena);
+        assert_eq!(importada.malhas[0].triangulos[0].material, Some(0));
     }
 }

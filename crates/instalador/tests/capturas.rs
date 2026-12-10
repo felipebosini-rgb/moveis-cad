@@ -14,7 +14,7 @@ use std::time::Duration;
 
 use instalador::fluxo::{
     ComponentePacote, Computador, Entrada, Estilo, Evento, Fluxo, Gesto, InstalacaoAtual, Operacao,
-    PacoteInfo,
+    PacoteInfo, TEXTO_RODAPE_CREDITOS,
 };
 use instalador::local::Escopo;
 use instalador::transacao::Relatorio;
@@ -233,6 +233,7 @@ fn creditos() -> ModelRc<Credito> {
         ("Cycles", "Render final (opcional)", "Apache-2.0"),
         ("Open Image Denoise", "Limpeza de ruído", "Apache-2.0"),
         ("serde_json", "Arquivos .axarq", "MIT ou Apache-2.0"),
+        ("OpenSKP", "Leitura de .skp", "MIT"),
     ];
     lista(
         linhas
@@ -250,7 +251,7 @@ fn dicas() -> ModelRc<Dica> {
     let itens = [
         (
             "DO SKETCHUP PARA CÁ",
-            "Importe modelos em glTF, OBJ, Collada e 3DS e transforme as peças em chapas.",
+            "Importe modelos em glTF, OBJ, Collada, 3DS e SketchUp (.skp) e transforme as peças em chapas.",
         ),
         (
             "DA TELA PARA A FÁBRICA",
@@ -353,7 +354,7 @@ fn capturas() -> Vec<(&'static str, Ajuste)> {
                 j.set_creditos(creditos());
                 j.set_aceite(false);
                 j.set_passos(passos(&NOMES_INSTALAR, 1));
-                j.set_rodape("Lista completa com o texto de cada licença em Ajuda › Sobre".into());
+                j.set_rodape(TEXTO_RODAPE_CREDITOS.into());
             }),
         ),
         (

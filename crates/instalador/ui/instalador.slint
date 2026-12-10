@@ -6,6 +6,7 @@
 // 6 manutenção (já instalado), 7 confirmar.
 // Interface feita com Slint (https://slint.dev), licença Royalty-free.
 
+import { ScrollView } from "std-widgets.slint";
 import "../../app/fontes/IBMPlexSans-Regular.ttf";
 import "../../app/fontes/IBMPlexSans-Medium.ttf";
 import "../../app/fontes/IBMPlexSans-SemiBold.ttf";
@@ -921,7 +922,9 @@ export component JanelaInstalador inherits Window {
                                 }
                             }
                             if root.aba-creditos : Rectangle {
-                                height: 236px;
+                                // 52 px do cabeçalho mais 7 linhas de 38 px: a lista inteira cabe.
+                                // Se a lista crescer, a rolagem leva o resto (antes o item cortado sumia).
+                                height: 318px;
                                 border-width: 1px;
                                 border-color: Cores.linha;
                                 border-radius: 8px;
@@ -967,10 +970,15 @@ export component JanelaInstalador inherits Window {
                                             background: Cores.linha;
                                         }
                                     }
-                                    for c in root.creditos : LinhaCredito {
-                                        nome: c.nome;
-                                        uso: c.uso;
-                                        licenca: c.licenca;
+                                    ScrollView {
+                                        vertical-stretch: 1;
+                                        VerticalLayout {
+                                            for c in root.creditos : LinhaCredito {
+                                                nome: c.nome;
+                                                uso: c.uso;
+                                                licenca: c.licenca;
+                                            }
+                                        }
                                     }
                                 }
                             }

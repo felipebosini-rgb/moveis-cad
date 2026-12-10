@@ -1,10 +1,10 @@
 //! Conversão da cena lida pelo ufbx para a [`CenaBruta`] (nós, malhas, materiais e
-//! texturas) e montagem final com [`montar`].
+//! texturas) e montagem final com [`montar_acompanhado`].
 
 use super::ErroFbx;
 use crate::candidatas::Triangulo;
 use crate::cena::{
-    Cena, CenaBruta, Eixo, Formato, Malha, Material, NoBruto, Opcoes, Textura, montar,
+    Cena, CenaBruta, Eixo, Formato, Malha, Material, NoBruto, Opcoes, Textura, montar_acompanhado,
 };
 use std::collections::HashMap;
 
@@ -25,7 +25,12 @@ struct Contagens {
 }
 
 /// Lê a cena com o ufbx e a converte. `memoria` é o teto de memória da biblioteca.
-pub(super) fn ler(bytes: &[u8], opcoes: &Opcoes, memoria: usize) -> Result<Cena, ErroFbx> {
+pub(super) fn ler(
+    bytes: &[u8],
+    opcoes: &Opcoes,
+    memoria: usize,
+    acomp: &crate::Acompanhamento,
+) -> Result<Cena, ErroFbx> {
     let cena_ufbx = ufbx::load_memory(bytes, opcoes_de_carga(memoria))
         .map_err(|erro| erro_do_ufbx(erro, memoria))?;
     let cena: &ufbx::Scene = &cena_ufbx;
@@ -129,7 +134,7 @@ pub(super) fn ler(bytes: &[u8], opcoes: &Opcoes, memoria: usize) -> Result<Cena,
         gerador: gerador_de(cena),
         extras: None,
     };
-    Ok(montar(bruta, opcoes)?)
+    Ok(montar_acompanhado(bruta, opcoes, acomp)?)
 }
 
 /// Recusa todo arquivo externo que o ufbx peça. O FBX é lido só dos bytes em memória.

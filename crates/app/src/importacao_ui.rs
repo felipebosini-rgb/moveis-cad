@@ -245,12 +245,9 @@ impl TelaDeImportacao {
     /// Os avisos do importador e, depois de uma troca de unidade, os das escolhas que não se
     /// puderam manter.
     pub fn avisos(&self) -> Vec<String> {
-        self.importacao
-            .avisos()
-            .iter()
-            .chain(self.importacao.avisos_das_escolhas())
-            .cloned()
-            .collect()
+        let mut avisos = self.importacao.avisos();
+        avisos.extend(self.importacao.avisos_das_escolhas().iter().cloned());
+        avisos
     }
 
     /// Os nomes das unidades, na ordem de [`UNIDADES`].

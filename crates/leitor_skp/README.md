@@ -1,6 +1,6 @@
 # leitor_skp
 
-Leitor de arquivos .skp (modelos 3D de programa de modelagem) **somente leitura**: abre o arquivo com a biblioteca OpenSKP, com limites, tempo máximo, cancelamento e proteção contra panic, e leva o modelo à `importador::Cena` **pela conversão direta** (etapa 1, sem GLB). A tela de importação é a etapa 2.
+Leitor de arquivos .skp (modelos 3D de programa de modelagem) **somente leitura**: abre o arquivo com a biblioteca OpenSKP, com limites, tempo máximo, cancelamento e proteção contra panic, e leva o modelo à `importador::Cena` **pela conversão direta** (etapa 1, sem GLB). Na etapa 2 o leitor entrou na importação do programa (crate `editor`, feature `skp`), com cancelamento e progresso até o fim da medição.
 
 ## Biblioteca e licença
 
@@ -11,6 +11,7 @@ Leitor de arquivos .skp (modelos 3D de programa de modelagem) **somente leitura*
 
 - `ler_bytes` / `ler_arquivo`: lê o .skp e devolve a `Leitura` (a cena da OpenSKP, com instâncias preservadas, e o `Relatorio`).
 - `ler_como_cena` / `ler_arquivo_como_cena`: a mesma leitura, mais a conversão direta para a `importador::Cena` (módulo `conversao`), tudo dentro dos mesmos limites. A cena guarda nomes, etiquetas, atributos dinâmicos, dicionários, ocultos, frente e verso (ver abaixo).
+- `ler_como_cena_acompanhado` / `ler_arquivo_como_cena_acompanhado`: a mesma leitura, com um `importador::Acompanhamento` (cancelamento e progresso, do arquivo até a montagem da cena). É o que o programa usa.
 - `ler_como_cena_pelo_glb`: o caminho antigo, pelo GLB. Perde o que o GLB não carrega. Só para comparação e diagnóstico.
 - `Opcoes`: limites e escolhas (tamanho do arquivo, tempo, cancelamento, limites de saída, bytes descomprimidos). O `Default` traz os valores do produto.
 - `leituras_em_andamento()`: leituras ativas no processo, incluindo as que foram abandonadas e ainda não terminaram.
@@ -21,17 +22,19 @@ Leitor de arquivos .skp (modelos 3D de programa de modelagem) **somente leitura*
 1. **Antes de ler:** tamanho do arquivo (`tamanho_maximo_arquivo`, 200 MB). Cabeçalho `FF FE FF 0E`.
 2. **Bomba de descompressão:** num VFF, a soma dos tamanhos **declarados** das entradas do ZIP interno tem de caber em `bytes_descomprimidos_maximos` (1 GB, provisório). Isso acontece **antes** da thread e antes de a OpenSKP descomprimir qualquer coisa.
 3. **Thread própria**, com pilha de `tamanho_pilha` e `catch_unwind`: panic vira `FalhaInterna`, o processo segue.
-4. **Tempo e cancelamento:** quem chama espera em fatias de 25 ms. Passado `tempo_maximo` (ou com o `cancelamento` ligado), devolve `TempoEsgotado` ou `Cancelado`, e a thread para no próximo ponto de consulta. `Duration::MAX` quer dizer sem prazo.
+4. **Tempo e cancelamento:** quem chama espera em fatias de 25 ms. Passado `tempo_maximo` (ou com o `cancelamento` ligado), devolve `TempoEsgotado` ou `Cancelado`, e a thread para no próximo ponto de consulta, inclusive na montagem (medição de chapas). `Duration::MAX` quer dizer sem prazo.
 5. **Limite de instâncias durante a montagem:** a OpenSKP relata progresso a cada 500 instâncias, e o pacote interrompe a leitura ao passar de `instancias_maximas` (`LimiteDuranteLeitura`).
 6. **Limites de saída** depois da leitura: triângulos, instâncias, definições, texturas e bytes de textura (`LimiteExcedido`).
-7. **Conversão:** a conversão direta e a montagem da cena (medição de chapas) rodam na mesma thread. Há pontos de consulta a cada mil nós e malhas, e antes e depois da conversão. Dentro da montagem (`montar`) não há ponto de consulta.
+7. **Conversão:** a conversão direta e a montagem da cena (medição de chapas) rodam na mesma thread. Há pontos de consulta a cada mil nós e malhas, e antes e depois da conversão. A montagem (`montar`) confere o cancelamento antes de medir cada nó, então um cancelamento no meio da medição para em um nó (testado: menos de 1 s num modelo grande).
+8. **Orçamento de medição:** `Limites::max_triangulos_medidos` (no importador) limita os triângulos medidos e os índices de corpos de cada nó, cópias inclusive. Estourar o orçamento não é erro: a cena vem com `medicao_incompleta` (`nos_sem_medir`, `limite`). A tela de importação mostra o aviso; reabrir um projeto ainda não avisa.
 
 ## O que a cena guarda (`extras.skp`)
 
 - **Nó:** `definicao`, `nome_gerado`, `etiqueta` (layer), `etiqueta_oculta`, `oculto`, `visivel`, `guid`, `posicao_mm`, `atributos_dinamicos` (o dicionário `dynamic_attributes`) e `dicionarios` (os demais). Ocultos e etiquetas ocultas **entram** na cena, marcados; quem decide mostrar é a tela. `oculto` e `etiqueta_oculta` são do próprio nó; `visivel` é o efetivo (falso se o nó ou um ancestral está oculto ou em etiqueta oculta). Faces ocultas no nível da face **não entram**, porque a OpenSKP não as entrega por padrão.
-- **Malha:** `id`, `variant_key`, `definition_id`, `material_herdado`, `veio_nao_confiavel` e `verso` (`{material, triangulos}` por primitiva). `Malha.triangulos` leva **só a frente**; o verso fica nos extras.
+- **Malha:** `id`, `variant_key`, `definition_id`, `material_herdado`, `veio_nao_confiavel` e `verso` (`{material, triangulos, unpainted_back}` por primitiva). `Malha.triangulos` leva **só a frente**; o verso fica nos extras.
+- **Verso pintado com a frente sem pintura:** uma face invertida pintada só pelo lado de trás (`unpainted_back`) sai com o material e o UV do verso na frente, com aviso ("triângulo(s) de face invertida pintados só no verso: usado o material do verso."). Os pares de frente e verso se acham pelas posições dos vértices (quantizadas em 1 µm). Pintura na frente nunca é trocada pela do verso.
 - **Veio:** um triângulo tem `uvs` quando o material dele tem textura. Numa primitiva com pintura herdada do grupo ou componente, o triângulo sai sem UV só se o UV for a projeção padrão da OpenSKP (U e V alinhados aos eixos da projeção, comparados por triângulo). Um UV posto pelo usuário (face girada) fica. Quando algum triângulo herdado sai, a malha marca `veio_nao_confiavel`. Caso residual: face própria de mesmo nome com UV padrão perde o veio.
-- **Cor:** `cor_base` vai em linear, como o glTF (a OpenSKP guarda sRGB). Com textura, `cor_base` não multiplica a imagem: `textura_cor_base` diz qual imagem desenhar.
+- **Cor:** `cor_base` vai em **sRGB**, como a OpenSKP guarda (byte / 255). O glTF guarda o fator em linear e o importador o converte para sRGB na leitura: um cinza que é 128 em sRGB sai como 128 nos dois formatos (na etapa 1 o .skp ia em linear; ver a etapa 2 nos achados). Com textura, `cor_base` não multiplica a imagem: `textura_cor_base` diz qual imagem desenhar.
 - **Unidades:** metros, Y para cima, como o glTF. As páginas (câmeras) ficam em polegadas e Z para cima; `posicao_mm` está nos eixos do SketchUp (Z para cima).
 - **Cena:** `paginas`, `limites` e `entidades_raiz_nao_lidas` (com aviso para arquivo clássico lido em parte). `gerador` é `SketchUp (versão X)`; a versão só entra se é de dígitos e pontos (até 64 caracteres).
 - Dados ruins (índice fora do intervalo, coordenada ou UV não finita, índices que não formam triângulo) são descartados ou ficam sem UV, com aviso agregado. Matriz de nó não finita vira identidade, e malha ou material referenciado e ausente vira aviso.

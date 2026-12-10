@@ -1,5 +1,6 @@
 //! O erro da entrada única ([`crate::ler_bytes`] e [`crate::ler_arquivo`]).
 
+use crate::cena::ErroCena;
 use crate::collada::ErroCollada;
 use crate::fbx::ErroFbx;
 use crate::gltf::ErroGltf;
@@ -44,8 +45,15 @@ pub enum ErroImportacao {
     Es(String),
     /// O arquivo é um SketchUp (`.skp`), que este importador não lê. Quem lê é o pacote
     /// `leitor_skp`, que depende do importador (por isso o erro é desta forma, e não uma leitura
-    /// aqui dentro).
+    /// aqui dentro). É o que se recebe para `.skp` quando o programa foi compilado sem o leitor
+    /// (a feature `skp` do editor desligada).
     SkpPeloLeitorSkp,
+    /// O leitor de .skp recusou ou não conseguiu ler o arquivo. A mensagem é a do leitor, em
+    /// português, para a tela; o detalhe técnico fica com quem a produziu.
+    LeitorSkp(String),
+    /// A leitura foi cancelada por quem pediu, com [`crate::Acompanhamento::cancelar`]. Nada foi
+    /// devolvido, e nenhuma parte do modelo foi aproveitada.
+    Cancelado,
 }
 
 impl fmt::Display for ErroImportacao {
@@ -73,11 +81,11 @@ impl fmt::Display for ErroImportacao {
                 "O arquivo é grande demais: tem {tamanho} bytes e o máximo permitido é {maximo}."
             ),
             Self::Es(mensagem) => write!(f, "Não foi possível ler o arquivo: {mensagem}."),
-            Self::SkpPeloLeitorSkp => write!(
-                f,
-                "Arquivos .skp são lidos pelo leitor de .skp, e não pelo importador de modelos \
-                 3D."
-            ),
+            Self::SkpPeloLeitorSkp => {
+                write!(f, "Este programa foi compilado sem o leitor de .skp.")
+            }
+            Self::LeitorSkp(mensagem) => write!(f, "{mensagem}"),
+            Self::Cancelado => write!(f, "Importação cancelada."),
         }
     }
 }
@@ -93,37 +101,57 @@ impl std::error::Error for ErroImportacao {
             Self::FormatoDesconhecido { .. }
             | Self::ArquivoGrandeDemais { .. }
             | Self::Es(_)
-            | Self::SkpPeloLeitorSkp => None,
+            | Self::SkpPeloLeitorSkp
+            | Self::LeitorSkp(_)
+            | Self::Cancelado => None,
         }
     }
 }
 
+// Um cancelamento vira `ErroImportacao::Cancelado` em qualquer formato, para quem lê não precisar
+// conhecer o formato para saber que a leitura foi cancelada.
+
 impl From<ErroGltf> for ErroImportacao {
     fn from(erro: ErroGltf) -> Self {
-        Self::Gltf(erro)
+        match erro {
+            ErroGltf::Cancelado => Self::Cancelado,
+            outro => Self::Gltf(outro),
+        }
     }
 }
 
 impl From<ErroObj> for ErroImportacao {
     fn from(erro: ErroObj) -> Self {
-        Self::Obj(erro)
+        match erro {
+            ErroObj::Cena(ErroCena::Cancelado) => Self::Cancelado,
+            outro => Self::Obj(outro),
+        }
     }
 }
 
 impl From<ErroCollada> for ErroImportacao {
     fn from(erro: ErroCollada) -> Self {
-        Self::Collada(erro)
+        match erro {
+            ErroCollada::Cena(ErroCena::Cancelado) => Self::Cancelado,
+            outro => Self::Collada(outro),
+        }
     }
 }
 
 impl From<Erro3ds> for ErroImportacao {
     fn from(erro: Erro3ds) -> Self {
-        Self::TresDs(erro)
+        match erro {
+            Erro3ds::Cena(ErroCena::Cancelado) => Self::Cancelado,
+            outro => Self::TresDs(outro),
+        }
     }
 }
 
 impl From<ErroFbx> for ErroImportacao {
     fn from(erro: ErroFbx) -> Self {
-        Self::Fbx(erro)
+        match erro {
+            ErroFbx::Cena(ErroCena::Cancelado) => Self::Cancelado,
+            outro => Self::Fbx(outro),
+        }
     }
 }

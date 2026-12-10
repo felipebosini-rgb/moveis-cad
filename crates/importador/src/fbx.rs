@@ -101,6 +101,7 @@ mod erro;
 
 pub use erro::ErroFbx;
 
+use crate::Acompanhamento;
 #[cfg(not(target_arch = "wasm32"))]
 use crate::cena::Limites;
 use crate::cena::{Cena, Opcoes};
@@ -118,7 +119,19 @@ const PILHA_DA_LEITURA: usize = 32 * 1024 * 1024;
 /// nome). Para bytes corrompidos o resultado é um [`ErroFbx`], não um pânico. Veja os
 /// detalhes e decisões na documentação do módulo.
 #[cfg(not(target_arch = "wasm32"))]
-pub fn ler_fbx(bytes: &[u8], _recursos: &dyn Recursos, opcoes: &Opcoes) -> Result<Cena, ErroFbx> {
+pub fn ler_fbx(bytes: &[u8], recursos: &dyn Recursos, opcoes: &Opcoes) -> Result<Cena, ErroFbx> {
+    ler_fbx_acompanhado(bytes, recursos, opcoes, &Acompanhamento::default())
+}
+
+/// Como [`ler_fbx`], com cancelamento e progresso na montagem da cena (a medição das peças,
+/// que é a parte lenta). Cancelado, devolve `ErroFbx::Cena(ErroCena::Cancelado)`.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn ler_fbx_acompanhado(
+    bytes: &[u8],
+    _recursos: &dyn Recursos,
+    opcoes: &Opcoes,
+    acomp: &Acompanhamento,
+) -> Result<Cena, ErroFbx> {
     let limites = opcoes.limites;
     if bytes.len() > limites.tamanho_max_bytes {
         return Err(ErroFbx::LimiteExcedido {
@@ -141,7 +154,7 @@ pub fn ler_fbx(bytes: &[u8], _recursos: &dyn Recursos, opcoes: &Opcoes) -> Resul
             .stack_size(PILHA_DA_LEITURA)
             .spawn_scoped(escopo, move || {
                 std::panic::catch_unwind(AssertUnwindSafe(|| {
-                    conversao::ler(bytes, &opcoes, memoria)
+                    conversao::ler(bytes, &opcoes, memoria, acomp)
                 }))
                 .unwrap_or(Err(ErroFbx::FalhaInterna))
             })
@@ -157,6 +170,17 @@ pub fn ler_fbx(_bytes: &[u8], _recursos: &dyn Recursos, _opcoes: &Opcoes) -> Res
     Err(ErroFbx::RecursoNaoSuportado {
         descricao: "leitura de FBX não disponível nesta versão".to_string(),
     })
+}
+
+/// No wasm32 a leitura de FBX não existe (ver [`ler_fbx`]).
+#[cfg(target_arch = "wasm32")]
+pub fn ler_fbx_acompanhado(
+    bytes: &[u8],
+    recursos: &dyn Recursos,
+    opcoes: &Opcoes,
+    _acomp: &Acompanhamento,
+) -> Result<Cena, ErroFbx> {
+    ler_fbx(bytes, recursos, opcoes)
 }
 
 /// Folga fixa do teto de memória, em bytes (64 MiB).

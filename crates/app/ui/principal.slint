@@ -310,6 +310,13 @@ export component Janela inherits Window {
     callback escolher-aba(int);
     callback alternar-divisao();
     callback importar();
+    callback cancelar-importacao();
+    // A importação lendo em segundo plano: o painel de progresso (com Cancelar) e o texto dele.
+    in-out property <bool> importando: false;
+    in-out property <string> texto-importando;
+    in-out property <float> fracao-importando: 0;
+    // O programa leva o leitor de .skp (feature `skp`): a tela Sobre credita a OpenSKP.
+    in-out property <bool> leitor-skp-presente: false;
     // Devolve o teclado à vista 3D (depois de fechar a tela de importação).
     public function focar-vista() {
         root.focar-area();
@@ -457,8 +464,10 @@ export component Janela inherits Window {
                         }
                         SeparadorMenu {}
                         ItemMenu {
-                            texto: "Importar modelo 3D… (glTF, OBJ, Collada, 3DS)";
-                            habilitado: !root.somente-leitura;
+                            texto: root.leitor-skp-presente
+                                ? "Importar modelo 3D… (glTF, OBJ, Collada, 3DS, SKP)"
+                                : "Importar modelo 3D… (glTF, OBJ, Collada, 3DS)";
+                            habilitado: !root.somente-leitura && !root.importando;
                             ativado => { root.importar(); }
                         }
                         SeparadorMenu {}
@@ -2198,10 +2207,39 @@ export component Janela inherits Window {
         }
     }
 
+    // ---- importando um modelo em segundo plano: a janela segue respondendo; Cancelar pede a parada
+    if root.importando: Dialogo {
+        largura: 480px;
+        altura: 190px;
+        Text {
+            text: root.texto-importando;
+            font-size: 15px;
+            color: Paleta.texto;
+            wrap: word-wrap;
+        }
+        Rectangle {
+            height: 8px;
+            border-radius: 4px;
+            background: Paleta.campo;
+            Rectangle {
+                x: 0;
+                width: parent.width * root.fracao-importando;
+                height: parent.height;
+                border-radius: 4px;
+                background: Paleta.petroleo;
+            }
+        }
+        HorizontalLayout {
+            alignment: start;
+            Botao { texto: "Cancelar"; clicado => { root.cancelar-importacao(); } }
+        }
+    }
+
     // ---- sobre (o crédito ao Slint é exigência da licença royalty-free)
     if root.mostrar-sobre: Dialogo {
         largura: 480px;
-        altura: 440px;
+        // Com o leitor de .skp, a linha de crédito da OpenSKP e o AboutSlint pedem mais altura.
+        altura: root.leitor-skp-presente ? 480px : 440px;
         Text {
             text: "Axiordos Arq";
             font-family: Paleta.titulo;
@@ -2210,8 +2248,14 @@ export component Janela inherits Window {
             color: Paleta.petroleo;
         }
         Text {
-            text: "CAD de móveis sob medida. Esta etapa traz a vista 3D e a interface.";
+            text: "CAD de móveis sob medida.";
             font-size: 14px;
+            color: Paleta.texto-suave;
+            wrap: word-wrap;
+        }
+        if root.leitor-skp-presente: Text {
+            text: "Leitura de arquivos .skp pela biblioteca OpenSKP (Ahsan Mehmood), licença MIT.";
+            font-size: 13px;
             color: Paleta.texto-suave;
             wrap: word-wrap;
         }

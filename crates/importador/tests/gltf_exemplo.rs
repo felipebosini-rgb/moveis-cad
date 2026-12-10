@@ -153,7 +153,8 @@ fn porta_tem_material_madeira_e_veio() {
     assert_eq!(cena.materiais[1].textura_cor_base, Some(0));
     assert_eq!(cena.materiais[0].textura_cor_base, None);
     let c0 = cena.materiais[0].cor_base;
-    assert_perto(c0[0], 0.8713671191987972, 1e-12, "cor base R");
+    // O arquivo guarda o fator linear de 240/255 (sRGB): a cena volta para 240/255.
+    assert_perto(c0[0], 240.0 / 255.0, 1e-12, "cor base R");
     assert_perto(c0[3], 1.0, 1e-12, "cor base A");
     // As demais peças (material 0, sem UV) não têm veio.
     assert!(cena.nos[1].candidata.unwrap().veio.is_none());

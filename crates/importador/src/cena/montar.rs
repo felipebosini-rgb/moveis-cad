@@ -2,7 +2,9 @@
 //! matrizes globais e medição.
 
 use super::matriz::{finita, multiplicar};
+use super::medir::conferir_cancelado;
 use super::{Cena, CenaBruta, ErroCena, No, Opcoes, ProblemaHierarquia, medir_nos};
+use crate::Acompanhamento;
 
 /// Máximo de avisos que a cena guarda (o excedente vira uma frase só).
 const MAX_AVISOS: usize = 100;
@@ -38,17 +40,32 @@ fn indice_fora(o_que: &'static str, indice: usize, total: usize) -> ErroCena {
 /// recursão), põe os nós em pré-ordem, calcula as matrizes globais e mede cada nó com
 /// malha (e cada corpo solto, se a malha tem mais de um).
 ///
+/// É [`montar_acompanhado`] sem cancelamento e sem progresso.
+///
 /// - Só entram em [`Cena::nos`] os nós alcançáveis a partir de [`CenaBruta::raizes`]
 ///   (como o glTF faz com nós fora da cena); os demais são descartados, a não ser que
 ///   formem um ciclo, o que dá erro.
 /// - [`No::indice_origem`] é a posição do nó em [`CenaBruta::nos`].
-/// - Passar de `max_nos` ou de `max_triangulos_medidos` dá
-///   [`ErroCena::LimiteExcedido`]; índice de nó, malha, material ou textura fora do
-///   intervalo dá [`ErroCena::IndiceForaDoIntervalo`]; matriz ou unidade não finita dá
-///   [`ErroCena::ValorNaoFinito`]; ciclo, nó com dois pais ou raiz que é filha de outro
-///   nó dá [`ErroCena::HierarquiaInvalida`].
+/// - Passar de `max_nos` dá [`ErroCena::LimiteExcedido`]; índice de nó, malha, material ou
+///   textura fora do intervalo dá [`ErroCena::IndiceForaDoIntervalo`]; matriz ou unidade não
+///   finita dá [`ErroCena::ValorNaoFinito`]; ciclo, nó com dois pais ou raiz que é filha de
+///   outro nó dá [`ErroCena::HierarquiaInvalida`].
+/// - Passar de `max_triangulos_medidos` **não é erro**: a medição para e a cena sai com
+///   [`Cena::medicao_incompleta`].
 /// - Os avisos passam de 100? Os últimos viram uma frase só ("e mais N avisos").
 pub fn montar(bruta: CenaBruta, opcoes: &Opcoes) -> Result<Cena, ErroCena> {
+    montar_acompanhado(bruta, opcoes, &Acompanhamento::default())
+}
+
+/// Como [`montar`], com cancelamento e progresso de `acomp`. Cancelado, devolve
+/// [`ErroCena::Cancelado`]; a conferência é a cada nó no percurso e a cada nó com malha
+/// medido (a parte lenta).
+pub fn montar_acompanhado(
+    bruta: CenaBruta,
+    opcoes: &Opcoes,
+    acomp: &Acompanhamento,
+) -> Result<Cena, ErroCena> {
+    conferir_cancelado(acomp)?;
     let CenaBruta {
         formato,
         nos: nos_brutos,
@@ -125,6 +142,7 @@ pub fn montar(bruta: CenaBruta, opcoes: &Opcoes) -> Result<Cena, ErroCena> {
     }
 
     // Percurso em pré-ordem, sem recursão.
+    conferir_cancelado(acomp)?;
     let mut visita = vec![Visita::Nova; total_nos];
     let mut nos: Vec<No> = Vec::with_capacity(total_nos);
     let mut raizes: Vec<usize> = Vec::with_capacity(raizes_brutas.len());
@@ -140,6 +158,7 @@ pub fn montar(bruta: CenaBruta, opcoes: &Opcoes) -> Result<Cena, ErroCena> {
             &mut pilha,
         )?;
         while let Some(topo) = pilha.last_mut() {
+            conferir_cancelado(acomp)?;
             let filho = nos_brutos
                 .get(topo.bruto)
                 .and_then(|n| n.filhos.get(topo.proximo_filho))
@@ -186,7 +205,7 @@ pub fn montar(bruta: CenaBruta, opcoes: &Opcoes) -> Result<Cena, ErroCena> {
         });
     }
 
-    medir_nos(&mut nos, &malhas, mm_por_unidade, opcoes)?;
+    let medicao_incompleta = medir_nos(&mut nos, &malhas, mm_por_unidade, opcoes, acomp)?;
 
     if avisos.len() > MAX_AVISOS {
         let omitidos = avisos.len() - (MAX_AVISOS - 1);
@@ -209,6 +228,7 @@ pub fn montar(bruta: CenaBruta, opcoes: &Opcoes) -> Result<Cena, ErroCena> {
         avisos,
         gerador,
         extras,
+        medicao_incompleta,
     })
 }
 

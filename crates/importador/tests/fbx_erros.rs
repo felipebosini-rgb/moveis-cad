@@ -115,14 +115,37 @@ fn limite_de_nos_no_binario_tambem_vale() {
 
 #[test]
 fn erro_de_cena_vira_erro_de_fbx_com_causa() {
+    // Passar do limite de medição não é mais erro (vira `medicao_incompleta`); o erro de cena
+    // que sobra para o FBX é o cancelamento dentro da montagem.
     use std::error::Error;
-    let erro = ler_com(
+    let acomp = importador::Acompanhamento::default();
+    acomp.cancelar();
+    let erro = importador::fbx::ler_fbx_acompanhado(
+        &caixa_ascii(1.0, 1.0, 1.0, Some(1.0)),
+        &SemRecursos,
+        &Opcoes::default(),
+        &acomp,
+    )
+    .expect_err("cancelada");
+    assert!(
+        matches!(erro, ErroFbx::Cena(importador::cena::ErroCena::Cancelado)),
+        "{erro:?}"
+    );
+    assert!(erro.source().is_some());
+    assert!(matches!(
+        importador::ErroImportacao::from(erro),
+        importador::ErroImportacao::Cancelado
+    ));
+}
+
+#[test]
+fn limite_de_medicao_no_fbx_nao_e_erro() {
+    let cena = ler_com(
         &caixa_ascii(1.0, 1.0, 1.0, Some(1.0)),
         &opcoes_com(|l| l.max_triangulos_medidos = 3),
     )
-    .expect_err("medição acima do limite");
-    assert!(matches!(erro, ErroFbx::Cena(_)), "{erro:?}");
-    assert!(erro.source().is_some());
+    .expect("o limite de medição não derruba a leitura");
+    assert!(cena.medicao_incompleta.is_some());
 }
 
 /// R1: um OBJ renomeado para `.fbx` não passa pelo leitor OBJ do ufbx (que não tem as regras

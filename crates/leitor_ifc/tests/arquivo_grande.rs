@@ -61,13 +61,14 @@ fn arquivo_grande_sintetico_tempo_e_memoria() {
         let r = &leitura.relatorio;
         let pico = vm_hwm_mb();
         println!(
-            "{nome}: {:.1} s; entidades {}; elementos {} (com malha {}, falhas {}); triângulos {}; escanear {:.1} s; geometria {:.1} s; pico VmHWM {:.0} MB; memória estimada {:.0} MB",
+            "{nome}: {:.1} s; entidades {}; elementos {} (com malha {}, falhas {}); triângulos {}; bytes das malhas {:.0} MB; escanear {:.1} s; geometria {:.1} s; pico VmHWM {:.0} MB; memória estimada {:.0} MB",
             tempo.as_secs_f64(),
             r.entidades_total,
             r.elementos_construcao,
             r.elementos_com_malha,
             r.elementos_com_falha,
             r.triangulos_total,
+            r.bytes_malhas as f64 / 1048576.0,
             r.tempo_escanear.as_secs_f64(),
             r.tempo_geometria.as_secs_f64(),
             pico.unwrap_or(f64::NAN),

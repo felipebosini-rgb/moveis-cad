@@ -125,6 +125,7 @@ mod testes {
         Triangulo {
             posicoes: [a, b, c],
             uvs: None,
+            uv_para_veio: true,
             material: None,
         }
     }

@@ -174,6 +174,7 @@ fn ler_primitiva(
         saida.push(Triangulo {
             posicoes: [ponto(v[0])?, ponto(v[1])?, ponto(v[2])?],
             uvs: uvs_do_triangulo,
+            uv_para_veio: true,
             material: primitiva.material,
         });
     }

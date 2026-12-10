@@ -1656,6 +1656,7 @@ f 1 3 2\nf 1 4 3\nf 5 6 7\nf 5 7 8\nf 1 2 6\nf 1 6 5\nf 4 7 3\nf 4 8 7\nf 1 5 8\
             .map(|f| Triangulo {
                 posicoes: [v[f[0]], v[f[1]], v[f[2]]],
                 uvs: None,
+                uv_para_veio: true,
                 material: Some(0),
             })
             .collect();

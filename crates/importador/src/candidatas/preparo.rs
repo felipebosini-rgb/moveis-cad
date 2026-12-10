@@ -109,6 +109,7 @@ fn comparar_uteis(a: &Util<'_>, b: &Util<'_>) -> Ordering {
         })
         .then_with(|| a.tri.material.cmp(&b.tri.material))
         .then_with(|| comparar_uvs(&a.tri.uvs, &b.tri.uvs))
+        .then_with(|| a.tri.uv_para_veio.cmp(&b.tri.uv_para_veio))
 }
 
 fn centroide(u: &Util<'_>) -> Vetor3 {
@@ -163,6 +164,7 @@ mod testes {
         Triangulo {
             posicoes: [a, b, c],
             uvs: None,
+            uv_para_veio: true,
             material: None,
         }
     }

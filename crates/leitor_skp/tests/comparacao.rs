@@ -39,7 +39,7 @@ struct Lado {
     chapas_com_veio: usize,
     /// Chapas ordenadas pelas medidas.
     chapas: Vec<Chapa>,
-    /// Triângulos com material texturizado e sem UV (a regra do veio herdado tirou o UV).
+    /// Triângulos com material texturizado cujo UV não vale para o veio (pintura herdada padrão).
     uv_herdado: u64,
     conversao: Option<Duration>,
 }
@@ -65,7 +65,7 @@ fn lado(saida: &LeituraCena) -> Lado {
         .iter()
         .flat_map(|m| m.triangulos.iter())
         .filter(|t| {
-            t.uvs.is_none()
+            !t.uv_para_veio
                 && t.material
                     .and_then(|i| cena.materiais.get(i))
                     .is_some_and(|m| m.textura_cor_base.is_some())
@@ -331,13 +331,11 @@ fn direto_e_glb_nos_fixtures_da_openskp() {
         }
     }
 
-    // O UV do GLB nunca fica abaixo do direto: a diferença é o UV herdado tirado mais o UV do verso
-    // texturizado, que o direto não usa. Esse verso não pode passar do verso total da OpenSKP.
+    // O UV do GLB nunca fica abaixo do direto: a diferença é só o UV do verso texturizado, que o
+    // direto não põe nos triângulos de frente. Esse verso não pode passar do verso total da OpenSKP.
     for p in &pares {
         if let (Ok(a), Ok(b)) = (&p.direto, &p.glb) {
-            let dif = b.triangulos_com_uv as i64 - a.triangulos_com_uv as i64;
-            assert!(dif >= 0, "{}: o direto tem mais UV que o GLB", p.nome);
-            let verso_texturizado = dif - a.uv_herdado as i64;
+            let verso_texturizado = b.triangulos_com_uv as i64 - a.triangulos_com_uv as i64;
             assert!(
                 verso_texturizado >= 0 && verso_texturizado as u64 <= p.verso,
                 "{}: UV de verso {verso_texturizado} fora do verso total {}",

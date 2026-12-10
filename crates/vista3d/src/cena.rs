@@ -4096,6 +4096,7 @@ f 9 11 10\nf 9 12 11\nf 13 14 15\nf 13 15 16\nf 9 10 14\nf 9 14 13\nf 12 15 11\n
         let triangulos = vec![Triangulo {
             posicoes: [v[0], v[1], v[2]],
             uvs: None,
+            uv_para_veio: true,
             material: Some(0),
         }];
         let identidade = [
@@ -4335,5 +4336,23 @@ mod testes_texturas_de_decoracao {
         assert_eq!(a.textura_cor, None);
         // A cor do material (0,5 / 0,25 / 0,125 em sRGB) é a que aparece.
         assert_eq!(a.cor_base, [128, 64, 32, 255]);
+    }
+
+    #[test]
+    fn uv_sem_veio_mantem_textura_na_vista() {
+        let (projeto, _, recurso) = projeto_com_decoracoes(1);
+        let mut imp = importada(true);
+        for malha in &mut imp.malhas {
+            for tri in &mut malha.triangulos {
+                tri.uv_para_veio = false;
+            }
+        }
+        let cenas = cenas_com(recurso, imp);
+        let cena = CenaVista::montar(&projeto, &cenas);
+        assert_eq!(cena.texturas.len(), 1);
+        let malha = &cena.objetos[0].malha;
+        assert_eq!(malha.uvs.len(), malha.triangulos.len());
+        let a = cena.aparencia(malha.aparencia_do_triangulo(0)).unwrap();
+        assert_eq!(a.textura_cor, Some(0));
     }
 }

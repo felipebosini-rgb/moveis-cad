@@ -448,6 +448,7 @@ fn malha_de(
             triangulos.push(Triangulo {
                 posicoes,
                 uvs,
+                uv_para_veio: true,
                 material,
             });
         }

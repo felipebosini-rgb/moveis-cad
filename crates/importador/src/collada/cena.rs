@@ -242,6 +242,7 @@ impl<'x, 'a, 'i: 'a> Construtor<'x, 'a, 'i> {
             triangulos.push(crate::candidatas::Triangulo {
                 posicoes: t.posicoes,
                 uvs,
+                uv_para_veio: true,
                 material,
             });
         }

@@ -441,6 +441,7 @@ impl Leitor<'_> {
         self.atual.push(Triangulo {
             posicoes: v.map(|v| self.posicoes[v.posicao]),
             uvs,
+            uv_para_veio: true,
             material: self.material_atual,
         });
         self.triangulos_lidos += 1;

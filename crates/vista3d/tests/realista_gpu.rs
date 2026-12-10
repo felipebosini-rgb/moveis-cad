@@ -2636,3 +2636,174 @@ fn a_imagem_da_decoracao_importada_aparece_na_malha_e_sem_ela_fica_lisa() {
     let (sx, sy) = gradientes(&sem, cx, cy, lado);
     assert!(gx + gy > 8.0 * (sx + sy), "com {gx}+{gy}, sem {sx}+{sy}");
 }
+
+/// Duas placas lado a lado, cada uma com a sua textura (ou sem).
+fn cena_de_duas_placas(
+    primeira: Option<vista3d::realista::texturas::TexturaCena>,
+    segunda: Option<vista3d::realista::texturas::TexturaCena>,
+) -> Arc<CenaVista> {
+    let mut c = CenaVista::vazia();
+    for (k, textura) in [primeira, segunda].into_iter().enumerate() {
+        let mut a = Aparencia::opaca("placa", [128, 128, 128], 0.9, 0.0);
+        if let Some(t) = textura {
+            a.textura_cor = Some(c.adicionar_textura(t));
+        }
+        let id = c.adicionar_aparencia(a);
+        let x = -1000.0 + 1000.0 * k as f64;
+        let placa = MalhaMundo::caixa_orientada_veio(
+            &Transformacao::translacao(x, -500.0, 0.0),
+            1000.0,
+            1000.0,
+            18.0,
+            [128, 128, 128, 255],
+            vista3d::EixoLocal::X,
+        )
+        .com_aparencia(id);
+        c.adicionar(
+            ReferenciaObjeto::Decoracao { malha: Id::novo() },
+            format!("placa {k}"),
+            placa,
+        );
+    }
+    Arc::new(c)
+}
+
+/// PNG de 64 x 64 de uma cor só (cada cor, uma imagem diferente).
+fn png_de_cor(cor: [u8; 3]) -> Vec<u8> {
+    let img = image::RgbaImage::from_pixel(64, 64, image::Rgba([cor[0], cor[1], cor[2], 255]));
+    let mut s = std::io::Cursor::new(Vec::new());
+    img.write_to(&mut s, image::ImageFormat::Png).unwrap();
+    s.into_inner()
+}
+
+/// Seis chapas de padrão gerado (cada uma com a sua semente) e `decoracoes` decorações com foto
+/// (cada uma com uma cor própria), todas na cena.
+fn cena_de_chapas_e_decoracoes(chapas: u32, decoracoes: u32) -> Arc<CenaVista> {
+    let mut c = CenaVista::vazia();
+    for k in 0..chapas {
+        let padrao = modelo::PadraoMaterial::Madeira {
+            cor_clara: [218, 185, 143],
+            cor_escura: [138, 98, 56],
+            espacamento_mm: 6.0,
+            semente: k,
+        };
+        let mut a = Aparencia::opaca("chapa", [128, 128, 128], 0.9, 0.0);
+        a.textura_cor =
+            Some(c.adicionar_textura(vista3d::realista::texturas::TexturaCena::gerada(padrao)));
+        let id = c.adicionar_aparencia(a);
+        let placa = MalhaMundo::caixa_orientada_veio(
+            &Transformacao::translacao(-500.0 + 10.0 * k as f64, -500.0, 0.0),
+            1000.0,
+            1000.0,
+            18.0,
+            [128, 128, 128, 255],
+            vista3d::EixoLocal::X,
+        )
+        .com_aparencia(id);
+        c.adicionar(
+            ReferenciaObjeto::Decoracao { malha: Id::novo() },
+            format!("chapa {k}"),
+            placa,
+        );
+    }
+    for k in 0..decoracoes {
+        let cor = [40 + 20 * k as u8, 200 - 10 * k as u8, 90];
+        let imagem = vista3d::realista::texturas::ImagemDoCatalogo::nova(png_de_cor(cor));
+        let mut a = Aparencia::opaca(
+            "decoracao",
+            [128, 128, 128],
+            vista3d::RUGOSIDADE_PADRAO_DECORACAO,
+            0.0,
+        );
+        a.textura_cor = Some(c.adicionar_textura(
+            vista3d::realista::texturas::TexturaCena::de_decoracao(imagem),
+        ));
+        let id = c.adicionar_aparencia(a);
+        let p = |x: f64, y: f64| [x, y, 0.0];
+        let sopa = [
+            (
+                [p(-400.0, -400.0), p(400.0, -400.0), p(400.0, 400.0)],
+                [128, 128, 128, 255],
+                id,
+                Some([[0.0, 0.0], [1.0, 0.0], [1.0, 1.0]]),
+            ),
+            (
+                [p(-400.0, -400.0), p(400.0, 400.0), p(-400.0, 400.0)],
+                [128, 128, 128, 255],
+                id,
+                Some([[0.0, 0.0], [1.0, 1.0], [0.0, 1.0]]),
+            ),
+        ];
+        c.adicionar(
+            ReferenciaObjeto::Decoracao { malha: Id::novo() },
+            format!("decoracao {k}"),
+            MalhaMundo::de_sopa_com_uvs(sopa),
+        );
+    }
+    Arc::new(c)
+}
+
+/// A troca de conjunto copia na GPU as fotos que já estavam lá: a imagem sai igual à de um conjunto
+/// montado do zero.
+#[test]
+fn a_troca_de_conjunto_copia_as_fotos_da_gpu_e_a_imagem_nao_muda() {
+    let (_guarda, device, queue) = precisa_de_gpu!();
+    let camera = camera_de_cima();
+    let opcoes = opcoes_de_textura();
+    let foto =
+        |bytes: Vec<u8>| vista3d::realista::texturas::TexturaCena::foto(bytes, [1000.0, 1000.0]);
+    let mut r = Renderizador::novo(&device, &queue);
+    r.definir_cena(
+        cena_de_duas_placas(Some(foto(png_xadrez())), None),
+        camera.alvo,
+    );
+    desenhar_realista(&mut r, &camera, &opcoes, 128, 128);
+    // O conjunto novo traz a mesma foto (que sai da GPU) e mais uma (decodificada).
+    r.definir_cena(
+        cena_de_duas_placas(
+            Some(foto(png_xadrez())),
+            Some(foto(png_metade_vermelha_metade_azul())),
+        ),
+        camera.alvo,
+    );
+    let trocada = desenhar_realista(&mut r, &camera, &opcoes, 128, 128);
+    let mut direto = Renderizador::novo(&device, &queue);
+    direto.definir_cena(
+        cena_de_duas_placas(
+            Some(foto(png_xadrez())),
+            Some(foto(png_metade_vermelha_metade_azul())),
+        ),
+        camera.alvo,
+    );
+    let montado = desenhar_realista(&mut direto, &camera, &opcoes, 128, 128);
+    assert_eq!(trocada.dados, montado.dados);
+}
+
+/// Seis chapas de padrão gerado e sete decorações com foto, com orçamento de 20 MiB e 512 px: o lado
+/// é o das chapas (sem redução), e só as decorações que cabem nas camadas que sobram ganham textura.
+#[test]
+fn as_decoracoes_nao_tiram_a_resolucao_das_chapas() {
+    let (_guarda, device, queue) = precisa_de_gpu!();
+    let camera = camera_de_cima();
+    let mut opcoes = opcoes_de_textura();
+    opcoes.qualidade.lado_textura = 512;
+    opcoes.qualidade.orcamento_texturas_mib = 20;
+    let mut r = Renderizador::novo(&device, &queue);
+    r.definir_cena(cena_de_chapas_e_decoracoes(6, 7), camera.alvo);
+    desenhar_realista(&mut r, &camera, &opcoes, 128, 128);
+    let avisos = r.avisos_realista();
+    assert!(
+        !avisos.iter().any(|a| a.contains("reduzidas")),
+        "{avisos:?}"
+    );
+    assert!(
+        avisos.iter().any(|a| a.contains("cabem no orçamento")),
+        "{avisos:?}"
+    );
+    // Seis chapas (cor e normal) e mais três decorações: o que cabe em 20 MiB a 512 px.
+    let m = r.memoria_realista().unwrap();
+    assert_eq!(
+        m.texturas,
+        vista3d::realista::texturas::bytes_dos_arrays(512, 9, 6)
+    );
+}

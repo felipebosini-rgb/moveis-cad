@@ -61,18 +61,19 @@ impl fmt::Display for ErroImagem {
 
 impl std::error::Error for ErroImagem {}
 
-/// Decodifica PNG ou JPEG e reduz para no máximo [`LADO_MAXIMO_IMAGEM`] no maior lado.
-pub fn decodificar(bytes: &[u8]) -> Result<ImagemRgba8, ErroImagem> {
+fn leitor_de(bytes: &[u8]) -> Result<image::ImageReader<Cursor<&[u8]>>, ErroImagem> {
+    image::ImageReader::new(Cursor::new(bytes))
+        .with_guessed_format()
+        .map_err(|e| ErroImagem::Ilegivel(e.to_string()))
+}
+
+/// As dimensões (largura, altura) de PNG ou JPEG, lidas do cabeçalho, sem decodificar os pixels.
+/// Recusa o que a decodificação recusaria pelo tamanho ([`LADO_MAXIMO_LIDO`]).
+pub fn dimensoes(bytes: &[u8]) -> Result<(u32, u32), ErroImagem> {
     if bytes.is_empty() {
         return Err(ErroImagem::Vazia);
     }
-    let leitor = || {
-        image::ImageReader::new(Cursor::new(bytes))
-            .with_guessed_format()
-            .map_err(|e| ErroImagem::Ilegivel(e.to_string()))
-    };
-    // As dimensões vêm do cabeçalho: a imagem grande demais é recusada antes de decodificar.
-    let (largura, altura) = leitor()?
+    let (largura, altura) = leitor_de(bytes)?
         .into_dimensions()
         .map_err(|e| ErroImagem::Ilegivel(e.to_string()))?;
     if largura == 0 || altura == 0 {
@@ -81,7 +82,14 @@ pub fn decodificar(bytes: &[u8]) -> Result<ImagemRgba8, ErroImagem> {
     if largura > LADO_MAXIMO_LIDO || altura > LADO_MAXIMO_LIDO {
         return Err(ErroImagem::GrandeDemais { largura, altura });
     }
-    let mut leitor = leitor()?;
+    Ok((largura, altura))
+}
+
+/// Decodifica PNG ou JPEG e reduz para no máximo [`LADO_MAXIMO_IMAGEM`] no maior lado.
+pub fn decodificar(bytes: &[u8]) -> Result<ImagemRgba8, ErroImagem> {
+    // As dimensões vêm do cabeçalho: a imagem grande demais é recusada antes de decodificar.
+    let (largura, altura) = dimensoes(bytes)?;
+    let mut leitor = leitor_de(bytes)?;
     let mut limites = image::Limits::default();
     limites.max_image_width = Some(LADO_MAXIMO_LIDO);
     limites.max_image_height = Some(LADO_MAXIMO_LIDO);

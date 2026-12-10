@@ -94,11 +94,13 @@ impl FonteTextura {
 }
 
 /// Uma textura da cena: a fonte e o tamanho físico, em mm, que ela cobre (`[U, V]`, com U ao
-/// longo do veio).
+/// longo do veio). `da_decoracao` diz se é de uma decoração importada (a imagem cobre 1 mm, e o
+/// lado dos arrays dela não é o das chapas: ver `garantir_texturas` em `render`).
 #[derive(Clone, Debug, PartialEq)]
 pub struct TexturaCena {
     pub fonte: FonteTextura,
     pub tamanho_mm: [f32; 2],
+    pub da_decoracao: bool,
 }
 
 impl TexturaCena {
@@ -108,6 +110,7 @@ impl TexturaCena {
         TexturaCena {
             fonte: FonteTextura::Gerada(padrao),
             tamanho_mm,
+            da_decoracao: false,
         }
     }
 
@@ -121,6 +124,15 @@ impl TexturaCena {
         TexturaCena {
             fonte: FonteTextura::Imagem(imagem),
             tamanho_mm,
+            da_decoracao: false,
+        }
+    }
+
+    /// A imagem de um modelo importado: cobre 1 mm (os UV normalizados da malha valem como estão).
+    pub fn de_decoracao(imagem: ImagemDoCatalogo) -> Self {
+        TexturaCena {
+            da_decoracao: true,
+            ..Self::de_imagem(imagem, [1.0, 1.0])
         }
     }
 }
@@ -132,16 +144,33 @@ pub fn foto_quadrada(
     lado: u32,
     imagens: &mut CacheImagens,
 ) -> Result<ImagemRgba8, ErroImagem> {
+    let decodificada = imagens.obter(imagem)?;
+    Ok(foto_quadrada_de(&decodificada, lado))
+}
+
+/// Como [`foto_quadrada`], a partir da imagem já decodificada (quem gera as texturas decodifica uma
+/// foto de cada vez e a solta logo depois).
+pub fn foto_quadrada_de(decodificada: &ImagemRgba8, lado: u32) -> ImagemRgba8 {
     let lado = lado
         .clamp(LADO_MINIMO, LADO_MAXIMO)
         .next_power_of_two()
         .min(LADO_MAXIMO);
-    let decodificada = imagens.obter(imagem)?;
-    let mut q = self::imagem::reamostrar(&decodificada, lado, lado);
+    let mut q = self::imagem::reamostrar(decodificada, lado, lado);
     for p in q.dados.chunks_mut(4) {
         p[3] = 128;
     }
-    Ok(q)
+    q
+}
+
+/// A camada de um conjunto anterior (`chaves_origem`, `camadas_origem` na mesma ordem) que tem a
+/// foto de chave `chave`: ela pode ser copiada na GPU, sem decodificar a imagem de novo.
+pub fn camada_da_origem(
+    chave: u64,
+    chaves_origem: &[u64],
+    camadas_origem: &[Option<u32>],
+) -> Option<u32> {
+    let j = chaves_origem.iter().position(|c| *c == chave)?;
+    *camadas_origem.get(j)?
 }
 
 /// Imagens do catálogo já decodificadas (≤ 2048 de lado), por chave.
@@ -175,7 +204,10 @@ impl CacheImagens {
 /// Quantas camadas os arrays de uma cena pedem: `(cor, normal)`, contando cada fonte uma vez (as
 /// repetidas dividem a camada) e só as geradas têm normal. Acima de `maximo` camadas de cor o
 /// resto fica sem textura.
-pub fn camadas_necessarias(texturas: &[TexturaCena], maximo: usize) -> (u32, u32) {
+pub fn camadas_necessarias<'a>(
+    texturas: impl IntoIterator<Item = &'a TexturaCena>,
+    maximo: usize,
+) -> (u32, u32) {
     let mut vistas: Vec<u64> = Vec::new();
     let mut normais = 0u32;
     for t in texturas {
@@ -246,6 +278,17 @@ mod testes {
         // Foto ruim: erro, sem pânico.
         let ruim = ImagemDoCatalogo::nova(b"lixo".to_vec());
         assert!(foto_quadrada(&ruim, 32, &mut CacheImagens::default()).is_err());
+    }
+
+    #[test]
+    fn a_camada_da_origem_so_vale_para_a_mesma_chave_e_com_camada() {
+        // Fontes 7, 9 e 11; a 9 não tinha camada (foto ruim) no conjunto anterior.
+        let chaves = [7u64, 9, 11];
+        let camadas = [Some(0u32), None, Some(2)];
+        assert_eq!(camada_da_origem(11, &chaves, &camadas), Some(2));
+        assert_eq!(camada_da_origem(9, &chaves, &camadas), None);
+        assert_eq!(camada_da_origem(8, &chaves, &camadas), None);
+        assert_eq!(camada_da_origem(7, &[], &[]), None);
     }
 
     #[test]

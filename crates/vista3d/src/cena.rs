@@ -1718,10 +1718,7 @@ impl CenaVista {
                                         let chave = chave_da_imagem(chaves, recurso, t, bytes);
                                         let imagem =
                                             ImagemDoCatalogo::com_chave(Arc::clone(bytes), chave);
-                                        cena.adicionar_textura(TexturaCena::de_imagem(
-                                            imagem,
-                                            [1.0, 1.0],
-                                        ))
+                                        cena.adicionar_textura(TexturaCena::de_decoracao(imagem))
                                     }),
                                 );
                             }

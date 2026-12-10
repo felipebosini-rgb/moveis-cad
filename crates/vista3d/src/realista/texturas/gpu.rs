@@ -13,7 +13,8 @@
 //!    nível por nível: cada passe lê o array inteiro (vista `D2Array` do nível anterior, a camada
 //!    num uniforme, `textureLoad`), o que funciona também no backend GL/WebGL2 do wgpu.
 //!
-//! As fotos do catálogo sobem o nível 0 (já reamostrado na CPU) e também ganham os mipmaps aqui.
+//! As fotos do catálogo sobem o nível 0 (já reamostrado na CPU) e também ganham os mipmaps aqui; o
+//! relevo de uma foto (se ela tem) sobe para a camada de normais e segue os mesmos passes.
 //! Nada fica na CPU além do que o chamador já tinha; o determinismo é o do driver (mesma GPU e
 //! mesmo driver dão os mesmos bytes; entre GPUs não se exige igualdade de bytes).
 //!
@@ -198,7 +199,13 @@ pub enum Tarefa<'a> {
         normal: u32,
     },
     /// Foto já reamostrada para `lado × lado` (RGBA8 sRGB, rugosidade no alfa) na camada `cor`.
-    Foto { imagem: &'a ImagemRgba8, cor: u32 },
+    /// Com `relevo` (a imagem já reamostrada e a camada de normais), o relevo também vai para a GPU
+    /// e ganha os mipmaps dela.
+    Foto {
+        imagem: &'a ImagemRgba8,
+        cor: u32,
+        relevo: Option<(&'a ImagemRgba8, u32)>,
+    },
 }
 
 /// Os pipelines do gerador (criados uma vez por dispositivo, na primeira textura).
@@ -441,7 +448,11 @@ impl GeradorGpu {
                         &g_normal,
                     );
                 }
-                Tarefa::Foto { imagem, cor: c } => {
+                Tarefa::Foto {
+                    imagem,
+                    cor: c,
+                    relevo,
+                } => {
                     self.queue.write_texture(
                         wgpu::TexelCopyTextureInfo {
                             texture: cor,
@@ -461,6 +472,27 @@ impl GeradorGpu {
                             depth_or_array_layers: 1,
                         },
                     );
+                    if let Some((rel, n)) = relevo {
+                        self.queue.write_texture(
+                            wgpu::TexelCopyTextureInfo {
+                                texture: normal,
+                                mip_level: 0,
+                                origin: wgpu::Origin3d { x: 0, y: 0, z: *n },
+                                aspect: wgpu::TextureAspect::All,
+                            },
+                            &rel.dados,
+                            wgpu::TexelCopyBufferLayout {
+                                offset: 0,
+                                bytes_per_row: Some(lado * 4),
+                                rows_per_image: Some(lado),
+                            },
+                            wgpu::Extent3d {
+                                width: lado,
+                                height: lado,
+                                depth_or_array_layers: 1,
+                            },
+                        );
+                    }
                 }
             }
         }
@@ -476,7 +508,12 @@ impl GeradorGpu {
                     camadas_cor.push(self.uniforme_da_camada(*c));
                     camadas_normal.push(self.uniforme_da_camada(*n));
                 }
-                Tarefa::Foto { cor: c, .. } => camadas_cor.push(self.uniforme_da_camada(*c)),
+                Tarefa::Foto { cor: c, relevo, .. } => {
+                    camadas_cor.push(self.uniforme_da_camada(*c));
+                    if let Some((_, n)) = relevo {
+                        camadas_normal.push(self.uniforme_da_camada(*n));
+                    }
+                }
             }
         }
         for nivel in 1..niveis {

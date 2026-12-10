@@ -62,7 +62,7 @@ use super::sol::iluminancia_do_sol;
 use super::texturas::gpu::{
     FORMATO_COR as FORMATO_TEX_COR, FORMATO_NORMAL as FORMATO_TEX_NORMAL, GeradorGpu, Tarefa,
 };
-use super::texturas::{self, CacheImagens, FonteTextura};
+use super::texturas::{self, CacheImagens, FonteTextura, TexturaCena};
 
 #[cfg(feature = "exemplos")]
 pub mod compor_sintetico;
@@ -1233,7 +1233,7 @@ impl RenderRealista {
     /// na GPU ([`texturas::gpu`]); o conjunto que sai de uso fica guardado na GPU (até o teto
     /// das qualidades, ver [`Self::podar_texturas_guardadas`]), e voltar a ele (navegação ↔ imagem
     /// final, desfazer) não gera nada.
-    fn garantir_texturas(&mut self, q: &QualidadeRealista) {
+    fn garantir_texturas(&mut self, q: &QualidadeRealista, com_mapas: bool) {
         let Some(cena) = self.cena_atual.clone() else {
             return;
         };
@@ -1247,22 +1247,24 @@ impl RenderRealista {
             }
             return;
         }
+        // As texturas como a GPU as usa (sem os mapas de relevo e rugosidade se a opção está
+        // desligada: a foto volta a ser só a cor, e a chave dela é a de antes).
+        let efetivas = texturas::texturas_efetivas(&cena.texturas, com_mapas);
         // Fontes únicas na ordem em que aparecem na cena.
         let mut chaves: Vec<u64> = Vec::new();
-        let mut fontes: Vec<&FonteTextura> = Vec::new();
-        let mut indice_da_fonte: Vec<usize> = Vec::with_capacity(cena.texturas.len());
-        for t in &cena.texturas {
-            let k = t.fonte.chave();
+        let mut fontes: Vec<&TexturaCena> = Vec::new();
+        let mut indice_da_fonte: Vec<usize> = Vec::with_capacity(efetivas.len());
+        for t in efetivas.iter() {
+            let k = t.chave();
             let i = chaves.iter().position(|c| *c == k).unwrap_or_else(|| {
                 chaves.push(k);
-                fontes.push(&t.fonte);
+                fontes.push(t);
                 chaves.len() - 1
             });
             indice_da_fonte.push(i);
         }
         let limite_dispositivo = self.device.limits().max_texture_dimension_2d;
-        let (n_cor, n_normal) =
-            texturas::camadas_necessarias(&cena.texturas, CAMADAS_MAXIMAS_TEXTURA);
+        let (n_cor, n_normal) = texturas::camadas_necessarias(&efetivas, CAMADAS_MAXIMAS_TEXTURA);
         let teto = u64::from(q.orcamento_texturas_mib) * 1024 * 1024;
         let pedido = q
             .lado_textura
@@ -1371,17 +1373,18 @@ impl RenderRealista {
     /// fotos passam uma de cada vez, já reamostradas, e saem da memória em seguida).
     fn gerar_texturas(
         &mut self,
-        fontes: &[&FonteTextura],
+        fontes: &[&TexturaCena],
         chaves: Vec<u64>,
         lado: u32,
     ) -> TexturasGpu {
         self.conjuntos_gerados += 1;
-        // Quem fica com qual camada (as fotos ilegíveis ficam de fora).
+        // Quem fica com qual camada (as fotos ilegíveis ficam de fora; o relevo de uma foto que
+        // não lê não ganha camada de normais, e a foto segue só com a cor).
         let mut por_fonte: Vec<Option<CamadasDaTextura>> = vec![None; fontes.len()];
         let mut erros: Vec<(usize, String)> = Vec::new();
         let (mut n_cor, mut n_normal) = (0u32, 0u32);
-        for (i, f) in fontes.iter().enumerate().take(CAMADAS_MAXIMAS_TEXTURA) {
-            match f {
+        for (i, t) in fontes.iter().enumerate().take(CAMADAS_MAXIMAS_TEXTURA) {
+            match &t.fonte {
                 FonteTextura::Gerada(_) => {
                     por_fonte[i] = Some(CamadasDaTextura {
                         cor: n_cor,
@@ -1392,10 +1395,16 @@ impl RenderRealista {
                 }
                 FonteTextura::Imagem(im) => match self.imagens.obter(im) {
                     Ok(_) => {
-                        por_fonte[i] = Some(CamadasDaTextura {
-                            cor: n_cor,
-                            normal: None,
+                        let relevo_legivel = t
+                            .mapas
+                            .relevo
+                            .as_ref()
+                            .is_some_and(|r| self.imagens.obter(r).is_ok());
+                        let normal = relevo_legivel.then(|| {
+                            n_normal += 1;
+                            n_normal - 1
                         });
+                        por_fonte[i] = Some(CamadasDaTextura { cor: n_cor, normal });
                         n_cor += 1;
                     }
                     Err(e) => erros.push((i, e.to_string())),
@@ -1439,7 +1448,7 @@ impl RenderRealista {
         let tarefas: Vec<Tarefa<'_>> = fontes
             .iter()
             .zip(&por_fonte)
-            .filter_map(|(f, c)| match (f, c) {
+            .filter_map(|(t, c)| match (&t.fonte, c) {
                 (FonteTextura::Gerada(padrao), Some(c)) => Some(Tarefa::Gerada {
                     padrao,
                     cor: c.cor,
@@ -1451,18 +1460,20 @@ impl RenderRealista {
         if !tarefas.is_empty() {
             gerador.preencher(&cor, &normal, lado, &tarefas);
         }
-        // As fotos, uma por vez (cada uma, 16 MiB a 2048, sai da memória logo depois).
-        for (f, c) in fontes.iter().zip(&por_fonte) {
-            if let (FonteTextura::Imagem(im), Some(c)) = (f, c)
-                && let Ok(img) = texturas::foto_quadrada(im, lado, &mut self.imagens)
+        // As fotos, uma por vez (cada uma, 16 MiB a 2048, com o relevo, sai da memória logo depois).
+        for (t, c) in fontes.iter().zip(&por_fonte) {
+            if let (FonteTextura::Imagem(im), Some(c)) = (&t.fonte, c)
+                && let Ok(foto) = texturas::foto_para_gpu(im, &t.mapas, lado, &mut self.imagens)
             {
+                let relevo = foto.relevo.as_ref().zip(c.normal);
                 gerador.preencher(
                     &cor,
                     &normal,
                     lado,
                     &[Tarefa::Foto {
-                        imagem: &img,
+                        imagem: &foto.cor,
                         cor: c.cor,
+                        relevo,
                     }],
                 );
             }
@@ -2248,7 +2259,7 @@ impl RenderRealista {
         self.ultimo_quadro = Some((largura, altura, c.janela));
         self.garantir_alvos(largura, altura);
         self.garantir_sombra(&q);
-        self.garantir_texturas(&q);
+        self.garantir_texturas(&q, c.opcoes.relevo_das_fotos);
 
         // Sol.
         let (_, altura_sol) = c.opcoes.sol.azimute_e_altura();

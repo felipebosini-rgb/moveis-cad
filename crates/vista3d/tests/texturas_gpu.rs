@@ -375,6 +375,7 @@ fn a_foto_sobe_inteira_no_nivel_0_e_ganha_os_mipmaps_na_gpu() {
         &[Tarefa::Foto {
             imagem: &imagem,
             cor: 0,
+            relevo: None,
         }],
     );
     assert_eq!(ler(&device, &queue, &cor, 0, 0), dados);

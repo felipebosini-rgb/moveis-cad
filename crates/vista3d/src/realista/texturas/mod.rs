@@ -11,8 +11,9 @@
 //!
 //! - **cor + rugosidade**: `Rgba8UnormSrgb`; o alfa (linear) é o fator de rugosidade (128 = a do
 //!   material);
-//! - **normal**: `Rgba8Unorm`, só para as texturas que têm relevo (as fotos não têm); sem nenhuma
-//!   textura com relevo o array é de 1 x 1.
+//! - **normal**: `Rgba8Unorm`, só para as texturas que têm relevo (as geradas e as fotos com mapa
+//!   de relevo, com a opção `relevo_das_fotos` ligada); sem nenhuma textura com relevo o array é
+//!   de 1 x 1.
 //!
 //! # Orçamento
 //!
@@ -26,6 +27,7 @@ pub mod imagem;
 pub mod mips;
 pub mod ruido;
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -93,6 +95,32 @@ impl FonteTextura {
 pub struct TexturaCena {
     pub fonte: FonteTextura,
     pub tamanho_mm: [f32; 2],
+    /// Relevo e rugosidade da foto (vazio nas geradas e nas fotos sem mapas). Sem a opção
+    /// `relevo_das_fotos`, a textura vai para a GPU sem eles ([`texturas_efetivas`]).
+    pub mapas: MapasFoto,
+}
+
+/// Os mapas de uma foto do catálogo (ver [`TexturaCena::mapas`]).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct MapasFoto {
+    /// Relevo: normal map em convenção OpenGL (ver [`foto_para_gpu`]).
+    pub relevo: Option<ImagemDoCatalogo>,
+    /// Rugosidade em tons de cinza, com a rugosidade do material a que ela se aplica.
+    pub rugosidade: Option<MapaDeRugosidade>,
+}
+
+impl MapasFoto {
+    /// Sem nenhum mapa (a foto é só a cor).
+    pub fn e_vazio(&self) -> bool {
+        self.relevo.is_none() && self.rugosidade.is_none()
+    }
+}
+
+/// O mapa de rugosidade de uma foto e a rugosidade (`base`, em [0, 1]) do material dela.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MapaDeRugosidade {
+    pub imagem: ImagemDoCatalogo,
+    pub base: f32,
 }
 
 impl TexturaCena {
@@ -102,15 +130,63 @@ impl TexturaCena {
         TexturaCena {
             fonte: FonteTextura::Gerada(padrao),
             tamanho_mm,
+            mapas: MapasFoto::default(),
         }
     }
 
-    /// Foto do catálogo cobrindo `tamanho_mm`.
+    /// Foto do catálogo cobrindo `tamanho_mm`, sem mapas.
     pub fn foto(bytes: impl Into<Arc<[u8]>>, tamanho_mm: [f32; 2]) -> Self {
         TexturaCena {
             fonte: FonteTextura::Imagem(ImagemDoCatalogo::nova(bytes)),
             tamanho_mm,
+            mapas: MapasFoto::default(),
         }
+    }
+
+    /// Chave de conteúdo da textura para a GPU: a da fonte, e também a dos mapas quando há
+    /// algum (duas fotos iguais com rugosidades de material diferentes são camadas diferentes).
+    pub fn chave(&self) -> u64 {
+        let base = self.fonte.chave();
+        if self.mapas.e_vazio() {
+            return base;
+        }
+        let mut bytes = Vec::with_capacity(32);
+        bytes.extend_from_slice(&base.to_le_bytes());
+        match &self.mapas.relevo {
+            Some(r) => {
+                bytes.push(1);
+                bytes.extend_from_slice(&r.chave.to_le_bytes());
+            }
+            None => bytes.push(0),
+        }
+        match &self.mapas.rugosidade {
+            Some(m) => {
+                bytes.push(1);
+                bytes.extend_from_slice(&m.imagem.chave.to_le_bytes());
+                bytes.extend_from_slice(&m.base.to_bits().to_le_bytes());
+            }
+            None => bytes.push(0),
+        }
+        fnv1a64(&bytes)
+    }
+
+    /// A mesma textura sem os mapas (a foto volta a ser só a cor).
+    pub fn sem_mapas(&self) -> Self {
+        TexturaCena {
+            mapas: MapasFoto::default(),
+            ..self.clone()
+        }
+    }
+}
+
+/// As texturas como a GPU as usa. Com `com_mapas` (a opção `relevo_das_fotos`) são as da cena;
+/// sem, saem sem os mapas: cada foto é só a cor, com a rugosidade neutra de antes. Sem nenhum
+/// mapa na cena, não copia nada.
+pub fn texturas_efetivas(texturas: &[TexturaCena], com_mapas: bool) -> Cow<'_, [TexturaCena]> {
+    if com_mapas || texturas.iter().all(|t| t.mapas.e_vazio()) {
+        Cow::Borrowed(texturas)
+    } else {
+        Cow::Owned(texturas.iter().map(TexturaCena::sem_mapas).collect())
     }
 }
 
@@ -121,16 +197,82 @@ pub fn foto_quadrada(
     lado: u32,
     imagens: &mut CacheImagens,
 ) -> Result<ImagemRgba8, ErroImagem> {
-    let lado = lado
-        .clamp(LADO_MINIMO, LADO_MAXIMO)
-        .next_power_of_two()
-        .min(LADO_MAXIMO);
+    let lado = lado_da_foto(lado);
     let decodificada = imagens.obter(imagem)?;
     let mut q = self::imagem::reamostrar(&decodificada, lado, lado);
     for p in q.dados.chunks_mut(4) {
         p[3] = 128;
     }
     Ok(q)
+}
+
+fn lado_da_foto(lado: u32) -> u32 {
+    lado.clamp(LADO_MINIMO, LADO_MAXIMO)
+        .next_power_of_two()
+        .min(LADO_MAXIMO)
+}
+
+/// Uma foto do catálogo pronta para a GPU: a cor (sRGB, com a rugosidade no alfa) e, se o relevo
+/// lê, o relevo reamostrado (RGBA8, os bytes da imagem como estão: é a normal codificada).
+#[derive(Clone, Debug, PartialEq)]
+pub struct FotoNaGpu {
+    pub cor: ImagemRgba8,
+    pub relevo: Option<ImagemRgba8>,
+}
+
+/// A foto com os mapas dela, para `lado` × `lado`.
+///
+/// **Rugosidade**: o alfa da cor é o fator que o shader multiplica pela rugosidade do material
+/// (`rugosidade = base × alfa / 128`, ver `carrega_material`). Para que a rugosidade final seja o
+/// próprio mapa `v` (em [0, 1]), o alfa é `128 × v / base`, limitado a 255: com `base` = 0,55 (a
+/// das chapas) o intervalo inteiro cabe; com `base` menor, o mapa satura em `255 × base / 128`.
+/// Um mapa que não decodifica fica de fora sem aviso (a foto segue com a rugosidade neutra).
+///
+/// **Relevo**: a imagem reamostrada vai para a camada de normais como está (RGB = `n × 0,5 + 0,5`,
+/// convenção OpenGL: verde alto = a normal aponta para o **topo do arquivo**, a linha 0; no UV do
+/// wgpu, em que V cresce para baixo na imagem, isso é o sentido −V). Verificado pelo teste de
+/// rampa de `tests/relevo_fotos_gpu.rs`. O shader normaliza e, no mipmap, o passe `fs_mip_normal`
+/// renormaliza. Um relevo que não decodifica não tem camada de normais.
+pub fn foto_para_gpu(
+    imagem: &ImagemDoCatalogo,
+    mapas: &MapasFoto,
+    lado: u32,
+    imagens: &mut CacheImagens,
+) -> Result<FotoNaGpu, ErroImagem> {
+    let lado = lado_da_foto(lado);
+    let decodificada = imagens.obter(imagem)?;
+    let mut cor = self::imagem::reamostrar(&decodificada, lado, lado);
+    let rugosidade = mapas
+        .rugosidade
+        .as_ref()
+        .and_then(|m| imagens.obter(&m.imagem).ok().map(|i| (i, m.base)));
+    match rugosidade {
+        Some((mapa, base)) => {
+            // Uma base que não é número vira 0,5 (qualquer valor no meio serve).
+            let base = if base.is_finite() {
+                base.clamp(0.05, 1.0)
+            } else {
+                0.5
+            };
+            let r = self::imagem::reamostrar(&mapa, lado, lado);
+            for (p, m) in cor.dados.chunks_mut(4).zip(r.dados.chunks_exact(4)) {
+                // Tons de cinza: o canal vermelho é o valor.
+                let v = f32::from(m[0]) / 255.0;
+                p[3] = (128.0 * v / base).round().clamp(0.0, 255.0) as u8;
+            }
+        }
+        None => {
+            for p in cor.dados.chunks_mut(4) {
+                p[3] = 128;
+            }
+        }
+    }
+    let relevo = mapas
+        .relevo
+        .as_ref()
+        .and_then(|r| imagens.obter(r).ok())
+        .map(|i| self::imagem::reamostrar(&i, lado, lado));
+    Ok(FotoNaGpu { cor, relevo })
 }
 
 /// Imagens do catálogo já decodificadas (≤ 2048 de lado), por chave.
@@ -161,19 +303,20 @@ impl CacheImagens {
     }
 }
 
-/// Quantas camadas os arrays de uma cena pedem: `(cor, normal)`, contando cada fonte uma vez (as
-/// repetidas dividem a camada) e só as geradas têm normal. Acima de `maximo` camadas de cor o
-/// resto fica sem textura.
+/// Quantas camadas os arrays de uma cena pedem: `(cor, normal)`, contando cada textura uma vez (as
+/// repetidas dividem a camada). Têm normal as geradas e as fotos com relevo (ver
+/// [`texturas_efetivas`]: sem os mapas, a foto não tem). Acima de `maximo` camadas de cor o resto
+/// fica sem textura.
 pub fn camadas_necessarias(texturas: &[TexturaCena], maximo: usize) -> (u32, u32) {
     let mut vistas: Vec<u64> = Vec::new();
     let mut normais = 0u32;
     for t in texturas {
-        let k = t.fonte.chave();
+        let k = t.chave();
         if vistas.contains(&k) || vistas.len() >= maximo {
             continue;
         }
         vistas.push(k);
-        if matches!(t.fonte, FonteTextura::Gerada(_)) {
+        if matches!(t.fonte, FonteTextura::Gerada(_)) || t.mapas.relevo.is_some() {
             normais += 1;
         }
     }
@@ -267,6 +410,161 @@ mod testes {
         assert_eq!(
             b.chave(),
             FonteTextura::Imagem(ImagemDoCatalogo::nova(vec![1, 2, 3])).chave()
+        );
+    }
+
+    /// PNG de `w × h` com um valor de cinza só.
+    fn png_cinza(w: u32, h: u32, v: u8) -> Vec<u8> {
+        let mut img = image::RgbaImage::new(w, h);
+        for p in img.pixels_mut() {
+            *p = image::Rgba([v, v, v, 255]);
+        }
+        let mut s = std::io::Cursor::new(Vec::new());
+        img.write_to(&mut s, image::ImageFormat::Png).unwrap();
+        s.into_inner()
+    }
+
+    #[test]
+    fn a_rugosidade_da_foto_e_o_mapa_pelo_fator_do_material() {
+        // O shader faz rugosidade = base × alfa / 128. Com o alfa de `foto_para_gpu`, o resultado
+        // é o próprio mapa (até a resolução de 1/128 da base), para a base de uma chapa (0,55).
+        let base = 0.55_f32;
+        for v in [0u8, 40, 64, 128, 200, 255] {
+            let mut imagens = CacheImagens::default();
+            let mapas = MapasFoto {
+                relevo: None,
+                rugosidade: Some(MapaDeRugosidade {
+                    imagem: ImagemDoCatalogo::nova(png_cinza(8, 8, v)),
+                    base,
+                }),
+            };
+            let f = foto_para_gpu(
+                &ImagemDoCatalogo::nova(png_cinza(8, 8, 200)),
+                &mapas,
+                64,
+                &mut imagens,
+            )
+            .unwrap();
+            let alfa = f.cor.dados[3];
+            let final_ = base * f32::from(alfa) / 128.0;
+            let alvo = f32::from(v) / 255.0;
+            assert!(
+                (final_ - alvo).abs() <= base / 128.0 / 2.0 + 1e-4,
+                "mapa {alvo} -> alfa {alfa} -> rugosidade {final_}"
+            );
+            // A cor não muda com o mapa (a reamostragem de uma imagem lisa pode arredondar 1).
+            assert!(
+                f.cor
+                    .dados
+                    .chunks(4)
+                    .all(|p| (i32::from(p[0]) - 200).abs() <= 1)
+            );
+        }
+        // Sem mapa, a rugosidade é a neutra de sempre (alfa 128) e a foto não tem relevo.
+        let f = foto_para_gpu(
+            &ImagemDoCatalogo::nova(png_cinza(8, 8, 200)),
+            &MapasFoto::default(),
+            64,
+            &mut CacheImagens::default(),
+        )
+        .unwrap();
+        assert!(f.cor.dados.chunks(4).all(|p| p[3] == 128));
+        assert!(f.relevo.is_none());
+    }
+
+    #[test]
+    fn a_base_da_rugosidade_satura_so_com_material_muito_liso() {
+        // Com base 0,55 o mapa inteiro cabe (255 → alfa 233, rugosidade 1,0); com base 0,4 o
+        // mapa acima de ~0,8 satura. É a limitação documentada de `foto_para_gpu`.
+        let mut imagens = CacheImagens::default();
+        let mapas = |base| MapasFoto {
+            relevo: None,
+            rugosidade: Some(MapaDeRugosidade {
+                imagem: ImagemDoCatalogo::nova(png_cinza(8, 8, 255)),
+                base,
+            }),
+        };
+        let chapa = foto_para_gpu(
+            &ImagemDoCatalogo::nova(png_cinza(8, 8, 200)),
+            &mapas(0.55),
+            64,
+            &mut imagens,
+        )
+        .unwrap();
+        assert!(chapa.cor.dados[3] < 255);
+        let liso = foto_para_gpu(
+            &ImagemDoCatalogo::nova(png_cinza(8, 8, 200)),
+            &mapas(0.4),
+            64,
+            &mut imagens,
+        )
+        .unwrap();
+        assert_eq!(liso.cor.dados[3], 255);
+    }
+
+    #[test]
+    fn o_relevo_e_o_mapa_que_nao_decodifica_ficam_de_fora_sem_panico() {
+        let mut imagens = CacheImagens::default();
+        let ruim = ImagemDoCatalogo::nova(b"lixo".to_vec());
+        let mapas = MapasFoto {
+            relevo: Some(ruim.clone()),
+            rugosidade: Some(MapaDeRugosidade {
+                imagem: ruim,
+                base: 0.55,
+            }),
+        };
+        let f = foto_para_gpu(
+            &ImagemDoCatalogo::nova(png_cinza(8, 8, 200)),
+            &mapas,
+            64,
+            &mut imagens,
+        )
+        .unwrap();
+        assert!(f.relevo.is_none());
+        assert!(f.cor.dados.chunks(4).all(|p| p[3] == 128));
+        // A própria foto ruim continua sendo erro (a textura cai na cor do material).
+        let foto_ruim = ImagemDoCatalogo::nova(b"lixo".to_vec());
+        assert!(foto_para_gpu(&foto_ruim, &mapas, 64, &mut imagens).is_err());
+    }
+
+    #[test]
+    fn o_relevo_da_foto_ganha_camada_de_normal_e_so_com_a_opcao_ligada() {
+        let relevo = ImagemDoCatalogo::nova(png_cinza(8, 8, 128));
+        let mut com = TexturaCena::foto(png_cinza(8, 8, 200), [600.0, 600.0]);
+        com.mapas.relevo = Some(relevo);
+        let sem = TexturaCena::foto(png_cinza(8, 8, 200), [600.0, 600.0]);
+        let cena = vec![com.clone(), sem.clone()];
+        // Com o relevo: duas cores (a foto com relevo e a sem) e uma normal.
+        assert_eq!(camadas_necessarias(&cena, 256), (2, 1));
+        // Desligada: a foto volta a ser só a cor, e as duas são a mesma textura.
+        let desligada = texturas_efetivas(&cena, false);
+        assert_eq!(camadas_necessarias(&desligada, 256), (1, 0));
+        assert!(matches!(desligada, Cow::Owned(_)));
+        assert_eq!(desligada[0].chave(), sem.chave());
+        // Sem nenhum mapa na cena, não copia nada.
+        let chave_sem = sem.chave();
+        let so_cor = [sem];
+        assert!(matches!(
+            texturas_efetivas(&so_cor, false),
+            Cow::Borrowed(_)
+        ));
+        // A chave com o relevo é outra; a de uma foto sem mapa é a de antes.
+        assert_ne!(com.chave(), chave_sem);
+        assert_eq!(chave_sem, so_cor[0].fonte.chave());
+    }
+
+    #[test]
+    fn o_limite_de_memoria_reduz_o_lado_quando_o_relevo_pesa() {
+        // 30 materiais com cor e relevo (no lado 1K, a qualidade da vista) cabem ao lado 1K num
+        // orçamento de 30 + 30 camadas; com um teto um pouco menor, o lado cai para 512.
+        let (cor, normal) = (30u32, 30u32);
+        let b = bytes_dos_arrays(1024, cor, normal);
+        assert_eq!(escolher_lado(1024, cor, normal, b), 1024);
+        assert_eq!(escolher_lado(1024, cor, normal, b - 1), 512);
+        // E o mesmo conjunto sem relevo: as cores e um array de normais de 1 x 1.
+        assert_eq!(
+            bytes_dos_arrays(1024, cor, 0),
+            u64::from(cor) * mips::bytes_da_cadeia(1024) + 2 * mips::bytes_da_cadeia(1)
         );
     }
 }

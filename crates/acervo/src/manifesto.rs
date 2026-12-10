@@ -15,8 +15,8 @@ use crate::erro::ErroAcervo;
 pub const FORMATO: u32 = 1;
 /// Códigos SPDX aceitos. Qualquer outra licença é recusada.
 pub const LICENCAS_PERMITIDAS: [&str; 2] = ["CC0-1.0", "Apache-2.0"];
-/// Soma dos tamanhos de todos os arquivos do acervo (regra do plano: 400 MiB).
-pub const TETO_TOTAL_BYTES: u64 = 400 * 1024 * 1024;
+/// Soma dos tamanhos de todos os arquivos do acervo: 600 MiB (Felipe, card de 10/12/2026: tudo em 2K e teto maior).
+pub const TETO_TOTAL_BYTES: u64 = 600 * 1024 * 1024;
 /// Tamanho máximo de um arquivo.
 pub const ARQUIVO_MAXIMO_BYTES: u64 = 64 * 1024 * 1024;
 /// Textos de licença que a pasta tem sempre (e que não podem servir de aviso de outro item).

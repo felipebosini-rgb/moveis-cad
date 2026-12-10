@@ -25,7 +25,7 @@ objetos **não vão para o Git**: ficam no ZIP anexado a uma release do GitHub (
 - Poly Haven: só pela API oficial. Raspar o site é proibido pelos termos deles.
 - Nada de nome de marca de chapa (fabricante ou linha de produto) em item, arquivo ou pasta.
 - Objetos GLB: até 3 MiB cada.
-- Teto total: 400 MiB. Um arquivo: 64 MiB.
+- Teto total: 600 MiB. Um arquivo: 64 MiB.
 - A vista usa a versão 1K (mip) dos céus e materiais; a exportação usa a versão 2K (2048 px no lado maior).
 
 O programa só **lê** esta pasta. Ela fica ao lado do executável (ou, em depuração, aqui no repositório).
@@ -66,11 +66,11 @@ tamanho: o download que não bater com ele é recusado. Formato:
 
 ## Conteúdo do acervo-v1 (10/12/2026)
 
-156 itens, todos CC0-1.0, 474 arquivos, ZIP de 318.892.159 bytes:
+156 itens, todos CC0-1.0, 474 arquivos, ZIP de 535.817.529 bytes (sha256 em `release.json`):
 
 - 106 materiais (35 da Poly Haven, 71 da ambientCG): madeira 22, piso 25, pedra 15, parede 15, tecido 20, metal 6,
-  plástico 3. Cor em 2K; relevo e rugosidade reduzidos para 1K antes da curadoria (com os três mapas em 2K o ZIP
-  daria 540 MB, acima do teto). Quando a fonte não informa o tamanho físico, ele é estimado pela categoria e o
+  plástico 3. Cor, relevo e rugosidade em 2K (Felipe escolheu por card, em 10/12/2026, tudo em 2K com o teto
+  subindo de 400 para 600 MiB). Quando a fonte não informa o tamanho físico, ele é estimado pela categoria e o
   campo `alterado` diz isso.
 - 12 céus da Poly Haven: 11 em 2K e o Quarry 01 em 1K (a mesma cópia do céu embutido na vista 3D).
 - 37 objetos de decoração da Poly Haven: glTF 1K da API empacotado em GLB, até 3 MiB (texturas regravadas ou
@@ -89,7 +89,7 @@ Pillow, só na máquina de quem cura; o programa não usa Python):
 ```
 python3 -I scripts/acervo/curadoria/baixar.py <baixados>          # API Poly Haven, ambientCG, Physically Based
 QUARRY_1K=crates/vista3d/ativos/quarry_01_1k.hdr \
-  python3 -I scripts/acervo/curadoria/montar.py <baixados> <trabalho> --lado-mapas 1024
+  python3 -I scripts/acervo/curadoria/montar.py <baixados> <trabalho>
 cargo run -p acervo --release --features curadoria --bin curadoria-acervo -- \
   <trabalho>/lista.json <trabalho>/entrada <trabalho>/saida
 python3 -I scripts/acervo/curadoria/conferir.py <trabalho>/saida/acervo.json <trabalho>/saida/acervo-v1.zip

@@ -38,20 +38,33 @@ def pegar_json(url):
     return json.loads(pegar(url))
 
 
+def confere(dados, tamanho, md5):
+    return (tamanho is None or len(dados) == tamanho) and (md5 is None or hashlib.md5(dados).hexdigest() == md5)
+
+
+def gravar_atomico(destino, dados):
+    os.makedirs(os.path.dirname(destino), exist_ok=True)
+    tmp = destino + ".parcial"
+    with open(tmp, "wb") as f:
+        f.write(dados)
+    os.replace(tmp, destino)
+
+
 def baixar_para(url, destino, tamanho=None, md5=None):
+    dados = None
     if os.path.exists(destino):
         dados = open(destino, "rb").read()
-    else:
+        if not confere(dados, tamanho, md5):
+            os.remove(destino)  # cópia antiga corrompida: baixa de novo
+            dados = None
+    if dados is None:
         dados = pegar(url)
     if tamanho is not None and len(dados) != tamanho:
         raise RuntimeError(f"{url}: tamanho {len(dados)} != {tamanho}")
     if md5 is not None and hashlib.md5(dados).hexdigest() != md5:
         raise RuntimeError(f"{url}: md5 não bate")
-    os.makedirs(os.path.dirname(destino), exist_ok=True)
     if not os.path.exists(destino):
-        tmp = destino + ".parcial"
-        open(tmp, "wb").write(dados)
-        os.replace(tmp, destino)
+        gravar_atomico(destino, dados)
     return {"url": url, "bytes": len(dados), "sha256": hashlib.sha256(dados).hexdigest(), "md5_fonte": md5}
 
 
@@ -132,7 +145,8 @@ def main():
         try:
             r = f(x)
             r["obtido_em"] = time.strftime("%Y-%m-%d", time.gmtime())
-            json.dump(r, open(os.path.join(META, r["id"].replace("/", "__") + ".json"), "w"), ensure_ascii=False, indent=1)
+            gravar_atomico(os.path.join(META, r["id"].replace("/", "__") + ".json"),
+                          json.dumps(r, ensure_ascii=False, indent=1).encode("utf-8"))
             print("ok", r["id"], flush=True)
         except Exception as e:  # noqa: BLE001
             erros.append(f"{x[0]}: {e}")
@@ -142,7 +156,8 @@ def main():
         list(ex.map(rodar, tarefas))
     r = valores_pb()
     r["obtido_em"] = time.strftime("%Y-%m-%d", time.gmtime())
-    json.dump(r, open(os.path.join(META, "physicallybased__materiais.json"), "w"), ensure_ascii=False, indent=1)
+    gravar_atomico(os.path.join(META, "physicallybased__materiais.json"),
+                   json.dumps(r, ensure_ascii=False, indent=1).encode("utf-8"))
     print("ok physicallybased")
     print("ERROS:", len(erros))
     for e in erros:

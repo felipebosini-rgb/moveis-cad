@@ -197,6 +197,11 @@ fn curadoria_gera_o_layout_o_manifesto_e_o_zip() {
         "{alterado_cor}"
     );
     assert!(resumo.manifesto.itens[1].alterado.contains("cópia de 1K"));
+    assert!(
+        !resumo.manifesto.itens[1].alterado.contains("sem alteração"),
+        "com alterado_extra o céu não diz \"sem alteração\": {}",
+        resumo.manifesto.itens[1].alterado
+    );
 
     // ZIP: sem acervo.json nem LICENCAS, em ordem alfabética, com os métodos certos.
     let zip_bytes = fs::read(&resumo.zip).expect("o ZIP existe");
@@ -390,9 +395,9 @@ fn item_recusado_no_fim_nao_deixa_arquivo_gravado() {
     );
     let saida = raiz.path().join("saida");
     let erro = curar(&lista, &entrada, &saida).unwrap_err();
-    assert!(erro.to_string().contains("CON"), "{erro}");
+    assert!(erro.to_string().to_uppercase().contains("CON"), "{erro}");
     assert!(!saida.join("materiais/ambientcg-wood049/cor.jpg").exists());
-    assert!(!saida.join("objetos/CON.glb").exists());
+    assert!(!saida.join("objetos/con.glb").exists());
     assert!(!saida.join("acervo.json").exists());
 }
 

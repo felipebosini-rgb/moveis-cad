@@ -26,7 +26,7 @@ EXT_GLTF_ACEITAS = {"KHR_materials_emissive_strength", "KHR_texture_transform", 
 ap = argparse.ArgumentParser()
 ap.add_argument("baixados")
 ap.add_argument("saida")
-ap.add_argument("--lado-mapas", type=int, default=1024)
+ap.add_argument("--lado-mapas", type=int, default=2048)
 ap.add_argument("--lado-cor", type=int, default=2048)
 ap.add_argument("--sem-objetos", action="store_true")
 args = ap.parse_args()
@@ -49,7 +49,7 @@ def pasta_ent(id_):
     return p
 
 
-def gravar_mapa(dados, destino_sem_ext, lado, papel):
+def gravar_mapa(dados, destino_sem_ext, lado):
     """Reduz (nunca amplia) para `lado` no lado maior. Se já cabe, copia o JPEG original sem mexer."""
     img = Image.open(io.BytesIO(dados))
     img.load()
@@ -85,7 +85,9 @@ for pid, nome in selecao.CEUS_PH:
     p = pasta_ent(id_)
     if pid == "quarry_01":
         # Mantém a revisão 1: a mesma cópia 1K do céu embutido em crates/vista3d/ativos (o teste do manifesto confere).
-        origem = os.environ["QUARRY_1K"]
+        origem = os.environ.get("QUARRY_1K")
+        if not origem:
+            sys.exit("defina QUARRY_1K com o caminho de crates/vista3d/ativos/quarry_01_1k.hdr")
         it = item_base(id_, nome, "ceu", "Poly Haven", f"https://polyhaven.com/a/{pid}", "Poly Haven", "2026-12-05")
         it["alterado_extra"] = "cópia de 1K (1024 x 512) obtida do repositório mrdoob/three.js; a mesma do céu embutido na vista 3D"
     else:
@@ -103,7 +105,7 @@ def material(id_, cat, nome, fonte, url, autor, obtido_em, mapas, tamanho_mm, no
     reduzidos = []
     for papel, dados in mapas.items():
         lado = args.lado_cor if papel == "cor" else args.lado_mapas
-        if gravar_mapa(dados, os.path.join(p, papel), lado, papel):
+        if gravar_mapa(dados, os.path.join(p, papel), lado):
             reduzidos.append(papel)
     it = item_base(id_, nome, cat, fonte, url, autor, obtido_em)
     it["tamanho_mm"] = [round(tamanho_mm[0], 1), round(tamanho_mm[1], 1)]
@@ -159,6 +161,7 @@ for aid, cat, nome in selecao.MATERIAIS_ACG:
         dims = [dx * 10.0, dy * 10.0]
     elif dx > 0:
         dims = [dx * 10.0, dx * 10.0]
+        nota = "altura assumida igual à largura (a fonte só informa a largura)"
     else:
         d = selecao.TAMANHO_PADRAO_MM[cat]
         dims = [d, d]
@@ -181,22 +184,25 @@ def empacotar_glb(pasta, nome_gltf, qualidade, lado):
         blob.extend(dados)
         return ini
 
+    def arquivo_seguro(uri):
+        if uri.startswith("data:") or "\\" in uri:
+            raise RuntimeError(f"uri não aceita: {uri!r}")
+        destino = os.path.normpath(os.path.join(pasta, uri))
+        if os.path.isabs(uri) or not destino.startswith(pasta + os.sep):
+            raise RuntimeError(f"uri fora da pasta do glTF: {uri!r}")
+        return open(destino, "rb").read()
+
     inicio_buffer = []
     for b in g.get("buffers", []):
-        uri = b["uri"]
-        if uri.startswith("data:") or ".." in uri or uri.startswith("/") or "\\" in uri:
-            raise RuntimeError("buffer com uri não aceita")
-        dados = open(os.path.join(pasta, uri), "rb").read()
+        dados = arquivo_seguro(b["uri"])
         inicio_buffer.append(anexar(dados))
     for bv in g.get("bufferViews", []):
         bv["byteOffset"] = bv.get("byteOffset", 0) + inicio_buffer[bv["buffer"]]
         bv["buffer"] = 0
     alterou = False
+    tem_png = [False]
     for im in g.get("images", []):
-        uri = im.pop("uri")
-        if ".." in uri or uri.startswith("data:"):
-            raise RuntimeError("imagem com uri não aceita")
-        dados = open(os.path.join(pasta, uri), "rb").read()
+        dados = arquivo_seguro(im.pop("uri"))
         img = Image.open(io.BytesIO(dados))
         img.load()
         precisa = max(img.size) > lado or qualidade is not None
@@ -205,6 +211,8 @@ def empacotar_glb(pasta, nome_gltf, qualidade, lado):
                 f = lado / max(img.size)
                 img = img.resize((round(img.width * f), round(img.height * f)), Image.LANCZOS)
             com_alfa = img.mode in ("RGBA", "LA") or (img.mode == "P" and "transparency" in img.info)
+            if com_alfa:
+                tem_png[0] = True
             out = io.BytesIO()
             if com_alfa:
                 img.save(out, "PNG", optimize=True)
@@ -229,7 +237,7 @@ def empacotar_glb(pasta, nome_gltf, qualidade, lado):
     total = 12 + 8 + len(js) + 8 + len(blob)
     out = struct.pack("<4sII", b"glTF", 2, total) + struct.pack("<I4s", len(js), b"JSON") + js
     out += struct.pack("<I4s", len(blob), b"BIN\x00") + bytes(blob)
-    return out, alterou
+    return out, (alterou, tem_png[0])
 
 
 if not args.sem_objetos:
@@ -245,8 +253,12 @@ if not args.sem_objetos:
         try:
             for qual, lado, txt in ((None, 1024, None), (85, 1024, "texturas regravadas em JPEG 85"),
                                     (80, 512, "texturas reduzidas para 512 px (JPEG 80)")):
-                dados, alterou = empacotar_glb(pasta, m["gltf_nome"], qual, lado)
+                dados, (alterou, tem_png) = empacotar_glb(pasta, m["gltf_nome"], qual, lado)
                 if len(dados) <= OBJETO_MAX:
+                    if alterou and txt is None:
+                        txt = f"texturas acima de {lado} px reduzidas para {lado} px (JPEG 90)"
+                    if alterou and tem_png:
+                        txt += "; texturas com transparência mantidas em PNG"
                     glb, nota = dados, txt
                     break
         except Exception as e:  # noqa: BLE001

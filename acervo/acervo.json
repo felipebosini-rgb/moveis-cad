@@ -20,7 +20,7 @@
           "bytes": 1477951
         }
       ],
-      "alterado": "sem alteração; cópia de 1K (1024 x 512) obtida do repositório mrdoob/three.js; a mesma do céu embutido na vista 3D"
+      "alterado": "cópia de 1K (1024 x 512) obtida do repositório mrdoob/three.js; a mesma do céu embutido na vista 3D"
     },
     {
       "id": "polyhaven/kloofendal_48d_partly_cloudy_puresky",
@@ -40,7 +40,7 @@
           "bytes": 5451493
         }
       ],
-      "alterado": "sem alteração; versão 2K (2048 x 1024) baixada pela API oficial da Poly Haven"
+      "alterado": "versão 2K (2048 x 1024) baixada pela API oficial da Poly Haven"
     },
     {
       "id": "polyhaven/meadow_2",
@@ -60,7 +60,7 @@
           "bytes": 6280107
         }
       ],
-      "alterado": "sem alteração; versão 2K (2048 x 1024) baixada pela API oficial da Poly Haven"
+      "alterado": "versão 2K (2048 x 1024) baixada pela API oficial da Poly Haven"
     },
     {
       "id": "polyhaven/noon_grass",
@@ -80,7 +80,7 @@
           "bytes": 6367923
         }
       ],
-      "alterado": "sem alteração; versão 2K (2048 x 1024) baixada pela API oficial da Poly Haven"
+      "alterado": "versão 2K (2048 x 1024) baixada pela API oficial da Poly Haven"
     },
     {
       "id": "polyhaven/autumn_field_puresky",
@@ -100,7 +100,7 @@
           "bytes": 4374736
         }
       ],
-      "alterado": "sem alteração; versão 2K (2048 x 1024) baixada pela API oficial da Poly Haven"
+      "alterado": "versão 2K (2048 x 1024) baixada pela API oficial da Poly Haven"
     },
     {
       "id": "polyhaven/symmetrical_garden_02",
@@ -120,7 +120,7 @@
           "bytes": 6782916
         }
       ],
-      "alterado": "sem alteração; versão 2K (2048 x 1024) baixada pela API oficial da Poly Haven"
+      "alterado": "versão 2K (2048 x 1024) baixada pela API oficial da Poly Haven"
     },
     {
       "id": "polyhaven/brown_photostudio_02",
@@ -140,7 +140,7 @@
           "bytes": 6492863
         }
       ],
-      "alterado": "sem alteração; versão 2K (2048 x 1024) baixada pela API oficial da Poly Haven"
+      "alterado": "versão 2K (2048 x 1024) baixada pela API oficial da Poly Haven"
     },
     {
       "id": "polyhaven/studio_small_09",
@@ -160,7 +160,7 @@
           "bytes": 6312947
         }
       ],
-      "alterado": "sem alteração; versão 2K (2048 x 1024) baixada pela API oficial da Poly Haven"
+      "alterado": "versão 2K (2048 x 1024) baixada pela API oficial da Poly Haven"
     },
     {
       "id": "polyhaven/cayley_interior",
@@ -180,7 +180,7 @@
           "bytes": 6693660
         }
       ],
-      "alterado": "sem alteração; versão 2K (2048 x 1024) baixada pela API oficial da Poly Haven"
+      "alterado": "versão 2K (2048 x 1024) baixada pela API oficial da Poly Haven"
     },
     {
       "id": "polyhaven/lebombo",
@@ -200,7 +200,7 @@
           "bytes": 6010815
         }
       ],
-      "alterado": "sem alteração; versão 2K (2048 x 1024) baixada pela API oficial da Poly Haven"
+      "alterado": "versão 2K (2048 x 1024) baixada pela API oficial da Poly Haven"
     },
     {
       "id": "polyhaven/artist_workshop",
@@ -220,7 +220,7 @@
           "bytes": 6756758
         }
       ],
-      "alterado": "sem alteração; versão 2K (2048 x 1024) baixada pela API oficial da Poly Haven"
+      "alterado": "versão 2K (2048 x 1024) baixada pela API oficial da Poly Haven"
     },
     {
       "id": "polyhaven/veranda",
@@ -240,7 +240,7 @@
           "bytes": 6783845
         }
       ],
-      "alterado": "sem alteração; versão 2K (2048 x 1024) baixada pela API oficial da Poly Haven"
+      "alterado": "versão 2K (2048 x 1024) baixada pela API oficial da Poly Haven"
     },
     {
       "id": "polyhaven/plywood",
@@ -268,21 +268,21 @@
         {
           "caminho": "materiais/polyhaven-plywood/relevo.jpg",
           "papel": "relevo",
-          "sha256": "f02cb481541b319eb43f7015b5f94ff2887a3f6584e1d1d7f77f990dd723a049",
-          "bytes": 398702
+          "sha256": "1b350e8b35cdedc5e65ca8dd2da83a530672b5f4bf37db06710e40391ab2437e",
+          "bytes": 1688304
         },
         {
           "caminho": "materiais/polyhaven-plywood/rugosidade.jpg",
           "papel": "rugosidade",
-          "sha256": "0653afb3073c2146ee6a16a82e36bd10326fdb28341b2c14ddcd908ca258c371",
-          "bytes": 302798
+          "sha256": "d25fc15d77f4ed145b1cfe39bb7f0d916a1e8d5038b0b09a8a9d5ae7d4edc705",
+          "bytes": 1565342
         }
       ],
       "tamanho_mm": [
         500.0,
         500.0
       ],
-      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90; relevo e rugosidade reduzidos para 1024 px antes da curadoria"
+      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90"
     },
     {
       "id": "polyhaven/wood_table_001",
@@ -310,21 +310,21 @@
         {
           "caminho": "materiais/polyhaven-wood_table_001/relevo.jpg",
           "papel": "relevo",
-          "sha256": "9683b2b7f27c6c9dd7434e3bd17d6d6f1fb942d9d25b37a32f9382f667743c0d",
-          "bytes": 172580
+          "sha256": "76edeaa399db94acdaea3065589ea28fca0c7f03932896819e1c73644a2a1608",
+          "bytes": 782172
         },
         {
           "caminho": "materiais/polyhaven-wood_table_001/rugosidade.jpg",
           "papel": "rugosidade",
-          "sha256": "c69ec4ccadb8787134aa352e7e73029890d85964261df473f157da11efa633c7",
-          "bytes": 278948
+          "sha256": "f61ddd9408d52e1b4817ad9396e9a5d3cc36e87e3c7c6de0c2946a110dc23436",
+          "bytes": 1122242
         }
       ],
       "tamanho_mm": [
         1500.0,
         1500.0
       ],
-      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90; relevo e rugosidade reduzidos para 1024 px antes da curadoria"
+      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90"
     },
     {
       "id": "polyhaven/oak_veneer_01",
@@ -352,21 +352,21 @@
         {
           "caminho": "materiais/polyhaven-oak_veneer_01/relevo.jpg",
           "papel": "relevo",
-          "sha256": "9ba57d1b79fddea8c64da12c02f30f9c54d4e9b28a684f6b3f64473633ea99c6",
-          "bytes": 262808
+          "sha256": "22d3a50a561e59dfafa1bbcb13b7a24c3826610c652e5587663b22ac78fd76a0",
+          "bytes": 1337728
         },
         {
           "caminho": "materiais/polyhaven-oak_veneer_01/rugosidade.jpg",
           "papel": "rugosidade",
-          "sha256": "0f39a6d9b0ec441a9439407e80776d259a2816ac9d8537f8c9820d43b3d83770",
-          "bytes": 391233
+          "sha256": "ac3685190fcffb8c31332015c794fd6449c02ceffeb795d906b4cce729d81a2a",
+          "bytes": 2002146
         }
       ],
       "tamanho_mm": [
         1830.0,
         1830.0
       ],
-      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90; relevo e rugosidade reduzidos para 1024 px antes da curadoria"
+      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90"
     },
     {
       "id": "polyhaven/dark_wood",
@@ -394,21 +394,21 @@
         {
           "caminho": "materiais/polyhaven-dark_wood/relevo.jpg",
           "papel": "relevo",
-          "sha256": "332aa5fbc0391ef9bd28d25e21fa3f76992f24ff6a6e5ad5d8002636cf10f9e8",
-          "bytes": 177050
+          "sha256": "150699d1a1241023a3f37a9272356291d127e54d291b21d93029c4a35fa29c94",
+          "bytes": 842635
         },
         {
           "caminho": "materiais/polyhaven-dark_wood/rugosidade.jpg",
           "papel": "rugosidade",
-          "sha256": "f5d6eaea55fd5a4b7fa14e9d35ca21ecfd98ad1ac806b5dc67f3ad841c100cfb",
-          "bytes": 209511
+          "sha256": "75cc7bcfbdbb30b9d0935c70be5acf4aab9b9c6e193358aaf1be9d18c2de240b",
+          "bytes": 869642
         }
       ],
       "tamanho_mm": [
         2000.0,
         2000.0
       ],
-      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90; relevo e rugosidade reduzidos para 1024 px antes da curadoria"
+      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90"
     },
     {
       "id": "polyhaven/kitchen_wood",
@@ -436,21 +436,21 @@
         {
           "caminho": "materiais/polyhaven-kitchen_wood/relevo.jpg",
           "papel": "relevo",
-          "sha256": "c739063fd1fb9943a16b11a8b6cc4ed4d9ad22edb533ae7e3bf09ab738a83279",
-          "bytes": 429216
+          "sha256": "09620a566d61e142614b2177c650be4a1594b6fa90ea8973c3e29d50ae47a1bf",
+          "bytes": 1704439
         },
         {
           "caminho": "materiais/polyhaven-kitchen_wood/rugosidade.jpg",
           "papel": "rugosidade",
-          "sha256": "ef8c633e13ebf3ab9241c36dbb413468bd512ca8826e173b7f30064949568626",
-          "bytes": 417720
+          "sha256": "936430ddf174e03e5ac6763b3858ed31ea5125fa0e1d25bca1f660264dd438a7",
+          "bytes": 1707538
         }
       ],
       "tamanho_mm": [
         600.0,
         600.0
       ],
-      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90; relevo e rugosidade reduzidos para 1024 px antes da curadoria"
+      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90"
     },
     {
       "id": "polyhaven/rosewood_veneer1",
@@ -478,21 +478,21 @@
         {
           "caminho": "materiais/polyhaven-rosewood_veneer1/relevo.jpg",
           "papel": "relevo",
-          "sha256": "187ee5b66265ee61d3e1366b57c49061de678a3472e884f2a82b8813fa36c2e2",
-          "bytes": 138746
+          "sha256": "07e82bc216fe7f7015c96538be2bdb86dcaf764894deb7cf48e1e83f5c9f61a2",
+          "bytes": 765766
         },
         {
           "caminho": "materiais/polyhaven-rosewood_veneer1/rugosidade.jpg",
           "papel": "rugosidade",
-          "sha256": "13cda469491146083f204ec9b17f92f43fc9b70c2ad8f38e7d5eb4713def0547",
-          "bytes": 48248
+          "sha256": "d6a572fd112ab282d63b0c0ccf81a7b812be939088cb4b4909409dd494446bb0",
+          "bytes": 219409
         }
       ],
       "tamanho_mm": [
         2430.0,
         2430.0
       ],
-      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90; relevo e rugosidade reduzidos para 1024 px antes da curadoria"
+      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90"
     },
     {
       "id": "polyhaven/wood_planks",
@@ -520,21 +520,21 @@
         {
           "caminho": "materiais/polyhaven-wood_planks/relevo.jpg",
           "papel": "relevo",
-          "sha256": "501c884cdf82c072d9632b2c68740df44bc6fc1d0a5f371b329ca971f392a862",
-          "bytes": 391342
+          "sha256": "0824d702168cba0af599d47330d50d561af7189681f0d25227ff6405ac9ba54f",
+          "bytes": 1714580
         },
         {
           "caminho": "materiais/polyhaven-wood_planks/rugosidade.jpg",
           "papel": "rugosidade",
-          "sha256": "c80c5c0791199818531c8513cc926bb8b238020c66cc8ad17ebfcd5cb0a51e2c",
-          "bytes": 80255
+          "sha256": "4ad9ed2304adea63578cce3c89547fa9752560a41b26effa8ff9fb062e13d0cc",
+          "bytes": 324261
         }
       ],
       "tamanho_mm": [
         1500.0,
         1500.0
       ],
-      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90; relevo e rugosidade reduzidos para 1024 px antes da curadoria"
+      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90"
     },
     {
       "id": "polyhaven/laminate_floor_02",
@@ -562,21 +562,21 @@
         {
           "caminho": "materiais/polyhaven-laminate_floor_02/relevo.jpg",
           "papel": "relevo",
-          "sha256": "cd325c5f835c12868e933492b4fb530e464b0290a3531ef7caf38500aa55d74e",
-          "bytes": 281443
+          "sha256": "9ed79aff9fa5770c11577db41a5881d073ee12ff25ee173a80e1e6999ccd0cda",
+          "bytes": 1384590
         },
         {
           "caminho": "materiais/polyhaven-laminate_floor_02/rugosidade.jpg",
           "papel": "rugosidade",
-          "sha256": "1a2b665500bd4a6075d38ab641857c7259c775898b0639dff7563607639d086a",
-          "bytes": 185867
+          "sha256": "d26b836de326949ed4a632743655687b9420117b0446e194352caf4995ac6614",
+          "bytes": 998719
         }
       ],
       "tamanho_mm": [
         1700.0,
         1700.0
       ],
-      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90; relevo e rugosidade reduzidos para 1024 px antes da curadoria"
+      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90"
     },
     {
       "id": "polyhaven/wood_floor",
@@ -604,21 +604,21 @@
         {
           "caminho": "materiais/polyhaven-wood_floor/relevo.jpg",
           "papel": "relevo",
-          "sha256": "c5fe2b5199a0c88c7af52475d350868bdffdba1b1af6af8e371e74da163d5811",
-          "bytes": 214196
+          "sha256": "3085903d3dd78c595eb1b5b64124ade88b5f6eda74dd3509d3a750b7ee092698",
+          "bytes": 1037866
         },
         {
           "caminho": "materiais/polyhaven-wood_floor/rugosidade.jpg",
           "papel": "rugosidade",
-          "sha256": "da7344d945424a90d1addaf104e282874e41996e56e32411d99098a70dadfc93",
-          "bytes": 183461
+          "sha256": "9e42d1e1a41fac0ada7dc5b022ac0c736a89ac43c3b152a2fb4f05972a88a89b",
+          "bytes": 902225
         }
       ],
       "tamanho_mm": [
         1700.0,
         1700.0
       ],
-      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90; relevo e rugosidade reduzidos para 1024 px antes da curadoria"
+      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90"
     },
     {
       "id": "polyhaven/laminate_floor_03",
@@ -646,21 +646,21 @@
         {
           "caminho": "materiais/polyhaven-laminate_floor_03/relevo.jpg",
           "papel": "relevo",
-          "sha256": "e24a1e9e53abe3650d7c161fef3e4dbab447fdca0c5299d3172024eed804666b",
-          "bytes": 206247
+          "sha256": "1221ab81f55b8ab8b3ee4675ee9175be2890d2689c9b6f9c83cf50f735276061",
+          "bytes": 1074738
         },
         {
           "caminho": "materiais/polyhaven-laminate_floor_03/rugosidade.jpg",
           "papel": "rugosidade",
-          "sha256": "276104542aed7d99584b3fcd97182051430488ccb0d320025b9896bc717a6081",
-          "bytes": 75758
+          "sha256": "92c946855ce77c7bea0cbcb04af0107697ddbd3e12ba96f420bbe5a849e935e4",
+          "bytes": 447345
         }
       ],
       "tamanho_mm": [
         2080.0,
         2080.0
       ],
-      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90; relevo e rugosidade reduzidos para 1024 px antes da curadoria"
+      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90"
     },
     {
       "id": "polyhaven/laminate_floor",
@@ -688,21 +688,21 @@
         {
           "caminho": "materiais/polyhaven-laminate_floor/relevo.jpg",
           "papel": "relevo",
-          "sha256": "1052cf004174032ca1994ef469997a5b07f336a4633b329c06da890b118824f1",
-          "bytes": 185906
+          "sha256": "db2f68a71da94aa2a9d2ea4f2cce84325cbab7a9f911218ea1413c259f6abaf4",
+          "bytes": 961722
         },
         {
           "caminho": "materiais/polyhaven-laminate_floor/rugosidade.jpg",
           "papel": "rugosidade",
-          "sha256": "002ec17558f4248389e093455b72d404ba23862fb6699f8339f77e46bcf034d4",
-          "bytes": 164200
+          "sha256": "b76f4625c098ac2d29b4200ce01e7afa33d882e56c13aedb9321a1be07a03c26",
+          "bytes": 761470
         }
       ],
       "tamanho_mm": [
         2000.0,
         2000.0
       ],
-      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90; relevo e rugosidade reduzidos para 1024 px antes da curadoria"
+      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90"
     },
     {
       "id": "polyhaven/herringbone_parquet",
@@ -730,21 +730,21 @@
         {
           "caminho": "materiais/polyhaven-herringbone_parquet/relevo.jpg",
           "papel": "relevo",
-          "sha256": "b615f11a83398565d6f949001923b077fc0c582ac48876f9999218ba4f503eec",
-          "bytes": 168711
+          "sha256": "5980ef6757d2406ea2255322741134f0e0e9f7ca1b9834214dfd5def47566e0f",
+          "bytes": 847103
         },
         {
           "caminho": "materiais/polyhaven-herringbone_parquet/rugosidade.jpg",
           "papel": "rugosidade",
-          "sha256": "98cb583b08f5b09bf204d36630f7ed9733b2a19df12e3cff2db7539c8a21c6db",
-          "bytes": 165402
+          "sha256": "6ffbd07940e0dc57e0e25321bd4058735c5b5ded6d26a7f895f1f42235d6ff00",
+          "bytes": 817547
         }
       ],
       "tamanho_mm": [
         3400.0,
         3400.0
       ],
-      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90; relevo e rugosidade reduzidos para 1024 px antes da curadoria"
+      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90"
     },
     {
       "id": "polyhaven/plank_flooring_04",
@@ -772,21 +772,21 @@
         {
           "caminho": "materiais/polyhaven-plank_flooring_04/relevo.jpg",
           "papel": "relevo",
-          "sha256": "2c0a3733cff73667ef5502aa5f39a32e945c77e155c53741c2e43872a9d3dd86",
-          "bytes": 96851
+          "sha256": "cd59779b772390dcb74e18a7e75c0a57ab0f0a47f665d28a96a24170b2c4a897",
+          "bytes": 421305
         },
         {
           "caminho": "materiais/polyhaven-plank_flooring_04/rugosidade.jpg",
           "papel": "rugosidade",
-          "sha256": "a5c6f16122d70d62240518fe6173580050021622094caa92d9a49646d93e0027",
-          "bytes": 297947
+          "sha256": "22259824141804403b59d864a5faec8945113c83af739eca36e85e60859c9fa7",
+          "bytes": 1287347
         }
       ],
       "tamanho_mm": [
         2000.0,
         2000.0
       ],
-      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90; relevo e rugosidade reduzidos para 1024 px antes da curadoria"
+      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90"
     },
     {
       "id": "polyhaven/floor_tiles_06",
@@ -814,21 +814,21 @@
         {
           "caminho": "materiais/polyhaven-floor_tiles_06/relevo.jpg",
           "papel": "relevo",
-          "sha256": "7de6fe59b220b3287eff888dedd28300bc8621991e32909e617c0ae63e4d4b65",
-          "bytes": 161668
+          "sha256": "2b7c680c23f291aa2e4ed8bf580de4b64bf7c94a453dab68373d55afaf8e8d82",
+          "bytes": 1054034
         },
         {
           "caminho": "materiais/polyhaven-floor_tiles_06/rugosidade.jpg",
           "papel": "rugosidade",
-          "sha256": "9e732c65c472907743deebc4fe5294d33bad0bd5372eaf0eb8e7793baed39059",
-          "bytes": 71648
+          "sha256": "c6ba2ff49eb56cf85a89efa2177eb4e6189790e8b70e467cd1b31fdc1d90a5e2",
+          "bytes": 325611
         }
       ],
       "tamanho_mm": [
         3000.0,
         3000.0
       ],
-      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90; relevo e rugosidade reduzidos para 1024 px antes da curadoria"
+      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90"
     },
     {
       "id": "polyhaven/interior_tiles",
@@ -856,21 +856,21 @@
         {
           "caminho": "materiais/polyhaven-interior_tiles/relevo.jpg",
           "papel": "relevo",
-          "sha256": "817c9e398596f7692a85a46fb08bff90fe7ce70e5eec9d83e68804844a53a2aa",
-          "bytes": 191894
+          "sha256": "000df122d4608aac1742182332c74771592266ea5d664d939471aeae5a1b3607",
+          "bytes": 942390
         },
         {
           "caminho": "materiais/polyhaven-interior_tiles/rugosidade.jpg",
           "papel": "rugosidade",
-          "sha256": "f23901fbb5a0ab3f355774b573947e7133ea8b05bcb2a0fd97b0e2c5f147f3d7",
-          "bytes": 169265
+          "sha256": "1c48d83b34919c552fafd222a7b954998eb7712d7a5488d81381ab1e5223131b",
+          "bytes": 794929
         }
       ],
       "tamanho_mm": [
         1900.0,
         1900.0
       ],
-      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90; relevo e rugosidade reduzidos para 1024 px antes da curadoria"
+      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90"
     },
     {
       "id": "polyhaven/long_white_tiles",
@@ -898,21 +898,21 @@
         {
           "caminho": "materiais/polyhaven-long_white_tiles/relevo.jpg",
           "papel": "relevo",
-          "sha256": "06b658b3ed272f25b3781a65fa50cce7de9c4c0295e54af8d7c9e3b11f00df63",
-          "bytes": 450822
+          "sha256": "93c67ab2e796974afdee3b976f55d22f6b3aeb5a75c8bb22ea9801be71b684bb",
+          "bytes": 1572891
         },
         {
           "caminho": "materiais/polyhaven-long_white_tiles/rugosidade.jpg",
           "papel": "rugosidade",
-          "sha256": "d74c19050db0623d2c1859a4413380a10595026be92c252aeba946bddb286363",
-          "bytes": 164473
+          "sha256": "d331a3b99d8acd593e02ce222df36670928815ddbdc7e4019072d53b79c2ca4b",
+          "bytes": 697022
         }
       ],
       "tamanho_mm": [
         1270.0,
         1270.0
       ],
-      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90; relevo e rugosidade reduzidos para 1024 px antes da curadoria"
+      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90"
     },
     {
       "id": "polyhaven/slab_tiles",
@@ -940,21 +940,21 @@
         {
           "caminho": "materiais/polyhaven-slab_tiles/relevo.jpg",
           "papel": "relevo",
-          "sha256": "a8ef428f0002e87bc3ad8fed94ec7ea7d45aab4933a3c3fdcbb8250629ac25ee",
-          "bytes": 253603
+          "sha256": "b73efbe27cb412c8c33a9c1dee3c7fa0296bbf74b3d4389812b6dc65d2b3bef2",
+          "bytes": 1266871
         },
         {
           "caminho": "materiais/polyhaven-slab_tiles/rugosidade.jpg",
           "papel": "rugosidade",
-          "sha256": "66646dd61932a5c732432c4ac7aff41ca0140003292b4f67654b03a3e31c8878",
-          "bytes": 216947
+          "sha256": "422c10462b4f63b335b3bb9247c35ea0304732a784d290a5dacfdea31e808f8b",
+          "bytes": 1203931
         }
       ],
       "tamanho_mm": [
         2370.0,
         2370.0
       ],
-      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90; relevo e rugosidade reduzidos para 1024 px antes da curadoria"
+      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90"
     },
     {
       "id": "polyhaven/marble_01",
@@ -982,21 +982,21 @@
         {
           "caminho": "materiais/polyhaven-marble_01/relevo.jpg",
           "papel": "relevo",
-          "sha256": "1c0d236788e354b71847e5ed57950ffa4fb8c33041eb4e3fe529321f0fc13750",
-          "bytes": 115002
+          "sha256": "82c5d1ba595367071736b7255437802bcc56479af2489beb31d3c3bed558b4b6",
+          "bytes": 410600
         },
         {
           "caminho": "materiais/polyhaven-marble_01/rugosidade.jpg",
           "papel": "rugosidade",
-          "sha256": "85a6c23328dd4ee2718c72777fba85c582c6768d1a5d46ce1037072b08baf5f3",
-          "bytes": 61945
+          "sha256": "0a72220ed9a5c7495cb24f8600813e63263f2c9c9f7c73cdb0925cb23cfedcdb",
+          "bytes": 194179
         }
       ],
       "tamanho_mm": [
         1500.0,
         1500.0
       ],
-      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90; relevo e rugosidade reduzidos para 1024 px antes da curadoria"
+      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90"
     },
     {
       "id": "polyhaven/granite_tile",
@@ -1024,21 +1024,21 @@
         {
           "caminho": "materiais/polyhaven-granite_tile/relevo.jpg",
           "papel": "relevo",
-          "sha256": "9d58054f2dda683b81d9cbce0fd413756517e4a986327a241eacf27b7b00f918",
-          "bytes": 335949
+          "sha256": "76b0836e0eb34e9b7f6a1a8995e61c5bdf89edc8fec7075151450db326cecb71",
+          "bytes": 1420638
         },
         {
           "caminho": "materiais/polyhaven-granite_tile/rugosidade.jpg",
           "papel": "rugosidade",
-          "sha256": "28610ee603397f74e5a68c1fd359d1e4666d6f39c1028d679c22fd7e5fd1f441",
-          "bytes": 276680
+          "sha256": "4dab6f15b47881bd1e7979fc99d595053972621dc80b2a83b9c4c2265f1de2f3",
+          "bytes": 1143126
         }
       ],
       "tamanho_mm": [
         2300.0,
         2300.0
       ],
-      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90; relevo e rugosidade reduzidos para 1024 px antes da curadoria"
+      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90"
     },
     {
       "id": "polyhaven/plastered_wall",
@@ -1066,21 +1066,21 @@
         {
           "caminho": "materiais/polyhaven-plastered_wall/relevo.jpg",
           "papel": "relevo",
-          "sha256": "88a2f5813a812076e47cb1d8098c4217900668d225aa4c2618250199ce7259f0",
-          "bytes": 957822
+          "sha256": "7f5bf09526608f2e57eef6b5cb0c09946a1a9369053757e82c3549c8ed9e9b9f",
+          "bytes": 3259166
         },
         {
           "caminho": "materiais/polyhaven-plastered_wall/rugosidade.jpg",
           "papel": "rugosidade",
-          "sha256": "67758489496bbf4ecb2596c207fcd9cdbb8a21af2012d7e584c6f1b2c78d7f82",
-          "bytes": 105919
+          "sha256": "3403b95a2beeb91441c2b77231109e0cbf6e1b0b32d2bbffa9aee3b7bdd6d846",
+          "bytes": 426175
         }
       ],
       "tamanho_mm": [
         2000.0,
         2000.0
       ],
-      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90; relevo e rugosidade reduzidos para 1024 px antes da curadoria"
+      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90"
     },
     {
       "id": "polyhaven/plastered_wall_04",
@@ -1108,21 +1108,21 @@
         {
           "caminho": "materiais/polyhaven-plastered_wall_04/relevo.jpg",
           "papel": "relevo",
-          "sha256": "24cdeee6a20d7dd4feacf6c67651274163016cafd70dfa10fac8f81ab4541c8e",
-          "bytes": 201525
+          "sha256": "1ccfb5a33d481f4b1d65ac404eac49c5e6eaac3bedff2a71b4736396afd462bd",
+          "bytes": 932715
         },
         {
           "caminho": "materiais/polyhaven-plastered_wall_04/rugosidade.jpg",
           "papel": "rugosidade",
-          "sha256": "6051a1586400c9a0b16ec76b97b55c3770cd5875a4b090be0aca102bf2917665",
-          "bytes": 39206
+          "sha256": "52020e585e8a7672dd2fed8b8574eafbad934f7a4d04ef084fae1e891fd94217",
+          "bytes": 206331
         }
       ],
       "tamanho_mm": [
         3200.0,
         3200.0
       ],
-      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90; relevo e rugosidade reduzidos para 1024 px antes da curadoria"
+      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90"
     },
     {
       "id": "polyhaven/plastered_wall_03",
@@ -1150,21 +1150,21 @@
         {
           "caminho": "materiais/polyhaven-plastered_wall_03/relevo.jpg",
           "papel": "relevo",
-          "sha256": "7ec78739519b6168d3454cb8ea00aba9211ef6800f4bd4caae68dad8502f47db",
-          "bytes": 265246
+          "sha256": "f4d2dc5475277479af33323cc0467e04962e5669c080a90d60ff820a89e3a555",
+          "bytes": 1258331
         },
         {
           "caminho": "materiais/polyhaven-plastered_wall_03/rugosidade.jpg",
           "papel": "rugosidade",
-          "sha256": "19f0c547202c229e3fced97456ebeef01c805f954dc3bf1266e44473cf7cec5b",
-          "bytes": 66950
+          "sha256": "ccd32c566bdcebc4951f5de9970514d38da0a4f14d96a1434726facb1ca3b927",
+          "bytes": 295858
         }
       ],
       "tamanho_mm": [
         4000.0,
         4000.0
       ],
-      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90; relevo e rugosidade reduzidos para 1024 px antes da curadoria"
+      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90"
     },
     {
       "id": "polyhaven/painted_concrete",
@@ -1192,21 +1192,21 @@
         {
           "caminho": "materiais/polyhaven-painted_concrete/relevo.jpg",
           "papel": "relevo",
-          "sha256": "1a3666dd727ce9ea06b0773a743bb45ba6480aa36eb71e5f6cb8c116626112b9",
-          "bytes": 276097
+          "sha256": "6539352f447a96f913846ecc02a5385bfbc12c50a45657e4bc68c442cb9f4968",
+          "bytes": 1572363
         },
         {
           "caminho": "materiais/polyhaven-painted_concrete/rugosidade.jpg",
           "papel": "rugosidade",
-          "sha256": "c485af00c8218f8b26edc880e39ad2543f614855162e285cb5e6edb89ab586cf",
-          "bytes": 109745
+          "sha256": "2fd7f4e496f772e100f8d4d010b3c28a7c41f2322750eb72827786f4a560f74c",
+          "bytes": 585297
         }
       ],
       "tamanho_mm": [
         2000.0,
         2000.0
       ],
-      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90; relevo e rugosidade reduzidos para 1024 px antes da curadoria"
+      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90"
     },
     {
       "id": "polyhaven/concrete_layers_02",
@@ -1234,21 +1234,21 @@
         {
           "caminho": "materiais/polyhaven-concrete_layers_02/relevo.jpg",
           "papel": "relevo",
-          "sha256": "cffc019da20e43c93c407019c4a9157c39c53ccb8d4cdc3bd66faca2d40f8d59",
-          "bytes": 482165
+          "sha256": "1b3315ca10d3a469728086c1c8301f4a4791add21e62e9e9588edb355326465f",
+          "bytes": 2132422
         },
         {
           "caminho": "materiais/polyhaven-concrete_layers_02/rugosidade.jpg",
           "papel": "rugosidade",
-          "sha256": "a98c05eb0045457dcfac8768df2cc722b790f1c9f7cf6b1f6fdfd310c180e11c",
-          "bytes": 126879
+          "sha256": "e8e409ee5ad74dc9d0a16ec9e778ba443ed232393b40f0ccbda2ef3cd179d806",
+          "bytes": 574015
         }
       ],
       "tamanho_mm": [
         2000.0,
         2000.0
       ],
-      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90; relevo e rugosidade reduzidos para 1024 px antes da curadoria"
+      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90"
     },
     {
       "id": "polyhaven/rough_concrete",
@@ -1276,21 +1276,21 @@
         {
           "caminho": "materiais/polyhaven-rough_concrete/relevo.jpg",
           "papel": "relevo",
-          "sha256": "c7f68cc061308704bc635f08fb79922332202be5756d07dcbed07f4a1459e0d0",
-          "bytes": 1463617
+          "sha256": "735cef905e8de665794fcdcf5912bcadd92bc92a0928a0c3f54b997d401cb172",
+          "bytes": 4247900
         },
         {
           "caminho": "materiais/polyhaven-rough_concrete/rugosidade.jpg",
           "papel": "rugosidade",
-          "sha256": "20c0ea377829269fa5018e78d59a3b2b021ca3844e80b511f61c6478307ff3f7",
-          "bytes": 197994
+          "sha256": "062aa0899f892ac4444ae68cce323f259ab3a8e1b52f8f18c9621b3ad73e8af8",
+          "bytes": 846322
         }
       ],
       "tamanho_mm": [
         1230.0,
         1230.0
       ],
-      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90; relevo e rugosidade reduzidos para 1024 px antes da curadoria"
+      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90"
     },
     {
       "id": "polyhaven/red_brick",
@@ -1318,21 +1318,21 @@
         {
           "caminho": "materiais/polyhaven-red_brick/relevo.jpg",
           "papel": "relevo",
-          "sha256": "c2737d2fd3ccf4926de32e769546f806c4e19e716f7c2a5c551aea9cc0e654f3",
-          "bytes": 906213
+          "sha256": "26acd2ba95a7b89bd7e7d7f07928170e11b9eab3d93ed7362ecb99f79c3ff58b",
+          "bytes": 3105948
         },
         {
           "caminho": "materiais/polyhaven-red_brick/rugosidade.jpg",
           "papel": "rugosidade",
-          "sha256": "6ac6dcd7a07b91ac88c7e06a0edfd5b3de68abcb54ea50cb9cb847aae88edecc",
-          "bytes": 48994
+          "sha256": "e66a27ca2eb145b47d05c00ad5e0a781e661b75ae8775c8dc42d9f0d62dc65a7",
+          "bytes": 149615
         }
       ],
       "tamanho_mm": [
         1400.0,
         1400.0
       ],
-      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90; relevo e rugosidade reduzidos para 1024 px antes da curadoria"
+      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90"
     },
     {
       "id": "polyhaven/fabric_pattern_07",
@@ -1360,21 +1360,21 @@
         {
           "caminho": "materiais/polyhaven-fabric_pattern_07/relevo.jpg",
           "papel": "relevo",
-          "sha256": "1c23545e395a67485397460a94fd44626cec2fff86102e16edb857f7b013a85d",
-          "bytes": 866827
+          "sha256": "7129c39675b5c60c3e78bf3e066386a52c5b7cd3371b9f2df943f835c78afede",
+          "bytes": 2671201
         },
         {
           "caminho": "materiais/polyhaven-fabric_pattern_07/rugosidade.jpg",
           "papel": "rugosidade",
-          "sha256": "71cdfe748fe90f78f1c5993ac5bf91c330f26767eb89b645b579594c8245f4ec",
-          "bytes": 404956
+          "sha256": "19e7c4ecb6dfea0c82a74710c07d68697bb952ea8fd5aff862d384b6dc4672f4",
+          "bytes": 1297498
         }
       ],
       "tamanho_mm": [
         400.0,
         400.0
       ],
-      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90; relevo e rugosidade reduzidos para 1024 px antes da curadoria"
+      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90"
     },
     {
       "id": "polyhaven/fabric_pattern_05",
@@ -1402,21 +1402,21 @@
         {
           "caminho": "materiais/polyhaven-fabric_pattern_05/relevo.jpg",
           "papel": "relevo",
-          "sha256": "e4dac22d2ed8d3f8bb2cb0a32278c9b8d7194df891ba4ac8184f4035ffd0828a",
-          "bytes": 953495
+          "sha256": "6801da10a524aa10b0e5978ee8a5df078ebe346758c23c748c761f1064bbd3f1",
+          "bytes": 3053969
         },
         {
           "caminho": "materiais/polyhaven-fabric_pattern_05/rugosidade.jpg",
           "papel": "rugosidade",
-          "sha256": "8b714020b24e1d39564d18e43c08c01960c3bdbed730e3c9f64d7d3b1d25a477",
-          "bytes": 355265
+          "sha256": "a40444516f66aca14b42daf266f06e65f6b6693c662dfa95bfa5cb3aaf38e261",
+          "bytes": 1409577
         }
       ],
       "tamanho_mm": [
         500.0,
         500.0
       ],
-      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90; relevo e rugosidade reduzidos para 1024 px antes da curadoria"
+      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90"
     },
     {
       "id": "polyhaven/leather_red_02",
@@ -1444,21 +1444,21 @@
         {
           "caminho": "materiais/polyhaven-leather_red_02/relevo.jpg",
           "papel": "relevo",
-          "sha256": "790d39bb59e3bbeb8b74f9d7651f7cf1f5f4f40d8fc0634ad264134a884490d5",
-          "bytes": 933561
+          "sha256": "cd8d44d9573224f1537d64bc24b0818e08a5663db74d35e752657566c69851ee",
+          "bytes": 3157054
         },
         {
           "caminho": "materiais/polyhaven-leather_red_02/rugosidade.jpg",
           "papel": "rugosidade",
-          "sha256": "39dc44e2588d0e0550f537890f12504e528eab90b312b9c8a4d256db7f7de4ba",
-          "bytes": 422996
+          "sha256": "90b6d50cc0d2f3f4f72068837deb5da73f325e9446e0931e3f44a4cf54830c77",
+          "bytes": 1702667
         }
       ],
       "tamanho_mm": [
         600.0,
         600.0
       ],
-      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90; relevo e rugosidade reduzidos para 1024 px antes da curadoria"
+      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90"
     },
     {
       "id": "polyhaven/brown_leather",
@@ -1486,21 +1486,21 @@
         {
           "caminho": "materiais/polyhaven-brown_leather/relevo.jpg",
           "papel": "relevo",
-          "sha256": "223da441fb0137f5287c973566a688ca7179a2106caa92ae894eff4376d3c7b7",
-          "bytes": 891540
+          "sha256": "e5d05782b3b61f0e4d312cd9d9b91d397e5b7869bffc2c3ab2f48caed86fe048",
+          "bytes": 3135300
         },
         {
           "caminho": "materiais/polyhaven-brown_leather/rugosidade.jpg",
           "papel": "rugosidade",
-          "sha256": "716cea8b3f25a179760d00393a0b448d16b7ffdf74909d4df0e4dc20433fd811",
-          "bytes": 614973
+          "sha256": "a16f65b39cc19002ebc3b3dde965ac2b4f3336caa9f97a2f97cf77152bcea721",
+          "bytes": 2314333
         }
       ],
       "tamanho_mm": [
         400.0,
         400.0
       ],
-      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90; relevo e rugosidade reduzidos para 1024 px antes da curadoria"
+      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90"
     },
     {
       "id": "polyhaven/leather_white",
@@ -1528,21 +1528,21 @@
         {
           "caminho": "materiais/polyhaven-leather_white/relevo.jpg",
           "papel": "relevo",
-          "sha256": "96acace972ce456fd61a49aa23d7d35c623087d68a87990813d35523dd0ac70a",
-          "bytes": 409549
+          "sha256": "98ab08b83c1d28e87d95ec58d7ebf70bd876357ffdc86070c130f8c7ebcfb102",
+          "bytes": 1940010
         },
         {
           "caminho": "materiais/polyhaven-leather_white/rugosidade.jpg",
           "papel": "rugosidade",
-          "sha256": "e5f860305c1d2242f1628ddab90d6512d2d1a012bc04936630e9b8773c159748",
-          "bytes": 269463
+          "sha256": "d50c188a3972c791fa9e208f8fa2909072b9270e3888467cefacebc572510971",
+          "bytes": 1463123
         }
       ],
       "tamanho_mm": [
         300.0,
         300.0
       ],
-      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90; relevo e rugosidade reduzidos para 1024 px antes da curadoria"
+      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90"
     },
     {
       "id": "polyhaven/denim_fabric",
@@ -1570,21 +1570,21 @@
         {
           "caminho": "materiais/polyhaven-denim_fabric/relevo.jpg",
           "papel": "relevo",
-          "sha256": "4d99eb06538cba9039fc571ea1591cf933aa975c9785e2b9e9e5d3ee737368d0",
-          "bytes": 494020
+          "sha256": "4faf460675c99f8b971c8d4263e0f74c0d97cacf579cae537377a1800fa4b0e4",
+          "bytes": 2171896
         },
         {
           "caminho": "materiais/polyhaven-denim_fabric/rugosidade.jpg",
           "papel": "rugosidade",
-          "sha256": "d0dce65af3291676892fde4596163c884d31a8b991e79b52e21b636611dcfa44",
-          "bytes": 390658
+          "sha256": "2992dd2972733ee24e84b31b8fe91cc388ac84fbfdbce066dc8aa96fce65b7e7",
+          "bytes": 1737930
         }
       ],
       "tamanho_mm": [
         100.0,
         100.0
       ],
-      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90; relevo e rugosidade reduzidos para 1024 px antes da curadoria"
+      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90"
     },
     {
       "id": "polyhaven/velour_velvet",
@@ -1612,21 +1612,21 @@
         {
           "caminho": "materiais/polyhaven-velour_velvet/relevo.jpg",
           "papel": "relevo",
-          "sha256": "3a1cb6602d1523df436f10b727a60e5a36c5785ae28acbfbc8371136ccf6c987",
-          "bytes": 453782
+          "sha256": "6415a0591949aa051cff2e474a27db280372899a2df5998103830f00c6b2f724",
+          "bytes": 1621655
         },
         {
           "caminho": "materiais/polyhaven-velour_velvet/rugosidade.jpg",
           "papel": "rugosidade",
-          "sha256": "111f66d6345cec29e3292ffdd19b3d1ceb32fa13bc11e354e76837fc222304da",
-          "bytes": 473083
+          "sha256": "b2501a8aa5ef886af2b9e867e66d7f187d3c051e8a0a630e530dfb7ee74a419c",
+          "bytes": 1987364
         }
       ],
       "tamanho_mm": [
         284.2,
         273.5
       ],
-      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90; relevo e rugosidade reduzidos para 1024 px antes da curadoria"
+      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90"
     },
     {
       "id": "polyhaven/rough_linen",
@@ -1654,21 +1654,21 @@
         {
           "caminho": "materiais/polyhaven-rough_linen/relevo.jpg",
           "papel": "relevo",
-          "sha256": "e8f579eaddd0420d37e3cdbfa2f2cd8925698c367f24667d4430874c37357a14",
-          "bytes": 746417
+          "sha256": "c86fa9ad01424f20d798d1336bc87607940e2c1cc34e5683d9cd6f476971dbe9",
+          "bytes": 2693771
         },
         {
           "caminho": "materiais/polyhaven-rough_linen/rugosidade.jpg",
           "papel": "rugosidade",
-          "sha256": "3fefc5ce77d00ef4f31adb845838b823b4978e9a31a05b3619022844171d7939",
-          "bytes": 538786
+          "sha256": "d74d3877235d6e597e80e91b4f921c00ee18a3c2e91d46a3a48dd513ec2481cb",
+          "bytes": 2327690
         }
       ],
       "tamanho_mm": [
         270.7,
         271.3
       ],
-      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90; relevo e rugosidade reduzidos para 1024 px antes da curadoria"
+      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90"
     },
     {
       "id": "polyhaven/metal_plate_02",
@@ -1696,21 +1696,21 @@
         {
           "caminho": "materiais/polyhaven-metal_plate_02/relevo.jpg",
           "papel": "relevo",
-          "sha256": "c72214458e40c4993875ea7029a5044c67106e024742bf6a09725b750cc8065e",
-          "bytes": 128318
+          "sha256": "5abe0c81e02643c756db77b08854901d3a5510826ac5317bff521c6338305fb1",
+          "bytes": 404138
         },
         {
           "caminho": "materiais/polyhaven-metal_plate_02/rugosidade.jpg",
           "papel": "rugosidade",
-          "sha256": "1037c9963eedee11433c7b0674bcd80696d5b71f42407018e3e08fb00becc000",
-          "bytes": 438226
+          "sha256": "f7c618e8ad2f096ebba345ada598ec15d6019e97b03e26f635344a66700fddba",
+          "bytes": 1901620
         }
       ],
       "tamanho_mm": [
         2000.0,
         2000.0
       ],
-      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90; relevo e rugosidade reduzidos para 1024 px antes da curadoria"
+      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90"
     },
     {
       "id": "ambientcg/Wood099",
@@ -1738,21 +1738,21 @@
         {
           "caminho": "materiais/ambientcg-wood099/relevo.jpg",
           "papel": "relevo",
-          "sha256": "525b448f0660728d9b8ed52cb77453c8b51152d875a0fe813061373f39dd921f",
-          "bytes": 44572
+          "sha256": "92df1b0fafb19256ba0ce5d67360abb5756410c79bff6987416742dc0043b11b",
+          "bytes": 216887
         },
         {
           "caminho": "materiais/ambientcg-wood099/rugosidade.jpg",
           "papel": "rugosidade",
-          "sha256": "b35a86f0f458a88eb034db9a6dcbc9e757ed93dff05ad134946b945088d6a334",
-          "bytes": 71448
+          "sha256": "767487f9653ed2e89a4a68a086f36e70f868b436b40bfe93b806fb49e481c7f2",
+          "bytes": 271850
         }
       ],
       "tamanho_mm": [
         1000.0,
         1000.0
       ],
-      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90; relevo e rugosidade reduzidos para 1024 px antes da curadoria; tamanho físico estimado pela categoria (a fonte não informa)"
+      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90; tamanho físico estimado pela categoria (a fonte não informa)"
     },
     {
       "id": "ambientcg/Wood098",
@@ -1780,21 +1780,21 @@
         {
           "caminho": "materiais/ambientcg-wood098/relevo.jpg",
           "papel": "relevo",
-          "sha256": "19997637448d6aa41d1b9f37e7fec24a7f1bcc43875e926dec8ce91ac1364b90",
-          "bytes": 68798
+          "sha256": "7b1b259b535e522e7b31e03b384ec0992e8fd95cf6472801f4e9fb71ba847d5f",
+          "bytes": 684989
         },
         {
           "caminho": "materiais/ambientcg-wood098/rugosidade.jpg",
           "papel": "rugosidade",
-          "sha256": "2d715a2ee48d286a054f05c394a3817fcd840a77a7215b261ad18b8213884097",
-          "bytes": 217652
+          "sha256": "d2be204c1c3d1cab76531078e9a200d0aa2f89d01fa65966ec0fcd2cfbd173b9",
+          "bytes": 962227
         }
       ],
       "tamanho_mm": [
         1000.0,
         1000.0
       ],
-      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90; relevo e rugosidade reduzidos para 1024 px antes da curadoria; tamanho físico estimado pela categoria (a fonte não informa)"
+      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90; tamanho físico estimado pela categoria (a fonte não informa)"
     },
     {
       "id": "ambientcg/Wood097",
@@ -1822,21 +1822,21 @@
         {
           "caminho": "materiais/ambientcg-wood097/relevo.jpg",
           "papel": "relevo",
-          "sha256": "bce0ce12f8f6d50b72e45aa5fde1d136cc12d98ab753660e3b05040001fab485",
-          "bytes": 99769
+          "sha256": "c204e564a235b00b43e22cf0d2f0fdfb4b87a5b6738d5340a5c8e02a42d7b114",
+          "bytes": 640896
         },
         {
           "caminho": "materiais/ambientcg-wood097/rugosidade.jpg",
           "papel": "rugosidade",
-          "sha256": "0ee9dbd89fc93313dc14866153c5660d5703874c86e7b9f7990fc0a880154a28",
-          "bytes": 116603
+          "sha256": "87067807fb7349ceda21baa771d8355a2d4e6dbeb4d9d7e7475942caa25ff3c6",
+          "bytes": 509938
         }
       ],
       "tamanho_mm": [
         1000.0,
         1000.0
       ],
-      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90; relevo e rugosidade reduzidos para 1024 px antes da curadoria; tamanho físico estimado pela categoria (a fonte não informa)"
+      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90; tamanho físico estimado pela categoria (a fonte não informa)"
     },
     {
       "id": "ambientcg/Wood096",
@@ -1864,21 +1864,21 @@
         {
           "caminho": "materiais/ambientcg-wood096/relevo.jpg",
           "papel": "relevo",
-          "sha256": "45d04cbe7c5bdc160f259b564eaf356af0bb5890a0c0278f9b9a66e09ba71c88",
-          "bytes": 205956
+          "sha256": "0725290fa6c53d8f80f3951463699c0c9041de7ff2ac46813d063a6d0bb1b7ba",
+          "bytes": 1275966
         },
         {
           "caminho": "materiais/ambientcg-wood096/rugosidade.jpg",
           "papel": "rugosidade",
-          "sha256": "e4a5278b9f2b0b93fa703014444a9ad2b552102dde3e16b7bbd74422d94ca1f7",
-          "bytes": 245977
+          "sha256": "ae6c5d7ca692983afc72be5158a7963ba5cd3fc45974978e799967344af9255c",
+          "bytes": 1237378
         }
       ],
       "tamanho_mm": [
         500.0,
         500.0
       ],
-      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90; relevo e rugosidade reduzidos para 1024 px antes da curadoria"
+      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90"
     },
     {
       "id": "ambientcg/Wood095",
@@ -1906,21 +1906,21 @@
         {
           "caminho": "materiais/ambientcg-wood095/relevo.jpg",
           "papel": "relevo",
-          "sha256": "cf9027bc666f50cce5f7ed98d5566ed82888fc06912da99b735e6a0c1ffc01aa",
-          "bytes": 256411
+          "sha256": "8832c22ba874791f7921d92a20fdf59db643ae611cc7edf8c599daf6e686b389",
+          "bytes": 1492993
         },
         {
           "caminho": "materiais/ambientcg-wood095/rugosidade.jpg",
           "papel": "rugosidade",
-          "sha256": "370995178e81e3c4b2a385724229b4169d87a18e98b573603d52c83f90b34ba4",
-          "bytes": 76253
+          "sha256": "fd005fd6e5b65e800c8a877b232391796e4e64c79e3d4d31b388fd58ffdb3c3a",
+          "bytes": 361164
         }
       ],
       "tamanho_mm": [
         1000.0,
         1000.0
       ],
-      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90; relevo e rugosidade reduzidos para 1024 px antes da curadoria; tamanho físico estimado pela categoria (a fonte não informa)"
+      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90; tamanho físico estimado pela categoria (a fonte não informa)"
     },
     {
       "id": "ambientcg/Wood094",
@@ -1948,21 +1948,21 @@
         {
           "caminho": "materiais/ambientcg-wood094/relevo.jpg",
           "papel": "relevo",
-          "sha256": "d4be6d57151b61227db8b9f1a0f7a10030bbbe8c4247bd04b8077f3c9c63d325",
-          "bytes": 90852
+          "sha256": "c580a4cd286b18d05f76ac8a5ca2688feb0a08729bee555327cc8aa0170ff95d",
+          "bytes": 586648
         },
         {
           "caminho": "materiais/ambientcg-wood094/rugosidade.jpg",
           "papel": "rugosidade",
-          "sha256": "f00675d136d33eb9a1cd3cb09993a84fbb0016d9283c2dc741a96fe98acb901d",
-          "bytes": 54567
+          "sha256": "a6db8abb2a831190d8fd0541c628d72f8b39a919acf4f2e6f77db3ecb38d5ace",
+          "bytes": 232146
         }
       ],
       "tamanho_mm": [
         1000.0,
         1000.0
       ],
-      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90; relevo e rugosidade reduzidos para 1024 px antes da curadoria; tamanho físico estimado pela categoria (a fonte não informa)"
+      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90; tamanho físico estimado pela categoria (a fonte não informa)"
     },
     {
       "id": "ambientcg/Wood092",
@@ -1990,21 +1990,21 @@
         {
           "caminho": "materiais/ambientcg-wood092/relevo.jpg",
           "papel": "relevo",
-          "sha256": "8b940bc71daf8205be1e76ff3e5eeece676bc27daf90859220f53e98f1eea05b",
-          "bytes": 206274
+          "sha256": "3ad918c9cde57d7fd85ffe25bdeb2aed59979e058e833b7994b3ca752072855b",
+          "bytes": 1313377
         },
         {
           "caminho": "materiais/ambientcg-wood092/rugosidade.jpg",
           "papel": "rugosidade",
-          "sha256": "094e5c9eb1c6dc6b988e69414dcf0b42fd4332fa858eb0c3aaeed983c6b34ddb",
-          "bytes": 118170
+          "sha256": "f04432b9b81bff0ca901bc86905dbb664bc2d6ac3bce8c6b5577b6ba0a609445",
+          "bytes": 476466
         }
       ],
       "tamanho_mm": [
         800.0,
         800.0
       ],
-      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90; relevo e rugosidade reduzidos para 1024 px antes da curadoria"
+      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90"
     },
     {
       "id": "ambientcg/Wood051",
@@ -2032,21 +2032,21 @@
         {
           "caminho": "materiais/ambientcg-wood051/relevo.jpg",
           "papel": "relevo",
-          "sha256": "92ef9d4d4c75392a4a67d06056b78b6db9d6bec2b3da318fd6c5b426cc5a6f3f",
-          "bytes": 628804
+          "sha256": "82d6a5d2650d0d621170e3a6dfad1924652eeb4d03cd617d36e918b5f6f8cab4",
+          "bytes": 2864234
         },
         {
           "caminho": "materiais/ambientcg-wood051/rugosidade.jpg",
           "papel": "rugosidade",
-          "sha256": "40fca01609ffed96548a1656ca2639d5a7d6e456bb1d640b0f7aa889e495931a",
-          "bytes": 318791
+          "sha256": "293c8509b0d8033dae1caf2fae19e8f4074da675e2dfb6d7d2e35fa1db3f9594",
+          "bytes": 1291994
         }
       ],
       "tamanho_mm": [
         800.0,
         800.0
       ],
-      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90; relevo e rugosidade reduzidos para 1024 px antes da curadoria"
+      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90"
     },
     {
       "id": "ambientcg/Wood049",
@@ -2074,21 +2074,21 @@
         {
           "caminho": "materiais/ambientcg-wood049/relevo.jpg",
           "papel": "relevo",
-          "sha256": "adf6da651eecd3aeb987324ebb1464be6bb813b251512edd99dab4b91071859a",
-          "bytes": 618849
+          "sha256": "f72f1048ba93514c82aeb96a83d1cee91b500b63270f7346d1d9cd7dbd4ebced",
+          "bytes": 2713984
         },
         {
           "caminho": "materiais/ambientcg-wood049/rugosidade.jpg",
           "papel": "rugosidade",
-          "sha256": "634e772e9000167435b332dbbb273ef012057a8273f9264278c6560b41b33c1b",
-          "bytes": 348485
+          "sha256": "70bdc79f190fc2c813ca1f6be582a4d2f887558f95bd1cdfcd2ac161a0fcd6bb",
+          "bytes": 1397665
         }
       ],
       "tamanho_mm": [
         800.0,
         800.0
       ],
-      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90; relevo e rugosidade reduzidos para 1024 px antes da curadoria"
+      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90"
     },
     {
       "id": "ambientcg/Wood066",
@@ -2116,21 +2116,21 @@
         {
           "caminho": "materiais/ambientcg-wood066/relevo.jpg",
           "papel": "relevo",
-          "sha256": "c0ba7717afccb289ea24f2ebf542d68111ec79d0a57cef5d5227efe0ffeb02a1",
-          "bytes": 168244
+          "sha256": "6e6137c86dc08ccdf726df20f9dddf476a9eb0407c547d4503ae3d81078f7fdf",
+          "bytes": 1462944
         },
         {
           "caminho": "materiais/ambientcg-wood066/rugosidade.jpg",
           "papel": "rugosidade",
-          "sha256": "a63d4ca035a9b184bc98d485e7adc39b91865887c92f95ffab0cd38682a84d64",
-          "bytes": 121829
+          "sha256": "f28bf0fa8dfc92ed321d88e0088243cf3844317a30c1100831fac6382b74b473",
+          "bytes": 515653
         }
       ],
       "tamanho_mm": [
         400.0,
         400.0
       ],
-      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90; relevo e rugosidade reduzidos para 1024 px antes da curadoria"
+      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90"
     },
     {
       "id": "ambientcg/PaintedWood008C",
@@ -2158,21 +2158,21 @@
         {
           "caminho": "materiais/ambientcg-paintedwood008c/relevo.jpg",
           "papel": "relevo",
-          "sha256": "cdc163e372933a4449d486830b0746da0c0b7eb21c3068a4e490c1a2560b9c13",
-          "bytes": 771084
+          "sha256": "63150d73335e46f6e74bb8ad106961dd33a1f669e50ced286d1d0de922c1f93b",
+          "bytes": 4135114
         },
         {
           "caminho": "materiais/ambientcg-paintedwood008c/rugosidade.jpg",
           "papel": "rugosidade",
-          "sha256": "b8dc452ca1bfd5ccfa7e671d32874b2c73d11af3468363f9ccd966695690cfae",
-          "bytes": 195844
+          "sha256": "8ab8b92cc0c126babc47ed03217457d11291e0c6d89a694a1eb070e913ae2b50",
+          "bytes": 725805
         }
       ],
       "tamanho_mm": [
         1000.0,
         1000.0
       ],
-      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90; relevo e rugosidade reduzidos para 1024 px antes da curadoria; tamanho físico estimado pela categoria (a fonte não informa)"
+      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90; tamanho físico estimado pela categoria (a fonte não informa)"
     },
     {
       "id": "ambientcg/PaintedWood006C",
@@ -2200,21 +2200,21 @@
         {
           "caminho": "materiais/ambientcg-paintedwood006c/relevo.jpg",
           "papel": "relevo",
-          "sha256": "66fe5fa33ebfa7a5718f2cd66551989bf4b7e6d7923ae2c5081de20675414cfa",
-          "bytes": 732769
+          "sha256": "f00b07074e3c61530f9f093816cfd23cc8443f3c5f0da876bbd2e0d9bdd5f094",
+          "bytes": 3847607
         },
         {
           "caminho": "materiais/ambientcg-paintedwood006c/rugosidade.jpg",
           "papel": "rugosidade",
-          "sha256": "2122e16cf2f854844423d19a90e695a18e5e853dedf8afefd71cd76c10d91475",
-          "bytes": 195569
+          "sha256": "5573aad8d6c47f31c2e67ecf4e2db0bbc189b205722ebcf6193c135a73623217",
+          "bytes": 718340
         }
       ],
       "tamanho_mm": [
         1000.0,
         1000.0
       ],
-      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90; relevo e rugosidade reduzidos para 1024 px antes da curadoria; tamanho físico estimado pela categoria (a fonte não informa)"
+      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90; tamanho físico estimado pela categoria (a fonte não informa)"
     },
     {
       "id": "ambientcg/Chipboard004",
@@ -2242,21 +2242,21 @@
         {
           "caminho": "materiais/ambientcg-chipboard004/relevo.jpg",
           "papel": "relevo",
-          "sha256": "6c90cc86a114592104b672304d129eeb54e63903184a8c148f917398c8d2e30f",
-          "bytes": 962923
+          "sha256": "97f299466fb48e35003fe92ab5be36dce7acd46d3c5ad7474880d7ee483a537a",
+          "bytes": 4940312
         },
         {
           "caminho": "materiais/ambientcg-chipboard004/rugosidade.jpg",
           "papel": "rugosidade",
-          "sha256": "13067103ef69bf9d96f8d9d27aae1e5a0f6787aaa7c405fc441779d6d526a326",
-          "bytes": 270828
+          "sha256": "930a7c5a5b2e9cf4a8a6fd4fb580797c3eacba67b7e5f72a0ab77baf833322ca",
+          "bytes": 725522
         }
       ],
       "tamanho_mm": [
         1000.0,
         1000.0
       ],
-      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90; relevo e rugosidade reduzidos para 1024 px antes da curadoria; tamanho físico estimado pela categoria (a fonte não informa)"
+      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90; tamanho físico estimado pela categoria (a fonte não informa)"
     },
     {
       "id": "ambientcg/Chipboard005",
@@ -2284,21 +2284,21 @@
         {
           "caminho": "materiais/ambientcg-chipboard005/relevo.jpg",
           "papel": "relevo",
-          "sha256": "5f24818eb34132fde7216bb57ec9abcc62999596ae9f0a8da9f53dc0ae21fe9e",
-          "bytes": 909471
+          "sha256": "fc196bd9551d8ba3a5c32e258cc99b1a9aa433e8b44b032133c8d2faf2467abb",
+          "bytes": 4845810
         },
         {
           "caminho": "materiais/ambientcg-chipboard005/rugosidade.jpg",
           "papel": "rugosidade",
-          "sha256": "26e9c920d868175c85c61cad23b79c0cd4d3e5a09a4de58a6c52e60e5ed973e5",
-          "bytes": 248193
+          "sha256": "01303bee0a30b53d069a4e9ea2ea1f13bec46d45993198ec4af610ffdc471901",
+          "bytes": 637634
         }
       ],
       "tamanho_mm": [
         1000.0,
         1000.0
       ],
-      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90; relevo e rugosidade reduzidos para 1024 px antes da curadoria; tamanho físico estimado pela categoria (a fonte não informa)"
+      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90; tamanho físico estimado pela categoria (a fonte não informa)"
     },
     {
       "id": "ambientcg/Cork003",
@@ -2326,21 +2326,21 @@
         {
           "caminho": "materiais/ambientcg-cork003/relevo.jpg",
           "papel": "relevo",
-          "sha256": "f532da38351ecf25da14b100f2f1e866d84604c567830a4b616c72f08e966baf",
-          "bytes": 739019
+          "sha256": "c5d3f8dfd5677f2bd4b7f812fcfca0b3c2d8aa2929d6167127a20b6f42b750d5",
+          "bytes": 3089202
         },
         {
           "caminho": "materiais/ambientcg-cork003/rugosidade.jpg",
           "papel": "rugosidade",
-          "sha256": "ec643f6db36f4dd3530ee44be15747f85a5f023639b8a84c0efbc8ae7de95bfa",
-          "bytes": 150714
+          "sha256": "438bec81ee55072d231f9479cb196ddcdea16946a49bbe0e0d73cd58f0a8dc2a",
+          "bytes": 477162
         }
       ],
       "tamanho_mm": [
         1000.0,
         1000.0
       ],
-      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90; relevo e rugosidade reduzidos para 1024 px antes da curadoria; tamanho físico estimado pela categoria (a fonte não informa)"
+      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90; tamanho físico estimado pela categoria (a fonte não informa)"
     },
     {
       "id": "ambientcg/WoodFloor051",
@@ -2368,21 +2368,21 @@
         {
           "caminho": "materiais/ambientcg-woodfloor051/relevo.jpg",
           "papel": "relevo",
-          "sha256": "fb74d9e983b9a2165371eb24cf147b809eaf99f913a9031a2cf1dee83f653070",
-          "bytes": 239146
+          "sha256": "5858e51cbb9ae9d009d4b7a7a94df2233453d79682d0efc6bdb23b5fc96a4473",
+          "bytes": 1181221
         },
         {
           "caminho": "materiais/ambientcg-woodfloor051/rugosidade.jpg",
           "papel": "rugosidade",
-          "sha256": "ec67e24abe0cdb67322700d0958c8fe567a65398bf5f2369346fefcfbdbe4074",
-          "bytes": 176339
+          "sha256": "35d5dc98046219527b63c019b84b9c5b863c6fc3cd989f4f3dea52f4e3deed46",
+          "bytes": 607264
         }
       ],
       "tamanho_mm": [
         1800.0,
         1800.0
       ],
-      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90; relevo e rugosidade reduzidos para 1024 px antes da curadoria"
+      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90"
     },
     {
       "id": "ambientcg/WoodFloor064",
@@ -2410,21 +2410,21 @@
         {
           "caminho": "materiais/ambientcg-woodfloor064/relevo.jpg",
           "papel": "relevo",
-          "sha256": "9273eb4b814c95807331c656525c664f171d4a6b71f5f14fa18ce6abcb18fc0a",
-          "bytes": 120678
+          "sha256": "9e7859f601f7df5fe34c4e1db8bb661b03abf002a40aea85f2ce1ae0cd1f014a",
+          "bytes": 594817
         },
         {
           "caminho": "materiais/ambientcg-woodfloor064/rugosidade.jpg",
           "papel": "rugosidade",
-          "sha256": "6237ea70d65ee214f26585dfe7e2ecfdefb5f815d41afdbbfff52e6e243046fd",
-          "bytes": 123019
+          "sha256": "a6ce3c351b0cd82cad92f0c1a5b0948ded7b2d7df0a0dcc0051eea14e09dd4b5",
+          "bytes": 458242
         }
       ],
       "tamanho_mm": [
         2000.0,
         2000.0
       ],
-      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90; relevo e rugosidade reduzidos para 1024 px antes da curadoria; tamanho físico estimado pela categoria (a fonte não informa)"
+      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90; tamanho físico estimado pela categoria (a fonte não informa)"
     },
     {
       "id": "ambientcg/WoodFloor070",
@@ -2452,21 +2452,21 @@
         {
           "caminho": "materiais/ambientcg-woodfloor070/relevo.jpg",
           "papel": "relevo",
-          "sha256": "73e4eae62546e780aa047c1c9a1ab8c84d88b8cca63e710e3e274ec3456c6279",
-          "bytes": 66038
+          "sha256": "c6b907d3757d9c076fe656666076c5e6e30c2ab574ff0b04fee4d4efd09ea402",
+          "bytes": 476510
         },
         {
           "caminho": "materiais/ambientcg-woodfloor070/rugosidade.jpg",
           "papel": "rugosidade",
-          "sha256": "f71403f19995638fb5a51d64dfdc3964fc2375f9319aff1624b774640013c0f3",
-          "bytes": 150753
+          "sha256": "702010ddb8bb7b31dce754a482949c2a2f09d49fcdcd7cd8c3909087952c0aaf",
+          "bytes": 707961
         }
       ],
       "tamanho_mm": [
         2000.0,
         2000.0
       ],
-      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90; relevo e rugosidade reduzidos para 1024 px antes da curadoria; tamanho físico estimado pela categoria (a fonte não informa)"
+      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90; tamanho físico estimado pela categoria (a fonte não informa)"
     },
     {
       "id": "ambientcg/WoodFloor043",
@@ -2494,21 +2494,21 @@
         {
           "caminho": "materiais/ambientcg-woodfloor043/relevo.jpg",
           "papel": "relevo",
-          "sha256": "9d400bbc3a7869f87f348d8cde2f40eff9997ea77d3e0ed8a84f5be6d59cef6d",
-          "bytes": 120289
+          "sha256": "7a6da69a2d0ab6e41153f67d8df44d1911ce1400553509c96aeee0fbb603ab99",
+          "bytes": 572430
         },
         {
           "caminho": "materiais/ambientcg-woodfloor043/rugosidade.jpg",
           "papel": "rugosidade",
-          "sha256": "3f60e2e9348d847b73bd632082543b5b1b7e9330546e361bc42fabd466006751",
-          "bytes": 77450
+          "sha256": "08ce39ec85b982bcc43c1b9bdb36360b95d162dfcab828b0208e33b7119f1c49",
+          "bytes": 282217
         }
       ],
       "tamanho_mm": [
         1300.0,
         650.0
       ],
-      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90; relevo e rugosidade reduzidos para 1024 px antes da curadoria"
+      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90"
     },
     {
       "id": "ambientcg/WoodFloor040",
@@ -2536,21 +2536,21 @@
         {
           "caminho": "materiais/ambientcg-woodfloor040/relevo.jpg",
           "papel": "relevo",
-          "sha256": "76b9b920db4346110991a0000def790e26b968b4acd530744f49b1e978e45a23",
-          "bytes": 397719
+          "sha256": "879c13aa722ad47a435ad0074705769bb5b630675f068cd95a6bf9900105cca4",
+          "bytes": 2066716
         },
         {
           "caminho": "materiais/ambientcg-woodfloor040/rugosidade.jpg",
           "papel": "rugosidade",
-          "sha256": "148f7f4c7b8ec22da0e21144aaee18b3f01565c7496b4e4e09465cead64023f4",
-          "bytes": 120860
+          "sha256": "ede8dbca94541be450b727f1f5a5d4c8cfaff4b8c32071c371d09d112523480d",
+          "bytes": 438894
         }
       ],
       "tamanho_mm": [
         1900.0,
         1900.0
       ],
-      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90; relevo e rugosidade reduzidos para 1024 px antes da curadoria"
+      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90"
     },
     {
       "id": "ambientcg/WoodFloor062",
@@ -2578,21 +2578,21 @@
         {
           "caminho": "materiais/ambientcg-woodfloor062/relevo.jpg",
           "papel": "relevo",
-          "sha256": "7e4feb6f13959e77a3037ac824c9ddc55b85afc790d2dfc2931a79844fbb618a",
-          "bytes": 211746
+          "sha256": "14dced3bbc25f8cf69f85f55327cca1b9715acf249103c140e5194dc1ae71da4",
+          "bytes": 1025377
         },
         {
           "caminho": "materiais/ambientcg-woodfloor062/rugosidade.jpg",
           "papel": "rugosidade",
-          "sha256": "2fd6d7c7018d0291fd60edd50df1be89936a07251db7cbaa4ccd20f6bbcb234b",
-          "bytes": 154996
+          "sha256": "5d50a9360543b2b8c84ad99b37719fa0e6c478ba926d2e1621fb9acae5677c32",
+          "bytes": 609365
         }
       ],
       "tamanho_mm": [
         2000.0,
         2000.0
       ],
-      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90; relevo e rugosidade reduzidos para 1024 px antes da curadoria; tamanho físico estimado pela categoria (a fonte não informa)"
+      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90; tamanho físico estimado pela categoria (a fonte não informa)"
     },
     {
       "id": "ambientcg/Tiles143",
@@ -2620,21 +2620,21 @@
         {
           "caminho": "materiais/ambientcg-tiles143/relevo.jpg",
           "papel": "relevo",
-          "sha256": "f06b0e65129f58c625fcdbf64050f53ee7492b7de3e50da8668814296d939a13",
-          "bytes": 84940
+          "sha256": "7a2b3e100c758c49a797a6c368ac1bd2db2219d08b163ab0ee388d39236046a5",
+          "bytes": 482709
         },
         {
           "caminho": "materiais/ambientcg-tiles143/rugosidade.jpg",
           "papel": "rugosidade",
-          "sha256": "7d1aef996cfb723087ac50e4f2a881b33e4332424e8962e739cec7805cdf8b1a",
-          "bytes": 180628
+          "sha256": "05239cdfdfd6302ece5dace209e96b73749860e88a15806466ebb53b9ba5906c",
+          "bytes": 804709
         }
       ],
       "tamanho_mm": [
         2000.0,
         2000.0
       ],
-      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90; relevo e rugosidade reduzidos para 1024 px antes da curadoria"
+      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90"
     },
     {
       "id": "ambientcg/Tiles142",
@@ -2662,21 +2662,21 @@
         {
           "caminho": "materiais/ambientcg-tiles142/relevo.jpg",
           "papel": "relevo",
-          "sha256": "967425f5459528e9bb924bf91741cd576e9dcb1a9a57c5a6ae4ca63c2a54bf0e",
-          "bytes": 83239
+          "sha256": "4c7b7a8eb5121e72cfdce23abf0a6448203d27a7f0ac33a5700f7daf508d5945",
+          "bytes": 480788
         },
         {
           "caminho": "materiais/ambientcg-tiles142/rugosidade.jpg",
           "papel": "rugosidade",
-          "sha256": "789c8ab6706a08bcad1fab2273796990a28511d603c9bd1567d9a9cdc01277ee",
-          "bytes": 179519
+          "sha256": "b26da0bad28c1b35e321063d7b961feca0e7536c806177f56b62a071fcedc80c",
+          "bytes": 793784
         }
       ],
       "tamanho_mm": [
         2000.0,
         2000.0
       ],
-      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90; relevo e rugosidade reduzidos para 1024 px antes da curadoria"
+      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90"
     },
     {
       "id": "ambientcg/Tiles107",
@@ -2704,21 +2704,21 @@
         {
           "caminho": "materiais/ambientcg-tiles107/relevo.jpg",
           "papel": "relevo",
-          "sha256": "0f51948c772ec7dda546dcdd408eb6308bf3c4a438acf880768cab8192869aa9",
-          "bytes": 236704
+          "sha256": "1759fb073d7c1affc9c07867f6e646cfd4b390a244bde84b53368de074751d73",
+          "bytes": 698856
         },
         {
           "caminho": "materiais/ambientcg-tiles107/rugosidade.jpg",
           "papel": "rugosidade",
-          "sha256": "751bb993e5e235d721939be39f746442d2d6b5a77e53ec684305b37de961221b",
-          "bytes": 89508
+          "sha256": "0af2bbf0aa4b52e774190bdb6ad4f2b90b8060673638d32f8634c53b3cf61fc2",
+          "bytes": 239864
         }
       ],
       "tamanho_mm": [
         1000.0,
         1000.0
       ],
-      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90; relevo e rugosidade reduzidos para 1024 px antes da curadoria"
+      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90"
     },
     {
       "id": "ambientcg/Tiles133A",
@@ -2746,21 +2746,21 @@
         {
           "caminho": "materiais/ambientcg-tiles133a/relevo.jpg",
           "papel": "relevo",
-          "sha256": "c03dfdcdc2ebdd55b95dfb2b7b8033cd4f8d755f3e6858fd57bc05ffaeed77e5",
-          "bytes": 420662
+          "sha256": "55467eb0408c2303fe1998e2edc31189567f664463aa148d111bd811b2e798f1",
+          "bytes": 1366206
         },
         {
           "caminho": "materiais/ambientcg-tiles133a/rugosidade.jpg",
           "papel": "rugosidade",
-          "sha256": "533029e29f9479073df44aa99ed77a7c96c315985bf450702f3ec977c38b01e2",
-          "bytes": 199013
+          "sha256": "cecf663fbc8ed657cec23f297e913bf4be957fb97736bafa1491e01cc98f3948",
+          "bytes": 643637
         }
       ],
       "tamanho_mm": [
         2000.0,
         2000.0
       ],
-      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90; relevo e rugosidade reduzidos para 1024 px antes da curadoria; tamanho físico estimado pela categoria (a fonte não informa)"
+      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90; tamanho físico estimado pela categoria (a fonte não informa)"
     },
     {
       "id": "ambientcg/Tiles074",
@@ -2788,21 +2788,21 @@
         {
           "caminho": "materiais/ambientcg-tiles074/relevo.jpg",
           "papel": "relevo",
-          "sha256": "df41e119e90076679b416b6d2b12a1b1aac66af54faad0b0892e2b90d5c42bb7",
-          "bytes": 54441
+          "sha256": "e1335caf9bcf2779d0ca3637459dc7f55167323b64a9350b8f498c779b860f71",
+          "bytes": 209099
         },
         {
           "caminho": "materiais/ambientcg-tiles074/rugosidade.jpg",
           "papel": "rugosidade",
-          "sha256": "ee3413b2429c3887cba0ca09a24b6463a3660db47c824e181a2cf243e604573d",
-          "bytes": 155308
+          "sha256": "a69c0ff3e855a6bec9f67254ebf8cc8e314ef1de6be4697f9828dedc98330a7a",
+          "bytes": 566075
         }
       ],
       "tamanho_mm": [
         2100.0,
         2100.0
       ],
-      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90; relevo e rugosidade reduzidos para 1024 px antes da curadoria"
+      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90"
     },
     {
       "id": "ambientcg/Tiles132A",
@@ -2830,21 +2830,21 @@
         {
           "caminho": "materiais/ambientcg-tiles132a/relevo.jpg",
           "papel": "relevo",
-          "sha256": "77ed75ef6beff43d3c18d28b0f539ab22ce4812b4f772b40039f43ee860acff9",
-          "bytes": 427132
+          "sha256": "82d49460eec0419622a12203dbe8cb416ef3c7f5317e53b75c170899e8410258",
+          "bytes": 1385589
         },
         {
           "caminho": "materiais/ambientcg-tiles132a/rugosidade.jpg",
           "papel": "rugosidade",
-          "sha256": "75d7112247b30f3e99f760367f0ab2e488dbc6932235ab45d93b03131dbd760c",
-          "bytes": 214989
+          "sha256": "d93b8fa033b3bedd0f2e02726c1c539d87f4b8b5e5268a836b65f212517d2db6",
+          "bytes": 712866
         }
       ],
       "tamanho_mm": [
         2000.0,
         2000.0
       ],
-      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90; relevo e rugosidade reduzidos para 1024 px antes da curadoria; tamanho físico estimado pela categoria (a fonte não informa)"
+      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90; tamanho físico estimado pela categoria (a fonte não informa)"
     },
     {
       "id": "ambientcg/Tiles138",
@@ -2872,21 +2872,21 @@
         {
           "caminho": "materiais/ambientcg-tiles138/relevo.jpg",
           "papel": "relevo",
-          "sha256": "09bfe972d9040e674a6f8c70ad6babb0a2ba56e3cd2f493b9b4714055c37ed1e",
-          "bytes": 344500
+          "sha256": "d5769ac5126449beb69f614cf975266ce64c1260ace5828f1a58fa2b23fbb405",
+          "bytes": 1763783
         },
         {
           "caminho": "materiais/ambientcg-tiles138/rugosidade.jpg",
           "papel": "rugosidade",
-          "sha256": "4d638459a29514cdfb78664d8fc740a4a76b02809bacc122ff324c9f84228e77",
-          "bytes": 199950
+          "sha256": "8c0945bac979e252de908e4ef49d66182f23e1396599b116c1ce0e7fd887399a",
+          "bytes": 967284
         }
       ],
       "tamanho_mm": [
         2000.0,
         2000.0
       ],
-      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90; relevo e rugosidade reduzidos para 1024 px antes da curadoria; tamanho físico estimado pela categoria (a fonte não informa)"
+      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90; tamanho físico estimado pela categoria (a fonte não informa)"
     },
     {
       "id": "ambientcg/Carpet016",
@@ -2914,21 +2914,21 @@
         {
           "caminho": "materiais/ambientcg-carpet016/relevo.jpg",
           "papel": "relevo",
-          "sha256": "e58a4d8b51d1948fb66bc0a05c0f8492b26013ceb2d565f568b0c49d3fc2bae2",
-          "bytes": 1352038
+          "sha256": "684a515542f77dd4f839377abb04e00a7eda73095b88fe6ecd59ea782ef2edd3",
+          "bytes": 4813926
         },
         {
           "caminho": "materiais/ambientcg-carpet016/rugosidade.jpg",
           "papel": "rugosidade",
-          "sha256": "464e84840f5cf8f3e87d9e821fadad33262f18fda7783e11885a137dde7c4161",
-          "bytes": 296822
+          "sha256": "303d95943bc51d4bbce7f962f947c12e04dce7348c7d6296fef9a1fbcdb6a3cb",
+          "bytes": 977875
         }
       ],
       "tamanho_mm": [
         1700.0,
         1700.0
       ],
-      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90; relevo e rugosidade reduzidos para 1024 px antes da curadoria"
+      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90"
     },
     {
       "id": "ambientcg/Carpet001",
@@ -2956,21 +2956,21 @@
         {
           "caminho": "materiais/ambientcg-carpet001/relevo.jpg",
           "papel": "relevo",
-          "sha256": "3a7c1496b282dd197e7c6dd3dfa00a6e3f0aff105a9769037ffa5844fbedc07d",
-          "bytes": 1471172
+          "sha256": "277a8afbe391c510cd48f379b854202ea3d6214b3ce66decd33bf23461c67375",
+          "bytes": 4876428
         },
         {
           "caminho": "materiais/ambientcg-carpet001/rugosidade.jpg",
           "papel": "rugosidade",
-          "sha256": "f3eac4a5f3171cffd44130d64228dfd1ca297c0d35b64a18dea8cbb8ab095943",
-          "bytes": 280792
+          "sha256": "8e66d85f65813301443eb2e3b9773c97e091c525a9507af107a8c2a9e8e1b477",
+          "bytes": 936997
         }
       ],
       "tamanho_mm": [
         2000.0,
         2000.0
       ],
-      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90; relevo e rugosidade reduzidos para 1024 px antes da curadoria; tamanho físico estimado pela categoria (a fonte não informa)"
+      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90; tamanho físico estimado pela categoria (a fonte não informa)"
     },
     {
       "id": "ambientcg/Marble012",
@@ -2998,21 +2998,21 @@
         {
           "caminho": "materiais/ambientcg-marble012/relevo.jpg",
           "papel": "relevo",
-          "sha256": "c7cf75a602f8d0ac42156781b06fe466a4f9d7f0fbf1bd61f2b19ee60a5ea687",
-          "bytes": 35391
+          "sha256": "76472ada21edfc451865345622adac8f92fc0413233ff860f78c3c51c1ffa58f",
+          "bytes": 161415
         },
         {
           "caminho": "materiais/ambientcg-marble012/rugosidade.jpg",
           "papel": "rugosidade",
-          "sha256": "9e50e38b0698916ed61ce0155a16568ff60af5e18130eb0cbc6deecb39c9ec56",
-          "bytes": 196229
+          "sha256": "72163ce4c99dc7c254a42ba02934215c7ceb70670734f84abc183847ad286e8b",
+          "bytes": 740704
         }
       ],
       "tamanho_mm": [
         1000.0,
         1000.0
       ],
-      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90; relevo e rugosidade reduzidos para 1024 px antes da curadoria; tamanho físico estimado pela categoria (a fonte não informa)"
+      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90; tamanho físico estimado pela categoria (a fonte não informa)"
     },
     {
       "id": "ambientcg/Marble016",
@@ -3040,21 +3040,21 @@
         {
           "caminho": "materiais/ambientcg-marble016/relevo.jpg",
           "papel": "relevo",
-          "sha256": "91902da7628f6778fa86d1a93122b58586151dd4c153b9df948badeab97b9d75",
-          "bytes": 40024
+          "sha256": "4d5985207a1a8cff88b820a43c6ab8d3e69d9df35ec051dbd864656fdfc82acd",
+          "bytes": 203863
         },
         {
           "caminho": "materiais/ambientcg-marble016/rugosidade.jpg",
           "papel": "rugosidade",
-          "sha256": "d8571b5f45d0f2d0fb33f761048ebb097878829de918d58e861b52f5c7025660",
-          "bytes": 96659
+          "sha256": "5bced12c8610f63773ca5828fc14c99fed304a82173c3d7d1230153f467f4d81",
+          "bytes": 322592
         }
       ],
       "tamanho_mm": [
         1000.0,
         1000.0
       ],
-      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90; relevo e rugosidade reduzidos para 1024 px antes da curadoria; tamanho físico estimado pela categoria (a fonte não informa)"
+      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90; tamanho físico estimado pela categoria (a fonte não informa)"
     },
     {
       "id": "ambientcg/Marble021",
@@ -3082,21 +3082,21 @@
         {
           "caminho": "materiais/ambientcg-marble021/relevo.jpg",
           "papel": "relevo",
-          "sha256": "a607b3dd0011b28cc15aa75cda137c2f94e35c24b4f6de4b8b2d6aefebfbe23c",
-          "bytes": 40081
+          "sha256": "da6b1d8c693d92e0d55e3b105d3645179e5ab4374bb5d7fb896f9d7ad03a4107",
+          "bytes": 204891
         },
         {
           "caminho": "materiais/ambientcg-marble021/rugosidade.jpg",
           "papel": "rugosidade",
-          "sha256": "147b088ca6ecc5de2e66e250005e95d23b77f27ce8ec9aa992139d2d5582228d",
-          "bytes": 101313
+          "sha256": "813302f54f5885f599e5168dba6155e13421b47958eecca4d9eee5b110c54b51",
+          "bytes": 336985
         }
       ],
       "tamanho_mm": [
         1000.0,
         1000.0
       ],
-      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90; relevo e rugosidade reduzidos para 1024 px antes da curadoria; tamanho físico estimado pela categoria (a fonte não informa)"
+      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90; tamanho físico estimado pela categoria (a fonte não informa)"
     },
     {
       "id": "ambientcg/Marble006",
@@ -3124,21 +3124,21 @@
         {
           "caminho": "materiais/ambientcg-marble006/relevo.jpg",
           "papel": "relevo",
-          "sha256": "e456c0f8958af74f5c7d46dbd057056a3947bc19e7e765ddd6cea375a8c2e87d",
-          "bytes": 35541
+          "sha256": "f1240d3a85e1926b67277baa00a7b03578ebed931d98c84f6ff408a28f7d40b1",
+          "bytes": 164108
         },
         {
           "caminho": "materiais/ambientcg-marble006/rugosidade.jpg",
           "papel": "rugosidade",
-          "sha256": "7138faa33d39f428cd32aa588d8bf62c1e72cdfdabe6d046b04de012d9cf03e7",
-          "bytes": 183316
+          "sha256": "3c78c0a8373d99e03c323faff69379b863bfc7dfa5c8ef0cdc7c87d6986f69f9",
+          "bytes": 697460
         }
       ],
       "tamanho_mm": [
         1000.0,
         1000.0
       ],
-      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90; relevo e rugosidade reduzidos para 1024 px antes da curadoria; tamanho físico estimado pela categoria (a fonte não informa)"
+      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90; tamanho físico estimado pela categoria (a fonte não informa)"
     },
     {
       "id": "ambientcg/Marble014",
@@ -3166,21 +3166,21 @@
         {
           "caminho": "materiais/ambientcg-marble014/relevo.jpg",
           "papel": "relevo",
-          "sha256": "75cd8e406d0e80327980fda09760a926734999a1af0b5f84ebbe1c18ddee4f82",
-          "bytes": 35393
+          "sha256": "cac83bf5cb666bd86f30748157289a5ab1b8e6b2606e58f5845599dc3ecbbcbe",
+          "bytes": 161703
         },
         {
           "caminho": "materiais/ambientcg-marble014/rugosidade.jpg",
           "papel": "rugosidade",
-          "sha256": "a5873cb2d35e7ce717754c57b3046f140d0d576149b60f687ba5b508dcc934b6",
-          "bytes": 206360
+          "sha256": "ad0151493b950002b2a445a2db676ddf23fa26ad8a970b58aebd5ec44ad18505",
+          "bytes": 779176
         }
       ],
       "tamanho_mm": [
         1000.0,
         1000.0
       ],
-      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90; relevo e rugosidade reduzidos para 1024 px antes da curadoria; tamanho físico estimado pela categoria (a fonte não informa)"
+      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90; tamanho físico estimado pela categoria (a fonte não informa)"
     },
     {
       "id": "ambientcg/Granite002A",
@@ -3208,21 +3208,21 @@
         {
           "caminho": "materiais/ambientcg-granite002a/relevo.jpg",
           "papel": "relevo",
-          "sha256": "75da458446688ce49705895c8c5b58d92da29370048804a50da1affd8b5f332f",
-          "bytes": 38382
+          "sha256": "89759a10caa9a8362f6ebe66c77d5e920556c1d56ddd3aea390945761484358f",
+          "bytes": 204178
         },
         {
           "caminho": "materiais/ambientcg-granite002a/rugosidade.jpg",
           "papel": "rugosidade",
-          "sha256": "b1c7e84a2c53bbf93ed281df9cecd300641d94b4c6e6114087213bb9efa13bf3",
-          "bytes": 180724
+          "sha256": "b643228523fba8017c72b8b7006ebbd21cd8339e5a4e19a54b716a4957787ba8",
+          "bytes": 568394
         }
       ],
       "tamanho_mm": [
         1000.0,
         1000.0
       ],
-      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90; relevo e rugosidade reduzidos para 1024 px antes da curadoria; tamanho físico estimado pela categoria (a fonte não informa)"
+      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90; tamanho físico estimado pela categoria (a fonte não informa)"
     },
     {
       "id": "ambientcg/Granite001A",
@@ -3250,21 +3250,21 @@
         {
           "caminho": "materiais/ambientcg-granite001a/relevo.jpg",
           "papel": "relevo",
-          "sha256": "9a14eac9bd2e8e8e3da3744f9179950e92382c9a80bb4caa077616400b5bb8b1",
-          "bytes": 37702
+          "sha256": "71028a4902917096e4993f0be27cb33d7705b491b8360de521ee96bea3106b79",
+          "bytes": 214640
         },
         {
           "caminho": "materiais/ambientcg-granite001a/rugosidade.jpg",
           "papel": "rugosidade",
-          "sha256": "725bef0a8f20c65a19bab3bcc1feff7242e4494849959b59ad463efdfe956d32",
-          "bytes": 273677
+          "sha256": "3d111fb8a811c18db6d0ba0c94511a05da09cce0d6a23dec422e1d53e1dc37e5",
+          "bytes": 928887
         }
       ],
       "tamanho_mm": [
         1000.0,
         1000.0
       ],
-      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90; relevo e rugosidade reduzidos para 1024 px antes da curadoria; tamanho físico estimado pela categoria (a fonte não informa)"
+      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90; tamanho físico estimado pela categoria (a fonte não informa)"
     },
     {
       "id": "ambientcg/Granite005A",
@@ -3292,21 +3292,21 @@
         {
           "caminho": "materiais/ambientcg-granite005a/relevo.jpg",
           "papel": "relevo",
-          "sha256": "338ab8b398a075e4de1229aaa4dc02eed41171d96f2c9c5c1bebc275b5828914",
-          "bytes": 37586
+          "sha256": "4aaea4003155f35dd6b32569060f113f93c87806cad9267983af1ac7213a71fe",
+          "bytes": 231981
         },
         {
           "caminho": "materiais/ambientcg-granite005a/rugosidade.jpg",
           "papel": "rugosidade",
-          "sha256": "51cecc610e75b7436cb6d8d1ece8139709e5c63a76f63ac830817bba048c9c4a",
-          "bytes": 236490
+          "sha256": "a14278d1da515e8ffd9b5ddd0dcedfb4c33ab6fcd1d18fa769aee5cfccf56ac5",
+          "bytes": 849953
         }
       ],
       "tamanho_mm": [
         1000.0,
         1000.0
       ],
-      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90; relevo e rugosidade reduzidos para 1024 px antes da curadoria; tamanho físico estimado pela categoria (a fonte não informa)"
+      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90; tamanho físico estimado pela categoria (a fonte não informa)"
     },
     {
       "id": "ambientcg/Terrazzo005",
@@ -3334,21 +3334,21 @@
         {
           "caminho": "materiais/ambientcg-terrazzo005/relevo.jpg",
           "papel": "relevo",
-          "sha256": "4684c16c8208ea299def5b292e503821978975808bd87e790423cf00148fc1a3",
-          "bytes": 481412
+          "sha256": "eed5948a387b70a42389436add5d0fc0f33cb7f74b6d775d7fb00b6c5faed9b4",
+          "bytes": 1935657
         },
         {
           "caminho": "materiais/ambientcg-terrazzo005/rugosidade.jpg",
           "papel": "rugosidade",
-          "sha256": "088b3bcabd292760807dfddaa5266f121b2ad520ab0559cb4c7affc19176a680",
-          "bytes": 181948
+          "sha256": "e71a3101f552b3e78228a9ccaab9a3ebcb325084c5902e5831a68ae1b802f780",
+          "bytes": 665331
         }
       ],
       "tamanho_mm": [
         1000.0,
         1000.0
       ],
-      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90; relevo e rugosidade reduzidos para 1024 px antes da curadoria; tamanho físico estimado pela categoria (a fonte não informa)"
+      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90; tamanho físico estimado pela categoria (a fonte não informa)"
     },
     {
       "id": "ambientcg/Terrazzo004",
@@ -3376,21 +3376,21 @@
         {
           "caminho": "materiais/ambientcg-terrazzo004/relevo.jpg",
           "papel": "relevo",
-          "sha256": "9b06598e09279af485578b38ac25ba4ca2d1045c08318fa3035d03c864bae3e4",
-          "bytes": 459961
+          "sha256": "9cdca5645b6c6b1979e39d6b28211770b4953fac3c16a349b4a9d3eb93bce535",
+          "bytes": 1854933
         },
         {
           "caminho": "materiais/ambientcg-terrazzo004/rugosidade.jpg",
           "papel": "rugosidade",
-          "sha256": "5af07ae4f650c03c7404505eb9cab3c99ba1bf328ae9d98820d65c8a03dc9173",
-          "bytes": 213272
+          "sha256": "5cb557a946a22f3ef22e21a5d2c4134bd8fa42def30dbe29de3cbf20c0e8b04e",
+          "bytes": 822349
         }
       ],
       "tamanho_mm": [
         1000.0,
         1000.0
       ],
-      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90; relevo e rugosidade reduzidos para 1024 px antes da curadoria; tamanho físico estimado pela categoria (a fonte não informa)"
+      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90; tamanho físico estimado pela categoria (a fonte não informa)"
     },
     {
       "id": "ambientcg/Onyx015",
@@ -3418,21 +3418,21 @@
         {
           "caminho": "materiais/ambientcg-onyx015/relevo.jpg",
           "papel": "relevo",
-          "sha256": "f00ea9e19f95edd9e2a2c52893511c32733bb304228ea63b72094b49a764983a",
-          "bytes": 35104
+          "sha256": "0625a59d2c94c65d42a2a51df5d84921bf612887577d62d59926598cf710dfb5",
+          "bytes": 167015
         },
         {
           "caminho": "materiais/ambientcg-onyx015/rugosidade.jpg",
           "papel": "rugosidade",
-          "sha256": "e2c6b34b9251fc9c9aad1d7f19962aea857bb5ced6a3e76334ce0715ea6576d1",
-          "bytes": 65800
+          "sha256": "44489bf329b41b6f820ccc07e48b3532fb98455f3a1c0d42865bc4ee8c72adf5",
+          "bytes": 223346
         }
       ],
       "tamanho_mm": [
         1000.0,
         1000.0
       ],
-      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90; relevo e rugosidade reduzidos para 1024 px antes da curadoria; tamanho físico estimado pela categoria (a fonte não informa)"
+      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90; tamanho físico estimado pela categoria (a fonte não informa)"
     },
     {
       "id": "ambientcg/Travertine009",
@@ -3460,21 +3460,21 @@
         {
           "caminho": "materiais/ambientcg-travertine009/relevo.jpg",
           "papel": "relevo",
-          "sha256": "ecc84521f964a618bcd003f9024aa5c9a3ec60bc5b67c02f9bf7d0c25d924a85",
-          "bytes": 37562
+          "sha256": "5a7ca39f3f8edf81f21278c021a33a6cb06619241837705f942642387d20a981",
+          "bytes": 184997
         },
         {
           "caminho": "materiais/ambientcg-travertine009/rugosidade.jpg",
           "papel": "rugosidade",
-          "sha256": "e98439c627b9618cc979fec5f65f4f97db94692177515737e96008aabfece67c",
-          "bytes": 67689
+          "sha256": "7e0ad5d79ad1435d43b4274d6645719404fcfc306f0409ac625b8dc05ce55afa",
+          "bytes": 263731
         }
       ],
       "tamanho_mm": [
         1200.0,
         1200.0
       ],
-      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90; relevo e rugosidade reduzidos para 1024 px antes da curadoria"
+      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90"
     },
     {
       "id": "ambientcg/Travertine004",
@@ -3502,21 +3502,21 @@
         {
           "caminho": "materiais/ambientcg-travertine004/relevo.jpg",
           "papel": "relevo",
-          "sha256": "c30a710b0c76e1a857ea32bac92681b37813a9fa56a85eff9e731de84ae14287",
-          "bytes": 37660
+          "sha256": "cf7d20da9f21e808607b3574ba49a823a3a7cbc50adbf4adf3d2f756d9e037de",
+          "bytes": 184598
         },
         {
           "caminho": "materiais/ambientcg-travertine004/rugosidade.jpg",
           "papel": "rugosidade",
-          "sha256": "a34523dcd8adfc1819bb13b9a7da368e0c185980dba7014d47e80b5b2fcbb889",
-          "bytes": 47231
+          "sha256": "2700e0f6fe09e968d14f9f3698a0803f7c130335fa9c7385f87263a7f3b3c2ca",
+          "bytes": 188253
         }
       ],
       "tamanho_mm": [
         1200.0,
         1200.0
       ],
-      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90; relevo e rugosidade reduzidos para 1024 px antes da curadoria"
+      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90"
     },
     {
       "id": "ambientcg/Concrete048",
@@ -3544,21 +3544,21 @@
         {
           "caminho": "materiais/ambientcg-concrete048/relevo.jpg",
           "papel": "relevo",
-          "sha256": "7af93a47e7b58b40c3564997412f6688ec3e8ae38ca0a7473319822d3c11f3d0",
-          "bytes": 666703
+          "sha256": "cd6a61bca34e13d7768c482ebd582d7a1ce02ec9333b869748d12121030460b1",
+          "bytes": 3505783
         },
         {
           "caminho": "materiais/ambientcg-concrete048/rugosidade.jpg",
           "papel": "rugosidade",
-          "sha256": "f92e7559ea55689af6cdb1c7b7b4657e5fd1208c9ecd3db9894a43b8af26792f",
-          "bytes": 325071
+          "sha256": "1680e4d883b86b33ce95ffd54d4deacab93b7c4a1d4dfdf9d94183738c7637e9",
+          "bytes": 1564898
         }
       ],
       "tamanho_mm": [
         2000.0,
         2000.0
       ],
-      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90; relevo e rugosidade reduzidos para 1024 px antes da curadoria; tamanho físico estimado pela categoria (a fonte não informa)"
+      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90; tamanho físico estimado pela categoria (a fonte não informa)"
     },
     {
       "id": "ambientcg/Concrete034",
@@ -3586,21 +3586,21 @@
         {
           "caminho": "materiais/ambientcg-concrete034/relevo.jpg",
           "papel": "relevo",
-          "sha256": "cde6b33d8da13014478da6567b10595fd72e7f51017b352452cfaa3958eefe47",
-          "bytes": 329383
+          "sha256": "d5358775f2970781a642bc19c9b622a2eaa30ca7fa7b00e06fe8a14bc693a4fe",
+          "bytes": 1344258
         },
         {
           "caminho": "materiais/ambientcg-concrete034/rugosidade.jpg",
           "papel": "rugosidade",
-          "sha256": "bc5a874c9984cce8439da959cb1d88d19bfaa7b41e271131ca558f92e10187b9",
-          "bytes": 70028
+          "sha256": "357cea31c0f5fe714e84a74eadb6ae17f927a7e17faced24bef410dd1ae84223",
+          "bytes": 244920
         }
       ],
       "tamanho_mm": [
         1100.0,
         550.0
       ],
-      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90; relevo e rugosidade reduzidos para 1024 px antes da curadoria"
+      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90"
     },
     {
       "id": "ambientcg/Concrete046",
@@ -3628,21 +3628,21 @@
         {
           "caminho": "materiais/ambientcg-concrete046/relevo.jpg",
           "papel": "relevo",
-          "sha256": "94cf7b7e91cca5fe27cb47af6dbf651001f275da12f01a93aa1ce5c998af9d63",
-          "bytes": 268277
+          "sha256": "600cc45250b3c1499af1cd425379163ea63f59d078c04d87e5ebdc701af8d6ec",
+          "bytes": 1858942
         },
         {
           "caminho": "materiais/ambientcg-concrete046/rugosidade.jpg",
           "papel": "rugosidade",
-          "sha256": "0f77355fccd8baa324c657f3117c0cb4d4b4b405376e046e05412e2bf0a83510",
-          "bytes": 292851
+          "sha256": "78578b1e9338ba6fe38c4fe16bca23146250811de9838f32fea082c28a4d6137",
+          "bytes": 1348525
         }
       ],
       "tamanho_mm": [
         2400.0,
         2400.0
       ],
-      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90; relevo e rugosidade reduzidos para 1024 px antes da curadoria"
+      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90"
     },
     {
       "id": "ambientcg/PaintedPlaster017",
@@ -3670,21 +3670,21 @@
         {
           "caminho": "materiais/ambientcg-paintedplaster017/relevo.jpg",
           "papel": "relevo",
-          "sha256": "33a1686131f5998a4a094db3cc585801827c0816780b123922e1081debec99dc",
-          "bytes": 667281
+          "sha256": "3064f227b15f9922dd046a94bd3a7044050278f14272e51f75bb1c8f98a89611",
+          "bytes": 2893299
         },
         {
           "caminho": "materiais/ambientcg-paintedplaster017/rugosidade.jpg",
           "papel": "rugosidade",
-          "sha256": "9c78211748f07f751243dce195ddc0e5e2cd724c8e341e20cfda83387028cc15",
-          "bytes": 52495
+          "sha256": "811cdd9b2abba818df562345282948c1f4cce60b81b6b03fc126ffee00a9b037",
+          "bytes": 271139
         }
       ],
       "tamanho_mm": [
         2000.0,
         2000.0
       ],
-      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90; relevo e rugosidade reduzidos para 1024 px antes da curadoria; tamanho físico estimado pela categoria (a fonte não informa)"
+      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90; tamanho físico estimado pela categoria (a fonte não informa)"
     },
     {
       "id": "ambientcg/PaintedPlaster004",
@@ -3712,21 +3712,21 @@
         {
           "caminho": "materiais/ambientcg-paintedplaster004/relevo.jpg",
           "papel": "relevo",
-          "sha256": "31b99bfa5c26c65eeed2591c42f8668d91633378bdd8cb8baf6f07f5434267e1",
-          "bytes": 409746
+          "sha256": "277a3c4ad3d17f032e9899b02cae4b63274647bd85d756c207b4cf8610d29d52",
+          "bytes": 2449623
         },
         {
           "caminho": "materiais/ambientcg-paintedplaster004/rugosidade.jpg",
           "papel": "rugosidade",
-          "sha256": "9cd09d4829bd3bd00cc5282a461c001b748cc0a6bf6a77701d0dd59832d60383",
-          "bytes": 232355
+          "sha256": "38a0c5abdbc45c4d4d6a1d560f79e9f2337ecdf27eb9c3e9103f06c80b7f8a8b",
+          "bytes": 837828
         }
       ],
       "tamanho_mm": [
         2000.0,
         2000.0
       ],
-      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90; relevo e rugosidade reduzidos para 1024 px antes da curadoria; tamanho físico estimado pela categoria (a fonte não informa)"
+      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90; tamanho físico estimado pela categoria (a fonte não informa)"
     },
     {
       "id": "ambientcg/Plaster001",
@@ -3754,21 +3754,21 @@
         {
           "caminho": "materiais/ambientcg-plaster001/relevo.jpg",
           "papel": "relevo",
-          "sha256": "b82f841119dae1fe3a66bfe81d667de172d3c322ec063b04b814bb508d9ed63b",
-          "bytes": 1197208
+          "sha256": "a63a02471484d19b4b519f3815d7c107931b99012202308cd75ba1a0cc00b701",
+          "bytes": 5502719
         },
         {
           "caminho": "materiais/ambientcg-plaster001/rugosidade.jpg",
           "papel": "rugosidade",
-          "sha256": "dc029275916eea214e31ecaf58aa5a815541104b5ecd51f5a2a18dade72665f1",
-          "bytes": 111459
+          "sha256": "093e2ed1673e9c199dcc3e8a82ccc9e4b3071834089e747fad734795a32f3950",
+          "bytes": 365670
         }
       ],
       "tamanho_mm": [
         2000.0,
         2000.0
       ],
-      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90; relevo e rugosidade reduzidos para 1024 px antes da curadoria; tamanho físico estimado pela categoria (a fonte não informa)"
+      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90; tamanho físico estimado pela categoria (a fonte não informa)"
     },
     {
       "id": "ambientcg/Plaster002",
@@ -3796,21 +3796,21 @@
         {
           "caminho": "materiais/ambientcg-plaster002/relevo.jpg",
           "papel": "relevo",
-          "sha256": "30433d139d15e7569fc19b361b079935ed4e9082b2b327f327465fdeb28510f4",
-          "bytes": 1082295
+          "sha256": "199f05b2ccace930ec26c4b72ccbb38fd96870f9e0345ba4dc4c9e7c16508187",
+          "bytes": 4840666
         },
         {
           "caminho": "materiais/ambientcg-plaster002/rugosidade.jpg",
           "papel": "rugosidade",
-          "sha256": "f3178915849f0818dcfc217465953f1e45925363b78ad846ec6fe5206c561f3e",
-          "bytes": 185099
+          "sha256": "6e319a04835313875b8f47c8e152d3c07de014f4b40d9c1a597565b3d265ed45",
+          "bytes": 572010
         }
       ],
       "tamanho_mm": [
         2000.0,
         2000.0
       ],
-      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90; relevo e rugosidade reduzidos para 1024 px antes da curadoria; tamanho físico estimado pela categoria (a fonte não informa)"
+      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90; tamanho físico estimado pela categoria (a fonte não informa)"
     },
     {
       "id": "ambientcg/Wallpaper001A",
@@ -3838,21 +3838,21 @@
         {
           "caminho": "materiais/ambientcg-wallpaper001a/relevo.jpg",
           "papel": "relevo",
-          "sha256": "bd567ff4aefac5656da5540ac58b549cc86985f838155c14fb8f27847ef1bab4",
-          "bytes": 812899
+          "sha256": "1e75756852c6c4e40f08cfe1aaf8f579e16a3afe701beed3c022553ae56ab377",
+          "bytes": 2759643
         },
         {
           "caminho": "materiais/ambientcg-wallpaper001a/rugosidade.jpg",
           "papel": "rugosidade",
-          "sha256": "ccd584fed49af7e28bb533c686bbcdf13614dfceee469e39d7155f6202ce165d",
-          "bytes": 169875
+          "sha256": "3d828c4d3a8307bdb2bdcd151d6d1ac09e1ff6c3c2a8e77bc91110aa1a9b86f4",
+          "bytes": 546345
         }
       ],
       "tamanho_mm": [
         2000.0,
         2000.0
       ],
-      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90; relevo e rugosidade reduzidos para 1024 px antes da curadoria; tamanho físico estimado pela categoria (a fonte não informa)"
+      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90; tamanho físico estimado pela categoria (a fonte não informa)"
     },
     {
       "id": "ambientcg/Fabric087",
@@ -3880,21 +3880,21 @@
         {
           "caminho": "materiais/ambientcg-fabric087/relevo.jpg",
           "papel": "relevo",
-          "sha256": "694af7408bbececbf1f6734842d75aefd70d48dcb6d11ee6a51d4e6e2e088250",
-          "bytes": 1317316
+          "sha256": "b0cf35e88d0d5d4b8967708a8e6e72912a62b693fc9a4aec7fd5811be66effe8",
+          "bytes": 4612654
         },
         {
           "caminho": "materiais/ambientcg-fabric087/rugosidade.jpg",
           "papel": "rugosidade",
-          "sha256": "e44aedd386fe0b36c1f28881fb6d281ac0f697494b3ad99108b5582938ea689f",
-          "bytes": 376875
+          "sha256": "554f6138016045887fc5225faf8cffa8ab9e13a058c774e6f3016fcb609a2ca7",
+          "bytes": 1234474
         }
       ],
       "tamanho_mm": [
         500.0,
         500.0
       ],
-      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90; relevo e rugosidade reduzidos para 1024 px antes da curadoria; tamanho físico estimado pela categoria (a fonte não informa)"
+      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90; tamanho físico estimado pela categoria (a fonte não informa)"
     },
     {
       "id": "ambientcg/Fabric086",
@@ -3922,21 +3922,21 @@
         {
           "caminho": "materiais/ambientcg-fabric086/relevo.jpg",
           "papel": "relevo",
-          "sha256": "a39bb860e5bb33cee122b3123860976e84a5ff7dd18563ebf29e782ccfa6317b",
-          "bytes": 897657
+          "sha256": "3b2f1dc00f1ce036af185cb3212a594bac604817012b3a50d2abbed38db63d4d",
+          "bytes": 2753285
         },
         {
           "caminho": "materiais/ambientcg-fabric086/rugosidade.jpg",
           "papel": "rugosidade",
-          "sha256": "fe86c4484a89ed3aa1f78814724b5827c393d22a55c8e0905429bb95713c8c47",
-          "bytes": 268650
+          "sha256": "d2b1014324688c6f87738769cb4fb21090cf230405ec5f064741bb6d52bd6336",
+          "bytes": 891314
         }
       ],
       "tamanho_mm": [
         500.0,
         500.0
       ],
-      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90; relevo e rugosidade reduzidos para 1024 px antes da curadoria; tamanho físico estimado pela categoria (a fonte não informa)"
+      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90; tamanho físico estimado pela categoria (a fonte não informa)"
     },
     {
       "id": "ambientcg/Fabric085",
@@ -3964,21 +3964,21 @@
         {
           "caminho": "materiais/ambientcg-fabric085/relevo.jpg",
           "papel": "relevo",
-          "sha256": "b1ecb7ee9dc80c7dd305b43d18e10e3f8e068961a9b6bcff71054d81d408ed9e",
-          "bytes": 1316834
+          "sha256": "91f4f8b3aa9c46d964fade1bac6805431632ea249945e94e0440b97fd7e517bb",
+          "bytes": 4981452
         },
         {
           "caminho": "materiais/ambientcg-fabric085/rugosidade.jpg",
           "papel": "rugosidade",
-          "sha256": "f9c88954148216028576525526d3493cabb66f5c8857f03fba789d2fa7058761",
-          "bytes": 269833
+          "sha256": "6b3384f1273be79cf7b6c876977cc3d8e74e4643d8b42ec4b6b31ac5e97220e2",
+          "bytes": 1020875
         }
       ],
       "tamanho_mm": [
         300.0,
         300.0
       ],
-      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90; relevo e rugosidade reduzidos para 1024 px antes da curadoria"
+      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90"
     },
     {
       "id": "ambientcg/Fabric084",
@@ -4006,21 +4006,21 @@
         {
           "caminho": "materiais/ambientcg-fabric084/relevo.jpg",
           "papel": "relevo",
-          "sha256": "8500847764741a00519df7bbf530ab590ae5261ce3e58a2a181e58716b901709",
-          "bytes": 1366437
+          "sha256": "a163557404f947b2db6c9fc6d27efd39db8b1d279c2381ed3806f051afe8ddbe",
+          "bytes": 5170101
         },
         {
           "caminho": "materiais/ambientcg-fabric084/rugosidade.jpg",
           "papel": "rugosidade",
-          "sha256": "2e65fc2e8d7687dc6b7173c38f8a7473a0caf3983214c6f6660c37851dd4b212",
-          "bytes": 358666
+          "sha256": "12a5fa513ad850cc5096358cf66f574f164f572479a3d7f19f72d64f118e11b3",
+          "bytes": 1303484
         }
       ],
       "tamanho_mm": [
         300.0,
         300.0
       ],
-      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90; relevo e rugosidade reduzidos para 1024 px antes da curadoria"
+      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90"
     },
     {
       "id": "ambientcg/Fabric083",
@@ -4048,21 +4048,21 @@
         {
           "caminho": "materiais/ambientcg-fabric083/relevo.jpg",
           "papel": "relevo",
-          "sha256": "9664297abe1a4a31e3da3ebf7118fb69c9e1275bc6bb0c9b879a3c5d1e9973be",
-          "bytes": 960414
+          "sha256": "9f0cd6a3962f08527ec5e5afbd4de2733518010c4d749110e113e88fb2abad29",
+          "bytes": 2648345
         },
         {
           "caminho": "materiais/ambientcg-fabric083/rugosidade.jpg",
           "papel": "rugosidade",
-          "sha256": "fc11713abdf8268f672b83c74e677316a6b96f00a007ad064650f26c36dda8a8",
-          "bytes": 184578
+          "sha256": "b3dd0d089d4a58d3ac6be63b88f36259016265d98cc888d98be3f2b6ac190b5b",
+          "bytes": 553646
         }
       ],
       "tamanho_mm": [
         500.0,
         500.0
       ],
-      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90; relevo e rugosidade reduzidos para 1024 px antes da curadoria; tamanho físico estimado pela categoria (a fonte não informa)"
+      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90; tamanho físico estimado pela categoria (a fonte não informa)"
     },
     {
       "id": "ambientcg/Fabric061",
@@ -4090,21 +4090,21 @@
         {
           "caminho": "materiais/ambientcg-fabric061/relevo.jpg",
           "papel": "relevo",
-          "sha256": "e5e9a152967cf18aedd298162fd18992e6f09a31ac653df6a8de3357ce3882c7",
-          "bytes": 1001128
+          "sha256": "68f102a935b2f17c4bff7ac4087222fa70be0be1a2279abdfd837e5daa5e9177",
+          "bytes": 5011775
         },
         {
           "caminho": "materiais/ambientcg-fabric061/rugosidade.jpg",
           "papel": "rugosidade",
-          "sha256": "3208f08739a95c913072496f3e7e2975de7972565da66a869540d0d7c5bcf368",
-          "bytes": 212242
+          "sha256": "36b7e8415e77ca90cb97a3b564e8f7e271bd035ca1b95057a8b03e8ecc5974e9",
+          "bytes": 864608
         }
       ],
       "tamanho_mm": [
         400.0,
         400.0
       ],
-      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90; relevo e rugosidade reduzidos para 1024 px antes da curadoria"
+      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90"
     },
     {
       "id": "ambientcg/Leather037",
@@ -4132,21 +4132,21 @@
         {
           "caminho": "materiais/ambientcg-leather037/relevo.jpg",
           "papel": "relevo",
-          "sha256": "4c720c3b8fb37782947a3f89aa8623018c853b3e29ece47e8f794aa8fb8009fa",
-          "bytes": 826799
+          "sha256": "ba7172e4b84b35160caa6fea35d6c48b18cb8d23cd1413ba0d3f6d4e4b9d23f9",
+          "bytes": 2442876
         },
         {
           "caminho": "materiais/ambientcg-leather037/rugosidade.jpg",
           "papel": "rugosidade",
-          "sha256": "fc076b7dafecc8c036848e14e90e0f3758f8b2b7549d55fa3f70a39443e429f2",
-          "bytes": 366573
+          "sha256": "876f98b2ce9658be06ce1f9c7237862b5d7e205b11b725e38c6311d69a3ad034",
+          "bytes": 1021585
         }
       ],
       "tamanho_mm": [
         500.0,
         500.0
       ],
-      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90; relevo e rugosidade reduzidos para 1024 px antes da curadoria; tamanho físico estimado pela categoria (a fonte não informa)"
+      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90; tamanho físico estimado pela categoria (a fonte não informa)"
     },
     {
       "id": "ambientcg/Leather038",
@@ -4174,21 +4174,21 @@
         {
           "caminho": "materiais/ambientcg-leather038/relevo.jpg",
           "papel": "relevo",
-          "sha256": "66f088ab5b2ded94c4584271d1aea30e4c93d5b055186f1a36da8f496b0b52dd",
-          "bytes": 435509
+          "sha256": "7d7400e750c47f29cee17be71d292d19c379d2f38b8cd0c35d1fd95062ded450",
+          "bytes": 3043489
         },
         {
           "caminho": "materiais/ambientcg-leather038/rugosidade.jpg",
           "papel": "rugosidade",
-          "sha256": "0c951aff5a715ae26f819c73af79acdbd08b31194dda4a791fa1cae46ce765bd",
-          "bytes": 250879
+          "sha256": "368580d7fd57fbce1d330084768a0c00bba3ca74201edd8c0ff16f908696a367",
+          "bytes": 1479915
         }
       ],
       "tamanho_mm": [
         500.0,
         500.0
       ],
-      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90; relevo e rugosidade reduzidos para 1024 px antes da curadoria; tamanho físico estimado pela categoria (a fonte não informa)"
+      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90; tamanho físico estimado pela categoria (a fonte não informa)"
     },
     {
       "id": "ambientcg/Leather030",
@@ -4216,21 +4216,21 @@
         {
           "caminho": "materiais/ambientcg-leather030/relevo.jpg",
           "papel": "relevo",
-          "sha256": "9441a85d056a5f826fd70d1d940f1b064c11b7f066989f281bc21e44975fb40a",
-          "bytes": 679860
+          "sha256": "81f183dbdced9d725ba985cbdd9e5c37676e853c6b10f11e59893ccafe75a746",
+          "bytes": 3490103
         },
         {
           "caminho": "materiais/ambientcg-leather030/rugosidade.jpg",
           "papel": "rugosidade",
-          "sha256": "83749c8df1eb55bff8786f443efdc31b913403e7187e67d8ec0c702661727376",
-          "bytes": 575695
+          "sha256": "e79a7d0aba6c55e00de9d8daa40734a8b8f2c94a96efa261a1bc6088e63e5d4b",
+          "bytes": 2562950
         }
       ],
       "tamanho_mm": [
         450.0,
         450.0
       ],
-      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90; relevo e rugosidade reduzidos para 1024 px antes da curadoria"
+      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90"
     },
     {
       "id": "ambientcg/Leather026",
@@ -4258,21 +4258,21 @@
         {
           "caminho": "materiais/ambientcg-leather026/relevo.jpg",
           "papel": "relevo",
-          "sha256": "8cb51577aab4d427bf3df6b96e67e47d325056b7725ba047cfbfddfe8b4436cb",
-          "bytes": 768609
+          "sha256": "1d83ca4f514f0438d237002072db86ec7514c8700d50d0a7ddc5f9643697c601",
+          "bytes": 3464718
         },
         {
           "caminho": "materiais/ambientcg-leather026/rugosidade.jpg",
           "papel": "rugosidade",
-          "sha256": "2af76e907386e68100e91cb84f59710992d6a5e0505d7f1d780e92c6f0d22d9a",
-          "bytes": 213211
+          "sha256": "5f2810c23e5535f87166bc1bd89e281eeb6556d11f4e9d979c32c7834a0a39e7",
+          "bytes": 815313
         }
       ],
       "tamanho_mm": [
         500.0,
         500.0
       ],
-      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90; relevo e rugosidade reduzidos para 1024 px antes da curadoria; tamanho físico estimado pela categoria (a fonte não informa)"
+      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90; tamanho físico estimado pela categoria (a fonte não informa)"
     },
     {
       "id": "ambientcg/Wicker010A",
@@ -4300,21 +4300,21 @@
         {
           "caminho": "materiais/ambientcg-wicker010a/relevo.jpg",
           "papel": "relevo",
-          "sha256": "6e0912db4ae774d3baad498651e5ee4727d94d6249e5ed7e0d6f662ddd646ebb",
-          "bytes": 709891
+          "sha256": "a867a4fe6da51e76ddd437938f8670ab01f93bd891723853ebe09cd9edc4f64d",
+          "bytes": 2852915
         },
         {
           "caminho": "materiais/ambientcg-wicker010a/rugosidade.jpg",
           "papel": "rugosidade",
-          "sha256": "1d2a94d13762cacd4a7cf8cda12c865c0808f0f1edb467cdcd5f4d04c4c7ac8d",
-          "bytes": 185945
+          "sha256": "4450760c35bd03e45bcf5e5909cf717d2ec0b998a8fd896afa397da08b0c1926",
+          "bytes": 604465
         }
       ],
       "tamanho_mm": [
         500.0,
         500.0
       ],
-      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90; relevo e rugosidade reduzidos para 1024 px antes da curadoria; tamanho físico estimado pela categoria (a fonte não informa)"
+      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90; tamanho físico estimado pela categoria (a fonte não informa)"
     },
     {
       "id": "ambientcg/Wicker013",
@@ -4342,21 +4342,21 @@
         {
           "caminho": "materiais/ambientcg-wicker013/relevo.jpg",
           "papel": "relevo",
-          "sha256": "74ba5353a3001c9c1370208693c200646fbadbbcab9d870443973b519005f644",
-          "bytes": 815663
+          "sha256": "471266fe493229f06c9987df74a58bbafcd6862f2900cacb393e7540224e4987",
+          "bytes": 3042709
         },
         {
           "caminho": "materiais/ambientcg-wicker013/rugosidade.jpg",
           "papel": "rugosidade",
-          "sha256": "f5e59a6550bee218ba8bd1d150a05b4386d1991da4b778bb7b79fe28c24ffe6c",
-          "bytes": 214837
+          "sha256": "74ed67409e4ad69f6252987c56384ef6055c0ce3e5143ee39c3deddd4a5c31e1",
+          "bytes": 741376
         }
       ],
       "tamanho_mm": [
         500.0,
         500.0
       ],
-      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90; relevo e rugosidade reduzidos para 1024 px antes da curadoria"
+      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90"
     },
     {
       "id": "ambientcg/Metal049A",
@@ -4384,21 +4384,21 @@
         {
           "caminho": "materiais/ambientcg-metal049a/relevo.jpg",
           "papel": "relevo",
-          "sha256": "bf26b65ede1eed031108ddf0697f754c0d7ffe3733cc4524e2137ca4b5f5fec9",
-          "bytes": 40001
+          "sha256": "6f8019a4fbc1b8f0264e0310162ca6dd09a39b37be0eb4d351f047a2a5b77872",
+          "bytes": 192603
         },
         {
           "caminho": "materiais/ambientcg-metal049a/rugosidade.jpg",
           "papel": "rugosidade",
-          "sha256": "9f796a33e2361e62f2fb961b9ce3d8e45feb744b6c16cb6c1fc26cce45ef8964",
-          "bytes": 57685
+          "sha256": "afc610ca428de06312217b93abb3b828a8f6b43a992aebf0aa94a2c35764a53b",
+          "bytes": 294373
         }
       ],
       "tamanho_mm": [
         1000.0,
         1000.0
       ],
-      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90; relevo e rugosidade reduzidos para 1024 px antes da curadoria; tamanho físico estimado pela categoria (a fonte não informa)"
+      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90; tamanho físico estimado pela categoria (a fonte não informa)"
     },
     {
       "id": "ambientcg/Metal048A",
@@ -4426,21 +4426,21 @@
         {
           "caminho": "materiais/ambientcg-metal048a/relevo.jpg",
           "papel": "relevo",
-          "sha256": "6b25e062b5e44e3672934ddceb406bb3b35b1b70d13105e11351cba50cd5053a",
-          "bytes": 47022
+          "sha256": "dbdd0bc5642d8c82ba6374b0b296ab65e1771cd877a1d215adf4b101607d3ef8",
+          "bytes": 221023
         },
         {
           "caminho": "materiais/ambientcg-metal048a/rugosidade.jpg",
           "papel": "rugosidade",
-          "sha256": "968f6d8764619746338fc4e2c44e24ea0d34173490718bb424b5f66a586b4a38",
-          "bytes": 29256
+          "sha256": "ea41defa6435fe7d63c8428140449ab3b17b11b99f6a0cfb445bb39cfabe7bea",
+          "bytes": 111690
         }
       ],
       "tamanho_mm": [
         1000.0,
         1000.0
       ],
-      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90; relevo e rugosidade reduzidos para 1024 px antes da curadoria; tamanho físico estimado pela categoria (a fonte não informa)"
+      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90; tamanho físico estimado pela categoria (a fonte não informa)"
     },
     {
       "id": "ambientcg/Metal032",
@@ -4468,21 +4468,21 @@
         {
           "caminho": "materiais/ambientcg-metal032/relevo.jpg",
           "papel": "relevo",
-          "sha256": "bcfddfb3a105860fc0366d7ba3bbce52cccb64b746fc6cb438f3ba1694ddddb3",
-          "bytes": 35162
+          "sha256": "59aa0962e33fc1c42c533c1c0266b5e7549651540a24b1feeda15fab5570ab85",
+          "bytes": 155046
         },
         {
           "caminho": "materiais/ambientcg-metal032/rugosidade.jpg",
           "papel": "rugosidade",
-          "sha256": "a3f8b6b2fdf3ac19f31663c8c9b73a34e3c93b5355473e20af18818295d7fc69",
-          "bytes": 110050
+          "sha256": "a1b1d01c2b0cc1f22f23a223ca1731a079edd533819d0fbcb5ffbb7fcf237680",
+          "bytes": 670204
         }
       ],
       "tamanho_mm": [
         1000.0,
         1000.0
       ],
-      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90; relevo e rugosidade reduzidos para 1024 px antes da curadoria; tamanho físico estimado pela categoria (a fonte não informa)"
+      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90; tamanho físico estimado pela categoria (a fonte não informa)"
     },
     {
       "id": "ambientcg/Metal050A",
@@ -4510,21 +4510,21 @@
         {
           "caminho": "materiais/ambientcg-metal050a/relevo.jpg",
           "papel": "relevo",
-          "sha256": "b753187a35bced88a80e3a5846f3f56fddb69ace13709302412bd90452591ba1",
-          "bytes": 40433
+          "sha256": "a5186b4469d77054f9279c9c3c178312fa952d0cd296f13d530bbc6cbd386eb3",
+          "bytes": 193800
         },
         {
           "caminho": "materiais/ambientcg-metal050a/rugosidade.jpg",
           "papel": "rugosidade",
-          "sha256": "67ebfbcc8af7eff8c2897e9c4841fed8070d052acf4596f76950ea9d23329d16",
-          "bytes": 59242
+          "sha256": "b98f22ff4005aa6d0452b827b2d602934709c2029347280cee97faaf756e78ef",
+          "bytes": 298099
         }
       ],
       "tamanho_mm": [
         1000.0,
         1000.0
       ],
-      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90; relevo e rugosidade reduzidos para 1024 px antes da curadoria; tamanho físico estimado pela categoria (a fonte não informa)"
+      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90; tamanho físico estimado pela categoria (a fonte não informa)"
     },
     {
       "id": "ambientcg/Metal041A",
@@ -4552,21 +4552,21 @@
         {
           "caminho": "materiais/ambientcg-metal041a/relevo.jpg",
           "papel": "relevo",
-          "sha256": "7669f5f20e3e5a321a2e3566f1ac93b804bf06c3990ff4d22f0fd3467af1c8b5",
-          "bytes": 130277
+          "sha256": "4d4379b91987c484b6ddcb3f48fb638185dd3631024b2560c0eea027eb7009c2",
+          "bytes": 692902
         },
         {
           "caminho": "materiais/ambientcg-metal041a/rugosidade.jpg",
           "papel": "rugosidade",
-          "sha256": "f24f711c583c3bc22b92293acd8bcc11c40eed1f21b00079a0ff32657cd0e37b",
-          "bytes": 102039
+          "sha256": "87e3ab550bde5b13b29814cbb9827e1171992aacb46a338b07dece1a498dd59b",
+          "bytes": 333259
         }
       ],
       "tamanho_mm": [
         1000.0,
         1000.0
       ],
-      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90; relevo e rugosidade reduzidos para 1024 px antes da curadoria; tamanho físico estimado pela categoria (a fonte não informa)"
+      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90; tamanho físico estimado pela categoria (a fonte não informa)"
     },
     {
       "id": "ambientcg/Plastic013A",
@@ -4594,21 +4594,21 @@
         {
           "caminho": "materiais/ambientcg-plastic013a/relevo.jpg",
           "papel": "relevo",
-          "sha256": "5554b3b422b7e9cd8a521cffe26693485043211381d476fdbfc0732c8e1f6db2",
-          "bytes": 658112
+          "sha256": "4536ec779619e360639db3ee868205d958ffef1e2202c06870bf91dfccbb2e1d",
+          "bytes": 4446716
         },
         {
           "caminho": "materiais/ambientcg-plastic013a/rugosidade.jpg",
           "papel": "rugosidade",
-          "sha256": "debaf9c38e6b855bebca0ca19d06d36d0833dd4dfd0a0f760511fbf61ccd31d7",
-          "bytes": 255278
+          "sha256": "cac804121e30d10799227ceac19b998cbc0d6619f05d2d72daaa02b81682fb93",
+          "bytes": 1282769
         }
       ],
       "tamanho_mm": [
         1000.0,
         1000.0
       ],
-      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90; relevo e rugosidade reduzidos para 1024 px antes da curadoria; tamanho físico estimado pela categoria (a fonte não informa)"
+      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90; tamanho físico estimado pela categoria (a fonte não informa)"
     },
     {
       "id": "ambientcg/Plastic006",
@@ -4636,21 +4636,21 @@
         {
           "caminho": "materiais/ambientcg-plastic006/relevo.jpg",
           "papel": "relevo",
-          "sha256": "a83b75a5181bccaa4c444b1b41a37ea33832c1d719ef731a8f7f0e2392a6018b",
-          "bytes": 122074
+          "sha256": "571f8c9895f61f78255b0a080d511d797da443b6819931b99bc9ae483dd47eba",
+          "bytes": 883366
         },
         {
           "caminho": "materiais/ambientcg-plastic006/rugosidade.jpg",
           "papel": "rugosidade",
-          "sha256": "b0af79a4696027acc2fd46db59ec54ef146d65c99b997802addcbaf085b49d64",
-          "bytes": 179150
+          "sha256": "1612eeb42b7588138bc15cf947533bf48032a448e938e5b6dac61035009e7a07",
+          "bytes": 631750
         }
       ],
       "tamanho_mm": [
         1000.0,
         1000.0
       ],
-      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90; relevo e rugosidade reduzidos para 1024 px antes da curadoria; tamanho físico estimado pela categoria (a fonte não informa)"
+      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90; tamanho físico estimado pela categoria (a fonte não informa)"
     },
     {
       "id": "ambientcg/Plastic015A",
@@ -4678,21 +4678,21 @@
         {
           "caminho": "materiais/ambientcg-plastic015a/relevo.jpg",
           "papel": "relevo",
-          "sha256": "89e3f71f05963f96884edfc3070bb4dfbc49c16020386bc4f8a7b72365111a0f",
-          "bytes": 79985
+          "sha256": "ab056df88492614c6eaac66ef86962fd7f0afb830c116f5a9cb6fac0cf2af0ea",
+          "bytes": 1235653
         },
         {
           "caminho": "materiais/ambientcg-plastic015a/rugosidade.jpg",
           "papel": "rugosidade",
-          "sha256": "31d8389f61e19ee57031eb085db92c182df19af228d415383ebc025123c862d7",
-          "bytes": 110523
+          "sha256": "afd1b374942974734a2d6d5b3edcef80c12ad7f63f11ef6d7489a8162f767e6f",
+          "bytes": 735588
         }
       ],
       "tamanho_mm": [
         1000.0,
         1000.0
       ],
-      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90; relevo e rugosidade reduzidos para 1024 px antes da curadoria; tamanho físico estimado pela categoria (a fonte não informa)"
+      "alterado": "cor: JPEG 90; miniatura: 256 px no lado maior, JPEG 85; relevo: JPEG 95; rugosidade: tons de cinza e JPEG 90; tamanho físico estimado pela categoria (a fonte não informa)"
     },
     {
       "id": "polyhaven/brass_vase_03",
@@ -4712,7 +4712,7 @@
           "bytes": 1580648
         }
       ],
-      "alterado": "sem alteração; glTF 1K da API oficial empacotado em GLB (malha sem mudança)"
+      "alterado": "glTF 1K da API oficial empacotado em GLB (malha sem mudança)"
     },
     {
       "id": "polyhaven/antique_ceramic_vase_01",
@@ -4732,7 +4732,7 @@
           "bytes": 524936
         }
       ],
-      "alterado": "sem alteração; glTF 1K da API oficial empacotado em GLB (malha sem mudança)"
+      "alterado": "glTF 1K da API oficial empacotado em GLB (malha sem mudança)"
     },
     {
       "id": "polyhaven/ceramic_vase_01",
@@ -4752,7 +4752,7 @@
           "bytes": 417476
         }
       ],
-      "alterado": "sem alteração; glTF 1K da API oficial empacotado em GLB (malha sem mudança)"
+      "alterado": "glTF 1K da API oficial empacotado em GLB (malha sem mudança)"
     },
     {
       "id": "polyhaven/ceramic_vase_02",
@@ -4772,7 +4772,7 @@
           "bytes": 749176
         }
       ],
-      "alterado": "sem alteração; glTF 1K da API oficial empacotado em GLB (malha sem mudança)"
+      "alterado": "glTF 1K da API oficial empacotado em GLB (malha sem mudança)"
     },
     {
       "id": "polyhaven/ceramic_vase_04",
@@ -4792,7 +4792,7 @@
           "bytes": 595064
         }
       ],
-      "alterado": "sem alteração; glTF 1K da API oficial empacotado em GLB (malha sem mudança)"
+      "alterado": "glTF 1K da API oficial empacotado em GLB (malha sem mudança)"
     },
     {
       "id": "polyhaven/planter_pot_clay",
@@ -4812,7 +4812,7 @@
           "bytes": 1796136
         }
       ],
-      "alterado": "sem alteração; glTF 1K da API oficial empacotado em GLB (malha sem mudança)"
+      "alterado": "glTF 1K da API oficial empacotado em GLB (malha sem mudança)"
     },
     {
       "id": "polyhaven/potted_plant_02",
@@ -4832,7 +4832,7 @@
           "bytes": 2632208
         }
       ],
-      "alterado": "sem alteração; glTF 1K da API oficial empacotado em GLB (malha sem mudança)"
+      "alterado": "glTF 1K da API oficial empacotado em GLB (malha sem mudança)"
     },
     {
       "id": "polyhaven/potted_plant_04",
@@ -4852,7 +4852,7 @@
           "bytes": 2119832
         }
       ],
-      "alterado": "sem alteração; glTF 1K da API oficial empacotado em GLB (malha sem mudança)"
+      "alterado": "glTF 1K da API oficial empacotado em GLB (malha sem mudança)"
     },
     {
       "id": "polyhaven/anthurium_botany_01",
@@ -4872,7 +4872,7 @@
           "bytes": 2102044
         }
       ],
-      "alterado": "sem alteração; glTF 1K da API oficial empacotado em GLB (malha sem mudança); texturas regravadas em JPEG 85"
+      "alterado": "glTF 1K da API oficial empacotado em GLB (malha sem mudança); texturas regravadas em JPEG 85"
     },
     {
       "id": "polyhaven/modern_ceiling_lamp_01",
@@ -4892,7 +4892,7 @@
           "bytes": 433620
         }
       ],
-      "alterado": "sem alteração; glTF 1K da API oficial empacotado em GLB (malha sem mudança)"
+      "alterado": "glTF 1K da API oficial empacotado em GLB (malha sem mudança)"
     },
     {
       "id": "polyhaven/desk_lamp_arm_01",
@@ -4912,7 +4912,7 @@
           "bytes": 2874264
         }
       ],
-      "alterado": "sem alteração; glTF 1K da API oficial empacotado em GLB (malha sem mudança)"
+      "alterado": "glTF 1K da API oficial empacotado em GLB (malha sem mudança)"
     },
     {
       "id": "polyhaven/brass_candleholders",
@@ -4932,7 +4932,7 @@
           "bytes": 1841624
         }
       ],
-      "alterado": "sem alteração; glTF 1K da API oficial empacotado em GLB (malha sem mudança); texturas reduzidas para 512 px (JPEG 80)"
+      "alterado": "glTF 1K da API oficial empacotado em GLB (malha sem mudança); texturas reduzidas para 512 px (JPEG 80)"
     },
     {
       "id": "polyhaven/book_encyclopedia_set_01",
@@ -4952,7 +4952,7 @@
           "bytes": 2748652
         }
       ],
-      "alterado": "sem alteração; glTF 1K da API oficial empacotado em GLB (malha sem mudança); texturas reduzidas para 512 px (JPEG 80)"
+      "alterado": "glTF 1K da API oficial empacotado em GLB (malha sem mudança); texturas reduzidas para 512 px (JPEG 80)"
     },
     {
       "id": "polyhaven/alarm_clock_01",
@@ -4972,7 +4972,7 @@
           "bytes": 3016920
         }
       ],
-      "alterado": "sem alteração; glTF 1K da API oficial empacotado em GLB (malha sem mudança)"
+      "alterado": "glTF 1K da API oficial empacotado em GLB (malha sem mudança)"
     },
     {
       "id": "polyhaven/wall_clock",
@@ -4992,7 +4992,7 @@
           "bytes": 1561340
         }
       ],
-      "alterado": "sem alteração; glTF 1K da API oficial empacotado em GLB (malha sem mudança)"
+      "alterado": "glTF 1K da API oficial empacotado em GLB (malha sem mudança)"
     },
     {
       "id": "polyhaven/fancy_picture_frame_01",
@@ -5012,7 +5012,7 @@
           "bytes": 739640
         }
       ],
-      "alterado": "sem alteração; glTF 1K da API oficial empacotado em GLB (malha sem mudança)"
+      "alterado": "glTF 1K da API oficial empacotado em GLB (malha sem mudança)"
     },
     {
       "id": "polyhaven/hanging_picture_frame_02",
@@ -5032,7 +5032,7 @@
           "bytes": 693588
         }
       ],
-      "alterado": "sem alteração; glTF 1K da API oficial empacotado em GLB (malha sem mudança)"
+      "alterado": "glTF 1K da API oficial empacotado em GLB (malha sem mudança)"
     },
     {
       "id": "polyhaven/ornate_mirror_01",
@@ -5052,7 +5052,7 @@
           "bytes": 676260
         }
       ],
-      "alterado": "sem alteração; glTF 1K da API oficial empacotado em GLB (malha sem mudança)"
+      "alterado": "glTF 1K da API oficial empacotado em GLB (malha sem mudança)"
     },
     {
       "id": "polyhaven/tea_set_01",
@@ -5072,7 +5072,7 @@
           "bytes": 2276156
         }
       ],
-      "alterado": "sem alteração; glTF 1K da API oficial empacotado em GLB (malha sem mudança)"
+      "alterado": "glTF 1K da API oficial empacotado em GLB (malha sem mudança)"
     },
     {
       "id": "polyhaven/wooden_bowl_01",
@@ -5092,7 +5092,7 @@
           "bytes": 1822228
         }
       ],
-      "alterado": "sem alteração; glTF 1K da API oficial empacotado em GLB (malha sem mudança)"
+      "alterado": "glTF 1K da API oficial empacotado em GLB (malha sem mudança)"
     },
     {
       "id": "polyhaven/jug_01",
@@ -5112,7 +5112,7 @@
           "bytes": 1226796
         }
       ],
-      "alterado": "sem alteração; glTF 1K da API oficial empacotado em GLB (malha sem mudança)"
+      "alterado": "glTF 1K da API oficial empacotado em GLB (malha sem mudança)"
     },
     {
       "id": "polyhaven/wine_bottles_01",
@@ -5132,7 +5132,7 @@
           "bytes": 1784220
         }
       ],
-      "alterado": "sem alteração; glTF 1K da API oficial empacotado em GLB (malha sem mudança); texturas regravadas em JPEG 85"
+      "alterado": "glTF 1K da API oficial empacotado em GLB (malha sem mudança); texturas regravadas em JPEG 85"
     },
     {
       "id": "polyhaven/food_apple_01",
@@ -5152,7 +5152,7 @@
           "bytes": 472828
         }
       ],
-      "alterado": "sem alteração; glTF 1K da API oficial empacotado em GLB (malha sem mudança)"
+      "alterado": "glTF 1K da API oficial empacotado em GLB (malha sem mudança)"
     },
     {
       "id": "polyhaven/wicker_basket_01",
@@ -5172,7 +5172,7 @@
           "bytes": 2729144
         }
       ],
-      "alterado": "sem alteração; glTF 1K da API oficial empacotado em GLB (malha sem mudança)"
+      "alterado": "glTF 1K da API oficial empacotado em GLB (malha sem mudança)"
     },
     {
       "id": "polyhaven/wooden_cutting_board",
@@ -5192,7 +5192,7 @@
           "bytes": 1964736
         }
       ],
-      "alterado": "sem alteração; glTF 1K da API oficial empacotado em GLB (malha sem mudança)"
+      "alterado": "glTF 1K da API oficial empacotado em GLB (malha sem mudança)"
     },
     {
       "id": "polyhaven/sofa_02",
@@ -5212,7 +5212,7 @@
           "bytes": 425580
         }
       ],
-      "alterado": "sem alteração; glTF 1K da API oficial empacotado em GLB (malha sem mudança)"
+      "alterado": "glTF 1K da API oficial empacotado em GLB (malha sem mudança)"
     },
     {
       "id": "polyhaven/sofa_03",
@@ -5232,7 +5232,7 @@
           "bytes": 818172
         }
       ],
-      "alterado": "sem alteração; glTF 1K da API oficial empacotado em GLB (malha sem mudança)"
+      "alterado": "glTF 1K da API oficial empacotado em GLB (malha sem mudança)"
     },
     {
       "id": "polyhaven/modern_arm_chair_01",
@@ -5252,7 +5252,7 @@
           "bytes": 2696208
         }
       ],
-      "alterado": "sem alteração; glTF 1K da API oficial empacotado em GLB (malha sem mudança)"
+      "alterado": "glTF 1K da API oficial empacotado em GLB (malha sem mudança)"
     },
     {
       "id": "polyhaven/mid_century_lounge_chair",
@@ -5272,7 +5272,7 @@
           "bytes": 2085980
         }
       ],
-      "alterado": "sem alteração; glTF 1K da API oficial empacotado em GLB (malha sem mudança)"
+      "alterado": "glTF 1K da API oficial empacotado em GLB (malha sem mudança)"
     },
     {
       "id": "polyhaven/Ottoman_01",
@@ -5286,13 +5286,13 @@
       "obtido_em": "2026-12-10",
       "arquivos": [
         {
-          "caminho": "objetos/Ottoman_01.glb",
+          "caminho": "objetos/ottoman_01.glb",
           "papel": "objeto",
           "sha256": "d4bb5d83e18fa8df94a03ec1c45a66117e9a5fa3e808bde8ad5cec0f04c09603",
           "bytes": 651156
         }
       ],
-      "alterado": "sem alteração; glTF 1K da API oficial empacotado em GLB (malha sem mudança)"
+      "alterado": "glTF 1K da API oficial empacotado em GLB (malha sem mudança)"
     },
     {
       "id": "polyhaven/dining_chair_02",
@@ -5312,7 +5312,7 @@
           "bytes": 920096
         }
       ],
-      "alterado": "sem alteração; glTF 1K da API oficial empacotado em GLB (malha sem mudança)"
+      "alterado": "glTF 1K da API oficial empacotado em GLB (malha sem mudança)"
     },
     {
       "id": "polyhaven/wooden_stool_02",
@@ -5332,7 +5332,7 @@
           "bytes": 2654476
         }
       ],
-      "alterado": "sem alteração; glTF 1K da API oficial empacotado em GLB (malha sem mudança)"
+      "alterado": "glTF 1K da API oficial empacotado em GLB (malha sem mudança)"
     },
     {
       "id": "polyhaven/coffee_table_round_01",
@@ -5352,7 +5352,7 @@
           "bytes": 1562152
         }
       ],
-      "alterado": "sem alteração; glTF 1K da API oficial empacotado em GLB (malha sem mudança)"
+      "alterado": "glTF 1K da API oficial empacotado em GLB (malha sem mudança)"
     },
     {
       "id": "polyhaven/modern_coffee_table_01",
@@ -5372,7 +5372,7 @@
           "bytes": 1330284
         }
       ],
-      "alterado": "sem alteração; glTF 1K da API oficial empacotado em GLB (malha sem mudança)"
+      "alterado": "glTF 1K da API oficial empacotado em GLB (malha sem mudança)"
     },
     {
       "id": "polyhaven/side_table_01",
@@ -5392,7 +5392,7 @@
           "bytes": 504300
         }
       ],
-      "alterado": "sem alteração; glTF 1K da API oficial empacotado em GLB (malha sem mudança)"
+      "alterado": "glTF 1K da API oficial empacotado em GLB (malha sem mudança)"
     },
     {
       "id": "polyhaven/Television_01",
@@ -5406,13 +5406,13 @@
       "obtido_em": "2026-12-10",
       "arquivos": [
         {
-          "caminho": "objetos/Television_01.glb",
+          "caminho": "objetos/television_01.glb",
           "papel": "objeto",
           "sha256": "2a81892e16bd16c0b8a4125e712b54450929f91d8b51d6fef4ee8f12bf9652ba",
           "bytes": 530224
         }
       ],
-      "alterado": "sem alteração; glTF 1K da API oficial empacotado em GLB (malha sem mudança)"
+      "alterado": "glTF 1K da API oficial empacotado em GLB (malha sem mudança)"
     },
     {
       "id": "polyhaven/classic_laptop",
@@ -5432,7 +5432,7 @@
           "bytes": 2181136
         }
       ],
-      "alterado": "sem alteração; glTF 1K da API oficial empacotado em GLB (malha sem mudança)"
+      "alterado": "glTF 1K da API oficial empacotado em GLB (malha sem mudança)"
     },
     {
       "id": "physicallybased/materiais",
@@ -5452,7 +5452,7 @@
           "bytes": 69037
         }
       ],
-      "alterado": "sem alteração; resposta da API oficial (api.physicallybased.info/materials) gravada sem mudança"
+      "alterado": "resposta da API oficial (api.physicallybased.info/materials) gravada sem mudança"
     }
   ]
 }

@@ -300,6 +300,35 @@ pub fn ligar(ctx: &Ctx) {
         });
     }
 
+    {
+        let ctx = ctx.clone();
+        ui.on_inserir(move || {
+            ctx.com_estado_e_janela(|app, e: &mut Estado| {
+                let Some(id) = e.acervo.selecionado.clone() else {
+                    return;
+                };
+                let Some(acervo) = acervo_app::instalado() else {
+                    // Sem acervo, a tela não oferece o botão; se chegou aqui, diz o motivo.
+                    let motivo = acervo_app::motivo_sem_acervo()
+                        .unwrap_or_else(|| acervo_tela::SEM_ACERVO.to_owned());
+                    e.acervo.mensagem = format!("Não foi possível inserir {id}: {motivo}");
+                    e.acervo.mensagem_aviso = true;
+                    atualizar(app, e);
+                    return;
+                };
+                // A sessão já escreve a mensagem (sucesso ou motivo da recusa); a tela só a leva.
+                let resultado = e
+                    .projeto
+                    .sessao
+                    .inserir_objeto_do_acervo(&acervo, &id, None);
+                e.acervo.mensagem = e.projeto.sessao.mensagem().to_owned();
+                e.acervo.mensagem_aviso = resultado.is_err();
+                atualizar(app, e);
+                crate::redesenhar(app, e);
+            });
+        });
+    }
+
     let creditos = app.global::<CreditosUi>();
     {
         let ctx = ctx.clone();
@@ -589,6 +618,7 @@ fn espelhar(app: &Janela, e: &mut EstadoDoAcervo, sessao: &Sessao) {
         ui.set_itens(ModelRc::new(VecModel::from(Vec::<ItemAcervoUi>::new())));
         ui.set_tem_detalhe(false);
         ui.set_pode_usar_ceu(false);
+        ui.set_mostra_inserir(false);
         e.grade = None;
         e.ids_da_grade.clear();
         return;
@@ -627,6 +657,11 @@ fn espelhar(app: &Janela, e: &mut EstadoDoAcervo, sessao: &Sessao) {
     );
     // "Aplicar às peças" só faz sentido para as abas de material (não para céus nem objetos).
     ui.set_mostra_aplicar(matches!(e.aba, Aba::Categoria(_)));
+    // "Inserir no projeto" só na aba dos objetos, com um objeto escolhido.
+    ui.set_mostra_inserir(acervo_tela::pode_inserir_no_projeto(
+        e.aba,
+        escolhido.map(|i| i.categoria),
+    ));
     match escolhido {
         Some(item) => {
             ui.set_tem_detalhe(true);

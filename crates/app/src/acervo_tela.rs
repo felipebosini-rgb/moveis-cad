@@ -447,9 +447,30 @@ pub fn tamanho_do_item(item: &Item) -> Option<String> {
         .map(|[largura, altura]| format!("{:.0} × {:.0} mm", largura, altura))
 }
 
+/// Se a tela oferece "Inserir no projeto": só na aba dos objetos, com um objeto escolhido (a
+/// categoria do item escolhido, se há um).
+pub fn pode_inserir_no_projeto(aba: Aba, categoria_escolhida: Option<Categoria>) -> bool {
+    aba == Aba::Objetos && categoria_escolhida == Some(Categoria::Objeto)
+}
+
 #[cfg(test)]
 mod testes {
     use super::*;
+
+    #[test]
+    fn inserir_no_projeto_so_na_aba_objetos_com_um_objeto_escolhido() {
+        assert!(pode_inserir_no_projeto(
+            Aba::Objetos,
+            Some(Categoria::Objeto)
+        ));
+        assert!(!pode_inserir_no_projeto(Aba::Objetos, None));
+        assert!(!pode_inserir_no_projeto(Aba::Objetos, Some(Categoria::Ceu)));
+        assert!(!pode_inserir_no_projeto(Aba::Ceus, Some(Categoria::Ceu)));
+        assert!(!pode_inserir_no_projeto(
+            Aba::Categoria(Categoria::Madeira),
+            Some(Categoria::Madeira)
+        ));
+    }
 
     #[test]
     fn busca_sem_diferenciar_caixa_nem_acento() {

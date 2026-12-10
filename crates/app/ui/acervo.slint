@@ -61,6 +61,8 @@ export global AcervoUi {
     in property <bool> pode-usar-ceu: false;
     // "Aplicar às peças selecionadas" só existe nas abas de material (não nos céus nem nos objetos).
     in property <bool> mostra-aplicar: false;
+    // "Inserir no projeto" só existe na aba dos objetos, com um objeto escolhido.
+    in property <bool> mostra-inserir: false;
 
     callback abrir-tela();
     callback fechar();
@@ -69,6 +71,7 @@ export global AcervoUi {
     callback escolher-item(string);
     callback aplicar();
     callback usar-ceu();
+    callback inserir();
     // Cada fechamento dos créditos soma um: a tela do acervo devolve o foco quando ele muda.
     in-out property <int> pedidos-de-foco: 0;
 }
@@ -379,6 +382,11 @@ export component TelaAcervo inherits Dialogo {
                         if AcervoUi.pode-usar-ceu: Botao {
                             texto: "Usar este céu";
                             clicado => { AcervoUi.usar-ceu(); }
+                        }
+                        // Entra no projeto como decoração (o objeto fica selecionado, assentado no piso).
+                        if AcervoUi.mostra-inserir: Botao {
+                            texto: "Inserir no projeto";
+                            clicado => { AcervoUi.inserir(); }
                         }
                         // O link da fonte: texto que a pessoa pode selecionar e copiar.
                         if AcervoUi.tem-detalhe: TextInput {

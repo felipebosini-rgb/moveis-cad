@@ -484,11 +484,15 @@ fn os_niveis_em_blocos_cobrem_os_mesmos_triangulos() {
 
 #[test]
 fn os_indices_de_cada_bloco_sao_os_globais_menos_a_base_do_bloco() {
-    use crate::realista::materiais::{indices_opacos_e_vidro, indices_por_bloco};
+    use crate::realista::materiais::{indices_do_intervalo, indices_opacos_e_vidro};
     let cena = cena_de_cinco_com_vidro();
     let l = LayoutDeMalhas::novo(&cena, None, 5);
     let (go, gv) = indices_opacos_e_vidro(&cena);
-    let por_bloco = indices_por_bloco(&cena, &l.blocos);
+    let por_bloco: Vec<_> = l
+        .blocos
+        .iter()
+        .map(|r| indices_do_intervalo(&cena, r.clone()))
+        .collect();
     assert_eq!(por_bloco.len(), l.blocos.len());
     let (mut uo, mut uv) = (Vec::new(), Vec::new());
     for (r, (lo, lv)) in l.blocos.iter().zip(&por_bloco) {

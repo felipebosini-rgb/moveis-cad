@@ -110,44 +110,40 @@ pub fn texels_da_tabela(cena: &CenaVista, camadas: &[Option<CamadasDaTextura>]) 
     v
 }
 
-/// Os dados de cada vértice (índice de aparência e UV em mm), na ordem de
-/// [`crate::montagem::montar_vertices`] (objeto a objeto, triângulo a triângulo, três vértices por
-/// triângulo).
-pub fn dados_por_vertice(cena: &CenaVista) -> Vec<DadosVertice> {
-    let total: usize = cena.objetos.iter().map(|o| o.malha.triangulos.len()).sum();
-    let mut v = Vec::with_capacity(total * 3);
-    for o in &cena.objetos {
-        for i in 0..o.malha.triangulos.len() {
-            let id = o.malha.aparencia_do_triangulo(i);
-            let id = if (id as usize) <= cena.aparencias.len().min(CAPACIDADE) {
-                id
-            } else {
-                0
-            };
-            let uv = o.malha.uv_do_triangulo(i, o.caixa.min);
-            for u in uv {
-                v.push(DadosVertice {
-                    aparencia: id,
-                    uv: u,
-                });
-            }
+/// Chama `f` com os dados por vértice (índice de aparência e UV em mm) dos triângulos `tris` da cena,
+/// na ordem de [`crate::montagem::para_cada_vertice_do_intervalo`] (três por triângulo): a faixa de um
+/// bloco do Realista. Sem `Vec` (o renderizador escreve no buffer do bloco).
+pub fn para_cada_dados_do_intervalo(
+    cena: &CenaVista,
+    tris: Range<u32>,
+    mut f: impl FnMut(DadosVertice),
+) {
+    crate::montagem::para_cada_triangulo_no_intervalo(cena, tris, |o, i, _| {
+        let id = o.malha.aparencia_do_triangulo(i);
+        let id = if (id as usize) <= cena.aparencias.len().min(CAPACIDADE) {
+            id
+        } else {
+            0
+        };
+        for uv in o.malha.uv_do_triangulo(i, o.caixa.min) {
+            f(DadosVertice { aparencia: id, uv });
         }
-    }
-    v
+    });
 }
 
-/// Os dados por vértice dos níveis simplificados, na ordem de
-/// [`crate::montagem::montar_vertices_dos_niveis`]. O UV por projeção de caixa usa a origem da
-/// caixa do objeto **completo**, como a malha completa, para a textura não mudar de um nível a
-/// outro.
-pub fn dados_por_vertice_dos_niveis(
+/// Como [`para_cada_dados_do_intervalo`], para os níveis simplificados nos triângulos `tris` da
+/// sequência dos níveis (ver [`crate::montagem::para_cada_vertice_dos_niveis_do_intervalo`]). O UV por
+/// projeção de caixa usa a origem da caixa do objeto **completo**, como a malha completa, para a
+/// textura não mudar de um nível a outro.
+pub fn para_cada_dados_dos_niveis_do_intervalo(
     cena: &CenaVista,
     niveis: &crate::simplificacao::NiveisDaCena,
-) -> Vec<DadosVertice> {
-    let mut v = Vec::new();
-    niveis.para_cada_nivel(cena, |i, _, malha| {
+    tris: Range<u32>,
+    mut f: impl FnMut(DadosVertice),
+) {
+    niveis.para_cada_nivel_no_intervalo(cena, tris, |i, malha, dentro| {
         let origem_uv = cena.objetos[i].caixa.min;
-        for t in 0..malha.triangulos.len() {
+        for t in dentro {
             let id = malha.aparencia_do_triangulo(t);
             let id = if (id as usize) <= cena.aparencias.len().min(CAPACIDADE) {
                 id
@@ -155,11 +151,10 @@ pub fn dados_por_vertice_dos_niveis(
                 0
             };
             for uv in malha.uv_do_triangulo(t, origem_uv) {
-                v.push(DadosVertice { aparencia: id, uv });
+                f(DadosVertice { aparencia: id, uv });
             }
         }
     });
-    v
 }
 
 /// Transparência a partir da qual um triângulo vai para o passe de vidro.
@@ -175,7 +170,7 @@ fn vidro_do_triangulo(cena: &CenaVista, id: u32) -> bool {
         && cena.aparencias[id - 1].transparencia > LIMIAR_VIDRO
 }
 
-/// Os índices (de vértice, na ordem de [`dados_por_vertice`]) dos triângulos opacos e dos de
+/// Os índices (de vértice, na ordem de [`para_cada_dados_do_intervalo`]) dos triângulos opacos e dos de
 /// vidro (`transparencia` > [`LIMIAR_VIDRO`]). O vidro não entra nos passes de profundidade nem de
 /// sombra: não esconde o que está atrás e não projeta sombra (aproximação documentada).
 pub fn indices_opacos_e_vidro(cena: &CenaVista) -> (Vec<u32>, Vec<u32>) {
@@ -195,27 +190,31 @@ pub fn indices_opacos_e_vidro(cena: &CenaVista) -> (Vec<u32>, Vec<u32>) {
     (opacos, vidro)
 }
 
-/// Os índices opacos e de vidro de cada bloco (ver [`crate::blocos`]), na mesma ordem de
-/// [`indices_opacos_e_vidro`], mas **locais ao bloco**: o vértice `v` da cena vira `v` menos o primeiro
-/// vértice do bloco (cada triângulo está inteiro num bloco). `blocos` são intervalos de triângulos
-/// contíguos cobrindo a cena.
-pub fn indices_por_bloco(cena: &CenaVista, blocos: &[Range<u32>]) -> Vec<(Vec<u32>, Vec<u32>)> {
-    let mut saida: Vec<(Vec<u32>, Vec<u32>)> = vec![(Vec::new(), Vec::new()); blocos.len()];
-    let mut t = 0u32;
-    for o in &cena.objetos {
-        for i in 0..o.malha.triangulos.len() {
-            let k = crate::blocos::bloco_de(blocos, t);
-            let base = 3 * (t - blocos[k].start);
-            let destino = if vidro_do_triangulo(cena, o.malha.aparencia_do_triangulo(i)) {
-                &mut saida[k].1
-            } else {
-                &mut saida[k].0
-            };
-            destino.extend_from_slice(&[base, base + 1, base + 2]);
-            t += 1;
-        }
-    }
-    saida
+/// Os índices opacos e de vidro dos triângulos `tris` (a faixa de um bloco, ver [`crate::blocos`]), na
+/// mesma ordem de [`indices_opacos_e_vidro`], mas **locais ao bloco**: o vértice de índice global `v`
+/// vira `v - 3·início` (cada triângulo está inteiro num bloco).
+pub fn indices_do_intervalo(cena: &CenaVista, tris: Range<u32>) -> (Vec<u32>, Vec<u32>) {
+    let (mut opacos, mut vidro) = (Vec::new(), Vec::new());
+    let inicio = tris.start;
+    crate::montagem::para_cada_triangulo_no_intervalo(cena, tris.clone(), |o, i, t| {
+        let base = 3 * (t - inicio);
+        let destino = if vidro_do_triangulo(cena, o.malha.aparencia_do_triangulo(i)) {
+            &mut vidro
+        } else {
+            &mut opacos
+        };
+        destino.extend_from_slice(&[base, base + 1, base + 2]);
+    });
+    (opacos, vidro)
+}
+
+/// A cena tem algum triângulo de vidro? (Os passes usam listas de índices só com vidro.) Mesmo critério
+/// de [`indices_opacos_e_vidro`], sem montar as listas.
+pub fn cena_tem_vidro(cena: &CenaVista) -> bool {
+    cena.objetos.iter().any(|o| {
+        (0..o.malha.triangulos.len())
+            .any(|i| vidro_do_triangulo(cena, o.malha.aparencia_do_triangulo(i)))
+    })
 }
 
 /// Quantos triângulos da cena são de vidro.
@@ -229,6 +228,18 @@ mod testes {
     use crate::cena::{Aparencia, MalhaMundo, ReferenciaObjeto, VeioAparencia};
     use crate::realista::texturas::TexturaCena;
     use modelo::{Id, PadraoMaterial, Transformacao};
+
+    /// Os dados por vértice de todos os triângulos da cena (um bloco só).
+    fn dados_de_tudo(c: &CenaVista) -> Vec<DadosVertice> {
+        let total = c
+            .objetos
+            .iter()
+            .map(|o| o.malha.triangulos.len() as u32)
+            .sum();
+        let mut v = Vec::new();
+        para_cada_dados_do_intervalo(c, 0..total, |d| v.push(d));
+        v
+    }
 
     fn cena() -> CenaVista {
         let mut c = CenaVista::vazia();
@@ -289,7 +300,7 @@ mod testes {
     #[test]
     fn cada_vertice_leva_o_indice_da_aparencia_do_seu_triangulo() {
         let c = cena();
-        let v = dados_por_vertice(&c);
+        let v = dados_de_tudo(&c);
         assert_eq!(v.len(), 2 * 12 * 3);
         assert!(v[..36].iter().all(|d| d.aparencia == 1));
         assert!(v[36..].iter().all(|d| d.aparencia == 0));
@@ -304,7 +315,7 @@ mod testes {
     fn indice_fora_da_tabela_vira_zero_e_tabela_grande_ganha_linhas() {
         let mut c = cena();
         c.objetos[0].malha = c.objetos[0].malha.clone().com_aparencia(99);
-        assert!(dados_por_vertice(&c)[..36].iter().all(|d| d.aparencia == 0));
+        assert!(dados_de_tudo(&c)[..36].iter().all(|d| d.aparencia == 0));
         assert_eq!(dimensoes_da_textura(0), (1024, 1));
         assert_eq!(dimensoes_da_textura(256), (1024, 1));
         assert_eq!(dimensoes_da_textura(257), (1024, 2));

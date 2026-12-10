@@ -41,10 +41,12 @@ use crate::maquete::{
 };
 use crate::matematica::{V3, normalizar, para_f32};
 use crate::montagem::{
-    Linha3d, Vertice, VerticeLinha, montar_anotacoes, montar_arestas, montar_vertices,
-    montar_vertices_dos_niveis, origem_para, origem_precisa_mudar,
+    Linha3d, Vertice, VerticeLinha, montar_anotacoes, montar_arestas, origem_para,
+    origem_precisa_mudar, para_cada_vertice_do_intervalo,
+    para_cada_vertice_dos_niveis_do_intervalo,
 };
 use crate::realista::janela::{JanelaImagem, com_janela};
+use crate::realista::materiais::{DadosVertice, para_cada_dados_dos_niveis_do_intervalo};
 use crate::realista::render::{ContextoRealista, NiveisParaDesenho, RenderRealista};
 use crate::realista::{Capacidades, MemoriaRealista, OpcoesRealista};
 use crate::simplificacao::NiveisDaCena;
@@ -207,13 +209,73 @@ pub(crate) struct NiveisNaGpu {
     pub(crate) blocos: Vec<BlocoDeNivelNaGpu>,
 }
 
-/// Cria um buffer de vértices com estes bytes (um bloco, ou um pedaço de arestas).
+/// Cria um buffer de vértices com estes bytes (um pedaço de arestas).
 fn criar_buffer_de_vertices(device: &wgpu::Device, nome: &str, dados: &[u8]) -> wgpu::Buffer {
     device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
         label: Some(nome),
         contents: dados,
         usage: wgpu::BufferUsages::VERTEX,
     })
+}
+
+/// Itens de um pedaço na escrita de um buffer mapeado (ver [`criar_buffer_de_faixa`]).
+const ITENS_POR_PEDACO: usize = 4096;
+
+/// Cria um buffer de `n` elementos e o enche com o que `produzir` emite, **direto no buffer mapeado**
+/// e em pedaços de [`ITENS_POR_PEDACO`]: a faixa de um bloco nunca fica inteira na RAM (o pico é um
+/// pedaço, não o bloco). Um bloco da malha, dos níveis ou dos dados do Realista é montado assim (ver
+/// [`crate::blocos`]). O mapeamento do wgpu 30 só escreve (`WriteOnly`), por isso o pedaço é copiado.
+pub(crate) fn criar_buffer_de_faixa<T: bytemuck::Pod>(
+    device: &wgpu::Device,
+    nome: &str,
+    n: usize,
+    produzir: impl FnOnce(&mut dyn FnMut(T)),
+) -> wgpu::Buffer {
+    let bytes_do_buffer = (n * size_of::<T>()) as u64;
+    let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some(nome),
+        size: bytes_do_buffer,
+        usage: wgpu::BufferUsages::VERTEX,
+        mapped_at_creation: true,
+    });
+    {
+        let mut mapeado = buffer
+            .slice(..)
+            .get_mapped_range_mut()
+            .expect("o buffer recém-criado está mapeado");
+        let mut pedaco: Vec<T> = Vec::with_capacity(ITENS_POR_PEDACO);
+        let mut posicao = 0usize;
+        produzir(&mut |x: T| {
+            pedaco.push(x);
+            if pedaco.len() == ITENS_POR_PEDACO {
+                escrever_pedaco(&mut mapeado, &mut posicao, &mut pedaco);
+            }
+        });
+        escrever_pedaco(&mut mapeado, &mut posicao, &mut pedaco);
+        debug_assert_eq!(
+            posicao as u64, bytes_do_buffer,
+            "faixa com o número previsto"
+        );
+    }
+    buffer.unmap();
+    buffer
+}
+
+/// Copia o pedaço para a posição (em bytes) do buffer mapeado e o esvazia.
+fn escrever_pedaco<T: bytemuck::Pod>(
+    mapeado: &mut wgpu::BufferViewMut,
+    posicao: &mut usize,
+    pedaco: &mut Vec<T>,
+) {
+    if pedaco.is_empty() {
+        return;
+    }
+    let bytes: &[u8] = bytemuck::cast_slice(pedaco);
+    mapeado
+        .slice(*posicao..*posicao + bytes.len())
+        .copy_from_slice(bytes);
+    *posicao += bytes.len();
+    pedaco.clear();
 }
 
 /// Desenha a cena. Ver o [módulo](self).
@@ -781,22 +843,27 @@ impl Renderizador {
             return;
         };
         self.envios_da_malha += 1;
-        let v = montar_vertices(cena, origem);
-        let a = montar_arestas(cena, origem);
-        let limite = self.device.limits().max_buffer_size;
+        // Cada bloco monta só a sua faixa de triângulos: o pico de memória da CPU no envio é de um
+        // bloco (no máximo 128 MiB), não da cena inteira.
         let device = &self.device;
         let blocos = self
             .layout
             .blocos
             .iter()
             .map(|r| {
-                let fatia = &v[3 * r.start as usize..3 * r.end as usize];
+                let n = 3 * r.len();
+                let vertices =
+                    criar_buffer_de_faixa(device, "triangulos", n, |f: &mut dyn FnMut(Vertice)| {
+                        para_cada_vertice_do_intervalo(cena, origem, r.clone(), f);
+                    });
                 BlocoNaGpu {
-                    vertices: criar_buffer_de_vertices(device, "triangulos", cast_slice(fatia)),
-                    n: fatia.len() as u32,
+                    vertices,
+                    n: n as u32,
                 }
             })
             .collect();
+        let limite = self.device.limits().max_buffer_size;
+        let a = montar_arestas(cena, origem);
         let por_bloco = vertices_de_linha_por_bloco(limite, self.teto_do_bloco);
         let arestas = cortar_em_intervalos(a.len(), por_bloco)
             .into_iter()
@@ -808,7 +875,7 @@ impl Renderizador {
                 )
             })
             .collect();
-        drop((v, a));
+        drop(a);
         self.geometria = Geometria {
             blocos,
             arestas,
@@ -826,24 +893,34 @@ impl Renderizador {
         let (Some(cena), Some(niveis)) = (self.cena.as_ref(), self.niveis.as_ref()) else {
             return;
         };
-        let nv = montar_vertices_dos_niveis(cena, niveis, self.origem);
-        let dados = crate::realista::materiais::dados_por_vertice_dos_niveis(cena, niveis);
-        debug_assert_eq!(dados.len(), nv.len());
+        // Como a malha completa: cada bloco dos níveis monta só a sua faixa.
+        let origem = self.origem;
         let device = &self.device;
         let blocos = self
             .layout
             .blocos_niveis
             .iter()
             .map(|r| {
-                let (a, b) = (3 * r.start as usize, 3 * r.end as usize);
-                BlocoDeNivelNaGpu {
-                    vertices: criar_buffer_de_vertices(device, "niveis", cast_slice(&nv[a..b])),
-                    dados: criar_buffer_de_vertices(
-                        device,
-                        "niveis dados por vertice",
-                        cast_slice(&dados[a..b]),
-                    ),
-                }
+                let n = 3 * r.len();
+                let vertices =
+                    criar_buffer_de_faixa(device, "niveis", n, |f: &mut dyn FnMut(Vertice)| {
+                        para_cada_vertice_dos_niveis_do_intervalo(
+                            cena,
+                            niveis,
+                            origem,
+                            r.clone(),
+                            f,
+                        );
+                    });
+                let dados = criar_buffer_de_faixa(
+                    device,
+                    "niveis dados por vertice",
+                    n,
+                    |f: &mut dyn FnMut(DadosVertice)| {
+                        para_cada_dados_dos_niveis_do_intervalo(cena, niveis, r.clone(), f);
+                    },
+                );
+                BlocoDeNivelNaGpu { vertices, dados }
             })
             .collect();
         self.geometria.niveis = Some(NiveisNaGpu { blocos });

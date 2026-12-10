@@ -49,8 +49,8 @@ use super::janela::{JanelaImagem, com_janela};
 use super::luzes::{self, SombraSpot};
 use super::luzes_gpu::{self, RecursosLuzes};
 use super::materiais::{
-    CamadasDaTextura, DadosVertice, dados_por_vertice, dimensoes_da_textura, indices_por_bloco,
-    texels_da_tabela,
+    CamadasDaTextura, DadosVertice, cena_tem_vidro, dimensoes_da_textura, indices_do_intervalo,
+    para_cada_dados_do_intervalo, texels_da_tabela,
 };
 use super::memoria::{
     BYTES_MATERIAIS_VAZIOS, BYTES_PROFUNDIDADE, BYTES_RG16F, BYTES_RGBA16F, BYTES_RGBA32F,
@@ -1097,14 +1097,13 @@ impl RenderRealista {
     /// conhecida; as texturas já geradas vêm do cache.
     pub fn definir_cena(&mut self, cena: Arc<CenaVista>, blocos: &[Range<u32>]) {
         use wgpu::util::DeviceExt as _;
-        let por_vertice = dados_por_vertice(&cena);
         let (largura, altura) = dimensoes_da_textura(cena.aparencias.len());
         // Tabela provisória (sem texturas); refeita em `garantir_texturas`.
         let vista_materiais = self.escrever_tabela(&cena, &[]);
         // Sem vidro, desenha-se tudo de uma vez (sem índices). Com vidro, cada bloco tem as suas
-        // listas de índices (locais ao bloco) e uma lista só é criada se não está vazia.
-        let listas = indices_por_bloco(&cena, blocos);
-        let com_vidro = listas.iter().any(|(_, vidro)| !vidro.is_empty());
+        // listas de índices (locais ao bloco) e uma lista só é criada se não está vazia. Cada bloco
+        // monta só a sua faixa de triângulos (a cena inteira não passa pela RAM de uma vez).
+        let com_vidro = cena_tem_vidro(&cena);
         let buffer = |nome: &str, dados: &[u8], uso: wgpu::BufferUsages| {
             self.device
                 .create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -1115,9 +1114,13 @@ impl RenderRealista {
         };
         let blocos_realista = blocos
             .iter()
-            .zip(listas)
-            .map(|(r, (opacos, vidro))| {
-                let (a, b) = (3 * r.start as usize, 3 * r.end as usize);
+            .map(|r| {
+                let n = 3 * r.len();
+                let (opacos, vidro) = if com_vidro {
+                    indices_do_intervalo(&cena, r.clone())
+                } else {
+                    (Vec::new(), Vec::new())
+                };
                 let indices = |nome: &str, v: &[u32]| {
                     (com_vidro && !v.is_empty()).then(|| {
                         (
@@ -1127,10 +1130,13 @@ impl RenderRealista {
                     })
                 };
                 BlocoRealista {
-                    aparencias: Some(buffer(
+                    aparencias: Some(crate::gpu::criar_buffer_de_faixa(
+                        &self.device,
                         "realista dados por vertice",
-                        cast_slice(&por_vertice[a..b]),
-                        wgpu::BufferUsages::VERTEX,
+                        n,
+                        |f: &mut dyn FnMut(DadosVertice)| {
+                            para_cada_dados_do_intervalo(&cena, r.clone(), f);
+                        },
                     )),
                     indices_opacos: indices("realista indices opacos", &opacos),
                     indices_vidro: indices("realista indices vidro", &vidro),
@@ -1139,7 +1145,7 @@ impl RenderRealista {
             .collect();
         self.cena = Some(CenaGpu {
             blocos: blocos_realista,
-            n_vertices: por_vertice.len() as u32,
+            n_vertices: 3 * blocos.last().map_or(0, |r| r.end),
             com_vidro,
             planos_espelho: espelhos::planos_da_cena(&cena),
             vista_materiais,

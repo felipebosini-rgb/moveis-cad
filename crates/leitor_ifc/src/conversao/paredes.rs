@@ -63,7 +63,7 @@ pub(super) struct ParedeLida {
     /// Pavimento (índice em `Contexto` niveis).
     pub nivel: usize,
     pub geo: ParedeGeo,
-    pub fase: Fase,
+    pub fase: Option<Fase>,
     /// Nome do ambiente que o arquivo pede (conjunto `Axiordos`, `Ambiente`), se houver.
     pub ambiente_nome: Option<String>,
     /// O `Axis` do arquivo não confere com o eixo lido. O aviso (`IR005`) só sai se a parede
@@ -85,7 +85,7 @@ pub(super) struct AberturaLida {
     pub largura: f64,
     pub altura: f64,
     pub peitoril: f64,
-    pub fase: Fase,
+    pub fase: Option<Fase>,
 }
 
 /// Tolerância de posição (início, fim, peitoril) das aberturas dentro da parede, em mm.
@@ -376,21 +376,24 @@ impl Contexto<'_> {
         }
     }
 
-    /// Fase de um elemento: `Axiordos.Fase` (o nosso exportador) vale; senão o `Status` dos
-    /// `Pset_*Common` (EXISTING, DEMOLISH, NEW); sem nada, existente.
-    pub(super) fn fase_do_elemento(&self, id: u32) -> Fase {
+    /// Fase de um elemento lida do arquivo: `Axiordos.Fase` (o nosso exportador) vale; senão o
+    /// `Status` dos `Pset_*Common` (`EXISTING`, `DEMOLISH`, `NEW`). Devolve `None` quando nenhum
+    /// dos dois traz um valor reconhecido (na primeira importação entra como `Existente`; na
+    /// reimportação preserva a fase já marcada no projeto).
+    pub(super) fn fase_do_elemento(&self, id: u32) -> Option<Fase> {
         if let Some(f) = self.propriedade_texto(id, "Axiordos", "Fase") {
             match f.to_ascii_lowercase().as_str() {
-                "existente" => return Fase::Existente,
-                "demolir" => return Fase::Demolir,
-                "construir" => return Fase::Construir,
+                "existente" => return Some(Fase::Existente),
+                "demolir" => return Some(Fase::Demolir),
+                "construir" => return Some(Fase::Construir),
                 _ => {}
             }
         }
         match self.status(id).map(str::to_ascii_uppercase).as_deref() {
-            Some("DEMOLISH") => Fase::Demolir,
-            Some("NEW") => Fase::Construir,
-            _ => Fase::Existente,
+            Some("EXISTING") => Some(Fase::Existente),
+            Some("DEMOLISH") => Some(Fase::Demolir),
+            Some("NEW") => Some(Fase::Construir),
+            _ => None,
         }
     }
 

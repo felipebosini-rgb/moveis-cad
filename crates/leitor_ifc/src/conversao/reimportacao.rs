@@ -94,11 +94,11 @@ pub(crate) fn preservar_nivel(novo: &mut Nivel, atual: &Nivel) {
     novo.ordem = atual.ordem;
 }
 
-/// O nome e o pé-direito do ambiente são do projeto depois da importação: a pessoa pode ter
-/// renomeado o ambiente ou ajustado o pé-direito.
+/// O nome, o código, a ordem e as etiquetas do ambiente são do projeto depois da importação: a
+/// pessoa pode ter renomeado ou reordenado o ambiente. O pé-direito acompanha o pavimento vindo
+/// do arquivo.
 pub(crate) fn preservar_ambiente(novo: &mut Ambiente, atual: &Ambiente) {
     novo.nome = atual.nome.clone();
-    novo.pe_direito = atual.pe_direito;
     novo.codigo = atual.codigo;
     novo.ordem = atual.ordem;
     novo.etiquetas = atual.etiquetas.clone();
@@ -163,7 +163,7 @@ fn situar<T: Objeto>(
     projeto: &Projeto,
     id: Id<T>,
     mut valor: T,
-    preservar: fn(&mut T, &T),
+    preservar: impl FnOnce(&mut T, &T),
     tipo: TipoObjeto,
     comparacao: &mut Comparacao,
 ) {
@@ -251,7 +251,12 @@ impl Conversao {
                 projeto,
                 *id,
                 parede.clone(),
-                preservar_parede,
+                |novo, atual| {
+                    preservar_parede(novo, atual);
+                    if self.paredes_sem_fase.contains(id) {
+                        novo.fase = atual.fase;
+                    }
+                },
                 TipoObjeto::Parede,
                 &mut c,
             );
@@ -261,7 +266,12 @@ impl Conversao {
                 projeto,
                 *id,
                 abertura.clone(),
-                preservar_abertura,
+                |novo, atual| {
+                    preservar_abertura(novo, atual);
+                    if self.aberturas_sem_fase.contains(id) {
+                        novo.fase = atual.fase;
+                    }
+                },
                 TipoObjeto::Abertura,
                 &mut c,
             );
@@ -271,7 +281,12 @@ impl Conversao {
                 projeto,
                 *id,
                 piso.clone(),
-                preservar_piso,
+                |novo, atual| {
+                    preservar_piso(novo, atual);
+                    if self.pisos_sem_fase.contains(id) {
+                        novo.fase = atual.fase;
+                    }
+                },
                 TipoObjeto::Piso,
                 &mut c,
             );
@@ -281,7 +296,12 @@ impl Conversao {
                 projeto,
                 *id,
                 forro.clone(),
-                preservar_forro,
+                |novo, atual| {
+                    preservar_forro(novo, atual);
+                    if self.forros_sem_fase.contains(id) {
+                        novo.fase = atual.fase;
+                    }
+                },
                 TipoObjeto::Forro,
                 &mut c,
             );

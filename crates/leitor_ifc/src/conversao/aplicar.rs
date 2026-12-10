@@ -67,7 +67,7 @@ fn gravar<T: Objeto>(
     id: Id<T>,
     mut valor: T,
     reimportar: bool,
-    preservar: fn(&mut T, &T),
+    preservar: impl FnOnce(&mut T, &T),
     resumo: &mut ResumoAplicacao,
 ) -> Result<(), modelo::Erro> {
     if !reimportar {
@@ -165,7 +165,19 @@ impl Conversao {
                 .get(&p.ambiente)
                 .copied()
                 .unwrap_or(p.ambiente);
-            gravar(tx, novo, p, reimportar, preservar_parede, &mut resumo)?;
+            gravar(
+                tx,
+                novo,
+                p,
+                reimportar,
+                |nova, atual| {
+                    preservar_parede(nova, atual);
+                    if self.paredes_sem_fase.contains(id) {
+                        nova.fase = atual.fase;
+                    }
+                },
+                &mut resumo,
+            )?;
             mapas.paredes.insert(*id, novo);
             resumo.paredes += 1;
         }
@@ -174,7 +186,19 @@ impl Conversao {
             let novo = escolher(tx, reimportar, *id, None, &mut resumo);
             let mut a: Abertura = abertura.clone();
             a.parede = mapas.paredes.get(&a.parede).copied().unwrap_or(a.parede);
-            gravar(tx, novo, a, reimportar, preservar_abertura, &mut resumo)?;
+            gravar(
+                tx,
+                novo,
+                a,
+                reimportar,
+                |nova, atual| {
+                    preservar_abertura(nova, atual);
+                    if self.aberturas_sem_fase.contains(id) {
+                        nova.fase = atual.fase;
+                    }
+                },
+                &mut resumo,
+            )?;
             resumo.aberturas += 1;
         }
 
@@ -182,7 +206,19 @@ impl Conversao {
             let novo = escolher(tx, reimportar, *id, None, &mut resumo);
             let mut p: Piso = piso.clone();
             p.comodo = mapas.comodos.get(&p.comodo).copied().unwrap_or(p.comodo);
-            gravar(tx, novo, p, reimportar, preservar_piso, &mut resumo)?;
+            gravar(
+                tx,
+                novo,
+                p,
+                reimportar,
+                |novo_piso, atual| {
+                    preservar_piso(novo_piso, atual);
+                    if self.pisos_sem_fase.contains(id) {
+                        novo_piso.fase = atual.fase;
+                    }
+                },
+                &mut resumo,
+            )?;
             resumo.pisos += 1;
         }
 
@@ -190,7 +226,19 @@ impl Conversao {
             let novo = escolher(tx, reimportar, *id, None, &mut resumo);
             let mut f: Forro = forro.clone();
             f.comodo = mapas.comodos.get(&f.comodo).copied().unwrap_or(f.comodo);
-            gravar(tx, novo, f, reimportar, preservar_forro, &mut resumo)?;
+            gravar(
+                tx,
+                novo,
+                f,
+                reimportar,
+                |novo_forro, atual| {
+                    preservar_forro(novo_forro, atual);
+                    if self.forros_sem_fase.contains(id) {
+                        novo_forro.fase = atual.fase;
+                    }
+                },
+                &mut resumo,
+            )?;
             resumo.forros += 1;
         }
 

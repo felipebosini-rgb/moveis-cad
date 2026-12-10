@@ -1,7 +1,7 @@
 //! Tipos públicos da conversão: opções, avisos, motivos de referência, relatório e o resultado.
 //! Nenhum tipo da `ifc-lite` aparece aqui: a API só fala a linguagem do programa.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::fmt;
 use std::sync::Arc;
 use std::time::Duration;
@@ -329,6 +329,15 @@ pub struct Conversao {
     pub avisos: Vec<AvisoIfc>,
     /// Contagens, deslocamento, unidade e tempo.
     pub relatorio: RelatorioConversao,
+    /// Paredes cuja fase não veio do arquivo (`Axiordos.Fase` nem `Pset_*Common.Status`): na
+    /// primeira importação entram como `Existente`, e na reimportação preservam a fase do projeto.
+    pub(crate) paredes_sem_fase: HashSet<Id<Parede>>,
+    /// Aberturas cuja fase não veio do arquivo.
+    pub(crate) aberturas_sem_fase: HashSet<Id<Abertura>>,
+    /// Pisos cuja fase não veio do arquivo.
+    pub(crate) pisos_sem_fase: HashSet<Id<Piso>>,
+    /// Forros cuja fase não veio do arquivo.
+    pub(crate) forros_sem_fase: HashSet<Id<Forro>>,
 }
 
 impl Conversao {

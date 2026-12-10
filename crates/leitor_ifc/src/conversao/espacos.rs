@@ -13,7 +13,7 @@
 
 use std::collections::HashMap;
 
-use modelo::{Ambiente, COORDENADA_MAXIMA, Comodo, Forro, Id, Piso, poligono_simples};
+use modelo::{Ambiente, COORDENADA_MAXIMA, Comodo, Fase, Forro, Id, Piso, poligono_simples};
 
 use super::contexto::{Contexto, Desfecho};
 use super::forma::{contorno_no_mundo, cota_no_mundo};
@@ -49,8 +49,8 @@ pub(super) struct ComodoLido {
 /// Um revestimento nativo: piso ou forro, já com o Id escolhido.
 #[derive(Debug, Clone, PartialEq)]
 pub(super) enum RevestimentoLido {
-    Piso(Id<Piso>, Piso),
-    Forro(Id<Forro>, Forro),
+    Piso(Id<Piso>, Piso, bool),
+    Forro(Id<Forro>, Forro, bool),
 }
 
 /// Prende a altura e a espessura de um forro ao pé-direito efetivo do cômodo. A validação do modelo
@@ -391,7 +391,8 @@ impl Contexto<'_> {
                     nome.clone()
                 }
             });
-        let fase = self.fase_do_elemento(id);
+        let fase_lida = self.fase_do_elemento(id);
+        let fase = fase_lida.unwrap_or(Fase::Existente);
         if predefinido == "CEILING" {
             if altura <= 0.0 {
                 return Err(MotivoReferencia::AlturaNaoPositiva);
@@ -413,6 +414,7 @@ impl Contexto<'_> {
                     fase,
                     etiquetas: Vec::new(),
                 },
+                fase_lida.is_some(),
             ))
         } else {
             let id_piso = self.id_novo_ou_do_guid::<Piso>(id, &guid, Some(&nome));
@@ -427,6 +429,7 @@ impl Contexto<'_> {
                     fase,
                     etiquetas: Vec::new(),
                 },
+                fase_lida.is_some(),
             ))
         }
     }

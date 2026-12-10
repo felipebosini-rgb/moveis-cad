@@ -43,12 +43,12 @@ pub use tipos::{
     ReferenciaLida, RelatorioConversao, ResumoAplicacao, TEMPO_MAXIMO_CONVERSAO,
 };
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Instant;
 
 use modelo::{
-    Abertura, Ambiente, Comodo, Forro, Id, Nivel, Parede, Piso, PontoPlanta, SentidoAbertura,
+    Abertura, Ambiente, Comodo, Fase, Forro, Id, Nivel, Parede, Piso, PontoPlanta, SentidoAbertura,
 };
 
 use crate::erro::Erro;
@@ -252,9 +252,13 @@ fn converter_no_texto(
     }
 
     let mut paredes_saida: Vec<(Id<Parede>, Parede)> = Vec::with_capacity(paredes.len());
+    let mut paredes_sem_fase: HashSet<Id<Parede>> = HashSet::new();
     for (p, ambiente) in paredes.iter().zip(&ambiente_da_parede) {
         cx.conferir_tempo()?;
         let g = p.geo;
+        if p.fase.is_none() {
+            paredes_sem_fase.insert(p.id);
+        }
         paredes_saida.push((
             p.id,
             Parede {
@@ -264,16 +268,20 @@ fn converter_no_texto(
                 espessura: g.espessura,
                 altura: g.altura,
                 lado_referencia: g.lado,
-                fase: p.fase,
+                fase: p.fase.unwrap_or(Fase::Existente),
                 etiquetas: Vec::new(),
             },
         ));
     }
 
+    let mut aberturas_sem_fase: HashSet<Id<Abertura>> = HashSet::new();
     let aberturas: Vec<(Id<Abertura>, Abertura)> = resultado_vaos
         .aberturas
         .iter()
         .map(|a| {
+            if a.fase.is_none() {
+                aberturas_sem_fase.insert(a.id);
+            }
             (
                 a.id,
                 Abertura {
@@ -284,7 +292,7 @@ fn converter_no_texto(
                     altura: a.altura,
                     peitoril: a.peitoril,
                     sentido: None::<SentidoAbertura>,
-                    fase: a.fase,
+                    fase: a.fase.unwrap_or(Fase::Existente),
                     etiquetas: Vec::new(),
                 },
             )
@@ -293,11 +301,23 @@ fn converter_no_texto(
 
     let mut pisos: Vec<(Id<Piso>, Piso)> = Vec::new();
     let mut forros: Vec<(Id<Forro>, Forro)> = Vec::new();
+    let mut pisos_sem_fase: HashSet<Id<Piso>> = HashSet::new();
+    let mut forros_sem_fase: HashSet<Id<Forro>> = HashSet::new();
     for r in revestimentos {
         cx.conferir_tempo()?;
         match r {
-            RevestimentoLido::Piso(id, p) => pisos.push((id, p)),
-            RevestimentoLido::Forro(id, f) => forros.push((id, f)),
+            RevestimentoLido::Piso(id, p, fase_lida) => {
+                if !fase_lida {
+                    pisos_sem_fase.insert(id);
+                }
+                pisos.push((id, p));
+            }
+            RevestimentoLido::Forro(id, f, fase_lida) => {
+                if !fase_lida {
+                    forros_sem_fase.insert(id);
+                }
+                forros.push((id, f));
+            }
         }
     }
 
@@ -334,6 +354,10 @@ fn converter_no_texto(
         referencias,
         avisos: cx.avisos,
         relatorio,
+        paredes_sem_fase,
+        aberturas_sem_fase,
+        pisos_sem_fase,
+        forros_sem_fase,
     })
 }
 
@@ -350,6 +374,10 @@ fn vazia(inicio: Instant, avisos: Vec<Aviso>) -> Conversao {
         pendentes_de_referencia: Vec::new(),
         referencias: Vec::new(),
         avisos,
+        paredes_sem_fase: HashSet::new(),
+        aberturas_sem_fase: HashSet::new(),
+        pisos_sem_fase: HashSet::new(),
+        forros_sem_fase: HashSet::new(),
         relatorio: RelatorioConversao {
             unidade: "METRE".to_string(),
             mm_por_unidade: 1000.0,

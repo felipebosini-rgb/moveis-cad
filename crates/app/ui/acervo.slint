@@ -57,6 +57,10 @@ export global AcervoUi {
     in property <[string]> linhas-aplicar;
     // A nota sob o botão "Aplicar": o que sai com a aparência antiga (padrão e reflexo).
     in property <string> nota-da-troca;
+    // O céu escolhido na aba Céus pode virar o céu do Realista deste projeto.
+    in property <bool> pode-usar-ceu: false;
+    // "Aplicar às peças selecionadas" só existe nas abas de material (não nos céus nem nos objetos).
+    in property <bool> mostra-aplicar: false;
 
     callback abrir-tela();
     callback fechar();
@@ -64,6 +68,7 @@ export global AcervoUi {
     callback buscar(string);
     callback escolher-item(string);
     callback aplicar();
+    callback usar-ceu();
     // Cada fechamento dos créditos soma um: a tela do acervo devolve o foco quando ele muda.
     in-out property <int> pedidos-de-foco: 0;
 }
@@ -371,6 +376,10 @@ export component TelaAcervo inherits Dialogo {
                         if AcervoUi.tem-detalhe: CampoLeitura { rotulo: "Autor"; valor: AcervoUi.detalhe.autor; }
                         if AcervoUi.tem-detalhe: CampoLeitura { rotulo: "Licença"; valor: AcervoUi.detalhe.licenca; }
                         if AcervoUi.tem-detalhe: CampoLeitura { rotulo: "Tamanho físico"; valor: AcervoUi.detalhe.tamanho; }
+                        if AcervoUi.pode-usar-ceu: Botao {
+                            texto: "Usar este céu";
+                            clicado => { AcervoUi.usar-ceu(); }
+                        }
                         // O link da fonte: texto que a pessoa pode selecionar e copiar.
                         if AcervoUi.tem-detalhe: TextInput {
                             read-only: true;
@@ -382,8 +391,8 @@ export component TelaAcervo inherits Dialogo {
                             color: Paleta.petroleo;
                         }
                         // O bloco de aplicar só existe com um item escolhido (sem ele, não há o que aplicar).
-                        if AcervoUi.tem-detalhe: Rectangle { height: 8px; }
-                        if AcervoUi.tem-detalhe: VerticalLayout {
+                        if AcervoUi.tem-detalhe && AcervoUi.mostra-aplicar: Rectangle { height: 8px; }
+                        if AcervoUi.tem-detalhe && AcervoUi.mostra-aplicar: VerticalLayout {
                             spacing: 8px;
                             RotuloGrupo { text: "APLICAR ÀS PEÇAS SELECIONADAS"; font-size: 11px; }
                             for linha in AcervoUi.linhas-aplicar: Text {

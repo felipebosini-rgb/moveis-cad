@@ -88,6 +88,7 @@ pub use ifc::ler_ifc;
 pub use importar::PedidoDeImportacao;
 pub use tamponamento::{EstadoDoTamponamento, FRASE_AVANCO_FORA_DA_FAIXA};
 mod arremate;
+mod ceu;
 mod correr;
 mod elevacao;
 mod gaveteiro;

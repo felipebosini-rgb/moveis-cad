@@ -369,6 +369,48 @@ mod testes {
     }
 
     #[test]
+    fn girar_180_graus_troca_o_norte_e_o_sul_do_hdr() {
+        // Uma faixa clara só em volta do norte (o centro da imagem). Girado 180°, o clarão vai para o sul.
+        let (l, a) = (256usize, 128usize);
+        let mut pixels = Vec::with_capacity(l * a);
+        for _ in 0..a {
+            for x in 0..l {
+                let u = x as f32 / l as f32;
+                pixels.push(if (u - 0.5).abs() < 0.1 {
+                    [8.0; 3]
+                } else {
+                    [0.2; 3]
+                });
+            }
+        }
+        let imagem = ImagemHdr {
+            largura: l,
+            altura: a,
+            pixels,
+        };
+        let lum = |d: V3, rot: f64| luminancia(radiancia_hdr(&imagem, d, rot));
+        let (norte, sul) = ([0.0, 1.0, 0.0], [0.0, -1.0, 0.0]);
+        assert!(lum(norte, 0.0) > 10.0 * lum(sul, 0.0));
+        assert!(lum(sul, 180.0) > 10.0 * lum(norte, 180.0));
+        // Girar 180° é olhar para o lado oposto (o giro é em torno do zênite): para qualquer direção,
+        // o HDR girado e o oposto sem giro dão a mesma radiância.
+        for d in [normalizar([0.3, 0.8, 0.2]), normalizar([-0.6, 0.1, 0.5])] {
+            let oposto = [-d[0], -d[1], d[2]];
+            let girado = radiancia_hdr(&imagem, d, 180.0);
+            let sem_giro = radiancia_hdr(&imagem, oposto, 0.0);
+            for k in 0..3 {
+                assert!(
+                    (girado[k] - sem_giro[k]).abs() < 1e-3 * girado[k].max(1.0),
+                    "{girado:?} {sem_giro:?}"
+                );
+            }
+        }
+        // E um giro que não é meia volta muda a radiância da mesma direção.
+        let d = [0.0, 1.0, 0.0];
+        assert!(lum(d, 0.0) > 10.0 * lum(d, 90.0));
+    }
+
+    #[test]
     fn o_hdr_embutido_responde_em_nits() {
         let h = hdr_embutido();
         let r = radiancia_hdr(h, [0.0, 0.0, 1.0], 0.0);

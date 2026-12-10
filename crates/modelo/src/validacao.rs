@@ -48,7 +48,7 @@ use crate::prancha::{
     MAX_CARACTERES_DA_REVISAO, MAX_CARACTERES_DO_CAMPO, MAX_PRANCHAS, ModeloDoCarimbo,
     PAPEL_LADO_MAXIMO, PAPEL_LADO_MINIMO, Prancha, data_valida,
 };
-use crate::projeto::{Dados, VERSAO_FORMATO, VistaProjeto};
+use crate::projeto::{Dados, MAX_CARACTERES_DO_CEU, VERSAO_FORMATO, VistaProjeto};
 use crate::receita::{
     AVANCO_FRONTAL_MAXIMO_MM, Base, Caixa, ConstrucaoDoGaveteiro, Conteudo,
     FOLGA_MAXIMA_DO_ARREMATE_LATERAL_MM, FOLGA_MAXIMA_DO_ARREMATE_SUPERIOR_MM,
@@ -91,6 +91,7 @@ fn validar_com(d: &Dados, tocados: Option<&[DesenhoTocado<'_>]>) -> R {
             esperada: VERSAO_FORMATO,
         });
     }
+    ceu_realista(d)?;
     let v = Validador {
         d,
         tocados: tocados.map(|t| t.iter().map(|x| (x.id, x.mudanca)).collect()),
@@ -114,6 +115,41 @@ fn validar_com(d: &Dados, tocados: Option<&[DesenhoTocado<'_>]>) -> R {
     v.desenhos()?;
     v.cenas()?;
     v.avisos()?;
+    Ok(())
+}
+
+/// O céu do Realista guardado no projeto: o id do item do acervo não vazio e de até
+/// [`MAX_CARACTERES_DO_CEU`] caracteres, e o giro finito em [0, 360).
+fn ceu_realista(d: &Dados) -> R {
+    let Some(ceu) = &d.meta.ceu_realista else {
+        return Ok(());
+    };
+    let objeto = IdQualquer::meta();
+    if let Some(id) = &ceu.acervo {
+        texto(
+            objeto,
+            "ceu_realista.acervo",
+            id,
+            MAX_CARACTERES_DO_CEU,
+            true,
+            false,
+        )?;
+    }
+    let rotacao = ceu.rotacao_graus;
+    if !rotacao.is_finite() {
+        return Err(Erro::NumeroInvalido {
+            objeto,
+            campo: "ceu_realista.rotacao_graus".to_owned(),
+        });
+    }
+    if !(0.0..360.0).contains(&rotacao) {
+        return Err(Erro::ForaDaFaixa {
+            objeto,
+            campo: "ceu_realista.rotacao_graus".to_owned(),
+            minimo: 0.0,
+            maximo: 360.0,
+        });
+    }
     Ok(())
 }
 

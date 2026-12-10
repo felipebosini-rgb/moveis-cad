@@ -12,7 +12,7 @@ use std::rc::Rc;
 use std::sync::{Arc, mpsc};
 use std::time::Duration;
 
-use acervo::{Acervo, Item};
+use acervo::{Acervo, Categoria, Item};
 use editor::{ModoSelecao, Sessao};
 use slint::{
     ComponentHandle, Model, ModelRc, Rgba8Pixel, SharedPixelBuffer, SharedString, Timer, TimerMode,
@@ -254,6 +254,39 @@ pub fn ligar(ctx: &Ctx) {
                     }
                     Err(erro) => {
                         e.acervo.mensagem = format!("Não foi possível aplicar {nome}: {erro}");
+                        e.acervo.mensagem_aviso = true;
+                    }
+                }
+                atualizar(app, e);
+                crate::redesenhar(app, e);
+            });
+        });
+    }
+
+    {
+        let ctx = ctx.clone();
+        ui.on_usar_ceu(move || {
+            ctx.com_estado_e_janela(|app, e: &mut Estado| {
+                let Some(id) = e.acervo.selecionado.clone() else {
+                    return;
+                };
+                let Some(acervo) = acervo_app::instalado() else {
+                    return;
+                };
+                let nome = acervo.item(&id).map(|i| i.nome.clone()).unwrap_or_default();
+                let rotacao = e
+                    .projeto
+                    .sessao
+                    .ceu_realista()
+                    .map_or(0.0, |c| c.rotacao_graus);
+                match crate::ceu_ui::gravar(app, e, crate::ceu_ui::pedido_de(Some(id), rotacao)) {
+                    Ok(()) => {
+                        e.acervo.mensagem =
+                            format!("Céu {nome} escolhido para o Realista deste projeto.");
+                        e.acervo.mensagem_aviso = false;
+                    }
+                    Err(motivo) => {
+                        e.acervo.mensagem = format!("Não foi possível usar {nome}: {motivo}");
                         e.acervo.mensagem_aviso = true;
                     }
                 }
@@ -551,6 +584,7 @@ fn espelhar(app: &Janela, e: &mut EstadoDoAcervo, sessao: &Sessao) {
     let Some(arc) = acervo.as_ref() else {
         ui.set_itens(ModelRc::new(VecModel::from(Vec::<ItemAcervoUi>::new())));
         ui.set_tem_detalhe(false);
+        ui.set_pode_usar_ceu(false);
         e.grade = None;
         e.ids_da_grade.clear();
         return;
@@ -582,7 +616,12 @@ fn espelhar(app: &Janela, e: &mut EstadoDoAcervo, sessao: &Sessao) {
     e.ids_da_grade = ids;
     pedir_miniaturas(e, arc, a_pedir);
 
-    match e.selecionado.as_deref().and_then(|id| arc.item(id)) {
+    let escolhido = e.selecionado.as_deref().and_then(|id| arc.item(id));
+    // "Usar este céu" só na aba dos céus, com um céu escolhido (o Realista do projeto é o que muda).
+    ui.set_pode_usar_ceu(
+        e.aba == Aba::Ceus && escolhido.is_some_and(|i| i.categoria == Categoria::Ceu),
+    );
+    match escolhido {
         Some(item) => {
             ui.set_tem_detalhe(true);
             ui.set_detalhe(detalhe_de(item));

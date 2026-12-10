@@ -57,6 +57,8 @@ export global AcervoUi {
     in property <[string]> linhas-aplicar;
     // A nota sob o botão "Aplicar": o que sai com a aparência antiga (padrão e reflexo).
     in property <string> nota-da-troca;
+    // O céu escolhido na aba Céus pode virar o céu do Realista deste projeto.
+    in property <bool> pode-usar-ceu: false;
 
     callback abrir-tela();
     callback fechar();
@@ -64,6 +66,7 @@ export global AcervoUi {
     callback buscar(string);
     callback escolher-item(string);
     callback aplicar();
+    callback usar-ceu();
     // Cada fechamento dos créditos soma um: a tela do acervo devolve o foco quando ele muda.
     in-out property <int> pedidos-de-foco: 0;
 }
@@ -371,6 +374,10 @@ export component TelaAcervo inherits Dialogo {
                         if AcervoUi.tem-detalhe: CampoLeitura { rotulo: "Autor"; valor: AcervoUi.detalhe.autor; }
                         if AcervoUi.tem-detalhe: CampoLeitura { rotulo: "Licença"; valor: AcervoUi.detalhe.licenca; }
                         if AcervoUi.tem-detalhe: CampoLeitura { rotulo: "Tamanho físico"; valor: AcervoUi.detalhe.tamanho; }
+                        if AcervoUi.pode-usar-ceu: Botao {
+                            texto: "Usar este céu";
+                            clicado => { AcervoUi.usar-ceu(); }
+                        }
                         // O link da fonte: texto que a pessoa pode selecionar e copiar.
                         if AcervoUi.tem-detalhe: TextInput {
                             read-only: true;

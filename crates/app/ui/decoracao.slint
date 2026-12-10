@@ -1,0 +1,87 @@
+// Painel numérico da decoração selecionada (PR 6b do acervo): X, Y e altura da base (mm) e o giro em Z
+// (graus). Cada Enter aplica um campo (um passo de desfazer, "Mover <nome>"); os botões −90° e +90°
+// giram em torno do centro da caixa do modelo. Os valores vêm de `decoracao_ui.rs`.
+
+import { Paleta, Botao } from "estilo.slint";
+
+export global DecoracaoUi {
+    // Só com uma decoração com modelo selecionada; sem o modelo (arquivo ilegível), o painel fica desligado.
+    in property <bool> ativa: false;
+    in property <string> x;
+    in property <string> y;
+    in property <string> base;
+    in property <string> giro;
+    // Sobe quando um valor muda: o campo digitado e não aplicado volta ao valor atual só então.
+    in property <int> versao: 0;
+    // Enter num campo: 0 = X, 1 = Y, 2 = altura da base, 3 = giro; o texto digitado.
+    callback aplicar(int, string);
+    // Giro rápido, em graus (−90 ou 90).
+    callback girar(int);
+}
+
+component CampoDaDecoracao inherits VerticalLayout {
+    in property <int> campo;
+    in property <string> rotulo;
+    in property <string> origem;
+    property <int> versao: DecoracaoUi.versao;
+    horizontal-stretch: 1;
+    spacing: 3px;
+    changed origem => { entrada.text = root.origem; }
+    changed versao => { entrada.text = root.origem; }
+    Text {
+        text: root.rotulo;
+        font-family: Paleta.sans;
+        font-size: 12px;
+        color: Paleta.texto-suave;
+        overflow: elide;
+    }
+    Rectangle {
+        height: 34px;
+        border-radius: 6px;
+        border-width: 1px;
+        border-color: entrada.has-focus ? Paleta.petroleo : Paleta.borda;
+        background: Paleta.campo;
+        entrada := TextInput {
+            x: 8px;
+            width: parent.width - 16px;
+            height: parent.height;
+            text: root.origem;
+            font-family: Paleta.mono;
+            font-size: 14px;
+            font-weight: 500;
+            color: Paleta.texto;
+            horizontal-alignment: right;
+            vertical-alignment: center;
+            single-line: true;
+            // Só o Enter aplica; o que ficou digitado ao trocar de decoração é descartado.
+            accepted => { DecoracaoUi.aplicar(root.campo, self.text); }
+        }
+    }
+}
+
+export component PainelDaDecoracao inherits VerticalLayout {
+    spacing: 10px;
+    GridLayout {
+        spacing: 10px;
+        Row {
+            CampoDaDecoracao { campo: 0; rotulo: "X (mm)"; origem: DecoracaoUi.x; }
+            CampoDaDecoracao { campo: 1; rotulo: "Y (mm)"; origem: DecoracaoUi.y; }
+        }
+        Row {
+            CampoDaDecoracao { campo: 2; rotulo: "Altura da base (mm)"; origem: DecoracaoUi.base; }
+            CampoDaDecoracao { campo: 3; rotulo: "Giro (°)"; origem: DecoracaoUi.giro; }
+        }
+    }
+    HorizontalLayout {
+        spacing: 8px;
+        Botao {
+            texto: "−90°";
+            clicado => { DecoracaoUi.girar(-90); }
+        }
+        Botao {
+            texto: "+90°";
+            clicado => { DecoracaoUi.girar(90); }
+        }
+        Rectangle { }
+    }
+}

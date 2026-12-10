@@ -84,12 +84,14 @@ use crate::materiais_do_acervo;
 pub use aparencia::{AplicacaoDoAcervo, MaterialDaSelecao};
 pub use arremate::{EstadoDoArremate, FOLGA_PADRAO_DO_ARREMATE_MM};
 pub use cabideiro::PainelDoCabideiro;
+pub use decoracao::{ErroDecoracao, LIMITE_DE_POSICAO_MM};
 pub use ifc::ler_ifc;
 pub use importar::PedidoDeImportacao;
 pub use tamponamento::{EstadoDoTamponamento, FRASE_AVANCO_FORA_DA_FAIXA};
 mod arremate;
 mod ceu;
 mod correr;
+mod decoracao;
 mod elevacao;
 mod gaveteiro;
 mod ifc;
@@ -130,6 +132,9 @@ pub enum ErroImportar {
         /// retém (saem da memória do arquivo quando o projeto é salvo).
         retidas_sem_uso: u64,
     },
+    /// O objeto do acervo não pôde ser lido (a pasta do acervo não confere: arquivo faltando,
+    /// alterado ou o item não existe). A mensagem diz qual e por quê.
+    Acervo(String),
 }
 
 /// O que o arquivo do projeto aceita guardar de decorações. O programa os define a partir dos
@@ -194,6 +199,7 @@ impl std::fmt::Display for ErroImportar {
                 }
                 Ok(())
             }
+            ErroImportar::Acervo(texto) => f.write_str(texto),
         }
     }
 }

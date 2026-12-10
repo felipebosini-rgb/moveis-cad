@@ -46,6 +46,8 @@ export global AcervoUi {
     in-out property <string> busca;
     in property <[ItemAcervoUi]> itens;
     in property <string> resumo;
+    // O que o botão de ação da aba faz (muda com a aba: aparência, céu ou inserção).
+    in property <string> cabecalho;
     // Resultado da última ação e avisos (a barra de baixo da tela).
     in property <string> mensagem;
     in property <bool> mensagem-aviso: false;
@@ -61,6 +63,8 @@ export global AcervoUi {
     in property <bool> pode-usar-ceu: false;
     // "Aplicar às peças selecionadas" só existe nas abas de material (não nos céus nem nos objetos).
     in property <bool> mostra-aplicar: false;
+    // "Inserir no projeto" só existe na aba dos objetos, com um objeto escolhido.
+    in property <bool> mostra-inserir: false;
 
     callback abrir-tela();
     callback fechar();
@@ -69,6 +73,7 @@ export global AcervoUi {
     callback escolher-item(string);
     callback aplicar();
     callback usar-ceu();
+    callback inserir();
     // Cada fechamento dos créditos soma um: a tela do acervo devolve o foco quando ele muda.
     in-out property <int> pedidos-de-foco: 0;
 }
@@ -203,7 +208,7 @@ export component TelaAcervo inherits Dialogo {
                         color: Paleta.petroleo;
                     }
                     Text {
-                        text: "Aplicar muda só a aparência: medida, código, preço, fita e fabricação não mudam.";
+                        text: AcervoUi.cabecalho;
                         font-family: Paleta.sans;
                         font-size: 13px;
                         color: Paleta.texto-suave;
@@ -379,6 +384,11 @@ export component TelaAcervo inherits Dialogo {
                         if AcervoUi.pode-usar-ceu: Botao {
                             texto: "Usar este céu";
                             clicado => { AcervoUi.usar-ceu(); }
+                        }
+                        // Entra no projeto como decoração (o objeto fica selecionado, assentado no piso).
+                        if AcervoUi.mostra-inserir: Botao {
+                            texto: "Inserir no projeto";
+                            clicado => { AcervoUi.inserir(); }
                         }
                         // O link da fonte: texto que a pessoa pode selecionar e copiar.
                         if AcervoUi.tem-detalhe: TextInput {

@@ -270,7 +270,7 @@ fn carrega_material(id: u32, cor_vertice: vec3<f32>, gu: GradUv) -> Material {
     m.reflexo = t1.z;
     m.transparencia = t1.w;
     m.emissao = t2.rgb;
-    if (t3.x > 0.5) {
+    if (abs(t3.x) > 0.5) {
         // Textura: o UV em mm gira (rotação extra do veio) e divide pelo tamanho físico.
         let c = cos(t2.w);
         let sn = sin(t2.w);
@@ -280,11 +280,16 @@ fn carrega_material(id: u32, cor_vertice: vec3<f32>, gu: GradUv) -> Material {
         let dy = gira(gu.dy, c, sn) / tam;
         m.duv1 = dx;
         m.duv2 = dy;
-        let camada = i32(t3.x + 0.5) - 1;
+        // t3.x negativo: a camada é a de `abs(t3.x)` e o alfa é a rugosidade absoluta do mapa.
+        let camada = i32(abs(t3.x) + 0.5) - 1;
         let amostra = textureSampleGrad(tex_cor, amostrador_tex, uv, camada, dx, dy);
         m.base = amostra.rgb;
-        // O alfa guarda o fator de rugosidade (128/255 = a rugosidade do material).
-        m.rugosidade = clamp(m.rugosidade * amostra.a * (255.0 / 128.0), 0.0, 1.0);
+        if (t3.x < 0.0) {
+            m.rugosidade = amostra.a;
+        } else {
+            // Sem mapa, o alfa é o fator de rugosidade (128/255 = a rugosidade do material).
+            m.rugosidade = clamp(m.rugosidade * amostra.a * (255.0 / 128.0), 0.0, 1.0);
+        }
         if (t3.w > 0.5) {
             let cn = i32(t3.w + 0.5) - 1;
             let nm = textureSampleGrad(tex_normal, amostrador_tex, uv, cn, dx, dy).xyz * 2.0 - vec3<f32>(1.0);

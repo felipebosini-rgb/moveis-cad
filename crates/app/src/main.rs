@@ -35,6 +35,7 @@ mod catalogo_ui;
 mod ceu_ui;
 mod configuracao_disco;
 mod correr_ui;
+mod decoracao_ui;
 mod edicao_movel_ui;
 mod exportacao_ui;
 mod formato;
@@ -226,6 +227,15 @@ fn hora_em_texto(o: &OpcoesRealista) -> String {
     }
 }
 
+/// O texto do botão do relevo das fotos (a opção `relevo_das_fotos` do Realista).
+fn relevo_em_texto(ligado: bool) -> &'static str {
+    if ligado {
+        "Relevo das texturas: ligado"
+    } else {
+        "Relevo das texturas: desligado"
+    }
+}
+
 /// O texto do botão do modo de compatibilidade do Realista.
 fn compatibilidade_em_texto(m: ModoCompatibilidade) -> &'static str {
     match m {
@@ -322,7 +332,10 @@ fn sincronizar_bandejas(app: &Janela, e: &mut Estado) {
         return;
     }
     let (projeto, selecao) = (e.projeto.sessao.projeto(), e.projeto.sessao.selecao());
-    let resumo = bandejas::resumo_da_selecao(projeto, selecao);
+    let sessao = &e.projeto.sessao;
+    let resumo =
+        bandejas::resumo_da_selecao_com(projeto, selecao, |id| sessao.posicao_da_decoracao(id));
+    decoracao_ui::espelhar(app, resumo.posicao_da_decoracao);
     app.set_sel_tipo(match resumo.tipo {
         TipoSelecao::Nada => 0,
         TipoSelecao::Movel => 1,
@@ -451,6 +464,7 @@ fn sincronizar(app: &Janela, e: &mut Estado) {
     app.set_realista_hora(hora_em_texto(&e.realista).into());
     app.set_realista_norte(format!("{}°", e.realista.sol.norte_graus.round() as i32).into());
     app.set_realista_compat(compatibilidade_em_texto(e.realista.compatibilidade).into());
+    app.set_realista_relevo(relevo_em_texto(e.realista.relevo_das_fotos).into());
     ceu_ui::espelhar(app, e);
     indireta_ui::atualizar_texto(app, e);
     app.set_aba_ativa(match s.abas().ativa() {
@@ -1262,6 +1276,7 @@ fn main() {
     correr_ui::ligar(&ctx);
     inserir_ui::ligar(&ctx);
     acervo_ui::ligar(&ctx);
+    decoracao_ui::ligar(&ctx);
     ceu_ui::ligar(&ctx);
     imagem_ui::ligar(&ctx);
     ligar!(on_ponteiro, |app,
@@ -1689,6 +1704,12 @@ fn main() {
     });
     ligar!(on_alternar_indireta, |app, e| {
         indireta_ui::alternar(&app, e);
+        redesenhar(&app, e);
+    });
+    ligar!(on_alternar_relevo, |app, e| {
+        e.realista.relevo_das_fotos = !e.realista.relevo_das_fotos;
+        app.set_realista_relevo(relevo_em_texto(e.realista.relevo_das_fotos).into());
+        indireta_ui::marcar_movimento(e);
         redesenhar(&app, e);
     });
     ligar!(on_alternar_compatibilidade, |app, e| {

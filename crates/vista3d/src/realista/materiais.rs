@@ -24,6 +24,9 @@ use crate::cena::CenaVista;
 pub struct CamadasDaTextura {
     pub cor: u32,
     pub normal: Option<u32>,
+    /// O alfa da camada de cor é a rugosidade absoluta do mapa (e não o fator sobre a rugosidade
+    /// do material): ver `t3.x` em [`texels_da_tabela`].
+    pub rugosidade_absoluta: bool,
 }
 
 /// Dados por vértice do Realista (buffer próprio, 12 bytes).
@@ -94,8 +97,11 @@ pub fn texels_da_tabela(cena: &CenaVista, camadas: &[Option<CamadasDaTextura>]) 
             Some((c, t)) => {
                 let (u, v) = (t.tamanho_mm[0], t.tamanho_mm[1]);
                 let escala = a.veio.map_or(0.0, |v| v.escala_mm);
+                // t3.x: camada de cor + 1; negativo quando o alfa da cor é a rugosidade absoluta
+                // (o shader lê `abs(t3.x)` como a camada).
+                let cor = c.cor as f32 + 1.0;
                 [
-                    c.cor as f32 + 1.0,
+                    if c.rugosidade_absoluta { -cor } else { cor },
                     if escala > 0.0 { escala } else { u.max(1.0) },
                     v.max(1.0),
                     c.normal.map_or(0.0, |n| n as f32 + 1.0),
@@ -278,6 +284,7 @@ mod testes {
         let camadas = [Some(CamadasDaTextura {
             cor: 4,
             normal: Some(2),
+            rugosidade_absoluta: false,
         })];
         let t = texels_da_tabela(&c, &camadas);
         assert_eq!(t.len(), 1024 * 4);
@@ -295,6 +302,14 @@ mod testes {
         // Textura que não coube na GPU: a aparência fica sem textura.
         let t = texels_da_tabela(&c, &[None]);
         assert_eq!(&t[12..16], &[0.0; 4]);
+        // Com rugosidade absoluta, a camada de cor vai negativa (a mesma camada, em valor absoluto).
+        let absoluta = [Some(CamadasDaTextura {
+            cor: 4,
+            normal: Some(2),
+            rugosidade_absoluta: true,
+        })];
+        let t = texels_da_tabela(&c, &absoluta);
+        assert_eq!(&t[12..16], &[-5.0, 300.0, 600.0, 3.0]);
     }
 
     #[test]

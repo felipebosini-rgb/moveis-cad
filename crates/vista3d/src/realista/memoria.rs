@@ -180,7 +180,8 @@ pub fn memoria_estimada(
 pub struct ConteudoDaCena {
     pub triangulos: usize,
     pub aparencias: usize,
-    /// `(camadas de cor, camadas de normal)` das texturas (só as geradas têm normal).
+    /// `(camadas de cor, camadas de normal)` das texturas (têm normal as geradas e as fotos com
+    /// relevo ligado).
     pub texturas: (u32, u32),
     /// A cena tem espelhos planos: se a qualidade pede reflexo planar, os alvos do reflexo são
     /// contados (como se um espelho estivesse visível).
@@ -196,7 +197,7 @@ pub struct ConteudoDaCena {
 }
 
 /// Como [`memoria_estimada`], com `texturas = (camadas de cor, camadas de normal)` (texturas
-/// diferentes na cena; só as geradas têm normal). O lado das texturas é o da qualidade, reduzido
+/// diferentes na cena; têm normal as geradas e as fotos com relevo ligado). O lado das texturas é o da qualidade, reduzido
 /// até caber no orçamento (`escolher_lado`).
 pub fn memoria_estimada_com_texturas(
     largura: u32,

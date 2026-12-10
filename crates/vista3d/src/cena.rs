@@ -30,7 +30,7 @@ use modelo::{
     PadraoMaterial, ParteDaMalha, Projeto, Recurso, TipoMaterial, Transformacao, Usinagem, Veio,
 };
 
-use crate::realista::texturas::TexturaCena;
+use crate::realista::texturas::{ImagemDoCatalogo, MapaDeRugosidade, MapasFoto, TexturaCena};
 
 use crate::matematica::{Caixa3, Mat4, V3, cruz, dot, normalizar, subtrair, transformar_ponto};
 
@@ -1807,6 +1807,23 @@ pub fn padrao_pelo_nome(nome: &str, cor: [u8; 3]) -> Option<(PadraoMaterial, boo
     None
 }
 
+/// Os mapas de relevo e de rugosidade de uma foto do material, com os bytes do catálogo. Um mapa
+/// sem bytes fica de fora (a foto segue com os outros). Com mapa de rugosidade, o valor do mapa é
+/// a rugosidade da foto: a do material (`rugosidade`) não se aplica a ela.
+fn mapas_da_foto(ap: Option<&modelo::AparenciaMaterial>, imagens: &ImagensDoCatalogo) -> MapasFoto {
+    let Some(mapas) = ap.and_then(|x| x.mapas.as_ref()) else {
+        return MapasFoto::default();
+    };
+    let bytes = |r: Option<Id<Recurso>>| {
+        r.and_then(|r| imagens.get(&r))
+            .map(|b| ImagemDoCatalogo::nova(Arc::clone(b)))
+    };
+    MapasFoto {
+        relevo: bytes(mapas.relevo),
+        rugosidade: bytes(mapas.rugosidade).map(|imagem| MapaDeRugosidade { imagem }),
+    }
+}
+
 /// A aparência de um material do catálogo (`None` = sem material, que só tem a cor). Acrescenta a
 /// textura à cena quando há uma. Ver [`CenaVista::montar_com_imagens`] para a precedência.
 fn aparencia_do_material(
@@ -1828,10 +1845,9 @@ fn aparencia_do_material(
     };
     let mut metal_pela_regra = false;
     let textura = if let Some(bytes) = foto {
-        Some(TexturaCena::foto(
-            Arc::clone(bytes),
-            tamanho(tamanho_padrao_da_foto(&m.tipo)),
-        ))
+        let mut t = TexturaCena::foto(Arc::clone(bytes), tamanho(tamanho_padrao_da_foto(&m.tipo)));
+        t.mapas = mapas_da_foto(ap, imagens);
+        Some(t)
     } else if let Some(p) = ap.and_then(|x| x.padrao.clone()) {
         let mut t = TexturaCena::gerada(p);
         t.tamanho_mm = tamanho(t.tamanho_mm);
@@ -3451,6 +3467,40 @@ f 9 11 10\nf 9 12 11\nf 13 14 15\nf 13 15 16\nf 9 10 14\nf 9 14 13\nf 12 15 11\n
         // Sem os bytes da foto (recurso fora de `imagens`), cai no padrão gerado.
         let cena = CenaVista::montar(&p, &CenasImportadas::new());
         assert!(matches!(cena.texturas[0].fonte, FonteTextura::Gerada(_)));
+    }
+
+    #[test]
+    fn a_foto_do_material_leva_o_relevo_e_a_rugosidade_do_catalogo() {
+        use modelo::{AparenciaMaterial, MapasMaterial};
+        // `mapas_da_foto` é a parte que lê os mapas: os ids são os do material (o projeto que os
+        // cita é o do app; aqui basta a tabela de bytes).
+        let relevo = Id::novo();
+        let rugosidade = Id::novo();
+        let ap = AparenciaMaterial {
+            rugosidade: Some(0.4),
+            mapas: Some(MapasMaterial {
+                relevo: Some(relevo),
+                rugosidade: Some(rugosidade),
+            }),
+            ..AparenciaMaterial::default()
+        };
+        let mut imagens = ImagensDoCatalogo::new();
+        imagens.insert(relevo, Arc::from(b"relevo".to_vec()));
+        imagens.insert(rugosidade, Arc::from(b"rugosidade".to_vec()));
+        let mapas = mapas_da_foto(Some(&ap), &imagens);
+        let r = mapas.relevo.as_ref().expect("relevo");
+        assert_eq!(&*r.bytes, b"relevo");
+        let m = mapas.rugosidade.as_ref().expect("rugosidade");
+        assert_eq!(&*m.imagem.bytes, b"rugosidade");
+        // A rugosidade da aparência (0,4 aqui) não vai para a foto: o mapa é a rugosidade dela.
+        // Mapa sem os bytes no catálogo fica de fora; o outro segue.
+        imagens.remove(&relevo);
+        let mapas = mapas_da_foto(Some(&ap), &imagens);
+        assert!(mapas.relevo.is_none());
+        assert!(mapas.rugosidade.is_some());
+        // Sem mapas, nada.
+        assert!(mapas_da_foto(None, &imagens).e_vazio());
+        assert!(mapas_da_foto(Some(&AparenciaMaterial::default()), &imagens).e_vazio());
     }
 
     #[test]

@@ -1231,9 +1231,14 @@ impl Renderizador {
                 // câmera não vê.
                 match &plano_id {
                     Some(plano) => {
+                        // Um bloco só é religado quando muda (o último ligado fica no passe).
+                        let mut ligado = None;
                         for f in &plano.completo {
                             let b = &self.geometria.blocos[f.bloco as usize];
-                            p.set_vertex_buffer(0, b.vertices.slice(..));
+                            if ligado != Some(f.bloco) {
+                                p.set_vertex_buffer(0, b.vertices.slice(..));
+                                ligado = Some(f.bloco);
+                            }
                             p.draw(f.intervalo.clone(), 0..1);
                         }
                     }

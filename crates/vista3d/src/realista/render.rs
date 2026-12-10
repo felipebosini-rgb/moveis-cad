@@ -2555,8 +2555,11 @@ impl RenderRealista {
                 }
                 return;
             };
+            // Um bloco só é religado quando muda: o último ligado (e a sua lista de índices) fica no
+            // passe. `None` depois de uma falha de `ligar_bloco` (que já pôs o vértice dele no passe).
             if usa_indices {
                 let intervalos = if vidro { &plano.vidro } else { &plano.opacos };
+                let mut ligado = None;
                 for f in intervalos {
                     let (Some(bloco), Some(r)) =
                         (blocos.get(f.bloco as usize), recursos.get(f.bloco as usize))
@@ -2568,23 +2571,35 @@ impl RenderRealista {
                     } else {
                         &r.indices_opacos
                     };
-                    if let Some((ind, _)) = lista
-                        && ligar_bloco(p, bloco, r, com_aparencias)
-                    {
+                    let Some((ind, _)) = lista else {
+                        continue;
+                    };
+                    if ligado != Some(f.bloco) {
+                        ligado = None;
+                        if !ligar_bloco(p, bloco, r, com_aparencias) {
+                            continue;
+                        }
                         p.set_index_buffer(ind.slice(..), wgpu::IndexFormat::Uint32);
-                        p.draw_indexed(f.intervalo.clone(), 0, 0..1);
+                        ligado = Some(f.bloco);
                     }
+                    p.draw_indexed(f.intervalo.clone(), 0, 0..1);
                 }
             } else {
+                let mut ligado = None;
                 for f in &plano.completo {
                     let (Some(bloco), Some(r)) =
                         (blocos.get(f.bloco as usize), recursos.get(f.bloco as usize))
                     else {
                         continue;
                     };
-                    if ligar_bloco(p, bloco, r, com_aparencias) {
-                        p.draw(f.intervalo.clone(), 0..1);
+                    if ligado != Some(f.bloco) {
+                        ligado = None;
+                        if !ligar_bloco(p, bloco, r, com_aparencias) {
+                            continue;
+                        }
+                        ligado = Some(f.bloco);
                     }
+                    p.draw(f.intervalo.clone(), 0..1);
                 }
             }
             // Os objetos pesados em nível simplificado (nunca vidro: não ganham níveis).
@@ -2592,13 +2607,17 @@ impl RenderRealista {
                 && !plano.niveis.is_empty()
                 && let Some(nv) = niveis_gpu
             {
+                let mut ligado = None;
                 for f in &plano.niveis {
                     let Some(nb) = nv.blocos.get(f.bloco as usize) else {
                         continue;
                     };
-                    p.set_vertex_buffer(0, nb.vertices.slice(..));
-                    if com_aparencias {
-                        p.set_vertex_buffer(1, nb.dados.slice(..));
+                    if ligado != Some(f.bloco) {
+                        p.set_vertex_buffer(0, nb.vertices.slice(..));
+                        if com_aparencias {
+                            p.set_vertex_buffer(1, nb.dados.slice(..));
+                        }
+                        ligado = Some(f.bloco);
                     }
                     p.draw(f.intervalo.clone(), 0..1);
                 }

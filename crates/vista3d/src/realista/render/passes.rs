@@ -300,15 +300,23 @@ impl RenderRealista {
                         } else {
                             l.tudo()
                         };
+                        // Um bloco só é religado quando muda (`None` = nada ligado, ou o último
+                        // `ligar_bloco` falhou e deixou o vértice dele no passe).
+                        let mut ligado = None;
                         for f in &plano.completo {
                             let (Some(bloco), Some(r)) =
                                 (blocos.get(f.bloco as usize), recursos.get(f.bloco as usize))
                             else {
                                 continue;
                             };
-                            if super::ligar_bloco(&mut p, bloco, r, true) {
-                                p.draw(f.intervalo.clone(), 0..1);
+                            if ligado != Some(f.bloco) {
+                                ligado = None;
+                                if !super::ligar_bloco(&mut p, bloco, r, true) {
+                                    continue;
+                                }
+                                ligado = Some(f.bloco);
                             }
+                            p.draw(f.intervalo.clone(), 0..1);
                         }
                     }
                     None => {

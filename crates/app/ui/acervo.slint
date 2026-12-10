@@ -59,6 +59,8 @@ export global AcervoUi {
     in property <string> nota-da-troca;
     // O céu escolhido na aba Céus pode virar o céu do Realista deste projeto.
     in property <bool> pode-usar-ceu: false;
+    // "Aplicar às peças selecionadas" só existe nas abas de material (não nos céus nem nos objetos).
+    in property <bool> mostra-aplicar: false;
 
     callback abrir-tela();
     callback fechar();
@@ -389,8 +391,8 @@ export component TelaAcervo inherits Dialogo {
                             color: Paleta.petroleo;
                         }
                         // O bloco de aplicar só existe com um item escolhido (sem ele, não há o que aplicar).
-                        if AcervoUi.tem-detalhe: Rectangle { height: 8px; }
-                        if AcervoUi.tem-detalhe: VerticalLayout {
+                        if AcervoUi.tem-detalhe && AcervoUi.mostra-aplicar: Rectangle { height: 8px; }
+                        if AcervoUi.tem-detalhe && AcervoUi.mostra-aplicar: VerticalLayout {
                             spacing: 8px;
                             RotuloGrupo { text: "APLICAR ÀS PEÇAS SELECIONADAS"; font-size: 11px; }
                             for linha in AcervoUi.linhas-aplicar: Text {

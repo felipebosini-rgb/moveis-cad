@@ -625,6 +625,8 @@ fn espelhar(app: &Janela, e: &mut EstadoDoAcervo, sessao: &Sessao) {
     ui.set_pode_usar_ceu(
         e.aba == Aba::Ceus && escolhido.is_some_and(|i| i.categoria == Categoria::Ceu),
     );
+    // "Aplicar às peças" só faz sentido para as abas de material (não para céus nem objetos).
+    ui.set_mostra_aplicar(matches!(e.aba, Aba::Categoria(_)));
     match escolhido {
         Some(item) => {
             ui.set_tem_detalhe(true);

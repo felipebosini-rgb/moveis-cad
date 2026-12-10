@@ -83,6 +83,25 @@ export struct BotaoPlantaUi {
     ativo: bool,
 }
 
+// Rótulo de uma linha de controles sobre a vista: o mesmo fundo e a mesma borda dos botões, para o texto
+// não sumir sobre um céu claro.
+component RotuloSobreAVista inherits Rectangle {
+    in property <string> texto;
+    width: rotulo.preferred-width + 16px;
+    height: 32px;
+    background: Paleta.papel;
+    border-radius: 6px;
+    border-width: 1px;
+    border-color: Paleta.borda-forte;
+    rotulo := Text {
+        text: root.texto;
+        font-size: 13px;
+        color: Paleta.texto-suave;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+}
+
 export component Janela inherits Window {
     title: root.titulo-janela;
     preferred-width: 1440px;
@@ -1749,20 +1768,10 @@ export component Janela inherits Window {
                         x: parent.width - self.width - 12px;
                         y: parent.width < 760px ? 84px : 46px;
                         spacing: 4px;
-                        Text {
-                            text: "Céu";
-                            font-size: 13px;
-                            color: Paleta.texto-suave;
-                            vertical-alignment: center;
-                        }
+                        RotuloSobreAVista { texto: "Céu"; }
                         Botao { altura: 32px; texto: root.realista-ceu; clicado => { root.ciclar-ceu(); } }
                         Rectangle { width: 10px; }
-                        Text {
-                            text: "Giro";
-                            font-size: 13px;
-                            color: Paleta.texto-suave;
-                            vertical-alignment: center;
-                        }
+                        RotuloSobreAVista { texto: "Giro"; }
                         Botao { altura: 32px; texto: "−"; clicado => { root.ajustar-giro-ceu(-15); } }
                         Text {
                             text: root.realista-giro-ceu;

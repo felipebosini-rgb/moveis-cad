@@ -267,11 +267,13 @@ fn papel_da_malha(malha: &Tessellation) -> Papel<'_> {
     }
 }
 
-/// O papel que o codec do 3DM põe no nome da malha do Brep (`...tessellation#chave.render-0`).
+/// O papel que o codec do 3DM põe no nome da malha (`...tessellation#chave.render-0` do Brep,
+/// `...tessellation#chave.cache-0` da extrusão). A malha de cache da extrusão tem a mesma chave
+/// de origem do corpo `….caps` e é a malha guardada dele, então conta como render.
 /// Malhas de outros formatos não têm esse sufixo e devolvem `None`.
 fn papel_de_brep(malha: &Tessellation) -> Option<&'static str> {
     let ultimo = malha.id.as_str().rsplit('.').next()?;
-    if ultimo.starts_with("render-") {
+    if ultimo.starts_with("render-") || ultimo.starts_with("cache-") {
         Some("render")
     } else if ultimo.starts_with("analysis-") {
         Some("analysis")

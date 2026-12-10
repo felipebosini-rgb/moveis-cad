@@ -224,6 +224,13 @@ impl<'a, 'i> Triangulador<'a, 'i> {
             ));
         }
 
+        // D2: a extrusão do Rhino sem malha guardada tem no IR só as tampas (`….caps`): a lateral
+        // é superfície procedural sem face, e o tessellate triangula faces do IR. Contar o corpo
+        // seria volume errado, então recusa com o motivo.
+        if corpo_id.as_str().ends_with(".caps") {
+            return Err("extrusão sem malha guardada: só tampas".to_string());
+        }
+
         // 2. O Brep, pelo tessellate.
         let faces: &[&'a Face] = match indice.faces_do_corpo.get(corpo_id) {
             Some(faces) => faces.as_slice(),

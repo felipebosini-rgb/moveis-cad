@@ -141,7 +141,7 @@ mod testes {
     use cadmpeg_core::text::{CodecId, NonBlankString};
     use cadmpeg_ir::SourceObjectAssociation;
     use cadmpeg_ir::codec::write::{EncodeInput, Encoder};
-    use cadmpeg_ir::ids::{OccurrenceId, ProductDefinitionId};
+    use cadmpeg_ir::ids::{BodyId, OccurrenceId, ProductDefinitionId};
     use cadmpeg_ir::math::Point3;
     use cadmpeg_ir::products::{Occurrence, ProductDefinition, Storage};
     use cadmpeg_ir::tessellation::{Meshed, Tessellation, TessellationId, TessellationMesh};
@@ -526,6 +526,79 @@ mod testes {
         assert_eq!(analise.objetos[1].triangulos.len(), 4, "a malha inteira");
         let obs = analise.observacoes.join(" | ");
         assert!(!obs.contains("ignorada"), "{obs}");
+    }
+
+    /// Extrusão do Rhino montada à mão: o cubo de 10 mm com o id de corpo `….caps` que o codec
+    /// grava para as tampas (`stage_extrusion_caps`), superfícies ligadas ao objeto `extr#1` e,
+    /// se `com_cache`, a malha `….cache-0` que o codec grava com a mesma origem.
+    fn extrusao_sintetica(com_cache: bool) -> CadIr {
+        let mut ir = cadmpeg_ir::examples::unit_cube().expect("cubo");
+        let antigo = ir.geometry.bodies[0].id.clone();
+        let novo = BodyId::mint("rhino:object:body#extr.caps").expect("id de corpo");
+        ir.geometry.bodies[0].id = novo.clone();
+        for regiao in &mut ir.geometry.regions {
+            if regiao.body == antigo {
+                regiao.body = novo.clone();
+            }
+        }
+        for definicao in &mut ir.model.product_definitions {
+            for corpo in &mut definicao.bodies {
+                if *corpo == antigo {
+                    *corpo = novo.clone();
+                }
+            }
+        }
+        ligar_superficies(&mut ir, "extr#1");
+        if com_cache {
+            let (vertices, triangulos) = tetraedro();
+            ir.model.tessellations = vec![malha(
+                "rhino:object:tessellation#extr.cache-0",
+                Meshed::Display {
+                    definition: ProductDefinitionId::mint("teste:montagem:definicao#raiz")
+                        .expect("id"),
+                },
+                Some(origem("extr#1", Vec::new())),
+                vertices,
+                triangulos,
+            )];
+        }
+        ir
+    }
+
+    /// D2: a malha de cache de uma extrusão é a malha guardada do corpo (preferida), sem contar
+    /// a malha como objeto solto a mais (antes eram 2 sólidos para 1 extrusão).
+    #[test]
+    fn extrusao_com_cache_usa_a_malha_guardada_sem_contar_dois_solidos() {
+        let analise = analisar(&extrusao_sintetica(true), Vec::new(), &Opcoes::default());
+        assert_eq!(analise.solidos, 1, "motivos: {:?}", analise.motivos);
+        assert_eq!(analise.convertidos, 1, "motivos: {:?}", analise.motivos);
+        assert!(analise.motivos.is_empty(), "motivos: {:?}", analise.motivos);
+        assert_eq!(analise.objetos[0].triangulos.len(), 4, "a malha de cache");
+        assert!(
+            analise
+                .observacoes
+                .join(" | ")
+                .contains("malha de render guardada x1"),
+            "{:?}",
+            analise.observacoes
+        );
+    }
+
+    /// D2: extrusão sem malha guardada ("Salvar pequeno") tem só as tampas no IR. Recusa com o
+    /// motivo, em vez de contar um volume sem a lateral.
+    #[test]
+    fn extrusao_sem_cache_e_so_tampas_e_recusada_com_motivo() {
+        let analise = analisar(&extrusao_sintetica(false), Vec::new(), &Opcoes::default());
+        assert_eq!(analise.solidos, 1);
+        assert_eq!(analise.convertidos, 0, "motivos: {:?}", analise.motivos);
+        assert_eq!(
+            analise
+                .motivos
+                .get("extrusão sem malha guardada: só tampas"),
+            Some(&1),
+            "motivos: {:?}",
+            analise.motivos
+        );
     }
 
     /// DEFEITO-2: sem malha de render, o Brep é triangulado pelo tessellate (a rota do cubo).

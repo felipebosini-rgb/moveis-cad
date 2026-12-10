@@ -24,11 +24,12 @@ pub const TRIANGULOS_MAXIMOS_POR_OBJETO: u64 = 2_000_000;
 /// bytes conforme os vértices são compartilhados. Passou disso, a geometria para e a leitura falha
 /// com `LimiteExcedido` (ver `docs/leitor-ifc-etapa0.md`).
 pub const BYTES_MAXIMOS_MALHAS: u64 = 800 * 1024 * 1024;
-/// Bytes que a biblioteca conta na conta de um objeto por triângulo montado, na saída (`output_bytes`).
-/// Medido (etapa 0) com um item mapeado (N = 1, de 5.000 a 180.000 triângulos) e com malha
-/// triangulada direta: 252,0 bytes por triângulo nos dois casos, ou seja, 3 vezes o que a malha
-/// guarda por triângulo sem compartilhar vértices (84). Com muitos itens mapeados, a conta de saída
-/// cresce linearmente (170 a 185 bytes por triângulo nos casos de 100 mil e 600 mil triângulos).
+/// Bytes que a biblioteca conta na saída (`output_bytes`) de um objeto por triângulo montado. É um
+/// teto conservador, o maior caso medido: 252 bytes por triângulo com um único item mapeado
+/// (N = 1), 3 vezes os 84 que a malha guarda por triângulo sem compartilhar vértices. Medido na
+/// revisão 2: 168 bytes num faceset direto (de 20 a 20.000 triângulos) e 168 a 185 num mapeado com
+/// vários itens (`docs/leitor-ifc-etapa0.md`, §16). Por isso, num faceset direto ou num mapeado com
+/// vários itens, o teto de triângulos por objeto pega antes do de memória, entre 2 e ~3 milhões.
 pub const BYTES_POR_TRIANGULO_CONTA: u64 = 252;
 /// Orçamento de trabalho de um objeto, em bytes copiados e vivos durante a montagem: 8 GiB. A
 /// biblioteca junta os itens mapeados copiando o que já montou, então o custo cresce com o

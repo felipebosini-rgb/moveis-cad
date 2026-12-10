@@ -320,6 +320,9 @@ pub(crate) fn gerar(
             continue;
         };
         let triangulos = malha.triangulos() as u64;
+        // Teto de triângulos depois de montado (ramo alcançável: ver `tests/limites.rs`). Com
+        // menos de 252 bytes de saída por triângulo, como num faceset direto ou num mapeado com
+        // vários itens, é ele que pega primeiro, entre 2 e ~3 milhões de triângulos.
         if triangulos > opcoes.triangulos_maximos_por_objeto {
             let motivo = Erro::LimiteExcedido {
                 qual: Limite::TriangulosPorObjeto,

@@ -96,11 +96,49 @@ fn referencias_circulares_nao_prendem_a_leitura() {
     assert!(inicio.elapsed() < std::time::Duration::from_secs(5));
 }
 
+/// Um `.ifc` com um único elemento cujo corpo é um `IFCTRIANGULATEDFACESET` direto de `triangulos`
+/// triângulos (três vértices próprios cada). Texto STEP gerado aqui.
+fn faceset_direto(triangulos: usize) -> Vec<u8> {
+    use std::fmt::Write as _;
+    let mut pontos = String::new();
+    let mut faces = String::new();
+    for t in 0..triangulos {
+        let (x, y) = ((t % 1000) as f64, (t / 1000) as f64);
+        if t > 0 {
+            pontos.push(',');
+            faces.push(',');
+        }
+        let _ = write!(pontos, "({x}.,{y}.,0.),({x}.5,{y}.,1.),({x}.,{y}.5,2.)");
+        let a = 3 * t + 1;
+        let _ = write!(faces, "({a},{},{})", a + 1, a + 2);
+    }
+    format!(
+        "ISO-10303-21;\nHEADER;\nFILE_DESCRIPTION(('ViewDefinition [X]'),'2;1');\nFILE_NAME('f.ifc','2026-01-01T00:00:00',(''),(''),'','Teste','');\nFILE_SCHEMA(('IFC4'));\nENDSEC;\nDATA;\n\
+#100=IFCPROJECT('0xScRe4drECQ4DMSqUjd6d',$,'p',$,$,$,$,(#201),#301);\n\
+#201=IFCGEOMETRICREPRESENTATIONCONTEXT($,'Model',3,1.0E-5,#210,$);\n\
+#202=IFCGEOMETRICREPRESENTATIONSUBCONTEXT('Body','Model',*,*,*,*,#201,$,.MODEL_VIEW.,$);\n\
+#210=IFCAXIS2PLACEMENT3D(#901,$,$);\n\
+#301=IFCUNITASSIGNMENT((#311));\n\
+#311=IFCSIUNIT(*,.LENGTHUNIT.,.MILLI.,.METRE.);\n\
+#901=IFCCARTESIANPOINT((0.,0.,0.));\n\
+#511=IFCLOCALPLACEMENT($,#512);\n#512=IFCAXIS2PLACEMENT3D(#901,$,$);\n\
+#2000=IFCCARTESIANPOINTLIST3D(({pontos}));\n\
+#2001=IFCTRIANGULATEDFACESET(#2000,$,.F.,({faces}),$);\n\
+#1020=IFCSHAPEREPRESENTATION(#202,'Body','Tessellation',(#2001));\n\
+#1010=IFCPRODUCTDEFINITIONSHAPE($,$,(#1020));\n\
+#1000=IFCBUILDINGELEMENTPROXY('1kTvXnbbzCWw8lcMd1dR4o',$,'P',$,$,#511,#1010,$,$);\n\
+ENDSEC;\nEND-ISO-10303-21;\n"
+    )
+    .into_bytes()
+}
+
 #[test]
 fn triangulos_demais_por_objeto_viram_falha_do_objeto_e_o_arquivo_segue() {
     // Revisão do PR 85, M-b: o teto de triângulos por objeto é conferido depois de montado. Um
     // objeto de 120.000 triângulos com teto de 110.000 não entra na malha: vira falha dele (com
-    // GlobalId e motivo), e o arquivo continua. Cada objeto de `mapeado(6, 100)` tem 120.000.
+    // GlobalId e motivo), e o arquivo continua. Cada objeto de `mapeado(6, 100)` tem 120.000. Aqui
+    // o ramo é o de triângulos, e não o de memória: a conta de saída desse objeto dá ~182 bytes por
+    // triângulo (menos que os 252 do teto de memória), então o de triângulos é que pega.
     let por_objeto = Opcoes {
         triangulos_maximos_por_objeto: 110_000,
         ..opcoes(true)
@@ -116,6 +154,40 @@ fn triangulos_demais_por_objeto_viram_falha_do_objeto_e_o_arquivo_segue() {
         "{}",
         falha.motivo
     );
+}
+
+#[test]
+fn faceset_direto_acima_do_teto_de_triangulos_vira_falha_por_triangulos() {
+    // Revisão do PR 85, M-b: o ramo de triângulos também é alcançável sem itens mapeados. Um
+    // faceset direto de 1.000 triângulos sai com ~168 bytes de saída por triângulo (168.000 no
+    // total), abaixo do teto de memória de 900 × 252 bytes. Com teto de 900 triângulos, o objeto é
+    // recusado pelo número de triângulos; com teto de 1.000, passa (o teto é "maior que").
+    let apertado = Opcoes {
+        triangulos_maximos_por_objeto: 900,
+        ..opcoes(true)
+    };
+    let leitura = ler_bytes(faceset_direto(1000), &apertado).expect("o arquivo segue");
+    assert!(leitura.malhas.is_empty());
+    let falha = &leitura.relatorio.falhas_de_elementos[0];
+    assert!(falha.motivo.contains("1000 triângulos"), "{}", falha.motivo);
+    assert!(
+        tem_falha_na_categoria(&leitura.relatorio, "triângulos por objeto"),
+        "{:?}",
+        leitura.relatorio.falhas
+    );
+
+    let no_teto = Opcoes {
+        triangulos_maximos_por_objeto: 1000,
+        ..opcoes(true)
+    };
+    let leitura = ler_bytes(faceset_direto(1000), &no_teto).expect("ler");
+    assert_eq!(leitura.relatorio.elementos_com_falha, 0);
+    assert_eq!(leitura.malhas[0].triangulos(), 1000);
+}
+
+/// `true` se alguma falha de elemento tem esta categoria no resumo.
+fn tem_falha_na_categoria(relatorio: &leitor_ifc::Relatorio, categoria: &str) -> bool {
+    relatorio.falhas.keys().any(|k| k.ends_with(categoria))
 }
 
 #[test]

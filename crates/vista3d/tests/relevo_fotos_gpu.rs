@@ -5,7 +5,8 @@
 //! O que se prova aqui, com imagens geradas por código:
 //! - com `relevo_das_fotos` desligado, a imagem é **byte a byte** a da foto sem mapas (a de antes);
 //! - ligado, o relevo muda a luz, e o sentido é o certo: a rampa do mapa clareia do lado do sol,
-//!   e o relevo **gira com o veio** (0° e 90°);
+//!   e o relevo **gira com o veio** (0° e 90°). Vale para o **verde** (topo do arquivo) e para o
+//!   **vermelho** (direita da imagem): cada canal tem a sua rampa;
 //! - a rugosidade do mapa (preto × branco) muda o brilho especular no sentido certo;
 //! - um mapa que não decodifica não muda nada (a foto segue só com a cor), sem pânico nem aviso.
 
@@ -111,6 +112,23 @@ fn relevo_rampa(amplitude: f32) -> Vec<u8> {
         let z = (1.0 - s * s).max(0.0).sqrt();
         let cod = |c: f32| ((c * 0.5 + 0.5) * 255.0).round().clamp(0.0, 255.0) as u8;
         *p = image::Rgba([cod(0.0), cod(s), cod(z), 255]);
+    }
+    png(img)
+}
+
+/// Mapa de relevo com uma rampa **só no vermelho**: a inclinação em x vai de `-amplitude` (a
+/// esquerda da imagem) a `+amplitude` (a direita), com o verde fixo no meio (128). Em convenção
+/// OpenGL, o vermelho alto é a normal apontando para a direita da imagem. Nenhuma variação em y.
+fn relevo_rampa_no_vermelho(amplitude: f32) -> Vec<u8> {
+    let a = amplitude.clamp(0.0, 1.0);
+    let lado = 64u32;
+    let mut img = image::RgbaImage::new(lado, lado);
+    for (x, _, p) in img.enumerate_pixels_mut() {
+        let u = x as f32 / (lado - 1) as f32;
+        let s = a * (2.0 * u - 1.0);
+        let z = (1.0 - s * s).max(0.0).sqrt();
+        let cod = |c: f32| ((c * 0.5 + 0.5) * 255.0).round().clamp(0.0, 255.0) as u8;
+        *p = image::Rgba([cod(s), cod(0.0), cod(z), 255]);
     }
     png(img)
 }
@@ -391,6 +409,44 @@ fn a_rampa_do_relevo_clareia_do_lado_do_sol_e_gira_com_o_veio() {
     assert!(
         d > e + 0.05,
         "com o veio a 90 graus e o sol em X (270) devia clarear a direita: esquerda {e}, direita {d}"
+    );
+}
+
+#[test]
+fn a_rampa_no_vermelho_clareia_do_lado_do_sol_nos_dois_veios() {
+    // A rampa só varia o vermelho, então a luz tem de clarear o lado da imagem para onde o
+    // vermelho alto aponta, a direita. Com o veio a 0°, a direita da imagem é +X (leste: azimute
+    // 90 no `direcao_do_azimute`, com norte em +Y); com o veio a 90°, é −Y (sul: azimute 180).
+    // Antes da inversão do vermelho (ver `foto_para_gpu`), os dois casos saíam trocados.
+    let (_guarda, device, queue) = precisa_de_gpu!();
+    let rampa = || Some(relevo_rampa_no_vermelho(0.6));
+    // Veio 0°, sol em +X: clareia a direita (faixa `dir`) e não o topo/base (a rampa é só em x).
+    let (t, b, e, d) = faixas_da_rampa(&device, &queue, rampa(), 0.0, 90.0);
+    assert!(
+        d > e + 0.05,
+        "veio 0 com o sol em +X devia clarear a direita: esquerda {e}, direita {d}"
+    );
+    assert!(
+        (t - b).abs() < 0.03,
+        "a rampa é só no vermelho: topo {t} e base {b} não deviam diferir"
+    );
+    // Veio 0°, sol em -X: o inverso.
+    let (_, _, e, d) = faixas_da_rampa(&device, &queue, rampa(), 0.0, 270.0);
+    assert!(
+        e > d + 0.05,
+        "veio 0 com o sol em -X devia clarear a esquerda: esquerda {e}, direita {d}"
+    );
+    // Veio 90°: a direita da imagem agora é −Y, que aparece embaixo na vista (a faixa `base`).
+    // Sol em -Y (180) clareia a base; sol em +Y (0) clareia o topo.
+    let (t, b, _, _) = faixas_da_rampa(&device, &queue, rampa(), 90.0, 180.0);
+    assert!(
+        b > t + 0.05,
+        "veio 90 com o sol em -Y devia clarear a base (a direita da imagem): topo {t}, base {b}"
+    );
+    let (t, b, _, _) = faixas_da_rampa(&device, &queue, rampa(), 90.0, 0.0);
+    assert!(
+        t > b + 0.05,
+        "veio 90 com o sol em +Y devia clarear o topo (a esquerda da imagem): topo {t}, base {b}"
     );
 }
 

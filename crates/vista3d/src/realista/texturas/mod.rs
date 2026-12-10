@@ -228,11 +228,15 @@ pub struct FotoNaGpu {
 /// das chapas) o intervalo inteiro cabe; com `base` menor, o mapa satura em `255 × base / 128`.
 /// Um mapa que não decodifica fica de fora sem aviso (a foto segue com a rugosidade neutra).
 ///
-/// **Relevo**: a imagem reamostrada vai para a camada de normais como está (RGB = `n × 0,5 + 0,5`,
-/// convenção OpenGL: verde alto = a normal aponta para o **topo do arquivo**, a linha 0; no UV do
-/// wgpu, em que V cresce para baixo na imagem, isso é o sentido −V). Verificado pelo teste de
-/// rampa de `tests/relevo_fotos_gpu.rs`. O shader normaliza e, no mipmap, o passe `fs_mip_normal`
-/// renormaliza. Um relevo que não decodifica não tem camada de normais.
+/// **Relevo**: a imagem reamostrada entra na camada de normais em convenção OpenGL (RGB = `n × 0,5
+/// + 0,5`: verde alto = a normal aponta para o **topo do arquivo**, a linha 0; vermelho alto = para
+/// a **direita** da imagem). Só que `perturba_normal` (shader) tira o referencial tangente com T =
+/// −∇u e B = −∇v, então a camada guarda o vermelho **invertido** (`255 − R`): a convenção interna é
+/// x para −u e y para −v. O verde já sai certo assim; sem a inversão, o relevo sai espelhado em x
+/// (corrigir o shader em vez disso é a raiz, e muda os procedurais: fica para outra decisão).
+/// Verificado pelos testes de rampa (verde e vermelho) de `tests/relevo_fotos_gpu.rs`. O shader
+/// normaliza e, no mipmap, o passe `fs_mip_normal` renormaliza. Um relevo que não decodifica não tem
+/// camada de normais.
 pub fn foto_para_gpu(
     imagem: &ImagemDoCatalogo,
     mapas: &MapasFoto,
@@ -271,7 +275,14 @@ pub fn foto_para_gpu(
         .relevo
         .as_ref()
         .and_then(|r| imagens.obter(r).ok())
-        .map(|i| self::imagem::reamostrar(&i, lado, lado));
+        .map(|i| {
+            let mut n = self::imagem::reamostrar(&i, lado, lado);
+            for p in n.dados.chunks_mut(4) {
+                // Vermelho invertido: ver a doc de `foto_para_gpu`.
+                p[0] = 255 - p[0];
+            }
+            n
+        });
     Ok(FotoNaGpu { cor, relevo })
 }
 
@@ -551,6 +562,40 @@ mod testes {
         // A chave com o relevo é outra; a de uma foto sem mapa é a de antes.
         assert_ne!(com.chave(), chave_sem);
         assert_eq!(chave_sem, so_cor[0].fonte.chave());
+    }
+
+    /// PNG de `w × h` com uma cor só (RGBA).
+    fn png_de_cor(w: u32, h: u32, c: [u8; 4]) -> Vec<u8> {
+        let mut img = image::RgbaImage::new(w, h);
+        for p in img.pixels_mut() {
+            *p = image::Rgba(c);
+        }
+        let mut s = std::io::Cursor::new(Vec::new());
+        img.write_to(&mut s, image::ImageFormat::Png).unwrap();
+        s.into_inner()
+    }
+
+    #[test]
+    fn o_vermelho_do_relevo_entra_invertido_e_o_verde_nao() {
+        // Sem a inversão o vermelho 40 chegaria como 40; com ela, 255 − 40 = 215. O verde (200) e
+        // o azul (255) não mudam. A foto é a cor só (sem mapa de rugosidade).
+        let mapas = MapasFoto {
+            relevo: Some(ImagemDoCatalogo::nova(png_de_cor(8, 8, [40, 200, 255, 255]))),
+            rugosidade: None,
+        };
+        let f = foto_para_gpu(
+            &ImagemDoCatalogo::nova(png_cinza(8, 8, 200)),
+            &mapas,
+            64,
+            &mut CacheImagens::default(),
+        )
+        .unwrap();
+        let relevo = f.relevo.expect("o relevo lê");
+        for p in relevo.dados.chunks(4) {
+            assert!((i32::from(p[0]) - 215).abs() <= 1, "R {}", p[0]);
+            assert!((i32::from(p[1]) - 200).abs() <= 1, "G {}", p[1]);
+            assert!((i32::from(p[2]) - 255).abs() <= 1, "B {}", p[2]);
+        }
     }
 
     #[test]

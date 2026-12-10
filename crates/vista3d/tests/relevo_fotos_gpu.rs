@@ -208,6 +208,9 @@ fn opcoes_do_sol(azimute: f64, altura: f64) -> OpcoesRealista {
         ..OpcoesRealista::default()
     };
     o.qualidade.lado_textura = 256;
+    // Os testes deste arquivo medem o relevo e a rugosidade das fotos: ligados aqui, já que o padrão
+    // (`RELEVO_DAS_FOTOS_PADRAO`) é desligado. O teste da opção desligada a põe explicitamente.
+    o.relevo_das_fotos = true;
     o
 }
 

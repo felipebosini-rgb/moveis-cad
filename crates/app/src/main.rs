@@ -226,7 +226,6 @@ fn hora_em_texto(o: &OpcoesRealista) -> String {
     }
 }
 
-/// O texto do botão do modo de compatibilidade do Realista.
 /// O texto do botão do relevo das fotos (a opção `relevo_das_fotos` do Realista).
 fn relevo_em_texto(ligado: bool) -> &'static str {
     if ligado {
@@ -236,6 +235,7 @@ fn relevo_em_texto(ligado: bool) -> &'static str {
     }
 }
 
+/// O texto do botão do modo de compatibilidade do Realista.
 fn compatibilidade_em_texto(m: ModoCompatibilidade) -> &'static str {
     match m {
         ModoCompatibilidade::Automatico => "Compat.: auto",

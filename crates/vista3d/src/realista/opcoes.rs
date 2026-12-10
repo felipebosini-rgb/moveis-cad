@@ -232,10 +232,12 @@ pub struct OpcoesRealista {
     pub relevo_das_fotos: bool,
 }
 
-/// O padrão de [`OpcoesRealista::relevo_das_fotos`]. Ligado: o aceite depende da medição no
-/// notebook do Felipe (tempo de quadro e memória). Se piorar mais de 10 % em um dos dois, este
-/// valor vira `false`.
-pub const RELEVO_DAS_FOTOS_PADRAO: bool = true;
+/// O padrão de [`OpcoesRealista::relevo_das_fotos`]: **desligado**. Ligado, o relevo põe uma camada
+/// de normais em cada foto com relevo, e essa memória a mais (+55,7 % das texturas na bancada com
+/// 30 fotos; +40 MiB fixos na cena de 30 fotos na navegação) reprova a regra dos 10 % em qualquer
+/// máquina, do mesmo jeito. O botão "Relevo das texturas" liga para quem quiser. Para ligar por
+/// padrão, a regra precisa mudar (decisão humana); ver o relatório de correções do PR 5.
+pub const RELEVO_DAS_FOTOS_PADRAO: bool = false;
 
 /// Teto das amostras por pixel da luz indireta.
 pub const AMOSTRAS_INDIRETA_MAXIMAS: u32 = 1024;

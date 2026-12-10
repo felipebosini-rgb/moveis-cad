@@ -348,7 +348,8 @@ fn relevo_de(k: usize) -> Vec<u8> {
         let dx = (altura(xb, y) - altura(xa, y)) * 4.0;
         let dy = (altura(x, yb) - altura(x, ya)) * 4.0;
         let c = (dx * dx + dy * dy + 1.0).sqrt();
-        let n = [-dx / c, -dy / c, 1.0 / c];
+        // OpenGL (+Y para cima): a linha da imagem cresce para baixo, então n_y = +dh/d(linha).
+        let n = [-dx / c, dy / c, 1.0 / c];
         let cod = |v: f32| ((v * 0.5 + 0.5) * 255.0).round().clamp(0.0, 255.0) as u8;
         *p = image::Rgba([cod(n[0]), cod(n[1]), cod(n[2]), 255]);
     }

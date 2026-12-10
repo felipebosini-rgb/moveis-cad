@@ -7,11 +7,13 @@
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
 use vista3d::exemplos::{
-    apartamento_com, camera_da_cozinha, camera_do_apartamento, cozinha_de_teste, opcoes_da_cozinha,
-    opcoes_do_apartamento,
+    apartamento_com, camera_da_cozinha, camera_da_sala_do_espelho, camera_do_apartamento,
+    cozinha_de_teste, opcoes_da_cozinha, opcoes_da_sala_do_espelho, opcoes_do_apartamento,
+    sala_do_espelho,
 };
 use vista3d::exportacao::PedidoExportacao;
 use vista3d::limite_de_malha::BYTES_POR_TRIANGULO;
+use vista3d::simplificacao::{CacheDeNiveis, ConfigNiveis, NiveisDaCena};
 use vista3d::wgpu as wgpu_;
 use vista3d::{
     CameraVista, CenaVista, ImagemCor, ModoVista, OpcoesDesenho, OpcoesRealista, QualidadeRealista,
@@ -51,6 +53,11 @@ fn exigir_gpu() -> bool {
 /// Um teto de bloco de mil triângulos: a cena de exemplo sai em dezenas de blocos.
 const TETO_PEQUENO: u64 = 1000 * BYTES_POR_TRIANGULO;
 
+/// Um teto de bloco de 50 triângulos: a cozinha (objetos de 128 triângulos) e o apartamento partem
+/// as peças grandes em vários blocos, e o vidro, os níveis, os passes da IA, o espelho e a seleção
+/// passam por blocos de poucos triângulos.
+const TETO_DE_50: u64 = 50 * BYTES_POR_TRIANGULO;
+
 /// Os modos de desenho que o `Renderizador` faz sem o Realista, e o Maquete.
 fn modos() -> [ModoVista; 5] {
     [
@@ -68,6 +75,7 @@ fn modos() -> [ModoVista; 5] {
 fn quadros(
     r: &mut Renderizador,
     camera: &CameraVista,
+    selecionados: &[u32],
     largura: u32,
     altura: u32,
 ) -> Vec<(ImagemCor, Vec<u32>)> {
@@ -78,6 +86,7 @@ fn quadros(
                 camera,
                 &OpcoesDesenho {
                     modo,
+                    selecionados,
                     ..OpcoesDesenho::default()
                 },
                 largura,
@@ -95,6 +104,7 @@ fn realista(
     r: &mut Renderizador,
     camera: &CameraVista,
     opcoes: &OpcoesRealista,
+    selecionados: &[u32],
     largura: u32,
     altura: u32,
 ) -> ImagemCor {
@@ -102,6 +112,7 @@ fn realista(
         camera,
         &OpcoesDesenho {
             modo: ModoVista::Realista,
+            selecionados,
             realista: Some(opcoes),
             ..OpcoesDesenho::default()
         },
@@ -111,28 +122,55 @@ fn realista(
     r.ler_imagem_cor().expect("imagem de cor")
 }
 
-/// Compara a cena no teto padrão (um bloco, na placa de 256 MiB) e no teto pequeno: os modos, o Realista
-/// na navegação e a imagem final (pela exportação) têm de sair iguais, byte a byte.
+/// Um caso de teste: a cena, a câmera, as opções do Realista, os níveis (se houver), a seleção e o
+/// teto de bloco pequeno contra o qual a cena é conferida.
+struct Caso<'a> {
+    cena: Arc<CenaVista>,
+    camera: &'a CameraVista,
+    opcoes: &'a OpcoesRealista,
+    niveis: Option<Arc<NiveisDaCena>>,
+    selecionados: &'a [u32],
+    teto: u64,
+}
+
+/// Compara a cena num bloco só e no teto pequeno do caso: os modos (com a seleção), o Realista na
+/// navegação (com os níveis, se houver) e a imagem final com os passes da IA (pela exportação) têm de
+/// sair iguais, byte a byte. Com um teto pequeno a malha tem de ter mais chamadas de desenho.
 fn conferir_que_o_bloco_nao_muda_a_imagem(
     device: &wgpu_::Device,
     queue: &wgpu_::Queue,
-    cena: Arc<CenaVista>,
-    camera: &CameraVista,
-    opcoes: &OpcoesRealista,
+    caso: &Caso<'_>,
 ) {
-    let mut r = Renderizador::novo(device, queue);
-    r.definir_cena(cena.clone(), camera.alvo);
-    let um_bloco = quadros(&mut r, camera, 240, 135);
-    let realista_um = realista(&mut r, camera, opcoes, 240, 135);
-    let final_ = opcoes.clone().para_imagem_final();
-    let exportada_um = r
-        .exportar_imagem(camera, &PedidoExportacao::nova(240, 135, &final_), None)
-        .expect("exportação com um bloco")
-        .cor;
+    const LARGURA: u32 = 240;
+    const ALTURA: u32 = 135;
+    let camera = caso.camera;
+    let opcoes = caso.opcoes;
+    let sel = caso.selecionados;
 
-    r.definir_teto_do_bloco(TETO_PEQUENO);
+    let mut r = Renderizador::novo(device, queue);
+    r.definir_cena(caso.cena.clone(), camera.alvo);
+    if let Some(niveis) = &caso.niveis {
+        r.definir_niveis(niveis.clone());
+    }
+    let um_bloco = quadros(&mut r, camera, sel, LARGURA, ALTURA);
+    let realista_um = realista(&mut r, camera, opcoes, sel, LARGURA, ALTURA);
+    let estat_um = r.estatisticas_realista().expect("estatísticas do Realista");
+    if caso.niveis.is_some() {
+        assert!(
+            estat_um.com_nivel > 0,
+            "a cena não usou os níveis: o teste não prova nada"
+        );
+    }
+    let final_ = opcoes.clone().para_imagem_final();
+    let pedido = PedidoExportacao::nova(LARGURA, ALTURA, &final_).com_passes();
+    let exportada_um = r
+        .exportar_imagem(camera, &pedido, None)
+        .expect("exportação com um bloco");
+    assert!(exportada_um.passes.is_some(), "a exportação sem passes");
+
+    r.definir_teto_do_bloco(caso.teto);
     assert!(r.malha_acima_do_limite().is_none());
-    let pequenos = quadros(&mut r, camera, 240, 135);
+    let pequenos = quadros(&mut r, camera, sel, LARGURA, ALTURA);
     for (i, (a, b)) in um_bloco.iter().zip(&pequenos).enumerate() {
         assert!(a.0 == b.0, "modo {i}: a cor mudou com o tamanho do bloco");
         assert!(
@@ -140,42 +178,72 @@ fn conferir_que_o_bloco_nao_muda_a_imagem(
             "modo {i}: os ids mudaram com o tamanho do bloco"
         );
     }
-    assert!(realista(&mut r, camera, opcoes, 240, 135) == realista_um);
+    let realista_pequeno = realista(&mut r, camera, opcoes, sel, LARGURA, ALTURA);
+    assert!(
+        realista_pequeno == realista_um,
+        "o Realista mudou com o tamanho do bloco"
+    );
+    let estat_pequeno = r.estatisticas_realista().expect("estatísticas do Realista");
+    assert!(
+        estat_pequeno.chamadas > estat_um.chamadas,
+        "o teto pequeno não partiu nenhuma peça ({} chamadas, antes {})",
+        estat_pequeno.chamadas,
+        estat_um.chamadas
+    );
+    assert_eq!(
+        estat_pequeno.com_nivel, estat_um.com_nivel,
+        "os níveis escolhidos mudaram com o tamanho do bloco"
+    );
     let exportada_pequenos = r
-        .exportar_imagem(camera, &PedidoExportacao::nova(240, 135, &final_), None)
-        .expect("exportação em blocos pequenos")
-        .cor;
-    assert!(exportada_um == exportada_pequenos);
+        .exportar_imagem(camera, &pedido, None)
+        .expect("exportação em blocos pequenos");
+    assert!(
+        exportada_um.cor == exportada_pequenos.cor,
+        "a imagem final mudou com o tamanho do bloco"
+    );
+    assert!(
+        exportada_um.passes == exportada_pequenos.passes,
+        "os passes da IA mudaram com o tamanho do bloco"
+    );
+}
+
+/// O dispositivo de GPU, ou `None` (com aviso, ou falha se `AXIORDOS_EXIGIR_GPU` pede a placa).
+fn dispositivo_ou_pular() -> Option<(wgpu_::Device, wgpu_::Queue)> {
+    let d = dispositivo();
+    if d.is_none() {
+        if exigir_gpu() {
+            panic!("sem adaptador wgpu, e AXIORDOS_EXIGIR_GPU=1 pede um");
+        }
+        eprintln!("AVISO: sem adaptador wgpu; teste de GPU ignorado");
+    }
+    d
 }
 
 #[test]
 fn a_cozinha_em_blocos_pequenos_sai_igual_em_todos_os_modos() {
     let _guarda = trava_de_gpu();
-    let Some((device, queue)) = dispositivo() else {
-        if exigir_gpu() {
-            panic!("sem adaptador wgpu, e AXIORDOS_EXIGIR_GPU=1 pede um");
-        }
-        eprintln!("AVISO: sem adaptador wgpu; teste de GPU ignorado");
+    let Some((device, queue)) = dispositivo_ou_pular() else {
         return;
     };
     let opcoes = opcoes_da_cozinha(15.5, QualidadeRealista::navegacao());
     conferir_que_o_bloco_nao_muda_a_imagem(
         &device,
         &queue,
-        Arc::new(cozinha_de_teste()),
-        &camera_da_cozinha(),
-        &opcoes,
+        &Caso {
+            cena: Arc::new(cozinha_de_teste()),
+            camera: &camera_da_cozinha(),
+            opcoes: &opcoes,
+            niveis: None,
+            selecionados: &[],
+            teto: TETO_PEQUENO,
+        },
     );
 }
 
 #[test]
 fn o_apartamento_com_decoracoes_partidas_em_blocos_sai_igual() {
     let _guarda = trava_de_gpu();
-    let Some((device, queue)) = dispositivo() else {
-        if exigir_gpu() {
-            panic!("sem adaptador wgpu, e AXIORDOS_EXIGIR_GPU=1 pede um");
-        }
-        eprintln!("AVISO: sem adaptador wgpu; teste de GPU ignorado");
+    let Some((device, queue)) = dispositivo_ou_pular() else {
         return;
     };
     // Decorações de 5 mil triângulos (maiores que o bloco de mil): cada uma é partida no meio.
@@ -183,8 +251,93 @@ fn o_apartamento_com_decoracoes_partidas_em_blocos_sai_igual() {
     conferir_que_o_bloco_nao_muda_a_imagem(
         &device,
         &queue,
-        Arc::new(apartamento_com(4 * 5000)),
-        &camera_do_apartamento(),
-        &opcoes,
+        &Caso {
+            cena: Arc::new(apartamento_com(4 * 5000)),
+            camera: &camera_do_apartamento(),
+            opcoes: &opcoes,
+            niveis: None,
+            selecionados: &[],
+            teto: TETO_PEQUENO,
+        },
+    );
+}
+
+#[test]
+fn a_cozinha_com_blocos_de_50_triangulos_sai_igual_com_vidro_partido_e_selecao() {
+    let _guarda = trava_de_gpu();
+    let Some((device, queue)) = dispositivo_ou_pular() else {
+        return;
+    };
+    let cena = Arc::new(cozinha_de_teste());
+    // Metade dos objetos selecionados: o contorno de seleção passa pelos blocos (todos os modos e o
+    // Realista).
+    let selecionados: Vec<u32> = cena.objetos.iter().step_by(2).map(|o| o.id).collect();
+    let camera = camera_da_cozinha();
+    let opcoes = opcoes_da_cozinha(15.5, QualidadeRealista::navegacao());
+    conferir_que_o_bloco_nao_muda_a_imagem(
+        &device,
+        &queue,
+        &Caso {
+            cena,
+            camera: &camera,
+            opcoes: &opcoes,
+            niveis: None,
+            selecionados: &selecionados,
+            teto: TETO_DE_50,
+        },
+    );
+}
+
+#[test]
+fn a_sala_do_espelho_com_blocos_de_50_triangulos_sai_igual() {
+    let _guarda = trava_de_gpu();
+    let Some((device, queue)) = dispositivo_ou_pular() else {
+        return;
+    };
+    let cena = Arc::new(sala_do_espelho());
+    let camera = camera_da_sala_do_espelho();
+    let opcoes = opcoes_da_sala_do_espelho(QualidadeRealista::navegacao());
+    conferir_que_o_bloco_nao_muda_a_imagem(
+        &device,
+        &queue,
+        &Caso {
+            cena,
+            camera: &camera,
+            opcoes: &opcoes,
+            niveis: None,
+            selecionados: &[],
+            teto: TETO_DE_50,
+        },
+    );
+}
+
+#[test]
+fn o_apartamento_com_niveis_em_blocos_de_50_triangulos_sai_igual() {
+    let _guarda = trava_de_gpu();
+    let Some((device, queue)) = dispositivo_ou_pular() else {
+        return;
+    };
+    // Doze decorações de 3 mil triângulos, com níveis (gerados já, como no programa).
+    let cena = Arc::new(apartamento_com(12 * 3000));
+    let config = ConfigNiveis {
+        triangulos_minimos: 1000,
+        triangulos_de_decoracao_para_gerar: 0,
+        ..ConfigNiveis::default()
+    };
+    let niveis = Arc::new(NiveisDaCena::gerar(&cena, &CacheDeNiveis::novo(), &config));
+    assert_eq!(niveis.objetos_com_niveis(), 12);
+    let camera = camera_do_apartamento();
+    let opcoes = opcoes_do_apartamento(QualidadeRealista::navegacao());
+    conferir_que_o_bloco_nao_muda_a_imagem(
+        &device,
+        &queue,
+        &Caso {
+            cena,
+            camera: &camera,
+            opcoes: &opcoes,
+            niveis: Some(niveis),
+            selecionados: &[],
+            teto: TETO_DE_50,
+        },
     );
 }

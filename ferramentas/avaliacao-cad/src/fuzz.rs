@@ -20,6 +20,10 @@ const MEMORIA_KB_PADRAO: u64 = 2 * 1024 * 1024;
 /// Tempo sem nenhuma linha do filho para dar um caso por travado.
 const TEMPO_LIMITE_CASO_S_PADRAO: u64 = 30;
 
+/// Pasta padrão dos achados do fuzz: relativa ao diretório de trabalho, dentro do `target`
+/// (ignorado pelo git). Sem caminho de máquina no código.
+const ACHADOS_PADRAO: &str = "target/avaliacao-fuzz-achados";
+
 const INTERESSANTES: &[u8] = &[
     0x00, 0x01, 0x7f, 0x80, 0xff, b'(', b')', b'\'', b';', b'#', b'$', b'*', b'.', b'=', b',',
     b'-', b'0', b'9', b'e', b'\n', b'\\', b'"', b'<', b'>', b'/',
@@ -263,7 +267,7 @@ pub fn cmd_fuzz(args: &[String]) -> ExitCode {
     let mut lote = LOTE_PADRAO;
     let mut tempo_caso = TEMPO_LIMITE_CASO_S_PADRAO;
     let mut memoria_kb = MEMORIA_KB_PADRAO;
-    let mut achados = PathBuf::from("/home/claude/avaliacao-fuzz-achados");
+    let mut achados = PathBuf::from(ACHADOS_PADRAO);
     let mut i = 2;
     while i < args.len() {
         let v = args.get(i + 1).cloned().unwrap_or_default();
@@ -279,6 +283,15 @@ pub fn cmd_fuzz(args: &[String]) -> ExitCode {
             }
         }
         i += 2;
+    }
+    // A pasta de achados é criada na entrada: se não der, falha alto, em vez de descartar os
+    // achados em silêncio a cada caso.
+    if let Err(e) = std::fs::create_dir_all(&achados) {
+        eprintln!(
+            "não consegui criar a pasta de achados {}: {e} (use --achados DIR)",
+            achados.display()
+        );
+        return ExitCode::FAILURE;
     }
     let semente = match std::fs::read(arquivo) {
         Ok(b) => b,
@@ -465,6 +478,12 @@ fn guardar_achado(dir: &Path, biblioteca: &str, semente: &[u8], i: u64, cat: Cat
 #[cfg(test)]
 mod testes {
     use super::*;
+
+    /// D4: o padrão da pasta de achados não é caminho de máquina.
+    #[test]
+    fn pasta_de_achados_padrao_e_relativa() {
+        assert!(Path::new(ACHADOS_PADRAO).is_relative(), "{ACHADOS_PADRAO}");
+    }
 
     #[test]
     fn casos_sao_deterministicos() {

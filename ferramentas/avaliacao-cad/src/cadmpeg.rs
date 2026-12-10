@@ -154,7 +154,8 @@ mod testes {
     use cadmpeg_ir::transform::Transform;
 
     /// O bloco de 600 x 400 x 18 mm escrito à mão (AP214), corrigido: a face de baixo tem o laço
-    /// no sentido de -Z. Cópia dos sintéticos de `/mnt/project-files/leitores-cad/publicos`.
+    /// no sentido de -Z. Cópia dos sintéticos de bloco à mão da pasta de arquivos do projeto
+    /// (fora do GitHub).
     const BLOCO_MM: &str = include_str!("../tests/fixtures/bloco-600x400x18-mm-ap214.step");
 
     fn translacao(x: f64, y: f64, z: f64) -> Transform {

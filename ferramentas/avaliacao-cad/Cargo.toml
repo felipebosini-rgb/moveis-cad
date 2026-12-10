@@ -12,7 +12,7 @@ description = "Ferramenta fora do programa: avalia bibliotecas de leitura de Rhi
 [features]
 default = ["cadmpeg-3dm", "cadmpeg-step", "step-io"]
 # Codecs principais (cadmpeg, Apache-2.0). Sem a feature, a ferramenta não tem leitor de 3DM/STEP principal.
-cadmpeg-3dm = ["dep:cadmpeg-codec-rhino", "dep:cadmpeg-ir", "dep:cadmpeg-core"]
+cadmpeg-3dm = ["dep:cadmpeg-codec-rhino", "dep:cadmpeg-tessellate", "dep:cadmpeg-ir", "dep:cadmpeg-core"]
 cadmpeg-step = ["dep:cadmpeg-codec-step", "dep:cadmpeg-tessellate", "dep:cadmpeg-ir", "dep:cadmpeg-core"]
 # Reserva do STEP (step-io, MIT OU Apache-2.0), só para comparação lado a lado.
 step-io = ["dep:step-io"]

@@ -15,7 +15,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use importador::recursos::RecursosEmMemoria;
-use importador::{Acompanhamento, ErroImportacao, Formato, Opcoes};
+use importador::{Acompanhamento, ErroImportacao, Formato};
 use modelo::{Alteracao, Historico, Id, PadraoConstrutivo, Projeto, Recurso, Registro};
 use vista3d::matematica::{Caixa3, somar as add_ou};
 use vista3d::{CameraVista, CenaVista, ChaveCena, Linha3d, ModoVista, ReferenciaObjeto};
@@ -201,6 +201,7 @@ fn extensao_do_formato(formato: Formato) -> &'static str {
         Formato::Obj => "obj",
         Formato::Collada => "dae",
         Formato::TresDs => "3ds",
+        Formato::Fbx => "fbx",
         Formato::Skp => "skp",
         _ => "bin",
     }
@@ -562,10 +563,7 @@ impl Sessao {
         }
         let mut cenas = Vec::with_capacity(unidades.len());
         for unidade in unidades {
-            let mut opcoes = Opcoes::default();
-            if let Some(u) = unidade {
-                opcoes.mm_por_unidade_padrao = *u;
-            }
+            let opcoes = crate::importacao::opcoes_de_leitura(formato, *unidade);
             let cena = crate::leitura_de_modelo::ler(
                 formato,
                 &principal,

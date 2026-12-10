@@ -2,6 +2,7 @@
 
 use crate::cena::ErroCena;
 use crate::collada::ErroCollada;
+use crate::fbx::ErroFbx;
 use crate::gltf::ErroGltf;
 use crate::obj::ErroObj;
 use crate::tres_ds::Erro3ds;
@@ -23,6 +24,8 @@ pub enum ErroImportacao {
     Collada(ErroCollada),
     /// Erro na leitura de um arquivo 3DS.
     TresDs(Erro3ds),
+    /// Erro na leitura de um arquivo FBX (binário ou ASCII).
+    Fbx(ErroFbx),
     /// O formato do arquivo não foi reconhecido (nem pelo conteúdo, nem pela extensão).
     FormatoDesconhecido {
         /// A extensão do arquivo, se tiver.
@@ -60,17 +63,18 @@ impl fmt::Display for ErroImportacao {
             Self::Obj(erro) => erro.fmt(f),
             Self::Collada(erro) => erro.fmt(f),
             Self::TresDs(erro) => erro.fmt(f),
+            Self::Fbx(erro) => erro.fmt(f),
             Self::FormatoDesconhecido {
                 extensao: Some(extensao),
             } => write!(
                 f,
                 "Formato de arquivo não reconhecido (extensão \"{extensao}\"). Os formatos \
-                 suportados são .glb, .gltf, .obj, .dae e .3ds."
+                 suportados são .glb, .gltf, .obj, .dae, .3ds e .fbx."
             ),
             Self::FormatoDesconhecido { extensao: None } => write!(
                 f,
                 "Formato de arquivo não reconhecido (o arquivo não tem extensão). Os formatos \
-                 suportados são .glb, .gltf, .obj, .dae e .3ds."
+                 suportados são .glb, .gltf, .obj, .dae, .3ds e .fbx."
             ),
             Self::ArquivoGrandeDemais { tamanho, maximo } => write!(
                 f,
@@ -93,6 +97,7 @@ impl std::error::Error for ErroImportacao {
             Self::Obj(erro) => Some(erro),
             Self::Collada(erro) => Some(erro),
             Self::TresDs(erro) => Some(erro),
+            Self::Fbx(erro) => Some(erro),
             Self::FormatoDesconhecido { .. }
             | Self::ArquivoGrandeDemais { .. }
             | Self::Es(_)
@@ -138,6 +143,15 @@ impl From<Erro3ds> for ErroImportacao {
         match erro {
             Erro3ds::Cena(ErroCena::Cancelado) => Self::Cancelado,
             outro => Self::TresDs(outro),
+        }
+    }
+}
+
+impl From<ErroFbx> for ErroImportacao {
+    fn from(erro: ErroFbx) -> Self {
+        match erro {
+            ErroFbx::Cena(ErroCena::Cancelado) => Self::Cancelado,
+            outro => Self::Fbx(outro),
         }
     }
 }

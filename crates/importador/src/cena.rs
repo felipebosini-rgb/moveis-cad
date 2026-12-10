@@ -2,7 +2,7 @@
 //! chapa por nó e por corpo solto.
 //!
 //! Todos os leitores ([`crate::gltf`], [`crate::obj`], [`crate::collada`],
-//! [`crate::tres_ds`]) devolvem uma [`Cena`]. Os leitores novos montam uma
+//! [`crate::tres_ds`], [`crate::fbx`]) devolvem uma [`Cena`]. Os leitores novos montam uma
 //! [`CenaBruta`] (nós na ordem do arquivo, com filhos por índice) e entregam a
 //! [`montar`], que confere limites e hierarquia, põe os nós em pré-ordem, calcula as
 //! matrizes globais e mede.
@@ -52,9 +52,11 @@ pub struct Opcoes {
     pub tolerancias: Tolerancias,
     /// Limites de segurança.
     pub limites: Limites,
-    /// Quantos milímetros vale uma unidade do arquivo quando o formato não informa
-    /// a unidade (OBJ e 3DS). Padrão: 1,0 (o arquivo está em milímetros). Use 1000,0
-    /// para arquivos em metros, 10,0 para centímetros, 25,4 para polegadas.
+    /// Quantos milímetros vale uma unidade do arquivo quando o formato não informa a unidade
+    /// (OBJ, 3DS e FBX sem `UnitScaleFactor`). Padrão da biblioteca (`Opcoes::default()`):
+    /// 1,0, milímetro. O editor passa 10,0 ao FBX sem unidade (o centímetro do próprio FBX) e
+    /// 1,0 aos outros formatos; quem chama a biblioteca direto escolhe o seu. Use 1000,0 para
+    /// metros, 10,0 para centímetros, 25,4 para polegadas.
     pub mm_por_unidade_padrao: f64,
 }
 
@@ -151,6 +153,8 @@ pub enum Formato {
     Collada,
     /// 3D Studio (`.3ds`).
     TresDs,
+    /// Autodesk FBX, binário ou ASCII (`.fbx`).
+    Fbx,
     /// SketchUp (`.skp`). Este pacote não lê o formato: quem lê é o pacote `leitor_skp`
     /// (que depende deste). [`crate::ler_bytes`] recusa com [`crate::ErroImportacao::SkpPeloLeitorSkp`].
     Skp,
@@ -173,7 +177,8 @@ pub struct Cena {
     /// Todas as texturas do arquivo, na ordem do arquivo.
     pub texturas: Vec<Textura>,
     /// Quantos milímetros vale uma unidade do arquivo (1000 no glTF; a unidade do
-    /// Collada convertida; [`Opcoes::mm_por_unidade_padrao`] no OBJ e no 3DS).
+    /// Collada convertida; `UnitScaleFactor` no FBX; [`Opcoes::mm_por_unidade_padrao`]
+    /// no OBJ e no 3DS).
     pub mm_por_unidade: f64,
     /// Falso quando a unidade não veio do arquivo, e sim de
     /// [`Opcoes::mm_por_unidade_padrao`]: as medidas valem só se a suposição estiver certa.

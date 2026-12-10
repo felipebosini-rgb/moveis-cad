@@ -680,9 +680,11 @@ async fn escolher_modelo() -> Option<PathBuf> {
         return Some(PathBuf::from(c));
     }
     // O .skp entra no filtro só com a feature `skp` (o leitor de .skp, ver `Cargo.toml`).
-    let mut extensoes = vec!["glb", "gltf", "obj", "dae", "3ds"];
+    // "FBX" em maiúsculo: o filtro do GTK diferencia maiúsculas fora do Windows, e arquivos
+    // vindos do Windows costumam ter a extensão em maiúsculo. A detecção já ignora o caso.
+    let mut extensoes = vec!["glb", "gltf", "obj", "dae", "3ds", "fbx", "FBX"];
     if cfg!(feature = "skp") {
-        extensoes.push("skp");
+        extensoes.extend(["skp", "SKP"]);
     }
     rfd::AsyncFileDialog::new()
         .set_title("Importar modelo 3D")

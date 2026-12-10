@@ -1295,6 +1295,9 @@ impl RenderRealista {
             let lado = texturas::escolher_lado(pedido, cor_todas, normal_todas, teto);
             (lado, CAMADAS_MAXIMAS_TEXTURA)
         };
+        // Mais camadas que fontes não muda nada: sem isto a navegação e a imagem final geram o
+        // mesmo conjunto duas vezes quando chegam ao mesmo lado.
+        let limite_cor = limite_cor.min(fontes.len());
         let mesma = self
             .texturas
             .as_ref()
@@ -1324,7 +1327,7 @@ impl RenderRealista {
             .map(|i| conjunto.por_fonte.get(*i).copied().flatten())
             .collect();
         self.avisos.clear();
-        if fontes.len() > limite_cor {
+        if fontes.len() > limite_cor && limite_cor < CAMADAS_MAXIMAS_TEXTURA {
             self.avisos.push(format!(
                 "A cena tem {} texturas diferentes; só {limite_cor} cabem no orçamento de {lado} \
                  pixels de lado, e as demais ficam com a cor do material.",

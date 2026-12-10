@@ -232,6 +232,46 @@ fn reabrir_recria_a_cena_das_decoracoes_com_os_externos() {
     assert_eq!(recursos_do_arquivo(&s2), recursos);
 }
 
+/// Uma imagem de teste (assinatura de JPEG): o importador só confere o formato.
+const IMAGEM_JPEG: &[u8] = b"\xFF\xD8\xFF\xE0imagem de teste";
+
+#[test]
+fn textura_externa_do_obj_vai_ao_pacote_e_reabrir_mostra_a_mesma_imagem() {
+    // O .obj cita um .mtl, que cita a textura; os três vão para o pacote e a textura volta à
+    // cena importada ao reabrir.
+    let mtl_textura = b"newmtl mat\nKd 1 1 1\nmap_Kd madeira.jpg\n".to_vec();
+    let fonte = RecursosEmMemoria::novo()
+        .com("m.mtl", mtl_textura)
+        .com("madeira.jpg", IMAGEM_JPEG);
+    let mut s = Sessao::nova();
+    s.importar_decoracao(OBJ_COM_MTL.as_bytes(), "com.obj", &fonte)
+        .unwrap();
+    let externos = &s
+        .arquivos_dos_recursos()
+        .values()
+        .next()
+        .expect("um recurso")
+        .externos;
+    assert!(
+        externos.contains_key("madeira.jpg"),
+        "{:?}",
+        externos.keys()
+    );
+    assert_eq!(externos["madeira.jpg"], IMAGEM_JPEG);
+
+    let projeto = s.projeto().clone();
+    let recursos = recursos_do_arquivo(&s);
+    let (s2, avisos) = Sessao::de_arquivo(projeto, &recursos);
+    assert!(avisos.is_empty(), "{avisos:?}");
+    let cena = s2
+        .cenas_importadas()
+        .values()
+        .next()
+        .expect("cena importada");
+    assert_eq!(cena.texturas.len(), 1);
+    assert_eq!(cena.texturas[0].bytes.as_deref(), Some(IMAGEM_JPEG));
+}
+
 #[test]
 fn reabrir_com_decoracao_ilegivel_avisa_e_abre_o_resto() {
     let mut s = Sessao::nova();

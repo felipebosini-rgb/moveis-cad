@@ -337,6 +337,8 @@ pub struct Sessao {
     projeto: Projeto,
     historico: Historico,
     importadas: BTreeMap<ChaveCena, importador::Cena>,
+    /// Chave de cada imagem das decorações importadas e das fotos e mapas do catálogo, entre montagens da cena (o FNV não se refaz).
+    chaves_das_texturas: vista3d::ChavesDasTexturas,
     arquivos: BTreeMap<String, ArquivosDoRecurso>,
     camera: Camera,
     configuracao: Configuracao,
@@ -477,6 +479,7 @@ impl Sessao {
             projeto,
             historico: Historico::default(),
             importadas: BTreeMap::new(),
+            chaves_das_texturas: Default::default(),
             arquivos: BTreeMap::new(),
             camera: Camera::default(),
             configuracao: Configuracao::default(),
@@ -826,8 +829,12 @@ impl Sessao {
     /// A cena do projeto **inteiro**, mesmo com a edição do móvel aberta (nunca isolada).
     pub fn cena_da_obra(&mut self) -> Arc<CenaVista> {
         if self.cena_completa.is_none() {
-            let mut cena =
-                CenaVista::montar_com_imagens(&self.projeto, &self.importadas, &self.imagens);
+            let mut cena = CenaVista::montar_com_cache(
+                &self.projeto,
+                &self.importadas,
+                &self.imagens,
+                &mut self.chaves_das_texturas,
+            );
             cena.acrescentar_ferragens(
                 &self.projeto,
                 &crate::edicao_movel::ferragens_para_cena(&self.projeto),

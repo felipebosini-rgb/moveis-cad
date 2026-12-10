@@ -62,7 +62,7 @@ use super::sol::iluminancia_do_sol;
 use super::texturas::gpu::{
     FORMATO_COR as FORMATO_TEX_COR, FORMATO_NORMAL as FORMATO_TEX_NORMAL, GeradorGpu, Tarefa,
 };
-use super::texturas::{self, CacheImagens, FonteTextura, TexturaCena};
+use super::texturas::{self, FonteTextura, TexturaCena};
 
 #[cfg(feature = "exemplos")]
 pub mod compor_sintetico;
@@ -274,9 +274,11 @@ fn ligar_bloco(
 
 /// Os arrays de textura dos materiais (cor + rugosidade, normais) e o que se sabe deles.
 struct TexturasGpu {
-    /// Chaves (das fontes) na ordem das camadas de cor, e o lado: iguais = não refaz.
+    /// Chaves (das fontes) na ordem das camadas de cor, o lado e quantas fontes (na ordem) cabem
+    /// nas camadas de cor: iguais = não refaz.
     chaves: Vec<u64>,
     lado: u32,
+    limite_cor: usize,
     cor: wgpu::Texture,
     vista_cor: wgpu::TextureView,
     normal: wgpu::Texture,
@@ -407,7 +409,6 @@ pub struct RenderRealista {
     vista_tex_normal_vazia: wgpu::TextureView,
     amostrador_textura: wgpu::Sampler,
     /// Imagens do catálogo já decodificadas, e os pipelines do gerador (criados na 1ª textura).
-    imagens: CacheImagens,
     gerador: Option<GeradorGpu>,
     /// Quantos conjuntos de textura foram gerados na GPU (os que voltaram do guardado não contam).
     conjuntos_gerados: u64,
@@ -1065,7 +1066,6 @@ impl RenderRealista {
             vista_tex_cor_vazia,
             vista_tex_normal_vazia,
             amostrador_textura,
-            imagens: CacheImagens::default(),
             gerador: None,
             conjuntos_gerados: 0,
             luzes,
@@ -1210,10 +1210,10 @@ impl RenderRealista {
         self.conjuntos_gerados
     }
 
-    /// RAM das fotos do catálogo decodificadas (zero depois de montar as texturas: ficam só na
-    /// GPU).
+    /// RAM das fotos do catálogo decodificadas que o Realista guarda: sempre zero. A geração
+    /// decodifica uma foto de cada vez e a solta logo depois (as fotos ficam só na GPU).
     pub fn imagens_em_ram(&self) -> u64 {
-        self.imagens.bytes()
+        0
     }
 
     /// Quantas vezes o agrupamento de luzes por região foi calculado (quadro parado, troca de
@@ -1250,31 +1250,61 @@ impl RenderRealista {
         // As texturas como a GPU as usa (sem os mapas de relevo e rugosidade se a opção está
         // desligada: a foto volta a ser só a cor, e a chave dela é a de antes).
         let efetivas = texturas::texturas_efetivas(&cena.texturas, com_mapas);
-        // Fontes únicas na ordem em que aparecem na cena.
+        // Fontes únicas: primeiro as das chapas, depois as das decorações (cada grupo na ordem da
+        // cena). Se o orçamento não couber tudo, quem perde a camada são as decorações.
         let mut chaves: Vec<u64> = Vec::new();
         let mut fontes: Vec<&TexturaCena> = Vec::new();
-        let mut indice_da_fonte: Vec<usize> = Vec::with_capacity(efetivas.len());
-        for t in efetivas.iter() {
-            let k = t.chave();
-            let i = chaves.iter().position(|c| *c == k).unwrap_or_else(|| {
-                chaves.push(k);
-                fontes.push(t);
-                chaves.len() - 1
-            });
-            indice_da_fonte.push(i);
+        let mut indice_da_fonte: Vec<usize> = vec![0; efetivas.len()];
+        for da_decoracao in [false, true] {
+            for (ti, t) in efetivas.iter().enumerate() {
+                if t.da_decoracao != da_decoracao {
+                    continue;
+                }
+                let k = t.chave();
+                let i = chaves.iter().position(|c| *c == k).unwrap_or_else(|| {
+                    chaves.push(k);
+                    fontes.push(t);
+                    chaves.len() - 1
+                });
+                indice_da_fonte[ti] = i;
+            }
         }
         let limite_dispositivo = self.device.limits().max_texture_dimension_2d;
-        let (n_cor, n_normal) = texturas::camadas_necessarias(&efetivas, CAMADAS_MAXIMAS_TEXTURA);
         let teto = u64::from(q.orcamento_texturas_mib) * 1024 * 1024;
         let pedido = q
             .lado_textura
             .min(limite_dispositivo.max(64))
             .min(texturas::LADO_MAXIMO);
-        let lado = texturas::escolher_lado(pedido, n_cor, n_normal, teto);
+        let (cor_chapas, normal_chapas) = texturas::camadas_necessarias_de(
+            efetivas.iter().filter(|t| !t.da_decoracao),
+            CAMADAS_MAXIMAS_TEXTURA,
+        );
+        let (cor_todas, normal_todas) =
+            texturas::camadas_necessarias(&efetivas, CAMADAS_MAXIMAS_TEXTURA);
+        // Com chapas, o lado é o delas (a resolução das chapas não cai por causa de decorações) e as
+        // decorações ficam com o que sobra do orçamento nesse lado. Sem chapas, o lado cabe todas as
+        // texturas, como antes.
+        let (lado, limite_cor) = if cor_chapas > 0 {
+            let lado = texturas::escolher_lado(pedido, cor_chapas, normal_chapas, teto);
+            let sobra =
+                teto.saturating_sub(texturas::bytes_dos_arrays(lado, cor_chapas, normal_chapas));
+            let por_camada = texturas::mips::bytes_da_cadeia(lado).max(1);
+            let extras = usize::try_from(sobra / por_camada).unwrap_or(usize::MAX);
+            (
+                lado,
+                (cor_chapas as usize + extras).min(CAMADAS_MAXIMAS_TEXTURA),
+            )
+        } else {
+            let lado = texturas::escolher_lado(pedido, cor_todas, normal_todas, teto);
+            (lado, CAMADAS_MAXIMAS_TEXTURA)
+        };
+        // Mais camadas que fontes não muda nada: sem isto a navegação e a imagem final geram o
+        // mesmo conjunto duas vezes quando chegam ao mesmo lado.
+        let limite_cor = limite_cor.min(fontes.len());
         let mesma = self
             .texturas
             .as_ref()
-            .is_some_and(|t| t.lado == lado && t.chaves == chaves);
+            .is_some_and(|t| t.lado == lado && t.limite_cor == limite_cor && t.chaves == chaves);
         if mesma {
             if self.tabela_pendente {
                 self.refazer_tabela(&cena);
@@ -1288,18 +1318,25 @@ impl RenderRealista {
         let guardado = self
             .texturas_guardadas
             .iter()
-            .position(|t| t.lado == lado && t.chaves == chaves)
+            .position(|t| t.lado == lado && t.limite_cor == limite_cor && t.chaves == chaves)
             .map(|i| self.texturas_guardadas.remove(i));
         self.podar_texturas_guardadas(q, &chaves);
         let mut conjunto = match guardado {
             Some(c) => c,
-            None => self.gerar_texturas(&fontes, chaves, lado),
+            None => self.gerar_texturas(&fontes, chaves, lado, limite_cor),
         };
         conjunto.camadas = indice_da_fonte
             .iter()
             .map(|i| conjunto.por_fonte.get(*i).copied().flatten())
             .collect();
         self.avisos.clear();
+        if fontes.len() > limite_cor && limite_cor < CAMADAS_MAXIMAS_TEXTURA {
+            self.avisos.push(format!(
+                "A cena tem {} texturas diferentes; só {limite_cor} cabem no orçamento de {lado} \
+                 pixels de lado, e as demais ficam com a cor do material.",
+                fontes.len()
+            ));
+        }
         if lado < pedido {
             self.avisos.push(format!(
                 "As texturas foram reduzidas de {pedido} para {lado} pixels de lado para caber \
@@ -1326,10 +1363,6 @@ impl RenderRealista {
                 "A textura do material \"{nome}\" não pôde ser usada ({erro}); vale a cor do material."
             ));
         }
-        // As fotos já estão na GPU: soltar as decodificadas (16 MiB de RAM cada a 2048). Um
-        // conjunto novo as decodifica de novo (0,1 a 0,7 s por foto), o que só acontece quando o
-        // conteúdo ou a resolução mudam; o que volta do guardado não decodifica nada.
-        self.imagens = CacheImagens::default();
         self.texturas = Some(conjunto);
         self.refazer_tabela(&cena);
     }
@@ -1369,21 +1402,51 @@ impl RenderRealista {
         }
     }
 
-    /// Cria os arrays de `lado` para as fontes e os preenche na GPU (sem cópia grande na CPU: as
-    /// fotos passam uma de cada vez, já reamostradas, e saem da memória em seguida).
+    /// Cria os arrays de `lado` para as fontes e os preenche na GPU. As fotos que já estão no
+    /// conjunto anterior do mesmo lado (o mais recente guardado) são copiadas na GPU, sem decodificar;
+    /// as outras são decodificadas uma de cada vez (decodifica, reduz, sobe e solta).
     fn gerar_texturas(
         &mut self,
         fontes: &[&TexturaCena],
         chaves: Vec<u64>,
         lado: u32,
+        limite_cor: usize,
     ) -> TexturasGpu {
         self.conjuntos_gerados += 1;
-        // Quem fica com qual camada (as fotos ilegíveis ficam de fora; o relevo de uma foto que
-        // não lê não ganha camada de normais, e a foto segue só com a cor).
+        // A origem sai da lista só durante a geração (ela é de onde saem as cópias).
+        let origem_pos = self.texturas_guardadas.iter().rposition(|t| t.lado == lado);
+        let origem = origem_pos.map(|i| self.texturas_guardadas.remove(i));
+        let conjunto = self.preencher_conjunto(fontes, chaves, lado, limite_cor, origem.as_ref());
+        if let (Some(i), Some(o)) = (origem_pos, origem) {
+            self.texturas_guardadas.insert(i, o);
+        }
+        conjunto
+    }
+
+    fn preencher_conjunto(
+        &mut self,
+        fontes: &[&TexturaCena],
+        chaves: Vec<u64>,
+        lado: u32,
+        limite_cor: usize,
+        origem: Option<&TexturasGpu>,
+    ) -> TexturasGpu {
+        // Quem fica com qual camada (as que passam do limite, ou não são lidas, ficam sem camada).
         let mut por_fonte: Vec<Option<CamadasDaTextura>> = vec![None; fontes.len()];
         let mut erros: Vec<(usize, String)> = Vec::new();
         let (mut n_cor, mut n_normal) = (0u32, 0u32);
-        for (i, t) in fontes.iter().enumerate().take(CAMADAS_MAXIMAS_TEXTURA) {
+        // As camadas da origem (cor e normal) e as chaves delas, na mesma ordem.
+        let camadas_origem: Vec<Option<CamadasDaTextura>> =
+            origem.map(|o| o.por_fonte.clone()).unwrap_or_default();
+        let chaves_origem: &[u64] = origem.map_or(&[], |o| o.chaves.as_slice());
+        // Cópias na GPU de (camada na origem, camada aqui): a cor de toda foto que já está na origem,
+        // e a normal das que têm relevo (a origem tem a mesma chave, logo o mesmo relevo).
+        let mut copias: Vec<(u32, u32)> = Vec::new();
+        let mut copias_normais: Vec<(u32, u32)> = Vec::new();
+        // Fotos a decodificar (índice da fonte): as que não estão na origem, ou cujo relevo a origem
+        // não tem. Decodificadas uma de cada vez, depois das geradas.
+        let mut a_decodificar: Vec<usize> = Vec::new();
+        for (i, t) in fontes.iter().enumerate().take(limite_cor) {
             match &t.fonte {
                 FonteTextura::Gerada(_) => {
                     por_fonte[i] = Some(CamadasDaTextura {
@@ -1394,33 +1457,48 @@ impl RenderRealista {
                     n_cor += 1;
                     n_normal += 1;
                 }
-                FonteTextura::Imagem(im) => match self.imagens.obter(im) {
-                    Ok(_) => {
-                        let relevo_legivel = t.mapas.relevo.as_ref().is_some_and(|r| {
-                            self.imagens
-                                .obter_com(r, texturas::Codificacao::Normal)
-                                .is_ok()
-                        });
-                        let normal = relevo_legivel.then(|| {
-                            n_normal += 1;
-                            n_normal - 1
-                        });
-                        // A rugosidade do mapa vai absoluta no alfa só se ele decodifica (senão a
-                        // foto fica com o alfa neutro, e a convenção é a do material).
-                        let rugosidade_absoluta = t.mapas.rugosidade.as_ref().is_some_and(|m| {
-                            self.imagens
-                                .obter_com(&m.imagem, texturas::Codificacao::Dados)
-                                .is_ok()
-                        });
-                        por_fonte[i] = Some(CamadasDaTextura {
-                            cor: n_cor,
-                            normal,
-                            rugosidade_absoluta,
-                        });
-                        n_cor += 1;
+                FonteTextura::Imagem(im) => {
+                    // Lida pelo cabeçalho: a que não lê fica sem camada e nem tenta decodificar.
+                    if let Err(e) = texturas::imagem::dimensoes(&im.bytes) {
+                        erros.push((i, e.to_string()));
+                        continue;
                     }
-                    Err(e) => erros.push((i, e.to_string())),
-                },
+                    // Com relevo que lê pelo cabeçalho, a camada de normal é reservada (se a
+                    // decodificação completa falhar, ela fica sem uso).
+                    let relevo_legivel = t
+                        .mapas
+                        .relevo
+                        .as_ref()
+                        .is_some_and(|r| texturas::imagem::dimensoes(&r.bytes).is_ok());
+                    let camada_normal = relevo_legivel.then(|| {
+                        n_normal += 1;
+                        n_normal - 1
+                    });
+                    let camada_cor = n_cor;
+                    n_cor += 1;
+                    match texturas::camada_da_origem(chaves[i], chaves_origem, &camadas_origem) {
+                        // Copia se a origem tem a cor e, quando a foto tem relevo, a normal.
+                        Some(antiga) if camada_normal.is_none() || antiga.normal.is_some() => {
+                            copias.push((antiga.cor, camada_cor));
+                            if let (Some(para), Some(de)) = (camada_normal, antiga.normal) {
+                                copias_normais.push((de, para));
+                            }
+                            por_fonte[i] = Some(CamadasDaTextura {
+                                cor: camada_cor,
+                                normal: camada_normal,
+                                rugosidade_absoluta: antiga.rugosidade_absoluta,
+                            });
+                        }
+                        _ => {
+                            a_decodificar.push(i);
+                            por_fonte[i] = Some(CamadasDaTextura {
+                                cor: camada_cor,
+                                normal: camada_normal,
+                                rugosidade_absoluta: false,
+                            });
+                        }
+                    }
+                }
             }
         }
         let criar = |nome: &str, formato, n: u32, lado: u32| {
@@ -1437,6 +1515,7 @@ impl RenderRealista {
                 format: formato,
                 usage: wgpu::TextureUsages::TEXTURE_BINDING
                     | wgpu::TextureUsages::COPY_DST
+                    | wgpu::TextureUsages::COPY_SRC
                     | wgpu::TextureUsages::RENDER_ATTACHMENT,
                 view_formats: &[],
             });
@@ -1453,6 +1532,52 @@ impl RenderRealista {
             n_normal,
             if n_normal == 0 { 1 } else { lado },
         );
+        // As fotos que já estavam na origem: cópia na GPU de todos os níveis de mip (que a origem já
+        // tem prontos), da cor e, quando há, da normal.
+        if let Some(o) = origem
+            && (!copias.is_empty() || !copias_normais.is_empty())
+        {
+            let mut enc = self
+                .device
+                .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                    label: Some("realista copia de fotos"),
+                });
+            let niveis = texturas::mips::niveis_da_cadeia(lado);
+            for (de_textura, para_textura, lista) in [
+                (&o.cor, &cor, &copias),
+                (&o.normal, &normal, &copias_normais),
+            ] {
+                for &(de, para) in lista {
+                    for nivel in 0..niveis {
+                        let l = (lado >> nivel).max(1);
+                        enc.copy_texture_to_texture(
+                            wgpu::TexelCopyTextureInfo {
+                                texture: de_textura,
+                                mip_level: nivel,
+                                origin: wgpu::Origin3d { x: 0, y: 0, z: de },
+                                aspect: wgpu::TextureAspect::All,
+                            },
+                            wgpu::TexelCopyTextureInfo {
+                                texture: para_textura,
+                                mip_level: nivel,
+                                origin: wgpu::Origin3d {
+                                    x: 0,
+                                    y: 0,
+                                    z: para,
+                                },
+                                aspect: wgpu::TextureAspect::All,
+                            },
+                            wgpu::Extent3d {
+                                width: l,
+                                height: l,
+                                depth_or_array_layers: 1,
+                            },
+                        );
+                    }
+                }
+            }
+            self.queue.submit([enc.finish()]);
+        }
         let gerador = self
             .gerador
             .get_or_insert_with(|| GeradorGpu::novo(&self.device, &self.queue));
@@ -1472,27 +1597,49 @@ impl RenderRealista {
         if !tarefas.is_empty() {
             gerador.preencher(&cor, &normal, lado, &tarefas);
         }
-        // As fotos, uma por vez (cada uma, 16 MiB a 2048, com o relevo, sai da memória logo depois).
-        for (t, c) in fontes.iter().zip(&por_fonte) {
-            if let (FonteTextura::Imagem(im), Some(c)) = (&t.fonte, c)
-                && let Ok(foto) = texturas::foto_para_gpu(im, &t.mapas, lado, &mut self.imagens)
-            {
-                let relevo = foto.relevo.as_ref().zip(c.normal);
-                gerador.preencher(
-                    &cor,
-                    &normal,
-                    lado,
-                    &[Tarefa::Foto {
-                        imagem: &foto.cor,
+        // As fotos lidas do arquivo, uma de cada vez: decodifica (cor, rugosidade e relevo), reduz,
+        // sobe e solta.
+        for i in a_decodificar {
+            let t = fontes[i];
+            let (FonteTextura::Imagem(im), Some(c)) = (&t.fonte, por_fonte[i]) else {
+                continue;
+            };
+            match texturas::foto_para_gpu(im, &t.mapas, lado) {
+                Ok(foto) => {
+                    // Relevo que não decodificou: a camada de normal reservada fica sem uso.
+                    let camada_normal = if foto.relevo.is_some() {
+                        c.normal
+                    } else {
+                        None
+                    };
+                    por_fonte[i] = Some(CamadasDaTextura {
                         cor: c.cor,
-                        relevo,
-                    }],
-                );
+                        normal: camada_normal,
+                        rugosidade_absoluta: foto.rugosidade_absoluta,
+                    });
+                    let relevo = foto.relevo.as_ref().zip(camada_normal);
+                    gerador.preencher(
+                        &cor,
+                        &normal,
+                        lado,
+                        &[Tarefa::Foto {
+                            imagem: &foto.cor,
+                            cor: c.cor,
+                            relevo,
+                        }],
+                    );
+                }
+                Err(e) => {
+                    // A camada reservada fica sem uso (zerada na GPU).
+                    erros.push((i, e.to_string()));
+                    por_fonte[i] = None;
+                }
             }
         }
         TexturasGpu {
             chaves,
             lado,
+            limite_cor,
             cor,
             vista_cor,
             normal,

@@ -50,6 +50,12 @@ impl ImagemDoCatalogo {
         let chave = fnv1a64(&bytes);
         ImagemDoCatalogo { bytes, chave }
     }
+
+    /// Com a chave já calculada (por quem guarda a imagem entre montagens: ver `ChavesDasTexturas`
+    /// em `cena`). A chave tem de ser a de `bytes` (`fnv1a64`).
+    pub fn com_chave(bytes: Arc<[u8]>, chave: u64) -> Self {
+        ImagemDoCatalogo { bytes, chave }
+    }
 }
 
 impl PartialEq for ImagemDoCatalogo {
@@ -90,11 +96,13 @@ impl FonteTextura {
 }
 
 /// Uma textura da cena: a fonte e o tamanho físico, em mm, que ela cobre (`[U, V]`, com U ao
-/// longo do veio).
+/// longo do veio). `da_decoracao` diz se é de uma decoração importada (a imagem cobre 1 mm, e o
+/// lado dos arrays dela não é o das chapas: ver `garantir_texturas` em `render`).
 #[derive(Clone, Debug, PartialEq)]
 pub struct TexturaCena {
     pub fonte: FonteTextura,
     pub tamanho_mm: [f32; 2],
+    pub da_decoracao: bool,
     /// Relevo e rugosidade da foto (vazio nas geradas e nas fotos sem mapas). Sem a opção
     /// `relevo_das_fotos`, a textura vai para a GPU sem eles ([`texturas_efetivas`]).
     pub mapas: MapasFoto,
@@ -130,16 +138,31 @@ impl TexturaCena {
         TexturaCena {
             fonte: FonteTextura::Gerada(padrao),
             tamanho_mm,
+            da_decoracao: false,
             mapas: MapasFoto::default(),
         }
     }
 
     /// Foto do catálogo cobrindo `tamanho_mm`, sem mapas.
     pub fn foto(bytes: impl Into<Arc<[u8]>>, tamanho_mm: [f32; 2]) -> Self {
+        Self::de_imagem(ImagemDoCatalogo::nova(bytes), tamanho_mm)
+    }
+
+    /// Uma imagem já pronta (com a chave), cobrindo `tamanho_mm`.
+    pub fn de_imagem(imagem: ImagemDoCatalogo, tamanho_mm: [f32; 2]) -> Self {
         TexturaCena {
-            fonte: FonteTextura::Imagem(ImagemDoCatalogo::nova(bytes)),
+            fonte: FonteTextura::Imagem(imagem),
             tamanho_mm,
+            da_decoracao: false,
             mapas: MapasFoto::default(),
+        }
+    }
+
+    /// A imagem de um modelo importado: cobre 1 mm (os UV normalizados da malha valem como estão).
+    pub fn de_decoracao(imagem: ImagemDoCatalogo) -> Self {
+        TexturaCena {
+            da_decoracao: true,
+            ..Self::de_imagem(imagem, [1.0, 1.0])
         }
     }
 
@@ -197,13 +220,30 @@ pub fn foto_quadrada(
     lado: u32,
     imagens: &mut CacheImagens,
 ) -> Result<ImagemRgba8, ErroImagem> {
-    let lado = lado_da_foto(lado);
     let decodificada = imagens.obter(imagem)?;
-    let mut q = self::imagem::reamostrar(&decodificada, lado, lado);
+    Ok(foto_quadrada_de(&decodificada, lado))
+}
+
+/// Como [`foto_quadrada`], a partir da imagem já decodificada (quem gera as texturas decodifica uma
+/// foto de cada vez e a solta logo depois).
+pub fn foto_quadrada_de(decodificada: &ImagemRgba8, lado: u32) -> ImagemRgba8 {
+    let lado = lado_da_foto(lado);
+    let mut q = self::imagem::reamostrar(decodificada, lado, lado);
     for p in q.dados.chunks_mut(4) {
         p[3] = 128;
     }
-    Ok(q)
+    q
+}
+
+/// A camada de um conjunto anterior (`chaves_origem`, `camadas_origem` na mesma ordem) que tem a
+/// foto de chave `chave`: ela pode ser copiada na GPU, sem decodificar a imagem de novo.
+pub fn camada_da_origem<T: Copy>(
+    chave: u64,
+    chaves_origem: &[u64],
+    camadas_origem: &[Option<T>],
+) -> Option<T> {
+    let j = chaves_origem.iter().position(|c| *c == chave)?;
+    *camadas_origem.get(j)?
 }
 
 fn lado_da_foto(lado: u32) -> u32 {
@@ -218,6 +258,9 @@ fn lado_da_foto(lado: u32) -> u32 {
 pub struct FotoNaGpu {
     pub cor: ImagemRgba8,
     pub relevo: Option<ImagemRgba8>,
+    /// O mapa de rugosidade decodificou: o alfa da cor é a rugosidade absoluta (ver
+    /// [`foto_para_gpu`]).
+    pub rugosidade_absoluta: bool,
 }
 
 /// A foto com os mapas dela, para `lado` × `lado`.
@@ -242,42 +285,42 @@ pub fn foto_para_gpu(
     imagem: &ImagemDoCatalogo,
     mapas: &MapasFoto,
     lado: u32,
-    imagens: &mut CacheImagens,
 ) -> Result<FotoNaGpu, ErroImagem> {
     let lado = lado_da_foto(lado);
-    let decodificada = imagens.obter(imagem)?;
-    let mut cor = self::imagem::reamostrar(&decodificada, lado, lado);
-    let rugosidade = mapas
-        .rugosidade
-        .as_ref()
-        .and_then(|m| imagens.obter_com(&m.imagem, Codificacao::Dados).ok());
-    match rugosidade {
-        Some(mapa) => {
-            let r = self::imagem::reamostrar_com(&mapa, lado, lado, Codificacao::Dados);
-            for (p, m) in cor.dados.chunks_mut(4).zip(r.dados.chunks_exact(4)) {
-                // Tons de cinza: o canal vermelho é a rugosidade, sem conversão.
-                p[3] = m[0];
-            }
-        }
-        None => {
-            for p in cor.dados.chunks_mut(4) {
-                p[3] = 128;
-            }
+    // Uma imagem decodificada de cada vez (cor, depois rugosidade, depois relevo): cada uma é
+    // reduzida e solta antes da próxima, então o pico é uma decodificada mais as saídas.
+    let mut cor = foto_quadrada_de(&self::imagem::decodificar(&imagem.bytes)?, lado);
+    let rugosidade = mapas.rugosidade.as_ref().and_then(|m| {
+        self::imagem::decodificar_com(&m.imagem.bytes, self::imagem::Codificacao::Dados).ok()
+    });
+    let rugosidade_absoluta = rugosidade.is_some();
+    if let Some(mapa) = rugosidade {
+        let r = self::imagem::reamostrar_com(&mapa, lado, lado, self::imagem::Codificacao::Dados);
+        for (p, m) in cor.dados.chunks_mut(4).zip(r.dados.chunks_exact(4)) {
+            // Tons de cinza: o canal vermelho é a rugosidade, sem conversão.
+            p[3] = m[0];
         }
     }
     let relevo = mapas
         .relevo
         .as_ref()
-        .and_then(|r| imagens.obter_com(r, Codificacao::Normal).ok())
+        .and_then(|r| {
+            self::imagem::decodificar_com(&r.bytes, self::imagem::Codificacao::Normal).ok()
+        })
         .map(|i| {
-            let mut n = self::imagem::reamostrar_com(&i, lado, lado, Codificacao::Normal);
+            let mut n =
+                self::imagem::reamostrar_com(&i, lado, lado, self::imagem::Codificacao::Normal);
             for p in n.dados.chunks_mut(4) {
                 // Vermelho invertido: ver a doc de `foto_para_gpu`.
                 p[0] = 255 - p[0];
             }
             n
         });
-    Ok(FotoNaGpu { cor, relevo })
+    Ok(FotoNaGpu {
+        cor,
+        relevo,
+        rugosidade_absoluta,
+    })
 }
 
 /// Imagens do catálogo já decodificadas (≤ 2048 de lado), por chave **e codificação**: a mesma
@@ -324,6 +367,15 @@ impl CacheImagens {
 /// [`texturas_efetivas`]: sem os mapas, a foto não tem). Acima de `maximo` camadas de cor o resto
 /// fica sem textura.
 pub fn camadas_necessarias(texturas: &[TexturaCena], maximo: usize) -> (u32, u32) {
+    camadas_necessarias_de(texturas, maximo)
+}
+
+/// Como [`camadas_necessarias`], para uma sequência qualquer de texturas (por exemplo, só as
+/// chapas, sem as decorações).
+pub fn camadas_necessarias_de<'a>(
+    texturas: impl IntoIterator<Item = &'a TexturaCena>,
+    maximo: usize,
+) -> (u32, u32) {
     let mut vistas: Vec<u64> = Vec::new();
     let mut normais = 0u32;
     for t in texturas {
@@ -397,6 +449,17 @@ mod testes {
     }
 
     #[test]
+    fn a_camada_da_origem_so_vale_para_a_mesma_chave_e_com_camada() {
+        // Fontes 7, 9 e 11; a 9 não tinha camada (foto ruim) no conjunto anterior.
+        let chaves = [7u64, 9, 11];
+        let camadas = [Some(0u32), None, Some(2)];
+        assert_eq!(camada_da_origem(11, &chaves, &camadas), Some(2));
+        assert_eq!(camada_da_origem(9, &chaves, &camadas), None);
+        assert_eq!(camada_da_origem(8, &chaves, &camadas), None);
+        assert_eq!(camada_da_origem::<u32>(7, &[], &[]), None);
+    }
+
+    #[test]
     fn o_lado_cai_ate_caber_no_teto() {
         // 2 cores + 2 normais a 2048: 4 x 22,4 MiB = ~89,5 MiB.
         let b = bytes_dos_arrays(2048, 2, 2);
@@ -452,13 +515,9 @@ mod testes {
                     imagem: ImagemDoCatalogo::nova(png_cinza(8, 8, v)),
                 }),
             };
-            let f = foto_para_gpu(
-                &ImagemDoCatalogo::nova(png_cinza(8, 8, 200)),
-                &mapas,
-                64,
-                &mut CacheImagens::default(),
-            )
-            .unwrap();
+            let f =
+                foto_para_gpu(&ImagemDoCatalogo::nova(png_cinza(8, 8, 200)), &mapas, 64).unwrap();
+            assert!(f.rugosidade_absoluta);
             assert!(
                 f.cor
                     .dados
@@ -480,11 +539,11 @@ mod testes {
             &ImagemDoCatalogo::nova(png_cinza(8, 8, 200)),
             &MapasFoto::default(),
             64,
-            &mut CacheImagens::default(),
         )
         .unwrap();
         assert!(f.cor.dados.chunks(4).all(|p| p[3] == 128));
         assert!(f.relevo.is_none());
+        assert!(!f.rugosidade_absoluta);
     }
 
     #[test]
@@ -512,24 +571,18 @@ mod testes {
 
     #[test]
     fn o_relevo_e_o_mapa_que_nao_decodifica_ficam_de_fora_sem_panico() {
-        let mut imagens = CacheImagens::default();
         let ruim = ImagemDoCatalogo::nova(b"lixo".to_vec());
         let mapas = MapasFoto {
             relevo: Some(ruim.clone()),
             rugosidade: Some(MapaDeRugosidade { imagem: ruim }),
         };
-        let f = foto_para_gpu(
-            &ImagemDoCatalogo::nova(png_cinza(8, 8, 200)),
-            &mapas,
-            64,
-            &mut imagens,
-        )
-        .unwrap();
+        let f = foto_para_gpu(&ImagemDoCatalogo::nova(png_cinza(8, 8, 200)), &mapas, 64).unwrap();
         assert!(f.relevo.is_none());
+        assert!(!f.rugosidade_absoluta);
         assert!(f.cor.dados.chunks(4).all(|p| p[3] == 128));
         // A própria foto ruim continua sendo erro (a textura cai na cor do material).
         let foto_ruim = ImagemDoCatalogo::nova(b"lixo".to_vec());
-        assert!(foto_para_gpu(&foto_ruim, &mapas, 64, &mut imagens).is_err());
+        assert!(foto_para_gpu(&foto_ruim, &mapas, 64).is_err());
     }
 
     #[test]
@@ -582,13 +635,7 @@ mod testes {
             ))),
             rugosidade: None,
         };
-        let f = foto_para_gpu(
-            &ImagemDoCatalogo::nova(png_cinza(8, 8, 200)),
-            &mapas,
-            64,
-            &mut CacheImagens::default(),
-        )
-        .unwrap();
+        let f = foto_para_gpu(&ImagemDoCatalogo::nova(png_cinza(8, 8, 200)), &mapas, 64).unwrap();
         let relevo = f.relevo.expect("o relevo lê");
         for p in relevo.dados.chunks(4) {
             assert!((i32::from(p[0]) - 215).abs() <= 1, "R {}", p[0]);
@@ -616,13 +663,7 @@ mod testes {
             relevo: Some(ImagemDoCatalogo::nova(bytes.into_inner())),
             rugosidade: None,
         };
-        let f = foto_para_gpu(
-            &ImagemDoCatalogo::nova(png_cinza(8, 8, 200)),
-            &mapas,
-            64,
-            &mut CacheImagens::default(),
-        )
-        .unwrap();
+        let f = foto_para_gpu(&ImagemDoCatalogo::nova(png_cinza(8, 8, 200)), &mapas, 64).unwrap();
         let relevo = f.relevo.expect("o relevo lê");
         assert!(
             relevo.dados.chunks(4).all(|p| {

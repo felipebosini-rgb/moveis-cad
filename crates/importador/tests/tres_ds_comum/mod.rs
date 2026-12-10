@@ -183,6 +183,14 @@ pub fn ler(bytes: &[u8]) -> Result<Cena, Erro3ds> {
     ler_3ds(bytes, &SemRecursos, &Opcoes::default())
 }
 
+/// Lê com `madeira.jpg` (uma imagem de teste, com a assinatura de JPEG) na pasta do modelo.
+pub fn ler_ok_com_madeira(bytes: &[u8]) -> Cena {
+    let recursos = importador::recursos::RecursosEmMemoria::novo()
+        .com("madeira.jpg", &b"\xFF\xD8\xFF\xE0imagem de teste"[..]);
+    ler_3ds(bytes, &recursos, &Opcoes::default())
+        .unwrap_or_else(|e| panic!("a leitura devia dar certo, mas deu erro: {e}"))
+}
+
 pub fn ler_ok(bytes: &[u8]) -> Cena {
     ler(bytes).unwrap_or_else(|e| panic!("deveria ler, mas deu erro: {e}"))
 }

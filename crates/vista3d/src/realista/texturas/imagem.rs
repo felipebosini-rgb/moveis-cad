@@ -40,6 +40,9 @@ pub enum ErroImagem {
     GrandeDemais { largura: u32, altura: u32 },
     /// Sem pixels.
     Vazia,
+    /// Tem pixels transparentes. O Realista não recorta (a textura é opaca): sem a cor, a
+    /// transparência apareceria como retângulo com a cor dos pixels escondidos.
+    ComTransparencia,
 }
 
 impl fmt::Display for ErroImagem {
@@ -55,11 +58,38 @@ impl fmt::Display for ErroImagem {
                 "imagem grande demais ({largura} x {altura}; o máximo é {LADO_MAXIMO_LIDO} de lado)"
             ),
             Self::Vazia => f.write_str("imagem sem pixels"),
+            Self::ComTransparencia => {
+                f.write_str("imagem com transparência, que o Realista não recorta")
+            }
         }
     }
 }
 
 impl std::error::Error for ErroImagem {}
+
+fn leitor_de(bytes: &[u8]) -> Result<image::ImageReader<Cursor<&[u8]>>, ErroImagem> {
+    image::ImageReader::new(Cursor::new(bytes))
+        .with_guessed_format()
+        .map_err(|e| ErroImagem::Ilegivel(e.to_string()))
+}
+
+/// As dimensões (largura, altura) de PNG ou JPEG, lidas do cabeçalho, sem decodificar os pixels.
+/// Recusa o que a decodificação recusaria pelo tamanho ([`LADO_MAXIMO_LIDO`]).
+pub fn dimensoes(bytes: &[u8]) -> Result<(u32, u32), ErroImagem> {
+    if bytes.is_empty() {
+        return Err(ErroImagem::Vazia);
+    }
+    let (largura, altura) = leitor_de(bytes)?
+        .into_dimensions()
+        .map_err(|e| ErroImagem::Ilegivel(e.to_string()))?;
+    if largura == 0 || altura == 0 {
+        return Err(ErroImagem::Vazia);
+    }
+    if largura > LADO_MAXIMO_LIDO || altura > LADO_MAXIMO_LIDO {
+        return Err(ErroImagem::GrandeDemais { largura, altura });
+    }
+    Ok((largura, altura))
+}
 
 /// Como os canais de uma imagem são médios quando ela é reduzida (ver [`reamostrar_com`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -78,27 +108,12 @@ pub fn decodificar(bytes: &[u8]) -> Result<ImagemRgba8, ErroImagem> {
 }
 
 /// Decodifica PNG ou JPEG e reduz para no máximo [`LADO_MAXIMO_IMAGEM`] no maior lado, com a média
-/// da redução feita como `cod` manda.
+/// da redução feita como `cod` manda. A regra de transparência (`ComTransparencia`) vale só para a
+/// **cor**: o alfa de um mapa (relevo, rugosidade) não é cor e não recusa a imagem.
 pub fn decodificar_com(bytes: &[u8], cod: Codificacao) -> Result<ImagemRgba8, ErroImagem> {
-    if bytes.is_empty() {
-        return Err(ErroImagem::Vazia);
-    }
-    let leitor = || {
-        image::ImageReader::new(Cursor::new(bytes))
-            .with_guessed_format()
-            .map_err(|e| ErroImagem::Ilegivel(e.to_string()))
-    };
     // As dimensões vêm do cabeçalho: a imagem grande demais é recusada antes de decodificar.
-    let (largura, altura) = leitor()?
-        .into_dimensions()
-        .map_err(|e| ErroImagem::Ilegivel(e.to_string()))?;
-    if largura == 0 || altura == 0 {
-        return Err(ErroImagem::Vazia);
-    }
-    if largura > LADO_MAXIMO_LIDO || altura > LADO_MAXIMO_LIDO {
-        return Err(ErroImagem::GrandeDemais { largura, altura });
-    }
-    let mut leitor = leitor()?;
+    let (largura, altura) = dimensoes(bytes)?;
+    let mut leitor = leitor_de(bytes)?;
     let mut limites = image::Limits::default();
     limites.max_image_width = Some(LADO_MAXIMO_LIDO);
     limites.max_image_height = Some(LADO_MAXIMO_LIDO);
@@ -119,15 +134,22 @@ pub fn decodificar_com(bytes: &[u8], cod: Codificacao) -> Result<ImagemRgba8, Er
     let a = ((altura as f32 * f).round() as u32).clamp(1, LADO_MAXIMO_IMAGEM);
     // RGB e RGBA 8 bits são lidos direto (sem cópia); outros formatos (cinza, 16 bits) passam por
     // uma conversão que só acontece em imagens que já são pequenas ou raras.
+    let com_transparencia = |raw: &[u8]| raw.chunks_exact(4).any(|p| p[3] < 255);
     Ok(match img {
         image::DynamicImage::ImageRgb8(i) => {
             reamostrar_de(i.as_raw(), 3, (largura, altura), (l, a), cod)
         }
         image::DynamicImage::ImageRgba8(i) => {
+            if cod == Codificacao::Cor && com_transparencia(i.as_raw()) {
+                return Err(ErroImagem::ComTransparencia);
+            }
             reamostrar_de(i.as_raw(), 4, (largura, altura), (l, a), cod)
         }
         outra => {
             let rgba = outra.to_rgba8();
+            if cod == Codificacao::Cor && com_transparencia(rgba.as_raw()) {
+                return Err(ErroImagem::ComTransparencia);
+            }
             reamostrar_de(rgba.as_raw(), 4, (largura, altura), (l, a), cod)
         }
     })
@@ -313,6 +335,25 @@ mod testes {
         let mut saida = Cursor::new(Vec::new());
         img.write_to(&mut saida, image::ImageFormat::Png).unwrap();
         saida.into_inner()
+    }
+
+    #[test]
+    fn imagem_com_pixel_transparente_nao_vira_textura_opaca() {
+        // Opaca (alfa 255 em todo lugar): usa-se como antes.
+        let opaca = png_de(4, 4, |_, _| [10, 200, 30, 255]);
+        assert!(decodificar(&opaca).is_ok());
+        // Um pixel transparente basta para a imagem cair na cor (com aviso, sem retângulo).
+        let recorte = png_de(4, 4, |x, _| {
+            if x == 0 {
+                [0, 0, 0, 0]
+            } else {
+                [10, 200, 30, 255]
+            }
+        });
+        assert_eq!(
+            decodificar(&recorte).unwrap_err(),
+            ErroImagem::ComTransparencia
+        );
     }
 
     #[test]

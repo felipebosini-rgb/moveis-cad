@@ -83,10 +83,13 @@
 //! `montar`.
 
 use std::collections::{BTreeMap, HashMap};
+use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
 use importador::candidatas::Triangulo;
-use importador::cena::{CenaBruta, Eixo, ErroCena, Formato, Malha, Material, NoBruto, Textura};
+use importador::cena::{
+    CenaBruta, Eixo, ErroCena, Formato, Malha, Material, NoBruto, Textura, inverter_v_dos_uvs,
+};
 use importador::{Map, Value};
 use openskp::InstancedScene;
 use openskp::instanced_scene::{InstancedMeshResource, InstancedNode, LocalPrimitive};
@@ -180,6 +183,8 @@ pub(crate) fn cena_bruta(
         .map(|material| material_de(material, cena.textures.len()))
         .collect();
     let texturas = cena.textures.iter().map(textura_de).collect();
+    // O SketchUp põe a origem da textura embaixo (`v` cresce para cima); a cena usa a do glTF.
+    inverter_v_dos_uvs(&mut malhas);
 
     let avisos = avisos_de(&contagens, cena.unread_root_entities);
     Ok(CenaBruta {
@@ -699,11 +704,14 @@ fn material_de(material: &GltfMaterial, texturas: usize) -> Material {
     }
 }
 
+/// A textura da OpenSKP: o nome do arquivo e a imagem embutida (os bytes do .skp, PNG ou JPEG;
+/// quem confere o formato e o tamanho é a montagem).
 fn textura_de(textura: &SceneTexture) -> Textura {
     let nome = opcional_texto(&textura.filename);
     Textura {
         arquivo: nome.clone(),
         nome,
+        bytes: (!textura.data.is_empty()).then(|| Arc::from(textura.data.as_slice())),
     }
 }
 
@@ -1407,6 +1415,36 @@ mod testes {
     }
 
     #[test]
+    fn a_imagem_embutida_da_textura_vira_os_bytes_da_textura() {
+        let primitiva = quadrado(0, true);
+        let mut cena = cena_com(
+            vec![recurso(
+                "mesh_0",
+                "ROOT|1,2,3|Madeira:tex:carvalho:1x1:-",
+                vec![primitiva],
+            )],
+            vec![material("Madeira", Some(0))],
+            no("ROOT", None, vec![no("a", Some("mesh_0"), vec![])]),
+        );
+        let png = b"\x89PNG\r\n\x1a\nimagem".to_vec();
+        cena.textures.push(SceneTexture {
+            data: png.clone(),
+            mime_type: "image/png".to_string(),
+            filename: "carvalho.png".to_string(),
+        });
+        let importada = converter(&cena);
+        assert_eq!(
+            importada.texturas[0].arquivo.as_deref(),
+            Some("carvalho.png")
+        );
+        assert_eq!(importada.texturas[0].bytes.as_deref(), Some(&png[..]));
+        // Sem imagem embutida, a textura fica sem bytes.
+        cena.textures[0].data.clear();
+        let sem = converter(&cena);
+        assert!(sem.texturas[0].bytes.is_none());
+    }
+
+    #[test]
     fn uv_e_padrao_confere_horizontal_vertical_e_dupla_duvida() {
         // Vertical: os pontos (0,0,0), (1,0,0), (1,0,1) do SketchUp, dados em coordenadas da OpenSKP
         // (x, y, z), ficam no plano y = 0 do SketchUp, com normal -Y. A projeção padrão é U = X, V = Z.
@@ -1579,8 +1617,9 @@ mod testes {
         assert_eq!(frente.len(), 1, "só a frente vai para a malha");
         assert_eq!(frente[0].material, Some(1), "leva a madeira do verso");
         let uvs = frente[0].uvs.expect("leva o UV do verso");
-        // (0,0,0) é o vértice 1 do verso; (1,0,0), o 2; (1,1,0), o 0.
-        for (k, esperado) in [[0.2, 0.3], [0.4, 0.5], [0.9, 0.1]].iter().enumerate() {
+        // (0,0,0) é o vértice 1 do verso; (1,0,0), o 2; (1,1,0), o 0. Com `v` invertido (a origem
+        // da textura em cima, como na cena): (0,2; 0,7), (0,4; 0,5), (0,9; 0,9).
+        for (k, esperado) in [[0.2, 0.7], [0.4, 0.5], [0.9, 0.9]].iter().enumerate() {
             assert!(
                 (uvs[k][0] - esperado[0]).abs() < 1e-6 && (uvs[k][1] - esperado[1]).abs() < 1e-6,
                 "vértice {k}: {uvs:?}"

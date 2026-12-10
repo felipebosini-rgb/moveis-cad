@@ -69,9 +69,9 @@ use roxmltree::Node;
 
 /// Lê um arquivo Collada (`.dae`) a partir dos seus bytes.
 ///
-/// As texturas só são registradas pelo nome ([`crate::cena::Textura::arquivo`]): não são
-/// lidas, e por isso `recursos` não é usado pelo Collada (o parâmetro existe para a
-/// entrada única tratar todos os formatos do mesmo jeito).
+/// As texturas são registradas pelo nome ([`crate::cena::Textura::arquivo`], o `init_from`) e a
+/// imagem é lida de `recursos` (veja [`crate::cena::Textura::bytes`]). Sem a imagem, o material
+/// vale só a cor, com um aviso.
 ///
 /// Para bytes corrompidos o resultado é um [`ErroCollada`], não um pânico.
 pub fn ler_collada(
@@ -85,7 +85,7 @@ pub fn ler_collada(
 /// Como [`ler_collada`], com cancelamento e progresso de `acomp` (veja [`crate::Acompanhamento`]).
 pub fn ler_collada_acompanhado(
     bytes: &[u8],
-    _recursos: &dyn Recursos,
+    recursos: &dyn Recursos,
     opcoes: &Opcoes,
     acomp: &Acompanhamento,
 ) -> Result<Cena, ErroCollada> {
@@ -112,17 +112,25 @@ pub fn ler_collada_acompanhado(
     let mut construtor = cena::Construtor::novo(&indice, opcoes);
     construtor.construir(visual)?;
 
+    let mut malhas = construtor.malhas;
+    // O Collada põe a origem da textura embaixo; a cena usa a do glTF (em cima).
+    crate::cena::inverter_v_dos_uvs(&mut malhas);
+    let mut texturas = construtor.materiais.texturas;
+    let mut avisos = construtor.avisos.finalizar();
+    let mut orcamento = limites.tamanho_max_bytes.saturating_sub(bytes.len());
+    crate::imagens::carregar_arquivos(&mut texturas, recursos, &mut orcamento, &mut avisos);
+
     let bruta = CenaBruta {
         formato: Formato::Collada,
         nos: construtor.nos,
         raizes: construtor.raizes,
-        malhas: construtor.malhas,
+        malhas,
         materiais: construtor.materiais.materiais,
-        texturas: construtor.materiais.texturas,
+        texturas,
         mm_por_unidade: asset.mm_por_unidade,
         unidade_informada: asset.unidade_informada,
         eixo_para_cima: asset.eixo_para_cima,
-        avisos: construtor.avisos.finalizar(),
+        avisos,
         gerador: asset.gerador,
         extras: None,
     };

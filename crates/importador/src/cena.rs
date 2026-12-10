@@ -44,6 +44,16 @@ pub(crate) use medir::medir_nos;
 
 use crate::candidatas::{Candidata, Tolerancias, Triangulo};
 use serde_json::Value;
+use std::fmt;
+use std::sync::Arc;
+
+/// Tamanho máximo, em bytes, de uma imagem de textura (codificada, PNG ou JPEG): 32 MiB. Uma
+/// imagem maior não é carregada (a textura fica sem bytes, com um aviso).
+pub const MAX_BYTES_POR_IMAGEM: usize = 32 << 20;
+/// Total de bytes de imagens de texturas numa cena: 256 MiB. Passando dele, as imagens que vêm
+/// depois não são carregadas (cada uma com um aviso). Conta cada imagem uma vez, mesmo que
+/// várias texturas a usem.
+pub const MAX_BYTES_DE_IMAGENS: usize = 256 << 20;
 
 /// Opções da leitura.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -295,9 +305,30 @@ pub struct Malha {
     /// coordenadas do `TEXCOORD_n` pedido pela textura (`texCoord`, padrão 0), se a
     /// primitiva o tiver. Sem material, com material liso ou nesses casos, `uvs` é
     /// `None`, e o veio não é deduzido (em vez de ser deduzido errado).
+    ///
+    /// **Convenção dos `uvs`** (a mesma em todos os formatos): `[u, v]` com a origem no canto
+    /// **superior esquerdo** da imagem, como o glTF (`v = 0` é a linha de cima da imagem, e `v`
+    /// cresce para baixo). OBJ, Collada, 3DS, FBX e .skp escrevem a origem embaixo (`v`
+    /// cresce para cima): o leitor inverte `v` (`1 - v`) antes de entregar a cena. Repetição
+    /// (valores fora de 0 a 1) vale como no arquivo, desde que o desenho repita a textura.
     pub triangulos: Vec<Triangulo>,
     /// Dados extras da malha.
     pub extras: Option<Value>,
+}
+
+/// Põe os `uvs` de todas as malhas na convenção do glTF (veja [`Malha::triangulos`]): inverte `v`
+/// (`1 - v`). Os leitores de OBJ, Collada, 3DS, FBX e .skp chamam antes da montagem; quem lê um
+/// formato novo com a origem da textura embaixo também deve chamar.
+pub fn inverter_v_dos_uvs(malhas: &mut [Malha]) {
+    for malha in malhas {
+        for triangulo in &mut malha.triangulos {
+            if let Some(uvs) = triangulo.uvs.as_mut() {
+                for uv in uvs.iter_mut() {
+                    uv[1] = 1.0 - uv[1];
+                }
+            }
+        }
+    }
 }
 
 /// Um material.
@@ -319,13 +350,34 @@ pub struct Material {
 }
 
 /// Uma textura referenciada por materiais.
-#[derive(Debug, Clone, PartialEq)]
+///
+/// [`bytes`](Self::bytes) leva a imagem já codificada (PNG ou JPEG, como está no arquivo
+/// ou no arquivo externo): quem desenha decodifica. É `None` quando a imagem não foi
+/// achada, não é PNG nem JPEG, ou passou dos limites [`MAX_BYTES_POR_IMAGEM`] e
+/// [`MAX_BYTES_DE_IMAGENS`]; nesses casos há um aviso na cena e o material vale só a cor.
+/// Os bytes são compartilhados (`Arc`): uma imagem usada por várias texturas ocupa a
+/// memória uma vez.
+#[derive(Clone, PartialEq)]
 pub struct Textura {
     /// Nome da textura (ou da imagem), se o arquivo der.
     pub nome: Option<String>,
     /// Nome ou caminho do arquivo de imagem, como está escrito no arquivo do modelo;
     /// `None` se a imagem está embutida (ou o arquivo não diz).
     pub arquivo: Option<String>,
+    /// A imagem codificada (PNG ou JPEG); veja a documentação do tipo.
+    pub bytes: Option<Arc<[u8]>>,
+}
+
+impl fmt::Debug for Textura {
+    /// Sem os bytes da imagem (um mapa de milhões deles não cabe numa mensagem de erro):
+    /// só o tamanho.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Textura")
+            .field("nome", &self.nome)
+            .field("arquivo", &self.arquivo)
+            .field("bytes", &self.bytes.as_ref().map(|b| b.len()))
+            .finish()
+    }
 }
 
 /// Um nó como os leitores novos o entregam: filhos por índice (na ordem de

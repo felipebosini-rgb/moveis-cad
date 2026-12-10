@@ -288,6 +288,7 @@ impl Materiais {
                 .or_else(|| imagem.attribute("id"))
                 .map(str::to_string),
             arquivo,
+            bytes: None,
         });
         let t = self.texturas.len() - 1;
         self.texturas_por_chave.insert(chave, t);

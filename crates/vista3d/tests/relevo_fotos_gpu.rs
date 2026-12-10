@@ -566,3 +566,115 @@ fn a_luz_pontual_sozinha_tambem_recebe_o_relevo() {
         "o relevo devia mudar a luz rasante"
     );
 }
+
+// ---------------------------------------------------------------------------------------------
+// Troca de conjunto: a foto com relevo copiada da origem
+// ---------------------------------------------------------------------------------------------
+
+fn madeira(semente: u32) -> TexturaCena {
+    TexturaCena::gerada(modelo::PadraoMaterial::Madeira {
+        cor_clara: [230, 190, 140],
+        cor_escura: [90, 50, 20],
+        espacamento_mm: 15.0,
+        semente,
+    })
+}
+
+/// Até 4 placas de 420 mm numa grade 2 x 2, cada uma com a sua aparência e textura.
+fn cena_de_placas(texturas: Vec<TexturaCena>) -> std::sync::Arc<CenaVista> {
+    let mut c = CenaVista::vazia();
+    let posicoes = [
+        (-450.0, 30.0),
+        (30.0, 30.0),
+        (-450.0, -450.0),
+        (30.0, -450.0),
+    ];
+    for (k, t) in texturas.into_iter().enumerate() {
+        let mut a = Aparencia::opaca(&format!("placa {k}"), [128, 128, 128], 0.55, 0.0);
+        a.veio = Some(VeioAparencia {
+            direcao_graus: 0.0,
+            escala_mm: 0.0,
+        });
+        a.textura_cor = Some(c.adicionar_textura(t));
+        let id = c.adicionar_aparencia(a);
+        let (x, y) = posicoes[k];
+        let placa = MalhaMundo::caixa_orientada_veio(
+            &Transformacao::translacao(x, y, 0.0),
+            420.0,
+            420.0,
+            18.0,
+            [128, 128, 128, 255],
+            vista3d::EixoLocal::X,
+        )
+        .com_aparencia(id);
+        c.adicionar(
+            ReferenciaObjeto::Decoracao { malha: Id::novo() },
+            format!("placa {k}"),
+            placa,
+        );
+    }
+    std::sync::Arc::new(c)
+}
+
+fn desenhar_em(
+    r: &mut Renderizador,
+    cena: std::sync::Arc<CenaVista>,
+    opcoes: &OpcoesRealista,
+) -> ImagemCor {
+    let camera = camera_de_cima();
+    r.definir_cena(cena, camera.alvo);
+    r.desenhar(
+        &camera,
+        &OpcoesDesenho {
+            modo: ModoVista::Realista,
+            realista: Some(opcoes),
+            ..OpcoesDesenho::default()
+        },
+        256,
+        256,
+    );
+    r.ler_imagem_cor().expect("imagem de cor")
+}
+
+#[test]
+fn a_foto_com_relevo_copiada_do_conjunto_anterior_sai_igual_a_feita_do_zero() {
+    let (_guarda, device, queue) = precisa_de_gpu!();
+    // Sol e luz pontual rasante: o relevo e a rugosidade aparecem na imagem.
+    let mut op = opcoes_do_sol(30.0, 25.0);
+    op.luzes = vec![Luz::pontual([600.0, 0.0, 300.0], 3000.0, 4000.0)];
+    // P: foto com relevo e com rugosidade 0,1 (outra que a do material, 0,55).
+    let p = || {
+        foto_com_mapas(
+            foto_colorida(),
+            Some(relevo_rampa(0.6)),
+            Some(rugosidade_cinza(0.1)),
+        )
+    };
+    // Em S1 a P tem cor 0 e normal 0; em S2, cor 2 e normal 2 (a madeira nova e a foto Q, também
+    // com relevo, vêm antes): a cópia tem de levar a cor e a normal para os índices novos, e a
+    // rugosidade absoluta junto.
+    let s1 = || cena_de_placas(vec![p(), madeira(5)]);
+    let s2 = || {
+        cena_de_placas(vec![
+            madeira(9),
+            foto_com_mapas(foto_cinza(150), Some(relevo_rampa_no_vermelho(0.7)), None),
+            p(),
+            madeira(5),
+        ])
+    };
+    let (do_zero, _) = desenhar(&device, &queue, s2(), &op);
+    let mut r = Renderizador::novo(&device, &queue);
+    let _ = desenhar_em(&mut r, s1(), &op);
+    let depois = desenhar_em(&mut r, s2(), &op);
+    assert_eq!(r.conjuntos_de_textura_gerados(), 2);
+    let diferentes = do_zero
+        .dados
+        .iter()
+        .zip(&depois.dados)
+        .filter(|(a, b)| a != b)
+        .count();
+    assert_eq!(
+        diferentes, 0,
+        "a S2 feita depois da S1 (com cópias) difere da S2 feita do zero"
+    );
+}

@@ -1380,3 +1380,45 @@ fn o_orcamento_tambem_conta_o_trabalho_de_um_colapso_perto_de_vertice_de_grau_al
     let de_uma_vez = simplificar(&m, 20, f64::INFINITY);
     assert_eq!(s.extrair(), de_uma_vez.malha);
 }
+
+/// Grade plana texturizada: `u = x / 1000` e `v = y / 1000` (uma imagem por metro), com a UV
+/// de cada canto dada pela própria posição. Sonda do defeito B1 (revisão do PR B).
+fn grade_plana_com_uv(n: u32) -> MalhaMundo {
+    let mut m = grade(n, 1000.0, 0.0);
+    m.uvs = (0..m.triangulos.len())
+        .map(|i| {
+            let v = m.vertices_do_triangulo(i);
+            [0, 1, 2].map(|k| [(v[k][0] / 1000.0) as f32, (v[k][1] / 1000.0) as f32])
+        })
+        .collect();
+    m
+}
+
+#[test]
+fn grade_plana_texturizada_simplificada_mantem_a_uv_colada_na_posicao() {
+    let m = grade_plana_com_uv(40);
+    assert_eq!(m.triangulos.len(), 3_200);
+    // Só o simplificador (sem a medida do desvio, que é cara em debug): a sonda é de UV.
+    let mut s = Simplificador::novo(&m);
+    s.avancar(420, f64::INFINITY, usize::MAX);
+    let saida = s.extrair();
+    assert!(
+        saida.triangulos.len() < m.triangulos.len() / 2,
+        "a grade não simplificou: {} triângulos",
+        saida.triangulos.len()
+    );
+    assert_eq!(saida.uvs.len(), saida.triangulos.len());
+    let mut pior = 0.0f64;
+    for i in 0..saida.triangulos.len() {
+        let v = saida.vertices_do_triangulo(i);
+        for (p, uv) in v.iter().zip(saida.uvs[i]) {
+            let du = (f64::from(uv[0]) - p[0] / 1000.0).abs();
+            let dv = (f64::from(uv[1]) - p[1] / 1000.0).abs();
+            pior = pior.max(du).max(dv);
+        }
+    }
+    assert!(
+        pior < 1e-4,
+        "desvio de UV de {pior} imagem (esperado < 1e-4)"
+    );
+}

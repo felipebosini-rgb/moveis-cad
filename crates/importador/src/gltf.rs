@@ -29,7 +29,10 @@
 //! - Nós com `matrix` (afim: última linha (0, 0, 0, 1)) ou `translation`/`rotation`/
 //!   `scale` (composição T·R·S).
 //! - UVs: só para triângulos cujo material tem textura de cor base, do `TEXCOORD_n`
-//!   que a textura pede (`texCoord`, padrão 0). Veja [`Malha::triangulos`].
+//!   que a textura pede (`texCoord`, padrão 0). Veja [`Malha::triangulos`]. São entregues
+//!   como estão no arquivo (a origem da textura é em cima, a convenção da cena).
+//! - Imagens das texturas (PNG ou JPEG): embutidas (`bufferView` ou `data:`) ou externas,
+//!   lidas por `recursos` (com o orçamento de bytes do arquivo). Veja [`Textura::bytes`].
 //!
 //! # Compressão e quantização
 //!
@@ -121,6 +124,8 @@ pub use erro::ErroGltf;
 use crate::Acompanhamento;
 use crate::cena::{Eixo, Formato, Textura};
 use crate::recursos::Recursos;
+use std::sync::Arc;
+use uri::{Endereco, interpretar};
 
 /// O glTF é sempre em metros; a medição é em milímetros.
 const MM_POR_METRO: f64 = 1000.0;
@@ -254,6 +259,19 @@ fn ler_cena(
         .collect();
     let lidas = malha::visoes_lidas(&raiz);
     let descomprimidas = meshopt::descomprimir(&raiz, &buffers, orcamento, limites, &lidas)?;
+    // As imagens das texturas: as embutidas (`data:` e `bufferView`) e as externas, pedidas a
+    // `recursos` com o que sobra do orçamento de bytes do arquivo.
+    let mut avisos = Vec::new();
+    let mut orcamento_imagens = limites
+        .tamanho_max_bytes
+        .saturating_sub(entrada.tamanho_principal + bytes_externos);
+    let imagens = imagens_do_arquivo(
+        &raiz,
+        &buffers,
+        entrada.recursos,
+        &mut orcamento_imagens,
+        &mut avisos,
+    );
 
     let dados = acessor::Dados {
         raiz: &raiz,
@@ -270,7 +288,11 @@ fn ler_cena(
         crate::cena::medir_nos(&mut nos, &malhas, MM_POR_METRO, opcoes, acomp)?;
 
     let materiais = raiz.materials.iter().map(material_de).collect();
-    let texturas = raiz.textures.iter().map(|t| textura_de(t, &raiz)).collect();
+    let texturas = raiz
+        .textures
+        .iter()
+        .map(|t| textura_de(t, &raiz, &imagens))
+        .collect();
     let (gerador, extras) = match raiz.asset {
         Some(asset) => (asset.generator, asset.extras),
         None => (None, None),
@@ -285,7 +307,7 @@ fn ler_cena(
         mm_por_unidade: MM_POR_METRO,
         unidade_informada: true,
         eixo_para_cima: Eixo::Y,
-        avisos: Vec::new(),
+        avisos,
         gerador,
         extras,
         medicao_incompleta,
@@ -386,9 +408,15 @@ fn srgb(linear: f64) -> f64 {
 }
 
 /// A textura do glTF: o nome é o da textura ou, na falta, o da imagem; o arquivo é a
-/// `uri` da imagem, se não for um `data:` (imagem embutida) nem faltar.
-fn textura_de(textura: &json::TexturaJson, raiz: &json::Raiz) -> Textura {
-    let imagem = textura.source.and_then(|i| raiz.images.get(i));
+/// `uri` da imagem, se não for um `data:` (imagem embutida) nem faltar; os bytes são os da
+/// imagem (veja [`imagens_do_arquivo`]).
+fn textura_de(
+    textura: &json::TexturaJson,
+    raiz: &json::Raiz,
+    imagens: &[Option<Arc<[u8]>>],
+) -> Textura {
+    let indice = textura.source.filter(|&i| i < raiz.images.len());
+    let imagem = indice.map(|i| &raiz.images[i]);
     Textura {
         nome: textura
             .name
@@ -402,7 +430,83 @@ fn textura_de(textura: &json::TexturaJson, raiz: &json::Raiz) -> Textura {
                     .is_some_and(|c| c.eq_ignore_ascii_case("data:"))
             })
             .map(str::to_string),
+        bytes: indice.and_then(|i| imagens.get(i)?.clone()),
     }
+}
+
+/// As imagens das texturas do glTF, por índice de imagem (só as que alguma textura usa; as
+/// demais ficam `None`): a `data:` (já decodificada da `uri`), a do `bufferView` (um trecho do
+/// buffer já lido) ou a externa, pedida a `recursos`. Sem `recursos` (`ler_glb`) a externa não é
+/// lida, com aviso. Falha vira aviso e `None`.
+fn imagens_do_arquivo(
+    raiz: &json::Raiz,
+    buffers: &[Option<&[u8]>],
+    recursos: Option<&dyn Recursos>,
+    orcamento: &mut usize,
+    avisos: &mut Vec<String>,
+) -> Vec<Option<Arc<[u8]>>> {
+    let mut usadas = vec![false; raiz.images.len()];
+    for i in raiz.textures.iter().filter_map(|t| t.source) {
+        if let Some(u) = usadas.get_mut(i) {
+            *u = true;
+        }
+    }
+    let mut cota = crate::imagens::Cota::nova(orcamento);
+    raiz.images
+        .iter()
+        .zip(usadas)
+        .map(|(imagem, usada)| {
+            if !usada {
+                return None;
+            }
+            let nome = imagem.name.clone().unwrap_or_else(|| "sem nome".to_string());
+            if let Some(visao) = imagem.buffer_view {
+                let bytes = bytes_do_bufferview(raiz, visao, buffers);
+                if bytes.is_none() {
+                    avisos.push(format!(
+                        "A imagem embutida \"{nome}\" não pôde ser lida (o trecho do buffer é inválido ou está comprimido); o material fica só com a cor."
+                    ));
+                }
+                return bytes;
+            }
+            let uri = imagem.uri.as_deref()?;
+            match interpretar(uri) {
+                Ok(Endereco::Embutido(bytes)) => Some(Arc::from(bytes)),
+                Ok(Endereco::Caminho(arquivo)) => match recursos {
+                    Some(recursos) => cota.ler(recursos, &arquivo, avisos),
+                    None => {
+                        avisos.push(format!(
+                            "A imagem \"{nome}\" é um arquivo externo, que não é lido nesta abertura do .glb; o material fica só com a cor."
+                        ));
+                        None
+                    }
+                },
+                Err(_) => {
+                    avisos.push(format!(
+                        "A imagem \"{nome}\" tem um endereço que não é lido; o material fica só com a cor."
+                    ));
+                    None
+                }
+            }
+        })
+        .collect()
+}
+
+/// O trecho de um bufferView (`None` se não cabe no buffer, se o buffer não tem dados ou se o
+/// bufferView é comprimido por `EXT_meshopt_compression`, que não é descomprimido aqui).
+fn bytes_do_bufferview(
+    raiz: &json::Raiz,
+    visao: usize,
+    buffers: &[Option<&[u8]>],
+) -> Option<Arc<[u8]>> {
+    let v = raiz.buffer_views.get(visao)?;
+    if v.extensions.is_some() {
+        return None;
+    }
+    let buffer = (*buffers.get(v.buffer)?)?;
+    let fim = v.byte_offset.checked_add(v.byte_length)?;
+    // Uma cópia só: o `Arc` sai direto do trecho do buffer.
+    buffer.get(v.byte_offset..fim).map(Arc::from)
 }
 
 /// O `baseColorFactor` é linear (especificação do glTF). A cena guarda a cor como se vê na

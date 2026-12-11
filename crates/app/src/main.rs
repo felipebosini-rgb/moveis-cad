@@ -72,6 +72,7 @@ mod prancha_ui;
 mod projeto_aberto;
 mod quarentena_ui;
 mod saida_disco;
+mod simplificacao_ui;
 mod tabelas_disco;
 mod teclado;
 
@@ -182,6 +183,8 @@ struct Estado {
     /// O painel "Peso do projeto" (etapa Q8a).
     peso_projeto: peso_projeto_ui::EstadoDoPesoProjeto,
     faxina_projeto: faxina_projeto_ui::EstadoDaFaxinaProjeto,
+    /// A janela de prévia de simplificação de blocos (etapa Q8c).
+    simplificacao: simplificacao_ui::EstadoDaSimplificacao,
     /// O painel "Gaveteiro" (medidas de construção das gavetas e a prévia 3D).
     gaveteiro: gaveteiro_ui::EstadoDoGaveteiro,
     correr: correr_ui::EstadoDoCorrer,
@@ -519,6 +522,7 @@ fn sincronizar(app: &Janela, e: &mut Estado) {
     correr_ui::espelhar(app, e);
     peso_projeto_ui::espelhar(app, e);
     faxina_projeto_ui::espelhar(app, e);
+    simplificacao_ui::espelhar(app, e);
     arquivo_ui::espelhar(app, e);
 }
 
@@ -1281,6 +1285,7 @@ fn main() {
         painel_peca: peca_ui::EstadoDaPeca::default(),
         peso_projeto: peso_projeto_ui::EstadoDoPesoProjeto::default(),
         faxina_projeto: faxina_projeto_ui::EstadoDaFaxinaProjeto::default(),
+        simplificacao: simplificacao_ui::EstadoDaSimplificacao::default(),
         gaveteiro: gaveteiro_ui::EstadoDoGaveteiro::default(),
         correr: correr_ui::EstadoDoCorrer::default(),
         insercao: inserir_ui::EstadoDeInsercao::default(),
@@ -1355,6 +1360,7 @@ fn main() {
                     desenhar_quadro(&app, &mut e);
                     desenhar_previa(&app, &mut e);
                     gaveteiro_ui::desenhar_previa(&app, &mut e);
+                    simplificacao_ui::desenhar_previas(&app, &mut e);
                     desenhar_planta(&app, &mut e);
                     desenhar_prancha(&app, &mut e);
                     desenhar_elevacao(&app, &mut e);
@@ -1368,6 +1374,7 @@ fn main() {
                     e.prancha.render = None;
                     e.imagem.gpu = None;
                     gaveteiro_ui::soltar_gpu(&mut e);
+                    simplificacao_ui::soltar_gpu(&mut e);
                 }
                 _ => {}
             })
@@ -1404,6 +1411,7 @@ fn main() {
     imagem_ui::ligar(&ctx);
     peso_projeto_ui::ligar(&ctx);
     faxina_projeto_ui::ligar(&ctx);
+    simplificacao_ui::ligar(&ctx);
     ligar!(on_ponteiro, |app,
                          e,
                          botao,
@@ -1801,6 +1809,18 @@ fn main() {
             faxina_projeto_ui::TIQUE,
             move || {
                 faxina_projeto_ui::tique(&ctx);
+            },
+        );
+    }
+    // A simplificação de blocos em segundo plano (etapa Q8c): progresso e prévia chegam por este tique.
+    let tique_da_simplificacao = slint::Timer::default();
+    {
+        let ctx = ctx.clone();
+        tique_da_simplificacao.start(
+            slint::TimerMode::Repeated,
+            simplificacao_ui::TIQUE,
+            move || {
+                ctx.com_estado_e_janela(simplificacao_ui::tique);
             },
         );
     }

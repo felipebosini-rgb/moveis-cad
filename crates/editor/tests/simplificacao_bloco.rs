@@ -1,0 +1,452 @@
+//! Testes de aceite da etapa Q8c: simplificação de blocos com prévia antes/depois,
+//! regra de bloqueio "Este bloco quase não fica mais leve", execução em segundo plano
+//! cancelável, gravação limpa via Q3, preservação de `recurso_original` e `desfazer()`.
+
+use editor::exemplo::projeto_de_exemplo;
+use editor::recurso_arquivo::hash_sha256;
+use editor::{
+    ErroQuarentena, MENSAGEM_QUASE_NAO_ALIVIA, NivelDeReducao, Sessao, TarefaDeSimplificacao,
+    calcular_previa_simplificacao, peso_do_projeto,
+};
+use importador::candidatas::Triangulo;
+use importador::cena::{Cena, Eixo, Malha, Material, No};
+use importador::escrita_glb::escrever_glb;
+use importador::{Acompanhamento, Formato};
+use modelo::{Id, ObjetoMalha, Recurso, Transformacao};
+use vista3d::simplificacao::{AMOSTRAS_DA_MEDIDA, medir_desvio};
+use vista3d::{ChaveCena, MalhaMundo};
+
+const IDENTIDADE: [f64; 16] = [
+    1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0,
+];
+
+/// Gera uma esfera fechada (malha densa manifold) em metros (mm_por_unidade = 1000.0) com raio
+/// `raio_m` metros e subdivisão `aneis × setores`.
+fn cena_esfera_densa(raio_m: f64, aneis: usize, setores: usize) -> Cena {
+    let mut vertices: Vec<[f64; 3]> = Vec::new();
+    // Polo norte (índice 0)
+    vertices.push([0.0, raio_m, 0.0]);
+    for i in 1..aneis {
+        let phi = std::f64::consts::PI * (i as f64) / (aneis as f64);
+        let y = raio_m * phi.cos();
+        let r = raio_m * phi.sin();
+        for j in 0..setores {
+            let theta = 2.0 * std::f64::consts::PI * (j as f64) / (setores as f64);
+            vertices.push([r * theta.cos(), y, r * theta.sin()]);
+        }
+    }
+    // Polo sul
+    let polo_sul = vertices.len();
+    vertices.push([0.0, -raio_m, 0.0]);
+
+    let mut triangulos = Vec::new();
+    let idx = |anel: usize, setor: usize| -> usize { 1 + (anel - 1) * setores + (setor % setores) };
+
+    // Calota norte
+    for j in 0..setores {
+        let a = 0;
+        let b = idx(1, j);
+        let c = idx(1, j + 1);
+        triangulos.push(Triangulo {
+            posicoes: [vertices[a], vertices[b], vertices[c]],
+            material: Some(0),
+            uvs: None,
+        });
+    }
+    // Faixas intermediárias
+    for i in 1..(aneis - 1) {
+        for j in 0..setores {
+            let v00 = idx(i, j);
+            let v01 = idx(i, j + 1);
+            let v10 = idx(i + 1, j);
+            let v11 = idx(i + 1, j + 1);
+            triangulos.push(Triangulo {
+                posicoes: [vertices[v00], vertices[v10], vertices[v01]],
+                material: Some(0),
+                uvs: None,
+            });
+            triangulos.push(Triangulo {
+                posicoes: [vertices[v01], vertices[v10], vertices[v11]],
+                material: Some(0),
+                uvs: None,
+            });
+        }
+    }
+    // Calota sul
+    for j in 0..setores {
+        let a = polo_sul;
+        let b = idx(aneis - 1, j + 1);
+        let c = idx(aneis - 1, j);
+        triangulos.push(Triangulo {
+            posicoes: [vertices[a], vertices[b], vertices[c]],
+            material: Some(0),
+            uvs: None,
+        });
+    }
+
+    montar_cena_simples("Esfera", triangulos)
+}
+
+/// Gera uma malha de triângulos soltos texturizados estilo folhagem (cada folha desconexa com UV),
+/// onde todas as arestas são bordas abertas com UV e o simplificador não consegue reduzir.
+fn cena_folhagem_desconexa(quantidade: usize) -> Cena {
+    let mut triangulos = Vec::with_capacity(quantidade);
+    for i in 0..quantidade {
+        let x = (i % 40) as f64 * 0.05;
+        let y = ((i / 40) % 40) as f64 * 0.05;
+        let z = (i / 1600) as f64 * 0.05;
+        triangulos.push(Triangulo {
+            posicoes: [[x, y, z], [x + 0.02, y, z], [x + 0.01, y + 0.02, z]],
+            material: Some(0),
+            uvs: Some([[0.0, 0.0], [1.0, 0.0], [0.5, 1.0]]),
+        });
+    }
+    montar_cena_simples("Folhagem", triangulos)
+}
+
+/// Gera uma esfera de dupla face soldada (cada triângulo acompanhado da face invertida nos
+/// mesmos vértices, típico de exportações SketchUp), onde toda aresta tem 4 faces (junção) e o
+/// simplificador não consegue reduzir.
+fn cena_dupla_face_soldada() -> Cena {
+    let mut cena = cena_esfera_densa(0.25, 12, 24);
+    let orig = cena.malhas[0].triangulos.clone();
+    for t in orig {
+        cena.malhas[0].triangulos.push(Triangulo {
+            posicoes: [t.posicoes[0], t.posicoes[2], t.posicoes[1]],
+            material: t.material,
+            uvs: t.uvs,
+        });
+    }
+    cena
+}
+
+fn montar_cena_simples(nome: &str, triangulos: Vec<Triangulo>) -> Cena {
+    Cena {
+        formato: Formato::Glb,
+        mm_por_unidade: 1000.0,
+        unidade_informada: true,
+        eixo_para_cima: Eixo::Y,
+        gerador: None,
+        medicao_incompleta: None,
+        malhas: vec![Malha {
+            nome: Some(nome.to_owned()),
+            triangulos,
+            extras: None,
+        }],
+        nos: vec![No {
+            nome: Some(nome.to_owned()),
+            pai: None,
+            filhos: Vec::new(),
+            malha: Some(0),
+            candidata: None,
+            corpos: Vec::new(),
+            matriz_local: IDENTIDADE,
+            matriz_global: IDENTIDADE,
+            indice_origem: 0,
+            extras: None,
+        }],
+        raizes: vec![0],
+        materiais: vec![Material {
+            nome: Some("Padrao".to_owned()),
+            cor_base: [0.75, 0.72, 0.68, 1.0],
+            opacidade: 1.0,
+            vidro: false,
+            textura_cor_base: None,
+            extras: None,
+        }],
+        texturas: Vec::new(),
+        avisos: Vec::new(),
+        ocorrencias: Vec::new(),
+        extras: None,
+    }
+}
+
+/// Converte a primeira malha de uma `Cena` (em mm) em `MalhaMundo` para verificação geométrica.
+fn cena_para_malha_mundo_mm(cena: &Cena) -> MalhaMundo {
+    let mut m = MalhaMundo::default();
+    let esc = cena.mm_por_unidade;
+    for t in &cena.malhas[0].triangulos {
+        let base = m.posicoes.len() as u32;
+        for p in t.posicoes {
+            m.posicoes.push([p[0] * esc, p[1] * esc, p[2] * esc]);
+        }
+        m.triangulos.push([base, base + 1, base + 2]);
+        m.cores.push([200, 200, 200, 255]);
+    }
+    m
+}
+
+/// Cria uma `Sessao` com `copias` objetos de malha compartilhando o mesmo recurso GLB de `cena`.
+fn sessao_com_bloco(
+    nome: &str,
+    cena: &Cena,
+    copias: usize,
+) -> (Sessao, Id<Recurso>, Vec<Id<ObjetoMalha>>) {
+    let glb_bytes = escrever_glb(cena).expect("escrever GLB inicial");
+    let hash = hash_sha256(&glb_bytes);
+
+    let mut projeto = projeto_de_exemplo();
+    let ambiente = projeto.ambientes().iter().next().expect("ambiente").0;
+    let mut ids_objetos = Vec::with_capacity(copias);
+    let mut id_recurso = Id::novo();
+
+    let ((), _) = projeto
+        .transacao("Inserir bloco de teste", |tx| {
+            let rec = tx.inserir(Recurso {
+                nome_original: format!("{nome}.glb"),
+                extensao: "glb".to_owned(),
+                hash: hash.clone(),
+            });
+            id_recurso = rec;
+            for c in 0..copias {
+                let id_obj = tx.inserir(ObjetoMalha {
+                    nome: if copias == 1 {
+                        nome.to_owned()
+                    } else {
+                        format!("{nome} {}", c + 1)
+                    },
+                    recurso: rec,
+                    posicao: Transformacao::translacao(c as f64 * 600.0, 0.0, 0.0),
+                    ambiente,
+                    dicas: None,
+                    etiquetas: Vec::new(),
+                    mm_por_unidade: None,
+                    partes_ocultas: Vec::new(),
+                    impressoes_das_partes: Vec::new(),
+                    quarentena: None,
+                    partes_em_quarentena: Vec::new(),
+                    impressoes_das_partes_em_quarentena: Vec::new(),
+                    liberado_pela_pessoa: false,
+                    recurso_original: None,
+                    laudo: None,
+                });
+                ids_objetos.push(id_obj);
+            }
+            Ok(())
+        })
+        .expect("transação inicial");
+
+    let mut sessao = Sessao::com_projeto(projeto);
+    sessao.registrar_cena_importada(ChaveCena::nova(id_recurso, None), cena.clone());
+
+    (sessao, id_recurso, ids_objetos)
+}
+
+#[test]
+fn malha_densa_reduzida_a_50_fica_dentro_de_50_mais_ou_menos_5_porcento_e_erro_coerente() {
+    // Esfera de raio 250 mm (0,25 m), 24 anéis × 48 setores = 2208 triângulos.
+    let cena = cena_esfera_densa(0.25, 24, 48);
+    let acomp = Acompanhamento::default();
+
+    let previa_50 = calcular_previa_simplificacao(&cena, None, NivelDeReducao::Media50, &acomp)
+        .expect("prévia 50% não deve ser cancelada");
+
+    assert_eq!(previa_50.triangulos_antes, 2208);
+    assert!(!previa_50.quase_nao_alivia);
+    assert!(previa_50.pode_aplicar());
+    assert!(previa_50.mensagem_aviso.is_none());
+
+    // Alvo de 50% ± 5%: fração mantida entre 0,45 e 0,55.
+    let fracao_mantida = previa_50.triangulos_depois as f64 / previa_50.triangulos_antes as f64;
+    assert!(
+        (0.45..=0.55).contains(&fracao_mantida),
+        "esperado 50% ± 5% dos triângulos, obtido {:.2}% ({} de {})",
+        fracao_mantida * 100.0,
+        previa_50.triangulos_depois,
+        previa_50.triangulos_antes
+    );
+
+    // Erro máximo em mm coerente com a medição geométrica direta entre as duas malhas.
+    let malha_orig_mm = cena_para_malha_mundo_mm(&cena);
+    let malha_simp_mm = cena_para_malha_mundo_mm(&previa_50.cena_simplificada);
+    let desvio_direto_mm = medir_desvio(&malha_orig_mm, &malha_simp_mm, AMOSTRAS_DA_MEDIDA);
+
+    assert!(previa_50.erro_maximo_mm.is_finite());
+    assert!(previa_50.erro_maximo_mm > 0.0);
+    // O erro informado pela prévia é o máximo entre QEM e Hausdorff medido, então deve cobrir o
+    // desvio geométrico direto (dentro de pequena tolerância numérica) e não explodir.
+    assert!(
+        previa_50.erro_maximo_mm + 1e-6 >= desvio_direto_mm,
+        "erro informado ({:.4} mm) menor que o medido diretamente ({:.4} mm)",
+        previa_50.erro_maximo_mm,
+        desvio_direto_mm
+    );
+    assert!(
+        previa_50.erro_maximo_mm < 25.0,
+        "erro máximo em esfera de 250 mm deveria ser moderado, obtido {:.4} mm",
+        previa_50.erro_maximo_mm
+    );
+
+    // Determinismo e monotonicidade entre 25%, 50% e 75%.
+    let previa_50_rep = calcular_previa_simplificacao(&cena, None, NivelDeReducao::Media50, &acomp)
+        .expect("segunda execução");
+    assert_eq!(previa_50.triangulos_depois, previa_50_rep.triangulos_depois);
+    assert_eq!(
+        previa_50.erro_maximo_mm.to_bits(),
+        previa_50_rep.erro_maximo_mm.to_bits()
+    );
+
+    let previa_25 = calcular_previa_simplificacao(&cena, None, NivelDeReducao::Leve25, &acomp)
+        .expect("prévia 25%");
+    let previa_75 = calcular_previa_simplificacao(&cena, None, NivelDeReducao::Forte75, &acomp)
+        .expect("prévia 75%");
+    assert!(
+        previa_25.triangulos_depois > previa_50.triangulos_depois
+            && previa_50.triangulos_depois > previa_75.triangulos_depois,
+        "níveis deveriam ser estritamente decrescentes: 25%={}, 50%={}, 75%={}",
+        previa_25.triangulos_depois,
+        previa_50.triangulos_depois,
+        previa_75.triangulos_depois
+    );
+}
+
+#[test]
+fn folhagem_desconexa_dispara_quase_nao_alivia_e_bloqueia_aplicacao() {
+    let cena = cena_folhagem_desconexa(600);
+    let acomp = Acompanhamento::default();
+
+    let previa = calcular_previa_simplificacao(&cena, None, NivelDeReducao::Media50, &acomp)
+        .expect("prévia de folhagem");
+
+    assert_eq!(previa.triangulos_antes, 600);
+    assert_eq!(previa.triangulos_depois, 600);
+    assert!(previa.quase_nao_alivia);
+    assert!(!previa.pode_aplicar());
+    assert_eq!(
+        previa.mensagem_aviso.as_deref(),
+        Some(MENSAGEM_QUASE_NAO_ALIVIA)
+    );
+    assert_eq!(
+        MENSAGEM_QUASE_NAO_ALIVIA,
+        "Este bloco quase não fica mais leve"
+    );
+
+    // Tentar aplicar na sessão deve falhar com a mensagem exata e não alterar o projeto.
+    let (mut sessao, id_recurso, objetos) = sessao_com_bloco("Samambaia", &cena, 1);
+    let versao_antes = sessao.versao_do_projeto();
+
+    let erro = sessao
+        .aplicar_simplificacao_do_bloco(objetos[0], &previa)
+        .expect_err("aplicação deveria ser bloqueada");
+    match erro {
+        ErroQuarentena::Invalido(msg) => assert_eq!(msg, MENSAGEM_QUASE_NAO_ALIVIA),
+        outro => panic!("erro inesperado: {outro:?}"),
+    }
+
+    let erro_rec = sessao
+        .aplicar_simplificacao_do_recurso(id_recurso, &previa)
+        .expect_err("aplicação por recurso também deveria ser bloqueada");
+    match erro_rec {
+        ErroQuarentena::Invalido(msg) => assert_eq!(msg, MENSAGEM_QUASE_NAO_ALIVIA),
+        outro => panic!("erro inesperado: {outro:?}"),
+    }
+
+    assert_eq!(sessao.versao_do_projeto(), versao_antes);
+    let obj = sessao.projeto().obter(objetos[0]).expect("objeto existe");
+    assert_eq!(obj.recurso, id_recurso);
+    assert_eq!(obj.recurso_original, None);
+
+    // Também verifica dupla face soldada (típica do SketchUp): redução < 10% do pedido -> bloqueia.
+    let cena_dupla = cena_dupla_face_soldada();
+    let previa_dupla =
+        calcular_previa_simplificacao(&cena_dupla, None, NivelDeReducao::Media50, &acomp)
+            .expect("prévia dupla face");
+    assert!(previa_dupla.quase_nao_alivia);
+    assert!(!previa_dupla.pode_aplicar());
+    assert_eq!(
+        previa_dupla.mensagem_aviso.as_deref(),
+        Some(MENSAGEM_QUASE_NAO_ALIVIA)
+    );
+}
+
+#[test]
+fn aplicar_grava_glb_limpo_preserva_recurso_original_e_desfazer_restaura() {
+    let cena = cena_esfera_densa(0.25, 20, 40);
+    let (mut sessao, id_recurso_orig, objetos) = sessao_com_bloco("LuminariaEsfera", &cena, 2);
+
+    let peso_antes = peso_do_projeto(&sessao);
+    let tris_bloco_antes = peso_antes
+        .blocos
+        .iter()
+        .find(|b| b.recurso == id_recurso_orig)
+        .expect("bloco no peso antes")
+        .triangulos;
+
+    // Calcula prévia em segundo plano via `TarefaDeSimplificacao`.
+    let acomp = Acompanhamento::default();
+    let tarefa = sessao
+        .iniciar_previa_simplificacao_do_recurso(id_recurso_orig, NivelDeReducao::Media50, acomp)
+        .expect("iniciar tarefa");
+    let previa = tarefa.aguardar().expect("prévia concluída");
+    assert!(previa.pode_aplicar());
+
+    // Aplica em todas as cópias do recurso numa única transação desfazível.
+    let res = sessao
+        .aplicar_simplificacao_do_recurso(id_recurso_orig, &previa)
+        .expect("aplicar simplificação");
+
+    assert_ne!(res.novo_recurso, id_recurso_orig);
+    assert_eq!(res.copias_atualizadas, 2);
+
+    // Ambas as cópias apontam para o novo recurso limpo e preservam `recurso_original` (muda_o_visual = true).
+    for &id_obj in &objetos {
+        let obj = sessao.projeto().obter(id_obj).expect("objeto existe");
+        assert_eq!(obj.recurso, res.novo_recurso);
+        assert_eq!(obj.recurso_original, Some(id_recurso_orig));
+        assert!(obj.laudo.is_some());
+    }
+
+    // O recurso novo foi gravado como GLB limpo e o recurso original continua na tabela.
+    let rec_novo = sessao
+        .projeto()
+        .obter(res.novo_recurso)
+        .expect("recurso novo existe");
+    assert_eq!(rec_novo.extensao, "glb");
+    assert!(
+        sessao.arquivos_dos_recursos().contains_key(&rec_novo.hash),
+        "bytes do GLB limpo devem estar registrados na sessão"
+    );
+    assert!(
+        sessao.projeto().recursos().contem(id_recurso_orig),
+        "recurso original deve continuar na tabela para preservar o original"
+    );
+
+    // O peso do projeto refletiu a redução de triângulos.
+    let peso_depois = peso_do_projeto(&sessao);
+    let tris_bloco_depois = peso_depois
+        .blocos
+        .iter()
+        .find(|b| b.recurso == res.novo_recurso)
+        .expect("bloco no peso depois")
+        .triangulos;
+    assert!(
+        tris_bloco_depois < tris_bloco_antes,
+        "triângulos deveriam cair: antes={tris_bloco_antes}, depois={tris_bloco_depois}"
+    );
+
+    // Um único `desfazer()` volta exatamente ao recurso original e limpa `recurso_original`.
+    assert!(sessao.desfazer().is_some());
+    for &id_obj in &objetos {
+        let obj = sessao.projeto().obter(id_obj).expect("objeto existe");
+        assert_eq!(obj.recurso, id_recurso_orig);
+        assert_eq!(obj.recurso_original, None);
+    }
+
+    // `refazer()` reaplica o recurso simplificado preservando `recurso_original`.
+    assert!(sessao.refazer().is_some());
+    for &id_obj in &objetos {
+        let obj = sessao.projeto().obter(id_obj).expect("objeto existe");
+        assert_eq!(obj.recurso, res.novo_recurso);
+        assert_eq!(obj.recurso_original, Some(id_recurso_orig));
+    }
+}
+
+#[test]
+fn tarefa_em_segundo_plano_cancelada_devolve_none() {
+    let cena = cena_esfera_densa(0.25, 20, 40);
+    let acomp = Acompanhamento::default();
+    acomp.cancelar();
+
+    let tarefa = TarefaDeSimplificacao::iniciar(cena, None, NivelDeReducao::Media50, acomp);
+    assert!(tarefa.aguardar().is_none());
+}

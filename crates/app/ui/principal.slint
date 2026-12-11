@@ -31,12 +31,14 @@ import { PainelQuarentena, QuarentenaUi, ItemBlocoProblemaUi } from "quarentena.
 export { QuarentenaUi, ItemBlocoProblemaUi } from "quarentena.slint";
 import { TelaPesoProjeto, PesoProjetoUi, LinhaPesoUi } from "peso_projeto.slint";
 import { TelaFaxinaProjeto, FaxinaProjetoUi } from "faxina_projeto.slint";
+import { TelaSimplificacao, SimplificacaoUi } from "simplificacao.slint";
 
 // A tela de importação conversa com o Rust por esta global.
 export { CorrerUi, OpcaoCorrerUi, FolhaCorrerUi }
 export { GaveteiroUi, OpcaoGaveteiroUi, CampoGaveteiroUi, FrenteGaveteiroUi, MaterialGaveteiroUi, LinhaMedidasGaveteiroUi }
 export { DecoracaoUi }
 export { PesoProjetoUi, LinhaPesoUi, FaxinaProjetoUi }
+export { SimplificacaoUi }
 export { IfcUi, NivelIfcUi, PecaUi, OpcaoPecaUi, CampoPecaUi, InserirUi, CampoInserirUi, ImportacaoUi, LinhaImpUi, CatalogoUi, LinhaCatUi, AcervoUi, ItemAcervoUi, DetalheAcervoUi, CreditosUi, LinhaCreditoUi, MovelUi, BotaoMovelUi, LinhaMovelUi, SecaoMovelUi }
 export { PranchaUi, LinhaPranchaUi, LinhaVistaUi, CampoCarimboUi, LinhaTabelaUi, LinhaPenaUi, LinhaMarcaUi, LinhaCampoImportadoUi }
 
@@ -2294,6 +2296,7 @@ export component Janela inherits Window {
     if AcervoUi.aberta: TelaAcervo { }
     if PesoProjetoUi.aberta: TelaPesoProjeto { }
     if FaxinaProjetoUi.aberta: TelaFaxinaProjeto { }
+    if SimplificacaoUi.aberta: TelaSimplificacao { }
 
     // ---- diálogos da aba Prancha (nova prancha, exportar PDF, imprimir, tabelas de penas)
     if PranchaUi.nova-aberta: TelaNovaPrancha { }

@@ -61,6 +61,7 @@ pub mod prancha;
 pub mod recurso_arquivo;
 pub mod selecao;
 pub mod sessao;
+pub mod simplificacao_bloco;
 mod vaos_largos;
 
 pub use abas::{Aba, AreaDeVistas};
@@ -114,5 +115,10 @@ pub use sessao::{
     TEMPERATURA_LUMINARIA_PADRAO_K, TEXTO_CONFIRMACAO_LIBERAR, TarefaDeExame,
     buscar_recurso_por_impressao_de_geometria, deduplicar_recurso_por_geometria,
     estourou_limiar_fusivel,
+};
+pub use simplificacao_bloco::{
+    LIMIAR_FRACAO_DO_PEDIDO, MENSAGEM_QUASE_NAO_ALIVIA, NivelDeReducao, PreviaDeSimplificacao,
+    ResultadoSimplificacao, TarefaDeSimplificacao, calcular_previa_simplificacao, formatar_erro_mm,
+    montar_cena_vista_de_previa,
 };
 pub use vaos_largos::{VaoLargo, vaos_largos};

@@ -23,7 +23,7 @@ pub struct EstadoDoPesoProjeto {
     recursos_visiveis: Vec<Id<Recurso>>,
     /// Última chave espelhada `(versao_do_projeto, aberta, mostrar_todos)` para evitar trabalho
     /// repetido a cada redesenho.
-    ultima_chave: Option<(u64, bool, bool)>,
+    pub(crate) ultima_chave: Option<(u64, bool, bool)>,
 }
 
 /// Liga os callbacks do painel `PesoProjetoUi` ao estado da janela.
@@ -107,6 +107,16 @@ pub fn ligar(ctx: &Ctx) {
                         e.peso_projeto.ultima_chave = None;
                         crate::redesenhar(app, e);
                     }
+                }
+            });
+        });
+    }
+    {
+        let ctx = ctx.clone();
+        ui.on_simplificar_bloco(move |indice| {
+            ctx.com_estado_e_janela(|app, e| {
+                if let Some(recurso) = e.peso_projeto.recurso_no_indice(indice) {
+                    crate::simplificacao_ui::abrir_para_recurso(app, e, recurso);
                 }
             });
         });

@@ -42,6 +42,7 @@ export global PesoProjetoUi {
     callback alternar-mostrar-todos();
     callback selecionar-bloco(int);
     callback excluir-bloco(int);
+    callback simplificar-bloco(int);
     callback reduzir-texturas(int);
 }
 
@@ -100,6 +101,7 @@ component CartaoBlocoPeso inherits Rectangle {
     in property <bool> somente-leitura;
     callback selecionar();
     callback excluir();
+    callback simplificar();
     callback reduzir-texturas();
 
     height: root.linha.fora-do-desenho ? 78px : 58px;
@@ -199,8 +201,9 @@ component CartaoBlocoPeso inherits Rectangle {
                 }
                 BotaoAcaoLinha {
                     texto: "Simplificar";
-                    habilitado: false;
-                    dica-desabilitado: "em breve";
+                    habilitado: !root.somente-leitura;
+                    dica-desabilitado: "Projeto aberto só para leitura";
+                    clicado => { root.simplificar(); }
                 }
                 BotaoAcaoLinha {
                     texto: "Reduzir texturas";
@@ -403,6 +406,7 @@ export component TelaPesoProjeto inherits Dialogo {
                         somente-leitura: PesoProjetoUi.somente-leitura;
                         selecionar => { PesoProjetoUi.selecionar-bloco(i); }
                         excluir => { PesoProjetoUi.excluir-bloco(i); }
+                        simplificar => { PesoProjetoUi.simplificar-bloco(i); }
                         reduzir-texturas => { PesoProjetoUi.reduzir-texturas(i); }
                     }
                 }

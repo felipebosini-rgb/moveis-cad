@@ -1235,6 +1235,37 @@ pub fn medir_desvio(a: &MalhaMundo, b: &MalhaMundo, maximo_de_amostras: usize) -
     m.pior
 }
 
+/// Como [`medir_desvio`], mas executa em lotes de `lote` consultas, chamando `progresso(feitas,
+/// total)` após cada lote e devolvendo `None` quando `cancelar()` passar a retornar `true`.
+pub fn medir_desvio_cancelavel(
+    a: &MalhaMundo,
+    b: &MalhaMundo,
+    maximo_de_amostras: usize,
+    lote: usize,
+    mut cancelar: impl FnMut() -> bool,
+    mut progresso: impl FnMut(usize, usize),
+) -> Option<f64> {
+    if cancelar() {
+        return None;
+    }
+    let mut m = MedidorDeDesvio::novo(
+        &Arc::new(a.clone()),
+        None,
+        Arc::new(b.clone()),
+        maximo_de_amostras,
+    );
+    let total = m.total();
+    let passo = lote.max(1);
+    while !m.concluido() {
+        if cancelar() {
+            return None;
+        }
+        m.avancar(passo);
+        progresso(m.feitas, total);
+    }
+    Some(m.pior)
+}
+
 // ---------------------------------------------------------------------------------------------
 // Níveis por objeto
 // ---------------------------------------------------------------------------------------------

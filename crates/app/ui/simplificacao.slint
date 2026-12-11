@@ -1,0 +1,406 @@
+// Tela de prévia de simplificação de blocos (etapa Q8c): duas vistas 3D lado a lado
+// (original e simplificado), seletor de redução (25%, 50%, 75%), erro máximo em mm e
+// bloqueio quando o bloco quase não fica mais leve.
+
+import { Paleta, Botao, Dialogo, RotuloGrupo } from "estilo.slint";
+
+export global SimplificacaoUi {
+    in property <bool> aberta: false;
+    in property <string> nome-bloco: "";
+    // 0 = 25%, 1 = 50%, 2 = 75%
+    in property <int> nivel-indice: 1;
+    in property <bool> calculando: false;
+    in property <float> progresso: 0.0;
+    in property <string> texto-progresso: "Calculando prévia…";
+    in property <string> texto-original: "0 triângulos";
+    in property <string> texto-simplificado: "—";
+    in property <string> texto-reducao: "";
+    in property <string> texto-erro-mm: "—";
+    in property <bool> quase-nao-alivia: false;
+    in property <string> aviso: "";
+    in property <bool> pode-aplicar: false;
+    in property <bool> somente-leitura: false;
+    in property <image> imagem-original;
+    in property <image> imagem-simplificado;
+    in-out property <int> previa-largura: 440;
+    in-out property <int> previa-altura: 340;
+
+    callback escolher-nivel(int);
+    callback aplicar();
+    callback fechar();
+    callback cancelar-calculo();
+    callback orbitar(float, float);
+    callback zoom(float);
+}
+
+component BotaoNivelReducao inherits Rectangle {
+    in property <string> texto;
+    in property <bool> ativo: false;
+    in property <bool> habilitado: true;
+    callback clicado();
+
+    width: 78px;
+    height: 34px;
+    border-radius: 6px;
+    border-width: 1px;
+    border-color: root.ativo ? Paleta.petroleo : Paleta.borda-forte;
+    background: root.ativo
+        ? Paleta.petroleo
+        : ((area.has-hover && root.habilitado) ? Paleta.hover : Paleta.papel);
+    opacity: root.habilitado ? 1.0 : 0.55;
+    accessible-role: button;
+    accessible-label: root.texto;
+    accessible-enabled: root.habilitado;
+
+    Text {
+        text: root.texto;
+        font-family: Paleta.mono;
+        font-size: 13px;
+        font-weight: 600;
+        color: root.ativo ? #ffffff : Paleta.texto;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+
+    area := TouchArea {
+        mouse-cursor: root.habilitado ? MouseCursor.pointer : MouseCursor.default;
+        clicked => {
+            if (root.habilitado) {
+                root.clicado();
+            }
+        }
+    }
+}
+
+component QuadroVistaPrevia inherits Rectangle {
+    in property <string> titulo;
+    in property <string> subtitulo;
+    in property <image> imagem;
+    in property <bool> carregando: false;
+    in property <float> progresso: 0.0;
+    in property <string> texto-progresso: "";
+    callback orbitar(float, float);
+    callback zoom(float);
+
+    border-radius: 8px;
+    border-width: 1px;
+    border-color: Paleta.borda;
+    background: Paleta.papel;
+    clip: true;
+
+    VerticalLayout {
+        spacing: 0px;
+
+        // Cabeçalho do quadro (Original / Simplificado)
+        Rectangle {
+            height: 36px;
+            background: Paleta.campo;
+
+            HorizontalLayout {
+                padding-left: 12px;
+                padding-right: 12px;
+                spacing: 8px;
+
+                Text {
+                    text: root.titulo;
+                    font-size: 13px;
+                    font-weight: 600;
+                    color: Paleta.texto;
+                    vertical-alignment: center;
+                }
+                Rectangle { horizontal-stretch: 1; }
+                Text {
+                    text: root.subtitulo;
+                    font-family: Paleta.mono;
+                    font-size: 12px;
+                    color: Paleta.texto-suave;
+                    vertical-alignment: center;
+                }
+            }
+        }
+
+        // Área da imagem 3D com interação de órbita/zoom sincronizada
+        Rectangle {
+            vertical-stretch: 1;
+            background: #eef1f3;
+            clip: true;
+
+            Image {
+                width: 100%;
+                height: 100%;
+                source: root.imagem;
+                image-fit: contain;
+            }
+
+            if root.carregando: Rectangle {
+                width: 100%;
+                height: 100%;
+                background: #ffffffd8;
+
+                VerticalLayout {
+                    alignment: center;
+                    padding: 24px;
+                    spacing: 10px;
+
+                    Text {
+                        text: root.texto-progresso != "" ? root.texto-progresso : "Calculando prévia…";
+                        font-size: 13px;
+                        font-weight: 500;
+                        color: Paleta.texto;
+                        horizontal-alignment: center;
+                    }
+
+                    Rectangle {
+                        height: 8px;
+                        border-radius: 4px;
+                        background: Paleta.campo;
+                        border-width: 1px;
+                        border-color: Paleta.borda;
+
+                        Rectangle {
+                            x: 0px;
+                            y: 0px;
+                            height: parent.height;
+                            width: parent.width * clamp(root.progresso, 0.0, 1.0);
+                            border-radius: 4px;
+                            background: Paleta.petroleo;
+                        }
+                    }
+                }
+            }
+
+            arrasto := TouchArea {
+                property <bool> arrastando: false;
+                property <length> ultimo-x: 0px;
+                property <length> ultimo-y: 0px;
+
+                mouse-cursor: MouseCursor.grab;
+                pointer-event(ev) => {
+                    if (ev.kind == PointerEventKind.down && ev.button == PointerEventButton.left) {
+                        self.arrastando = true;
+                        self.ultimo-x = self.mouse-x;
+                        self.ultimo-y = self.mouse-y;
+                    } else if (ev.kind == PointerEventKind.up || ev.kind == PointerEventKind.cancel) {
+                        self.arrastando = false;
+                    } else if (ev.kind == PointerEventKind.move && self.arrastando) {
+                        root.orbitar((self.mouse-x - self.ultimo-x) / 1px, (self.mouse-y - self.ultimo-y) / 1px);
+                        self.ultimo-x = self.mouse-x;
+                        self.ultimo-y = self.mouse-y;
+                    }
+                }
+                scroll-event(ev) => {
+                    if (ev.delta-y != 0px) {
+                        root.zoom(ev.delta-y / 1px);
+                        return accept;
+                    }
+                    reject
+                }
+            }
+        }
+    }
+}
+
+export component TelaSimplificacao inherits Dialogo {
+    largura: 980px;
+    altura: 640px;
+
+    esc := FocusScope {
+        height: root.altura-util;
+        init => { self.focus(); }
+        key-pressed(ev) => {
+            if (ev.text == Key.Escape) {
+                SimplificacaoUi.fechar();
+                return accept;
+            }
+            reject
+        }
+
+        VerticalLayout {
+            spacing: 12px;
+
+            // ---- cabeçalho
+            HorizontalLayout {
+                spacing: 12px;
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    spacing: 2px;
+                    Text {
+                        text: "Simplificar bloco";
+                        font-family: Paleta.titulo;
+                        font-size: 22px;
+                        font-weight: 600;
+                        color: Paleta.petroleo;
+                    }
+                    if SimplificacaoUi.nome-bloco != "": Text {
+                        text: SimplificacaoUi.nome-bloco;
+                        font-size: 13px;
+                        color: Paleta.texto-suave;
+                        overflow: elide;
+                    }
+                }
+                Botao {
+                    altura: 36px;
+                    texto: "Fechar";
+                    clicado => { SimplificacaoUi.fechar(); }
+                }
+            }
+
+            // ---- duas vistas lado a lado (original e simplificado)
+            HorizontalLayout {
+                vertical-stretch: 1;
+                spacing: 12px;
+
+                QuadroVistaPrevia {
+                    horizontal-stretch: 1;
+                    titulo: "Original";
+                    subtitulo: SimplificacaoUi.texto-original;
+                    imagem: SimplificacaoUi.imagem-original;
+                    orbitar(dx, dy) => { SimplificacaoUi.orbitar(dx, dy); }
+                    zoom(dy) => { SimplificacaoUi.zoom(dy); }
+                }
+
+                QuadroVistaPrevia {
+                    horizontal-stretch: 1;
+                    titulo: "Simplificado";
+                    subtitulo: SimplificacaoUi.texto-simplificado;
+                    imagem: SimplificacaoUi.imagem-simplificado;
+                    carregando: SimplificacaoUi.calculando;
+                    progresso: SimplificacaoUi.progresso;
+                    texto-progresso: SimplificacaoUi.texto-progresso;
+                    orbitar(dx, dy) => { SimplificacaoUi.orbitar(dx, dy); }
+                    zoom(dy) => { SimplificacaoUi.zoom(dy); }
+                }
+            }
+
+            // ---- controles de redução (25%, 50%, 75%) e erro máximo em mm
+            Rectangle {
+                height: 68px;
+                border-radius: 8px;
+                border-width: 1px;
+                border-color: Paleta.borda;
+                background: Paleta.campo;
+
+                HorizontalLayout {
+                    padding-left: 14px;
+                    padding-right: 14px;
+                    spacing: 16px;
+                    alignment: space-between;
+
+                    HorizontalLayout {
+                        spacing: 8px;
+                        alignment: start;
+
+                        RotuloGrupo {
+                            text: "REDUÇÃO:";
+                            letter-spacing: 0.6px;
+                            vertical-alignment: center;
+                        }
+                        BotaoNivelReducao {
+                            texto: "25%";
+                            ativo: SimplificacaoUi.nivel-indice == 0;
+                            clicado => { SimplificacaoUi.escolher-nivel(0); }
+                        }
+                        BotaoNivelReducao {
+                            texto: "50%";
+                            ativo: SimplificacaoUi.nivel-indice == 1;
+                            clicado => { SimplificacaoUi.escolher-nivel(1); }
+                        }
+                        BotaoNivelReducao {
+                            texto: "75%";
+                            ativo: SimplificacaoUi.nivel-indice == 2;
+                            clicado => { SimplificacaoUi.escolher-nivel(2); }
+                        }
+                    }
+
+                    HorizontalLayout {
+                        spacing: 18px;
+                        alignment: end;
+
+                        if SimplificacaoUi.texto-reducao != "": VerticalLayout {
+                            alignment: center;
+                            spacing: 2px;
+                            Text {
+                                text: "REDUÇÃO REAL";
+                                font-size: 10px;
+                                font-weight: 600;
+                                color: Paleta.rotulo;
+                            }
+                            Text {
+                                text: SimplificacaoUi.texto-reducao;
+                                font-family: Paleta.mono;
+                                font-size: 14px;
+                                font-weight: 600;
+                                color: Paleta.texto;
+                            }
+                        }
+
+                        VerticalLayout {
+                            alignment: center;
+                            spacing: 2px;
+                            Text {
+                                text: "ERRO MÁXIMO";
+                                font-size: 10px;
+                                font-weight: 600;
+                                color: Paleta.rotulo;
+                            }
+                            Text {
+                                text: SimplificacaoUi.texto-erro-mm;
+                                font-family: Paleta.mono;
+                                font-size: 14px;
+                                font-weight: 600;
+                                color: Paleta.petroleo;
+                            }
+                        }
+                    }
+                }
+            }
+
+            // ---- aviso quando quase não alivia ("Este bloco quase não fica mais leve")
+            if SimplificacaoUi.aviso != "": Rectangle {
+                height: 44px;
+                border-radius: 6px;
+                border-width: 1px;
+                border-color: SimplificacaoUi.quase-nao-alivia ? Paleta.ambar-borda : Paleta.erro-borda;
+                background: SimplificacaoUi.quase-nao-alivia ? Paleta.ambar-fundo : Paleta.erro-fundo;
+
+                HorizontalLayout {
+                    padding-left: 12px;
+                    padding-right: 12px;
+                    Text {
+                        text: SimplificacaoUi.aviso;
+                        font-size: 13px;
+                        font-weight: 600;
+                        color: SimplificacaoUi.quase-nao-alivia ? Paleta.ambar-texto : Paleta.erro-texto;
+                        vertical-alignment: center;
+                    }
+                }
+            }
+
+            // ---- rodapé com ações
+            HorizontalLayout {
+                spacing: 10px;
+                alignment: end;
+
+                if SimplificacaoUi.calculando: Botao {
+                    altura: 36px;
+                    texto: "Cancelar cálculo";
+                    clicado => { SimplificacaoUi.cancelar-calculo(); }
+                }
+
+                Botao {
+                    altura: 36px;
+                    texto: "Cancelar";
+                    clicado => { SimplificacaoUi.fechar(); }
+                }
+
+                Botao {
+                    altura: 36px;
+                    ativo: SimplificacaoUi.pode-aplicar && !SimplificacaoUi.calculando && !SimplificacaoUi.somente-leitura;
+                    habilitado: SimplificacaoUi.pode-aplicar && !SimplificacaoUi.calculando && !SimplificacaoUi.somente-leitura;
+                    texto: "Aplicar simplificação";
+                    clicado => { SimplificacaoUi.aplicar(); }
+                }
+            }
+        }
+    }
+}

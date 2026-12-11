@@ -30,12 +30,13 @@ import { PainelDaDecoracao, DecoracaoUi } from "decoracao.slint";
 import { PainelQuarentena, QuarentenaUi, ItemBlocoProblemaUi } from "quarentena.slint";
 export { QuarentenaUi, ItemBlocoProblemaUi } from "quarentena.slint";
 import { TelaPesoProjeto, PesoProjetoUi, LinhaPesoUi } from "peso_projeto.slint";
+import { TelaFaxinaProjeto, FaxinaProjetoUi } from "faxina_projeto.slint";
 
 // A tela de importação conversa com o Rust por esta global.
 export { CorrerUi, OpcaoCorrerUi, FolhaCorrerUi }
 export { GaveteiroUi, OpcaoGaveteiroUi, CampoGaveteiroUi, FrenteGaveteiroUi, MaterialGaveteiroUi, LinhaMedidasGaveteiroUi }
 export { DecoracaoUi }
-export { PesoProjetoUi, LinhaPesoUi }
+export { PesoProjetoUi, LinhaPesoUi, FaxinaProjetoUi }
 export { IfcUi, NivelIfcUi, PecaUi, OpcaoPecaUi, CampoPecaUi, InserirUi, CampoInserirUi, ImportacaoUi, LinhaImpUi, CatalogoUi, LinhaCatUi, AcervoUi, ItemAcervoUi, DetalheAcervoUi, CreditosUi, LinhaCreditoUi, MovelUi, BotaoMovelUi, LinhaMovelUi, SecaoMovelUi }
 export { PranchaUi, LinhaPranchaUi, LinhaVistaUi, CampoCarimboUi, LinhaTabelaUi, LinhaPenaUi, LinhaMarcaUi, LinhaCampoImportadoUi }
 
@@ -530,6 +531,10 @@ export component Janela inherits Window {
                         ItemMenu {
                             texto: "Peso do projeto…";
                             ativado => { PesoProjetoUi.abrir-tela(); }
+                        }
+                        ItemMenu {
+                            texto: "Faxina do projeto…";
+                            ativado => { FaxinaProjetoUi.abrir-tela(); }
                         }
                     }
                     MenuCab {
@@ -2288,6 +2293,7 @@ export component Janela inherits Window {
     if InserirUi.aberta: TelaInserir { }
     if AcervoUi.aberta: TelaAcervo { }
     if PesoProjetoUi.aberta: TelaPesoProjeto { }
+    if FaxinaProjetoUi.aberta: TelaFaxinaProjeto { }
 
     // ---- diálogos da aba Prancha (nova prancha, exportar PDF, imprimir, tabelas de penas)
     if PranchaUi.nova-aberta: TelaNovaPrancha { }

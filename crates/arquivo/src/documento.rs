@@ -1723,6 +1723,63 @@ impl Documento {
         Ok(avisos)
     }
 
+    /// Grava uma cópia de segurança independente em `destino` (por exemplo,
+    /// `<nome>.antes-da-faxina.axarq`) com o estado atual do `projeto`, recursos e laudos, sem
+    /// alterar o caminho do documento aberto, a trava nem a recuperação.
+    ///
+    /// A escrita vai para um arquivo temporário na mesma pasta, é conferida e renomeada
+    /// atomicamente para `destino`.
+    pub fn gravar_copia(&self, destino: &Path, projeto: &Projeto) -> Result<(), Erro> {
+        let falhou = |passo: PassoGravacao| {
+            move |causa: Erro| Erro::Gravacao {
+                passo,
+                causa: Box::new(causa),
+            }
+        };
+        let relogio = self.cfg.espera();
+        let manifesto = Manifesto {
+            formato: NOME_FORMATO.into(),
+            versao_formato: modelo::VERSAO_FORMATO,
+            versao_programa: self.cfg.versao_programa.clone(),
+            criado_em: self.criado_em,
+            gravado_em: self.cfg.agora(),
+            id_projeto: self.id_projeto,
+            id_gravacao: Uuid::new_v4(),
+        };
+        let pasta = destino.parent().unwrap_or(Path::new("."));
+        let nome = destino.file_name().unwrap_or_default().to_string_lossy();
+        let temporario = pasta.join(format!(".{nome}.{}.tmp", Uuid::new_v4().simple()));
+        let limpar = |e: Erro| {
+            disco::remover_sem_erro(relogio, &temporario);
+            e
+        };
+
+        let entradas = montar_entradas(
+            &manifesto,
+            projeto,
+            self.miniatura.as_deref(),
+            &self.recursos,
+            &self.laudos,
+        )
+        .map_err(Erro::from)
+        .and_then(|entradas| {
+            self.escrever_temporario(&temporario, &entradas)?;
+            Ok(entradas)
+        })
+        .map_err(limpar)
+        .map_err(falhou(PassoGravacao::GravarTemporario))?;
+
+        self.conferir_temporario(&temporario, &entradas, &manifesto, projeto)
+            .map_err(limpar)
+            .map_err(falhou(PassoGravacao::ConferirTemporario))?;
+
+        self.trocar(&temporario, destino, manifesto.id_gravacao)
+            .map_err(limpar)
+            .map_err(falhou(PassoGravacao::Trocar))?;
+        disco::sincronizar_pasta(destino);
+        Ok(())
+    }
+
     /// Apaga a recuperação (e a pasta de recursos dela) do lugar de partida de um "salvar
     /// como", se ainda forem desta sessão: a posse é conferida aqui, com a trava de partida
     /// ainda na mão, imediatamente antes de apagar. O trabalho já está no definitivo novo.

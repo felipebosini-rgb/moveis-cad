@@ -39,6 +39,7 @@ mod correr_ui;
 mod decoracao_ui;
 mod edicao_movel_ui;
 mod exportacao_ui;
+mod faxina_projeto_ui;
 mod formato;
 mod gaveteiro_ui;
 mod ifc_ui;
@@ -180,6 +181,7 @@ struct Estado {
     painel_peca: peca_ui::EstadoDaPeca,
     /// O painel "Peso do projeto" (etapa Q8a).
     peso_projeto: peso_projeto_ui::EstadoDoPesoProjeto,
+    faxina_projeto: faxina_projeto_ui::EstadoDaFaxinaProjeto,
     /// O painel "Gaveteiro" (medidas de construção das gavetas e a prévia 3D).
     gaveteiro: gaveteiro_ui::EstadoDoGaveteiro,
     correr: correr_ui::EstadoDoCorrer,
@@ -516,6 +518,7 @@ fn sincronizar(app: &Janela, e: &mut Estado) {
     gaveteiro_ui::espelhar(app, e);
     correr_ui::espelhar(app, e);
     peso_projeto_ui::espelhar(app, e);
+    faxina_projeto_ui::espelhar(app, e);
     arquivo_ui::espelhar(app, e);
 }
 
@@ -1277,6 +1280,7 @@ fn main() {
         painel_movel: movel_ui::EstadoDoPainel::default(),
         painel_peca: peca_ui::EstadoDaPeca::default(),
         peso_projeto: peso_projeto_ui::EstadoDoPesoProjeto::default(),
+        faxina_projeto: faxina_projeto_ui::EstadoDaFaxinaProjeto::default(),
         gaveteiro: gaveteiro_ui::EstadoDoGaveteiro::default(),
         correr: correr_ui::EstadoDoCorrer::default(),
         insercao: inserir_ui::EstadoDeInsercao::default(),
@@ -1399,6 +1403,7 @@ fn main() {
     ceu_ui::ligar(&ctx);
     imagem_ui::ligar(&ctx);
     peso_projeto_ui::ligar(&ctx);
+    faxina_projeto_ui::ligar(&ctx);
     ligar!(on_ponteiro, |app,
                          e,
                          botao,
@@ -1787,6 +1792,17 @@ fn main() {
         tique_do_ceu.start(slint::TimerMode::Repeated, ceu_ui::TIQUE, move || {
             ctx.com_estado_e_janela(ceu_ui::tique);
         });
+    }
+    let tique_da_faxina = slint::Timer::default();
+    {
+        let ctx = ctx.clone();
+        tique_da_faxina.start(
+            slint::TimerMode::Repeated,
+            faxina_projeto_ui::TIQUE,
+            move || {
+                faxina_projeto_ui::tique(&ctx);
+            },
+        );
     }
     ligar!(on_escolher_ferramenta, |app, e, id| {
         // As ferramentas que ainda não existem aparecem desabilitadas e não chegam aqui.

@@ -749,6 +749,22 @@ impl ProjetoAberto {
         Ok(avisos)
     }
 
+    /// Grava uma cópia de segurança independente em `destino` (por exemplo,
+    /// `<nome>.antes-da-faxina.axarq`) com o estado atual da sessão, sem alterar o arquivo aberto,
+    /// a trava nem a recuperação.
+    pub fn salvar_copia_de_seguranca(&mut self, destino: &Path) -> Result<(), ErroAoSalvar> {
+        let documento = Arc::clone(&self.documento);
+        let mut guarda = travar(&documento);
+        if guarda.is_none() {
+            *guarda = Some(Documento::novo(self.sessao.projeto(), self.cfg.clone())?);
+        }
+        let d = guarda.as_mut().expect("documento criado acima");
+        let _ = entregar_recursos(&self.sessao, d, &mut self.entregues);
+        d.definir_laudos(self.sessao.laudos().clone());
+        d.gravar_copia(destino, self.sessao.projeto())?;
+        Ok(())
+    }
+
     fn gravar(&mut self, destino: Option<&Path>) -> Result<Vec<Aviso>, ErroAoSalvar> {
         if destino.is_none() {
             if self.somente_leitura {
@@ -769,6 +785,7 @@ impl ProjetoAberto {
         // Uma decoração que o arquivo recusa não impede de gravar o resto: a gravação segue e a
         // interface diz qual ficou de fora (e o projeto continua "alterado").
         let falhas = entregar_recursos(&self.sessao, d, &mut self.entregues);
+        d.definir_laudos(self.sessao.laudos().clone());
         self.informar_retidos();
         let avisos = match destino {
             Some(destino) => d.salvar_como(destino, self.sessao.projeto())?,

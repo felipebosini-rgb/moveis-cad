@@ -186,7 +186,7 @@ struct ItemDeExame {
 
 /// Mescla o laudo anterior com o resultado do reexame com regras mais novas: preserva todos os
 /// achados anteriores e só acrescenta os que não existiam ainda, recomputando o resumo.
-fn mesclar_laudo_aditivo(anterior: &Laudo, novo: Laudo) -> (Laudo, Vec<String>) {
+pub(crate) fn mesclar_laudo_aditivo(anterior: &Laudo, novo: Laudo) -> (Laudo, Vec<String>) {
     let codigos_anteriores: BTreeSet<String> = anterior
         .achados
         .iter()

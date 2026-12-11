@@ -43,6 +43,7 @@ pub mod correr;
 pub mod edicao_movel;
 pub mod encaixe;
 pub mod exemplo;
+pub mod faxina;
 pub mod fita;
 pub mod gaveteiro;
 pub mod importacao;
@@ -68,6 +69,12 @@ pub use configuracao::Configuracao;
 pub use correr::{
     CorrerRef, FolhaNoPainel, ItemDoPainel, PainelDasPortasDeCorrer, ResultadoDoCorrer,
     ler_largura_da_folha,
+};
+pub use faxina::{
+    ErroFaxina, EstimativaDaFaxina, ParteQueNaoConferiu, PlanoDaFaxina, RelatorioDaFaxina,
+    SnapshotDaFaxina, aplicar_plano_faxina, calcular_plano_faxina, caminho_copia_seguranca,
+    estimar_faxina, estimar_faxina_com_regras, executar_faxina, executar_faxina_acompanhada,
+    executar_faxina_com_regras, preparar_snapshot_faxina,
 };
 pub use fita::{ErroFita, Fita, Medicao, Snap, TipoSnap};
 pub use gaveteiro::{

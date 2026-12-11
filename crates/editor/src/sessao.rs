@@ -112,7 +112,7 @@ mod ifc;
 mod importar;
 mod movel;
 mod peca;
-mod quarentena;
+pub(crate) mod quarentena;
 mod tamponamento;
 mod vaos_largos;
 
@@ -426,6 +426,9 @@ pub struct Sessao {
     /// Bytes JSON opacos dos laudos carregados do `.axarq` ou registrados na sessão
     /// (nome `<hash>-<mm>-v<versao>.json` → bytes).
     laudos: BTreeMap<String, Vec<u8>>,
+    /// Backup interno de laudos removidos durante a faxina para que `desfazer()` restaure os
+    /// laudos citados pelo projeto restaurado sem deixá-los como órfãos em `laudos`.
+    laudos_preservados: BTreeMap<String, Vec<u8>>,
     /// Resultados de exame em segundo plano aguardando ação da pessoa (não alteram o projeto nem
     /// o histórico até a pessoa decidir).
     laudos_pendentes: BTreeMap<Id<modelo::ObjetoMalha>, LaudoPendente>,
@@ -585,6 +588,7 @@ impl Sessao {
             chaves_das_texturas: Default::default(),
             arquivos: BTreeMap::new(),
             laudos: BTreeMap::new(),
+            laudos_preservados: BTreeMap::new(),
             laudos_pendentes: BTreeMap::new(),
             cache_reimportacao: BTreeMap::new(),
             fusivel_render: EstadoFusivelRender::default(),
@@ -2367,6 +2371,17 @@ impl Sessao {
         };
         if let Some(n) = &nome {
             self.mensagem = format!("{}: {n}", if refazer { "Refeito" } else { "Desfeito" });
+            for (_, malha) in self.projeto.malhas().iter() {
+                if let Some(chave) = &malha.laudo {
+                    let nome_arq = chave.nome_arquivo();
+                    if !self.laudos.contains_key(&nome_arq)
+                        && let Some(bytes) = self.laudos_preservados.get(&nome_arq)
+                    {
+                        self.laudos.insert(nome_arq, bytes.clone());
+                    }
+                }
+            }
+            self.geracao_peso_aux = self.geracao_peso_aux.wrapping_add(1);
             self.invalidar_cena();
             let projeto = &self.projeto;
             let luminarias = &self.luminarias;
@@ -2576,5 +2591,34 @@ impl Sessao {
     pub(crate) fn finalizar_transacao_peso_sem_deselecionar(&mut self, registro: Registro) {
         self.registrar_passo(registro);
         self.invalidar_cena();
+    }
+
+    pub(crate) fn limpar_laudos_orfaos(&mut self) -> usize {
+        let citados: BTreeSet<String> = self
+            .projeto
+            .malhas()
+            .iter()
+            .filter_map(|(_, m)| m.laudo.as_ref().map(modelo::ChaveDoLaudo::nome_arquivo))
+            .collect();
+        let orfaos: Vec<String> = self
+            .laudos
+            .keys()
+            .filter(|nome| !citados.contains(*nome))
+            .cloned()
+            .collect();
+        let removidos = orfaos.len();
+        for nome in orfaos {
+            if let Some(bytes) = self.laudos.remove(&nome) {
+                self.laudos_preservados.insert(nome, bytes);
+            }
+        }
+        if removidos > 0 {
+            self.geracao_peso_aux = self.geracao_peso_aux.wrapping_add(1);
+        }
+        removidos
+    }
+
+    pub(crate) fn limpar_laudos_pendentes(&mut self) {
+        self.laudos_pendentes.clear();
     }
 }

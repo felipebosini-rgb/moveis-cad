@@ -2,7 +2,7 @@
 //! reconhecimento (etapa D0). Mesmo formato da [`Proposta`](crate::Proposta), sem `origem` nem
 //! `certeza`.
 
-use modelo::{PontoPlanta, SentidoAbertura, TipoAbertura};
+use modelo::{PontoPlanta, SentidoAbertura, TipoAbertura, TipoDePonto};
 use serde::{Deserialize, Serialize};
 
 /// Parede esperada no gabarito (em milímetros).
@@ -34,6 +34,31 @@ pub struct ComodoGabarito {
     pub area_m2: f64,
 }
 
+/// Escada esperada no gabarito (D6).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct EscadaGabarito {
+    pub largura: f64,
+    pub degraus: u32,
+    #[serde(default)]
+    pub com_patamar: bool,
+}
+
+/// Ponto de instalação esperado no gabarito (D6).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PontoGabarito {
+    pub tipo: TipoDePonto,
+    pub ponto: PontoPlanta,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub altura: Option<f64>,
+}
+
+/// Pavimento esperado no gabarito (D6).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PavimentoGabarito {
+    pub nome: String,
+    pub ordem: i32,
+}
+
 /// Gabarito completo de um desenho de teste (sintético ou real).
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Gabarito {
@@ -43,4 +68,12 @@ pub struct Gabarito {
     pub aberturas: Vec<AberturaGabarito>,
     #[serde(default)]
     pub comodos: Vec<ComodoGabarito>,
+    #[serde(default)]
+    pub escadas: Vec<EscadaGabarito>,
+    #[serde(default)]
+    pub pontos: Vec<PontoGabarito>,
+    #[serde(default)]
+    pub pavimentos: Vec<PavimentoGabarito>,
+    #[serde(default)]
+    pub tem_terreno: bool,
 }

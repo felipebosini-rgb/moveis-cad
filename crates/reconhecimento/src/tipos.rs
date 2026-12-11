@@ -3,7 +3,10 @@
 
 use std::collections::BTreeMap;
 
-use modelo::{Fase, LadoReferencia, PontoPlanta, SentidoAbertura, TipoAbertura};
+use modelo::{
+    CaminhoDaEscada, Fase, LadoReferencia, PontoPlanta, SentidoAbertura, TipoAbertura,
+    TipoDeEscada, TipoDePonto,
+};
 use serde::{Deserialize, Serialize};
 
 /// Grau de confiança do reconhecimento para um item proposto.
@@ -46,6 +49,9 @@ pub enum CodigoDeMotivo {
     PeDireitoDivergente,
     CotaDoDwgDiferente,
     ParedesIncertas,
+    NivelDeChegadaDesconhecido,
+    EscadaComPatamar,
+    PontoSemApoio,
 }
 
 /// Códigos dos avisos gerais emitidos na [`Proposta`].
@@ -181,6 +187,91 @@ pub struct ResumoDeCotas {
     pub texto_falso: usize,
 }
 
+/// Escada ou rampa proposta pelo reconhecimento (ESC-01).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct EscadaProposta {
+    pub caminho: CaminhoDaEscada,
+    pub largura: f64,
+    pub degraus: u32,
+    pub tipo: TipoDeEscada,
+    /// Índice do pavimento de saída em [`Proposta::pavimentos`] (ou 0 para o único nível).
+    pub nivel_saida: usize,
+    /// Índice do pavimento de chegada (quando reconhecido); `None` gera motivo
+    /// [`CodigoDeMotivo::NivelDeChegadaDesconhecido`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nivel_chegada: Option<usize>,
+    pub origem: Origem,
+    pub certeza: Certeza,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub motivos: Vec<CodigoDeMotivo>,
+    pub origem_dos_valores: BTreeMap<String, OrigemValor>,
+}
+
+/// Tipo de apoio inferido para um ponto de instalação proposto (PON-01).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TipoApoioProposto {
+    Parede,
+    Forro,
+    Piso,
+    Solto,
+}
+
+/// Ponto de instalação proposto pelo reconhecimento (PON-01).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PontoProposto {
+    pub tipo: TipoDePonto,
+    pub apoio: TipoApoioProposto,
+    /// Índice da parede em [`Proposta::paredes`] quando `apoio == Parede`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parede: Option<usize>,
+    /// Distância ao longo do eixo da parede (mm) quando `apoio == Parede`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub posicao_na_parede: Option<f64>,
+    #[serde(default)]
+    pub lado_referencia: bool,
+    /// Índice do cômodo em [`Proposta::comodos`] quando `apoio == Forro | Piso`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub comodo: Option<usize>,
+    /// Posição em planta (mm).
+    pub ponto: PontoPlanta,
+    /// Altura em mm; `None` significa A DEFINIR (nunca inventada).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub altura: Option<f64>,
+    pub origem: Origem,
+    pub certeza: Certeza,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub motivos: Vec<CodigoDeMotivo>,
+    pub origem_dos_valores: BTreeMap<String, OrigemValor>,
+}
+
+/// Pavimento detectado lado a lado no desenho (PAV-01).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PavimentoProposto {
+    pub nome: String,
+    pub ordem: i32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub elevacao: Option<f64>,
+    /// Vetor `(dx, dy)` em mm para alinhar este pavimento sobre a primeira ilha.
+    pub deslocamento_alinhamento: PontoPlanta,
+    pub contorno: Vec<PontoPlanta>,
+    pub origem: Origem,
+    pub certeza: Certeza,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub motivos: Vec<CodigoDeMotivo>,
+}
+
+/// Contorno do lote/terreno detectado (TER-01), aplicado como desenho de referência em
+/// `AX-REF-TERRENO`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct TerrenoProposto {
+    pub contorno: Vec<PontoPlanta>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub textos_confrontacao: Vec<(PontoPlanta, String)>,
+    pub origem: Origem,
+    pub certeza: Certeza,
+}
+
 /// Resultado completo do reconhecimento de um [`modelo::Documento2D`].
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Proposta {
@@ -193,6 +284,14 @@ pub struct Proposta {
     pub aberturas: Vec<AberturaProposta>,
     pub comodos: Vec<ComodoProposto>,
     pub niveis: Vec<NivelProposto>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub escadas: Vec<EscadaProposta>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pontos: Vec<PontoProposto>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pavimentos: Vec<PavimentoProposto>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub terreno: Option<TerrenoProposto>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub vaos_candidatos: Vec<VaoCandidato>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -211,6 +310,10 @@ impl Proposta {
             aberturas: Vec::new(),
             comodos: Vec::new(),
             niveis: Vec::new(),
+            escadas: Vec::new(),
+            pontos: Vec::new(),
+            pavimentos: Vec::new(),
+            terreno: None,
             vaos_candidatos: Vec::new(),
             avisos: Vec::new(),
             resumo_cotas: ResumoDeCotas::default(),

@@ -16,8 +16,8 @@ use reconhecimento::{ClasseCamada, EstadoConferenciaPlanta, EstadoItem};
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 
 use crate::{
-    CamadaPlantaUi, ConferirPlantaUi, Estado, ItemPlantaUi, Janela, reconhecimento_disco,
-    redesenhar,
+    CamadaPlantaUi, ConferirPlantaUi, Estado, ItemPlantaUi, Janela, PavimentoPlantaUi,
+    reconhecimento_disco, redesenhar,
 };
 
 /// Intervalo de consulta à thread de leitura do DWG/DXF.
@@ -400,6 +400,25 @@ fn espelhar(app: &Janela, e: &Estado) {
         });
     }
     ui.set_itens(ModelRc::new(VecModel::from(itens_ui)));
+
+    let pavs_ui: Vec<PavimentoPlantaUi> = prop
+        .pavimentos
+        .iter()
+        .map(|pv| PavimentoPlantaUi {
+            nome: SharedString::from(pv.nome.as_str()),
+            ordem: pv.ordem,
+            detalhe: SharedString::from(format!(
+                "Alinhamento: ({:.0}, {:.0}) mm · {}",
+                pv.deslocamento_alinhamento.x,
+                pv.deslocamento_alinhamento.y,
+                match pv.elevacao {
+                    Some(e) => format!("Cota {:.2} m", e / 1000.0),
+                    None => "Elevação A DEFINIR".to_string(),
+                }
+            )),
+        })
+        .collect();
+    ui.set_pavimentos(ModelRc::new(VecModel::from(pavs_ui)));
 }
 
 fn classe_para_indice(c: ClasseCamada) -> i32 {

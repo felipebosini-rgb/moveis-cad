@@ -12,6 +12,12 @@ export struct CamadaPlantaUi {
     classe-indice: int,
 }
 
+export struct PavimentoPlantaUi {
+    nome: string,
+    ordem: int,
+    detalhe: string,
+}
+
 export struct ItemPlantaUi {
     // 0 = Parede, 1 = Abertura, 2 = Cômodo
     categoria: int,
@@ -35,6 +41,7 @@ export global ConferirPlantaUi {
     in property <bool> aguardando-confirmacao-duvidas: false;
     in property <[CamadaPlantaUi]> camadas;
     in property <[ItemPlantaUi]> itens;
+    in property <[PavimentoPlantaUi]> pavimentos;
 
     callback alterar-classe-camada(string, int);
     callback alternar-item(int, int, int);
@@ -68,10 +75,40 @@ export component TelaConferirPlanta inherits Dialogo {
             spacing: 12px;
             vertical-stretch: 1;
 
-            // Coluna esquerda: camadas do desenho com reclassificação imediata
+            // Coluna esquerda: pavimentos detectados (PAV-01) e camadas do desenho
             VerticalLayout {
                 width: 280px;
                 spacing: 6px;
+                if ConferirPlantaUi.pavimentos.length > 0: VerticalLayout {
+                    spacing: 4px;
+                    Text {
+                        text: "Pavimentos (" + ConferirPlantaUi.pavimentos.length + ")";
+                        font-size: 13px;
+                        font-weight: 600;
+                        color: Paleta.rotulo;
+                    }
+                    for pav in ConferirPlantaUi.pavimentos: Rectangle {
+                        background: Paleta.papel;
+                        border-width: 1px;
+                        border-color: Paleta.linha-tabela;
+                        border-radius: 4px;
+                        VerticalLayout {
+                            padding: 6px;
+                            spacing: 2px;
+                            Text {
+                                text: pav.nome + " (ordem " + pav.ordem + ")";
+                                font-size: 12px;
+                                font-weight: 600;
+                                color: Paleta.texto;
+                            }
+                            Text {
+                                text: pav.detalhe;
+                                font-size: 11px;
+                                color: Paleta.texto-suave;
+                            }
+                        }
+                    }
+                }
                 Text {
                     text: "Camadas do desenho";
                     font-size: 13px;

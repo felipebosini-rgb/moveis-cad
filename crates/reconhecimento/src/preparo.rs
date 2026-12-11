@@ -139,6 +139,7 @@ pub struct ArcoExtraido {
 pub struct TextoExtraido {
     pub posicao: PontoPlanta,
     pub texto: String,
+    pub altura: f64,
     pub camada: String,
     pub referencia: ReferenciaEntidade,
     pub de_atributo_bloco: bool,
@@ -158,9 +159,19 @@ pub struct CotaExtraida {
 #[derive(Clone, Debug)]
 pub struct BlocoInserido {
     pub nome: String,
+    pub camada: String,
+    pub posicao: PontoPlanta,
     pub classe: ClasseCamada,
     pub caixa: Caixa2D,
     pub atributos: Vec<(String, String)>,
+    pub referencia: ReferenciaEntidade,
+}
+
+/// Polilinha fechada extraída em milímetros (usada por TER-01).
+#[derive(Clone, Debug)]
+pub struct PolilinhaFechadaExtraida {
+    pub pontos: Vec<PontoPlanta>,
+    pub camada: String,
     pub referencia: ReferenciaEntidade,
 }
 
@@ -175,6 +186,7 @@ pub struct DesenhoPreparado {
     pub textos: Vec<TextoExtraido>,
     pub cotas: Vec<CotaExtraida>,
     pub blocos_inseridos: Vec<BlocoInserido>,
+    pub polilinhas_fechadas: Vec<PolilinhaFechadaExtraida>,
     pub avisos: Vec<Aviso>,
     pub abortado: bool,
 }
@@ -214,6 +226,7 @@ pub fn preparar_documento(doc: &Documento2D, perfil: &PerfilDeReconhecimento) ->
         textos: Vec::new(),
         cotas: Vec::new(),
         blocos_inseridos: Vec::new(),
+        polilinhas_fechadas: Vec::new(),
         entidades_processadas: 0,
         ocultas_ignoradas: 0,
         hachuras_nao_decompostas: 0,
@@ -249,6 +262,7 @@ pub fn preparar_documento(doc: &Documento2D, perfil: &PerfilDeReconhecimento) ->
             textos: Vec::new(),
             cotas: Vec::new(),
             blocos_inseridos: Vec::new(),
+            polilinhas_fechadas: Vec::new(),
             avisos,
             abortado: true,
         };
@@ -271,6 +285,7 @@ pub fn preparar_documento(doc: &Documento2D, perfil: &PerfilDeReconhecimento) ->
             textos: Vec::new(),
             cotas: Vec::new(),
             blocos_inseridos: Vec::new(),
+            polilinhas_fechadas: Vec::new(),
             avisos,
             abortado: true,
         };
@@ -312,6 +327,7 @@ pub fn preparar_documento(doc: &Documento2D, perfil: &PerfilDeReconhecimento) ->
         textos: ctx.textos,
         cotas: ctx.cotas,
         blocos_inseridos: ctx.blocos_inseridos,
+        polilinhas_fechadas: ctx.polilinhas_fechadas,
         avisos,
         abortado: false,
     }
@@ -507,6 +523,7 @@ struct ContextoExtracao<'a> {
     textos: Vec<TextoExtraido>,
     cotas: Vec<CotaExtraida>,
     blocos_inseridos: Vec<BlocoInserido>,
+    polilinhas_fechadas: Vec<PolilinhaFechadaExtraida>,
     entidades_processadas: usize,
     ocultas_ignoradas: usize,
     hachuras_nao_decompostas: usize,
@@ -622,6 +639,40 @@ impl<'a> ContextoExtracao<'a> {
                 if n < 2 {
                     return;
                 }
+                if n >= 3 {
+                    let mut pts_fechada = Vec::with_capacity(n);
+                    let mut ok = true;
+                    for v in &poli.vertices {
+                        if !v.x.is_finite() || !v.y.is_finite() {
+                            ok = false;
+                            break;
+                        }
+                        let pt = tf.aplicar_ponto(v.x, v.y);
+                        if !Self::ponto_valido(pt) {
+                            ok = false;
+                            break;
+                        }
+                        pts_fechada.push(pt);
+                    }
+                    if ok && pts_fechada.len() >= 3 {
+                        let fecha_por_vertice = pts_fechada.len() >= 4
+                            && (pts_fechada[0].x - pts_fechada.last().unwrap().x)
+                                .hypot(pts_fechada[0].y - pts_fechada.last().unwrap().y)
+                                <= 1.0;
+                        if poli.fechada || fecha_por_vertice {
+                            if fecha_por_vertice {
+                                pts_fechada.pop();
+                            }
+                            if pts_fechada.len() >= 3 {
+                                self.polilinhas_fechadas.push(PolilinhaFechadaExtraida {
+                                    pontos: pts_fechada,
+                                    camada: camada.clone(),
+                                    referencia: referencia.clone(),
+                                });
+                            }
+                        }
+                    }
+                }
                 let total_arestas = if poli.fechada { n } else { n - 1 };
                 for i in 0..total_arestas {
                     let v1 = poli.vertices[i];
@@ -711,6 +762,7 @@ impl<'a> ContextoExtracao<'a> {
                     self.textos.push(TextoExtraido {
                         posicao: p,
                         texto: limpo,
+                        altura: (t.altura.abs() * tf.escala_media()).max(0.0),
                         camada,
                         referencia,
                         de_atributo_bloco: false,
@@ -732,6 +784,7 @@ impl<'a> ContextoExtracao<'a> {
                     self.textos.push(TextoExtraido {
                         posicao: p,
                         texto: limpo,
+                        altura: (t.altura.abs() * tf.escala_media()).max(0.0),
                         camada,
                         referencia,
                         de_atributo_bloco: false,
@@ -817,6 +870,7 @@ impl<'a> ContextoExtracao<'a> {
                             self.textos.push(TextoExtraido {
                                 posicao: p,
                                 texto: limpo,
+                                altura: (atr.texto.altura.abs() * tf.escala_media()).max(0.0),
                                 camada: camada.clone(),
                                 referencia: referencia.clone(),
                                 de_atributo_bloco: true,
@@ -829,8 +883,26 @@ impl<'a> ContextoExtracao<'a> {
                     return;
                 }
 
+                let pos_ins = tf.aplicar_ponto(ins.posicao.x, ins.posicao.y);
+                let classe_bloco = self.perfil.classificar_bloco(&ins.nome_bloco);
                 let chave = normalizar_identificador(&ins.nome_bloco);
                 let Some(bloco) = self.blocos_mapa.get(&chave).copied() else {
+                    if Self::ponto_valido(pos_ins) {
+                        self.blocos_inseridos.push(BlocoInserido {
+                            nome: ins.nome_bloco.clone(),
+                            camada: camada.clone(),
+                            posicao: pos_ins,
+                            classe: classe_bloco,
+                            caixa: Caixa2D {
+                                min_x: pos_ins.x,
+                                min_y: pos_ins.y,
+                                max_x: pos_ins.x,
+                                max_y: pos_ins.y,
+                            },
+                            atributos,
+                            referencia,
+                        });
+                    }
                     return;
                 };
 
@@ -862,15 +934,19 @@ impl<'a> ContextoExtracao<'a> {
                 }
                 caminho_blocos.pop();
 
-                // Registra bounding box se o bloco for de porta ou janela (ou tiver atributos)
-                let classe_bloco = self.perfil.classificar_bloco(&ins.nome_bloco);
-                if (matches!(classe_bloco, ClasseCamada::Porta | ClasseCamada::Janela)
-                    || !atributos.is_empty())
-                    && let Some(caixa) =
-                        calcular_caixa_slice(&self.segmentos[seg_antes..], &self.arcos[arc_antes..])
-                {
+                let caixa =
+                    calcular_caixa_slice(&self.segmentos[seg_antes..], &self.arcos[arc_antes..])
+                        .unwrap_or(Caixa2D {
+                            min_x: pos_ins.x,
+                            min_y: pos_ins.y,
+                            max_x: pos_ins.x,
+                            max_y: pos_ins.y,
+                        });
+                if Self::ponto_valido(pos_ins) {
                     self.blocos_inseridos.push(BlocoInserido {
                         nome: ins.nome_bloco.clone(),
+                        camada: camada.clone(),
+                        posicao: pos_ins,
                         classe: classe_bloco,
                         caixa,
                         atributos,

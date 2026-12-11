@@ -9,19 +9,22 @@ pub mod aplicacao;
 pub mod comodos;
 pub mod comparador;
 pub mod cotas;
+pub mod escadas;
 pub mod gabarito;
 pub mod indice;
 pub mod normalizacao;
 pub mod paredes;
+pub mod pavimentos_terreno;
 pub mod perfil;
+pub mod pontos;
 pub mod preparo;
 pub mod tipos;
 
 use modelo::Documento2D;
 
 pub use aplicacao::{
-    CAMADA_REFERENCIA_DWG, CamadaDoDesenho, CampoADefinir, EstadoConferenciaPlanta, EstadoItem,
-    ResumoAplicacao,
+    CAMADA_REFERENCIA_DWG, CAMADA_REFERENCIA_TERRENO, CamadaDoDesenho, CampoADefinir,
+    EstadoConferenciaPlanta, EstadoItem, ResumoAplicacao,
 };
 pub use comparador::{
     MetricaTipo, ResultadoComparacao, area_poligono, comparar_proposta, formatar_tabela_agregada,
@@ -30,8 +33,9 @@ pub use comparador::{
 pub use gabarito::{AberturaGabarito, ComodoGabarito, Gabarito, ParedeGabarito};
 pub use perfil::{ClasseCamada, PerfilDeReconhecimento, ToleranciasParede};
 pub use tipos::{
-    AberturaProposta, Aviso, Certeza, CodigoAviso, CodigoDeMotivo, ComodoProposto, NivelProposto,
-    Origem, OrigemValor, ParedeProposta, Proposta, ReferenciaEntidade, ResumoDeCotas, VaoCandidato,
+    AberturaProposta, Aviso, Certeza, CodigoAviso, CodigoDeMotivo, ComodoProposto, EscadaProposta,
+    NivelProposto, Origem, OrigemValor, ParedeProposta, PavimentoProposto, PontoProposto, Proposta,
+    ReferenciaEntidade, ResumoDeCotas, TerrenoProposto, TipoApoioProposto, VaoCandidato,
 };
 
 /// Limite máximo de entidades após explodir blocos.
@@ -82,6 +86,12 @@ pub fn reconhecer(doc: &Documento2D, perfil: &PerfilDeReconhecimento) -> Propost
     let res_cotas = cotas::conferir_cotas(&preparado, &proposta.paredes);
     proposta.resumo_cotas = res_cotas.resumo;
     proposta.avisos.extend(res_cotas.avisos);
+
+    // D6: pavimentos lado a lado (PAV-01), terreno (TER-01), escadas (ESC-01) e pontos (PON-01)
+    proposta.pavimentos = pavimentos_terreno::reconhecer_pavimentos(&preparado, &proposta.paredes);
+    proposta.terreno = pavimentos_terreno::reconhecer_terreno(&preparado, &proposta.paredes);
+    proposta.escadas = escadas::reconhecer_escadas(&preparado, &proposta.pavimentos);
+    proposta.pontos = pontos::reconhecer_pontos(&preparado, &proposta.paredes, &proposta.comodos);
 
     proposta
 }

@@ -212,6 +212,7 @@ pub fn caso_sala_retangular() -> CasoSintetico {
             area_m2: area_poligono(&contorno) / 1e6,
             contorno,
         }],
+        ..Gabarito::default()
     };
     CasoSintetico {
         nome: "sala_retangular",
@@ -359,6 +360,7 @@ pub fn caso_planta_em_l() -> CasoSintetico {
             area_m2: area_poligono(&contorno) / 1e6,
             contorno,
         }],
+        ..Gabarito::default()
     };
     CasoSintetico {
         nome: "planta_em_l",
@@ -495,6 +497,7 @@ pub fn caso_juncao_em_t() -> CasoSintetico {
                 contorno: c2,
             },
         ],
+        ..Gabarito::default()
     };
     CasoSintetico {
         nome: "juncao_em_t",
@@ -671,6 +674,7 @@ pub fn caso_juncao_em_x() -> CasoSintetico {
         ],
         aberturas: vec![],
         comodos,
+        ..Gabarito::default()
     };
     CasoSintetico {
         nome: "juncao_em_x",
@@ -712,6 +716,7 @@ pub fn caso_espessuras_variadas() -> CasoSintetico {
             paredes,
             aberturas: vec![],
             comodos: vec![],
+            ..Gabarito::default()
         },
     }
 }
@@ -825,6 +830,7 @@ pub fn caso_porta_giro_quatro_sentidos() -> CasoSintetico {
             paredes,
             aberturas,
             comodos: vec![],
+            ..Gabarito::default()
         },
     }
 }
@@ -881,6 +887,7 @@ pub fn caso_porta_de_correr() -> CasoSintetico {
                 sentido: None,
             }],
             comodos: vec![],
+            ..Gabarito::default()
         },
     }
 }
@@ -988,6 +995,7 @@ pub fn caso_janelas_duas_e_tres_linhas() -> CasoSintetico {
                 },
             ],
             comodos: vec![],
+            ..Gabarito::default()
         },
     }
 }
@@ -1040,6 +1048,7 @@ pub fn caso_vao_livre() -> CasoSintetico {
                 sentido: None,
             }],
             comodos: vec![],
+            ..Gabarito::default()
         },
     }
 }
@@ -1079,6 +1088,7 @@ pub fn caso_linhas_duplicadas() -> CasoSintetico {
             }],
             aberturas: vec![],
             comodos: vec![],
+            ..Gabarito::default()
         },
     }
 }
@@ -1101,6 +1111,7 @@ pub fn caso_parede_quebrada_em_pedacos() -> CasoSintetico {
             }],
             aberturas: vec![],
             comodos: vec![],
+            ..Gabarito::default()
         },
     }
 }
@@ -1217,6 +1228,7 @@ pub fn caso_planta_dentro_de_bloco() -> CasoSintetico {
                 area_m2: area_poligono(&contorno) / 1e6,
                 contorno,
             }],
+            ..Gabarito::default()
         },
     }
 }
@@ -1337,6 +1349,7 @@ pub fn caso_planta_na_prancha_1_50() -> CasoSintetico {
                 area_m2: area_poligono(&contorno) / 1e6,
                 contorno,
             }],
+            ..Gabarito::default()
         },
     }
 }
@@ -1439,6 +1452,7 @@ pub fn caso_unidade_em_metros() -> CasoSintetico {
                 area_m2: area_poligono(&contorno) / 1e6,
                 contorno,
             }],
+            ..Gabarito::default()
         },
     }
 }
@@ -1546,6 +1560,7 @@ pub fn caso_texto_area_e_nivel() -> CasoSintetico {
                 area_m2: area_poligono(&contorno) / 1e6,
                 contorno,
             }],
+            ..Gabarito::default()
         },
     }
 }
@@ -1783,6 +1798,7 @@ fn fronteira_abertura_centro_30mm_largura_10mm_e_sentido_com_parede_invertida() 
             }),
         }],
         comodos: vec![],
+        ..Gabarito::default()
     };
 
     // Centro deslocado 30 mm casa; 30,1 mm não casa

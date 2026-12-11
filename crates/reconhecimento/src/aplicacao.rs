@@ -7,17 +7,20 @@
 use std::collections::BTreeMap;
 
 use modelo::{
-    Abertura, Ambiente, Camada, Comodo, Desenho2D, Documento2D, DonoDesenho, Erro, Id, Nivel,
-    Parede, Projeto, SentidoAbertura, TipoAbertura,
+    Abertura, Ambiente, ApoioDoPonto, Camada, Comodo, Desenho2D, Documento2D, DonoDesenho,
+    Entidade2D, Erro, Fase, Forma2D, Id, Nivel, Parede, Polilinha, Ponto, Projeto, Propriedades,
+    SentidoAbertura, Texto, TipoAbertura, Vetor3D,
 };
 
 use crate::normalizacao::normalizar_identificador;
 use crate::perfil::{ClasseCamada, PerfilDeReconhecimento};
 use crate::reconhecer;
-use crate::tipos::{Certeza, OrigemValor, Proposta};
+use crate::tipos::{Certeza, OrigemValor, Proposta, TerrenoProposto, TipoApoioProposto};
 
 /// Nome da camada travada onde o desenho original fica guardado como referência.
 pub const CAMADA_REFERENCIA_DWG: &str = "AX-REF-DWG";
+/// Nome da camada travada onde o contorno do terreno/lote reconhecido (TER-01) é guardado.
+pub const CAMADA_REFERENCIA_TERRENO: &str = "AX-REF-TERRENO";
 
 /// Estado de revisão de um item proposto na tela "Conferir planta".
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -54,7 +57,9 @@ pub struct ResumoAplicacao {
     pub paredes_criadas: Vec<Id<Parede>>,
     pub aberturas_criadas: Vec<Id<Abertura>>,
     pub comodos_criados: Vec<Id<Comodo>>,
+    pub pontos_criados: Vec<Id<Ponto>>,
     pub desenho_referencia: Option<Id<Desenho2D>>,
+    pub desenho_terreno: Option<Id<Desenho2D>>,
     pub duvidas_deixadas_de_fora: usize,
     pub campos_a_definir: Vec<CampoADefinir>,
 }
@@ -68,6 +73,8 @@ pub struct EstadoConferenciaPlanta {
     pub estado_paredes: Vec<EstadoItem>,
     pub estado_aberturas: Vec<EstadoItem>,
     pub estado_comodos: Vec<EstadoItem>,
+    pub estado_escadas: Vec<EstadoItem>,
+    pub estado_pontos: Vec<EstadoItem>,
     pub manter_referencia_dwg: bool,
     pub nome_ambiente: String,
 }
@@ -97,6 +104,16 @@ impl EstadoConferenciaPlanta {
             .iter()
             .map(|c| estado_inicial(c.certeza))
             .collect();
+        let estado_escadas = proposta
+            .escadas
+            .iter()
+            .map(|e| estado_inicial(e.certeza))
+            .collect();
+        let estado_pontos = proposta
+            .pontos
+            .iter()
+            .map(|pt| estado_inicial(pt.certeza))
+            .collect();
 
         EstadoConferenciaPlanta {
             documento,
@@ -105,6 +122,8 @@ impl EstadoConferenciaPlanta {
             estado_paredes,
             estado_aberturas,
             estado_comodos,
+            estado_escadas,
+            estado_pontos,
             manter_referencia_dwg: true,
             nome_ambiente: nome_ambiente.into(),
         }
@@ -130,6 +149,18 @@ impl EstadoConferenciaPlanta {
             .comodos
             .iter()
             .map(|c| estado_inicial(c.certeza))
+            .collect();
+        self.estado_escadas = self
+            .proposta
+            .escadas
+            .iter()
+            .map(|e| estado_inicial(e.certeza))
+            .collect();
+        self.estado_pontos = self
+            .proposta
+            .pontos
+            .iter()
+            .map(|pt| estado_inicial(pt.certeza))
             .collect();
     }
 
@@ -313,7 +344,10 @@ impl EstadoConferenciaPlanta {
         let mut paredes_criadas = Vec::new();
         let mut aberturas_criadas = Vec::new();
         let mut comodos_criados = Vec::new();
+        let mut mapa_comodos: BTreeMap<usize, Id<Comodo>> = BTreeMap::new();
+        let mut pontos_criados = Vec::new();
         let mut desenho_referencia = None;
+        let mut desenho_terreno = None;
         let mut id_nivel_out = None;
         let mut id_amb_out = None;
 
@@ -405,12 +439,60 @@ impl EstadoConferenciaPlanta {
                     pe_direito: c.pe_direito,
                     etiquetas: Vec::new(),
                 });
+                mapa_comodos.insert(idx, id_c);
                 comodos_criados.push(id_c);
                 coletar_a_definir(
                     &format!("Cômodo {}", c.nome),
                     &c.origem_dos_valores,
                     &mut campos_a_definir,
                 );
+            }
+
+            for (idx, pt) in self.proposta.pontos.iter().enumerate() {
+                if self.estado_pontos.get(idx).copied() != Some(EstadoItem::Aceito) {
+                    continue;
+                }
+                let apoio = match pt.apoio {
+                    TipoApoioProposto::Parede => {
+                        let Some(pi) = pt.parede.and_then(|i| mapa_paredes.get(&i).copied()) else {
+                            continue;
+                        };
+                        ApoioDoPonto::Parede {
+                            parede: pi,
+                            posicao: pt.posicao_na_parede.unwrap_or(0.0),
+                            lado_referencia: pt.lado_referencia,
+                        }
+                    }
+                    TipoApoioProposto::Forro => {
+                        let Some(ci) = pt.comodo.and_then(|i| mapa_comodos.get(&i).copied()) else {
+                            continue;
+                        };
+                        ApoioDoPonto::Forro {
+                            comodo: ci,
+                            ponto: pt.ponto,
+                        }
+                    }
+                    TipoApoioProposto::Piso => {
+                        let Some(ci) = pt.comodo.and_then(|i| mapa_comodos.get(&i).copied()) else {
+                            continue;
+                        };
+                        ApoioDoPonto::Piso {
+                            comodo: ci,
+                            ponto: pt.ponto,
+                        }
+                    }
+                    TipoApoioProposto::Solto => continue,
+                };
+                let id_pt = tx.inserir(Ponto {
+                    tipo: pt.tipo,
+                    apoio,
+                    altura: pt.altura,
+                    circuito: None,
+                    observacao: String::new(),
+                    fase: Fase::Existente,
+                    etiquetas: Vec::new(),
+                });
+                pontos_criados.push(id_pt);
             }
 
             if self.manter_referencia_dwg {
@@ -423,6 +505,16 @@ impl EstadoConferenciaPlanta {
                 desenho_referencia = Some(id_des);
             }
 
+            if let Some(terreno) = &self.proposta.terreno {
+                let doc_ter = montar_documento_terreno(terreno);
+                let id_ter = tx.inserir(Desenho2D {
+                    dono: DonoDesenho::Ambiente { ambiente: id_amb },
+                    nome: "Referência Terreno".to_string(),
+                    documento: doc_ter,
+                });
+                desenho_terreno = Some(id_ter);
+            }
+
             Ok(())
         })?;
 
@@ -433,7 +525,9 @@ impl EstadoConferenciaPlanta {
                 paredes_criadas,
                 aberturas_criadas,
                 comodos_criados,
+                pontos_criados,
                 desenho_referencia,
+                desenho_terreno,
                 duvidas_deixadas_de_fora,
                 campos_a_definir,
             },
@@ -481,6 +575,52 @@ fn montar_documento_referencia(original: &Documento2D) -> Documento2D {
 
     for ent in &mut doc.modelo {
         ent.comuns.camada = CAMADA_REFERENCIA_DWG.to_string();
+    }
+    doc
+}
+
+/// Monta o documento de referência do terreno/lote na camada travada `AX-REF-TERRENO` com o
+/// contorno fechado e os textos de rua/confrontação (regra TER-01).
+fn montar_documento_terreno(terreno: &TerrenoProposto) -> Documento2D {
+    let mut doc = Documento2D::novo();
+    doc.unidade = 4;
+    let mut cam = Camada::nova(CAMADA_REFERENCIA_TERRENO);
+    cam.cor = 3; // verde
+    cam.travada = true;
+    cam.ligada = true;
+    cam.congelada = false;
+    doc.camadas.push(cam);
+
+    let mut poli = Polilinha {
+        fechada: true,
+        ..Polilinha::default()
+    };
+    for pt in &terreno.contorno {
+        poli.acrescentar(pt.x, pt.y, 0.0);
+    }
+    doc.modelo.push(Entidade2D {
+        id: Id::novo(),
+        comuns: Propriedades {
+            camada: CAMADA_REFERENCIA_TERRENO.to_string(),
+            ..Propriedades::default()
+        },
+        forma: Forma2D::Polilinha(poli),
+    });
+
+    for (pos, texto) in &terreno.textos_confrontacao {
+        doc.modelo.push(Entidade2D {
+            id: Id::novo(),
+            comuns: Propriedades {
+                camada: CAMADA_REFERENCIA_TERRENO.to_string(),
+                ..Propriedades::default()
+            },
+            forma: Forma2D::Texto(Texto {
+                posicao: Vetor3D::novo(pos.x, pos.y, 0.0),
+                altura: 200.0,
+                valor: texto.clone(),
+                ..Texto::default()
+            }),
+        });
     }
     doc
 }

@@ -923,24 +923,31 @@ fn exemplo_v5_tem_todas_as_variantes() {
     // As vistas nomeadas e as pranchas (etapa 6A do CAD 2D, versão 4 do formato). Os enums só de
     // etiqueta (`DirecaoCardeal`, `SerieDePapel`...) têm a ida e volta de toda variante em
     // `toda_variante_dos_tipos_novos_faz_ida_e_volta`.
-    conferir(
-        &a,
-        &mut falta,
-        &["vistas.tipo"],
-        variantes![TipoDaVista:
-            TipoDaVista::Planta { escopo: EscopoDaVista::Nivel { nivel: None } }
-                => TipoDaVista::Planta { .. },
-            TipoDaVista::Elevacao { parede: id(1), olhando_para: DirecaoCardeal::Sul }
-                => TipoDaVista::Elevacao { .. },
-            TipoDaVista::Corte {
-                escopo: EscopoDaVista::Nivel { nivel: None },
-                de: PontoPlanta::novo(0.0, 0.0),
-                ate: PontoPlanta::novo(1.0, 0.0),
-                olhar: LadoDoOlhar::ParaEsquerda,
-            } => TipoDaVista::Corte { .. },
-            TipoDaVista::Detalhe { movel: id(1) } => TipoDaVista::Detalhe { .. },
-        ],
-    );
+    let tipos_vista_v5: Vec<TipoDaVista> = variantes![TipoDaVista:
+        TipoDaVista::Planta { escopo: EscopoDaVista::Nivel { nivel: None } }
+            => TipoDaVista::Planta { .. },
+        TipoDaVista::Elevacao { parede: id(1), olhando_para: DirecaoCardeal::Sul }
+            => TipoDaVista::Elevacao { .. },
+        TipoDaVista::Corte {
+            escopo: EscopoDaVista::Nivel { nivel: None },
+            de: PontoPlanta::novo(0.0, 0.0),
+            ate: PontoPlanta::novo(1.0, 0.0),
+            olhar: LadoDoOlhar::ParaEsquerda,
+        } => TipoDaVista::Corte { .. },
+        TipoDaVista::Detalhe { movel: id(1) } => TipoDaVista::Detalhe { .. },
+        TipoDaVista::Fachada { olhando_para: DirecaoCardeal::Norte } => TipoDaVista::Fachada { .. },
+        TipoDaVista::Cobertura => TipoDaVista::Cobertura,
+        TipoDaVista::Situacao => TipoDaVista::Situacao,
+    ]
+    .into_iter()
+    .filter(|v| {
+        !matches!(
+            v,
+            TipoDaVista::Fachada { .. } | TipoDaVista::Cobertura | TipoDaVista::Situacao
+        )
+    })
+    .collect();
+    conferir(&a, &mut falta, &["vistas.tipo"], tipos_vista_v5);
     conferir(
         &a,
         &mut falta,
@@ -1339,6 +1346,11 @@ fn toda_variante_dos_tipos_novos_faz_ida_e_volta() {
             olhar: LadoDoOlhar::ParaDireita,
         },
         TipoDaVista::Detalhe { movel: id(4) },
+        TipoDaVista::Fachada {
+            olhando_para: DirecaoCardeal::Leste,
+        },
+        TipoDaVista::Cobertura,
+        TipoDaVista::Situacao,
     ] {
         let json = volta(t);
         let esperado = match t {
@@ -1346,6 +1358,9 @@ fn toda_variante_dos_tipos_novos_faz_ida_e_volta() {
             TipoDaVista::Elevacao { .. } => "elevacao",
             TipoDaVista::Corte { .. } => "corte",
             TipoDaVista::Detalhe { .. } => "detalhe",
+            TipoDaVista::Fachada { .. } => "fachada",
+            TipoDaVista::Cobertura => "cobertura",
+            TipoDaVista::Situacao => "situacao",
         };
         assert_eq!(json["tipo"], esperado);
     }

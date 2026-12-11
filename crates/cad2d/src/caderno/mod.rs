@@ -1,0 +1,1556 @@
+//! Caderno de arquitetura automático (D7).
+//!
+//! Monta automaticamente o conjunto completo de vistas (plantas por pavimento, cortes AA/BB,
+//! fachadas N/S/L/O, cobertura e situação), cotagem arquitetônica em três linhas externas
+//! (8, 16 e 24 mm de papel), rótulos sem sobreposição, quadros em `AX-QUADRO` (áreas,
+//! esquadrias e acabamentos), pranchas paginadas e verificação de pendências para exportação.
+//!
+//! Todas as rotinas geométricas e de planejamento são **puras e determinísticas**: a mesma
+//! entrada produz sempre o mesmo plano e o mesmo desenho, sem relógio nem sorteio.
+
+use std::collections::{BTreeMap, HashMap};
+use std::path::{Path, PathBuf};
+
+use modelo::{
+    COR_POR_CAMADA, Camada, Carimbo, Cota, DefinicaoDeVista, DirecaoCardeal, Documento2D,
+    ESPESSURA_POR_CAMADA, Entidade2D, EscalaDaVista, EscopoDaVista, Folha, Forma2D,
+    FormatoDaPrancha, Id, IdQualquer, Janela, LadoDoOlhar, Linha, MargensDaPrancha, Nivel,
+    Polilinha, PontoPlanta, Prancha, Projeto, Propriedades, Texto, TipoAbertura, TipoCota,
+    TipoDaVista, Uuid, Vetor3D,
+};
+use serde::{Deserialize, Serialize};
+
+use crate::penas::tabelas_prontas;
+use crate::prancha::{
+    CacheDeVistas, ExibicaoDaPrancha, IdentidadeDoProjeto, OpcoesDaPrancha, VersaoDoModelo,
+    montar_prancha,
+};
+use crate::saida::pdf::{ErroDoPdf, OpcoesDoPdf, PaginaDoPdf, SaidaDoPdf, gerar_pdf};
+use crate::vistas::camadas;
+
+/// Etiqueta que identifica itens criados pelo gerador automático do caderno.
+pub const ETIQUETA_GERADO: &str = "gerado pelo caderno";
+/// Etiqueta que marca pranchas ou vistas modificadas manualmente pelo usuário (preservadas na
+/// regeneração).
+pub const ETIQUETA_EDITADO: &str = "editado";
+/// Texto carimbado na prancha/rascunho quando há pendências em aberto.
+pub const CARIMBO_PENDENCIA: &str = "CONFERIR";
+
+/// Nome da chave no `Carimbo::campos` que registra a origem da prancha.
+pub const CAMPO_ORIGEM_CADERNO: &str = "ORIGEM_CADERNO";
+
+/// Distâncias das três linhas externas de cotagem arquitetônica, em mm de papel.
+pub const AFASTAMENTOS_COTAS_PAPEL_MM: [f64; 3] = [8.0, 16.0, 24.0];
+
+/// Passo de deslocamento anti-colisão de rótulos, em mm de papel.
+pub const PASSO_ROTULO_PAPEL_MM: f64 = 2.0;
+
+/// Número máximo de passos anti-colisão antes de recorrer à linha de chamada com seta.
+pub const MAX_PASSOS_ROTULO: usize = 10;
+
+// ---------------------------------------------------------------------------------------
+// Opções e persistência (`<config>/AxiordosArq/caderno.json`)
+// ---------------------------------------------------------------------------------------
+
+/// Preferências de geração do caderno de arquitetura, salvas em
+/// `<config>/AxiordosArq/caderno.json`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct OpcoesDoCaderno {
+    pub formato: FormatoDaPrancha,
+    pub escala_planta: u32,
+    pub escala_corte: u32,
+    pub escala_fachada: u32,
+    pub escala_cobertura: u32,
+    pub escala_situacao: u32,
+    pub incluir_fachadas: bool,
+    pub incluir_cobertura: bool,
+    pub incluir_situacao: bool,
+    pub incluir_quadros: bool,
+    pub modo_rascunho: bool,
+}
+
+impl Default for OpcoesDoCaderno {
+    fn default() -> Self {
+        OpcoesDoCaderno {
+            formato: FormatoDaPrancha::A3_PAISAGEM,
+            escala_planta: 50,
+            escala_corte: 50,
+            escala_fachada: 50,
+            escala_cobertura: 100,
+            escala_situacao: 200,
+            incluir_fachadas: true,
+            incluir_cobertura: true,
+            incluir_situacao: true,
+            incluir_quadros: true,
+            modo_rascunho: false,
+        }
+    }
+}
+
+/// Caminho padrão do arquivo de opções do caderno dentro do diretório de configuração do usuário.
+pub fn caminho_padrao(dir_config: &Path) -> PathBuf {
+    dir_config.join("AxiordosArq").join("caderno.json")
+}
+
+/// Carrega as opções do caderno a partir de um arquivo JSON. Se o arquivo não existir, devolve
+/// [`OpcoesDoCaderno::default()`].
+pub fn carregar_opcoes(caminho: &Path) -> Result<OpcoesDoCaderno, String> {
+    if !caminho.exists() {
+        return Ok(OpcoesDoCaderno::default());
+    }
+    let texto = std::fs::read_to_string(caminho)
+        .map_err(|e| format!("Não foi possível ler opções do caderno: {e}"))?;
+    serde_json::from_str(&texto).map_err(|e| format!("JSON inválido em opções do caderno: {e}"))
+}
+
+/// Salva as opções do caderno em formato JSON legível, criando os diretórios pais se necessário.
+pub fn salvar_opcoes(caminho: &Path, opcoes: &OpcoesDoCaderno) -> Result<(), String> {
+    if let Some(pai) = caminho.parent() {
+        std::fs::create_dir_all(pai)
+            .map_err(|e| format!("Não foi possível criar pasta de configuração: {e}"))?;
+    }
+    let json = serde_json::to_string_pretty(opcoes)
+        .map_err(|e| format!("Falha ao serializar opções do caderno: {e}"))?;
+    std::fs::write(caminho, json)
+        .map_err(|e| format!("Não foi possível gravar opções do caderno: {e}"))
+}
+
+// ---------------------------------------------------------------------------------------
+// Pendências e bloqueio do PDF final
+// ---------------------------------------------------------------------------------------
+
+/// Classificação de uma pendência do caderno.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TipoDePendencia {
+    /// Valor preenchido a partir de padrão do perfil do escritório, ainda não confirmado.
+    ValorDoPerfil,
+    /// Campo obrigatório em branco ou `None` (ex.: caimento de água, altura de ponto, acabamento).
+    CampoVazio,
+    /// Item importado ou gerado marcado como dúvida / não conferido pelo usuário.
+    ItemNaoConferido,
+}
+
+/// Uma pendência aberta no projeto que impede a emissão do PDF final (mas permite rascunho com
+/// carimbo `"CONFERIR"`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Pendencia {
+    pub tipo: TipoDePendencia,
+    pub objeto: Option<IdQualquer>,
+    pub campo: String,
+    pub descricao: String,
+}
+
+/// Percorre o projeto e devolve a lista determinística de pendências em aberto.
+pub fn pendencias(projeto: &Projeto) -> Vec<Pendencia> {
+    let mut lista = Vec::new();
+
+    // Mapa de etiquetas especiais (valor do perfil / dúvida / a conferir).
+    let mut et_perfil = Vec::new();
+    let mut et_conferir = Vec::new();
+    for (id, et) in projeto.etiquetas().iter() {
+        let nome = et.nome.trim().to_ascii_lowercase();
+        if nome.contains("perfil") {
+            et_perfil.push(id);
+        } else if nome.contains("conferir") || nome.contains("duvida") || nome.contains("dúvida") {
+            et_conferir.push(id);
+        }
+    }
+
+    // 1. Coberturas: águas sem caimento definido.
+    let mut coberturas: Vec<_> = projeto.coberturas().iter().collect();
+    coberturas.sort_by_key(|(id, _)| *id);
+    for (id, cob) in coberturas {
+        for (i, agua) in cob.aguas.iter().enumerate() {
+            if agua.caimento.is_none() {
+                lista.push(Pendencia {
+                    tipo: TipoDePendencia::CampoVazio,
+                    objeto: Some(IdQualquer::de(id)),
+                    campo: format!("aguas[{i}].caimento"),
+                    descricao: format!(
+                        "Cobertura: água {} está sem caimento definido (A DEFINIR).",
+                        i + 1
+                    ),
+                });
+            }
+        }
+        if cob.etiquetas.iter().any(|e| et_perfil.contains(e)) {
+            lista.push(Pendencia {
+                tipo: TipoDePendencia::ValorDoPerfil,
+                objeto: Some(IdQualquer::de(id)),
+                campo: "cobertura".to_owned(),
+                descricao: "Cobertura usa valores padrão do perfil e precisa de confirmação."
+                    .to_owned(),
+            });
+        }
+        if cob.etiquetas.iter().any(|e| et_conferir.contains(e)) {
+            lista.push(Pendencia {
+                tipo: TipoDePendencia::ItemNaoConferido,
+                objeto: Some(IdQualquer::de(id)),
+                campo: "cobertura".to_owned(),
+                descricao: "Cobertura marcada para conferência.".to_owned(),
+            });
+        }
+    }
+
+    // 2. Pontos de instalação: altura None.
+    let mut pontos: Vec<_> = projeto.pontos().iter().collect();
+    pontos.sort_by_key(|(id, _)| *id);
+    for (id, pt) in pontos {
+        if pt.altura.is_none() {
+            lista.push(Pendencia {
+                tipo: TipoDePendencia::CampoVazio,
+                objeto: Some(IdQualquer::de(id)),
+                campo: "altura".to_owned(),
+                descricao: format!(
+                    "Ponto {:?} ({}) está sem altura definida (A DEFINIR).",
+                    pt.tipo,
+                    if pt.observacao.is_empty() {
+                        "sem observação"
+                    } else {
+                        &pt.observacao
+                    }
+                ),
+            });
+        }
+        if pt.etiquetas.iter().any(|e| et_perfil.contains(e)) {
+            lista.push(Pendencia {
+                tipo: TipoDePendencia::ValorDoPerfil,
+                objeto: Some(IdQualquer::de(id)),
+                campo: "ponto".to_owned(),
+                descricao: "Ponto usa valor padrão do perfil.".to_owned(),
+            });
+        }
+        if pt.etiquetas.iter().any(|e| et_conferir.contains(e)) {
+            lista.push(Pendencia {
+                tipo: TipoDePendencia::ItemNaoConferido,
+                objeto: Some(IdQualquer::de(id)),
+                campo: "ponto".to_owned(),
+                descricao: "Ponto marcado para conferência.".to_owned(),
+            });
+        }
+    }
+
+    // 3. Pisos e forros sem acabamento descrito.
+    let mut pisos: Vec<_> = projeto.pisos().iter().collect();
+    pisos.sort_by_key(|(id, _)| *id);
+    for (id, piso) in pisos {
+        if piso.acabamento.trim().is_empty() {
+            lista.push(Pendencia {
+                tipo: TipoDePendencia::CampoVazio,
+                objeto: Some(IdQualquer::de(id)),
+                campo: "acabamento".to_owned(),
+                descricao: "Piso está sem descrição de acabamento (A DEFINIR).".to_owned(),
+            });
+        }
+    }
+    let mut forros: Vec<_> = projeto.forros().iter().collect();
+    forros.sort_by_key(|(id, _)| *id);
+    for (id, forro) in forros {
+        if forro.acabamento.trim().is_empty() {
+            lista.push(Pendencia {
+                tipo: TipoDePendencia::CampoVazio,
+                objeto: Some(IdQualquer::de(id)),
+                campo: "acabamento".to_owned(),
+                descricao: "Forro está sem descrição de acabamento (A DEFINIR).".to_owned(),
+            });
+        }
+    }
+
+    // 4. Paredes / aberturas / cômodos marcados com etiqueta de perfil ou conferência.
+    for (id, p) in projeto.paredes().iter() {
+        if p.etiquetas.iter().any(|e| et_perfil.contains(e)) {
+            lista.push(Pendencia {
+                tipo: TipoDePendencia::ValorDoPerfil,
+                objeto: Some(IdQualquer::de(id)),
+                campo: "parede".to_owned(),
+                descricao: "Parede com dimensão vinda do perfil do escritório.".to_owned(),
+            });
+        }
+        if p.etiquetas.iter().any(|e| et_conferir.contains(e)) {
+            lista.push(Pendencia {
+                tipo: TipoDePendencia::ItemNaoConferido,
+                objeto: Some(IdQualquer::de(id)),
+                campo: "parede".to_owned(),
+                descricao: "Parede marcada como dúvida / a conferir.".to_owned(),
+            });
+        }
+    }
+    for (id, ab) in projeto.aberturas().iter() {
+        if ab.etiquetas.iter().any(|e| et_perfil.contains(e)) {
+            lista.push(Pendencia {
+                tipo: TipoDePendencia::ValorDoPerfil,
+                objeto: Some(IdQualquer::de(id)),
+                campo: "abertura".to_owned(),
+                descricao: "Abertura com medida vinda do perfil do escritório.".to_owned(),
+            });
+        }
+        if ab.etiquetas.iter().any(|e| et_conferir.contains(e)) {
+            lista.push(Pendencia {
+                tipo: TipoDePendencia::ItemNaoConferido,
+                objeto: Some(IdQualquer::de(id)),
+                campo: "abertura".to_owned(),
+                descricao: "Abertura marcada como dúvida / a conferir.".to_owned(),
+            });
+        }
+    }
+
+    lista.sort_by(|a, b| {
+        a.tipo
+            .cmp(&b.tipo)
+            .then_with(|| a.campo.cmp(&b.campo))
+            .then_with(|| a.descricao.cmp(&b.descricao))
+            .then_with(|| a.objeto.map(|o| o.id).cmp(&b.objeto.map(|o| o.id)))
+    });
+    lista
+}
+
+/// Verifica se o projeto pode emitir o **PDF final** (sem pendências abertas).
+pub fn pode_exportar_pdf_final(projeto: &Projeto) -> Result<(), Vec<Pendencia>> {
+    let p = pendencias(projeto);
+    if p.is_empty() { Ok(()) } else { Err(p) }
+}
+
+/// Erro ao exportar o PDF do caderno.
+#[derive(Debug)]
+pub enum ErroExportacaoCaderno {
+    /// Exportação final recusada porque existem pendências não resolvidas.
+    PendenciasEmAberto(Vec<Pendencia>),
+    /// Nenhuma prancha válida informada.
+    SemPranchas,
+    /// Erro interno do gerador de PDF.
+    Pdf(ErroDoPdf),
+}
+
+/// Exporta o caderno em PDF vetorial.
+///
+/// - Se `rascunho == false` (PDF final) e houver pendências em aberto, devolve
+///   `Err(ErroExportacaoCaderno::PendenciasEmAberto(_))`.
+/// - Se `rascunho == true`, nunca bloqueia: exporta normalmente (as pranchas geradas com
+///   pendências já carregam o carimbo `"CONFERIR"`).
+pub fn exportar_pdf_caderno(
+    projeto: &Projeto,
+    pranchas: &[Id<Prancha>],
+    opcoes_prancha: &OpcoesDaPrancha,
+    opcoes_pdf: &OpcoesDoPdf,
+    rascunho: bool,
+) -> Result<SaidaDoPdf, ErroExportacaoCaderno> {
+    if !rascunho {
+        let pends = pendencias(projeto);
+        if !pends.is_empty() {
+            return Err(ErroExportacaoCaderno::PendenciasEmAberto(pends));
+        }
+    }
+    if pranchas.is_empty() {
+        return Err(ErroExportacaoCaderno::SemPranchas);
+    }
+
+    let mut cache = CacheDeVistas::novo();
+    let id_proj = IdentidadeDoProjeto::de_numero(1);
+    let versao = VersaoDoModelo {
+        projeto: id_proj,
+        numero: 1,
+    };
+    let mut montadas: Vec<ExibicaoDaPrancha> = Vec::with_capacity(pranchas.len());
+    for &id_pr in pranchas {
+        if let Ok(ex) = montar_prancha(projeto, id_pr, versao, &mut cache, opcoes_prancha) {
+            montadas.push(ex);
+        }
+    }
+    if montadas.is_empty() {
+        return Err(ErroExportacaoCaderno::SemPranchas);
+    }
+
+    let tabela = tabelas_prontas().into_iter().next().expect("tabela ABNT");
+    let paginas: Vec<PaginaDoPdf<'_>> = montadas
+        .iter()
+        .map(|ex| PaginaDoPdf {
+            prancha: ex,
+            tabela: &tabela,
+        })
+        .collect();
+    gerar_pdf(&paginas, opcoes_pdf).map_err(ErroExportacaoCaderno::Pdf)
+}
+
+// ---------------------------------------------------------------------------------------
+// Anti-colisão de rótulos (passos de 2 mm de papel até 10 passos; senão chamada com seta)
+// ---------------------------------------------------------------------------------------
+
+/// Rótulo candidato ao posicionamento sem sobreposição.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RotuloCandidato {
+    pub ancora: (f64, f64),
+    pub texto: String,
+    pub altura_modelo: f64,
+}
+
+/// Rótulo já posicionado sem colidir com os demais.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RotuloPosicionado {
+    pub texto: String,
+    pub posicao: (f64, f64),
+    pub altura_modelo: f64,
+    /// Se `Some`, linha de chamada `(ancora, ponto_no_rotulo)` usada quando 10 passos não bastam.
+    pub chamada: Option<((f64, f64), (f64, f64))>,
+}
+
+/// Caixa envolvente `[xmin, ymin, xmax, ymax]` de um texto centrado em `pos`.
+fn caixa_texto(pos: (f64, f64), texto: &str, altura: f64, folga: f64) -> [f64; 4] {
+    let chars = texto.chars().count().max(1) as f64;
+    let meia_l = (chars * altura * 0.62) * 0.5 + folga;
+    let meia_a = (altura * 1.25) * 0.5 + folga;
+    [
+        pos.0 - meia_l,
+        pos.1 - meia_a,
+        pos.0 + meia_l,
+        pos.1 + meia_a,
+    ]
+}
+
+fn caixas_sobrepoem(a: [f64; 4], b: [f64; 4]) -> bool {
+    a[0] < b[2] && a[2] > b[0] && a[1] < b[3] && a[3] > b[1]
+}
+
+/// Posiciona `candidatos` sem sobreposição: tenta a âncora e depois deslocamentos em passos de
+/// `2 mm` de papel (`PASSO_ROTULO_PAPEL_MM * escala`) até `10` passos em 8 direções; se todas
+/// colidirem, desloca para fora do aglomerado com linha de chamada (`chamada = Some(...)`).
+pub fn posicionar_rotulos_sem_sobreposicao(
+    candidatos: &[RotuloCandidato],
+    escala: f64,
+) -> Vec<RotuloPosicionado> {
+    let esc = if escala.is_finite() && escala > 0.0 {
+        escala
+    } else {
+        50.0
+    };
+    let passo = PASSO_ROTULO_PAPEL_MM * esc;
+    let folga = 0.5 * esc;
+    let direcoes: [(f64, f64); 8] = [
+        (0.0, 1.0),
+        (0.0, -1.0),
+        (1.0, 0.0),
+        (-1.0, 0.0),
+        (0.70710678, 0.70710678),
+        (-0.70710678, 0.70710678),
+        (0.70710678, -0.70710678),
+        (-0.70710678, -0.70710678),
+    ];
+
+    let mut ocupadas: Vec<[f64; 4]> = Vec::with_capacity(candidatos.len());
+    let mut saida: Vec<RotuloPosicionado> = Vec::with_capacity(candidatos.len());
+
+    for cand in candidatos {
+        let mut escolhido: Option<((f64, f64), [f64; 4], bool)> = None;
+
+        // Passo 0: âncora original.
+        let cx0 = caixa_texto(cand.ancora, &cand.texto, cand.altura_modelo, folga);
+        if !ocupadas.iter().any(|&o| caixas_sobrepoem(cx0, o)) {
+            escolhido = Some((cand.ancora, cx0, false));
+        }
+
+        // Passos 1..=10 em espiral determinística (2 mm de papel por passo).
+        if escolhido.is_none() {
+            'busca: for k in 1..=MAX_PASSOS_ROTULO {
+                let r = (k as f64) * passo;
+                for &(dx, dy) in &direcoes {
+                    let pos = (cand.ancora.0 + dx * r, cand.ancora.1 + dy * r);
+                    let cx = caixa_texto(pos, &cand.texto, cand.altura_modelo, folga);
+                    if !ocupadas.iter().any(|&o| caixas_sobrepoem(cx, o)) {
+                        escolhido = Some((pos, cx, false));
+                        break 'busca;
+                    }
+                }
+            }
+        }
+
+        // Fallback: fora das caixas ocupadas com linha de chamada.
+        let (pos, cx, com_chamada) = match escolhido {
+            Some(ok) => ok,
+            None => {
+                let ymax = ocupadas.iter().map(|c| c[3]).fold(cand.ancora.1, f64::max);
+                let mut pos = (
+                    cand.ancora.0 + passo * 2.0,
+                    ymax + cand.altura_modelo * 1.5 + passo,
+                );
+                let mut cx = caixa_texto(pos, &cand.texto, cand.altura_modelo, folga);
+                while ocupadas.iter().any(|&o| caixas_sobrepoem(cx, o)) {
+                    pos.1 += cand.altura_modelo * 1.5 + passo;
+                    cx = caixa_texto(pos, &cand.texto, cand.altura_modelo, folga);
+                }
+                (pos, cx, true)
+            }
+        };
+
+        ocupadas.push(cx);
+        saida.push(RotuloPosicionado {
+            texto: cand.texto.clone(),
+            posicao: pos,
+            altura_modelo: cand.altura_modelo,
+            chamada: com_chamada.then_some((cand.ancora, pos)),
+        });
+    }
+
+    saida
+}
+
+/// Verifica se há pares de entidades `Texto` com caixas envolventes sobrepostas num documento.
+/// Devolve os pares de índices `(i, j)` que colidem (vazio = nenhuma sobreposição).
+pub fn verificar_sobreposicao_textos(doc: &Documento2D) -> Vec<(usize, usize)> {
+    let mut caixas: Vec<(usize, [f64; 4])> = Vec::new();
+    for (idx, ent) in doc.modelo.iter().enumerate() {
+        if let Forma2D::Texto(t) = &ent.forma {
+            let cx = caixa_texto((t.posicao.x, t.posicao.y), &t.valor, t.altura, 0.0);
+            caixas.push((idx, cx));
+        }
+    }
+    let mut colisoes = Vec::new();
+    for i in 0..caixas.len() {
+        for j in (i + 1)..caixas.len() {
+            if caixas_sobrepoem(caixas[i].1, caixas[j].1) {
+                colisoes.push((caixas[i].0, caixas[j].0));
+            }
+        }
+    }
+    colisoes
+}
+
+// ---------------------------------------------------------------------------------------
+// Cotagem arquitetônica (3 linhas externas a 8, 16, 24 mm + internas + nível de cômodo)
+// ---------------------------------------------------------------------------------------
+
+fn nova_entidade(seed: u128, camada: &str, forma: Forma2D) -> Entidade2D {
+    Entidade2D {
+        id: Id::de_uuid(Uuid::from_u128(seed)),
+        comuns: Propriedades {
+            camada: camada.to_owned(),
+            cor: COR_POR_CAMADA,
+            espessura: ESPESSURA_POR_CAMADA,
+            ..Propriedades::default()
+        },
+        forma,
+    }
+}
+
+fn cota_arq(a: (f64, f64), b: (f64, f64), linha: (f64, f64), vertical: bool) -> Forma2D {
+    Forma2D::Cota(Cota {
+        tipo: TipoCota::Linear,
+        rotacao: if vertical { 90.0 } else { 0.0 },
+        ponto13: Vetor3D::novo(a.0, a.1, 0.0),
+        ponto14: Vetor3D::novo(b.0, b.1, 0.0),
+        ponto_definicao: Vetor3D::novo(linha.0, linha.1, 0.0),
+        estilo: crate::vistas::ESTILO_DE_COTA.to_owned(),
+        desatualizada: true,
+        ..Cota::default()
+    })
+}
+
+/// Gera as entidades complementares de cotagem arquitetônica para a planta de um nível:
+/// - 3 linhas externas de cota a `8`, `16` e `24 mm` de papel (vãos, trechos/cômodos, total);
+/// - 1 cota interna de largura e 1 de comprimento por cômodo;
+/// - símbolo de nível e rótulo sem sobreposição para cada cômodo.
+pub fn cotar_planta_arquitetura(
+    projeto: &Projeto,
+    nivel: Option<Id<Nivel>>,
+    escala: f64,
+) -> Documento2D {
+    let mut doc = Documento2D::novo();
+    doc.unidade = 4;
+    let esc = if escala.is_finite() && escala > 0.0 {
+        escala
+    } else {
+        50.0
+    };
+    let mut seq: u128 = 0xC07A_0000_0001;
+    let mut prox_id = || {
+        let s = seq;
+        seq += 1;
+        s
+    };
+
+    // Paredes do nível.
+    let mut xmin = f64::INFINITY;
+    let mut xmax = f64::NEG_INFINITY;
+    let mut ymin = f64::INFINITY;
+    let mut ymax = f64::NEG_INFINITY;
+    let mut xs_vert: Vec<f64> = Vec::new();
+    let mut ys_horiz: Vec<f64> = Vec::new();
+
+    for (_, p) in projeto.paredes().iter() {
+        let niv = projeto.obter(p.ambiente).and_then(|a| a.nivel);
+        if niv != nivel {
+            continue;
+        }
+        xmin = xmin.min(p.inicio.x).min(p.fim.x);
+        xmax = xmax.max(p.inicio.x).max(p.fim.x);
+        ymin = ymin.min(p.inicio.y).min(p.fim.y);
+        ymax = ymax.max(p.inicio.y).max(p.fim.y);
+        xs_vert.push(p.inicio.x);
+        xs_vert.push(p.fim.x);
+        ys_horiz.push(p.inicio.y);
+        ys_horiz.push(p.fim.y);
+    }
+
+    if xmin.is_finite() && xmax > xmin + 1.0 && ymin.is_finite() && ymax > ymin + 1.0 {
+        let dedup = |v: &mut Vec<f64>| {
+            v.sort_by(|a, b| a.total_cmp(b));
+            let mut out: Vec<f64> = Vec::new();
+            for x in v.drain(..) {
+                if out.last().is_none_or(|&prev| (x - prev).abs() > 50.0) {
+                    out.push(x);
+                }
+            }
+            *v = out;
+        };
+        dedup(&mut xs_vert);
+        dedup(&mut ys_horiz);
+
+        let d1 = AFASTAMENTOS_COTAS_PAPEL_MM[0] * esc;
+        let d2 = AFASTAMENTOS_COTAS_PAPEL_MM[1] * esc;
+        let d3 = AFASTAMENTOS_COTAS_PAPEL_MM[2] * esc;
+
+        // Linha 1 (8 mm): segmentos intermediários X e Y.
+        for par in xs_vert.windows(2) {
+            doc.modelo.push(nova_entidade(
+                prox_id(),
+                camadas::COTA,
+                cota_arq((par[0], ymin), (par[1], ymin), (par[0], ymin - d1), false),
+            ));
+        }
+        for par in ys_horiz.windows(2) {
+            doc.modelo.push(nova_entidade(
+                prox_id(),
+                camadas::COTA,
+                cota_arq((xmax, par[0]), (xmax, par[1]), (xmax + d1, par[0]), true),
+            ));
+        }
+
+        // Linha 2 (16 mm): vãos/eixos agrupados (extremidade ao ponto médio ou total).
+        if xs_vert.len() >= 3 {
+            let mid = xs_vert[xs_vert.len() / 2];
+            doc.modelo.push(nova_entidade(
+                prox_id(),
+                camadas::COTA,
+                cota_arq((xmin, ymin), (mid, ymin), (xmin, ymin - d2), false),
+            ));
+            doc.modelo.push(nova_entidade(
+                prox_id(),
+                camadas::COTA,
+                cota_arq((mid, ymin), (xmax, ymin), (mid, ymin - d2), false),
+            ));
+        }
+        if ys_horiz.len() >= 3 {
+            let mid = ys_horiz[ys_horiz.len() / 2];
+            doc.modelo.push(nova_entidade(
+                prox_id(),
+                camadas::COTA,
+                cota_arq((xmax, ymin), (xmax, mid), (xmax + d2, ymin), true),
+            ));
+            doc.modelo.push(nova_entidade(
+                prox_id(),
+                camadas::COTA,
+                cota_arq((xmax, mid), (xmax, ymax), (xmax + d2, mid), true),
+            ));
+        }
+
+        // Linha 3 (24 mm): totais externos.
+        doc.modelo.push(nova_entidade(
+            prox_id(),
+            camadas::COTA,
+            cota_arq((xmin, ymin), (xmax, ymin), (xmin, ymin - d3), false),
+        ));
+        doc.modelo.push(nova_entidade(
+            prox_id(),
+            camadas::COTA,
+            cota_arq((xmax, ymin), (xmax, ymax), (xmax + d3, ymin), true),
+        ));
+    }
+
+    // Cotas internas (L x C uma vez por cômodo) + símbolo de nível + rótulos sem colisão.
+    let elev_mm = nivel
+        .and_then(|id| projeto.obter(id))
+        .map_or(0.0, |n| n.elevacao);
+    let elev_m = elev_mm / 1000.0;
+    let txt_nivel = if elev_m.abs() < 0.0005 {
+        "±0,00".to_owned()
+    } else {
+        format!("{:+.2}", elev_m).replace('.', ",")
+    };
+
+    let mut comodos: Vec<_> = projeto
+        .comodos()
+        .iter()
+        .filter(|(_, c)| Some(c.nivel) == nivel)
+        .collect();
+    comodos.sort_by_key(|(id, _)| *id);
+
+    let mut candidatos: Vec<RotuloCandidato> = Vec::new();
+    let alt_txt = 2.2 * esc;
+
+    for (_, comodo) in &comodos {
+        if comodo.contorno.len() < 3 {
+            continue;
+        }
+        let mut cxmin = f64::INFINITY;
+        let mut cxmax = f64::NEG_INFINITY;
+        let mut cymin = f64::INFINITY;
+        let mut cymax = f64::NEG_INFINITY;
+        for p in &comodo.contorno {
+            cxmin = cxmin.min(p.x);
+            cxmax = cxmax.max(p.x);
+            cymin = cymin.min(p.y);
+            cymax = cymax.max(p.y);
+        }
+        let cx = (cxmin + cxmax) * 0.5;
+        let cy = (cymin + cymax) * 0.5;
+        let larg = cxmax - cxmin;
+        let comp = cymax - cymin;
+
+        // Cota interna largura e comprimento (uma vez cada).
+        if larg > 100.0 && comp > 100.0 {
+            doc.modelo.push(nova_entidade(
+                prox_id(),
+                camadas::COTA,
+                cota_arq((cxmin, cy), (cxmax, cy), (cxmin, cy - 3.0 * esc), false),
+            ));
+            doc.modelo.push(nova_entidade(
+                prox_id(),
+                camadas::COTA,
+                cota_arq((cx, cymin), (cx, cymax), (cx + 3.0 * esc, cymin), true),
+            ));
+        }
+
+        // Símbolo de nível (cruz dentro de losango/círculo simplificado).
+        let r = 1.5 * esc;
+        let sy = cy - 4.0 * esc;
+        doc.modelo.push(nova_entidade(
+            prox_id(),
+            camadas::TEXTO,
+            Forma2D::Linha(Linha {
+                inicio: Vetor3D::novo(cx - r, sy, 0.0),
+                fim: Vetor3D::novo(cx + r, sy, 0.0),
+            }),
+        ));
+        doc.modelo.push(nova_entidade(
+            prox_id(),
+            camadas::TEXTO,
+            Forma2D::Linha(Linha {
+                inicio: Vetor3D::novo(cx, sy - r, 0.0),
+                fim: Vetor3D::novo(cx, sy + r, 0.0),
+            }),
+        ));
+
+        let rotulo = format!(
+            "{} ({:.2} m² | N.A. {})",
+            comodo.nome,
+            comodo.area_m2(),
+            txt_nivel
+        )
+        .replace('.', ",");
+        candidatos.push(RotuloCandidato {
+            ancora: (cx, cy + 2.0 * esc),
+            texto: rotulo,
+            altura_modelo: alt_txt,
+        });
+    }
+
+    // Posiciona todos os rótulos sem sobreposição.
+    let posicionados = posicionar_rotulos_sem_sobreposicao(&candidatos, esc);
+    for rp in posicionados {
+        let p = Vetor3D::novo(rp.posicao.0, rp.posicao.1, 0.0);
+        doc.modelo.push(nova_entidade(
+            prox_id(),
+            camadas::TEXTO,
+            Forma2D::Texto(Texto {
+                posicao: p,
+                ponto_alinhamento: p,
+                altura: rp.altura_modelo,
+                valor: rp.texto,
+                alinhamento_h: 1,
+                alinhamento_v: 2,
+                ..Texto::default()
+            }),
+        ));
+        if let Some((a, b)) = rp.chamada {
+            doc.modelo.push(nova_entidade(
+                prox_id(),
+                camadas::TEXTO,
+                Forma2D::Linha(Linha {
+                    inicio: Vetor3D::novo(a.0, a.1, 0.0),
+                    fim: Vetor3D::novo(b.0, b.1, 0.0),
+                }),
+            ));
+        }
+    }
+
+    doc
+}
+
+// ---------------------------------------------------------------------------------------
+// Quadros na camada AX-QUADRO (Áreas, Esquadrias e Acabamentos)
+// ---------------------------------------------------------------------------------------
+
+/// Desenha uma tabela genérica na camada `AX-QUADRO` (`camadas::QUADRO`) com cabeçalho e linhas.
+fn desenhar_tabela_quadro(
+    doc: &mut Documento2D,
+    seq: &mut u128,
+    titulo: &str,
+    colunas: &[(&str, f64)],
+    linhas: &[Vec<String>],
+    origem: (f64, f64),
+    escala: f64,
+) -> f64 {
+    let esc = if escala.is_finite() && escala > 0.0 {
+        escala
+    } else {
+        1.0
+    };
+    let alt_linha = 6.0 * esc;
+    let alt_txt = 2.2 * esc;
+    let larg_total: f64 = colunas.iter().map(|(_, w)| w * esc).sum();
+    let num_linhas = 2 + linhas.len(); // título + cabeçalho + dados
+    let alt_total = (num_linhas as f64) * alt_linha;
+
+    let mut prox = || {
+        let s = *seq;
+        *seq += 1;
+        s
+    };
+
+    // Contorno externo.
+    let mut pl = Polilinha {
+        fechada: true,
+        ..Polilinha::default()
+    };
+    pl.acrescentar(origem.0, origem.1, 0.0);
+    pl.acrescentar(origem.0 + larg_total, origem.1, 0.0);
+    pl.acrescentar(origem.0 + larg_total, origem.1 - alt_total, 0.0);
+    pl.acrescentar(origem.0, origem.1 - alt_total, 0.0);
+    doc.modelo.push(nova_entidade(
+        prox(),
+        camadas::QUADRO,
+        Forma2D::Polilinha(pl),
+    ));
+
+    // Linhas horizontais.
+    for r in 1..num_linhas {
+        let y = origem.1 - (r as f64) * alt_linha;
+        doc.modelo.push(nova_entidade(
+            prox(),
+            camadas::QUADRO,
+            Forma2D::Linha(Linha {
+                inicio: Vetor3D::novo(origem.0, y, 0.0),
+                fim: Vetor3D::novo(origem.0 + larg_total, y, 0.0),
+            }),
+        ));
+    }
+
+    // Linhas verticais (a partir do cabeçalho).
+    let mut x_acc = origem.0;
+    for (_, w) in colunas.iter().take(colunas.len().saturating_sub(1)) {
+        x_acc += w * esc;
+        doc.modelo.push(nova_entidade(
+            prox(),
+            camadas::QUADRO,
+            Forma2D::Linha(Linha {
+                inicio: Vetor3D::novo(x_acc, origem.1 - alt_linha, 0.0),
+                fim: Vetor3D::novo(x_acc, origem.1 - alt_total, 0.0),
+            }),
+        ));
+    }
+
+    // Título.
+    let pt_tit = Vetor3D::novo(origem.0 + larg_total * 0.5, origem.1 - alt_linha * 0.5, 0.0);
+    doc.modelo.push(nova_entidade(
+        prox(),
+        camadas::QUADRO,
+        Forma2D::Texto(Texto {
+            posicao: pt_tit,
+            ponto_alinhamento: pt_tit,
+            altura: alt_txt * 1.15,
+            valor: titulo.to_owned(),
+            alinhamento_h: 1,
+            alinhamento_v: 2,
+            ..Texto::default()
+        }),
+    ));
+
+    // Cabeçalhos de coluna.
+    let mut x = origem.0;
+    let y_cab = origem.1 - alt_linha * 1.5;
+    for (nome, w) in colunas {
+        let pt = Vetor3D::novo(x + 1.5 * esc, y_cab, 0.0);
+        doc.modelo.push(nova_entidade(
+            prox(),
+            camadas::QUADRO,
+            Forma2D::Texto(Texto {
+                posicao: pt,
+                ponto_alinhamento: pt,
+                altura: alt_txt,
+                valor: (*nome).to_owned(),
+                alinhamento_h: 0,
+                alinhamento_v: 2,
+                ..Texto::default()
+            }),
+        ));
+        x += w * esc;
+    }
+
+    // Linhas de dados.
+    for (ri, linha) in linhas.iter().enumerate() {
+        let y = origem.1 - ((ri + 2) as f64 + 0.5) * alt_linha;
+        let mut xc = origem.0;
+        for (ci, (_, w)) in colunas.iter().enumerate() {
+            let val = linha.get(ci).map_or("", String::as_str);
+            let pt = Vetor3D::novo(xc + 1.5 * esc, y, 0.0);
+            doc.modelo.push(nova_entidade(
+                prox(),
+                camadas::QUADRO,
+                Forma2D::Texto(Texto {
+                    posicao: pt,
+                    ponto_alinhamento: pt,
+                    altura: alt_txt,
+                    valor: val.to_owned(),
+                    alinhamento_h: 0,
+                    alinhamento_v: 2,
+                    ..Texto::default()
+                }),
+            ));
+            xc += w * esc;
+        }
+    }
+
+    alt_total
+}
+
+/// Gera os três quadros arquitetônicos (Áreas, Esquadrias com códigos D5 e Acabamentos com
+/// `"A DEFINIR"` nos campos ausentes) na camada `AX-QUADRO`.
+pub fn gerar_quadros_arquitetura(
+    projeto: &Projeto,
+    origem: (f64, f64),
+    escala: f64,
+) -> Documento2D {
+    let mut doc = Documento2D::novo();
+    doc.unidade = 4;
+    let mut camada = Camada::nova(camadas::QUADRO);
+    camada.cor = 7;
+    camada.espessura = 18;
+    doc.camadas.push(camada);
+
+    let mut seq: u128 = 0x0A00_0000_0001;
+    let espaco = 8.0 * escala.max(1.0);
+    let mut y_atual = origem.1;
+
+    // 1. Quadro de Áreas.
+    let mut comodos: Vec<_> = projeto.comodos().iter().collect();
+    comodos.sort_by(|(id_a, a), (id_b, b)| a.nome.cmp(&b.nome).then_with(|| id_a.cmp(id_b)));
+    let mut linhas_areas = Vec::new();
+    let mut area_total = 0.0;
+    for (_, c) in &comodos {
+        let nivel_nome = projeto.obter(c.nivel).map_or("Padrão", |n| n.nome.as_str());
+        let a = c.area_m2();
+        let per = c.perimetro() / 1000.0;
+        area_total += a;
+        linhas_areas.push(vec![
+            c.nome.clone(),
+            nivel_nome.to_owned(),
+            format!("{a:.2}").replace('.', ","),
+            format!("{per:.2}").replace('.', ","),
+        ]);
+    }
+    linhas_areas.push(vec![
+        "TOTAL".to_owned(),
+        String::new(),
+        format!("{area_total:.2}").replace('.', ","),
+        String::new(),
+    ]);
+    let h1 = desenhar_tabela_quadro(
+        &mut doc,
+        &mut seq,
+        "QUADRO DE ÁREAS",
+        &[
+            ("AMBIENTE", 42.0),
+            ("PAVIMENTO", 32.0),
+            ("ÁREA (m²)", 24.0),
+            ("PERÍM. (m)", 24.0),
+        ],
+        &linhas_areas,
+        (origem.0, y_atual),
+        escala,
+    );
+    y_atual -= h1 + espaco;
+
+    // 2. Quadro de Esquadrias (agrupadas por código D5 ou tipo+dimensões).
+    #[derive(PartialEq, Eq, PartialOrd, Ord)]
+    struct ChaveEsq {
+        codigo: String,
+        tipo: String,
+        larg_cm: i64,
+        alt_cm: i64,
+        peit_cm: i64,
+    }
+    let mut aberturas: Vec<_> = projeto.aberturas().iter().collect();
+    aberturas.sort_by_key(|(id, _)| *id);
+    let mut grupos: BTreeMap<ChaveEsq, usize> = BTreeMap::new();
+    let mut n_porta = 1usize;
+    let mut n_janela = 1usize;
+    let mut n_vao = 1usize;
+    let mut cod_por_dim: HashMap<(u8, i64, i64, i64), String> = HashMap::new();
+
+    for (_, ab) in aberturas {
+        let tipo_idx = match ab.tipo {
+            TipoAbertura::Porta => 0u8,
+            TipoAbertura::Janela => 1u8,
+            TipoAbertura::Vao => 2u8,
+        };
+        let tipo_nome = match ab.tipo {
+            TipoAbertura::Porta => "Porta",
+            TipoAbertura::Janela => "Janela",
+            TipoAbertura::Vao => "Vão",
+        };
+        let l = (ab.largura / 10.0).round() as i64;
+        let a = (ab.altura / 10.0).round() as i64;
+        let p = (ab.peitoril / 10.0).round() as i64;
+        let codigo_d5 = ab
+            .detalhe
+            .as_ref()
+            .and_then(|d| d.codigo.as_deref())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+        let codigo = if let Some(c) = codigo_d5 {
+            c
+        } else {
+            cod_por_dim
+                .entry((tipo_idx, l, a, p))
+                .or_insert_with(|| match ab.tipo {
+                    TipoAbertura::Porta => {
+                        let s = format!("P{n_porta}");
+                        n_porta += 1;
+                        s
+                    }
+                    TipoAbertura::Janela => {
+                        let s = format!("J{n_janela}");
+                        n_janela += 1;
+                        s
+                    }
+                    TipoAbertura::Vao => {
+                        let s = format!("V{n_vao}");
+                        n_vao += 1;
+                        s
+                    }
+                })
+                .clone()
+        };
+        let chave = ChaveEsq {
+            codigo,
+            tipo: tipo_nome.to_owned(),
+            larg_cm: l,
+            alt_cm: a,
+            peit_cm: p,
+        };
+        *grupos.entry(chave).or_insert(0) += 1;
+    }
+
+    let linhas_esq: Vec<Vec<String>> = grupos
+        .into_iter()
+        .map(|(k, qtd)| {
+            vec![
+                k.codigo,
+                k.tipo,
+                format!("{}x{}", k.larg_cm, k.alt_cm),
+                format!("{}", k.peit_cm),
+                format!("{qtd}"),
+            ]
+        })
+        .collect();
+    let h2 = desenhar_tabela_quadro(
+        &mut doc,
+        &mut seq,
+        "QUADRO DE ESQUADRIAS",
+        &[
+            ("CÓD.", 16.0),
+            ("TIPO", 24.0),
+            ("L x H (cm)", 32.0),
+            ("PEIT. (cm)", 26.0),
+            ("QTD.", 16.0),
+        ],
+        &linhas_esq,
+        (origem.0, y_atual),
+        escala,
+    );
+    y_atual -= h2 + espaco;
+
+    // 3. Quadro de Acabamentos ("A DEFINIR" quando ausente).
+    let mut linhas_acab = Vec::new();
+    for (id_c, c) in &comodos {
+        let piso_txt = projeto
+            .pisos()
+            .iter()
+            .find(|(_, p)| p.comodo == *id_c)
+            .map(|(_, p)| p.acabamento.trim())
+            .filter(|s| !s.is_empty())
+            .unwrap_or("A DEFINIR");
+        let forro_txt = projeto
+            .forros()
+            .iter()
+            .find(|(_, f)| f.comodo == *id_c)
+            .map(|(_, f)| f.acabamento.trim())
+            .filter(|s| !s.is_empty())
+            .unwrap_or("A DEFINIR");
+        linhas_acab.push(vec![
+            c.nome.clone(),
+            piso_txt.to_owned(),
+            forro_txt.to_owned(),
+        ]);
+    }
+    desenhar_tabela_quadro(
+        &mut doc,
+        &mut seq,
+        "QUADRO DE ACABAMENTOS",
+        &[("AMBIENTE", 40.0), ("PISO", 41.0), ("FORRO", 41.0)],
+        &linhas_acab,
+        (origem.0, y_atual),
+        escala,
+    );
+
+    doc
+}
+
+// ---------------------------------------------------------------------------------------
+// Plano do Caderno (`gerar` puro + `aplicar` em uma única transação)
+// ---------------------------------------------------------------------------------------
+
+/// Definição de uma vista planejada para entrar no caderno.
+#[derive(Clone, Debug, PartialEq)]
+pub struct VistaPlanejada {
+    pub definicao: DefinicaoDeVista,
+}
+
+/// Definição de uma prancha planejada com as janelas de vistas (por índice em `PlanoDoCaderno::vistas`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct PranchaPlanejada {
+    pub nome: String,
+    pub numero: u32,
+    pub formato: FormatoDaPrancha,
+    pub margens: MargensDaPrancha,
+    pub carimbo: Carimbo,
+    /// Índices das vistas em `PlanoDoCaderno::vistas` posicionadas nesta prancha.
+    pub vistas_indices: Vec<usize>,
+    /// Se verdadeiro, insere os quadros `AX-QUADRO` diretamente no papel desta prancha.
+    pub incluir_quadros: bool,
+}
+
+/// Plano completo gerado por [`gerar`] antes de ser aplicado ao projeto.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PlanoDoCaderno {
+    pub vistas: Vec<VistaPlanejada>,
+    pub pranchas: Vec<PranchaPlanejada>,
+    pub pendencias: Vec<Pendencia>,
+    pub tem_carimbo_conferir: bool,
+}
+
+/// Resultado de [`aplicar`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ResultadoAplicacao {
+    pub vistas_criadas: Vec<Id<DefinicaoDeVista>>,
+    pub pranchas_criadas: Vec<Id<Prancha>>,
+    pub pranchas_preservadas: Vec<Id<Prancha>>,
+    pub pendencias: Vec<Pendencia>,
+}
+
+/// Calcula o centro e o tamanho aproximado do modelo no plano XY para criar os cortes AA e BB.
+fn caixa_modelo_xy(projeto: &Projeto) -> (f64, f64, f64, f64) {
+    let mut xmin = f64::INFINITY;
+    let mut xmax = f64::NEG_INFINITY;
+    let mut ymin = f64::INFINITY;
+    let mut ymax = f64::NEG_INFINITY;
+    for (_, p) in projeto.paredes().iter() {
+        xmin = xmin.min(p.inicio.x).min(p.fim.x);
+        xmax = xmax.max(p.inicio.x).max(p.fim.x);
+        ymin = ymin.min(p.inicio.y).min(p.fim.y);
+        ymax = ymax.max(p.inicio.y).max(p.fim.y);
+    }
+    if !xmin.is_finite() {
+        (0.0, 10_000.0, 0.0, 8_000.0)
+    } else {
+        (xmin, xmax, ymin, ymax)
+    }
+}
+
+/// Gera o [`PlanoDoCaderno`] de forma pura e determinística sem alterar o projeto.
+pub fn gerar(projeto: &Projeto, opcoes: &OpcoesDoCaderno) -> PlanoDoCaderno {
+    let pends = pendencias(projeto);
+    let tem_conferir = !pends.is_empty();
+    let mut vistas: Vec<VistaPlanejada> = Vec::new();
+
+    // 1. Plantas por pavimento (em ordem de elevação).
+    let mut niveis: Vec<_> = projeto.niveis().iter().collect();
+    niveis.sort_by(|(id_a, a), (id_b, b)| {
+        a.elevacao
+            .total_cmp(&b.elevacao)
+            .then_with(|| a.ordem.cmp(&b.ordem))
+            .then_with(|| id_a.cmp(id_b))
+    });
+
+    let mut indices_plantas = Vec::new();
+    if niveis.is_empty() {
+        indices_plantas.push(vistas.len());
+        vistas.push(VistaPlanejada {
+            definicao: DefinicaoDeVista {
+                nome: "Planta Baixa".to_owned(),
+                tipo: TipoDaVista::Planta {
+                    escopo: EscopoDaVista::Nivel { nivel: None },
+                },
+                escala: EscalaDaVista::nova(opcoes.escala_planta).unwrap_or(EscalaDaVista::PADRAO),
+            },
+        });
+    } else {
+        for (id_n, n) in &niveis {
+            indices_plantas.push(vistas.len());
+            vistas.push(VistaPlanejada {
+                definicao: DefinicaoDeVista {
+                    nome: format!("Planta - {}", n.nome),
+                    tipo: TipoDaVista::Planta {
+                        escopo: EscopoDaVista::Nivel { nivel: Some(*id_n) },
+                    },
+                    escala: EscalaDaVista::nova(opcoes.escala_planta)
+                        .unwrap_or(EscalaDaVista::PADRAO),
+                },
+            });
+        }
+    }
+
+    // 2. Cortes AA (longitudinal) e BB (transversal).
+    let (xmin, xmax, ymin, ymax) = caixa_modelo_xy(projeto);
+    let xm = (xmin + xmax) * 0.5;
+    let ym = (ymin + ymax) * 0.5;
+    let nivel_corte = niveis.first().map(|(id, _)| *id);
+    let mut indices_cortes = Vec::new();
+    indices_cortes.push(vistas.len());
+    vistas.push(VistaPlanejada {
+        definicao: DefinicaoDeVista {
+            nome: "Corte AA".to_owned(),
+            tipo: TipoDaVista::Corte {
+                escopo: EscopoDaVista::Nivel { nivel: nivel_corte },
+                de: PontoPlanta::novo(xmin - 500.0, ym),
+                ate: PontoPlanta::novo(xmax + 500.0, ym),
+                olhar: LadoDoOlhar::ParaEsquerda,
+            },
+            escala: EscalaDaVista::nova(opcoes.escala_corte).unwrap_or(EscalaDaVista::PADRAO),
+        },
+    });
+    indices_cortes.push(vistas.len());
+    vistas.push(VistaPlanejada {
+        definicao: DefinicaoDeVista {
+            nome: "Corte BB".to_owned(),
+            tipo: TipoDaVista::Corte {
+                escopo: EscopoDaVista::Nivel { nivel: nivel_corte },
+                de: PontoPlanta::novo(xm, ymin - 500.0),
+                ate: PontoPlanta::novo(xm, ymax + 500.0),
+                olhar: LadoDoOlhar::ParaEsquerda,
+            },
+            escala: EscalaDaVista::nova(opcoes.escala_corte).unwrap_or(EscalaDaVista::PADRAO),
+        },
+    });
+
+    // 3. Fachadas (N, S, L, O).
+    let mut indices_fachadas = Vec::new();
+    if opcoes.incluir_fachadas {
+        for (dir, nome) in [
+            (DirecaoCardeal::Norte, "Fachada Norte"),
+            (DirecaoCardeal::Sul, "Fachada Sul"),
+            (DirecaoCardeal::Leste, "Fachada Leste"),
+            (DirecaoCardeal::Oeste, "Fachada Oeste"),
+        ] {
+            indices_fachadas.push(vistas.len());
+            vistas.push(VistaPlanejada {
+                definicao: DefinicaoDeVista {
+                    nome: nome.to_owned(),
+                    tipo: TipoDaVista::Fachada { olhando_para: dir },
+                    escala: EscalaDaVista::nova(opcoes.escala_fachada)
+                        .unwrap_or(EscalaDaVista::PADRAO),
+                },
+            });
+        }
+    }
+
+    // 4. Cobertura e Situação.
+    let mut indices_implantacao = Vec::new();
+    if opcoes.incluir_cobertura && !projeto.coberturas().is_empty() {
+        indices_implantacao.push(vistas.len());
+        vistas.push(VistaPlanejada {
+            definicao: DefinicaoDeVista {
+                nome: "Planta de Cobertura".to_owned(),
+                tipo: TipoDaVista::Cobertura,
+                escala: EscalaDaVista::nova(opcoes.escala_cobertura)
+                    .unwrap_or(EscalaDaVista::PADRAO),
+            },
+        });
+    }
+    if opcoes.incluir_situacao {
+        indices_implantacao.push(vistas.len());
+        vistas.push(VistaPlanejada {
+            definicao: DefinicaoDeVista {
+                nome: "Planta de Situação".to_owned(),
+                tipo: TipoDaVista::Situacao,
+                escala: EscalaDaVista::nova(opcoes.escala_situacao)
+                    .unwrap_or(EscalaDaVista::PADRAO),
+            },
+        });
+    }
+
+    // Monta pranchas agrupando vistas de forma limpa.
+    let margens = MargensDaPrancha::nbr_10068(&opcoes.formato);
+    let fazer_carimbo = || {
+        let mut c = Carimbo::default();
+        c.campos
+            .insert(CAMPO_ORIGEM_CADERNO.to_owned(), ETIQUETA_GERADO.to_owned());
+        if tem_conferir {
+            c.campos
+                .insert("OBSERVACOES".to_owned(), CARIMBO_PENDENCIA.to_owned());
+            c.campos
+                .insert("FASE".to_owned(), CARIMBO_PENDENCIA.to_owned());
+        } else {
+            c.campos
+                .insert("FASE".to_owned(), "Projeto Executivo".to_owned());
+        }
+        c
+    };
+
+    let mut pranchas = Vec::new();
+    let mut num = 1u32;
+
+    if !indices_plantas.is_empty() {
+        pranchas.push(PranchaPlanejada {
+            nome: "Plantas Baixas".to_owned(),
+            numero: num,
+            formato: opcoes.formato,
+            margens,
+            carimbo: fazer_carimbo(),
+            vistas_indices: indices_plantas,
+            incluir_quadros: false,
+        });
+        num += 1;
+    }
+    if !indices_cortes.is_empty() {
+        pranchas.push(PranchaPlanejada {
+            nome: "Cortes".to_owned(),
+            numero: num,
+            formato: opcoes.formato,
+            margens,
+            carimbo: fazer_carimbo(),
+            vistas_indices: indices_cortes,
+            incluir_quadros: false,
+        });
+        num += 1;
+    }
+    if !indices_fachadas.is_empty() {
+        pranchas.push(PranchaPlanejada {
+            nome: "Fachadas".to_owned(),
+            numero: num,
+            formato: opcoes.formato,
+            margens,
+            carimbo: fazer_carimbo(),
+            vistas_indices: indices_fachadas,
+            incluir_quadros: false,
+        });
+        num += 1;
+    }
+    if !indices_implantacao.is_empty() || opcoes.incluir_quadros {
+        pranchas.push(PranchaPlanejada {
+            nome: "Cobertura, Situação e Quadros".to_owned(),
+            numero: num,
+            formato: opcoes.formato,
+            margens,
+            carimbo: fazer_carimbo(),
+            vistas_indices: indices_implantacao,
+            incluir_quadros: opcoes.incluir_quadros,
+        });
+    }
+
+    PlanoDoCaderno {
+        vistas,
+        pranchas,
+        pendencias: pends,
+        tem_carimbo_conferir: tem_conferir,
+    }
+}
+
+/// Verifica se uma prancha existente pertence ao caderno automático e NÃO foi editada pelo usuário.
+fn prancha_e_automatica_nao_editada(p: &Prancha) -> bool {
+    match p.carimbo.campos.get(CAMPO_ORIGEM_CADERNO) {
+        Some(v) => v == ETIQUETA_GERADO,
+        None => false,
+    }
+}
+
+/// Marca uma prancha como editada manualmente pelo usuário, garantindo que ela será preservada
+/// intacta em futuras regenerações do caderno.
+pub fn marcar_prancha_editada(
+    projeto: &mut Projeto,
+    id_prancha: Id<Prancha>,
+) -> Result<(), String> {
+    projeto
+        .transacao("Marcar prancha como editada", |tx| {
+            tx.alterar(id_prancha, |p| {
+                p.carimbo
+                    .campos
+                    .insert(CAMPO_ORIGEM_CADERNO.to_owned(), ETIQUETA_EDITADO.to_owned());
+            })
+        })
+        .map(|_| ())
+        .map_err(|e| format!("{e}"))
+}
+
+/// Aplica o [`PlanoDoCaderno`] ao projeto em uma **única transação** (um passo de desfazer).
+///
+/// Na regeneração:
+/// - pranchas criadas anteriormente pelo caderno e não editadas são substituídas;
+/// - pranchas editadas pelo usuário (`ETIQUETA_EDITADO` ou criadas manualmente) são **preservadas**.
+pub fn aplicar(
+    projeto: &mut Projeto,
+    plano: &PlanoDoCaderno,
+) -> Result<ResultadoAplicacao, String> {
+    let (xmin, xmax, ymin, ymax) = caixa_modelo_xy(projeto);
+    let centro_modelo = ((xmin + xmax) * 0.5, (ymin + ymax) * 0.5);
+    let quadros_doc = gerar_quadros_arquitetura(projeto, (35.0, 270.0), 1.0);
+
+    let res = projeto
+        .transacao("Gerar caderno de arquitetura", |tx| {
+            // Identifica pranchas existentes: substitui automáticas não editadas, preserva editadas.
+            let existentes: Vec<(Id<Prancha>, bool, u32)> = tx
+                .projeto()
+                .pranchas()
+                .iter()
+                .map(|(id, p)| (id, prancha_e_automatica_nao_editada(p), p.numero))
+                .collect();
+
+            let mut preservadas = Vec::new();
+            let mut numeros_ocupados = std::collections::HashSet::new();
+            for (id, auto_limpa, num) in existentes {
+                if auto_limpa {
+                    tx.remover_prancha_em_cascata(id)?;
+                } else {
+                    preservadas.push(id);
+                    numeros_ocupados.insert(num);
+                }
+            }
+
+            // Insere todas as definições de vista planejadas.
+            let mut vistas_criadas = Vec::with_capacity(plano.vistas.len());
+            for vp in &plano.vistas {
+                let id_v = tx.inserir(vp.definicao.clone());
+                vistas_criadas.push(id_v);
+            }
+
+            // Insere pranchas com janelas posicionadas dentro da área útil.
+            let mut pranchas_criadas = Vec::with_capacity(plano.pranchas.len());
+            let mut prox_num = 1u32;
+            for pp in &plano.pranchas {
+                while numeros_ocupados.contains(&prox_num) {
+                    prox_num += 1;
+                }
+                let numero = prox_num;
+                numeros_ocupados.insert(numero);
+                prox_num += 1;
+
+                let prancha = Prancha {
+                    nome: pp.nome.clone(),
+                    numero,
+                    formato: pp.formato,
+                    margens: pp.margens,
+                    carimbo: pp.carimbo.clone(),
+                    tabela_de_penas: None,
+                };
+                let id_pr = tx.criar_prancha(prancha)?;
+                let id_des = tx.garantir_desenho_da_prancha(id_pr)?;
+
+                // Área útil (reservando faixa direita/inferior para o carimbo).
+                let (larg_f, alt_f) = pp.formato.dimensoes();
+                let x0 = pp.margens.esquerda + 5.0;
+                let y0 = pp.margens.inferior + 45.0;
+                let x1 = (larg_f - pp.margens.direita - 5.0).max(x0 + 50.0);
+                let y1 = (alt_f - pp.margens.superior - 5.0).max(y0 + 50.0);
+                let n_vistas = pp.vistas_indices.len();
+
+                tx.alterar(id_des, |des| {
+                    if des.documento.folhas.is_empty() {
+                        des.documento.folhas.push(Folha::nova("Folha"));
+                        des.documento.folha_ativa = Some(0);
+                    }
+                    let folha = &mut des.documento.folhas[0];
+                    let cols = if n_vistas <= 1 { 1 } else { 2 };
+                    let rows = n_vistas.div_ceil(cols).max(1);
+                    let cell_w = (x1 - x0) / (cols as f64);
+                    let cell_h = (y1 - y0) / (rows as f64);
+
+                    for (k, &v_idx) in pp.vistas_indices.iter().enumerate() {
+                        let Some(&id_v) = vistas_criadas.get(v_idx) else {
+                            continue;
+                        };
+                        let col = k % cols;
+                        let row = k / cols;
+                        let jw = (cell_w - 10.0).max(30.0);
+                        let jh = (cell_h - 18.0).max(30.0);
+                        let cx = x0 + (col as f64 + 0.5) * cell_w;
+                        let cy = y1 - (row as f64 + 0.5) * cell_h;
+                        let denom = plano
+                            .vistas
+                            .get(v_idx)
+                            .map_or(50, |v| v.definicao.escala.denominador())
+                            as f64;
+
+                        let janela = Janela {
+                            centro: Vetor3D::novo(cx, cy, 0.0),
+                            largura: jw,
+                            altura: jh,
+                            centro_vista: Vetor3D::novo(centro_modelo.0, centro_modelo.1, 0.0),
+                            alvo: Vetor3D::default(),
+                            altura_vista: jh * denom,
+                            giro: 0.0,
+                            numero: (k + 2) as i32,
+                            vista: Some(id_v),
+                            travada: false,
+                            ..Janela::default()
+                        };
+                        folha.entidades.push(Entidade2D {
+                            id: Id::novo(),
+                            comuns: Propriedades::default(),
+                            forma: Forma2D::Janela(janela),
+                        });
+                    }
+
+                    // Quadros na camada AX-QUADRO diretamente no papel da prancha.
+                    if pp.incluir_quadros {
+                        if !des
+                            .documento
+                            .camadas
+                            .iter()
+                            .any(|c| c.nome == camadas::QUADRO)
+                        {
+                            let mut cq = Camada::nova(camadas::QUADRO);
+                            cq.cor = 7;
+                            cq.espessura = 18;
+                            des.documento.camadas.push(cq);
+                        }
+                        for ent in &quadros_doc.modelo {
+                            folha.entidades.push(ent.clone());
+                        }
+                    }
+                })?;
+
+                pranchas_criadas.push(id_pr);
+            }
+
+            Ok((vistas_criadas, pranchas_criadas, preservadas))
+        })
+        .map_err(|e| format!("{e}"))?;
+
+    let (vistas_criadas, pranchas_criadas, pranchas_preservadas) = res.0;
+    Ok(ResultadoAplicacao {
+        vistas_criadas,
+        pranchas_criadas,
+        pranchas_preservadas,
+        pendencias: plano.pendencias.clone(),
+    })
+}

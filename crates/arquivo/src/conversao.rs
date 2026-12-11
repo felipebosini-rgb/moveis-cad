@@ -141,6 +141,10 @@ pub const CONVERSOES: &[Conversao] = &[
         de: 17,
         converter: de_17_para_18,
     },
+    Conversao {
+        de: 18,
+        converter: de_18_para_19,
+    },
 ];
 
 /// Uma conversão do diário de recuperação da versão `de` para `de + 1`. O diário guarda registros
@@ -263,6 +267,11 @@ pub const CONVERSOES_DE_DIARIO: &[ConversaoDeDiario] = &[
         de: 17,
         registro: de_17_para_18_registro,
         base: de_17_para_18_base,
+    },
+    ConversaoDeDiario {
+        de: 18,
+        registro: de_18_para_19_registro,
+        base: de_18_para_19_base,
     },
 ];
 
@@ -1526,6 +1535,49 @@ pub fn de_17_para_18_base(projeto: &mut Value) -> Result<(), String> {
         desenhos: Map::new(),
     };
     let resultado = de_17_para_18(&mut dados);
+    *projeto = dados.projeto;
+    resultado
+}
+
+/// 18 → 19 (D7): acrescenta `Fachada`, `Cobertura` e `Situacao` em `TipoDaVista` — projetos v18
+/// só sobem `meta.versao_formato` para 19.
+pub fn de_18_para_19(dados: &mut DadosJson) -> Result<(), String> {
+    let projeto = dados
+        .projeto
+        .as_object()
+        .ok_or_else(|| "o projeto não é um objeto JSON".to_owned())?;
+    let versao = projeto
+        .get("meta")
+        .and_then(|m| m.get("versao_formato"))
+        .and_then(|v| v.as_u64());
+    if versao != Some(18) {
+        return Err(format!(
+            "esperava projeto na versão 18 para converter para 19, mas veio {versao:?}"
+        ));
+    }
+    let meta = dados
+        .projeto
+        .as_object_mut()
+        .and_then(|p| p.get_mut("meta"))
+        .and_then(|m| m.as_object_mut())
+        .ok_or_else(|| "campo meta ausente no projeto".to_owned())?;
+    meta.insert("versao_formato".to_owned(), Value::from(19u64));
+    Ok(())
+}
+
+/// 18 → 19 sobre um registro do diário.
+pub fn de_18_para_19_registro(registro: &mut Value) -> Result<(), String> {
+    subir_versao_do_meta_no_registro(registro, 18)
+}
+
+/// 18 → 19 sobre o projeto de partida do cabeçalho do diário.
+pub fn de_18_para_19_base(projeto: &mut Value) -> Result<(), String> {
+    let mut dados = DadosJson {
+        manifesto: Value::Null,
+        projeto: std::mem::take(projeto),
+        desenhos: Map::new(),
+    };
+    let resultado = de_18_para_19(&mut dados);
     *projeto = dados.projeto;
     resultado
 }

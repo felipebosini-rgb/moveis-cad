@@ -53,6 +53,7 @@ pub mod medida;
 pub mod mouse;
 pub mod movel;
 pub mod peca;
+pub mod peso;
 pub mod planta;
 pub mod portas_na_vista;
 pub mod prancha;
@@ -89,6 +90,10 @@ pub use movel::{
 pub use peca::{
     AjusteNaLista, AjusteOrfao, CampoDaPeca, Comum, MedidasEmY, PainelDaPeca, PecaDoPainel,
     PedidoDoPainel, ResultadoDaPeca,
+};
+pub use peso::{
+    FaixaDePeso, LIMITE_INICIAL_LISTA, PesoDoBloco, PesoDoProjeto, PesoDosMoveis,
+    ResultadoReducaoTexturas, TETO_TOTAL_TRIANGULOS, peso_do_projeto,
 };
 pub use selecao::{Contexto, Item, ModoSelecao, Retangulo, Selecao};
 pub use sessao::ler_ifc;

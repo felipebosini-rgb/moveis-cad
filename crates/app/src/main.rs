@@ -54,6 +54,7 @@ mod modelos_em_l_teste;
 mod movel_ui;
 mod niveis_ui;
 mod peca_ui;
+mod peso_projeto_ui;
 mod planta_botoes;
 #[cfg(test)]
 mod planta_interacao;
@@ -177,6 +178,8 @@ struct Estado {
     /// O painel "Propriedades do móvel" da bandeja direita.
     painel_movel: movel_ui::EstadoDoPainel,
     painel_peca: peca_ui::EstadoDaPeca,
+    /// O painel "Peso do projeto" (etapa Q8a).
+    peso_projeto: peso_projeto_ui::EstadoDoPesoProjeto,
     /// O painel "Gaveteiro" (medidas de construção das gavetas e a prévia 3D).
     gaveteiro: gaveteiro_ui::EstadoDoGaveteiro,
     correr: correr_ui::EstadoDoCorrer,
@@ -512,6 +515,7 @@ fn sincronizar(app: &Janela, e: &mut Estado) {
     peca_ui::espelhar(app, e);
     gaveteiro_ui::espelhar(app, e);
     correr_ui::espelhar(app, e);
+    peso_projeto_ui::espelhar(app, e);
     arquivo_ui::espelhar(app, e);
 }
 
@@ -1272,6 +1276,7 @@ fn main() {
         },
         painel_movel: movel_ui::EstadoDoPainel::default(),
         painel_peca: peca_ui::EstadoDaPeca::default(),
+        peso_projeto: peso_projeto_ui::EstadoDoPesoProjeto::default(),
         gaveteiro: gaveteiro_ui::EstadoDoGaveteiro::default(),
         correr: correr_ui::EstadoDoCorrer::default(),
         insercao: inserir_ui::EstadoDeInsercao::default(),
@@ -1393,6 +1398,7 @@ fn main() {
     quarentena_ui::ligar(&ctx);
     ceu_ui::ligar(&ctx);
     imagem_ui::ligar(&ctx);
+    peso_projeto_ui::ligar(&ctx);
     ligar!(on_ponteiro, |app,
                          e,
                          botao,
@@ -2679,17 +2685,8 @@ fn desenhar_quadro(app: &Janela, e: &mut Estado) {
         // A geração de níveis da cena velha (se houver) segue até o fim do objeto em curso se ele
         // ainda está na cena nova, e para entre objetos.
         *versao_da_cena = versao;
-        // Uma cena acima do teto total de triângulos do desenho (8 milhões): a decoração mais pesada
-        // não é desenhada (o programa segue funcionando). O aviso é uma faixa fixa, com o nome do que ficou de
-        // fora, que dura enquanto a condição durar: não é a mensagem do rodapé, que a troca de
-        // ferramenta, a fita e as mensagens das edições apagam.
-        app.set_aviso_cena(
-            render
-                .malha_acima_do_limite()
-                .map(ToString::to_string)
-                .unwrap_or_default()
-                .into(),
-        );
+        // O aviso persistente de blocos fora do desenho por excesso fica na barra de status
+        // (`PesoProjetoUi.aviso_status`), atualizado em `peso_projeto_ui::espelhar`.
     }
     // As decorações pesadas ganham níveis de detalhe, gerados em segundo plano, **só no Realista**
     // (os outros modos não os desenham): ao entrar nele com a cena que mudou nesse meio tempo, o

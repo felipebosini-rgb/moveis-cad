@@ -1,0 +1,420 @@
+// Tela "Peso do projeto" (etapa Q8a): mostra o tamanho estimado do .axarq, o orçamento de
+// triângulos contra o teto de 8 milhões, a linha consolidada dos móveis e os blocos ordenados
+// do mais pesado para o mais leve, com ações por linha.
+
+import { Paleta, Dica, Botao, Dialogo, RotuloGrupo } from "estilo.slint";
+
+export struct LinhaPesoUi {
+    nome: string,
+    triangulos: string,
+    tamanho-mb: string,
+    textura-mb: string,
+    copias: string,
+    fora-do-desenho: bool,
+    aviso-fora: string,
+    em-quarentena: bool,
+    pode-reduzir-texturas: bool,
+}
+
+export global PesoProjetoUi {
+    in property <bool> aberta: false;
+    in property <bool> mostrar-todos: false;
+    in property <string> resumo-topo: "Projeto: cerca de 0,0 MB · 0 milhões de triângulos de 8";
+    in property <float> fracao-barra: 0.0;
+    // 0 = normal (petróleo), 1 = atenção (> 75 %, amarela), 2 = excesso (> 100 %, vermelha)
+    in property <int> faixa-cor: 0;
+    in property <string> percentual-texto: "0%";
+    in property <string> moveis-rotulo: "Móveis (0 chapas)";
+    in property <string> moveis-triangulos: "0 triângulos";
+    in property <[LinhaPesoUi]> linhas;
+    in property <int> total-blocos: 0;
+    in property <bool> tem-mais: false;
+    in property <string> texto-mostrar-todos: "Mostrar todos";
+    in property <bool> somente-leitura: false;
+    in property <string> mensagem;
+    // Barra de status: vazio quando todos os blocos aparecem; senão "N blocos não aparecem: projeto pesado demais".
+    in property <string> aviso-status;
+    // Rótulo discreto clicável na barra de status quando não há aviso de excesso.
+    in property <string> resumo-status: "Peso do projeto";
+
+    callback abrir-tela();
+    callback fechar();
+    callback alternar-mostrar-todos();
+    callback selecionar-bloco(int);
+    callback excluir-bloco(int);
+    callback reduzir-texturas(int);
+}
+
+component BotaoAcaoLinha inherits Rectangle {
+    in property <string> texto;
+    in property <bool> habilitado: true;
+    in property <bool> perigo: false;
+    in property <string> dica-desabilitado;
+    callback clicado();
+
+    preferred-width: rotulo.preferred-width + 18px;
+    min-width: self.preferred-width;
+    height: 30px;
+    border-radius: 5px;
+    border-width: 1px;
+    border-color: root.perigo && root.habilitado ? Paleta.erro-borda : Paleta.borda-forte;
+    background: (area.has-hover && root.habilitado)
+        ? (root.perigo ? Paleta.erro-fundo : Paleta.hover)
+        : Paleta.papel;
+    opacity: root.habilitado ? 1.0 : 0.48;
+    accessible-role: button;
+    accessible-label: root.texto;
+    accessible-enabled: root.habilitado;
+
+    rotulo := Text {
+        text: root.texto;
+        font-size: 12px;
+        font-weight: 500;
+        color: root.perigo && root.habilitado ? Paleta.erro-texto : Paleta.texto;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+
+    area := TouchArea {
+        mouse-cursor: root.habilitado ? MouseCursor.pointer : MouseCursor.default;
+        clicked => {
+            if (root.habilitado) {
+                root.clicado();
+            }
+        }
+        changed has-hover => {
+            if (self.has-hover && !root.habilitado && root.dica-desabilitado != "") {
+                Dica.texto = root.dica-desabilitado;
+                Dica.x = root.absolute-position.x;
+                Dica.y = root.absolute-position.y + root.height + 4px;
+                Dica.visivel = true;
+            } else if (!self.has-hover && root.dica-desabilitado != "") {
+                Dica.visivel = false;
+            }
+        }
+    }
+}
+
+component CartaoBlocoPeso inherits Rectangle {
+    in property <LinhaPesoUi> linha;
+    in property <bool> somente-leitura;
+    callback selecionar();
+    callback excluir();
+    callback reduzir-texturas();
+
+    height: root.linha.fora-do-desenho ? 78px : 58px;
+    border-radius: 6px;
+    border-width: 1px;
+    border-color: root.linha.fora-do-desenho ? Paleta.erro-borda : Paleta.linha-tabela;
+    background: root.linha.fora-do-desenho ? Paleta.erro-fundo : Paleta.papel;
+
+    VerticalLayout {
+        padding-left: 12px;
+        padding-right: 12px;
+        padding-top: 8px;
+        padding-bottom: 8px;
+        spacing: 4px;
+
+        HorizontalLayout {
+            spacing: 10px;
+            alignment: stretch;
+
+            VerticalLayout {
+                horizontal-stretch: 1;
+                spacing: 2px;
+
+                HorizontalLayout {
+                    spacing: 8px;
+                    alignment: start;
+
+                    Text {
+                        text: root.linha.nome;
+                        font-size: 14px;
+                        font-weight: 600;
+                        color: root.linha.fora-do-desenho ? Paleta.erro-texto : Paleta.texto;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
+
+                    if root.linha.em-quarentena: Rectangle {
+                        width: selo-q.preferred-width + 12px;
+                        height: 20px;
+                        border-radius: 4px;
+                        background: Paleta.ambar-fundo;
+                        border-width: 1px;
+                        border-color: Paleta.ambar-borda;
+                        selo-q := Text {
+                            text: "Em quarentena";
+                            font-size: 11px;
+                            font-weight: 600;
+                            color: Paleta.ambar-texto;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
+                    }
+                }
+
+                HorizontalLayout {
+                    spacing: 12px;
+                    alignment: start;
+
+                    Text {
+                        text: root.linha.triangulos;
+                        font-family: Paleta.mono;
+                        font-size: 12px;
+                        color: root.linha.fora-do-desenho ? Paleta.erro-texto : Paleta.texto-suave;
+                        vertical-alignment: center;
+                    }
+                    Text {
+                        text: root.linha.tamanho-mb;
+                        font-family: Paleta.mono;
+                        font-size: 12px;
+                        color: Paleta.texto-suave;
+                        vertical-alignment: center;
+                    }
+                    if root.linha.textura-mb != "": Text {
+                        text: root.linha.textura-mb;
+                        font-family: Paleta.mono;
+                        font-size: 12px;
+                        color: Paleta.rotulo;
+                        vertical-alignment: center;
+                    }
+                    Text {
+                        text: root.linha.copias;
+                        font-family: Paleta.mono;
+                        font-size: 12px;
+                        color: Paleta.rotulo;
+                        vertical-alignment: center;
+                    }
+                }
+            }
+
+            HorizontalLayout {
+                spacing: 6px;
+                alignment: end;
+
+                BotaoAcaoLinha {
+                    texto: "Selecionar no projeto";
+                    clicado => { root.selecionar(); }
+                }
+                BotaoAcaoLinha {
+                    texto: "Simplificar";
+                    habilitado: false;
+                    dica-desabilitado: "em breve";
+                }
+                BotaoAcaoLinha {
+                    texto: "Reduzir texturas";
+                    habilitado: !root.somente-leitura && root.linha.pode-reduzir-texturas;
+                    dica-desabilitado: root.somente-leitura
+                        ? "Projeto aberto só para leitura"
+                        : "Sem texturas acima do limite para reduzir";
+                    clicado => { root.reduzir-texturas(); }
+                }
+                BotaoAcaoLinha {
+                    texto: "Excluir";
+                    perigo: true;
+                    habilitado: !root.somente-leitura;
+                    dica-desabilitado: "Projeto aberto só para leitura";
+                    clicado => { root.excluir(); }
+                }
+            }
+        }
+
+        if root.linha.fora-do-desenho: Text {
+            text: root.linha.aviso-fora;
+            font-size: 12px;
+            font-weight: 600;
+            color: Paleta.erro-texto;
+            overflow: elide;
+        }
+    }
+}
+
+export component TelaPesoProjeto inherits Dialogo {
+    largura: 1080px;
+    altura: 700px;
+
+    esc := FocusScope {
+        height: root.altura-util;
+        init => { self.focus(); }
+        key-pressed(ev) => {
+            if (ev.text == Key.Escape) {
+                PesoProjetoUi.fechar();
+                return accept;
+            }
+            reject
+        }
+
+        VerticalLayout {
+            spacing: 12px;
+
+            // ---- cabeçalho
+            HorizontalLayout {
+                spacing: 12px;
+                Text {
+                    text: "Peso do projeto";
+                    font-family: Paleta.titulo;
+                    font-size: 22px;
+                    font-weight: 600;
+                    color: Paleta.petroleo;
+                    horizontal-stretch: 1;
+                    vertical-alignment: center;
+                }
+                Botao {
+                    altura: 36px;
+                    texto: "Fechar";
+                    clicado => { PesoProjetoUi.fechar(); }
+                }
+            }
+
+            // ---- resumo no topo + barra de orçamento (amarela > 75 %, vermelha > 100 %)
+            Rectangle {
+                border-radius: 8px;
+                border-width: 1px;
+                border-color: PesoProjetoUi.faixa-cor == 2
+                    ? Paleta.erro-borda
+                    : (PesoProjetoUi.faixa-cor == 1 ? Paleta.ambar-borda : Paleta.borda);
+                background: PesoProjetoUi.faixa-cor == 2
+                    ? Paleta.erro-fundo
+                    : (PesoProjetoUi.faixa-cor == 1 ? Paleta.ambar-fundo : Paleta.campo);
+                height: 76px;
+
+                VerticalLayout {
+                    padding: 12px;
+                    spacing: 8px;
+
+                    HorizontalLayout {
+                        spacing: 10px;
+                        Text {
+                            text: PesoProjetoUi.resumo-topo;
+                            font-size: 15px;
+                            font-weight: 600;
+                            color: PesoProjetoUi.faixa-cor == 2 ? Paleta.erro-texto : Paleta.texto;
+                            horizontal-stretch: 1;
+                            vertical-alignment: center;
+                            overflow: elide;
+                        }
+                        Text {
+                            text: PesoProjetoUi.percentual-texto;
+                            font-family: Paleta.mono;
+                            font-size: 13px;
+                            font-weight: 600;
+                            color: PesoProjetoUi.faixa-cor == 2
+                                ? Paleta.erro-texto
+                                : (PesoProjetoUi.faixa-cor == 1 ? Paleta.ambar-texto : Paleta.petroleo);
+                            vertical-alignment: center;
+                        }
+                    }
+
+                    Rectangle {
+                        height: 10px;
+                        border-radius: 5px;
+                        background: Paleta.papel;
+                        border-width: 1px;
+                        border-color: Paleta.borda;
+
+                        Rectangle {
+                            x: 0px;
+                            y: 0px;
+                            height: parent.height;
+                            width: parent.width * clamp(PesoProjetoUi.fracao-barra, 0.0, 1.0);
+                            border-radius: 5px;
+                            background: PesoProjetoUi.faixa-cor == 2
+                                ? #c0392b
+                                : (PesoProjetoUi.faixa-cor == 1 ? #d99b1a : Paleta.petroleo);
+                        }
+                    }
+                }
+            }
+
+            // ---- linha consolidada das chapas dos móveis
+            Rectangle {
+                height: 44px;
+                border-radius: 6px;
+                border-width: 1px;
+                border-color: Paleta.linha-tabela;
+                background: Paleta.papel;
+
+                HorizontalLayout {
+                    padding-left: 12px;
+                    padding-right: 12px;
+                    spacing: 12px;
+
+                    Text {
+                        text: PesoProjetoUi.moveis-rotulo;
+                        font-size: 14px;
+                        font-weight: 600;
+                        color: Paleta.texto;
+                        horizontal-stretch: 1;
+                        vertical-alignment: center;
+                    }
+                    Text {
+                        text: PesoProjetoUi.moveis-triangulos;
+                        font-family: Paleta.mono;
+                        font-size: 13px;
+                        color: Paleta.texto-suave;
+                        vertical-alignment: center;
+                    }
+                }
+            }
+
+            // ---- título da lista de blocos
+            HorizontalLayout {
+                spacing: 8px;
+                RotuloGrupo {
+                    text: "BLOCOS IMPORTADOS (DO MAIS PESADO PARA O MAIS LEVE)";
+                    letter-spacing: 0.8px;
+                }
+                Rectangle { horizontal-stretch: 1; }
+                if PesoProjetoUi.tem-mais || PesoProjetoUi.mostrar-todos: Botao {
+                    altura: 32px;
+                    texto: PesoProjetoUi.texto-mostrar-todos;
+                    clicado => { PesoProjetoUi.alternar-mostrar-todos(); }
+                }
+            }
+
+            // ---- lista de blocos
+            if PesoProjetoUi.total-blocos == 0: Rectangle {
+                vertical-stretch: 1;
+                border-radius: 6px;
+                border-width: 1px;
+                border-color: Paleta.linha-tabela;
+                background: Paleta.papel;
+
+                Text {
+                    text: "Nenhum bloco 3D importado neste projeto.";
+                    font-size: 14px;
+                    color: Paleta.texto-suave;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+            }
+
+            if PesoProjetoUi.total-blocos > 0: Flickable {
+                vertical-stretch: 1;
+                viewport-height: lista-blocos.preferred-height;
+
+                lista-blocos := VerticalLayout {
+                    spacing: 8px;
+                    padding-bottom: 4px;
+
+                    for linha[i] in PesoProjetoUi.linhas: CartaoBlocoPeso {
+                        linha: linha;
+                        somente-leitura: PesoProjetoUi.somente-leitura;
+                        selecionar => { PesoProjetoUi.selecionar-bloco(i); }
+                        excluir => { PesoProjetoUi.excluir-bloco(i); }
+                        reduzir-texturas => { PesoProjetoUi.reduzir-texturas(i); }
+                    }
+                }
+            }
+
+            // ---- mensagem de retorno da última ação
+            if PesoProjetoUi.mensagem != "": Text {
+                text: PesoProjetoUi.mensagem;
+                font-size: 13px;
+                color: Paleta.texto-suave;
+                wrap: word-wrap;
+            }
+        }
+    }
+}

@@ -328,12 +328,14 @@ impl Sessao {
     ) -> Result<(), serde_json::Error> {
         let bytes = serde_json::to_vec_pretty(laudo)?;
         self.laudos.insert(chave.nome_arquivo(), bytes);
+        self.geracao_peso_aux = self.geracao_peso_aux.wrapping_add(1);
         Ok(())
     }
 
     /// Guarda os bytes JSON já serializados de um laudo na sessão.
     pub fn registrar_laudo_bytes(&mut self, chave: &ChaveDoLaudo, bytes: Vec<u8>) {
         self.laudos.insert(chave.nome_arquivo(), bytes);
+        self.geracao_peso_aux = self.geracao_peso_aux.wrapping_add(1);
     }
 
     /// Registra uma cena importada na sessão para a chave dada (por exemplo, antes de chamar
@@ -604,6 +606,26 @@ impl Sessao {
         novo_recurso: Id<Recurso>,
         nova_chave_de_laudo: Option<ChaveDoLaudo>,
     ) -> Result<(), ErroQuarentena> {
+        self.trocar_recurso_interno(objeto, novo_recurso, nova_chave_de_laudo, false, false)
+    }
+
+    pub(crate) fn trocar_recurso_preservando_original(
+        &mut self,
+        objeto: Id<ObjetoMalha>,
+        novo_recurso: Id<Recurso>,
+        nova_chave_de_laudo: Option<ChaveDoLaudo>,
+    ) -> Result<(), ErroQuarentena> {
+        self.trocar_recurso_interno(objeto, novo_recurso, nova_chave_de_laudo, true, true)
+    }
+
+    fn trocar_recurso_interno(
+        &mut self,
+        objeto: Id<ObjetoMalha>,
+        novo_recurso: Id<Recurso>,
+        nova_chave_de_laudo: Option<ChaveDoLaudo>,
+        preservar_original: bool,
+        limpar_mm_por_unidade: bool,
+    ) -> Result<(), ErroQuarentena> {
         if self.somente_leitura {
             return Err(ErroQuarentena::SomenteLeitura);
         }
@@ -617,9 +639,14 @@ impl Sessao {
             .clone();
         let nome = atual.nome.clone();
         let recurso_anterior = atual.recurso;
+        let unidade_nova = if limpar_mm_por_unidade {
+            None
+        } else {
+            atual.mm_por_unidade
+        };
         let nova_cena = self
             .importadas
-            .get(&ChaveCena::nova(novo_recurso, atual.mm_por_unidade));
+            .get(&ChaveCena::nova(novo_recurso, unidade_nova));
 
         let (novas_ocultas, novas_imp_ocultas) = filtrar_partes_por_cena(
             nova_cena,
@@ -636,7 +663,16 @@ impl Sessao {
             .projeto
             .transacao(&format!("Trocar recurso de {nome}"), move |tx| {
                 tx.alterar(objeto, |m| {
+                    if preservar_original
+                        && m.recurso_original.is_none()
+                        && recurso_anterior != novo_recurso
+                    {
+                        m.recurso_original = Some(recurso_anterior);
+                    }
                     m.recurso = novo_recurso;
+                    if limpar_mm_por_unidade {
+                        m.mm_por_unidade = None;
+                    }
                     if m.recurso_original == Some(novo_recurso) {
                         m.recurso_original = None;
                     }

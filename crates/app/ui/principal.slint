@@ -29,11 +29,13 @@ import { PainelDoGaveteiro, GaveteiroUi, OpcaoGaveteiroUi, CampoGaveteiroUi, Fre
 import { PainelDaDecoracao, DecoracaoUi } from "decoracao.slint";
 import { PainelQuarentena, QuarentenaUi, ItemBlocoProblemaUi } from "quarentena.slint";
 export { QuarentenaUi, ItemBlocoProblemaUi } from "quarentena.slint";
+import { TelaPesoProjeto, PesoProjetoUi, LinhaPesoUi } from "peso_projeto.slint";
 
 // A tela de importação conversa com o Rust por esta global.
 export { CorrerUi, OpcaoCorrerUi, FolhaCorrerUi }
 export { GaveteiroUi, OpcaoGaveteiroUi, CampoGaveteiroUi, FrenteGaveteiroUi, MaterialGaveteiroUi, LinhaMedidasGaveteiroUi }
 export { DecoracaoUi }
+export { PesoProjetoUi, LinhaPesoUi }
 export { IfcUi, NivelIfcUi, PecaUi, OpcaoPecaUi, CampoPecaUi, InserirUi, CampoInserirUi, ImportacaoUi, LinhaImpUi, CatalogoUi, LinhaCatUi, AcervoUi, ItemAcervoUi, DetalheAcervoUi, CreditosUi, LinhaCreditoUi, MovelUi, BotaoMovelUi, LinhaMovelUi, SecaoMovelUi }
 export { PranchaUi, LinhaPranchaUi, LinhaVistaUi, CampoCarimboUi, LinhaTabelaUi, LinhaPenaUi, LinhaMarcaUi, LinhaCampoImportadoUi }
 
@@ -222,9 +224,6 @@ export component Janela inherits Window {
     in property <bool> pode-salvar;
     in property <bool> somente-leitura;
     in property <string> faixa-aviso;
-    // Aviso fixo da vista 3D: a cena passa do teto total de triângulos do desenho e decorações ficaram
-    // de fora dele. Dura enquanto a condição durar (não é dispensável); vazio = sem aviso.
-    in property <string> aviso-cena;
     // diálogo de arquivo (travado, recuperação, salvar alterações, erros)
     in property <bool> dlg-visivel;
     in property <string> dlg-titulo;
@@ -524,6 +523,14 @@ export component Janela inherits Window {
                         }
                         SeparadorMenu {}
                         ItemMenu { texto: "Sair"; ativado => { root.sair(); } }
+                    }
+                    MenuCab {
+                        titulo: "Projeto";
+                        largura-menu: 260px;
+                        ItemMenu {
+                            texto: "Peso do projeto…";
+                            ativado => { PesoProjetoUi.abrir-tela(); }
+                        }
                     }
                     MenuCab {
                         titulo: "Editar";
@@ -1040,33 +1047,6 @@ export component Janela inherits Window {
                         mouse-cursor: MouseCursor.pointer;
                         clicked => { root.fechar-faixa(); }
                     }
-                }
-            }
-        }
-
-        // ---- aviso fixo da cena acima do teto total de triângulos: fica enquanto a condição durar
-        if root.aviso-cena != "": Rectangle {
-            background: Paleta.ambar-fundo;
-            accessible-role: text;
-            accessible-label: root.aviso-cena;
-            Rectangle {
-                y: parent.height - self.height;
-                height: 1px;
-                background: Paleta.ambar-borda;
-                opacity: 0.4;
-            }
-            HorizontalLayout {
-                padding-left: 16px;
-                padding-right: 16px;
-                padding-top: 6px;
-                padding-bottom: 6px;
-                Text {
-                    text: root.aviso-cena;
-                    font-size: 13px;
-                    color: Paleta.ambar-texto;
-                    vertical-alignment: center;
-                    wrap: word-wrap;
-                    horizontal-stretch: 1;
                 }
             }
         }
@@ -2187,6 +2167,53 @@ export component Janela inherits Window {
                     texto: QuarentenaUi.texto-status;
                     clicado => { QuarentenaUi.abrir(); }
                 }
+                // Indicador / aviso persistente de peso do projeto na barra de status (abre o painel).
+                if PesoProjetoUi.aviso-status != "": Rectangle {
+                    width: aviso-peso-txt.preferred-width + 20px;
+                    height: 30px;
+                    y: (parent.height - self.height) / 2;
+                    border-radius: 6px;
+                    border-width: 1px;
+                    border-color: Paleta.erro-borda;
+                    background: area-aviso-peso.has-hover ? #f5d8d0 : Paleta.erro-fundo;
+                    accessible-role: button;
+                    accessible-label: PesoProjetoUi.aviso-status;
+                    aviso-peso-txt := Text {
+                        text: PesoProjetoUi.aviso-status;
+                        font-size: 12px;
+                        font-weight: 600;
+                        color: Paleta.erro-texto;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                    area-aviso-peso := TouchArea {
+                        mouse-cursor: MouseCursor.pointer;
+                        clicked => { PesoProjetoUi.abrir-tela(); }
+                    }
+                }
+                if PesoProjetoUi.aviso-status == "": Rectangle {
+                    width: resumo-peso-txt.preferred-width + 18px;
+                    height: 30px;
+                    y: (parent.height - self.height) / 2;
+                    border-radius: 6px;
+                    border-width: 1px;
+                    border-color: Paleta.borda;
+                    background: area-resumo-peso.has-hover ? Paleta.hover : Paleta.papel;
+                    accessible-role: button;
+                    accessible-label: PesoProjetoUi.resumo-status;
+                    resumo-peso-txt := Text {
+                        text: PesoProjetoUi.resumo-status;
+                        font-family: Paleta.mono;
+                        font-size: 12px;
+                        color: Paleta.texto-suave;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                    area-resumo-peso := TouchArea {
+                        mouse-cursor: MouseCursor.pointer;
+                        clicked => { PesoProjetoUi.abrir-tela(); }
+                    }
+                }
                 Text {
                     text: root.medida-rotulo;
                     font-size: 13px;
@@ -2260,6 +2287,7 @@ export component Janela inherits Window {
     if CatalogoUi.aberta: TelaCatalogo { }
     if InserirUi.aberta: TelaInserir { }
     if AcervoUi.aberta: TelaAcervo { }
+    if PesoProjetoUi.aberta: TelaPesoProjeto { }
 
     // ---- diálogos da aba Prancha (nova prancha, exportar PDF, imprimir, tabelas de penas)
     if PranchaUi.nova-aberta: TelaNovaPrancha { }

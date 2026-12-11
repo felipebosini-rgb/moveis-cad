@@ -520,6 +520,10 @@ pub struct Sessao {
     /// O painel das portas de correr já montado, com a chave `(versão do projeto, móvel,
     /// frente)`.
     correr_em_cache: Option<(ChaveDoGaveteiro, crate::correr::PainelDasPortasDeCorrer)>,
+    /// Contador auxiliar para invalidar o cache de peso quando mudam cenas importadas, laudos ou arquivos.
+    geracao_peso_aux: u64,
+    /// Cache de [`crate::peso::PesoDoProjeto`] por geração `(versao_do_projeto, geracao_peso_aux)`.
+    peso_em_cache: std::sync::Mutex<Option<((u64, u64), Arc<crate::peso::PesoDoProjeto>)>>,
 }
 
 /// O que o painel do gaveteiro depende: a versão do projeto, o móvel e o item.
@@ -624,6 +628,8 @@ impl Sessao {
             correr_em_cache: None,
             material_copiado: None,
             passo_em_montagem: None,
+            geracao_peso_aux: 0,
+            peso_em_cache: std::sync::Mutex::new(None),
         };
         s.enquadrar_tudo();
         s
@@ -1073,6 +1079,7 @@ impl Sessao {
     fn invalidar_cena(&mut self) {
         self.cena = None;
         self.cena_completa = None;
+        self.geracao_peso_aux = self.geracao_peso_aux.wrapping_add(1);
     }
 
     pub fn definir_viewport(&mut self, largura: f64, altura: f64) {
@@ -2489,5 +2496,83 @@ mod testes_da_largura_da_fita {
         s.guias.push(medicao([0.0, 0.0, 0.0], [900.0, 0.0, 0.0]));
         s.guias.push(medicao([0.0, 0.0, 0.0], [0.0, 0.0, 800.0]));
         assert_eq!(s.largura_da_fita(), None);
+    }
+}
+
+impl Sessao {
+    pub(crate) fn chave_cache_peso(&self) -> (u64, u64) {
+        (self.versao_do_projeto, self.geracao_peso_aux)
+    }
+
+    pub(crate) fn obter_peso_em_cache(
+        &self,
+        chave: (u64, u64),
+    ) -> Option<Arc<crate::peso::PesoDoProjeto>> {
+        let guard = self.peso_em_cache.lock().ok()?;
+        let (c, peso) = guard.as_ref()?;
+        (*c == chave).then(|| Arc::clone(peso))
+    }
+
+    pub(crate) fn guardar_peso_em_cache(
+        &self,
+        chave: (u64, u64),
+        peso: Arc<crate::peso::PesoDoProjeto>,
+    ) {
+        if let Ok(mut guard) = self.peso_em_cache.lock() {
+            *guard = Some((chave, peso));
+        }
+    }
+
+    pub(crate) fn cena_completa_em_cache(&self) -> Option<&Arc<CenaVista>> {
+        self.cena_completa.as_ref()
+    }
+
+    pub(crate) fn detalhe_atual_da_vista(&self) -> chapas::forma3d::Detalhe {
+        detalhe_da_vista(self.modo_vista)
+    }
+
+    pub(crate) fn imagens_do_catalogo(&self) -> &vista3d::ImagensDoCatalogo {
+        &self.imagens
+    }
+
+    pub(crate) fn retido_no_arquivo_por_hash(&self, hash: &str) -> Option<u64> {
+        self.retidos_no_arquivo.get(hash).copied()
+    }
+
+    pub(crate) fn registrar_arquivo_de_recurso(
+        &mut self,
+        hash: String,
+        arquivos: ArquivosDoRecurso,
+    ) {
+        self.arquivos.insert(hash, arquivos);
+        self.geracao_peso_aux = self.geracao_peso_aux.wrapping_add(1);
+    }
+
+    pub(crate) fn substituir_selecao_por_itens(&mut self, itens: Vec<Item>) {
+        self.selecao.combinar(itens, ModoSelecao::Substituir);
+    }
+
+    pub(crate) fn executar_transacao_peso<T>(
+        &mut self,
+        titulo: &str,
+        f: impl FnOnce(&mut modelo::Tx<'_>) -> Result<T, modelo::Erro>,
+    ) -> Result<(T, Registro), modelo::Erro> {
+        self.projeto.transacao(titulo, f)
+    }
+
+    pub(crate) fn finalizar_transacao_peso(
+        &mut self,
+        registro: Registro,
+        removidos: &[Id<modelo::ObjetoMalha>],
+    ) {
+        self.selecao
+            .manter_so(|item| !matches!(item, Item::Decoracao(id) if removidos.contains(&id)));
+        self.registrar_passo(registro);
+        self.invalidar_cena();
+    }
+
+    pub(crate) fn finalizar_transacao_peso_sem_deselecionar(&mut self, registro: Registro) {
+        self.registrar_passo(registro);
+        self.invalidar_cena();
     }
 }

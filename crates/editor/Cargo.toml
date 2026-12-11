@@ -31,6 +31,8 @@ default = ["skp"]
 skp = ["dep:leitor_skp"]
 
 [dev-dependencies]
+# Só no teste do peso estimado contra o tamanho real do .axarq gravado.
+arquivo.workspace = true
 # Só no teste da importação de IFC: gera um IFC do exemplo com o nosso exportador.
 ifc.workspace = true
 # Só no teste de GPU das imagens de comparação (`tests/imagens_maquete.rs`).

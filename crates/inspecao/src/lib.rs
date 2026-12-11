@@ -6,6 +6,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod correcao;
 pub(crate) mod exame;
 pub mod gabarito;
 pub mod sinteticos;
@@ -17,6 +18,7 @@ use modelo::ParteDaMalha;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+pub use correcao::{CorrecaoFeita, codigo_muda_o_visual, corrigir};
 pub use textos::{TextosDoAchado, textos};
 
 /// Número máximo de achados individuais por laudo; o excedente vira achado agregado por código.

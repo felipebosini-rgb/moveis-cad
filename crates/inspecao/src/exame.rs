@@ -708,9 +708,11 @@ pub(crate) fn executar_exame(
     }
 }
 
+type ChaveAchado = (Codigo, Option<(usize, Option<usize>)>);
+
 #[derive(Default)]
 struct Acumulador {
-    mapa: BTreeMap<(Codigo, Option<(usize, Option<usize>)>), Achado>,
+    mapa: BTreeMap<ChaveAchado, Achado>,
 }
 
 impl Acumulador {

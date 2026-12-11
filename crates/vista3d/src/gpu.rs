@@ -33,7 +33,7 @@ use crate::camera::{CameraVista, camera_isometrica_para};
 use crate::cena::{CenaVista, CenasImportadas};
 use crate::desenho::{LayoutDeMalhas, PlanoDeDesenho, Planos, Volume};
 use crate::limite_de_malha::{
-    ExcessoDeMalha, TETO_TOTAL_TRIANGULOS, ajustar_ao_teto_de_triangulos,
+    BYTES_POR_TRIANGULO, ExcessoDeMalha, TETO_TOTAL_TRIANGULOS, ajustar_ao_teto_de_triangulos,
 };
 use crate::maquete::{
     FATOR_DO_TRACO, FUNDO_MINIATURA, LIMITE_CONTRA_A_LUZ, LIMITE_ILUMINADA, LIMITE_POR_BAIXO,
@@ -41,8 +41,9 @@ use crate::maquete::{
 };
 use crate::matematica::{V3, normalizar, para_f32};
 use crate::montagem::{
-    Linha3d, Vertice, VerticeLinha, montar_anotacoes, montar_arestas, origem_para,
-    origem_precisa_mudar, para_cada_vertice_do_intervalo,
+    DadosInstancia, Linha3d, Vertice, VerticeLinha, montar_anotacoes, montar_arestas_da_malha,
+    montar_arestas_diretas, origem_para, origem_precisa_mudar,
+    para_cada_vertice_da_malha_no_intervalo, para_cada_vertice_direto_do_intervalo,
     para_cada_vertice_dos_niveis_do_intervalo,
 };
 use crate::realista::janela::{JanelaImagem, com_janela};
@@ -180,10 +181,54 @@ struct Alvos {
     profundidade: wgpu::Texture,
 }
 
+/// Memória de GPU (em bytes) alocada pelo [`Renderizador`] para a geometria da cena atual.
+///
+/// Compara o consumo real (com instanciamento GPU das decorações repetidas) com o que a mesma
+/// geometria ocuparia em vértices sem instanciamento. A BVH da luz indireta fica fora desta conta
+/// (continua usando triângulos copiados no módulo `realista::indireta`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct MemoriaGeometriaGpu {
+    /// Bytes nos buffers de vértices da malha direta (chapas, ferragens e decorações únicas).
+    pub vertices_diretos: u64,
+    /// Bytes nos buffers de vértices das malhas-base compartilhadas (1 cópia por grupo).
+    pub vertices_instanciados: u64,
+    /// Bytes nos buffers de instâncias (`DadosInstancia`, 88 B por cópia).
+    pub buffer_instancias: u64,
+    /// Bytes nos buffers de arestas (diretas + malhas-base instanciadas).
+    pub arestas: u64,
+    /// Bytes nos buffers de níveis simplificados (só existem durante a navegação do Realista).
+    pub niveis: u64,
+    /// Total de triângulos desenhados na cena (diretos + `N × triângulos` das decorações
+    /// instanciadas — a mesma contagem do teto de 8 milhões).
+    pub triangulos_desenhados: u64,
+    /// Quantidade de grupos de decorações instanciadas ativos na GPU.
+    pub grupos_instanciados: usize,
+    /// Total de cópias desenhadas via instanciamento GPU.
+    pub total_instancias: usize,
+    /// Bytes que os vértices de triângulos ocupariam sem instanciamento
+    /// (`triangulos_desenhados × BYTES_POR_TRIANGULO`).
+    pub bytes_vertices_sem_instanciamento: u64,
+}
+
+impl MemoriaGeometriaGpu {
+    /// Total de bytes alocados na GPU para os buffers de vértices (diretos + bases + instâncias).
+    pub fn bytes_vertices_com_instanciamento(&self) -> u64 {
+        self.vertices_diretos + self.vertices_instanciados + self.buffer_instancias
+    }
+
+    /// Total de bytes alocados na GPU para toda a geometria do `Renderizador` (vértices,
+    /// instâncias, arestas e níveis).
+    pub fn total_bytes(&self) -> u64 {
+        self.bytes_vertices_com_instanciamento() + self.arestas + self.niveis
+    }
+}
+
 struct Geometria {
-    /// A malha completa, bloco a bloco (ver [`crate::blocos`]); vazia se a cena não tem triângulos.
+    /// A malha completa direta, bloco a bloco (ver [`crate::blocos`]); vazia se não há diretos.
     blocos: Vec<BlocoNaGpu>,
-    /// As arestas, em pedaços de no máximo um bloco (cada um com a sua contagem de vértices).
+    /// Grupos de decorações repetidas na GPU (1 malha-base + buffer de N instâncias por grupo).
+    instanciados: Vec<GrupoInstanciadoNaGpu>,
+    /// As arestas diretas, em pedaços de no máximo um bloco (cada um com a sua contagem de vértices).
     arestas: Vec<(wgpu::Buffer, u32)>,
     /// Os níveis simplificados dos objetos pesados (só o Realista na navegação os desenha).
     niveis: Option<NiveisNaGpu>,
@@ -197,10 +242,21 @@ pub struct BlocoNaGpu {
     pub(crate) n: u32,
 }
 
+/// Um grupo de decorações instanciadas na GPU: a malha-base local (em blocos) + arestas locais +
+/// o buffer de instâncias (`DadosInstancia`, 88 bytes por cópia).
+pub struct GrupoInstanciadoNaGpu {
+    pub(crate) blocos: Vec<BlocoNaGpu>,
+    pub(crate) arestas: Vec<(wgpu::Buffer, u32)>,
+    pub(crate) instancias: wgpu::Buffer,
+    pub(crate) n_instancias: u32,
+    pub(crate) triangulos_da_base: u64,
+}
+
 /// Um bloco dos níveis simplificados: os vértices (32 bytes) e os dados por vértice do Realista.
 pub struct BlocoDeNivelNaGpu {
     pub(crate) vertices: wgpu::Buffer,
     pub(crate) dados: wgpu::Buffer,
+    pub(crate) n: u32,
 }
 
 /// Os níveis simplificados de todos os blocos (ver [`crate::blocos`]). Criados no primeiro quadro do
@@ -286,10 +342,15 @@ pub struct Renderizador {
     grupo_globais: wgpu::BindGroup,
     layout_contorno: wgpu::BindGroupLayout,
     pipeline_id: wgpu::RenderPipeline,
+    pipeline_id_instanciado: wgpu::RenderPipeline,
     pipeline_faces: wgpu::RenderPipeline,
+    pipeline_faces_instanciadas: wgpu::RenderPipeline,
     pipeline_faces_translucidas: wgpu::RenderPipeline,
+    pipeline_faces_translucidas_instanciadas: wgpu::RenderPipeline,
     pipeline_linhas: wgpu::RenderPipeline,
+    pipeline_linhas_instanciadas: wgpu::RenderPipeline,
     pipeline_linhas_sobrepostas: wgpu::RenderPipeline,
+    pipeline_linhas_sobrepostas_instanciadas: wgpu::RenderPipeline,
     pipeline_contorno: wgpu::RenderPipeline,
     pipeline_silhueta: wgpu::RenderPipeline,
     marcas: wgpu::Texture,
@@ -356,6 +417,59 @@ fn atributos_vertice() -> [wgpu::VertexAttribute; 4] {
 
 fn atributos_linha() -> [wgpu::VertexAttribute; 3] {
     wgpu::vertex_attr_array![0 => Float32x3, 1 => Unorm8x4, 2 => Unorm8x4]
+}
+
+/// Atributos completos de [`DadosInstancia`] (modelo 3×4 + normal 3×3 + id), nas locations 6..12.
+pub(crate) fn atributos_instancia() -> [wgpu::VertexAttribute; 7] {
+    [
+        wgpu::VertexAttribute {
+            format: wgpu::VertexFormat::Float32x4,
+            offset: 0,
+            shader_location: 6,
+        },
+        wgpu::VertexAttribute {
+            format: wgpu::VertexFormat::Float32x4,
+            offset: 16,
+            shader_location: 7,
+        },
+        wgpu::VertexAttribute {
+            format: wgpu::VertexFormat::Float32x4,
+            offset: 32,
+            shader_location: 8,
+        },
+        wgpu::VertexAttribute {
+            format: wgpu::VertexFormat::Float32x3,
+            offset: 48,
+            shader_location: 9,
+        },
+        wgpu::VertexAttribute {
+            format: wgpu::VertexFormat::Float32x3,
+            offset: 60,
+            shader_location: 10,
+        },
+        wgpu::VertexAttribute {
+            format: wgpu::VertexFormat::Float32x3,
+            offset: 72,
+            shader_location: 11,
+        },
+        wgpu::VertexAttribute {
+            format: wgpu::VertexFormat::Uint32,
+            offset: 84,
+            shader_location: 12,
+        },
+    ]
+}
+
+/// Atributos de [`DadosInstancia`] sem o `id` (modelo 3×4 + normal 3×3), locations 6..11.
+pub(crate) fn atributos_instancia_sem_id() -> [wgpu::VertexAttribute; 6] {
+    let t = atributos_instancia();
+    [t[0], t[1], t[2], t[3], t[4], t[5]]
+}
+
+/// Atributos de posição de [`DadosInstancia`] (modelo 3×4), locations 6..8.
+pub(crate) fn atributos_instancia_pos() -> [wgpu::VertexAttribute; 3] {
+    let t = atributos_instancia();
+    [t[0], t[1], t[2]]
 }
 
 impl Renderizador {
@@ -448,6 +562,7 @@ impl Renderizador {
 
         let atrib_v = atributos_vertice();
         let atrib_l = atributos_linha();
+        let atrib_i = atributos_instancia();
         let buffer_v = wgpu::VertexBufferLayout {
             array_stride: std::mem::size_of::<Vertice>() as u64,
             step_mode: wgpu::VertexStepMode::Vertex,
@@ -457,6 +572,11 @@ impl Renderizador {
             array_stride: std::mem::size_of::<VerticeLinha>() as u64,
             step_mode: wgpu::VertexStepMode::Vertex,
             attributes: &atrib_l,
+        };
+        let buffer_i = wgpu::VertexBufferLayout {
+            array_stride: std::mem::size_of::<DadosInstancia>() as u64,
+            step_mode: wgpu::VertexStepMode::Instance,
+            attributes: &atrib_i,
         };
 
         let profundidade = |escreve: bool, compara: wgpu::CompareFunction| {
@@ -470,38 +590,57 @@ impl Renderizador {
         };
         let alfa = Some(wgpu::BlendState::ALPHA_BLENDING);
 
-        let pipeline_id = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("id"),
-            layout: Some(&layout_basico),
-            vertex: wgpu::VertexState {
-                module: &shader,
-                entry_point: Some("vs_malha"),
-                buffers: &[Some(buffer_v.clone())],
-                compilation_options: Default::default(),
-            },
-            fragment: Some(wgpu::FragmentState {
-                module: &shader,
-                entry_point: Some("fs_id"),
-                compilation_options: Default::default(),
-                targets: &[Some(FORMATO_ID.into())],
-            }),
-            primitive: wgpu::PrimitiveState::default(),
-            depth_stencil: profundidade(true, wgpu::CompareFunction::Less),
-            multisample: wgpu::MultisampleState::default(),
-            multiview_mask: None,
-            cache: None,
-        });
-
-        let faces = |nome: &'static str,
-                     compara: wgpu::CompareFunction,
-                     mistura: Option<wgpu::BlendState>| {
+        let criar_pipeline_id = |nome: &'static str, entrada: &'static str, instanciado: bool| {
+            let buffers_direto = [Some(buffer_v.clone())];
+            let buffers_inst = [Some(buffer_v.clone()), Some(buffer_i.clone())];
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some(nome),
                 layout: Some(&layout_basico),
                 vertex: wgpu::VertexState {
                     module: &shader,
-                    entry_point: Some("vs_malha"),
-                    buffers: &[Some(buffer_v.clone())],
+                    entry_point: Some(entrada),
+                    buffers: if instanciado {
+                        &buffers_inst
+                    } else {
+                        &buffers_direto
+                    },
+                    compilation_options: Default::default(),
+                },
+                fragment: Some(wgpu::FragmentState {
+                    module: &shader,
+                    entry_point: Some("fs_id"),
+                    compilation_options: Default::default(),
+                    targets: &[Some(FORMATO_ID.into())],
+                }),
+                primitive: wgpu::PrimitiveState::default(),
+                depth_stencil: profundidade(true, wgpu::CompareFunction::Less),
+                multisample: wgpu::MultisampleState::default(),
+                multiview_mask: None,
+                cache: None,
+            })
+        };
+        let pipeline_id = criar_pipeline_id("id", "vs_malha", false);
+        let pipeline_id_instanciado =
+            criar_pipeline_id("id instanciado", "vs_malha_instanciada", true);
+
+        let faces = |nome: &'static str,
+                     entrada: &'static str,
+                     instanciado: bool,
+                     compara: wgpu::CompareFunction,
+                     mistura: Option<wgpu::BlendState>| {
+            let buffers_direto = [Some(buffer_v.clone())];
+            let buffers_inst = [Some(buffer_v.clone()), Some(buffer_i.clone())];
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some(nome),
+                layout: Some(&layout_basico),
+                vertex: wgpu::VertexState {
+                    module: &shader,
+                    entry_point: Some(entrada),
+                    buffers: if instanciado {
+                        &buffers_inst
+                    } else {
+                        &buffers_direto
+                    },
                     compilation_options: Default::default(),
                 },
                 fragment: Some(wgpu::FragmentState {
@@ -522,18 +661,52 @@ impl Renderizador {
                 cache: None,
             })
         };
-        let pipeline_faces = faces("faces", wgpu::CompareFunction::LessEqual, None);
-        let pipeline_faces_translucidas =
-            faces("faces translucidas", wgpu::CompareFunction::Always, alfa);
+        let pipeline_faces = faces(
+            "faces",
+            "vs_malha",
+            false,
+            wgpu::CompareFunction::LessEqual,
+            None,
+        );
+        let pipeline_faces_instanciadas = faces(
+            "faces instanciadas",
+            "vs_malha_instanciada",
+            true,
+            wgpu::CompareFunction::LessEqual,
+            None,
+        );
+        let pipeline_faces_translucidas = faces(
+            "faces translucidas",
+            "vs_malha",
+            false,
+            wgpu::CompareFunction::Always,
+            alfa,
+        );
+        let pipeline_faces_translucidas_instanciadas = faces(
+            "faces translucidas instanciadas",
+            "vs_malha_instanciada",
+            true,
+            wgpu::CompareFunction::Always,
+            alfa,
+        );
 
-        let linhas = |nome: &'static str, compara: wgpu::CompareFunction| {
+        let linhas = |nome: &'static str,
+                      entrada: &'static str,
+                      instanciado: bool,
+                      compara: wgpu::CompareFunction| {
+            let buffers_direto = [Some(buffer_l.clone())];
+            let buffers_inst = [Some(buffer_l.clone()), Some(buffer_i.clone())];
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some(nome),
                 layout: Some(&layout_basico),
                 vertex: wgpu::VertexState {
                     module: &shader,
-                    entry_point: Some("vs_linha"),
-                    buffers: &[Some(buffer_l.clone())],
+                    entry_point: Some(entrada),
+                    buffers: if instanciado {
+                        &buffers_inst
+                    } else {
+                        &buffers_direto
+                    },
                     compilation_options: Default::default(),
                 },
                 fragment: Some(wgpu::FragmentState {
@@ -556,9 +729,30 @@ impl Renderizador {
                 cache: None,
             })
         };
-        let pipeline_linhas = linhas("linhas", wgpu::CompareFunction::LessEqual);
-        let pipeline_linhas_sobrepostas =
-            linhas("linhas sobrepostas", wgpu::CompareFunction::Always);
+        let pipeline_linhas = linhas(
+            "linhas",
+            "vs_linha",
+            false,
+            wgpu::CompareFunction::LessEqual,
+        );
+        let pipeline_linhas_instanciadas = linhas(
+            "linhas instanciadas",
+            "vs_linha_instanciada",
+            true,
+            wgpu::CompareFunction::LessEqual,
+        );
+        let pipeline_linhas_sobrepostas = linhas(
+            "linhas sobrepostas",
+            "vs_linha",
+            false,
+            wgpu::CompareFunction::Always,
+        );
+        let pipeline_linhas_sobrepostas_instanciadas = linhas(
+            "linhas sobrepostas instanciadas",
+            "vs_linha_instanciada",
+            true,
+            wgpu::CompareFunction::Always,
+        );
 
         let pipeline_contorno = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("contorno"),
@@ -621,10 +815,15 @@ impl Renderizador {
             grupo_globais,
             layout_contorno,
             pipeline_id,
+            pipeline_id_instanciado,
             pipeline_faces,
+            pipeline_faces_instanciadas,
             pipeline_faces_translucidas,
+            pipeline_faces_translucidas_instanciadas,
             pipeline_linhas,
+            pipeline_linhas_instanciadas,
             pipeline_linhas_sobrepostas,
+            pipeline_linhas_sobrepostas_instanciadas,
             pipeline_contorno,
             pipeline_silhueta,
             marcas,
@@ -632,6 +831,7 @@ impl Renderizador {
             grupos: vec![0],
             geometria: Geometria {
                 blocos: Vec::new(),
+                instanciados: Vec::new(),
                 arestas: Vec::new(),
                 niveis: None,
             },
@@ -706,7 +906,7 @@ impl Renderizador {
         self.cena = Some(cena);
         self.refazer_layout();
         if let (Some(r), Some(c)) = (self.realista.as_mut(), self.cena.as_ref()) {
-            r.definir_cena(Arc::clone(c), &self.layout.blocos);
+            r.definir_cena(Arc::clone(c), &self.layout);
         }
         self.reenviar(origem);
     }
@@ -730,7 +930,7 @@ impl Renderizador {
         if self.cena.is_some() {
             self.refazer_layout();
             if let (Some(r), Some(c)) = (self.realista.as_mut(), self.cena.as_ref()) {
-                r.definir_cena(Arc::clone(c), &self.layout.blocos);
+                r.definir_cena(Arc::clone(c), &self.layout);
             }
             self.reenviar(self.origem);
         }
@@ -833,6 +1033,72 @@ impl Renderizador {
         self.origem
     }
 
+    /// Memória de GPU alocada para os buffers de geometria da cena atual (vértices diretos,
+    /// malhas-base instanciadas, buffers de instâncias, arestas e níveis) e a comparação com o
+    /// consumo sem instanciamento.
+    pub fn memoria_geometria_gpu(&self) -> MemoriaGeometriaGpu {
+        let bytes_por_vertice = size_of::<Vertice>() as u64;
+        let bytes_por_linha = size_of::<VerticeLinha>() as u64;
+        let bytes_por_instancia = size_of::<DadosInstancia>() as u64;
+        let vertices_diretos: u64 = self
+            .geometria
+            .blocos
+            .iter()
+            .map(|b| u64::from(b.n) * bytes_por_vertice)
+            .sum();
+        let triangulos_diretos: u64 = self
+            .geometria
+            .blocos
+            .iter()
+            .map(|b| u64::from(b.n) / 3)
+            .sum();
+        let mut vertices_instanciados = 0u64;
+        let mut buffer_instancias = 0u64;
+        let mut arestas_instanciadas = 0u64;
+        let mut triangulos_instanciados = 0u64;
+        let mut total_instancias = 0usize;
+        for g in &self.geometria.instanciados {
+            vertices_instanciados += g
+                .blocos
+                .iter()
+                .map(|b| u64::from(b.n) * bytes_por_vertice)
+                .sum::<u64>();
+            buffer_instancias += u64::from(g.n_instancias) * bytes_por_instancia;
+            arestas_instanciadas += g
+                .arestas
+                .iter()
+                .map(|(_, n)| u64::from(*n) * bytes_por_linha)
+                .sum::<u64>();
+            triangulos_instanciados += g.triangulos_da_base * u64::from(g.n_instancias);
+            total_instancias += g.n_instancias as usize;
+        }
+        let arestas_diretas: u64 = self
+            .geometria
+            .arestas
+            .iter()
+            .map(|(_, n)| u64::from(*n) * bytes_por_linha)
+            .sum();
+        let bytes_por_nivel = (size_of::<Vertice>() + size_of::<DadosVertice>()) as u64;
+        let niveis: u64 = self.geometria.niveis.as_ref().map_or(0, |nv| {
+            nv.blocos
+                .iter()
+                .map(|b| u64::from(b.n) * bytes_por_nivel)
+                .sum()
+        });
+        let triangulos_desenhados = triangulos_diretos + triangulos_instanciados;
+        MemoriaGeometriaGpu {
+            vertices_diretos,
+            vertices_instanciados,
+            buffer_instancias,
+            arestas: arestas_diretas + arestas_instanciadas,
+            niveis,
+            triangulos_desenhados,
+            grupos_instanciados: self.geometria.instanciados.len(),
+            total_instancias,
+            bytes_vertices_sem_instanciamento: triangulos_desenhados * BYTES_POR_TRIANGULO,
+        }
+    }
+
     /// Sobe a malha completa e as arestas para a GPU, relativas a `origem`, em blocos (ver
     /// [`crate::blocos`]): cada bloco do layout vira um buffer. Os níveis simplificados **não**
     /// sobem aqui: só o Realista na navegação os usa, e eles são criados nesse quadro
@@ -846,6 +1112,7 @@ impl Renderizador {
         // Cada bloco monta só a sua faixa de triângulos: o pico de memória da CPU no envio é de um
         // bloco (no máximo 128 MiB), não da cena inteira.
         let device = &self.device;
+        let diretos = &self.layout.diretos;
         let blocos = self
             .layout
             .blocos
@@ -854,7 +1121,7 @@ impl Renderizador {
                 let n = 3 * r.len();
                 let vertices =
                     criar_buffer_de_faixa(device, "triangulos", n, |f: &mut dyn FnMut(Vertice)| {
-                        para_cada_vertice_do_intervalo(cena, origem, r.clone(), f);
+                        para_cada_vertice_direto_do_intervalo(cena, diretos, origem, r.clone(), f);
                     });
                 BlocoNaGpu {
                     vertices,
@@ -863,9 +1130,77 @@ impl Renderizador {
             })
             .collect();
         let limite = self.device.limits().max_buffer_size;
-        let a = montar_arestas(cena, origem);
-        let por_bloco = vertices_de_linha_por_bloco(limite, self.teto_do_bloco);
-        let arestas = cortar_em_intervalos(a.len(), por_bloco)
+        let por_bloco_linha = vertices_de_linha_por_bloco(limite, self.teto_do_bloco);
+        let instanciados = self
+            .layout
+            .instanciados
+            .iter()
+            .map(|grupo| {
+                let malha_base = &cena.malhas_base[grupo.base as usize];
+                let ponto_base = grupo.ponto_base;
+                let blocos_base = grupo
+                    .blocos
+                    .iter()
+                    .map(|r| {
+                        let n = 3 * r.len();
+                        let vertices = criar_buffer_de_faixa(
+                            device,
+                            "triangulos base instanciada",
+                            n,
+                            |f: &mut dyn FnMut(Vertice)| {
+                                para_cada_vertice_da_malha_no_intervalo(
+                                    malha_base,
+                                    ponto_base,
+                                    r.clone(),
+                                    f,
+                                );
+                            },
+                        );
+                        BlocoNaGpu {
+                            vertices,
+                            n: n as u32,
+                        }
+                    })
+                    .collect();
+                let a_base = montar_arestas_da_malha(malha_base, ponto_base);
+                let arestas_base = cortar_em_intervalos(a_base.len(), por_bloco_linha)
+                    .into_iter()
+                    .map(|r| {
+                        let fatia = &a_base[r];
+                        (
+                            criar_buffer_de_vertices(
+                                device,
+                                "arestas base instanciada",
+                                cast_slice(fatia),
+                            ),
+                            fatia.len() as u32,
+                        )
+                    })
+                    .collect();
+                drop(a_base);
+                let dados_instancias: Vec<DadosInstancia> = grupo
+                    .instancias
+                    .iter()
+                    .map(|inst| {
+                        DadosInstancia::de(&inst.transformacao, ponto_base, origem, inst.id)
+                    })
+                    .collect();
+                let instancias = criar_buffer_de_vertices(
+                    device,
+                    "instancias decoracao",
+                    cast_slice(&dados_instancias),
+                );
+                GrupoInstanciadoNaGpu {
+                    blocos: blocos_base,
+                    arestas: arestas_base,
+                    instancias,
+                    n_instancias: dados_instancias.len() as u32,
+                    triangulos_da_base: u64::from(grupo.triangulos_da_base),
+                }
+            })
+            .collect();
+        let a = montar_arestas_diretas(cena, diretos, origem);
+        let arestas = cortar_em_intervalos(a.len(), por_bloco_linha)
             .into_iter()
             .map(|r| {
                 let fatia = &a[r];
@@ -878,6 +1213,7 @@ impl Renderizador {
         drop(a);
         self.geometria = Geometria {
             blocos,
+            instanciados,
             arestas,
             niveis: None,
         };
@@ -920,7 +1256,11 @@ impl Renderizador {
                         para_cada_dados_dos_niveis_do_intervalo(cena, niveis, r.clone(), f);
                     },
                 );
-                BlocoDeNivelNaGpu { vertices, dados }
+                BlocoDeNivelNaGpu {
+                    vertices,
+                    dados,
+                    n: n as u32,
+                }
             })
             .collect();
         self.geometria.niveis = Some(NiveisNaGpu { blocos });
@@ -1006,7 +1346,7 @@ impl Renderizador {
         if opcoes.modo == ModoVista::Realista && self.realista.is_none() {
             let mut r = RenderRealista::novo(&self.device, &self.queue, &self.capacidades);
             if let Some(c) = &self.cena {
-                r.definir_cena(Arc::clone(c), &self.layout.blocos);
+                r.definir_cena(Arc::clone(c), &self.layout);
             }
             self.realista = Some(r);
         }
@@ -1250,6 +1590,31 @@ impl Renderizador {
                     }
                 }
             }
+            if !self.geometria.instanciados.is_empty() {
+                p.set_pipeline(&self.pipeline_id_instanciado);
+                p.set_bind_group(0, &self.grupo_globais, &[]);
+                match &plano_id {
+                    Some(plano) => {
+                        for f in &plano.instancias {
+                            let g = &self.geometria.instanciados[f.grupo as usize];
+                            p.set_vertex_buffer(1, g.instancias.slice(..));
+                            for b in &g.blocos {
+                                p.set_vertex_buffer(0, b.vertices.slice(..));
+                                p.draw(0..b.n, f.instancias.clone());
+                            }
+                        }
+                    }
+                    None => {
+                        for g in &self.geometria.instanciados {
+                            p.set_vertex_buffer(1, g.instancias.slice(..));
+                            for b in &g.blocos {
+                                p.set_vertex_buffer(0, b.vertices.slice(..));
+                                p.draw(0..b.n, 0..g.n_instancias);
+                            }
+                        }
+                    }
+                }
+            }
         }
 
         // 2. Cor (o Realista tem os passes dele, feitos antes do envio, e escreve na mesma textura).
@@ -1293,6 +1658,7 @@ impl Renderizador {
                     origem: self.origem,
                     caixa,
                     geometria,
+                    instanciados: self.geometria.instanciados.as_slice(),
                     layout: Some(&self.layout),
                     niveis,
                     destino: &alvos.cor,
@@ -1341,15 +1707,53 @@ impl Renderizador {
                     p.draw(0..b.n, 0..1);
                 }
             }
-            if opcoes.modo != ModoVista::Sombreado && !self.geometria.arestas.is_empty() {
+            if !self.geometria.instanciados.is_empty() {
                 p.set_pipeline(if raio_x {
-                    &self.pipeline_linhas_sobrepostas
+                    &self.pipeline_faces_translucidas_instanciadas
                 } else {
-                    &self.pipeline_linhas
+                    &self.pipeline_faces_instanciadas
                 });
-                for (buf, n) in &self.geometria.arestas {
-                    p.set_vertex_buffer(0, buf.slice(..));
-                    p.draw(0..*n, 0..1);
+                for g in &self.geometria.instanciados {
+                    p.set_vertex_buffer(1, g.instancias.slice(..));
+                    for b in &g.blocos {
+                        p.set_vertex_buffer(0, b.vertices.slice(..));
+                        p.draw(0..b.n, 0..g.n_instancias);
+                    }
+                }
+            }
+            if opcoes.modo != ModoVista::Sombreado {
+                if !self.geometria.arestas.is_empty() {
+                    p.set_pipeline(if raio_x {
+                        &self.pipeline_linhas_sobrepostas
+                    } else {
+                        &self.pipeline_linhas
+                    });
+                    for (buf, n) in &self.geometria.arestas {
+                        p.set_vertex_buffer(0, buf.slice(..));
+                        p.draw(0..*n, 0..1);
+                    }
+                }
+                if self
+                    .geometria
+                    .instanciados
+                    .iter()
+                    .any(|g| !g.arestas.is_empty())
+                {
+                    p.set_pipeline(if raio_x {
+                        &self.pipeline_linhas_sobrepostas_instanciadas
+                    } else {
+                        &self.pipeline_linhas_instanciadas
+                    });
+                    for g in &self.geometria.instanciados {
+                        if g.arestas.is_empty() {
+                            continue;
+                        }
+                        p.set_vertex_buffer(1, g.instancias.slice(..));
+                        for (buf, n) in &g.arestas {
+                            p.set_vertex_buffer(0, buf.slice(..));
+                            p.draw(0..*n, 0..g.n_instancias);
+                        }
+                    }
                 }
             }
         }
@@ -1506,6 +1910,7 @@ impl Renderizador {
                 origem: self.origem,
                 caixa,
                 geometria,
+                instanciados: self.geometria.instanciados.as_slice(),
                 layout: Some(&self.layout),
                 niveis: None,
                 destino: &destino,
@@ -2000,6 +2405,7 @@ impl Renderizador {
                 self.grupos = vec![0];
                 self.geometria = Geometria {
                     blocos: Vec::new(),
+                    instanciados: Vec::new(),
                     arestas: Vec::new(),
                     niveis: None,
                 };

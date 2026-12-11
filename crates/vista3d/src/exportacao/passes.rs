@@ -418,6 +418,7 @@ mod testes {
             papel,
             dimensoes_mm: None,
             portadora: None,
+            instancia: None,
         }
     }
 

@@ -7,7 +7,9 @@
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 
-use crate::cena::{CenaVista, ObjetoVista};
+use modelo::Transformacao;
+
+use crate::cena::{CenaVista, MalhaMundo, ObjetoVista};
 use crate::matematica::{V3, distancia, relativo_f32};
 use crate::simplificacao::NiveisDaCena;
 
@@ -19,6 +21,81 @@ pub struct Vertice {
     pub normal: [f32; 3],
     pub cor: [u8; 4],
     pub id: u32,
+}
+
+/// Dados por instância de uma decoração compartilhada enviados à GPU (88 bytes).
+///
+/// A matriz afim 3×4 (`modelo_0..modelo_2`) leva a posição local do vértice (já relativa a
+/// `ponto_base`) para coordenadas relativas à `origem` da cena (`p_rel = M · p_local`).
+/// A matriz normal 3×3 (`normal_0..normal_2`) é a inversa-transposta da parte linear 3×3 de `M`.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
+pub struct DadosInstancia {
+    /// Linha 0 da matriz modelo-para-relativo: `[m00, m01, m02, tx]`.
+    pub modelo_0: [f32; 4],
+    /// Linha 1 da matriz modelo-para-relativo: `[m10, m11, m12, ty]`.
+    pub modelo_1: [f32; 4],
+    /// Linha 2 da matriz modelo-para-relativo: `[m20, m21, m22, tz]`.
+    pub modelo_2: [f32; 4],
+    /// Linha 0 da matriz normal 3×3 (inversa-transposta da parte linear).
+    pub normal_0: [f32; 3],
+    /// Linha 1 da matriz normal 3×3.
+    pub normal_1: [f32; 3],
+    /// Linha 2 da matriz normal 3×3.
+    pub normal_2: [f32; 3],
+    /// Id numérico do objeto na cena (usado na imagem de id e nos passes da IA).
+    pub id: u32,
+}
+
+impl DadosInstancia {
+    /// Monta os dados de GPU de uma instância: `transformacao` leva a malha-base para o mundo,
+    /// `ponto_base` é a origem local subtraída dos vértices da malha-base e `origem` é a origem da
+    /// câmera. A subtração da origem ocorre em `f64` antes de converter para `f32`, mantendo a
+    /// mesma precisão em obras longe da origem.
+    pub fn de(transformacao: &Transformacao, ponto_base: V3, origem: V3, id: u32) -> Self {
+        let r = &transformacao.rotacao;
+        let t_mundo = transformacao.aplicar(ponto_base);
+        let t_rel = [
+            (t_mundo[0] - origem[0]) as f32,
+            (t_mundo[1] - origem[1]) as f32,
+            (t_mundo[2] - origem[2]) as f32,
+        ];
+        let n = inversa_transposta_3x3(r);
+        DadosInstancia {
+            modelo_0: [r[0][0] as f32, r[0][1] as f32, r[0][2] as f32, t_rel[0]],
+            modelo_1: [r[1][0] as f32, r[1][1] as f32, r[1][2] as f32, t_rel[1]],
+            modelo_2: [r[2][0] as f32, r[2][1] as f32, r[2][2] as f32, t_rel[2]],
+            normal_0: [n[0][0] as f32, n[0][1] as f32, n[0][2] as f32],
+            normal_1: [n[1][0] as f32, n[1][1] as f32, n[1][2] as f32],
+            normal_2: [n[2][0] as f32, n[2][1] as f32, n[2][2] as f32],
+            id,
+        }
+    }
+}
+
+/// Inversa-transposta da matriz 3×3 `m` (para rotações puras coincide com `m`; se singular, devolve
+/// `m` sem gerar NaN).
+fn inversa_transposta_3x3(m: &[[f64; 3]; 3]) -> [[f64; 3]; 3] {
+    let c00 = m[1][1] * m[2][2] - m[1][2] * m[2][1];
+    let c01 = -(m[1][0] * m[2][2] - m[1][2] * m[2][0]);
+    let c02 = m[1][0] * m[2][1] - m[1][1] * m[2][0];
+    let c10 = -(m[0][1] * m[2][2] - m[0][2] * m[2][1]);
+    let c11 = m[0][0] * m[2][2] - m[0][2] * m[2][0];
+    let c12 = -(m[0][0] * m[2][1] - m[0][1] * m[2][0]);
+    let c20 = m[0][1] * m[1][2] - m[0][2] * m[1][1];
+    let c21 = -(m[0][0] * m[1][2] - m[0][2] * m[1][0]);
+    let c22 = m[0][0] * m[1][1] - m[0][1] * m[1][0];
+    let det = m[0][0] * c00 + m[0][1] * c01 + m[0][2] * c02;
+    if !det.is_finite() || det.abs() < 1e-12 {
+        return *m;
+    }
+    let inv = 1.0 / det;
+    // A matriz de cofatores dividida por `det` já é a inversa-transposta.
+    [
+        [c00 * inv, c01 * inv, c02 * inv],
+        [c10 * inv, c11 * inv, c12 * inv],
+        [c20 * inv, c21 * inv, c22 * inv],
+    ]
 }
 
 /// Vértice de linha: posição relativa, cor RGBA e a cor da face vizinha.
@@ -63,6 +140,74 @@ pub fn para_cada_triangulo_no_intervalo(
             f(o, (t - inicio) as usize, t);
         }
         inicio = fim;
+    }
+}
+
+/// Como [`para_cada_triangulo_no_intervalo`], percorrendo apenas os objetos cujos índices em
+/// `cena.objetos` estão em `diretos` (na ordem dada).
+pub fn para_cada_triangulo_direto_no_intervalo(
+    cena: &CenaVista,
+    diretos: &[usize],
+    tris: Range<u32>,
+    mut f: impl FnMut(&ObjetoVista, usize, u32),
+) {
+    let mut inicio = 0u32;
+    for &idx in diretos {
+        if inicio >= tris.end {
+            break;
+        }
+        let o = &cena.objetos[idx];
+        let fim = inicio + o.malha.triangulos.len() as u32;
+        for t in tris.start.max(inicio)..tris.end.min(fim) {
+            f(o, (t - inicio) as usize, t);
+        }
+        inicio = fim;
+    }
+}
+
+/// Como [`para_cada_vertice_do_intervalo`], mas apenas para os objetos diretos (não instanciados).
+pub fn para_cada_vertice_direto_do_intervalo(
+    cena: &CenaVista,
+    diretos: &[usize],
+    origem: V3,
+    tris: Range<u32>,
+    mut f: impl FnMut(Vertice),
+) {
+    para_cada_triangulo_direto_no_intervalo(cena, diretos, tris, |o, i, _| {
+        let n = o.malha.normal_do_triangulo(i);
+        let normal = [n[0] as f32, n[1] as f32, n[2] as f32];
+        for k in o.malha.triangulos[i] {
+            f(Vertice {
+                posicao: relativo_f32(o.malha.posicoes[k as usize], origem),
+                normal,
+                cor: o.malha.cores[i],
+                id: o.id,
+            });
+        }
+    });
+}
+
+/// Emite os vértices de um intervalo de triângulos de uma única [`MalhaMundo`] (usada para subir
+/// malhas-base locais de decorações instanciadas, relativas a `ponto_base`).
+pub fn para_cada_vertice_da_malha_no_intervalo(
+    malha: &MalhaMundo,
+    ponto_base: V3,
+    tris: Range<u32>,
+    mut f: impl FnMut(Vertice),
+) {
+    let fim = (tris.end as usize).min(malha.triangulos.len());
+    let inicio = (tris.start as usize).min(fim);
+    for i in inicio..fim {
+        let n = malha.normal_do_triangulo(i);
+        let normal = [n[0] as f32, n[1] as f32, n[2] as f32];
+        for k in malha.triangulos[i] {
+            f(Vertice {
+                posicao: relativo_f32(malha.posicoes[k as usize], ponto_base),
+                normal,
+                cor: malha.cores[i],
+                id: 0,
+            });
+        }
     }
 }
 
@@ -130,50 +275,79 @@ pub fn para_cada_vertice_dos_niveis_do_intervalo(
     });
 }
 
+/// Acrescenta em `destino` os vértices de linha das arestas de uma única [`MalhaMundo`], relativos
+/// a `origem`.
+fn acrescentar_arestas_da_malha(malha: &MalhaMundo, origem: V3, destino: &mut Vec<VerticeLinha>) {
+    // Um objeto sem arestas não paga nada (antes o mapa de cores era montado para todos os
+    // triângulos, mesmo sem arestas: ~200 MB de pico num objeto de 4 milhões).
+    if malha.arestas.is_empty() {
+        return;
+    }
+    // Só as arestas do objeto recebem cor: o mapa tem uma entrada por aresta, não por triângulo.
+    // A cor é a do primeiro triângulo que usa a aresta (a ordem dos triângulos é a mesma).
+    let procuradas: HashSet<(u32, u32)> = malha
+        .arestas
+        .iter()
+        .map(|a| (a[0].min(a[1]), a[0].max(a[1])))
+        .collect();
+    let mut cor_da_aresta: HashMap<(u32, u32), [u8; 4]> = HashMap::with_capacity(procuradas.len());
+    for (i, t) in malha.triangulos.iter().enumerate() {
+        let cor = malha.cores[i];
+        for k in 0..3 {
+            let (a, b) = (t[k], t[(k + 1) % 3]);
+            let chave = (a.min(b), a.max(b));
+            if procuradas.contains(&chave) {
+                cor_da_aresta.entry(chave).or_insert(cor);
+            }
+        }
+    }
+    for a in &malha.arestas {
+        let cor = cor_da_aresta
+            .get(&(a[0].min(a[1]), a[0].max(a[1])))
+            .copied()
+            .unwrap_or(COR_ARESTA);
+        for k in a {
+            destino.push(VerticeLinha {
+                posicao: relativo_f32(malha.posicoes[*k as usize], origem),
+                cor: COR_ARESTA,
+                cor_face: [cor[0], cor[1], cor[2], 255],
+            });
+        }
+    }
+}
+
+/// Arestas de uma única [`MalhaMundo`] como pares de vértices, relativas a `origem` (usada para
+/// malhas-base locais instanciadas).
+pub fn montar_arestas_da_malha(malha: &MalhaMundo, origem: V3) -> Vec<VerticeLinha> {
+    let mut v = Vec::with_capacity(malha.arestas.len() * 2);
+    acrescentar_arestas_da_malha(malha, origem, &mut v);
+    v
+}
+
+/// Arestas apenas dos objetos diretos (não instanciados) da cena, relativas a `origem`.
+pub fn montar_arestas_diretas(
+    cena: &CenaVista,
+    diretos: &[usize],
+    origem: V3,
+) -> Vec<VerticeLinha> {
+    let total: usize = diretos
+        .iter()
+        .map(|&i| cena.objetos[i].malha.arestas.len())
+        .sum();
+    let mut v = Vec::with_capacity(total * 2);
+    for &i in diretos {
+        acrescentar_arestas_da_malha(&cena.objetos[i].malha, origem, &mut v);
+    }
+    v
+}
+
 /// Arestas da cena como pares de vértices (lista de linhas), relativas a `origem`. Cada
 /// vértice leva a cor da face (o primeiro triângulo que usa a aresta), para o modo Maquete.
 pub fn montar_arestas(cena: &CenaVista, origem: V3) -> Vec<VerticeLinha> {
     let total: usize = cena.objetos.iter().map(|o| o.malha.arestas.len()).sum();
     let mut v = Vec::with_capacity(total * 2);
     for o in &cena.objetos {
-        // Um objeto sem arestas não paga nada (antes o mapa de cores era montado para todos os
-        // triângulos, mesmo sem arestas: ~200 MB de pico num objeto de 4 milhões).
-        if o.malha.arestas.is_empty() {
-            continue;
-        }
-        // Só as arestas do objeto recebem cor: o mapa tem uma entrada por aresta, não por triângulo.
-        // A cor é a do primeiro triângulo que usa a aresta (a ordem dos triângulos é a mesma).
-        let procuradas: HashSet<(u32, u32)> = o
-            .malha
-            .arestas
-            .iter()
-            .map(|a| (a[0].min(a[1]), a[0].max(a[1])))
-            .collect();
-        let mut cor_da_aresta: HashMap<(u32, u32), [u8; 4]> =
-            HashMap::with_capacity(procuradas.len());
-        for (i, t) in o.malha.triangulos.iter().enumerate() {
-            let cor = o.malha.cores[i];
-            for k in 0..3 {
-                let (a, b) = (t[k], t[(k + 1) % 3]);
-                let chave = (a.min(b), a.max(b));
-                if procuradas.contains(&chave) {
-                    cor_da_aresta.entry(chave).or_insert(cor);
-                }
-            }
-        }
-        for a in &o.malha.arestas {
-            let cor = cor_da_aresta
-                .get(&(a[0].min(a[1]), a[0].max(a[1])))
-                .copied()
-                .unwrap_or(COR_ARESTA);
-            for k in a {
-                v.push(VerticeLinha {
-                    posicao: relativo_f32(o.malha.posicoes[*k as usize], origem),
-                    cor: COR_ARESTA,
-                    cor_face: [cor[0], cor[1], cor[2], 255],
-                });
-            }
-        }
+        acrescentar_arestas_da_malha(&o.malha, origem, &mut v);
     }
     v
 }

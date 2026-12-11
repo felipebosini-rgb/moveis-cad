@@ -1,0 +1,580 @@
+//! Testes de aceite do Q9: instanciamento na placa de vídeo para decorações repetidas em `vista3d`.
+//!
+//! Valida:
+//! - Redução de memória de GPU em cena com 20 cópias de um bloco decorativo de 100 mil triângulos
+//!   (<= 25 % da memória usada sem instanciamento, na prática ~5 %), mantendo o total de 2 milhões
+//!   de triângulos desenhados e o comportamento do teto `TETO_TOTAL_TRIANGULOS`.
+//! - Equivalência visual no lavapipe entre cena instanciada e cena equivalente com malhas copiadas
+//!   em todos os modos de vista (incluindo Realista, seleção e imagem de IDs).
+//! - Chapas de móveis e decorações únicas permanecem diretas; partição em blocos pequenos funciona
+//!   para malhas-base instanciadas.
+//! - `CenaVista::montar_com_cache` agrupa automaticamente decorações repetidas numa única malha-base.
+
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
+
+use modelo::{Id, Transformacao};
+use vista3d::limite_de_malha::BYTES_POR_TRIANGULO;
+use vista3d::wgpu as wgpu_;
+use vista3d::{
+    Aparencia, CenaVista, CenasImportadas, ChaveCena, ImagemCor, MalhaMundo, ModoVista,
+    OpcoesDesenho, OpcoesRealista, QualidadeRealista, ReferenciaObjeto, Renderizador,
+    VarianteMaquete, camera_isometrica,
+};
+
+fn criar_dispositivo() -> Option<(wgpu_::Device, wgpu_::Queue)> {
+    let instancia =
+        wgpu_::Instance::new(wgpu_::InstanceDescriptor::new_without_display_handle_from_env());
+    let adaptador = pollster::block_on(instancia.request_adapter(&wgpu_::RequestAdapterOptions {
+        power_preference: wgpu_::PowerPreference::LowPower,
+        ..Default::default()
+    }))
+    .ok()?;
+    pollster::block_on(adaptador.request_device(&wgpu_::DeviceDescriptor {
+        required_limits: wgpu_::Limits::downlevel_webgl2_defaults(),
+        ..Default::default()
+    }))
+    .ok()
+}
+
+fn dispositivo() -> Option<(wgpu_::Device, wgpu_::Queue)> {
+    static DISPOSITIVO: OnceLock<Option<(wgpu_::Device, wgpu_::Queue)>> = OnceLock::new();
+    DISPOSITIVO.get_or_init(criar_dispositivo).clone()
+}
+
+fn trava_de_gpu() -> MutexGuard<'static, ()> {
+    static TRAVA: Mutex<()> = Mutex::new(());
+    TRAVA.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn exigir_gpu() -> bool {
+    std::env::var("AXIORDOS_EXIGIR_GPU").is_ok_and(|v| !v.is_empty() && v != "0")
+}
+
+/// Constrói uma malha decorativa local com exatamente `2 * nx * ny` triângulos (uma superfície
+/// ondulada sobre o plano XY, com normais bem definidas).
+fn malha_grade(
+    nx: usize,
+    ny: usize,
+    largura: f64,
+    profundidade: f64,
+    altura: f64,
+    cor: [u8; 4],
+) -> MalhaMundo {
+    let mut posicoes = Vec::with_capacity((nx + 1) * (ny + 1));
+    for iy in 0..=ny {
+        let fy = iy as f64 / ny as f64;
+        for ix in 0..=nx {
+            let fx = ix as f64 / nx as f64;
+            let z = altura * (fx * std::f64::consts::PI).sin() * (fy * std::f64::consts::PI).sin();
+            posicoes.push([(fx - 0.5) * largura, (fy - 0.5) * profundidade, z]);
+        }
+    }
+    let mut triangulos = Vec::with_capacity(2 * nx * ny);
+    let passo = nx + 1;
+    for iy in 0..ny {
+        for ix in 0..nx {
+            let a = (iy * passo + ix) as u32;
+            let b = a + 1;
+            let c = a + passo as u32;
+            let d = c + 1;
+            triangulos.push([a, b, d]);
+            triangulos.push([a, d, c]);
+        }
+    }
+    let n = triangulos.len();
+    MalhaMundo {
+        posicoes,
+        triangulos,
+        cores: vec![cor; n],
+        aparencias: Vec::new(),
+        uvs: Vec::new(),
+        arestas: Vec::new(),
+    }
+}
+
+/// Constrói uma caixa local (12 triângulos, 12 arestas) centrada em XY e apoiada em Z = 0.
+fn malha_caixa_local(l: f64, p: f64, a: f64, cor: [u8; 4]) -> MalhaMundo {
+    let (hx, hy) = (l * 0.5, p * 0.5);
+    let posicoes = vec![
+        [-hx, -hy, 0.0],
+        [hx, -hy, 0.0],
+        [hx, hy, 0.0],
+        [-hx, hy, 0.0],
+        [-hx, -hy, a],
+        [hx, -hy, a],
+        [hx, hy, a],
+        [-hx, hy, a],
+    ];
+    let triangulos = vec![
+        [0, 2, 1],
+        [0, 3, 2], // fundo (-Z)
+        [4, 5, 6],
+        [4, 6, 7], // topo (+Z)
+        [0, 1, 5],
+        [0, 5, 4], // frente (-Y)
+        [2, 3, 7],
+        [2, 7, 6], // trás (+Y)
+        [0, 4, 7],
+        [0, 7, 3], // esquerda (-X)
+        [1, 2, 6],
+        [1, 6, 5], // direita (+X)
+    ];
+    let arestas = vec![
+        [0, 1],
+        [1, 2],
+        [2, 3],
+        [3, 0],
+        [4, 5],
+        [5, 6],
+        [6, 7],
+        [7, 4],
+        [0, 4],
+        [1, 5],
+        [2, 6],
+        [3, 7],
+    ];
+    MalhaMundo {
+        posicoes,
+        triangulos,
+        cores: vec![cor; 12],
+        aparencias: Vec::new(),
+        uvs: Vec::new(),
+        arestas,
+    }
+}
+
+/// Converte uma cena instanciada em uma cena equivalente **sem** instanciamento (todas as cópias
+/// como malhas diretas copiadas no mundo, mantendo mesmos IDs, referências e aparências).
+fn clonar_sem_instanciamento(origem: &CenaVista) -> CenaVista {
+    let mut c = CenaVista::vazia();
+    c.aparencias = origem.aparencias.clone();
+    c.texturas = origem.texturas.clone();
+    for o in &origem.objetos {
+        c.adicionar(o.referencia.clone(), o.nome.clone(), o.malha.clone());
+    }
+    c
+}
+
+/// Diferença média absoluta por canal (0..255) e fração de pixels que diferem em mais de `limiar`.
+fn diferenca_de_imagem(a: &ImagemCor, b: &ImagemCor, limiar: u8) -> (f64, f64) {
+    assert_eq!(a.largura, b.largura);
+    assert_eq!(a.altura, b.altura);
+    assert_eq!(a.dados.len(), b.dados.len());
+    let n_pixels = (a.largura as usize) * (a.altura as usize);
+    let mut soma = 0u64;
+    let mut divergentes = 0usize;
+    for (pa, pb) in a.dados.chunks_exact(4).zip(b.dados.chunks_exact(4)) {
+        let mut max_c = 0u8;
+        for k in 0..3 {
+            let d = pa[k].abs_diff(pb[k]);
+            soma += u64::from(d);
+            max_c = max_c.max(d);
+        }
+        if max_c > limiar {
+            divergentes += 1;
+        }
+    }
+    let media = soma as f64 / (n_pixels * 3).max(1) as f64;
+    let frac = divergentes as f64 / n_pixels.max(1) as f64;
+    (media, frac)
+}
+
+#[test]
+fn vinte_copias_de_cem_mil_triangulos_usam_menos_de_25_por_cento_da_memoria_de_gpu() {
+    let _trava = trava_de_gpu();
+    let Some((device, queue)) = dispositivo() else {
+        assert!(!exigir_gpu(), "sem adaptador GPU disponível");
+        eprintln!("aviso: sem adaptador GPU; teste de instâncias pulado");
+        return;
+    };
+
+    // Bloco decorativo base com exatamente 100.000 triângulos (200 x 250 quads x 2 tris).
+    let cor = [194, 148, 107, 255];
+    let malha_base = malha_grade(200, 250, 350.0, 350.0, 180.0, cor);
+    assert_eq!(malha_base.triangulos.len(), 100_000);
+
+    let mut cena_inst = CenaVista::vazia();
+    let id_base = cena_inst.registrar_malha_base(malha_base);
+
+    let n_copias = 20usize;
+    for i in 0..n_copias {
+        let col = (i % 5) as f64;
+        let lin = (i / 5) as f64;
+        let rot = Transformacao::rotacao_z((i as f64) * 0.31);
+        let tr = Transformacao::translacao(col * 500.0, lin * 500.0, 0.0);
+        let t = tr.compor(&rot);
+        cena_inst.adicionar_instancia_decoracao(
+            ReferenciaObjeto::Decoracao { malha: Id::novo() },
+            format!("Vaso decorativo {}", i + 1),
+            id_base,
+            t,
+        );
+    }
+
+    let cena_inst = Arc::new(cena_inst);
+    let total_tris: usize = cena_inst
+        .objetos
+        .iter()
+        .map(|o| o.malha.triangulos.len())
+        .sum();
+    assert_eq!(total_tris, 2_000_000);
+
+    let mut r = Renderizador::novo(&device, &queue);
+    let alvo = [1000.0, 750.0, 90.0];
+    r.definir_cena(Arc::clone(&cena_inst), alvo);
+
+    let mem = r.memoria_geometria_gpu();
+    assert_eq!(mem.triangulos_desenhados, 2_000_000);
+    assert_eq!(mem.grupos_instanciados, 1);
+    assert_eq!(mem.total_instancias, 20);
+    assert_eq!(
+        mem.bytes_vertices_sem_instanciamento,
+        2_000_000 * BYTES_POR_TRIANGULO
+    );
+
+    let bytes_com = mem.bytes_vertices_com_instanciamento();
+    let bytes_sem = mem.bytes_vertices_sem_instanciamento;
+    let razao = bytes_com as f64 / bytes_sem as f64;
+
+    eprintln!(
+        "Q9 métricas (20 x 100k tris): com_inst={} B ({:.2} MiB), sem_inst={} B ({:.2} MiB), razao={:.2}%, buffer_instancias={} B",
+        bytes_com,
+        bytes_com as f64 / (1024.0 * 1024.0),
+        bytes_sem,
+        bytes_sem as f64 / (1024.0 * 1024.0),
+        razao * 100.0,
+        mem.buffer_instancias,
+    );
+    if let Some(rel) = device.generate_allocator_report() {
+        eprintln!(
+            "Q9 alocador Vulkan após cena instanciada: total_allocated={} B ({:.2} MiB)",
+            rel.total_allocated_bytes,
+            rel.total_allocated_bytes as f64 / (1024.0 * 1024.0),
+        );
+    }
+
+    assert!(
+        razao <= 0.25,
+        "memória de GPU com instanciamento ({bytes_com} B) excedeu 25% da sem instanciamento ({bytes_sem} B): {:.2}%",
+        razao * 100.0,
+    );
+    // Deve ficar em torno de ~5% (1/20 + 20 * 88 B).
+    assert!(
+        razao <= 0.06,
+        "esperado ~5-6% para 20 cópias idênticas, obtido {:.2}%",
+        razao * 100.0,
+    );
+
+    // Verifica que a cena realmente desenha sem erros no lavapipe.
+    let camera = camera_isometrica(&cena_inst.caixa(), 160.0 / 120.0);
+    r.desenhar(
+        &camera,
+        &OpcoesDesenho {
+            modo: ModoVista::Sombreado,
+            ..OpcoesDesenho::default()
+        },
+        160,
+        120,
+    );
+    let ids = r.ler_imagem_id().expect("imagem de id");
+    assert!(
+        ids.dados.iter().any(|&id| id > 0),
+        "nenhuma instância foi rasterizada na imagem de ID"
+    );
+
+    // Verifica que o teto de triângulos continua contando N x triângulos da malha (2.000.000).
+    r.definir_teto_total_de_triangulos(1_500_000);
+    r.definir_cena(Arc::clone(&cena_inst), alvo);
+    let excesso = r
+        .malha_acima_do_limite()
+        .expect("teto de 1,5M deve acionar excesso em cena de 2M triângulos");
+    assert_eq!(excesso.triangulos, 2_000_000);
+    assert_eq!(excesso.limite_de_triangulos, 1_500_000);
+    assert_eq!(excesso.omitidos.len(), 5);
+
+    let mem_cortada = r.memoria_geometria_gpu();
+    assert_eq!(mem_cortada.triangulos_desenhados, 1_500_000);
+    assert_eq!(mem_cortada.total_instancias, 15);
+    assert_eq!(mem_cortada.grupos_instanciados, 1);
+}
+
+#[test]
+fn imagem_instanciada_bate_com_sem_instanciamento_em_todos_os_modos_e_no_realista() {
+    let _trava = trava_de_gpu();
+    let Some((device, queue)) = dispositivo() else {
+        assert!(!exigir_gpu(), "sem adaptador GPU disponível");
+        eprintln!("aviso: sem adaptador GPU; teste visual de instâncias pulado");
+        return;
+    };
+
+    let mut cena_inst = CenaVista::vazia();
+    let ap_piso =
+        cena_inst.adicionar_aparencia(Aparencia::opaca("Piso", [217, 217, 212], 0.65, 0.0));
+    let ap_deco =
+        cena_inst.adicionar_aparencia(Aparencia::opaca("Deco", [61, 122, 173], 0.35, 0.1));
+
+    // 1 chapa de piso (direta, não instanciada).
+    let mut malha_piso = malha_caixa_local(2200.0, 1600.0, 20.0, [217, 217, 212, 255]);
+    malha_piso.aparencias = vec![ap_piso; malha_piso.triangulos.len()];
+    cena_inst.adicionar(
+        ReferenciaObjeto::Chapa {
+            movel: Id::novo(),
+            chapa: Id::novo(),
+        },
+        "Piso".into(),
+        malha_piso,
+    );
+
+    // 6 cópias de uma decoração com rotações diferentes.
+    let mut malha_base = malha_caixa_local(240.0, 180.0, 320.0, [61, 122, 173, 255]);
+    malha_base.aparencias = vec![ap_deco; malha_base.triangulos.len()];
+    let id_base = cena_inst.registrar_malha_base(malha_base);
+
+    let posicoes = [
+        (-650.0, -350.0, 20.0, 0.0_f64),
+        (0.0, -350.0, 20.0, 0.45),
+        (650.0, -350.0, 20.0, 1.1),
+        (-650.0, 350.0, 20.0, 1.57),
+        (0.0, 350.0, 20.0, 2.3),
+        (650.0, 350.0, 20.0, 3.0),
+    ];
+    let mut ids_instancias = Vec::new();
+    for (i, &(x, y, z, ang)) in posicoes.iter().enumerate() {
+        let t = Transformacao::translacao(x, y, z).compor(&Transformacao::rotacao_z(ang));
+        let id = cena_inst.adicionar_instancia_decoracao(
+            ReferenciaObjeto::Decoracao { malha: Id::novo() },
+            format!("Bloco {}", i + 1),
+            id_base,
+            t,
+        );
+        ids_instancias.push(id);
+    }
+
+    let cena_direta = Arc::new(clonar_sem_instanciamento(&cena_inst));
+    let cena_inst = Arc::new(cena_inst);
+
+    let (largura, altura) = (256, 192);
+    let camera = camera_isometrica(&cena_inst.caixa(), f64::from(largura) / f64::from(altura));
+    let selecionados = [ids_instancias[2]];
+
+    let modos = [
+        ModoVista::Sombreado,
+        ModoVista::SombreadoComArestas,
+        ModoVista::RaioX,
+        ModoVista::SoArestas,
+        ModoVista::Maquete {
+            variante: VarianteMaquete::Colorida,
+        },
+    ];
+
+    let mut r_inst = Renderizador::novo(&device, &queue);
+    r_inst.definir_cena(Arc::clone(&cena_inst), camera.alvo);
+    let mem_inst = r_inst.memoria_geometria_gpu();
+    assert_eq!(mem_inst.grupos_instanciados, 1);
+    assert_eq!(mem_inst.total_instancias, 6);
+
+    let mut r_dir = Renderizador::novo(&device, &queue);
+    r_dir.definir_cena(Arc::clone(&cena_direta), camera.alvo);
+    let mem_dir = r_dir.memoria_geometria_gpu();
+    assert_eq!(mem_dir.grupos_instanciados, 0);
+    assert_eq!(
+        mem_dir.triangulos_desenhados,
+        mem_inst.triangulos_desenhados
+    );
+
+    for modo in modos {
+        let opcoes = OpcoesDesenho {
+            modo,
+            selecionados: &selecionados,
+            ..OpcoesDesenho::default()
+        };
+        r_inst.desenhar(&camera, &opcoes, largura, altura);
+        let img_inst = r_inst.ler_imagem_cor().expect("cor instanciada");
+        let id_inst = r_inst.ler_imagem_id().expect("id instanciado");
+
+        r_dir.desenhar(&camera, &opcoes, largura, altura);
+        let img_dir = r_dir.ler_imagem_cor().expect("cor direta");
+        let id_dir = r_dir.ler_imagem_id().expect("id direto");
+
+        let (media, frac) = diferenca_de_imagem(&img_inst, &img_dir, 2);
+        assert!(
+            media <= 0.5 && frac <= 0.005,
+            "divergência visual no modo {modo:?}: media={media:.4}, frac_pixels={:.4}%",
+            frac * 100.0
+        );
+
+        let ids_diff = id_inst
+            .dados
+            .iter()
+            .zip(&id_dir.dados)
+            .filter(|(a, b)| a != b)
+            .count();
+        let frac_id = ids_diff as f64 / id_inst.dados.len() as f64;
+        assert!(
+            frac_id <= 0.002,
+            "divergência na imagem de ID no modo {modo:?}: {ids_diff} pixels ({:.4}%)",
+            frac_id * 100.0
+        );
+    }
+
+    // Modo Realista (navegação, sem luz indireta para comparação direta da fase A).
+    let op_realista = OpcoesRealista {
+        qualidade: QualidadeRealista::navegacao(),
+        luz_indireta: false,
+        ..OpcoesRealista::default()
+    };
+    let opcoes_r = OpcoesDesenho {
+        modo: ModoVista::Realista,
+        realista: Some(&op_realista),
+        ..OpcoesDesenho::default()
+    };
+    r_inst.desenhar(&camera, &opcoes_r, largura, altura);
+    let img_inst_r = r_inst.ler_imagem_cor().expect("realista instanciado");
+
+    r_dir.desenhar(&camera, &opcoes_r, largura, altura);
+    let img_dir_r = r_dir.ler_imagem_cor().expect("realista direto");
+
+    let (media_r, frac_r) = diferenca_de_imagem(&img_inst_r, &img_dir_r, 3);
+    assert!(
+        media_r <= 0.5 && frac_r <= 0.005,
+        "divergência visual no modo Realista: media={media_r:.4}, frac_pixels={:.4}%",
+        frac_r * 100.0
+    );
+}
+
+#[test]
+fn chapas_e_decoracao_unica_ficam_diretas_e_blocos_pequenos_instanciados_batem() {
+    let _trava = trava_de_gpu();
+    let Some((device, queue)) = dispositivo() else {
+        assert!(!exigir_gpu(), "sem adaptador GPU disponível");
+        eprintln!("aviso: sem adaptador GPU; teste de blocos instanciados pulado");
+        return;
+    };
+
+    // 1. Apenas chapas e uma decoração única: nada deve ser instanciado.
+    let mut cena_unica = CenaVista::vazia();
+    cena_unica.adicionar(
+        ReferenciaObjeto::Chapa {
+            movel: Id::novo(),
+            chapa: Id::novo(),
+        },
+        "Base".into(),
+        malha_caixa_local(800.0, 600.0, 18.0, [230, 230, 230, 255]),
+    );
+    let base_unica = cena_unica.registrar_malha_base(malha_caixa_local(
+        150.0,
+        150.0,
+        200.0,
+        [153, 102, 76, 255],
+    ));
+    cena_unica.adicionar_instancia_decoracao(
+        ReferenciaObjeto::Decoracao { malha: Id::novo() },
+        "Vaso único".into(),
+        base_unica,
+        Transformacao::translacao(0.0, 0.0, 18.0),
+    );
+    let mut r = Renderizador::novo(&device, &queue);
+    r.definir_cena(Arc::new(cena_unica), [0.0; 3]);
+    let mem_unica = r.memoria_geometria_gpu();
+    assert_eq!(mem_unica.grupos_instanciados, 0);
+    assert_eq!(mem_unica.total_instancias, 0);
+    assert_eq!(mem_unica.buffer_instancias, 0);
+
+    // 2. Malha-base com 200 triângulos e 4 cópias partida em blocos de 50 triângulos.
+    let malha_200 = malha_grade(10, 10, 220.0, 220.0, 140.0, [76, 153, 128, 255]);
+    assert_eq!(malha_200.triangulos.len(), 200);
+    let mut cena_blocos = CenaVista::vazia();
+    let id_base = cena_blocos.registrar_malha_base(malha_200);
+    for i in 0..4 {
+        let t = Transformacao::translacao((i as f64) * 300.0, 0.0, 0.0);
+        cena_blocos.adicionar_instancia_decoracao(
+            ReferenciaObjeto::Decoracao { malha: Id::novo() },
+            format!("Peça {}", i + 1),
+            id_base,
+            t,
+        );
+    }
+    let cena_blocos = Arc::new(cena_blocos);
+    let camera = camera_isometrica(&cena_blocos.caixa(), 160.0 / 120.0);
+
+    let mut r_unico = Renderizador::novo(&device, &queue);
+    r_unico.definir_cena(Arc::clone(&cena_blocos), camera.alvo);
+    r_unico.desenhar(&camera, &OpcoesDesenho::default(), 160, 120);
+    let img_unico = r_unico.ler_imagem_cor().expect("bloco único");
+
+    let mut r_partido = Renderizador::novo(&device, &queue);
+    r_partido.definir_teto_do_bloco(50 * BYTES_POR_TRIANGULO);
+    r_partido.definir_cena(Arc::clone(&cena_blocos), camera.alvo);
+    assert_eq!(r_partido.memoria_geometria_gpu().grupos_instanciados, 1);
+    r_partido.desenhar(&camera, &OpcoesDesenho::default(), 160, 120);
+    let img_partido = r_partido.ler_imagem_cor().expect("blocos partidos");
+
+    assert_eq!(
+        img_unico.dados, img_partido.dados,
+        "malha-base instanciada partida em blocos pequenos deve gerar imagem idêntica"
+    );
+}
+
+#[test]
+fn montar_agrupa_decoracoes_repetidas_em_uma_unica_malha_base() {
+    use modelo::{Ambiente, ObjetoMalha, Projeto, Recurso};
+
+    let mut projeto = Projeto::novo("Teste instâncias");
+    let recurso = projeto
+        .transacao("montar", |tx| {
+            let recurso = tx.inserir(Recurso {
+                hash: "hash-vaso-q9".into(),
+                extensao: "obj".into(),
+                nome_original: "vaso.obj".into(),
+            });
+            let ambiente = tx.inserir(Ambiente {
+                codigo: 0,
+                nome: "Sala".into(),
+                pe_direito: 2700.0,
+                ordem: 0,
+                nivel: None,
+                etiquetas: vec![],
+            });
+            for i in 0..3 {
+                tx.inserir(ObjetoMalha {
+                    ambiente,
+                    recurso,
+                    nome: "Vaso".into(),
+                    posicao: Transformacao::translacao((i as f64) * 300.0, 0.0, 0.0),
+                    dicas: None,
+                    etiquetas: vec![],
+                    partes_ocultas: vec![],
+                    mm_por_unidade: Some(1.0),
+                    impressoes_das_partes: vec![],
+                });
+            }
+            Ok(recurso)
+        })
+        .unwrap()
+        .0;
+
+    let obj = b"v 0 0 0\nv 100 0 0\nv 100 100 0\nv 0 100 100\nf 1 2 3\nf 1 2 4\nf 2 3 4\nf 3 1 4\n";
+    let cena_imp = importador::ler_bytes(
+        importador::Formato::Obj,
+        obj,
+        &importador::recursos::SemRecursos,
+        &importador::Opcoes {
+            mm_por_unidade_padrao: 1.0,
+            ..importador::Opcoes::default()
+        },
+    )
+    .expect("obj válido");
+    let mut cenas = CenasImportadas::new();
+    cenas.insert(ChaveCena::nova(recurso, Some(1.0)), cena_imp);
+    let cena = CenaVista::montar(&projeto, &cenas);
+
+    assert_eq!(cena.malhas_base.len(), 1);
+    assert_eq!(cena.objetos.len(), 3);
+    for o in &cena.objetos {
+        let inst = o
+            .instancia
+            .as_ref()
+            .expect("decoração repetida deve referenciar malha-base");
+        assert_eq!(inst.base, 0);
+    }
+}

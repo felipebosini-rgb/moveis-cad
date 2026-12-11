@@ -15,7 +15,7 @@
 //! [`crate::exportacao`]); `liberar_alvos` os solta.
 
 use super::*;
-use crate::montagem::Vertice;
+use crate::montagem::{DadosInstancia, Vertice};
 
 /// Formato dos quatro alvos dos passes.
 pub const FORMATO_PASSES: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
@@ -162,6 +162,64 @@ impl RenderRealista {
             })
     }
 
+    fn criar_pipeline_dos_passes_instanciado(&self) -> wgpu::RenderPipeline {
+        let atributos_vertice =
+            wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Unorm8x4, 3 => Uint32];
+        let atributos_aparencia = wgpu::vertex_attr_array![4 => Uint32, 5 => Float32x2];
+        let atributos_instancia = crate::gpu::atributos_instancia();
+        let alvo = || {
+            Some(wgpu::ColorTargetState {
+                format: FORMATO_PASSES,
+                blend: None,
+                write_mask: wgpu::ColorWrites::ALL,
+            })
+        };
+        self.device
+            .create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("realista passes instanciado"),
+                layout: Some(&self.layout_pipeline_cena),
+                vertex: wgpu::VertexState {
+                    module: &self.shader,
+                    entry_point: Some("vs_passes_instanciado"),
+                    buffers: &[
+                        Some(wgpu::VertexBufferLayout {
+                            array_stride: std::mem::size_of::<Vertice>() as u64,
+                            step_mode: wgpu::VertexStepMode::Vertex,
+                            attributes: &atributos_vertice,
+                        }),
+                        Some(wgpu::VertexBufferLayout {
+                            array_stride: std::mem::size_of::<DadosVertice>() as u64,
+                            step_mode: wgpu::VertexStepMode::Vertex,
+                            attributes: &atributos_aparencia,
+                        }),
+                        Some(wgpu::VertexBufferLayout {
+                            array_stride: std::mem::size_of::<DadosInstancia>() as u64,
+                            step_mode: wgpu::VertexStepMode::Instance,
+                            attributes: &atributos_instancia,
+                        }),
+                    ],
+                    compilation_options: Default::default(),
+                },
+                fragment: Some(wgpu::FragmentState {
+                    module: &self.shader,
+                    entry_point: Some("fs_passes"),
+                    compilation_options: Default::default(),
+                    targets: &[alvo(), alvo(), alvo(), alvo()],
+                }),
+                primitive: wgpu::PrimitiveState::default(),
+                depth_stencil: Some(wgpu::DepthStencilState {
+                    format: FORMATO_PROFUNDIDADE,
+                    depth_write_enabled: Some(true),
+                    depth_compare: Some(wgpu::CompareFunction::Less),
+                    stencil: wgpu::StencilState::default(),
+                    bias: wgpu::DepthBiasState::default(),
+                }),
+                multisample: wgpu::MultisampleState::default(),
+                multiview_mask: None,
+                cache: None,
+            })
+    }
+
     /// Desenha os passes para a IA do **último quadro** (o contexto precisa ser o do último
     /// [`desenhar`](Self::desenhar): mesmo tamanho e mesma janela, ou dá erro) e devolve a região
     /// `(x, y, largura, altura)` do alvo lida de volta.
@@ -200,9 +258,14 @@ impl RenderRealista {
         if self.pipeline_passes.is_none() {
             self.pipeline_passes = Some(self.criar_pipeline_dos_passes());
         }
-        let (Some(alvos), Some(pipeline)) =
-            (self.alvos_passes.as_ref(), self.pipeline_passes.as_ref())
-        else {
+        if self.pipeline_passes_instanciado.is_none() {
+            self.pipeline_passes_instanciado = Some(self.criar_pipeline_dos_passes_instanciado());
+        }
+        let (Some(alvos), Some(pipeline), Some(pipeline_inst)) = (
+            self.alvos_passes.as_ref(),
+            self.pipeline_passes.as_ref(),
+            self.pipeline_passes_instanciado.as_ref(),
+        ) else {
             return Err("alvos dos passes indisponíveis".to_string());
         };
         // Os passes não leem o GTAO: o grupo de cena recebe um de 1 x 1 (a 4K, o de tela já pode ter
@@ -275,31 +338,33 @@ impl RenderRealista {
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
+            let plano_passes = c.layout.map(|l| {
+                if c.opcoes.qualidade.recorte_pela_visao {
+                    let vp = c.na_janela(
+                        &c.camera
+                            .matriz_visao_projecao_relativa(c.origem, c.aspecto()),
+                    );
+                    let v = crate::desenho::Volume::novo(
+                        &vp,
+                        c.origem,
+                        crate::desenho::Planos::TODOS,
+                        1.5,
+                        largura.min(altura),
+                    );
+                    l.listar(&[], &|b| v.pode_ver(b))
+                } else {
+                    l.tudo()
+                }
+            });
+            p.set_bind_group(0, &self.grupo_globais, &[]);
+            p.set_bind_group(1, &grupo, &[]);
             if let Some(blocos) = c.geometria {
                 let recursos = self.cena.as_ref().map_or(&[][..], |m| m.blocos.as_slice());
                 p.set_pipeline(pipeline);
-                p.set_bind_group(0, &self.grupo_globais, &[]);
-                p.set_bind_group(1, &grupo, &[]);
                 // Sempre a malha completa (os passes são os dados exatos para a IA). O recorte
                 // pela visão só deixa de fora o que a câmera não vê, sem mudar um byte.
-                match c.layout {
-                    Some(l) => {
-                        let plano = if c.opcoes.qualidade.recorte_pela_visao {
-                            let vp = c.na_janela(
-                                &c.camera
-                                    .matriz_visao_projecao_relativa(c.origem, c.aspecto()),
-                            );
-                            let v = crate::desenho::Volume::novo(
-                                &vp,
-                                c.origem,
-                                crate::desenho::Planos::TODOS,
-                                1.5,
-                                largura.min(altura),
-                            );
-                            l.listar(&[], &|b| v.pode_ver(b))
-                        } else {
-                            l.tudo()
-                        };
+                match plano_passes.as_ref() {
+                    Some(plano) => {
                         // Um bloco só é religado quando muda (`None` = nada ligado, ou o último
                         // `ligar_bloco` falhou e deixou o vértice dele no passe).
                         let mut ligado = None;
@@ -323,6 +388,44 @@ impl RenderRealista {
                         for (bloco, r) in blocos.iter().zip(recursos) {
                             if super::ligar_bloco(&mut p, bloco, r, true) {
                                 p.draw(0..bloco.n, 0..1);
+                            }
+                        }
+                    }
+                }
+            }
+            if !c.instanciados.is_empty() {
+                let recursos_inst = self
+                    .cena
+                    .as_ref()
+                    .map_or(&[][..], |m| m.instanciados.as_slice());
+                p.set_pipeline(pipeline_inst);
+                match plano_passes.as_ref() {
+                    Some(plano) => {
+                        for f in &plano.instancias {
+                            let (Some(g), Some(recs)) = (
+                                c.instanciados.get(f.grupo as usize),
+                                recursos_inst.get(f.grupo as usize),
+                            ) else {
+                                continue;
+                            };
+                            p.set_vertex_buffer(2, g.instancias.slice(..));
+                            for (bloco, r) in g.blocos.iter().zip(recs) {
+                                if super::ligar_bloco(&mut p, bloco, r, true) {
+                                    p.draw(0..bloco.n, f.instancias.clone());
+                                }
+                            }
+                        }
+                    }
+                    None => {
+                        for (g, recs) in c.instanciados.iter().zip(recursos_inst) {
+                            if g.n_instancias == 0 {
+                                continue;
+                            }
+                            p.set_vertex_buffer(2, g.instancias.slice(..));
+                            for (bloco, r) in g.blocos.iter().zip(recs) {
+                                if super::ligar_bloco(&mut p, bloco, r, true) {
+                                    p.draw(0..bloco.n, 0..g.n_instancias);
+                                }
                             }
                         }
                     }

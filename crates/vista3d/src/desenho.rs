@@ -36,10 +36,13 @@
 //! Cada intervalo que o plano devolve ([`Faixa`]) diz em **qual bloco** ele está e o intervalo
 //! **local** do bloco, então um passe desenha com o buffer certo.
 
+use std::collections::BTreeMap;
 use std::ops::Range;
 
+use modelo::Transformacao;
+
 use crate::blocos::{bloco_de, planejar};
-use crate::cena::CenaVista;
+use crate::cena::{CenaVista, IdMalhaBase, ReferenciaObjeto};
 use crate::matematica::{Caixa3, Mat4, V3, recortar};
 use crate::realista::materiais::{CAPACIDADE, LIMIAR_VIDRO};
 use crate::simplificacao::NiveisDaCena;
@@ -68,13 +71,59 @@ pub struct Faixa {
     pub intervalo: Range<u32>,
 }
 
+/// Uma cópia dentro de um [`GrupoInstanciadoNoLayout`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct InstanciaNoLayout {
+    /// Índice do objeto em [`CenaVista::objetos`].
+    pub indice_objeto: usize,
+    /// Id numérico do objeto (imagem de id / passes da IA).
+    pub id: u32,
+    /// Caixa no mundo (usada pelo recorte pela visão).
+    pub caixa: Caixa3,
+    /// Transformação local da malha-base → mundo (mm).
+    pub transformacao: Transformacao,
+}
+
+/// Um grupo de decorações que compartilham a mesma malha-base em [`CenaVista::malhas_base`] e
+/// sobem uma única vez para a GPU com instanciamento.
+#[derive(Clone, Debug, PartialEq)]
+pub struct GrupoInstanciadoNoLayout {
+    /// Índice em [`CenaVista::malhas_base`].
+    pub base: IdMalhaBase,
+    /// Origem local subtraída dos vértices da malha-base para preservar precisão `f32`.
+    pub ponto_base: V3,
+    /// Blocos de triângulos da malha-base (intervalos locais à malha-base, respeitando o teto do
+    /// buffer da GPU).
+    pub blocos: Vec<Range<u32>>,
+    /// Total de triângulos da malha-base (uma única cópia).
+    pub triangulos_da_base: u32,
+    /// Se a malha-base tem algum triângulo com aparência de vidro.
+    pub com_vidro: bool,
+    /// Todas as cópias ativas deste grupo, na ordem em que aparecem em [`CenaVista::objetos`].
+    pub instancias: Vec<InstanciaNoLayout>,
+}
+
+/// Uma faixa contígua de instâncias de um grupo a desenhar num passe.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FaixaInstanciada {
+    /// Índice em [`LayoutDeMalhas::instanciados`].
+    pub grupo: u32,
+    /// Intervalo contíguo de instâncias dentro do buffer de instâncias do grupo.
+    pub instancias: Range<u32>,
+    /// Quantos blocos de vértices a malha-base deste grupo ocupa (para contagem de chamadas).
+    pub blocos: u32,
+}
+
 /// Onde um objeto está nos blocos.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ObjetoNoLayout {
     /// Caixa no mundo.
     pub caixa: Caixa3,
-    /// Os pedaços da malha completa, na ordem dos triângulos (um por bloco que o objeto ocupa).
+    /// Os pedaços da malha completa direta, na ordem dos triângulos (um por bloco que o objeto
+    /// ocupa). Vazio quando o objeto pertence a um grupo instanciado.
     pub pedacos: Vec<Pedaco>,
+    /// Se o objeto é desenhado via instanciamento GPU: `(indice_do_grupo, indice_da_instancia)`.
+    pub instancia: Option<(u32, u32)>,
     /// Os pedaços de cada nível (`[0]` = o nível 1, o mais fino) no buffer de níveis.
     pub niveis: Vec<Vec<Pedaco>>,
     /// Erro (mm) de cada nível, na mesma ordem.
@@ -85,12 +134,18 @@ pub struct ObjetoNoLayout {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct LayoutDeMalhas {
     pub objetos: Vec<ObjetoNoLayout>,
-    /// Os triângulos de cada bloco da malha completa (intervalos **globais**, contíguos, cobrindo a
-    /// cena). Bloco `k` = os vértices `3·início..3·fim` da sequência da cena.
+    /// Índices em [`CenaVista::objetos`] que vão nos blocos diretos (chapas, ferragens, decorações
+    /// sem malha-base ou com apenas 1 cópia ativa).
+    pub diretos: Vec<usize>,
+    /// Grupos de decorações repetidas (2 ou mais cópias ativas da mesma malha-base) desenhados por
+    /// instanciamento GPU.
+    pub instanciados: Vec<GrupoInstanciadoNoLayout>,
+    /// Os triângulos de cada bloco da malha completa direta (intervalos **globais**, contíguos,
+    /// cobrindo [`diretos`](Self::diretos)). Bloco `k` = os vértices `3·início..3·fim`.
     pub blocos: Vec<Range<u32>>,
     /// Os triângulos de cada bloco dos níveis (intervalos globais na ordem dos níveis).
     pub blocos_niveis: Vec<Range<u32>>,
-    /// Vértices do buffer principal (todos os blocos).
+    /// Vértices do buffer principal direto (todos os blocos diretos).
     pub total_vertices: u32,
     /// Vértices do buffer de níveis (todos os blocos).
     pub total_vertices_niveis: u32,
@@ -121,9 +176,78 @@ impl LayoutDeMalhas {
                 .and_then(|v| v.por_objeto.get(i))
                 .and_then(|n| n.as_ref())
         };
-        // Os blocos da malha completa e dos níveis, cada um na sua sequência.
+        // Agrupa decorações ativas que compartilham a mesma malha-base (>= 2 cópias) para
+        // instanciamento GPU. Chapas, ferragens e decorações únicas ficam nos blocos diretos.
+        let mut copias_por_base: BTreeMap<IdMalhaBase, Vec<usize>> = BTreeMap::new();
+        for (i, o) in cena.objetos.iter().enumerate() {
+            if !matches!(o.referencia, ReferenciaObjeto::Decoracao { .. })
+                || o.malha.triangulos.is_empty()
+            {
+                continue;
+            }
+            if let Some(inst) = o.instancia
+                && cena
+                    .malhas_base
+                    .get(inst.base as usize)
+                    .is_some_and(|m| !m.triangulos.is_empty())
+            {
+                copias_por_base.entry(inst.base).or_default().push(i);
+            }
+        }
+        let mut grupo_do_objeto: Vec<Option<(u32, u32)>> = vec![None; cena.objetos.len()];
+        let mut instanciados = Vec::new();
+        let mut com_vidro_instanciado = false;
+        for (base, indices) in copias_por_base {
+            if indices.len() < 2 {
+                continue;
+            }
+            let malha_base = &cena.malhas_base[base as usize];
+            let n_base = malha_base.triangulos.len() as u32;
+            let blocos_base = planejar([n_base], triangulos_por_bloco);
+            let caixa_base = malha_base.caixa();
+            let ponto_base = if caixa_base.e_vazia() {
+                [0.0; 3]
+            } else {
+                caixa_base.min
+            };
+            let grupo_vidro = (0..malha_base.triangulos.len())
+                .any(|t| vidro_de(malha_base.aparencia_do_triangulo(t)));
+            com_vidro_instanciado |= grupo_vidro;
+            let idx_grupo = instanciados.len() as u32;
+            let mut instancias = Vec::with_capacity(indices.len());
+            for (k, &indice_objeto) in indices.iter().enumerate() {
+                let o = &cena.objetos[indice_objeto];
+                let transformacao = o
+                    .instancia
+                    .expect("objeto no grupo tem instancia")
+                    .transformacao;
+                grupo_do_objeto[indice_objeto] = Some((idx_grupo, k as u32));
+                instancias.push(InstanciaNoLayout {
+                    indice_objeto,
+                    id: o.id,
+                    caixa: o.caixa,
+                    transformacao,
+                });
+            }
+            instanciados.push(GrupoInstanciadoNoLayout {
+                base,
+                ponto_base,
+                blocos: blocos_base,
+                triangulos_da_base: n_base,
+                com_vidro: grupo_vidro,
+                instancias,
+            });
+        }
+
+        let diretos: Vec<usize> = (0..cena.objetos.len())
+            .filter(|&i| grupo_do_objeto[i].is_none())
+            .collect();
+
+        // Os blocos da malha completa direta e dos níveis, cada um na sua sequência.
         let blocos = planejar(
-            cena.objetos.iter().map(|o| o.malha.triangulos.len() as u32),
+            diretos
+                .iter()
+                .map(|&i| cena.objetos[i].malha.triangulos.len() as u32),
             triangulos_por_bloco,
         );
         let blocos_niveis = planejar(
@@ -135,30 +259,36 @@ impl LayoutDeMalhas {
             triangulos_por_bloco,
         );
         let mut l = LayoutDeMalhas {
+            diretos,
+            instanciados,
             total_vertices: 3 * blocos.last().map_or(0, |r| r.end),
             total_vertices_niveis: 3 * blocos_niveis.last().map_or(0, |r| r.end),
             blocos,
             blocos_niveis,
+            com_vidro: com_vidro_instanciado,
             ..LayoutDeMalhas::default()
         };
         let mut cont = vec![(0, 0); l.blocos.len()];
         let mut cont_niveis = vec![(0, 0); l.blocos_niveis.len()];
         let (mut t_global, mut t_nivel) = (0u32, 0u32);
         for (i, o) in cena.objetos.iter().enumerate() {
-            let n = o.malha.triangulos.len() as u32;
+            let instancia = grupo_do_objeto[i];
             let mut pedacos = Vec::new();
-            for t in 0..n {
-                let vidro = vidro_de(o.malha.aparencia_do_triangulo(t as usize));
-                l.com_vidro |= vidro;
-                acrescentar(
-                    &mut pedacos,
-                    &l.blocos,
-                    &mut cont,
-                    t_global + t,
-                    Some(vidro),
-                );
+            if instancia.is_none() {
+                let n = o.malha.triangulos.len() as u32;
+                for t in 0..n {
+                    let vidro = vidro_de(o.malha.aparencia_do_triangulo(t as usize));
+                    l.com_vidro |= vidro;
+                    acrescentar(
+                        &mut pedacos,
+                        &l.blocos,
+                        &mut cont,
+                        t_global + t,
+                        Some(vidro),
+                    );
+                }
+                t_global += n;
             }
-            t_global += n;
             let mut niveis_do_objeto = Vec::new();
             let mut erros_mm = Vec::new();
             if let Some(nv) = niveis_do(i) {
@@ -181,6 +311,7 @@ impl LayoutDeMalhas {
             l.objetos.push(ObjetoNoLayout {
                 caixa: o.caixa,
                 pedacos,
+                instancia,
                 niveis: niveis_do_objeto,
                 erros_mm,
             });
@@ -198,7 +329,7 @@ impl LayoutDeMalhas {
     pub fn listar(&self, escolhas: &[u8], visivel: &dyn Fn(&Caixa3) -> bool) -> PlanoDeDesenho {
         let mut p = PlanoDeDesenho::default();
         for (i, o) in self.objetos.iter().enumerate() {
-            if o.pedacos.is_empty() && o.niveis.is_empty() {
+            if o.pedacos.is_empty() && o.instancia.is_none() && o.niveis.is_empty() {
                 continue;
             }
             if !visivel(&o.caixa) {
@@ -215,6 +346,17 @@ impl LayoutDeMalhas {
                     p.vertices += q.vertices.end - q.vertices.start;
                 }
                 p.com_nivel += 1;
+                continue;
+            }
+            if let Some((grupo, idx_inst)) = o.instancia {
+                let g = &self.instanciados[grupo as usize];
+                juntar_instancia(
+                    &mut p.instancias,
+                    grupo,
+                    idx_inst..idx_inst + 1,
+                    g.blocos.len() as u32,
+                );
+                p.vertices += 3 * g.triangulos_da_base;
                 continue;
             }
             for q in &o.pedacos {
@@ -313,6 +455,26 @@ fn juntar(lista: &mut Vec<Faixa>, bloco: u32, r: Range<u32>) {
     });
 }
 
+/// Põe uma faixa de instâncias de `grupo` na lista, fundida com a última se for do mesmo grupo e
+/// vier logo depois.
+fn juntar_instancia(lista: &mut Vec<FaixaInstanciada>, grupo: u32, r: Range<u32>, blocos: u32) {
+    if r.is_empty() {
+        return;
+    }
+    if let Some(ultimo) = lista.last_mut()
+        && ultimo.grupo == grupo
+        && ultimo.instancias.end == r.start
+    {
+        ultimo.instancias.end = r.end;
+        return;
+    }
+    lista.push(FaixaInstanciada {
+        grupo,
+        instancias: r,
+        blocos,
+    });
+}
+
 /// O que um passe desenha, em intervalos fundidos.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct PlanoDeDesenho {
@@ -324,6 +486,8 @@ pub struct PlanoDeDesenho {
     pub vidro: Vec<Faixa>,
     /// Intervalos de vértices dos níveis.
     pub niveis: Vec<Faixa>,
+    /// Faixas de instâncias dos grupos instanciados visíveis neste passe.
+    pub instancias: Vec<FaixaInstanciada>,
     /// Objetos desenhados.
     pub objetos: u32,
     /// Objetos que o recorte tirou.
@@ -351,7 +515,8 @@ impl PlanoDeDesenho {
         } else {
             self.completo.len()
         };
-        principal + if so_vidro { 0 } else { self.niveis.len() }
+        let instanciadas: usize = self.instancias.iter().map(|f| f.blocos as usize).sum();
+        principal + instanciadas + if so_vidro { 0 } else { self.niveis.len() }
     }
 }
 

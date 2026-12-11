@@ -32,8 +32,9 @@ use bytemuck::{Pod, Zeroable, cast_slice};
 use crate::camera::CameraVista;
 use crate::cena::CenaVista;
 use crate::desenho::{EstatisticasDeDesenho, LayoutDeMalhas, PlanoDeDesenho, Planos, Volume};
-use crate::gpu::{BlocoDeNivelNaGpu, BlocoNaGpu};
+use crate::gpu::{BlocoDeNivelNaGpu, BlocoNaGpu, GrupoInstanciadoNaGpu};
 use crate::matematica::{Caixa3, Mat4, V3, inversa, para_f32};
+use crate::montagem::DadosInstancia;
 use std::ops::Range;
 
 use super::cascatas::{self, Cascata, ConfigCascatas};
@@ -49,8 +50,9 @@ use super::janela::{JanelaImagem, com_janela};
 use super::luzes::{self, SombraSpot};
 use super::luzes_gpu::{self, RecursosLuzes};
 use super::materiais::{
-    CamadasDaTextura, DadosVertice, cena_tem_vidro, dimensoes_da_textura, indices_do_intervalo,
-    para_cada_dados_do_intervalo, texels_da_tabela,
+    CamadasDaTextura, DadosVertice, cena_tem_vidro, dimensoes_da_textura,
+    indices_da_malha_no_intervalo, indices_diretos_do_intervalo,
+    para_cada_dados_da_malha_no_intervalo, para_cada_dados_diretos_do_intervalo, texels_da_tabela,
 };
 use super::memoria::{
     BYTES_MATERIAIS_VAZIOS, BYTES_PROFUNDIDADE, BYTES_RG16F, BYTES_RGBA16F, BYTES_RGBA32F,
@@ -233,9 +235,11 @@ struct AlvosRealista {
 }
 
 struct CenaGpu {
-    /// Os recursos do Realista de cada bloco da malha (o mesmo índice do bloco de vértices).
+    /// Os recursos do Realista de cada bloco da malha direta (o mesmo índice do bloco de vértices).
     blocos: Vec<BlocoRealista>,
-    /// Vértices de todos os blocos (para a memória estimada).
+    /// Os recursos do Realista de cada grupo instanciado (um `Vec<BlocoRealista>` por grupo).
+    instanciados: Vec<Vec<BlocoRealista>>,
+    /// Vértices efetivamente alocados na GPU (diretos + uma cópia de cada malha-base instanciada).
     n_vertices: u32,
     /// Há triângulos de vidro: os passes opacos desenham só os índices opacos.
     com_vidro: bool,
@@ -328,8 +332,10 @@ pub struct ContextoRealista<'a> {
     /// Caixa da cena (para o alcance das cascatas).
     pub caixa: Caixa3,
     /// Os blocos de vértices do passe de cor (32 bytes por vértice, ver [`crate::blocos`]); `None` se a
-    /// cena não tem triângulos.
+    /// cena não tem triângulos diretos.
     pub geometria: Option<&'a [BlocoNaGpu]>,
+    /// Grupos de decorações instanciadas (uma malha-base + buffer de instâncias por grupo).
+    pub instanciados: &'a [GrupoInstanciadoNaGpu],
     /// Onde cada objeto está no buffer (para o recorte pela visão e os níveis); `None` = desenha
     /// tudo de uma vez.
     pub layout: Option<&'a LayoutDeMalhas>,
@@ -388,14 +394,19 @@ pub struct RenderRealista {
     layout_tom: wgpu::BindGroupLayout,
     layout_final: wgpu::BindGroupLayout,
     pipeline_pre: wgpu::RenderPipeline,
+    pipeline_pre_instanciado: wgpu::RenderPipeline,
     pipeline_sombra: wgpu::RenderPipeline,
+    pipeline_sombra_instanciado: wgpu::RenderPipeline,
     pipeline_ao: wgpu::RenderPipeline,
     pipeline_desfoque_h: wgpu::RenderPipeline,
     pipeline_desfoque_v: wgpu::RenderPipeline,
     pipeline_principal: wgpu::RenderPipeline,
+    pipeline_principal_instanciado: wgpu::RenderPipeline,
     pipeline_ceu: wgpu::RenderPipeline,
     pipeline_vidro_filtro: wgpu::RenderPipeline,
+    pipeline_vidro_filtro_instanciado: wgpu::RenderPipeline,
     pipeline_vidro_soma: wgpu::RenderPipeline,
+    pipeline_vidro_soma_instanciado: wgpu::RenderPipeline,
     pipeline_tom: wgpu::RenderPipeline,
     pipeline_final: wgpu::RenderPipeline,
     amostrador_comparacao: wgpu::Sampler,
@@ -440,6 +451,7 @@ pub struct RenderRealista {
     shader: wgpu::ShaderModule,
     layout_pipeline_cena: wgpu::PipelineLayout,
     pipeline_passes: Option<wgpu::RenderPipeline>,
+    pipeline_passes_instanciado: Option<wgpu::RenderPipeline>,
     alvos_passes: Option<passes::AlvosPasses>,
     /// A luz indireta progressiva (BVH, acumulador, caches; ver [`indireta_vista`]).
     indireta: RecursosIndireta,
@@ -667,6 +679,19 @@ impl RenderRealista {
             step_mode: wgpu::VertexStepMode::Vertex,
             attributes: &attr_aparencia,
         };
+        let attr_inst_pos = crate::gpu::atributos_instancia_pos();
+        let attr_inst = crate::gpu::atributos_instancia_sem_id();
+        let passo_instancia = std::mem::size_of::<DadosInstancia>() as u64;
+        let buf_inst_pos = wgpu::VertexBufferLayout {
+            array_stride: passo_instancia,
+            step_mode: wgpu::VertexStepMode::Instance,
+            attributes: &attr_inst_pos,
+        };
+        let buf_inst = wgpu::VertexBufferLayout {
+            array_stride: passo_instancia,
+            step_mode: wgpu::VertexStepMode::Instance,
+            attributes: &attr_inst,
+        };
         let profundidade = |escreve: bool, compara: wgpu::CompareFunction| {
             Some(wgpu::DepthStencilState {
                 format: FORMATO_PROFUNDIDADE,
@@ -713,6 +738,32 @@ impl RenderRealista {
         };
         let pipeline_pre = so_profundidade("realista pre", &pl_pre, "vs_pre");
         let pipeline_sombra = so_profundidade("realista sombra", &pl_sombra, "vs_sombra");
+        let so_profundidade_instanciado =
+            |nome: &str, layout: &wgpu::PipelineLayout, ponto: &str| {
+                device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                    label: Some(nome),
+                    layout: Some(layout),
+                    vertex: wgpu::VertexState {
+                        module: &shader,
+                        entry_point: Some(ponto),
+                        buffers: &[Some(buf_pos.clone()), Some(buf_inst_pos.clone())],
+                        compilation_options: Default::default(),
+                    },
+                    fragment: None,
+                    primitive: wgpu::PrimitiveState::default(),
+                    depth_stencil: profundidade(true, wgpu::CompareFunction::Less),
+                    multisample: wgpu::MultisampleState::default(),
+                    multiview_mask: None,
+                    cache: None,
+                })
+            };
+        let pipeline_pre_instanciado =
+            so_profundidade_instanciado("realista pre instanciado", &pl_pre, "vs_pre_instanciado");
+        let pipeline_sombra_instanciado = so_profundidade_instanciado(
+            "realista sombra instanciado",
+            &pl_sombra,
+            "vs_sombra_instanciado",
+        );
 
         let tela = |nome: &str,
                     layout: &wgpu::PipelineLayout,
@@ -811,6 +862,32 @@ impl RenderRealista {
             multiview_mask: None,
             cache: None,
         });
+        let pipeline_principal_instanciado =
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("realista principal instanciado"),
+                layout: Some(&pl_cena),
+                vertex: wgpu::VertexState {
+                    module: &shader,
+                    entry_point: Some("vs_principal_instanciado"),
+                    buffers: &[
+                        Some(buf_cor.clone()),
+                        Some(buf_aparencia.clone()),
+                        Some(buf_inst.clone()),
+                    ],
+                    compilation_options: Default::default(),
+                },
+                fragment: Some(wgpu::FragmentState {
+                    module: &shader,
+                    entry_point: Some("fs_principal"),
+                    compilation_options: Default::default(),
+                    targets: &[alvo(formato_hdr, None)],
+                }),
+                primitive: wgpu::PrimitiveState::default(),
+                depth_stencil: profundidade(false, wgpu::CompareFunction::LessEqual),
+                multisample: wgpu::MultisampleState::default(),
+                multiview_mask: None,
+                cache: None,
+            });
 
         // Vidro: o filtro multiplica o que já está no HDR; a soma acrescenta o reflexo.
         let pipeline_vidro = |nome: &str, fs: &str, mistura: wgpu::BlendState| {
@@ -841,25 +918,61 @@ impl RenderRealista {
             dst_factor: wgpu::BlendFactor::One,
             operation: wgpu::BlendOperation::Add,
         };
+        let mistura_vidro_filtro = wgpu::BlendState {
+            color: wgpu::BlendComponent {
+                src_factor: wgpu::BlendFactor::Zero,
+                dst_factor: wgpu::BlendFactor::Src,
+                operation: wgpu::BlendOperation::Add,
+            },
+            alpha: mantem_alfa,
+        };
+        let mistura_vidro_soma = wgpu::BlendState {
+            color: aditivo,
+            alpha: mantem_alfa,
+        };
         let pipeline_vidro_filtro = pipeline_vidro(
             "realista vidro filtro",
             "fs_vidro_filtro",
-            wgpu::BlendState {
-                color: wgpu::BlendComponent {
-                    src_factor: wgpu::BlendFactor::Zero,
-                    dst_factor: wgpu::BlendFactor::Src,
-                    operation: wgpu::BlendOperation::Add,
-                },
-                alpha: mantem_alfa,
-            },
+            mistura_vidro_filtro,
         );
-        let pipeline_vidro_soma = pipeline_vidro(
-            "realista vidro soma",
+        let pipeline_vidro_soma =
+            pipeline_vidro("realista vidro soma", "fs_vidro_soma", mistura_vidro_soma);
+        let pipeline_vidro_instanciado = |nome: &str, fs: &str, mistura: wgpu::BlendState| {
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some(nome),
+                layout: Some(&pl_cena),
+                vertex: wgpu::VertexState {
+                    module: &shader,
+                    entry_point: Some("vs_principal_instanciado"),
+                    buffers: &[
+                        Some(buf_cor.clone()),
+                        Some(buf_aparencia.clone()),
+                        Some(buf_inst.clone()),
+                    ],
+                    compilation_options: Default::default(),
+                },
+                fragment: Some(wgpu::FragmentState {
+                    module: &shader,
+                    entry_point: Some(fs),
+                    compilation_options: Default::default(),
+                    targets: &[alvo(formato_hdr, Some(mistura))],
+                }),
+                primitive: wgpu::PrimitiveState::default(),
+                depth_stencil: profundidade(false, wgpu::CompareFunction::LessEqual),
+                multisample: wgpu::MultisampleState::default(),
+                multiview_mask: None,
+                cache: None,
+            })
+        };
+        let pipeline_vidro_filtro_instanciado = pipeline_vidro_instanciado(
+            "realista vidro filtro instanciado",
+            "fs_vidro_filtro",
+            mistura_vidro_filtro,
+        );
+        let pipeline_vidro_soma_instanciado = pipeline_vidro_instanciado(
+            "realista vidro soma instanciado",
             "fs_vidro_soma",
-            wgpu::BlendState {
-                color: aditivo,
-                alpha: mantem_alfa,
-            },
+            mistura_vidro_soma,
         );
 
         let globais = device.create_buffer(&wgpu::BufferDescriptor {
@@ -1048,14 +1161,19 @@ impl RenderRealista {
             layout_tom,
             layout_final,
             pipeline_pre,
+            pipeline_pre_instanciado,
             pipeline_sombra,
+            pipeline_sombra_instanciado,
             pipeline_ao,
             pipeline_desfoque_h,
             pipeline_desfoque_v,
             pipeline_principal,
+            pipeline_principal_instanciado,
             pipeline_ceu,
             pipeline_vidro_filtro,
+            pipeline_vidro_filtro_instanciado,
             pipeline_vidro_soma,
+            pipeline_vidro_soma_instanciado,
             pipeline_tom,
             pipeline_final,
             amostrador_comparacao,
@@ -1086,6 +1204,7 @@ impl RenderRealista {
             shader,
             layout_pipeline_cena: pl_cena,
             pipeline_passes: None,
+            pipeline_passes_instanciado: None,
             alvos_passes: None,
             indireta: RecursosIndireta::default(),
             ultimo_quadro: None,
@@ -1095,7 +1214,7 @@ impl RenderRealista {
     /// Prepara a cena (dados por vértice: aparência e UV). A tabela de materiais e as texturas são
     /// montadas no próximo quadro, quando a qualidade (e com ela a resolução das texturas) é
     /// conhecida; as texturas já geradas vêm do cache.
-    pub fn definir_cena(&mut self, cena: Arc<CenaVista>, blocos: &[Range<u32>]) {
+    pub fn definir_cena(&mut self, cena: Arc<CenaVista>, layout: &LayoutDeMalhas) {
         use wgpu::util::DeviceExt as _;
         let (largura, altura) = dimensoes_da_textura(cena.aparencias.len());
         // Tabela provisória (sem texturas); refeita em `garantir_texturas`.
@@ -1112,22 +1231,23 @@ impl RenderRealista {
                     usage: uso,
                 })
         };
-        let blocos_realista = blocos
+        let indices = |nome: &str, v: &[u32]| {
+            (com_vidro && !v.is_empty()).then(|| {
+                (
+                    buffer(nome, cast_slice(v), wgpu::BufferUsages::INDEX),
+                    v.len() as u32,
+                )
+            })
+        };
+        let blocos_realista = layout
+            .blocos
             .iter()
             .map(|r| {
                 let n = 3 * r.len();
                 let (opacos, vidro) = if com_vidro {
-                    indices_do_intervalo(&cena, r.clone())
+                    indices_diretos_do_intervalo(&cena, &layout.diretos, r.clone())
                 } else {
                     (Vec::new(), Vec::new())
-                };
-                let indices = |nome: &str, v: &[u32]| {
-                    (com_vidro && !v.is_empty()).then(|| {
-                        (
-                            buffer(nome, cast_slice(v), wgpu::BufferUsages::INDEX),
-                            v.len() as u32,
-                        )
-                    })
                 };
                 BlocoRealista {
                     aparencias: Some(crate::gpu::criar_buffer_de_faixa(
@@ -1135,7 +1255,12 @@ impl RenderRealista {
                         "realista dados por vertice",
                         n,
                         |f: &mut dyn FnMut(DadosVertice)| {
-                            para_cada_dados_do_intervalo(&cena, r.clone(), f);
+                            para_cada_dados_diretos_do_intervalo(
+                                &cena,
+                                &layout.diretos,
+                                r.clone(),
+                                f,
+                            );
                         },
                     )),
                     indices_opacos: indices("realista indices opacos", &opacos),
@@ -1143,9 +1268,54 @@ impl RenderRealista {
                 }
             })
             .collect();
+        let mut n_vertices = 3 * layout.blocos.last().map_or(0, |r| r.end);
+        let instanciados = layout
+            .instanciados
+            .iter()
+            .map(|g| {
+                let malha_base = &cena.malhas_base[g.base as usize];
+                let caixa_base = malha_base.caixa();
+                let origem_uv = if caixa_base.e_vazia() {
+                    [0.0; 3]
+                } else {
+                    caixa_base.min
+                };
+                n_vertices = n_vertices.saturating_add(3 * g.blocos.last().map_or(0, |r| r.end));
+                g.blocos
+                    .iter()
+                    .map(|r| {
+                        let n = 3 * r.len();
+                        let (opacos, vidro) = if com_vidro {
+                            indices_da_malha_no_intervalo(&cena, malha_base, r.clone())
+                        } else {
+                            (Vec::new(), Vec::new())
+                        };
+                        BlocoRealista {
+                            aparencias: Some(crate::gpu::criar_buffer_de_faixa(
+                                &self.device,
+                                "realista dados por vertice instanciado",
+                                n,
+                                |f: &mut dyn FnMut(DadosVertice)| {
+                                    para_cada_dados_da_malha_no_intervalo(
+                                        &cena,
+                                        malha_base,
+                                        origem_uv,
+                                        r.clone(),
+                                        f,
+                                    );
+                                },
+                            )),
+                            indices_opacos: indices("realista indices opacos instanciado", &opacos),
+                            indices_vidro: indices("realista indices vidro instanciado", &vidro),
+                        }
+                    })
+                    .collect()
+            })
+            .collect();
         self.cena = Some(CenaGpu {
             blocos: blocos_realista,
-            n_vertices: 3 * blocos.last().map_or(0, |r| r.end),
+            instanciados,
+            n_vertices,
             com_vidro,
             planos_espelho: espelhos::planos_da_cena(&cena),
             vista_materiais,
@@ -2688,6 +2858,9 @@ impl RenderRealista {
 
         let geometria = c.geometria;
         let recursos: &[BlocoRealista] = materiais.map_or(&[][..], |m| m.blocos.as_slice());
+        let instanciados_gpu = c.instanciados;
+        let recursos_instanciados: &[Vec<BlocoRealista>] =
+            materiais.map_or(&[][..], |m| m.instanciados.as_slice());
         let com_vidro = materiais.is_some_and(|m| m.com_vidro);
         let niveis_gpu = c.niveis;
         // `vidro`: só os triângulos de vidro; senão, os opacos (todos, se a cena não tem vidro).
@@ -2793,10 +2966,63 @@ impl RenderRealista {
                 }
             }
         };
+        let desenhar_instanciados_de = |p: &mut wgpu::RenderPass<'_>,
+                                        plano: Option<&PlanoDeDesenho>,
+                                        com_aparencias: bool,
+                                        vidro: bool| {
+            if instanciados_gpu.is_empty() {
+                return;
+            }
+            let usa_indices = vidro || com_vidro;
+            let slot_inst = if com_aparencias { 2 } else { 1 };
+            let desenhar_grupo =
+                |p: &mut wgpu::RenderPass<'_>, g_idx: usize, faixas: Range<u32>| {
+                    let (Some(g), Some(recs)) = (
+                        instanciados_gpu.get(g_idx),
+                        recursos_instanciados.get(g_idx),
+                    ) else {
+                        return;
+                    };
+                    p.set_vertex_buffer(slot_inst, g.instancias.slice(..));
+                    for (bloco, r) in g.blocos.iter().zip(recs) {
+                        if !ligar_bloco(p, bloco, r, com_aparencias) {
+                            continue;
+                        }
+                        if usa_indices {
+                            let lista = if vidro {
+                                &r.indices_vidro
+                            } else {
+                                &r.indices_opacos
+                            };
+                            if let Some((ind, k)) = lista {
+                                p.set_index_buffer(ind.slice(..), wgpu::IndexFormat::Uint32);
+                                p.draw_indexed(0..*k, 0, faixas.clone());
+                            }
+                        } else {
+                            p.draw(0..bloco.n, faixas.clone());
+                        }
+                    }
+                };
+            match plano {
+                None => {
+                    for (g_idx, g) in instanciados_gpu.iter().enumerate() {
+                        if g.n_instancias > 0 {
+                            desenhar_grupo(p, g_idx, 0..g.n_instancias);
+                        }
+                    }
+                }
+                Some(plano) => {
+                    for f in &plano.instancias {
+                        desenhar_grupo(p, f.grupo as usize, f.instancias.clone());
+                    }
+                }
+            }
+        };
         let passe_profundidade = |enc: &mut wgpu::CommandEncoder,
                                   nome: &str,
                                   vista: &wgpu::TextureView,
                                   pipeline: &wgpu::RenderPipeline,
+                                  pipeline_inst: &wgpu::RenderPipeline,
                                   grupo: &wgpu::BindGroup,
                                   deslocamento: &[u32],
                                   plano: Option<&PlanoDeDesenho>| {
@@ -2818,6 +3044,10 @@ impl RenderRealista {
             p.set_pipeline(pipeline);
             p.set_bind_group(0, grupo, deslocamento);
             desenhar_malha_de(&mut p, plano, false, false);
+            if !instanciados_gpu.is_empty() {
+                p.set_pipeline(pipeline_inst);
+                desenhar_instanciados_de(&mut p, plano, false, false);
+            }
         };
         let passe_tela = |enc: &mut wgpu::CommandEncoder,
                           nome: &str,
@@ -2849,7 +3079,11 @@ impl RenderRealista {
         let limpa = wgpu::LoadOp::Clear(wgpu::Color::BLACK);
 
         let passe_vidro = |enc: &mut wgpu::CommandEncoder| {
-            if recursos.iter().any(|r| r.indices_vidro.is_some()) {
+            let tem_vidro = recursos.iter().any(|r| r.indices_vidro.is_some())
+                || recursos_instanciados
+                    .iter()
+                    .any(|g| g.iter().any(|r| r.indices_vidro.is_some()));
+            if tem_vidro {
                 let mut p = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
                     label: Some("vidro"),
                     color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -2874,8 +3108,16 @@ impl RenderRealista {
                 p.set_bind_group(1, &g_cena, &[]);
                 p.set_pipeline(&self.pipeline_vidro_filtro);
                 desenhar_malha_de(&mut p, plano_camera.as_ref(), true, true);
+                if !instanciados_gpu.is_empty() {
+                    p.set_pipeline(&self.pipeline_vidro_filtro_instanciado);
+                    desenhar_instanciados_de(&mut p, plano_camera.as_ref(), true, true);
+                }
                 p.set_pipeline(&self.pipeline_vidro_soma);
                 desenhar_malha_de(&mut p, plano_camera.as_ref(), true, true);
+                if !instanciados_gpu.is_empty() {
+                    p.set_pipeline(&self.pipeline_vidro_soma_instanciado);
+                    desenhar_instanciados_de(&mut p, plano_camera.as_ref(), true, true);
+                }
             }
         };
 
@@ -2891,6 +3133,7 @@ impl RenderRealista {
                     "profundidade",
                     &v_prof,
                     &self.pipeline_pre,
+                    &self.pipeline_pre_instanciado,
                     &self.grupo_globais,
                     &[],
                     plano_camera.as_ref(),
@@ -2904,6 +3147,7 @@ impl RenderRealista {
                         "profundidade espelho",
                         &e.vista_profundidade,
                         &self.pipeline_pre,
+                        &self.pipeline_pre_instanciado,
                         &self.globais_espelho[i].1,
                         &[],
                         plano_espelho.get(i).and_then(Option::as_ref),
@@ -2937,6 +3181,15 @@ impl RenderRealista {
                         true,
                         false,
                     );
+                    if !instanciados_gpu.is_empty() {
+                        p.set_pipeline(&self.pipeline_principal_instanciado);
+                        desenhar_instanciados_de(
+                            &mut p,
+                            plano_espelho.get(i).and_then(Option::as_ref),
+                            true,
+                            false,
+                        );
+                    }
                     p.set_pipeline(&self.pipeline_ceu);
                     p.draw(0..3, 0..1);
                 }
@@ -2966,6 +3219,10 @@ impl RenderRealista {
                 p.set_bind_group(1, &g_cena, &[]);
                 p.set_pipeline(&self.pipeline_principal);
                 desenhar_malha_de(&mut p, plano_camera.as_ref(), true, false);
+                if !instanciados_gpu.is_empty() {
+                    p.set_pipeline(&self.pipeline_principal_instanciado);
+                    desenhar_instanciados_de(&mut p, plano_camera.as_ref(), true, false);
+                }
                 p.set_pipeline(&self.pipeline_ceu);
                 p.draw(0..3, 0..1);
             }
@@ -3021,6 +3278,7 @@ impl RenderRealista {
                     "sombra",
                     vista,
                     &self.pipeline_sombra,
+                    &self.pipeline_sombra_instanciado,
                     &self.grupo_cascata,
                     &[(i as u64 * PASSO_CASCATA) as u32],
                     plano_cascata.get(i).and_then(Option::as_ref),
@@ -3039,6 +3297,7 @@ impl RenderRealista {
                 "sombra spot",
                 vista,
                 &self.pipeline_sombra,
+                &self.pipeline_sombra_instanciado,
                 &self.grupo_cascata,
                 &[((PRIMEIRA_ENTRADA_SPOT + i as u64) * PASSO_CASCATA) as u32],
                 plano_spot.get(i).and_then(Option::as_ref),
@@ -3050,6 +3309,7 @@ impl RenderRealista {
                 "profundidade ao",
                 &v_prof,
                 &self.pipeline_pre,
+                &self.pipeline_pre_instanciado,
                 &self.grupo_globais,
                 &[],
                 plano_camera.as_ref(),
@@ -3149,6 +3409,12 @@ impl RenderRealista {
                     p.set_bind_group(1, &g_cena, &[]);
                     p.set_pipeline(pipeline);
                     desenhar_malha_de(&mut p, plano_camera.as_ref(), true, false);
+                    if !instanciados_gpu.is_empty()
+                        && let Some(pipeline_inst) = ind.pipeline_gbuffer_instanciado.as_ref()
+                    {
+                        p.set_pipeline(pipeline_inst);
+                        desenhar_instanciados_de(&mut p, plano_camera.as_ref(), true, false);
+                    }
                 }
                 self.queue.submit(Some(enc_g.finish()));
             } else {

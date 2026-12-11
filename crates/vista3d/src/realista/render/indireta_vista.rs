@@ -402,6 +402,7 @@ pub(in crate::realista) struct RecursosIndireta {
     pub acc: Option<AcumuladorGpu>,
     pub alvos: Option<AlvosIndireta>,
     pub pipeline_gbuffer: Option<wgpu::RenderPipeline>,
+    pub pipeline_gbuffer_instanciado: Option<wgpu::RenderPipeline>,
     compor: Option<PipelineCompor>,
     chave: Option<u64>,
     /// Os lotes dos dois últimos quadros desenhados (a parede mostra o de dois quadros atrás).
@@ -489,6 +490,7 @@ pub(in crate::realista) struct RecursosIndireta {
 struct PipelinesProntos {
     caminho: Result<CaminhoGpu, String>,
     gbuffer: Result<wgpu::RenderPipeline, String>,
+    gbuffer_instanciado: Result<wgpu::RenderPipeline, String>,
     compor: Result<PipelineCompor, String>,
     /// Quanto a thread levou (ms).
     ms: f64,
@@ -534,6 +536,7 @@ impl Default for RecursosIndireta {
             acc: None,
             alvos: None,
             pipeline_gbuffer: None,
+            pipeline_gbuffer_instanciado: None,
             compor: None,
             chave: None,
             lotes_recentes: HistoricoDeLotes::default(),
@@ -669,6 +672,7 @@ impl RecursosIndireta {
     fn pipelines_prontos(&self) -> bool {
         matches!(self.caminho, Some(Ok(_)))
             && self.pipeline_gbuffer.is_some()
+            && self.pipeline_gbuffer_instanciado.is_some()
             && self.compor.is_some()
     }
 
@@ -1695,12 +1699,16 @@ impl RenderRealista {
             let gbuffer = crate::gpu::com_escopos_de_erro(&device, || {
                 Self::pipeline_do_gbuffer(&device, &shader, &layout)
             });
+            let gbuffer_instanciado = crate::gpu::com_escopos_de_erro(&device, || {
+                Self::pipeline_do_gbuffer_instanciado(&device, &shader, &layout)
+            });
             let compor = crate::gpu::com_escopos_de_erro(&device, || {
                 Self::pipeline_de_compor(&device, formato_hdr)
             });
             let _ = envio.send(PipelinesProntos {
                 caminho,
                 gbuffer,
+                gbuffer_instanciado,
                 compor,
                 ms: inicio.elapsed().as_secs_f64() * 1000.0,
             });
@@ -1742,6 +1750,10 @@ impl RenderRealista {
         match p.gbuffer {
             Ok(g) => r.pipeline_gbuffer = Some(g),
             Err(m) => falha = Some(m),
+        }
+        match p.gbuffer_instanciado {
+            Ok(g) => r.pipeline_gbuffer_instanciado = Some(g),
+            Err(m) => falha = falha.or(Some(m)),
         }
         match p.compor {
             Ok(c) => r.compor = Some(c),
@@ -1795,6 +1807,73 @@ impl RenderRealista {
                         ) as u64,
                         step_mode: wgpu::VertexStepMode::Vertex,
                         attributes: &atributos_aparencia,
+                    }),
+                ],
+                compilation_options: Default::default(),
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: shader,
+                entry_point: Some("fs_gbuffer"),
+                compilation_options: Default::default(),
+                targets: &[
+                    alvo(FORMATO_GBUFFER),
+                    alvo(FORMATO_GBUFFER),
+                    alvo(FORMATO_GBUFFER_GEOMETRICA),
+                ],
+            }),
+            primitive: wgpu::PrimitiveState::default(),
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: FORMATO_PROFUNDIDADE,
+                depth_write_enabled: Some(false),
+                depth_compare: Some(wgpu::CompareFunction::LessEqual),
+                stencil: wgpu::StencilState::default(),
+                bias: wgpu::DepthBiasState::default(),
+            }),
+            multisample: wgpu::MultisampleState::default(),
+            multiview_mask: None,
+            cache: None,
+        })
+    }
+
+    /// O pipeline do G-buffer para decorações instanciadas.
+    fn pipeline_do_gbuffer_instanciado(
+        device: &wgpu::Device,
+        shader: &wgpu::ShaderModule,
+        layout: &wgpu::PipelineLayout,
+    ) -> wgpu::RenderPipeline {
+        let atributos_vertice =
+            wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Unorm8x4, 3 => Uint32];
+        let atributos_aparencia = wgpu::vertex_attr_array![4 => Uint32, 5 => Float32x2];
+        let atributos_instancia = crate::gpu::atributos_instancia_sem_id();
+        let alvo = |formato| {
+            Some(wgpu::ColorTargetState {
+                format: formato,
+                blend: None,
+                write_mask: wgpu::ColorWrites::ALL,
+            })
+        };
+        device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("realista gbuffer instanciado"),
+            layout: Some(layout),
+            vertex: wgpu::VertexState {
+                module: shader,
+                entry_point: Some("vs_principal_instanciado"),
+                buffers: &[
+                    Some(wgpu::VertexBufferLayout {
+                        array_stride: std::mem::size_of::<crate::montagem::Vertice>() as u64,
+                        step_mode: wgpu::VertexStepMode::Vertex,
+                        attributes: &atributos_vertice,
+                    }),
+                    Some(wgpu::VertexBufferLayout {
+                        array_stride: std::mem::size_of::<crate::realista::materiais::DadosVertice>(
+                        ) as u64,
+                        step_mode: wgpu::VertexStepMode::Vertex,
+                        attributes: &atributos_aparencia,
+                    }),
+                    Some(wgpu::VertexBufferLayout {
+                        array_stride: std::mem::size_of::<crate::montagem::DadosInstancia>() as u64,
+                        step_mode: wgpu::VertexStepMode::Instance,
+                        attributes: &atributos_instancia,
                     }),
                 ],
                 compilation_options: Default::default(),

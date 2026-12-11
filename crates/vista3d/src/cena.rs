@@ -1189,6 +1189,22 @@ fn arestas_de(triangulos: &[[u32; 3]], normais: &[V3]) -> Vec<[u32; 2]> {
     r
 }
 
+/// Índice de uma malha-base compartilhada em [`CenaVista::malhas_base`] (instanciamento GPU).
+pub type IdMalhaBase = u32;
+
+/// Referência de instância de uma decoração à sua malha-base em [`CenaVista::malhas_base`].
+///
+/// Quando presente em [`ObjetoVista::instancia`] e duas ou mais decorações ativas apontam para a
+/// mesma `base`, o renderizador GPU sobe a malha-base uma única vez e desenha todas as cópias por
+/// instanciamento (uma matriz por cópia). Chapas de móveis nunca usam instanciamento.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct InstanciaDeMalha {
+    /// Índice em [`CenaVista::malhas_base`].
+    pub base: IdMalhaBase,
+    /// Transformação rígida do espaço local da malha-base para o mundo (mm).
+    pub transformacao: Transformacao,
+}
+
 /// Um objeto selecionável da cena.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ObjetoVista {
@@ -1209,6 +1225,9 @@ pub struct ObjetoVista {
     /// [`CenaVista::acrescentar_ferragens_desenhadas`]). `None` nos outros objetos. Campo próprio,
     /// e não um mapa na cena, porque o `filtrada` copia os objetos com o campo sem renumerar nada.
     pub portadora: Option<Id<Chapa>>,
+    /// Malha-base e transformação local → mundo quando o objeto é uma decoração que pode ser
+    /// instanciada na GPU. `None` para chapas, ferragens ou objetos sem malha-base compartilhada.
+    pub instancia: Option<InstanciaDeMalha>,
 }
 
 /// Todos os objetos desenháveis. O id de cada um é a posição na lista mais 1.
@@ -1223,6 +1242,9 @@ pub struct CenaVista {
     /// `[largura (X), profundidade (Y), altura (Z)]`. Um móvel girado no ambiente tem as medidas
     /// dele, não as da caixa do mundo. Grupo ausente: vale a caixa do mundo das peças dele.
     pub dimensoes_dos_grupos: BTreeMap<String, [f64; 3]>,
+    /// Malhas-base de decorações no espaço local (mm), referenciadas por
+    /// [`ObjetoVista::instancia`] para instanciamento na GPU.
+    pub malhas_base: Vec<MalhaMundo>,
 }
 
 impl CenaVista {
@@ -1294,6 +1316,53 @@ impl CenaVista {
             papel: None,
             dimensoes_mm: None,
             portadora: None,
+            instancia: None,
+        });
+        id
+    }
+
+    /// Registra uma malha-base no espaço local (mm) para compartilhamento entre instâncias de
+    /// decoração na GPU e devolve o [`IdMalhaBase`] dela.
+    pub fn registrar_malha_base(&mut self, malha: MalhaMundo) -> IdMalhaBase {
+        let id = self.malhas_base.len() as IdMalhaBase;
+        self.malhas_base.push(malha);
+        id
+    }
+
+    /// Acrescenta uma decoração instanciada a partir de uma malha-base já registrada em
+    /// [`malhas_base`](Self::malhas_base), posicionada por `transformacao` (local → mundo, mm).
+    ///
+    /// A malha em coordenadas do mundo continua preenchida em [`ObjetoVista::malha`] para os
+    /// consumidores da CPU (seleção por raio, BVH da luz indireta, simplificação e teto de
+    /// triângulos), enquanto o renderizador GPU usa a malha-base compartilhada + matriz de
+    /// instância quando há duas ou mais cópias ativas da mesma base.
+    pub fn adicionar_instancia_decoracao(
+        &mut self,
+        referencia: ReferenciaObjeto,
+        nome: String,
+        base: IdMalhaBase,
+        transformacao: Transformacao,
+    ) -> u32 {
+        let malha = self
+            .malhas_base
+            .get(base as usize)
+            .map(|m| transformar_malha(m, &transformacao))
+            .unwrap_or_default();
+        let id = self.objetos.len() as u32 + 1;
+        let caixa = malha.caixa();
+        self.objetos.push(ObjetoVista {
+            id,
+            referencia,
+            nome,
+            malha,
+            caixa,
+            papel: None,
+            dimensoes_mm: None,
+            portadora: None,
+            instancia: Some(InstanciaDeMalha {
+                base,
+                transformacao,
+            }),
         });
         id
     }
@@ -1533,6 +1602,7 @@ impl CenaVista {
             aparencias: self.aparencias.clone(),
             texturas: self.texturas.clone(),
             dimensoes_dos_grupos,
+            malhas_base: self.malhas_base.clone(),
         }
     }
 
@@ -1545,6 +1615,9 @@ impl CenaVista {
             for p in &mut o.malha.posicoes {
                 *p = t.aplicar(*p);
             }
+            if let Some(inst) = &mut o.instancia {
+                inst.transformacao = t.compor(&inst.transformacao);
+            }
             o.caixa = o.malha.caixa();
         }
         nova
@@ -1553,9 +1626,13 @@ impl CenaVista {
     /// Move os objetos de id `ids` por `delta` (mm, no mundo da cena). Só a posição muda; a
     /// caixa do objeto é refeita. Ids que não existem são ignorados.
     pub fn deslocar_objetos(&mut self, ids: &[u32], delta: V3) {
+        let translacao = Transformacao::translacao(delta[0], delta[1], delta[2]);
         for o in self.objetos.iter_mut().filter(|o| ids.contains(&o.id)) {
             for p in &mut o.malha.posicoes {
                 *p = [p[0] + delta[0], p[1] + delta[1], p[2] + delta[2]];
+            }
+            if let Some(inst) = &mut o.instancia {
+                inst.transformacao = translacao.compor(&inst.transformacao);
             }
             o.caixa = o.malha.caixa();
         }
@@ -1773,8 +1850,13 @@ impl CenaVista {
         type ChaveDaDecoracao = (Id<Recurso>, Option<usize>, Option<usize>);
         let mut por_cor: HashMap<ChaveDaDecoracao, IdAparencia> = HashMap::new();
         let mut texturas_do_modelo: HashMap<(Id<Recurso>, usize), u32> = HashMap::new();
+        // Malhas-base por (recurso/unidade, partes ocultas/isoladas válidas): cópias que
+        // compartilham a mesma malha local entram na GPU uma única vez (instanciamento).
+        let mut bases_por_chave: HashMap<(ChaveCena, Vec<ParteDaMalha>), Option<IdMalhaBase>> =
+            HashMap::new();
         for (id_malha, objeto) in projeto.malhas_ativas() {
-            let Some(importada) = importadas.get(&ChaveCena::do_objeto(objeto)) else {
+            let chave_cena = ChaveCena::do_objeto(objeto);
+            let Some(importada) = importadas.get(&chave_cena) else {
                 continue;
             };
             let recurso = objeto.recurso;
@@ -1782,77 +1864,103 @@ impl CenaVista {
             let em_quarentena = partes_em_quarentena_validas(importada, objeto);
             let mut omitidas = partes.validas;
             omitidas.extend(em_quarentena.isoladas);
-            let malha = malha_da_decoracao(
-                importada,
-                &objeto.posicao,
-                &omitidas,
-                &mut |material, cor, com_uv| {
-                    let textura = if com_uv {
-                        material
-                            .and_then(|i| importada.materiais.get(i))
-                            .and_then(|m| m.textura_cor_base)
-                            .filter(|&t| {
-                                importada.texturas.get(t).is_some_and(|t| t.bytes.is_some())
-                            })
-                    } else {
-                        None
-                    };
-                    let id = *por_cor
-                        .entry((recurso, material, textura))
-                        .or_insert_with(|| {
-                            let mat_importado = material.and_then(|i| importada.materiais.get(i));
-                            let nome = mat_importado
-                                .and_then(|m| m.nome.as_deref())
-                                .unwrap_or("Decoração");
-                            let mut aparencia = if let Some(mat) = mat_importado.filter(|m| m.vidro)
-                            {
-                                // Decisão 6 (B08): material marcado `vidro` usa a aparência
-                                // transparente do Axiordos (passe de vidro com Fresnel).
-                                let transparencia = if mat.opacidade < 0.99 {
-                                    (1.0 - mat.opacidade.clamp(0.0, 1.0) as f32).clamp(0.15, 0.95)
-                                } else {
-                                    0.85
-                                };
-                                let mut a =
-                                    Aparencia::opaca(nome, [cor[0], cor[1], cor[2]], 0.05, 0.0);
-                                a.cor_base[3] = cor[3];
-                                a.transparencia = transparencia;
-                                a
-                            } else {
-                                Aparencia::opaca(
-                                    nome,
-                                    [cor[0], cor[1], cor[2]],
-                                    RUGOSIDADE_PADRAO_DECORACAO,
-                                    0.0,
-                                )
-                            };
-                            let imagem = textura.and_then(|t| {
-                                let bytes = importada.texturas.get(t)?.bytes.as_ref()?;
-                                Some((t, bytes))
+            let chave_base = (chave_cena, omitidas.clone());
+            let base = if let Some(&existente) = bases_por_chave.get(&chave_base) {
+                existente
+            } else {
+                let malha_local = malha_da_decoracao(
+                    importada,
+                    &Transformacao::identidade(),
+                    &omitidas,
+                    &mut |material, cor, com_uv| {
+                        let textura = if com_uv {
+                            material
+                                .and_then(|i| importada.materiais.get(i))
+                                .and_then(|m| m.textura_cor_base)
+                                .filter(|&t| {
+                                    importada.texturas.get(t).is_some_and(|t| t.bytes.is_some())
+                                })
+                        } else {
+                            None
+                        };
+                        let id = *por_cor
+                            .entry((recurso, material, textura))
+                            .or_insert_with(|| {
+                                let mat_importado =
+                                    material.and_then(|i| importada.materiais.get(i));
+                                let nome = mat_importado
+                                    .and_then(|m| m.nome.as_deref())
+                                    .unwrap_or("Decoração");
+                                let mut aparencia =
+                                    if let Some(mat) = mat_importado.filter(|m| m.vidro) {
+                                        // Decisão 6 (B08): material marcado `vidro` usa a aparência
+                                        // transparente do Axiordos (passe de vidro com Fresnel).
+                                        let transparencia = if mat.opacidade < 0.99 {
+                                            (1.0 - mat.opacidade.clamp(0.0, 1.0) as f32)
+                                                .clamp(0.15, 0.95)
+                                        } else {
+                                            0.85
+                                        };
+                                        let mut a = Aparencia::opaca(
+                                            nome,
+                                            [cor[0], cor[1], cor[2]],
+                                            0.05,
+                                            0.0,
+                                        );
+                                        a.cor_base[3] = cor[3];
+                                        a.transparencia = transparencia;
+                                        a
+                                    } else {
+                                        Aparencia::opaca(
+                                            nome,
+                                            [cor[0], cor[1], cor[2]],
+                                            RUGOSIDADE_PADRAO_DECORACAO,
+                                            0.0,
+                                        )
+                                    };
+                                let imagem = textura.and_then(|t| {
+                                    let bytes = importada.texturas.get(t)?.bytes.as_ref()?;
+                                    Some((t, bytes))
+                                });
+                                if let Some((t, bytes)) = imagem {
+                                    // A imagem cobre 1 mm: os UV normalizados da malha valem como estão.
+                                    aparencia.textura_cor = Some(
+                                        *texturas_do_modelo.entry((recurso, t)).or_insert_with(
+                                            || {
+                                                let chave =
+                                                    chave_da_imagem(chaves, recurso, t, bytes);
+                                                let imagem = ImagemDoCatalogo::com_chave(
+                                                    Arc::clone(bytes),
+                                                    chave,
+                                                );
+                                                cena.adicionar_textura(TexturaCena::de_decoracao(
+                                                    imagem,
+                                                ))
+                                            },
+                                        ),
+                                    );
+                                }
+                                cena.adicionar_aparencia(aparencia)
                             });
-                            if let Some((t, bytes)) = imagem {
-                                // A imagem cobre 1 mm: os UV normalizados da malha valem como estão.
-                                aparencia.textura_cor = Some(
-                                    *texturas_do_modelo.entry((recurso, t)).or_insert_with(|| {
-                                        let chave = chave_da_imagem(chaves, recurso, t, bytes);
-                                        let imagem =
-                                            ImagemDoCatalogo::com_chave(Arc::clone(bytes), chave);
-                                        cena.adicionar_textura(TexturaCena::de_decoracao(imagem))
-                                    }),
-                                );
-                            }
-                            cena.adicionar_aparencia(aparencia)
-                        });
-                    (id, textura.is_some())
-                },
-            );
-            if malha.triangulos.is_empty() {
+                        (id, textura.is_some())
+                    },
+                );
+                let registrada = if malha_local.triangulos.is_empty() {
+                    None
+                } else {
+                    Some(cena.registrar_malha_base(malha_local))
+                };
+                bases_por_chave.insert(chave_base, registrada);
+                registrada
+            };
+            let Some(base) = base else {
                 continue;
-            }
-            let id_objeto = cena.adicionar(
+            };
+            let id_objeto = cena.adicionar_instancia_decoracao(
                 ReferenciaObjeto::Decoracao { malha: id_malha },
                 objeto.nome.clone(),
-                malha,
+                base,
+                objeto.posicao,
             );
             // Para os passes da IA: cada decoração é o seu próprio grupo, com rótulo único (o
             // mesmo conjunto dos móveis: uma decoração "Balcão" não cai no grupo do móvel
@@ -2502,6 +2610,16 @@ fn malha_da_decoracao(
         }
     }
     MalhaMundo::de_sopa_alinhada(sopa, uvs)
+}
+
+/// Copia uma malha-base aplicando a transformação rígida `t` às posições (triângulos, cores,
+/// aparências, UV e arestas permanecem iguais).
+fn transformar_malha(base: &MalhaMundo, t: &Transformacao) -> MalhaMundo {
+    let mut malha = base.clone();
+    for p in &mut malha.posicoes {
+        *p = t.aplicar(*p);
+    }
+    malha
 }
 
 const COR_PADRAO_MALHA: [u8; 4] = [190, 192, 200, 255];

@@ -2106,3 +2106,147 @@ fn d1_desempenho_50_mil_linhas() {
         );
     }
 }
+
+// =========================================================================
+// Testes D2: aberturas (ABE-01..09), cômodos/níveis (COM-01..05) e cotas (COT-01)
+// =========================================================================
+
+#[test]
+fn d2_reconhece_100_por_cento_em_todos_os_15_sinteticos() {
+    let perfil = PerfilDeReconhecimento::padrao();
+    let casos = todos_os_casos_sinteticos();
+    let mut acumulado = reconhecimento::ResultadoComparacao::default();
+
+    for caso in &casos {
+        let proposta = reconhecer(&caso.documento, &perfil);
+        let res = comparar_proposta(&proposta, &caso.gabarito);
+
+        assert_eq!(
+            res.paredes.casados,
+            caso.gabarito.paredes.len(),
+            "D2 paredes em {}: esperado {}, casou {} (prop {})",
+            caso.nome,
+            caso.gabarito.paredes.len(),
+            res.paredes.casados,
+            proposta.paredes.len()
+        );
+        assert_eq!(
+            res.aberturas.casados,
+            caso.gabarito.aberturas.len(),
+            "D2 aberturas em {}: esperado {}, casou {} (prop {})",
+            caso.nome,
+            caso.gabarito.aberturas.len(),
+            res.aberturas.casados,
+            proposta.aberturas.len()
+        );
+        assert_eq!(
+            res.sentidos_certos, res.sentidos_avaliados,
+            "D2 sentido de abertura errado em {}",
+            caso.nome
+        );
+        assert_eq!(
+            res.comodos.casados,
+            caso.gabarito.comodos.len(),
+            "D2 cômodos em {}: esperado {}, casou {} (prop {})",
+            caso.nome,
+            caso.gabarito.comodos.len(),
+            res.comodos.casados,
+            proposta.comodos.len()
+        );
+        assert_eq!(
+            res.total_certos_errados(),
+            0,
+            "D2 teve Certo errado em {}",
+            caso.nome
+        );
+
+        acumulado.somar(&res);
+    }
+
+    assert!((acumulado.paredes.precisao() - 1.0).abs() < 1e-12);
+    assert!((acumulado.paredes.revocacao() - 1.0).abs() < 1e-12);
+    assert!((acumulado.aberturas.precisao() - 1.0).abs() < 1e-12);
+    assert!((acumulado.aberturas.revocacao() - 1.0).abs() < 1e-12);
+    assert!((acumulado.comodos.precisao() - 1.0).abs() < 1e-12);
+    assert!((acumulado.comodos.revocacao() - 1.0).abs() < 1e-12);
+    assert_eq!(acumulado.sentidos_certos, acumulado.sentidos_avaliados);
+}
+
+#[test]
+fn d2_extrai_texto_lxa_peitoril_nivel_e_pe_direito() {
+    let perfil = PerfilDeReconhecimento::padrao();
+
+    // Caso 15: texto de nível (+0,15 -> 150 mm) e pé-direito (PD 2,90 -> 2900 mm)
+    let caso15 = caso_texto_area_e_nivel();
+    let prop15 = reconhecer(&caso15.documento, &perfil);
+    assert_eq!(prop15.comodos.len(), 1);
+    assert_eq!(prop15.comodos[0].nivel_piso, Some(150.0));
+    assert_eq!(prop15.comodos[0].pe_direito, Some(2900.0));
+    assert_eq!(
+        prop15.comodos[0].origem_dos_valores.get("nivel_piso"),
+        Some(&OrigemValor::TextoDoDwg)
+    );
+    assert_eq!(
+        prop15.comodos[0].origem_dos_valores.get("pe_direito"),
+        Some(&OrigemValor::TextoDoDwg)
+    );
+    assert_eq!(prop15.niveis.len(), 1);
+    assert_eq!(prop15.niveis[0].nome, "Térreo");
+
+    // Janela com texto "1,20x1,10/1,05" próximo
+    let mut caso_jan = caso_janelas_duas_e_tres_linhas();
+    caso_jan
+        .documento
+        .modelo
+        .push(texto("TEXTO", 1600.0, 200.0, "1,20x1,10/1,05"));
+    let prop_jan = reconhecer(&caso_jan.documento, &perfil);
+    assert_eq!(prop_jan.aberturas.len(), 2);
+    let j0 = &prop_jan.aberturas[0];
+    assert!((j0.altura - 1100.0).abs() < 1e-6);
+    assert!((j0.peitoril - 1050.0).abs() < 1e-6);
+    assert_eq!(
+        j0.origem_dos_valores.get("altura"),
+        Some(&OrigemValor::TextoDoDwg)
+    );
+    assert_eq!(
+        j0.origem_dos_valores.get("peitoril"),
+        Some(&OrigemValor::TextoDoDwg)
+    );
+}
+
+#[test]
+fn d2_detecta_cota_com_texto_falso_e_area_escrita_divergente() {
+    let perfil = PerfilDeReconhecimento::padrao();
+    let mut caso = caso_sala_retangular();
+    // Adiciona cota linear de 5000 mm cujo texto foi sobrescrito à mão para "4500"
+    let cota = modelo::Cota {
+        tipo: modelo::TipoCota::Linear,
+        ponto13: Vetor3D::novo(0.0, 0.0, 0.0),
+        ponto14: Vetor3D::novo(5000.0, 0.0, 0.0),
+        medida: 5000.0,
+        texto: "4500".to_string(),
+        ..modelo::Cota::default()
+    };
+    caso.documento.modelo.push(Entidade2D::com_propriedades(
+        Forma2D::Cota(cota),
+        props_camada("COTAS"),
+    ));
+    // Adiciona texto de área claramente errado dentro da sala (real ~18,67 m²)
+    caso.documento
+        .modelo
+        .push(texto("TEXTO", 2500.0, 1500.0, "25,00 m²"));
+
+    let prop = reconhecer(&caso.documento, &perfil);
+    assert_eq!(prop.resumo_cotas.conferidas, 1);
+    assert_eq!(prop.resumo_cotas.texto_falso, 1);
+    assert!(
+        prop.avisos
+            .iter()
+            .any(|a| a.codigo == CodigoAviso::CotaComTextoFalso)
+    );
+    assert!(
+        prop.avisos
+            .iter()
+            .any(|a| a.codigo == CodigoAviso::AreaEscritaDiferente)
+    );
+}

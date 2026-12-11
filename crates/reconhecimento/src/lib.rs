@@ -4,7 +4,10 @@
 //! Este pacote não lê disco, não abre tela, não usa threads nem relógio e não faz chamadas de rede:
 //! [`reconhecer`] é uma função pura e determinística.
 
+pub mod aberturas;
+pub mod comodos;
 pub mod comparador;
+pub mod cotas;
 pub mod gabarito;
 pub mod indice;
 pub mod normalizacao;
@@ -48,10 +51,32 @@ pub fn reconhecer(doc: &Documento2D, perfil: &PerfilDeReconhecimento) -> Propost
         return proposta;
     }
 
+    // D1: paredes e vãos candidatos
     let res_paredes = paredes::reconhecer_paredes(&preparado, perfil);
-    proposta.paredes = res_paredes.paredes;
     proposta.vaos_candidatos = res_paredes.vaos_candidatos;
     proposta.avisos.extend(res_paredes.avisos);
+
+    // D2: aberturas (unifica paredes colineares separadas por vãos)
+    let res_aberturas = aberturas::reconhecer_aberturas(
+        &preparado,
+        &res_paredes.paredes,
+        &proposta.vaos_candidatos,
+        perfil,
+    );
+    proposta.paredes = res_aberturas.paredes;
+    proposta.aberturas = res_aberturas.aberturas;
+    proposta.avisos.extend(res_aberturas.avisos);
+
+    // D2: cômodos e nível Térreo
+    let res_comodos = comodos::reconhecer_comodos(&preparado, &proposta.paredes, perfil);
+    proposta.comodos = res_comodos.comodos;
+    proposta.niveis = res_comodos.niveis;
+    proposta.avisos.extend(res_comodos.avisos);
+
+    // D2: conferência de cotas (COT-01)
+    let res_cotas = cotas::conferir_cotas(&preparado, &proposta.paredes);
+    proposta.resumo_cotas = res_cotas.resumo;
+    proposta.avisos.extend(res_cotas.avisos);
 
     proposta
 }

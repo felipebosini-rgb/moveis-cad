@@ -1,0 +1,676 @@
+//! Reconhecimento de aberturas (portas de giro, portas de correr, janelas e vãos livres)
+//! a partir das paredes e vãos candidatos do D1 (regras ABE-01 a ABE-09).
+
+use std::collections::BTreeMap;
+
+use modelo::{Fase, LadoPorta, PontoPlanta, SentidoAbertura, TipoAbertura};
+
+use crate::indice::Caixa2D;
+use crate::paredes::distancia_ponto_segmento;
+use crate::perfil::{ClasseCamada, PerfilDeReconhecimento};
+use crate::preparo::{ArcoExtraido, DesenhoPreparado, SegmentoExtraido, TextoExtraido};
+use crate::tipos::{
+    AberturaProposta, Aviso, Certeza, CodigoAviso, CodigoDeMotivo, Origem, OrigemValor,
+    ParedeProposta, ReferenciaEntidade, VaoCandidato,
+};
+
+const RAIO_PORTA_MIN_MM: f64 = 500.0;
+const RAIO_PORTA_MAX_MM: f64 = 1200.0;
+const VARREDURA_PORTA_MIN_GRAUS: f64 = 80.0;
+const VARREDURA_PORTA_MAX_GRAUS: f64 = 100.0;
+const DIST_TEXTO_ABERTURA_MM: f64 = 1500.0;
+
+/// Resultado do reconhecimento de aberturas (unifica paredes separadas por vãos).
+pub struct ResultadoAberturas {
+    pub paredes: Vec<ParedeProposta>,
+    pub aberturas: Vec<AberturaProposta>,
+    pub avisos: Vec<Aviso>,
+}
+
+/// Executa ABE-01 a ABE-09: une paredes colineares separadas por vãos candidatos e classifica
+/// cada vão como porta de giro, porta de correr, janela ou vão livre.
+pub fn reconhecer_aberturas(
+    desenho: &DesenhoPreparado,
+    paredes_originais: &[ParedeProposta],
+    vaos: &[VaoCandidato],
+    perfil: &PerfilDeReconhecimento,
+) -> ResultadoAberturas {
+    if vaos.is_empty() {
+        let avisos = detectar_simbolos_soltos(&desenho.arcos, &[]);
+        return ResultadoAberturas {
+            paredes: paredes_originais.to_vec(),
+            aberturas: Vec::new(),
+            avisos,
+        };
+    }
+
+    // ABE-01: agrupa paredes conectadas por vãos candidatos usando Union-Find
+    let n = paredes_originais.len();
+    let mut pai: Vec<usize> = (0..n).collect();
+    fn achar(pai: &mut [usize], mut x: usize) -> usize {
+        while pai[x] != x {
+            pai[x] = pai[pai[x]];
+            x = pai[x];
+        }
+        x
+    }
+    for v in vaos {
+        if let (Some(a), Some(b)) = (v.parede_antes, v.parede_depois)
+            && a < n
+            && b < n
+        {
+            let ra = achar(&mut pai, a);
+            let rb = achar(&mut pai, b);
+            if ra != rb {
+                let (menor, maior) = if ra < rb { (ra, rb) } else { (rb, ra) };
+                pai[maior] = menor;
+            }
+        }
+    }
+
+    // Agrupa índices de paredes por raiz
+    let mut grupos: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+    for i in 0..n {
+        let r = achar(&mut pai, i);
+        grupos.entry(r).or_default().push(i);
+    }
+
+    // Constrói paredes unificadas e mapa raiz -> índice da parede unificada
+    let mut paredes_unificadas: Vec<ParedeProposta> = Vec::with_capacity(grupos.len());
+    let mut raiz_para_nova: BTreeMap<usize, usize> = BTreeMap::new();
+
+    for (raiz, membros) in &grupos {
+        let nova_idx = paredes_unificadas.len();
+        raiz_para_nova.insert(*raiz, nova_idx);
+        if membros.len() == 1 {
+            paredes_unificadas.push(paredes_originais[membros[0]].clone());
+        } else {
+            paredes_unificadas.push(unir_cadeia_paredes(paredes_originais, membros));
+        }
+    }
+
+    let mut arcos_usados = vec![false; desenho.arcos.len()];
+    let mut aberturas: Vec<AberturaProposta> = Vec::new();
+
+    for vao in vaos {
+        let Some(p_antes) = vao.parede_antes else {
+            continue;
+        };
+        if p_antes >= n {
+            continue;
+        }
+        let raiz = achar(&mut pai, p_antes);
+        let Some(&parede_idx) = raiz_para_nova.get(&raiz) else {
+            continue;
+        };
+        let parede = &paredes_unificadas[parede_idx];
+        let abertura = classificar_vao(desenho, parede_idx, parede, vao, perfil, &mut arcos_usados);
+        aberturas.push(abertura);
+    }
+
+    // Ordenação determinística de aberturas
+    aberturas.sort_by(|a, b| {
+        a.parede
+            .cmp(&b.parede)
+            .then_with(|| a.posicao.total_cmp(&b.posicao))
+            .then_with(|| a.largura.total_cmp(&b.largura))
+    });
+
+    // ABE-09: símbolos de porta soltos (não casados com nenhum vão)
+    let avisos = detectar_simbolos_soltos(&desenho.arcos, &arcos_usados);
+
+    ResultadoAberturas {
+        paredes: paredes_unificadas,
+        aberturas,
+        avisos,
+    }
+}
+
+fn unir_cadeia_paredes(paredes: &[ParedeProposta], membros: &[usize]) -> ParedeProposta {
+    // Direção média ponderada pelo comprimento
+    let (mut sx, mut sy) = (0.0, 0.0);
+    let mut soma_peso = 0.0;
+    let mut soma_esp = 0.0;
+    for &idx in membros {
+        let p = &paredes[idx];
+        let mut dx = p.fim.x - p.inicio.x;
+        let mut dy = p.fim.y - p.inicio.y;
+        if dx < -1e-6 || (dx.abs() <= 1e-6 && dy < -1e-6) {
+            dx = -dx;
+            dy = -dy;
+        }
+        let l = dx.hypot(dy).max(1.0);
+        sx += dx;
+        sy += dy;
+        soma_esp += p.espessura * l;
+        soma_peso += l;
+    }
+    let norm = sx.hypot(sy).max(1e-9);
+    let ux = sx / norm;
+    let uy = sy / norm;
+    let nx = -uy;
+    let ny = ux;
+
+    let mut min_t = f64::INFINITY;
+    let mut max_t = f64::NEG_INFINITY;
+    let mut off_soma = 0.0;
+    let mut refs: Vec<ReferenciaEntidade> = Vec::new();
+    let mut motivos: Vec<CodigoDeMotivo> = Vec::new();
+
+    for &idx in membros {
+        let p = &paredes[idx];
+        let l = (p.fim.x - p.inicio.x).hypot(p.fim.y - p.inicio.y).max(1.0);
+        let t1 = p.inicio.x * ux + p.inicio.y * uy;
+        let t2 = p.fim.x * ux + p.fim.y * uy;
+        min_t = min_t.min(t1).min(t2);
+        max_t = max_t.max(t1).max(t2);
+        let off = 0.5 * ((p.inicio.x + p.fim.x) * nx + (p.inicio.y + p.fim.y) * ny);
+        off_soma += off * l;
+        refs.extend(p.origem.entidades.iter().cloned());
+        for &m in &p.motivos {
+            if !motivos.contains(&m) {
+                motivos.push(m);
+            }
+        }
+    }
+    refs.sort();
+    refs.dedup();
+    motivos.sort();
+    motivos.dedup();
+
+    let off_m = off_soma / soma_peso.max(1.0);
+    let mut inicio = PontoPlanta::novo(ux * min_t + nx * off_m, uy * min_t + ny * off_m);
+    let mut fim = PontoPlanta::novo(ux * max_t + nx * off_m, uy * max_t + ny * off_m);
+    if inicio.x > fim.x + 1e-6 || ((inicio.x - fim.x).abs() <= 1e-6 && inicio.y > fim.y + 1e-6) {
+        std::mem::swap(&mut inicio, &mut fim);
+    }
+
+    let base = &paredes[membros[0]];
+    let certeza = if motivos.is_empty() {
+        Certeza::Certo
+    } else {
+        Certeza::Duvida
+    };
+
+    ParedeProposta {
+        inicio,
+        fim,
+        espessura: soma_esp / soma_peso.max(1.0),
+        altura: base.altura,
+        lado_referencia: base.lado_referencia,
+        fase: base.fase,
+        origem: Origem {
+            entidades: refs,
+            regra: base.origem.regra.clone(),
+        },
+        certeza,
+        motivos,
+        origem_dos_valores: base.origem_dos_valores.clone(),
+    }
+}
+
+fn classificar_vao(
+    desenho: &DesenhoPreparado,
+    parede_idx: usize,
+    parede: &ParedeProposta,
+    vao: &VaoCandidato,
+    perfil: &PerfilDeReconhecimento,
+    arcos_usados: &mut [bool],
+) -> AberturaProposta {
+    let dx = parede.fim.x - parede.inicio.x;
+    let dy = parede.fim.y - parede.inicio.y;
+    let len_p = dx.hypot(dy).max(1e-9);
+    let ux = dx / len_p;
+    let uy = dy / len_p;
+    let nx = -uy;
+    let ny = ux;
+
+    let t_p0 = parede.inicio.x * ux + parede.inicio.y * uy;
+    let tv1 = vao.inicio.x * ux + vao.inicio.y * uy;
+    let tv2 = vao.fim.x * ux + vao.fim.y * uy;
+    let (v0, v1) = if tv1 <= tv2 { (tv1, tv2) } else { (tv2, tv1) };
+    let posicao = (v0 - t_p0).max(0.0);
+    let largura = (v1 - v0).max(1.0);
+    let off_parede =
+        0.5 * ((parede.inicio.x + parede.fim.x) * nx + (parede.inicio.y + parede.fim.y) * ny);
+
+    let ponta_esq = PontoPlanta::novo(ux * v0 + nx * off_parede, uy * v0 + ny * off_parede);
+    let ponta_dir = PontoPlanta::novo(ux * v1 + nx * off_parede, uy * v1 + ny * off_parede);
+    let centro_vao = PontoPlanta::novo(
+        0.5 * (ponta_esq.x + ponta_dir.x),
+        0.5 * (ponta_esq.y + ponta_dir.y),
+    );
+
+    let mut refs = vao.origem.entidades.clone();
+    let mut motivos: Vec<CodigoDeMotivo> = Vec::new();
+    let mut tipo_geom: Option<TipoAbertura> = None;
+    let mut sentido: Option<SentidoAbertura> = None;
+    let mut regra = "ABE-08";
+
+    // ABE-02: procura arcos de porta de giro (80°..100°, raio 500..1200 mm)
+    let mut arcos_cand: Vec<usize> = Vec::new();
+    let tol_centro = parede.espessura * 0.5 + 180.0;
+    for (idx, a) in desenho.arcos.iter().enumerate() {
+        if arcos_usados[idx] || a.classe == ClasseCamada::Ignorar {
+            continue;
+        }
+        if !(VARREDURA_PORTA_MIN_GRAUS..=VARREDURA_PORTA_MAX_GRAUS).contains(&a.varredura_graus) {
+            continue;
+        }
+        if !(RAIO_PORTA_MIN_MM..=RAIO_PORTA_MAX_MM).contains(&a.raio) {
+            continue;
+        }
+        let d_esq = (a.centro.x - ponta_esq.x).hypot(a.centro.y - ponta_esq.y);
+        let d_dir = (a.centro.x - ponta_dir.x).hypot(a.centro.y - ponta_dir.y);
+        if d_esq.min(d_dir) <= tol_centro {
+            arcos_cand.push(idx);
+        }
+    }
+
+    if !arcos_cand.is_empty() {
+        tipo_geom = Some(TipoAbertura::Porta);
+        regra = "ABE-02";
+        let primeiro = arcos_cand[0];
+        arcos_usados[primeiro] = true;
+        let a = &desenho.arcos[primeiro];
+        refs.push(a.referencia.clone());
+
+        if arcos_cand.len() >= 2 {
+            let segundo = arcos_cand[1];
+            arcos_usados[segundo] = true;
+            refs.push(desenho.arcos[segundo].referencia.clone());
+            motivos.push(CodigoDeMotivo::DuasFolhas);
+            let soma_raios = a.raio + desenho.arcos[segundo].raio;
+            if (soma_raios - largura).abs() > 80.0 {
+                motivos.push(CodigoDeMotivo::FolhaDiferenteDoVao);
+            }
+        } else {
+            let d_esq = (a.centro.x - ponta_esq.x).hypot(a.centro.y - ponta_esq.y);
+            let d_dir = (a.centro.x - ponta_dir.x).hypot(a.centro.y - ponta_dir.y);
+            let dobradica = if d_esq <= d_dir {
+                LadoPorta::Esquerda
+            } else {
+                LadoPorta::Direita
+            };
+            // Ponto médio do arco indica para qual lado da parede a porta abre
+            let ang_meio = (a.angulo_inicio_graus + 0.5 * a.varredura_graus).to_radians();
+            let pm_x = a.centro.x + a.raio * ang_meio.cos();
+            let pm_y = a.centro.y + a.raio * ang_meio.sin();
+            let lado_n = (pm_x - centro_vao.x) * nx + (pm_y - centro_vao.y) * ny;
+            let abre_para_referencia = lado_n >= 0.0;
+            sentido = Some(SentidoAbertura {
+                dobradica,
+                abre_para_referencia,
+            });
+            if (a.raio - largura).abs() > 50.0 {
+                motivos.push(CodigoDeMotivo::FolhaDiferenteDoVao);
+            }
+        }
+    }
+
+    // Se não houve arco de porta de giro, analisa segmentos paralelos dentro do vão (ABE-03 e ABE-04)
+    if tipo_geom.is_none() {
+        let segs_vao = segmentos_paralelos_no_vao(
+            &desenho.segmentos,
+            ux,
+            uy,
+            nx,
+            ny,
+            v0,
+            v1,
+            off_parede,
+            parede.espessura,
+        );
+
+        if let Some((eh_correr, tem_camada_porta, seg_refs)) =
+            classificar_segmentos_vao(&segs_vao, largura)
+        {
+            refs.extend(seg_refs);
+            if eh_correr {
+                tipo_geom = Some(TipoAbertura::Porta);
+                regra = "ABE-03";
+                if !tem_camada_porta {
+                    motivos.push(CodigoDeMotivo::PortaDeCorrer);
+                }
+            } else {
+                tipo_geom = Some(TipoAbertura::Janela);
+                regra = "ABE-04";
+            }
+        }
+    }
+
+    // ABE-05: verifica bloco nomeado sobre o vão (>= 60% de sobreposição na largura)
+    let caixa_vao = Caixa2D::de_segmento(ponta_esq.x, ponta_esq.y, ponta_dir.x, ponta_dir.y)
+        .expandir(parede.espessura * 0.5 + 80.0);
+    let mut tipo_final = tipo_geom;
+    for b in &desenho.blocos_inseridos {
+        if !matches!(b.classe, ClasseCamada::Porta | ClasseCamada::Janela) {
+            continue;
+        }
+        if !caixa_vao.sobrepoe(&b.caixa) {
+            continue;
+        }
+        let cob = cobertura_bloco_no_vao(b.caixa, ux, uy, v0, v1);
+        if cob >= 0.60 {
+            let tipo_bloco = if b.classe == ClasseCamada::Porta {
+                TipoAbertura::Porta
+            } else {
+                TipoAbertura::Janela
+            };
+            if let Some(tg) = tipo_geom
+                && tg != tipo_bloco
+            {
+                motivos.push(CodigoDeMotivo::BlocoEDesenhoDiscordam);
+            }
+            tipo_final = Some(tipo_bloco);
+            refs.push(b.referencia.clone());
+            if regra == "ABE-08" {
+                regra = "ABE-05";
+            }
+            break;
+        }
+    }
+
+    // ABE-08: se nenhum símbolo foi encontrado, classifica como Vao livre
+    let tipo = match tipo_final {
+        Some(t) => t,
+        None => {
+            motivos.push(CodigoDeMotivo::VaoSemSimbolo);
+            TipoAbertura::Vao
+        }
+    };
+
+    // ABE-07: padrões do perfil
+    let mut altura = match tipo {
+        TipoAbertura::Porta | TipoAbertura::Vao => perfil.altura_porta_mm,
+        TipoAbertura::Janela => perfil.altura_janela_mm,
+    };
+    let mut peitoril = match tipo {
+        TipoAbertura::Porta | TipoAbertura::Vao => 0.0,
+        TipoAbertura::Janela => perfil.peitoril_janela_mm,
+    };
+
+    let mut origem_dos_valores = BTreeMap::new();
+    origem_dos_valores.insert("largura".to_string(), OrigemValor::Geometria);
+    origem_dos_valores.insert("altura".to_string(), OrigemValor::Perfil);
+    origem_dos_valores.insert("peitoril".to_string(), OrigemValor::Perfil);
+
+    // ABE-06: procura texto LxA ou LxA/P dentro de 1500 mm do centro do vão
+    if let Some((txt, l_txt, a_txt, p_txt)) = buscar_dimensao_texto(&desenho.textos, centro_vao) {
+        let orig = if txt.de_atributo_bloco {
+            OrigemValor::AtributoDeBloco
+        } else {
+            OrigemValor::TextoDoDwg
+        };
+        if (l_txt - largura).abs() > 30.0 {
+            motivos.push(CodigoDeMotivo::LarguraEscritaDiferente);
+        }
+        altura = a_txt;
+        origem_dos_valores.insert("altura".to_string(), orig);
+        if let Some(peit) = p_txt {
+            peitoril = peit;
+            origem_dos_valores.insert("peitoril".to_string(), orig);
+        }
+        refs.push(txt.referencia.clone());
+    }
+
+    if desenho.unidade_incerta {
+        motivos.push(CodigoDeMotivo::UnidadeIncerta);
+    }
+
+    refs.sort();
+    refs.dedup();
+    motivos.sort();
+    motivos.dedup();
+
+    let certeza = if motivos.is_empty() {
+        Certeza::Certo
+    } else {
+        Certeza::Duvida
+    };
+
+    AberturaProposta {
+        parede: parede_idx,
+        tipo,
+        posicao,
+        largura,
+        altura,
+        peitoril,
+        sentido,
+        fase: Fase::Existente,
+        origem: Origem {
+            entidades: refs,
+            regra: regra.to_string(),
+        },
+        certeza,
+        motivos,
+        origem_dos_valores,
+    }
+}
+
+struct SegNoVao {
+    t0: f64,
+    t1: f64,
+    offset: f64,
+    classe: ClasseCamada,
+    refs: Vec<ReferenciaEntidade>,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn segmentos_paralelos_no_vao(
+    segs: &[SegmentoExtraido],
+    ux: f64,
+    uy: f64,
+    nx: f64,
+    ny: f64,
+    v0: f64,
+    v1: f64,
+    off_parede: f64,
+    espessura: f64,
+) -> Vec<SegNoVao> {
+    let cos_min = 5.0_f64.to_radians().cos();
+    let max_off = espessura * 0.5 + 80.0;
+    let mut achados = Vec::new();
+
+    for s in segs {
+        if matches!(s.classe, ClasseCamada::Parede | ClasseCamada::Ignorar) {
+            continue;
+        }
+        let len = s.comprimento();
+        if len < 100.0 {
+            continue;
+        }
+        let sux = (s.fim.x - s.inicio.x) / len;
+        let suy = (s.fim.y - s.inicio.y) / len;
+        if (sux * ux + suy * uy).abs() < cos_min {
+            continue;
+        }
+        let off = 0.5 * ((s.inicio.x + s.fim.x) * nx + (s.inicio.y + s.fim.y) * ny);
+        if (off - off_parede).abs() > max_off {
+            continue;
+        }
+        let p1 = s.inicio.x * ux + s.inicio.y * uy;
+        let p2 = s.fim.x * ux + s.fim.y * uy;
+        let (t0, t1) = if p1 <= p2 { (p1, p2) } else { (p2, p1) };
+        let ov = t1.min(v1) - t0.max(v0);
+        if ov >= 150.0 {
+            achados.push(SegNoVao {
+                t0: t0.max(v0),
+                t1: t1.min(v1),
+                offset: off,
+                classe: s.classe,
+                refs: s.refs.clone(),
+            });
+        }
+    }
+    achados
+}
+
+/// Retorna `Some((eh_porta_correr, camada_porta, refs))` se os segmentos no vão formam
+/// porta de correr (ABE-03) ou janela (ABE-04).
+fn classificar_segmentos_vao(
+    segs: &[SegNoVao],
+    largura_vao: f64,
+) -> Option<(bool, bool, Vec<ReferenciaEntidade>)> {
+    if segs.is_empty() || segs.len() > 6 {
+        return None;
+    }
+
+    let tem_camada_janela = segs.iter().any(|s| s.classe == ClasseCamada::Janela);
+    let tem_camada_porta = segs.iter().any(|s| s.classe == ClasseCamada::Porta);
+    let mut refs = Vec::new();
+    for s in segs {
+        refs.extend(s.refs.iter().cloned());
+    }
+
+    // ABE-03: 2 segmentos paralelos afastados 20..80 mm formando folhas sobrepostas de correr
+    if segs.len() == 2 && !tem_camada_janela {
+        let dist_off = (segs[0].offset - segs[1].offset).abs();
+        let len0 = segs[0].t1 - segs[0].t0;
+        let len1 = segs[1].t1 - segs[1].t0;
+        let folha_parcial = len0 < 0.85 * largura_vao && len1 < 0.85 * largura_vao;
+        let uniao = segs[0].t1.max(segs[1].t1) - segs[0].t0.min(segs[1].t0);
+        let sobrep = segs[0].t1.min(segs[1].t1) - segs[0].t0.max(segs[1].t0);
+        if (20.0..=80.0).contains(&dist_off)
+            && uniao >= 0.75 * largura_vao
+            && (folha_parcial || tem_camada_porta)
+            && sobrep >= -20.0
+        {
+            return Some((true, tem_camada_porta, refs));
+        }
+    }
+
+    // ABE-04: 1 a 4 segmentos paralelos ocupando >= 80% da largura do vão
+    let longos = segs
+        .iter()
+        .filter(|s| (s.t1 - s.t0) >= 0.80 * largura_vao)
+        .count();
+    if (1..=4).contains(&longos) {
+        return Some((false, false, refs));
+    }
+
+    None
+}
+
+fn cobertura_bloco_no_vao(caixa: Caixa2D, ux: f64, uy: f64, v0: f64, v1: f64) -> f64 {
+    let cantos = [
+        (caixa.min_x, caixa.min_y),
+        (caixa.max_x, caixa.min_y),
+        (caixa.max_x, caixa.max_y),
+        (caixa.min_x, caixa.max_y),
+    ];
+    let mut b0 = f64::INFINITY;
+    let mut b1 = f64::NEG_INFINITY;
+    for (x, y) in cantos {
+        let t = x * ux + y * uy;
+        b0 = b0.min(t);
+        b1 = b1.max(t);
+    }
+    let ov = (b1.min(v1) - b0.max(v0)).max(0.0);
+    ov / (v1 - v0).max(1.0)
+}
+
+/// ABE-06: procura o texto `LxA` ou `LxA/P` mais próximo dentro de 1500 mm.
+fn buscar_dimensao_texto(
+    textos: &[TextoExtraido],
+    centro: PontoPlanta,
+) -> Option<(&TextoExtraido, f64, f64, Option<f64>)> {
+    let mut melhor: Option<(f64, &TextoExtraido, f64, f64, Option<f64>)> = None;
+    for t in textos {
+        let d = (t.posicao.x - centro.x).hypot(t.posicao.y - centro.y);
+        if d > DIST_TEXTO_ABERTURA_MM {
+            continue;
+        }
+        if let Some((l, a, p)) = parse_dimensao_abertura(&t.texto)
+            && melhor.is_none_or(|(dm, _, _, _, _)| d < dm)
+        {
+            melhor = Some((d, t, l, a, p));
+        }
+    }
+    melhor.map(|(_, t, l, a, p)| (t, l, a, p))
+}
+
+/// Faz parse de padrões como `80x210`, `0,80x2,10`, `1,20 x 1,20 / 1,00`, `120x120/100`.
+pub fn parse_dimensao_abertura(texto: &str) -> Option<(f64, f64, Option<f64>)> {
+    let limpo = texto.replace(',', ".").replace(['×', 'X'], "x");
+    let pos_x = limpo.find('x')?;
+    let antes = limpo[..pos_x].trim();
+    let depois = limpo[pos_x + 1..].trim();
+
+    let n1_str = antes
+        .rsplit(|c: char| !c.is_ascii_digit() && c != '.')
+        .next()?;
+    let l_bruto = n1_str.parse::<f64>().ok()?;
+
+    let (parte_a, parte_p) = match depois.split_once('/') {
+        Some((a, p)) => (a.trim(), Some(p.trim())),
+        None => (depois, None),
+    };
+    let n2_str = parte_a
+        .split(|c: char| !c.is_ascii_digit() && c != '.')
+        .next()?;
+    let a_bruto = n2_str.parse::<f64>().ok()?;
+
+    let p_bruto = if let Some(pp) = parte_p {
+        let n3_str = pp.split(|c: char| !c.is_ascii_digit() && c != '.').next()?;
+        n3_str.parse::<f64>().ok()
+    } else {
+        None
+    };
+
+    let l_mm = normalizar_medida_abertura_mm(l_bruto)?;
+    let a_mm = normalizar_medida_abertura_mm(a_bruto)?;
+    let p_mm = p_bruto.and_then(normalizar_medida_abertura_mm);
+
+    if (400.0..=6000.0).contains(&l_mm) && (400.0..=4000.0).contains(&a_mm) {
+        Some((l_mm, a_mm, p_mm))
+    } else {
+        None
+    }
+}
+
+fn normalizar_medida_abertura_mm(v: f64) -> Option<f64> {
+    if !v.is_finite() || v <= 0.0 {
+        return None;
+    }
+    if v < 10.0 {
+        Some(v * 1000.0) // metros
+    } else if v < 400.0 {
+        Some(v * 10.0) // centímetros
+    } else {
+        Some(v) // milímetros
+    }
+}
+
+/// ABE-09: conta arcos que parecem portas de giro mas não casaram com nenhum vão.
+fn detectar_simbolos_soltos(arcos: &[ArcoExtraido], usados: &[bool]) -> Vec<Aviso> {
+    let mut soltos = 0usize;
+    for (idx, a) in arcos.iter().enumerate() {
+        if usados.get(idx).copied().unwrap_or(false) {
+            continue;
+        }
+        if a.classe == ClasseCamada::Ignorar {
+            continue;
+        }
+        if (VARREDURA_PORTA_MIN_GRAUS..=VARREDURA_PORTA_MAX_GRAUS).contains(&a.varredura_graus)
+            && (RAIO_PORTA_MIN_MM..=RAIO_PORTA_MAX_MM).contains(&a.raio)
+        {
+            soltos += 1;
+        }
+    }
+    if soltos > 0 {
+        vec![Aviso {
+            codigo: CodigoAviso::SimboloSolto,
+            mensagem: format!("{soltos} símbolos de porta não casaram com nenhum vão de parede"),
+            contagem: Some(soltos),
+            comprimento_total_mm: None,
+        }]
+    } else {
+        Vec::new()
+    }
+}
+
+#[allow(dead_code)]
+fn _usa_dist() {
+    let _ = distancia_ponto_segmento;
+}

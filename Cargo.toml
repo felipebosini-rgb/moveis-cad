@@ -6,6 +6,7 @@ members = [
     "crates/quantitativos",
     "crates/ifc",
     "crates/importador",
+    "crates/inspecao",
     "crates/arquivo",
     "crates/catalogo",
     "crates/cad2d",
@@ -43,6 +44,7 @@ fabricacao = { path = "crates/fabricacao" }
 quantitativos = { path = "crates/quantitativos" }
 ifc = { path = "crates/ifc" }
 importador = { path = "crates/importador" }
+inspecao = { path = "crates/inspecao" }
 leitor_dwg = { path = "crates/leitor_dwg" }
 leitor_ifc = { path = "crates/leitor_ifc" }
 # Leitor de .skp (SketchUp, etapa 0, só leitura). `openskp` é uma cópia FIXA da OpenSKP 1.8.0 (MIT, Rust puro, sem

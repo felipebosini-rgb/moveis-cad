@@ -1,0 +1,17 @@
+[package]
+name = "inspecao"
+description = "Exame determinístico de blocos 3D importados, laudos em português, correções seguras e gabarito de quarentena."
+edition.workspace = true
+rust-version.workspace = true
+version.workspace = true
+publish.workspace = true
+
+[dependencies]
+importador.workspace = true
+modelo.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+leitor_skp.workspace = true
+openskp.workspace = true

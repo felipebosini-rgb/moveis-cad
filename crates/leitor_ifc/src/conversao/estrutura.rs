@@ -7,7 +7,7 @@ use std::collections::HashMap;
 
 use modelo::{
     COORDENADA_MAXIMA, Fase, Id, Laje, PerfilPilar, Pilar, PontoPlanta, TOLERANCIA_POLIGONO, Viga,
-    poligono_contido_em, poligono_simples,
+    poligono_contido_em, poligono_simples, poligonos_se_sobrepoem,
 };
 
 use super::contexto::{Contexto, Desfecho};
@@ -564,6 +564,13 @@ impl Contexto<'_> {
         let elevacao_topo = laje_z_max - niveis[nivel_idx].nivel.elevacao;
         if !elevacao_topo.is_finite() || elevacao_topo.abs() > COORDENADA_MAXIMA {
             return Err(MotivoReferencia::CoordenadaForaDoLimite);
+        }
+        for i in 0..aberturas.len() {
+            for j in (i + 1)..aberturas.len() {
+                if poligonos_se_sobrepoem(&aberturas[i], &aberturas[j]) {
+                    return Err(MotivoReferencia::VaoNaoNativoNaParede);
+                }
+            }
         }
 
         let fase_lida = self.fase_do_elemento(id);

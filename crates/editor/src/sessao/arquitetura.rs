@@ -25,6 +25,16 @@ impl Sessao {
         if self.somente_leitura {
             return Err(ErroEdicao::SomenteLeitura);
         }
+        if self.projeto.obter(ambiente).is_none() {
+            return Err(ErroEdicao::Projeto(modelo::Erro::ObjetoInexistente {
+                objeto: modelo::IdQualquer::de(ambiente),
+            }));
+        }
+        if self.projeto.obter(nivel).is_none() {
+            return Err(ErroEdicao::Projeto(modelo::Erro::ObjetoInexistente {
+                objeto: modelo::IdQualquer::de(nivel),
+            }));
+        }
 
         let contornos = self.projeto.detectar_contornos_de_ambiente(ambiente);
         if contornos.is_empty() {
@@ -197,6 +207,19 @@ mod testes {
         assert!(matches!(
             sessao.detectar_comodos(amb, nivel),
             Err(ErroEdicao::SomenteLeitura)
+        ));
+    }
+
+    #[test]
+    fn detectar_comodos_recusa_ambiente_ou_nivel_inexistente() {
+        let (mut sessao, amb, nivel) = sessao_com_dois_comodos();
+        assert!(matches!(
+            sessao.detectar_comodos(Id::novo(), nivel),
+            Err(ErroEdicao::Projeto(modelo::Erro::ObjetoInexistente { .. }))
+        ));
+        assert!(matches!(
+            sessao.detectar_comodos(amb, Id::novo()),
+            Err(ErroEdicao::Projeto(modelo::Erro::ObjetoInexistente { .. }))
         ));
     }
 }

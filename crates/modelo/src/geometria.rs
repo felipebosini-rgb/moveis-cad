@@ -334,6 +334,42 @@ pub fn poligono_contido_em(interno: &[PontoPlanta], externo: &[PontoPlanta]) -> 
     true
 }
 
+/// Informa se dois polígonos simples `a` e `b` se sobrepõem ou se tocam (vértice de um dentro ou
+/// na borda do outro, ou arestas que se encontram dentro de [`TOLERANCIA_POLIGONO`]).
+pub fn poligonos_se_sobrepoem(a: &[PontoPlanta], b: &[PontoPlanta]) -> bool {
+    if a.len() < 3 || b.len() < 3 {
+        return false;
+    }
+    if !a.iter().all(|p| p.e_finito()) || !b.iter().all(|p| p.e_finito()) {
+        return false;
+    }
+    let origem = a[0];
+    let rel = |p: PontoPlanta| PontoPlanta::novo(p.x - origem.x, p.y - origem.y);
+    let pa: Vec<PontoPlanta> = a.iter().copied().map(rel).collect();
+    let pb: Vec<PontoPlanta> = b.iter().copied().map(rel).collect();
+
+    if pa.iter().any(|&v| ponto_dentro_ou_na_borda(v, &pb))
+        || pb.iter().any(|&v| ponto_dentro_ou_na_borda(v, &pa))
+    {
+        return true;
+    }
+
+    let na = pa.len();
+    let nb = pb.len();
+    for i in 0..na {
+        let a1 = pa[i];
+        let a2 = pa[(i + 1) % na];
+        for j in 0..nb {
+            let b1 = pb[j];
+            let b2 = pb[(j + 1) % nb];
+            if encontra(distancia_entre_segmentos(a1, a2, b1, b2)) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 /// Translação seguida de rotação, em milímetros, com o eixo Z para cima.
 ///
 /// Representação escolhida: matriz de rotação 3×3 (`rotacao[linha][coluna]`, por linhas) e

@@ -153,6 +153,14 @@ pub enum Erro {
         objeto: IdQualquer,
         comodo: Id<Comodo>,
     },
+    /// Abertura de laje que sai do contorno externo da laje.
+    AberturaForaDaLaje { objeto: IdQualquer, indice: usize },
+    /// Duas aberturas da mesma laje se cruzam, se tocam ou uma está dentro da outra.
+    AberturasDaLajeSeSobrepoem {
+        objeto: IdQualquer,
+        primeira: usize,
+        segunda: usize,
+    },
     /// Forro que não cabe sob a laje: `altura + espessura` passa do pé-direito efetivo do
     /// cômodo.
     ForroAcimaDoPeDireito {
@@ -642,6 +650,21 @@ impl fmt::Display for Erro {
             Erro::RegiaoForaDoComodo { objeto, comodo } => write!(
                 f,
                 "{objeto}: a região do revestimento sai do contorno do cômodo ({comodo})"
+            ),
+            Erro::AberturaForaDaLaje { objeto, indice } => write!(
+                f,
+                "{objeto}: a abertura {} sai do contorno da laje",
+                indice + 1
+            ),
+            Erro::AberturasDaLajeSeSobrepoem {
+                objeto,
+                primeira,
+                segunda,
+            } => write!(
+                f,
+                "{objeto}: as aberturas {} e {} da laje se cruzam ou se sobrepõem",
+                primeira + 1,
+                segunda + 1
             ),
             Erro::ForroAcimaDoPeDireito {
                 objeto,

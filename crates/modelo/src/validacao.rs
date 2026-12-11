@@ -35,10 +35,10 @@ use crate::construcao::PerfilPilar;
 use crate::desenho2d::{Documento2D, Entidade2D, Forma2D, mesmo_nome};
 use crate::diferenca::{AlteracaoDesenho, DiferencaDocumento, DiferencaLista};
 use crate::erro::{Erro, MotivoCamadaAtual, TipoEsperado};
-use crate::geometria::poligono_contido_em;
 use crate::geometria::{
     COORDENADA_MAXIMA, DefeitoPoligono, PontoPlanta, Transformacao, poligono_simples,
 };
+use crate::geometria::{poligono_contido_em, poligonos_se_sobrepoem};
 use crate::id::Id;
 use crate::malha::{MAX_PARTES_OCULTAS, MM_POR_UNIDADE_MAXIMO, MM_POR_UNIDADE_MINIMO, ObjetoMalha};
 use crate::medida::Medida;
@@ -1328,6 +1328,23 @@ impl Validador<'_> {
             contorno(o, "contorno", &l.contorno)?;
             for (i, ab) in l.aberturas.iter().enumerate() {
                 contorno(o, &format!("aberturas[{i}]"), ab)?;
+                if !poligono_contido_em(ab, &l.contorno) {
+                    return Err(Erro::AberturaForaDaLaje {
+                        objeto: o,
+                        indice: i,
+                    });
+                }
+            }
+            for i in 0..l.aberturas.len() {
+                for j in (i + 1)..l.aberturas.len() {
+                    if poligonos_se_sobrepoem(&l.aberturas[i], &l.aberturas[j]) {
+                        return Err(Erro::AberturasDaLajeSeSobrepoem {
+                            objeto: o,
+                            primeira: i,
+                            segunda: j,
+                        });
+                    }
+                }
             }
             finito(o, "elevacao_topo", l.elevacao_topo)?;
             obra_positiva(o, "espessura", l.espessura)?;

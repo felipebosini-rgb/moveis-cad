@@ -245,25 +245,34 @@ fn desenhar_estruturais(
         if let Some(cantos) = viga.cantos_planta() {
             let pts: Vec<P> = cantos.iter().map(|pt| (pt.x, pt.y)).collect();
             let ident = c.id(id.uuid(), "viga", 0);
-            c.polilinha(ident, camadas::MOVEL_ACIMA, &pts, true);
+            c.polilinha(ident, camada_da_estrutura_acima(viga.fase), &pts, true);
         }
     }
     for (id, laje) in projeto.lajes().iter() {
         if !nivel.is_none_or(|n| n == laje.nivel) {
             continue;
         }
+        let camada = camada_da_estrutura_acima(laje.fase);
         if laje.contorno.len() >= 3 {
             let pts: Vec<P> = laje.contorno.iter().map(|pt| (pt.x, pt.y)).collect();
             let ident = c.id(id.uuid(), "laje", 0);
-            c.polilinha(ident, camadas::MOVEL_ACIMA, &pts, true);
+            c.polilinha(ident, camada, &pts, true);
         }
         for (i, ab) in laje.aberturas.iter().enumerate() {
             if ab.len() >= 3 {
                 let pts: Vec<P> = ab.iter().map(|pt| (pt.x, pt.y)).collect();
                 let ident = c.id(id.uuid(), "laje_abertura", i as u32);
-                c.polilinha(ident, camadas::MOVEL_ACIMA, &pts, true);
+                c.polilinha(ident, camada, &pts, true);
             }
         }
+    }
+}
+
+fn camada_da_estrutura_acima(f: Fase) -> &'static str {
+    match f {
+        Fase::Existente => camadas::LAJE,
+        Fase::Demolir => camadas::PAREDE_DEMOLIR,
+        Fase::Construir => camadas::PAREDE_CONSTRUIR,
     }
 }
 

@@ -273,6 +273,7 @@ impl Contexto<'_> {
         if itens.is_empty() {
             return Err(MotivoReferencia::SemRepresentacaoDeCorpo);
         }
+        let mut caixas = Vec::with_capacity(itens.len());
         let mut s0_uni = f64::INFINITY;
         let mut s1_uni = f64::NEG_INFINITY;
         let mut n0_uni = f64::INFINITY;
@@ -281,13 +282,20 @@ impl Contexto<'_> {
         let mut z1_uni = f64::NEG_INFINITY;
         for item in itens {
             let extrusao = self.extrusao_livre(item)?;
-            let (s0, s1, n0, n1, z0, z1) = caixa_da_extrusao_do_vao(&m, &extrusao, parede)?;
+            let caixa = caixa_da_extrusao_do_vao(&m, &extrusao, parede)?;
+            let (s0, s1, n0, n1, z0, z1) = caixa;
+            caixas.push(caixa);
             s0_uni = s0_uni.min(s0);
             s1_uni = s1_uni.max(s1);
             n0_uni = n0_uni.min(n0);
             n1_uni = n1_uni.max(n1);
             z0_uni = z0_uni.min(z0);
             z1_uni = z1_uni.max(z1);
+        }
+        // Em vãos com vários itens, exige que os sólidos formem um bloco contínuo (sem lacunas
+        // que fariam dois recessos desconexos parecerem um único furo passante).
+        if caixas.len() > 1 && !caixas_conectadas(&caixas, TOLERANCIA_MM) {
+            return Err(MotivoReferencia::VariosItensNoCorpo);
         }
         // Dentro da espessura da parede (com tolerância): senão a abertura não está nesta parede.
         if n1_uni < parede.lo - TOLERANCIA_MM || n0_uni > parede.hi + TOLERANCIA_MM {
@@ -1084,4 +1092,34 @@ pub(super) fn pontos_planta(pontos: &[[f64; 2]]) -> Vec<PontoPlanta> {
         .iter()
         .map(|p| PontoPlanta::novo(p[0], p[1]))
         .collect()
+}
+
+/// Verifica se todas as caixas `(s0, s1, n0, n1, z0, z1)` formam um único componente conexo em 3D
+/// (encostando ou se sobrepondo dentro de `tol`).
+fn caixas_conectadas(caixas: &[(f64, f64, f64, f64, f64, f64)], tol: f64) -> bool {
+    if caixas.len() <= 1 {
+        return true;
+    }
+    let tocam = |a: (f64, f64, f64, f64, f64, f64), b: (f64, f64, f64, f64, f64, f64)| {
+        a.0 <= b.1 + tol
+            && b.0 <= a.1 + tol
+            && a.2 <= b.3 + tol
+            && b.2 <= a.3 + tol
+            && a.4 <= b.5 + tol
+            && b.4 <= a.5 + tol
+    };
+    let mut visitados = vec![false; caixas.len()];
+    let mut fila = vec![0usize];
+    visitados[0] = true;
+    let mut total = 1usize;
+    while let Some(i) = fila.pop() {
+        for j in 0..caixas.len() {
+            if !visitados[j] && tocam(caixas[i], caixas[j]) {
+                visitados[j] = true;
+                total += 1;
+                fila.push(j);
+            }
+        }
+    }
+    total == caixas.len()
 }

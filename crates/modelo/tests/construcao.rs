@@ -1066,4 +1066,71 @@ fn validacao_recusa_estruturais_invalidos() {
         Ok(())
     });
     assert!(matches!(e, Erro::ReferenciaInexistente { .. }), "{e}");
+
+    // Abertura fora do contorno da laje é recusada.
+    let e = recusa(|tx| {
+        tx.inserir(Laje {
+            nome: "L".to_owned(),
+            nivel: id(NIVEL),
+            ambiente: None,
+            material: None,
+            contorno: pts(&[(0.0, 0.0), (4000.0, 0.0), (4000.0, 3000.0), (0.0, 3000.0)]),
+            aberturas: vec![pts(&[
+                (3500.0, 1000.0),
+                (4500.0, 1000.0),
+                (4500.0, 2000.0),
+                (3500.0, 2000.0),
+            ])],
+            elevacao_topo: 2800.0,
+            espessura: 120.0,
+            fase: Fase::Existente,
+            etiquetas: Vec::new(),
+        });
+        Ok(())
+    });
+    assert!(
+        matches!(e, Erro::AberturaForaDaLaje { indice: 0, .. }),
+        "{e}"
+    );
+
+    // Duas aberturas sobrepostas na mesma laje são recusadas.
+    let e = recusa(|tx| {
+        tx.inserir(Laje {
+            nome: "L".to_owned(),
+            nivel: id(NIVEL),
+            ambiente: None,
+            material: None,
+            contorno: pts(&[(0.0, 0.0), (4000.0, 0.0), (4000.0, 3000.0), (0.0, 3000.0)]),
+            aberturas: vec![
+                pts(&[
+                    (500.0, 500.0),
+                    (1500.0, 500.0),
+                    (1500.0, 1500.0),
+                    (500.0, 1500.0),
+                ]),
+                pts(&[
+                    (1000.0, 1000.0),
+                    (2000.0, 1000.0),
+                    (2000.0, 2000.0),
+                    (1000.0, 2000.0),
+                ]),
+            ],
+            elevacao_topo: 2800.0,
+            espessura: 120.0,
+            fase: Fase::Existente,
+            etiquetas: Vec::new(),
+        });
+        Ok(())
+    });
+    assert!(
+        matches!(
+            e,
+            Erro::AberturasDaLajeSeSobrepoem {
+                primeira: 0,
+                segunda: 1,
+                ..
+            }
+        ),
+        "{e}"
+    );
 }

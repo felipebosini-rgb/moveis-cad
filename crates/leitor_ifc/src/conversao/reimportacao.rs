@@ -123,20 +123,28 @@ pub(crate) fn preservar_parede(novo: &mut Parede, atual: &Parede) {
     novo.etiquetas = atual.etiquetas.clone();
 }
 
-/// O sentido de abertura (dobradiça e lado) não vem do IFC hoje (IR006): o que a pessoa definiu fica.
+/// O sentido de abertura (dobradiça e lado): o que a pessoa definiu no projeto fica; se o projeto
+/// ainda não tinha sentido e o IFC trouxe um, entra o do arquivo.
 pub(crate) fn preservar_abertura(novo: &mut Abertura, atual: &Abertura) {
-    novo.sentido = atual.sentido;
+    if atual.sentido.is_some() || novo.sentido.is_none() {
+        novo.sentido = atual.sentido;
+    }
     novo.etiquetas = atual.etiquetas.clone();
 }
 
-/// O material do piso e do forro pode ter sido escolhido no programa: fica o do projeto.
+/// O material do piso e do forro pode ter sido escolhido no programa: se já houver no projeto,
+/// fica o do projeto; se não houver e o IFC trouxe um, entra o do arquivo.
 pub(crate) fn preservar_piso(novo: &mut Piso, atual: &Piso) {
-    novo.material = atual.material;
+    if atual.material.is_some() || novo.material.is_none() {
+        novo.material = atual.material;
+    }
     novo.etiquetas = atual.etiquetas.clone();
 }
 
 pub(crate) fn preservar_forro(novo: &mut Forro, atual: &Forro) {
-    novo.material = atual.material;
+    if atual.material.is_some() || novo.material.is_none() {
+        novo.material = atual.material;
+    }
     novo.etiquetas = atual.etiquetas.clone();
 }
 
@@ -336,7 +344,12 @@ impl Conversao {
                 projeto,
                 *id,
                 pilar.clone(),
-                preservar_pilar,
+                |novo, atual| {
+                    preservar_pilar(novo, atual);
+                    if self.pilares_sem_fase.contains(id) {
+                        novo.fase = atual.fase;
+                    }
+                },
                 TipoObjeto::Pilar,
                 &mut c,
             );
@@ -346,7 +359,12 @@ impl Conversao {
                 projeto,
                 *id,
                 viga.clone(),
-                preservar_viga,
+                |novo, atual| {
+                    preservar_viga(novo, atual);
+                    if self.vigas_sem_fase.contains(id) {
+                        novo.fase = atual.fase;
+                    }
+                },
                 TipoObjeto::Viga,
                 &mut c,
             );
@@ -356,7 +374,12 @@ impl Conversao {
                 projeto,
                 *id,
                 laje.clone(),
-                preservar_laje,
+                |novo, atual| {
+                    preservar_laje(novo, atual);
+                    if self.lajes_sem_fase.contains(id) {
+                        novo.fase = atual.fase;
+                    }
+                },
                 TipoObjeto::Laje,
                 &mut c,
             );
@@ -378,15 +401,30 @@ impl Conversao {
         let ambientes: HashSet<Id<Ambiente>> = c.ambientes.iter().map(|(id, _)| *id).collect();
         c.comodos.retain(|(_, k)| niveis.contains(&k.nivel));
         let comodos: HashSet<Id<Comodo>> = c.comodos.iter().map(|(id, _)| *id).collect();
-        c.paredes.retain(|(_, p)| ambientes.contains(&p.ambiente));
+        c.paredes.retain(|(_, p)| {
+            ambientes.contains(&p.ambiente) && p.nivel.is_none_or(|n| niveis.contains(&n))
+        });
         let paredes: HashSet<Id<Parede>> = c.paredes.iter().map(|(id, _)| *id).collect();
         c.aberturas.retain(|(_, a)| paredes.contains(&a.parede));
+        let aberturas: HashSet<Id<Abertura>> = c.aberturas.iter().map(|(id, _)| *id).collect();
         c.pisos.retain(|(_, p)| comodos.contains(&p.comodo));
+        let pisos: HashSet<Id<Piso>> = c.pisos.iter().map(|(id, _)| *id).collect();
         c.forros.retain(|(_, f)| comodos.contains(&f.comodo));
+        let forros: HashSet<Id<Forro>> = c.forros.iter().map(|(id, _)| *id).collect();
         c.pilares.retain(|(_, p)| niveis.contains(&p.nivel));
+        let pilares: HashSet<Id<Pilar>> = c.pilares.iter().map(|(id, _)| *id).collect();
         c.vigas.retain(|(_, v)| niveis.contains(&v.nivel));
+        let vigas: HashSet<Id<Viga>> = c.vigas.iter().map(|(id, _)| *id).collect();
         c.lajes.retain(|(_, l)| niveis.contains(&l.nivel));
+        let lajes: HashSet<Id<Laje>> = c.lajes.iter().map(|(id, _)| *id).collect();
         c.referencias.retain(|r| ambientes.contains(&r.ambiente));
+        c.paredes_sem_fase.retain(|id| paredes.contains(id));
+        c.aberturas_sem_fase.retain(|id| aberturas.contains(id));
+        c.pisos_sem_fase.retain(|id| pisos.contains(id));
+        c.forros_sem_fase.retain(|id| forros.contains(id));
+        c.pilares_sem_fase.retain(|id| pilares.contains(id));
+        c.vigas_sem_fase.retain(|id| vigas.contains(id));
+        c.lajes_sem_fase.retain(|id| lajes.contains(id));
         c
     }
 }

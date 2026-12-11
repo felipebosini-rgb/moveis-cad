@@ -268,6 +268,9 @@ pub fn poligono_contido_em(interno: &[PontoPlanta], externo: &[PontoPlanta]) -> 
     if interno.len() < 3 || externo.len() < 3 {
         return false;
     }
+    if !interno.iter().all(|p| p.e_finito()) || !externo.iter().all(|p| p.e_finito()) {
+        return false;
+    }
     let origem = externo[0];
     let rel = |p: PontoPlanta| PontoPlanta::novo(p.x - origem.x, p.y - origem.y);
     let ext: Vec<PontoPlanta> = externo.iter().copied().map(rel).collect();
@@ -285,8 +288,8 @@ pub fn poligono_contido_em(interno: &[PontoPlanta], externo: &[PontoPlanta]) -> 
         let a = int[i];
         let b = int[(i + 1) % n_int];
         let (dx, dy) = (b.x - a.x, b.y - a.y);
-        let len2 = dx * dx + dy * dy;
-        if len2 <= 0.0 {
+        let comp2 = dx * dx + dy * dy;
+        if !comp2.is_finite() || comp2 <= 0.0 {
             return false;
         }
         // Interseção própria no interior de uma aresta de `externo` significa que a aresta cruza
@@ -313,7 +316,7 @@ pub fn poligono_contido_em(interno: &[PontoPlanta], externo: &[PontoPlanta]) -> 
         let mut divisoes = vec![0.0_f64, 1.0_f64];
         for &w in &ext {
             if ponto_a_segmento(w, a, b) <= TOLERANCIA_POLIGONO {
-                let t = (((w.x - a.x) * dx + (w.y - a.y) * dy) / len2).clamp(0.0, 1.0);
+                let t = (((w.x - a.x) * dx + (w.y - a.y) * dy) / comp2).clamp(0.0, 1.0);
                 divisoes.push(t);
             }
         }

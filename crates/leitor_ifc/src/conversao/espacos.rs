@@ -371,8 +371,15 @@ impl Contexto<'_> {
                         return Err(MotivoReferencia::SemComodoNativo);
                     };
                     let nivel_filtro = contido.and_then(|c| nivel_de.get(&c).copied());
-                    comodo_por_geometria(comodos, niveis, nivel_filtro, pontos, *base_z)
-                        .ok_or(MotivoReferencia::SemComodoNativo)?
+                    comodo_por_geometria(
+                        comodos,
+                        niveis,
+                        nivel_filtro,
+                        pontos,
+                        *base_z,
+                        predefinido == "CEILING",
+                    )
+                    .ok_or(MotivoReferencia::SemComodoNativo)?
                 }
             },
             _ => return Err(MotivoReferencia::SemComodoNativo),
@@ -411,21 +418,6 @@ impl Contexto<'_> {
             .nome_do_material(id)
             .map(|m| m.trim().to_string())
             .filter(|m| !m.is_empty());
-        let material = nome_mat.as_ref().map(|m_nome| {
-            let id_mat =
-                id_deterministico::<Material>(&format!("material#{}", m_nome.to_lowercase()));
-            materiais.entry(id_mat).or_insert_with(|| Material {
-                nome: m_nome.clone(),
-                codigo: String::new(),
-                revisao: 0,
-                codigos_externos: BTreeMap::new(),
-                tipo: TipoMaterial::Outro,
-                cor: None,
-                textura: None,
-                aparencia: None,
-            });
-            id_mat
-        });
         let acabamento = self
             .propriedade_texto(id, "Axiordos", "Acabamento")
             .map(str::to_string)
@@ -452,6 +444,7 @@ impl Contexto<'_> {
             else {
                 return Err(MotivoReferencia::AlturaDoForroNaoCabe);
             };
+            let material = registrar_material(nome_mat.as_deref(), materiais);
             let id_forro = self.id_novo_ou_do_guid::<Forro>(id, &guid, Some(&nome));
             Ok(RevestimentoLido::Forro(
                 id_forro,
@@ -468,6 +461,7 @@ impl Contexto<'_> {
                 fase_lida.is_some(),
             ))
         } else {
+            let material = registrar_material(nome_mat.as_deref(), materiais);
             let id_piso = self.id_novo_ou_do_guid::<Piso>(id, &guid, Some(&nome));
             Ok(RevestimentoLido::Piso(
                 id_piso,
@@ -501,6 +495,25 @@ impl Contexto<'_> {
     }
 }
 
+fn registrar_material(
+    nome_mat: Option<&str>,
+    materiais: &mut BTreeMap<Id<Material>, Material>,
+) -> Option<Id<Material>> {
+    let m_nome = nome_mat?;
+    let id_mat = id_deterministico::<Material>(&format!("material#{}", m_nome.to_lowercase()));
+    materiais.entry(id_mat).or_insert_with(|| Material {
+        nome: m_nome.to_string(),
+        codigo: String::new(),
+        revisao: 0,
+        codigos_externos: BTreeMap::new(),
+        tipo: TipoMaterial::Outro,
+        cor: None,
+        textura: None,
+        aparencia: None,
+    });
+    Some(id_mat)
+}
+
 /// O contorno do cômodo, em pontos do plano (para comparar com o do revestimento).
 fn comodo_contorno(comodo: &ComodoLido) -> Vec<[f64; 2]> {
     comodo.comodo.contorno.iter().map(|p| [p.x, p.y]).collect()
@@ -530,13 +543,15 @@ fn comodo_por_geometria(
     nivel_filtro: Option<usize>,
     pontos: &[[f64; 2]],
     base_z: f64,
+    e_forro: bool,
 ) -> Option<usize> {
     if pontos.is_empty() {
         return None;
     }
+    let planta = pontos_planta(pontos);
     let cx = pontos.iter().map(|p| p[0]).sum::<f64>() / (pontos.len() as f64);
     let cy = pontos.iter().map(|p| p[1]).sum::<f64>() / (pontos.len() as f64);
-    let mut melhor: Option<(f64, usize)> = None;
+    let mut melhor: Option<(bool, f64, usize)> = None;
     for (i, c) in comodos.iter().enumerate() {
         if let Some(nf) = nivel_filtro
             && c.nivel != nf
@@ -544,15 +559,31 @@ fn comodo_por_geometria(
             continue;
         }
         let elev = niveis[c.nivel].elevacao;
-        if base_z < elev - 50.0 || base_z > elev + c.pe_efetivo + 50.0 {
+        if e_forro {
+            if base_z <= elev || base_z > elev + c.pe_efetivo + 50.0 {
+                continue;
+            }
+        } else if base_z < elev - 50.0 || base_z > elev + c.pe_efetivo + 50.0 {
             continue;
         }
-        if ponto_no_poligono(cx, cy, &c.comodo.contorno) {
-            let dist = (base_z - elev).abs();
-            if melhor.is_none_or(|(d, _)| dist < d) {
-                melhor = Some((dist, i));
+        let contido = poligono_contido_em(&planta, &c.comodo.contorno);
+        if !contido && !ponto_no_poligono(cx, cy, &c.comodo.contorno) {
+            continue;
+        }
+        let dist = if e_forro {
+            base_z - elev
+        } else {
+            (base_z - elev).abs()
+        };
+        let melhor_agora = match melhor {
+            None => true,
+            Some((melhor_contido, melhor_dist, _)) => {
+                (contido && !melhor_contido) || (contido == melhor_contido && dist < melhor_dist)
             }
+        };
+        if melhor_agora {
+            melhor = Some((contido, dist, i));
         }
     }
-    melhor.map(|(_, i)| i)
+    melhor.map(|(_, _, i)| i)
 }

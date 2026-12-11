@@ -352,6 +352,12 @@ pub struct Conversao {
     pub(crate) pisos_sem_fase: HashSet<Id<Piso>>,
     /// Forros cuja fase não veio do arquivo.
     pub(crate) forros_sem_fase: HashSet<Id<Forro>>,
+    /// Pilares cuja fase não veio do arquivo.
+    pub(crate) pilares_sem_fase: HashSet<Id<Pilar>>,
+    /// Vigas cuja fase não veio do arquivo.
+    pub(crate) vigas_sem_fase: HashSet<Id<Viga>>,
+    /// Lajes cuja fase não veio do arquivo.
+    pub(crate) lajes_sem_fase: HashSet<Id<Laje>>,
 }
 
 impl Conversao {

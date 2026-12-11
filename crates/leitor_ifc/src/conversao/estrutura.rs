@@ -6,8 +6,8 @@
 use std::collections::HashMap;
 
 use modelo::{
-    COORDENADA_MAXIMA, Id, Laje, PerfilPilar, Pilar, PontoPlanta, TOLERANCIA_POLIGONO, Viga,
-    poligono_simples,
+    COORDENADA_MAXIMA, Fase, Id, Laje, PerfilPilar, Pilar, PontoPlanta, TOLERANCIA_POLIGONO, Viga,
+    poligono_contido_em, poligono_simples,
 };
 
 use super::contexto::{Contexto, Desfecho};
@@ -29,7 +29,7 @@ impl Contexto<'_> {
         &mut self,
         niveis: &[NivelLido],
         nivel_de: &HashMap<u32, usize>,
-    ) -> Result<Vec<(Id<Pilar>, Pilar)>, Erro> {
+    ) -> Result<Vec<(Id<Pilar>, Pilar, bool)>, Erro> {
         let mut saida = Vec::new();
         for &tipo in TIPOS_PILAR {
             for id in self.ids_do_tipo(tipo) {
@@ -58,10 +58,10 @@ impl Contexto<'_> {
                 }
                 let nivel_idx = self.nivel_do_elemento(id, nivel_de);
                 match self.ler_pilar_nativo(id, &e, niveis, nivel_idx, &nome) {
-                    Ok(pilar) => {
+                    Ok((pilar, fase_lida)) => {
                         let pilar_id = self.id_novo_ou_do_guid::<Pilar>(id, &guid, Some(&nome));
                         self.contar(tipo, Desfecho::Nativo);
-                        saida.push((pilar_id, pilar));
+                        saida.push((pilar_id, pilar, fase_lida));
                     }
                     Err(motivo) => {
                         self.contar(tipo, Desfecho::Referencia);
@@ -77,7 +77,7 @@ impl Contexto<'_> {
         &mut self,
         niveis: &[NivelLido],
         nivel_de: &HashMap<u32, usize>,
-    ) -> Result<Vec<(Id<Viga>, Viga)>, Erro> {
+    ) -> Result<Vec<(Id<Viga>, Viga, bool)>, Erro> {
         let mut saida = Vec::new();
         for &tipo in TIPOS_VIGA {
             for id in self.ids_do_tipo(tipo) {
@@ -106,10 +106,10 @@ impl Contexto<'_> {
                 }
                 let nivel_idx = self.nivel_do_elemento(id, nivel_de);
                 match self.ler_viga_nativa(id, &e, niveis, nivel_idx, &nome) {
-                    Ok(viga) => {
+                    Ok((viga, fase_lida)) => {
                         let viga_id = self.id_novo_ou_do_guid::<Viga>(id, &guid, Some(&nome));
                         self.contar(tipo, Desfecho::Nativo);
-                        saida.push((viga_id, viga));
+                        saida.push((viga_id, viga, fase_lida));
                     }
                     Err(motivo) => {
                         self.contar(tipo, Desfecho::Referencia);
@@ -125,7 +125,7 @@ impl Contexto<'_> {
         &mut self,
         niveis: &[NivelLido],
         nivel_de: &HashMap<u32, usize>,
-    ) -> Result<Vec<(Id<Laje>, Laje)>, Erro> {
+    ) -> Result<Vec<(Id<Laje>, Laje, bool)>, Erro> {
         let mut saida = Vec::new();
         for &tipo in TIPOS_LAJE {
             for id in self.ids_do_tipo(tipo) {
@@ -154,15 +154,28 @@ impl Contexto<'_> {
                 }
                 let nivel_idx = self.nivel_do_elemento(id, nivel_de);
                 match self.ler_laje_nativa(id, &e, niveis, nivel_idx, &nome) {
-                    Ok((laje, aberturas_consumidas)) => {
+                    Ok(LajeLida {
+                        laje,
+                        aberturas_consumidas,
+                        fase_lida,
+                    }) => {
                         let laje_id = self.id_novo_ou_do_guid::<Laje>(id, &guid, Some(&nome));
                         self.contar(tipo, Desfecho::Nativo);
                         for (ab_id, ab_tipo) in aberturas_consumidas {
-                            if self.ja_contados.insert(ab_id) {
+                            let era_pendente = self.pendentes.iter().any(|p| p.id_express == ab_id);
+                            if era_pendente {
+                                self.pendentes.retain(|p| p.id_express != ab_id);
+                                self.trocar_desfecho(
+                                    &ab_tipo,
+                                    Desfecho::Referencia,
+                                    Desfecho::Nativo,
+                                );
+                                self.ja_contados.insert(ab_id);
+                            } else if self.ja_contados.insert(ab_id) {
                                 self.contar(&ab_tipo, Desfecho::Nativo);
                             }
                         }
-                        saida.push((laje_id, laje));
+                        saida.push((laje_id, laje, fase_lida));
                     }
                     Err(motivo) => {
                         self.contar(tipo, Desfecho::Referencia);
@@ -224,7 +237,7 @@ impl Contexto<'_> {
         niveis: &[NivelLido],
         nivel_idx: Option<usize>,
         nome: &str,
-    ) -> Result<Pilar, MotivoReferencia> {
+    ) -> Result<(Pilar, bool), MotivoReferencia> {
         let nivel_idx = nivel_idx.ok_or(MotivoReferencia::SemPavimento)?;
         let placement_id = e.get_ref(5).ok_or(MotivoReferencia::PlacementAusente)?;
         let placement = self.placement_do_mundo(placement_id)?;
@@ -306,17 +319,21 @@ impl Contexto<'_> {
             return Err(MotivoReferencia::CoordenadaForaDoLimite);
         }
 
-        Ok(Pilar {
-            nome: nome.to_string(),
-            nivel: niveis[nivel_idx].id,
-            ambiente: None,
-            material: None,
-            perfil,
-            altura: profundidade,
-            elevacao_base,
-            fase: self.fase_do_elemento(id),
-            etiquetas: Vec::new(),
-        })
+        let fase_lida = self.fase_do_elemento(id);
+        Ok((
+            Pilar {
+                nome: nome.to_string(),
+                nivel: niveis[nivel_idx].id,
+                ambiente: None,
+                material: None,
+                perfil,
+                altura: profundidade,
+                elevacao_base,
+                fase: fase_lida.unwrap_or(Fase::Existente),
+                etiquetas: Vec::new(),
+            },
+            fase_lida.is_some(),
+        ))
     }
 
     fn ler_viga_nativa(
@@ -326,7 +343,7 @@ impl Contexto<'_> {
         niveis: &[NivelLido],
         nivel_idx: Option<usize>,
         nome: &str,
-    ) -> Result<Viga, MotivoReferencia> {
+    ) -> Result<(Viga, bool), MotivoReferencia> {
         let nivel_idx = nivel_idx.ok_or(MotivoReferencia::SemPavimento)?;
         let placement_id = e.get_ref(5).ok_or(MotivoReferencia::PlacementAusente)?;
         let placement = self.placement_do_mundo(placement_id)?;
@@ -370,19 +387,23 @@ impl Contexto<'_> {
             if !elevacao_base.is_finite() || elevacao_base.abs() > COORDENADA_MAXIMA {
                 return Err(MotivoReferencia::CoordenadaForaDoLimite);
             }
-            return Ok(Viga {
-                nome: nome.to_string(),
-                nivel: niveis[nivel_idx].id,
-                ambiente: None,
-                material: None,
-                inicio,
-                fim,
-                largura,
-                altura,
-                elevacao_base,
-                fase: self.fase_do_elemento(id),
-                etiquetas: Vec::new(),
-            });
+            let fase_lida = self.fase_do_elemento(id);
+            return Ok((
+                Viga {
+                    nome: nome.to_string(),
+                    nivel: niveis[nivel_idx].id,
+                    ambiente: None,
+                    material: None,
+                    inicio,
+                    fim,
+                    largura,
+                    altura,
+                    elevacao_base,
+                    fase: fase_lida.unwrap_or(Fase::Existente),
+                    etiquetas: Vec::new(),
+                },
+                fase_lida.is_some(),
+            ));
         }
 
         // Caso B: extrusão vertical de um retângulo em planta.
@@ -405,9 +426,9 @@ impl Contexto<'_> {
         } else {
             (t_mundo.girar(pos_2d.eixo(1)), dy, dx)
         };
-        let half = comp * 0.5;
-        let inicio = PontoPlanta::novo(c[0] - eixo_dir[0] * half, c[1] - eixo_dir[1] * half);
-        let fim = PontoPlanta::novo(c[0] + eixo_dir[0] * half, c[1] + eixo_dir[1] * half);
+        let metade = comp * 0.5;
+        let inicio = PontoPlanta::novo(c[0] - eixo_dir[0] * metade, c[1] - eixo_dir[1] * metade);
+        let fim = PontoPlanta::novo(c[0] + eixo_dir[0] * metade, c[1] + eixo_dir[1] * metade);
         checar_limite(&[inicio, fim])?;
         if (fim.x - inicio.x).hypot(fim.y - inicio.y) <= TOLERANCIA_POLIGONO {
             return Err(MotivoReferencia::DimensaoNula);
@@ -419,19 +440,23 @@ impl Contexto<'_> {
             return Err(MotivoReferencia::CoordenadaForaDoLimite);
         }
 
-        Ok(Viga {
-            nome: nome.to_string(),
-            nivel: niveis[nivel_idx].id,
-            ambiente: None,
-            material: None,
-            inicio,
-            fim,
-            largura,
-            altura: profundidade,
-            elevacao_base,
-            fase: self.fase_do_elemento(id),
-            etiquetas: Vec::new(),
-        })
+        let fase_lida = self.fase_do_elemento(id);
+        Ok((
+            Viga {
+                nome: nome.to_string(),
+                nivel: niveis[nivel_idx].id,
+                ambiente: None,
+                material: None,
+                inicio,
+                fim,
+                largura,
+                altura: profundidade,
+                elevacao_base,
+                fase: fase_lida.unwrap_or(Fase::Existente),
+                etiquetas: Vec::new(),
+            },
+            fase_lida.is_some(),
+        ))
     }
 
     fn ler_laje_nativa(
@@ -441,7 +466,7 @@ impl Contexto<'_> {
         niveis: &[NivelLido],
         nivel_idx: Option<usize>,
         nome: &str,
-    ) -> Result<(Laje, Vec<(u32, String)>), MotivoReferencia> {
+    ) -> Result<LajeLida, MotivoReferencia> {
         let nivel_idx = nivel_idx.ok_or(MotivoReferencia::SemPavimento)?;
         let placement_id = e.get_ref(5).ok_or(MotivoReferencia::PlacementAusente)?;
         let placement = self.placement_do_mundo(placement_id)?;
@@ -462,14 +487,24 @@ impl Contexto<'_> {
             return Err(MotivoReferencia::MedidaAcimaDoTeto);
         }
 
+        let z0 = t_mundo.t[2];
+        let z1 = z0 + dir_mundo[2] * profundidade;
+        let laje_z_min = z0.min(z1);
+        let laje_z_max = z0.max(z1);
+
         let (ext_3d, furos_3d) = self.perfil_com_vazios(perfil_id)?;
         let contorno = para_planta_verificado(&ext_3d, &t_mundo)?;
         let mut aberturas = Vec::with_capacity(furos_3d.len());
         for furo in furos_3d {
-            aberturas.push(para_planta_verificado(&furo, &t_mundo)?);
+            let ab_pts = para_planta_verificado(&furo, &t_mundo)?;
+            if !poligono_contido_em(&ab_pts, &contorno) {
+                return Err(MotivoReferencia::VaoNaoNativoNaParede);
+            }
+            aberturas.push(ab_pts);
         }
 
-        // Se a laje tiver vãos em `IfcRelVoidsElement`, só aceita se forem extrusões verticais simples.
+        // Se a laje tiver vãos em `IfcRelVoidsElement`, só aceita se forem extrusões verticais simples
+        // contidas no contorno e atravessando a espessura da laje.
         let mut aberturas_consumidas = Vec::new();
         if let Some(ab_ids) = self.relacoes.aberturas_da_parede.get(&id).cloned() {
             for ab_id in ab_ids {
@@ -496,12 +531,20 @@ impl Contexto<'_> {
                 let Ok(ab_item) = self.item_do_corpo(&ab_e) else {
                     return Err(MotivoReferencia::VaoNaoNativoNaParede);
                 };
-                let Ok((ab_pos, ab_dir, _, ab_perfil_id)) = self.ler_extrusao_basica(ab_item)
+                let Ok((ab_pos, ab_dir, ab_prof, ab_perfil_id)) = self.ler_extrusao_basica(ab_item)
                 else {
                     return Err(MotivoReferencia::VaoNaoNativoNaParede);
                 };
                 let ab_t = ab_pl.compor(&ab_pos);
-                if !e_vertical_unitario(ab_t.girar(ab_dir)) || !e_vertical_unitario(ab_t.eixo(2)) {
+                let ab_dir_mundo = ab_t.girar(ab_dir);
+                if !e_vertical_unitario(ab_dir_mundo) || !e_vertical_unitario(ab_t.eixo(2)) {
+                    return Err(MotivoReferencia::VaoNaoNativoNaParede);
+                }
+                let ab_z0 = ab_t.t[2];
+                let ab_z1 = ab_z0 + ab_dir_mundo[2] * ab_prof;
+                if ab_z0.max(ab_z1) <= laje_z_min + TOLERANCIA_MM
+                    || ab_z0.min(ab_z1) >= laje_z_max - TOLERANCIA_MM
+                {
                     return Err(MotivoReferencia::VaoNaoNativoNaParede);
                 }
                 let Ok(ab_pts_3d) = self.perfil(ab_perfil_id) else {
@@ -510,20 +553,22 @@ impl Contexto<'_> {
                 let Ok(ab_pts) = para_planta_verificado(&ab_pts_3d, &ab_t) else {
                     return Err(MotivoReferencia::VaoNaoNativoNaParede);
                 };
+                if !poligono_contido_em(&ab_pts, &contorno) {
+                    return Err(MotivoReferencia::VaoNaoNativoNaParede);
+                }
                 aberturas.push(ab_pts);
                 aberturas_consumidas.push((ab_id, ab_tipo));
             }
         }
 
-        let z0 = t_mundo.t[2];
-        let z1 = z0 + dir_mundo[2] * profundidade;
-        let elevacao_topo = z0.max(z1) - niveis[nivel_idx].nivel.elevacao;
+        let elevacao_topo = laje_z_max - niveis[nivel_idx].nivel.elevacao;
         if !elevacao_topo.is_finite() || elevacao_topo.abs() > COORDENADA_MAXIMA {
             return Err(MotivoReferencia::CoordenadaForaDoLimite);
         }
 
-        Ok((
-            Laje {
+        let fase_lida = self.fase_do_elemento(id);
+        Ok(LajeLida {
+            laje: Laje {
                 nome: nome.to_string(),
                 nivel: niveis[nivel_idx].id,
                 ambiente: None,
@@ -532,12 +577,19 @@ impl Contexto<'_> {
                 aberturas,
                 elevacao_topo,
                 espessura: profundidade,
-                fase: self.fase_do_elemento(id),
+                fase: fase_lida.unwrap_or(Fase::Existente),
                 etiquetas: Vec::new(),
             },
             aberturas_consumidas,
-        ))
+            fase_lida: fase_lida.is_some(),
+        })
     }
+}
+
+struct LajeLida {
+    laje: Laje,
+    aberturas_consumidas: Vec<(u32, String)>,
+    fase_lida: bool,
 }
 
 fn nome_ou_padrao(e: &ifc_lite_core::DecodedEntity, padrao: &str) -> String {
@@ -581,8 +633,8 @@ fn retangulo_orientado(
     if l0 <= TOLERANCIA_MM || l1 <= TOLERANCIA_MM {
         return Err(MotivoReferencia::DimensaoNula);
     }
-    let dot = produto([dx0 / l0, dy0 / l0, 0.0], [dx1 / l1, dy1 / l1, 0.0]);
-    if dot.abs() > TOLERANCIA_ANGULAR {
+    let produto_escalar = produto([dx0 / l0, dy0 / l0, 0.0], [dx1 / l1, dy1 / l1, 0.0]);
+    if produto_escalar.abs() > TOLERANCIA_ANGULAR {
         return Err(MotivoReferencia::PerfilNaoRetangular);
     }
     // Verifica que os outros dois lados fecham o retângulo.

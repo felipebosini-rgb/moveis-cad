@@ -418,7 +418,7 @@ impl ProjetoAberto {
         // agora, para a exportação para a fábrica não recusar o projeto (FB012).
         if aberto.sessao.numerar_pendentes() > 0 {
             textos.push(
-                "Este arquivo é de uma versão anterior: ambientes, móveis e peças receberam a                  numeração fixa que vai nas etiquetas. Salve o projeto para guardá-la."
+                "Este arquivo é de uma versão anterior: ambientes, móveis e peças receberam a numeração fixa que vai nas etiquetas. Salve o projeto para guardá-la."
                     .to_owned(),
             );
         }
@@ -432,9 +432,8 @@ impl ProjetoAberto {
             .map(sem_cancelamento)
     }
 
-    /// Como [`ProjetoAberto::abrir`], com progresso e cancelamento (a abertura em segundo plano).
-    /// `Ok(None)`: cancelada; o que já se leu é solto e a trava some.
-    /// Como [`ProjetoAberto::abrir_acompanhado`], aceitando [`PuloDeModelo`].
+    /// Como [`ProjetoAberto::abrir`], com progresso, cancelamento e suporte a [`PuloDeModelo`]
+    /// (a abertura em segundo plano). `Ok(None)`: cancelada; o que já se leu é solto e a trava some.
     pub fn abrir_acompanhado_com_pulo(
         caminho: &Path,
         cfg: &Configuracao,
@@ -461,12 +460,11 @@ impl ProjetoAberto {
             .map(sem_cancelamento)
     }
 
-    /// Como [`ProjetoAberto::assumir`], com progresso e cancelamento.
+    /// Como [`ProjetoAberto::assumir`], com progresso, cancelamento e suporte a [`PuloDeModelo`].
     ///
     /// Os modelos 3D são lidos **antes** de tomar a trava da outra sessão: se o usuário cancelar
     /// durante a abertura, a trava da outra sessão permanece intacta no disco em vez de ser
     /// tomada e apagada em seguida.
-    /// Como [`ProjetoAberto::assumir_acompanhado`], aceitando [`PuloDeModelo`].
     pub fn assumir_acompanhado_com_pulo(
         caminho: &Path,
         mostrada: &TravaAlheia,
@@ -495,7 +493,7 @@ impl ProjetoAberto {
         let abertura = Documento::assumir_trava(caminho, mostrada, cfg.clone())?;
         Ok(match abertura {
             Abertura::Aberto(a) => {
-                if a.documento.id_gravacao() == id_gravacao_sl {
+                if id_gravacao_sl.is_some() && a.documento.id_gravacao() == id_gravacao_sl {
                     let (p, textos) = Self::montar_de_sessao(
                         sessao,
                         avisos_do_editor,
@@ -545,8 +543,8 @@ impl ProjetoAberto {
         .map(sem_cancelamento)
     }
 
-    /// Como [`ProjetoAberto::abrir_somente_leitura`], com progresso e cancelamento.
-    /// Como [`ProjetoAberto::abrir_somente_leitura_acompanhado`], aceitando [`PuloDeModelo`].
+    /// Como [`ProjetoAberto::abrir_somente_leitura`], com progresso, cancelamento e suporte a
+    /// [`PuloDeModelo`].
     pub fn abrir_somente_leitura_acompanhado_com_pulo(
         caminho: &Path,
         cfg: &Configuracao,
@@ -626,9 +624,9 @@ impl ProjetoAberto {
         .map(sem_cancelamento)
     }
 
-    /// Como [`ProjetoAberto::descartar_recuperacao`], com progresso e cancelamento. O arquivo de
-    /// recuperação já foi renomeado de lado (`.descartada-<data>`) quando a leitura é cancelada.
-    /// Como [`ProjetoAberto::descartar_recuperacao_acompanhado`], aceitando [`PuloDeModelo`].
+    /// Como [`ProjetoAberto::descartar_recuperacao`], com progresso, cancelamento e suporte a
+    /// [`PuloDeModelo`]. O arquivo de recuperação já foi renomeado de lado (`.descartada-<data>`)
+    /// quando a leitura é cancelada.
     pub fn descartar_recuperacao_acompanhado_com_pulo(
         pendente: RecuperacaoPendente,
         cfg: &Configuracao,

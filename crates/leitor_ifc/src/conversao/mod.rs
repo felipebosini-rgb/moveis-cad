@@ -325,6 +325,31 @@ fn converter_no_texto(
         }
     }
 
+    let mut pilares_saida = Vec::with_capacity(pilares.len());
+    let mut pilares_sem_fase = HashSet::new();
+    for (id, p, fase_lida) in pilares {
+        if !fase_lida {
+            pilares_sem_fase.insert(id);
+        }
+        pilares_saida.push((id, p));
+    }
+    let mut vigas_saida = Vec::with_capacity(vigas.len());
+    let mut vigas_sem_fase = HashSet::new();
+    for (id, v, fase_lida) in vigas {
+        if !fase_lida {
+            vigas_sem_fase.insert(id);
+        }
+        vigas_saida.push((id, v));
+    }
+    let mut lajes_saida = Vec::with_capacity(lajes.len());
+    let mut lajes_sem_fase = HashSet::new();
+    for (id, l, fase_lida) in lajes {
+        if !fase_lida {
+            lajes_sem_fase.insert(id);
+        }
+        lajes_saida.push((id, l));
+    }
+
     let mut comodos_saida: Vec<(Id<Comodo>, Comodo)> = Vec::with_capacity(comodos.len());
     for c in &comodos {
         cx.conferir_tempo()?;
@@ -355,9 +380,9 @@ fn converter_no_texto(
         materiais,
         pisos,
         forros,
-        pilares,
-        vigas,
-        lajes,
+        pilares: pilares_saida,
+        vigas: vigas_saida,
+        lajes: lajes_saida,
         pendentes_de_referencia: cx.pendentes,
         referencias,
         avisos: cx.avisos,
@@ -366,6 +391,9 @@ fn converter_no_texto(
         aberturas_sem_fase,
         pisos_sem_fase,
         forros_sem_fase,
+        pilares_sem_fase,
+        vigas_sem_fase,
+        lajes_sem_fase,
     })
 }
 
@@ -390,6 +418,9 @@ fn vazia(inicio: Instant, avisos: Vec<Aviso>) -> Conversao {
         aberturas_sem_fase: HashSet::new(),
         pisos_sem_fase: HashSet::new(),
         forros_sem_fase: HashSet::new(),
+        pilares_sem_fase: HashSet::new(),
+        vigas_sem_fase: HashSet::new(),
+        lajes_sem_fase: HashSet::new(),
         relatorio: RelatorioConversao {
             unidade: "METRE".to_string(),
             mm_por_unidade: 1000.0,

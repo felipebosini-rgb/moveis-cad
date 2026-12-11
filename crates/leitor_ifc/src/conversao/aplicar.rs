@@ -168,6 +168,7 @@ impl Conversao {
                 .get(&p.ambiente)
                 .copied()
                 .unwrap_or(p.ambiente);
+            p.nivel = p.nivel.map(|n| mapas.niveis.get(&n).copied().unwrap_or(n));
             gravar(
                 tx,
                 novo,
@@ -280,7 +281,19 @@ impl Conversao {
             pl.ambiente = pl
                 .ambiente
                 .map(|a| mapas.ambientes.get(&a).copied().unwrap_or(a));
-            gravar(tx, novo, pl, reimportar, preservar_pilar, &mut resumo)?;
+            gravar(
+                tx,
+                novo,
+                pl,
+                reimportar,
+                |novo_pilar, atual| {
+                    preservar_pilar(novo_pilar, atual);
+                    if self.pilares_sem_fase.contains(id) {
+                        novo_pilar.fase = atual.fase;
+                    }
+                },
+                &mut resumo,
+            )?;
             resumo.pilares += 1;
         }
 
@@ -291,7 +304,19 @@ impl Conversao {
             v.ambiente = v
                 .ambiente
                 .map(|a| mapas.ambientes.get(&a).copied().unwrap_or(a));
-            gravar(tx, novo, v, reimportar, preservar_viga, &mut resumo)?;
+            gravar(
+                tx,
+                novo,
+                v,
+                reimportar,
+                |nova_viga, atual| {
+                    preservar_viga(nova_viga, atual);
+                    if self.vigas_sem_fase.contains(id) {
+                        nova_viga.fase = atual.fase;
+                    }
+                },
+                &mut resumo,
+            )?;
             resumo.vigas += 1;
         }
 
@@ -302,7 +327,19 @@ impl Conversao {
             l.ambiente = l
                 .ambiente
                 .map(|a| mapas.ambientes.get(&a).copied().unwrap_or(a));
-            gravar(tx, novo, l, reimportar, preservar_laje, &mut resumo)?;
+            gravar(
+                tx,
+                novo,
+                l,
+                reimportar,
+                |nova_laje, atual| {
+                    preservar_laje(nova_laje, atual);
+                    if self.lajes_sem_fase.contains(id) {
+                        nova_laje.fase = atual.fase;
+                    }
+                },
+                &mut resumo,
+            )?;
             resumo.lajes += 1;
         }
 

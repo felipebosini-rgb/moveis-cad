@@ -886,30 +886,35 @@ impl Contexto<'_> {
         preenchedor: u32,
         parede: &ParedeGeo,
     ) -> Option<SentidoAbertura> {
+        let lado_da_operacao = |valor: &str| match valor.to_ascii_uppercase().as_str() {
+            "SINGLE_SWING_LEFT" | "DOUBLE_DOOR_SINGLE_SWING" | "SLIDING_TO_LEFT" => {
+                Some(LadoPorta::Esquerda)
+            }
+            "SINGLE_SWING_RIGHT" | "SLIDING_TO_RIGHT" => Some(LadoPorta::Direita),
+            _ => None,
+        };
         let e = self.decodificar(preenchedor)?;
-        let mut op = e
+        let mut dobradica = e
             .get(11)
             .and_then(|v| v.as_enum())
-            .or_else(|| e.get(10).and_then(|v| v.as_enum()))
-            .map(str::to_ascii_uppercase);
-        if op.is_none()
+            .and_then(lado_da_operacao)
+            .or_else(|| {
+                e.get(10)
+                    .and_then(|v| v.as_enum())
+                    .and_then(lado_da_operacao)
+            });
+        if dobradica.is_none()
             && let Some(tipo_id) = self.relacoes.tipo_do_elemento.get(&preenchedor).copied()
             && let Some(et) = self.decodificar(tipo_id)
         {
             let tipo_nome = self.tipo_de(tipo_id).unwrap_or_default();
             let idx = if tipo_nome.ends_with("STYLE") { 8 } else { 10 };
-            op = et
+            dobradica = et
                 .get(idx)
                 .and_then(|v| v.as_enum())
-                .map(str::to_ascii_uppercase);
+                .and_then(lado_da_operacao);
         }
-        let dobradica = match op.as_deref()? {
-            "SINGLE_SWING_LEFT" | "DOUBLE_DOOR_SINGLE_SWING" | "SLIDING_TO_LEFT" => {
-                LadoPorta::Esquerda
-            }
-            "SINGLE_SWING_RIGHT" | "SLIDING_TO_RIGHT" => LadoPorta::Direita,
-            _ => return None,
-        };
+        let dobradica = dobradica?;
         let abre_para_referencia = if let Some(pl) = e.get_ref(5)
             && let Ok(m) = self.placement_do_mundo(pl)
         {

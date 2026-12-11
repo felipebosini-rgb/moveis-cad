@@ -116,6 +116,7 @@ mod testes {
     fn parede(amb: Id<Ambiente>, a: PontoPlanta, b: PontoPlanta, fase: Fase) -> Parede {
         Parede {
             ambiente: amb,
+            nivel: None,
             inicio: a,
             fim: b,
             espessura: 150.0,

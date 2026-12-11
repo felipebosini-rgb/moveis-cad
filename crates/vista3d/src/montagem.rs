@@ -157,10 +157,9 @@ pub(crate) fn para_cada_vertice_de_aresta_no_intervalo(
         let ini_local = intervalo.start.saturating_sub(base);
         let fim_local = (intervalo.end - base).min(n);
 
-        // Tabela compacta: chaves u64 ordenadas + cores paralelas + bitset de preenchimento.
-        let mut chaves: Vec<u64> = o
-            .malha
-            .arestas
+        // Tabela compacta restrita à fatia deste bloco: chaves u64 ordenadas + cores paralelas +
+        // bitset de preenchimento.
+        let mut chaves: Vec<u64> = o.malha.arestas[ini_local..fim_local]
             .iter()
             .map(|a| chave_aresta(a[0], a[1]))
             .collect();
@@ -175,9 +174,9 @@ pub(crate) fn para_cada_vertice_de_aresta_no_intervalo(
                 let chave = chave_aresta(t[k], t[(k + 1) % 3]);
                 if let Ok(idx) = chaves.binary_search(&chave) {
                     let byte = idx >> 3;
-                    let mask = 1u8 << (idx & 7);
-                    if (achou[byte] & mask) == 0 {
-                        achou[byte] |= mask;
+                    let mascara = 1u8 << (idx & 7);
+                    if (achou[byte] & mascara) == 0 {
+                        achou[byte] |= mascara;
                         cores[idx] = cor;
                     }
                 }

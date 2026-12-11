@@ -797,6 +797,11 @@ impl Construtor<'_> {
             if laje.contorno.len() < 3
                 || !na_faixa(&[laje.elevacao_topo, laje.espessura])
                 || laje.contorno.iter().any(|p| !na_faixa(&[p.x, p.y]))
+                || laje
+                    .aberturas
+                    .iter()
+                    .flatten()
+                    .any(|p| !na_faixa(&[p.x, p.y]))
             {
                 self.fora_da_faixa(&nome);
                 continue;

@@ -169,7 +169,8 @@ impl TabelaVertices {
     }
 }
 
-/// Remove vértices colineares intermediários de um polígono fechado.
+/// Remove vértices colineares intermediários de um polígono fechado, avaliando sequencialmente
+/// contra o último vértice mantido para não colapsar curvas poligonalizadas.
 fn simplificar_colineares(mut pts: Vec<PontoPlanta>) -> Vec<PontoPlanta> {
     loop {
         let n = pts.len();
@@ -177,15 +178,19 @@ fn simplificar_colineares(mut pts: Vec<PontoPlanta>) -> Vec<PontoPlanta> {
             return pts;
         }
         let mut removido = false;
-        let mut proximo = Vec::with_capacity(n);
+        let mut proximo: Vec<PontoPlanta> = Vec::with_capacity(n);
         for i in 0..n {
-            let prev = pts[(i + n - 1) % n];
-            let curr = pts[i];
-            let next = pts[(i + 1) % n];
-            if ponto_a_segmento(curr, prev, next) <= TOLERANCIA_POLIGONO {
+            let anterior = proximo.last().copied().unwrap_or(pts[n - 1]);
+            let atual = pts[i];
+            let seguinte = if i + 1 < n {
+                pts[i + 1]
+            } else {
+                proximo.first().copied().unwrap_or(pts[0])
+            };
+            if ponto_a_segmento(atual, anterior, seguinte) <= TOLERANCIA_POLIGONO {
                 removido = true;
             } else {
-                proximo.push(curr);
+                proximo.push(atual);
             }
         }
         pts = proximo;

@@ -25,6 +25,8 @@ pub enum Item {
     Movel(Id<Movel>),
     Chapa(Id<Chapa>),
     Decoracao(Id<ObjetoMalha>),
+    /// Luminária criada na sessão (por exemplo via "Pôr luminária aqui" do B14).
+    Luminaria(modelo::Uuid),
 }
 
 /// Em que nível da hierarquia a seleção está.

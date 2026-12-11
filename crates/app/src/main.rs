@@ -68,6 +68,7 @@ mod prancha_carimbo_teste;
 mod prancha_teste;
 mod prancha_ui;
 mod projeto_aberto;
+mod quarentena_ui;
 mod saida_disco;
 mod tabelas_disco;
 mod teclado;
@@ -326,6 +327,13 @@ fn legenda_da_selecao(s: &Sessao) -> String {
                 if n == 1 { "" } else { "s" }
             )
         }
+        n if so(|i| matches!(i, Item::Luminaria(_))) => {
+            format!(
+                "{n} luminária{} selecionada{}",
+                if n == 1 { "" } else { "s" },
+                if n == 1 { "" } else { "s" }
+            )
+        }
         n => format!("{n} objetos selecionados"),
     }
 }
@@ -345,6 +353,8 @@ fn sincronizar_bandejas(app: &Janela, e: &mut Estado) {
     let resumo =
         bandejas::resumo_da_selecao_com(projeto, selecao, |id| sessao.posicao_da_decoracao(id));
     decoracao_ui::espelhar(app, resumo.posicao_da_decoracao);
+    decoracao_ui::espelhar_quarentena_e_b14(app, sessao);
+    quarentena_ui::espelhar(app, sessao);
     app.set_sel_tipo(match resumo.tipo {
         TipoSelecao::Nada => 0,
         TipoSelecao::Movel => 1,
@@ -638,7 +648,7 @@ fn ao_soltar(app: &Janela, e: &mut Estado, botao: i32, pos: (f64, f64), mods: Mo
                 e.projeto.sessao.duplo_clique(id);
             } else {
                 e.ultimo_clique = Some((agora, pos));
-                e.projeto.sessao.clicar(id, mods);
+                e.projeto.sessao.clicar_em(id, pos.0, pos.1, mods);
             }
         }
         redesenhar(app, e);
@@ -1380,6 +1390,7 @@ fn main() {
     inserir_ui::ligar(&ctx);
     acervo_ui::ligar(&ctx);
     decoracao_ui::ligar(&ctx);
+    quarentena_ui::ligar(&ctx);
     ceu_ui::ligar(&ctx);
     imagem_ui::ligar(&ctx);
     ligar!(on_ponteiro, |app,

@@ -28,6 +28,7 @@ pub mod camadas {
     pub const EIXO: &str = "AX-EIXO";
     pub const PISO: &str = "AX-PISO";
     pub const LAJE: &str = "AX-LAJE";
+    pub const QUARENTENA: &str = "AX-QUARENTENA";
 }
 
 /// Nome do estilo de cota das vistas.
@@ -99,6 +100,24 @@ impl<'a> Construtor<'a> {
             cotas: 0,
             cotas_avisado: false,
         }
+    }
+
+    /// Registra a camada `AX-QUARENTENA` (laranja ACI 30, tracejada) sob demanda,
+    /// preservando a tabela de camadas inalterada em projetos sem blocos isolados.
+    pub(crate) fn garantir_camada_quarentena(&mut self) {
+        if self
+            .doc
+            .camadas
+            .iter()
+            .any(|c| c.nome == camadas::QUARENTENA)
+        {
+            return;
+        }
+        let mut c = Camada::nova(camadas::QUARENTENA);
+        c.cor = 30;
+        c.tipo_linha = TRACEJADO.into();
+        c.espessura = 25;
+        self.doc.camadas.push(c);
     }
 
     pub(crate) fn aviso(

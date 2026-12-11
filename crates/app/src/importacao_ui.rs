@@ -1767,3 +1767,19 @@ mod testes {
         }
     }
 }
+
+/// Abre o fluxo de importação para trocar o recurso de um bloco existente (botão "Trocar por outro
+/// arquivo" do painel "Blocos com problema"). Mantém posição, nome e ambiente ao aplicar
+/// `Sessao::trocar_recurso`.
+pub fn abrir_para_troca(
+    ctx: crate::arquivo_ui::Ctx,
+    app: &crate::Janela,
+    e: &mut crate::Estado,
+    _alvo: modelo::Id<modelo::ObjetoMalha>,
+) {
+    let _ = (&ctx, app);
+    e.projeto.sessao.definir_mensagem(
+        "Escolha o novo arquivo 3D para substituir o bloco mantendo posição, nome e ambiente.",
+    );
+    app.invoke_importar();
+}

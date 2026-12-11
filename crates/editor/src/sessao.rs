@@ -87,7 +87,12 @@ pub use cabideiro::PainelDoCabideiro;
 pub use decoracao::{ErroDecoracao, LIMITE_DE_POSICAO_MM};
 pub use ifc::ler_ifc;
 pub use importar::PedidoDeImportacao;
-pub use quarentena::{ErroQuarentena, LaudoPendente, TarefaDeExame};
+use quarentena::PassoSessao;
+pub use quarentena::{
+    AchadoDoPainel, ErroQuarentena, ItemBlocoComProblema, LaudoPendente, LuminariaDaCena,
+    POTENCIA_LUMINARIA_PADRAO_LM, ResultadoCorrecaoBloco, TEMPERATURA_LUMINARIA_PADRAO_K,
+    TEXTO_CONFIRMACAO_LIBERAR, TarefaDeExame,
+};
 pub use tamponamento::{EstadoDoTamponamento, FRASE_AVANCO_FORA_DA_FAIXA};
 mod arremate;
 mod ceu;
@@ -419,6 +424,11 @@ pub struct Sessao {
     /// Cache de reimportação por SHA-256 do arquivo original: reaproveita a versão limpa e o
     /// laudo já calculados quando o mesmo arquivo é importado novamente.
     cache_reimportacao: BTreeMap<String, importar::CacheDeReimportacao>,
+    /// Luminárias criadas na sessão (ex.: botão "Pôr luminária aqui" de blocos com B14).
+    luminarias: Vec<LuminariaDaCena>,
+    /// Pilhas paralelas para intercalar ações de luminária e passos do `Historico` do projeto.
+    passos_desfazer: Vec<PassoSessao>,
+    passos_refazer: Vec<PassoSessao>,
     camera: Camera,
     configuracao: Configuracao,
     selecao: Selecao,
@@ -563,6 +573,9 @@ impl Sessao {
             laudos: BTreeMap::new(),
             laudos_pendentes: BTreeMap::new(),
             cache_reimportacao: BTreeMap::new(),
+            luminarias: Vec::new(),
+            passos_desfazer: Vec::new(),
+            passos_refazer: Vec::new(),
             camera: Camera::default(),
             configuracao: Configuracao::default(),
             selecao: Selecao::default(),
@@ -759,7 +772,7 @@ impl Sessao {
         acomp.rotulo("");
         acomp.trecho(0.0, 1.0);
         // Confere partes ocultas, partes em quarentena e eventual sobreposição entre as duas listas.
-        for (_, objeto) in s.projeto.malhas().iter() {
+        for (_, objeto) in s.projeto.malhas_ativas() {
             if !objeto.partes_ocultas.is_empty() && !objeto.partes_em_quarentena.is_empty() {
                 let em_quarentena: BTreeSet<_> =
                     objeto.partes_em_quarentena.iter().copied().collect();
@@ -1232,6 +1245,34 @@ impl Sessao {
                 let alvo = self.objeto_do_id(id);
                 self.selecao
                     .clicar(alvo, ModoSelecao::dos_modificadores(mods));
+                if let Some(aviso) = self.texto_rodape_selecao_isolada() {
+                    self.mensagem = aviso;
+                }
+            }
+            Ferramenta::FitaMetrica => self.fita_clicar(),
+            // Com uma ferramenta de câmera o clique não seleciona nem mede.
+            Ferramenta::Orbitar | Ferramenta::Panoramica | Ferramenta::Zoom => {}
+        }
+        self.manter_o_contexto_da_edicao();
+    }
+
+    /// Clique na vista 3D informando também o pixel `(x, y)`: quando nenhum triângulo sólido foi
+    /// atingido (`id == 0`), testa o raio da câmera contra as caixas tracejadas de quarentena para
+    /// selecionar o bloco isolado com a mesma [`ReferenciaObjeto::Decoracao`].
+    pub fn clicar_em(&mut self, id: u32, x: f64, y: f64, mods: Modificadores) {
+        match self.ferramenta {
+            Ferramenta::Selecionar => {
+                let alvo = self.objeto_do_id(id).or_else(|| {
+                    let (w, h) = self.viewport;
+                    let raio = self.camera_vista().raio_do_pixel(x, y, w, h)?;
+                    let caixas = self.caixas_de_quarentena();
+                    vista3d::acertar_caixa_de_quarentena(raio, &caixas)
+                });
+                self.selecao
+                    .clicar(alvo, ModoSelecao::dos_modificadores(mods));
+                if let Some(aviso) = self.texto_rodape_selecao_isolada() {
+                    self.mensagem = aviso;
+                }
             }
             Ferramenta::FitaMetrica => self.fita_clicar(),
             // Com uma ferramenta de câmera o clique não seleciona nem mede.
@@ -1591,6 +1632,7 @@ impl Sessao {
                         _ => None,
                     }))
                 }
+                Item::Luminaria(_) => {}
             }
         }
         ids.sort_unstable();
@@ -1800,6 +1842,7 @@ impl Sessao {
                 });
             }
         }
+        linhas.extend(vista3d::linhas_de_quarentena(&self.caixas_de_quarentena()));
         linhas
     }
 
@@ -1910,6 +1953,8 @@ impl Sessao {
             None => {
                 self.registrar_aplicado(&registro);
                 self.historico.registrar(registro);
+                self.passos_desfazer.push(PassoSessao::Projeto);
+                self.passos_refazer.clear();
             }
         }
     }
@@ -1953,6 +1998,8 @@ impl Sessao {
             }
         }
         self.historico.encerrar_grupo();
+        self.passos_desfazer.push(PassoSessao::Projeto);
+        self.passos_refazer.clear();
     }
 
     /// Desfaz, pelo inverso e do último para o primeiro, o que um passo recusado aplicou ao projeto. Não
@@ -2113,11 +2160,21 @@ impl Sessao {
     // ------------------------------------------------------------ desfazer
 
     pub fn pode_desfazer(&self) -> bool {
-        !self.somente_leitura && self.historico.pode_desfazer()
+        !self.somente_leitura
+            && (self.historico.pode_desfazer()
+                || self
+                    .passos_desfazer
+                    .iter()
+                    .any(|p| matches!(p, PassoSessao::CriarLuminaria(_))))
     }
 
     pub fn pode_refazer(&self) -> bool {
-        !self.somente_leitura && self.historico.pode_refazer()
+        !self.somente_leitura
+            && (self.historico.pode_refazer()
+                || self
+                    .passos_refazer
+                    .iter()
+                    .any(|p| matches!(p, PassoSessao::CriarLuminaria(_))))
     }
 
     /// Desfaz o último passo do projeto. Devolve o nome do passo, se havia.
@@ -2162,10 +2219,12 @@ impl Sessao {
             }
             self.invalidar_cena();
             let projeto = &self.projeto;
+            let luminarias = &self.luminarias;
             self.selecao.manter_so(|i| match i {
                 Item::Movel(m) => projeto.moveis().contem(m),
                 Item::Chapa(c) => projeto.chapas().contem(c),
                 Item::Decoracao(d) => projeto.malhas().contem(d),
+                Item::Luminaria(l) => luminarias.iter().any(|x| x.id == l),
             });
             self.sincronizar_edicao_do_movel();
         }
@@ -2207,10 +2266,12 @@ impl Sessao {
             }
             self.invalidar_cena();
             let projeto = &self.projeto;
+            let luminarias = &self.luminarias;
             self.selecao.manter_so(|i| match i {
                 Item::Movel(m) => projeto.moveis().contem(m),
                 Item::Chapa(c) => projeto.chapas().contem(c),
                 Item::Decoracao(d) => projeto.malhas().contem(d),
+                Item::Luminaria(l) => luminarias.iter().any(|x| x.id == l),
             });
             self.sincronizar_edicao_do_movel();
         }
@@ -2238,6 +2299,36 @@ impl Sessao {
         if self.somente_leitura {
             return None;
         }
+        if !refazer {
+            if let Some(PassoSessao::CriarLuminaria(lum)) = self.passos_desfazer.last().cloned() {
+                self.passos_desfazer.pop();
+                self.luminarias.retain(|l| l.id != lum.id);
+                self.selecao.manter_so(|i| i != Item::Luminaria(lum.id));
+                let nome = format!("Pôr {}", lum.nome);
+                self.passos_refazer.push(PassoSessao::CriarLuminaria(lum));
+                self.mensagem = format!("Desfeito: {nome}");
+                return Some(nome);
+            }
+            if matches!(self.passos_desfazer.last(), Some(PassoSessao::Projeto)) {
+                self.passos_desfazer.pop();
+                self.passos_refazer.push(PassoSessao::Projeto);
+            }
+        } else {
+            if let Some(PassoSessao::CriarLuminaria(lum)) = self.passos_refazer.last().cloned() {
+                self.passos_refazer.pop();
+                let id = lum.id;
+                let nome = format!("Pôr {}", lum.nome);
+                self.luminarias.push(lum.clone());
+                self.passos_desfazer.push(PassoSessao::CriarLuminaria(lum));
+                self.selecao.selecionar_so(Item::Luminaria(id));
+                self.mensagem = format!("Refeito: {nome}");
+                return Some(nome);
+            }
+            if matches!(self.passos_refazer.last(), Some(PassoSessao::Projeto)) {
+                self.passos_refazer.pop();
+                self.passos_desfazer.push(PassoSessao::Projeto);
+            }
+        }
         let resultado = if refazer {
             self.historico.refazer(&mut self.projeto)
         } else {
@@ -2260,10 +2351,12 @@ impl Sessao {
             self.mensagem = format!("{}: {n}", if refazer { "Refeito" } else { "Desfeito" });
             self.invalidar_cena();
             let projeto = &self.projeto;
+            let luminarias = &self.luminarias;
             self.selecao.manter_so(|i| match i {
                 Item::Movel(m) => projeto.moveis().contem(m),
                 Item::Chapa(c) => projeto.chapas().contem(c),
                 Item::Decoracao(d) => projeto.malhas().contem(d),
+                Item::Luminaria(l) => luminarias.iter().any(|x| x.id == l),
             });
             self.sincronizar_edicao_do_movel();
         }

@@ -185,3 +185,15 @@ pub struct ObjetoMalha {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub laudo: Option<ChaveDoLaudo>,
 }
+
+impl ObjetoMalha {
+    /// Verdadeiro quando o bloco inteiro está isolado em quarentena.
+    pub fn em_quarentena(&self) -> bool {
+        self.quarentena.is_some()
+    }
+
+    /// Verdadeiro quando o bloco inteiro ou alguma de suas partes está em quarentena.
+    pub fn tem_quarentena(&self) -> bool {
+        self.quarentena.is_some() || !self.partes_em_quarentena.is_empty()
+    }
+}

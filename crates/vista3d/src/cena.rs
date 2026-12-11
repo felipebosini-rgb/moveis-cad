@@ -1728,7 +1728,7 @@ impl CenaVista {
         type ChaveDaDecoracao = (Id<Recurso>, Option<usize>, Option<usize>);
         let mut por_cor: HashMap<ChaveDaDecoracao, IdAparencia> = HashMap::new();
         let mut texturas_do_modelo: HashMap<(Id<Recurso>, usize), u32> = HashMap::new();
-        for (id_malha, objeto) in projeto.malhas().iter() {
+        for (id_malha, objeto) in projeto.malhas_ativas() {
             let Some(importada) = importadas.get(&ChaveCena::do_objeto(objeto)) else {
                 continue;
             };
@@ -1755,16 +1755,32 @@ impl CenaVista {
                     let id = *por_cor
                         .entry((recurso, material, textura))
                         .or_insert_with(|| {
-                            let nome = material
-                                .and_then(|i| importada.materiais.get(i))
+                            let mat_importado = material.and_then(|i| importada.materiais.get(i));
+                            let nome = mat_importado
                                 .and_then(|m| m.nome.as_deref())
                                 .unwrap_or("Decoração");
-                            let mut aparencia = Aparencia::opaca(
-                                nome,
-                                [cor[0], cor[1], cor[2]],
-                                RUGOSIDADE_PADRAO_DECORACAO,
-                                0.0,
-                            );
+                            let mut aparencia = if let Some(mat) = mat_importado.filter(|m| m.vidro)
+                            {
+                                // Decisão 6 (B08): material marcado `vidro` usa a aparência
+                                // transparente do Axiordos (passe de vidro com Fresnel).
+                                let transparencia = if mat.opacidade < 0.99 {
+                                    (1.0 - mat.opacidade.clamp(0.0, 1.0) as f32).clamp(0.15, 0.95)
+                                } else {
+                                    0.85
+                                };
+                                let mut a =
+                                    Aparencia::opaca(nome, [cor[0], cor[1], cor[2]], 0.05, 0.0);
+                                a.cor_base[3] = cor[3];
+                                a.transparencia = transparencia;
+                                a
+                            } else {
+                                Aparencia::opaca(
+                                    nome,
+                                    [cor[0], cor[1], cor[2]],
+                                    RUGOSIDADE_PADRAO_DECORACAO,
+                                    0.0,
+                                )
+                            };
                             let imagem = textura.and_then(|t| {
                                 let bytes = importada.texturas.get(t)?.bytes.as_ref()?;
                                 Some((t, bytes))
@@ -2199,7 +2215,17 @@ fn triangulo_em_mundo(
         .and_then(|i| importada.materiais.get(i))
         .map(|m| {
             let c = |v: f64| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
-            [c(m.cor_base[0]), c(m.cor_base[1]), c(m.cor_base[2]), 255]
+            let alfa = if m.vidro {
+                let opacidade = if m.opacidade < 0.99 {
+                    m.opacidade.clamp(0.05, 0.95)
+                } else {
+                    0.15
+                };
+                (opacidade * 255.0).round() as u8
+            } else {
+                255
+            };
+            [c(m.cor_base[0]), c(m.cor_base[1]), c(m.cor_base[2]), alfa]
         })
         .unwrap_or(COR_PADRAO_MALHA);
     let mut v = [[0.0; 3]; 3];

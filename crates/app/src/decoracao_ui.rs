@@ -43,6 +43,18 @@ pub fn ligar(ctx: &Ctx) {
             });
         });
     }
+    {
+        let ctx = ctx.clone();
+        ui.on_por_luminaria(move || {
+            ctx.com_estado_e_janela(|app, e| {
+                let resultado = por_luminaria_selecionada(&mut e.projeto.sessao);
+                if resultado.is_ok() {
+                    e.realista.luzes = e.projeto.sessao.luzes_realista();
+                }
+                concluir(app, e, resultado);
+            });
+        });
+    }
 }
 
 /// Uma recusa vai para a barra de status (a sessão já não mudou nada); o desenho segue.
@@ -197,4 +209,24 @@ mod testes {
         assert!(girar(&mut s, 90.0).is_err());
         assert!(!s.tem_registros_pendentes());
     }
+}
+
+/// Aciona "Pôr luminária aqui" (B14) para a decoração atualmente selecionada.
+pub fn por_luminaria_selecionada(s: &mut Sessao) -> Result<(), String> {
+    let id = decoracao_unica(s).ok_or(SEM_DECORACAO)?;
+    s.por_luminaria_do_bloco(id)
+        .map(|_| ())
+        .map_err(|e| e.to_string())
+}
+
+/// Espelha os avisos de quarentena e o botão "Pôr luminária aqui" (B14) da decoração selecionada.
+pub fn espelhar_quarentena_e_b14(app: &Janela, s: &Sessao) {
+    let ui = app.global::<DecoracaoUi>();
+    let id = decoracao_unica(s);
+    let aviso = id
+        .and_then(|d| s.texto_bloco_isolado(d))
+        .unwrap_or_default();
+    let tem_b14 = id.is_some_and(|d| s.bloco_tem_luminaria_b14(d));
+    ui.set_aviso_quarentena(aviso.into());
+    ui.set_tem_luminaria_b14(tem_b14);
 }

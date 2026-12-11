@@ -15,11 +15,89 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::JoinHandle;
 
 use importador::{Acompanhamento, Cena};
-use inspecao::{Achado, Gravidade, Laudo, RegrasDeInspecao, ResumoDoLaudo};
-use modelo::{ChaveDoLaudo, Id, ImpressaoDaParte, ObjetoMalha, ParteDaMalha, Quarentena, Recurso};
-use vista3d::{ChaveCena, impressao_confere, impressao_da_parte};
+use inspecao::{Achado, Codigo, Correcao, Gravidade, Laudo, RegrasDeInspecao, ResumoDoLaudo};
+use modelo::{
+    ChaveDoLaudo, Id, ImpressaoDaParte, ObjetoMalha, ParteDaMalha, Quarentena, Recurso, Uuid,
+};
+use vista3d::{
+    CaixaDeQuarentena, ChaveCena, caixa_da_decoracao, impressao_confere, impressao_da_parte,
+    realista::Luz,
+};
 
-use super::Sessao;
+use crate::recurso_arquivo::hash_sha256;
+use crate::selecao::Item;
+
+use super::{ArquivosDoRecurso, Sessao};
+
+/// Texto obrigatório da confirmação ao clicar em "Liberar mesmo assim" no painel de quarentena.
+pub const TEXTO_CONFIRMACAO_LIBERAR: &str =
+    "O bloco vai aparecer e entrar no render. Se der problema, ele volta para cá.";
+
+/// Potência luminosa padrão (em lúmens) usada em "Pôr luminária aqui" (B14) quando o arquivo não
+/// informou intensidade.
+pub const POTENCIA_LUMINARIA_PADRAO_LM: f64 = 800.0;
+
+/// Temperatura de cor padrão (em Kelvin) usada em "Pôr luminária aqui" (B14).
+pub const TEMPERATURA_LUMINARIA_PADRAO_K: f64 = 3000.0;
+
+/// Um achado formatado para exibição no painel "Blocos com problema" (com os 3 textos em português).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AchadoDoPainel {
+    pub codigo: String,
+    pub gravidade: Gravidade,
+    pub o_que_e: String,
+    pub o_que_acontece: String,
+    pub o_que_fazer: String,
+    pub automatica: bool,
+}
+
+/// Linha do painel "Blocos com problema" (blocos em quarentena, partes em quarentena ou laudos
+/// pendentes do exame em segundo plano).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ItemBlocoComProblema {
+    pub objeto: Id<ObjetoMalha>,
+    pub nome: String,
+    pub bloco_inteiro_isolado: bool,
+    pub partes_isoladas: usize,
+    pub tem_laudo_pendente: bool,
+    pub achados: Vec<AchadoDoPainel>,
+    pub pode_corrigir: bool,
+    pub tem_luminaria_b14: bool,
+}
+
+/// Resultado da ação "Corrigir" no painel "Blocos com problema".
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ResultadoCorrecaoBloco {
+    /// As correções automáticas foram aplicadas numa transação de desfazer/refazer.
+    Corrigido {
+        correcoes: usize,
+        saiu_da_quarentena: bool,
+    },
+    /// Ainda restaram achados Bloqueantes após tentar corrigir; o projeto não foi alterado.
+    SobrouBloqueante {
+        codigos: Vec<String>,
+        mensagem: String,
+    },
+    /// Não havia correção automática nem pendência aplicável.
+    NadaParaCorrigir,
+}
+
+/// Luminária criada pelo programa (por exemplo via "Pôr luminária aqui" de um bloco com B14).
+/// Nunca usa a luz do arquivo importado diretamente: instancia uma [`Luz`] do Realista.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LuminariaDaCena {
+    pub id: Uuid,
+    pub nome: String,
+    pub luz: Luz,
+    pub bloco_origem: Option<Id<ObjetoMalha>>,
+}
+
+/// Passo de histórico gerenciado na sessão (sincronizado com `modelo::Historico`).
+#[derive(Clone, Debug)]
+pub(super) enum PassoSessao {
+    Projeto,
+    CriarLuminaria(LuminariaDaCena),
+}
 
 /// Por que uma operação de quarentena falhou. O projeto **não** muda.
 #[derive(Debug)]
@@ -507,6 +585,7 @@ impl Sessao {
                 Ok(())
             })
             .map_err(ErroQuarentena::Projeto)?;
+        self.laudos_pendentes.remove(&objeto);
         self.registrar_passo(registro);
         self.invalidar_cena();
         Ok(())
@@ -597,6 +676,422 @@ impl Sessao {
         self.invalidar_cena();
         Ok(())
     }
+
+    /// Laudo mais atualizado do bloco: prefere o laudo pendente (que já mescla regras novas) e
+    /// cai para o laudo gravado no pacote.
+    pub fn laudo_efetivo(&self, objeto: Id<ObjetoMalha>) -> Option<Laudo> {
+        if let Some(p) = self.laudos_pendentes.get(&objeto) {
+            return Some(p.laudo.clone());
+        }
+        self.laudo_do_objeto(objeto)
+    }
+
+    /// Caixa P99 (em mm, espaço local do bloco) vinda do laudo efetivo do objeto, se existir.
+    pub fn caixa_p99_do_objeto(&self, objeto: Id<ObjetoMalha>) -> Option<[f64; 6]> {
+        self.laudo_efetivo(objeto)?.resumo.caixa_p99_mm
+    }
+
+    /// Caixas laranja tracejadas de todos os blocos e partes em quarentena no projeto atual.
+    pub fn caixas_de_quarentena(&self) -> Vec<CaixaDeQuarentena> {
+        vista3d::caixas_de_quarentena(&self.projeto, |id| self.caixa_p99_do_objeto(id))
+    }
+
+    /// Quantidade de blocos com quarentena (bloco inteiro ou partes isoladas), para a barra de
+    /// status ("N blocos isolados").
+    pub fn contagem_blocos_isolados(&self) -> usize {
+        self.projeto
+            .malhas()
+            .iter()
+            .filter(|(_, m)| m.tem_quarentena())
+            .count()
+    }
+
+    /// Texto de tooltip/rodapé quando um bloco isolado em quarentena está selecionado:
+    /// `"Bloco isolado: <frase o_que_e do achado mais grave>"`.
+    pub fn texto_bloco_isolado(&self, objeto: Id<ObjetoMalha>) -> Option<String> {
+        let m = self.projeto.obter(objeto)?;
+        if !m.tem_quarentena() {
+            return None;
+        }
+        let frase = self
+            .laudo_efetivo(objeto)
+            .and_then(|laudo| achado_mais_grave(&laudo.achados).cloned())
+            .map(|achado| inspecao::textos(&achado).o_que_e.to_owned())
+            .or_else(|| {
+                m.quarentena
+                    .as_ref()
+                    .and_then(|q| texto_por_codigos_quarentena(&q.codigos))
+            })
+            .unwrap_or_else(|| "Este bloco foi isolado por problemas na geometria.".to_owned());
+        Some(format!("Bloco isolado: {frase}"))
+    }
+
+    /// Texto de rodapé/tooltip para a seleção atual, se houver um único bloco isolado selecionado.
+    pub fn texto_rodape_selecao_isolada(&self) -> Option<String> {
+        if self.selecao.len() != 1 {
+            return None;
+        }
+        match self.selecao.itens().next() {
+            Some(Item::Decoracao(id)) => self.texto_bloco_isolado(id),
+            _ => None,
+        }
+    }
+
+    /// Verdadeiro quando o bloco tem achado B14 (luz ou emissão embutida) no laudo efetivo.
+    pub fn bloco_tem_luminaria_b14(&self, objeto: Id<ObjetoMalha>) -> bool {
+        self.laudo_efetivo(objeto)
+            .is_some_and(|l| l.achados.iter().any(|a| a.codigo == Codigo::B14))
+    }
+
+    /// Lista todos os itens do painel "Blocos com problema": blocos em quarentena inteira,
+    /// blocos com partes em quarentena e blocos presentes em [`Sessao::laudos_pendentes`].
+    pub fn blocos_com_problema(&self) -> Vec<ItemBlocoComProblema> {
+        let mut ids: BTreeSet<Id<ObjetoMalha>> = BTreeSet::new();
+        for (id, m) in self.projeto.malhas().iter() {
+            if m.tem_quarentena() {
+                ids.insert(id);
+            }
+        }
+        for &id in self.laudos_pendentes.keys() {
+            if self.projeto.malhas().contem(id) {
+                ids.insert(id);
+            }
+        }
+        let mut itens = Vec::with_capacity(ids.len());
+        for id in ids {
+            let Some(m) = self.projeto.obter(id) else {
+                continue;
+            };
+            let laudo = self.laudo_efetivo(id);
+            let mut achados = Vec::new();
+            let mut pode_corrigir = false;
+            let mut tem_luminaria_b14 = false;
+            if let Some(l) = &laudo {
+                for a in &l.achados {
+                    let t = inspecao::textos(a);
+                    let automatica = a.correcao == Correcao::Automatica;
+                    if automatica {
+                        pode_corrigir = true;
+                    }
+                    if a.codigo == Codigo::B14 {
+                        tem_luminaria_b14 = true;
+                    }
+                    achados.push(AchadoDoPainel {
+                        codigo: a.codigo.rotulo().to_owned(),
+                        gravidade: a.gravidade,
+                        o_que_e: t.o_que_e.to_owned(),
+                        o_que_acontece: t.o_que_acontece.to_owned(),
+                        o_que_fazer: t.o_que_fazer.to_owned(),
+                        automatica,
+                    });
+                }
+            } else if let Some(q) = &m.quarentena {
+                for cod in &q.codigos {
+                    if let Some(c) = codigo_de_rotulo(cod) {
+                        let sint = achado_sintetico_para_texto(c);
+                        let t = inspecao::textos(&sint);
+                        achados.push(AchadoDoPainel {
+                            codigo: cod.clone(),
+                            gravidade: sint.gravidade,
+                            o_que_e: t.o_que_e.to_owned(),
+                            o_que_acontece: t.o_que_acontece.to_owned(),
+                            o_que_fazer: t.o_que_fazer.to_owned(),
+                            automatica: false,
+                        });
+                    }
+                }
+            }
+            itens.push(ItemBlocoComProblema {
+                objeto: id,
+                nome: m.nome.clone(),
+                bloco_inteiro_isolado: m.em_quarentena(),
+                partes_isoladas: m.partes_em_quarentena.len(),
+                tem_laudo_pendente: self.laudos_pendentes.contains_key(&id),
+                achados,
+                pode_corrigir,
+                tem_luminaria_b14,
+            });
+        }
+        itens.sort_by(|a, b| a.nome.cmp(&b.nome).then_with(|| a.objeto.cmp(&b.objeto)));
+        itens
+    }
+
+    /// Aplica as correções automáticas do laudo ao bloco (botão **Corrigir** do painel).
+    ///
+    /// - Se sobrar algum achado `Bloqueante` depois da correção, devolve
+    ///   [`ResultadoCorrecaoBloco::SobrouBloqueante`] avisando que não deu, sem mudar o projeto.
+    /// - Caso contrário, gera a versão limpa (`.glb`), guarda o original em `recurso_original`
+    ///   apenas se alguma correção mudou o visual (decisão 1), atualiza o laudo e tira o bloco da
+    ///   quarentena numa única transação de desfazer/refazer.
+    pub fn corrigir_bloco(
+        &mut self,
+        objeto: Id<ObjetoMalha>,
+    ) -> Result<ResultadoCorrecaoBloco, ErroQuarentena> {
+        if self.somente_leitura {
+            return Err(ErroQuarentena::SomenteLeitura);
+        }
+        let atual = self
+            .projeto
+            .obter(objeto)
+            .ok_or(ErroQuarentena::Inexistente)?
+            .clone();
+        let cena_atual = self
+            .importadas
+            .get(&ChaveCena::do_objeto(&atual))
+            .cloned()
+            .ok_or_else(|| {
+                ErroQuarentena::Invalido(
+                    "a geometria deste bloco não está carregada na sessão".into(),
+                )
+            })?;
+        let regras = RegrasDeInspecao::padrao();
+        let laudo_atual = self.laudo_efetivo(objeto).unwrap_or_else(|| {
+            inspecao::inspecionar_com_ocorrencias(&cena_atual, &cena_atual.ocorrencias, &regras)
+        });
+        let (cena_corrigida, feitas) = inspecao::corrigir(&cena_atual, &laudo_atual, &regras);
+        let novo_laudo = inspecao::inspecionar_com_ocorrencias(
+            &cena_corrigida,
+            &cena_corrigida.ocorrencias,
+            &regras,
+        );
+        let bloqueantes: Vec<String> = novo_laudo
+            .achados
+            .iter()
+            .filter(|a| a.gravidade == Gravidade::Bloqueante)
+            .map(|a| a.codigo.rotulo().to_owned())
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect();
+        if !bloqueantes.is_empty() {
+            return Ok(ResultadoCorrecaoBloco::SobrouBloqueante {
+                mensagem: format!(
+                    "Não foi possível corrigir {} automaticamente: ainda restam problemas bloqueantes ({}).",
+                    atual.nome,
+                    bloqueantes.join(", ")
+                ),
+                codigos: bloqueantes,
+            });
+        }
+        if feitas.is_empty()
+            && !atual.tem_quarentena()
+            && !self.laudos_pendentes.contains_key(&objeto)
+        {
+            return Ok(ResultadoCorrecaoBloco::NadaParaCorrigir);
+        }
+
+        let muda_o_visual = feitas.iter().any(|c| c.muda_o_visual);
+        let bytes_glb = importador::escrita_glb::escrever_glb(&cena_corrigida)
+            .map_err(|e| ErroQuarentena::Invalido(format!("falha ao gravar versão limpa: {e}")))?;
+        let novo_hash = hash_sha256(&bytes_glb);
+        let mm_efetivo = atual
+            .mm_por_unidade
+            .unwrap_or(cena_corrigida.mm_por_unidade);
+        let nova_chave = ChaveDoLaudo {
+            hash_recurso: novo_hash.clone(),
+            mm_por_unidade: mm_efetivo,
+            versao_regras: regras.versao,
+        };
+        let nome = atual.nome.clone();
+        let nome_glb = format!("{nome}.glb");
+        let nome_glb_tx = nome_glb.clone();
+        let recurso_anterior = atual.recurso;
+        let recurso_existente = self
+            .projeto
+            .recursos()
+            .iter()
+            .find(|(_, r)| r.hash == novo_hash)
+            .map(|(id, _)| id);
+
+        let (novo_recurso_id, registro) = self
+            .projeto
+            .transacao(&format!("Corrigir {nome}"), move |tx| {
+                let novo_recurso = match recurso_existente {
+                    Some(id) => id,
+                    None => tx.inserir(Recurso {
+                        hash: novo_hash.clone(),
+                        extensao: "glb".into(),
+                        nome_original: nome_glb_tx.clone(),
+                    }),
+                };
+                tx.alterar(objeto, |m| {
+                    if muda_o_visual
+                        && m.recurso_original.is_none()
+                        && recurso_anterior != novo_recurso
+                    {
+                        m.recurso_original = Some(recurso_anterior);
+                    }
+                    m.recurso = novo_recurso;
+                    m.laudo = Some(nova_chave.clone());
+                    m.quarentena = None;
+                    m.partes_em_quarentena.clear();
+                    m.impressoes_das_partes_em_quarentena.clear();
+                })?;
+                Ok(novo_recurso)
+            })
+            .map_err(ErroQuarentena::Projeto)?;
+
+        let chave_rec = ChaveCena::nova(novo_recurso_id, atual.mm_por_unidade);
+        self.importadas.insert(chave_rec, cena_corrigida);
+        let hash_rec = self
+            .projeto
+            .obter(novo_recurso_id)
+            .map(|r| r.hash.clone())
+            .unwrap_or_default();
+        self.arquivos.entry(hash_rec).or_insert(ArquivosDoRecurso {
+            nome_arquivo: nome_glb,
+            extensao_do_formato: "glb".into(),
+            principal: bytes_glb,
+            externos: BTreeMap::new(),
+        });
+        let chave_laudo = ChaveDoLaudo {
+            hash_recurso: self
+                .projeto
+                .obter(novo_recurso_id)
+                .map(|r| r.hash.clone())
+                .unwrap_or_default(),
+            mm_por_unidade: mm_efetivo,
+            versao_regras: regras.versao,
+        };
+        let _ = self.registrar_laudo(&chave_laudo, &novo_laudo);
+        self.laudos_pendentes.remove(&objeto);
+        self.registrar_passo(registro);
+        self.invalidar_cena();
+        Ok(ResultadoCorrecaoBloco::Corrigido {
+            correcoes: feitas.len(),
+            saiu_da_quarentena: true,
+        })
+    }
+
+    /// Exclui o bloco importado do projeto numa transação que entra no desfazer/refazer.
+    pub fn excluir_bloco(&mut self, objeto: Id<ObjetoMalha>) -> Result<(), ErroQuarentena> {
+        if self.somente_leitura {
+            return Err(ErroQuarentena::SomenteLeitura);
+        }
+        let atual = self
+            .projeto
+            .obter(objeto)
+            .ok_or(ErroQuarentena::Inexistente)?;
+        let nome = atual.nome.clone();
+        let ((), registro) = self
+            .projeto
+            .transacao(&format!("Excluir {nome}"), move |tx| {
+                tx.remover(objeto)?;
+                Ok(())
+            })
+            .map_err(ErroQuarentena::Projeto)?;
+        self.laudos_pendentes.remove(&objeto);
+        self.selecao.manter_so(|i| i != Item::Decoracao(objeto));
+        self.registrar_passo(registro);
+        self.invalidar_cena();
+        Ok(())
+    }
+
+    /// Luminárias criadas na sessão (por exemplo via "Pôr luminária aqui" de blocos com B14).
+    pub fn luminarias(&self) -> &[LuminariaDaCena] {
+        &self.luminarias
+    }
+
+    /// Lista de [`Luz`] pronta para entrar em `OpcoesRealista::luzes`.
+    pub fn luzes_realista(&self) -> Vec<Luz> {
+        self.luminarias.iter().map(|l| l.luz.clone()).collect()
+    }
+
+    /// Cria uma luminária nossa ([`vista3d::realista::Luz`]) na posição em mm gravada em
+    /// `dados_extras` do achado B14 do bloco (transformada pela posição do objeto no mundo), com
+    /// potência padrão de [`POTENCIA_LUMINARIA_PADRAO_LM`] (800 lm) se o arquivo não informou,
+    /// seleciona a luminária nova e registra no histórico de desfazer/refazer.
+    pub fn por_luminaria_do_bloco(
+        &mut self,
+        objeto: Id<ObjetoMalha>,
+    ) -> Result<LuminariaDaCena, ErroQuarentena> {
+        if self.somente_leitura {
+            return Err(ErroQuarentena::SomenteLeitura);
+        }
+        let atual = self
+            .projeto
+            .obter(objeto)
+            .ok_or(ErroQuarentena::Inexistente)?
+            .clone();
+        let laudo = self.laudo_efetivo(objeto).ok_or_else(|| {
+            ErroQuarentena::Invalido("este bloco não possui laudo de inspeção".into())
+        })?;
+        // Prefere o achado B14 que contém `posicao_mm`; se não houver, aceita qualquer B14.
+        let achado_b14 = laudo
+            .achados
+            .iter()
+            .find(|a| {
+                a.codigo == Codigo::B14
+                    && a.dados_extras
+                        .as_ref()
+                        .and_then(|d| extrair_posicao_mm(d))
+                        .is_some()
+            })
+            .or_else(|| laudo.achados.iter().find(|a| a.codigo == Codigo::B14))
+            .ok_or_else(|| {
+                ErroQuarentena::Invalido("este bloco não possui luz embutida (B14) no laudo".into())
+            })?;
+
+        let posicao_local = achado_b14
+            .dados_extras
+            .as_ref()
+            .and_then(extrair_posicao_mm)
+            .or_else(|| {
+                // Fallback para emissão no material (sem ponto de luz explícito): centro da caixa.
+                self.importadas
+                    .get(&ChaveCena::do_objeto(&atual))
+                    .map(caixa_da_decoracao)
+                    .filter(|c| !c.e_vazia())
+                    .map(|c| {
+                        [
+                            0.5 * (c.min[0] + c.max[0]),
+                            0.5 * (c.min[1] + c.max[1]),
+                            0.5 * (c.min[2] + c.max[2]),
+                        ]
+                    })
+            })
+            .unwrap_or([0.0, 0.0, 0.0]);
+        let posicao_mundo = atual.posicao.aplicar(posicao_local);
+
+        let potencia_lm = achado_b14
+            .dados_extras
+            .as_ref()
+            .and_then(extrair_potencia_lm)
+            .unwrap_or(POTENCIA_LUMINARIA_PADRAO_LM);
+
+        let eh_spot = achado_b14
+            .dados_extras
+            .as_ref()
+            .and_then(|d| d.get("tipo"))
+            .and_then(serde_json::Value::as_str)
+            .is_some_and(|t| t.eq_ignore_ascii_case("spot"));
+
+        let luz = if eh_spot {
+            Luz::spot(
+                posicao_mundo,
+                [0.0, 0.0, -1.0],
+                60.0,
+                0.25,
+                potencia_lm,
+                TEMPERATURA_LUMINARIA_PADRAO_K,
+            )
+        } else {
+            Luz::pontual(posicao_mundo, potencia_lm, TEMPERATURA_LUMINARIA_PADRAO_K)
+        };
+
+        let luminaria = LuminariaDaCena {
+            id: Uuid::new_v4(),
+            nome: format!("Luminária ({})", atual.nome),
+            luz,
+            bloco_origem: Some(objeto),
+        };
+        self.luminarias.push(luminaria.clone());
+        self.passos_desfazer
+            .push(PassoSessao::CriarLuminaria(luminaria.clone()));
+        self.passos_refazer.clear();
+        self.selecao.selecionar_so(Item::Luminaria(luminaria.id));
+        self.mensagem = format!("Luminária criada em {}.", atual.nome);
+        Ok(luminaria)
+    }
 }
 
 /// Filtra uma lista de partes e suas impressões contra `nova_cena`: mantém apenas as partes que
@@ -622,4 +1117,78 @@ fn filtrar_partes_por_cena(
         }
     }
     (ficam_partes, ficam_imp)
+}
+
+fn codigo_de_rotulo(rotulo: &str) -> Option<Codigo> {
+    Codigo::TODOS.iter().copied().find(|c| c.rotulo() == rotulo)
+}
+
+fn peso_gravidade(g: Gravidade) -> u8 {
+    match g {
+        Gravidade::Informacao => 0,
+        Gravidade::Atencao => 1,
+        Gravidade::Grave => 2,
+        Gravidade::Bloqueante => 3,
+    }
+}
+
+fn achado_mais_grave(achados: &[Achado]) -> Option<&Achado> {
+    achados.iter().max_by(|a, b| {
+        peso_gravidade(a.gravidade)
+            .cmp(&peso_gravidade(b.gravidade))
+            .then_with(|| b.codigo.cmp(&a.codigo))
+    })
+}
+
+fn achado_sintetico_para_texto(codigo: Codigo) -> Achado {
+    let gravidade = match codigo {
+        Codigo::B01 | Codigo::B16 | Codigo::B18 => Gravidade::Bloqueante,
+        Codigo::B05a | Codigo::B09 => Gravidade::Grave,
+        Codigo::B02i | Codigo::B04i | Codigo::B13 | Codigo::B15 => Gravidade::Informacao,
+        _ => Gravidade::Atencao,
+    };
+    Achado {
+        codigo,
+        gravidade,
+        parte: None,
+        quantidade: 1,
+        medida: None,
+        correcao: Correcao::Nenhuma,
+        dados_extras: None,
+    }
+}
+
+fn texto_por_codigos_quarentena(codigos: &[String]) -> Option<String> {
+    let sinteticos: Vec<Achado> = codigos
+        .iter()
+        .filter_map(|c| codigo_de_rotulo(c))
+        .map(achado_sintetico_para_texto)
+        .collect();
+    let pior = achado_mais_grave(&sinteticos)?;
+    Some(inspecao::textos(pior).o_que_e.to_owned())
+}
+
+fn extrair_posicao_mm(dados: &serde_json::Value) -> Option<[f64; 3]> {
+    let arr = dados.get("posicao_mm")?.as_array()?;
+    if arr.len() != 3 {
+        return None;
+    }
+    let p = [arr[0].as_f64()?, arr[1].as_f64()?, arr[2].as_f64()?];
+    p.iter().all(|v| v.is_finite()).then_some(p)
+}
+
+fn extrair_potencia_lm(dados: &serde_json::Value) -> Option<f64> {
+    if let Some(lm) = dados.get("potencia_lm").and_then(serde_json::Value::as_f64)
+        && lm.is_finite()
+        && lm > 0.0
+    {
+        return Some(lm);
+    }
+    if let Some(i) = dados.get("intensidade").and_then(serde_json::Value::as_f64)
+        && i.is_finite()
+        && i > 0.0
+    {
+        return Some(i);
+    }
+    None
 }

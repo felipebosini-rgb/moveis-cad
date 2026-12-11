@@ -222,6 +222,14 @@ impl Projeto {
     pub fn malhas(&self) -> &Tabela<ObjetoMalha> {
         &self.dados.malhas
     }
+
+    /// Objetos de malha ativos no projeto: exclui os que estão com o bloco inteiro em quarentena.
+    ///
+    /// Todo consumidor de vista 3D, render, exportação, quantitativos, IFC, listas de peças ou
+    /// sugestões deve usar este filtro centralizado em vez de [`Projeto::malhas`].
+    pub fn malhas_ativas(&self) -> impl Iterator<Item = (Id<ObjetoMalha>, &ObjetoMalha)> {
+        self.vista().malhas_ativas()
+    }
     pub fn materiais(&self) -> &Tabela<Material> {
         &self.dados.materiais
     }
@@ -360,6 +368,11 @@ impl<'a> VistaProjeto<'a> {
     }
     pub fn malhas(self) -> &'a Tabela<ObjetoMalha> {
         &self.dados.malhas
+    }
+
+    /// Objetos de malha ativos no projeto: exclui os que estão com o bloco inteiro em quarentena.
+    pub fn malhas_ativas(self) -> impl Iterator<Item = (Id<ObjetoMalha>, &'a ObjetoMalha)> {
+        self.dados.malhas.iter().filter(|(_, m)| !m.em_quarentena())
     }
     pub fn materiais(self) -> &'a Tabela<Material> {
         &self.dados.materiais

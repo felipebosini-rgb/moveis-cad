@@ -1,11 +1,12 @@
 //! A planta: parede cortada (contorno e hachura), aberturas (folha e arco da porta, três linhas
 //! da janela), móveis em contorno com a frente marcada, e o nome do ambiente.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use modelo::{
-    Abertura, Ambiente, Canto, Fase, Id, IdQualquer, Lado, LadoPorta, Movel, Nivel, Papel, Passa,
-    Projeto, Receita, TipoAbertura, TipoDeCanto, Transformacao, Usinagem,
+    Abertura, Ambiente, Canto, Fase, Id, IdQualquer, ImpressaoDaParte, Lado, LadoPorta, Movel,
+    Nivel, ObjetoMalha, Papel, ParteDaMalha, Passa, Projeto, Receita, TipoAbertura, TipoDeCanto,
+    Transformacao, Usinagem,
 };
 
 use super::construtor::{Construtor, Padrao, camadas};
@@ -107,6 +108,17 @@ pub(crate) fn padrao_da_parede(p: &ParametrosVista, f: Fase) -> Option<Padrao> {
 /// nome (e a área, quando há cômodo) de cada ambiente. Objeto com problema fica de fora com um
 /// [`AvisoDaVista`]; escopo que não existe dá um documento vazio com aviso.
 pub fn gerar_planta(projeto: &Projeto, escopo: Escopo, parametros: &ParametrosVista) -> Vista {
+    gerar_planta_com_caixas_p99(projeto, escopo, parametros, &BTreeMap::new())
+}
+
+/// Como [`gerar_planta`], recebendo opcionalmente as caixas P99 (em mm, no espaço local do bloco)
+/// vindas dos laudos dos blocos em quarentena para projetar o contorno tracejado laranja.
+pub fn gerar_planta_com_caixas_p99(
+    projeto: &Projeto,
+    escopo: Escopo,
+    parametros: &ParametrosVista,
+    caixas_p99: &BTreeMap<Id<ObjetoMalha>, [f64; 6]>,
+) -> Vista {
     let mut c = Construtor::novo(parametros, TipoDeVista::Planta);
     let (nivel, ambientes) = match resolver_escopo(projeto, escopo) {
         Ok(r) => r,
@@ -194,6 +206,8 @@ pub fn gerar_planta(projeto: &Projeto, escopo: Escopo, parametros: &ParametrosVi
     }
     // Móveis.
     let n_moveis = desenhar_moveis(&mut c, projeto, &conjunto);
+    // Blocos e partes em quarentena: contorno tracejado laranja da projeção da caixa.
+    desenhar_quarentena(&mut c, projeto, &conjunto, caixas_p99);
     // Nomes dos ambientes.
     for &a in &ambientes {
         nome_do_ambiente(&mut c, projeto, a, &desenhadas);
@@ -897,5 +911,144 @@ mod testes_do_canto_diagonal {
         assert!(!gira_fora_de_90(&Transformacao::rotacao_z(180.0)));
         assert!(gira_fora_de_90(&Transformacao::rotacao_z(45.0)));
         assert!(gira_fora_de_90(&Transformacao::rotacao_z(-45.0)));
+    }
+}
+
+const LADO_QUARENTENA_PADRAO_MM: f64 = 300.0;
+const LADO_QUARENTENA_MINIMO_MM: f64 = 10.0;
+
+/// Desenha na planta o contorno tracejado laranja (`AX-QUARENTENA`) da projeção XY da caixa de
+/// cada bloco inteiro em quarentena e de cada parte em quarentena com impressão gravada.
+fn desenhar_quarentena(
+    c: &mut Construtor<'_>,
+    projeto: &Projeto,
+    ambientes: &HashSet<Id<Ambiente>>,
+    caixas_p99: &BTreeMap<Id<ObjetoMalha>, [f64; 6]>,
+) {
+    for (id_malha, obj) in projeto.malhas().iter() {
+        if !ambientes.contains(&obj.ambiente) {
+            continue;
+        }
+        if obj.em_quarentena() {
+            let local = caixa_local_quarentena(obj, caixas_p99.get(&id_malha).copied());
+            let cont = projecao_xy_caixa(local, &obj.posicao);
+            let id = c.id(id_malha.uuid(), "quarentena", 0);
+            c.garantir_camada_quarentena();
+            c.polilinha(id, camadas::QUARENTENA, &cont, true);
+        } else if !obj.partes_em_quarentena.is_empty() {
+            let impressoes: HashMap<ParteDaMalha, &ImpressaoDaParte> = obj
+                .impressoes_das_partes_em_quarentena
+                .iter()
+                .map(|i| (i.parte, i))
+                .collect();
+            for (k, &parte) in obj.partes_em_quarentena.iter().enumerate() {
+                if let Some(local) = impressoes
+                    .get(&parte)
+                    .and_then(|imp| imp.caixa)
+                    .and_then(caixa_de_decimos)
+                {
+                    let cont = projecao_xy_caixa(local, &obj.posicao);
+                    let id = c.id(
+                        id_malha.uuid(),
+                        "quarentena_parte",
+                        u32::try_from(k).unwrap_or(u32::MAX),
+                    );
+                    c.garantir_camada_quarentena();
+                    c.polilinha(id, camadas::QUARENTENA, &cont, true);
+                }
+            }
+        }
+    }
+}
+
+fn caixa_local_quarentena(obj: &ObjetoMalha, p99: Option<[f64; 6]>) -> ([f64; 3], [f64; 3]) {
+    if let Some(c) = p99.and_then(validar_caixa_q) {
+        return garantir_lado_minimo_q(c);
+    }
+    if let Some(c) = uniao_impressoes_q(&obj.impressoes_das_partes_em_quarentena)
+        .or_else(|| uniao_impressoes_q(&obj.impressoes_das_partes))
+    {
+        return garantir_lado_minimo_q(c);
+    }
+    let m = LADO_QUARENTENA_PADRAO_MM * 0.5;
+    ([-m, -m, 0.0], [m, m, LADO_QUARENTENA_PADRAO_MM])
+}
+
+fn validar_caixa_q(c: [f64; 6]) -> Option<([f64; 3], [f64; 3])> {
+    if !c.iter().all(|v| v.is_finite()) || c[3] < c[0] || c[4] < c[1] || c[5] < c[2] {
+        return None;
+    }
+    Some(([c[0], c[1], c[2]], [c[3], c[4], c[5]]))
+}
+
+fn caixa_de_decimos(c: [i64; 6]) -> Option<([f64; 3], [f64; 3])> {
+    validar_caixa_q([
+        c[0] as f64 * 0.1,
+        c[1] as f64 * 0.1,
+        c[2] as f64 * 0.1,
+        c[3] as f64 * 0.1,
+        c[4] as f64 * 0.1,
+        c[5] as f64 * 0.1,
+    ])
+}
+
+fn uniao_impressoes_q(impressoes: &[ImpressaoDaParte]) -> Option<([f64; 3], [f64; 3])> {
+    let mut min = [f64::INFINITY; 3];
+    let mut max = [f64::NEG_INFINITY; 3];
+    let mut achou = false;
+    for imp in impressoes {
+        if let Some((cmin, cmax)) = imp.caixa.and_then(caixa_de_decimos) {
+            achou = true;
+            for k in 0..3 {
+                min[k] = min[k].min(cmin[k]);
+                max[k] = max[k].max(cmax[k]);
+            }
+        }
+    }
+    achou.then_some((min, max))
+}
+
+fn garantir_lado_minimo_q((mut min, mut max): ([f64; 3], [f64; 3])) -> ([f64; 3], [f64; 3]) {
+    for k in 0..3 {
+        if max[k] - min[k] < LADO_QUARENTENA_MINIMO_MM {
+            let centro = 0.5 * (min[k] + max[k]);
+            min[k] = centro - LADO_QUARENTENA_MINIMO_MM * 0.5;
+            max[k] = centro + LADO_QUARENTENA_MINIMO_MM * 0.5;
+        }
+    }
+    (min, max)
+}
+
+fn projecao_xy_caixa((min, max): ([f64; 3], [f64; 3]), pos: &Transformacao) -> [(f64, f64); 4] {
+    if gira_so_em_z(pos) {
+        let base = [
+            pos.aplicar([min[0], min[1], min[2]]),
+            pos.aplicar([max[0], min[1], min[2]]),
+            pos.aplicar([max[0], max[1], min[2]]),
+            pos.aplicar([min[0], max[1], min[2]]),
+        ];
+        [
+            (base[0][0], base[0][1]),
+            (base[1][0], base[1][1]),
+            (base[2][0], base[2][1]),
+            (base[3][0], base[3][1]),
+        ]
+    } else {
+        let mut xmin = f64::INFINITY;
+        let mut ymin = f64::INFINITY;
+        let mut xmax = f64::NEG_INFINITY;
+        let mut ymax = f64::NEG_INFINITY;
+        for idx in 0..8 {
+            let p = pos.aplicar([
+                if idx & 1 == 0 { min[0] } else { max[0] },
+                if idx & 2 == 0 { min[1] } else { max[1] },
+                if idx & 4 == 0 { min[2] } else { max[2] },
+            ]);
+            xmin = xmin.min(p[0]);
+            ymin = ymin.min(p[1]);
+            xmax = xmax.max(p[0]);
+            ymax = ymax.max(p[1]);
+        }
+        [(xmin, ymin), (xmax, ymin), (xmax, ymax), (xmin, ymax)]
     }
 }

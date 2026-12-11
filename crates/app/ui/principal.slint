@@ -27,6 +27,8 @@ import { PainelDoMovel, MovelUi, BotaoMovelUi, LinhaMovelUi, SecaoMovelUi } from
 import { PainelDasPortasDeCorrer, CorrerUi, OpcaoCorrerUi, FolhaCorrerUi } from "correr.slint";
 import { PainelDoGaveteiro, GaveteiroUi, OpcaoGaveteiroUi, CampoGaveteiroUi, FrenteGaveteiroUi, MaterialGaveteiroUi, LinhaMedidasGaveteiroUi } from "gaveteiro.slint";
 import { PainelDaDecoracao, DecoracaoUi } from "decoracao.slint";
+import { PainelQuarentena, QuarentenaUi, ItemBlocoProblemaUi } from "quarentena.slint";
+export { QuarentenaUi, ItemBlocoProblemaUi } from "quarentena.slint";
 
 // A tela de importação conversa com o Rust por esta global.
 export { CorrerUi, OpcaoCorrerUi, FolhaCorrerUi }
@@ -700,6 +702,16 @@ export component Janela inherits Window {
                             texto: root.dividida ? "Unir área de vistas" : "Dividir área de vistas";
                             habilitado: !root.edicao-ativa;
                             ativado => { root.alternar-divisao(); }
+                        }
+                    }
+                    MenuCab {
+                        titulo: "Projeto";
+                        largura-menu: 260px;
+                        ItemMenu {
+                            texto: QuarentenaUi.total-isolados > 0
+                                ? "Blocos com problema (" + QuarentenaUi.total-isolados + ")…"
+                                : "Blocos com problema…";
+                            ativado => { QuarentenaUi.abrir(); }
                         }
                     }
                     MenuCab {
@@ -2124,6 +2136,19 @@ export component Janela inherits Window {
                         vertical-alignment: center;
                     }
                 }
+                if QuarentenaUi.rodape-selecao-isolada != "": Text {
+                    text: QuarentenaUi.rodape-selecao-isolada;
+                    font-size: 13px;
+                    font-weight: 600;
+                    color: #c2410c;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+                if QuarentenaUi.total-isolados > 0: Botao {
+                    altura: 32px;
+                    texto: QuarentenaUi.texto-status;
+                    clicado => { QuarentenaUi.abrir(); }
+                }
                 Text {
                     text: root.medida-rotulo;
                     font-size: 13px;
@@ -2482,4 +2507,7 @@ export component Janela inherits Window {
 
     // ---- exportar para fabricação (a tela está em exportacao.slint)
     if Exportacao.visivel: TelaExportacao { }
+
+    // ---- painel Blocos com problema (quarentena Q6)
+    if QuarentenaUi.aberto: PainelQuarentena { }
 }

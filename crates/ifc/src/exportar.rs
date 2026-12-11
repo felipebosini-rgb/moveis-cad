@@ -139,7 +139,7 @@ impl Construtor<'_> {
     }
 
     pub fn malhas_omitidas(&mut self) {
-        let n = self.projeto.malhas().len();
+        let n = self.projeto.malhas_ativas().count();
         self.contagens.malhas_omitidas = n;
         if n > 0 {
             self.aviso(

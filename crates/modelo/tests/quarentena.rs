@@ -346,3 +346,46 @@ fn chave_do_laudo_formata_nome_canonico_e_valida_campos() {
         "erro: {err:?}"
     );
 }
+
+#[test]
+fn malhas_ativas_exclui_blocos_em_quarentena_inteira_e_mantem_ativos() {
+    let (mut p, id_ativo, _, _) = projeto_com_malha();
+    let total_antes = p.malhas().len();
+    let ativas_antes = p.malhas_ativas().count();
+    let ambiente = p.ambientes().iter().next().unwrap().0;
+    let recurso = p.recursos().iter().next().unwrap().0;
+
+    let id_isolado = p
+        .transacao("adicionar bloco isolado", |tx| {
+            Ok(tx.inserir(ObjetoMalha {
+                ambiente,
+                recurso,
+                nome: "Bloco Isolado".into(),
+                posicao: Transformacao::identidade(),
+                dicas: None,
+                etiquetas: vec![],
+                partes_ocultas: vec![],
+                mm_por_unidade: None,
+                impressoes_das_partes: vec![],
+                quarentena: Some(Quarentena {
+                    codigos: vec!["B01".into()],
+                }),
+                partes_em_quarentena: vec![],
+                impressoes_das_partes_em_quarentena: vec![],
+                liberado_pela_pessoa: false,
+                recurso_original: None,
+                laudo: None,
+            }))
+        })
+        .unwrap()
+        .0;
+
+    assert_eq!(p.malhas().len(), total_antes + 1);
+    let ativas: Vec<_> = p.malhas_ativas().map(|(id, _)| id).collect();
+    assert_eq!(ativas.len(), ativas_antes);
+    assert!(ativas.contains(&id_ativo));
+    assert!(!ativas.contains(&id_isolado));
+    assert!(!p.obter(id_ativo).unwrap().em_quarentena());
+    assert!(p.obter(id_isolado).unwrap().em_quarentena());
+    assert!(p.obter(id_isolado).unwrap().tem_quarentena());
+}

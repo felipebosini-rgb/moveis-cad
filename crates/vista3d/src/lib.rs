@@ -37,6 +37,7 @@ pub mod limite_de_malha;
 pub mod maquete;
 pub mod matematica;
 pub mod montagem;
+pub mod quarentena;
 pub mod realista;
 pub mod simplificacao;
 
@@ -58,6 +59,10 @@ pub use maquete::{FUNDO_MAQUETE, FUNDO_MINIATURA, PaletaMaquete, VarianteMaquete
 pub use matematica::{Caixa3, Mat4, V3};
 pub use modelo::Projecao;
 pub use montagem::Linha3d;
+pub use quarentena::{
+    COR_CAIXA_QUARENTENA, CaixaDeQuarentena, LADO_CAIXA_PADRAO_MM, acertar_caixa_de_quarentena,
+    caixas_de_quarentena, linhas_da_caixa_tracejada, linhas_de_quarentena,
+};
 pub use realista::{
     Ceu, MemoriaRealista, OpcoesRealista, OpcoesSol, OrigemDoSol, QualidadeRealista,
     memoria_estimada, memoria_estimada_com_texturas,

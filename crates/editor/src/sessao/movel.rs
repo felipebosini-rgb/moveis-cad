@@ -1952,6 +1952,7 @@ impl Sessao {
             Item::Movel(m) => self.projeto.moveis().contem(m),
             Item::Chapa(c) => self.projeto.chapas().contem(c),
             Item::Decoracao(d) => self.projeto.malhas().contem(d),
+            Item::Luminaria(l) => self.luminarias.iter().any(|x| x.id == l),
         });
         // O que a inserção pela elevação guardava (vãos escolhidos, alvo) era do projeto de antes.
         self.sincronizar_edicao_do_movel();

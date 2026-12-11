@@ -155,6 +155,21 @@ pub enum Erro {
         espessura: f64,
         pe_direito: f64,
     },
+    /// Água de cobertura com índices de aresta baixa inválidos ou não consecutivos no contorno.
+    ArestaDeAguaInvalida {
+        objeto: IdQualquer,
+        campo: String,
+        a: usize,
+        b: usize,
+        pontos: usize,
+    },
+    /// Escada ou rampa com níveis de saída e chegada iguais ou com chegada abaixo/igual à saída.
+    NiveisDaEscadaInvalidos {
+        objeto: IdQualquer,
+        motivo: &'static str,
+    },
+    /// Escada ou rampa cujo caminho tem comprimento útil zero.
+    CaminhoDaEscadaSemComprimento { objeto: IdQualquer },
     /// Lista que precisa ter pelo menos um elemento (tabela de quantidade, profundidades do
     /// tambor).
     TabelaVazia { objeto: IdQualquer, campo: String },
@@ -440,6 +455,7 @@ impl Erro {
             | Erro::CoordenadaForaDoLimite { campo, .. }
             | Erro::ContornoComArestasQueSeTocam { campo, .. }
             | Erro::ContornoSemArea { campo, .. }
+            | Erro::ArestaDeAguaInvalida { campo, .. }
             | Erro::TabelaVazia { campo, .. }
             | Erro::FaixasForaDeOrdem { campo, .. }
             | Erro::UltimaFaixaFechada { campo, .. }
@@ -642,6 +658,25 @@ impl fmt::Display for Erro {
                 f,
                 "{objeto}: o forro não cabe sob a laje: altura ({altura} mm) mais espessura ({espessura} mm) passa do pé-direito do cômodo ({pe_direito} mm)"
             ),
+            Erro::ArestaDeAguaInvalida {
+                objeto,
+                campo,
+                a,
+                b,
+                pontos,
+            } => write!(
+                f,
+                "{objeto}: em {campo}, a aresta ({a}, {b}) precisa apontar para dois vértices consecutivos do contorno ({pontos} pontos)"
+            ),
+            Erro::NiveisDaEscadaInvalidos { objeto, motivo } => {
+                write!(f, "{objeto}: níveis da escada inválidos: {motivo}")
+            }
+            Erro::CaminhoDaEscadaSemComprimento { objeto } => {
+                write!(
+                    f,
+                    "{objeto}: o caminho da escada precisa ter comprimento útil maior que zero"
+                )
+            }
             Erro::TabelaVazia { objeto, campo } => {
                 write!(f, "{objeto}: a tabela {campo} não pode ficar vazia")
             }

@@ -149,7 +149,10 @@ pub fn grupos_da_cena(cena: &CenaVista) -> Vec<u32> {
                     proximo - 1
                 })
             }
-            ReferenciaObjeto::Decoracao { .. } => {
+            ReferenciaObjeto::Decoracao { .. }
+            | ReferenciaObjeto::Laje { .. }
+            | ReferenciaObjeto::Cobertura { .. }
+            | ReferenciaObjeto::Escada { .. } => {
                 proximo += 1;
                 proximo - 1
             }

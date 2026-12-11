@@ -38,6 +38,7 @@ mod estilo;
 mod geo;
 mod ids;
 mod movel;
+mod obra;
 mod parede;
 mod planta;
 mod religar;

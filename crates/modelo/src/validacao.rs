@@ -103,6 +103,9 @@ fn validar_com(d: &Dados, tocados: Option<&[DesenhoTocado<'_>]>) -> R {
     v.comodos()?;
     v.pisos()?;
     v.forros()?;
+    v.lajes()?;
+    v.coberturas()?;
+    v.escadas()?;
     v.moveis()?;
     v.chapas()?;
     v.ferragens()?;
@@ -1199,6 +1202,192 @@ impl Validador<'_> {
                     pe_direito,
                 });
             }
+        }
+        Ok(())
+    }
+
+    fn lajes(&self) -> R {
+        let d = self.d;
+        for (id, l) in d.lajes.iter() {
+            let o = IdQualquer::de(id);
+            referencia(d, o, "nivel", l.nivel)?;
+            contorno(o, "contorno", &l.contorno)?;
+            finito(o, "espessura", l.espessura)?;
+            if !(80.0..=400.0).contains(&l.espessura) {
+                return Err(Erro::ForaDaFaixa {
+                    objeto: o,
+                    campo: "espessura".into(),
+                    minimo: 80.0,
+                    maximo: 400.0,
+                });
+            }
+            finito(o, "topo", l.topo)?;
+            referencias(d, o, "etiquetas", &l.etiquetas)?;
+        }
+        Ok(())
+    }
+
+    fn coberturas(&self) -> R {
+        let d = self.d;
+        for (id, c) in d.coberturas.iter() {
+            let o = IdQualquer::de(id);
+            referencia(d, o, "nivel", c.nivel)?;
+            contorno(o, "contorno", &c.contorno)?;
+            finito(o, "beiral", c.beiral)?;
+            if !(0.0..=2000.0).contains(&c.beiral) {
+                return Err(Erro::ForaDaFaixa {
+                    objeto: o,
+                    campo: "beiral".into(),
+                    minimo: 0.0,
+                    maximo: 2000.0,
+                });
+            }
+            if let Some(p) = c.platibanda {
+                finito(o, "platibanda", p)?;
+                if !(100.0..=3000.0).contains(&p) {
+                    return Err(Erro::ForaDaFaixa {
+                        objeto: o,
+                        campo: "platibanda".into(),
+                        minimo: 100.0,
+                        maximo: 3000.0,
+                    });
+                }
+            }
+            if let Some(m) = c.material {
+                referencia(d, o, "material", m)?;
+            }
+            let n = c.contorno.len();
+            for (i, agua) in c.aguas.iter().enumerate() {
+                let (a, b) = agua.aresta_baixa;
+                let consecutivos = a < n && b < n && ((a + 1) % n == b || (b + 1) % n == a);
+                if !consecutivos {
+                    return Err(Erro::ArestaDeAguaInvalida {
+                        objeto: o,
+                        campo: format!("aguas[{i}].aresta_baixa"),
+                        a,
+                        b,
+                        pontos: n,
+                    });
+                }
+                if let Some(caimento) = agua.caimento {
+                    let campo = format!("aguas[{i}].caimento");
+                    finito(o, &campo, caimento)?;
+                    if !(5.0..=100.0).contains(&caimento) {
+                        return Err(Erro::ForaDaFaixa {
+                            objeto: o,
+                            campo,
+                            minimo: 5.0,
+                            maximo: 100.0,
+                        });
+                    }
+                }
+            }
+            referencias(d, o, "etiquetas", &c.etiquetas)?;
+        }
+        Ok(())
+    }
+
+    fn escadas(&self) -> R {
+        use crate::construcao::CaminhoDaEscada;
+        let d = self.d;
+        for (id, e) in d.escadas.iter() {
+            let o = IdQualquer::de(id);
+            referencia(d, o, "nivel_saida", e.nivel_saida)?;
+            referencia(d, o, "nivel_chegada", e.nivel_chegada)?;
+            if e.nivel_saida == e.nivel_chegada {
+                return Err(Erro::NiveisDaEscadaInvalidos {
+                    objeto: o,
+                    motivo: "o nível de chegada precisa ser diferente do nível de saída",
+                });
+            }
+            if let (Some(saida), Some(chegada)) = (
+                d.niveis.obter(e.nivel_saida),
+                d.niveis.obter(e.nivel_chegada),
+            ) && chegada.elevacao <= saida.elevacao
+            {
+                return Err(Erro::NiveisDaEscadaInvalidos {
+                    objeto: o,
+                    motivo: "o nível de chegada precisa estar acima do nível de saída",
+                });
+            }
+            finito(o, "largura", e.largura)?;
+            if !(600.0..=5000.0).contains(&e.largura) {
+                return Err(Erro::ForaDaFaixa {
+                    objeto: o,
+                    campo: "largura".into(),
+                    minimo: 600.0,
+                    maximo: 5000.0,
+                });
+            }
+            if !(2..=60).contains(&e.degraus) {
+                return Err(Erro::ForaDaFaixa {
+                    objeto: o,
+                    campo: "degraus".into(),
+                    minimo: 2.0,
+                    maximo: 60.0,
+                });
+            }
+            let validar_ponto = |campo: &str, p: PontoPlanta| -> R {
+                finito(o, campo, p.x)?;
+                finito(o, campo, p.y)?;
+                if p.x.abs() > COORDENADA_MAXIMA || p.y.abs() > COORDENADA_MAXIMA {
+                    return Err(Erro::CoordenadaForaDoLimite {
+                        objeto: o,
+                        campo: campo.into(),
+                    });
+                }
+                Ok(())
+            };
+            match e.caminho {
+                CaminhoDaEscada::Reta { inicio, fim } => {
+                    validar_ponto("caminho.inicio", inicio)?;
+                    validar_ponto("caminho.fim", fim)?;
+                }
+                CaminhoDaEscada::EmL {
+                    inicio,
+                    canto,
+                    fim,
+                    patamar,
+                } => {
+                    validar_ponto("caminho.inicio", inicio)?;
+                    validar_ponto("caminho.canto", canto)?;
+                    validar_ponto("caminho.fim", fim)?;
+                    finito(o, "caminho.patamar", patamar)?;
+                    if !(600.0..=5000.0).contains(&patamar) {
+                        return Err(Erro::ForaDaFaixa {
+                            objeto: o,
+                            campo: "caminho.patamar".into(),
+                            minimo: 600.0,
+                            maximo: 5000.0,
+                        });
+                    }
+                }
+                CaminhoDaEscada::EmU {
+                    inicio,
+                    canto1,
+                    canto2,
+                    fim,
+                    patamar,
+                } => {
+                    validar_ponto("caminho.inicio", inicio)?;
+                    validar_ponto("caminho.canto1", canto1)?;
+                    validar_ponto("caminho.canto2", canto2)?;
+                    validar_ponto("caminho.fim", fim)?;
+                    finito(o, "caminho.patamar", patamar)?;
+                    if !(600.0..=5000.0).contains(&patamar) {
+                        return Err(Erro::ForaDaFaixa {
+                            objeto: o,
+                            campo: "caminho.patamar".into(),
+                            minimo: 600.0,
+                            maximo: 5000.0,
+                        });
+                    }
+                }
+            }
+            if e.caminho.comprimento_util() <= 1e-6 {
+                return Err(Erro::CaminhoDaEscadaSemComprimento { objeto: o });
+            }
+            referencias(d, o, "etiquetas", &e.etiquetas)?;
         }
         Ok(())
     }

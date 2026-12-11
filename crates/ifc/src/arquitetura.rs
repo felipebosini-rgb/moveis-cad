@@ -547,6 +547,198 @@ impl Construtor<'_> {
         }
     }
 
+    /// Exporta as lajes do projeto como `IfcSlab` (.FLOOR. ou .ROOF.).
+    pub fn lajes(&mut self) {
+        if !self.perfil.incluir.lajes {
+            return;
+        }
+        let projeto = self.projeto;
+        for (indice, (id, laje)) in projeto.lajes().iter().enumerate() {
+            let chave = ChaveNivel::Real(laje.nivel);
+            if !self.niveis.contains_key(&chave) {
+                continue;
+            }
+            let base_z = laje.topo - laje.espessura;
+            if !na_faixa(&[base_z, laje.espessura]) {
+                continue;
+            }
+            let (origem, pontos) = contorno_local(&laje.contorno);
+            if pontos.len() < 3 {
+                continue;
+            }
+            let eixo = self.eixo3(
+                [origem.0, origem.1, base_z],
+                [0.0, 0.0, 1.0],
+                [1.0, 0.0, 0.0],
+            );
+            let colocacao_do_nivel = self.nivel(chave).colocacao;
+            let colocacao = self.colocacao(Some(colocacao_do_nivel), eixo);
+            let perfil = self.perfil_poligono(&pontos);
+            let solido = self.extrusao(perfil, self.eixo_identidade, laje.espessura);
+            let corpo = self.corpo(&[solido]);
+            let tipo = if laje.topo <= 1.0 {
+                ".FLOOR."
+            } else {
+                ".ROOF."
+            };
+            let nome = format!("Laje {}", indice + 1);
+            let id_base = *id.uuid().as_bytes();
+            let objeto = self.e.nova(format!(
+                "IFCSLAB('{}',{},{},$,$,{colocacao},{corpo},$,{tipo})",
+                guid_ifc(id_base),
+                self.dono,
+                rotulo(&nome),
+            ));
+            self.nivel(chave).contidos.push(objeto);
+            self.pset(
+                id_base,
+                objeto,
+                "Pset_SlabCommon",
+                vec![("Status", Valor::Estado(estado_da_fase(laje.fase)))],
+            );
+            self.contagens.lajes += 1;
+        }
+    }
+
+    /// Exporta as coberturas como `IfcRoof` agregando um `IfcSlab` (.ROOF.) por água.
+    pub fn coberturas(&mut self) {
+        if !self.perfil.incluir.coberturas {
+            return;
+        }
+        let projeto = self.projeto;
+        for (indice, (id, cob)) in projeto.coberturas().iter().enumerate() {
+            let chave = ChaveNivel::Real(cob.nivel);
+            let Some(nivel) = projeto.obter(cob.nivel) else {
+                continue;
+            };
+            if !self.niveis.contains_key(&chave) || cob.contorno.len() < 3 {
+                continue;
+            }
+            let z_base = nivel.pe_direito;
+            let (origem, pontos) = contorno_local(&cob.contorno);
+            let colocacao_do_nivel = self.nivel(chave).colocacao;
+            let eixo_roof = self.eixo3(
+                [origem.0, origem.1, z_base],
+                [0.0, 0.0, 1.0],
+                [1.0, 0.0, 0.0],
+            );
+            let colocacao_roof = self.colocacao(Some(colocacao_do_nivel), eixo_roof);
+            let nome = format!("Cobertura {}", indice + 1);
+            let id_base = *id.uuid().as_bytes();
+            let tipo_roof = if cob.aguas.len() <= 1 {
+                ".FLAT_ROOF."
+            } else if cob.aguas.len() == 2 {
+                ".GABLE_ROOF."
+            } else {
+                ".HIP_ROOF."
+            };
+            let roof = self.e.nova(format!(
+                "IFCROOF('{}',{},{},$,$,{colocacao_roof},$,$,{tipo_roof})",
+                guid_ifc(id_base),
+                self.dono,
+                rotulo(&nome),
+            ));
+            self.nivel(chave).contidos.push(roof);
+
+            let num_aguas = cob.aguas.len().max(1);
+            let mut filhos = Vec::with_capacity(num_aguas);
+            for k in 0..num_aguas {
+                let mut bytes_agua = id_base;
+                bytes_agua[15] = bytes_agua[15].wrapping_add((k + 1) as u8);
+                let colocacao_agua = self.colocacao(Some(colocacao_roof), self.eixo_identidade);
+                let perfil = self.perfil_poligono(&pontos);
+                let solido = self.extrusao(perfil, self.eixo_identidade, 120.0);
+                let corpo = self.corpo(&[solido]);
+                let nome_agua = format!("{nome} - Agua {}", k + 1);
+                let slab = self.e.nova(format!(
+                    "IFCSLAB('{}',{},{},$,$,{colocacao_agua},{corpo},$,.ROOF.)",
+                    guid_ifc(bytes_agua),
+                    self.dono,
+                    rotulo(&nome_agua),
+                ));
+                filhos.push(slab);
+            }
+            let mut bytes_rel = id_base;
+            bytes_rel[14] = bytes_rel[14].wrapping_add(1);
+            let lista_filhos = crate::construtor::lista(&filhos);
+            self.e.nova(format!(
+                "IFCRELAGGREGATES('{}',{},$,$,{roof},{lista_filhos})",
+                guid_ifc(bytes_rel),
+                self.dono,
+            ));
+            self.contagens.coberturas += 1;
+        }
+    }
+
+    /// Exporta escadas como `IfcStair` e rampas como `IfcRamp`.
+    pub fn escadas(&mut self) {
+        if !self.perfil.incluir.escadas {
+            return;
+        }
+        let projeto = self.projeto;
+        for (indice, (id, esc)) in projeto.escadas().iter().enumerate() {
+            let chave = ChaveNivel::Real(esc.nivel_saida);
+            let (Some(n_saida), Some(n_chegada)) = (
+                projeto.obter(esc.nivel_saida),
+                projeto.obter(esc.nivel_chegada),
+            ) else {
+                continue;
+            };
+            if !self.niveis.contains_key(&chave) {
+                continue;
+            }
+            let desnivel = n_chegada.elevacao - n_saida.elevacao;
+            if desnivel <= 1.0 {
+                continue;
+            }
+            let (inicio, fim) = match esc.caminho {
+                modelo::CaminhoDaEscada::Reta { inicio, fim } => (inicio, fim),
+                modelo::CaminhoDaEscada::EmL { inicio, fim, .. } => (inicio, fim),
+                modelo::CaminhoDaEscada::EmU { inicio, fim, .. } => (inicio, fim),
+            };
+            let dx = fim.x - inicio.x;
+            let dy = fim.y - inicio.y;
+            let comp = dx.hypot(dy).max(esc.largura);
+            let ux = if comp > 1e-6 { dx / comp } else { 1.0 };
+            let uy = if comp > 1e-6 { dy / comp } else { 0.0 };
+            let eixo = self.eixo3([inicio.x, inicio.y, 0.0], [0.0, 0.0, 1.0], [ux, uy, 0.0]);
+            let colocacao_do_nivel = self.nivel(chave).colocacao;
+            let colocacao = self.colocacao(Some(colocacao_do_nivel), eixo);
+            let meia_l = esc.largura / 2.0;
+            let perfil = self.perfil_poligono(&[
+                (0.0, -meia_l),
+                (comp, -meia_l),
+                (comp, meia_l),
+                (0.0, meia_l),
+            ]);
+            let solido = self.extrusao(perfil, self.eixo_identidade, desnivel);
+            let corpo = self.corpo(&[solido]);
+            let id_base = *id.uuid().as_bytes();
+            let objeto = match esc.tipo {
+                modelo::TipoDeEscada::Escada => {
+                    let nome = format!("Escada {}", indice + 1);
+                    self.e.nova(format!(
+                        "IFCSTAIR('{}',{},{},$,$,{colocacao},{corpo},$,.STRAIGHT_RUN_STAIR.)",
+                        guid_ifc(id_base),
+                        self.dono,
+                        rotulo(&nome),
+                    ))
+                }
+                modelo::TipoDeEscada::Rampa => {
+                    let nome = format!("Rampa {}", indice + 1);
+                    self.e.nova(format!(
+                        "IFCRAMP('{}',{},{},$,$,{colocacao},{corpo},$,.STRAIGHT_RUN_RAMP.)",
+                        guid_ifc(id_base),
+                        self.dono,
+                        rotulo(&nome),
+                    ))
+                }
+            };
+            self.nivel(chave).contidos.push(objeto);
+            self.contagens.escadas += 1;
+        }
+    }
+
     /// Escreve um piso ou forro. `false` se ficou de fora.
     fn cobertura(&mut self, c: CoberturaPedida<'_>, espacos: &mut Espacos) -> bool {
         let Some(comodo) = self.projeto.obter(c.comodo) else {

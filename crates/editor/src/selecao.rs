@@ -120,19 +120,22 @@ impl Selecao {
     }
 
     /// O item que um clique no objeto seleciona, no contexto atual.
-    fn item_do_clique(&self, alvo: ReferenciaObjeto) -> Item {
+    fn item_do_clique(&self, alvo: ReferenciaObjeto) -> Option<Item> {
         match (self.contexto, alvo) {
             (Contexto::Movel(atual), ReferenciaObjeto::Chapa { chapa, movel })
                 if atual == movel =>
             {
-                Item::Chapa(chapa)
+                Some(Item::Chapa(chapa))
             }
-            (_, ReferenciaObjeto::Chapa { movel, .. }) => Item::Movel(movel),
+            (_, ReferenciaObjeto::Chapa { movel, .. }) => Some(Item::Movel(movel)),
             // A ferragem (tubo do cabideiro ou desenho da ferragem) é do móvel: o clique seleciona o
             // móvel.
             (_, ReferenciaObjeto::Ferragem { movel, .. })
-            | (_, ReferenciaObjeto::FerragemDesenhada { movel, .. }) => Item::Movel(movel),
-            (_, ReferenciaObjeto::Decoracao { malha }) => Item::Decoracao(malha),
+            | (_, ReferenciaObjeto::FerragemDesenhada { movel, .. }) => Some(Item::Movel(movel)),
+            (_, ReferenciaObjeto::Decoracao { malha }) => Some(Item::Decoracao(malha)),
+            (_, ReferenciaObjeto::Laje { .. })
+            | (_, ReferenciaObjeto::Cobertura { .. })
+            | (_, ReferenciaObjeto::Escada { .. }) => None,
         }
     }
 
@@ -155,7 +158,10 @@ impl Selecao {
             | (Contexto::Movel(atual), ReferenciaObjeto::FerragemDesenhada { movel, .. }) => {
                 atual != movel
             }
-            (Contexto::Movel(_), ReferenciaObjeto::Decoracao { .. }) => true,
+            (Contexto::Movel(_), ReferenciaObjeto::Decoracao { .. })
+            | (Contexto::Movel(_), ReferenciaObjeto::Laje { .. })
+            | (Contexto::Movel(_), ReferenciaObjeto::Cobertura { .. })
+            | (Contexto::Movel(_), ReferenciaObjeto::Escada { .. }) => true,
         }
     }
 
@@ -176,8 +182,11 @@ impl Selecao {
                 self.itens.clear();
             }
         }
-        let item = self.item_do_clique(alvo);
-        self.combinar([item], modo);
+        if let Some(item) = self.item_do_clique(alvo) {
+            self.combinar([item], modo);
+        } else if modo == ModoSelecao::Substituir {
+            self.itens.clear();
+        }
     }
 
     /// Duplo clique: numa chapa, entra no móvel e seleciona a chapa; numa decoração,
@@ -204,7 +213,10 @@ impl Selecao {
                 self.itens.clear();
                 self.itens.insert(Item::Movel(movel));
             }
-            None => {
+            Some(ReferenciaObjeto::Laje { .. })
+            | Some(ReferenciaObjeto::Cobertura { .. })
+            | Some(ReferenciaObjeto::Escada { .. })
+            | None => {
                 self.contexto = Contexto::Raiz;
                 self.itens.clear();
             }

@@ -1529,6 +1529,12 @@ impl Sessao {
                     | ReferenciaObjeto::Ferragem { .. }
                     | ReferenciaObjeto::FerragemDesenhada { .. },
                     Contexto::Movel(_),
+                )
+                | (
+                    ReferenciaObjeto::Laje { .. }
+                    | ReferenciaObjeto::Cobertura { .. }
+                    | ReferenciaObjeto::Escada { .. },
+                    _,
                 ) => {}
             }
         }

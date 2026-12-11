@@ -1,0 +1,487 @@
+//! Malhas 3D dos objetos de obra: laje, cobertura (águas planas + platibanda) e escada/rampa.
+
+use modelo::{
+    CaminhoDaEscada, Cobertura, Escada, PontoPlanta, Projeto, TipoDeEscada, Transformacao,
+};
+
+use crate::cena::{Aparencia, CenaVista, MalhaMundo, PapelIa, ReferenciaObjeto, TipoIa};
+use crate::matematica::V3;
+
+const COR_LAJE: [u8; 4] = [185, 185, 180, 255];
+const COR_COBERTURA: [u8; 4] = [155, 86, 62, 255];
+const COR_PLATIBANDA: [u8; 4] = [212, 208, 200, 255];
+const COR_ESCADA: [u8; 4] = [196, 188, 174, 255];
+const ESPESSURA_TELHADO_MM: f64 = 120.0;
+const ESPESSURA_PLATIBANDA_MM: f64 = 150.0;
+
+/// Acrescenta todas as lajes, coberturas e escadas do projeto à cena 3D.
+pub(crate) fn acrescentar_objetos_de_obra(cena: &mut CenaVista, projeto: &Projeto) {
+    let ap_laje = cena.adicionar_aparencia(Aparencia::opaca(
+        "Concreto (laje)",
+        [185, 185, 180],
+        0.85,
+        0.0,
+    ));
+    let ap_cobertura =
+        cena.adicionar_aparencia(Aparencia::opaca("Cobertura", [155, 86, 62], 0.78, 0.0));
+    let ap_platibanda =
+        cena.adicionar_aparencia(Aparencia::opaca("Platibanda", [212, 208, 200], 0.82, 0.0));
+    let ap_escada =
+        cena.adicionar_aparencia(Aparencia::opaca("Escada", [196, 188, 174], 0.80, 0.0));
+
+    for (id, laje) in projeto.lajes().iter() {
+        let Some(nivel) = projeto.obter(laje.nivel) else {
+            continue;
+        };
+        let z_topo = nivel.elevacao + laje.topo;
+        let z_base = z_topo - laje.espessura;
+        let malha =
+            extrudir_poligono(&laje.contorno, z_base, z_topo, COR_LAJE).com_aparencia(ap_laje);
+        if malha.triangulos.is_empty() {
+            continue;
+        }
+        let oid = cena.adicionar(ReferenciaObjeto::Laje { laje: id }, "Laje".into(), malha);
+        cena.definir_papel(
+            oid,
+            PapelIa {
+                grupo: "Laje".into(),
+                tipo: TipoIa::Ambiente,
+            },
+        );
+    }
+
+    for (id, cob) in projeto.coberturas().iter() {
+        let Some(nivel) = projeto.obter(cob.nivel) else {
+            continue;
+        };
+        let z_base = nivel.elevacao + nivel.pe_direito;
+        let malha = malha_da_cobertura(cob, z_base, ap_cobertura, ap_platibanda);
+        if malha.triangulos.is_empty() {
+            continue;
+        }
+        let oid = cena.adicionar(
+            ReferenciaObjeto::Cobertura { cobertura: id },
+            "Cobertura".into(),
+            malha,
+        );
+        cena.definir_papel(
+            oid,
+            PapelIa {
+                grupo: "Cobertura".into(),
+                tipo: TipoIa::Ambiente,
+            },
+        );
+    }
+
+    for (id, esc) in projeto.escadas().iter() {
+        let (Some(n_saida), Some(n_chegada)) = (
+            projeto.obter(esc.nivel_saida),
+            projeto.obter(esc.nivel_chegada),
+        ) else {
+            continue;
+        };
+        let malha =
+            malha_da_escada(esc, n_saida.elevacao, n_chegada.elevacao).com_aparencia(ap_escada);
+        if malha.triangulos.is_empty() {
+            continue;
+        }
+        let nome = match esc.tipo {
+            TipoDeEscada::Escada => "Escada",
+            TipoDeEscada::Rampa => "Rampa",
+        };
+        let oid = cena.adicionar(ReferenciaObjeto::Escada { escada: id }, nome.into(), malha);
+        cena.definir_papel(
+            oid,
+            PapelIa {
+                grupo: nome.into(),
+                tipo: TipoIa::Ambiente,
+            },
+        );
+    }
+}
+
+/// Gera a malha 3D de uma cobertura: cada água é uma placa inclinada (ou plana quando `caimento`
+/// é `None`) apoiada na sua `aresta_baixa`, mais a platibanda no contorno quando presente.
+fn malha_da_cobertura(
+    cob: &Cobertura,
+    z_base: f64,
+    ap_cob: crate::cena::IdAparencia,
+    ap_plat: crate::cena::IdAparencia,
+) -> MalhaMundo {
+    let mut sopa: Vec<([V3; 3], [u8; 4])> = Vec::new();
+    let n = cob.contorno.len();
+    if n < 3 {
+        return MalhaMundo::de_sopa(sopa);
+    }
+
+    // Triangula o contorno uma vez em 2D; se houver águas, cada água gera sua superfície inclinada
+    // (ou plana se `caimento` for `None`). Se `aguas` estiver vazia, gera uma placa plana.
+    let tris_2d = triangular_poligono(&cob.contorno);
+    if cob.aguas.is_empty() {
+        let m = extrudir_poligono(
+            &cob.contorno,
+            z_base,
+            z_base + ESPESSURA_TELHADO_MM,
+            COR_COBERTURA,
+        );
+        return m.com_aparencia(ap_cob);
+    }
+
+    // Para cada água, eleva os vértices segundo a distância perpendicular à `aresta_baixa`
+    // (limitada à metade da profundidade quando há múltiplas águas opostas).
+    let fator_div = if cob.aguas.len() >= 2 { 0.5 } else { 1.0 };
+    let centro_x = cob.contorno.iter().map(|p| p.x).sum::<f64>() / (n as f64);
+    let centro_y = cob.contorno.iter().map(|p| p.y).sum::<f64>() / (n as f64);
+
+    for agua in &cob.aguas {
+        let (ia, ib) = agua.aresta_baixa;
+        if ia >= n || ib >= n {
+            continue;
+        }
+        let pa = cob.contorno[ia];
+        let pb = cob.contorno[ib];
+        let dx = pb.x - pa.x;
+        let dy = pb.y - pa.y;
+        let comp = dx.hypot(dy);
+        if comp <= 1e-6 {
+            continue;
+        }
+        // Normal apontando para o interior (direção do centroide).
+        let mut nx = -dy / comp;
+        let mut ny = dx / comp;
+        if (centro_x - pa.x) * nx + (centro_y - pa.y) * ny < 0.0 {
+            nx = -nx;
+            ny = -ny;
+        }
+        let incl = agua.caimento.unwrap_or(0.0) / 100.0;
+        let d_max = cob
+            .contorno
+            .iter()
+            .map(|p| ((p.x - pa.x) * nx + (p.y - pa.y) * ny).max(0.0))
+            .fold(0.0_f64, f64::max)
+            * fator_div;
+
+        let z_de = |p: PontoPlanta| -> f64 {
+            let d = ((p.x - pa.x) * nx + (p.y - pa.y) * ny).clamp(0.0, d_max);
+            z_base + d * incl
+        };
+
+        // Se houver múltiplas águas, gera um triângulo/trapézio por aresta baixa subindo até
+        // a linha de cumeeira (ponto médio projetado), para não sobrepor águas inteiras.
+        if cob.aguas.len() == 1 {
+            for &(i0, i1, i2) in &tris_2d {
+                let p0 = cob.contorno[i0];
+                let p1 = cob.contorno[i1];
+                let p2 = cob.contorno[i2];
+                let t0 = v3(p0.x, p0.y, z_de(p0) + ESPESSURA_TELHADO_MM);
+                let t1 = v3(p1.x, p1.y, z_de(p1) + ESPESSURA_TELHADO_MM);
+                let t2 = v3(p2.x, p2.y, z_de(p2) + ESPESSURA_TELHADO_MM);
+                let b0 = v3(p0.x, p0.y, z_de(p0));
+                let b1 = v3(p1.x, p1.y, z_de(p1));
+                let b2 = v3(p2.x, p2.y, z_de(p2));
+                sopa.push(([t0, t1, t2], COR_COBERTURA));
+                sopa.push(([b0, b2, b1], COR_COBERTURA));
+            }
+        } else {
+            let z_cume = z_base + d_max * incl;
+            let cume_a = v3(pa.x + nx * d_max, pa.y + ny * d_max, z_cume);
+            let cume_b = v3(pb.x + nx * d_max, pb.y + ny * d_max, z_cume);
+            let beira_a = v3(
+                pa.x - nx * cob.beiral,
+                pa.y - ny * cob.beiral,
+                z_base - cob.beiral * incl,
+            );
+            let beira_b = v3(
+                pb.x - nx * cob.beiral,
+                pb.y - ny * cob.beiral,
+                z_base - cob.beiral * incl,
+            );
+            let dz = v3(0.0, 0.0, ESPESSURA_TELHADO_MM);
+            // Face superior e inferior da água.
+            sopa.push((
+                [somar(beira_a, dz), somar(beira_b, dz), somar(cume_b, dz)],
+                COR_COBERTURA,
+            ));
+            sopa.push((
+                [somar(beira_a, dz), somar(cume_b, dz), somar(cume_a, dz)],
+                COR_COBERTURA,
+            ));
+            sopa.push(([beira_a, cume_b, beira_b], COR_COBERTURA));
+            sopa.push(([beira_a, cume_a, cume_b], COR_COBERTURA));
+        }
+    }
+
+    let n_tris_cob = sopa.len();
+
+    // Platibanda ao longo de cada aresta do contorno.
+    if let Some(h_plat) = cob.platibanda {
+        for i in 0..n {
+            let a = cob.contorno[i];
+            let b = cob.contorno[(i + 1) % n];
+            let dx = b.x - a.x;
+            let dy = b.y - a.y;
+            let comp = dx.hypot(dy);
+            if comp <= 1e-6 {
+                continue;
+            }
+            let ang = dy.atan2(dx);
+            let t =
+                Transformacao::translacao(a.x, a.y, z_base).compor(&Transformacao::rotacao_z(ang));
+            let caixa = MalhaMundo::caixa_orientada(
+                &t,
+                comp,
+                ESPESSURA_PLATIBANDA_MM,
+                h_plat,
+                COR_PLATIBANDA,
+            );
+            for ti in 0..caixa.triangulos.len() {
+                sopa.push((caixa.vertices_do_triangulo(ti), COR_PLATIBANDA));
+            }
+        }
+    }
+
+    let mut malha = MalhaMundo::de_sopa(sopa).com_aparencia(ap_cob);
+    for ap in malha.aparencias.iter_mut().skip(n_tris_cob) {
+        *ap = ap_plat;
+    }
+    malha
+}
+
+/// Gera a malha 3D de uma escada (degraus ao longo dos trechos) ou rampa inclinada.
+fn malha_da_escada(esc: &Escada, z_saida: f64, z_chegada: f64) -> MalhaMundo {
+    let desnivel = z_chegada - z_saida;
+    if desnivel <= 1e-6 {
+        return MalhaMundo::de_sopa(Vec::new());
+    }
+    let trechos = trechos_do_caminho(&esc.caminho);
+    let comp_total: f64 = trechos
+        .iter()
+        .map(|(a, b)| (b.x - a.x).hypot(b.y - a.y))
+        .sum();
+    if comp_total <= 1e-6 {
+        return MalhaMundo::de_sopa(Vec::new());
+    }
+
+    let mut sopa: Vec<([V3; 3], [u8; 4])> = Vec::new();
+    match esc.tipo {
+        TipoDeEscada::Escada => {
+            let degraus = esc.degraus.max(2) as usize;
+            let espelho = desnivel / (degraus as f64);
+            let passo = comp_total / (degraus as f64);
+            for k in 0..degraus {
+                let d0 = (k as f64) * passo;
+                let d1 = ((k + 1) as f64) * passo;
+                let Some((p0, ang)) = ponto_no_caminho(&trechos, d0) else {
+                    continue;
+                };
+                let z_topo = z_saida + ((k + 1) as f64) * espelho;
+                let altura = (z_topo - z_saida).max(espelho);
+                let t = Transformacao::translacao(p0.x, p0.y, z_saida)
+                    .compor(&Transformacao::rotacao_z(ang))
+                    .compor(&Transformacao::translacao(0.0, -esc.largura / 2.0, 0.0));
+                let caixa = MalhaMundo::caixa_orientada(
+                    &t,
+                    (d1 - d0).max(1.0),
+                    esc.largura,
+                    altura,
+                    COR_ESCADA,
+                );
+                for ti in 0..caixa.triangulos.len() {
+                    sopa.push((caixa.vertices_do_triangulo(ti), COR_ESCADA));
+                }
+            }
+        }
+        TipoDeEscada::Rampa => {
+            let espessura = 150.0;
+            let mut acumulado = 0.0;
+            for (a, b) in &trechos {
+                let dx = b.x - a.x;
+                let dy = b.y - a.y;
+                let comp = dx.hypot(dy);
+                if comp <= 1e-6 {
+                    continue;
+                }
+                let nx = -dy / comp * (esc.largura / 2.0);
+                let ny = dx / comp * (esc.largura / 2.0);
+                let z0 = z_saida + desnivel * (acumulado / comp_total);
+                let z1 = z_saida + desnivel * ((acumulado + comp) / comp_total);
+                acumulado += comp;
+
+                let a_esq = v3(a.x + nx, a.y + ny, z0);
+                let a_dir = v3(a.x - nx, a.y - ny, z0);
+                let b_esq = v3(b.x + nx, b.y + ny, z1);
+                let b_dir = v3(b.x - nx, b.y - ny, z1);
+                let dz = v3(0.0, 0.0, -espessura);
+                // Face superior e inferior da rampa.
+                sopa.push(([a_esq, a_dir, b_dir], COR_ESCADA));
+                sopa.push(([a_esq, b_dir, b_esq], COR_ESCADA));
+                sopa.push((
+                    [somar(a_esq, dz), somar(b_dir, dz), somar(a_dir, dz)],
+                    COR_ESCADA,
+                ));
+                sopa.push((
+                    [somar(a_esq, dz), somar(b_esq, dz), somar(b_dir, dz)],
+                    COR_ESCADA,
+                ));
+            }
+        }
+    }
+    MalhaMundo::de_sopa(sopa)
+}
+
+fn trechos_do_caminho(caminho: &CaminhoDaEscada) -> Vec<(PontoPlanta, PontoPlanta)> {
+    match *caminho {
+        CaminhoDaEscada::Reta { inicio, fim } => vec![(inicio, fim)],
+        CaminhoDaEscada::EmL {
+            inicio, canto, fim, ..
+        } => vec![(inicio, canto), (canto, fim)],
+        CaminhoDaEscada::EmU {
+            inicio,
+            canto1,
+            canto2,
+            fim,
+            ..
+        } => vec![(inicio, canto1), (canto1, canto2), (canto2, fim)],
+    }
+}
+
+fn ponto_no_caminho(
+    trechos: &[(PontoPlanta, PontoPlanta)],
+    dist: f64,
+) -> Option<(PontoPlanta, f64)> {
+    let mut restante = dist;
+    for &(a, b) in trechos {
+        let dx = b.x - a.x;
+        let dy = b.y - a.y;
+        let comp = dx.hypot(dy);
+        if comp <= 1e-6 {
+            continue;
+        }
+        if restante <= comp + 1e-6 {
+            let t = (restante / comp).clamp(0.0, 1.0);
+            return Some((PontoPlanta::novo(a.x + dx * t, a.y + dy * t), dy.atan2(dx)));
+        }
+        restante -= comp;
+    }
+    trechos
+        .last()
+        .map(|&(a, b)| (b, (b.y - a.y).atan2(b.x - a.x)))
+}
+
+/// Extrude um polígono 2D simples de `z0` até `z1` usando triangulação por orelhas (ear clipping).
+pub(crate) fn extrudir_poligono(
+    contorno: &[PontoPlanta],
+    z0: f64,
+    z1: f64,
+    cor: [u8; 4],
+) -> MalhaMundo {
+    let n = contorno.len();
+    if n < 3 || (z1 - z0).abs() <= 1e-6 {
+        return MalhaMundo::de_sopa(Vec::new());
+    }
+    let (zb, zt) = if z0 < z1 { (z0, z1) } else { (z1, z0) };
+    let tris = triangular_poligono(contorno);
+    let mut sopa = Vec::with_capacity(tris.len() * 2 + n * 2);
+
+    for &(i0, i1, i2) in &tris {
+        let (p0, p1, p2) = (contorno[i0], contorno[i1], contorno[i2]);
+        // Topo (CCW visto de cima).
+        sopa.push((
+            [v3(p0.x, p0.y, zt), v3(p1.x, p1.y, zt), v3(p2.x, p2.y, zt)],
+            cor,
+        ));
+        // Base (invertido).
+        sopa.push((
+            [v3(p0.x, p0.y, zb), v3(p2.x, p2.y, zb), v3(p1.x, p1.y, zb)],
+            cor,
+        ));
+    }
+
+    // Laterais.
+    for i in 0..n {
+        let a = contorno[i];
+        let b = contorno[(i + 1) % n];
+        let a0 = v3(a.x, a.y, zb);
+        let b0 = v3(b.x, b.y, zb);
+        let a1 = v3(a.x, a.y, zt);
+        let b1 = v3(b.x, b.y, zt);
+        sopa.push(([a0, b0, b1], cor));
+        sopa.push(([a0, b1, a1], cor));
+    }
+
+    MalhaMundo::de_sopa(sopa)
+}
+
+/// Triangula um polígono simples 2D em índices `(i0, i1, i2)` orientados no sentido anti-horário.
+fn triangular_poligono(pts: &[PontoPlanta]) -> Vec<(usize, usize, usize)> {
+    let n = pts.len();
+    if n < 3 {
+        return Vec::new();
+    }
+    // Área com sinal para garantir orientação CCW.
+    let mut area2 = 0.0;
+    for i in 0..n {
+        let a = pts[i];
+        let b = pts[(i + 1) % n];
+        area2 += a.x * b.y - b.x * a.y;
+    }
+    let mut indices: Vec<usize> = if area2 >= 0.0 {
+        (0..n).collect()
+    } else {
+        (0..n).rev().collect()
+    };
+
+    let mut tris = Vec::with_capacity(n - 2);
+    let mut guarda = n * n;
+    while indices.len() > 3 && guarda > 0 {
+        guarda -= 1;
+        let m = indices.len();
+        let mut cortou = false;
+        for i in 0..m {
+            let prev = indices[(i + m - 1) % m];
+            let curr = indices[i];
+            let next = indices[(i + 1) % m];
+            let (a, b, c) = (pts[prev], pts[curr], pts[next]);
+            if cruz2(a, b, c) <= 1e-9 {
+                continue;
+            }
+            let algum_dentro = indices.iter().any(|&k| {
+                k != prev && k != curr && k != next && ponto_no_triangulo(pts[k], a, b, c)
+            });
+            if !algum_dentro {
+                tris.push((prev, curr, next));
+                indices.remove(i);
+                cortou = true;
+                break;
+            }
+        }
+        if !cortou {
+            break;
+        }
+    }
+    if indices.len() == 3 {
+        tris.push((indices[0], indices[1], indices[2]));
+    }
+    tris
+}
+
+fn cruz2(a: PontoPlanta, b: PontoPlanta, c: PontoPlanta) -> f64 {
+    (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x)
+}
+
+fn ponto_no_triangulo(p: PontoPlanta, a: PontoPlanta, b: PontoPlanta, c: PontoPlanta) -> bool {
+    let c1 = cruz2(a, b, p);
+    let c2 = cruz2(b, c, p);
+    let c3 = cruz2(c, a, p);
+    c1 >= -1e-9 && c2 >= -1e-9 && c3 >= -1e-9
+}
+
+#[inline]
+fn v3(x: f64, y: f64, z: f64) -> V3 {
+    [x, y, z]
+}
+
+#[inline]
+fn somar(a: V3, b: V3) -> V3 {
+    [a[0] + b[0], a[1] + b[1], a[2] + b[2]]
+}

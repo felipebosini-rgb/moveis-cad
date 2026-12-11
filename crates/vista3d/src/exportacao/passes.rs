@@ -142,6 +142,9 @@ pub fn tipo_do_objeto(objeto: &ObjetoVista) -> TipoIa {
             | ReferenciaObjeto::Ferragem { .. }
             | ReferenciaObjeto::FerragemDesenhada { .. } => TipoIa::Chapa,
             ReferenciaObjeto::Decoracao { .. } => TipoIa::Decoracao,
+            ReferenciaObjeto::Laje { .. }
+            | ReferenciaObjeto::Cobertura { .. }
+            | ReferenciaObjeto::Escada { .. } => TipoIa::Ambiente,
         },
     }
 }
@@ -171,7 +174,10 @@ pub fn chave_do_grupo(objeto: &ObjetoVista) -> ChaveDoGrupo {
             | ReferenciaObjeto::Ferragem { movel, .. }
             | ReferenciaObjeto::FerragemDesenhada { movel, .. },
         ) => ChaveDoGrupo::Movel(*movel),
-        (None, ReferenciaObjeto::Decoracao { .. }) => ChaveDoGrupo::Objeto(objeto.id),
+        (None, ReferenciaObjeto::Decoracao { .. })
+        | (None, ReferenciaObjeto::Laje { .. })
+        | (None, ReferenciaObjeto::Cobertura { .. })
+        | (None, ReferenciaObjeto::Escada { .. }) => ChaveDoGrupo::Objeto(objeto.id),
     }
 }
 

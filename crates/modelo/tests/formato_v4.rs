@@ -120,12 +120,14 @@ fn registro_v4_de_edicao_abre_aplica_e_desfaz() {
 #[test]
 fn versao_diferente_e_recusada() {
     let mut v = projeto_v4_para_v16(serde_json::from_str(&ler("projeto-v4.json")).unwrap());
-    v["meta"]["versao_formato"] = serde_json::json!(17);
+    v["meta"]["versao_formato"] = serde_json::json!(modelo::VERSAO_FORMATO + 1);
     let erro = serde_json::from_value::<Projeto>(v)
         .unwrap_err()
         .to_string();
-    assert!(
-        erro.starts_with("versão do formato 17 diferente da que este programa abre (16)"),
-        "{erro}"
+    let esperado = format!(
+        "versão do formato {} diferente da que este programa abre ({})",
+        modelo::VERSAO_FORMATO + 1,
+        modelo::VERSAO_FORMATO
     );
+    assert!(erro.starts_with(&esperado), "{erro}");
 }

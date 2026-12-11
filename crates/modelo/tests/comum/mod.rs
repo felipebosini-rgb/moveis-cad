@@ -72,9 +72,9 @@ pub fn projeto_v6_para_v7(mut v: serde_json::Value) -> serde_json::Value {
 pub fn projeto_v7_para_v16(mut v: serde_json::Value) -> serde_json::Value {
     assert_eq!(v["meta"]["versao_formato"], 7, "não é um projeto v7");
     v["meta"]["versao_formato"] = serde_json::json!(8);
-    projeto_v15_para_v16(projeto_v14_para_v15(projeto_v13_para_v14(
-        projeto_v12_para_v13(projeto_v11_para_v12(projeto_v10_para_v11(
-            projeto_v9_para_v10(projeto_v8_para_v9(v)),
+    projeto_v16_para_v17(projeto_v15_para_v16(projeto_v14_para_v15(
+        projeto_v13_para_v14(projeto_v12_para_v13(projeto_v11_para_v12(
+            projeto_v10_para_v11(projeto_v9_para_v10(projeto_v8_para_v9(v))),
         ))),
     )))
 }
@@ -152,6 +152,20 @@ pub fn projeto_v14_para_v15(mut v: serde_json::Value) -> serde_json::Value {
 pub fn projeto_v15_para_v16(mut v: serde_json::Value) -> serde_json::Value {
     assert_eq!(v["meta"]["versao_formato"], 15, "não é um projeto v15");
     v["meta"]["versao_formato"] = serde_json::json!(16);
+    v
+}
+
+/// 16 → 17 sobre o JSON de um projeto: tabelas `lajes`, `coberturas`, `escadas` vazias e versão 17.
+pub fn projeto_v16_para_v17(mut v: serde_json::Value) -> serde_json::Value {
+    assert_eq!(v["meta"]["versao_formato"], 16, "não é um projeto v16");
+    if let Some(obj) = v.as_object_mut() {
+        obj.entry("lajes").or_insert_with(|| serde_json::json!({}));
+        obj.entry("coberturas")
+            .or_insert_with(|| serde_json::json!({}));
+        obj.entry("escadas")
+            .or_insert_with(|| serde_json::json!({}));
+    }
+    v["meta"]["versao_formato"] = serde_json::json!(17);
     v
 }
 
@@ -325,7 +339,7 @@ pub fn registro_v14_para_v15(v: serde_json::Value) -> serde_json::Value {
 
 /// 15 → 16 sobre o JSON de um registro: só a versão de `meta` muda.
 pub fn registro_v15_para_v16(v: serde_json::Value) -> serde_json::Value {
-    registro_subir_versao(v, 15)
+    registro_subir_versao(registro_subir_versao(v, 15), 16)
 }
 
 /// A cadeia 6 → 7 → 8 → 9 → 10 sobre o JSON de um registro.

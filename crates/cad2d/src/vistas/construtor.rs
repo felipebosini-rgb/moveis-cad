@@ -28,6 +28,8 @@ pub mod camadas {
     pub const EIXO: &str = "AX-EIXO";
     pub const PISO: &str = "AX-PISO";
     pub const LAJE: &str = "AX-LAJE";
+    pub const COBERTURA: &str = "AX-COBERTURA";
+    pub const ESCADA: &str = "AX-ESCADA";
 }
 
 /// Nome do estilo de cota das vistas.
@@ -50,7 +52,7 @@ pub(crate) struct Construtor<'a> {
 }
 
 /// Camada: nome, cor ACI, tipo de linha e espessura em centésimos de mm.
-pub(crate) const CAMADAS: [(&str, i32, &str, i32); 14] = [
+pub(crate) const CAMADAS: [(&str, i32, &str, i32); 16] = [
     (camadas::PAREDE, 7, "Continuous", 50),
     (camadas::PAREDE_DEMOLIR, 2, TRACEJADO, 50),
     (camadas::PAREDE_CONSTRUIR, 1, "Continuous", 50),
@@ -65,6 +67,8 @@ pub(crate) const CAMADAS: [(&str, i32, &str, i32); 14] = [
     (camadas::EIXO, 1, EIXO_TL, 13),
     (camadas::PISO, 7, "Continuous", 70),
     (camadas::LAJE, 8, TRACEJADO, 25),
+    (camadas::COBERTURA, 6, "Continuous", 35),
+    (camadas::ESCADA, 7, "Continuous", 25),
 ];
 
 impl<'a> Construtor<'a> {
@@ -311,6 +315,7 @@ impl<'a> Construtor<'a> {
                 angulo,
                 espacamento,
             } => h.definir_usuario(angulo, espacamento, false),
+            Padrao::Concreto { espacamento } => h.definir_usuario(45.0, espacamento, true),
         }
         for pts in poligonos {
             if pts.len() < 3 || !pts.iter().all(|&p| super::geo::finito(p)) {
@@ -380,6 +385,7 @@ impl<'a> Construtor<'a> {
 pub(crate) enum Padrao {
     Solido,
     Diagonal { angulo: f64, espacamento: f64 },
+    Concreto { espacamento: f64 },
 }
 
 /// O estilo de cota das vistas: o padrão do programa em mm de papel (setas e texto de 2,5 mm),

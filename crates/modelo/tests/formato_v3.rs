@@ -108,14 +108,16 @@ fn registro_v3_por_diferenca_abre_e_e_igual_ao_esperado() {
 fn versao_diferente_e_recusada() {
     let mut v: serde_json::Value =
         projeto_v3_para_v16(serde_json::from_str(&ler("projeto-v3.json")).unwrap());
-    v["meta"]["versao_formato"] = serde_json::json!(17);
+    v["meta"]["versao_formato"] = serde_json::json!(modelo::VERSAO_FORMATO + 1);
     let erro = serde_json::from_value::<Projeto>(v)
         .unwrap_err()
         .to_string();
-    assert!(
-        erro.starts_with("versão do formato 17 diferente da que este programa abre (16)"),
-        "{erro}"
+    let esperado = format!(
+        "versão do formato {} diferente da que este programa abre ({})",
+        modelo::VERSAO_FORMATO + 1,
+        modelo::VERSAO_FORMATO
     );
+    assert!(erro.starts_with(&esperado), "{erro}");
     // O JSON da versão 3, sem a conversão do pacote `arquivo`, é recusado pelo modelo.
     let v3: serde_json::Value = serde_json::from_str(&ler("projeto-v3.json")).unwrap();
     assert!(

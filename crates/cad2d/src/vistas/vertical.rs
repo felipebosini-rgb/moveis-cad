@@ -547,7 +547,12 @@ pub fn gerar_corte(
             _ => pecas.push(f),
         }
     }
-    let topo = desenhadas.iter().map(|g| g.altura).fold(pe, f64::max);
+    let z_obra =
+        super::obra::desenhar_obra_no_corte(&mut c, projeto, a, b, h, intervalo_no_poligono);
+    let topo = desenhadas
+        .iter()
+        .map(|g| g.altura)
+        .fold(pe.max(z_obra), f64::max);
     let cotas = super::cotagem::cotas_do_corte(&mut c, base, comp, topo, &pecas);
     Vista {
         documento: c.doc,

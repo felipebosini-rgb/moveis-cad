@@ -39,13 +39,14 @@
 use super::*;
 use crate::realista::indireta::gpu::{
     AcumuladorGpu, BvhNaGpu, CaminhoGpu, ConfigGpu, ErroDeEnvio, FontesNaGpu, GBufferGpu,
-    LimitesDeEnvio, Primario,
+    LeituraContadoresObjeto, LimitesDeEnvio, Primario,
 };
 use crate::realista::indireta::{
     FontesDeLuz, LARGURA_DO_CEU, OpcoesBvh, OpcoesCaminho, ReconstrutorDaBvh,
 };
 use crate::realista::opcoes::ResolucaoDaIndireta;
 use crate::simplificacao::NiveisDaCena;
+use std::collections::BTreeSet;
 
 pub use crate::realista::indireta::orcamento::{
     AMOSTRAS_DA_MISTURA, DiagnosticoDaIndireta, ORCAMENTO_DA_PAREDE_MS, ORCAMENTO_MS,
@@ -357,6 +358,14 @@ pub(in crate::realista) struct RecursosIndireta {
     cena_da_bvh: Option<Arc<CenaVista>>,
     /// Conta as cenas já vistas (entra na chave do quadro).
     versao_da_cena: u64,
+    /// Objetos deixados de fora da BVH nesta sessão de render (fusível do render, Q7).
+    objetos_excluidos: Arc<BTreeSet<u32>>,
+    /// Versão do conjunto de objetos excluídos (força reconstrução da BVH quando muda).
+    versao_excluidos: u64,
+    /// Versão dos excluídos com que a BVH atual foi pedida.
+    versao_excluidos_da_bvh: u64,
+    /// Leituras assíncronas prontas dos contadores por objeto, aguardando coleta pelo editor/app.
+    leituras_fusivel: Vec<LeituraContadoresObjeto>,
     com_niveis: bool,
     pub niveis: Option<Arc<NiveisDaCena>>,
     bvh: Option<BvhNaGpu>,
@@ -505,6 +514,10 @@ impl Default for RecursosIndireta {
             caminho: None,
             cena_da_bvh: None,
             versao_da_cena: 0,
+            objetos_excluidos: Arc::new(BTreeSet::new()),
+            versao_excluidos: 0,
+            versao_excluidos_da_bvh: 0,
+            leituras_fusivel: Vec::new(),
             com_niveis: false,
             niveis: None,
             bvh: None,
@@ -1012,6 +1025,42 @@ impl RenderRealista {
             .ok()
     }
 
+    /// Define os `ObjetoVista::id` que devem ficar de fora da BVH nesta sessão de render
+    /// (fusível do render, sem alterar o projeto). Se mudou, reconstrói a BVH e recomeça a acumulação.
+    pub fn definir_objetos_excluidos_indireta(&mut self, excluidos: BTreeSet<u32>) {
+        if *self.indireta.objetos_excluidos == excluidos {
+            return;
+        }
+        self.indireta.objetos_excluidos = Arc::new(excluidos);
+        self.indireta.versao_excluidos = self.indireta.versao_excluidos.wrapping_add(1);
+        self.indireta.versao_da_cena = self.indireta.versao_da_cena.wrapping_add(1);
+        self.indireta.chave = None;
+        self.indireta.leituras_fusivel.clear();
+    }
+
+    /// Os `ObjetoVista::id` atualmente excluídos da BVH pelo fusível do render.
+    pub fn objetos_excluidos_indireta(&self) -> &BTreeSet<u32> {
+        &self.indireta.objetos_excluidos
+    }
+
+    /// Retira as leituras assíncronas dos contadores por objeto que já ficaram prontas.
+    pub fn coletar_leituras_fusivel_indireta(&mut self) -> Vec<LeituraContadoresObjeto> {
+        if let Some(acc) = self.indireta.acc.as_mut()
+            && let Some(leitura) = acc.coletar_leitura_assincrona()
+        {
+            self.indireta.leituras_fusivel.push(leitura);
+        }
+        std::mem::take(&mut self.indireta.leituras_fusivel)
+    }
+
+    /// Total de amostras inválidas conhecido na última leitura assíncrona (soma do vetor por objeto).
+    pub fn total_invalidas_indireta(&self) -> u32 {
+        self.indireta
+            .acc
+            .as_ref()
+            .map_or(0, AcumuladorGpu::total_invalidas)
+    }
+
     /// Quantas vezes a vista refez a composição da luz indireta (compor, vidro e tom). Um quadro
     /// parado que não ganha amostra completa nova reaproveita a imagem e não conta (P3). Para os
     /// testes e a bancada.
@@ -1041,9 +1090,11 @@ impl RenderRealista {
         let mesma_cena = r
             .cena_da_bvh
             .as_ref()
-            .is_some_and(|guardada| Arc::ptr_eq(guardada, &cena));
+            .is_some_and(|guardada| Arc::ptr_eq(guardada, &cena))
+            && r.versao_excluidos_da_bvh == r.versao_excluidos;
         if !mesma_cena {
             r.cena_da_bvh = Some(cena.clone());
+            r.versao_excluidos_da_bvh = r.versao_excluidos;
             r.versao_da_cena += 1;
             r.com_niveis = false;
             r.bvh = None;
@@ -1051,8 +1102,13 @@ impl RenderRealista {
             r.envio_da_bvh = None;
             r.chave = None;
             r.fase = FaseDaBvh::Montando;
-            r.reconstrutor()
-                .pedir(cena.clone(), None, OpcoesBvh::default());
+            let excluidos = Arc::clone(&r.objetos_excluidos);
+            r.reconstrutor().pedir_com_excluidos(
+                cena.clone(),
+                None,
+                OpcoesBvh::default(),
+                excluidos,
+            );
             return;
         }
         if r.fase != FaseDaBvh::Montando {
@@ -1142,7 +1198,13 @@ impl RenderRealista {
                     SeNaoCouber::RefazerComNiveis => {
                         r.com_niveis = true;
                         let niveis = r.niveis.clone();
-                        r.reconstrutor().pedir(cena, niveis, OpcoesBvh::default());
+                        let excluidos = Arc::clone(&r.objetos_excluidos);
+                        r.reconstrutor().pedir_com_excluidos(
+                            cena,
+                            niveis,
+                            OpcoesBvh::default(),
+                            excluidos,
+                        );
                     }
                     SeNaoCouber::Desistir => {
                         r.fase = FaseDaBvh::Indisponivel(if e.e_falta_de_memoria() {
@@ -1312,9 +1374,15 @@ impl RenderRealista {
                 }
             }
         }
+        if let Some(acc) = r.acc.as_mut()
+            && let Some(leitura) = acc.coletar_leitura_assincrona()
+        {
+            r.leituras_fusivel.push(leitura);
+        }
         if r.acc.is_none() {
             let limites = LimitesDeEnvio::do_dispositivo(&self.device);
-            match AcumuladorGpu::novo(&self.device, aw, ah, limites) {
+            let maior_id = r.bvh.as_ref().map_or(0, |b| b.maior_id_objeto);
+            match AcumuladorGpu::novo_com_objetos(&self.device, aw, ah, maior_id, limites) {
                 Ok(a) => {
                     r.acc = Some(a);
                     r.sem_memoria_para_faixas = false;
@@ -1927,6 +1995,10 @@ impl RenderRealista {
             }
             return;
         }
+        if let Some(leitura) = acc.coletar_leitura_assincrona() {
+            r.leituras_fusivel.push(leitura);
+        }
+        acc.disparar_leitura_assincrona_se_hora(&self.device, &self.queue);
         r.lotes_recentes.registrar(plano.passadas);
         // O estado vale para a imagem que acaba de sair (não um quadro atrasado).
         r.estado = estado_da_acumulacao(r.amostras(), r.maximo, r.mistura_completa());

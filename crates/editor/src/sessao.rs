@@ -85,6 +85,11 @@ pub use aparencia::{AplicacaoDoAcervo, MaterialDaSelecao};
 pub use arremate::{EstadoDoArremate, FOLGA_PADRAO_DO_ARREMATE_MM};
 pub use cabideiro::PainelDoCabideiro;
 pub use decoracao::{ErroDecoracao, LIMITE_DE_POSICAO_MM};
+use fusivel::EstadoFusivelRender;
+pub use fusivel::{
+    LEITURAS_SEGUIDAS_FUSIVEL, LIMIAR_AMOSTRAS_FUSIVEL, LIMIAR_PERCENTUAL_FUSIVEL,
+    SuspeitoDoRender, estourou_limiar_fusivel,
+};
 pub use ifc::ler_ifc;
 pub use importar::PedidoDeImportacao;
 use quarentena::PassoSessao;
@@ -99,6 +104,7 @@ mod ceu;
 mod correr;
 mod decoracao;
 mod elevacao;
+mod fusivel;
 mod gaveteiro;
 mod ifc;
 mod importar;
@@ -424,6 +430,8 @@ pub struct Sessao {
     /// Cache de reimportação por SHA-256 do arquivo original: reaproveita a versão limpa e o
     /// laudo já calculados quando o mesmo arquivo é importado novamente.
     cache_reimportacao: BTreeMap<String, importar::CacheDeReimportacao>,
+    /// Estado transitório do fusível do render (Q7): suspeitos e ignorados nesta sessão.
+    fusivel_render: EstadoFusivelRender,
     /// Luminárias criadas na sessão (ex.: botão "Pôr luminária aqui" de blocos com B14).
     luminarias: Vec<LuminariaDaCena>,
     /// Pilhas paralelas para intercalar ações de luminária e passos do `Historico` do projeto.
@@ -573,6 +581,7 @@ impl Sessao {
             laudos: BTreeMap::new(),
             laudos_pendentes: BTreeMap::new(),
             cache_reimportacao: BTreeMap::new(),
+            fusivel_render: EstadoFusivelRender::default(),
             luminarias: Vec::new(),
             passos_desfazer: Vec::new(),
             passos_refazer: Vec::new(),

@@ -251,6 +251,90 @@ pub fn atualizar_texto(app: &Janela, e: &Estado) {
         )
         .into(),
     );
+    let msg_fusivel = e
+        .projeto
+        .sessao
+        .suspeito_do_render_ativo()
+        .map(|s| s.mensagem_barra_status())
+        .unwrap_or_default();
+    app.set_fusivel_mensagem(msg_fusivel.into());
+}
+
+/// Processa leituras assíncronas prontas do fusível do render e sincroniza a lista de objetos
+/// excluídos da BVH (sem alterar o projeto). Devolve `true` se houve mudança nos suspeitos.
+pub fn atualizar_fusivel(app: &Janela, e: &mut Estado) -> bool {
+    let leituras = match e.render.as_mut() {
+        Some(r) => r.coletar_leituras_fusivel_indireta(),
+        None => Vec::new(),
+    };
+    if leituras.is_empty() {
+        return false;
+    }
+    let cena = e.projeto.sessao.cena();
+    let mut houve_novo = false;
+    for leitura in leituras {
+        let novos = e
+            .projeto
+            .sessao
+            .registrar_leitura_fusivel(&cena, &leitura.contadores);
+        if !novos.is_empty() {
+            houve_novo = true;
+        }
+    }
+    if houve_novo {
+        let excluidos = e.projeto.sessao.ids_vista_excluidos_pelo_fusivel(&cena);
+        if let Some(r) = e.render.as_mut() {
+            r.definir_objetos_excluidos_indireta(excluidos);
+        }
+        atualizar_texto(app, e);
+    }
+    houve_novo
+}
+
+/// Botão "Isolar este bloco" na barra de status: coloca o suspeito ativo em quarentena (`B19`)
+/// via transação de desfazer/refazer.
+pub fn isolar_suspeito(app: &Janela, e: &mut Estado) {
+    let Some(objeto) = e
+        .projeto
+        .sessao
+        .suspeito_do_render_ativo()
+        .map(|s| s.objeto)
+    else {
+        return;
+    };
+    if e.projeto.sessao.isolar_suspeito_do_render(objeto).is_ok() {
+        let cena = e.projeto.sessao.cena();
+        let excluidos = e.projeto.sessao.ids_vista_excluidos_pelo_fusivel(&cena);
+        if let Some(r) = e.render.as_mut() {
+            r.definir_objetos_excluidos_indireta(excluidos);
+        }
+        e.sujo = true;
+        atualizar_texto(app, e);
+        crate::espelhar(app, e);
+        crate::redesenhar(app, e);
+    }
+}
+
+/// Botão "Ignorar" na barra de status: volta a renderizar com o bloco e não o sugere de novo
+/// nesta sessão.
+pub fn ignorar_suspeito(app: &Janela, e: &mut Estado) {
+    let Some(objeto) = e
+        .projeto
+        .sessao
+        .suspeito_do_render_ativo()
+        .map(|s| s.objeto)
+    else {
+        return;
+    };
+    if e.projeto.sessao.ignorar_suspeito_do_render(objeto) {
+        let cena = e.projeto.sessao.cena();
+        let excluidos = e.projeto.sessao.ids_vista_excluidos_pelo_fusivel(&cena);
+        if let Some(r) = e.render.as_mut() {
+            r.definir_objetos_excluidos_indireta(excluidos);
+        }
+        atualizar_texto(app, e);
+        crate::redesenhar(app, e);
+    }
 }
 
 /// O relógio da luz indireta só vale no modo Realista, com a opção ligada e a placa capaz: nos
@@ -270,6 +354,7 @@ pub fn tique(app: &Janela, e: &mut Estado) {
     ) {
         return;
     }
+    let mudou_fusivel = atualizar_fusivel(app, e);
     let pede = e.render.as_ref().is_some_and(|r| r.pede_novo_quadro());
     let agora = Instant::now();
     let parou = e.relogio.tique(agora);
@@ -288,7 +373,7 @@ pub fn tique(app: &Janela, e: &mut Estado) {
             eprintln!("Luz indireta: {texto}");
         }
     }
-    if parou || pede {
+    if parou || pede || mudou_fusivel {
         app.window().request_redraw();
     }
 }

@@ -72,11 +72,14 @@ pub enum Codigo {
     B17,
     /// Arquivo que não abre (erro de leitura, formato inválido ou limite excedido).
     B18,
+    /// Erro no render (amostras inválidas ou brilho anômalo detectados pelo fusível do render;
+    /// não é achado do exame estático).
+    B19,
 }
 
 impl Codigo {
     /// Todos os códigos em ordem canônica.
-    pub const TODOS: [Codigo; 21] = [
+    pub const TODOS: [Codigo; 22] = [
         Codigo::B01,
         Codigo::B02,
         Codigo::B02i,
@@ -98,6 +101,7 @@ impl Codigo {
         Codigo::B16,
         Codigo::B17,
         Codigo::B18,
+        Codigo::B19,
     ];
 
     /// Rótulo curto do código (ex.: `"B01"`, `"B02i"`).
@@ -124,6 +128,7 @@ impl Codigo {
             Codigo::B16 => "B16",
             Codigo::B17 => "B17",
             Codigo::B18 => "B18",
+            Codigo::B19 => "B19",
         }
     }
 }

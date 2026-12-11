@@ -281,5 +281,14 @@ pub fn textos(achado: &Achado) -> TextosDoAchado {
                         .to_owned(),
             }
         }
+        Codigo::B19 => TextosDoAchado {
+            o_que_e: "Este bloco causou erro de luz ou brilho anômalo durante o render.".to_owned(),
+            o_que_acontece:
+                "No render isso pode estourar a luz, criar manchas ou escurecer a imagem final."
+                    .to_owned(),
+            o_que_fazer:
+                "Mantenha o bloco em quarentena, troque por outro arquivo ou exclua do projeto."
+                    .to_owned(),
+        },
     }
 }

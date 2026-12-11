@@ -137,6 +137,8 @@ export component Janela inherits Window {
     // Diagnóstico discreto da acumulação (de onde veio a medida do custo, ms por passada, amostras
     // por segundo); vazio fora da acumulação.
     in property <string> realista-diagnostico: "";
+    // Fusível do render (Q7): mensagem na barra de status quando um bloco causou erro de luz.
+    in property <string> fusivel-mensagem: "";
     // Exportar imagem (Realista): o diálogo de tamanho, o resumo e a faixa de andamento.
     in-out property <bool> imagem-dialogo;
     in-out property <int> imagem-tamanho: 1;
@@ -343,6 +345,9 @@ export component Janela inherits Window {
     callback imagem-confirmar(int, bool, bool);
     callback imagem-parar();
     callback imagem-dispensar();
+    // Fusível do render (Q7): isolar bloco suspeito (B19) ou ignorar nesta sessão.
+    callback fusivel-isolar();
+    callback fusivel-ignorar();
     callback escolher-aba(int);
     callback alternar-divisao();
     callback importar();
@@ -910,6 +915,39 @@ export component Janela inherits Window {
                             clicado => { if (!root.edicao-ativa) { root.alternar-divisao(); } }
                         }
                     }
+                }
+            }
+        }
+
+        // ---- faixa do fusível do render (Q7): aviso e ações "Isolar este bloco" / "Ignorar"
+        if root.fusivel-mensagem != "": Rectangle {
+            height: 38px;
+            background: Paleta.papel;
+            Rectangle {
+                height: 1px;
+                background: Paleta.borda-forte;
+            }
+            HorizontalLayout {
+                padding-left: 16px;
+                padding-right: 12px;
+                spacing: 10px;
+                Text {
+                    text: root.fusivel-mensagem;
+                    font-size: 13px;
+                    color: Paleta.texto;
+                    vertical-alignment: center;
+                    overflow: elide;
+                    horizontal-stretch: 1;
+                }
+                Botao {
+                    altura: 26px;
+                    texto: "Isolar este bloco";
+                    clicado => { root.fusivel-isolar(); }
+                }
+                Botao {
+                    altura: 26px;
+                    texto: "Ignorar";
+                    clicado => { root.fusivel-ignorar(); }
                 }
             }
         }

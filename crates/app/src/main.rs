@@ -1820,6 +1820,12 @@ fn main() {
         indireta_ui::alternar(&app, e);
         redesenhar(&app, e);
     });
+    ligar!(on_fusivel_isolar, |app, e| {
+        indireta_ui::isolar_suspeito(&app, e);
+    });
+    ligar!(on_fusivel_ignorar, |app, e| {
+        indireta_ui::ignorar_suspeito(&app, e);
+    });
     ligar!(on_alternar_relevo, |app, e| {
         e.realista.relevo_das_fotos = !e.realista.relevo_das_fotos;
         app.set_realista_relevo(relevo_em_texto(e.realista.relevo_das_fotos).into());

@@ -1143,7 +1143,7 @@ fn achado_mais_grave(achados: &[Achado]) -> Option<&Achado> {
 fn achado_sintetico_para_texto(codigo: Codigo) -> Achado {
     let gravidade = match codigo {
         Codigo::B01 | Codigo::B16 | Codigo::B18 => Gravidade::Bloqueante,
-        Codigo::B05a | Codigo::B09 => Gravidade::Grave,
+        Codigo::B05a | Codigo::B09 | Codigo::B19 => Gravidade::Grave,
         Codigo::B02i | Codigo::B04i | Codigo::B13 | Codigo::B15 => Gravidade::Informacao,
         _ => Gravidade::Atencao,
     };

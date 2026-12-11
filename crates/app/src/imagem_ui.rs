@@ -459,10 +459,13 @@ fn iniciar(app: &Janela, e: &mut crate::Estado, destino: PathBuf, tamanho: (i32,
     let mut opcoes = e.realista.clone();
     opcoes.qualidade = QualidadeRealista::imagem_final();
     let aviso_do_ceu = crate::ceu_ui::carregando(e).then_some(AVISO_DO_CEU_CARREGANDO);
+    let cena_base = e.projeto.sessao.cena();
+    let (cena_exportacao, aviso_suspeitos) =
+        e.projeto.sessao.preparar_cena_para_exportacao(&cena_base);
     let trabalho = Trabalho {
         device,
         queue,
-        cena: e.projeto.sessao.cena(),
+        cena: Arc::new(cena_exportacao),
         camera: e.projeto.sessao.camera_vista(),
         opcoes,
         largura,
@@ -496,6 +499,10 @@ fn iniciar(app: &Janela, e: &mut crate::Estado, destino: PathBuf, tamanho: (i32,
                     |texto| {
                         // A mensagem final repete o aviso: a faixa já passou pelo andamento.
                         let texto = match aviso_do_ceu {
+                            Some(aviso) => format!("{texto} {aviso}"),
+                            None => texto,
+                        };
+                        let texto = match aviso_suspeitos.as_deref() {
                             Some(aviso) => format!("{texto} {aviso}"),
                             None => texto,
                         };
@@ -533,6 +540,7 @@ fn atualizar_resumo(
         .as_ref()
         .map_or(2048, |(d, _)| d.limits().max_texture_dimension_2d);
     let cena = e.projeto.sessao.cena();
+    let (cena_exportacao, aviso_suspeitos) = e.projeto.sessao.preparar_cena_para_exportacao(&cena);
     let capacidades = e
         .render
         .as_ref()
@@ -540,19 +548,21 @@ fn atualizar_resumo(
         .unwrap_or_default();
     // A luz indireta da vista continua alocada durante a exportação (M5).
     let indireta_da_vista = indireta_segurada(e.render.as_ref().and_then(|r| r.memoria_realista()));
-    app.set_imagem_resumo(
-        resumo(
-            l,
-            a,
-            passes,
-            limite,
-            &e.realista,
-            &cena,
-            &capacidades,
-            indireta_da_vista,
-        )
-        .into(),
+    let mut texto = resumo(
+        l,
+        a,
+        passes,
+        limite,
+        &e.realista,
+        &cena_exportacao,
+        &capacidades,
+        indireta_da_vista,
     );
+    if let Some(aviso) = aviso_suspeitos {
+        texto.push('\n');
+        texto.push_str(&aviso);
+    }
+    app.set_imagem_resumo(texto.into());
 }
 
 /// Liga os callbacks da janela.

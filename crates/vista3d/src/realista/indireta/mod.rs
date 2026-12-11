@@ -43,6 +43,12 @@ pub use ambiente::{FontesDeLuz, LARGURA_DO_CEU, SolPlano, TabelaDoCeu};
 pub use bvh::{
     Acerto, BvhPlana, ErroBvh, EstatisticasBvh, MaterialPlano, NoBvh, OpcoesBvh, PILHA_MAXIMA,
     QualidadeBvh, ReconstrutorDaBvh, TrianguloBvh, materiais_da_cena, montar, montar_cancelavel,
+    montar_cancelavel_sem_objetos, montar_sem_objetos,
 };
 pub use caminho::{AmostraDoPixel, ContextoDoCaminho, GeradorDeRaios, OpcoesCaminho};
 pub use composicao::{CanaisDoPixel, ModoDaComposicao, compor};
+
+pub use gpu::{
+    ContadoresObjetoGpu, LeituraContadoresObjeto, PASSADAS_ENTRE_LEITURAS_FUSIVEL,
+    U32_POR_OBJETO_INVALIDAS,
+};

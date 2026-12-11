@@ -1622,6 +1622,32 @@ impl Renderizador {
             .map_or(0, RenderRealista::amostras_indiretas)
     }
 
+    /// Define os `ObjetoVista::id` excluídos da BVH nesta sessão de render (fusível do render).
+    pub fn definir_objetos_excluidos_indireta(
+        &mut self,
+        excluidos: std::collections::BTreeSet<u32>,
+    ) {
+        if let Some(r) = self.realista.as_mut() {
+            r.definir_objetos_excluidos_indireta(excluidos);
+        }
+    }
+
+    /// Retira as leituras assíncronas prontas dos contadores por objeto da luz indireta.
+    pub fn coletar_leituras_fusivel_indireta(
+        &mut self,
+    ) -> Vec<crate::realista::indireta::LeituraContadoresObjeto> {
+        self.realista
+            .as_mut()
+            .map_or_else(Vec::new, RenderRealista::coletar_leituras_fusivel_indireta)
+    }
+
+    /// Total de amostras inválidas conhecido na última leitura assíncrona da luz indireta.
+    pub fn total_invalidas_indireta(&self) -> u32 {
+        self.realista
+            .as_ref()
+            .map_or(0, RenderRealista::total_invalidas_indireta)
+    }
+
     /// Quantas vezes a vista refez a composição da luz indireta (compor, vidro e tom): um quadro
     /// parado sem amostra completa nova reaproveita a imagem e não conta.
     #[cfg(feature = "exemplos")]

@@ -21,7 +21,7 @@
 //! **veio** segue o [`Veio`] da chapa (ver [`MalhaMundo::caixa_orientada_veio`]). Malha sem UV usa
 //! projeção por caixa (o eixo dominante da normal). O sombreado é por face.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
 use importador::Cena as CenaImportada;
@@ -1229,6 +1229,51 @@ impl CenaVista {
     /// Cena vazia.
     pub fn vazia() -> Self {
         Self::default()
+    }
+
+    /// Cópia da cena sem as decorações indicadas (mantendo os ids dos demais objetos).
+    /// Usado pelo fusível do render e pela exportação sem alterar o projeto.
+    pub fn sem_decoracoes(&self, excluidas: &BTreeSet<Id<ObjetoMalha>>) -> Self {
+        if excluidas.is_empty() {
+            return self.clone();
+        }
+        CenaVista {
+            objetos: self
+                .objetos
+                .iter()
+                .filter(|o| match o.referencia {
+                    ReferenciaObjeto::Decoracao { malha } => !excluidas.contains(&malha),
+                    _ => true,
+                })
+                .cloned()
+                .collect(),
+            aparencias: self.aparencias.clone(),
+            texturas: self.texturas.clone(),
+            dimensoes_dos_grupos: self.dimensoes_dos_grupos.clone(),
+        }
+    }
+
+    /// Cópia da cena sem os objetos cujos `id`s estão em `excluidos`.
+    pub fn sem_objetos_ids(&self, excluidos: &BTreeSet<u32>) -> Self {
+        if excluidos.is_empty() {
+            return self.clone();
+        }
+        CenaVista {
+            objetos: self
+                .objetos
+                .iter()
+                .filter(|o| !excluidos.contains(&o.id))
+                .cloned()
+                .collect(),
+            aparencias: self.aparencias.clone(),
+            texturas: self.texturas.clone(),
+            dimensoes_dos_grupos: self.dimensoes_dos_grupos.clone(),
+        }
+    }
+
+    /// Procura um objeto pelo `id` numérico usado na BVH (`TrianguloBvh::objeto`).
+    pub fn objeto_por_id(&self, id: u32) -> Option<&ObjetoVista> {
+        self.objetos.iter().find(|o| o.id == id)
     }
 
     /// Acrescenta um objeto e devolve o id dado a ele.

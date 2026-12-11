@@ -5,6 +5,7 @@
 //! [`reconhecer`] é uma função pura e determinística.
 
 pub mod aberturas;
+pub mod aplicacao;
 pub mod comodos;
 pub mod comparador;
 pub mod cotas;
@@ -18,6 +19,10 @@ pub mod tipos;
 
 use modelo::Documento2D;
 
+pub use aplicacao::{
+    CAMADA_REFERENCIA_DWG, CamadaDoDesenho, CampoADefinir, EstadoConferenciaPlanta, EstadoItem,
+    ResumoAplicacao,
+};
 pub use comparador::{
     MetricaTipo, ResultadoComparacao, area_poligono, comparar_proposta, formatar_tabela_agregada,
     iou_poligonos,

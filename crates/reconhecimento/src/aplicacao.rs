@@ -1,0 +1,485 @@
+//! Estado e aplicação transacional da tela "Conferir planta" (etapa D3).
+//!
+//! Toda a lógica de revisão (aceitar/rejeitar/editar itens, reclassificar camadas re-executando
+//! [`reconhecer`], conferir dúvidas pendentes e aplicar no [`modelo::Projeto`] em uma única
+//! transação desfazível com Ctrl+Z) vive aqui, sem depender de disco nem de interface gráfica.
+
+use std::collections::BTreeMap;
+
+use modelo::{
+    Abertura, Ambiente, Camada, Comodo, Desenho2D, Documento2D, DonoDesenho, Erro, Id, Nivel,
+    Parede, Projeto, SentidoAbertura, TipoAbertura,
+};
+
+use crate::normalizacao::normalizar_identificador;
+use crate::perfil::{ClasseCamada, PerfilDeReconhecimento};
+use crate::reconhecer;
+use crate::tipos::{Certeza, OrigemValor, Proposta};
+
+/// Nome da camada travada onde o desenho original fica guardado como referência.
+pub const CAMADA_REFERENCIA_DWG: &str = "AX-REF-DWG";
+
+/// Estado de revisão de um item proposto na tela "Conferir planta".
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EstadoItem {
+    /// Verde: será criado no projeto ao aplicar.
+    Aceito,
+    /// Amarelo: dúvida ainda não aceita (fica de fora ao aplicar se não for aceita).
+    Pendente,
+    /// Vermelho: descartado pelo usuário.
+    Rejeitado,
+}
+
+/// Resumo de uma camada encontrada no desenho 2D, para o painel de classificação do D3.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CamadaDoDesenho {
+    pub nome: String,
+    pub quantidade_entidades: usize,
+    pub classe: ClasseCamada,
+}
+
+/// Campo numérico criado a partir do padrão do escritório (`OrigemValor::Perfil`),
+/// que deve aparecer como "A DEFINIR" no caderno até confirmação do usuário.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CampoADefinir {
+    pub objeto: String,
+    pub campo: String,
+}
+
+/// Resultado da aplicação de uma proposta revisada em um [`Projeto`].
+#[derive(Clone, Debug)]
+pub struct ResumoAplicacao {
+    pub nivel: Id<Nivel>,
+    pub ambiente: Id<Ambiente>,
+    pub paredes_criadas: Vec<Id<Parede>>,
+    pub aberturas_criadas: Vec<Id<Abertura>>,
+    pub comodos_criados: Vec<Id<Comodo>>,
+    pub desenho_referencia: Option<Id<Desenho2D>>,
+    pub duvidas_deixadas_de_fora: usize,
+    pub campos_a_definir: Vec<CampoADefinir>,
+}
+
+/// Estado completo da sessão de conferência de uma planta DWG/DXF importada.
+#[derive(Clone, Debug)]
+pub struct EstadoConferenciaPlanta {
+    pub documento: Documento2D,
+    pub perfil: PerfilDeReconhecimento,
+    pub proposta: Proposta,
+    pub estado_paredes: Vec<EstadoItem>,
+    pub estado_aberturas: Vec<EstadoItem>,
+    pub estado_comodos: Vec<EstadoItem>,
+    pub manter_referencia_dwg: bool,
+    pub nome_ambiente: String,
+}
+
+impl EstadoConferenciaPlanta {
+    /// Inicia a conferência rodando [`reconhecer`] sobre `documento` com `perfil`.
+    /// Itens `Certo` começam como [`EstadoItem::Aceito`]; itens `Duvida` começam como
+    /// [`EstadoItem::Pendente`] (amarelos).
+    pub fn novo(
+        documento: Documento2D,
+        perfil: PerfilDeReconhecimento,
+        nome_ambiente: impl Into<String>,
+    ) -> Self {
+        let proposta = reconhecer(&documento, &perfil);
+        let estado_paredes = proposta
+            .paredes
+            .iter()
+            .map(|p| estado_inicial(p.certeza))
+            .collect();
+        let estado_aberturas = proposta
+            .aberturas
+            .iter()
+            .map(|a| estado_inicial(a.certeza))
+            .collect();
+        let estado_comodos = proposta
+            .comodos
+            .iter()
+            .map(|c| estado_inicial(c.certeza))
+            .collect();
+
+        EstadoConferenciaPlanta {
+            documento,
+            perfil,
+            proposta,
+            estado_paredes,
+            estado_aberturas,
+            estado_comodos,
+            manter_referencia_dwg: true,
+            nome_ambiente: nome_ambiente.into(),
+        }
+    }
+
+    /// Re-executa o reconhecimento com o perfil atual (por exemplo, após reclassificar camadas).
+    pub fn reprocessar(&mut self) {
+        self.proposta = reconhecer(&self.documento, &self.perfil);
+        self.estado_paredes = self
+            .proposta
+            .paredes
+            .iter()
+            .map(|p| estado_inicial(p.certeza))
+            .collect();
+        self.estado_aberturas = self
+            .proposta
+            .aberturas
+            .iter()
+            .map(|a| estado_inicial(a.certeza))
+            .collect();
+        self.estado_comodos = self
+            .proposta
+            .comodos
+            .iter()
+            .map(|c| estado_inicial(c.certeza))
+            .collect();
+    }
+
+    /// Lista as camadas presentes no desenho com sua contagem de entidades e classe atual no perfil.
+    pub fn camadas_do_desenho(&self) -> Vec<CamadaDoDesenho> {
+        let mut contagem: BTreeMap<String, usize> = BTreeMap::new();
+        for c in &self.documento.camadas {
+            contagem.entry(c.nome.clone()).or_insert(0);
+        }
+        for e in &self.documento.modelo {
+            *contagem.entry(e.comuns.camada.clone()).or_insert(0) += 1;
+        }
+        for f in &self.documento.folhas {
+            for e in &f.entidades {
+                *contagem.entry(e.comuns.camada.clone()).or_insert(0) += 1;
+            }
+        }
+        contagem
+            .into_iter()
+            .map(|(nome, quantidade_entidades)| CamadaDoDesenho {
+                classe: self.perfil.classificar_camada(&nome),
+                nome,
+                quantidade_entidades,
+            })
+            .collect()
+    }
+
+    /// Reclassifica `camada` para `nova_classe` no perfil em uso e re-executa o reconhecimento.
+    pub fn alterar_classe_camada(&mut self, camada: &str, nova_classe: ClasseCamada) {
+        let norm = normalizar_identificador(camada);
+        let remover_de = |lista: &mut Vec<String>| {
+            lista.retain(|p| normalizar_identificador(p) != norm);
+        };
+        remover_de(&mut self.perfil.camadas_parede);
+        remover_de(&mut self.perfil.camadas_porta);
+        remover_de(&mut self.perfil.camadas_janela);
+        remover_de(&mut self.perfil.camadas_ignorar);
+
+        match nova_classe {
+            ClasseCamada::Parede => self.perfil.camadas_parede.push(camada.to_string()),
+            ClasseCamada::Porta => self.perfil.camadas_porta.push(camada.to_string()),
+            ClasseCamada::Janela => self.perfil.camadas_janela.push(camada.to_string()),
+            ClasseCamada::Ignorar => self.perfil.camadas_ignorar.push(camada.to_string()),
+            ClasseCamada::Desconhecida => {}
+        }
+
+        self.reprocessar();
+    }
+
+    /// Marca todas as dúvidas pendentes como aceitas.
+    pub fn aceitar_todas_duvidas(&mut self) {
+        for e in self
+            .estado_paredes
+            .iter_mut()
+            .chain(self.estado_aberturas.iter_mut())
+            .chain(self.estado_comodos.iter_mut())
+        {
+            if *e == EstadoItem::Pendente {
+                *e = EstadoItem::Aceito;
+            }
+        }
+    }
+
+    /// Quantos itens ainda estão amarelos (`Pendente`) e ficarão de fora se aplicar agora.
+    pub fn total_duvidas_pendentes(&self) -> usize {
+        self.estado_paredes
+            .iter()
+            .chain(self.estado_aberturas.iter())
+            .chain(self.estado_comodos.iter())
+            .filter(|&&e| e == EstadoItem::Pendente)
+            .count()
+    }
+
+    /// Quantos itens estão verdes (`Aceito`).
+    pub fn total_aceitos(&self) -> usize {
+        self.estado_paredes
+            .iter()
+            .chain(self.estado_aberturas.iter())
+            .chain(self.estado_comodos.iter())
+            .filter(|&&e| e == EstadoItem::Aceito)
+            .count()
+    }
+
+    /// Edita espessura/altura de uma parede proposta e a marca como aceita.
+    pub fn editar_parede(&mut self, idx: usize, espessura: f64, altura: f64) {
+        if let Some(p) = self.proposta.paredes.get_mut(idx) {
+            if espessura.is_finite() && espessura > 0.0 {
+                p.espessura = espessura;
+                p.origem_dos_valores
+                    .insert("espessura".to_string(), OrigemValor::Geometria);
+            }
+            if altura.is_finite() && altura > 0.0 {
+                p.altura = altura;
+                p.origem_dos_valores
+                    .insert("altura".to_string(), OrigemValor::TextoDoDwg);
+            }
+            if let Some(est) = self.estado_paredes.get_mut(idx) {
+                *est = EstadoItem::Aceito;
+            }
+        }
+    }
+
+    /// Edita tipo/largura/altura/peitoril/sentido de uma abertura proposta e a marca como aceita.
+    pub fn editar_abertura(
+        &mut self,
+        idx: usize,
+        tipo: TipoAbertura,
+        largura: f64,
+        altura: f64,
+        peitoril: f64,
+        sentido: Option<SentidoAbertura>,
+    ) {
+        if let Some(a) = self.proposta.aberturas.get_mut(idx) {
+            a.tipo = tipo;
+            if largura.is_finite() && largura > 0.0 {
+                a.largura = largura;
+            }
+            if altura.is_finite() && altura > 0.0 {
+                a.altura = altura;
+                a.origem_dos_valores
+                    .insert("altura".to_string(), OrigemValor::TextoDoDwg);
+            }
+            if peitoril.is_finite() && peitoril >= 0.0 {
+                a.peitoril = peitoril;
+                a.origem_dos_valores
+                    .insert("peitoril".to_string(), OrigemValor::TextoDoDwg);
+            }
+            a.sentido = sentido;
+            if let Some(est) = self.estado_aberturas.get_mut(idx) {
+                *est = EstadoItem::Aceito;
+            }
+        }
+    }
+
+    /// Renomeia um cômodo proposto e o marca como aceito.
+    pub fn editar_comodo(&mut self, idx: usize, nome: impl Into<String>) {
+        if let Some(c) = self.proposta.comodos.get_mut(idx) {
+            let novo = nome.into();
+            if !novo.trim().is_empty() {
+                c.nome = novo;
+            }
+            if let Some(est) = self.estado_comodos.get_mut(idx) {
+                *est = EstadoItem::Aceito;
+            }
+        }
+    }
+
+    /// Aplica os itens aceitos em `projeto` numa **única transação** (desfazível com um único
+    /// `Ctrl+Z`). Itens em `Pendente` ou `Rejeitado` ficam de fora.
+    pub fn aplicar_no_projeto(
+        &self,
+        projeto: &mut Projeto,
+    ) -> Result<(ResumoAplicacao, modelo::Registro), Erro> {
+        let duvidas_deixadas_de_fora = self.total_duvidas_pendentes();
+        let mut campos_a_definir = Vec::new();
+
+        let nivel_prop = self.proposta.niveis.first();
+        let nome_nivel = nivel_prop
+            .map(|n| n.nome.clone())
+            .unwrap_or_else(|| "Térreo".to_string());
+        let elevacao_nivel = nivel_prop.map(|n| n.cota).unwrap_or(0.0);
+        let pe_direito_nivel = nivel_prop
+            .map(|n| n.pe_direito)
+            .unwrap_or(self.perfil.pe_direito_mm)
+            .max(1.0);
+
+        if let Some(np) = nivel_prop {
+            coletar_a_definir(
+                &format!("Nível {}", np.nome),
+                &np.origem_dos_valores,
+                &mut campos_a_definir,
+            );
+        }
+
+        let nome_amb = if self.nome_ambiente.trim().is_empty() {
+            "Planta importada".to_string()
+        } else {
+            self.nome_ambiente.clone()
+        };
+
+        let mut paredes_criadas = Vec::new();
+        let mut aberturas_criadas = Vec::new();
+        let mut comodos_criados = Vec::new();
+        let mut desenho_referencia = None;
+        let mut id_nivel_out = None;
+        let mut id_amb_out = None;
+
+        let (_, registro) = projeto.transacao("Importar planta (DWG/DXF)", |tx| {
+            let ordem_nivel = tx.projeto().niveis().len() as u32;
+            let id_nivel = tx.inserir(Nivel {
+                nome: nome_nivel,
+                elevacao: elevacao_nivel,
+                pe_direito: pe_direito_nivel,
+                ordem: ordem_nivel,
+                etiquetas: Vec::new(),
+            });
+            id_nivel_out = Some(id_nivel);
+
+            let ordem_amb = tx.projeto().ambientes().len() as u32;
+            let id_amb = tx.inserir(Ambiente {
+                nome: nome_amb,
+                pe_direito: pe_direito_nivel,
+                ordem: ordem_amb,
+                nivel: Some(id_nivel),
+                etiquetas: Vec::new(),
+                codigo: 0,
+            });
+            id_amb_out = Some(id_amb);
+
+            let mut mapa_paredes: BTreeMap<usize, Id<Parede>> = BTreeMap::new();
+            for (idx, p) in self.proposta.paredes.iter().enumerate() {
+                if self.estado_paredes.get(idx).copied() != Some(EstadoItem::Aceito) {
+                    continue;
+                }
+                let id_p = tx.inserir(Parede {
+                    ambiente: id_amb,
+                    inicio: p.inicio,
+                    fim: p.fim,
+                    espessura: p.espessura,
+                    altura: p.altura,
+                    lado_referencia: p.lado_referencia,
+                    fase: p.fase,
+                    etiquetas: Vec::new(),
+                });
+                mapa_paredes.insert(idx, id_p);
+                paredes_criadas.push(id_p);
+                coletar_a_definir(
+                    &format!("Parede #{}", idx + 1),
+                    &p.origem_dos_valores,
+                    &mut campos_a_definir,
+                );
+            }
+
+            for (idx, a) in self.proposta.aberturas.iter().enumerate() {
+                if self.estado_aberturas.get(idx).copied() != Some(EstadoItem::Aceito) {
+                    continue;
+                }
+                let Some(&id_parede) = mapa_paredes.get(&a.parede) else {
+                    continue;
+                };
+                let id_a = tx.inserir(Abertura {
+                    parede: id_parede,
+                    tipo: a.tipo,
+                    posicao: a.posicao,
+                    largura: a.largura,
+                    altura: a.altura,
+                    peitoril: a.peitoril,
+                    sentido: a.sentido,
+                    fase: a.fase,
+                    etiquetas: Vec::new(),
+                });
+                aberturas_criadas.push(id_a);
+                coletar_a_definir(
+                    &format!("Abertura #{}", idx + 1),
+                    &a.origem_dos_valores,
+                    &mut campos_a_definir,
+                );
+            }
+
+            for (idx, c) in self.proposta.comodos.iter().enumerate() {
+                if self.estado_comodos.get(idx).copied() != Some(EstadoItem::Aceito) {
+                    continue;
+                }
+                if c.contorno.len() < 3 {
+                    continue;
+                }
+                let id_c = tx.inserir(Comodo {
+                    nome: c.nome.clone(),
+                    nivel: id_nivel,
+                    ambiente: Some(id_amb),
+                    contorno: c.contorno.clone(),
+                    pe_direito: c.pe_direito,
+                    etiquetas: Vec::new(),
+                });
+                comodos_criados.push(id_c);
+                coletar_a_definir(
+                    &format!("Cômodo {}", c.nome),
+                    &c.origem_dos_valores,
+                    &mut campos_a_definir,
+                );
+            }
+
+            if self.manter_referencia_dwg {
+                let doc_ref = montar_documento_referencia(&self.documento);
+                let id_des = tx.inserir(Desenho2D {
+                    dono: DonoDesenho::Ambiente { ambiente: id_amb },
+                    nome: "Referência DWG".to_string(),
+                    documento: doc_ref,
+                });
+                desenho_referencia = Some(id_des);
+            }
+
+            Ok(())
+        })?;
+
+        Ok((
+            ResumoAplicacao {
+                nivel: id_nivel_out.expect("nivel criado na transacao"),
+                ambiente: id_amb_out.expect("ambiente criado na transacao"),
+                paredes_criadas,
+                aberturas_criadas,
+                comodos_criados,
+                desenho_referencia,
+                duvidas_deixadas_de_fora,
+                campos_a_definir,
+            },
+            registro,
+        ))
+    }
+}
+
+fn estado_inicial(certeza: Certeza) -> EstadoItem {
+    match certeza {
+        Certeza::Certo => EstadoItem::Aceito,
+        Certeza::Duvida => EstadoItem::Pendente,
+    }
+}
+
+fn coletar_a_definir(
+    objeto: &str,
+    origens: &BTreeMap<String, OrigemValor>,
+    saida: &mut Vec<CampoADefinir>,
+) {
+    for (campo, &origem) in origens {
+        if origem == OrigemValor::Perfil {
+            saida.push(CampoADefinir {
+                objeto: objeto.to_string(),
+                campo: campo.clone(),
+            });
+        }
+    }
+}
+
+/// Cria uma cópia do documento original com todas as entidades colocadas na camada travada
+/// `AX-REF-DWG` (cor cinza 8) para ficar como referência visual no projeto.
+fn montar_documento_referencia(original: &Documento2D) -> Documento2D {
+    let mut doc = original.clone();
+    let mut cam_ref = Camada::nova(CAMADA_REFERENCIA_DWG);
+    cam_ref.cor = 8; // cinza
+    cam_ref.travada = true;
+    cam_ref.ligada = true;
+    cam_ref.congelada = false;
+
+    doc.camadas.retain(|c| {
+        normalizar_identificador(&c.nome) != normalizar_identificador(CAMADA_REFERENCIA_DWG)
+    });
+    doc.camadas.push(cam_ref);
+
+    for ent in &mut doc.modelo {
+        ent.comuns.camada = CAMADA_REFERENCIA_DWG.to_string();
+    }
+    doc
+}

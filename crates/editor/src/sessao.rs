@@ -755,6 +755,21 @@ impl Sessao {
     pub fn projeto(&self) -> &Projeto {
         &self.projeto
     }
+
+    /// Executa uma operação transacional direta no projeto (como a aplicação de uma planta
+    /// reconhecida em D3) e invalida a cena 3D em caso de sucesso.
+    pub fn aplicar_no_projeto<R>(
+        &mut self,
+        f: impl FnOnce(&mut Projeto) -> Result<(R, modelo::Registro), modelo::Erro>,
+    ) -> Result<R, String> {
+        if self.somente_leitura {
+            return Err("projeto aberto em modo somente leitura".to_string());
+        }
+        let (resultado, registro) = f(&mut self.projeto).map_err(|e| e.to_string())?;
+        self.historico.registrar(registro);
+        self.invalidar_cena();
+        Ok(resultado)
+    }
     pub fn camera(&self) -> &Camera {
         &self.camera
     }

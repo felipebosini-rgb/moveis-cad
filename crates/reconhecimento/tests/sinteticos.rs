@@ -2250,3 +2250,72 @@ fn d2_detecta_cota_com_texto_falso_e_area_escrita_divergente() {
             .any(|a| a.codigo == CodigoAviso::AreaEscritaDiferente)
     );
 }
+
+// =========================================================================
+// Testes D3: conferência de planta, reclassificação de camadas, transação única e Ctrl+Z
+// =========================================================================
+
+#[test]
+fn d3_reclassificacao_duvidas_aplicacao_transacional_e_desfazer() {
+    let caso = caso_sala_retangular();
+    let mut conf = reconhecimento::EstadoConferenciaPlanta::novo(
+        caso.documento.clone(),
+        PerfilDeReconhecimento::padrao(),
+        "Sala Principal",
+    );
+
+    assert_eq!(conf.proposta.paredes.len(), 4);
+    assert_eq!(conf.proposta.comodos.len(), 1);
+    assert_eq!(conf.total_duvidas_pendentes(), 0);
+    assert_eq!(conf.total_aceitos(), 5);
+
+    // Reclassificar ALVENARIA como Ignorar e re-executar reconhecer zera paredes
+    conf.alterar_classe_camada("ALVENARIA", ClasseCamada::Ignorar);
+    assert_eq!(conf.proposta.paredes.len(), 0);
+
+    // Voltar ALVENARIA para Parede restaura as 4 paredes e 1 cômodo
+    conf.alterar_classe_camada("ALVENARIA", ClasseCamada::Parede);
+    assert_eq!(conf.proposta.paredes.len(), 4);
+    assert_eq!(conf.proposta.comodos.len(), 1);
+
+    // Marca uma parede como Pendente (amarela) e aplica: ela fica de fora
+    conf.estado_paredes[0] = reconhecimento::EstadoItem::Pendente;
+    assert_eq!(conf.total_duvidas_pendentes(), 1);
+
+    let mut projeto = modelo::Projeto::novo("Teste D3");
+    let mut historico = modelo::Historico::novo(100);
+    let (resumo, registro) = conf
+        .aplicar_no_projeto(&mut projeto)
+        .expect("aplicar no projeto");
+    historico.registrar(registro);
+    assert_eq!(resumo.paredes_criadas.len(), 3);
+    assert_eq!(resumo.comodos_criados.len(), 1);
+    assert_eq!(resumo.duvidas_deixadas_de_fora, 1);
+    assert!(resumo.desenho_referencia.is_some());
+    assert!(!resumo.campos_a_definir.is_empty());
+
+    // Confere a camada travada AX-REF-DWG no desenho de referência criado
+    let id_des = resumo.desenho_referencia.expect("desenho ref");
+    let des = projeto
+        .desenhos()
+        .obter(id_des)
+        .expect("desenho no projeto");
+    let cam_ref = des
+        .documento
+        .camadas
+        .iter()
+        .find(|c| c.nome == reconhecimento::CAMADA_REFERENCIA_DWG)
+        .expect("camada AX-REF-DWG");
+    assert!(cam_ref.travada);
+
+    // Um único desfazer (Ctrl+Z) desfaz toda a importação de uma vez
+    assert!(
+        historico
+            .desfazer(&mut projeto)
+            .expect("desfazer")
+            .is_some()
+    );
+    assert_eq!(projeto.paredes().len(), 0);
+    assert_eq!(projeto.comodos().len(), 0);
+    assert_eq!(projeto.desenhos().len(), 0);
+}

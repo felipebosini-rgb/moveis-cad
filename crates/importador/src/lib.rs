@@ -34,6 +34,7 @@ pub mod candidatas;
 pub mod cena;
 pub mod collada;
 mod erro;
+pub mod escrita_glb;
 pub mod fbx;
 pub mod gltf;
 mod imagens;

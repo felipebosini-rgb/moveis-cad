@@ -585,7 +585,7 @@ fn valor_nao_finito_nao_tem_em_a() {
 fn matriz_com_nan_gera_mensagem_correta_em_montar() {
     let mut matriz = matriz_identidade();
     matriz[12] = f64::NAN;
-    let erro = montar(
+    let cena = montar(
         CenaBruta {
             formato: Formato::Obj,
             nos: vec![NoBruto {
@@ -609,13 +609,16 @@ fn matriz_com_nan_gera_mensagem_correta_em_montar() {
         },
         &Opcoes::default(),
     )
-    .unwrap_err();
-    let texto = erro.to_string();
+    .expect("Q1a: matriz local com NaN entra como identidade e registra ocorrência");
+    assert!(
+        cena.ocorrencias.iter().any(|o| o.codigo
+            == importador::CodigoDeOcorrencia::MatrizNaoFinita
+            && o.no == Some(0))
+    );
+    let texto = cena.avisos.first().map(String::as_str).unwrap_or("");
     assert!(!texto.contains(" em a "), "{texto}");
     assert!(
-        texto.starts_with(
-            "Valor numérico inválido (infinito ou indefinido): a matriz local do nó 0"
-        ),
+        texto.starts_with("A matriz local do nó 0 tem valor não finito"),
         "{texto}"
     );
 }

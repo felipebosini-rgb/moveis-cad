@@ -6,11 +6,14 @@
 
 pub mod comparador;
 pub mod gabarito;
+pub mod indice;
 pub mod normalizacao;
+pub mod paredes;
 pub mod perfil;
+pub mod preparo;
 pub mod tipos;
 
-use modelo::{Documento2D, Entidade2D, Forma2D, Vetor3D};
+use modelo::Documento2D;
 
 pub use comparador::{
     MetricaTipo, ResultadoComparacao, area_poligono, comparar_proposta, formatar_tabela_agregada,
@@ -31,89 +34,24 @@ pub const MAX_COORDENADA_MM: f64 = 1e9;
 /// Reconhece objetos arquitetônicos em `doc` usando `perfil`.
 ///
 /// Pura e determinística: a mesma entrada produz sempre exatamente a mesma saída, na mesma ordem.
-/// Na etapa D0, valida os limites de segurança (NaN/infinito, coordenadas > 1e9 mm, > 500 mil
-/// entidades) e devolve uma proposta vazia pronta para as regras D1 e D2.
-pub fn reconhecer(doc: &Documento2D, _perfil: &PerfilDeReconhecimento) -> Proposta {
-    let mut proposta = Proposta::vazia();
+pub fn reconhecer(doc: &Documento2D, perfil: &PerfilDeReconhecimento) -> Proposta {
+    let preparado = preparo::preparar_documento(doc, perfil);
 
-    let total = doc.modelo.len() + doc.folhas.iter().map(|f| f.entidades.len()).sum::<usize>();
-    if total > MAX_ENTIDADES_EXPLODIDAS {
-        proposta.avisos.push(Aviso {
-            codigo: CodigoAviso::LimiteExcedido,
-            mensagem: format!(
-                "desenho com {total} entidades excede o limite de {MAX_ENTIDADES_EXPLODIDAS}"
-            ),
-            contagem: Some(total),
-            comprimento_total_mm: None,
-        });
+    let mut proposta = Proposta {
+        unidade_usada: preparado.unidade_usada,
+        escala_usada: preparado.escala_usada,
+        avisos: preparado.avisos.clone(),
+        ..Proposta::vazia()
+    };
+
+    if preparado.abortado {
         return proposta;
     }
 
-    let mut coordenada_invalida = false;
-    for ent in doc
-        .modelo
-        .iter()
-        .chain(doc.folhas.iter().flat_map(|f| f.entidades.iter()))
-    {
-        if !entidade_dentro_dos_limites(ent) {
-            coordenada_invalida = true;
-            break;
-        }
-    }
-    if coordenada_invalida {
-        proposta.avisos.push(Aviso {
-            codigo: CodigoAviso::ValorInvalido,
-            mensagem: "desenho contém valores NaN, infinitos ou coordenadas acima de 1e9 mm"
-                .to_string(),
-            contagem: None,
-            comprimento_total_mm: None,
-        });
-        return proposta;
-    }
+    let res_paredes = paredes::reconhecer_paredes(&preparado, perfil);
+    proposta.paredes = res_paredes.paredes;
+    proposta.vaos_candidatos = res_paredes.vaos_candidatos;
+    proposta.avisos.extend(res_paredes.avisos);
 
     proposta
-}
-
-fn vetor_valido(v: Vetor3D) -> bool {
-    v.x.is_finite()
-        && v.y.is_finite()
-        && v.z.is_finite()
-        && v.x.abs() <= MAX_COORDENADA_MM
-        && v.y.abs() <= MAX_COORDENADA_MM
-        && v.z.abs() <= MAX_COORDENADA_MM
-}
-
-fn entidade_dentro_dos_limites(ent: &Entidade2D) -> bool {
-    match &ent.forma {
-        Forma2D::Linha(l) => vetor_valido(l.inicio) && vetor_valido(l.fim),
-        Forma2D::Polilinha(p) => p.vertices.iter().all(|v| {
-            v.x.is_finite()
-                && v.y.is_finite()
-                && v.bojo.is_finite()
-                && v.x.abs() <= MAX_COORDENADA_MM
-                && v.y.abs() <= MAX_COORDENADA_MM
-        }),
-        Forma2D::Circulo(c) => {
-            vetor_valido(c.centro) && c.raio.is_finite() && c.raio.abs() <= MAX_COORDENADA_MM
-        }
-        Forma2D::Arco(a) => {
-            vetor_valido(a.centro)
-                && a.raio.is_finite()
-                && a.raio.abs() <= MAX_COORDENADA_MM
-                && a.angulo_inicio.is_finite()
-                && a.angulo_fim.is_finite()
-        }
-        Forma2D::Texto(t) => vetor_valido(t.posicao) && t.altura.is_finite(),
-        Forma2D::TextoMultilinha(t) => vetor_valido(t.posicao) && t.altura.is_finite(),
-        Forma2D::Insercao(i) => {
-            vetor_valido(i.posicao)
-                && i.escala.x.is_finite()
-                && i.escala.y.is_finite()
-                && i.escala.z.is_finite()
-                && i.rotacao.is_finite()
-        }
-        Forma2D::Ponto(p) => vetor_valido(p.posicao),
-        Forma2D::Solido(s) => s.cantos.iter().copied().all(vetor_valido),
-        _ => true,
-    }
 }

@@ -1951,3 +1951,158 @@ fn limites_de_seguranca_recusam_sem_panico() {
     // Garante que CodigoDeMotivo está acessível na API pública
     let _ = CodigoDeMotivo::PontaSolta;
 }
+
+// =========================================================================
+// Testes D1: preparo (PRE-01..PRE-07) e reconhecimento de paredes (PAR-00..PAR-10)
+// =========================================================================
+
+#[test]
+fn d1_reconhece_100_por_cento_das_paredes_nos_sinteticos_sem_vao() {
+    let perfil = PerfilDeReconhecimento::padrao();
+    let casos = [
+        caso_sala_retangular(),
+        caso_planta_em_l(),
+        caso_juncao_em_t(),
+        caso_juncao_em_x(),
+        caso_espessuras_variadas(),
+        caso_linhas_duplicadas(),
+        caso_parede_quebrada_em_pedacos(),
+        caso_planta_dentro_de_bloco(),
+        caso_planta_na_prancha_1_50(),
+        caso_unidade_em_metros(),
+        caso_texto_area_e_nivel(),
+    ];
+
+    for caso in &casos {
+        let proposta = reconhecer(&caso.documento, &perfil);
+        let res = comparar_proposta(&proposta, &caso.gabarito);
+        assert_eq!(
+            res.paredes.casados,
+            caso.gabarito.paredes.len(),
+            "caso {}: esperado {} paredes, casou {} (propostas: {})",
+            caso.nome,
+            caso.gabarito.paredes.len(),
+            res.paredes.casados,
+            proposta.paredes.len()
+        );
+        assert_eq!(
+            proposta.paredes.len(),
+            caso.gabarito.paredes.len(),
+            "caso {}: paredes extras propostas",
+            caso.nome
+        );
+        assert_eq!(
+            res.paredes.certos_errados, 0,
+            "caso {}: teve Certo errado",
+            caso.nome
+        );
+    }
+}
+
+#[test]
+fn d1_detecta_vaos_candidatos_nos_casos_com_aberturas() {
+    let perfil = PerfilDeReconhecimento::padrao();
+    for (caso, esperado_vaos) in [
+        (caso_porta_giro_quatro_sentidos(), 4usize),
+        (caso_porta_de_correr(), 1),
+        (caso_janelas_duas_e_tres_linhas(), 2),
+        (caso_vao_livre(), 1),
+    ] {
+        let prop = reconhecer(&caso.documento, &perfil);
+        assert_eq!(
+            prop.vaos_candidatos.len(),
+            esperado_vaos,
+            "caso {}: vãos candidatos inesperados",
+            caso.nome
+        );
+    }
+}
+
+#[test]
+fn d1_determinismo_byte_a_byte_no_json() {
+    let perfil = PerfilDeReconhecimento::padrao();
+    for caso in todos_os_casos_sinteticos() {
+        let p1 = reconhecer(&caso.documento, &perfil);
+        let p2 = reconhecer(&caso.documento, &perfil);
+        let j1 = serde_json::to_string(&p1).expect("json 1");
+        let j2 = serde_json::to_string(&p2).expect("json 2");
+        assert_eq!(j1, j2, "saída não determinística em {}", caso.nome);
+    }
+}
+
+#[test]
+fn d1_avisos_camada_oculta_linha_sem_par_e_parede_curva() {
+    let perfil = PerfilDeReconhecimento::padrao();
+    let mut doc = doc_mm();
+    // Camada congelada com parede que deve ser ignorada
+    let mut cam_oculta = Camada::nova("ALVENARIA_VELHA");
+    cam_oculta.congelada = true;
+    doc.camadas.push(cam_oculta);
+    adicionar_parede_faces(
+        &mut doc.modelo,
+        "ALVENARIA_VELHA",
+        0.0,
+        0.0,
+        3000.0,
+        0.0,
+        150.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+    );
+    // Linha de parede solta > 500 mm
+    doc.modelo
+        .push(linha("ALVENARIA", 0.0, 2000.0, 1500.0, 2000.0));
+    // Par de arcos concêntricos (parede curva)
+    doc.modelo
+        .push(arco("ALVENARIA", 5000.0, 5000.0, 2000.0, 0.0, 90.0));
+    doc.modelo
+        .push(arco("ALVENARIA", 5000.0, 5000.0, 2150.0, 0.0, 90.0));
+
+    let prop = reconhecer(&doc, &perfil);
+    assert!(
+        prop.avisos
+            .iter()
+            .any(|a| a.codigo == CodigoAviso::CamadasOcultasIgnoradas)
+    );
+    assert!(
+        prop.avisos
+            .iter()
+            .any(|a| a.codigo == CodigoAviso::LinhasDeParedeSemPar)
+    );
+    assert!(
+        prop.avisos
+            .iter()
+            .any(|a| a.codigo == CodigoAviso::ParedeCurvaNaoSuportada)
+    );
+}
+
+#[test]
+fn d1_desempenho_50_mil_linhas() {
+    let perfil = PerfilDeReconhecimento::padrao();
+    let mut doc = doc_mm();
+    doc.modelo.reserve(50_000);
+    // 25.000 pares de linhas paralelas curtas em grade 2D (50.000 linhas)
+    for i in 0..25_000 {
+        let col = (i % 250) as f64;
+        let lin = (i / 250) as f64;
+        let x0 = col * 2000.0;
+        let y0 = lin * 2000.0;
+        doc.modelo.push(linha("ALVENARIA", x0, y0, x0 + 800.0, y0));
+        doc.modelo
+            .push(linha("ALVENARIA", x0, y0 + 150.0, x0 + 800.0, y0 + 150.0));
+    }
+    let inicio = std::time::Instant::now();
+    let prop = reconhecer(&doc, &perfil);
+    let duracao = inicio.elapsed();
+    assert!(!prop.paredes.is_empty());
+    // No debug aceitamos folga; em --release verificamos < 2s diretamente.
+    if !cfg!(debug_assertions) {
+        assert!(
+            duracao.as_secs_f64() < 2.0,
+            "50k linhas demorou {:.3}s (meta < 2s)",
+            duracao.as_secs_f64()
+        );
+    }
+}

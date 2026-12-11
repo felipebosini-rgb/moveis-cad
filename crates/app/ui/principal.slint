@@ -10,7 +10,7 @@ import {
 } from "estilo.slint";
 import { Exportacao, TelaExportacao } from "exportacao.slint";
 export { Exportacao, LinhaExportacao, EdicaoPerfil } from "exportacao.slint";
-import { TelaImportacao, TelaArquivoNaoAbre, ImportacaoUi, LinhaImpUi, AchadoSaudeUi, AchadoSaudeUi } from "importacao.slint";
+import { TelaImportacao, TelaArquivoNaoAbre, ImportacaoUi, LinhaImpUi, AchadoSaudeUi } from "importacao.slint";
 import { TelaIfc, IfcUi, NivelIfcUi } from "ifc.slint";
 import { TelaCatalogo, CatalogoUi, LinhaCatUi } from "catalogo.slint";
 import { TelaInserir, InserirUi, CampoInserirUi } from "inserir.slint";
@@ -538,6 +538,13 @@ export component Janela inherits Window {
                             texto: "Faxina do projeto…";
                             ativado => { FaxinaProjetoUi.abrir-tela(); }
                         }
+                        SeparadorMenu {}
+                        ItemMenu {
+                            texto: QuarentenaUi.total-isolados > 0
+                                ? "Blocos com problema (" + QuarentenaUi.total-isolados + ")…"
+                                : "Blocos com problema…";
+                            ativado => { QuarentenaUi.abrir(); }
+                        }
                     }
                     MenuCab {
                         titulo: "Editar";
@@ -721,16 +728,6 @@ export component Janela inherits Window {
                             texto: root.dividida ? "Unir área de vistas" : "Dividir área de vistas";
                             habilitado: !root.edicao-ativa;
                             ativado => { root.alternar-divisao(); }
-                        }
-                    }
-                    MenuCab {
-                        titulo: "Projeto";
-                        largura-menu: 260px;
-                        ItemMenu {
-                            texto: QuarentenaUi.total-isolados > 0
-                                ? "Blocos com problema (" + QuarentenaUi.total-isolados + ")…"
-                                : "Blocos com problema…";
-                            ativado => { QuarentenaUi.abrir(); }
                         }
                     }
                     MenuCab {
@@ -2159,6 +2156,10 @@ export component Janela inherits Window {
                         color: Paleta.ambar-texto;
                         horizontal-alignment: center;
                         vertical-alignment: center;
+                    }
+                    TouchArea {
+                        mouse-cursor: MouseCursor.pointer;
+                        clicked => { QuarentenaUi.abrir(); }
                     }
                 }
                 if QuarentenaUi.rodape-selecao-isolada != "": Text {

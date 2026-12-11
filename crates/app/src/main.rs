@@ -523,6 +523,7 @@ fn sincronizar(app: &Janela, e: &mut Estado) {
     peso_projeto_ui::espelhar(app, e);
     faxina_projeto_ui::espelhar(app, e);
     simplificacao_ui::espelhar(app, e);
+    quarentena_ui::espelhar(app, &e.projeto.sessao);
     arquivo_ui::espelhar(app, e);
 }
 
@@ -2717,7 +2718,9 @@ fn desenhar_quadro(app: &Janela, e: &mut Estado) {
     render.definir_camera_parada(parada);
     if versao != *versao_da_cena {
         let cena = cena_de_teste(sessao.cena(), sessao.projeto());
+        let excluidos = sessao.ids_vista_excluidos_pelo_fusivel(&cena);
         render.definir_cena(cena, camera.alvo);
+        render.definir_objetos_excluidos_indireta(excluidos);
         // A geração de níveis da cena velha (se houver) segue até o fim do objeto em curso se ele
         // ainda está na cena nova, e para entre objetos.
         *versao_da_cena = versao;

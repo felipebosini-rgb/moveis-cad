@@ -807,113 +807,6 @@ fn centroide(pts: &[P]) -> P {
     (o.0 + cx / (6.0 * a), o.1 + cy / (6.0 * a))
 }
 
-#[cfg(test)]
-mod testes_do_canto_diagonal {
-    use super::*;
-
-    fn quadrado(x0: f64, y0: f64, x1: f64, y1: f64) -> Vec<P> {
-        vec![(x0, y0), (x1, y0), (x1, y1), (x0, y1)]
-    }
-
-    #[test]
-    fn quadrado_cortado_pela_diagonal_do_canto_e_pentagono() {
-        // Medidas de fábrica: wP 900, dP 560, dS 560, wS 340, t 340. A união dos retângulos vira o
-        // quadrado [0, 900] × [−340, 560]; a reta Pp–Ps corta o canto de baixo à esquerda.
-        let (pp, ps, dentro) = pontos_do_canto_diagonal(900.0, 560.0, 560.0, 340.0, Lado::Direita);
-        assert_eq!(pp, (0.0, 0.0));
-        assert_eq!(ps, (340.0, -340.0));
-        assert_eq!(dentro, (0.0, 560.0));
-        let recortado = limpar_laco(recortar_pelo_semiplano(
-            &quadrado(0.0, -340.0, 900.0, 560.0),
-            pp,
-            ps,
-            dentro,
-        ));
-        assert_eq!(recortado.len(), 5, "{recortado:?}");
-        for esperado in [
-            (0.0, 560.0),
-            (900.0, 560.0),
-            (900.0, -340.0),
-            (340.0, -340.0),
-            (0.0, 0.0),
-        ] {
-            assert!(
-                recortado.iter().any(|p| dist(*p, esperado) < 1e-6),
-                "falta {esperado:?} em {recortado:?}"
-            );
-        }
-        assert!(!recortado.iter().any(|p| dist(*p, (340.0, 0.0)) < 1e-6));
-    }
-
-    #[test]
-    fn laco_todo_de_dentro_sai_igual() {
-        let laco = quadrado(0.0, 0.0, 10.0, 10.0);
-        // A reta fica longe, do lado de fora do quadrado: tudo é de dentro.
-        let saida = recortar_pelo_semiplano(&laco, (-100.0, 0.0), (-100.0, 1.0), (0.0, 5.0));
-        assert_eq!(saida, laco);
-    }
-
-    #[test]
-    fn laco_todo_de_fora_some() {
-        let laco = quadrado(0.0, 0.0, 10.0, 10.0);
-        let saida = recortar_pelo_semiplano(&laco, (-100.0, 0.0), (-100.0, 1.0), (-200.0, 5.0));
-        assert!(saida.is_empty(), "{saida:?}");
-    }
-
-    #[test]
-    fn colineares_e_repetidos_saem() {
-        let laco = vec![
-            (0.0, 0.0),
-            (0.0, 0.0),
-            (5.0, 0.0),
-            (10.0, 0.0),
-            (10.0, 10.0),
-            (0.0, 10.0),
-        ];
-        assert_eq!(limpar_laco(laco), quadrado(0.0, 0.0, 10.0, 10.0));
-    }
-
-    #[test]
-    fn virada_esquerda_espelha_a_direita() {
-        let (pp_d, ps_d, dentro_d) =
-            pontos_do_canto_diagonal(900.0, 560.0, 560.0, 340.0, Lado::Direita);
-        let (pp_e, ps_e, dentro_e) =
-            pontos_do_canto_diagonal(900.0, 560.0, 560.0, 340.0, Lado::Esquerda);
-        assert_eq!(pp_e, (900.0, 0.0));
-        assert_eq!(ps_e, (560.0, -340.0));
-        assert_eq!(dentro_e, (900.0, 560.0));
-        assert!((pp_d.0 - (900.0 - pp_e.0)).abs() < 1e-9);
-        assert!((ps_d.0 - (900.0 - ps_e.0)).abs() < 1e-9);
-        assert!((dentro_d.0 - (900.0 - dentro_e.0)).abs() < 1e-9);
-    }
-
-    #[test]
-    fn marca_fica_paralela_e_para_dentro_do_recuo() {
-        let corte = CortePlanta {
-            pp: (0.0, 0.0),
-            ps: (340.0, -340.0),
-            dentro: (0.0, 560.0),
-            recuo: 20.0,
-        };
-        let (a, b) = corte.marca();
-        // Paralela a Pp–Ps (mesma direção) e do lado de dentro, a 20 mm da reta.
-        let (dx, dy) = (b.0 - a.0, b.1 - a.1);
-        assert!((dx * 340.0 + dy * 340.0).abs() < 1e-6, "{a:?} {b:?}");
-        assert!(cruz((340.0, -340.0), sub(a, (0.0, 0.0))) > 0.0);
-        assert!((dist(a, corte.pp) - 20.0).abs() < 1e-6);
-    }
-
-    #[test]
-    fn so_gira_fora_de_90_as_pecas_em_diagonal() {
-        assert!(!gira_fora_de_90(&Transformacao::identidade()));
-        assert!(!gira_fora_de_90(&Transformacao::rotacao_z(90.0)));
-        assert!(!gira_fora_de_90(&Transformacao::rotacao_z(-90.0)));
-        assert!(!gira_fora_de_90(&Transformacao::rotacao_z(180.0)));
-        assert!(gira_fora_de_90(&Transformacao::rotacao_z(45.0)));
-        assert!(gira_fora_de_90(&Transformacao::rotacao_z(-45.0)));
-    }
-}
-
 const LADO_QUARENTENA_PADRAO_MM: f64 = 300.0;
 const LADO_QUARENTENA_MINIMO_MM: f64 = 10.0;
 
@@ -1050,5 +943,112 @@ fn projecao_xy_caixa((min, max): ([f64; 3], [f64; 3]), pos: &Transformacao) -> [
             ymax = ymax.max(p[1]);
         }
         [(xmin, ymin), (xmax, ymin), (xmax, ymax), (xmin, ymax)]
+    }
+}
+
+#[cfg(test)]
+mod testes_do_canto_diagonal {
+    use super::*;
+
+    fn quadrado(x0: f64, y0: f64, x1: f64, y1: f64) -> Vec<P> {
+        vec![(x0, y0), (x1, y0), (x1, y1), (x0, y1)]
+    }
+
+    #[test]
+    fn quadrado_cortado_pela_diagonal_do_canto_e_pentagono() {
+        // Medidas de fábrica: wP 900, dP 560, dS 560, wS 340, t 340. A união dos retângulos vira o
+        // quadrado [0, 900] × [−340, 560]; a reta Pp–Ps corta o canto de baixo à esquerda.
+        let (pp, ps, dentro) = pontos_do_canto_diagonal(900.0, 560.0, 560.0, 340.0, Lado::Direita);
+        assert_eq!(pp, (0.0, 0.0));
+        assert_eq!(ps, (340.0, -340.0));
+        assert_eq!(dentro, (0.0, 560.0));
+        let recortado = limpar_laco(recortar_pelo_semiplano(
+            &quadrado(0.0, -340.0, 900.0, 560.0),
+            pp,
+            ps,
+            dentro,
+        ));
+        assert_eq!(recortado.len(), 5, "{recortado:?}");
+        for esperado in [
+            (0.0, 560.0),
+            (900.0, 560.0),
+            (900.0, -340.0),
+            (340.0, -340.0),
+            (0.0, 0.0),
+        ] {
+            assert!(
+                recortado.iter().any(|p| dist(*p, esperado) < 1e-6),
+                "falta {esperado:?} em {recortado:?}"
+            );
+        }
+        assert!(!recortado.iter().any(|p| dist(*p, (340.0, 0.0)) < 1e-6));
+    }
+
+    #[test]
+    fn laco_todo_de_dentro_sai_igual() {
+        let laco = quadrado(0.0, 0.0, 10.0, 10.0);
+        // A reta fica longe, do lado de fora do quadrado: tudo é de dentro.
+        let saida = recortar_pelo_semiplano(&laco, (-100.0, 0.0), (-100.0, 1.0), (0.0, 5.0));
+        assert_eq!(saida, laco);
+    }
+
+    #[test]
+    fn laco_todo_de_fora_some() {
+        let laco = quadrado(0.0, 0.0, 10.0, 10.0);
+        let saida = recortar_pelo_semiplano(&laco, (-100.0, 0.0), (-100.0, 1.0), (-200.0, 5.0));
+        assert!(saida.is_empty(), "{saida:?}");
+    }
+
+    #[test]
+    fn colineares_e_repetidos_saem() {
+        let laco = vec![
+            (0.0, 0.0),
+            (0.0, 0.0),
+            (5.0, 0.0),
+            (10.0, 0.0),
+            (10.0, 10.0),
+            (0.0, 10.0),
+        ];
+        assert_eq!(limpar_laco(laco), quadrado(0.0, 0.0, 10.0, 10.0));
+    }
+
+    #[test]
+    fn virada_esquerda_espelha_a_direita() {
+        let (pp_d, ps_d, dentro_d) =
+            pontos_do_canto_diagonal(900.0, 560.0, 560.0, 340.0, Lado::Direita);
+        let (pp_e, ps_e, dentro_e) =
+            pontos_do_canto_diagonal(900.0, 560.0, 560.0, 340.0, Lado::Esquerda);
+        assert_eq!(pp_e, (900.0, 0.0));
+        assert_eq!(ps_e, (560.0, -340.0));
+        assert_eq!(dentro_e, (900.0, 560.0));
+        assert!((pp_d.0 - (900.0 - pp_e.0)).abs() < 1e-9);
+        assert!((ps_d.0 - (900.0 - ps_e.0)).abs() < 1e-9);
+        assert!((dentro_d.0 - (900.0 - dentro_e.0)).abs() < 1e-9);
+    }
+
+    #[test]
+    fn marca_fica_paralela_e_para_dentro_do_recuo() {
+        let corte = CortePlanta {
+            pp: (0.0, 0.0),
+            ps: (340.0, -340.0),
+            dentro: (0.0, 560.0),
+            recuo: 20.0,
+        };
+        let (a, b) = corte.marca();
+        // Paralela a Pp–Ps (mesma direção) e do lado de dentro, a 20 mm da reta.
+        let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+        assert!((dx * 340.0 + dy * 340.0).abs() < 1e-6, "{a:?} {b:?}");
+        assert!(cruz((340.0, -340.0), sub(a, (0.0, 0.0))) > 0.0);
+        assert!((dist(a, corte.pp) - 20.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn so_gira_fora_de_90_as_pecas_em_diagonal() {
+        assert!(!gira_fora_de_90(&Transformacao::identidade()));
+        assert!(!gira_fora_de_90(&Transformacao::rotacao_z(90.0)));
+        assert!(!gira_fora_de_90(&Transformacao::rotacao_z(-90.0)));
+        assert!(!gira_fora_de_90(&Transformacao::rotacao_z(180.0)));
+        assert!(gira_fora_de_90(&Transformacao::rotacao_z(45.0)));
+        assert!(gira_fora_de_90(&Transformacao::rotacao_z(-45.0)));
     }
 }

@@ -502,14 +502,18 @@ fn realista_fase_a_e_passes_ia_iguais_com_bloco_nan_e_x1000_em_quarentena() {
         ReferenciaObjeto::Decoracao { malha } if malha == id_nan || malha == id_x1000
     )));
 
-    let mut cam = CameraVista::default();
-    cam.alvo = [400.0, 200.0, 0.0];
-    cam.olho = [400.0, -1400.0, 900.0];
-    let mut opcoes = OpcoesRealista::default();
-    opcoes.qualidade = QualidadeRealista {
-        fxaa: false,
-        lado_textura: 128,
-        ..QualidadeRealista::navegacao()
+    let cam = CameraVista {
+        alvo: [400.0, 200.0, 0.0],
+        olho: [400.0, -1400.0, 900.0],
+        ..CameraVista::default()
+    };
+    let opcoes = OpcoesRealista {
+        qualidade: QualidadeRealista {
+            fxaa: false,
+            lado_textura: 128,
+            ..QualidadeRealista::navegacao()
+        },
+        ..OpcoesRealista::default()
     };
 
     let mut rend = Renderizador::novo(&device, &queue);

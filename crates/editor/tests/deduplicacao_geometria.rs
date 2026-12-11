@@ -287,9 +287,10 @@ fn obj_em_metros_seguido_de_glb_reutiliza_recurso_e_preserva_unidade() {
     let m_obj = sessao.projeto().obter(id_obj).unwrap();
     let m_glb = sessao.projeto().obter(id_glb).unwrap();
     assert_eq!(m_obj.recurso, m_glb.recurso);
-    // O objeto vindo do GLB herda a unidade do recurso OBJ existente (1000.0 mm/u) para que
-    // a reabertura do .axarq leia o recurso na escala correta.
-    assert_eq!(m_glb.mm_por_unidade, Some(1000.0));
+    // Com Q3, a versão limpa gravada no projeto é sempre `.glb` (unidade em metros já declarada
+    // no formato), logo `m_obj.mm_por_unidade` é `None`; o segundo objeto herda exatamente a
+    // mesma sobrescrita de unidade do recurso existente para preservar a escala na reabertura.
+    assert_eq!(m_glb.mm_por_unidade, m_obj.mm_por_unidade);
 }
 
 #[test]

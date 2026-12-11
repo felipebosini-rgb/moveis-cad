@@ -1272,6 +1272,7 @@ impl CenaVista {
             aparencias: self.aparencias.clone(),
             texturas: self.texturas.clone(),
             dimensoes_dos_grupos: self.dimensoes_dos_grupos.clone(),
+            malhas_base: self.malhas_base.clone(),
         }
     }
 
@@ -1290,6 +1291,7 @@ impl CenaVista {
             aparencias: self.aparencias.clone(),
             texturas: self.texturas.clone(),
             dimensoes_dos_grupos: self.dimensoes_dos_grupos.clone(),
+            malhas_base: self.malhas_base.clone(),
         }
     }
 
@@ -1864,6 +1866,8 @@ impl CenaVista {
             let em_quarentena = partes_em_quarentena_validas(importada, objeto);
             let mut omitidas = partes.validas;
             omitidas.extend(em_quarentena.isoladas);
+            omitidas.sort_unstable();
+            omitidas.dedup();
             let chave_base = (chave_cena, omitidas.clone());
             let base = if let Some(&existente) = bases_por_chave.get(&chave_base) {
                 existente
@@ -1883,65 +1887,66 @@ impl CenaVista {
                         } else {
                             None
                         };
-                        let id = *por_cor
-                            .entry((recurso, material, textura))
-                            .or_insert_with(|| {
-                                let mat_importado =
-                                    material.and_then(|i| importada.materiais.get(i));
-                                let nome = mat_importado
-                                    .and_then(|m| m.nome.as_deref())
-                                    .unwrap_or("Decoração");
-                                let mut aparencia =
-                                    if let Some(mat) = mat_importado.filter(|m| m.vidro) {
-                                        // Decisão 6 (B08): material marcado `vidro` usa a aparência
-                                        // transparente do Axiordos (passe de vidro com Fresnel).
-                                        let transparencia = if mat.opacidade < 0.99 {
-                                            (1.0 - mat.opacidade.clamp(0.0, 1.0) as f32)
-                                                .clamp(0.15, 0.95)
+                        let id =
+                            *por_cor
+                                .entry((recurso, material, textura))
+                                .or_insert_with(|| {
+                                    let mat_importado =
+                                        material.and_then(|i| importada.materiais.get(i));
+                                    let nome = mat_importado
+                                        .and_then(|m| m.nome.as_deref())
+                                        .unwrap_or("Decoração");
+                                    let mut aparencia =
+                                        if let Some(mat) = mat_importado.filter(|m| m.vidro) {
+                                            // Decisão 6 (B08): material marcado `vidro` usa a aparência
+                                            // transparente do Axiordos (passe de vidro com Fresnel).
+                                            let transparencia = if mat.opacidade < 0.99 {
+                                                (1.0 - mat.opacidade.clamp(0.0, 1.0) as f32)
+                                                    .clamp(0.15, 0.95)
+                                            } else {
+                                                0.85
+                                            };
+                                            let mut a = Aparencia::opaca(
+                                                nome,
+                                                [cor[0], cor[1], cor[2]],
+                                                0.05,
+                                                0.0,
+                                            );
+                                            a.cor_base[3] = cor[3];
+                                            a.transparencia = transparencia;
+                                            a
                                         } else {
-                                            0.85
+                                            Aparencia::opaca(
+                                                nome,
+                                                [cor[0], cor[1], cor[2]],
+                                                RUGOSIDADE_PADRAO_DECORACAO,
+                                                0.0,
+                                            )
                                         };
-                                        let mut a = Aparencia::opaca(
-                                            nome,
-                                            [cor[0], cor[1], cor[2]],
-                                            0.05,
-                                            0.0,
+                                    let imagem = textura.and_then(|t| {
+                                        let bytes = importada.texturas.get(t)?.bytes.as_ref()?;
+                                        Some((t, bytes))
+                                    });
+                                    if let Some((t, bytes)) = imagem {
+                                        // A imagem cobre 1 mm: os UV normalizados da malha valem como estão.
+                                        aparencia.textura_cor = Some(
+                                            *texturas_do_modelo.entry((recurso, t)).or_insert_with(
+                                                || {
+                                                    let chave =
+                                                        chave_da_imagem(chaves, recurso, t, bytes);
+                                                    let imagem = ImagemDoCatalogo::com_chave(
+                                                        Arc::clone(bytes),
+                                                        chave,
+                                                    );
+                                                    cena.adicionar_textura(
+                                                        TexturaCena::de_decoracao(imagem),
+                                                    )
+                                                },
+                                            ),
                                         );
-                                        a.cor_base[3] = cor[3];
-                                        a.transparencia = transparencia;
-                                        a
-                                    } else {
-                                        Aparencia::opaca(
-                                            nome,
-                                            [cor[0], cor[1], cor[2]],
-                                            RUGOSIDADE_PADRAO_DECORACAO,
-                                            0.0,
-                                        )
-                                    };
-                                let imagem = textura.and_then(|t| {
-                                    let bytes = importada.texturas.get(t)?.bytes.as_ref()?;
-                                    Some((t, bytes))
+                                    }
+                                    cena.adicionar_aparencia(aparencia)
                                 });
-                                if let Some((t, bytes)) = imagem {
-                                    // A imagem cobre 1 mm: os UV normalizados da malha valem como estão.
-                                    aparencia.textura_cor = Some(
-                                        *texturas_do_modelo.entry((recurso, t)).or_insert_with(
-                                            || {
-                                                let chave =
-                                                    chave_da_imagem(chaves, recurso, t, bytes);
-                                                let imagem = ImagemDoCatalogo::com_chave(
-                                                    Arc::clone(bytes),
-                                                    chave,
-                                                );
-                                                cena.adicionar_textura(TexturaCena::de_decoracao(
-                                                    imagem,
-                                                ))
-                                            },
-                                        ),
-                                    );
-                                }
-                                cena.adicionar_aparencia(aparencia)
-                            });
                         (id, textura.is_some())
                     },
                 );

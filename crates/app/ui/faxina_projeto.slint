@@ -49,20 +49,32 @@ export component TelaFaxinaProjeto inherits Rectangle {
     }
 
     Dialogo {
-        x: (parent.width - self.width) / 2;
-        y: (parent.height - self.height) / 2;
-        width: min(560px, parent.width - 48px);
-        height: min(480px, parent.height - 48px);
-        titulo: "Faxina do projeto";
-        subtitulo: FaxinaProjetoUi.fase == 0
-            ? "Revise o que será limpo e quanto o arquivo deve economizar"
-            : (FaxinaProjetoUi.fase == 1
-                ? "Executando faxina em segundo plano…"
-                : "Resumo da faxina concluída");
+        largura: 560px;
+        altura: 480px;
 
         VerticalLayout {
             spacing: 12px;
             vertical-stretch: 1;
+
+            VerticalLayout {
+                spacing: 4px;
+                Text {
+                    text: "Faxina do projeto";
+                    font-size: 16px;
+                    font-weight: 700;
+                    color: Paleta.texto;
+                }
+                Text {
+                    text: FaxinaProjetoUi.fase == 0
+                        ? "Revise o que será limpo e quanto o arquivo deve economizar"
+                        : (FaxinaProjetoUi.fase == 1
+                            ? "Executando faxina em segundo plano…"
+                            : "Resumo da faxina concluída");
+                    font-size: 12px;
+                    color: Paleta.texto-suave;
+                    wrap: word-wrap;
+                }
+            }
 
             // ---- Mensagem de erro (quando houver)
             if FaxinaProjetoUi.erro-mensagem != "": Rectangle {
@@ -87,7 +99,7 @@ export component TelaFaxinaProjeto inherits Rectangle {
                 vertical-stretch: 1;
 
                 Rectangle {
-                    background: Paleta.painel-suave;
+                    background: Paleta.papel;
                     border-color: Paleta.borda;
                     border-width: 1px;
                     border-radius: 6px;
@@ -110,11 +122,11 @@ export component TelaFaxinaProjeto inherits Rectangle {
                     }
                 }
 
-                RotuloGrupo { texto: "O QUE A FAXINA VAI FAZER"; }
+                RotuloGrupo { text: "O QUE A FAXINA VAI FAZER"; }
 
                 Flickable {
                     vertical-stretch: 1;
-                    viewport-height: lista-est.preferred-height;
+                    content-height: lista-est.preferred-height;
                     lista-est := VerticalLayout {
                         spacing: 6px;
                         for linha in FaxinaProjetoUi.linhas-estimativa: HorizontalLayout {
@@ -122,7 +134,7 @@ export component TelaFaxinaProjeto inherits Rectangle {
                             Text {
                                 text: "•";
                                 font-size: 13px;
-                                color: Paleta.destaque;
+                                color: Paleta.petroleo;
                             }
                             Text {
                                 text: linha;
@@ -151,7 +163,7 @@ export component TelaFaxinaProjeto inherits Rectangle {
                     }
                     Botao {
                         texto: "Iniciar faxina";
-                        primario: true;
+                        ativo: true;
                         habilitado: !FaxinaProjetoUi.somente-leitura;
                         clicado => { FaxinaProjetoUi.iniciar(); }
                     }
@@ -183,7 +195,7 @@ export component TelaFaxinaProjeto inherits Rectangle {
                         height: 100%;
                         width: parent.width * max(0.0, min(1.0, FaxinaProjetoUi.fracao-progresso));
                         border-radius: 5px;
-                        background: Paleta.destaque;
+                        background: Paleta.petroleo;
                     }
                 }
 
@@ -209,7 +221,7 @@ export component TelaFaxinaProjeto inherits Rectangle {
                 vertical-stretch: 1;
 
                 Rectangle {
-                    background: Paleta.painel-suave;
+                    background: Paleta.papel;
                     border-color: Paleta.borda;
                     border-width: 1px;
                     border-radius: 6px;
@@ -247,10 +259,10 @@ export component TelaFaxinaProjeto inherits Rectangle {
                 if FaxinaProjetoUi.partes-nao-conferiram.length > 0: VerticalLayout {
                     spacing: 6px;
                     vertical-stretch: 1;
-                    RotuloGrupo { texto: "PARTES OCULTAS QUE CONTINUARAM VISÍVEIS (IMPRESSÃO NÃO CONFERIU)"; }
+                    RotuloGrupo { text: "PARTES OCULTAS QUE CONTINUARAM VISÍVEIS (IMPRESSÃO NÃO CONFERIU)"; }
                     Flickable {
                         vertical-stretch: 1;
-                        viewport-height: lista-partes.preferred-height;
+                        content-height: lista-partes.preferred-height;
                         lista-partes := VerticalLayout {
                             spacing: 4px;
                             for item in FaxinaProjetoUi.partes-nao-conferiram: Text {
@@ -274,7 +286,7 @@ export component TelaFaxinaProjeto inherits Rectangle {
                     alignment: end;
                     Botao {
                         texto: "Fechar";
-                        primario: true;
+                        ativo: true;
                         clicado => { FaxinaProjetoUi.fechar(); }
                     }
                 }

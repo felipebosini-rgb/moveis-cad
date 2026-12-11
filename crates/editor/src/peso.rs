@@ -423,11 +423,7 @@ fn contar_triangulos_desenhados(importada: &CenaImportada, objeto: &ObjetoMalha)
     let em_quarentena = partes_em_quarentena_validas(importada, objeto);
     let mut nos_ocultos = HashSet::new();
     let mut corpos_ocultos: HashMap<usize, HashSet<usize>> = HashMap::new();
-    for p in partes
-        .validas
-        .into_iter()
-        .chain(em_quarentena.isoladas.into_iter())
-    {
+    for p in partes.validas.into_iter().chain(em_quarentena.isoladas) {
         match p.corpo {
             None => {
                 nos_ocultos.insert(p.no);

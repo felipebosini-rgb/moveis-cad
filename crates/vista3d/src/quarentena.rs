@@ -132,10 +132,10 @@ pub fn acertar_caixa_de_quarentena(
 ) -> Option<ReferenciaObjeto> {
     let mut melhor: Option<(f64, ReferenciaObjeto)> = None;
     for c in caixas {
-        if let Some(t) = intersecao_raio_caixa(raio, &c.caixa) {
-            if melhor.is_none_or(|(mt, _)| t < mt) {
-                melhor = Some((t, c.referencia));
-            }
+        if let Some(t) = intersecao_raio_caixa(raio, &c.caixa)
+            && melhor.is_none_or(|(mt, _)| t < mt)
+        {
+            melhor = Some((t, c.referencia));
         }
     }
     melhor.map(|(_, r)| r)

@@ -95,7 +95,7 @@ impl EstadoDaSimplificacao {
             .cena_original
             .as_ref()
             .map(|c| c.caixa())
-            .unwrap_or_else(vista3d::Caixa3::vazia);
+            .unwrap_or(vista3d::Caixa3::VAZIA);
         let base = camera_isometrica(&caixa, aspecto);
         let altura = match base.projecao {
             Projecao::Ortogonal { altura } => altura,
@@ -426,7 +426,7 @@ pub fn desenhar_previas(app: &Janela, e: &mut Estado) {
     if let (Some(cena_orig), Some(render)) = (s.cena_original.as_ref(), s.render_original.as_mut())
     {
         if s.versao_original_gpu != s.versao_original {
-            render.definir_cena(cena_orig, camera.alvo);
+            render.definir_cena(cena_orig.clone(), camera.alvo);
             s.versao_original_gpu = s.versao_original;
         }
         let tex = render.desenhar(&camera, &opcoes, largura, altura);
@@ -439,7 +439,7 @@ pub fn desenhar_previas(app: &Janela, e: &mut Estado) {
         (s.cena_simplificada.as_ref(), s.render_simplificado.as_mut())
     {
         if s.versao_simplificado_gpu != s.versao_simplificado {
-            render.definir_cena(cena_simp, camera.alvo);
+            render.definir_cena(cena_simp.clone(), camera.alvo);
             s.versao_simplificado_gpu = s.versao_simplificado;
         }
         let tex = render.desenhar(&camera, &opcoes, largura, altura);

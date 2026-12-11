@@ -780,11 +780,6 @@ pub fn projeto_completo_v14() -> Projeto {
     p
 }
 
-/// O projeto do exemplo da versão 16 (o [`projeto_completo_v15`] mais dois móveis de um trecho
-/// com arremate, contra a parede): um com o arremate esquerdo (folga 40 mm) e o superior (folga
-/// 180 mm), com a sobra e o retorno de fábrica; e um com o arremate direito (folga 25 mm) de
-/// material próprio (o do fundo), sobra 0 e retorno 0.
-
 /// O exemplo da versão 17: o da versão 16 mais um bloco de malha com quarentena, 3 partes em
 /// quarentena (com impressões), `liberado_pela_pessoa`, `recurso_original` e `laudo`.
 pub fn projeto_completo_v17() -> Projeto {
@@ -857,6 +852,10 @@ pub fn projeto_completo_v17() -> Projeto {
     p
 }
 
+/// O projeto do exemplo da versão 16 (o [`projeto_completo_v15`] mais dois móveis de um trecho
+/// com arremate, contra a parede): um com o arremate esquerdo (folga 40 mm) e o superior (folga
+/// 180 mm), com a sobra e o retorno de fábrica; e um com o arremate direito (folga 25 mm) de
+/// material próprio (o do fundo), sobra 0 e retorno 0.
 pub fn projeto_completo_v16() -> Projeto {
     use modelo::{Acabamentos, Arremate, Conteudo, Id, Medida, Movel, Receita, Vao};
     fn fixo<T>(n: u128) -> Id<T> {

@@ -528,6 +528,7 @@ pub struct Sessao {
     /// Contador auxiliar para invalidar o cache de peso quando mudam cenas importadas, laudos ou arquivos.
     geracao_peso_aux: u64,
     /// Cache de [`crate::peso::PesoDoProjeto`] por geração `(versao_do_projeto, geracao_peso_aux)`.
+    #[allow(clippy::type_complexity)]
     peso_em_cache: std::sync::Mutex<Option<((u64, u64), Arc<crate::peso::PesoDoProjeto>)>>,
 }
 
@@ -734,7 +735,8 @@ impl Sessao {
                 continue;
             }
             // Recurso preservado apenas como `recurso_original` (sem nenhuma malha usando-o como
-            // `recurso` limpo): não precisa ser lido ao abrir a cena 3D.
+            // `recurso` limpo): não precisa decodificar a cena 3D ao abrir, mas mantém os bytes em
+            // `s.arquivos` para que "Salvar como…" e "Restaurar original" continuem funcionando.
             let citado_como_limpo = s.projeto.malhas().iter().any(|(_, m)| m.recurso == id);
             let citado_como_original = s
                 .projeto
@@ -742,6 +744,39 @@ impl Sessao {
                 .iter()
                 .any(|(_, m)| m.recurso_original == Some(id));
             if citado_como_original && !citado_como_limpo {
+                let arquivos = if recurso.extensao == EXTENSAO_PACOTE {
+                    desempacotar(bytes)
+                        .ok()
+                        .map(|(nome_arquivo, principal, externos)| {
+                            let extensao_do_formato = std::path::Path::new(&nome_arquivo)
+                                .extension()
+                                .and_then(|e| e.to_str())
+                                .unwrap_or("")
+                                .to_owned();
+                            ArquivosDoRecurso {
+                                nome_arquivo,
+                                extensao_do_formato,
+                                principal,
+                                externos,
+                            }
+                        })
+                } else {
+                    let nome_arquivo = std::path::Path::new(&recurso.nome_original)
+                        .file_name()
+                        .map_or_else(
+                            || recurso.nome_original.clone(),
+                            |n| n.to_string_lossy().into(),
+                        );
+                    Some(ArquivosDoRecurso {
+                        nome_arquivo,
+                        extensao_do_formato: recurso.extensao.clone(),
+                        principal: bytes.to_vec(),
+                        externos: BTreeMap::new(),
+                    })
+                };
+                if let Some(a) = arquivos {
+                    s.arquivos.insert(recurso.hash.clone(), a);
+                }
                 continue;
             }
             // O rótulo e o trecho são do modelo k; a etapa é a do leitor, que a troca a cada passo
@@ -2397,6 +2432,113 @@ impl Sessao {
     }
 }
 
+impl Sessao {
+    pub(crate) fn chave_cache_peso(&self) -> (u64, u64) {
+        (self.versao_do_projeto, self.geracao_peso_aux)
+    }
+
+    pub(crate) fn obter_peso_em_cache(
+        &self,
+        chave: (u64, u64),
+    ) -> Option<Arc<crate::peso::PesoDoProjeto>> {
+        let guard = self.peso_em_cache.lock().ok()?;
+        let (c, peso) = guard.as_ref()?;
+        (*c == chave).then(|| Arc::clone(peso))
+    }
+
+    pub(crate) fn guardar_peso_em_cache(
+        &self,
+        chave: (u64, u64),
+        peso: Arc<crate::peso::PesoDoProjeto>,
+    ) {
+        if let Ok(mut guard) = self.peso_em_cache.lock() {
+            *guard = Some((chave, peso));
+        }
+    }
+
+    pub(crate) fn cena_completa_em_cache(&self) -> Option<&Arc<CenaVista>> {
+        self.cena_completa.as_ref()
+    }
+
+    pub(crate) fn detalhe_atual_da_vista(&self) -> chapas::forma3d::Detalhe {
+        detalhe_da_vista(self.modo_vista)
+    }
+
+    pub(crate) fn imagens_do_catalogo(&self) -> &vista3d::ImagensDoCatalogo {
+        &self.imagens
+    }
+
+    pub(crate) fn retido_no_arquivo_por_hash(&self, hash: &str) -> Option<u64> {
+        self.retidos_no_arquivo.get(hash).copied()
+    }
+
+    pub(crate) fn registrar_arquivo_de_recurso(
+        &mut self,
+        hash: String,
+        arquivos: ArquivosDoRecurso,
+    ) {
+        self.arquivos.insert(hash, arquivos);
+        self.geracao_peso_aux = self.geracao_peso_aux.wrapping_add(1);
+    }
+
+    pub(crate) fn substituir_selecao_por_itens(&mut self, itens: Vec<Item>) {
+        self.selecao.combinar(itens, ModoSelecao::Substituir);
+    }
+
+    pub(crate) fn executar_transacao_peso<T>(
+        &mut self,
+        titulo: &str,
+        f: impl FnOnce(&mut modelo::Tx<'_>) -> Result<T, modelo::Erro>,
+    ) -> Result<(T, Registro), modelo::Erro> {
+        self.projeto.transacao(titulo, f)
+    }
+
+    pub(crate) fn finalizar_transacao_peso(
+        &mut self,
+        registro: Registro,
+        removidos: &[Id<modelo::ObjetoMalha>],
+    ) {
+        self.selecao
+            .manter_so(|item| !matches!(item, Item::Decoracao(id) if removidos.contains(&id)));
+        self.registrar_passo(registro);
+        self.invalidar_cena();
+    }
+
+    pub(crate) fn finalizar_transacao_peso_sem_deselecionar(&mut self, registro: Registro) {
+        self.registrar_passo(registro);
+        self.invalidar_cena();
+    }
+
+    pub(crate) fn limpar_laudos_orfaos(&mut self) -> usize {
+        let citados: BTreeSet<String> = self
+            .projeto
+            .malhas()
+            .iter()
+            .filter_map(|(_, m)| m.laudo.as_ref().map(modelo::ChaveDoLaudo::nome_arquivo))
+            .collect();
+        let orfaos: Vec<String> = self
+            .laudos
+            .keys()
+            .filter(|nome| !citados.contains(*nome))
+            .cloned()
+            .collect();
+        let removidos = orfaos.len();
+        for nome in orfaos {
+            if let Some(bytes) = self.laudos.remove(&nome) {
+                self.laudos_preservados.insert(nome, bytes);
+            }
+        }
+        if removidos > 0 {
+            self.geracao_peso_aux = self.geracao_peso_aux.wrapping_add(1);
+        }
+        removidos
+    }
+
+    pub(crate) fn limpar_laudos_pendentes(&mut self) {
+        self.laudos_pendentes.clear();
+    }
+}
+
 #[cfg(test)]
 mod testes_da_largura_da_fita {
     use super::*;
@@ -2513,112 +2655,5 @@ mod testes_da_largura_da_fita {
         s.guias.push(medicao([0.0, 0.0, 0.0], [900.0, 0.0, 0.0]));
         s.guias.push(medicao([0.0, 0.0, 0.0], [0.0, 0.0, 800.0]));
         assert_eq!(s.largura_da_fita(), None);
-    }
-}
-
-impl Sessao {
-    pub(crate) fn chave_cache_peso(&self) -> (u64, u64) {
-        (self.versao_do_projeto, self.geracao_peso_aux)
-    }
-
-    pub(crate) fn obter_peso_em_cache(
-        &self,
-        chave: (u64, u64),
-    ) -> Option<Arc<crate::peso::PesoDoProjeto>> {
-        let guard = self.peso_em_cache.lock().ok()?;
-        let (c, peso) = guard.as_ref()?;
-        (*c == chave).then(|| Arc::clone(peso))
-    }
-
-    pub(crate) fn guardar_peso_em_cache(
-        &self,
-        chave: (u64, u64),
-        peso: Arc<crate::peso::PesoDoProjeto>,
-    ) {
-        if let Ok(mut guard) = self.peso_em_cache.lock() {
-            *guard = Some((chave, peso));
-        }
-    }
-
-    pub(crate) fn cena_completa_em_cache(&self) -> Option<&Arc<CenaVista>> {
-        self.cena_completa.as_ref()
-    }
-
-    pub(crate) fn detalhe_atual_da_vista(&self) -> chapas::forma3d::Detalhe {
-        detalhe_da_vista(self.modo_vista)
-    }
-
-    pub(crate) fn imagens_do_catalogo(&self) -> &vista3d::ImagensDoCatalogo {
-        &self.imagens
-    }
-
-    pub(crate) fn retido_no_arquivo_por_hash(&self, hash: &str) -> Option<u64> {
-        self.retidos_no_arquivo.get(hash).copied()
-    }
-
-    pub(crate) fn registrar_arquivo_de_recurso(
-        &mut self,
-        hash: String,
-        arquivos: ArquivosDoRecurso,
-    ) {
-        self.arquivos.insert(hash, arquivos);
-        self.geracao_peso_aux = self.geracao_peso_aux.wrapping_add(1);
-    }
-
-    pub(crate) fn substituir_selecao_por_itens(&mut self, itens: Vec<Item>) {
-        self.selecao.combinar(itens, ModoSelecao::Substituir);
-    }
-
-    pub(crate) fn executar_transacao_peso<T>(
-        &mut self,
-        titulo: &str,
-        f: impl FnOnce(&mut modelo::Tx<'_>) -> Result<T, modelo::Erro>,
-    ) -> Result<(T, Registro), modelo::Erro> {
-        self.projeto.transacao(titulo, f)
-    }
-
-    pub(crate) fn finalizar_transacao_peso(
-        &mut self,
-        registro: Registro,
-        removidos: &[Id<modelo::ObjetoMalha>],
-    ) {
-        self.selecao
-            .manter_so(|item| !matches!(item, Item::Decoracao(id) if removidos.contains(&id)));
-        self.registrar_passo(registro);
-        self.invalidar_cena();
-    }
-
-    pub(crate) fn finalizar_transacao_peso_sem_deselecionar(&mut self, registro: Registro) {
-        self.registrar_passo(registro);
-        self.invalidar_cena();
-    }
-
-    pub(crate) fn limpar_laudos_orfaos(&mut self) -> usize {
-        let citados: BTreeSet<String> = self
-            .projeto
-            .malhas()
-            .iter()
-            .filter_map(|(_, m)| m.laudo.as_ref().map(modelo::ChaveDoLaudo::nome_arquivo))
-            .collect();
-        let orfaos: Vec<String> = self
-            .laudos
-            .keys()
-            .filter(|nome| !citados.contains(*nome))
-            .cloned()
-            .collect();
-        let removidos = orfaos.len();
-        for nome in orfaos {
-            if let Some(bytes) = self.laudos.remove(&nome) {
-                self.laudos_preservados.insert(nome, bytes);
-            }
-        }
-        if removidos > 0 {
-            self.geracao_peso_aux = self.geracao_peso_aux.wrapping_add(1);
-        }
-        removidos
-    }
-
-    pub(crate) fn limpar_laudos_pendentes(&mut self) {
-        self.laudos_pendentes.clear();
     }
 }

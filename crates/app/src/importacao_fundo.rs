@@ -31,7 +31,7 @@ pub enum ErroEmFundo {
     /// três textos vindos do laudo, sem tocar no projeto.
     ArquivoNaoAbre {
         nome: String,
-        laudo: inspecao::Laudo,
+        laudo: Box<inspecao::Laudo>,
     },
 }
 
@@ -149,9 +149,10 @@ impl LeituraEmCurso {
             Ok(_) if self.cancelando() => Evento::Mensagem(MENSAGEM_CANCELADA.to_string()),
             Ok(importacao) => Evento::Abrir(Box::new(importacao)),
             Err(_) if self.cancelando() => Evento::Mensagem(MENSAGEM_CANCELADA.to_string()),
-            Err(ErroEmFundo::ArquivoNaoAbre { nome, laudo }) => {
-                Evento::ArquivoNaoAbre { nome, laudo }
-            }
+            Err(ErroEmFundo::ArquivoNaoAbre { nome, laudo }) => Evento::ArquivoNaoAbre {
+                nome,
+                laudo: *laudo,
+            },
             Err(ErroEmFundo::Mensagem(mensagem)) => Evento::Mensagem(mensagem),
         }
     }
@@ -195,7 +196,7 @@ fn ler_em_fundo(
                 if let Some(laudo) = outro.laudo_b18() {
                     ErroEmFundo::ArquivoNaoAbre {
                         nome: nome.to_owned(),
-                        laudo,
+                        laudo: Box::new(laudo),
                     }
                 } else {
                     ErroEmFundo::Mensagem(format!("Não foi possível importar {nome}: {outro}"))
@@ -521,6 +522,9 @@ mod testes_de_estado {
         match leitura.passo() {
             Evento::Mensagem(mensagem) => assert_eq!(mensagem, MENSAGEM_CANCELADA),
             Evento::Abrir(_) => panic!("cancelada, a tela de importação não pode abrir"),
+            Evento::ArquivoNaoAbre { .. } => {
+                panic!("cancelada, a tela de arquivo não abre não pode abrir")
+            }
             Evento::Progresso { .. } => panic!("a leitura já tinha terminado"),
         }
     }
@@ -529,7 +533,9 @@ mod testes_de_estado {
     fn cancelado_com_o_erro_de_cancelamento_da_a_mensagem_de_cancelada() {
         let (leitura, enviar) = leitura_sem_thread("t.obj");
         leitura.cancelar();
-        enviar.send(Err(MENSAGEM_CANCELADA.to_string())).unwrap();
+        enviar
+            .send(Err(ErroEmFundo::Mensagem(MENSAGEM_CANCELADA.to_string())))
+            .unwrap();
         assert!(matches!(leitura.passo(), Evento::Mensagem(m) if m == MENSAGEM_CANCELADA));
     }
 
@@ -544,7 +550,9 @@ mod testes_de_estado {
     fn erro_vai_para_a_barra_de_status() {
         let (leitura, enviar) = leitura_sem_thread("t.obj");
         enviar
-            .send(Err("Não foi possível importar t.obj: arquivo ruim".into()))
+            .send(Err(ErroEmFundo::Mensagem(
+                "Não foi possível importar t.obj: arquivo ruim".into(),
+            )))
             .unwrap();
         match leitura.passo() {
             Evento::Mensagem(mensagem) => {

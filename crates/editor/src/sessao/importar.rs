@@ -603,6 +603,13 @@ impl Sessao {
             importacao.unidade_escolhida()
         };
         let mut deduplicado_por_geometria = false;
+        let mut hash_para_laudo = hash_limpo.clone();
+        let mut mm_para_laudo = mm_por_unidade.unwrap_or(cena.mm_por_unidade);
+        let pode_deduplicar_por_geometria = precisa_decoracao
+            && ocultas.is_empty()
+            && importacao.partes_em_quarentena().is_empty()
+            && importacao.quarentena_codigos().is_empty()
+            && !precisa_original;
         let recurso_limpo_existente = self
             .projeto
             .recursos()
@@ -610,11 +617,21 @@ impl Sessao {
             .find(|(_, r)| r.hash == hash_limpo)
             .map(|(id, _)| id)
             .or_else(|| {
-                if !precisa_decoracao {
+                if !pode_deduplicar_por_geometria {
                     return None;
                 }
                 let (id, unidade_existente) = self.deduplicar_recurso_por_geometria(cena)?;
+                if let Some(rec_existente) = self.projeto.obter(id) {
+                    hash_para_laudo = rec_existente.hash.clone();
+                }
                 mm_por_unidade = unidade_existente;
+                mm_para_laudo = unidade_existente
+                    .or_else(|| {
+                        self.importadas
+                            .get(&ChaveCena::nova(id, unidade_existente))
+                            .map(|c| c.mm_por_unidade)
+                    })
+                    .unwrap_or(cena.mm_por_unidade);
                 deduplicado_por_geometria = true;
                 Some(id)
             });
@@ -694,8 +711,8 @@ impl Sessao {
                 .collect();
 
         let chave_laudo = importacao.laudo().map(|l| ChaveDoLaudo {
-            hash_recurso: hash_limpo.clone(),
-            mm_por_unidade: mm_por_unidade.unwrap_or(cena.mm_por_unidade),
+            hash_recurso: hash_para_laudo.clone(),
+            mm_por_unidade: mm_para_laudo,
             versao_regras: l.versao_das_regras,
         });
 
@@ -804,47 +821,50 @@ impl Sessao {
             })
             .map_err(ErroImportar::Projeto)?;
         self.registrar_passo(registro);
-        if let Some(recurso) = recurso
-            && !deduplicado_por_geometria
-        {
-            // Mesmo hash e mesma unidade = mesmo conteúdo: a cena lida é a mesma, e a que já
-            // está na sessão (talvez a que o refazer vai reinserir) fica como está.
-            self.importadas
-                .entry(ChaveCena::nova(recurso, mm_por_unidade))
-                .or_insert_with(|| cena.clone());
-            self.arquivos
-                .entry(hash_limpo.clone())
-                .or_insert_with(|| arquivos_limpos.clone());
-            if let Some((hash_orig, _, _, _)) = dados_original {
+        if let Some(recurso) = recurso {
+            if !deduplicado_por_geometria {
+                // Mesmo hash e mesma unidade = mesmo conteúdo: a cena lida é a mesma, e a que já
+                // está na sessão (talvez a que o refazer vai reinserir) fica como está.
+                self.importadas
+                    .entry(ChaveCena::nova(recurso, mm_por_unidade))
+                    .or_insert_with(|| cena.clone());
                 self.arquivos
-                    .entry(hash_orig)
-                    .or_insert_with(|| arquivos_originais.clone());
+                    .entry(hash_limpo.clone())
+                    .or_insert_with(|| arquivos_limpos.clone());
+                if let Some((hash_orig, _, _, _)) = dados_original {
+                    self.arquivos
+                        .entry(hash_orig)
+                        .or_insert_with(|| arquivos_originais.clone());
+                }
             }
             if let (Some(chave), Some(laudo)) = (&chave_laudo, importacao.laudo())
                 && !self.laudos.contains_key(&chave.nome_arquivo())
             {
                 let _ = self.registrar_laudo(chave, laudo);
             }
-            // Registra no cache de reimportação por SHA-256 do arquivo original (mesmo para blocos
-            // sadios sem `recurso_original`, reaproveitando versão limpa e laudo na próxima vez).
-            self.cache_reimportacao
-                .entry(importacao.hash_original().to_owned())
-                .or_insert_with(|| CacheDeReimportacao {
-                    formato: importacao.formato(),
-                    unidade_informada_original: importacao.unidade_informada_original(),
-                    mm_por_unidade_original: importacao.mm_por_unidade_original(),
-                    externos: arquivos_originais.externos.clone(),
-                    saida: SaidaDoExame {
-                        cena_limpa: cena.clone(),
-                        cena_corrigida: importacao.cena_corrigida().clone(),
-                        bytes_limpos: arquivos_limpos.principal.clone(),
-                        laudo: importacao.laudo().cloned(),
-                        correcoes: importacao.correcoes().to_vec(),
-                        falha_exame: importacao.falha_exame(),
-                        quarentena_codigos: importacao.quarentena_codigos().to_vec(),
-                        partes_em_quarentena: importacao.partes_em_quarentena().to_vec(),
-                    },
-                });
+            if !deduplicado_por_geometria {
+                // Registra no cache de reimportação por SHA-256 do arquivo original (mesmo para
+                // blocos sadios sem `recurso_original`, reaproveitando versão limpa e laudo na
+                // próxima vez).
+                self.cache_reimportacao
+                    .entry(importacao.hash_original().to_owned())
+                    .or_insert_with(|| CacheDeReimportacao {
+                        formato: importacao.formato(),
+                        unidade_informada_original: importacao.unidade_informada_original(),
+                        mm_por_unidade_original: importacao.mm_por_unidade_original(),
+                        externos: arquivos_originais.externos.clone(),
+                        saida: SaidaDoExame {
+                            cena_limpa: cena.clone(),
+                            cena_corrigida: importacao.cena_corrigida().clone(),
+                            bytes_limpos: arquivos_limpos.principal.clone(),
+                            laudo: importacao.laudo().cloned(),
+                            correcoes: importacao.correcoes().to_vec(),
+                            falha_exame: importacao.falha_exame(),
+                            quarentena_codigos: importacao.quarentena_codigos().to_vec(),
+                            partes_em_quarentena: importacao.partes_em_quarentena().to_vec(),
+                        },
+                    });
+            }
         }
         self.invalidar_cena();
         if let Some(movel) = resultado.movel {

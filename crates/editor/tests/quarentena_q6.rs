@@ -234,7 +234,7 @@ fn painel_blocos_com_problema_acoes_transacionais_liberar_trocar_excluir_corrigi
     let pos_original = Transformacao::translacao(1200.0, 800.0, 0.0);
     let (mut s, id_malha, _rec1, amb) = sessao_com_bloco(
         "Poltrona Problema",
-        pos_original.clone(),
+        pos_original,
         Some(Quarentena {
             codigos: vec!["B16".into()],
         }),

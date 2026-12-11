@@ -76,12 +76,14 @@ fn png_solido(largura: u32, altura: u32, rgb: [u8; 3]) -> Vec<u8> {
         out.extend_from_slice(&c.to_be_bytes());
     }
 
-    let mut raw = Vec::with_capacity((altura as usize) * (1 + (largura as usize) * 3));
+    let mut linha = Vec::with_capacity(1 + (largura as usize) * 3);
+    linha.push(0); // filtro None
+    for _ in 0..largura {
+        linha.extend_from_slice(&rgb);
+    }
+    let mut raw = Vec::with_capacity((altura as usize) * linha.len());
     for _ in 0..altura {
-        raw.push(0); // filtro None
-        for _ in 0..largura {
-            raw.extend_from_slice(&rgb);
-        }
+        raw.extend_from_slice(&linha);
     }
 
     // Zlib com blocos stored (sem compressão, máx 65535 bytes cada).
@@ -200,14 +202,12 @@ fn todos_os_blocos_sinteticos_q0_produzem_laudo_correcoes_e_quarentena_esperados
         let preparado = pedido.preparar(&bloco.bytes, &bloco.nome_arquivo, &SemRecursos, &acomp);
 
         if espera_b18 {
-            let erro = preparado.expect_err(&format!(
-                "bloco {} deveria falhar como B18",
-                bloco.nome_arquivo
-            ));
-            let laudo_b18 = erro.laudo_b18().expect(&format!(
-                "bloco {} deveria devolver laudo B18",
-                bloco.nome_arquivo
-            ));
+            let Err(erro) = preparado else {
+                panic!("bloco {} deveria falhar como B18", bloco.nome_arquivo);
+            };
+            let laudo_b18 = erro.laudo_b18().unwrap_or_else(|| {
+                panic!("bloco {} deveria devolver laudo B18", bloco.nome_arquivo)
+            });
             assert!(
                 laudo_b18.achados.iter().any(|a| a.codigo == Codigo::B18),
                 "laudo B18 de {} deve conter B18",
@@ -233,13 +233,15 @@ fn todos_os_blocos_sinteticos_q0_produzem_laudo_correcoes_e_quarentena_esperados
             continue;
         }
 
-        let mut imp = preparado.expect(&format!(
-            "bloco sintético {} deveria preparar sem erro",
-            bloco.nome_arquivo
-        ));
+        let mut imp = preparado.unwrap_or_else(|e| {
+            panic!(
+                "bloco sintético {} deveria preparar sem erro: {e:?}",
+                bloco.nome_arquivo
+            )
+        });
         let laudo = imp
             .laudo()
-            .expect(&format!("bloco {} deve ter laudo", bloco.nome_arquivo))
+            .unwrap_or_else(|| panic!("bloco {} deve ter laudo", bloco.nome_arquivo))
             .clone();
 
         // Verifica que os códigos esperados pelo gabarito aparecem no laudo.
@@ -281,11 +283,11 @@ fn todos_os_blocos_sinteticos_q0_produzem_laudo_correcoes_e_quarentena_esperados
         let esperar_original = imp.precisa_guardar_original();
 
         s.confirmar_importacao(&imp, ComoEntra::Decoracao)
-            .expect(&format!("confirmar bloco sintético {}", bloco.nome_arquivo));
+            .unwrap_or_else(|e| panic!("confirmar bloco sintético {}: {e:?}", bloco.nome_arquivo));
 
         s.projeto()
             .validar()
-            .expect(&format!("projeto válido após {}", bloco.nome_arquivo));
+            .unwrap_or_else(|e| panic!("projeto válido após {}: {e:?}", bloco.nome_arquivo));
 
         let (_, objeto) = s
             .projeto()

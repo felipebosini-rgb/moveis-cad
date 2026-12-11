@@ -150,7 +150,7 @@ fn clonar_sem_instanciamento(origem: &CenaVista) -> CenaVista {
     c.aparencias = origem.aparencias.clone();
     c.texturas = origem.texturas.clone();
     for o in &origem.objetos {
-        c.adicionar(o.referencia.clone(), o.nome.clone(), o.malha.clone());
+        c.adicionar(o.referencia, o.nome.clone(), o.malha.clone());
     }
     c
 }
@@ -546,6 +546,12 @@ fn montar_agrupa_decoracoes_repetidas_em_uma_unica_malha_base() {
                     partes_ocultas: vec![],
                     mm_por_unidade: Some(1.0),
                     impressoes_das_partes: vec![],
+                    quarentena: None,
+                    partes_em_quarentena: vec![],
+                    impressoes_das_partes_em_quarentena: vec![],
+                    liberado_pela_pessoa: false,
+                    recurso_original: None,
+                    laudo: None,
                 });
             }
             Ok(recurso)

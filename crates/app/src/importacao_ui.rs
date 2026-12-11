@@ -165,7 +165,8 @@ impl TelaArquivoNaoAbre {
                     gravidade: inspecao::Gravidade::Bloqueante,
                     correcao: inspecao::Correcao::Nenhuma,
                     parte: None,
-                    contagem: 1,
+                    quantidade: 1,
+                    medida: None,
                     dados_extras: None,
                 };
                 inspecao::textos(&fallback)
@@ -707,18 +708,18 @@ impl TelaDeImportacao {
                                     .dados_extras
                                     .as_ref()
                                     .and_then(|d| d.get("tamanho_sugerido_cm"))
-                                    .and_then(serde_json::Value::as_f64)
+                                    .and_then(|v| v.as_f64())
                                     .or_else(|| {
                                         let atual_m = achado
                                             .dados_extras
                                             .as_ref()
                                             .and_then(|d| d.get("maior_lado_m"))
-                                            .and_then(serde_json::Value::as_f64)?;
+                                            .and_then(|v| v.as_f64())?;
                                         let fator = achado
                                             .dados_extras
                                             .as_ref()
                                             .and_then(|d| d.get("fator_sugerido"))
-                                            .and_then(serde_json::Value::as_f64)?;
+                                            .and_then(|v| v.as_f64())?;
                                         Some(atual_m * fator * 100.0)
                                     });
                                 let rotulo =
@@ -967,6 +968,22 @@ fn medidas_curtas(s: &Sugestao) -> String {
         texto_mm(s.largura_mm),
         texto_mm(s.comprimento_mm)
     )
+}
+
+/// Abre o fluxo de importação para trocar o recurso de um bloco existente (botão "Trocar por outro
+/// arquivo" do painel "Blocos com problema"). Mantém posição, nome e ambiente ao aplicar
+/// `Sessao::trocar_recurso`.
+pub fn abrir_para_troca(
+    ctx: crate::arquivo_ui::Ctx,
+    app: &crate::Janela,
+    e: &mut crate::Estado,
+    _alvo: modelo::Id<modelo::ObjetoMalha>,
+) {
+    let _ = (&ctx, app);
+    e.projeto.sessao.definir_mensagem(
+        "Escolha o novo arquivo 3D para substituir o bloco mantendo posição, nome e ambiente.",
+    );
+    app.invoke_importar();
 }
 
 #[cfg(test)]
@@ -1766,20 +1783,4 @@ mod testes {
             );
         }
     }
-}
-
-/// Abre o fluxo de importação para trocar o recurso de um bloco existente (botão "Trocar por outro
-/// arquivo" do painel "Blocos com problema"). Mantém posição, nome e ambiente ao aplicar
-/// `Sessao::trocar_recurso`.
-pub fn abrir_para_troca(
-    ctx: crate::arquivo_ui::Ctx,
-    app: &crate::Janela,
-    e: &mut crate::Estado,
-    _alvo: modelo::Id<modelo::ObjetoMalha>,
-) {
-    let _ = (&ctx, app);
-    e.projeto.sessao.definir_mensagem(
-        "Escolha o novo arquivo 3D para substituir o bloco mantendo posição, nome e ambiente.",
-    );
-    app.invoke_importar();
 }

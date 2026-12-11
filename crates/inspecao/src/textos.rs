@@ -35,8 +35,6 @@ pub fn formatar_metros(mm: f64) -> String {
     }
     if metros >= 100.0 {
         format!("{} m", formatar_inteiro(metros.round() as u64))
-    } else if metros >= 1.0 {
-        format!("{:.2} m", metros).replace('.', ",")
     } else if metros >= 0.01 {
         format!("{:.2} m", metros).replace('.', ",")
     } else {

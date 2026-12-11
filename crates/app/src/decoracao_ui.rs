@@ -174,6 +174,26 @@ fn ler_graus(texto: &str) -> Result<f64, String> {
         .ok_or_else(|| format!("giro: \"{}\" não é um número de graus", texto.trim()))
 }
 
+/// Aciona "Pôr luminária aqui" (B14) para a decoração atualmente selecionada.
+pub fn por_luminaria_selecionada(s: &mut Sessao) -> Result<(), String> {
+    let id = decoracao_unica(s).ok_or(SEM_DECORACAO)?;
+    s.por_luminaria_do_bloco(id)
+        .map(|_| ())
+        .map_err(|e| e.to_string())
+}
+
+/// Espelha os avisos de quarentena e o botão "Pôr luminária aqui" (B14) da decoração selecionada.
+pub fn espelhar_quarentena_e_b14(app: &Janela, s: &Sessao) {
+    let ui = app.global::<DecoracaoUi>();
+    let id = decoracao_unica(s);
+    let aviso = id
+        .and_then(|d| s.texto_bloco_isolado(d))
+        .unwrap_or_default();
+    let tem_b14 = id.is_some_and(|d| s.bloco_tem_luminaria_b14(d));
+    ui.set_aviso_quarentena(aviso.into());
+    ui.set_tem_luminaria_b14(tem_b14);
+}
+
 #[cfg(test)]
 mod testes {
     use super::*;
@@ -209,24 +229,4 @@ mod testes {
         assert!(girar(&mut s, 90.0).is_err());
         assert!(!s.tem_registros_pendentes());
     }
-}
-
-/// Aciona "Pôr luminária aqui" (B14) para a decoração atualmente selecionada.
-pub fn por_luminaria_selecionada(s: &mut Sessao) -> Result<(), String> {
-    let id = decoracao_unica(s).ok_or(SEM_DECORACAO)?;
-    s.por_luminaria_do_bloco(id)
-        .map(|_| ())
-        .map_err(|e| e.to_string())
-}
-
-/// Espelha os avisos de quarentena e o botão "Pôr luminária aqui" (B14) da decoração selecionada.
-pub fn espelhar_quarentena_e_b14(app: &Janela, s: &Sessao) {
-    let ui = app.global::<DecoracaoUi>();
-    let id = decoracao_unica(s);
-    let aviso = id
-        .and_then(|d| s.texto_bloco_isolado(d))
-        .unwrap_or_default();
-    let tem_b14 = id.is_some_and(|d| s.bloco_tem_luminaria_b14(d));
-    ui.set_aviso_quarentena(aviso.into());
-    ui.set_tem_luminaria_b14(tem_b14);
 }

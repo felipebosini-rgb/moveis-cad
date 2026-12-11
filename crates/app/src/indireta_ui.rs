@@ -310,7 +310,7 @@ pub fn isolar_suspeito(app: &Janela, e: &mut Estado) {
         }
         e.sujo = true;
         atualizar_texto(app, e);
-        crate::espelhar(app, e);
+        crate::sincronizar(app, e);
         crate::redesenhar(app, e);
     }
 }

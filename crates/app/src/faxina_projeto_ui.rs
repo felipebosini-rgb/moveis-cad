@@ -159,7 +159,8 @@ pub fn tique(ctx: &Ctx) {
             Ok(plano) => {
                 // Passo 5a: se o projeto tem caminho em disco, grava a cópia de segurança ANTES
                 // de aplicar e sobrescrever o projeto.
-                let caminho_copia = if let Some(caminho) = e.projeto.caminho().map(Path::to_path_buf)
+                let caminho_copia = if let Some(caminho) =
+                    e.projeto.caminho().map(std::path::Path::to_path_buf)
                 {
                     let destino = caminho_copia_seguranca(&caminho);
                     if let Err(err) = e.projeto.salvar_copia_de_seguranca(&destino) {

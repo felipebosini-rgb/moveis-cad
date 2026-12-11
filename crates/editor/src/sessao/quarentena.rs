@@ -998,30 +998,6 @@ impl Sessao {
         })
     }
 
-    /// Exclui o bloco importado do projeto numa transação que entra no desfazer/refazer.
-    pub fn excluir_bloco(&mut self, objeto: Id<ObjetoMalha>) -> Result<(), ErroQuarentena> {
-        if self.somente_leitura {
-            return Err(ErroQuarentena::SomenteLeitura);
-        }
-        let atual = self
-            .projeto
-            .obter(objeto)
-            .ok_or(ErroQuarentena::Inexistente)?;
-        let nome = atual.nome.clone();
-        let ((), registro) = self
-            .projeto
-            .transacao(&format!("Excluir {nome}"), move |tx| {
-                tx.remover(objeto)?;
-                Ok(())
-            })
-            .map_err(ErroQuarentena::Projeto)?;
-        self.laudos_pendentes.remove(&objeto);
-        self.selecao.manter_so(|i| i != Item::Decoracao(objeto));
-        self.registrar_passo(registro);
-        self.invalidar_cena();
-        Ok(())
-    }
-
     /// Luminárias criadas na sessão (por exemplo via "Pôr luminária aqui" de blocos com B14).
     pub fn luminarias(&self) -> &[LuminariaDaCena] {
         &self.luminarias
@@ -1059,7 +1035,7 @@ impl Sessao {
                 a.codigo == Codigo::B14
                     && a.dados_extras
                         .as_ref()
-                        .and_then(|d| extrair_posicao_mm(d))
+                        .and_then(extrair_posicao_mm)
                         .is_some()
             })
             .or_else(|| laudo.achados.iter().find(|a| a.codigo == Codigo::B14))

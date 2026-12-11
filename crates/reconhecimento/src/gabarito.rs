@@ -1,0 +1,46 @@
+//! Formato do gabarito (`<nome>.gabarito.json`) usado para medir precisão e revocação do
+//! reconhecimento (etapa D0). Mesmo formato da [`Proposta`](crate::Proposta), sem `origem` nem
+//! `certeza`.
+
+use modelo::{PontoPlanta, SentidoAbertura, TipoAbertura};
+use serde::{Deserialize, Serialize};
+
+/// Parede esperada no gabarito (em milímetros).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ParedeGabarito {
+    pub inicio: PontoPlanta,
+    pub fim: PontoPlanta,
+    pub espessura: f64,
+}
+
+/// Abertura esperada no gabarito (em milímetros).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct AberturaGabarito {
+    /// Índice da parede em [`Gabarito::paredes`].
+    pub parede: usize,
+    pub tipo: TipoAbertura,
+    /// Distância ao longo do eixo da parede, do início até o começo da abertura (mm).
+    pub posicao: f64,
+    pub largura: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sentido: Option<SentidoAbertura>,
+}
+
+/// Cômodo esperado no gabarito.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ComodoGabarito {
+    pub nome: String,
+    pub contorno: Vec<PontoPlanta>,
+    pub area_m2: f64,
+}
+
+/// Gabarito completo de um desenho de teste (sintético ou real).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Gabarito {
+    #[serde(default)]
+    pub paredes: Vec<ParedeGabarito>,
+    #[serde(default)]
+    pub aberturas: Vec<AberturaGabarito>,
+    #[serde(default)]
+    pub comodos: Vec<ComodoGabarito>,
+}

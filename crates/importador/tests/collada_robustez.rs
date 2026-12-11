@@ -8,7 +8,6 @@ use collada_comum::*;
 #[path = "gltf_comum/mod.rs"]
 mod gltf_comum;
 
-use importador::cena::ErroCena;
 use importador::recursos::SemRecursos;
 use importador::{ErroImportacao, ler_bytes};
 
@@ -190,18 +189,19 @@ fn numeros_absurdos_nao_estouram() {
 }
 
 #[test]
-fn bomba_de_escala_e_matrizes_enormes_dao_erro_de_valor() {
-    // Matrizes que estouram para infinito ao multiplicar: erro, não pânico.
+fn bomba_de_escala_e_matrizes_enormes_viram_ocorrencia_matriz_nao_finita() {
+    // Matrizes que estouram para infinito ao multiplicar: viram ocorrência sem pânico.
     let nos = format!(
         "{}{}",
         "<node><scale>1e200 1e200 1e200</scale>".repeat(3),
         "</node>".repeat(3)
     );
     let xml = documento(ASSET_MM, &cena_com(&nos));
-    let erro = ler_erro(&xml);
+    let cena = ler_ok(&xml);
     assert!(
-        matches!(erro, ErroCollada::Cena(ErroCena::ValorNaoFinito { .. })),
-        "{erro:?}"
+        cena.ocorrencias
+            .iter()
+            .any(|o| { o.codigo == importador::CodigoDeOcorrencia::MatrizNaoFinita })
     );
 }
 

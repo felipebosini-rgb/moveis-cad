@@ -169,6 +169,7 @@ pub fn ler_fbx_acompanhado(
         recursos,
         &mut orcamento,
         &mut bruta.avisos,
+        &mut bruta.ocorrencias,
     );
     Ok(crate::cena::montar_acompanhado(bruta, &opcoes, acomp)?)
 }

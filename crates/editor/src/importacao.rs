@@ -1683,6 +1683,8 @@ f 1 3 2\nf 1 4 3\nf 5 6 7\nf 5 7 8\nf 1 2 6\nf 1 6 5\nf 4 7 3\nf 4 8 7\nf 1 5 8\
                 nome: Some("Cinza".into()),
                 cor_base: [0.5, 0.5, 0.5, 1.0],
                 textura_cor_base: None,
+                opacidade: 1.0,
+                vidro: false,
                 extras: None,
             }],
             texturas: Vec::new(),
@@ -1690,6 +1692,7 @@ f 1 3 2\nf 1 4 3\nf 5 6 7\nf 5 7 8\nf 1 2 6\nf 1 6 5\nf 4 7 3\nf 4 8 7\nf 1 5 8\
             unidade_informada: true,
             eixo_para_cima: Eixo::Z,
             avisos: Vec::new(),
+            ocorrencias: Vec::new(),
             gerador: None,
             extras: None,
         };

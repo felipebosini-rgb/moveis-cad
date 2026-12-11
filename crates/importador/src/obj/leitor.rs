@@ -7,8 +7,8 @@ use crate::Acompanhamento;
 use crate::candidatas::Triangulo;
 use crate::cena::matriz::IDENTIDADE;
 use crate::cena::{
-    Cena, CenaBruta, Eixo, ErroCena, Formato, Malha, Material, NoBruto, Opcoes, Textura,
-    montar_acompanhado,
+    Cena, CenaBruta, CodigoDeOcorrencia, Eixo, ErroCena, Formato, Malha, Material, NoBruto,
+    Ocorrencia, Opcoes, Textura, montar_acompanhado,
 };
 use crate::recursos::{ErroRecurso, Recursos};
 use crate::triangular::{ErroPoligono, MAX_VERTICES, triangular};
@@ -40,11 +40,13 @@ fn cortar(texto: &[u8]) -> String {
         .collect()
 }
 
-fn numero(linha: usize, token: &[u8]) -> Result<f64, ErroObj> {
+/// Como [`numero`], mas aceita literais IEEE não finitos (`NaN`, `inf`, estouro) para que
+/// o leitor registre ocorrência de vértice/UV não finito em vez de derrubar a importação.
+fn numero_ou_nao_finito(linha: usize, token: &[u8]) -> Result<f64, ErroObj> {
     std::str::from_utf8(token)
         .ok()
         .and_then(|t| t.parse::<f64>().ok())
-        .filter(|v| v.is_finite())
+        .filter(|v| v.is_finite() || token.len() <= 64)
         .ok_or_else(|| ErroObj::NumeroInvalido {
             linha,
             texto: cortar(token),
@@ -148,6 +150,9 @@ struct Leitor<'a> {
     /// Faces com menos de três vértices (puladas).
     faces_curtas: usize,
     avisos: Vec<String>,
+    ocorrencias: Vec<Ocorrencia>,
+    vertices_nao_finitos: u64,
+    uvs_nao_finitas: u64,
     gerador: Option<String>,
 
     // Memória reaproveitada entre as faces.
@@ -199,6 +204,9 @@ pub(super) fn ler(
         faces_invalidas: 0,
         faces_curtas: 0,
         avisos: Vec::new(),
+        ocorrencias: Vec::new(),
+        vertices_nao_finitos: 0,
+        uvs_nao_finitas: 0,
         gerador: None,
         vertices_da_face: Vec::new(),
         pontos_da_face: Vec::new(),
@@ -297,7 +305,7 @@ impl Leitor<'_> {
         let mut valores = [0.0f64; 3];
         let mut quantos = 0;
         for token in tokens(sem_comentario(resto)) {
-            let valor = numero(n, token)?;
+            let valor = numero_ou_nao_finito(n, token)?;
             if quantos < 3 {
                 valores[quantos] = valor;
             }
@@ -309,6 +317,9 @@ impl Leitor<'_> {
                 diretiva: "v",
             });
         }
+        if valores.iter().any(|v| !v.is_finite()) {
+            self.vertices_nao_finitos += 1;
+        }
         self.posicoes.push(valores);
         Ok(())
     }
@@ -317,7 +328,7 @@ impl Leitor<'_> {
         let mut valores = [0.0f64; 2];
         let mut quantos = 0;
         for token in tokens(sem_comentario(resto)) {
-            let valor = numero(n, token)?;
+            let valor = numero_ou_nao_finito(n, token)?;
             if quantos < 2 {
                 valores[quantos] = valor;
             }
@@ -328,6 +339,9 @@ impl Leitor<'_> {
                 linha: n,
                 diretiva: "vt",
             });
+        }
+        if valores.iter().any(|v| !v.is_finite()) {
+            self.uvs_nao_finitas += 1;
         }
         self.uvs.push(valores);
         Ok(())
@@ -575,11 +589,29 @@ impl Leitor<'_> {
                     })
             });
             let cor_base = definicao.map_or([1.0; 4], |d| [d.cor[0], d.cor[1], d.cor[2], d.alfa]);
+            let opacidade = if cor_base[3].is_finite() {
+                cor_base[3].clamp(0.0, 1.0)
+            } else {
+                1.0
+            };
+            if opacidade < 0.99 {
+                self.ocorrencias.push(Ocorrencia {
+                    codigo: CodigoDeOcorrencia::TransparenciaNoMaterial,
+                    no: None,
+                    quantidade: 1,
+                    dados: Some(serde_json::json!({
+                        "material": materiais.len(),
+                        "opacidade": opacidade,
+                    })),
+                });
+            }
             uvs_servem.push(textura.is_some() && definicao.is_some_and(|d| d.u_confiavel));
             materiais.push(Material {
                 nome: Some(nome.clone()),
                 cor_base,
                 textura_cor_base: textura,
+                opacidade,
+                vidro: false,
                 extras: None,
             });
         }
@@ -600,7 +632,24 @@ impl Leitor<'_> {
             self.recursos,
             &mut self.orcamento,
             &mut self.avisos,
+            &mut self.ocorrencias,
         );
+        if self.vertices_nao_finitos > 0 {
+            self.ocorrencias.push(Ocorrencia {
+                codigo: CodigoDeOcorrencia::VerticeNaoFinito,
+                no: None,
+                quantidade: self.vertices_nao_finitos,
+                dados: None,
+            });
+        }
+        if self.uvs_nao_finitas > 0 {
+            self.ocorrencias.push(Ocorrencia {
+                codigo: CodigoDeOcorrencia::UvNaoFinita,
+                no: None,
+                quantidade: self.uvs_nao_finitas,
+                dados: None,
+            });
+        }
 
         if self.faces_invalidas > 0 {
             let n = self.faces_invalidas;
@@ -640,6 +689,7 @@ impl Leitor<'_> {
             unidade_informada: false,
             eixo_para_cima: Eixo::Y,
             avisos: self.avisos,
+            ocorrencias: self.ocorrencias,
             gerador: self.gerador,
             extras: None,
         };

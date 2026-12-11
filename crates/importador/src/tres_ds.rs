@@ -84,6 +84,7 @@ use crate::cena::{
     Cena, CenaBruta, Eixo, ErroCena, Formato, Malha, Material, NoBruto, Opcoes, Textura, matriz,
     montar_acompanhado,
 };
+use crate::cena::{CodigoDeOcorrencia, Ocorrencia};
 use crate::recursos::Recursos;
 use blocos::{Blocos, EDITOR, ESCALA_MESTRE, KEYFRAMER, MATERIAL, OBJETO, PRINCIPAL};
 use hierarquia::{Keyframer, resolver};
@@ -189,10 +190,17 @@ pub fn ler_3ds_acompanhado(
         if m.textura.is_some() && !m.u_confiavel {
             texturas_sem_u += 1;
         }
+        let opacidade = if m.alfa.is_finite() {
+            m.alfa.clamp(0.0, 1.0)
+        } else {
+            1.0
+        };
         materiais.push(Material {
             nome: m.nome.clone(),
             cor_base: [m.cor[0], m.cor[1], m.cor[2], m.alfa],
             textura_cor_base,
+            opacidade,
+            vidro: false,
             extras: None,
         });
     }
@@ -349,7 +357,27 @@ pub fn ler_3ds_acompanhado(
     // O 3DS põe a origem da textura embaixo; a cena usa a do glTF (em cima).
     crate::cena::inverter_v_dos_uvs(&mut malhas);
     let mut orcamento = limites.tamanho_max_bytes.saturating_sub(bytes.len());
-    crate::imagens::carregar_arquivos(&mut texturas, recursos, &mut orcamento, &mut avisos);
+    let mut ocorrencias = Vec::new();
+    for (i, m) in materiais.iter().enumerate() {
+        if m.opacidade < 0.99 {
+            ocorrencias.push(Ocorrencia {
+                codigo: CodigoDeOcorrencia::TransparenciaNoMaterial,
+                no: None,
+                quantidade: 1,
+                dados: Some(serde_json::json!({
+                    "material": i,
+                    "opacidade": m.opacidade,
+                })),
+            });
+        }
+    }
+    crate::imagens::carregar_arquivos(
+        &mut texturas,
+        recursos,
+        &mut orcamento,
+        &mut avisos,
+        &mut ocorrencias,
+    );
 
     let bruta = CenaBruta {
         formato: Formato::TresDs,
@@ -362,6 +390,7 @@ pub fn ler_3ds_acompanhado(
         unidade_informada: false,
         eixo_para_cima: Eixo::Z,
         avisos,
+        ocorrencias,
         gerador: None,
         extras,
     };

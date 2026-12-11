@@ -88,7 +88,8 @@ use std::sync::atomic::AtomicBool;
 
 use importador::candidatas::Triangulo;
 use importador::cena::{
-    CenaBruta, Eixo, ErroCena, Formato, Malha, Material, NoBruto, Textura, inverter_v_dos_uvs,
+    CenaBruta, CodigoDeOcorrencia, Eixo, ErroCena, Formato, Malha, Material, NoBruto, Ocorrencia,
+    Textura, inverter_v_dos_uvs,
 };
 use importador::{Map, Value};
 use openskp::InstancedScene;
@@ -170,14 +171,21 @@ pub(crate) fn cena_bruta(
         malhas.push(malha_de(recurso, cena, &mut contagens));
     }
 
-    let nos = nos_de(cena, &indice_da_malha, &mut vigia, &mut contagens)?;
+    let mut ocorrencias = Vec::new();
+    let nos = nos_de(
+        cena,
+        &indice_da_malha,
+        &mut vigia,
+        &mut contagens,
+        &mut ocorrencias,
+    )?;
     contagens.curvas = cena
         .curve_resources
         .iter()
         .map(|recurso| recurso.curves.len() as u64)
         .sum();
 
-    let materiais = cena
+    let materiais: Vec<Material> = cena
         .gltf_materials
         .iter()
         .map(|material| material_de(material, cena.textures.len()))
@@ -186,6 +194,50 @@ pub(crate) fn cena_bruta(
     // O SketchUp põe a origem da textura embaixo (`v` cresce para cima); a cena usa a do glTF.
     inverter_v_dos_uvs(&mut malhas);
 
+    if contagens.descartados_nao_finitos > 0 {
+        ocorrencias.push(Ocorrencia {
+            codigo: CodigoDeOcorrencia::VerticeNaoFinito,
+            no: None,
+            quantidade: contagens.descartados_nao_finitos,
+            dados: None,
+        });
+    }
+    if contagens.descartados_indice > 0 {
+        ocorrencias.push(Ocorrencia {
+            codigo: CodigoDeOcorrencia::IndiceForaDoIntervalo,
+            no: None,
+            quantidade: contagens.descartados_indice,
+            dados: None,
+        });
+    }
+    if contagens.sem_uv_valida > 0 {
+        ocorrencias.push(Ocorrencia {
+            codigo: CodigoDeOcorrencia::UvNaoFinita,
+            no: None,
+            quantidade: contagens.sem_uv_valida,
+            dados: None,
+        });
+    }
+    for (i, m) in materiais.iter().enumerate() {
+        if m.opacidade < 0.99 {
+            ocorrencias.push(Ocorrencia {
+                codigo: CodigoDeOcorrencia::TransparenciaNoMaterial,
+                no: None,
+                quantidade: 1,
+                dados: Some(importador::Value::Object(
+                    [
+                        ("material".to_string(), importador::Value::from(i as u64)),
+                        (
+                            "opacidade".to_string(),
+                            importador::Value::from(m.opacidade),
+                        ),
+                    ]
+                    .into_iter()
+                    .collect(),
+                )),
+            });
+        }
+    }
     let avisos = avisos_de(&contagens, cena.unread_root_entities);
     Ok(CenaBruta {
         formato: Formato::Skp,
@@ -199,6 +251,7 @@ pub(crate) fn cena_bruta(
         unidade_informada: true,
         eixo_para_cima: Eixo::Y,
         avisos,
+        ocorrencias,
         gerador: versao.map(|v| format!("SketchUp (versão {v})")),
         extras: Some(extras_da_cena(cena)),
     })
@@ -578,6 +631,7 @@ fn nos_de(
     indice_da_malha: &HashMap<&str, usize>,
     vigia: &mut Vigia<'_>,
     contagens: &mut Contagens,
+    ocorrencias: &mut Vec<Ocorrencia>,
 ) -> Result<Vec<NoBruto>, Erro> {
     let mut nos: Vec<NoBruto> = Vec::new();
     // Pilha LIFO: os filhos entram em ordem reversa, para sair na ordem do arquivo. Cada item leva a
@@ -592,10 +646,12 @@ fn nos_de(
         }
         let (no_bruto, visivel) = no_bruto(
             no,
+            indice,
             indice_da_malha,
             &cena.layer_hidden,
             visivel_do_pai,
             contagens,
+            ocorrencias,
         );
         nos.push(no_bruto);
         for filho in no.children.iter().rev() {
@@ -608,10 +664,12 @@ fn nos_de(
 /// O nó bruto e a visibilidade efetiva dele (`visivel_do_pai` e nem ele nem a etiqueta ocultos).
 fn no_bruto(
     no: &InstancedNode,
+    indice_no: usize,
     indice_da_malha: &HashMap<&str, usize>,
     layer_hidden: &BTreeMap<String, bool>,
     visivel_do_pai: bool,
     contagens: &mut Contagens,
+    ocorrencias: &mut Vec<Ocorrencia>,
 ) -> (NoBruto, bool) {
     let etiqueta_oculta = layer_hidden.get(&no.layer).copied();
     if no.hidden == Some(true) {
@@ -631,12 +689,27 @@ fn no_bruto(
             achada
         }
     };
-    // Matriz não finita (arquivo estragado): o nó fica na origem do pai, e o aviso conta.
-    let matriz_local = if no.matrix.iter().all(|x| x.is_finite()) {
-        no.matrix
+    if !visivel {
+        ocorrencias.push(Ocorrencia {
+            codigo: CodigoDeOcorrencia::NoOculto,
+            no: Some(indice_no),
+            quantidade: 1,
+            dados: None,
+        });
+    }
+    // Matriz não finita (arquivo estragado): o nó entra como identidade, sem malha visível,
+    // e gera ocorrência `MatrizNaoFinita`.
+    let (matriz_local, malha) = if no.matrix.iter().all(|x| x.is_finite()) {
+        (no.matrix, malha)
     } else {
         contagens.matrizes_invalidas += 1;
-        IDENTIDADE
+        ocorrencias.push(Ocorrencia {
+            codigo: CodigoDeOcorrencia::MatrizNaoFinita,
+            no: Some(indice_no),
+            quantidade: 1,
+            dados: None,
+        });
+        (IDENTIDADE, None)
     };
     // O nome já vem resolvido pela OpenSKP: quando `name_is_generated`, não há nome real da
     // definição a usar (ela também não é real), então o nome gerado é o que fica.
@@ -675,19 +748,17 @@ fn no_bruto(
 fn material_de(material: &GltfMaterial, texturas: usize) -> Material {
     let pbr = &material.pbr_metallic_roughness;
     let [r, g, b, a] = pbr.base_color_factor;
+    let opacidade = if a.is_finite() {
+        a.clamp(0.0, 1.0)
+    } else {
+        1.0
+    };
     Material {
         nome: opcional_texto(&material.name),
-        cor_base: [
-            cor_srgb(r),
-            cor_srgb(g),
-            cor_srgb(b),
-            if a.is_finite() {
-                a.clamp(0.0, 1.0)
-            } else {
-                1.0
-            },
-        ],
+        cor_base: [cor_srgb(r), cor_srgb(g), cor_srgb(b), opacidade],
         textura_cor_base: pbr.base_color_texture.filter(|&i| i < texturas),
+        opacidade,
+        vidro: false,
         extras: Some(objeto(vec![(
             "skp",
             objeto(vec![

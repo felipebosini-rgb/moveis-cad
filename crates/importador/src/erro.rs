@@ -155,3 +155,91 @@ impl From<ErroFbx> for ErroImportacao {
         }
     }
 }
+
+/// Classificação resumida do motivo pelo qual um arquivo não pôde ser importado (para o laudo B18).
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize,
+)]
+pub enum CodigoDeMotivo {
+    /// Arquivo não encontrado, sem permissão ou falha de leitura do sistema operacional.
+    ArquivoNaoEncontradoOuLeitura,
+    /// Formato desconhecido ou incompatível com a extensão.
+    FormatoDesconhecido,
+    /// Arquivo corrompido, truncado ou com estrutura inválida.
+    ArquivoCorrompidoOuTruncado,
+    /// Arquivo acima dos limites de segurança (tamanho, nós ou triângulos).
+    LimiteExcedido,
+    /// Recurso não suportado pelo importador (por exemplo compressão Draco ou pele/ossos).
+    RecursoNaoSuportado,
+    /// Hierarquia inválida (ciclo ou nó com dois pais).
+    HierarquiaInvalida,
+    /// Leitura cancelada pelo usuário.
+    Cancelado,
+    /// Outro erro de importação.
+    Outro,
+}
+
+impl ErroImportacao {
+    /// Devolve o código e uma explicação em português simples para o laudo quando o arquivo não abre (B18).
+    pub fn motivo_para_laudo(&self) -> (CodigoDeMotivo, String) {
+        let codigo = match self {
+            Self::Es(_) => CodigoDeMotivo::ArquivoNaoEncontradoOuLeitura,
+            Self::FormatoDesconhecido { .. } => CodigoDeMotivo::FormatoDesconhecido,
+            Self::ArquivoGrandeDemais { .. } => CodigoDeMotivo::LimiteExcedido,
+            Self::Cancelado => CodigoDeMotivo::Cancelado,
+            Self::SkpPeloLeitorSkp => CodigoDeMotivo::RecursoNaoSuportado,
+            Self::LeitorSkp(_) => CodigoDeMotivo::ArquivoCorrompidoOuTruncado,
+            Self::Gltf(e) => match e {
+                ErroGltf::LimiteExcedido { .. } => CodigoDeMotivo::LimiteExcedido,
+                ErroGltf::DracoNaoSuportado
+                | ErroGltf::ExtensaoObrigatoriaNaoSuportada(_)
+                | ErroGltf::RecursoNaoSuportado { .. }
+                | ErroGltf::BufferExternoNaoSuportado { .. } => CodigoDeMotivo::RecursoNaoSuportado,
+                ErroGltf::HierarquiaInvalida { .. } => CodigoDeMotivo::HierarquiaInvalida,
+                ErroGltf::Cancelado => CodigoDeMotivo::Cancelado,
+                _ => CodigoDeMotivo::ArquivoCorrompidoOuTruncado,
+            },
+            Self::Obj(e) => match e {
+                ErroObj::FaceGrandeDemais { .. }
+                | ErroObj::Cena(ErroCena::LimiteExcedido { .. }) => CodigoDeMotivo::LimiteExcedido,
+                ErroObj::RecursoNaoSuportado { .. } => CodigoDeMotivo::RecursoNaoSuportado,
+                ErroObj::Cena(ErroCena::HierarquiaInvalida { .. }) => {
+                    CodigoDeMotivo::HierarquiaInvalida
+                }
+                ErroObj::Cena(ErroCena::Cancelado) => CodigoDeMotivo::Cancelado,
+                _ => CodigoDeMotivo::ArquivoCorrompidoOuTruncado,
+            },
+            Self::Collada(e) => match e {
+                ErroCollada::Cena(ErroCena::LimiteExcedido { .. }) => {
+                    CodigoDeMotivo::LimiteExcedido
+                }
+                ErroCollada::RecursoNaoSuportado { .. } => CodigoDeMotivo::RecursoNaoSuportado,
+                ErroCollada::Cena(ErroCena::HierarquiaInvalida { .. }) => {
+                    CodigoDeMotivo::HierarquiaInvalida
+                }
+                ErroCollada::Cena(ErroCena::Cancelado) => CodigoDeMotivo::Cancelado,
+                _ => CodigoDeMotivo::ArquivoCorrompidoOuTruncado,
+            },
+            Self::TresDs(e) => match e {
+                Erro3ds::Cena(ErroCena::LimiteExcedido { .. }) => CodigoDeMotivo::LimiteExcedido,
+                Erro3ds::Cena(ErroCena::HierarquiaInvalida { .. }) => {
+                    CodigoDeMotivo::HierarquiaInvalida
+                }
+                Erro3ds::Cena(ErroCena::Cancelado) => CodigoDeMotivo::Cancelado,
+                _ => CodigoDeMotivo::ArquivoCorrompidoOuTruncado,
+            },
+            Self::Fbx(e) => match e {
+                ErroFbx::LimiteExcedido { .. } | ErroFbx::Cena(ErroCena::LimiteExcedido { .. }) => {
+                    CodigoDeMotivo::LimiteExcedido
+                }
+                ErroFbx::RecursoNaoSuportado { .. } => CodigoDeMotivo::RecursoNaoSuportado,
+                ErroFbx::Cena(ErroCena::HierarquiaInvalida { .. }) => {
+                    CodigoDeMotivo::HierarquiaInvalida
+                }
+                ErroFbx::Cena(ErroCena::Cancelado) => CodigoDeMotivo::Cancelado,
+                _ => CodigoDeMotivo::ArquivoCorrompidoOuTruncado,
+            },
+        };
+        (codigo, self.to_string())
+    }
+}

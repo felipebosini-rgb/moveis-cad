@@ -25,6 +25,7 @@ pub(super) struct Raiz {
     pub buffers: Vec<BufferJson>,
     pub extensions_used: Vec<String>,
     pub extensions_required: Vec<String>,
+    pub extensions: Option<Value>,
 }
 
 impl Raiz {
@@ -108,6 +109,8 @@ pub(super) struct PrimitivaJson {
 pub(super) struct MaterialJson {
     pub name: Option<String>,
     pub pbr_metallic_roughness: Option<PbrJson>,
+    pub alpha_mode: Option<String>,
+    pub emissive_factor: Option<[f64; 3]>,
     pub extras: Option<Value>,
 }
 

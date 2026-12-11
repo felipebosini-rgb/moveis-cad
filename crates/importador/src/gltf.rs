@@ -122,6 +122,7 @@ pub use crate::cena::{Cena, Limites, Malha, Material, No, Opcoes, ProblemaHierar
 pub use erro::ErroGltf;
 
 use crate::Acompanhamento;
+use crate::cena::{CodigoDeOcorrencia, Ocorrencia, ordenar_ocorrencias};
 use crate::cena::{Eixo, Formato, Textura};
 use crate::recursos::Recursos;
 use std::sync::Arc;
@@ -262,6 +263,7 @@ fn ler_cena(
     // As imagens das texturas: as embutidas (`data:` e `bufferView`) e as externas, pedidas a
     // `recursos` com o que sobra do orçamento de bytes do arquivo.
     let mut avisos = Vec::new();
+    let mut ocorrencias = Vec::new();
     let mut orcamento_imagens = limites
         .tamanho_max_bytes
         .saturating_sub(entrada.tamanho_principal + bytes_externos);
@@ -271,6 +273,7 @@ fn ler_cena(
         entrada.recursos,
         &mut orcamento_imagens,
         &mut avisos,
+        &mut ocorrencias,
     );
 
     let dados = acessor::Dados {
@@ -282,17 +285,102 @@ fn ler_cena(
         limite_zeros: entrada.tamanho_principal,
         usado_zeros: std::cell::Cell::new(0),
     };
-    let malhas = malha::ler_malhas(&dados, limites)?;
-    let (mut nos, raizes) = cena::percorrer(&raiz)?;
+    let (malhas, nao_finitos_malhas) = malha::ler_malhas(&dados, limites)?;
+    let (mut nos, raizes) = cena::percorrer(&raiz, &mut avisos, &mut ocorrencias)?;
+
+    // Registra vértices/UVs não finitos por nó que usa a malha (ou `no: None` se a malha não for usada).
+    let mut malha_usada = vec![false; malhas.len()];
+    for (idx_no, no) in nos.iter().enumerate() {
+        if let Some(m) = no.malha {
+            if let Some(usada) = malha_usada.get_mut(m) {
+                *usada = true;
+            }
+            if let Some(nf) = nao_finitos_malhas.get(m) {
+                if nf.vertices > 0 {
+                    ocorrencias.push(Ocorrencia {
+                        codigo: CodigoDeOcorrencia::VerticeNaoFinito,
+                        no: Some(idx_no),
+                        quantidade: nf.vertices,
+                        dados: None,
+                    });
+                }
+                if nf.uvs > 0 {
+                    ocorrencias.push(Ocorrencia {
+                        codigo: CodigoDeOcorrencia::UvNaoFinita,
+                        no: Some(idx_no),
+                        quantidade: nf.uvs,
+                        dados: None,
+                    });
+                }
+            }
+        }
+    }
+    for (m, nf) in nao_finitos_malhas.iter().enumerate() {
+        if !malha_usada[m] {
+            if nf.vertices > 0 {
+                ocorrencias.push(Ocorrencia {
+                    codigo: CodigoDeOcorrencia::VerticeNaoFinito,
+                    no: None,
+                    quantidade: nf.vertices,
+                    dados: None,
+                });
+            }
+            if nf.uvs > 0 {
+                ocorrencias.push(Ocorrencia {
+                    codigo: CodigoDeOcorrencia::UvNaoFinita,
+                    no: None,
+                    quantidade: nf.uvs,
+                    dados: None,
+                });
+            }
+        }
+    }
+
+    // Luzes embutidas (`KHR_lights_punctual`): lê só para registrar, nunca vira luz na cena.
+    registrar_luzes_gltf(&raiz, &nos, &mut ocorrencias);
+
     let medicao_incompleta =
         crate::cena::medir_nos(&mut nos, &malhas, MM_POR_METRO, opcoes, acomp)?;
 
-    let materiais = raiz.materials.iter().map(material_de).collect();
-    let texturas = raiz
+    let mut materiais = Vec::with_capacity(raiz.materials.len());
+    for (i, mat_json) in raiz.materials.iter().enumerate() {
+        let mat = material_de(mat_json);
+        if mat.opacidade < 0.99 {
+            ocorrencias.push(Ocorrencia {
+                codigo: CodigoDeOcorrencia::TransparenciaNoMaterial,
+                no: None,
+                quantidade: 1,
+                dados: Some(serde_json::json!({
+                    "material": i,
+                    "opacidade": mat.opacidade,
+                })),
+            });
+        }
+        if let Some(ef) = mat_json.emissive_factor
+            && ef.iter().any(|&c| c.is_finite() && c > 0.0)
+        {
+            ocorrencias.push(Ocorrencia {
+                codigo: CodigoDeOcorrencia::EmissaoNoMaterial,
+                no: None,
+                quantidade: 1,
+                dados: Some(serde_json::json!({
+                    "material": i,
+                    "emissao": ef,
+                })),
+            });
+        }
+        materiais.push(mat);
+    }
+
+    let mut texturas: Vec<Textura> = raiz
         .textures
         .iter()
         .map(|t| textura_de(t, &raiz, &imagens))
         .collect();
+    crate::imagens::validar(&mut texturas, &mut avisos, &mut ocorrencias);
+
+    ordenar_ocorrencias(&mut ocorrencias);
+
     let (gerador, extras) = match raiz.asset {
         Some(asset) => (asset.generator, asset.extras),
         None => (None, None),
@@ -308,6 +396,7 @@ fn ler_cena(
         unidade_informada: true,
         eixo_para_cima: Eixo::Y,
         avisos,
+        ocorrencias,
         gerador,
         extras,
         medicao_incompleta,
@@ -397,13 +486,16 @@ fn validar_indices(raiz: &json::Raiz) -> Result<(), ErroGltf> {
     cena::validar_indices(raiz)
 }
 
-/// Linear para sRGB (IEC 61966-2-1), com o valor limitado a 0..1.
+/// Linear para sRGB (IEC 61966-2-1). Valores fora de 0..1 ou não finitos são preservados
+/// para que a inspeção (B09) possa detectá-los e corrigi-los explicitamente.
 fn srgb(linear: f64) -> f64 {
-    let c = linear.clamp(0.0, 1.0);
-    if c <= 0.003_130_8 {
-        c * 12.92
+    if !linear.is_finite() || !(0.0..=1.0).contains(&linear) {
+        return linear;
+    }
+    if linear <= 0.003_130_8 {
+        linear * 12.92
     } else {
-        1.055 * c.powf(1.0 / 2.4) - 0.055
+        1.055 * linear.powf(1.0 / 2.4) - 0.055
     }
 }
 
@@ -444,6 +536,7 @@ fn imagens_do_arquivo(
     recursos: Option<&dyn Recursos>,
     orcamento: &mut usize,
     avisos: &mut Vec<String>,
+    ocorrencias: &mut Vec<Ocorrencia>,
 ) -> Vec<Option<Arc<[u8]>>> {
     let mut usadas = vec![false; raiz.images.len()];
     for i in raiz.textures.iter().filter_map(|t| t.source) {
@@ -466,6 +559,12 @@ fn imagens_do_arquivo(
                     avisos.push(format!(
                         "A imagem embutida \"{nome}\" não pôde ser lida (o trecho do buffer é inválido ou está comprimido); o material fica só com a cor."
                     ));
+                    ocorrencias.push(Ocorrencia {
+                        codigo: CodigoDeOcorrencia::TexturaNaoDecodifica,
+                        no: None,
+                        quantidade: 1,
+                        dados: None,
+                    });
                 }
                 return bytes;
             }
@@ -473,11 +572,17 @@ fn imagens_do_arquivo(
             match interpretar(uri) {
                 Ok(Endereco::Embutido(bytes)) => Some(Arc::from(bytes)),
                 Ok(Endereco::Caminho(arquivo)) => match recursos {
-                    Some(recursos) => cota.ler(recursos, &arquivo, avisos),
+                    Some(recursos) => cota.ler(recursos, &arquivo, avisos, ocorrencias),
                     None => {
                         avisos.push(format!(
                             "A imagem \"{nome}\" é um arquivo externo, que não é lido nesta abertura do .glb; o material fica só com a cor."
                         ));
+                        ocorrencias.push(Ocorrencia {
+                            codigo: CodigoDeOcorrencia::TexturaNaoAchada,
+                            no: None,
+                            quantidade: 1,
+                            dados: None,
+                        });
                         None
                     }
                 },
@@ -485,6 +590,12 @@ fn imagens_do_arquivo(
                     avisos.push(format!(
                         "A imagem \"{nome}\" tem um endereço que não é lido; o material fica só com a cor."
                     ));
+                    ocorrencias.push(Ocorrencia {
+                        codigo: CodigoDeOcorrencia::TexturaNaoAchada,
+                        no: None,
+                        quantidade: 1,
+                        dados: None,
+                    });
                     None
                 }
             }
@@ -513,14 +624,116 @@ fn bytes_do_bufferview(
 /// tela (sRGB), então a conversão é feita aqui; o alfa não muda.
 fn material_de(material: &json::MaterialJson) -> Material {
     let pbr = material.pbr_metallic_roughness.as_ref();
+    let axiordos = material
+        .extras
+        .as_ref()
+        .and_then(|e| e.get("axiordos"))
+        .and_then(serde_json::Value::as_object);
+
+    let cor_axiordos = axiordos
+        .and_then(|a| a.get("cor_base"))
+        .and_then(serde_json::Value::as_array)
+        .filter(|arr| arr.len() == 4)
+        .and_then(|arr| {
+            Some([
+                arr[0].as_f64()?,
+                arr[1].as_f64()?,
+                arr[2].as_f64()?,
+                arr[3].as_f64()?,
+            ])
+        });
+
+    let cor_base = cor_axiordos.unwrap_or_else(|| {
+        pbr.and_then(|p| p.base_color_factor)
+            .map_or([1.0; 4], |[r, g, b, a]| [srgb(r), srgb(g), srgb(b), a])
+    });
+
+    let opacidade = axiordos
+        .and_then(|a| a.get("opacidade"))
+        .and_then(serde_json::Value::as_f64)
+        .filter(|v| v.is_finite())
+        .map(|v| v.clamp(0.0, 1.0))
+        .unwrap_or_else(|| {
+            if material.alpha_mode.as_deref() == Some("OPAQUE") {
+                1.0
+            } else {
+                let a = pbr.and_then(|p| p.base_color_factor).map_or(1.0, |c| c[3]);
+                if a.is_finite() {
+                    a.clamp(0.0, 1.0)
+                } else {
+                    1.0
+                }
+            }
+        });
+
+    let vidro = axiordos
+        .and_then(|a| a.get("vidro"))
+        .and_then(serde_json::Value::as_bool)
+        .unwrap_or(false);
+
     Material {
         nome: material.name.clone(),
-        cor_base: pbr
-            .and_then(|p| p.base_color_factor)
-            .map_or([1.0; 4], |[r, g, b, a]| [srgb(r), srgb(g), srgb(b), a]),
+        cor_base,
         textura_cor_base: pbr
             .and_then(|p| p.base_color_texture.as_ref())
             .map(|t| t.index),
+        opacidade,
+        vidro,
         extras: material.extras.clone(),
+    }
+}
+
+/// Registra luzes de `KHR_lights_punctual` como ocorrências `LuzEmbutida` (sem criar luzes na cena).
+fn registrar_luzes_gltf(raiz: &json::Raiz, nos: &[No], ocorrencias: &mut Vec<Ocorrencia>) {
+    let luzes = raiz
+        .extensions
+        .as_ref()
+        .and_then(|e| e.get("KHR_lights_punctual"))
+        .and_then(|k| k.get("lights"))
+        .and_then(serde_json::Value::as_array);
+    for (idx_no, no) in nos.iter().enumerate() {
+        let Some(no_json) = raiz.nodes.get(no.indice_origem) else {
+            continue;
+        };
+        let Some(indice_luz) = no_json
+            .extensions
+            .as_ref()
+            .and_then(|e| e.get("KHR_lights_punctual"))
+            .and_then(|k| k.get("light"))
+            .and_then(serde_json::Value::as_u64)
+            .map(|i| i as usize)
+        else {
+            continue;
+        };
+        let luz = luzes.and_then(|ls| ls.get(indice_luz));
+        let m = no.matriz_global;
+        let posicao_mm = [
+            m[12] * MM_POR_METRO,
+            m[13] * MM_POR_METRO,
+            m[14] * MM_POR_METRO,
+        ];
+        let cor = luz
+            .and_then(|l| l.get("color"))
+            .cloned()
+            .unwrap_or_else(|| serde_json::json!([1.0, 1.0, 1.0]));
+        let intensidade = luz
+            .and_then(|l| l.get("intensity"))
+            .and_then(serde_json::Value::as_f64)
+            .unwrap_or(1.0);
+        let tipo = luz
+            .and_then(|l| l.get("type"))
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("point");
+        ocorrencias.push(Ocorrencia {
+            codigo: CodigoDeOcorrencia::LuzEmbutida,
+            no: Some(idx_no),
+            quantidade: 1,
+            dados: Some(serde_json::json!({
+                "posicao_mm": posicao_mm,
+                "cor": cor,
+                "intensidade": intensidade,
+                "tipo": tipo,
+            })),
+        });
     }
 }

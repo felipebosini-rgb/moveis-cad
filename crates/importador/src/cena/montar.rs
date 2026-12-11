@@ -1,9 +1,12 @@
 //! Montagem da [`Cena`] a partir de uma [`CenaBruta`]: conferências, pré-ordem,
 //! matrizes globais e medição.
 
-use super::matriz::{finita, multiplicar};
+use super::matriz::{IDENTIDADE, finita, multiplicar};
 use super::medir::conferir_cancelado;
-use super::{Cena, CenaBruta, ErroCena, No, Opcoes, ProblemaHierarquia, medir_nos};
+use super::{
+    Cena, CenaBruta, CodigoDeOcorrencia, ErroCena, No, Ocorrencia, Opcoes, ProblemaHierarquia,
+    medir_nos, ordenar_ocorrencias,
+};
 use crate::Acompanhamento;
 
 /// Máximo de avisos que a cena guarda (o excedente vira uma frase só).
@@ -77,12 +80,13 @@ pub fn montar_acompanhado(
         unidade_informada,
         eixo_para_cima,
         mut avisos,
+        mut ocorrencias,
         gerador,
         extras,
     } = bruta;
     // As imagens das texturas (de qualquer formato) passam pela mesma conferência de tamanho e
     // formato. O que não passa vira um aviso e a textura fica sem bytes.
-    crate::imagens::validar(&mut texturas, &mut avisos);
+    crate::imagens::validar(&mut texturas, &mut avisos, &mut ocorrencias);
 
     if nos_brutos.len() > opcoes.limites.max_nos {
         return Err(ErroCena::LimiteExcedido {
@@ -149,6 +153,8 @@ pub fn montar_acompanhado(
     let mut visita = vec![Visita::Nova; total_nos];
     let mut nos: Vec<No> = Vec::with_capacity(total_nos);
     let mut raizes: Vec<usize> = Vec::with_capacity(raizes_brutas.len());
+    let mut mapa_no: Vec<Option<usize>> = vec![None; total_nos];
+    let mut ocorrencias_montagem: Vec<Ocorrencia> = Vec::new();
     let mut pilha: Vec<Passo> = Vec::new();
     for &inicial in &raizes_brutas {
         entrar(
@@ -159,6 +165,9 @@ pub fn montar_acompanhado(
             &mut nos,
             &mut raizes,
             &mut pilha,
+            &mut mapa_no,
+            &mut avisos,
+            &mut ocorrencias_montagem,
         )?;
         while let Some(topo) = pilha.last_mut() {
             conferir_cancelado(acomp)?;
@@ -178,6 +187,9 @@ pub fn montar_acompanhado(
                         &mut nos,
                         &mut raizes,
                         &mut pilha,
+                        &mut mapa_no,
+                        &mut avisos,
+                        &mut ocorrencias_montagem,
                     )?;
                 }
                 None => {
@@ -208,6 +220,14 @@ pub fn montar_acompanhado(
         });
     }
 
+    for oc in &mut ocorrencias {
+        if let Some(bruto) = oc.no {
+            oc.no = mapa_no.get(bruto).copied().flatten();
+        }
+    }
+    ocorrencias.extend(ocorrencias_montagem);
+    ordenar_ocorrencias(&mut ocorrencias);
+
     let medicao_incompleta = medir_nos(&mut nos, &malhas, mm_por_unidade, opcoes, acomp)?;
 
     if avisos.len() > MAX_AVISOS {
@@ -229,6 +249,7 @@ pub fn montar_acompanhado(
         unidade_informada,
         eixo_para_cima,
         avisos,
+        ocorrencias,
         gerador,
         extras,
         medicao_incompleta,
@@ -236,6 +257,7 @@ pub fn montar_acompanhado(
 }
 
 /// Marca `bruto` como visitado, cria o `No` e o põe no topo da pilha.
+#[allow(clippy::too_many_arguments)]
 fn entrar(
     brutos: &[super::NoBruto],
     bruto: usize,
@@ -244,6 +266,9 @@ fn entrar(
     nos: &mut Vec<No>,
     raizes: &mut Vec<usize>,
     pilha: &mut Vec<Passo>,
+    mapa_no: &mut [Option<usize>],
+    avisos: &mut Vec<String>,
+    ocorrencias: &mut Vec<Ocorrencia>,
 ) -> Result<(), ErroCena> {
     let estado = visita
         .get_mut(bruto)
@@ -267,29 +292,50 @@ fn entrar(
     let origem = brutos
         .get(bruto)
         .ok_or_else(|| indice_fora("nó", bruto, brutos.len()))?;
-    if !finita(&origem.matriz_local) {
-        return Err(ErroCena::ValorNaoFinito {
-            onde: format!("a matriz local do nó {bruto}"),
-        });
-    }
-    let global = match pai.and_then(|p| nos.get(p)) {
-        Some(pai) => multiplicar(&pai.matriz_global, &origem.matriz_local),
-        None => origem.matriz_local,
-    };
-    if !finita(&global) {
-        return Err(ErroCena::ValorNaoFinito {
-            onde: format!("a matriz global do nó {bruto} (as escalas acumuladas estouram)"),
-        });
-    }
     let posicao = nos.len();
+    let (matriz_local, global, malha) = if !finita(&origem.matriz_local) {
+        avisos.push(format!(
+            "A matriz local do nó {bruto} tem valor não finito; o nó entrou sem malha na origem."
+        ));
+        ocorrencias.push(Ocorrencia {
+            codigo: CodigoDeOcorrencia::MatrizNaoFinita,
+            no: Some(posicao),
+            quantidade: 1,
+            dados: None,
+        });
+        let global_pai = pai
+            .and_then(|p| nos.get(p))
+            .map_or(IDENTIDADE, |p| p.matriz_global);
+        (IDENTIDADE, global_pai, None)
+    } else {
+        let g = match pai.and_then(|p| nos.get(p)) {
+            Some(pai) => multiplicar(&pai.matriz_global, &origem.matriz_local),
+            None => origem.matriz_local,
+        };
+        if !finita(&g) {
+            avisos.push(format!(
+                "A matriz global do nó {bruto} estourou para valor não finito; o nó entrou sem malha na origem."
+            ));
+            ocorrencias.push(Ocorrencia {
+                codigo: CodigoDeOcorrencia::MatrizNaoFinita,
+                no: Some(posicao),
+                quantidade: 1,
+                dados: None,
+            });
+            (IDENTIDADE, IDENTIDADE, None)
+        } else {
+            (origem.matriz_local, g, origem.malha)
+        }
+    };
+    mapa_no[bruto] = Some(posicao);
     nos.push(No {
         indice_origem: bruto,
         nome: origem.nome.clone(),
         pai,
         filhos: Vec::new(),
-        matriz_local: origem.matriz_local,
+        matriz_local,
         matriz_global: global,
-        malha: origem.malha,
+        malha,
         extras: origem.extras.clone(),
         candidata: None,
         corpos: Vec::new(),

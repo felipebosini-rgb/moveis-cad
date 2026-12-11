@@ -3,8 +3,8 @@
 use super::No;
 use super::erro::ErroGltf;
 use super::json::{NoJson, Raiz};
-use crate::cena::ProblemaHierarquia;
 use crate::cena::matriz::{IDENTIDADE, de_trs, finita, multiplicar};
+use crate::cena::{CodigoDeOcorrencia, Ocorrencia, ProblemaHierarquia};
 
 /// Estado de um nó no percurso.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -55,10 +55,13 @@ pub(super) fn validar_indices(raiz: &Raiz) -> Result<(), ErroGltf> {
     Ok(())
 }
 
-/// Matriz local de um nó: `matrix` ou `T·R·S`.
-fn matriz_local(no: &NoJson, indice: usize) -> Result<[f64; 16], ErroGltf> {
+/// Matriz local de um nó: `matrix` ou `T·R·S`. Devolve `(matriz, nao_finita)`.
+fn matriz_local(no: &NoJson, indice: usize) -> Result<([f64; 16], bool), ErroGltf> {
     let matriz = match no.matrix {
         Some(m) => {
+            if !finita(&m) {
+                return Ok((IDENTIDADE, true));
+            }
             // O glTF exige matriz afim: última linha (0, 0, 0, 1). Uma projeção não
             // cabe nas contas (o espaço global usa só a parte afim).
             const TOLERANCIA: f64 = 1e-6;
@@ -77,22 +80,26 @@ fn matriz_local(no: &NoJson, indice: usize) -> Result<[f64; 16], ErroGltf> {
         None if no.translation.is_none() && no.rotation.is_none() && no.scale.is_none() => {
             IDENTIDADE
         }
-        None => de_trs(
-            no.translation.unwrap_or([0.0; 3]),
-            no.rotation.unwrap_or([0.0, 0.0, 0.0, 1.0]),
-            no.scale.unwrap_or([1.0; 3]),
-        )
-        .ok_or_else(|| ErroGltf::DadoInvalido {
-            onde: format!("nó {indice}"),
-            motivo: "a rotação (quaternion) é nula ou não finita".to_string(),
-        })?,
+        None => {
+            let t = no.translation.unwrap_or([0.0; 3]);
+            let r = no.rotation.unwrap_or([0.0, 0.0, 0.0, 1.0]);
+            let s = no.scale.unwrap_or([1.0; 3]);
+            if !t.iter().all(|v| v.is_finite())
+                || !r.iter().all(|v| v.is_finite())
+                || !s.iter().all(|v| v.is_finite())
+            {
+                return Ok((IDENTIDADE, true));
+            }
+            de_trs(t, r, s).ok_or_else(|| ErroGltf::DadoInvalido {
+                onde: format!("nó {indice}"),
+                motivo: "a rotação (quaternion) é nula ou não finita".to_string(),
+            })?
+        }
     };
     if !finita(&matriz) {
-        return Err(ErroGltf::ValorNaoFinito {
-            onde: format!("a matriz local do nó {indice}"),
-        });
+        return Ok((IDENTIDADE, true));
     }
-    Ok(matriz)
+    Ok((matriz, false))
 }
 
 /// Recusa o que o leitor ignoraria e que faria a medição sair errada.
@@ -158,7 +165,11 @@ fn raizes_gltf(raiz: &Raiz) -> Result<(Vec<usize>, Vec<bool>), ErroGltf> {
 
 /// Percorre a árvore a partir das raízes da cena padrão (sem recursão) e devolve
 /// os nós em pré-ordem, com as matrizes, e os índices das raízes.
-pub(super) fn percorrer(raiz: &Raiz) -> Result<(Vec<No>, Vec<usize>), ErroGltf> {
+pub(super) fn percorrer(
+    raiz: &Raiz,
+    avisos: &mut Vec<String>,
+    ocorrencias: &mut Vec<Ocorrencia>,
+) -> Result<(Vec<No>, Vec<usize>), ErroGltf> {
     let (raizes_do_arquivo, tem_pai) = raizes_gltf(raiz)?;
     let sem_cenas = raiz.scenes.is_empty();
     let mut visita = vec![Visita::Nova; raiz.nodes.len()];
@@ -175,6 +186,8 @@ pub(super) fn percorrer(raiz: &Raiz) -> Result<(Vec<No>, Vec<usize>), ErroGltf> 
             &mut nos,
             &mut raizes,
             &mut pilha,
+            avisos,
+            ocorrencias,
         )?;
         while let Some(topo) = pilha.last_mut() {
             let filho = raiz
@@ -194,6 +207,8 @@ pub(super) fn percorrer(raiz: &Raiz) -> Result<(Vec<No>, Vec<usize>), ErroGltf> 
                         &mut nos,
                         &mut raizes,
                         &mut pilha,
+                        avisos,
+                        ocorrencias,
                     )?;
                 }
                 None => {
@@ -229,6 +244,7 @@ pub(super) fn percorrer(raiz: &Raiz) -> Result<(Vec<No>, Vec<usize>), ErroGltf> 
 }
 
 /// Marca `gltf` como visitado, cria o `No` e o põe no topo da pilha.
+#[allow(clippy::too_many_arguments)]
 fn entrar(
     raiz: &Raiz,
     gltf: usize,
@@ -237,6 +253,8 @@ fn entrar(
     nos: &mut Vec<No>,
     raizes: &mut Vec<usize>,
     pilha: &mut Vec<Passo>,
+    avisos: &mut Vec<String>,
+    ocorrencias: &mut Vec<Ocorrencia>,
 ) -> Result<(), ErroGltf> {
     let estado = visita
         .get_mut(gltf)
@@ -262,17 +280,42 @@ fn entrar(
         .get(gltf)
         .ok_or_else(|| indice_fora("nó", gltf, raiz.nodes.len()))?;
     conferir_recursos(raiz, json, gltf)?;
-    let local = matriz_local(json, gltf)?;
-    let global = match pai.and_then(|p| nos.get(p)) {
-        Some(pai) => multiplicar(&pai.matriz_global, &local),
-        None => local,
-    };
-    if !finita(&global) {
-        return Err(ErroGltf::ValorNaoFinito {
-            onde: format!("a matriz global do nó {gltf} (as escalas acumuladas estouram)"),
-        });
-    }
     let posicao = nos.len();
+    let (local_lida, local_invalida) = matriz_local(json, gltf)?;
+    let (local, global, malha) = if local_invalida {
+        avisos.push(format!(
+            "A matriz local do nó {gltf} tem valor não finito; o nó entrou sem malha na origem."
+        ));
+        ocorrencias.push(Ocorrencia {
+            codigo: CodigoDeOcorrencia::MatrizNaoFinita,
+            no: Some(posicao),
+            quantidade: 1,
+            dados: None,
+        });
+        let global_pai = pai
+            .and_then(|p| nos.get(p))
+            .map_or(IDENTIDADE, |p| p.matriz_global);
+        (IDENTIDADE, global_pai, None)
+    } else {
+        let g = match pai.and_then(|p| nos.get(p)) {
+            Some(pai) => multiplicar(&pai.matriz_global, &local_lida),
+            None => local_lida,
+        };
+        if !finita(&g) {
+            avisos.push(format!(
+                "A matriz global do nó {gltf} estourou para valor não finito; o nó entrou sem malha na origem."
+            ));
+            ocorrencias.push(Ocorrencia {
+                codigo: CodigoDeOcorrencia::MatrizNaoFinita,
+                no: Some(posicao),
+                quantidade: 1,
+                dados: None,
+            });
+            (IDENTIDADE, IDENTIDADE, None)
+        } else {
+            (local_lida, g, json.mesh)
+        }
+    };
     nos.push(No {
         indice_origem: gltf,
         nome: json.name.clone(),
@@ -280,7 +323,7 @@ fn entrar(
         filhos: Vec::new(),
         matriz_local: local,
         matriz_global: global,
-        malha: json.mesh,
+        malha,
         extras: json.extras.clone(),
         candidata: None,
         corpos: Vec::new(),

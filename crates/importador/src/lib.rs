@@ -43,8 +43,8 @@ pub mod tres_ds;
 mod triangular;
 
 pub use acompanhamento::{Acompanhamento, Progresso};
-pub use cena::{Cena, Formato, Opcoes};
-pub use erro::ErroImportacao;
+pub use cena::{Cena, CodigoDeOcorrencia, Formato, Ocorrencia, Opcoes};
+pub use erro::{CodigoDeMotivo, ErroImportacao};
 /// Tipos JSON dos extras (`Cena::extras`, `No::extras`...), reexportados para quem monta extras
 /// sem declarar `serde_json` no próprio `Cargo.toml`.
 pub use serde_json::{Map, Value};

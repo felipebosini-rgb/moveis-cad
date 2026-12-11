@@ -54,6 +54,7 @@ fn bruta(nos: Vec<NoBruto>, raizes: &[usize]) -> CenaBruta {
         unidade_informada: false,
         eixo_para_cima: Eixo::Y,
         avisos: Vec::new(),
+        ocorrencias: Vec::new(),
         gerador: None,
         extras: None,
     }
@@ -336,6 +337,8 @@ fn indice_de_material_fora_do_intervalo() {
         nome: None,
         cor_base: [1.0; 4],
         textura_cor_base: None,
+        opacidade: 1.0,
+        vidro: false,
         extras: None,
     }];
     assert_eq!(erro(b), fora("material", 3, 1));
@@ -348,6 +351,8 @@ fn indice_de_textura_fora_do_intervalo() {
         nome: None,
         cor_base: [1.0; 4],
         textura_cor_base: Some(2),
+        opacidade: 1.0,
+        vidro: false,
         extras: None,
     }];
     assert_eq!(erro(b), fora("textura", 2, 0));
@@ -409,7 +414,11 @@ fn matriz_local_nao_finita() {
     for ruim in [f64::NAN, f64::INFINITY] {
         let mut b = bruta(vec![no(&[])], &[0]);
         b.nos[0].matriz_local[12] = ruim;
-        assert!(matches!(erro(b), ErroCena::ValorNaoFinito { .. }));
+        let cena = montar(b, &Opcoes::default()).unwrap();
+        assert!(cena.nos[0].malha.is_none());
+        assert!(cena.ocorrencias.iter().any(|o| {
+            o.codigo == importador::CodigoDeOcorrencia::MatrizNaoFinita && o.no == Some(0)
+        }));
     }
 }
 
@@ -423,10 +432,12 @@ fn escalas_acumuladas_que_estouram() {
             n
         })
         .collect();
-    assert!(matches!(
-        erro(bruta(nos, &[0])),
-        ErroCena::ValorNaoFinito { .. }
-    ));
+    let cena = montar(bruta(nos, &[0]), &Opcoes::default()).unwrap();
+    assert!(
+        cena.ocorrencias
+            .iter()
+            .any(|o| { o.codigo == importador::CodigoDeOcorrencia::MatrizNaoFinita })
+    );
 }
 
 #[test]

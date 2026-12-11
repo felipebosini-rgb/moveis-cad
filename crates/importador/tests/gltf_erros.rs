@@ -631,22 +631,29 @@ fn no_repetido_na_lista_de_filhos_ou_nas_raizes() {
 // ---------------------------------------------------------------------------
 
 #[test]
-fn escala_acumulada_que_estoura_vira_valor_nao_finito() {
+fn escala_acumulada_que_estoura_vira_ocorrencia_matriz_nao_finita() {
     let mut doc = Doc::novo();
     let filho = doc.no(json!({"scale": [1e308, 1e308, 1e308]}));
     let pai = doc.no(json!({"scale": [1e308, 1e308, 1e308], "children": [filho]}));
     doc.raizes(&[pai]);
-    match erro_de(&mut doc) {
-        ErroGltf::ValorNaoFinito { onde } => assert!(onde.contains('0'), "{onde}"),
-        outro => panic!("esperava ValorNaoFinito, veio {outro:?}"),
-    }
+    let cena = ler_glb(&doc.glb(), &Opcoes::default()).unwrap();
+    assert!(
+        cena.ocorrencias
+            .iter()
+            .any(|o| { o.codigo == importador::CodigoDeOcorrencia::MatrizNaoFinita })
+    );
     // Com `matrix` em vez de TRS.
     let mut doc = Doc::novo();
     let g = 1e308;
     let filho = doc.no(json!({"matrix": [g, 0.0, 0.0, 0.0, 0.0, g, 0.0, 0.0, 0.0, 0.0, g, 0.0, 0.0, 0.0, 0.0, 1.0]}));
     let pai = doc.no(json!({"matrix": [g, 0.0, 0.0, 0.0, 0.0, g, 0.0, 0.0, 0.0, 0.0, g, 0.0, 0.0, 0.0, 0.0, 1.0], "children": [filho]}));
     doc.raizes(&[pai]);
-    assert!(matches!(erro_de(&mut doc), ErroGltf::ValorNaoFinito { .. }));
+    let cena = ler_glb(&doc.glb(), &Opcoes::default()).unwrap();
+    assert!(
+        cena.ocorrencias
+            .iter()
+            .any(|o| { o.codigo == importador::CodigoDeOcorrencia::MatrizNaoFinita })
+    );
 }
 
 #[test]

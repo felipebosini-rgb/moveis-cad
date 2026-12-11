@@ -193,6 +193,56 @@ pub enum Formato {
     Skp,
 }
 
+/// Código estruturado de uma ocorrência registrada durante a leitura do arquivo 3D.
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize,
+)]
+pub enum CodigoDeOcorrencia {
+    /// Vértice com coordenada não finita (`NaN` ou infinito).
+    VerticeNaoFinito,
+    /// Coordenada de textura (UV) não finita (`NaN` ou infinito).
+    UvNaoFinita,
+    /// Matriz local ou global do nó com valor não finito (nó entrou como identidade sem malha).
+    MatrizNaoFinita,
+    /// Índice de vértice, material ou outro recurso fora do intervalo.
+    IndiceForaDoIntervalo,
+    /// Triângulo ou face descartado durante a leitura.
+    TrianguloDescartado,
+    /// Arquivo de textura não encontrado ou ilegível.
+    TexturaNaoAchada,
+    /// Bytes de textura corrompidos ou em formato que não é PNG nem JPEG.
+    TexturaNaoDecodifica,
+    /// Textura acima do limite de tamanho individual ou total da cena.
+    TexturaAcimaDoLimite,
+    /// Luz embutida no bloco (por exemplo `KHR_lights_punctual` do glTF); ignorada na cena.
+    LuzEmbutida,
+    /// Material com fator de emissão (`emissiveFactor` diferente de zero); ignorado na cena.
+    EmissaoNoMaterial,
+    /// Material com transparência (`opacidade < 0.99`).
+    TransparenciaNoMaterial,
+    /// Nó oculto (por exemplo oculto diretamente ou via etiqueta oculta no SketchUp).
+    NoOculto,
+}
+
+/// Fato estruturado registrado pelo leitor durante a importação de um arquivo 3D.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Ocorrencia {
+    /// O que foi encontrado durante a leitura.
+    pub codigo: CodigoDeOcorrencia,
+    /// Índice do nó em [`Cena::nos`] quando a ocorrência se refere a um nó específico.
+    pub no: Option<usize>,
+    /// Quantidade de elementos afetados (vértices, triângulos, texturas, nós...).
+    pub quantidade: u64,
+    /// Dados complementares opcionais (posição/cor/intensidade de luz, opacidade do material...).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dados: Option<Value>,
+}
+
+/// Ordena ocorrências de forma determinística por `(codigo, no)`.
+pub(crate) fn ordenar_ocorrencias(ocorrencias: &mut [Ocorrencia]) {
+    ocorrencias.sort_by_key(|o| (o.codigo, o.no));
+}
+
 /// Resultado da leitura de um arquivo: a cena com as medições.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Cena {
@@ -222,6 +272,8 @@ pub struct Cena {
     /// Avisos para o usuário, em português (no máximo 100; o que se repete vai
     /// agregado com contagem).
     pub avisos: Vec<String>,
+    /// Ocorrências estruturadas registradas pelos leitores (ordenadas por código e nó).
+    pub ocorrencias: Vec<Ocorrencia>,
     /// Programa que gerou o arquivo, quando o arquivo diz.
     pub gerador: Option<String>,
     /// Dados extras do arquivo.
@@ -345,6 +397,10 @@ pub struct Material {
     pub cor_base: [f64; 4],
     /// Índice (em [`Cena::texturas`]) da textura de cor base.
     pub textura_cor_base: Option<usize>,
+    /// Opacidade do material (0 = totalmente transparente, 1 = opaco; padrão 1).
+    pub opacidade: f64,
+    /// Verdadeiro quando o material foi convertido para o vidro padrão do Axiordos.
+    pub vidro: bool,
     /// Dados extras do material.
     pub extras: Option<Value>,
 }
@@ -420,6 +476,8 @@ pub struct CenaBruta {
     pub eixo_para_cima: Eixo,
     /// Veja [`Cena::avisos`]; [`montar`] corta em 100.
     pub avisos: Vec<String>,
+    /// Ocorrências estruturadas registradas pelo leitor antes da montagem.
+    pub ocorrencias: Vec<Ocorrencia>,
     /// Programa que gerou o arquivo, quando o arquivo diz.
     pub gerador: Option<String>,
     /// Dados extras do arquivo.

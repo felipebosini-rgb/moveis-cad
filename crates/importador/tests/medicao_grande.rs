@@ -113,6 +113,7 @@ fn cena_sintetica(nos: usize) -> CenaBruta {
         unidade_informada: true,
         eixo_para_cima: Eixo::Z,
         avisos: Vec::new(),
+        ocorrencias: Vec::new(),
         gerador: None,
         extras: None,
     }

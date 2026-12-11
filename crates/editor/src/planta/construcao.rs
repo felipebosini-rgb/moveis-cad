@@ -241,6 +241,7 @@ impl Planta {
                 sentido,
                 fase,
                 etiquetas: Vec::new(),
+                detalhe: None,
             });
             Ok(())
         })?;

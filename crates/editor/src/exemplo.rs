@@ -155,6 +155,7 @@ pub fn projeto_de_exemplo_com_obra() -> Projeto {
             sentido,
             fase: Fase::Existente,
             etiquetas: vec![],
+            detalhe: None,
         };
     projeto
         .transacao("Aberturas do exemplo", |tx| {

@@ -1,0 +1,238 @@
+//! Desenho 2D dos pontos de instalação (NBR 5444) na planta e na elevação.
+//!
+//! Todos os símbolos vão na camada [`camadas::PONTOS`] (`AX-PONTOS`), com texto indicando a
+//! altura em cm (ex.: `h=110cm`) ou `A DEFINIR` quando `Ponto::altura` for `None`.
+
+use std::collections::HashMap;
+use std::f64::consts::PI;
+
+use modelo::{ApoioDoPonto, Id, Nivel, Parede, Ponto, Projeto, TipoDePonto};
+
+use super::construtor::{Construtor, camadas};
+use super::parede::ParedeGeo;
+use super::vertical::Olhar;
+
+/// Texto da altura: em cm quando informada, ou `"A DEFINIR"` quando ausente.
+fn texto_altura(altura: Option<f64>) -> String {
+    match altura {
+        Some(mm) if mm.is_finite() => {
+            let cm = (mm / 10.0).round() as i64;
+            format!("h={cm}cm")
+        }
+        _ => "A DEFINIR".to_owned(),
+    }
+}
+
+/// Desenha um círculo aproximado como polilinha fechada de 16 lados.
+fn desenhar_circulo(
+    c: &mut Construtor<'_>,
+    base: modelo::Uuid,
+    papel: &str,
+    centro: (f64, f64),
+    raio: f64,
+) {
+    let mut pts = Vec::with_capacity(16);
+    for k in 0..16 {
+        let ang = 2.0 * PI * (k as f64) / 16.0;
+        pts.push((centro.0 + raio * ang.cos(), centro.1 + raio * ang.sin()));
+    }
+    let id = c.id(base, papel, 0);
+    c.polilinha(id, camadas::PONTOS, &pts, true);
+}
+
+/// Desenha o símbolo NBR 5444 de um ponto na posição `centro`, apontando na direção normal `dir`
+/// (unitária; em elevação aponta para cima `(0, 1)`).
+fn desenhar_simbolo(
+    c: &mut Construtor<'_>,
+    base: modelo::Uuid,
+    ponto: &Ponto,
+    centro: (f64, f64),
+    dir: (f64, f64),
+) {
+    let esc = c.p.escala_valida();
+    let r = 1.6 * esc; // ~80 mm em 1:50
+    let perp = (-dir.1, dir.0);
+    let pt = |dn: f64, dp: f64| {
+        (
+            centro.0 + dir.0 * dn + perp.0 * dp,
+            centro.1 + dir.1 * dn + perp.1 * dp,
+        )
+    };
+
+    match ponto.tipo {
+        TipoDePonto::TomadaBaixa
+        | TipoDePonto::TomadaMedia
+        | TipoDePonto::TomadaAlta
+        | TipoDePonto::TomadaDeUsoEspecifico => {
+            // Haste saindo da face + triângulo NBR 5444.
+            let id_h = c.id(base, "ponto.haste", 0);
+            c.linha(id_h, camadas::PONTOS, centro, pt(r * 0.8, 0.0));
+            let tri = [
+                pt(r * 0.8, 0.0),
+                pt(r * 2.2, r * 0.9),
+                pt(r * 2.2, -r * 0.9),
+            ];
+            let id_t = c.id(base, "ponto.tri", 0);
+            c.polilinha(id_t, camadas::PONTOS, &tri, true);
+            if matches!(ponto.tipo, TipoDePonto::TomadaMedia) {
+                let id_m = c.id(base, "ponto.meia", 0);
+                c.linha(
+                    id_m,
+                    camadas::PONTOS,
+                    pt(r * 1.5, r * 0.45),
+                    pt(r * 1.5, -r * 0.45),
+                );
+            } else if matches!(
+                ponto.tipo,
+                TipoDePonto::TomadaAlta | TipoDePonto::TomadaDeUsoEspecifico
+            ) {
+                let id_a1 = c.id(base, "ponto.alta", 0);
+                c.linha(
+                    id_a1,
+                    camadas::PONTOS,
+                    pt(r * 1.3, r * 0.35),
+                    pt(r * 1.3, -r * 0.35),
+                );
+                let id_a2 = c.id(base, "ponto.alta", 1);
+                c.linha(
+                    id_a2,
+                    camadas::PONTOS,
+                    pt(r * 1.8, r * 0.65),
+                    pt(r * 1.8, -r * 0.65),
+                );
+            }
+        }
+        TipoDePonto::Interruptor | TipoDePonto::InterruptorParalelo => {
+            let c_int = pt(r * 1.1, 0.0);
+            desenhar_circulo(c, base, "ponto.int", c_int, r * 0.7);
+            if matches!(ponto.tipo, TipoDePonto::InterruptorParalelo) {
+                let id_p = c.id(base, "ponto.int_par", 0);
+                c.linha(id_p, camadas::PONTOS, pt(r * 0.4, 0.0), pt(r * 1.8, 0.0));
+            }
+        }
+        TipoDePonto::LuzDeTeto => {
+            desenhar_circulo(c, base, "ponto.lum", centro, r);
+            let id_1 = c.id(base, "ponto.lum_cruz", 0);
+            c.linha(
+                id_1,
+                camadas::PONTOS,
+                (centro.0 - r, centro.1),
+                (centro.0 + r, centro.1),
+            );
+            let id_2 = c.id(base, "ponto.lum_cruz", 1);
+            c.linha(
+                id_2,
+                camadas::PONTOS,
+                (centro.0, centro.1 - r),
+                (centro.0, centro.1 + r),
+            );
+        }
+        TipoDePonto::LuzDeParede | TipoDePonto::Arandela => {
+            let c_ar = pt(r * 1.0, 0.0);
+            desenhar_circulo(c, base, "ponto.ar", c_ar, r * 0.75);
+            let id_h = c.id(base, "ponto.ar_h", 0);
+            c.linha(id_h, camadas::PONTOS, centro, pt(r * 0.25, 0.0));
+        }
+        TipoDePonto::Ralo => {
+            let q = [
+                (centro.0 - r, centro.1 - r),
+                (centro.0 + r, centro.1 - r),
+                (centro.0 + r, centro.1 + r),
+                (centro.0 - r, centro.1 + r),
+            ];
+            let id_q = c.id(base, "ponto.ralo", 0);
+            c.polilinha(id_q, camadas::PONTOS, &q, true);
+            let id_x1 = c.id(base, "ponto.ralo_x", 0);
+            c.linha(id_x1, camadas::PONTOS, q[0], q[2]);
+            let id_x2 = c.id(base, "ponto.ralo_x", 1);
+            c.linha(id_x2, camadas::PONTOS, q[1], q[3]);
+        }
+        TipoDePonto::AguaFria
+        | TipoDePonto::AguaQuente
+        | TipoDePonto::Esgoto
+        | TipoDePonto::Gas
+        | TipoDePonto::ArCondicionado
+        | TipoDePonto::Dados
+        | TipoDePonto::Tv => {
+            let c_pt = pt(r * 1.0, 0.0);
+            desenhar_circulo(c, base, "ponto.circ", c_pt, r * 0.8);
+            let id_h = c.id(base, "ponto.lig", 0);
+            c.linha(id_h, camadas::PONTOS, centro, pt(r * 0.2, 0.0));
+        }
+    }
+
+    // Rótulo com sigla + altura em cm ou "A DEFINIR".
+    let rotulo = format!("{} {}", ponto.tipo.sigla(), texto_altura(ponto.altura));
+    let alt_txt = 1.6 * esc;
+    let pos_txt = pt(r * 3.0, 0.0);
+    let id_txt = c.id(base, "ponto.texto", 0);
+    c.texto_centrado(id_txt, pos_txt, alt_txt, &rotulo, 0.0);
+}
+
+/// Desenha todos os pontos do nível na planta.
+pub(crate) fn desenhar_pontos_na_planta(
+    c: &mut Construtor<'_>,
+    projeto: &Projeto,
+    nivel: Option<Id<Nivel>>,
+    desenhadas: &[&ParedeGeo],
+) {
+    let por_parede: HashMap<Id<Parede>, &ParedeGeo> =
+        desenhadas.iter().map(|g| (g.id, *g)).collect();
+
+    for (id, ponto) in projeto.pontos().iter() {
+        match ponto.apoio {
+            ApoioDoPonto::Parede {
+                parede,
+                posicao,
+                lado_referencia,
+            } => {
+                let Some(g) = por_parede.get(&parede) else {
+                    continue;
+                };
+                let ref_pos = g.referencia_positiva();
+                let para_mais_n = lado_referencia == ref_pos;
+                let f_face = if para_mais_n { g.f[1] } else { g.f[0] };
+                let dir = if para_mais_n { g.n } else { (-g.n.0, -g.n.1) };
+                let centro = g.ponto(posicao, f_face);
+                desenhar_simbolo(c, id.uuid(), ponto, centro, dir);
+            }
+            ApoioDoPonto::Forro { comodo, ponto: pt }
+            | ApoioDoPonto::Piso { comodo, ponto: pt } => {
+                let Some(cmd) = projeto.obter(comodo) else {
+                    continue;
+                };
+                if let Some(n) = nivel {
+                    if cmd.nivel != n {
+                        continue;
+                    }
+                }
+                desenhar_simbolo(c, id.uuid(), ponto, (pt.x, pt.y), (0.0, 1.0));
+            }
+        }
+    }
+}
+
+/// Desenha os pontos apoiados na parede da elevação, com cota de altura em cm ou `A DEFINIR`.
+pub(crate) fn desenhar_pontos_na_elevacao(
+    c: &mut Construtor<'_>,
+    projeto: &Projeto,
+    g: &ParedeGeo,
+    olhar: Olhar,
+) {
+    let l = g.comprimento;
+    let h = |s: f64| olhar.h(s, l);
+    for (id, ponto) in projeto.pontos().iter() {
+        let ApoioDoPonto::Parede {
+            parede, posicao, ..
+        } = ponto.apoio
+        else {
+            continue;
+        };
+        if parede != g.id {
+            continue;
+        }
+        let x = h(posicao);
+        let z = ponto.altura.unwrap_or(1100.0);
+        desenhar_simbolo(c, id.uuid(), ponto, (x, z), (0.0, 1.0));
+    }
+}

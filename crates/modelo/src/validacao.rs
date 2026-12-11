@@ -21,6 +21,7 @@
 //!   invariante de que o projeto era válido antes da transação; por isso **nunca aceita o que a
 //!   completa recusa** (teste diferencial em `diferenca/testes.rs`).
 
+use crate::construcao::{ApoioDoPonto, ponto_no_poligono};
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 use crate::ajuste::{Alvo, Mudanca, Valor};
@@ -106,6 +107,7 @@ fn validar_com(d: &Dados, tocados: Option<&[DesenhoTocado<'_>]>) -> R {
     v.lajes()?;
     v.coberturas()?;
     v.escadas()?;
+    v.pontos()?;
     v.moveis()?;
     v.chapas()?;
     v.ferragens()?;
@@ -1438,6 +1440,69 @@ impl Validador<'_> {
         Ok(())
     }
 
+    fn pontos(&self) -> R {
+        let d = self.d;
+        for (id, pt) in d.pontos.iter() {
+            let o = IdQualquer::de(id);
+            let pe_direito_max = match pt.apoio {
+                ApoioDoPonto::Parede {
+                    parede, posicao, ..
+                } => {
+                    referencia(d, o, "apoio.parede", parede)?;
+                    finito(o, "apoio.posicao", posicao)?;
+                    let Some(p) = d.paredes.obter(parede) else {
+                        continue;
+                    };
+                    let comp = (p.fim.x - p.inicio.x).hypot(p.fim.y - p.inicio.y);
+                    if !(0.0..=comp + 1e-6).contains(&posicao) {
+                        return Err(Erro::ForaDaFaixa {
+                            objeto: o,
+                            campo: "apoio.posicao".to_owned(),
+                            minimo: 0.0,
+                            maximo: comp,
+                        });
+                    }
+                    p.altura
+                }
+                ApoioDoPonto::Forro { comodo, ponto } | ApoioDoPonto::Piso { comodo, ponto } => {
+                    referencia(d, o, "apoio.comodo", comodo)?;
+                    finito(o, "apoio.ponto.x", ponto.x)?;
+                    finito(o, "apoio.ponto.y", ponto.y)?;
+                    let Some(c) = d.comodos.obter(comodo) else {
+                        continue;
+                    };
+                    if !ponto_no_poligono(ponto, &c.contorno) {
+                        return Err(Erro::TextoInvalido {
+                            objeto: o,
+                            campo: "apoio.ponto".to_owned(),
+                            motivo: "está fora do contorno do cômodo",
+                        });
+                    }
+                    c.pe_direito
+                        .or_else(|| d.niveis.obter(c.nivel).map(|n| n.pe_direito))
+                        .unwrap_or(10_000.0)
+                }
+            };
+            if let Some(h) = pt.altura {
+                finito(o, "altura", h)?;
+                if !(0.0..=pe_direito_max + 1e-6).contains(&h) {
+                    return Err(Erro::ForaDaFaixa {
+                        objeto: o,
+                        campo: "altura".to_owned(),
+                        minimo: 0.0,
+                        maximo: pe_direito_max,
+                    });
+                }
+            }
+            if let Some(circ) = &pt.circuito {
+                texto(o, "circuito", circ, 64, false, false)?;
+            }
+            texto(o, "observacao", &pt.observacao, 500, false, true)?;
+            referencias(d, o, "etiquetas", &pt.etiquetas)?;
+        }
+        Ok(())
+    }
+
     fn aberturas(&self) -> R {
         let d = self.d;
         for (id, a) in d.aberturas.iter() {
@@ -1447,6 +1512,22 @@ impl Validador<'_> {
             obra(o, "largura", a.largura)?;
             obra(o, "altura", a.altura)?;
             obra(o, "peitoril", a.peitoril)?;
+            if let Some(det) = &a.detalhe {
+                if !(1..=8).contains(&det.folhas) {
+                    return Err(Erro::ForaDaFaixa {
+                        objeto: o,
+                        campo: "detalhe.folhas".to_owned(),
+                        minimo: 1.0,
+                        maximo: 8.0,
+                    });
+                }
+                if let Some(mat) = det.material {
+                    referencia(d, o, "detalhe.material", mat)?;
+                }
+                if let Some(cod) = &det.codigo {
+                    texto(o, "detalhe.codigo", cod, 10, true, false)?;
+                }
+            }
             referencias(d, o, "etiquetas", &a.etiquetas)?;
         }
         Ok(())

@@ -1068,6 +1068,7 @@ fn exemplo_v5_tem_todas_as_variantes() {
             NomeTabela::Lajes => NomeTabela::Lajes,
             NomeTabela::Coberturas => NomeTabela::Coberturas,
             NomeTabela::Escadas => NomeTabela::Escadas,
+            NomeTabela::Pontos => NomeTabela::Pontos,
             NomeTabela::Moveis => NomeTabela::Moveis,
             NomeTabela::Chapas => NomeTabela::Chapas,
             NomeTabela::Ferragens => NomeTabela::Ferragens,
@@ -1087,7 +1088,10 @@ fn exemplo_v5_tem_todas_as_variantes() {
         .filter(|t| {
             !matches!(
                 t,
-                NomeTabela::Lajes | NomeTabela::Coberturas | NomeTabela::Escadas
+                NomeTabela::Lajes
+                    | NomeTabela::Coberturas
+                    | NomeTabela::Escadas
+                    | NomeTabela::Pontos
             )
         })
         .map(|t| serde_json::json!({ "tabela": t }))

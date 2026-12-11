@@ -230,6 +230,8 @@ pub fn gerar_elevacao(
             c.texto_centrado(ident, ((x0 + x1) / 2.0, z1 + alt), alt, &m.nome, 0.0);
         }
     }
+    // Pontos de instalação na parede.
+    super::pontos::desenhar_pontos_na_elevacao(&mut c, projeto, g, olhar);
     texto_do_titulo(
         &mut c,
         base,

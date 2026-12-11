@@ -116,6 +116,7 @@ pub fn abertura(
         sentido: None,
         fase,
         etiquetas: vec![],
+        detalhe: None,
     }
 }
 

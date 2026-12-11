@@ -30,6 +30,7 @@ pub mod camadas {
     pub const LAJE: &str = "AX-LAJE";
     pub const COBERTURA: &str = "AX-COBERTURA";
     pub const ESCADA: &str = "AX-ESCADA";
+    pub const PONTOS: &str = "AX-PONTOS";
 }
 
 /// Nome do estilo de cota das vistas.
@@ -52,7 +53,7 @@ pub(crate) struct Construtor<'a> {
 }
 
 /// Camada: nome, cor ACI, tipo de linha e espessura em centésimos de mm.
-pub(crate) const CAMADAS: [(&str, i32, &str, i32); 16] = [
+pub(crate) const CAMADAS: [(&str, i32, &str, i32); 17] = [
     (camadas::PAREDE, 7, "Continuous", 50),
     (camadas::PAREDE_DEMOLIR, 2, TRACEJADO, 50),
     (camadas::PAREDE_CONSTRUIR, 1, "Continuous", 50),
@@ -69,6 +70,7 @@ pub(crate) const CAMADAS: [(&str, i32, &str, i32); 16] = [
     (camadas::LAJE, 8, TRACEJADO, 25),
     (camadas::COBERTURA, 6, "Continuous", 35),
     (camadas::ESCADA, 7, "Continuous", 25),
+    (camadas::PONTOS, 6, "Continuous", 18),
 ];
 
 impl<'a> Construtor<'a> {

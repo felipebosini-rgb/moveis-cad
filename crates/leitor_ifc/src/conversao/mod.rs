@@ -286,6 +286,7 @@ fn converter_no_texto(
                     sentido: None::<SentidoAbertura>,
                     fase: a.fase,
                     etiquetas: Vec::new(),
+                    detalhe: None,
                 },
             )
         })

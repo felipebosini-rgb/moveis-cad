@@ -91,6 +91,7 @@ pub fn abertura(
             sentido,
             fase: Fase::Existente,
             etiquetas: vec![],
+            detalhe: None,
         },
     )
 }

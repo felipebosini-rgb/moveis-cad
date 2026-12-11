@@ -54,6 +54,7 @@ fn projeto_com_aberturas(salas: usize) -> (Projeto, Id<Ambiente>) {
                         sentido: None,
                         fase: Fase::Existente,
                         etiquetas: vec![],
+                        detalhe: None,
                     });
                 }
             }

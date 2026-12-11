@@ -83,7 +83,10 @@ mod validacao;
 mod vista;
 
 pub use ajuste::{Ajuste, Alvo, Campo, Mudanca, Valor};
-pub use ambiente::{Abertura, Ambiente, LadoReferencia, Parede, SentidoAbertura, TipoAbertura};
+pub use ambiente::{
+    Abertura, Ambiente, DetalheDaEsquadria, LadoReferencia, Parede, SentidoAbertura, TipoAbertura,
+    TipoDeFolha,
+};
 pub use apresentacao::{Camera, Cena, Desenho2D, DonoDesenho, Etiqueta, Projecao};
 pub use aviso::{AvisoAceito, RefObjeto};
 pub use catalogo::{
@@ -99,8 +102,9 @@ pub use catalogo::{
 pub use chapa::{Chapa, Fitas, Veio};
 pub use chave::{ChapasDaFerragem, Chave, ChaveFerragem, Origem, Papel, TipoFerragem};
 pub use construcao::{
-    Agua, AvisoEscada, CalculoEscada, CaminhoDaEscada, Cobertura, Comodo, Escada, Fase, Forro,
-    Laje, Nivel, Piso, TipoDeEscada, calcular_escada,
+    Agua, ApoioDoPonto, AvisoEscada, CalculoEscada, CaminhoDaEscada, Cobertura, Comodo, Escada,
+    Fase, Forro, Laje, Nivel, Piso, Ponto, TipoDeEscada, TipoDePonto, calcular_escada,
+    ponto_no_poligono,
 };
 pub use desenho2d::{
     Arco, Atributo, Bloco, BordaHachura, COR_POR_BLOCO, COR_POR_CAMADA, Camada, Chamada, Circulo,

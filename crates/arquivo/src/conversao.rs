@@ -137,6 +137,10 @@ pub const CONVERSOES: &[Conversao] = &[
         de: 16,
         converter: de_16_para_17,
     },
+    Conversao {
+        de: 17,
+        converter: de_17_para_18,
+    },
 ];
 
 /// Uma conversão do diário de recuperação da versão `de` para `de + 1`. O diário guarda registros
@@ -254,6 +258,11 @@ pub const CONVERSOES_DE_DIARIO: &[ConversaoDeDiario] = &[
         de: 16,
         registro: de_16_para_17_registro,
         base: de_16_para_17_base,
+    },
+    ConversaoDeDiario {
+        de: 17,
+        registro: de_17_para_18_registro,
+        base: de_17_para_18_base,
     },
 ];
 
@@ -1450,6 +1459,73 @@ pub fn de_16_para_17_base(projeto: &mut Value) -> Result<(), String> {
         desenhos: Map::new(),
     };
     let resultado = de_16_para_17(&mut dados);
+    *projeto = dados.projeto;
+    resultado
+}
+
+/// Tabelas novas criadas na versão 18 (objetos de obra B: pontos elétricos/hidráulicos/etc.).
+const TABELAS_NOVAS_V18: &[&str] = &["pontos"];
+
+/// 17 → 18: acrescenta a tabela vazia `pontos` e sobe `meta.versao_formato` para 18.
+/// Exige `meta.versao_formato == 17`; falha sem mexer em nada.
+pub fn de_17_para_18(dados: &mut DadosJson) -> Result<(), String> {
+    let projeto = dados
+        .projeto
+        .as_object()
+        .ok_or("projeto.json: o projeto não é um objeto JSON")?;
+    let meta = projeto
+        .get("meta")
+        .and_then(Value::as_object)
+        .ok_or("projeto.json: o campo \"meta\" não existe ou não é um objeto JSON")?;
+    match meta.get("versao_formato").and_then(Value::as_u64) {
+        Some(17) => {}
+        Some(outra) => {
+            return Err(format!(
+                "manifesto e projeto discordam: o manifesto diz versão 17, mas projeto.json diz versão {outra} em meta.versao_formato"
+            ));
+        }
+        None => {
+            return Err(
+                "manifesto e projeto discordam: o manifesto diz versão 17, mas projeto.json não tem meta.versao_formato (ou não é um número inteiro)"
+                    .into(),
+            );
+        }
+    }
+    for tabela in TABELAS_NOVAS_V18 {
+        if projeto.contains_key(*tabela) {
+            return Err(format!(
+                "projeto.json: a tabela \"{tabela}\" já existe, mas não deveria na versão 17"
+            ));
+        }
+    }
+    let projeto = dados
+        .projeto
+        .as_object_mut()
+        .ok_or("projeto.json: o projeto não é um objeto JSON")?;
+    for tabela in TABELAS_NOVAS_V18 {
+        projeto.insert((*tabela).into(), Value::Object(Map::new()));
+    }
+    if let Some(meta) = projeto.get_mut("meta").and_then(Value::as_object_mut) {
+        meta.insert("versao_formato".into(), Value::from(18));
+    }
+    Ok(())
+}
+
+/// 17 → 18 sobre um registro do diário: o `versao_formato` das alterações de `meta` passa de 17
+/// para 18. As demais alterações não mudam.
+pub fn de_17_para_18_registro(registro: &mut Value) -> Result<(), String> {
+    subir_versao_do_meta_no_registro(registro, 17)
+}
+
+/// 17 → 18 sobre o projeto de partida do cabeçalho do diário: a mesma conversão do
+/// `projeto.json` ([`de_17_para_18`]).
+pub fn de_17_para_18_base(projeto: &mut Value) -> Result<(), String> {
+    let mut dados = DadosJson {
+        manifesto: Value::Null,
+        projeto: std::mem::take(projeto),
+        desenhos: Map::new(),
+    };
+    let resultado = de_17_para_18(&mut dados);
     *projeto = dados.projeto;
     resultado
 }

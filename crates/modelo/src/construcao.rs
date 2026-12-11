@@ -10,7 +10,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::ambiente::Ambiente;
+use crate::ambiente::{Ambiente, Parede};
 use crate::apresentacao::Etiqueta;
 use crate::catalogo::Material;
 use crate::geometria::{PontoPlanta, area_poligono, perimetro_poligono};
@@ -521,4 +521,162 @@ impl Projeto {
     pub fn area_efetiva_forro(&self, forro: Id<Forro>) -> Option<f64> {
         self.vista().area_efetiva_forro(forro)
     }
+}
+
+/// Tipo de ponto técnico (elétrico, hidráulico, gás, ar-condicionado, dados ou TV).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TipoDePonto {
+    TomadaBaixa,
+    TomadaMedia,
+    TomadaAlta,
+    TomadaDeUsoEspecifico,
+    Interruptor,
+    InterruptorParalelo,
+    LuzDeTeto,
+    LuzDeParede,
+    Arandela,
+    AguaFria,
+    AguaQuente,
+    Esgoto,
+    Ralo,
+    Gas,
+    ArCondicionado,
+    Dados,
+    Tv,
+}
+
+impl TipoDePonto {
+    /// Sigla curta usada em símbolos 2D e quadros.
+    pub const fn sigla(self) -> &'static str {
+        match self {
+            TipoDePonto::TomadaBaixa => "TB",
+            TipoDePonto::TomadaMedia => "TM",
+            TipoDePonto::TomadaAlta => "TA",
+            TipoDePonto::TomadaDeUsoEspecifico => "TUE",
+            TipoDePonto::Interruptor => "S",
+            TipoDePonto::InterruptorParalelo => "S3",
+            TipoDePonto::LuzDeTeto => "LT",
+            TipoDePonto::LuzDeParede => "LP",
+            TipoDePonto::Arandela => "AR",
+            TipoDePonto::AguaFria => "AF",
+            TipoDePonto::AguaQuente => "AQ",
+            TipoDePonto::Esgoto => "ESG",
+            TipoDePonto::Ralo => "RL",
+            TipoDePonto::Gas => "GAS",
+            TipoDePonto::ArCondicionado => "AC",
+            TipoDePonto::Dados => "DD",
+            TipoDePonto::Tv => "TV",
+        }
+    }
+
+    /// Nome legível em português.
+    pub const fn nome(self) -> &'static str {
+        match self {
+            TipoDePonto::TomadaBaixa => "Tomada baixa",
+            TipoDePonto::TomadaMedia => "Tomada média",
+            TipoDePonto::TomadaAlta => "Tomada alta",
+            TipoDePonto::TomadaDeUsoEspecifico => "Tomada de uso específico",
+            TipoDePonto::Interruptor => "Interruptor",
+            TipoDePonto::InterruptorParalelo => "Interruptor paralelo",
+            TipoDePonto::LuzDeTeto => "Ponto de luz no teto",
+            TipoDePonto::LuzDeParede => "Ponto de luz na parede",
+            TipoDePonto::Arandela => "Arandela",
+            TipoDePonto::AguaFria => "Água fria",
+            TipoDePonto::AguaQuente => "Água quente",
+            TipoDePonto::Esgoto => "Esgoto",
+            TipoDePonto::Ralo => "Ralo",
+            TipoDePonto::Gas => "Gás",
+            TipoDePonto::ArCondicionado => "Ar-condicionado",
+            TipoDePonto::Dados => "Dados",
+            TipoDePonto::Tv => "TV",
+        }
+    }
+}
+
+/// Onde um [`Ponto`] está apoiado (parede, forro ou piso de um cômodo).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "tipo", rename_all = "snake_case")]
+pub enum ApoioDoPonto {
+    /// Apoiado numa parede, a `posicao` mm do início ao longo do eixo.
+    Parede {
+        parede: Id<Parede>,
+        posicao: f64,
+        lado_referencia: bool,
+    },
+    /// Apoiado no forro de um cômodo, em coordenadas em planta (mm).
+    Forro {
+        comodo: Id<Comodo>,
+        ponto: PontoPlanta,
+    },
+    /// Apoiado no piso de um cômodo, em coordenadas em planta (mm).
+    Piso {
+        comodo: Id<Comodo>,
+        ponto: PontoPlanta,
+    },
+}
+
+/// Ponto de instalação (elétrica, hidráulica, gás, ar-condicionado, dados ou TV).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Ponto {
+    pub tipo: TipoDePonto,
+    pub apoio: ApoioDoPonto,
+    /// Altura em mm acima do piso do nível. `None` significa "A DEFINIR" (nunca é preenchida
+    /// automaticamente).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub altura: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub circuito: Option<String>,
+    #[serde(default)]
+    pub observacao: String,
+    pub fase: Fase,
+    pub etiquetas: Vec<Id<Etiqueta>>,
+}
+
+/// Verifica se `ponto` está dentro (ou sobre a borda, com tolerância de 1e-3 mm) de `contorno`.
+pub fn ponto_no_poligono(ponto: PontoPlanta, contorno: &[PontoPlanta]) -> bool {
+    let n = contorno.len();
+    if n < 3 {
+        return false;
+    }
+    const TOL: f64 = 1e-3;
+    // Primeiro verifica se está sobre alguma aresta.
+    for i in 0..n {
+        let a = contorno[i];
+        let b = contorno[(i + 1) % n];
+        let dx = b.x - a.x;
+        let dy = b.y - a.y;
+        let comp2 = dx * dx + dy * dy;
+        if comp2 <= 1e-12 {
+            if (ponto.x - a.x).hypot(ponto.y - a.y) <= TOL {
+                return true;
+            }
+            continue;
+        }
+        let t = ((ponto.x - a.x) * dx + (ponto.y - a.y) * dy) / comp2;
+        if (-1e-6..=1.0 + 1e-6).contains(&t) {
+            let tc = t.clamp(0.0, 1.0);
+            let px = a.x + tc * dx;
+            let py = a.y + tc * dy;
+            if (ponto.x - px).hypot(ponto.y - py) <= TOL {
+                return true;
+            }
+        }
+    }
+    // Ray-casting horizontal para +X.
+    let mut dentro = false;
+    let mut j = n - 1;
+    for i in 0..n {
+        let a = contorno[i];
+        let b = contorno[j];
+        let cruza_y = (a.y > ponto.y) != (b.y > ponto.y);
+        if cruza_y {
+            let x_inter = a.x + (ponto.y - a.y) * (b.x - a.x) / (b.y - a.y);
+            if ponto.x < x_inter {
+                dentro = !dentro;
+            }
+        }
+        j = i;
+    }
+    dentro
 }

@@ -380,6 +380,7 @@ impl EstadoConferenciaPlanta {
                     sentido: a.sentido,
                     fase: a.fase,
                     etiquetas: Vec::new(),
+                    detalhe: None,
                 });
                 aberturas_criadas.push(id_a);
                 coletar_a_definir(

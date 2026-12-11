@@ -7,6 +7,7 @@ use crate::apresentacao::{Desenho2D, DonoDesenho};
 use crate::aviso::RefObjeto;
 use crate::catalogo::ItemFerragem;
 use crate::chapa::Chapa;
+use crate::construcao::{ApoioDoPonto, Comodo};
 use crate::desenho2d::Documento2D;
 use crate::diferenca::AlteracaoDesenho;
 use crate::erro::Erro;
@@ -499,6 +500,57 @@ impl Tx<'_> {
     /// delas, objetos de malha e desenhos 2D do ambiente. As cenas que mostravam o ambiente
     /// passam a mostrar o projeto inteiro (`ambiente = None`) e os cômodos que apontavam
     /// para ele ficam sem ambiente, em vez de serem apagados.
+
+    /// Remove uma parede junto com suas aberturas e pontos apoiados nela, e solta qualquer móvel
+    /// encostado nela.
+    pub fn remover_parede_em_cascata(&mut self, parede: Id<Parede>) -> Result<(), Erro> {
+        self.existente(parede)?;
+        let aberturas = ids_onde(self.projeto.aberturas().iter(), |a| a.parede == parede);
+        for id in aberturas {
+            self.remover(id)?;
+        }
+        let pontos = ids_onde(
+            self.projeto.pontos().iter(),
+            |pt| matches!(pt.apoio, ApoioDoPonto::Parede { parede: p, .. } if p == parede),
+        );
+        for id in pontos {
+            self.remover(id)?;
+        }
+        let moveis = ids_onde(self.projeto.moveis().iter(), |m| {
+            m.encostado_em == Some(parede)
+        });
+        for id in moveis {
+            self.alterar(id, |m| m.encostado_em = None)?;
+        }
+        self.remover(parede)?;
+        Ok(())
+    }
+
+    /// Remove um cômodo junto com seus pisos, forros e pontos apoiados no forro ou piso dele.
+    pub fn remover_comodo_em_cascata(&mut self, comodo: Id<Comodo>) -> Result<(), Erro> {
+        self.existente(comodo)?;
+        let pisos = ids_onde(self.projeto.pisos().iter(), |p| p.comodo == comodo);
+        for id in pisos {
+            self.remover(id)?;
+        }
+        let forros = ids_onde(self.projeto.forros().iter(), |f| f.comodo == comodo);
+        for id in forros {
+            self.remover(id)?;
+        }
+        let pontos = ids_onde(self.projeto.pontos().iter(), |pt| {
+            matches!(
+                pt.apoio,
+                ApoioDoPonto::Forro { comodo: c, .. } | ApoioDoPonto::Piso { comodo: c, .. }
+                if c == comodo
+            )
+        });
+        for id in pontos {
+            self.remover(id)?;
+        }
+        self.remover(comodo)?;
+        Ok(())
+    }
+
     pub fn remover_ambiente_em_cascata(&mut self, ambiente: Id<Ambiente>) -> Result<(), Erro> {
         self.existente(ambiente)?;
         let moveis: Vec<Id<Movel>> =
@@ -517,6 +569,13 @@ impl Tx<'_> {
             paredes.contains(&a.parede)
         });
         for id in aberturas {
+            self.remover(id)?;
+        }
+        let pontos_parede = ids_onde(
+            self.projeto.pontos().iter(),
+            |pt| matches!(pt.apoio, ApoioDoPonto::Parede { parede, .. } if paredes.contains(&parede)),
+        );
+        for id in pontos_parede {
             self.remover(id)?;
         }
         for id in paredes {

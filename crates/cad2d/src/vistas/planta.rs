@@ -194,6 +194,8 @@ pub fn gerar_planta(projeto: &Projeto, escopo: Escopo, parametros: &ParametrosVi
     }
     // Escadas e rampas.
     super::obra::desenhar_escadas_na_planta(&mut c, projeto, nivel);
+    // Pontos de instalação (NBR 5444).
+    super::pontos::desenhar_pontos_na_planta(&mut c, projeto, nivel, &desenhadas);
     // Móveis.
     let n_moveis = desenhar_moveis(&mut c, projeto, &conjunto);
     // Nomes dos ambientes.

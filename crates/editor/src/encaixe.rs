@@ -980,6 +980,7 @@ mod testes {
             sentido: None,
             fase: modelo::Fase::Existente,
             etiquetas: vec![],
+            detalhe: None,
         }
     }
 

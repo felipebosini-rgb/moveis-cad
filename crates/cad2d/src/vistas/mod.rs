@@ -41,6 +41,7 @@ mod movel;
 mod obra;
 mod parede;
 mod planta;
+mod pontos;
 mod religar;
 mod svg;
 mod vertical;

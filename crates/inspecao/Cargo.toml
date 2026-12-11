@@ -12,6 +12,7 @@ importador.workspace = true
 modelo.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+sha2.workspace = true
 
 [dev-dependencies]
 leitor_skp.workspace = true

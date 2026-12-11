@@ -9,9 +9,10 @@ use importador::recursos::{ErroRecurso, Recursos, SemRecursos};
 use importador::{Acompanhamento, Cena, ErroImportacao, Formato};
 use modelo::{
     Ambiente, Chapa, ChaveDoLaudo, Fitas, Id, Medida, Movel, ObjetoMalha, Origem,
-    PadraoConstrutivo, Papel, ParteDaMalha, PontoPlanta, Quarentena, Recurso, Transformacao,
+    PadraoConstrutivo, Papel, ParteDaMalha, PontoPlanta, Projeto, Quarentena, Recurso,
+    Transformacao,
 };
-use vista3d::ChaveCena;
+use vista3d::{ChaveCena, VersaoDoRecurso};
 
 use super::{ArquivosDoRecurso, ErroImportar, Sessao, extensao_do_formato};
 use crate::importacao::{
@@ -221,7 +222,63 @@ const _: fn() = || {
     exige_send::<PedidoDeImportacao>();
 };
 
+/// Procura, entre os recursos ativos do projeto (versão limpa), um recurso cuja cena carregada
+/// possua a mesma impressão canônica de geometria (`inspecao::impressao_de_geometria`).
+///
+/// Devolve `(id_recurso, mm_por_unidade)` da primeira correspondência em ordem determinística de
+/// [`ChaveCena`], ignorando versões originais (`VersaoDoRecurso::Original`) e recursos que não
+/// estão mais no projeto (por exemplo, após desfazer).
+pub fn buscar_recurso_por_impressao_de_geometria(
+    projeto: &Projeto,
+    importadas: &BTreeMap<ChaveCena, importador::Cena>,
+    impressao: &str,
+) -> Option<(Id<Recurso>, Option<f64>)> {
+    for (chave, cena_existente) in importadas {
+        if chave.versao() != VersaoDoRecurso::Limpo {
+            continue;
+        }
+        if !projeto.recursos().contem(chave.recurso) {
+            continue;
+        }
+        if inspecao::impressao_de_geometria(cena_existente) == impressao {
+            return Some((chave.recurso, chave.mm_por_unidade()));
+        }
+    }
+    None
+}
+
+/// Calcula a impressão canônica de geometria de `cena` e verifica se já existe no projeto um
+/// recurso ativo (versão limpa) com exatamente a mesma geometria.
+///
+/// Pronta para reutilização na importação e na Faxina do projeto (Q8b).
+pub fn deduplicar_recurso_por_geometria(
+    projeto: &Projeto,
+    importadas: &BTreeMap<ChaveCena, importador::Cena>,
+    cena: &importador::Cena,
+) -> Option<(Id<Recurso>, Option<f64>)> {
+    let impressao = inspecao::impressao_de_geometria(cena);
+    buscar_recurso_por_impressao_de_geometria(projeto, importadas, &impressao)
+}
+
 impl Sessao {
+    /// Procura um recurso ativo no projeto (versão limpa) com a mesma impressão canônica de
+    /// geometria. Devolve `(id_recurso, mm_por_unidade)`.
+    pub fn buscar_recurso_por_impressao_de_geometria(
+        &self,
+        impressao: &str,
+    ) -> Option<(Id<Recurso>, Option<f64>)> {
+        buscar_recurso_por_impressao_de_geometria(&self.projeto, &self.importadas, impressao)
+    }
+
+    /// Calcula a impressão canônica de geometria de `cena` e devolve `(id_recurso, mm_por_unidade)`
+    /// se já existir um recurso ativo no projeto com a mesma geometria.
+    pub fn deduplicar_recurso_por_geometria(
+        &self,
+        cena: &importador::Cena,
+    ) -> Option<(Id<Recurso>, Option<f64>)> {
+        deduplicar_recurso_por_geometria(&self.projeto, &self.importadas, cena)
+    }
+
     /// O padrão construtivo da empresa. Por enquanto vale [`PadraoConstrutivo::default`]; a
     /// tela de padrão construtivo ainda não existe. Daqui vêm os limites de espessura de
     /// chapa da importação (`limites.espessura_minima_chapa` e `espessura_maxima_chapa`).
@@ -530,21 +587,41 @@ impl Sessao {
             )
         };
 
-        // Recurso limpo (versão limpa `.glb`): o hash é o SHA-256 do conteúdo gravado.
+        // Recurso limpo (versão limpa `.glb`): o hash é o SHA-256 do conteúdo gravado. Primeiro
+        // tenta deduplicar por hash exato; se não houver, tenta pela impressão canônica de
+        // geometria (Q8d).
         let conteudo_limpo = arquivos_limpos.conteudo_no_arquivo();
         let hash_limpo = hash_sha256(&conteudo_limpo);
         let tamanho_limpo = conteudo_limpo.len() as u64;
         drop(conteudo_limpo);
         let extensao_limpa = arquivos_limpos.extensao_no_arquivo().to_string();
+        // A versão limpa é sempre `.glb` (unidade em metros já declarada no arquivo),
+        // portanto o recurso gravado não precisa de sobrescrita de unidade.
+        let mut mm_por_unidade = if arquivos_limpos.extensao_do_formato == "glb" {
+            None
+        } else {
+            importacao.unidade_escolhida()
+        };
+        let mut deduplicado_por_geometria = false;
         let recurso_limpo_existente = self
             .projeto
             .recursos()
             .iter()
             .find(|(_, r)| r.hash == hash_limpo)
-            .map(|(id, _)| id);
+            .map(|(id, _)| id)
+            .or_else(|| {
+                if !precisa_decoracao {
+                    return None;
+                }
+                let (id, unidade_existente) = self.deduplicar_recurso_por_geometria(cena)?;
+                mm_por_unidade = unidade_existente;
+                deduplicado_por_geometria = true;
+                Some(id)
+            });
 
         // Recurso original (Decisão 1: só se alguma correção mudou o visual).
-        let dados_original = if precisa_decoracao && precisa_original {
+        let dados_original = if precisa_decoracao && precisa_original && !deduplicado_por_geometria
+        {
             let conteudo_orig = arquivos_originais.conteudo_no_arquivo();
             let hash_orig = hash_sha256(&conteudo_orig);
             let tamanho_orig = conteudo_orig.len() as u64;
@@ -594,13 +671,8 @@ impl Sessao {
             .min_by_key(|(_, a)| a.ordem)
             .map(|(id, _)| id);
         let nome_original = arquivos_originais.nome_arquivo.clone();
-        // A versão limpa é sempre `.glb` (unidade em metros já declarada no arquivo),
-        // portanto o recurso gravado não precisa de sobrescrita de unidade.
-        let mm_por_unidade = if arquivos_limpos.extensao_do_formato == "glb" {
-            None
-        } else {
-            importacao.unidade_escolhida()
-        };
+        // A impressão de cada parte que vai ficar oculta, para o arquivo reconhecer, ao reabrir,
+        // se o importador ainda separa o modelo do mesmo jeito.
         let impressoes_das_partes: Vec<modelo::ImpressaoDaParte> = ocultas
             .iter()
             .filter_map(|p| vista3d::impressao_da_parte(cena, *p))
@@ -732,7 +804,11 @@ impl Sessao {
             })
             .map_err(ErroImportar::Projeto)?;
         self.registrar_passo(registro);
-        if let Some(recurso) = recurso {
+        if let Some(recurso) = recurso
+            && !deduplicado_por_geometria
+        {
+            // Mesmo hash e mesma unidade = mesmo conteúdo: a cena lida é a mesma, e a que já
+            // está na sessão (talvez a que o refazer vai reinserir) fica como está.
             self.importadas
                 .entry(ChaveCena::nova(recurso, mm_por_unidade))
                 .or_insert_with(|| cena.clone());

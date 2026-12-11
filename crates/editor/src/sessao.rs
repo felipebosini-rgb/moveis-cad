@@ -91,7 +91,9 @@ pub use fusivel::{
     SuspeitoDoRender, estourou_limiar_fusivel,
 };
 pub use ifc::ler_ifc;
-pub use importar::PedidoDeImportacao;
+pub use importar::{
+    PedidoDeImportacao, buscar_recurso_por_impressao_de_geometria, deduplicar_recurso_por_geometria,
+};
 use quarentena::PassoSessao;
 pub use quarentena::{
     AchadoDoPainel, ErroQuarentena, ItemBlocoComProblema, LaudoPendente, LuminariaDaCena,

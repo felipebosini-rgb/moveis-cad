@@ -105,6 +105,7 @@ pub use sessao::{
     LimitesDeDecoracao, LuminariaDaCena, PIXELS_POR_PASSO_DE_ZOOM, POTENCIA_LUMINARIA_PADRAO_LM,
     PainelDoCabideiro, PedidoDeImportacao, ResultadoCorrecaoBloco, Sessao, SuspeitoDoRender,
     TEMPERATURA_LUMINARIA_PADRAO_K, TEXTO_CONFIRMACAO_LIBERAR, TarefaDeExame,
+    buscar_recurso_por_impressao_de_geometria, deduplicar_recurso_por_geometria,
     estourou_limiar_fusivel,
 };
 pub use vaos_largos::{VaoLargo, vaos_largos};

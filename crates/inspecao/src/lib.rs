@@ -6,12 +6,13 @@
 
 #![forbid(unsafe_code)]
 
+pub(crate) mod exame;
 pub mod gabarito;
 pub mod sinteticos;
 pub mod textos;
 
-use importador::Acompanhamento;
 use importador::cena::Cena;
+use importador::{Acompanhamento, Ocorrencia};
 use modelo::ParteDaMalha;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -275,24 +276,26 @@ impl Default for RegrasDeInspecao {
     }
 }
 
-/// Examina uma cena importada e devolve o [`Laudo`] determinístico.
-///
-/// Na etapa Q0 esta função devolve um laudo vazio (régua de base); a implementação das regras
-/// B01–B18 entra em Q1.
+/// Examina uma cena importada (usando `cena.ocorrencias`) e devolve o [`Laudo`] determinístico.
 pub fn inspecionar(cena: &Cena, regras: &RegrasDeInspecao) -> Laudo {
-    inspecionar_acompanhado(cena, regras, &Acompanhamento::default())
+    inspecionar_com_ocorrencias(cena, &cena.ocorrencias, regras)
 }
 
-/// Variante de [`inspecionar`] com suporte a cancelamento e progresso via [`Acompanhamento`].
+/// Examina uma cena importada com ocorrências explícitas dos leitores e devolve o [`Laudo`].
+pub fn inspecionar_com_ocorrencias(
+    cena: &Cena,
+    ocorrencias: &[Ocorrencia],
+    regras: &RegrasDeInspecao,
+) -> Laudo {
+    inspecionar_acompanhado(cena, ocorrencias, regras, &Acompanhamento::default())
+}
+
+/// Variante de [`inspecionar_com_ocorrencias`] com cancelamento e progresso via [`Acompanhamento`].
 pub fn inspecionar_acompanhado(
     cena: &Cena,
+    ocorrencias: &[Ocorrencia],
     regras: &RegrasDeInspecao,
-    _acomp: &Acompanhamento,
+    acomp: &Acompanhamento,
 ) -> Laudo {
-    Laudo {
-        versao_das_regras: regras.versao,
-        mm_por_unidade: cena.mm_por_unidade,
-        achados: Vec::new(),
-        resumo: ResumoDoLaudo::default(),
-    }
+    exame::executar_exame(cena, ocorrencias, regras, acomp)
 }

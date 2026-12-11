@@ -49,6 +49,7 @@ fn esperado() -> Pacote {
         miniatura: Some(MINIATURA.to_vec()),
         recursos,
         recursos_corrompidos: Vec::new(),
+        laudos: std::collections::BTreeMap::new(),
     }
 }
 
@@ -242,12 +243,12 @@ fn exemplo_v9_tem_o_que_a_versao_traz() {
 }
 
 #[test]
-fn versao_17_e_recusada_com_o_aviso_de_versao_mais_nova() {
+fn versao_18_e_recusada_com_o_aviso_de_versao_mais_nova() {
     let mut entradas = ler_pasta(&dados("v9"));
     for e in &mut entradas {
         if e.nome == "manifesto.json" {
             let mut m: serde_json::Value = serde_json::from_slice(&e.bytes).unwrap();
-            m["versao_formato"] = serde_json::json!(17);
+            m["versao_formato"] = serde_json::json!(18);
             e.bytes = serde_json::to_vec_pretty(&m).unwrap();
         }
     }
@@ -256,14 +257,14 @@ fn versao_17_e_recusada_com_o_aviso_de_versao_mais_nova() {
         matches!(
             erro,
             ErroPacote::VersaoMaisNova {
-                arquivo: 17,
-                programa: 16
+                arquivo: 18,
+                programa: 17
             }
         ),
         "{erro:?}"
     );
     assert!(
-        erro.to_string().contains("versão 17") && erro.to_string().contains("mais nova"),
+        erro.to_string().contains("versão 18") && erro.to_string().contains("mais nova"),
         "{erro}"
     );
 }

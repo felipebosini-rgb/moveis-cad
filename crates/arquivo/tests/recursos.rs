@@ -337,6 +337,7 @@ fn linha_da_tabela_com_hash_mal_formado_e_erro() {
             miniatura: None,
             recursos: Default::default(),
             recursos_corrompidos: Vec::new(),
+            laudos: std::collections::BTreeMap::new(),
         };
         let entradas = pacote.para_entradas().unwrap();
         assert!(

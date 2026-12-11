@@ -644,6 +644,12 @@ fn malhas_e_ferragens_ficam_de_fora_e_o_resumo_diz() {
             partes_ocultas: vec![],
             mm_por_unidade: None,
             impressoes_das_partes: vec![],
+            quarentena: None,
+            partes_em_quarentena: Vec::new(),
+            impressoes_das_partes_em_quarentena: Vec::new(),
+            liberado_pela_pessoa: false,
+            recurso_original: None,
+            laudo: None,
         });
         Ok(())
     })

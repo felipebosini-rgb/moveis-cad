@@ -441,6 +441,12 @@ impl Sessao {
                         partes_ocultas: partes_ocultas.clone(),
                         mm_por_unidade,
                         impressoes_das_partes: impressoes_das_partes.clone(),
+                        quarentena: None,
+                        partes_em_quarentena: Vec::new(),
+                        impressoes_das_partes_em_quarentena: Vec::new(),
+                        liberado_pela_pessoa: false,
+                        recurso_original: None,
+                        laudo: None,
                     }));
                 }
                 if !a_converter.is_empty() {

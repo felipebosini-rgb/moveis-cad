@@ -87,6 +87,7 @@ pub use cabideiro::PainelDoCabideiro;
 pub use decoracao::{ErroDecoracao, LIMITE_DE_POSICAO_MM};
 pub use ifc::ler_ifc;
 pub use importar::PedidoDeImportacao;
+pub use quarentena::{ErroQuarentena, LaudoPendente, TarefaDeExame};
 pub use tamponamento::{EstadoDoTamponamento, FRASE_AVANCO_FORA_DA_FAIXA};
 mod arremate;
 mod ceu;
@@ -98,6 +99,7 @@ mod ifc;
 mod importar;
 mod movel;
 mod peca;
+mod quarentena;
 mod tamponamento;
 mod vaos_largos;
 
@@ -319,6 +321,12 @@ pub enum AvisoAoAbrir {
     /// desde então). Essas partes **não** são escondidas: a decoração pode estar mostrando uma
     /// peça duplicada sobre uma chapa.
     PartesOcultasNaoConferem { nome: String, quantidade: usize },
+    /// A decoração tem partes em quarentena cuja impressão gravada não bate com o que o importador
+    /// produz hoje. Por segurança, essas partes **continuam isoladas** e o programa avisa.
+    PartesEmQuarentenaNaoConferem { nome: String, quantidade: usize },
+    /// A decoração tinha partes listadas ao mesmo tempo em `partes_ocultas` e em
+    /// `partes_em_quarentena`: prevalece a quarentena.
+    PartesOcultasEEmQuarentena { nome: String, quantidade: usize },
 }
 
 impl std::fmt::Display for AvisoAoAbrir {
@@ -338,6 +346,24 @@ impl std::fmt::Display for AvisoAoAbrir {
                 },
                 if *quantidade == 1 { "ficou" } else { "ficaram" },
             ),
+            AvisoAoAbrir::PartesEmQuarentenaNaoConferem { nome, quantidade } => write!(
+                f,
+                "A decoração {nome} tem {quantidade} {} em quarentena cuja impressão não confere com a leitura de hoje; por segurança, {} {} isolada{}.",
+                if *quantidade == 1 { "parte" } else { "partes" },
+                if *quantidade == 1 { "ela" } else { "elas" },
+                if *quantidade == 1 {
+                    "continua"
+                } else {
+                    "continuam"
+                },
+                if *quantidade == 1 { "" } else { "s" },
+            ),
+            AvisoAoAbrir::PartesOcultasEEmQuarentena { nome, quantidade } => write!(
+                f,
+                "A decoração {nome} tem {quantidade} {} marcada{} ao mesmo tempo como oculta e em quarentena; prevalece a quarentena.",
+                if *quantidade == 1 { "parte" } else { "partes" },
+                if *quantidade == 1 { "" } else { "s" },
+            ),
         }
     }
 }
@@ -350,6 +376,12 @@ pub struct Sessao {
     /// Chave de cada imagem das decorações importadas e das fotos e mapas do catálogo, entre montagens da cena (o FNV não se refaz).
     chaves_das_texturas: vista3d::ChavesDasTexturas,
     arquivos: BTreeMap<String, ArquivosDoRecurso>,
+    /// Bytes JSON opacos dos laudos carregados do `.axarq` ou registrados na sessão
+    /// (nome `<hash>-<mm>-v<versao>.json` → bytes).
+    laudos: BTreeMap<String, Vec<u8>>,
+    /// Resultados de exame em segundo plano aguardando ação da pessoa (não alteram o projeto nem
+    /// o histórico até a pessoa decidir).
+    laudos_pendentes: BTreeMap<Id<modelo::ObjetoMalha>, LaudoPendente>,
     camera: Camera,
     configuracao: Configuracao,
     selecao: Selecao,
@@ -491,6 +523,8 @@ impl Sessao {
             importadas: BTreeMap::new(),
             chaves_das_texturas: Default::default(),
             arquivos: BTreeMap::new(),
+            laudos: BTreeMap::new(),
+            laudos_pendentes: BTreeMap::new(),
             camera: Camera::default(),
             configuracao: Configuracao::default(),
             selecao: Selecao::default(),
@@ -546,8 +580,22 @@ impl Sessao {
         projeto: Projeto,
         recursos: &BTreeMap<String, Vec<u8>>,
     ) -> (Self, Vec<AvisoAoAbrir>) {
-        Self::de_arquivo_acompanhado(projeto, recursos, &Acompanhamento::default())
-            .expect("sem Acompanhamento que cancele, a abertura sempre termina")
+        Self::de_arquivo_com_laudos(projeto, recursos, &BTreeMap::new())
+    }
+
+    /// Como [`Sessao::de_arquivo`], recebendo também os laudos lidos do pacote `.axarq`.
+    pub fn de_arquivo_com_laudos(
+        projeto: Projeto,
+        recursos: &BTreeMap<String, Vec<u8>>,
+        laudos: &BTreeMap<String, Vec<u8>>,
+    ) -> (Self, Vec<AvisoAoAbrir>) {
+        Self::de_arquivo_com_laudos_acompanhado(
+            projeto,
+            recursos,
+            laudos,
+            &Acompanhamento::default(),
+        )
+        .expect("sem Acompanhamento que cancele, a abertura sempre termina")
     }
 
     /// Como [`Sessao::de_arquivo`], com progresso e cancelamento (a abertura em segundo plano). O
@@ -563,7 +611,18 @@ impl Sessao {
         recursos: &BTreeMap<String, Vec<u8>>,
         acomp: &Acompanhamento,
     ) -> Option<(Self, Vec<AvisoAoAbrir>)> {
+        Self::de_arquivo_com_laudos_acompanhado(projeto, recursos, &BTreeMap::new(), acomp)
+    }
+
+    /// Como [`Sessao::de_arquivo_acompanhado`], recebendo também os laudos do pacote `.axarq`.
+    pub fn de_arquivo_com_laudos_acompanhado(
+        projeto: Projeto,
+        recursos: &BTreeMap<String, Vec<u8>>,
+        laudos: &BTreeMap<String, Vec<u8>>,
+        acomp: &Acompanhamento,
+    ) -> Option<(Self, Vec<AvisoAoAbrir>)> {
         let mut s = Self::com_projeto(projeto);
+        s.laudos = laudos.clone();
         let mut avisos = Vec::new();
         // Só os recursos que o arquivo tem (os outros já são avisados pelo pacote).
         let linhas: Vec<(Id<Recurso>, Recurso)> = s
@@ -600,6 +659,17 @@ impl Sessao {
             // extensão, e o programa só põe imagens nos campos de imagem); os dados não se perdem.
             if imagens_citadas.contains(&id) {
                 s.imagens.insert(id, Arc::from(bytes.as_slice()));
+                continue;
+            }
+            // Recurso preservado apenas como `recurso_original` (sem nenhuma malha usando-o como
+            // `recurso` limpo): não precisa ser lido ao abrir a cena 3D.
+            let citado_como_limpo = s.projeto.malhas().iter().any(|(_, m)| m.recurso == id);
+            let citado_como_original = s
+                .projeto
+                .malhas()
+                .iter()
+                .any(|(_, m)| m.recurso_original == Some(id));
+            if citado_como_original && !citado_como_limpo {
                 continue;
             }
             // O rótulo e o trecho são do modelo k; a etapa é a do leitor, que a troca a cada passo
@@ -650,8 +720,23 @@ impl Sessao {
         }
         acomp.rotulo("");
         acomp.trecho(0.0, 1.0);
-        // As partes ocultas cuja impressão não bate com a leitura de hoje ficam à mostra: avisa.
+        // Confere partes ocultas, partes em quarentena e eventual sobreposição entre as duas listas.
         for (_, objeto) in s.projeto.malhas().iter() {
+            if !objeto.partes_ocultas.is_empty() && !objeto.partes_em_quarentena.is_empty() {
+                let em_quarentena: BTreeSet<_> =
+                    objeto.partes_em_quarentena.iter().copied().collect();
+                let sobrepostas = objeto
+                    .partes_ocultas
+                    .iter()
+                    .filter(|p| em_quarentena.contains(*p))
+                    .count();
+                if sobrepostas > 0 {
+                    avisos.push(AvisoAoAbrir::PartesOcultasEEmQuarentena {
+                        nome: objeto.nome.clone(),
+                        quantidade: sobrepostas,
+                    });
+                }
+            }
             let Some(cena) = s.importadas.get(&ChaveCena::do_objeto(objeto)) else {
                 continue;
             };
@@ -660,6 +745,13 @@ impl Sessao {
                 avisos.push(AvisoAoAbrir::PartesOcultasNaoConferem {
                     nome: objeto.nome.clone(),
                     quantidade: partes.que_nao_conferem.len(),
+                });
+            }
+            let quarentena = vista3d::partes_em_quarentena_validas(cena, objeto);
+            if !quarentena.que_nao_conferem.is_empty() {
+                avisos.push(AvisoAoAbrir::PartesEmQuarentenaNaoConferem {
+                    nome: objeto.nome.clone(),
+                    quantidade: quarentena.que_nao_conferem.len(),
                 });
             }
         }

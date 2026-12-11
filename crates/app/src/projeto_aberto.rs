@@ -379,8 +379,12 @@ impl ProjetoAberto {
             recuperacao,
             avisos,
         } = aberto;
-        let (mut sessao, avisos_do_editor) =
-            Sessao::de_arquivo_acompanhado(projeto, documento.recursos(), acomp)?;
+        let (mut sessao, avisos_do_editor) = Sessao::de_arquivo_com_laudos_acompanhado(
+            projeto,
+            documento.recursos(),
+            documento.laudos(),
+            acomp,
+        )?;
         if documento.alterado() {
             sessao.marcar_como_alterado();
         }
@@ -2591,6 +2595,12 @@ mod sondas {
                     partes_ocultas: vec![],
                     mm_por_unidade: None,
                     impressoes_das_partes: vec![],
+                    quarentena: None,
+                    partes_em_quarentena: Vec::new(),
+                    impressoes_das_partes_em_quarentena: Vec::new(),
+                    liberado_pela_pessoa: false,
+                    recurso_original: None,
+                    laudo: None,
                 });
                 Ok(())
             })
@@ -2835,6 +2845,12 @@ mod sondas {
                     partes_ocultas: vec![],
                     mm_por_unidade: None,
                     impressoes_das_partes: vec![],
+                    quarentena: None,
+                    partes_em_quarentena: Vec::new(),
+                    impressoes_das_partes_em_quarentena: Vec::new(),
+                    liberado_pela_pessoa: false,
+                    recurso_original: None,
+                    laudo: None,
                 });
                 Ok(())
             })

@@ -40,31 +40,68 @@ use crate::matematica::{Caixa3, Mat4, V3, cruz, dot, normalizar, subtrair, trans
 /// importação ([`ObjetoMalha::mm_por_unidade`]). O mesmo arquivo importado duas vezes com
 /// unidades diferentes dá duas cenas (as medições e a separação de corpos dependem da
 /// unidade, e as partes ocultas apontam para os índices de cada leitura).
+/// Qual versão do recurso de um [`ObjetoMalha`] foi lida na cena: a versão limpa (padrão,
+/// apontada por [`ObjetoMalha::recurso`]) ou o arquivo original preservado
+/// ([`ObjetoMalha::recurso_original`]).
+///
+/// Partes (`ParteDaMalha`) e sugestões de chapa são sempre calculadas sobre a versão [`Self::Limpo`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum VersaoDoRecurso {
+    /// A versão limpa (`ObjetoMalha::recurso`).
+    Limpo,
+    /// O arquivo original (`ObjetoMalha::recurso_original`), quando preservado.
+    Original,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct ChaveCena {
     /// O recurso (conteúdo do modelo) no projeto.
     pub recurso: Id<Recurso>,
     /// Bits do `f64` de `mm_por_unidade` (comparável e ordenável); `None` = a do arquivo.
     unidade: Option<u64>,
+    /// Qual versão do recurso foi lida (limpo ou original).
+    pub versao: VersaoDoRecurso,
 }
 
 impl ChaveCena {
-    /// A chave de um recurso lido com a unidade dada (`None` = a do arquivo).
+    /// A chave de um recurso (versão limpa) lido com a unidade dada (`None` = a do arquivo).
     pub fn nova(recurso: Id<Recurso>, mm_por_unidade: Option<f64>) -> Self {
+        Self::com_versao(recurso, mm_por_unidade, VersaoDoRecurso::Limpo)
+    }
+
+    /// A chave de um recurso lido com a unidade e a versão (limpo ou original) dadas.
+    pub fn com_versao(
+        recurso: Id<Recurso>,
+        mm_por_unidade: Option<f64>,
+        versao: VersaoDoRecurso,
+    ) -> Self {
         ChaveCena {
             recurso,
             unidade: mm_por_unidade.map(f64::to_bits),
+            versao,
         }
     }
 
-    /// A chave da cena de um objeto de malha.
+    /// A chave da cena da versão limpa de um objeto de malha.
     pub fn do_objeto(objeto: &ObjetoMalha) -> Self {
         Self::nova(objeto.recurso, objeto.mm_por_unidade)
+    }
+
+    /// A chave da cena da versão original de um objeto de malha, quando preservada.
+    pub fn do_original(objeto: &ObjetoMalha) -> Option<Self> {
+        objeto
+            .recurso_original
+            .map(|r| Self::com_versao(r, objeto.mm_por_unidade, VersaoDoRecurso::Original))
     }
 
     /// A unidade da chave (`None` = a do arquivo).
     pub fn mm_por_unidade(&self) -> Option<f64> {
         self.unidade.map(f64::from_bits)
+    }
+
+    /// Qual versão do recurso esta chave representa.
+    pub fn versao(&self) -> VersaoDoRecurso {
+        self.versao
     }
 }
 
@@ -1697,10 +1734,13 @@ impl CenaVista {
             };
             let recurso = objeto.recurso;
             let partes = partes_ocultas_validas(importada, objeto);
+            let em_quarentena = partes_em_quarentena_validas(importada, objeto);
+            let mut omitidas = partes.validas;
+            omitidas.extend(em_quarentena.isoladas);
             let malha = malha_da_decoracao(
                 importada,
                 &objeto.posicao,
-                &partes.validas,
+                &omitidas,
                 &mut |material, cor, com_uv| {
                     let textura = if com_uv {
                         material
@@ -2183,17 +2223,64 @@ pub struct PartesOcultas {
 }
 
 /// Separa as `partes_ocultas` do objeto pelas impressões gravadas, contra a cena lida hoje.
+///
+/// Se uma parte também estiver em `partes_em_quarentena`, prevalece a quarentena e ela não entra
+/// aqui.
 pub fn partes_ocultas_validas(importada: &CenaImportada, objeto: &ObjetoMalha) -> PartesOcultas {
     let impressoes: HashMap<ParteDaMalha, &ImpressaoDaParte> = objeto
         .impressoes_das_partes
         .iter()
         .map(|i| (i.parte, i))
         .collect();
+    let em_quarentena: HashSet<ParteDaMalha> =
+        objeto.partes_em_quarentena.iter().copied().collect();
     let mut partes = PartesOcultas::default();
     for p in &objeto.partes_ocultas {
+        if em_quarentena.contains(p) {
+            continue;
+        }
         match impressoes.get(p) {
             Some(i) if !impressao_confere(importada, i) => partes.que_nao_conferem.push(*p),
             _ => partes.validas.push(*p),
+        }
+    }
+    partes
+}
+
+/// As partes em quarentena de uma decoração conferidas contra a cena lida hoje.
+///
+/// Ao contrário das partes ocultas, aqui o seguro quando a impressão não confere é **manter a
+/// parte isolada** (`isoladas` inclui tanto as que conferem quanto as que não conferem) e avisar
+/// a pessoa (`que_nao_conferem`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PartesEmQuarentena {
+    /// Todas as partes que continuam isoladas na cena.
+    pub isoladas: Vec<ParteDaMalha>,
+    /// As partes cuja impressão gravada não confere com a leitura de hoje (continuam em
+    /// `isoladas`, mas geram aviso).
+    pub que_nao_conferem: Vec<ParteDaMalha>,
+}
+
+/// Confere as `partes_em_quarentena` do objeto contra a cena lida hoje.
+///
+/// Partes cuja impressão não confere **continuam isoladas** e também entram em
+/// `que_nao_conferem` para gerar aviso.
+pub fn partes_em_quarentena_validas(
+    importada: &CenaImportada,
+    objeto: &ObjetoMalha,
+) -> PartesEmQuarentena {
+    let impressoes: HashMap<ParteDaMalha, &ImpressaoDaParte> = objeto
+        .impressoes_das_partes_em_quarentena
+        .iter()
+        .map(|i| (i.parte, i))
+        .collect();
+    let mut partes = PartesEmQuarentena::default();
+    for p in &objeto.partes_em_quarentena {
+        partes.isoladas.push(*p);
+        if let Some(i) = impressoes.get(p)
+            && !impressao_confere(importada, i)
+        {
+            partes.que_nao_conferem.push(*p);
         }
     }
     partes
@@ -2568,6 +2655,12 @@ f 9 11 10\nf 9 12 11\nf 13 14 15\nf 13 15 16\nf 9 10 14\nf 9 14 13\nf 12 15 11\n
                     }],
                     mm_por_unidade: Some(25.4),
                     impressoes_das_partes: vec![],
+                    quarentena: None,
+                    partes_em_quarentena: Vec::new(),
+                    impressoes_das_partes_em_quarentena: Vec::new(),
+                    liberado_pela_pessoa: false,
+                    recurso_original: None,
+                    laudo: None,
                 });
                 Ok((malha, recurso))
             })
@@ -2630,6 +2723,12 @@ f 9 11 10\nf 9 12 11\nf 13 14 15\nf 13 15 16\nf 9 10 14\nf 9 14 13\nf 12 15 11\n
                     }],
                     mm_por_unidade: Some(10.0),
                     impressoes_das_partes: impressoes,
+                    quarentena: None,
+                    partes_em_quarentena: Vec::new(),
+                    impressoes_das_partes_em_quarentena: Vec::new(),
+                    liberado_pela_pessoa: false,
+                    recurso_original: None,
+                    laudo: None,
                 });
                 Ok(recurso)
             })
@@ -2716,6 +2815,12 @@ f 9 11 10\nf 9 12 11\nf 13 14 15\nf 13 15 16\nf 9 10 14\nf 9 14 13\nf 12 15 11\n
             partes_ocultas: vec![corpo(0), corpo(1)],
             mm_por_unidade: Some(10.0),
             impressoes_das_partes: impressoes,
+            quarentena: None,
+            partes_em_quarentena: Vec::new(),
+            impressoes_das_partes_em_quarentena: Vec::new(),
+            liberado_pela_pessoa: false,
+            recurso_original: None,
+            laudo: None,
         };
         let boa0 = impressao_da_parte(&cena, corpo(0)).unwrap();
         let adulterada1 = ImpressaoDaParte {
@@ -3066,6 +3171,12 @@ f 9 11 10\nf 9 12 11\nf 13 14 15\nf 13 15 16\nf 9 10 14\nf 9 14 13\nf 12 15 11\n
                         partes_ocultas: vec![],
                         mm_por_unidade: Some(10.0),
                         impressoes_das_partes: vec![],
+                        quarentena: None,
+                        partes_em_quarentena: Vec::new(),
+                        impressoes_das_partes_em_quarentena: Vec::new(),
+                        liberado_pela_pessoa: false,
+                        recurso_original: None,
+                        laudo: None,
                     });
                 }
                 Ok(recurso)
@@ -4209,6 +4320,12 @@ mod testes_texturas_de_decoracao {
                             partes_ocultas: vec![],
                             mm_por_unidade: None,
                             impressoes_das_partes: vec![],
+                            quarentena: None,
+                            partes_em_quarentena: Vec::new(),
+                            impressoes_das_partes_em_quarentena: Vec::new(),
+                            liberado_pela_pessoa: false,
+                            recurso_original: None,
+                            laudo: None,
                         })
                     })
                     .collect();

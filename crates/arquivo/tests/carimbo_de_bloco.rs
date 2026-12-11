@@ -109,6 +109,7 @@ fn pacote(p: &Projeto) -> Pacote {
         miniatura: None,
         recursos,
         recursos_corrompidos: Vec::new(),
+        laudos: std::collections::BTreeMap::new(),
     }
 }
 

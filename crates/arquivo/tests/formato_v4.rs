@@ -51,6 +51,7 @@ fn esperado() -> Pacote {
         miniatura: Some(MINIATURA.to_vec()),
         recursos,
         recursos_corrompidos: Vec::new(),
+        laudos: std::collections::BTreeMap::new(),
     }
 }
 
@@ -471,10 +472,10 @@ fn abrir_arquivo_de_versao_anterior_avisa_da_primeira_gravacao() {
     let relogio = RelogioFalso::novo();
     let caminho = pasta.caminho("obra.axarq");
     assert_eq!(
-        VERSAO_FORMATO, 16,
+        VERSAO_FORMATO, 17,
         "atualizar o exemplo da versão atual abaixo"
     );
-    fs::copy(dados("exemplo-v16.axarq"), &caminho).unwrap();
+    fs::copy(dados("exemplo-v17.axarq"), &caminho).unwrap();
     let mut cfg = configuracao(&relogio);
     cfg.conteiner = std::sync::Arc::new(ConteinerZip);
     let a = aberto(Documento::abrir(&caminho, cfg).unwrap());

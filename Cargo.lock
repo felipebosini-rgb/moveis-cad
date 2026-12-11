@@ -1451,6 +1451,7 @@ dependencies = [
  "chapas",
  "ifc",
  "importador",
+ "inspecao",
  "leitor_ifc",
  "leitor_skp",
  "modelo",

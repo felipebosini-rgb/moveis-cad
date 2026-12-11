@@ -38,7 +38,10 @@ use crate::geometria::{
     COORDENADA_MAXIMA, DefeitoPoligono, PontoPlanta, Transformacao, poligono_simples,
 };
 use crate::id::Id;
-use crate::malha::{MAX_PARTES_OCULTAS, MM_POR_UNIDADE_MAXIMO, MM_POR_UNIDADE_MINIMO, ObjetoMalha};
+use crate::malha::{
+    ChaveDoLaudo, MAX_CODIGOS_QUARENTENA, MAX_PARTES_OCULTAS, MM_POR_UNIDADE_MAXIMO,
+    MM_POR_UNIDADE_MINIMO, ObjetoMalha, Quarentena,
+};
 use crate::medida::Medida;
 use crate::movel::Movel;
 use crate::objeto::{IdQualquer, Objeto};
@@ -655,6 +658,148 @@ fn partes_ocultas(o: IdQualquer, m: &ObjetoMalha) -> R {
                 campo: "impressoes_das_partes".to_owned(),
             });
         }
+    }
+    Ok(())
+}
+
+/// Valida os campos de quarentena e laudo de um objeto de malha.
+fn quarentena_e_laudo(o: IdQualquer, m: &ObjetoMalha) -> R {
+    if let Some(q) = &m.quarentena {
+        validar_quarentena(o, q)?;
+    }
+    if m.partes_em_quarentena.len() > MAX_PARTES_OCULTAS {
+        return Err(Erro::ListaGrandeDemais {
+            objeto: o,
+            campo: "partes_em_quarentena".to_owned(),
+            maximo: MAX_PARTES_OCULTAS,
+        });
+    }
+    for par in m.partes_em_quarentena.windows(2) {
+        match par[0].cmp(&par[1]) {
+            std::cmp::Ordering::Less => {}
+            std::cmp::Ordering::Equal => {
+                return Err(Erro::ElementoRepetido {
+                    objeto: o,
+                    campo: "partes_em_quarentena".to_owned(),
+                });
+            }
+            std::cmp::Ordering::Greater => {
+                return Err(Erro::ListaForaDeOrdem {
+                    objeto: o,
+                    campo: "partes_em_quarentena".to_owned(),
+                });
+            }
+        }
+    }
+    if m.impressoes_das_partes_em_quarentena.len() > MAX_PARTES_OCULTAS {
+        return Err(Erro::ListaGrandeDemais {
+            objeto: o,
+            campo: "impressoes_das_partes_em_quarentena".to_owned(),
+            maximo: MAX_PARTES_OCULTAS,
+        });
+    }
+    for par in m.impressoes_das_partes_em_quarentena.windows(2) {
+        match par[0].parte.cmp(&par[1].parte) {
+            std::cmp::Ordering::Less => {}
+            std::cmp::Ordering::Equal => {
+                return Err(Erro::ElementoRepetido {
+                    objeto: o,
+                    campo: "impressoes_das_partes_em_quarentena".to_owned(),
+                });
+            }
+            std::cmp::Ordering::Greater => {
+                return Err(Erro::ListaForaDeOrdem {
+                    objeto: o,
+                    campo: "impressoes_das_partes_em_quarentena".to_owned(),
+                });
+            }
+        }
+    }
+    if let Some(chave) = &m.laudo {
+        validar_chave_do_laudo(o, chave)?;
+    }
+    Ok(())
+}
+
+fn validar_quarentena(o: IdQualquer, q: &Quarentena) -> R {
+    if q.codigos.is_empty() {
+        return Err(Erro::TabelaVazia {
+            objeto: o,
+            campo: "quarentena.codigos".to_owned(),
+        });
+    }
+    if q.codigos.len() > MAX_CODIGOS_QUARENTENA {
+        return Err(Erro::ListaGrandeDemais {
+            objeto: o,
+            campo: "quarentena.codigos".to_owned(),
+            maximo: MAX_CODIGOS_QUARENTENA,
+        });
+    }
+    for (i, c) in q.codigos.iter().enumerate() {
+        let valido =
+            c.len() >= 2 && c.starts_with('B') && c.bytes().all(|b| b.is_ascii_alphanumeric());
+        if !valido {
+            return Err(Erro::TextoInvalido {
+                objeto: o,
+                campo: format!("quarentena.codigos[{i}]"),
+                motivo: "código de quarentena deve começar com B e ter apenas letras e algarismos ASCII",
+            });
+        }
+    }
+    for par in q.codigos.windows(2) {
+        match par[0].cmp(&par[1]) {
+            std::cmp::Ordering::Less => {}
+            std::cmp::Ordering::Equal => {
+                return Err(Erro::ElementoRepetido {
+                    objeto: o,
+                    campo: "quarentena.codigos".to_owned(),
+                });
+            }
+            std::cmp::Ordering::Greater => {
+                return Err(Erro::ListaForaDeOrdem {
+                    objeto: o,
+                    campo: "quarentena.codigos".to_owned(),
+                });
+            }
+        }
+    }
+    Ok(())
+}
+
+fn validar_chave_do_laudo(o: IdQualquer, chave: &ChaveDoLaudo) -> R {
+    let hash_bom = chave.hash_recurso.len() == 64
+        && chave
+            .hash_recurso
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
+    if !hash_bom {
+        return Err(Erro::TextoInvalido {
+            objeto: o,
+            campo: "laudo.hash_recurso".to_owned(),
+            motivo: "o hash do laudo precisa ter 64 caracteres hexadecimais minúsculos",
+        });
+    }
+    if !chave.mm_por_unidade.is_finite() {
+        return Err(Erro::NumeroInvalido {
+            objeto: o,
+            campo: "laudo.mm_por_unidade".to_owned(),
+        });
+    }
+    if !(MM_POR_UNIDADE_MINIMO..=MM_POR_UNIDADE_MAXIMO).contains(&chave.mm_por_unidade) {
+        return Err(Erro::ForaDaFaixa {
+            objeto: o,
+            campo: "laudo.mm_por_unidade".to_owned(),
+            minimo: MM_POR_UNIDADE_MINIMO,
+            maximo: MM_POR_UNIDADE_MAXIMO,
+        });
+    }
+    if chave.versao_regras == 0 {
+        return Err(Erro::ForaDaFaixa {
+            objeto: o,
+            campo: "laudo.versao_regras".to_owned(),
+            minimo: 1.0,
+            maximo: u32::MAX as f64,
+        });
     }
     Ok(())
 }
@@ -1971,6 +2116,12 @@ impl Validador<'_> {
             let o = IdQualquer::de(id);
             referencia(d, o, "ambiente", m.ambiente)?;
             referencia(d, o, "recurso", m.recurso)?;
+            if let Some(orig) = m.recurso_original {
+                referencia(d, o, "recurso_original", orig)?;
+                if orig == m.recurso {
+                    return Err(Erro::RecursoOriginalIgualAoRecurso { objeto: o });
+                }
+            }
             transformacao(o, "posicao", &m.posicao)?;
             if let Some(u) = m.mm_por_unidade {
                 if !u.is_finite() {
@@ -1989,6 +2140,7 @@ impl Validador<'_> {
                 }
             }
             partes_ocultas(o, m)?;
+            quarentena_e_laudo(o, m)?;
             if let Some(dicas) = &m.dicas {
                 obra(o, "dicas.comprimento", dicas.comprimento)?;
                 obra(o, "dicas.largura", dicas.largura)?;

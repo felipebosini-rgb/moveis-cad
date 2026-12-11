@@ -12,6 +12,7 @@ modelo.workspace = true
 acervo = { path = "../acervo" }
 chapas.workspace = true
 importador.workspace = true
+inspecao.workspace = true
 # Leitor de IFC (somente leitura, etapa 0): a conversão para o modelo e a reimportação.
 leitor_ifc.workspace = true
 catalogo.workspace = true

@@ -119,7 +119,12 @@ fn remover_recursos_sem_uso(
             .materiais()
             .iter()
             .flat_map(|(_, m)| recursos_de_imagem(m))
-            .chain(projeto.malhas().iter().map(|(_, m)| m.recurso))
+            .chain(
+                projeto
+                    .malhas()
+                    .iter()
+                    .flat_map(|(_, m)| std::iter::once(m.recurso).chain(m.recurso_original)),
+            )
             .collect()
     };
     for recurso in candidatos {

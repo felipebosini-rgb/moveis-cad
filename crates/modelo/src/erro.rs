@@ -184,6 +184,10 @@ pub enum Erro {
     },
     /// Lista com um elemento repetido (um índice que aparece duas vezes, por exemplo).
     ElementoRepetido { objeto: IdQualquer, campo: String },
+    /// Lista que precisa estar ordenada (por exemplo `partes_em_quarentena` ou `quarentena.codigos`).
+    ListaForaDeOrdem { objeto: IdQualquer, campo: String },
+    /// `recurso_original` de um objeto de malha aponta para o mesmo recurso que `recurso`.
+    RecursoOriginalIgualAoRecurso { objeto: IdQualquer },
     /// Matriz de rotação que não é rotação (não ortonormal ou com determinante diferente de
     /// +1, além de [`TOLERANCIA_ROTACAO`](crate::TOLERANCIA_ROTACAO)).
     RotacaoInvalida { objeto: IdQualquer, campo: String },
@@ -449,6 +453,7 @@ impl Erro {
             | Erro::LarguraDoTrilhoPequena { campo, .. }
             | Erro::ListaGrandeDemais { campo, .. }
             | Erro::ElementoRepetido { campo, .. }
+            | Erro::ListaForaDeOrdem { campo, .. }
             | Erro::TextoInvalido { campo, .. }
             | Erro::RecursoNaoEImagem { campo, .. }
             | Erro::RotacaoInvalida { campo, .. }
@@ -681,6 +686,13 @@ impl fmt::Display for Erro {
             Erro::ElementoRepetido { objeto, campo } => {
                 write!(f, "{objeto}: a lista {campo} tem um elemento repetido")
             }
+            Erro::ListaForaDeOrdem { objeto, campo } => {
+                write!(f, "{objeto}: a lista {campo} precisa estar ordenada")
+            }
+            Erro::RecursoOriginalIgualAoRecurso { objeto } => write!(
+                f,
+                "{objeto}: o recurso_original não pode ser igual ao recurso"
+            ),
             Erro::TextoInvalido {
                 objeto,
                 campo,

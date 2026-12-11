@@ -205,7 +205,7 @@ pub fn escrever_glb(cena: &Cena) -> Result<Vec<u8>, ErroEscritaGlb> {
     let mut materials: Vec<MaterialGlb> = Vec::with_capacity(materiais_usados.len());
     for &mat_idx in &materiais_usados {
         let mat = &cena.materiais[mat_idx];
-        materials.push(construir_material_glb(mat, &mapa_textura));
+        materials.push(construir_material_glb(mat, &cena.texturas, &mapa_textura));
     }
 
     // 5d. Nós visíveis na mesma ordem
@@ -251,6 +251,7 @@ pub fn escrever_glb(cena: &Cena) -> Result<Vec<u8>, ErroEscritaGlb> {
         asset: AssetGlb {
             version: "2.0",
             generator: gerador,
+            extras: construir_extras_cena(cena),
         },
         scene: 0,
         scenes: vec![SceneGlb { nodes: raizes_glb }],
@@ -262,7 +263,6 @@ pub fn escrever_glb(cena: &Cena) -> Result<Vec<u8>, ErroEscritaGlb> {
         accessors,
         buffer_views,
         buffers,
-        extras: cena.extras.as_ref().map(canonizar_valor),
     };
 
     let mut json_bytes =
@@ -551,7 +551,50 @@ fn construir_malha_glb(
     }
 }
 
-fn construir_material_glb(mat: &Material, mapa_textura: &BTreeMap<usize, usize>) -> MaterialGlb {
+fn construir_extras_cena(cena: &Cena) -> Option<Value> {
+    let eixo_txt = match cena.eixo_para_cima {
+        crate::cena::Eixo::Y => None,
+        crate::cena::Eixo::Z => Some("z"),
+        crate::cena::Eixo::X => Some("x"),
+    };
+    let Some(eixo) = eixo_txt else {
+        return cena.extras.as_ref().map(canonizar_valor);
+    };
+    let mut extras_map: BTreeMap<String, Value> = match &cena.extras {
+        Some(Value::Object(obj)) => obj
+            .iter()
+            .map(|(k, v)| (k.clone(), canonizar_valor(v)))
+            .collect(),
+        _ => BTreeMap::new(),
+    };
+    let mut axiordos: BTreeMap<String, Value> = match extras_map.get("axiordos") {
+        Some(Value::Object(obj)) => obj
+            .iter()
+            .map(|(k, v)| (k.clone(), canonizar_valor(v)))
+            .collect(),
+        _ => BTreeMap::new(),
+    };
+    axiordos.insert(
+        "eixo_para_cima".to_string(),
+        Value::String(eixo.to_string()),
+    );
+    let mut ax_obj = Map::new();
+    for (k, v) in axiordos {
+        ax_obj.insert(k, v);
+    }
+    extras_map.insert("axiordos".to_string(), Value::Object(ax_obj));
+    let mut obj_final = Map::new();
+    for (k, v) in extras_map {
+        obj_final.insert(k, v);
+    }
+    Some(Value::Object(obj_final))
+}
+
+fn construir_material_glb(
+    mat: &Material,
+    texturas: &[crate::cena::Textura],
+    mapa_textura: &BTreeMap<usize, usize>,
+) -> MaterialGlb {
     let opacidade = if mat.opacidade.is_finite() {
         normalizar_f64(mat.opacidade.clamp(0.0, 1.0))
     } else {
@@ -609,6 +652,15 @@ fn construir_material_glb(mat: &Material, mapa_textura: &BTreeMap<usize, usize>)
     axiordos.insert("cor_base".to_string(), serde_json::json!(cor_srgb));
     axiordos.insert("opacidade".to_string(), serde_json::json!(opacidade));
     axiordos.insert("vidro".to_string(), serde_json::json!(mat.vidro));
+    if base_color_texture.is_none()
+        && let Some(idx_tex) = mat.textura_cor_base
+    {
+        let nome_tex = texturas
+            .get(idx_tex)
+            .and_then(|t| t.nome.clone())
+            .unwrap_or_default();
+        axiordos.insert("textura_ausente".to_string(), Value::String(nome_tex));
+    }
     extras_map.insert("axiordos".to_string(), Value::Object(axiordos));
 
     let mut obj_final = Map::new();
@@ -668,14 +720,14 @@ struct RaizGlb {
     buffer_views: Vec<BufferViewGlb>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     buffers: Vec<BufferGlb>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    extras: Option<Value>,
 }
 
 #[derive(Serialize)]
 struct AssetGlb {
     generator: String,
     version: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    extras: Option<Value>,
 }
 
 #[derive(Serialize)]

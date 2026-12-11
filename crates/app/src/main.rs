@@ -77,7 +77,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use crate::importacao_ui::{Pedido, TelaDeImportacao};
+use crate::importacao_ui::{AchadoTela, Pedido, TelaArquivoNaoAbre, TelaDeImportacao};
 use crate::projeto_aberto::ProjetoAberto;
 use crate::teclado::{AtalhoDeArquivo, Destino, EstadoDoCampo, Foco, foco_da_aba, rotear};
 use editor::bandejas::{self, TipoSelecao};
@@ -144,6 +144,8 @@ struct Estado {
     trava_perdida_pendente: Option<Option<String>>,
     /// A tela de importação aberta (o modelo já lido e medido; o projeto ainda não mudou).
     importacao: Option<TelaDeImportacao>,
+    /// Tela dedicada B18 quando um arquivo escolhido para importar não abriu.
+    arquivo_nao_abre: Option<TelaArquivoNaoAbre>,
     /// A importação de IFC (leitura em segundo plano e a tela de níveis e diferenças).
     ifc: ifc_ui::EstadoIfc,
     /// O segundo `Renderizador`, o da prévia 3D da tela de importação.
@@ -450,6 +452,12 @@ fn sincronizar(app: &Janela, e: &mut Estado) {
         info.dica.into()
     } else {
         mensagem.into()
+    });
+    let pendentes = s.laudos_pendentes().len();
+    app.set_laudos_pendentes_texto(match pendentes {
+        0 => "".into(),
+        1 => "1 bloco com problemas encontrados".into(),
+        n => format!("{n} blocos com problemas encontrados").into(),
     });
     app.set_medida_rotulo(info.medida.into());
     app.set_paralela(s.camera().projecao == TipoProjecao::Paralela);
@@ -820,11 +828,25 @@ fn mesma_lista(modelo: &ModelRc<SharedString>, textos: &[SharedString]) -> bool 
 fn espelhar_importacao(app: &Janela, e: &mut Estado, erro: &str) {
     let ui = app.global::<ImportacaoUi>();
     e.previa_suja = true;
+    match e.arquivo_nao_abre.as_ref() {
+        Some(b18) => {
+            ui.set_b18_visivel(true);
+            ui.set_b18_nome_arquivo(b18.nome_arquivo.as_str().into());
+            ui.set_b18_o_que_e(b18.o_que_e.as_str().into());
+            ui.set_b18_o_que_acontece(b18.o_que_acontece.as_str().into());
+            ui.set_b18_o_que_fazer(b18.o_que_fazer.as_str().into());
+        }
+        None => {
+            ui.set_b18_visivel(false);
+        }
+    }
     let Some(tela) = e.importacao.as_ref() else {
         ui.set_aberta(false);
         ui.set_previa_textura(slint::Image::default());
         ui.set_linhas(ModelRc::default());
         ui.set_avisos(ModelRc::default());
+        ui.set_saude_achados(ModelRc::default());
+        ui.set_saude_detalhes(ModelRc::default());
         e.linhas_importacao = None;
         return;
     };
@@ -913,6 +935,40 @@ fn espelhar_importacao(app: &Janela, e: &mut Estado, erro: &str) {
     ui.set_pode_marcar_material(lotes.marcar_material);
     ui.set_pode_marcar_grupo(lotes.marcar_grupo);
     ui.set_pode_desmarcar_grupo(lotes.desmarcar_grupo);
+
+    let saude = tela.saude();
+    let converter = |a: AchadoTela| AchadoSaudeUi {
+        codigo: a.codigo.into(),
+        gravidade: a.gravidade.into(),
+        corrigido_automaticamente: a.corrigido_automaticamente,
+        pede_confirmacao: a.pede_confirmacao,
+        indice_decisao: a.indice_decisao,
+        resposta_decisao: a.resposta_decisao,
+        o_que_e: a.o_que_e.into(),
+        o_que_acontece: a.o_que_acontece.into(),
+        o_que_fazer: a.o_que_fazer.into(),
+        rotulo_aplicar: a.rotulo_aplicar.into(),
+        rotulo_manter: a.rotulo_manter.into(),
+        aplicar_desabilitado: a.aplicar_desabilitado,
+        dica_aplicar: a.dica_aplicar.into(),
+    };
+    ui.set_saude_nivel(saude.nivel.into());
+    ui.set_saude_frase(saude.frase_topo.into());
+    ui.set_saude_aviso_exame(saude.aviso_exame.into());
+    ui.set_saude_pode_confirmar(saude.pode_confirmar);
+    ui.set_saude_decisoes_pendentes(saude.decisoes_pendentes as i32);
+    let principais: Vec<AchadoSaudeUi> = saude
+        .achados_principais
+        .into_iter()
+        .map(converter)
+        .collect();
+    let detalhes: Vec<AchadoSaudeUi> = saude
+        .achados_informacao
+        .into_iter()
+        .map(converter)
+        .collect();
+    ui.set_saude_achados(ModelRc::new(VecModel::from(principais)));
+    ui.set_saude_detalhes(ModelRc::new(VecModel::from(detalhes)));
 }
 
 /// Desenha a prévia 3D da tela de importação (o segundo `Renderizador`), se ela está aberta e
@@ -1076,6 +1132,21 @@ fn ligar_importacao(app: &Janela, estado: &Compartilhado) {
             });
         });
     });
+    ligar_imp!(on_responder_decisao, |app, e, indice, aplicar| {
+        let mut erro = String::new();
+        if let Some(t) = e.importacao.as_mut()
+            && let Err(falha) = t.responder_decisao(indice.max(0) as usize, aplicar)
+        {
+            erro = falha.to_string();
+        }
+        espelhar_importacao(&app, e, &erro);
+        app.window().request_redraw();
+    });
+    ligar_imp!(on_fechar_b18, |app, e| {
+        e.arquivo_nao_abre = None;
+        espelhar_importacao(&app, e, "");
+        app.window().request_redraw();
+    });
     ligar_imp!(on_cancelar, |app, e| {
         cancelar_importacao(&app, e);
     });
@@ -1173,6 +1244,7 @@ fn main() {
         renovada_em: Instant::now(),
         trava_perdida_pendente: None,
         importacao: None,
+        arquivo_nao_abre: None,
         ifc: ifc_ui::EstadoIfc::default(),
         render_previa: None,
         versao_da_previa: 0,

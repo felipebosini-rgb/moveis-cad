@@ -74,8 +74,9 @@ pub use gaveteiro::{
     MedidasDaGaveta, PainelDoGaveteiro, QualSobrescrita, ResultadoDoGaveteiro,
 };
 pub use importacao::{
-    ComoEntra, IdentidadeDaParte, Importacao, LimitesDeEspessura, LinhaDaArvore, PreviaDoModelo,
-    ResultadoDaImportacao, Sugestao, UNIDADES,
+    AVISO_FALHA_EXAME, ComoEntra, DecisaoObrigatoria, EstadoDeSaude, IdentidadeDaParte, Importacao,
+    LimitesDeEspessura, LinhaDaArvore, PreviaDoModelo, RespostaDeDecisao, ResultadoDaImportacao,
+    Sugestao, UNIDADES,
 };
 pub use leitor_ifc::{Comparacao, Conversao, ResumoAplicacao, TipoObjeto};
 pub use medida::{ErroMedida, ler_medida, ler_posicao};

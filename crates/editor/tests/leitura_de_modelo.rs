@@ -136,7 +136,7 @@ fn skp_como_decoracao_sobrevive_a_salvar_e_abrir() {
         s.projeto()
             .recursos()
             .iter()
-            .any(|(_, r)| r.extensao == "skp" && r.nome_original == "caixa.skp"),
+            .any(|(_, r)| r.extensao == "glb" && r.nome_original == "caixa.skp"),
         "o recurso gravado tem a extensão skp"
     );
 
@@ -226,11 +226,18 @@ fn reabrir_olhando(
 #[test]
 fn reabrir_espera_a_vaga_do_leitor_e_traz_a_decoracao() {
     let _vez = na_vez_do_skp();
+    let skp = skp_pequeno();
     let mut s = Sessao::nova();
-    s.importar_decoracao(&skp_pequeno(), "caixa.skp", &SemRecursos)
+    s.importar_decoracao(&skp, "caixa.skp", &SemRecursos)
         .expect("importar o .skp como decoração");
-    let projeto = s.projeto().clone();
-    let recursos = recursos_do_arquivo(&s);
+    // Simula projeto legado com recurso bruto `.skp` (antes da versão limpa GLB).
+    let (_, rec) = s.projeto().recursos().iter().next().unwrap();
+    let hash_glb = rec.hash.clone();
+    let mut json = serde_json::to_string(s.projeto()).unwrap();
+    json = json.replace(r#""extensao":"glb""#, r#""extensao":"skp""#);
+    let projeto: modelo::Projeto = serde_json::from_str(&json).unwrap();
+    let mut recursos = BTreeMap::new();
+    recursos.insert(format!("{hash_glb}.skp"), skp);
     // A leitura anterior ainda segura a vaga (um cancelamento que não terminou).
     let ocupado = ocupar_a_vaga(Duration::from_millis(300));
 
@@ -258,11 +265,18 @@ fn reabrir_espera_a_vaga_do_leitor_e_traz_a_decoracao() {
 #[test]
 fn cancelar_na_espera_da_vaga_sai_sem_ler_nem_montar() {
     let _vez = na_vez_do_skp();
+    let skp = skp_pequeno();
     let mut s = Sessao::nova();
-    s.importar_decoracao(&skp_pequeno(), "caixa.skp", &SemRecursos)
+    s.importar_decoracao(&skp, "caixa.skp", &SemRecursos)
         .expect("importar o .skp como decoração");
-    let projeto = s.projeto().clone();
-    let recursos = recursos_do_arquivo(&s);
+    // Simula projeto legado com recurso bruto `.skp` (antes da versão limpa GLB).
+    let (_, rec) = s.projeto().recursos().iter().next().unwrap();
+    let hash_glb = rec.hash.clone();
+    let mut json = serde_json::to_string(s.projeto()).unwrap();
+    json = json.replace(r#""extensao":"glb""#, r#""extensao":"skp""#);
+    let projeto: modelo::Projeto = serde_json::from_str(&json).unwrap();
+    let mut recursos = BTreeMap::new();
+    recursos.insert(format!("{hash_glb}.skp"), skp);
     let ocupado = ocupar_a_vaga(Duration::from_millis(1500));
 
     let acomp = Acompanhamento::default();

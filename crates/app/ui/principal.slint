@@ -10,7 +10,7 @@ import {
 } from "estilo.slint";
 import { Exportacao, TelaExportacao } from "exportacao.slint";
 export { Exportacao, LinhaExportacao, EdicaoPerfil } from "exportacao.slint";
-import { TelaImportacao, ImportacaoUi, LinhaImpUi } from "importacao.slint";
+import { TelaImportacao, TelaArquivoNaoAbre, ImportacaoUi, LinhaImpUi, AchadoSaudeUi, AchadoSaudeUi } from "importacao.slint";
 import { TelaIfc, IfcUi, NivelIfcUi } from "ifc.slint";
 import { TelaCatalogo, CatalogoUi, LinhaCatUi } from "catalogo.slint";
 import { TelaInserir, InserirUi, CampoInserirUi } from "inserir.slint";
@@ -148,6 +148,8 @@ export component Janela inherits Window {
     in property <string> ferramenta-id: "selecionar";
     in property <string> ferramenta-nome;
     in property <string> ferramenta-dica;
+    // Aviso discreto na barra de status quando há laudos pendentes (Q5).
+    in property <string> laudos-pendentes-texto;
     in property <string> medida-rotulo: "Medidas";
     in property <bool> paralela;
     in property <int> aba-ativa;
@@ -2105,6 +2107,23 @@ export component Janela inherits Window {
                     overflow: elide;
                     horizontal-stretch: 1;
                 }
+                if root.laudos-pendentes-texto != "": Rectangle {
+                    height: 24px;
+                    border-radius: 4px;
+                    border-width: 1px;
+                    border-color: Paleta.ambar-borda;
+                    background: Paleta.ambar-fundo;
+                    preferred-width: aviso-laudos.preferred-width + 16px;
+                    aviso-laudos := Text {
+                        text: root.laudos-pendentes-texto;
+                        font-family: Paleta.sans;
+                        font-size: 12px;
+                        font-weight: 600;
+                        color: Paleta.ambar-texto;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                }
                 Text {
                     text: root.medida-rotulo;
                     font-size: 13px;
@@ -2173,6 +2192,7 @@ export component Janela inherits Window {
     // POR CIMA da tela de importação, senão ficam abertos e invisíveis atrás dela. Há um teste
     // que fixa esta ordem (`contratos_da_interface_no_slint`, em importacao_ui.rs).
     if ImportacaoUi.aberta: TelaImportacao { }
+    if ImportacaoUi.b18-visivel: TelaArquivoNaoAbre { }
     if IfcUi.aberta: TelaIfc { }
     if CatalogoUi.aberta: TelaCatalogo { }
     if InserirUi.aberta: TelaInserir { }

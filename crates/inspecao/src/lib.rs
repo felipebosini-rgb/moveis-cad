@@ -18,7 +18,7 @@ use modelo::ParteDaMalha;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-pub use correcao::{CorrecaoFeita, codigo_muda_o_visual, corrigir};
+pub use correcao::{CorrecaoFeita, codigo_muda_o_visual, corrigir, remover_pontos_perdidos_b17};
 pub use textos::{TextosDoAchado, textos};
 
 /// Número máximo de achados individuais por laudo; o excedente vira achado agregado por código.

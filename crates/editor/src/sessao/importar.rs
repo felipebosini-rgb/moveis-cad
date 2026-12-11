@@ -1,21 +1,22 @@
-//! A importação de modelos 3D na sessão: preparar (ler e sugerir, sem mudar o projeto) e
-//! confirmar (uma transação desfazível). Os tipos da tela estão em [`crate::importacao`].
+//! A importação de modelos 3D na sessão: preparar (ler, examinar, corrigir, gerar versão limpa e
+//! sugerir, sem mudar o projeto) e confirmar (uma transação desfazível). Os tipos da tela estão
+//! em [`crate::importacao`].
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 
 use importador::recursos::{ErroRecurso, Recursos, SemRecursos};
-use importador::{Acompanhamento, ErroImportacao, Formato};
+use importador::{Acompanhamento, Cena, ErroImportacao, Formato};
 use modelo::{
-    Ambiente, Chapa, Fitas, Id, Medida, Movel, ObjetoMalha, Origem, PadraoConstrutivo, Papel,
-    ParteDaMalha, PontoPlanta, Recurso, Transformacao,
+    Ambiente, Chapa, ChaveDoLaudo, Fitas, Id, Medida, Movel, ObjetoMalha, Origem,
+    PadraoConstrutivo, Papel, ParteDaMalha, PontoPlanta, Quarentena, Recurso, Transformacao,
 };
 use vista3d::ChaveCena;
 
 use super::{ArquivosDoRecurso, ErroImportar, Sessao, extensao_do_formato};
 use crate::importacao::{
     ComoEntra, Importacao, LimitesDeEspessura, PedidoDeMaterial, ResultadoDaImportacao,
-    materiais_provisorios, opcoes_de_leitura,
+    SaidaDoExame, examinar_e_limpar_com, materiais_provisorios, opcoes_de_leitura,
 };
 use crate::leitura_de_modelo;
 use crate::recurso_arquivo::hash_sha256;
@@ -23,6 +24,17 @@ use crate::selecao::Item;
 
 /// Folga entre a obra existente e uma decoração importada, em mm.
 const FOLGA_DA_IMPORTACAO: f64 = 500.0;
+
+/// Entrada de cache para reaproveitar a versão limpa e o laudo quando o mesmo arquivo
+/// (mesmo SHA-256) é reimportado na sessão ou no projeto.
+#[derive(Clone, Debug)]
+pub(crate) struct CacheDeReimportacao {
+    pub formato: Formato,
+    pub unidade_informada_original: bool,
+    pub mm_por_unidade_original: f64,
+    pub externos: BTreeMap<String, Vec<u8>>,
+    pub saida: SaidaDoExame,
+}
 
 /// Adaptador de [`Recursos`] que registra o nome e os bytes de cada arquivo externo que o
 /// importador consegue ler.
@@ -41,17 +53,24 @@ impl Recursos for Registrador<'_> {
     }
 }
 
-/// O pedido de uma importação, sem a sessão: é `Send`, então a leitura e a medição podem rodar
-/// numa thread de trabalho. Vem de [`Sessao::pedido_de_importacao`].
+/// O pedido de uma importação, sem a sessão: é `Send`, então a leitura, o exame, a correção e a
+/// versão limpa podem rodar numa thread de trabalho. Vem de [`Sessao::pedido_de_importacao`].
 pub struct PedidoDeImportacao {
     limites: LimitesDeEspessura,
+    cache_reimportacao: BTreeMap<String, CacheDeReimportacao>,
 }
 
 impl PedidoDeImportacao {
-    /// Lê e mede o modelo de `bytes`, como [`Sessao::preparar_importacao`], mas sem a sessão.
-    /// `nome_arquivo` dá o formato (pela extensão, ou pelo conteúdo) e o nome da decoração;
-    /// `recursos` dá os arquivos externos; `acomp` mostra o progresso e cancela a leitura
-    /// (cancelada, dá [`ErroImportacao::Cancelado`]).
+    /// Lê, examina, corrige, gera a versão limpa `.glb` e mede o modelo de `bytes`, como
+    /// [`Sessao::preparar_importacao`], mas sem a sessão.
+    ///
+    /// Progresso na mesma barra:
+    /// - leitura: 0% a 70%;
+    /// - exame (`inspecao::inspecionar_acompanhado`): 70% a 85%;
+    /// - correção, versão limpa e releitura: 85% a 100%.
+    ///
+    /// Cancelar pelo `acomp` interrompe em qualquer fase com [`ErroImportacao::Cancelado`].
+    /// Se o arquivo já foi importado antes (mesmo SHA-256), reaproveita a versão limpa e o laudo.
     pub fn preparar(
         self,
         bytes: &[u8],
@@ -59,7 +78,86 @@ impl PedidoDeImportacao {
         recursos: &dyn Recursos,
         acomp: &Acompanhamento,
     ) -> Result<Importacao, ErroImportar> {
+        self.preparar_com_examinador(
+            bytes,
+            nome_arquivo,
+            recursos,
+            acomp,
+            inspecao::inspecionar_acompanhado,
+        )
+    }
+
+    /// Variante de [`PedidoDeImportacao::preparar`] que recebe o examinador (usada em testes para
+    /// simular pânico no exame e validar a quarentena de segurança `B00`).
+    pub fn preparar_com_examinador<F>(
+        self,
+        bytes: &[u8],
+        nome_arquivo: &str,
+        recursos: &dyn Recursos,
+        acomp: &Acompanhamento,
+        examinador: F,
+    ) -> Result<Importacao, ErroImportar>
+    where
+        F: FnOnce(
+            &Cena,
+            &[importador::Ocorrencia],
+            &inspecao::RegrasDeInspecao,
+            &Acompanhamento,
+        ) -> inspecao::Laudo,
+    {
+        if acomp.cancelado() {
+            return Err(ErroImportar::Arquivo(ErroImportacao::Cancelado));
+        }
+
         let caminho = std::path::Path::new(nome_arquivo);
+        let nome_base = caminho.file_name().map_or_else(
+            || nome_arquivo.to_string(),
+            |n| n.to_string_lossy().into_owned(),
+        );
+        let nome = caminho
+            .file_stem()
+            .and_then(|n| n.to_str())
+            .filter(|n| !n.is_empty())
+            .unwrap_or("Decoração")
+            .to_string();
+
+        let hash_original = hash_sha256(bytes);
+
+        // Reimportação do mesmo arquivo (mesmo SHA-256 e mesmos externos): reaproveita a versão
+        // limpa e o laudo já guardados.
+        if let Some(cache) = self.cache_reimportacao.get(&hash_original) {
+            let externos_iguais = cache.externos.iter().all(|(nome_ext, bytes_ext)| {
+                recursos
+                    .ler(nome_ext, bytes_ext.len().saturating_add(1))
+                    .is_ok_and(|lidos| lidos == *bytes_ext)
+            });
+            if externos_iguais {
+                if acomp.cancelado() {
+                    return Err(ErroImportar::Arquivo(ErroImportacao::Cancelado));
+                }
+                acomp.trecho(0.0, 1.0);
+                acomp.etapa("Reaproveitando versão limpa", 1);
+                acomp.avancar(1);
+                let arquivos = ArquivosDoRecurso {
+                    nome_arquivo: nome_base,
+                    extensao_do_formato: extensao_do_formato(cache.formato).to_string(),
+                    principal: bytes.to_vec(),
+                    externos: cache.externos.clone(),
+                };
+                return Ok(Importacao::nova_examinada(
+                    arquivos,
+                    hash_original,
+                    nome,
+                    cache.formato,
+                    cache.unidade_informada_original,
+                    cache.mm_por_unidade_original,
+                    cache.saida.clone(),
+                    self.limites,
+                    true,
+                ));
+            }
+        }
+
         let extensao = caminho.extension().and_then(|e| e.to_str());
         let formato = Formato::detectar(extensao, bytes).ok_or_else(|| {
             ErroImportar::Arquivo(ErroImportacao::FormatoDesconhecido {
@@ -70,9 +168,12 @@ impl PedidoDeImportacao {
             interno: recursos,
             lidos: RefCell::new(BTreeMap::new()),
         };
-        // A importação pela tela não tem prazo para o .skp: quem a pede pode cancelar (o `acomp`), e
-        // a leitura de um .skp grande é o trabalho todo.
-        let cena = leitura_de_modelo::ler_com_prazo(
+
+        // Fase 1: leitura do arquivo original (0% a 70%).
+        acomp.trecho(0.0, 0.70);
+        // A importação pela tela não tem prazo para o .skp: quem a pede pode cancelar (o `acomp`),
+        // e a leitura de um .skp grande é o trabalho todo.
+        let cena_lida = leitura_de_modelo::ler_com_prazo(
             formato,
             bytes,
             &registrador,
@@ -81,27 +182,34 @@ impl PedidoDeImportacao {
             std::time::Duration::MAX,
         )
         .map_err(ErroImportar::Arquivo)?;
+        if acomp.cancelado() {
+            return Err(ErroImportar::Arquivo(ErroImportacao::Cancelado));
+        }
+
+        let unidade_informada_original = cena_lida.unidade_informada;
+        let mm_por_unidade_original = cena_lida.mm_por_unidade;
+
         let arquivos = ArquivosDoRecurso {
-            nome_arquivo: caminho.file_name().map_or_else(
-                || nome_arquivo.to_string(),
-                |n| n.to_string_lossy().into_owned(),
-            ),
+            nome_arquivo: nome_base,
             extensao_do_formato: extensao_do_formato(formato).to_string(),
             principal: bytes.to_vec(),
             externos: registrador.lidos.into_inner(),
         };
-        let nome = caminho
-            .file_stem()
-            .and_then(|n| n.to_str())
-            .filter(|n| !n.is_empty())
-            .unwrap_or("Decoração")
-            .to_string();
-        Ok(Importacao::nova(
+
+        // Fases 2 e 3: exame (70%–85%) + correção, escrita GLB e releitura (85%–100%).
+        let regras = inspecao::RegrasDeInspecao::padrao();
+        let saida = examinar_e_limpar_com(cena_lida, &regras, acomp, examinador)?;
+
+        Ok(Importacao::nova_examinada(
             arquivos,
+            hash_original,
             nome,
             formato,
-            cena,
+            unidade_informada_original,
+            mm_por_unidade_original,
+            saida,
             self.limites,
+            false,
         ))
     }
 }
@@ -131,10 +239,13 @@ impl Sessao {
         self.mensagem = mensagem.into();
     }
 
-    /// Lê um modelo 3D e o mede, **sem mudar o projeto**: devolve a [`Importacao`] para a
-    /// tela mostrar e a pessoa confirmar com [`Sessao::confirmar_importacao`]. `recursos` dá
+    /// Lê, examina, corrige e mede um modelo 3D, **sem mudar o projeto**: devolve a [`Importacao`]
+    /// para a tela mostrar e a pessoa confirmar com [`Sessao::confirmar_importacao`]. `recursos` dá
     /// os arquivos externos que o formato peça (`.bin`, `.mtl`); os lidos ficam guardados na
     /// importação.
+    ///
+    /// Se o arquivo não abre, devolve `Err(ErroImportar::Arquivo(_))` (nada entra no projeto;
+    /// o laudo `B18` pode ser obtido via [`ErroImportar::laudo_b18`]).
     pub fn preparar_importacao(
         &mut self,
         bytes: &[u8],
@@ -157,11 +268,74 @@ impl Sessao {
         if self.somente_leitura {
             return Err(ErroImportar::SomenteLeitura);
         }
+        let mut cache_reimportacao = self.cache_reimportacao.clone();
+        // Também indexa blocos já presentes no projeto (ex.: após reabrir um .axarq) cuja versão
+        // limpa e laudo estejam carregados na sessão.
+        for (_, malha) in self.projeto.malhas().iter() {
+            let Some(rec_limpo) = self.projeto.obter(malha.recurso) else {
+                continue;
+            };
+            let Some(arq_limpo) = self.arquivos.get(&rec_limpo.hash) else {
+                continue;
+            };
+            let Some(cena_limpa) = self.importadas.get(&ChaveCena::do_objeto(malha)) else {
+                continue;
+            };
+            let laudo = malha
+                .laudo
+                .as_ref()
+                .and_then(|c| self.laudos.get(&c.nome_arquivo()))
+                .and_then(|b| serde_json::from_slice::<inspecao::Laudo>(b).ok());
+            let Some(laudo) = laudo else {
+                continue;
+            };
+            let chaves_hash: Vec<String> = [
+                malha
+                    .recurso_original
+                    .and_then(|id| self.projeto.obter(id))
+                    .map(|r| r.hash.clone()),
+                Some(rec_limpo.hash.clone()),
+            ]
+            .into_iter()
+            .flatten()
+            .collect();
+            let formato = Formato::detectar(Some(&rec_limpo.extensao), &arq_limpo.principal)
+                .unwrap_or(Formato::Glb);
+            let quarentena_codigos = malha
+                .quarentena
+                .as_ref()
+                .map_or_else(Vec::new, |q| q.codigos.clone());
+            let falha_exame = quarentena_codigos.iter().any(|c| c == "B00");
+            for hash in chaves_hash {
+                cache_reimportacao
+                    .entry(hash)
+                    .or_insert_with(|| CacheDeReimportacao {
+                        formato,
+                        unidade_informada_original: cena_limpa.unidade_informada,
+                        mm_por_unidade_original: malha
+                            .mm_por_unidade
+                            .unwrap_or(cena_limpa.mm_por_unidade),
+                        externos: BTreeMap::new(),
+                        saida: SaidaDoExame {
+                            cena_limpa: cena_limpa.clone(),
+                            cena_corrigida: cena_limpa.clone(),
+                            bytes_limpos: arq_limpo.principal.clone(),
+                            laudo: Some(laudo.clone()),
+                            correcoes: Vec::new(),
+                            falha_exame,
+                            quarentena_codigos: quarentena_codigos.clone(),
+                            partes_em_quarentena: malha.partes_em_quarentena.clone(),
+                        },
+                    });
+            }
+        }
+
         Ok(PedidoDeImportacao {
             limites: LimitesDeEspessura {
                 minima: self.padrao_da_empresa.limites.espessura_minima_chapa,
                 maxima: self.padrao_da_empresa.limites.espessura_maxima_chapa,
             },
+            cache_reimportacao,
         })
     }
 
@@ -251,18 +425,12 @@ impl Sessao {
     /// Põe a importação no projeto, **numa transação desfazível só**, chamada
     /// "Importar <nome>".
     ///
-    /// - [`ComoEntra::Decoracao`]: o modelo inteiro vira um [`ObjetoMalha`] (com o recurso),
-    ///   ao lado da obra e assentado no piso.
-    /// - [`ComoEntra::ChapasLivres`]: as sugestões marcadas viram chapas de um móvel livre
-    ///   novo (mesmo ambiente e mesma posição que a decoração teria), cada uma na posição em
-    ///   que a geometria importada estava; o resto do modelo continua como decoração, com as
-    ///   partes que viraram chapa em `partes_ocultas`. Se tudo virou chapa, não cria
-    ///   decoração nem recurso. Os materiais são provisórios (ver
-    ///   [`materiais_provisorios`]).
-    ///
-    /// A unidade escolhida para OBJ e 3DS vai no `ObjetoMalha` e sobrevive a salvar e abrir.
-    /// A importação não é consumida: se a confirmação falha (arquivo grande demais para o
-    /// projeto, por exemplo), a tela continua aberta com ela.
+    /// - Grava o recurso limpo (`.glb` do Q3);
+    /// - Grava `recurso_original` **apenas** se alguma correção mudou o visual (Decisão 1);
+    /// - Grava o laudo da importação;
+    /// - Preenche `quarentena` (códigos Bloqueante não corrigidos ou `B00`) e
+    ///   `partes_em_quarentena` (partes com achado Grave/Bloqueante sem correção).
+    /// - Exige que todas as decisões obrigatórias (`B06`, `B17`, `B12`) tenham sido respondidas.
     pub fn confirmar_importacao(
         &mut self,
         importacao: &Importacao,
@@ -305,6 +473,11 @@ impl Sessao {
         if self.somente_leitura {
             return Err(ErroImportar::SomenteLeitura);
         }
+        let pendentes = importacao.decisoes_pendentes();
+        if pendentes > 0 {
+            return Err(ErroImportar::DecisoesPendentes(pendentes));
+        }
+
         // O que vira chapa: só em `ChapasLivres`, as marcadas que têm posição calculável.
         let a_converter: Vec<(&crate::importacao::Sugestao, Transformacao)> =
             if como == ComoEntra::ChapasLivres {
@@ -324,7 +497,9 @@ impl Sessao {
             .any(|p| !ocultas.contains(p));
         let precisa_decoracao = como == ComoEntra::Decoracao || sobra_decoracao;
 
-        let arquivos = importacao.arquivos();
+        let arquivos_limpos = importacao.arquivos_limpos();
+        let arquivos_originais = importacao.arquivos();
+        let precisa_original = importacao.precisa_guardar_original();
         let nome = importacao.nome().to_owned();
         let cena = importacao.cena();
 
@@ -333,7 +508,6 @@ impl Sessao {
         let obra = self.cena_da_obra().caixa();
         let modelo_caixa = importacao.caixa_do_modelo();
         let posicao = if let Some(ponto) = posicao_pedida {
-            // Centro da caixa do modelo na planta no ponto pedido; base no piso.
             let (cx, cy, base) = if modelo_caixa.e_vazia() {
                 (0.0, 0.0, 0.0)
             } else {
@@ -356,42 +530,102 @@ impl Sessao {
             )
         };
 
-        // O recurso (só se a decoração existe): o hash é o SHA-256 do conteúdo que o pacote
-        // `arquivo` guarda.
-        let conteudo = arquivos.conteudo_no_arquivo();
-        let hash = hash_sha256(&conteudo);
-        let tamanho_no_arquivo = conteudo.len() as u64;
-        drop(conteudo);
-        let extensao_recurso = arquivos.extensao_no_arquivo().to_string();
-        let recurso_existente = self
+        // Recurso limpo (versão limpa `.glb`): o hash é o SHA-256 do conteúdo gravado.
+        let conteudo_limpo = arquivos_limpos.conteudo_no_arquivo();
+        let hash_limpo = hash_sha256(&conteudo_limpo);
+        let tamanho_limpo = conteudo_limpo.len() as u64;
+        drop(conteudo_limpo);
+        let extensao_limpa = arquivos_limpos.extensao_no_arquivo().to_string();
+        let recurso_limpo_existente = self
             .projeto
             .recursos()
             .iter()
-            .find(|(_, r)| r.hash == hash)
+            .find(|(_, r)| r.hash == hash_limpo)
             .map(|(id, _)| id);
-        if precisa_decoracao && recurso_existente.is_none() {
-            self.conferir_limites_de_decoracao(
-                &arquivos.nome_arquivo,
-                &hash,
-                tamanho_no_arquivo,
-                0,
-            )?;
+
+        // Recurso original (Decisão 1: só se alguma correção mudou o visual).
+        let dados_original = if precisa_decoracao && precisa_original {
+            let conteudo_orig = arquivos_originais.conteudo_no_arquivo();
+            let hash_orig = hash_sha256(&conteudo_orig);
+            let tamanho_orig = conteudo_orig.len() as u64;
+            drop(conteudo_orig);
+            let extensao_orig = arquivos_originais.extensao_no_arquivo().to_string();
+            let existente = self
+                .projeto
+                .recursos()
+                .iter()
+                .find(|(_, r)| r.hash == hash_orig)
+                .map(|(id, _)| id);
+            Some((hash_orig, tamanho_orig, extensao_orig, existente))
+        } else {
+            None
+        };
+
+        if precisa_decoracao {
+            if recurso_limpo_existente.is_none() {
+                self.conferir_limites_de_decoracao(
+                    &arquivos_limpos.nome_arquivo,
+                    &hash_limpo,
+                    tamanho_limpo,
+                    0,
+                )?;
+            }
+            if let Some((ref hash_orig, tamanho_orig, _, None)) = dados_original
+                && hash_orig != &hash_limpo
+            {
+                let adicional = if recurso_limpo_existente.is_none() {
+                    tamanho_limpo
+                } else {
+                    0
+                };
+                self.conferir_limites_de_decoracao(
+                    &arquivos_originais.nome_arquivo,
+                    hash_orig,
+                    tamanho_orig,
+                    adicional,
+                )?;
+            }
         }
+
         let ambiente_existente = self
             .projeto
             .ambientes()
             .iter()
             .min_by_key(|(_, a)| a.ordem)
             .map(|(id, _)| id);
-        let nome_original = arquivos.nome_arquivo.clone();
-        let mm_por_unidade = importacao.unidade_escolhida();
-        // A impressão de cada parte que vai ficar oculta, para o arquivo reconhecer, ao reabrir,
-        // se o importador ainda separa o modelo do mesmo jeito.
+        let nome_original = arquivos_originais.nome_arquivo.clone();
+        // A versão limpa é sempre `.glb` (unidade em metros já declarada no arquivo),
+        // portanto o recurso gravado não precisa de sobrescrita de unidade.
+        let mm_por_unidade = if arquivos_limpos.extensao_do_formato == "glb" {
+            None
+        } else {
+            importacao.unidade_escolhida()
+        };
         let impressoes_das_partes: Vec<modelo::ImpressaoDaParte> = ocultas
             .iter()
             .filter_map(|p| vista3d::impressao_da_parte(cena, *p))
             .collect();
         let partes_ocultas = ocultas;
+
+        let quarentena = if importacao.quarentena_codigos().is_empty() {
+            None
+        } else {
+            Some(Quarentena {
+                codigos: importacao.quarentena_codigos().to_vec(),
+            })
+        };
+        let partes_em_quarentena = importacao.partes_em_quarentena().to_vec();
+        let impressoes_das_partes_em_quarentena: Vec<modelo::ImpressaoDaParte> =
+            partes_em_quarentena
+                .iter()
+                .filter_map(|p| vista3d::impressao_da_parte(cena, *p))
+                .collect();
+
+        let chave_laudo = importacao.laudo().map(|l| ChaveDoLaudo {
+            hash_recurso: hash_limpo.clone(),
+            mm_por_unidade: mm_por_unidade.unwrap_or(cena.mm_por_unidade),
+            versao_regras: l.versao_das_regras,
+        });
 
         let pedidos: Vec<PedidoDeMaterial> = a_converter
             .iter()
@@ -422,13 +656,23 @@ impl Sessao {
                 let mut resultado = ResultadoDaImportacao::default();
                 let mut recurso_da_decoracao = None;
                 if precisa_decoracao {
-                    let recurso = match recurso_existente {
+                    let recurso = match recurso_limpo_existente {
                         Some(id) => id,
                         None => tx.inserir(Recurso {
-                            hash: hash.clone(),
-                            extensao: extensao_recurso.clone(),
+                            hash: hash_limpo.clone(),
+                            extensao: extensao_limpa.clone(),
                             nome_original: nome_original.clone(),
                         }),
+                    };
+                    let recurso_original = match &dados_original {
+                        Some((hash_orig, _, _, _)) if hash_orig == &hash_limpo => Some(recurso),
+                        Some((_, _, _, Some(id))) => Some(*id),
+                        Some((hash_orig, _, ext_orig, None)) => Some(tx.inserir(Recurso {
+                            hash: hash_orig.clone(),
+                            extensao: ext_orig.clone(),
+                            nome_original: nome_original.clone(),
+                        })),
+                        None => None,
                     };
                     recurso_da_decoracao = Some(recurso);
                     resultado.decoracao = Some(tx.inserir(ObjetoMalha {
@@ -441,12 +685,13 @@ impl Sessao {
                         partes_ocultas: partes_ocultas.clone(),
                         mm_por_unidade,
                         impressoes_das_partes: impressoes_das_partes.clone(),
-                        quarentena: None,
-                        partes_em_quarentena: Vec::new(),
-                        impressoes_das_partes_em_quarentena: Vec::new(),
+                        quarentena: quarentena.clone(),
+                        partes_em_quarentena: partes_em_quarentena.clone(),
+                        impressoes_das_partes_em_quarentena:
+                            impressoes_das_partes_em_quarentena.clone(),
                         liberado_pela_pessoa: false,
-                        recurso_original: None,
-                        laudo: None,
+                        recurso_original,
+                        laudo: chave_laudo.clone(),
                     }));
                 }
                 if !a_converter.is_empty() {
@@ -488,14 +733,42 @@ impl Sessao {
             .map_err(ErroImportar::Projeto)?;
         self.registrar_passo(registro);
         if let Some(recurso) = recurso {
-            // Mesmo hash e mesma unidade = mesmo conteúdo: a cena lida é a mesma, e a que já
-            // está na sessão (talvez a que o refazer vai reinserir) fica como está.
             self.importadas
                 .entry(ChaveCena::nova(recurso, mm_por_unidade))
                 .or_insert_with(|| cena.clone());
             self.arquivos
-                .entry(hash)
-                .or_insert_with(|| arquivos.clone());
+                .entry(hash_limpo.clone())
+                .or_insert_with(|| arquivos_limpos.clone());
+            if let Some((hash_orig, _, _, _)) = dados_original {
+                self.arquivos
+                    .entry(hash_orig)
+                    .or_insert_with(|| arquivos_originais.clone());
+            }
+            if let (Some(chave), Some(laudo)) = (&chave_laudo, importacao.laudo())
+                && !self.laudos.contains_key(&chave.nome_arquivo())
+            {
+                let _ = self.registrar_laudo(chave, laudo);
+            }
+            // Registra no cache de reimportação por SHA-256 do arquivo original (mesmo para blocos
+            // sadios sem `recurso_original`, reaproveitando versão limpa e laudo na próxima vez).
+            self.cache_reimportacao
+                .entry(importacao.hash_original().to_owned())
+                .or_insert_with(|| CacheDeReimportacao {
+                    formato: importacao.formato(),
+                    unidade_informada_original: importacao.unidade_informada_original(),
+                    mm_por_unidade_original: importacao.mm_por_unidade_original(),
+                    externos: arquivos_originais.externos.clone(),
+                    saida: SaidaDoExame {
+                        cena_limpa: cena.clone(),
+                        cena_corrigida: importacao.cena_corrigida().clone(),
+                        bytes_limpos: arquivos_limpos.principal.clone(),
+                        laudo: importacao.laudo().cloned(),
+                        correcoes: importacao.correcoes().to_vec(),
+                        falha_exame: importacao.falha_exame(),
+                        quarentena_codigos: importacao.quarentena_codigos().to_vec(),
+                        partes_em_quarentena: importacao.partes_em_quarentena().to_vec(),
+                    },
+                });
         }
         self.invalidar_cena();
         if let Some(movel) = resultado.movel {

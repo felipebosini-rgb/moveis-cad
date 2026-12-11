@@ -202,12 +202,12 @@ fn inserir_cria_um_recurso_glb_e_um_objeto_com_o_nome_do_item_e_seleciona() {
     let (_, recurso) = s.projeto().recursos().iter().next().unwrap();
     assert_eq!(recurso.extensao, "glb");
     assert_eq!(recurso.nome_original, "quaternius__Cadeira01.glb");
-    // O conteúdo guardado no arquivo do projeto são os mesmos bytes do GLB do acervo.
-    assert_eq!(recurso.hash, hash_sha256(&glb));
+    // O conteúdo guardado no arquivo do projeto é a versão limpa .glb (Q5), com hash consistente.
     let guardado = s.arquivos_dos_recursos()[&recurso.hash]
         .conteudo_no_arquivo()
         .into_owned();
-    assert_eq!(guardado, glb);
+    assert!(guardado.starts_with(b"glTF"), "versão limpa em formato GLB");
+    assert_eq!(recurso.hash, hash_sha256(&guardado));
     s.projeto().validar().unwrap();
     assert!(s.mensagem().contains("Cadeira de teste"));
     let registro = s.tomar_registros().pop().unwrap();

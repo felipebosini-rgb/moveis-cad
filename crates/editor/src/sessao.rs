@@ -137,6 +137,30 @@ pub enum ErroImportar {
     /// O objeto do acervo não pôde ser lido (a pasta do acervo não confere: arquivo faltando,
     /// alterado ou o item não existe). A mensagem diz qual e por quê.
     Acervo(String),
+    /// Há achados que pedem decisão da pessoa (`B06`, `B17` ou `B12`) antes de confirmar.
+    DecisoesPendentes(usize),
+    /// Falha ao gravar ou reler a versão limpa `.glb` do bloco.
+    EscritaVersaoLimpa(String),
+}
+
+impl ErroImportar {
+    /// Quando a importação falhou porque o arquivo não abriu (erro de leitura, formato, tempo ou
+    /// limite — exceto cancelamento), devolve o laudo `B18` pronto para exibição, sem gravar nada
+    /// no projeto.
+    pub fn laudo_b18(&self) -> Option<inspecao::Laudo> {
+        let ErroImportar::Arquivo(erro) = self else {
+            return None;
+        };
+        if matches!(erro, ErroImportacao::Cancelado) {
+            return None;
+        }
+        let (codigo_motivo, motivo) = erro.motivo_para_laudo();
+        Some(inspecao::Laudo::arquivo_nao_abre(
+            &inspecao::RegrasDeInspecao::padrao(),
+            motivo,
+            format!("{codigo_motivo:?}"),
+        ))
+    }
 }
 
 /// O que o arquivo do projeto aceita guardar de decorações. O programa os define a partir dos
@@ -202,6 +226,16 @@ impl std::fmt::Display for ErroImportar {
                 Ok(())
             }
             ErroImportar::Acervo(texto) => f.write_str(texto),
+            ErroImportar::DecisoesPendentes(1) => {
+                f.write_str("Responda à decisão pendente em Saúde do bloco antes de importar.")
+            }
+            ErroImportar::DecisoesPendentes(n) => write!(
+                f,
+                "Responda às {n} decisões pendentes em Saúde do bloco antes de importar."
+            ),
+            ErroImportar::EscritaVersaoLimpa(mensagem) => {
+                write!(f, "Não foi possível gerar a versão limpa do bloco: {mensagem}")
+            }
         }
     }
 }
@@ -382,6 +416,9 @@ pub struct Sessao {
     /// Resultados de exame em segundo plano aguardando ação da pessoa (não alteram o projeto nem
     /// o histórico até a pessoa decidir).
     laudos_pendentes: BTreeMap<Id<modelo::ObjetoMalha>, LaudoPendente>,
+    /// Cache de reimportação por SHA-256 do arquivo original: reaproveita a versão limpa e o
+    /// laudo já calculados quando o mesmo arquivo é importado novamente.
+    cache_reimportacao: BTreeMap<String, importar::CacheDeReimportacao>,
     camera: Camera,
     configuracao: Configuracao,
     selecao: Selecao,
@@ -525,6 +562,7 @@ impl Sessao {
             arquivos: BTreeMap::new(),
             laudos: BTreeMap::new(),
             laudos_pendentes: BTreeMap::new(),
+            cache_reimportacao: BTreeMap::new(),
             camera: Camera::default(),
             configuracao: Configuracao::default(),
             selecao: Selecao::default(),
@@ -781,10 +819,14 @@ impl Sessao {
                 );
             (nome, bytes.to_vec(), BTreeMap::new())
         };
-        let extensao = std::path::Path::new(&nome_arquivo)
-            .extension()
-            .and_then(|e| e.to_str())
-            .map(str::to_owned);
+        let extensao = if recurso.extensao == EXTENSAO_PACOTE || recurso.extensao.is_empty() {
+            std::path::Path::new(&nome_arquivo)
+                .extension()
+                .and_then(|e| e.to_str())
+                .map(str::to_owned)
+        } else {
+            Some(recurso.extensao.clone())
+        };
         let formato = Formato::detectar(extensao.as_deref(), &principal)
             .ok_or_else(|| ErroImportacao::FormatoDesconhecido { extensao }.to_string())?;
         let mut fonte = RecursosEmMemoria::novo();

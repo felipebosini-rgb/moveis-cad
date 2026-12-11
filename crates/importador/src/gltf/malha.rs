@@ -227,16 +227,30 @@ fn inteiro_de_8_ou_16_bits(tipo: Componente) -> bool {
 /// O acessor das UVs que o veio da primitiva usa: o `TEXCOORD_n` pedido pela textura de cor
 /// base do material, quando as UVs dessa textura são confiáveis (ver `uvs_sao_confiaveis`).
 fn uv_da_primitiva(raiz: &Raiz, primitiva: &PrimitivaJson) -> Option<usize> {
-    let textura = primitiva
-        .material
-        .and_then(|m| raiz.materials.get(m))
-        .and_then(|m| m.pbr_metallic_roughness.as_ref())
+    let material = primitiva.material.and_then(|m| raiz.materials.get(m))?;
+    if let Some(textura) = material
+        .pbr_metallic_roughness
+        .as_ref()
         .and_then(|p| p.base_color_texture.as_ref())
-        .filter(|t| t.uvs_sao_confiaveis())?;
-    primitiva
-        .attributes
-        .get(&format!("TEXCOORD_{}", textura.tex_coord))
-        .copied()
+        .filter(|t| t.uvs_sao_confiaveis())
+    {
+        return primitiva
+            .attributes
+            .get(&format!("TEXCOORD_{}", textura.tex_coord))
+            .copied();
+    }
+    // Versão limpa: material que tinha textura sem bytes (`extras.axiordos.textura_ausente`)
+    // preserva `TEXCOORD_0` para que o veio das chapas continue detectável na releitura.
+    if material
+        .extras
+        .as_ref()
+        .and_then(|e| e.get("axiordos"))
+        .and_then(|a| a.get("textura_ausente"))
+        .is_some()
+    {
+        return primitiva.attributes.get("TEXCOORD_0").copied();
+    }
+    None
 }
 
 /// Por bufferView (na ordem do arquivo), se algum acessor que o leitor abre o usa: dado,

@@ -379,11 +379,42 @@ fn ler_cena(
         .collect();
     crate::imagens::validar(&mut texturas, &mut avisos, &mut ocorrencias);
 
+    // Restaura referência a textura sem bytes (ex.: OBJ com `map_Kd` cuja imagem não estava
+    // presente) gravada em `material.extras.axiordos.textura_ausente` pela versão limpa.
+    for mat in &mut materiais {
+        if mat.textura_cor_base.is_none()
+            && let Some(nome_ausente) = mat
+                .extras
+                .as_ref()
+                .and_then(|e| e.get("axiordos"))
+                .and_then(|a| a.get("textura_ausente"))
+                .and_then(serde_json::Value::as_str)
+        {
+            let idx = texturas.len();
+            texturas.push(Textura {
+                nome: (!nome_ausente.is_empty()).then(|| nome_ausente.to_owned()),
+                arquivo: None,
+                bytes: None,
+            });
+            mat.textura_cor_base = Some(idx);
+        }
+    }
+
     ordenar_ocorrencias(&mut ocorrencias);
 
     let (gerador, extras) = match raiz.asset {
         Some(asset) => (asset.generator, asset.extras),
         None => (None, None),
+    };
+    let eixo_para_cima = match extras
+        .as_ref()
+        .and_then(|e| e.get("axiordos"))
+        .and_then(|a| a.get("eixo_para_cima"))
+        .and_then(serde_json::Value::as_str)
+    {
+        Some("z") => Eixo::Z,
+        Some("x") => Eixo::X,
+        _ => Eixo::Y,
     };
     Ok(Cena {
         formato: entrada.formato,
@@ -394,7 +425,7 @@ fn ler_cena(
         texturas,
         mm_por_unidade: MM_POR_METRO,
         unidade_informada: true,
-        eixo_para_cima: Eixo::Y,
+        eixo_para_cima,
         avisos,
         ocorrencias,
         gerador,

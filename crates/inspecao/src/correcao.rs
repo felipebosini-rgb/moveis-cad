@@ -859,3 +859,85 @@ fn aplicar_filtro_nos(cena: &mut Cena, manter: &[bool]) {
         }
     }
 }
+
+/// Remove triângulos com vértices muito longe do corpo principal do bloco (`B17`),
+/// mediante confirmação explícita do usuário na importação.
+///
+/// Usa a mesma caixa P99 e margem (`max(10 × dimensão, 1000 mm)`) do exame `B17`.
+/// Quando `parte_alvo` é `Some`, aplica apenas ao nó indicado; quando `None`, aplica a todos
+/// os nós visíveis. Devolve a cena atualizada e quantos triângulos foram removidos.
+pub fn remover_pontos_perdidos_b17(
+    cena: &Cena,
+    laudo: &Laudo,
+    parte_alvo: Option<ParteDaMalha>,
+) -> (Cena, u64) {
+    let mut saida = cena.clone();
+    let Some(caixa) = laudo.resumo.caixa_p99_mm else {
+        return (saida, 0);
+    };
+    let dx = (caixa[3] - caixa[0]).abs();
+    let dy = (caixa[4] - caixa[1]).abs();
+    let dz = (caixa[5] - caixa[2]).abs();
+    let margem_x = (dx * 10.0).max(1_000.0);
+    let margem_y = (dy * 10.0).max(1_000.0);
+    let margem_z = (dz * 10.0).max(1_000.0);
+    let mm = saida.mm_por_unidade;
+    if !(mm.is_finite() && mm > 0.0) {
+        return (saida, 0);
+    }
+
+    let mut removidos = 0u64;
+    let total_nos = saida.nos.len();
+    for idx_no in 0..total_nos {
+        if let Some(p) = parte_alvo
+            && p.no != idx_no
+        {
+            continue;
+        }
+        if no_esta_oculto(&saida.nos[idx_no]) {
+            continue;
+        }
+        let Some(idx_malha) = saida.nos[idx_no].malha else {
+            continue;
+        };
+        let mat = saida.nos[idx_no].matriz_global;
+        let fora = |p: [f64; 3]| {
+            let w = transformar_mm(&mat, p, mm);
+            if !w[0].is_finite() || !w[1].is_finite() || !w[2].is_finite() {
+                return true;
+            }
+            let fx = (caixa[0] - w[0]).max(w[0] - caixa[3]).max(0.0);
+            let fy = (caixa[1] - w[1]).max(w[1] - caixa[4]).max(0.0);
+            let fz = (caixa[2] - w[2]).max(w[2] - caixa[5]).max(0.0);
+            fx > margem_x || fy > margem_y || fz > margem_z
+        };
+        let tem_perdido = saida.malhas[idx_malha]
+            .triangulos
+            .iter()
+            .any(|t| t.posicoes.iter().any(|&p| fora(p)));
+        if !tem_perdido {
+            continue;
+        }
+        let compartilhada = saida
+            .nos
+            .iter()
+            .enumerate()
+            .any(|(j, n)| j != idx_no && n.malha == Some(idx_malha));
+        let alvo_malha = if compartilhada {
+            let copia = saida.malhas[idx_malha].clone();
+            saida.malhas.push(copia);
+            let novo = saida.malhas.len() - 1;
+            saida.nos[idx_no].malha = Some(novo);
+            novo
+        } else {
+            idx_malha
+        };
+        let antes = saida.malhas[alvo_malha].triangulos.len();
+        saida.malhas[alvo_malha]
+            .triangulos
+            .retain(|t| !t.posicoes.iter().any(|&p| fora(p)));
+        removidos += (antes - saida.malhas[alvo_malha].triangulos.len()) as u64;
+    }
+
+    (saida, removidos)
+}

@@ -282,6 +282,7 @@ dependencies = [
  "editor",
  "fabricacao",
  "importador",
+ "inspecao",
  "modelo",
  "rfd",
  "slint",

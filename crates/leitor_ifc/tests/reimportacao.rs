@@ -7,7 +7,7 @@ mod comum;
 
 use comum::{aplicar_e_validar, exportar_exemplo, opcoes};
 use leitor_ifc::{Conversao, OpcoesConversao, TipoObjeto, converter_bytes};
-use modelo::{Ambiente, Id, Parede, Projeto};
+use modelo::{Ambiente, Fase, Id, Parede, Projeto};
 
 /// Converte o IFC do exportador (perfil `indice`) e devolve a conversão com o projeto de origem.
 fn converter_exemplo(indice: usize) -> (Conversao, Projeto) {
@@ -267,4 +267,253 @@ fn renumerar_o_arquivo_nao_cria_objetos_novos_na_reimportacao() {
     assert_eq!(comparacao.total_mudam(), 0, "{comparacao:?}");
     reimportar(&mut projeto, &renumerado);
     assert_eq!(projeto.ambientes().len(), ambientes_antes);
+}
+
+/// Monta um IFC4 mínimo com um pavimento (pé-direito via `Axiordos.PeDireito`), um cômodo, uma
+/// parede e uma porta. `status_parede` e `status_porta` são opcionais (`Pset_*Common.Status`).
+fn ifc_minimo_reimportacao(
+    pe_direito_mm: f64,
+    status_parede: Option<&str>,
+    status_porta: Option<&str>,
+) -> Vec<u8> {
+    let mut extras = String::new();
+    let mut next_id = 300u32;
+    let mut add_status = |alvo: u32, pset_nome: &str, status: &str| {
+        let prop_id = next_id;
+        let pset_id = next_id + 1;
+        let rel_id = next_id + 2;
+        next_id += 3;
+        extras.push_str(&format!(
+            "#{prop_id}=IFCPROPERTYSINGLEVALUE('Status',$,IFCLABEL('{status}'),$);\n\
+#{pset_id}=IFCPROPERTYSET('2Status{pset_id:015}',#2,'{pset_nome}',$,(#{prop_id}));\n\
+#{rel_id}=IFCRELDEFINESBYPROPERTIES('3RelSt{rel_id:016}',#2,$,$,(#{alvo}),#{pset_id});\n"
+        ));
+    };
+    if let Some(st) = status_parede {
+        add_status(70, "Pset_WallCommon", st);
+    }
+    if let Some(st) = status_porta {
+        add_status(90, "Pset_DoorCommon", st);
+    }
+    let texto = format!(
+        "ISO-10303-21;
+HEADER;
+FILE_DESCRIPTION(('ViewDefinition [CoordinationView]'),'2;1');
+FILE_NAME('teste.ifc','2026-01-01T00:00:00',(''),(''),'','','');
+FILE_SCHEMA(('IFC4'));
+ENDSEC;
+DATA;
+#1=IFCPROJECT('0Proj00000000000000001',#2,'Projeto',$,$,$,$,(#10),#15);
+#2=IFCOWNERHISTORY(#3,#4,$,.NOCHANGE.,$,$,$,0);
+#3=IFCPERSONANDORGANIZATION(#5,#6,$);
+#4=IFCAPPLICATION(#6,'1','Teste','Teste');
+#5=IFCPERSON($,'Teste',$,$,$,$,$,$);
+#6=IFCORGANIZATION($,'Teste',$,$,$);
+#10=IFCGEOMETRICREPRESENTATIONCONTEXT($,'Model',3,1.E-05,#11,$);
+#11=IFCAXIS2PLACEMENT3D(#12,#13,#14);
+#12=IFCCARTESIANPOINT((0.,0.,0.));
+#13=IFCDIRECTION((0.,0.,1.));
+#14=IFCDIRECTION((1.,0.,0.));
+#15=IFCUNITASSIGNMENT((#20));
+#20=IFCSIUNIT(*,.LENGTHUNIT.,.MILLI.,.METRE.);
+#30=IFCSITE('0Site00000000000000001',#2,'Site',$,$,#31,$,$,.ELEMENT.,$,$,$,$,$);
+#31=IFCLOCALPLACEMENT($,#11);
+#32=IFCBUILDING('0Bldg00000000000000001',#2,'Edificio',$,$,#33,$,$,.ELEMENT.,$,$,$);
+#33=IFCLOCALPLACEMENT(#31,#11);
+#34=IFCBUILDINGSTOREY('0Stor00000000000000001',#2,'Terreo',$,$,#35,$,$,.ELEMENT.,0.);
+#35=IFCLOCALPLACEMENT(#33,#11);
+#36=IFCRELAGGREGATES('0Agg000000000000000001',#2,$,$,#1,(#30));
+#37=IFCRELAGGREGATES('0Agg000000000000000002',#2,$,$,#30,(#32));
+#38=IFCRELAGGREGATES('0Agg000000000000000003',#2,$,$,#32,(#34));
+#40=IFCPROPERTYSINGLEVALUE('PeDireito',$,IFCLENGTHMEASURE({pe_direito_mm:.1}),$);
+#41=IFCPROPERTYSET('0PsetPe000000000000001',#2,'Axiordos',$,(#40));
+#42=IFCRELDEFINESBYPROPERTIES('0RelPe0000000000000001',#2,$,$,(#34),#41);
+#50=IFCSPACE('0Spac00000000000000001',#2,'Sala',$,$,#51,#52,'Sala',.ELEMENT.,.INTERNAL.,$);
+#51=IFCLOCALPLACEMENT(#35,#11);
+#52=IFCPRODUCTDEFINITIONSHAPE($,$,(#53));
+#53=IFCSHAPEREPRESENTATION(#10,'Body','SweptSolid',(#54));
+#54=IFCEXTRUDEDAREASOLID(#55,#11,#13,{pe_direito_mm:.1});
+#55=IFCRECTANGLEPROFILEDEF(.AREA.,$,#56,4000.,3000.);
+#56=IFCAXIS2PLACEMENT2D(#57,$);
+#57=IFCCARTESIANPOINT((2000.,1500.));
+#58=IFCRELAGGREGATES('0Agg000000000000000004',#2,$,$,#34,(#50));
+#70=IFCWALLSTANDARDCASE('0Wall00000000000000001',#2,'Parede 1',$,$,#71,#72,$);
+#71=IFCLOCALPLACEMENT(#35,#11);
+#72=IFCPRODUCTDEFINITIONSHAPE($,$,(#73));
+#73=IFCSHAPEREPRESENTATION(#10,'Body','SweptSolid',(#74));
+#74=IFCEXTRUDEDAREASOLID(#75,#11,#13,2700.);
+#75=IFCRECTANGLEPROFILEDEF(.AREA.,$,#76,4000.,200.);
+#76=IFCAXIS2PLACEMENT2D(#77,$);
+#77=IFCCARTESIANPOINT((2000.,0.));
+#78=IFCRELCONTAINEDINSPATIALSTRUCTURE('0RelC00000000000000001',#2,$,$,(#70),#34);
+#80=IFCOPENINGELEMENT('0Open00000000000000001',#2,'Vao 1',$,$,#81,#82,$);
+#81=IFCLOCALPLACEMENT(#71,#85);
+#85=IFCAXIS2PLACEMENT3D(#86,#13,#14);
+#86=IFCCARTESIANPOINT((1500.,0.,0.));
+#82=IFCPRODUCTDEFINITIONSHAPE($,$,(#83));
+#83=IFCSHAPEREPRESENTATION(#10,'Body','SweptSolid',(#84));
+#84=IFCEXTRUDEDAREASOLID(#87,#11,#13,2100.);
+#87=IFCRECTANGLEPROFILEDEF(.AREA.,$,#88,800.,200.);
+#88=IFCAXIS2PLACEMENT2D(#59,$);
+#59=IFCCARTESIANPOINT((0.,0.));
+#89=IFCRELVOIDSELEMENT('0Void00000000000000001',#2,$,$,#70,#80);
+#90=IFCDOOR('0Door00000000000000001',#2,'Porta 1',$,$,#91,$,$,2100.,800.);
+#91=IFCLOCALPLACEMENT(#81,#11);
+#92=IFCRELFILLSELEMENT('0Fill00000000000000001',#2,$,$,#80,#90);
+{extras}ENDSEC;
+END-ISO-10303-21;
+"
+    );
+    texto.into_bytes()
+}
+
+#[test]
+fn reimportacao_sem_status_preserva_fase_do_projeto_e_com_status_atualiza() {
+    let oc = OpcoesConversao {
+        leituras_simultaneas_maximas: usize::MAX,
+        ..OpcoesConversao::default()
+    };
+    let sem_status = converter_bytes(
+        ifc_minimo_reimportacao(2700.0, None, None),
+        &opcoes(false),
+        &oc,
+    )
+    .expect("converter IFC sem Status");
+    assert_eq!(sem_status.paredes.len(), 1);
+    assert_eq!(sem_status.aberturas.len(), 1);
+    assert_eq!(sem_status.paredes[0].1.fase, Fase::Existente);
+    assert_eq!(sem_status.aberturas[0].1.fase, Fase::Existente);
+
+    let mut projeto = Projeto::novo("teste");
+    projeto
+        .transacao("importar", |tx| {
+            sem_status
+                .aplicar(tx, &mut |bytes, nome| {
+                    comum::registrar_em_memoria(bytes, nome)
+                })
+                .map_err(|e| match e {
+                    leitor_ifc::ErroAplicacao::Modelo(m) => m,
+                    leitor_ifc::ErroAplicacao::Registro(nunca) => match nunca {},
+                })
+        })
+        .expect("importação inicial");
+
+    let id_parede = sem_status.paredes[0].0;
+    let id_abertura = sem_status.aberturas[0].0;
+    projeto
+        .transacao("marcar fases no programa", |tx| {
+            tx.alterar(id_parede, |p| p.fase = Fase::Demolir)?;
+            tx.alterar(id_abertura, |a| a.fase = Fase::Construir)?;
+            Ok(())
+        })
+        .expect("alterar fases no projeto");
+
+    // Reimporta o mesmo IFC sem Status: a fase marcada no programa não pode ser sobrescrita.
+    let comparacao = sem_status.comparar(&projeto);
+    assert!(
+        comparacao.nada_a_aplicar(),
+        "arquivo sem Status não deve sobrescrever fase: {comparacao:?}"
+    );
+    let resumo = reimportar(&mut projeto, &sem_status);
+    assert_eq!(resumo.atualizados, 0);
+    assert_eq!(
+        projeto.paredes().obter(id_parede).map(|p| p.fase),
+        Some(Fase::Demolir)
+    );
+    assert_eq!(
+        projeto.aberturas().obter(id_abertura).map(|a| a.fase),
+        Some(Fase::Construir)
+    );
+
+    // Agora o IFC traz Status explícito: deve detectar mudança e atualizar no projeto.
+    let com_status = converter_bytes(
+        ifc_minimo_reimportacao(2700.0, Some("NEW"), Some("EXISTING")),
+        &opcoes(false),
+        &oc,
+    )
+    .expect("converter IFC com Status");
+    let comparacao = com_status.comparar(&projeto);
+    assert_eq!(comparacao.mudam.get(&TipoObjeto::Parede), Some(&1));
+    assert_eq!(comparacao.mudam.get(&TipoObjeto::Abertura), Some(&1));
+
+    let resumo = reimportar(&mut projeto, &com_status);
+    assert_eq!(resumo.atualizados, 2);
+    assert_eq!(
+        projeto.paredes().obter(id_parede).map(|p| p.fase),
+        Some(Fase::Construir)
+    );
+    assert_eq!(
+        projeto.aberturas().obter(id_abertura).map(|a| a.fase),
+        Some(Fase::Existente)
+    );
+}
+
+#[test]
+fn reimportacao_atualiza_pe_direito_do_ambiente_quando_pavimento_muda() {
+    let oc = OpcoesConversao {
+        leituras_simultaneas_maximas: usize::MAX,
+        ..OpcoesConversao::default()
+    };
+    let inicial = converter_bytes(
+        ifc_minimo_reimportacao(2700.0, None, None),
+        &opcoes(false),
+        &oc,
+    )
+    .expect("converter IFC inicial");
+    assert_eq!(inicial.niveis.len(), 1);
+    assert_eq!(inicial.ambientes.len(), 2);
+
+    let mut projeto = Projeto::novo("teste");
+    projeto
+        .transacao("importar", |tx| {
+            inicial
+                .aplicar(tx, &mut |bytes, nome| {
+                    comum::registrar_em_memoria(bytes, nome)
+                })
+                .map_err(|e| match e {
+                    leitor_ifc::ErroAplicacao::Modelo(m) => m,
+                    leitor_ifc::ErroAplicacao::Registro(nunca) => match nunca {},
+                })
+        })
+        .expect("importação inicial");
+
+    // Renomeia um dos ambientes no projeto para confirmar que o nome continua preservado.
+    let id_ambiente_sala = inicial.ambientes[0].0;
+    projeto
+        .transacao("renomear ambiente", |tx| {
+            tx.alterar(id_ambiente_sala, |a| a.nome = "Sala Editada".into())
+        })
+        .expect("renomear ambiente");
+
+    // Na nova versão do IFC, a altura do pavimento sobe para 3200 mm.
+    let atualizado = converter_bytes(
+        ifc_minimo_reimportacao(3200.0, None, None),
+        &opcoes(false),
+        &oc,
+    )
+    .expect("converter IFC atualizado");
+
+    let comparacao = atualizado.comparar(&projeto);
+    assert_eq!(comparacao.mudam.get(&TipoObjeto::Nivel), Some(&1));
+    assert_eq!(comparacao.mudam.get(&TipoObjeto::Ambiente), Some(&2));
+
+    reimportar(&mut projeto, &atualizado);
+    let id_nivel = inicial.niveis[0].0;
+    assert_eq!(
+        projeto.niveis().obter(id_nivel).map(|n| n.pe_direito),
+        Some(3200.0)
+    );
+    for (id, _) in &inicial.ambientes {
+        assert_eq!(
+            projeto.ambientes().obter(*id).map(|a| a.pe_direito),
+            Some(3200.0)
+        );
+    }
+    assert_eq!(
+        projeto
+            .ambientes()
+            .obter(id_ambiente_sala)
+            .map(|a| a.nome.as_str()),
+        Some("Sala Editada")
+    );
 }

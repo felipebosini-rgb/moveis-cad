@@ -103,6 +103,8 @@ pub use erro::ErroFbx;
 
 use crate::Acompanhamento;
 #[cfg(not(target_arch = "wasm32"))]
+use crate::cena::ErroCena;
+#[cfg(not(target_arch = "wasm32"))]
 use crate::cena::Limites;
 use crate::cena::{Cena, Opcoes};
 use crate::recursos::Recursos;
@@ -132,6 +134,9 @@ pub fn ler_fbx_acompanhado(
     opcoes: &Opcoes,
     acomp: &Acompanhamento,
 ) -> Result<Cena, ErroFbx> {
+    if acomp.cancelado() {
+        return Err(ErroCena::Cancelado.into());
+    }
     let limites = opcoes.limites;
     if bytes.len() > limites.tamanho_max_bytes {
         return Err(ErroFbx::LimiteExcedido {
@@ -154,7 +159,7 @@ pub fn ler_fbx_acompanhado(
             .stack_size(PILHA_DA_LEITURA)
             .spawn_scoped(escopo, move || {
                 std::panic::catch_unwind(AssertUnwindSafe(|| {
-                    conversao::ler(bytes, &opcoes, memoria)
+                    conversao::ler(bytes, &opcoes, memoria, acomp)
                 }))
                 .unwrap_or(Err(ErroFbx::FalhaInterna))
             })
@@ -163,6 +168,9 @@ pub fn ler_fbx_acompanhado(
     })?;
     // Fora da thread de leitura (o `Recursos` não sai dela): as imagens externas das texturas e
     // a montagem (a medição, que é a parte lenta, com o progresso de `acomp`).
+    if acomp.cancelado() {
+        return Err(ErroCena::Cancelado.into());
+    }
     let mut orcamento = limites.tamanho_max_bytes.saturating_sub(bytes.len());
     crate::imagens::carregar_arquivos(
         &mut bruta.texturas,

@@ -88,6 +88,12 @@ pub struct Triangulo {
     pub posicoes: [[f64; 3]; 3],
     /// Coordenadas de textura por vértice, se houver.
     pub uvs: Option<[[f64; 2]; 3]>,
+    /// Se [`uvs`](Self::uvs) pode ser usado para deduzir a direção do veio da chapa.
+    ///
+    /// É `true` por padrão. No `.skp`, triângulos com pintura herdada da instância e
+    /// projeção padrão mantêm [`uvs`](Self::uvs) para desenhar a textura na vista 3D, mas
+    /// recebem `false` aqui para não deduzir veio a partir da projeção padrão.
+    pub uv_para_veio: bool,
     /// Índice do material no arquivo, se houver.
     pub material: Option<usize>,
 }

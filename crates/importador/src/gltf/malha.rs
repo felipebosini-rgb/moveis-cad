@@ -4,6 +4,7 @@ use super::acessor::{Componente, Dados, Leitor};
 use super::erro::ErroGltf;
 use super::json::{PrimitivaJson, Raiz};
 use super::{Limites, Malha};
+use crate::Acompanhamento;
 use crate::candidatas::Triangulo;
 
 /// Modo de desenho da primitiva que vira triângulos.
@@ -15,10 +16,19 @@ enum Modo {
 }
 
 /// Lê todas as malhas do arquivo (uma vez cada), respeitando o limite de triângulos.
-pub(super) fn ler_malhas(dados: &Dados<'_>, limites: &Limites) -> Result<Vec<Malha>, ErroGltf> {
+pub(super) fn ler_malhas(
+    dados: &Dados<'_>,
+    limites: &Limites,
+    acomp: &Acompanhamento,
+) -> Result<Vec<Malha>, ErroGltf> {
     let mut lidos = 0usize;
     let mut malhas = Vec::with_capacity(dados.raiz.meshes.len());
+    acomp.etapa("Lendo malhas", dados.raiz.meshes.len() as u64);
     for (m, malha) in dados.raiz.meshes.iter().enumerate() {
+        if acomp.cancelado() {
+            return Err(ErroGltf::Cancelado);
+        }
+        acomp.avancar(m as u64);
         let mut triangulos = Vec::new();
         for (p, primitiva) in malha.primitives.iter().enumerate() {
             let onde = format!("primitiva {p} da malha {m}");
@@ -29,6 +39,7 @@ pub(super) fn ler_malhas(dados: &Dados<'_>, limites: &Limites) -> Result<Vec<Mal
                 limites,
                 &mut lidos,
                 &mut triangulos,
+                acomp,
             )?;
         }
         malhas.push(Malha {
@@ -47,6 +58,7 @@ fn ler_primitiva(
     limites: &Limites,
     lidos: &mut usize,
     saida: &mut Vec<Triangulo>,
+    acomp: &Acompanhamento,
 ) -> Result<(), ErroGltf> {
     let modo = match primitiva.mode.unwrap_or(4) {
         0..=3 => return Ok(()), // pontos e linhas não viram triângulos
@@ -147,6 +159,9 @@ fn ler_primitiva(
     };
 
     for i in 0..quantos {
+        if i & 4095 == 0 && acomp.cancelado() {
+            return Err(ErroGltf::Cancelado);
+        }
         // Posição (na lista de vértices) dos três cantos do triângulo `i`.
         let cantos = match modo {
             Modo::Triangulos => [3 * i, 3 * i + 1, 3 * i + 2],
@@ -174,6 +189,7 @@ fn ler_primitiva(
         saida.push(Triangulo {
             posicoes: [ponto(v[0])?, ponto(v[1])?, ponto(v[2])?],
             uvs: uvs_do_triangulo,
+            uv_para_veio: true,
             material: primitiva.material,
         });
     }

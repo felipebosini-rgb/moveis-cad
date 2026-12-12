@@ -41,8 +41,8 @@ use crate::maquete::{
 };
 use crate::matematica::{V3, normalizar, para_f32};
 use crate::montagem::{
-    Linha3d, Vertice, VerticeLinha, montar_anotacoes, montar_arestas, origem_para,
-    origem_precisa_mudar, para_cada_vertice_do_intervalo,
+    Linha3d, Vertice, VerticeLinha, montar_anotacoes, origem_para, origem_precisa_mudar,
+    para_cada_vertice_de_aresta_no_intervalo, para_cada_vertice_do_intervalo,
     para_cada_vertice_dos_niveis_do_intervalo,
 };
 use crate::realista::janela::{JanelaImagem, com_janela};
@@ -207,15 +207,6 @@ pub struct BlocoDeNivelNaGpu {
 /// Realista na navegação e soltos ao sair dele.
 pub(crate) struct NiveisNaGpu {
     pub(crate) blocos: Vec<BlocoDeNivelNaGpu>,
-}
-
-/// Cria um buffer de vértices com estes bytes (um pedaço de arestas).
-fn criar_buffer_de_vertices(device: &wgpu::Device, nome: &str, dados: &[u8]) -> wgpu::Buffer {
-    device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-        label: Some(nome),
-        contents: dados,
-        usage: wgpu::BufferUsages::VERTEX,
-    })
 }
 
 /// Itens de um pedaço na escrita de um buffer mapeado (ver [`criar_buffer_de_faixa`]).
@@ -863,19 +854,24 @@ impl Renderizador {
             })
             .collect();
         let limite = self.device.limits().max_buffer_size;
-        let a = montar_arestas(cena, origem);
-        let por_bloco = vertices_de_linha_por_bloco(limite, self.teto_do_bloco);
-        let arestas = cortar_em_intervalos(a.len(), por_bloco)
+        let total_arestas: usize = cena.objetos.iter().map(|o| o.malha.arestas.len()).sum();
+        let por_bloco_arestas =
+            (vertices_de_linha_por_bloco(limite, self.teto_do_bloco) / 2).max(1);
+        let arestas = cortar_em_intervalos(total_arestas, por_bloco_arestas)
             .into_iter()
             .map(|r| {
-                let fatia = &a[r];
-                (
-                    criar_buffer_de_vertices(device, "arestas", cast_slice(fatia)),
-                    fatia.len() as u32,
-                )
+                let n = r.len() * 2;
+                let buffer = criar_buffer_de_faixa(
+                    device,
+                    "arestas",
+                    n,
+                    |f: &mut dyn FnMut(VerticeLinha)| {
+                        para_cada_vertice_de_aresta_no_intervalo(cena, origem, r, f);
+                    },
+                );
+                (buffer, n as u32)
             })
             .collect();
-        drop(a);
         self.geometria = Geometria {
             blocos,
             arestas,

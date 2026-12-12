@@ -95,6 +95,6 @@ pub use sessao::{
     ArquivosDoRecurso, AvisoAoAbrir, ErroDecoracao, ErroImportar, EstadoDoArremate,
     EstadoDoTamponamento, FOLGA_PADRAO_DO_ARREMATE_MM, FRASE_AVANCO_FORA_DA_FAIXA, Ferramenta,
     LIMITE_DE_POSICAO_MM, LimitesDeDecoracao, PIXELS_POR_PASSO_DE_ZOOM, PainelDoCabideiro,
-    PedidoDeImportacao, Sessao,
+    PedidoDeImportacao, PuloDeModelo, Sessao,
 };
 pub use vaos_largos::{VaoLargo, vaos_largos};

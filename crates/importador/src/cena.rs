@@ -304,7 +304,9 @@ pub struct Malha {
     /// negativa ou diferente entre os eixos, `texCoord` sobrescrito). No glTF são as
     /// coordenadas do `TEXCOORD_n` pedido pela textura (`texCoord`, padrão 0), se a
     /// primitiva o tiver. Sem material, com material liso ou nesses casos, `uvs` é
-    /// `None`, e o veio não é deduzido (em vez de ser deduzido errado).
+    /// `None`, e o veio não é deduzido (em vez de ser deduzido errado). No `.skp`, triângulos
+    /// com pintura herdada da instância e projeção padrão mantêm `uvs` para a vista 3D, mas
+    /// recebem `uv_para_veio = false` para não deduzir veio.
     ///
     /// **Convenção dos `uvs`** (a mesma em todos os formatos): `[u, v]` com a origem no canto
     /// **superior esquerdo** da imagem, como o glTF (`v = 0` é a linha de cima da imagem, e `v`

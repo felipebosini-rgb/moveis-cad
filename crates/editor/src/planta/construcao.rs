@@ -119,12 +119,21 @@ impl Planta {
         }
         limites::conferir("A espessura", p.espessura, limites::ESPESSURA)?;
         limites::conferir("A altura da parede", p.altura, limites::ALTURA_DA_PAREDE)?;
+        let nivel = match self.escopo_da_tela() {
+            Some(Escopo::Nivel(n)) => n,
+            _ => mundo
+                .projeto
+                .ambientes()
+                .obter(ambiente)
+                .and_then(|a| a.nivel),
+        };
         let (lado_referencia, fase) = (self.construcao.lado_referencia, self.construcao.fase);
         let n = segmentos.len();
         mundo.transacao("Parede", |tx| {
             for (a, b) in &segmentos {
                 tx.inserir(Parede {
                     ambiente,
+                    nivel,
                     inicio: PontoPlanta { x: a.x, y: a.y },
                     fim: PontoPlanta { x: b.x, y: b.y },
                     espessura: p.espessura,

@@ -3,7 +3,7 @@
 use importador::cena::{Formato, Opcoes};
 use importador::gltf::ler_glb;
 use importador::recursos::SemRecursos;
-use importador::{ErroImportacao, ler_arquivo, ler_bytes};
+use importador::{Acompanhamento, ErroImportacao, ler_arquivo, ler_bytes};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -285,5 +285,30 @@ fn mensagens_em_portugues_e_trait_error() {
         let texto = erro.to_string();
         assert!(texto.ends_with('.'), "{texto}");
         let _: &dyn std::error::Error = &erro;
+    }
+}
+
+#[test]
+fn cancelar_antes_de_ler_devolve_cancelado_em_todos_os_formatos() {
+    let acomp = Acompanhamento::default();
+    acomp.cancelar();
+    let opcoes = Opcoes::default();
+    for formato in [
+        Formato::Glb,
+        Formato::Gltf,
+        Formato::Obj,
+        Formato::Collada,
+        Formato::TresDs,
+        Formato::Fbx,
+    ] {
+        let erro = importador::ler_bytes_acompanhado(
+            formato,
+            b"dados quaisquer",
+            &SemRecursos,
+            &opcoes,
+            &acomp,
+        )
+        .unwrap_err();
+        assert_eq!(erro, ErroImportacao::Cancelado, "formato {formato:?}");
     }
 }

@@ -407,7 +407,7 @@ fn a_sessao_guarda_os_bytes_do_principal_e_dos_externos_de_cada_recurso() {
     assert_eq!(arquivos.len(), 2);
     for (hash, a) in arquivos {
         assert!(s.projeto().recursos().iter().any(|(_, r)| &r.hash == hash));
-        assert_eq!(a.principal, OBJ_COM_MTL.as_bytes());
+        assert_eq!(&*a.principal, OBJ_COM_MTL.as_bytes());
         assert_eq!(a.externos.len(), 1);
     }
     let mtls: Vec<&Vec<u8>> = arquivos.values().map(|a| &a.externos["m.mtl"]).collect();

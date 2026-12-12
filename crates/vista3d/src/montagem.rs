@@ -4,7 +4,6 @@
 //! [`crate::matematica::relativo_f32`]). Os triângulos saem sem índice (três vértices por
 //! triângulo, com a normal da face), o que dá sombreado por face e um id por vértice.
 
-use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 
 use crate::cena::{CenaVista, ObjetoVista};
@@ -130,51 +129,84 @@ pub fn para_cada_vertice_dos_niveis_do_intervalo(
     });
 }
 
-/// Arestas da cena como pares de vértices (lista de linhas), relativas a `origem`. Cada
-/// vértice leva a cor da face (o primeiro triângulo que usa a aresta), para o modo Maquete.
-pub fn montar_arestas(cena: &CenaVista, origem: V3) -> Vec<VerticeLinha> {
-    let total: usize = cena.objetos.iter().map(|o| o.malha.arestas.len()).sum();
-    let mut v = Vec::with_capacity(total * 2);
+#[inline]
+fn chave_aresta(a: u32, b: u32) -> u64 {
+    ((a.min(b) as u64) << 32) | (a.max(b) as u64)
+}
+
+/// Emite os vértices de aresta de um intervalo de arestas (`intervalo`, índices globais em
+/// `0..total_arestas`) sem alocar `Vec<VerticeLinha>` para a cena inteira nem tabelas hash: usa
+/// um vetor ordenado de chaves `u64`, um vetor paralelo de cores e um bitset de preenchimento.
+pub(crate) fn para_cada_vertice_de_aresta_no_intervalo(
+    cena: &CenaVista,
+    origem: V3,
+    intervalo: Range<usize>,
+    mut f: impl FnMut(VerticeLinha),
+) {
+    let mut base = 0usize;
     for o in &cena.objetos {
-        // Um objeto sem arestas não paga nada (antes o mapa de cores era montado para todos os
-        // triângulos, mesmo sem arestas: ~200 MB de pico num objeto de 4 milhões).
-        if o.malha.arestas.is_empty() {
+        let n = o.malha.arestas.len();
+        let fim = base + n;
+        if n == 0 || fim <= intervalo.start {
+            base = fim;
             continue;
         }
-        // Só as arestas do objeto recebem cor: o mapa tem uma entrada por aresta, não por triângulo.
-        // A cor é a do primeiro triângulo que usa a aresta (a ordem dos triângulos é a mesma).
-        let procuradas: HashSet<(u32, u32)> = o
-            .malha
-            .arestas
+        if base >= intervalo.end {
+            break;
+        }
+        let ini_local = intervalo.start.saturating_sub(base);
+        let fim_local = (intervalo.end - base).min(n);
+
+        // Tabela compacta restrita à fatia deste bloco: chaves u64 ordenadas + cores paralelas +
+        // bitset de preenchimento.
+        let mut chaves: Vec<u64> = o.malha.arestas[ini_local..fim_local]
             .iter()
-            .map(|a| (a[0].min(a[1]), a[0].max(a[1])))
+            .map(|a| chave_aresta(a[0], a[1]))
             .collect();
-        let mut cor_da_aresta: HashMap<(u32, u32), [u8; 4]> =
-            HashMap::with_capacity(procuradas.len());
+        chaves.sort_unstable();
+        chaves.dedup();
+        let mut cores = vec![[0u8; 4]; chaves.len()];
+        let mut achou = vec![0u8; chaves.len().div_ceil(8)];
+
         for (i, t) in o.malha.triangulos.iter().enumerate() {
             let cor = o.malha.cores[i];
             for k in 0..3 {
-                let (a, b) = (t[k], t[(k + 1) % 3]);
-                let chave = (a.min(b), a.max(b));
-                if procuradas.contains(&chave) {
-                    cor_da_aresta.entry(chave).or_insert(cor);
+                let chave = chave_aresta(t[k], t[(k + 1) % 3]);
+                if let Ok(idx) = chaves.binary_search(&chave) {
+                    let byte = idx >> 3;
+                    let mascara = 1u8 << (idx & 7);
+                    if (achou[byte] & mascara) == 0 {
+                        achou[byte] |= mascara;
+                        cores[idx] = cor;
+                    }
                 }
             }
         }
-        for a in &o.malha.arestas {
-            let cor = cor_da_aresta
-                .get(&(a[0].min(a[1]), a[0].max(a[1])))
-                .copied()
-                .unwrap_or(COR_ARESTA);
+
+        for a in &o.malha.arestas[ini_local..fim_local] {
+            let chave = chave_aresta(a[0], a[1]);
+            let cor = match chaves.binary_search(&chave) {
+                Ok(idx) if (achou[idx >> 3] & (1u8 << (idx & 7))) != 0 => cores[idx],
+                _ => COR_ARESTA,
+            };
             for k in a {
-                v.push(VerticeLinha {
+                f(VerticeLinha {
                     posicao: relativo_f32(o.malha.posicoes[*k as usize], origem),
                     cor: COR_ARESTA,
                     cor_face: [cor[0], cor[1], cor[2], 255],
                 });
             }
         }
+        base = fim;
     }
+}
+
+/// Arestas da cena como pares de vértices (lista de linhas), relativas a `origem`. Cada
+/// vértice leva a cor da face (o primeiro triângulo que usa a aresta), para o modo Maquete.
+pub fn montar_arestas(cena: &CenaVista, origem: V3) -> Vec<VerticeLinha> {
+    let total: usize = cena.objetos.iter().map(|o| o.malha.arestas.len()).sum();
+    let mut v = Vec::with_capacity(total * 2);
+    para_cada_vertice_de_aresta_no_intervalo(cena, origem, 0..total, |vertice| v.push(vertice));
     v
 }
 
@@ -338,5 +370,30 @@ mod testes {
         let mut c = camera_a(40_000.0, [0.0; 3]);
         c.olho = [30_000.0, 0.0, 10_000.0];
         assert!(!origem_precisa_mudar([0.0; 3], &c));
+    }
+
+    #[test]
+    fn arestas_por_intervalo_batem_com_montar_arestas() {
+        let mut c = cena_com_caixa([0.0; 3]);
+        c.adicionar(
+            ReferenciaObjeto::Decoracao { malha: Id::novo() },
+            "caixa 2".into(),
+            MalhaMundo::caixa_orientada(
+                &Transformacao::identidade(),
+                50.0,
+                40.0,
+                30.0,
+                [5, 6, 7, 255],
+            ),
+        );
+        let tudo = montar_arestas(&c, [0.0; 3]);
+        let total_arestas: usize = c.objetos.iter().map(|o| o.malha.arestas.len()).sum();
+        let mut fatiado = Vec::new();
+        let meio = total_arestas / 2;
+        para_cada_vertice_de_aresta_no_intervalo(&c, [0.0; 3], 0..meio, |v| fatiado.push(v));
+        para_cada_vertice_de_aresta_no_intervalo(&c, [0.0; 3], meio..total_arestas, |v| {
+            fatiado.push(v)
+        });
+        assert_eq!(fatiado, tudo);
     }
 }

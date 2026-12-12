@@ -344,6 +344,7 @@ export component Janela inherits Window {
     callback importar();
     callback cancelar-importacao();
     callback cancelar-abertura();
+    callback pular-modelo-abertura();
     // A importação lendo em segundo plano: o painel de progresso (com Cancelar) e o texto dele.
     in-out property <bool> importando: false;
     in-out property <string> texto-importando;
@@ -353,6 +354,7 @@ export component Janela inherits Window {
     in-out property <bool> abrindo: false;
     in-out property <string> texto-abrindo;
     in-out property <float> fracao-abrindo: 0;
+    in-out property <bool> pode-pular-modelo-abrindo: false;
     // O programa leva o leitor de .skp (feature `skp`): a tela Sobre credita a OpenSKP.
     in-out property <bool> leitor-skp-presente: false;
     // Devolve o teclado à vista 3D (depois de fechar a tela de importação).
@@ -2353,7 +2355,12 @@ export component Janela inherits Window {
                 }
                 HorizontalLayout {
                     alignment: start;
+                    spacing: 8px;
                     Botao { texto: "Cancelar"; clicado => { root.cancelar-abertura(); } }
+                    if root.pode-pular-modelo-abrindo: Botao {
+                        texto: "Pular este modelo";
+                        clicado => { root.pular-modelo-abertura(); }
+                    }
                 }
             }
         }

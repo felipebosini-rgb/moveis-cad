@@ -25,6 +25,7 @@
 mod aplicar;
 mod contexto;
 mod espacos;
+mod estrutura;
 mod forma;
 mod geom;
 mod glb;
@@ -43,13 +44,11 @@ pub use tipos::{
     ReferenciaLida, RelatorioConversao, ResumoAplicacao, TEMPO_MAXIMO_CONVERSAO,
 };
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Instant;
 
-use modelo::{
-    Abertura, Ambiente, Comodo, Forro, Id, Nivel, Parede, Piso, PontoPlanta, SentidoAbertura,
-};
+use modelo::{Abertura, Ambiente, Comodo, Fase, Forro, Id, Nivel, Parede, Piso, PontoPlanta};
 
 use crate::erro::Erro;
 use crate::{Controle, Leitura, Opcoes, executar_protegido, ler_arquivo, ler_bytes};
@@ -146,7 +145,11 @@ fn converter_no_texto(
         .enumerate()
         .map(|(i, c)| (c.express, i))
         .collect();
-    let revestimentos = cx.ler_revestimentos(&niveis, &comodos, &comodo_de)?;
+    let (revestimentos, materiais) =
+        cx.ler_revestimentos(&niveis, &nivel_de, &comodos, &comodo_de)?;
+    let pilares = cx.ler_pilares(&niveis, &nivel_de)?;
+    let vigas = cx.ler_vigas(&niveis, &nivel_de)?;
+    let lajes = cx.ler_lajes(&niveis, &nivel_de)?;
     // Referências: as malhas dos pendentes (só eles). O que não tem malha sai daqui como ignorado,
     // e `cx.pendentes` passa a ter só os que viraram objeto de malha.
     cx.ler_outros_produtos()?;
@@ -252,28 +255,37 @@ fn converter_no_texto(
     }
 
     let mut paredes_saida: Vec<(Id<Parede>, Parede)> = Vec::with_capacity(paredes.len());
+    let mut paredes_sem_fase: HashSet<Id<Parede>> = HashSet::new();
     for (p, ambiente) in paredes.iter().zip(&ambiente_da_parede) {
         cx.conferir_tempo()?;
         let g = p.geo;
+        if p.fase.is_none() {
+            paredes_sem_fase.insert(p.id);
+        }
         paredes_saida.push((
             p.id,
             Parede {
                 ambiente: *ambiente,
+                nivel: Some(niveis[p.nivel].id),
                 inicio: PontoPlanta::novo(g.inicio[0], g.inicio[1]),
                 fim: PontoPlanta::novo(g.fim[0], g.fim[1]),
                 espessura: g.espessura,
                 altura: g.altura,
                 lado_referencia: g.lado,
-                fase: p.fase,
+                fase: p.fase.unwrap_or(Fase::Existente),
                 etiquetas: Vec::new(),
             },
         ));
     }
 
+    let mut aberturas_sem_fase: HashSet<Id<Abertura>> = HashSet::new();
     let aberturas: Vec<(Id<Abertura>, Abertura)> = resultado_vaos
         .aberturas
         .iter()
         .map(|a| {
+            if a.fase.is_none() {
+                aberturas_sem_fase.insert(a.id);
+            }
             (
                 a.id,
                 Abertura {
@@ -283,8 +295,8 @@ fn converter_no_texto(
                     largura: a.largura,
                     altura: a.altura,
                     peitoril: a.peitoril,
-                    sentido: None::<SentidoAbertura>,
-                    fase: a.fase,
+                    sentido: a.sentido,
+                    fase: a.fase.unwrap_or(Fase::Existente),
                     etiquetas: Vec::new(),
                 },
             )
@@ -293,12 +305,49 @@ fn converter_no_texto(
 
     let mut pisos: Vec<(Id<Piso>, Piso)> = Vec::new();
     let mut forros: Vec<(Id<Forro>, Forro)> = Vec::new();
+    let mut pisos_sem_fase: HashSet<Id<Piso>> = HashSet::new();
+    let mut forros_sem_fase: HashSet<Id<Forro>> = HashSet::new();
     for r in revestimentos {
         cx.conferir_tempo()?;
         match r {
-            RevestimentoLido::Piso(id, p) => pisos.push((id, p)),
-            RevestimentoLido::Forro(id, f) => forros.push((id, f)),
+            RevestimentoLido::Piso(id, p, fase_lida) => {
+                if !fase_lida {
+                    pisos_sem_fase.insert(id);
+                }
+                pisos.push((id, p));
+            }
+            RevestimentoLido::Forro(id, f, fase_lida) => {
+                if !fase_lida {
+                    forros_sem_fase.insert(id);
+                }
+                forros.push((id, f));
+            }
         }
+    }
+
+    let mut pilares_saida = Vec::with_capacity(pilares.len());
+    let mut pilares_sem_fase = HashSet::new();
+    for (id, p, fase_lida) in pilares {
+        if !fase_lida {
+            pilares_sem_fase.insert(id);
+        }
+        pilares_saida.push((id, p));
+    }
+    let mut vigas_saida = Vec::with_capacity(vigas.len());
+    let mut vigas_sem_fase = HashSet::new();
+    for (id, v, fase_lida) in vigas {
+        if !fase_lida {
+            vigas_sem_fase.insert(id);
+        }
+        vigas_saida.push((id, v));
+    }
+    let mut lajes_saida = Vec::with_capacity(lajes.len());
+    let mut lajes_sem_fase = HashSet::new();
+    for (id, l, fase_lida) in lajes {
+        if !fase_lida {
+            lajes_sem_fase.insert(id);
+        }
+        lajes_saida.push((id, l));
     }
 
     let mut comodos_saida: Vec<(Id<Comodo>, Comodo)> = Vec::with_capacity(comodos.len());
@@ -328,12 +377,23 @@ fn converter_no_texto(
         comodos: comodos_saida,
         paredes: paredes_saida,
         aberturas,
+        materiais,
         pisos,
         forros,
+        pilares: pilares_saida,
+        vigas: vigas_saida,
+        lajes: lajes_saida,
         pendentes_de_referencia: cx.pendentes,
         referencias,
         avisos: cx.avisos,
         relatorio,
+        paredes_sem_fase,
+        aberturas_sem_fase,
+        pisos_sem_fase,
+        forros_sem_fase,
+        pilares_sem_fase,
+        vigas_sem_fase,
+        lajes_sem_fase,
     })
 }
 
@@ -345,11 +405,22 @@ fn vazia(inicio: Instant, avisos: Vec<Aviso>) -> Conversao {
         comodos: Vec::new(),
         paredes: Vec::new(),
         aberturas: Vec::new(),
+        materiais: Vec::new(),
         pisos: Vec::new(),
         forros: Vec::new(),
+        pilares: Vec::new(),
+        vigas: Vec::new(),
+        lajes: Vec::new(),
         pendentes_de_referencia: Vec::new(),
         referencias: Vec::new(),
         avisos,
+        paredes_sem_fase: HashSet::new(),
+        aberturas_sem_fase: HashSet::new(),
+        pisos_sem_fase: HashSet::new(),
+        forros_sem_fase: HashSet::new(),
+        pilares_sem_fase: HashSet::new(),
+        vigas_sem_fase: HashSet::new(),
+        lajes_sem_fase: HashSet::new(),
         relatorio: RelatorioConversao {
             unidade: "METRE".to_string(),
             mm_por_unidade: 1000.0,

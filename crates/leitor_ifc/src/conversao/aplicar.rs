@@ -17,12 +17,14 @@
 use std::collections::HashMap;
 
 use modelo::{
-    Abertura, Ambiente, Comodo, Forro, Id, Nivel, Objeto, ObjetoMalha, Parede, Piso, Recurso, Tx,
+    Abertura, Ambiente, Comodo, Forro, Id, Laje, Material, Nivel, Objeto, ObjetoMalha, Parede,
+    Pilar, Piso, Recurso, Tx, Viga,
 };
 
 use super::reimportacao::{
-    preservar_abertura, preservar_ambiente, preservar_comodo, preservar_forro, preservar_malha,
-    preservar_nivel, preservar_parede, preservar_piso,
+    preservar_abertura, preservar_ambiente, preservar_comodo, preservar_forro, preservar_laje,
+    preservar_malha, preservar_nivel, preservar_parede, preservar_pilar, preservar_piso,
+    preservar_viga,
 };
 use super::tipos::{AvisoIfc, Conversao, ErroAplicacao, ResumoAplicacao};
 
@@ -36,6 +38,7 @@ struct Mapas {
     ambientes: HashMap<Id<Ambiente>, Id<Ambiente>>,
     comodos: HashMap<Id<Comodo>, Id<Comodo>>,
     paredes: HashMap<Id<Parede>, Id<Parede>>,
+    materiais: HashMap<Id<Material>, Id<Material>>,
 }
 
 /// Um Id escolhido para um objeto: o do arquivo, ou um novo (com aviso) se ele já existe.
@@ -67,7 +70,7 @@ fn gravar<T: Objeto>(
     id: Id<T>,
     mut valor: T,
     reimportar: bool,
-    preservar: fn(&mut T, &T),
+    preservar: impl FnOnce(&mut T, &T),
     resumo: &mut ResumoAplicacao,
 ) -> Result<(), modelo::Erro> {
     if !reimportar {
@@ -165,7 +168,20 @@ impl Conversao {
                 .get(&p.ambiente)
                 .copied()
                 .unwrap_or(p.ambiente);
-            gravar(tx, novo, p, reimportar, preservar_parede, &mut resumo)?;
+            p.nivel = p.nivel.map(|n| mapas.niveis.get(&n).copied().unwrap_or(n));
+            gravar(
+                tx,
+                novo,
+                p,
+                reimportar,
+                |nova, atual| {
+                    preservar_parede(nova, atual);
+                    if self.paredes_sem_fase.contains(id) {
+                        nova.fase = atual.fase;
+                    }
+                },
+                &mut resumo,
+            )?;
             mapas.paredes.insert(*id, novo);
             resumo.paredes += 1;
         }
@@ -174,15 +190,64 @@ impl Conversao {
             let novo = escolher(tx, reimportar, *id, None, &mut resumo);
             let mut a: Abertura = abertura.clone();
             a.parede = mapas.paredes.get(&a.parede).copied().unwrap_or(a.parede);
-            gravar(tx, novo, a, reimportar, preservar_abertura, &mut resumo)?;
+            gravar(
+                tx,
+                novo,
+                a,
+                reimportar,
+                |nova, atual| {
+                    preservar_abertura(nova, atual);
+                    if self.aberturas_sem_fase.contains(id) {
+                        nova.fase = atual.fase;
+                    }
+                },
+                &mut resumo,
+            )?;
             resumo.aberturas += 1;
+        }
+
+        for (id, mat) in &self.materiais {
+            if tx.obter(*id).is_some() {
+                mapas.materiais.insert(*id, *id);
+                continue;
+            }
+            let existente = tx
+                .projeto()
+                .materiais()
+                .iter()
+                .find(|(_, outro)| outro.nome.eq_ignore_ascii_case(&mat.nome))
+                .map(|(m_id, _)| m_id);
+            let destino = match existente {
+                Some(m_id) => m_id,
+                None => {
+                    tx.inserir_com_id(*id, mat.clone())?;
+                    resumo.materiais += 1;
+                    *id
+                }
+            };
+            mapas.materiais.insert(*id, destino);
         }
 
         for (id, piso) in &self.pisos {
             let novo = escolher(tx, reimportar, *id, None, &mut resumo);
             let mut p: Piso = piso.clone();
             p.comodo = mapas.comodos.get(&p.comodo).copied().unwrap_or(p.comodo);
-            gravar(tx, novo, p, reimportar, preservar_piso, &mut resumo)?;
+            p.material = p
+                .material
+                .map(|m| mapas.materiais.get(&m).copied().unwrap_or(m));
+            gravar(
+                tx,
+                novo,
+                p,
+                reimportar,
+                |novo_piso, atual| {
+                    preservar_piso(novo_piso, atual);
+                    if self.pisos_sem_fase.contains(id) {
+                        novo_piso.fase = atual.fase;
+                    }
+                },
+                &mut resumo,
+            )?;
             resumo.pisos += 1;
         }
 
@@ -190,8 +255,92 @@ impl Conversao {
             let novo = escolher(tx, reimportar, *id, None, &mut resumo);
             let mut f: Forro = forro.clone();
             f.comodo = mapas.comodos.get(&f.comodo).copied().unwrap_or(f.comodo);
-            gravar(tx, novo, f, reimportar, preservar_forro, &mut resumo)?;
+            f.material = f
+                .material
+                .map(|m| mapas.materiais.get(&m).copied().unwrap_or(m));
+            gravar(
+                tx,
+                novo,
+                f,
+                reimportar,
+                |novo_forro, atual| {
+                    preservar_forro(novo_forro, atual);
+                    if self.forros_sem_fase.contains(id) {
+                        novo_forro.fase = atual.fase;
+                    }
+                },
+                &mut resumo,
+            )?;
             resumo.forros += 1;
+        }
+
+        for (id, pilar) in &self.pilares {
+            let novo = escolher(tx, reimportar, *id, Some(&pilar.nome), &mut resumo);
+            let mut pl: Pilar = pilar.clone();
+            pl.nivel = mapas.niveis.get(&pl.nivel).copied().unwrap_or(pl.nivel);
+            pl.ambiente = pl
+                .ambiente
+                .map(|a| mapas.ambientes.get(&a).copied().unwrap_or(a));
+            gravar(
+                tx,
+                novo,
+                pl,
+                reimportar,
+                |novo_pilar, atual| {
+                    preservar_pilar(novo_pilar, atual);
+                    if self.pilares_sem_fase.contains(id) {
+                        novo_pilar.fase = atual.fase;
+                    }
+                },
+                &mut resumo,
+            )?;
+            resumo.pilares += 1;
+        }
+
+        for (id, viga) in &self.vigas {
+            let novo = escolher(tx, reimportar, *id, Some(&viga.nome), &mut resumo);
+            let mut v: Viga = viga.clone();
+            v.nivel = mapas.niveis.get(&v.nivel).copied().unwrap_or(v.nivel);
+            v.ambiente = v
+                .ambiente
+                .map(|a| mapas.ambientes.get(&a).copied().unwrap_or(a));
+            gravar(
+                tx,
+                novo,
+                v,
+                reimportar,
+                |nova_viga, atual| {
+                    preservar_viga(nova_viga, atual);
+                    if self.vigas_sem_fase.contains(id) {
+                        nova_viga.fase = atual.fase;
+                    }
+                },
+                &mut resumo,
+            )?;
+            resumo.vigas += 1;
+        }
+
+        for (id, laje) in &self.lajes {
+            let novo = escolher(tx, reimportar, *id, Some(&laje.nome), &mut resumo);
+            let mut l: Laje = laje.clone();
+            l.nivel = mapas.niveis.get(&l.nivel).copied().unwrap_or(l.nivel);
+            l.ambiente = l
+                .ambiente
+                .map(|a| mapas.ambientes.get(&a).copied().unwrap_or(a));
+            gravar(
+                tx,
+                novo,
+                l,
+                reimportar,
+                |nova_laje, atual| {
+                    preservar_laje(nova_laje, atual);
+                    if self.lajes_sem_fase.contains(id) {
+                        nova_laje.fase = atual.fase;
+                    }
+                },
+                &mut resumo,
+            )?;
+            resumo.lajes += 1;
         }
 
         // Referências: um Recurso por conteúdo. Por .glb distinto (a chave é o endereço compartilhado

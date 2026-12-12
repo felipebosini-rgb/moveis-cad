@@ -162,6 +162,10 @@ pub(super) fn ler(
     opcoes: &Opcoes,
     acomp: &Acompanhamento,
 ) -> Result<Cena, ErroObj> {
+    if acomp.cancelado() {
+        return Err(ErroCena::Cancelado.into());
+    }
+    acomp.etapa("Lendo o arquivo", 0);
     let limites = &opcoes.limites;
     if bytes.len() > limites.tamanho_max_bytes {
         return Err(ErroCena::LimiteExcedido {
@@ -211,6 +215,9 @@ impl Leitor<'_> {
     fn percorrer(&mut self, bytes: &[u8]) -> Result<(), ErroObj> {
         let mut primeira = true;
         for (numero_da_linha, linha) in Linhas::novas(bytes) {
+            if numero_da_linha & 4095 == 0 && self.acomp.cancelado() {
+                return Err(ErroCena::Cancelado.into());
+            }
             let linha = aparar(&linha);
             if linha.is_empty() {
                 continue;
@@ -441,6 +448,7 @@ impl Leitor<'_> {
         self.atual.push(Triangulo {
             posicoes: v.map(|v| self.posicoes[v.posicao]),
             uvs,
+            uv_para_veio: true,
             material: self.material_atual,
         });
         self.triangulos_lidos += 1;

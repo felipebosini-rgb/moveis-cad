@@ -1979,7 +1979,7 @@ fn movel_selecionado(sessao: &Sessao) -> Option<Id<Movel>> {
         let este = match item {
             Item::Movel(m) => m,
             Item::Chapa(c) => projeto.obter(c)?.movel,
-            Item::Decoracao(_) => return None,
+            Item::Decoracao(_) | Item::Pilar(_) | Item::Viga(_) | Item::Laje(_) => return None,
         };
         match dono {
             None => dono = Some(este),
@@ -3613,6 +3613,7 @@ pub(crate) mod testes {
             for (a, b, lado) in trechos {
                 tx.inserir(Parede {
                     ambiente,
+                    nivel: None,
                     inicio: PontoPlanta::novo(a.0, a.1),
                     fim: PontoPlanta::novo(b.0, b.1),
                     espessura: 150.0,
@@ -4213,6 +4214,7 @@ pub(crate) mod testes {
             for (a, b, lado) in trechos {
                 tx.inserir(Parede {
                     ambiente,
+                    nivel: None,
                     inicio: PontoPlanta::novo(a.0, a.1),
                     fim: PontoPlanta::novo(b.0, b.1),
                     espessura: 150.0,

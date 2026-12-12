@@ -814,3 +814,17 @@ fn cisalhamento_no_plano_da_face_vira_paralelogramo() {
     assert!(c.espessura_constante);
     assert!(perto(c.espessura_mm, 18.0, 1e-9));
 }
+
+#[test]
+fn uv_sem_veio_nao_deduz_veio() {
+    let mut malha = caixa(720.0, 560.0, 18.0);
+    for t in &mut malha {
+        t.uvs = Some(t.posicoes.map(|p| [p[0] / 720.0, p[1] / 560.0]));
+        t.uv_para_veio = false;
+    }
+    let c = medir_ok(&malha);
+    assert_eq!(
+        c.veio, None,
+        "UV marcado como uv_para_veio = false não deduz veio"
+    );
+}

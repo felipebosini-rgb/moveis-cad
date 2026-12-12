@@ -422,6 +422,7 @@ fn obra_de_dois_niveis(ordem_terreo: u32, ordem_superior: u32) -> (Projeto, Id<N
             let a2 = tx.inserir(ambiente("Quarto", ordem_superior, n2));
             let parede = |ambiente| Parede {
                 ambiente,
+                nivel: None,
                 inicio: PontoPlanta::novo(0.0, 0.0),
                 fim: PontoPlanta::novo(4000.0, 0.0),
                 espessura: 150.0,

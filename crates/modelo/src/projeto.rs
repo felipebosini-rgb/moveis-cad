@@ -10,7 +10,7 @@ use crate::apresentacao::{Cena, Desenho2D, DonoDesenho, Etiqueta};
 use crate::aviso::AvisoAceito;
 use crate::catalogo::{ItemFerragem, Material};
 use crate::chapa::Chapa;
-use crate::construcao::{Comodo, Forro, Nivel, Piso};
+use crate::construcao::{Comodo, Forro, Laje, Nivel, Pilar, Piso, Viga};
 use crate::erro::Erro;
 use crate::id::Id;
 use crate::malha::{ObjetoMalha, Recurso};
@@ -110,6 +110,12 @@ pub struct Dados {
     pub(crate) comodos: Tabela<Comodo>,
     pub(crate) pisos: Tabela<Piso>,
     pub(crate) forros: Tabela<Forro>,
+    #[serde(default, skip_serializing_if = "Tabela::is_empty")]
+    pub(crate) pilares: Tabela<Pilar>,
+    #[serde(default, skip_serializing_if = "Tabela::is_empty")]
+    pub(crate) vigas: Tabela<Viga>,
+    #[serde(default, skip_serializing_if = "Tabela::is_empty")]
+    pub(crate) lajes: Tabela<Laje>,
     pub(crate) moveis: Tabela<Movel>,
     pub(crate) chapas: Tabela<Chapa>,
     pub(crate) ferragens: Tabela<FerragemAplicada>,
@@ -162,6 +168,9 @@ impl Projeto {
                 comodos: Tabela::default(),
                 pisos: Tabela::default(),
                 forros: Tabela::default(),
+                pilares: Tabela::default(),
+                vigas: Tabela::default(),
+                lajes: Tabela::default(),
                 moveis: Tabela::default(),
                 chapas: Tabela::default(),
                 ferragens: Tabela::default(),
@@ -209,6 +218,15 @@ impl Projeto {
     }
     pub fn forros(&self) -> &Tabela<Forro> {
         &self.dados.forros
+    }
+    pub fn pilares(&self) -> &Tabela<Pilar> {
+        &self.dados.pilares
+    }
+    pub fn vigas(&self) -> &Tabela<Viga> {
+        &self.dados.vigas
+    }
+    pub fn lajes(&self) -> &Tabela<Laje> {
+        &self.dados.lajes
     }
     pub fn moveis(&self) -> &Tabela<Movel> {
         &self.dados.moveis
@@ -348,6 +366,15 @@ impl<'a> VistaProjeto<'a> {
     }
     pub fn forros(self) -> &'a Tabela<Forro> {
         &self.dados.forros
+    }
+    pub fn pilares(self) -> &'a Tabela<Pilar> {
+        &self.dados.pilares
+    }
+    pub fn vigas(self) -> &'a Tabela<Viga> {
+        &self.dados.vigas
+    }
+    pub fn lajes(self) -> &'a Tabela<Laje> {
+        &self.dados.lajes
     }
     pub fn moveis(self) -> &'a Tabela<Movel> {
         &self.dados.moveis

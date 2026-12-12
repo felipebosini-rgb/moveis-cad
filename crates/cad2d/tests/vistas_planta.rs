@@ -419,6 +419,7 @@ fn medidas_enormes_do_modelo_nao_quebram_a_planta() {
     let r = p.transacao("p", |tx| {
         Ok(tx.inserir(modelo::Parede {
             ambiente: amb,
+            nivel: None,
             inicio: modelo::PontoPlanta::novo(0.0, 0.0),
             fim: modelo::PontoPlanta::novo(1e300, 0.0),
             espessura: 150.0,

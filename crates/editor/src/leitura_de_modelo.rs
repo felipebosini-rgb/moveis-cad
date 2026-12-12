@@ -2,6 +2,7 @@
 //! (pacote `leitor_skp`) para o SketchUp, com a feature `skp`. Quem lê um modelo (a importação, a
 //! reabertura de um projeto, a releitura com outra unidade) passa por aqui.
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use importador::recursos::Recursos;
@@ -40,10 +41,38 @@ pub fn ler_com_prazo(
 ) -> Result<Cena, ErroImportacao> {
     #[cfg(feature = "skp")]
     if formato == Formato::Skp {
-        return ler_skp(bytes, acomp, tempo_maximo);
+        return ler_skp(Arc::from(bytes), acomp, tempo_maximo);
     }
     let _ = tempo_maximo;
     ler_bytes_acompanhado(formato, bytes, recursos, opcoes, acomp)
+}
+
+/// Como [`ler`], compartilhando um buffer [`Arc<[u8]>`] sem copiar um `.skp` grande.
+pub fn ler_compartilhado(
+    formato: Formato,
+    bytes: Arc<[u8]>,
+    recursos: &dyn Recursos,
+    opcoes: &Opcoes,
+    acomp: &Acompanhamento,
+) -> Result<Cena, ErroImportacao> {
+    ler_com_prazo_compartilhado(formato, bytes, recursos, opcoes, acomp, PRAZO_PADRAO)
+}
+
+/// Como [`ler_com_prazo`], compartilhando um buffer [`Arc<[u8]>`] sem copiar um `.skp` grande.
+pub fn ler_com_prazo_compartilhado(
+    formato: Formato,
+    bytes: Arc<[u8]>,
+    recursos: &dyn Recursos,
+    opcoes: &Opcoes,
+    acomp: &Acompanhamento,
+    tempo_maximo: Duration,
+) -> Result<Cena, ErroImportacao> {
+    #[cfg(feature = "skp")]
+    if formato == Formato::Skp {
+        return ler_skp(bytes, acomp, tempo_maximo);
+    }
+    let _ = tempo_maximo;
+    ler_bytes_acompanhado(formato, &bytes, recursos, opcoes, acomp)
 }
 
 /// De quanto em quanto tempo a espera pela vaga do leitor de .skp confere o cancelamento.
@@ -74,7 +103,7 @@ fn esperar_a_vaga(acomp: &Acompanhamento) -> Result<(), ErroImportacao> {
 /// Antes de ler, espera a vaga do leitor (ver [`esperar_a_vaga`]).
 #[cfg(feature = "skp")]
 fn ler_skp(
-    bytes: &[u8],
+    bytes: Arc<[u8]>,
     acomp: &Acompanhamento,
     tempo_maximo: Duration,
 ) -> Result<Cena, ErroImportacao> {
@@ -83,7 +112,7 @@ fn ler_skp(
         tempo_maximo,
         ..leitor_skp::Opcoes::default()
     };
-    leitor_skp::ler_como_cena_acompanhado(bytes.to_vec(), &opcoes, acomp)
+    leitor_skp::ler_como_cena_compartilhado(bytes, &opcoes, acomp)
         .map(|lido| lido.cena)
         .map_err(|erro| match erro {
             leitor_skp::Erro::Cancelado => ErroImportacao::Cancelado,

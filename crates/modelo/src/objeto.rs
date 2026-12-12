@@ -11,7 +11,7 @@ use crate::apresentacao::{Cena, Desenho2D, Etiqueta};
 use crate::aviso::AvisoAceito;
 use crate::catalogo::{ItemFerragem, Material};
 use crate::chapa::Chapa;
-use crate::construcao::{Comodo, Forro, Nivel, Piso};
+use crate::construcao::{Comodo, Forro, Laje, Nivel, Pilar, Piso, Viga};
 use crate::diferenca::AlteracaoDesenho;
 use crate::erro::Erro;
 use crate::id::Id;
@@ -273,6 +273,9 @@ tabelas! {
     Comodos, comodos, Comodo, "cômodo";
     Pisos, pisos, Piso, "piso";
     Forros, forros, Forro, "forro";
+    Pilares, pilares, Pilar, "pilar";
+    Vigas, vigas, Viga, "viga";
+    Lajes, lajes, Laje, "laje";
     Moveis, moveis, Movel, "móvel";
     Chapas, chapas, Chapa, "chapa";
     Ferragens, ferragens, FerragemAplicada, "ferragem";

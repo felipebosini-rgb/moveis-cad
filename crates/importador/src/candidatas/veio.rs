@@ -7,6 +7,9 @@ use super::{OrigemVeio, Tol, Util, Veio};
 /// `None` se o triângulo não tem UV, se UV é degenerado (determinante ~0) ou se o
 /// vetor, projetado no plano da face, some.
 fn direcao_u(u: &Util<'_>, normal_da_face: Vetor3) -> Option<Vetor3> {
+    if !u.tri.uv_para_veio {
+        return None;
+    }
     let uvs = u.tri.uvs?;
     let [p0, p1, p2] = u.tri.posicoes;
     let e1 = sub(p1, p0);

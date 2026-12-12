@@ -123,6 +123,7 @@ pub fn projeto_de_exemplo_com_obra() -> Projeto {
         .expect("o exemplo tem um ambiente");
     let parede = |de: (f64, f64), ate: (f64, f64)| Parede {
         ambiente,
+        nivel: None,
         inicio: PontoPlanta::novo(de.0, de.1),
         fim: PontoPlanta::novo(ate.0, ate.1),
         espessura: 150.0,

@@ -59,6 +59,7 @@ mod aviso;
 mod catalogo;
 mod chapa;
 mod chave;
+mod comodo_de_paredes;
 mod construcao;
 mod desenho2d;
 mod diferenca;
@@ -98,7 +99,8 @@ pub use catalogo::{
 };
 pub use chapa::{Chapa, Fitas, Veio};
 pub use chave::{ChapasDaFerragem, Chave, ChaveFerragem, Origem, Papel, TipoFerragem};
-pub use construcao::{Comodo, Fase, Forro, Nivel, Piso};
+pub use comodo_de_paredes::detectar_contornos_de_paredes;
+pub use construcao::{Comodo, Fase, Forro, Laje, Nivel, PerfilPilar, Pilar, Piso, Viga};
 pub use desenho2d::{
     Arco, Atributo, Bloco, BordaHachura, COR_POR_BLOCO, COR_POR_CAMADA, Camada, Chamada, Circulo,
     ContornoHachura, Cota, DefinicaoAtributo, Documento2D, ESPESSURA_PADRAO, ESPESSURA_POR_BLOCO,
@@ -114,7 +116,8 @@ pub use diferenca::{
 pub use erro::{Erro, MotivoCamadaAtual, TipoEsperado};
 pub use geometria::{
     COORDENADA_MAXIMA, DefeitoPoligono, MAX_PONTOS_CONTORNO, PontoPlanta, TOLERANCIA_POLIGONO,
-    TOLERANCIA_ROTACAO, Transformacao, area_poligono, perimetro_poligono, poligono_simples,
+    TOLERANCIA_ROTACAO, Transformacao, area_poligono, perimetro_poligono, poligono_contido_em,
+    poligono_simples, poligonos_se_sobrepoem,
 };
 pub use historico::{Historico, LIMITE_BYTES_PADRAO, LIMITE_PADRAO};
 pub use id::Id;

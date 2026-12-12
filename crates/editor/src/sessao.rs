@@ -1866,6 +1866,7 @@ impl Sessao {
                     ids.extend(cena.objetos.iter().filter_map(|o| match o.referencia {
                         ReferenciaObjeto::Chapa { movel, .. }
                         | ReferenciaObjeto::Ferragem { movel, .. }
+                        | ReferenciaObjeto::Bancada { movel }
                             if movel == m =>
                         {
                             Some(o.id)
@@ -1904,6 +1905,12 @@ impl Sessao {
                         _ => None,
                     }))
                 }
+                Item::Parede(p) => {
+                    ids.extend(cena.objetos.iter().filter_map(|o| match o.referencia {
+                        ReferenciaObjeto::Parede { parede } if parede == p => Some(o.id),
+                        _ => None,
+                    }))
+                }
             }
         }
         ids.sort_unstable();
@@ -1937,7 +1944,8 @@ impl Sessao {
                 (
                     ReferenciaObjeto::Chapa { movel, .. }
                     | ReferenciaObjeto::Ferragem { movel, .. }
-                    | ReferenciaObjeto::FerragemDesenhada { movel, .. },
+                    | ReferenciaObjeto::FerragemDesenhada { movel, .. }
+                    | ReferenciaObjeto::Bancada { movel },
                     Contexto::Raiz,
                 ) => {
                     moveis.entry(movel).or_default().extend(parte);
@@ -1974,13 +1982,21 @@ impl Sessao {
                         partes: parte.into_iter().collect(),
                     });
                 }
+                (ReferenciaObjeto::Parede { parede }, Contexto::Raiz) => {
+                    candidatos.push(Candidato {
+                        item: Item::Parede(parede),
+                        partes: parte.into_iter().collect(),
+                    });
+                }
                 (
                     ReferenciaObjeto::Decoracao { .. }
+                    | ReferenciaObjeto::Parede { .. }
                     | ReferenciaObjeto::Pilar { .. }
                     | ReferenciaObjeto::Viga { .. }
                     | ReferenciaObjeto::Laje { .. }
                     | ReferenciaObjeto::Ferragem { .. }
-                    | ReferenciaObjeto::FerragemDesenhada { .. },
+                    | ReferenciaObjeto::FerragemDesenhada { .. }
+                    | ReferenciaObjeto::Bancada { .. },
                     Contexto::Movel(_),
                 )
                 | (ReferenciaObjeto::Cobertura { .. } | ReferenciaObjeto::Escada { .. }, _) => {}
@@ -2523,6 +2539,7 @@ impl Sessao {
                 Item::Pilar(p) => projeto.pilares().contem(p),
                 Item::Viga(v) => projeto.vigas().contem(v),
                 Item::Laje(l) => projeto.lajes().contem(l),
+                Item::Parede(p) => projeto.paredes().contem(p),
             });
             self.sincronizar_edicao_do_movel();
         }
@@ -2574,6 +2591,7 @@ impl Sessao {
                 Item::Pilar(p) => projeto.pilares().contem(p),
                 Item::Viga(v) => projeto.vigas().contem(v),
                 Item::Laje(l) => projeto.lajes().contem(l),
+                Item::Parede(p) => projeto.paredes().contem(p),
             });
             self.sincronizar_edicao_do_movel();
         }
@@ -2674,6 +2692,7 @@ impl Sessao {
                 Item::Pilar(p) => projeto.pilares().contem(p),
                 Item::Viga(v) => projeto.vigas().contem(v),
                 Item::Laje(l) => projeto.lajes().contem(l),
+                Item::Parede(p) => projeto.paredes().contem(p),
             });
             self.sincronizar_edicao_do_movel();
         }

@@ -40,6 +40,8 @@ pub fn parede(
         lado_referencia: LadoReferencia::Centro,
         fase,
         etiquetas: vec![],
+        material_face_esquerda: None,
+        material_face_direita: None,
     }
 }
 

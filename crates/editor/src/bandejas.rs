@@ -142,7 +142,8 @@ fn movel_da_selecao(projeto: &Projeto, selecao: &Selecao) -> Option<Id<Movel>> {
             | Item::Luminaria(_)
             | Item::Pilar(_)
             | Item::Viga(_)
-            | Item::Laje(_) => return None,
+            | Item::Laje(_)
+            | Item::Parede(_) => return None,
         };
         match dono {
             None => dono = Some(este),

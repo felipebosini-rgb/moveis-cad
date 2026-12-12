@@ -13,7 +13,7 @@
 
 use std::collections::BTreeSet;
 
-use modelo::{Chapa, Id, Laje, Movel, ObjetoMalha, Pilar, Viga};
+use modelo::{Chapa, Id, Laje, Movel, ObjetoMalha, Parede, Pilar, Viga};
 use vista3d::matematica::{Mat4, recortar};
 use vista3d::{MalhaMundo, ReferenciaObjeto};
 
@@ -30,6 +30,7 @@ pub enum Item {
     Pilar(Id<Pilar>),
     Viga(Id<Viga>),
     Laje(Id<Laje>),
+    Parede(Id<Parede>),
 }
 
 /// Em que nível da hierarquia a seleção está.
@@ -136,8 +137,10 @@ impl Selecao {
             // A ferragem (tubo do cabideiro ou desenho da ferragem) é do móvel: o clique seleciona o
             // móvel.
             (_, ReferenciaObjeto::Ferragem { movel, .. })
-            | (_, ReferenciaObjeto::FerragemDesenhada { movel, .. }) => Some(Item::Movel(movel)),
+            | (_, ReferenciaObjeto::FerragemDesenhada { movel, .. })
+            | (_, ReferenciaObjeto::Bancada { movel }) => Some(Item::Movel(movel)),
             (_, ReferenciaObjeto::Decoracao { malha }) => Some(Item::Decoracao(malha)),
+            (_, ReferenciaObjeto::Parede { parede }) => Some(Item::Parede(parede)),
             (_, ReferenciaObjeto::Pilar { pilar }) => Some(Item::Pilar(pilar)),
             (_, ReferenciaObjeto::Viga { viga }) => Some(Item::Viga(viga)),
             (_, ReferenciaObjeto::Laje { laje }) => Some(Item::Laje(laje)),
@@ -161,12 +164,12 @@ impl Selecao {
             (Contexto::Raiz, _) => false,
             (Contexto::Movel(atual), ReferenciaObjeto::Chapa { movel, .. })
             | (Contexto::Movel(atual), ReferenciaObjeto::Ferragem { movel, .. })
-            | (Contexto::Movel(atual), ReferenciaObjeto::FerragemDesenhada { movel, .. }) => {
-                atual != movel
-            }
+            | (Contexto::Movel(atual), ReferenciaObjeto::FerragemDesenhada { movel, .. })
+            | (Contexto::Movel(atual), ReferenciaObjeto::Bancada { movel }) => atual != movel,
             (
                 Contexto::Movel(_),
                 ReferenciaObjeto::Decoracao { .. }
+                | ReferenciaObjeto::Parede { .. }
                 | ReferenciaObjeto::Pilar { .. }
                 | ReferenciaObjeto::Viga { .. }
                 | ReferenciaObjeto::Laje { .. }
@@ -234,10 +237,16 @@ impl Selecao {
             }
             // A ferragem (tubo do cabideiro) não tem contexto próprio: seleciona o móvel dela.
             Some(ReferenciaObjeto::Ferragem { movel, .. })
-            | Some(ReferenciaObjeto::FerragemDesenhada { movel, .. }) => {
+            | Some(ReferenciaObjeto::FerragemDesenhada { movel, .. })
+            | Some(ReferenciaObjeto::Bancada { movel }) => {
                 self.contexto = Contexto::Raiz;
                 self.itens.clear();
                 self.itens.insert(Item::Movel(movel));
+            }
+            Some(ReferenciaObjeto::Parede { parede }) => {
+                self.contexto = Contexto::Raiz;
+                self.itens.clear();
+                self.itens.insert(Item::Parede(parede));
             }
             Some(ReferenciaObjeto::Cobertura { .. })
             | Some(ReferenciaObjeto::Escada { .. })

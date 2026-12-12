@@ -141,6 +141,8 @@ impl Planta {
                     lado_referencia,
                     fase,
                     etiquetas: Vec::new(),
+                    material_face_esquerda: None,
+                    material_face_direita: None,
                 });
             }
             Ok(())

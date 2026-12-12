@@ -274,6 +274,8 @@ fn converter_no_texto(
                 lado_referencia: g.lado,
                 fase: p.fase.unwrap_or(Fase::Existente),
                 etiquetas: Vec::new(),
+                material_face_esquerda: None,
+                material_face_direita: None,
             },
         ));
     }

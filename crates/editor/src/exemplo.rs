@@ -96,6 +96,7 @@ pub fn projeto_de_exemplo() -> Projeto {
                     encostado_em: None,
                     etiquetas: vec![],
                     numero: 0,
+                    bancada: None,
                 }))
             })
             .expect("inserir móvel");
@@ -133,6 +134,8 @@ pub fn projeto_de_exemplo_com_obra() -> Projeto {
         lado_referencia: LadoReferencia::Esquerdo,
         fase: Fase::Existente,
         etiquetas: vec![],
+        material_face_esquerda: None,
+        material_face_direita: None,
     };
     let (largura, profundidade) = (3600.0, 3000.0);
     let ((sul, leste, norte, _oeste), _) = projeto

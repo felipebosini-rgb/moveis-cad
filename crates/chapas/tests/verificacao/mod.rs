@@ -372,6 +372,7 @@ impl Cenario {
                 encostado_em: None,
                 etiquetas: vec![],
                 numero: 0,
+                bancada: None,
             },
         );
 

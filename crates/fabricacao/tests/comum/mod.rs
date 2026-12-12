@@ -88,6 +88,7 @@ fn movel(ambiente: Id<Ambiente>, nome: &str) -> Movel {
         encostado_em: None,
         etiquetas: vec![],
         numero: 0,
+        bancada: None,
     }
 }
 

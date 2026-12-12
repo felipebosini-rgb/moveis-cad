@@ -73,6 +73,11 @@ export global AcervoUi {
     in property <bool> mostra-aplicar-forro: false;
     in property <bool> pode-aplicar-forro: false;
     in property <string> dica-revestimento;
+    // Parede selecionada: habilita aplicar material na face esquerda ou direita (AC6).
+    in property <bool> pode-aplicar-parede: false;
+    // Móvel selecionado: habilita aplicar material na bancada visual (AC6).
+    in property <bool> pode-aplicar-bancada: false;
+    in property <string> rotulo-bancada;
 
     callback abrir-tela();
     callback fechar();
@@ -83,6 +88,9 @@ export global AcervoUi {
     callback escolher-comodo(int);
     callback aplicar-no-piso();
     callback aplicar-no-forro();
+    callback aplicar-parede-esquerda();
+    callback aplicar-parede-direita();
+    callback aplicar-bancada();
     callback usar-ceu();
     callback inserir();
     // Cada fechamento dos créditos soma um: a tela do acervo devolve o foco quando ele muda.
@@ -468,6 +476,26 @@ export component TelaAcervo inherits Dialogo {
                                 font-size: 12px;
                                 color: Paleta.texto-suave;
                                 wrap: word-wrap;
+                            }
+                            if AcervoUi.pode-aplicar-parede: VerticalLayout {
+                                spacing: 6px;
+                                RotuloGrupo { text: "APLICAR NA PAREDE SELECIONADA"; font-size: 11px; }
+                                Botao {
+                                    texto: "Aplicar na face esquerda";
+                                    clicado => { AcervoUi.aplicar-parede-esquerda(); }
+                                }
+                                Botao {
+                                    texto: "Aplicar na face direita";
+                                    clicado => { AcervoUi.aplicar-parede-direita(); }
+                                }
+                            }
+                            if AcervoUi.pode-aplicar-bancada: VerticalLayout {
+                                spacing: 6px;
+                                RotuloGrupo { text: "APLICAR NA BANCADA VISUAL"; font-size: 11px; }
+                                Botao {
+                                    texto: AcervoUi.rotulo-bancada != "" ? AcervoUi.rotulo-bancada : "Aplicar na bancada";
+                                    clicado => { AcervoUi.aplicar-bancada(); }
+                                }
                             }
                         }
                         }

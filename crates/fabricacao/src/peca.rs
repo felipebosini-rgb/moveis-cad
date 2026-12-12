@@ -764,6 +764,7 @@ mod testes {
             encostado_em: None,
             etiquetas: vec![],
             numero: 0,
+            bancada: None,
         });
         let mut chapa = c.chapa(0, 100.0, 100.0, 18.0, Fitas::default());
         chapa.movel = outro;

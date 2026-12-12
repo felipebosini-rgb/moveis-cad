@@ -198,6 +198,7 @@ pub fn aereo() -> Movel {
         encostado_em: Some(id(PAREDE_CENTRO)),
         etiquetas: vec![],
         numero: 1,
+        bancada: None,
     }
 }
 
@@ -246,6 +247,7 @@ pub fn torre() -> Movel {
         encostado_em: None,
         etiquetas: vec![id(ETIQUETA)],
         numero: 2,
+        bancada: None,
     }
 }
 
@@ -291,6 +293,7 @@ pub fn balcao_de_pia() -> Movel {
         encostado_em: None,
         etiquetas: vec![],
         numero: 4,
+        bancada: None,
     }
 }
 
@@ -307,6 +310,7 @@ pub fn movel_livre() -> Movel {
         encostado_em: Some(id(PAREDE_DIREITA)),
         etiquetas: vec![],
         numero: 3,
+        bancada: None,
     }
 }
 
@@ -413,6 +417,8 @@ pub fn exemplo_completo() -> Projeto {
             lado_referencia: lado,
             fase,
             etiquetas: vec![],
+            material_face_esquerda: None,
+            material_face_direita: None,
         };
         tx.inserir_com_id(
             id(PAREDE_CENTRO),

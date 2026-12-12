@@ -134,3 +134,71 @@ fn python_abre_o_arquivo_gravado() {
     let t = rodar("python3", &["-I", "-m", "zipfile", "-t", arq]).unwrap();
     assert!(t.status.success(), "{}", texto(&t.stderr));
 }
+
+#[test]
+fn salvar_sem_material_de_parede_ou_bancada_nao_grava_campos_opcionais() {
+    let pasta = PastaTemp::nova("retro-parede-bancada");
+    let caminho = gravar(&pasta);
+    let Some(saida) = rodar("unzip", &["-p", caminho.to_str().unwrap(), "projeto.json"]) else {
+        return;
+    };
+    assert!(saida.status.success());
+    let conteudo = texto(&saida.stdout);
+    assert!(
+        !conteudo.contains("material_face_esquerda"),
+        "não deve gravar material_face_esquerda quando ausente"
+    );
+    assert!(
+        !conteudo.contains("material_face_direita"),
+        "não deve gravar material_face_direita quando ausente"
+    );
+    assert!(
+        !conteudo.contains("\"bancada\""),
+        "não deve gravar bancada quando ausente"
+    );
+}
+
+#[test]
+fn salvar_e_reabrir_com_material_de_parede_e_bancada_preserva_tudo() {
+    let pasta = PastaTemp::nova("salva-parede-bancada");
+    let relogio = RelogioFalso::novo();
+    let rec = PastaTemp::nova("rec-parede-bancada");
+    let mut cfg = configuracao_com_pasta(&relogio, &rec);
+    cfg.conteiner = std::sync::Arc::new(ConteinerZip);
+
+    let mut p = projeto_completo();
+    let parede_id = p.paredes().iter().next().map(|(id, _)| id).unwrap();
+    let movel_id = p.moveis().iter().next().map(|(id, _)| id).unwrap();
+    let mat_id = p.materiais().iter().next().map(|(id, _)| id).unwrap();
+    p.transacao("aplica material em parede e bancada", |tx| {
+        tx.alterar(parede_id, |pa| {
+            pa.material_face_esquerda = Some(mat_id);
+            pa.material_face_direita = Some(mat_id);
+        })?;
+        tx.alterar(movel_id, |m| {
+            m.bancada = Some(modelo::BancadaVisual {
+                material: mat_id,
+                espessura_mm: 38.0,
+                avanco_frontal_mm: 25.0,
+            });
+        })?;
+        Ok::<(), modelo::Erro>(())
+    })
+    .unwrap();
+
+    let mut doc = Documento::novo(&p, cfg.clone()).unwrap();
+    let caminho = pasta.caminho("com-parede-e-bancada.axarq");
+    doc.salvar_como(&caminho, &p).unwrap();
+    doc.fechar().unwrap();
+
+    conferir_com_unzip(&caminho, modelo::VERSAO_FORMATO);
+    let a = aberto(Documento::abrir(&caminho, cfg).unwrap());
+    let pa = a.projeto.obter(parede_id).unwrap();
+    assert_eq!(pa.material_face_esquerda, Some(mat_id));
+    assert_eq!(pa.material_face_direita, Some(mat_id));
+    let bc = a.projeto.obter(movel_id).unwrap().bancada.as_ref().unwrap();
+    assert_eq!(bc.material, mat_id);
+    assert_eq!(bc.espessura_mm, 38.0);
+    assert_eq!(bc.avanco_frontal_mm, 25.0);
+    a.documento.fechar().unwrap();
+}

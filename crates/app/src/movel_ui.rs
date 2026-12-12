@@ -1990,7 +1990,8 @@ fn movel_selecionado(sessao: &Sessao) -> Option<Id<Movel>> {
             | Item::Luminaria(_)
             | Item::Pilar(_)
             | Item::Viga(_)
-            | Item::Laje(_) => return None,
+            | Item::Laje(_)
+            | Item::Parede(_) => return None,
         };
         match dono {
             None => dono = Some(este),
@@ -3644,6 +3645,8 @@ pub(crate) mod testes {
                     lado_referencia: lado,
                     fase: Fase::Existente,
                     etiquetas: vec![],
+                    material_face_esquerda: None,
+                    material_face_direita: None,
                 });
             }
             Ok(())
@@ -4245,6 +4248,8 @@ pub(crate) mod testes {
                     lado_referencia: lado,
                     fase: Fase::Existente,
                     etiquetas: vec![],
+                    material_face_esquerda: None,
+                    material_face_direita: None,
                 });
             }
             Ok(())

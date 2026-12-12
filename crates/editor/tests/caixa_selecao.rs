@@ -98,6 +98,7 @@ fn cenario() -> Cenario {
                 encostado_em: None,
                 etiquetas: vec![],
                 numero: 0,
+                bancada: None,
             });
             let fina = tx.inserir(chapa(movel, material, 1000, 600, de_pe()));
             let pequena = tx.inserir(chapa(

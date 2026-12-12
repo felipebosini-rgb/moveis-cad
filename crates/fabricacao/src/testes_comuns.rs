@@ -129,6 +129,7 @@ pub fn cena() -> Cena {
                 encostado_em: None,
                 etiquetas: vec![],
                 numero: 0,
+                bancada: None,
             });
             Ok((
                 ambiente,

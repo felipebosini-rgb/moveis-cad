@@ -1679,6 +1679,12 @@ impl Validador<'_> {
             finitos(o, "fim", &[p.fim.x, p.fim.y])?;
             obra(o, "espessura", p.espessura)?;
             obra(o, "altura", p.altura)?;
+            if let Some(m) = p.material_face_esquerda {
+                referencia(d, o, "material_face_esquerda", m)?;
+            }
+            if let Some(m) = p.material_face_direita {
+                referencia(d, o, "material_face_direita", m)?;
+            }
             referencias(d, o, "etiquetas", &p.etiquetas)?;
         }
         Ok(())
@@ -1816,6 +1822,11 @@ impl Validador<'_> {
                 }
             }
             referencias(d, o, "etiquetas", &m.etiquetas)?;
+            if let Some(bancada) = &m.bancada {
+                referencia(d, o, "bancada.material", bancada.material)?;
+                obra_positiva(o, "bancada.espessura_mm", bancada.espessura_mm)?;
+                obra(o, "bancada.avanco_frontal_mm", bancada.avanco_frontal_mm)?;
+            }
             if let Some(receita) = &m.receita {
                 self.receita(id, receita)
                     .map_err(|e| e.prefixar_campo("receita"))?;

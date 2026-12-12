@@ -1256,3 +1256,326 @@ fn reabrir_projeto_com_piso_e_forro_sem_pasta_do_acervo_mantem_materiais_e_mapas
     }
     assert_eq!(recursos_para_arquivo(&s2), recursos_salvos);
 }
+
+// ---------------------------------------------------------------- AC6: parede (por face) e bancada
+
+/// Monta um projeto mínimo com um ambiente e uma parede (sem material nas faces).
+fn projeto_com_parede() -> (Projeto, Id<modelo::Parede>) {
+    let mut p = Projeto::novo("parede");
+    let (parede, _) = p
+        .transacao("parede de teste", |tx| {
+            let ambiente = tx.inserir(modelo::Ambiente {
+                codigo: 1,
+                nome: "Cozinha".into(),
+                pe_direito: 2700.0,
+                ordem: 1,
+                nivel: None,
+                etiquetas: vec![],
+            });
+            let parede = tx.inserir(modelo::Parede {
+                ambiente,
+                inicio: PontoPlanta { x: 0.0, y: 0.0 },
+                fim: PontoPlanta { x: 3000.0, y: 0.0 },
+                espessura: 150.0,
+                altura: 2700.0,
+                lado_referencia: modelo::LadoReferencia::Esquerdo,
+                fase: Fase::Existente,
+                etiquetas: vec![],
+                material_face_esquerda: None,
+                material_face_direita: None,
+            });
+            Ok(parede)
+        })
+        .expect("aceito");
+    (p, parede)
+}
+
+/// Coleta os arquivos de recursos de imagem da sessão como seriam gravados dentro do `.axarq`.
+fn recursos_gravados_da_sessao(s: &Sessao) -> BTreeMap<String, Vec<u8>> {
+    let mut saida = BTreeMap::new();
+    for (id, rec) in s.projeto().recursos().iter() {
+        if let Some(bytes) = s.imagens_dos_materiais().get(&id) {
+            saida.insert(format!("{}.{}", rec.hash, rec.extensao), bytes.to_vec());
+        }
+    }
+    saida
+}
+
+#[test]
+fn parede_recebe_material_por_face_desfaz_em_um_passo_e_reabre_sem_acervo() {
+    let pasta = Pasta::nova("parede-faces");
+    let acervo = montar_acervo(&pasta.0.join("acervo"));
+    let (projeto, parede) = projeto_com_parede();
+    let mut s = Sessao::com_projeto(projeto);
+    let recursos_antes = hashes(&s);
+
+    // Aplica madeira na face esquerda e pedra na face direita — cada uma em 1 passo de desfazer.
+    s.aplicar_acervo_na_parede(
+        &acervo,
+        parede,
+        modelo::FaceParede::Esquerda,
+        "ambientcg/Wood049",
+    )
+    .expect("face esquerda");
+    let mat_esq = s
+        .projeto()
+        .obter(parede)
+        .unwrap()
+        .material_face_esquerda
+        .expect("material na face esquerda");
+    assert_eq!(
+        s.projeto().obter(mat_esq).unwrap().codigo,
+        "acervo:ambientcg/Wood049"
+    );
+    assert_eq!(
+        s.projeto().obter(parede).unwrap().material_face_direita,
+        None
+    );
+    assert_eq!(hashes(&s).len(), recursos_antes.len() + 3);
+
+    s.aplicar_acervo_na_parede(
+        &acervo,
+        parede,
+        modelo::FaceParede::Direita,
+        "ambientcg/Stone001",
+    )
+    .expect("face direita");
+    let mat_dir = s
+        .projeto()
+        .obter(parede)
+        .unwrap()
+        .material_face_direita
+        .expect("material na face direita");
+    assert_ne!(mat_esq, mat_dir);
+    assert_eq!(
+        s.projeto().obter(mat_dir).unwrap().codigo,
+        "acervo:ambientcg/Stone001"
+    );
+    assert_eq!(
+        s.projeto().obter(parede).unwrap().material_face_esquerda,
+        Some(mat_esq)
+    );
+    assert_eq!(hashes(&s).len(), recursos_antes.len() + 6);
+    s.projeto().validar().expect("o projeto confere");
+
+    // Desfazer 1 passo limpa só a face direita e seus 3 recursos; a face esquerda continua.
+    let passo_dir = s.desfazer().expect("desfaz face direita");
+    assert!(passo_dir.contains("parede"), "{passo_dir}");
+    assert_eq!(
+        s.projeto().obter(parede).unwrap().material_face_direita,
+        None
+    );
+    assert_eq!(
+        s.projeto().obter(parede).unwrap().material_face_esquerda,
+        Some(mat_esq)
+    );
+    assert_eq!(hashes(&s).len(), recursos_antes.len() + 3);
+
+    // Desfazer outro passo volta ao estado inicial sem recursos órfãos.
+    let passo_esq = s.desfazer().expect("desfaz face esquerda");
+    assert!(passo_esq.contains("parede"), "{passo_esq}");
+    assert_eq!(
+        s.projeto().obter(parede).unwrap().material_face_esquerda,
+        None
+    );
+    assert_eq!(hashes(&s), recursos_antes, "sem recursos órfãos");
+
+    // Reaplica ambas as faces, salva e reabre SEM o acervo instalado.
+    s.aplicar_acervo_na_parede(
+        &acervo,
+        parede,
+        modelo::FaceParede::Esquerda,
+        "ambientcg/Wood049",
+    )
+    .unwrap();
+    s.aplicar_acervo_na_parede(
+        &acervo,
+        parede,
+        modelo::FaceParede::Direita,
+        "ambientcg/Stone001",
+    )
+    .unwrap();
+    let mat_esq2 = s
+        .projeto()
+        .obter(parede)
+        .unwrap()
+        .material_face_esquerda
+        .unwrap();
+    let mat_dir2 = s
+        .projeto()
+        .obter(parede)
+        .unwrap()
+        .material_face_direita
+        .unwrap();
+    let json_salvo = serde_json::to_string(s.projeto()).unwrap();
+    let recursos_salvos = recursos_gravados_da_sessao(&s);
+    assert_eq!(recursos_salvos.len(), 6);
+    drop(acervo);
+    drop(pasta);
+
+    let projeto_reaberto: Projeto = serde_json::from_str(&json_salvo).unwrap();
+    let (mut reaberta, avisos) = Sessao::de_arquivo(projeto_reaberto, &recursos_salvos);
+    assert!(avisos.is_empty(), "{avisos:?}");
+    let pa = reaberta.projeto().obter(parede).unwrap();
+    assert_eq!(pa.material_face_esquerda, Some(mat_esq2));
+    assert_eq!(pa.material_face_direita, Some(mat_dir2));
+    assert_eq!(reaberta.imagens_dos_materiais().len(), 6);
+    reaberta.projeto().validar().expect("reaberto sem acervo");
+
+    // Limpar material de uma face também funciona em 1 passo de desfazer.
+    reaberta
+        .limpar_material_da_parede(parede, modelo::FaceParede::Direita)
+        .unwrap();
+    assert_eq!(
+        reaberta
+            .projeto()
+            .obter(parede)
+            .unwrap()
+            .material_face_direita,
+        None
+    );
+    assert_eq!(
+        reaberta
+            .projeto()
+            .obter(parede)
+            .unwrap()
+            .material_face_esquerda,
+        Some(mat_esq2)
+    );
+    assert!(reaberta.desfazer().is_some());
+    assert_eq!(
+        reaberta
+            .projeto()
+            .obter(parede)
+            .unwrap()
+            .material_face_direita,
+        Some(mat_dir2)
+    );
+}
+
+#[test]
+fn bancada_recebe_material_do_acervo_desfaz_em_um_passo_e_reabre_sem_acervo() {
+    let pasta = Pasta::nova("bancada");
+    let acervo = montar_acervo(&pasta.0.join("acervo"));
+    let mut s = Sessao::nova();
+    let movel = s
+        .inserir_movel_de_partida(&pedido(), &catalogo())
+        .expect("o balcão entra");
+    let recursos_antes = hashes(&s);
+
+    s.aplicar_acervo_na_bancada(&acervo, movel, "ambientcg/Stone001")
+        .expect("aplica pedra na bancada");
+    let bc = s
+        .projeto()
+        .obter(movel)
+        .unwrap()
+        .bancada
+        .as_ref()
+        .expect("bancada criada");
+    let mat_pedra = bc.material;
+    assert_eq!(
+        s.projeto().obter(mat_pedra).unwrap().codigo,
+        "acervo:ambientcg/Stone001"
+    );
+    assert_eq!(bc.espessura_mm, modelo::ESPESSURA_BANCADA_PADRAO_MM);
+    assert_eq!(hashes(&s).len(), recursos_antes.len() + 3);
+    s.projeto().validar().expect("o projeto confere");
+
+    // 1 único passo de desfazer remove a bancada e os 3 recursos copiados.
+    let passo = s.desfazer().expect("desfaz bancada");
+    assert!(passo.contains("bancada"), "{passo}");
+    assert!(s.projeto().obter(movel).unwrap().bancada.is_none());
+    assert_eq!(hashes(&s), recursos_antes, "sem recursos órfãos");
+
+    // Reaplica, salva e reabre SEM o acervo instalado.
+    s.aplicar_acervo_na_bancada(&acervo, movel, "ambientcg/Stone001")
+        .unwrap();
+    let mat_pedra2 = s
+        .projeto()
+        .obter(movel)
+        .unwrap()
+        .bancada
+        .as_ref()
+        .unwrap()
+        .material;
+    let json_salvo = serde_json::to_string(s.projeto()).unwrap();
+    let recursos_salvos = recursos_gravados_da_sessao(&s);
+    assert_eq!(recursos_salvos.len(), 3);
+    drop(acervo);
+    drop(pasta);
+
+    let projeto_reaberto: Projeto = serde_json::from_str(&json_salvo).unwrap();
+    let (mut reaberta, avisos) = Sessao::de_arquivo(projeto_reaberto, &recursos_salvos);
+    assert!(avisos.is_empty(), "{avisos:?}");
+    let bc2 = reaberta
+        .projeto()
+        .obter(movel)
+        .unwrap()
+        .bancada
+        .as_ref()
+        .expect("bancada preservada");
+    assert_eq!(bc2.material, mat_pedra2);
+    assert_eq!(reaberta.imagens_dos_materiais().len(), 3);
+    reaberta.projeto().validar().expect("reaberto sem acervo");
+
+    // Limpar bancada funciona em 1 passo de desfazer.
+    reaberta.limpar_material_da_bancada(movel).unwrap();
+    assert!(reaberta.projeto().obter(movel).unwrap().bancada.is_none());
+    assert!(reaberta.desfazer().is_some());
+    assert_eq!(
+        reaberta
+            .projeto()
+            .obter(movel)
+            .unwrap()
+            .bancada
+            .as_ref()
+            .map(|b| b.material),
+        Some(mat_pedra2)
+    );
+}
+
+#[test]
+fn parede_nova_sem_material_e_selecionavel_no_3d_e_recebe_primeiro_material() {
+    let pasta = Pasta::nova("parede-selecao-3d");
+    let acervo = montar_acervo(&pasta.0.join("acervo"));
+    let (projeto, parede) = projeto_com_parede();
+    assert_eq!(projeto.obter(parede).unwrap().material_face_esquerda, None);
+    assert_eq!(projeto.obter(parede).unwrap().material_face_direita, None);
+
+    let mut s = Sessao::com_projeto(projeto);
+    assert_eq!(s.parede_selecionada(), None);
+
+    // Parede recém-criada (ambas as faces None) aparece na cena 3D e pode ser clicada.
+    let id_3d = s
+        .cena()
+        .objetos
+        .iter()
+        .find(|o| o.referencia == vista3d::ReferenciaObjeto::Parede { parede })
+        .expect("parede sem material deve estar selecionável na cena 3D")
+        .id;
+
+    s.clicar(id_3d, editor::Modificadores::default());
+    assert!(s.selecao().contem(editor::Item::Parede(parede)));
+    assert_eq!(s.parede_selecionada(), Some(parede));
+
+    // Com a parede selecionada, aplica o primeiro revestimento pelo fluxo normal do Acervo.
+    let selecionada = s.parede_selecionada().expect("parede selecionada");
+    s.aplicar_acervo_na_parede(
+        &acervo,
+        selecionada,
+        modelo::FaceParede::Esquerda,
+        "ambientcg/Wood049",
+    )
+    .expect("primeiro material aplicado na parede nova");
+
+    let pa = s.projeto().obter(parede).unwrap();
+    let mat = pa
+        .material_face_esquerda
+        .expect("material na face esquerda");
+    assert_eq!(
+        s.projeto().obter(mat).unwrap().codigo,
+        "acervo:ambientcg/Wood049"
+    );
+    assert_eq!(pa.material_face_direita, None);
+    assert!(s.ids_destacados().contains(&id_3d));
+}

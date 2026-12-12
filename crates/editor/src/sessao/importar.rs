@@ -908,6 +908,7 @@ impl Sessao {
                         encostado_em: None,
                         etiquetas: vec![],
                         numero: 0,
+                        bancada: None,
                     });
                     resultado.movel = Some(movel);
                     for ((s, pose), material) in a_converter.iter().zip(materiais) {

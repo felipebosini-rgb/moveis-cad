@@ -224,6 +224,7 @@ fn roupeiro_gerado_pelo_motor_compra_um_trilho_e_uma_roldana_por_folha() {
                 encostado_em: None,
                 etiquetas: vec![],
                 numero: 0,
+                bancada: None,
             }));
             Ok(())
         })

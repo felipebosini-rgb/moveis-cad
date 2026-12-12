@@ -132,6 +132,7 @@ fn projeto_do_l() -> Projeto {
                 encostado_em: None,
                 etiquetas: vec![],
                 numero: 0,
+                bancada: None,
             },
         )?;
         Ok(())

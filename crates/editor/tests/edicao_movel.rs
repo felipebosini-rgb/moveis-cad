@@ -822,6 +822,7 @@ fn movel_sem_chapas_nao_abre_a_edicao() {
                 encostado_em: None,
                 etiquetas: vec![],
                 numero: 0,
+                bancada: None,
             }))
         })
         .unwrap();

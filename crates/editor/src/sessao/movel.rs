@@ -1956,6 +1956,7 @@ impl Sessao {
             Item::Pilar(p) => self.projeto.pilares().contem(p),
             Item::Viga(v) => self.projeto.vigas().contem(v),
             Item::Laje(l) => self.projeto.lajes().contem(l),
+            Item::Parede(p) => self.projeto.paredes().contem(p),
         });
         // O que a inserção pela elevação guardava (vãos escolhidos, alvo) era do projeto de antes.
         self.sincronizar_edicao_do_movel();
@@ -2864,9 +2865,19 @@ impl Sessao {
             (None, None)
         };
 
-        // A posição: ao lado da obra; a altura (o piso ou a parede) vem da altura final da
-        // caixa, que a pessoa pode ter mudado (ver `PontoDePartida::altura_de_instalacao`).
-        let obra = self.cena_da_obra().caixa();
+        // A posição: ao lado dos móveis/decorações existentes (paredes são envoltória do ambiente
+        // e não devem empurrar o primeiro móvel para fora do cômodo); a altura vem da caixa.
+        let obra =
+            self.cena_da_obra()
+                .objetos
+                .iter()
+                .fold(vista3d::matematica::Caixa3::VAZIA, |c, o| {
+                    if matches!(o.referencia, vista3d::ReferenciaObjeto::Parede { .. }) {
+                        c
+                    } else {
+                        c.uniao(o.caixa)
+                    }
+                });
         let x = if obra.e_vazia() {
             0.0
         } else {
@@ -3042,6 +3053,7 @@ impl Sessao {
                     encostado_em: None,
                     etiquetas: vec![],
                     numero: 0,
+                    bancada: None,
                 }))
             })
         };

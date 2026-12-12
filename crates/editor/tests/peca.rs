@@ -1195,6 +1195,7 @@ fn movel_livre_nao_tem_painel_de_ajuste() {
                 encostado_em: None,
                 etiquetas: vec![],
                 numero: 0,
+                bancada: None,
             }))
         })
         .unwrap();

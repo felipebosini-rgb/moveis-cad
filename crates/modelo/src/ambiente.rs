@@ -45,6 +45,26 @@ pub enum LadoReferencia {
     Direito,
 }
 
+/// Qual das duas faces principais de uma [`Parede`], olhando do início para o fim.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FaceParede {
+    /// Face à esquerda do eixo (normal `+n` no sentido início → fim).
+    Esquerda,
+    /// Face à direita do eixo (normal `-n` no sentido início → fim).
+    Direita,
+}
+
+impl FaceParede {
+    /// Rótulo legível da face da parede.
+    pub const fn nome(self) -> &'static str {
+        match self {
+            FaceParede::Esquerda => "face esquerda",
+            FaceParede::Direita => "face direita",
+        }
+    }
+}
+
 /// Parede de um ambiente: eixo de dois pontos na planta. Espessura e altura não negativas.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Parede {
@@ -59,6 +79,34 @@ pub struct Parede {
     pub lado_referencia: LadoReferencia,
     pub fase: Fase,
     pub etiquetas: Vec<Id<Etiqueta>>,
+    /// Material visual aplicado na face esquerda (olhando do início para o fim). Estritamente
+    /// visual: não altera quantitativos nem fabricação. Ausente no JSON quando `None`, mantendo
+    /// compatibilidade com arquivos antigos sem subir a versão do formato.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub material_face_esquerda: Option<Id<Material>>,
+    /// Material visual aplicado na face direita (olhando do início para o fim). Estritamente
+    /// visual: não altera quantitativos nem fabricação. Ausente no JSON quando `None`, mantendo
+    /// compatibilidade com arquivos antigos sem subir a versão do formato.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub material_face_direita: Option<Id<Material>>,
+}
+
+impl Parede {
+    /// Material visual aplicado na `face`, se houver.
+    pub fn material_da_face(&self, face: FaceParede) -> Option<Id<Material>> {
+        match face {
+            FaceParede::Esquerda => self.material_face_esquerda,
+            FaceParede::Direita => self.material_face_direita,
+        }
+    }
+
+    /// Define ou limpa o material visual da `face`.
+    pub fn definir_material_da_face(&mut self, face: FaceParede, material: Option<Id<Material>>) {
+        match face {
+            FaceParede::Esquerda => self.material_face_esquerda = material,
+            FaceParede::Direita => self.material_face_direita = material,
+        }
+    }
 }
 
 /// Tipo de abertura.

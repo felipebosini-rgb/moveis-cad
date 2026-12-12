@@ -78,6 +78,7 @@ fn projeto_do_balcao(lados: &[LadoDoTamponamento]) -> Projeto {
                 encostado_em: None,
                 etiquetas: vec![],
                 numero: 0,
+                bancada: None,
             },
         )?;
         Ok(())

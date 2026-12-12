@@ -64,6 +64,8 @@ pub fn parede(
             lado_referencia: lado,
             fase: Fase::Existente,
             etiquetas: vec![],
+            material_face_esquerda: None,
+            material_face_direita: None,
         },
     )
 }
@@ -199,6 +201,7 @@ pub fn movel(
             etiquetas: vec![],
             numero: 0,
             proximo_numero_peca: 1,
+            bancada: None,
         },
     );
     let ident = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
@@ -331,6 +334,8 @@ pub fn projeto_grande(salas: usize, moveis_por_sala: usize) -> (Projeto, Id<Ambi
                     lado_referencia: c,
                     fase: Fase::Existente,
                     etiquetas: vec![],
+                    material_face_esquerda: None,
+                    material_face_direita: None,
                 });
             }
             for m in 0..moveis_por_sala {
@@ -348,6 +353,7 @@ pub fn projeto_grande(salas: usize, moveis_por_sala: usize) -> (Projeto, Id<Ambi
                     etiquetas: vec![],
                     numero: 0,
                     proximo_numero_peca: 1,
+                    bancada: None,
                 });
                 let ident = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
                 for (papel, w, d, z) in [

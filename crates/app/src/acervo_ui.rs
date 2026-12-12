@@ -218,8 +218,11 @@ pub fn ligar(ctx: &Ctx) {
         let ctx = ctx.clone();
         ui.on_escolher_aba(move |indice| {
             ctx.com_estado_e_janela(|app, e| {
-                if let Some(aba) = usize::try_from(indice).ok().and_then(Aba::do_indice) {
+                if let Some(aba) = usize::try_from(indice).ok().and_then(Aba::do_indice)
+                    && e.acervo.aba != aba
+                {
                     e.acervo.aba = aba;
+                    e.acervo.selecionado = None;
                 }
                 atualizar(app, e);
             });
@@ -840,8 +843,10 @@ fn espelhar(app: &Janela, e: &mut EstadoDoAcervo, sessao: &Sessao) {
     ui.set_pode_usar_ceu(
         e.aba == Aba::Ceus && escolhido.is_some_and(|i| i.categoria == Categoria::Ceu),
     );
-    // "Aplicar às peças" só faz sentido para as abas de material (não para céus nem objetos).
-    ui.set_mostra_aplicar(matches!(e.aba, Aba::Categoria(_)));
+    // "Aplicar às peças" só faz sentido para as abas de material com um material escolhido.
+    ui.set_mostra_aplicar(
+        matches!(e.aba, Aba::Categoria(_)) && escolhido.is_some_and(|i| i.categoria.e_material()),
+    );
     // "Inserir no projeto" só na aba dos objetos, com um objeto escolhido.
     ui.set_mostra_inserir(acervo_tela::pode_inserir_no_projeto(
         e.aba,

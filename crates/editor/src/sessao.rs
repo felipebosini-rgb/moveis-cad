@@ -425,7 +425,6 @@ pub struct AvisosFerragens3dNaTela {
 }
 
 /// Algo que não deu certo ao refazer a sessão a partir de um projeto aberto.
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum AvisoAoAbrir {
     /// O conteúdo de uma decoração está no arquivo, mas não se deixou ler (modelo estragado ou

@@ -481,25 +481,22 @@ fn arrastar_com_giros_intermediarios_grava_angulo_e_preserva_passo_unico() {
 
     let p1 = pixel_do_ponto(&mut s, [900.0, 700.0, 200.0]);
     assert!(s.atualizar_arrasto_decoracao(p1.0, p1.1));
-    assert_eq!(
+    assert!(
         s.girar_decoracao_ativa(PASSO_DE_GIRO_DECORACAO_GRAUS)
-            .unwrap(),
-        true
+            .unwrap()
     );
-    assert_eq!(
+    assert!(
         s.girar_decoracao_ativa(PASSO_DE_GIRO_DECORACAO_GRAUS)
-            .unwrap(),
-        true
+            .unwrap()
     );
-    assert_eq!(
+    assert!(
         s.girar_decoracao_ativa(-PASSO_DE_GIRO_DECORACAO_GRAUS)
-            .unwrap(),
-        true
+            .unwrap()
     );
 
     let p2 = pixel_do_ponto(&mut s, [1400.0, 1100.0, 200.0]);
     assert!(s.atualizar_arrasto_decoracao(p2.0, p2.1));
-    assert_eq!(s.girar_decoracao_ativa(90.0).unwrap(), true);
+    assert!(s.girar_decoracao_ativa(90.0).unwrap());
 
     // Nenhum passo entrou no histórico enquanto o arrasto está ativo.
     assert!(!s.tem_registros_pendentes());
@@ -533,29 +530,26 @@ fn girar_decoracao_selecionada_fora_do_arrasto_usa_um_passo_de_desfazer() {
 
     // Sem seleção, não gira nem registra passo.
     s.clicar(0, Modificadores::NENHUM);
-    assert_eq!(
-        s.girar_decoracao_ativa(PASSO_DE_GIRO_DECORACAO_GRAUS)
-            .unwrap(),
-        false
+    assert!(
+        !s.girar_decoracao_ativa(PASSO_DE_GIRO_DECORACAO_GRAUS)
+            .unwrap()
     );
     assert!(!s.tem_registros_pendentes());
 
     let id_cena = id_da_decoracao_na_cena(&mut s, id);
     s.clicar(id_cena, Modificadores::NENHUM);
 
-    assert_eq!(
+    assert!(
         s.girar_decoracao_ativa(PASSO_DE_GIRO_DECORACAO_GRAUS)
-            .unwrap(),
-        true
+            .unwrap()
     );
     assert!(perto_da_posicao(&s, id, (1000.0, 1000.0, 0.0, 15.0)));
     assert_eq!(s.tomar_registros().len(), 1);
 
     // Shift+R (sentido contrário) volta para 0°.
-    assert_eq!(
+    assert!(
         s.girar_decoracao_ativa(-PASSO_DE_GIRO_DECORACAO_GRAUS)
-            .unwrap(),
-        true
+            .unwrap()
     );
     assert!(perto_da_posicao(&s, id, (1000.0, 1000.0, 0.0, 0.0)));
     assert_eq!(s.tomar_registros().len(), 1);

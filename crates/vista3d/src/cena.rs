@@ -5289,6 +5289,7 @@ mod testes_texturas_de_decoracao {
                 });
                 let parede_id = tx.inserir(modelo::Parede {
                     ambiente,
+                    nivel: None,
                     inicio: modelo::PontoPlanta { x: 0.0, y: 0.0 },
                     fim: modelo::PontoPlanta { x: 3000.0, y: 0.0 },
                     espessura: 150.0,

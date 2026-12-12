@@ -35,6 +35,8 @@ fn montar_cozinha_10_pontos() -> (Projeto, modelo::Id<Nivel>, modelo::Id<Parede>
                 espessura: 150.0,
                 altura: 2700.0,
                 lado_referencia: LadoReferencia::Centro,
+                material_face_esquerda: None,
+                material_face_direita: None,
                 fase: Fase::Existente,
                 etiquetas: vec![],
             };

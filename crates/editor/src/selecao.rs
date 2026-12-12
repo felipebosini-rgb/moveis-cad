@@ -148,12 +148,13 @@ impl Selecao {
         }
     }
 
-    /// O objeto é a ferragem (tubo) do móvel do contexto em que se está.
+    /// O objeto é a ferragem (tubo/bancada) do móvel do contexto em que se está.
     fn e_ferragem_do_contexto(&self, alvo: ReferenciaObjeto) -> bool {
         matches!(
             (self.contexto, alvo),
             (Contexto::Movel(atual), ReferenciaObjeto::Ferragem { movel, .. })
                 | (Contexto::Movel(atual), ReferenciaObjeto::FerragemDesenhada { movel, .. })
+                | (Contexto::Movel(atual), ReferenciaObjeto::Bancada { movel })
                 if atual == movel
         )
     }

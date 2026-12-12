@@ -838,6 +838,7 @@ impl ProjetoAberto {
     /// `<nome>.antes-da-faxina.axarq`) com o estado atual da sessão, sem alterar o arquivo aberto,
     /// a trava nem a recuperação.
     pub fn salvar_copia_de_seguranca(&mut self, destino: &Path) -> Result<(), ErroAoSalvar> {
+        self.sessao.cancelar_arrasto_decoracao();
         let documento = Arc::clone(&self.documento);
         let mut guarda = travar(&documento);
         if guarda.is_none() {
@@ -851,6 +852,7 @@ impl ProjetoAberto {
     }
 
     fn gravar(&mut self, destino: Option<&Path>) -> Result<Vec<Aviso>, ErroAoSalvar> {
+        self.sessao.cancelar_arrasto_decoracao();
         if destino.is_none() {
             if self.somente_leitura {
                 return Err(Erro::SomenteLeitura.into());

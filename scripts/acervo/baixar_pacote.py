@@ -152,11 +152,19 @@ def extrair_repo_da_release(release):
     partes_url = urllib.parse.urlsplit(release["url"])
     segmentos = [s for s in partes_url.path.split("/") if s]
     exigir(
-        len(segmentos) == 6 and segmentos[2] == "releases" and segmentos[3] == "download",
+        partes_url.scheme == "https"
+        and (partes_url.hostname or "").lower() == "github.com"
+        and len(segmentos) == 6
+        and segmentos[2] == "releases"
+        and segmentos[3] == "download",
         "release.json: a url não segue o formato de release do GitHub "
         "(https://github.com/<dono>/<repo>/releases/download/<tag>/<arquivo>)",
     )
     dono, repo, _, _, tag, arquivo_url = segmentos
+    exigir(
+        dono not in (".", "..") and repo not in (".", "..") and tag not in (".", ".."),
+        "release.json: dono, repositório e tag na url não podem ser '.' ou '..'",
+    )
     exigir(
         tag == release["versao"],
         f"release.json: a tag na url ({tag!r}) difere da versao ({release['versao']!r})",

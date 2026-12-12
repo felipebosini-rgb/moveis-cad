@@ -549,8 +549,9 @@ mod testes {
     fn arquivo_que_nao_existe_da_a_mensagem_de_leitura() {
         let caminho = std::env::temp_dir().join("axiordos-nao-existe-de-verdade.obj");
         let acomp = Acompanhamento::default();
-        let erro = ler_em_fundo(pedido(), &caminho, "sumiu.obj", &acomp)
-            .expect_err("um arquivo que não existe não se lê");
+        let Err(erro) = ler_em_fundo(pedido(), &caminho, "sumiu.obj", &acomp) else {
+            panic!("um arquivo que não existe não se lê");
+        };
         let ErroEmFundo::Mensagem(mensagem) = erro else {
             panic!("esperava ErroEmFundo::Mensagem, veio {erro:?}");
         };

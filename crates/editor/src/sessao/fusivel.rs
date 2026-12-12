@@ -167,6 +167,8 @@ impl Sessao {
                 ReferenciaObjeto::Chapa { .. }
                 | ReferenciaObjeto::Ferragem { .. }
                 | ReferenciaObjeto::FerragemDesenhada { .. }
+                | ReferenciaObjeto::Bancada { .. }
+                | ReferenciaObjeto::Parede { .. }
                 | ReferenciaObjeto::Pilar { .. }
                 | ReferenciaObjeto::Viga { .. }
                 | ReferenciaObjeto::Laje { .. }

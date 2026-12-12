@@ -262,6 +262,12 @@ pub fn resumo_da_selecao_com(
                         ..vazio(TipoSelecao::Varios, &o.nome)
                     };
                 }
+                Some(Item::Parede(p)) if projeto.obter(p).is_some() => {
+                    return ResumoSelecao {
+                        selo: "Parede".into(),
+                        ..vazio(TipoSelecao::Varios, "Parede")
+                    };
+                }
                 _ => {}
             }
         }

@@ -467,7 +467,8 @@ fn etapas_de(comando: &Comando) -> Vec<&'static str> {
             let com_acervo = p
                 .componentes_opcionais
                 .iter()
-                .any(|c| c == COMPONENTE_ACERVO);
+                .any(|c| c == COMPONENTE_ACERVO)
+                || (p.componentes_opcionais.is_empty() && p.todos_componentes);
             let com_cycles = p
                 .componentes_opcionais
                 .iter()
@@ -1305,7 +1306,7 @@ impl Fluxo {
     // ----- regras internas -----
 
     fn comecar_habilitado(&self) -> bool {
-        self.dados.computador.windows_64 && self.cabe()
+        self.dados.computador.windows_64 && self.cabe_minimo()
     }
 
     fn instalar_habilitado(&self) -> bool {
@@ -1450,8 +1451,18 @@ impl Fluxo {
         usados.saturating_add(MARGEM_DE_ESPACO)
     }
 
+    /// O espaço mínimo obrigatório (apenas o programa e a margem, sem componentes opcionais).
+    fn espaco_minimo_obrigatorio(&self) -> u64 {
+        self.tamanho_do_componente(COMPONENTE_OBRIGATORIO)
+            .saturating_add(MARGEM_DE_ESPACO)
+    }
+
     fn cabe(&self) -> bool {
         self.dados.computador.espaco_livre >= self.espaco_necessario()
+    }
+
+    fn cabe_minimo(&self) -> bool {
+        self.dados.computador.espaco_livre >= self.espaco_minimo_obrigatorio()
     }
 
     fn alternar_opcao(&mut self, opcao: Opcao) {

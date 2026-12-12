@@ -477,17 +477,15 @@ impl Sessao {
         Ok(feitos)
     }
 
-    /// A única parede selecionada agora, se a seleção atual contém exatamente uma parede.
+    /// A única parede selecionada agora, se a seleção atual contém exclusivamente uma parede.
     pub fn parede_selecionada(&self) -> Option<Id<Parede>> {
-        let mut paredes = self.selecao.itens().filter_map(|item| match item {
-            Item::Parede(id) if self.projeto.paredes().contem(id) => Some(id),
-            _ => None,
-        });
-        let primeira = paredes.next()?;
-        if paredes.next().is_some() {
+        if self.selecao.len() != 1 {
             return None;
         }
-        Some(primeira)
+        match self.selecao.itens().next()? {
+            Item::Parede(id) if self.projeto.paredes().contem(id) => Some(id),
+            _ => None,
+        }
     }
 
     /// O único móvel selecionado (ou aberto em contexto) para receber uma bancada visual.
@@ -512,7 +510,12 @@ impl Sessao {
                         moveis.insert(c.movel);
                     }
                 }
-                Item::Decoracao(_) | Item::Parede(_) => return None,
+                Item::Decoracao(_)
+                | Item::Luminaria(_)
+                | Item::Pilar(_)
+                | Item::Viga(_)
+                | Item::Laje(_)
+                | Item::Parede(_) => return None,
             }
         }
         if moveis.len() == 1 {

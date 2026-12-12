@@ -112,8 +112,13 @@ pub fn anexar_pacote_em_executavel(
     let mut buffer = vec![0u8; TAMANHO_BUFFER];
 
     let resultado = (|| -> Resultado<u64> {
-        let mut total = copiar_em_partes(executavel_base, &mut escritor, &mut buffer)?;
-        total = total.saturating_add(copiar_em_partes(pacote_zip, &mut escritor, &mut buffer)?);
+        let mut total = copiar_em_partes(executavel_base, saida, &mut escritor, &mut buffer)?;
+        total = total.saturating_add(copiar_em_partes(
+            pacote_zip,
+            saida,
+            &mut escritor,
+            &mut buffer,
+        )?);
         escritor.flush().map_err(|e| Erro::arquivo(saida, &e))?;
         let arquivo_final = escritor
             .into_inner()
@@ -144,7 +149,12 @@ fn mesmo_arquivo(a: &Path, b: &Path) -> bool {
     }
 }
 
-fn copiar_em_partes(origem: &Path, destino: &mut impl Write, buffer: &mut [u8]) -> Resultado<u64> {
+fn copiar_em_partes(
+    origem: &Path,
+    caminho_destino: &Path,
+    destino: &mut impl Write,
+    buffer: &mut [u8],
+) -> Resultado<u64> {
     let mut leitor = File::open(origem).map_err(|e| Erro::arquivo(origem, &e))?;
     let mut total = 0u64;
     loop {
@@ -154,7 +164,7 @@ fn copiar_em_partes(origem: &Path, destino: &mut impl Write, buffer: &mut [u8]) 
         }
         destino
             .write_all(&buffer[..lidos])
-            .map_err(|e| Erro::arquivo(origem, &e))?;
+            .map_err(|e| Erro::arquivo(caminho_destino, &e))?;
         total = total.saturating_add(lidos as u64);
     }
     Ok(total)

@@ -132,6 +132,8 @@ mod testes {
             espessura: 150.0,
             altura: 2700.0,
             lado_referencia: LadoReferencia::Centro,
+            material_face_esquerda: None,
+            material_face_direita: None,
             fase,
             etiquetas: Vec::new(),
         }

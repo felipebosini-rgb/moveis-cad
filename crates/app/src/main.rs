@@ -132,6 +132,9 @@ struct Estado {
     caixa_inicio: Option<(f64, f64)>,
     /// Decoração já selecionada sobre a qual o botão esquerdo foi pressionado (candidata a arrasto).
     decoracao_pressionada: Option<modelo::Id<modelo::ObjetoMalha>>,
+    /// Arrasto de decoração cancelado por `Esc` enquanto o botão esquerdo ainda estava pressionado:
+    /// evita disparar caixa de seleção ou clique ao mover/soltar o botão (AC5).
+    arrasto_decoracao_cancelado: bool,
     ultimo_clique: Option<(Instant, (f64, f64))>,
     ultimo_meio: Option<Instant>,
     arquivo_de_configuracao: Option<PathBuf>,
@@ -611,6 +614,7 @@ fn ao_mover_o_ponteiro(app: &Janela, e: &mut Estado, pos: (f64, f64), mods: Modi
         let selecionando = botoes.esquerdo
             && !botoes.meio
             && !e.camera_arrastada
+            && !e.arrasto_decoracao_cancelado
             && e.projeto.sessao.ferramenta() == Ferramenta::Selecionar;
         if selecionando {
             let d = ((pos.0 - e.pressionado_em.0).powi(2) + (pos.1 - e.pressionado_em.1).powi(2))
@@ -655,6 +659,7 @@ fn ao_apertar(app: &Janela, e: &mut Estado, botao: i32, pos: (f64, f64)) {
     e.cursor = pos;
     e.caixa_inicio = None;
     e.decoracao_pressionada = None;
+    e.arrasto_decoracao_cancelado = false;
     if botao == 0 {
         let id = id_sob_o_cursor(e, pos);
         e.decoracao_pressionada = e.projeto.sessao.decoracao_arrastavel_no_id(id);
@@ -684,7 +689,7 @@ fn ao_soltar(app: &Janela, e: &mut Estado, botao: i32, pos: (f64, f64), mods: Mo
     if botao == 0 {
         e.decoracao_pressionada = None;
     }
-    if botao == 0 && !e.camera_arrastada {
+    if botao == 0 && !e.camera_arrastada && !e.arrasto_decoracao_cancelado {
         if e.projeto.sessao.arrastando_decoracao() {
             if let Err(erro) = e.projeto.sessao.finalizar_arrasto_decoracao() {
                 e.projeto
@@ -717,6 +722,7 @@ fn ao_soltar(app: &Janela, e: &mut Estado, botao: i32, pos: (f64, f64), mods: Mo
     }
     if !(e.botoes.esquerdo || e.botoes.meio || e.botoes.direito) {
         e.camera_arrastada = false;
+        e.arrasto_decoracao_cancelado = false;
     }
 }
 
@@ -767,6 +773,9 @@ fn ao_digitar(app: &Janela, e: &mut Estado, texto: &str, ctrl: bool, shift: bool
     } else if ctrl && eh(&["y", "\u{19}"]) {
         e.projeto.sessao.refazer();
     } else if eh(&["\u{1b}"]) {
+        if e.projeto.sessao.arrastando_decoracao() && e.botoes.esquerdo {
+            e.arrasto_decoracao_cancelado = true;
+        }
         e.decoracao_pressionada = None;
         e.projeto.sessao.tecla_esc();
     } else if !ctrl
@@ -1409,6 +1418,7 @@ fn main() {
         camera_arrastada: false,
         caixa_inicio: None,
         decoracao_pressionada: None,
+        arrasto_decoracao_cancelado: false,
         ultimo_clique: None,
         ultimo_meio: None,
         arquivo_de_configuracao: configuracao_arquivo,

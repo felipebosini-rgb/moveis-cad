@@ -1274,6 +1274,7 @@ fn projeto_com_parede() -> (Projeto, Id<modelo::Parede>) {
             });
             let parede = tx.inserir(modelo::Parede {
                 ambiente,
+                nivel: None,
                 inicio: PontoPlanta { x: 0.0, y: 0.0 },
                 fim: PontoPlanta { x: 3000.0, y: 0.0 },
                 espessura: 150.0,

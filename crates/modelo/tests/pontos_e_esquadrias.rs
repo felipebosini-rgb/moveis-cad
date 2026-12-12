@@ -39,6 +39,8 @@ fn projeto_base() -> (
             espessura: 150.0,
             altura: 2700.0,
             lado_referencia: LadoReferencia::Esquerdo,
+            material_face_esquerda: None,
+            material_face_direita: None,
             fase: Fase::Construir,
             etiquetas: vec![],
         });

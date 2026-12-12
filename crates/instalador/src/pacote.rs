@@ -416,17 +416,22 @@ impl Pacote {
     /// executável não tiver ZIP anexado, faz fallback para o pacote estático embutido pelo
     /// `build.rs`.
     pub fn abrir_embutido() -> Resultado<Pacote> {
-        if let Ok(exe) = std::env::current_exe()
-            && let Ok(pacote) = Pacote::abrir_arquivo(&exe)
-        {
-            return Ok(pacote);
-        }
+        let erro_overlay = match std::env::current_exe() {
+            Ok(exe) => match Pacote::abrir_arquivo(&exe) {
+                Ok(pacote) => return Ok(pacote),
+                Err(erro) if erro.mensagem != "o arquivo não é um pacote ZIP" => Some(erro),
+                Err(_) => None,
+            },
+            Err(_) => None,
+        };
         match crate::pacote_embutido() {
             Some(bytes) => Pacote::abrir_estatico(bytes),
-            None => Err(Erro::new(
-                Codigo::PacoteAusente,
-                "Este instalador não tem o programa dentro. Use --pacote <zip>.",
-            )),
+            None => Err(erro_overlay.unwrap_or_else(|| {
+                Erro::new(
+                    Codigo::PacoteAusente,
+                    "Este instalador não tem o programa dentro. Use --pacote <zip>.",
+                )
+            })),
         }
     }
 

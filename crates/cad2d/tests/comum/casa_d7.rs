@@ -66,6 +66,8 @@ pub fn montar_casa_d7() -> CasaD7 {
                 espessura: 150.0,
                 altura: alt,
                 lado_referencia: LadoReferencia::Centro,
+                material_face_esquerda: None,
+                material_face_direita: None,
                 fase: Fase::Existente,
                 etiquetas: vec![],
             };

@@ -715,3 +715,202 @@ fn contrato_citar_e_registrar_antes_de_salvar_leva_o_recurso_ao_arquivo() {
     let reaberto = abrir(&caminho, &relogio);
     assert!(reaberto.avisos.is_empty(), "{:?}", reaberto.avisos);
 }
+
+#[test]
+fn piso_e_forro_com_material_do_acervo_gravam_e_reabrem_no_axarq_autossuficiente() {
+    use modelo::{
+        AparenciaMaterial, Comodo, Fase, Forro, MapasMaterial, Material, Nivel, OrigemAcervo, Piso,
+        PontoPlanta, TipoMaterial,
+    };
+
+    let pasta = PastaTemp::nova("ac4-axarq");
+    let rec = PastaTemp::nova("ac4-axarq-rec");
+    let relogio = RelogioFalso::novo();
+    let mut cfg = cfg_zip(&relogio);
+    cfg.pasta_recuperacao = Some(rec.0.clone());
+
+    let mut p = Projeto::novo("Piso e forro autossuficientes");
+    let mut doc = Documento::novo(&p, cfg).unwrap();
+
+    let r_piso_cor = doc
+        .adicionar_recurso(
+            b"cor-piso-png".to_vec(),
+            "png",
+            "ambientcg/Tiles001/cor.png",
+        )
+        .unwrap();
+    let r_piso_relevo = doc
+        .adicionar_recurso(
+            b"relevo-piso-png".to_vec(),
+            "png",
+            "ambientcg/Tiles001/relevo.png",
+        )
+        .unwrap();
+    let r_piso_rug = doc
+        .adicionar_recurso(
+            b"rug-piso-png".to_vec(),
+            "png",
+            "ambientcg/Tiles001/rugosidade.png",
+        )
+        .unwrap();
+    let r_forro_cor = doc
+        .adicionar_recurso(
+            b"cor-forro-png".to_vec(),
+            "png",
+            "ambientcg/Plaster001/cor.png",
+        )
+        .unwrap();
+    let r_forro_relevo = doc
+        .adicionar_recurso(
+            b"relevo-forro-png".to_vec(),
+            "png",
+            "ambientcg/Plaster001/relevo.png",
+        )
+        .unwrap();
+
+    let ((piso_id, forro_id, mat_piso_id, mat_forro_id), reg) = p
+        .transacao("Cômodo com piso e forro do acervo", |tx| {
+            let id_pc = tx.inserir(r_piso_cor.clone());
+            let id_pr = tx.inserir(r_piso_relevo.clone());
+            let id_pg = tx.inserir(r_piso_rug.clone());
+            let id_fc = tx.inserir(r_forro_cor.clone());
+            let id_fr = tx.inserir(r_forro_relevo.clone());
+
+            let mat_piso = tx.inserir(Material {
+                nome: "Porcelanato de teste".into(),
+                codigo: "acervo:ambientcg/Tiles001".into(),
+                revisao: 1,
+                codigos_externos: Default::default(),
+                tipo: TipoMaterial::Outro,
+                cor: None,
+                textura: Some(id_pc),
+                aparencia: Some(AparenciaMaterial {
+                    acervo: Some(OrigemAcervo {
+                        id: "ambientcg/Tiles001".into(),
+                        revisao: 1,
+                        licenca: "CC0-1.0".into(),
+                    }),
+                    tamanho_mm: Some([600.0, 600.0]),
+                    mapas: Some(MapasMaterial {
+                        relevo: Some(id_pr),
+                        rugosidade: Some(id_pg),
+                    }),
+                    ..AparenciaMaterial::default()
+                }),
+            });
+            let mat_forro = tx.inserir(Material {
+                nome: "Gesso de parede".into(),
+                codigo: "acervo:ambientcg/Plaster001".into(),
+                revisao: 1,
+                codigos_externos: Default::default(),
+                tipo: TipoMaterial::Outro,
+                cor: None,
+                textura: Some(id_fc),
+                aparencia: Some(AparenciaMaterial {
+                    acervo: Some(OrigemAcervo {
+                        id: "ambientcg/Plaster001".into(),
+                        revisao: 1,
+                        licenca: "CC0-1.0".into(),
+                    }),
+                    tamanho_mm: Some([1000.0, 1000.0]),
+                    mapas: Some(MapasMaterial {
+                        relevo: Some(id_fr),
+                        rugosidade: None,
+                    }),
+                    ..AparenciaMaterial::default()
+                }),
+            });
+
+            let nivel = tx.inserir(Nivel {
+                nome: "Térreo".into(),
+                elevacao: 0.0,
+                pe_direito: 2700.0,
+                ordem: 0,
+                etiquetas: vec![],
+            });
+            let comodo = tx.inserir(Comodo {
+                nome: "Sala".into(),
+                nivel,
+                ambiente: None,
+                contorno: vec![
+                    PontoPlanta { x: 0.0, y: 0.0 },
+                    PontoPlanta { x: 4000.0, y: 0.0 },
+                    PontoPlanta {
+                        x: 4000.0,
+                        y: 3000.0,
+                    },
+                    PontoPlanta { x: 0.0, y: 3000.0 },
+                ],
+                pe_direito: None,
+                etiquetas: vec![],
+            });
+            let piso = tx.inserir(Piso {
+                comodo,
+                acabamento: "Porcelanato".into(),
+                material: Some(mat_piso),
+                espessura: 10.0,
+                contorno: None,
+                fase: Fase::Existente,
+                etiquetas: vec![],
+            });
+            let forro = tx.inserir(Forro {
+                comodo,
+                acabamento: "Gesso".into(),
+                material: Some(mat_forro),
+                altura: 2500.0,
+                espessura: 12.0,
+                contorno: None,
+                fase: Fase::Existente,
+                etiquetas: vec![],
+            });
+            Ok((piso, forro, mat_piso, mat_forro))
+        })
+        .unwrap();
+    doc.registrar(&reg).unwrap();
+
+    let caminho = pasta.caminho("revestimentos.axarq");
+    doc.salvar_como(&caminho, &p).unwrap();
+    doc.fechar().unwrap();
+
+    // Reabre o `.axarq` sem qualquer pasta do acervo: piso, forro, materiais e recursos intactos.
+    let aberto = abrir(&caminho, &relogio);
+    assert!(aberto.avisos.is_empty(), "{:?}", aberto.avisos);
+    aberto.projeto.validar().expect("projeto reaberto válido");
+
+    assert_eq!(
+        aberto.projeto.obter(piso_id).unwrap().material,
+        Some(mat_piso_id)
+    );
+    assert_eq!(
+        aberto.projeto.obter(forro_id).unwrap().material,
+        Some(mat_forro_id)
+    );
+
+    let mp = aberto.projeto.obter(mat_piso_id).unwrap();
+    assert_eq!(mp.codigo, "acervo:ambientcg/Tiles001");
+    assert!(mp.textura.is_some());
+    let mapas_p = mp.aparencia.as_ref().unwrap().mapas.as_ref().unwrap();
+    assert!(mapas_p.relevo.is_some() && mapas_p.rugosidade.is_some());
+
+    let mf = aberto.projeto.obter(mat_forro_id).unwrap();
+    assert_eq!(mf.codigo, "acervo:ambientcg/Plaster001");
+    assert!(mf.textura.is_some());
+    let mapas_f = mf.aparencia.as_ref().unwrap().mapas.as_ref().unwrap();
+    assert!(mapas_f.relevo.is_some() && mapas_f.rugosidade.is_none());
+
+    for (recurso, esperado) in [
+        (&r_piso_cor, b"cor-piso-png".as_slice()),
+        (&r_piso_relevo, b"relevo-piso-png".as_slice()),
+        (&r_piso_rug, b"rug-piso-png".as_slice()),
+        (&r_forro_cor, b"cor-forro-png".as_slice()),
+        (&r_forro_relevo, b"relevo-forro-png".as_slice()),
+    ] {
+        let nome = nome_do_recurso(recurso);
+        assert_eq!(
+            aberto.documento.recursos().get(&nome).map(Vec::as_slice),
+            Some(esperado),
+            "recurso {nome} preservado no .axarq"
+        );
+    }
+    aberto.documento.fechar().unwrap();
+}

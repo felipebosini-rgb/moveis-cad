@@ -474,6 +474,77 @@ pub fn pode_inserir_no_projeto(aba: Aba, categoria_escolhida: Option<Categoria>)
     aba == Aba::Objetos && categoria_escolhida == Some(Categoria::Objeto)
 }
 
+/// Estado dos botões "Aplicar no piso" e "Aplicar no forro" na tela do acervo.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct EstadoRevestimento {
+    /// Exibe o botão "Aplicar no piso" (há cômodo selecionado e a categoria serve para piso).
+    pub mostra_piso: bool,
+    /// Habilita o botão "Aplicar no piso" (o cômodo selecionado tem pelo menos um piso).
+    pub pode_aplicar_piso: bool,
+    /// Exibe o botão "Aplicar no forro" (há cômodo selecionado e a categoria serve para forro).
+    pub mostra_forro: bool,
+    /// Habilita o botão "Aplicar no forro" (o cômodo selecionado tem pelo menos um forro).
+    pub pode_aplicar_forro: bool,
+    /// Dica clara quando não há cômodo selecionado, quando a categoria é incompatível ou quando o
+    /// cômodo não possui o revestimento correspondente.
+    pub dica: String,
+}
+
+/// Decide visibilidade, habilitação e dica dos botões "Aplicar no piso" e "Aplicar no forro".
+pub fn estado_revestimento(
+    aba: Aba,
+    categoria_escolhida: Option<Categoria>,
+    comodo_selecionado: Option<&editor::ComodoParaRevestimento>,
+    total_comodos: usize,
+) -> EstadoRevestimento {
+    if !matches!(aba, Aba::Categoria(_)) {
+        return EstadoRevestimento::default();
+    }
+    let Some(categoria) = categoria_escolhida else {
+        return EstadoRevestimento::default();
+    };
+    if total_comodos == 0 {
+        return EstadoRevestimento {
+            dica: "Nenhum cômodo cadastrado no projeto.".to_owned(),
+            ..EstadoRevestimento::default()
+        };
+    }
+    let Some(comodo) = comodo_selecionado else {
+        return EstadoRevestimento {
+            dica: "Selecione um cômodo para aplicar no piso ou no forro.".to_owned(),
+            ..EstadoRevestimento::default()
+        };
+    };
+    let eleg = editor::ElegibilidadeRevestimento::da_categoria(categoria);
+    if !eleg.algum() {
+        return EstadoRevestimento {
+            dica: "Esta categoria não se aplica a piso (piso, pedra, madeira) nem a forro (parede, pedra)."
+                .to_owned(),
+            ..EstadoRevestimento::default()
+        };
+    }
+    let mostra_piso = eleg.piso;
+    let pode_aplicar_piso = eleg.piso && comodo.pisos > 0;
+    let mostra_forro = eleg.forro;
+    let pode_aplicar_forro = eleg.forro && comodo.forros > 0;
+    let dica = match (
+        mostra_piso && !pode_aplicar_piso,
+        mostra_forro && !pode_aplicar_forro,
+    ) {
+        (true, true) => format!("O cômodo {} não tem piso nem forro.", comodo.nome),
+        (true, false) => format!("O cômodo {} não tem piso.", comodo.nome),
+        (false, true) => format!("O cômodo {} não tem forro.", comodo.nome),
+        (false, false) => String::new(),
+    };
+    EstadoRevestimento {
+        mostra_piso,
+        pode_aplicar_piso,
+        mostra_forro,
+        pode_aplicar_forro,
+        dica,
+    }
+}
+
 #[cfg(test)]
 mod testes {
     use super::*;
@@ -780,5 +851,92 @@ mod testes {
         assert_eq!(tamanho_do_item(madeira).as_deref(), Some("2750 × 1850 mm"));
         let cadeira = acervo.item("quaternius/Cadeira01").unwrap();
         assert_eq!(tamanho_do_item(cadeira), None);
+    }
+
+    #[test]
+    fn estado_revestimento_respeita_comodo_selecionado_e_categorias() {
+        let completo = editor::ComodoParaRevestimento {
+            comodo: modelo::Id::novo(),
+            nome: "Sala".into(),
+            pisos: 1,
+            forros: 1,
+        };
+        let so_piso = editor::ComodoParaRevestimento {
+            comodo: modelo::Id::novo(),
+            nome: "Varanda".into(),
+            pisos: 1,
+            forros: 0,
+        };
+
+        // Sem cômodos no projeto.
+        let sem_comodos = estado_revestimento(
+            Aba::Categoria(Categoria::Piso),
+            Some(Categoria::Piso),
+            None,
+            0,
+        );
+        assert!(!sem_comodos.mostra_piso && !sem_comodos.mostra_forro);
+        assert!(sem_comodos.dica.contains("Nenhum cômodo"));
+
+        // Com cômodos no projeto, mas nenhum selecionado.
+        let sem_selecao = estado_revestimento(
+            Aba::Categoria(Categoria::Piso),
+            Some(Categoria::Piso),
+            None,
+            1,
+        );
+        assert!(!sem_selecao.mostra_piso && !sem_selecao.mostra_forro);
+        assert!(sem_selecao.dica.contains("Selecione um cômodo"));
+
+        // Pedra serve para piso e forro.
+        let pedra = estado_revestimento(
+            Aba::Categoria(Categoria::Pedra),
+            Some(Categoria::Pedra),
+            Some(&completo),
+            1,
+        );
+        assert!(pedra.mostra_piso && pedra.pode_aplicar_piso);
+        assert!(pedra.mostra_forro && pedra.pode_aplicar_forro);
+        assert!(pedra.dica.is_empty());
+
+        // Madeira e Piso servem apenas para piso.
+        for cat in [Categoria::Madeira, Categoria::Piso] {
+            let e = estado_revestimento(Aba::Categoria(cat), Some(cat), Some(&completo), 1);
+            assert!(e.mostra_piso && e.pode_aplicar_piso);
+            assert!(!e.mostra_forro && !e.pode_aplicar_forro);
+            assert!(e.dica.is_empty());
+        }
+
+        // Parede serve apenas para forro.
+        let parede = estado_revestimento(
+            Aba::Categoria(Categoria::Parede),
+            Some(Categoria::Parede),
+            Some(&completo),
+            1,
+        );
+        assert!(!parede.mostra_piso && !parede.pode_aplicar_piso);
+        assert!(parede.mostra_forro && parede.pode_aplicar_forro);
+        assert!(parede.dica.is_empty());
+
+        // Metal não serve para piso nem forro e mostra dica clara.
+        let metal = estado_revestimento(
+            Aba::Categoria(Categoria::Metal),
+            Some(Categoria::Metal),
+            Some(&completo),
+            1,
+        );
+        assert!(!metal.mostra_piso && !metal.mostra_forro);
+        assert!(metal.dica.contains("não se aplica"));
+
+        // Cômodo sem forro: botão de forro aparece desabilitado com dica.
+        let sem_forro = estado_revestimento(
+            Aba::Categoria(Categoria::Parede),
+            Some(Categoria::Parede),
+            Some(&so_piso),
+            1,
+        );
+        assert!(sem_forro.mostra_forro && !sem_forro.pode_aplicar_forro);
+        assert!(sem_forro.dica.contains("Varanda"));
+        assert!(sem_forro.dica.contains("forro"));
     }
 }

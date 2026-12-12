@@ -943,3 +943,316 @@ fn imagem_sem_citacao_nao_vira_aviso_ao_abrir() {
     assert!(avisos.is_empty(), "{avisos:?}");
     assert_eq!(s.projeto().recursos().len(), 1, "a imagem fica na tabela");
 }
+
+// ---------------------------------------------------------------- AC4: piso e forro do acervo
+
+/// Monta um acervo de teste com categorias variadas para validar a elegibilidade de piso e forro:
+/// `piso`, `pedra`, `madeira`, `parede` e `metal`.
+fn montar_acervo_revestimentos(pasta: &Path) -> Acervo {
+    fs::create_dir_all(pasta.join("materiais")).unwrap();
+    fs::create_dir_all(pasta.join("LICENCAS")).unwrap();
+    fs::write(
+        pasta.join("LICENCAS/CC0-1.0.txt"),
+        include_bytes!("../../../acervo/LICENCAS/CC0-1.0.txt"),
+    )
+    .unwrap();
+    fs::write(
+        pasta.join("LICENCAS/Apache-2.0.txt"),
+        include_bytes!("../../../acervo/LICENCAS/Apache-2.0.txt"),
+    )
+    .unwrap();
+
+    let especificacoes = [
+        (
+            "ambientcg/Tiles001",
+            "Porcelanato de teste",
+            "piso",
+            11u8,
+            12u8,
+            13u8,
+        ),
+        (
+            "ambientcg/Stone002",
+            "Mármore de teste",
+            "pedra",
+            21u8,
+            22u8,
+            23u8,
+        ),
+        (
+            "ambientcg/Wood050",
+            "Carvalho de piso",
+            "madeira",
+            31u8,
+            32u8,
+            33u8,
+        ),
+        (
+            "ambientcg/Plaster001",
+            "Gesso de parede",
+            "parede",
+            41u8,
+            42u8,
+            43u8,
+        ),
+        (
+            "ambientcg/Metal001",
+            "Aço escovado",
+            "metal",
+            51u8,
+            52u8,
+            53u8,
+        ),
+    ];
+    let mut itens = Vec::new();
+    for (id, nome, categoria, c, r, g) in especificacoes {
+        let slug = id.split('/').nth(1).unwrap();
+        let mut arquivos = Vec::new();
+        for (papel, valor) in [("cor", c), ("relevo", r), ("rugosidade", g)] {
+            let caminho = format!("materiais/{slug}_{papel}.png");
+            let bytes = png(valor);
+            fs::write(pasta.join(&caminho), &bytes).unwrap();
+            arquivos.push(json!({
+                "caminho": caminho,
+                "papel": papel,
+                "sha256": sha256_hex(&bytes),
+                "bytes": bytes.len(),
+            }));
+        }
+        itens.push(json!({
+            "id": id,
+            "revisao": 1,
+            "nome": nome,
+            "categoria": categoria,
+            "fonte": "ambientCG",
+            "url": format!("https://ambientcg.com/view?id={slug}"),
+            "autor": "ambientCG",
+            "licenca": "CC0-1.0",
+            "obtido_em": "2026-12-12",
+            "arquivos": arquivos,
+            "tamanho_mm": [600.0, 600.0],
+            "alterado": "sem alteração"
+        }));
+    }
+    let manifesto = json!({
+        "formato": 1,
+        "versao": "acervo-v1",
+        "itens": itens,
+    });
+    fs::write(
+        pasta.join("acervo.json"),
+        serde_json::to_vec_pretty(&manifesto).unwrap(),
+    )
+    .unwrap();
+    Acervo::abrir(pasta).expect("acervo de revestimentos abre")
+}
+
+/// Recursos da sessão no formato entregue ao pacote `arquivo` (`<hash>.<ext>` -> bytes),
+/// combinando malhas/decorações e imagens dos materiais do acervo.
+fn recursos_para_arquivo(s: &Sessao) -> BTreeMap<String, Vec<u8>> {
+    let mut mapa: BTreeMap<String, Vec<u8>> = s
+        .arquivos_dos_recursos()
+        .iter()
+        .map(|(hash, a)| {
+            (
+                format!("{hash}.{}", a.extensao_no_arquivo()),
+                a.conteudo_no_arquivo().into_owned(),
+            )
+        })
+        .collect();
+    for (id, bytes) in s.imagens_dos_materiais() {
+        if let Some(recurso) = s.projeto().obter(*id) {
+            mapa.insert(
+                format!("{}.{}", recurso.hash, recurso.extensao),
+                bytes.to_vec(),
+            );
+        }
+    }
+    mapa
+}
+
+#[test]
+fn elegibilidade_revestimento_filtra_categorias_de_piso_e_forro() {
+    use acervo::Categoria;
+    use editor::ElegibilidadeRevestimento;
+
+    let piso = ElegibilidadeRevestimento::da_categoria(Categoria::Piso);
+    assert!(piso.piso && !piso.forro && piso.algum());
+
+    let pedra = ElegibilidadeRevestimento::da_categoria(Categoria::Pedra);
+    assert!(pedra.piso && pedra.forro && pedra.algum());
+
+    let madeira = ElegibilidadeRevestimento::da_categoria(Categoria::Madeira);
+    assert!(madeira.piso && !madeira.forro && madeira.algum());
+
+    let parede = ElegibilidadeRevestimento::da_categoria(Categoria::Parede);
+    assert!(!parede.piso && parede.forro && parede.algum());
+
+    for incompativel in [
+        Categoria::Metal,
+        Categoria::Vidro,
+        Categoria::Tecido,
+        Categoria::Plastico,
+        Categoria::Ceu,
+        Categoria::Objeto,
+        Categoria::Valores,
+    ] {
+        let e = ElegibilidadeRevestimento::da_categoria(incompativel);
+        assert!(!e.piso && !e.forro && !e.algum(), "{incompativel:?}");
+    }
+}
+
+#[test]
+fn aplicar_no_piso_e_forro_selecionados_respeita_categorias_e_gera_um_passo_cada() {
+    let pasta = Pasta::nova("ac4-selecionado");
+    let acervo = montar_acervo_revestimentos(&pasta.0.join("acervo"));
+    let (projeto, comodo) = projeto_com_comodo();
+    let mut s = Sessao::com_projeto(projeto);
+
+    let comodos = s.comodos_para_revestimento();
+    assert_eq!(comodos.len(), 1);
+    assert_eq!(comodos[0].comodo, comodo);
+    assert_eq!(comodos[0].nome, "Cozinha");
+    assert_eq!((comodos[0].pisos, comodos[0].forros), (1, 1));
+
+    // Sem cômodo selecionado, ambos recusam sem alterar nada.
+    assert!(s.comodo_selecionado().is_none());
+    assert!(matches!(
+        s.aplicar_acervo_no_piso_selecionado(&acervo, "ambientcg/Tiles001"),
+        Err(ErroEdicao::DaPeca(_))
+    ));
+    assert!(matches!(
+        s.aplicar_acervo_no_forro_selecionado(&acervo, "ambientcg/Plaster001"),
+        Err(ErroEdicao::DaPeca(_))
+    ));
+
+    // Seleciona o cômodo e testa categorias incompatíveis.
+    s.selecionar_comodo(Some(comodo));
+    assert_eq!(s.comodo_selecionado(), Some(comodo));
+    for incompativel_piso in ["ambientcg/Plaster001", "ambientcg/Metal001"] {
+        assert!(matches!(
+            s.aplicar_acervo_no_piso_selecionado(&acervo, incompativel_piso),
+            Err(ErroEdicao::Acervo(_))
+        ));
+    }
+    for incompativel_forro in [
+        "ambientcg/Tiles001",
+        "ambientcg/Wood050",
+        "ambientcg/Metal001",
+    ] {
+        assert!(matches!(
+            s.aplicar_acervo_no_forro_selecionado(&acervo, incompativel_forro),
+            Err(ErroEdicao::Acervo(_))
+        ));
+    }
+    assert!(
+        s.desfazer().is_none(),
+        "recusas não criam passo de desfazer"
+    );
+
+    let piso_id = s.projeto().pisos().iter().next().map(|(id, _)| id).unwrap();
+    let forro_id = s
+        .projeto()
+        .forros()
+        .iter()
+        .next()
+        .map(|(id, _)| id)
+        .unwrap();
+
+    // Passo 1: aplicar piso (categoria `piso`).
+    assert_eq!(
+        s.aplicar_acervo_no_piso_selecionado(&acervo, "ambientcg/Tiles001")
+            .expect("piso aceito"),
+        1
+    );
+    let mat_piso = s.projeto().obter(piso_id).unwrap().material.unwrap();
+    assert_eq!(
+        s.projeto().obter(mat_piso).unwrap().codigo,
+        "acervo:ambientcg/Tiles001"
+    );
+
+    // Passo 2: aplicar forro (categoria `parede`).
+    assert_eq!(
+        s.aplicar_acervo_no_forro_selecionado(&acervo, "ambientcg/Plaster001")
+            .expect("forro aceito"),
+        1
+    );
+    let mat_forro = s.projeto().obter(forro_id).unwrap().material.unwrap();
+    assert_eq!(
+        s.projeto().obter(mat_forro).unwrap().codigo,
+        "acervo:ambientcg/Plaster001"
+    );
+
+    // Desfazer 1: restaura só o forro (piso permanece).
+    assert!(s.desfazer().is_some());
+    assert_eq!(s.projeto().obter(forro_id).unwrap().material, None);
+    assert_eq!(s.projeto().obter(piso_id).unwrap().material, Some(mat_piso));
+
+    // Desfazer 2: restaura o piso e remove os recursos.
+    assert!(s.desfazer().is_some());
+    assert_eq!(s.projeto().obter(piso_id).unwrap().material, None);
+    assert!(s.projeto().recursos().is_empty());
+    assert!(s.desfazer().is_none(), "exatamente 1 passo por aplicação");
+    s.projeto().validar().expect("o projeto confere");
+}
+
+#[test]
+fn reabrir_projeto_com_piso_e_forro_sem_pasta_do_acervo_mantem_materiais_e_mapas() {
+    let pasta = Pasta::nova("ac4-autossuficiente");
+    let raiz_acervo = pasta.0.join("acervo");
+    let acervo = montar_acervo_revestimentos(&raiz_acervo);
+    let (projeto, comodo) = projeto_com_comodo();
+    let mut s = Sessao::com_projeto(projeto);
+    s.selecionar_comodo(Some(comodo));
+
+    s.aplicar_acervo_no_piso_selecionado(&acervo, "ambientcg/Wood050")
+        .expect("madeira no piso");
+    s.aplicar_acervo_no_forro_selecionado(&acervo, "ambientcg/Stone002")
+        .expect("pedra no forro");
+
+    let piso_id = s.projeto().pisos().iter().next().map(|(id, _)| id).unwrap();
+    let forro_id = s
+        .projeto()
+        .forros()
+        .iter()
+        .next()
+        .map(|(id, _)| id)
+        .unwrap();
+    let mat_piso_antes = s.projeto().obter(piso_id).unwrap().material.unwrap();
+    let mat_forro_antes = s.projeto().obter(forro_id).unwrap().material.unwrap();
+
+    // Captura o projeto e os bytes de recursos (o que vai para o `.axarq`) e apaga o acervo.
+    let projeto_salvo = s.projeto().clone();
+    let recursos_salvos = recursos_para_arquivo(&s);
+    assert_eq!(
+        recursos_salvos.len(),
+        6,
+        "cor + relevo + rugosidade de cada um dos 2 materiais"
+    );
+    drop(acervo);
+    fs::remove_dir_all(&raiz_acervo).expect("remove a pasta do acervo");
+    assert!(!raiz_acervo.exists());
+
+    // Reabre sem a pasta do acervo: tudo intacto e sem avisos.
+    let (s2, avisos) = Sessao::de_arquivo(projeto_salvo, &recursos_salvos);
+    assert!(avisos.is_empty(), "{avisos:?}");
+    s2.projeto().validar().expect("projeto reaberto confere");
+
+    let mat_piso_depois = s2.projeto().obter(piso_id).unwrap().material.unwrap();
+    let mat_forro_depois = s2.projeto().obter(forro_id).unwrap().material.unwrap();
+    assert_eq!(mat_piso_depois, mat_piso_antes);
+    assert_eq!(mat_forro_depois, mat_forro_antes);
+
+    for mat_id in [mat_piso_depois, mat_forro_depois] {
+        let mat = s2.projeto().obter(mat_id).unwrap();
+        assert!(mat.textura.is_some(), "textura preservada");
+        let mapas = mat
+            .aparencia
+            .as_ref()
+            .and_then(|a| a.mapas.as_ref())
+            .expect("mapas preservados");
+        assert!(mapas.relevo.is_some());
+        assert!(mapas.rugosidade.is_some());
+    }
+    assert_eq!(recursos_para_arquivo(&s2), recursos_salvos);
+}

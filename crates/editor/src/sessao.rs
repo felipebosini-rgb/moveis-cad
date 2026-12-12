@@ -81,7 +81,9 @@ const TOLERANCIA_DO_EIXO: f64 = 0.05;
 mod aparencia;
 mod cabideiro;
 use crate::materiais_do_acervo;
-pub use aparencia::{AplicacaoDoAcervo, MaterialDaSelecao};
+pub use aparencia::{
+    AplicacaoDoAcervo, ComodoParaRevestimento, ElegibilidadeRevestimento, MaterialDaSelecao,
+};
 pub use arremate::{EstadoDoArremate, FOLGA_PADRAO_DO_ARREMATE_MM};
 pub use cabideiro::PainelDoCabideiro;
 pub use decoracao::{ErroDecoracao, LIMITE_DE_POSICAO_MM};
@@ -522,6 +524,7 @@ pub struct Sessao {
     camera: Camera,
     configuracao: Configuracao,
     selecao: Selecao,
+    comodo_selecionado: Option<Id<modelo::Comodo>>,
     ferramenta: Ferramenta,
     fita: Fita,
     guias: Vec<Medicao>,
@@ -678,6 +681,7 @@ impl Sessao {
             camera: Camera::default(),
             configuracao: Configuracao::default(),
             selecao: Selecao::default(),
+            comodo_selecionado: None,
             ferramenta: Ferramenta::Selecionar,
             fita: Fita::default(),
             guias: Vec::new(),

@@ -2,7 +2,7 @@
 // o item escolhido e "Aplicar às peças selecionadas"; e os créditos do acervo (a partir do Sobre).
 // A lógica mora em `acervo_tela.rs` e a ligação em `acervo_ui.rs`; aqui só se desenha.
 
-import { Paleta, Botao, Dialogo, RotuloGrupo, Aba, CampoLeitura } from "estilo.slint";
+import { Paleta, Botao, BotaoLista, Dialogo, RotuloGrupo, Aba, CampoLeitura } from "estilo.slint";
 
 export struct ItemAcervoUi {
     id: string,
@@ -65,6 +65,14 @@ export global AcervoUi {
     in property <bool> mostra-aplicar: false;
     // "Inserir no projeto" só existe na aba dos objetos, com um objeto escolhido.
     in property <bool> mostra-inserir: false;
+    // Piso e forro do cômodo selecionado (AC4).
+    in property <[string]> comodos;
+    in property <int> comodo-atual: -1;
+    in property <bool> mostra-aplicar-piso: false;
+    in property <bool> pode-aplicar-piso: false;
+    in property <bool> mostra-aplicar-forro: false;
+    in property <bool> pode-aplicar-forro: false;
+    in property <string> dica-revestimento;
 
     callback abrir-tela();
     callback fechar();
@@ -72,6 +80,9 @@ export global AcervoUi {
     callback buscar(string);
     callback escolher-item(string);
     callback aplicar();
+    callback escolher-comodo(int);
+    callback aplicar-no-piso();
+    callback aplicar-no-forro();
     callback usar-ceu();
     callback inserir();
     // Cada fechamento dos créditos soma um: a tela do acervo devolve o foco quando ele muda.
@@ -426,6 +437,33 @@ export component TelaAcervo inherits Dialogo {
                             }
                             if !AcervoUi.pode-aplicar: Text {
                                 text: "Selecione as peças no 3D ou na Planta para aplicar.";
+                                font-family: Paleta.sans;
+                                font-size: 12px;
+                                color: Paleta.texto-suave;
+                                wrap: word-wrap;
+                            }
+                            Rectangle { height: 6px; }
+                            RotuloGrupo { text: "PISO E FORRO DO CÔMODO"; font-size: 11px; }
+                            if AcervoUi.comodos.length > 0: VerticalLayout {
+                                spacing: 4px;
+                                for nome[i] in AcervoUi.comodos: BotaoLista {
+                                    texto: nome;
+                                    ativo: i == AcervoUi.comodo-atual;
+                                    clicado => { AcervoUi.escolher-comodo(i); }
+                                }
+                            }
+                            if AcervoUi.mostra-aplicar-piso: Botao {
+                                texto: "Aplicar no piso";
+                                habilitado: AcervoUi.pode-aplicar-piso;
+                                clicado => { AcervoUi.aplicar-no-piso(); }
+                            }
+                            if AcervoUi.mostra-aplicar-forro: Botao {
+                                texto: "Aplicar no forro";
+                                habilitado: AcervoUi.pode-aplicar-forro;
+                                clicado => { AcervoUi.aplicar-no-forro(); }
+                            }
+                            if AcervoUi.dica-revestimento != "": Text {
+                                text: AcervoUi.dica-revestimento;
                                 font-family: Paleta.sans;
                                 font-size: 12px;
                                 color: Paleta.texto-suave;

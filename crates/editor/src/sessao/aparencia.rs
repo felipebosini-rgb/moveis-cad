@@ -38,6 +38,46 @@ pub struct AplicacaoDoAcervo {
     pub pecas: usize,
 }
 
+/// Indica se um material do acervo pode ser aplicado no piso e/ou no forro de um cômodo.
+///
+/// Regras de elegibilidade por categoria:
+/// - **Piso**: `piso`, `pedra` e `madeira`.
+/// - **Forro**: `parede` e `pedra`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ElegibilidadeRevestimento {
+    pub piso: bool,
+    pub forro: bool,
+}
+
+impl ElegibilidadeRevestimento {
+    /// Elegibilidade a partir da categoria do item no acervo.
+    pub fn da_categoria(categoria: acervo::Categoria) -> Self {
+        Self {
+            piso: categoria.serve_para_piso(),
+            forro: categoria.serve_para_forro(),
+        }
+    }
+
+    /// Elegibilidade a partir de um item do acervo.
+    pub fn do_item(item: &acervo::Item) -> Self {
+        Self::da_categoria(item.categoria)
+    }
+
+    /// Verdadeiro se o material serve para pelo menos um revestimento (piso ou forro).
+    pub fn algum(self) -> bool {
+        self.piso || self.forro
+    }
+}
+
+/// Um cômodo do projeto disponível para receber material do acervo no piso e/ou no forro.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ComodoParaRevestimento {
+    pub comodo: Id<Comodo>,
+    pub nome: String,
+    pub pisos: usize,
+    pub forros: usize,
+}
+
 /// Um item do acervo que vai virar aparência: tem de existir e ser material (com imagem de cor).
 fn material_do_acervo_escolhido<'a>(
     acervo: &'a Acervo,
@@ -259,6 +299,89 @@ impl Sessao {
             materiais: selecionados.len(),
             pecas,
         })
+    }
+
+    /// Lista os cômodos do projeto em ordem de nome (e id como desempate), com a contagem de pisos
+    /// e forros de cada um.
+    pub fn comodos_para_revestimento(&self) -> Vec<ComodoParaRevestimento> {
+        let mut lista: Vec<ComodoParaRevestimento> = self
+            .projeto
+            .comodos()
+            .iter()
+            .map(|(comodo, dados)| {
+                let pisos = self
+                    .projeto
+                    .pisos()
+                    .iter()
+                    .filter(|(_, p)| p.comodo == comodo)
+                    .count();
+                let forros = self
+                    .projeto
+                    .forros()
+                    .iter()
+                    .filter(|(_, f)| f.comodo == comodo)
+                    .count();
+                ComodoParaRevestimento {
+                    comodo,
+                    nome: dados.nome.clone(),
+                    pisos,
+                    forros,
+                }
+            })
+            .collect();
+        lista.sort_by(|a, b| a.nome.cmp(&b.nome).then(a.comodo.cmp(&b.comodo)));
+        lista
+    }
+
+    /// O cômodo selecionado atualmente na sessão, se ainda existir no projeto.
+    pub fn comodo_selecionado(&self) -> Option<Id<Comodo>> {
+        self.comodo_selecionado
+            .filter(|id| self.projeto.comodos().contem(*id))
+    }
+
+    /// Define o cômodo selecionado na sessão (`None` limpa a seleção; ids inexistentes são ignorados).
+    pub fn selecionar_comodo(&mut self, comodo: Option<Id<Comodo>>) {
+        self.comodo_selecionado = comodo.filter(|id| self.projeto.comodos().contem(*id));
+    }
+
+    /// Aplica o material do acervo ao piso do cômodo selecionado, validando a elegibilidade da
+    /// categoria (`piso`, `pedra`, `madeira`) em um único passo de desfazer.
+    pub fn aplicar_acervo_no_piso_selecionado(
+        &mut self,
+        acervo: &Acervo,
+        id: &str,
+    ) -> Result<usize, ErroEdicao> {
+        let comodo = self.comodo_selecionado().ok_or_else(|| {
+            ErroEdicao::DaPeca("selecione um cômodo para aplicar o material no piso".into())
+        })?;
+        let item = material_do_acervo_escolhido(acervo, id)?;
+        if !ElegibilidadeRevestimento::do_item(item).piso {
+            return Err(ErroEdicao::Acervo(format!(
+                "materiais de {} não são aplicáveis ao piso",
+                item.categoria.nome()
+            )));
+        }
+        self.aplicar_acervo_no_piso(acervo, comodo, id)
+    }
+
+    /// Aplica o material do acervo ao forro do cômodo selecionado, validando a elegibilidade da
+    /// categoria (`parede`, `pedra`) em um único passo de desfazer.
+    pub fn aplicar_acervo_no_forro_selecionado(
+        &mut self,
+        acervo: &Acervo,
+        id: &str,
+    ) -> Result<usize, ErroEdicao> {
+        let comodo = self.comodo_selecionado().ok_or_else(|| {
+            ErroEdicao::DaPeca("selecione um cômodo para aplicar o material no forro".into())
+        })?;
+        let item = material_do_acervo_escolhido(acervo, id)?;
+        if !ElegibilidadeRevestimento::do_item(item).forro {
+            return Err(ErroEdicao::Acervo(format!(
+                "materiais de {} não são aplicáveis ao forro",
+                item.categoria.nome()
+            )));
+        }
+        self.aplicar_acervo_no_forro(acervo, comodo, id)
     }
 
     /// Põe o material do acervo no piso do cômodo (todos os pisos dele, num passo só de desfazer). O
